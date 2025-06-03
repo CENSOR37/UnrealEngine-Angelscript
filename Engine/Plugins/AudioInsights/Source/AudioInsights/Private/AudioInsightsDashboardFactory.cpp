@@ -7,6 +7,7 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Internationalization/Text.h"
 #include "Templates/SharedPointer.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Layout/SBox.h"
 
@@ -18,6 +19,13 @@ namespace UE::Audio::Insights
 	namespace DashboardFactoryPrivate
 	{
 		static const FText ToolName = LOCTEXT("AudioDashboard_ToolName", "Audio Insights");
+
+		static const FText EnableTracesButtonText = LOCTEXT("AudioDashboard_AutomaticallyEnableTracesTitle", "Enable audio traces");
+		static const FText EnableTracesDescription = LOCTEXT("AudioDashboard_AutomaticallyEnableTracesDescription", "Enables the audio and audio mixer trace channels. Audio Insights will not function without these channels enabled.");
+		static const FText NoTracesEnabledWarning = LOCTEXT("AudioDashboard_NoTracesEnabledWarning", "Audio Insights requires the audio and audio mixer trace channels to be enabled to function.");
+		static const FText EnableThemNowText = LOCTEXT("AudioDashboard_EnableNowText", "Enable them now?");
+		static const FText TraceControllerUnavailabledWarning = LOCTEXT("AudioDashboard_TraceControllerUnavailableWarning", "The Trace Controller API is currently unavailable.");
+		static const FText TryEnablingMessagingText = LOCTEXT("AudioDashboard_TryEnablingMessagingText", "Make sure you have launched this package with the -Messaging command line argument.");
 	}
 
 	::Audio::FDeviceId FDashboardFactory::GetDeviceId() const
@@ -38,22 +46,45 @@ namespace UE::Audio::Insights
 
 		RegisterTabSpawners();
 
-		const TSharedRef<SWidget> TabContent = SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.AutoHeight()
+		const TSharedRef<SWidget> TabContent =
+
+#if !WITH_EDITOR
+			SNew(SOverlay)
+
+			+ SOverlay::Slot()
 			[
-				MakeMenuBarWidget()
+#endif	// !WITH_EDITOR
+
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					MakeMenuBarWidget()
+				]
+
+				+ SVerticalBox::Slot()
+
+				.AutoHeight()
+				[
+					SNew(SBox)
+					.HeightOverride(4.0f)
+				]
+				+ SVerticalBox::Slot()
+				[
+					DashboardTabManager->RestoreFrom(TabLayout->AsShared(), Args.GetOwnerWindow()).ToSharedRef()
+#if WITH_EDITOR
+				];
+#else
+				]
 			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
+
+			+ SOverlay::Slot()
+			.HAlign(HAlign_Fill)
+			.VAlign(VAlign_Fill)
 			[
-				SNew(SBox)
-				.HeightOverride(4.0f)
-			]
-			+ SVerticalBox::Slot()
-			[
-				DashboardTabManager->RestoreFrom(TabLayout->AsShared(), TSharedPtr<SWindow>()).ToSharedRef()
+				MakeEnableTracesOverlay()
 			];
+#endif	// WITH_EDITOR
 
 		DockTab->SetContent(TabContent);
 
@@ -118,8 +149,7 @@ namespace UE::Audio::Insights
 										InvokedOutputMeterTab.IsValid() && DashboardViewFactories[FactoryName].IsValid())
 									{
 										if (const EDefaultDashboardTabStack DefaultTabStack = DashboardViewFactories[FactoryName]->GetDefaultTabStack();
-											DefaultTabStack == EDefaultDashboardTabStack::AudioMeter ||
-											DefaultTabStack == EDefaultDashboardTabStack::Oscilloscope)
+											DefaultTabStack == EDefaultDashboardTabStack::AudioAnalyzerRack)
 										{
 											InvokedOutputMeterTab->SetParentDockTabStackTabWellHidden(true);
 										}
@@ -183,7 +213,7 @@ namespace UE::Audio::Insights
 			}
 		}
 
-		AnalysisTabStack->SetForegroundTab(FName("MixerSources"));
+		AnalysisTabStack->SetForegroundTab(FName("Sounds"));
 
 		return FTabManager::NewLayout("AudioDashboard_Layout_v1")
 		->AddArea
@@ -221,13 +251,14 @@ namespace UE::Audio::Insights
 
 			DashboardTabManager->RegisterTabSpawner(FactoryName, FOnSpawnTab::CreateLambda([this, Factory](const FSpawnTabArgs& Args)
 			{
-				TSharedPtr<SWidget> DashboardView = Factory->MakeWidget();
-				return SNew(SDockTab)
+				TSharedRef<SDockTab> DockTab = SNew(SDockTab)
 					.Clipping(EWidgetClipping::ClipToBounds)
-					.Label(Factory->GetDisplayName())
-					[
-						DashboardView->AsShared()
-					];
+					.Label(Factory->GetDisplayName());
+
+				TSharedRef<SWidget> DashboardView = Factory->MakeWidget(DockTab, Args);
+				DockTab->SetContent(DashboardView);
+
+				return DockTab;
 			}))
 			.SetDisplayName(Factory->GetDisplayName())
 			.SetGroup(DashboardWorkspace->AsShared())
@@ -264,5 +295,131 @@ namespace UE::Audio::Insights
 	{
 		DashboardViewFactories.Remove(InName);
 	}
+
+#if !WITH_EDITOR
+	TSharedRef<SWidget> FDashboardFactory::MakeEnableTracesOverlay()
+	{
+		using namespace DashboardFactoryPrivate;
+
+		return SNew(SBorder)
+			.BorderBackgroundColor(FLinearColor(0.2f, 0.2f, 0.2f, 0.8f))
+			.Visibility_Lambda([]() -> EVisibility
+			{
+				FAudioInsightsModule* AudioInsightsModulePtr = FAudioInsightsModule::GetModulePtr();
+				if (AudioInsightsModulePtr == nullptr)
+				{
+					return EVisibility::Hidden;
+				}
+
+				IAudioInsightsTraceModule& TraceModule = AudioInsightsModulePtr->GetTraceModule();
+				return TraceModule.AudioChannelsCanBeManuallyEnabled() ? EVisibility::Visible : EVisibility::Hidden;
+			})
+			[
+				SNew(SVerticalBox)
+					
+				+ SVerticalBox::Slot()
+				.VAlign(VAlign_Top)
+				[
+					SNullWidget::NullWidget
+				]
+
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text_Lambda([]()
+					{
+						FAudioInsightsModule* AudioInsightsModulePtr = FAudioInsightsModule::GetModulePtr();
+						if (AudioInsightsModulePtr == nullptr)
+						{
+							return FText::GetEmpty();
+						}
+
+						IAudioInsightsTraceModule& TraceModule = AudioInsightsModulePtr->GetTraceModule();
+						return TraceModule.TraceControllerIsAvailable() ? NoTracesEnabledWarning : TraceControllerUnavailabledWarning;
+					})
+				]
+
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text_Lambda([]()
+					{
+						FAudioInsightsModule* AudioInsightsModulePtr = FAudioInsightsModule::GetModulePtr();
+						if (AudioInsightsModulePtr == nullptr)
+						{
+							return FText::GetEmpty();
+						}
+
+						IAudioInsightsTraceModule& TraceModule = AudioInsightsModulePtr->GetTraceModule();
+						return TraceModule.TraceControllerIsAvailable() ? EnableThemNowText : TryEnablingMessagingText;
+					})
+				]
+
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				.Padding(0.0f, 10.0f)
+				[
+					MakeEnableTracesButton()
+				]
+
+				+ SVerticalBox::Slot()
+				.VAlign(VAlign_Bottom)
+				[
+					SNullWidget::NullWidget
+				]
+			];
+	}
+
+	TSharedRef<SWidget> FDashboardFactory::MakeEnableTracesButton()
+	{
+		using namespace DashboardFactoryPrivate;
+
+		return SNew(SButton)
+			.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("PrimaryButton"))
+			.OnClicked(this, &FDashboardFactory::ToggleAutoEnableAudioTraces)
+			.ToolTipText(EnableTracesDescription)
+			.ContentPadding(FMargin(0.0f, 0.0f, 0.0f, 0.0f))
+			.Visibility_Lambda([]() -> EVisibility
+			{
+				FAudioInsightsModule* AudioInsightsModulePtr = FAudioInsightsModule::GetModulePtr();
+				if (AudioInsightsModulePtr == nullptr)
+				{
+					return EVisibility::Hidden;
+				}
+
+				IAudioInsightsTraceModule& TraceModule = AudioInsightsModulePtr->GetTraceModule();
+
+				return TraceModule.TraceControllerIsAvailable() ? EVisibility::Visible : EVisibility::Hidden;
+			})
+			.Content()
+			[
+				SNew(SBox)
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.TextStyle(&FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("DialogButtonText"))
+					.Justification(ETextJustify::Center)
+					.Text(EnableTracesButtonText)
+				]
+			];
+	}
+
+	FReply FDashboardFactory::ToggleAutoEnableAudioTraces()
+	{
+		IAudioInsightsTraceModule& TraceModule = FAudioInsightsModule::GetChecked().GetTraceModule();
+		TraceModule.StartTraceAnalysis(false);
+
+		return FReply::Handled();
+	}
+#endif // !WITH_EDITOR
+
 } // namespace UE::Audio::Insights
 #undef LOCTEXT_NAMESPACE

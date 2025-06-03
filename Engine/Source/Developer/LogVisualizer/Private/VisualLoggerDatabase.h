@@ -35,9 +35,15 @@ struct FVisualLoggerDBEvents
 struct FVisualLoggerDBRow
 {
 public:
-	FVisualLoggerDBRow(FVisualLoggerDBEvents& InEvents, const FName& InOwnerName, const FName& InOwnerClassName) : DBEvents(InEvents), OwnerName(InOwnerName), OwnerClassName(InOwnerClassName), CurrentItemIndex(INDEX_NONE) {}
+	FVisualLoggerDBRow(FVisualLoggerDBEvents& InEvents, const FName& InOwnerName, const FName& InOwnerDisplayName, const FName& InOwnerClassName) 
+		: DBEvents(InEvents)
+		, OwnerName(InOwnerName)
+		, OwnerDisplayName(InOwnerDisplayName)
+		, OwnerClassName(InOwnerClassName)
+	{}
 
 	const FName& GetOwnerName() const { return OwnerName; }
+	const FName& GetOwnerDisplayName() const { return OwnerDisplayName; }
 	const FName& GetOwnerClassName() const { return OwnerClassName; }
 
 	void AddItem(const FVisualLogDevice::FVisualLogEntryItem& NewItem);
@@ -47,9 +53,19 @@ public:
 	const FVisualLogDevice::FVisualLogEntryItem& GetCurrentItem() const;
 	int32 GetCurrentItemIndex() const { return CurrentItemIndex; }
 
+	bool IsRowVisible() const
+	{
+		return !bHiddenBySearchFilter
+			&& GetNumberOfHiddenItems() != GetItems().Num();
+	}
 	void SetItemVisibility(int32 ItemIndex, bool IsVisible);
 	bool IsItemVisible(int32 ItemIndex) const { return HiddenItems[ItemIndex] == false; }
 	int32 GetNumberOfHiddenItems() const { return NumHiddenItems; }
+	void SetHiddenBySearchFilter(const bool bInHiddenBySearchFilter)
+	{
+		bHiddenBySearchFilter = bInHiddenBySearchFilter;
+	}
+
 
 	int32 GetClosestItem(double Time) const;
 	int32 GetClosestItem(double Time, double ScrubTime) const;
@@ -57,12 +73,14 @@ public:
 protected:
 	FVisualLoggerDBEvents& DBEvents;
 	FName OwnerName;
+	FName OwnerDisplayName;
 	FName OwnerClassName;
-	int32 CurrentItemIndex;
+	int32 CurrentItemIndex = INDEX_NONE;
 
-	TArray<FVisualLogDevice::FVisualLogEntryItem>	Items;
+	TArray<FVisualLogDevice::FVisualLogEntryItem> Items;
 	TBitArray<> HiddenItems;
 	int32 NumHiddenItems = 0;
+	bool bHiddenBySearchFilter = false;
 };
 
 struct FVisualLoggerDatabase

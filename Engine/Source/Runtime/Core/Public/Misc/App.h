@@ -23,6 +23,9 @@
 #include "Templates/UnrealTemplate.h"
 #include "UObject/NameTypes.h"
 
+#include <atomic>
+#include <optional>
+
 class FCbObjectId;
 
 /**
@@ -437,6 +440,23 @@ public:
 	}
 
 	/**
+	 * Checks whether this application should mute the audio output (-muteaudio)
+	 * This is a safer alternative to -nosound for users who want to mute the audio of the game but keep the game rendering sound. 
+	 * Unless disabling the audio engine is the intention, this is a preferred method to mute the output as it avoid breaking audio analysis-dependent features (e.g. gameplay)
+	 * and it prevents content creators from creating content with an incorrect performance and memory profile.
+	 *
+	 * The mute is applied only in non-shipping builds and applied at the final step in the final output submix.
+	 * Alternative method to do this it to enable the cvar, "au.MuteAudio 1"
+	 * 
+	 * @return true if the application will mute audio, false otherwise.
+	 */
+	INLINE_CANEVERRENDER static bool IsAudioMuted()
+	{
+		static bool bMuteAudio = FParse::Param(FCommandLine::Get(), TEXT("muteaudio"));
+		return bMuteAudio;
+	}
+
+	/**
 	 * Checks whether this application has been installed.
 	 *
 	 * Non-server desktop shipping builds are assumed to be installed.
@@ -475,6 +495,16 @@ public:
 	static CORE_API bool IsUnattended();
 
 	/**
+	 * Checks whether this application allows unattended input.
+	 *
+	 * Unattended applications usually are unable to receive user input.
+	 * This method can be used to determine whether to allow input modules to initialize when unattended.
+	 *
+	 * @return true if the application allows unattended input, false otherwise.
+	 */
+	static CORE_API bool AllowUnattendedInput();
+
+	/**
 	 * Checks whether the application should run multi-threaded for performance critical features.
 	 *
 	 * This method is used for performance based threads (like rendering, task graph).
@@ -483,6 +513,11 @@ public:
 	 * @return true if this isn't a server, has more than one core, does not have a -onethread command line options, etc.
 	 */
 	static CORE_API bool ShouldUseThreadingForPerformance();
+
+	/**
+	 * Returns if the application is a dedicated server and wants to be multi-threaded.
+	 */
+	static CORE_API bool IsMultithreadServer();
 
 	/**
 	 * Checks whether application is in benchmark mode.
@@ -511,7 +546,7 @@ public:
 	 */
 	FORCEINLINE static double GetFixedDeltaTime()
 	{
-		return FixedDeltaTime;
+		return FixedDeltaTime.load(std::memory_order_relaxed);
 	}
 
 	/**
@@ -521,7 +556,7 @@ public:
 	 */
 	static void SetFixedDeltaTime(double Seconds)
 	{
-		FixedDeltaTime = Seconds;
+		FixedDeltaTime.store(Seconds, std::memory_order_relaxed);
 	}
 
 	/**
@@ -555,7 +590,7 @@ public:
 	 */
 	FORCEINLINE static double GetCurrentTime()
 	{
-		return CurrentTime;
+		return CurrentTime.load(std::memory_order_relaxed);
 	}
 
 	/**
@@ -565,7 +600,7 @@ public:
 	 */
 	static void SetCurrentTime(double Seconds)
 	{
-		CurrentTime = Seconds;
+		CurrentTime.store(Seconds, std::memory_order_relaxed);
 	}
 
 	/**
@@ -575,13 +610,14 @@ public:
 	 */
 	FORCEINLINE static double GetLastTime()
 	{
-		return LastTime;
+		return LastTime.load(std::memory_order_relaxed);
 	}
 
 	/** Updates Last time to CurrentTime. */
 	static void UpdateLastTime()
 	{
-		LastTime = CurrentTime;
+		// Not an atomic operation, but preferred to a compare and swap
+		LastTime.store(CurrentTime.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	}
 
 	/**
@@ -591,7 +627,7 @@ public:
 	 */
 	FORCEINLINE static double GetDeltaTime()
 	{
-		return DeltaTime;
+		return DeltaTime.load(std::memory_order_relaxed);
 	}
 
 	/**
@@ -601,7 +637,7 @@ public:
 	 */
 	static void SetDeltaTime(double Seconds)
 	{
-		DeltaTime = Seconds;
+		DeltaTime.store(Seconds, std::memory_order_relaxed);
 	}
 
 	/**
@@ -611,7 +647,7 @@ public:
 	 */
 	FORCEINLINE static double GetIdleTime()
 	{
-		return IdleTime;
+		return IdleTime.load(std::memory_order_relaxed);
 	}
 
 	/**
@@ -621,7 +657,7 @@ public:
 	 */
 	static void SetIdleTime(double Seconds)
 	{
-		IdleTime = Seconds;
+		IdleTime.store(Seconds, std::memory_order_relaxed);
 	}
 
 	/**
@@ -631,7 +667,7 @@ public:
 	 */
 	FORCEINLINE static double GetGameTime()
 	{
-		return GameTime;
+		return GameTime.load(std::memory_order_relaxed);
 	}
 
 	/**
@@ -641,7 +677,7 @@ public:
 	 */
 	static void SetGameTime(double Seconds)
 	{
-		GameTime = Seconds;
+		GameTime.store(Seconds, std::memory_order_relaxed);
 	}
 
 	/**
@@ -651,7 +687,7 @@ public:
 	 */
 	FORCEINLINE static double GetIdleTimeOvershoot()
 	{
-		return IdleTimeOvershoot;
+		return IdleTimeOvershoot.load(std::memory_order_relaxed);
 	}
 
 	/**
@@ -661,7 +697,7 @@ public:
 	 */
 	static void SetIdleTimeOvershoot(double Seconds)
 	{
-		IdleTimeOvershoot = Seconds;
+		IdleTimeOvershoot.store(Seconds, std::memory_order_relaxed);
 	}
 
 	/**
@@ -834,31 +870,28 @@ private:
 	static CORE_API bool bUseFixedTimeStep;
 
 	/** Holds time step if a fixed delta time is wanted. */
-	static CORE_API double FixedDeltaTime;
+	static CORE_API std::atomic<double> FixedDeltaTime;
 
 	/** Holds current time. */
-	static CORE_API double CurrentTime;
+	static CORE_API std::atomic<double> CurrentTime;
 
 	/** Holds previous value of CurrentTime. */
-	static CORE_API double LastTime;
+	static CORE_API std::atomic<double> LastTime;
 
 	/** Holds current delta time in seconds. */
-	static CORE_API double DeltaTime;
+	static CORE_API std::atomic<double> DeltaTime;
 
 	/** Holds time we spent sleeping in UpdateTimeAndHandleMaxTickRate() if our frame time was smaller than one allowed by target FPS. */
-	static CORE_API double IdleTime;
+	static CORE_API std::atomic<double> IdleTime;
 
 	/** Holds the amount of IdleTime that was LONGER than we tried to sleep. The OS can't sleep the exact amount of time, so this measures that overshoot. */
-	static CORE_API double IdleTimeOvershoot;
+	static CORE_API std::atomic<double> IdleTimeOvershoot;
 
 	/** Holds overall game time. */
-	static CORE_API double GameTime;
+	static CORE_API std::atomic<double> GameTime;
 
 	/** Holds the current frame time and framerate. */
 	static CORE_API TOptional<FQualifiedFrameTime> CurrentFrameTime;
-
-	/** Holds if we should generate a drop frame timecode when the frame rate does support it. */
-	static CORE_API bool bUseDropFrameFormatWhenSupported;
 
 	/** Use to affect the app volume when it loses focus */
 	static CORE_API float VolumeMultiplier;

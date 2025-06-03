@@ -54,11 +54,14 @@ namespace UE::Net::Private
 	
 	EActorNetSpawnInfoFlags GetSpawnInfoFlags()
 	{
+		// Disable performance warnings on FindConsoleVariable. We we call it once per NetActorFactory that is created, but in tests this can be thousands of times.
+		constexpr bool bWarnOnFrequentFindCVar = false;
+
 		// Init spawninfo flags from CVARs
 		EActorNetSpawnInfoFlags Flags = EActorNetSpawnInfoFlags::None;
 		{
 			bool bQuantizeActorScaleOnSpawn = false;
-			IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("net.QuantizeActorScaleOnSpawn"));
+			IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("net.QuantizeActorScaleOnSpawn"), bWarnOnFrequentFindCVar);
 			if (ensure(CVar))
 			{
 				bQuantizeActorScaleOnSpawn = CVar->GetBool();
@@ -68,7 +71,7 @@ namespace UE::Net::Private
 
 		{
 			bool bQuantizeActorLocationOnSpawn = true;
-			IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("net.QuantizeActorLocationOnSpawn"));
+			IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("net.QuantizeActorLocationOnSpawn"), bWarnOnFrequentFindCVar);
 			if (ensure(CVar))
 			{
 				bQuantizeActorLocationOnSpawn = CVar->GetBool();
@@ -78,7 +81,7 @@ namespace UE::Net::Private
 
 		{
 			bool bQuantizeActorVelocityOnSpawn = true;
-			IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("net.QuantizeActorVelocityOnSpawn"));
+			IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("net.QuantizeActorVelocityOnSpawn"), bWarnOnFrequentFindCVar);
 			if (ensure(CVar))
 			{
 				bQuantizeActorVelocityOnSpawn = CVar->GetBool();
@@ -220,6 +223,7 @@ TUniquePtr<UE::Net::FNetObjectCreationHeader> UNetActorFactory::CreateAndFillHea
 		// Fill in Header
 		Header->ArchetypeReference = ActorBridge->GetOrCreateObjectReference(Archetype);
 		Header->bUsePersistentLevel = (UE::Net::Private::SerializeNewActorOverrideLevel == 0) || (ActorBridge->GetNetDriver()->GetWorld()->PersistentLevel == ActorLevel);
+		Header->bIsPreRegistered = ActorBridge->IsNetRefHandlePreRegistered(Handle);
 
 		if (!Header->bUsePersistentLevel)
 		{
@@ -362,8 +366,28 @@ UNetObjectFactory::FInstantiateResult UNetActorFactory::InstantiateReplicatedObj
 		return Result;
 	}
 
-	// For dynamic actors, spawn a new actor using the provided information
+	// For dynamic actors, spawn a new actor using the provided information, or find a pre-registered actor
 	const FDynamicActorNetCreationHeader* DynamicHeader = static_cast<const FDynamicActorNetCreationHeader*>(Header);
+
+	// If pre-registered, look for existing instance.
+	if (DynamicHeader->bIsPreRegistered)
+	{
+		UObject* FoundObject = Bridge->GetPreRegisteredObject(Context.Handle);
+		if (!FoundObject)
+		{
+			UE_LOG(LogIris, Error, TEXT("UNetActorFactory::InstantiateReplicatedObjectFromHeader Unable to find pre-registered actor: %s"), *Context.Handle.ToString());
+			return FInstantiateResult();
+		}
+
+		FInstantiateResult Result{ .Instance = FoundObject };
+
+		if (NetDriver->ShouldClientDestroyActor(Cast<AActor>(FoundObject)))
+		{
+			Result.Flags |= EReplicationBridgeCreateNetRefHandleResultFlags::AllowDestroyInstanceFromRemote;
+		}
+
+		return Result;
+	}
 
 	// Find archetype
 	AActor* Archetype = Cast<AActor>(Bridge->ResolveObjectReference(DynamicHeader->ArchetypeReference, Context.ResolveContext));
@@ -475,7 +499,62 @@ void UNetActorFactory::PostInit(const FPostInitContext& Context)
 	if (Context.Handle.IsDynamic())
 	{
 		AActor* Actor = CastChecked<AActor>(Context.Instance);
+		LLM_SCOPE_BYNAME(TEXT("UObject/NetworkPostInit"));
+		LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Actor->GetPackage(), ELLMTagSet::Assets);
+		LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Actor->GetClass(), ELLMTagSet::AssetClasses);
+		UE_TRACE_METADATA_SCOPE_ASSET(Actor, Actor->GetClass());
 		Actor->PostNetInit();
+	}
+}
+
+void UNetActorFactory::SubObjectCreatedFromReplication(UE::Net::FNetRefHandle RootObject, UE::Net::FNetRefHandle SubObjectCreated)
+{
+	AActor* RootActor = Cast<AActor>(Bridge->GetReplicatedObject(RootObject));
+	UObject* SubObject = Bridge->GetReplicatedObject(SubObjectCreated);
+	if (IsValid(RootActor) && IsValid(SubObject))
+	{
+		RootActor->OnSubobjectCreatedFromReplication(SubObject);
+	}
+}
+
+void UNetActorFactory::DestroyReplicatedObject(const FDestroyedContext& Context)
+{
+	UEngineReplicationBridge* ActorBridge = CastChecked<UEngineReplicationBridge>(Bridge);
+	UNetDriver* NetDriver = ActorBridge->GetNetDriver();
+
+	if (AActor* Actor = Cast<AActor>(Context.DestroyedInstance))
+	{
+		if ((Context.DestroyReason == EReplicationBridgeDestroyInstanceReason::TearOff) && !NetDriver->ShouldClientDestroyTearOffActors())
+		{
+			NetDriver->ClientSetActorTornOff(Actor);
+		}
+		else if (EnumHasAnyFlags(Context.DestroyFlags, EReplicationBridgeDestroyInstanceFlags::AllowDestroyInstanceFromRemote))
+		{
+			// Note that subobjects have already been detached by the ReplicationBridge
+			Actor->PreDestroyFromReplication();
+			Actor->Destroy(true);
+		}
+	}	
+}
+
+void UNetActorFactory::GetWorldInfo(const FWorldInfoContext& Context, FWorldInfoData& OutData)
+{
+	using namespace UE::Net;
+
+	const AActor* Actor = Cast<AActor>(Context.Instance);
+	if (!Actor)
+	{
+		ensureMsgf(Actor, TEXT("UNetActorFactory::GetWorldInfo received invalid replicated instance: %s | NetRefHandle: %s"), *GetNameSafe(Context.Instance), *Context.Handle.ToString());
+		return;
+	}
+	
+	if (EnumHasAnyFlags(Context.InfoRequested, EWorldInfoRequested::Location))
+	{
+		OutData.WorldLocation = Actor->GetActorLocation();
+	}
+	if (EnumHasAnyFlags(Context.InfoRequested, EWorldInfoRequested::CullDistance))
+	{
+		OutData.CullDistance = Actor->GetNetCullDistanceSquared() > 0.0f ? FMath::Sqrt(Actor->GetNetCullDistanceSquared()) : 0.0f;
 	}
 }
 
@@ -564,6 +643,8 @@ bool FDynamicActorNetCreationHeader::Serialize(const FCreationHeaderContext& Con
 	static constexpr float RotationEpsilon = 0.001f;
 	WriteRotator(Writer, SpawnInfo.Rotation, DefaultSpawnInfo.Rotation, RotationEpsilon);
 
+	Writer->WriteBool(bIsPreRegistered);
+
 	if (Writer->WriteBool(CustomCreationDataBitCount > 0))
 	{
 		Writer->WriteBits(CustomCreationDataBitCount - 1U, 16U);
@@ -595,6 +676,8 @@ bool FDynamicActorNetCreationHeader::Deserialize(const FCreationHeaderContext& C
 
 	ReadRotator(Reader, SpawnInfo.Rotation, DefaultSpawnInfo.Rotation);
 	
+	bIsPreRegistered = Reader->ReadBool();
+
 	if (Reader->ReadBool())
 	{
 		CustomCreationDataBitCount = 1U + Reader->ReadBits(16U);

@@ -69,6 +69,11 @@ inline void TryBulkSerializeManagedArray(Chaos::FChaosArchive& Ar, TArray<uint8>
 	Array.BulkSerialize(Ar);
 }
 
+inline void TryBulkSerializeManagedArray(Chaos::FChaosArchive& Ar, TArray<FUintVector2>& Array)
+{
+	Array.BulkSerialize(Ar);
+}
+
 inline void TryBulkSerializeManagedArray(Chaos::FChaosArchive& Ar, TArray<FIntVector2>& Array)
 {
 	Array.BulkSerialize(Ar);
@@ -1296,7 +1301,7 @@ public:
 
 			for (int32 StaleEntry : OldSet)
 			{
-				const int32 NewEntry = StaleEntry - Offsets[StaleEntry];
+				const int32 NewEntry = StaleEntry >= 0 ? StaleEntry - Offsets[StaleEntry] : StaleEntry;	//only remap if valid
 				NewSet.Add(NewEntry);
 			}
 		}

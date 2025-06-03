@@ -12,6 +12,7 @@
 #include "WidgetFocusUtils.h"
 #include "Curves/RealCurve.h"
 #include "Curves/RichCurve.h"
+#include "Filters/PromotedFilterCommandBinder.h"
 #include "HAL/Platform.h"
 #include "Input/Reply.h"
 #include "Internationalization/Text.h"
@@ -31,6 +32,8 @@
 class FCurveEditor;
 class FExtender;
 class FTabManager;
+class FToolBarBuilder;
+class FMenuBuilder;
 class FUICommandList;
 class IDetailsView;
 class IGraphEditorView;
@@ -47,6 +50,7 @@ struct FCurveEditorDelayedDrag;
 struct FCurveEditorEditObjectContainer;
 struct FCurveEditorToolID;
 struct FKeyEvent;
+namespace UE::CurveEditor { class FPromotedFilterContainer; }
 
 /**
  * Curve editor widget that reflects the state of an FCurveEditor
@@ -179,6 +183,9 @@ class CURVEEDITOR_API SCurveEditorPanel : public SCompoundWidget
 	/** Enable/disable pending focus */
 	void EnablePendingFocusOnHovering(const bool InEnabled);
 	
+	/** Broadcasts after the curve views have been rebuilt (by RebuildCurveViews). */
+	FSimpleMulticastDelegate& OnPostRebuildCurveViews() { return OnPostRebuildCurveViewsDelegate; }
+
 private:
 	// SWidget Interface
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
@@ -190,16 +197,56 @@ private:
 	virtual void OnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
     virtual void OnMouseLeave(const FPointerEvent& MouseEvent) override;
 
+	/** @return Extender combining all ICurveEditorModule::GetAllToolBarMenuExtenders and the owning FCurveEditor's ICurveEditorExtensions. */
+	TSharedPtr<FExtender> CombineEditorExtensions() const;
+	/** Adds all base curve editor UI elements to ToolbarBuilder. */
+	void BuildToolbar(FToolBarBuilder& InToolBarBuilder, TSharedPtr<FExtender> InBaseExtender);
+
 	TSharedRef<SWidget> MakeTimeSnapMenu();
 	FText GetTimeSnapMenuTooltip() const;
 
 	TSharedRef<SWidget> MakeGridSpacingMenu();
 	TSharedRef<SWidget> MakeAxisSnapMenu();
-	TSharedRef<SWidget> MakeViewModeMenu();
+
+	/* Curve Flip make menu function and settings */
+	TSharedRef<SWidget> MakeFlipCurveMenu(FCurveEditor::ECurveFlipDirection Direction);
 
 	bool IsInlineEditPanelEditable() const;
 	EVisibility ShouldInstructionOverlayBeVisible() const;
 
+private:
+	
+	TSharedRef<SWidget> MakeToolsComboMenu(TSharedPtr<FExtender> InExtender);
+	FText GetCurrentToolLabel() const;
+	FText GetCurrentToolDescription() const;
+	FSlateIcon GetCurrentToolIcon() const;
+	
+private:
+	
+	// Tangent mode toolbar combo button
+	TSharedRef<SWidget> MakeTangentModeMenu();
+	FText GetTangentModeLabel() const;
+	FText GetTangentModeTooltip() const;
+	FSlateIcon GetTangentModeIcon() const;
+	bool IsTangentModeComboEnabled() const;
+	
+	enum class ETangentModeComboState : uint8
+	{
+		NoSelection,
+
+		// All keys in selection share the following mode:
+		Constant,
+		Linear,
+		CubicAuto,
+		CubicSmartAuto,
+		CubicUser,
+		CubicBreak,
+
+		// The keys are mixed
+		Mixed
+	};
+	ETangentModeComboState DetermineTangentMode() const;
+	
 private:
 
 	/**
@@ -213,21 +260,24 @@ private:
 	void UpdateCommonCurveInfo();
 
 	/** Creates the drop-down list you see when changing Curve View options. */
-	TSharedRef<SWidget> MakeCurveEditorCurveViewOptionsMenu();
-	TSharedRef<SWidget> MakeCurveExtrapolationMenu(const bool bInPostExtrapolation);
+	TSharedRef<SWidget> MakeCurveEditorCurveViewOptionsMenu(TSharedPtr<FExtender> InExtender);
+	/** Creates the drop-down for changing curves on a whole. */
+	TSharedRef<SWidget> MakeCurvesMenu(TSharedPtr<FExtender> InExtender);
+	void AddPreInfinityToMenu(FMenuBuilder& InMenuBuilder);
+	void AddPostInfinityToMenu(FMenuBuilder& InMenuBuilder);
 	FSlateIcon GetCurveExtrapolationPreIcon() const;
 	FSlateIcon GetCurveExtrapolationPostIcon() const;
 
 	/** Creates the Curve Editor Filter UI and pre-populates it with the specified class. */
 	void ShowCurveFilterUI(TSubclassOf<UCurveEditorFilterBase> FilterClass);
-
+	
 private:
 
 	/**
 	 * Bind command mappings for this widget
 	 */
 	void BindCommands();
-
+	
 	/**
 	 * Assign new attributes to the currently selected keys
 	 */
@@ -356,6 +406,9 @@ private:
 	/** Command list for widget specific command bindings */
 	TSharedPtr<FUICommandList> CommandList;
 
+	/** Binds commands from FPromotedFilterContainer so the filters surfaced from SCurveEditorFilterPanel show up in the toolbar. */
+	TUniquePtr<UE::CurveEditor::FPromotedFilterCommandBinder> ToolbarPromotedFilterBinder;
+
 	/** Cached serial number from the curve editor selection. Used to update edit UIs when the selection changes. */
 	uint32 CachedSelectionSerialNumber;
 
@@ -379,6 +432,9 @@ private:
 
 	/** The last set View Mode for this UI. */
 	ECurveEditorViewID DefaultViewID;
+
+	/** Broadcasts after the curve views have been rebuilt (by RebuildCurveViews). */
+	FSimpleMulticastDelegate OnPostRebuildCurveViewsDelegate;
 
 	TMultiMap<ECurveEditorViewID, TSharedRef<SCurveEditorView>> FreeViewsByType;
 

@@ -6,10 +6,26 @@
 
 #include "PCGCommon.generated.h"
 
+#define UE_API PCG_API
+
 using FPCGTaskId = uint64;
 static const FPCGTaskId InvalidPCGTaskId = (uint64)-1;
 
 using FPCGPinId = uint64;
+
+class IPCGElement;
+class IPCGGraphExecutionSource;
+class UPCGComponent;
+class UPCGGraph;
+struct FPCGContext;
+struct FPCGStack;
+struct FPCGStackContext;
+
+namespace PCGLog
+{
+	/** Returns the component's owner name. In the case of commandlets, owner full object path will be returned. */
+	FString GetExecutionSourceName(const IPCGGraphExecutionSource* InExecutionSource, bool bUseLabel = false, FString InDefaultName = TEXT("MISSINGOWNER"));
+}
 
 namespace PCGPinIdHelpers
 {
@@ -35,8 +51,38 @@ namespace PCGPinIdHelpers
 	uint64 GetPinIndexFromPinId(FPCGPinId PinId);
 }
 
+namespace PCGPointCustomPropertyNames
+{
+	bool IsCustomPropertyName(FName Name);
+
+	const FName ExtentsName = TEXT("Extents");
+	const FName LocalCenterName = TEXT("LocalCenter");
+	const FName PositionName = TEXT("Position");
+	const FName RotationName = TEXT("Rotation");
+	const FName ScaleName = TEXT("Scale");
+	const FName LocalSizeName = TEXT("LocalSize");
+	const FName ScaledLocalSizeName = TEXT("ScaledLocalSize");
+}
+
+// Value names need to match EPCGPointProperties
 UENUM(meta = (Bitflags))
-enum class EPCGChangeType : uint8
+enum class EPCGPointNativeProperties : uint32
+{
+	None = 0 UMETA(Hidden),
+	Transform = 1 << 0,
+	Density = 1 << 1,
+	BoundsMin = 1 << 2,
+	BoundsMax = 1 << 3,
+	Color = 1 << 4,
+	Steepness = 1 << 5,
+	Seed = 1 << 6,
+	MetadataEntry = 1 << 7,
+	All = Transform | Density | BoundsMin | BoundsMax | Color | Steepness | Seed | MetadataEntry,
+};
+ENUM_CLASS_FLAGS(EPCGPointNativeProperties);
+
+UENUM(meta = (Bitflags))
+enum class EPCGChangeType : uint32
 {
 	None = 0,
 	Cosmetic = 1 << 0,
@@ -49,6 +95,8 @@ enum class EPCGChangeType : uint8
 	GenerationGrid = 1 << 6,
 	/** Change to any shader source code. */
 	ShaderSource = 1 << 7,
+	/** Changes in the graph customization that will impact the editor. */
+	GraphCustomization = 1 << 8,
 };
 ENUM_CLASS_FLAGS(EPCGChangeType);
 
@@ -70,12 +118,16 @@ enum class EPCGDataType : uint32
 	Landscape = 1 << 4,
 	Texture = 1 << 5,
 	RenderTarget = 1 << 6,
-	BaseTexture = Texture | RenderTarget UMETA(Hidden),
-	Surface = Landscape | BaseTexture,
+	// VirtualTexture is not a subtype of BaseTexture because they share no common functionality, particularly with respect to sampling.
+	VirtualTexture = 1 << 12,
+	BaseTexture = Texture | RenderTarget UMETA(Tooltip = "Common base type for both textures and render targets."),
+	Surface = Landscape | BaseTexture | VirtualTexture,
 
 	Volume = 1 << 7,
 	Primitive = 1 << 8,
 	DynamicMesh = 1 << 10,
+
+	StaticMeshResource = 1 << 11,
 
 	/** Simple concrete data. */
 	Concrete = Point | PolyLine | Surface | Volume | Primitive | DynamicMesh,
@@ -86,10 +138,16 @@ enum class EPCGDataType : uint32
 	/** Combinations of concrete data and/or boolean operations. */
 	Spatial = Composite | Concrete,
 
+	/** Data that represent resources/assets. */
+	Resource = StaticMeshResource UMETA(Hidden),
+
+	/** Proxy for data that was created on the GPU and not necessarily read back to CPU. */
+	ProxyForGPU = 1 << 26 UMETA(Hidden),
+
 	Param = 1 << 27 UMETA(DisplayName = "Attribute Set"),
 
 	// Combination of Param and Point, necessary for named-based serialization of enums.
-	PointOrParam = Point | Param,
+	PointOrParam = Point | Param UMETA(DisplayName = "Point or Attribute Set"),
 
 	Settings = 1 << 28 UMETA(Hidden),
 	Other = 1 << 29,
@@ -109,6 +167,7 @@ enum class EPCGExclusiveDataType : uint8
 	Landscape,
 	Texture,
 	RenderTarget,
+	VirtualTexture,
 	BaseTexture UMETA(Hidden),
 	Surface,
 	Volume,
@@ -120,16 +179,35 @@ enum class EPCGExclusiveDataType : uint8
 	Settings UMETA(Hidden),
 	Other,
 	Any,
-	PointOrParam,
-	DynamicMesh
+	PointOrParam UMETA(DisplayName = "Point or Attribute Set"),
+	DynamicMesh,
+	StaticMeshResource,
+	Resource UMETA(Hidden)
 };
+
+UENUM(meta=(DisplayName="PCG Container Type"))
+enum class EPCGContainerType : uint8
+{
+	Element = 0,
+	None = Element,
+	Array,
+	Map,
+	Set
+};
+
+namespace PCGValueConstants
+{
+	constexpr int32 DefaultSeed = 42;
+}
 
 namespace PCGPinConstants
 {
 	const FName DefaultInputLabel = TEXT("In");
 	const FName DefaultOutputLabel = TEXT("Out");
 	const FName DefaultParamsLabel = TEXT("Overrides");
+	UE_DEPRECATED(5.6, "Please use 'DefaultExecutionDependencyLabel' instead.")
 	const FName DefaultDependencyOnlyLabel = TEXT("Dependency Only");
+	const FName DefaultExecutionDependencyLabel = TEXT("Execution Dependency");
 
 	const FName DefaultInFilterLabel = TEXT("InsideFilter");
 	const FName DefaultOutFilterLabel = TEXT("OutsideFilter");
@@ -144,7 +222,14 @@ namespace Icons
 	const FName LoopPinIcon = TEXT("GraphEditor.Macro.Loop_16x");
 	const FName FeedbackPinIcon = TEXT("GraphEditor.GetSequenceBinding");
 }
+
+#if WITH_EDITOR
+namespace Tooltips
+{
+	const FText ExecutionDependencyTooltip = NSLOCTEXT("PCGCommon", "ExecutionDependencyPinTooltip", "Data passed to this pin will be used to order execution but will otherwise not contribute to the results of this node.");
 }
+#endif // WITH_EDITOR
+} // namespace PCGPinConstants
 
 namespace PCGNodeConstants
 {
@@ -163,6 +248,7 @@ namespace PCGObjectMetadata
 	const FName OverrideAliases = TEXT("PCG_OverrideAliases");
 	const FName DiscardPropertySelection = TEXT("PCG_DiscardPropertySelection");
 	const FName DiscardExtraSelection = TEXT("PCG_DiscardExtraSelection");
+	const FName EnumMetadataDomain = TEXT("PCG_MetadataDomain");
 
 	// Metadata usable in UPROPERTY for customizing the behavior when displaying the property in a property panel or graph node
 	enum
@@ -181,6 +267,13 @@ namespace PCGObjectMetadata
 
 		/// [PropertyMetadata] For FPCGAttributePropertySelector, won't display the extra property items in the dropdown
 		PCG_DiscardExtraSelection,
+	};
+
+	// Metadata usable in UENUM for customizing the entry in the attribute property selector
+	enum
+	{
+		/// [EnumMetadata] Specify the domain for this entry.
+		PCG_MetadataDomain
 	};
 }
 
@@ -202,7 +295,11 @@ namespace PCGSystemSwitches
 	extern PCG_API TAutoConsoleVariable<bool> CVarPausePCGExecution;
 	extern TAutoConsoleVariable<bool> CVarGlobalDisableRefresh;
 	extern TAutoConsoleVariable<bool> CVarDirtyLoadAsPreviewOnLoad;
+	extern TAutoConsoleVariable<bool> CVarForceDynamicGraphDispatch;
 #endif
+
+	extern PCG_API TAutoConsoleVariable<bool> CVarReleaseTransientResourcesEarly;
+	extern PCG_API TAutoConsoleVariable<bool> CVarPCGDebugDrawGeneratedCells;
 }
 
 /** Describes space referential for operations that create data */
@@ -299,16 +396,16 @@ enum class EPCGEditorDirtyMode : uint8
 };
 
 USTRUCT(BlueprintType)
-struct PCG_API FPCGRuntimeGenerationRadii
+struct FPCGRuntimeGenerationRadii
 {
 	GENERATED_BODY()
 
 public:
 	/** Get the runtime generation radius for the given grid size. */
-	double GetGenerationRadiusFromGrid(EPCGHiGenGrid Grid) const;
+	UE_API double GetGenerationRadiusFromGrid(EPCGHiGenGrid Grid) const;
 
 	/** Compute the runtime cleanup radius for the given grid size. */
-	double GetCleanupRadiusFromGrid(EPCGHiGenGrid Grid) const;
+	UE_API double GetCleanupRadiusFromGrid(EPCGHiGenGrid Grid) const;
 
 	static constexpr double DefaultGenerationRadiusMultiplier = 2.0;
 	static constexpr double DefaultCleanupRadiusMultiplier = 1.1;
@@ -435,6 +532,125 @@ enum class EPCGGenerationStatus : uint8
 	Aborted
 };
 
+using FPCGElementPtr = TSharedPtr<IPCGElement, ESPMode::ThreadSafe>;
+
+struct FPCGScheduleGraphParams
+{
+	FPCGScheduleGraphParams(
+		UPCGGraph* InGraph,
+		IPCGGraphExecutionSource* InExecutionSource,
+		FPCGElementPtr InPreGraphElement,
+		FPCGElementPtr InInputElement,
+		TArray<FPCGTaskId> InExternalDependencies,
+		const FPCGStack* InFromStack,
+		bool bInAllowHierarchicalGeneration)
+		: Graph(InGraph)
+		, ExecutionSource(InExecutionSource)
+		, PreGraphElement(InPreGraphElement)
+		, InputElement(InInputElement)
+		, ExternalDependencies(MoveTemp(InExternalDependencies))
+		, FromStack(InFromStack)
+		, bAllowHierarchicalGeneration(bInAllowHierarchicalGeneration)
+	{
+	}
+
+	// Graph to execute
+	UPCGGraph* Graph = nullptr;
+
+	// PCG execution source associated with this task. Can be null.
+	IPCGGraphExecutionSource* ExecutionSource = nullptr;
+
+	// First task to run.
+	FPCGElementPtr PreGraphElement;
+
+	// Task to run as an input to the provided graph.
+	FPCGElementPtr InputElement;
+	
+	// PreGraph Task dependencies (will wait on those to finish before executing anything).
+	TArray<FPCGTaskId> ExternalDependencies;
+	
+	// When scheduling sub-graphs, this is the parent execution stack.
+	const FPCGStack* FromStack;
+	
+	// If graph is allowed to use hierarchical generation.
+	bool bAllowHierarchicalGeneration = true;
+};
+
+struct FPCGScheduleGenericParams
+{
+	FPCGScheduleGenericParams(TFunction<bool(FPCGContext*)> InOperation, IPCGGraphExecutionSource* InExecutionSource)
+		: Operation(MoveTemp(InOperation)), ExecutionSource(InExecutionSource)
+	{
+	}
+
+	FPCGScheduleGenericParams(
+		TFunction<bool(FPCGContext*)> InOperation, 
+		IPCGGraphExecutionSource* InExecutionSource, 
+		const TArray<FPCGTaskId>& InExecutionDependencies, 
+		const TArray<FPCGTaskId>& InDataDependencies, 
+		bool bInSupportBasePointDataInput)
+		: Operation(MoveTemp(InOperation))
+		, ExecutionSource(InExecutionSource)
+		, ExecutionDependencies(InExecutionDependencies)
+		, DataDependencies(InDataDependencies)
+		, bSupportBasePointDataInput(bInSupportBasePointDataInput)
+	{
+	}
+		
+	FPCGScheduleGenericParams(
+		TFunction<bool(FPCGContext*)> InOperation, 
+		TFunction<void(FPCGContext*)> InAbortOperation, 
+		IPCGGraphExecutionSource* InExecutionSource,
+		const TArray<FPCGTaskId>& InExecutionDependencies, 
+		const TArray<FPCGTaskId>& InDataDependencies = {}, 
+		bool bInSupportBasePointDataInput = false)
+		: Operation(MoveTemp(InOperation))
+		, ExecutionSource(InExecutionSource)
+		, AbortOperation(MoveTemp(InAbortOperation))
+		, ExecutionDependencies(InExecutionDependencies)
+		, DataDependencies(InDataDependencies)
+		, bSupportBasePointDataInput(bInSupportBasePointDataInput)
+	{
+	}
+
+	// Callback that takes a Context as argument and returns true if the task is done, false otherwise
+	TFunction<bool(FPCGContext*)> Operation;
+
+	// PCG execution source associated with this task. Can be null.
+	IPCGGraphExecutionSource* ExecutionSource = nullptr;
+
+	// Callback that is called if the task is aborted (cancelled) before fully executed.
+	TFunction<void(FPCGContext*)> AbortOperation;
+
+	// Task will wait on these tasks to execute and won't take their output data as input.
+	TArray<FPCGTaskId> ExecutionDependencies;
+
+	// Task will wait on these tasks to execute and will take their output data as input.
+	TArray<FPCGTaskId> DataDependencies;
+
+	// When true, generic element will not convert input to UPCGPointData, this is false by default to preserver backward compatibility.
+	bool bSupportBasePointDataInput = false;
+
+	// When false, generic element can be executed outside of the game thread.
+	bool bCanExecuteOnlyOnMainThread = true;
+};
+
+/** A handle to a call stack which holds onto the stack memory. */
+struct FPCGStackHandle
+{
+	FPCGStackHandle() = default;
+	UE_API FPCGStackHandle(TSharedPtr<const FPCGStackContext> InStackContext, int32 InStackIndex);
+
+	UE_API bool IsValid() const;
+
+	UE_API const FPCGStack* GetStack() const;
+
+private:
+	TSharedPtr<const FPCGStackContext> StackContext;
+
+	int32 StackIndex = INDEX_NONE;
+};
+
 // Enable to debug if some PCG Elements are creating some data that should be pre-created by the graph PreGraph element
 #define PCG_EXECUTION_CACHE_VALIDATION_ENABLED 0
 
@@ -451,3 +667,5 @@ enum class EPCGGenerationStatus : uint8
 #define PCG_EXECUTION_CACHE_VALIDATION_CHECK(PCGComponent)
 
 #endif // PCG_EXECUTION_CACHE_VALIDATION_ENABLED
+
+#undef UE_API

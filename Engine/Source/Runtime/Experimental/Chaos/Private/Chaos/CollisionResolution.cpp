@@ -79,6 +79,9 @@ FAutoConsoleVariableRef CVarChaosCollisionAABBBoundsCheck(TEXT("p.Chaos.Collisio
 bool bChaos_Collision_ShapesArrayMode = true;
 FAutoConsoleVariableRef CVarChaos_Collision_ShapesArrayMode(TEXT("p.Chaos.Collision.ShapesArrayMode"), bChaos_Collision_ShapesArrayMode, TEXT(""));
 
+bool bChaosCCDResetTOIFix = true;
+FAutoConsoleVariableRef CVarChaos_Collision_ResetTOIFix(TEXT("p.Chaos.Bugs.ResetTOIFix"), bChaosCCDResetTOIFix, TEXT(""));
+
 namespace Chaos
 {
 	namespace Collisions
@@ -214,9 +217,9 @@ namespace Chaos
 			{
 				return Implicit0->template GetObject<const TImplicitObjectInstanced<FCapsule>>()->GetInstancedObject();
 			}
-			else if (Implicit0OuterType == TImplicitObjectInstanced<TSphere<FReal, 3>>::StaticType())
+			else if (Implicit0OuterType == TImplicitObjectInstanced<FSphere>::StaticType())
 			{
-				return Implicit0->template GetObject<const TImplicitObjectInstanced<TSphere<FReal, 3>>>()->GetInstancedObject();
+				return Implicit0->template GetObject<const TImplicitObjectInstanced<FSphere>>()->GetInstancedObject();
 			}
 			else if (Implicit0OuterType == TImplicitObjectInstanced<FConvex>::StaticType())
 			{
@@ -499,7 +502,7 @@ namespace Chaos
 		// Sphere - Sphere
 		//
 
-		void UpdateSphereSphereConstraint(const TSphere<FReal, 3>& Sphere1, const FRigidTransform3& Sphere1Transform, const TSphere<FReal, 3>& Sphere2, const FRigidTransform3& Sphere2Transform, const FReal Dt, FPBDCollisionConstraint& Constraint)
+		void UpdateSphereSphereConstraint(const FSphere& Sphere1, const FRigidTransform3& Sphere1Transform, const FSphere& Sphere2, const FRigidTransform3& Sphere2Transform, const FReal Dt, FPBDCollisionConstraint& Constraint)
 		{
 			if (Constraint.GetUseManifold())
 			{
@@ -507,7 +510,7 @@ namespace Chaos
 			}
 			else
 			{
-				UpdateContactPoint(Constraint, SphereSphereContactPoint(Sphere1, Sphere1Transform, Sphere2, Sphere2Transform, Constraint.GetCullDistance()), Dt);
+				UpdateContactPoint(Constraint, SphereSphereContactPoint(Sphere1, Sphere1Transform, Sphere2, Sphere2Transform, Constraint.GetCullDistancef()), Dt);
 			}
 		}
 
@@ -515,7 +518,7 @@ namespace Chaos
 		// Sphere - HeightField
 		//
 
-		void UpdateSphereHeightFieldConstraint(const TSphere<FReal, 3>& A, const FRigidTransform3& ATransform, const FHeightField& B, const FRigidTransform3& BTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
+		void UpdateSphereHeightFieldConstraint(const FSphere& A, const FRigidTransform3& ATransform, const FHeightField& B, const FRigidTransform3& BTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
 		{
 			if (Constraint.GetUseManifold())
 			{
@@ -527,7 +530,7 @@ namespace Chaos
 			}
 		}
 
-		void UpdateSphereHeightFieldConstraintSwept(TGeometryParticleHandle<FReal, 3>* Particle0, const TSphere<FReal, 3>& A, const FRigidTransform3& ATransform, const FHeightField& B, const FRigidTransform3& BTransform, const FVec3& Dir, const FReal Length, const FReal Dt, FPBDCollisionConstraint& Constraint)
+		void UpdateSphereHeightFieldConstraintSwept(TGeometryParticleHandle<FReal, 3>* Particle0, const FSphere& A, const FRigidTransform3& ATransform, const FHeightField& B, const FRigidTransform3& BTransform, const FVec3& Dir, const FReal Length, const FReal Dt, FPBDCollisionConstraint& Constraint)
 		{
 			FReal TOI = FPBDCollisionConstraint::MaxTOI;
 			UpdateContactPointNoCull(Constraint, GJKImplicitSweptContactPoint(A, ATransform, B, BTransform, Dir, Length, Constraint.GetCCDEnablePenetration(), Constraint.GetCCDTargetPenetration(), TOI), Dt, CCDNoCullAllShapePairs);
@@ -538,7 +541,7 @@ namespace Chaos
 		//  Sphere-Plane
 		//
 
-		void UpdateSpherePlaneConstraint(const TSphere<FReal, 3>& Sphere, const FRigidTransform3& SphereTransform, const TPlane<FReal, 3>& Plane, const FRigidTransform3& PlaneTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
+		void UpdateSpherePlaneConstraint(const FSphere& Sphere, const FRigidTransform3& SphereTransform, const TPlane<FReal, 3>& Plane, const FRigidTransform3& PlaneTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
 		{
 			if (Constraint.GetUseManifold())
 			{
@@ -555,7 +558,7 @@ namespace Chaos
 		//
 
 
-		void UpdateSphereBoxConstraint(const TSphere<FReal, 3>& Sphere, const FRigidTransform3& SphereTransform, const FImplicitBox3& Box, const FRigidTransform3& BoxTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
+		void UpdateSphereBoxConstraint(const FSphere& Sphere, const FRigidTransform3& SphereTransform, const FImplicitBox3& Box, const FRigidTransform3& BoxTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
 		{
 			if (Constraint.GetUseManifold())
 			{
@@ -572,7 +575,7 @@ namespace Chaos
 		//
 
 
-		void UpdateSphereCapsuleConstraint(const TSphere<FReal, 3>& A, const FRigidTransform3& ATransform, const FCapsule& B, const FRigidTransform3& BTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
+		void UpdateSphereCapsuleConstraint(const FSphere& A, const FRigidTransform3& ATransform, const FCapsule& B, const FRigidTransform3& BTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
 		{
 			if (Constraint.GetUseManifold())
 			{
@@ -588,7 +591,7 @@ namespace Chaos
 		// Sphere-Convex
 		//
 
-		void UpdateSphereConvexConstraint(const TSphere<FReal, 3>& A, const FRigidTransform3& ATransform, const FImplicitObject3& B, const FRigidTransform3& BTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
+		void UpdateSphereConvexConstraint(const FSphere& A, const FRigidTransform3& ATransform, const FImplicitObject3& B, const FRigidTransform3& BTransform, const FReal Dt, FPBDCollisionConstraint& Constraint)
 		{
 			if (Constraint.GetUseManifold())
 			{
@@ -605,7 +608,7 @@ namespace Chaos
 		//
 
 		template <typename TriMeshType>
-		void UpdateSphereTriangleMeshConstraint(const TSphere<FReal, 3>& Sphere0, const FRigidTransform3& WorldTransform0, const TriMeshType& TriangleMesh1, const FRigidTransform3& WorldTransform1, const FReal Dt, FPBDCollisionConstraint& Constraint)
+		void UpdateSphereTriangleMeshConstraint(const FSphere& Sphere0, const FRigidTransform3& WorldTransform0, const TriMeshType& TriangleMesh1, const FRigidTransform3& WorldTransform1, const FReal Dt, FPBDCollisionConstraint& Constraint)
 		{
 			if (Constraint.GetUseManifold())
 			{
@@ -619,7 +622,7 @@ namespace Chaos
 		}
 
 		template<typename TriMeshType>
-		void UpdateSphereTriangleMeshConstraintSwept(TGeometryParticleHandle<FReal, 3>* Particle0, const TSphere<FReal, 3>& Sphere0, const FRigidTransform3& WorldTransform0, const TriMeshType& TriangleMesh1, const FRigidTransform3& WorldTransform1, const FVec3& Dir, const FReal Length, const FReal Dt, FPBDCollisionConstraint& Constraint)
+		void UpdateSphereTriangleMeshConstraintSwept(TGeometryParticleHandle<FReal, 3>* Particle0, const FSphere& Sphere0, const FRigidTransform3& WorldTransform0, const TriMeshType& TriangleMesh1, const FRigidTransform3& WorldTransform1, const FVec3& Dir, const FReal Length, const FReal Dt, FPBDCollisionConstraint& Constraint)
 		{
 			FReal TOI = FPBDCollisionConstraint::MaxTOI;
 			UpdateContactPointNoCull(Constraint, SphereTriangleMeshSweptContactPoint(Sphere0, WorldTransform0, TriangleMesh1, WorldTransform1, Dir, Length, Constraint.GetCCDEnablePenetration(), Constraint.GetCCDTargetPenetration(), TOI), Dt, CCDNoCullAllShapePairs);
@@ -929,35 +932,35 @@ namespace Chaos
 			switch (Constraint.GetShapesType())
 			{
 			case EContactShapesType::SphereSphere:
-				UpdateSphereSphereConstraint(*Implicit0.template GetObject<TSphere<FReal, 3>>(), WorldTransform0, *Implicit1.template GetObject<TSphere<FReal, 3>>(), WorldTransform1, Dt, Constraint);
+				UpdateSphereSphereConstraint(*Implicit0.template GetObject<FSphere>(), WorldTransform0, *Implicit1.template GetObject<FSphere>(), WorldTransform1, Dt, Constraint);
 				break;
 			case EContactShapesType::SphereCapsule:
-				UpdateSphereCapsuleConstraint(*Implicit0.template GetObject<TSphere<FReal, 3>>(), WorldTransform0, *Implicit1.template GetObject<FCapsule>(), WorldTransform1, Dt, Constraint);
+				UpdateSphereCapsuleConstraint(*Implicit0.template GetObject<FSphere>(), WorldTransform0, *Implicit1.template GetObject<FCapsule>(), WorldTransform1, Dt, Constraint);
 				break;
 			case EContactShapesType::SphereBox:
-				UpdateSphereBoxConstraint(*Implicit0.template GetObject<TSphere<FReal, 3>>(), WorldTransform0, *Implicit1.template GetObject<TBox<FReal, 3>>(), WorldTransform1, Dt, Constraint);
+				UpdateSphereBoxConstraint(*Implicit0.template GetObject<FSphere>(), WorldTransform0, *Implicit1.template GetObject<TBox<FReal, 3>>(), WorldTransform1, Dt, Constraint);
 				break;
 			case EContactShapesType::SphereConvex:
-				UpdateSphereConvexConstraint(*Implicit0.template GetObject<TSphere<FReal, 3>>(), WorldTransform0, Implicit1, WorldTransform1, Dt, Constraint);
+				UpdateSphereConvexConstraint(*Implicit0.template GetObject<FSphere>(), WorldTransform0, Implicit1, WorldTransform1, Dt, Constraint);
 				break;
 			case EContactShapesType::SphereTriMesh:
 				if (const TImplicitObjectScaled<FTriangleMeshImplicitObject>* ScaledTriMesh = Implicit1.template GetObject<const TImplicitObjectScaled<FTriangleMeshImplicitObject> >())
 				{
-					UpdateSphereTriangleMeshConstraint(*Implicit0.template GetObject<TSphere<FReal, 3>>(), WorldTransform0, *ScaledTriMesh, WorldTransform1, Dt, Constraint);
+					UpdateSphereTriangleMeshConstraint(*Implicit0.template GetObject<FSphere>(), WorldTransform0, *ScaledTriMesh, WorldTransform1, Dt, Constraint);
 					break;
 				}
 				else if (const FTriangleMeshImplicitObject* TriangleMeshImplicit = Implicit1.template GetObject<const FTriangleMeshImplicitObject>())
 				{
-					UpdateSphereTriangleMeshConstraint(*Implicit0.template GetObject<TSphere<FReal, 3>>(), WorldTransform0, *TriangleMeshImplicit, WorldTransform1, Dt, Constraint);
+					UpdateSphereTriangleMeshConstraint(*Implicit0.template GetObject<FSphere>(), WorldTransform0, *TriangleMeshImplicit, WorldTransform1, Dt, Constraint);
 					break;
 				}
 				ensure(false);
 				break;
 			case EContactShapesType::SphereHeightField:
-				UpdateSphereHeightFieldConstraint(*Implicit0.template GetObject<TSphere<FReal, 3>>(), WorldTransform0, *Implicit1.template GetObject< FHeightField >(), WorldTransform1, Dt, Constraint);
+				UpdateSphereHeightFieldConstraint(*Implicit0.template GetObject<FSphere>(), WorldTransform0, *Implicit1.template GetObject< FHeightField >(), WorldTransform1, Dt, Constraint);
 				break;
 			case EContactShapesType::SpherePlane:
-				UpdateSpherePlaneConstraint(*Implicit0.template GetObject<TSphere<FReal, 3>>(), WorldTransform0, *Implicit1.template GetObject<TPlane<FReal, 3>>(), WorldTransform1, Dt, Constraint);
+				UpdateSpherePlaneConstraint(*Implicit0.template GetObject<FSphere>(), WorldTransform0, *Implicit1.template GetObject<TPlane<FReal, 3>>(), WorldTransform1, Dt, Constraint);
 				break;
 			case EContactShapesType::CapsuleCapsule:
 				UpdateCapsuleCapsuleConstraint(*Implicit0.template GetObject<FCapsule>(), WorldTransform0, *Implicit1.template GetObject<FCapsule>(), WorldTransform1, Dt, Constraint);
@@ -1046,7 +1049,10 @@ namespace Chaos
 			const FReal LengthCCD = DirCCD.SafeNormalize();
 			const bool bUseCCD = (LengthCCD > 0);
 
-			Constraint.ResetCCDTimeOfImpact();
+			if (!bChaosCCDResetTOIFix)
+			{
+				Constraint.ResetCCDTimeOfImpact();
+			}
 
 			if (bUseCCD)
 			{
@@ -1069,7 +1075,7 @@ namespace Chaos
 					return true;
 				case EContactShapesType::SphereHeightField:
 				{
-					const TSphere<FReal, 3>* Object0 = Implicit0.template GetObject<const TSphere<FReal, 3>>();
+					const FSphere* Object0 = Implicit0.template GetObject<const FSphere>();
 					const FHeightField* Object1 = Implicit1.template GetObject<const FHeightField>();
 					UpdateSphereHeightFieldConstraintSwept(Particle0, *Object0, WorldTransform0, *Object1, WorldTransform1, DirCCD, LengthCCD, Dt, Constraint);
 					return true;
@@ -1083,7 +1089,7 @@ namespace Chaos
 				}
 				case EContactShapesType::SphereTriMesh:
 				{
-					const TSphere<FReal, 3>* Object0 = Implicit0.template GetObject<const TSphere<FReal, 3>>();
+					const FSphere* Object0 = Implicit0.template GetObject<const FSphere>();
 					if (const TImplicitObjectScaled<FTriangleMeshImplicitObject>* ScaledTriangleMesh = Implicit1.template GetObject<const TImplicitObjectScaled<FTriangleMeshImplicitObject>>())
 					{
 						UpdateSphereTriangleMeshConstraintSwept(Particle0, *Object0, WorldTransform0, *ScaledTriangleMesh, WorldTransform1, DirCCD, LengthCCD, Dt, Constraint);
@@ -1193,51 +1199,51 @@ namespace Chaos
 				bOutSwap = true;
 				return EContactShapesType::BoxPlane;
 			}
-			else if (Implicit0Type == TSphere<FReal, 3>::StaticType() && Implicit1Type == TSphere<FReal, 3>::StaticType())
+			else if (Implicit0Type == FSphere::StaticType() && Implicit1Type == FSphere::StaticType())
 			{
 				return EContactShapesType::SphereSphere;
 			}
-			else if (Implicit0Type == TSphere<FReal, 3>::StaticType() && Implicit1Type == FHeightField::StaticType())
+			else if (Implicit0Type == FSphere::StaticType() && Implicit1Type == FHeightField::StaticType())
 			{
 				return EContactShapesType::SphereHeightField;
 			}
-			else if (Implicit0Type == FHeightField::StaticType() && Implicit1Type == TSphere<FReal, 3>::StaticType())
+			else if (Implicit0Type == FHeightField::StaticType() && Implicit1Type == FSphere::StaticType())
 			{
 				bOutSwap = true;
 				return EContactShapesType::SphereHeightField;
 			}
-			else if (Implicit0Type == TSphere<FReal, 3>::StaticType() && Implicit1Type == TPlane<FReal, 3>::StaticType())
+			else if (Implicit0Type == FSphere::StaticType() && Implicit1Type == TPlane<FReal, 3>::StaticType())
 			{
 				return EContactShapesType::SpherePlane;
 			}
-			else if (Implicit0Type == TPlane<FReal, 3>::StaticType() && Implicit1Type == TSphere<FReal, 3>::StaticType())
+			else if (Implicit0Type == TPlane<FReal, 3>::StaticType() && Implicit1Type == FSphere::StaticType())
 			{
 				bOutSwap = true;
 				return EContactShapesType::SpherePlane;
 			}
-			else if (Implicit0Type == TSphere<FReal, 3>::StaticType() && Implicit1Type == TBox<FReal, 3>::StaticType())
+			else if (Implicit0Type == FSphere::StaticType() && Implicit1Type == TBox<FReal, 3>::StaticType())
 			{
 				return EContactShapesType::SphereBox;
 			}
-			else if (Implicit0Type == TBox<FReal, 3>::StaticType() && Implicit1Type == TSphere<FReal, 3>::StaticType())
+			else if (Implicit0Type == TBox<FReal, 3>::StaticType() && Implicit1Type == FSphere::StaticType())
 			{
 				bOutSwap = true;
 				return EContactShapesType::SphereBox;
 			}
-			else if (Implicit0Type == TSphere<FReal, 3>::StaticType() && Implicit1Type == FCapsule::StaticType())
+			else if (Implicit0Type == FSphere::StaticType() && Implicit1Type == FCapsule::StaticType())
 			{
 				return EContactShapesType::SphereCapsule;
 			}
-			else if (Implicit0Type == FCapsule::StaticType() && Implicit1Type == TSphere<FReal, 3>::StaticType())
+			else if (Implicit0Type == FCapsule::StaticType() && Implicit1Type == FSphere::StaticType())
 			{
 				bOutSwap = true;
 				return EContactShapesType::SphereCapsule;
 			}
-			else if (Implicit0Type == TSphere<FReal, 3>::StaticType() && Implicit1Type == FImplicitConvex3::StaticType())
+			else if (Implicit0Type == FSphere::StaticType() && Implicit1Type == FImplicitConvex3::StaticType())
 			{
 				return EContactShapesType::SphereConvex;
 			}
-			else if (Implicit0Type == FImplicitConvex3::StaticType() && Implicit1Type == TSphere<FReal, 3>::StaticType())
+			else if (Implicit0Type == FImplicitConvex3::StaticType() && Implicit1Type == FSphere::StaticType())
 			{
 				bOutSwap = true;
 				return EContactShapesType::SphereConvex;
@@ -1282,11 +1288,11 @@ namespace Chaos
 				bOutSwap = true;
 				return EContactShapesType::BoxTriMesh;
 			}
-			else if (Implicit0Type == TSphere<FReal, 3>::StaticType() && Implicit1Type == FTriangleMeshImplicitObject::StaticType())
+			else if (Implicit0Type == FSphere::StaticType() && Implicit1Type == FTriangleMeshImplicitObject::StaticType())
 			{
 				return EContactShapesType::SphereTriMesh;
 			}
-			else if (Implicit0Type == FTriangleMeshImplicitObject::StaticType() && Implicit1Type == TSphere<FReal, 3>::StaticType())
+			else if (Implicit0Type == FTriangleMeshImplicitObject::StaticType() && Implicit1Type == FSphere::StaticType())
 			{
 				bOutSwap = true;
 				return EContactShapesType::SphereTriMesh;

@@ -14,6 +14,7 @@
 #include "Fonts/FontProviderInterface.h"
 #include "Fonts/FontCacheUtils.h"
 #include "Fonts/SlateSdfGenerator.h"
+#include "Fonts/FontGeometryPreprocessing.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(FontCache)
 
@@ -72,11 +73,33 @@ FAutoConsoleVariableRef CVarFlushFontCache(
 	TEXT("Flush the font cache."));
 #endif
 
-static TAutoConsoleVariable<bool> CVarSlateSdfTextEnable(TEXT("SlateSdfText.Enable"), true, TEXT("Enables MSDF-based text rendering in Slate"));
+static bool bSlateSdfTextEnable = true;
+
+void OnSlateSdfTextEnablementChanged(IConsoleVariable* Var);
+
+FAutoConsoleVariableRef CVarSlateSdfTextEnable(
+	TEXT("UI.SlateSDFText.Enable"),
+	bSlateSdfTextEnable,
+	TEXT("Enables signed distance field-based text rendering in Slate"),
+	FConsoleVariableDelegate::CreateStatic(OnSlateSdfTextEnablementChanged));
+
+
+FAutoConsoleVariableShadow ShadowCVarSlateSdfTextEnable(TEXT("SlateSdfText.Enable"), TEXT("UI.SlateSDFText.Enable"));
 
 bool IsSlateSdfTextFeatureEnabled()
 {
-	return CVarSlateSdfTextEnable.GetValueOnAnyThread();
+	return bSlateSdfTextEnable;
+}
+
+void OnSlateSdfTextEnablementChanged(IConsoleVariable*)
+{
+	if (FSlateApplicationBase::IsInitialized())
+	{
+		if (const FSlateRenderer* Renderer = FSlateApplicationBase::Get().GetRenderer())
+		{
+			Renderer->GetFontCache()->RequestFlushCache(TEXT("Value of UI.SlateSDFText.Enable changed."));
+		}
+	}
 }
 
 ETextShapingMethod GetDefaultTextShapingMethod()
@@ -1590,6 +1613,11 @@ const FFontData& FSlateFontCache::GetFontDataForCodepoint( const FSlateFontInfo&
 	return CompositeFontCache->GetFontDataForCodepoint(InFontInfo, InCodepoint, OutScalingFactor);
 }
 
+bool FSlateFontCache::HasLoadedFontForCodepoint(const FSlateFontInfo& InFontInfo, const UTF32CHAR InCodepoint) const
+{
+	return CompositeFontCache->HasLoadedFontForCodepoint(InFontInfo, InCodepoint);
+}
+
 uint16 FSlateFontCache::GetMaxCharacterHeight( const FSlateFontInfo& InFontInfo, float FontScale ) const
 {
 	return FontRenderer->GetMaxHeight(InFontInfo, FontScale);
@@ -1980,6 +2008,26 @@ SIZE_T FSlateFontCache::GetFontDataAssetResidentMemory(const UObject* FontDataAs
 {
 	return CompositeFontCache->GetFontDataAssetResidentMemory(FontDataAsset);
 }
+
+#if WITH_EDITOR && WITH_FREETYPE
+bool FSlateFontCache::EnsurePreprocessedFontGeometry(FFontFaceDataRef FontFaceData)
+{
+	if (!IsSlateSdfTextFeatureEnabled() || !FontFaceData->GetPreprocessedFontGeometries().IsEmpty() || !FontFaceData->HasData())
+	{
+		return false;
+	}
+	const TArray<FString> SubFaces = FFreeTypeFace::GetAvailableSubFaces(FTLibrary.Get(), FontFaceData);
+	TArray<UE::Slate::FPreprocessedFontGeometry> PreprocessedFontGeometries;
+	PreprocessedFontGeometries.SetNum(SubFaces.Num());
+	for (int32 SubFaceIndex = 0; SubFaceIndex < SubFaces.Num(); ++SubFaceIndex)
+	{
+		const FFreeTypeFace FreeTypeFace(FTLibrary.Get(), FontFaceData, SubFaceIndex, EFontLayoutMethod::Metrics);
+		UE::Slate::PreprocessFontGeometry(PreprocessedFontGeometries[SubFaceIndex], FreeTypeFace.GetFace());
+	}
+	FontFaceData->SetPreprocessedFontGeometries((TArray<UE::Slate::FPreprocessedFontGeometry> &&) PreprocessedFontGeometries);
+	return true;
+}
+#endif
 
 int32 FSlateFontCache::GetAllFontTexturesIndex(const int32 InIndex) const
 {

@@ -52,7 +52,7 @@ public:
 	 * @param	bAutoSelect			If true, deselect all expressions and select the newly created one.
 	 * @param	bAutoAssignResource	If true, assign resources to new expression.
 	 */
-	static UMaterialExpression* CreateNewMaterialExpression(const class UEdGraph* Graph, UClass* NewExpressionClass, const FVector2D& NodePos, bool bAutoSelect, bool bAutoAssignResource);
+	static UMaterialExpression* CreateNewMaterialExpression(const class UEdGraph* Graph, UClass* NewExpressionClass, const UE::Slate::FDeprecateVector2DParameter& NodePos, bool bAutoSelect, bool bAutoAssignResource);
 
 	/**
 	 * Creates a new material expression of the specified class on the material represented by a graph.
@@ -63,7 +63,7 @@ public:
 	 * @param	bAutoAssignResource		If true, assign resources to new expression.
 	 */
 	template<typename MaterialExpressionClass>
-	static MaterialExpressionClass* CreateNewMaterialExpression(const UEdGraph* Graph, const FVector2D& NodePos, bool bAutoSelect, bool bAutoAssignResource = false)
+	static MaterialExpressionClass* CreateNewMaterialExpression(const UEdGraph* Graph, const UE::Slate::FDeprecateVector2DParameter& NodePos, bool bAutoSelect, bool bAutoAssignResource = false)
 	{
 		static_assert(TIsDerivedFrom<MaterialExpressionClass, UMaterialExpression>::Value, "MaterialExpressionClass needs to inherit from UMaterialExpression");
 		return CastChecked<MaterialExpressionClass>(CreateNewMaterialExpression(Graph, MaterialExpressionClass::StaticClass(), NodePos, bAutoSelect, bAutoAssignResource), ECastCheckedType::NullAllowed);
@@ -153,7 +153,16 @@ public:
 	 * @param [in,out]	ActionMenuBuilder	The output menu builder.
 	 * @param bMaterialFunction				Whether we're dealing with a Material Function
 	 */
+	UE_DEPRECATED(5.8, "Should call version that provides a UMaterial or UMaterialFunction")
 	static void GetMaterialExpressionActions(FGraphActionMenuBuilder& ActionMenuBuilder, bool bMaterialFunction);
+
+	/**
+	 * Get all actions for placing material expressions
+	 *
+	 * @param [in,out]	ActionMenuBuilder	The output menu builder.
+	 * @param MaterialOrFunction			A UMaterial or UMaterialFunction object
+	 */
+	static void GetMaterialExpressionActions(FGraphActionMenuBuilder& ActionMenuBuilder, const UObject* MaterialOrFunction);
 
 	/**
 	 * Check whether an expression is in the favourites list
@@ -268,7 +277,20 @@ private:
 	 * @param	MaterialExpressions	List of Material Expressions in the category.
 	 * @param	bMaterialFunction	Whether we are building for a material function.
 	 */
+	UE_DEPRECATED(5.8, "Should call version that provides a UMaterial or UMaterialFunction")
 	static void AddMaterialExpressionCategory(FGraphActionMenuBuilder& ActionMenuBuilder, FText CategoryName, TArray<struct FMaterialExpression>* MaterialExpressions, bool bMaterialFunction);
+
+	/**
+	* Adds a category of Material Expressions to an action builder
+	*
+	* @param	ActionMenuBuilder	The builder to add to.
+	* @param	CategoryName		The name of the category.
+	* @param	MaterialExpressions	List of Material Expressions in the category.
+	* @param	MaterialOrFunction	UMaterial or UMaterialFunction object
+	*/
+	static void AddMaterialExpressionCategory(FGraphActionMenuBuilder& ActionMenuBuilder, FText CategoryName, TArray<struct FMaterialExpression>* MaterialExpressions, const UObject* MaterialOrFunction);
+
+public:
 
 	/**
 	 * Checks whether a Material Expression class has any connections that are compatible with a type/direction

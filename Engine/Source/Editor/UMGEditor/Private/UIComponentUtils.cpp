@@ -5,36 +5,14 @@
 #include "Blueprint/UserWidget.h"
 #include "ClassViewerModule.h"
 #include "CoreGlobals.h"
-#include "Components/Widget.h"
+#include "UIComponentWidgetBlueprintExtension.h"
 #include "Extensions/UIComponent.h"
-#include "Extensions/UIComponentContainer.h"
-#include "WidgetBlueprint.h"
+#include "WidgetBlueprintEditor.h"
+#include "Extensions/UIComponentUserWidgetExtension.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "ScopedTransaction.h"
 
-UUIComponent* FUIComponentUtils::CreateUIComponent(TSubclassOf<UUIComponent> ComponentClass, UUserWidget* Outer)
-{
-	ensure(Outer);
-	if (UUIComponent* NewComponent = NewObject<UUIComponent>(Outer, ComponentClass))
-	{
-		NewComponent->SetFlags(RF_Transactional);
-		return NewComponent;
-	}
-	return nullptr;
-}
-
-UUIComponentContainer* FUIComponentUtils::GetOrCreateComponentsContainerForUserWidget(UUserWidget* UserWidget)
-{
-	check(UserWidget);
-	if (UUIComponentContainer* ExistingComponentsContainer = UserWidget->GetExtension<UUIComponentContainer>())
-	{
-		return ExistingComponentsContainer;
-	}
-	else if (UUIComponentContainer* AddedComponentContainer = UserWidget->AddExtension<UUIComponentContainer>())
-	{
-		AddedComponentContainer->SetFlags(RF_Transactional);
-		return AddedComponentContainer;
-	}
-	return nullptr;
-}
+#define LOCTEXT_NAMESPACE "UMG"
 
 FClassViewerInitializationOptions FUIComponentUtils::CreateClassViewerInitializationOptions()
 {
@@ -49,16 +27,65 @@ FClassViewerInitializationOptions FUIComponentUtils::CreateClassViewerInitializa
 	return Options;
 }
 
-UUIComponentContainer* FUIComponentUtils::GetUIComponentContainerFromWidgetBlueprint(UWidgetBlueprint* WidgetBlueprint)
+
+void FUIComponentUtils::OnWidgetRenamed(const TSharedRef<FWidgetBlueprintEditor>& BlueprintEditor, UWidgetBlueprint* WidgetBlueprint, const FName& OldVarName, const FName& NewVarName)
 {
-	if (WidgetBlueprint)
+	// On a Widget rename in the Editor we update the Widget names in UI Components extensions	
+	if (UUIComponentWidgetBlueprintExtension* Extension = UWidgetBlueprintExtension::GetExtension<UUIComponentWidgetBlueprintExtension>(WidgetBlueprint))
 	{
-		if (UUserWidget* CDO = WidgetBlueprint->GeneratedClass->GetDefaultObject<UUserWidget>())
-		{
-			return CDO->GetExtension<UUIComponentContainer>();
-		}
+		Extension->RenameWidget(OldVarName, NewVarName);
 	}
-	return nullptr;
+
+	if (const UUserWidget* PreviewWidget = BlueprintEditor->GetPreview())
+	{
+		if(UUIComponentUserWidgetExtension* UserWidgetExtension = PreviewWidget->GetExtension<UUIComponentUserWidgetExtension>())
+		{
+			UserWidgetExtension->RenameWidget(OldVarName, NewVarName);
+		}
+	}	
+}
+
+void FUIComponentUtils::AddComponent(const TSharedRef<FWidgetBlueprintEditor>& BlueprintEditor, const UClass* ComponentClass, const FName WidgetName)
+{	
+	UWidgetBlueprint* WidgetBlueprint = BlueprintEditor->GetWidgetBlueprintObj();
+
+	const FScopedTransaction Transaction(LOCTEXT("AddComponent", "Add Component"));
+	if (UUIComponentWidgetBlueprintExtension* WidgetBlueprintExtension = UUIComponentWidgetBlueprintExtension::RequestExtension<UUIComponentWidgetBlueprintExtension>(WidgetBlueprint))
+	{
+		UUIComponent* ComponentArchetype = WidgetBlueprintExtension->AddComponent(ComponentClass, WidgetName);		
+		UUserWidget* PreviewWidget = BlueprintEditor->GetPreview();
+		
+		if (ComponentArchetype && PreviewWidget)
+		{
+			// If the extension do not exist, we create it which will create a copy of the component we just added.
+			if (UUIComponentUserWidgetExtension* UserWidgetExtension = WidgetBlueprintExtension->GetOrCreateExtension(PreviewWidget))			
+			{
+				UserWidgetExtension->CreateAndAddComponent(ComponentArchetype, WidgetName);
+			}	
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBlueprint);
+	}
+}
+
+void FUIComponentUtils::RemoveComponent(const TSharedRef<FWidgetBlueprintEditor>& BlueprintEditor, const UClass* ComponentClass, const FName WidgetName)
+{
+	UWidgetBlueprint* WidgetBlueprint = BlueprintEditor->GetWidgetBlueprintObj();
+	const FScopedTransaction Transaction(LOCTEXT("RemoveComponent", "Remove Component"));
+	if (UUIComponentWidgetBlueprintExtension* WidgetBlueprintExtension = UWidgetBlueprintExtension::GetExtension<UUIComponentWidgetBlueprintExtension>(WidgetBlueprint))
+	{
+		WidgetBlueprintExtension->RemoveComponent(ComponentClass, WidgetName);
+
+		// Also Remove it from the Preview
+		if (const UUserWidget* PreviewWidget = BlueprintEditor->GetPreview())
+		{
+			if (UUIComponentUserWidgetExtension* UserWidgetExtension = PreviewWidget->GetExtension<UUIComponentUserWidgetExtension>())
+			{
+				UserWidgetExtension->RemoveComponent(ComponentClass, WidgetName);
+			}
+		}
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBlueprint);
+	}	
 }
 
 bool FUIComponentUtils::FUIComponentClassFilter::IsClassAllowed(const FClassViewerInitializationOptions& InInitOptions, const UClass* InClass, TSharedRef< FClassViewerFilterFuncs > InFilterFuncs)
@@ -72,3 +99,5 @@ bool FUIComponentUtils::FUIComponentClassFilter::IsUnloadedClassAllowed(const FC
 	return !InUnloadedClassData->HasAnyClassFlags(DisallowedClassFlags)
 		&& InFilterFuncs->IfInChildOfClassesSet(AllowedChildrenOfClasses, InUnloadedClassData) != EFilterReturn::Failed;
 }
+
+#undef LOCTEXT_NAMESPACE

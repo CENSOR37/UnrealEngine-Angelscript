@@ -12,7 +12,9 @@
 UCLASS(MinimalAPI)
 class UMaterialExpressionSmoothStep : public UMaterialExpression
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
+
+public:
 
 	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstMin' if not specified"))
 	FExpressionInput Min;
@@ -25,25 +27,25 @@ class UMaterialExpressionSmoothStep : public UMaterialExpression
 
 	/** only used if Min is not hooked up */
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionSmoothStep, meta = (OverridingInputProperty = "Min"))
-	float ConstMin;
+	float ConstMin = 0.0f;
 
 	/** only used if Max is not hooked up */
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionSmoothStep, meta = (OverridingInputProperty = "Max"))
-	float ConstMax;
+	float ConstMax = 1.0f;
 
 	/** only used if Value is not hooked up */
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionSmoothStep, meta = (OverridingInputProperty = "Value"))
-	float ConstValue;
+	float ConstValue = 0.0f;
 
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
+	virtual void Build(MIR::FEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("SmoothStep")); }
 	virtual FText GetCreationName() const override { return FText::FromString(TEXT("SmoothStep")); }
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };

@@ -8,7 +8,6 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "LevelEditor.h"
 #include "ToolMenus.h"
-#include "IPixelStreaming2Module.h"
 
 namespace UE::EditorPixelStreaming2
 {
@@ -17,11 +16,11 @@ namespace UE::EditorPixelStreaming2
 	public:
 		FPixelStreaming2Toolbar();
 		virtual ~FPixelStreaming2Toolbar();
-		void StartStreaming();
-		void StopStreaming();
+		void					   StartStreaming();
+		void					   StopStreaming();
 		static TSharedRef<SWidget> GeneratePixelStreaming2MenuContent(TSharedPtr<FUICommandList> InCommandList);
-		static FText GetActiveViewportName();
-		static const FSlateBrush* GetActiveViewportIcon();
+		static FText			   GetActiveViewportName();
+		static const FSlateBrush*  GetActiveViewportIcon();
 
 	private:
 		void RegisterMenus();
@@ -32,6 +31,18 @@ namespace UE::EditorPixelStreaming2
 		void RegisterVCamControls(FMenuBuilder& MenuBuilder);
 		void RegisterCodecConfig(FMenuBuilder& MenuBuilder);
 
+		enum class EFileType : uint8
+		{
+			Certificate,
+			PrivateKey
+		};
+
+		void OnOpenFileBrowserClicked(EFileType FileType);
+
 		TSharedPtr<class FUICommandList> PluginCommands;
+
+		// Store the last opened path so users don't have to constantly re-navigate to a certs folder
+		// when choosing cert and key
+		FString LastBrowsePath;
 	};
 } // namespace UE::EditorPixelStreaming2

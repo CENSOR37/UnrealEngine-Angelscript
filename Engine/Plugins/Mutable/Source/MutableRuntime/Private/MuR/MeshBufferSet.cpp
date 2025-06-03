@@ -17,9 +17,10 @@ namespace mu
 	MUTABLE_IMPLEMENT_POD_VECTOR_SERIALISABLE(FMeshBufferChannel);
 	MUTABLE_IMPLEMENT_ENUM_SERIALISABLE(EMeshBufferFormat);
 	MUTABLE_IMPLEMENT_ENUM_SERIALISABLE(EMeshBufferSemantic);
+	MUTABLE_IMPLEMENT_ENUM_SERIALISABLE(EMeshBufferSetFlags);
 
 	
-	static FMeshBufferFormatData s_meshBufferFormatData[] = // MBF_COUNT entries
+	static FMeshBufferFormatData s_meshBufferFormatData[] = // EMeshBufferFormat::Count entries
 	{
 		{ 0, 0 },
 		{ 2, 0 },
@@ -52,25 +53,27 @@ namespace mu
 		{ 8, 0 }
 	};
 
-	static_assert(sizeof(s_meshBufferFormatData) / sizeof(FMeshBufferFormatData) == int32(MBF_COUNT));
+	static_assert(sizeof(s_meshBufferFormatData) / sizeof(FMeshBufferFormatData) == int32(EMeshBufferFormat::Count));
 
 	const FMeshBufferFormatData& GetMeshFormatData(EMeshBufferFormat Format)
 	{
-		check(Format >= 0);
-		check(Format < MBF_COUNT);
-		return s_meshBufferFormatData[Format];
+		check(uint32(Format) >= 0);
+		check(uint32(Format) < uint32(EMeshBufferFormat::Count));
+		return s_meshBufferFormatData[uint32(Format)];
 	}
 
-	void FMeshBufferSet::Serialise(OutputArchive& Arch) const
+	void FMeshBufferSet::Serialise(FOutputArchive& Arch) const
 	{
 		Arch << ElementCount;
 		Arch << Buffers;
+		Arch << Flags;
 	}
 
-	void FMeshBufferSet::Unserialise(InputArchive& Arch)
+	void FMeshBufferSet::Unserialise(FInputArchive& Arch)
 	{
 		Arch >> ElementCount;
 		Arch >> Buffers;
+		Arch >> Flags;
 	}
 
 
@@ -84,25 +87,29 @@ namespace mu
 		check(Count >= 0);
 		LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 
-		// If the new size is 0, allow shrinking.
-		// TODO: Add better shrink policy or let the user decide. Denying shrinking
-		// unconditionally could mean having small meshes that use lots of memory. For now
-		// allow it if no other allocation will be done.  
-		const EAllowShrinking AllowShrinking = (Count == 0) ? EAllowShrinking::Yes : EAllowShrinking::No;
-
-		for (FMeshBuffer& Buffer : Buffers)
+		const bool bAllocateMemory = !IsDescriptor();
+		if (bAllocateMemory)
 		{
-			if (MemoryInitPolicy == EMemoryInitPolicy::Uninitialized)
+			// If the new size is 0, allow shrinking.
+			// TODO: Add better shrink policy or let the user decide. Denying shrinking
+			// unconditionally could mean having small meshes that use lots of memory. For now
+			// allow it if no other allocation will be done.  
+			
+			const EAllowShrinking AllowShrinking = (Count == 0) ? EAllowShrinking::Yes : EAllowShrinking::No;
+			for (FMeshBuffer& Buffer : Buffers)
 			{
-				Buffer.Data.SetNumUninitialized(Buffer.ElementSize * Count, AllowShrinking);
-			}
-			else if (MemoryInitPolicy == EMemoryInitPolicy::Zeroed)
-			{
-				Buffer.Data.SetNumZeroed(Buffer.ElementSize * Count, AllowShrinking);
-			}
-			else
-			{
-				check(false);
+				if (MemoryInitPolicy == EMemoryInitPolicy::Uninitialized)
+				{
+					Buffer.Data.SetNumUninitialized(Buffer.ElementSize * Count, AllowShrinking);
+				}
+				else if (MemoryInitPolicy == EMemoryInitPolicy::Zeroed)
+				{
+					Buffer.Data.SetNumZeroed(Buffer.ElementSize * Count, AllowShrinking);
+				}
+				else
+				{
+					check(false);
+				}
 			}
 		}
 		
@@ -190,14 +197,15 @@ namespace mu
 
 		FMeshBuffer& Buffer = Buffers[BufferIndex];
 
+
 		int32 MinElemSize = 0;
 		Buffer.Channels.SetNum(ChannelCount);
 		for (int32 ChannelIndex = 0; ChannelIndex < ChannelCount; ++ChannelIndex)
 		{
 			FMeshBufferChannel& Channel = Buffer.Channels[ChannelIndex];
-			Channel.Semantic = SemanticsPtr ? SemanticsPtr[ChannelIndex] : MBS_NONE;
+			Channel.Semantic = SemanticsPtr ? SemanticsPtr[ChannelIndex] : EMeshBufferSemantic::None;
 			Channel.SemanticIndex = SemanticIndicesPtr ? SemanticIndicesPtr[ChannelIndex] : 0;
-			Channel.Format = FormatsPtr ? FormatsPtr[ChannelIndex] : MBF_NONE;
+			Channel.Format = FormatsPtr ? FormatsPtr[ChannelIndex] : EMeshBufferFormat::None;
 			Channel.ComponentCount = ComponentCountPtr ? ((uint16)ComponentCountPtr[ChannelIndex]) : 0;
 			Channel.Offset = OffsetsPtr ? ((uint8)OffsetsPtr[ChannelIndex]) : 0;
 
@@ -208,18 +216,23 @@ namespace mu
 		// Set the user specified element size, or enlarge it if it was too small
 		Buffer.ElementSize = FMath::Max(ElementSize, MinElemSize);
 
+		bool bAllocateMemory = !IsDescriptor(); 
+
 		// Update the buffer data
-		if (MemoryInitPolicy == EMemoryInitPolicy::Uninitialized)
+		if (bAllocateMemory)
 		{
-			Buffer.Data.SetNumUninitialized(Buffer.ElementSize * ElementCount, EAllowShrinking::No);
-		}
-		else if (MemoryInitPolicy == EMemoryInitPolicy::Zeroed)
-		{
-			Buffer.Data.SetNumZeroed(Buffer.ElementSize * ElementCount, EAllowShrinking::No);
-		}
-		else
-		{
-			check(false);
+			if (MemoryInitPolicy == EMemoryInitPolicy::Uninitialized)
+			{
+				Buffer.Data.SetNumUninitialized(Buffer.ElementSize * ElementCount, EAllowShrinking::No);
+			}
+			else if (MemoryInitPolicy == EMemoryInitPolicy::Zeroed)
+			{
+				Buffer.Data.SetNumZeroed(Buffer.ElementSize * ElementCount, EAllowShrinking::No);
+			}
+			else
+			{
+				check(false);
+			}
 		}
 	}
 
@@ -259,6 +272,8 @@ namespace mu
 
 	uint8* FMeshBufferSet::GetBufferData(int32 BufferIndex)
 	{
+		check(!IsDescriptor());
+
 		check(Buffers.IsValidIndex(BufferIndex));
 		uint8* ResultPtr = Buffers[BufferIndex].Data.GetData();
 		return ResultPtr;
@@ -373,10 +388,17 @@ namespace mu
 	{
 		int32 Result = 0;
 
+		const bool bIsDescriptor = IsDescriptor();
+
 		const int32 NumBuffers = Buffers.Num();
 		for (int32 BufferIndex = 0; BufferIndex < NumBuffers; ++BufferIndex)
 		{
-			Result += Buffers[BufferIndex].ElementSize * ElementCount;
+			Result += sizeof(FMeshBufferChannel) * Buffers[BufferIndex].Channels.Num();
+
+			if (!bIsDescriptor)
+			{
+				Result += Buffers[BufferIndex].ElementSize * ElementCount;
+			}
 		}
 
 		return Result;
@@ -397,6 +419,7 @@ namespace mu
 
 	void FMeshBufferSet::CopyElement(uint32 FromIndex, uint32 ToIndex)
 	{
+		check(!IsDescriptor())
 		check(FromIndex < ElementCount);
 		check(ToIndex < ElementCount);
 
@@ -414,12 +437,12 @@ namespace mu
 
 	bool FMeshBufferSet::IsSpecialBufferToIgnoreInSimilar(const FMeshBuffer& Buffer) const
 	{
-		if (Buffer.Channels.Num() == 1 && Buffer.Channels[0].Semantic == MBS_VERTEXINDEX)
+		if (Buffer.Channels.Num() == 1 && Buffer.Channels[0].Semantic == EMeshBufferSemantic::VertexIndex)
 		{
 			return true;
 		}
 
-		if (Buffer.Channels.Num() == 1 && Buffer.Channels[0].Semantic == MBS_LAYOUTBLOCK)
+		if (Buffer.Channels.Num() == 1 && Buffer.Channels[0].Semantic == EMeshBufferSemantic::LayoutBlock)
 		{
 			return true;
 		}
@@ -472,7 +495,7 @@ namespace mu
 				return false;
 			}
 
-			bool bBufferHasTexCoords = ThisBuffer.HasSemantic(MBS_TEXCOORDS);
+			bool bBufferHasTexCoords = ThisBuffer.HasSemantic(EMeshBufferSemantic::TexCoords);
 			bool bCanBeFullCompared = !ThisBuffer.HasPadding() && (!bBufferHasTexCoords || bCompareUVs);
 			if (bCanBeFullCompared)
 			{
@@ -492,7 +515,7 @@ namespace mu
 				{
 					for (int32 C = 0; C < ThisNumChannels; ++C)
 					{
-						if (!bCompareUVs && ThisBuffer.Channels[C].Semantic == MBS_TEXCOORDS)
+						if (!bCompareUVs && ThisBuffer.Channels[C].Semantic == EMeshBufferSemantic::TexCoords)
 						{
 							continue;
 						}
@@ -602,19 +625,21 @@ namespace mu
 
 	void FMeshBufferSet::ResetBufferIndices()
 	{
-		int32 CurrentIndices[MBS_COUNT] = {0};
+		int32 CurrentIndices[int32(EMeshBufferSemantic::Count)] = {0};
 		for (FMeshBuffer& Buffer : Buffers)
 		{
 			for (FMeshBufferChannel& Channel : Buffer.Channels)
 			{
-				Channel.SemanticIndex = CurrentIndices[Channel.Semantic];
-				CurrentIndices[Channel.Semantic]++;
+				Channel.SemanticIndex = CurrentIndices[int32(Channel.Semantic)];
+				CurrentIndices[int32(Channel.Semantic)]++;
 			}
 		}
 	}
 
 	void FMeshBufferSet::UpdateOffsets(int32 BufferIndex)
 	{
+		checkf(Buffers[BufferIndex].Data.IsEmpty(), TEXT("UpdateOffsets called on a non empty buffer set. This is not supported."));
+
 		uint32 Offset = 0;
 		for (FMeshBufferChannel& Channel : Buffers[BufferIndex].Channels)
 		{
@@ -656,14 +681,19 @@ namespace mu
 		return false;
 	}
 
-	void FMeshBuffer::Serialise(OutputArchive& Arch) const
+	bool FMeshBufferSet::IsDescriptor() const
+	{
+		return EnumHasAnyFlags(Flags, EMeshBufferSetFlags::IsDescriptor);
+	}
+
+	void FMeshBuffer::Serialise(FOutputArchive& Arch) const
 	{
 		Arch << Channels;
 		Arch << Data;
 		Arch << ElementSize;
 	}
 
-	void FMeshBuffer::Unserialise(InputArchive& Arch)
+	void FMeshBuffer::Unserialise(FInputArchive& Arch)
 	{
 		Arch >> Channels;
 		Arch >> Data;

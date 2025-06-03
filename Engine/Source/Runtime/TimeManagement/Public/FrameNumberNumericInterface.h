@@ -240,5 +240,6 @@ private:
 	TAttribute<uint8> ZeroPadFramesAttr;
 
 	FString SubframeIndicator;
+
 	FOnSettingChanged OnSettingChangedEvent;
 };

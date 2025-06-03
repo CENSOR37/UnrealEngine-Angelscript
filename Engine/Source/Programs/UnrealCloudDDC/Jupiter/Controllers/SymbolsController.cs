@@ -13,6 +13,7 @@ using EpicGames.AspNet;
 using EpicGames.Core;
 using EpicGames.Horde.Storage;
 using EpicGames.Serialization;
+using Jupiter.Common;
 using Jupiter.Common.Implementation;
 using Jupiter.Implementation;
 using Jupiter.Utils;
@@ -43,11 +44,12 @@ namespace Jupiter.Controllers
 		private readonly FormatResolver _formatResolver;
 		private readonly NginxRedirectHelper _nginxRedirectHelper;
 		private readonly IRequestHelper _requestHelper;
+		private readonly INamespacePolicyResolver _namespacePolicyResolver;
 		private readonly Tracer _tracer;
 		private readonly ILogger<SymbolsController> _logger;
 		private readonly ILogger? _auditLogger;
 
-		public SymbolsController(IRefService refService, IBlobService blobStore, IDiagnosticContext diagnosticContext, BufferedPayloadFactory bufferedPayloadFactory, FormatResolver formatResolver, NginxRedirectHelper nginxRedirectHelper, IRequestHelper requestHelper, Tracer tracer, ILogger<SymbolsController> logger, IOptionsMonitor<SymbolsSettings> symbolSettings)
+		public SymbolsController(IRefService refService, IBlobService blobStore, IDiagnosticContext diagnosticContext, BufferedPayloadFactory bufferedPayloadFactory, FormatResolver formatResolver, NginxRedirectHelper nginxRedirectHelper, IRequestHelper requestHelper, INamespacePolicyResolver namespacePolicyResolver, Tracer tracer, ILogger<SymbolsController> logger, IOptionsMonitor<SymbolsSettings> symbolSettings)
 		{
 			_refService = refService;
 			_blobStore = blobStore;
@@ -56,6 +58,7 @@ namespace Jupiter.Controllers
 			_formatResolver = formatResolver;
 			_nginxRedirectHelper = nginxRedirectHelper;
 			_requestHelper = requestHelper;
+			_namespacePolicyResolver = namespacePolicyResolver;
 			_tracer = tracer;
 			_logger = logger;
 			_auditLogger = symbolSettings.CurrentValue.EnableAuditLog ? Serilog.Log.ForContext("LogType", "Audit") : null;
@@ -68,12 +71,14 @@ namespace Jupiter.Controllers
 		/// <param name="moduleName">The name of the module, so Foo.pdb for instance</param>
 		/// <param name="identifier">The pdb identifier and age</param>
 		/// <param name="fileName">The specific file to fetch, either pdb or ptrs</param>
+		/// <param name="supportsRedirect">Set to true to indicate that you support getting redirected for this data</param>
 		[HttpGet("{ns}/{moduleName}/{identifier}/{fileName}", Order = 500)]
 		public async Task<IActionResult> GetAsync(
 			[FromRoute][Required] NamespaceId ns,
 			[FromRoute][Required] string moduleName,
 			[FromRoute][Required] string identifier,
-			[FromRoute][Required] string fileName)
+			[FromRoute][Required] string fileName,
+			[FromQuery] bool supportsRedirect = false)
 		{
 			ActionResult? accessResult = await _requestHelper.HasAccessToNamespaceAsync(User, Request, ns, new[] { JupiterAclAction.ReadObject });
 			if (accessResult != null)
@@ -103,7 +108,7 @@ namespace Jupiter.Controllers
 			CbObject cb = new CbObject(blobMemory);
 			IoHash payloadHash = cb["pdbPayload"].AsBinaryAttachment().Hash;
 
-			BlobContents referencedBlobContents = await _blobStore.GetObjectAsync(ns, BlobId.FromIoHash(payloadHash), storageLayers: null, supportsRedirectUri: true, bucketHint: bucket);
+			BlobContents referencedBlobContents = await _blobStore.GetObjectAsync(ns, BlobId.FromIoHash(payloadHash), storageLayers: null, supportsRedirectUri: supportsRedirect, bucketHint: bucket);
 
 			if (referencedBlobContents.RedirectUri != null)
 			{
@@ -153,7 +158,9 @@ namespace Jupiter.Controllers
 				case MediaTypeNames.Application.Octet:
 					{
 						CompressedBufferUtils utils = new CompressedBufferUtils(_tracer, _bufferedPayloadFactory);
-						using IBufferedPayload payload = await utils.DecompressContentAsync(referencedBlobContents.Stream, (ulong)referencedBlobContents.Length, HttpContext.RequestAborted);
+						(IBufferedPayload, IoHash) decompressResult = await utils.DecompressContentAsync(referencedBlobContents.Stream, (ulong)referencedBlobContents.Length, HttpContext.RequestAborted);
+						using IBufferedPayload payload = decompressResult.Item1;
+
 						await using Stream s = payload.GetStream();
 						await using BlobContents contents = new BlobContents(s, s.Length);
 						await WriteBody(contents, MediaTypeNames.Application.Octet);
@@ -184,7 +191,7 @@ namespace Jupiter.Controllers
 			_diagnosticContext.Set("Content-Length", Request.ContentLength ?? -1);
 			CompressedBufferUtils utils = new CompressedBufferUtils(_tracer, _bufferedPayloadFactory);
 
-			IBufferedPayload payloadToUse = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, HttpContext.RequestAborted);
+			IBufferedPayload payloadToUse = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, "symbol-put", HttpContext.RequestAborted);
 			if (Request.ContentType == MediaTypeNames.Application.Octet)
 			{
 				await using Stream s = payloadToUse.GetStream();
@@ -194,14 +201,15 @@ namespace Jupiter.Controllers
 				utils.CompressContent(compressedStream, OoodleCompressorMethod.Kraken, OoodleCompressionLevel.VeryFast, await s.ToByteArrayAsync(HttpContext.RequestAborted));
 
 				compressedStream.Seek(0, SeekOrigin.Begin);
-				payloadToUse = await _bufferedPayloadFactory.CreateFromStreamAsync(compressedStream, compressedStream.Length, HttpContext.RequestAborted);
+				payloadToUse = await _bufferedPayloadFactory.CreateFromStreamAsync(compressedStream, compressedStream.Length, "symbol-put-recompress", HttpContext.RequestAborted);
 			}
 
 			BucketId bucketName = new BucketId(moduleName);
 			using IBufferedPayload payload = payloadToUse;
 			await using Stream hashStream = payload.GetStream();
 			BlobId attachmentHash = await BlobId.FromStreamAsync(hashStream, HttpContext.RequestAborted);
-			IBufferedPayload decompressedContent = await utils.DecompressContentAsync(payload.GetStream(), (ulong)payload.Length, HttpContext.RequestAborted);
+			(IBufferedPayload, IoHash) decompressResult = await utils.DecompressContentAsync(payload.GetStream(), (ulong)payload.Length, HttpContext.RequestAborted);
+			using IBufferedPayload decompressedContent = decompressResult.Item1;
 
 			(string pdbIdentifier, int pdbAge) = ExtractModuleInformation(moduleName, decompressedContent);
 
@@ -219,9 +227,12 @@ namespace Jupiter.Controllers
 			byte[] blob = writer.ToByteArray();
 			CbObject o = new CbObject(blob);
 			BlobId blobHeader = BlobId.FromBlob(blob);
-			await _blobStore.PutObjectKnownHashAsync(ns, payload, attachmentHash, bucketName, HttpContext.RequestAborted);
 
-			(ContentId[], BlobId[]) missingHashes = await _refService.PutAsync(ns, bucketName, RefId.FromName($"{moduleName}.{pdbIdentifier}{pdbAge}.{filename}"), blobHeader, o, HttpContext.RequestAborted);
+			bool? bypassCache = _namespacePolicyResolver.GetPoliciesForNs(ns).BypassCacheOnWrite;
+
+			await _blobStore.PutObjectKnownHashAsync(ns, payload, attachmentHash, bucketName, bypassCache: bypassCache, cancellationToken: HttpContext.RequestAborted);
+
+			(ContentId[], BlobId[]) missingHashes = await _refService.PutAsync(ns, bucketName, RefId.FromName($"{moduleName}.{pdbIdentifier}{pdbAge}.{filename}"), blobHeader, o, cancellationToken: HttpContext.RequestAborted);
 
 			if (missingHashes.Item1.Any() || missingHashes.Item2.Any())
 			{

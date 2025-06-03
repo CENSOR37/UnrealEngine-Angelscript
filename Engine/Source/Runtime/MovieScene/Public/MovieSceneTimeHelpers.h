@@ -20,15 +20,19 @@ namespace UE
 namespace MovieScene
 {
 
+struct IRetimingInterface;
+
 class TimeHelpers
 {
 public:
 
-/**
- * Migrate the frame times of the movie scene from the source frame rate to the destination frame rate
- */
+	/**
+	 * Migrate the frame times of the movie scene from the source frame rate to the destination frame rate
+	 */
 
-static MOVIESCENE_API void MigrateFrameTimes(FFrameRate SourceRate, FFrameRate DestinationRate, UMovieScene* MovieScene, bool bApplyRecursively = false);
+	static MOVIESCENE_API void MigrateFrameTimes(FFrameRate SourceRate, FFrameRate DestinationRate, UMovieScene* MovieScene, bool bApplyRecursively = false);
+
+	static MOVIESCENE_API void MigrateFrameTimes(const IRetimingInterface& Retimer, UMovieScene* MovieScene, bool bApplyRecursively = false);
 
 };
 

@@ -85,6 +85,8 @@ public:
     TARGETPLATFORM_API virtual bool VelocityEncodeDepth() const override;
 
     TARGETPLATFORM_API virtual bool UsesSelectiveBasePassOutputs() const override;
+
+	TARGETPLATFORM_API virtual bool ShouldStripNaniteFallbackMeshes() const override;
 	
 	TARGETPLATFORM_API virtual bool UsesDistanceFields() const override;
 
@@ -98,6 +100,8 @@ public:
 
 	TARGETPLATFORM_API virtual bool GetStaticMeshOfflineBVHCompression() const override;
 
+	TARGETPLATFORM_API virtual EOfflineBVHMode GetSkeletalMeshOfflineBVHMode() const override;
+
 	TARGETPLATFORM_API virtual bool ForcesSimpleSkyDiffuse() const override;
 
 	TARGETPLATFORM_API virtual float GetDownSampleMeshDistanceFieldDivider() const override;
@@ -109,6 +113,8 @@ public:
 	TARGETPLATFORM_API virtual bool UsesMobileDBuffer() const override;
 
 	TARGETPLATFORM_API virtual bool UsesASTCHDR() const override;
+	
+	TARGETPLATFORM_API virtual FName GetFallbackASTCHDR() const override;
 
 	TARGETPLATFORM_API virtual void GetRayTracingShaderFormats(TArray<FName>& OutFormats) const override;
 
@@ -501,9 +507,6 @@ public:
 		case ETargetPlatformFeatures::MemoryMappedAnimation:
 			return TPlatformProperties::SupportsMemoryMappedAnimation();
 
-		case ETargetPlatformFeatures::VirtualTextureStreaming:
-			return TPlatformProperties::SupportsVirtualTextureStreaming();
-
 		case ETargetPlatformFeatures::SdkConnectDisconnect:
 		case ETargetPlatformFeatures::UserCredentials:
 			break;
@@ -687,6 +690,10 @@ public:
 	{
 		TargetPlatformControls->GetAllDevices(OutDevices);
 	}
+	virtual void RefreshAllDevices() override
+	{
+		TargetPlatformControls->RefreshAllDevices();
+	}
 	virtual FName GetZlibReplacementFormat() const override 
 	{
 		return TargetPlatformControls->GetZlibReplacementFormat();
@@ -803,6 +810,10 @@ public:
 	{
 		return TargetPlatformSettings->UsesSelectiveBasePassOutputs();
 	}
+	virtual bool ShouldStripNaniteFallbackMeshes() const override
+	{
+		return TargetPlatformSettings->ShouldStripNaniteFallbackMeshes();
+	}
 	virtual bool UsesDistanceFields() const override 
 	{
 		return TargetPlatformSettings->UsesDistanceFields();
@@ -826,6 +837,10 @@ public:
 	virtual bool GetStaticMeshOfflineBVHCompression() const override 
 	{
 		return TargetPlatformSettings->GetStaticMeshOfflineBVHCompression();
+	}
+	virtual EOfflineBVHMode GetSkeletalMeshOfflineBVHMode() const override
+	{
+		return TargetPlatformSettings->GetSkeletalMeshOfflineBVHMode();
 	}
 	virtual bool ForcesSimpleSkyDiffuse() const override 
 	{
@@ -855,6 +870,10 @@ public:
 	{
 		return TargetPlatformSettings->UsesASTCHDR();
 	}
+	virtual FName GetFallbackASTCHDR() const override
+	{
+		return TargetPlatformSettings->GetFallbackASTCHDR();
+	}
 	virtual void GetAllPossibleShaderFormats(TArray<FName>& OutFormats) const override 
 	{
 		TargetPlatformSettings->GetAllPossibleShaderFormats(OutFormats);
@@ -866,6 +885,14 @@ public:
 	virtual void GetRayTracingShaderFormats(TArray<FName>& OutFormats) const override 
 	{
 		TargetPlatformSettings->GetRayTracingShaderFormats(OutFormats);
+	}
+	virtual void GetPossibleArchitectures(TArray<FString>& OutArchitectures) const override
+	{
+		TargetPlatformSettings->GetPossibleArchitectures(OutArchitectures);
+	}
+	virtual FString GetHostArchitecture() const override
+	{
+		return TargetPlatformSettings->GetHostArchitecture();
 	}
 	virtual void GetPlatformSpecificProjectAnalytics(TArray<struct FAnalyticsEventAttribute>& AnalyticsParamArray) const override 
 	{

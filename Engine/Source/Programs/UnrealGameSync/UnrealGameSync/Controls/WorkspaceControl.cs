@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -18,7 +19,9 @@ using System.Windows.Forms;
 using System.Windows.Forms.VisualStyles;
 using EpicGames.Core;
 using EpicGames.Horde;
+using EpicGames.OIDC;
 using EpicGames.Perforce;
+using EpicGames.ProjectStore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
@@ -26,7 +29,7 @@ using UnrealGameSync.Forms;
 
 namespace UnrealGameSync
 {
-	partial class WorkspaceControl : UserControl, IMainWindowTabPanel
+	partial class WorkspaceControl : UserControl, IMainWindowTabPanel, ICustomThemeHandler
 	{
 		enum HorizontalAlignment
 		{
@@ -269,6 +272,7 @@ namespace UnrealGameSync
 
 		// When an author filter is applied this will be non-empty and != AuthorFilterPlaceholderText
 		string _authorFilterText = "";
+		readonly List<string> _authorsFilter = new List<string>();
 
 		// Placeholder text that is in the control and cleared when the user starts editing.
 		const string AuthorFilterPlaceholderText = "<username>";
@@ -324,6 +328,24 @@ namespace UnrealGameSync
 					{
 						_preflightTags.Add(tag.Trim());
 					}
+				}
+			}
+
+			if (projectConfigFile != null)
+			{
+				string? cloudHost = projectConfigFile.GetValue("CloudStorage.Host", null);
+				string? cloudNamespace = projectConfigFile.GetValue("CloudStorage.Namespace", null);
+
+				if (cloudHost != null && cloudNamespace != null && ProjectInfo.StreamName != null)
+				{
+					UpdateImportSnapshotDropdown(cloudHost, cloudNamespace, ProjectInfo.StreamName, ProjectInfo.LocalFileName.GetFileNameWithoutAnyExtensions());
+					_settings.SnapshotHost = cloudHost;
+					_settings.SnapshotNamespace = cloudNamespace;
+				}
+				else
+				{
+					OptionsContextMenu_ImportSnapshots.Enabled = false;
+					_logger.LogWarning("Unable to determine cloud host and namespace from project's UnrealGameSync.ini. Specify Host=<host> and Namespace=<namespace> in the [CloudStorage] section of your UnrealGameSync.ini to enable snapshot import.");					
 				}
 			}
 
@@ -447,6 +469,11 @@ namespace UnrealGameSync
 			}
 
 			_owner.ToolUpdateMonitor.OnChange += UpdateStatusPanel_CrossThread;
+			FilterContextMenu_Author_Name.Text = AuthorFilterPlaceholderText;
+
+			FilterContextMenu_Author_Name.TextBox.GotFocus += new System.EventHandler(FilterContextMenu_Author_Name_GotFocus);
+			FilterContextMenu_Author_Name.TextBox.LostFocus += new System.EventHandler(FilterContextMenu_Author_Name_LostFocus);
+			FilterContextMenu_Author_Name.TextBox.TextChanged += new System.EventHandler(FilterContextMenu_Author_Name_Changed);
 		}
 
 		public void IssueMonitor_OnIssuesChangedAsync()
@@ -635,7 +662,7 @@ namespace UnrealGameSync
 				{
 					_desiredColumnWidths[PreflightColumn.Index] = (int)(120 * dpiScaleX);
 				}
-					
+
 				_desiredColumnWidths[CISColumn.Index] = (int)(200 * dpiScaleX);
 				_desiredColumnWidths[StatusColumn.Index] = (int)(300 * dpiScaleX);
 
@@ -715,8 +742,6 @@ namespace UnrealGameSync
 		protected override void OnLoad(EventArgs e)
 		{
 			base.OnLoad(e);
-
-			_buildListWidth = BuildList.Width;
 
 			// Find the default widths 
 			_columnWidths = new float[BuildList.Columns.Count];
@@ -849,6 +874,15 @@ namespace UnrealGameSync
 		private void StreamChanged()
 		{
 			_owner.StreamChanged(this);
+
+			// Reset the current CL we have synced and the current Code CL we have tracked 
+			// since these no longer are accurate now we are targetting a new stream
+			_workspace?.ModifyState(x =>
+			{
+				x.CurrentChangeNumber = -1;
+				x.CurrentCodeChangeNumber = -1;
+			});
+
 			/*
 			StatusPanel.SuspendDisplay();
 
@@ -917,16 +951,44 @@ namespace UnrealGameSync
 			}
 		}
 
-		void StartSync(int changeNumber)
+		void StartSync(int changeNumber, bool skipKnownChangeLists)
 		{
-			StartSync(changeNumber, false, null);
+			StartSync(changeNumber, false, null, skipKnownChangeLists);
 		}
 
-		void StartSync(int changeNumber, bool syncOnly, WorkspaceUpdateCallback? callback)
+		void StartSync(int changeNumber, bool syncOnly, WorkspaceUpdateCallback? callback, bool skipKnownChangeLists)
 		{
-			WorkspaceUpdateOptions options = WorkspaceUpdateOptions.Sync | WorkspaceUpdateOptions.SyncArchives | WorkspaceUpdateOptions.GenerateProjectFiles;
+			WorkspaceUpdateOptions options = WorkspaceUpdateOptions.Sync | WorkspaceUpdateOptions.SyncArchives;
+
+			_settings.Snapshots.Clear();
+
+			foreach (ToolStripMenuItem menuItem in OptionsContextMenu_ImportSnapshots.DropDownItems)
+			{
+				if (menuItem.Checked)
+				{
+					if (menuItem.Tag is SnapshotSettings settings)
+					{
+						_settings.Snapshots.Add(settings);
+					}
+				}
+			}
+
+			if (_settings.Snapshots.Count > 0)
+			{
+				options |= WorkspaceUpdateOptions.ImportSnapshots;
+			}
+			
+			if (_settings.SyncOptions.UseFastSync is true)
+			{
+				options |= WorkspaceUpdateOptions.FastSync;
+			}
+			
 			if (!syncOnly)
 			{
+				if (_settings.GenerateProjectAfterSync)
+				{
+					options |= WorkspaceUpdateOptions.GenerateProjectFiles;
+				}
 				if (_settings.BuildAfterSync)
 				{
 					options |= WorkspaceUpdateOptions.Build;
@@ -940,15 +1002,15 @@ namespace UnrealGameSync
 					options |= WorkspaceUpdateOptions.OpenSolutionAfterSync;
 				}
 			}
-			StartWorkspaceUpdate(changeNumber, options, callback);
+			StartWorkspaceUpdate(changeNumber, options, callback, skipKnownChangeLists);
 		}
 
-		void StartWorkspaceUpdate(int changeNumber, WorkspaceUpdateOptions options)
+		void StartWorkspaceUpdate(int changeNumber, WorkspaceUpdateOptions options, bool skipKnownChangeLists)
 		{
-			StartWorkspaceUpdate(changeNumber, options, null);
+			StartWorkspaceUpdate(changeNumber, options, null, skipKnownChangeLists);
 		}
 
-		void StartWorkspaceUpdate(int changeNumber, WorkspaceUpdateOptions options, WorkspaceUpdateCallback? callback)
+		void StartWorkspaceUpdate(int changeNumber, WorkspaceUpdateOptions options, WorkspaceUpdateCallback? callback, bool skipKnownChangeLists)
 		{
 			if ((options & (WorkspaceUpdateOptions.Sync | WorkspaceUpdateOptions.Build)) != 0 && GetProcessesRunningInWorkspace().Length > 0)
 			{
@@ -981,7 +1043,7 @@ namespace UnrealGameSync
 				List<IArchiveChannel> selectedArchiveChannels = GetSelectedArchiveChannels(archives);
 				foreach (IArchiveChannel archiveChannel in selectedArchiveChannels)
 				{
-					IArchive? archivePath = GetArchiveForChangeNumber(archiveChannel, changeNumber);
+					IArchive? archivePath = GetArchiveForChangeNumber(archiveChannel, changeNumber, skipKnownChangeLists);
 					if (archivePath == null)
 					{
 						MessageBox.Show(String.Format("There are no compiled \"{0}\" binaries for this change. To sync it, you must disable syncing of precompiled editor binaries.", archiveChannel.Name));
@@ -1004,13 +1066,21 @@ namespace UnrealGameSync
 
 				if ((selectedArchiveChannels.Count == 1) && (!selectedArchiveChannels[0].IgnoreRequiredBadges) && (_projectSettings.RequiredBadges.Count > 0))
 				{
-					if (!CanSyncChange(changeNumber))
+					if (!CanSyncChange(changeNumber, skipKnownChangeLists))
 					{
 						MessageBox.Show(String.Format("This change has not passed the required tests \"{0}\". To sync it, you must disable syncing of precompiled editor binaries.", String.Join(", ", _projectSettings.RequiredBadges)));
 						return;
 					}
 				}
 			}
+
+			if (options.HasFlag(WorkspaceUpdateOptions.ImportSnapshots))
+			{
+				context.Snapshots.AddRange(_settings.Snapshots);
+				context.SnapshotHost = _settings.SnapshotHost;
+				context.SnapshotNamespace = _settings.SnapshotNamespace;
+			}
+
 			StartWorkspaceUpdate(context, callback);
 		}
 
@@ -1575,11 +1645,13 @@ namespace UnrealGameSync
 			}
 
 			// if filtering by user, only show changes where the author contains the filter text
-			if (!String.IsNullOrEmpty(_authorFilterText)
-				&& _authorFilterText != AuthorFilterPlaceholderText
-				&& change.User!.IndexOf(_authorFilterText, StringComparison.OrdinalIgnoreCase) < 0)
+			if( _authorsFilter.Any() )
 			{
-				return false;
+				// If none of the (potentially partial) username strings in the query are contained in the change's user, ignore this change
+				if (!_authorsFilter.Any(username => change.User.Contains(username, StringComparison.OrdinalIgnoreCase)))
+				{
+					return false;
+				}
 			}
 
 			// If this is a robomerge change, check if any filters will cause it to be hidden
@@ -1833,7 +1905,7 @@ namespace UnrealGameSync
 
 		IDictionary<string, Preset> GetPresets()
 		{
-			return ConfigUtils.GetPresets(_perforceMonitor.LatestProjectConfigFile);
+			return ConfigUtils.GetPresets(_perforceMonitor.LatestProjectConfigFile, SelectedProjectIdentifier);
 		}
 
 		static List<string> GetProjectRoots(string inUProjectDirsPath)
@@ -2066,11 +2138,6 @@ namespace UnrealGameSync
 			}
 		}
 
-		private void BuildList_DrawColumnHeader(object sender, DrawListViewColumnHeaderEventArgs e)
-		{
-			e.DrawDefault = true;
-		}
-
 		class ExpandRowLayout
 		{
 			public string? _mainText;
@@ -2116,12 +2183,13 @@ namespace UnrealGameSync
 
 		private void DrawExpandRow(Graphics graphics, ExpandRowLayout layout)
 		{
-			TextRenderer.DrawText(graphics, layout._mainText, _buildFont, layout._mainRect, SystemColors.WindowText, TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+			Color textColor = ProgramApplicationContext.GetTheme().TextColor;
+			TextRenderer.DrawText(graphics, layout._mainText, _buildFont, layout._mainRect, textColor, TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
 
-			Color linkColor = SystemColors.HotTrack;
+			Color linkColor = ProgramApplicationContext.GetTheme().LinkColor;
 			if (_mouseOverExpandLink)
 			{
-				linkColor = Color.FromArgb(linkColor.B, linkColor.G, linkColor.R);
+				linkColor = ProgramApplicationContext.GetTheme().LinkColorHover;
 			}
 
 			TextRenderer.DrawText(graphics, layout._linkText, _buildFont, layout._linkRect, linkColor, TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
@@ -2145,9 +2213,6 @@ namespace UnrealGameSync
 			if (e.Item == _expandItem)
 			{
 				BuildList.DrawDefaultBackground(e.Graphics, e.Bounds);
-
-				ExpandRowLayout expandLayout = LayoutExpandRow(e.Graphics, e.Bounds);
-				DrawExpandRow(e.Graphics, expandLayout);
 			}
 			else if (_workspace != null)
 			{
@@ -2170,7 +2235,7 @@ namespace UnrealGameSync
 			}
 		}
 
-		private IArchive? GetArchiveForChangeNumber(IArchiveChannel archiveChannel, int changeNumber)
+		private IArchive? GetArchiveForChangeNumber(IArchiveChannel archiveChannel, int changeNumber, bool skipKnownChangeLists)
 		{
 			Dictionary<int, IArchive?>? changeNumberToArchive;
 			if (!_archiveToChangeNumberToArchiveKey.TryGetValue(archiveChannel.Name, out changeNumberToArchive))
@@ -2178,15 +2243,18 @@ namespace UnrealGameSync
 				changeNumberToArchive = new Dictionary<int, IArchive?>();
 				_archiveToChangeNumberToArchiveKey[archiveChannel.Name] = changeNumberToArchive;
 			}
-			return GetArchiveForChangeNumber(archiveChannel, changeNumber, changeNumber, changeNumberToArchive);
+			return GetArchiveForChangeNumber(archiveChannel, changeNumber, changeNumber, changeNumberToArchive, skipKnownChangeLists);
 		}
 
-		private IArchive? GetArchiveForChangeNumber(IArchiveChannel archiveChannel, int changeNumber, int maxChangeNumber, Dictionary<int, IArchive?> changeNumberToArchive)
+		private IArchive? GetArchiveForChangeNumber(IArchiveChannel archiveChannel, int changeNumber, int maxChangeNumber, Dictionary<int, IArchive?> changeNumberToArchive, bool skipKnownChangeLists)
 		{
 			IArchive? archive;
 			if (!changeNumberToArchive.TryGetValue(changeNumber, out archive))
 			{
-				archive = GetArchiveForChangeNumberUncached(archiveChannel, changeNumber, maxChangeNumber);
+				archive = skipKnownChangeLists
+				? archiveChannel.TryGetArchiveForChangeNumber(changeNumber, maxChangeNumber)
+				: GetArchiveForChangeNumberUncached(archiveChannel, changeNumber, maxChangeNumber);
+
 				changeNumberToArchive.Add(changeNumber, archive);
 			}
 			return archive;
@@ -2229,7 +2297,7 @@ namespace UnrealGameSync
 			return Color.FromArgb((int)(first.R + (second.R - first.R) * t), (int)(first.G + (second.G - first.G) * t), (int)(first.B + (second.B - first.B) * t));
 		}
 
-		private bool CanSyncChange(int changeNumber)
+		private bool CanSyncChange(int changeNumber, bool skipKnownChangeLists)
 		{
 			if (_perforceMonitor == null)
 			{
@@ -2237,7 +2305,7 @@ namespace UnrealGameSync
 			}
 
 			List<IArchiveChannel> selectedArchives = GetSelectedArchiveChannels(GetArchiveChannels());
-			bool returnValue = selectedArchives.Count == 0 || selectedArchives.All(x => GetArchiveForChangeNumber(x, changeNumber) != null);
+			bool returnValue = selectedArchives.Count == 0 || selectedArchives.All(x => GetArchiveForChangeNumber(x, changeNumber, skipKnownChangeLists) != null);
 
 			// If we can sync this change and we're using archives, let's double check for any required badges
 			if (returnValue && (selectedArchives.Count == 1) && (!selectedArchives[0].IgnoreRequiredBadges) && (_projectSettings.RequiredBadges.Count > 0))
@@ -2455,7 +2523,15 @@ namespace UnrealGameSync
 			{
 				return;
 			}
-
+			
+			if (e.Item == _expandItem && e.ColumnIndex == 0)
+			{
+				// Draw the expand item only once, centered in the full row
+				ExpandRowLayout expandLayout = LayoutExpandRow(e.Graphics, e.Item.Bounds);
+				DrawExpandRow(e.Graphics, expandLayout);
+				return;
+			}
+			
 			ChangesRecord? change = (ChangesRecord?)e.Item.Tag;
 			if (change == null)
 			{
@@ -2474,16 +2550,18 @@ namespace UnrealGameSync
 
 			Font currentFont = (change.Number == _workspace.PendingChangeNumber || change.Number == _workspace.CurrentChangeNumber) ? _selectedBuildFont! : _buildFont!;
 
-			bool allowSync = CanSyncChange(change.Number);
+			bool allowSync = CanSyncChange(change.Number, false);
 			int badgeAlpha = allowSync ? 255 : 128;
-			Color textColor = (allowSync || change.Number == _workspace.PendingChangeNumber || change.Number == _workspace.CurrentChangeNumber || _workspace.State.AdditionalChangeNumbers.Contains(change.Number)) ? SystemColors.WindowText : Blend(SystemColors.Window, SystemColors.WindowText, 0.25f);
+			Color baseTextColor = ProgramApplicationContext.GetTheme().TextColor;
+			Color backgroundColor = ProgramApplicationContext.GetTheme().InputBackgroundColor;
+			Color textColor = (allowSync || change.Number == _workspace.PendingChangeNumber || change.Number == _workspace.CurrentChangeNumber || _workspace.State.AdditionalChangeNumbers.Contains(change.Number)) ? baseTextColor : Blend(backgroundColor, baseTextColor, 0.25f);
 
 			const int FadeRange = 6;
 			if (e.ItemIndex >= BuildList.Items.Count - FadeRange && _numChanges >= _perforceMonitor.CurrentMaxChanges && !IsBisectModeEnabled())
 			{
 				float opacity = (float)(BuildList.Items.Count - e.ItemIndex - 0.9f) / FadeRange;
 				badgeAlpha = (int)(badgeAlpha * opacity);
-				textColor = Blend(SystemColors.Window, textColor, opacity);
+				textColor = Blend(backgroundColor, textColor, opacity);
 			}
 
 			if (e.ColumnIndex == IconColumn.Index)
@@ -2663,7 +2741,7 @@ namespace UnrealGameSync
 					else if (e.ItemIndex == BuildList.HoverItem && allowSync)
 					{
 						Rectangle syncBadgeRectangle = GetSyncBadgeRectangle(e.SubItem.Bounds);
-						DrawBadge(e.Graphics, syncBadgeRectangle, "Sync", _hoverSync ? Color.FromArgb(140, 180, 230) : Color.FromArgb(112, 146, 190), true, true);
+						DrawBadge(e.Graphics, syncBadgeRectangle, "Sync", _hoverSync ? ProgramApplicationContext.GetTheme().SyncBadgeColor : ProgramApplicationContext.GetTheme().SyncHoverBadgeColor, true, true);
 						maxX = syncBadgeRectangle.Left - (int)(2 * dpiScaleX);
 					}
 
@@ -3015,6 +3093,13 @@ namespace UnrealGameSync
 		{
 			UpdateBuildSteps();
 			UpdateStatusPanel();
+			UpdatePerforceSettings();
+		}
+
+		// Note this should be changed to be done on a global level as it's unecessary to do this per workspace tab
+		private void UpdatePerforceSettings()
+		{
+			((PerforceSettings)_perforceSettings).PreferNativeClient = _settings.SyncOptions.UseNativeClient ?? true;
 		}
 
 		[return: NotNullIfNotNull("text")]
@@ -3040,11 +3125,13 @@ namespace UnrealGameSync
 			{
 				if (details.ContainsCode)
 				{
-					badges.Add(new BadgeInfo("Code", "ChangeType", Color.FromArgb(116, 185, 255)));
+					Color badgeColor = ProgramApplicationContext.GetTheme().CodeBadgeColor;
+					badges.Add(new BadgeInfo("Code", "ChangeType", badgeColor));
 				}
 				if (details.ContainsContent)
 				{
-					badges.Add(new BadgeInfo("Content", "ChangeType", Color.FromArgb(162, 155, 255)));
+					Color badgeColor = ProgramApplicationContext.GetTheme().ContentBadgeColor;
+					badges.Add(new BadgeInfo("Content", "ChangeType", badgeColor));
 				}
 			}
 			if (badges.Count == 0)
@@ -3148,6 +3235,7 @@ namespace UnrealGameSync
 					}
 
 					BadgeContextMenu.Show(control, point);
+					ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(BadgeContextMenu);
 				};
 			}
 
@@ -3253,7 +3341,15 @@ namespace UnrealGameSync
 					}
 				}
 
-				TextRenderer.DrawText(graphics, badgeText, _badgeFont, badgeRect, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+				Color textColor = Color.White;
+
+				ApplicationThemeManager? manager = ProgramApplicationContext.GetThemeManager();
+				if ( manager != null && manager.Theme.UseDarkMode )
+				{
+					textColor = ApplicationTheme.IsColorLight(badgeColor) ? Color.Black : Color.White;
+				}
+				
+				TextRenderer.DrawText(graphics, badgeText, _badgeFont, badgeRect, textColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 			}
 		}
 
@@ -3381,7 +3477,7 @@ namespace UnrealGameSync
 						}
 						else
 						{
-							StartSync(change.Number, false, null);
+							StartSync(change.Number, false, null, false);
 						}
 					}
 				}
@@ -4170,6 +4266,7 @@ namespace UnrealGameSync
 			}
 
 			BuildHealthContextMenu.Show(StatusPanel, new Point(bounds.Right, bounds.Bottom), ToolStripDropDownDirection.BelowLeft);
+			ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(BuildHealthContextMenu);
 		}
 
 		private void BuildHealthContextMenu_Issue_Click(IssueData issue)
@@ -4431,12 +4528,6 @@ namespace UnrealGameSync
 						StatusPanel.SuspendLayout();
 						StreamChanged();
 
-						// Reset the last code change we found when switching streams
-						_workspace.ModifyState(x =>
-						{
-							x.CurrentCodeChangeNumber = -1;
-						});
-
 						StatusPanel.ResumeLayout();
 					}
 				}
@@ -4469,12 +4560,14 @@ namespace UnrealGameSync
 		private void ShowToolContextMenu(Rectangle bounds, ContextMenuStrip menuStrip)
 		{
 			menuStrip.Show(StatusPanel, new Point(bounds.Left, bounds.Bottom), ToolStripDropDownDirection.BelowRight);
+			ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(menuStrip);
 		}
 
 		private void ShowActionsMenu(Rectangle bounds)
 		{
 			MoreToolsContextMenu_CleanWorkspace.Image = s_hackToolStripMenuGutter;
 			MoreToolsContextMenu.Show(StatusPanel, new Point(bounds.Left, bounds.Bottom), ToolStripDropDownDirection.BelowRight);
+			ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(MoreToolsContextMenu);
 		}
 
 		private void SelectChange(int changeNumber)
@@ -4569,9 +4662,9 @@ namespace UnrealGameSync
 						else
 						{
 							Rectangle syncBadgeRectangle = GetSyncBadgeRectangle(hitTest.Item.SubItems[StatusColumn.Index].Bounds);
-							if (syncBadgeRectangle.Contains(args.Location) && CanSyncChange(change.Number))
+							if (syncBadgeRectangle.Contains(args.Location) && CanSyncChange(change.Number, false))
 							{
-								StartSync(change.Number, false, null);
+								StartSync(change.Number, false, null, false);
 							}
 						}
 
@@ -4648,6 +4741,7 @@ namespace UnrealGameSync
 						BuildListMultiContextMenu_ShowServerTimes.Checked = !_settings.ShowLocalTimes;
 
 						BuildListMultiContextMenu.Show(BuildList, args.Location);
+						ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(BuildListMultiContextMenu);
 					}
 					else
 					{
@@ -4782,6 +4876,7 @@ namespace UnrealGameSync
 				BuildListContextMenu_ViewInSwarm.Visible = projectConfigFile != null && TryGetProjectSetting(projectConfigFile, "SwarmURL", out swarmUrl);
 
 				BuildListContextMenu.Show(parentControl, location, direction);
+				ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(BuildListContextMenu);
 			}
 		}
 
@@ -4826,6 +4921,7 @@ namespace UnrealGameSync
 							if (badge?._toolTip != null && badge._backgroundColor.A != 0)
 							{
 								BuildListToolTip.Show(badge._toolTip, BuildList, new Point(buildListLocation.X + badge._offset, hitTest.Item.Bounds.Bottom + 2));
+								ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(BuildListToolTip);
 							}
 							else
 							{
@@ -5004,6 +5100,7 @@ namespace UnrealGameSync
 			OptionsContextMenu_TabNames_WorkspaceRoot.Checked = _settings.TabLabels == TabLabels.WorkspaceRoot;
 			OptionsContextMenu_TabNames_ProjectFile.Checked = _settings.TabLabels == TabLabels.ProjectFile;
 			OptionsContextMenu.Show(OptionsButton, new Point(OptionsButton.Width - OptionsContextMenu.Size.Width, OptionsButton.Height));
+			ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(OptionsContextMenu);
 		}
 
 		private IReadOnlyList<IArchiveChannel> GetArchiveChannels()
@@ -5014,6 +5111,14 @@ namespace UnrealGameSync
 			}
 
 			return new List<IArchiveChannel>();
+		}
+
+		private void GenerateAfterSyncCheckBox_CheckedChanged(object sender, EventArgs e)
+		{
+			_settings.GenerateProjectAfterSync = GenerateAfterSyncCheckBox.Checked;
+			_settings.Save(_logger);
+
+			UpdateSyncActionCheckboxes();
 		}
 
 		private void BuildAfterSyncCheckBox_CheckedChanged(object sender, EventArgs e)
@@ -5032,6 +5137,13 @@ namespace UnrealGameSync
 			UpdateSyncActionCheckboxes();
 		}
 
+		private void BuildListToolTip_Draw(object sender, DrawToolTipEventArgs e)
+		{
+			e.DrawBackground();
+			e.DrawBorder();
+			e.DrawText(TextFormatFlags.LeftAndRightPadding | TextFormatFlags.VerticalCenter);
+		}
+
 		private void OpenSolutionAfterSyncCheckBox_CheckedChanged(object sender, EventArgs e)
 		{
 			_settings.OpenSolutionAfterSync = OpenSolutionAfterSyncCheckBox.Checked;
@@ -5042,23 +5154,94 @@ namespace UnrealGameSync
 
 		private void UpdateSyncActionCheckboxes()
 		{
+			GenerateAfterSyncCheckBox.Checked = _settings.GenerateProjectAfterSync;
 			BuildAfterSyncCheckBox.Checked = _settings.BuildAfterSync;
 			RunAfterSyncCheckBox.Checked = _settings.RunAfterSync;
 			OpenSolutionAfterSyncCheckBox.Checked = _settings.OpenSolutionAfterSync;
 
+			ApplicationTheme theme = ProgramApplicationContext.GetTheme();
+
 			if (_workspace == null || _workspace.IsBusy())
 			{
-				AfterSyncingLabel.Enabled = false;
-				BuildAfterSyncCheckBox.Enabled = false;
-				RunAfterSyncCheckBox.Enabled = false;
-				OpenSolutionAfterSyncCheckBox.Enabled = false;
+				AfterSyncingLabel.ForeColor = theme.DimmedText;
+				GenerateAfterSyncCheckBox.ReadOnly = true;
+				BuildAfterSyncCheckBox.ReadOnly = true;
+				RunAfterSyncCheckBox.ReadOnly = true;
+				OpenSolutionAfterSyncCheckBox.ReadOnly = true;
 			}
 			else
 			{
-				AfterSyncingLabel.Enabled = true;
-				BuildAfterSyncCheckBox.Enabled = _hasBuildSteps;
-				RunAfterSyncCheckBox.Enabled = BuildAfterSyncCheckBox.Checked || ShouldSyncPrecompiledEditor;
-				OpenSolutionAfterSyncCheckBox.Enabled = !ShouldSyncPrecompiledEditor;
+				AfterSyncingLabel.ForeColor = theme.TextColor;
+				GenerateAfterSyncCheckBox.ReadOnly = !_hasBuildSteps;
+				BuildAfterSyncCheckBox.ReadOnly = !_hasBuildSteps;
+				RunAfterSyncCheckBox.ReadOnly = !BuildAfterSyncCheckBox.Checked && !ShouldSyncPrecompiledEditor;
+				OpenSolutionAfterSyncCheckBox.ReadOnly = ShouldSyncPrecompiledEditor;
+			}
+		}
+
+		private void UpdateImportSnapshotDropdown(string host, string ns, string branch, string project, bool allowInteractiveLogin = false)
+		{
+			OptionsContextMenu_ImportSnapshots.DropDownItems.Clear();
+
+			try
+			{
+				Task<UnrealCloudDDCBuildIndex> buildIndexTask = Task.Run(() => UnrealCloudDDCBuildIndex.CreateBuildIndexAsync(host, ns, (app, cmdline) => { }, allowInteractiveLogin));
+				buildIndexTask.Wait();
+
+				if (!buildIndexTask.IsCompletedSuccessfully)
+				{
+					OptionsContextMenu_ImportSnapshots.DropDownItems.Add(new ToolStripMenuItem("Unable to determine valid platforms for snapshot import"));
+					return;
+				}
+
+				UnrealCloudDDCBuildIndex buildIndex = buildIndexTask.Result;
+				List<string> cookPlatforms = buildIndex.GetAvailablePlatforms(branch, project);
+
+				foreach (string cookPlatform in cookPlatforms)
+				{
+					string runtime = cookPlatform.EndsWith("client", StringComparison.OrdinalIgnoreCase) ? "client"
+						: cookPlatform.EndsWith("server", StringComparison.OrdinalIgnoreCase) ? "server"
+						: "game";
+
+					string platform = cookPlatform.Replace(runtime, "", StringComparison.OrdinalIgnoreCase);
+
+					TextInfo textInfo = new CultureInfo("en-US").TextInfo;
+
+					ToolStripMenuItem item = new ToolStripMenuItem(textInfo.ToTitleCase(platform + " " + runtime));
+					item.Enabled = true;
+					item.CheckOnClick = true;
+					item.Tag = new SnapshotSettings { Platform = platform, Runtime = runtime };
+
+					OptionsContextMenu_ImportSnapshots.DropDown.Closing += (sender, eventArgs) =>
+					{
+						ToolStripDropDown dropDown = (ToolStripDropDown)sender!;
+						Point p = dropDown.PointToClient(Control.MousePosition);
+						if (dropDown.DisplayRectangle.Contains(p))
+						{
+							eventArgs.Cancel = true;
+						}
+					};
+
+					OptionsContextMenu_ImportSnapshots.DropDownItems.Add(item);
+				}
+			}
+			catch (AggregateException e)
+			{
+				if (e.GetBaseException() is NotLoggedInException)
+				{
+					ToolStripMenuItem item = new ToolStripMenuItem("Populate available platforms");
+					item.Enabled = true;
+					item.Click += (sender, eventArgs) =>
+					{
+						UpdateImportSnapshotDropdown(host, ns, branch, project, true);
+					};
+
+					OptionsContextMenu_ImportSnapshots.DropDownItems.Add(item);
+				}
+				else
+				{
+					throw;
+				}
 			}
 		}
 
@@ -5095,13 +5278,13 @@ namespace UnrealGameSync
 			}
 		}
 
-		public void SyncChange(int changeNumber, bool syncOnly, WorkspaceUpdateCallback? callback)
+		public void SyncChange(int changeNumber, bool syncOnly, WorkspaceUpdateCallback? callback, bool skipKnownChangeLists)
 		{
 			if (_workspace != null)
 			{
 				_owner.ShowAndActivate();
 				SelectChange(changeNumber);
-				StartSync(changeNumber, syncOnly, callback);
+				StartSync(changeNumber, syncOnly, callback, skipKnownChangeLists);
 			}
 		}
 
@@ -5134,7 +5317,7 @@ namespace UnrealGameSync
 				}
 				else if (changeNumber >= _perforceMonitor.LastChangeByCurrentUser || MessageBox.Show(String.Format("The changelist that would be synced is before the last change you submitted.\n\nIf you continue, your changes submitted after CL {0} will be locally removed from your workspace until you can sync past them again.\n\nAre you sure you want to continue?", changeNumber), "Local changes will be removed", MessageBoxButtons.YesNo) == DialogResult.Yes)
 				{
-					SyncChange(changeNumber, false, callback);
+					SyncChange(changeNumber, false, callback, false);
 				}
 			}
 		}
@@ -5167,7 +5350,7 @@ namespace UnrealGameSync
 		{
 			if (_contextMenuChange != null)
 			{
-				StartSync(_contextMenuChange.Number);
+				StartSync(_contextMenuChange.Number, false);
 			}
 		}
 
@@ -5175,7 +5358,7 @@ namespace UnrealGameSync
 		{
 			if (_contextMenuChange != null)
 			{
-				StartWorkspaceUpdate(_contextMenuChange.Number, WorkspaceUpdateOptions.Sync | WorkspaceUpdateOptions.ContentOnly);
+				StartWorkspaceUpdate(_contextMenuChange.Number, WorkspaceUpdateOptions.Sync | WorkspaceUpdateOptions.ContentOnly, false);
 			}
 		}
 
@@ -5183,23 +5366,23 @@ namespace UnrealGameSync
 		{
 			if (_contextMenuChange != null)
 			{
-				StartWorkspaceUpdate(_contextMenuChange.Number, WorkspaceUpdateOptions.SyncSingleChange);
+				StartWorkspaceUpdate(_contextMenuChange.Number, WorkspaceUpdateOptions.SyncSingleChange, false);
 			}
 		}
 
 		private void BuildListContextMenu_Build_Click(object sender, EventArgs e)
 		{
-			StartWorkspaceUpdate(_workspace.CurrentChangeNumber, WorkspaceUpdateOptions.SyncArchives | WorkspaceUpdateOptions.Build);
+			StartWorkspaceUpdate(_workspace.CurrentChangeNumber, WorkspaceUpdateOptions.SyncArchives | WorkspaceUpdateOptions.Build, false);
 		}
 
 		private void BuildListContextMenu_Rebuild_Click(object sender, EventArgs e)
 		{
-			StartWorkspaceUpdate(_workspace.CurrentChangeNumber, WorkspaceUpdateOptions.SyncArchives | WorkspaceUpdateOptions.Build | WorkspaceUpdateOptions.Clean);
+			StartWorkspaceUpdate(_workspace.CurrentChangeNumber, WorkspaceUpdateOptions.SyncArchives | WorkspaceUpdateOptions.Build | WorkspaceUpdateOptions.Clean, false);
 		}
 
 		private void BuildListContextMenu_GenerateProjectFiles_Click(object sender, EventArgs e)
 		{
-			StartWorkspaceUpdate(_workspace.CurrentChangeNumber, WorkspaceUpdateOptions.GenerateProjectFiles);
+			StartWorkspaceUpdate(_workspace.CurrentChangeNumber, WorkspaceUpdateOptions.GenerateProjectFiles, false);
 		}
 
 		private void BuildListContextMenu_CancelSync_Click(object sender, EventArgs e)
@@ -5422,6 +5605,7 @@ namespace UnrealGameSync
 							if (layoutInfo._descriptionBadges.Count == 0 || clientPoint.X < GetBadgeListLocation(layoutInfo._descriptionBadges, descriptionBounds, HorizontalAlign.Right, VerticalAlignment.Middle).X - 2)
 							{
 								BuildListToolTip.Show(change.Description, BuildList, new Point(descriptionBounds.Left, descriptionBounds.Bottom + 2));
+								ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(BuildListToolTip);
 								return;
 							}
 						}
@@ -5457,6 +5641,7 @@ namespace UnrealGameSync
 						{
 							Rectangle summaryBounds = args.Item.SubItems[StatusColumn.Index].Bounds;
 							BuildListToolTip.Show(summaryText.ToString(), BuildList, new Point(summaryBounds.Left, summaryBounds.Bottom));
+							ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(BuildListToolTip);
 							return;
 						}
 					}
@@ -5767,7 +5952,7 @@ namespace UnrealGameSync
 					{
 						options |= WorkspaceUpdateOptions.AutoResolveChanges;
 					}
-					StartWorkspaceUpdate(changeNumber, options);
+					StartWorkspaceUpdate(changeNumber, options, false);
 				}
 			}
 		}
@@ -5829,7 +6014,7 @@ namespace UnrealGameSync
 				if (change != null)
 				{
 					EventSummary? summary = _eventMonitor.GetSummaryForChange(change.Number);
-					if (CanSyncChange(change.Number)
+					if (CanSyncChange(change.Number, false)
 						&& CanSyncChangeType(changeType, change.Number, summary))
 					{
 						if (changeType.FindNewestGoodContent)
@@ -5874,7 +6059,7 @@ namespace UnrealGameSync
 					break;
 				}
 
-				if (!CanSyncChange(nextChangeNumber))
+				if (!CanSyncChange(nextChangeNumber, false))
 				{
 					break;
 				}
@@ -5986,32 +6171,75 @@ namespace UnrealGameSync
 					Dictionary<Guid, ConfigObject> projectBuildStepObjects = GetProjectBuildStepObjects(projectConfigFile);
 					List<BuildStep> userSteps = GetUserBuildSteps(projectBuildStepObjects);
 
-					Dictionary<string, ContextMenuStrip> nameToMenu = new Dictionary<string, ContextMenuStrip>();
+					Dictionary<string, ContextMenuStrip>  nameToMenu         = new Dictionary<string, ContextMenuStrip>(StringComparer.OrdinalIgnoreCase);
+					Dictionary<string, ToolStripMenuItem> overflowNameToMenu = new Dictionary<string, ToolStripMenuItem>(StringComparer.OrdinalIgnoreCase);
 					foreach (BuildStep step in userSteps)
 					{
 						if (!String.IsNullOrEmpty(step.StatusPanelLink) && CanRunStep(step))
 						{
-							int baseMenuIdx = step.StatusPanelLink.IndexOf('|', StringComparison.Ordinal);
-							if (baseMenuIdx == -1)
+							bool containsSegment = step.StatusPanelLink.Contains('|', StringComparison.Ordinal);
+							if (!containsSegment)
 							{
 								_customStatusPanelLinks.Add((step.StatusPanelLink, (p, r) => RunCustomTool(step, userSteps)));
 							}
 							else
 							{
-								string menuName = step.StatusPanelLink.Substring(0, baseMenuIdx);
-								string itemName = step.StatusPanelLink.Substring(baseMenuIdx + 1).Replace("&", "&&", StringComparison.Ordinal);
+								// At least one segment exists
+								string[] segments       = step.StatusPanelLink.Split('|');
+								int lastSegmentStartIdx = step.StatusPanelLink.LastIndexOf('|');
 
 #pragma warning disable CA2000 // warning CA2000: Use recommended dispose pattern to ensure that object created by 'new ToolStripMenuItem(itemName)' is disposed on all paths. If possible, wrap the creation within a 'using' statement or a 'using' declaration. Otherwise, use a try-finally pattern, with a dedicated local variable declared before the try region and an unconditional Dispose invocation on non-null value in the 'finally' region, say 'x?.Dispose()'. If the object is explicitly disposed within the try region or the dispose ownership is transfered to another object or method, assign 'null' to the local variable just after such an operation to prevent double dispose in 'finally'.
+
+								// Create the menu item we'll add to the view
+								string itemName = segments[segments.Length - 1].Replace("&", "&&", StringComparison.OrdinalIgnoreCase); // Tool "Name" will be the last part of the segment always
 								ToolStripMenuItem newMenuItem = new ToolStripMenuItem(itemName);
 								newMenuItem.Click += new EventHandler((sender, e) => { RunCustomTool(step, userSteps); });
 
-								if (menuName == "More...")
+								// Where the item ends up depends on the first segment text
+								if (segments[0] == "More...")
 								{
-									MoreToolsContextMenu.Items.Insert(moreToolsItemCount++, newMenuItem);
+									// Overflow Menu
+									ToolStripMenuItem? curParentItem = null;
+
+									// Walk the segments to find the parent menu, creating missing records along the way
+									string combinedSegmentKey = "";
+									for( int idx = 1; idx < segments.Length - 1; ++idx) // Skip the first segment since we know it's `More...`, and stop before the last segment since it's the name
+									{
+										combinedSegmentKey += segments[idx];
+										string segmentItemName = segments[idx].Replace("&", "&&", StringComparison.OrdinalIgnoreCase);
+
+										ToolStripMenuItem? foundParentItem = null;
+										if (!overflowNameToMenu.TryGetValue(combinedSegmentKey, out foundParentItem))
+										{
+											// Missing this segment
+											foundParentItem = new ToolStripMenuItem(segmentItemName);
+											overflowNameToMenu.Add(combinedSegmentKey, foundParentItem);
+											if(curParentItem != null)
+											{
+												curParentItem.DropDownItems.Add(foundParentItem);
+											}
+											else
+											{
+												MoreToolsContextMenu.Items.Insert(moreToolsItemCount++, foundParentItem);
+											}
+										}
+										curParentItem = foundParentItem;
+									}
+
+									if (curParentItem != null)
+									{
+										curParentItem.DropDownItems.Add(newMenuItem);
+									}
+									else
+									{
+										MoreToolsContextMenu.Items.Insert(moreToolsItemCount++, newMenuItem); // No parent item, add it to the root
+									}
 								}
 								else
 								{
+									// Not Overflow Menu
 									ContextMenuStrip? menu;
+									string menuName = segments[0]; // Not in the overflow menu, so the first segment is the menu name
 									if (!nameToMenu.TryGetValue(menuName, out menu))
 									{
 										menu = new ContextMenuStrip();
@@ -6021,8 +6249,8 @@ namespace UnrealGameSync
 										components.Add(menu);
 									}
 									menu.Items.Add(newMenuItem);
-								}
 #pragma warning restore CA2000
+								}
 							}
 						}
 
@@ -6379,6 +6607,7 @@ namespace UnrealGameSync
 			}
 
 			SyncContextMenu.Show(StatusPanel, new Point(bounds.Left, bounds.Bottom), ToolStripDropDownDirection.BelowRight);
+			ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(SyncContextMenu);
 		}
 
 		private void SyncContextMenu_LatestChangeType_Click(string syncTypeId)
@@ -6397,7 +6626,7 @@ namespace UnrealGameSync
 			using ChangelistWindow childWindow = new ChangelistWindow((_workspace == null) ? -1 : _workspace.CurrentChangeNumber);
 			if (childWindow.ShowDialog() == DialogResult.OK)
 			{
-				StartSync(childWindow.ChangeNumber);
+				StartSync(childWindow.ChangeNumber, true);
 			}
 		}
 
@@ -6457,6 +6686,7 @@ namespace UnrealGameSync
 
 			RecentMenu_Separator.Visible = (_settings.RecentProjects.Count > 0);
 			RecentMenu.Show(StatusPanel, new Point(bounds.Left, bounds.Bottom), ToolStripDropDownDirection.BelowRight);
+			ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(RecentMenu);
 		}
 
 		private void RecentMenu_Browse_Click(object sender, EventArgs e)
@@ -6744,7 +6974,7 @@ namespace UnrealGameSync
 			{
 				_owner.ShowAndActivate();
 				SelectChange(bisectChange);
-				StartSync(bisectChange);
+				StartSync(bisectChange, false);
 			}
 		}
 
@@ -6842,6 +7072,7 @@ namespace UnrealGameSync
 			}
 
 			FilterContextMenu.Show(FilterButton, new Point(0, FilterButton.Height));
+			ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(FilterContextMenu);
 		}
 
 		private void FilterContextMenu_Badge_Click(string badgeName)
@@ -6915,11 +7146,12 @@ namespace UnrealGameSync
 		/// </summary>
 		/// <param name="sender"></param>
 		/// <param name="e"></param>
-		private void FilterContextMenu_Author_Name_GotFocus(object sender, EventArgs e)
+		private void FilterContextMenu_Author_Name_GotFocus(object? sender, EventArgs e)
 		{
 			if (FilterContextMenu_Author_Name.Text == AuthorFilterPlaceholderText)
 			{
 				FilterContextMenu_Author_Name.Text = "";
+				FilterContextMenu_Author_Name.ForeColor = Color.Black;
 				FilterContextMenu_Author_Name.TextBox.ForeColor = Color.Black;
 			}
 		}
@@ -6930,11 +7162,12 @@ namespace UnrealGameSync
 		/// </summary>
 		/// <param name="sender"></param>
 		/// <param name="e"></param>
-		private void FilterContextMenu_Author_Name_LostFocus(object sender, EventArgs e)
+		private void FilterContextMenu_Author_Name_LostFocus(object? sender, EventArgs e)
 		{
 			if (String.IsNullOrEmpty(FilterContextMenu_Author_Name.Text))
 			{
 				FilterContextMenu_Author_Name.Text = AuthorFilterPlaceholderText;
+				FilterContextMenu_Author_Name.ForeColor = Color.DarkGray;
 				FilterContextMenu_Author_Name.TextBox.ForeColor = Color.DarkGray;
 			}
 		}
@@ -6945,9 +7178,19 @@ namespace UnrealGameSync
 		/// </summary>
 		/// <param name="sender"></param>
 		/// <param name="e"></param>
-		private void FilterContextMenu_Author_Name_Changed(object sender, EventArgs e)
+		private void FilterContextMenu_Author_Name_Changed(object? sender, EventArgs e)
 		{
 			_authorFilterText = FilterContextMenu_Author_Name.Text;
+			if (!String.IsNullOrWhiteSpace(_authorFilterText) && _authorFilterText != AuthorFilterPlaceholderText)
+			{
+				_authorsFilter.Clear();
+				_authorsFilter.AddAll( _authorFilterText.Split((char[])[';', '+'], StringSplitOptions.TrimEntries));
+			}
+			else
+			{
+				_authorsFilter.Clear();
+			}
+
 			UpdateBuildListFilter();
 		}
 
@@ -7111,6 +7354,16 @@ namespace UnrealGameSync
 				TintColor = newTintColor;
 				_owner.UpdateTintColors();
 			}
+		}
+
+		public void ApplyTheme(ApplicationThemeManager themeManager)
+		{
+			themeManager.DefaultApplyThemeToControl(this);
+
+			BuildListToolTip.BackColor = themeManager.Theme.InputBackgroundColor;
+			BuildListToolTip.ForeColor = themeManager.Theme.TextColor;
+			
+			UpdateSyncActionCheckboxes();
 		}
 	}
 

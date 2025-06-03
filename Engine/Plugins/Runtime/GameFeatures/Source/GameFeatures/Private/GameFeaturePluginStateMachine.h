@@ -67,7 +67,7 @@ Transition states are expected to transition the machine to another state after 
                  |    |                               |                    |
                  |    |                               +--------------------+
                  |    |
-            +----+----v----+                            
+            +----+----v----+
             |      *       |
          ---> StatusKnown  +----------------------------------------------
          |  |              |                                 |           |
@@ -132,7 +132,7 @@ Transition states are expected to transition the machine to another state after 
            |     |        |                               ^      |
         +--v-----+--+  +--v--------+                      |    +-+------------+
         |           |  |           |                      |    |      !       |
-        | Unloading |  |  Loading  <-------------------- ~----> ErrorLoading |
+        | Unloading |  |  Loading  <----------------------~----> ErrorLoading |
         |           |  |           |                      |    |              |
         +--------^--+  +--+--------+                      |    +--------------+
                  |        |                               |
@@ -237,7 +237,7 @@ struct FInstallBundlePluginProtocolMetaData
 	FInstallBundlePluginProtocolMetaData(TArray<FName> InInstallBundles) : InstallBundles(MoveTemp(InInstallBundles)) {}
 
 	TArray<FName> InstallBundles;
-	TArray<FName> AssetDependencyBundles;
+	TArray<FName> InstallBundlesWithAssetDependencies;
 
 	/** Functions to convert to/from the URL FString representation of this metadata **/
 	FString ToString() const;
@@ -259,9 +259,6 @@ DECLARE_DELEGATE_OneParam(FGameFeatureStateTransitionCanceled, UGameFeaturePlugi
 
 /** A request for other state machine dependencies */
 DECLARE_DELEGATE_RetVal_TwoParams(bool, FGameFeaturePluginRequestStateMachineDependencies, const FString& /*DependencyPluginURL*/, TArray<UGameFeaturePluginStateMachine*>& /*OutDependencyMachines*/);
-
-/** A request to update the state machine and process states */
-DECLARE_DELEGATE(FGameFeaturePluginRequestUpdateStateMachine);
 
 /** A request to update progress for the current state */
 DECLARE_DELEGATE_OneParam(FGameFeatureStateProgressUpdate, float Progress);
@@ -291,19 +288,28 @@ struct FGameFeaturePluginStateMachineProperties
 	/** Additional options for a specific protocol. */
 	FGameFeatureProtocolOptions ProtocolOptions;
 
-	TArray<FName> AddedPrimaryAssetTypes;
-
-	/** Tracks whether or not this state machine added the plugin to the plugin manager. */
-	bool bAddedPluginToManager = false;
-
-	/** Was this plugin loaded using LoadBuiltInGameFeaturePlugin */
-	bool bWasLoadedAsBuiltInGameFeaturePlugin = false;
-
-	/** Whether this state machine should attempt to cancel the current transition */
-	bool bTryCancel = false;
-
 	/** The desired state during a transition. */
 	FGameFeaturePluginStateRange Destination;
+
+	/** Whether this plugin has an async localization load in-flight */
+	bool bIsLoadingLocalizationData : 1 = false;
+
+	/** Tracks whether or not this state machine added the plugin to the plugin manager. */
+	bool bAddedPluginToManager : 1 = false;
+
+	/** Was this plugin loaded using LoadBuiltInGameFeaturePlugin */
+	bool bWasLoadedAsBuiltInGameFeaturePlugin : 1 = false;
+
+	/** Whether this state machine should attempt to cancel the current transition */
+	bool bTryCancel : 1 = false;
+
+	/** Tracks if the current state was batch processed */
+	bool bWasBatchProcessed : 1 = false;
+
+	/** Batch Processing handle if requested for batch processed */
+	FDelegateHandle BatchProcessingHandle;
+
+	TArray<FName> AddedPrimaryAssetTypes;
 
 	/** The data asset describing this game feature */
 	UPROPERTY(Transient)
@@ -338,23 +344,30 @@ struct FGameFeaturePluginStateMachineProperties
 
 	/** Whether this machine is allowed to be asynchronous */
 	bool AllowAsyncLoading() const;
+
+	bool CanBatchProcess() const;
+	bool IsWaitingForBatchProcessing() const;
+	bool WasBatchProcessed() const;
 };
 
 /** Input and output information for a state's UpdateState */
 struct FGameFeaturePluginStateStatus
 {
 private:
+	/** Holds the current error for any state transition. */
+	UE::GameFeatures::FResult TransitionResult = MakeValue();
+
 	/** The state to transition to after UpdateState is complete. */
 	EGameFeaturePluginState TransitionToState = EGameFeaturePluginState::Uninitialized;
 
-	/** Holds the current error for any state transition. */
-	UE::GameFeatures::FResult TransitionResult = MakeValue();
+	/** Whether to suppress error logging if TransitionResult is an error. */
+	bool bSuppressErrorLog = false;
 
 	friend class UGameFeaturePluginStateMachine;
 
 public:
 	void SetTransition(EGameFeaturePluginState InTransitionToState);
-	void SetTransitionError(EGameFeaturePluginState TransitionToErrorState, UE::GameFeatures::FResult TransitionResult);
+	void SetTransitionError(EGameFeaturePluginState TransitionToErrorState, UE::GameFeatures::FResult TransitionResult, bool bInSuppressErrorLog = false);
 };
 
 enum class EGameFeaturePluginStateType : uint8
@@ -403,6 +416,10 @@ struct FGameFeaturePluginState
 
 	void UpdateProgress(float Progress) const;
 
+	virtual bool CanBatchProcess() const;
+	bool IsWaitingForBatchProcessing() const;
+	bool WasBatchProcessed() const;
+
 protected:
 	/** Builds an end FResult with some minimal error information with overrides for common types we 
 		need to generate errors from */
@@ -418,7 +435,7 @@ protected:
 	bool AllowIniLoading() const;
 
 	bool AllowAsyncLoading() const;
-	bool UseAsyncLoading() const;
+	virtual bool UseAsyncLoading() const;
 
 private:
 	void CleanupDeferredUpdateCallbacks() const;
@@ -489,13 +506,13 @@ public:
 	void RemovePendingTransitionCallback(FDelegateHandle InHandle);
 
 	/** Remove any pending callback from SetDestination */
-	void RemovePendingTransitionCallback(void* DelegateObject);
+	void RemovePendingTransitionCallback(FDelegateUserObject DelegateObject);
 
 	/** Remove any pending callback from TryCancel */
 	void RemovePendingCancelCallback(FDelegateHandle InHandle);
 
 	/** Remove any pending callback from TryCancel */
-	void RemovePendingCancelCallback(void* DelegateObject);
+	void RemovePendingCancelCallback(FDelegateUserObject DelegateObject);
 
 	/** Returns the PluginIdentifier used to identify this plugin uniquely to the GameFeaturePlugin Subsystem */
 	const FGameFeaturePluginIdentifier& GetPluginIdentifier() const;
@@ -505,6 +522,9 @@ public:
 
 	/** Returns the URL */
 	const FString& GetPluginURL() const;
+
+	/** Returns protocol medata */
+	const FGameFeatureProtocolMetadata& GetProtocolMetadata() const;
 
 	/** Returns any protocol options */
 	const FGameFeatureProtocolOptions& GetProtocolOptions() const;
@@ -554,6 +574,18 @@ public:
 
 	const FGameFeaturePluginStateMachineProperties& GetProperties() const;
 
+	/** Returns true if the state machine is in an unrecoverable error state. */
+	bool IsErrorStateUnrecoverable() const;
+
+	/** Sets that the state machine is in an unrecoverable error. Used when the GFD is missing as that can't be recovered from. */
+	void SetUnrecoverableError();
+
+	/** Request to exclude this plugin from batch processing, for e.g. if the plugin is a dependency and has batch processing enabled */
+	void ExcludeFromBatchProcessing();
+
+	/** Helper static function to trigger state specific batch processing functions */
+	static void BatchProcess(EGameFeaturePluginState State, TConstArrayView<UGameFeaturePluginStateMachine*> GFPSMs);	
+
 private:
 	/** Returns true if the specified state is not a transition state */
 	bool IsValidTransitionState(EGameFeaturePluginState InState) const;
@@ -570,6 +602,18 @@ private:
 	/** Update Progress for current state */
 	void UpdateCurrentStateProgress(float Progress);
 
+	/** Helper to register the state machine with the manager as a state machine in transiton */
+	void RegisterAsTransitioningStateMachine();
+
+	/** Helper to unregister the state machine with the manager as a state machine in transiton */
+	void UnregisterAsTransitioningStateMachine();
+	
+	/** Adds a batching request for current state if state can be batched */
+	void CheckAddBatchingRequestForCurrentState();
+
+	/** Cancels batching re1quest for current state if one exists */
+	void CheckAndCancelBatchingRequestForCurrentState();
+
 	/** Information about the current state */
 	FGameFeaturePluginStateInfo CurrentStateInfo;
 
@@ -582,4 +626,10 @@ private:
 
 	/** True when we are currently executing UpdateStateMachine, to avoid reentry */
 	bool bInUpdateStateMachine;
+
+	/** True when the state machine can not transition out of the current error state or if requested to would likely fail */
+	bool bIsInUnrecoverableError = false;
+
+	/** True when we are registered as a state machine with in flight transitions */
+	bool bRegisteredAsTransitioningGFPSM;
 };

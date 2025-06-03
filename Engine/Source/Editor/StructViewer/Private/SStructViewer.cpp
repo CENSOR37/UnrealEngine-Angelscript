@@ -13,6 +13,7 @@
 
 #include "Editor.h"
 #include "Styling/AppStyle.h"
+#include "Styling/SlateIconFinder.h"
 #include "SlateOptMacros.h"
 #include "EditorWidgetsModule.h"
 #include "Framework/Commands/UIAction.h"
@@ -45,6 +46,7 @@
 #include "PropertyHandle.h"
 #include "Logging/LogMacros.h"
 #include "SourceCodeNavigation.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
 #define LOCTEXT_NAMESPACE "SStructViewer"
@@ -532,6 +534,17 @@ namespace StructViewer
 		}
 
 		/**
+		 * Copy struct FTopLevelAssetPath to clipboard.
+		 */
+		void CopyStructPathToClipboard(const UScriptStruct* InStruct)
+		{
+			if (InStruct)
+			{
+				FPlatformApplicationMisc::ClipboardCopy(*InStruct->GetStructPathName().ToString());
+			}
+		}
+
+		/**
 		 * Finds the struct in the content browser.
 		 */
 		void FindInContentBrowser(const UScriptStruct* InStruct)
@@ -577,6 +590,13 @@ namespace StructViewer
 						FUIAction(FExecuteAction::CreateStatic(&StructViewer::Helpers::OpenStructInIDE, InStruct))
 						);
 				}
+				
+				MenuBuilder.AddMenuEntry(
+					LOCTEXT("StructViewerMenuCopyStructPath", "Copy Struct Path"),
+					LOCTEXT("StructViewerMenuCopyStructPath_Tooltip", "Copies the path for this struct (e.g '/Script/Module.StructName') to the clipboard."),
+					FSlateIcon(),
+					FUIAction(FExecuteAction::CreateStatic(&StructViewer::Helpers::CopyStructPathToClipboard, InStruct))
+					);
 			}
 
 			return MenuBuilder.MakeWidget();
@@ -675,6 +695,16 @@ public:
 				.AutoWidth()
 				[
 					SNew(SExpanderArrow, SharedThis(this))
+				]
+
+				+SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(0.0f, 0.0f, 6.0f, 0.0f)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SImage)
+					.Image(this, &SStructItem::GetIconImage)
+					.Visibility(this, &SStructItem::GetIconVisibility)
 				]
 
 				+SHorizontalBox::Slot()
@@ -780,6 +810,24 @@ private:
 		}
 
 		return TextColor;
+	}
+
+	const FSlateBrush* GetIconImage() const
+	{
+		if (!AssociatedNode)
+		{
+			return nullptr;
+		}
+
+		return FSlateIconFinder::FindIconBrushForClass(AssociatedNode->GetStruct(), "ClassIcon.Object");
+	}
+
+	EVisibility GetIconVisibility() const
+	{
+		const UScriptStruct* Struct = AssociatedNode ? AssociatedNode->GetStruct() : nullptr;
+		return Struct && Struct->GetBoolMetaDataHierarchical("ShowIcon") && GetIconImage()
+			? EVisibility::Visible
+			: EVisibility::Collapsed;
 	}
 
 private:
@@ -1858,7 +1906,7 @@ void SStructViewer::Populate()
 		StructViewer::Helpers::GetStructList(InitOptions, RootTreeItems, *TextFilterPtr, bShowUnloadedStructs, GetCurrentDeveloperViewType(), ShowingInternalStructs, InternalStructs, InternalPaths);
 
 		// Sort the list alphabetically.
-		RootTreeItems.Sort(&FStructViewerNode::SortPredicate);
+		FStructViewerNode::SortNodes(RootTreeItems, InitOptions.PropertyHandle);
 
 		// Scroll to selected struct
 		for (const TSharedPtr<FStructViewerNode>& Node : RootTreeItems)
@@ -1875,9 +1923,15 @@ void SStructViewer::Populate()
 		// Only display this option if the user wants it and in Picker Mode.
 		if (InitOptions.bShowNoneOption && InitOptions.Mode == EStructViewerMode::StructPicker)
 		{
+			TSharedRef<FStructViewerNode> NoneNode = MakeShared<FStructViewerNode>();
+
 			// @todo - It would seem smart to add this in before the other items, since it needs to be on top. However, that causes strange issues with saving/restoring expansion states. 
 			// This is likely not very efficient since the list can have hundreds and even thousands of items.
-			RootTreeItems.Insert(MakeShared<FStructViewerNode>(), 0);
+			if (StructViewer::Helpers::PassesFilter(NoneNode->GetStructName(), *TextFilterPtr) ||
+				StructViewer::Helpers::PassesFilter(NoneNode->GetStructDisplayName().ToString(), *TextFilterPtr))
+			{
+				RootTreeItems.Insert(MoveTemp(NoneNode), 0);
+			}
 		}
 
 		NumStructs = 0;

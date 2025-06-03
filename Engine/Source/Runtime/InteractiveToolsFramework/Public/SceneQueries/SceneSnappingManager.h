@@ -7,15 +7,16 @@
 #include "Math/Vector.h"
 #include "Math/Ray.h"
 #include "Engine/HitResult.h"
+#include "ToolContextInterfaces.h"
+
 #include "SceneSnappingManager.generated.h"
 
+class ISnappingPolicy;
 class AActor;
 class UActorComponent;
 class UPrimitiveComponent;
 class UInteractiveToolManager;
 class UInteractiveGizmoManager;
-
-
 
 struct FSceneQueryVisibilityFilter
 {
@@ -76,9 +77,16 @@ struct FSceneHitQueryResult
 UENUM()
 enum class ESceneSnapQueryType : uint8
 {
-	/** snapping a position */
+	/** Position/Translation snapping */
 	Position = 1,
-	Rotation = 2
+	/** Full rotation snapping (which could affect the axis of rotation) */
+	Rotation = 2,
+	/** Snaps the rotation angle only (in degrees). */
+	RotationAngle = 3,
+	/** Scale snapping */
+	Scale = 4,
+	/** Transform snapping (ie. snap to surface is both position and rotation) */
+	Transform = 5
 };
 
 
@@ -93,27 +101,62 @@ enum class ESceneSnapQueryTargetType : uint8
 	MeshEdge = 2,
 	/** Grid Snapping */
 	Grid = 4,
+	/** Any object with a transform representation  */
+	ObjectTransform = 8,
+	/** As defined by an FName */
+	Custom = 16,
 
-	All = MeshVertex | MeshEdge | Grid
+	All = MeshVertex | MeshEdge | Grid | ObjectTransform | Custom
 };
 ENUM_CLASS_FLAGS(ESceneSnapQueryTargetType);
 
+/** Describes the result of the attempted snap operation.
+ * Note that this differs to FSceneSnapQueryResult in that it only
+ * indicates the success or failure of the snap, not the resulting data. */
+UENUM()
+enum class ESceneSnapQueryTargetResult : uint8
+{
+	/** Snapping was valid and attempted, but did not snap to target. */
+	NotSnapped,
+
+	/** Snapping was valid and attempted, and did snap to target. This may indicate no further snapping operations should be attempted for the given interaction. */
+	Snapped,
+
+	/** Snapping is valid and supported, but is disabled (usually due to a user setting). */
+	Disabled,
+
+	/** The snapping query isn't valid for this Query Target. */
+	Unsupported
+};
 
 /**
  * Configuration variables for a USceneSnappingManager snap query request.
  */
 struct FSceneSnapQueryRequest
 {
+	/** Coordinate space of the request data */
+	EToolContextCoordinateSystem RequestCoordinateSpace;
+
+	/** Optionally specify the desired result coordinate space, which can prevent unnecessary transforms. Defaults to the requested RequestCoordinateSpace */
+	TOptional<EToolContextCoordinateSystem> ResultCoordinateSpace;
+
 	/** What type of snap query geometry is this */
 	ESceneSnapQueryType RequestType = ESceneSnapQueryType::Position;
+
 	/** What does caller want to try to snap to */
 	ESceneSnapQueryTargetType TargetTypes = ESceneSnapQueryTargetType::Grid;
+
+	/** The name of the custom TargetTypes, if applicable. */
+	TSet<FName> CustomTargetTypes;
 
 	/** Optional explicitly specified position grid */
 	TOptional<FVector> GridSize{};
 
 	/** Optional explicitly specified rotation grid */
 	TOptional<FRotator> RotGridSize{};
+
+	/** Optional explicitly specified scale grid */
+	TOptional<FVector> ScaleGridSize{};
 
 	/** Snap input position */
 	FVector Position = FVector::ZeroVector;
@@ -127,10 +170,23 @@ struct FSceneSnapQueryRequest
 	/** Snap input rotation delta */
 	FQuat DeltaRotation = FQuat(EForceInit::ForceInitToZero);
 
+	/** Snap input rotation angle */
+	double RotationAngle = 0.0;
+
+	/** Snap input axis constraints, defaults to all (unconstrained) */
+	EAxisList::Type AxisList;
+
+	/** Snap input scale */
+	FVector Scale = FVector::OneVector;
+
 	/** Optional: components to consider invisible even if they aren't. */
 	const TArray<const UPrimitiveComponent*>* ComponentsToIgnore = nullptr;
+
 	/** Optional: components to consider visible even if they aren't. */
 	const TArray<const UPrimitiveComponent*>* InvisibleComponentsToInclude = nullptr;
+
+	/** @return The ResultCoordinateSpace if set, otherwise the RequestCoordinateSpace */
+	INTERACTIVETOOLSFRAMEWORK_API EToolContextCoordinateSystem GetResultCoordinateSpace() const;
 };
 
 
@@ -139,6 +195,9 @@ struct FSceneSnapQueryRequest
  */
 struct FSceneSnapQueryResult
 {
+	/** (Optionally set) Coordinate space of the result data */
+	TOptional<EToolContextCoordinateSystem> CoordinateSpace;
+
 	/** Actor that owns snap target */
 	AActor* TargetActor = nullptr;
 	/** Component that owns snap target */
@@ -152,12 +211,18 @@ struct FSceneSnapQueryResult
 	FVector Normal;
 	/** Snap rotation delta (may not be set depending on query types) */
 	FQuat   DeltaRotation;
+	/** Snap rotation angle (may not be set depending on query types) */
+	double  RotationAngle;
+	/** Snap scale (may not be set depending on query types) */
+	FVector Scale;
 
 	/** Vertices of triangle that contains result (for debugging, may not be set) */
 	FVector TriVertices[3];
 	/** Vertex/Edge index we snapped to in triangle */
 	int TriSnapIndex;
 
+	/** @return The CoordinateSpace if set, otherwise the ResultCoordinateSpace from the provided request */
+	INTERACTIVETOOLSFRAMEWORK_API EToolContextCoordinateSystem GetCoordinateSpace(const FSceneSnapQueryRequest& InFromRequest) const;
 };
 
 

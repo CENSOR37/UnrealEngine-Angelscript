@@ -8,7 +8,10 @@
 #include "GroomSettings.h"
 #include "Math/IntVector.h"
 
+#define UE_API HAIRSTRANDSCORE_API
+
 struct FHairStrandsDatas;
+struct FHairStrandsRawDatas;
 struct FHairStrandsClusterData;
 struct FHairStrandsClusterBulkData;
 struct FHairGroupsLOD;
@@ -24,6 +27,7 @@ struct FHairGroupInfo;
 class FHairDescription;
 class UGroomAsset;
 class UGroomComponent;
+struct FRenderCurveResourceData;
 
 struct FHairStrandsVoxelData
 {
@@ -47,52 +51,54 @@ struct FHairStrandsVoxelData
 
 // Data flow overview
 // ==================
-// HairDescription -> HairDescriptionGroups -> HairStrandsData -> HairStrandsBulkData*
-//															   -> HairStrandsInterpolationData ->HairStrandsInterpolationBulkData*
-//															   -> HairStrandsClusterData*
+// HairDescription -> HairDescriptionGroups (HairStrandsRawData) -> HairStrandsData -> HairStrandsBulkData*
+//																 -> HairStrandsInterpolationData ->HairStrandsInterpolationBulkData*
+//																 -> HairStrandsClusterData*
 //
 // * Data used at runtime. Other type of data are intermediate data used only during building/within the editor
-struct HAIRSTRANDSCORE_API FGroomBuilder
+struct FGroomBuilder
 {
-	static FString GetVersion();
+	static UE_API FString GetVersion();
 
-	// 1. Build hair group based on the hair description
-	static bool BuildHairDescriptionGroups(
+	// 1. Build hair *group* description based on the hair description. This builds HairStrandsRawData.
+	static UE_API bool BuildHairDescriptionGroups(
 		const FHairDescription& HairDescription, 
 		FHairDescriptionGroups& Out,
-		bool bAllowAddEndControlPoint=true);
+		const bool bAllowAddEndControlPoint = true);
 
-	// 2.a Build FHairStrandsDatas for Strands & Guides, based on HairDescriptionGroups and DecimationSettings
-	static void BuildData(
+	// 2.a Build FHairStrandsDatas from HairDescriptionGroups(HairStrandsRawData) and DecimationSettings (Strands / Guides)
+	static UE_API void BuildData(
 		const FHairDescriptionGroup& InHairDescriptionGroup,
 		const FHairGroupsInterpolation& InSettings,
 		FHairGroupInfo& OutGroupInfo,
 		FHairStrandsDatas& OutStrands,
 		FHairStrandsDatas& OutGuides,
-		bool bAllowCurveReordering=true);
+		const bool bAllowCurveReordering = true,
+		const bool bApplyDecimation = true,
+		const bool bBuildSourceMapping = false);
 
-	static void BuildData(
+	static UE_API void BuildData(
 		const FHairDescriptionGroup& InHairDescriptionGroup,
 		const FHairGroupsInterpolation& InSettings,
 		FHairStrandsDatas& OutStrands,
 		FHairStrandsDatas& OutGuides,
-		bool bAllowCurveReordering=true);
+		const bool bAllowCurveReordering = true,
+		const bool bApplyDecimation = true,
+		const bool bBuildSourceMapping = false);
 
-	// 2.b Build FHairStrandsDatas for Strands or Guides. 
-	// This version:
-	// * Suppose OutStrands already contains curves & points data. 
-	// * Compute only offset data/bounding box/max length/max radius/...
-	static void BuildData(FHairStrandsDatas& OutStrands);
+	// 2.b Build FHairStrandsDatas from a FHairStrandsRawDatas (Strands / Guides)
+	UE_DEPRECATED(5.6, "Please, no longer use this build function, as it does not contains certain build steps (decimation/shuffling)")
+	static UE_API void BuildData(const FHairStrandsRawDatas& In, FHairStrandsDatas& Out);
 
-	// 3. Build bulk data for Strands / Guides
-	static void BuildBulkData(
+	// 3. Build bulk data from a FHairStrandsDatas (Strands / Guides)
+	static UE_API void BuildBulkData(
 		const FHairGroupInfo& InInfo,
 		const FHairStrandsDatas& InData,
 		FHairStrandsBulkData& OutBulkData,
 		bool bAllowCompression);
 
 	// 4. Build interplation data based on the hairStrands data
-	static void BuildInterplationData(
+	static UE_API void BuildInterplationData(
 		const FHairGroupInfo& InInfo,
 		const FHairStrandsDatas& InRenData,
 		const FHairStrandsDatas& InSimData,
@@ -100,22 +106,26 @@ struct HAIRSTRANDSCORE_API FGroomBuilder
 		FHairStrandsInterpolationDatas& OutInterpolationData);
 
 	// 5. Build interplation bulk data
-	static void BuildInterplationBulkData(
+	static UE_API void BuildInterplationBulkData(
 		const FHairStrandsDatas& InSimData,
 		const FHairStrandsInterpolationDatas& InInterpolationData,
 		FHairStrandsInterpolationBulkData& OutInterpolationData);
 
 	// 6. Build cluster data
-	static void BuildClusterBulkData(
+	static UE_API void BuildClusterBulkData(
 		const FHairStrandsDatas& InRenData,
 		const float InGroomAssetRadius,
 		const FHairGroupsLOD& InSettings,
 		FHairStrandsClusterBulkData& OutClusterData);
 
 	// Optional: Voxelize hair group index
-	static void VoxelizeGroupIndex(
+	static UE_API void VoxelizeGroupIndex(
 		const FHairDescriptionGroups& In,
 		FHairStrandsVoxelData& Out);
+
+	static UE_API void BuildRenderCurveResourceBulkData(
+		const FHairStrandsDatas& In, 
+		FRenderCurveResourceData& Out);
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -133,4 +143,6 @@ struct FStrandsPositionOutput
 	bool IsValid() const { return Status == 0; }
 };
 
-HAIRSTRANDSCORE_API bool RequestStrandsPosition(const UGroomComponent* Component, FStrandsPositionOutput* Output);
+HAIRSTRANDSCORE_API bool RequestStrandsPosition(const UGroomComponent* Component, TSharedPtr<FStrandsPositionOutput> Output, const bool bReadGuides = false);
+
+#undef UE_API

@@ -24,6 +24,8 @@
 #include "SceneInterface.h"
 #include "Hash/Blake3.h"
 
+#include "SceneView.h"
+
 namespace
 {
 	/** Returns true if a surface should be drawn. This only affects dynamic drawing for selection. */
@@ -693,7 +695,7 @@ private:
 				Material = UMaterial::GetDefaultMaterial(MD_Surface);
 			}
 
-			if (RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
+			if (RHISupportsManualVertexFetch(GMaxRHIShaderPlatform) || IsStaticLightingAllowed())
 			{
 				TUniformBufferRef<FLocalVertexFactoryUniformShaderParameters>* UniformBufferPtr = &VertexFactoryUniformBuffer;
 

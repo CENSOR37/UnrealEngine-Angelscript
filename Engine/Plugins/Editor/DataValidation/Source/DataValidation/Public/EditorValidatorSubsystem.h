@@ -11,14 +11,17 @@
 #include "UObject/Package.h"
 #include "EditorValidatorSubsystem.generated.h"
 
-class UEditorValidatorBase;
 class UDataValidationChangelist;
+class UEditorValidatorBase;
+class UEditorValidatorSubsystem;
 struct FDirectoryPath;
 class FMessageLog;
 struct FARFilter;
 struct FAssetData;
 class ISourceControlChangelist;
 typedef TSharedPtr<class ISourceControlChangelist, ESPMode::ThreadSafe> FSourceControlChangelistPtr;
+
+enum class EModuleChangeReason;
 
 namespace EMessageSeverity
 {
@@ -138,7 +141,18 @@ struct DATAVALIDATION_API FValidateAssetsSettings
 	/** If false, unloaded assets will get skipped from validation. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Validation")
 	bool bLoadAssetsForValidation = true;
+
+	/** If true, will attempt to unload assets which were previously unloaded, and loaded for validation. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Validation")
+	bool bUnloadAssetsLoadedForValidation = false;
 	
+	/** 
+	 * If false, external objects (e.g. actors stored separately from maps) will not be loaded when 
+	 * validating their associated asset (e.g. the map) 
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Validation")
+	bool bLoadExternalObjectsForValidation = true;
+
 	/** If true, captures log warnings and errors from loading assets for validation and reports them as validation results */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Validation")
 	bool bCaptureAssetLoadLogs = true;
@@ -165,11 +179,30 @@ struct DATAVALIDATION_API FValidateAssetsSettings
 	 */
 	TOptional<EMessageSeverity::Type> ShowMessageLogSeverity;
 
+	/** The name of the message log to use for warnings/errors/etc */
+	FName MessageLogName;
+
 	/** Title of message log page to use for warnings/errors/etc */
 	FText MessageLogPageTitle;
 
 	/** Show progress window */
 	bool bSilent = false;
+};
+
+/**
+ * Utility to disable "validate on save" in UEditorValidatorSubsystem for the lifetime of this object.
+ * Calls UEditorValidatorSubsystem::PushDisableValidateOnSave on construction and UEditorValidatorSubsystem::PopDisableValidateOnSave on destruction.
+ */
+struct DATAVALIDATION_API FScopedDisableValidateOnSave
+{
+public:
+	FScopedDisableValidateOnSave();
+	~FScopedDisableValidateOnSave();
+
+	UE_NONCOPYABLE(FScopedDisableValidateOnSave);
+
+private:
+	UEditorValidatorSubsystem* EditorValidationSubsystem;
 };
 
 /**
@@ -199,6 +232,18 @@ public:
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
 	virtual void Initialize(FSubsystemCollectionBase& Collection);
 	virtual void Deinitialize();
+
+	/**
+	 * Push a new request to temporarily disable "validate on save".
+	 * Should be paired with a call to PopDisableValidateOnSave.
+	 */
+	void PushDisableValidateOnSave();
+
+	/**
+	 * Pop a previous request to temporarily disable "validate on save".
+	 * Should be paired with a call to PushDisableValidateOnSave.
+	 */
+	void PopDisableValidateOnSave();
 
 	/**
 	 * Called to validate assets from either the UI or a commandlet.
@@ -343,6 +388,8 @@ public:
 
 
 protected:
+	bool ShouldValidateOnSave(bool bProceduralSave) const;
+
 	void CleanupValidators();
 	
 	void WaitForAssetCompilationIfNecessary(EDataValidationUsecase InUsecase, bool bShowProgress = true) const;
@@ -357,6 +404,8 @@ protected:
 	 */
 	void ValidateAllSavedPackages();
 
+	void RegisterNativeValidators();
+
 	void RegisterBlueprintValidators();
 
 	/**
@@ -364,13 +413,33 @@ protected:
 	 */
 	void ValidateChangelistPreSubmit(FSourceControlChangelistPtr Changelist, EDataValidationResult& OutResult, TArray<FText>& ValidationErrors, TArray<FText>& ValidationWarnings) const;
 
-	void LoadValidators() const;
-	void LoadValidators();
+	/**
+	 * Handle native modules being loaded or unloaded (@see NativeModulesPendingLoad and NativeModulesPendingUnload)
+	 */
+	void OnNativeModulesChanged(FName InModuleName, EModuleChangeReason InModuleChangeReason);
+
+	/**
+	 * Handle Blueprint assets being added or removed (@see ValidatorClassesPendingLoad)
+	 */
+	void OnAssetsAdded(TConstArrayView<FAssetData> InAssets);
+	void OnAssetsRemoved(TConstArrayView<FAssetData> InAssets);
+	void OnAssetsAddedOrRemoved(TConstArrayView<FAssetData> InAssets, TFunctionRef<void(const FTopLevelAssetPath& BPGC)> Callback);
+
+	/**
+	 * Apply any pending changes to the list of active validators (@see ValidatorClassesPendingLoad, NativeModulesPendingLoad, and NativeModulesPendingUnload)
+	 */
+	void UpdateValidators() const;
+	void UpdateValidators();
 
 	/*
-	* Adds a validator to the list making sure it is a unique instance, but wait for the first use to load the assets.
-	*/
-	void AddValidator(const FAssetData&	InValidatorAssetData);
+	 * Adds a validator to the list making sure it is a unique instance, but wait for the first use to load the class (for Blueprints).
+	 */
+	void AddValidator(const FTopLevelAssetPath& InValidatorClass);
+
+	/*
+	 * Remove any validators (active or pending) for the given class.
+	 */
+	void RemoveValidator(const FTopLevelAssetPath& InValidatorClass);
 
 	/** 
 	 * Validate a set of assets, adding the results to the log/output of a higher level task (e.g. changelist validation).
@@ -409,21 +478,37 @@ protected:
 	/** List of saved package names to validate next frame */
 	TArray<FName> SavedPackagesToValidate;
 
+	/**
+	 * Active validator instances, mapped from their class.
+	 * @note Some instances may be null until UpdateValidators has been called (@see ValidatorClassesPendingLoad)
+	 */
 	UPROPERTY(Transient)
 	TMap<FTopLevelAssetPath, TObjectPtr<UEditorValidatorBase>> Validators;
+
+	/**
+	 * Set of Blueprint validator classes (from Validators) that have been discovered since the set of validators was last updated, and need to be loaded by the next call to UpdateValidators.
+	 */
+	TSet<FTopLevelAssetPath> ValidatorClassesPendingLoad;
+
+	/**
+	 * Set of native modules that have been loaded since the set of validators was last updated, and should be queried for new validator classes by the next call to UpdateValidators.
+	 */
+	TSet<FName> NativeModulesPendingLoad;
+
+	/**
+	 * Set of native modules that have been unloaded since the set of validators was last updated, and should be removed from Validators by the next call to UpdateValidators.
+	 */
+	TSet<FName> NativeModulesPendingUnload;
+
+	bool bHasRegisteredNativeValidators = false;
+	bool bHasRegisteredBlueprintValidators = false;
 
 	/** Specifies whether or not to allow Blueprint validators */
 	UPROPERTY(config)
 	bool bAllowBlueprintValidators;
 
-	bool bNeedLoadingOfValidators = false;
+	/**
+	 * Counter used by PushDisableValidateOnSave and PopDisableValidateOnSave to know whether "validate on save" is temporarily disabled.
+	 */
+	uint8 DisableValidateOnSaveCount = 0;
 };
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "AssetRegistry/AssetData.h"
-#include "EditorValidatorBase.h"
-#include "Engine/EngineTypes.h"
-#include "Templates/SubclassOf.h"
-#include "UObject/Interface.h"
-#endif

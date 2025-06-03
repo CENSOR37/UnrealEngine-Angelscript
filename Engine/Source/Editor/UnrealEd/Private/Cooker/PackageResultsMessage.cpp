@@ -136,12 +136,12 @@ void FPackageResultsMessage::Write(FCbWriter& Writer) const
 		{
 			Writer << "N" << Result.PackageName;
 			Writer << "R" << (uint8) Result.SuppressCookReason;
-			Writer << "E" << Result.bReferencedOnlyByEditorOnlyData;
 			WriteMessagesArray(Writer, Result.Messages);
 			Writer.BeginArray("P");
 			for (const FPackageRemoteResult::FPlatformResult& PlatformResult : Result.Platforms)
 			{
 				Writer.BeginObject();
+				Writer << "C" << PlatformResult.WasCommitted();
 				Writer << "S" << (uint8) PlatformResult.GetCookResults();
 				WriteMessagesArray(Writer, PlatformResult.Messages);
 				Writer.EndObject();
@@ -191,7 +191,6 @@ bool FPackageResultsMessage::TryRead(FCbObjectView Object)
 			return false;
 		}
 		Result.SuppressCookReason = static_cast<ESuppressCookReason>(LocalSuppressCookReason);
-		Result.bReferencedOnlyByEditorOnlyData = ResultObject["E"].AsBool();
 		if (!TryReadMessagesArray(ResultObject, Result.Messages))
 		{
 			return false;
@@ -202,6 +201,7 @@ bool FPackageResultsMessage::TryRead(FCbObjectView Object)
 			FPackageRemoteResult::FPlatformResult& PlatformResult = Result.Platforms.Emplace_GetRef();
 			FCbObjectView PlatformObject = PlatformField.AsObjectView();
 
+			PlatformResult.SetWasCommitted(PlatformObject["C"].AsBool());
 			uint8 CookResultsInt = PlatformObject["S"].AsUInt8();
 			if (CookResultsInt >= (uint8)ECookResult::Count)
 			{

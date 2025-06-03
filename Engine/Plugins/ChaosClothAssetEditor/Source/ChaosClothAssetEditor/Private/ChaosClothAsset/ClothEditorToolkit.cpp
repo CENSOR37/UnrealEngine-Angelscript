@@ -18,7 +18,7 @@
 #include "ChaosClothAsset/ClothSimulationNodeDetailExtender.h"
 #include "ChaosClothAsset/AddWeightMapNode.h"
 #include "ChaosClothAsset/TransferSkinWeightsNode.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "Framework/Docking/LayoutExtender.h"
 #include "AssetEditorModeManager.h"
 #include "AdvancedPreviewScene.h"
@@ -202,13 +202,14 @@ FChaosClothAssetEditorToolkit::FChaosClothAssetEditorToolkit(UAssetEditor* InOwn
 	
 	ClothPreviewScene = MakeShared<FChaosClothPreviewScene>(PreviewSceneArgs);
 	ClothPreviewScene->SetFloorVisibility(false, true);
+
+	// The PreviewScene's ModeManager is used to keep track of selected components
 	ClothPreviewEditorModeManager = MakeShared<FAssetEditorModeManager>();
 	ClothPreviewEditorModeManager->SetPreviewScene(ClothPreviewScene.Get());
 	ClothPreviewScene->SetModeManager(ClothPreviewEditorModeManager);
 
 	ClothEditorSimulationVisualization = MakeShared<FClothEditorSimulationVisualization>();
 
-	//ClothPreviewInputRouter = ClothPreviewEditorModeManager->GetInteractiveToolsContext()->InputRouter;
 	ClothPreviewTabContent = MakeShareable(new FEditorViewportTabContent());
 	ClothPreviewViewportClient = MakeShared<FChaosClothAssetEditor3DViewportClient>(ClothPreviewEditorModeManager.Get(), ClothPreviewScene, ClothEditorSimulationVisualization);
 	ClothPreviewViewportClient->RegisterDelegates();
@@ -311,7 +312,6 @@ void FChaosClothAssetEditorToolkit::InitializeEdMode(UBaseCharacterFXEditorMode*
 	{
 		FChaosClothAssetEditorModeToolkit* ClothModeToolkit = static_cast<FChaosClothAssetEditorModeToolkit*>(ModeToolkit.Get());
 		ClothModeToolkit->SetRestSpaceViewportWidget(RestSpaceViewportWidget);
-		ClothModeToolkit->SetPreviewViewportWidget(PreviewViewportWidget);
 	}
 }
 
@@ -919,13 +919,13 @@ void FChaosClothAssetEditorToolkit::EvaluateNode(const FDataflowNode* Node, cons
 			Dataflow,
 			Node,
 			Output,
-			ClothAsset->GetDataflowTerminal(),
+			ClothAsset->GetDataflowInstance().GetDataflowTerminal().ToString(),
 			ClothAsset);
 
 		// Refresh editor
 		if (Node && OldTimestamp < LastDataflowNodeTimestamp)
 		{
-			if (Node->GetName() == ClothAsset->GetDataflowTerminal())
+			if (Node->GetName() == ClothAsset->GetDataflowInstance().GetDataflowTerminal())
 			{
 				OnClothAssetChanged();
 			}
@@ -1218,7 +1218,7 @@ void FChaosClothAssetEditorToolkit::OnNodeSelectionChanged(const TSet<UObject*>&
 							}
 						}
 						SelectedDataflowNode = Node->GetDataflowNode();
-						SelectedDataflowNodeGuid = SelectedDataflowNode->GetGuid();
+						SelectedDataflowNodeGuid = SelectedDataflowNode ? SelectedDataflowNode->GetGuid() : FGuid();
 
 						if (SelectedDataflowNode)
 						{
@@ -1377,7 +1377,7 @@ void FChaosClothAssetEditorToolkit::OnClothAssetChanged()
 
 	if (UChaosClothAsset* const ClothAsset = Cast<UChaosClothAsset>(ObjectsToEdit[0]))
 	{
-		const bool bHadClothAsset = (ClothPreviewScene->GetClothComponent()->GetClothAsset() != nullptr);
+		const bool bHadClothAsset = (ClothPreviewScene->GetClothComponent()->GetAsset() != nullptr);
 
 		ClothPreviewScene->SetClothAsset(ClothAsset);
 

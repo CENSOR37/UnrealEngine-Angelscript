@@ -21,8 +21,6 @@ struct FCustomizableObjectResourceData
 {
 	GENERATED_BODY()
 
-public:
-
 	UPROPERTY()
 	ECOResourceDataType Type = ECOResourceDataType::None;
 
@@ -33,8 +31,8 @@ public:
 
 
 /** A simple container that's used to store the FCustomizableObjectStreamedResourceData in a package */
-UCLASS()
-class CUSTOMIZABLEOBJECT_API UCustomizableObjectResourceDataContainer : public UObject
+UCLASS(MinimalAPI)
+class UCustomizableObjectResourceDataContainer : public UObject
 {
 	GENERATED_BODY()
 

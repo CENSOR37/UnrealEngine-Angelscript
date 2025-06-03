@@ -52,10 +52,6 @@ class UMaterialExpressionLandscapeGrassOutput : public UMaterialExpressionCustom
 	LANDSCAPE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	LANDSCAPE_API virtual FName GetInputName(int32 InputIndex) const override;
 	LANDSCAPE_API void ValidateInputName(FGrassInput& Input) const;
-
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
-
-	virtual UE::Shader::EValueType GetCustomOutputType(int32 OutputIndex) const override;
 #endif
 
 	//~ Begin UObject Interface
@@ -63,7 +59,7 @@ class UMaterialExpressionLandscapeGrassOutput : public UMaterialExpressionCustom
 	LANDSCAPE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ End UObject Interface
 
-	virtual uint32 GetInputType(int32 InputIndex) override { return MCT_Float; }
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override { return MCT_Float; }
 #endif
 
 	virtual int32 GetNumOutputs() const override { return GrassTypes.Num(); }

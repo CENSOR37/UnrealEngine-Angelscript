@@ -6,32 +6,29 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
-#include "Containers/IndirectArray.h"
-#include "Stats/Stats.h"
-#include "UObject/ObjectMacros.h"
+#include "Math/Quat.h"
 #include "Math/RandomStream.h"
-#include "RHI.h"
-#include "RenderResource.h"
-#include "UniformBuffer.h"
-#include "PrimitiveViewRelevance.h"
-#include "PrimitiveSceneProxy.h"
-#include "Materials/MaterialInterface.h"
-#include "MeshBatch.h"
-#include "MeshParticleVertexFactory.h"
-#include "PrimitiveSceneProxy.h"
+#include "Math/Vector4.h"
+#include "ParticleVertexFactory.h"
 #include "Particles/ParticlePerfStats.h"
-
 #include "ParticleHelper.generated.h"
 
 #define _ENABLE_PARTICLE_LOD_INGAME_
 
-class FColoredMaterialRenderProxy;
+class FGlobalDynamicIndexBuffer;
+class FGlobalDynamicVertexBuffer;
+class FMaterialRenderProxy;
+class FMeshElementCollector;
+class FMeshParticleVertexFactory;
 class FParticleSystemSceneProxy;
+class FPrimitiveDrawInterface;
+class FSceneView;
+class FSceneViewFamily;
+class FSimpleLightArray;
+class UMaterialInterface;
 class UParticleModuleRequired;
-class UParticleSystemComponent;
-class USkeletalMeshComponent;
 class UStaticMesh;
+namespace ERHIFeatureLevel { enum Type : int; }
 struct FBaseParticle;
 struct FParticleMeshEmitterInstance;
 struct FStaticMeshLODResources;
@@ -79,13 +76,14 @@ inline const int32 PDM_DefaultValue = 0xFFFF;
 
 #define BEGIN_UPDATE_LOOP																								\
 	{																													\
-		check((Owner != NULL) && (Owner->Component != NULL));															\
-		int32&			ActiveParticles = Owner->ActiveParticles;														\
+		int32&			ActiveParticles = Context.Owner.ActiveParticles;												\
+		int32			Offset	= Context.Offset;																		\
 		uint32			CurrentOffset	= Offset;																		\
-		const uint8*		ParticleData	= Owner->ParticleData;															\
-		const uint32		ParticleStride	= Owner->ParticleStride;														\
-		uint16*			ParticleIndices	= Owner->ParticleIndices;														\
-		for(int32 i=ActiveParticles-1; i>=0; i--)																			\
+		float			DeltaTime = Context.DeltaTime;																	\
+		const uint8*	ParticleData	= Context.Owner.ParticleData;													\
+		const uint32	ParticleStride	= Context.Owner.ParticleStride;													\
+		uint16*			ParticleIndices	= Context.Owner.ParticleIndices;												\
+		for(int32 i=ActiveParticles-1; i>=0; i--)																		\
 		{																												\
 			const int32	CurrentIndex	= ParticleIndices[i];															\
 			const uint8* ParticleBase	= ParticleData + CurrentIndex * ParticleStride;									\
@@ -104,10 +102,10 @@ inline const int32 PDM_DefaultValue = 0xFFFF;
 		continue;
 
 #define SPAWN_INIT																										\
-	check((Owner != NULL) && (Owner->Component != NULL));																\
-	const int32		ActiveParticles	= Owner->ActiveParticles;															\
-	const uint32		ParticleStride	= Owner->ParticleStride;															\
-	uint32			CurrentOffset	= Offset;																			\
+	const int32		ActiveParticles	= Context.Owner.ActiveParticles;													\
+	const uint32	ParticleStride	= Context.Owner.ParticleStride;														\
+	uint32			CurrentOffset	= Context.Offset;																	\
+	FBaseParticle*	ParticleBase	= Context.ParticleBase;																\
 	FBaseParticle&	Particle		= *(ParticleBase);
 
 #define PARTICLE_ELEMENT(Type,Name)																						\
@@ -145,10 +143,7 @@ class UParticleModuleTypeDataMesh;
 class UParticleModuleTypeDataBeam2;
 class UParticleModuleTypeDataTrail2;
 
-class UStaticMeshComponent;
-
 class UParticleSystem;
-class UParticleSystemComponent;
 
 class UParticleModuleBeamSource;
 class UParticleModuleBeamTarget;
@@ -163,9 +158,6 @@ class UParticleModuleOrientationAxisLock;
 
 class UParticleLODLevel;
 
-class USkeletalMeshComponent;
-
-class FParticleSystemSceneProxy;
 struct FDynamicBeam2EmitterData;
 struct FDynamicTrail2EmitterData;
 
@@ -2275,8 +2267,8 @@ public:
 	}
 
 	/** Custom new/delete with recycling */
-	void* operator new(size_t Size);
-	void operator delete(void *RawMemory, size_t Size);
+	ENGINE_API void* operator new(size_t Size);
+	ENGINE_API void operator delete(void *RawMemory, size_t Size);
 
 	void ClearEmitterDataArray()
 	{
@@ -2307,191 +2299,6 @@ public:
 #endif
 };
 
-//
-//	Scene Proxies
-//
-
-class FParticleSystemSceneProxy final : public FPrimitiveSceneProxy
-{
-public:
-	SIZE_T GetTypeHash() const override;
-
-	/** Initialization constructor. */
-	FParticleSystemSceneProxy(UParticleSystemComponent* Component, FParticleDynamicData* InDynamicData, bool bCanBeOccluded);
-	virtual ~FParticleSystemSceneProxy();
-
-	// FPrimitiveSceneProxy interface.
-	virtual bool CanBeOccluded() const override
-	{
-		return  bCanBeOccluded ? !MaterialRelevance.bDisableDepthTest : false;
-	}
-
-	/**
-	*	Returns whether the proxy utilizes custom occlusion bounds or not
-	*
-	*	@return	bool		true if custom occlusion bounds are used, false if not;
-	*/
-	virtual bool HasCustomOcclusionBounds() const override
-	{
-		return bCanBeOccluded ? bHasCustomOcclusionBounds : FPrimitiveSceneProxy::HasCustomOcclusionBounds();
-	}
-
-	/**
-	*	Return the custom occlusion bounds for this scene proxy.
-	*
-	*	@return	FBoxSphereBounds		The custom occlusion bounds.
-	*/
-	virtual FBoxSphereBounds GetCustomOcclusionBounds() const override
-	{
-		return bCanBeOccluded ? OcclusionBounds.TransformBy(GetLocalToWorld()) : FPrimitiveSceneProxy::GetCustomOcclusionBounds();
-	}
-
-	virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
-	virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override;
-	virtual void OnTransformChanged(FRHICommandListBase& RHICmdList) override;
-
-	/** Gathers simple lights for this emitter. */
-	virtual void GatherSimpleLights(const FSceneViewFamily& ViewFamily, FSimpleLightArray& OutParticleLights) const override;
-
-	/**
-	 *	Called when the rendering thread adds the proxy to the scene.
-	 *	This function allows for generating renderer-side resources.
-	 */
-	virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
-
-	/**
-	 *	Called when the rendering thread removes the dynamic data from the scene.
-	 */
-	void ReleaseRenderThreadResources();
-
-	void UpdateData(FParticleDynamicData* NewDynamicData);
-	void UpdateData_RenderThread(FParticleDynamicData* NewDynamicData);
-
-	FParticleDynamicData* GetDynamicData()
-	{
-		return DynamicData;
-	}
-
-	FParticleDynamicData* GetLastDynamicData()
-	{
-		return LastDynamicData;
-	}
-
-	void SetLastDynamicData(FParticleDynamicData* InLastDynamicData)
-	{
-		LastDynamicData  = InLastDynamicData;
-	}
-
-	virtual uint32 GetMemoryFootprint( void ) const override { return( sizeof( *this ) + GetAllocatedSize() ); }
-	uint32 GetAllocatedSize( void ) const 
-	{ 
-		uint32 AdditionalSize = (uint32)FPrimitiveSceneProxy::GetAllocatedSize();
-
-		return( AdditionalSize ); 
-	}
-
-	// @param FrameNumber from ViewFamily.FrameNumber
-	void DetermineLODDistance(const FSceneView* View, int32 FrameNumber);
-
-	/**
-	 * Called by dynamic emitter data during initialization to make sure the
-	 * world space primitive uniform buffer is up-to-date.
-	 * Only called in the rendering thread.
-	 */
-	void UpdateWorldSpacePrimitiveUniformBuffer(FRHICommandListBase& RHICmdList) const;
-
-	/** Object position in post projection space. */
-	void GetObjectPositionAndScale(const FSceneView& View, FVector2D& ObjectNDCPosition, FVector2D& ObjectMacroUVScales) const;
-
-	// While this isn't good OO design, access to everything is made public.
-	// This is to allow custom emitter instances to easily be written when extending the engine.
-	FMatrix GetWorldToLocal() const		{	return GetLocalToWorld().Inverse();	}
-	bool GetCastShadow() const			{	return bCastShadow;				}
-	const FMaterialRelevance& GetMaterialRelevance() const
-	{
-		return MaterialRelevance;
-	}
-	float GetPendingLODDistance() const	{	return PendingLODDistance;		}
-	void SetVisualizeLODIndex(int32 InVisualizeLODIndex) { VisualizeLODIndex = InVisualizeLODIndex; }
-	int32  GetVisualizeLODIndex() const { return VisualizeLODIndex; }
-
-	inline FRHIUniformBuffer* GetWorldSpacePrimitiveUniformBuffer() const { return WorldSpacePrimitiveUniformBuffer.GetUniformBufferRHI(); }
-
-	const FColoredMaterialRenderProxy* GetDeselectedWireframeMatInst() const { return DeselectedWireframeMaterialInstance; }
-
-	/** Gets a mesh batch from the pool. */
-	FMeshBatch* GetPooledMeshBatch();
-
-	// persistent proxy storage for mesh emitter LODs; need to store these here, because GDME needs to calc the index,
-	// but VF needs to be init'ed with the correct LOD, and DynamicData goes away every frame
-	mutable TArray<int32> MeshEmitterLODIndices;
-	ERHIFeatureLevel::Type GetFeatureLevel() const { return FeatureLevel;  }
-protected:
-
-	/**
-	 * Allows dynamic emitter data to create render thread resources.
-	 */
-	void CreateRenderThreadResourcesForEmitterData();
-
-	/**
-	 * Allows dynamic emitter data to release render thread resources.
-	 */
-	void ReleaseRenderThreadResourcesForEmitterData();
-
-	AActor* Owner;
-
-#if STATS
-	double LastStatCaptureTime;
-	uint8 bCountedThisFrame:1;
-#endif
-
-	uint8 bCastShadow : 1;
-	uint8 bManagingSignificance : 1;
-
-private:
-	uint8	bCanBeOccluded : 1;
-	uint8	bHasCustomOcclusionBounds : 1;
-
-protected:
-	TEnumAsByte<ERHIFeatureLevel::Type> FeatureLevel;
-
-	FMaterialRelevance MaterialRelevance;
-
-	FParticleDynamicData* DynamicData;			// RENDER THREAD USAGE ONLY
-	FParticleDynamicData* LastDynamicData;		// RENDER THREAD USAGE ONLY
-
-	FColoredMaterialRenderProxy* DeselectedWireframeMaterialInstance;
-
-	int32 LODMethod;
-	float PendingLODDistance;
-	int32 VisualizeLODIndex; // Only used in the LODColoration view mode.
-
-	// from ViewFamily.FrameNumber
-	int32 LastFramePreRendered;
-
-	/** The primitive's uniform buffer.  Mutable because it is cached state during GetDynamicMeshElements. */
-	mutable TUniformBuffer<FPrimitiveUniformShaderParameters> WorldSpacePrimitiveUniformBuffer;
-	mutable uint32 WorldSpaceUBHash = 0;
-	mutable UE::FMutex WorldSpacePrimitiveUniformBufferMutex;
-
-	/** Pool for holding FMeshBatches to reduce allocations. */
-	TIndirectArray<FMeshBatch, TInlineAllocator<4> > MeshBatchPool;
-	int32 FirstFreeMeshBatch;
-
-private:
-	/** Bounds for occlusion rendering. */
-	FBoxSphereBounds OcclusionBounds;
-
-protected:
-	mutable TArray<FDynamicEmitterDataBase*> DynamicDataForThisFrame;
-
-	friend struct FDynamicSpriteEmitterDataBase;
-
-#if WITH_PARTICLE_PERF_STATS
-public:
-	FParticlePerfStatsContext PerfStatContext;
-#endif
-};
 
 #if STATS
 /*-----------------------------------------------------------------------------
@@ -2569,11 +2376,19 @@ public:
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
 		// create a static vertex buffer
-		FRHIResourceCreateInfo CreateInfo(TEXT("FNullDynamicParameterVertexBuffer"));
-		VertexBufferRHI = RHICmdList.CreateBuffer(sizeof(FParticleVertexDynamicParameter), BUF_Static | BUF_VertexBuffer, 0, ERHIAccess::VertexOrIndexBuffer, CreateInfo);
-		FParticleVertexDynamicParameter* Vertices = (FParticleVertexDynamicParameter*)RHICmdList.LockBuffer(VertexBufferRHI, 0, sizeof(FParticleVertexDynamicParameter), RLM_WriteOnly);
-		Vertices[0].DynamicValue[0] = Vertices[0].DynamicValue[1] = Vertices[0].DynamicValue[2] = Vertices[0].DynamicValue[3] = 1.0f;
-		RHICmdList.UnlockBuffer(VertexBufferRHI);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(TEXT("FNullDynamicParameterVertexBuffer"), sizeof(FParticleVertexDynamicParameter))
+			.AddUsage(EBufferUsageFlags::Static)
+			.SetInitialState(ERHIAccess::VertexOrIndexBuffer)
+			.SetInitActionInitializer();
+
+		FParticleVertexDynamicParameter Value;
+		Value.DynamicValue[0] = Value.DynamicValue[1] = Value.DynamicValue[2] = Value.DynamicValue[3] = 1.0f;
+
+		FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+		Initializer.WriteData(&Value, sizeof(Value));
+
+		VertexBufferRHI = Initializer.Finalize();
 	}
 };
 
@@ -2658,3 +2473,21 @@ struct FParticleSystemCustomVersion
 private:
 	FParticleSystemCustomVersion() {}
 };
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "CoreMinimal.h"
+#include "Containers/IndirectArray.h"
+#include "Stats/Stats.h"
+#include "UObject/ObjectMacros.h"
+#include "Math/RandomStream.h"
+#include "RHI.h"
+#include "RenderResource.h"
+#include "UniformBuffer.h"
+#include "PrimitiveViewRelevance.h"
+#include "PrimitiveSceneProxy.h"
+#include "Materials/MaterialInterface.h"
+#include "MeshBatch.h"
+#include "MeshParticleVertexFactory.h"
+#include "PrimitiveSceneProxy.h"
+#include "ParticleSystemSceneProxy.h"
+#endif

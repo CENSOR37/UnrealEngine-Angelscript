@@ -11,6 +11,8 @@
 #include "OnlineTitleFileEOS.h"
 #include "OnlineUserCloudEOS.h"
 #include "OnlineStoreEOS.h"
+#include "OnlinePlayerSanctionEOS.h"
+#include "OnlinePlayerReportEOS.h"
 #include "EOSSettings.h"
 #include "EOSShared.h"
 #include "EOSVoiceChat.h"
@@ -110,9 +112,9 @@ public:
 	virtual TSet<FString> GetTransmitChannels() const override { return VoiceChatUser.GetTransmitChannels(); }
 	virtual FDelegateHandle StartRecording(const FOnVoiceChatRecordSamplesAvailableDelegate::FDelegate& Delegate) override { return VoiceChatUser.StartRecording(Delegate); }
 	virtual void StopRecording(FDelegateHandle Handle) override { VoiceChatUser.StopRecording(Handle); }
-	virtual FDelegateHandle RegisterOnVoiceChatAfterCaptureAudioReadDelegate(const FOnVoiceChatAfterCaptureAudioReadDelegate::FDelegate& Delegate) override { return VoiceChatUser.RegisterOnVoiceChatAfterCaptureAudioReadDelegate(Delegate); }
+	virtual FDelegateHandle RegisterOnVoiceChatAfterCaptureAudioReadDelegate(const FOnVoiceChatAfterCaptureAudioReadDelegate2::FDelegate& Delegate) override { return VoiceChatUser.RegisterOnVoiceChatAfterCaptureAudioReadDelegate(Delegate); }
 	virtual void UnregisterOnVoiceChatAfterCaptureAudioReadDelegate(FDelegateHandle Handle) override { VoiceChatUser.UnregisterOnVoiceChatAfterCaptureAudioReadDelegate(Handle); }
-	virtual FDelegateHandle RegisterOnVoiceChatBeforeCaptureAudioSentDelegate(const FOnVoiceChatBeforeCaptureAudioSentDelegate::FDelegate& Delegate) override { return VoiceChatUser.RegisterOnVoiceChatBeforeCaptureAudioSentDelegate(Delegate); }
+	virtual FDelegateHandle RegisterOnVoiceChatBeforeCaptureAudioSentDelegate(const FOnVoiceChatBeforeCaptureAudioSentDelegate2::FDelegate& Delegate) override { return VoiceChatUser.RegisterOnVoiceChatBeforeCaptureAudioSentDelegate(Delegate); }
 	virtual void UnregisterOnVoiceChatBeforeCaptureAudioSentDelegate(FDelegateHandle Handle) override { VoiceChatUser.UnregisterOnVoiceChatBeforeCaptureAudioSentDelegate(Handle); }
 	virtual FDelegateHandle RegisterOnVoiceChatBeforeRecvAudioRenderedDelegate(const FOnVoiceChatBeforeRecvAudioRenderedDelegate::FDelegate& Delegate) override { return VoiceChatUser.RegisterOnVoiceChatBeforeRecvAudioRenderedDelegate(Delegate); }
 	virtual void UnregisterOnVoiceChatBeforeRecvAudioRenderedDelegate(FDelegateHandle Handle) override { VoiceChatUser.UnregisterOnVoiceChatBeforeRecvAudioRenderedDelegate(Handle); }
@@ -242,7 +244,7 @@ bool FOnlineSubsystemEOS::PlatformCreate()
 	UE_EOS_CHECK_API_MISMATCH(EOS_PLATFORM_RTCOPTIONS_API_LATEST, 2);
 	RtcOptions.PlatformSpecificOptions = nullptr;
 	RtcOptions.BackgroundMode = EOSSettings.RTCBackgroundMode;
-	PlatformOptions.RTCOptions = &RtcOptions;
+	PlatformOptions.RTCOptions = EOSSettings.bUseEOSRTC ? &RtcOptions : nullptr;
 #endif
 
 	EOSPlatformHandle = EOSHelpersPtr->CreatePlatform(PlatformOptions);
@@ -356,6 +358,18 @@ bool FOnlineSubsystemEOS::Init()
 		UE_LOG_ONLINE(Error, TEXT("FOnlineSubsystemEOS: failed to init EOS platform, couldn't get ecom handle"));
 		return false;
 	}
+	PlayerSanctionHandle = EOS_Platform_GetSanctionsInterface(*EOSPlatformHandle);
+	if (PlayerSanctionHandle == nullptr)
+	{
+		UE_LOG_ONLINE(Error, TEXT("FOnlineSubsystemEOS: failed to init EOS platform, couldn't get player sanction handle"));
+		return false;
+	}
+	PlayerReportHandle = EOS_Platform_GetReportsInterface(*EOSPlatformHandle);
+	if (PlayerReportHandle == nullptr)
+	{
+		UE_LOG_ONLINE(Error, TEXT("FOnlineSubsystemEOS: failed to init EOS platform, couldn't get player report handle"));
+		return false;
+	}
 
 	// We set the product id
 	FEOSArtifactSettings ArtifactSettings;
@@ -408,14 +422,16 @@ bool FOnlineSubsystemEOS::Init()
 		UE_LOG_ONLINE(Warning, TEXT("[FOnlineSubsystemEOS::Init] Unable to initialize Socket Subsystem. Error=[%s]"), *ErrorMessage);
 	}
 
-	UserManager = MakeShareable(new FUserManagerEOS(this));
+	UserManager = MakeShared<FUserManagerEOS>(this);
 	UserManager->Init();
-	SessionInterfacePtr = MakeShareable(new FOnlineSessionEOS(this));
+	SessionInterfacePtr = MakeShared<FOnlineSessionEOS>(this);
 	SessionInterfacePtr->Init();
-	StatsInterfacePtr = MakeShareable(new FOnlineStatsEOS(this));
-	LeaderboardsInterfacePtr = MakeShareable(new FOnlineLeaderboardsEOS(this));
-	AchievementsInterfacePtr = MakeShareable(new FOnlineAchievementsEOS(this));
-	StoreInterfacePtr = MakeShareable(new FOnlineStoreEOS(this));
+	StatsInterfacePtr = MakeShared<FOnlineStatsEOS>(this);
+	LeaderboardsInterfacePtr = MakeShared<FOnlineLeaderboardsEOS>(this);
+	AchievementsInterfacePtr = MakeShared<FOnlineAchievementsEOS>(this);
+	StoreInterfacePtr = MakeShared<FOnlineStoreEOS>(this);
+	PlayerSanctionEOSPtr = MakeShared<FOnlinePlayerSanctionEOS>(this);
+	PlayerReportInterfacePtr = MakeShared<FOnlinePlayerReportEOS>(this);
 
 	// We initialized ok so we can tick
 	StartTicker();
@@ -430,12 +446,7 @@ bool FOnlineSubsystemEOS::Shutdown()
 	// EOS-22677 workaround: Make sure tick is called at least once before shutting down.
 	if (EOSPlatformHandle)
 	{
-		// The EOSShared module may have been shut down at this point, in which case
-		// the handle has been released and we can't use it.
-		if (FModuleManager::Get().IsModuleLoaded("EOSShared"))
-		{
-			EOS_Platform_Tick(*EOSPlatformHandle);
-		}
+		EOS_Platform_Tick(*EOSPlatformHandle);
 	}
 
 	StopTicker();
@@ -675,6 +686,16 @@ IOnlineStatsPtr FOnlineSubsystemEOS::GetStatsInterface() const
 	return StatsInterfacePtr;
 }
 
+IOnlinePlayerSanctionEOSPtr FOnlineSubsystemEOS::GetPlayerSanctionEOSInterface() const
+{
+	return PlayerSanctionEOSPtr;
+}
+
+IOnlinePlayerReportEOSPtr FOnlineSubsystemEOS::GetPlayerReportEOSInterface() const
+{
+	return PlayerReportInterfacePtr;
+}
+
 IVoiceChatUser* FOnlineSubsystemEOS::GetVoiceChatUserInterface(const FUniqueNetId& LocalUserId)
 {
 	IVoiceChatUser* Result = nullptr;
@@ -706,6 +727,28 @@ IVoiceChatUser* FOnlineSubsystemEOS::GetVoiceChatUserInterface(const FUniqueNetI
 #endif // WITH_EOSVOICECHAT
 
 	return Result;
+}
+
+void FOnlineSubsystemEOS::QueryUniqueNetId(int32 LocalUserNum, const EOS_ProductUserId& ProductUserId, const FOnQueryUniqueNetIdComplete & Callback)
+{
+	if (UserManager)
+	{
+		FUserManagerEOS::FResolveUniqueNetIdCallback ResolveUniqueNetIdCallback = [Callback](FUniqueNetIdEOSRef ResolvedUniqueNetId, const FOnlineError& Error)
+		{
+			Callback.ExecuteIfBound(ResolvedUniqueNetId, Error);
+		};
+
+		UserManager->ResolveUniqueNetId(LocalUserNum, ProductUserId, ResolveUniqueNetIdCallback);
+	}
+	else
+	{
+		UE_LOG_ONLINE(Warning, TEXT("Unable to query UniqueNetId for ProductUserId. UserManager not valid."));
+
+		ExecuteNextTick([Callback]()
+		{
+			Callback.ExecuteIfBound(FUniqueNetIdEOS::EmptyId(), FOnlineError(EOnlineErrorResult::MissingInterface));
+		});
+	}
 }
 
 FEOSVoiceChatUser* FOnlineSubsystemEOS::GetEOSVoiceChatUserInterface(const FUniqueNetId& LocalUserId)

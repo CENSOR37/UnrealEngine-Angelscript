@@ -95,17 +95,31 @@ struct FScreenMessageWriter;
 struct FVolumetricFogIntegrationParameterData;
 class FLumenHardwareRayTracingUniformBufferParameters;
 struct FDBufferTextures;
-
+class FDistanceFieldCulledObjectBufferParameters;
+class FTileIntersectionParameters;
+class FDistanceFieldAOParameters;
 namespace Nanite
 {
 	struct FInstanceDraw;
 }
 
+struct FPersistentViewId
+{
+	bool IsValid() const { return Index != INDEX_NONE; }
+	int32 Index = INDEX_NONE;
+};
+
+DECLARE_LOG_CATEGORY_EXTERN(LogSceneCapture, Log, All);
+
+struct FSceneCaptureLogUtils
+{
+	static bool bEnableSceneCaptureLogging;
+};
+
 extern bool ShouldUseStereoLumenOptimizations();
 
-DECLARE_GPU_DRAWCALL_STAT_EXTERN(VirtualTextureUpdate);
-DECLARE_GPU_STAT_NAMED_EXTERN(Postprocessing, TEXT("Postprocessing"))
-DECLARE_GPU_STAT_NAMED_EXTERN(CustomRenderPasses, TEXT("CustomRenderPasses"))
+DECLARE_GPU_STAT_NAMED_EXTERN(Postprocessing, TEXT("Postprocessing"));
+DECLARE_GPU_STAT_NAMED_EXTERN(CustomRenderPasses, TEXT("CustomRenderPasses"));
 
 /** Mobile only. Information used to determine whether static meshes will be rendered with CSM shaders or not. */
 class FMobileCSMVisibilityInfo
@@ -169,9 +183,6 @@ class FVisibleLightViewInfo
 {
 public:
 
-	/** The dynamic primitives which are both visible and affected by this light. */
-	TArray<FPrimitiveSceneInfo*,SceneRenderingAllocator> VisibleDynamicLitPrimitives;
-	
 	/** Whether each shadow in the corresponding FVisibleLightInfo::AllProjectedShadows array is visible. */
 	FSceneBitArray ProjectedShadowVisibilityMap;
 
@@ -211,14 +222,7 @@ public:
 	/** A list of per-object shadows that were occluded. We need to track these so we can issue occlusion queries for them. */
 	TArray<FProjectedShadowInfo*,SceneRenderingAllocator> OccludedPerObjectShadows;
 
-	/** Virtual shadow map clipmap shadows */
-	TArray<TSharedPtr<FVirtualShadowMapClipmap>,SceneRenderingAllocator> VirtualShadowMapClipmaps;
-	
-	/**
-	 * Search VirtualShadowMapClipmaps for the one that was set up with the given view. 
-	 * TODO: should VirtualShadowMapClipmap move to FVisibleLightViewInfo?
-	 */
-	TSharedPtr<FVirtualShadowMapClipmap> FindShadowClipmapForView(const FViewInfo* View) const;
+	TArray<TSharedPtr<FVirtualShadowMapClipmap>, SceneRenderingAllocator> VirtualShadowMapClipmaps;
 
 	/** 
 	* Returns true if the light has only virtual shadow maps (or no shadows at all), i.e. no conventional shadow maps that are allocated
@@ -343,7 +347,7 @@ public:
 	enum { OccludedPrimitiveQueryBatchSize = 16 };
 
 	/** Initialization constructor. */
-	FOcclusionQueryBatcher(class FSceneViewState* ViewState, uint32 InMaxBatchedPrimitives);
+	FOcclusionQueryBatcher(class FSceneViewState* ViewState, uint32 InMaxBatchedPrimitives, uint32 InNumInstances);
 
 	/** Destructor. */
 	~FOcclusionQueryBatcher();
@@ -386,6 +390,9 @@ private:
 
 	/** The pool to allocate occlusion queries from. */
 	FFrameBasedOcclusionQueryPool* OcclusionQueryPool;
+
+	/** The number of instances for instanced stereo rendering */
+	uint32 NumInstances;
 };
 
 class FHZBOcclusionTester : public FRenderResource
@@ -643,8 +650,9 @@ public:
 
 const int32 GMaxForwardShadowCascades = 4;
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR(FForwardLightData, )
-	SHADER_PARAMETER(uint32,NumLocalLights)
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR(FForwardLightUniformParameters, )
+	SHADER_PARAMETER(uint32, NumLocalLights)
+	SHADER_PARAMETER(uint32, NumDirectionalLights)
 	SHADER_PARAMETER(uint32, NumReflectionCaptures)
 	SHADER_PARAMETER(uint32, HasDirectionalLight)
 	SHADER_PARAMETER(uint32, NumGridCells)
@@ -659,7 +667,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR(FForwardLightData, )
 	SHADER_PARAMETER(float, DirectionalLightVolumetricScatteringIntensity)
 	SHADER_PARAMETER(float, DirectionalLightSpecularScale)
 	SHADER_PARAMETER(float, DirectionalLightDiffuseScale)
-	SHADER_PARAMETER(uint32, DirectionalLightShadowMapChannelMask)
+	SHADER_PARAMETER(uint32, DirectionalLightSceneInfoExtraDataPacked)
 	SHADER_PARAMETER(FVector2f, DirectionalLightDistanceFadeMAD)
 	SHADER_PARAMETER(uint32, NumDirectionalLightCascades)
 	SHADER_PARAMETER(int32, DirectionalLightVSM)
@@ -669,44 +677,50 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR(FForwardLightData, )
 	SHADER_PARAMETER(FVector4f, DirectionalLightShadowmapAtlasBufferSize)
 	SHADER_PARAMETER(float, DirectionalLightDepthBias)
 	SHADER_PARAMETER(uint32, DirectionalLightUseStaticShadowing)
-	SHADER_PARAMETER(uint32, SimpleLightsEndIndex)
-	SHADER_PARAMETER(uint32, ClusteredDeferredSupportedEndIndex)
-	SHADER_PARAMETER(uint32, MegaLightsSupportedStartIndex)
+	SHADER_PARAMETER(uint32, DirectionalLightHandledByMegaLights)
+	SHADER_PARAMETER(uint32, DirectionalMegaLightsSupportedStartIndex)
 	SHADER_PARAMETER(FVector4f, DirectionalLightStaticShadowBufferSize)
 	SHADER_PARAMETER(FMatrix44f, DirectionalLightTranslatedWorldToStaticShadow)
 	SHADER_PARAMETER(uint32, DirectLightingShowFlag)
+	SHADER_PARAMETER(uint32, CulledBufferOffsetISR)
 	SHADER_PARAMETER(uint32, LightFunctionAtlasLightIndex)
 	SHADER_PARAMETER(uint32, bAffectsTranslucentLighting)
+	SHADER_PARAMETER(FVector4f, PreViewTranslationOffsetISR)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DirectionalLightShadowmapAtlas)
 	SHADER_PARAMETER_SAMPLER(SamplerState, ShadowmapSampler)
 	SHADER_PARAMETER_TEXTURE(Texture2D, DirectionalLightStaticShadowmap)
 	SHADER_PARAMETER_SAMPLER(SamplerState, StaticShadowmapSampler)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, ForwardLocalLightBuffer)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, ForwardLightBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, NumCulledLightsGrid)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, CulledLightDataGrid32Bit)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, CulledLightDataGrid16Bit)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, DirectionalLightIndices)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FLightViewData>, LightViewData)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
-extern TRDGUniformBufferRef<FForwardLightData> CreateDummyForwardLightUniformBuffer(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform);
+extern TRDGUniformBufferRef<FForwardLightUniformParameters> CreateDummyForwardLightUniformBuffer(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform);
 extern void SetDummyForwardLightUniformBufferOnViews(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform, TArray<FViewInfo>& Views);
 
 class FForwardLightingViewResources
 {
 public:
-	void SetUniformBuffer(TRDGUniformBufferRef<FForwardLightData> UniformBuffer)
+	void SetUniformBuffer(TRDGUniformBufferRef<FForwardLightUniformParameters> UniformBuffer)
 	{
 		check(UniformBuffer);
 		ForwardLightUniformBuffer = UniformBuffer;
-		ForwardLightData = UniformBuffer->GetContents();
+		ForwardLightUniformParameters = UniformBuffer->GetContents();
 	}
 
-	const FForwardLightData* ForwardLightData = nullptr;
-	TRDGUniformBufferRef<FForwardLightData> ForwardLightUniformBuffer = nullptr;
+	const FForwardLightUniformParameters* ForwardLightUniformParameters = nullptr;
+	TRDGUniformBufferRef<FForwardLightUniformParameters> ForwardLightUniformBuffer = nullptr;
 
 	const FLightSceneProxy* SelectedForwardDirectionalLightProxy = nullptr;
 
-	// Index into FSceneRenderer::VisibleLightInfos for each light in the ForwardLocalLightBuffer (these are copied when the light grid is built)
-	TArray<int32> LocalLightVisibleLightInfosIndex;
+	// Buffers shared between primary and secondary view in single-pass stereo
+	FRDGBufferSRVRef CulledLightDataGridSRV;
+	FRDGBufferUAVRef CulledLightDataGridUAV;
+	FRDGBufferSRVRef NumCulledLightsGridSRV;
+	FRDGBufferUAVRef NumCulledLightsGridUAV;
 };
 
 BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR(FVolumetricFogGlobalData,) 
@@ -866,6 +880,7 @@ struct FTSRHistory
 	// Input resolution representation of the output
 	TRefCountPtr<IPooledRenderTarget> GuideArray;
 	TRefCountPtr<IPooledRenderTarget> MoireArray;
+	TRefCountPtr<IPooledRenderTarget> CoverageArray;
 
 	// Frame's input and output resolution.
 	FIntRect InputViewportRect;
@@ -1069,9 +1084,6 @@ struct FPreviousViewInfo
 	// Mobile bloom setup eye adaptation surface.
 	TRefCountPtr<IPooledRenderTarget> MobileBloomSetup_EyeAdaptation;
 
-	// Mobile pixel projected reflection textureused for next frame.
-	TRefCountPtr<IPooledRenderTarget> MobilePixelProjectedReflection = nullptr;
-
 	// Mobile ambient occlusion texture used for next frame.
 	TRefCountPtr<IPooledRenderTarget> MobileAmbientOcclusion = nullptr;
 
@@ -1197,7 +1209,7 @@ public:
 	FTranslucentSelfShadowUniformBufferMap TranslucentSelfShadowUniformBufferMap;
 
 	/** View dependent global distance field clipmap info. */
-	FGlobalDistanceFieldInfo GlobalDistanceFieldInfo;
+	FGlobalDistanceFieldInfo& GlobalDistanceFieldInfo = *Allocator.Create<FGlobalDistanceFieldInfo>();
 
 	/** Count of translucent prims for this view. */
 	FTranslucenyPrimCount TranslucentPrimCount;
@@ -1230,10 +1242,10 @@ public:
 	TArray<const FLightSceneProxy*, SceneRenderingAllocator> VisibleReflectionCaptureLights;
 
 	/** The view's batched elements. */
-	FBatchedElements BatchedViewElements;
+	FBatchedElements& BatchedViewElements = *Allocator.Create<FBatchedElements>();
 
 	/** The view's batched elements, above all other elements, for gizmos that should never be occluded. */
-	FBatchedElements TopBatchedViewElements;
+	FBatchedElements& TopBatchedViewElements = *Allocator.Create<FBatchedElements>();
 
 	/** The view's mesh elements. */
 	TIndirectArray<FMeshBatch, SceneRenderingAllocator> ViewMeshElements;
@@ -1262,38 +1274,43 @@ public:
 
 	TArray<FMeshBatchAndRelevance,SceneRenderingAllocator> DynamicEditorMeshElements;
 
-	FSimpleElementCollector SimpleElementCollector;
+	FSimpleElementCollector& SimpleElementCollector = *Allocator.Create<FSimpleElementCollector>();
 
-	FSimpleElementCollector EditorSimpleElementCollector;
+	FSimpleElementCollector& EditorSimpleElementCollector = *Allocator.Create<FSimpleElementCollector>();;
 
 #if UE_ENABLE_DEBUG_DRAWING
 	//Separate DebugSimpleElementCollector to not conflate any other simple element collector draws which may have been added from non-debug draw passes (e.g. non-opaque draws)
-	FSimpleElementCollector DebugSimpleElementCollector;
+	FSimpleElementCollector& DebugSimpleElementCollector = *Allocator.Create<FSimpleElementCollector>();;
 #endif
 
-	TStaticArray<FParallelMeshDrawCommandPass, EMeshPass::Num> ParallelMeshDrawCommandPasses;
-	
-#if RHI_RAYTRACING // #yuriy_todo: Move to FRayTracingScene, as this is only valid for View[0]
-	FRayTracingShaderBindingDataOneFrameArray DirtyRayTracingShaderBindings;
+	FParallelMeshDrawCommandPass* CreateMeshPass(EMeshPass::Type MeshPass);
+
+	TStaticArray<FParallelMeshDrawCommandPass*, EMeshPass::Num> ParallelMeshDrawCommandPasses = TStaticArray<FParallelMeshDrawCommandPass*, EMeshPass::Num>(InPlace, nullptr);
+
+#if RHI_RAYTRACING 
+	FRayTracingShaderBindingDataOneFrameArray DirtyPersistentRayTracingShaderBindings;
+	FRayTracingShaderBindingDataOneFrameArray VisibleRayTracingShaderBindings;
 	FDynamicRayTracingMeshCommandStorage DynamicRayTracingMeshCommandStorage;
+	TSet<FRDGBuffer*> DynamicRayTracingRDGBuffers;
 
 	FRayTracingCullingParameters RayTracingCullingParameters;
 
 	UE::Tasks::FTask RayTracingSceneInitTask; // Task to asynchronously call RayTracingScene.BuildInitializationData()
+	UE::Tasks::FTask VisibleRayTracingShaderBindingsFinalizeTask;
 
-	TArray<UE::Tasks::FTask> AddRayTracingMeshBatchTaskList;
-	TArray<FRayTracingShaderBindingDataOneFrameArray*, SceneRenderingAllocator> DirtyRayTracingShaderBindingsPerTask;
+	TArray<UE::Tasks::FTask> AddDynamicRayTracingMeshBatchTaskList;
+	TArray<FRayTracingShaderBindingDataOneFrameArray*, SceneRenderingAllocator> DynamicRayTracingShaderBindingsPerTask;
 	TArray<FDynamicRayTracingMeshCommandStorage*, SceneRenderingAllocator> DynamicRayTracingMeshCommandStoragePerTask;
 #endif
 
 	// Used by mobile renderer to determine whether static meshes will be rendered with CSM shaders or not.
 	FMobileCSMVisibilityInfo MobileCSMVisibilityInfo;
 
-	FSubstrateViewData SubstrateViewData;
+	FSubstrateViewData& SubstrateViewData = *Allocator.Create<FSubstrateViewData>();
 
-	FLocalFogVolumeViewData LocalFogVolumeViewData;
+	FLocalFogVolumeViewData& LocalFogVolumeViewData = *Allocator.Create<FLocalFogVolumeViewData>();
 
-	FHairStrandsViewData HairStrandsViewData;
+	FHairStrandsViewData& HairStrandsViewData = *Allocator.Create<FHairStrandsViewData>();
 
 	LightFunctionAtlas::FLightFunctionAtlasViewData LightFunctionAtlasViewData;
 
@@ -1393,7 +1410,7 @@ public:
 	uint16 ShadingModelMaskInView;
 
 	/** Informations from the previous frame to use for this view. */
-	FPreviousViewInfo PrevViewInfo;
+	FPreviousViewInfo& PrevViewInfo = *Allocator.Create<FPreviousViewInfo>();
 
 	/** An intermediate number of visible static meshes.  Doesn't account for occlusion until after FinishOcclusionQueries is called. */
 	int32 NumVisibleStaticMeshElements;
@@ -1410,6 +1427,16 @@ public:
 	// Furthest and closest Hierarchical Z Buffer
 	FRDGTextureRef HZB = nullptr;
 	FRDGTextureRef ClosestHZB = nullptr;
+
+	struct FTranslucencyVolumeMarkData
+	{
+		FRDGTextureRef MarkTexture = nullptr;
+		FRDGBufferRef VoxelAllocator = nullptr;
+		FRDGBufferRef VoxelData = nullptr;
+		FRDGBufferRef VoxelIndirectArgs = nullptr;
+	};
+
+	TStaticArray<FTranslucencyVolumeMarkData, TVC_MAX> TranslucencyVolumeMarkData = {};
 
 	int32 NumBoxReflectionCaptures;
 	int32 NumSphereReflectionCaptures;
@@ -1439,6 +1466,7 @@ public:
 
 	FRDGTextureRef HeterogeneousVolumeRadiance = nullptr;
 	FRDGTextureRef HeterogeneousVolumeHoldout = nullptr;
+	FRDGTextureRef HeterogeneousVolumeBeerShadowMap = nullptr;
 
 	// Size of the HZB's mipmap 0
 	// NOTE: the mipmap 0 is downsampled version of the depth buffer
@@ -1477,7 +1505,7 @@ public:
 	FShaderPrintData ShaderPrintData;
 
 private:
-	FLumenTranslucencyGIVolume LumenTranslucencyGIVolume;
+	FLumenTranslucencyGIVolume& LumenTranslucencyGIVolume = *Allocator.Create<FLumenTranslucencyGIVolume>();
 	FMegaLightsVolume MegaLightsVolume;
 
 public:
@@ -1515,30 +1543,31 @@ public:
 	FRHIRayTracingScene* GetRayTracingSceneChecked(ERayTracingSceneLayer Layer) const; // Soft-deprecated method, use FScene.RayTracingScene instead.
 	FRDGBufferSRVRef GetRayTracingSceneLayerViewChecked(ERayTracingSceneLayer Layer) const; // Soft-deprecated method, use FScene.RayTracingScene instead.
 
-	// Primary pipeline state object to be used with the ray tracing scene for this view.
-	// Material shaders are only available when using this pipeline.
-	FRayTracingPipelineState* RayTracingMaterialPipeline = nullptr;
+	FRDGBufferUAVRef GetRayTracingInstanceHitCountUAV(FRDGBuilder& GraphBuilder) const;
 
-	// Primary SBT object to be used with the ray tracing scene for this view.
-	FShaderBindingTableRHIRef RayTracingSBT = nullptr;
+	struct FRayTracingData
+	{
+		FRayTracingPipelineState* PipelineState = nullptr;
+		FShaderBindingTableRHIRef ShaderBindingTable;
 
-	// Pipeline state object to be used with lumen hardware ray tracing
-	FRayTracingPipelineState* LumenHardwareRayTracingMaterialPipeline = nullptr;
+		TArray<FRayTracingLocalShaderBindingWriter*, SceneRenderingAllocator> MaterialBindings; // One per binding task
+		TArray<FRayTracingLocalShaderBindingWriter*, SceneRenderingAllocator> CallableBindings; // One per binding task
 
-	// SBT object to be used with lumen hardware ray tracing
-	FShaderBindingTableRHIRef LumenHardwareRayTracingSBT = nullptr;
+		FMemStackBase MaterialBindingsMemory; //< Optional stacked based alloc for binding data
+	};
+
+	FRayTracingData MaterialRayTracingData;
+	FRayTracingData LumenRayTracingData;
+	FRayTracingData InlineRayTracingData;	
+
+	// Buffer to the shader binding data used for inline raytracing - only valid when inline raytracing is enabled
+	FRDGBufferRef InlineRayTracingBindingDataBuffer = nullptr;
 
 	// Buffer that stores the hit group data for Lumen passes that use MinimalPayload and inline ray tracing.
 	FRDGBufferRef LumenHardwareRayTracingHitDataBuffer = nullptr;
 
 	// Global Lumen parameters for CHS, AHS and inline
 	TUniformBufferRef<FLumenHardwareRayTracingUniformBufferParameters> LumenHardwareRayTracingUniformBuffer;
-
-	TArray<FRayTracingLocalShaderBindingWriter*, SceneRenderingAllocator>	RayTracingMaterialBindings; // One per binding task
-	TArray<FRayTracingLocalShaderBindingWriter*, SceneRenderingAllocator>	RayTracingCallableBindings; // One per binding task
-
-	TArray<FRayTracingLocalShaderBindingWriter*, SceneRenderingAllocator>	LumenRayTracingMaterialBindings; // One per binding task
-	FMemStackBase															LumenRayTracingMaterialBindingsMemory;
 
 	// Common resources used for lighting in ray tracing effects
 	TRDGUniformBufferRef<FRayTracingLightGrid>			RayTracingLightGridUniformBuffer;
@@ -1548,12 +1577,19 @@ public:
 	int32 PathTracingVolumetricCloudCallableShaderIndex = -1;
 
 	bool bHasAnyRayTracingPass = false;
+	bool bHasRayTracingShadows = false;
+	bool bRayTracingFeedbackEnabled = false;
 #endif // RHI_RAYTRACING
 
 	/**
-	 * Id of the view in the GPU instance culling manager. Used to fetch the culled draw commands.
+	 * Index of the view in the AllViews array on the FSceneRenderer. This view ID is transient and only valid during this frame.
+	 * Identical to the ID of the view in the GPU instance culling manager. Among other things, used to fetch the culled draw commands.
 	 */
-	int32 GPUSceneViewId;
+	int32 SceneRendererPrimaryViewId;
+
+	/**
+	 */
+	FPersistentViewId PersistentViewId;
 
 	/* View rect for all instanced views laid out side-by-side. Only primary view will have it populated. 
 	 *
@@ -1706,11 +1742,11 @@ public:
 		{
 			return false;
 		}
-		else if (!bIsInstancedStereoEnabled && !bIsMobileMultiViewEnabled)
+		else if (!bIsSinglePassStereo)
 		{
 			return true;
 		}
-		else if ((bIsInstancedStereoEnabled || bIsMobileMultiViewEnabled) && !IStereoRendering::IsASecondaryPass(StereoPass))
+		else if (bIsSinglePassStereo && !IStereoRendering::IsASecondaryPass(StereoPass))
 		{
 			return true;
 		}
@@ -1741,9 +1777,6 @@ public:
 	/** Create a snapshot of this view info on the scene allocator. */
 	FViewInfo* CreateSnapshot() const;
 
-	/** Destroy all snapshots before we wipe the scene allocator. */
-	static void DestroyAllSnapshots();
-
 	void WaitForTasks();
 
 	// Get the range in DynamicMeshElements[] for a given PrimitiveIndex
@@ -1758,6 +1791,9 @@ public:
 	FSceneUniformBuffer& GetSceneUniforms() const;
 
 	RENDERER_API FRDGTextureRef GetVolumetricCloudTexture(FRDGBuilder& GraphBuilder) const;
+
+	/** Return true if this view requires the use of debug material permutations. */
+	bool RequiresDebugMaterials() const;
 
 	/**
 	 * Collector for view-dependent data.
@@ -1874,8 +1910,6 @@ struct FSortedShadowMaps
 
 	TArray<FProjectedShadowInfo*, SceneRenderingAllocator> VirtualShadowMapShadows;
 
-	TArray<TSharedPtr<FVirtualShadowMapClipmap>, SceneRenderingAllocator> VirtualShadowMapClipmaps;
-
 	TArray<FSortedShadowMapAtlas,SceneRenderingAllocator> CompleteShadowMapAtlases;
 
 	void Release();
@@ -1902,6 +1936,12 @@ struct FSortedShadowMaps
 		}
 
 		return MemorySize;
+	}
+
+	bool IsEmpty() const
+	{
+		return ShadowMapAtlases.IsEmpty() && ShadowMapCubemaps.IsEmpty() && PreshadowCache.Shadows.IsEmpty() && TranslucencyShadowMapAtlases.IsEmpty() &&
+			VirtualShadowMapShadows.IsEmpty() && CompleteShadowMapAtlases.IsEmpty();
 	}
 };
 
@@ -1964,6 +2004,9 @@ struct FComputeLightGridOutput
 	FRDGPassRef CompactLinksPass = {};
 };
 
+struct FSceneRenderUpdateInputs;
+class FDeferredShadingSceneRenderer;
+
 class FSceneRendererBase : public ISceneRenderer
 {
 public:
@@ -1973,21 +2016,43 @@ public:
 	FSceneRendererBase() {}
 	FSceneRendererBase(FScene& InScene) : Scene(&InScene) {}
 
+	// Helper functions to retrieve the currently active scene renderer from the GraphBuilder instance.
+	static void SetActiveInstance(FRDGBuilder& GraphBuilder, FSceneRendererBase* SceneRenderer);
+	static FSceneRendererBase* GetActiveInstance(FRDGBuilder& GraphBuilder);
+
 	// ISceneRenderer interface
+	FScene* GetScene() final override { return Scene; }
 	const FSceneUniformBuffer& GetSceneUniforms() const final override { return SceneUniforms; }
 	FSceneUniformBuffer& GetSceneUniforms() final override { return SceneUniforms; }
 
-	TRDGUniformBufferRef<FSceneUniformParameters> GetSceneUniformBufferRef(FRDGBuilder& GraphBuilder) final
+	TRDGUniformBufferRef<FSceneUniformParameters> GetSceneUniformBufferRef(FRDGBuilder& GraphBuilder) override final
 	{
 		return GetSceneUniforms().GetBuffer(GraphBuilder);
 	}
 
-	void InitSceneExtensionsRenderers()
+	void InitSceneExtensionsRenderers(const FEngineShowFlags& EngineShowFlags, bool bValidateCallbacks = false)
 	{
-		SceneExtensionsRenderers.Begin(*this);
+		SceneExtensionsRenderers.Begin(*this, EngineShowFlags, bValidateCallbacks);
 	}
 	FSceneExtensionsRenderers& GetSceneExtensionsRenderers() { return SceneExtensionsRenderers; }
 	const FSceneExtensionsRenderers& GetSceneExtensionsRenderers() const { return SceneExtensionsRenderers; }
+
+	/** The views being rendered. */
+	TArray<FViewInfo> Views;
+
+	/** 
+	 * The view family being rendered. This references the Views array, if it exsists. 
+	 * A view family is not always set up by all rendering paths, notably not the VT rendering path.
+	 */
+	virtual FViewFamilyInfo* GetViewFamily() { return nullptr; }
+
+	/**
+	 * This is a workaround to allow initialization of scene extension (renderers) that depend on data not yet migrated to other extensions.
+	 * Be very careful to not build in new dependencies on this unless 
+	 * 1. required to make something new better, 
+	 * 2. you intend to fix this later, pinky promise!
+	 */
+	virtual FDeferredShadingSceneRenderer* GetDeferredShadingSceneRenderer() { return nullptr; }
 
 private:
 	FSceneUniformBuffer SceneUniforms;
@@ -2008,9 +2073,6 @@ public:
 	/** The view family being rendered.  This references the Views array. */
 	FViewFamilyInfo ViewFamily;
 
-	/** The views being rendered. */
-	TArray<FViewInfo> Views;
-
 	/** Information of a custom render pass that renders as part of the main renderer. */
 	struct FCustomRenderPassInfo
 	{
@@ -2018,7 +2080,7 @@ public:
 
 		/** Custom render pass that render as part of the main renderer. */
 		FCustomRenderPassBase* CustomRenderPass;
-		/** View family used by custom render pass.  NOT added to AllFamilies.  Required to allow different EngineShowFlags from main renderer ViewFamily. */
+		/** View family used by custom render pass. NOT treated as a linked view. Required to allow different EngineShowFlags from main renderer ViewFamily. */
 		FViewFamilyInfo ViewFamily;
 		/** Views used to render the custom render pass. */
 		TArray<FViewInfo> Views;
@@ -2029,9 +2091,52 @@ public:
 	/** All views include main camera views and custom render pass views. */
 	TArray<FViewInfo*> AllViews;
 
-	/** Views across all view families (may contain additional views if rendering multiple families together). */
-	TArray<const FSceneView*> AllFamilyViews;
-	TArray<const FSceneViewFamily*> AllFamilies;
+	//////////////////////////////////////////////////////////////////////////
+	// Provides access to properties of linked scene renderers.
+
+	struct
+	{
+		FSceneRenderer* Head = nullptr;
+		FSceneRenderer* Next = nullptr;
+	
+	} Link;
+
+	bool IsHeadLink() const { return Link.Head == this; }
+
+	template <typename LambdaType>
+	void EnumerateLinkedViews(LambdaType&& Lambda, const FSceneView* ViewToSkip = nullptr)
+	{
+		for (FSceneRenderer* Renderer = Link.Head; Renderer; Renderer = Renderer->Link.Next)
+		{
+			for (FViewInfo& View : Renderer->Views)
+			{
+				if (ViewToSkip != &View)
+				{
+					if (!Lambda(View))
+					{
+						return;
+					}
+				}
+			}
+		}
+	}
+
+	template <typename LambdaType>
+	void EnumerateLinkedViewFamilies(LambdaType&& Lambda, const FSceneViewFamily* ViewFamilyToSkip = nullptr)
+	{
+		for (FSceneRenderer* Renderer = Link.Head; Renderer; Renderer = Renderer->Link.Next)
+		{
+			if (ViewFamilyToSkip != &Renderer->ViewFamily)
+			{
+				if (!Lambda(Renderer->ViewFamily))
+				{
+					return;
+				}
+			}
+		}
+	}
+
+	//////////////////////////////////////////////////////////////////////////
 
 	/** All the dynamic scaling informations */
 	DynamicRenderScaling::TMap<float> DynamicResolutionFractions;
@@ -2047,9 +2152,6 @@ public:
 	FSortedShadowMaps SortedShadowsForShadowDepthPass;
 
 	FVirtualShadowMapArray VirtualShadowMapArray;
-
-	// TODO: Move to deferred scene renderer
-	TUniquePtr<FShadowSceneRenderer> ShadowSceneRenderer;
 
 	LightFunctionAtlas::FLightFunctionAtlas LightFunctionAtlas;
 
@@ -2070,46 +2172,27 @@ public:
 	bool bGPUMasksComputed;
 	FRHIGPUMask RenderTargetGPUMask;
 
-	/** Whether the given scene renderer is the first or last in a group being rendered. */
-	bool bIsFirstSceneRenderer;
-	bool bIsLastSceneRenderer;
-
-#if RHI_RAYTRACING
-	/** Wheter any ray tracing pass has been enabled on the current frame. */
-	bool bAnyRayTracingPassEnabled = false;
-#endif
-
 public:
 
 	FSceneRenderer(const FSceneViewFamily* InViewFamily, FHitProxyConsumer* HitProxyConsumer);
 	virtual ~FSceneRenderer();
 
-	// Initializes the scene renderer on the render thread.
-	RENDERER_API void RenderThreadBegin(FRHICommandListImmediate& RHICmdList);
-	RENDERER_API void RenderThreadEnd(FRHICommandListImmediate& RHICmdList);
-
-	RENDERER_API static void RenderThreadBegin(FRHICommandListImmediate& RHICmdList, const TArray<FSceneRenderer*>& SceneRenderers);
-	RENDERER_API static void RenderThreadEnd(FRHICommandListImmediate& RHICmdList, const TArray<FSceneRenderer*>& SceneRenderers);
-
 	// ISceneRenderer interface
 	virtual UE::Renderer::Private::IShadowInvalidatingInstances *GetShadowInvalidatingInstancesInterface(const FSceneView *SceneView) override;
 
+	// FSceneRendererBase interface
+	virtual FViewFamilyInfo* GetViewFamily() override { return &ViewFamily; }
+
 	// FSceneRenderer interface
-	virtual void Render(FRDGBuilder& GraphBuilder) = 0;
-	virtual void RenderHitProxies(FRDGBuilder& GraphBuilder) {}
+	virtual void Render(FRDGBuilder& GraphBuilder, const FSceneRenderUpdateInputs* SceneUpdateInputs) = 0;
+	virtual void RenderHitProxies(FRDGBuilder& GraphBuilder, const FSceneRenderUpdateInputs* SceneUpdateInputs) {}
 	virtual bool ShouldRenderVelocities() const { return false; }
 	virtual bool ShouldRenderPrePass() const { return false; }
 	virtual bool ShouldRenderNanite() const { return false; }
 	virtual bool AllowSimpleLights() const;
 
-	/** Creates a scene renderer based on the current feature level. */
-	RENDERER_API static FSceneRenderer* CreateSceneRenderer(const FSceneViewFamily* InViewFamily, FHitProxyConsumer* HitProxyConsumer);
-
-	/** Creates multiple scene renderers based on the current feature level.  All view families must point to the same Scene. */
-	RENDERER_API static void CreateSceneRenderers(TArrayView<const FSceneViewFamily*> InViewFamilies, FHitProxyConsumer* HitProxyConsumer, TArray<FSceneRenderer*>& OutSceneRenderers);
-
 	/** Setups FViewInfo::ViewRect according to ViewFamilly's ScreenPercentageInterface. */
-	void PrepareViewRectsForRendering(FRHICommandListImmediate& RHICmdList);
+	void PrepareViewRectsForRendering();
 
 #if WITH_MGPU
 	/**
@@ -2121,7 +2204,7 @@ public:
 #endif
 
 	/** Logic to update render targets across all GPUs */
-	static void PreallocateCrossGPUFences(const TArray<FSceneRenderer*>& SceneRenderers);
+	static void PreallocateCrossGPUFences(TConstArrayView<FSceneRenderer*> SceneRenderers);
 	void DoCrossGPUTransfers(FRDGBuilder& GraphBuilder, FRDGTextureRef ViewFamilyTexture, TArrayView<FViewInfo> InViews, bool bCrossGPUTransferFencesDefer, FRHIGPUMask RenderTargetGPUMask, class FCrossGPUTransfersDeferred* TransfersDeferred);
 	void FlushCrossGPUTransfers(FRDGBuilder& GraphBuilder);
 	void FlushCrossGPUFences(FRDGBuilder& GraphBuilder);
@@ -2151,12 +2234,6 @@ public:
 	static bool ShouldCompositeDebugPrimitivesInPostProcess(const FViewInfo& View);
 #endif
 
-	/** Called to release any deallocations that were deferred until the next render. */
-	static void CleanUp(FRHICommandListImmediate& RHICmdList);
-
-	/** Called to wait for dependent clean up tasks, but CleanUp must still be called later. */
-	static void WaitForCleanUpTasks(FRHICommandListImmediate& RHICmdList);
-
 	/** Apply the ResolutionFraction on ViewSize, taking into account renderer's requirements. */
 	static FIntPoint ApplyResolutionFraction(
 		const FSceneViewFamily& ViewFamily, const FIntPoint& UnscaledViewSize, float ResolutionFraction);
@@ -2185,26 +2262,12 @@ public:
 		FSkyAtmosphereRenderContext& SkyRenderContext);
 
 	/** Common function to render a cloud layer using shared LUT resources. */
-	void  RenderVolumetricCloudsInternal(FRDGBuilder& GraphBuilder, FCloudRenderContext& CloudRC, FInstanceCullingManager& InstanceCullingManager);
+	void  RenderVolumetricCloudsInternal(FRDGBuilder& GraphBuilder, FCloudRenderContext& CloudRC, FInstanceCullingManager& InstanceCullingManager, const FIntPoint& CloudViewportSize);
 
 	/** Sets the stereo-compatible RHI viewport. If the view doesn't requires stereo rendering, the standard viewport is set. */
 	static void SetStereoViewport(FRHICommandList& RHICmdList, const FViewInfo& View, float ViewportScale = 1.0f);
 
-	/** Whether distance field global data structures should be prepared for features that use it. */
-	bool ShouldPrepareForDistanceFieldShadows() const;
-	bool ShouldPrepareForDistanceFieldAO() const;
-	bool ShouldPrepareForDFInsetIndirectShadow() const;
 	FGPUSceneDynamicContext& GetGPUSceneDynamicContext() { return GPUSceneDynamicContext; }
-
-	bool ShouldPrepareDistanceFieldScene() const;
-	bool ShouldPrepareGlobalDistanceField() const;
-	bool ShouldPrepareHeightFieldScene() const;
-
-	bool ShouldRenderDistanceFieldAO() const;
-	void UpdateGlobalDistanceFieldObjectBuffers(FRDGBuilder& GraphBuilder);
-	void UpdateGlobalHeightFieldObjectBuffers(FRDGBuilder& GraphBuilder, const TArray<uint32>& IndicesToUpdateInHeightFieldObjectBuffers);
-	void ProcessPendingHeightFieldPrimitiveAddAndRemoveOps(TArray<uint32>& IndicesToUpdateInHeightFieldObjectBuffers);
-	void PrepareDistanceFieldScene(FRDGBuilder& GraphBuilder, FRDGExternalAccessQueue& ExternalAccessQueue);
 
 	void VoxelizeFogVolumePrimitives(
 		FRDGBuilder& GraphBuilder,
@@ -2239,16 +2302,42 @@ public:
 		TConstArrayView<const FLightSceneInfo*> RayTracedLightsToInject,
 		FRDGTexture*& OutLocalShadowedLightScattering);
 
+	/** Renders capsule shadows for movable skylights, using the cone of visibility (bent normal) from DFAO. */
+	void RenderCapsuleShadowsForMovableSkylight(
+		FRDGBuilder& GraphBuilder,
+		const FViewInfo& View,
+		FRDGTextureRef& BentNormalOutput) const;
+
+	/** Render Ambient Occlusion using mesh distance fields on a screen based grid. */
+	void RenderDistanceFieldAOScreenGrid(
+		FRDGBuilder& GraphBuilder,
+		const FSceneTextures& SceneTextures,
+		const FViewInfo& View,
+		const FDistanceFieldCulledObjectBufferParameters& CulledObjectBufferParameters,
+		FRDGBufferRef ObjectTilesIndirectArguments,
+		const FTileIntersectionParameters& TileIntersectionParameters,
+		const FDistanceFieldAOParameters& Parameters,
+		FRDGTextureRef DistanceFieldNormal,
+		FRDGTextureRef& OutDynamicBentNormalAO);
+
+	/** Render Ambient Occlusion using mesh distance fields and the surface cache, which supports dynamic rigid meshes. */
+	void RenderDistanceFieldLighting(
+		FRDGBuilder& GraphBuilder,
+		const FSceneTextures& SceneTextures,
+		const class FDistanceFieldAOParameters& Parameters,
+		TArray<FRDGTextureRef>& OutDynamicBentNormalAOTextures,
+		bool bModulateToSceneColor,
+		bool bVisualizeAmbientOcclusion,
+		bool bModulateToScreenSpaceAO = false);
+
 	void SetupVolumetricFog();
 
 	bool ShouldRenderVolumetricFog() const;
 	void ComputeVolumetricFog(FRDGBuilder& GraphBuilder, const FSceneTextures& SceneTextures);
 
-	void DrawGPUSkinCacheVisualizationInfoText();
-
 	virtual bool IsLumenEnabled(const FViewInfo& View) const { return false; }
 	virtual bool IsLumenGIEnabled(const FViewInfo& View) const { return false; }
-	virtual bool AnyViewHasGIMethodSupportingDFAO() const { return false; }
+	virtual bool AnyViewHasGIMethodSupportingDFAO() const { return true; }
 
 	/** Gets a readable light name for use with a draw event. */
 	static void GetLightNameForDrawEvent(const FLightSceneProxy* LightProxy, FString& LightNameWithLevel);
@@ -2267,6 +2356,11 @@ public:
 	static TGlobalResource<FGlobalDynamicReadBuffer> DynamicReadBufferForInitViews;
 	static TGlobalResource<FGlobalDynamicReadBuffer> DynamicReadBufferForRayTracing;
 	static TGlobalResource<FGlobalDynamicReadBuffer> DynamicReadBufferForShadows;
+
+	bool IsRenderingStereo() const
+	{
+		return Views.Num() == 2 && IStereoRendering::IsASecondaryView(Views[1]);
+	}
 
 protected:
 
@@ -2302,7 +2396,6 @@ protected:
 	enum class ERendererOutput
 	{
 		DepthPrepassOnly,	// Only render depth prepass and its related code paths
-		BasePass,			// Render base pass (deferred renderer only, for mobile renderer equivalent to FinalSceneColor)
 		FinalSceneColor		// Render the whole pipeline
 	};
 
@@ -2403,7 +2496,7 @@ protected:
 	void FinishGatherShadowPrimitives(FDynamicShadowsTaskData* TaskData);
 
 	void RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicShadowsTaskData* DynamicShadowsTaskData, FInstanceCullingManager& InstanceCullingManager, FRDGExternalAccessQueue& ExternalAccessQueue);
-	void RenderVirtualShadowMaps(FRDGBuilder& GraphBuilder, bool bNaniteEnabled);
+	void RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicShadowsTaskData* DynamicShadowsTaskData, FInstanceCullingManager& InstanceCullingManager, FRDGExternalAccessQueue& ExternalAccessQueue, TFunctionRef<void(bool bNaniteEnabled)> RenderAdditionalShadowDepths);
 
 	void RenderShadowDepthMapAtlases(FRDGBuilder& GraphBuilder);
 
@@ -2449,10 +2542,10 @@ protected:
 
 	/** Returns whether there are translucent primitives to be rendered. */
 	bool ShouldRenderTranslucency() const;
-	bool ShouldRenderTranslucency(ETranslucencyPass::Type TranslucencyPass) const;
+	static bool ShouldRenderTranslucency(ETranslucencyPass::Type TranslucencyPass, TArrayView<FViewInfo> InViews);
 
 	/** Called at the begin / finish of the scene render. */
-	IVisibilityTaskData* OnRenderBegin(FRDGBuilder& GraphBuilder);
+	IVisibilityTaskData* OnRenderBegin(FRDGBuilder& GraphBuilder, const FSceneRenderUpdateInputs* SceneUpdateInputs);
 	void OnRenderFinish(FRDGBuilder& GraphBuilder, FRDGTextureRef ViewFamilyTexture);
 
 	bool RenderCustomDepthPass(
@@ -2484,7 +2577,6 @@ protected:
 		const FMinimalSceneTextures& SceneTextures,
 		bool bSkipVolumetricRenderTarget,
 		bool bSkipPerPixelTracing,
-		bool bAccumulateAlphaHoldOut,
 		FRDGTextureRef HalfResolutionDepthCheckerboardMinMaxTexture,
 		FRDGTextureRef QuarterResolutionDepthMinMaxTexture,
 		bool bAsyncCompute,
@@ -2511,7 +2603,12 @@ protected:
 	 * Culls local lights and reflection probes to a grid in frustum space, builds one light list and grid per view in the current Views.  
 	 * Needed for forward shading or translucency using the Surface lighting mode, and clustered deferred shading. 
 	 */
-	FComputeLightGridOutput ComputeLightGrid(FRDGBuilder& GraphBuilder, bool bCullLightsToGrid, const FSortedLightSetSceneInfo& SortedLightSet);
+	FComputeLightGridOutput ComputeLightGrid(FRDGBuilder& GraphBuilder, bool bCullLightsToGrid, const FSortedLightSetSceneInfo& SortedLightSet, TArray<FForwardLightUniformParameters*, TInlineAllocator<2>>& PerViewForwardLightUniformParameters);
+
+	/**
+	 * Prepare ForwardLightingResources for the Views (including building light grids)
+	 */
+	FComputeLightGridOutput PrepareForwardLightData(FRDGBuilder& GraphBuilder, bool bCullLightsToGrid, const FSortedLightSetSceneInfo& SortedLightSet);
 
 	/**
 	* Used by RenderLights to figure out if light functions need to be rendered to the attenuation buffer.
@@ -2528,13 +2625,14 @@ protected:
 		TArrayView<FViewInfo> InViews,
 		const FSceneTextures& SceneTextures,
 		EVelocityPass VelocityPass,
-		bool bForceVelocity);
+		bool bForceVelocity,
+		bool bBindRenderTarget = true);
 
 	void RenderMeshDistanceFieldVisualization(FRDGBuilder& GraphBuilder, const FMinimalSceneTextures& SceneTextures);
 
 #if !UE_BUILD_SHIPPING
-	static FSceneViewFamily* CreateSplitScreenDebugViewFamily(const FSceneViewFamily& InFamily);
-	static void DestroySplitScreenDebugViewFamily(FSceneViewFamily* Family);
+	static void CreateSplitScreenDebugViewFamilies(const FSceneViewFamily& InFamily, TArray<const FSceneViewFamily*>& OutViewFamilies, TArray<const FSceneViewFamily*, TFixedAllocator<2>>& OutFamiliesStorage);
+	static void DestroySplitScreenDebugViewFamilies(TConstArrayView<const FSceneViewFamily*> ViewFamilies);
 #endif
 
 protected:
@@ -2558,7 +2656,75 @@ private:
 
 	bool bShadowDepthRenderCompleted;
 
+#if RHI_RAYTRACING
+	virtual void InitializeRayTracingFlags_RenderThread() {}
+#endif
+
 	friend class FRendererModule;
+	friend class FSceneRenderProcessor;
+};
+
+/** A set of show flags thare are guaranteed to be common among all renderers in the set. */
+enum class ESceneRenderCommonShowFlags
+{
+	None             = 0,
+	HitProxies       = 1 << 0,
+	PathTracing      = 1 << 1
+};
+ENUM_CLASS_FLAGS(ESceneRenderCommonShowFlags);
+
+/** An optional set of all renderers, view families, and views for operations that are performed once for a
+ *  batch of scene renderers. Only the first scene renderer will have this applied.
+ */
+struct FSceneRenderUpdateInputs
+{
+	TConstArrayView<const FSceneView*> GetAsSceneViews() const
+	{
+		return MakeArrayView(reinterpret_cast<const FSceneView* const*>(Views.GetData()), Views.Num());
+	}
+
+	TConstArrayView<const FSceneViewFamily*> GetAsSceneViewFamilies() const
+	{
+		return MakeArrayView(reinterpret_cast<const FSceneViewFamily* const*>(ViewFamilies.GetData()), ViewFamilies.Num());
+	}
+
+	template <typename LambdaType>
+	bool HasAnyShowFlags(LambdaType&& Lambda) const
+	{
+		for (FViewFamilyInfo* Family : ViewFamilies)
+		{
+			if (Lambda(Family->EngineShowFlags))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	template <typename LambdaType>
+	void ForEachView(LambdaType&& Lambda) const
+	{
+		for (FSceneRenderer* Renderer : Renderers)
+		{
+			for (FViewInfo& View : Renderer->Views)
+			{
+				if (!Lambda(Renderer, View))
+				{
+					return;
+				}
+			}
+		}
+	}
+
+	EShaderPlatform ShaderPlatform;
+	ERHIFeatureLevel::Type FeatureLevel;
+	FScene* Scene;
+	FFXSystemInterface* FXSystem;
+	FGlobalShaderMap* GlobalShaderMap;
+	TConstArrayView<FSceneRenderer*> Renderers;
+	TConstArrayView<FViewFamilyInfo*> ViewFamilies;
+	TConstArrayView<FViewInfo*> Views;
+	ESceneRenderCommonShowFlags CommonShowFlags;
 };
 
 template <typename LambdaType, typename PrerequisiteTaskCollectionType>
@@ -2568,7 +2734,7 @@ UE::Tasks::FTask LaunchSceneRenderTask(const TCHAR* DebugName, LambdaType&& Lamb
 
 	return UE::Tasks::Launch(DebugName, [Lambda = Forward<LambdaType&&>(Lambda)] () mutable
 		{
-			FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+			FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 			Lambda();
 		}, 
 		Forward<PrerequisiteTaskCollectionType&&>(Prerequisites),
@@ -2584,7 +2750,7 @@ UE::Tasks::FTask LaunchSceneRenderTask(const TCHAR* DebugName, LambdaType&& Lamb
 
 	return UE::Tasks::Launch(DebugName, [Lambda = Forward<LambdaType&&>(Lambda)] () mutable
 		{
-			FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+			FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 			Lambda();
 		},
 		TaskPriority,
@@ -2599,7 +2765,7 @@ UE::Tasks::TTask<ReturnType> LaunchSceneRenderTask(const TCHAR* DebugName, Lambd
 
 	return UE::Tasks::Launch(DebugName, [Lambda = Forward<LambdaType&&>(Lambda)] () mutable
 		{
-			FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+			FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 			return Lambda();
 		},
 		Forward<PrerequisiteTaskCollectionType&&>(Prerequisites),
@@ -2617,7 +2783,7 @@ FGraphEventRef CreateCompatibilityGraphEvent(PrerequisiteTaskCollectionType&& Pr
 	{
 		GraphEvent->DispatchSubsequents();
 
-	}, Prerequisites, UE::Tasks::ETaskPriority::High);
+	}, Prerequisites, UE::Tasks::ETaskPriority::High, UE::Tasks::EExtendedTaskPriority::Inline);
 	return GraphEvent;
 }
 
@@ -2651,9 +2817,9 @@ public:
 
 	// FSceneRenderer interface
 
-	virtual void Render(FRDGBuilder& GraphBuilder) override;
+	virtual void Render(FRDGBuilder& GraphBuilder, const FSceneRenderUpdateInputs* SceneUpdateInputs) override;
 
-	virtual void RenderHitProxies(FRDGBuilder& GraphBuilder) override;
+	virtual void RenderHitProxies(FRDGBuilder& GraphBuilder, const FSceneRenderUpdateInputs* SceneUpdateInputs) override;
 
 	virtual bool ShouldRenderVelocities() const override;
 
@@ -2691,15 +2857,17 @@ protected:
 		FInitViewTaskDatas& TaskDatas);
 
 	void RenderPrePass(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* InstanceCullingDrawParams);
-	void RenderMaskedPrePass(FRHICommandList& RHICmdList, const FViewInfo& View);
-	void RenderFullDepthPrepass(FRDGBuilder& GraphBuilder, TArrayView<FViewInfo> InViews, FSceneTextures& SceneTextures, bool bIsSceneCaptureRenderPass=false);
+	void RenderMaskedPrePass(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* DepthPassInstanceCullingDrawParams);
+	void RenderFullDepthPrepass(FRDGBuilder& GraphBuilder, TArrayView<FViewInfo> InViews, FSceneTextures& SceneTextures, FInstanceCullingManager& InstanceCullingManager, bool bIsSceneCaptureRenderPass=false);
+
+	void RenderVelocityPass(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* InstanceCullingDrawParams);
 
 	void RenderMobileLocalLightsBuffer(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLights);
 
-	void RenderCustomRenderPassBasePass(FRDGBuilder& GraphBuilder, TArrayView<FViewInfo> InViews, FRDGTextureRef ViewFamilyTexture, FSceneTextures& SceneTextures);
+	void RenderCustomRenderPassBasePass(FRDGBuilder& GraphBuilder, TArrayView<FViewInfo> InViews, FRDGTextureRef ViewFamilyTexture, FSceneTextures& SceneTextures, FInstanceCullingManager& InstanceCullingManager, bool bIncludeTranslucent);
 
 	/** Renders the opaque base pass for mobile. */
-	void RenderMobileBasePass(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* InstanceCullingDrawParams);
+	void RenderMobileBasePass(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* InstanceCullingDrawParams, const FInstanceCullingDrawParams* SkyPassInstanceCullingDrawParams);
 
 	void PostRenderBasePass(FRHICommandList& RHICmdList, FViewInfo& View);
 
@@ -2711,7 +2879,7 @@ protected:
 #endif
 
 	/** Renders the debug view pass for mobile. */
-	void RenderMobileDebugView(FRHICommandList& RHICmdList, const FViewInfo& View);
+	void RenderMobileDebugView(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* DebugViewModeInstanceCullingDrawParams);
 
 	/** Render modulated shadow projections in to the scene, loops over any unrendered shadows until all are processed.*/
 	void RenderModulatedShadowProjections(FRHICommandList& RHICmdList, int32 ViewIndex, const FViewInfo& View);
@@ -2731,14 +2899,14 @@ protected:
 
 
 	/** Renders decals. */
-	void RenderDecals(FRHICommandList& RHICmdList, FViewInfo& View);
+	void RenderDecals(FRHICommandList& RHICmdList, FViewInfo& View, const FInstanceCullingDrawParams* InstanceCullingDrawParams);
 	void RenderDBuffer(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, FDBufferTextures& DBufferTextures, FInstanceCullingManager& InstanceCullingManager);
 
 	/** Renders the atmospheric and height fog */
 	void RenderFog(FRHICommandList& RHICmdList, const FViewInfo& View);
 
 	/** Renders the base pass for translucency. */
-	void RenderTranslucency(FRHICommandList& RHICmdList, const FViewInfo& View);
+	static void RenderTranslucency(FRHICommandList& RHICmdList, const FViewInfo& View, TArrayView<FViewInfo> FamilyViewInfos, ETranslucencyPass::Type InStandardTranslucencyPass, EMeshPass::Type InStandardTranslucencyMeshPass, const FInstanceCullingDrawParams* InTranslucencyInstanceCullingDrawParams);
 
 	/** On chip pre-tonemap before scene color MSAA resolve (iOS only) */
 	void PreTonemapMSAA(FRHICommandList& RHICmdList, const FMinimalSceneTextures& SceneTextures);
@@ -2748,18 +2916,14 @@ protected:
 	void UpdateDirectionalLightUniformBuffers(FRDGBuilder& GraphBuilder, const FViewInfo& View);
 	void UpdateSkyReflectionUniformBuffer(FRHICommandListBase& RHICmdList);
 	
-	void BuildInstanceCullingDrawParams(FRDGBuilder& GraphBuilder, FViewInfo& View, class FMobileRenderPassParameters* PassParameters);
-
-	void RenderForward(FRDGBuilder& GraphBuilder, FRDGTextureRef ViewFamilyTexture, FSceneTextures& SceneTextures, FDBufferTextures& DBufferTextures);
-	void RenderForwardSinglePass(FRDGBuilder& GraphBuilder, class FMobileRenderPassParameters* PassParameters, struct FRenderViewContext& ViewContext, FSceneTextures& SceneTextures);
-	void RenderForwardMultiPass(FRDGBuilder& GraphBuilder, class FMobileRenderPassParameters* PassParameters, struct FRenderViewContext& ViewContext, FSceneTextures& SceneTextures);
+	void RenderForward(FRDGBuilder& GraphBuilder, FRDGTextureRef ViewFamilyTexture, FSceneTextures& SceneTextures, FDBufferTextures& DBufferTextures, FInstanceCullingManager& InstanceCullingManager);
+	void RenderForwardSinglePass(FRDGBuilder& GraphBuilder, class FMobileRenderPassParameters* PassParameters, struct FRenderViewContext& ViewContext, FSceneTextures& SceneTextures, FInstanceCullingManager& InstanceCullingManager);
+	void RenderForwardMultiPass(FRDGBuilder& GraphBuilder, class FMobileRenderPassParameters* PassParameters, struct FRenderViewContext& ViewContext, FSceneTextures& SceneTextures, FInstanceCullingManager& InstanceCullingManager);
 	
-	void RenderDeferredSinglePass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet);
-	void RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet);
+	void RenderDeferredSinglePass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet, FDBufferTextures& DBufferTextures, FInstanceCullingManager& InstanceCullingManager);
+	void RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FSceneTextures& SceneTextures, const FSortedLightSetSceneInfo& SortedLightSet, FDBufferTextures& DBufferTextures, FInstanceCullingManager& InstanceCullingManager);
 
 	void RenderAmbientOcclusion(FRDGBuilder& GraphBuilder, FRDGTextureRef SceneDepthTexture, FRDGTextureRef AmbientOcclusionTexture);
-
-	void RenderPixelProjectedReflection(FRDGBuilder& GraphBuilder, FRDGTextureRef SceneColorTexture, FRDGTextureRef SceneDepthTexture, FRDGTextureRef PixelProjectedReflectionTexture, const FPlanarReflectionSceneProxy* PlanarReflectionSceneProxy);
 
 	void RenderMobileShadowProjections(FRDGBuilder& GraphBuilder);
 
@@ -2781,7 +2945,6 @@ private:
 	bool bKeepDepthContent;
 	bool bModulatedShadowsInUse;
 	bool bShouldRenderCustomDepth;
-	bool bRequiresPixelProjectedPlanarRelfectionPass;
 	bool bRequiresAmbientOcclusionPass;
 	bool bShouldRenderVelocities;
 	bool bShouldRenderHZB;
@@ -2792,18 +2955,10 @@ private:
 	bool bEnableClusteredLocalLights;
 	bool bEnableClusteredReflections;
 	bool bRequiresShadowProjections;
-
+	bool bAdrenoOcclusionMode;
+	bool bEnableDistanceFieldAO;
 	ETranslucencyPass::Type StandardTranslucencyPass;
 	EMeshPass::Type StandardTranslucencyMeshPass;
-
-	// All mesh passes that can be fused into single render-pass
-	// Base mesh pass gets its culling parameters from a render-pass struct
-	FInstanceCullingDrawParams DepthPassInstanceCullingDrawParams;
-	FInstanceCullingDrawParams SkyPassInstanceCullingDrawParams;
-	FInstanceCullingDrawParams DebugViewModeInstanceCullingDrawParams;
-	FInstanceCullingDrawParams TranslucencyInstanceCullingDrawParams;
-	FInstanceCullingDrawParams MeshDecalSceneColorInstanceCullingDrawParams;
-	FInstanceCullingDrawParams MeshDecalSceneColorAndGBufferInstanceCullingDrawParams;
 
 	const FViewInfo* CachedView = nullptr;
 };
@@ -2910,14 +3065,14 @@ void AddResolveSceneDepthPass(FRDGBuilder& GraphBuilder, TArrayView<const FViewI
 /** Prepares virtual textures for feedback updates. */
 void VirtualTextureFeedbackBegin(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, FIntPoint SceneTextureExtent);
 
-/** Finalizes feedback and submits for readback. */
-void VirtualTextureFeedbackEnd(FRDGBuilder& GraphBuilder);
-
 /** Creates a half resolution checkerboard min / max depth buffer from the input full resolution depth buffer. */
 FRDGTextureRef CreateHalfResolutionDepthCheckerboardMinMax(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, FRDGTextureRef SceneDepth);
 
 /** Creates a half resolution depth buffer storing the min and max depth for each 2x2 pixel quad of a half resolution buffer. */
 FRDGTextureRef CreateQuarterResolutionDepthMinAndMax(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, FRDGTextureRef DepthTexture);
+
+/** Creates a quarter resolution depth buffer storing the min and max depth for each 4x4 pixel quad of the depth buffer. */
+void CreateQuarterResolutionDepthMinAndMaxFromDepthTexture(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, FRDGTextureRef DepthTexture, FRDGTextureRef& OutHalfResMinMax, FRDGTextureRef& OutQuarterResMinMax);
 
 inline const FSceneTexturesConfig& FViewInfo::GetSceneTexturesConfig() const
 {
@@ -2971,10 +3126,10 @@ inline const FViewFamilyInfo& GetViewFamilyInfo(const TArrayView<const FViewInfo
 }
 
 /** Checks whether primitive alpha holdout is active.*/
-bool IsPrimitiveAlphaHoldoutEnabled(EShadingPath ShadingPath);
+bool IsPrimitiveAlphaHoldoutEnabled(const FViewInfo& View);
 
 /** Checks whether primitive alpha holdout is active for any view.*/
-bool IsPrimitiveAlphaHoldoutEnabledForAnyView(TArrayView<FViewInfo> Views);
+bool IsPrimitiveAlphaHoldoutEnabledForAnyView(TArrayView<const FViewInfo> Views);
 
 bool SceneCaptureRequiresAlphaChannel(const FSceneView& View);
 

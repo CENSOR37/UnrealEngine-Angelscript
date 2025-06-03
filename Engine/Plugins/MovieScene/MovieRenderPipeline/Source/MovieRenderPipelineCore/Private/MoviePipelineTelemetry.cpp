@@ -1,10 +1,11 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MoviePipelineTelemetry.h"
 
 #include "EngineAnalytics.h"
 #include "Graph/MovieGraphBlueprintLibrary.h"
 #include "Graph/MovieGraphConfig.h"
+#include "Graph/MovieGraphQuickRenderSettings.h"
 #include "MoviePipelineBlueprintLibrary.h"
 #include "MoviePipelineQueue.h"
 
@@ -14,6 +15,8 @@
 
 void FMoviePipelineTelemetry::SendRendersRequestedTelemetry(const bool bIsLocal, TArray<UMoviePipelineExecutorJob*>&& InJobs)
 {
+	bIsCurrentRenderRequestQuickRender = false;
+	
 	if (!FEngineAnalytics::IsAvailable())
 	{
 		return;
@@ -59,6 +62,30 @@ void FMoviePipelineTelemetry::SendRendersRequestedTelemetry(const bool bIsLocal,
 	FEngineAnalytics::GetProvider().RecordEvent(TEXT("MoviePipeline.RendersRequested"), EventAttributes);
 }
 
+void FMoviePipelineTelemetry::SendQuickRenderRequestedTelemetry(const EMovieGraphQuickRenderMode QuickRenderMode)
+{
+	bIsCurrentRenderRequestQuickRender = true;
+	
+	if (!FEngineAnalytics::IsAvailable())
+	{
+		return;
+	}
+
+	UMovieGraphQuickRenderModeSettings* ModeSettings = UMovieGraphQuickRenderSettings::GetSavedQuickRenderModeSettings(QuickRenderMode);
+
+	TArray<FAnalyticsEventAttribute> EventAttributes;
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("Mode"),
+		StaticEnum<EMovieGraphQuickRenderMode>()->GetNameStringByValue(static_cast<int64>(QuickRenderMode))));
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("PlayAfterRenderMode"),
+		StaticEnum<EMovieGraphQuickRenderPostRenderActionType>()->GetNameStringByValue(static_cast<int64>(ModeSettings->PostRenderBehavior))));
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("ViewportLookFlags"),
+		StaticEnum<EMovieGraphQuickRenderViewportLookFlags>()->GetValueOrBitfieldAsString(ModeSettings->ViewportLookFlags)));
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("SequencerFrameRange"),
+		StaticEnum<EMovieGraphQuickRenderFrameRangeType>()->GetNameStringByValue(static_cast<int64>(ModeSettings->FrameRangeType))));
+
+	FEngineAnalytics::GetProvider().RecordEvent(TEXT("MoviePipeline.QuickRenderRequested"), EventAttributes);
+}
+
 /** Sends out telemetry that includes information about the shot being rendered (the type of rendering being done, which types of settings/nodes are being used, etc). */
 void FMoviePipelineTelemetry::SendBeginShotRenderTelemetry(UMoviePipelineExecutorShot* InShot, UMovieGraphEvaluatedConfig* InEvaluatedConfig)
 {
@@ -73,6 +100,7 @@ void FMoviePipelineTelemetry::SendBeginShotRenderTelemetry(UMoviePipelineExecuto
 	
 	TArray<FAnalyticsEventAttribute> EventAttributes;
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("IsGraph"), ShotRenderTelemetry.bIsGraph));
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("IsQuickRender"), ShotRenderTelemetry.bIsQuickRender));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("UsesDeferred"), ShotRenderTelemetry.bUsesDeferred));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("UsesPathTracer"), ShotRenderTelemetry.bUsesPathTracer));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("UsesPanoramic"), ShotRenderTelemetry.bUsesPanoramic));
@@ -86,13 +114,17 @@ void FMoviePipelineTelemetry::SendBeginShotRenderTelemetry(UMoviePipelineExecuto
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("UsesAudio"), ShotRenderTelemetry.bUsesAudio));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("UsesAvid"), ShotRenderTelemetry.bUsesAvid));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("UsesProRes"), ShotRenderTelemetry.bUsesProRes));
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("UsesMP4"), ShotRenderTelemetry.bUsesMP4));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("ResolutionX"), ShotRenderTelemetry.ResolutionX));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("ResolutionY"), ShotRenderTelemetry.ResolutionY));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("HandleFrameCount"), ShotRenderTelemetry.HandleFrameCount));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("TemporalSampleCount"), ShotRenderTelemetry.TemporalSampleCount));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("SpatialSampleCount"), ShotRenderTelemetry.SpatialSampleCount));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("RenderLayerCount"), ShotRenderTelemetry.RenderLayerCount));
-	
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("HighResTileCount"), ShotRenderTelemetry.HighResTileCount));
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("HighResOverlap"), ShotRenderTelemetry.HighResOverlap));
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("PageToSystemMemory"), ShotRenderTelemetry.bUsesPageToSystemMemory));
+
 	FEngineAnalytics::GetProvider().RecordEvent(TEXT("MoviePipeline.BeginShotRender"), EventAttributes);
 }
 
@@ -106,6 +138,7 @@ void FMoviePipelineTelemetry::SendEndShotRenderTelemetry(const bool bIsGraph, co
 
 	TArray<FAnalyticsEventAttribute> EventAttributes;
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("IsGraph"), bIsGraph));
+	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("IsQuickRender"), bIsCurrentRenderRequestQuickRender));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("WasSuccessful"), bWasSuccessful));
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("WasCanceled"), bWasCanceled));
 
@@ -136,8 +169,9 @@ FMoviePipelineShotRenderTelemetry FMoviePipelineTelemetry::GatherShotRenderTelem
 {
 	FMoviePipelineShotRenderTelemetry Telemetry;
 	Telemetry.bIsGraph = true;
+	Telemetry.bIsQuickRender = bIsCurrentRenderRequestQuickRender;
 
-	const FIntPoint Resolution = UMovieGraphBlueprintLibrary::GetEffectiveOutputResolution(InEvaluatedConfig);
+	const FIntPoint Resolution = UMovieGraphBlueprintLibrary::GetOverscannedResolution(InEvaluatedConfig);
 	Telemetry.ResolutionX = Resolution.X;
 	Telemetry.ResolutionY = Resolution.Y;
 
@@ -187,7 +221,7 @@ FMoviePipelineShotRenderTelemetry FMoviePipelineTelemetry::GatherShotRenderTelem
 	Telemetry.bIsGraph = false;
 
 	UMoviePipelinePrimaryConfig* PrimaryConfig = InShot->GetTypedOuter<UMoviePipelineExecutorJob>()->GetConfiguration();
-	const FIntPoint Resolution = UMoviePipelineBlueprintLibrary::GetEffectiveOutputResolution(PrimaryConfig, InShot);
+	const FIntPoint Resolution = UMoviePipelineBlueprintLibrary::GetOverscannedResolution(PrimaryConfig, InShot);
 	Telemetry.ResolutionX = Resolution.X;
 	Telemetry.ResolutionY = Resolution.Y;
 	

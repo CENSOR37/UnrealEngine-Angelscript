@@ -31,7 +31,14 @@ FRDGBuffer::FRDGBuffer(const TCHAR* InName, const FRDGBufferDesc& InDesc, ERDGBu
 	: FRDGViewableResource(InName, ERDGViewableResourceType::Buffer, EnumHasAnyFlags(InFlags, ERDGBufferFlags::SkipTracking), !EnumHasAnyFlags(InFlags, ERDGBufferFlags::ForceImmediateFirstBarrier))
 	, Desc(InDesc)
 	, Flags(InFlags)
-{}
+{
+}
+
+FRDGBuffer::FRDGBuffer(const TCHAR* InName, const FRDGBufferDesc& InDesc, ERDGBufferFlags InFlags, FRDGBufferNumElementsCallback* InNumElementsCallback)
+	: FRDGBuffer(InName, InDesc, InFlags)
+{
+	NumElementsCallback = InNumElementsCallback;
+}
 
 FRDGViewableResource::FRDGViewableResource(const TCHAR* InName, const ERDGViewableResourceType InType, bool bSkipTracking, bool bInSplitFirstTransition)
 	: FRDGResource(InName)
@@ -45,8 +52,11 @@ FRDGViewableResource::FRDGViewableResource(const TCHAR* InName, const ERDGViewab
 	, bSplitFirstTransition(bInSplitFirstTransition)
 	, bQueuedForUpload(0)
 	, bCollectForAllocate(1)
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	, bHeapAllocatedDebugName(0)
+#endif
+#if RDG_ENABLE_DEBUG
+	, bClobbered(0)
 #endif
 	, TransientExtractionHint(ETransientExtractionHint::None)
 	, ReferenceCount(IsImmediateMode() ? 1 : 0)
@@ -150,9 +160,7 @@ FRDGPooledBuffer::FRDGPooledBuffer(TRefCountPtr<FRHIBuffer> InBuffer, const FRDG
 
 void FRDGPooledBuffer::SetDebugLabelName(FRHICommandListBase& RHICmdList, const TCHAR* InName)
 {
-#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	Name = InName;
-#else
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	// For performance, avoid updating name if it happens to be the same (true 80% of the time in testing)
 	bool bNameUpdated = false;
 	if (!InName || FCString::Strcmp(Name, InName))
@@ -172,6 +180,8 @@ void FRDGPooledBuffer::SetDebugLabelName(FRHICommandListBase& RHICmdList, const 
 		NameUpdatedViewCacheNum = ViewCacheNum;
 		ViewCache.SetDebugName(RHICmdList, InName);
 	}
+#else
+	Name = InName;
 #endif
 }
 
@@ -209,7 +219,8 @@ void FRDGBuffer::FinalizeDesc()
 {
 	if (NumElementsCallback)
 	{
-		Desc.NumElements = FMath::Max(NumElementsCallback(), 1u);
-		NumElementsCallback = {};
+		Desc.NumElements = FMath::Max((*NumElementsCallback)(), 1u);
+		*NumElementsCallback = {};
+		NumElementsCallback = nullptr;
 	}
 }

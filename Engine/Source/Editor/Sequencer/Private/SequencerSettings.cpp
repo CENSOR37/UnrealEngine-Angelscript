@@ -19,16 +19,14 @@ USequencerSettings::USequencerSettings( const FObjectInitializer& ObjectInitiali
 	bCreateSpawnableCameras = true;
 	bShowRangeSlider = false;
 	bIsSnapEnabled = true;
-	bSnapKeyTimesToInterval = true;
-	bSnapKeyTimesToKeys = true;
-	bSnapSectionTimesToInterval = true;
-	bSnapSectionTimesToSections = true;
+	bSnapKeyTimesToElements = false;
+	bSnapSectionTimesToElements = false;
 	bSnapPlayTimeToKeys = false;
 	bSnapPlayTimeToSections = false;
 	bSnapPlayTimeToMarkers = false;
-	bSnapPlayTimeToInterval = true;
 	bSnapPlayTimeToPressedKey = true;
 	bSnapPlayTimeToDraggedKey = true;
+	bForceWholeFrames = true;
 	CurveValueSnapInterval = 0.1f;
 	GridSpacing = TOptional<float>();
 	bSnapCurveValueToInterval = false;
@@ -36,9 +34,10 @@ USequencerSettings::USequencerSettings( const FObjectInitializer& ObjectInitiali
 	ZoomPosition = ESequencerZoomPosition::SZP_CurrentTime;
 	bAutoScrollEnabled = false;
 	bLinkCurveEditorTimeRange = false;
+	bLinkFiltersWithCurveEditor = false;
 	bSynchronizeCurveEditorSelection = true;
 	bIsolateCurveEditorToSelection = true;
-	bCurveEditorVisible = true;
+	bCurveEditorVisible = false;
 	LoopMode = ESequencerLoopMode::SLM_NoLoop;
 	bSnapKeysAndSectionsToPlayRange = false;
 	bResetPlayheadWhenNavigating = false;
@@ -72,9 +71,11 @@ USequencerSettings::USequencerSettings( const FObjectInitializer& ObjectInitiali
 	bShowTickLines = true;
 	bShowSequencerToolbar = true;
 	bShowMarkedFrames = true;
+	bShowScalingAnchors = true;
 	ViewDensity = "Relaxed";
 	AssetBrowserWidth = 500.f;
 	AssetBrowserHeight = 300.f;
+	bNavigationToolVisible = false;
 
 	SectionColorTints.Add(FColor(88, 102, 142, 255)); // blue
 	SectionColorTints.Add(FColor(99, 137, 132, 255)); // blue-green
@@ -83,6 +84,15 @@ USequencerSettings::USequencerSettings( const FObjectInitializer& ObjectInitiali
 	SectionColorTints.Add(FColor(147, 119, 101, 255)); // orange
 	SectionColorTints.Add(FColor(139, 95, 108, 255)); // red 
 	SectionColorTints.Add(FColor(109, 74, 121, 255)); // purple
+	
+	// Positive x -> zooming out, Negative x -> zooming in. X is in seconds.
+	// Don't add any factors for zoom-in. Zoom-in is already very fast with a zoom factor of 1.
+	CurveEditorZoomScaling.HorizontalZoomScale.EditorCurveData.AddKey(100, 6); // ... e.g. showing 100 seconds worth of frames, zoom out factor is 6.
+	CurveEditorZoomScaling.VerticalZoomScale.EditorCurveData.AddKey(100, 6);
+	CurveEditorZoomScaling.bLimitHorizontalZoomOut = false;
+	CurveEditorZoomScaling.bLimitVerticalZoomOut = false;
+	CurveEditorZoomScaling.MaxHorizontalZoomOut = 900; // Cannot zoom out more than 900 seconds = 15 minutes.
+	CurveEditorZoomScaling.MaxVerticalZoomOut = 10000;
 }
 
 void USequencerSettings::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
@@ -204,30 +214,16 @@ void USequencerSettings::SetIsSnapEnabled(bool InbIsSnapEnabled)
 	}
 }
 
-bool USequencerSettings::GetSnapKeyTimesToInterval() const
+bool USequencerSettings::GetSnapKeyTimesToElements() const
 {
-	return bSnapKeyTimesToInterval;
+	return bSnapKeyTimesToElements;
 }
 
-void USequencerSettings::SetSnapKeyTimesToInterval(bool InbSnapKeyTimesToInterval)
+void USequencerSettings::SetSnapKeyTimesToElements(bool InbSnapKeyTimesToElements)
 {
-	if ( bSnapKeyTimesToInterval != InbSnapKeyTimesToInterval )
+	if ( bSnapKeyTimesToElements != InbSnapKeyTimesToElements)
 	{
-		bSnapKeyTimesToInterval = InbSnapKeyTimesToInterval;
-		SaveConfig();
-	}
-}
-
-bool USequencerSettings::GetSnapKeyTimesToKeys() const
-{
-	return bSnapKeyTimesToKeys;
-}
-
-void USequencerSettings::SetSnapKeyTimesToKeys(bool InbSnapKeyTimesToKeys)
-{
-	if ( bSnapKeyTimesToKeys != InbSnapKeyTimesToKeys )
-	{
-		bSnapKeyTimesToKeys = InbSnapKeyTimesToKeys;
+		bSnapKeyTimesToElements = InbSnapKeyTimesToElements;
 		SaveConfig();
 	}
 }
@@ -245,30 +241,16 @@ void USequencerSettings::SetLeftMouseDragDoesMarque(bool bDoMarque)
 	}
 }
 
-bool USequencerSettings::GetSnapSectionTimesToInterval() const
+bool USequencerSettings::GetSnapSectionTimesToElements() const
 {
-	return bSnapSectionTimesToInterval;
+	return bSnapSectionTimesToElements;
 }
 
-void USequencerSettings::SetSnapSectionTimesToInterval(bool InbSnapSectionTimesToInterval)
+void USequencerSettings::SetSnapSectionTimesToElements( bool InbSnapSectionTimesToElements )
 {
-	if ( bSnapSectionTimesToInterval != InbSnapSectionTimesToInterval )
+	if (bSnapSectionTimesToElements != InbSnapSectionTimesToElements)
 	{
-		bSnapSectionTimesToInterval = InbSnapSectionTimesToInterval;
-		SaveConfig();
-	}
-}
-
-bool USequencerSettings::GetSnapSectionTimesToSections() const
-{
-	return bSnapSectionTimesToSections;
-}
-
-void USequencerSettings::SetSnapSectionTimesToSections( bool InbSnapSectionTimesToSections )
-{
-	if ( bSnapSectionTimesToSections != InbSnapSectionTimesToSections )
-	{
-		bSnapSectionTimesToSections = InbSnapSectionTimesToSections;
+		bSnapSectionTimesToElements = InbSnapSectionTimesToElements;
 		SaveConfig();
 	}
 }
@@ -325,20 +307,6 @@ void USequencerSettings::SetSnapPlayTimeToMarkers(bool InbSnapPlayTimeToMarkers)
 	if ( bSnapPlayTimeToMarkers != InbSnapPlayTimeToMarkers )
 	{
 		bSnapPlayTimeToMarkers = InbSnapPlayTimeToMarkers;
-		SaveConfig();
-	}
-}
-
-bool USequencerSettings::GetSnapPlayTimeToInterval() const
-{
-	return bSnapPlayTimeToInterval;
-}
-
-void USequencerSettings::SetSnapPlayTimeToInterval(bool InbSnapPlayTimeToInterval)
-{
-	if ( bSnapPlayTimeToInterval != InbSnapPlayTimeToInterval )
-	{
-		bSnapPlayTimeToInterval = InbSnapPlayTimeToInterval;
 		SaveConfig();
 	}
 }
@@ -413,6 +381,20 @@ void USequencerSettings::SetSnapCurveValueToInterval( bool InbSnapCurveValueToIn
 	}
 }
 
+bool USequencerSettings::GetForceWholeFrames() const
+{
+	return bForceWholeFrames;
+}
+
+void USequencerSettings::SetForceWholeFrames(bool InbForceWholeFrames)
+{
+	if (bForceWholeFrames != InbForceWholeFrames)
+	{
+		bForceWholeFrames = InbForceWholeFrames;
+		SaveConfig();
+	}
+}
+
 bool USequencerSettings::GetShowSelectedNodesOnly() const
 {
 	return bShowSelectedNodesOnly;
@@ -455,6 +437,12 @@ void USequencerSettings::SetAutoScrollEnabled(bool bInAutoScrollEnabled)
 		bAutoScrollEnabled = bInAutoScrollEnabled;
 		SaveConfig();
 	}
+}
+
+void USequencerSettings::SetCurveEditorZoomScaling(const FCurveEditorZoomScaleConfig& Value)
+{
+	CurveEditorZoomScaling = Value;
+	SaveConfig();
 }
 
 ESequencerLoopMode USequencerSettings::GetLoopMode() const
@@ -525,6 +513,20 @@ void USequencerSettings::SetLinkCurveEditorTimeRange(bool InbLinkCurveEditorTime
 	if (bLinkCurveEditorTimeRange != InbLinkCurveEditorTimeRange)
 	{
 		bLinkCurveEditorTimeRange = InbLinkCurveEditorTimeRange;
+		SaveConfig();
+	}
+}
+
+bool USequencerSettings::GetLinkFiltersWithCurveEditor() const
+{
+	return bLinkFiltersWithCurveEditor;
+}
+
+void USequencerSettings::SetLinkFiltersWithCurveEditor(bool bInLinkFiltersWithCurveEditor)
+{
+	if (bLinkFiltersWithCurveEditor != bInLinkFiltersWithCurveEditor)
+	{
+		bLinkFiltersWithCurveEditor = bInLinkFiltersWithCurveEditor;
 		SaveConfig();
 	}
 }
@@ -708,6 +710,20 @@ void USequencerSettings::SetShowMarkedFrames(bool bInShowMarkedFrames)
 	if (bShowMarkedFrames != bInShowMarkedFrames)
 	{
 		bShowMarkedFrames = bInShowMarkedFrames;
+		SaveConfig();
+	}
+}
+
+bool USequencerSettings::GetShowScalingAnchors() const
+{
+	return bShowScalingAnchors;
+}
+
+void USequencerSettings::SetShowScalingAnchors(bool bInShowScalingAnchors)
+{
+	if (bShowScalingAnchors != bInShowScalingAnchors)
+	{
+		bShowScalingAnchors = bInShowScalingAnchors;
 		SaveConfig();
 	}
 }
@@ -1201,4 +1217,13 @@ void USequencerSettings::SetThumbnailCaptureSettings(const FSequencerThumbnailCa
 bool USequencerSettings::ShouldShowThumbnailCaptureSettings()
 {
 	return UE::Sequencer::CVarEnableRelevantThumbnails.GetValueOnGameThread();
+}
+
+void USequencerSettings::SetNavigationToolVisible(const bool bInVisible)
+{
+	if (bNavigationToolVisible != bInVisible)
+	{
+		bNavigationToolVisible = bInVisible;
+		SaveConfig();
+	}
 }

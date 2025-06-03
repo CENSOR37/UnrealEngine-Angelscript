@@ -8,11 +8,13 @@
 #include "GeometryScript/GeometryScriptSelectionTypes.h"
 #include "MeshUVFunctions.generated.h"
 
+#define UE_API GEOMETRYSCRIPTINGCORE_API
+
 class UDynamicMesh;
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptRepackUVsOptions
+struct FGeometryScriptRepackUVsOptions
 {
 	GENERATED_BODY()
 public:
@@ -37,7 +39,7 @@ enum class EGeometryScriptUVLayoutType : uint8
 };
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptLayoutUVsOptions
+struct FGeometryScriptLayoutUVsOptions
 {
 	GENERATED_BODY()
 public:
@@ -94,7 +96,7 @@ enum class EGeometryScriptUVIslandSource : uint8
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptExpMapUVOptions
+struct FGeometryScriptExpMapUVOptions
 {
 	GENERATED_BODY()
 
@@ -106,7 +108,7 @@ struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptExpMapUVOptions
 };
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptSpectralConformalUVOptions
+struct FGeometryScriptSpectralConformalUVOptions
 {
 	GENERATED_BODY()
 
@@ -116,7 +118,7 @@ struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptSpectralConformalUVOptions
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptRecomputeUVsOptions
+struct FGeometryScriptRecomputeUVsOptions
 {
 	GENERATED_BODY()
 public:
@@ -144,7 +146,7 @@ public:
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptPatchBuilderOptions
+struct FGeometryScriptPatchBuilderOptions
 {
 	GENERATED_BODY()
 public:
@@ -184,7 +186,7 @@ public:
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptXAtlasOptions
+struct FGeometryScriptXAtlasOptions
 {
 	GENERATED_BODY()
 public:
@@ -203,7 +205,7 @@ enum class EGeometryScriptTexelDensityMode : uint8
 };
 
 USTRUCT(Blueprintable)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptUVTexelDensityOptions
+struct FGeometryScriptUVTexelDensityOptions
 {
 	GENERATED_BODY()
 public:
@@ -227,9 +229,33 @@ public:
 	TMap<int32, int32> UDIMResolutions;
 };
 
+USTRUCT(BlueprintType)
+struct FGeometryScriptMeshProjectionSettings
+{
+	GENERATED_BODY()
+public:
 
-UCLASS(meta = (ScriptName = "GeometryScript_UVs"))
-class GEOMETRYSCRIPTINGCORE_API UGeometryScriptLibrary_MeshUVFunctions : public UBlueprintFunctionLibrary
+	// If selection contains no triangles, project all triangles (for both source and target)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	bool bProcessAllIfEmptySelection = true;
+
+	// Maximum projection distance
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	float ProjectionRangeMax = UE_LARGE_WORLD_MAX;
+
+	// Minimum projection distance. If negative, will also consider projection backwards, and take the closest result.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	float ProjectionRangeMin = -UE_LARGE_WORLD_MAX;
+	
+	// Whether to reset UVs for triangles where projection failed. Otherwise UVs are left as-is where projection failed.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	bool bResetUVsForUnmatched = false;
+
+};
+
+
+UCLASS(MinimalAPI, meta = (ScriptName = "GeometryScript_UVs"))
+class UGeometryScriptLibrary_MeshUVFunctions : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 public:
@@ -238,17 +264,24 @@ public:
 	* Set the number of UV Channels on the Target Mesh. If not already enabled, this will enable the mesh attributes.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod), DisplayName = "Set Num UV Channels")
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	SetNumUVSets( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "Num UV Channels") int NumUVSets,
 		UGeometryScriptDebug* Debug = nullptr );
 
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta = (ScriptMethod), DisplayName = "Clear UV Channel")
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
+	ClearUVChannel(
+		UDynamicMesh* TargetMesh,
+		UPARAM(DisplayName = "UV Channel") int UVChannel,
+		UGeometryScriptDebug* Debug = nullptr);
+
 	/**
 	* Copy the data in one UV Channel to another UV Channel on the same Target Mesh.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod), DisplayName = "Copy UV Channel")
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	CopyUVSet( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "From UV Channel") int FromUVSet,
@@ -261,7 +294,7 @@ public:
 	 * the triangle will become an isolated UV island.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	SetMeshTriangleUVs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -275,7 +308,7 @@ public:
 	 * Adds a new UV Element to the specified UV Channel of the Mesh and returns a new UV Element ID.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|MeshEdits", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AddUVElementToMesh( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int32 UVSetIndex,
@@ -293,7 +326,7 @@ public:
 	 * If any conditions are not met, bIsValidTriangle will be returned as false.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	SetMeshTriangleUVElementIDs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -308,7 +341,7 @@ public:
 	 * If the Triangle does not exist in the mesh or if no UVs are set in the specified UV Channel for the triangle, bHaveValidUVs will be returned as false.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta = (ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	GetMeshTriangleUVElementIDs(
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int32 UVSetIndex, 
@@ -326,7 +359,7 @@ public:
 	 * @param bDeferChangeNotifications If true, no mesh change notification will be sent. Set to true if performing many changes in a loop.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta = (ScriptMethod, DisplayName = "Set UV Seams Along Selected Edges"))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	SetUVSeamsAlongSelectedEdges(
 		UDynamicMesh* TargetMesh,
 		UPARAM(DisplayName = "UV Channel") int UVChannel,
@@ -340,7 +373,7 @@ public:
 	 * If the UV Set or Element ID does not exist, bIsValidElementID will be returned as false.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta = (ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	GetMeshUVElementPosition(
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int32 UVSetIndex, 
@@ -353,7 +386,7 @@ public:
 	 * If the UV Set or Element ID does not exist, bIsValidElementID will be returned as false.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	SetMeshUVElementPosition( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -367,7 +400,7 @@ public:
 	* If the provided Selection is empty, the Translation is applied to the entire UV Channel.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	TranslateMeshUVs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -380,7 +413,7 @@ public:
 	* If the provided Selection is empty, the update is applied to the entire UV Channel.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	ScaleMeshUVs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -394,7 +427,7 @@ public:
 	* If the provided Selection is empty, the update is applied to the entire UV Channel.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	RotateMeshUVs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -408,7 +441,7 @@ public:
 	 * Scale of PlaneTransform defines world-space dimension that maps to 1 UV dimension
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	SetMeshUVsFromPlanarProjection( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -421,7 +454,7 @@ public:
 	* Using Box Projection, update the UVs in the UV Channel for an entire mesh or a subset defined by a non-empty Selection.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	SetMeshUVsFromBoxProjection( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -434,7 +467,7 @@ public:
 	* Using Cylinder Projection, update the UVs in the UV Channel for an entire mesh or a subset defined by a non-empty Selection.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	SetMeshUVsFromCylinderProjection( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -443,13 +476,49 @@ public:
 		float SplitAngle = 45.0,
 		UGeometryScriptDebug* Debug = nullptr );
 
+	/**
+	 * Copy UVs from one mesh to another, by projecting along the requested direction.
+	 * Note: This does not transfer UV seams; it assigns a single UV coordinate per vertex in the target mesh selection.
+	 * By default, also searches in -ProjectionDirection and picks the closest source mesh position to copy from --
+	 * set ProjectionRangeMin in Settings to a value >= 0 to only search in +ProjectionDirection.
+	 *
+	 * @param TargetMesh Mesh to assign new UVs
+	 * @param TargetUVChannel UV channel to update on target mesh
+	 * @param TargetSelection Triangles to update on the target mesh
+	 * @param TargetTransform Transform of target mesh
+	 * @param SourceMesh Mesh to transfer UVs from
+	 * @param SourceMeshOptionalBVH Optional BVH for the source mesh
+	 * @param SourceUVChannel UV channel to read from on the source mesh
+	 * @param SourceSelection Triangles to read from on the source mesh
+	 * @param SourceTransform Transform of the source mesh
+	 * @param Settings Additional settings
+	 * @param ProjectionDirection Direction to project (in the space where TargetMesh is transformed by TargetTransform, and SourceMesh is transformed by SourceTransform)
+	 * @param ProjectionOffset Projection will start offset by this amount from the TargetMesh vertices
+	 */
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta = (ScriptMethod, Keywords = "Set From Mesh"))
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
+	TransferMeshUVsByProjection(
+		UDynamicMesh* TargetMesh,
+		UPARAM(DisplayName = "Target UV Channel") int TargetUVChannel,
+		FGeometryScriptMeshSelection TargetSelection,
+		FTransform TargetTransform,
+		const UDynamicMesh* SourceMesh,
+		FGeometryScriptDynamicMeshBVH SourceMeshOptionalBVH,
+		UPARAM(DisplayName = "Source UV Channel") int SourceUVChannel,
+		FGeometryScriptMeshSelection SourceSelection,
+		FTransform SourceTransform,
+		FGeometryScriptMeshProjectionSettings Settings,
+		FVector ProjectionDirection = FVector(0,0,-1),
+		double ProjectionOffset = 0,
+		UGeometryScriptDebug* Debug = nullptr);
+
 
 	/**
 	* Rescales UVs in the UV Channel for a Mesh to match a specified texel density, described by the options passed in. Supports
 	* processing on a subset of UVs via a non-empty Selection.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod, AdvancedDisplay = "UDIMResolutions"))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	ApplyTexelDensityUVScaling( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -462,7 +531,7 @@ public:
 	* or a subset of the mesh based on a non-empty Selection.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	RecomputeMeshUVs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -474,7 +543,7 @@ public:
 	* Packs the existing UV islands in the specified UV Channel into standard UV space based on the Repack Options.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	RepackMeshUVs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -485,7 +554,7 @@ public:
 	* Packs the existing UV islands in the specified UV Channel into standard UV space based on the Repack Options.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta = (ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	LayoutMeshUVs(
 		UDynamicMesh* TargetMesh,
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -497,7 +566,7 @@ public:
 	* Computes new UVs for the specified UV Channel using PatchBuilder method in the Options, and optionally packs.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AutoGeneratePatchBuilderMeshUVs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -508,7 +577,7 @@ public:
 	* Computes new UVs for the specified UV Channel using XAtlas, and optionally packs.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AutoGenerateXAtlasMeshUVs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -528,7 +597,7 @@ public:
 	 * @param bOnlyIncludeValidUVTris if true, only triangles with valid UVs are included in 3D Mesh Area/Bounds
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Copy From Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Copy From Mesh") UDynamicMesh* 
 	GetMeshUVSizeInfo(  
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -554,7 +623,7 @@ public:
 	 * @param bHasSplitUVs will be set to true if there were split UVs in the UV Channel
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	GetMeshPerVertexUVs( 
 		UDynamicMesh* TargetMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -579,7 +648,7 @@ public:
 	 * @param bIsValidUVSet will be returned false if UVSetIndex is not available
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod), DisplayName="Copy Mesh UV Channel To Mesh")
-	static UPARAM(DisplayName = "Copy From Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Copy From Mesh") UDynamicMesh* 
 	CopyMeshUVLayerToMesh(  
 		UDynamicMesh* CopyFromMesh, 
 		UPARAM(DisplayName = "UV Channel") int UVSetIndex,
@@ -602,7 +671,7 @@ public:
 	 * @param bOnlyUVPositions if true, only (valid, matching) UV positions are updated, a full new UV topology is created
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod), DisplayName="Copy Mesh To Mesh UV Channel")
-	static UPARAM(DisplayName = "Copy From Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Copy From Mesh") UDynamicMesh* 
 	CopyMeshToMeshUVLayer(  
 		UDynamicMesh* CopyFromUVMesh, 
 		UPARAM(DisplayName = "To UV Channel")  int ToUVSetIndex,
@@ -627,7 +696,7 @@ public:
 	 * @param VertexUVs output list of Vertex UVs that corresponds to VertexIDs
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|UVs", meta=(ScriptMethod, AdvancedDisplay = "bUseInterpolatedNormal, TangentYDirection"))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	ComputeMeshLocalUVParam( 
 		UDynamicMesh* TargetMesh, 
 		FVector CenterPoint,
@@ -640,5 +709,18 @@ public:
 		double UVRotationDeg = 0.0,
 		UGeometryScriptDebug* Debug = nullptr );
 
+	/**
+	 * Test two Box2D bounds for intersection, with optional support for working in a wrapped space
+	 * 
+	 * @param A First box
+	 * @param B Second box
+	 * @param bWrappedCoordinates Whether to test the boxes for intersection in a space wrapped to unit range of [0, 1]
+	 * @return Whether the boxes intersect
+	 */
+	UFUNCTION(BlueprintPure, Category = "GeometryScript|UVs", meta = (DisplayName = "Intersects (UV Box2D)"))
+	static UE_API bool IntersectsUVBox2D(FBox2D A, FBox2D B, bool bWrappedToUnitRange = false);
+
 
 };
+
+#undef UE_API

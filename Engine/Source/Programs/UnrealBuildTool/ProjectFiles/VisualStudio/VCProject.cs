@@ -557,8 +557,6 @@ namespace UnrealBuildTool
 		{
 			switch (Version)
 			{
-				case CppStandardVersion.Cpp14:
-					return "/std:c++14";
 				case CppStandardVersion.Cpp17:
 					return "/std:c++17";
 				case CppStandardVersion.Cpp20:
@@ -740,6 +738,14 @@ namespace UnrealBuildTool
 									}
 									else
 									{
+										if (BuildPlatform.ArchitectureConfig.Mode == UnrealArchitectureMode.SingleTargetLinkSeparately)
+										{
+											if (BuildPlatform.Platform == UnrealTargetPlatform.Android)
+											{
+												Architectures = BuildPlatform.ArchitectureConfig.AllSupportedArchitectures;
+											}
+										}
+
 										foreach (UnrealArch Arch in Architectures.Architectures)
 										{
 											AddProjectAndTargetCombination(Arch);
@@ -1405,9 +1411,30 @@ namespace UnrealBuildTool
 			}
 
 			// Write each configuration
-			foreach (ProjectConfigAndTargetCombination Combination in ProjectConfigAndTargetCombinations)
 			{
-				WriteConfiguration(ProjectName, Combination, VCProjectFileContent, PlatformProjectGenerators, bGenerateUserFileContent ? VCUserFileContent : null, bGenerateUserFileContent ? VCUserFileSettings : null);
+				StringBuilder[] TmpVCProjectFileContent = new StringBuilder[ProjectConfigAndTargetCombinations.Count];
+				StringBuilder[] TmpVCUserFileContent = new StringBuilder[ProjectConfigAndTargetCombinations.Count];
+
+				Parallel.For(0, ProjectConfigAndTargetCombinations.Count, Index =>
+				{
+					TmpVCProjectFileContent[Index] = new StringBuilder();
+					TmpVCUserFileContent[Index] = new StringBuilder();
+
+					WriteConfiguration(ProjectName, ProjectConfigAndTargetCombinations[Index], TmpVCProjectFileContent[Index], PlatformProjectGenerators, bGenerateUserFileContent ? TmpVCUserFileContent[Index] : null, bGenerateUserFileContent ? VCUserFileSettings : null);
+				});
+
+				for (int Index = 0; Index < ProjectConfigAndTargetCombinations.Count; Index++)
+				{
+					if (TmpVCProjectFileContent[Index].Length > 0) 
+					{
+						VCProjectFileContent.Append(TmpVCProjectFileContent[Index]);
+					}
+
+					if (TmpVCUserFileContent[Index].Length > 0) 
+					{
+						VCUserFileContent.Append(TmpVCUserFileContent[Index]);
+					}
+				}
 			}
 
 			{
@@ -2077,7 +2104,7 @@ namespace UnrealBuildTool
 				case VCFileType.CCode:
 					return "ClCompile";
 				case VCFileType.Header:
-					return "ClCompile";
+					return Settings.bHeadersAsClCompile ? "ClCompile" : "ClInclude";
 				case VCFileType.Inline:
 					return "ClInclude";
 				case VCFileType.Resource:
@@ -2094,7 +2121,7 @@ namespace UnrealBuildTool
 
 		private bool CanVCFileTypeBeCompiled(VCFileType FileType)
 		{
-			return FileType == VCFileType.CCode || FileType == VCFileType.Header;
+			return FileType == VCFileType.CCode || (FileType == VCFileType.Header && Settings.bHeadersAsClCompile);
 		}
 
 		/// <summary>
@@ -2336,7 +2363,14 @@ namespace UnrealBuildTool
 					TargetRules TargetRulesObject;
 					try
 					{
-						TargetRulesObject = Combination.ProjectTarget!.CreateRulesDelegate(Platform, Configuration);
+						if (Combination.Architecture != null)
+						{
+							TargetRulesObject = Combination.ProjectTarget!.CreateRulesDelegateWithArch(Platform, Configuration, (UnrealArch)Combination.Architecture);
+						}
+						else
+						{
+							TargetRulesObject = Combination.ProjectTarget!.CreateRulesDelegate(Platform, Configuration);
+						}
 					}
 					catch (BuildException)
 					{
@@ -2347,7 +2381,7 @@ namespace UnrealBuildTool
 					string UBTPlatformName = Platform.ToString();
 					string UBTConfigurationName = Configuration.ToString();
 					VSSettings VSSettings = new(Platform, Configuration, ProjectFileFormat, null);
-					if (Platform == UnrealTargetPlatform.Android && Combination.Architecture != null)
+					if (Combination.Architecture != null)
 					{
 						VSSettings.Architecture = Combination.Architecture;
 					}
@@ -2391,7 +2425,7 @@ namespace UnrealBuildTool
 					NMakePath = FileReference.Combine(OutputDirectory, BaseExeName);
 					if (Configuration != TargetRulesObject.UndecoratedConfiguration)
 					{
-						NMakePath += "-" + UBTPlatformName + "-" + UBTConfigurationName;
+						NMakePath += TargetRulesObject.DecoratedSeparator + UBTPlatformName + TargetRulesObject.DecoratedSeparator + UBTConfigurationName;
 					}
 					if (UnrealArchitectureConfig.ForPlatform(Platform).RequiresArchitectureFilenames(TargetRulesObject.Architectures))
 					{

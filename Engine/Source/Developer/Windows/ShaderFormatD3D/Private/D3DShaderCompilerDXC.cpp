@@ -81,7 +81,7 @@ static uint32 GetAutoBindingSpace(const FShaderTarget& Target)
 	case SF_WorkGraphComputeNode:
 		return UE_HLSL_SPACE_WORK_GRAPH_LOCAL;
 	default:
-		return 0;
+		return UE_HLSL_SPACE_DEFAULT;
 	}
 }
 
@@ -125,9 +125,6 @@ static const TCHAR* DxcErrorCodeToString(HRESULT Code)
 	return nullptr;
 #undef SWITCHCASE_TO_STRING
 }
-
-// Utility variable so we can place a breakpoint while debugging
-static int32 GBreakpointDXC = 0;
 
 static void LogFailedHRESULT(const TCHAR* FailedExpressionStr, HRESULT Result)
 {
@@ -281,17 +278,12 @@ public:
 				ExtraArguments.Add(TEXT("-Zsb"));
 			}
 
-			ExtraArguments.Add(TEXT("-Qembed_debug"));
+			// generate the debug information (PDB)
 			ExtraArguments.Add(TEXT("-Zi"));
 
-			ExtraArguments.Add(TEXT("-Fd"));
-			ExtraArguments.Add(TEXT(".\\"));
-
-			bKeepEmbeddedPDB = true;
+			// always strip the PDB from the DXIL output blob, we retrieve from the compile result and save it manually in the PlatformDebugData
+			ExtraArguments.Add("-Qstrip_debug");
 		}
-
-		// Reflection will be removed later, otherwise the disassembly won't contain variables
-		//ExtraArguments.Add(TEXT("-Qstrip_reflect"));
 
 		// disable undesired warnings
 		ExtraArguments.Add(TEXT("-Wno-parentheses-equality"));
@@ -310,11 +302,6 @@ public:
 	FString GetDumpDebugInfoPath() const
 	{
 		return DumpDebugInfoPath;
-	}
-
-	bool ShouldKeepEmbeddedPDB() const
-	{
-		return bKeepEmbeddedPDB;
 	}
 
 	bool ShouldDump() const
@@ -615,37 +602,8 @@ static void DisassembleAndSave(TRefCountPtr<IDxcCompiler3>& Compiler, IDxcBlob* 
 	}
 }
 
-static void DumpFourCCParts(dxc::DxcDllSupport& DxcDllHelper, TRefCountPtr<IDxcBlob>& Blob)
+static HRESULT RemoveReflectionData(dxc::DxcDllSupport& DxcDllHelper, TRefCountPtr<IDxcBlob>& Dxil)
 {
-#if UE_BUILD_DEBUG && IS_PROGRAM
-	TRefCountPtr<IDxcContainerReflection> Refl;
-	VERIFYHRESULT(DxcDllHelper.CreateInstance2(GetDxcMalloc(), CLSID_DxcContainerReflection, Refl.GetInitReference()));
-
-	VERIFYHRESULT(Refl->Load(Blob));
-
-	uint32 Count = 0;
-	VERIFYHRESULT(Refl->GetPartCount(&Count));
-
-	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("*** Blob Size: %d, %d Parts\n"), Blob->GetBufferSize(), Count);
-
-	for (uint32 Index = 0; Index < Count; ++Index)
-	{
-		char FourCC[5] = "\0\0\0\0";
-		VERIFYHRESULT(Refl->GetPartKind(Index, (uint32*)FourCC));
-		TRefCountPtr<IDxcBlob> Part;
-		Refl->GetPartContent(Index, Part.GetInitReference());
-		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("* %d %s, Size %d\n"), Index, ANSI_TO_TCHAR(FourCC), (uint32)Part->GetBufferSize());
-	}
-#endif
-}
-
-static bool RemoveContainerParts(const TConstArrayView<uint32> PartCodes, dxc::DxcDllSupport& DxcDllHelper, TRefCountPtr<IDxcBlob>& Dxil)
-{
-	if (PartCodes.Num() == 0)
-	{
-		return false;
-	}
-
 	TRefCountPtr<IDxcOperationResult> Result;
 	TRefCountPtr<IDxcContainerBuilder> Builder;
 	TRefCountPtr<IDxcBlob> StrippedDxil;
@@ -653,29 +611,25 @@ static bool RemoveContainerParts(const TConstArrayView<uint32> PartCodes, dxc::D
 	VERIFYHRESULT(DxcDllHelper.CreateInstance2(GetDxcMalloc(), CLSID_DxcContainerBuilder, Builder.GetInitReference()));
 	VERIFYHRESULT(Builder->Load(Dxil));
 
-	bool bSuccess = true;
-
-	for (uint32 PartCode : PartCodes)
+	HRESULT Res = Builder->RemovePart(DXC_PART_REFLECTION_DATA);
+	if (FAILED(Res))
 	{
-		if (FAILED(Builder->RemovePart(PartCode)))
-		{
-			bSuccess = false;
-			break;
-		}
+		return Res;
 	}
 
-	if (bSuccess)
+	Res = Builder->SerializeContainer(Result.GetInitReference());
+	if (FAILED(Res))
 	{
-		VERIFYHRESULT(Builder->SerializeContainer(Result.GetInitReference()));
-		if (SUCCEEDED(Result->GetResult(StrippedDxil.GetInitReference())))
-		{
-			Dxil.SafeRelease();
-			Dxil = StrippedDxil;
-			return true;
-		}
+		return Res;
 	}
 
-	return bSuccess;
+	Res = Result->GetResult(StrippedDxil.GetInitReference());
+	if (SUCCEEDED(Res))
+	{
+		Dxil.SafeRelease();
+		Dxil = StrippedDxil;
+	}
+	return Res;
 }
 
 static HRESULT D3DCompileToDxil(const char* SourceText, const FDxcArguments& Arguments,
@@ -740,56 +694,19 @@ static HRESULT D3DCompileToDxil(const char* SourceText, const FDxcArguments& Arg
 		VERIFYHRESULT(CompileResult->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(OutReflectionBlob.GetInitReference()), ReflectionNameBlob.GetInitReference()));
 		RetrieveDebugNameAndBlob(CompileResult, OutPdbName, OutPdbBlob.GetInitReference(), OutHash);
  
- 		TArray<uint32, TInlineAllocator<4>> PartsToRemove;
-		if (!Arguments.ShouldKeepEmbeddedPDB())
-		{
-			if (CompileResult->HasOutput(DXC_OUT_PDB))
-			{
-				PartsToRemove.Add(DXC_PART_PDB);
-			}
-			if (CompileResult->HasOutput(DXC_OUT_REFLECTION))
-			{
-				PartsToRemove.Add(DXC_PART_REFLECTION_DATA);
-			}
-		}
-
 		if (Arguments.ShouldDump())
 		{
 			// Dump disassembly before we strip reflection out
 			const FString& DisasmFilename = Arguments.GetDumpDisassemblyFilename();
 			check(DisasmFilename.Len() > 0);
 			DisassembleAndSave(Compiler, OutDxilBlob, DisasmFilename);
-
-			// Dump dxil (.d3dasm -> .dxil)
-			FString DxilFile = Arguments.GetDumpDisassemblyFilename().LeftChop(7) + TEXT("_refl.dxil");
-			SaveDxcBlobToFile(OutDxilBlob, DxilFile);
-
-			// Dump the PDB.
-			if (OutPdbBlob.IsValid() && !OutPdbName.IsEmpty())
-			{
-				const FString PdbFile = Arguments.GetDumpDebugInfoPath() / OutPdbName;
-				SaveDxcBlobToFile(OutPdbBlob, PdbFile);
-			}
 		}
 
-		DumpFourCCParts(DxcDllHelper, OutDxilBlob);
-		if (RemoveContainerParts(PartsToRemove, DxcDllHelper, OutDxilBlob))
+		HRESULT ReflectionStripResult = RemoveReflectionData(DxcDllHelper, OutDxilBlob);
+		if (FAILED(ReflectionStripResult))
 		{
-			DumpFourCCParts(DxcDllHelper, OutDxilBlob);
+			return ReflectionStripResult;
 		}
-
-		if (Arguments.ShouldDump())
-		{
-			// Dump dxil (.d3dasm -> .dxil)
-			FString DxilFile = Arguments.GetDumpDisassemblyFilename().LeftChop(7) + TEXT("_norefl.dxil");
-			SaveDxcBlobToFile(OutDxilBlob, DxilFile);
-		}
-
-		GBreakpointDXC++;
-	}
-	else
-	{
-		GBreakpointDXC++;
 	}
 
 	CompileResult->GetErrorBuffer(OutErrorBlob.GetInitReference());
@@ -858,8 +775,8 @@ bool CompileAndProcessD3DShaderDXC(
 	const FString& EntryPointName,
 	const FShaderParameterParser& ShaderParameterParser,
 	const TCHAR* ShaderProfile,
-	ED3DShaderModel ShaderModel,
-	bool bProcessingSecondTime,
+	const ED3DShaderModel ShaderModel,
+	const bool bProcessingSecondTime,
 	FShaderCompilerOutput& Output)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(CompileAndProcessD3DShaderDXC);
@@ -920,18 +837,27 @@ bool CompileAndProcessD3DShaderDXC(
 
 	Output.AddStatistic(UE::ShaderCompilerCommon::kPlatformHashStatName, BytesToHex(ShaderHash.HashDigest, sizeof(ShaderHash.HashDigest)), FGenericShaderStat::EFlags::Hidden);
 	
-	// Populate the platform-specific debug data with the PDB name, if available.
-	bool bWriteDebugData = Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbolsInfo);
-	if (bWriteDebugData && !PdbName.IsEmpty())
+	// Populate the platform-specific debug data with the PDB name and/or data, if available and requested.
+	bool bWriteSymbolsInfo = Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbolsInfo);
+	bool bWriteSymbols = Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbols);
+	if ((bWriteSymbols || bWriteSymbolsInfo) && !PdbName.IsEmpty())
 	{
-		FD3DSM6ShaderDebugData DebugData;
-		DebugData.Name = PdbName;
+		check(!bWriteSymbols || (PdbBlob.IsValid() && (PdbBlob->GetBufferSize() > 0)));
+		FD3DShaderDebugData DebugData;
+		FD3DShaderDebugData::FFile& PdbFile = DebugData.Files.AddDefaulted_GetRef();
+		PdbFile.Name = PdbName;
 
-		// We don't export the PDB contents here because it would result in duplicate data,
-		// as we use embedded PDBs. Once we are able to use external PDBs, the PDB contents
-		// can be exported too.
+		if (bWriteSymbols)
+		{
+			PdbFile.Contents = MakeArrayViewFromBlob(PdbBlob);
+
+			// also export the .dxil file alongside the .pdb if symbols are on
+			FD3DShaderDebugData::FFile& DxilFile = DebugData.Files.AddDefaulted_GetRef();
+			DxilFile.Name = FPaths::ChangeExtension(PdbName, TEXT(".dxil"));
+			DxilFile.Contents = MakeArrayViewFromBlob(ShaderBlob);
+		}
 		
-		FMemoryWriter Ar(Output.PlatformDebugData);
+		FMemoryWriter Ar(Output.ShaderCode.GetSymbolWriteAccess());
 		Ar << DebugData;
 	}
 
@@ -985,7 +911,7 @@ bool CompileAndProcessD3DShaderDXC(
 
 		bool bHasNoDerivativeOps = false;
 
-		if (Input.Target.GetFrequency() == SF_Compute && Input.Environment.CompilerFlags.Contains(CFLAG_CheckForDerivativeOps))
+		if ((Input.Target.GetFrequency() == SF_Compute || Input.Target.GetFrequency() == SF_WorkGraphComputeNode) && Input.Environment.CompilerFlags.Contains(CFLAG_CheckForDerivativeOps))
 		{
 			TRefCountPtr<IDxcContainerReflection> ContainerRefl;
 			VERIFYHRESULT(DxcDllHelper.CreateInstance2(GetDxcMalloc(), CLSID_DxcContainerReflection, ContainerRefl.GetInitReference()));
@@ -1019,6 +945,55 @@ bool CompileAndProcessD3DShaderDXC(
 					}
 					break;
 				}
+			}
+		}
+
+		// Remove unused interpolators from pixel shader 
+		// (propagated to corresponding VS from pipeline by later setting Output.bSupportsQueryingUsedAttributes and Output.UsedAttributes)
+		{
+			TRefCountPtr<ID3D12ShaderReflection> Reflector;
+			Utils->CreateReflection(&ReflBuffer, IID_PPV_ARGS(Reflector.GetInitReference()));
+
+			ShaderCompileLambdaType ShaderCompileLambda = [](
+				const FShaderCompilerInput& Input,
+				const FString& PreprocessedShaderSource,
+				const FString& EntryPointName,
+				const FShaderParameterParser& ShaderParameterParser,
+				const TCHAR* ShaderProfile,
+				const ED3DShaderModel ShaderModel,
+				const bool bProcessingSecondTime,
+				FShaderCompilerOutput& Output)
+				{
+					return CompileAndProcessD3DShaderDXC(
+						Input,
+						PreprocessedShaderSource,
+						EntryPointName,
+						ShaderParameterParser,
+						ShaderProfile,
+						ShaderModel,
+						bProcessingSecondTime,
+						Output);
+				};
+
+			bool CompileResult = false;
+			const bool RemovedUnusedInterpolatorsApplied =
+				RemoveUnusedInterpolators<ShaderCompilerType::DXC, ShaderCompileLambdaType,
+				ID3D12ShaderReflection, D3D12_SHADER_DESC, D3D12_SIGNATURE_PARAMETER_DESC>(
+					Input,
+					PreprocessedShaderSource,
+					EntryPointName,
+					ShaderParameterParser,
+					ShaderProfile,
+					ShaderModel,
+					bProcessingSecondTime,
+					CompileData,
+					Reflector,
+					ShaderCompileLambda,
+					Output,
+					CompileResult);
+			if (RemovedUnusedInterpolatorsApplied)
+			{
+				return CompileResult;
 			}
 		}
 
@@ -1212,6 +1187,16 @@ bool CompileAndProcessD3DShaderDXC(
 			}
 
 			Output.bSucceeded = UE::ShaderCompilerCommon::ValidatePackedResourceCounts(Output, PackedResourceCounts);
+
+			// Return code reflection if requested for shader analysis
+			if (Input.Environment.CompilerFlags.Contains(CFLAG_OutputAnalysisArtifacts))
+			{
+				FGenericShaderStat ShaderCodeReflection;
+				if (CrossCompiler::FShaderConductorContext::Disassemble(CrossCompiler::EShaderConductorIR::Dxil, ShaderBlob->GetBufferPointer(), ShaderBlob->GetBufferSize(), ShaderCodeReflection))
+				{
+					Output.ShaderStatistics.Add(MoveTemp(ShaderCodeReflection));
+				}
+			}
 		}
 
 		// Save results if compilation and reflection succeeded
@@ -1228,12 +1213,7 @@ bool CompileAndProcessD3DShaderDXC(
 			}
 			auto PostSRTWriterCallback = [&](FMemoryWriter& Ar)
 			{
-				if (bIsWorkGraphShader)
-				{
-					FString EntryPoint = Input.EntryPointName;
-					Ar << EntryPoint;
-				}
-				else if (bIsRayTracingShader)
+				if (bIsRayTracingShader)
 				{
 					Ar << RayEntryPoint;
 					Ar << RayAnyHitEntryPoint;
@@ -1294,6 +1274,16 @@ bool CompileAndProcessD3DShaderDXC(
 				{
 					uint8 IsSM6 = 1;
 					ShaderCode.AddOptionalData(EShaderOptionalDataKey::ShaderModel6, &IsSM6, 1);
+				}
+
+				// Store EntryPointName for possible use in work graph state object creation.
+				if (bIsWorkGraphShader || Input.Target.GetFrequency() == SF_Pixel)
+				{
+					TArray<uint8> NameData;
+					FMemoryWriter NameWriter(NameData);
+					FString Name = Input.EntryPointName;
+					NameWriter << Name;
+					ShaderCode.AddOptionalData(EShaderOptionalDataKey::EntryPoint, NameData.GetData(), NameData.Num());
 				}
 			};
 

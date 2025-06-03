@@ -72,13 +72,23 @@ struct FILE_ID_BOTH_DIR_INFORMATION {
 
 namespace uba
 {
-	inline bool TraverseDir(Logger& logger, const tchar* dirPath, const IteratorFunc& iteratorFunc, bool errorOnNotFound = false, const DirectoryInfoFunc& infoFunc = {})
+	inline bool TraverseDir(Logger& logger, StringView dirPath, const IteratorFunc& iteratorFunc, bool errorOnNotFound = false, const DirectoryInfoFunc& infoFunc = {})
 	{
 		StringBuffer<> str;
-		str.Append(L"\\??\\").Append(dirPath);
+		str.Append(TCV("\\??\\"));
 
-		if (dirPath[1] == ':' && dirPath[2] == 0) // if we are all the way to the root of the drive we add a slash since NtCreateFile needs that
-			str.Append(L"\\");
+		if (IsUncPath(dirPath.data))
+		{
+			if (!dirPath.Skip(2).Contains('\\'))
+				return false;
+			str.Append(TCV("UNC")).Append(dirPath.Skip(1));
+		}
+		else
+		{
+			str.Append(dirPath);
+			if (dirPath[1] == ':' && dirPath[2] == 0) // if we are all the way to the root of the drive we add a slash since NtCreateFile needs that
+				str.Append('\\');
+		}
 
 		UNICODE_STRING uniName;
 		RtlInitUnicodeString(&uniName, str.data);
@@ -98,12 +108,18 @@ namespace uba
 		NTSTATUS res = NtCreateFile(&handle, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | FILE_ATTRIBUTE_UNPINNED, &ObjectAttributes, &IoStatusBlock, 0, FILE_ATTRIBUTE_NORMAL, ShareAccess, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_ALERT, NULL, 0);
 		timer.time += GetTime() - startTime;
 
-		if (res == STATUS_OBJECT_NAME_NOT_FOUND || res == STATUS_OBJECT_PATH_NOT_FOUND)
-			return !errorOnNotFound;
-		if (res == STATUS_NOT_A_DIRECTORY || res == STATUS_ACCESS_DENIED || res == STATUS_NO_MEDIA_IN_DEVICE || res == STATUS_FVE_LOCKED_VOLUME)
-			return false;
 		if (res != STATUS_SUCCESS)
-			return logger.Error(L"NtCreateFile for TraverseDir on %s failed with error code %x", dirPath, (DWORD)res);
+		{
+			if (res == STATUS_OBJECT_NAME_NOT_FOUND || res == STATUS_OBJECT_PATH_NOT_FOUND)
+				return !errorOnNotFound;
+			if (res == STATUS_NOT_A_DIRECTORY || res == STATUS_ACCESS_DENIED || res == STATUS_NO_MEDIA_IN_DEVICE || res == STATUS_FVE_LOCKED_VOLUME)
+				return false;
+			#if UBA_DEBUG
+			return logger.Error(L"NtCreateFile for TraverseDir on %s failed with code %x", str.data, (DWORD)res);
+			#else
+			return false;
+			#endif
+		}
 		auto hg = MakeGuard([&]() { NtClose(handle); });
 
 		bool exists = IoStatusBlock.Information == 1;
@@ -139,7 +155,7 @@ namespace uba
 			if (res != STATUS_SUCCESS)
 			{
 				if (res != STATUS_NO_MORE_FILES)
-					logger.Error(L"NtQueryDirectoryFile returned error 0x%x", res);
+					logger.Error(L"NtQueryDirectoryFile for %s returned error 0x%x", str.data, res);
 				break;
 			}
 
@@ -188,18 +204,20 @@ namespace uba
 
 namespace uba
 {
-	inline bool TraverseDir(Logger& logger, const tchar* dirPath, const IteratorFunc& iteratorFunc, bool errorOnNotFound = false, const DirectoryInfoFunc& infoFunc = {})
+	inline bool TraverseDir(Logger& logger, StringView dirPath, const IteratorFunc& iteratorFunc, bool errorOnNotFound = false, const DirectoryInfoFunc& infoFunc = {})
 	{
 		char dirPath2[1024];
-		strcpy(dirPath2, dirPath);
-		u32 dirPathLen = strlen(dirPath2);
+		u32 dirPathLen = dirPath.count;
+
+		memcpy(dirPath2, dirPath.data, dirPathLen);
+		dirPath2[dirPathLen] = 0;
 
 		DIR* dir = opendir(dirPath2);
 		if (!dir)
 		{
 			if (errno == ENOENT || errno == ENOTDIR)
 				return !errorOnNotFound;
-			UBA_ASSERTF(false, "TraverseDir error handling not implemented %s (%s)", dirPath, strerror(errno));
+			UBA_ASSERTF(false, "TraverseDir error handling not implemented %s (%s)", dirPath2, strerror(errno));
 			return false;
 		}
 

@@ -62,6 +62,8 @@ registerIcons({
       "ChevronDown": IconContents.CHEVRON_DOWN,
       "ChevronLeft": IconContents.CHEVRON_LEFT,
       "ChevronRight": IconContents.CHEVRON_RIGHT,
+      "DoubleChevronUp": IconContents.DOUBLE_CHEVRON_UP,
+      "DoubleChevronDown": IconContents.DOUBLE_CHEVRON_DOWN,
       "Refresh": IconContents.REFRESH,
       "Warning": IconContents.WARNING_SIGN,
       "LayoutCircle": IconContents.LAYOUT_CIRCLE,
@@ -106,7 +108,8 @@ registerIcons({
       "Maximize" : IconContents.MAXIMIZE,
       "Star": IconContents.STAR,
       "Clean": IconContents.CLEAN,
-      "Info" : IconContents.INFO_SIGN
+      "Info" : IconContents.INFO_SIGN,
+      "Form": IconContents.FORM
    }
 });
 

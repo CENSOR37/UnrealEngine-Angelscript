@@ -104,6 +104,7 @@ void UMLDeformerMorphModel::Serialize(FArchive& Archive)
 		// If we only support 1 LOD, in older files.
 		if (Archive.CustomVer(UE::MLDeformer::FMLDeformerObjectVersion::GUID) < UE::MLDeformer::FMLDeformerObjectVersion::LODSupportAdded)
 		{
+			ClearMorphTargetSets();
 			AddMorphSets(1);
 			Archive << bHasMorphData;
 
@@ -118,7 +119,7 @@ void UMLDeformerMorphModel::Serialize(FArchive& Archive)
 			int32 NumLODs = 1;
 			Archive << NumLODs;
 
-			check(GetNumLODs() == 0);
+			ClearMorphTargetSets();
 			AddMorphSets(NumLODs);
 
 			for (int32 LOD = 0; LOD < NumLODs; ++LOD)
@@ -133,6 +134,11 @@ void UMLDeformerMorphModel::Serialize(FArchive& Archive)
 			}
 		}
 	}
+}
+
+UMLDeformerInputInfo* UMLDeformerMorphModel::CreateInputInfo()
+{
+	return NewObject<UMLDeformerMorphModelInputInfo>(this, NAME_None, RF_Transactional);
 }
 
 void UMLDeformerMorphModel::PostLoad()
@@ -191,9 +197,12 @@ int32 UMLDeformerMorphModel::GetNumMorphTargets(int32 LOD) const
 
 bool UMLDeformerMorphModel::CanDynamicallyUpdateMorphTargets() const
 {
-	const int32 LOD = 0;
-	const bool bResult = (GetMorphTargetDeltas().Num() == (GetNumBaseMeshVerts() * GetNumMorphTargets(LOD))) || bHasOnlyEmptyMorphs;
-	return bResult;
+	if (GetNumBaseMeshVerts() > 0)
+	{
+		return (GetMorphTargetDeltas().Num() % GetNumBaseMeshVerts() == 0) || bHasOnlyEmptyMorphs;
+	}
+
+	return false;
 }
 
 UMLDeformerModelInstance* UMLDeformerMorphModel::CreateModelInstance(UMLDeformerComponent* Component)
@@ -203,7 +212,7 @@ UMLDeformerModelInstance* UMLDeformerMorphModel::CreateModelInstance(UMLDeformer
 
 void UMLDeformerMorphModel::SetMorphTargetDeltaFloats(const TArray<float>& Deltas)
 {
-	FloatArrayToVector3Array(Deltas, MorphTargetDeltas);
+	FloatArrayToVector3Array(Deltas, GetMorphTargetDeltas());
 }
 
 void UMLDeformerMorphModel::SetMorphTargetDeltas(const TArray<FVector3f>& Deltas)
@@ -241,7 +250,7 @@ void UMLDeformerMorphModel::AddMorphSets(int32 NumToAdd)
 
 int32 UMLDeformerMorphModel::GetMorphTargetDeltaStartIndex(int32 MorphTargetIndex) const
 {
-	if (MorphTargetDeltas.Num() == 0)
+	if (GetMorphTargetDeltas().Num() == 0)
 	{
 		return INDEX_NONE;
 	}
@@ -383,14 +392,14 @@ void UMLDeformerMorphModel::UpdateMemoryUsage()
 
 void UMLDeformerMorphModel::FinalizeMorphTargets()
 {
-	MorphTargetDeltas.Empty();
+	GetMorphTargetDeltas().Empty();
 	UpdateStatistics();
 	UpdateMemoryUsage();
 }
 
 bool UMLDeformerMorphModel::HasRawMorph() const
 {
-	return !MorphTargetDeltas.IsEmpty();
+	return !GetMorphTargetDeltas().IsEmpty();
 }
 #endif
 

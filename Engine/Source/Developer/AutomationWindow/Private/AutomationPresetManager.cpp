@@ -7,6 +7,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "JsonObjectConverter.h"
+#include "SourceControlHelpers.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AutomationPresetManager)
 DEFINE_LOG_CATEGORY_STATIC(LogAutomationPreset, Warning, All);
@@ -87,17 +88,46 @@ void FAutomationTestPresetManager::RemovePreset( const AutomationPresetRef Prese
 	}
 }
 
-void FAutomationTestPresetManager::SavePreset( const AutomationPresetRef Preset )
+bool FAutomationTestPresetManager::SavePreset(const AutomationPresetRef Preset)
 {
 	FString JsonString;
-	if(FJsonObjectConverter::UStructToJsonObjectString(Preset.Get(), JsonString))
+	if (!FJsonObjectConverter::UStructToJsonObjectString(Preset.Get(), JsonString))
 	{
-		FString PresetFileName = GetPresetFolder() / Preset->GetID().ToString() + TEXT(".json");
-		if (!FFileHelper::SaveStringToFile(JsonString, *PresetFileName, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		UE_LOG(LogAutomationPreset, Error, TEXT("Could not convert preset file '%s' to JSON string"), *Preset->GetName().ToString());
+		return false;
+	}
+
+	const FString PresetFileName = GetPresetFolder() / Preset->GetID().ToString() + TEXT(".json");
+	bool bShouldMarkForAdd = false;
+
+	if (IFileManager::Get().FileExists(*PresetFileName))
+	{
+		if (USourceControlHelpers::IsEnabled())
 		{
-			UE_LOG(LogAutomationPreset, Error, TEXT("Could not save preset file '%s'"), *Preset->GetID().ToString());
+			// Checkout (or add in case file exists locally but not in source control).
+			USourceControlHelpers::CheckOutOrAddFile(PresetFileName);
 		}
 	}
+	else
+	{
+		bShouldMarkForAdd = true;
+	}
+
+	if (!FFileHelper::SaveStringToFile(JsonString, *PresetFileName, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	{
+		UE_LOG(LogAutomationPreset, Error, TEXT("Could not save preset file '%s'"), *Preset->GetID().ToString());
+		return false;
+	}
+
+	if (bShouldMarkForAdd)
+	{
+		if (USourceControlHelpers::IsEnabled())
+		{
+			// Mark for add (or checkout in case file already exists in source control).
+			USourceControlHelpers::CheckOutOrAddFile(PresetFileName);
+		}
+	}
+	return true;
 }
 
 void FAutomationTestPresetManager::LoadPresets()

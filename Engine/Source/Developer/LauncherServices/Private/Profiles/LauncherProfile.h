@@ -54,8 +54,12 @@ enum ELauncherVersion
 	LAUNCHERSERVICES_REMOVEDNUMCOOKERSTOSPAWN = 32,
 	LAUNCHERSERVICES_ADDEDORIGINALRELEASEVERSION = 33,
 	LAUNCHERSERVICES_ADDBUILDTARGETNAME = 34,
-	LAUNCHERSERVICED_ADDEDRETAINSTAGEDDIRECTORY = 35,
-	LAUNCHERSERVICED_REMOVEDRETAINSTAGEDDIRECTORY = 36,
+	LAUNCHERSERVICES_ADDEDRETAINSTAGEDDIRECTORY = 35,
+	LAUNCHERSERVICES_REMOVEDRETAINSTAGEDDIRECTORY = 36,
+	LAUNCHERSERVICES_ADDZENOPTIONS = 37,
+	LAUNCHERSERVICES_ADDBUILDARCHITECTURE = 38,
+	LAUNCHERSERVICES_ADDCUSTOMPROPERTIES = 39,
+	LAUNCHERSERVICES_INCREMENTALCOOKMODE = 40,
 	//ADD NEW STUFF HERE
 
 
@@ -595,6 +599,15 @@ public:
 		return Id;
 	}
 
+	virtual void AssignId( bool bOverrideExisting ) override
+	{
+		if (bOverrideExisting || !Id.IsValid())
+		{
+			Id = FGuid::NewGuid();
+		}
+	}
+
+
 	virtual FString GetFileName() const override
 	{
 		//toupper for filename so that filepaths can be compared the same on case sensitive and case-insensitive platforms
@@ -803,10 +816,16 @@ public:
 	{
 		if ( CookMode != ELauncherProfileCookModes::DoNotCook )
 		{
-			return CookIncremental;
+			return (IncrementalCookMode == ELauncherProfileIncrementalCookMode::ModifiedOnly);
 		}
 		return false;
 	}
+
+	virtual ELauncherProfileIncrementalCookMode::Type GetIncrementalCookMode() const override
+	{
+		return IncrementalCookMode;
+	}
+
 
 	virtual bool IsIterateSharedCookedBuild() const override
 	{
@@ -956,6 +975,7 @@ public:
 
 		// IMPORTANT: make sure to bump LAUNCHERSERVICES_PROFILEVERSION when modifying this!
 		bool BuildGame = false;
+		bool CookIncremental = false;
 		Archive << Id
 				<< Name
 				<< Description
@@ -1099,10 +1119,40 @@ public:
 			Archive << BuildTargetName;
 		}
 
-		if (Version >= LAUNCHERSERVICED_ADDEDRETAINSTAGEDDIRECTORY && Version < LAUNCHERSERVICED_REMOVEDRETAINSTAGEDDIRECTORY)
+		if (Version >= LAUNCHERSERVICES_ADDEDRETAINSTAGEDDIRECTORY && Version < LAUNCHERSERVICES_REMOVEDRETAINSTAGEDDIRECTORY)
 		{
 			bool bRetainStagedDirectory = false;
 			Archive << bRetainStagedDirectory;
+		}
+
+		if (Version >= LAUNCHERSERVICES_ADDZENOPTIONS)
+		{
+			Archive << bUseZenStore;
+			Archive << bImportingZenSnapshot;
+			Archive << bUseZenPakStreaming;
+			Archive << ZenPakStreamingPath;
+		}
+
+		if (Version >= LAUNCHERSERVICES_ADDBUILDARCHITECTURE)
+		{
+			Archive << ClientArchitectures;
+			Archive << ServerArchitectures;
+			Archive << EditorArchitectures;
+		}
+
+		if (Version >= LAUNCHERSERVICES_ADDCUSTOMPROPERTIES)
+		{
+			Archive << CustomStringProperties;
+			Archive << CustomBoolProperties;
+		}
+
+		if (Version >= LAUNCHERSERVICES_INCREMENTALCOOKMODE)
+		{
+			Archive << IncrementalCookMode;
+		}
+		else if (Archive.IsLoading())
+		{
+			IncrementalCookMode = CookIncremental ? ELauncherProfileIncrementalCookMode::ModifiedOnly : ELauncherProfileIncrementalCookMode::None;
 		}
 
 		DefaultLaunchRole->Serialize(Archive);
@@ -1171,7 +1221,6 @@ public:
 		Writer.WriteValue("ProjectSpecified", ProjectSpecified);
 		Writer.WriteValue("ShareableProjectPath", ShareableProjectPath);
 		Writer.WriteValue("CookConfiguration", (int32)CookConfiguration);
-		Writer.WriteValue("CookIncremental", CookIncremental);
 		Writer.WriteValue("CookOptions", CookOptions);
 		Writer.WriteValue("CookMode", CookMode);
 		Writer.WriteValue("CookUnversioned", CookUnversioned);
@@ -1250,6 +1299,16 @@ public:
 		Writer.WriteValue("MakeBinaryConfig", bMakeBinaryConfig);
 		Writer.WriteValue("BuildTargetSpecified", BuildTargetSpecified);
 		Writer.WriteValue("BuildTargetName", BuildTargetName);
+		Writer.WriteValue("UseZenStore", bUseZenStore);
+		Writer.WriteValue("ImportingZenSnapshot", bImportingZenSnapshot);
+		Writer.WriteValue("UseZenPakStreaming", bUseZenPakStreaming);
+		Writer.WriteValue("ZenPakStreamingPath", ZenPakStreamingPath);
+		Writer.WriteValue("ClientArchitectures", ClientArchitectures);
+		Writer.WriteValue("ServerArchitectures", ServerArchitectures);
+		Writer.WriteValue("EditorArchitectures", EditorArchitectures);
+		Writer.WriteValue("CustomStringProperties", CustomStringProperties);
+		Writer.WriteValue("CustomBoolProperties", CustomBoolProperties);
+		Writer.WriteValue("IncrementalCookMode", IncrementalCookMode);
 
 		// serialize the default launch role
 		DefaultLaunchRole->Save(Writer, TEXT("DefaultRole"));
@@ -1575,6 +1634,19 @@ public:
 			}
 		}
 
+		if (ClientArchitectures.Num() > 0)
+		{
+			Writer.WriteValue("clientarchitecture", FString::Join(ClientArchitectures, TEXT("+")));
+		}
+		if (ServerArchitectures.Num() > 0)
+		{
+			Writer.WriteValue("serverarchitecture", FString::Join(ServerArchitectures, TEXT("+")));
+		}
+		if (EditorArchitectures.Num() > 0)
+		{
+			Writer.WriteValue("editorarchitecture", FString::Join(EditorArchitectures, TEXT("+")));
+		}
+
 		/*
 		"script", ""
 		"project", ""
@@ -1788,6 +1860,8 @@ public:
 			return false;
 		}
 
+		bool CookIncremental;
+
 		FGuid::Parse(Object.GetStringField(TEXT("Id")), Id);
 		Name = Object.GetStringField(TEXT("Name"));
 		Description = Object.GetStringField(TEXT("Description"));
@@ -1953,6 +2027,57 @@ public:
 			BuildTargetName = Object.GetStringField(TEXT("BuildTargetName"));
 		}
 
+		if (Version >= LAUNCHERSERVICES_ADDZENOPTIONS)
+		{
+			bUseZenStore = Object.GetBoolField(TEXT("UseZenStore"));
+			bImportingZenSnapshot = Object.GetBoolField(TEXT("ImportingZenSnapshot"));
+			bUseZenPakStreaming = Object.GetBoolField(TEXT("UseZenPakStreaming"));
+			ZenPakStreamingPath = Object.GetStringField(TEXT("ZenPakStreamingPath"));
+		}
+
+		if (Version >= LAUNCHERSERVICES_ADDBUILDARCHITECTURE)
+		{
+			ClientArchitectures.Reset();
+			ServerArchitectures.Reset();
+			EditorArchitectures.Reset();
+			Object.TryGetStringArrayField(TEXT("ClientArchitectures"), ClientArchitectures);
+			Object.TryGetStringArrayField(TEXT("ServerArchitectures"), ServerArchitectures);
+			Object.TryGetStringArrayField(TEXT("EditorArchitectures"), EditorArchitectures);
+		}
+
+		if (Version >= LAUNCHERSERVICES_ADDCUSTOMPROPERTIES)
+		{
+			const TSharedPtr<FJsonObject>* CustomPropertiesObject;
+
+			CustomStringProperties.Reset();
+			if (Object.TryGetObjectField(TEXT("CustomStringProperties"), CustomPropertiesObject))
+			{
+				for (const auto& KeyPairs : (*CustomPropertiesObject)->Values)
+				{
+					CustomStringProperties.Add(KeyPairs.Key, KeyPairs.Value->AsString());
+				}
+			}
+
+			CustomBoolProperties.Reset();
+			if (Object.TryGetObjectField(TEXT("CustomBoolProperties"), CustomPropertiesObject))
+			{
+				for (const auto& KeyPairs : (*CustomPropertiesObject)->Values)
+				{
+					CustomBoolProperties.Add(KeyPairs.Key, KeyPairs.Value->AsBool());
+				}
+			}
+		}
+
+		if (Version >= LAUNCHERSERVICES_INCREMENTALCOOKMODE)
+		{
+			IncrementalCookMode = (TEnumAsByte<ELauncherProfileIncrementalCookMode::Type>)((int32)Object.GetNumberField(TEXT("IncrementalCookMode")));
+		}
+		else
+		{
+			IncrementalCookMode = CookIncremental ? ELauncherProfileIncrementalCookMode::ModifiedOnly : ELauncherProfileIncrementalCookMode::None;
+		}
+
+
 		// load the default launch role
 		TSharedPtr<FJsonObject> Role = Object.GetObjectField(TEXT("DefaultRole"));
 		DefaultLaunchRole->Load(*(Role.Get()));
@@ -2035,7 +2160,7 @@ public:
 		CookConfiguration = FApp::GetBuildConfiguration();
 		CookMode = ELauncherProfileCookModes::OnTheFly;
 		CookOptions = FString();
-		CookIncremental = false;
+		IncrementalCookMode = ELauncherProfileIncrementalCookMode::None;
 		IterateSharedCookedBuild=false;
 		CookUnversioned = true;
 		Compressed = true;
@@ -2100,6 +2225,8 @@ public:
 		bNotForLicensees = false;
 		bUseIoStore = false;
 		bUseZenStore = false;
+		bImportingZenSnapshot = false;
+		bUseZenPakStreaming = false;
 		bShouldUpdateFlash = false;
 		bIsDeviceASimulator = false;
 		bMakeBinaryConfig = false;
@@ -2324,13 +2451,19 @@ public:
 
 	virtual void SetIncrementalCooking( bool Incremental ) override
 	{
-		if (CookIncremental != Incremental)
+		SetIncrementalCookMode( Incremental ? ELauncherProfileIncrementalCookMode::ModifiedOnly : ELauncherProfileIncrementalCookMode::None );
+	}
+
+	virtual void SetIncrementalCookMode( ELauncherProfileIncrementalCookMode::Type Mode ) override
+	{
+		if (IncrementalCookMode != Mode)
 		{
-			CookIncremental = Incremental;
+			IncrementalCookMode = Mode;
 
 			Validate();
 		}
 	}
+
 
 	virtual void SetIterateSharedCookedBuild( bool SharedCookedBuild ) override
 	{
@@ -2603,6 +2736,8 @@ public:
 		{
 			SetDeployWithUnrealPak(true);
 		}
+
+		Validate();
 	}
 
 	virtual bool IsUsingIoStore() const override
@@ -2613,11 +2748,62 @@ public:
 	virtual void SetUseZenStore(bool bInUseZenStore) override
 	{
 		bUseZenStore = bInUseZenStore;
+
+		Validate();
 	}
 
 	virtual bool IsUsingZenStore() const override
 	{
 		return bUseZenStore;
+	}
+
+	virtual void SetImportingZenSnapshot( bool Import ) override
+	{
+		if (bImportingZenSnapshot != Import)
+		{
+			bImportingZenSnapshot = Import;
+
+			Validate();
+		}
+	}
+
+	virtual bool IsImportingZenSnapshot() const override
+	{
+		return bImportingZenSnapshot;
+	}
+
+	virtual void SetUseZenPakStreaming( bool UseZenPakStreaming ) override
+	{
+		if (bUseZenPakStreaming != UseZenPakStreaming)
+		{
+			bUseZenPakStreaming = UseZenPakStreaming;
+
+			Validate();
+		}
+	}
+
+	virtual bool IsUsingZenPakStreaming() const override
+	{
+		if (CookMode == ELauncherProfileCookModes::DoNotCook)
+		{
+			return bUseZenPakStreaming;
+		}
+		return false;
+	}
+
+	virtual void SetZenPakStreamingPath( const FString& Path ) override
+	{
+		if (ZenPakStreamingPath != Path)
+		{
+			ZenPakStreamingPath = Path;
+
+			Validate();
+		}
+	}
+
+	virtual FString GetZenPakStreamingPath() const override
+	{
+		return ZenPakStreamingPath;
 	}
 
 	virtual void SetShouldUpdateDeviceFlash(bool bInShouldUpdateFlash) override
@@ -2664,6 +2850,46 @@ public:
 	virtual bool RequiresExplicitBuildTargetName() const override
 	{
 		return ExplictBuildTargetNames.Num() > 0;
+	}
+
+	virtual void SetClientArchitectures( const TArray<FString>& InArchitectures )
+	{
+		ClientArchitectures = InArchitectures;
+	}
+
+	virtual const TArray<FString>& GetClientArchitectures() const override
+	{
+		return ClientArchitectures;
+	}
+
+	virtual void SetServerArchitectures( const TArray<FString>& InArchitectures )
+	{
+		ServerArchitectures = InArchitectures;
+	}
+
+	virtual const TArray<FString>& GetServerArchitectures() const override
+	{
+		return ServerArchitectures;
+	}
+
+	virtual void SetEditorArchitectures( const TArray<FString>& InArchitectures )
+	{
+		EditorArchitectures = InArchitectures;
+	}
+
+	virtual const TArray<FString>& GetEditorArchitectures() const override
+	{
+		return EditorArchitectures;
+	}
+
+	virtual TMap<FString,FString>& GetCustomStringProperties() override
+	{
+		return CustomStringProperties;
+	}
+
+	virtual TMap<FString, bool>& GetCustomBoolProperties() override
+	{
+		return CustomBoolProperties;
 	}
 
 
@@ -2713,7 +2939,7 @@ protected:
 		}
 
 		// Deploy: deployment by copying to devices requires cooking by the book
-		if ((DeploymentMode == ELauncherProfileDeploymentModes::CopyToDevice) && ((CookMode != ELauncherProfileCookModes::ByTheBook)&&(CookMode!=ELauncherProfileCookModes::ByTheBookInEditor)))
+		if ((DeploymentMode == ELauncherProfileDeploymentModes::CopyToDevice) && ((CookMode != ELauncherProfileCookModes::ByTheBook)&&(CookMode!=ELauncherProfileCookModes::ByTheBookInEditor)) && !IsUsingZenPakStreaming())
 		{
 			ValidationErrors.Add(ELauncherProfileValidationErrors::CopyToDeviceRequiresCookByTheBook);
 		}
@@ -2750,9 +2976,15 @@ protected:
 			}
 		}
 
-		if (CookUnversioned && CookIncremental && ((CookMode == ELauncherProfileCookModes::ByTheBook) || (CookMode == ELauncherProfileCookModes::ByTheBookInEditor)))
+		// Launch: Zen pak streaming requires deployment and launch
+		if (IsUsingZenPakStreaming() && (LaunchMode == ELauncherProfileLaunchModes::DoNotLaunch || DeploymentMode != ELauncherProfileDeploymentModes::CopyToDevice))
 		{
-			ValidationErrors.Add(ELauncherProfileValidationErrors::UnversionedAndIncrimental);
+			ValidationErrors.Add(ELauncherProfileValidationErrors::ZenPakStreamingRequiresDeployAndLaunch);
+		}
+
+		if (CookUnversioned && (IncrementalCookMode == ELauncherProfileIncrementalCookMode::ModifiedOnly) && ((CookMode == ELauncherProfileCookModes::ByTheBook) || (CookMode == ELauncherProfileCookModes::ByTheBookInEditor)))
+		{
+			ValidationErrors.Add(ELauncherProfileValidationErrors::UnversionedAndIncremental);
 		}
 
 
@@ -3092,8 +3324,9 @@ private:
 	bool EncryptIniFiles;
 	// is this build for distribution
 	bool ForDistribution;
-	// Holds a flag indicating whether only modified content should be cooked.
-	bool CookIncremental;
+	
+	// Holds the incremental cook mode indicating whether only modified content should be cooked.
+	TEnumAsByte<ELauncherProfileIncrementalCookMode::Type> IncrementalCookMode;
 
 	// hold a flag indicating if we want to iterate on the shared cooked build
 	bool IterateSharedCookedBuild;
@@ -3166,7 +3399,7 @@ private:
 	// This build generates a new tier patch file for modified content
 	bool AddPatchLevel;
 
-	// This build stages pak files from the release version it is based on
+	// This build stages pak files from the release version it is based on (deprecated)
 	bool StageBaseReleasePaks;
 
 	// This build will cook content for dlc See also DLCName
@@ -3236,6 +3469,9 @@ private:
 	// otherwise this is an absolute path.
 	FString ShareableProjectPath;
 
+	// Holds the full path to a folder to use for Zen pak streaming
+	FString ZenPakStreamingPath;
+
 	// Holds the collection of validation errors.
 	TArray<ELauncherProfileValidationErrors::Type> ValidationErrors;
 	FString InvalidPlatform;
@@ -3261,6 +3497,12 @@ private:
 	// Use Zen storage server
 	bool bUseZenStore;
 
+	// Import a Zen snapshot before cooking
+	bool bImportingZenSnapshot;
+
+	// Use Zen pak streaming
+	bool bUseZenPakStreaming;
+
 	// Make binary config.
 	bool bMakeBinaryConfig;
 
@@ -3269,6 +3511,15 @@ private:
 
 	// Is the launch device actually a Simulator
 	bool bIsDeviceASimulator;
+
+	// Architectures to build (x64, arm64 etc)
+	TArray<FString> ClientArchitectures;
+	TArray<FString> ServerArchitectures;
+	TArray<FString> EditorArchitectures;
+
+	// Key-Value pairs for extsibility. Not user-facing.
+	TMap<FString,FString> CustomStringProperties;
+	TMap<FString, bool>   CustomBoolProperties;
 
 private:
 

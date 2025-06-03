@@ -7,11 +7,11 @@
 #include "Editor/SModularRigTreeView.h"
 #include "ControlRigBlueprint.h"
 #include "DragAndDrop/GraphNodeDragDropOp.h"
-#include "Editor/RigVMEditor.h"
+#include "Editor/RigVMNewEditor.h"
 #include "ControlRigDragOps.h"
 
 class SModularRigModel;
-class FControlRigEditor;
+class IControlRigBaseEditor;
 class SSearchBox;
 class FUICommandList;
 class URigVMBlueprint;
@@ -30,9 +30,9 @@ public:
 
 	~SModularRigModel();
 
-	void Construct(const FArguments& InArgs, TSharedRef<FControlRigEditor> InControlRigEditor);
+	void Construct(const FArguments& InArgs, TSharedRef<IControlRigBaseEditor> InControlRigEditor);
 
-	FControlRigEditor* GetControlRigEditor() const
+	IControlRigBaseEditor* GetControlRigEditor() const
 	{
 		if(ControlRigEditor.IsValid())
 		{
@@ -43,7 +43,7 @@ public:
 
 private:
 
-	void OnEditorClose(const FRigVMEditor* InEditor, URigVMBlueprint* InBlueprint);
+	void OnEditorClose(IControlRigBaseEditor* InEditor, UControlRigBlueprint* InBlueprint);
 
 	/** Bind commands that this widget handles */
 	void BindCommands();
@@ -63,42 +63,51 @@ private:
 
 	/** Create a new item */
 	void HandleNewItem();
-	void HandleNewItem(UClass* InClass, const FString& InParentPath);
+	void HandleNewItem(UClass* InClass, const FName& InParentModuleName);
 
 	/** Rename item */
 	bool CanRenameModule() const;
 	void HandleRenameModule();
-	FName HandleRenameModule(const FString& InOldPath, const FName& InNewName);
-	bool HandleVerifyNameChanged(const FString& InOldPath, const FName& InNewName, FText& OutErrorMessage);
+	FName HandleRenameModule(const FName& InOldModuleName, const FName& InNewName);
+	bool HandleVerifyNameChanged(const FName& InOldModuleName, const FName& InNewName, FText& OutErrorMessage);
 
 	/** Delete items */
 	void HandleDeleteModules();
-	void HandleDeleteModules(const TArray<FString>& InPaths);
+	void HandleDeleteModules(const TArray<FName>& InModuleNames);
 
 	/** Reparent items */
-	void HandleReparentModules(const TArray<FString>& InPaths, const FString& InParentPath);
+	void HandleReparentModules(const TArray<FName>& InModuleNames, const FName& InParentModuleName);
 
 	/** Mirror items */
 	void HandleMirrorModules();
-	void HandleMirrorModules(const TArray<FString>& InPaths);
+	void HandleMirrorModules(const TArray<FName>& InModuleNames);
 
 	/** Reresolve items */
 	void HandleReresolveModules();
-	void HandleReresolveModules(const TArray<FString>& InPaths);
+	void HandleReresolveModules(const TArray<FName>& InModuleNames);
 
 	/** Swap module class for items */
 	bool CanSwapModules() const;
 	void HandleSwapClassForModules();
-	void HandleSwapClassForModules(const TArray<FString>& InPaths);
+	void HandleSwapClassForModules(const TArray<FName>& InModuleNames);
+
+	/** Copy & paste module settings */
+	bool CanCopyModuleSettings() const;
+	void HandleCopyModuleSettings();
+	bool CanPasteModuleSettings() const;
+	void HandlePasteModuleSettings();
 
 	/** Resolve connector */
-	void HandleConnectorResolved(const FRigElementKey& InConnector, const FRigElementKey& InTarget);
+	void HandleConnectorResolved(const FRigElementKey& InConnector, const TArray<FRigElementKey>& InTargets);
 
 	/** UnResolve connector */
 	void HandleConnectorDisconnect(const FRigElementKey& InConnector);
 
 	/** Set Selection Changed */
 	void HandleSelectionChanged(TSharedPtr<FModularRigTreeElement> Selection, ESelectInfo::Type SelectInfo);
+
+	/** Returns true if a given connector should always be shown */
+	bool ShouldAlwaysShowConnector(const FName& InConnectorName) const;
 
 	TSharedPtr< SWidget > CreateContextMenuWidget();
 	void OnItemClicked(TSharedPtr<FModularRigTreeElement> InItem);
@@ -124,7 +133,7 @@ private:
 	TSharedPtr<FUICommandList> GetContextMenuCommands() const;
 	
 	/** Our owning control rig editor */
-	TWeakPtr<FControlRigEditor> ControlRigEditor;
+	TWeakPtr<IControlRigBaseEditor> ControlRigEditor;
 
 	/** Tree view widget */
 	TSharedPtr<SModularRigTreeView> TreeView;
@@ -141,11 +150,11 @@ private:
 	UModularRig* GetModularRig() const;
 	UModularRig* GetDefaultModularRig() const;
 	const UModularRig* GetModularRigForTreeView() const { return GetModularRig(); }
-	void OnRequestDetailsInspection(const FString& InKey);
+	void OnRequestDetailsInspection(const FName& InModuleName);
 	void HandlePreCompileModularRigs(URigVMBlueprint* InBlueprint);
 	void HandlePostCompileModularRigs(URigVMBlueprint* InBlueprint);
 	void OnModularRigModified(EModularRigNotification InNotif, const FRigModuleReference* InModule);
-	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigBaseElement* InElement);
+	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
 
 	void HandleRefreshEditorFromBlueprint(URigVMBlueprint* InBlueprint);
 	void HandleSetObjectBeingDebugged(UObject* InObject);
@@ -160,6 +169,8 @@ private:
 
 	TSharedPtr<SSearchBox> FilterBox;
 	bool bIsPerformingSelection;
+	bool bKeepCurrentEditedConnectors;
+	TSet<FName> CurrentlyEditedConnectors;
 
 public:
 

@@ -128,17 +128,21 @@ public:
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(FUniformExpressionCacheAsyncUpdater::Update);
 				FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
-				FMemMark Mark(FMemStack::Get());
 
-				for (const FItem& Item : Items)
 				{
-					uint8* TempBuffer = FMemStack::Get().PushBytes(Item.UniformBufferLayout->ConstantBufferSize, SHADER_PARAMETER_STRUCT_ALIGNMENT);
+					FRHICommandListScopedFence ScopedFence(RHICmdList);
+					FMemMark Mark(FMemStack::Get());
 
-					FMaterialRenderContext Context(Item.MaterialRenderProxy, *Item.Material, Item.bShowSelection);
+					for (const FItem& Item : Items)
+					{
+						uint8* TempBuffer = FMemStack::Get().PushBytes(Item.UniformBufferLayout->ConstantBufferSize, SHADER_PARAMETER_STRUCT_ALIGNMENT);
 
-					Item.UniformExpressionSet->FillUniformBuffer(Context, Item.AllocatedVTs, Item.UniformBufferLayout, TempBuffer, Item.UniformBufferLayout->ConstantBufferSize);
+						FMaterialRenderContext Context(Item.MaterialRenderProxy, *Item.Material, Item.bShowSelection);
 
-					RHICmdList.UpdateUniformBuffer(Item.UniformBuffer, TempBuffer);
+						Item.UniformExpressionSet->FillUniformBuffer(Context, Item.AllocatedVTs, Item.UniformBufferLayout, TempBuffer, Item.UniformBufferLayout->ConstantBufferSize);
+
+						RHICmdList.UpdateUniformBuffer(Item.UniformBuffer, TempBuffer);
+					}
 				}
 
 				RHICmdList.FinishRecording();
@@ -304,8 +308,11 @@ IAllocatedVirtualTexture* FMaterialRenderProxy::GetPreallocatedVTStack(const FMa
 		return nullptr;
 	}
 
-	GetRendererModule().AddVirtualTextureProducerDestroyedCallback(Texture->GetProducerHandle(), &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
-	HasVirtualTextureCallbacks = -1;
+	if (!bMarkedTransient)
+	{
+		GetRendererModule().AddVirtualTextureProducerDestroyedCallback(Texture->GetProducerHandle(), &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
+		bHasVirtualTextureCallbacks = true;
+	}
 
 	return Texture->GetAllocatedVirtualTexture();
 }
@@ -373,8 +380,13 @@ IAllocatedVirtualTexture* FMaterialRenderProxy::AllocateVTStack(FRHICommandListB
 					VTDesc.TileBorderSize = VirtualTextureResourceForLayer->GetBorderSize();
 					VTDesc.ProducerHandle[LayerIndex] = ProducerHandle;
 					VTDesc.ProducerLayerIndex[LayerIndex] = 0u;
-					GetRendererModule().AddVirtualTextureProducerDestroyedCallback(ProducerHandle, &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
 					bFoundValidLayer = true;
+
+					if (!bMarkedTransient)
+					{
+						GetRendererModule().AddVirtualTextureProducerDestroyedCallback(ProducerHandle, &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
+						bHasVirtualTextureCallbacks = true;
+					}
 				}
 			}
 		}
@@ -382,7 +394,6 @@ IAllocatedVirtualTexture* FMaterialRenderProxy::AllocateVTStack(FRHICommandListB
 
 	if (bFoundValidLayer)
 	{
-		HasVirtualTextureCallbacks = -1;
 		return GetRendererModule().AllocateVirtualTexture(RHICmdList, VTDesc);
 	}
 	return nullptr;
@@ -408,10 +419,10 @@ void FMaterialRenderProxy::EvaluateUniformExpressions(FRHICommandListBase& RHICm
 	OutUniformExpressionCache.AllocatedVTs.Empty(UniformExpressionSet.VTStacks.Num());
 	OutUniformExpressionCache.OwnedAllocatedVTs.Empty(UniformExpressionSet.VTStacks.Num());
 
-	if (HasVirtualTextureCallbacks)
+	if (bHasVirtualTextureCallbacks)
 	{
 		GetRendererModule().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
-		HasVirtualTextureCallbacks = false;
+		bHasVirtualTextureCallbacks = false;
 	}
 
 	for (int32 i = 0; i < UniformExpressionSet.VTStacks.Num(); ++i)
@@ -493,11 +504,6 @@ void FMaterialRenderProxy::EvaluateUniformExpressions(FRHICommandListBase& RHICm
 	++UniformExpressionCacheSerialNumber;
 }
 
-void FMaterialRenderProxy::EvaluateUniformExpressions(FUniformExpressionCache& OutUniformExpressionCache, const FMaterialRenderContext& Context, FUniformExpressionCacheAsyncUpdater* Updater) const
-{
-	EvaluateUniformExpressions(FRHICommandListImmediate::Get(), OutUniformExpressionCache, Context, Updater);
-}
-
 void FMaterialRenderProxy::CacheUniformExpressions(FRHICommandListBase& RHICmdList, bool bRecreateUniformBuffer)
 {
 	// Register the render proxy's as a render resource so it can receive notifications to free the uniform buffer.
@@ -525,11 +531,6 @@ void FMaterialRenderProxy::CacheUniformExpressions(FRHICommandListBase& RHICmdLi
 	{
 		FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions(RHICmdList);
 	}
-}
-
-void FMaterialRenderProxy::CacheUniformExpressions(bool bRecreateUniformBuffer)
-{
-	CacheUniformExpressions(FRHICommandListImmediate::Get(), bRecreateUniformBuffer);
 }
 
 void FMaterialRenderProxy::CacheUniformExpressions_GameThread(bool bRecreateUniformBuffer)
@@ -560,10 +561,10 @@ void FMaterialRenderProxy::InvalidateUniformExpressionCache(bool bRecreateUnifor
 
 	UE::TScopeLock Lock(Mutex);
 
-	if (HasVirtualTextureCallbacks)
+	if (bHasVirtualTextureCallbacks)
 	{
 		GetRendererModule().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
-		HasVirtualTextureCallbacks = false;
+		bHasVirtualTextureCallbacks = false;
 	}
 
 	++UniformExpressionCacheSerialNumber;
@@ -611,7 +612,8 @@ FMaterialRenderProxy::FMaterialRenderProxy(FString InMaterialName)
 	, MaterialName(MoveTemp(InMaterialName))
 	, MarkedForGarbageCollection(0)
 	, DeletedFlag(0)
-	, HasVirtualTextureCallbacks(0)
+	, bMarkedTransient(false)
+	, bHasVirtualTextureCallbacks(false)
 {
 }
 
@@ -628,10 +630,10 @@ FMaterialRenderProxy::~FMaterialRenderProxy()
 		ReleaseResource();
 	}
 
-	if (HasVirtualTextureCallbacks)
+	if (bHasVirtualTextureCallbacks)
 	{
 		GetRendererModule().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
-		HasVirtualTextureCallbacks = false;
+		bHasVirtualTextureCallbacks = false;
 	}
 
 	DeletedFlag = -1;
@@ -685,10 +687,10 @@ void FMaterialRenderProxy::ReleaseResource()
 {
 	ReleaseResourceFlag = -1;
 	FRenderResource::ReleaseResource();
-	if (HasVirtualTextureCallbacks)
+	if (bHasVirtualTextureCallbacks)
 	{
 		GetRendererModule().RemoveAllVirtualTextureProducerDestroyedCallbacks(this);
-		HasVirtualTextureCallbacks = false;
+		bHasVirtualTextureCallbacks = false;
 	}
 }
 
@@ -763,7 +765,7 @@ void FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions(FRHICommandLis
 		CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Material_UpdateDeferredCachedUniformExpressions);
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_UpdateDeferredCachedUniformExpressions);
 
-		FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+		FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 		FUniformExpressionCacheAsyncUpdater Updater;
 		FUniformExpressionCacheAsyncUpdater* UpdaterIfEnabled = bAllowAsyncUpdate ? &Updater : nullptr;
 

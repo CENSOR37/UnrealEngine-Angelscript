@@ -4,6 +4,7 @@
 #include "Modules/ModuleManager.h"
 #include "EngineGlobals.h"
 #include "Animation/AnimSequence.h"
+#include "SceneView.h"
 #include "Styling/AppStyle.h"
 #include "AnimationEditorPreviewScene.h"
 #include "Materials/Material.h"
@@ -41,7 +42,7 @@
 #include "RawIndexBuffer.h"
 #include "CameraController.h"
 #include "ContextObjectStore.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "IPersonaToolkit.h"
 #include "Animation/MorphTarget.h"
 #include "Rendering/SkeletalMeshModel.h"
@@ -54,6 +55,8 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequenceHelpers.h"
 #include "AnimationBlueprintLibrary.h"
+
+TAutoConsoleVariable<bool> CVarShowEngineDebugMessageOnAnimViewport(TEXT("Persona.AnimationEditorViewportClient.ShowEngineDebugMessageOnAnimViewport"), true, TEXT("When true show engine onscreen debug messages on animation editor viewport clients."));
 
 namespace {
 	static const float AnimationEditorViewport_RotateSpeed = 0.02f;
@@ -177,7 +180,6 @@ FAnimationViewportClient::FAnimationViewportClient(const TSharedRef<IPersonaPrev
 	, PreviewScenePtr(InPreviewScene)
 	, AssetEditorToolkitPtr(InAssetEditorToolkit)
 	, bRotateCameraToFollowBone(false)
-	, AnimationPlaybackSpeedMode(EAnimationPlaybackSpeeds::Normal)
 	, bFocusOnDraw(false)
 	, bFocusUsingCustomCamera(false)
 	, CachedScreenSize(0.0f)
@@ -283,12 +285,10 @@ FAnimationViewportClient::~FAnimationViewportClient()
 			}
 		}
 
-		AnimationEditorPreviewScene->UnregisterOnSelectedBoneChanged(OnSelectedBoneChangedHandle);
+		AnimationEditorPreviewScene->UnregisterOnSelectedBonesChanged(OnSelectedBonesChangedHandle);
 	}
 	OnPhysicsCreatedDelegateHandle.Reset();
 	OnMeshChangedDelegateHandle.Reset();
-	
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().RemoveAll(this);
 }
 
 void FAnimationViewportClient::Initialize()
@@ -306,16 +306,11 @@ void FAnimationViewportClient::Initialize()
 		AnimationEditorPreviewScene->RegisterOnPreTick(FSimpleDelegate::CreateSP(this, &FAnimationViewportClient::HandlePreviewScenePreTick));
 		AnimationEditorPreviewScene->RegisterOnPostTick(FSimpleDelegate::CreateSP(this, &FAnimationViewportClient::HandlePreviewScenePostTick));
 
-		OnSelectedBoneChangedHandle = AnimationEditorPreviewScene->RegisterOnSelectedBoneChanged(FOnSelectedBoneChanged::CreateLambda([this](const FName&, ESelectInfo::Type)
-		{
-			UpdateBonesToDraw();
-		}));
+		OnSelectedBonesChangedHandle = AnimationEditorPreviewScene->RegisterOnSelectedBonesChanged(FOnSelectedBonesChanged::CreateLambda([this](const TArray<FName>&, ESelectInfo::Type)
+        {
+        	UpdateBonesToDraw();
+        }));
 	}
-
-	// Register delegate to update the show flags when the post processing is turned on or off
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().AddSP(this, &FAnimationViewportClient::OnAssetViewerSettingsChanged);
-	// Set correct flags according to current profile settings
-	UAssetViewerSettings::GetCurrentUserProjectProfile().SetShowFlags(EngineShowFlags);
 
 	// Setup bones to draw on initialise
 	UpdateBonesToDraw();
@@ -783,7 +778,7 @@ void FAnimationViewportClient::DrawCanvas( FViewport& InViewport, FSceneView& Vi
 	}
 
 #if !(UE_BUILD_TEST)
-	if (World && GEngine->bEnableOnScreenDebugMessagesDisplay && GEngine->bEnableOnScreenDebugMessages)
+	if (World && GEngine->bEnableOnScreenDebugMessagesDisplay && GEngine->bEnableOnScreenDebugMessages && CVarShowEngineDebugMessageOnAnimViewport->GetBool())
 	{
 		constexpr int32 MessageX = 20;
 		constexpr int32 MessageY = 65;
@@ -957,6 +952,12 @@ void FAnimationViewportClient::ShowBoneNames( FCanvas* Canvas, FSceneView* View,
 		const int32 BoneIndex = LODData.RequiredBones[i];
 
 		if (!BonesToDraw.IsValidIndex(BoneIndex) || !BonesToDraw[BoneIndex])
+		{
+			continue;
+		}
+
+		// Skip drawing bone name of selected bone, already drawn in SkeletonSelectionEditMode
+		if (PreviewMeshComponent == GetAnimPreviewScene()->GetPreviewMeshComponent() && GetAnimPreviewScene()->GetSelectedBoneIndex() == BoneIndex)
 		{
 			continue;
 		}
@@ -1188,10 +1189,9 @@ FText FAnimationViewportClient::GetDisplayInfo(bool bDisplayAllInfo) const
 	if( PreviewInstance )
 	{
 		// see if you have anim sequence that has transform curves
-		UAnimSequence* Sequence = Cast<UAnimSequence>(PreviewInstance->GetCurrentAsset());
-		if (Sequence)
+		if (UAnimSequence* Sequence = Cast<UAnimSequence>(PreviewInstance->GetCurrentAsset()))
 		{
-			if (Sequence->DoesNeedRecompress())
+			if (Sequence->IsCompressedDataOutOfDate())
 			{
 				TextValue = ConcatenateLine(TextValue, LOCTEXT("ApplyToCompressedDataWarning", "<AnimViewport.WarningText>Animation is being edited. To apply to compressed data (and recalculate baked additives), click \"Apply\"</>"));
 			}
@@ -1443,7 +1443,7 @@ FText FAnimationViewportClient::GetDisplayInfo(bool bDisplayAllInfo) const
 
 	if (const UPoseAsset* PoseAsset = Cast<UPoseAsset>(GetAnimPreviewScene()->GetPreviewAnimationAsset()))
 	{
-		if (PoseAsset->GetLinkerCustomVersion(FUE5MainStreamObjectVersion::GUID) >= FUE5MainStreamObjectVersion::PoseAssetRawDataGUIDUpdate && PoseAsset->SourceAnimation && PoseAsset->SourceAnimationRawDataGUID.IsValid() && PoseAsset->SourceAnimation->GetDataModel()->GenerateGuid() != PoseAsset->SourceAnimationRawDataGUID)
+		if (PoseAsset->GetLinkerCustomVersion(FUE5MainStreamObjectVersion::GUID) >= FUE5MainStreamObjectVersion::PoseAssetRawDataGUIDUpdate && PoseAsset->SourceAnimation && PoseAsset->SourceAnimationRawDataGUID.IsValid() && PoseAsset->GetSourceAnimationGuid() != PoseAsset->SourceAnimationRawDataGUID)
 		{
 			TextValue = ConcatenateLine(TextValue, LOCTEXT("PoseAssetOutOfDateWarning", "<AnimViewport.WarningText>Poses are out-of-sync with the source animation. To update them click \"Update Source\"</>"));
 		}
@@ -1502,8 +1502,9 @@ FVector FAnimationViewportClient::GetWidgetLocation() const
 FMatrix FAnimationViewportClient::GetWidgetCoordSystem() const
 {
 	const ECoordSystem Space = GetWidgetCoordSystemSpace();
-	const bool bIsLocalOrParent = Space == COORD_Local || Space == COORD_Parent;
-	if( bIsLocalOrParent )
+	
+	const bool bComputeOrientation = Space == COORD_Local || Space == COORD_Parent || Space == COORD_Explicit;
+	if (bComputeOrientation)
 	{
 		return ModeTools->GetCustomInputCoordinateSystem();
 	}
@@ -1568,43 +1569,26 @@ bool FAnimationViewportClient::InputKey(const FInputKeyEventArgs& EventArgs)
 		: FEditorViewportClient::InputKey(EventArgs);
 }
 
-bool FAnimationViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId DeviceId, FKey Key, float Delta, float DeltaTime, int32 NumSamples /*= 1*/, bool bGamepad /*= false*/)
+bool FAnimationViewportClient::InputAxis(const FInputKeyEventArgs& EventArgs)
 {
 	bool bResult = true;
 
 	if (!bDisableInput)
 	{
 		FAdvancedPreviewScene* AdvancedScene = (FAdvancedPreviewScene*)PreviewScene;
-		bResult = AdvancedScene->HandleViewportInput(InViewport, DeviceId, Key, Delta, DeltaTime, NumSamples, bGamepad);
+		bResult = AdvancedScene->HandleViewportInput(EventArgs.Viewport, EventArgs.InputDevice, EventArgs.Key, EventArgs.AmountDepressed, EventArgs.DeltaTime, EventArgs.NumSamples, EventArgs.IsGamepad());
 		if (bResult)
 		{
 			Invalidate();
 		}
 		else
 		{
-			bResult = FEditorViewportClient::InputAxis(InViewport, DeviceId, Key, Delta, DeltaTime, NumSamples, bGamepad);
+			bResult = FEditorViewportClient::InputAxis(EventArgs);
 		}
 	}
 
 	return bResult;
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool FAnimationViewportClient::InputKey( FViewport* InViewport, int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed, bool bGamepad )
-{
-	FInputKeyEventArgs Args(InViewport, ControllerId, Key, Event, AmountDepressed, /*bIsTouchEvent*/false);
-	return InputKey(Args);
-}
-
-bool FAnimationViewportClient::InputAxis(FViewport* InViewport, int32 ControllerId, FKey Key, float Delta, float DeltaTime, int32 NumSamples /*= 1*/, bool bGamepad /*= false*/)
-{
-	FPlatformUserId UserId = FGenericPlatformMisc::GetPlatformUserForUserIndex(ControllerId);
-	FInputDeviceId DeviceId = INPUTDEVICEID_NONE;
-	IPlatformInputDeviceMapper::Get().RemapControllerIdToPlatformUserAndDevice(ControllerId, UserId, DeviceId);
-	
-	return InputAxis(InViewport, DeviceId, Key, Delta, DeltaTime, NumSamples, bGamepad);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void FAnimationViewportClient::SetLocalAxesMode(ELocalAxesMode::Type AxesMode)
 {
@@ -2478,7 +2462,8 @@ void FAnimationViewportClient::FocusViewportOnPreviewMesh(bool bUseCustomCamera)
 
 float FAnimationViewportClient::GetFloorOffset() const
 {
-	USkeletalMesh* Mesh = GetPreviewScene()->GetPreviewMeshComponent()->GetSkeletalMeshAsset();
+	const USkeletalMeshComponent* SkelMeshComponent = GetPreviewScene()->GetPreviewMeshComponent();
+	USkeletalMesh* Mesh = SkelMeshComponent ? SkelMeshComponent->GetSkeletalMeshAsset() : nullptr;
 	if ( Mesh )
 	{
 		return Mesh->GetFloorOffset();
@@ -2489,7 +2474,8 @@ float FAnimationViewportClient::GetFloorOffset() const
 
 void FAnimationViewportClient::SetFloorOffset( float NewValue )
 {
-	USkeletalMesh* Mesh = GetPreviewScene()->GetPreviewMeshComponent()->GetSkeletalMeshAsset();
+	const USkeletalMeshComponent* SkelMeshComponent = GetPreviewScene()->GetPreviewMeshComponent();
+	USkeletalMesh* Mesh = SkelMeshComponent ? SkelMeshComponent->GetSkeletalMeshAsset() : nullptr;
 
 	if ( Mesh )
 	{
@@ -2621,58 +2607,40 @@ int32 FAnimationViewportClient::GetShowMeshStats() const
 	return ConfigOption->ShowMeshStats;
 }
 
-void FAnimationViewportClient::OnAssetViewerSettingsChanged(const FName& InPropertyName)
-{
-	if (InPropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bPostProcessingEnabled) || InPropertyName == NAME_None)
-	{
-		UAssetViewerSettings* Settings = UAssetViewerSettings::Get();
-		const int32 ProfileIndex = GetPreviewScene()->GetCurrentProfileIndex();
-		if (Settings->Profiles.IsValidIndex(ProfileIndex))
-		{			
-			Settings->Profiles[ProfileIndex].SetShowFlags(EngineShowFlags);
-			SetAdvancedShowFlagsForScene(Settings->Profiles[ProfileIndex].bPostProcessingEnabled);
-		}
-	}
-}
-
-void FAnimationViewportClient::SetAdvancedShowFlagsForScene(const bool bAdvancedShowFlags)
-{	
-	if (bAdvancedShowFlags)
-	{
-		EngineShowFlags.EnableAdvancedFeatures();
-	}
-	else
-	{
-		EngineShowFlags.DisableAdvancedFeatures();
-	}
-}
 void FAnimationViewportClient::SetPlaybackSpeedMode(EAnimationPlaybackSpeeds::Type InMode)
 {
-	AnimationPlaybackSpeedMode = InMode;
-
-	if (GetWorld())
+	if (FAnimationEditorPreviewScene* AnimationEditorPreviewScene = GetAnimPreviewScenePtr().Get())
 	{
-		const float AnimationSpeed = (InMode == EAnimationPlaybackSpeeds::Custom)
-			? GetCustomAnimationSpeed()
-			: EAnimationPlaybackSpeeds::Values[AnimationPlaybackSpeedMode];
-		GetWorld()->GetWorldSettings()->TimeDilation = AnimationSpeed;
+		AnimationEditorPreviewScene->SetAnimationPlaybackSpeedMode(InMode);
 	}
 }
 
 EAnimationPlaybackSpeeds::Type FAnimationViewportClient::GetPlaybackSpeedMode() const
 {
-	return AnimationPlaybackSpeedMode;
+	if (FAnimationEditorPreviewScene* AnimationEditorPreviewScene = GetAnimPreviewScenePtr().Get())
+	{
+		return AnimationEditorPreviewScene->GetAnimationPlaybackSpeedMode();
+	}
+
+	return EAnimationPlaybackSpeeds::Type::Normal;
 }
 
 void FAnimationViewportClient::SetCustomAnimationSpeed(const float InCustomAnimationSpeed)
 {
-	CustomAnimationSpeed = InCustomAnimationSpeed;
-	SetPlaybackSpeedMode(EAnimationPlaybackSpeeds::Custom);
+	if (FAnimationEditorPreviewScene* AnimationEditorPreviewScene = GetAnimPreviewScenePtr().Get())
+	{
+		AnimationEditorPreviewScene->SetCustomAnimationSpeed(InCustomAnimationSpeed);
+	}
 }
 
 float FAnimationViewportClient::GetCustomAnimationSpeed() const
 {
-	return CustomAnimationSpeed;
+	if (FAnimationEditorPreviewScene* AnimationEditorPreviewScene = GetAnimPreviewScenePtr().Get())
+	{
+		return AnimationEditorPreviewScene->GetCustomAnimationSpeed();
+	}
+
+	return 0.0f;
 }
 
 TSharedPtr<class FAnimationEditorPreviewScene> FAnimationViewportClient::GetAnimPreviewScenePtr() const

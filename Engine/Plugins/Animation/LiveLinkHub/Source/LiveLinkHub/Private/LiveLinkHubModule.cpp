@@ -2,12 +2,14 @@
 
 #include "LiveLinkHubModule.h"
 
+#include "CoreGlobals.h"
 #include "Clients/LiveLinkHubProvider.h"
-#include "Editor/EditorPerformanceSettings.h"
-#include "LiveLinkHubApplication.h"
+#include "LevelEditor.h"
 #include "LiveLinkHubLog.h"
+#include "LiveLinkHubMessages.h"
 #include "LiveLinkHubSubjectSettings.h"
 #include "LiveLinkSettings.h"
+#include "Misc/App.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
@@ -15,52 +17,41 @@
 #include "Recording/LiveLinkHubRecordingController.h"
 #include "Settings/LiveLinkHubSettings.h"
 #include "Settings/LiveLinkHubSettingsCustomization.h"
+#include "Settings/LiveLinkHubCustomTimeStepSettingsCustomization.h"
 #include "Settings/LiveLinkSettingsCustomization.h"
-#include "Subjects/LiveLinkHubSubjectSettingsDetailsCustomization.h"
+#include "Textures/SlateIcon.h"
+#include "Widgets/Text/STextBlock.h"
+
 
 #define LOCTEXT_NAMESPACE "LiveLinkHubModule"
 
-void FLiveLinkHubModule::PreinitializeLiveLinkHub()
-{
-	check(!LiveLinkHub);
-
-	if (!GetDefault<ULiveLinkHubSettings>()->bTickOnGameThread)
-	{
-		Ticker.StartTick();
-	}
-
-	LiveLinkHub = MakeShared<FLiveLinkHub>();
-	LiveLinkHub->Preinitialize(Ticker);
-}
-
-void FLiveLinkHubModule::StartLiveLinkHub(bool bLauncherDistribution)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(StartLiveLinkHub);
-	checkf(LiveLinkHub, TEXT("Ensure PreinitializeLiveLinkHub was called first"));
-
-	LiveLinkHub->Initialize(bLauncherDistribution);
-
-#if IS_PROGRAM
-	LiveLinkHubLoop(LiveLinkHub);
-#endif
-}
-
-void FLiveLinkHubModule::ShutdownLiveLinkHub()
-{
-	if (!GetDefault<ULiveLinkHubSettings>()->bTickOnGameThread)
-	{
-		Ticker.Exit();
-		Ticker.Stop();
-	}
-
-	LiveLinkHub.Reset();
-}
-
 void FLiveLinkHubModule::StartupModule()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(StartLiveLinkHub);
+
+	const bool bConfigValue = bCreateLiveLinkHubInstance = GConfig->GetBoolOrDefault(TEXT("LiveLink"), TEXT("bCreateLiveLinkHubInstance"), false, GEngineIni);
+
+	bCreateLiveLinkHubInstance = bCreateLiveLinkHubInstance && !IsRunningCommandlet() && FApp::CanEverRender();
+	UE_LOG(LogLiveLinkHub, Display, TEXT("LiveLinkHubModule::StartupModule - LiveLinkHub instance %s (Config: %d)"), bCreateLiveLinkHubInstance ? TEXT("will be created.") : TEXT("will not be created."), (int32) bConfigValue);
+
+	if (bCreateLiveLinkHubInstance)
+	{
+		// Needed for downstream modules that need the editor commands to be loaded.
+		FModuleManager::LoadModuleChecked<FLevelEditorModule>("LevelEditor");
+
+		if (!GetDefault<ULiveLinkHubSettings>()->bTickOnGameThread)
+		{
+			Ticker.StartTick();
+		}
+
+		LiveLinkHub = MakeShared<FLiveLinkHub>();
+		LiveLinkHub->Initialize(Ticker);
+	}
+
 	FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
 
 	PropertyModule.RegisterCustomClassLayout(ULiveLinkHubSettings::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateStatic(&FLiveLinkHubSettingsCustomization::MakeInstance));
+	PropertyModule.RegisterCustomPropertyTypeLayout(FLiveLinkHubCustomTimeStepSettings::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FLiveLinkHubCustomTimeStepSettingsCustomization::MakeInstance));
 
 	// Apply our customization for core live link settings, only if we aren't running in the full editor. We hide properties that aren't
 	// supported in a standalone application context, but are needed if loaded in the editor.
@@ -69,13 +60,7 @@ void FLiveLinkHubModule::StartupModule()
 	if (bUseSettingsDetailCustomization)
 	{
 		PropertyModule.RegisterCustomClassLayout(ULiveLinkSettings::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateStatic(&FLiveLinkSettingsCustomization::MakeInstance));
-	}
-	bUseSubjectSettingsDetailsCustomization =
-		GConfig->GetBoolOrDefault(TEXT("LiveLink"), TEXT("bUseLiveLinkHubSubjectSettingsDetailsCustomization"), false, GEngineIni);
-	if (bUseSubjectSettingsDetailsCustomization)
-	{
-		PropertyModule.RegisterCustomClassLayout(ULiveLinkHubSubjectSettings::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateStatic(&FLiveLinkHubSubjectSettingsDetailsCustomization::MakeInstance));
-	}
+	}	
 }
 
 void FLiveLinkHubModule::ShutdownModule()
@@ -85,13 +70,18 @@ void FLiveLinkHubModule::ShutdownModule()
 		PropertyEditorModule->UnregisterCustomClassLayout(ULiveLinkHubSettings::StaticClass()->GetFName());
 		if (bUseSettingsDetailCustomization)
 		{
+			PropertyEditorModule->UnregisterCustomClassLayout(FLiveLinkHubCustomTimeStepSettings::StaticStruct()->GetFName());
 			PropertyEditorModule->UnregisterCustomClassLayout(ULiveLinkSettings::StaticClass()->GetFName());
 		}
-		
-		if (bUseSubjectSettingsDetailsCustomization)
-		{
-			PropertyEditorModule->UnregisterCustomClassLayout(ULiveLinkHubSubjectSettings::StaticClass()->GetFName());
-		}
+	}
+
+	if (bCreateLiveLinkHubInstance)
+	{
+		Ticker.Stop();
+		Ticker.Exit();
+		// Application modes keep a shared reference to LiveLinkHub so we have to clear them before resetting the livelinkhub shared ptr.
+		LiveLinkHub->RemoveAllApplicationModes();
+		LiveLinkHub.Reset();
 	}
 }
 
@@ -131,4 +121,5 @@ TSharedPtr<ILiveLinkHubSessionManager> FLiveLinkHubModule::GetSessionManager() c
 }
 
 IMPLEMENT_MODULE(FLiveLinkHubModule, LiveLinkHub);
+
 #undef LOCTEXT_NAMESPACE /* LiveLinkHubModule */

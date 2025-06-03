@@ -1,16 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Processors/MassEnvQueryTestProcessor_MassEntityTags.h"
-
 #include "Tests/MassEnvQueryTest_MassEntityTags.h"
-
 #include "MassEQSSubsystem.h"
-#include "MassEQSTypes.h"
 #include "MassEQSUtils.h"
 #include "MassEQS.h"
-
-#include "MassCommonFragments.h"
 #include "MassExecutionContext.h"
+
 
 namespace Mass::EQS::Utils
 {
@@ -28,7 +24,7 @@ UMassEnvQueryTestProcessor_MassEntityTags::UMassEnvQueryTestProcessor_MassEntity
 	CorrespondingRequestClass = UMassEnvQueryTest_MassEntityTags::StaticClass();
 }
 
-void UMassEnvQueryTestProcessor_MassEntityTags::ConfigureQueries()
+void UMassEnvQueryTestProcessor_MassEntityTags::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	ProcessorRequirements.AddSubsystemRequirement<UMassEQSSubsystem>(EMassFragmentAccess::ReadWrite);
 }
@@ -89,15 +85,14 @@ void UMassEnvQueryTestProcessor_MassEntityTags::Execute(FMassEntityManager& Enti
 	TArray<FMassArchetypeEntityCollection> EntityCollectionsToTest;
 	UE::Mass::Utils::CreateEntityCollections(EntityManager, TestDataUniquePtr->EntityHandles, FMassArchetypeEntityCollection::NoDuplicates, EntityCollectionsToTest);
 
-	EntityQuery.ForEachEntityChunkInCollections(EntityCollectionsToTest, EntityManager, ExecutionContext
+	EntityQuery.ForEachEntityChunkInCollections(EntityCollectionsToTest, ExecutionContext
 		, [&ScoreMap, &ScoringFunction, &Tags](FMassExecutionContext& Context)
 		{
 			bool ChunkSuccess = ScoringFunction(Tags, Context);
 
-			const int32 NumEntities = Context.GetNumEntities();
-			for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				const FMassEntityHandle EntityHandle = Context.GetEntity(EntityIndex);
+				const FMassEntityHandle EntityHandle = Context.GetEntity(EntityIt);
 				ScoreMap.Add(EntityHandle, ChunkSuccess);
 			}
 		});
@@ -112,7 +107,7 @@ bool Mass::EQS::Utils::TestChunkForAnyTags(const TArray<FInstancedStruct>& Tags,
 	{
 		const UScriptStruct* TagScriptStruct = Tag.GetScriptStruct();
 #if !UE_BUILD_SHIPPING
-		if (!ensureMsgf(TagScriptStruct && TagScriptStruct->IsChildOf(FMassTag::StaticStruct()), TEXT("Non Tag Element Detected in Enviroment Query Mass-Entity-Tags-Test. Likely left empty.")))
+		if (!ensureMsgf(UE::Mass::IsA<FMassTag>(TagScriptStruct), TEXT("Non Tag Element Detected in Environment Query Mass-Entity-Tags-Test. Likely left empty.")))
 		{
 			continue;
 		}
@@ -132,7 +127,7 @@ bool Mass::EQS::Utils::TestChunkForAllTags(const TArray<FInstancedStruct>& Tags,
 	{
 		const UScriptStruct* TagScriptStruct = Tag.GetScriptStruct();
 #if !UE_BUILD_SHIPPING
-		if (!ensureMsgf(TagScriptStruct && TagScriptStruct->IsChildOf(FMassTag::StaticStruct()), TEXT("Non Tag Element Detected in Enviroment Query Mass-Entity-Tags-Test. Likely left empty.")))
+		if (!ensureMsgf(UE::Mass::IsA<FMassTag>(TagScriptStruct), TEXT("Non Tag Element Detected in Environment Query Mass-Entity-Tags-Test. Likely left empty.")))
 		{
 			continue;
 		}
@@ -152,7 +147,7 @@ bool Mass::EQS::Utils::TestChunkForNoTags(const TArray<FInstancedStruct>& Tags, 
 	{
 		const UScriptStruct* TagScriptStruct = Tag.GetScriptStruct();
 #if !UE_BUILD_SHIPPING
-		if (!ensureMsgf(TagScriptStruct && TagScriptStruct->IsChildOf(FMassTag::StaticStruct()), TEXT("Non Tag Element Detected in Enviroment Query Mass-Entity-Tags-Test. Likely left empty.")))
+		if (!ensureMsgf(UE::Mass::IsA<FMassTag>(TagScriptStruct), TEXT("Non Tag Element Detected in Environment Query Mass-Entity-Tags-Test. Likely left empty.")))
 		{
 			continue;
 		}

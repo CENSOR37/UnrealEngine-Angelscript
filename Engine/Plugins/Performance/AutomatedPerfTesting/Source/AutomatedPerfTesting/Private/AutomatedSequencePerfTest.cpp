@@ -7,9 +7,11 @@
 #include "AutomatedPerfTesting.h"
 #include "LevelSequenceActor.h"
 #include "LevelSequencePlayer.h"
+#include "Engine/LevelStreaming.h"
 #include "MovieSceneSequencePlayer.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/CommandLine.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 
 /*****
  * UAutomatedSequencePerfTestProjectSettings
@@ -42,14 +44,20 @@ void UAutomatedSequencePerfTest::SetupTest()
 {
 	if(CurrentMapSequenceCombo.IsSet())
 	{
+		// don't even try to set up the test if we're not in the correct map
 		if(GetCurrentMap() == CurrentMapSequenceCombo->Map.GetAssetName())
 		{
-			// don't even try to set up the test if we're not in the correct map
-			Super::SetupTest();
-			
 			// make sure the world exists, then create a sequence player
-			if(UWorld* const World = GetWorld())
+			if (UWorld* const World = GetWorld())
 			{
+				// Begin World Fires for each sub level so we need to make sure that all of the required ones are ready to go
+				// TODO: Consider pushing this logic into the Base Class
+				if (World->GetNumStreamingLevelsBeingLoaded() != 0)
+				{
+					return;
+				}
+			
+				Super::SetupTest();
 				// reset the camera cut number
 				NumCameraCuts = -1;
 				
@@ -118,8 +126,16 @@ void UAutomatedSequencePerfTest::NextMap()
 			OptionsString += "game=" + CurrentMapSequenceCombo->GameModeOverride;
 		}
 		
-		UE_LOG(LogAutomatedPerfTest, Log, TEXT("Opening map %s%s"), *CurrentMapSequenceCombo->Map.GetAssetName(), *OptionsString);
-		UGameplayStatics::OpenLevel(AutomatedPerfTest::FindCurrentWorld(), *CurrentMapSequenceCombo->Map.GetAssetName(), true, OptionsString);
+		if (OptionsString.IsEmpty() && AutomatedPerfTest::FindCurrentWorld()->GetName() == CurrentMapSequenceCombo->Map.GetAssetName())
+		{
+			UE_LOG(LogAutomatedPerfTest, Log, TEXT("%s is already loaded and does not have any options string, skipping map load and setting up the test"), *CurrentMapSequenceCombo->Map.GetAssetName());
+			SetupTest();
+		}
+		else 
+		{
+			UE_LOG(LogAutomatedPerfTest, Log, TEXT("Opening map %s%s"), *CurrentMapSequenceCombo->Map.GetAssetName(), *OptionsString);
+			UGameplayStatics::OpenLevel(AutomatedPerfTest::FindCurrentWorld(), *CurrentMapSequenceCombo->Map.GetAssetName(), true, OptionsString);
+		}
 	}
 	else
 	{
@@ -187,6 +203,26 @@ void UAutomatedSequencePerfTest::Exit()
 	Super::Exit();
 }
 
+bool UAutomatedSequencePerfTest::TryStartCSVProfiler(FString CSVFileName)
+{
+#if CSV_PROFILER
+	if(FCsvProfiler* const CsvProfiler = FCsvProfiler::Get())
+	{
+		if (GetCSVOutputMode() != EAutomatedPerfTestCSVOutputMode::Single)
+		{
+			CsvProfiler->SetMetadata(TEXT("MapSequenceComboName"), *CurrentMapSequenceCombo->ComboName.ToString());
+		}
+		if (GetCSVOutputMode() == EAutomatedPerfTestCSVOutputMode::Granular)
+		{
+			CsvProfiler->SetMetadata(TEXT("CameraCut"), *GetCameraCutID());
+		}
+		return Super::TryStartCSVProfiler(CSVFileName);
+	}
+#endif
+	UE_LOG(LogAutomatedPerfTest, Warning, TEXT("CSVProfiler Start requested, but not available."))
+	return false;
+}
+
 void UAutomatedSequencePerfTest::OnCameraCut(UCameraComponent* CameraComponent)
 {
 	// null check the CurrentCamera so that we can use OnCameraCut to mark the starting camera cut region
@@ -235,7 +271,7 @@ void UAutomatedSequencePerfTest::OnCameraCut(UCameraComponent* CameraComponent)
 
 FString UAutomatedSequencePerfTest::GetTestID()
 {
-	return CurrentMapSequenceCombo.IsSet() ? Super::GetTestID() + "_Sequence_" + CurrentMapSequenceCombo->ComboName.ToString() : Super::GetTestID();
+	return Super::GetTestID() + "_Sequence";
 }
 
 FString UAutomatedSequencePerfTest::GetCameraCutID()
@@ -243,7 +279,7 @@ FString UAutomatedSequencePerfTest::GetCameraCutID()
 	if(CurrentCamera != nullptr)
 	{
 		// getting the label of a spawnable camera from Sequencer in a packaged build isn't possible
-		// via this method. TODO: find a more reliable way to return camera cut names that are set in Sequencerj
+		// via this method. TODO: find a more reliable way to return camera cut names that are set in Sequencer
 		//const AActor* Owner = CurrentCamera->GetOwner();
 		//FString CutName = Owner ? Owner->GetActorNameOrLabel() : CurrentCamera->GetName();
 		//return CutName;
@@ -308,14 +344,33 @@ void UAutomatedSequencePerfTest::UnbindAllDelegates()
 {
 	Super::UnbindAllDelegates();
 
+	UWorld* const World = GetWorld();
+
 	// if we have a valid sequence player, make sure we unbind our events from it when we're wrapping up the test.
-	if(SequencePlayer != nullptr)
+	if (SequencePlayer != nullptr)
 	{
 		SequencePlayer->OnCameraCut.RemoveAll(this);
 		SequencePlayer->OnFinished.RemoveAll(this);
-		GetWorld()->GetTimerManager().ClearAllTimersForObject(SequencePlayer);
+		if (World)
+		{
+			World->GetTimerManager().ClearAllTimersForObject(SequencePlayer);
+		}
 	}
 
 	// clear any stray timers that might be lying around
-	GetWorld()->GetTimerManager().ClearAllTimersForObject(this);
+	if (World)
+	{
+		World->GetTimerManager().ClearAllTimersForObject(this);
+	}
+}
+
+FString UAutomatedSequencePerfTest::GetCSVFilename()
+{
+	if (!CurrentMapSequenceCombo.IsSet() || CurrentMapSequenceCombo->ComboName.ToString().IsEmpty())
+	{
+		UE_LOG(LogAutomatedPerfTest, Error, TEXT("Current Map Sequence Combo Name not set"));
+		return Super::GetCSVFilename();
+	}
+
+	return GetTestID() + "_" + CurrentMapSequenceCombo->ComboName.ToString();
 }

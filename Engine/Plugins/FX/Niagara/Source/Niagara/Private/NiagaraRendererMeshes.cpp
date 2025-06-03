@@ -15,6 +15,7 @@
 #include "NiagaraGPURayTracingTransformsShader.h"
 #include "NiagaraGPUSortInfo.h"
 #include "NiagaraGpuComputeDispatchInterface.h"
+#include "NiagaraRenderableMeshArrayInterface.h"
 #include "NiagaraRenderableMeshInterface.h"
 #include "NiagaraSceneProxy.h"
 #include "NiagaraSortingGPU.h"
@@ -30,16 +31,16 @@
 #include "SceneRendererInterface.h"
 #include "StaticMeshResources.h"
 
-DECLARE_CYCLE_STAT(TEXT("Generate Mesh Vertex Data [GT]"), STAT_NiagaraGenMeshVertexData, STATGROUP_Niagara);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("Generate Mesh Vertex Data [GT]"), STAT_NiagaraGenMeshVertexData, STATGROUP_Niagara, EStatFlags::Verbose);
 
 DECLARE_DWORD_COUNTER_STAT(TEXT("NumMeshesRenderer"), STAT_NiagaraNumMeshes, STATGROUP_Niagara);
 DECLARE_DWORD_COUNTER_STAT(TEXT("NumMeshVerts"), STAT_NiagaraNumMeshVerts, STATGROUP_Niagara);
 
-static int32 GbEnableNiagaraMeshRendering = 1;
+static bool GbEnableNiagaraMeshRendering = true;
 static FAutoConsoleVariableRef CVarEnableNiagaraMeshRendering(
 	TEXT("fx.EnableNiagaraMeshRendering"),
 	GbEnableNiagaraMeshRendering,
-	TEXT("If == 0, Niagara Mesh Renderers are disabled. \n"),
+	TEXT("If false Niagara Mesh Renderers are disabled."),
 	ECVF_Default
 );
 
@@ -120,18 +121,10 @@ FNiagaraRendererMeshes::FNiagaraRendererMeshes(ERHIFeatureLevel::Type FeatureLev
 	DistanceCullRangeSquared = FVector2f(0, FLT_MAX);
 	RendererVisibility = Properties->RendererVisibility;
 	bAccurateMotionVectors = Properties->NeedsPreciseMotionVectors();
-	bIsHeterogeneousVolume = Properties->UseHeterogeneousVolumes();
 	bCastShadows = Properties->bCastShadows;
-
-	if (Properties->UseHeterogeneousVolumes())
-	{
-		ResolutionMaxAxisOffset = Emitter->GetRendererBoundVariables().IndexOf(
-			FNiagaraVariableBase(FNiagaraTypeDefinition::GetIntDef(), FName("User.ResolutionMaxAxis"))
-		);
-		WorldSpaceSizeOffset = Emitter->GetRendererBoundVariables().IndexOf(
-			FNiagaraVariableBase(FNiagaraTypeDefinition::GetVec3Def(), FName("User.WorldSpaceSize"))
-		);
-	}
+#if WITH_EDITORONLY_DATA
+	bIncludeInHitProxy = Properties->bIncludeInHitProxy;
+#endif
 
 	if (Properties->bEnableCameraDistanceCulling)
 	{
@@ -218,94 +211,102 @@ void FNiagaraRendererMeshes::Initialize(const UNiagaraRendererProperties* InProp
 	const UNiagaraMeshRendererProperties* Properties = CastChecked<const UNiagaraMeshRendererProperties>(InProps);
 
 	// Initialize the valid mesh slots, and prep them with the data for every mesh, LOD, and section we'll be needing over the lifetime of the renderer
-	const uint32 MaxMeshes = Properties->Meshes.Num();
-	Meshes.Empty(MaxMeshes);
+	const INiagaraRenderableMeshArrayInterface* MeshArrayInterface = Properties->GetMeshArrayInterface(Emitter);
+
 	MeshUsedMax = 0;
 
-	for (uint32 SourceMeshIndex = 0; SourceMeshIndex < MaxMeshes; ++SourceMeshIndex)
-	{
-		const auto& MeshProperties = Properties->Meshes[SourceMeshIndex];
+	FNiagaraSystemInstance* SystemInstance = Emitter ? Emitter->GetParentSystemInstance() : nullptr;
 
-		// Resolve the renderable mesh
-		FNiagaraRenderableMeshPtr RenderableMesh = MeshProperties.ResolveRenderableMesh(Emitter);
-		if (RenderableMesh == nullptr)
+	uint32 SourceMeshIndex = 0;
+	MeshArrayInterface->ForEachMesh(
+		SystemInstance,
+		[this](int32 NumMeshes)
 		{
-			continue;
-		}
-
-		MeshUsedMax = SourceMeshIndex + 1;
-
-		FIntVector2 LODRange = FIntVector2(0, 1);
-		if (MeshProperties.LODMode == ENiagaraMeshLODMode::LODLevel)
+			Meshes.Empty(NumMeshes);
+		},
+		[this, &SourceMeshIndex, Emitter, Properties](const FNiagaraMeshRendererMeshProperties& MeshProperties)
 		{
-			LODRange.X = MeshProperties.LODLevel;
-			LODRange.Y = LODRange.X + 1;
-		}
-		else if (MeshProperties.LODMode == ENiagaraMeshLODMode::PerParticle)
-		{
-			LODRange = RenderableMesh->GetLODRange();
-			if (MeshProperties.bUseLODRange)
+			FNiagaraRenderableMeshPtr RenderableMesh = MeshProperties.ResolveRenderableMesh(Emitter);
+			if (RenderableMesh != nullptr)
 			{
-				LODRange.X = FMath::Max(MeshProperties.LODRange.X, LODRange.X);
-				LODRange.Y = FMath::Max(MeshProperties.LODRange.Y, LODRange.Y);
-			}
-			bEnableLODCulling |= LODRange.Y - LODRange.X > 1;
-		}
+				MeshUsedMax = SourceMeshIndex + 1;
 
-		for (int32 LOD=LODRange.X; LOD < LODRange.Y; ++LOD)
-		{
-			// We have a valid mesh fill in the details
-			FMeshData& MeshData = Meshes.AddDefaulted_GetRef();
-			MeshData.RenderableMesh = RenderableMesh;
-			MeshData.SourceMeshIndex = SourceMeshIndex;
-			MeshData.LODMode = MeshProperties.LODMode;
-			MeshData.LODLevel = LOD;
-			MeshData.PivotOffset = FVector3f(MeshProperties.PivotOffset);
-			MeshData.PivotOffsetSpace = MeshProperties.PivotOffsetSpace;
-			MeshData.Scale = FVector3f(MeshProperties.Scale);
-			MeshData.Rotation = FQuat4f(MeshProperties.Rotation.Quaternion());
-
-			if (MeshProperties.LODMode == ENiagaraMeshLODMode::LODBias)
-			{
-				RenderableMesh->SetMinLODBias(MeshProperties.LODBias);
-			}
-			else if (MeshProperties.LODMode == ENiagaraMeshLODMode::ByComponentBounds || MeshProperties.LODMode == ENiagaraMeshLODMode::PerParticle)
-			{
-				MeshData.LODDistanceFactor = MeshProperties.LODDistanceFactor;
-				if (MeshProperties.LODMode == ENiagaraMeshLODMode::PerParticle)
+				FIntVector2 LODRange = FIntVector2(0, 1);
+				if (MeshProperties.LODMode == ENiagaraMeshLODMode::LODLevel)
 				{
-					MeshData.LODScreenSize = RenderableMesh->GetLODScreenSize(LOD);
-					MeshData.LODScreenSize.X = LOD < LODRange.Y - 1 ? MeshData.LODScreenSize.X : 0.0f;
-					MeshData.LODScreenSize.Y = LOD > LODRange.X ? MeshData.LODScreenSize.Y : -1.0f;
+					LODRange.X = MeshProperties.LODLevel;
+					LODRange.Y = LODRange.X + 1;
+				}
+				else if (MeshProperties.LODMode == ENiagaraMeshLODMode::PerParticle)
+				{
+					LODRange = RenderableMesh->GetLODRange();
+					if (MeshProperties.bUseLODRange)
+					{
+						LODRange.X = FMath::Max(MeshProperties.LODRange.X, LODRange.X);
+						LODRange.Y = FMath::Max(MeshProperties.LODRange.Y, LODRange.Y);
+					}
+					bEnableLODCulling |= LODRange.Y - LODRange.X > 1;
+				}
+
+				for (int32 LOD=LODRange.X; LOD < LODRange.Y; ++LOD)
+				{
+					// We have a valid mesh fill in the details
+					FMeshData& MeshData = Meshes.AddDefaulted_GetRef();
+					MeshData.RenderableMesh = RenderableMesh;
+					MeshData.SourceMeshIndex = SourceMeshIndex;
+					MeshData.LODMode = MeshProperties.LODMode;
+					MeshData.LODLevel = LOD;
+					MeshData.PivotOffset = FVector3f(MeshProperties.PivotOffset);
+					MeshData.PivotOffsetSpace = MeshProperties.PivotOffsetSpace;
+					MeshData.Scale = FVector3f(MeshProperties.Scale);
+					MeshData.Rotation = FQuat4f(MeshProperties.Rotation.Quaternion());
+
+					if (MeshProperties.LODMode == ENiagaraMeshLODMode::LODBias)
+					{
+						RenderableMesh->SetMinLODBias(MeshProperties.LODBias);
+					}
+					else if (MeshProperties.LODMode == ENiagaraMeshLODMode::ByComponentBounds || MeshProperties.LODMode == ENiagaraMeshLODMode::ComponentOrigin || MeshProperties.LODMode == ENiagaraMeshLODMode::PerParticle)
+					{
+						MeshData.LODDistanceFactor = MeshProperties.LODDistanceFactor;
+						if (MeshProperties.LODMode == ENiagaraMeshLODMode::PerParticle)
+						{
+							MeshData.LODScreenSize = RenderableMesh->GetLODScreenSize(LOD);
+							MeshData.LODScreenSize.X = LOD < LODRange.Y - 1 ? MeshData.LODScreenSize.X : 0.0f;
+							MeshData.LODScreenSize.Y = LOD > LODRange.X ? MeshData.LODScreenSize.Y : -1.0f;
+						}
+					}
+
+					// Get materials and remap them into the base material list
+					TArray<UMaterialInterface*> UsedMaterials;
+					RenderableMesh->GetUsedMaterials(UsedMaterials);
+					Properties->ApplyMaterialOverrides(Emitter, UsedMaterials);
+
+					for (UMaterialInterface* UsedMaterial : UsedMaterials)
+					{
+						MeshData.MaterialRemapTable.Add(
+							BaseMaterials_GT.IndexOfByPredicate(
+								[&](UMaterialInterface* LookMat)
+								{
+									if (LookMat == UsedMaterial)
+									{
+										return true;
+									}
+									if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(LookMat))
+									{
+										return UsedMaterial == MID->Parent;
+									}
+									return false;
+								}
+							)
+						);
+					}
 				}
 			}
 
-			// Get materials and remap them into the base material list
-			TArray<UMaterialInterface*> UsedMaterials;
-			RenderableMesh->GetUsedMaterials(UsedMaterials);
-			Properties->ApplyMaterialOverrides(Emitter, UsedMaterials);
-
-			for (UMaterialInterface* UsedMaterial : UsedMaterials)
-			{
-				MeshData.MaterialRemapTable.Add(
-					BaseMaterials_GT.IndexOfByPredicate(
-						[&](UMaterialInterface* LookMat)
-						{
-							if (LookMat == UsedMaterial)
-							{
-								return true;
-							}
-							if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(LookMat))
-							{
-								return UsedMaterial == MID->Parent;
-							}
-							return false;
-						}
-					)
-				);
-			}
+			// Increment the source mesh index
+			++SourceMeshIndex;
 		}
-	}
+	);
 }
 
 void FNiagaraRendererMeshes::ReleaseRenderThreadResources()
@@ -317,8 +318,7 @@ void FNiagaraRendererMeshes::PrepareParticleMeshRenderData(FRHICommandListBase& 
 	ParticleMeshRenderData.Collector = &Collector;
 
 #if NIAGARA_ENABLE_GPU_SCENE_MESHES
-	ParticleMeshRenderData.bUseGPUScene = FeatureLevel > ERHIFeatureLevel::ES3_1	
-		&& UseGPUScene(SceneProxy->GetScene().GetShaderPlatform(), FeatureLevel);
+	ParticleMeshRenderData.bUseGPUScene = UseGPUScene(SceneProxy->GetScene().GetShaderPlatform(), FeatureLevel);
 #else
 	ParticleMeshRenderData.bUseGPUScene = false;
 #endif
@@ -381,15 +381,6 @@ void FNiagaraRendererMeshes::PrepareParticleMeshRenderData(FRHICommandListBase& 
 		return;
 	}
 
-	if (ResolutionMaxAxisOffset != INDEX_NONE)
-	{
-		ParticleMeshRenderData.ResolutionMaxAxis = *reinterpret_cast<const int32*>(ParticleMeshRenderData.DynamicDataMesh->ParameterDataBound.GetData() + ResolutionMaxAxisOffset);
-	}
-	if (WorldSpaceSizeOffset != INDEX_NONE)
-	{
-		ParticleMeshRenderData.WorldSpaceSize = *reinterpret_cast<const FVector3f*>(ParticleMeshRenderData.DynamicDataMesh->ParameterDataBound.GetData() + WorldSpaceSizeOffset);
-	}
-
 	// If the visibility tag comes from a parameter map, so we can evaluate it here and just early out if it doesn't match up
 	if (EmitterRendererVisTagOffset != INDEX_NONE && ParticleMeshRenderData.DynamicDataMesh->ParameterDataBound.IsValidIndex(EmitterRendererVisTagOffset))
 	{
@@ -427,7 +418,7 @@ void FNiagaraRendererMeshes::PrepareParticleMeshRenderData(FRHICommandListBase& 
 		// Validate what we setup
 		if (SimTarget == ENiagaraSimTarget::GPUComputeSim)
 		{
-			if (!ensureMsgf(!ParticleMeshRenderData.bNeedsCull || ParticleMeshRenderData.bSortCullOnGpu, TEXT("Culling is requested on GPU but we don't support sorting, this will result in incorrect rendering.")))
+			if (!ensureMsgf(!ParticleMeshRenderData.bNeedsCull || ParticleMeshRenderData.bSortCullOnGpu, TEXT("Culling is requested on GPU but sorting is disabled, this will result in incorrect rendering. Asset(%s)."), *SceneProxy->GetResourceName().ToString()))
 			{
 				ParticleMeshRenderData.bNeedsCull = false;
 				ParticleMeshRenderData.bAllowPerParticleMeshLODs = false;
@@ -692,7 +683,7 @@ void FNiagaraRendererMeshes::InitializeSortInfo(const FParticleMeshRenderData& P
 			if (bIsInstancedStereo)
 			{
 				// For Instanced Stereo, cull using an extended frustum that encompasses both eyes
-				OutSortInfo.CullPlanes = View.CullingFrustum.Planes;
+				OutSortInfo.CullPlanes = View.GetCullingFrustum().Planes;
 			}
 			else
 			{
@@ -1166,9 +1157,12 @@ void FNiagaraRendererMeshes::SetupElementForGPUScene(
 		OutMeshBatchElement.bForceInstanceCulling = true;
 
 		// Force it to preserve instance order if we are sorted so that GPU Scene's instance culling doesn't scramble them
-		OutMeshBatchElement.bPreserveInstanceOrder = ParticleMeshRenderData.bNeedsSort;
+		OutMeshBatchElement.bPreserveInstanceOrder = ParticleMeshRenderData.bNeedsSort 
+			// NOTE: For now, this feature is not supported for mobile platforms
+			&& (FeatureLevel > ERHIFeatureLevel::ES3_1);
 
-		GPUSceneRes.DynamicPrimitiveData.DataWriterGPU = FGPUSceneWriteDelegate::CreateLambda(				
+		GPUSceneRes.DynamicPrimitiveData.DataWriterGPU = FGPUSceneWriteDelegate::CreateLambda(		
+			ParticleMeshRenderData.Collector,
 			[&GPUSceneRes,ResouceName=SceneProxy.GetResourceName()](FRDGBuilder& GraphBuilder, const FGPUSceneWriteDelegateParams& Params)
 			{
 			#if !UE_BUILD_SHIPPING
@@ -1179,7 +1173,9 @@ void FNiagaraRendererMeshes::SetupElementForGPUScene(
 				}
 			#endif
 
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				GPUSceneRes.GPUWriteParams.GPUSceneWriterParameters	= Params.GPUWriteParams;
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				GPUSceneRes.GPUWriteParams.View						= Params.View->ViewUniformBuffer; // NOTE: Set here, not outside lambda
 				GPUSceneRes.GPUWriteParams.Scene					= GetSceneUniformBufferRef(GraphBuilder, *Params.View);
 				GPUSceneRes.GPUWriteParams.PrimitiveId 				= Params.PersistentPrimitiveId;
@@ -1288,6 +1284,12 @@ void FNiagaraRendererMeshes::CreateMeshBatchForSection(
 	MeshBatch.CastRayTracedShadow = SceneProxy.CastsDynamicShadow() && bCastShadows && Section.bCastShadow;
 #endif
 	MeshBatch.DepthPriorityGroup = (ESceneDepthPriorityGroup)SceneProxy.GetDepthPriorityGroup(&View);
+#if WITH_EDITORONLY_DATA
+	if (bIncludeInHitProxy == false)
+	{
+		MeshBatch.BatchHitProxyId = FHitProxyId::InvisibleHitProxyId;
+	}
+#endif
 
 	const FBox LocalBounds = ScaleFBox(MeshData.RenderableMesh->GetLocalBounds(), FVector3f::OneVector, MeshBoundsScale);
 
@@ -1390,7 +1392,7 @@ void FNiagaraRendererMeshes::GetDynamicMeshElements(const TArray<const FSceneVie
 	FParticleMeshRenderData ParticleMeshRenderData;
 	PrepareParticleMeshRenderData(Collector.GetRHICommandList(), ParticleMeshRenderData, ViewFamily, Collector, DynamicDataRender, SceneProxy, false, ENiagaraGpuComputeTickStage::Last);
 
-	if (ParticleMeshRenderData.SourceParticleData == nullptr || GbEnableNiagaraMeshRendering == 0)
+	if (ParticleMeshRenderData.SourceParticleData == nullptr || GbEnableNiagaraMeshRendering == false)
 	{
 		return;
 	}
@@ -1492,6 +1494,13 @@ void FNiagaraRendererMeshes::GetDynamicMeshElements(const TArray<const FSceneVie
 					const int32 LODLevel = MeshData.RenderableMesh->ComputeLOD(ProxyBounds.Origin, ProxyBounds.SphereRadius, *View, MeshData.LODDistanceFactor);
 					MeshData.RenderableMesh->GetLODModelData(LODModel, LODLevel);
 				}
+				else if (MeshData.LODMode == ENiagaraMeshLODMode::ComponentOrigin)
+				{
+					const FBox MeshLocalBounds = ScaleFBox(MeshData.RenderableMesh->GetLocalBounds(), MeshData.Scale, MeshBoundsScale);
+					const FBox MeshWorldBounds = MeshLocalBounds.TransformBy(SceneProxy->GetLocalToWorld());
+					const int32 LODLevel = MeshData.RenderableMesh->ComputeLOD(MeshWorldBounds.GetCenter(), float(MeshWorldBounds.GetExtent().Size()), *View, MeshData.LODDistanceFactor);
+					MeshData.RenderableMesh->GetLODModelData(LODModel, LODLevel);
+				}
 				else
 				{
 					MeshData.RenderableMesh->GetLODModelData(LODModel, MeshData.LODLevel);
@@ -1589,25 +1598,6 @@ void FNiagaraRendererMeshes::GetDynamicMeshElements(const TArray<const FSceneVie
 							bNeedsPrevTransform
 						);
 
-						if (SceneProxy->IsHeterogeneousVolume())
-						{
-							FHeterogeneousVolumeData* HeterogeneousVolumeData = &Collector.AllocateOneFrameResource<FHeterogeneousVolumeData>(SceneProxy);
-
-							FVector3f WorldSpaceSize = ParticleMeshRenderData.WorldSpaceSize;
-							float WorldSpaceSizeMaxInv = WorldSpaceSize.GetMax() > 0.0 ? 1.0 / WorldSpaceSize.GetMax() : 0.0;
-							FVector3f ResolutionFactor = WorldSpaceSize * WorldSpaceSizeMaxInv;
-
-							FVector3f VolumeResolutionV3f = ResolutionFactor * ParticleMeshRenderData.ResolutionMaxAxis;
-
-							FIntVector VolumeResolution = FIntVector(
-								FMath::CeilToInt(VolumeResolutionV3f.X),
-								FMath::CeilToInt(VolumeResolutionV3f.Y),
-								FMath::CeilToInt(VolumeResolutionV3f.Z));
-
-							HeterogeneousVolumeData->VoxelResolution = VolumeResolution;
-							MeshBatch.Elements[0].UserData = HeterogeneousVolumeData;
-						}
-
 						Collector.AddMesh(ViewIndex, MeshBatch);
 					}
 				}
@@ -1692,7 +1682,7 @@ void FNiagaraRendererMeshes::GetDynamicRayTracingInstances(FRayTracingInstanceCo
 		}
 		VertexFactory.EnablePrimitiveIDElement(ParticleMeshRenderData.bUseGPUScene);
 		VertexFactory.InitResource(RHICmdList);
-		MeshData.RenderableMesh->SetupVertexFactory(RHICmdList, VertexFactory, LODModel);
+		MeshData.RenderableMesh->SetupRayTraceVertexFactory(RHICmdList, VertexFactory, LODModel);
 
 		PreparePerMeshData(ParticleMeshRenderData, VertexFactory, *SceneProxy, MeshData);
 
@@ -1734,10 +1724,6 @@ void FNiagaraRendererMeshes::GetDynamicRayTracingInstances(FRayTracingInstanceCo
 
 			const FMaterialRenderProxy* ConstMaterialProxy = ParticleMeshRenderData.DynamicDataMesh->Materials[RemappedMaterialIndex];
 			const FMaterial& Material = ConstMaterialProxy->GetMaterialWithFallback(FeatureLevel, ConstMaterialProxy);
-			if (Material.IsUsedWithHeterogeneousVolumes())
-			{
-				continue;
-			}
 
 			FMeshBatch MeshBatch;
 			CreateMeshBatchForSection(
@@ -1929,9 +1915,7 @@ FNiagaraDynamicDataBase* FNiagaraRendererMeshes::GenerateDynamicData(const FNiag
 		//In preparation for a material override feature, we pass our material(s) and relevance in via dynamic data.
 		//The renderer ensures we have the correct usage and relevance for materials in BaseMaterials_GT.
 		//Any override feature must also do the same for materials that are set.
-		check( (Properties->UseHeterogeneousVolumes() && Mat->GetMaterial() && (Mat->GetMaterial()->MaterialDomain == MD_Volume)) ?
-			Mat->CheckMaterialUsage_Concurrent(MATUSAGE_HeterogeneousVolumes) :
-			Mat->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraMeshParticles));
+		check(Mat->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraMeshParticles));
 		DynamicData->Materials.Add(Mat->GetRenderProxy());
 	}
 
@@ -1962,9 +1946,7 @@ bool FNiagaraRendererMeshes::IsMaterialValid(const UMaterialInterface* Mat)const
 	bool bIsMaterialValid = false;
 	if (Mat)
 	{
-		bIsMaterialValid = (bIsHeterogeneousVolume && Mat->GetMaterial_Concurrent() && (Mat->GetMaterial_Concurrent()->MaterialDomain == MD_Volume)) ?
-			Mat->CheckMaterialUsage_Concurrent(MATUSAGE_HeterogeneousVolumes) :
-			Mat->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraMeshParticles);
+		bIsMaterialValid = Mat->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraMeshParticles);
 	}
 
 	return bIsMaterialValid;

@@ -100,13 +100,40 @@ namespace Gauntlet
 			CleanArtifacts();
 		}
 
-		public void CleanArtifacts()
+		public void CleanArtifacts(UnrealAppConfig AppConfig = null)
 		{
-			CleanArtifactDirectory(Path.Combine(UserDir, "Saved"));
-			if (InstallCache != null)
+			if (Directory.Exists(UserDir))
 			{
-				CleanArtifactDirectory(GetInstallArtifactPath());
+				// make sure the user dir is clean and not locked by anything
+				try
+				{
+					CleanArtifactDirectory(Path.Combine(UserDir, "Saved"));
+				}
+				catch (IOException)
+				{
+					// otherwise iterate to get a non existing folder
+					int Incr = 0;
+					while (Directory.Exists(UserDir))
+					{
+						UserDir = Path.Combine(LocalCachePath, $"UserDir_{++Incr}");
+					}
+				}
 			}
+
+			if (AppConfig == null)
+			{
+				Log.Warning("{Platform} expects an non-null AppConfig value to reliably determine which artifact path to clear! Skipping clean", Platform);
+				return;
+			}
+
+			if (AppConfig.Build is not StagedBuild Build)
+			{
+				return;
+			}
+
+			string BuildDirectory = GetStagedBuildDirectory(AppConfig, Build);
+			string ArtifactDirectory = Path.Combine(BuildDirectory, AppConfig.ProjectName, "Saved");
+			CleanArtifactDirectory(ArtifactDirectory);
 		}
 
 		public virtual void InstallBuild(UnrealAppConfig AppConfig)
@@ -165,7 +192,6 @@ namespace Gauntlet
 					throw new AutomationException("{0} is an invalid build type for {1}!", Build.GetType().Name, Platform);
 			}
 
-			InstallCache = Install;
 			return Install;
 		}
 
@@ -233,7 +259,18 @@ namespace Gauntlet
 
 		protected abstract IAppInstall CreateEditorInstall(UnrealAppConfig AppConfig, EditorBuild Build);
 
-		protected abstract string GetInstallArtifactPath();
+		protected string GetStagedBuildDirectory(UnrealAppConfig AppConfig, StagedBuild Build)
+		{
+			string BuildDir = Build.BuildPath;
+			if (SystemHelpers.IsNetworkPath(BuildDir))
+			{
+				string SubDir = string.IsNullOrEmpty(AppConfig.Sandbox) ? AppConfig.ProjectName : AppConfig.Sandbox;
+				string InstallDir = Path.Combine(InstallRoot, SubDir, AppConfig.ProcessType.ToString());
+				BuildDir = InstallDir;
+			}
+
+			return BuildDir;
+		}
 
 		private void CleanArtifactDirectory(string ArtifactDirectory)
 		{
@@ -416,13 +453,9 @@ namespace Gauntlet
 
 					RunOptions |= CommandUtils.ERunOptions.NoStdOutRedirect;
 				}
-
-				// clear artifact path
-				CleanDeviceArtifacts();
 			}
 
-			bool bExperimental = Globals.Params.ParseParam("ExperimentalLaunchFlow");
-			if(bExperimental && Globals.IsRunningDev && AppConfig.OverlayExecutable.GetOverlay(ExecutablePath, out string OverlayExecutable))
+			if(Globals.UseExperimentalFeatures && Globals.IsRunningDev && AppConfig.OverlayExecutable.GetOverlay(ExecutablePath, out string OverlayExecutable))
 			{
 				CommandArguments += string.Format(" -basedir=\"{0}\"", Path.GetDirectoryName(ExecutablePath));
 				ExecutablePath = OverlayExecutable;

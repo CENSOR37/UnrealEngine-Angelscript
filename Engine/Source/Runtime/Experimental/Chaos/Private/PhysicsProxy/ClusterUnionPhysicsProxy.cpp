@@ -15,6 +15,11 @@ namespace Chaos
 	static int32 GShallowCopyClusterUnionGeometryOnUpdate = 1;
 	FAutoConsoleVariableRef CVar_ShallowCopyClusterUnionGeometryOnUpdate(TEXT("p.ShallowCopyOnClusterUnionUpdate"), GShallowCopyClusterUnionGeometryOnUpdate, TEXT("If 1, shallow copy the root union geometry of a cluster union when its geometry updates, otherwise deep copy the geometry hierarchy"));
 
+	namespace CVars
+	{
+		extern bool bChaosEnableOverrideSingleParticleTypeToCluster;
+	}
+
 	namespace
 	{
 		FPBDRigidsEvolutionGBF* GetEvolution(FClusterUnionPhysicsProxy* Proxy)
@@ -92,6 +97,8 @@ namespace Chaos
 		Particle_External->SetUserData(InitData.UserData);
 		Particle_External->SetX(InitData.InitialTransform.GetTranslation());
 		Particle_External->SetR(InitData.InitialTransform.GetRotation());
+		Particle_External->SetCCDEnabled(InitData.bCCDEnabled);
+		Particle_External->SetMACDEnabled(InitData.bMACDEnabled);
 
 		// NO DIRTY FLAGS ALLOWED. We must strictly manage the dirty flags on the particle.
 		// Setting the particle's XR on the particle will set the XR dirty flag but that isn't
@@ -143,6 +150,8 @@ namespace Chaos
 			Particle_Internal->SetQf(Particle_Internal->GetRf());
 			Particle_Internal->SetCenterOfMass(FVector3f::ZeroVector);
 			Particle_Internal->SetRotationOfMass(FQuat::Identity);
+			Particle_Internal->SetCCDEnabled(InitData.bCCDEnabled);
+			Particle_Internal->SetMACDEnabled(InitData.bMACDEnabled);
 
 #if CHAOS_DEBUG_NAME
 			if (Particle_External.IsValid())
@@ -485,13 +494,34 @@ namespace Chaos
 			InterpData = GetOrCreateErrorInterpolationData<FProxyInterpolationError>();
 			check(InterpData);
 
-			// If error is within interpolation limit, set the number of physics frames to interpolate over, else leave at 0 frames to instantly correct the error.
-			const FReal MaxErrorCorrection = RenderInterpolationCVars::RenderInterpMaximumErrorCorrectionBeforeSnapping;
-			int32 RenderInterpErrorCorrectionDurationTicks = 0;
-			if (Error->ErrorX.SizeSquared() < (MaxErrorCorrection * MaxErrorCorrection))
+			const FReal ErrorDistanceSqr = Error->ErrorX.SizeSquared();
+			FReal ErrorCorrectionDuration = RenderInterpolationCVars::RenderInterpErrorCorrectionDuration;
+			FReal MaxErrorCorrection = RenderInterpolationCVars::RenderInterpMaximumErrorCorrectionBeforeSnapping;
+			FReal MaxErrorDesyncTime = RenderInterpolationCVars::RenderInterpMaximumErrorCorrectionDesyncTimeBeforeSnapping;
+			if (FErrorInterpolationSettings* ErrorSettings = InterpData->GetErrorInterpolationSettings())
 			{
-				RenderInterpErrorCorrectionDurationTicks = FMath::FloorToInt32(RenderInterpolationCVars::RenderInterpErrorCorrectionDuration / AsyncFixedTimeStep); // Convert duration from seconds to simulation ticks
+				ErrorCorrectionDuration = ErrorSettings->ErrorCorrectionDuration;
+				MaxErrorCorrection = ErrorSettings->MaximumErrorCorrectionBeforeSnapping;
+				MaxErrorDesyncTime = ErrorSettings->MaximumErrorCorrectionDesyncTimeBeforeSnapping;
 			}
+			MaxErrorCorrection = MaxErrorCorrection * MaxErrorCorrection; // Square the value
+
+			auto VelocitySnapLimitHelper = [ErrorDistanceSqr, MaxErrorDesyncTime](const FVec3& Velocity) -> const bool
+				{
+					if (MaxErrorDesyncTime <= 0.0)
+					{
+						return false;
+					}
+					return ErrorDistanceSqr < (Velocity * MaxErrorDesyncTime).SizeSquared();
+				};
+
+			// If error is within interpolation limit, set the number of physics frames to interpolate over, else leave at 0 frames to instantly correct the error.
+			int32 RenderInterpErrorCorrectionDurationTicks = 0;
+			if (ErrorDistanceSqr < MaxErrorCorrection || VelocitySnapLimitHelper(Particle_External->V()) || VelocitySnapLimitHelper(PullData.V) || (NextPullData && VelocitySnapLimitHelper(NextPullData->V)))
+			{
+				RenderInterpErrorCorrectionDurationTicks = FMath::FloorToInt32(ErrorCorrectionDuration / AsyncFixedTimeStep); // Convert duration from seconds to simulation ticks
+			}
+
 			InterpData->AccumlateErrorXR(Error->ErrorX, Error->ErrorR, SolverSyncTimestamp, RenderInterpErrorCorrectionDurationTicks);
 		}
 		const bool bHasInterpolationData = InterpData != nullptr;
@@ -574,9 +604,9 @@ namespace Chaos
 
 			if (const FVec3* Prev = LerpHelper(PullData.X, ProxyTimestamp->OverWriteX))
 			{
-				if (bHasInterpolationData && RenderInterpolationCVars::RenderInterpErrorDirectionalDecayMultiplier > 0.0f)
+				if (bHasInterpolationData)
 				{
-					DirectionalDecayPerformed = InterpData->DirectionalDecay(NextPullData->X - *Prev);
+					DirectionalDecayPerformed = InterpData->DirectionalDecay(NextPullData->X - *Prev, RenderInterpolationCVars::RenderInterpErrorDirectionalDecayMultiplier);
 				}
 
 				const FVec3 NewX = bIsReplicationErrorSmoothing ?
@@ -589,9 +619,9 @@ namespace Chaos
 			if (const FQuat* Prev = LerpHelper(PullData.R, ProxyTimestamp->OverWriteR))
 			{
 				const FQuat NewR = bIsReplicationErrorSmoothing ? 
-					InterpData->GetErrorR(*Alpha) * FMath::Lerp(*Prev, NextPullData->R, *Alpha) : 
-					FMath::Lerp(*Prev, NextPullData->R, *Alpha);
-		
+					FMath::Lerp(*Prev, NextPullData->R, *Alpha) * InterpData->GetErrorR(*Alpha) :
+					FMath::Lerp(*Prev, NextPullData->R, *Alpha); // Add rotational error offset in local space
+
 				Particle_External->SetR(NewR, false);
 			}
 
@@ -620,7 +650,7 @@ namespace Chaos
 					if (Error)
 					{
 						Chaos::FDebugDrawQueue::GetInstance().DrawDebugBox(ZOffset + PullData.X, FVector(4, 2, 2), PullData.R, FColor::Red, false, 5.f, 0, 0.5f);
-						Chaos::FDebugDrawQueue::GetInstance().DrawDebugDirectionalArrow(ZOffset + PullData.X, ZOffset + (PullData.X + InterpData->GetErrorX(0)), 1, FColor::Red, false, 5.0f, 0, 0.5f);
+						Chaos::FDebugDrawQueue::GetInstance().DrawDebugDirectionalArrow(ZOffset + (PullData.X + Error->ErrorX), ZOffset + PullData.X, 1, FColor::Red, false, 5.0f, 0, 0.5f);
 					}
 
 					Chaos::FDebugDrawQueue::GetInstance().DrawDebugDirectionalArrow(ZOffset + (Particle_External->GetX() - InterpData->GetErrorX(*Alpha)), ZOffset + Particle_External->GetX(), 1, FColor::Blue, false, 5.0f, 0, 0.5f);
@@ -651,6 +681,28 @@ namespace Chaos
 			}
 		}
 		
+		// Note: Is their a better way to achieve this? 
+		// Don't want to iterate over all children if we don't need to so using flag
+		if (CVars::bChaosEnableOverrideSingleParticleTypeToCluster)
+		{
+			for (const FDirtyClusterUnionParticleData& InData : CurrentPullData.ChildParticles)
+			{
+				// SingleParticleProxies will not render in the correct location if they are still part on an intact cluster
+				// so update the transform of these 'kinematic' child particles
+				if (InData.Proxy && InData.Proxy->GetType() == EPhysicsProxyType::SingleParticleProxy)
+				{
+					if (Chaos::FSingleParticlePhysicsProxy* SingleParticleProxy = static_cast<Chaos::FSingleParticlePhysicsProxy*>(InData.Proxy))
+					{
+						Chaos::FRigidBodyHandle_External& Body_External = SingleParticleProxy->GetGameThreadAPI();
+						FTransform ClusterTransform(Particle_External->R(), Particle_External->X());
+						FTransform ChildWorldTransform = InData.ChildToParent * ClusterTransform;
+						Body_External.SetX(ChildWorldTransform.GetLocation());
+						Body_External.SetR(ChildWorldTransform.GetRotation());
+					}
+				}
+			}
+		}
+			
 		Particle_External->UpdateShapeBounds();
 		return true;
 	}
@@ -696,6 +748,11 @@ namespace Chaos
 						FGeometryCollectionPhysicsProxy* GCProxy = static_cast<FGeometryCollectionPhysicsProxy*>(Proxy);
 						Data.BoneId = GCProxy->GetTransformGroupIndexFromHandle(Particle);
 					}
+					else if (Proxy->GetType() == EPhysicsProxyType::SingleParticleProxy)
+					{
+						// There's no way to reconstitute the BoneID! BoneID is used to match the particle on the client, but this makes no sense when dealing with SingleParticle
+						Data.BoneId = BufferData.ChildParticles.Num(); // This could be wrong, but seems to work for now!
+					}
 
 					BufferData.ChildParticles.Add(Data);
 				}
@@ -719,6 +776,12 @@ namespace Chaos
 					// Fallback to deep copy geometry hierarchy
 					BufferData.Geometry = ClusterUnion->Geometry->DeepCopyGeometry();
 				}
+
+				if (FImplicitObjectUnion* Union = BufferData.Geometry->AsA<FImplicitObjectUnion>())
+				{
+					Union->SetLockedRecursive(true);
+				}
+
 				ClusterUnion->bGeometryModified = false;
 			}
 		}

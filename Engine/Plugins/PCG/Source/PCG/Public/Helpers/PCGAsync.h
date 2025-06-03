@@ -97,6 +97,7 @@ namespace FPCGAsync
 			Initialize();
 
 			AsyncState.bStarted = true;
+			AsyncState.InitialNumIterations = NumIterations;
 
 			// At the beginning, dispatch the chunks that each task needs to process.
 			// It will be stored on the AsyncState so that it can be reused.
@@ -123,11 +124,24 @@ namespace FPCGAsync
 				for (int32 i = 0; i < NumTasks; ++i)
 				{
 					const int32 NumChunkForThisTask = i < ExtraChunkLimit ? IterationsPerTask + 1 : IterationsPerTask;
-					AsyncState.TasksChunksStartEnd.Emplace_GetRef(Count, Count + NumChunkForThisTask);
+					AsyncState.TasksChunksStartEnd.Emplace(Count, Count + NumChunkForThisTask);
 					Count += NumChunkForThisTask;
 				}
 
 				check(Count == ChunksNumber);
+			}
+		}
+		else
+		{
+			if (!ensureMsgf(NumIterations == AsyncState.InitialNumIterations,
+				TEXT("NumIterations (%d) mismatch with the initial number of iterations (%d).\n"
+				"It might mean that a new processing is started while the previous one is not done.\n"
+				"Validate on the calling site that if time slicing is enabled, it is waiting for this\n"
+				"function to return true (done) before starting a new processing."),
+				NumIterations, AsyncState.InitialNumIterations))
+			{
+				AsyncState.Reset();
+				return true;
 			}
 		}
 

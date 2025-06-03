@@ -4,6 +4,7 @@
 
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/TextureLODSettings.h"
 #include "GPUSkinPublicDefs.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITextureFormat.h"
@@ -16,7 +17,6 @@
 #include "Rendering/SkeletalMeshLODModel.h"
 
 #include "MuCO/CustomizableObjectInstance.h"
-#include "MuCO/MutableMeshBufferUtils.h"
 #include "MuCO/UnrealConversionUtils.h"
 #include "MuCOE/CustomizableObjectCompiler.h"
 #include "MuCOE/CustomizableObjectLayout.h"
@@ -27,11 +27,13 @@
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceMesh.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceTable.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceLayout.h"
+#include "MuCOE/GenerateMutableSource/GenerateMutableSourceMacro.h"
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/MutableUtils.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeCopyMaterial.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatConstant.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatParameter.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterialVariation.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterialSwitch.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierEditMeshSection.h"
@@ -40,7 +42,9 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierRemoveMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierRemoveMeshBlocks.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeTunnel.h"
 #include "MuT/NodeImageFormat.h"
 #include "MuT/NodeImageMipmap.h"
 #include "MuT/NodeImageNormalComposite.h"
@@ -58,152 +62,6 @@
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
 
-void SetSurfaceFormat( FMutableGraphGenerationContext& GenerationContext,
-					   mu::FMeshBufferSet& OutVertexBufferFormat, mu::FMeshBufferSet& OutIndexBufferFormat, const FMutableGraphMeshGenerationData& MeshData, 
-					   ECustomizableObjectNumBoneInfluences ECustomizableObjectNumBoneInfluences, bool bWith16BitWeights)
-{
-	// Limit skinning weights if necessary
-	// \todo: make it more flexible to support 3 or 5 or 1 weight, since there is support for this in 4.25
-	const int32 MutableBonesPerVertex = FGPUBaseSkinVertexFactory::UseUnlimitedBoneInfluences(MeshData.MaxNumBonesPerVertex, GenerationContext.Options.TargetPlatform) &&
-										MeshData.MaxNumBonesPerVertex < (int32)ECustomizableObjectNumBoneInfluences ?
-											MeshData.MaxNumBonesPerVertex :
-											(int32)ECustomizableObjectNumBoneInfluences;
-
-	ensure(MutableBonesPerVertex <= MAX_TOTAL_INFLUENCES);
-	
-	if (MutableBonesPerVertex != MeshData.MaxNumBonesPerVertex)
-	{
-		UE_LOG(LogMutable, Verbose, TEXT("In object [%s] Mesh bone number adjusted from %d to %d."), *GenerationContext.Object->GetName(), MeshData.MaxNumBonesPerVertex, MutableBonesPerVertex);
-	}
-
-	int MutableBufferCount = MUTABLE_VERTEXBUFFER_TEXCOORDS + 1;
-	if (MeshData.bHasVertexColors)
-	{
-		++MutableBufferCount;
-	}
-
-	if (MeshData.MaxNumBonesPerVertex > 0 && MeshData.MaxBoneIndexTypeSizeBytes > 0)
-	{
-		++MutableBufferCount;
-	}
-
-	if (MeshData.bHasRealTimeMorphs)
-	{
-		MutableBufferCount += 2;
-	}
-
-	if (MeshData.bHasClothing)
-	{
-		MutableBufferCount += 2;
-	}
-
-	MutableBufferCount += MeshData.SkinWeightProfilesSemanticIndices.Num();
-
-	OutVertexBufferFormat.SetBufferCount(MutableBufferCount);
-
-	int32 CurrentVertexBuffer = 0;
-
-	// Vertex buffer
-	MutableMeshBufferUtils::SetupVertexPositionsBuffer(CurrentVertexBuffer, OutVertexBufferFormat);
-	++CurrentVertexBuffer;
-
-	// Tangent buffer
-	MutableMeshBufferUtils::SetupTangentBuffer(CurrentVertexBuffer, OutVertexBufferFormat);
-	++CurrentVertexBuffer;
-
-	// Texture coords buffer
-	MutableMeshBufferUtils::SetupTexCoordinatesBuffer(CurrentVertexBuffer, MeshData.NumTexCoordChannels, OutVertexBufferFormat);
-	++CurrentVertexBuffer;
-
-	// Skin buffer
-	if (MeshData.MaxNumBonesPerVertex > 0 && MeshData.MaxBoneIndexTypeSizeBytes > 0)
-	{
-		const int32 MaxBoneWeightTypeSizeBytes = bWith16BitWeights ? 2 : 1;
-		MutableMeshBufferUtils::SetupSkinBuffer(CurrentVertexBuffer, MeshData.MaxBoneIndexTypeSizeBytes, MaxBoneWeightTypeSizeBytes, MutableBonesPerVertex, OutVertexBufferFormat);
-		++CurrentVertexBuffer;
-	}
-
-	// Colour buffer
-	if (MeshData.bHasVertexColors)
-	{
-		MutableMeshBufferUtils::SetupVertexColorBuffer(CurrentVertexBuffer, OutVertexBufferFormat);
-		++CurrentVertexBuffer;
-	}
-
-	// MorphTarget vertex tracking info buffers
-	if (MeshData.bHasRealTimeMorphs)
-	{
-		using namespace mu;
-		{
-			const int32 ElementSize = sizeof(uint32);
-			constexpr int32 ChannelCount = 1;
-			const EMeshBufferSemantic Semantics[ChannelCount] = { MBS_OTHER };
-			const int32 SemanticIndices[ChannelCount] = { 0 };
-			const EMeshBufferFormat Formats[ChannelCount] = { MBF_UINT32 };
-			const int32 Components[ChannelCount] = { 1 };
-			const int32 Offsets[ChannelCount] = { 0 };
-
-			OutVertexBufferFormat.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-			++CurrentVertexBuffer;
-		}
-
-		{
-			const int32 ElementSize = sizeof(uint32);
-			constexpr int32 ChannelCount = 1;
-			const EMeshBufferSemantic Semantics[ChannelCount] = { MBS_OTHER };
-			const int32 SemanticIndices[ChannelCount] = { 1 };
-			const EMeshBufferFormat Formats[ChannelCount] = { MBF_UINT32 };
-			const int32 Components[ChannelCount] = { 1 };
-			const int32 Offsets[ChannelCount] = { 0 };
-
-			OutVertexBufferFormat.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-			++CurrentVertexBuffer;
-		}
-	}
-
-	//Clothing Data Buffer.
-	if (MeshData.bHasClothing)
-	{
-		{
-			using namespace mu;
-			const int32 ElementSize = sizeof(int32);
-			constexpr int32 ChannelCount = 1;
-			const EMeshBufferSemantic Semantics[ChannelCount] = { MBS_OTHER };
-			const int32 SemanticIndices[ChannelCount] = { 2 };
-			const EMeshBufferFormat Formats[ChannelCount] = { MBF_INT32 };
-			const int32 Components[ChannelCount] = { 1 };
-			const int32 Offsets[ChannelCount] = { 0 };
-
-			OutVertexBufferFormat.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-			++CurrentVertexBuffer;
-		}
-
-		{
-			using namespace mu;
-			const int32 ElementSize = sizeof(uint32);
-			constexpr int32 ChannelCount = 1;
-			const EMeshBufferSemantic Semantics[ChannelCount] = { MBS_OTHER };
-			const int32 SemanticIndices[ChannelCount] = { 3 };
-			const EMeshBufferFormat Formats[ChannelCount] = { MBF_UINT32 };
-			const int32 Components[ChannelCount] = { 1 };
-			const int32 Offsets[ChannelCount] = { 0 };
-
-			OutVertexBufferFormat.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-			++CurrentVertexBuffer;
-		}
-	}
-
-	for (int32 ProfileSemanticIndex : MeshData.SkinWeightProfilesSemanticIndices)
-	{
-		MutableMeshBufferUtils::SetupSkinWeightProfileBuffer(CurrentVertexBuffer, MeshData.MaxBoneIndexTypeSizeBytes, 1, MutableBonesPerVertex, ProfileSemanticIndex, OutVertexBufferFormat);
-		++CurrentVertexBuffer;
-	}
-
-	// Index buffer
-	MutableMeshBufferUtils::SetupIndexBuffer(OutIndexBufferFormat);
-}
-
-
 mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, FMutableGraphGenerationContext & GenerationContext)
 {
 	MUTABLE_CPUPROFILER_SCOPE(GenerateMutableSourceSurface);
@@ -214,6 +72,10 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 	CheckNumOutputs(*Pin, GenerationContext);
 
 	UCustomizableObjectNode* Node = CastChecked<UCustomizableObjectNode>(Pin->GetOwningNode());
+
+	// Bool that determines if a node can be added to the cache of nodes.
+	// Most nodes need to be added to the cache but there are some that don't. For exampel, MacroInstanceNodes
+	bool bCacheNode = true;
 
 	const FGeneratedKey Key(reinterpret_cast<void*>(&GenerateMutableSourceSurface), *Pin, *Node, GenerationContext, true);
 	if (const FGeneratedData* Generated = GenerationContext.Generated.Find(Key))
@@ -242,14 +104,15 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 		// TODO: delete the if clause and the warning when static meshes are operational again
 		if (ConnectedMaterialPin)
 		{
-			if (const UEdGraphPin* StaticMeshPin = FindMeshBaseSource(*ConnectedMaterialPin, true))
+			if (const UEdGraphPin* StaticMeshPin = FindMeshBaseSource(*ConnectedMaterialPin, true, &GenerationContext.MacroNodesStack))
 			{
 				const UCustomizableObjectNode* StaticMeshNode = CastChecked<UCustomizableObjectNode>(StaticMeshPin->GetOwningNode());
 				GenerationContext.Log(LOCTEXT("UnsupportedStaticMeshes", "Static meshes are currently not supported as material meshes"), StaticMeshNode);
 			}
 		}
 
-		if (!TypedNodeMat->GetMaterial())
+		UMaterialInterface* Material = TypedNodeMat->GetMaterial();
+		if (!Material)
 		{
 			const FText Message = LOCTEXT("FailedToGenerateMeshSection", "Could not generate a mesh section because it didn't have a material selected. Please assign one and recompile.");
 			GenerationContext.Log(Message, Node);
@@ -262,38 +125,36 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 		Result = SurfNode;
 
 		// Add to the list of surfaces that could be reused between LODs for this NodeMaterial.
+		// TODO(Max)
 		TArray<FMutableGraphGenerationContext::FSharedSurface>& SharedSurfaces = GenerationContext.SharedSurfaceIds.FindOrAdd(TypedNodeMat, {});
-		FMutableGraphGenerationContext::FSharedSurface& SharedSurface = SharedSurfaces.Add_GetRef(FMutableGraphGenerationContext::FSharedSurface(GenerationContext.CurrentLOD, SurfNode));
+		FMutableGraphGenerationContext::FSharedSurface& SharedSurface = SharedSurfaces.Add_GetRef(FMutableGraphGenerationContext::FSharedSurface(GenerationContext.CurrentLOD, SurfNode, GenerationContext.MacroNodesStack));
 		SharedSurface.bMakeUnique = !TypedNodeMat->IsReuseMaterialBetweenLODs();
 
-		int32 ReferencedMaterialsIndex = -1;
-		uint32 SurfaceMetadataUniqueHash = 0; // Value 0 is used as invalid hash.
-		if (TypedNodeMat->GetMaterial())
+		GenerationContext.CurrentReferencedMaterialIndex = GenerationContext.ReferencedMaterials.AddUnique(Material);
+
+		// Find reference mesh used to generate the surface metadata for this fragment.
+		FMutableSourceMeshData MeshData;
+		if (ConnectedMaterialPin)
 		{
-			GenerationContext.AddParticipatingObject(*TypedNodeMat->GetMaterial());
-
-			ReferencedMaterialsIndex = GenerationContext.ReferencedMaterials.AddUnique(TypedNodeMat->GetMaterial());
-			if (ConnectedMaterialPin)
+			//NOTE: This is the same is done in GenerateMutableSourceSurface. 
+			if (const UEdGraphPin* SkeletalMeshPin = FindMeshBaseSource(*ConnectedMaterialPin, false, &GenerationContext.MacroNodesStack))
 			{
-				if (const UEdGraphPin* SkeletalMeshPin = FindMeshBaseSource(*ConnectedMaterialPin, false))
+				int32 MetadataLODIndex, MetadataSectionIndex, MetadataLayoutIndex;
+				MetadataLODIndex = MetadataSectionIndex = MetadataLayoutIndex = INDEX_NONE;
+
+				if (const UCustomizableObjectNodeSkeletalMesh* SkeletalMeshNode = Cast<UCustomizableObjectNodeSkeletalMesh>(SkeletalMeshPin->GetOwningNode()))
 				{
-					FSkeletalMaterial* SkeletalMaterial = nullptr;
-					const FSkelMeshSection* ReferenceSkelMeshSection = nullptr;
-					
-					if (const UCustomizableObjectNodeSkeletalMesh* SkeletalMeshNode = Cast<UCustomizableObjectNodeSkeletalMesh>(SkeletalMeshPin->GetOwningNode()))
-					{
-						SkeletalMaterial = SkeletalMeshNode->GetSkeletalMaterialFor(*SkeletalMeshPin);
-						ReferenceSkelMeshSection = SkeletalMeshNode->GetSkeletalMeshSectionFor(*SkeletalMeshPin);
-					}
-
-					else if (const UCustomizableObjectNodeTable* TableNode = Cast<UCustomizableObjectNodeTable>(SkeletalMeshPin->GetOwningNode()))
-					{
-						SkeletalMaterial = TableNode->GetDefaultSkeletalMaterialFor(*SkeletalMeshPin);
-						ReferenceSkelMeshSection = TableNode->GetDefaultSkeletalMeshSectionFor(*SkeletalMeshPin);
-					}
-
-					SurfaceMetadataUniqueHash = AddUniqueSurfaceMetadata(SkeletalMaterial, ReferenceSkelMeshSection, GenerationContext.SurfaceMetadata);
+					MeshData.Metadata.Mesh = SkeletalMeshNode->GetMesh().ToSoftObjectPath();
+					SkeletalMeshNode->GetPinSection(*SkeletalMeshPin, MetadataLODIndex, MetadataSectionIndex, MetadataLayoutIndex);
 				}
+				else if (const UCustomizableObjectNodeTable* TableNode = Cast<UCustomizableObjectNodeTable>(SkeletalMeshPin->GetOwningNode()))
+				{
+					MeshData.Metadata.Mesh = TableNode->GetColumnDefaultAssetByType<USkeletalMesh>(SkeletalMeshPin);
+					TableNode->GetPinLODAndSection(SkeletalMeshPin, MetadataLODIndex, MetadataSectionIndex);
+				}
+
+				MeshData.Metadata.LODIndex = MetadataLODIndex;
+				MeshData.Metadata.SectionIndex = MetadataSectionIndex;
 			}
 		}
 
@@ -334,82 +195,59 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 
 				GenerationContext.LayoutGenerationFlags.Push(LayoutGenerationFlags);
 
-				FMutableGraphMeshGenerationData MeshData;
-				MeshNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, MeshData, SurfaceMetadataUniqueHash, false, false);
+				MeshNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, MeshData, false, false);
 
 				GenerationContext.LayoutGenerationFlags.Pop();
 
-				if (MeshNode)
-				{
-					mu::Ptr<mu::NodeMeshFormat> MeshFormatNode = new mu::NodeMeshFormat();
-					MeshFormatNode->SetSource(MeshNode.get());
-					SetSurfaceFormat(GenerationContext,
-						MeshFormatNode->GetVertexBuffers(), MeshFormatNode->GetIndexBuffers(), MeshData,
-						GenerationContext.Options.CustomizableObjectNumBoneInfluences,
-						GenerationContext.Options.b16BitBoneWeightsEnabled);
-
-					// \TODO: Make it an option?
-					MeshFormatNode->SetOptimizeBuffers(true);
-
-					MeshFormatNode->SetMessageContext(Node);
-
-					SurfNode->ExternalId = SurfaceMetadataUniqueHash;
-					SurfNode->Mesh = MeshFormatNode;
-				}
-				else
+				if (!MeshNode)
 				{
 					GenerationContext.Log(LOCTEXT("MeshFailed", "Mesh generation failed."), Node);
 				}
-			}
-		}
-		
-		TMap<FString, float> TextureNameToProjectionResFactor;
-		FString AlternateResStateName;
-
-		bool bTableMaterialPinLinked = TypedNodeMat->GetMaterialAssetPin() && FollowInputPin(*TypedNodeMat->GetMaterialAssetPin()) != nullptr;
-		FString TableColumnName;
-
-		// Checking if we should not use the material of the table node even if it is linked to the material node
-		const UEdGraphPin* MaterialAssetConnectedPin = nullptr;
-		if (TypedNodeMat->GetMaterialAssetPin())
-		{
-			MaterialAssetConnectedPin = FollowInputPin(*TypedNodeMat->GetMaterialAssetPin());
-		}
-
-		if (MaterialAssetConnectedPin)
-		{
-			if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast< UCustomizableObjectNodeTable >(MaterialAssetConnectedPin->GetOwningNode()))
-			{
-				TableColumnName = MaterialAssetConnectedPin->PinFriendlyName.ToString();
-
-				if (UMaterialInstance * TableMaterial = TypedNodeTable->GetColumnDefaultAssetByType<UMaterialInstance>(MaterialAssetConnectedPin))
-				{
-					// Checking if the reference material of the Table Node has the same parent as the material of the Material Node 
-					if (!TypedNodeMat->GetMaterial() || TableMaterial->GetMaterial() != TypedNodeMat->GetMaterial()->GetMaterial())
-					{
-						bTableMaterialPinLinked = false;
-
-						GenerationContext.Log(LOCTEXT("DifferentParentMaterial", "The Default Material Instance of the Data Table must have the same Parent Material."), TypedNodeMat->GetMaterialNode());
-					}
-				}
 				else
 				{
-					FText Msg = FText::Format(LOCTEXT("DefaultValueNotFound", "Couldn't find a default value in the data table's struct for the column {0}. The default value is null or not a Material Instance."), FText::FromString(TableColumnName));
-					GenerationContext.Log(Msg, Node);
+					SurfNode->Mesh = MeshNode;
+				}
+			}
+		}
 
-					bTableMaterialPinLinked = false;
+		bool bTableMaterialPinLinked = TypedNodeMat->GetMaterialAssetPin() && FollowInputPin(*TypedNodeMat->GetMaterialAssetPin()) != nullptr;
+
+		// Checking if we should not use the material of the table node even if it is linked to the material node
+		if (TypedNodeMat->GetMaterialAssetPin())
+		{
+			if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeMat->GetMaterialAssetPin()))
+			{
+				//Check if the pin goes through a macro or tunnel node
+				if (const UEdGraphPin* MaterialAssetPin = GraphTraversal::FindIOPinSourceThroughMacroContext(*ConnectedPin, &GenerationContext.MacroNodesStack))
+				{
+					if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast< UCustomizableObjectNodeTable >(MaterialAssetPin->GetOwningNode()))
+					{
+						if (UMaterialInstance* TableMaterial = TypedNodeTable->GetColumnDefaultAssetByType<UMaterialInstance>(MaterialAssetPin))
+						{
+							// Checking if the reference material of the Table Node has the same parent as the material of the Material Node 
+							if (!Material || TableMaterial->GetMaterial() != Material->GetMaterial())
+							{
+								bTableMaterialPinLinked = false;
+
+								GenerationContext.Log(LOCTEXT("DifferentParentMaterial", "The Default Material Instance of the Data Table must have the same Parent Material."), TypedNodeMat->GetMaterialNode());
+							}
+						}
+						else
+						{
+							FString TableColumnName = TypedNodeTable->GetPinColumnName(MaterialAssetPin);
+
+							FText Msg = FText::Format(LOCTEXT("DefaultValueNotFound", "Couldn't find a default value in the data table's struct for the column {0}. The default value is null or not a Material Instance."), FText::FromString(TableColumnName));
+							GenerationContext.Log(Msg, Node);
+
+							bTableMaterialPinLinked = false;
+						}
+					}
 				}
 			}
 		}
 
 		int32 NumImages = TypedNodeMat->GetNumParameters(EMaterialParameterType::Texture);
 		SurfNode->Images.SetNum(NumImages);
-
-		if (!GenerationContext.Options.TargetPlatform || GenerationContext.Options.TargetPlatform->IsServerOnly())
-		{
-			// Don't generate the images in the server
-			NumImages = 0;
-		}
 
 		for (int32 ImageIndex = 0; ImageIndex < NumImages; ++ImageIndex)
 		{
@@ -442,7 +280,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 					const FString SurfNodeImageName = FString::Printf(TEXT("%d"), Props.ImagePropertiesIndex);
 					SurfNode->Images[ImageIndex].Name = SurfNodeImageName;
 					SurfNode->Images[ImageIndex].LayoutIndex = -1;
-					SurfNode->Images[ImageIndex].MaterialName = TypedNodeMat->GetMaterial()->GetName();
+					SurfNode->Images[ImageIndex].MaterialName = Material->GetName();
 					SurfNode->Images[ImageIndex].MaterialParameterName = Props.TextureParameterName;
 
 				}
@@ -464,7 +302,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 
 					GroupProjectionImg = GenerateMutableSourceGroupProjector(LOD, ImageIndex, MeshNode, GenerationContext,
 						TypedNodeMat, nullptr, bShareProjectionTexturesBetweenLODs, bIsGroupProjectorImage,
-						GroupProjectionReferenceTexture, TextureNameToProjectionResFactor, AlternateResStateName);
+						GroupProjectionReferenceTexture);
 
 					if (GroupProjectionImg.get() || TypedNodeMat->IsImageMutableMode(ImageIndex))
 					{
@@ -514,8 +352,6 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 						{
 							if (ReferenceTexture)
 							{
-								GenerationContext.AddParticipatingObject(*ReferenceTexture);
-
 								// Store properties for the generated images
 								Props.TextureParameterName = ImageName;
 								Props.ImagePropertiesIndex = GenerationContext.ImageProperties.Num() - 1;
@@ -532,7 +368,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 
 
 								// MaxTextureSize setting. Based on the ReferenceTexture and Platform settings.
-								const UTextureLODSettings& TextureLODSettings = GenerationContext.Options.TargetPlatform->GetTextureLODSettings();
+								const UTextureLODSettings& TextureLODSettings = GenerationContext.CompilationContext.Options.TargetPlatform->GetTextureLODSettings();
 								Props.MaxTextureSize = GetMaxTextureSize(*ReferenceTexture, TextureLODSettings);
 
 								// ReferenceTexture source size. Textures contributing to this Image should be equal to or smaller than TextureSize. 
@@ -574,6 +410,8 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 
 								if (bTableMaterialPinLinked)
 								{
+									// If the table material pin is linked to a table node, get all the textures of the current material parameter (CurrentMaterialTableParameter) from the Material Instances of the specified data table column.
+									// Then Generate a mutable table column with all these textures.
 									if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeMat->GetMaterialAssetPin()))
 									{
 										return GenerateMutableSourceImage(ConnectedPin, GenerationContext, Props.TextureSize);
@@ -587,17 +425,18 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 									if (Texture2D)
 									{
 										mu::Ptr<mu::NodeImageConstant> ConstImageNode = new mu::NodeImageConstant();
-										mu::Ptr<mu::Image> ImageConstant = GenerateImageConstant(Texture2D, GenerationContext, false);
-										ConstImageNode->SetValue(ImageConstant.get());
+										TSharedPtr<mu::FImage> ImageConstant = GenerateImageConstant(Texture2D, GenerationContext, false);
+										ConstImageNode->SetValue(ImageConstant);
 
 										const uint32 MipsToSkip = ComputeLODBiasForTexture(GenerationContext, *Texture2D, nullptr, Props.TextureSize);
 										mu::Ptr<mu::NodeImage> Result =  ResizeTextureByNumMips(ConstImageNode, MipsToSkip);
+	
+										const UTextureLODSettings& TextureLODSettings = GenerationContext.CompilationContext.Options.TargetPlatform->GetTextureLODSettings();
+										const FTextureLODGroup& LODGroupInfo = TextureLODSettings.GetTextureLODGroup(Texture2D->LODGroup);
 
-										// Calculate the number of mips to tag as high res for this image.
-										int32 TotalMips = mu::Image::GetMipmapCount(ImageConstant->GetSizeX(), ImageConstant->GetSizeY());
-										int32 NumMipsBeyondMin = FMath::Max(0, TotalMips - int32(MipsToSkip) - GenerationContext.Options.MinDiskMips);
-										int32 HighResMipsForThisImage = FMath::Min(NumMipsBeyondMin, GenerationContext.Options.NumHighResImageMips);
-										ConstImageNode->SourceDataDescriptor.SourceHighResMips = HighResMipsForThisImage;
+										ConstImageNode->SourceDataDescriptor.OptionalMaxLODSize = LODGroupInfo.OptionalMaxLODSize;
+										ConstImageNode->SourceDataDescriptor.OptionalLODBias = LODGroupInfo.OptionalLODBias;
+										ConstImageNode->SourceDataDescriptor.NumNonOptionalLODs = GenerationContext.CompilationContext.Options.MinDiskMips;
 
 										const FString TextureName = GetNameSafe(Texture2D).ToLower();
 										ConstImageNode->SourceDataDescriptor.SourceId = CityHash32(reinterpret_cast<const char*>(*TextureName), TextureName.Len() * sizeof(FString::ElementType));
@@ -624,8 +463,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 						if (ReferenceTexture)
 						{
 							// Apply base LODBias. It will be propagated to most images.
-							const uint32 SurfaceLODBias = GenerationContext.Options.bUseLODAsBias ? GenerationContext.FirstLODAvailable : 0;
-							const uint32 BaseLODBias = ComputeLODBiasForTexture(GenerationContext, *ReferenceTexture) + SurfaceLODBias;
+							const uint32 BaseLODBias = ComputeLODBiasForTexture(GenerationContext, *ReferenceTexture);
 							mu::NodeImagePtr LastImage = ResizeTextureByNumMips(ImageNode, BaseLODBias);
 
 							if (ReferenceTexture->MipGenSettings != TextureMipGenSettings::TMGS_NoMipmaps)
@@ -646,9 +484,10 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 								});
 
 
-								mu::NodeImageMipmapPtr MipmapImage = new mu::NodeImageMipmap();
-								MipmapImage->SetSource(LastImage.get());
-								MipmapImage->SetMipmapGenerationSettings(MipGenerationFilterType, mu::EAddressMode::None);
+								mu::Ptr<mu::NodeImageMipmap> MipmapImage = new mu::NodeImageMipmap();
+								MipmapImage->Source = LastImage;
+								MipmapImage->Settings.FilterType = MipGenerationFilterType;
+								MipmapImage->Settings.AddressMode = mu::EAddressMode::None;
 
 								MipmapImage->SetMessageContext(Node);
 								LastImage = MipmapImage;
@@ -657,9 +496,9 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 							// Apply composite image. This needs to be computed after mipmaps generation. 	
 							if (ReferenceTexture && ReferenceTexture->GetCompositeTexture() && ReferenceTexture->CompositeTextureMode != CTM_Disabled)
 							{
-								mu::NodeImageNormalCompositePtr CompositedImage = new mu::NodeImageNormalComposite();
-								CompositedImage->SetBase(LastImage.get());
-								CompositedImage->SetPower(ReferenceTexture->CompositePower);
+								mu::Ptr<mu::NodeImageNormalComposite> CompositedImage = new mu::NodeImageNormalComposite();
+								CompositedImage->Base = LastImage;
+								CompositedImage->Power = ReferenceTexture->CompositePower;
 
 								mu::ECompositeImageMode CompositeImageMode = [CompositeTextureMode = ReferenceTexture->CompositeTextureMode]() -> mu::ECompositeImageMode
 								{
@@ -674,7 +513,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 									}
 								}();
 
-								CompositedImage->SetMode(CompositeImageMode);
+								CompositedImage->Mode = CompositeImageMode;
 
 								mu::Ptr<mu::NodeImageConstant> CompositeNormalImage = new mu::NodeImageConstant();
 
@@ -684,20 +523,27 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 									// GenerationContext.ArrayTextureUnrealToMutableTask.Add(FTextureUnrealToMutableTask(CompositeNormalImage, ReferenceCompositeNormalTexture, Node, true));
 									// TODO: The normal composite part is not propagated, so it will be unsupported. Create a task that performs the required transforms at mutable image level, and add the right operations here
 									// instead of propagating the flag and doing them on unreal-convert.
-									mu::Ptr<mu::Image> ImageConstant = GenerateImageConstant(ReferenceCompositeNormalTexture, GenerationContext, false);
-									CompositeNormalImage->SetValue(ImageConstant.get());
+									TSharedPtr<mu::FImage> ImageConstant = GenerateImageConstant(ReferenceCompositeNormalTexture, GenerationContext, false);
+									CompositeNormalImage->SetValue(ImageConstant);
 
-									mu::NodeImageMipmapPtr NormalCompositeMipmapImage = new mu::NodeImageMipmap();
+									mu::Ptr<mu::NodeImageMipmap> NormalCompositeMipmapImage = new mu::NodeImageMipmap();
 									const uint32 MipsToSkip = ComputeLODBiasForTexture(GenerationContext, *ReferenceCompositeNormalTexture, ReferenceTexture);
-									NormalCompositeMipmapImage->SetSource(ResizeTextureByNumMips(CompositeNormalImage, MipsToSkip));
-									NormalCompositeMipmapImage->SetMipmapGenerationSettings(mu::EMipmapFilterType::SimpleAverage, mu::EAddressMode::None);
+									NormalCompositeMipmapImage->Source = ResizeTextureByNumMips(CompositeNormalImage, MipsToSkip);
+									NormalCompositeMipmapImage->Settings.FilterType = mu::EMipmapFilterType::SimpleAverage;
+									NormalCompositeMipmapImage->Settings.AddressMode = mu::EAddressMode::None;
 
-									CompositedImage->SetNormal(NormalCompositeMipmapImage);
+									CompositedImage->Normal = NormalCompositeMipmapImage;
 
-									int32 TotalMips = mu::Image::GetMipmapCount(ImageConstant->GetSizeX(), ImageConstant->GetSizeY());
-									int32 NumMipsBeyondMin = FMath::Max(0, TotalMips - int32(MipsToSkip) - GenerationContext.Options.MinDiskMips);
-									int32 HighResMipsForThisImage = FMath::Min(NumMipsBeyondMin, GenerationContext.Options.NumHighResImageMips);
-									CompositeNormalImage->SourceDataDescriptor.SourceHighResMips = HighResMipsForThisImage;
+									CompositeNormalImage->SourceDataDescriptor.OptionalMaxLODSize = 0;
+									if (GenerationContext.CompilationContext.Options.TargetPlatform)
+									{
+										const UTextureLODSettings& TextureLODSettings = GenerationContext.CompilationContext.Options.TargetPlatform->GetTextureLODSettings();
+										const FTextureLODGroup& LODGroupInfo = TextureLODSettings.GetTextureLODGroup(ReferenceCompositeNormalTexture->LODGroup);
+
+										CompositeNormalImage->SourceDataDescriptor.OptionalMaxLODSize = LODGroupInfo.OptionalMaxLODSize;
+										CompositeNormalImage->SourceDataDescriptor.OptionalLODBias = LODGroupInfo.OptionalLODBias;
+										CompositeNormalImage->SourceDataDescriptor.NumNonOptionalLODs = GenerationContext.CompilationContext.Options.MinDiskMips;
+									}
 
 									const FString TextureName = GetNameSafe(ReferenceCompositeNormalTexture).ToLower();
 									CompositeNormalImage->SourceDataDescriptor.SourceId = CityHash32(reinterpret_cast<const char*>(*TextureName), TextureName.Len() * sizeof(FString::ElementType));
@@ -707,21 +553,24 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 							}
 
 							mu::Ptr<mu::NodeImage> FormatSource = LastImage;
-							mu::NodeImageFormatPtr FormatImage = new mu::NodeImageFormat();
-							FormatImage->SetSource(LastImage.get());
-							FormatImage->SetFormat(mu::EImageFormat::IF_RGBA_UBYTE);
+							mu::Ptr<mu::NodeImageFormat> FormatImage = new mu::NodeImageFormat();
+							FormatImage->Source = LastImage.get();
+							FormatImage->Format = mu::EImageFormat::RGBA_UByte;
 							FormatImage->SetMessageContext(Node);
 							LastImage = FormatImage;
 
 							TArray<TArray<FTextureBuildSettings>> BuildSettingsPerFormatPerLayer;
-							if (GenerationContext.Options.TargetPlatform)
+							if (GenerationContext.CompilationContext.Options.TargetPlatform)
 							{
-								ReferenceTexture->GetTargetPlatformBuildSettings(GenerationContext.Options.TargetPlatform, BuildSettingsPerFormatPerLayer);
-								if (BuildSettingsPerFormatPerLayer.IsEmpty())
+								ReferenceTexture->GetTargetPlatformBuildSettings(GenerationContext.CompilationContext.Options.TargetPlatform, BuildSettingsPerFormatPerLayer);
+
+								bool bIsServerOnly = GenerationContext.CompilationContext.Options.TargetPlatform->IsServerOnly();
+								// Suppress the message for server only platforms. Images are discarded is ServerOnly. 
+								if (!bIsServerOnly && BuildSettingsPerFormatPerLayer.IsEmpty())
 								{
-									const FString ReplacedImageFormatMsg = FString::Printf(TEXT("In object [%s] for platform [%s] the unsupported image format of texture [%s] is used, IF_RGBA_UBYTE will be used instead."),
-										*GenerationContext.Object->GetName(),
-										*GenerationContext.Options.TargetPlatform->PlatformName(),
+									const FString ReplacedImageFormatMsg = FString::Printf(TEXT("In object [%s] for platform [%s] the unsupported image format of texture [%s] is used, RGBA_UByte will be used instead."),
+										*GenerationContext.GetObjectName(),
+										*GenerationContext.CompilationContext.Options.TargetPlatform->PlatformName(),
 										*ReferenceTexture->GetName());
 									const FText ReplacedImageFormatText = FText::FromString(ReplacedImageFormatMsg);
 									GenerationContext.Log(ReplacedImageFormatText, Node, EMessageSeverity::Info);
@@ -730,8 +579,8 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 								else if (BuildSettingsPerFormatPerLayer.Num() > 1)
 								{
 									const FString ReplacedImageFormatMsg = FString::Printf(TEXT("In object [%s] for platform [%s] the image format of texture [%s] has multiple target formats. Only one will be used.."),
-										*GenerationContext.Object->GetName(),
-										*GenerationContext.Options.TargetPlatform->PlatformName(),
+										*GenerationContext.GetObjectName(),
+										*GenerationContext.CompilationContext.Options.TargetPlatform->PlatformName(),
 										*ReferenceTexture->GetName());
 									const FText ReplacedImageFormatText = FText::FromString(ReplacedImageFormatMsg);
 									GenerationContext.Log(ReplacedImageFormatText, Node, EMessageSeverity::Info);
@@ -743,7 +592,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 							{
 								const TArray<FTextureBuildSettings>& BuildSettingsPerLayer = BuildSettingsPerFormatPerLayer[0];
 
-								if (GenerationContext.Options.TextureCompression!=ECustomizableObjectTextureCompression::None)
+								if (GenerationContext.CompilationContext.Options.TextureCompression!=ECustomizableObjectTextureCompression::None)
 								{
 									static ITextureFormatManagerModule* TextureFormatManager = nullptr;
 									if (!TextureFormatManager)
@@ -761,53 +610,58 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 									mu::EImageFormat MutableFormatIfAlpha = QualityAndPerformanceFix(UnrealToMutablePixelFormat(UnrealTargetPlatformFormatAlpha,true));
 
 									// Temp hack to enable RG->LA 
-									if (GenerationContext.Options.TargetPlatform)
+									if (GenerationContext.CompilationContext.Options.TargetPlatform)
 									{
-										bool bUseLA = GenerationContext.Options.TargetPlatform->SupportsFeature(ETargetPlatformFeatures::NormalmapLAEncodingMode);
+										bool bUseLA = GenerationContext.CompilationContext.Options.TargetPlatform->SupportsFeature(ETargetPlatformFeatures::NormalmapLAEncodingMode);
 										if (bUseLA)
 										{
-											// See GetQualityFormat in TextureFormatASTC.cpp to understand why
-											if (UnrealTargetPlatformFormat == PF_ASTC_6x6 || UnrealTargetPlatformFormat == PF_ASTC_6x6_NORM_RG)
-											{
-												MutableFormat = mu::EImageFormat::IF_ASTC_4x4_RGBA_LDR;
-												MutableFormatIfAlpha = mu::EImageFormat::IF_ASTC_4x4_RGBA_LDR;
+											// We'll have to trust the reference texture because the actual internal settings are opaque.
+											// See GetQualityFormat in TextureFormatASTC.cpp to understand how it works, but it depends on some inaccessible texture name constants like this:
+											//bool bIsNormalMapFormat = TextureFormatName == GTextureFormatNameASTC_NormalAG ||
+											//		TextureFormatName == GTextureFormatNameASTC_NormalRG ||
+											//		TextureFormatName == GTextureFormatNameASTC_NormalLA ||
+											//		TextureFormatName == GTextureFormatNameASTC_NormalRG_Precise;
+											bool bIsNormalMapFormat = ReferenceTexture->IsNormalMap();
 
+											if (bIsNormalMapFormat)
+											{
 												// Insert a channel swizzle
 												mu::Ptr<mu::NodeImageSwizzle> Swizzle = new mu::NodeImageSwizzle;
-												Swizzle->SetFormat( mu::EImageFormat::IF_RGBA_UBYTE );
-												Swizzle->SetSource(0, FormatSource);
-												Swizzle->SetSource(1, FormatSource);
-												Swizzle->SetSource(2, FormatSource);
-												Swizzle->SetSource(3, FormatSource);
-												Swizzle->SetSourceChannel(0, 0);
-												Swizzle->SetSourceChannel(1, 0);
-												Swizzle->SetSourceChannel(2, 0);
-												Swizzle->SetSourceChannel(3, 1);
+												Swizzle->SetFormat( mu::EImageFormat::RGBA_UByte );
+												Swizzle->Sources[0] = FormatSource;
+												Swizzle->Sources[1] = FormatSource;
+												Swizzle->Sources[2] = FormatSource;
+												Swizzle->Sources[3] = FormatSource;
+												Swizzle->SourceChannels[0] = 0;
+												Swizzle->SourceChannels[1] = 0;
+												Swizzle->SourceChannels[2] = 0;
+												Swizzle->SourceChannels[3] = 1;
 
-												FormatImage->SetSource( Swizzle.get() );
+												FormatImage->Source = Swizzle;
 											}
 										}
 									}
 
 									// Unsupported format: look for something generic
-									if (MutableFormat == mu::EImageFormat::IF_NONE)
+									if (MutableFormat == mu::EImageFormat::None)
 									{
-										const FString ReplacedImageFormatMsg = FString::Printf(TEXT("In object [%s] the unsupported image format %d is used, IF_RGBA_UBYTE will be used instead."), *GenerationContext.Object->GetName(), UnrealTargetPlatformFormat );
+										const FString ReplacedImageFormatMsg = FString::Printf(TEXT("In object [%s] the unsupported image format %d is used, RGBA_UByte will be used instead."), *GenerationContext.GetObjectName(), UnrealTargetPlatformFormat );
 										const FText ReplacedImageFormatText = FText::FromString(ReplacedImageFormatMsg);
 										GenerationContext.Log(ReplacedImageFormatText, Node, EMessageSeverity::Info);
 										UE_LOG(LogMutable, Log, TEXT("%s"), *ReplacedImageFormatMsg);
-										MutableFormat = mu::EImageFormat::IF_RGBA_UBYTE;
+										MutableFormat = mu::EImageFormat::RGBA_UByte;
 									}
-									if (MutableFormatIfAlpha == mu::EImageFormat::IF_NONE)
+									if (MutableFormatIfAlpha == mu::EImageFormat::None)
 									{
-										const FString ReplacedImageFormatMsg = FString::Printf(TEXT("In object [%s] the unsupported image format %d is used, IF_RGBA_UBYTE will be used instead."), *GenerationContext.Object->GetName(), UnrealTargetPlatformFormatAlpha);
+										const FString ReplacedImageFormatMsg = FString::Printf(TEXT("In object [%s] the unsupported image format %d is used, RGBA_UByte will be used instead."), *GenerationContext.GetObjectName(), UnrealTargetPlatformFormatAlpha);
 										const FText ReplacedImageFormatText = FText::FromString(ReplacedImageFormatMsg);
 										GenerationContext.Log(ReplacedImageFormatText, Node, EMessageSeverity::Info);
 										UE_LOG(LogMutable, Log, TEXT("%s"), *ReplacedImageFormatMsg);
-										MutableFormatIfAlpha = mu::EImageFormat::IF_RGBA_UBYTE;
+										MutableFormatIfAlpha = mu::EImageFormat::RGBA_UByte;
 									}
 
-									FormatImage->SetFormat(MutableFormat, MutableFormatIfAlpha);
+									FormatImage->Format = MutableFormat;
+									FormatImage->FormatIfAlpha = MutableFormatIfAlpha;
 								}
 							}
 
@@ -832,30 +686,25 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 							UVLayout = TypedNodeMat->GetImageUVLayout(ImageIndex);;
 						}
 						SurfNode->Images[ImageIndex].LayoutIndex = UVLayout;
-						SurfNode->Images[ImageIndex].MaterialName = TypedNodeMat->GetMaterial()->GetName();
+						SurfNode->Images[ImageIndex].MaterialName = Material->GetName();
 						SurfNode->Images[ImageIndex].MaterialParameterName = ImageName;
 
 						if (bShareProjectionTexturesBetweenLODs && bIsGroupProjectorImage)
 						{
 							// Add to the GroupProjectorLODCache to potentially reuse this projection texture in higher LODs
-							ensure(LOD == GenerationContext.FirstLODAvailable);
-							float* AlternateProjectionResFactor = TextureNameToProjectionResFactor.Find(ImageName);
+							ensure(LOD == GenerationContext.FirstLODAvailable[GenerationContext.CurrentMeshComponent]);
 							GenerationContext.GroupProjectorLODCache.Add(MaterialImageId,
-								FGroupProjectorImageInfo(ImageNode, ImageName, ImageName, TypedNodeMat,
-									AlternateProjectionResFactor ? *AlternateProjectionResFactor : 0.f, AlternateResStateName, SurfNode, UVLayout));
+								FGroupProjectorImageInfo(ImageNode, ImageName, ImageName, TypedNodeMat, SurfNode, UVLayout));
 						}
 					}
 				}
 				else
 				{
-					ensure(LOD > GenerationContext.FirstLODAvailable);
+					ensure(LOD > GenerationContext.FirstLODAvailable[GenerationContext.CurrentMeshComponent]);
 					check(ProjectorInfo->SurfNode->Images[ImageIndex].Image == ProjectorInfo->ImageNode);
 					SurfNode->Images[ImageIndex].Image = ProjectorInfo->ImageNode;
 					SurfNode->Images[ImageIndex].Name = ProjectorInfo->TextureName;
 					SurfNode->Images[ImageIndex].LayoutIndex = ProjectorInfo->UVLayout;
-
-					TextureNameToProjectionResFactor.Add(ProjectorInfo->RealTextureName, ProjectorInfo->AlternateProjectionResolutionFactor);
-					AlternateResStateName = ProjectorInfo->AlternateResStateName;
 				}
 			}
 		}
@@ -869,6 +718,9 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 
 			FString VectorName = TypedNodeMat->GetParameterName(EMaterialParameterType::Vector, VectorIndex).ToString();
 			FNodeMaterialParameterId VectorId = TypedNodeMat->GetParameterId(EMaterialParameterType::Vector, VectorIndex);
+
+			GenerationContext.CurrentMaterialTableParameter = VectorName;
+			GenerationContext.CurrentMaterialTableParameterId = VectorId.ParameterId.ToString();
 
 			if (bVectorPinConnected)
 			{				
@@ -898,11 +750,14 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 			FString ScalarName = TypedNodeMat->GetParameterName(EMaterialParameterType::Scalar, ScalarIndex).ToString();
 			FNodeMaterialParameterId ScalarId = TypedNodeMat->GetParameterId(EMaterialParameterType::Scalar, ScalarIndex);
 
+			GenerationContext.CurrentMaterialTableParameter = ScalarName;
+			GenerationContext.CurrentMaterialTableParameterId = ScalarId.ParameterId.ToString();
+
 			if (bScalarPinConnected)
 			{
 				if (const UEdGraphPin* ConnectedPin = FollowInputPin(*ScalarPin))
 				{
-					mu::NodeScalarPtr ScalarNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+					mu::Ptr<mu::NodeScalar> ScalarNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 
 					// Encoding material layer in mutable name
 					if (const int32 LayerIndex = TypedNodeMat->GetParameterLayerIndex(EMaterialParameterType::Scalar, ScalarIndex); LayerIndex != INDEX_NONE)
@@ -922,6 +777,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 			SurfNode->Scalars.SetNum(NumScalar + 1);
 
 			const UEdGraphPin* MaterialPin = TypedNodeMat->GetMaterialAssetPin();
+			check(MaterialPin);
 
 			//Encoding name for material material id parameter
 			FString MaterialName = "__MutableMaterialId";
@@ -929,9 +785,15 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 			if (bTableMaterialPinLinked)
 			{
 				if (const UEdGraphPin* ConnectedPin = FollowInputPin(*MaterialPin))
-				{
+				{					
+					// The 'None' option will use the CurrentReferencedMaterialIndex.
+					check(GenerationContext.CurrentReferencedMaterialIndex != INDEX_NONE);
+					
+					// Adding pin ID to support multiple material columns
+					MaterialName += MaterialPin->PinId.ToString();
+
 					GenerationContext.CurrentMaterialTableParameterId = MaterialName;
-					mu::NodeScalarPtr ScalarNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+					mu::Ptr<mu::NodeScalar> ScalarNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 
 					SurfNode->Scalars[MaterialIndex].Scalar = ScalarNode;
 					SurfNode->Scalars[MaterialIndex].Name = MaterialName;
@@ -939,82 +801,20 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 			}
 			else
 			{
-				mu::NodeScalarConstantPtr ScalarNode = new mu::NodeScalarConstant();
-				ScalarNode->SetValue(ReferencedMaterialsIndex);
+				mu::Ptr<mu::NodeScalarConstant> ScalarNode = new mu::NodeScalarConstant();
+				ScalarNode->Value = GenerationContext.CurrentReferencedMaterialIndex;
 
 				SurfNode->Scalars[MaterialIndex].Scalar = ScalarNode;
 				SurfNode->Scalars[MaterialIndex].Name = MaterialName;
 			}
 		}
-		
 
-		if (const TArray<FString>* EnableTags = TypedNodeMat->GetEnableTags())
+		for (const FString& Tag : TypedNodeMat->GetEnableTags(&GenerationContext.MacroNodesStack))
 		{
-			for (const FString& Tag : *EnableTags)
-			{
-				SurfNode->Tags.AddUnique(Tag);
-			}
-
-			SurfNode->Tags.AddUnique( TypedNodeMat->GetInternalTag() );
+			SurfNode->Tags.AddUnique(Tag);
 		}
 
-		// If an alternate resolution for a particular state is present, clone the surface node, add the image resizing and inject the surface variation node
-		if (TextureNameToProjectionResFactor.Num() > 0 && !AlternateResStateName.IsEmpty())
-		{
-			mu::Ptr<mu::NodeSurfaceNew> SurfNode2 = new mu::NodeSurfaceNew;
-
-			SurfNode2->ExternalId = SurfaceMetadataUniqueHash;
-
-			SurfNode2->Mesh = SurfNode->Mesh;
-			SurfNode2->Tags = SurfNode->Tags;
-			SurfNode2->Vectors = SurfNode->Vectors;
-			SurfNode2->Scalars = SurfNode->Scalars;
-			SurfNode2->Strings = SurfNode->Strings;
-			SurfNode2->Images = SurfNode->Images;
-
-			for (int32 ImageIndex = 0; ImageIndex < SurfNode2->Images.Num(); ++ImageIndex)
-			{
-				const FString ImageName = TypedNodeMat->GetParameterName(EMaterialParameterType::Texture, ImageIndex).ToString();
-				if (float* ResolutionFactor = TextureNameToProjectionResFactor.Find(ImageName))
-				{
-					FString MaterialImageId = FGroupProjectorImageInfo::GenerateId(TypedNodeMat, ImageIndex);
-					FGroupProjectorImageInfo* ProjectorInfo = GenerationContext.GroupProjectorLODCache.Find(MaterialImageId);
-
-					if (!ProjectorInfo || !ProjectorInfo->bIsAlternateResolutionResized)
-					{
-						mu::NodeImageResizePtr NodeImageResize = new mu::NodeImageResize;
-						NodeImageResize->SetRelative(true);
-						NodeImageResize->SetSize(*ResolutionFactor, *ResolutionFactor);
-						NodeImageResize->SetBase(SurfNode2->Images[ImageIndex].Image);
-
-						SurfNode2->Images[ImageIndex].Image = NodeImageResize;
-
-						if (ProjectorInfo)
-						{
-							ensure(LOD == GenerationContext.FirstLODAvailable);
-							ProjectorInfo->ImageResizeNode = NodeImageResize;
-							ProjectorInfo->bIsAlternateResolutionResized = true;
-						}
-					}
-					else
-					{
-						ensure(LOD > GenerationContext.FirstLODAvailable);
-						check(ProjectorInfo->bIsAlternateResolutionResized);
-						SurfNode2->Images[ImageIndex].Image = ProjectorInfo->ImageResizeNode;
-					}
-				}
-			}
-
-			mu::Ptr<mu::NodeSurfaceVariation> SurfaceVariation = new mu::NodeSurfaceVariation;
-			SurfaceVariation->Type = mu::NodeSurfaceVariation::VariationType::State;
-			SurfaceVariation->Variations.SetNum(1);
-			SurfaceVariation->Variations[0].Tag = AlternateResStateName;
-
-			SurfaceVariation->DefaultSurfaces.Add(SurfNode);
-			SurfaceVariation->Variations[0].Surfaces.Add(SurfNode2);
-
-			Result = SurfaceVariation;
-		}
+		SurfNode->Tags.AddUnique( TypedNodeMat->GetInternalTag() );
 	}
 
 	else if (const UCustomizableObjectNodeMaterialVariation* TypedNodeVar = Cast<UCustomizableObjectNodeMaterialVariation>(Node))
@@ -1055,7 +855,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 
 			if (UEdGraphPin* VariationPin = TypedNodeVar->VariationPin(VariationIndex))
 			{
-				SurfNode->Variations[VariationIndex].Tag = TypedNodeVar->GetVariation(VariationIndex).Tag;
+				SurfNode->Variations[VariationIndex].Tag = TypedNodeVar->GetVariationTag(VariationIndex, &GenerationContext.MacroNodesStack);
 				for (const UEdGraphPin* ConnectedPin : FollowInputPinArray(*VariationPin))
 				{
 					// Is it a modifier?
@@ -1083,7 +883,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 			// Check Switch Parameter arity preconditions.
 			if (const UEdGraphPin* EnumPin = FollowInputPin(*SwitchParameter))
 			{
-				mu::NodeScalarPtr SwitchParam = GenerateMutableSourceFloat(EnumPin, GenerationContext);
+				mu::Ptr<mu::NodeScalar> SwitchParam = GenerateMutableSourceFloat(EnumPin, GenerationContext);
 
 				// Switch Param not generated
 				if (!SwitchParam)
@@ -1109,7 +909,7 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 				const int32 NumSwitchOptions = TypedNodeSwitch->GetNumElements();
 
 				mu::NodeScalarEnumParameter* EnumParameter = static_cast<mu::NodeScalarEnumParameter*>(SwitchParam.get());
-				if (NumSwitchOptions != EnumParameter->GetValueCount())
+				if (NumSwitchOptions != EnumParameter->Options.Num())
 				{
 					const FText Message = LOCTEXT("MismatchedSwitch", "Switch enum and switch node have different number of options. Please refresh the switch node to make sure the outcomes are labeled properly.");
 					GenerationContext.Log(Message, Node);
@@ -1147,6 +947,18 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 		}(); // invoke lambda.
 	}
 
+	else if (const UCustomizableObjectNodeMacroInstance* TypedNodeMacro = Cast<UCustomizableObjectNodeMacroInstance>(Node))
+	{
+		bCacheNode = false;
+		Result = GenerateMutableSourceMacro<mu::NodeSurface>(*Pin, GenerationContext, GenerateMutableSourceSurface);
+	}
+
+	else if (const UCustomizableObjectNodeTunnel* TypedNodeTunnel = Cast<UCustomizableObjectNodeTunnel>(Node))
+	{
+		bCacheNode = false;
+		Result = GenerateMutableSourceMacro<mu::NodeSurface>(*Pin, GenerationContext, GenerateMutableSourceSurface);
+	}
+
 	else
 	{
 		GenerationContext.Log(LOCTEXT("UnimplementedNode", "Node type not implemented yet."), Node);
@@ -1158,8 +970,11 @@ mu::Ptr<mu::NodeSurface> GenerateMutableSourceSurface(const UEdGraphPin * Pin, F
 		Result->SetMessageContext(Node);
 	}
 
-	GenerationContext.Generated.Add(Key, FGeneratedData(Node, Result));
-	GenerationContext.GeneratedNodes.Add(Node);
+	if (bCacheNode)
+	{
+		GenerationContext.Generated.Add(Key, FGeneratedData(Node, Result));
+		GenerationContext.GeneratedNodes.Add(Node);
+	}
 
 	return Result;
 }

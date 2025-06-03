@@ -6,15 +6,18 @@
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "NiagaraCompilationTasks.h"
 #include "NiagaraEditorModule.h"
+#include "NiagaraNodeEmitter.h"
+#include "NiagaraScriptSource.h"
 #include "NiagaraShaderType.h"
+#include "Misc/ScopeRWLock.h"
 #include "ProfilingDebugging/CookStats.h"
+#include "ShaderCompiler.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/UObjectThreadContext.h"
-#include "Misc/ScopeRWLock.h"
 
 #define LOCTEXT_NAMESPACE "NiagaraCompilationManager"
 
-static int GNiagaraCompilationMaxActiveTaskCount = 16;
+static int GNiagaraCompilationMaxActiveTaskCount = 48;
 static FAutoConsoleVariableRef CVarNiagaraCompilationMaxActiveTaskCount(
 	TEXT("fx.Niagara.Compilation.MaxActiveTaskCount"),
 	GNiagaraCompilationMaxActiveTaskCount,
@@ -102,11 +105,54 @@ FNiagaraShaderMapId BuildShaderMapId(FNiagaraShaderType* ShaderType, const ITarg
 	return ShaderMapId;
 }
 
-void EnsureTargetPlatformsLoaded(const FNiagaraSystemCompilationTask& CompilationTask)
+void EnsureGlobalsInitialized(const FNiagaraSystemCompilationTask& CompilationTask)
 {
 	// in order to work around the fact that the target platform API is not thread safe we need to make sure that the target platform and the
 	// various shader formats it handles has been initialized
 	GetTargetPlatformManagerRef().ShaderFormatVersion(TEXT("VVM_1_0"));
+
+	// additionally, make sure that some shader compiler internals are also initialized appropriately
+	GShaderCompilingManager->GetAbsoluteShaderDebugInfoDirectory();
+}
+
+void SyncEmitterEnabledState(UNiagaraSystem* System)
+{
+	if (!System)
+	{
+		return;
+	}
+
+	// use the system scripts to find the appropriate emitter nodes to synchronize
+	TArray<UNiagaraNodeEmitter*> EmitterNodes;
+
+	constexpr int32 ExpectedNodesPerEmitter = 2; // spawn + update script
+	EmitterNodes.Reserve(ExpectedNodesPerEmitter * System->GetEmitterHandles().Num());
+
+	for (UNiagaraScript* SystemScript : { System->GetSystemSpawnScript(), System->GetSystemUpdateScript() })
+	{
+		FVersionedNiagaraScriptData* ScriptData = SystemScript ? SystemScript->GetLatestScriptData() : nullptr;
+		if (UNiagaraScriptSource* ScriptSource = Cast<UNiagaraScriptSource>(ScriptData ? ScriptData->GetSource() : nullptr))
+		{
+			if (ScriptSource->NodeGraph)
+			{
+				TArray<UNiagaraNodeEmitter*> GraphEmitterNodes;
+				ScriptSource->NodeGraph->GetNodesOfClass(GraphEmitterNodes);
+
+				for (UNiagaraNodeEmitter* GraphEmitterNode : GraphEmitterNodes)
+				{
+					if (GraphEmitterNode)
+					{
+						EmitterNodes.AddUnique(GraphEmitterNode);
+					}
+				}
+			}
+		}
+	}
+
+	for (UNiagaraNodeEmitter* EmitterNode : EmitterNodes)
+	{
+		EmitterNode->SyncEnabledState();
+	}
 }
 
 };
@@ -129,7 +175,12 @@ FTextFormat FNiagaraSystemCompilingManager::GetAssetNameFormat() const
 
 TArrayView<FName> FNiagaraSystemCompilingManager::GetDependentTypeNames() const
 {
-	return {};
+	static FName DependentTypeNames[] =
+	{
+		FShaderCompilingManager::GetStaticAssetTypeName(),
+	};
+
+	return TArrayView<FName>(DependentTypeNames);
 }
 
 int32 FNiagaraSystemCompilingManager::GetNumRemainingAssets() const
@@ -158,7 +209,7 @@ void FNiagaraSystemCompilingManager::FinishCompilationForObjects(TArrayView<UObj
 	{
 		if (UNiagaraSystem* Asset = Cast<UNiagaraSystem>(Iter))
 		{
-			Asset->WaitForCompilationComplete(true);
+			Asset->WaitForCompilationComplete_SkipPendingOnDemand(true);
 		}
 	}
 }
@@ -386,6 +437,12 @@ FNiagaraCompilationTaskHandle FNiagaraSystemCompilingManager::AddSystem(UNiagara
 		bool bRequiresCompilation = false;
 	};
 
+	// before we evaluate the system and it's scripts we need to do a quick validation check on the NiagaraEmitterNodes.  This is done in the original
+	// compilation mode during PrecompileDuplicate, and while not strictly part of the compilation mode we need to be sure to correct any emitters that
+	// are incorrectly disabled.  There's likely a bug somewhere else that is resulting in some nodes sometimes getting stuck in the disabled mode, but
+	// this is the best way we have to clean that up for now.
+	NiagaraSystemCompilingManagerImpl::SyncEmitterEnabledState(System);
+
 	TArray<FPlatformFeatureLevelPair> FeatureLevels;
 	FindOrAddFeatureLevels(CompileOptions, FeatureLevels);
 
@@ -464,7 +521,7 @@ FNiagaraCompilationTaskHandle FNiagaraSystemCompilingManager::AddSystem(UNiagara
 			QueuedRequests.Add(RequestHandle);
 			CompilationTask = SystemRequestMap.Add(
 				RequestHandle,
-				MakeShared<FNiagaraSystemCompilationTask, ESPMode::ThreadSafe>(RequestHandle, System));
+				MakeShared<FNiagaraSystemCompilationTask, ESPMode::ThreadSafe>(RequestHandle, System, CompileOptions.RIParamMode));
 		}
 
 		CompilationTask->PrepareStartTime = FPlatformTime::Seconds();
@@ -481,7 +538,7 @@ FNiagaraCompilationTaskHandle FNiagaraSystemCompilingManager::AddSystem(UNiagara
 			CompilationTask->AddScript(ScriptToCompile.EmitterIndex, ScriptToCompile.Script, ScriptToCompile.CompileId, ScriptToCompile.bRequiresCompilation, ScriptToCompile.ShaderRequests);
 		}
 
-		NiagaraSystemCompilingManagerImpl::EnsureTargetPlatformsLoaded(*CompilationTask);
+		NiagaraSystemCompilingManagerImpl::EnsureGlobalsInitialized(*CompilationTask);
 
 		CompilationTask->QueueStartTime = FPlatformTime::Seconds();
 	}
@@ -540,6 +597,12 @@ void FNiagaraSystemCompilingManager::AbortSystemCompile(FNiagaraCompilationTaskH
 	}
 }
 
+void FNiagaraSystemCompilingManager::AdvanceAsyncTasks()
+{
+	GShaderCompilingManager->ProcessAsyncResults(true /*TimeSlice*/, false /*BlockOnGlobalShaderCompletion*/);
+	ProcessAsyncTasks(true /*bLimitExecutionTime*/);
+}
+
 void FNiagaraSystemCompilingManager::QueueGameThreadFunction(FGameThreadFunction GameThreadTask)
 {
 	FWriteScopeLock Write(GameThreadFunctionLock);
@@ -552,8 +615,30 @@ bool FNiagaraSystemCompilingManager::ConditionalLaunchTask()
 	{
 		FReadScopeLock Read(QueueLock);
 
-		if (QueuedRequests.IsEmpty() || ActiveTasks.Num() >= GNiagaraCompilationMaxActiveTaskCount)
+		const int32 ActiveRequestCount = ActiveTasks.Num();
+		const int32 QueuedRequestCount = QueuedRequests.Num();
+
+		if (QueuedRequestCount == 0)
 		{
+			return false;
+		}
+		else if (ActiveRequestCount >= GNiagaraCompilationMaxActiveTaskCount)
+		{
+			PeakPendingTaskCount = FMath::Max(PeakPendingTaskCount, QueuedRequestCount);
+
+			if (PeakPendingTaskCount > PeakReportedPendingTaskCount)
+			{
+				constexpr double MinTimeBetweenReports = 5.0;
+				const double CurrentTime = FPlatformTime::Seconds();
+				if (CurrentTime - LastTaskCountReportTime >= MinTimeBetweenReports)
+				{
+					PeakReportedPendingTaskCount = PeakPendingTaskCount;
+					LastTaskCountReportTime = CurrentTime;
+
+					UE_LOG(LogNiagaraEditor, Display, TEXT("Wanted to launch a task, but there's already %d active tasks - keeping %d requests queued. Consider increasing fx.Niagara.Compilation.MaxActiveTaskCount which is currently %d"),
+						ActiveRequestCount, PeakPendingTaskCount, GNiagaraCompilationMaxActiveTaskCount);
+				}
+			}
 			return false;
 		}
 	}
@@ -633,11 +718,6 @@ FNiagaraCompilationTaskHandle FNiagaraEditorModule::RequestCompileSystem(UNiagar
 	ParameterCollectionAssetCache.RefreshCache(!FUObjectThreadContext::Get().IsRoutingPostLoad /*bAllowLoading*/);
 	const TArray<TWeakObjectPtr<UNiagaraParameterCollection>>& Collections = ParameterCollectionAssetCache.Get();
 	CompileOptions.ParameterCollections = ParameterCollectionAssetCache.Get();
-
-	// the issue here is that we aren't strictly allowed to call ComputeVMCompilationId on the worker threads which leaves us in a
-	// state where we could have broken RI parameters.  We ensure that the RI parameters are up to date before we begin.  This is a
-	// costly operation, but sadly seems necessary for some content.
-	System->PrepareRapidIterationParametersForCompilation();
 
 	return FNiagaraSystemCompilingManager::Get().AddSystem(System, CompileOptions);
 }

@@ -14,15 +14,8 @@
 #include "NiagaraScalabilityState.h"
 #include "NiagaraTickBehaviorEnum.h"
 #include "NiagaraTypes.h"
+#include "NiagaraTypeRegistry.h"
 #include "NiagaraCore.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Engine/BlueprintGeneratedClass.h"
-#include "Engine/TextureRenderTarget2D.h"
-#include "NiagaraCompileHashVisitor.h"
-#include "RHIDefinitions.h"
-#endif
-
 #include "Templates/RefCounting.h"
 
 #include "NiagaraCommon.generated.h"
@@ -54,6 +47,9 @@ using FNiagaraShaderMapRef = TRefCountPtr<FNiagaraShaderMap>;
 #define NIAGARA_MEMORY_TRACKING	!UE_BUILD_SHIPPING
 
 #define NIAGARA_SYSTEM_CAPTURE (!UE_BUILD_SHIPPING || WITH_EDITORONLY_DATA)
+
+#define NIAGARA_VERBOSE_LOGGING_ENABLED (!NO_LOGGING && !UE_BUILD_SHIPPING)
+
 
 #ifndef NIAGARA_COMPUTEDEBUG_ENABLED
 	#define NIAGARA_COMPUTEDEBUG_ENABLED WITH_EDITOR
@@ -229,6 +225,19 @@ enum class ENiagaraInputNodeUsage : uint8
 	SystemConstant,
 	TranslatorConstant,
 	RapidIterationParameter
+};
+
+UENUM()
+enum class ENiagaraInterpolatedSpawnMode : uint8
+{
+	/** This mode does no interpolation and skips the update script on the first frame for newly spawned particles. This means it has better performance, but can lead to visual pops when the update scripts needs to scale things like size or color. */
+	NoInterpolation = 0,
+	
+	/** This mode runs both the spawn and update script, but without any value interpolation for particles. */
+	RunUpdateScript,
+	
+	/** This mode runs both the spawn and update script and performs a partial update at spawn time. This adds some performance overhead, but will produce much smoother spawning for high spawn rates, erratic frame rates and fast moving emitters. */
+	Interpolation
 };
 
 /**
@@ -1033,12 +1042,13 @@ struct FNiagaraSystemUpdateContext
 {
 	GENERATED_BODY()
 
-	FNiagaraSystemUpdateContext(const UNiagaraSystem* System, bool bReInit, bool bInDestroyOnAdd = false, bool bInOnlyActive = false, bool bInDestroySystemSim = true) :bDestroyOnAdd(bInDestroyOnAdd), bOnlyActive(bInOnlyActive), bDestroySystemSim(bInDestroySystemSim) { Add(System, bReInit); }
-#if WITH_EDITORONLY_DATA
-	FNiagaraSystemUpdateContext(const FVersionedNiagaraEmitter& Emitter, bool bReInit, bool bInDestroyOnAdd = false, bool bInOnlyActive = false, bool bInDestroySystemSim = true) :bDestroyOnAdd(bInDestroyOnAdd), bOnlyActive(bInOnlyActive), bDestroySystemSim(bInDestroySystemSim) { Add(Emitter, bReInit); }
-	FNiagaraSystemUpdateContext(const UNiagaraScript* Script, bool bReInit, bool bInDestroyOnAdd = false, bool bInOnlyActive = false, bool bInDestroySystemSim = true) :bDestroyOnAdd(bInDestroyOnAdd), bOnlyActive(bInOnlyActive), bDestroySystemSim(bInDestroySystemSim) { Add(Script, bReInit); }
-	FNiagaraSystemUpdateContext(const UNiagaraParameterCollection* Collection, bool bReInit, bool bInDestroyOnAdd = false, bool bInOnlyActive = false, bool bInDestroySystemSim = true) :bDestroyOnAdd(bInDestroyOnAdd), bOnlyActive(bInOnlyActive), bDestroySystemSim(bInDestroySystemSim) { Add(Collection, bReInit); }
-#endif
+	template <typename AddableType> // Must be handled by Add function
+	FNiagaraSystemUpdateContext(AddableType&& Addable, bool bReInit,
+		bool bInDestroyOnAdd = false, bool bInOnlyActive = false, bool bInDestroySystemSim = true)
+		: bDestroyOnAdd(bInDestroyOnAdd), bOnlyActive(bInOnlyActive), bDestroySystemSim(bInDestroySystemSim)
+	{
+		Add(Forward<AddableType>(Addable), bReInit);
+	}
 	FNiagaraSystemUpdateContext() :bDestroyOnAdd(false), bOnlyActive(false), bDestroySystemSim(true) { }
 	FNiagaraSystemUpdateContext(FNiagaraSystemUpdateContext& Other) = delete;
 
@@ -1067,7 +1077,9 @@ struct FNiagaraSystemUpdateContext
 	FCustomWorkDelegate& GetPostWork() { return PostWork; }
 
 private:
-	NIAGARA_API void AddInternal(class UNiagaraComponent* Comp, bool bReInit, bool bAllowDestroySystemSim);
+	template <typename SystemMatchesFunc>
+	void AddComponentsWithMatchingSystem(bool bReinit, SystemMatchesFunc&& SystemMatches);
+	void AddInternal(class UNiagaraComponent* Comp, bool bReInit, bool bAllowDestroySystemSim);
 
 	UPROPERTY(transient)
 	TArray<TObjectPtr<UNiagaraComponent>> ComponentsToReset;
@@ -1447,7 +1459,9 @@ struct FNiagaraAliasContext
 		/** Rapid iteration parameters will be from an emitter or particle script. */
 		EmitterOrParticleScript,
 		/** Rapid iteration parameters will not be handled. NOTE: Using this mode will cause an assert if the context is used with a rapid iteration parameter constant name. */
-		None
+		None,
+		/** Special case of evaluating static variables which can include variables from both system scripts and particle/emitter scripts */
+		StaticVariables,
 	};
 
 	FNiagaraAliasContext(ERapidIterationParameterMode InRapidIterationParameterMode = ERapidIterationParameterMode::None)
@@ -1483,6 +1497,7 @@ struct FNiagaraAliasContext
 	NIAGARA_API FNiagaraAliasContext& ChangeStackContext(const FString& InStackContextName);
 
 	ERapidIterationParameterMode GetRapidIterationParameterMode() const { return RapidIterationParameterMode; }
+	NIAGARA_API FNiagaraAliasContext& ChangeRapidIterationParameterMode(ERapidIterationParameterMode InMode);
 
 	const TOptional<FString>& GetEmitterName() const { return EmitterName; }
 	const TOptional<TPair<FString, FString>>& GetEmitterMapping() const { return EmitterMapping; }
@@ -1528,10 +1543,10 @@ namespace FNiagaraUtilities
 	}
 
 	// When enabled log more information for the end user
-#if NO_LOGGING
-	inline bool LogVerboseWarnings() { return false; }
-#else
+#if NIAGARA_VERBOSE_LOGGING_ENABLED
 	bool LogVerboseWarnings();
+#else
+	constexpr bool LogVerboseWarnings() { return false; }
 #endif
 
 	// Whether GPU particles are currently allowed. Could change depending on config and runtime switches.

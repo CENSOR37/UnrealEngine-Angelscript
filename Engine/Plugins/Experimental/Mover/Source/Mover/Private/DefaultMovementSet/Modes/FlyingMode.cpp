@@ -2,6 +2,8 @@
 
 #include "DefaultMovementSet/Modes/FlyingMode.h"
 #include "MoveLibrary/AirMovementUtils.h"
+#include "MoveLibrary/FloorQueryUtils.h"
+#include "MoveLibrary/GroundMovementUtils.h"
 #include "MoveLibrary/MovementUtils.h"
 #include "MoverComponent.h"
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
@@ -16,7 +18,7 @@ UFlyingMode::UFlyingMode(const FObjectInitializer& ObjectInitializer)
 	GameplayTags.AddTag(Mover_IsFlying);
 }
 
-void UFlyingMode::OnGenerateMove(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
+void UFlyingMode::GenerateMove_Implementation(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
 {
 	const UMoverComponent* MoverComp = GetMoverComponent();
 	const FCharacterDefaultInputs* CharacterInputs = StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
@@ -34,7 +36,7 @@ void UFlyingMode::OnGenerateMove(const FMoverTickStartData& StartState, const FM
 	}
 	else
 	{
-		Params.MoveInputType = EMoveInputType::Invalid;
+		Params.MoveInputType = EMoveInputType::None;
 		Params.MoveInput = FVector::ZeroVector;
 	}
 
@@ -48,6 +50,8 @@ void UFlyingMode::OnGenerateMove(const FMoverTickStartData& StartState, const FM
 	{
 		IntendedOrientation_WorldSpace = CharacterInputs->GetOrientationIntentDir_WorldSpace().ToOrientationRotator();
 	}
+
+	IntendedOrientation_WorldSpace = UMovementUtils::ApplyGravityToOrientationIntent(IntendedOrientation_WorldSpace, MoverComp->GetWorldToGravityTransform(), CommonLegacySettings->bShouldRemainVertical);
 	
 	Params.OrientationIntent = IntendedOrientation_WorldSpace;
 	Params.PriorVelocity = StartingSyncState->GetVelocity_WorldSpace();
@@ -58,16 +62,23 @@ void UFlyingMode::OnGenerateMove(const FMoverTickStartData& StartState, const FM
 	Params.Acceleration = CommonLegacySettings->Acceleration;
 	Params.Deceleration = CommonLegacySettings->Deceleration;
 	Params.DeltaSeconds = DeltaSeconds;
+	Params.WorldToGravityQuat = MoverComp->GetWorldToGravityTransform();
+	Params.bUseAccelerationForVelocityMove = CommonLegacySettings->bUseAccelerationForVelocityMove;
 	
 	OutProposedMove = UAirMovementUtils::ComputeControlledFreeMove(Params);
 }
 
-void UFlyingMode::OnSimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
+void UFlyingMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
-	const UMoverComponent* MoverComp = GetMoverComponent();
+	UMoverComponent* MoverComp = GetMoverComponent();
 	const FMoverTickStartData& StartState = Params.StartState;
 	USceneComponent* UpdatedComponent = Params.MovingComps.UpdatedComponent.Get();
 	FProposedMove ProposedMove = Params.ProposedMove;
+
+	if (!UpdatedComponent)
+	{
+		return;
+	}
 
 	const FCharacterDefaultInputs* CharacterInputs = StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
 	const FMoverDefaultSyncState* StartingSyncState = StartState.SyncState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>();
@@ -101,21 +112,39 @@ void UFlyingMode::OnSimulationTick(const FSimulationTickParams& Params, FMoverTi
 	}
 	
 	FVector MoveDelta = ProposedMove.LinearVelocity * DeltaSeconds;
-	const FQuat OrientQuat = TargetOrient.Quaternion();
+
+	FQuat TargetOrientQuat = TargetOrient.Quaternion();
+	if (CommonLegacySettings->bShouldRemainVertical)
+	{
+		TargetOrientQuat = FRotationMatrix::MakeFromZX(MoverComp->GetUpDirection(), TargetOrientQuat.GetForwardVector()).ToQuat();
+	}
+
 	FHitResult Hit(1.f);
 
 	if (!MoveDelta.IsNearlyZero() || bIsOrientationChanging)
 	{
-		UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, MoveDelta, OrientQuat, true, Hit, ETeleportType::None, MoveRecord);
+		UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, MoveDelta, TargetOrientQuat, true, Hit, ETeleportType::None, MoveRecord);
 	}
 
 	if (Hit.IsValidBlockingHit())
 	{
-		UMoverComponent* MoverComponent = GetMoverComponent();
 		FMoverOnImpactParams ImpactParams(DefaultModeNames::Flying, Hit, MoveDelta);
-		MoverComponent->HandleImpact(ImpactParams);
+		MoverComp->HandleImpact(ImpactParams);
+
 		// Try to slide the remaining distance along the surface.
-		UMovementUtils::TryMoveToSlideAlongSurface(FMovingComponentSet(MoverComponent), MoveDelta, 1.f - Hit.Time, OrientQuat, Hit.Normal, Hit, true, MoveRecord);
+		UMovementUtils::TryMoveToSlideAlongSurface(FMovingComponentSet(MoverComp), MoveDelta, 1.f - Hit.Time, TargetOrientQuat, Hit.Normal, Hit, true, MoveRecord);
+	}
+
+	if (bRespectDistanceOverWalkableSurfaces)
+	{
+		// If we are very close to a walkable surface, make sure we maintain a small gap over it
+		FFloorCheckResult FloorUnderActor;
+		UFloorQueryUtils::FindFloor(Params.MovingComps, CommonLegacySettings->FloorSweepDistance, CommonLegacySettings->MaxWalkSlopeCosine, UpdatedComponent->GetComponentLocation(), OUT FloorUnderActor);
+
+		if (FloorUnderActor.IsWalkableFloor())
+		{
+			UGroundMovementUtils::TryMoveToAdjustHeightAboveFloor(MoverComp, FloorUnderActor, CommonLegacySettings->MaxWalkSlopeCosine, MoveRecord);
+		}
 	}
 
 	CaptureFinalState(UpdatedComponent, MoveRecord, *StartingSyncState, OutputSyncState, DeltaSeconds);

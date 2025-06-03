@@ -79,7 +79,7 @@ void FFunctionalTestingModule::OnGetAssetTagsForWorld(const UWorld* World, FAsse
 		if (!FunctionalTest->IsPackageExternal())
 		{
 			// Only include enabled tests in the list of functional tests to run.
-			if (FunctionalTest->IsEnabled())
+			if (FunctionalTest->IsEnabledInWorld(World))
 			{
 				TArray<FString>& TestNames = IsEditorOnlyObject(FunctionalTest) ? TestNamesEditor : TestNamesRuntime;
 				TestNames.Add(FString::Printf(TEXT("%s|%s|%s;"), *FunctionalTest->GetActorLabel(), *FunctionalTest->GetName(), *FunctionalTest->TestTags));
@@ -145,7 +145,7 @@ void FFunctionalTestingModule::GetMapTests(bool bEditorOnlyTests, TArray<FFuncti
 				FString MapAssetPath = MapAsset.GetObjectPathString();
 				FString MapPackageName = MapAsset.PackageName.ToString();
 				if (!IsDeveloperDirectoryIncluded && MapPackageName.Find(TEXT("/Game/Developers")) == 0) continue;
-				FString PartialSuiteName = MapPackageToAutomationPath(MapPackageName);
+				FString PartialSuiteName = MapPackageToAutomationPath(MapAsset);
 
 				TArray<FString> MapTests;
 				FAssetDataTagMapSharedView::FFindTagResult MapAssetNamesResult = MapAsset.TagsAndValues.FindTag(bEditorOnlyTests ? TEXT("TestNamesEditor") : TEXT("TestNames"));
@@ -279,13 +279,7 @@ UWorld* FFunctionalTestingModule::GetTestWorld()
 	}
 #endif
 
-	UWorld* TestWorld = GWorld;
-	if (GIsEditor)
-	{
-		UE_LOG(LogFunctionalTest, Warning, TEXT("Functional Test using GWorld.  Not correct for PIE"));
-	}
-
-	return TestWorld;
+	return GWorld;
 }
 
 void FFunctionalTestingModule::RunAllTestsOnMap(bool bClearLog, bool bRunLooped)

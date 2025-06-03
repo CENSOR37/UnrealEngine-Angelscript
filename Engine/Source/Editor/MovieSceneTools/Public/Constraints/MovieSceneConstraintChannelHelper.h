@@ -30,11 +30,29 @@ public:
 
 	FCompensationEvaluator(UTickableTransformConstraint* InConstraint);
 
-	void ComputeLocalTransforms(UWorld* InWorld, const TSharedPtr<ISequencer>& InSequencer, const TArray<FFrameNumber>& InFrames, const bool bToActive);
-	void ComputeLocalTransformsBeforeDeletion(UWorld* InWorld, const TSharedPtr<ISequencer>& InSequencer, const TArray<FFrameNumber>& InFrames);
+	struct FEvalParameters
+	{
+		FEvalParameters(const TSharedPtr<ISequencer>& InSequencer, const TArray<FFrameNumber>& InFrames)
+			: Sequencer(InSequencer.Get())
+			, Frames(InFrames)
+		{}
+
+		bool IsValid() const
+		{
+			return Sequencer && !Frames.IsEmpty();
+		}
+		
+		ISequencer* Sequencer = nullptr;
+		const TConstArrayView<const FFrameNumber> Frames;
+		bool bToActive = false;
+		bool bKeepCurrent = false;
+	};
+	
+	void ComputeLocalTransforms(UWorld* InWorld, const FEvalParameters& InEvalParams);
+	void ComputeLocalTransformsBeforeDeletion(UWorld* InWorld, const FEvalParameters& InEvalParams);
 	void ComputeCompensation(UWorld* InWorld, const TSharedPtr<ISequencer>& InSequencer, const FFrameNumber& InTime);
-	void ComputeLocalTransformsForBaking(UWorld* InWorld, const TSharedPtr<ISequencer>& InSequencer, const TArray<FFrameNumber>& InFrames);
-	void CacheTransforms(UWorld* InWorld, const TSharedPtr<ISequencer>& InSequencer, const TArray<FFrameNumber>& InFrames);
+	void ComputeLocalTransformsForBaking(UWorld* InWorld, const FEvalParameters& InEvalParams);
+	void CacheTransforms(UWorld* InWorld, const FEvalParameters& InEvalParams);
 	void ComputeCurrentTransforms(UWorld* InWorld);
 	
 private:
@@ -195,6 +213,9 @@ private:
 	
 	/** For the given handle create any movie scene binding for it based upon the current sequencer that's open*/
 	static void CreateBindingIDForHandle(const TSharedPtr<ISequencer>& InSequencer, UTransformableHandle* InHandle);
+
+	/** For the given handle, return true if a binding exists and if that binding represents a spawnable. */
+	static bool IsHandleSpawnable(const TSharedPtr<ISequencer>& InSequencer, const UTransformableHandle* InHandle);
 
 	/** Compensate scale keys when enabling/disabling scaling for parent constraints. */
 	static void CompensateScale(

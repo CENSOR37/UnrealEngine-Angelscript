@@ -6,11 +6,11 @@
 #include "Containers/ArrayView.h"
 #include "ContentBrowserDataMenuContexts.h"
 #include "ContentBrowserItem.h"
+#include "AssetViewContentSources.h"
 #include "Delegates/Delegate.h"
 #include "HAL/Platform.h"
 #include "Input/Reply.h"
 #include "Internationalization/Text.h"
-#include "SourcesData.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
 
@@ -22,6 +22,7 @@ class UToolMenu;
 
 enum class ECheckBoxState : uint8;
 enum class EContentBrowserViewContext : uint8;
+enum class EAssetAccessSpecifier : uint8;
 enum class EAssetViewCopyType;
 
 class FAssetContextMenu : public TSharedFromThis<FAssetContextMenu>
@@ -34,7 +35,7 @@ public:
 	void BindCommands(TSharedPtr< FUICommandList >& Commands);
 
 	/** Makes the context menu widget */
-	TSharedRef<SWidget> MakeContextMenu(TArrayView<const FContentBrowserItem> InSelectedItems, const FSourcesData& InSourcesData, TSharedPtr< FUICommandList > InCommandList);
+	TSharedRef<SWidget> MakeContextMenu(TArrayView<const FContentBrowserItem> InSelectedItems, const FAssetViewContentSources& InContentSources, TSharedPtr< FUICommandList > InCommandList);
 
 	/** Updates the list of currently selected items to those passed in */
 	void SetSelectedItems(TArrayView<const FContentBrowserItem> InSelectedItems);
@@ -113,7 +114,7 @@ private:
 	FText GetCopyTooltip(EAssetViewCopyType InCopyType) const;
 
 	/** Append information on the path for the Copy tooltip based on the current selection */
-	void AppendSelectionInformationForCopy(FString& OutTooltip, EAssetViewCopyType InCopyType) const;
+	FText GetSelectionInformationForCopy(EAssetViewCopyType InCopyType) const;
 
 	bool AddPublicStateMenuOptions(UToolMenu* Menu);
 
@@ -132,26 +133,26 @@ private:
 	/** Get tooltip for delete */
 	FText GetDeleteToolTip() const;
 
-	/** Handler for when "Public Asset" is toggled */
-	void ExecutePublicAssetToggle();
+	/** Try to get AssetAccessSpecifier for asset **/
+	bool GetAssetAccessSpecifierFromSelection(EAssetAccessSpecifier& OutAssetAccessSpecifier);
 
-	/** Handler to check to see if a Public Asset toggle is allowed */
-	bool CanExecutePublicAssetToggle();
+	/** Try to set AssetAccessSpecifier. Returns true if known to be modified. */
+	bool SetAssetAccessSpecifier(FAssetData& ItemAssetData, const EAssetAccessSpecifier InAssetAccessSpecifier, const bool bEmitEvent);
 
-	/** Handler for setting all selected assets to Public */
-	void ExecuteBulkSetPublicAsset();
+	/** Handler for when new AssetAccessSpecifier is chosen.  */
+	void ExecuteSetAssetAccessSpecifier(EAssetAccessSpecifier InAssetAccessSpecifier);
 
-	/** Handler for setting all selected assets to Private */
-	void ExecuteBulkUnsetPublicAsset();
+	/** Handler to check to see if can set to a specific AssetAccessSpecifier is allowed */
+	bool CanSetAssetAccessSpecifier(const EAssetAccessSpecifier InAssetAccessSpecifier) const;
 
-	/** Handler to check if all selected assets can have their Public state changed */
-	bool CanExecuteBulkSetPublicAsset();
+	/** Handler for setting all selected assets to a specific AssetAccessSpecifier */
+	void ExecuteBulkSetAssetAccessSpecifier(EAssetAccessSpecifier InAssetAccessSpecifier);
 
-	/** Handler for determining the selected asset's Public state */
-	bool IsSelectedAssetPublic();
+	/** Handler to check if all selected assets can have their AssetAccessSpecifier changed */
+	bool CanExecuteBulkSetAssetAccessSpecifier(EAssetAccessSpecifier InAssetAccessSpecifier);
 
-	/** Handler for determining the selected asset's Private state */
-	bool IsSelectedAssetPrivate();
+	/** Handler for determining the selected asset's AssetAccessSpecifier state */
+	bool IsSelectedAssetAccessSpecifier(EAssetAccessSpecifier InAssetAccessSpecifier);
 
 	/** Handler for CopyFilePath */
 	void ExecuteCopyFilePath();
@@ -178,7 +179,7 @@ private:
 	TArray<FContentBrowserItem> SelectedFiles;
 	TArray<FContentBrowserItem> SelectedFolders;
 
-	FSourcesData SourcesData;
+	FAssetViewContentSources ContentSources;
 
 	/** The asset view this context menu is a part of */
 	TWeakPtr<SAssetView> AssetView;
@@ -190,6 +191,12 @@ private:
 
 	/** Cached CanExecute vars */
 	bool bCanExecuteFindInExplorer = false;
-	bool bCanExecutePublicAssetToggle = false;
+
+	bool bCanExecuteSetPublicAsset = false;
+	bool bCanExecuteSetEpicInternalAsset = false;
+	bool bCanExecuteSetPrivateAsset = false;
+
 	bool bCanExecuteBulkSetPublicAsset = false;
+	bool bCanExecuteBulkSetEpicInternalAsset = false;
+	bool bCanExecuteBulkSetPrivateAsset = false;
 };

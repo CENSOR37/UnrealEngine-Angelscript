@@ -120,6 +120,10 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = Tools, meta = (DisplayName = "Enable tools in Packaging Settings -> Additional builds for this project"))
 	bool bProjectCustomBuildTools;
 
+	/** Enables Extensions for the new Project Launcher */
+	UPROPERTY(EditAnywhere, config, Category = Tools)
+	bool bEnableProjectLauncherExtensions;
+
 	/** Enable experimental PIE preview device launch */
 	UPROPERTY(EditAnywhere, config, Category = PIE, meta = (DisplayName = "Enable mobile PIE with preview device launch options."))
 	bool bMobilePIEPreviewDeviceLaunch;
@@ -146,8 +150,15 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = WorldPartition)
 	bool bEnableWorldPartitionExternalDataLayers;
 
+	UPROPERTY(EditAnywhere, config, Category = WorldPartition)
+	bool bEnableStandaloneHLOD;
+
 	UPROPERTY(EditAnywhere, config, Category = LevelInstance)
 	bool bEnableLevelInstancePropertyOverrides;
+
+	/** Allows editing of landscapes inside an editing level instance. */
+	UPROPERTY(EditAnywhere, config, Category = LevelInstance)
+	bool bEnableLevelInstanceLandscapeEdit;
 
 	/**
 	 * Returns an event delegate that is executed when a setting has changed.

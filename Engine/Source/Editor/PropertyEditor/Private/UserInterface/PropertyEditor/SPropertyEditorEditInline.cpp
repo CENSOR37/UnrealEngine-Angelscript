@@ -234,7 +234,7 @@ void SPropertyEditorEditInline::GetDesiredWidth( float& OutMinDesiredWidth, floa
 bool SPropertyEditorEditInline::Supports( const FPropertyNode* InTreeNode, int32 InArrayIdx )
 {
 	return InTreeNode
-		&& InTreeNode->HasNodeFlags(EPropertyNodeFlags::EditInlineNew)
+		&& (InTreeNode->HasNodeFlags(EPropertyNodeFlags::EditInlineNew) || InTreeNode->HasNodeFlags(EPropertyNodeFlags::DynamicInstance))
 		&& InTreeNode->FindObjectItemParent()
 		&& !InTreeNode->IsPropertyConst();
 }
@@ -271,6 +271,12 @@ TSharedRef<SWidget> SPropertyEditorEditInline::GenerateClassPicker(TSharedRef<IP
 
 	static const FName NAME_MustImplement(ANSITEXTVIEW("MustImplement"));
 	ClassFilter->InterfaceThatMustBeImplemented = MetadataProperty->GetClassMetaData(NAME_MustImplement);
+
+	if (ClassFilter->ObjProperty)
+	{
+		// Verse generated interfaces are not fully supported by yet, for now they are stored in FObjectProperty metadata
+		ClassFilter->InterfaceThatMustBeImplemented = ClassFilter->ObjProperty->GetOwnerProperty()->GetClassMetaData(TEXT("ObjectMustImplement"));
+	}
 
 	if (ClassFilter->InterfaceThatMustBeImplemented != nullptr)
 	{
@@ -337,7 +343,7 @@ TSharedRef<SWidget> SPropertyEditorEditInline::GenerateClassPicker(TSharedRef<IP
 			bContainerHasNoClear = ParentNode->GetProperty()->HasAllPropertyFlags(CPF_NoClear);
 		}
 	}
-	Options.bShowNoneOption = !Property->HasAllPropertyFlags(CPF_NoClear) && !bContainerHasNoClear;
+	Options.bShowNoneOption = !Property->HasAllPropertyFlags(CPF_NoClear) && !bContainerHasNoClear && !Property->HasAllPropertyFlags(CPF_NonNullable);
 
 	FObjectPropertyNode* ObjectPropertyNode = PropertyNode->FindObjectItemParent();
 	if (ObjectPropertyNode)
@@ -368,26 +374,6 @@ void SPropertyEditorEditInline::OnClassPicked(UClass* InClass, TSharedRef<IPrope
 	{
 		GEditor->BeginTransaction(TEXT("PropertyEditor"), NSLOCTEXT("PropertyEditor", "OnClassPicked", "Set Class"), nullptr /* PropertyNode->GetProperty()) */ );
 
-		auto ExtractClassAndObjectNames = [](FStringView PathName, FStringView& ClassName, FStringView& ObjectName)
-		{
-			int32 ClassEnd;
-			PathName.FindChar(TCHAR('\''), ClassEnd);
-			if (ensure(ClassEnd != INDEX_NONE))
-			{
-				ClassName = PathName.Left(ClassEnd);
-			}
-
-			int32 LastPeriod, LastColon;
-			PathName.FindLastChar(TCHAR('.'), LastPeriod);
-			PathName.FindLastChar(TCHAR(':'), LastColon);
-			const int32 ObjectNameStart = FMath::Max(LastPeriod, LastColon);
-
-			if (ensure(ObjectNameStart != INDEX_NONE))
-			{
-				ObjectName = PathName.RightChop(ObjectNameStart + 1).LeftChop(1);
-			}
-		};
-
 		FString NewObjectName;
 		UObject* NewObjectTemplate = nullptr;
 
@@ -397,14 +383,16 @@ void SPropertyEditorEditInline::OnClassPicked(UClass* InClass, TSharedRef<IPrope
 			FString DefaultValue = PropertyNode->GetDefaultValueAsString(/*bUseDisplayName=*/false);
 			if (!DefaultValue.IsEmpty() && DefaultValue != FName(NAME_None).ToString())
 			{
-				FStringView ClassName, ObjectName;
-				ExtractClassAndObjectNames(DefaultValue, ClassName, ObjectName);
-				if (InClass->GetName() == ClassName)
+				FStringView ClassPath, ObjectPath;
+				if (FPackageName::ParseExportTextPath(DefaultValue, &ClassPath, &ObjectPath))
 				{
-					NewObjectName = ObjectName;
+					if (InClass->GetPathName() == ClassPath)
+					{
+						NewObjectName = FPackageName::ObjectPathToObjectName(ObjectPath);
 
-					ConstructorHelpers::StripObjectClass(DefaultValue);
-					NewObjectTemplate = StaticFindObject(InClass, nullptr, *DefaultValue);
+						ConstructorHelpers::StripObjectClass(DefaultValue);
+						NewObjectTemplate = StaticFindObject(InClass, nullptr, *DefaultValue);
+					}
 				}
 			}
 		}
@@ -422,13 +410,17 @@ void SPropertyEditorEditInline::OnClassPicked(UClass* InClass, TSharedRef<IPrope
 			FString NewValue;
 			if (InClass)
 			{
-				FStringView CurClassName, CurObjectName;
+				FStringView CurClassPath, CurObjectName;
 				if (PrevPerObjectValues.IsValidIndex(NewValues.Num()) && PrevPerObjectValues[NewValues.Num()] != FName(NAME_None).ToString())
 				{
-					ExtractClassAndObjectNames(PrevPerObjectValues[NewValues.Num()], CurClassName, CurObjectName);
+					FStringView CurObjectPath;
+					if (FPackageName::ParseExportTextPath(PrevPerObjectValues[NewValues.Num()], &CurClassPath, &CurObjectPath))
+					{
+						CurObjectName = FPackageName::ObjectPathToObjectName(CurObjectPath);
+					}
 				}
 
-				if (CurObjectName == NewObjectName && InClass->GetName() == CurClassName)
+				if (CurObjectName == NewObjectName && InClass->GetPathName() == CurClassPath)
 				{
 					NewValue = MoveTemp(PrevPerObjectValues[NewValues.Num()]);
 					PrevPerObjectValues[NewValues.Num()].Reset();

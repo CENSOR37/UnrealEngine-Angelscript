@@ -1,13 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SMassProcessorsView.h"
-#include "MassDebugger.h"
-#include "SMassDebugger.h"
 #include "SMassProcessor.h"
-#include "MassDebuggerModel.h"
-#include "MassEntitySettings.h"
+#include "SMassProcessorsWidget.h"
 #include "Widgets/Layout/SScrollBox.h"
-#include "Widgets/Text/SRichTextBlock.h"
 #include "Widgets/Views/SListView.h"
 #include "Widgets/SBoxPanel.h"
 
@@ -19,18 +15,17 @@ namespace UE::Mass::Debug::UI::Private
 	const FText MissingDebugData = FText::FromString(TEXT("Missing debug data"));
 }
 
+
 //----------------------------------------------------------------------//
 // SMassProcessorListTableRow
 //----------------------------------------------------------------------//
-using FMassDebuggerProcessorDataPtr = TSharedPtr<FMassDebuggerProcessorData, ESPMode::ThreadSafe>;
-
-class SMassProcessorListTableRow : public STableRow<FMassDebuggerProcessorDataPtr>
+class SMassProcessorListTableRow : public STableRow<TSharedPtr<FMassDebuggerProcessorData>>
 {
 public:
-	SLATE_BEGIN_ARGS(SMassProcessorListTableRow) { }
-	SLATE_END_ARGS()
+	using Super = STableRow<TSharedPtr<FMassDebuggerProcessorData>>;
 
-	void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTableView, const FMassDebuggerProcessorDataPtr InEntryItem)
+	void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTableView, const TSharedPtr<FMassDebuggerProcessorData>& InEntryItem
+		, TSharedRef<FMassDebuggerModel> DebuggerModel)
 	{
 		if (!InEntryItem.IsValid())
 		{
@@ -39,85 +34,137 @@ public:
 
 		Item = InEntryItem;
 		
-		STableRow<FMassDebuggerProcessorDataPtr>::Construct(STableRow<FMassDebuggerProcessorDataPtr>::FArguments(), InOwnerTableView);
+		Super::Construct(Super::FArguments(), InOwnerTableView);
 		
 		ChildSlot
 		[
-			SNew(STextBlock)
-			.Text(FText::FromString(Item->Label))
+			SNew(SBox)
+			.Padding(2.0f)
+			[
+				SNew(SMassProcessorWidget, Item.ToSharedRef(), DebuggerModel)
+			]
 		];
 	}
 
-	FMassDebuggerProcessorDataPtr Item;
+	TSharedPtr<FMassDebuggerProcessorData> Item;
 };
 
-class SMassProcessorTableRow : public STableRow<FMassDebuggerProcessorDataPtr>
+//----------------------------------------------------------------------//
+// SMassProcessorCollectionListView
+//----------------------------------------------------------------------//
+ /**
+  * we have multiple instances of SMassProcessorCollectionListView at one time, and we want selection
+  * cleared on all of them when any of them gets cleared. This class lets us do it by overriding
+  * Private_ClearSelection and notifying the main view about the fact.
+  */
+class SMassProcessorCollectionListView : public SListView<TSharedPtr<FMassDebuggerProcessorData>>
 {
 public:
-	SLATE_BEGIN_ARGS(SMassProcessorTableRow) { }
-	SLATE_END_ARGS()
+	using Super = SListView<TSharedPtr<FMassDebuggerProcessorData>>;
 
-	void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTableView, const FMassDebuggerProcessorDataPtr InEntryItem)
+	void Construct(const FArguments& InArgs, const TWeakPtr<SMassProcessorsView>& InWeakMainView)
 	{
-		Item = InEntryItem;
+		WeakMainView = InWeakMainView;
+		Super::Construct(InArgs);
+	}
 
-		STableRow<FMassDebuggerProcessorDataPtr>::Construct(STableRow<FMassDebuggerProcessorDataPtr>::FArguments(), InOwnerTableView);
+	virtual void Private_ClearSelection() override
+	{
+		if (TSharedPtr<SMassProcessorsView> SharedMainView = WeakMainView.Pin())
+		{
+			SharedMainView->OnClearSelection(*this);
+		}
+		SListView::Private_ClearSelection();
+	}
+
+protected:
+	TWeakPtr<SMassProcessorsView> WeakMainView;
+};
+
+//----------------------------------------------------------------------//
+// SMassProcessorCollectionTableRow
+//----------------------------------------------------------------------//
+class SMassProcessorCollectionTableRow : public STableRow<TSharedPtr<FMassDebuggerModel::FProcessorCollection>>
+{
+public:
+	using Super = STableRow<TSharedPtr<FMassDebuggerModel::FProcessorCollection>>;
+	using FItemType = TSharedPtr<FMassDebuggerProcessorData>;
+
+	void Construct(const FArguments&, const TSharedRef<STableViewBase>& InOwnerTableView, const TSharedPtr<FMassDebuggerModel::FProcessorCollection>& InEntryItem
+		, const TSharedRef<SMassProcessorsView>& MainView, TSharedRef<FMassDebuggerModel> DebuggerModel)
+	{
+		CollectionItem = InEntryItem;
+
+		Super::Construct(Super::FArguments(), InOwnerTableView);
+
+		TSharedPtr<SMassProcessorCollectionListView>& ProcessorsListWidget = MainView->ProcessorsListWidgets.AddDefaulted_GetRef();
 
 		ChildSlot
 		[
-			SNew(SMassProcessor, Item)
+			SNew(SVerticalBox)
+
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.VAlign(VAlign_Top)
+			[
+				SNew(STextBlock)
+				.Text(FText::FromName(CollectionItem->Label))
+				.TextStyle(FAppStyle::Get(), "LargeText")
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.VAlign(VAlign_Top)
+			[
+				SAssignNew(ProcessorsListWidget, SMassProcessorCollectionListView, MainView)
+				.ListItemsSource(&CollectionItem->Container)
+				.SelectionMode(ESelectionMode::None)
+				.OnSelectionChanged(MainView->OnProcessorSelectionChanged)
+				.OnGenerateRow_Lambda([DebuggerModel](FItemType Item, const TSharedRef<STableViewBase>& OwnerTable)
+				{
+					return SNew(SMassProcessorListTableRow, OwnerTable, Item, DebuggerModel);
+				})
+			]
 		];
 	}
 
-	FMassDebuggerProcessorDataPtr Item;
+protected:
+	TSharedPtr<FMassDebuggerModel::FProcessorCollection> CollectionItem;
 };
 
 //----------------------------------------------------------------------//
 // SMassProcessorsView
 //----------------------------------------------------------------------//
-void SMassProcessorsView::Construct(const FArguments& InArgs, TSharedRef<FMassDebuggerModel> InDebuggerModel)
+void SMassProcessorsView::Construct(const FArguments& InArgs, const TSharedRef<FMassDebuggerModel>& InDebuggerModel)
 {
 	Initialize(InDebuggerModel);
 
-	ProcessorsBox = SNew(SVerticalBox);
-	for (TSharedPtr<FMassDebuggerProcessorData>& ProcessorData : DebuggerModel->SelectedProcessors)
-	{
-		ProcessorsBox->AddSlot()
-		[
-			SNew(SMassProcessor, ProcessorData)
-		];
-	}
 
 	ChildSlot
-		[
-			SNew(SSplitter)
-			.Orientation(Orient_Horizontal)
+	[
+		SNew(SSplitter)
+		.Orientation(Orient_Horizontal)
 			 
-			+ SSplitter::Slot()
-			.Value(.3f)
-			.MinSize(250.0f)
+		+ SSplitter::Slot()
+		.Value(.35f)
+		.MinSize(260.0f)
+		[
+			SNew(SScrollBox)
+			.Orientation(Orient_Vertical)
+			+ SScrollBox::Slot()
+			.VAlign(VAlign_Top)
 			[
-				SAssignNew(ProcessorsListWidget, SListView<TSharedPtr<FMassDebuggerProcessorData> >)
-					.ListItemsSource(&DebuggerModel->CachedProcessors)
-					.SelectionMode(ESelectionMode::Multi)
-					.OnSelectionChanged(this, &SMassProcessorsView::ProcessorListSelectionChanged)
-					.OnGenerateRow_Lambda([](TSharedPtr<FMassDebuggerProcessorData> Item, const TSharedRef<STableViewBase>& OwnerTable)
-						{
-							return SNew(SMassProcessorListTableRow, OwnerTable, Item);
-						})
+				SAssignNew(ProcessorCollectionsListWidget, SListView<TSharedPtr<FMassDebuggerModel::FProcessorCollection>>)
+				.ListItemsSource(&DebuggerModel->CachedProcessorCollections)
+				.SelectionMode(ESelectionMode::None)
+				.Orientation(Orient_Horizontal)
+				.OnGenerateRow_Lambda([SharedThis = StaticCastSharedRef<SMassProcessorsView>(AsShared()), InDebuggerModel]
+					(TSharedPtr<FMassDebuggerModel::FProcessorCollection> Item, const TSharedRef<STableViewBase>& OwnerTable)
+					{
+						return SNew(SMassProcessorCollectionTableRow, OwnerTable, Item, SharedThis, InDebuggerModel);
+					})
 			]
-			
-			+ SSplitter::Slot()
-			.Value(.7f)
-			[
-				SNew(SScrollBox)
-				.Orientation(Orient_Vertical)
-				+SScrollBox::Slot()
-				[
-					ProcessorsBox.ToSharedRef()
-				]
-			]
-		];
+		]
+	];
 
 	PopulateProcessorList();
 }
@@ -133,8 +180,31 @@ void SMassProcessorsView::ProcessorListSelectionChanged(TSharedPtr<FMassDebugger
 	check(DebuggerModel);
 
 	TArray<TSharedPtr<FMassDebuggerProcessorData>> CurrentlySelectedProcessors;
-	ProcessorsListWidget->GetSelectedItems(CurrentlySelectedProcessors);
+	for (const auto& Widget : ProcessorsListWidgets)
+	{
+		TArray<TSharedPtr<FMassDebuggerProcessorData>> LocalSelectedProcessors;
+		Widget->GetSelectedItems(LocalSelectedProcessors);
+		CurrentlySelectedProcessors.Append(MoveTemp(LocalSelectedProcessors));
+	}
 	DebuggerModel->SelectProcessors(CurrentlySelectedProcessors, SelectInfo);
+}
+
+void SMassProcessorsView::OnClearSelection(const SMassProcessorCollectionListView& TransientSource)
+{
+	if (bClearingSelection)
+	{
+		return;
+	}
+
+	TGuardValue<bool> GuardValue(bClearingSelection, true);
+	
+	for (const auto& Widget : ProcessorsListWidgets)
+	{
+		if (Widget.Get() != &TransientSource)
+		{
+			Widget->ClearSelection();
+		}
+	}
 }
 
 void SMassProcessorsView::OnProcessorsSelected(TConstArrayView<TSharedPtr<FMassDebuggerProcessorData>> SelectedProcessors, ESelectInfo::Type SelectInfo)
@@ -149,29 +219,24 @@ void SMassProcessorsView::OnProcessorsSelected(TConstArrayView<TSharedPtr<FMassD
 
 	if (SelectInfo == ESelectInfo::Direct)
 	{
-		ProcessorsListWidget->ClearSelection();
+		for (const auto& Widget : ProcessorsListWidgets)
+		{
+			Widget->ClearSelection();
+		}
 	}
-	ProcessorsBox->ClearChildren();
 
 	if (SelectedProcessors.Num())
 	{		
 		if (SelectInfo == ESelectInfo::Direct)
 		{
-			ProcessorsListWidget->SetItemSelection(SelectedProcessors, /*bSelected=*/true, ESelectInfo::OnMouseClick);
-			// scroll to the first item to make sure there's anything in view
-			ProcessorsListWidget->RequestScrollIntoView(SelectedProcessors[0]);
-		}
-
-		for (TSharedPtr<FMassDebuggerProcessorData>& ProcessorData : DebuggerModel->SelectedProcessors)
-		{
-			ProcessorsBox->AddSlot()
-				.AutoHeight()
-				[
-					SNew(SMassProcessor, ProcessorData)
-				];
+			for (const auto& Widget : ProcessorsListWidgets)
+			{
+				Widget->SetItemSelection(SelectedProcessors, /*bSelected=*/true, ESelectInfo::OnMouseClick);
+			}
 		}
 	}
-	ProcessorsListWidget->RequestListRefresh();
+
+	ProcessorCollectionsListWidget->RequestListRefresh();
 }
 
 void SMassProcessorsView::OnArchetypesSelected(TConstArrayView<TSharedPtr<FMassDebuggerArchetypeData>> SelectedArchetypes, ESelectInfo::Type SelectInfo)
@@ -187,23 +252,9 @@ void SMassProcessorsView::OnRefresh()
 void SMassProcessorsView::PopulateProcessorList()
 {
 	check(DebuggerModel.IsValid());
-	ProcessorsListWidget->ClearSelection();
 	DebuggerModel->ClearProcessorSelection();
 
-	ProcessorsListWidget->RequestListRefresh();
-
-	if (ProcessorsBox)
-	{
-		ProcessorsBox->ClearChildren();
-		for (TSharedPtr<FMassDebuggerProcessorData>& ProcessorData : DebuggerModel->SelectedProcessors)
-		{
-			ProcessorsBox->AddSlot()
-				.AutoHeight()
-				[
-					SNew(SMassProcessor, ProcessorData)
-				];
-		}
-	}
+	ProcessorCollectionsListWidget->RequestListRefresh();
 }
 
 #undef LOCTEXT_NAMESPACE

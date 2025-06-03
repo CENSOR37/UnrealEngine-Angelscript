@@ -41,7 +41,7 @@ class _Builder(object):
         self._ue_context = ue_context
         self._targets = ()
         self._projected = False
-        self.set_platform(unreal.Platform.get_host())
+        self._platform = None
         self.set_variant("development")
 
     def set_targets(self, *targets):    self._targets = targets
@@ -53,10 +53,20 @@ class _Builder(object):
         self._args += list(args)
 
     def read_actions(self):
-        platform = self._platform
         variant = self._variant
-
         args = self._args
+
+        platform = self._platform
+        if not platform:
+            platform = unreal.Platform.get_host()
+
+        """
+        if platform.lower() == unreal.Platform.get_host().lower():
+            from platform import machine as get_machine
+            if get_machine() in ("arm64", "ARM64"):
+                args = (*args, "-Architecture=arm64")
+        """
+
         if len(self._targets) > 1:
             targets = []
             for target in self._targets:
@@ -188,12 +198,12 @@ class _PrettyPrinter(prettyprinter.Printer):
 #-------------------------------------------------------------------------------
 class _BuildCmd(unrealcmd.Cmd):
     """ The 'fileormod' argument allows the build to be constrained to a specific
-    module or source file to. It accepts one of the following forms as input;
+    module or source file. It accepts one of the following forms as input;
 
       CoreTest                 - builds the target's "CoreTest" module
       CoreTest/SourceFile.cpp  - compiles CoreTest/Private/**/SourceFile.cpp
       path/to/a/SourceFile.cpp - absolute or relative single file to compile
-      -                        - fuzzy find the file/modules to build (single dash)
+      .                        - fuzzy find the file/modules to build (a dot)
     """
     _variant  = unrealcmd.Arg("development", "The build variant to have the build build")
     fileormod = unrealcmd.Arg("", "Constrain build to a single file or module")
@@ -203,6 +213,7 @@ class _BuildCmd(unrealcmd.Cmd):
     noxge     = unrealcmd.Opt(False, "Disables IncrediBuild")
     analyze   = unrealcmd.Opt(("", "visualcpp"), "Run static analysis (add =pvsstudio for PVS)")
     projected = unrealcmd.Opt(False, "Add the -Project= argument when running UnrealBuildTool")
+    noshowcfg = unrealcmd.Opt(False, "Bypass the printing of configuration from XML files")
 
     complete_analyze = ("visualcpp", "pvsstudio")
     #complete_ubtargs = ...see end of file
@@ -238,7 +249,7 @@ class _BuildCmd(unrealcmd.Cmd):
         if not file_or_module:
             return
 
-        if file_or_module == "-":
+        if file_or_module == ".":
             print("Select .cpp/.Build.cs...", end="")
             file_or_module = _fuzzy_find_code(".build [...] ")
             if not file_or_module:
@@ -311,10 +322,9 @@ class _BuildCmd(unrealcmd.Cmd):
 
         return builder
 
-    def run_build(self, builder):
-        try: exec_context = self._exec_context
-        except AttributeError: self._exec_context = self.get_exec_context()
-        exec_context = self._exec_context
+    def show_build_config(self):
+        if not self.is_interactive() or self.args.noshowcfg:
+            return
 
         # Inform the user of the current build configuration
         self.print_info("Build configuration")
@@ -330,6 +340,13 @@ class _BuildCmd(unrealcmd.Cmd):
                 self.print_warning(f"Failed loading '{config.get_path()}'")
                 self.print_warning(str(e))
                 continue
+
+    def run_build(self, builder):
+        self.show_build_config()
+
+        try: exec_context = self._exec_context
+        except AttributeError: self._exec_context = self.get_exec_context()
+        exec_context = self._exec_context
 
         self.print_info("Running UnrealBuildTool")
         printer = _PrettyPrinter(self)
@@ -553,10 +570,14 @@ class _Runtime(_BuildCmd, unrealcmd.MultiPlatformCmd):
 
         platform = self.get_platform(platform).get_name()
 
+        ue_context = self.get_unreal_context()
+        has_project = ue_context.get_project() is not None
+
         builder = self.get_builder()
         builder.set_platform(platform)
         builder.set_targets(target)
         builder.set_variant(self.args.variant)
+        builder.set_projected(has_project)
 
         return self.run_build(builder)
 

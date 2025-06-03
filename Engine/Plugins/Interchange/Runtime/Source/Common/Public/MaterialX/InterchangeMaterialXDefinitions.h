@@ -47,6 +47,9 @@ enum class EInterchangeMaterialXShaders : uint8
 	/** A surface shader constructed from scattering and emission distribution functions. */
 	Surface,
 
+	/** Shader used for displacement. */
+	Displacement,
+
 	MaxShaderCount UMETA(hidden)
 };
 
@@ -131,6 +134,186 @@ namespace UE
 			}
 		}
 	}
+
+	namespace Expressions
+	{
+		namespace Names
+		{
+			static constexpr const TCHAR* Abs = TEXT("Abs");
+			static constexpr const TCHAR* Add = TEXT("Add");
+			static constexpr const TCHAR* AppendVector = TEXT("AppendVector");
+			static constexpr const TCHAR* Arccosine = TEXT("Arccosine");
+			static constexpr const TCHAR* Arcsine = TEXT("Arcsine");
+			static constexpr const TCHAR* Arctangent2 = TEXT("Arctangent2");
+			static constexpr const TCHAR* BlackBody = TEXT("BlackBody");
+			static constexpr const TCHAR* CameraVectorWS = TEXT("CameraVectorWS");
+			static constexpr const TCHAR* Ceil = TEXT("Ceil");
+			static constexpr const TCHAR* Clamp = TEXT("Clamp");
+			static constexpr const TCHAR* Contrast = TEXT("MaterialXContrast");
+			static constexpr const TCHAR* Cosine = TEXT("Cosine");
+			static constexpr const TCHAR* Crossproduct = TEXT("Crossproduct");
+			static constexpr const TCHAR* Desaturation = TEXT("Desaturation");
+			static constexpr const TCHAR* Divide = TEXT("Divide");
+			static constexpr const TCHAR* Distance = TEXT("Distance");
+			static constexpr const TCHAR* Dotproduct = TEXT("Dotproduct");
+			static constexpr const TCHAR* Exponential = TEXT("Exponential");
+			static constexpr const TCHAR* Floor = TEXT("Floor");
+			static constexpr const TCHAR* HsvToRgb = TEXT("HsvToRgb");
+			static constexpr const TCHAR* If = TEXT("If");
+			static constexpr const TCHAR* Logarithm = TEXT("Logarithm");
+			static constexpr const TCHAR* Length = TEXT("Length");
+			static constexpr const TCHAR* Lerp = TEXT("Lerp");
+			static constexpr const TCHAR* LocalPosition = TEXT("LocalPosition");
+			static constexpr const TCHAR* MaterialXAppend3Vector = TEXT("MaterialXAppend3Vector");
+			static constexpr const TCHAR* MaterialXAppend4Vector = TEXT("MaterialXAppend4Vector");
+			static constexpr const TCHAR* MaterialXBurn = TEXT("MaterialXBurn");
+			static constexpr const TCHAR* MaterialXDifference = TEXT("MaterialXDifference");
+			static constexpr const TCHAR* MaterialXDisjointover = TEXT("MaterialXDisjointover");
+			static constexpr const TCHAR* MaterialXDodge = TEXT("MaterialXDodge");
+			static constexpr const TCHAR* MaterialXFractal3D = TEXT("MaterialXFractal3D");
+			static constexpr const TCHAR* MaterialXIn = TEXT("MaterialXIn");
+			static constexpr const TCHAR* MaterialXLuminance = TEXT("MaterialXLuminance");
+			static constexpr const TCHAR* MaterialXMask = TEXT("MaterialXMask");
+			static constexpr const TCHAR* MaterialXMatte = TEXT("MaterialXMatte");
+			static constexpr const TCHAR* MaterialXMinus = TEXT("MaterialXMinus");
+			static constexpr const TCHAR* MaterialXMod = TEXT("MaterialXMod");
+			static constexpr const TCHAR* MaterialXOut = TEXT("MaterialXOut");
+			static constexpr const TCHAR* MaterialXOver = TEXT("MaterialXOver");
+			static constexpr const TCHAR* MaterialXOverlay = TEXT("MaterialXOverlay");
+			static constexpr const TCHAR* MaterialXPlus = TEXT("MaterialXPlus");
+			static constexpr const TCHAR* MaterialXPremult = TEXT("MaterialXPremult");
+			static constexpr const TCHAR* MaterialXRamp4 = TEXT("MaterialXRamp4");
+			static constexpr const TCHAR* MaterialXRampLeftRight = TEXT("MaterialXRampLeftRight");
+			static constexpr const TCHAR* MaterialXRampTopBottom = TEXT("MaterialXRampTopBottom");
+			static constexpr const TCHAR* MaterialXRange = TEXT("MaterialXRange");
+			static constexpr const TCHAR* MaterialXRemap = TEXT("MaterialXRemap");
+			static constexpr const TCHAR* MaterialXScreen = TEXT("MaterialXScreen");
+			static constexpr const TCHAR* MaterialXSplitLeftRight = TEXT("MaterialXSplitLeftRight");
+			static constexpr const TCHAR* MaterialXSplitTopBottom = TEXT("MaterialXSplitTopBottom");
+			static constexpr const TCHAR* MaterialXUnpremult = TEXT("MaterialXUnpremult");
+			static constexpr const TCHAR* Max = TEXT("Max");
+			static constexpr const TCHAR* Min = TEXT("Min");
+			static constexpr const TCHAR* Multiply = TEXT("Multiply");
+			static constexpr const TCHAR* Normalize = TEXT("Normalize");
+			static constexpr const TCHAR* Power = TEXT("Power");
+			static constexpr const TCHAR* RgbToHsv = TEXT("RgbToHsv");
+			static constexpr const TCHAR* RotateAboutAxis = TEXT("RotateAboutAxis");
+			static constexpr const TCHAR* Round = TEXT("Round");
+			static constexpr const TCHAR* Sign = TEXT("Sign");
+			static constexpr const TCHAR* Sine = TEXT("Sine");
+			static constexpr const TCHAR* SmoothStep = TEXT("SmoothStep");
+			static constexpr const TCHAR* SquareRoot = TEXT("SquareRoot");
+			static constexpr const TCHAR* SubstrateAdd = TEXT("SubstrateAdd");
+			static constexpr const TCHAR* SubstrateHorizontalMixing = TEXT("SubstrateHorizontalMixing");
+			static constexpr const TCHAR* SubstrateVerticalLayering = TEXT("SubstrateVerticalLayering");
+			static constexpr const TCHAR* SubstrateWeight = TEXT("SubstrateWeight");
+			static constexpr const TCHAR* Subtract = TEXT("Subtract");
+			static constexpr const TCHAR* Tangent = TEXT("Tangent");
+			static constexpr const TCHAR* Time = TEXT("Time");
+			static constexpr const TCHAR* Transform = TEXT("Transform");
+			static constexpr const TCHAR* TransformPosition = TEXT("TransformPosition");
+			static constexpr const TCHAR* VertexColor = TEXT("VertexColor");
+			static constexpr const TCHAR* VertexNormalWS = TEXT("VertexNormalWS");
+			static constexpr const TCHAR* VertexTangentWS = TEXT("VertexTangentWS");
+			static constexpr const TCHAR* WorldPosition = TEXT("WorldPosition");
+		}
+
+		namespace Inputs
+		{
+			static constexpr const TCHAR* A = TEXT("A");
+			static constexpr const TCHAR* AbsoluteWorldPosition = TEXT("Absolute World Position");
+			static constexpr const TCHAR* AEqualsB = TEXT("AEqualsB");
+			static constexpr const TCHAR* AGreaterThanB = TEXT("AGreaterThanB");
+			static constexpr const TCHAR* Alpha = TEXT("Alpha");
+			static constexpr const TCHAR* ALessThanB = TEXT("ALessThanB");
+			static constexpr const TCHAR* Amount= TEXT("Amount");
+			static constexpr const TCHAR* Amplitude = TEXT("Amplitude");
+			static constexpr const TCHAR* B = TEXT("B");
+			static constexpr const TCHAR* Background = TEXT("Background");
+			static constexpr const TCHAR* Base = TEXT("Base");
+			static constexpr const TCHAR* Bottom = TEXT("Bottom");
+			static constexpr const TCHAR* C = TEXT("C");
+			static constexpr const TCHAR* Clamp = TEXT("Clamp");
+			static constexpr const TCHAR* Center = TEXT("Center");
+			static constexpr const TCHAR* Coordinate = TEXT("Coordinate");
+			static constexpr const TCHAR* Coordinates = TEXT("Coordinates");
+			static constexpr const TCHAR* D = TEXT("D");
+			static constexpr const TCHAR* Default = TEXT("Default");
+			static constexpr const TCHAR* Diminish = TEXT("Diminish");
+			static constexpr const TCHAR* Exponent = TEXT("Exponent");
+			static constexpr const TCHAR* Factor = TEXT("Factor");
+			static constexpr const TCHAR* Flatness = TEXT("Flatness");
+			static constexpr const TCHAR* Foreground = TEXT("Foreground");
+			static constexpr const TCHAR* Fraction = TEXT("Fraction");
+			static constexpr const TCHAR* Gamma = TEXT("Gamma");
+			static constexpr const TCHAR* in1 = TEXT("in1");
+			static constexpr const TCHAR* in2 = TEXT("in2");
+			static constexpr const TCHAR* in3 = TEXT("in3");
+			static constexpr const TCHAR* in4 = TEXT("in4");
+			static constexpr const TCHAR* in5 = TEXT("in5");
+			static constexpr const TCHAR* Input = TEXT("Input");
+			static constexpr const TCHAR* InputLow = TEXT("InputLow");
+			static constexpr const TCHAR* InputHigh = TEXT("InputHigh");
+			static constexpr const TCHAR* Lacunarity = TEXT("Lacunarity");
+			static constexpr const TCHAR* LuminanceFactors = TEXT("LuminanceFactors");
+			static constexpr const TCHAR* Max = TEXT("Max");
+			static constexpr const TCHAR* Min = TEXT("Min");
+			static constexpr const TCHAR* Mix = TEXT("Mix");
+			static constexpr const TCHAR* Normal = TEXT("Normal");
+			static constexpr const TCHAR* NormalizedRotationAxis = TEXT("NormalizedRotationAxis");
+			static constexpr const TCHAR* Octaves = TEXT("Octaves");
+			static constexpr const TCHAR* Offset = TEXT("Offset");
+			static constexpr const TCHAR* Pivot = TEXT("Pivot");
+			static constexpr const TCHAR* Position = TEXT("Position");
+			static constexpr const TCHAR* RayDirection = TEXT("Ray Direction");
+			static constexpr const TCHAR* RefractiveIndexOrigin = TEXT("Refractive Index Origin");
+			static constexpr const TCHAR* RefractiveIndexTarget = TEXT("Refractive Index Target");
+			static constexpr const TCHAR* RotationAngle = TEXT("RotationAngle");
+			static constexpr const TCHAR* Scale = TEXT("Scale");
+			static constexpr const TCHAR* SurfaceNormal = TEXT("Surface Normal");
+			static constexpr const TCHAR* SwitchValue = TEXT("SwitchValue");
+			static constexpr const TCHAR* TargetLow = TEXT("TargetLow");
+			static constexpr const TCHAR* TargetHigh = TEXT("TargetHigh");
+			static constexpr const TCHAR* Temp = TEXT("Temp");
+			static constexpr const TCHAR* Time = TEXT("Time");
+			static constexpr const TCHAR* Top = TEXT("Top");
+			static constexpr const TCHAR* Value = TEXT("Value");
+			static constexpr const TCHAR* VectorInput = TEXT("VectorInput");
+			static constexpr const TCHAR* Weight = TEXT("Weight");
+			static constexpr const TCHAR* X = TEXT("X");
+			static constexpr const TCHAR* Y = TEXT("Y");
+		}
+	}
+
+	namespace MaterialFunctions
+	{
+		namespace Path
+		{
+			constexpr const TCHAR* HeightToNormalSmooth = TEXT("/Engine/Functions/Engine_MaterialFunctions03/Procedurals/HeightToNormalSmooth.HeightToNormalSmooth");
+			constexpr const TCHAR* MxACEScgToRec709 = TEXT("/InterchangeAssets/Functions/MX_ACEScgToRec709.MX_ACEScgToRec709");
+			constexpr const TCHAR* MxAdobeRGBToRec709 = TEXT("/InterchangeAssets/Functions/MX_AdobeRGBToRec709.MX_AdobeRGBToRec709");
+			constexpr const TCHAR* MxArtisticIOR = TEXT("/InterchangeAssets/Functions/MX_Artistic_IOR.MX_Artistic_IOR");
+			constexpr const TCHAR* MxCircle = TEXT("/InterchangeAssets/Functions/MX_Circle.MX_Circle");
+			constexpr const TCHAR* MxCheckerboard = TEXT("/InterchangeAssets/Functions/MX_Checkerboard.MX_Checkerboard");
+			constexpr const TCHAR* MxColorCorrect = TEXT("/InterchangeAssets/Functions/MX_ColorCorrect.MX_ColorCorrect");
+			constexpr const TCHAR* MxGoochShade = TEXT("/InterchangeAssets/Functions/MX_GoochShade.MX_GoochShade");
+			constexpr const TCHAR* MxHsvAdjust = TEXT("/InterchangeAssets/Functions/MX_HSVAdjust.MX_HSVAdjust");
+			constexpr const TCHAR* MxLine = TEXT("/InterchangeAssets/Functions/MX_Line.MX_Line");
+			constexpr const TCHAR* MxLinearAdobeRGBToRec709 = TEXT("/InterchangeAssets/Functions/MX_LinearAdobeRGBToRec709.MX_LinearAdobeRGBToRec709");
+			constexpr const TCHAR* MxLinearDisplayP3ToRec709 = TEXT("/InterchangeAssets/Functions/MX_LinearDisplayP3ToRec709.MX_LinearDisplayP3ToRec709");
+			constexpr const TCHAR* MxPlace2D = TEXT("/InterchangeAssets/Functions/MX_Place2D.MX_Place2D");
+			constexpr const TCHAR* MxRandomFloat = TEXT("/InterchangeAssets/Functions/MX_RandomFloat.MX_RandomFloat");
+			constexpr const TCHAR* MxRandomColor = TEXT("/InterchangeAssets/Functions/MX_RandomColor.MX_RandomColor");
+			constexpr const TCHAR* MxRoughnesAnisotropy = TEXT("/InterchangeAssets/Functions/MX_Roughness_Anisotropy.MX_Roughness_Anisotropy");
+			constexpr const TCHAR* MxRoughnessDual = TEXT("/InterchangeAssets/Functions/MX_Roughness_Dual.MX_Roughness_Dual");
+			constexpr const TCHAR* MxSrgbDisplayP3ToRec709 = TEXT("/InterchangeAssets/Functions/MX_SrgbDisplayP3ToRec709.MX_SrgbDisplayP3ToRec709");
+			constexpr const TCHAR* MxSrgbToRec709 = TEXT("/InterchangeAssets/Functions/MX_SrgbToRec709.MX_SrgbToRec709");
+			constexpr const TCHAR* MxUnifiedNoise3D = TEXT("/InterchangeAssets/Functions/MX_UnifiedNoise3d.MX_UnifiedNoise3d");
+			constexpr const TCHAR* MxTiledCircles = TEXT("/InterchangeAssets/Functions/MX_TiledCircles.MX_TiledCircles");
+			constexpr const TCHAR* NormalFromHeightMap = TEXT("/Engine/Functions/Engine_MaterialFunctions03/Procedurals/NormalFromHeightmap.NormalFromHeightmap");
+			constexpr const TCHAR* Refract = TEXT("/Engine/Functions/Engine_MaterialFunctions01/Vectors/Refract.Refract");
+		}
+	}
 }
 
 MATERIALX_NAMESPACE_BEGIN
@@ -141,15 +324,13 @@ MATERIALX_NAMESPACE_BEGIN
 		{
 			static constexpr const char* BaseWeight = "base_weight";
 			static constexpr const char* BaseColor = "base_color";
-			static constexpr const char* BaseRoughness = "base_roughness";
+			static constexpr const char* BaseDiffuseRoughness = "base_diffuse_roughness";
 			static constexpr const char* BaseMetalness = "base_metalness";
 			static constexpr const char* SpecularWeight = "specular_weight";
 			static constexpr const char* SpecularColor = "specular_color";
 			static constexpr const char* SpecularRoughness = "specular_roughness";
 			static constexpr const char* SpecularIOR = "specular_ior";
-			static constexpr const char* SpecularIORLevel = "specular_ior_level";
-			static constexpr const char* SpecularAnisotropy = "specular_anisotropy";
-			static constexpr const char* SpecularRotation = "specular_rotation";
+			static constexpr const char* SpecularRoughnessAnisotropy = "specular_roughness_anisotropy";
 			static constexpr const char* TransmissionWeight = "transmission_weight";
 			static constexpr const char* TransmissionColor = "transmission_color";
 			static constexpr const char* TransmissionDepth = "transmission_depth";
@@ -161,17 +342,18 @@ MATERIALX_NAMESPACE_BEGIN
 			static constexpr const char* SubsurfaceColor = "subsurface_color";
 			static constexpr const char* SubsurfaceRadius = "subsurface_radius";
 			static constexpr const char* SubsurfaceRadiusScale = "subsurface_radius_scale";
-			static constexpr const char* SubsurfaceAnisotropy = "subsurface_anisotropy";
+			static constexpr const char* SubsurfaceScatterAnisotropy = "subsurface_scatter_anisotropy";
 			static constexpr const char* FuzzWeight = "fuzz_weight";
 			static constexpr const char* FuzzColor = "fuzz_color";
 			static constexpr const char* FuzzRoughness = "fuzz_roughness";
 			static constexpr const char* CoatWeight = "coat_weight";
 			static constexpr const char* CoatColor = "coat_color";
 			static constexpr const char* CoatRoughness = "coat_roughness";
-			static constexpr const char* CoatAnisotropy = "coat_anisotropy";
+			static constexpr const char* CoatRoughnessAnisotropy = "coat_roughness_anisotropy";
 			static constexpr const char* CoatRotation = "coat_rotation";
 			static constexpr const char* CoatIOR = "coat_ior";
-			static constexpr const char* CoatIORLevel = "coat_ior_level";
+			static constexpr const char* CoatDarkening = "coat_darkening";
+			static constexpr const char* ThinFilmWeight= "thin_film_weight";
 			static constexpr const char* ThinFilmThickness = "thin_film_thickness";
 			static constexpr const char* ThinFilmIOR = "thin_film_ior";
 			static constexpr const char* EmissionLuminance = "emission_luminance";
@@ -187,42 +369,40 @@ MATERIALX_NAMESPACE_BEGIN
 		{
 			static constexpr float BaseWeight = 1.f;
 			static constexpr FLinearColor BaseColor{ 0.8, 0.8, 0.8 };
-			static constexpr float BaseRoughness = 0.f;
+			static constexpr float BaseDiffuseRoughness = 0.f;
 			static constexpr float BaseMetalness = 0.f;
 			static constexpr float SpecularWeight = 1.f;
 			static constexpr FLinearColor SpecularColor{ 1, 1, 1 };
 			static constexpr float SpecularRoughness = 0.3f;
 			static constexpr float SpecularIOR = 1.5f;
-			static constexpr float SpecularIORLevel = 0.5f;
-			static constexpr float SpecularAnisotropy = 0.f;
-			static constexpr float SpecularRotation = 0.f;
+			static constexpr float SpecularRoughnessAnisotropy = 0.f;
 			static constexpr float TransmissionWeight = 0.f;
 			static constexpr FLinearColor TransmissionColor{ 1, 1, 1 };
 			static constexpr float TransmissionDepth = 0.f;
 			static constexpr FLinearColor TransmissionScatter{ 0, 0, 0 };
 			static constexpr float TransmissionScatterAnisotropy = 0.f;
 			static constexpr float TransmissionDispersionScale = 0.f;
-			static constexpr float TransmissionDispersionAbbeNumber = 0.f;
+			static constexpr float TransmissionDispersionAbbeNumber = 20.f;
 			static constexpr float SubsurfaceWeight = 0.f;
 			static constexpr FLinearColor SubsurfaceColor{ 0.8, 0.8, 0.8 };
 			static constexpr float SubsurfaceRadius = 1.f;
 			static constexpr FLinearColor SubsurfaceRadiusScale{1, 0.5, 0.25};
-			static constexpr float SubsurfaceAnisotropy = 0.f;
+			static constexpr float SubsurfaceScatterAnisotropy = 0.f;
 			static constexpr float FuzzWeight = 0.f;
 			static constexpr FLinearColor FuzzColor{ 1, 1, 1 };
 			static constexpr float FuzzRoughness = 0.5f;
 			static constexpr float CoatWeight = 0.f;
 			static constexpr FLinearColor CoatColor{ 1, 1, 1 };
 			static constexpr float CoatRoughness = 0.f;
-			static constexpr float CoatAnisotropy = 0.f;
-			static constexpr float CoatRotation = 0.f;
+			static constexpr float CoatRoughnessAnisotropy = 0.f;
 			static constexpr float CoatIOR = 1.6f;
-			static constexpr float CoatIORLevel = 0.5f;
-			static constexpr float ThinFilmThickness = 0.f;
-			static constexpr float ThinFilmIOR = 1.5f;
+			static constexpr float CoatDarkening = 1.f;
+			static constexpr float ThinFilmWeight = 0.f;
+			static constexpr float ThinFilmThickness = 0.5f;
+			static constexpr float ThinFilmIOR = 1.4f;
 			static constexpr float EmissionLuminance = 0.f;
 			static constexpr FLinearColor EmissionColor{ 1, 1, 1 };
-			static constexpr FLinearColor GeometryOpacity{ 1, 1, 1 };
+			static constexpr float GeometryOpacity = 1.f;
 			static constexpr bool GeometryThinWalled = false;
 			static const FVector GeometryNormal{ 0, 0, 1 };
 			static const FVector GeometryCoatNormal{ 0, 0, 1 };
@@ -462,6 +642,7 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* NewName = "UE:NewName";
 		static constexpr const char* ParentName = "UE:ParentName";
 		static constexpr const char* UniqueName = "UE:UniqueName";
+		static constexpr const char* GeomPropImage = "UE:GeomPropImage";
 	}
 
 	namespace Category
@@ -479,6 +660,7 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* CrossProduct = "crossproduct";
 		static constexpr const char* Determinant = "determinant";
 		static constexpr const char* Divide = "divide";
+		static constexpr const char* Distance = "distance";
 		static constexpr const char* DotProduct = "dotproduct";
 		static constexpr const char* Exp = "exp";
 		static constexpr const char* Floor = "floor";
@@ -494,8 +676,12 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* NormalMap = "normalmap";
 		static constexpr const char* Place2D = "place2d";
 		static constexpr const char* Power = "power";
+		static constexpr const char* Reflect = "reflect";
+		static constexpr const char* Refract = "refract";
 		static constexpr const char* Rotate2D = "rotate2d";
 		static constexpr const char* Rotate3D = "rotate3d";
+		static constexpr const char* Round = "round";
+		static constexpr const char* SafePower = "safepower";
 		static constexpr const char* Sign = "sign";
 		static constexpr const char* Sin = "sin";
 		static constexpr const char* Sqrt = "sqrt";
@@ -505,7 +691,8 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* TransformNormal = "transformnormal";
 		static constexpr const char* TransformPoint = "transformpoint";
 		static constexpr const char* TransformVector = "transformvector";
-		static constexpr const char* Transpose = "transpose";		
+		static constexpr const char* Transpose = "transpose";
+		static constexpr const char* TriangleWave = "trianglewave";
 		// Compositing nodes
 		static constexpr const char* Burn = "burn";
 		static constexpr const char* Difference = "difference";
@@ -529,6 +716,7 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* IfGreater = "ifgreater";
 		static constexpr const char* IfGreaterEq = "ifgreatereq";
 		static constexpr const char* IfEqual = "ifequal";
+		static constexpr const char* Switch = "switch";
 		// Channel nodes
 		static constexpr const char* Convert = "convert";
 		static constexpr const char* Combine2 = "combine2";
@@ -541,16 +729,26 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* Swizzle = "swizzle";
 		// Procedural nodes 
 		static constexpr const char* Constant = "constant";
-		// Procedural2D nodes 
+		// Procedural2D nodes
+		static constexpr const char* CellNoise2D = "cellnoise2d";
+		static constexpr const char* Checkerboard = "checkerboard";
+		static constexpr const char* Circle = "circle";
+		static constexpr const char* Line = "line";
+		static constexpr const char* Noise2D = "noise2d";
 		static constexpr const char* Ramp4 = "ramp4";
 		static constexpr const char* RampLR = "ramplr";
 		static constexpr const char* RampTB = "ramptb";
+		static constexpr const char* RandomFloat = "randomfloat";
 		static constexpr const char* SplitLR = "splitlr";
 		static constexpr const char* SplitTB = "splittb";
+		static constexpr const char* TiledCircles = "tiledcircles";
+		static constexpr const char* WorleyNoise2D = "worleynoise2d";
 		// Procedural3D nodes 
 		static constexpr const char* CellNoise3D = "cellnoise3d";
 		static constexpr const char* Fractal3D = "fractal3d";
 		static constexpr const char* Noise3D = "noise3d";
+		static constexpr const char* RandomColor = "randomcolor";
+		static constexpr const char* UnifiedNoise3D = "unifiednoise3d";
 		static constexpr const char* WorleyNoise3D = "worleynoise3d";
 		// Organization nodes 
 		static constexpr const char* Dot = "dot";
@@ -569,8 +767,12 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* PointLight = "point_light";
 		static constexpr const char* SpotLight = "spot_light";
 		// Adjustment nodes
+		static constexpr const char* ColorCorrect = "colorcorrect";
+		static constexpr const char* Contrast = "contrast";
+		static constexpr const char* HsvAdjust = "hsvadjust";
 		static constexpr const char* HsvToRgb = "hsvtorgb";
 		static constexpr const char* Luminance = "luminance";
+		static constexpr const char* Range = "range";
 		static constexpr const char* Remap = "remap";
 		static constexpr const char* RgbToHsv = "rgbtohsv";
 		static constexpr const char* Saturate = "saturate";
@@ -611,9 +813,25 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* UsdPreviewSurface = "UsdPreviewSurface";
 		// Shader
 		static constexpr const char* SurfaceUnlit = "surface_unlit";
+		// Displacement Shader
+		static constexpr const char* Displacement = "displacement";
 		// Convolution
 		static constexpr const char* Blur = "blur";
 		static constexpr const char* HeightToNormal = "heighttonormal";
+		// ColorTransform
+		static constexpr const char* ACEScgToLinRec709 = "acescg_to_lin_rec709";
+		static constexpr const char* AdobeRgbToLinRec709 = "adobergb_to_lin_rec709";
+		static constexpr const char* G18Rec709ToLinRec709 = "g18_rec709_to_lin_rec709";
+		static constexpr const char* G22ApP1ToLinRec709 = "g22_ap1_to_lin_rec709";
+		static constexpr const char* LinAdobeRgbToLinRec709 = "lin_adobergb_to_lin_rec709";
+		static constexpr const char* LinDisplayP3ToLinRec709 = "lin_displayp3_to_lin_rec709";
+		static constexpr const char* Rec709DisplayToLinRec709 = "rec709_display_to_lin_rec709";
+		static constexpr const char* SrgbDisplayP3ToLinRec709 = "srgb_displayp3_to_lin_rec709";
+		static constexpr const char* SrgbTextureToLinRec709 = "srgb_texture_to_lin_rec709";
+		// NPR
+		static constexpr const char* FacingRatio = "facingratio";
+		static constexpr const char* GoochShade = "gooch_shade";
+		static constexpr const char* ViewDirection = "viewdirection";
 	}
 
 	namespace NodeDefinition
@@ -626,6 +844,9 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* DirectionalLight = "ND_directional_light";
 		static constexpr const char* SpotLight = "ND_spot_light";
 		static constexpr const char* Surface = "ND_surface";
+		static constexpr const char* DisplacementFloat = "ND_displacement_float";
+		static constexpr const char* DisplacementVector3 = "ND_displacement_vector3";
+		static constexpr const char* MixSurfaceShader = "ND_mix_surfaceshader";
 	}
 
 	namespace Library
@@ -663,6 +884,10 @@ MATERIALX_NAMESPACE_BEGIN
 		static constexpr const char* Vector4Array = "vector4array";
 		static constexpr const char* StringArray = "stringarray";
 		static constexpr const char* GeomNameArray = "geomnamearray";
+		static constexpr const char* BSDF = "BSDF";
+		static constexpr const char* EDF = "EDF";
+		static constexpr const char* VDF = "VDF";
+
 	}
 
 	namespace NodeGroup
@@ -690,6 +915,7 @@ MATERIALX_NAMESPACE_BEGIN
 			static const T NeutralOne = T{ 1 };
 		}
 
+		static constexpr const char* Compositing = "compositing";
 		static constexpr const char* PBR = "pbr";
 	}
 

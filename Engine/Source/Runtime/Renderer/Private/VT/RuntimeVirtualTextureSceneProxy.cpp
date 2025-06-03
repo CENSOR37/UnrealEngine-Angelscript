@@ -2,28 +2,21 @@
 
 #include "VT/RuntimeVirtualTextureSceneProxy.h"
 
-#include "ComponentRecreateRenderStateContext.h"
 #include "Components/RuntimeVirtualTextureComponent.h"
 #include "RendererOnScreenNotification.h"
+#include "SceneInterface.h"
+#include "SceneUtils.h"
 #include "VirtualTextureSystem.h"
+#include "VT/RuntimeVirtualTextureEnum.h"
 #include "VT/RuntimeVirtualTexture.h"
 #include "VT/RuntimeVirtualTextureProducer.h"
 #include "VT/VirtualTexture.h"
 #include "VT/VirtualTextureBuilder.h"
 #include "VT/VirtualTextureScalability.h"
-#include "SceneUtils.h"
 
 #define LOCTEXT_NAMESPACE "VirtualTexture"
 
-int32 FRuntimeVirtualTextureSceneProxy::ProducerIdGenerator = 1;
-
 FRuntimeVirtualTextureSceneProxy::FRuntimeVirtualTextureSceneProxy(URuntimeVirtualTextureComponent* InComponent)
-	: SceneIndex(0)
-	, ProducerId(0)
-	, VirtualTexture(nullptr)
-	, bHidePrimitivesInEditor(false)
-	, bHidePrimitivesInGame(false)
-	, CombinedDirtyRect(0, 0, 0, 0)
 {
 	// Evaluate the flags used to hide primitives writing to this virtual texture.
 	InComponent->GetHidePrimitiveSettings(bHidePrimitivesInEditor, bHidePrimitivesInGame);
@@ -32,16 +25,15 @@ FRuntimeVirtualTextureSceneProxy::FRuntimeVirtualTextureSceneProxy(URuntimeVirtu
 	{
 		if (InComponent->IsEnabledInScene())
 		{
-			// We store a ProducerId here so that we will be able to find our SceneIndex from the Producer during rendering.
-			// We will need the SceneIndex to determine which primitives should render to this Producer.
-			ProducerId = ProducerIdGenerator++;
-
 			URuntimeVirtualTexture::FInitSettings InitSettings;
 			InitSettings.TileCountBias = InComponent->IsScalable() ? VirtualTextureScalability::GetRuntimeVirtualTextureSizeBias(InComponent->GetScalabilityGroup()) : 0;
 
 			VirtualTexture = InComponent->GetVirtualTexture();
+			RuntimeVirtualTextureId = VirtualTexture->GetUniqueID();
+
 			Transform = InComponent->GetComponentTransform();
 			const FBox Bounds = InComponent->Bounds.GetBox();
+			const FVector4f CustomMaterialData = InComponent->GetCustomMaterialData();
 
 			// The producer description is calculated using the transform to determine the aspect ratio
 			FVTProducerDescription ProducerDesc;
@@ -84,7 +76,7 @@ FRuntimeVirtualTextureSceneProxy::FRuntimeVirtualTextureSceneProxy(URuntimeVirtu
 			if (StreamingTexture == nullptr)
 			{
 				// Create the runtime virtual texture producer.
-				Producer = new FRuntimeVirtualTextureProducer(ProducerDesc, ProducerId, MaterialType, bClearTextures, SceneInterface, Transform, Bounds);
+				Producer = new FRuntimeVirtualTextureProducer(ProducerDesc, RuntimeVirtualTextureId, MaterialType, bClearTextures, SceneInterface, Transform, Bounds, CustomMaterialData);
 
 				// We only need to dirty flush up to the producer description MaxLevel which accounts for the RemoveLowMips
 				MaxDirtyLevel = ProducerDesc.MaxLevel;
@@ -94,6 +86,12 @@ FRuntimeVirtualTextureSceneProxy::FRuntimeVirtualTextureSceneProxy(URuntimeVirtu
 				// Create the streaming virtual texture producer.
 				FVTProducerDescription StreamingProducerDesc;
 				IVirtualTexture* StreamingProducer = RuntimeVirtualTexture::CreateStreamingTextureProducer(StreamingTexture, ProducerDesc, StreamingProducerDesc);
+
+				// Copy the layer fallback colors from the streaming virtual texture.
+				for (uint32 LayerIndex = 0u; LayerIndex < ProducerDesc.NumTextureLayers; ++LayerIndex)
+				{
+					ProducerDesc.LayerFallbackColor[LayerIndex] = StreamingProducerDesc.LayerFallbackColor[LayerIndex];
+				}
 
 				if (InComponent->IsStreamingLowMipsOnly())
 				{
@@ -105,7 +103,7 @@ FRuntimeVirtualTextureSceneProxy::FRuntimeVirtualTextureSceneProxy(URuntimeVirtu
 				}
 
 				// Create the runtime virtual texture producer.
-				Producer = new FRuntimeVirtualTextureProducer(ProducerDesc, ProducerId, MaterialType, bClearTextures, SceneInterface, Transform, Bounds);
+				Producer = new FRuntimeVirtualTextureProducer(ProducerDesc, RuntimeVirtualTextureId, MaterialType, bClearTextures, SceneInterface, Transform, Bounds, CustomMaterialData);
 
 				// Bind the runtime virtual texture producer to the streaming producer.
 				const int32 NumLevels = (int32)FMath::CeilLogTwo(FMath::Max(ProducerDesc.BlockWidthInTiles, ProducerDesc.BlockHeightInTiles));
@@ -125,13 +123,14 @@ FRuntimeVirtualTextureSceneProxy::FRuntimeVirtualTextureSceneProxy(URuntimeVirtu
 			// The Initialize() call will allocate the virtual texture by spawning work on the render thread.
 			VirtualTexture->Initialize(Producer, ProducerDesc, Transform, Bounds);
 
-			// Store the ProducerHandle and SpaceID immediately after virtual texture is initialized.
+			// Store the ProducerHandle, SpaceID and AllocatedVirtualTexture immediately after virtual texture is initialized.
 			ENQUEUE_RENDER_COMMAND(GetProducerHandle)(
 				[this, VirtualTexturePtr = VirtualTexture](FRHICommandList& RHICmdList)
-				{
-					ProducerHandle = VirtualTexturePtr->GetProducerHandle();
-					SpaceID = VirtualTexturePtr->GetAllocatedVirtualTexture()->GetSpaceID();
-				});
+			{
+				ProducerHandle = VirtualTexturePtr->GetProducerHandle();
+				AllocatedVirtualTexture = VirtualTexturePtr->GetAllocatedVirtualTexture();
+				SpaceID = AllocatedVirtualTexture->GetSpaceID();
+			});
 		}
 		else
 		{
@@ -158,76 +157,104 @@ void FRuntimeVirtualTextureSceneProxy::Release()
 	}
 }
 
-void FRuntimeVirtualTextureSceneProxy::Dirty(FBoxSphereBounds const& Bounds)
+void FRuntimeVirtualTextureSceneProxy::MarkUnused()
 {
-	// Transform world bounds into Virtual Texture UV space
-	const FVector O = Transform.GetTranslation();
-	const FVector U = Transform.GetUnitAxis(EAxis::X) * 1.f / Transform.GetScale3D().X;
-	const FVector V = Transform.GetUnitAxis(EAxis::Y) * 1.f / Transform.GetScale3D().Y;
-	const FVector P = Bounds.GetSphere().Center - O;
+	VirtualTexture = nullptr;
+	ProducerHandle = {};
+	AllocatedVirtualTexture = nullptr;
+	SpaceID = -1;
+}
+
+/** Transform world bounds into Virtual Texture UV space. */
+static FBox2D GetUVRectFromWorldBounds(FTransform const& InTransform, FBoxSphereBounds const& InBounds)
+{
+	const FVector O = InTransform.GetTranslation();
+	const FVector U = InTransform.GetUnitAxis(EAxis::X) * 1.f / InTransform.GetScale3D().X;
+	const FVector V = InTransform.GetUnitAxis(EAxis::Y) * 1.f / InTransform.GetScale3D().Y;
+	const FVector P = InBounds.GetSphere().Center - O;
 	const FVector2D UVCenter = FVector2D(FVector::DotProduct(P, U), FVector::DotProduct(P, V));
-	const float Scale = FMath::Max(1.f / Transform.GetScale3D().X, 1.f / Transform.GetScale3D().Y);
-	const float UVRadius = Bounds.GetSphere().W * Scale;
+	const float Scale = FMath::Max(1.f / InTransform.GetScale3D().X, 1.f / InTransform.GetScale3D().Y);
+	const float UVRadius = InBounds.GetSphere().W * Scale;
 	const FVector2D UVExtent(UVRadius, UVRadius);
-	const FBox2D UVRect = FBox2D(UVCenter - UVExtent, UVCenter + UVExtent);
 
-	// Convert to Texel coordinate space
-	const FIntRect TextureRect(0, 0, VirtualTextureSize.X, VirtualTextureSize.Y);
-	FIntRect TexelRect(
-		FMath::FloorToInt(UVRect.Min.X * VirtualTextureSize.X),
-		FMath::FloorToInt(UVRect.Min.Y * VirtualTextureSize.Y),
-		FMath::CeilToInt(UVRect.Max.X * VirtualTextureSize.X),
-		FMath::CeilToInt(UVRect.Max.Y * VirtualTextureSize.Y));
-	TexelRect.Clip(TextureRect);
+	return FBox2D(UVCenter - UVExtent, UVCenter + UVExtent);
+}
 
-	// Only add rect if it has some area
-	if (TexelRect.Min != TexelRect.Max)
+void FRuntimeVirtualTextureSceneProxy::Dirty(FBoxSphereBounds const& InBounds, EVTInvalidatePriority InInvalidatePriority)
+{
+	// If Producer handle is not initialized yet it's safe to do nothing because we won't have rendered anything to the VT that needs flushing.
+	if (ProducerHandle.PackedValue != 0)
 	{
-		const bool bFirst = DirtyRects.Add(TexelRect) == 0;
-		if (bFirst)
+		const FBox2D UVRect = GetUVRectFromWorldBounds(Transform, InBounds);
+
+		// Convert to Texel coordinate space
+		const FIntRect TextureRect(0, 0, VirtualTextureSize.X, VirtualTextureSize.Y);
+		FIntRect TexelRect(
+			FMath::FloorToInt(UVRect.Min.X * VirtualTextureSize.X),
+			FMath::FloorToInt(UVRect.Min.Y * VirtualTextureSize.Y),
+			FMath::CeilToInt(UVRect.Max.X * VirtualTextureSize.X),
+			FMath::CeilToInt(UVRect.Max.Y * VirtualTextureSize.Y));
+		TexelRect.Clip(TextureRect);
+
+		// Only add rect if it has some area
+		if (TexelRect.Min != TexelRect.Max)
 		{
-			CombinedDirtyRect = TexelRect;
-		}
-		else
-		{
-			CombinedDirtyRect.Union(TexelRect);
+			FDirtyRect DirtyRect{ .Rect = TexelRect, .InvalidatePriority = InInvalidatePriority };
+			const bool bFirst = DirtyRects.Add(DirtyRect) == 0;
+			if (bFirst)
+			{
+				CombinedDirtyRect = DirtyRect;
+			}
+			else
+			{
+				CombinedDirtyRect.Union(DirtyRect);
+			}
 		}
 	}
 }
 
 void FRuntimeVirtualTextureSceneProxy::FlushDirtyPages()
 {
-	// If Producer handle is not initialized yet it's safe to do nothing because we won't have rendered anything to the VT that needs flushing.
-	if (ProducerHandle.PackedValue != 0)
+	// Don't do any work if we won't mark anything dirty.
+	if (MaxDirtyLevel >= 0 && CombinedDirtyRect.Rect.Width() != 0 && CombinedDirtyRect.Rect.Height() != 0)
 	{
-		// Don't do any work if we won't mark anything dirty.
-		if (MaxDirtyLevel >= 0 && CombinedDirtyRect.Width() != 0 && CombinedDirtyRect.Height() != 0)
+		// Keeping visible pages mapped reduces update flicker due to the latency in the unmap/feedback/map sequence.
+		// But it potentially creates more page update work since more pages may get updated.
+		const uint32 MaxAgeToKeepMapped = VirtualTextureScalability::GetKeepDirtyPageMappedFrameThreshold();
+
+		//todo[vt]: 
+		// Profile to work out best heuristic for when we should use the CombinedDirtyRect
+		// Also consider using some other structure to represent dirty area such as a course 2D bitfield
+		bool bCombinedFlush = (DirtyRects.Num() > 2 || CombinedDirtyRect.Rect == FIntRect(0, 0, VirtualTextureSize.X, VirtualTextureSize.Y));
+		// Don't use the combined rect if one of the dirty rects is prioritized, because that would would leave all of the pages being covered by the combined rect to get prioritized, 
+		//  which would give exactly the opposite result of what we're trying to achieve, since we need to keep the number of prioritized pages to remain low :  
+		bCombinedFlush &= (CombinedDirtyRect.InvalidatePriority == EVTInvalidatePriority::Normal);
+
+		if (bCombinedFlush)
 		{
-			// Keeping visible pages mapped reduces update flicker due to the latency in the unmap/feedback/map sequence.
-			// But it potentially creates more page update work since more pages may get updated.
-			const uint32 MaxAgeToKeepMapped = VirtualTextureScalability::GetKeepDirtyPageMappedFrameThreshold();
-
-			//todo[vt]: 
-			// Profile to work out best heuristic for when we should use the CombinedDirtyRect
-			// Also consider using some other structure to represent dirty area such as a course 2D bitfield
-			const bool bCombinedFlush = (DirtyRects.Num() > 2 || CombinedDirtyRect == FIntRect(0, 0, VirtualTextureSize.X, VirtualTextureSize.Y));
-
-			if (bCombinedFlush)
+			FVirtualTextureSystem::Get().FlushCache(ProducerHandle, SpaceID, CombinedDirtyRect.Rect, MaxDirtyLevel, MaxAgeToKeepMapped, EVTInvalidatePriority::Normal);
+		}
+		else
+		{
+			for (const FDirtyRect& DirtyRect : DirtyRects)
 			{
-				FVirtualTextureSystem::Get().FlushCache(ProducerHandle, SpaceID, CombinedDirtyRect, MaxDirtyLevel, MaxAgeToKeepMapped);
-			}
-			else
-			{
-				for (FIntRect Rect : DirtyRects)
-				{
-					FVirtualTextureSystem::Get().FlushCache(ProducerHandle, SpaceID, Rect, MaxDirtyLevel, MaxAgeToKeepMapped);
-				}
+				FVirtualTextureSystem::Get().FlushCache(ProducerHandle, SpaceID, DirtyRect.Rect, MaxDirtyLevel, MaxAgeToKeepMapped, DirtyRect.InvalidatePriority);
 			}
 		}
 	}
 
 	DirtyRects.Reset();
-	CombinedDirtyRect = FIntRect(0, 0, 0, 0);
+	CombinedDirtyRect = FDirtyRect();
+}
+
+void FRuntimeVirtualTextureSceneProxy::RequestPreload(FBoxSphereBounds const& InBounds, int32 InLevel)
+{
+	// If Producer handle is not initialized yet it's safe to do nothing.
+	if (ProducerHandle.PackedValue != 0)
+	{
+		const FBox2D UVRect = GetUVRectFromWorldBounds(Transform, InBounds);
+		FVirtualTextureSystem::Get().RequestTiles(AllocatedVirtualTexture, FVector2D::One(), FVector2D::Zero(), FVector2D::One(), UVRect.Min, UVRect.Max, InLevel);
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

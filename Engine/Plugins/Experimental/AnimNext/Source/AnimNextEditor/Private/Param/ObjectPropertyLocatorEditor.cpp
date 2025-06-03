@@ -1,9 +1,8 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ObjectPropertyLocatorEditor.h"
 
 #include "ClassViewerModule.h"
-#include "IAnimNextModuleInterface.h"
 #include "IUniversalObjectLocatorCustomization.h"
 #include "UniversalObjectLocator.h"
 #include "UniversalObjectLocatorFragmentTypeHandle.h"
@@ -31,7 +30,7 @@ class SObjectPropertyLocatorEditor : public SCompoundWidget
 
 	class FFieldIterator : public UE::PropertyViewer::IFieldIterator
 	{
-		virtual TArray<FFieldVariant> GetFields(const UStruct* InStruct) const override
+		virtual TArray<FFieldVariant> GetFields(const UStruct* InStruct, const FName InFieldName, const UStruct* InContainerStruct) const override
 		{
 			auto HasNestedObjectProperties = [](const UStruct* InPropertyStruct, auto& InHasNestedObjectProperties)
 			{
@@ -87,7 +86,7 @@ class SObjectPropertyLocatorEditor : public SCompoundWidget
 		virtual bool CanExpandScriptStruct(const FStructProperty* StructProperty) const override
 		{
 			// Expand structs that have object properties
-			for (TFieldIterator<FObjectProperty> PropertyIt(StructProperty->Struct, EFieldIteratorFlags::IncludeSuper); PropertyIt; ++PropertyIt)
+			if (TFieldIterator<FObjectProperty> PropertyIt(StructProperty->Struct, EFieldIteratorFlags::IncludeSuper); PropertyIt)
 			{
 				return true;
 			}
@@ -195,7 +194,7 @@ UE::UniversalObjectLocator::ELocatorFragmentEditorType FObjectPropertyLocatorEdi
 
 bool FObjectPropertyLocatorEditor::IsAllowedInContext(FName InContextName) const
 {
-	return InContextName == "AnimNextContext";
+	return InContextName == "UAFContext";
 }
 
 bool FObjectPropertyLocatorEditor::IsDragSupported(TSharedPtr<FDragDropOperation> DragOperation, UObject* Context) const

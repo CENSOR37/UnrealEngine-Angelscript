@@ -13,7 +13,7 @@ namespace uba
 	{
 		SessionCreateInfo(Storage& s, LogWriter& w = g_consoleLogWriter) : storage(s), logWriter(w) {}
 
-		void Apply(Config& config);
+		void Apply(const Config& config);
 
 		Storage& storage;
 		LogWriter& logWriter;
@@ -34,9 +34,20 @@ namespace uba
 		bool traceEnabled = false;				// Set to true to always create in-memory trace data. Is not needed if traceName, traceOutputFile or launchVisualizer is set
 		bool detailedTrace = false;				// Enable detailed trace to include jobs, individual file I/O etc in trace dump
 		bool traceChildProcesses = false;		// Trace and visualize child processes so they can be seen in visualizer
-		bool storeObjFilesCompressed = false;	// Compiler will write .obj files compressed to disk and linker will decompress when reading
-		bool extractObjFilesSymbols = false;	// Will extract import/export symbols and clear export table from obj file.
+		bool traceWrittenFiles = false;			// Will add process output files to trace
+		bool storeIntermediateFilesCompressed = false;	// Compiler will write intermediate files (.obj, .pch etc) compressed to disk and will be decompressed when used
+		bool readIntermediateFilesCompressed = false;	// Set to true to support reading compressed .obj files. This flag will not compress new obj files
+		bool allowLocalDetour = true;			// Allow local processes to be detoured. If this is false it is up to outside logic to register all created/deleted files
+		bool extractObjFilesSymbols = false;	// Will extract import/export symbols to a file
+		bool treatTempDirAsEmpty = true;		// If this is true, directory table will always see temp as empty. Use sub directories of temp instead
+		bool useFakeVolumeSerial = true;		// Fake volume serials reduce the directory table size since serials end up being compressed down to one byte
+		bool keepTransientDataMapped = true;	// Will keep the transient data mapped in instead of doing map/unmap everytime we access it
+		bool allowLinkDependencyCrawler = true;	// Enable crawler that reads ahead to find needed obj files for linker
 		u64 deleteSessionsOlderThanSeconds = 12 * 60 * 60; // Delete session folders older than 12 hours by default . Set to 0 to not delete or 1 to delete all
 		u64 keepOutputFileMemoryMapsThreshold = 256 * 1024; // If allowMemoryMaps is true, output files will be kept in memory if smaller than this size
+		u32 traceReserveSizeMb = 128;			// Memory reserved for trace file (in mb)
+		u32 writeFilesBottleneck = 16;			// When writing files to disk this number will control how many that can write in parallel
+		u32 writeFilesFileMapMaxMb = 100000;	// If file size is smaller than this number, then use memory maps for writing to disk
+		u32 writeFilesNoBufferingMinMb = 16;	// If file size is at least this number, then overlapped io with no buffering will be used
 	};
 }

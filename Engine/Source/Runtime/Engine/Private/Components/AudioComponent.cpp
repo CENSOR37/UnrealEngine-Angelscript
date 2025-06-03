@@ -8,6 +8,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/ScopeLock.h"
 #include "Quartz/AudioMixerClockHandle.h"
 #include "Quartz/QuartzSubsystem.h"
 #include "Sound/SoundCue.h"
@@ -65,7 +66,7 @@ FAutoConsoleVariableRef CVarWorldlessGetAudioTimeBehavior(
 
 uint64 UAudioComponent::AudioComponentIDCounter = 0;
 TMap<uint64, UAudioComponent*> UAudioComponent::AudioIDToComponentMap;
-FCriticalSection UAudioComponent::AudioIDToComponentMapLock;
+FTransactionallySafeCriticalSection UAudioComponent::AudioIDToComponentMapLock;
 
 #if WITH_EDITORONLY_DATA
 static const TCHAR* GAudioSpriteAssetNameAutoActivate = TEXT("/Engine/EditorResources/AudioIcons/S_AudioComponent_AutoActivate.S_AudioComponent_AutoActivate");
@@ -118,23 +119,23 @@ UAudioComponent::UAudioComponent(const FObjectInitializer& ObjectInitializer)
 	EnvelopeFollowerReleaseTime = 100;
 
 	AudioDeviceID = INDEX_NONE;
-	AudioComponentID = FPlatformAtomics::InterlockedIncrement(reinterpret_cast<volatile int64*>(&AudioComponentIDCounter));
 
 	RandomStream.Initialize(FApp::bUseFixedSeed ? GetFName() : NAME_None);
 
 	{
 		// TODO: Consider only putting played/active components in to the map
-		FScopeLock Lock(&AudioIDToComponentMapLock);
+		UE::TScopeLock Lock(AudioIDToComponentMapLock);
+		AudioComponentID = ++AudioComponentIDCounter;
 		AudioIDToComponentMap.Add(AudioComponentID, this);
 	}
 }
 
 UAudioComponent* UAudioComponent::GetAudioComponentFromID(uint64 AudioComponentID)
 {
-	//although we should be in the game thread when calling this function, async loading makes it possible/common for these
-	//components to be constructed outside of the game thread. this means we need a lock around anything that deals with the
-	//AudioIDToComponentMap.
-	FScopeLock Lock(&AudioIDToComponentMapLock);
+	// Although we should be in the game thread when calling this function, async loading makes it possible/common for these
+	// components to be constructed outside of the game thread. This means we need a lock around anything that deals with the
+	// AudioIDToComponentMap.
+	UE::TScopeLock Lock(AudioIDToComponentMapLock);
 	return AudioIDToComponentMap.FindRef(AudioComponentID);
 }
 
@@ -149,7 +150,7 @@ void UAudioComponent::BeginDestroy()
 	ResetParameters();
 
 	{
-		FScopeLock Lock(&AudioIDToComponentMapLock);
+		UE::TScopeLock Lock(AudioIDToComponentMapLock);
 		AudioIDToComponentMap.Remove(AudioComponentID);
 	}
 
@@ -462,10 +463,6 @@ void UAudioComponent::Play(float StartTime)
 	PlayInternal(InternalRequestData);
 }
 
-void UAudioComponent::ProcessCommand(const Audio::FQuartzQuantizedCommandDelegateData& Data)
-{
-}
-
 void UAudioComponent::ProcessCommand(const Audio::FQuartzQueueCommandData& InQueueCommandData)
 {
 	PlayQueuedQuantizedInternal(GetWorld(), InQueueCommandData.AudioComponentCommandInfo);
@@ -482,13 +479,13 @@ void UAudioComponent::PlayQuantized(
 	, EAudioFaderCurve InFadeCurve)
 {
 	//Initialize the tickable object portion of the Audio Component, if it hasn't been initialized already
-	if (!FQuartzTickableObject::IsInitialized())
+	if (!bAlwaysTakeVoiceSlotCVar && !FQuartzTickableObject::IsInitialized())
 	{
 		// if the WorldContextObject is null, attempt to fallback on our world
 		// (call to Init() will ensure on a valid world)
 		Init(WorldContextObject ? WorldContextObject->GetWorld() : GetWorld());
+		check(FQuartzTickableObject::IsInitialized());
 	}
-	check(FQuartzTickableObject::IsInitialized());
 
 	int32 TimeCVarVal = FMath::Clamp(CVarTimeToTakeUpVoiceSlot->GetInt(), 0, (int32)EQuartzCommandQuantization::Count - 1);
 	EQuartzCommandQuantization MinimumQuantization = EQuartzCommandQuantization(TimeCVarVal);
@@ -550,9 +547,6 @@ void UAudioComponent::PlayQuantized(
 
 void UAudioComponent::PlayQueuedQuantizedInternal(const UObject* WorldContextObject, FAudioComponentCommandInfo InCommandInfo)
 {
-	// confirm the FQuartzTickableObject has been initialized.
-	ensure(FQuartzTickableObject::IsInitialized());
-
 	bool bFoundQuantizedCommand = false;
 	bool bIsValidCommand = true;
 	UQuartzClockHandle* Handle = nullptr; // will be retrieved from PendingQuartzCommandData
@@ -754,6 +748,7 @@ void UAudioComponent::PlayInternal(const PlayInternalRequestData& InPlayRequestD
 	NewActiveSound.LowPassFilterFrequency = LowPassFilterFrequency;
 	NewActiveSound.bEnableHighPassFilter = bEnableHighPassFilter;
 	NewActiveSound.HighPassFilterFrequency = HighPassFilterFrequency;
+	NewActiveSound.OcclusionCheckInterval = OcclusionCheckInterval;
 	NewActiveSound.RequestedStartTime = FMath::Max(0.f, InPlayRequestData.StartTime);
 
 	if (bOverrideSubtitlePriority)
@@ -950,7 +945,8 @@ void UAudioComponent::AdjustVolumeInternal(float AdjustVolumeDuration, float Adj
 
 	AdjustVolumeDuration = FMath::Max(0.0f, AdjustVolumeDuration);
 	AdjustVolumeLevel = FMath::Max(0.0f, AdjustVolumeLevel);
-	if (FMath::IsNearlyZero(AdjustVolumeDuration) && FMath::IsNearlyZero(AdjustVolumeLevel))
+
+	if (Sound && Sound->VirtualizationMode == EVirtualizationMode::Disabled && FMath::IsNearlyZero(AdjustVolumeDuration) && FMath::IsNearlyZero(AdjustVolumeLevel))
 	{
 		Stop();
 		return;

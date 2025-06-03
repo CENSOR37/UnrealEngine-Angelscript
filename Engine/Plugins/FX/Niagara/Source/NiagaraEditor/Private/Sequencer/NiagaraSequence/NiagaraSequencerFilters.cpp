@@ -66,7 +66,7 @@ public:
 
 	virtual bool PassesFilter(FSequencerTrackFilterType InItem) const override
 	{
-		FSequencerFilterData& FilterData = FilterInterface.GetFilterData();
+		FSequencerFilterData& FilterData = GetFilterInterface().GetFilterData();
 
 		const UObject* const BoundObject = FilterData.ResolveTrackBoundObject(GetSequencer(), InItem);
 		if (IsValid(BoundObject))
@@ -100,6 +100,11 @@ public:
 	virtual TSharedPtr<FUICommandInfo> GetToggleCommand() const override
 	{
 		return FSequencerTrackFilter_NiagaraFilterCommands::Get().ToggleFilter_Niagara;
+	}
+
+	virtual bool SupportsSequence(UMovieSceneSequence* const InSequence) const override
+	{
+		return IsSequenceTrackSupported<UMovieSceneNiagaraTrack>(InSequence);
 	}
 
 	//~ End FSequencerTrackFilter

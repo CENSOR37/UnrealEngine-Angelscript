@@ -3,17 +3,24 @@
 
 #include <type_traits>
 #include "CoreTypes.h"
+#include "Templates/Requires.h"
+#include "Templates/Identity.h"
+#include "Templates/IsValidVariadicFunctionArg.h"
+#include "Traits/IsCharType.h"
+#include "Traits/IsTEnumAsByte.h"
+#include "Traits/IsTString.h"
+#include "Containers/ContainersFwd.h"
 
-#define UE_CHECK_FORMAT_STRING(Fmt, ...) do {														\
-		typedef ::UE::Core::Private::FormatStringSan::TCheckFormatString<decltype(::UE::Core::Private::FormatStringSan::GetFmtArgTypes(__VA_ARGS__))> UE_FMT_STR_Checker; \
-		constexpr ::UE::Core::Private::FormatStringSan::FResult UE_FMT_STR_Result = UE_FMT_STR_Checker::Check(false, 0, Fmt); \
-		typedef ::UE::Core::Private::FormatStringSan::TPresentErr<UE_FMT_STR_Result.Status> UE_FMT_STR_ErrorMsg; \
-		typedef typename UE_FMT_STR_ErrorMsg::template TValue<UE_FMT_STR_Result.ArgPos> UE_FMT_STR_Status; \
-		(void) UE_FMT_STR_Status{};																					\
-	} while(false)
+#define UE_CHECK_FORMAT_STRING(Fmt, ...) \
+	do { \
+		namespace UCFS = ::UE::Core::Private::FormatStringSan; \
+		using UCFS_FChecker = decltype(UCFS::GetFmtArgCheckerType(Fmt, ##__VA_ARGS__)); \
+		constexpr UCFS::FResult UCFS_Result = UCFS_FChecker::Check(false, 0, Fmt); \
+		(UCFS::AssertFormatStatus<UCFS_Result.Status, UCFS::TAtArgPos<UCFS_Result.ArgPos>>()); \
+	} while(false);
 
-#define UE_CHECK_FORMAT_STRING_ERR(Err, Fmt, ...)												\
-	(::UE::Core::Private::FormatStringSan::TCheckFormatString<decltype(::UE::Core::Private::FormatStringSan::GetFmtArgTypes(__VA_ARGS__))>::Check(false, 0, Fmt).Status == Err)
+#define UE_CHECK_FORMAT_STRING_ERR(Err, Fmt, ...) \
+	(decltype(::UE::Core::Private::FormatStringSan::GetFmtArgCheckerType(Fmt, ##__VA_ARGS__))::Check(false, 0, Fmt).Status == Err)
 
 
 #if UE_VALIDATE_FORMAT_STRINGS
@@ -22,9 +29,6 @@
 	#define UE_VALIDATE_FORMAT_STRING(Format, ...)
 #endif
 
-// Forward declaration
-template <typename T> class TEnumAsByte;
-
 /// implementation
 namespace UE::Core::Private
 {
@@ -32,473 +36,493 @@ namespace UE::Core::Private
 	{
 		// Returns true when the type is a const char*, const TCHAR*, const char[] or const TCHAR[]
 		template<typename T>
-		inline constexpr bool bIsAConstString = !(std::is_convertible_v<std::decay_t<T>, char*> || std::is_convertible_v<std::decay_t<T>, TCHAR*>) && (std::is_convertible_v<std::decay_t<T>, const char*> || std::is_convertible_v<std::decay_t<T>, const TCHAR*>);
+		inline constexpr bool bIsAConstString =
+			   !(std::is_convertible_v<T, char*> || std::is_convertible_v<T, TCHAR*>)
+			&& (std::is_convertible_v<T, const char*> || std::is_convertible_v<T, const TCHAR*>);
 
-		enum EFormatStringSanStatus
+		enum class EFormatStringSanStatus
 		{
-			StatusOk,
-			StatusSNeedsTCHARPtrArg,
-			StatusHSNeedsCharPtrArg,
-			StatusIncompleteFormatSpecifierOrUnescapedPercent,
-			StatusCNeedsTCHARArg,
-			StatusPNeedsPointerArg,
-			StatusFNeedsFloatOrDoubleArg,
-			StatusCapitalSNeedsCharPtr,
-			StatusCapitalSNeedsTCHARPtr,
-			StatusInvalidFormatSpec,
-			StatusNotEnoughArguments,
-			StatusDNeedsIntegerArg,
-			StatusZNeedsIntegerSpec,
-			StatusZNeedsIntegerArg,
-			StatusDynamicLengthSpecNeedsIntegerArg,
-			StatusLNeedsIntegerArg,
-			StatusHNeedsIntegerArg,
-			StatusHHNeedsIntegerSpec,
-			StatusHHNeedsIntegerArg,
-			StatusLLNeedsIntegerSpec,
-			StatusLLNeedsIntegerArg,
-			StatusI64BadSpec,
-			StatusI64NeedsIntegerArg,
-			StatusUTF8NeedsStringCastAndS,
-			StatusUTF8NeedsStringCast
+			Ok,
+
+			#define X(Name, Desc) Name,
+			#include "FormatStringSanErrors.inl"
+			#undef X
 		};
+
+		template <EFormatStringSanStatus Err, typename T>
+		constexpr void AssertFormatStatus()
+		{
+			switch (Err)
+			{
+				case EFormatStringSanStatus::Ok: break;
+
+				#define X(Name, Desc) \
+				case EFormatStringSanStatus::Name: static_assert(Err != EFormatStringSanStatus::Name, Desc); break;
+				#include "FormatStringSanErrors.inl"
+				#undef X
+			}
+		}
 
 		template <int N>
 		struct TAtArgPos {};
 
-		template <typename>
-		inline constexpr bool bFmtStrErr = false;
-
 		struct FResult
 		{
-			int Status;
-			int ArgPos;
+			EFormatStringSanStatus Status{};
+			int ArgPos{};
 		};
 
-		template <int N>
-		struct TPresentErr;
-		template <>
-		struct TPresentErr<StatusOk>
+		template <typename T>
+		inline constexpr bool TIsFloatOrDouble_V = std::is_same_v<float, T> || std::is_same_v<double, T>;
+
+		template <typename T>
+		inline constexpr bool TIsIntegralEnum_V = std::is_enum_v<T> || TIsTEnumAsByte_V<T>;
+
+		template <typename CharType, typename...>
+		struct TCheckFormatString;
+
+		template <typename CharType, typename... Ts>
+		constexpr TCheckFormatString<CharType, std::decay_t<Ts>...> GetFmtArgCheckerType(const CharType*, Ts...);
+
+		template <typename CharType>
+		constexpr bool CharIsDigit(CharType Char)
 		{
-			template <int> struct TValue {};
-		};
-
-#define FMT_STR_ERR(N, Description)									\
-		template <>																			\
-		struct TPresentErr<N>														\
-		{																								\
-			template <typename T>													\
-			struct TErrMsg																\
-			{																							\
-				static_assert(bFmtStrErr<T>, Description);	\
-			};																						\
-			template <int ArgN>														\
-			using TValue = TErrMsg<TAtArgPos<ArgN>>;				\
+			return Char >= (CharType)'0' && Char <= (CharType)'9';
 		}
 
-		FMT_STR_ERR(StatusSNeedsTCHARPtrArg, "'%s' expects `TCHAR*`; use '%hs' for `const char*`.");
-		FMT_STR_ERR(StatusHSNeedsCharPtrArg, "'%hs' expects `char*`; use '%s' for `const TCHAR*`, `TEXT(...)`, etc.");
-		FMT_STR_ERR(StatusIncompleteFormatSpecifierOrUnescapedPercent, "incomplete '%' escape sequence. (to print a percent sign, write '%%'.)");
-		FMT_STR_ERR(StatusCNeedsTCHARArg, "'%c' expects `TCHAR`. (construct a `TCHAR` from a `char` like this: 'TCHAR(my_char)'.)");
-		FMT_STR_ERR(StatusPNeedsPointerArg, "'%p' expects a pointer.");
-		FMT_STR_ERR(StatusFNeedsFloatOrDoubleArg, "'%f' expects `float` or `double`.");
-		FMT_STR_ERR(StatusCapitalSNeedsCharPtr, "'%S' expects 'char*' (or a `UTF8CHAR*` if enabled).");
-		FMT_STR_ERR(StatusCapitalSNeedsTCHARPtr, "'%S' expects 'TCHAR*'.");
-		FMT_STR_ERR(StatusInvalidFormatSpec, "unsupported '%' format specifier. (to print a percent sign, write '%%'.)");
-		FMT_STR_ERR(StatusNotEnoughArguments, "not enough arguments provided to format string.");
-		FMT_STR_ERR(StatusDNeedsIntegerArg, "'%d' expects integral arg (eg. `char`, `int`, `long`, etc.)");
-		FMT_STR_ERR(StatusZNeedsIntegerArg, "'%z' expects integral arg (eg. `char`, `int`, `long`, etc.)");
-		FMT_STR_ERR(StatusZNeedsIntegerSpec, "'%z' must have a suffix (eg. '%zd', '%zu', etc.)");
-		FMT_STR_ERR(StatusLNeedsIntegerArg, "'%l[ ]' expects integral arg (eg. `char`, `int`, `long`, etc.)");
-		FMT_STR_ERR(StatusHNeedsIntegerArg, "'%h[ ]' expects integral arg (eg. `char`, `int`, `long`, etc.)");
-		FMT_STR_ERR(StatusHHNeedsIntegerSpec, "'%hh[ ]' expects integral suffix (eg. '%hhd', '%hhu', etc.)");
-		FMT_STR_ERR(StatusHHNeedsIntegerArg, "'%hh[ ]' expects integral arg (eg. `char`, `int`, `long`, etc.)");
-		FMT_STR_ERR(StatusLLNeedsIntegerSpec, "'%ll[ ]' expects integral suffix (eg. '%hhd', '%hhu', etc.)");
-		FMT_STR_ERR(StatusLLNeedsIntegerArg, "'%ll[ ]' expects integral arg (eg. `char`, `int`, `long`, etc.)");
-		FMT_STR_ERR(StatusI64BadSpec, "'%I' must appear as '%I64' with an integral suffix (eg. '%I64d', '%I64u', etc.)");
-		FMT_STR_ERR(StatusI64NeedsIntegerArg, "'%I64[ ]' expects integral arg (eg. `char`, `int`, `long`, etc.)");
-		FMT_STR_ERR(StatusDynamicLengthSpecNeedsIntegerArg, "dynamic field width specifier '*' expects integral arg (eg. `char`, `int`, `long`, etc.)");
-		FMT_STR_ERR(StatusUTF8NeedsStringCastAndS, "Pass UTF8 strings to WriteToString and use %s.");
-		FMT_STR_ERR(StatusUTF8NeedsStringCast, "'%s' expects `TCHAR*`; pass UTF8 strings to WriteToString first.");
-
-#undef FMT_STR_ERR
-
-		template <typename T, typename V>
-		inline constexpr bool bIsPointerTo =
-			std::is_pointer_v<T> && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<T>>, V>;
-		template <typename T>
-		inline constexpr bool bIsCharPtr = bIsPointerTo<T, char>;
-		template <typename T>
-		inline constexpr bool bIsTCharPtr = bIsPointerTo<T, TCHAR>;
-		template <typename T>
-		inline constexpr bool bIsFloatOrDouble = std::is_same_v<float, T> || std::is_same_v<double, T>;
-
-		// Returns true only when the type is TEnumAsByte
-		template <typename T>
-		struct TIsEnumAsByte { static constexpr bool IsEnumAsByte = false; };
-		template <typename T>
-		struct TIsEnumAsByte<TEnumAsByte<T>> { static constexpr bool IsEnumAsByte = true; };
-		
-
-		template <typename T>
-		inline constexpr bool bIsIntegralEnum = std::is_enum_v<T> || TIsEnumAsByte<T>::IsEnumAsByte;
-
-		template <typename... Ts>
-		struct TFmtArgTypes {};
-
-		template <typename... Ts>
-		constexpr TFmtArgTypes<Ts...> GetFmtArgTypes(Ts...)
+		template <typename CharType>
+		constexpr const CharType* SkipInteger(const CharType* Fmt)
 		{
-			return {};
-		}
-
-		template <typename>
-		struct TCheckFormatString
-		{
-			static constexpr FResult Check(bool, int, const TCHAR*);
-		};
-
-		template <typename Arg, typename... Args>
-		struct TCheckFormatString<TFmtArgTypes<Arg, Args...>>
-		{
-			static constexpr FResult Check(bool bInsideFormatSpec, int CurArgPos, const TCHAR* Fmt)
+			while (CharIsDigit(*Fmt))
 			{
-				auto CharIsDigit = [](const TCHAR C)
-				{
-					return C >= TEXT('0') && C <= TEXT('9');
-				};
+				++Fmt;
+			}
+			return Fmt;
+		}
 
-				auto SkipInteger = [&CharIsDigit](const TCHAR* P)
-				{
-					while (CharIsDigit(*P))
-					{
-						++P;
-					}
-					return P;
-				};
+		template <typename CharType>
+		constexpr bool CharIsIntegerFormatSpecifier(CharType Char)
+		{
+			switch (Char)
+			{
+			case (CharType)'i': case (CharType)'d': case (CharType)'u': case (CharType)'X': case (CharType)'x':
+				return true;
+			default:
+				return false;
+			}
+		}
 
-				auto CharIsIntegerFormatSpecifier = [](const TCHAR C)
+		template <typename CharType, typename Arg, typename... Args>
+		struct TCheckFormatString<CharType, Arg, Args...>
+		{
+			static constexpr FResult HandleDynamicLengthSpecifier(int CurArgPos, const CharType* Fmt)
+			{
+				if constexpr (!(std::is_integral_v<Arg> || TIsIntegralEnum_V<Arg>))
 				{
-					switch (C)
-					{
-					case TEXT('i'): case TEXT('d'): case TEXT('u'): case TEXT('X'): case TEXT('x'):
-						return true;
-					default:
-						return false;
-					}
-				};
+					return {EFormatStringSanStatus::DynamicLengthSpecNeedsIntegerArg, CurArgPos};
+				}
+				else
+				{
+					return TCheckFormatString<CharType, Args...>::Check(true, CurArgPos + 1, Fmt + 1);
+				}
+			}
 
-				auto HandleDynamicLengthSpecifier = [CurArgPos](const TCHAR* P) constexpr -> FResult
-				{
-					if constexpr (!(std::is_integral_v<Arg> || bIsIntegralEnum<Arg>))
-					{
-						return {StatusDynamicLengthSpecNeedsIntegerArg, CurArgPos};
-					}
-					else
-					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(true, CurArgPos + 1, P + 1);
-					}
-				};
+			static constexpr FResult Check(bool bInsideFormatSpec, int CurArgPos, const CharType* Fmt)
+			{
+				using ArgPointeeType = std::remove_pointer_t<Arg>;
 
-				const TCHAR* P = Fmt;
-				if (!P[0] && !bInsideFormatSpec)
+				if (Fmt[0] == (CharType)'\0' && !bInsideFormatSpec)
 				{
-					return {StatusOk, 0};
+					return {EFormatStringSanStatus::NotEnoughSpecifiers, CurArgPos};
 				}
 
 				if (!bInsideFormatSpec)
 				{
-					while (*P && *P != TEXT('%'))
+					while (*Fmt != (CharType)'\0' && *Fmt != (CharType)'%')
 					{
-						++P;
+						++Fmt;
 					}
-					if (*P == TEXT('%'))
+					if (*Fmt == (CharType)'%')
 					{
-						++P;
-					}
-				}
-
-				if (!*P)
-				{
-					if (P[-1] == TEXT('%') || bInsideFormatSpec) // nb: P[-1] is safe here because zero-length fmt strings are addressed above
-					{
-						return {StatusIncompleteFormatSpecifierOrUnescapedPercent, CurArgPos};
-					}
-					else
-					{
-						return {StatusOk, 0};
+						++Fmt;
 					}
 				}
 
-				while (*P == TEXT('+') || *P == TEXT('#') || *P == TEXT(' ') || *P == TEXT('0'))
+				if (*Fmt == (CharType)'\0')
 				{
-					++P;
-				}
-
-				if (*P == TEXT('-'))
-				{
-					++P;
-				}
-				if (*P == TEXT('*'))
-				{
-					return HandleDynamicLengthSpecifier(P);
-				}
-				else if (CharIsDigit(*P))
-				{
-					P = SkipInteger(P);
-				}
-
-				if (*P == TEXT('.'))
-				{
-					++P;
-				}
-				if (*P == TEXT('*'))
-				{
-					return HandleDynamicLengthSpecifier(P);
-				}
-				else if (CharIsDigit(*P))
-				{
-					P = SkipInteger(P);
-				}
-
-				if (P[0] == TEXT('l') && P[1] == TEXT('s'))
-				{
-					++P;
-				}
-				else if (P[0] == TEXT('h') && P[1] == TEXT('s'))
-				{
-					if constexpr (bIsPointerTo<Arg, UTF8CHAR>)
+					if (Fmt[-1] == (CharType)'%' || bInsideFormatSpec) // nb: Fmt[-1] is safe here because zero-length fmt strings are addressed above
 					{
-						return {StatusUTF8NeedsStringCastAndS, CurArgPos};
-					}
-					else if constexpr (!bIsCharPtr<Arg>)
-					{
-						return {StatusHSNeedsCharPtrArg, CurArgPos};
+						return {EFormatStringSanStatus::IncompleteFormatSpecifierOrUnescapedPercent, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 2);
+						return {EFormatStringSanStatus::Ok, 0};
 					}
 				}
 
-				switch (P[0])
+				while (*Fmt == (CharType)'+' || *Fmt == (CharType)'#' || *Fmt == (CharType)' ' || *Fmt == (CharType)'0')
 				{
-				case TEXT('%'):
-					return TCheckFormatString<TFmtArgTypes<Arg, Args...>>::Check(false, CurArgPos, P + 1);
-				case TEXT('s'):
-					if constexpr (bIsPointerTo<Arg, UTF8CHAR>)
+					++Fmt;
+				}
+
+				if (*Fmt == (CharType)'-')
+				{
+					++Fmt;
+				}
+				if (*Fmt == (CharType)'*')
+				{
+					return HandleDynamicLengthSpecifier(CurArgPos, Fmt);
+				}
+				else if (CharIsDigit(*Fmt))
+				{
+					Fmt = SkipInteger(Fmt);
+				}
+
+				if (*Fmt == (CharType)'.')
+				{
+					++Fmt;
+				}
+				if (*Fmt == (CharType)'*')
+				{
+					return HandleDynamicLengthSpecifier(CurArgPos, Fmt);
+				}
+				else if (CharIsDigit(*Fmt))
+				{
+					Fmt = SkipInteger(Fmt);
+				}
+
+				if (Fmt[0] == (CharType)'l' && Fmt[1] == (CharType)'s')
+				{
+					if constexpr (TIsTString_V<Arg>)
 					{
-						return {StatusUTF8NeedsStringCast, CurArgPos};
+						return {EFormatStringSanStatus::LSNeedsDereferencedWideString, CurArgPos};
 					}
-					else if constexpr (!bIsTCharPtr<Arg>)
+					else if constexpr (TIsCharType_V<Arg>)
 					{
-						return {StatusSNeedsTCHARPtrArg, CurArgPos};
+						return {EFormatStringSanStatus::LSNeedsPtrButGotChar, CurArgPos};
+					}
+					else if constexpr (!std::is_pointer_v<Arg> || !TIsCharType_V<ArgPointeeType>)
+					{
+						return {EFormatStringSanStatus::LSNeedsWideCharPtrArg, CurArgPos};
+					}
+					else if constexpr (sizeof(ArgPointeeType) != sizeof(WIDECHAR))
+					{
+						return {(sizeof(CharType) == 1) ? EFormatStringSanStatus::LSNeedsWideCharPtrArgButGotNarrowOnNarrowString : EFormatStringSanStatus::LSNeedsWideCharPtrArgButGotNarrowOnWideString, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 1);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 2);
 					}
-				case TEXT('c'):
-					if constexpr (!std::is_same_v<Arg, TCHAR>)
+				}
+				else if (Fmt[0] == (CharType)'h' && Fmt[1] == (CharType)'s')
+				{
+					if constexpr (TIsTString_V<Arg>)
 					{
-						return {StatusCNeedsTCHARArg, CurArgPos};
+						return {EFormatStringSanStatus::HSNeedsDereferencedNarrowString, CurArgPos};
+					}
+					else if constexpr (TIsCharType_V<Arg>)
+					{
+						return {EFormatStringSanStatus::HSNeedsPtrButGotChar, CurArgPos};
+					}
+					else if constexpr (!std::is_pointer_v<Arg> || !TIsCharType_V<ArgPointeeType>)
+					{
+						return {EFormatStringSanStatus::HSNeedsNarrowCharPtrArg, CurArgPos};
+					}
+					else if constexpr (sizeof(ArgPointeeType) != sizeof(ANSICHAR))
+					{
+						return {(sizeof(CharType) == 1) ? EFormatStringSanStatus::HSNeedsNarrowCharPtrArgButGotWideOnNarrowString : EFormatStringSanStatus::HSNeedsNarrowCharPtrArgButGotWideOnWideString, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 1);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 2);
 					}
-				case TEXT('d'):
-				case TEXT('i'):
-				case TEXT('X'):
-				case TEXT('x'):
-				case TEXT('u'):
-					if constexpr (!(bIsIntegralEnum<Arg> || std::is_integral_v<Arg> || std::is_pointer_v<Arg>))
+				}
+				else if (Fmt[0] == (CharType)'s')
+				{
+					if constexpr (TIsTString_V<Arg>)
 					{
-						return {StatusDNeedsIntegerArg, CurArgPos};
+						return {(sizeof(CharType) == 1) ? EFormatStringSanStatus::SNeedsDereferencedNarrowString : EFormatStringSanStatus::SNeedsDereferencedWideString, CurArgPos};
+					}
+					else if constexpr (TIsCharType_V<Arg>)
+					{
+						return {EFormatStringSanStatus::SNeedsPtrButGotChar, CurArgPos};
+					}
+					else if constexpr (!std::is_pointer_v<Arg> || !TIsCharType_V<ArgPointeeType>)
+					{
+						return {(sizeof(CharType) == 1) ? EFormatStringSanStatus::SNeedsNarrowCharPtrArg : EFormatStringSanStatus::SNeedsWideCharPtrArg, CurArgPos};
+					}
+					else if constexpr (sizeof(ArgPointeeType) != sizeof(CharType))
+					{
+						return {(sizeof(CharType) == 1) ? EFormatStringSanStatus::SNeedsNarrowCharPtrArgButGotWide : EFormatStringSanStatus::SNeedsWideCharPtrArgButGotNarrow, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 1);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 1);
 					}
-				case TEXT('z'):
-					if (!CharIsIntegerFormatSpecifier(P[1]))
+				}
+				else if (Fmt[0] == (CharType)'S')
+				{
+					if constexpr (TIsTString_V<Arg>)
 					{
-						return {StatusZNeedsIntegerSpec, CurArgPos};
+						return {(sizeof(CharType) == 1) ? EFormatStringSanStatus::CapitalSNeedsDereferencedWideString : EFormatStringSanStatus::CapitalSNeedsDereferencedNarrowString, CurArgPos};
 					}
-					else if constexpr (!(bIsIntegralEnum<Arg> || std::is_integral_v<Arg>))
+					else if constexpr (TIsCharType_V<Arg>)
 					{
-						return {StatusZNeedsIntegerArg, CurArgPos};
+						return {EFormatStringSanStatus::CapitalSNeedsPtrButGotChar, CurArgPos};
+					}
+					else if constexpr (!std::is_pointer_v<Arg> || !TIsCharType_V<ArgPointeeType>)
+					{
+						return {(sizeof(CharType) == 1) ? EFormatStringSanStatus::CapitalSNeedsWideCharPtrArg : EFormatStringSanStatus::CapitalSNeedsNarrowCharPtrArg, CurArgPos};
+					}
+					else if constexpr (sizeof(ArgPointeeType) == sizeof(CharType))
+					{
+						return {(sizeof(CharType) == 1) ? EFormatStringSanStatus::CapitalSNeedsWideCharPtrArgButGotNarrow : EFormatStringSanStatus::CapitalSNeedsNarrowCharPtrArgButGotWide, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 1);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 1);
 					}
-				case TEXT('p'):
+				}
+
+				switch (Fmt[0])
+				{
+				case (CharType)'%':
+					return TCheckFormatString<CharType, Arg, Args...>::Check(false, CurArgPos, Fmt + 1);
+				case (CharType)'c':
+					if constexpr (!std::is_same_v<Arg, UTF8CHAR> && !(std::is_integral_v<Arg> && sizeof(Arg) <= sizeof(int)))
+					{
+						return {(sizeof(CharType) == 1) ? EFormatStringSanStatus::CNeedsCharArgOnNarrowString : EFormatStringSanStatus::CNeedsCharArgOnWideString, CurArgPos};
+					}
+					else
+					{
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 1);
+					}
+				case (CharType)'d':
+				case (CharType)'i':
+				case (CharType)'X':
+				case (CharType)'x':
+				case (CharType)'u':
+					if constexpr (std::is_pointer_v<Arg> && TIsCharType_V<ArgPointeeType>)
+					{
+						return {EFormatStringSanStatus::DNeedsIntegerArg, CurArgPos};
+					}
+					else if constexpr (!(TIsIntegralEnum_V<Arg> || std::is_integral_v<Arg> || std::is_pointer_v<Arg>))
+					{
+						return {EFormatStringSanStatus::DNeedsIntegerArg, CurArgPos};
+					}
+					else
+					{
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 1);
+					}
+				case (CharType)'z':
+					if (!CharIsIntegerFormatSpecifier(Fmt[1]))
+					{
+						return {EFormatStringSanStatus::ZNeedsIntegerSpec, CurArgPos};
+					}
+					else if constexpr (!(TIsIntegralEnum_V<Arg> || std::is_integral_v<Arg>))
+					{
+						return {EFormatStringSanStatus::ZNeedsIntegerArg, CurArgPos};
+					}
+					else
+					{
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 1);
+					}
+				case (CharType)'p':
 					if constexpr (!std::is_pointer_v<Arg>)
 					{
-						return {StatusPNeedsPointerArg, CurArgPos};
+						return {EFormatStringSanStatus::PNeedsPointerArg, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 1);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 1);
 					}
-				case TEXT('I'):
-					if (!(P[1] == TEXT('6') && P[2] == TEXT('4')))
+				case (CharType)'I':
+					if (!(Fmt[1] == (CharType)'6' && Fmt[2] == (CharType)'4'))
 					{
-						return {StatusI64BadSpec, CurArgPos};
+						return {EFormatStringSanStatus::I64BadSpec, CurArgPos};
 					}
-					else if (!CharIsIntegerFormatSpecifier(P[3]))
+					else if (!CharIsIntegerFormatSpecifier(Fmt[3]))
 					{
-						return {StatusI64BadSpec, CurArgPos};
+						return {EFormatStringSanStatus::I64BadSpec, CurArgPos};
 					}
-					else if constexpr (!(bIsIntegralEnum<Arg> || std::is_integral_v<Arg>))
+					else if constexpr (!(TIsIntegralEnum_V<Arg> || std::is_integral_v<Arg>))
 					{
-						return {StatusI64NeedsIntegerArg, CurArgPos};
+						return {EFormatStringSanStatus::I64NeedsIntegerArg, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 4);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 4);
 					}
 
-				case TEXT('l'):
-					if (CharIsIntegerFormatSpecifier(P[1]))
+				case (CharType)'l':
+					if (CharIsIntegerFormatSpecifier(Fmt[1]))
 					{
-						if constexpr (!(bIsIntegralEnum<Arg> || std::is_integral_v<Arg>))
+						if constexpr (!(TIsIntegralEnum_V<Arg> || std::is_integral_v<Arg>))
 						{
-							return {StatusLNeedsIntegerArg, CurArgPos};
+							return {EFormatStringSanStatus::LNeedsIntegerArg, CurArgPos};
 						}
 						else
 						{
-							return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 2);
+							return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 2);
 						}
 					}
-					else if (P[1] == TEXT('f'))
+					else if (Fmt[1] == (CharType)'f')
 					{
-						if constexpr (!bIsFloatOrDouble<Arg>)
+						if constexpr (!TIsFloatOrDouble_V<Arg>)
 						{
-							return {StatusFNeedsFloatOrDoubleArg, CurArgPos};
+							return {EFormatStringSanStatus::FNeedsFloatOrDoubleArg, CurArgPos};
 						}
 						else
 						{
-							return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 2);
+							return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 2);
 						}
 					}
-					else if (P[1] != TEXT('l'))
+					else if (Fmt[1] != (CharType)'l')
 					{
-						return {StatusInvalidFormatSpec, CurArgPos};
+						return {EFormatStringSanStatus::InvalidFormatSpec, CurArgPos};
 					}
-					else if (!CharIsIntegerFormatSpecifier(P[2]))
+					else if (!CharIsIntegerFormatSpecifier(Fmt[2]))
 					{
-						return {StatusLLNeedsIntegerSpec, CurArgPos};
+						return {EFormatStringSanStatus::LLNeedsIntegerSpec, CurArgPos};
 					}
-					else if constexpr (!(bIsIntegralEnum<Arg> || std::is_integral_v<Arg> || std::is_pointer_v<Arg>))
+					else if constexpr (!(TIsIntegralEnum_V<Arg> || std::is_integral_v<Arg> || std::is_pointer_v<Arg>))
 					{
-						return {StatusLLNeedsIntegerArg, CurArgPos};
+						return {EFormatStringSanStatus::LLNeedsIntegerArg, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 3);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 3);
 					}
 
-				case TEXT('h'):
-					if (CharIsIntegerFormatSpecifier(P[1]))
+				case (CharType)'h':
+					if (CharIsIntegerFormatSpecifier(Fmt[1]))
 					{
-						if constexpr (!(bIsIntegralEnum<Arg> || std::is_integral_v<Arg>))
+						if constexpr (!(TIsIntegralEnum_V<Arg> || std::is_integral_v<Arg>))
 						{
-							return {StatusHNeedsIntegerArg, CurArgPos};
+							return {EFormatStringSanStatus::HNeedsIntegerArg, CurArgPos};
 						}
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 2);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 2);
 					}
-					else if (P[1] != TEXT('h'))
+					else if (Fmt[1] != (CharType)'h')
 					{
-						return {StatusInvalidFormatSpec, CurArgPos};
+						return {EFormatStringSanStatus::InvalidFormatSpec, CurArgPos};
 					}
-					else if (!CharIsIntegerFormatSpecifier(P[2]))
+					else if (!CharIsIntegerFormatSpecifier(Fmt[2]))
 					{
-						return {StatusHHNeedsIntegerSpec, CurArgPos};
+						return {EFormatStringSanStatus::HHNeedsIntegerSpec, CurArgPos};
 					}
-					else if constexpr (!(bIsIntegralEnum<Arg> || std::is_integral_v<Arg>))
+					else if constexpr (!(TIsIntegralEnum_V<Arg> || std::is_integral_v<Arg>))
 					{
-						return {StatusHHNeedsIntegerArg, CurArgPos};
+						return {EFormatStringSanStatus::HHNeedsIntegerArg, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 3);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 3);
 					}
 
-				case TEXT('f'):
-				case TEXT('e'):
-				case TEXT('g'):
-					if constexpr (!bIsFloatOrDouble<Arg>)
+				case (CharType)'f':
+				case (CharType)'e':
+				case (CharType)'g':
+					if constexpr (!TIsFloatOrDouble_V<Arg>)
 					{
-						return {StatusFNeedsFloatOrDoubleArg, CurArgPos};
+						return {EFormatStringSanStatus::FNeedsFloatOrDoubleArg, CurArgPos};
 					}
 					else
 					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 1);
+						return TCheckFormatString<CharType, Args...>::Check(false, CurArgPos + 1, Fmt + 1);
 					}
 
-				case TEXT('S'):
-					using OtherCharType = std::conditional_t<std::is_same_v<TCHAR, ANSICHAR>, WIDECHAR, ANSICHAR>;
-					if constexpr (!bIsPointerTo<Arg, OtherCharType>)
-					{
-						if constexpr(std::is_same_v<OtherCharType, ANSICHAR>)
-						{
-							return {StatusCapitalSNeedsCharPtr, CurArgPos};
-						}
-						else if constexpr(std::is_same_v<OtherCharType, WIDECHAR>)
-						{
-							return {StatusCapitalSNeedsTCHARPtr, CurArgPos};
-						}
-					}
-					else
-					{
-						return TCheckFormatString<TFmtArgTypes<Args...>>::Check(false, CurArgPos + 1, P + 1);
-					}
-
-				case TEXT(' '):
-					return {StatusIncompleteFormatSpecifierOrUnescapedPercent, CurArgPos};
+				case (CharType)' ':
+					return {EFormatStringSanStatus::IncompleteFormatSpecifierOrUnescapedPercent, CurArgPos};
 
 				default:
-					return {StatusInvalidFormatSpec, CurArgPos};
+					return {EFormatStringSanStatus::InvalidFormatSpec, CurArgPos};
 				}
 			}
 		};
 
-		template <>
-		struct TCheckFormatString<TFmtArgTypes<>>
+		template <typename CharType>
+		struct TCheckFormatString<CharType>
 		{
-			static constexpr FResult Check(bool bInsideFormatSpec, int CurArgPos, const TCHAR* P)
+			static constexpr FResult Check(bool bInsideFormatSpec, int CurArgPos, const CharType* Fmt)
 			{
 				if (bInsideFormatSpec)
 				{
-					return {StatusIncompleteFormatSpecifierOrUnescapedPercent, CurArgPos};
+					return {EFormatStringSanStatus::IncompleteFormatSpecifierOrUnescapedPercent, CurArgPos};
 				}
 
-				while (*P)
+				while (*Fmt)
 				{
-					if (P[0] != TEXT('%'))
+					if (Fmt[0] != (CharType)'%')
 					{
-						++P;
+						++Fmt;
 						continue;
 					}
 
-					if (P[1] == TEXT('%'))
+					if (Fmt[1] == (CharType)'%')
 					{
-						P += 2;
+						Fmt += 2;
 						continue;
 					}
 
-					if (P[1] == 0)
+					if (Fmt[1] == (CharType)'\0')
 					{
-						return {StatusIncompleteFormatSpecifierOrUnescapedPercent, CurArgPos};
+						return {EFormatStringSanStatus::IncompleteFormatSpecifierOrUnescapedPercent, CurArgPos};
 					}
 
-					return {StatusNotEnoughArguments, CurArgPos};
+					return {EFormatStringSanStatus::NotEnoughArguments, CurArgPos};
 				}
 
-				return {StatusOk, 0};
+				return {EFormatStringSanStatus::Ok, 0};
 			}
 		};
-	}
+
+		template <typename CharType, typename... ArgTypes>
+		struct TCheckedFormatStringPrivate
+		{
+			const CharType* FormatString;
+
+#if UE_VALIDATE_FORMAT_STRINGS && defined(__cpp_consteval)
+			template <int32 N>
+			consteval TCheckedFormatStringPrivate(const CharType (&Fmt)[N])
+				: FormatString{Fmt}
+			{
+				using Checker = TCheckFormatString<CharType, std::decay_t<ArgTypes>...>;
+					FResult Result = Checker::Check(false, 0, Fmt);
+
+					switch (Result.Status)
+					{
+						case EFormatStringSanStatus::Ok: break;
+
+						#define X(Name, Desc) \
+						case EFormatStringSanStatus::Name: PRINTF_FORMAT_STRING_ERROR(Desc); break;
+						#include "FormatStringSanErrors.inl"
+						#undef X
+					}
+				}
+
+			void PRINTF_FORMAT_STRING_ERROR(const char*)
+			{
+				// this non-consteval function exists to trigger a compiler error when called from a
+				// consteval function
+			}
+
+#else
+
+			template <int32 N>
+			TCheckedFormatStringPrivate(const CharType(&Fmt)[N])
+				: FormatString{Fmt}
+			{
+				static_assert((TIsValidVariadicFunctionArg<ArgTypes>::Value && ...), "Invalid argument(s) passed to Printf");
+			}
+
+#endif // defined(__cpp_consteval)
+		};
+	} // namespace FormatStringSan
+} // namespace UE::Core::Private
+
+namespace UE::Core
+{
+	template <typename FmtType, typename... ArgTypes>
+	using TCheckedFormatString = ::UE::Core::Private::FormatStringSan::TCheckedFormatStringPrivate<FmtType, TIdentity_T<ArgTypes>...>;
 }

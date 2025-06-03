@@ -55,9 +55,8 @@
 #include "SortHelper.h"
 #include "Interfaces/IMainFrameModule.h"
 #include "SCommonEditorViewportToolbarBase.h"
-#include "SActionableMessageViewportWidget.h"
 #include "Engine/SceneCapture.h"
-#include "ViewportToolbar/LevelEditorViewportToolbarSections.h"
+#include "ViewportToolbar/LevelEditorSubmenus.h"
 #include "ViewportToolbar/LevelViewportContext.h"
 #include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
@@ -94,9 +93,13 @@ public:
 			Menu->AddDynamicSection("LevelSection", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu) {
 				if (UEditorViewportViewMenuContext* Context = InMenu->FindContext<UEditorViewportViewMenuContext>())
 				{
-					TSharedPtr<SLevelViewportToolBar> LevelViewportToolBar = StaticCastSharedPtr<SLevelViewportToolBar>(
-						Context->EditorViewportViewMenu.Pin()->GetParentToolBar().Pin());
-					LevelViewportToolBar->FillViewMenu(InMenu);
+					if (TSharedPtr<const SEditorViewportToolbarMenu> Menu = Context->EditorViewportViewMenu.Pin())
+					{
+						if (TSharedPtr<SLevelViewportToolBar> LevelViewportToolBar = StaticCastSharedPtr<SLevelViewportToolBar>(Menu->GetParentToolBar().Pin()))
+						{
+							LevelViewportToolBar->FillViewMenu(InMenu);
+						}
+					}
 				}
 			}));
 		}
@@ -124,6 +127,7 @@ void SLevelViewportToolBar::Construct( const FArguments& InArgs )
 
 	const FMargin ToolbarSlotPadding(4.0f, 1.0f);
 
+	// clang-format off
 	ChildSlot
 	[
 		SNew(SBorder)
@@ -142,7 +146,7 @@ void SLevelViewportToolBar::Construct( const FArguments& InArgs )
 				[
 					SNew( SEditorViewportToolbarMenu )
 					.ParentToolBar( SharedThis( this ) )
-					.Visibility(Viewport.Pin().Get(), &SLevelViewport::GetToolbarVisibility)
+					.Visibility(Viewport.Pin().Get(), &SLevelViewport::GetOptionsMenuVisibility)
 					.Image("EditorViewportToolBar.OptionsDropdown")
 					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("EditorViewportToolBar.MenuDropdown")))
 					.OnGetMenuContent( this, &SLevelViewportToolBar::GenerateOptionsMenu )
@@ -238,11 +242,11 @@ void SLevelViewportToolBar::Construct( const FArguments& InArgs )
 						// Button to show scalability warnings
 						SNew(SEditorViewportToolbarMenu)
 						.ParentToolBar(SharedThis(this))
-						.Label(this, &SLevelViewportToolBar::GetScalabilityWarningLabel)
+						.Label_Static(&UE::UnrealEd::GetScalabilityWarningLabel)
 						.MenuStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("EditorViewportToolBar.WarningButton"))
 						.OnGetMenuContent(this, &SLevelViewportToolBar::GetScalabilityWarningMenuContent)
 						.Visibility(this, &SLevelViewportToolBar::GetScalabilityWarningVisibility)
-						.ToolTipText(LOCTEXT("ScalabilityWarning_ToolTip", "Non-default scalability settings could be affecting what is shown in this viewport.\nFor example you may experience lower visual quality, reduced particle counts, and other artifacts that don't match what the scene would look like when running outside of the editor. Click to make changes."))
+						.ToolTipText_Static(&UE::UnrealEd::GetScalabilityWarningTooltip)
 					]
 					+ SHorizontalBox::Slot()
 					.Padding(ToolbarSlotPadding)
@@ -276,6 +280,16 @@ void SLevelViewportToolBar::Construct( const FArguments& InArgs )
 						.Visibility(ViewportRef, &SLevelViewport::GetTransformToolbarVisibility)
 					]
 					+ SHorizontalBox::Slot()
+					.Padding(ToolbarSlotPadding)
+					.AutoWidth()
+					.HAlign(HAlign_Right)
+					.VAlign(VAlign_Fill)
+					[
+						SNew(SExtensionPanel)
+						.ExtensionPanelID("LevelViewportToolBar.RightmostExtension")
+						.ExtensionContext(ExtensionContextObject)
+					]
+					+ SHorizontalBox::Slot()
 					.HAlign(HAlign_Right)
 					.AutoWidth()
 					.Padding(ToolbarSlotPadding)
@@ -305,25 +319,10 @@ void SLevelViewportToolBar::Construct( const FArguments& InArgs )
 					]
 				]
 			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.Padding(0.f, 8.f, 10.f, 0.f)
-			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Right)
-			[
-				SNew(SBorder)
-				.BorderImage(FAppStyle::Get().GetBrush("ActionableMessage.Border"))
-				[
-					SAssignNew(ActionableMessageViewportWidget, SActionableMessageViewportWidget)
-					.Visibility_Lambda([this]()
-					{
-						return ActionableMessageViewportWidget->GetVisibility();
-					})
-				]
-			]
 		]
 	];
-	
+	// clang-format on
+
 	SViewportToolBar::Construct(SViewportToolBar::FArguments());
 }
 
@@ -334,9 +333,9 @@ bool SLevelViewportToolBar::IsViewModeSupported(EViewModeIndex ViewModeIndex) co
 
 FLevelEditorViewportClient* SLevelViewportToolBar::GetLevelViewportClient() const
 {
-	if (Viewport.IsValid())
+	if (TSharedPtr<SLevelViewport> PinnedViewport = Viewport.Pin())
 	{
-		return &Viewport.Pin()->GetLevelViewportClient();
+		return &PinnedViewport->GetLevelViewportClient();
 	}
 
 	return nullptr;
@@ -435,8 +434,14 @@ TSharedRef<SWidget> SLevelViewportToolBar::GenerateOptionsMenu()
 		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(MenuName);
 		Menu->AddDynamicSection("DynamicSection", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
 		{
-			ULevelViewportToolBarContext* Context = InMenu->FindContext<ULevelViewportToolBarContext>();
-			Context->LevelViewportToolBarWidget.Pin()->FillOptionsMenu(InMenu);
+			if (ULevelViewportToolBarContext* Context = InMenu->FindContext<ULevelViewportToolBarContext>())
+			{
+				if (TSharedPtr<SLevelViewportToolBar> ToolBar = Context->LevelViewportToolBarWidget.Pin())
+                {
+                	ToolBar->FillOptionsMenu(InMenu);
+                }
+			}
+			
 		}));
 	}
 
@@ -462,6 +467,12 @@ TSharedRef<SWidget> SLevelViewportToolBar::GenerateOptionsMenu()
 			LevelContextObject->LevelViewport = Viewport;
 			MenuContext.AddObject(LevelContextObject);
 		}
+
+		{
+			UUnrealEdViewportToolbarContext* EdViewportToolbarContext = NewObject<UUnrealEdViewportToolbarContext>();
+			EdViewportToolbarContext->Viewport = Viewport;
+			MenuContext.AddObject(EdViewportToolbarContext);
+		}
 	}
 
 	return UToolMenus::Get()->GenerateWidget(MenuName, MenuContext);
@@ -479,21 +490,9 @@ void SLevelViewportToolBar::FillOptionsMenu(UToolMenu* Menu)
 
 			// Add an option to disable the temporary override if there is one
 			{
-				FUIAction Action;
-				Action.ExecuteAction.BindSP(this, &SLevelViewportToolBar::OnDisableRealtimeOverride);
-				Action.IsActionVisibleDelegate.BindSP(this, &SLevelViewportToolBar::IsRealtimeOverrideToggleVisible);
-
-				TAttribute<FText> Tooltip(this, &SLevelViewportToolBar::GetRealtimeOverrideTooltip);
-
-				Section.AddMenuEntry(
-					"DisableRealtimeOverride",
-					LOCTEXT("DisableRealtimeOverride", "Disable Realtime Override"),
-					Tooltip,
-					FSlateIcon(),
-					Action);
+				Section.AddEntry(UE::UnrealEd::CreateRemoveRealtimeOverrideEntry(Viewport));
 
 				Section.AddSeparator("DisableRealtimeOverrideSeparator");
-					
 			}
 
 			Section.AddMenuEntry(FEditorViewportCommands::Get().ToggleFPS);
@@ -505,7 +504,7 @@ void SLevelViewportToolBar::FillOptionsMenu(UToolMenu* Menu)
 				Section.AddEntry(UE::LevelEditor::CreateShowStatsSubmenu());
 			}
 #endif
-
+			Section.AddMenuEntry(LevelViewportActions.ToggleAllowConstrainedAspectRatioInPreview);
 			Section.AddMenuEntry(LevelViewportActions.ToggleViewportToolbar);
 
 			if( bIsPerspective )
@@ -514,12 +513,7 @@ void SLevelViewportToolBar::FillOptionsMenu(UToolMenu* Menu)
 				Section.AddEntry(UE::LevelEditor::CreateFarViewPlaneMenu(Viewport));
 			}
 
-			FEditorViewportClient& ViewportClient = Viewport.Pin()->GetLevelViewportClient();
-			Section.AddSubMenu(
-				"ScreenPercentageSubMenu",
-				LOCTEXT("ScreenPercentageSubMenu", "Screen Percentage"),
-				LOCTEXT("ScreenPercentageSubMenu_ToolTip", "Customize the viewport's screen percentage"),
-				FNewMenuDelegate::CreateStatic(&SCommonEditorViewportToolbarBase::ConstructScreenPercentageMenu, &ViewportClient));
+			Section.AddEntry(UE::UnrealEd::CreateScreenPercentageSubmenu());
 		}
 
 		{
@@ -592,8 +586,13 @@ TSharedRef<SWidget> SLevelViewportToolBar::GenerateDevicePreviewMenu() const
 		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(MenuName);
 		Menu->AddDynamicSection("DynamicSection", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
 		{
-			ULevelViewportToolBarContext* Context = InMenu->FindContext<ULevelViewportToolBarContext>();
-			Context->LevelViewportToolBarWidget.Pin()->FillDevicePreviewMenu(InMenu);
+			if (ULevelViewportToolBarContext* Context = InMenu->FindContext<ULevelViewportToolBarContext>())
+			{
+				if (TSharedPtr<SLevelViewportToolBar> ToolBar = Context->LevelViewportToolBarWidget.Pin())
+				{
+					ToolBar->FillDevicePreviewMenu(InMenu);
+				}
+			}
 		}));
 	}
 
@@ -763,14 +762,33 @@ void SLevelViewportToolBar::GenerateCameraSpawnMenu(UToolMenu* Menu) const
 TSharedRef<SWidget> SLevelViewportToolBar::GenerateCameraMenu() const
 {
 	static const FName MenuName("LevelEditor.LevelViewportToolBar.Camera");
-	if (!UToolMenus::Get()->IsMenuRegistered(MenuName))
+
+	// Use a static bool to track whether or not this menu is registered. Bool instead of checking the registered
+	// state with ToolMenus because we want the new viewport toolbar to be able to create this menu without breaking
+	// this code. Static because this code can be called multiple times using different instances of this class.
+	static bool bDidRegisterMenu = false;
+	if (!bDidRegisterMenu)
 	{
-		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(MenuName);
-		Menu->AddDynamicSection("DynamicSection", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
-		{
-			ULevelViewportToolBarContext* Context = InMenu->FindContext<ULevelViewportToolBarContext>();
-			Context->LevelViewportToolBarWidget.Pin()->FillCameraMenu(InMenu);
-		}));
+		bDidRegisterMenu = true;
+
+		constexpr bool bWarnIfAlreadyRegistered = false;
+		UToolMenu* Menu =
+			UToolMenus::Get()->RegisterMenu(MenuName, NAME_None, EMultiBoxType::Menu, bWarnIfAlreadyRegistered);
+		Menu->AddDynamicSection(
+			"DynamicSection",
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* InMenu)
+				{
+					if (ULevelViewportToolBarContext* Context = InMenu->FindContext<ULevelViewportToolBarContext>())
+					{
+						if (TSharedPtr<SLevelViewportToolBar> ViewportToolbar = Context->LevelViewportToolBarWidget.Pin())
+						{
+							ViewportToolbar->FillCameraMenu(InMenu);
+						}
+					}
+				}
+			)
+		);
 	}
 
 	Viewport.Pin()->OnFloatingButtonClicked();
@@ -827,25 +845,7 @@ void SLevelViewportToolBar::FillCameraMenu(UToolMenu* Menu) const
 		GeneratePlacedCameraMenuEntries(Section, LookThroughActors);
 	}
 
-	{
-		FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>(TEXT("LevelEditor"));
-
-		int32 NumCustomViewportTypes = 0;
-		LevelEditorModule.IterateViewportTypes([&](FName, const FViewportTypeDefinition&){ ++NumCustomViewportTypes; });
-
-		FText ViewportTypesHeading = LOCTEXT("ViewportTypes", "Viewport Type");
-		const uint32 MaxViewportTypesInTopLevelMenu = 4;
-		if( NumCustomViewportTypes > MaxViewportTypesInTopLevelMenu )
-		{
-			FToolMenuSection& Section = Menu->AddSection("ViewportTypes");
-			Section.AddSubMenu("ViewportTypes", ViewportTypesHeading, FText(), FNewToolMenuDelegate::CreateSP(this, &SLevelViewportToolBar::GenerateViewportTypeMenu) );
-		}
-		else
-		{
-			FToolMenuSection& Section = Menu->AddSection("ViewportTypes", ViewportTypesHeading);
-			GenerateViewportTypeMenu(Section);
-		}
-	}
+	UE::UnrealEd::GenerateViewportTypeMenu(Menu);
 }
 
 TSharedRef<SWidget> SLevelViewportToolBar::GenerateShowMenu() const
@@ -870,7 +870,10 @@ TSharedRef<SWidget> SLevelViewportToolBar::GenerateShowMenu() const
 				{
 					if (ULevelViewportToolBarContext* Context = InMenu->FindContext<ULevelViewportToolBarContext>())
 					{
-						Context->LevelViewportToolBarWidget.Pin()->FillShowMenu(InMenu);
+						if (TSharedPtr<SLevelViewportToolBar> ToolBar = Context->LevelViewportToolBarWidget.Pin())
+						{
+							ToolBar->FillShowMenu(InMenu);
+						}
 					}
 				}
 			)
@@ -1008,35 +1011,6 @@ void SLevelViewportToolBar::FillViewMenu(UToolMenu* Menu)
 	UE::LevelEditor::PopulateViewModesMenu(Menu);
 }
 
-
-void SLevelViewportToolBar::OnDisableRealtimeOverride()
-{
-	if (TSharedPtr<SLevelViewport> ViewportPinned = Viewport.Pin())
-	{
-		ViewportPinned->GetLevelViewportClient().PopRealtimeOverride();
-	}
-}
-
-bool SLevelViewportToolBar::IsRealtimeOverrideToggleVisible() const
-{
-	if (TSharedPtr<SLevelViewport> ViewportPinned = Viewport.Pin())
-	{
-		return ViewportPinned->GetLevelViewportClient().IsRealtimeOverrideSet();
-	}
-
-	return false;
-}
-
-FText SLevelViewportToolBar::GetRealtimeOverrideTooltip() const
-{
-	if (TSharedPtr<SLevelViewport> ViewportPinned = Viewport.Pin())
-	{
-		return FText::Format(LOCTEXT("DisableRealtimeOverrideToolTip", "Realtime is currently overridden by \"{0}\".  Click to remove that override"), ViewportPinned->GetLevelViewportClient().GetRealtimeOverrideMessage());
-	}
-
-	return FText::GetEmpty();
-}
-
 float SLevelViewportToolBar::GetTransformToolbarWidth() const
 {
 	if (TransformToolbar)
@@ -1050,23 +1024,13 @@ float SLevelViewportToolBar::GetTransformToolbarWidth() const
 		const float ToolbarWidthMinusPreviousTransformToolbar = GetDesiredSize().X - TransformToolbar_CachedMaxWidth;
 		const float ToolbarWidthEstimate = ToolbarWidthMinusPreviousTransformToolbar + TransformToolbarWidth;
 
-		float DpiScale = 1.0f;
-		{
-			IMainFrameModule& MainFrameModule = FModuleManager::LoadModuleChecked<IMainFrameModule>(TEXT("MainFrame"));
-			const TSharedPtr<SWindow>& MainFrameParentWindow = MainFrameModule.GetParentWindow();
-			if (MainFrameParentWindow.IsValid())
-			{
-				DpiScale = MainFrameParentWindow->GetDPIScaleFactor();
-			}
-		}
-
 		const float ViewportToolBarWidth = static_cast<float>(GetCachedGeometry().GetLocalSize().X);
-		const float OverflowWidth = ToolbarWidthEstimate * DpiScale - ViewportToolBarWidth;
+		const float OverflowWidth = ToolbarWidthEstimate - ViewportToolBarWidth;
 		if (OverflowWidth > 0.0f)
 		{
 			// There isn't enough space in the viewport to show the toolbar!
 			// Try and shrink the transform toolbar (which has an overflow area) to make things fit
-			TransformToolbar_CachedMaxWidth = FMath::Max(FMath::Min(4.0f, TransformToolbarWidth), TransformToolbarWidth - OverflowWidth / DpiScale);
+			TransformToolbar_CachedMaxWidth = FMath::Max(FMath::Min(4.0f, TransformToolbarWidth), TransformToolbarWidth - OverflowWidth);
 		}
 		else
 		{
@@ -1107,8 +1071,7 @@ FText SLevelViewportToolBar::GetScalabilityWarningLabel() const
 
 EVisibility SLevelViewportToolBar::GetScalabilityWarningVisibility() const
 {
-	//This method returns magic numbers. 3 means epic
-	return GetDefault<UEditorPerformanceSettings>()->bEnableScalabilityWarningIndicator && Scalability::GetQualityLevels().GetMinQualityLevel() != 3 ? EVisibility::Visible : EVisibility::Collapsed;
+	return UE::UnrealEd::IsScalabilityWarningVisible() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 TSharedRef<SWidget> SLevelViewportToolBar::GetScalabilityWarningMenuContent() const
@@ -1121,13 +1084,13 @@ TSharedRef<SWidget> SLevelViewportToolBar::GetScalabilityWarningMenuContent() co
 		];
 }
 
-FLevelEditorViewportClient* ULevelViewportToolBarContext::GetLevelViewportClient()
+FLevelEditorViewportClient* ULevelViewportToolBarContext::GetLevelViewportClient() const
 {
-	if (LevelViewportToolBarWidget.IsValid())
+	if (TSharedPtr<SLevelViewportToolBar> Toolbar = LevelViewportToolBarWidget.Pin())
 	{
-		return LevelViewportToolBarWidget.Pin()->GetLevelViewportClient();
+		return Toolbar->GetLevelViewportClient();
 	}
-
+	
 	return nullptr;
 }
 

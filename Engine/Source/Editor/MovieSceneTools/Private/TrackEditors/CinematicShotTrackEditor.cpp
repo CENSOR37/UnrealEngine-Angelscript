@@ -66,6 +66,11 @@ TWeakObjectPtr<AActor> FCinematicShotTrackEditor::GetCinematicShotCamera() const
 /* ISequencerTrackEditor interface
  *****************************************************************************/
 
+FText FCinematicShotTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("ShotTrackEditor_DisplayName", "Shot");
+}
+
 TSharedPtr<SWidget> FCinematicShotTrackEditor::BuildOutlinerColumnWidget(const FBuildColumnWidgetParams& Params, const FName& ColumnName)
 {
 	using namespace UE::Sequencer;
@@ -215,7 +220,7 @@ void FCinematicShotTrackEditor::RenderShots(const TArray<UMovieSceneCinematicSho
 
 FText FCinematicShotTrackEditor::GetSubTrackName() const
 {
-	return LOCTEXT("ShotTrackName", "Shot");
+	return LOCTEXT("ShotTrackName", "Shot Track");
 }
 
 FText FCinematicShotTrackEditor::GetSubTrackToolTip() const

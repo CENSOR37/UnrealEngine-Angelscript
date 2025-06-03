@@ -158,14 +158,14 @@ public:
 	 *
 	 * @return true if there is a failure, false if no failure.
 	 */
-	ENGINE_API bool HasFailed() const
+	bool HasFailed() const
 	{ 
 		return DecodeResult == EDecodeResult::Fail; 
 	}
 
 private:
 
-	enum EDecodeResult
+	enum class EDecodeResult
 	{
 		Fail,					// Decoder failed somehow.
 		MoreDataRemaining,		// Data has produced and there's more remaining

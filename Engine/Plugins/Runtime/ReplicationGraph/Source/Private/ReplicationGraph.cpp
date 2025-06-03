@@ -696,7 +696,7 @@ void UReplicationGraph::RemoveClientConnection(UNetConnection* NetConnection)
 	if (!ActiveGraphConnectionRemoved && !PendingGraphConnectionRemoved)
 	{
 		// At least one list should have found the connection
-		UE_LOG(LogReplicationGraph, Warning, TEXT("UReplicationGraph::RemoveClientConnection could not find connection in Connection (%d) or PendingConnections (%d) lists"), *GetNameSafe(NetConnection), Connections.Num(), PendingConnections.Num());
+		UE_LOG(LogReplicationGraph, Warning, TEXT("UReplicationGraph::RemoveClientConnection could not find connection %s in Connections (%d) or PendingConnections (%d) lists"), *GetNameSafe(NetConnection), Connections.Num(), PendingConnections.Num());
 	}
 }
 
@@ -2707,7 +2707,7 @@ void UReplicationGraph::SetActorDestructionInfoToIgnoreDistanceCulling(AActor* D
 	}
 
 	check(NetDriver);
-	FNetworkGUID NetGUID = NetDriver->GuidCache->GetNetGUID(DestroyedActor);
+	FNetworkGUID NetGUID = NetDriver->GetNetGuidCache()->GetNetGUID(DestroyedActor);
 			
 	if (NetGUID.IsDefault())
 	{
@@ -2978,7 +2978,7 @@ void UNetReplicationGraphConnection::NotifyAddDestructionInfo(FActorDestructionI
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST) 
 	// Should not be happening but lets check in non shipping builds.
 	int32 ExistingIdx = PendingDestructInfoList.IndexOfByKey(DestructInfo);	
-	if (!ensureMsgf(ExistingIdx == INDEX_NONE, TEXT("::NotifyAddDestructionInfo already contains DestructInfo: 0x%X (%s)"), (int64)DestructInfo, *DestructInfo->PathName))
+	if (!ensureMsgf(ExistingIdx == INDEX_NONE, TEXT("::NotifyAddDestructionInfo already contains DestructInfo: 0x%" INT64_X_FMT " (%s)"), (int64)DestructInfo, *DestructInfo->PathName))
 	{
 		return;
 	}
@@ -2992,7 +2992,7 @@ void UNetReplicationGraphConnection::NotifyAddDestructionInfo(FActorDestructionI
 void UNetReplicationGraphConnection::NotifyAddDormantDestructionInfo(AActor* Actor)
 {
 #if WITH_SERVER_CODE
-	if (Actor && NetConnection && NetConnection->Driver && NetConnection->Driver->GuidCache)
+	if (Actor && NetConnection && NetConnection->Driver && NetConnection->Driver->GetNetGuidCache())
 	{
 		ULevel* Level = Actor->GetLevel();
 
@@ -3007,7 +3007,7 @@ void UNetReplicationGraphConnection::NotifyAddDormantDestructionInfo(AActor* Act
 			}
 		}
 
-		FNetworkGUID NetGUID = NetConnection->Driver->GuidCache->GetNetGUID(Actor);
+		FNetworkGUID NetGUID = NetConnection->Driver->GetNetGuidCache()->GetNetGUID(Actor);
 		if (NetGUID.IsValid() && !NetGUID.IsDefault())
 		{
 			bool bWasAlreadyTracked = false;

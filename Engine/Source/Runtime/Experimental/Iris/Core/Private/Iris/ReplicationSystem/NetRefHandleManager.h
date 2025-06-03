@@ -41,6 +41,9 @@ enum class EAddSubObjectFlags : uint32
 	SkipIfAlreadySubObject = WarnIfAlreadySubObject << 1U,
 	DestroyWithOwner = SkipIfAlreadySubObject << 1U,
 	ReplicateWithSubObject = DestroyWithOwner << 1U,
+	// Insert the subject at the start of the list
+	InsertAtStart = ReplicateWithSubObject << 1U, 
+
 	Default = WarnIfAlreadySubObject | DestroyWithOwner,
 };
 ENUM_CLASS_FLAGS(EAddSubObjectFlags);
@@ -162,6 +165,9 @@ public:
 	// Used when we want to detach the instance protocol due to async destroy
 	const FReplicationInstanceProtocol* DetachInstanceProtocol(FInternalNetRefIndex InternalIndex);
 
+	/** Does this object has an instance protocol attached to it */
+	bool HasInstanceProtocol(FInternalNetRefIndex InternalIndex) const;
+
 	// Creates a DestructionInfo Handle which is used to replicate persistently destroyed static objects when late joining or streaming in levels with static objects that already has been destroyed
 	// Returns a new handle used to replicate the destruction info, and adds a cross-reference to the original handle being destroyed if that still exists 
 	// Handle is a reference to an already replicated Handle that is about to be destroyed
@@ -233,19 +239,29 @@ public:
 	const FNetBitArray& GetSubObjectInternalIndices() const { return SubObjectInternalIndices; }
 	const FNetBitArrayView GetSubObjectInternalIndicesView() const { return MakeNetBitArrayView(SubObjectInternalIndices); }
 
-	bool AddSubObject(FNetRefHandle OwnerHandle, FNetRefHandle SubObjectHandle, FNetRefHandle RelativeOtherSubObjectHandle, EAddSubObjectFlags Flags = EAddSubObjectFlags::Default);
-	bool AddSubObject(FNetRefHandle OwnerHandle, FNetRefHandle SubObjectHandle, EAddSubObjectFlags Flags = EAddSubObjectFlags::Default);
+	bool AddSubObject(FNetRefHandle RootObjectHandle, FNetRefHandle SubObjectHandle, FNetRefHandle RelativeOtherSubObjectHandle, EAddSubObjectFlags Flags = EAddSubObjectFlags::Default);
+	bool AddSubObject(FNetRefHandle RootObjectHandle, FNetRefHandle SubObjectHandle, EAddSubObjectFlags Flags = EAddSubObjectFlags::Default);
 	void RemoveSubObject(FNetRefHandle SubObjectHandle);
 	
 	FNetRefHandle GetRootObjectOfSubObject(FNetRefHandle SubObjectHandle) const;
 	FInternalNetRefIndex GetRootObjectInternalIndexOfSubObject(FInternalNetRefIndex SubObjectIndex) const;
 
-	bool SetSubObjectNetCondition(FInternalNetRefIndex SubObjectInternalIndex, FLifeTimeConditionStorage SubObjectCondition);
+	bool SetSubObjectNetCondition(FInternalNetRefIndex SubObjectInternalIndex, FLifeTimeConditionStorage SubObjectCondition, bool& bOutWasModified);
+
+	bool IsSubObject(FInternalNetRefIndex InternalIndex) const
+	{
+		return SubObjectInternalIndices.GetBit(InternalIndex);
+	}
 
 	// DependentObjects
 	const FNetBitArrayView GetDependentObjectInternalIndices() const { return MakeNetBitArrayView(DependentObjectInternalIndices); }
 	const FNetBitArrayView GetObjectsWithDependentObjectsInternalIndices() const { return MakeNetBitArrayView(ObjectsWithDependentObjectsInternalIndices); }
-	bool AddDependentObject(FNetRefHandle ParentHandle, FNetRefHandle DependentHandle, EDependentObjectSchedulingHint SchedulingHint);
+	const FNetBitArrayView GetDependentObjectsWithParentFilter() const
+	{
+		return MakeNetBitArrayView(DependentObjectsWithParentFilter);
+	}
+
+	bool AddDependentObject(FNetRefHandle ParentHandle, FNetRefHandle DependentHandle, EDependentObjectSchedulingHint SchedulingHint, EDependentFilterTrait FilterTrait = EDependentFilterTrait::None);
 	void RemoveDependentObject(FNetRefHandle ParentHandle, FNetRefHandle DependentHandle);
 
 	// Remove DependentHandles from all dependent object tracking
@@ -281,7 +297,7 @@ public:
 	// Get child subobjects for a object, used when we do hierarchical operations such as conditional serialization
 	inline TArrayView<const FInternalNetRefIndex> GetChildSubObjects(FInternalNetRefIndex ParentObjectIndex) const;
 
-	// Get child subobjects and condtionals array if one exists, if there are no child subobjects the method returns false
+	// Get child subobjects and conditionals array if one exists, if there are no child subobjects the method returns false
 	inline bool GetChildSubObjects(FInternalNetRefIndex OwnerIndex, FChildSubObjectsInfo& OutInfo) const;
 
 	/** Get the map that translates RefHandles into InternalIndexes */
@@ -320,15 +336,19 @@ public:
 public:
 
 	/** Delegate that will notify when the highest NetChunkedArray internal index has increased (Highest = Max-1)*/
-	DECLARE_MULTICAST_DELEGATE_OneParam(FOnNetChunkedArrayIncrease, FInternalNetRefIndex HighestInternalIndex);
-	FOnNetChunkedArrayIncrease& GetOnNetChunkedArrayIncreaseDelegate() const { return OnNetChunkedArrayIncrease; };
+	using FOnNetChunkedArrayIncrease = TMulticastDelegate<void(FInternalNetRefIndex HighestInternalIndex)>;
+	FOnNetChunkedArrayIncrease::RegistrationType& GetOnNetChunkedArrayIncreaseDelegate() const { return OnNetChunkedArrayIncrease; };
 
 	/** Return the highest internal index that NetChunkedArrays are currently allocated for. */
 	uint32 GetHighestNetChunkedArrayInternalIndex() const { return HighestNetChunkedArrayInternalIndex; };
 
 	/** Delegate that will notify when the NetObjectLists (eg. NetBitArray and TArray indexed via FInternalNetRefIndex) have a new maximum index to support */
-	DECLARE_MULTICAST_DELEGATE_OneParam(FOnMaxInternalNetRefIndexIncreased, FInternalNetRefIndex MaxInternalIndex);
-	FOnMaxInternalNetRefIndexIncreased& GetOnMaxInternalNetRefIndexIncreasedDelegate() const { return OnMaxInternalNetRefIndexIncreased; };
+	using FOnMaxInternalNetRefIndexIncreased = TMulticastDelegate<void(FInternalNetRefIndex MaxInternalIndex)>;
+	FOnMaxInternalNetRefIndexIncreased::RegistrationType& GetOnMaxInternalNetRefIndexIncreasedDelegate() const { return OnMaxInternalNetRefIndexIncreased; };
+
+	/** Delegate that will notify when one or more NetRefInternalIndices have been freed and can be re-assigned to new objects */
+	using FOnInternalNetRefIndicesFreed = TMulticastDelegate<void(const TConstArrayView<FInternalNetRefIndex>& FreedIndices)>;
+	FOnInternalNetRefIndicesFreed::RegistrationType& GetOnInternalNetRefIndicesFreedDelegate() const { return OnInternalNetRefIndicesFreed; };
 
 public:
 
@@ -363,10 +383,10 @@ private:
 	// Get the next free internal index, returns InvalidInternalIndex if a free one cannot be found
 	FInternalNetRefIndex GetNextFreeInternalIndex() const;
 
-	bool InternalAddSubObject(FInternalNetRefIndex OwnerInternalIndex, FInternalNetRefIndex SubObjectInternalIndex, FInternalNetRefIndex RelativeOtherSubObjectInternalIndex, EAddSubObjectFlags Flags);
+	bool InternalAddSubObject(FInternalNetRefIndex RootObjectInternalIndex, FInternalNetRefIndex SubObjectInternalIndex, FInternalNetRefIndex RelativeOtherSubObjectInternalIndex, EAddSubObjectFlags Flags);
 
 	inline void SetIsSubObject(FInternalNetRefIndex InternalIndex, bool IsSubObject) { SubObjectInternalIndices.SetBitValue(InternalIndex, IsSubObject); }
-	void InternalRemoveSubObject(FInternalNetRefIndex OwnerInternalIndex, FInternalNetRefIndex SubObjectInternalIndex, bool bRemoveFromSubObjectArray = true);
+	void InternalRemoveSubObject(FInternalNetRefIndex RootObjectInternalIndex, FInternalNetRefIndex SubObjectInternalIndex, bool bRemoveFromSubObjectArray = true);
 
 	void InternalRemoveDependentObject(FInternalNetRefIndex ParentInternalIndex, FInternalNetRefIndex DependentInternalIndex, ERemoveDependentObjectFlags Flags = ERemoveDependentObjectFlags::All);
 	void InternalRemoveDependentObject(FInternalNetRefIndex DependentInternalIndex);
@@ -443,6 +463,9 @@ private:
 	// Bitset containing all internal indices that are dependentObjects
 	FNetBitArray DependentObjectInternalIndices;
 
+	// Dependent objects that need their parent to be relevant too
+	FNetBitArray DependentObjectsWithParentFilter;
+
 	// Bitset containing all internal indices that have dependentObjects
 	FNetBitArray ObjectsWithDependentObjectsInternalIndices;
 
@@ -492,10 +515,10 @@ private:
 	// Delegates
 	mutable FOnMaxInternalNetRefIndexIncreased OnMaxInternalNetRefIndexIncreased;
 	mutable FOnNetChunkedArrayIncrease OnNetChunkedArrayIncrease;
+	mutable FOnInternalNetRefIndicesFreed OnInternalNetRefIndicesFreed;
 
 	// Track NetBitArrays owned by the NetRefHandleManager so they can automatically be resized.
 	TArray<FNetBitArray*> OwnedNetBitArrays;
-
 };
 
 const FNetRefHandleManager::FReplicatedObjectData& FNetRefHandleManager::GetReplicatedObjectData(FInternalNetRefIndex InternalIndex) const
@@ -566,9 +589,9 @@ uint32 FNetRefHandleManager::GetOriginalDestroyedStartupObjectIndex(FInternalNet
 	return FoundOriginalInternalIndex ? *FoundOriginalInternalIndex : 0U;
 }
 
-inline bool FNetRefHandleManager::AddSubObject(FNetRefHandle OwnerHandle, FNetRefHandle SubObjectHandle, EAddSubObjectFlags Flags)
+inline bool FNetRefHandleManager::AddSubObject(FNetRefHandle RootObjectHandle, FNetRefHandle SubObjectHandle, EAddSubObjectFlags Flags)
 {
-	return AddSubObject(OwnerHandle, SubObjectHandle, FNetRefHandle::GetInvalid(), Flags);
+	return AddSubObject(RootObjectHandle, SubObjectHandle, FNetRefHandle::GetInvalid(), Flags);
 }
 
 TArrayView<const FInternalNetRefIndex> FNetRefHandleManager::GetSubObjects(FInternalNetRefIndex OwnerIndex) const

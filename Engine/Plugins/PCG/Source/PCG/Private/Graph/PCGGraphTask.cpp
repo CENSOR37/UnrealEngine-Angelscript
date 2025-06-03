@@ -5,6 +5,7 @@
 #include "PCGComponent.h"
 #include "PCGSubsystem.h"
 #include "Compute/Elements/PCGComputeGraphElement.h"
+#include "Editor/IPCGEditorModule.h"
 #include "Graph/PCGGraphExecutor.h"
 #include "Helpers/PCGHelpers.h"
 
@@ -15,6 +16,11 @@ int32 FPCGGraphActiveTask::NumExecuting = 0;
 const FPCGStack* FPCGGraphTask::GetStack() const
 {
 	return (StackContext && StackIndex != INDEX_NONE) ? StackContext->GetStack(StackIndex) : nullptr;
+}
+
+FPCGStackHandle FPCGGraphTask::GetStackHandle() const
+{
+	return FPCGStackHandle(StackContext, StackIndex);
 }
 
 FPCGTaskId FPCGGraphTask::GetGraphExecutionTaskId() const
@@ -30,17 +36,12 @@ bool FPCGGraphTask::CanExecuteOnlyOnMainThread() const
 #if WITH_EDITOR
 void FPCGGraphTask::LogVisual(ELogVerbosity::Type InVerbosity, const FText& InMessage) const
 {
-	if (!SourceComponent.IsValid())
-	{
-		return;
-	}
-
-	if (UPCGSubsystem* Subsystem = UPCGSubsystem::GetInstance(SourceComponent->GetWorld()))
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
 	{
 		const FPCGStack* TaskStack = GetStack();
 		FPCGStack StackWithNode = TaskStack ? FPCGStack(*TaskStack) : FPCGStack();
 		StackWithNode.PushFrame(Node);
-		Subsystem->GetNodeVisualLogsMutable().Log(StackWithNode, InVerbosity, InMessage);
+		PCGEditorModule->GetNodeVisualLogsMutable().Log(StackWithNode, InVerbosity, InMessage);
 	}
 }
 
@@ -79,7 +80,7 @@ bool FPCGGraphTask::IsApproximatelyEqual(const FPCGGraphTask& Other) const
 
 	return (Inputs == Other.Inputs)
 		&& (Node == Other.Node)
-		&& (SourceComponent == Other.SourceComponent)
+		&& (ExecutionSource == Other.ExecutionSource)
 		&& bElementsMatch
 		&& (Context == Other.Context)
 		&& (NodeId == Other.NodeId)
@@ -116,7 +117,8 @@ FPCGGraphActiveTask::~FPCGGraphActiveTask()
 		PCGHelpers::ExecuteOnGameThread(UE_SOURCE_LOCATION, [ContextPtr = Context.Release()]()
 		{
 			PCGGraphExecutor::ClearAsyncFlags(ContextPtr->AsyncObjects);
-			delete ContextPtr;
+
+			FPCGContext::Release(ContextPtr);
 		});	
 	}
 }

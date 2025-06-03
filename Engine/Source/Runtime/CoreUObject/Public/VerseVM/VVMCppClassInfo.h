@@ -7,19 +7,20 @@
 #include "Containers/StringFwd.h"
 #include "HAL/Platform.h"
 #include "Templates/Function.h"
+#include "UObject/ReferenceToken.h"
 #include "VerseVM/VVMOpResult.h"
 #include <type_traits>
 
-class FString;
-
 namespace Verse
 {
+enum class ECompares : uint8;
+enum class EValueStringFormat;
 struct FAbstractVisitor;
 struct FAllocationContext;
-struct FCellFormatter;
-struct FMarkStack;
+struct FDebuggerVisitor;
 struct FMarkStackVisitor;
 struct FRunningContext;
+struct FStructuredArchiveVisitor;
 struct VCell;
 struct VValue;
 
@@ -66,42 +67,54 @@ public:                                                                         
 	using Super = SuperClass;                                                              \
 	API static ::Verse::VCppClassInfo StaticCppClassInfo;
 
-#define DEFINE_BASE_OR_DERIVED_VCPPCLASSINFO(CellType, SuperClassInfoPtr)                                                                                                          \
-	::Verse::VCppClassInfo CellType::StaticCppClassInfo = {                                                                                                                        \
-		TEXT(#CellType),                                                                                                                                                           \
-		(SuperClassInfoPtr),                                                                                                                                                       \
-		sizeof(CellType),                                                                                                                                                          \
-		[](::Verse::VCell* This, ::Verse::FMarkStackVisitor& Visitor) -> void {                                                                                                    \
-			This->StaticCast<CellType>().VisitInheritedAndNonInheritedReferences(Visitor);                                                                                         \
-		},                                                                                                                                                                         \
-		[](::Verse::VCell* This, ::Verse::FAbstractVisitor& Visitor) -> void {                                                                                                     \
-			::Verse::FAbstractVisitor::FReferrerContext Context(Visitor, This);                                                                                                    \
-			This->StaticCast<CellType>().VisitInheritedAndNonInheritedReferences(Visitor);                                                                                         \
-		},                                                                                                                                                                         \
-		[](::Verse::VCell* This) -> void {                                                                                                                                         \
-			This->StaticCast<CellType>().ConductCensusImpl();                                                                                                                      \
-		},                                                                                                                                                                         \
-		std::is_trivially_destructible_v<CellType> ? nullptr : [](::Verse::VCell* This) -> void {                                                                                  \
-			This->StaticCast<CellType>().~CellType();                                                                                                                              \
-		},                                                                                                                                                                         \
-		[](::Verse::FAllocationContext Context, ::Verse::VCell* This, ::Verse::VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder) -> bool { \
-			return This->StaticCast<CellType>().EqualImpl(Context, Other, HandlePlaceholder);                                                                                      \
-		},                                                                                                                                                                         \
-		[](::Verse::VCell* This) -> uint32 {                                                                                                                                       \
-			return This->StaticCast<CellType>().GetTypeHashImpl();                                                                                                                 \
-		},                                                                                                                                                                         \
-		[](::Verse::FAllocationContext Context, ::Verse::VCell* This) -> ::Verse::VValue {                                                                                         \
-			return This->StaticCast<CellType>().MeltImpl(Context);                                                                                                                 \
-		},                                                                                                                                                                         \
-		[](::Verse::FAllocationContext Context, ::Verse::VCell* This) -> ::Verse::VValue {                                                                                         \
-			return This->StaticCast<CellType>().FreezeImpl(Context);                                                                                                               \
-		},                                                                                                                                                                         \
-		[](::Verse::FAllocationContext Context, ::Verse::VCell* This, ::Verse::VValue InputValue) -> bool {                                                                        \
-			return This->StaticCast<CellType>().SubsumesImpl(Context, InputValue);                                                                                                 \
-		},                                                                                                                                                                         \
-		::Verse::Details::GetToStringMethod<CellType>(),                                                                                                                           \
-		::Verse::Details::GetSerializeMethod<CellType>(),                                                                                                                          \
-		::Verse::Details::GetSerializeNewMethod<CellType>()};                                                                                                                      \
+#define DEFINE_BASE_OR_DERIVED_VCPPCLASSINFO(CellType, SuperClassInfoPtr)                                                                                                                        \
+	::Verse::VCppClassInfo CellType::StaticCppClassInfo = {                                                                                                                                      \
+		TEXT(#CellType),                                                                                                                                                                         \
+		(SuperClassInfoPtr),                                                                                                                                                                     \
+		sizeof(CellType),                                                                                                                                                                        \
+		[](::Verse::VCell* This, ::Verse::FMarkStackVisitor& Visitor) -> void {                                                                                                                  \
+			This->StaticCast<CellType>().VisitInheritedAndNonInheritedReferences(Visitor);                                                                                                       \
+		},                                                                                                                                                                                       \
+		[](::Verse::VCell* This, ::Verse::FAbstractVisitor& Visitor) -> void {                                                                                                                   \
+			::Verse::FAbstractVisitor::FReferrerContext Context(Visitor, FReferenceToken(This));                                                                                                 \
+			This->StaticCast<CellType>().VisitInheritedAndNonInheritedReferences(Visitor);                                                                                                       \
+		},                                                                                                                                                                                       \
+		[](::Verse::VCell* This) -> void {                                                                                                                                                       \
+			This->StaticCast<CellType>().ConductCensusImpl();                                                                                                                                    \
+		},                                                                                                                                                                                       \
+		std::is_trivially_destructible_v<CellType> ? nullptr : [](::Verse::VCell* This) -> void {                                                                                                \
+			This->StaticCast<CellType>().~CellType();                                                                                                                                            \
+		},                                                                                                                                                                                       \
+		[](::Verse::FAllocationContext Context, ::Verse::VCell* This, ::Verse::VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder) -> ::Verse::ECompares { \
+			return This->StaticCast<CellType>().EqualImpl(Context, Other, HandlePlaceholder);                                                                                                    \
+		},                                                                                                                                                                                       \
+		[](::Verse::VCell* This) -> uint32 {                                                                                                                                                     \
+			return This->StaticCast<CellType>().GetTypeHashImpl();                                                                                                                               \
+		},                                                                                                                                                                                       \
+		[](::Verse::FAllocationContext Context, ::Verse::VCell* This) -> ::Verse::VValue {                                                                                                       \
+			return This->StaticCast<CellType>().MeltImpl(Context);                                                                                                                               \
+		},                                                                                                                                                                                       \
+		[](::Verse::FAllocationContext Context, ::Verse::VCell* This) -> ::Verse::FOpResult {                                                                                                    \
+			return This->StaticCast<CellType>().FreezeImpl(Context);                                                                                                                             \
+		},                                                                                                                                                                                       \
+		[](::Verse::FAllocationContext Context, ::Verse::VCell* This, ::Verse::VValue InputValue) -> bool {                                                                                      \
+			return This->StaticCast<CellType>().SubsumesImpl(Context, InputValue);                                                                                                               \
+		},                                                                                                                                                                                       \
+		[](::Verse::FAllocationContext Context, ::Verse::VCell* This, ::Verse::FDebuggerVisitor& Visitor) -> void {                                                                              \
+			This->StaticCast<CellType>().VisitMembersImpl(Context, Visitor);                                                                                                                     \
+		},                                                                                                                                                                                       \
+		[](::Verse::VCell* This, FUtf8StringBuilderBase& Builder, ::Verse::FAllocationContext Context, ::Verse::EValueStringFormat Format, uint32 RecursionDepth) -> void {                      \
+			This->StaticCast<CellType>().AppendToStringImpl(Builder, Context, Format, RecursionDepth);                                                                                           \
+		},                                                                                                                                                                                       \
+		[](::Verse::FAllocationContext Context, ::Verse::VCell*& This, ::Verse::FStructuredArchiveVisitor& Visitor) -> void {                                                                    \
+			CellType* Scratch = This != nullptr ? &This->StaticCast<CellType>() : nullptr;                                                                                                       \
+			CellType::SerializeLayout(Context, Scratch, Visitor);                                                                                                                                \
+			This = Scratch;                                                                                                                                                                      \
+		},                                                                                                                                                                                       \
+		[](::Verse::FAllocationContext Context, ::Verse::VCell* This, ::Verse::FStructuredArchiveVisitor& Visitor) -> void {                                                                     \
+			This->StaticCast<CellType>().SerializeImpl(Context, Visitor);                                                                                                                        \
+		},                                                                                                                                                                                       \
+		CellType::SerializeIdentity};                                                                                                                                                            \
 	::Verse::VCppClassInfoRegister CellType##_Register(&CellType::StaticCppClassInfo);
 
 #define DEFINE_BASE_VCPPCLASSINFO(CellType)                                                     \
@@ -150,14 +163,16 @@ struct VCppClassInfo
 	void (*VisitReferencesImpl)(VCell* This, FAbstractVisitor&);
 	void (*ConductCensus)(VCell* This);
 	void (*RunDestructor)(VCell* This);
-	bool (*Equal)(FAllocationContext Context, VCell* This, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
+	ECompares (*Equal)(FAllocationContext Context, VCell* This, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
 	uint32 (*GetTypeHash)(VCell* This);
 	VValue (*Melt)(FAllocationContext Context, VCell* This);
-	VValue (*Freeze)(FAllocationContext Context, VCell* This);
+	FOpResult (*Freeze)(FAllocationContext Context, VCell* This);
 	bool (*Subsumes)(FAllocationContext Context, VCell* This, VValue);
-	void (*ToString)(VCell* This, FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter);
-	void (*Serialize)(VCell*& This, FAllocationContext Context, FAbstractVisitor& Visitor);
-	VCell& (*SerializeNew)(FAllocationContext Context);
+	void (*VisitMembers)(FAllocationContext Context, VCell* This, FDebuggerVisitor& Visitor);
+	void (*AppendToString)(VCell* This, FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+	void (*SerializeLayout)(FAllocationContext Context, VCell*& This, FStructuredArchiveVisitor& Visitor);
+	void (*Serialize)(FAllocationContext Context, VCell* This, FStructuredArchiveVisitor& Visitor);
+	bool SerializeIdentity;
 
 	bool IsA(const VCppClassInfo* Other) const
 	{
@@ -197,6 +212,17 @@ struct VCppClassInfoRegistry
 {
 	COREUOBJECT_API static VCppClassInfo* GetCppClassInfo(FStringView Name);
 };
+
+// Extension point for VisitReferencesImpl and F*Visitor method instantiations
+template <typename VisitorType, typename ValueType>
+void Visit(VisitorType& Visitor, ValueType& Value) = delete;
+
+template <typename VisitorType, typename KeyType, typename ValueType>
+void Visit(VisitorType& Visitor, TPair<KeyType, ValueType>& Value)
+{
+	Visitor.Visit(Value.Key, TEXT("Key"));
+	Visitor.Visit(Value.Value, TEXT("Value"));
+}
 
 } // namespace Verse
 #endif // WITH_VERSE_VM

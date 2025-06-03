@@ -28,6 +28,10 @@
 #include "Camera/CameraTypes.h"
 #include "UObject/Interface.h"
 #include "TextureResource.h"
+#include "HDRHelper.h"
+#include "VT/VirtualTextureScalability.h"
+#include "SceneViewStateSystemMemory.h"
+#include "RHIGPUReadback.h"
 
 DEFINE_LOG_CATEGORY(LogBufferVisualization);
 DEFINE_LOG_CATEGORY(LogNaniteVisualization);
@@ -359,15 +363,6 @@ static TAutoConsoleVariable<bool> CVarOrthoCameraHeightAsViewTarget(
 	TEXT("Sets whether to use the camera height as a pseudo camera to view target.\n")
 	TEXT("Primarily helps with VSM clipmap selection and avoids overcorrecting NearPlanes.\n"),
 	ECVF_Scalability | ECVF_RenderThreadSafe);
-
-int32 GVirtualTextureFeedbackFactor = 16;
-static FAutoConsoleVariableRef CVarVirtualTextureFeedbackFactor(
-	TEXT("r.vt.FeedbackFactor"),
-	GVirtualTextureFeedbackFactor,
-	TEXT("The size of the VT feedback buffer is calculated by dividing the render resolution by this factor.")
-	TEXT("The value set here is rounded up to the nearest power of two before use."),
-	ECVF_RenderThreadSafe);
-
 
 static int32 GHairStrandsComposeDOFDepth = 1;
 static FAutoConsoleVariableRef CVarHairStrandsComposeDOFDepth(
@@ -726,7 +721,9 @@ void FViewMatrices::Init(const FMinimalInitializer& Initializer)
 		Initializer.ConstrainedViewRect.Size().Y * 0.5f * ProjectionScale.Y
 	);
 
-	if (Initializer.FirstPersonParams.bUseParameters)
+	FirstPersonParams = Initializer.FirstPersonParams;
+
+	if (FirstPersonParams.bUseParameters)
 	{
 		// The projection matrix uses 1/tan(HalfFOV) on the X and Y components in view space, so in order to cancel out the existing FOV and achieve a different first person FOV, we do
 		//		(1 / tan(HalfFirstPersonFOV)) / (1 / tan(HalfFOV)) 
@@ -735,8 +732,8 @@ void FViewMatrices::Init(const FMinimalInitializer& Initializer)
 		// This correction factor should be independent of the actual aspect ratio used on the original projection matrix. As the FOV correction needs to be done in view space, we can conveniently
 		// also use this opportunity to scale down the first person geometry towards the camera. The geometry takes up the same solid angle from the perspective of the camera and therefore appears the
 		// same size while taking up a smaller range in the depth buffer, reducing the likelihood of intersections with the scene.
-		const float FOVCorrectionFactor = Initializer.FirstPersonParams.FOVCorrectionFactor;
-		FirstPersonTransform = TranslatedViewMatrix * FScaleMatrix(FVector(FOVCorrectionFactor, FOVCorrectionFactor, 1.0f) * Initializer.FirstPersonParams.Scale) * InvTranslatedViewMatrix;
+		const float FOVCorrectionFactor = FirstPersonParams.FOVCorrectionFactor;
+		FirstPersonTransform = TranslatedViewMatrix * FScaleMatrix(FVector(FOVCorrectionFactor, FOVCorrectionFactor, 1.0f) * FirstPersonParams.Scale) * InvTranslatedViewMatrix;
 	}
 }
 
@@ -760,27 +757,45 @@ FViewMatrices::FViewMatrices(const FMinimalInitializer& Initializer) : FViewMatr
 	Init(Initializer);
 }
 
-
-static void SetupViewFrustum(FSceneView& View)
+FSceneViewOwner::FSceneViewOwner(const AActor* InActor)
+	: ActorUniqueId(InActor ? InActor->GetUniqueID() : 0)
+#if !WITH_STATE_STREAM
+	, Actor(InActor)
+#endif
 {
-	if (View.SceneViewInitOptions.OverrideFarClippingPlaneDistance > 0.0f)
+}
+
+#if !WITH_STATE_STREAM
+void FSceneViewOwner::operator=(const AActor* InActor)
+{
+	Actor = InActor;
+	ActorUniqueId = InActor ? InActor->GetUniqueID() : 0;
+}
+#endif
+
+void FSceneView::SetupViewFrustum()
+{
+	if (SceneViewInitOptions.OverrideFarClippingPlaneDistance > 0.0f)
 	{
-		const FPlane FarPlane(View.ViewMatrices.GetViewOrigin() + View.GetViewDirection() * View.SceneViewInitOptions.OverrideFarClippingPlaneDistance, View.GetViewDirection());
+		const FPlane FarPlane(ViewMatrices.GetViewOrigin() + GetViewDirection() * SceneViewInitOptions.OverrideFarClippingPlaneDistance, GetViewDirection());
 		// Derive the view frustum from the view projection matrix, overriding the far plane
-		GetViewFrustumBounds(View.ViewFrustum, View.ViewMatrices.GetViewProjectionMatrix(), FarPlane, true, false);
+		GetViewFrustumBounds(ViewFrustum, ViewMatrices.GetViewProjectionMatrix(), FarPlane, true, false);
 	}
 	else
 	{
 		// Derive the view frustum from the view projection matrix.
-		GetViewFrustumBounds(View.ViewFrustum, View.ViewMatrices.GetViewProjectionMatrix(), false);
+		GetViewFrustumBounds(ViewFrustum, ViewMatrices.GetViewProjectionMatrix(), false);
 	}
 
-	// Use a unified frustum for culling an instanced stereo pass.
-	if (IStereoRendering::IsStereoEyeView(View) && GEngine->StereoRenderingDevice.IsValid())
+	// Use a unified frustum for culling in single pass stereo (i.e. when we're drawing both eyes in one pass rather than
+	// rendering them separately as separate views).
+	if (bIsSinglePassStereo && IStereoRendering::IsStereoEyeView(*this) && GEngine->StereoRenderingDevice.IsValid())
 	{
-		FVector MonoLocation = View.ViewLocation;
-		FRotator MonoRotation = View.ViewRotation;
-		GEngine->StereoRenderingDevice->CalculateStereoViewOffset(eSSE_MONOSCOPIC, MonoRotation, View.WorldToMetersScale, MonoLocation);
+		StereoCullingFrustum = MakeShared<FConvexVolume>();
+
+		FVector MonoLocation = ViewLocation;
+		FRotator MonoRotation = ViewRotation;
+		GEngine->StereoRenderingDevice->CalculateStereoViewOffset(eSSE_MONOSCOPIC, MonoRotation, WorldToMetersScale, MonoLocation);
 		const FMatrix ViewRotationMatrix = FInverseRotationMatrix(MonoRotation) * FMatrix(
 			FPlane(0, 0, 1, 0),
 			FPlane(1, 0, 0, 0),
@@ -789,33 +804,55 @@ static void SetupViewFrustum(FSceneView& View)
 		const FMatrix ViewMatrixForCulling = FTranslationMatrix(-MonoLocation) * ViewRotationMatrix;
 		const FMatrix ViewProjForCulling = ViewMatrixForCulling * GEngine->StereoRenderingDevice->GetStereoProjectionMatrix(eSSE_MONOSCOPIC);
 
-		if (View.SceneViewInitOptions.OverrideFarClippingPlaneDistance > 0.0f)
+		if (SceneViewInitOptions.OverrideFarClippingPlaneDistance > 0.0f)
 		{
-			const FPlane FarPlane(View.ViewMatrices.GetViewOrigin() + View.GetViewDirection() * View.SceneViewInitOptions.OverrideFarClippingPlaneDistance, View.GetViewDirection());
+			const FPlane FarPlane(ViewMatrices.GetViewOrigin() + GetViewDirection() * SceneViewInitOptions.OverrideFarClippingPlaneDistance, GetViewDirection());
 			// Derive the frustum from the view projection matrix, overriding the far plane
-			GetViewFrustumBounds(View.CullingFrustum, ViewProjForCulling, FarPlane, true, false);
+			GetViewFrustumBounds(*StereoCullingFrustum, ViewProjForCulling, FarPlane, true, false);
 		}
 		else
 		{
 			// Derive the frustum from the view projection matrix.
-			GetViewFrustumBounds(View.CullingFrustum, ViewProjForCulling, false);
+			GetViewFrustumBounds(*StereoCullingFrustum, ViewProjForCulling, false);
 		}
 
-		View.CullingOrigin = MonoLocation;
+		CullingOrigin = MonoLocation;
 	}
 	else
 	{
-		View.CullingFrustum = View.ViewFrustum;
-		View.CullingOrigin = View.ViewMatrices.GetViewOrigin();
+		StereoCullingFrustum = nullptr;
+		CullingOrigin = ViewMatrices.GetViewOrigin();
 	}
 
 	// Derive the view's near clipping distance and plane.
 	static_assert((int32)ERHIZBuffer::IsInverted != 0, "Fix Near Clip distance!");
-	FPlane NearClippingPlane;
-	View.bHasNearClippingPlane = View.ViewMatrices.GetViewProjectionMatrix().GetFrustumNearPlane(NearClippingPlane);
-	View.NearClippingPlane = NearClippingPlane;
-	View.NearClippingDistance = View.ViewMatrices.ComputeNearPlane();
+	bHasNearClippingPlane = ViewMatrices.GetViewProjectionMatrix().GetFrustumNearPlane(NearClippingPlane);
+	NearClippingDistance = ViewMatrices.ComputeNearPlane();
 }
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+namespace ShadowFreezeCamera
+{
+	static TOptional<FViewMatrices> Backup;
+
+	void Init(const FViewMatrices& Matrices)
+	{
+		const bool bShadowFreezeCamera = CVarShadowFreezeCamera.GetValueOnAnyThread() != 0;
+
+		if (bShadowFreezeCamera)
+		{
+			if (!Backup)
+			{
+				Backup.Emplace(Matrices);
+			}
+		}
+		else
+		{
+			Backup.Reset();
+		}
+	}
+}
+#endif
 
 FSceneView::FSceneView(const FSceneViewInitOptions& InitOptions)
 	: Family(InitOptions.ViewFamily)
@@ -834,7 +871,6 @@ FSceneView::FSceneView(const FSceneViewInitOptions& InitOptions)
 	, BaseHmdOrientation(EForceInit::ForceInit)
 	, BaseHmdLocation(ForceInitToZero)
 	, WorldToMetersScale(InitOptions.WorldToMetersScale)
-	, ShadowViewMatrices(InitOptions)
 	, ProjectionMatrixUnadjustedForRHI(InitOptions.ProjectionMatrix)
 	, BackgroundColor(InitOptions.BackgroundColor)
 	, OverlayColor(InitOptions.OverlayColor)
@@ -849,7 +885,8 @@ FSceneView::FSceneView(const FSceneViewInitOptions& InitOptions)
 	, DiffuseOverrideParameter(FVector4(0,0,0,1))
 	, SpecularOverrideParameter(FVector4(0,0,0,1))
 	, NormalOverrideParameter(FVector4(0,0,0,1))
-	, RoughnessOverrideParameter(FVector2D(0,1))
+	, RoughnessOverrideParameter(FVector2f(0,1))
+	, AmbientOcclusionOverrideParameter(0.0f, 1.0f)
 	, MaterialTextureMipBias(0.f)
 	, HiddenPrimitives(InitOptions.HiddenPrimitives)
 	, ShowOnlyPrimitives(InitOptions.ShowOnlyPrimitives)
@@ -861,6 +898,7 @@ FSceneView::FSceneView(const FSceneViewInitOptions& InitOptions)
 	, bIsViewInfo(false)
 	, bIsSceneCapture(InitOptions.bIsSceneCapture)
 	, bIsSceneCaptureCube(InitOptions.bIsSceneCaptureCube)
+	, bEyeAdaptationAllViewPixels(false)
 	, bSceneCaptureUsesRayTracing(InitOptions.bSceneCaptureUsesRayTracing)
 	, bIsReflectionCapture(InitOptions.bIsReflectionCapture)
 	, bIsPlanarReflection(InitOptions.bIsPlanarReflection)
@@ -870,16 +908,16 @@ FSceneView::FSceneView(const FSceneViewInitOptions& InitOptions)
 	, bIsLocked(false)
 	, bStaticSceneOnly(false)
 	, bIsInstancedStereoEnabled(false)
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	, bIsMultiViewEnabled(false)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	, bIsMultiViewportEnabled(false)
 	, bIsMobileMultiViewEnabled(false)
 	, bShouldBindInstancedViewUB(false)
-	, UnderwaterDepth(-1.0f)
+	, bIsSinglePassStereo(false)
 	, bForceCameraVisibilityReset(false)
-	, bForcePathTracerReset(false)
 	, bDisableDistanceBasedFadeTransitions(false)
+	, bExcludeFromSceneTextureExtents(InitOptions.bExcludeFromSceneTextureExtents)
+	, bForcePathTracerReset(false)
+	, PathTracerSeedOffset(0)
+	, UnderwaterDepth(-1.0f)
 	, GlobalClippingPlane(FPlane(0, 0, 0, 0))
 	, LensPrincipalPointOffsetScale(0.0f, 0.0f, 1.0f, 1.0f)
 #if WITH_EDITOR
@@ -890,36 +928,42 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	, PrimaryScreenPercentageMethod(EPrimaryScreenPercentageMethod::SpatialUpscale)
 	, FeatureLevel(InitOptions.ViewFamily ? InitOptions.ViewFamily->GetFeatureLevel() : GMaxRHIFeatureLevel)
 {
-	ShadowViewMatrices = ViewMatrices;
-
 	SceneViewInitOptions = FSceneViewInitOptions(InitOptions);
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	{
-		// console variable override
-		int32 Value = CVarShadowFreezeCamera.GetValueOnAnyThread();
-
-		static FViewMatrices Backup = ShadowViewMatrices;
-
-		if(Value)
-		{
-			ShadowViewMatrices = Backup;
-		}
-		else
-		{
-			Backup = ShadowViewMatrices;
-		}
-	}
+	ShadowFreezeCamera::Init(ViewMatrices);
 #endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 
-	SetupViewFrustum(*this);
+	auto ShaderPlatform = GShaderPlatformForFeatureLevel[FeatureLevel];
+
+	// Query instanced stereo and multi-view state
+	{
+		// The shader variants that are compiled have ISR or MMV _enabled_ in the shader, even if the current ViewFamily doesn't
+		// require multiple views functionality.
+		Aspects = UE::StereoRenderUtils::FStereoShaderAspects(ShaderPlatform);
+		bShouldBindInstancedViewUB = Aspects.IsInstancedStereoEnabled() || Aspects.IsMobileMultiViewEnabled();
+
+		if (Family && Family->bRequireMultiView && !Aspects.IsMobileMultiViewEnabled())
+		{
+			UE_LOG(LogMultiView, Fatal, TEXT("Family requires Mobile Multi-View, but it is not supported by the RHI and no fallback is available."));
+		}
+
+		const bool bIsSingleViewCapture = (bIsSceneCapture || bIsReflectionCapture) && !bIsPlanarReflection; // Planar reflections have bIsSceneCapture == true, but can have instanced stereo views
+		bIsInstancedStereoEnabled = !bIsSingleViewCapture && Aspects.IsInstancedStereoEnabled();
+		bIsMultiViewportEnabled = !bIsSingleViewCapture && Aspects.IsInstancedMultiViewportEnabled();
+		bIsMobileMultiViewEnabled = !bIsSingleViewCapture && Family && Family->bRequireMultiView && Aspects.IsMobileMultiViewEnabled();
+		bIsSinglePassStereo = bIsInstancedStereoEnabled || bIsMobileMultiViewEnabled;
+
+		// If instanced stereo is enabled, we should also have either multiviewport enabled, or mmv fallback enabled.
+		// Assert this since a more graceful handling is done earlier (see PostInitRHI)
+		checkf(!bIsInstancedStereoEnabled || (bIsMultiViewportEnabled || Aspects.IsMobileMultiViewEnabled()),
+			TEXT("If instanced stereo is enabled, either multi-viewport or mobile multi-view needs to be enabled as well."));
+	}
+	// Stereo setup needs to be done before this as that influences how the culling frustrum is created.
+	SetupViewFrustum();
 
 	// Determine whether the view should reverse the cull mode due to a negative determinant.  Only do this for a valid scene
 	bReverseCulling = (Family && Family->Scene) ? ViewMatrices.GetViewMatrix().Determinant() < 0.0f : false;
-
-	// OpenGL Gamma space output in GLSL flips Y when rendering directly to the back buffer (so not needed on PC, as we never render directly into the back buffer)
-	auto ShaderPlatform = GShaderPlatformForFeatureLevel[FeatureLevel];
-	bool bUsingMobileRenderer = GetFeatureLevelShadingPath(FeatureLevel) == EShadingPath::Mobile;
 
 	// Setup transformation constants to be used by the graphics hardware to transform device normalized depth samples
 	// into world oriented z.
@@ -961,33 +1005,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	SelectionOutlineColor = GEngine->GetSelectionOutlineColor();
 	SubduedSelectionOutlineColor = GEngine->GetSubduedSelectionOutlineColor();
 #endif
-
-	// Query instanced stereo and multi-view state
-	{
-		// The shader variants that are compiled have ISR or MMV _enabled_ in the shader, even if the current ViewFamily doesn't
-		// require multiple views functionality.
-		Aspects = UE::StereoRenderUtils::FStereoShaderAspects(ShaderPlatform);
-		bShouldBindInstancedViewUB = Aspects.IsInstancedStereoEnabled() || Aspects.IsMobileMultiViewEnabled();
-
-		if (Family && Family->bRequireMultiView && !Aspects.IsMobileMultiViewEnabled())
-		{
-			UE_LOG(LogMultiView, Fatal, TEXT("Family requires Mobile Multi-View, but it is not supported by the RHI and no fallback is available."));
-		}
-
-		const bool bIsSingleViewCapture = (bIsSceneCapture || bIsReflectionCapture) && !bIsPlanarReflection; // Planar reflections have bIsSceneCapture == true, but can have instanced stereo views
-		bIsInstancedStereoEnabled = !bIsSingleViewCapture && Aspects.IsInstancedStereoEnabled();
-		bIsMultiViewportEnabled = !bIsSingleViewCapture && Aspects.IsInstancedMultiViewportEnabled();
-		bIsMobileMultiViewEnabled = !bIsSingleViewCapture && Family && Family->bRequireMultiView && Aspects.IsMobileMultiViewEnabled();
-
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		bIsMultiViewEnabled = bIsMultiViewportEnabled;	// temporary, as a graceful way to support plugins/licensee mods
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-		// If instanced stereo is enabled, we should also have either multiviewport enabled, or mmv fallback enabled.
-		// Assert this since a more graceful handling is done earlier (see PostInitRHI)
-		checkf(!bIsInstancedStereoEnabled || (bIsMultiViewportEnabled || Aspects.IsMobileMultiViewEnabled()),
-			TEXT("If instanced stereo is enabled, either multi-viewport or mobile multi-view needs to be enabled as well."));
-	}
 
 	SetupAntiAliasingMethod();
 
@@ -1038,11 +1055,27 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			EyeAdaptationViewState = Family->Views[0]->State;
 		}
+
+		// User specified exposure view state, for sharing exposure across views (for example, for movie render queue high-res tiled rendering)
+		if (InitOptions.ExposureSceneViewStateInterface)
+		{
+			EyeAdaptationViewState = InitOptions.ExposureSceneViewStateInterface;
+		}
 	}
 
+#if DO_CHECK || USING_CODE_ANALYSIS
 	check(VerifyMembersChecks());
+#endif
 }
 
+FSceneView::~FSceneView() = default;
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+const FViewMatrices& FSceneView::GetShadowViewMatrices() const
+{
+	return ShadowFreezeCamera::Backup ? *ShadowFreezeCamera::Backup : ViewMatrices;
+}
+#endif
 
 #if DO_CHECK || USING_CODE_ANALYSIS
 bool FSceneView::VerifyMembersChecks() const
@@ -1170,7 +1203,7 @@ void FSceneView::UpdateProjectionMatrix(const FMatrix& NewProjectionMatrix)
 	FViewMatrices NewViewMatrices = FViewMatrices(SceneViewInitOptions);
 	ViewMatrices = NewViewMatrices;
 
-	SetupViewFrustum(*this);
+	SetupViewFrustum();
 }
 
 void FViewMatrices::UpdateViewMatrix(const FVector& ViewLocation, const FRotator& ViewRotation)
@@ -1251,9 +1284,6 @@ void FSceneView::UpdateViewMatrix()
 
 	ViewMatrices.UpdateViewMatrix(StereoViewLocation, StereoViewRotation);
 	GetViewFrustumBounds(ViewFrustum, ViewMatrices.GetViewProjectionMatrix(), false);
-
-	// We need to keep ShadowViewMatrices in sync.
-	ShadowViewMatrices = ViewMatrices;
 }
 
 void FViewMatrices::UpdatePlanarReflectionViewMatrix(const FSceneView& SourceView, const FMirrorMatrix& MirrorMatrix)
@@ -1286,9 +1316,6 @@ void FSceneView::UpdatePlanarReflectionViewMatrix(const FSceneView& SourceView, 
 
 	// Update bounds
 	GetViewFrustumBounds(ViewFrustum, ViewMatrices.GetViewProjectionMatrix(), false);
-
-	// We need to keep ShadowViewMatrices in sync.
-	ShadowViewMatrices = ViewMatrices;
 }
 
 FVector4 FSceneView::WorldToScreen(const FVector& WorldPoint) const
@@ -1645,6 +1672,8 @@ void FSceneView::OverridePostProcessSettings(const FPostProcessSettings& Src, fl
 		LERP_PP(LocalExposureDetailStrength);
 		LERP_PP(LocalExposureBlurredLuminanceBlend);
 		LERP_PP(LocalExposureBlurredLuminanceKernelSizePercent);
+		LERP_PP(LocalExposureHighlightThresholdStrength);
+		LERP_PP(LocalExposureShadowThresholdStrength);
 		LERP_PP(LocalExposureMiddleGreyBias);
 		LERP_PP(LensFlareIntensity);
 		LERP_PP(LensFlareTint);
@@ -1693,6 +1722,23 @@ void FSceneView::OverridePostProcessSettings(const FPostProcessSettings& Src, fl
 		LERP_PP(DepthOfFieldSqueezeFactor);
 		LERP_PP(DepthOfFieldDepthBlurRadius);
 		SET_PP(DepthOfFieldUseHairDepth)
+		LERP_PP(DepthOfFieldPetzvalBokeh);
+		LERP_PP(DepthOfFieldPetzvalBokehFalloff);
+		LERP_PP(DepthOfFieldPetzvalExclusionBoxExtents);
+		LERP_PP(DepthOfFieldPetzvalExclusionBoxRadius);
+		LERP_PP(DepthOfFieldBarrelRadius);
+		LERP_PP(DepthOfFieldBarrelLength);
+		if (Src.bOverride_DepthOfFieldMatteBoxFlags)
+		{
+			for (uint32 Index = 0; Index < UE_ARRAY_COUNT(Src.DepthOfFieldMatteBoxFlags); ++Index)
+			{
+				const FMatteBoxFlag& SrcFlag = Src.DepthOfFieldMatteBoxFlags[Index];
+				FMatteBoxFlag& DestFlag = Dest.DepthOfFieldMatteBoxFlags[Index];
+				DestFlag.Pitch = FMath::Lerp(DestFlag.Pitch, SrcFlag.Pitch, Weight);
+				DestFlag.Roll = FMath::Lerp(DestFlag.Roll, SrcFlag.Roll, Weight);
+				DestFlag.Length = FMath::Lerp(DestFlag.Length, SrcFlag.Length, Weight);
+			}
+		}
 		LERP_PP(DepthOfFieldDepthBlurAmount);
 		LERP_PP(DepthOfFieldFocalRegion);
 		LERP_PP(DepthOfFieldNearTransitionRegion);
@@ -1703,6 +1749,7 @@ void FSceneView::OverridePostProcessSettings(const FPostProcessSettings& Src, fl
 		LERP_PP(DepthOfFieldOcclusion);
 		LERP_PP(DepthOfFieldSkyFocusDistance);
 		LERP_PP(DepthOfFieldVignetteSize);
+		LERP_PP(DepthOfFieldAspectRatioScalar);
 		LERP_PP(MotionBlurAmount);
 		LERP_PP(MotionBlurMax);
 		LERP_PP(MotionBlurPerObjectSize);
@@ -1716,6 +1763,9 @@ void FSceneView::OverridePostProcessSettings(const FPostProcessSettings& Src, fl
 		SET_PP(RayTracingTranslucencySamplesPerPixel);
 		SET_PP(RayTracingTranslucencyShadows);
 		SET_PP(RayTracingTranslucencyRefraction);
+		SET_PP(RayTracingTranslucencyMaxPrimaryHitEvents);
+		SET_PP(RayTracingTranslucencyMaxSecondaryHitEvents);
+		SET_PP(RayTracingTranslucencyUseRayTracedRefraction);
 
 		SET_PP(DynamicGlobalIlluminationMethod);
 		SET_PP(LumenSurfaceCacheResolution);
@@ -1730,6 +1780,7 @@ void FSceneView::OverridePostProcessSettings(const FPostProcessSettings& Src, fl
 
 		LERP_PP(LumenDiffuseColorBoost);
 		LERP_PP(LumenSkylightLeaking);
+		LERP_PP(LumenSkylightLeakingTint);
 		LERP_PP(LumenFullSkylightLeakingDistance);
 
 		SET_PP(LumenRayLightingMode);
@@ -2312,7 +2363,9 @@ void FSceneView::EndFinalPostprocessSettings(const FSceneViewInitOptions& ViewIn
 	}
 #endif // WITH_EDITOR
 
+#if DO_CHECK || USING_CODE_ANALYSIS
 	check(VerifyMembersChecks());
+#endif
 }
 
 void FSceneView::ConfigureBufferVisualizationSettings()
@@ -2534,6 +2587,8 @@ void SetupViewRectUniformBufferParameters(
 		FVector4f TanAndInvTanFOV = InViewMatrices.GetTanAndInvTanHalfFOV();
 		ViewUniformShaderParameters.TanAndInvTanHalfFOV = TanAndInvTanFOV;
 		ViewUniformShaderParameters.PrevTanAndInvTanHalfFOV = InPrevViewMatrices.GetTanAndInvTanHalfFOV();
+		ViewUniformShaderParameters.FirstPersonTanAndInvTanHalfFOV = InViewMatrices.GetFirstPersonTanAndInvTanHalfFOV();
+		ViewUniformShaderParameters.PrevTanAndInvTanHalfFOV = InPrevViewMatrices.GetFirstPersonTanAndInvTanHalfFOV();
 
 		if (InViewMatrices.IsPerspectiveProjection())
 		{
@@ -2570,7 +2625,7 @@ void SetupCommonViewUniformBufferParameters(
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_SetupCommonViewUniformBufferParameters);
 	FVector4f LocalDiffuseOverrideParameter = Inputs.DiffuseOverrideParameter;
-	FVector2D LocalRoughnessOverrideParameter = Inputs.RoughnessOverrideParameter;
+	FVector2f LocalRoughnessOverrideParameter = Inputs.RoughnessOverrideParameter;
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	{
@@ -2669,10 +2724,15 @@ void SetupCommonViewUniformBufferParameters(
 
 	ViewUniformShaderParameters.FieldOfViewWideAngles = FVector2f(2.f * InViewMatrices.ComputeHalfFieldOfViewPerAxis());	// LWC_TODO: Precision loss
 	ViewUniformShaderParameters.PrevFieldOfViewWideAngles = FVector2f(2.f * InPrevViewMatrices.ComputeHalfFieldOfViewPerAxis());	// LWC_TODO: Precision loss
+	ViewUniformShaderParameters.FirstPersonFieldOfViewWideAngles = FVector2f(2.f * InViewMatrices.GetFirstPersonHalfFieldOfViewPerAxis());
+	ViewUniformShaderParameters.PrevFirstPersonFieldOfViewWideAngles = FVector2f(2.f * InPrevViewMatrices.GetFirstPersonHalfFieldOfViewPerAxis());
+	ViewUniformShaderParameters.FirstPersonScale = InViewMatrices.GetFirstPersonScale();
+	ViewUniformShaderParameters.PrevFirstPersonScale = InPrevViewMatrices.GetFirstPersonScale();
 	ViewUniformShaderParameters.DiffuseOverrideParameter = LocalDiffuseOverrideParameter;
 	ViewUniformShaderParameters.SpecularOverrideParameter = Inputs.SpecularOverrideParameter;
 	ViewUniformShaderParameters.NormalOverrideParameter = Inputs.NormalOverrideParameter;
-	ViewUniformShaderParameters.RoughnessOverrideParameter = FVector2f(LocalRoughnessOverrideParameter);	// LWC_TODO: Precision loss
+	ViewUniformShaderParameters.RoughnessOverrideParameter = LocalRoughnessOverrideParameter;
+	ViewUniformShaderParameters.AmbientOcclusionOverrideParameter = Inputs.AmbientOcclusionOverrideParameter;
 	ViewUniformShaderParameters.WorldCameraMovementSinceLastFrame = FVector3f(InViewMatrices.GetViewOrigin() - InPrevViewMatrices.GetViewOrigin());
 	ViewUniformShaderParameters.CullingSign = Inputs.bReverseCulling ? -1.0f : 1.0f;
 	ViewUniformShaderParameters.NearPlane = InViewMatrices.ComputeNearPlane();
@@ -2724,7 +2784,7 @@ void SetupCommonViewUniformBufferParameters(
 		(float)InPrevViewMatrices.GetTemporalAAJitter().X, (float)InPrevViewMatrices.GetTemporalAAJitter().Y );
 
 	ViewUniformShaderParameters.DebugViewModeMask = Inputs.DebugViewShaderMode != DVSM_None ? 1 : 0;
-	ViewUniformShaderParameters.UnlitViewmodeMask = Inputs.EngineShowFlags && (!Inputs.EngineShowFlags->Lighting || Inputs.EngineShowFlags->PathTracing) ? 1 : 0;
+	ViewUniformShaderParameters.UnlitViewmodeMask = Inputs.EngineShowFlags && ((!Inputs.EngineShowFlags->Lighting && Inputs.EngineShowFlags->UnlitViewmode) || Inputs.EngineShowFlags->PathTracing) ? 1 : 0;
 	ViewUniformShaderParameters.OutOfBoundsMask = Inputs.EngineShowFlags && Inputs.EngineShowFlags->VisualizeOutOfBoundsPixels ? 1 : 0;
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -2856,7 +2916,7 @@ const FSceneView* FSceneView::GetPrimarySceneView() const
 const FSceneView* FSceneView::GetInstancedSceneView() const
 {
 	// if we don't have ISR or MMV enabled, or we're rendering a full pass, we don't have instanced views
-	if ((bIsMultiViewportEnabled || bIsMobileMultiViewEnabled) && StereoPass != EStereoscopicPass::eSSP_FULL)
+	if (bIsSinglePassStereo && StereoPass != EStereoscopicPass::eSSP_FULL)
 	{
 		// If called on the first secondary view it'll return itself.
 		if (Family && Family->Views.IsValidIndex(PrimaryViewIndex + 1))
@@ -2891,9 +2951,6 @@ FSceneViewFamily::ConstructionValues::ConstructionValues(
 ,	Scene(InScene)
 ,	EngineShowFlags(InEngineShowFlags)
 ,	ViewModeParam(-1)
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-,	GammaCorrection(1.0f)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 ,	bAdditionalViewFamily(false)
 ,	bRealtimeUpdate(false)
 ,	bDeferClear(false)
@@ -2920,9 +2977,6 @@ FSceneViewFamily::FSceneViewFamily(const ConstructionValues& CVS)
 	Scene(CVS.Scene),
 	EngineShowFlags(CVS.EngineShowFlags),
 	Time(CVS.Time),
-	CurrentWorldTime(CVS.Time.GetWorldTimeSeconds()),
-	DeltaWorldTime(CVS.Time.GetDeltaWorldTimeSeconds()),
-	CurrentRealTime(CVS.Time.GetRealTimeSeconds()),
 	FrameNumber(UINT_MAX),
 	bAdditionalViewFamily(CVS.bAdditionalViewFamily),
 	bRealtimeUpdate(CVS.bRealtimeUpdate),
@@ -2934,12 +2988,8 @@ FSceneViewFamily::FSceneViewFamily(const ConstructionValues& CVS)
 	bWorldIsPaused(false),
 	bIsHDR(false),
 	bRequireMultiView(CVS.bRequireMultiView),
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	GammaCorrection(CVS.GammaCorrection),
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	SecondaryViewFraction(1.0f),
 	SecondaryScreenPercentageMethod(ESecondaryScreenPercentageMethod::LowerPixelDensitySimulation),
-	ProfileSceneRenderTime(nullptr),
 	SceneRenderer(nullptr),
 	ScreenPercentageInterface(nullptr),
 	TemporalUpscalerInterface(nullptr),
@@ -2966,13 +3016,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		DebugViewShaderMode = DVSM_None;
 	}
-	bUsedDebugViewVSDSHS = DebugViewShaderMode != DVSM_None && AllowDebugViewVSDSHS(GetShaderPlatform());
 #endif
 
 	bCurrentlyBeingEdited = false;
 
 	bOverrideVirtualTextureThrottle = false;
-	VirtualTextureFeedbackFactor = GVirtualTextureFeedbackFactor;
+	VirtualTextureFeedbackFactor = VirtualTextureScalability::GetVirtualTextureFeedbackFactor();
+
+	if (IsDefaultBackBufferLinearSDR())
+	{
+		// We preserve linear color values when users select the Float RGBA frame buffer pixel format.
+		// Note: This could be removed if our tonemap pass correctly handled DisplayGamma 1.0 (instead of asymmetrically inverting gamma 2.2 before applying sRGB).
+		SceneCaptureSource = SCS_FinalToneCurveHDR;
+	}
 
 #if !WITH_EDITOR
 	check(!EngineShowFlags.StationaryLightOverlap);
@@ -3004,7 +3060,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	EngineShowFlags.ScreenPercentage = SupportsScreenPercentage();
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS // TOptional can't be deprecated without emitting warnings in destructor
 FSceneViewFamily::~FSceneViewFamily()
 {
 	// If a screen percentage was given for the view family, delete it since any new copy of a view family will Fork it.
@@ -3031,7 +3086,6 @@ FSceneViewFamily::~FSceneViewFamily()
 		delete reinterpret_cast<ISceneViewFamilyExtention*>(SecondarySpatialUpscalerInterface);
 	}
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 FSceneViewFamily::FSceneViewFamily(FSceneViewFamily&& InViewFamily)
 	: FSceneViewFamily(static_cast<const FSceneViewFamily&>(InViewFamily))
@@ -3085,6 +3139,11 @@ bool FSceneViewFamily::SupportsScreenPercentage() const
 	return false;
 }
 
+FSceneViewFamilyContext::FSceneViewFamilyContext(const ConstructionValues& CVS)
+	: FSceneViewFamily(CVS)
+{
+}
+
 FSceneViewFamilyContext::~FSceneViewFamilyContext()
 {
 	// Cleanup the views allocated for this view family.
@@ -3133,10 +3192,6 @@ EDebugViewShaderMode FSceneViewFamily::ChooseDebugViewShaderMode() const
 	{
 		return DVSM_RequiredTextureResolution;
 	}
-	else if (EngineShowFlags.VirtualTexturePendingMips)
-	{
-		return DVSM_VirtualTexturePendingMips;
-	}
 	else if (EngineShowFlags.LODColoration || EngineShowFlags.HLODColoration)
 	{
 		return DVSM_LODColoration;
@@ -3153,3 +3208,8 @@ EDebugViewShaderMode FSceneViewFamily::ChooseDebugViewShaderMode() const
 }
 
 #endif // WITH_DEBUG_VIEW_MODES
+
+TPimplPtr<FSceneViewStateSystemMemoryMirror> FSceneViewStateInterface::SystemMemoryMirrorAllocate()
+{
+	return MakePimpl<FSceneViewStateSystemMemoryMirror>();
+}

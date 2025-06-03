@@ -5,6 +5,7 @@
 =============================================================================*/
 
 #include "CoreMinimal.h"
+#include "UObject/NonNullPropertyUtils.h"
 #include "AssetRegistry/AssetData.h"
 #include "Misc/CoreMisc.h"
 #include "Misc/CommandLine.h"
@@ -36,12 +37,15 @@
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/LazyObjectPtr.h"
 #include "UObject/SoftObjectPtr.h"
+#include "UObject/PropertyBagRepository.h"
 #include "UObject/PropertyPortFlags.h"
+#include "UObject/PropertyStateTracking.h"
 #include "UObject/UnrealType.h"
 #include "UObject/ObjectRedirector.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UObjectAnnotation.h"
 #include "UObject/ReferenceChainSearch.h"
+#include "UObject/RemoteObjectPrivate.h"
 #include "UObject/OverridableManager.h"
 #include "Serialization/ArchiveCountMem.h"
 #include "Serialization/ArchiveShowReferences.h"
@@ -74,9 +78,24 @@
 #include "Serialization/LoadTimeTracePrivate.h"
 #include "UObject/InstanceDataObjectUtils.h"
 #include "UObject/PropertyBagRepository.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
+#include "VerseVM/VVMVerseClass.h"
 
 DEFINE_LOG_CATEGORY(LogObj);
+
+LLM_DEFINE_TAG(UObject_UObjectInternals);
+
+namespace
+{
+	static int32 GPrematureConfigLoadErrorLevel = 0;
+	static FAutoConsoleVariableRef CVarPrematureConfigLoadErrorLevel(
+		TEXT("obj.PrematureConfigLoadErrorLevel"),
+		GPrematureConfigLoadErrorLevel,
+		TEXT("Determines the level of warning issued if LoadConfig is called on an object that is not yet sufficiently initialized. 0=Display, 1=Warning, 2=Ensure, 3=Check"));
+
+	// Enable additional (slow) checks in CheckDefaultSubobjects.
+	static constexpr bool bDoCheckSubobjects = false;
+}
 
 /*-----------------------------------------------------------------------------
 	Globals.
@@ -192,7 +211,7 @@ UObject* UObject::GetDefaultSubobjectByName(FName ToFind)
 {
 	UObject* Object = nullptr;
 	// If it is safe use the faster StaticFindObjectFast rather than searching all the subobjects
-	if (!GIsSavingPackage && !IsGarbageCollecting())
+	if (!UE::IsSavingPackage() && !IsGarbageCollecting())
 	{
 		Object = StaticFindObjectFast(UObject::StaticClass(), this, ToFind);
 		if (Object && !Object->IsDefaultSubobject())
@@ -220,11 +239,11 @@ bool UObject::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UObject::Rename);
 
-#if WITH_EDITOR
+#if WITH_METADATA
 	// This guarantees that if this UObject is actually renamed and changes packages
 	// the metadata will be moved with it.
 	FMetaDataUtilities::FMoveMetadataHelperContext MoveMetaData(this, true);
-#endif //WITH_EDITOR
+#endif // WITH_METADATA
 
 	if (NewOuter && NewOuter != GetOuter())
 	{
@@ -313,33 +332,32 @@ bool UObject::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 	bool bCreateRedirector = false;
 	UObject* OldOuter = nullptr;
 
-	AutoRTFM::Open([&]()
+	if (!(Flags & REN_NonTransactional))
 	{
-		if (!(Flags & REN_NonTransactional))
+		// Mark touched packages as dirty.
+		if (Flags & REN_DoNotDirty)
 		{
-			// Mark touched packages as dirty.
-			if (Flags & REN_DoNotDirty)
-			{
-				// This will only mark dirty if in a transaction,
-				// the object is transactional, and the object is
-				// not in a PlayInEditor package.
-				Modify(false);
-			}
-			else
-			{
-				// This will maintain previous behavior...
-				// Which was to directly call MarkPackageDirty
-				Modify(true);
-			}
+			// This will only mark dirty if in a transaction,
+			// the object is transactional, and the object is
+			// not in a PlayInEditor package.
+			Modify(false);
 		}
-		if (NewOuter)
+		else
 		{
-			if (!(Flags & REN_DoNotDirty))
-			{
-				NewOuter->MarkPackageDirty();
-			}
+			// This will maintain previous behavior...
+			// Which was to directly call MarkPackageDirty
+			Modify(true);
 		}
+	}
+	if (NewOuter)
+	{
+		if (!(Flags & REN_DoNotDirty))
+		{
+			NewOuter->MarkPackageDirty();
+		}
+	}
 
+	{
 		// Ensure that between StaticFindObjectFast and completion of LowLevelRename nothing else modifies
 		// the UObject hash tables.
 		FScopedUObjectHashTablesLock HashTablesLock;
@@ -381,7 +399,7 @@ bool UObject::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 		UE::CoreUObject::Private::UpdateRenamedObject(this, NewName, NewOuter);
 #endif
 		LowLevelRename(NewName, NewOuter);
-	});
+	}
 
 	// Create the redirector AFTER renaming the object. Two objects of different classes may not have the same fully qualified name.
 	if (bCreateRedirector)
@@ -393,7 +411,7 @@ bool UObject::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 		if ( Redirector == NULL )
 		{
 			// create a UObjectRedirector with the same name as the old object we are redirecting
-			Redirector = NewObject<UObjectRedirector>(OldOuter, OldName, RF_Standalone | RF_Public);
+			Redirector = NewObject<UObjectRedirector>(OldOuter, OldName, RF_Standalone | RF_Public, nullptr, false, nullptr, GetExternalPackage());
 		}
 
 		// point the redirector object to this object
@@ -466,6 +484,21 @@ void UObject::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent
 {
 	FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(this, PropertyChangedEvent);
 
+#if WITH_EDITORONLY_DATA
+	if (const FProperty* Property = PropertyChangedEvent.MemberProperty)
+	{
+		const EPropertyChangeType::Type SetPropertyValueInitializedStates =
+			EPropertyChangeType::ArrayAdd | EPropertyChangeType::ArrayRemove | EPropertyChangeType::ArrayClear | EPropertyChangeType::ArrayMove | EPropertyChangeType::ValueSet | EPropertyChangeType::Interactive;
+		const bool bIsResetToDefaultOperation = (PropertyChangedEvent.ChangeType & EPropertyChangeType::ResetToDefault) == EPropertyChangeType::ResetToDefault;
+		const bool bChangeTypeSetsInitState = (PropertyChangedEvent.ChangeType & SetPropertyValueInitializedStates) != 0;
+		
+		if (!bIsResetToDefaultOperation && bChangeTypeSetsInitState)
+		{
+			UE::FInitializedPropertyValueState(this).Set(Property);
+		}
+	}
+#endif
+
 	// Snapshot the transaction buffer for this object if this was from an interactive change
 	// This allows listeners to be notified of intermediate changes of state
 	if (PropertyChangedEvent.ChangeType == EPropertyChangeType::Interactive)
@@ -489,7 +522,8 @@ void UObject::PreEditChange( FEditPropertyChain& PropertyAboutToChange )
 	}
 
 	// forward the notification to the FProperty* version of PreEditChange
-	PreEditChange(PropertyAboutToChange.GetActiveNode()->GetValue());
+	FProperty* PropertyBeingEdited = PropertyAboutToChange.GetActiveNode() ? PropertyAboutToChange.GetActiveNode()->GetValue() : nullptr;
+	PreEditChange(PropertyBeingEdited);
 
 	FCoreUObjectDelegates::OnPreObjectPropertyChanged.Broadcast(this, PropertyAboutToChange);
 
@@ -501,13 +535,14 @@ void UObject::PreEditChange( FEditPropertyChain& PropertyAboutToChange )
 		PropagatePreEditChange(Objects, PropertyAboutToChange);
 	}
 
-	FOverridableManager::Get().PreOverrideProperty(*this, PropertyAboutToChange);
+	FOverridableManager::Get().PreOverrideProperty(this, PropertyAboutToChange);
 }
 
 
 void UObject::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent)
 {
-	FPropertyChangedEvent PropertyEvent(PropertyChangedEvent.PropertyChain.GetActiveNode()->GetValue(), PropertyChangedEvent.ChangeType);
+	FProperty* PropertyBeingEdited = PropertyChangedEvent.PropertyChain.GetActiveNode() ? PropertyChangedEvent.PropertyChain.GetActiveNode()->GetValue() : nullptr;
+	FPropertyChangedEvent PropertyEvent(PropertyBeingEdited, PropertyChangedEvent.ChangeType);
 
 	// Set up array index per object map so that GetArrayIndex returns a valid result
 	TArray<TMap<FString, int32>> ArrayIndexForProperty;
@@ -574,7 +609,7 @@ void UObject::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyCh
 
 	PostEditChangeProperty(PropertyEvent);
 
-	FOverridableManager::Get().PostOverrideProperty(*this, PropertyChangedEvent, PropertyChangedEvent.PropertyChain);
+	FOverridableManager::Get().PostOverrideProperty(this, PropertyChangedEvent, PropertyChangedEvent.PropertyChain);
 	UE::FPropertyBagRepository::PostEditChangeChainProperty(this, PropertyChangedEvent);
 }
 
@@ -593,7 +628,7 @@ void UObject::PropagatePreEditChange( TArray<UObject*>& AffectedObjects, FEditPr
 {
 	// This feature is not essential for overridable serialization
 	// Disable it until we fix the fact that do it will create overrides on all the instances
-	if (FOverridableManager::Get().IsEnabled(*this))
+	if (FOverridableManager::Get().IsEnabled(this))
 	{
 		return;
 	}
@@ -685,7 +720,7 @@ void UObject::PropagatePostEditChange( TArray<UObject*>& AffectedObjects, FPrope
 {
 	// This feature is not essential for overridable serialization
 	// Disable it until we fix the fact that do it will create overrides on all the instances
-	if (FOverridableManager::Get().IsEnabled(*this))
+	if (FOverridableManager::Get().IsEnabled(this))
 	{
 		return;
 	}
@@ -821,6 +856,12 @@ bool UObject::IsSelectedInEditor() const
 
 #endif // WITH_EDITOR
 
+void UObject::PostRename(UObject* OldOuter, const FName OldName)
+{
+#if WITH_EDITOR
+	FCoreUObjectDelegates::OnObjectRenamed.Broadcast(this, OldOuter, OldName);
+#endif
+}
 
 /**
 	Helper class for tracking the list of classes excluded on a certain target system (client/server)
@@ -1049,7 +1090,9 @@ void UObject::FinishDestroy()
 FString UObject::GetDetailedInfo() const
 {
 	FString Result;  
-	if( this != nullptr )
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (IsThisNotNull(this, "UObject::GetDetailedInfo"))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		Result = GetDetailedInfoInternal();
 	}
@@ -1266,6 +1309,7 @@ bool UObject::ConditionalFinishDestroy()
 void UObject::ConditionalPostLoad()
 {
 	LLM_SCOPE(ELLMTag::UObject);
+	LLM_SCOPE_BYTAG(UObject_UObjectInternals);
 
 	ensureAlwaysMsgf((GetLoaderType() != ELoaderType::ZenLoader) || !HasAnyFlags(RF_NeedLoad), TEXT("Object '%s' does not have RF_NeedLoad cleared in PostLoad!"), *GetFullName());
 
@@ -1375,7 +1419,7 @@ void UObject::PostLoadSubobjects( FObjectInstancingGraph* OuterInstanceGraph/*=N
 		// 
 		// @todo_LoadPerf - Consider modifying to bypass this for cooked packages if the class doesn't include any instanced editor-only fields.
 		// Currently we do not have a flag that indicates this scenario, and it might be expensive to iterate over the linked property chain here.
-		if (!FPlatformProperties::RequiresCookedData() || FOverridableManager::Get().NeedSubObjectTemplateInstantiation(*this))
+		if (!FPlatformProperties::RequiresCookedData() || FOverridableManager::Get().NeedSubObjectTemplateInstantiation(this))
 		{
 			FObjectInstancingGraph CurrentInstanceGraph;
 
@@ -1426,24 +1470,11 @@ void UObject::ConditionalPostLoadSubobjects( FObjectInstancingGraph* OuterInstan
 	CheckDefaultSubobjects();
 }
 
-bool UObject::PreSaveRoot(const TCHAR* Filename)
-{
-	return false;
-}
-
 void UObject::PreSaveRoot(FObjectPreSaveRootContext ObjectSaveContext)
 {
 }
 
-void UObject::PostSaveRoot(bool bCleanupIsRequired)
-{
-}
-
 void UObject::PostSaveRoot(FObjectPostSaveRootContext ObjectSaveContext)
-{
-}
-
-void UObject::PreSave(const class ITargetPlatform* TargetPlatform)
 {
 }
 
@@ -1612,6 +1643,20 @@ void UObject::Serialize(FStructuredArchive::FRecord Record)
 			}
 		}
 
+#if WITH_EDITORONLY_DATA
+		// Allow Null to be deserialized into a NonNull property
+		// Enabled for Undo/Redo purposes
+		UE::CoreUObject::FScopedSetNullOnNonNullable ScopedAllowNullPtrDeserialization = [&UnderlyingArchive]()
+		{
+			TOptional<UE::CoreUObject::EAllowSetNullOnNonNullableBehavior> Behaviour;
+			if (UnderlyingArchive.IsTransacting() && UnderlyingArchive.IsLoading())
+			{
+				Behaviour.Emplace(UE::CoreUObject::EAllowSetNullOnNonNullableBehavior::Enabled);
+			}
+			return UE::CoreUObject::FScopedSetNullOnNonNullable(Behaviour);
+		}();
+#endif
+		
 		// Special info.
 		if ((!UnderlyingArchive.IsLoading() && !UnderlyingArchive.IsSaving() && !UnderlyingArchive.IsObjectReferenceCollector()))
 		{
@@ -1656,7 +1701,7 @@ void UObject::Serialize(FStructuredArchive::FRecord Record)
 #if DO_CHECK
 							UObject* SubsequentCollision = StaticFindObjectFast(UObject::StaticClass(), LoadOuter, LoadName);
 							checkf( SubsequentCollision == nullptr,
-								TEXT("Multiple name collisions detected in the transaction buffer: %x %x with name %s"),
+								TEXT("Multiple name collisions detected in the transaction buffer: %" UPTRINT_x_FMT " %" UPTRINT_x_FMT " with name %s"),
 								Collision,
 								SubsequentCollision,
 								*LoadName.ToString()
@@ -1681,13 +1726,16 @@ void UObject::Serialize(FStructuredArchive::FRecord Record)
 		// Handle derived UClass objects (exact UClass objects are native only and shouldn't be touched)
 		if (ObjClass != UClass::StaticClass())
 		{
-			// Serializing the overriden properties if using UPS (like object duplication)
+			// Serializing the overridden properties if using UPS (like object duplication)
 			// Also needed for transactions using TPS
 			if (!UnderlyingArchive.IsCooking() && 
 				!UnderlyingArchive.IsLoadingFromCookedPackage() &&
 				(UnderlyingArchive.UseUnversionedPropertySerialization() || UnderlyingArchive.IsTransacting()))
 			{
-				FOverridableManager::Get().SerializeOverriddenProperties(*this, Record);
+				FOverridableManager::Get().SerializeOverriddenProperties(this, Record);
+#if WITH_EDITORONLY_DATA
+				UE::FInitializedPropertyValueState(this).Serialize(Record);
+#endif
 			}
 
 			SerializeScriptProperties(Record.EnterField(TEXT("Properties")));
@@ -1866,8 +1914,15 @@ namespace UE::Private
 
 void UObject::SerializeScriptProperties( FStructuredArchive::FSlot Slot ) const
 {
+	FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
 	FArchive& UnderlyingArchive = Slot.GetUnderlyingArchive();
 
+#if WITH_EDITORONLY_DATA
+	if (SerializeContext->SerializedObject == this)
+	{
+		SerializeContext->SerializedObjectScriptStartOffset = UnderlyingArchive.Tell();
+	}
+#endif
 	UnderlyingArchive.MarkScriptSerializationStart(this);
 	if( HasAnyFlags(RF_ClassDefaultObject) )
 	{
@@ -1884,7 +1939,10 @@ void UObject::SerializeScriptProperties( FStructuredArchive::FSlot Slot ) const
 		{
 			DiffObject = GetArchetype();
 		}
-		UStruct* DiffClass = HasAnyFlags(RF_ClassDefaultObject) ? ObjClass->GetSuperClass() : ObjClass;
+
+		// When migrating remote objects the only instance where we serialize a CDO is when resetting an object to its archetype state in which case
+		// we want to serialize against the actual object class to get the right delta
+		UStruct* DiffClass = (HasAnyFlags(RF_ClassDefaultObject) && !UnderlyingArchive.HasAnyPortFlags(PPF_AvoidRemoteObjectMigration)) ? ObjClass->GetSuperClass() : ObjClass;
 
 		// Query if this object data is being impersonated 
 		const UObject* ThisObject = this;
@@ -1938,6 +1996,12 @@ void UObject::SerializeScriptProperties( FStructuredArchive::FSlot Slot ) const
 		UnderlyingArchive.StopSerializingDefaults();
 	}
 	UnderlyingArchive.MarkScriptSerializationEnd(this);
+#if WITH_EDITORONLY_DATA
+	if (SerializeContext->SerializedObject == this)
+	{
+		SerializeContext->SerializedObjectScriptEndOffset = UnderlyingArchive.Tell();
+	}
+#endif
 }
 
 
@@ -2063,23 +2127,22 @@ protected:
 	const UObject* ReferencingObject;
 };
 
-
-// if this is set to fatal, then we don't run any testing since it is time consuming.
-DEFINE_LOG_CATEGORY_STATIC(LogCheckSubobjects, Fatal, All);
-
 #define CompCheck(Pred) \
 	if (!(Pred)) \
 	{ \
 		Result = false; \
 		UE_DEBUG_BREAK(); \
-		UE_LOG(LogCheckSubobjects, Log, TEXT("CompCheck %s failed."), TEXT(#Pred)); \
-	} 
+		UE_LOG(LogObj, Error, TEXT("CompCheck %s failed."), TEXT(#Pred)); \
+	}
 
 bool UObject::CanCheckDefaultSubObjects(bool bForceCheck, bool& bResult) const
 {
 	bool bCanCheck = true;
 	bResult = true;
-	if (this == nullptr)
+	
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (!IsThisNotNull(this, "UObject::CanCheckDefaultSubObjects"))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		bResult = false; // these aren't in a suitable spot in their lifetime for testing
 		bCanCheck = false;
@@ -2090,7 +2153,7 @@ bool UObject::CanCheckDefaultSubObjects(bool bForceCheck, bool& bResult) const
 		bCanCheck = false;
 	}
 	// If errors are suppressed, we will not take the time to run this test unless forced to.
-	bCanCheck = bCanCheck && (bForceCheck || UE_LOG_ACTIVE(LogCheckSubobjects, Error));
+	bCanCheck = bCanCheck && (bForceCheck || bDoCheckSubobjects);
 	return bCanCheck;
 }
 
@@ -2106,9 +2169,8 @@ bool UObject::CheckDefaultSubobjects(bool bForceCheck /*= false*/) const
 
 bool UObject::CheckDefaultSubobjectsInternal() const
 {
-	bool Result = true;	
+	bool Result = true;
 
-	CompCheck(this);
 	UClass* ObjClass = GetClass();
 
 	if (ObjClass != UFunction::StaticClass())
@@ -2120,7 +2182,7 @@ bool UObject::CheckDefaultSubobjectsInternal() const
 		for (int32 Index = 0; Index < OtherReferencedSubobjects.Num(); ++Index)
 		{
 			const UObject* TestObject = OtherReferencedSubobjects[Index];
-			UE_LOG(LogCheckSubobjects, Error, TEXT("%s has a reference to default subobject (%s) of %s."), *GetFullName(), *TestObject->GetFullName(), *TestObject->GetOuter()->GetFullName());
+			UE_LOG(LogObj, Error, TEXT("%s has a reference to default subobject (%s) of %s."), *GetFullName(), *TestObject->GetFullName(), *TestObject->GetOuter()->GetFullName());
 		}
 		CompCheck(OtherReferencedSubobjects.Num() == 0);
 	}
@@ -2366,11 +2428,11 @@ void UObject::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 
-	// Check if there's a UMetaData for this object that has tags that are requested in the settings to be transferred to the Asset Registry
+	// Check if there's a FMetaData for this object that has tags that are requested in the settings to be transferred to the Asset Registry
 	const TSet<FName>& MetaDataTagsForAR = GetMetaDataTagsForAssetRegistry();
 	if (MetaDataTagsForAR.Num() > 0)
 	{
-		TMap<FName, FString>* MetaDataMap = UMetaData::GetMapForObject(this);
+		TMap<FName, FString>* MetaDataMap = FMetaData::GetMapForObject(this);
 		if (MetaDataMap)
 		{
 			for (TMap<FName, FString>::TConstIterator It(*MetaDataMap); It; ++It)
@@ -2573,11 +2635,29 @@ bool UObject::IsAsset() const
 
 	if ( bHasValidObjectFlags && !GetClass()->HasAnyClassFlags(CLASS_Optional) )
 	{
+#if WITH_EDITOR
+		// Don't count placeholder-typed objects (e.g. exports that were missing their type import on load).
+		// This allows exports to be serialized to avoid data loss, but should not be registered as an asset.
+		// Note: Currently, this requires that placeholders are always parented to UObject. If placeholders are
+		// extended to other subtypes in the future, it may be necessary to also modify their IsAsset() overrides.
+		if (UE::FPropertyBagRepository::IsPropertyBagPlaceholderObject(this))
+		{
+			return false;
+		}
+#endif
 		// Don't count objects embedded in other objects (e.g. font textures, sequences, material expressions)
-		if ( UPackage* LocalOuterPackage = dynamic_cast<UPackage*>(GetOuter()) )
+		UPackage* ObjectPackage = Cast<UPackage>(GetOuter());
+
+		if ( !ObjectPackage )
+		{
+			// Check is the object is directly stored in an external package, in such case treat it as an asset also
+			ObjectPackage = GetExternalPackage();
+		}
+
+		if ( ObjectPackage )
 		{
 			// Also exclude any objects found in the transient package, in a package that is transient or in a play in editor package.
-			return LocalOuterPackage != GetTransientPackage() && !LocalOuterPackage->HasAnyFlags(RF_Transient) && !LocalOuterPackage->HasAnyPackageFlags(PKG_PlayInEditor);
+			return ObjectPackage != GetTransientPackage() && !ObjectPackage->HasAnyFlags(RF_Transient) && !ObjectPackage->HasAnyPackageFlags(PKG_PlayInEditor);
 		}
 	}
 
@@ -2726,6 +2806,32 @@ void UObject::LoadConfig(UClass* ConfigClass/*=nullptr*/, const TCHAR* InFilenam
 	{
 		return;
 	}
+
+
+#if DO_CHECK
+	// When a CDO is created before the Class is linked, it will have an empty set of properties. Among other issues, this can cause loading of config data to fail silently. 
+	if (!ConfigClass->DebugIsPropertyChainReady())
+	{
+		FString ErrorMessage = FString::Printf(TEXT("Attempting to load config data for %s before the Class has been constructed/registered/linked (likely during module loading or early startup). This will result in the load silently failing and should be fixed."), *GetName());
+		if (GPrematureConfigLoadErrorLevel == 0)
+		{
+			UE_LOG(LogObj, Display, TEXT("%s"), *ErrorMessage);
+		}
+		else if (GPrematureConfigLoadErrorLevel == 1)
+		{
+			UE_LOG(LogObj, Warning, TEXT("%s"), *ErrorMessage);
+		}
+		else if (GPrematureConfigLoadErrorLevel == 2)
+		{
+			// Repeating the condition here just so it ends up in the output message
+			ensureAlwaysMsgf(ConfigClass->DebugIsPropertyChainReady(), TEXT("%s"), *ErrorMessage);
+		}
+		else
+		{
+			checkf(ConfigClass->DebugIsPropertyChainReady(), TEXT("%s"), *ErrorMessage);
+		}
+	}
+#endif
 
 #if !WITH_EDITOR
 	if (OutAccessedValues)
@@ -3043,6 +3149,7 @@ void UObject::LoadConfig(UClass* ConfigClass/*=nullptr*/, const TCHAR* InFilenam
 	{
 #if WITH_EDITOR
 		FSoftObjectPathSerializationScope SerializationScope(NAME_None, Property->GetFName(),
+			Property->GetOwnerProperty()->HasMetaData(FSoftObjectPath::NAME_Untracked) ? ESoftObjectPathCollectType::NeverCollect :
 			Property->IsEditorOnlyProperty() ? ESoftObjectPathCollectType::EditorOnlyCollect : ESoftObjectPathCollectType::AlwaysCollect,
 			ESoftObjectPathSerializeType::AlwaysSerialize);
 #endif
@@ -3154,8 +3261,9 @@ void UObject::LoadConfig(UClass* ConfigClass/*=nullptr*/, const TCHAR* InFilenam
 
 					const int32 Size = Array->Inner->GetElementSize();
 
-					// Only override default properties if there is something to override them with.
-					if (!List.IsEmpty())
+					// Only override default properties if there is something to override them with, or
+					// if the config system had a "initialize to empty" entry
+					if (!List.IsEmpty() || Sec->EmptyInitializedKeys.Contains(KeyName))
 					{
 						ArrayHelper.EmptyAndAddValues(List.Num());
 						for (int32 i = List.Num() - 1, c = 0; i >= 0; i--, c++)
@@ -3337,6 +3445,13 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 	// if a filename was specified, save all properties to that file no matter which class they come from
 	const FString Filename = InFilename ? InFilename : GetConfigFilename(this);
 
+	// If there is no existing branch for the filename and file operations are enabled, then add a new temporary branch and remove it after the flush.
+	const bool bIsTemporaryBranch = Config->FindBranch(*Filename, Filename) == nullptr && !Config->AreFileOperationsDisabled();
+	if (bIsTemporaryBranch)
+	{
+		Config->AddNewBranch(Filename);
+	}
+
 	// Determine whether the file we are writing is a default file config.
 	const bool bIsADefaultIniWrite = Filename == GetDefaultConfigFilename() || Filename == GetGlobalUserConfigFilename();
 
@@ -3410,7 +3525,14 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 
 			// Properties that are the same as the parent class' defaults should not be saved to ini
 			// Before modifying any key in the section, first check to see if it is different from the parent.
+			
+#if WITH_METADATA
+			static const FName NAME_DeprecatedProperty = TEXT("DeprecatedProperty");
+			const bool bPropDeprecated = Property->HasAnyPropertyFlags(CPF_Deprecated) || Property->HasMetaData(NAME_DeprecatedProperty);
+#else
 			const bool bPropDeprecated = Property->HasAnyPropertyFlags(CPF_Deprecated);
+#endif
+
 			const bool bIsPropertyInherited = Property->GetOwnerClass() != GetClass();
 			const bool bShouldCheckIfIdenticalBeforeAdding = !GetClass()->HasAnyClassFlags(CLASS_ConfigDoNotCheckDefaults) && !bPerObject && bIsPropertyInherited;
 			UObject* SuperClassDefaultObject = GetClass()->GetSuperClass()->GetDefaultObject();
@@ -3503,10 +3625,10 @@ void UObject::SaveConfig(uint64 RequiredPropertyFlags, const TCHAR* InFilename, 
 		}
 	}
 
-	// only write out the config file if this is GConfig
-	if (Config == GConfig)
+	// Only write out the config file if this is GConfig or if we are saving a temporary branch.
+	if (Config == GConfig || bIsTemporaryBranch)
 	{
-		Config->Flush(0, *Filename);
+		Config->Flush(bIsTemporaryBranch/*bRemoveFromCache*/, *Filename);
 	}
 }
 
@@ -3762,7 +3884,7 @@ static void StaticShutdownAfterError()
 
 		for( FRawObjectIterator It; It; ++It )
 		{
-			UObject* Object = static_cast<UObject*>(It->Object);
+			UObject* Object = static_cast<UObject*>(It->GetObject());
 			Object->ShutdownAfterError();
 		}
 	}
@@ -4223,21 +4345,21 @@ COREUOBJECT_API TArray<const TCHAR*> ParsePropertyFlags(EPropertyFlags InFlags)
 		TEXT("CPF_ZeroConstructor"),
 		TEXT("CPF_ReturnParm"),
 		TEXT("CPF_DisableEditOnTemplate"),
-		TEXT("0x0000000000001000"),
+		TEXT("CPF_NonNullable"),
 		TEXT("CPF_Transient"),
 		TEXT("CPF_Config"),
-		TEXT("0x0000000000008000"),
+		TEXT("CPF_RequiredParm"),
 		TEXT("CPF_DisableEditOnInstance"),
 		TEXT("CPF_EditConst"),
 		TEXT("CPF_GlobalConfig"),
 		TEXT("CPF_InstancedReference"),
-		TEXT("0x0000000000100000"),
+		TEXT("CPF_ExperimentalExternalObjects"),
 		TEXT("CPF_DuplicateTransient"),
 		TEXT("0x0000000000400000"),
 		TEXT("0x0000000000800000"),
 		TEXT("CPF_SaveGame"),	
 		TEXT("CPF_NoClear"),
-		TEXT("0x0000000004000000"),
+		TEXT("CPF_Virtual"),
 		TEXT("CPF_ReferenceParm"),
 		TEXT("CPF_BlueprintAssignable"),
 		TEXT("CPF_Deprecated"),
@@ -4267,7 +4389,11 @@ COREUOBJECT_API TArray<const TCHAR*> ParsePropertyFlags(EPropertyFlags InFlags)
 		TEXT("CPF_NativeAccessSpecifierProtected"),
 		TEXT("CPF_NativeAccessSpecifierPrivate"),
 		TEXT("CPF_SkipSerialization"),
+		TEXT("CPF_TObjectPtr")
 		TEXT("CPF_ExperimentalOverridableLogic"),
+		TEXT("CPF_ExperimentalAlwaysOverriden"),
+		TEXT("CPF_ExperimentalNeverOverriden"),
+		TEXT("CPF_AllowSelfReference"),
 	};
 
 	uint64 Flags = InFlags;
@@ -5366,9 +5492,8 @@ bool StaticExec( UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar )
 			{
 				if (ObjectToReload->GetClass()->HasAnyClassFlags(EClassFlags::CLASS_Config))
 				{
-					// reload the object's config
-					FConfigContext Context = FConfigContext::ForceReloadIntoGConfig();
-					Context.Load(*ObjectToReload->GetClass()->GetConfigName());
+					// unload the branch so next access will load the static and dynamic layers
+					GConfig->SafeUnloadBranch(*ObjectToReload->GetClass()->GetConfigName());
 					
 					// now updates all the class properties now that the config was reloaded from disk
 					ObjectToReload->ReloadConfig();
@@ -5416,8 +5541,8 @@ void InitUObject()
 	FCoreDelegates::OnShutdownAfterError.AddStatic(StaticShutdownAfterError);
 	FCoreDelegates::OnExit.AddStatic(StaticExit);
 
-	// Always register the UObjects callback for VNI and general consistency with the callbacks ProcessNewlyLoadedUObjects calls.
-	RegisterProcessNewlyLoadedUObjects();
+	// Always register the UObjects callbacks from the module manager for dynamic loading/unloading.
+	RegisterModularObjectsProcessing();
 
 	struct Local
 	{
@@ -5434,6 +5559,7 @@ void InitUObject()
 	// Object initialization.
 	StaticUObjectInit();
 
+	FOverridableManager::Create();
 #if WITH_EDITORONLY_DATA
 	UE::FPropertyBagRepository::Get();
 #endif
@@ -5461,6 +5587,10 @@ void StaticUObjectInit()
 			CVarVerifyGCAssumptions->Set(false, ECVF_SetByCommandline);
 		}
 	}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	UE::RemoteObject::Private::InitRemoteObjects();
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
 	UE_LOG(LogInit, Log, TEXT("Object subsystem initialized") );
 }

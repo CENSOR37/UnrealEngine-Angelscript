@@ -63,6 +63,16 @@ public:
 
 	UMovieSceneTransformOriginSystem(const FObjectInitializer& ObjInit);
 
+public:
+
+
+	MOVIESCENETRACKS_API bool GetTransformOrigin(UE::MovieScene::FInstanceHandle InstanceHandle, FTransform& OutTransform) const;
+
+	const TSparseArray<FTransform>& GetTransformOriginsByInstanceID() const { return TransformOriginsByInstanceID; }
+
+
+	const TMap<FMovieSceneSequenceID, UE::MovieScene::FInstanceHandle>& GetSequenceIDToInstanceHandle() const { return SequenceIDToInstanceHandle; }
+
 private:
 
 	virtual void OnLink() override;
@@ -76,18 +86,9 @@ private:
 	TArray<FInstanceToParentPair> InstanceHandleToParentHandle;
 	UE::MovieScene::FEntityComponentFilter LocationAndRotationFilterResults;
 
-#if WITH_EDITOR
+
 	TMap<FMovieSceneSequenceID, UE::MovieScene::FInstanceHandle> SequenceIDToInstanceHandle;
-#endif
-	
 
-public:
-	const TSparseArray<FTransform>& GetTransformOriginsByInstanceID() const { return TransformOriginsByInstanceID; }
-
-#if WITH_EDITOR
-	const TMap<FMovieSceneSequenceID, UE::MovieScene::FInstanceHandle>& GetSequenceIDToInstanceHandle() const { return SequenceIDToInstanceHandle; }
-#endif
-	
 };
 
 

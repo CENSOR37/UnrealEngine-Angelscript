@@ -36,7 +36,7 @@ UMassRepresentationProcessor::UMassRepresentationProcessor()
 	ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::LOD);
 }
 
-void UMassRepresentationProcessor::ConfigureQueries()
+void UMassRepresentationProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FMassRepresentationFragment>(EMassFragmentAccess::ReadWrite);
@@ -76,14 +76,13 @@ void UMassRepresentationProcessor::UpdateRepresentation(FMassExecutionContext& C
 	// 		b. If EMassRepresentationType == StaticMeshInstance, sends an Actor disable request to MassRepresentationActorManagement;
 	//		c. If EMassRepresentationType == StaticMeshInstance, sends an Actor disable request to MassRepresentationActorManagement.
 	// 		NOTE: I guess this system assumes all instances are already represented by ISMs, which is why we're only dealing with Actor spawn/deactivation
-	const int32 NumEntities = Context.GetNumEntities();
-	for (int32 EntityIdx = 0; EntityIdx < NumEntities; EntityIdx++)
+	for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 	{
-		const FMassEntityHandle MassAgentEntityHandle = Context.GetEntity(EntityIdx);
-		const FTransformFragment& TransformFragment = TransformList[EntityIdx];
-		const FMassRepresentationLODFragment& RepresentationLOD = RepresentationLODList[EntityIdx];
-		FMassRepresentationFragment& Representation = RepresentationList[EntityIdx];
-		FMassActorFragment& ActorInfo = ActorList[EntityIdx];
+		const FMassEntityHandle MassAgentEntityHandle = Context.GetEntity(EntityIt);
+		const FTransformFragment& TransformFragment = TransformList[EntityIt];
+		const FMassRepresentationLODFragment& RepresentationLOD = RepresentationLODList[EntityIt];
+		FMassRepresentationFragment& Representation = RepresentationList[EntityIt];
+		FMassActorFragment& ActorInfo = ActorList[EntityIt];
 		AActor* Actor = ActorInfo.GetMutable();
 
 		// Keeping a copy of the that last calculated previous representation
@@ -160,7 +159,7 @@ void UMassRepresentationProcessor::UpdateRepresentation(FMassExecutionContext& C
 			}
 			if (Actor != nullptr)
 			{
-				RepresentationActorManagement->SetActorEnabled(EMassActorEnabledType::Disabled, *Actor, EntityIdx, Context.Defer());
+				RepresentationActorManagement->SetActorEnabled(EMassActorEnabledType::Disabled, *Actor, EntityIt, Context.Defer());
 			}
 		};
 
@@ -223,7 +222,7 @@ void UMassRepresentationProcessor::UpdateRepresentation(FMassExecutionContext& C
 							RepresentationActorManagement->TeleportActor(Representation.PrevTransform, *NewActor, Context.Defer());
 						}
 
-						RepresentationActorManagement->SetActorEnabled(bHighResActor ? EMassActorEnabledType::HighRes : EMassActorEnabledType::LowRes, *NewActor, EntityIdx, Context.Defer());
+						RepresentationActorManagement->SetActorEnabled(bHighResActor ? EMassActorEnabledType::HighRes : EMassActorEnabledType::LowRes, *NewActor, EntityIt, Context.Defer());
 						Representation.CurrentRepresentation = WantedRepresentationType;
 					}
 					else if (!Actor)
@@ -250,7 +249,7 @@ void UMassRepresentationProcessor::UpdateRepresentation(FMassExecutionContext& C
 					}
 					else
 					{
-						RepresentationActorManagement->SetActorEnabled(EMassActorEnabledType::Disabled, *Actor, EntityIdx, Context.Defer());
+						RepresentationActorManagement->SetActorEnabled(EMassActorEnabledType::Disabled, *Actor, EntityIt, Context.Defer());
 					}
 					Representation.CurrentRepresentation = EMassRepresentationType::None;
 					break;
@@ -289,7 +288,7 @@ void UMassRepresentationProcessor::UpdateRepresentation(FMassExecutionContext& C
 void UMassRepresentationProcessor::Execute(FMassEntityManager& InEntityManager, FMassExecutionContext& Context)
 {
 	// Update entities representation
-	EntityQuery.ForEachEntityChunk(InEntityManager, Context, [this](FMassExecutionContext& Context)
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 	{
 		UpdateRepresentation(Context, UpdateParams);
 	});
@@ -349,19 +348,18 @@ void UMassVisualizationProcessor::UpdateVisualization(FMassExecutionContext& Con
 	const TArrayView<FMassRepresentationFragment> RepresentationList = Context.GetMutableFragmentView<FMassRepresentationFragment>();
 	const TConstArrayView<FMassRepresentationLODFragment> RepresentationLODList = Context.GetFragmentView<FMassRepresentationLODFragment>();
 
-	const int32 NumEntities = Context.GetNumEntities();
-	for (int32 EntityIdx = 0; EntityIdx < NumEntities; EntityIdx++)
+	for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 	{
-		const FMassEntityHandle Entity = Context.GetEntity(EntityIdx);
-		FMassRepresentationFragment& Representation = RepresentationList[EntityIdx];
-		const FMassRepresentationLODFragment& RepresentationLOD = RepresentationLODList[EntityIdx];
+		const FMassEntityHandle Entity = Context.GetEntity(EntityIt);
+		FMassRepresentationFragment& Representation = RepresentationList[EntityIt];
+		const FMassRepresentationLODFragment& RepresentationLOD = RepresentationLODList[EntityIt];
 		UpdateEntityVisibility(Entity, Representation, RepresentationLOD, ChunkData, Context.Defer());
 	}
 }
 
-void UMassVisualizationProcessor::ConfigureQueries()
+void UMassVisualizationProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	Super::ConfigureQueries();
+	Super::ConfigureQueries(EntityManager);
 	EntityQuery.AddChunkRequirement<FMassVisualizationChunkFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddTagRequirement<FMassVisualizationProcessorTag>(EMassFragmentPresence::All);
 }
@@ -430,7 +428,7 @@ void UMassVisualizationProcessor::Execute(FMassEntityManager& InEntityManager, F
 
 	int32 TotalEntitiesProcessed = 0;
 	// Update entities visualization
-	EntityQuery.ForEachEntityChunk(InEntityManager, Context, [this, &TotalEntitiesProcessed](FMassExecutionContext& Context)
+	EntityQuery.ForEachEntityChunk(Context, [this, &TotalEntitiesProcessed](FMassExecutionContext& Context)
 	{
 		TotalEntitiesProcessed += Context.GetNumEntities();
 		UpdateVisualization(Context);
@@ -451,7 +449,7 @@ UMassRepresentationFragmentDestructor::UMassRepresentationFragmentDestructor()
 	bRequiresGameThreadExecution = true; // due to FMassRepresentationSubsystemSharedFragment.RepresentationSubsystem use
 }
 
-void UMassRepresentationFragmentDestructor::ConfigureQueries()
+void UMassRepresentationFragmentDestructor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FMassRepresentationFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FMassActorFragment>(EMassFragmentAccess::ReadWrite);
@@ -462,7 +460,7 @@ void UMassRepresentationFragmentDestructor::ConfigureQueries()
 
 void UMassRepresentationFragmentDestructor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 	{
 		UMassRepresentationSubsystem* RepresentationSubsystem = Context.GetMutableSharedFragment<FMassRepresentationSubsystemSharedFragment>().RepresentationSubsystem;
 		check(RepresentationSubsystem);
@@ -471,13 +469,12 @@ void UMassRepresentationFragmentDestructor::Execute(FMassEntityManager& EntityMa
 		const TArrayView<FMassRepresentationFragment> RepresentationList = Context.GetMutableFragmentView<FMassRepresentationFragment>();
 		const TArrayView<FMassActorFragment> ActorList = Context.GetMutableFragmentView<FMassActorFragment>();
 
-		const int32 NumEntities = Context.GetNumEntities();
-		for (int32 i = 0; i < NumEntities; ++i)
+		for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 		{
-			FMassRepresentationFragment& Representation = RepresentationList[i];
-			FMassActorFragment& ActorInfo = ActorList[i];
+			FMassRepresentationFragment& Representation = RepresentationList[EntityIt];
+			FMassActorFragment& ActorInfo = ActorList[EntityIt];
 
-			const FMassEntityHandle MassAgentEntityHandle = Context.GetEntity(i);
+			const FMassEntityHandle MassAgentEntityHandle = Context.GetEntity(EntityIt);
 
 			UMassRepresentationActorManagement::ReleaseAnyActorOrCancelAnySpawning(*RepresentationSubsystem, MassAgentEntityHandle, ActorInfo, Representation, ActorSubsystem);
 		}

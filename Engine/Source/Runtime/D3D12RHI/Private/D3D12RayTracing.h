@@ -8,8 +8,124 @@
 
 #include "D3D12RayTracingResources.h"
 
+static_assert(sizeof(FD3D12_GPU_VIRTUAL_ADDRESS) == sizeof(D3D12_GPU_VIRTUAL_ADDRESS), "Size of FD3D12_GPU_VIRTUAL_ADDRESS must match D3D12_GPU_VIRTUAL_ADDRESS");
+
 class FD3D12RayTracingPipelineState;
 class FD3D12RayTracingShaderBindingTable;
+
+class FD3D12RayTracingGeometry;
+
+/** Persistent SBT needs to be notified about hit group parameter changes because those are cached in the SBT - if persistent bindless handles are used then this could be removed */
+struct ID3D12RayTracingGeometryUpdateListener
+{
+	virtual void RemoveListener(FD3D12RayTracingGeometry* InGeometry) = 0;
+	virtual void HitGroupParametersUpdated(FD3D12RayTracingGeometry* InGeometry) = 0;
+};
+
+struct FD3D12ShaderIdentifier
+{
+	uint64 Data[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+
+	// No shader is executed if a shader binding table record with null identifier is encountered.
+	static const FD3D12ShaderIdentifier Null;
+
+	bool operator == (const FD3D12ShaderIdentifier& Other) const
+	{
+		return Data[0] == Other.Data[0]
+			&& Data[1] == Other.Data[1]
+			&& Data[2] == Other.Data[2]
+			&& Data[3] == Other.Data[3];
+	}
+
+	bool operator != (const FD3D12ShaderIdentifier& Other) const
+	{
+		return !(*this == Other);
+	}
+
+	bool IsValid() const
+	{
+		return *this != FD3D12ShaderIdentifier();
+	}
+
+	void SetData(const void* InData)
+	{
+		FMemory::Memcpy(Data, InData, sizeof(Data));
+	}
+};
+
+struct FD3D12RayTracingShaderLibrary
+{
+	void Reserve(uint32 NumShaders)
+	{
+		Shaders.Reserve(NumShaders);
+		Identifiers.Reserve(NumShaders);
+	}
+
+	int32 Find(FSHAHash Hash) const
+	{
+		for (int32 Index = 0; Index < Shaders.Num(); ++Index)
+		{
+			if (Hash == Shaders[Index]->GetHash())
+			{
+				return Index;
+			}
+		}
+
+		return INDEX_NONE;
+	}
+
+	TArray<TRefCountPtr<FD3D12RayTracingShader>> Shaders;
+	TArray<FD3D12ShaderIdentifier> Identifiers;
+};
+
+class FD3D12RayTracingPipelineState : public FRHIRayTracingPipelineState
+{
+public:
+	UE_NONCOPYABLE(FD3D12RayTracingPipelineState)
+
+	FD3D12RayTracingPipelineState(FD3D12Device* Device, const FRayTracingPipelineStateInitializer& Initializer);
+
+	FD3D12Device* Device;
+	
+	FD3D12RayTracingShaderLibrary RayGenShaders;
+	FD3D12RayTracingShaderLibrary MissShaders;
+	FD3D12RayTracingShaderLibrary HitGroupShaders;
+	FD3D12RayTracingShaderLibrary CallableShaders;
+
+	ID3D12RootSignature* GlobalRootSignature = nullptr;
+
+	TRefCountPtr<ID3D12StateObject> StateObject;
+	TRefCountPtr<ID3D12StateObjectProperties> PipelineProperties;
+
+	// Maps raygen shader index to a specialized state object (may be -1 if no specialization is used for a shader)
+	TArray<int32> SpecializationIndices;
+
+	// State objects with raygen shaders grouped by occupancy
+	TArray<TRefCountPtr<ID3D12StateObject>> SpecializedStateObjects;
+
+	UE_DEPRECATED(5.5, "bAllowHitGroupIndexing is now stored in the ShaderBindingTable.")
+	bool bAllowHitGroupIndexing = true;
+
+	uint32 MaxLocalRootSignatureSize = 0;
+	uint32 MaxHitGroupViewDescriptors = 0;
+
+	TSet<uint64> PipelineShaderHashes;
+
+	uint32 PipelineStackSize = 0;
+
+#if !NO_LOGGING
+	struct FShaderStats
+	{
+		const TCHAR* Name = nullptr;
+		float CompileTimeMS = 0;
+		uint32 StackSize = 0;
+		uint32 ShaderSize = 0;
+	};
+	TArray<FShaderStats> ShaderStats;
+#endif // !NO_LOGGING
+
+	D3D12ResourceFrameCounter FrameCounter;
+};
 
 class FD3D12RayTracingGeometry : public FRHIRayTracingGeometry, public FD3D12AdapterChild, public FD3D12ShaderResourceRenameListener, public FNoncopyable
 {
@@ -26,7 +142,6 @@ public:
 	}
 
 	void SetupHitGroupSystemParameters(uint32 InGPUIndex);
-	void TransitionBuffers(FD3D12CommandContext& CommandContext);
 	void UpdateResidency(FD3D12CommandContext& CommandContext);
 	void CompactAccelerationStructure(FD3D12CommandContext& CommandContext, uint32 InGPUIndex, uint64 InSizeAfterCompaction);
 	void CreateAccelerationStructureBuildDesc(FD3D12CommandContext& CommandContext, EAccelerationStructureBuildMode BuildMode, D3D12_GPU_VIRTUAL_ADDRESS ScratchBufferAddress,
@@ -86,6 +201,42 @@ public:
 	TArray<D3D12_RAYTRACING_GEOMETRY_DESC, TInlineAllocator<1>> GeometryDescs;
 
 	uint64 AccelerationStructureCompactedSize = 0;
+		
+public:
+
+	void AddUpdateListener(ID3D12RayTracingGeometryUpdateListener* InUpdateListener) const
+	{
+		FScopeLock Lock(&UpdateListenersCS);
+		check(!UpdateListeners.Contains(InUpdateListener));
+		UpdateListeners.Add(InUpdateListener);
+	}
+
+	void RemoveUpdateListener(ID3D12RayTracingGeometryUpdateListener* InUpdateListener) const
+	{
+		FScopeLock Lock(&UpdateListenersCS);
+		uint32 Removed = UpdateListeners.Remove(InUpdateListener);
+
+		checkf(Removed == 1, TEXT("Should have exactly one registered listener during remove (same listener shouldn't registered twice and we shouldn't call this if not registered"));
+	}
+
+	bool HasListeners() const
+	{
+		FScopeLock Lock(&UpdateListenersCS);
+		return UpdateListeners.Num() != 0;
+	}
+
+	void HitGroupParamatersUpdated()
+	{
+		FScopeLock Lock(&UpdateListenersCS);
+		for (ID3D12RayTracingGeometryUpdateListener* UpdateListener : UpdateListeners)
+		{
+			UpdateListener->HitGroupParametersUpdated(this);
+		}
+	}
+
+private:
+	mutable FCriticalSection UpdateListenersCS;
+	mutable TArray<ID3D12RayTracingGeometryUpdateListener*> UpdateListeners;
 };
 
 class FD3D12RayTracingScene : public FRHIRayTracingScene, public FD3D12AdapterChild, public FNoncopyable

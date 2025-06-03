@@ -315,7 +315,11 @@ void FMeshMergeUtilities::BakeMaterialsForComponent(TArray<TWeakObjectPtr<UObjec
 				// Add all user defined properties for baking out
 				for (const FPropertyEntry& Entry : MaterialOptions->Properties)
 				{
-					if (!Entry.bUseConstantValue && Material->IsPropertyActive(Entry.Property) && Entry.Property != MP_MAX)
+					// With substrate, we cannot use connection on the root node to infer Active or Constant properties. So we activate all material input for now. 
+					// SUBSTRATE_TODO: gather information about the material used input, maybe using Material->GetSubstrateCompilationConfig().
+					const float bIsSubstrateEnabled = Substrate::IsSubstrateEnabled();
+
+					if ((bIsSubstrateEnabled || (!Entry.bUseConstantValue && Material->IsPropertyActive(Entry.Property))) && Entry.Property != MP_MAX)
 					{
 						MaterialSettings.PropertySizes.Add(Entry.Property, Entry.bUseCustomSize ? Entry.CustomSize : MaterialOptions->TextureSize);
 					}
@@ -883,7 +887,8 @@ FIntPoint FMeshMergeUtilities::ConditionalImageResize(const FIntPoint& SrcSize, 
 		TArray<FColor> OutImage;
 		if (NumDesiredSamples > 0)
 		{
-			FImageUtils::ImageResize(SrcSize.X, SrcSize.Y, InOutImage, DesiredSize.X, DesiredSize.Y, OutImage, bLinearSpace);
+			const bool bOpaqueAlpha = true; // ??
+			FImageUtils::ImageResize(SrcSize.X, SrcSize.Y, InOutImage, DesiredSize.X, DesiredSize.Y, OutImage, bLinearSpace, bOpaqueAlpha);
 		}
 		Exchange(InOutImage, OutImage);
 		return DesiredSize;
@@ -2133,7 +2138,7 @@ void FMeshMergeUtilities::MergeComponentsToStaticMesh(const TArray<UPrimitiveCom
 	for (int32 MeshId = 0; MeshId < ComponentsToMerge.Num(); ++MeshId)
 	{
 		UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(ComponentsToMerge[MeshId]);
-		if (MeshComponent)
+		if (MeshComponent && MeshComponent->GetStaticMesh())
 		{
 			// Make sure referenced lightmaps and shadowmaps are compiled
 			if (MeshComponent->LODData.IsValidIndex(0))
@@ -2642,6 +2647,7 @@ void FMeshMergeUtilities::MergeComponentsToStaticMesh(const TArray<UPrimitiveCom
 				}
 				else
 				{
+					UE_LOG(LogMeshMerging, Error, TEXT("Merged mesh is referencing a non-asset material (\"%s\"). This material can't be referenced outside it's package as it is not public. Clearing out material entry in the final mesh."), *Material->GetPathName());
 					Material = nullptr; // do not save non-asset materials
 				}
 			}
@@ -2732,7 +2738,17 @@ void FMeshMergeUtilities::MergeComponentsToStaticMesh(const TArray<UPrimitiveCom
 			StaticMesh->CalculateExtendedBounds();
 		}		
 
-		StaticMesh->PostEditChange();
+		UStaticMesh::FBuildParameters BuildParameters;
+		BuildParameters.bInSilent = true;
+		BuildParameters.bInRebuildUVChannelData = true;
+		BuildParameters.bInEnforceLightmapRestrictions = true;
+		
+		// Nanite meshes can sometime contain smaller triangles that could be discarded in the proxy mesh.
+		// If those are found on the outskirt of a merged mesh, the static mesh build will complain about
+		// the bounds delta being too high.
+		BuildParameters.bIgnoreBoundsDiff = StaticMesh->NaniteSettings.bEnabled;
+
+		StaticMesh->Build(BuildParameters);
 
 		OutAssetsToSync.Add(StaticMesh);
 		OutMergedActorLocation = MergedAssetPivot;

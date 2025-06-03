@@ -10,9 +10,11 @@
 #include "Engine/Engine.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialRenderProxy.h"
+#include "MeshElementCollector.h"
 #include "Engine/CollisionProfile.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "DynamicMeshBuilder.h"
+#include "SceneView.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(LineBatchComponent)
 
@@ -73,7 +75,7 @@ void FLineBatcherSceneProxy::GetDynamicMeshElements(const TArray<const FSceneVie
 #endif
 			for (const FBatchedLine& Line: Lines)
 			{
-				PDI->DrawLine(Line.Start,Line.End, Line.Color, Line.DepthPriority, Line.Thickness);
+				PDI->DrawTranslucentLine(Line.Start,Line.End, Line.Color, Line.DepthPriority, Line.Thickness);
 			}
 
 			for (const FBatchedPoint& Point: Points)
@@ -431,8 +433,6 @@ void ULineBatchComponent::DrawSphere(FVector const& Center, float Radius, int32 
 	float Latitude = AngleInc;
 	float SinY1 = 0.0f, CosY1 = 1.0f;
 
-	TArray<FBatchedLine> Lines;
-	Lines.Empty(NumSegmentsY * Segments * 2);
 	while (NumSegmentsY--)
 	{
 		const float SinY2 = FMath::Sin(Latitude);

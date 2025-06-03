@@ -15,6 +15,7 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/Texture2D.h"
 #include "ComponentReregisterContext.h"
+#include "SceneView.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/UnrealType.h"
 #include "VectorFieldVisualization.h"
@@ -128,54 +129,6 @@ void UVectorField::InitInstance(class FVectorFieldInstance* Instance, bool bPrev
 	UVectorFieldStatic implementation.
 ------------------------------------------------------------------------------*/
 
-
-/**
- * Bulk data interface for initializing a static vector field volume texture.
- */
-class FVectorFieldStaticResourceBulkDataInterface : public FResourceBulkDataInterface
-{
-public:
-
-	/** Initialization constructor. */
-	FVectorFieldStaticResourceBulkDataInterface( void* InBulkData, uint32 InBulkDataSize )
-		: BulkData(InBulkData)
-		, BulkDataSize(InBulkDataSize)
-	{
-	}
-
-	/** 
-	 * @return ptr to the resource memory which has been preallocated
-	 */
-	virtual const void* GetResourceBulkData() const override
-	{
-		check(BulkData != NULL);
-		return BulkData;
-	}
-
-	/** 
-	 * @return size of resource memory
-	 */
-	virtual uint32 GetResourceBulkDataSize() const override
-	{
-		check(BulkDataSize > 0);
-		return BulkDataSize;
-	}
-
-	/**
-	 * Free memory after it has been used to initialize RHI resource 
-	 */
-	virtual void Discard() override
-	{
-	}
-
-private:
-
-	/** Pointer to the bulk data. */
-	void* BulkData;
-	/** Size of the bulk data in bytes. */
-	uint32 BulkDataSize;
-};
-
 /**
  * Resource for static vector fields.
  */
@@ -216,7 +169,7 @@ public:
 		if (VolumeData && GSupportsTexture3D)
 		{
 			const uint32 DataSize = SizeX * SizeY * SizeZ * sizeof(FFloat16Color);
-			FVectorFieldStaticResourceBulkDataInterface BulkDataInterface(VolumeData, DataSize);
+			FResourceBulkDataArrayView BulkDataInterface(VolumeData, DataSize);
 
 			const FRHITextureCreateDesc Desc =
 				FRHITextureCreateDesc::Create3D(TEXT("FVectorFieldStaticResource"), SizeX, SizeY, SizeZ, PF_FloatRGBA)
@@ -412,7 +365,7 @@ void UVectorFieldStatic::UpdateCPUData(bool bDiscardData)
 		// Make sure the size actually match what we expect
 		if (!ensure(SourceData.GetBulkDataSize() == (SizeX*SizeY*SizeZ) * sizeof(FFloat16Color)))
 		{
-			UE_LOG(LogVectorField, Error, TEXT("Vector field bulk data size is different than expected. Expected %d bytes, got %d."), SizeX*SizeY*SizeZ, SourceData.GetBulkDataSize());
+			UE_LOG(LogVectorField, Error, TEXT("Vector field bulk data size is different than expected. Expected %d bytes, got %" INT64_FMT "."), SizeX*SizeY*SizeZ, SourceData.GetBulkDataSize());
 			FMemory::Free(Ptr);
 			return;
 		}
@@ -1074,7 +1027,7 @@ public:
 			check(SizeX > 0);
 			check(SizeY > 0);
 			check(SizeZ > 0);
-			UE_LOG(LogVectorField,Verbose,TEXT("InitRHI for 0x%016x %dx%dx%d"),(PTRINT)this,SizeX,SizeY,SizeZ);
+			UE_LOG(LogVectorField,Verbose,TEXT("InitRHI for 0x%016" PTRINT_x_FMT " %dx%dx%d"),(PTRINT)this,SizeX,SizeY,SizeZ);
 
 			ETextureCreateFlags TexCreateFlags = TexCreate_None;
 			if (GetFeatureLevel() >= ERHIFeatureLevel::SM5)
@@ -1090,7 +1043,7 @@ public:
 
 			if (GetFeatureLevel() >= ERHIFeatureLevel::SM5)
 			{
-				VolumeTextureUAV = RHICmdList.CreateUnorderedAccessView(VolumeTextureRHI);
+				VolumeTextureUAV = RHICmdList.CreateUnorderedAccessView(VolumeTextureRHI, FRHIViewDesc::CreateTextureUAV().SetDimensionFromTexture(VolumeTextureRHI));
 			}
 		}
 	}

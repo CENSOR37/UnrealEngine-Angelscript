@@ -220,12 +220,12 @@ UWorkspaceSchema* UWorkspace::GetSchema() const
 	return SchemaClass->GetDefaultObject<UWorkspaceSchema>();
 }
 
-void UWorkspace::LoadState()
+void UWorkspace::LoadState() const
 {
 	GetState()->LoadFromJson(this);
 }
 
-void UWorkspace::SaveState()
+void UWorkspace::SaveState() const
 {
 	GetState()->SaveToJson(this);
 }
@@ -265,7 +265,7 @@ void UWorkspace::GetAssets(TArray<TObjectPtr<UObject>>& OutAssets) const
 void UWorkspace::GetAssetDataEntries(TArray<FAssetData>& OutAssetDataEntries) const
 {
 	FARFilter Filter;
-	Algo::Transform(AssetEntries, Filter.SoftObjectPaths, [](const UWorkspaceAssetEntry* AssetEntry) { return AssetEntry->Asset.ToSoftObjectPath(); });	
+	Algo::Transform(AssetEntries, Filter.SoftObjectPaths, [](const UWorkspaceAssetEntry* AssetEntry) { return AssetEntry != nullptr ? AssetEntry->Asset.ToSoftObjectPath() : nullptr; });
 	const IAssetRegistry& AssetRegistry = FAssetRegistryModule::GetRegistry();
 	AssetRegistry.GetAssets(Filter, OutAssetDataEntries);
 }
@@ -274,7 +274,7 @@ bool UWorkspace::HasValidEntries() const
 {
 	for(const UWorkspaceAssetEntry* AssetEntry : AssetEntries)
 	{
-		if (AssetEntry && AssetEntry->Asset.IsValid())
+		if (AssetEntry && !AssetEntry->Asset.IsNull())
 		{
 			return true;
 		}

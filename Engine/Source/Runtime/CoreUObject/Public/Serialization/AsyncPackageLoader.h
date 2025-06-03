@@ -7,7 +7,7 @@
 #include "CoreMinimal.h"
 #include "CoreTypes.h"
 #include "Misc/PackagePath.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "UObject/NameTypes.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
@@ -20,6 +20,7 @@ class FThreadSafeCounter;
 class UPackage;
 struct FGuid;
 template <typename FuncType> class TFunctionRef;
+namespace Verse { struct VPackage; }
 
 DECLARE_STATS_GROUP_VERBOSE(TEXT("Async Load"), STATGROUP_AsyncLoad, STATCAT_Advanced);
 DECLARE_CYCLE_STAT(TEXT("Async Loading Time"),STAT_AsyncLoadingTime,STATGROUP_AsyncLoad);
@@ -72,6 +73,7 @@ struct FAsyncLoadingThreadSettings
 {
 	bool bAsyncLoadingThreadEnabled;
 	bool bAsyncPostLoadEnabled;
+	bool bLooseFileLoadingEnabled;
 
 	FAsyncLoadingThreadSettings();
 
@@ -228,6 +230,9 @@ public:
 	virtual void NotifyUnreachableObjects(const TArrayView<FUObjectItem*>& UnreachableObjects) = 0;
 
 	virtual void NotifyRegistrationEvent(const TCHAR* PackageName, const TCHAR* Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject* (*InRegister)(), bool InbDynamic, UObject* FinishedObject) = 0;
+
+	/// Called for built in packages (currently only VVMIntrinsics.cpp) to allow them to be imported.
+	virtual void NotifyScriptVersePackage(Verse::VPackage* Package) {}
 
 	virtual void NotifyRegistrationComplete() = 0;
 

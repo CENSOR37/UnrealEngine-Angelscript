@@ -1,6 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "LevelEditorMenu.h"
+#include "AssetToolsModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "Containers/VersePath.h"
+#include "Engine/World.h"
 #include "Modules/ModuleManager.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/Text/STextBlock.h"
@@ -15,6 +19,7 @@
 #include "Interfaces/IMainFrameModule.h"
 #include "MRUFavoritesList.h"
 #include "Framework/Commands/GenericCommands.h"
+#include "IAssetTools.h"
 #include "IDocumentation.h"
 #include "ToolMenus.h"
 #include "LevelEditorMenuContext.h"
@@ -26,6 +31,8 @@
 #include "AssetSelection.h"
 #include "EditorBuildUtils.h"
 #include "EditorViewportCommands.h"
+#include "LevelViewportActions.h"
+#include "Styling/SlateIconFinder.h"
 #include "Toolkits/GlobalEditorCommonCommands.h"
 
 #define LOCTEXT_NAMESPACE "LevelEditorMenu"
@@ -62,6 +69,35 @@ void FLevelEditorMenu::RegisterLevelEditorMenus()
 	
 			// Save As
 			SaveSection.AddMenuEntry( FLevelEditorCommands::Get().SaveAs ).InsertPosition = InsertPos;
+		}
+
+		static FText GetLevelPath(const FString& PackageName)
+		{
+			if (FAssetToolsModule::GetModule().Get().ShowingContentVersePath())
+			{
+				if (const IAssetRegistry* AssetRegistry = IAssetRegistry::Get())
+				{
+					// Minic logic in UEditorEngine::Map_Load which finds the first UWorld in the package.
+					TArray<FAssetData> AssetDatas;
+					if (AssetRegistry->GetAssetsByPackageName(FName(PackageName), AssetDatas))
+					{
+						for (const FAssetData& AssetData : AssetDatas)
+						{
+							if (AssetData.AssetClassPath == UWorld::StaticClass()->GetClassPathName())
+							{
+								UE::Core::FVersePath VersePath = AssetData.GetVersePath();
+								if (VersePath.IsValid())
+								{
+									return FText::FromString(MoveTemp(VersePath).ToString());
+								}
+								break;
+							}
+						}
+					}
+				}
+			}
+
+			return FText::FromString(PackageName);
 		}
 
 		static void FillFileRecentAndFavoriteFileItems()
@@ -124,9 +160,9 @@ void FLevelEditorMenu::RegisterLevelEditorMenus()
 						for (int32 CurFavoriteIndex = 0; CurFavoriteIndex < AllowedFavorites; ++CurFavoriteIndex)
 						{
 							TSharedPtr< FUICommandInfo > OpenFavoriteFile = FLevelEditorCommands::Get().OpenFavoriteFileCommands[CurFavoriteIndex];
-							const FString CurFavorite = FPaths::GetBaseFilename(MRUFavorites.GetFavoritesItem(CurFavoriteIndex));
-							const FText ToolTip = FText::Format(LOCTEXT("FavoriteLevelToolTip", "Opens favorite level: {0}"), FText::FromString(CurFavorite));
-							const FText Label = FText::FromString(FPaths::GetBaseFilename(CurFavorite));
+							const FString CurFavorite = MRUFavorites.GetFavoritesItem(CurFavoriteIndex);
+							const FText ToolTip = FText::Format(LOCTEXT("FavoriteLevelToolTip", "Opens favorite level: {0}"), GetLevelPath(CurFavorite));
+							const FText Label = FText::FromString(FPackageName::GetShortName(CurFavorite));
 
 							InMenu->FindOrAddSection("Favorite").AddMenuEntry(OpenFavoriteFile, Label, ToolTip).Name = NAME_None;
 						}
@@ -180,8 +216,8 @@ void FLevelEditorMenu::RegisterLevelEditorMenus()
 
 							const FString& CurRecent = MRUFavorites.GetMRUItem(CurRecentIndex);
 
-							const FText ToolTip = FText::Format(LOCTEXT("RecentLevelToolTip", "Opens recent level: {0}"), FText::FromString(CurRecent));
-							const FText Label = FText::FromString(FPaths::GetBaseFilename(CurRecent));
+							const FText ToolTip = FText::Format(LOCTEXT("RecentLevelToolTip", "Opens recent level: {0}"), GetLevelPath(CurRecent));
+							const FText Label = FText::FromString(FPackageName::GetShortName(CurRecent));
 
 							Section.AddMenuEntry(OpenRecentFile, Label, ToolTip).Name = NAME_None;
 						}
@@ -239,6 +275,27 @@ void FLevelEditorMenu::RegisterLevelEditorMenus()
 				Section.AddMenuEntry( FLevelEditorCommands::Get().BrowseDocumentation );
 
 				Section.AddMenuEntry( FLevelEditorCommands::Get().BrowseViewportControls );
+			}
+		}
+
+		static void ExtendWindowMenu()
+		{
+			if (UToolMenu* Menu = UToolMenus::Get()->ExtendMenu("LevelEditor.MainMenu.Window"))
+			{
+				FToolMenuSection& LayoutSection = Menu->FindOrAddSection("WindowLayout");
+
+				// This entry needs to be placed after the fullscreen separator in the Window menu.
+				// Making sure the separator exist - the one in Window menu might be missing if not on a Win build.
+				// See FMainMenu::RegisterWindowMenu().
+				LayoutSection.AddSeparator("FullscreenSeparator");
+
+				FToolMenuEntry& ToggleViewportToolbar = LayoutSection.AddMenuEntry(FLevelViewportCommands::Get().ToggleViewportToolbar);
+				ToggleViewportToolbar.InsertPosition.Position = EToolMenuInsertType::Before;
+				ToggleViewportToolbar.InsertPosition.Name = "ToggleFullscreen";
+				
+				FToolMenuEntry& ToggleUIEntry = LayoutSection.AddMenuEntry(FLevelEditorCommands::Get().ToggleHideViewportUI);
+				ToggleUIEntry.InsertPosition.Position = EToolMenuInsertType::Before;
+				ToggleUIEntry.InsertPosition.Name = "ToggleFullscreen";
 			}
 		}
 
@@ -311,22 +368,13 @@ void FLevelEditorMenu::RegisterLevelEditorMenus()
 	// Add other top level menus
 	Local::ExtendMenuBar();
 
-	// Add level loading and saving menu items
 	Local::RegisterFileLoadAndSaveItems();
-
-	// Add recent / favorites
 	Local::FillFileRecentAndFavoriteFileItems();
-
-	// Extend the Edit menu
 	Local::ExtendEditMenu();
-
-	// Extend the Help menu
 	Local::ExtendHelpMenu();
+	Local::ExtendWindowMenu();
 
-	// Extend the Build menu
 	RegisterBuildMenu();
-
-	// Extend the Select menu
 	RegisterSelectMenu();
 }
 
@@ -752,70 +800,244 @@ void FLevelEditorMenu::RegisterBuildMenu()
 void FLevelEditorMenu::RegisterSelectMenu()
 {
 	static const FName BaseMenuName = "LevelEditor.MainMenu.Select";
-	UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(BaseMenuName, NAME_None, EMultiBoxType::Menu, /*bWarnIfAlreadyRegistered*/false);
+	UToolMenu* Menu =
+		UToolMenus::Get()->RegisterMenu(BaseMenuName, NAME_None, EMultiBoxType::Menu, /*bWarnIfAlreadyRegistered*/ false);
 
+	// Main section
 	{
-		FToolMenuSection& Section = Menu->AddSection("SelectActorGeneral", NSLOCTEXT("LevelViewportContextMenu", "SelectAnyHeading", "General"));
-		Section.AddMenuEntry(FGenericCommands::Get().SelectAll, TAttribute<FText>(), NSLOCTEXT("LevelViewportContextMenu", "SelectAll_ToolTip", "Selects all actors"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectNone);
-		Section.AddMenuEntry(FLevelEditorCommands::Get().InvertSelection);
-		Section.AddDynamicEntry(NAME_None, FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
-			{
-				FSelectedActorInfo SelectionInfo = AssetSelectionUtils::GetSelectedActorInfo();
-				TAttribute<FText> SelectAllActorsText;
-				if (SelectionInfo.bAllSelectedActorsOfSameType && !SelectionInfo.SelectionStr.IsEmpty())
+		FToolMenuSection& UnnamedSection = Menu->FindOrAddSection(NAME_None);
+
+		UnnamedSection.AddMenuEntry(FGenericCommands::Get().SelectAll);
+		UnnamedSection.AddMenuEntry(FLevelEditorCommands::Get().SelectNone);
+		UnnamedSection.AddMenuEntry(FLevelEditorCommands::Get().InvertSelection);
+
+		// Hierarchy based selection
+		{
+			UnnamedSection.AddSubMenu(
+				"Hierarchy",
+				LOCTEXT("HierarchyLabel", "Hierarchy"),
+				LOCTEXT("HierarchyTooltip", "Hierarchy selection tools"),
+				FNewToolMenuDelegate::CreateLambda(
+					[](UToolMenu* HierarchyMenu)
+					{
+						FToolMenuSection& HierarchySection = HierarchyMenu->FindOrAddSection(
+							"SelectAllHierarchy", LOCTEXT("SelectAllHierarchyLabel", "Hierarchy")
+						);
+
+						HierarchySection.AddMenuEntry(FLevelEditorCommands::Get().SelectImmediateChildren);
+						HierarchySection.AddMenuEntry(FLevelEditorCommands::Get().SelectAllDescendants);
+					}
+				),
+				false,
+				FSlateIconFinder::FindIcon("BTEditor.SwitchToBehaviorTreeMode")
+			);
+		}
+
+		UnnamedSection.AddSeparator("Advanced");
+
+		UnnamedSection.AddMenuEntry(
+			FLevelEditorCommands::Get().SelectAllActorsOfSameClass,
+			LOCTEXT("AdvancedSelectAllActorsOfSameClassLabel", "All of Same Class"),
+			FLevelEditorCommands::Get().SelectAllActorsOfSameClass->GetDescription(),
+			FSlateIconFinder::FindIcon("PlacementBrowser.Icons.All")
+		);
+	}
+
+	// By Type section
+	{
+		FToolMenuSection& ByTypeSection =
+			Menu->FindOrAddSection("ByTypeSection", LOCTEXT("ByTypeSectionLabel", "By Type"));
+
+		ByTypeSection.AddSubMenu(
+			"BSP",
+			LOCTEXT("BspLabel", "BSP"),
+			LOCTEXT("BspTooltip", "BSP-related tools"),
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* BspMenu)
 				{
-					SelectAllActorsText = FText::Format(NSLOCTEXT("LevelViewportContextMenu", "SelectActorsOfSameClass", "Select All {0}(s)"), FText::FromString(SelectionInfo.SelectionStr));
+					FToolMenuSection& SelectAllSection =
+						BspMenu->FindOrAddSection("SelectAllBSP", LOCTEXT("SelectAllBSPLabel", "Select All BSP"));
+
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectAllAddditiveBrushes,
+						LOCTEXT("BSPSelectAllAdditiveBrushesLabel", "Addditive Brushes")
+					);
+
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectAllSubtractiveBrushes,
+						LOCTEXT("BSPSelectAllSubtractiveBrushesLabel", "Subtractive Brushes")
+					);
+
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectAllSurfaces, LOCTEXT("BSPSelectAllAllSurfacesLabel", "Surfaces")
+					);
 				}
-				InSection.AddMenuEntry(FLevelEditorCommands::Get().SelectAllActorsOfSameClass, SelectAllActorsText);
-			}));
-	}
+			),
+			false,
+			FSlateIconFinder::FindIcon("ShowFlagsMenu.BSP")
+		);
 
-	{
-		FToolMenuSection& Section = Menu->AddSection("SelectActorHierarchy", NSLOCTEXT("LevelViewportContextMenu", "SelectHierarchyHeading", "Hierarchy"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectImmediateChildren);
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectAllDescendants);
-	}
+		ByTypeSection.AddSubMenu(
+			"Emitters",
+			LOCTEXT("EmittersLabel", "Emitters"),
+			LOCTEXT("EmittersTooltip", "Emitters-related tools"),
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* EmittersMenu)
+				{
+					FToolMenuSection& SelectAllSection = EmittersMenu->FindOrAddSection(
+						"SelectAllEmitters", LOCTEXT("SelectAllEmittersLabel", "Select All Emitters")
+					);
 
-	{
-		FToolMenuSection& Section = Menu->AddSection("SelectBSP", NSLOCTEXT("LevelViewportContextMenu", "SelectBSPHeading", "BSP"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectAllAddditiveBrushes);
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectAllSubtractiveBrushes);
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectAllSurfaces);
-	}
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectMatchingEmitter,
+						LOCTEXT("EmittersSelectMatchingEmitterLabel", "Matching Emitters")
+					);
+				}
+			),
+			false,
+			FSlateIconFinder::FindIcon("ClassIcon.Emitter")
+		);
 
-	{
-		FToolMenuSection& Section = Menu->AddSection("SelectLights", NSLOCTEXT("LevelViewportContextMenu", "SelectLightHeading", "Lights"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectRelevantLights);
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectAllLights);
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectStationaryLightsExceedingOverlap);
-	}
+		ByTypeSection.AddSubMenu(
+			"GeometryCollections",
+			LOCTEXT("GeometryCollectionsLabel", "Geometry Collections"),
+			LOCTEXT("GeometryCollectionsTooltip", "GeometryCollections-related tools"),
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* GeometryCollectionsMenu)
+				{
+					// This one will be filled by extensions from GeometryCollectionEditorPlugin
+					// Hook is "SelectGeometryCollections"
+					FToolMenuSection& SelectAllSection = GeometryCollectionsMenu->FindOrAddSection(
+						"SelectGeometryCollections", LOCTEXT("SelectGeometryCollectionsLabel", "Geometry Collections")
+					);
+				}
+			),
+			false,
+			FSlateIconFinder::FindIcon("ClassIcon.GeometryCollection")
+		);
 
-	{
-		FToolMenuSection& Section = Menu->AddSection("SelectMeshes", NSLOCTEXT("LevelViewportContextMenu", "SelectStaticMeshHeading", "Static Meshes"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectStaticMeshesOfSameClass, NSLOCTEXT("LevelViewportContextMenu", "SelectStaticMeshesOfSameClass_Menu", "Select Matching (Selected Classes)"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectStaticMeshesAllClasses, NSLOCTEXT("LevelViewportContextMenu", "SelectStaticMeshesAllClasses_Menu", "Select Matching (All Classes)"));
-	}
+		ByTypeSection.AddSubMenu(
+			"HLOD",
+			LOCTEXT("HLODLabel", "HLOD"),
+			LOCTEXT("HLODTooltip", "HLOD-related tools"),
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* HLODMenu)
+				{
+					FToolMenuSection& SelectAllSection =
+						HLODMenu->FindOrAddSection("SelectAllHLOD", LOCTEXT("SelectAllHLODLabel", "Select All HLOD"));
 
-	{
-		FToolMenuSection& Section = Menu->AddSection("SelectHLODCluster", NSLOCTEXT("LevelViewportContextMenu", "SelectHLODClusterHeading", "Hierachical LODs"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectOwningHierarchicalLODCluster, NSLOCTEXT("LevelViewportContextMenu", "SelectOwningHierarchicalLODCluster_Menu", "Select Owning HierarchicalLODCluster"));
-	}
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectOwningHierarchicalLODCluster,
+						LOCTEXT("HLODSelectOwningHierarchicalLODClusterLabel", "Owning HLOD Cluster")
+					);
+				}
+			),
+			false,
+			FSlateIconFinder::FindIcon("WorldPartition.ShowHLODActors")
+		);
 
-	{
-		FToolMenuSection& Section = Menu->AddSection("SelectSkeletalMeshes", NSLOCTEXT("LevelViewportContextMenu", "SelectSkeletalMeshHeading", "Skeletal Meshes"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectSkeletalMeshesOfSameClass);
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectSkeletalMeshesAllClasses);
-	}
+		ByTypeSection.AddSubMenu(
+			"Lights",
+			LOCTEXT("LightsLabel", "Lights"),
+			LOCTEXT("LightsTooltip", "Lights-related tools"),
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* LightsMenu)
+				{
+					FToolMenuSection& SelectAllSection = LightsMenu->FindOrAddSection(
+						"SelectAllLights", LOCTEXT("SelectAllLightsLabel", "Select All Lights")
+					);
 
-	{
-		FToolMenuSection& Section = Menu->AddSection("SelectEmitters", NSLOCTEXT("LevelViewportContextMenu", "SelectEmitterHeading", "Emitters"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectMatchingEmitter);
-	}
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectAllLights, LOCTEXT("LightsSelectAllLightsLabel", "All Lights")
+					);
 
-	{
-		FToolMenuSection& Section = Menu->AddSection("SelectMaterial", NSLOCTEXT("LevelViewportContextMenu", "SelectMaterialHeading", "Materials"));
-		Section.AddMenuEntry(FLevelEditorCommands::Get().SelectAllWithSameMaterial);
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectRelevantLights,
+						LOCTEXT("LightsSelectRelevantLightsLabel", "Relevant Lights")
+					);
+
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectStationaryLightsExceedingOverlap,
+						LOCTEXT("LightsSelectStationaryLightsExceedingOverlapLabel", "Stationary Lights Exceeding Overlap")
+					);
+				}
+			),
+			false,
+			FSlateIconFinder::FindIcon("PlacementBrowser.Icons.Lights")
+		);
+
+		ByTypeSection.AddSubMenu(
+			"Material",
+			LOCTEXT("MaterialLabel", "Material"),
+			LOCTEXT("MaterialTooltip", "Material-related tools"),
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* MaterialMenu)
+				{
+					FToolMenuSection& SelectAllSection = MaterialMenu->FindOrAddSection(
+						"SelectAllMaterial", LOCTEXT("SelectAllMaterialLabel", "Select All Material")
+					);
+
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectAllWithSameMaterial,
+						LOCTEXT("MaterialSelectAllWithSameMaterialLabel", "With Same Material")
+					);
+				}
+			),
+			false,
+			FSlateIconFinder::FindIcon("ClassIcon.Material")
+		);
+
+		ByTypeSection.AddSubMenu(
+			"SkeletalMeshes",
+			LOCTEXT("SkeletalMeshesLabel", "Skeletal Meshes"),
+			LOCTEXT("SkeletalMeshesTooltip", "SkeletalMeshes-related tools"),
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* SkeletalMeshesMenu)
+				{
+					FToolMenuSection& SelectAllSection = SkeletalMeshesMenu->FindOrAddSection(
+						"SelectAllSkeletalMeshes", LOCTEXT("SelectAllSkeletalMeshesLabel", "Select All SkeletalMeshes")
+					);
+
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectSkeletalMeshesOfSameClass,
+						LOCTEXT("SkeletalMeshesSelectSkeletalMeshesOfSameClassLabel", "Using Selected Skeletal Meshes (Selected Actor Types)")
+					);
+
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectSkeletalMeshesAllClasses,
+						LOCTEXT("SkeletalMeshesSelectSkeletalMeshesAllClassesLabel", "Using Selected Skeletal Meshes (All Actor Types)")
+					);
+				}
+			),
+			false,
+			FSlateIconFinder::FindIcon("SkeletonTree.Bone")
+		);
+
+		ByTypeSection.AddSubMenu(
+			"StaticMeshes",
+			LOCTEXT("StaticMeshesLabel", "Static Meshes"),
+			LOCTEXT("StaticMeshesTooltip", "StaticMeshes-related tools"),
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* StaticMeshesMenu)
+				{
+					FToolMenuSection& SelectAllSection = StaticMeshesMenu->FindOrAddSection(
+						"SelectAllStaticMeshes", LOCTEXT("SelectAllStaticMeshesLabel", "Select All StaticMeshes")
+					);
+
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectStaticMeshesOfSameClass,
+						LOCTEXT("StaticMeshesSelectStaticMeshesOfSameClassLabel", "Matching Selected Class")
+					);
+
+					SelectAllSection.AddMenuEntry(
+						FLevelEditorCommands::Get().SelectStaticMeshesAllClasses,
+						LOCTEXT("StaticMeshesSelectStaticMeshesAllClassesLabel", "Matching All Classes")
+					);
+				}
+			),
+			false,
+			FSlateIconFinder::FindIcon("ShowFlagsMenu.StaticMeshes")
+		);
 	}
 }
 

@@ -1,7 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
-#include "ChaosVDCoreSettings.h"
+
+#include "Settings/ChaosVDCoreSettings.h"
 
 #include "ChaosVDCollisionVisualizationSettings.generated.h"
 
@@ -28,7 +29,7 @@ class UChaosVDCollisionDataVisualizationSettings : public UChaosVDVisualizationS
 public:
 
 	/** If true, any available debug text will be drawn */
-	UPROPERTY(EditAnywhere, Category=DebugDraw)
+	UPROPERTY(EditAnywhere, config, Category=DebugDraw)
 	bool bShowDebugText = false;
 
 	/** The depth priority used for while drawing contact data. Can be World or Foreground (with this one the shapes will be drawn on top of the geometry and be always visible) */
@@ -45,6 +46,8 @@ public:
 
 	static void SetDataVisualizationFlags(EChaosVDCollisionVisualizationFlags NewFlags);
 	static EChaosVDCollisionVisualizationFlags GetDataVisualizationFlags();
+
+	virtual bool CanVisualizationFlagBeChangedByUI(uint32 Flag) override;
 
 private:
 	UPROPERTY(config, meta = (Bitmask, BitmaskEnum = "/Script/ChaosVD.EChaosVDCollisionVisualizationFlags"))

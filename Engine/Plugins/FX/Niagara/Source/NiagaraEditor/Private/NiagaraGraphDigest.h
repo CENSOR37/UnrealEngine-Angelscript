@@ -66,6 +66,8 @@ public:
 
 	UEdGraphPin* GetSourcePin() const;
 
+	bool IsWildcard() const;
+
 	FNiagaraVariable Variable;
 	int32 SourcePinIndex = INDEX_NONE;
 	FName PinName;
@@ -458,12 +460,19 @@ public:
 
 	virtual void BuildParameterMapHistory(FParameterMapHistoryBuilder& Builder, bool bRecursive, bool bFilterForCompilation) const override;
 
+	bool TokensContainsName(FName InName) const;
+
 	ENiagaraScriptUsage CustomScriptUsage;
 	FNiagaraFunctionSignature Signature;
 	FString CustomHlsl;
 	TArray<FString> Tokens;
+	TArray<int32> SortedTokenIndices;
 	TArray<FNiagaraCustomHlslInclude> CustomIncludePaths;
 	bool bCallsImpureFunctions = false;
+
+private:
+	struct FIndexedTokenLess;
+	struct FStringViewLess;
 };
 
 class FNiagaraCompilationNodeIf : public FNiagaraCompilationNode

@@ -9,6 +9,7 @@
 #include "Data/PCGPointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Elements/PCGCopyPoints.h"
+#include "Helpers/PCGHelpers.h"
 #include "Helpers/PCGMetadataHelpers.h"
 
 // Keep loctext namespace to its previous value to avoid to redo loc for this.
@@ -17,11 +18,19 @@
 
 UPCGCopyAttributesSettings::UPCGCopyAttributesSettings()
 {
-	// Previous default object was: None for source and target attribute, density for point property
-	// and Property to attribute
-	// Recreate the same default
-	InputSource.SetPointProperty(EPCGPointProperties::Density);
-	OutputTarget.SetAttributeName(NAME_None);
+	if (PCGHelpers::IsNewObjectAndNotDefault(this))
+	{
+		InputSource.SetAttributeName(PCGMetadataAttributeConstants::LastAttributeName);
+		OutputTarget.SetAttributeName(PCGMetadataAttributeConstants::SourceAttributeName);
+	}
+	else
+	{
+		// Previous default object was: None for source and target attribute, density for point property
+		// and Property to attribute
+		// Recreate the same default
+		InputSource.SetPointProperty(EPCGPointProperties::Density);
+		OutputTarget.SetAttributeName(NAME_None);
+	}
 }
 
 FString UPCGCopyAttributesSettings::GetAdditionalTitleInformation() const
@@ -243,7 +252,29 @@ bool FPCGCopyAttributesElement::ExecuteInternal(FPCGContext* Context) const
 
 			if (Settings->bCopyAllAttributes)
 			{
-				bSuccess |= PCGMetadataHelpers::CopyAllAttributes(SourceData, OutputData, Context);
+				PCGMetadataHelpers::FPCGCopyAllAttributesParams Params
+				{
+					.SourceData = SourceData,
+					.TargetData = OutputData,
+					.OptionalContext = Context,
+				};
+
+				if (Settings->bCopyAllDomains)
+				{
+					Params.InitializeMappingForAllDomains();
+				}
+				else
+				{
+					Params.InitializeMappingFromDomainNames(Settings->MetadataDomainsMapping);
+				}
+
+				// Nothing to do
+				if (Params.DomainMapping.IsEmpty())
+				{
+					return;
+				}
+				
+				bSuccess |= PCGMetadataHelpers::CopyAllAttributes(Params);
 			}
 			else
 			{

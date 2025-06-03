@@ -15,7 +15,7 @@
 #include "InstallBundleTypes.h"
 #include "Misc/EmbeddedCommunication.h"
 #include "Serialization/JsonSerializerMacros.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/Function.h"
 #include "Templates/IsEnum.h"
 #include "Templates/SharedPointer.h"
@@ -33,6 +33,8 @@ namespace InstallBundleUtil
 
 	INSTALLBUNDLEMANAGER_API bool HasInternetConnection(ENetworkConnectionType ConnectionType);
 
+	INSTALLBUNDLEMANAGER_API bool SplitHostUrl(const FStringView Url, FStringView& OutHost, FStringView& OutRemainder);
+
 	INSTALLBUNDLEMANAGER_API const TCHAR* GetInstallBundlePauseReason(EInstallBundlePauseFlags Flags);
 
 	INSTALLBUNDLEMANAGER_API const FString& GetInstallBundleSectionPrefix();
@@ -41,6 +43,13 @@ namespace InstallBundleUtil
 
 	// returns true if the given BundleName exists in the InstallBundle.ini config
 	INSTALLBUNDLEMANAGER_API bool HasInstallBundleInConfig(const FString& BundleName);
+
+	struct FConfigMountOptions
+	{
+		bool bWithSoftReferences = false; 
+	};
+
+	INSTALLBUNDLEMANAGER_API bool GetMountOptionsFromConfig(const FStringView BundleName, FConfigMountOptions& OutMountOptions);
 
 	// Returns true
 	INSTALLBUNDLEMANAGER_API bool AllInstallBundlePredicate(const FConfigFile& InstallBundleConfig, const FString& Section);

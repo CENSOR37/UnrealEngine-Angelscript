@@ -5,7 +5,7 @@
 #include "NNEHlslShadersElementWiseVariadicCS.h"
 #include "NNEHlslShadersLog.h"
 #include "NNERuntimeRDGHlslHelper.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 
 namespace UE::NNERuntimeRDG::Private::Hlsl
@@ -14,12 +14,13 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	using TElementWiseVariadicCS = typename UE::NNEHlslShaders::Internal::TElementWiseVariadicCS;
 	using FElementWiseVariadicConstants = UE::NNEHlslShaders::Internal::FElementWiseVariadicConstants;
+	using EElementWiseVariadicOperatorType = UE::NNEHlslShaders::Internal::EElementWiseVariadicOperatorType;
 
 	void AddOneVariadicOpPass(FRDGBuilder& GraphBuilder, 
 		TConstArrayView<FTensorRDGRef> InputTensors,
 		const FTensorRDG& OutputTensor,
 		bool OutputAsInput,
-		NNE::Internal::EElementWiseVariadicOperatorType OpType,
+		EElementWiseVariadicOperatorType OpType,
 		float Scale)
 	{
 		static_assert(FElementWiseVariadicConstants::MAX_NUM_INPUT == 4, "This algorithm need to be adapted to math the shader.");
@@ -86,7 +87,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 	/**
 	 * Variadic Element-wise ML operator implementation
 	 */
-	template<NNE::Internal::EElementWiseVariadicOperatorType OpType>
+	template<EElementWiseVariadicOperatorType OpType>
 	class TElementWiseVariadic : public FOperatorHlsl
 	{
 	public:
@@ -96,7 +97,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			check(InputTensors.Num() > 0);
 			check(OutputTensors.Num() == 1);
@@ -136,7 +137,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		}
 		
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			check(InputTensorDescs.Num() > 0);
 			check(OutputTensorDescs.Num() == 1);
@@ -167,7 +168,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 					PassInputTensors[i] = InInputTensors[InputOffset + i];
 				}
 
-				if (OpType == NNE::Internal::EElementWiseVariadicOperatorType::Mean && bIsLastPass)
+				if (OpType == EElementWiseVariadicOperatorType::Mean && bIsLastPass)
 				{
 					Scale = 1.0f / InInputTensors.Num();
 				}
@@ -181,7 +182,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		}
 	};
 
-	bool ValidateElementWiseVariadicOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateElementWiseVariadicOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
@@ -205,7 +206,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		return bIsValid;
 	}
 
-	template<NNE::Internal::EElementWiseVariadicOperatorType OpType>
+	template<EElementWiseVariadicOperatorType OpType>
 	FOperatorHlsl* CreateElementWiseVariadicOperator()
 	{
 		return new TElementWiseVariadic<OpType>();
@@ -214,7 +215,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 	bool RegisterElementWiseVariadicOperators(FOperatorRegistryHlsl& Registry)
 	{
 		// Note: support of a particular version is partial with respect to tensor data types (only the most typical ones are usually supported).
-#define OP(Name, Version) Registry.OpAdd({{TEXT(#Name), TEXT("Onnx")}, Version}, CreateElementWiseVariadicOperator<NNE::Internal::EElementWiseVariadicOperatorType::Name>);
+#define OP(Name, Version) Registry.OpAdd({{TEXT(#Name), TEXT("Onnx")}, Version}, CreateElementWiseVariadicOperator<EElementWiseVariadicOperatorType::Name>);
 #define OP_ALL_VERSIONS(Name) \
 OP(Name, 6) \
 OP(Name, 8) \

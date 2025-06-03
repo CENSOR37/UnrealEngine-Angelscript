@@ -98,6 +98,7 @@ class KISMET_API FDetailsDiffControl : public TSharedFromThis<FDetailsDiffContro
 {
 public:
 	FDetailsDiffControl(const UObject* InOldObject, const UObject* InNewObject, FOnDiffEntryFocused InSelectionCallback, bool bPopulateOutTreeEntries);
+	~FDetailsDiffControl();
 
 	virtual void Tick() override;
 	
@@ -124,6 +125,14 @@ protected:
 
 	// helper function that analyzes two details views and determines the rate they should scroll relative to one another to be in sync
 	TArray<FVector2f> GetLinkedScrollRate(TSharedRef<IDetailsView> LeftDetailsView, TSharedRef<IDetailsView> RightDetailsView) const;
+private:
+	void HandlePropertiesChanged();
+
+	FDetailsDiffControl& operator=(const FDetailsDiffControl&) = delete;
+	FDetailsDiffControl( const FDetailsDiffControl& ) = delete;
+	FDetailsDiffControl& operator=(FDetailsDiffControl&&) = delete;
+	FDetailsDiffControl( FDetailsDiffControl&& ) = delete;
+protected:
 
 	FOnDiffEntryFocused SelectionCallback;
 	
@@ -140,7 +149,6 @@ protected:
 	const bool bPopulateOutTreeEntries;
 	
 	TSet<FPropertyPath> PropertyAllowList;
-
 };
 
 /** Override for CDO special case */
@@ -173,8 +181,8 @@ struct FBlueprintTypeDiffControl : public TSharedFromThis<FBlueprintTypeDiffCont
 
 		FSubObjectDiff(const FDiffSingleResult& InSourceResult, const UObject* OldObject, const UObject* NewObject)
 			: SourceResult(InSourceResult)
-			, OldDetails(OldObject, FDetailsDiff::FOnDisplayedPropertiesChanged())
-			, NewDetails(NewObject, FDetailsDiff::FOnDisplayedPropertiesChanged())
+			, OldDetails(OldObject)
+			, NewDetails(NewObject)
 		{}
 	};
 

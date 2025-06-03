@@ -63,13 +63,11 @@ FReplicationView FTestNetObjectPrioritizerFixture::MakeReplicationView(const FVe
 
 FTestNetObjectPrioritizerFixture::FPrioritizationResult FTestNetObjectPrioritizerFixture::PrioritizeWorldLocations(const FReplicationView& View, FNetObjectPrioritizerHandle PrioritizerHandle, TConstArrayView<FVector> WorldLocations)
 {
-	// Need to set the world location update function to be able to set world locations.
-	check(Server->GetReplicationBridge()->GetExternalWorldLocationUpdateFunctor() == nullptr);
-
 	FReplicationSystemTestClient* Client = CreateClient();
 
 	Server->GetReplicationSystem()->SetReplicationView(Client->ConnectionIdOnServer, View);
 
+	// Need to set the world location update function to be able to set world locations.
 	Server->GetReplicationBridge()->SetExternalWorldLocationUpdateFunctor([&](FNetRefHandle NetHandle, const UObject* Object, FVector& OutLocation, float& OutCullDistance)
 		{
 			if (const UTestPrioritizationWithWorldLocationObject* WorldLocObject = Cast<UTestPrioritizationWithWorldLocationObject>(Object))
@@ -107,7 +105,7 @@ FTestNetObjectPrioritizerFixture::FPrioritizationResult FTestNetObjectPrioritize
 		Private::FReplicationPrioritization& ReplicationPrioritization = Server->GetReplicationSystem()->GetReplicationSystemInternal()->GetPrioritization();
 		Private::FNetRefHandleManager& NetRefHandleManager = Server->GetReplicationSystem()->GetReplicationSystemInternal()->GetNetRefHandleManager();
 
-		Server->PreSendUpdate();
+		Server->NetUpdate();
 
 		{
 			// Retrieve the priorities. These are floats for internal indices so we need to map the NetRefHandles to internal indices to construct the return value.
@@ -159,7 +157,7 @@ FTestNetObjectPrioritizerFixture::FPrioritizationResult FTestNetObjectPrioritize
 		Private::FReplicationPrioritization& ReplicationPrioritization = Server->GetReplicationSystem()->GetReplicationSystemInternal()->GetPrioritization();
 		Private::FNetRefHandleManager& NetRefHandleManager = Server->GetReplicationSystem()->GetReplicationSystemInternal()->GetNetRefHandleManager();
 
-		Server->PreSendUpdate();
+		Server->NetUpdate();
 
 		{
 			// Retrieve the priorities. These are floats for internal indices so we need to map the NetRefHandles to internal indices to construct the return value.
@@ -190,13 +188,11 @@ FNetObjectPrioritizerImage FTestNetObjectPrioritizerFixture::Visualize(FNetObjec
 
 	const double LocationDelta = Params.UnitsPerPixel;
 
-	// Need to set the world location update function to be able to set world locations.
-	check(Server->GetReplicationBridge()->GetExternalWorldLocationUpdateFunctor() == nullptr);
-
 	FReplicationSystemTestClient* Client = CreateClient();
 
 	Server->GetReplicationSystem()->SetReplicationView(Client->ConnectionIdOnServer, Params.View);
 
+	// Need to set the world location update function to be able to set world locations.
 	Server->GetReplicationBridge()->SetExternalWorldLocationUpdateFunctor([&](FNetRefHandle NetHandle, const UObject* Object, FVector& OutLocation, float& OutCullDistance)
 		{
 			if (const UTestPrioritizationWithWorldLocationObject* WorldLocObject = Cast<UTestPrioritizationWithWorldLocationObject>(Object))
@@ -256,7 +252,7 @@ FNetObjectPrioritizerImage FTestNetObjectPrioritizerFixture::Visualize(FNetObjec
 				Private::FReplicationPrioritization& ReplicationPrioritization = Server->GetReplicationSystem()->GetReplicationSystemInternal()->GetPrioritization();
 				Private::FNetRefHandleManager& NetRefHandleManager = Server->GetReplicationSystem()->GetReplicationSystemInternal()->GetNetRefHandleManager();
 
-				Server->PreSendUpdate();
+				Server->NetUpdate();
 
 				{
 					// Retrieve the priorities. These are floats for internal indices so we need to map the NetRefHandles to internal indices to construct the return value.

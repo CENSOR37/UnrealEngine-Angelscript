@@ -37,25 +37,16 @@ void SetNiagaraArray(UNiagaraComponent* NiagaraComponent, FName OverrideName, TC
 	{
 		auto* ArrayProxy = static_cast<typename TDataInterace::FProxyType*>(ArrayDI->GetProxy());
 		ArrayProxy->SetArrayData(InArray);
-#if WITH_EDITOR
-		// We only need to do this for editor instances of the component as we are storing instance data on them
-		// For runtime instances they already have a unique copy of the data interface that we are modifying
-		UWorld* World = NiagaraComponent->GetWorld();
-		if (World && !World->IsGameWorld())
-		{
-			TDataInterace* VariantDI = CastChecked<TDataInterace>(DuplicateObject(ArrayDI, NiagaraComponent));
-			ArrayDI->CopyTo(VariantDI);
-			VariantDI->SetVariantArrayData(InArray);
-			NiagaraComponent->SetParameterOverride(FNiagaraVariableBase(FNiagaraTypeDefinition(TDataInterace::StaticClass()), OverrideName), FNiagaraVariant(VariantDI));
-
-			// We reinitialize the system as we need to flush out any queue'ed up GPU ticks as the DI could be GCed.
-			// This would normally occur naturally on the next system tick, but we may not tick the system before rendering
-			if (NiagaraComponent->IsActive())
+	#if WITH_EDITOR
+		ArrayDI->CreateAndSetVariant(
+			NiagaraComponent,
+			OverrideName,
+			[InArray](UNiagaraDataInterfaceArray* VariantDI)
 			{
-				NiagaraComponent->ReinitializeSystem();
+				CastChecked<TDataInterace>(VariantDI)->SetVariantArrayData(InArray);
 			}
-		}
-#endif
+		);
+	#endif
 	}
 }
 
@@ -418,6 +409,16 @@ bool UNiagaraDataInterfaceArrayFunctionLibrary::GetNiagaraArrayBoolValue(UNiagar
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // None BP compatable set functions
+void UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayInt32(UNiagaraComponent* NiagaraSystem, FName OverrideName, TConstArrayView<int64> ArrayData)
+{
+	SetNiagaraArray<int64, UNiagaraDataInterfaceArrayInt32>(NiagaraSystem, OverrideName, ArrayData);
+}
+
+void UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayFloat(UNiagaraComponent* NiagaraSystem, FName OverrideName, TConstArrayView<double> ArrayData)
+{
+	SetNiagaraArray<double, UNiagaraDataInterfaceArrayFloat>(NiagaraSystem, OverrideName, ArrayData);
+}
+
 void UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayVector2D(UNiagaraComponent* NiagaraSystem, FName OverrideName, TConstArrayView<FVector2f> ArrayData)
 {
 	SetNiagaraArray<FVector2f, UNiagaraDataInterfaceArrayFloat2>(NiagaraSystem, OverrideName, ArrayData);

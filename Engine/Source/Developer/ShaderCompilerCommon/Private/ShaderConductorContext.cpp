@@ -234,8 +234,6 @@ namespace CrossCompiler
 		}
 	}
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
-
 	// Converts a map of string pairs to a C-Style macro defines array
 	static void ConvertDefineMapToMacroDefines(const FShaderCompilerDefinitions& Definitions, TArray<TPair<FAnsiString, FAnsiString>>& OutPairs, TArray<ShaderConductor::MacroDefine>& OutPairRefs)
 	{
@@ -253,8 +251,7 @@ namespace CrossCompiler
 			OutPairRefs[Index].value = *OutPairs[Index].Value;
 		}
 	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
+	
 	static void ConvertScTargetDesc(FShaderConductorContext::FShaderConductorIntermediates& Intermediates, const FShaderConductorTarget& InTarget, ShaderConductor::Compiler::TargetDesc& OutTargetDesc)
 	{
 		// Convert FString to ANSI string and store them as intermediates
@@ -562,9 +559,7 @@ namespace CrossCompiler
 
 	FShaderConductorTarget::FShaderConductorTarget()
 	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
 		CompileFlags = MakePimpl<FShaderCompilerDefinitions>();
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	FShaderConductorContext::FShaderConductorContext()
@@ -593,9 +588,7 @@ namespace CrossCompiler
 		return *this;
 	}
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
 	bool FShaderConductorContext::LoadSource(FStringView ShaderSource, const FString& Filename, const FString& EntryPoint, EShaderFrequency ShaderStage, const FShaderCompilerDefinitions* Definitions, const TArray<FString>* ExtraDxcArgs)
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		// Convert FString to ANSI string and store them as intermediates
 		Intermediates->ShaderSource = ShaderSource;
@@ -619,9 +612,7 @@ namespace CrossCompiler
 		return true;
 	}
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
 	bool FShaderConductorContext::LoadSource(FAnsiStringView ShaderSource, const FString& Filename, const FString& EntryPoint, EShaderFrequency ShaderStage, const FShaderCompilerDefinitions* Definitions, const TArray<FString>* ExtraDxcArgs)
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		Intermediates->ShaderSource = ShaderSource;
 		Intermediates->Filename = Filename;
@@ -645,16 +636,12 @@ namespace CrossCompiler
 	}
 
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
 	bool FShaderConductorContext::LoadSource(const FString& ShaderSource, const FString& Filename, const FString& EntryPoint, EShaderFrequency ShaderStage, const FShaderCompilerDefinitions* Definitions, const TArray<FString>* ExtraDxcArgs)
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		return LoadSource(FStringView(ShaderSource), Filename, EntryPoint, ShaderStage, Definitions, ExtraDxcArgs);
 	}
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
 	bool FShaderConductorContext::LoadSource(const ANSICHAR* ShaderSource, const ANSICHAR* Filename, const ANSICHAR* EntryPoint, EShaderFrequency ShaderStage, const FShaderCompilerDefinitions* Definitions, const TArray<FString>* ExtraDxcArgs)
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		Intermediates->ShaderSource = ShaderSource;
 		Intermediates->Filename = Filename;
@@ -696,9 +683,6 @@ namespace CrossCompiler
 		
         ShaderConductor::Compiler::Options ScOptions;
         ConvertScOptions(*Intermediates, Options, ScOptions, false, bGenerateSpirv);
-        
-        // Force PDB generation (required to generate DXIL reflection).
-        ScOptions.enableDebugInfo = true;
 
         // Compile HLSL source code to DXIL
         bool bSucceeded = false;
@@ -751,6 +735,16 @@ namespace CrossCompiler
 		ConvertScCompileErrors(ResultDesc.errorWarningMsg, Errors);
 
 		return bSucceeded;
+	}
+
+	void FShaderConductorContext::RemoveLineDirectives()
+	{
+		if (!Intermediates || GetSourceLength() == 0)
+		{
+			return;
+		}
+
+		Intermediates->ShaderSource.Storage.ReplaceInline("#line", "//ine");
 	}
 
 	bool FShaderConductorContext::OptimizeSpirv(TArray<uint32>& Spirv, const ANSICHAR* const* OptConfigs, int32 OptConfigCount)
@@ -1124,6 +1118,30 @@ namespace CrossCompiler
 		case EShaderConductorLanguage::Metal_iOS:	return TEXT("metal");
 		default:									return TEXT("");
 		}
+	}
+
+	static const TCHAR* LexToString(EShaderConductorIR Language)
+	{
+		switch (Language)
+		{
+		case EShaderConductorIR::Spirv: return TEXT("SPIR-V");
+		case EShaderConductorIR::Dxil: return TEXT("DXIL");
+		default: return TEXT("");
+		}
+	}
+
+	bool FShaderConductorContext::Disassemble(EShaderConductorIR Language, const void* Binary, uint32 BinaryByteSize, FGenericShaderStat& OutShaderStat)
+	{
+		TArray<ANSICHAR> AssemblyText;
+		if (FShaderConductorContext::Disassemble(Language, Binary, BinaryByteSize, AssemblyText))
+		{
+			OutShaderStat.StatName = LexToString(Language);
+			OutShaderStat.Value.Set<FString>(ANSI_TO_TCHAR(AssemblyText.GetData()));
+			OutShaderStat.Flags = FGenericShaderStat::EFlags::Hidden;
+			OutShaderStat.TagName = FShaderStatTagNames::AnalysisArtifactsName;
+			return true;
+		}
+		return false;
 	}
 
 	void FShaderConductorContext::Shutdown()

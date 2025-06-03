@@ -10,6 +10,7 @@
 #include "ShaderCore.h"
 #include "Windows/D3D11ThirdParty.h"
 
+class FD3D11DynamicRHI;
 typedef ID3D11DeviceContext FD3D11DeviceContext;
 
 template <>
@@ -152,8 +153,8 @@ private:
 class FD3D11Texture final : public FRHITexture, public FD3D11ViewableResource
 {
 public:
-	D3D11RHI_API explicit FD3D11Texture(
-		const FRHITextureCreateDesc& InDesc,
+	FD3D11Texture(const FRHITextureCreateDesc& InDesc);
+	void FinalizeCreation(
 		ID3D11Resource* InResource,
 		ID3D11ShaderResourceView* InShaderResourceView,
 		int32 InRTVArraySize,
@@ -161,6 +162,19 @@ public:
 		TConstArrayView<TRefCountPtr<ID3D11RenderTargetView>> InRenderTargetViews,
 		TConstArrayView<TRefCountPtr<ID3D11DepthStencilView>> InDepthStencilViews
 	);
+
+	FD3D11Texture(
+		const FRHITextureCreateDesc& InDesc,
+		ID3D11Resource* InResource,
+		ID3D11ShaderResourceView* InShaderResourceView,
+		int32 InRTVArraySize,
+		bool bInCreatedRTVsPerSlice,
+		TConstArrayView<TRefCountPtr<ID3D11RenderTargetView>> InRenderTargetViews,
+		TConstArrayView<TRefCountPtr<ID3D11DepthStencilView>> InDepthStencilViews)
+		: FD3D11Texture(InDesc)
+	{
+		FinalizeCreation(InResource, InShaderResourceView, InRTVArraySize, bInCreatedRTVsPerSlice, InRenderTargetViews, InDepthStencilViews);
+	}
 
 	enum EAliasResourceParam { CreateAlias };
 	D3D11RHI_API explicit FD3D11Texture(FD3D11Texture const& Other, const FString& Name, EAliasResourceParam);
@@ -278,10 +292,10 @@ public:
 	* Locks one of the texture's mip-maps.
 	* @return A pointer to the specified texture data.
 	*/
-	D3D11RHI_API void* Lock(class FD3D11DynamicRHI* D3DRHI, uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode LockMode, uint32& DestStride, bool bForceLockDeferred = false, uint64* OutLockedByteCount = nullptr);
+	FRHILockTextureResult Lock(FD3D11DynamicRHI* D3DRHI, const FRHILockTextureArgs& Arguments, bool bForceLockDeferred);
 
 	/** Unlocks a previously locked mip-map. */
-	D3D11RHI_API void Unlock(class FD3D11DynamicRHI* D3DRHI, uint32 MipIndex, uint32 ArrayIndex);
+	void Unlock(FD3D11DynamicRHI* D3DRHI, const FRHILockTextureArgs& Arguments);
 
 private:
 	//Resource handle for use by IHVs for SLI and other purposes.
@@ -299,7 +313,7 @@ private:
 	/** A depth-stencil targetable view of the texture. */
 	TRefCountPtr<ID3D11DepthStencilView> DepthStencilViews[FExclusiveDepthStencil::MaxIndex];
 
-	int32 RTVArraySize;
+	int32 RTVArraySize = 0;
 
 	uint8 bCreatedRTVsPerSlice : 1;
 	uint8 bAlias : 1;
@@ -408,8 +422,8 @@ public:
 
 	TRefCountPtr<ID3D11Buffer> Resource;
 
-	FD3D11Buffer(ID3D11Buffer* InResource, FRHIBufferDesc const& InDesc)
-		: FRHIBuffer(InDesc)
+	FD3D11Buffer(ID3D11Buffer* InResource, const FRHIBufferCreateDesc& InCreateDesc)
+		: FRHIBuffer(InCreateDesc)
 		, Resource(InResource)
 	{}
 
@@ -463,6 +477,44 @@ private:
 	FD3D11DeviceContext* Context;
 	TRefCountPtr<ID3D11Buffer> StagedRead;
 	uint32 ShadowBufferSize;
+};
+
+class FD3D11GPUFence final : public FRHIGPUFence
+{
+private:
+	struct FD3D11Sync
+	{
+		// The graph event to trigger when the sync is resolved.
+		FGraphEventRef Event;
+
+		// The D3D11 API query object to poll / wait on.
+		TRefCountPtr<ID3D11Query> Query;
+
+		FD3D11Sync() = default;
+		FD3D11Sync(FGraphEventRef Event, TRefCountPtr<ID3D11Query> Query)
+			: Event(MoveTemp(Event))
+			, Query(MoveTemp(Query))
+		{}
+	};
+
+	static TQueue<FD3D11Sync, EQueueMode::SingleThreaded> ActiveSyncs;
+	static void PollFencesUntil(FGraphEvent* Target);
+
+	FGraphEventRef Event;
+
+public:
+	FD3D11GPUFence(FName InName);
+
+	void Clear() override;
+	bool Poll() const override;
+	void Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUMask) const override;
+
+	void WriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdList);
+
+	static void PollFences()
+	{
+		PollFencesUntil(nullptr);
+	}
 };
 
 namespace D3D11BufferStats
@@ -564,7 +616,7 @@ struct TD3D11ResourceTraits<FRHIStagingBuffer>
 template<>
 struct TD3D11ResourceTraits<FRHIGPUFence>
 {
-	typedef FGenericRHIGPUFence TConcreteType;
+	typedef FD3D11GPUFence TConcreteType;
 };
 template<>
 struct TD3D11ResourceTraits<FRHIShaderResourceView>

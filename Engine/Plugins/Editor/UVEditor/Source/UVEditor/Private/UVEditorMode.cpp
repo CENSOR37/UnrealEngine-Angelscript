@@ -19,7 +19,7 @@
 #include "EditorModelingObjectsCreationAPI.h"
 #include "EditorModes.h"
 #include "EditorViewportClient.h"
-#include "EdModeInteractiveToolsContext.h" //ToolsContext, EditorInteractiveToolsContext
+#include "Tools/EdModeInteractiveToolsContext.h" //ToolsContext, EditorInteractiveToolsContext
 #include "EngineAnalytics.h"
 #include "Framework/Commands/UICommandList.h"
 #include "InteractiveTool.h"
@@ -653,7 +653,10 @@ void UUVEditorMode::RegisterActions()
 			FExecuteAction::CreateWeakLambda(Action, [this, Action]() 
 			{
 				// If we're activating from some other selection tool, go ahead and switch to the regular one
-				ActivateDefaultTool();
+				if (!IsDefaultToolActive())
+				{
+					ActivateDefaultTool();
+				}
 
 				Action->ExecuteAction();
 				for (const FUVToolSelection& Selection : SelectionAPI->GetSelections())

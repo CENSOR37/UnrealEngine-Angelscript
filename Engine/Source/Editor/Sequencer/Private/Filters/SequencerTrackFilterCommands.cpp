@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "SequencerTrackFilterCommands.h"
+#include "Filters/SequencerTrackFilterCommands.h"
 #include "Styling/AppStyle.h"
 
 #define LOCTEXT_NAMESPACE "SequencerTrackFilterCommands"
@@ -15,7 +15,10 @@ FSequencerTrackFilterCommands::FSequencerTrackFilterCommands()
 
 void FSequencerTrackFilterCommands::RegisterCommands()
 {
-	UI_COMMAND(ToggleFilterBarVisibility, "Filter Bar Visibility", "Toggle the visibility of the filter bar", EUserInterfaceActionType::ToggleButton, FInputChord(EModifierKey::Control | EModifierKey::Shift, EKeys::F));
+	UI_COMMAND(ToggleFilterBarVisibility, "Filter Bar Visibility", "Toggle the visibility of the filter bar. The filter bar will only be displayed when there are enabled filters", EUserInterfaceActionType::ToggleButton, FInputChord(EModifierKey::Alt, EKeys::F));
+
+	UI_COMMAND(SetToVerticalLayout, "Vertical", "Swap to a vertical layout for the filter bar", EUserInterfaceActionType::RadioButton, FInputChord());
+	UI_COMMAND(SetToHorizontalLayout, "Horizontal", "Swap to a horizontal layout for the filter bar", EUserInterfaceActionType::RadioButton, FInputChord());
 
 	UI_COMMAND(ResetFilters, "Reset Filters", "Reset all enabled filters", EUserInterfaceActionType::Button, FInputChord());
 
@@ -24,7 +27,10 @@ void FSequencerTrackFilterCommands::RegisterCommands()
 	UI_COMMAND(DisableAllFilters, "Remove All Filters", "Disables all filters and removes them from the filter bar", EUserInterfaceActionType::Button, FInputChord());
 
 	UI_COMMAND(ToggleActivateEnabledFilters, "Toggle Active State", "Activates or deactivates all enabled filters", EUserInterfaceActionType::Button, FInputChord());
-	
+
+	UI_COMMAND(ActivateAllFilters, "Activate All Filters", "Activates all enabled filters", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND(DeactivateAllFilters, "Deactivate All Filters", "Deactivates all enabled filters", EUserInterfaceActionType::Button, FInputChord());
+
 	UI_COMMAND(HideSelectedTracks, "Hide Selected Tracks", "Hide all selected tracks", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Alt, EKeys::W));
 	UI_COMMAND(IsolateSelectedTracks, "Isolate Selected Tracks", "Isolate all selected tracks", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Alt, EKeys::Q));
 

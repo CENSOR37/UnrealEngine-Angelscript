@@ -1,12 +1,17 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ChaosClothAsset/ChaosClothAssetEditorModule.h"
+
 #include "ChaosClothAsset/AssetDefinition_ClothAsset.h"
+#include "ChaosClothAsset/ChaosClothAssetThumbnailRenderer.h"
 #include "ChaosClothAsset/ClothAsset.h"
+#include "ChaosClothAsset/ClothComponent.h"
 #include "ChaosClothAsset/ClothDataflowConstructionVisualization.h"
 #include "ChaosClothAsset/ClothDataflowSimulationVisualization.h"
+#include "ChaosClothAsset/ClothSimulationNodeDetailExtender.h"
 #include "ChaosClothAsset/ClothEditorCommands.h"
 #include "ChaosClothAsset/ClothEditorMode.h"
+#include "ChaosClothAsset/ClothEditorOptions.h"
 #include "ChaosClothAsset/ClothEditorStyle.h"
 #include "Modules/ModuleManager.h"
 #include "EditorModeRegistry.h"
@@ -14,12 +19,44 @@
 #include "ContentBrowserMenuContexts.h"
 #include "Dataflow/DataflowEditorModeUILayer.h"
 #include "Dataflow/DataflowEditor.h"
+#include "ComponentAssetBroker.h"
 #include "ToolMenus.h"
 
 #define LOCTEXT_NAMESPACE "ChaosClothAssetEditorModule"
 
 namespace UE::Chaos::ClothAsset
 {
+	struct FClothAssetComponentBroker : public IComponentAssetBroker
+	{
+	public:
+		UClass* GetSupportedAssetClass() override
+		{
+			return UChaosClothAsset::StaticClass();
+		}
+
+		virtual bool AssignAssetToComponent(UActorComponent* InComponent, UObject* InAsset) override
+		{
+			if (UChaosClothComponent* ClothComponent = Cast<UChaosClothComponent>(InComponent))
+			{
+				if (UChaosClothAsset* ClothAsset = Cast<UChaosClothAsset>(InAsset))
+				{
+					ClothComponent->SetAsset(ClothAsset);
+					return true;
+				}
+			}
+			return false;
+		}
+
+		virtual UObject* GetAssetFromComponent(UActorComponent* InComponent) override
+		{
+			if (UChaosClothComponent* ClothComponent = Cast<UChaosClothComponent>(InComponent))
+			{
+				return Cast<UChaosClothAsset>(ClothComponent->GetAsset());
+			}
+			return nullptr;
+		}
+	};
+
 	void FChaosClothAssetEditorModule::RegisterMenus()
 	{
 		// Allows cleanup when module unloads.
@@ -58,6 +95,7 @@ namespace UE::Chaos::ClothAsset
 							AssetsToEdit.Append(Context->LoadSelectedObjects<UObject>());
 
 							UDataflowEditor* const AssetEditor = NewObject<UDataflowEditor>(DataflowEditorSubsystem, NAME_None, RF_Transient);
+							AssetEditor->RegisterToolCategories({"General", "Cloth"});
 
 							// Macke sure the cloth asset has a Dataflow asset
 							UChaosClothAsset* const ClothAsset = CastChecked<UChaosClothAsset>(AssetsToEdit[0]);
@@ -101,18 +139,49 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		Dataflow::FDataflowConstructionVisualizationRegistry::GetInstance().RegisterVisualization(MakeUnique<FClothDataflowConstructionVisualization>());
 		Dataflow::FDataflowSimulationVisualizationRegistry::GetInstance().RegisterVisualization(MakeUnique<FClothDataflowSimulationVisualization>());
+		Dataflow::FDataflowNodeDetailExtensionRegistry::GetInstance().RegisterExtension(MakeUnique<FClothSimulationNodeDetailExtender>());
+
+		if (IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("p.ChaosCloth.EnableDataflowEditor")))	// declared in AssetDefinition_ClothAsset.cpp
+		{
+			if (UChaosClothEditorOptions* const Options = UChaosClothEditorOptions::StaticClass()->GetDefaultObject<UChaosClothEditorOptions>())
+			{
+				Var->Set(Options->bClothAssetsOpenInDataflowEditor);
+
+				OnCVarChangedDelegateHandle = Var->OnChangedDelegate().AddLambda([Options](IConsoleVariable* Variable)
+				{
+					Options->bClothAssetsOpenInDataflowEditor = Variable->GetBool();
+					Options->SaveConfig();
+				});
+			}
+		}
+
+		ClothAssetComponentBroker = MakeShareable(new FClothAssetComponentBroker);
+		FComponentAssetBrokerage::RegisterBroker(ClothAssetComponentBroker, UChaosClothComponent::StaticClass(), true, true);
+
+		UThumbnailManager::Get().RegisterCustomRenderer(UChaosClothAsset::StaticClass(), UChaosClothAssetThumbnailRenderer::StaticClass());
 	}
 
 	void FChaosClothAssetEditorModule::ShutdownModule()
 	{
-		FChaosClothAssetEditorCommands::Unregister();
+		if (UObjectInitialized())
+		{
+			FComponentAssetBrokerage::UnregisterBroker(ClothAssetComponentBroker);
+		}
 
-		FEditorModeRegistry::Get().UnregisterMode(UChaosClothAssetEditorMode::EM_ChaosClothAssetEditorModeId);
+		if (IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("p.ChaosCloth.EnableDataflowEditor")))
+		{
+			Var->OnChangedDelegate().Remove(OnCVarChangedDelegateHandle);
+		}
+
+		Dataflow::FDataflowNodeDetailExtensionRegistry::GetInstance().DeregisterExtension(FClothSimulationNodeDetailExtender::Name);
+		Dataflow::FDataflowConstructionVisualizationRegistry::GetInstance().DeregisterVisualization(FClothDataflowConstructionVisualization::Name);
+		Dataflow::FDataflowSimulationVisualizationRegistry::GetInstance().DeregisterVisualization(FClothDataflowSimulationVisualization::Name);
 
 		UToolMenus::UnRegisterStartupCallback(StartupCallbackDelegateHandle);
 
-		Dataflow::FDataflowConstructionVisualizationRegistry::GetInstance().DeregisterVisualization(FClothDataflowConstructionVisualization::Name);
-		Dataflow::FDataflowSimulationVisualizationRegistry::GetInstance().DeregisterVisualization(FClothDataflowSimulationVisualization::Name);
+		FChaosClothAssetEditorCommands::Unregister();
+
+		FEditorModeRegistry::Get().UnregisterMode(UChaosClothAssetEditorMode::EM_ChaosClothAssetEditorModeId);
 	}
 
 } // namespace UE::Chaos::ClothAsset

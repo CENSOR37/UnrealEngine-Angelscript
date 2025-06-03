@@ -1,5 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#define UBA_IS_DETOURED_INCLUDE 1
+
 #include "UbaDetoursShared.h"
 #include "UbaDetoursFileMappingTable.h"
 #include "UbaDirectoryTable.h"
@@ -42,9 +44,9 @@ namespace uba
 		g_systemRootMem.Create();
 		g_systemTempMem.Create();
 
-		u64 reserveSizeMb = IsWindows ? 192 : 1024; // The sync primitives on linux/macos is much bigger
+		u64 reserveSizeMb = IsWindows ? 256 : 1024; // The sync primitives on linux/macos is much bigger
 		g_memoryBlockMem.Create(reserveSizeMb * 1024 * 1024);
-		g_directoryTableMem.Create(&g_memoryBlock);
+		g_directoryTableMem.Create(g_memoryBlock);
 		g_mappedFileTableMem.Create(g_memoryBlock);
 		g_consoleStringCsMem.Create();
 	}
@@ -52,12 +54,13 @@ namespace uba
 #if UBA_DEBUG_LOG_ENABLED
 	FileHandle g_debugFile = InvalidFileHandle;
 	void WriteDebug(const char* str, u32 strLen);
-	thread_local u64 t_logScopeCount;
 	constexpr const char g_emptyString[] = "                                                     ";
 	constexpr const char* g_emptyStringEnd = ((const char*)g_emptyString) + sizeof_array(g_emptyString) - 1;
 	thread_local StringBuffer<LogBufSize> t_a;
 	thread_local char t_b[LogBufSize];
 	thread_local u32 t_b_size;
+	thread_local u32 t_logScopeCount;
+	Futex g_logScopeLock;
 
 	void GetPrefixExtra(StringBufferBase& out)
 	{
@@ -70,6 +73,12 @@ namespace uba
 		out.Appendf(TC("[%5llu.%03llu]"), s, ms);
 		#endif
 		//out.Appendf(TC("[%7u]"), GetCurrentThreadId());
+	}
+	void FlushDebug()
+	{
+		WriteDebug(t_b, t_b_size);
+		t_b_size = 0;
+		t_b[0] = 0;
 	}
 	void WriteDebugLogWithPrefix(const char* prefix, LogScope& scope, const tchar* command, const tchar* format, ...)
 	{
@@ -86,7 +95,7 @@ namespace uba
 			t_a.Append(format, arg);
 			va_end(arg);
 		}
-		t_a.Append(TC("\n"));
+		t_a.Append(TCV("\n"));
 
 		u32 size__ = t_b_size;
 		StringBuffer<128> extra;
@@ -116,30 +125,34 @@ namespace uba
 			t_a.Append(format, arg);
 			va_end(arg);
 		}
-		t_a.Append(TC("\n"));
+		t_a.Append(TCV("\n"));
 
 		#if PLATFORM_WINDOWS
+		if (t_b_size)
+			FlushDebug();
 		t_b_size = sprintf_s(t_b, LogBufSize, "%S", t_a.data);
-		WriteDebug(t_b, t_b_size);
+		FlushDebug();
 		#else
 		WriteDebug(t_a.data, t_a.count);
 		#endif
 	}
 	LogScope::LogScope()
 	{
-		++t_logScopeCount;
+		if (++t_logScopeCount > 1)
+			return;
+		//g_logScopeLock.Enter(); // Deadlocks in a few places
 	}
 	LogScope::~LogScope()
 	{
-		--t_logScopeCount;
-		if (!t_logScopeCount && t_b_size)
+		if (--t_logScopeCount)
+			return;
+		if (t_b_size)
 			Flush();
+		//g_logScopeLock.Leave();
 	}
 	void LogScope::Flush()
 	{
-		WriteDebug(t_b, t_b_size);
-		t_b_size = 0;
-		t_b[0] = 0;
+		FlushDebug();
 	}
 #endif
 
@@ -155,6 +168,108 @@ namespace uba
 	bool FixPath(StringBufferBase& out, const tchar* path)
 	{
 		return FixPath2(path, g_virtualWorkingDir.data, g_virtualWorkingDir.count, out.data, out.capacity, &out.count);
+	}
+
+	struct VfsEntry { StringView vfs; StringView local; VfsEntry() : vfs(NoInit), local(NoInit) {}; };
+	VfsEntry g_vfsEntries[32];
+	u32 g_vfsEntryCount;
+	u32 g_vfsMatchingLength;
+
+	void PopulateVfs(BinaryReader& vfsReader)
+	{
+		while (vfsReader.GetLeft())
+		{
+			vfsReader.ReadByte(); // Index, unused
+			StringBuffer<> str;
+			vfsReader.ReadString(str);
+			if (!str.count)
+			{
+				vfsReader.SkipString();
+				continue;
+			}
+
+			#if PLATFORM_WINDOWS
+			str.Replace('/', '\\');
+			#endif
+
+			u32 index = g_vfsEntryCount++;
+			UBA_ASSERT(index < sizeof_array(g_vfsEntries));
+			VfsEntry& vfsEntry = g_vfsEntries[index];
+			vfsEntry.vfs = g_memoryBlock.Strdup(str);
+
+			if (index == 0)
+				g_vfsMatchingLength = vfsEntry.vfs.count;
+			else
+			{
+				u32 shortest = Min(g_vfsMatchingLength, vfsEntry.vfs.count);
+				for (u32 i=0; i!=shortest; ++i)
+				{
+					if (g_vfsEntries[0].vfs.data[i] == vfsEntry.vfs.data[i])
+						continue;
+					shortest = i;
+					break;
+				}
+				g_vfsMatchingLength = shortest;
+			}
+			vfsReader.ReadString(str.Clear());
+			vfsEntry.local = g_memoryBlock.Strdup(str);
+		}
+	}
+
+	bool IsVfsEnabled()
+	{
+		return g_vfsEntryCount > 0;
+	}
+
+	bool DevirtualizePath(StringBufferBase& path)
+	{
+		if (!g_vfsEntryCount)
+			return false;
+
+		if (!Equals(path.data, g_vfsEntries[0].vfs.data, Min(path.count, g_vfsMatchingLength), CaseInsensitiveFs))
+			return false;
+
+		// TODO: This is not great, the dirs above the vfs root should be empty except the dir to the roots
+		if (path.count < g_vfsMatchingLength)
+		{
+			path.Clear().Append(g_vfsEntries[0].local);
+			return true;
+		}
+
+		for (u32 i=0, e=g_vfsEntryCount; i!=e; ++i)
+		{
+			VfsEntry& entry = g_vfsEntries[i];
+			if (!path.StartsWith(entry.vfs.data))
+				continue;
+			StringBuffer<MaxPath> temp2(path.data + entry.vfs.count);
+			path.Clear().Append(entry.local).Append(temp2);
+			return true;
+		}
+		return false;
+	}
+
+	bool VirtualizePath(StringBufferBase& path)
+	{
+		if (!g_vfsEntryCount)
+			return false;
+		for (u32 i=0, e=g_vfsEntryCount; i!=e; ++i)
+		{
+			VfsEntry& entry = g_vfsEntries[i];
+			if (path.count < entry.local.count || !path.StartsWith(entry.local.data))
+				continue;
+			StringBuffer<MaxPath> temp2(path.data + entry.local.count);
+			path.Clear().Append(entry.vfs).Append(temp2);
+			return true;
+		}
+		return false;
+	}
+
+	void LogVfsInfo()
+	{
+		for (u32 i=0; i!=g_vfsEntryCount; ++i)
+		{
+			DEBUG_LOG(TC("Vfs: %s -> %s"), g_vfsEntries[i].vfs.data, g_vfsEntries[i].local.data);
+		}
 	}
 
 	const tchar* GetApplicationShortName()
@@ -175,7 +290,7 @@ namespace uba
 			TStrcpy_s(buffer, sizeof_array(buffer), format);
 		va_end(arg);
 		StringBuffer<2048> sb;
-		sb.Append(GetApplicationShortName()).Append(TC(" ERROR: ")).Append(buffer);
+		sb.Append(GetApplicationShortName()).Append(TCV(" ERROR: ")).Append(buffer);
 		Rpc_WriteLog(sb.data, sb.count, true, true);
 
 		#if PLATFORM_WINDOWS // Maybe all platforms should call exit()?
@@ -188,10 +303,8 @@ namespace uba
 	void Rpc_WriteLog(const tchar* text, u64 textCharLength, bool printInSession, bool isError)
 	{
 		DEBUG_LOG(TC("LOG  %.*s"), u32(textCharLength), text); // TODO: Investigate, deadlocks on non-windows
-		TimerScope ts(g_stats.log);
-		SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-		BinaryWriter writer;
-		writer.WriteByte(MessageType_Log);
+		// DEBUG_LOG(TC("LOG [%7u] %.*s"), GetCurrentThreadId(), u32(textCharLength), text);
+		RPC_MESSAGE(Log, log)
 		writer.WriteBool(printInSession);
 		writer.WriteBool(isError);
 		writer.WriteString(text, textCharLength);
@@ -211,6 +324,36 @@ namespace uba
 		}
 		va_end(arg);
 		Rpc_WriteLog(buffer, u32(count), false, false);
+	}
+
+	UBA_NOINLINE void Rpc_ResolveCallstack(StringBufferBase& out, u32 skipCallstackCount, void* context)
+	{
+		u32 tryCount = 0;
+		bool hasLock = false;
+		while (tryCount++ < 5)
+		{
+			hasLock = g_communicationLock.TryEnter();
+			if (hasLock)
+				break;
+			Sleep(100);
+		}
+
+		BinaryWriter writer;
+		writer.WriteByte(MessageType_ResolveCallstack);
+		auto written = (u32*)writer.AllocWrite(4);
+		if (WriteCallstackInfo(writer, skipCallstackCount, context))
+		{
+			*written = u32(writer.GetPosition()) - 5;
+			writer.Flush();
+			BinaryReader reader;
+			reader.ReadString(out);
+		}
+		else
+		{
+			out.Append(TCV("\n   Failed to resolve callstack\n"));
+		}
+		// Note, we leave the lock even though we might not have it because we want to be able to report
+		g_communicationLock.Leave();
 	}
 
 	//TODO: Implement SetConsoleTextAttribute.. clang is using it to color errors
@@ -261,18 +404,19 @@ namespace uba
 
 	const tchar* Shared_GetFileAttributes(FileAttributes& outAttr, const tchar* fileName, bool checkIfDir)
 	{
-		StringBuffer<> fileNameForKey;
+		StringBuffer<MaxPath> fileNameForKey;
 		fileNameForKey.Append(fileName);
+		StringView fileNameView(fileName, fileNameForKey.count);
 		if (CaseInsensitiveFs)
 			fileNameForKey.MakeLower();
 
 		UBA_ASSERT(fileNameForKey.count);
-		CHECK_PATH(fileNameForKey.data);
+		CHECK_PATH(fileNameForKey);
 		StringKey fileNameKey = ToStringKey(fileNameForKey);
 
 		memset(&outAttr.data, 0, sizeof(outAttr.data));
 
-		bool keepInMemory = KeepInMemory(StringView(fileName, fileNameForKey.count));
+		bool keepInMemory = KeepInMemory(fileNameView, false);
 		if (keepInMemory)
 		{
 			SCOPED_READ_LOCK(g_mappedFileTable.m_lookupLock, lock);
@@ -375,6 +519,31 @@ namespace uba
 
 					if (info.attributes)
 					{
+						u64 fileSize = info.size;
+
+						// Could be compressed and then directory table size is wrong
+						if (CouldBeCompressedFile(fileNameView))
+						{
+							SCOPED_READ_LOCK(g_mappedFileTable.m_lookupLock, lock);
+							auto findIt = g_mappedFileTable.m_lookup.find(fileNameKey);
+							if (findIt == g_mappedFileTable.m_lookup.end())
+							{
+								// If file is output file we accept wrong size because size is not supposed to be used anyway.
+								// We don't want to trigger unnecessary download/decompress of file
+								if (!g_rules->IsOutputFile(fileNameView))
+								{
+									StringBuffer<> temp;
+									u32 closeId;
+									Rpc_CreateFileW(fileNameView, fileNameKey, AccessFlag_Read, temp.data, temp.capacity, fileSize, closeId, false);
+								}
+							}
+							else
+							{
+								UBA_ASSERT(!findIt->second.deleted);
+								fileSize = findIt->second.size;
+							}
+						}
+
 						outAttr.useCache = true;
 						outAttr.exists = true;
 						outAttr.lastError = ErrorSuccess;
@@ -384,7 +553,7 @@ namespace uba
 						outAttr.volumeSerial = info.volumeSerial;
 
 #if PLATFORM_WINDOWS
-						LARGE_INTEGER li = ToLargeInteger(info.size);
+						LARGE_INTEGER li = ToLargeInteger(fileSize);
 						outAttr.data.dwFileAttributes = info.attributes;
 						outAttr.data.nFileSizeLow = li.LowPart;
 						outAttr.data.nFileSizeHigh = li.HighPart;
@@ -396,7 +565,7 @@ namespace uba
 						outAttr.data.st_mode = (mode_t)info.attributes;
 						outAttr.data.st_dev = info.volumeSerial;
 						outAttr.data.st_ino = info.fileIndex;
-						outAttr.data.st_size = info.size;
+						outAttr.data.st_size = fileSize;
 #endif
 					}
 					else

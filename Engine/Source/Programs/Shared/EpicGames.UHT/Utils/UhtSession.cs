@@ -7,6 +7,7 @@ using System.IO.Enumeration;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.Core;
@@ -45,6 +46,71 @@ namespace EpicGames.UHT.Utils
 		/// Data of the source file
 		/// </summary>
 		public StringView Data { get; set; }
+	}
+
+	/// <summary>
+	/// A structure that represents an engine version.
+	/// </summary>
+	public struct EngineVersion
+	{
+		/// <summary>
+		/// The major engine version.
+		/// </summary>
+		public int MajorVersion { get; set; } = 0;
+		/// <summary>
+		/// The minor engine version.
+		/// </summary>
+		public int MinorVersion { get; set; } = 0;
+		/// <summary>
+		/// The patch engine version.
+		/// </summary>
+		public int PatchVersion { get; set; } = 0;
+
+		/// <summary>
+		/// Build a default engine version (0.0.0).
+		/// </summary>
+		public EngineVersion() { }
+
+		/// <summary>
+		/// Build a new engine version with the given numbers.
+		/// </summary>
+		public EngineVersion(int major, int minor, int patch)
+		{
+			MajorVersion = major;
+			MinorVersion = minor;
+			PatchVersion = patch;
+		}
+
+		/// <summary>
+		/// Compares this engine version to another one.
+		/// </summary>
+		/// <param name="other">The other engine version</param>
+		/// <returns>Returns -1 if this version is less than the other, 1 if it is greater than the other, and 0 if they're equal</returns>
+		public int CompareTo(EngineVersion other)
+		{
+			if (MajorVersion != other.MajorVersion)
+			{
+				return MajorVersion.CompareTo(other.MajorVersion);
+			}
+			if (MinorVersion != other.MinorVersion)
+			{
+				return MinorVersion.CompareTo(other.MinorVersion);
+			}
+			if (PatchVersion != other.PatchVersion)
+			{
+				return PatchVersion.CompareTo(other.PatchVersion);
+			}
+			return 0;
+		}
+
+		/// <summary>
+		/// Generates a string representation of the engine version.
+		/// </summary>
+		/// <returns></returns>
+		public override string ToString()
+		{
+			return String.Format("{0}.{1}.{2}", MajorVersion, MinorVersion, PatchVersion);
+		}
 	}
 
 	/// <summary>
@@ -242,6 +308,50 @@ namespace EpicGames.UHT.Utils
 			ExternalDependencies.Add(filePath);
 		}
 
+		/// <inheritdoc/>
+		public string GetModuleShortestIncludePath(UhtModule moduleObj, string filePath)
+		{
+			return GetShortestIncludePath(moduleObj.Module, filePath);
+		}
+
+		/// <inheritdoc/>
+		public string GetPluginShortestIncludePath(string filePath)
+		{
+			if (PluginModule == null)
+			{
+				throw new UhtIceException("Made a request for the plugin's shortest include path but there is no plugin");
+			}
+			return GetShortestIncludePath(PluginModule, filePath);
+		}
+
+		public string GetShortestIncludePath(UHTManifest.Module moduleObj, string filePath)
+		{
+			string? relativePath = null;
+			foreach (string includePath in moduleObj.IncludePaths)
+			{
+				if (filePath.StartsWith(includePath, StringComparison.Ordinal))
+				{
+					if (relativePath == null || (includePath.Length - filePath.Length - 1) < relativePath.Length)
+					{
+						relativePath = filePath.Substring(includePath.Length + 1);
+					}
+				}
+			}
+
+			// This will create a "../" path which is not great
+			if (relativePath == null)
+			{
+				string? includePath = moduleObj.IncludePaths.Find(includePath => includePath.StartsWith(moduleObj.BaseDirectory, StringComparison.Ordinal));
+				if (includePath == null)
+				{
+					Session.Logger.LogWarning("There are no include paths in module {ModuleName} for {FileName}. It will be included by a \"../\" path external to the module.", moduleObj.Name, filePath);
+					includePath = moduleObj.IncludePaths.FirstOrDefault(".");
+				}
+				relativePath = Path.GetRelativePath(includePath!, filePath);
+			}
+			return relativePath!.Replace("\\", "/", StringComparison.Ordinal);
+		}
+
 		private string MakePath(UHTManifest.Module module, string fileName, string suffix)
 		{
 			if (PluginModule != null)
@@ -367,12 +477,15 @@ namespace EpicGames.UHT.Utils
 			// Invoke the exported via the delegate
 			Exporter.Delegate(this);
 
+			// These outputs are used to cull old outputs from the directories
+			Dictionary<string, HashSet<string>> outputsByDirectory = new(
+				Session.Modules.Where(x => x.Module.SaveExportedHeaders).Select(x => new KeyValuePair<string, HashSet<string>>(x.Module.OutputDirectory, new HashSet<string>(StringComparer.OrdinalIgnoreCase))),
+				StringComparer.OrdinalIgnoreCase
+			);
+
 			// If outputs were exported
 			if (Outputs.Count > 0)
 			{
-
-				// These outputs are used to cull old outputs from the directories
-				Dictionary<string, HashSet<string>> outputsByDirectory = new(StringComparer.OrdinalIgnoreCase);
 				List<UhtExportFactory.Output> saves = new();
 
 				// Collect information about the outputs
@@ -413,24 +526,24 @@ namespace EpicGames.UHT.Utils
 						RenameSource(output);
 					}
 				}
+			}
 
-				// Perform the culling of the output directories
-				if (Session.CullOutput && !Session.NoOutput &&
-					(Exporter.CppFilters != null || Exporter.HeaderFilters != null || Exporter.OtherFilters != null))
+			// Perform the culling of the output directories
+			if (Session.CullOutput && !Session.NoOutput &&
+				(Exporter.CppFilters != null || Exporter.HeaderFilters != null || Exporter.OtherFilters != null))
+			{
+				if (Session.GoWide)
 				{
-					if (Session.GoWide)
+					Parallel.ForEach(outputsByDirectory, (KeyValuePair<string, HashSet<string>> kvp) =>
 					{
-						Parallel.ForEach(outputsByDirectory, (KeyValuePair<string, HashSet<string>> kvp) =>
-						{
-							CullOutputDirectory(kvp.Key, kvp.Value);
-						});
-					}
-					else
+						CullOutputDirectory(kvp.Key, kvp.Value);
+					});
+				}
+				else
+				{
+					foreach (KeyValuePair<string, HashSet<string>> kvp in outputsByDirectory)
 					{
-						foreach (KeyValuePair<string, HashSet<string>> kvp in outputsByDirectory)
-						{
-							CullOutputDirectory(kvp.Key, kvp.Value);
-						}
+						CullOutputDirectory(kvp.Key, kvp.Value);
 					}
 				}
 			}
@@ -520,7 +633,7 @@ namespace EpicGames.UHT.Utils
 	/// <summary>
 	/// Session object that represents a UHT run
 	/// </summary>
-	public class UhtSession : IUhtMessageSite, IUhtMessageSession
+	public partial class UhtSession : IUhtMessageSite, IUhtMessageSession
 	{
 
 		/// <summary>
@@ -700,6 +813,11 @@ namespace EpicGames.UHT.Utils
 		public IReadOnlyDictionary<string, UhtHeaderFile> HeaderFileDictionary => _headerFileDictionary;
 
 		/// <summary>
+		/// Gets the version of the engine this session belongs to.
+		/// </summary>
+		public EngineVersion EngineVersion => _engineVersion.Value;
+
+		/// <summary>
 		/// After headers are parsed, returns the UObject class.
 		/// </summary>
 		public UhtClass UObject
@@ -783,10 +901,17 @@ namespace EpicGames.UHT.Utils
 		/// </summary>
 		public UhtScriptStruct? FStateTreePropertyRef { get; set; } = null;
 
+		/// <summary>
+		/// After headers are parsed, returns the EVerseNativeCallResult enumeration.
+		/// There is no requirement for EVerseNativeCallResult to be defined. May be null.
+		/// </summary>
+		public UhtEnum? EVerseNativeCallResult { get; set; } = null;
+
 		private readonly List<UhtModule> _modules = new();
 		private readonly List<UhtHeaderFile> _headerFiles = new();
 		private readonly List<UhtHeaderFile> _sortedHeaderFiles = new();
 		private readonly Dictionary<string, UhtHeaderFile> _headerFileDictionary = new(StringComparer.OrdinalIgnoreCase);
+		private readonly Lazy<EngineVersion> _engineVersion;
 		private long _errorCount = 0;
 		private long _warningCount = 0;
 		private readonly List<UhtMessage> _messages = new();
@@ -839,6 +964,8 @@ namespace EpicGames.UHT.Utils
 		public UhtSession(ILogger logger)
 		{
 			Logger = logger;
+
+			_engineVersion = new Lazy<EngineVersion>(() => LoadEngineVersion(), true);
 		}
 
 		/// <summary>
@@ -999,7 +1126,8 @@ namespace EpicGames.UHT.Utils
 		/// Run UHT on the given manifest.  Use the bHasError property to see if process was successful.
 		/// </summary>
 		/// <param name="manifestFilePath">Path to the manifest file</param>
-		public void Run(string manifestFilePath)
+		/// <param name="arguments">Any command line arguments</param>
+		public void Run(string manifestFilePath, CommandLineArguments? arguments = null)
 		{
 			if (FileManager == null)
 			{
@@ -1071,6 +1199,22 @@ namespace EpicGames.UHT.Utils
 			}
 
 			StepReadManifestFile(manifestFilePath);
+
+			if (arguments != null)
+			{
+				foreach (UhtExporter Exporter in ExporterTable)
+				{
+					if (arguments.HasOption($"-{Exporter.Name}"))
+					{
+						SetExporterStatus(Exporter.Name, true);
+					}
+					else if (arguments.HasOption($"-no{Exporter.Name}"))
+					{
+						SetExporterStatus(Exporter.Name, false);
+					}
+				}
+			}
+
 			StepPrepareModules();
 			StepPrepareHeaders();
 			StepParseHeaders();
@@ -1848,19 +1992,67 @@ namespace EpicGames.UHT.Utils
 			}
 		}
 
-		private UhtHeaderFileParser? ParseHeaderFile(UhtHeaderFile headerFile)
+		[GeneratedRegex(@"^\#define\s+ENGINE_(?<Name>[A-Z]+)_VERSION\s+(?<Number>\d+)\s*$")]
+		private static partial Regex GetEngineVersionFragmentRegex();
+
+		private EngineVersion LoadEngineVersion()
 		{
-			UhtHeaderFileParser? parser = null;
+			if (EngineDirectory == null)
+			{
+				throw new UhtException("Can't parse engine version without an engine directory");
+			}
+
+			string versionHeader = Path.Combine(EngineDirectory, "Source", "Runtime", "Launch", "Resources", "Version.h");
+			Log.Logger.LogDebug("Reading engine version from file: {VersionHeader}", versionHeader);
+			string[] lines;
 			try
 			{
-				headerFile.Read();
-				parser = UhtHeaderFileParser.Parse(headerFile);
+				lines = File.ReadAllLines(versionHeader);
 			}
-			catch (Exception e)
+			catch (Exception ex)
 			{
-				HandleException(headerFile.MessageSource, e);
+				throw new UhtException(String.Format("Error reading engine version header '{0}': {1}", versionHeader, ex));
 			}
-			return parser;
+
+			EngineVersion loadedVersion = new EngineVersion();
+			bool gotMajor = false, gotMinor = false, gotPatch = false;
+			Regex versionRegex = GetEngineVersionFragmentRegex();
+			foreach (string line in lines)
+			{
+				Match match = versionRegex.Match(line);
+				if (match.Success)
+				{
+					int matchNumber = Int32.Parse(match.Groups["Number"].Value);
+					switch (match.Groups["Name"].Value)
+					{
+						case "MAJOR":
+							loadedVersion.MajorVersion = matchNumber;
+							gotMajor = true;
+							break;
+						case "MINOR":
+							loadedVersion.MinorVersion = matchNumber;
+							gotMinor = true;
+							break;
+						case "PATCH":
+							loadedVersion.PatchVersion = matchNumber;
+							gotPatch = true;
+							break;
+					}
+
+					if (gotMajor && gotMinor && gotPatch)
+					{
+						break;
+					}
+				}
+			}
+
+			if (!gotMajor || !gotMinor || !gotPatch)
+			{
+				throw new UhtException(String.Format("Got incomplete engine version {0}", loadedVersion));
+			}
+
+			Log.Logger.LogDebug("Got engine version {EngineVersion}", loadedVersion);
+			return loadedVersion;
 		}
 
 		#region Run steps
@@ -1964,6 +2156,7 @@ namespace EpicGames.UHT.Utils
 				_uclass = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UClass");
 				_uinterface = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "UInterface");
 				_iinterface = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "IInterface");
+				EVerseNativeCallResult = (UhtEnum?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Enum, "EVerseNativeCallResult");
 				AActor = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "AActor");
 				INotifyFieldValueChanged = (UhtClass?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, "INotifyFieldValueChanged");
 				FInstancedStruct = (UhtScriptStruct?)FindType(null, UhtFindOptions.SourceName | UhtFindOptions.ScriptStruct, "FInstancedStruct");
@@ -2253,6 +2446,13 @@ namespace EpicGames.UHT.Utils
 					{
 						TopologicalStructVisit(states, baseStruct, structStack);
 					}
+					if (visit is UhtClass classObj)
+					{
+						foreach (UhtStruct verseInterface in classObj.VerseInterfaces)
+						{
+							TopologicalStructVisit(states, verseInterface, structStack);
+						}
+					}
 					TopologicalStructVisitChildren(states, visit, structStack);
 					states[visit.ObjectTypeIndex] = TopologicalState.Permanent;
 					break;
@@ -2496,13 +2696,25 @@ namespace EpicGames.UHT.Utils
 				{
 					using StreamWriter output = new(Manifest!.ExternalDependenciesFile);
 					foreach (string dep in externalDependencies)
-					{
+					{ 
 						output.WriteLine(dep);
 					}
 				}
 			});
 
 			Logger.LogInformation("Total of {NumFiles} written", totalWrittenFiles);
+		}
+		#endregion
+
+		#region Other helper methods
+		/// <summary>
+		/// Test to see if the given property is an incomplete return type
+		/// </summary>
+		/// <param name="property"></param>
+		/// <returns></returns>
+		public bool IsIncompleteReturn(UhtProperty? property)
+		{
+			return property is UhtEnumProperty enumProperty && enumProperty.Enum == EVerseNativeCallResult;
 		}
 		#endregion
 	}

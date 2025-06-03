@@ -8,11 +8,12 @@
 
 #include "VulkanConfiguration.h"
 #include "VulkanBarriers.h"
+#include "VulkanCommandBuffer.h"
 
+class FVulkanDynamicRHI;
 class FVulkanDevice;
-class FVulkanCmdBuffer;
-class FVulkanCommandListContext;
-class FVulkanLayoutManager;
+class FVulkanPayload;
+class FVulkanTiming;
 
 namespace VulkanRHI
 {
@@ -20,73 +21,125 @@ namespace VulkanRHI
 	class FSemaphore;
 }
 
+enum class EVulkanQueueType : uint8
+{
+	Graphics = 0,
+	AsyncCompute,
+	Transfer,
+
+	Count,
+};
+
+struct FBinarySemaphoreSignalInfo
+{
+	uint64 TimelineValue;
+	EVulkanQueueType QueueType;
+};
+
 class FVulkanQueue
 {
 public:
-	FVulkanQueue(FVulkanDevice* InDevice, uint32 InFamilyIndex);
+	FVulkanQueue(FVulkanDevice& InDevice, uint32 InFamilyIndex, EVulkanQueueType InQueueType);
 	~FVulkanQueue();
 
-	inline uint32 GetFamilyIndex() const
+	EVulkanQueueType GetQueueType()
+	{
+		return QueueType;
+	}
+
+	uint32 GetFamilyIndex() const
 	{
 		return FamilyIndex;
 	}
 
-	inline uint32 GetQueueIndex() const
+	uint32 GetQueueIndex() const
 	{
 		return QueueIndex;
 	}
 
-	void Submit(FVulkanCmdBuffer* CmdBuffer, uint32 NumSignalSemaphores = 0, VkSemaphore* SignalSemaphores = nullptr);
-
-	inline void Submit(FVulkanCmdBuffer* CmdBuffer, VkSemaphore SignalSemaphore)
-	{
-		Submit(CmdBuffer, 1, &SignalSemaphore);
-	}
-
-	inline VkQueue GetHandle() const
+	VkQueue GetHandle() const
 	{
 		return Queue;
 	}
 
-	inline void GetLastSubmittedInfo(FVulkanCmdBuffer*& OutCmdBuffer, uint64& OutFenceCounter) const
-	{
-		FScopeLock ScopeLock(&CS);
-		OutCmdBuffer = LastSubmittedCmdBuffer;
-		OutFenceCounter = LastSubmittedCmdBufferFenceCounter;
-	}
+	FVulkanCommandBufferPool* AcquireCommandBufferPool(EVulkanCommandBufferType CommandBufferType);
+	void ReleaseCommandBufferPool(FVulkanCommandBufferPool* CommandBufferPool);
 
-	inline uint64 GetSubmitCount() const
-	{
-		return SubmitCounter;
-	}
-
-	inline VkPipelineStageFlags GetSupportedStageBits() const
+	VkPipelineStageFlags GetSupportedStageBits() const
 	{
 		return SupportedStages;
 	}
 
-	inline FVulkanLayoutManager& GetLayoutManager()
+	VkAccessFlags GetSupportedAccessFlags() const
 	{
-		return LayoutManager;
+		return SupportedAccess;
 	}
 
-	void NotifyDeletedImage(VkImage Image);
+	const VulkanRHI::FSemaphore* GetTimelineSemaphore() const
+	{
+		return TimelineSempahore;
+	}
 
+	uint64 GetLastSubmittedTimelineSemaphoreValue() const
+	{
+		return NextTimelineSemaphoreValue - 1;
+	}
+
+	uint64 GetCompletedTimelineSemaphoreValue() const
+	{
+		return CompletedTimelineSemaphoreValue;
+	}
+
+	void EnqueuePayload(FVulkanPayload* InPayload)
+	{
+		PendingSubmission.Enqueue(InPayload);
+	}
+
+	int32 SubmitQueuedPayloads(TMap<VkSemaphore, FBinarySemaphoreSignalInfo>& SignaledSemas);
+	int32 ProcessInterruptQueue(uint64 Timeout);
+
+#if RHI_NEW_GPU_PROFILER
+	UE::RHI::GPUProfiler::FQueue GetProfilerQueue() const;
+#endif
+	
 private:
+	void SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkSemaphore, FBinarySemaphoreSignalInfo>& InOutSignaledSemas);
+	void Submit(TArrayView<VkSubmitInfo> InSubmitInfos, VulkanRHI::FFence* Fence);
+
+	// Used by submission pipe which holds the proper locks to access this queue
+	FVulkanPayload* GetNextInterruptPayload()
+	{
+		FVulkanPayload* Payload = nullptr;
+		PendingInterrupt.Peek(Payload);
+		return Payload;
+	}
+	friend FVulkanDynamicRHI;
+
 	VkQueue Queue;
 	uint32 FamilyIndex;
 	uint32 QueueIndex;
-	FVulkanDevice* Device;
+	EVulkanQueueType QueueType;
+	FVulkanDevice& Device;
 
-	mutable FCriticalSection CS;
-	FVulkanCmdBuffer* LastSubmittedCmdBuffer;
-	uint64 LastSubmittedCmdBufferFenceCounter;
+	FCriticalSection CommandBufferPoolCS;
+	TStaticArray<TArray<FVulkanCommandBufferPool*>, (int32)EVulkanCommandBufferType::Count> CommandBufferPools;
+
+	const bool bUseTimelineSemaphores;
+	VulkanRHI::FSemaphore* TimelineSempahore = nullptr;
+	uint64 NextTimelineSemaphoreValue = 1;
+	uint64 CompletedTimelineSemaphoreValue = 0;
+
 	uint64 SubmitCounter;
-	VkPipelineStageFlags SupportedStages;
+	VkPipelineStageFlags SupportedStages = VK_PIPELINE_STAGE_NONE;
+	VkAccessFlags SupportedAccess = VK_ACCESS_NONE;
 
-	// Last known layouts submitted on this queue, used for defrag
-	FVulkanLayoutManager LayoutManager;
+	TQueue<FVulkanPayload*, EQueueMode::Mpsc> PendingSubmission;
+	TQueue<FVulkanPayload*, EQueueMode::Spsc> PendingInterrupt;
 
-	void UpdateLastSubmittedCommandBuffer(FVulkanCmdBuffer* CmdBuffer);
+#if RHI_NEW_GPU_PROFILER
+	// The active timing struct on this queue. Updated / accessed by the interrupt thread.
+	FVulkanTiming* Timing = nullptr;
+#endif
+
 	void FillSupportedStageBits();
 };

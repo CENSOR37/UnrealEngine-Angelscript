@@ -114,10 +114,12 @@ void FChangelistService::FindInitialChangelistsAsync()
 
 				// Fire & Forget updating all CLs
 				TSharedRef<FUpdatePendingChangelistsStatus> UpdatePendingChangelistsOperation = ISourceControlOperation::Create<FUpdatePendingChangelistsStatus>();
+				ActiveP4Operations.Add(UpdatePendingChangelistsOperation);
 				UpdatePendingChangelistsOperation->SetUpdateFilesStates(true);
 				UpdatePendingChangelistsOperation->SetUpdateShelvedFilesStates(true);
 				UpdatePendingChangelistsOperation->SetUpdateAllChangelists(true);
-				CachedSCCProvider->Execute(UpdatePendingChangelistsOperation, EConcurrency::Asynchronous);
+				CachedSCCProvider->Execute(UpdatePendingChangelistsOperation, EConcurrency::Asynchronous, FSourceControlOperationComplete::CreateLambda(
+				[this, UpdatePendingChangelistsOperation](const FSourceControlOperationRef& Operation, ECommandResult::Type Result) { ActiveP4Operations.Remove(UpdatePendingChangelistsOperation); }));
 			}
 			else
 			{
@@ -186,6 +188,7 @@ void FChangelistService::FetchChangelistCallback(const FSourceControlOperationRe
 		}
 		else
 		{
+			ChangelistState = CachedSCCProvider->GetState(ChangelistPtr.ToSharedRef(), EStateCacheUsage::Use);
 			RehydrateDataFromP4State();
 		}
 	}
@@ -256,7 +259,7 @@ void FChangelistService::RehydrateDataFromP4State()
 		CLDescription = ChangelistState->GetDescriptionText().ToString();
 	}
 
-	if(ChangelistState->GetFilesStatesNum() != FilesInCL.Num())
+	if(ChangelistState->GetFilesStates() != FilesInCL)
 	{
 		ChangeType |= ETaskArea::LocalFiles;
 		FilesInCL = ChangelistState->GetFilesStates();
@@ -265,7 +268,25 @@ void FChangelistService::RehydrateDataFromP4State()
 		PrintFilesAndShelvedFiles();
 	}
 
-	if(ChangelistState->GetShelvedFilesStatesNum() != ShelvedFilesInCL.Num())
+	const TArray<FSourceControlStateRef> P4Shelf = ChangelistState->GetShelvedFilesStates();
+	bool bNewShelf = false;
+	if (P4Shelf.Num() == ShelvedFilesInCL.Num())
+	{
+		for (size_t i = 0; i < P4Shelf.Num(); ++i)
+		{
+			if (!P4Shelf[i]->GetFilename().Equals(ShelvedFilesInCL[i]->GetFilename(), ESearchCase::IgnoreCase))
+			{
+				bNewShelf = true;
+				break;
+			}
+		}
+	}
+	else
+	{
+		bNewShelf = true;
+	}
+
+	if(bNewShelf)
 	{
 		ChangeType |= ETaskArea::ShelvedFiles;
 		ShelvedFilesInCL = ChangelistState->GetShelvedFilesStates();
@@ -334,7 +355,6 @@ void FChangelistService::Submit(const FString& InDescriptionAddendum, const FSou
 			{
 				TSharedRef<FCheckIn> CheckIn = StaticCastSharedRef<FCheckIn>(Operation);
 				UE_LOG(LogSubmitToolP4, Log, TEXT("Submit operation succeeded: %s"), *CheckIn->GetSuccessMessage().ToString());
-
 				FTelemetryService::Get()->SubmitSucceeded();
 			}
 			else if(Result == ECommandResult::Cancelled)
@@ -484,7 +504,7 @@ void FChangelistService::CancelP4Operations(FName OperationName)
 {
 	for(const TSharedRef<ISourceControlOperation>& Operation : ActiveP4Operations)
 	{
-		if(OperationName == FName() || Operation->GetName().IsEqual(OperationName, ENameCase::IgnoreCase))
+		if(OperationName.IsNone() || Operation->GetName().IsEqual(OperationName, ENameCase::IgnoreCase))
 		{
 			if(CachedSCCProvider->CanCancelOperation(Operation))
 			{
@@ -628,7 +648,7 @@ void FChangelistService::PrintFilesAndShelvedFiles()
 		UE_LOG(LogSubmitToolP4Debug, Log, TEXT("Files in CL:"));
 		for(const FSourceControlStateRef& File : FilesInCL)
 		{
-			UE_LOG(LogSubmitToolP4Debug, Log, TEXT("\n%s"), *File->GetFilename());
+			UE_LOG(LogSubmitToolP4Debug, Log, TEXT("\t%s"), *File->GetFilename());
 		}
 	}
 
@@ -637,7 +657,7 @@ void FChangelistService::PrintFilesAndShelvedFiles()
 		UE_LOG(LogSubmitToolP4Debug, Log, TEXT("Shelved Files in CL:"));
 		for(const FSourceControlStateRef& File : ShelvedFilesInCL)
 		{
-			UE_LOG(LogSubmitToolP4Debug, Log, TEXT("\n%s"), *File->GetFilename());
+			UE_LOG(LogSubmitToolP4Debug, Log, TEXT("\t%s"), *File->GetFilename());
 		}
 	}
 }
@@ -647,6 +667,7 @@ const TArray<FString>& FChangelistService::GetFilesDepotPaths(bool bForce)
 	FScopeLock Lock(&Mutex);
 	if(bForce || (FilesDepotPaths.IsEmpty() && !FilesInCL.IsEmpty()))
 	{
+		FilesDepotPaths.Reset();
 		UE::Tasks::TTask<bool> OpenedTask = SourceControlService->RunCommand(TEXT("opened"), { "-c", CLID }, FOnSCCCommandComplete::CreateLambda(
 			[this](bool bSuccess, const FSCCRecordSet& InResultValues, const FSourceControlResultInfo& InResultsInfo)
 			{
@@ -690,6 +711,7 @@ const TArray<FString>& FChangelistService::GetShelvedFilesDepotPaths(bool bForce
 	FScopeLock Lock(&Mutex);
 	if(bForce || (ShelvedFilesDepotPaths.IsEmpty() && !ShelvedFilesInCL.IsEmpty()))
 	{
+		ShelvedFilesDepotPaths.Reset();
 		UE::Tasks::TTask<bool> DescribeTask = SourceControlService->RunCommand(TEXT("describe"), { "-S", CLID }, FOnSCCCommandComplete::CreateLambda(
 			[this](bool bSuccess, const FSCCRecordSet& InResultValues, const FSourceControlResultInfo& InResultsInfo)
 			{

@@ -11,6 +11,7 @@
 
 #include "Iris/DataStream/DataStreamDefinitions.h"
 #include "Iris/DataStream/DataStreamManager.h"
+#include "Iris/ReplicationSystem/NetTokenStore.h"
 #include "Iris/ReplicationSystem/NetTokenDataStream.h"
 #include "Iris/ReplicationSystem/ReplicationDataStream.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
@@ -37,7 +38,15 @@ public:
 
 	void StoreDataStreamDefinitions();
 	void RestoreDataStreamDefinitions();
-	void AddDataStreamDefinition(const TCHAR* StreamName, const TCHAR* ClassPath, bool bValid = true);
+	struct FAddDataStreamDefinitionParams
+	{
+		bool bAutoCreate = false;
+		bool bDynamicCreate = false;
+		bool bValid = true;
+	};
+
+	void AddDataStreamDefinition(const TCHAR* StreamName, const TCHAR* ClassPath, const FAddDataStreamDefinitionParams& Params);
+	void AddDataStreamDefinition(const TCHAR* StreamName, const TCHAR* ClassPath) { AddDataStreamDefinition(StreamName, ClassPath, FAddDataStreamDefinitionParams()); }
 	void FixupDefinitions() { DataStreamDefinitions->FixupDefinitions(); }
 
 protected:
@@ -45,6 +54,20 @@ protected:
 	TArray<FDataStreamDefinition>* CurrentDataStreamDefinitions;
 	TArray<FDataStreamDefinition> PreviousDataStreamDefinitions;
 	bool* PointerToFixupComplete;
+};
+
+class FNetTokenDataStoreTestUtil
+{
+public:
+	void SetUp();
+	void TearDown();
+	void StoreNetTokenStoreConfig();
+	void RestoreNetTokenStoreConfig();
+	void AddNetTokenStoreTypeIdPair(FString StoreTypeName, uint32 TypeID);
+
+private:
+	UNetTokenTypeIdConfig* NetTokenTypeIdConfig = nullptr;
+	TArray<FNetTokenStoreTypeIdPair> OriginalReservedTypeIds;
 };
 
 // Implements everything we need to drive the replication system to test the system
@@ -66,9 +89,6 @@ public:
 	struct FConnectionInfo
 	{
 		UDataStreamManager* DataStreamManager = nullptr;
-		UReplicationDataStream* ReplicationDataStream = nullptr;
-		UNetTokenDataStream* NetTokenDataStream = nullptr;
-		FNetTokenStoreState* RemoteNetTokenStoreState = nullptr;
 		TResizableCircularQueue<const FDataStreamRecord*> WriteRecords;
 		TResizableCircularQueue<FPacketData> WrittenPackets;
 		uint32 ConnectionId = 0;
@@ -132,23 +152,30 @@ public:
 	UTestReplicatedIrisObject* CreateObject(uint32 NumComponents, uint32 NumIrisComponents);
 	UTestReplicatedIrisObject* CreateSubObject(FNetRefHandle Owner, uint32 NumComponents, uint32 NumIrisComponents);
 	UTestReplicatedIrisObject* CreateObject(const UTestReplicatedIrisObject::FComponents& Components = UTestReplicatedIrisObject::FComponents());
-	UTestReplicatedIrisObject* CreateSubObject(FNetRefHandle Owner, const UTestReplicatedIrisObject::FComponents& Components);
+	UTestReplicatedIrisObject* CreateSubObject(FNetRefHandle Owner, const UTestReplicatedIrisObject::FComponents& Components = UTestReplicatedIrisObject::FComponents());
 	UTestReplicatedIrisObject* CreateObjectWithDynamicState(uint32 NumComponents, uint32 NumIrisComponents, uint32 NumDynamicStateComponents);
 
 	void DestroyObject(UReplicatedTestObject*, EEndReplicationFlags EndReplicationFlags = EEndReplicationFlags::Destroy);
+
+	// Returns true if the NetRefHandle can still be resolved to an object.
+	bool IsResolvableNetRefHandle(FNetRefHandle RefHandle);
+
+	// Returns true if the NetRefHandleManager considers the NetRefHandle valid.
+	bool IsValidNetRefHandle(FNetRefHandle RefHandle);
 
 	// Connection
 	uint32 AddConnection();
 	void RemoveConnection(uint32 ConnectionId);
 
 	// System Update
-	void PreSendUpdate(const UReplicationSystem::FSendUpdateParams& Params);
-	void PreSendUpdate();
-	void PostSendUpdate();
+	void NetUpdate();
+	void TickPostReceive();
 
 	// Update methods for server connections
 	bool SendUpdate(uint32 ConnectionId, const TCHAR* Desc = nullptr);
 	bool SendUpdate(const TCHAR* Desc = nullptr) { return SendUpdate(1, Desc); }
+
+	void PostSendUpdate();
 
 	void DeliverTo(FReplicationSystemTestNode& Dest, uint32 LocalConnectionId, uint32 RemoteConnectionId, bool bDeliver);
 	void RecvUpdate(uint32 ConnectionId, FNetSerializationContext& Context);
@@ -168,12 +195,13 @@ public:
 
 public:
 	TUniquePtr<UE::Net::FNetTokenStore> NetTokenStore;
-	UReplicationSystem* ReplicationSystem;
-	UReplicatedTestObjectBridge* ReplicationBridge;
+	UReplicationSystem* ReplicationSystem = nullptr;
+	UReplicatedTestObjectBridge* ReplicationBridge = nullptr;
 	TArray<TStrongObjectPtr<UObject>> CreatedObjects;
 	EReplicationSystemSendPass CurrentSendPass = EReplicationSystemSendPass::Invalid;
 
 private:
+	FNetTokenDataStoreTestUtil NetTokenDataStoreUtil;
 	TArray<FConnectionInfo> Connections;
 	uint32 PacketId = 0U;
 };
@@ -185,7 +213,7 @@ public:
 	explicit FReplicationSystemTestClient(FReplicationSystemTestNode::EDelaySetup Delay) : FReplicationSystemTestNode(Delay) {}
 
 	// Tick and send packets to the server
-	bool UpdateAndSend(class FReplicationSystemTestServer* Server, bool bDeliver = true);
+	bool UpdateAndSend(class FReplicationSystemTestServer* Server, bool bDeliver = true, const TCHAR* Desc = nullptr);
 
 	uint32 ConnectionIdOnServer;
 	uint32 LocalConnectionId;
@@ -207,7 +235,7 @@ public:
 	void DeliverTo(FReplicationSystemTestClient* Client, bool bDeliver);
 
 	// Tick and send packets to one or all clients
-	bool UpdateAndSend(const TArrayView<FReplicationSystemTestClient*const>& Clients, bool bDeliver=true);
+	bool UpdateAndSend(const TArrayView<FReplicationSystemTestClient*const>& Clients, bool bDeliver=true, const TCHAR* Desc = nullptr);
 };
 
 class FReplicationSystemServerClientTestFixture : public FNetworkAutomationTestSuiteFixture
@@ -229,6 +257,7 @@ protected:
 	void DestroyClient(FReplicationSystemTestClient* Client);
 
 	FDataStreamTestUtil DataStreamUtil;
+	FNetTokenDataStoreTestUtil NetTokenDataStoreUtil;
 	FReplicationSystemTestServer* Server;
 	TArray<FReplicationSystemTestClient*> Clients;
 };

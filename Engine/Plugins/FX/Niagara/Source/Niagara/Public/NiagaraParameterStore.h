@@ -3,12 +3,6 @@
 #pragma once
 
 #include "NiagaraTypes.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "NiagaraCommon.h"
-#include "NiagaraDataInterface.h"
-#endif
-
 #include "NiagaraParameterStore.generated.h"
 
 // When not cooked, sort by actual name to ensure deterministic cooked data
@@ -113,9 +107,9 @@ struct FNiagaraParameterStoreBinding
 
 	FORCEINLINE_DEBUGGABLE void Empty(FNiagaraParameterStore* DestStore, FNiagaraParameterStore* SrcStore);
 	FORCEINLINE_DEBUGGABLE bool Initialize(FNiagaraParameterStore* DestStore, FNiagaraParameterStore* SrcStore, const FNiagaraBoundParameterArray* BoundParameters = nullptr);
-	FORCEINLINE_DEBUGGABLE bool VerifyBinding(const FNiagaraParameterStore* DestStore, const FNiagaraParameterStore* SrcStore)const;
+	NIAGARA_API bool VerifyBinding(const FNiagaraParameterStore* DestStore, const FNiagaraParameterStore* SrcStore)const;
 	void CopyParameters(FNiagaraParameterStore* DestStore, const FNiagaraParameterStore* SrcStore) const;
-	FORCEINLINE_DEBUGGABLE void Dump(const FNiagaraParameterStore* DestStore, const FNiagaraParameterStore* SrcStore)const;
+	NIAGARA_API void Dump(const FNiagaraParameterStore* DestStore, const FNiagaraParameterStore* SrcStore)const;
 
 	static void GetBindingData(FNiagaraParameterStore* DestStore, FNiagaraParameterStore* SrcStore, FNiagaraBoundParameterArray& OutBoundParameters);
 
@@ -362,7 +356,7 @@ public:
 
 	FORCEINLINE TArray<FNiagaraParameterStore*>& GetSourceParameterStores() { return SourceStores; }
 
-	FORCEINLINE const TArray<UObject*>& GetUObjects()const { return UObjects; }
+	FORCEINLINE const TArray<TObjectPtr<UObject>>& GetUObjects()const { return UObjects; }
 	FORCEINLINE const TArray<UNiagaraDataInterface*>& GetDataInterfaces()const { return DataInterfaces; }
 	FORCEINLINE const TArray<uint8>& GetParameterDataArray()const { return ParameterData; }
 
@@ -383,6 +377,16 @@ public:
 	
 	NIAGARA_API virtual const FNiagaraVariableWithOffset* FindParameterVariable(const FNiagaraVariable& Parameter, bool IgnoreType = false) const;
 
+	template<typename T>
+	T GetParameterValueFromOffset(int32 Offset) const
+	{
+		check((Offset >= 0) && (Offset + sizeof(T) <= ParameterData.Num()));
+
+		T OutValue;
+		FMemory::Memcpy(&OutValue, ParameterData.GetData() + Offset, sizeof(T));
+		return OutValue;
+	}
+
 	/** Gets the typed parameter data. */
 	template<typename T>
 	FORCEINLINE_DEBUGGABLE void GetParameterValue(T& OutValue, const FNiagaraVariableBase& Parameter)const
@@ -391,7 +395,7 @@ public:
 		int32 Offset = IndexOf(Parameter);
 		if (Offset != INDEX_NONE)
 		{
-			OutValue = *(const T*)(GetParameterData(Offset));
+			OutValue = GetParameterValueFromOffset<T>(Offset);
 		}
 	}
 
@@ -402,7 +406,7 @@ public:
 		int32 Offset = IndexOf(Parameter);
 		if (Offset != INDEX_NONE)
 		{
-			return *(const T*)(GetParameterData(Offset));
+			return GetParameterValueFromOffset<T>(Offset);
 		}
 		return T();
 	}
@@ -415,7 +419,7 @@ public:
 		const int32 Offset = IndexOf(Parameter);
 		if (Offset != INDEX_NONE)
 		{
-			OptionalValue.Emplace(*(const T*)(GetParameterData(Offset)));
+			OptionalValue.Emplace(GetParameterValueFromOffset<T>(Offset));
 		}
 		return OptionalValue;
 	}
@@ -425,23 +429,49 @@ public:
 	{
 		check(Parameter.GetSizeInBytes() == sizeof(T));
 		int32 Offset = IndexOf(Parameter);
-		return Offset != INDEX_NONE ? *(const T*)(GetParameterData(Offset)) : DefaultValue;
+		return Offset != INDEX_NONE ? GetParameterValueFromOffset<T>(Offset) : DefaultValue;
 	}
 
-	FORCEINLINE const uint8* GetParameterData(int32 Offset)const
+	UE_DEPRECATED(5.5, "GetParameterData without a type side is deprecated as it's unsafe")
+	FORCEINLINE const uint8* GetParameterData(int32 Offset) const
 	{
 		return ParameterData.GetData() + Offset;
 	}
 
+	FORCEINLINE const uint8* GetParameterData(int32 Offset, int32 SizeInBytes) const
+	{
+		ensureMsgf(Offset >= 0 && (Offset + SizeInBytes) <= ParameterData.Num(), TEXT("OOB immutable access offset(%d) size(%d) store size(%d)"), Offset, SizeInBytes, ParameterData.Num());
+		return ParameterData.GetData() + Offset;
+	}
+
+	FORCEINLINE const uint8* GetParameterData(int32 Offset, const FNiagaraTypeDefinition& TypeDef) const
+	{
+		ensureMsgf(Offset >= 0 && (Offset + TypeDef.GetSize()) <= ParameterData.Num(), TEXT("OOB immutable access offset(%d) size(%d) store size(%d)"), Offset, TypeDef.GetSize(), ParameterData.Num());
+		return ParameterData.GetData() + Offset;
+	}
+
+	/** Returns a none const pointer to the parameter data, any modifications to the data will not be recorded and automatically pushed to other parameter stores, use with caution. */
+	FORCEINLINE uint8* GetMutableParameterData(int32 Offset, const FNiagaraTypeDefinition& TypeDef)
+	{
+		ensureMsgf(Offset >= 0 && (Offset + TypeDef.GetSize()) <= ParameterData.Num(), TEXT("OOB mutable access offset(%d) size(%d) store size(%d)"), Offset, TypeDef.GetSize(), ParameterData.Num());
+		return ParameterData.GetData() + Offset;
+	}
+
 	/** Returns the parameter data for the passed parameter if it exists in this store. Null if not. */
-	FORCEINLINE_DEBUGGABLE const uint8* GetParameterData(const FNiagaraVariableBase& Parameter)const
+	FORCEINLINE_DEBUGGABLE const uint8* GetParameterData(const FNiagaraVariableBase& Parameter) const
 	{
 		int32 Offset = IndexOf(Parameter);
 		if (Offset != INDEX_NONE)
 		{
-			return GetParameterData(Offset);
+			return GetParameterData_Internal(Offset);
 		}
 		return nullptr;
+	}
+
+	FORCEINLINE_DEBUGGABLE const uint8* GetParameterData(const FNiagaraVariableWithOffset& Parameter) const
+	{
+		check(Parameter.Offset != INDEX_NONE);
+		return GetParameterData_Internal(Parameter.Offset);
 	}
 
 	/** Copies the data stored for the given variable to the target pointer. This method automatically converts custom struct data back to lwc types.
@@ -468,7 +498,7 @@ public:
 	NIAGARA_API FNiagaraLwcStructConverter GetStructConverter(const FNiagaraVariable& Parameter) const;
 
 	UE_DEPRECATED(5.4, "FindVariable has been replaced by FindVariableFromDataInterface.")
-	NIAGARA_API const FNiagaraVariableBase* FindVariable(const UNiagaraDataInterface* Interface) const { return FindVariableFromDataInterface(Interface); }
+	const FNiagaraVariableBase* FindVariable(const UNiagaraDataInterface* Interface) const { return FindVariableFromDataInterface(Interface); }
 
 	/** Returns the associated FNiagaraVariable for the passed data interface index if it exists in the store. Null if not.*/
 	NIAGARA_API const FNiagaraVariableBase* FindVariableFromDataInterfaceIndex(int32 DataInterfaceIndex) const;
@@ -481,7 +511,7 @@ public:
 	NIAGARA_API void SortParameters();
 
 	/** Returns the UObject at the passed offset. */
-	FORCEINLINE UObject* GetUObject(int32 Offset)const
+	FORCEINLINE TObjectPtr<UObject> GetUObject(int32 Offset)const
 	{
 		if (UObjects.IsValidIndex(Offset))
 		{
@@ -491,11 +521,11 @@ public:
 		return nullptr;
 	}
 
-	FORCEINLINE UObject* GetUObject(const FNiagaraVariable& Parameter)const
+	FORCEINLINE TObjectPtr<UObject> GetUObject(const FNiagaraVariable& Parameter)const
 	{
 		int32 Offset = IndexOf(Parameter);
-		UObject* Obj = GetUObject(Offset);
-		checkSlow(!Obj || Obj->IsA(Parameter.GetType().GetClass()));
+		TObjectPtr<UObject> Obj = GetUObject(Offset);
+		checkSlow(!Obj || Obj.IsA(Parameter.GetType().GetClass()));
 		return Obj;
 	}
 
@@ -540,10 +570,8 @@ public:
 		int32 Offset = IndexOf(Param);
 		if (Offset != INDEX_NONE)
 		{
-			//*(T*)(GetParameterData_Internal(Offset)) = InValue;
 			//Until we solve our alignment issues, temporarily just doing a memcpy here.
-			T* ParamData = reinterpret_cast<T*>( GetParameterData_Internal(Offset) );
-			FMemory::Memcpy(ParamData, &InValue, sizeof(T));
+			FMemory::Memcpy(GetMutableParameterData_Internal(Offset), &InValue, sizeof(T));
 			OnParameterChange();
 			return true;
 		}
@@ -556,9 +584,7 @@ public:
 				AddParameter(Param, bInitInterfaces, bTriggerRebind, &Offset);
 				check(Offset != INDEX_NONE);
 				//Until we solve our alignment issues, temporarily just doing a memcpy here.
-				//*(T*)(GetParameterData_Internal(Offset)) = InValue;
-				T* ParamData = reinterpret_cast<T*>(GetParameterData_Internal(Offset));
-				FMemory::Memcpy(ParamData, &InValue, sizeof(T));
+				FMemory::Memcpy(GetMutableParameterData_Internal(Offset), &InValue, sizeof(T));
 				OnLayoutChange();
 				return true;
 			}
@@ -568,9 +594,9 @@ public:
 
 	FORCEINLINE_DEBUGGABLE void SetParameterData(const uint8* Data, int32 Offset, int32 Size)
 	{
-		checkSlow(Data != nullptr);
-		checkSlow((Offset + Size) <= ParameterData.Num());
-		uint8* Dest = GetParameterData_Internal(Offset);
+		check(Data != nullptr);
+		check(Offset >= 0 && (Offset + Size) <= ParameterData.Num());
+		uint8* Dest = GetMutableParameterData_Internal(Offset);
 		if (Dest != Data)
 		{
 			FMemory::Memcpy(Dest, Data, Size);
@@ -596,13 +622,13 @@ public:
 		}
 	}
 
-	FORCEINLINE_DEBUGGABLE void SetUObject(UObject* InObject, int32 Offset)
+	FORCEINLINE_DEBUGGABLE void SetUObject(TObjectPtr<UObject> InObject, int32 Offset)
 	{
 		UObjects[Offset] = InObject;
 		OnUObjectChange();
 	}
 
-	FORCEINLINE_DEBUGGABLE void SetUObject(UObject* InObject, const FNiagaraVariable& Parameter)
+	FORCEINLINE_DEBUGGABLE void SetUObject(TObjectPtr<UObject> InObject, const FNiagaraVariable& Parameter)
 	{
 		int32 Offset = IndexOf(Parameter);
 		if (Offset != INDEX_NONE)
@@ -661,7 +687,7 @@ public:
 #if WITH_EDITOR
 	NIAGARA_API FDelegateHandle AddOnChangedHandler(FOnChanged::FDelegate InOnChanged);
 	NIAGARA_API void RemoveOnChangedHandler(FDelegateHandle DelegateHandle);
-	NIAGARA_API void RemoveAllOnChangedHandlers(const void* InUserObject);
+	NIAGARA_API void RemoveAllOnChangedHandlers(FDelegateUserObjectConst InUserObject);
 
 	FOnStructureChanged& OnStructureChanged() { return OnStructureChangedDelegate; }
 	FOnParameterRenamed& OnParameterRenamed() { return OnParameterRenamedDelegate; }
@@ -676,11 +702,8 @@ protected:
 	NIAGARA_API void AssignParameterData(TConstArrayView<uint8> SourceParameterData);
 	static NIAGARA_API int32 PaddedParameterSize(int32 ParameterSize);
 
-	/** Returns the parameter data at the passed offset. */
-	FORCEINLINE uint8* GetParameterData_Internal(int32 Offset) 
-	{
-		return ParameterData.GetData() + Offset;
-	}
+	const uint8* GetParameterData_Internal(int32 Offset) const { return ParameterData.GetData() + Offset; }
+	uint8* GetMutableParameterData_Internal(int32 Offset) { return ParameterData.GetData() + Offset; }
 
 	template<typename ParamType>
 	void SetParameterByOffset(uint32 ParamOffset, const ParamType& Param)
@@ -744,163 +767,6 @@ FORCEINLINE_DEBUGGABLE bool FNiagaraParameterStoreBinding::Initialize(FNiagaraPa
 	{
 		return false;
 	}
-}
-
-FORCEINLINE_DEBUGGABLE bool FNiagaraParameterStoreBinding::VerifyBinding(const FNiagaraParameterStore* DestStore, const FNiagaraParameterStore* SrcStore)const
-{
-	bool bBindingValid = true;
-#if WITH_EDITORONLY_DATA
-	TArray<FName, TInlineAllocator<32>> MissingParameterNames;
-	for (const FNiagaraVariableWithOffset& ParamWithOffset : DestStore->ReadParameterVariables())
-	{
-		const FNiagaraVariable& Parameter = ParamWithOffset;
-		int32 DestOffset = ParamWithOffset.Offset;
-		int32 SrcOffset = SrcStore->IndexOf(Parameter);
-
-		if (SrcOffset == INDEX_NONE)
-		{
-			continue;//Parameter is not present in SrcStore so shouldn't/cant be bound.
-		}
-
-		if (Parameter.IsDataInterface())
-		{
-			if (InterfaceBindings.Find(FInterfaceBinding(SrcOffset, DestOffset)) == INDEX_NONE)
-			{
-				MissingParameterNames.Add(Parameter.GetName());
-				bBindingValid = false;
-			}
-		}
-		else if (Parameter.IsUObject())
-		{
-			if (UObjectBindings.Find(FUObjectBinding(SrcOffset, DestOffset)) == INDEX_NONE)
-			{
-				MissingParameterNames.Add(Parameter.GetName());
-				bBindingValid = false;
-			}
-		}
-		else
-		{
-			if (ParameterBindings.Find(FParameterBinding(SrcOffset, DestOffset, Parameter.GetSizeInBytes())) == INDEX_NONE)
-			{
-				MissingParameterNames.Add(Parameter.GetName());
-				bBindingValid = false;
-			}
-		}
-	}
-
-	if(MissingParameterNames.Num())
-	{
-		UE_LOG(LogNiagara, Warning, TEXT("Invalid ParameterStore Binding: Parameters missing from binding between %s and %s. Stores should have been rebound when one changed!"), *SrcStore->DebugName, *DestStore->DebugName);
-		for (FName MissingParam : MissingParameterNames)
-		{
-			UE_LOG(LogNiagara, Warning, TEXT("%s"), *MissingParam.ToString());
-		}
-	}
-#endif
-	return bBindingValid;
-}
-
-FORCEINLINE_DEBUGGABLE void FNiagaraParameterStoreBinding::Dump(const FNiagaraParameterStore* DestStore, const FNiagaraParameterStore* SrcStore)const
-{
-#if WITH_EDITORONLY_DATA
-	UE_LOG(LogNiagara, Log, TEXT("\n\nDest Store: %s\n"), *DestStore->DebugName);
-	for (const FParameterBinding& Binding : ParameterBindings)
-	{
-		ensure(Binding.Size != 0);
-		ensure(Binding.SrcOffset != -1);
-		ensure(Binding.DestOffset != -1);
-		FNiagaraVariable Param;
-		bool bFound = false;
-		for (const FNiagaraVariableWithOffset& ParamWithOffset : DestStore->ReadParameterVariables())
-		{
-			if (ParamWithOffset.Offset == Binding.DestOffset && !ParamWithOffset.IsDataInterface())
-			{
-				bFound = true;
-				Param = ParamWithOffset;
-			}
-		}
-		if (ensure(bFound))
-		{
-			UE_LOG(LogNiagara, Log, TEXT("| Param | %s %s: Src:%d - Dest:%d - Size:%d\n"), *Param.GetType().GetName(), *Param.GetName().ToString(), Binding.SrcOffset, Binding.DestOffset, Binding.Size);
-
-			//Also ensure the param has been pushed correctly.
-			const uint8* SrcData = SrcStore->GetParameterData(Binding.SrcOffset);
-			const uint8* DestData = DestStore->GetParameterData(Binding.DestOffset);
-			if (!ensure(FMemory::Memcmp(SrcData, DestData, Binding.Size) == 0))
-			{
-				UE_LOG(LogNiagara, Log, TEXT("Parameter in dest store has incorrect data!\n"));
-			}
-		}
-		else
-		{
-			UE_LOG(LogNiagara, Log, TEXT("Failed to find matching param in bound store!\n"));
-		}
-	}
-
-	for (const FInterfaceBinding& Binding : InterfaceBindings)
-	{
-		ensure(Binding.SrcOffset != -1);
-		ensure(Binding.DestOffset != -1);
-		FNiagaraVariable Param;
-		bool bFound = false;
-		for (const FNiagaraVariableWithOffset& ParamWithOffset : DestStore->ReadParameterVariables())
-		{
-			if (ParamWithOffset.Offset == Binding.DestOffset && ParamWithOffset.IsDataInterface())
-			{
-				bFound = true;
-				Param = ParamWithOffset;
-			}
-		}
-		if (ensure(bFound))
-		{
-			UE_LOG(LogNiagara, Log, TEXT("| DI | %s %s: Src:%d - Dest:%d\n"), *Param.GetType().GetName(), *Param.GetName().ToString(), Binding.SrcOffset, Binding.DestOffset);
-
-			//Also ensure the param has been pushed correctly.
-			const UNiagaraDataInterface* SrcData = SrcStore->GetDataInterfaces()[Binding.SrcOffset];
-			const UNiagaraDataInterface* DestData = DestStore->GetDataInterfaces()[Binding.DestOffset];
-			if (!ensure(SrcData == DestData))
-			{
-				UE_LOG(LogNiagara, Log, TEXT("Data interface parameter in dest store is incorrect!\n"));
-			}
-		}
-		else
-		{
-			UE_LOG(LogNiagara, Log, TEXT("Failed to find matching data interface param in bound store!\n"));
-		}
-	}
-
-	for (const FUObjectBinding& Binding : UObjectBindings)
-	{
-		ensure(Binding.SrcOffset != -1);
-		ensure(Binding.DestOffset != -1);
-		FNiagaraVariable Param;
-		bool bFound = false;
-		for (const FNiagaraVariableWithOffset& ParamWithOffset : DestStore->ReadParameterVariables())
-		{
-			if (ParamWithOffset.Offset == Binding.DestOffset && ParamWithOffset.IsUObject())
-			{
-				bFound = true;
-				Param = ParamWithOffset;
-			}
-		}
-		if (ensure(bFound))
-		{
-			UE_LOG(LogNiagara, Log, TEXT("| UObject | %s %s: Src:%d - Dest:%d\n"), *Param.GetType().GetName(), *Param.GetName().ToString(), Binding.SrcOffset, Binding.DestOffset);
-
-			//Also ensure the param has been pushed correctly.
-			const UObject* SrcData = SrcStore->GetUObjects()[Binding.SrcOffset];
-			const UObject* DestData = DestStore->GetUObjects()[Binding.DestOffset];
-			if (!ensure(SrcData == DestData))
-			{
-				UE_LOG(LogNiagara, Log, TEXT("Data interface parameter in dest store is incorrect!\n"));
-			}
-		}
-		else
-		{
-			UE_LOG(LogNiagara, Log, TEXT("Failed to find matching data interface param in bound store!\n"));
-		}
-	}
-#endif
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1244,7 +1110,7 @@ struct FNiagaraParameterDirectBinding<UObject*>
 
 	FORCEINLINE bool IsBound()const { return UObjectOffset != INDEX_NONE; }
 
-	UObject* Init(FNiagaraParameterStore& InStore, const FNiagaraVariable& DestVariable)
+	TObjectPtr<UObject> Init(FNiagaraParameterStore& InStore, const FNiagaraVariable& DestVariable)
 	{
 		if (DestVariable.IsValid())
 		{
@@ -1254,7 +1120,7 @@ struct FNiagaraParameterDirectBinding<UObject*>
 
 			check(BoundVariable.GetType().IsUObject());
 			UObjectOffset = BoundStore->IndexOf(DestVariable);
-			UObject* Ret = BoundStore->GetUObject(UObjectOffset);
+			TObjectPtr<UObject> Ret = BoundStore->GetUObject(UObjectOffset);
 			return Ret;
 		}
 		return nullptr;
@@ -1271,7 +1137,7 @@ struct FNiagaraParameterDirectBinding<UObject*>
 		}
 	}
 
-	FORCEINLINE UObject* GetValue() const
+	FORCEINLINE TObjectPtr<UObject> GetValue() const
 	{
 		if (UObjectOffset != INDEX_NONE)
 		{

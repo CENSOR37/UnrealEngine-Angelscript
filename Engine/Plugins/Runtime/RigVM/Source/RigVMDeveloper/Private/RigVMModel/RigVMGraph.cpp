@@ -267,7 +267,10 @@ URigVMPin* URigVMGraph::FindPin(const FString& InPinPath) const
 	URigVMNode* Node = FindNode(Left);
 	if (Node)
 	{
-		return Node->FindPin(Right);
+		if (URigVMPin* Pin = Node->FindPin(Right))
+		{
+			return Pin;
+		}
 	}
 
 	return nullptr;
@@ -381,6 +384,10 @@ TArray<FRigVMGraphVariableDescription> URigVMGraph::GetInputArguments() const
 			Description.Name = Pin->GetFName();
 			Description.CPPType = Pin->GetCPPType();
 			Description.CPPTypeObject = Pin->GetCPPTypeObject();
+			if (Description.CPPTypeObject)
+			{
+				Description.CPPTypeObjectPath = *Description.CPPTypeObject->GetPathName();
+			}
 			Inputs.Add(Description);
 		}
 	}
@@ -402,7 +409,11 @@ TArray<FRigVMGraphVariableDescription> URigVMGraph::GetOutputArguments() const
 			Description.Name = Pin->GetFName();
 			Description.CPPType = Pin->GetCPPType();
 			Description.CPPTypeObject = Pin->GetCPPTypeObject();
-			Outputs.Add(Description);			
+			if (Description.CPPTypeObject)
+			{
+				Description.CPPTypeObjectPath = *Description.CPPTypeObject->GetPathName();
+			}
+			Outputs.Add(Description);
 		}
 	}
 	return Outputs;

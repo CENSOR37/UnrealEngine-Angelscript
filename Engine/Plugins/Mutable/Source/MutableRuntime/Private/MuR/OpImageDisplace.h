@@ -32,12 +32,12 @@ namespace mu
 	//---------------------------------------------------------------------------------------------
 	//!
 	//---------------------------------------------------------------------------------------------
-	inline void ImageMakeGrowMap(Image* ResultImage, const Image* MaskImage, int32 InBorder)
+	inline void ImageMakeGrowMap(FImage* ResultImage, const FImage* MaskImage, int32 InBorder)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(ImageMakeGrowMap);
 
-		check(MaskImage->GetFormat() == EImageFormat::IF_L_UBYTE);
-		check(ResultImage->GetFormat() == EImageFormat::IF_L_UBYTE);
+		check(MaskImage->GetFormat() == EImageFormat::L_UByte);
+		check(ResultImage->GetFormat() == EImageFormat::L_UByte);
 		check(ResultImage->GetSizeX() == MaskImage->GetSizeX());
 		check(ResultImage->GetSizeY() == MaskImage->GetSizeY());
 		check(ResultImage->GetLODCount() == MaskImage->GetLODCount());
@@ -57,10 +57,11 @@ namespace mu
 			FMemory::Memset(Buffer.GetData(), ZeroOffset, Buffer.Num());
 		}
 
-		Ptr<const Image> ThisMask = MaskImage;
+		TSharedPtr<const FImage> ThisMaskCopy;
+		const FImage* ThisMask = MaskImage;
 		for (int32 B = 0; B < InBorder; ++B)
 		{
-			Ptr<Image> NextMask = ThisMask->Clone();
+			TSharedPtr<FImage> NextMask = ThisMask->Clone();
 
 			for(int32 CurrentMip = 0; CurrentMip < MipCount; ++CurrentMip)
 			{ 
@@ -127,18 +128,19 @@ namespace mu
 				ParallelFor(MipSize.Y, ProcessRow);
 			}
 
-			ThisMask = NextMask;
+			ThisMaskCopy = NextMask;
+			ThisMask = ThisMaskCopy.Get();
 		}
 
 	}
 
 
-	inline void ImageDisplace(Image* ResultImage, const Image* SourceImage, const Image* MapImage)
+	inline void ImageDisplace(FImage* ResultImage, const FImage* SourceImage, const FImage* MapImage)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(ImageDisplace)
 
 		check(ResultImage->GetFormat() == SourceImage->GetFormat());
-		check(MapImage->GetFormat() == EImageFormat::IF_L_UBYTE || MapImage->GetFormat() == EImageFormat::IF_L_UBYTE_RLE);
+		check(MapImage->GetFormat() == EImageFormat::L_UByte || MapImage->GetFormat() == EImageFormat::L_UByteRLE);
 		check(ResultImage->GetSizeX() == SourceImage->GetSizeX());
 		check(ResultImage->GetSizeY() == SourceImage->GetSizeY());
 		check(ResultImage->GetSizeX() == MapImage->GetSizeX());
@@ -157,13 +159,13 @@ namespace mu
         //}
         
 		EImageFormat MapFormat = MapImage->GetFormat();
-        bool bIsUncompressed = MapFormat == EImageFormat::IF_L_UBYTE;
+        bool bIsUncompressed = MapFormat == EImageFormat::L_UByte;
 
         if (bIsUncompressed)
 		{
 			switch (ResultImage->GetFormat())
 			{
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
 				const uint8* SourceData = SourceImage->GetLODData(0);
 				const uint8* MapBuf = MapImage->GetLODData(0);
@@ -201,7 +203,7 @@ namespace mu
 				break;
 			}
 
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
         		const uint8* SourceData = SourceImage->GetLODData(0);
 				const uint8* MapBuf = MapImage->GetLODData(0);
@@ -277,7 +279,7 @@ namespace mu
 			}
 		}
 
-        else if (MapFormat == EImageFormat::IF_L_UBYTE_RLE)
+        else if (MapFormat == EImageFormat::L_UByteRLE)
 		{
             int32 PixelSize = GetImageFormatData(ResultImage->GetFormat()).BytesPerBlock;
 			
@@ -357,7 +359,7 @@ namespace mu
 
 
 		// Update the relevancy data of the image for the worst case. 
-		if (ResultImage->m_flags & Image::EImageFlags::IF_HAS_RELEVANCY_MAP)
+		if (ResultImage->Flags & FImage::EImageFlags::IF_HAS_RELEVANCY_MAP)
 		{
 			// Displace can encode at max MUTABLE_GROW_BORDER_VALUE pixels away according to "border" in MakeGrowMap.
 			ResultImage->RelevancyMinY = FMath::Max(int32(ResultImage->RelevancyMinY) - MUTABLE_GROW_BORDER_VALUE, 0);

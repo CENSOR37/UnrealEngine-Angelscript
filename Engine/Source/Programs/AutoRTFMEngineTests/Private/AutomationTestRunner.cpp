@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "AutomationTestRunner.h"
+#include "Logging/LogVerbosity.h"
+#include "Misc/AutomationEvent.h"
 
 #if WITH_AUTOMATION_WORKER
 
@@ -54,13 +56,25 @@ FAutomationTestRunner::RunTests(const TCHAR* TestFilter)
 
 		constexpr int32 RoleIndex = 0;
 		TestFramework.StartTestByName(TestInfo.GetTestName(), RoleIndex);
-		FAutomationTestExecutionInfo ExecutionInfo;
+        TestFramework.ExecuteLatentCommands();
 
+		FAutomationTestExecutionInfo ExecutionInfo;
 		if (!TestFramework.StopTest(ExecutionInfo))
 		{
 			for (const FAutomationExecutionEntry& Entry : ExecutionInfo.GetEntries())
 			{
-				UE_LOG(LogAutoRTFMEngineTests, Display, TEXT("%s"), *Entry.Event.Message);
+				switch(Entry.Event.Type)
+				{
+					case EAutomationEventType::Info:
+						UE_LOG(LogAutoRTFMEngineTests, Display, TEXT("%s"), *Entry.Event.Message);
+						break;
+					case EAutomationEventType::Warning:
+						UE_LOG(LogAutoRTFMEngineTests, Warning, TEXT("%s"), *Entry.Event.Message);
+						break;
+					case EAutomationEventType::Error:
+						UE_LOG(LogAutoRTFMEngineTests, Error, TEXT("%s"), *Entry.Event.Message);
+						break;
+				}
 			}
 
 			AllPassed = false;

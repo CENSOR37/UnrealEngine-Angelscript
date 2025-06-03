@@ -89,6 +89,12 @@ public:
 
 	void StartToolForSelectedNode(const UObject* SelectedNode);
 
+	/** Each node has a set of view modes it can use. For each distinct set of available view modes, we store the last mode that the user has chosen.
+	 *  Use this function to find the most recently used view mode for nodes having the same set of available modes. 
+	 *	Returns nullptr if there is nothing stored for the input set of modes 
+	 */
+	const FName* FindRecentlyUsedViewMode(const TArray<FName>& AvailableViewModes) const;
+
 private:
 	friend class FDataflowEditorToolkit;
 	friend class FDataflowEditorModeToolkit;
@@ -168,6 +174,14 @@ private:
 	void InitializeContextObject();
 	void DeleteContextObject();
 
+	void SetPendingNodeSelectionChanged(bool bIsPending)
+	{
+		bPendingNodeSelectionChanged = bIsPending;
+	}
+
+	/** Get the tool categories from the construction scene */
+	const TArray<FName>& GetToolCategories();
+
 	/** Dataflow construction scene from the toolkit */
 	FDataflowConstructionScene* ConstructionScene = nullptr;
 
@@ -209,9 +223,7 @@ private:
 	bool bShouldFocusConstructionView = true;
 	bool bShouldFocusSimulationView = true;
 
-	//@todo(Dataflow) : Move to Construction and Simulaiton
-	void ConstructionViewportResized(FViewport* ConstructionViewport, uint32 Unused);
-	void SimulationViewportResized(FViewport* ConstructionViewport, uint32 Unused);
+	void ViewportResized(FViewport* Viewport, uint32 Unused);
 
 	// Dataflow node type whose corresponding tool should be started on the next Tick
 	FName NodeTypeForPendingToolStart;
@@ -223,10 +235,16 @@ private:
 	// losing selection information, so we save this before shutting the tool down.
 	bool bHadSingleSelectionBeforeToolShutdown = false;
 
+	// Whether we are waiting for a node selection change to finish before starting a tool
+	bool bPendingNodeSelectionChanged = false;
+
 	UDataflowEditor* DataflowEditor = nullptr;
 
 	// Timestamp for telemetry
 	FDateTime LastModeStartTimestamp;
 
+	// Each node has a set of view modes it can use. For each distinct set of available view modes, we store the last mode that the user has chosen.
+	// This will enable switching between different kinds of nodes and not have the view mode reset to a default every time.
+	TMap<TArray<FName>, FName> NodeViewModeHistory;
 };
 

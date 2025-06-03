@@ -15,6 +15,7 @@
 
 #include "Framework/Notifications/NotificationManager.h"
 
+struct FCompilationRequest;
 class FCustomizableObjectCompileRunnable;
 class FCustomizableObjectSaveDDRunnable;
 class FReferenceCollector;
@@ -22,6 +23,7 @@ class FRunnableThread;
 class FText;
 class UCustomizableObject;
 class UCustomizableObjectNode;
+class UModelResources;
 struct FMutableGraphGenerationContext;
 
 namespace mu
@@ -34,11 +36,9 @@ namespace mu
 mu::Ptr<mu::NodeObject> GenerateMutableRoot(const UCustomizableObject* Object, FMutableGraphGenerationContext& GenerationContext);
 
 
-class FCustomizableObjectCompiler : public FTickableEditorObject, public FTickableCookObject, public FGCObject
+class FCustomizableObjectCompiler : public TSharedFromThis<FCustomizableObjectCompiler>, public FTickableEditorObject, public FTickableCookObject, public FGCObject
 {
 public:
-	virtual ~FCustomizableObjectCompiler() override {}
-
 	/** Check for pending compilation process. Returns true if an object has been updated. */
 	bool Tick(bool bBlocking = false);
 	int32 GetNumRemainingWork() const;
@@ -53,11 +53,18 @@ public:
 	virtual void TickCook(float DeltaTime, bool bCookCompete) override;
 	
 	/** Generate the Mutable Graph from the Unreal Graph. */
-	mu::Ptr<mu::Node> Export(UCustomizableObject* Object, const FCompilationOptions& Options, TArray<TSoftObjectPtr<const UTexture>>& OutRuntimeReferencedTextures, TArray<FMutableSourceTextureData>& OutCompilerReferencedTextures);
+	mu::Ptr<mu::Node> Export(UCustomizableObject* Object, const FCompilationOptions& Options, 
+		TArray<TSoftObjectPtr<const UTexture>>& OutRuntimeReferencedTextures, 
+		TArray<FMutableSourceTextureData>& OutCompilerReferencedTextures,
+		TArray<TSoftObjectPtr<const UStreamableRenderAsset>>& OutRuntimeReferencedMeshes,
+		TArray<FMutableSourceMeshData>& OutCompilerReferencedMeshes);
 
 	void CompilerLog(const FText& Message, const TArray<const UObject*>& UObject, const EMessageSeverity::Type MessageSeverity = EMessageSeverity::Warning, const bool bAddBaseObjectInfo = true, const ELoggerSpamBin SpamBin = ELoggerSpamBin::ShowAll);
 	void CompilerLog(const FText& Message, const UObject* Context = nullptr, const EMessageSeverity::Type MessageSeverity = EMessageSeverity::Warning, const bool bAddBaseObjectInfo = true, const ELoggerSpamBin SpamBin = ELoggerSpamBin::ShowAll);
 	void NotifyCompilationErrors() const;
+
+	void FinishLoadingModelDataFromDDC();
+	void FinishLoadingStreamableDataFromDDC();
 
 	void FinishCompilationTask();
 	void FinishSavingDerivedDataTask();
@@ -68,20 +75,27 @@ public:
 	void AddCompileNotification(const FText& CompilationStep) const;
 	static void RemoveCompileNotification();
 
-	/** Load required assets and compile.
-	 *
-	 * Loads assets which reference Object's package asynchronously before calling ProcessChildObjectsRecursively. */
-	void Compile(const TSharedRef<FCompilationRequest>& InCompileRequest);
-	void Compile(const TArray<TSharedRef<FCompilationRequest>>& InCompileRequests);
-	
+	/** Enqueue a new compile request.
+	 * @param bForceRequests enqueue even if the request is already in the queue. See FCompilationRequest::operator==(...). */
+	void EnqueueCompileRequest(const TSharedRef<FCompilationRequest>& CompileRequest, bool bForceRequests);
+
+	/** Queued or in progress. */
 	bool IsRequestQueued(const TSharedRef<FCompilationRequest>& InCompileRequest) const;
 
+	/** Queued or in progress. */
+	bool IsRequestQueued(const UCustomizableObject& Object) const;
+	
 	/** FSerializableObject interface */
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual FString GetReferencerName() const override
 	{
 		return TEXT("FCustomizableObjectCompiler");
 	}
+
+	void AddGameThreadCompileTask(TFunction<void()>&& Task);
+
+	/** */
+	TSharedPtr<FMutableCompilationContext> CompilationContext;
 
 private:
 
@@ -90,23 +104,25 @@ private:
 
 	void SetCompilationState(ECompilationStatePrivate State, ECompilationResultPrivate Result) const;
 	
+	/** Load required assets and compile.
+	 *
+	 * Loads assets which reference Object's package asynchronously before calling ProcessChildObjectsRecursively. */
+	void Compile(const TSharedRef<FCompilationRequest>& InCompileRequest);
+
 	void CompileInternal(bool bAsync = false);
 
 	void CompleteRequest(ECompilationStatePrivate State, ECompilationResultPrivate Result);
 	bool TryPopCompileRequest();
 
+	/** Attempts to load the compiled data from DDC. */
 	bool TryLoadCompiledDataFromDDC(UCustomizableObject& CustomizableObject);
 
+	void PreloadReferencerAssets();
 	void PreloadingReferencerAssetsCallback(bool bAsync);
 	
 	// Will output to Mutable Log the warning and error messages generated during the CO compilation
 	// and update the values of NumWarnings and NumErrors
 	void UpdateCompilerLogData();
-	
-	/** Launches the compile task in another thread when compiling a CO in the editor
-	* @param bShowNotification [in] whether to show the compiling CO notification or not
-	* @return nothing */
-	void LaunchMutableCompile();
 
 	/** Launches the save derived data task in another thread after compiling a CO in the
 	* editor
@@ -116,9 +132,23 @@ private:
 	
 	ECompilationResultPrivate GetCompilationResult() const;
 
+	void ProcessCompileTasks();
+
+	struct FDDCHeapMemory
+	{
+		FSharedBuffer ModelBytesDDC;
+		FSharedBuffer ModelResourcesBytesDDC;
+		FSharedBuffer ModelStreamablesBytesDDC;
+		FSharedBuffer BulkDataFilesBytesDDC;
+	};
+	TSharedPtr<FDDCHeapMemory> DDCHeapMemory;
+
+	/** Load compiled data from DDC completion events*/
+	TSharedPtr<UE::Tasks::FTaskEvent> LoadModelDataFromDDCEvent;
+	TSharedPtr<UE::Tasks::FTaskEvent> LoadStreamableDataFromDDCEvent;
+
 	/** Pointer to the Asynchronous Preloading process call back */
 	TSharedPtr<FStreamableHandle> AsynchronousStreamableHandlePtr;
-	TArray<FSoftObjectPath> ArrayAssetToStream;
 
 	/** Compile task and thread. */
 	TSharedPtr<FCustomizableObjectCompileRunnable> CompileTask;
@@ -131,8 +161,8 @@ private:
 	/** Array used to protect from garbage collection those COs loaded asynchronously */
 	TArray<TObjectPtr<UObject>> ArrayGCProtect;
 
-	TSharedPtr<mu::Model, ESPMode::ThreadSafe> Model;
-	TSharedPtr<FModelStreamableBulkData> ModelStreamableBulkData;
+	/** Cached Platform Data. */
+	TSharedPtr<MutablePrivate::FMutableCachedPlatformData> PlatformData;
 
 	// Protected from GC with FCustomizableObjectCompiler::AddReferencedObjects
 	TObjectPtr<UCustomizableObject> CurrentObject = nullptr;
@@ -153,4 +183,6 @@ private:
 	/** Compilation start time in seconds. */
 	double CompilationStartTime = 0;
 
+	TQueue< TFunction<void()>, EQueueMode::Mpsc > PendingGameThreadCompileTasks;
 };
+

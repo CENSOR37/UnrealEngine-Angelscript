@@ -18,8 +18,8 @@ namespace mu
 	public:
 
 		ASTChild Source;
-		EImageFormat Format = EImageFormat::IF_NONE;
-		EImageFormat FormatIfAlpha = EImageFormat::IF_NONE;
+		EImageFormat Format = EImageFormat::None;
+		EImageFormat FormatIfAlpha = EImageFormat::None;
 
 	public:
 
@@ -27,7 +27,7 @@ namespace mu
 		ASTOpImagePixelFormat(const ASTOpImagePixelFormat&) = delete;
 		~ASTOpImagePixelFormat();
 
-		virtual OP_TYPE GetOpType() const override { return OP_TYPE::IM_PIXELFORMAT; }
+		virtual EOpType GetOpType() const override { return EOpType::IM_PIXELFORMAT; }
 		virtual uint64 Hash() const override;
 		virtual bool IsEqual(const ASTOp& otherUntyped) const override;
 		virtual Ptr<ASTOp> Clone(MapChildFuncRef mapChild) const override;

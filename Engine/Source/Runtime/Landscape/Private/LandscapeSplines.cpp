@@ -8,6 +8,7 @@
 #include "GenericPlatform/GenericPlatformStackWalk.h"
 #include "Misc/Guid.h"
 #include "Math/RandomStream.h"
+#include "SceneView.h"
 #include "UObject/ObjectMacros.h"
 #include "Templates/Casts.h"
 #include "UObject/ConstructorHelpers.h"
@@ -17,7 +18,7 @@
 #include "PrimitiveSceneProxy.h"
 #include "LandscapeProxy.h"
 #include "Engine/Texture2D.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "LandscapeComponent.h"
 #include "LandscapeVersion.h"
 #include "Components/SplineMeshComponent.h"
@@ -29,6 +30,7 @@
 #include "LandscapeSplineRaster.h"
 #include "LandscapeSplineControlPoint.h"
 #include "LandscapePrivate.h"
+#include "MeshElementCollector.h"
 #include "ILandscapeSplineInterface.h"
 #include "ControlPointMeshComponent.h"
 #include "Engine/CollisionProfile.h"
@@ -47,6 +49,7 @@
 #include "LandscapeLayerInfoObject.h"
 #include "LandscapeInfoMap.h"
 #include "LandscapeSplineActor.h"
+#include "LandscapeSettings.h"
 #endif
 
 IMPLEMENT_HIT_PROXY(HLandscapeSplineProxy, HHitProxy);
@@ -69,6 +72,13 @@ static FAutoConsoleVariableRef CVarLandscapeSplineToSplineComponentMaxIterations
 	LandscapeSplineToSplineComponentMaxIterations,
 	TEXT("Max possible iterations when converting a landscape spline into a spline component")
 );
+
+#if WITH_EDITOR
+static FAutoConsoleVariable CVarLandscapeSplineEnableFixedSpriteIcons(
+	TEXT("landscape.Splines.EnableFixedSpriteIcons"),
+	true,
+	TEXT("Enables fixed scaling and Z-offset for spline icons. If disabled, configure dynamic scale and offset in project settings."));
+#endif // WITH_EDITOR 
 
 //////////////////////////////////////////////////////////////////////////
 // LANDSCAPE SPLINES SCENE PROXY
@@ -155,6 +165,8 @@ private:
 		TRefCountPtr<HHitProxy> HitProxy;
 		FVector Location;
 		TArray<FLandscapeSplineInterpPoint> Points;
+		// Controls sprite scaling based on segment width, may be removed in favor of project settings as sole scale factor
+		// Scale usage toggled by CVar command landscape.Splines.EnableFixedSpriteIcons
 		float SpriteScale;
 		uint32 bSelected : 1;
 	};
@@ -223,7 +235,7 @@ public:
 		const FMatrix& MyLocalToWorld = GetLocalToWorld();
 
 		const FLinearColor SelectedSplineColor = GEngine->GetSelectedMaterialColor();
-		const FLinearColor SelectedControlPointSpriteColor = FLinearColor::White + (GEngine->GetSelectedMaterialColor() * GEngine->SelectionHighlightIntensityBillboards * 10); 
+		const FLinearColor SelectedControlPointSpriteColor = FLinearColor::White + (GEngine->GetSelectedMaterialColor() * GEngine->SelectionHighlightIntensityBillboards * 20);
 
 		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 		{
@@ -285,21 +297,35 @@ public:
 					// Draw Sprite
 					if (bDrawControlPointSprite)
 					{
-						double ControlPointSpriteScale = MyLocalToWorld.GetScaleVector().X * ControlPoint.SpriteScale;
+						// By default use values from Landscape Settings for scale and z-offset
+						const ULandscapeSettings* Settings = GetDefault<ULandscapeSettings>();
+						bool bEnableFixedSpriteIcons = CVarLandscapeSplineEnableFixedSpriteIcons->GetBool();
+
+						float ControlPointSpriteZOffset = Settings->GetSplineIconWorldZOffset();
+						float ControlPointSpriteScale = bEnableFixedSpriteIcons ? ControlPoint.SpriteScale : Settings->GetSplineIconScale();
+						FVector ControlPointSpriteLocation = ControlPointLocation + FVector(0, 0, ControlPointSpriteZOffset);
+					
+						if (bEnableFixedSpriteIcons)
+						{
+							ControlPointSpriteScale *= MyLocalToWorld.GetScaleVector().X;
+							const FMatrix& ProjectionMatrix = View->ViewMatrices.GetProjectionMatrix();
+							const double ZoomFactor = FMath::Min<double>(ProjectionMatrix.M[0][0], ProjectionMatrix.M[1][1]);
+							const double Scale = View->WorldToScreen(ControlPointLocation).W * (4.0f / View->UnscaledViewRect.Width() / ZoomFactor);
+							ControlPointSpriteScale *= Scale;
+						}
+						
 						const FLinearColor ControlPointSpriteColor = ControlPoint.bSelected ? SelectedControlPointSpriteColor : FLinearColor::White;
 						PDI->SetHitProxy(ControlPoint.HitProxy);
-						const FMatrix& ProjectionMatrix = View->ViewMatrices.GetProjectionMatrix();
-						const double ZoomFactor = FMath::Min<double>(ProjectionMatrix.M[0][0], ProjectionMatrix.M[1][1]);
-						const double Scale = View->WorldToScreen(ControlPointLocation).W * (4.0f / View->UnscaledViewRect.Width() / ZoomFactor);
-						ControlPointSpriteScale *= Scale;
-
 #if WITH_EDITORONLY_DATA
 						ControlPointSpriteScale *= UBillboardComponent::EditorScale;
 #endif
+						if (bEnableFixedSpriteIcons)
+						{
+							// Clamping the scale between 10 and the ControlPoint initial scale 
+							ControlPointSpriteScale = FMath::Clamp<double>(ControlPointSpriteScale, 10, ControlPoint.SpriteScale);
+							ControlPointSpriteLocation = ControlPointLocation + FVector(0, 0, ControlPointSpriteScale * 0.75f);
+						}
 
-						// Clamping the scale between 10 and the ControlPoint initial scale 
-						ControlPointSpriteScale = FMath::Clamp<double>(ControlPointSpriteScale, 10, ControlPoint.SpriteScale);
-						const FVector ControlPointSpriteLocation = ControlPointLocation + FVector(0, 0, ControlPointSpriteScale * 0.75f);
 						PDI->DrawSprite(
 							ControlPointSpriteLocation,
 							static_cast<float>(ControlPointSpriteScale),
@@ -505,13 +531,10 @@ ILandscapeSplineInterface* ULandscapeSplinesComponent::GetSplineOwner()
 void ULandscapeSplinesComponent::CheckSplinesValid()
 {
 #if DO_CHECK
-	// This shouldn't happen, but it has somehow (TTP #334549) so we have to fix it
-	ensure(!ControlPoints.Contains(nullptr));
-	ensure(!Segments.Contains(nullptr));
-
 	// Remove all null control points/segments
-	ControlPoints.Remove(nullptr);
-	Segments.Remove(nullptr);
+	// This shouldn't happen, but it has somehow (TTP #334549) so we have to fix it
+	ensure(!ControlPoints.Remove(nullptr));
+	ensure(!Segments.Remove(nullptr));
 
 	// Check for cross-spline connections, as this is a potential source of nulls
 	// this may be allowed in future, but is not currently
@@ -520,15 +543,22 @@ void ULandscapeSplinesComponent::CheckSplinesValid()
 		ensure(ControlPoint->GetOuterULandscapeSplinesComponent() == this);
 		for (const FLandscapeSplineConnection& Connection : ControlPoint->ConnectedSegments)
 		{
-			ensure(Connection.Segment->GetOuterULandscapeSplinesComponent() == this);
+			if (Connection.Segment)
+			{
+				ensure(Connection.Segment->GetOuterULandscapeSplinesComponent() == this);
+			}
 		}
 	}
+
 	for (ULandscapeSplineSegment* Segment : Segments)
 	{
 		ensure(Segment->GetOuterULandscapeSplinesComponent() == this);
 		for (const FLandscapeSplineSegmentConnection& Connection : Segment->Connections)
 		{
-			ensure(Connection.ControlPoint->GetOuterULandscapeSplinesComponent() == this);
+			if (Connection.ControlPoint)
+			{
+				ensure(Connection.ControlPoint->GetOuterULandscapeSplinesComponent() == this);
+			}
 		}
 	}
 #endif
@@ -894,7 +924,7 @@ void ULandscapeSplinesComponent::CopyToSplineComponent(USplineComponent* SplineC
 				// Populate first point's arrive tangent
 				if (SplineComponent->GetNumberOfSplinePoints() > 0)
 				{
-					const FVector LeaveTangent = SplineComponent->SplineCurves.Position.Points[0].LeaveTangent;
+					const FVector LeaveTangent = SplineComponent->GetLeaveTangentAtSplinePoint(0, ESplineCoordinateSpace::Local);
 					SplineComponent->SetTangentsAtSplinePoint(0, ArriveTangent, LeaveTangent, ESplineCoordinateSpace::World, false);
 				}
 			}
@@ -1711,6 +1741,29 @@ UControlPointMeshComponent::UControlPointMeshComponent(const FObjectInitializer&
 }
 
 #if WITH_EDITOR
+bool UControlPointMeshComponent::IsRelevantForSplinePartitioning() const
+{
+	// Ignore editor only splines
+	// Avoid using USplineMeshComponent::IsEditorOnly() as that would exclude all spline mesh components that are partitioned already
+	if (Super::IsEditorOnly())
+	{
+		return false;
+	}
+
+	if (GetStaticMesh() == nullptr)
+	{
+		return false;
+	}
+
+	// Ignore editor splines
+	if (GetStaticMesh() == GetDefault<ULandscapeSplinesComponent>()->SplineEditorMesh)
+	{
+		return false;
+	}
+
+	return true;
+}
+
 bool UControlPointMeshComponent::IsEditorOnly() const
 {
 	if (Super::IsEditorOnly())
@@ -1718,11 +1771,12 @@ bool UControlPointMeshComponent::IsEditorOnly() const
 		return true;
 	}
 
-	// If Landscape uses generated LandscapeSplineMeshesActors, ControlPointMeshComponents is removed from cooked build  
+	// If landscape uses generated LandscapeSplineMeshesActors, ControlPointMeshComponents is removed from cooked build  
 	ALandscapeSplineActor* SplineActor = Cast<ALandscapeSplineActor>(GetOwner());
 	if (SplineActor && SplineActor->HasGeneratedLandscapeSplineMeshesActors())
 	{
-		return true;
+		// Treat as editor only if the component was included in the spline partitioning
+		return IsRelevantForSplinePartitioning();
 	}
 
 	return false;
@@ -1978,23 +2032,14 @@ void ULandscapeSplineControlPoint::GetConnectionLocationAndRotation(FName Socket
 
 void ULandscapeSplineControlPoint::SetSplineSelected(bool bInSelected)
 {
+	if (bSelected == bInSelected)
+	{
+		return;
+	}
 	bSelected = bInSelected;
 	GetOuterULandscapeSplinesComponent()->MarkRenderStateDirty();
 
-	if (LocalMeshComponent != nullptr)
-	{
-		LocalMeshComponent->bSelected = bInSelected;
-		LocalMeshComponent->PushSelectionToProxy();
-	}
-
-	auto ForeignMeshComponentsMap = GetForeignMeshComponents();
-	for (auto& ForeignMeshComponentsPair : ForeignMeshComponentsMap)
-	{
-		ULandscapeSplinesComponent* MeshComponentOuterSplines = ForeignMeshComponentsPair.Key;
-		auto* MeshComponent = ForeignMeshComponentsPair.Value;
-		MeshComponent->bSelected = bInSelected;
-		MeshComponent->PushSelectionToProxy();
-	}
+	UpdateSplineMeshSelectionState();
 }
 
 void ULandscapeSplineControlPoint::AutoCalcRotation(bool bAlwaysRotateForward)
@@ -2498,6 +2543,24 @@ void ULandscapeSplineControlPoint::UpdateSplinePoints(bool bUpdateCollision, boo
 	}
 }
 
+void ULandscapeSplineControlPoint::UpdateSplineMeshSelectionState()
+{
+	if (LocalMeshComponent != nullptr)
+	{
+		LocalMeshComponent->bSelected = bSelected;
+		LocalMeshComponent->PushSelectionToProxy();
+	}
+
+	auto ForeignMeshComponentsMap = GetForeignMeshComponents();
+	for (auto& ForeignMeshComponentsPair : ForeignMeshComponentsMap)
+	{
+		ULandscapeSplinesComponent* MeshComponentOuterSplines = ForeignMeshComponentsPair.Key;
+		auto* MeshComponent = ForeignMeshComponentsPair.Value;
+		MeshComponent->bSelected = bSelected;
+		MeshComponent->PushSelectionToProxy();
+	}
+}
+
 void ULandscapeSplineControlPoint::DeleteSplinePoints()
 {
 	Modify();
@@ -2545,6 +2608,9 @@ void ULandscapeSplineControlPoint::PostEditUndo()
 	bHackIsUndoingSplines = true;
 	Super::PostEditUndo();
 	bHackIsUndoingSplines = false;
+
+	// Update mesh components to make sure the selection state stays in sync
+	UpdateSplineMeshSelectionState();
 
 	ULandscapeSplinesComponent* SplineComponent = GetOuterULandscapeSplinesComponent();
 	SplineComponent->MarkRenderStateDirty();
@@ -2860,25 +2926,15 @@ void ULandscapeSplineSegment::UpdateMeshCollisionProfile(USplineMeshComponent* M
 #if WITH_EDITOR
 void ULandscapeSplineSegment::SetSplineSelected(bool bInSelected)
 {
+	if (bInSelected == bSelected)
+	{
+		return;
+	}
+
 	bSelected = bInSelected;
 	GetOuterULandscapeSplinesComponent()->MarkRenderStateDirty();
 
-	for (auto& LocalMeshComponent : LocalMeshComponents)
-	{
-		LocalMeshComponent->bSelected = bInSelected;
-		LocalMeshComponent->PushSelectionToProxy();
-	}
-
-	auto ForeignMeshComponentsMap = GetForeignMeshComponents();
-	for (auto& ForeignMeshComponentsPair : ForeignMeshComponentsMap)
-	{
-		ULandscapeSplinesComponent* MeshComponentOuterSplines = ForeignMeshComponentsPair.Key;
-		for (auto* ForeignMeshComponent : ForeignMeshComponentsPair.Value)
-		{
-			ForeignMeshComponent->bSelected = bInSelected;
-			ForeignMeshComponent->PushSelectionToProxy();
-		}
-	}
+	UpdateSplineMeshSelectionState();
 }
 
 void ULandscapeSplineSegment::AutoFlipTangents()
@@ -3486,6 +3542,26 @@ void ULandscapeSplineSegment::UpdateSplinePoints(bool bUpdateCollision, bool bUp
 	ForeignMeshComponentsMap.Empty();
 }
 
+void ULandscapeSplineSegment::UpdateSplineMeshSelectionState()
+{
+	for (auto& LocalMeshComponent : LocalMeshComponents)
+	{
+		LocalMeshComponent->bSelected = bSelected;
+		LocalMeshComponent->PushSelectionToProxy();
+	}
+
+	auto ForeignMeshComponentsMap = GetForeignMeshComponents();
+	for (auto& ForeignMeshComponentsPair : ForeignMeshComponentsMap)
+	{
+		ULandscapeSplinesComponent* MeshComponentOuterSplines = ForeignMeshComponentsPair.Key;
+		for (auto* ForeignMeshComponent : ForeignMeshComponentsPair.Value)
+		{
+			ForeignMeshComponent->bSelected = bSelected;
+			ForeignMeshComponent->PushSelectionToProxy();
+		}
+	}
+}
+
 void ULandscapeSplineSegment::UpdateSplineEditorMesh()
 {
 	ULandscapeSplinesComponent* OuterSplines = CastChecked<ULandscapeSplinesComponent>(GetOuter());
@@ -3580,6 +3656,9 @@ void ULandscapeSplineSegment::PostEditUndo()
 	bHackIsUndoingSplines = true;
 	Super::PostEditUndo();
 	bHackIsUndoingSplines = false;
+
+	// Update mesh components to make sure the selection state stays in sync
+	UpdateSplineMeshSelectionState();
 
 	ULandscapeSplinesComponent* SplineComponent = GetOuterULandscapeSplinesComponent();
 	SplineComponent->MarkRenderStateDirty();

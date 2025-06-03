@@ -61,6 +61,21 @@ namespace PerfReportTool
 		public bool bHasVariables;
 	};
 
+	class DerivedCsvStatDefinition
+	{
+		public DerivedCsvStatDefinition(XElement element, XmlVariableMappings vars)
+		{
+			name = element.GetSafeAttribute<string>(vars, "name");
+			expression = element.GetSafeAttribute<string>(vars, "expression");
+		}
+		public string getExpressionStr()
+		{
+			return name + "=" + expression;
+		}
+		public string name;
+		string expression;
+	}
+
 	class DerivedMetadataMappings
 	{
 		public DerivedMetadataMappings()
@@ -79,7 +94,7 @@ namespace PerfReportTool
 					// Only override if the key is not already in the CSV metadata
 					if (!csvMetadata.Values.ContainsKey(entry.destName.ToLowerInvariant()))
 					{
-						if (entry.metadataQuery == null || CsvStats.DoesMetadataMatchFilter(csvMetadata, entry.metadataQuery)) 
+						if (entry.metadataQuery == null || CsvStats.DoesMetadataMatchFilter(csvMetadata, entry.metadataQuery))
 						{
 							string key = entry.destName.ToLowerInvariant();
 							valuesToAdd.Add(new KeyValuePair<string, string>(key, entry.destValue));
@@ -89,7 +104,7 @@ namespace PerfReportTool
 						}
 					}
 				}
-				foreach (KeyValuePair<string,string> pair in valuesToAdd)
+				foreach (KeyValuePair<string, string> pair in valuesToAdd)
 				{
 					csvMetadata.Values[pair.Key] = pair.Value;
 				}
@@ -108,6 +123,29 @@ namespace PerfReportTool
 			}
 			return false;
 		}
+
+		static XDocument LoadXmlDocument(string filename)
+		{
+			XDocument xDoc = XDocument.Load(filename);
+			// Strip the namespace so we don't have to qualify every name
+			StripNamespaceRecursive(xDoc.Root, "https://www.unrealengine.com/PerfReportTool");
+			return xDoc;
+		}
+
+		static void StripNamespaceRecursive(XElement element, XNamespace namespaceToStrip)
+		{
+			foreach (XElement el in element.DescendantsAndSelf())
+			{
+				el.Name = el.Name.LocalName;
+				List<XAttribute> atList = el.Attributes().ToList();
+				el.Attributes().Remove();
+				foreach (XAttribute at in atList)
+				{
+					el.Add(new XAttribute(at.Name.LocalName, at.Value));
+				}
+			}
+		}
+
 
 		public ReportXML(
 			string graphXMLFilenameIn, 
@@ -139,13 +177,13 @@ namespace PerfReportTool
 			baseXmlDirectory = baseDirectory;
 
 			// Read the report type XML
-			reportTypeXmlFilename = Path.Combine(baseDirectory, "reportTypes.xml");
+			reportTypeXmlFilename = Path.Combine(baseDirectory, "ReportTypes.xml");
 			if (reportXMLFilenameIn.Length > 0)
 			{
 				reportTypeXmlFilename = IsAbsolutePath(reportXMLFilenameIn) ? reportXMLFilenameIn : Path.Combine(baseDirectory, reportXMLFilenameIn);
 			}
 			Console.Out.WriteLine("ReportXML: " + reportTypeXmlFilename);
-			XDocument reportTypesDoc = XDocument.Load(reportTypeXmlFilename);
+			XDocument reportTypesDoc = LoadXmlDocument(reportTypeXmlFilename);
 			rootElement = reportTypesDoc.Element("root");
 			if (rootElement == null)
 			{
@@ -159,7 +197,7 @@ namespace PerfReportTool
 				{
 					additionalSummaryTableXmlFilename = Path.Combine(baseDirectory, additionalSummaryTableXmlFilename);
 				}
-				XDocument summaryXmlDoc = XDocument.Load(additionalSummaryTableXmlFilename);
+				XDocument summaryXmlDoc = LoadXmlDocument(additionalSummaryTableXmlFilename);
 				XElement summaryTablesEl = summaryXmlDoc.Element("summaryTables");
 				if (summaryTablesEl == null)
 				{
@@ -208,18 +246,18 @@ namespace PerfReportTool
 				graphsXMLFilename = reportTypesElement.GetSafeAttribute<string>("reportGraphsFile");
 				if (graphsXMLFilename != null)
 				{
-					graphsXMLFilename = Path.GetDirectoryName(reportTypeXmlFilename) + "\\" + graphsXMLFilename;
+					graphsXMLFilename = Path.Combine(Path.GetDirectoryName(reportTypeXmlFilename), graphsXMLFilename);
 				}
 				else
 				{
-					graphsXMLFilename = Path.Combine(baseDirectory, "reportGraphs.xml");
+					graphsXMLFilename = Path.Combine(baseDirectory, "ReportGraphs.xml");
 				}
 
 			}
 			defaultReportTypeName = reportTypesElement.GetSafeAttribute<string>(staticVariableMappings, "default");
 
 			Console.Out.WriteLine("GraphXML:  " + graphsXMLFilename+"\n");
-			XDocument reportGraphsDoc = XDocument.Load(graphsXMLFilename);
+			XDocument reportGraphsDoc = LoadXmlDocument(graphsXMLFilename);
 			graphGroupsElement = reportGraphsDoc.Element("graphGroups");
 
 			// Read the base settings - all other settings will inherit from this
@@ -292,6 +330,19 @@ namespace PerfReportTool
 					derivedMetadataMappings.entries.Add(new DerivedMetadataEntry(mapping));
 				}
 			}
+
+			// Read the derived CSV stat definitions mappings
+			derivedCsvStatDefinitions = new Dictionary<string, DerivedCsvStatDefinition>();
+			XElement derivedCsvStatsElement = rootElement.Element("derivedCsvStats");
+			if (derivedCsvStatsElement != null)
+			{
+				foreach (XElement el in derivedCsvStatsElement.Elements("derivedCsvStat"))
+				{
+					DerivedCsvStatDefinition derivedCsvStatDefinition = new DerivedCsvStatDefinition(el, staticVariableMappings);
+					derivedCsvStatDefinitions[derivedCsvStatDefinition.name.ToLowerInvariant()] = derivedCsvStatDefinition;
+				}
+			}
+
 
 			// Read events to strip
 			XElement eventsToStripEl = rootElement.Element("csvEventsToStrip");
@@ -610,6 +661,15 @@ namespace PerfReportTool
 			return "";
 		}
 
+		public DerivedCsvStatDefinition GetDerivedCsvStatDefinition(string name)
+		{
+			if (derivedCsvStatDefinitions.TryGetValue(name, out DerivedCsvStatDefinition def))
+			{
+				return def;
+			}
+			return null; 
+		}
+
 		Dictionary<string, SummaryTableInfo> summaryTables;
 
 		XElement reportTypesElement;
@@ -629,6 +689,7 @@ namespace PerfReportTool
 		List<CsvEventStripInfo> csvEventsToStrip;
 		string reportTypeXmlFilename;
 		public DerivedMetadataMappings derivedMetadataMappings;
+		public Dictionary<string, DerivedCsvStatDefinition> derivedCsvStatDefinitions;
 	}
 
 	class XmlVariableMappings
@@ -799,8 +860,20 @@ namespace PerfReportTool
 				{ 
 					if (child.Name == "var")
 					{
-						string name = child.FirstAttribute.Name.ToString();
-						string value = ResolveVariables(child.FirstAttribute.Value);
+						string name = child.GetSafeAttribute<string>("name");
+						string value;
+						if (name == null)
+						{
+							// Back-compat version for legacy format <var name="value"> names
+							Console.WriteLine("Warning: Variable " + name + " was in deprecated format. Please convert to new format: <var name=\"name\">value</var>");
+							name = child.FirstAttribute.Name.ToString();
+							value = ResolveVariables(child.FirstAttribute.Value);
+						}
+						else
+						{
+							// New format names, ie <var name="name">value</var>
+							value = ResolveVariables(child.Value);
+						}
 						double variableMultiplier = child.GetSafeAttribute<double>(this, "multiplier", 1.0) * multiplier;
 
 						// Apply the multplier if there is one before setting the variable
@@ -885,6 +958,15 @@ namespace PerfReportTool
 				attributeValue = xmlVariableMappings.ResolveVariables(attributeValue);
 			}
 
+			if (typeof(T).IsEnum)
+			{
+#nullable enable
+				if (attributeValue != null && Enum.TryParse(typeof(T), attributeValue, true, out object? result))
+#nullable disable
+				{
+					return (T)result;
+				}
+			}
 			try
 			{
 				switch (Type.GetTypeCode(typeof(T)))

@@ -35,6 +35,9 @@ void FToolMenuSection::InitGeneratedSectionCopy(const FToolMenuSection& Source, 
 	Construct = Source.Construct;
 	Context = InContext;
 	Alignment = Source.Alignment;
+	Visibility = Source.Visibility;
+	ResizeParams = Source.ResizeParams;
+	Sorter = Source.Sorter;
 }
 
 bool FToolMenuSection::IsRegistering() const
@@ -87,16 +90,23 @@ FToolMenuEntry& FToolMenuSection::AddMenuEntry(const FName InName, const TAttrib
 
 FToolMenuEntry& FToolMenuSection::AddMenuEntry(const TSharedPtr< const FUICommandInfo >& InCommand, const TAttribute<FText>& InLabelOverride, const TAttribute<FText>& InToolTipOverride, const TAttribute<FSlateIcon>& InIconOverride, const FName InTutorialHighlightName, const TOptional<FName> InNameOverride)
 {
+	check(InCommand.IsValid());
+
 	return AddEntry(FToolMenuEntry::InitMenuEntry(InCommand, InLabelOverride, InToolTipOverride, InIconOverride, InTutorialHighlightName, InNameOverride));
 }
 
 FToolMenuEntry& FToolMenuSection::AddMenuEntry(const FName InNameOverride, const TSharedPtr< const FUICommandInfo >& InCommand, const TAttribute<FText>& InLabelOverride, const TAttribute<FText>& InToolTipOverride, const TAttribute<FSlateIcon>& InIconOverride, const FName InTutorialHighlightName)
 {
+	check(InCommand.IsValid());
+
 	return AddEntry(FToolMenuEntry::InitMenuEntry(InCommand, InLabelOverride, InToolTipOverride, InIconOverride, InTutorialHighlightName, InNameOverride));
 }
 
 FToolMenuEntry& FToolMenuSection::AddMenuEntryWithCommandList(const TSharedPtr< const FUICommandInfo >& InCommand, const TSharedPtr< const FUICommandList >& InCommandList, const TAttribute<FText>& InLabelOverride, const TAttribute<FText>& InToolTipOverride, const TAttribute<FSlateIcon>& InIconOverride, const FName InTutorialHighlightName, const TOptional<FName> InNameOverride)
 {
+	check(InCommand.IsValid());
+	check(InCommandList.IsValid());
+
 	return AddEntry(FToolMenuEntry::InitMenuEntryWithCommandList(InCommand, InCommandList, InLabelOverride, InToolTipOverride, InIconOverride, InTutorialHighlightName, InNameOverride));
 }
 
@@ -119,7 +129,14 @@ FToolMenuEntry& FToolMenuSection::AddMenuSeparator(const FName InName)
 
 FToolMenuEntry& FToolMenuSection::AddSeparator(const FName InName)
 {
-	return AddEntry(FToolMenuEntry::InitSeparator(InName));
+	FToolMenuEntry& SeparatorEntry = AddEntry(FToolMenuEntry::InitSeparator(InName));
+
+	if (Visibility.IsSet())
+	{
+		SeparatorEntry.Visibility = Visibility;
+	}
+
+	return SeparatorEntry;
 }
 
 FToolMenuEntry& FToolMenuSection::AddSubMenu(const FName InName, const TAttribute<FText>& InLabel, const TAttribute<FText>& InToolTip, const FNewToolMenuChoice& InMakeMenu, const FToolUIActionChoice& InAction, const EUserInterfaceActionType InUserInterfaceActionType, bool bInOpenSubMenuOnClick, const TAttribute<FSlateIcon>& InIcon, const bool bInShouldCloseWindowAfterMenuSelection)
@@ -184,6 +201,11 @@ bool FToolMenuSection::IsNonLegacyDynamic() const
 int32 FToolMenuSection::RemoveEntry(const FName InName)
 {
 	return Blocks.RemoveAll([InName](const FToolMenuEntry& Block) { return Block.Name == InName; });
+}
+
+int32 FToolMenuSection::RemoveEntryObject(const UToolMenuEntryScript* InObject)
+{
+	return Blocks.RemoveAll([InObject](const FToolMenuEntry& Block) { return Block.ScriptObject == InObject && Block.Name == InObject->Data.Name; });
 }
 
 int32 FToolMenuSection::RemoveEntriesByOwner(const FToolMenuOwner InOwner)

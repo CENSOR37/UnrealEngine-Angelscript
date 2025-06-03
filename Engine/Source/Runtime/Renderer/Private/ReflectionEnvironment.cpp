@@ -22,6 +22,7 @@
 #include "DeferredShadingRenderer.h"
 #include "BasePassRendering.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "PostProcess/SceneFilterRendering.h"
 #include "PostProcess/PostProcessing.h"
 #include "PostProcess/PostProcessSubsurface.h"
@@ -678,8 +679,10 @@ void UpdateSkyIrradianceGpuBuffer(FRDGBuilder& GraphBuilder, const FEngineShowFl
 		&& EngineShowFlags.SkyLighting
 		&& !SkyLight->bRealTimeCaptureEnabled; // When bRealTimeCaptureEnabled is true, the buffer will be setup on GPU directly in this case
 
+	FRDGBufferDesc BufferDesc = FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), SKY_IRRADIANCE_ENVIRONMENT_MAP_VEC4_COUNT);
+	BufferDesc.Usage |= EBufferUsageFlags::SourceCopy;
 	const bool bNewAlloc = AllocatePooledBuffer(
-		FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), SKY_IRRADIANCE_ENVIRONMENT_MAP_VEC4_COUNT),
+		BufferDesc,
 		Buffer,
 		TEXT("SkyIrradianceEnvironmentMap"),
 		ERDGPooledBufferAlignment::None);

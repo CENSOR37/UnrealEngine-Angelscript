@@ -35,13 +35,21 @@
 #include "MobileLightingCommon.ush"
 #endif
 
+#define MOBILE_SUBSTRATE_USES_BLENDABLE_GBUFFER (SUBSTRATE_ENABLED && (DECAL_RENDERSTAGE == DECAL_RENDERSTAGE_MOBILEBEFORELIGHTING || SUBTRATE_GBUFFER_FORMAT==0))
+
+#if MOBILE_SUBSTRATE_USES_BLENDABLE_GBUFFER
+#define MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING 0
+#define SUBSTRATE_MATERIAL_EXPORT_REQUESTED 1
+#include "/Engine/Private/Substrate/SubstrateExport.ush"
+#endif
+
 #endif // PIXELSHADER
 
 // large world coordinate tile position
 float4 DecalPositionHigh;
 // from SvPosition to decal space (for position), used like this: mul(float4(SvPosition.xyz, 1), SvPositionToDecal);
 float4x4 SvPositionToDecal;
-#if MOBILE_MULTI_VIEW || (INSTANCED_STEREO && MOBILE_MULTI_VIEW)
+#if MOBILE_MULTI_VIEW
 // For stereo rendering.
 float4x4 RightEyeSvPositionToDecal;
 #endif
@@ -60,26 +68,15 @@ float4 DecalColorParam;
 
 // Global decal vertex shader
 void MainVS(
-#if INSTANCED_STEREO && MOBILE_MULTI_VIEW // Mobile multi view fallback path
-	in uint InstanceId : SV_InstanceID,
-	out nointerpolation uint EyeIndex : VIEW_ID,
-	out uint LayerIndex : SV_RenderTargetArrayIndex,
-#elif MOBILE_MULTI_VIEW
-	in nointerpolation uint ViewId : SV_ViewID,
-#endif
+	in FStereoVSInput StereoInput,
 	in float4 InPosition : ATTRIBUTE0,
-	out float4 OutPosition : SV_POSITION
+	out float4 OutPosition : SV_POSITION,
+	out FStereoVSOutput StereoOutput
 )
 {
-#if INSTANCED_STEREO && MOBILE_MULTI_VIEW
-	EyeIndex = GetEyeIndex(InstanceId);
-	LayerIndex = EyeIndex;
-	ResolvedView = ResolveView(EyeIndex);
-#elif MOBILE_MULTI_VIEW
-	ResolvedView = ResolveView(ViewId);
-#endif
+	StereoSetupVS(StereoInput, StereoOutput);
 	
-#if MOBILE_MULTI_VIEW || (INSTANCED_STEREO && MOBILE_MULTI_VIEW)
+#if MOBILE_MULTI_VIEW
 	float4x4 FrustumToClip = mul(FrustumComponentToClip, ResolvedView.MobileMultiviewDecalTransform);
 #else
 	float4x4 FrustumToClip = FrustumComponentToClip;
@@ -127,16 +124,10 @@ float4 SvPositionToScreenPosition2(float4 SvPosition)
 // is called in MainPS() from PixelShaderOutputCommon.usf
 void FPixelShaderInOut_MainPS(inout FPixelShaderIn In, inout FPixelShaderOut Out, uint ArrayIndex)
 {
-#if (MOBILE_MULTI_VIEW || (INSTANCED_STEREO && MOBILE_MULTI_VIEW))
-	ResolvedView = ResolveView(ArrayIndex);
-#else
-	ResolvedView = ResolveView();
-#endif
-
 	float2 ScreenUV = SvPositionToBufferUV(In.SvPosition);
 
 	// make SvPosition appear to be rasterized with the depth from the depth buffer
-#if (MOBILE_MULTI_VIEW || (INSTANCED_STEREO && MOBILE_MULTI_VIEW))
+#if MOBILE_MULTI_VIEW
 	In.SvPosition.z = LookupDeviceZ(ScreenUV, ArrayIndex);
 	float4x4 SvPositionToDecalForSlice = ArrayIndex ? RightEyeSvPositionToDecal : SvPositionToDecal;
 #else
@@ -185,7 +176,7 @@ void FPixelShaderInOut_MainPS(inout FPixelShaderIn In, inout FPixelShaderOut Out
 	MaterialParameters.LWCData = MakeMaterialLWCData(MaterialParameters);
 
 #if MATERIAL_VIRTUALTEXTURE_FEEDBACK
-	InitializeVirtualTextureFeedback(MaterialParameters.VirtualTextureFeedback, (uint2)In.SvPosition.xy, View.FrameNumber);
+	InitializeVirtualTextureFeedback(MaterialParameters.VirtualTextureFeedback);
 #endif
 
 	FPixelMaterialInputs PixelMaterialInputs;
@@ -193,9 +184,56 @@ void FPixelShaderInOut_MainPS(inout FPixelShaderIn In, inout FPixelShaderOut Out
 	
 	const float DecalFading = saturate(4 - 4 * abs(SwizzlePos.z * 2 - 1)) * DecalParams.x;
 
-#if SUBSTRATE_ENABLED    
+#if SUBSTRATE_ENABLED
 	FSubstratePixelHeader SubstrateHeader = MaterialParameters.GetFrontSubstrateHeader();
-	SubstrateHeader.IrradianceAO.MaterialAO = GetMaterialAmbientOcclusion(PixelMaterialInputs);
+	const float MaterialAO = GetMaterialAmbientOcclusion(PixelMaterialInputs);
+	SubstrateHeader.IrradianceAO.MaterialAO = MaterialAO;
+
+#if MOBILE_SUBSTRATE_USES_BLENDABLE_GBUFFER
+
+	float3 EmissiveColor = 0.0f.xxx;
+	float Opacity = 0.0f;
+	FGBufferData DBufferData;
+	if (SubstrateHeader.SubstrateTree.BSDFCount > 0)
+	{
+		const FSubstrateIntegrationSettings Settings = InitSubstrateIntegrationSettings(false /*bForceFullyRough*/, false /*bRoughDiffuseEnabled*/, 0, false/*bRoughnessTracking*/);
+		const float3 SurfaceWorldNormal = MaterialParameters.TangentToWorld[2].xyz;
+		FExportResult Export = SubstrateMaterialExportOut(
+			Settings,
+			SubstrateHeader,
+			PixelMaterialInputs.GetFrontSubstrateData(),
+			SurfaceWorldNormal,
+			MaterialParameters.WorldPosition_CamRelative,
+			0.0f /*MobileShadingPathCurvature*/);
+		
+		// Either propagate the BSDF opacity, or use the one for AlphaComposite (premultiplied alpha)
+		float CoverageOverBackground = Export.Coverage * DecalFading;
+	#if SUBSTRATE_USE_PREMULTALPHA_OVERRIDE // AlphaComposite - Premultiplied alpha blending
+		CoverageOverBackground = GetMaterialOpacity(PixelMaterialInputs) * DecalFading;
+	#endif 
+		Opacity										= CoverageOverBackground;
+		EmissiveColor								= Export.EmissiveLuminance;
+
+		FGBufferData DBufferData					= (FGBufferData)0;
+		DBufferData.WorldNormal						= Export.WorldNormal;
+		DBufferData.BaseColor						= Export.BaseColor;
+		DBufferData.Metallic						= Export.Metallic;
+		DBufferData.Specular						= Export.Specular;
+		DBufferData.Roughness						= Export.Roughness;
+		DBufferData.CustomData						= 0;
+		DBufferData.IndirectIrradiance				= 0;
+		DBufferData.PrecomputedShadowFactors		= 1;
+		DBufferData.GBufferAO						= MaterialAO;
+		DBufferData.ShadingModelID					= Export.ShadingModelID;
+		DBufferData.SelectiveOutputMask				= 0;
+		DBufferData.PerObjectGBufferData			= 1;
+		DBufferData.DiffuseIndirectSampleOcclusion	= 0;
+		DBufferData.Velocity						= 0;
+
+		DecalCommonOutput(In, Out, EmissiveColor, Opacity, DBufferData);
+	}
+
+#else
 
 	float Coverage = 0.0;
 	FSubstrateDBuffer DBufferData =(FSubstrateDBuffer)0;
@@ -209,16 +247,20 @@ void FPixelShaderInOut_MainPS(inout FPixelShaderIn In, inout FPixelShaderOut Out
 
 		// Either propagate the BSDF opacity, or use the one for AlphaComposite (premultiplied alpha)
 		float CoverageOverBackground = SubstrateHeader.SubstrateTree.BSDFs[0].Coverage * DecalFading;
-#if SUBSTRATE_USE_PREMULTALPHA_OVERRIDE // AlphaComposite - Premultiplied alpha blending
-		CoverageOverBackground = GetMaterialOpacity(PixelMaterialInputs);
-#endif 
+	#if SUBSTRATE_USE_PREMULTALPHA_OVERRIDE // AlphaComposite - Premultiplied alpha blending
+		CoverageOverBackground = GetMaterialOpacity(PixelMaterialInputs) * DecalFading;
+	#endif 
 
 		// Since the Convert-To-Decal node forces parameter blending for the entire Substrate tree, the BSDF we are interested in will be in 0.
 		DBufferData = DecalCommonOutput(Out, SubstrateHeader, SubstrateHeader.SubstrateTree.BSDFs[0], DecalFading, CoverageOverBackground);
 	}
 	const float Opacity = DBufferData.Coverage;
 	const float3 EmissiveColor = DBufferData.Emissive;
+
+#endif
+
 #else // SUBSTRATE_ENABLED
+
 	float3 EmissiveColor = GetMaterialEmissive(PixelMaterialInputs);
 	
 	float Opacity = GetMaterialOpacity(PixelMaterialInputs) * DecalFading;
@@ -265,8 +307,6 @@ void FPixelShaderInOut_MainPS(inout FPixelShaderIn In, inout FPixelShaderOut Out
 	FinalizeVirtualTextureFeedback(
 		MaterialParameters.VirtualTextureFeedback,
 		MaterialParameters.SvPosition,
-		Opacity,
-		View.FrameNumber,
 		View.VTFeedbackBuffer
 	);
 #endif

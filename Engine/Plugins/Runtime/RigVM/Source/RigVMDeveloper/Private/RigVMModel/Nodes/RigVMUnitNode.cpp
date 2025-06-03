@@ -78,13 +78,21 @@ bool URigVMUnitNode::IsDefinedAsVarying() const
 
 FName URigVMUnitNode::GetEventName() const
 {
+	if(!CachedEventName.IsBound())
+	{
+		CachedEventName.Bind(this);
+	}
+	if(CachedEventName.IsValid())
+	{
+		return CachedEventName.GetValue();
+	}
 	TSharedPtr<FStructOnScope> StructOnScope = ConstructStructInstance(false);
 	if (StructOnScope.IsValid())
 	{
 		const FRigVMStruct* StructMemory = (FRigVMStruct*)StructOnScope->GetStructMemory();
-		return StructMemory->GetEventName();
+		CachedEventName = StructMemory->GetEventName();
 	}
-	return Super::GetEventName();
+	return CachedEventName.Get(Super::GetEventName());
 }
 
 bool URigVMUnitNode::CanOnlyExistOnce() const
@@ -146,7 +154,8 @@ FText URigVMUnitNode::GetToolTipTextForPin(const URigVMPin* InPin) const
 
 			if (PartIndex == Parts.Num() - 1)
 			{
-				return Property->GetToolTipText();
+				const FText ToolTipBody = Property->GetToolTipText();
+				return GetTypedToolTipText(InPin, ToolTipBody);
 			}
 
 			if (FStructProperty* StructProperty = CastField<FStructProperty>(Property))
@@ -322,13 +331,45 @@ FName URigVMUnitNode::GetNextAggregateName(const FName& InLastAggregatePinName) 
 #endif
 }
 
-FName URigVMUnitNode::GetDisplayNameForPin(const FString& InPinPath) const
+FName URigVMUnitNode::GetDisplayNameForPin(const URigVMPin* InPin) const
 {
 	if(const UScriptStruct* ScriptStruct = GetScriptStruct())
 	{
-		return GetDisplayNameForStructMember(ScriptStruct, InPinPath);
+		check(InPin);
+		
+		if(InPin->IsExecuteContext())
+		{
+			if(InPin->GetDirection() == ERigVMPinDirection::IO)
+			{
+				return FRigVMStruct::ExecuteName;
+			}
+
+			int32 NumExecuteContextPins = 0;
+			for (TFieldIterator<FProperty> It(ScriptStruct); It; ++It)
+			{
+				if(const FStructProperty* StructProperty = CastField<FStructProperty>(*It))
+				{
+					if(StructProperty->Struct->IsChildOf(FRigVMExecutePin::StaticStruct()))
+					{
+						NumExecuteContextPins++;
+					}
+				}
+			}
+			if(NumExecuteContextPins == 1)
+			{
+				return FRigVMStruct::ExecuteName;
+			}
+		}
+		
+		const FName StructMemberDisplayName = GetDisplayNameForStructMember(ScriptStruct, InPin->GetSegmentPath(true));
+		if((StructMemberDisplayName == FRigVMStruct::ExecuteContextName) ||
+			(InPin->GetFName() == FRigVMStruct::ExecuteContextName && StructMemberDisplayName.IsNone()))
+		{
+			return FRigVMStruct::ExecuteName;
+		}
+		return StructMemberDisplayName;
 	}
-	return Super::GetDisplayNameForPin(InPinPath);
+	return Super::GetDisplayNameForPin(InPin);
 }
 
 UScriptStruct* URigVMUnitNode::GetScriptStruct() const

@@ -5,16 +5,22 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
 #include "Containers/StringView.h"
-#include "VVMAtomics.h"
-#include "VVMAux.h"
-#include "VVMEmergentTypeCreator.h"
-#include "VVMGlobalTrivialEmergentTypePtr.h"
-#include "VVMHeap.h"
+#include "Containers/Utf8String.h"
+#include "Misc/Optional.h"
+#include "VerseVM/VVMAtomics.h"
+#include "VerseVM/VVMAux.h"
+#include "VerseVM/VVMCell.h"
+#include "VerseVM/VVMEmergentTypeCreator.h"
+#include "VerseVM/VVMGlobalTrivialEmergentTypePtr.h"
+#include "VerseVM/VVMHeap.h"
 #include "VerseVM/VVMLog.h"
+#include "VerseVM/VVMWriteBarrier.h"
 
 namespace Verse
 {
 
+enum class ECompares : uint8;
+enum class EValueStringFormat;
 struct VInt;
 struct FOpResult;
 
@@ -27,7 +33,7 @@ enum class EArrayType : uint8
 	Char32
 };
 
-inline bool IsString(EArrayType Type)
+inline bool IsNullTerminatedString(EArrayType Type)
 {
 	return Type == EArrayType::Char8;
 }
@@ -72,13 +78,13 @@ struct VBuffer : TAux<void>
 		V_DIE_UNLESS(Capacity >= NumValues);
 
 		// If we are UTF8, add +1 to capacity and set a null-terminator
-		uint32 AllocationCapacity = Capacity + (IsString(Type) ? 1 : 0);
+		uint32 AllocationCapacity = Capacity + (IsNullTerminatedString(Type) ? 1 : 0);
 		V_DIE_UNLESS(AllocationCapacity > 0);
 
 		Ptr = Context.AllocateAuxCell(sizeof(Header) + ByteLength(Type) * AllocationCapacity);
 		new (GetHeader()) Header{NumValues, Capacity, Type};
 
-		if (IsString(Type))
+		if (IsNullTerminatedString(Type))
 		{
 			SetNullTerminator();
 		}
@@ -143,7 +149,7 @@ struct VBuffer : TAux<void>
 		checkSlow(GetArrayType() == EArrayType::VValue);
 		if constexpr (bTransactional)
 		{
-			GetData<TWriteBarrier<VValue>>()[Index].SetTransactionally(Context, *this, Value);
+			GetData<TWriteBarrier<VValue>>()[Index].SetTransactionally(Context, Value);
 		}
 		else
 		{
@@ -183,11 +189,11 @@ protected:
 	TWriteBarrier<VBuffer> Buffer;
 
 	template <bool bTransactional = false>
-	void SetBufferWithoutStoreBarrier(FAccessContext Context, VBuffer NewBuffer)
+	void SetBufferWithoutStoreBarrier(FAllocationContext Context, VBuffer NewBuffer)
 	{
 		if constexpr (bTransactional)
 		{
-			reinterpret_cast<TWriteBarrier<TAux<void>>&>(Buffer).SetTransactionally(Context, this, NewBuffer);
+			reinterpret_cast<TWriteBarrier<TAux<void>>&>(Buffer).SetTransactionally(Context, NewBuffer);
 		}
 		else
 		{
@@ -195,7 +201,7 @@ protected:
 		}
 	}
 	template <bool bTransactional = false>
-	void SetBufferWithStoreBarrier(FAccessContext Context, VBuffer NewBuffer)
+	void SetBufferWithStoreBarrier(FAllocationContext Context, VBuffer NewBuffer)
 	{
 		StoreStoreFence();
 		SetBufferWithoutStoreBarrier<bTransactional>(Context, NewBuffer);
@@ -220,7 +226,22 @@ protected:
 
 	static EArrayType DetermineCombinedType(EArrayType A, EArrayType B)
 	{
-		return A == B ? A : EArrayType::VValue;
+		if (B == EArrayType::None)
+		{
+			return A;
+		}
+		else if (A == EArrayType::None)
+		{
+			return B;
+		}
+		else if (A == B)
+		{
+			return A;
+		}
+		else
+		{
+			return EArrayType::VValue;
+		}
 	}
 
 	VArrayBase(FAllocationContext Context, uint32 NumValues, uint32 Capacity, EArrayType ArrayType, VEmergentType* Type)
@@ -237,11 +258,6 @@ protected:
 		{
 			V_DIE_IF(NumValues);
 		}
-	}
-
-	VArrayBase(FAllocationContext Context, uint32 NumValues, EArrayType ArrayType, VEmergentType* Type)
-		: VArrayBase(Context, NumValues, NumValues, ArrayType, Type)
-	{
 	}
 
 	VArrayBase(FAllocationContext Context, std::initializer_list<VValue> InitList, VEmergentType* Type)
@@ -282,7 +298,10 @@ protected:
 		, Buffer(Context, VBuffer(Context, String.Len(), EArrayType::Char8))
 	{
 		SetIsDeeplyMutable();
-		FMemory::Memcpy(GetData(), String.GetData(), String.Len());
+		if (String.Len())
+		{
+			FMemory::Memcpy(GetData(), String.GetData(), String.Len());
+		}
 	}
 
 	void SetNullTerminator()
@@ -293,9 +312,6 @@ protected:
 	template <bool bTransactional = false>
 	void ConvertDataToVValues(FAllocationContext Context, uint32 NewCapacity);
 
-	template <typename T>
-	static void Serialize(T*& This, FAllocationContext Context, FAbstractVisitor& Visitor);
-
 public:
 	uint32 Num() const { return Buffer.Get().Num(); }
 	uint32 Capacity() const { return Buffer.Get().Capacity(); }
@@ -304,7 +320,6 @@ public:
 	VValue GetValue(uint32 Index);
 	const VValue GetValue(uint32 Index) const;
 
-	/// Capacity parameter is required for handling when a re-allocation to VValues takes place during SetValue from a VMutableArray.
 protected:
 	template <bool bTransactional>
 	void SetValueImpl(FAllocationContext Context, uint32 Index, VValue Value);
@@ -345,52 +360,48 @@ public:
 		return Num() * ::Verse::ByteLength(GetArrayType());
 	}
 
-	bool IsString() const
+	TOptional<FUtf8String> AsOptionalUtf8String() const
 	{
-		if (GetArrayType() == EArrayType::VValue)
+		if (GetArrayType() == EArrayType::None || GetArrayType() == EArrayType::VValue)
 		{
+			FUtf8String String = FUtf8String::ConstructWithSlack(UTF8TEXT(""), Num());
 			for (uint32 Index = 0, End = Num(); Index < End; ++Index)
 			{
 				if (!GetValue(Index).IsChar())
 				{
-					return false;
-				}
-			}
-		}
-		return ::Verse::IsString(GetArrayType());
-	}
-
-	FString AsString() const
-	{
-		if (GetArrayType() == EArrayType::VValue)
-		{
-			FString String = FString::ConstructWithSlack(UTF8TEXT(""), Num());
-			for (uint32 Index = 0, End = Num(); Index < End; ++Index)
-			{
-				if (!GetValue(Index).IsChar())
-				{
-					V_DIE("Couldn't convert index %d to char! Partially parsed: %s", Index, *String);
+					return {};
 				}
 				String[Index] = GetValue(Index).AsChar();
 			}
 			return String;
 		}
-		if (::Verse::IsString(GetArrayType()))
+		if (::Verse::IsNullTerminatedString(GetArrayType()))
 		{
-			return FString(GetData<UTF8CHAR>());
+			return FUtf8String(FUtf8StringView(GetData<UTF8CHAR>(), Num()));
+		}
+		return {};
+	}
+
+	FString AsString() const
+	{
+		if (TOptional<FUtf8String> Utf8String = AsOptionalUtf8String())
+		{
+			return FString(*Utf8String);
 		}
 		V_DIE("Couldn't convert Array to String!");
-		return FString();
 	}
 
 	FUtf8StringView AsStringView() const
 	{
-		if (::Verse::IsString(GetArrayType()))
+		if (GetArrayType() == EArrayType::None)
+		{
+			return FUtf8StringView();
+		}
+		if (::Verse::IsNullTerminatedString(GetArrayType()))
 		{
 			return FUtf8StringView(GetData<UTF8CHAR>(), Num());
 		}
 		V_DIE("Couldn't convert Array to String!");
-		return FUtf8StringView();
 	}
 
 	bool Equals(const FUtf8StringView String) const
@@ -407,20 +418,26 @@ public:
 			}
 			return true;
 		}
-		else if (::Verse::IsString(GetArrayType()))
+		else if (::Verse::IsNullTerminatedString(GetArrayType()))
 		{
 			return AsStringView().Equals(String);
 		}
 		return false;
 	}
 
-	COREUOBJECT_API bool EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
-
-	COREUOBJECT_API VValue MeltImpl(FAllocationContext Context);
+	COREUOBJECT_API ECompares EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
 
 	COREUOBJECT_API uint32 GetTypeHashImpl();
 
-	COREUOBJECT_API void ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter);
+	COREUOBJECT_API VValue MeltImpl(FAllocationContext Context);
+
+	void VisitMembersImpl(FAllocationContext Context, FDebuggerVisitor& Visitor);
+
+	COREUOBJECT_API void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+
+	template <typename ArrayType>
+	static void SerializeLayoutImpl(FAllocationContext Context, ArrayType*& This, FStructuredArchiveVisitor& Visitor);
+	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
 
 	// C++ ranged-based iteration
 	class FConstIterator
@@ -448,8 +465,9 @@ public:
 					return VValue::Char(*Char);
 				case EArrayType::Char32:
 					return VValue::Char32(*Char32);
+				case EArrayType::None:
 				default:
-					V_DIE("Unhandled EArrayType encountered!");
+					V_DIE("Unhandled EArrayType (%u) encountered!", static_cast<uint32>(ArrayType));
 			}
 		}
 
@@ -473,8 +491,9 @@ public:
 				case EArrayType::Char32:
 					++Char32;
 					break;
+				case EArrayType::None:
 				default:
-					V_DIE("Unhandled EArrayType encountered!");
+					V_DIE("Unhandled EArrayType (%u) encountered!", static_cast<uint32>(ArrayType));
 			}
 			return *this;
 		}

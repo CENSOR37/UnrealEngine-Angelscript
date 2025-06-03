@@ -1,12 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "AutoRTFMEngineTests.h"
+#include "AutoRTFM/AutoRTFMUE.h"
 #include "RequiredProgramMainCPPInclude.h"
 #include "Styling/UMGCoreStyle.h"
 #include "AutomationTestRunner.h"
 #include "NullTestRunner.h"
 #include "Materials/Material.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "AutoRTFMTestEngine.h"
 #include "UObject/CoreRedirects.h"
 
@@ -20,6 +21,11 @@ typedef UE::AutoRTFM::FAutomationTestRunner TestRunner;
 #else
 typedef FNullTestRunner TestRunner;
 #endif
+
+namespace AutoRTFM
+{
+	void FunctionMapDumpStats();
+}
 
 DEFINE_LOG_CATEGORY(LogAutoRTFMEngineTests);
 
@@ -68,6 +74,7 @@ INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 					"LogCsvProfiler off, "
 					"LogDeviceProfileManager off, "
 					"LogConfig off, "
+					"LogRHI off, "
 					"AutoRTFMEngineTests on\""));
 		FCommandLine::Set(ToCStr(CmdLineOverride));
 	}
@@ -80,6 +87,17 @@ INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 
 	GEngine = NewObject<UAutoRTFMTestEngine>(GetTransientPackage());
 	GEngine->DefaultPhysMaterial = NewObject<UPhysicalMaterial>();
+	GEngine->WorldSettingsClass = AWorldSettings::StaticClass();
+
+	FGenericDataDrivenShaderPlatformInfo::Initialize();
+
+	// This is a bodge because we can't setup RHI without setting up the engine
+	// for real. So instead we just lie that for all feature levels we are using
+	// SM5 and yolo it'll let our tests progress.
+	for (unsigned Index = 0; Index < ERHIFeatureLevel::Num; Index++)
+	{
+		GShaderPlatformForFeatureLevel[Index] = EShaderPlatform::SP_PCD3D_SM5;
+	}
 
 	UE_LOG(LogAutoRTFMEngineTests, Display, TEXT("AutoRTFMEngineTests"));
 
@@ -101,6 +119,8 @@ INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 
 	}
 
+	/* AutoRTFM::FunctionMapDumpStats(); */
+
 	TearDown();
 
 	return TestsPassed ? 0 : 1;
@@ -112,11 +132,6 @@ static void TearDown()
 
 	FPlatformApplicationMisc::TearDown();
 	FPlatformMisc::PlatformTearDown();
-
-	if (GLog)
-	{
-		GLog->TearDown();
-	}
 
 	FCoreDelegates::OnExit.Broadcast();
 	FModuleManager::Get().UnloadModulesAtShutdown();
@@ -135,6 +150,11 @@ static void TearDown()
 	}
 
 	FTraceAuxiliary::Shutdown();
+	
+	if (GLog)
+	{
+		GLog->TearDown();
+	}
 }
 
 // Adds redirects to a non-existent file for all the Engine .uasset files that
@@ -176,6 +196,7 @@ static void PreventLoadingOfEditorOnlyData()
 			FCoreRedirectObjectName(NAME_None, NAME_None, PackageName),
 			InvalidName);
 	}
+	FCoreRedirects::Initialize();
 	FCoreRedirects::AddRedirectList(NewRedirects, TEXT("AutoRTFMEngineTests.PreventLoadingOfEditorOnlyData"));
 	FCoreRedirects::AddKnownMissing(ECoreRedirectFlags::Type_Package, InvalidName);
 }
@@ -183,6 +204,8 @@ static void PreventLoadingOfEditorOnlyData()
 static void PreInit()
 {
 	PreventLoadingOfEditorOnlyData();
+
+	AutoRTFM::InitializeForUE();
 
 	// We enable the AutoRTFM runtime as the tests depend on it.
 	AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
@@ -200,7 +223,7 @@ static void PreInit()
 
 #if WITH_COREUOBJECT
 	// Initialize the PackageResourceManager, which is needed to load any (non-script) Packages. It is first used in ProcessNewlyLoadedObjects (due to the loading of asset references in Class Default Objects)
-	// It has to be intialized after the AssetRegistryModule; the editor implementations of PackageResourceManager relies on it
+	// It has to be initialized after the AssetRegistryModule; the editor implementations of PackageResourceManager relies on it
 	IPackageResourceManager::Initialize();
 #endif
 
@@ -220,6 +243,8 @@ static void PreInit()
 	GConfig->SetString(TEXT("/Script/Engine.Engine"), TEXT("DefaultPostProcessMaterialName"), TEXT("/Engine/Transient.MockDefaultMaterial"), GEngineIni);
 
 	GGameThreadId = FPlatformTLS::GetCurrentThreadId();
+	GIsGameThreadIdInitialized = true;
+
 	FTaskGraphInterface::Startup(FPlatformMisc::NumberOfCores());
 	FTaskGraphInterface::Get().AttachToThread(ENamedThreads::GameThread);
 
@@ -231,6 +256,9 @@ static void PreInit()
 
 	FDelayedAutoRegisterHelper::RunAndClearDelayedAutoRegisterDelegates(EDelayedRegisterRunPhase::StatSystemReady);
 
+	// Unexpected memory validation errors should be full assertions.
+	AutoRTFM::ForTheRuntime::SetMemoryValidationLevel(AutoRTFM::EMemoryValidationLevel::Error);
+	AutoRTFM::ForTheRuntime::SetMemoryValidationThrottlingEnabled(false);
 
 	// Ensure GCachedScalabilityCVars.bInitialized is set (required by some mesh components)
 	FTaskTagScope::SwapTag(ETaskTag::EGameThread);
@@ -243,7 +271,7 @@ static void LoadModules()
 	// Always attempt to load CoreUObject. It requires additional pre-init which is called from its module's StartupModule method.
 #if WITH_COREUOBJECT
 	// Always register the UObjects callback for VNI and general consistency with the callbacks ProcessNewlyLoadedUObjects calls.
-	RegisterProcessNewlyLoadedUObjects();
+	RegisterModularObjectsProcessing();
 	FModuleManager::Get().LoadModule(TEXT("CoreUObject"));
 
 	FCoreDelegates::OnInit.Broadcast();
@@ -258,6 +286,9 @@ static void LoadModules()
 	// ChaosEngineSolvers requires ChaosSolvers. We're not able to call ProcessNewlyLoadedObjects before this module is loaded.
 	FModuleManager::Get().LoadModule(TEXT("ChaosSolvers"));
 	ProcessNewlyLoadedUObjects();
+
+	// The ConvexHull solver requires initializing the Shewchuk Exact Predicates, which is part of the GeometryCore init.
+	FModuleManager::Get().LoadModule(TEXT("GeometryCore"));
 
 	//FModuleManager::Get().LoadModule(TEXT("IrisCore"));
 }

@@ -317,9 +317,6 @@ private:
 
 	/** 32bit or 16bit? */
 	bool b32Bit;
-
-	/** Set when cooking for Android if the 16-bit index data potentially needs to be converted to 32-bit on load to work around bugs on certain devices. Only when FPlatformMisc::Expand16BitIndicesTo32BitOnLoad equals true*/
-	bool bShouldExpandTo32Bit;
 };
 
 /**
@@ -403,7 +400,11 @@ public:
 		if (IndexBufferRHI && IsSRVNeeded(Indices.GetAllowCPUAccess()) && bHadIndexData)
 		{
 			// If the index buffer is a placeholder we still need to create a FRHIShaderResourceView.
-			SRVValue = RHICmdList.CreateShaderResourceView(IndexBufferRHI, sizeof(INDEX_TYPE), sizeof(INDEX_TYPE) == 2 ? PF_R16_UINT : PF_R32_UINT);
+			SRVValue = RHICmdList.CreateShaderResourceView(
+				IndexBufferRHI,
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(sizeof(INDEX_TYPE) == 2 ? PF_R16_UINT : PF_R32_UINT));
 		}
 	}
 	
@@ -505,7 +506,7 @@ public:
 	{
 		if (CachedNumIndices)
 		{
-			// Need to cache number of indices from the source array *before* RHICreateIndexBuffer is called
+			// Need to cache number of indices from the source array *before* RHICreateBuffer is called
 			// because it will empty the source array.
 			CachedNumIndices = Indices.Num();
 

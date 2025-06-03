@@ -14,6 +14,7 @@
 #include "Chaos/EvolutionResimCache.h"
 #include "Chaos/GeometryParticlesfwd.h"
 #include "Chaos/AABBTree.h"
+#include "Tasks/Task.h"
 
 // Set to 1 to enable some sanity chacks on the filtered broadphase results
 #ifndef CHAOS_CHECK_BROADPHASE
@@ -24,6 +25,7 @@ namespace Chaos::CVars
 {
 	extern bool bChaosMidPhaseRedistributionEnabled;
 	extern int32 ChaosOneWayInteractionPairCollisionMode;
+	extern int32 NumWorkerCollisionFactor;
 }
 
 namespace Chaos
@@ -326,6 +328,8 @@ namespace Chaos
 			const FCollisionDetectorSettings& Settings,
 			IResimCacheBase* ResimCache)
 		{
+			SCOPE_CYCLE_COUNTER(STAT_Collisions_BroadPhase);
+			CSV_SCOPED_TIMING_STAT(PhysicsVerbose, DetectCollisions_BroadPhase);
 
 			if (!ensure(SpatialAcceleration))
 			{
@@ -363,24 +367,27 @@ namespace Chaos
 					check(false);  //question: do we want to support a dynamic dispatch version?
 				}
 			}
-
 			{
-				SCOPE_CYCLE_COUNTER(STAT_Collisions_MidPhase);
-				CSV_SCOPED_TIMING_STAT(PhysicsVerbose, DetectCollisions_AssignMidPhases);
-
 				FChaosVDContextWrapper CVDContext;
 				CVD_GET_WRAPPED_CURRENT_CONTEXT(CVDContext);
 
-				// Find or assign a midphase to each overlapping particle pair
-				const auto& AssignMidPhasesWorker = [this, Dt, &CVDContext](const int32 ContextIndex)
+				TArray<UE::Tasks::FTask> NextPendingTasks;
+				const int32 NumContextTask = PendingTasks.Num();
+				check(NumContextTask <= NumActiveBroadphaseContexts);
+				for (int32 ContextIndex = 0; ContextIndex < NumContextTask; ContextIndex++)
 				{
-					CVD_SCOPE_CONTEXT(CVDContext.Context);
-					AssignMidPhases(BroadphaseContexts[ContextIndex]);
-				};
-				PhysicsParallelFor(NumActiveBroadphaseContexts, AssignMidPhasesWorker, bDisableCollisionParallelFor);
+					Private::FBroadPhaseContext& BroadPhaseContext = BroadphaseContexts[ContextIndex];
 
-				// Merge all the midphases from each worker into the primary allocator
-				Allocator->ProcessNewMidPhases();
+					UE::Tasks::FTask PendingTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, &BroadPhaseContext, CVDContext]()
+						{
+							CVD_SCOPE_CONTEXT(CVDContext.Context);
+							AssignMidPhases(BroadPhaseContext);
+						}, PendingTasks[ContextIndex]);
+					NextPendingTasks.Add(PendingTask);
+				}
+				// It is required to wait for the middle phase modifiers, which is a callback to modify middle phases.
+				// This could be removed by adding dependent tasks for the middle phase modifiers.
+				UE::Tasks::Wait(NextPendingTasks);
 			}
 
 			// Run some error checks in non-shipping builds
@@ -396,13 +403,10 @@ namespace Chaos
 		}
 
 		/**
-		 * Generate all the collision constraints for the set of overlapping objects produced byt he broad phase
+		 * Generate all the collision constraints for the set of overlapping objects produced by the broad phase
 		*/
 		void ProduceCollisions(FReal Dt)
 		{
-			SCOPE_CYCLE_COUNTER(STAT_Collisions_NarrowPhase);
-			CSV_SCOPED_TIMING_STAT(PhysicsVerbose, DetectCollisions_MidPhase);
-
 			FChaosVDContextWrapper CVDContext;
 			CVD_GET_WRAPPED_CURRENT_CONTEXT(CVDContext);
 
@@ -412,13 +416,165 @@ namespace Chaos
 			// For that we would need to queue and redistribute the NarrowPhases, but currently each
 			// MidPhase runs the NarrowPhase in ProcessMidPhase
 			RedistributeMidPhasesInContexts();
-
-			const auto& ProcessMidPhasesWorker = [this, Dt, &CVDContext](const int32 ContextIndex)
+			const int32 NumContextTask = PendingTasks.Num();
+			PendingTasks.Reset();
+			ContextsWithConstraints.Reset();
+			check(NumContextTask <= NumActiveBroadphaseContexts);
+			for (int32 ContextIndex = 0; ContextIndex < NumContextTask; ContextIndex++)
 			{
-				CVD_SCOPE_CONTEXT(CVDContext.Context);
-				ProcessMidPhases(Dt, BroadphaseContexts[ContextIndex]);
+				Private::FBroadPhaseContext& BroadphaseContext = BroadphaseContexts[ContextIndex];
+				// Accessing the overlaps array is safe here, all overlaps have been finished to be computed at this point
+				if (!BroadphaseContext.Overlaps.IsEmpty())
+				{
+					UE::Tasks::FTask ProcessMidPhaseTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, &BroadphaseContext, Dt, CVDContext]()
+						{
+							CVD_SCOPE_CONTEXT(CVDContext.Context);
+							ProcessMidPhases(Dt, BroadphaseContext);
+						}, UE::Tasks::ETaskPriority::High);
+					PendingTasks.Add(ProcessMidPhaseTask);
+					ContextsWithConstraints.Add(ContextIndex);
+				}
+			}
+		}
+
+		void GatherConstraints(bool bIsDeterministic)
+		{
+			// This lambda merge constraints of 2 broad phase context. 
+			// If it is deterministic the lambda assume they are already sorted and merge them in the first given context 
+			// maintaining the sorted data.
+			auto MergeLambda = [this, bIsDeterministic](int32 SmallIndexToMerge, int32 BigIndexToMerge)
+			{
+				QUICK_SCOPE_CYCLE_COUNTER(STAT_MergeConstraints);
+				Private::FBroadPhaseContext& Context = BroadphaseContexts[SmallIndexToMerge];
+				Private::FBroadPhaseContext& OtherContext = BroadphaseContexts[BigIndexToMerge];
+
+				TArray<FPBDCollisionConstraint*>& ThisArray = Context.CollisionContext.Allocator->NewActiveConstraints;
+				TArray<FPBDCollisionConstraint*>& OtherArray = OtherContext.CollisionContext.Allocator->NewActiveConstraints;
+
+				if (bIsDeterministic)
+				{
+					TArray<FPBDCollisionConstraint*> ResultArray;
+					const int32 NumThis = ThisArray.Num();
+					const int32 NumOther = OtherArray.Num();
+					ResultArray.Reserve(NumThis + NumOther);
+
+					int32 ThisIndex = 0;
+					int32 OtherIndex = 0;
+
+					while (ThisIndex < NumThis || OtherIndex < NumOther)
+					{
+						if (ThisIndex < NumThis && (OtherIndex >= NumOther || 
+							ThisArray[ThisIndex]->GetContact().GetCollisionSortKey() < OtherArray[OtherIndex]->GetContact().GetCollisionSortKey()))
+						{
+							ResultArray.Add(ThisArray[ThisIndex++]);
+						}
+						else
+						{
+							check(OtherIndex < NumOther);
+							ResultArray.Add(OtherArray[OtherIndex++]);
+						}
+					}
+					ThisArray = MoveTemp(ResultArray);
+				}
+				else
+				{
+					ThisArray.Append(OtherArray);
+				}
+				OtherArray.Reset();
 			};
-			PhysicsParallelFor(NumActiveBroadphaseContexts, ProcessMidPhasesWorker, bDisableCollisionParallelFor);
+
+			// This atomic is use to merge the sorted data in a safe multithreaded program. 
+			// When reaching the end of a process, 
+			// - either this atomic is INDEX_NONE, meaning there is no other batch to be merged with. So this atomic take the value of the batch
+			// - either this atomic is the index to be merged with, so the merging is called with this current index, and the one stored in the atomic.
+			std::atomic<int32> NextBatchToMerge = INDEX_NONE;
+			if (bIsDeterministic)
+			{
+				TArray<UE::Tasks::FTask> ProcessSorting;
+				for (int32 ContextIndex = 0; ContextIndex < PendingTasks.Num(); ContextIndex++)
+				{
+					int32 CurrentIndex = ContextsWithConstraints[ContextIndex];
+					Private::FBroadPhaseContext& BroadphaseContext = BroadphaseContexts[CurrentIndex];
+					UE::Tasks::FTask SortConstraintTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, &BroadphaseContext, CurrentIndex, &NextBatchToMerge, MergeLambda]()
+					{
+						QUICK_SCOPE_CYCLE_COUNTER(STAT_SortConstraintBatch);
+						BroadphaseContext.CollisionContext.Allocator->NewActiveConstraints.Sort(
+							[](const FPBDCollisionConstraintHandle& L, const FPBDCollisionConstraintHandle& R)
+							{
+								return L.GetContact().GetCollisionSortKey() < R.GetContact().GetCollisionSortKey();
+							});
+						int32 NextIndexToMerge = CurrentIndex;
+						while (true) 
+						{
+							int32 NextExpected = NextBatchToMerge.load(std::memory_order_relaxed);
+							// If there is a sorted batch ready to be merged, lets merge it
+							if (NextExpected != INDEX_NONE)
+							{
+								// Make sure the value hasn't been overwritten by another thread otherwise, retry
+								if (NextBatchToMerge.compare_exchange_weak(NextExpected, INDEX_NONE, std::memory_order_relaxed))
+								{
+									int32 SmallIndexToMerge = FMath::Min(NextIndexToMerge, NextExpected);
+									int32 BigIndexToMerge = FMath::Max(NextIndexToMerge, NextExpected);
+									check(SmallIndexToMerge != BigIndexToMerge);
+									MergeLambda(SmallIndexToMerge, BigIndexToMerge);
+									NextIndexToMerge = SmallIndexToMerge;
+								}
+							}
+							else // Otherwise if no batch are available set the current one as the next available for merging
+							{
+								int32 IndexNone = INDEX_NONE;
+								// Make sure there is no available one, otherwise retry
+								if (NextBatchToMerge.compare_exchange_weak(IndexNone, NextIndexToMerge, std::memory_order_relaxed))
+								{
+									break;
+								}
+							}
+						}
+					}, PendingTasks[ContextIndex]);
+					ProcessSorting.Add(SortConstraintTask);
+				}
+				PendingTasks = MoveTemp(ProcessSorting);
+			}
+			else // For no deterministic program merge all context in new tasks, without sorting them
+			{
+				// Create a binary tree of task to merge all sorted constraints
+				int32 NeighborStep = 1;
+				while (PendingTasks.Num() >= 2)
+				{
+					int32 NumProcessSorting = PendingTasks.Num();
+					TArray<UE::Tasks::FTask> ProcessMerging;
+					// We merge data in the context that have a power of 2 index, so for first layer 0, 2, 4..., for the second layer 0, 4, 8... and so on.
+					for (int32 ProcessIndex = 0, ContextIndex = 0; ProcessIndex < NumProcessSorting - 1; ProcessIndex += 2, ContextIndex += 2 * NeighborStep)
+					{
+						TArray<UE::Tasks::FTask> Preriq{ PendingTasks[ProcessIndex], PendingTasks[ProcessIndex + 1] };
+						int32 SmallIndexToMerge = ContextsWithConstraints[ContextIndex];
+						int32 BigIndexToMerge = ContextsWithConstraints[ContextIndex + NeighborStep];
+						UE::Tasks::FTask MergeConstraintTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [SmallIndexToMerge, BigIndexToMerge, MergeLambda]()
+						{
+							QUICK_SCOPE_CYCLE_COUNTER(STAT_MergeConstraints);
+							MergeLambda(SmallIndexToMerge, BigIndexToMerge);
+								
+						}, Preriq);
+						ProcessMerging.Add(MergeConstraintTask);
+					}
+					// Add the last one for odd process number
+					if (NumProcessSorting % 2 == 1)
+					{
+						ProcessMerging.Add(PendingTasks[NumProcessSorting - 1]);
+					}
+					PendingTasks = MoveTemp(ProcessMerging);
+					NeighborStep *= 2;
+				}
+				ensure(PendingTasks.Num() <= 1);
+			}
+			UE::Tasks::Wait(PendingTasks);
+
+			// Lets move all constraints in the first allocator to be picked up by the CollisionConstraintAllocator
+			if (!ContextsWithConstraints.IsEmpty() && ContextsWithConstraints[0] != 0)
+			{
+				BroadphaseContexts[0].CollisionContext.Allocator->NewActiveConstraints = 
+					MoveTemp(BroadphaseContexts[ContextsWithConstraints[0]].CollisionContext.Allocator->NewActiveConstraints);
+			}
 		}
 
 		/** @brief This function is the outer loop of collision detection. It loops over the
@@ -443,49 +599,51 @@ namespace Chaos
 			}
 
 			// The number of contexts that may have new overlaps in them
-			NumActiveBroadphaseContexts = 0;
+			NumActiveBroadphaseContexts = !!GSingleThreadedPhysics ? 1 : FMath::Max(FMath::Min(Chaos::CVars::NumWorkerCollisionFactor * FTaskGraphInterface::Get().GetNumWorkerThreads(), Chaos::MaxNumWorkers), 1);
 
-			// A set of contexts, one for each worker thread, containing the allocation buffers etc.
-			// NOTE: Ideally contexts arrays would not resize after the initial creation, but actually it might because
-			// of the way the ParticleView parallel-for is implemented. If the view is a set of sub-views, we
-			// will get a parallel-for per sub-view which will have different numbers of particles and may
-			// therefore require a different number of workers.
-			// Fortunately, we only get calls to ContextCreator for a sub-view (with a possibly different NumWorkers)
-			// after the previous sub-view's parallel-for has completed, so we don't need to worry about context addresses 
-			// changing (we could use TChunkedArray, or allocate contexts on the heap if we ever need to handle that).
-			const auto& ContextCreator = [this, Allocator, &Settings, &OverlapView](const int32 WorkerIndex, const int32 NumWorkers) -> int32
+			BroadphaseContexts.SetNum(NumActiveBroadphaseContexts);
+			Allocator->SetMaxContexts(NumActiveBroadphaseContexts);
+
+			for (int32 Index = 0; Index < NumActiveBroadphaseContexts; Index++)
 			{
-				// Make sure we have enough contexts 
-				// (NOTE: ContextCreator gets called for every worker, but in serial and always with the same NumWorkers for any single ParallelFor)
-				if (NumWorkers > BroadphaseContexts.Num())
+				Private::FCollisionContextAllocator* ContextAllocator = Allocator->GetContextAllocator(Index);
+				BroadphaseContexts[Index].CollisionContext.SetSettings(Settings);
+				BroadphaseContexts[Index].CollisionContext.SetAllocator(ContextAllocator);
+			}
+
+			using TSOA = typename ViewType::TSOA;
+			using THandle = typename TSOA::THandleType;
+			using THandleBase = typename THandle::THandleBase;
+			PendingTasks.Reset();
+
+			int32 ContextIndex = 0;
+
+			for (int32 ViewIndex = 0; ViewIndex < OverlapView.SOAViews.Num(); ++ViewIndex)
+			{
+				const TSOAView<TSOA>& SOAView = OverlapView.SOAViews[ViewIndex];
+				const int32 NumParticles = SOAView.Size();
+				if (NumParticles == 0)
 				{
-					check(WorkerIndex == 0);	// Should be the same for all subsequent workers
-					BroadphaseContexts.SetNum(NumWorkers);
+					continue;
 				}
-
-				// Remember the number of contexts we may have added overlaps to (if there are nested parallel-fors, we need to make 
-				// sure we keep the largest NumWorkers of all the parallel-fors)
-				NumActiveBroadphaseContexts = FMath::Max(NumWorkers, NumActiveBroadphaseContexts);
-				Allocator->SetMaxContexts(NumActiveBroadphaseContexts);
-
-				// Retrieve the midphase/collision allocator for this context
-				Private::FCollisionContextAllocator* ContextAllocator = Allocator->GetContextAllocator(WorkerIndex);
-
-				// Build the collision context for the worker
-				BroadphaseContexts[WorkerIndex].CollisionContext.SetSettings(Settings);
-				BroadphaseContexts[WorkerIndex].CollisionContext.SetAllocator(ContextAllocator);
-
-				return WorkerIndex;
-			};
-
-			// Generate the set of AABB overlapping particles that are allowed to collide with each other
-			{
-				CSV_SCOPED_TIMING_STAT(PhysicsVerbose, DetectCollisions_AABBTree);
-				const auto& ProduceOverlapsWorker = [this, Dt, &InSpatialAcceleration](auto& Particle1, const int32 ActiveIdxIdx, const int32 ContextIndex)
+				// Dispatch tasks according if it is an array of handles or a SOA
+				if (const TArray<THandle*>* CurHandlesArray = SOAView.HandlesArray)
 				{
-					ProduceParticleOverlaps<bOnlyRigid>(Dt, Particle1.Handle(), InSpatialAcceleration, BroadphaseContexts[ContextIndex]);
-				};
-				OverlapView.ParallelFor(ContextCreator, ProduceOverlapsWorker, bDisableCollisionParallelFor);
+					auto ReturnHandle = [CurHandlesArray](int32 Index) -> THandleBase
+					{ 
+						THandle* HandlePtr = (*CurHandlesArray)[Index];
+						return THandleBase(HandlePtr->GeometryParticles, HandlePtr->ParticleIdx);
+					};
+					using LambdaType = decltype(ReturnHandle);
+					const int32 NumHandles = CurHandlesArray->Num();
+					DispatchTasks<bOnlyRigid, SpatialAccelerationType, THandle, LambdaType>(ContextIndex, NumHandles, InSpatialAcceleration, Dt, ReturnHandle);
+				}
+				else if (TSOA* Soa = SOAView.SOA)
+				{
+					auto ReturnHandle = [Soa](int32 Index) { return THandleBase(Soa, Index); };
+					using LambdaType = decltype(ReturnHandle);
+					DispatchTasks<bOnlyRigid, SpatialAccelerationType, THandle, LambdaType>(ContextIndex, NumParticles, InSpatialAcceleration, Dt, ReturnHandle);
+				}
 			}
 		}
 
@@ -542,6 +700,68 @@ namespace Chaos
 		}
 
 	private:
+		template<bool bOnlyRigid, typename SpatialAccelerationType, typename THandle, typename LambdaType>
+		void DispatchTasks(int32& ContextIndex, int32 NumParticles, const SpatialAccelerationType& InSpatialAcceleration, FReal Dt, LambdaType ReturnHandle)
+		{
+			using THandleBase = typename THandle::THandleBase;
+			using TTransientHandle = typename THandle::TTransientHandle;
+
+			const int32 ParticleByContext = FMath::Max(FMath::DivideAndRoundUp(NumParticles, NumActiveBroadphaseContexts), SmallBatchSize);
+			const int32 NumBatch = FMath::DivideAndRoundUp(NumParticles, ParticleByContext);
+
+			for (int32 BatchIndex = 0; BatchIndex < NumBatch; ContextIndex++, BatchIndex++)
+			{
+				if (ContextIndex >= NumActiveBroadphaseContexts)
+				{
+					ContextIndex = 0;
+				}
+
+				int32 EndIndex = (BatchIndex + 1) * ParticleByContext;
+				EndIndex = BatchIndex == NumBatch - 1 ? FMath::Min(NumParticles, EndIndex) : EndIndex;
+
+				if (ContextIndex >= PendingTasks.Num())
+				{
+					Private::FBroadPhaseContext& BroadPhaseContext = BroadphaseContexts[ContextIndex];
+					const int32 StartIndex = BatchIndex * ParticleByContext;
+					UE::Tasks::FTask PendingTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, &BroadPhaseContext, &InSpatialAcceleration, Dt, ReturnHandle, StartIndex, EndIndex]()
+					{
+						SCOPE_CYCLE_COUNTER(STAT_Collisions_ParticlePairBroadPhase);
+						for (int32 Index = StartIndex; Index < EndIndex; Index++)
+						{
+							THandleBase Handle = ReturnHandle(Index);
+							TTransientHandle& TransientHandle = static_cast<TTransientHandle&>(Handle);
+							if (!TransientHandle.LightWeightDisabled())
+							{
+								ProduceParticleOverlaps<bOnlyRigid>(Dt, TransientHandle.Handle(), InSpatialAcceleration, BroadPhaseContext);
+							}
+						}
+					});
+					PendingTasks.Add(PendingTask);
+				}
+				else
+				{
+					
+					// If all context threads has been filled, create other tasks and link them to the previous one, 
+					Private::FBroadPhaseContext& BroadPhaseContext = BroadphaseContexts[ContextIndex];
+					const int32 StartIndex = BatchIndex * ParticleByContext;
+					UE::Tasks::FTask PendingTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, &BroadPhaseContext, &InSpatialAcceleration, Dt, ReturnHandle, StartIndex, EndIndex]()
+					{
+						SCOPE_CYCLE_COUNTER(STAT_Collisions_ParticlePairBroadPhase);
+						for (int32 Index = StartIndex; Index < EndIndex; Index++)
+						{
+							THandleBase Handle = ReturnHandle(Index);
+							TTransientHandle& TransientHandle = static_cast<TTransientHandle&>(Handle);
+							if (!TransientHandle.LightWeightDisabled())
+							{
+								ProduceParticleOverlaps<bOnlyRigid>(Dt, TransientHandle.Handle(), InSpatialAcceleration, BroadPhaseContext);
+							}
+						}
+					}, PendingTasks[ContextIndex]);
+
+					PendingTasks[ContextIndex] = PendingTask;
+				}
+			}
+		}
 
 		// Generate the set of particles that overlap the specified particle and are allowed to collide with it
 		template<bool bOnlyRigid, typename T_SPATIALACCELERATION>
@@ -609,7 +829,7 @@ namespace Chaos
 			}
 		}
 
-		// Redistribute the midphases among the contects to even out the per-core work a bit
+		// Redistribute the midphases among the contexts to even out the per-core work a bit
 		void RedistributeMidPhasesInContexts()
 		{
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_Collisions_RedistributeMidPhases);
@@ -778,6 +998,9 @@ namespace Chaos
 
 		int32 NumBroadPhasePairs;
 		int32 NumMidPhases;
-	};
 
+		TArray<UE::Tasks::FTask> PendingTasks;
+		// Contexts indexes in which there are constraints
+		TArray<int32> ContextsWithConstraints;
+	};
 }

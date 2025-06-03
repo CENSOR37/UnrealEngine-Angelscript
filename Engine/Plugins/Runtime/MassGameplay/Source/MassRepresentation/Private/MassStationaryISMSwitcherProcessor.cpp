@@ -17,7 +17,7 @@ UMassStationaryISMSwitcherProcessor::UMassStationaryISMSwitcherProcessor(const F
 	ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::AllNetModes);
 }
 
-void UMassStationaryISMSwitcherProcessor::ConfigureQueries()
+void UMassStationaryISMSwitcherProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FMassRepresentationLODFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
@@ -31,7 +31,7 @@ void UMassStationaryISMSwitcherProcessor::ConfigureQueries()
 
 void UMassStationaryISMSwitcherProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, &UMassStationaryISMSwitcherProcessor::ProcessContext);
+	EntityQuery.ForEachEntityChunk(Context, &UMassStationaryISMSwitcherProcessor::ProcessContext);
 }
 	
 void UMassStationaryISMSwitcherProcessor::ProcessContext(FMassExecutionContext& Context)
@@ -49,13 +49,12 @@ void UMassStationaryISMSwitcherProcessor::ProcessContext(FMassExecutionContext& 
 	const FMassRepresentationParameters& RepresentationParams = Context.GetConstSharedFragment<FMassRepresentationParameters>();
 	const bool bDoKeepActorExtraFrame = UE::Mass::Representation::bAllowKeepActorExtraFrame ? RepresentationParams.bKeepLowResActors : false;
 
-	const int32 NumEntities = Context.GetNumEntities();
-	for (int32 EntityIdx = 0; EntityIdx < NumEntities; EntityIdx++)
+	for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 	{
-		const FMassEntityHandle EntityHandle = Context.GetEntity(EntityIdx);
-		const FMassRepresentationLODFragment& RepresentationLOD = RepresentationLODList[EntityIdx];
-		const FTransformFragment& TransformFragment = TransformList[EntityIdx];
-		FMassRepresentationFragment& Representation = RepresentationList[EntityIdx];
+		const FMassEntityHandle EntityHandle = Context.GetEntity(EntityIt);
+		const FMassRepresentationLODFragment& RepresentationLOD = RepresentationLODList[EntityIt];
+		const FTransformFragment& TransformFragment = TransformList[EntityIt];
+		FMassRepresentationFragment& Representation = RepresentationList[EntityIt];
 
 		if (Representation.PrevRepresentation != EMassRepresentationType::StaticMeshInstance
 			&& Representation.CurrentRepresentation != EMassRepresentationType::StaticMeshInstance)
@@ -105,6 +104,11 @@ void UMassStationaryISMSwitcherProcessor::ProcessContext(FMassExecutionContext& 
 				else
 				{
 					NewRange->AddInstance(EntityHandle, Transform);
+				}
+
+				if (ISMInfo.GetDesc().CustomDataFloats.Num() > 0)
+				{
+					NewRange->AddBatchedCustomDataFloats(ISMInfo.GetDesc().CustomDataFloats, {});					
 				}
 			}
 

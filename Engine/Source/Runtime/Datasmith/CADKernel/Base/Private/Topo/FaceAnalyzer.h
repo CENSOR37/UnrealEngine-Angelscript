@@ -34,9 +34,9 @@ class FEdgeSegment : public FHaveStates
 private:
 	const FTopologicalEdge* Edge = nullptr;
 	double Coordinates[2] = {0. ,0.};
-	FPoint Points[2];
-	FPoint Middle;
-	FPoint Vector;
+	FVector Points[2];
+	FVector Middle;
+	FVector Vector;
 
 	FEdgeSegment* ClosedSegment = nullptr;
 
@@ -57,29 +57,29 @@ public:
 
 	virtual ~FEdgeSegment() = default;
 
-	void SetBoundarySegment(const FTopologicalEdge* InEdge, double InStartU, double InEndU, const FPoint& InStartPoint, const FPoint& InEndPoint)
+	void SetBoundarySegment(const FTopologicalEdge* InEdge, double InStartU, double InEndU, const FVector& InStartPoint, const FVector& InEndPoint)
 	{
 		Edge = InEdge;
 		Coordinates[ELimit::Start] = InStartU;
 		Coordinates[ELimit::End] = InEndU;
 		Points[ELimit::Start] = InStartPoint;
 		Points[ELimit::End] = InEndPoint;
-		Middle = Points[ELimit::Start].Middle(Points[ELimit::End]);
+		Middle = (Points[ELimit::Start] + Points[ELimit::End]) * 0.5;
 		Vector = Points[ELimit::End] - Points[ELimit::Start];
 
 		ClosedSegment = nullptr;
 
 		SquareDistanceToClosedSegment = -1.;
-		Length = Points[ELimit::Start].Distance(Points[ELimit::End]);
+		Length = FVector::Distance(Points[ELimit::Start], Points[ELimit::End]);
 
-		MiddleAxis = Middle.DiagonalAxisCoordinate();
+		MiddleAxis = FVectorUtil::DiagonalAxisCoordinate(Middle);
 
 #ifdef CADKERNEL_DEV
 		Id = LastId++;
 #endif
 	};
 
-	const FPoint GetVector() const
+	const FVector GetVector() const
 	{
 		return Vector;
 	}
@@ -101,12 +101,12 @@ public:
 		return Length;
 	}
 
-	FPoint GetMiddle() const
+	FVector GetMiddle() const
 	{
 		return Middle;
 	}
 
-	constexpr const FPoint& GetExtemity(const ELimit Limit) const
+	constexpr const FVector& GetExtemity(const ELimit Limit) const
 	{
 		return Points[Limit];
 	}
@@ -121,7 +121,7 @@ public:
 	 */
 	double ComputeCosAngleOf(const FEdgeSegment* Segment)
 	{
-		return GetVector().ComputeCosinus(Segment->GetVector());
+		return FVectorUtil::ComputeCosinus(GetVector() , Segment->GetVector());
 	}
 
 	FEdgeSegment* GetClosedSegment() const
@@ -140,9 +140,9 @@ public:
 		return SquareDistanceToClosedSegment;
 	}
 
-	FPoint ProjectPoint(const FPoint& PointToProject, double& SegmentU) const
+	FVector ProjectPoint(const FVector& PointToProject, double& SegmentU) const
 	{
-		return ProjectPointOnSegment(PointToProject, Points[ELimit::Start], Points[ELimit::End], SegmentU, true);
+		return ProjectPointOnSegment<FVector>(PointToProject, Points[ELimit::Start], Points[ELimit::End], SegmentU, true);
 	}
 
 	bool IsThinZone()

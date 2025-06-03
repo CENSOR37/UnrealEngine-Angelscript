@@ -33,11 +33,20 @@ static uint32 GetQueryHeapPoolIndex(D3D12_QUERY_HEAP_TYPE HeapType)
 	}
 }
 
+FD3D12Timing::FD3D12Timing(FD3D12Queue& Queue)
+	: Queue(Queue)
+#if RHI_NEW_GPU_PROFILER
+	, EventStream(Queue.GetProfilerQueue())
+#endif
+{}
+
 FD3D12Queue::FD3D12Queue(FD3D12Device* Device, ED3D12QueueType QueueType)
 	: Device(Device)
 	, QueueType(QueueType)
+	, Fence(this)
 	, BarrierTimestamps(Device, QueueType, D3D12_QUERY_TYPE_TIMESTAMP)
 	, bSupportsTileMapping(FD3D12DynamicRHI::GetD3DRHI()->QueueSupportsTileMapping(QueueType))
+	, ExecuteCommandListsFence(this)
 {
 	FD3D12Adapter* Adapter = Device->GetParentAdapter();
 
@@ -96,6 +105,7 @@ UE::RHI::GPUProfiler::FQueue FD3D12Queue::GetProfilerQueue() const
 FD3D12Device::FD3D12Device(FRHIGPUMask InGPUMask, FD3D12Adapter* InAdapter)
 	: FD3D12SingleNodeGPUObject(InGPUMask)
 	, FD3D12AdapterChild       (InAdapter)
+	, TileMappingFence         (nullptr)
 #if (RHI_NEW_GPU_PROFILER == 0)
 	, GPUProfilingData         (this)
 #endif
@@ -107,6 +117,7 @@ FD3D12Device::FD3D12Device(FRHIGPUMask InGPUMask, FD3D12Adapter* InAdapter)
 #endif
 	, GlobalSamplerHeap        (this)
 	, OnlineDescriptorManager  (this)
+	, SamplerCache			(D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE)
 	, DefaultBufferAllocator   (this, FRHIGPUMask::All()) //Note: Cross node buffers are possible 
 	, DefaultFastAllocator     (this, FRHIGPUMask::All(), D3D12_HEAP_TYPE_UPLOAD, 1024 * 1024 * 4)
 	, TextureAllocator         (this, FRHIGPUMask::All())
@@ -153,7 +164,7 @@ FD3D12Device::~FD3D12Device()
 	TextureAllocator.CleanUpAllocations();
 	TextureAllocator.Destroy();
 
-	SamplerMap.Empty();
+	SamplerCache.Empty();
 }
 
 FD3D12Device::FResidencyManager::FResidencyManager(FD3D12Device& Parent)
@@ -187,6 +198,11 @@ ID3D12Device5* FD3D12Device::GetDevice5()
 ID3D12Device7* FD3D12Device::GetDevice7()
 {
 	return GetParentAdapter()->GetD3DDevice7();
+}
+
+ID3D12Device9* FD3D12Device::GetDevice9()
+{
+	return GetParentAdapter()->GetD3DDevice9();
 }
 #endif // D3D12_RHI_RAYTRACING
 
@@ -394,13 +410,24 @@ void FD3D12Device::SetupAfterDeviceCreation()
 #if D3D12_RHI_RAYTRACING
 	check(RayTracingCompactionRequestHandler == nullptr);
 	RayTracingCompactionRequestHandler = new FD3D12RayTracingCompactionRequestHandler(this);
+	for (FD3D12Queue& Queue : Queues)
+	{
+		const size_t DispatchRaysSize = sizeof(D3D12_DISPATCH_RAYS_DESC);
 
-	D3D12_RESOURCE_DESC DispatchRaysDescBufferDesc = CD3DX12_RESOURCE_DESC::Buffer(sizeof(D3D12_DISPATCH_RAYS_DESC), D3D12RHI_RESOURCE_FLAG_ALLOW_INDIRECT_BUFFER | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-	RayTracingDispatchRaysDescBuffer = GetParentAdapter()->CreateRHIBuffer(
-		DispatchRaysDescBufferDesc, 256,
-		FRHIBufferDesc(DispatchRaysDescBufferDesc.Width, 0, BUF_DrawIndirect),
-		ED3D12ResourceStateMode::MultiState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, false /*bInitialData*/,
-		GetGPUMask(), nullptr /*ResourceAllocator*/, TEXT("DispatchRaysDescBuffer"));
+		const D3D12_RESOURCE_DESC DispatchRaysBufferDesc = CD3DX12_RESOURCE_DESC::Buffer(DispatchRaysSize, D3D12RHI_RESOURCE_FLAG_ALLOW_INDIRECT_BUFFER | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::Create(TEXT("DispatchRaysDescBuffer"), DispatchRaysSize, 0, EBufferUsageFlags::DrawIndirect)
+			.SetGPUMask(GetGPUMask())
+			.SetInitialState(ERHIAccess::IndirectArgs);
+
+		Queue.RayTracingDispatchRaysDescBuffer = GetParentAdapter()->CreateRHIBuffer(
+			DispatchRaysBufferDesc,
+			256,
+			CreateDesc,
+			ED3D12ResourceStateMode::MultiState,
+			D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
+		);
+	}
 #endif // D3D12_RHI_RAYTRACING
 
 	check(!ImmediateCommandContext);
@@ -604,31 +631,36 @@ D3D12_RESOURCE_ALLOCATION_INFO FD3D12Device::GetResourceAllocationInfoUncached(c
 
 D3D12_RESOURCE_ALLOCATION_INFO FD3D12Device::GetResourceAllocationInfo(const FD3D12ResourceDesc& InDesc)
 {
+	D3D12_RESOURCE_ALLOCATION_INFO Result;
+
 	const uint64 Hash = CityHash64((const char*)&InDesc, sizeof(FD3D12ResourceDesc));
 
 	// By default there'll be more threads trying to read this than to write it.
 	ResourceAllocationInfoMapMutex.ReadLock();
 	D3D12_RESOURCE_ALLOCATION_INFO* CachedInfo = ResourceAllocationInfoMap.Find(Hash);
-	ResourceAllocationInfoMapMutex.ReadUnlock();
-
 	if (CachedInfo)
 	{
-		return *CachedInfo;
-	}
-	else
-	{
-		const D3D12_RESOURCE_ALLOCATION_INFO Result = GetResourceAllocationInfoUncached(InDesc);
-
-		ResourceAllocationInfoMapMutex.WriteLock();
-		// Try search again with write lock because could have been added already
-		CachedInfo = ResourceAllocationInfoMap.Find(Hash);
-		if (CachedInfo == nullptr)
-		{
-			ResourceAllocationInfoMap.Add(Hash, Result);
-		}
-		ResourceAllocationInfoMapMutex.WriteUnlock();
+		// We need to hold on to the lock until we copy the cached data, because CachedInfo points to the map storage, which
+		// can be reallocated on insertion.
+		Result = *CachedInfo;
+		ResourceAllocationInfoMapMutex.ReadUnlock();
 		return Result;
 	}
+
+	ResourceAllocationInfoMapMutex.ReadUnlock();
+
+	Result = GetResourceAllocationInfoUncached(InDesc);
+
+	ResourceAllocationInfoMapMutex.WriteLock();
+	// Try search again with write lock because could have been added already
+	CachedInfo = ResourceAllocationInfoMap.Find(Hash);
+	if (CachedInfo == nullptr)
+	{
+		ResourceAllocationInfoMap.Add(Hash, Result);
+	}
+	ResourceAllocationInfoMapMutex.WriteUnlock();
+
+	return Result;
 }
 
 FD3D12ContextCommon* FD3D12Device::ObtainContext(ED3D12QueueType QueueType)

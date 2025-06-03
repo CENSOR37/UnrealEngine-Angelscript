@@ -10,8 +10,8 @@
 class UDataSourceFilter;
 class USourceFilterCollection;
 
-UCLASS(config = Engine, meta = (DisplayName = "Trace Source Filtering"), defaultconfig)
-class SOURCEFILTERINGTRACE_API UTraceSourceFilteringProjectSettings : public UDeveloperSettings
+UCLASS(MinimalAPI, config = Engine, meta = (DisplayName = "Trace Source Filtering"), defaultconfig)
+class UTraceSourceFilteringProjectSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
 
@@ -22,8 +22,3 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = TraceSourceFiltering, AdvancedDisplay, meta = (DisplayName = "Default Filter preset, which should be loaded during boot", RelativeToGameContentDir))
 	TSoftObjectPtr<USourceFilterCollection> DefaultFilterPreset;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "DataSourceFilter.h"
-#include "SourceFilterCollection.h"
-#endif

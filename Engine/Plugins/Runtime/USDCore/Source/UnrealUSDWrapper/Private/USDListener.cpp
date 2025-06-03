@@ -2,7 +2,6 @@
 
 #include "USDListener.h"
 
-#include "USDLog.h"
 #include "USDMemory.h"
 
 #include "UsdWrappers/ForwardDeclarations.h"
@@ -141,15 +140,15 @@ namespace UE::USDListener::Private
 		UE_LOG(LogUsd, Log, TEXT("%sConverted ChangeListEntry:"), *Indent);
 
 		UE_LOG(LogUsd, Log, TEXT("%s\tAttribute changes:"), *Indent);
-		for (const UsdUtils::FAttributeChange& AttributeChange : Entry.AttributeChanges)
+		for (const UsdUtils::FAttributeChange& AttributeChange : Entry.FieldChanges)
 		{
 			UE_LOG(
 				LogUsd,
 				Log,
-				TEXT("%s\t\t'%s' field '%s': From '%s' to '%s'"),
+				TEXT("%s\t\tfield '%s' typename '%s': From '%s' to '%s'"),
 				*Indent,
-				*AttributeChange.PropertyName,
 				*AttributeChange.Field,
+				AttributeChange.OldValue.IsEmpty() ? *AttributeChange.NewValue.GetTypeName() : *AttributeChange.OldValue.GetTypeName(),
 				UTF8_TO_TCHAR(pxr::TfStringify(AttributeChange.OldValue.GetUsdValue()).c_str()),
 				UTF8_TO_TCHAR(pxr::TfStringify(AttributeChange.NewValue.GetUsdValue()).c_str())
 			);
@@ -363,42 +362,22 @@ namespace UE::USDListener::Private
 		for (const std::pair<TfToken, std::pair<VtValue, VtValue>>& AttributeChange : Entry.infoChanged)	// Note: infoChanged here is just a naming
 																											// conflict, there's no "resyncChanged"
 		{
-			UsdUtils::FAttributeChange& ConvertedAttributeChange = OutConverted.AttributeChanges.Emplace_GetRef();
-
-			const FString FieldToken = ANSI_TO_TCHAR(AttributeChange.first.GetString().c_str());
-
-			// For regular properties (most common case) FullFieldPath will already carry the property and FieldToken will be "default",
-			// "timeSamples", "variability", etc.
-			if (ChangedObject.IsPropertyPath())
-			{
-				ConvertedAttributeChange.PropertyName = ANSI_TO_TCHAR(ChangedObject.GetName().c_str());
-				ConvertedAttributeChange.Field = FieldToken;
-			}
-			// For stage properties it seems like USD likes to send just "/" as the FullFieldPath, and the actual property name in FieldToken (e.g.
-			// "metersPerUnit", "timeCodesPerSecond", etc.) We send "default" here for consistency
-			else if (ChangedObject.IsAbsoluteRootPath() || FieldToken == FString(TEXT("kind")))
-			{
-				ConvertedAttributeChange.PropertyName = FieldToken;
-				ConvertedAttributeChange.Field = TEXT("default");
-			}
-
+			UsdUtils::FAttributeChange& ConvertedAttributeChange = OutConverted.FieldChanges.Emplace_GetRef();
+			ConvertedAttributeChange.Field = UTF8_TO_TCHAR(AttributeChange.first.GetString().c_str());
 			ConvertedAttributeChange.OldValue = UE::FVtValue{AttributeChange.second.first};
 			ConvertedAttributeChange.NewValue = UE::FVtValue{AttributeChange.second.second};
 		}
 
-		// Some notices (like creating/removing a property) don't have any actual infoChanged entries, so we need to create a fake one in here in
-		// order to convey the PropertyName, if applicable
+		// Some notices (like creating/removing a property) don't have any actual infoChanged entries, so we create one in here for convenience
 		if (Entry.infoChanged.size() == 0
-			&& (Entry.flags.didAddProperty || Entry.flags.didAddPropertyWithOnlyRequiredFields || Entry.flags.didRemoveProperty
-				|| Entry.flags.didRemovePropertyWithOnlyRequiredFields || Entry.flags.didChangeAttributeTimeSamples))
+			&& (Entry.flags.didAddProperty ||							  //
+				Entry.flags.didAddPropertyWithOnlyRequiredFields ||		  //
+				Entry.flags.didRemoveProperty ||						  //
+				Entry.flags.didRemovePropertyWithOnlyRequiredFields ||	  //
+				Entry.flags.didChangeAttributeTimeSamples))
 		{
-			UsdUtils::FAttributeChange& ConvertedAttributeChange = OutConverted.AttributeChanges.Emplace_GetRef();
+			UsdUtils::FAttributeChange& ConvertedAttributeChange = OutConverted.FieldChanges.Emplace_GetRef();
 			ConvertedAttributeChange.Field = Entry.flags.didChangeAttributeTimeSamples ? TEXT("timeSamples") : TEXT("default");
-
-			if (ChangedObject.IsPropertyPath())
-			{
-				ConvertedAttributeChange.PropertyName = ANSI_TO_TCHAR(ChangedObject.GetName().c_str());
-			}
 		}
 
 		// These should be packed just the same, but just in case we do member by member here instead of memcopying it over
@@ -445,13 +424,13 @@ namespace UE::USDListener::Private
 		for (const std::pair<std::string, pxr::SdfChangeList::SubLayerChangeType>& SubLayerChange : Entry.subLayerChanges)
 		{
 			OutConverted.SubLayerChanges.Add(TPair<FString, UsdUtils::ESubLayerChangeType>(
-				ANSI_TO_TCHAR(SubLayerChange.first.c_str()),
+				UTF8_TO_TCHAR(SubLayerChange.first.c_str()),
 				static_cast<UsdUtils::ESubLayerChangeType>(SubLayerChange.second)
 			));
 		}
 
-		OutConverted.OldPath = ANSI_TO_TCHAR(Entry.oldPath.GetString().c_str());
-		OutConverted.OldIdentifier = ANSI_TO_TCHAR(Entry.oldIdentifier.c_str());
+		OutConverted.OldPath = UTF8_TO_TCHAR(Entry.oldPath.GetString().c_str());
+		OutConverted.OldIdentifier = UTF8_TO_TCHAR(Entry.oldIdentifier.c_str());
 	}
 
 	bool ConvertPathRange(const pxr::UsdNotice::ObjectsChanged::PathRange& PathRange, UsdUtils::FObjectChangesByPath& OutChanges)
@@ -464,17 +443,14 @@ namespace UE::USDListener::Private
 
 		for (UsdNotice::ObjectsChanged::PathRange::const_iterator It = PathRange.begin(); It != PathRange.end(); ++It)
 		{
-			const FString PrimPath = ANSI_TO_TCHAR(It->GetAbsoluteRootOrPrimPath().GetAsString().c_str());
-
-			if (pxr::UsdPrim::IsPathInPrototype(UE::FSdfPath(*PrimPath)))
+			if (pxr::UsdPrim::IsPathInPrototype(It->GetAbsoluteRootOrPrimPath()))
 			{
 				continue;
 			}
 
-			// Something like "/Root/Prim.some_field", or "/"
-			const FString FullFieldPath = ANSI_TO_TCHAR(It->GetAsString().c_str());
-
-			TArray<UsdUtils::FSdfChangeListEntry>& ConvertedChanges = OutChanges.FindOrAdd(PrimPath);
+			// This may be a prim path, but also just a property path in case we're changing a property value or its metadata
+			const FString ObjectPath = UTF8_TO_TCHAR(It->GetAsString().c_str());
+			TArray<UsdUtils::FSdfChangeListEntry>& ConvertedChanges = OutChanges.FindOrAdd(ObjectPath);
 
 			// Changes may be empty, but we should still pass along this overall notice because sending a root
 			// resync notice with no actual change item inside is how USD signals that a layer has been added/removed/resynced
@@ -528,8 +504,11 @@ namespace UE::USDListener::Private
 		bool bReloadedContent = false;
 		for (TPair<FString, TArray<UsdUtils::FSdfChangeListEntry>>& InfoPair : OutInfoChanges)
 		{
-			const FString& PrimPath = InfoPair.Key;
+			const FString& ObjectPath = InfoPair.Key;
 			TArray<UsdUtils::FSdfChangeListEntry>* AnalogueResyncChanges = nullptr;
+
+			UE::FSdfPath UEPath{*ObjectPath};
+			FString ObjectName = UEPath.GetName();
 
 			for (TArray<UsdUtils::FSdfChangeListEntry>::TIterator ChangeIt = InfoPair.Value.CreateIterator(); ChangeIt; ++ChangeIt)
 			{
@@ -547,9 +526,9 @@ namespace UE::USDListener::Private
 				// the mesh will be completely regenerated however
 				if (!bUpgrade)
 				{
-					for (UsdUtils::FAttributeChange& Change : ChangeIt->AttributeChanges)
+					for (UsdUtils::FAttributeChange& Change : ChangeIt->FieldChanges)
 					{
-						if (Change.PropertyName == ANSI_TO_TCHAR(pxr::UsdGeomTokens->visibility.GetString().c_str()))
+						if (ObjectName == UTF8_TO_TCHAR(pxr::UsdGeomTokens->visibility.GetString().c_str()))
 						{
 							bUpgrade = true;
 							break;
@@ -561,7 +540,7 @@ namespace UE::USDListener::Private
 				{
 					if (!AnalogueResyncChanges)
 					{
-						AnalogueResyncChanges = &OutResyncChanges.FindOrAdd(PrimPath);
+						AnalogueResyncChanges = &OutResyncChanges.FindOrAdd(ObjectPath);
 					}
 
 					AnalogueResyncChanges->Add(*ChangeIt);
@@ -835,7 +814,7 @@ void FUsdListenerImpl::HandleLayersChangedNotice(const pxr::SdfNotice::LayersDid
 				const pxr::SdfChangeList::Entry::_Flags& Flags = Change.second.flags;
 				if (Flags.didReloadContent)
 				{
-					LayersNames.Add(ANSI_TO_TCHAR(ChangeVecItem.first->GetIdentifier().c_str()));
+					LayersNames.Add(UTF8_TO_TCHAR(ChangeVecItem.first->GetIdentifier().c_str()));
 				}
 			}
 		}

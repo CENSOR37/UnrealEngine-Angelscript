@@ -2,6 +2,8 @@
 
 #pragma once
 
+#if LC_VERSION == 1
+
 // BEGIN EPIC MOD
 #include "CoreTypes.h"
 // END EPIC MOD
@@ -29,6 +31,10 @@ namespace symbols
 	{
 		ImmutableString name;
 		uint32_t rva;
+
+		// BEGIN EPIC MOD
+		Symbol(ImmutableString _name, uint32_t _rva) : name(_name), rva(_rva) {}
+		// END EPIC MOD
 
 		LC_DISABLE_ASSIGNMENT(Symbol);
 		LC_DISABLE_COPY(Symbol);
@@ -112,6 +118,13 @@ namespace symbols
 		Type::Enum type;
 		bool isPartOfLibrary;
 		bool wasRecompiled;
+
+		// BEGIN EPIC MOD
+		Compiland(ImmutableString _originalObjPath, ImmutableString _srcPath, ImmutableString _pdbPath, ImmutableString _compilerPath, ImmutableString _commandLine, ImmutableString _workingDirectory, ImmutableString _amalgamationPath, CompilandSourceFiles* _sourceFiles, uint32_t _uniqueId, Type::Enum _type, bool _isPartOfLibrary, bool _wasRecompiled) :
+			originalObjPath(_originalObjPath), srcPath(_srcPath), pdbPath(_pdbPath), compilerPath(_compilerPath), commandLine(_commandLine), workingDirectory(_workingDirectory), amalgamationPath(_amalgamationPath), sourceFiles(_sourceFiles), uniqueId(_uniqueId), type(_type), isPartOfLibrary(_isPartOfLibrary), wasRecompiled(_wasRecompiled)
+		{
+		}
+		// END EPIC MOD
 
 		LC_DISABLE_ASSIGNMENT(Compiland);
 		LC_DISABLE_COPY(Compiland);
@@ -422,3 +435,6 @@ namespace symbols
 	bool IsUEStaticsSymbol(const ImmutableString& symbolName);
 	// END EPIC MOD
 }
+
+
+#endif

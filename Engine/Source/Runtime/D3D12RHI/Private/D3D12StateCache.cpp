@@ -4,6 +4,7 @@
 //	thread performance by removing redundant device context calls.
 
 #include "D3D12RHIPrivate.h"
+#include "D3D12ExplicitDescriptorCache.h"
 
 // This value defines how many descriptors will be in the device global descriptor heap. This heap contains all shader visible view descriptors.
 // Other shader visible descriptor heaps (e.g. OnlineViewHeap) are allocated from this pool. Non-visible heaps (e.g. LocalViewHeap) are allocated as standalone.
@@ -417,7 +418,7 @@ void FD3D12StateCache::InternalSetPipelineState(FD3D12PipelineState* InPipelineS
 	}
 }
 
-void FD3D12StateCache::ApplyState(ERHIPipeline HardwarePipe, ED3D12PipelineType PipelineType, bool bBindlessHeapsWereJustSet)
+void FD3D12StateCache::ApplyState(ERHIPipeline HardwarePipe, ED3D12PipelineType PipelineType)
 {
 	//SCOPE_CYCLE_COUNTER(STAT_D3D12ApplyStateTime);
 	const bool bForceState = false;
@@ -426,14 +427,6 @@ void FD3D12StateCache::ApplyState(ERHIPipeline HardwarePipe, ED3D12PipelineType 
 		// Mark all state as dirty.
 		DirtyState();
 	}
-#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	// If we just switched to a new bindless heap, we have to make sure to set the RootSignatures again.
-	else if (bBindlessHeapsWereJustSet)
-	{
-		PipelineState.Compute.bNeedSetRootSignature = true;
-		PipelineState.Graphics.bNeedSetRootSignature = true;
-	}
-#endif
 
 #if PLATFORM_SUPPORTS_VIRTUAL_TEXTURES
 	CmdContext.FlushTextureCacheIfNeeded();
@@ -456,11 +449,6 @@ void FD3D12StateCache::ApplyState(ERHIPipeline HardwarePipe, ED3D12PipelineType 
 		return;
 	}
 
-	const bool bRootSignatureChanged = InternalSetRootSignature(PipelineType, PSOCommonData->RootSignature);
-
-	// Ensure the correct graphics PSO is set.
-	InternalSetPipelineState(PSOCommonData->PipelineState);
-
 	bool bBindlessResources = PSOCommonData->RootSignature->UsesDynamicResources();
 	bool bBindlessSamplers = PSOCommonData->RootSignature->UsesDynamicSamplers();
 
@@ -477,13 +465,33 @@ void FD3D12StateCache::ApplyState(ERHIPipeline HardwarePipe, ED3D12PipelineType 
 		bool bHaveResourceHeap = BindlessManager.AreResourcesBindless(ERHIBindlessConfiguration::AllShaders);
 		bool bHaveSamplerHeap = BindlessManager.AreSamplersBindless(ERHIBindlessConfiguration::AllShaders);
 
-		checkf(!bBindlessResources || bHaveResourceHeap, TEXT("Using dynamic samplers without the bindless sampler heap configured. Please check your configuration."));
-		checkf(!bBindlessSamplers  || bHaveSamplerHeap, TEXT("Using dynamic samplers without the bindless sampler heap configured. Please check your configuration."));
+		bool bRequireExplicitDescriptorCacheSet = bBindlessResources && !bHaveResourceHeap;
+		if (bRequireExplicitDescriptorCacheSet)
+		{
+			// Samplers should be bindless as well
+			check(bBindlessSamplers);
+			// Should have any SRVs or UAVs
+			check(!bHasTableResources);
+
+			// Everything bindless, don't require any CVS, SRV and UAV view data
+			FD3D12ExplicitDescriptorCache TransientDescriptorCache(GetParentDevice(), 1);
+			TransientDescriptorCache.Init(0, 0, 0, ERHIBindlessConfiguration::RayTracingShaders);
+
+			CmdContext.SetExplicitDescriptorCache(TransientDescriptorCache);
+			
+			PipelineState.Compute.bNeedSetRootSignature = true;
+			PipelineState.Graphics.bNeedSetRootSignature = true;
+		}
 
 		check(!(bHaveResourceHeap && bHasTableResources));
 		check(!(bHaveSamplerHeap  && bHasSamplers      ));
 	}
 #endif
+
+	const bool bRootSignatureChanged = InternalSetRootSignature(PipelineType, PSOCommonData->RootSignature);
+
+	// Ensure the correct graphics PSO is set.
+	InternalSetPipelineState(PSOCommonData->PipelineState);
 
 	if (bRootSignatureChanged)
 	{
@@ -1036,7 +1044,8 @@ void FD3D12StateCache::ApplySamplers(const FD3D12RootSignature* const pRootSigna
 	SamplerHeap->SetNextSlot(SamplerHeapSlot);
 }
 
-#if ASSERT_RESOURCE_STATES
+//#if ASSERT_RESOURCE_STATES
+#if 0
 /** Determine if an two views intersect */
 static inline bool ResourceViewsIntersect(FD3D12View* pLeftView, FD3D12View* pRightView)
 {
@@ -1469,7 +1478,6 @@ void FD3D12StateCache::InternalSetIndexBuffer(FD3D12Resource* Resource)
 	if (Resource->RequiresResourceStateTracking())
 	{
 		check(Resource->GetSubresourceCount() == 1);
-		CmdContext.TransitionResource(Resource, D3D12_RESOURCE_STATE_TBD, D3D12_RESOURCE_STATE_INDEX_BUFFER, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 	}
 }
 
@@ -1561,12 +1569,6 @@ void FD3D12StateCache::SetShaderResourceView(EShaderFrequency ShaderFrequency, F
 
 void FD3D12StateCache::SetRenderTargets(uint32 NumSimultaneousRenderTargets, FD3D12RenderTargetView** RTArray, FD3D12DepthStencilView* DSTarget)
 {
-	// Update the depth stencil
-	if (DSTarget)
-	{
-		CmdContext.TransitionResource(DSTarget);
-	}
-
 	if (PipelineState.Graphics.CurrentDepthStencilTarget != DSTarget)
 	{
 		PipelineState.Graphics.CurrentDepthStencilTarget = DSTarget;
@@ -1583,7 +1585,6 @@ void FD3D12StateCache::SetRenderTargets(uint32 NumSimultaneousRenderTargets, FD3
 
 		if (RTV)
 		{
-			CmdContext.TransitionResource(RTV, D3D12_RESOURCE_STATE_RENDER_TARGET);
 			PipelineState.Graphics.CurrentNumberOfRenderTargets++;
 		}
 

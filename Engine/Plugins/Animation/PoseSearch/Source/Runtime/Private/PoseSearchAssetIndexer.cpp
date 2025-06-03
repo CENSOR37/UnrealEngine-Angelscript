@@ -18,8 +18,11 @@ namespace UE::PoseSearch
 {
 
 #if ENABLE_ANIM_DEBUG
-static TAutoConsoleVariable<bool> CVarMotionMatchTestDisableIndexerCaching(TEXT("a.MotionMatch.TestDisableIndexerCaching"), false, TEXT("Disable Motion Matching Indexer Caching"));
-static TAutoConsoleVariable<int32> CVarMotionMatchTestExtractPoseDeterminismNumIterations(TEXT("a.MotionMatch.TestExtractPoseDeterminismNumIterations"), 0, TEXT("Test Motion Matching ExtractPose Determinism via this NumIterations retries"));
+static bool GVarMotionMatchTestDisableIndexerCaching = false;
+static FAutoConsoleVariableRef CVarMotionMatchTestDisableIndexerCaching(TEXT("a.MotionMatch.TestDisableIndexerCaching"), GVarMotionMatchTestDisableIndexerCaching, TEXT("Disable Motion Matching Indexer Caching"));
+
+static int32 GVarMotionMatchTestExtractPoseDeterminismNumIterations = 0;
+static FAutoConsoleVariableRef CVarMotionMatchTestExtractPoseDeterminismNumIterations(TEXT("a.MotionMatch.TestExtractPoseDeterminismNumIterations"), GVarMotionMatchTestExtractPoseDeterminismNumIterations, TEXT("Test Motion Matching ExtractPose Determinism via this NumIterations retries"));
 #endif // ENABLE_ANIM_DEBUG
 
 //////////////////////////////////////////////////////////////////////////
@@ -133,11 +136,11 @@ bool FAnimationAssetSamplers::IsLoopable() const
 	return true;
 }
 
-void FAnimationAssetSamplers::ExtractPoseSearchNotifyStates(float Time, const TFunction<bool(UAnimNotifyState_PoseSearchBase*)>& ProcessPoseSearchBase) const
+void FAnimationAssetSamplers::ExtractAnimNotifyStates(float Time, FAnimNotifyContext& PreAllocatedNotifyContext, const TFunction<bool(UAnimNotifyState*)>& ProcessAnimNotifyState) const
 {
 	for (const FAnimationAssetSampler* Sampler : AnimationAssetSamplers)
 	{
-		Sampler->ExtractPoseSearchNotifyStates(Time, ProcessPoseSearchBase);
+		Sampler->ExtractAnimNotifyStates(Time, PreAllocatedNotifyContext, ProcessAnimNotifyState);
 	}
 }
 
@@ -238,21 +241,26 @@ void FAssetIndexer::Process(int32 AssetIdx)
 
 	// Generate pose metadata
 	const float PlayLength = GetPlayLength();
+	FAnimNotifyContext PreAllocatedNotifyContext;
+
+	// @todo: optimize this code, by extracting ALL the notify states, and then perform time overlap with the poses
 	for (int32 SampleIdx = GetBeginSampleIdx(); SampleIdx != GetEndSampleIdx(); ++SampleIdx)
 	{
 		const float SampleTime = FMath::Min(CalculateSampleTime(SampleIdx), PlayLength);
 		float CostAddend = SamplingContext.BaseCostBias;
 		bool bBlockTransition = false;
 
-		AssetSamplers.ExtractPoseSearchNotifyStates(SampleTime, [&bBlockTransition, &CostAddend](const UAnimNotifyState_PoseSearchBase* PoseSearchNotify)
+		AssetSamplers.ExtractAnimNotifyStates(SampleTime, PreAllocatedNotifyContext, [&bBlockTransition, &CostAddend](const UAnimNotifyState* AnimNotifyState)
 			{
-				if (PoseSearchNotify->GetClass()->IsChildOf<UAnimNotifyState_PoseSearchBlockTransition>())
+				if (AnimNotifyState->GetClass()->IsChildOf<UAnimNotifyState_PoseSearchBlockTransition>())
 				{
 					bBlockTransition = true;
 				}
-				else if (const UAnimNotifyState_PoseSearchModifyCost* ModifyCostNotify = Cast<const UAnimNotifyState_PoseSearchModifyCost>(PoseSearchNotify))
+				else if (AnimNotifyState->GetClass()->IsChildOf<UAnimNotifyState_PoseSearchModifyCost>())
 				{
-					CostAddend = ModifyCostNotify->CostAddend;
+					const UAnimNotifyState_PoseSearchModifyCost* ModifyCostNotifyState = Cast<const UAnimNotifyState_PoseSearchModifyCost>(AnimNotifyState);
+					check(ModifyCostNotifyState);
+					CostAddend = ModifyCostNotifyState->CostAddend;
 				}
 				return true;
 			});
@@ -268,6 +276,28 @@ void FAssetIndexer::Process(int32 AssetIdx)
 		check(ValueOffset >= 0 && AssetIdx >= 0);
 		PoseMetadata[VectorIdx] = FPoseMetadata(ValueOffset, AssetIdx, bBlockTransition, CostAddend);
 	}
+
+	
+	AssetSamplers.ProcessAllAnimNotifyEvents([this](const TConstArrayView<FAnimNotifyEvent> AnimNotifyEvents)
+		{
+			for (const FAnimNotifyEvent& AnimNotifyEvent : AnimNotifyEvents)
+			{
+				if (AnimNotifyEvent.Notify && AnimNotifyEvent.Notify->GetClass()->IsChildOf<UAnimNotify_PoseSearchEvent>())
+				{
+					const UAnimNotify_PoseSearchEvent* EventNotify = Cast<const UAnimNotify_PoseSearchEvent>(AnimNotifyEvent.Notify);
+					check(EventNotify);
+					if (EventNotify->EventTag.IsValid())
+					{
+						const int32 PoseIdx = SearchIndexAsset.GetPoseIndexFromTime(AnimNotifyEvent.GetTime(), Schema.SampleRate);
+						if (PoseIdx != INDEX_NONE)
+						{
+							EventDataCollector.Emplace(EventNotify->EventTag, PoseIdx);
+						}
+					}
+				}
+			}
+			return true;
+		});
 
 	// Generate pose features data
 	if (Schema.SchemaCardinality > 0)
@@ -409,7 +439,7 @@ FAssetIndexer::FCachedEntry& FAssetIndexer::GetEntry(float SampleTime)
 	
 	bool bDisableCaching = false;
 #if ENABLE_ANIM_DEBUG
-	bDisableCaching = CVarMotionMatchTestDisableIndexerCaching.GetValueOnAnyThread();
+	bDisableCaching = GVarMotionMatchTestDisableIndexerCaching;
 #endif // ENABLE_ANIM_DEBUG
 
 	SampleTime = FMath::Clamp(SampleTime, ExtrapolationTimeInterval.Min, ExtrapolationTimeInterval.Max);
@@ -459,7 +489,7 @@ FAssetIndexer::FCachedEntry& FAssetIndexer::GetEntry(float SampleTime)
 			AssetSamplers.ExtractPose(CurrentTime, Pose, Curve, RoleIndex);
 
 #if ENABLE_ANIM_DEBUG
-			const int32 NumIterations = CVarMotionMatchTestExtractPoseDeterminismNumIterations.GetValueOnAnyThread();
+			const int32 NumIterations = GVarMotionMatchTestExtractPoseDeterminismNumIterations;
 			for (int32 IterationIndex = 0; IterationIndex < NumIterations; ++IterationIndex)
 			{
 				FCompactPose TestPose;
@@ -506,6 +536,11 @@ FTransform FAssetIndexer::GetComponentSpaceTransform(float SampleTime, const FRo
 {
 	using namespace UE::PoseSearch;
 
+	if (SchemaBoneIdx == TrajectorySchemaBoneIdx)
+	{
+		return FTransform::Identity;
+	}
+
 	FCachedEntry& Entry = GetEntry(SampleTime);
 	bClamped = Entry.bClamped;
 
@@ -523,6 +558,11 @@ FTransform FAssetIndexer::GetTransform(float SampleTime, const FRole& Role, bool
 	bClamped = Entry.bClamped;
 
 	const int32 RoleIndex = RoleToIndex[Role];
+	if (SchemaBoneIdx == TrajectorySchemaBoneIdx)
+	{
+		return Entry.RootTransform[RoleIndex];
+	}
+	
 	const FBoneReference& BoneReference = Schema.GetBoneReferences(Role)[SchemaBoneIdx];
 	return CalculateComponentSpaceTransform(Entry, BoneReference, RoleIndex) * Entry.RootTransform[RoleIndex];
 }
@@ -557,16 +597,6 @@ bool FAssetIndexer::GetSampleRotation(FQuat& OutSampleRotation, float SampleTime
 	const float Time = CalculateSampleTime(SampleIdx);
 	const float SampleTime = Time + SampleTimeOffset + PermutationSampleTimeOffset;
 	const float OriginTime = Time + OriginTimeOffset + PermutationOriginTimeOffset;
-
-	// @todo: add support for SchemaSampleBoneIdx
-	if (SchemaOriginBoneIdx != RootSchemaBoneIdx)
-	{
-		UE_LOG(LogPoseSearch,
-			Error,
-			TEXT("FAssetIndexer::GetSampleRotation: support for non root origin bones not implemented (bone: '%s', schema: '%s'"), 
-			*Schema.GetBoneReferences(OriginRole)[SchemaOriginBoneIdx].BoneName.ToString(),
-			*GetNameSafe(&Schema));
-	}
 
 	if (SamplingAttributeId >= 0)
 	{
@@ -841,7 +871,9 @@ const UPoseSearchSchema* FAssetIndexer::GetSchema() const
 #if WITH_EDITOR
 float FAssetIndexer::CalculatePermutationTimeOffset() const
 {
+#if DO_CHECK
 	check(Schema.PermutationsSampleRate > 0 && SearchIndexAsset.IsInitialized());
+#endif
 	const float PermutationTimeOffset = Schema.PermutationsTimeOffset + SearchIndexAsset.GetPermutationIdx() / float(Schema.PermutationsSampleRate);
 	return PermutationTimeOffset;
 }

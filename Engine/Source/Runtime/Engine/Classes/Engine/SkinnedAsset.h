@@ -12,7 +12,6 @@
 #include "Interfaces/Interface_AsyncCompilation.h"
 #include "ReferenceSkeleton.h"
 #include "UObject/PerPlatformProperties.h"
-#include "PSOPrecache.h"
 #include "SkinnedAsset.generated.h"
 
 struct FSkeletalMaterial;
@@ -23,11 +22,15 @@ class FSkinnedAsyncTaskContext;
 class FVertexFactoryType;
 class ITargetPlatform;
 class UMeshDeformer;
+class UMeshDeformerCollection;
 class UMorphTarget;
 class UPhysicsAsset;
 class USkeleton;
+struct FPSOPrecacheVertexFactoryDataPerMaterialIndex;
 struct FSkinnedAssetAsyncBuildTask;
 enum class ESkeletalMeshVertexFlags : uint8;
+typedef TArray<FPSOPrecacheVertexFactoryDataPerMaterialIndex, TInlineAllocator<4> > FPSOPrecacheVertexFactoryDataPerMaterialIndexList;
+
 enum class ESkinnedAssetAsyncPropertyLockType
 {
 	None = 0,
@@ -172,7 +175,13 @@ public:
 
 	ENGINE_API virtual UMeshDeformer* GetDefaultMeshDeformer() const
 	PURE_VIRTUAL(USkinnedAsset::GetDefaultMeshDeformer, return nullptr;);
-
+	
+	ENGINE_API virtual UMeshDeformerCollection* GetTargetMeshDeformers() const
+	PURE_VIRTUAL(USkinnedAsset::GetTargetMeshDeformers, return nullptr;);
+	
+	ENGINE_API virtual bool HasHalfEdgeBuffer(int32 LODIndex) const
+	PURE_VIRTUAL(USkinnedAsset::HasHalfEdgeBuffer, return false;);
+	
 	ENGINE_API virtual class UMaterialInterface* GetOverlayMaterial() const
 	PURE_VIRTUAL(USkinnedAsset::GetOverlayMaterial, return nullptr;);
 	ENGINE_API virtual float GetOverlayMaterialMaxDrawDistance() const
@@ -235,7 +244,7 @@ public:
 	ENGINE_API virtual void PostLoad() override;
 	//~ End UObject Interface
 		
-	ENGINE_API FPSOPrecacheVertexFactoryDataPerMaterialIndexList GetVertexFactoryTypesPerMaterialIndex(USkinnedMeshComponent* SkinnedMeshComponent, int32 MinLODIndex, bool bCPUSkin, ERHIFeatureLevel::Type FeatureLevel);
+	ENGINE_API void GetVertexFactoryTypesPerMaterialIndex(FPSOPrecacheVertexFactoryDataPerMaterialIndexList& OutList, USkinnedMeshComponent* SkinnedMeshComponent, int32 MinLODIndex, bool bCPUSkin, ERHIFeatureLevel::Type FeatureLevel);
 
 	/** Helper function for resource tracking, construct a string using the skinned asset's path name and LOD index . */
 	static ENGINE_API FString GetLODPathName(const USkinnedAsset* Mesh, int32 LODIndex);
@@ -257,7 +266,11 @@ public:
 	PURE_VIRTUAL(USkinnedAsset::IsInitialBuildDone, return false;);
 
 	/* Build a LOD model before creating its render data. */
-	virtual void BuildLODModel(const ITargetPlatform* TargetPlatform, int32 LODIndex) {}
+	UE_DEPRECATED(5.6, "Use or override the overload that takes FSkeletalMeshRenderData instead")
+	virtual void BuildLODModel(const ITargetPlatform* TargetPlatform, int32 LODIndex) final {}
+	
+	/* Build a LOD model for the given render data. */
+	virtual void BuildLODModel(FSkeletalMeshRenderData& RenderData, const ITargetPlatform* TargetPlatform, int32 LODIndex) {}
 
 	/** Get whether this mesh should use LOD streaming for the given platform. */
 	ENGINE_API virtual bool GetEnableLODStreaming(const ITargetPlatform* TargetPlatform) const
@@ -353,3 +366,6 @@ private:
 	static ENGINE_API TArray<FSkeletalMaterial>& GetSkeletalMaterialDummyArray();
 };
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "PSOPrecache.h"
+#endif

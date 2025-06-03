@@ -45,13 +45,12 @@
 #include "Elements/Framework/EngineElementsLibrary.h"
 #include "Elements/Interfaces/TypedElementWorldInterface.h"
 #include "UObject/UObjectIterator.h"
+#include "UObject/ObjectSaveContext.h"
 #include "GenericPlatform/ICursor.h"
 #include "NaniteVertexFactory.h"
 #include "InstancedStaticMeshSceneProxyDesc.h"
 #include "InstancedStaticMesh/ISMInstanceDataManager.h"
-
-#if RHI_RAYTRACING
-#endif
+#include "InstancedStaticMeshComponentHelper.h"
 
 #if WITH_EDITOR
 #include "DeviceProfiles/DeviceProfile.h"
@@ -65,6 +64,7 @@
 
 #if WITH_EDITOR
 #include "Rendering/StaticLightingSystemInterface.h"
+#include "WorldPartition/HLOD/HLODHashBuilder.h"
 #endif
 
 #if UE_BUILD_SHIPPING && !WITH_EDITORONLY_DATA
@@ -233,7 +233,7 @@ class FISMExecHelper : public FSelfRegisteringExec
 						}
 						++NumValidInstanceBodies;
 						
-						FPhysicsCommand::ExecuteRead(Body->ActorHandle, [&Body, &Shapes, &NumInstanceShapes](const FPhysicsActorHandle& Actor)
+						FPhysicsCommand::ExecuteRead(Body->GetPhysicsActor(), [&Body, &Shapes, &NumInstanceShapes](const FPhysicsActorHandle& Actor)
 						{
 							Shapes.Reset();
 							Body->GetAllShapes_AssumesLocked(Shapes);
@@ -305,35 +305,27 @@ class FDummyFloatBuffer : public FVertexBufferWithSRV
 public:
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
-		// Create the texture RHI.  		
-		FRHIResourceCreateInfo CreateInfo(TEXT("DummyFloatBuffer"));
-
+		// Create the texture RHI.
 		const int32 NumFloats = 4;
-		VertexBufferRHI = RHICmdList.CreateVertexBuffer(sizeof(float)*NumFloats, BUF_Static | BUF_ShaderResource, CreateInfo);
 
-		float* BufferData = (float*)RHICmdList.LockBuffer(VertexBufferRHI, 0, sizeof(float)*NumFloats, RLM_WriteOnly);
-		FMemory::Memzero(BufferData, sizeof(float)*NumFloats);
-		RHICmdList.UnlockBuffer(VertexBufferRHI);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(TEXT("DummyFloatBuffer"), sizeof(float) * NumFloats)
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource)
+			.DetermineInitialState()
+			.SetInitActionZeroData();
+
+		VertexBufferRHI = RHICmdList.CreateBuffer(CreateDesc);
 
 		// Create a view of the buffer
-		ShaderResourceViewRHI = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(float), PF_R32_FLOAT);
+		ShaderResourceViewRHI = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_FLOAT));
 	}
 };
 
 TGlobalResource<FDummyFloatBuffer> GDummyFloatBuffer;
-
-// Dummy instance buffer used for PSO pre-caching
-class FDummyStaticMeshInstanceBuffer : public FStaticMeshInstanceBuffer
-{
-public:
-	FDummyStaticMeshInstanceBuffer()
-	: FStaticMeshInstanceBuffer(GMaxRHIFeatureLevel, false /*InRequireCPUAccess*/)
-	{
-		InstanceData = MakeShared<FStaticMeshInstanceData, ESPMode::ThreadSafe>(GVertexElementTypeSupport.IsSupported(VET_Half2));
-	}
-};
-
-TGlobalResource<FDummyStaticMeshInstanceBuffer> GDummyStaticMeshInstanceBuffer;
 
 FInstancedStaticMeshDelegates::FOnInstanceIndexUpdated FInstancedStaticMeshDelegates::OnInstanceIndexUpdated;
 
@@ -426,7 +418,11 @@ void FStaticMeshInstanceBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 			// Make sure we still create custom data SRV on platforms that do not support/use MVF 
 			if (InstanceCustomDataSRV == nullptr)
 			{
-				InstanceCustomDataSRV = RHICmdList.CreateShaderResourceView(InstanceCustomDataBuffer.VertexBufferRHI, 4, PF_R32_FLOAT);
+				InstanceCustomDataSRV = RHICmdList.CreateShaderResourceView(
+					InstanceCustomDataBuffer.VertexBufferRHI, 
+					FRHIViewDesc::CreateBufferSRV()
+						.SetType(FRHIViewDesc::EBufferType::Typed)
+						.SetFormat(PF_R32_FLOAT));
 			}
 		}
 		else
@@ -481,13 +477,22 @@ void FStaticMeshInstanceBuffer::CreateVertexBuffer(FRHICommandListBase& RHICmdLi
 	check(InResourceArray);
 	check(InResourceArray->GetResourceDataSize() > 0);
 
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateVertex(TEXT("FStaticMeshInstanceBuffer"), InResourceArray->GetResourceDataSize())
+		.AddUsage(InUsage)
+		.SetInitActionResourceArray(InResourceArray)
+		.DetermineInitialState();
+
 	// TODO: possibility over allocated the vertex buffer when we support partial update for when working in the editor
-	FRHIResourceCreateInfo CreateInfo(TEXT("FStaticMeshInstanceBuffer"), InResourceArray);
-	OutVertexBufferRHI = RHICmdList.CreateVertexBuffer(InResourceArray->GetResourceDataSize(), InUsage, CreateInfo);
-	
+	OutVertexBufferRHI = RHICmdList.CreateBuffer(CreateDesc);
+
 	if (RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
 	{
-		OutInstanceSRV = RHICmdList.CreateShaderResourceView(OutVertexBufferRHI, InStride, InFormat);
+		OutInstanceSRV = RHICmdList.CreateShaderResourceView(
+			OutVertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(static_cast<EPixelFormat>(InFormat)));
 	}
 }
 
@@ -938,7 +943,7 @@ void FInstancedStaticMeshRenderData::ReleaseResources(FSceneInterface* Scene, co
 	}
 }
 
-void InitInstancedStaticMeshVertexFactoryComponents(
+void FInstancedStaticMeshVertexFactory::InitInstancedStaticMeshVertexFactoryComponents(
 	const FStaticMeshVertexBuffers& VertexBuffers,
 	const FColorVertexBuffer* ColorVertexBuffer,
 	const FStaticMeshInstanceBuffer* InstanceBuffer,
@@ -997,7 +1002,7 @@ void FInstancedStaticMeshRenderData::BindBuffersToVertexFactories(FRHICommandLis
 		{
 			ColorVertexBuffer = Component->LODData[LODIndex].OverrideVertexColors;
 		}
-		InitInstancedStaticMeshVertexFactoryComponents(RenderData->VertexBuffers, ColorVertexBuffer, InstanceBuffer, &VertexFactory, LightMapCoordinateIndex, bRHISupportsManualVertexFetch, Data, InstanceData);
+		FInstancedStaticMeshVertexFactory::InitInstancedStaticMeshVertexFactoryComponents(RenderData->VertexBuffers, ColorVertexBuffer, InstanceBuffer, &VertexFactory, LightMapCoordinateIndex, bRHISupportsManualVertexFetch, Data, InstanceData);
 		VertexFactory.SetData(RHICmdList, Data, InstanceBuffer ? &InstanceData : nullptr);
 		VertexFactory.InitResource(RHICmdList);
 	}
@@ -1142,6 +1147,71 @@ void FInstancedStaticMeshSceneProxy::GetDynamicMeshElements(const TArray<const F
 	}
 }
 
+static uint32 GetTypeHash(const FInstancedStaticMeshVFLooseUniformShaderParameters& Params)
+{
+	uint32 HashParameters = 0;
+	HashParameters = HashCombine(HashParameters, GetTypeHash(Params.InstancingFadeOutParams));
+	HashParameters = HashCombine(HashParameters, GetTypeHash(Params.InstancingTranslatedWorldViewOriginOne));
+	HashParameters = HashCombine(HashParameters, GetTypeHash(Params.InstancingTranslatedWorldViewOriginZero));
+	HashParameters = HashCombine(HashParameters, GetTypeHash(Params.InstancingViewZCompareOne));
+	HashParameters = HashCombine(HashParameters, GetTypeHash(Params.InstancingViewZCompareZero));
+	HashParameters = HashCombine(HashParameters, GetTypeHash(Params.InstancingViewZConstant));
+	return HashParameters;
+}
+
+static bool operator== (const FInstancedStaticMeshVFLooseUniformShaderParameters& A, const FInstancedStaticMeshVFLooseUniformShaderParameters& B)
+{
+	static_assert(sizeof(FInstancedStaticMeshVFLooseUniformShaderParameters) == 96, "FInstancedStaticMeshVFLooseUniformShaderParameters size has changed, make sure operator== is updated");
+	
+	return A.InstancingFadeOutParams == B.InstancingFadeOutParams
+		&& A.InstancingTranslatedWorldViewOriginOne == B.InstancingTranslatedWorldViewOriginOne
+		&& A.InstancingTranslatedWorldViewOriginZero == B.InstancingTranslatedWorldViewOriginZero
+		&& A.InstancingViewZCompareOne == B.InstancingViewZCompareOne
+		&& A.InstancingViewZCompareZero == B.InstancingViewZCompareZero
+		&& A.InstancingViewZConstant == B.InstancingViewZConstant;
+}
+
+// For deduplicating FInstancedStaticMeshVFLooseUniformShaderParameters UBs
+class FInstancedStaticMeshVFUniformsCache : public FRenderResource
+{
+	const static int32 MAX_CACHE_SIZE = 10;
+	TMap<FInstancedStaticMeshVFLooseUniformShaderParameters, FInstancedStaticMeshVFLooseUniformShaderParametersRef> CachedParams;
+
+public:
+	FInstancedStaticMeshVFUniformsCache()
+		: FRenderResource()
+	{
+	}
+	
+	virtual void ReleaseRHI() override
+	{
+		CachedParams.Empty();
+	}
+
+	FInstancedStaticMeshVFLooseUniformShaderParametersRef CreateUniformBuffer(const FInstancedStaticMeshVFLooseUniformShaderParameters& Params, EUniformBufferUsage UniformBufferUsage)
+	{
+		LLM_SCOPE(ELLMTag::InstancedMesh);
+
+		check(IsInRenderingThread());
+
+		FInstancedStaticMeshVFLooseUniformShaderParametersRef* CachedUB = CachedParams.Find(Params);
+		if (CachedUB)
+		{
+			return *CachedUB;
+		}
+
+		FInstancedStaticMeshVFLooseUniformShaderParametersRef UB = CreateUniformBufferImmediate(Params, UniformBufferUsage);
+		if (CachedParams.Num() < MAX_CACHE_SIZE && UniformBufferUsage == UniformBuffer_MultiFrame)
+		{
+			CachedParams.Add(Params, UB);
+		}
+
+		return UB;
+	}
+};
+
+static TGlobalResource<FInstancedStaticMeshVFUniformsCache> GInstancedStaticMeshVFUniformsCache;
+
 FInstancedStaticMeshVFLooseUniformShaderParametersRef FInstancedStaticMeshSceneProxy::CreateLooseUniformBuffer(const FSceneView* View, const FInstancingUserData* InstancingUserData, uint32 InstancedLODRange, uint32 InstancedLODIndex, EUniformBufferUsage UniformBufferUsage) const
 {
 	FInstancedStaticMeshVFLooseUniformShaderParameters LooseParameters;
@@ -1165,7 +1235,7 @@ FInstancedStaticMeshVFLooseUniformShaderParametersRef FInstancedStaticMeshSceneP
 				FirstLOD = FMath::Max(FirstLOD, DebugMin);
 			}
 
-			FBoxSphereBounds ScaledBounds = InstancingUserData->MeshRenderData->Bounds.TransformBy(FTransform(FRotator::ZeroRotator, FVector::ZeroVector, InstancingUserData->AverageInstancesScale));
+			FBoxSphereBounds ScaledBounds = InstancingUserData->MeshRenderData->Bounds.TransformBy(FTransform(FQuat::Identity, FVector::ZeroVector, InstancingUserData->AverageInstancesScale));
 			float SphereRadius = ScaledBounds.SphereRadius;
 			float MinSize = View->ViewMatrices.IsPerspectiveProjection() ? CVarFoliageMinimumScreenSize.GetValueOnRenderThread() : 0.0f;
 			float LODScale = InstancingUserData->LODDistanceScale;
@@ -1290,35 +1360,42 @@ FInstancedStaticMeshVFLooseUniformShaderParametersRef FInstancedStaticMeshSceneP
 
 	}
 
-	return CreateUniformBufferImmediate(LooseParameters, UniformBufferUsage);
+	if (IsInRenderingThread())
+	{
+		return GInstancedStaticMeshVFUniformsCache.CreateUniformBuffer(LooseParameters, UniformBufferUsage);
+	}
+	else
+	{
+		return CreateUniformBufferImmediate(LooseParameters, UniformBufferUsage);
+	}
 }
 
-FInstancedStaticMeshSceneProxyDesc::FInstancedStaticMeshSceneProxyDesc(UInstancedStaticMeshComponent* InComponent)
-	: FInstancedStaticMeshSceneProxyDesc()	  
+FInstancedStaticMeshSceneProxyDesc::FInstancedStaticMeshSceneProxyDesc(const UInstancedStaticMeshComponent* InComponent)
+	: FInstancedStaticMeshSceneProxyDesc()
 {
 	InitializeFromInstancedStaticMeshComponent(InComponent);
 }
 
-void FInstancedStaticMeshSceneProxyDesc::InitializeFromInstancedStaticMeshComponent(UInstancedStaticMeshComponent* InComponent)
+void FInstancedStaticMeshSceneProxyDesc::InitializeFromInstancedStaticMeshComponent(const UInstancedStaticMeshComponent* InComponent)
 {
 	InitializeFromStaticMeshComponent(InComponent);
 
-	InstanceDataSceneProxy = InComponent->GetOrCreateInstanceDataSceneProxy();
+	InstanceDataSceneProxy = InComponent->GetInstanceDataSceneProxy();
+	check(!GetScene() || InstanceDataSceneProxy);
 #if WITH_EDITOR
 	bHasSelectedInstances = InComponent->SelectedInstances.Find(true) != INDEX_NONE;
 #endif
 
-	InstanceStartCullDistance = InComponent->InstanceStartCullDistance ;
+	InstanceMinDrawDistance = InComponent->InstanceMinDrawDistance;
+	InstanceStartCullDistance = InComponent->InstanceStartCullDistance;
 	InstanceEndCullDistance = InComponent->InstanceEndCullDistance;
-
 	InstanceLODDistanceScale = InComponent->InstanceLODDistanceScale;
-
 	bUseGpuLodSelection = InComponent->bUseGpuLodSelection;
 }
 
 /** Initialization constructor. */
 FInstancedStaticMeshSceneProxy::FInstancedStaticMeshSceneProxy(UInstancedStaticMeshComponent* InComponent, ERHIFeatureLevel::Type InFeatureLevel)
-		: FInstancedStaticMeshSceneProxy(FInstancedStaticMeshSceneProxyDesc(InComponent), InFeatureLevel)
+	: FInstancedStaticMeshSceneProxy(FInstancedStaticMeshSceneProxyDesc(InComponent), InFeatureLevel)
 {
 
 }
@@ -1355,7 +1432,7 @@ void FInstancedStaticMeshSceneProxy::SetupProxy(const FInstancedStaticMeshSceneP
 	}
 #endif
 
-	bDoesMeshBatchesUseSceneInstanceCount = CVarISMFetchInstanceCountFromScene.GetValueOnGameThread() != 0;
+	bDoesMeshBatchesUseSceneInstanceCount = CVarISMFetchInstanceCountFromScene.GetValueOnAnyThread() != 0;
 
 	SetupInstanceSceneDataBuffers(InstanceDataSceneProxy->GeInstanceSceneDataBuffers());
 
@@ -1372,12 +1449,12 @@ void FInstancedStaticMeshSceneProxy::SetupProxy(const FInstancedStaticMeshSceneP
 			{
 				Section.Material = UMaterial::GetDefaultMaterial(MD_Surface);
 			}
-
-			bAnySegmentUsesWorldPositionOffset |= Section.Material->GetRelevance_Concurrent(GMaxRHIFeatureLevel).bUsesWorldPositionOffset;
-
-			const FMaterialCachedExpressionData& CachedMaterialData = Section.Material->GetCachedExpressionData();
+			bAnySegmentUsesWorldPositionOffset |= Section.Material->IsUsingWorldPositionOffset_Concurrent(GMaxRHIFeatureLevel);
 		}
 	}
+	
+	// TODO: when using WPO, the base class (FStaticMeshSceneProxy) currently creates DynamicRayTracingGeometries which is not actually used
+	// because FInstancedStaticMeshSceneProxy creates it's own ray tracing geometries for each simulated instance... 
 
 	if (OverlayMaterial != nullptr)
 	{
@@ -1390,6 +1467,7 @@ void FInstancedStaticMeshSceneProxy::SetupProxy(const FInstancedStaticMeshSceneP
 
 	// Copy the parameters for LOD - all instances
 	UserData_AllInstances.MeshRenderData = InProxyDesc.GetStaticMesh()->GetRenderData();
+	UserData_AllInstances.MinDrawDistance = InProxyDesc.InstanceMinDrawDistance;
 	UserData_AllInstances.StartCullDistance = InProxyDesc.InstanceStartCullDistance;
 	UserData_AllInstances.EndCullDistance = InProxyDesc.InstanceEndCullDistance;
 	UserData_AllInstances.LODDistanceScale = 1.0f;
@@ -1410,10 +1488,6 @@ void FInstancedStaticMeshSceneProxy::SetupProxy(const FInstancedStaticMeshSceneP
 	UserData_DeselectedInstances = UserData_AllInstances;
 	UserData_DeselectedInstances.bRenderSelected = false;
 
-#if RHI_RAYTRACING
-	bSupportRayTracing = IsRayTracingAllowed() && InProxyDesc.GetStaticMesh()->bSupportRayTracing;
-#endif
-
 	const bool bUseGPUScene = UseGPUScene(GetScene().GetShaderPlatform(), GetScene().GetFeatureLevel());
 	
 	const bool bEnableGpuLodSelection = CVarGpuLodSelection.GetValueOnAnyThread() != 0;
@@ -1433,6 +1507,12 @@ void FInstancedStaticMeshSceneProxy::SetupProxy(const FInstancedStaticMeshSceneP
 	}
 }
 
+bool FInstancedStaticMeshSceneProxy::CanSetupInstancedMeshBatch(int32 LODIndex) const
+{
+	// TODO: If this fires somehow our LODLooseUniformBuffers created in CreateRenderThreadResources is empty, a full dmp should be investigated
+	check(LODLooseUniformBuffers.Num() == InstancedRenderData.VertexFactories.Num());
+	return LODLooseUniformBuffers.Contains(LODIndex) && LODIndex < InstancedRenderData.VertexFactories.Num();
+}
 
 void FInstancedStaticMeshSceneProxy::CreateRenderThreadResources(FRHICommandListBase& RHICmdList)
 {
@@ -1464,14 +1544,14 @@ void FInstancedStaticMeshSceneProxy::DestroyRenderThreadResources()
 #endif
 }
 
-void FInstancedStaticMeshSceneProxy::UpdateInstances_RenderThread(FRHICommandListBase& RHICmdList, const FBoxSphereBounds& InBounds, const FBoxSphereBounds& InLocalBounds, const FBoxSphereBounds& InStaticMeshBounds)
+void FInstancedStaticMeshSceneProxy::UpdateInstances_RenderThread(FRHICommandListBase& RHICmdList, const FBoxSphereBounds& InBounds, const FBoxSphereBounds& InLocalBounds)
 {
 	if (FStaticMeshInstanceBuffer *LegacyInstanceBuffer = InstanceDataSceneProxy->GetLegacyInstanceBuffer())
 	{
 		InstancedRenderData.BindBuffersToVertexFactories(RHICmdList, LegacyInstanceBuffer);
 	}
 
-	return FPrimitiveSceneProxy::UpdateInstances_RenderThread(RHICmdList, InBounds, InLocalBounds, InStaticMeshBounds);
+	return FPrimitiveSceneProxy::UpdateInstances_RenderThread(RHICmdList, InBounds, InLocalBounds);
 }
 
 void FInstancedStaticMeshSceneProxy::SetupInstancedMeshBatch(int32 LODIndex, int32 BatchIndex, FMeshBatch& OutMeshBatch) const
@@ -1516,7 +1596,7 @@ void FInstancedStaticMeshSceneProxy::GetLightRelevance(const FLightSceneProxy* L
 
 bool FInstancedStaticMeshSceneProxy::GetShadowMeshElement(int32 LODIndex, int32 BatchIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch, bool bDitheredLODTransition) const
 {
-	if (LODIndex < InstancedRenderData.VertexFactories.Num() && FStaticMeshSceneProxy::GetShadowMeshElement(LODIndex, BatchIndex, InDepthPriorityGroup, OutMeshBatch, bDitheredLODTransition))
+	if (CanSetupInstancedMeshBatch(LODIndex) && FStaticMeshSceneProxy::GetShadowMeshElement(LODIndex, BatchIndex, InDepthPriorityGroup, OutMeshBatch, bDitheredLODTransition))
 	{
 		SetupInstancedMeshBatch(LODIndex, BatchIndex, OutMeshBatch);
 		return true;
@@ -1527,7 +1607,7 @@ bool FInstancedStaticMeshSceneProxy::GetShadowMeshElement(int32 LODIndex, int32 
 /** Sets up a FMeshBatch for a specific LOD and element. */
 bool FInstancedStaticMeshSceneProxy::GetMeshElement(int32 LODIndex, int32 BatchIndex, int32 ElementIndex, uint8 InDepthPriorityGroup, bool bUseSelectionOutline, bool bAllowPreCulledIndices, FMeshBatch& OutMeshBatch) const
 {
-	if (LODIndex < InstancedRenderData.VertexFactories.Num() && FStaticMeshSceneProxy::GetMeshElement(LODIndex, BatchIndex, ElementIndex, InDepthPriorityGroup, bUseSelectionOutline, bAllowPreCulledIndices, OutMeshBatch))
+	if (CanSetupInstancedMeshBatch(LODIndex) && FStaticMeshSceneProxy::GetMeshElement(LODIndex, BatchIndex, ElementIndex, InDepthPriorityGroup, bUseSelectionOutline, bAllowPreCulledIndices, OutMeshBatch))
 	{
 		SetupInstancedMeshBatch(LODIndex, BatchIndex, OutMeshBatch);
 		return true;
@@ -1538,7 +1618,7 @@ bool FInstancedStaticMeshSceneProxy::GetMeshElement(int32 LODIndex, int32 BatchI
 /** Sets up a wireframe FMeshBatch for a specific LOD. */
 bool FInstancedStaticMeshSceneProxy::GetWireframeMeshElement(int32 LODIndex, int32 BatchIndex, const FMaterialRenderProxy* WireframeRenderProxy, uint8 InDepthPriorityGroup, bool bAllowPreCulledIndices, FMeshBatch& OutMeshBatch) const
 {
-	if (LODIndex < InstancedRenderData.VertexFactories.Num() && FStaticMeshSceneProxy::GetWireframeMeshElement(LODIndex, BatchIndex, WireframeRenderProxy, InDepthPriorityGroup, bAllowPreCulledIndices, OutMeshBatch))
+	if (CanSetupInstancedMeshBatch(LODIndex) && FStaticMeshSceneProxy::GetWireframeMeshElement(LODIndex, BatchIndex, WireframeRenderProxy, InDepthPriorityGroup, bAllowPreCulledIndices, OutMeshBatch))
 	{
 		SetupInstancedMeshBatch(LODIndex, BatchIndex, OutMeshBatch);
 		return true;
@@ -1549,11 +1629,6 @@ bool FInstancedStaticMeshSceneProxy::GetWireframeMeshElement(int32 LODIndex, int
 void FInstancedStaticMeshSceneProxy::GetDistanceFieldAtlasData(const FDistanceFieldVolumeData*& OutDistanceFieldData, float& SelfShadowBias) const
 {
 	FStaticMeshSceneProxy::GetDistanceFieldAtlasData(OutDistanceFieldData, SelfShadowBias);
-}
-
-void FInstancedStaticMeshSceneProxy::GetDistanceFieldInstanceData(TArray<FRenderTransform>& InstanceLocalToPrimitiveTransforms) const
-{
-	check(false);
 }
 
 HHitProxy* FInstancedStaticMeshSceneProxy::CreateHitProxies(UPrimitiveComponent* Component,TArray<TRefCountPtr<HHitProxy> >& OutHitProxies)
@@ -1575,7 +1650,7 @@ bool FInstancedStaticMeshSceneProxy::GetInstanceDrawDistanceMinMax(FVector2f& Ou
 {
 	if (UserData_AllInstances.EndCullDistance > 0)
 	{
-		OutDistanceMinMax = FVector2f(0.0f, float(UserData_AllInstances.EndCullDistance));
+		OutDistanceMinMax = FVector2f(float(UserData_AllInstances.MinDrawDistance), float(UserData_AllInstances.EndCullDistance));
 		return true;
 	}
 	else
@@ -1603,22 +1678,20 @@ FInstanceDataUpdateTaskInfo *FInstancedStaticMeshSceneProxy::GetInstanceDataUpda
 }
 
 #if RHI_RAYTRACING
-bool FInstancedStaticMeshSceneProxy::HasRayTracingRepresentation() const
-{
-	return bSupportRayTracing;
-}
-
 void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector)
 {
 	if (!CVarRayTracingRenderInstances.GetValueOnRenderThread())
 	{
+		// TODO: Exclude proxy during ray tracing primitive gather instead of doing this early out here.
 		return;
 	}
 
-	if (!bSupportRayTracing)
+#if DO_CHECK
+	if (!ensureMsgf(bSupportRayTracing, TEXT("If proxy doesn't support ray tracing it should've been excluded earlier.")))
 	{
 		return;
 	}
+#endif
 
 	const uint32 InstanceCount = GetInstanceDataHeader().NumInstances;
 
@@ -1626,7 +1699,6 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 	{
 		return;
 	}
-
 
 	// TODO: Should only do this if any instance uses static geometry
 	Collector.AddReferencedGeometryGroup(RenderData->RayTracingGeometryGroupHandle);
@@ -1702,7 +1774,7 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 			{
 				FMeshBatch MeshBatch;
 
-				if (!FStaticMeshSceneProxy::GetMeshElement(LODIndex, 0, SectionIdx, 0, false, false, MeshBatch))
+				if (!GetMeshElement(LODIndex, 0, SectionIdx, 0, false, false, MeshBatch))
 				{
 					MeshBatch.MaterialRenderProxy = UMaterial::GetDefaultMaterial(MD_Surface)->GetRenderProxy();
 					MeshBatch.VertexFactory = &RenderData->LODVertexFactories[LODIndex].VertexFactory;
@@ -1729,7 +1801,7 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 			}
 		}
 
-		SetupRayTracingDynamicInstances(SimulatedInstances, LODIndex);
+		SetupRayTracingDynamicInstances(Collector.GetRHICommandList(), SimulatedInstances, LODIndex);
 
 		ActiveInstances.AddZeroed(SimulatedInstances);
 
@@ -1749,7 +1821,15 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 	FVector ViewPosition = Collector.GetReferenceView()->ViewLocation;
 
 	const FInstanceSceneDataBuffers* InstanceSceneDataBuffers = GetInstanceSceneDataBuffers();
-	check(InstanceSceneDataBuffers && InstanceSceneDataBuffers->GetNumInstances() == InstanceCount && !InstanceSceneDataBuffers->IsInstanceDataGPUOnly());
+
+	if (InstanceSceneDataBuffers->IsInstanceDataGPUOnly())
+	{
+		// TODO: Update FInstancedStaticMeshSceneProxy to make it compatible with GPU Scene when not using WPO materials, and support fallback to static geometry
+		// when IsInstanceDataGPUOnly() instead of simply being hidden from ray tracing.
+		return;
+	}
+
+	check(InstanceSceneDataBuffers && InstanceSceneDataBuffers->GetNumInstances() == InstanceCount);
 
 	auto GetDistanceToInstance = [&ViewPosition, InstanceSceneDataBuffers](int32 InstanceIndex, float& OutInstanceRadius, float& OutDistanceToInstanceCenter, float& OutDistanceToInstanceStart)
 	{
@@ -1758,24 +1838,29 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 
 		OutDistanceToInstanceCenter = float(VToInstanceCenter.Size());
 		OutInstanceRadius = float(InstanceWorldBounds.SphereRadius);
-		OutDistanceToInstanceStart = (OutDistanceToInstanceCenter - OutInstanceRadius);
+		OutDistanceToInstanceStart = FMath::Abs(OutDistanceToInstanceCenter - OutInstanceRadius);
 	};
 
 	if (CVarRayTracingRenderInstancesCulling.GetValueOnRenderThread() > 0)
 	{
 		// whether to use angular culling instead of distance, angle is halved as it is compared against the projection of the radius rather than the diameter
 		const float CullAngle = FMath::Min(CVarRayTracingInstancesCullAngle.GetValueOnRenderThread(), 179.9f) * 0.5f;
+		const float MaxDrawDistanceScale = GetCachedScalabilityCVars().ViewDistanceScale;
 
-		if (CullAngle < 0.0f)
+		const float UserNearCullDistance = UserData_AllInstances.MinDrawDistance * MaxDrawDistanceScale;
+		const float UserFarCullDistance = UserData_AllInstances.EndCullDistance * MaxDrawDistanceScale;
+		if (CullAngle < 0.0f || UserFarCullDistance > 0.0f)
 		{
 			//
 			//  Distance based culling
 			//    Check nodes for being within minimum distances
 			//
-			const float BVHCullRadius = CVarRayTracingInstancesCullClusterRadius.GetValueOnRenderThread();
+			const float Inf = std::numeric_limits<float>::infinity();
+
+			const float BVHFarCullRadius = FMath::Min(UserFarCullDistance > 0 ? UserFarCullDistance : Inf, CVarRayTracingInstancesCullClusterRadius.GetValueOnRenderThread());
 			const float BVHLowScaleThreshold = CVarRayTracingInstancesLowScaleThreshold.GetValueOnRenderThread();
 			const float BVHLowScaleRadius = CVarRayTracingInstancesLowScaleCullRadius.GetValueOnRenderThread();
-			const bool ApplyGeneralCulling = BVHCullRadius > 0.0f;
+			const bool ApplyGeneralCulling = BVHFarCullRadius > 0.0f;
 			const bool ApplyLowScaleCulling = BVHLowScaleThreshold > 0.0f && BVHLowScaleRadius > 0.0f;
 
 			for (uint32 InstanceIndex = 0; InstanceIndex < InstanceCount; InstanceIndex++)
@@ -1784,7 +1869,7 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 				GetDistanceToInstance(InstanceIndex, InstanceRadius, DistanceToInstanceCenter, DistanceToInstanceStart);
 
 				// Cull instance based on distance
-				if (DistanceToInstanceStart > BVHCullRadius && ApplyGeneralCulling)
+				if (((DistanceToInstanceCenter < UserNearCullDistance) || (DistanceToInstanceCenter > BVHFarCullRadius)) && ApplyGeneralCulling)
 					continue;
 
 				// Special culling for small scale objects
@@ -1943,7 +2028,7 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 			//#dxr_todo: so far we use the parent static mesh path to get material data
 			FMeshBatch MeshBatch;
 
-			bool bResult = FStaticMeshSceneProxy::GetMeshElement(LODIndex, 0, SectionIdx, 0, false, false, MeshBatch);
+			bool bResult = GetMeshElement(LODIndex, 0, SectionIdx, 0, false, false, MeshBatch);
 			if (!bResult)
 			{
 				// Hidden material
@@ -1967,7 +2052,7 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 }
 
 
-void FInstancedStaticMeshSceneProxy::SetupRayTracingDynamicInstances(int32 NumDynamicInstances, int32 LODIndex)
+void FInstancedStaticMeshSceneProxy::SetupRayTracingDynamicInstances(FRHICommandListBase& RHICmdList, int32 NumDynamicInstances, int32 LODIndex)
 {
 	if (NumDynamicInstances == RayTracingDynamicData.Num() && LODIndex == CachedRayTracingLODIndex)
 	{
@@ -2010,7 +2095,7 @@ void FInstancedStaticMeshSceneProxy::SetupRayTracingDynamicInstances(int32 NumDy
 		Initializer.bFastBuild = true;
 
 		DynamicData.DynamicGeometry.SetInitializer(MoveTemp(Initializer));
-		DynamicData.DynamicGeometry.InitResource(FRHICommandListImmediate::Get());
+		DynamicData.DynamicGeometry.InitResource(RHICmdList);
 	}
 }
 
@@ -2055,6 +2140,7 @@ UInstancedStaticMeshComponent::UInstancedStaticMeshComponent(const FObjectInitia
 
 	bUseGpuLodSelection = true;
 	bInheritPerInstanceData = false;
+	bIsUpdatingBounds = false;
 
 #if STATS
 	{
@@ -2200,10 +2286,6 @@ void UInstancedStaticMeshComponent::ApplyComponentInstanceData(FInstancedStaticM
 #endif
 }
 
-void UInstancedStaticMeshComponent::FlushInstanceUpdateCommands(bool bFlushInstanceUpdateCmdBuffer)
-{
-}
-
 bool UInstancedStaticMeshComponent::IsHLODRelevant() const
 {
 	if (GetInstanceCount() == 0)
@@ -2213,6 +2295,31 @@ bool UInstancedStaticMeshComponent::IsHLODRelevant() const
 
 	return Super::IsHLODRelevant();
 }
+
+#if WITH_EDITOR
+void UInstancedStaticMeshComponent::ComputeHLODHash(FHLODHashBuilder& HashBuilder) const
+{
+	Super::ComputeHLODHash(HashBuilder);
+
+	FHLODHashScope HashScope(HashBuilder, TEXT("UInstancedStaticMeshComponent"));
+
+	for (const FInstancedStaticMeshInstanceData& InstanceData : PerInstanceSMData)
+	{
+		HashBuilder << FTransform(InstanceData.Transform);
+	}
+	HashBuilder << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, PerInstanceSMData));
+
+	HashBuilder << PerInstanceSMCustomData << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, PerInstanceSMCustomData));
+	HashBuilder << InstancingRandomSeed << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, InstancingRandomSeed));
+		
+	for (const FInstancedStaticMeshRandomSeed& ISMCRandomSeed : AdditionalRandomSeeds)
+	{
+		HashBuilder << ISMCRandomSeed.StartInstanceIndex;
+		HashBuilder << ISMCRandomSeed.RandomSeed;
+	}
+	HashBuilder << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UInstancedStaticMeshComponent, AdditionalRandomSeeds));
+}
+#endif
 
 void UInstancedStaticMeshComponent::SendRenderInstanceData_Concurrent()
 {
@@ -2250,7 +2357,7 @@ void UInstancedStaticMeshComponent::SendRenderInstanceData_Concurrent()
 
 FBodyInstance* UInstancedStaticMeshComponent::GetBodyInstance(FName BoneName, bool bGetWelded, int32 Index) const
 {
-	if (Index != INDEX_NONE && IsValidInstance(Index))
+	if (Index != INDEX_NONE && InstanceBodies.IsValidIndex(Index))
 	{
 		return const_cast<FBodyInstance*>(InstanceBodies[Index]);
 	}
@@ -2269,6 +2376,8 @@ FPrimitiveSceneProxy* UInstancedStaticMeshComponent::CreateStaticMeshSceneProxy(
 		return nullptr;
 	}
 
+	GetOrCreateInstanceDataSceneProxy();
+
 	if (bCreateNanite)
 	{
 		return ::new Nanite::FSceneProxy(NaniteMaterials, this);
@@ -2279,23 +2388,21 @@ FPrimitiveSceneProxy* UInstancedStaticMeshComponent::CreateStaticMeshSceneProxy(
 
 FPrimitiveSceneProxy* UInstancedStaticMeshComponent::CreateSceneProxy()
 {
+	LLM_SCOPE(ELLMTag::InstancedMesh);
+
 	ProxySize = 0;
 
 	PrimitiveInstanceDataManager.ResetComponentDirtyTracking();
 
-	// Verify that both mesh and instance data is valid before using it.
-	const bool bIsMeshAndInstanceDataValid =
+	// Verify that instance data is valid before using it.
+	const bool bIsInstanceDataValid =
 #if WITH_EDITOR
 		bIsInstanceDataApplyCompleted && 
 #endif
-		// make sure we have instances - or have explicitly permitted creating emtpty ISMs
-		(PerInstanceSMData.Num() > 0 || CVarAllowCreateEmptyISMs.GetValueOnGameThread()) &&
-		// make sure we have an actual static mesh
-		GetStaticMesh() &&
-		GetStaticMesh()->IsCompiling() == false &&
-		GetStaticMesh()->HasValidRenderData();
+		// make sure we have instances - or have explicitly permitted creating empty ISMs
+		(PerInstanceSMData.Num() > 0 || CVarAllowCreateEmptyISMs.GetValueOnGameThread());
 
-	if (!bIsMeshAndInstanceDataValid)
+	if (!bIsInstanceDataValid)
 	{
 		return nullptr;
 	}
@@ -2613,7 +2720,7 @@ void UInstancedStaticMeshComponent::CreateAllInstanceBodies()
 
 		if (InstanceBodiesSanitized.Num() > 0 && Mobility != EComponentMobility::Movable)
 		{
-			FBodyInstance::InitStaticBodies(InstanceBodiesSanitized, Transforms, BodySetup, this, GetWorld()->GetPhysicsScene());
+			FBodyInstance::InitStaticBodies(MoveTemp(InstanceBodiesSanitized), MoveTemp(Transforms), BodySetup, this, GetWorld()->GetPhysicsScene());
 		}
 	}
 	else
@@ -2627,6 +2734,7 @@ void UInstancedStaticMeshComponent::CreateAllInstanceBodies()
 
 void UInstancedStaticMeshComponent::ClearAllInstanceBodies()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UInstancedStaticMeshComponent::ClearAllInstanceBodies);
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_UInstancedStaticMeshComponent_ClearAllInstanceBodies);
 	STAT(FScopeCycleCounter Context(StatId);)
 
@@ -2667,6 +2775,7 @@ void UInstancedStaticMeshComponent::OnCreatePhysicsState()
 
 void UInstancedStaticMeshComponent::OnDestroyPhysicsState()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UInstancedStaticMeshComponent::OnDestroyPhysicsState);
 	USceneComponent::OnDestroyPhysicsState();
 
 	// Release all physics representations
@@ -2677,13 +2786,42 @@ void UInstancedStaticMeshComponent::OnDestroyPhysicsState()
 	bNavigationRelevant = IsNavigationRelevant();
 }
 
+void UInstancedStaticMeshComponent::OnAsyncDestroyPhysicsStateBegin_GameThread()
+{
+	USceneComponent::OnAsyncDestroyPhysicsStateBegin_GameThread();
+
+	// Move InstanceBodies in AsyncDestroyPhysicsStatePayload
+	check(AsyncDestroyPhysicsStatePayload.IsEmpty());
+	AsyncDestroyPhysicsStatePayload = MoveTemp(InstanceBodies);
+
+	bNavigationRelevant = IsNavigationRelevant();
+}
+
+bool UInstancedStaticMeshComponent::OnAsyncDestroyPhysicsState(const UE::FTimeout& Timeout)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UInstancedStaticMeshComponent::OnAsyncDestroyPhysicsState);
+	USceneComponent::OnAsyncDestroyPhysicsState(Timeout);
+
+	check(InstanceBodies.IsEmpty());
+	for (FBodyInstance*& Instance : AsyncDestroyPhysicsStatePayload)
+	{
+		if (Instance)
+		{
+			Instance->TermBody();
+			delete Instance;
+		}
+	}
+	AsyncDestroyPhysicsStatePayload.Empty();
+	return true;
+}
+
 Chaos::FPhysicsObject* UInstancedStaticMeshComponent::GetPhysicsObjectById(Chaos::FPhysicsObjectId Id) const
 {
-	if (!InstanceBodies.IsValidIndex(Id) || !InstanceBodies[Id] || !InstanceBodies[Id]->ActorHandle)
+	if (!InstanceBodies.IsValidIndex(Id) || !InstanceBodies[Id] || !InstanceBodies[Id]->GetPhysicsActor())
 	{
 		return nullptr;
 	}
-	return InstanceBodies[Id]->ActorHandle->GetPhysicsObject();
+	return InstanceBodies[Id]->GetPhysicsActor()->GetPhysicsObject();
 }
 
 TArray<Chaos::FPhysicsObject*> UInstancedStaticMeshComponent::GetAllPhysicsObjects() const
@@ -2703,39 +2841,135 @@ bool UInstancedStaticMeshComponent::CanEditSimulatePhysics()
 	return false;
 }
 
-FBoxSphereBounds UInstancedStaticMeshComponent::CalcBounds(const FTransform& BoundTransform) const
+uint32 FBoundsCacheElement::GetHash(const FTransform& InBoundTransform, const FBox& InInstanceBounds)
 {
-	return CalcBoundsImpl(BoundTransform, /*bForNavigation*/false);
+	// Compute a persistent hash as this value may be saved
+	FVector Translation = InBoundTransform.GetTranslation();
+	FQuat Rotation = InBoundTransform.GetRotation();
+	FVector Scale3D = InBoundTransform.GetScale3D();
+
+	uint64 Hash = 0;
+	Hash = CityHash64WithSeed((const char*)&Translation, sizeof(Translation), Hash);
+	Hash = CityHash64WithSeed((const char*)&Rotation, sizeof(Rotation), Hash);
+	Hash = CityHash64WithSeed((const char*)&Scale3D, sizeof(Scale3D), Hash);
+	Hash = CityHash64WithSeed((const char*)&InInstanceBounds.Min, sizeof(InInstanceBounds.Min), Hash);
+	Hash = CityHash64WithSeed((const char*)&InInstanceBounds.Max, sizeof(InInstanceBounds.Max), Hash);
+	return static_cast<uint32>(Hash) ^ static_cast<uint32>(Hash >> 32);
+}
+
+void UInstancedStaticMeshComponent::InvalidateCachedBounds()
+{
+	static_assert(UE_ARRAY_COUNT(CachedBounds) == int32(EBoundsCacheType::Count));
+	for (int i = 0; i < (int)EBoundsCacheType::Count; ++i)
+	{
+		CachedBounds[i].Invalidate();
+	}
+}
+
+FBoxSphereBounds UInstancedStaticMeshComponent::CalcBounds(const FTransform& InBoundTransform) const
+{
+	EBoundsCacheType Type = bIsUpdatingBounds ? EBoundsCacheType::Component : InBoundTransform.Equals(FTransform::Identity) ? EBoundsCacheType::Local : EBoundsCacheType::Other;
+	FBoxSphereBounds NewBounds = GetOrCalcBounds(InBoundTransform, Type);
+	NewBounds.BoxExtent *= BoundsScale;
+	NewBounds.SphereRadius *= BoundsScale;
+	return NewBounds;
 }
 
 void UInstancedStaticMeshComponent::CalcAndCacheNavigationBounds()
 {
-	NavigationBounds = CalcBoundsImpl(GetComponentTransform(), /*bForNavigation*/true).GetBox();
+	GetOrCalcBounds(GetComponentTransform(), EBoundsCacheType::Navigation);
 }
 
-FBoxSphereBounds UInstancedStaticMeshComponent::CalcBoundsImpl(const FTransform& BoundTransform, const bool bForNavigation) const
+FBoxSphereBounds UInstancedStaticMeshComponent::GetOrCalcBounds(const FTransform& InBoundTransform, EBoundsCacheType InType) const
+{
+	if (GetStaticMesh() && PerInstanceSMData.Num() > 0)
+	{
+		const FBox InstanceBounds = (InType == EBoundsCacheType::Navigation) ? GetInstanceNavigationBounds() : GetStaticMesh()->GetBounds().GetBox();
+		if (InstanceBounds.IsValid)
+		{
+			const UWorld* const World = GetWorld();
+			const bool bIsGameWorld = World && World->IsGameWorld();
+			const bool bShouldCache = InType != EBoundsCacheType::Other && (IsRegistered() || bIsGameWorld);
+			if (!bShouldCache)
+			{
+				FBoxSphereBounds Value = CalcBoundsImpl(InBoundTransform, InstanceBounds);
+				if (InType == EBoundsCacheType::Navigation)
+				{
+					// Store result for Navigation Cache as GetNavigationBounds() relies on it.
+					CachedBounds[(int32)EBoundsCacheType::Navigation].CacheValue(Value);
+				}
+				return Value;
+			}
+
+			const uint32 Hash = FBoundsCacheElement::GetHash(InBoundTransform, InstanceBounds);
+			int32 TypeAsInt = (int32)InType;
+			FBoundsCacheElement& TargetBounds = CachedBounds[TypeAsInt];
+			if (TargetBounds != Hash)
+			{
+				for (int32 TypeIndex = 0; TypeIndex < (int32)EBoundsCacheType::Count; ++TypeIndex)
+				{
+					if ((TypeIndex != TypeAsInt) && CachedBounds[TypeIndex] == Hash)
+					{
+						TargetBounds = CachedBounds[TypeIndex];
+						return TargetBounds.GetValue();
+					}
+				}
+				TargetBounds.CacheValue(CalcBoundsImpl(InBoundTransform, InstanceBounds), Hash);
+			}
+			return TargetBounds.GetValue();
+		}
+	}
+	FBoxSphereBounds Value(InBoundTransform.GetLocation(), FVector::ZeroVector, 0.f);
+	if (InType == EBoundsCacheType::Navigation)
+	{
+		// Store result for Navigation Cache as GetNavigationBounds() relies on it.
+		CachedBounds[(int32)EBoundsCacheType::Navigation].CacheValue(Value);
+	}
+	return Value;
+}
+
+// Deprecated
+FBoxSphereBounds UInstancedStaticMeshComponent::CalcBoundsImpl(const FTransform& BoundTransform, bool bForNavigation) const
 {
 	if (GetStaticMesh() && PerInstanceSMData.Num() > 0)
 	{
 		const FBox InstanceBounds = bForNavigation ? GetInstanceNavigationBounds() : GetStaticMesh()->GetBounds().GetBox();
 		if (InstanceBounds.IsValid)
 		{
-			const FMatrix BoundTransformMatrix = BoundTransform.ToMatrixWithScale();
-			FBoxSphereBounds::Builder BoundsBuilder;
-			for (int32 InstanceIndex = 0; InstanceIndex < PerInstanceSMData.Num(); InstanceIndex++)
-			{
-				BoundsBuilder += InstanceBounds.TransformBy(PerInstanceSMData[InstanceIndex].Transform * BoundTransformMatrix);
-			}
-
-			return BoundsBuilder;
+			return CalcBoundsImpl(BoundTransform, InstanceBounds);
 		}
 	}
-	
 	return FBoxSphereBounds(BoundTransform.GetLocation(), FVector::ZeroVector, 0.f);
+}
+
+FBoxSphereBounds UInstancedStaticMeshComponent::CalcBoundsImpl(const FTransform& BoundTransform, const FBox& InstanceBounds) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UInstancedStaticMeshComponent::CalcBoundsImpl);
+	check(PerInstanceSMData.Num() > 0);
+	const FMatrix BoundTransformMatrix = BoundTransform.ToMatrixWithScale();
+	FBoxSphereBounds::Builder BoundsBuilder;
+	for (int32 InstanceIndex = 0; InstanceIndex < PerInstanceSMData.Num(); InstanceIndex++)
+	{
+		BoundsBuilder += InstanceBounds.TransformBy(PerInstanceSMData[InstanceIndex].Transform * BoundTransformMatrix);
+	}
+	return BoundsBuilder;
 }
 
 void UInstancedStaticMeshComponent::UpdateBounds()
 {
+#if WITH_EDITOR
+	// Skip updating bounds to avoid stall on static mesh if we're still compiling and because
+	// if this is called during registration, we can end up doing a flush that will then
+	// try to recreate the render state as part of the postcompilation before we are even ready to do so
+	// in the registration flow, causing asserts because InstancingRandomSeed has not yet been initialized.
+	if (IsCompiling())
+	{
+		// Bounds will be updated when we finish compiling.
+		return;
+	}
+#endif
+	FGuardValue_Bitfield(bIsUpdatingBounds, true);
+	
 	if (GetNumRenderInstances() == 0)
 	{
 		Bounds = FBoxSphereBounds(GetComponentTransform().GetLocation(), FVector::ZeroVector, 0.f);
@@ -2749,7 +2983,7 @@ void UInstancedStaticMeshComponent::UpdateBounds()
 		Super::UpdateBounds();
 	}
 
-	if (bCanEverAffectNavigation && IsRegistered())
+	if (bCanEverAffectNavigation && (IsRegistered() || IsPreRegistering()))
 	{
 		CalcAndCacheNavigationBounds();
 	}
@@ -2878,8 +3112,7 @@ void FStaticLightingTextureMapping_InstancedStaticMesh::Serialize(FArchive& Ar)
 
 void UInstancedStaticMeshComponent::ApplyLightMapping(FStaticLightingTextureMapping_InstancedStaticMesh* InMapping, const FStaticLightingBuildContext* LightingContext)
 {
-	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VirtualTexturedLightmaps"));
-	const bool bUseVirtualTextures = (CVar->GetValueOnAnyThread() != 0) && UseVirtualTexturing(GMaxRHIShaderPlatform);
+	const bool bUseVirtualTextures = UseVirtualTextureLightmap(GMaxRHIShaderPlatform);
 
 	// restore the CachedMappings ptr (in case we're using DeferredMappings)
 	uint32 Index = (InMapping->GetLODIndex() * PerInstanceSMData.Num()) + InMapping->InstanceIndex;
@@ -2991,10 +3224,6 @@ FBox UInstancedStaticMeshComponent::GetStreamingBounds() const
 }
 #endif
 
-void UInstancedStaticMeshComponent::ReleasePerInstanceRenderData()
-{
-}
-
 void UInstancedStaticMeshComponent::PropagateLightingScenarioChange()
 {
 	FComponentRecreateRenderStateContext Context(this);
@@ -3080,6 +3309,22 @@ bool UInstancedStaticMeshComponent::ShouldInheritPerInstanceData() const
 bool UInstancedStaticMeshComponent::ShouldInheritPerInstanceData(const UInstancedStaticMeshComponent* InArchetype) const
 {
 	return (bInheritPerInstanceData || !bEditableWhenInherited) && InArchetype && InArchetype->IsInBlueprint() && !IsTemplate();
+}
+
+void UInstancedStaticMeshComponent::PreSave(FObjectPreSaveContext ObjectSaveContext)
+{
+	Super::PreSave(ObjectSaveContext);
+
+	if (!IsTemplate() && IsRegistered())
+	{
+		GetOrCalcBounds(FTransform::Identity, EBoundsCacheType::Local);
+		GetOrCalcBounds(GetComponentTransform(), EBoundsCacheType::Component);
+		GetOrCalcBounds(GetComponentTransform(), EBoundsCacheType::Navigation);
+	}
+	else
+	{
+		InvalidateCachedBounds();
+	}
 }
 
 void UInstancedStaticMeshComponent::Serialize(FArchive& Ar)
@@ -3245,6 +3490,7 @@ int32 UInstancedStaticMeshComponent::AddInstanceInternal(int32 InstanceIndex, FI
 		FInstancedStaticMeshDelegates::OnInstanceIndexUpdated.Broadcast(this, MakeArrayView(&IndexUpdate, 1));
 	}
 
+	InvalidateCachedBounds();
 	return InstanceIndex;
 }
 
@@ -3313,6 +3559,7 @@ TArray<int32> UInstancedStaticMeshComponent::AddInstancesInternal(TConstArrayVie
 			// since it was skipped because IsNavigationRelevant() requires at least one instance.
 			if (GetInstanceCount() == 1)
 			{
+				CalcAndCacheNavigationBounds();
 				FNavigationSystem::RegisterComponent(*this);
 			}
 
@@ -3343,6 +3590,7 @@ TArray<int32> UInstancedStaticMeshComponent::AddInstancesInternal(TConstArrayVie
 		}
 	}
 
+	InvalidateCachedBounds();
 	return NewInstanceIndices;
 }
 
@@ -3396,7 +3644,7 @@ void UInstancedStaticMeshComponent::RemoveInstancesById(const TArrayView<const F
 void UInstancedStaticMeshComponent::UpdateInstanceTransformById(FPrimitiveInstanceId InstanceId, const FTransform& NewInstanceTransform, bool bWorldSpace, bool bTeleport)
 {
 	check(PrimitiveInstanceDataManager.GetMode() != FPrimitiveInstanceDataManager::EMode::ExternalLegacyData);
-	UpdateInstanceTransform(PrimitiveInstanceDataManager.IdToIndex(InstanceId), NewInstanceTransform, bWorldSpace, bTeleport);
+	UpdateInstanceTransform(PrimitiveInstanceDataManager.IdToIndex(InstanceId), NewInstanceTransform, bWorldSpace, false, bTeleport);
 }
 
 void UInstancedStaticMeshComponent::SetPreviousTransformById(FPrimitiveInstanceId InstanceId, const FTransform& NewPrevInstanceTransform, bool bWorldSpace)
@@ -3480,6 +3728,46 @@ bool UInstancedStaticMeshComponent::SetCustomData(int32 InstanceIndex, TArrayVie
 		MarkRenderStateDirty();
 	}
 
+	return true;
+}
+
+bool UInstancedStaticMeshComponent::SetCustomData(int32 InstanceIndexStart, int32 InstanceIndexEnd, TConstArrayView<float> CustomDataFloats, bool bMarkRenderStateDirty)
+{
+	const int32 CustomDataIndexStart = InstanceIndexStart * NumCustomDataFloats;
+	checkf(PerInstanceSMCustomData.Num() >= (CustomDataIndexStart + CustomDataFloats.Num()) && CustomDataFloats.GetTypeSize() == PerInstanceSMCustomData.GetTypeSize(), TEXT("CustomDataFloats and offset must fit within PerInstanceSMCustomData"));
+	
+	if (CustomDataFloats.IsEmpty())
+	{
+		return false;
+	}
+	
+	if (!ensureMsgf(InstanceIndexStart <= InstanceIndexEnd && InstanceIndexStart >= 0 && InstanceIndexEnd < PerInstanceSMData.Num(), TEXT("InstanceIndexStart and InstanceIndexEnd need to be valid indices for PerInstanceSMData")))
+	{
+		return false;
+	}
+
+	if (!ensureMsgf((InstanceIndexEnd - InstanceIndexStart + 1) * NumCustomDataFloats == CustomDataFloats.Num(), TEXT("CustomDataFloats ArrayNum must match the number of Instances * NumCustomDataFloats")))
+	{
+		return false;
+	}
+
+	if (bMarkRenderStateDirty)
+	{
+		Modify();
+	}
+	
+	FMemory::Memcpy(&PerInstanceSMCustomData[CustomDataIndexStart], CustomDataFloats.GetData(), CustomDataFloats.Num() * CustomDataFloats.GetTypeSize());
+
+	for (int32 InstanceIndex = InstanceIndexStart; InstanceIndex <= InstanceIndexEnd; ++InstanceIndex)
+	{
+		PrimitiveInstanceDataManager.CustomDataChanged(InstanceIndex);
+	}
+	
+	if (bMarkRenderStateDirty)
+	{
+		MarkRenderStateDirty();
+	}
+	
 	return true;
 }
 
@@ -3661,6 +3949,8 @@ bool UInstancedStaticMeshComponent::RemoveInstanceInternal(int32 InstanceIndex, 
 #if WITH_EDITOR
 	DeletionState = EInstanceDeletionReason::NotDeleting;
 #endif
+
+	InvalidateCachedBounds();
 	return true;
 }
 
@@ -3848,6 +4138,7 @@ bool UInstancedStaticMeshComponent::UpdateInstanceTransform(const int32 Instance
 	}
 
 	Modify();
+	InvalidateCachedBounds();
 
 	FInstancedStaticMeshInstanceData& InstanceData = PerInstanceSMData[InstanceIndex];
 
@@ -3910,6 +4201,7 @@ bool UInstancedStaticMeshComponent::BatchUpdateInstancesTransforms(int32 StartIn
 	check(PerInstancePrevTransform.IsValidIndex(StartInstanceIndex) && PerInstancePrevTransform.IsValidIndex(StartInstanceIndex + NewInstancesPrevTransforms.Num() - 1));
 
 	Modify();
+	InvalidateCachedBounds();
 
 	// Navigation update required if the component is relevant to navigation and registered.
 	const bool bNavigationUpdateRequired = bNavigationRelevant && IsRegistered();
@@ -3980,252 +4272,6 @@ bool UInstancedStaticMeshComponent::BatchUpdateInstancesTransforms(int32 StartIn
 	return true;
 }
 
-bool UInstancedStaticMeshComponent::UpdateInstances(
-	const TArray<int32>& UpdateInstanceIds,
-	const TArray<FTransform>& UpdateInstanceTransforms,
-	const TArray<FTransform>& UpdateInstancePreviousTransforms,
-	int32 InNumCustomDataFloats,
-	const TArray<float>& CustomFloatData)
-{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(UInstancedStaticMeshComponent_UpdateInstances);
-	TRACE_CPUPROFILER_EVENT_SCOPE_STR("UInstancedStaticMeshComponent::UpdateInstances");
-
-	const float EqualTolerance = 1e-6;
-
-	if (UpdateInstanceIds.Num() != UpdateInstanceTransforms.Num())
-	{
-		UE_LOG(LogStaticMesh, Warning, TEXT("Add instances to ISM has missmatched update arrays.  UpdateInstanceIds and UpdateInstanceTransforms should match."));
-		return false;
-	}
-
-	if (UpdateInstanceTransforms.Num() != UpdateInstancePreviousTransforms.Num())
-	{
-		UE_LOG(LogStaticMesh, Warning, TEXT("Add instances to ISM has missmatched update arrays.  Current transform and previous transform arrays should match."));
-		return false;
-	}
-
-	if (InNumCustomDataFloats > 0)
-	{
-		if ((CustomFloatData.Num() / InNumCustomDataFloats) != UpdateInstanceIds.Num())
-		{
-			UE_LOG(LogStaticMesh, Warning, TEXT("CustomFloatData only contains %d entires.  Which is not enough for NumCustomFloat count %d * %d instances."), CustomFloatData.Num(), InNumCustomDataFloats, UpdateInstanceIds.Num());
-			return false;
-		}
-	}
-
-	const int32 NewNumInstances = UpdateInstanceIds.Num();
-	const int32 PreviousNumInstances = PerInstanceSMData.Num();
-
-	// If we didn't have any instances and there are no new instances
-	// skip doing any work.
-	if (PreviousNumInstances == 0 && NewNumInstances == 0)
-	{
-		return false;
-	}
-
-	Modify();
-
-#if (CSV_PROFILER_STATS)
-	int32 TotalSizeUpdateBytes = 0;
-#endif
-
-	// Note: this will reset the custom data for all instances meaning they will be updated below
-	if (InNumCustomDataFloats != NumCustomDataFloats)
-	{
-		SetNumCustomDataFloats(InNumCustomDataFloats);
-	}
-	const bool bHasCustomFloatData = NumCustomDataFloats > 0;
-
-	// if we already have values we need to update, remove, and add.
-	TArray<int32> OldInstanceIds(PerInstanceIds);
-	TArray<int32> AddedInstances;
-
-	// Navigation update required if the component is relevant to navigation and registered.
-	const bool bNavigationUpdateRequired = bNavigationRelevant && IsRegistered();
-	const bool bPartialNavigationUpdateRequired = bNavigationUpdateRequired && SupportsPartialNavigationUpdate();
-
-	TArray<FTransform> NavigationUpdateTransforms;
-	if (bPartialNavigationUpdateRequired)
-	{
-		// Reserve enough space for previous and new transforms
-		NavigationUpdateTransforms.Reserve(UpdateInstanceIds.Num() * 2);
-	}
-
-	// Apply updates
-	for (int32 i = 0; i < UpdateInstanceIds.Num(); ++i)
-	{
-		// This is an update.
-		const int32 InstanceId = UpdateInstanceIds[i];
-		int32* pInstanceIndex = InstanceIdToInstanceIndexMap.Find(InstanceId);
-		if (pInstanceIndex != nullptr)
-		{
-			const int32 InstanceIndex = *pInstanceIndex;
-
-			// Determine what data changed.
-
-			// Did the transform actually change?
-			// Explicitly check the component's previous transform for this instance because this 
-			// is the position we were previously rendered at.
-			FMatrix NewInstanceTransformMatrix = UpdateInstanceTransforms[i].ToMatrixWithScale();
-			if (Mobility == EComponentMobility::Movable && !PerInstanceSMData[InstanceIndex].Transform.Equals(NewInstanceTransformMatrix, EqualTolerance))
-			{
-				// Update the component's data in place.
-				PerInstanceSMData[InstanceIndex] = NewInstanceTransformMatrix;
-				PerInstancePrevTransform[InstanceIndex] = UpdateInstancePreviousTransforms[i].ToMatrixWithScale();
-
-
-				PrimitiveInstanceDataManager.TransformChanged(InstanceIndex);
-
-				// Append instance's previous and new transforms to dirty both areas
-				if (bPartialNavigationUpdateRequired)
-				{
-					NavigationUpdateTransforms.Append(
-						{
-							UpdateInstancePreviousTransforms[i] * GetComponentTransform(),
-							UpdateInstanceTransforms[i] * GetComponentTransform()
-						});
-				}
-
-#if (CSV_PROFILER_STATS)
-				// We are updating a current and previous transform.
-				TotalSizeUpdateBytes += (sizeof(FTransform) + sizeof(FTransform));
-#endif
-			}
-
-			// Did the custom data actually change?
-			if (bHasCustomFloatData && Mobility != EComponentMobility::Static)
-			{
-				const int32 CustomDataOffset = InstanceIndex * NumCustomDataFloats;
-				const int32 SrcCustomDataOffset = i * NumCustomDataFloats;
-				for (int32 FloatIndex = 0; FloatIndex < NumCustomDataFloats; ++FloatIndex)
-				{
-					if (FMath::Abs(CustomFloatData[SrcCustomDataOffset + FloatIndex] - PerInstanceSMCustomData[CustomDataOffset + FloatIndex]) > EqualTolerance)
-					{
-						// Update the component's data in place.
-						FMemory::Memcpy(&PerInstanceSMCustomData[CustomDataOffset], &CustomFloatData[SrcCustomDataOffset], NumCustomDataFloats * sizeof(float));
-
-						PrimitiveInstanceDataManager.CustomDataChanged(InstanceIndex);
-#if (CSV_PROFILER_STATS)
-						TotalSizeUpdateBytes += NumCustomDataFloats * sizeof(float);
-#endif
-						break;
-					}
-				}
-			}
-
-			// Mark this index as one we've updated.
-			OldInstanceIds[InstanceIndex] = INDEX_NONE;
-		}
-		else
-		{
-			AddedInstances.Add(i);
-		}
-	}
-
-	// Remove instances
-	if (bPartialNavigationUpdateRequired)
-	{
-		// Reserve more space if need for instances to remove
-		NavigationUpdateTransforms.Reserve(NavigationUpdateTransforms.Num() + OldInstanceIds.Num());
-	}
-
-	for (int32 InstanceIndex = 0; InstanceIndex < OldInstanceIds.Num();)
-	{
-		if (OldInstanceIds[InstanceIndex] != INDEX_NONE)
-		{
-			// Append old instances transform
-			if (bPartialNavigationUpdateRequired)
-			{
-				NavigationUpdateTransforms.Add(FTransform(PerInstanceSMData[InstanceIndex].Transform) * GetComponentTransform());
-			}
-
-			// TODO: Move this to common helper function such that all data remove goes through one place in the code.
-			PrimitiveInstanceDataManager.RemoveAtSwap(InstanceIndex);
-			PerInstanceSMData.RemoveAtSwap(InstanceIndex, EAllowShrinking::No);
-			PerInstancePrevTransform.RemoveAtSwap(InstanceIndex, EAllowShrinking::No);
-			PerInstanceIds.RemoveAtSwap(InstanceIndex, EAllowShrinking::No);
-
-			// Only remove the custom float data from this instance if it previously had it.
-			if (bHasCustomFloatData)
-			{
-				PerInstanceSMCustomData.RemoveAtSwap((InstanceIndex * NumCustomDataFloats), NumCustomDataFloats, EAllowShrinking::No);
-			}
-
-			OldInstanceIds.RemoveAtSwap(InstanceIndex, EAllowShrinking::No);
-		}
-		else
-		{
-			++InstanceIndex;
-		}
-	}
-
-	if (bPartialNavigationUpdateRequired)
-	{
-		// Reserve enough space for instances to add
-		NavigationUpdateTransforms.Reserve(NavigationUpdateTransforms.Num() + AddedInstances.Num());
-	}
-
-	// Add new instances to the component's data.
-	for (int32 Index : AddedInstances)
-	{
-		// TODO: Move this to common helper function such that all data add goes through one place in the code.
-		PrimitiveInstanceDataManager.Add(PerInstanceSMData.Num(), false);
-		PerInstanceSMData.Add(UpdateInstanceTransforms[Index].ToMatrixWithScale());
-		PerInstancePrevTransform.Add(UpdateInstancePreviousTransforms[Index].ToMatrixWithScale());
-		PerInstanceIds.Add(UpdateInstanceIds[Index]);
-
-		if (bHasCustomFloatData)
-		{
-			const int32 SrcCustomDataOffset = Index * NumCustomDataFloats;
-			const int32 CustomDataDestIndex = PerInstanceSMCustomData.AddUninitialized(NumCustomDataFloats);
-
-			FMemory::Memcpy(&PerInstanceSMCustomData[CustomDataDestIndex], &CustomFloatData[SrcCustomDataOffset], NumCustomDataFloats * sizeof(float));
-		}
-	}
-
-	// Rebuild the mapping from ID to InstanceIndex.
-	InstanceIdToInstanceIndexMap.Reset();
-	for (int32 InstanceIndex = 0; InstanceIndex < PerInstanceIds.Num(); ++InstanceIndex)
-	{
-		InstanceIdToInstanceIndexMap.Add(PerInstanceIds[InstanceIndex], InstanceIndex);
-	}
-
-	// Ensure our data is in sync.
-	check(PerInstanceSMData.Num() == PerInstancePrevTransform.Num());
-	check(PerInstanceSMData.Num() == PerInstanceIds.Num());
-	check(PerInstanceSMCustomData.Num() == (NumCustomDataFloats * PerInstanceSMData.Num()));
-
-	if (bNavigationUpdateRequired)
-	{
-		if (bPartialNavigationUpdateRequired)
-		{
-			PartialNavigationUpdates(NavigationUpdateTransforms);
-		}
-		else
-		{
-			FullNavigationUpdate();
-		}
-	}
-
-#if (CSV_PROFILER_STATS)
-	const int32 TotalSizeBytes = (UpdateInstanceTransforms.Num() * UpdateInstanceTransforms.GetTypeSize()) +
-								 (UpdateInstancePreviousTransforms.Num() * UpdateInstancePreviousTransforms.GetTypeSize()) +
-								 (CustomFloatData.Num() * CustomFloatData.GetTypeSize());
-
-	static const FName NumInstancesUpdated(TEXT("NumInstancesUpdated"));
-	static const FName NumBytesSubmitted(TEXT("NumBytesSubmitted"));
-	static const FName NumBytesUpdated(TEXT("NumBytesUpdated"));
-
-	FCsvProfiler::Get()->RecordCustomStat(NumInstancesUpdated, CSV_CATEGORY_INDEX(InstancedStaticMeshComponent), PerInstanceSMData.Num(), ECsvCustomStatOp::Accumulate);
-	FCsvProfiler::Get()->RecordCustomStat(NumBytesSubmitted, CSV_CATEGORY_INDEX(InstancedStaticMeshComponent), TotalSizeBytes, ECsvCustomStatOp::Accumulate);
-	FCsvProfiler::Get()->RecordCustomStat(NumBytesUpdated, CSV_CATEGORY_INDEX(InstancedStaticMeshComponent), TotalSizeUpdateBytes, ECsvCustomStatOp::Accumulate);
-#endif
-
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	return true;
-}
-
 bool UInstancedStaticMeshComponent::BatchUpdateInstancesTransforms(int32 StartInstanceIndex, const TArray<FTransform>& NewInstancesTransforms, bool bWorldSpace, bool bMarkRenderStateDirty, bool bTeleport)
 {
 	return BatchUpdateInstancesTransformsInternal(StartInstanceIndex, MakeArrayView(NewInstancesTransforms), bWorldSpace, bMarkRenderStateDirty, bTeleport);
@@ -4247,6 +4293,7 @@ bool UInstancedStaticMeshComponent::BatchUpdateInstancesTransformsInternal(int32
 	}
 
 	Modify();
+	InvalidateCachedBounds();
 
 	// Navigation update required if the component is relevant to navigation and registered.
 	const bool bNavigationUpdateRequired = bNavigationRelevant && IsRegistered();
@@ -4320,6 +4367,7 @@ bool UInstancedStaticMeshComponent::BatchUpdateInstancesTransform(int32 StartIns
 	}
 
 	Modify();
+	InvalidateCachedBounds();
 
 	// Navigation update required if the component is relevant to navigation and registered.
 	const bool bNavigationUpdateRequired = bNavigationRelevant && IsRegistered();
@@ -4390,6 +4438,7 @@ bool UInstancedStaticMeshComponent::BatchUpdateInstancesData(int32 StartInstance
 	}
 
 	Modify();
+	InvalidateCachedBounds();
 
 	// Navigation update required if the component is relevant to navigation and registered.
 	const bool bNavigationUpdateRequired = bNavigationRelevant && IsRegistered();
@@ -4499,7 +4548,7 @@ TArray<int32> UInstancedStaticMeshComponent::GetInstancesOverlappingBox(const FB
 
 bool UInstancedStaticMeshComponent::ShouldCreatePhysicsState() const
 {
-	return !bDisableCollision && IsRegistered() && !IsBeingDestroyed() && GetStaticMesh() && !GetStaticMesh()->IsCompiling() && (bAlwaysCreatePhysicsState || IsCollisionEnabled());
+	return !bDisableCollision && (IsRegistered() || (IsPreRegistering() && AllowsAsyncPhysicsStateCreation())) && !IsBeingDestroyed() && GetStaticMesh() && !GetStaticMesh()->IsCompiling() && (bAlwaysCreatePhysicsState || IsCollisionEnabled());
 }
 
 float UInstancedStaticMeshComponent::GetTextureStreamingTransformScale() const
@@ -4566,6 +4615,8 @@ void UInstancedStaticMeshComponent::GetStreamingRenderAssetInfo(FStreamingTextur
 
 void UInstancedStaticMeshComponent::ClearInstances()
 {
+	InvalidateCachedBounds();
+
 #if WITH_EDITOR
 	DeletionState = EInstanceDeletionReason::Clearing;
 #endif
@@ -4646,6 +4697,11 @@ TSharedPtr<FISMCInstanceDataSceneProxy, ESPMode::ThreadSafe> UInstancedStaticMes
 	return nullptr;
 }
 
+const TSharedPtr<FISMCInstanceDataSceneProxy, ESPMode::ThreadSafe>&  UInstancedStaticMeshComponent::GetInstanceDataSceneProxy() const
+{
+	return PrimitiveInstanceDataManager.GetProxy();
+}
+
 void UInstancedStaticMeshComponent::SetBakedLightingDataChanged(int32 InInstanceIndex)
 {
 	PrimitiveInstanceDataManager.BakedLightingDataChanged(InInstanceIndex);
@@ -4666,7 +4722,7 @@ void UInstancedStaticMeshComponent::SetupNewInstanceData(FInstancedStaticMeshIns
 	InOutNewInstanceData.Transform = InInstanceTransform.ToMatrixWithScale();
 	PrimitiveInstanceDataManager.TransformChanged(InInstanceIndex);
 
-	if (bPhysicsStateCreated)
+	if (bPhysicsStateCreated && !IsAsyncDestroyPhysicsStateRunning())
 	{
 		if (InInstanceTransform.GetScale3D().IsNearlyZero())
 		{
@@ -4701,7 +4757,7 @@ static bool ComponentRequestsCPUAccess(UInstancedStaticMeshComponent* InComponen
 			auto ShaderPlatform = GetFeatureLevelShaderPlatform(FeatureLevel);
 			bNeedsCPUAccess |= PrimitiveNeedsDistanceFieldSceneData(
 				ShouldAllPrimitivesHaveDistanceField(ShaderPlatform),
-				/* bCastsDynamicIndirectShadow */ InComponent->bCastDynamicShadow && InComponent->CastShadow && InComponent->bCastDistanceFieldIndirectShadow && InComponent->Mobility != EComponentMobility::Static,
+				/* bCastsDynamicIndirectShadow */ InComponent->bCastDynamicShadow && InComponent->CastShadow && InComponent->bCastDistanceFieldIndirectShadow && InComponent->Mobility != EComponentMobility::Static && InComponent->FirstPersonPrimitiveType != EFirstPersonPrimitiveType::FirstPerson,
 				InComponent->bAffectDistanceFieldLighting,
 				true, /* conservatively overestimate DrawInGame - it has complex logic in the Proxy. */
 				InComponent->bCastHiddenShadow,
@@ -4753,26 +4809,16 @@ void UInstancedStaticMeshComponent::GetInstancesMinMaxScale(FVector& MinScale, F
 	}
 }
 
-void UInstancedStaticMeshComponent::InitPerInstanceRenderData(bool InitializeFromCurrentData, FStaticMeshInstanceData* InSharedInstanceBufferData, bool InRequireCPUAccess)
-{
-}
-
 void UInstancedStaticMeshComponent::OnRegister()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UInstancedStaticMeshComponent::OnRegister())
 	Super::OnRegister();
 	
 	PreviousComponentTransform = GetComponentTransform();
 
 	if (FApp::CanEverRender() && !HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
 	{
-		// If we don't have a random seed for this instanced static mesh component yet, then go ahead and
-		// generate one now.  This will be saved with the static mesh component and used for future generation
-		// of random numbers for this component's instances. (Used by the PerInstanceRandom material expression)
-		while (InstancingRandomSeed == 0)
-		{
-			InstancingRandomSeed = FMath::Rand();
-		}
-
+		InitializeInstancingRandomSeed();
 		// Propagate the current number of instances to the manager, because of the multifarious ways the engine shoves data into the properties it is possible for the count to get out of sync.
 		// At this point we need to let the manager reset if needed, also at this point we may assume that we have no idea of the state of individual members.
 		PrimitiveInstanceDataManager.OnRegister(PerInstanceSMData.Num());
@@ -5052,6 +5098,15 @@ void UInstancedStaticMeshComponent::PostLoad()
 {
 	Super::PostLoad();
 
+	// If world is instanced, clear our cached bounds as they will likely not be valid
+	if (ULevel* Level = GetComponentLevel())
+	{
+		if (Level->IsInstancedLevel())
+		{
+			InvalidateCachedBounds();
+		}
+	}
+
 	// Ensure we have the proper amount of per instance custom float data.
 	// We have instances, and we have custom float data per instance, but we don't have the right amount of custom float data allocated.
 	if ((PerInstanceSMData.Num() * NumCustomDataFloats) != PerInstanceSMCustomData.Num() && PerInstanceSMData.Num() > 0)
@@ -5098,38 +5153,8 @@ void UInstancedStaticMeshComponent::PostLoad()
 }
 
 void UInstancedStaticMeshComponent::CollectPSOPrecacheData(const FPSOPrecacheParams& BasePrecachePSOParams, FMaterialInterfacePSOPrecacheParamsList& OutParams)
-{	
-	if (GetStaticMesh() == nullptr || GetStaticMesh()->GetRenderData() == nullptr)
-	{
-		return;
-	}
-
-	const bool bCanUseGPUScene = UseGPUScene(GMaxRHIShaderPlatform, GMaxRHIFeatureLevel);
-	FStaticMeshInstanceBuffer* InstanceBuffer = bCanUseGPUScene ? nullptr : &GDummyStaticMeshInstanceBuffer;
-	int32 LightMapCoordinateIndex = GetStaticMesh()->GetLightMapCoordinateIndex();
-	
-	auto ISMC_GetElements = [LightMapCoordinateIndex, InstanceBuffer, this](const FStaticMeshLODResources& LODRenderData, int32 LODIndex, bool bSupportsManualVertexFetch, FVertexDeclarationElementList& Elements)
-	{
-		FInstancedStaticMeshDataType InstanceData;
-		FInstancedStaticMeshVertexFactory::FDataType Data;
-		const FColorVertexBuffer* ColorVertexBuffer = LODRenderData.bHasColorVertexData ? &(LODRenderData.VertexBuffers.ColorVertexBuffer) : nullptr;
-		if (LODData.IsValidIndex(LODIndex) && LODData[LODIndex].OverrideVertexColors)
-		{
-			ColorVertexBuffer = LODData[LODIndex].OverrideVertexColors;
-		}
-		InitInstancedStaticMeshVertexFactoryComponents(LODRenderData.VertexBuffers, ColorVertexBuffer, InstanceBuffer, nullptr /*VertexFactory*/, LightMapCoordinateIndex, bSupportsManualVertexFetch, Data, InstanceData);
-		FInstancedStaticMeshVertexFactory::GetVertexElements(GMaxRHIFeatureLevel, EVertexInputStreamType::Default, bSupportsManualVertexFetch, Data, InstanceData, Elements);
-	};
-
-	Nanite::FMaterialAudit NaniteMaterials{};
-	if (ShouldCreateNaniteProxy(&NaniteMaterials))
-	{
-		CollectPSOPrecacheDataImpl(&FNaniteVertexFactory::StaticType, BasePrecachePSOParams, ISMC_GetElements, OutParams);
-	}
-	else
-	{
-		CollectPSOPrecacheDataImpl(&FInstancedStaticMeshVertexFactory::StaticType, BasePrecachePSOParams, ISMC_GetElements, OutParams);
-	}
+{
+	FInstancedStaticMeshComponentHelper::CollectPSOPrecacheData(*this, BasePrecachePSOParams, OutParams);
 }
 
 void UInstancedStaticMeshComponent::OnPostLoadPerInstanceData()
@@ -5138,13 +5163,7 @@ void UInstancedStaticMeshComponent::OnPostLoadPerInstanceData()
 
 	if (!HasAnyFlags(RF_ClassDefaultObject|RF_ArchetypeObject))
 	{
-		// If we don't have a random seed for this instanced static mesh component yet, then go ahead and
-		// generate one now.  This will be saved with the static mesh component and used for future generation
-		// of random numbers for this component's instances. (Used by the PerInstanceRandom material expression)
-		while (InstancingRandomSeed == 0)
-		{
-			InstancingRandomSeed = FMath::Rand();
-		}		
+		InitializeInstancingRandomSeed();
 	}
 
 	if (AActor* Owner = GetOwner())
@@ -5185,6 +5204,7 @@ void UInstancedStaticMeshComponent::PartialNavigateUpdateForCurrentInstances()
 
 void UInstancedStaticMeshComponent::PartialNavigationUpdate(int32 InstanceIdx)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UInstancedStaticMeshComponent::PartialNavigationUpdate);
 	if (!IsNavigationRelevant())
 	{
 		return;
@@ -5223,33 +5243,7 @@ void UInstancedStaticMeshComponent::PartialNavigationUpdates(const TConstArrayVi
 
 bool UInstancedStaticMeshComponent::DoCustomNavigableGeometryExport(FNavigableGeometryExport& GeomExport) const
 {
-	if (GetStaticMesh() && GetStaticMesh()->GetNavCollision())
-	{
-		UNavCollisionBase* NavCollision = GetStaticMesh()->GetNavCollision();
-		if (ShouldExportAsObstacle(*NavCollision))
-		{
-			return false;
-		}
-		
-		if (NavCollision->HasConvexGeometry())
-		{
-			NavCollision->ExportGeometry(FTransform::Identity, GeomExport);
-		}
-		else
-		{
-			UBodySetup* BodySetup = GetStaticMesh()->GetBodySetup();
-			if (BodySetup)
-			{
-				GeomExport.ExportRigidBodySetup(*BodySetup, FTransform::Identity);
-			}
-		}
-
-		// Hook per instance transform delegate
-		GeomExport.SetNavDataPerInstanceTransformDelegate(FNavDataPerInstanceTransformDelegate::CreateUObject(this, &UInstancedStaticMeshComponent::GetNavigationPerInstanceTransforms));
-	}
-
-	// we don't want "regular" collision export for this component
-	return false;
+	return FInstancedStaticMeshComponentHelper::DoCustomNavigableGeometryExport(*this, GeomExport, FNavDataPerInstanceTransformDelegate::CreateUObject(this, &UInstancedStaticMeshComponent::GetNavigationPerInstanceTransforms));
 }
 
 extern float DebugLineLifetime;
@@ -5396,32 +5390,15 @@ bool UInstancedStaticMeshComponent::ComponentOverlapMultiImpl(TArray<struct FOve
 
 void UInstancedStaticMeshComponent::GetNavigationData(FNavigationRelevantData& Data) const
 {
-	if (bFillCollisionUnderneathForNavmesh)
-	{
-		FCompositeNavModifier CompositeNavModifier;
-		CompositeNavModifier.SetFillCollisionUnderneathForNavmesh(bFillCollisionUnderneathForNavmesh);
-		Data.Modifiers.Add(CompositeNavModifier);
-	}
-
-	// Navigation data will get refreshed once async compilation finishes
-	if (GetStaticMesh() && !GetStaticMesh()->IsCompiling() && GetStaticMesh()->GetNavCollision())
-	{
-		UNavCollisionBase* NavCollision = GetStaticMesh()->GetNavCollision();
-		if (ShouldExportAsObstacle(*NavCollision))
-		{
-			Data.Modifiers.MarkAsPerInstanceModifier();
-			NavCollision->GetNavigationModifier(Data.Modifiers, FTransform::Identity);
-
-			// Hook per instance transform delegate
-			Data.NavDataPerInstanceTransformDelegate = FNavDataPerInstanceTransformDelegate::CreateUObject(this, &UInstancedStaticMeshComponent::GetNavigationPerInstanceTransforms);
-		}
-	}
+	FInstancedStaticMeshComponentHelper::GetNavigationData(*this, Data, FNavDataPerInstanceTransformDelegate::CreateUObject(this, &UInstancedStaticMeshComponent::GetNavigationPerInstanceTransforms));
 }
 
 FBox UInstancedStaticMeshComponent::GetNavigationBounds() const
 {
-	ensureMsgf(NavigationBounds.IsValid, TEXT("Navigation bounds should be calculated before being requested."));
-	return NavigationBounds;
+	const UWorld* const World = GetWorld();
+	// Navigation bounds must be calculated before being requested
+	constexpr bool bCheckValid = true;
+	return CachedBounds[(int)EBoundsCacheType::Navigation].GetValue(bCheckValid).GetBox();
 }
 
 bool UInstancedStaticMeshComponent::IsNavigationRelevant() const
@@ -5439,35 +5416,12 @@ bool UInstancedStaticMeshComponent::ShouldSkipDirtyAreaOnAddOrRemove() const
 
 FBox UInstancedStaticMeshComponent::GetInstanceNavigationBounds() const
 {
-	if (const UStaticMesh* Mesh = GetStaticMesh())
-	{
-		const UNavCollisionBase* NavCollision = Mesh->GetNavCollision();
-		const FBox NavBounds = NavCollision ? NavCollision->GetBounds() : FBox();
-		return NavBounds.IsValid ? NavBounds : Mesh->GetBounds().GetBox();
-	}
-
-	return FBox();
+	return FInstancedStaticMeshComponentHelper::GetInstanceNavigationBounds(*this);
 }
 
 void UInstancedStaticMeshComponent::GetNavigationPerInstanceTransforms(const FBox& AreaBox, TArray<FTransform>& InstanceData) const
 {
-	const FBox InstanceBounds = GetInstanceNavigationBounds();
-	if (InstanceBounds.IsValid)
-	{
-		const FBox LocalAreaBox = AreaBox.InverseTransformBy(GetComponentTransform());
-		for (const auto& InstancedData : PerInstanceSMData)
-		{
-			const FTransform InstanceToComponent(InstancedData.Transform);
-			if (!InstanceToComponent.GetScale3D().IsZero())
-			{
-				const FBoxSphereBounds TransformedInstanceBounds = InstanceBounds.TransformBy(InstancedData.Transform);
-				if (LocalAreaBox.Intersect(TransformedInstanceBounds.GetBox()))
-				{
-					InstanceData.Add(InstanceToComponent*GetComponentTransform());
-				}
-			}
-		}
-	}
+	FInstancedStaticMeshComponentHelper::GetNavigationPerInstanceTransforms(*this, AreaBox, InstanceData);
 }
 
 void UInstancedStaticMeshComponent::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
@@ -5511,6 +5465,18 @@ void UInstancedStaticMeshComponent::SetLODDistanceScale(float InLODDistanceScale
 }
 
 #if WITH_EDITOR
+void UInstancedStaticMeshComponent::PostStaticMeshCompilation()
+{
+	// Multiple operations (including 'UpdateBounds') can early out when mesh is compiling so we need to 
+	// override PostStaticMeshCompilation to make sure that UpdateBounds is completed before 
+	// UStaticMeshComponent::PostStaticMeshCompilation calls FNavigationSubsystem::UpdateComponentData, which relies
+	// on updated and cached bounds to create a valid FNavigationElement.
+
+	UpdateBounds();
+
+	Super::PostStaticMeshCompilation();
+}
+
 void UInstancedStaticMeshComponent::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent)
 {
 	if(PropertyChangedEvent.Property != NULL)
@@ -5527,6 +5493,9 @@ void UInstancedStaticMeshComponent::PostEditChangeChainProperty(FPropertyChanged
 
 				// added via the property editor, so we will want to interactively work with instances
 				bHasPerInstanceHitProxies = true;
+
+				// This path may reorder the instances by insertion and this is not handled by the incremental updates in the proxy, so we force a full update.
+				PrimitiveInstanceDataManager.ClearChangeTracking();
 			}
 			else if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ArrayRemove)
 			{
@@ -5549,6 +5518,7 @@ void UInstancedStaticMeshComponent::PostEditChangeChainProperty(FPropertyChanged
 		}
 		else if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(FInstancedStaticMeshInstanceData, Transform))
 		{
+			InvalidateCachedBounds();
 			// No need to update when using partial update since OnRegister will take care of it.
 			if (!SupportsPartialNavigationUpdate())
 			{
@@ -5583,6 +5553,8 @@ void UInstancedStaticMeshComponent::PostEditChangeChainProperty(FPropertyChanged
 
 void UInstancedStaticMeshComponent::PostEditUndo()
 {
+	InvalidateCachedBounds();
+
 	// Need to do this before, because the proxy is recreated up this stack, which ends up hitting a PrimitiveInstanceDataManager.FlushChanges.
 	PrimitiveInstanceDataManager.Invalidate(PerInstanceSMData.Num());
 	Super::PostEditUndo();
@@ -5596,13 +5568,32 @@ void UInstancedStaticMeshComponent::BeginCacheForCookedPlatformData( const ITarg
 {
 	Super::BeginCacheForCookedPlatformData(TargetPlatform);
 
+	// Early out to avoid call to BuildComponentInstanceData if we don't need to call BeginCacheForCookedPlatformData
+	bool bNeedPrimitiveInstanceDataManagerCookedData = PrimitiveInstanceDataManager.ShouldWriteCookedData(TargetPlatform, PerInstanceSMData.Num());
+
 	FInstanceUpdateComponentDesc ComponentData;
 	if (GetStaticMesh() != nullptr)
 	{
 		UpdateComponentToWorld();
-		BuildComponentInstanceData(GMaxRHIFeatureLevel, ComponentData);
+
+		if (bNeedPrimitiveInstanceDataManagerCookedData)
+		{
+			// Calling this function can be expensive, because of its call to GetUsedMaterials, which immediately forces completion of in-flight
+			// static mesh compilation, reducing parallelism.  That's why we try to avoid the call where it's not necessary.
+			//
+			// TODO:  In the future, we could make it so the following function is itself more efficient.  The component data is only affected by
+			// materials where displacement is used (rare), and we could skip the call to GetUsedMaterials if none of the original material references
+			// in the static mesh have displacement.  This isn't completely trivial, as the static mesh currently protects access to the material
+			// references, also forcing completion of in-flight compilation when accessed.  You'd need some way to bypass that protection, perhaps
+			// caching the relevant information (whether displacement may be present) on load.
+			BuildComponentInstanceData(GMaxRHIFeatureLevel, ComponentData);
+		}
 	}
-	PrimitiveInstanceDataManager.BeginCacheForCookedPlatformData(TargetPlatform, MoveTemp(ComponentData), MakeStridedView(PerInstanceSMData, &FInstancedStaticMeshInstanceData::Transform));
+
+	if (bNeedPrimitiveInstanceDataManagerCookedData)
+	{
+		PrimitiveInstanceDataManager.BeginCacheForCookedPlatformData(TargetPlatform, MoveTemp(ComponentData), MakeStridedView(PerInstanceSMData, &FInstancedStaticMeshInstanceData::Transform));
+	}
 }
 	
 bool UInstancedStaticMeshComponent::IsCachedCookedPlatformDataLoaded( const ITargetPlatform* TargetPlatform )
@@ -5740,6 +5731,35 @@ bool UInstancedStaticMeshComponent::DuplicateSMInstances(TArrayView<const FSMIns
 	}
 
 	return true;
+}
+
+void UInstancedStaticMeshComponent::InitializeInstancingRandomSeed()
+{
+	// If we don't have a random seed for this instanced static mesh component yet, then go ahead and
+	// generate one now.  This will be saved with the static mesh component and used for future generation
+	// of random numbers for this component's instances. (Used by the PerInstanceRandom material expression)
+	if (IsRunningCookCommandlet())
+	{
+		// During cook, we must generate a deterministic value. Subsequent save of the asset in editor can save
+		// a new unique value that persists.
+		if (InstancingRandomSeed == 0)
+		{
+			TStringBuilder<256> ResultBuilder;
+			GetPathName(nullptr, ResultBuilder);
+			InstancingRandomSeed = (int32)CityHash32((const char*)ResultBuilder.GetData(), ResultBuilder.Len()*sizeof(decltype(ResultBuilder)::ElementType));
+			if (InstancingRandomSeed == 0)
+			{
+				InstancingRandomSeed = 42;
+			}
+		}
+	}
+	else
+	{
+		while (InstancingRandomSeed == 0)
+		{
+			InstancingRandomSeed = FMath::Rand();
+		}
+	}
 }
 
 void FInstancedStaticMeshVertexFactoryShaderParameters::GetElementShaderBindings(

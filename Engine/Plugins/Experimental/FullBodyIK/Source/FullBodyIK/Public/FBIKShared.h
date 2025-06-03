@@ -5,16 +5,18 @@
 #include "JacobianSolver.h"
 #include "FBIKShared.generated.h"
 
+#define UE_API FULLBODYIK_API
+
 namespace JacobianIK { struct FFBIKEffectorTarget; }
 
-class FULLBODYIK_API FJacobianSolver_FullbodyIK : public FJacobianSolverBase
+class FJacobianSolver_FullbodyIK : public FJacobianSolverBase
 {
 public:
 	FJacobianSolver_FullbodyIK() : FJacobianSolverBase() {}
 
 private:
-	virtual void InitializeSolver(TArray<FFBIKLinkData>& InOutLinkData, TMap<int32, FFBIKEffectorTarget>& InOutEndEffectors) const override;
-	virtual void PreSolve(TArray<FFBIKLinkData>& InOutLinkData, const TMap<int32, FFBIKEffectorTarget>& InEndEffectors) const override;
+	UE_API virtual void InitializeSolver(TArray<FFBIKLinkData>& InOutLinkData, TMap<int32, FFBIKEffectorTarget>& InOutEndEffectors) const override;
+	UE_API virtual void PreSolve(TArray<FFBIKLinkData>& InOutLinkData, const TMap<int32, FFBIKEffectorTarget>& InEndEffectors) const override;
 };
 
 USTRUCT(BlueprintType)
@@ -74,8 +76,4 @@ struct FSolverInput
 	bool bUseJacobianTranspose = false;
 };
 
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "Rigs/RigHierarchyDefines.h"
-#endif
+#undef UE_API

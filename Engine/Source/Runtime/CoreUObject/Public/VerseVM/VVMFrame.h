@@ -29,7 +29,7 @@ struct VFrame : VCell
 	const uint32 NumRegisters;
 	VRestValue Registers[];
 
-	static TGlobalHeapPtr<VFrame> GlobalEmptyFrame;
+	COREUOBJECT_API static TGlobalHeapPtr<VFrame> GlobalEmptyFrame;
 
 	template <typename ReturnSlotType>
 	static VFrame& New(FAllocationContext Context, FOp* CallerPC, VFrame* CallerFrame, ReturnSlotType ReturnSlot, VProcedure& Procedure)
@@ -43,7 +43,7 @@ struct VFrame : VCell
 		return VFrame::New(Context, *this);
 	}
 
-	static void InitializeGlobalEmpty(FAllocationContext Context);
+	static void InitializeGlobals(FAllocationContext Context);
 
 private:
 	static VFrame& New(FAllocationContext Context, VFrame& Other)

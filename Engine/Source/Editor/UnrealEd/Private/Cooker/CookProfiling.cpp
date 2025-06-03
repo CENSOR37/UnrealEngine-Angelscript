@@ -43,7 +43,6 @@
 #include "AnalyticsET.h"
 #include "AnalyticsEventAttribute.h"
 #include "IAnalyticsProviderET.h"
-#include "StudioAnalytics.h"
 #include "DerivedDataCacheInterface.h"
 #include "DerivedDataCacheUsageStats.h"
 #include "Virtualization/VirtualizationSystem.h"
@@ -250,14 +249,14 @@ namespace DetailedCookStats
 	int32 PeakSaveQueueSize = 0;
 	std::atomic<int32> NumDetectedLoads{ 0 };
 	int32 NumRequestedLoads = 0;
-	uint32 NumPackagesIterativelySkipped = 0;
+	uint32 NumPackagesIncrementallySkipped = 0;
 	FCookStatsManager::FAutoRegisterCallback RegisterCookOnTheFlyServerStats([](FCookStatsManager::AddStatFuncRef AddStat)
 		{
 			AddStat(TEXT("Package.Load"), FCookStatsManager::CreateKeyValueArray(
 				TEXT("NumRequestedLoads"), NumRequestedLoads,
 				TEXT("NumPackagesLoaded"), NumDetectedLoads.load(),
 				TEXT("NumInlineLoads"), NumDetectedLoads - NumRequestedLoads));
-			AddStat(TEXT("Package.Save"), FCookStatsManager::CreateKeyValueArray(TEXT("NumPackagesIterativelySkipped"), NumPackagesIterativelySkipped));
+			AddStat(TEXT("Package.Save"), FCookStatsManager::CreateKeyValueArray(TEXT("NumPackagesIncrementallySkipped"), NumPackagesIncrementallySkipped));
 			AddStat(TEXT("CookOnTheFlyServer"), FCookStatsManager::CreateKeyValueArray(
 				TEXT("PeakRequestQueueSize"), PeakRequestQueueSize,
 				TEXT("PeakLoadQueueSize"), PeakLoadQueueSize,
@@ -508,13 +507,6 @@ void ConstructObjectGraph(TConstArrayView<UObject*> AllObjects,
 				if (SourceObject->GetClass())
 				{
 					SourceObject->GetClass()->CallAddReferencedObjects(SourceObject, Collector);
-				}
-				// TODO: Handle elements in the token stream not covered by serialize, such as UPackage's
-				// Class->EmitObjectReference(STRUCT_OFFSET(UPackage, MetaData), TEXT("MetaData"));
-				// In the meantime we handle MetaData explicitly.
-				if (UPackage* AsPackage = Cast<UPackage>(SourceObject))
-				{
-					TargetObjects.Add(AsPackage->GetMetaData());
 				}
 			}
 		}
@@ -1018,22 +1010,6 @@ void SendLogCookStats(ECookMode::Type CookMode)
 			}
 			CookStatsWriter->WriteObjectEnd();
 		}
-	}
-
-	if (CookStatsWriter)
-	{
-		CookStatsWriter->WriteObjectStart(TEXT("MiscCookStats"));
-		for (FString& StatCategory : StatCategories)
-		{
-			CookStatsWriter->WriteObjectStart(*StatCategory);
-			TArray<FCookStatsManager::StringKeyValue>& StatsInCategory = StatsInCategories.FindOrAdd(StatCategory);
-			for (const FCookStatsManager::StringKeyValue& StatKeyValue : StatsInCategory)
-			{
-				CookStatsWriter->WriteValue(*StatKeyValue.Key, *StatKeyValue.Value);
-			}
-			CookStatsWriter->WriteObjectEnd();
-		}
-		CookStatsWriter->WriteObjectEnd();
 	}
 
 	// DDC Usage stats are custom formatted, and the above code just accumulated them into a TSet. Now log it with our special formatting for readability.

@@ -5,9 +5,9 @@
 #include "Algo/MaxElement.h"
 #include "MetasoundFrontend.h"
 #include "MetasoundFrontendDocument.h"
+#include "MetasoundFrontendNodeClassRegistry.h"
+#include "MetasoundFrontendNodeClassRegistryPrivate.h"
 #include "MetasoundFrontendQuery.h"
-#include "MetasoundFrontendRegistryContainer.h"
-#include "MetasoundFrontendRegistryContainerImpl.h"
 #include "MetasoundFrontendRegistryTransaction.h"
 #include "MetasoundLog.h"
 
@@ -18,7 +18,7 @@ namespace Metasound
 	public:
 		FNodeClassRegistrationEventsPimpl()
 		{
-			TransactionStream = Frontend::FRegistryContainerImpl::Get().CreateTransactionStream();
+			TransactionStream = Frontend::FNodeClassRegistry::Get().CreateTransactionStream();
 		}
 
 		virtual void Stream(TArray<FFrontendQueryValue>& OutValues) override
@@ -27,7 +27,7 @@ namespace Metasound
 
 			auto AddEntry = [&OutValues](const FNodeRegistryTransaction& InTransaction)
 			{
-				OutValues.Emplace(TInPlaceType<FNodeRegistryTransaction>(), InTransaction);
+				OutValues.Emplace(TInPlaceType<FNodeClassRegistryTransaction>(), InTransaction);
 			};
 
 			if (TransactionStream.IsValid())
@@ -37,7 +37,7 @@ namespace Metasound
 		}
 
 	private:
-		TUniquePtr<Frontend::FNodeRegistryTransactionStream> TransactionStream;
+		TUniquePtr<Frontend::FNodeClassRegistryTransactionStream> TransactionStream;
 	};
 
 	FNodeClassRegistrationEvents::FNodeClassRegistrationEvents()
@@ -166,7 +166,7 @@ namespace Metasound
 	{
 		check(InEntry.Value.IsType<FMetasoundFrontendClass>());
 
-		return InEntry.Value.Get<FMetasoundFrontendClass>().Interface.Inputs.ContainsByPredicate(
+		return InEntry.Value.Get<FMetasoundFrontendClass>().GetDefaultInterface().Inputs.ContainsByPredicate(
 			[this](const FMetasoundFrontendClassInput& InDesc)
 			{
 				return InDesc.TypeName == InputVertexTypeName;
@@ -181,7 +181,7 @@ namespace Metasound
 
 	bool FFilterClassesByOutputVertexDataType::Filter(const FFrontendQueryEntry& InEntry) const
 	{
-		return InEntry.Value.Get<FMetasoundFrontendClass>().Interface.Outputs.ContainsByPredicate(
+		return InEntry.Value.Get<FMetasoundFrontendClass>().GetDefaultInterface().Outputs.ContainsByPredicate(
 			[this](const FMetasoundFrontendClassOutput& InDesc)
 			{
 				return InDesc.TypeName == OutputVertexTypeName;

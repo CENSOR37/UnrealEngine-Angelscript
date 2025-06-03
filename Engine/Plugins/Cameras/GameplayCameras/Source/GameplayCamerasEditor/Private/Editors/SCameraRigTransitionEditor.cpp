@@ -87,6 +87,7 @@ void SCameraRigTransitionEditor::CreateTransitionGraphEditor()
 		.GraphTitle(this, &SCameraRigTransitionEditor::GetTransitionOwnerName)
 		.GraphToEdit(TransitionGraph)
 		.AssetEditorToolkit(AssetEditorToolkit);
+	TransitionGraphEditor->RegisterEditor();
 }
 
 void SCameraRigTransitionEditor::DiscardTransitionGraphEditor()
@@ -101,6 +102,7 @@ void SCameraRigTransitionEditor::DiscardTransitionGraphEditor()
 		}
 	}
 
+	TransitionGraphEditor->UnregisterEditor();
 	TransitionGraph = nullptr;
 	TransitionGraphChangedHandle.Reset();
 
@@ -123,7 +125,7 @@ void SCameraRigTransitionEditor::RemoveOnGraphChanged(FDelegateHandle InDelegate
 	OnTransitionGraphChanged.Remove(InDelegateHandle);
 }
 
-void SCameraRigTransitionEditor::RemoveOnGraphChanged(const void* InUserObject)
+void SCameraRigTransitionEditor::RemoveOnGraphChanged(FDelegateUserObjectConst InUserObject)
 {
 	OnTransitionGraphChanged.RemoveAll(InUserObject);
 }

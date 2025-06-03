@@ -17,6 +17,7 @@
 #include "Misc/PackagePath.h"
 #include "Serialization/Archive.h"
 #include "Serialization/ArchiveUObject.h"
+#include "Serialization/AsyncLoadingEvents.h"
 #include "Serialization/StructuredArchive.h"
 #include "Serialization/StructuredArchiveFwd.h"
 #include "Serialization/StructuredArchiveSlots.h"
@@ -168,10 +169,6 @@ public:
 	UObject*				TemplateForGetArchetypeFromLoader;
 	bool					bForceSimpleIndexToObject;
 	bool					bLockoutLegacyOperations;
-	
-	/** Set to true during IDO generation to skip non-loose properties during serialization.
-	 * In any other context, this would end up skipping *every* property */
-	UE_INTERNAL bool bSkipKnownProperties;
 
 	/** True if Loader is FAsyncArchive  */
 	bool					bIsAsyncLoader;
@@ -410,8 +407,6 @@ public:
 
 	virtual bool SerializeBulkData(FBulkData& BulkData, const FBulkDataSerializationParams& Params) override;
 
-	virtual bool ShouldSkipProperty(const FProperty* InProperty) const override;
-
 private:
 
 	void SerializeBulkMeta(UE::BulkData::Private::FBulkMetaData& Meta, FBulkDataCookedIndex& CookedIndex, int64& DuplicateSerialOffset, int32 ElementSize);
@@ -426,6 +421,12 @@ private:
 	int32						ImportMapIndex;
 	/** Current index into export map, used by async linker creation for spreading out serializing exportmap entries.			*/
 	int32						ExportMapIndex;
+#if WITH_METADATA
+	/** Current index into meta data, used by async linker creation for spreading out serializing meta data entries.			*/
+	int32						MetaDataMapIndex;
+	int32						NumObjectMetaDataMap;
+	int32						NumRootMetaDataMap;
+#endif
 	/** Current index into depends map, used by async linker creation for spreading out serializing dependsmap entries.			*/
 	int32						DependsMapIndex;
 	/** Current index into export hash map, used by async linker creation for spreading out hashing exports.					*/
@@ -636,8 +637,6 @@ public:
 	 * @return	new FLinkerLoad object for Parent/ Filename
 	 */
 	COREUOBJECT_API static FLinkerLoad* CreateLinker(FUObjectSerializeContext* LoadContext, UPackage* Parent, const FPackagePath& PackagePath, uint32 LoadFlags, FArchive* InLoader = nullptr, const FLinkerInstancingContext* InstancingContext = nullptr);
-	UE_DEPRECATED(5.0, "Use version that takes an FPackagePath instead")
-	COREUOBJECT_API static FLinkerLoad* CreateLinker(FUObjectSerializeContext* LoadContext, UPackage* Parent, const TCHAR* Filename, uint32 LoadFlags, FArchive* InLoader = nullptr, const FLinkerInstancingContext* InstancingContext = nullptr);
 
 	void Verify();
 
@@ -704,10 +703,8 @@ public:
 	 */
 	UObject* ResolveResource(FPackageIndex ResourceIndex);
 	
+	UE_DEPRECATED(5.6, "This function was used only for the now-deleted Conform functionality and will be removed. Contact Epic if you need this function.")
 	int32 FindExportIndex( FName ClassName, FName ClassPackage, FName ObjectName, FPackageIndex ExportOuterIndex );
-
-	UE_DEPRECATED(5.0, "Create was only used for the now-deprecated Conform argument to UPackage::Save. Contact Epic via UDN if you still need this function.")
-	UObject* Create( UClass* ObjectClass, FName ObjectName, UObject* Outer, uint32 InLoadFlags, bool Checked );
 
 	/**
 	 * Serialize the object data for the specified object from the unreal package file.  Loads any
@@ -788,7 +785,10 @@ public:
 	 * WARNING!!!	This function is potentially very dangerous!  It should only be used at very specific times, and in very specific cases.
 	 *				If you're unsure, DON'T TRY TO USE IT!!!
 	 */
-	COREUOBJECT_API static void PRIVATE_PatchNewObjectIntoExport(UObject* OldObject, UObject* NewObject);
+	COREUOBJECT_API static void PRIVATE_PatchNewObjectIntoExport(UObject* OldObject, UObject* NewObject,
+		FUObjectSerializeContext* InLoadContext = nullptr, bool bHideGarbageObjects=true);
+	COREUOBJECT_API void PRIVATE_PatchNewObjectIntoExport(int32 OldExportIndex, UObject* NewObject,
+		FUObjectSerializeContext* InLoadContext = nullptr, bool bHideGarbageObjects = true);
 
 	/**
 	 * Wraps a call to the package linker's ResolveAllImports().
@@ -806,14 +806,12 @@ public:
 	 * Invalidates the future loading of a specific object, so that subsequent loads will fail
 	 * This is used to invalidate sub objects of a replaced object that may no longer be valid
 	 */
-	COREUOBJECT_API static void InvalidateExport(UObject* OldObject);
+	COREUOBJECT_API static void InvalidateExport(UObject* OldObject, bool bHideGarbageObjects = true);
 
 #if WITH_EDITOR
 	COREUOBJECT_API static bool GetPreloadingEnabled();
 	COREUOBJECT_API static void SetPreloadingEnabled(bool bEnabled);
 	COREUOBJECT_API static bool TryGetPreloadedLoader(const FPackagePath& InPackagePath, FOpenPackageResult& OutResult);
-	UE_DEPRECATED(5.0, "Use version that takes a PackagePath instead")
-	COREUOBJECT_API static bool TryGetPreloadedLoader(FArchive*& OutLoader, const TCHAR* FileName);
 	private:
 		static bool bPreloadingEnabled;
 	public:
@@ -835,6 +833,18 @@ public:
 
 private:
 #if WITH_EDITOR
+	/**
+	 * Returns a bool indicating that the class the object (specified by ExportIndex) was saved with matches the class
+	 * that it was created with. Most commonly this returns false when native user (non-coreuobject) code has required
+	 * a specific class of a specific type
+	 */
+	 bool DoesSavedClassMatchActualClass(int32 ExportIndex) const;
+	
+	/** 
+	 * Helper that returns the current object (import or export) specified by package index. Does not attempt to resolve the object.
+	 * See related function: IndexToObject. 
+	 */
+	const UObject* GetCurrentObjectAtIndex(FPackageIndex ObjectIndex) const;
 
 	/**
 	 * Nulls duplicated exports and fixes indexes in ExportMap to point to original objects instead of duplicates.
@@ -847,7 +857,16 @@ private:
 	void ReplaceExportIndexes(const FPackageIndex& OldIndex, const FPackageIndex& NewIndex);
 
 #endif // WITH_EDITOR
-
+	/**
+	 * Helper for recursion in PRIVATE_ForceLoadAllDependencies; searches the Export table to find
+	 * all children of the given ExportIndex. Does not search recursively - does not find children of children.
+	 */
+	void FindDirectChildExportsFromExportTable(int32 ExportIndex, TArray<int32>& OutChildExports);
+	/**
+	 * Recursive helper for InvalidateExport. Invalidates an export even if it does not have a UObject* in memory,
+	 * and recursively invalidates child exports.
+	 */
+	void InvalidateExportIndex(int32 ExportIndex, bool bHideGarbageObjects);
 
 	/**
 	 * Validate if the current linker may reference a certain package
@@ -1045,7 +1064,7 @@ private:
 		return Loader->TotalSize();
 	}
 
-	// this fixes the warning : 'ULinkerSave::Serialize' hides overloaded virtual function
+	// this fixes the warning : 'ULinkerLoad::Serialize' hides overloaded virtual function
 	using FLinker::Serialize;
 	FORCEINLINE virtual void Serialize(void* V, int64 Length) override
 	{
@@ -1055,8 +1074,6 @@ private:
 
 		checkSlow(FPlatformTLS::GetCurrentThreadId() == OwnerThread);
 #if WITH_EDITOR
-		Loader->SetSerializedProperty(GetSerializedProperty());
-
 		// This handles the case where we're only serializing to a property bag and we don't immediately know where the script
 		// property data starts/ends in the object's data stream. Allows for loading from packages saved with an older version.
 		if (UNLIKELY(bIsLoadingToPropertyBagObject && !bIsSerializingScriptProperties))
@@ -1112,6 +1129,42 @@ private:
 		return *this;
 	}
 
+	virtual void SetSerializedProperty(FProperty* InProperty) override
+	{
+		FArchiveUObject::SetSerializedProperty(InProperty);
+		Loader->SetSerializedProperty(InProperty);
+	}
+	virtual void SetSerializedPropertyChain(const FArchiveSerializedPropertyChain* InSerializedPropertyChain,
+		class FProperty* InSerializedPropertyOverride = nullptr) override
+	{
+		FArchiveUObject::SetSerializedPropertyChain(InSerializedPropertyChain, InSerializedPropertyOverride);
+		Loader->SetSerializedPropertyChain(InSerializedPropertyChain, InSerializedPropertyOverride);
+	}
+	virtual void PushSerializedProperty(class FProperty* InProperty, const bool bIsEditorOnlyProperty) override
+	{
+		FArchive::PushSerializedProperty(InProperty, bIsEditorOnlyProperty);
+		Loader->PushSerializedProperty(InProperty, bIsEditorOnlyProperty);
+	}
+	virtual void PopSerializedProperty(class FProperty* InProperty, const bool bIsEditorOnlyProperty) override
+	{
+		FArchive::PopSerializedProperty(InProperty, bIsEditorOnlyProperty);
+		Loader->PopSerializedProperty(InProperty, bIsEditorOnlyProperty);
+	}
+#if WITH_EDITORONLY_DATA
+	virtual bool IsEditorOnlyPropertyOnTheStack() const override
+	{
+		return Loader->IsEditorOnlyPropertyOnTheStack();
+	}
+#endif
+
+	virtual void SetDebugSerializationFlags(uint32 InCustomFlags) override
+	{
+		FArchiveUObject::SetDebugSerializationFlags(InCustomFlags);
+		Loader->SetDebugSerializationFlags(InCustomFlags);
+	}
+
+
+	// FLinkerLoad functions
 	/**
 	 * Safely verify that an import in the ImportMap points to a good object. This decides whether or not
 	 * a failure to load the object redirector in the wrapper is a fatal error or not (return value)
@@ -1244,6 +1297,13 @@ private:
 	 * Create the export readers.
 	 */
 	ELinkerStatus ConstructExportsReaders();
+#endif
+
+#if WITH_METADATA
+	/**
+	 * Serializes the depends map.
+	 */
+	ELinkerStatus SerializeMetaData();
 #endif
 
 	/**
@@ -1524,24 +1584,4 @@ public:
 	COREUOBJECT_API virtual FUObjectSerializeContext* GetSerializeContext() override;
 };
 
-// used by the EDL at boot time to coordinate loading with what is going on with the deferred registration stuff
-enum class ENotifyRegistrationType
-{
-	NRT_Class,
-	NRT_ClassCDO,
-	NRT_Struct,
-	NRT_Enum,
-	NRT_Package,
-	NRT_NoExportObject,
-};
-
-enum class ENotifyRegistrationPhase
-{
-	NRP_Added,
-	NRP_Started,
-	NRP_Finished,
-};
-
-COREUOBJECT_API void NotifyRegistrationEvent(const TCHAR* PackageName, const TCHAR* Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject *(*InRegister)() = nullptr, bool InbDynamic = false, UObject* FinishedObject = nullptr);
-COREUOBJECT_API void NotifyRegistrationComplete();
 COREUOBJECT_API bool IsEnforcePackageCompatibleVersionCheck();

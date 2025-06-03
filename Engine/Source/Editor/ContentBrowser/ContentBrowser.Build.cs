@@ -6,9 +6,7 @@ public class ContentBrowser : ModuleRules
 {
 	public ContentBrowser(ReadOnlyTargetRules Target) : base(Target)
 	{
-		PublicDefinitions.Add("UE_CONTENTBROWSER_NEW_STYLE=0");
-
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 
 		PrivateIncludePathModuleNames.AddRange(
 			new string[] {
@@ -22,6 +20,7 @@ public class ContentBrowser : ModuleRules
 				"AppFramework",
 				"Core",
 				"CoreUObject",
+				"Documentation",
 				"DeveloperSettings",
 				"ApplicationCore",
                 "InputCore",
@@ -46,7 +45,8 @@ public class ContentBrowser : ModuleRules
 				"ToolMenus",
 				"StatusBar",
 				"ToolWidgets",
-				"TelemetryUtils"
+				"TelemetryUtils",
+				"TypedElementFramework"
 			}
 		);
 

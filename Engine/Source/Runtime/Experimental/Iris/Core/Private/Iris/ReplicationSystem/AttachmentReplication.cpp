@@ -137,6 +137,34 @@ public:
 		ReliableQueue.CommitReplicationRecord(Record);
 	}
 
+	SIZE_T GetUnreliableCount() const
+	{
+		SIZE_T UnreliableCount = 0;
+
+		// Count all unreliable attachments in PreQueue and ReliableQueue
+		for (const TRefCountPtr<FNetBlob>& BlobRef : PreQueue)
+		{
+			const FNetBlob* Blob = BlobRef.GetReference();
+			UnreliableCount += Blob && !Blob->IsReliable() ? 1 : 0;
+		}
+	
+		UnreliableCount += ReliableQueue.GetUnreliableCount();
+
+		return UnreliableCount;
+	}
+
+	void DropUnreliable()
+	{
+		// Drop all unreliable from pre-queue
+		PreQueue.RemoveAll([](const TRefCountPtr<FNetBlob>& BlobRef)
+		{
+			const FNetBlob* Blob = BlobRef.GetReference();
+			return Blob == nullptr || !Blob->IsReliable();
+		});
+
+		ReliableQueue.DropUnreliable();
+	}
+
 private:
 	void PopulateQueueFromPreQueue()
 	{
@@ -201,7 +229,7 @@ bool FNetObjectAttachmentSendQueue::Enqueue(TArrayView<const TRefCountPtr<FNetBl
 		const SIZE_T TotalCountNeeded = UnreliableQueue.Count() + Attachments.Num();
 		if (TotalCountNeeded > MaxUnreliableCount)
 		{
-			UE_LOG(LogIris, Verbose, TEXT("Dropping old RPCs due to too many unreliable attachments: %u max: %u"), UnreliableQueue.Count(), MaxUnreliableCount);
+			UE_LOG(LogIris, Verbose, TEXT("Dropping old RPCs due to too many unreliable attachments: %" SIZE_T_FMT " max: %u"), UnreliableQueue.Count(), MaxUnreliableCount);
 			const SIZE_T PopCount = FPlatformMath::Min(TotalCountNeeded - MaxUnreliableCount, UnreliableQueue.Count());
 			UnreliableQueue.Pop(PopCount);
 		}
@@ -215,10 +243,31 @@ bool FNetObjectAttachmentSendQueue::Enqueue(TArrayView<const TRefCountPtr<FNetBl
 	return true;
 }
 
+SIZE_T FNetObjectAttachmentSendQueue::GetUnreliableCount() const
+{
+	SIZE_T UnreliableCount = 0;
+
+	UnreliableCount += UnreliableQueue.Count();
+	if (ReliableQueue)
+	{
+		UnreliableCount += ReliableQueue->GetUnreliableCount();
+	}
+
+	return UnreliableCount;
+}
+
 void FNetObjectAttachmentSendQueue::DropUnreliable(bool& bOutHasUnsent)
 {
 	UnreliableQueue.Empty();
-	bOutHasUnsent = (ReliableQueue != nullptr && ReliableQueue->HasUnsentBlobs());
+	if (ReliableQueue)
+	{
+		ReliableQueue->DropUnreliable();
+		bOutHasUnsent = ReliableQueue->HasUnsentBlobs();
+	}
+	else
+	{
+		bOutHasUnsent = false;
+	}
 }
 
 bool FNetObjectAttachmentSendQueue::HasUnsent() const
@@ -263,7 +312,7 @@ void FNetObjectAttachmentSendQueue::SetUnreliableQueueCapacity(uint32 QueueCapac
 	}
 
 	const SIZE_T DropCount = UnreliableCount - QueueCapacity;
-	UE_LOG(LogIris, Warning, TEXT("Dropping %u attachments due to change in unreliable queue capacity to %u"), DropCount, QueueCapacity);
+	UE_LOG(LogIris, Warning, TEXT("Dropping %" SIZE_T_FMT " attachments due to change in unreliable queue capacity to %u"), DropCount, QueueCapacity);
 	UnreliableQueue.Pop(DropCount);
 }
 
@@ -556,9 +605,20 @@ void FNetObjectAttachmentsWriter::DropAllAttachments(ENetObjectAttachmentType Ty
 	ObjectToQueue.Remove(ObjectIndex);
 }
 
+SIZE_T FNetObjectAttachmentsWriter::GetUnreliableAttachmentCount(ENetObjectAttachmentType Type, uint32 ObjectIndex) const
+{
+	const FNetObjectAttachmentSendQueue* Queue = GetQueue(Type, ObjectIndex);
+	if (Queue == nullptr)
+	{
+		return 0;
+	}
+
+	return Queue->GetUnreliableCount();
+}
+
 void FNetObjectAttachmentsWriter::DropUnreliableAttachments(ENetObjectAttachmentType Type, uint32 ObjectIndex, bool &bOutHasUnsentAttachments)
 {
-	FNetObjectAttachmentSendQueue* Queue = GetQueue(ENetObjectAttachmentType::Normal, ObjectIndex);
+	FNetObjectAttachmentSendQueue* Queue = GetQueue(Type, ObjectIndex);
 	if (Queue == nullptr)
 	{
 		bOutHasUnsentAttachments = false;
@@ -757,7 +817,7 @@ public:
 	{
 		const SIZE_T QueueCount = Queue.Count();
 		const SIZE_T DropCount = QueueCount - QueueCapacity;
-		UE_LOG(LogIris, Warning, TEXT("Dropping %u attachments to due to change in unreliable queue capacity to %u"), DropCount, QueueCapacity);
+		UE_LOG(LogIris, Warning, TEXT("Dropping %" SIZE_T_FMT " attachments to due to change in unreliable queue capacity to %u"), DropCount, QueueCapacity);
 		Queue.Pop(DropCount);
 	}
 

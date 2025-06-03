@@ -19,11 +19,11 @@ class UCurveLinearColorAtlas;
 class UFont;
 class UMaterial;
 class UMaterialExpression;
+class UMaterialExpressionExternalCodeBase;
 class URuntimeVirtualTexture;
 class ULandscapeGrassType;
 class UMaterialFunctionInterface;
 class UMaterialInterface;
-class FMaterialCachedHLSLTree;
 struct FStaticParameterSet;
 
 /** Stores information about a function that this material references, used to know when the material needs to be recompiled. */
@@ -180,6 +180,9 @@ struct FMaterialCachedExpressionEditorOnlyData
 
 	UPROPERTY()
 	TSet<FName> UserSceneTextureInputs;
+
+	UPROPERTY()
+	TArray<FName> ShaderTags;
 };
 
 USTRUCT()
@@ -197,16 +200,15 @@ struct FMaterialCachedExpressionData
 	void UpdateForLayerFunctions(const FMaterialCachedExpressionContext& Context, const FMaterialLayersFunctions& LayerFunctions);
 	void AnalyzeMaterial(UMaterial& Material);
 
-	ENGINE_API void UpdateForCachedHLSLTree(const FMaterialCachedHLSLTree& CachedTree, const FStaticParameterSet* StaticParameters, const UMaterialInterface* TargetMaterial);
 	void Validate(const UMaterialInterface& Material);
 
 	/** Adds a parameter. If this returns false, a parameter with identical name has already been added but it was set to a different value. */
-	bool AddParameter(const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& ParameterMeta, UObject*& OutReferencedTexture, UTextureCollection*& OutReferencedTextureCollection);
+	bool AddParameter(const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& ParameterMeta, UObject*& OutReferencedTexture, UTextureCollection*& OutReferencedTextureCollection, FText& OutErrorMessage);
 
-	bool AddParameter(const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& ParameterMeta, UObject*& OutReferencedTexture)
+	bool AddParameter(const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& ParameterMeta, UObject*& OutReferencedTexture, FText& OutErrorMessage)
 	{
 		UTextureCollection* UnusedReferencedTextureCollection = nullptr;
-		return AddParameter(ParameterInfo, ParameterMeta, OutReferencedTexture, UnusedReferencedTextureCollection);
+		return AddParameter(ParameterInfo, ParameterMeta, OutReferencedTexture, UnusedReferencedTextureCollection, OutErrorMessage);
 	}
 #endif // WITH_EDITOR
 
@@ -257,6 +259,9 @@ struct FMaterialCachedExpressionData
 
 	/** Returns an array of the guids of parameter collections used. */
 	void AppendReferencedParameterCollectionIdsTo(TArray<FGuid>& OutIds) const;
+
+	/** Returns a hash over all external code references from this cache. */
+	void GetExternalCodeReferencesHash(FSHAHash& OutHash) const;
 
 	bool IsPropertyConnected(EMaterialProperty Property) const
 	{
@@ -324,6 +329,10 @@ struct FMaterialCachedExpressionData
 	UPROPERTY()
 	TArray<TObjectPtr<UTextureCollection>> ReferencedTextureCollections;
 
+	/** Array of all material expression classes that contain external code declarations. */
+	UPROPERTY()
+	TArray<TObjectPtr<UClass>> ReferencedExternalCodeExpressionClasses;
+
 	/** Array of all functions this material depends on. */
 	UPROPERTY()
 	TArray<FMaterialFunctionInfo> FunctionInfos;
@@ -358,6 +367,12 @@ struct FMaterialCachedExpressionData
 	uint32 bHasFirstPersonOutput : 1;
 
 	UPROPERTY()
+	uint32 bHasMaterialCacheOutput : 1;
+
+	UPROPERTY()
+	uint32 bMaterialCacheHasNonUVDerivedExpression : 1;
+
+	UPROPERTY()
 	uint32 bHasSceneColor : 1;
 
 	UPROPERTY()
@@ -376,6 +391,9 @@ struct FMaterialCachedExpressionData
 	uint32 bHasMeshPaintTexture : 1;
 
 	UPROPERTY()
+	uint32 bHasWorldPosition : 1;
+
+	UPROPERTY()
 	uint32 PropertyConnectedBitmask_DEPRECATED = 0;
 
 	/** Each bit corresponds to EMaterialProperty connection status. */
@@ -384,7 +402,7 @@ struct FMaterialCachedExpressionData
 
 #if WITH_EDITOR
 	/** Array of errors reporting a parameter being set multiple times to distinct values. */
-	TArray<TPair<TObjectPtr<class UMaterialExpression>, FName>> DuplicateParameterErrors;
+	TArray<TPair<TObjectPtr<class UMaterialExpression>, FString>> DuplicateParameterErrors;
 #endif
 };
 

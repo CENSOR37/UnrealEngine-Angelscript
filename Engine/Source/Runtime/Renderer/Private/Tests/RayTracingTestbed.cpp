@@ -73,7 +73,7 @@ bool RunRayTracingTestbed_RenderThread(const FString& Parameters)
 			FVector3f(-1, -1, 0),
 		};
 
-		VertexBuffer = UE::RHIResourceUtils::CreateVertexBufferFromArray(RHICmdList, TEXT("RayTracingTestbedVB"), EBufferUsageFlags::Static, MakeConstArrayView(PositionData));
+		VertexBuffer = UE::RHIResourceUtils::CreateVertexBufferFromArray(RHICmdList, TEXT("RayTracingTestbedVB"), EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource, MakeConstArrayView(PositionData));
 	}
 
 	FBufferRHIRef IndexBuffer;
@@ -84,7 +84,7 @@ bool RunRayTracingTestbed_RenderThread(const FString& Parameters)
 			0, 1, 2
 		};
 
-		IndexBuffer = UE::RHIResourceUtils::CreateIndexBufferFromArray(RHICmdList, TEXT("RayTracingTestbedIB"), EBufferUsageFlags::Static, MakeConstArrayView(IndexData));
+		IndexBuffer = UE::RHIResourceUtils::CreateIndexBufferFromArray(RHICmdList, TEXT("RayTracingTestbedIB"), EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource, MakeConstArrayView(IndexData));
 	}
 
 	static constexpr uint32 NumRays = 4;
@@ -121,13 +121,12 @@ bool RunRayTracingTestbed_RenderThread(const FString& Parameters)
 	FUnorderedAccessViewRHIRef OcclusionResultBufferView;
 
 	{
-		FRHIResourceCreateInfo CreateInfo(TEXT("OcclusionResultBuffer"));
-		OcclusionResultBuffer = RHICmdList.CreateBuffer(sizeof(uint32) * NumRays, 
-			BUF_Static | BUF_UnorderedAccess | BUF_StructuredBuffer, 
-			sizeof(uint32), 
-			ERHIAccess::UAVMask, 
-			CreateInfo
-		);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateStructured<uint32>(TEXT("OcclusionResultBuffer"), NumRays)
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::UnorderedAccess)
+			.SetInitialState(ERHIAccess::UAVMask);
+
+		OcclusionResultBuffer = RHICmdList.CreateBuffer(CreateDesc);
 		OcclusionResultBufferView = RHICmdList.CreateUnorderedAccessView(OcclusionResultBuffer, 
 			FRHIViewDesc::CreateBufferUAV()
 			.SetType(FRHIViewDesc::EBufferType::Structured)
@@ -140,13 +139,12 @@ bool RunRayTracingTestbed_RenderThread(const FString& Parameters)
 	FUnorderedAccessViewRHIRef IntersectionResultBufferView;
 
 	{
-		FRHIResourceCreateInfo CreateInfo(TEXT("IntersectionResultBuffer"));
-		IntersectionResultBuffer = RHICmdList.CreateBuffer(sizeof(FBasicRayTracingIntersectionResult) * NumRays, 
-			BUF_Static | BUF_UnorderedAccess | BUF_StructuredBuffer, 
-			sizeof(FBasicRayTracingIntersectionResult), 
-			ERHIAccess::UAVMask, 
-			CreateInfo
-		);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateStructured<FBasicRayTracingIntersectionResult>(TEXT("IntersectionResultBuffer"), NumRays)
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::UnorderedAccess)
+			.SetInitialState(ERHIAccess::UAVMask);
+
+		IntersectionResultBuffer = RHICmdList.CreateBuffer(CreateDesc);
 		IntersectionResultBufferView = RHICmdList.CreateUnorderedAccessView(IntersectionResultBuffer, 
 			FRHIViewDesc::CreateBufferUAV()
 			.SetType(FRHIViewDesc::EBufferType::Structured)
@@ -177,16 +175,15 @@ bool RunRayTracingTestbed_RenderThread(const FString& Parameters)
 	Instances[0].Transforms = MakeArrayView(&FMatrix::Identity, 1);
 	Instances[0].InstanceContributionToHitGroupIndex = 0;
 
-	const FRayTracingSceneInitializationData RayTracingSceneInitializationData = BuildRayTracingSceneInitializationData(Instances);
-	const ERayTracingAccelerationStructureFlags SceneBuildFlags = ERayTracingAccelerationStructureFlags::FastTrace;
+	FRayTracingInstanceBufferBuilder RayTracingInstanceBufferBuilder;
+	RayTracingInstanceBufferBuilder.Init(Instances, FVector::ZeroVector);
 
 	FRayTracingSceneRHIRef RayTracingSceneRHI;
 	{
 		FRayTracingSceneInitializer Initializer;
 		Initializer.DebugName = FName(TEXT("FRayTracingScene"));
-		Initializer.MaxNumInstances = RayTracingSceneInitializationData.NumNativeGPUSceneInstances + RayTracingSceneInitializationData.NumNativeCPUInstances;
-		Initializer.NumTotalSegments = RayTracingSceneInitializationData.TotalNumSegments;
-		Initializer.BuildFlags = SceneBuildFlags;
+		Initializer.MaxNumInstances = RayTracingInstanceBufferBuilder.GetMaxNumInstances();
+		Initializer.BuildFlags = ERayTracingAccelerationStructureFlags::FastTrace;
 
 		RayTracingSceneRHI = RHICreateRayTracingScene(MoveTemp(Initializer));
 	}
@@ -194,93 +191,32 @@ bool RunRayTracingTestbed_RenderThread(const FString& Parameters)
 	const FRayTracingSceneInitializer& SceneInitializer = RayTracingSceneRHI->GetInitializer();
 
 	FRayTracingAccelerationStructureSize SceneSizeInfo = RHICalcRayTracingSceneSize(SceneInitializer);
-	FRHIResourceCreateInfo SceneBufferCreateInfo(TEXT("RayTracingTestBedSceneBuffer"));
-	FBufferRHIRef SceneBuffer = RHICmdList.CreateBuffer(
-		uint32(SceneSizeInfo.ResultSize),
-		BUF_AccelerationStructure, 0 /*Stride*/, ERHIAccess::BVHWrite,
-		SceneBufferCreateInfo);
 
-	FRHIResourceCreateInfo ScratchBufferCreateInfo(TEXT("RayTracingTestBedScratchBuffer"));
-	FBufferRHIRef ScratchBuffer = RHICmdList.CreateBuffer(
-		uint32(SceneSizeInfo.BuildScratchSize),
-		BUF_UnorderedAccess, GRHIRayTracingScratchBufferAlignment, ERHIAccess::UAVCompute,
-		ScratchBufferCreateInfo);
+	const FRHIBufferCreateDesc SceneBufferCreateDesc =
+		FRHIBufferCreateDesc::Create(TEXT("RayTracingTestBedSceneBuffer"), uint32(SceneSizeInfo.ResultSize), 0, EBufferUsageFlags::AccelerationStructure)
+		.SetInitialState(ERHIAccess::BVHWrite);
+	FBufferRHIRef SceneBuffer = RHICmdList.CreateBuffer(SceneBufferCreateDesc);
+
+	const FRHIBufferCreateDesc ScratchBufferCreateDesc =
+		FRHIBufferCreateDesc::Create(TEXT("RayTracingTestBedScratchBuffer"), uint32(SceneSizeInfo.BuildScratchSize), GRHIRayTracingScratchBufferAlignment, EBufferUsageFlags::UnorderedAccess)
+		.SetInitialState(ERHIAccess::UAVCompute);
+	FBufferRHIRef ScratchBuffer = RHICmdList.CreateBuffer(ScratchBufferCreateDesc);
 
 	FRWBufferStructured InstanceBuffer;
 	InstanceBuffer.Initialize(RHICmdList, TEXT("RayTracingTestBedInstanceBuffer"), GRHIRayTracingInstanceDescriptorSize, SceneInitializer.MaxNumInstances);
 
-	FByteAddressBuffer AccelerationStructureAddressesBuffer;
-	AccelerationStructureAddressesBuffer.Initialize(RHICmdList, TEXT("RayTracingTestBedAccelerationStructureAddressesBuffer"), sizeof(FRayTracingAccelerationStructureAddress), BUF_Volatile | BUF_MultiGPUAllocate);
+	RayTracingInstanceBufferBuilder.FillRayTracingInstanceUploadBuffer(RHICmdList);
+	RayTracingInstanceBufferBuilder.FillAccelerationStructureAddressesBuffer(RHICmdList);
 
-	const uint32 InstanceUploadBufferSize = SceneInitializer.MaxNumInstances * sizeof(FRayTracingInstanceDescriptorInput);
-	FBufferRHIRef InstanceUploadBuffer;
-	FShaderResourceViewRHIRef InstanceUploadSRV;
-	{
-		FRHIResourceCreateInfo CreateInfo(TEXT("RayTracingTestBedInstanceUploadBuffer"));
-		InstanceUploadBuffer = RHICmdList.CreateStructuredBuffer(sizeof(FRayTracingInstanceDescriptorInput), InstanceUploadBufferSize, BUF_ShaderResource | BUF_Volatile, CreateInfo);
-		InstanceUploadSRV = RHICmdList.CreateShaderResourceView(InstanceUploadBuffer);
-	}
-
-	const uint32 TransformUploadBufferSize = RayTracingSceneInitializationData.NumNativeCPUInstances * 3 * sizeof(FVector4f);
-	FBufferRHIRef TransformUploadBuffer;
-	FShaderResourceViewRHIRef TransformUploadSRV;
-	{
-		FRHIResourceCreateInfo CreateInfo(TEXT("RayTracingTestBedInstanceUploadBuffer"));
-		TransformUploadBuffer = RHICmdList.CreateStructuredBuffer(sizeof(FVector4f), TransformUploadBufferSize, BUF_ShaderResource | BUF_Volatile, CreateInfo);
-		TransformUploadSRV = RHICmdList.CreateShaderResourceView(TransformUploadBuffer);
-	}
-
-	{
-		FRayTracingInstanceDescriptorInput* InstanceUploadData = (FRayTracingInstanceDescriptorInput*)RHICmdList.LockBuffer(InstanceUploadBuffer, 0, InstanceUploadBufferSize, RLM_WriteOnly);
-		FVector4f* TransformUploadData = (FVector4f*)RHICmdList.LockBuffer(TransformUploadBuffer, 0, TransformUploadBufferSize, RLM_WriteOnly);
-		FillRayTracingInstanceUploadBuffer(
-			RayTracingSceneRHI,
-			FVector::ZeroVector,
-			Instances,
-			RayTracingSceneInitializationData.InstanceGeometryIndices,
-			RayTracingSceneInitializationData.BaseUploadBufferOffsets,
-			RayTracingSceneInitializationData.BaseInstancePrefixSum,
-			RayTracingSceneInitializationData.NumNativeGPUSceneInstances,
-			RayTracingSceneInitializationData.NumNativeCPUInstances,
-			MakeArrayView(InstanceUploadData, SceneInitializer.MaxNumInstances),
-			MakeArrayView(TransformUploadData, RayTracingSceneInitializationData.NumNativeCPUInstances * 3));
-		RHICmdList.UnlockBuffer(TransformUploadBuffer);
-		RHICmdList.UnlockBuffer(InstanceUploadBuffer);
-	}
-
-	for (uint32 GPUIndex : RHICmdList.GetGPUMask())
-	{
-		FRayTracingAccelerationStructureAddress* AddressesPtr = (FRayTracingAccelerationStructureAddress*)RHICmdList.LockBufferMGPU(
-			AccelerationStructureAddressesBuffer.Buffer,
-			GPUIndex,
-			0,
-			RayTracingSceneInitializationData.ReferencedGeometries.Num() * sizeof(FRayTracingAccelerationStructureAddress), RLM_WriteOnly);
-
-		const TArrayView<FRHIRayTracingGeometry*> ReferencedGeometries = RHICmdList.AllocArray(MakeConstArrayView(RayTracingSceneInitializationData.ReferencedGeometries));
-
-		RHICmdList.EnqueueLambda([AddressesPtr, ReferencedGeometries, GPUIndex](FRHICommandListBase&)
-		{
-			for (int32 GeometryIndex = 0; GeometryIndex < ReferencedGeometries.Num(); ++GeometryIndex)
-			{
-				AddressesPtr[GeometryIndex] = ReferencedGeometries[GeometryIndex]->GetAccelerationStructureAddress(GPUIndex);
-			}
-		});
-
-		RHICmdList.UnlockBufferMGPU(AccelerationStructureAddressesBuffer.Buffer, GPUIndex);
-	}
-
-	BuildRayTracingInstanceBuffer(
+	RayTracingInstanceBufferBuilder.BuildRayTracingInstanceBuffer(
 		RHICmdList,
 		nullptr,
-		FDFVector3{},
+		nullptr,
 		InstanceBuffer.UAV,
-		InstanceUploadSRV,
-		AccelerationStructureAddressesBuffer.SRV,
-		TransformUploadSRV,
-		RayTracingSceneInitializationData.NumNativeGPUSceneInstances,
-		RayTracingSceneInitializationData.NumNativeCPUInstances,
+		SceneInitializer.MaxNumInstances,
+		/*bCompactOutput*/ false,
 		nullptr,
-		nullptr,
+		0,
 		nullptr);
 
 	RHICmdList.BindAccelerationStructureMemory(RayTracingSceneRHI, SceneBuffer, 0);
@@ -296,9 +232,10 @@ bool RunRayTracingTestbed_RenderThread(const FString& Parameters)
 	BuildParams.ScratchBufferOffset = 0;
 	BuildParams.InstanceBuffer = InstanceBuffer.Buffer;
 	BuildParams.InstanceBufferOffset = 0;
-	BuildParams.ReferencedGeometries = RayTracingSceneInitializationData.ReferencedGeometries;
-	BuildParams.PerInstanceGeometries = RayTracingSceneInitializationData.PerInstanceGeometries;
-	BuildParams.NumInstances = RayTracingSceneInitializationData.NumNativeGPUSceneInstances + RayTracingSceneInitializationData.NumNativeCPUInstances;
+	BuildParams.ReferencedGeometries = RayTracingInstanceBufferBuilder.GetReferencedGeometries();
+	BuildParams.NumInstances = RayTracingInstanceBufferBuilder.GetMaxNumInstances();
+
+	RHICmdList.Transition(FRHITransitionInfo(InstanceBuffer.Buffer, ERHIAccess::UAVMask, ERHIAccess::SRVCompute));
 
 	RHICmdList.BuildAccelerationStructure(BuildParams);
 

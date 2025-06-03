@@ -7,10 +7,12 @@
 #include "VerseVM/Inline/VVMValueObjectInline.h"
 #include "VerseVM/VVMCell.h"
 #include "VerseVM/VVMClass.h"
+#include "VerseVM/VVMDebugger.h"
 #include "VerseVM/VVMGlobalProgram.h"
 #include "VerseVM/VVMGlobalTrivialEmergentTypePtr.h"
 #include "VerseVM/VVMNativeFunction.h"
 #include "VerseVM/VVMReturnSlot.h"
+#include "VerseVM/VVMTaskNativeHook.h"
 #include "VerseVM/VVMTree.h"
 #include "VerseVM/VVMValueObject.h"
 #include "VerseVM/VVMWriteBarrier.h"
@@ -45,7 +47,12 @@ struct VTask : VValueObject
 	EPhase Phase{EPhase::Active};
 
 	// To be run on resume or unwind. May point back to the resumer.
-	TFunction<void(FAccessContext, VTask*)> NativeDefer;
+	TWriteBarrier<VTaskNativeHook> NativeDefer;
+
+	// Currently tracked suspended native Await() calls.
+	// Invoked in FIFO order when this task completes.
+	TWriteBarrier<VTaskNativeHook> NativeAwaitsHead;
+	TWriteBarrier<VTaskNativeHook> NativeAwaitsTail;
 
 	// Where execution should continue when resuming.
 	FOp* ResumePC{nullptr};
@@ -72,11 +79,20 @@ struct VTask : VValueObject
 	static VTask& New(FAllocationContext Context, FOp* YieldPC, VFrame* YieldFrame, VTask* YieldTask, VTask* Parent)
 	{
 		VEmergentType& TaskEmergentType = *EmergentType;
-		return *new (AllocateCell(Context, TaskEmergentType)) VTask(Context, TaskEmergentType, YieldPC, YieldFrame, YieldTask, Parent);
+		uint64 NumIndexedFields = TaskEmergentType.Shape->NumIndexedFields;
+		VTask& Result = *new (AllocateCell(Context, StaticCppClassInfo, NumIndexedFields)) VTask(Context, TaskEmergentType, YieldPC, YieldFrame, YieldTask, Parent);
+		if (FDebugger* Debugger = GetDebugger())
+		{
+			Debugger->AddTask(Context, Result);
+		}
+		return Result;
 	}
 
-	COREUOBJECT_API void ResumeInTransaction(FRunningContext Context, VValue ResumeArgument);
-	COREUOBJECT_API void UnwindInTransaction(FRunningContext Context);
+	COREUOBJECT_API FOpResult::EKind Resume(FRunningContext Context, VValue ResumeArgument);
+	COREUOBJECT_API FOpResult::EKind Unwind(FRunningContext Context);
+
+	bool Active() const { return Phase < EPhase::CancelStarted && !Result; }
+	bool Completed() const { return !!Result; }
 
 	COREUOBJECT_API static FOpResult ActiveImpl(FRunningContext Context, VValue Scope, VNativeFunction::Args Arguments);
 	COREUOBJECT_API static FOpResult CompletedImpl(FRunningContext Context, VValue Scope, VNativeFunction::Args Arguments);
@@ -135,7 +151,56 @@ struct VTask : VValueObject
 		NextTask.Reset();
 	}
 
+	template <
+		typename FunctorType
+			UE_REQUIRES(
+				!TIsTFunction<std::decay_t<FunctorType>>::Value && std::is_invocable_r_v<void, std::decay_t<FunctorType>, FAccessContext, VTask*>)>
+	void Defer(FAllocationContext Context, FunctorType&& Func)
+	{
+		// This function expects to be run in the open
+		V_DIE_IF(AutoRTFM::IsClosed());
+		V_DIE_IF(NativeDefer);
+
+		NativeDefer.Set(Context, VTaskNativeHook::New(Context, Func));
+	}
+
+	void ClearDefer()
+	{
+		NativeDefer.Reset();
+	}
+
+	template <
+		typename FunctorType
+			UE_REQUIRES(
+				!TIsTFunction<std::decay_t<FunctorType>>::Value && std::is_invocable_r_v<void, std::decay_t<FunctorType>, FAccessContext, VTask*>)>
+	void Await(FRunningContext Context, FunctorType&& Func)
+	{
+		Await(Context, VTaskNativeHook::New(Context, Func));
+	}
+
+	COREUOBJECT_API void ExecNativeDefer(FAccessContext Context);
+	COREUOBJECT_API void ExecNativeAwaits(FAccessContext Context);
+
+	struct FCallerSpec
+	{
+		FOp* PC;
+		VFrame* Frame;
+		VRestValue* ReturnSlot;
+	};
+	COREUOBJECT_API static FCallerSpec MakeFrameForSpawn(FAllocationContext Context);
+
+	COREUOBJECT_API static void InitializeGlobals(FAllocationContext Context);
+
+	static void SerializeLayout(FAllocationContext Context, VTask*& This, FStructuredArchiveVisitor& Visitor);
+	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
+
 private:
+	enum class EEndTaskProcedureRegister : uint32
+	{
+		TaskResult = FRegisterIndex::PARAMETER_START,
+		__MAX
+	};
+
 	VTask(FAllocationContext Context, VEmergentType& TaskEmergentType, FOp* YieldPC, VFrame* YieldFrame, VTask* YieldTask, VTask* Parent)
 		: VValueObject(Context, TaskEmergentType)
 		, TIntrusiveTree(Context, Parent)
@@ -145,6 +210,8 @@ private:
 		, YieldTask(Context, YieldTask)
 	{
 	}
+
+	COREUOBJECT_API void Await(FAccessContext Context, VTaskNativeHook& Hook);
 };
 
 // A counting semaphore with room for a single waiting task. Used for structured concurrency.

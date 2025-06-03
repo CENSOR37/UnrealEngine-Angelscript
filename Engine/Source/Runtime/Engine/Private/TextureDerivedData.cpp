@@ -22,6 +22,7 @@
 #include "VT/VirtualTextureBuiltData.h"
 #include "Misc/ConfigCacheIni.h"
 #include "RenderingThread.h"
+#include "Interfaces/ITextureFormat.h"
 
 #if WITH_EDITOR
 
@@ -36,7 +37,6 @@
 #include "ImageUtils.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
-#include "Interfaces/ITextureFormat.h"
 #include "ProfilingDebugging/CookStats.h"
 #include "UObject/ArchiveCookContext.h"
 #include "VT/LightmapVirtualTexture.h"
@@ -695,7 +695,7 @@ static void GetBuiltTextureSizeBytesEstimate(
 
 		int32 LODBias = 0;
 		FEncodedTextureExtendedData ExtendedData = TextureFormat->GetExtendedDataForTexture(TextureDescription, LODBias);
-		if ( ExtendedData.MipSizesInBytes.Num() > 0 )
+		if ( ExtendedData.bIsTiled )
 		{
 			// ExtendedData is only valid for platform/tiled images
 		
@@ -727,16 +727,15 @@ static void GetBuiltTextureSizeBytesEstimate(
 //	OutSettings must be otherwise fully set up
 static void ModifyMaxTextureResolutionBuildSettingsForPlatformLimit(
 	const UTexture& Texture, 
-	const ITargetPlatform* TargetPlatform,
-	
+	const ITargetPlatform* TargetPlatform,	
 	const ITextureFormat* TextureFormat,
-
 	FTextureBuildSettings& OutSettings)
 {
 	check( ! OutSettings.bVirtualStreamable );
 	check( OutSettings.TextureFormatName != NAME_None );
 	
-	if (!Texture.Source.IsValid())
+	if (!Texture.Source.IsValid() ||
+		OutSettings.BaseTextureFormat == nullptr) // can happen with missing format dlls.
 	{
 		// Nothing to do - texture can't be built.
 		return;
@@ -933,7 +932,8 @@ static void FinalizeBuildSettingsForLayer(
 	// Can be null with first finalize (at the end of GetTextureBuildSettings)
 	if (TextureFormat)
 	{
-		bSupportsEncodeSpeed = TextureFormat->SupportsEncodeSpeed(OutSettings.TextureFormatName);
+		bSupportsEncodeSpeed = TextureFormat->SupportsEncodeSpeed(OutSettings.TextureFormatName, TargetPlatform->GetTargetPlatformSettings());
+
 		const FChildTextureFormat* ChildTextureFormat = TextureFormat->GetChildFormat();
 
 		if (ChildTextureFormat)
@@ -976,7 +976,8 @@ static void FinalizeBuildSettingsForLayer(
 			OutSettings.TilerEvenIfNotSharedLinear = ChildTextureFormat->GetTiler();
 		}
 
-		if (FResolvedTextureEncodingSettings::Get().Project.bSharedLinearTextureEncoding)
+		if (FResolvedTextureEncodingSettings::Get().Project.bSharedLinearTextureEncoding &&
+			!OutSettings.bCPUAccessible) // CPU textures are not tiled.
 		{
 			//
 			// We want to separate out textures involved in shared linear encoding in order to facilitate
@@ -990,10 +991,12 @@ static void FinalizeBuildSettingsForLayer(
 
 			// Shared linear encoding can only work if the base texture format does not expect to
 			// do the tiling itself (SupportsTiling == false).
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			if (ChildTextureFormat && OutSettings.BaseTextureFormat->SupportsTiling() == false)
 			{
 				OutSettings.Tiler = ChildTextureFormat->GetTiler();
 			}
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 	}
 
@@ -1045,8 +1048,9 @@ static void FinalizeBuildSettingsForLayer(
 		}
 	}
 	
-	// this is called once first with NAME_None and then called again after Name is set up
-	if ( ! OutSettings.bVirtualStreamable && ! OutSettings.TextureFormatName.IsNone() )
+	// this is called once first with NAME_None and then called again after Name is set up. TextureFormat might also
+	// be null due to incorrect SDK configuration.
+	if ( ! OutSettings.bVirtualStreamable && TextureFormat )
 	{
 		check( LayerIndex == 0 );
 		ModifyMaxTextureResolutionBuildSettingsForPlatformLimit(Texture,TargetPlatform,TextureFormat,OutSettings);
@@ -1334,6 +1338,18 @@ static void GetTextureBuildSettings(
 
 	// do remap here before we send to TBW's which may not have access to config :
 	OutBuildSettings.OodleTextureSdkVersion = ConditionalRemapOodleTextureSdkVersion(Texture.OodleTextureSdkVersion,&TargetPlatform);
+
+	// figure out the default astcenc version for the platform. Leave as NAME_None
+	// if not specified
+	{
+		const FString& SectionName = FDataDrivenPlatformInfoRegistry::GetPlatformInfo(TargetPlatform.IniPlatformName()).TargetSettingsIniSectionName;
+		FString ASTCVersion;
+		if (TargetPlatform.GetConfigSystem()->GetString(*SectionName, TEXT("ASTCVersion"), ASTCVersion, GEngineIni) &&
+			ASTCVersion.Len())
+		{
+			OutBuildSettings.AstcEncVersion = FName(ASTCVersion);
+		}
+	}
 
 	// if LossyCompressionAmount is Default, inherit from LODGroup :
 	if ( Texture.LossyCompressionAmount == TLCA_Default )
@@ -1773,7 +1789,7 @@ void FTexturePlatformData::Cache(
 		Flags |= ETextureCacheFlags::ForVirtualTextureStreamingBuild;
 	}
 
-	if (bAsync && !bForceRebuild)
+	if (bAsync)
 	{
 		FQueuedThreadPool*  TextureThreadPool = FTextureCompilingManager::Get().GetThreadPool();
 		EQueuedWorkPriority BasePriority      = FTextureCompilingManager::Get().GetBasePriority(&InTexture);
@@ -2006,7 +2022,7 @@ static bool LoadDerivedStreamingVTChunks(const TArray<FVirtualTextureDataChunk>&
 		if (!Chunk.DerivedDataKey.IsEmpty() && !Chunk.BulkData.IsBulkDataLoaded())
 		{
 			FCacheGetValueRequest& Request = Requests.AddDefaulted_GetRef();
-			Request.Name = FSharedString(WriteToString<256>(DebugContext, TEXT(" [Chunk ]"), ChunkIndex, TEXT("]")));
+			Request.Name = FSharedString(WriteToString<256>(DebugContext, TEXT(" [Chunk "), ChunkIndex, TEXT("]")));
 			Request.Key = ConvertLegacyCacheKey(Chunk.DerivedDataKey);
 			Request.UserData = ChunkIndex;
 		}
@@ -2581,33 +2597,8 @@ int32 FTexturePlatformData::GetNumNonStreamingMips(bool bIsStreamingPossible) co
 	}
 	else
 	{
-		int32 MipCount = Mips.Num();
-		int32 NumNonStreamingMips = 1;
 		// MipCount >= 2 and bIsStreamingPossible
-
-		// Take in to account the min resident limit.
-		NumNonStreamingMips = FMath::Max(NumNonStreamingMips, (int32)GetNumMipsInTail());
-		NumNonStreamingMips = FMath::Max(NumNonStreamingMips, UTexture2D::GetStaticMinTextureResidentMipCount());
-		NumNonStreamingMips = FMath::Min(NumNonStreamingMips, MipCount);
-
-		if ( RequiresBlock4Alignment(PixelFormat) )
-		{
-			// ensure the top non-streamed mip (and all streamed mips) size is >= BlockSize (and a multiple of block size!)
-			
-			// note: this is not right for non pow 2; NeverStream should set !bIsStreamingPossible in that case
-			if ( FMath::IsPowerOfTwo(Mips[0].SizeX) && FMath::IsPowerOfTwo(Mips[0].SizeY) )
-			{
-				NumNonStreamingMips = FMath::Max<int32>(NumNonStreamingMips, MipCount - FPlatformMath::FloorLog2(Mips[0].SizeX / 4));
-				NumNonStreamingMips = FMath::Max<int32>(NumNonStreamingMips, MipCount - FPlatformMath::FloorLog2(Mips[0].SizeY / 4));
-			}
-			else
-			{
-				// should have !bIsStreamingPossible, so we should not hit this branch, but it's not reliable
-				NumNonStreamingMips = MipCount;
-			}
-		}
-
-		return NumNonStreamingMips;
+		return GetNumNonStreamingMipsDirect(Mips.Num(), Mips[0].SizeX, Mips[0].SizeY, PixelFormat, GetNumMipsInTail(), UTexture2D::GetStaticMinTextureResidentMipCount());
 	}
 }
 
@@ -2889,6 +2880,24 @@ static void SerializePlatformData(
 		{
 			FirstMipToSerialize = FMath::Clamp(FirstMipToSerialize, 0, FMath::Max((int32)PlatformData->VTData->GetNumMips() - 1, 0));
 		}
+
+		// We can't reliably strip the mip tail on non-pow2 textures after tiling on all platforms, so this gets ignored for nonpow2
+		// at runtime. Warn here to catch it earlier.
+		ETextureMipLoadOptions MipLoadOptions = Ar.CookingTarget()->GetTextureLODSettings().GetMipLoadOptions(Texture);
+		if (MipLoadOptions == ETextureMipLoadOptions::OnlyFirstMip)
+		{
+			// This property only applies to physical 2d textures and there's no point in warning if there's only 1 mip.
+			if (!bIsVirtual && Texture->GetTextureClass() == ETextureClass::TwoD && NumMips > 1)
+			{
+				if (!FMath::IsPowerOfTwo(PlatformData->Mips[FirstMipToSerialize].SizeX) ||
+					!FMath::IsPowerOfTwo(PlatformData->Mips[FirstMipToSerialize].SizeY))
+				{
+					// If you are here because you're trying to LODBias a texture with no mips and using this as a workaround,
+					// look at the Downscale setting.
+					UE_LOG(LogTexture, Warning, TEXT("MipLoadOption OnlyFirstMip can't be applied to non pow2 textures, see Downscale option if this is being used as a workaround for LODBias on NoMipMaps. Texture: %s"), *Texture->GetName());
+				}
+			}
+		}
 	}
 #endif // #if WITH_EDITORONLY_DATA
 
@@ -3057,9 +3066,19 @@ static void SerializePlatformData(
 
 		// Serialize PackedData, OptData
 		Ar << PlatformData->PackedData;
-		if (PlatformData->GetHasOptData())
+
+		// The OptData describes the cooked mips; if !bSerializeMipData then clear it,
+		// as it's describing data we aren't serializing.
+		if (bSerializeMipData)
 		{
-			Ar << PlatformData->OptData;
+			if (PlatformData->GetHasOptData())
+			{
+				Ar << PlatformData->OptData;
+			}
+		}
+		else if (Ar.IsLoading()) // !bSerializeMipData and loading - make sure to clear opt data
+		{
+			PlatformData->SetOptData(FOptTexturePlatformData{});
 		}
 
 		// Serialize PixelFormat
@@ -3188,9 +3207,18 @@ static void SerializePlatformData(
 		Ar << PixelFormatString;
 	}
 
-	if (PlatformData->GetHasOptData())
+	// The OptData describes the cooked mips; if !bSerializeMipData then clear it,
+	// as it's describing data we aren't serializing.
+	if (bSerializeMipData)
 	{
-		Ar << PlatformData->OptData;
+		if (PlatformData->GetHasOptData())
+		{
+			Ar << PlatformData->OptData;
+		}
+	}
+	else if (Ar.IsLoading()) // !bSerializeMipData and loading - make sure to clear opt data
+	{
+		PlatformData->SetOptData(FOptTexturePlatformData{});
 	}
 
 	if (PlatformData->GetHasCpuCopy())
@@ -3521,7 +3549,7 @@ bool UTexture::CanBuildPlatformData(const ITargetPlatformSettings * TargetPlatfo
 	return true;
 }
 
-void UTexture::CachePlatformData(bool bAsyncCache, bool bAllowAsyncBuild, bool bAllowAsyncLoading, ITextureCompressorModule* Compressor)
+void UTexture::CachePlatformData(bool bAsyncCache, bool bAllowAsyncBuild, bool bAllowAsyncLoading, ITextureCompressorModule* Compressor, bool bForceRebuild)
 {
 	//
 	// NOTE this can be called off the main thread via FAsyncEncode<> for shadow/light maps!
@@ -3541,7 +3569,8 @@ void UTexture::CachePlatformData(bool bAsyncCache, bool bAllowAsyncBuild, bool b
 			ETextureCacheFlags CacheFlags =
 				(bAsyncCache ? ETextureCacheFlags::Async : ETextureCacheFlags::None) |
 				(bAllowAsyncBuild? ETextureCacheFlags::AllowAsyncBuild : ETextureCacheFlags::None) |
-				(bAllowAsyncLoading? ETextureCacheFlags::AllowAsyncLoading : ETextureCacheFlags::None);
+				(bAllowAsyncLoading? ETextureCacheFlags::AllowAsyncLoading : ETextureCacheFlags::None) |
+				(bForceRebuild ? ETextureCacheFlags::ForceRebuild : ETextureCacheFlags::None);
 
 			ETextureEncodeSpeed EncodeSpeed = GetDesiredEncodeSpeed();
 
@@ -3620,7 +3649,7 @@ void UTexture::CachePlatformData(bool bAsyncCache, bool bAllowAsyncBuild, bool b
 
 			// The only time we don't cache is if we a) have existing data and b) it matches what we want.
 			bPerformCache = true;
-			if (PlatformDataLink != nullptr)
+			if (PlatformDataLink != nullptr && !EnumHasAnyFlags(CacheFlags, ETextureCacheFlags::ForceRebuild))
 			{
 				bPerformCache = false;
 
@@ -3714,21 +3743,6 @@ void UTexture::CachePlatformData(bool bAsyncCache, bool bAllowAsyncBuild, bool b
 void UTexture::BeginCachePlatformData()
 {
 	CachePlatformData(true, true, true);
-
-#if 0 // don't cache in post load, this increases our peak memory usage, instead cache just before we save the package
-	// enable caching in postload for derived data cache commandlet and cook by the book
-	ITargetPlatformManagerModule* TPM = GetTargetPlatformManager();
-	if (TPM && (TPM->RestrictFormatsToRuntimeOnly() == false))
-	{
-		ITargetPlatformManagerModule* TPM = GetTargetPlatformManager();
-		TArray<ITargetPlatform*> Platforms = TPM->GetActiveTargetPlatforms();
-		// Cache for all the shader formats that the cooking target requires
-		for (int32 FormatIndex = 0; FormatIndex < Platforms.Num(); FormatIndex++)
-		{
-			BeginCacheForCookedPlatformData(Platforms[FormatIndex]);
-		}
-	}
-#endif
 }
 
 void UTexture::BeginCacheForCookedPlatformData( const ITargetPlatform *TargetPlatform )
@@ -4054,7 +4068,7 @@ void UTexture::FinishCachePlatformData()
 	//  this is not a good place to put code that finalizes caching
 }
 
-void UTexture::ForceRebuildPlatformData(uint8 InEncodeSpeedOverride /* =255 ETextureEncodeSpeedOverride::Disabled */)
+void UTexture::ForceRebuildPlatformData()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UTexture::ForceRebuildPlatformData)
 
@@ -4070,15 +4084,7 @@ void UTexture::ForceRebuildPlatformData(uint8 InEncodeSpeedOverride /* =255 ETex
 		FTexturePlatformData *&PlatformDataLink = *PlatformDataLinkPtr;
 		FlushRenderingCommands();
 
-		ETextureEncodeSpeed EncodeSpeed;
-		if (InEncodeSpeedOverride != (uint8)ETextureEncodeSpeedOverride::Disabled)
-		{
-			EncodeSpeed = (ETextureEncodeSpeed)InEncodeSpeedOverride;
-		}
-		else
-		{
-			EncodeSpeed = GetDesiredEncodeSpeed();
-		}
+		ETextureEncodeSpeed EncodeSpeed = GetDesiredEncodeSpeed();
 
 		// Since we are forcing a rebuild, build what is desired rather than what is available
 		if (EncodeSpeed == ETextureEncodeSpeed::FinalIfAvailable)
@@ -4166,7 +4172,7 @@ void UTexture::SerializeCookedPlatformData(FArchive& Ar, const bool bSerializeMi
 				}
 				PlatformDataToSerialize.Add(RunningPlatformData);
 			}
-			else
+			else if (CanBuildPlatformData())
 			{
 				TMap<FString, FTexturePlatformData*> *CookedPlatformDataPtr = GetCookedPlatformData();
 				if (CookedPlatformDataPtr == nullptr)

@@ -5,6 +5,7 @@
 enum class EGLTFJsonExtension
 {
 	KHR_LightsPunctual,
+	EXT_LightsIES,
 	KHR_MaterialsClearCoat,
 	KHR_MaterialsEmissiveStrength,
 	KHR_MaterialsUnlit,
@@ -17,7 +18,8 @@ enum class EGLTFJsonExtension
 	KHR_MaterialsAnisotropy,
 	KHR_MeshQuantization,
 	KHR_TextureTransform,
-	KHR_MaterialsSpecular
+	KHR_MaterialsSpecular,
+	EPIC_LightmapTextures
 };
 
 enum class EGLTFJsonShadingModel

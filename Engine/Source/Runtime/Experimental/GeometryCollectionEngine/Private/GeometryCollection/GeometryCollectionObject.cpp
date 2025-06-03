@@ -93,6 +93,7 @@ namespace GeometryCollectionCookStats
 #endif
 
 static constexpr float DefaultMaxSizeValue = 99999.9;
+static const FName GeometryCollectionDataflowTerminalNodeName("GeometryCollectionTerminal");
 
 UGeometryCollection::UGeometryCollection(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -132,11 +133,13 @@ UGeometryCollection::UGeometryCollection(const FObjectInitializer& ObjectInitial
 	, bOptimizeConvexes(Chaos::CVars::bChaosConvexSimplifyUnion)
 	, bScaleOnRemoval(true)
 	, bRemoveOnMaxSleep(false)
+	, bAutomaticCrumblePartialClusters(true)
 	, MaximumSleepTime(5.0, 10.0)
 	, RemovalDuration(2.5, 5.0)
 	, bSlowMovingAsSleeping(true)
 	, SlowMovingVelocityThreshold(1)
 	, EnableRemovePiecesOnFracture_DEPRECATED(false)
+	, DataflowInstance(this)
 	, GeometryCollection(new FGeometryCollection())
 {
 	PersistentGuid = FGuid::NewGuid();
@@ -150,6 +153,9 @@ UGeometryCollection::UGeometryCollection(const FObjectInitializer& ObjectInitial
 
 	// make sure we have at least one size specific entry
 	SizeSpecificData.AddDefaulted();
+
+	// set the default name for the terminal node 
+	DataflowInstance.SetDataflowTerminal(GeometryCollectionDataflowTerminalNodeName);
 }
 
 FGeometryCollectionLevelSetData::FGeometryCollectionLevelSetData()
@@ -235,6 +241,14 @@ void FGeometryCollectionSizeSpecificData::PostSerialize(const FArchive& Ar)
 }
 #endif
 
+const FTransform3f& FGeometryCollectionProxyMeshData::GetMeshTransform(int32 MeshIndex) const
+{
+	if (MeshTransforms.IsValidIndex(MeshIndex))
+	{
+		return MeshTransforms[MeshIndex];
+	}
+	return FTransform3f::Identity;
+}
 
 
 void FillSharedSimulationSizeSpecificData(FSharedSimulationSizeSpecificData& ToData, const FGeometryCollectionSizeSpecificData& FromData)
@@ -704,6 +718,11 @@ void UGeometryCollection::InitializeMaterials(bool bHasLegacyInternalMaterialsPa
 {
 	Modify();
 
+	if (Materials.IsEmpty())
+	{
+		Materials.Add({}); // add an empty material is none exist
+	}
+
 	// Initialize the BoneSelectedMaterial separate from the materials on the collection
 	UMaterialInterface* BoneSelectedMaterial = GetBoneSelectedMaterial();
 
@@ -951,6 +970,8 @@ void UGeometryCollection::Serialize(FArchive& Ar)
 	TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe> ArchiveGeometryCollection = GeometryCollection;
 
 	TObjectPtr<UDataflow> StrippedDataflowAsset = nullptr;
+	FDataflowInstance StrippedDataflowInstance;
+	bool bStrippedDataflowData = false;
 
 	bool bIsCookedOrCooking = Ar.IsCooking();
 	if ((bIsCookedOrCooking && Ar.IsSaving()) || (Ar.IsCountingMemory() && Ar.IsFilterEditorOnly()))
@@ -986,6 +1007,9 @@ void UGeometryCollection::Serialize(FArchive& Ar)
 		// The dataflow asset is only needed for the editor, so we just remove it when cooking 
 		StrippedDataflowAsset = DataflowAsset;
 		DataflowAsset = nullptr;
+		StrippedDataflowInstance = DataflowInstance;
+		DataflowInstance = FDataflowInstance();
+		bStrippedDataflowData = true;
 #endif
 	}
 
@@ -1029,9 +1053,12 @@ void UGeometryCollection::Serialize(FArchive& Ar)
 	}
 
 	// Important : this needs to remain after the call to Super::Serialize
-	if (StrippedDataflowAsset)
+	if (bStrippedDataflowData)
 	{
+#if WITH_EDITORONLY_DATA
 		DataflowAsset = StrippedDataflowAsset;
+#endif
+		DataflowInstance = StrippedDataflowInstance;
 	}
 
 	if ((Ar.IsLoading() || Ar.IsSaving()) && !SizeSpecificData.Num())
@@ -1458,9 +1485,20 @@ void UGeometryCollection::RebuildRenderData()
 {
 	if (RenderDataGuid != StateGuid)
 	{
-		ReleaseResources();
+		// Release RenderData render resources (happens on render thread) and defer deletion to the render thread for after ReleaseResources.
+		if (FGeometryCollectionRenderData* RenderDataToDelete = RenderData.Release())
+		{
+			RenderDataToDelete->ReleaseResources();
+			ENQUEUE_RENDER_COMMAND(SetResourceRenderThread)([RenderDataToDelete](FRHICommandListImmediate& RHICmdList)
+			{
+				delete RenderDataToDelete;
+			});
+		}
+
+		// Create new RenderData and initialize render resources (happens on render thread).
 		RenderData = FGeometryCollectionRenderData::Create(*GetGeometryCollection(), EnableNanite, bEnableNaniteFallback, bUseFullPrecisionUVs, bConvertVertexColorsToSRGB);
 		InitResources();
+
 		PropagateMarkDirtyToComponents();
 		RenderDataGuid = StateGuid;
 	}
@@ -1487,6 +1525,36 @@ void  UGeometryCollection::PropagateTransformUpdateToComponents() const
 			// make sure to reset the rest collection to make sure the internal state of the components is up to date 
 			// but we do not apply asset default to avoid overriding the existing overrides
 			It->SetRestCollection(this, false /* bApplyAssetDefaults */);
+		}
+	}
+}
+
+void UGeometryCollection::SetRootProxiesFromGeometrySources()
+{
+	RootProxyData.ProxyMeshes.Reset();
+	RootProxyData.MeshTransforms.Reset();
+
+	// make sure the root index is properly cached
+	if (RootIndex == INDEX_NONE)
+	{
+		UpdateRootIndex();
+	}
+
+	FTransform3f RootTransform = FTransform3f::Identity;
+	if (GeometryCollection && GeometryCollection->Transform.IsValidIndex(RootIndex))
+	{
+		RootTransform = GeometryCollection->Transform[RootIndex];
+	}
+
+	for (const FGeometryCollectionSource& Source : GeometrySource)
+	{
+		UObject* SourceMesh = Source.SourceGeometryObject.TryLoad();
+		if (UStaticMesh* SourceStaticMesh = Cast<UStaticMesh>(SourceMesh))
+		{
+			RootProxyData.ProxyMeshes.Add(SourceStaticMesh);
+
+			const FTransform3f MeshTransform = FTransform3f(Source.LocalTransform).GetRelativeTransform(RootTransform);
+			RootProxyData.MeshTransforms.Add(MeshTransform);
 		}
 	}
 }
@@ -1887,6 +1955,8 @@ void UGeometryCollection::PostEditChangeProperty(struct FPropertyChangedEvent& P
 		RebuildRenderData();
 	}
 	InvalidateDataflowContents();
+
+	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
 
 bool UGeometryCollection::Modify(bool bAlwaysMarkDirty /*= true*/)
@@ -1986,6 +2056,13 @@ void UGeometryCollection::PostLoad()
 	}
 #endif
 
+	// migrate deprecated data if necessary 
+	MigrateDeprecatedRootProxyData();
+	MigrateDeprecatedDataflowData();
+}
+
+void UGeometryCollection::MigrateDeprecatedRootProxyData()
+{
 #if WITH_EDITORONLY_DATA
 	if (!RootProxy_DEPRECATED.IsNull())
 	{
@@ -2011,10 +2088,49 @@ void UGeometryCollection::PostLoad()
 #endif
 }
 
+void UGeometryCollection::MigrateDeprecatedDataflowData()
+{
+#if WITH_EDITORONLY_DATA
+	if (DataflowAsset != nullptr)
+	{
+		DataflowInstance.SetDataflowAsset(DataflowAsset);
+		DataflowInstance.SetDataflowTerminal(FName(DataflowTerminal_DEPRECATED));
+
+		DataflowAsset = nullptr;
+		DataflowTerminal_DEPRECATED.Empty();
+
+		// todo(ccaillaud) do not migrate the overrides until we have a solid plan to make sure they won't sync and risk of loosing them 
+	
+		//FInstancedPropertyBag& Variables = DataflowInstance.GetMutableVariables();
+		//// convert all override to be string variables 
+		//for (const TPair<FString, FString>& Pair : Overrides)
+		//{
+		//	const FName VariableName = FName(Pair.Key);
+		//	const FString& VariableValue = Pair.Value;
+
+		//	Variables.AddProperty(VariableName, EPropertyBagPropertyType::String);
+		//	Variables.SetValueString(VariableName, VariableValue);
+		//}
+		// clear all the deprecated values
+
+		// Overrides.Empty();
+	}
+#endif
+}
+
+
 void UGeometryCollection::BeginDestroy()
 {
 	Super::BeginDestroy();
 	ReleaseResources();
+
+	// Render fence to ensure that we complete resource release before destroy.
+	RenderResourceReleaseFence.BeginFence();
+}
+
+bool UGeometryCollection::IsReadyForFinishDestroy()
+{
+	return Super::IsReadyForFinishDestroy() && RenderResourceReleaseFence.IsFenceComplete();
 }
 
 bool UGeometryCollection::HasMeshData() const
@@ -2042,6 +2158,10 @@ uint32 UGeometryCollection::GetNaniteHierarchyOffset(int32 GeometryIndex, bool b
 	const Nanite::FResources& NaniteResources = *RenderData->NaniteResourcesPtr;
 	check(GeometryIndex >= 0 && GeometryIndex < NaniteResources.HierarchyRootOffsets.Num());
 	uint32 HierarchyOffset = NaniteResources.HierarchyRootOffsets[GeometryIndex];
+
+	// Translate the root offset into dwords here
+	HierarchyOffset *= NANITE_HIERARCHY_NODE_SLICE_SIZE_DWORDS;
+
 	if (bFlattened)
 	{
 		HierarchyOffset += NaniteResources.HierarchyOffset;
@@ -2093,6 +2213,16 @@ const TArray<UAssetUserData*>* UGeometryCollection::GetAssetUserDataArray() cons
 	return &ToRawPtrTArrayUnsafe(AssetUserData);
 }
 
+void UGeometryCollection::SetDataflowAsset(UDataflow* InDataflowAsset)
+{
+	DataflowInstance.SetDataflowAsset(InDataflowAsset);
+}
+
+UDataflow* UGeometryCollection::GetDataflowAsset() const
+{
+	return DataflowInstance.GetDataflowAsset();
+}
+
 TObjectPtr<UDataflowBaseContent> UGeometryCollection::CreateDataflowContent()
 {
 	TObjectPtr<UDataflowBaseContent> BaseContent = NewObject<UDataflowBaseContent>();
@@ -2109,8 +2239,8 @@ void UGeometryCollection::WriteDataflowContent(const TObjectPtr<UDataflowBaseCon
 {
 	if(const TObjectPtr<UDataflowBaseContent> BaseContent = Cast<UDataflowBaseContent>(DataflowContent))
 	{
-		BaseContent->SetDataflowAsset(DataflowAsset);
-		BaseContent->SetDataflowTerminal(DataflowTerminal);
+		BaseContent->SetDataflowAsset(DataflowInstance.GetDataflowAsset());
+		BaseContent->SetDataflowTerminal(DataflowInstance.GetDataflowTerminal().ToString());
 	}
 }
 

@@ -8,6 +8,7 @@
 #include "MultiServerReplicationTypes.h"
 #include "Engine/NetConnection.h"
 #include "Engine/World.h"
+#include "Engine/NetDriver.h"
 #include "Misc/Parse.h"
 #include "Misc/CommandLine.h"
 
@@ -38,6 +39,7 @@ UMultiServerNode* UMultiServerNode::Create(const FMultiServerNodeCreateParams& P
 
 	if (bResult)
 	{
+		NewNode->RegisterTickEvents();
 		return NewNode;
 	}
 	else
@@ -47,6 +49,13 @@ UMultiServerNode* UMultiServerNode::Create(const FMultiServerNodeCreateParams& P
 	}
 	
 	return nullptr;
+}
+
+void UMultiServerNode::BeginDestroy()
+{
+	UnregisterTickEvents();
+
+	Super::BeginDestroy();
 }
 
 bool UMultiServerNode::RegisterServer(const FMultiServerNodeCreateParams& Params)
@@ -150,6 +159,50 @@ bool UMultiServerNode::RegisterServer(const FMultiServerNodeCreateParams& Params
 	return true;
 }
 
+void UMultiServerNode::RegisterTickEvents()
+{
+	UWorld* World = GetWorld();
+	if (World)
+	{
+		TickDispatchDelegateHandle = World->OnTickDispatch().AddUObject(this, &UMultiServerNode::InternalTickDispatch);
+		TickFlushDelegateHandle = World->OnTickFlush().AddUObject(this, &UMultiServerNode::InternalTickFlush);
+	}
+}
+
+void UMultiServerNode::UnregisterTickEvents()
+{
+	UWorld* World = GetWorld();
+	if (World)
+	{
+		World->OnTickDispatch().Remove(TickDispatchDelegateHandle);
+		World->OnTickFlush().Remove(TickFlushDelegateHandle);
+	}
+}
+
+void UMultiServerNode::InternalTickDispatch(float DeltaSeconds)
+{
+	ForEachNetDriver([DeltaSeconds](UNetDriver* NetDriver)
+		{
+			if (NetDriver->GetWorld())
+			{
+				NetDriver->TickDispatch(DeltaSeconds);
+				NetDriver->PostTickDispatch();
+			}
+		});
+}
+
+void UMultiServerNode::InternalTickFlush(float DeltaSeconds)
+{
+	ForEachNetDriver([DeltaSeconds](UNetDriver* NetDriver)
+		{
+			if (NetDriver->GetWorld())
+			{
+				NetDriver->TickFlush(DeltaSeconds);
+				NetDriver->PostTickFlush();
+			}
+		});
+}
+
 AMultiServerBeaconClient* UMultiServerNode::GetBeaconClientForRemotePeer(FStringView RemotePeerId)
 {
 	// See if we are the host of the target server
@@ -221,4 +274,70 @@ AMultiServerBeaconClient* UMultiServerNode::GetBeaconClientForURL(const FString&
 	}
 
 	return nullptr;
+}
+
+void UMultiServerNode::ForEachBeaconClient(TFunctionRef<void(AMultiServerBeaconClient*)> Operation)
+{
+	UNetDriver* HostNetDriver = BeaconHost ? BeaconHost->GetNetDriver() : nullptr;
+	if (HostNetDriver)
+	{
+		for (UNetConnection* ClientConnection : HostNetDriver->ClientConnections)
+		{
+			AMultiServerBeaconClient* BeaconClient = Cast<AMultiServerBeaconClient>(BeaconHost->GetClientActor(ClientConnection));
+			if (BeaconClient)
+			{
+				Operation(BeaconClient);
+			}
+		}
+	}
+	for (UMultiServerPeerConnection* Peer : PeerConnections)
+	{
+		AMultiServerBeaconClient* BeaconClient = Peer->BeaconClient;
+		if (BeaconClient)
+		{
+			Operation(BeaconClient);
+		}
+	}
+}
+
+void UMultiServerNode::ForEachNetDriver(TFunctionRef<void(UNetDriver*)> Operation)
+{
+	TSet<UNetDriver*> UniqueNetDrivers;
+
+	if (UNetDriver* HostNetDriver = BeaconHost->GetNetDriver())
+	{
+		UniqueNetDrivers.Add(HostNetDriver);
+	}
+
+	for (int32 PeerIndex = 0; PeerIndex < PeerConnections.Num(); PeerIndex++)
+	{
+		UMultiServerPeerConnection* Peer = PeerConnections[PeerIndex];
+		if (AMultiServerBeaconClient* BeaconClient = Peer->BeaconClient)
+		{
+			if (UNetConnection* Connection = BeaconClient->GetNetConnection())
+			{
+				if (UNetDriver* NetDriver = Connection->GetDriver())
+				{
+					UniqueNetDrivers.Add(NetDriver);
+				}
+			}
+		}
+	}
+
+	for (UNetDriver* NetDriver : UniqueNetDrivers)
+	{
+		Operation(NetDriver);
+	}
+}
+
+int32 UMultiServerNode::GetConnectionCount() const
+{
+	int32 ConnectionCount = 0;
+
+	const_cast<UMultiServerNode*>(this)->ForEachBeaconClient([&ConnectionCount](AMultiServerBeaconClient*)
+		{
+			ConnectionCount++;
+		});
+
+	return ConnectionCount;
 }

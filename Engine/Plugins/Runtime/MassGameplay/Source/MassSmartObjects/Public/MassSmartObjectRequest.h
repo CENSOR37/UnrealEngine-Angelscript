@@ -2,17 +2,21 @@
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "SmartObjectSubsystem.h"
-#include "MassEntityTypes.h"
-#include "ZoneGraphTypes.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "Containers/StaticArray.h"
+#include "MassEntityHandle.h"
+#include "MassEntityTypes.h"
+#include "SmartObjectRequestTypes.h"
+#include "ZoneGraphTypes.h"
 #include "MassSmartObjectRequest.generated.h"
 
 /**
  * Structure that represents a potential smart object slot for a MassEntity during the search
  */
 USTRUCT()
-struct MASSSMARTOBJECTS_API FSmartObjectCandidateSlot
+struct FSmartObjectCandidateSlot
 {
 	GENERATED_BODY()
 
@@ -31,7 +35,7 @@ struct MASSSMARTOBJECTS_API FSmartObjectCandidateSlot
  * with an FMassEntityHandle since all requests are batched together using the EntitySubsystem.
  */
 USTRUCT()
-struct MASSSMARTOBJECTS_API FMassSmartObjectRequestID
+struct FMassSmartObjectRequestID
 {
 	GENERATED_BODY()
 
@@ -52,7 +56,7 @@ private:
  * Struct that holds status and results of a candidate finder request
  */
 USTRUCT(BlueprintType)
-struct MASSSMARTOBJECTS_API FMassSmartObjectCandidateSlots
+struct FMassSmartObjectCandidateSlots
 {
 	GENERATED_BODY()
 
@@ -72,7 +76,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectCandidateSlots
  * Fragment that holds the result of a request to find candidates.
  */
 USTRUCT()
-struct MASSSMARTOBJECTS_API FMassSmartObjectRequestResultFragment : public FMassFragment
+struct FMassSmartObjectRequestResultFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -89,7 +93,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectRequestResultFragment : public FMass
  * fragment that could then be processed by the reservation processor
  */
 USTRUCT()
-struct MASSSMARTOBJECTS_API FMassSmartObjectWorldLocationRequestFragment : public FMassFragment
+struct FMassSmartObjectWorldLocationRequestFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -112,7 +116,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectWorldLocationRequestFragment : publi
  * fragment that could then be processed by the reservation processor
  */
 USTRUCT()
-struct MASSSMARTOBJECTS_API FMassSmartObjectLaneLocationRequestFragment : public FMassFragment
+struct FMassSmartObjectLaneLocationRequestFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -132,7 +136,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectLaneLocationRequestFragment : public
  * Special tag to mark processed requests
  */
 USTRUCT()
-struct MASSSMARTOBJECTS_API FMassSmartObjectCompletedRequestTag : public FMassTag
+struct FMassSmartObjectCompletedRequestTag : public FMassTag
 {
 	GENERATED_BODY()
 };

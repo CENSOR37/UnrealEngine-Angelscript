@@ -21,56 +21,34 @@ namespace UE::AnimNext
 	}
 #endif // WITH_EDITOR
 
-	float ITimeline::GetPlayRate(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const
+	void ITimeline::GetSyncMarkers(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, FTimelineSyncMarkerArray& OutSyncMarkers) const
 	{
 		TTraitBinding<ITimeline> SuperBinding;
 		if (Binding.GetStackInterfaceSuper(SuperBinding))
 		{
-			return SuperBinding.GetPlayRate(Context);
+			return SuperBinding.GetSyncMarkers(Context, OutSyncMarkers);
 		}
-
-		return 1.0f;
 	}
 
-	FTimelineProgress ITimeline::GetProgress(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const
+	FTimelineState ITimeline::GetState(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const
 	{
 		TTraitBinding<ITimeline> SuperBinding;
 		if (Binding.GetStackInterfaceSuper(SuperBinding))
 		{
-			return SuperBinding.GetProgress(Context);
+			return SuperBinding.GetState(Context);
 		}
 
-		return FTimelineProgress();
+		return FTimelineState();
 	}
 
-	FTimelineProgress ITimeline::SimulateAdvanceBy(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, float DeltaTime) const
+	FTimelineDelta ITimeline::GetDelta(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const
 	{
 		TTraitBinding<ITimeline> SuperBinding;
 		if (Binding.GetStackInterfaceSuper(SuperBinding))
 		{
-			return SuperBinding.SimulateAdvanceBy(Context, DeltaTime);
+			return SuperBinding.GetDelta(Context);
 		}
 
-		return FTimelineProgress();
-	}
-
-	FTimelineProgress ITimeline::AdvanceBy(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, float DeltaTime) const
-	{
-		TTraitBinding<ITimeline> SuperBinding;
-		if (Binding.GetStackInterfaceSuper(SuperBinding))
-		{
-			return SuperBinding.AdvanceBy(Context, DeltaTime);
-		}
-
-		return FTimelineProgress();
-	}
-
-	void ITimeline::AdvanceToRatio(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, float ProgressRatio) const
-	{
-		TTraitBinding<ITimeline> SuperBinding;
-		if (Binding.GetStackInterfaceSuper(SuperBinding))
-		{
-			SuperBinding.AdvanceToRatio(Context, ProgressRatio);
-		}
+		return FTimelineDelta();
 	}
 }

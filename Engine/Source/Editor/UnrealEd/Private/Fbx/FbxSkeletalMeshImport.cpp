@@ -20,6 +20,7 @@
 #include "UObject/Object.h"
 #include "Misc/PackageName.h"
 #include "Animation/Skeleton.h"
+#include "Materials/Material.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshLODSettings.h"
 #include "Engine/SkinnedAssetCommon.h"
@@ -1441,6 +1442,15 @@ bool UnFbx::FFbxImporter::FillSkeletalMeshImportData(TArray<FbxNode*>& NodeArray
 
 	CleanUpUnusedMaterials(*SkelMeshImportDataPtr);
 
+	for (SkeletalMeshImportData::FMaterial& MaterialInfo : SkelMeshImportDataPtr->Materials)
+	{
+		if (UMaterial* Material = Cast<UMaterial>(MaterialInfo.Material))
+		{
+			Material->bUsedWithSkeletalMesh = true;
+		}
+	}
+
+
 	if (LastImportedMaterialNames.Num() > 0)
 	{
 		SetMaterialOrderByName(*SkelMeshImportDataPtr, LastImportedMaterialNames);
@@ -1720,6 +1730,13 @@ USkeletalMesh* UnFbx::FFbxImporter::ImportSkeletalMesh(FImportSkeletalMeshArgs &
 		// When we are not re-importing we want to create the mesh here to be sure there is no material
 		// or texture that will be create with the same name
 		SkeletalMesh = NewObject<USkeletalMesh>(ImportSkeletalMeshArgs.InParent, ImportSkeletalMeshArgs.Name, ImportSkeletalMeshArgs.Flags);
+
+		//This should not happen
+		if (!ensure(SkeletalMesh))
+		{
+			return nullptr;
+		}
+
 		CreatedObjects.Add(SkeletalMesh);
 	}
 	else
@@ -1857,11 +1874,35 @@ USkeletalMesh* UnFbx::FFbxImporter::ImportSkeletalMesh(FImportSkeletalMeshArgs &
 
 	if (SkeletalMesh == nullptr)
 	{
-		//Backup the PostEditchangeStackCounter before overriding the skeletalmesh
-		int32 PostEditChangeStackCounter = ExistingSkelMesh != nullptr ? ExistingSkelMesh->GetPostEditChangeStackCounter() : 0;
-		// Create the new mesh after saving the old data, since it will replace the old skeletalmesh
-		// This should happen only when doing a re-import. Otherwise the skeletal mesh is create before.
-		SkeletalMesh = NewObject<USkeletalMesh>(ImportSkeletalMeshArgs.InParent, ImportSkeletalMeshArgs.Name, ImportSkeletalMeshArgs.Flags);
+		if (!ensure(ExistingSkelMesh != nullptr))
+		{
+			return nullptr;
+		}
+
+		SkeletalMesh = ExistingSkelMesh;
+
+		int32 PostEditChangeStackCounter = SkeletalMesh->GetPostEditChangeStackCounter();
+		SkeletalMesh->SetPostEditChangeStackCounter(0);
+
+		for (int32 LODIndex = 0, LODCount = SkeletalMesh->GetLODNum(); LODIndex < LODCount; ++LODIndex)
+		{
+			SkeletalMesh->ClearMeshDescriptionAndBulkData(LODIndex);
+		}
+
+		FSkeletalMeshModel* ImportedResource = SkeletalMesh->GetImportedModel();
+		ImportedResource->EmptyOriginalReductionSourceMeshData();
+		ImportedResource->LODModels.Empty();
+
+		SkeletalMesh->ResetLODInfo();
+		SkeletalMesh->GetMaterials().Empty();
+		SkeletalMesh->GetRefSkeleton().Empty();
+		SkeletalMesh->SetSkeleton(nullptr);
+		SkeletalMesh->SetPhysicsAsset(nullptr);
+		SkeletalMesh->UnregisterAllMorphTarget();
+
+		SkeletalMesh->ReleaseResources();
+
+		SkeletalMesh->PostEditChange();
 		SkeletalMesh->SetPostEditChangeStackCounter(PostEditChangeStackCounter);
 	}
 
@@ -1976,7 +2017,13 @@ USkeletalMesh* UnFbx::FFbxImporter::ImportSkeletalMesh(FImportSkeletalMeshArgs &
 			//We must build the LODModel so we can restore properly the mesh, but we do not have to regenerate LODs
 			const bool bRegenDepLODs = false;
 			FSkeletalMeshBuildParameters SkeletalMeshBuildParameters(SkeletalMesh, GetTargetPlatformManagerRef().GetRunningTargetPlatform(), ImportLODModelIndex, bRegenDepLODs);
-			bBuildSuccess = MeshBuilderModule.BuildSkeletalMesh(SkeletalMeshBuildParameters);
+			// JIRA UE-250536: Change of API to IMeshBuilderModule::BuildSkeletalMesh now requires a rendering resource
+			// Solution: Allocate an uninitialized rendering resource then release it after the call to IMeshBuilderModule::BuildSkeletalMesh
+			//			 Although the legacy importer does not support Nanite for skeletal mesh, the call succeeds even if Nanite is manually set to true
+			//			 Hopefully, this solution will last until the legacy FBX importer is deprecated.
+			SkeletalMesh->AllocateResourceForRendering();
+			bBuildSuccess = MeshBuilderModule.BuildSkeletalMesh(*SkeletalMesh->GetResourceForRendering(), SkeletalMeshBuildParameters);
+			SkeletalMesh->ReleaseResources();
 		}
 
 		if( !bBuildSuccess )
@@ -2321,6 +2368,9 @@ void UnFbx::FFbxImporter::UpdateSkeletalMeshImportData(USkeletalMesh *SkeletalMe
 				}
 			}
 		}
+
+		// Note: For 36.00, the forward axis is either Y or X. A more complete solution will be implemented later.
+		SkeletalMesh->SetForwardAxis(ImportData->bConvertScene ? (ImportData->bForceFrontXAxis ? EAxis::X : EAxis::Y) : EAxis::Y);
 	}
 }
 
@@ -3489,6 +3539,14 @@ bool UnFbx::FFbxImporter::FillSkelMeshImporterFromFbx( FSkeletalMeshImportData& 
 		TangentMappingMode = LayerElementTangent->GetMappingMode();
 	}
 
+	FbxLayerElement::EReferenceMode BinormalReferenceMode(FbxLayerElement::eDirect);
+	FbxLayerElement::EMappingMode BinormalMappingMode(FbxLayerElement::eByControlPoint);
+	if (LayerElementBinormal)
+	{
+		BinormalReferenceMode = LayerElementBinormal->GetReferenceMode();
+		BinormalMappingMode = LayerElementBinormal->GetMappingMode();
+	}
+
 	//
 	// create the points / wedges / faces
 	//
@@ -3551,26 +3609,28 @@ bool UnFbx::FFbxImporter::FillSkelMeshImporterFromFbx( FSkeletalMeshImportData& 
 			//
 			if( bHasNormalInformation )
 			{
-				int32 TmpIndex = LocalIndex*3 + VertexIndex;
-				//normals may have different reference and mapping mode than tangents and binormals
-				int32 NormalMapIndex = (NormalMappingMode == FbxLayerElement::eByControlPoint) ? 
+				const int32 TmpIndex = LocalIndex*3 + VertexIndex;
+				// normals may have different reference and mapping mode than tangents and binormals
+				const int32 NormalMapIndex = (NormalMappingMode == FbxLayerElement::eByControlPoint) ?
 										ControlPointIndex : TmpIndex;
-				int32 NormalValueIndex = (NormalReferenceMode == FbxLayerElement::eDirect) ? 
+				const int32 NormalValueIndex = (NormalReferenceMode == FbxLayerElement::eDirect) ?
 										NormalMapIndex : LayerElementNormal->GetIndexArray().GetAt(NormalMapIndex);
 
-				//tangents and binormals share the same reference, mapping mode and index array
-				int32 TangentMapIndex = TmpIndex;
-
+				// tangents and binormals share the same reference, mapping mode and index array
 				FbxVector4 TempValue;
 
 				if( bHasTangentInformation )
 				{
-					TempValue = LayerElementTangent->GetDirectArray().GetAt(TangentMapIndex);
+					const int32 TangentMapIndex = (TangentMappingMode == FbxLayerElement::eByControlPoint) ? ControlPointIndex : TmpIndex;
+					const int32 TangentValueIndex = (TangentReferenceMode == FbxLayerElement::eDirect) ? TangentMapIndex : LayerElementTangent->GetIndexArray().GetAt(TangentMapIndex);
+					TempValue = LayerElementTangent->GetDirectArray().GetAt(TangentValueIndex);
 					TempValue = TotalMatrixForNormal.MultT(TempValue);
 					Triangle.TangentX[ UnrealVertexIndex ] = (FVector3f)Converter.ConvertDir(TempValue);
 					Triangle.TangentX[ UnrealVertexIndex ].Normalize();
 
-					TempValue = LayerElementBinormal->GetDirectArray().GetAt(TangentMapIndex);
+					const int32 BinormalMapIndex = (BinormalMappingMode == FbxLayerElement::eByControlPoint) ? ControlPointIndex : TmpIndex;
+					const int32 BinormalValueIndex = (BinormalReferenceMode == FbxLayerElement::eDirect) ? BinormalMapIndex : LayerElementBinormal->GetIndexArray().GetAt(BinormalMapIndex);
+					TempValue = LayerElementBinormal->GetDirectArray().GetAt(BinormalValueIndex);
 					TempValue = TotalMatrixForNormal.MultT(TempValue);
 					Triangle.TangentY[ UnrealVertexIndex ] = (FVector3f)-Converter.ConvertDir(TempValue);
 					Triangle.TangentY[ UnrealVertexIndex ].Normalize();
@@ -3584,8 +3644,7 @@ bool UnFbx::FFbxImporter::FillSkelMeshImporterFromFbx( FSkeletalMeshImportData& 
 			}
 			else
 			{
-				int32 NormalIndex;
-				for( NormalIndex = 0; NormalIndex < 3; ++NormalIndex )
+				for( int32 NormalIndex = 0; NormalIndex < 3; ++NormalIndex )
 				{
 					Triangle.TangentX[ NormalIndex ] = FVector3f::ZeroVector;
 					Triangle.TangentY[ NormalIndex ] = FVector3f::ZeroVector;
@@ -3699,6 +3758,15 @@ bool UnFbx::FFbxImporter::FillSkelMeshImporterFromFbx( FSkeletalMeshImportData& 
 		// Read vertex colors if they exist.
 		if( LayerElementVertexColor && ImportOptions->VertexColorImportOption == EVertexColorImportOption::Replace)
 		{
+			auto ConvertFbxColorToFColor = [](const FbxColor& VertexColor)
+				{
+					// Clamp manually to avoid wrapping around because of truncation for values outside of the 0.0 to 1.0 range
+					return FColor(uint8(255.f * FMath::Clamp(VertexColor.mRed, 0.0, 1.0)),
+						uint8(255.f * FMath::Clamp(VertexColor.mGreen, 0.0, 1.0)),
+						uint8(255.f * FMath::Clamp(VertexColor.mBlue, 0.0, 1.0)),
+						uint8(255.f * FMath::Clamp(VertexColor.mAlpha, 0.0, 1.0)));
+				};
+
 			switch(VertexColorMappingMode)
 			{
 			case FbxLayerElement::eByControlPoint:
@@ -3711,10 +3779,8 @@ bool UnFbx::FFbxImporter::FillSkelMeshImporterFromFbx( FSkeletalMeshImportData& 
 							?	LayerElementVertexColor->GetDirectArray().GetAt(Mesh->GetPolygonVertex(LocalIndex,VertexIndex))
 							:	LayerElementVertexColor->GetDirectArray().GetAt(LayerElementVertexColor->GetIndexArray().GetAt(Mesh->GetPolygonVertex(LocalIndex,VertexIndex)));
 
-						TmpWedges[UnrealVertexIndex].Color =	FColor(	uint8(255.f*VertexColor.mRed),
-																uint8(255.f*VertexColor.mGreen),
-																uint8(255.f*VertexColor.mBlue),
-																uint8(255.f*VertexColor.mAlpha));
+						
+						TmpWedges[UnrealVertexIndex].Color = ConvertFbxColorToFColor(VertexColor);
 					}
 				}
 				break;
@@ -3728,10 +3794,7 @@ bool UnFbx::FFbxImporter::FillSkelMeshImporterFromFbx( FSkeletalMeshImportData& 
 							?	LayerElementVertexColor->GetDirectArray().GetAt(LocalIndex*3+VertexIndex)
 							:	LayerElementVertexColor->GetDirectArray().GetAt(LayerElementVertexColor->GetIndexArray().GetAt(LocalIndex*3+VertexIndex));
 
-						TmpWedges[UnrealVertexIndex].Color =	FColor(	uint8(255.f*VertexColor.mRed),
-																uint8(255.f*VertexColor.mGreen),
-																uint8(255.f*VertexColor.mBlue),
-																uint8(255.f*VertexColor.mAlpha));
+						TmpWedges[UnrealVertexIndex].Color = ConvertFbxColorToFColor(VertexColor);
 					}
 				}
 				break;

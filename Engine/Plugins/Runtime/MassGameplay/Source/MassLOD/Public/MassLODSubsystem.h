@@ -3,11 +3,13 @@
 #pragma once
 
 #include "MassCommonTypes.h"
-#include "MassProcessor.h"
 #include "IndexedHandle.h"
-#include "MassLODTypes.h"
 #include "MassSubsystemBase.h"
 #include "MassExternalSubsystemTraits.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassLODTypes.h"
+#include "MassProcessor.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassLODSubsystem.generated.h"
 
 class UMassLODSubsystem;
@@ -18,7 +20,7 @@ class APlayerController;
  * Handle that lets you reference the concept of a viewer
  */
 USTRUCT()
-struct MASSLOD_API FMassViewerHandle : public FIndexedHandleBase
+struct FMassViewerHandle : public FIndexedHandleBase
 {
 	GENERATED_BODY()
 
@@ -64,16 +66,11 @@ private:
 	TObjectPtr<APlayerController> PlayerController = nullptr;
 };
 
-UE_DEPRECATED(5.3, "FOnViewerAdded is deprecated. Use UMassLODSubsystem::FOnViewerAdded instead.")
-DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnViewerAdded, FMassViewerHandle ViewerHandle, APlayerController* PlayerController, FName StreamingSourceName);
-UE_DEPRECATED(5.3, "FOnViewerRemoved is deprecated. Use UMassLODSubsystem::FOnViewerRemoved instead.")
-DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnViewerRemoved, FMassViewerHandle ViewerHandle, APlayerController* PlayerController, FName StreamingSourceName);
-
 /*
  * Manager responsible to manage and synchronized available viewers
  */
-UCLASS(config = Mass, defaultconfig)
-class MASSLOD_API UMassLODSubsystem : public UMassSubsystemBase
+UCLASS(MinimalAPI, config = Mass, defaultconfig)
+class UMassLODSubsystem : public UMassSubsystemBase
 {
 	GENERATED_BODY()
 
@@ -85,22 +82,22 @@ public:
 	bool IsValidViewer(const FMassViewerHandle& ViewerHandle) const { return GetValidViewerIdx(ViewerHandle) != INDEX_NONE; }
 
 	/** Returns the index of the viewer if valid, otherwise INDEX_NONE is return */
-	int32 GetValidViewerIdx(const FMassViewerHandle& ViewerHandle) const;
+	MASSLOD_API int32 GetValidViewerIdx(const FMassViewerHandle& ViewerHandle) const;
 
 	/** Returns the array of viewers */
 	const TArray<FViewerInfo>& GetViewers() const { return Viewers; }
 
 	/** Synchronize the viewers if not done this frame and returns the updated array */
-	const TArray<FViewerInfo>& GetSynchronizedViewers();
+	MASSLOD_API const TArray<FViewerInfo>& GetSynchronizedViewers();
 
 	/** Returns viewer handle from the PlayerController pointer */
-	FMassViewerHandle GetViewerHandleFromActor(const AActor& Actor) const;
+	MASSLOD_API FMassViewerHandle GetViewerHandleFromActor(const AActor& Actor) const;
 
 	/** Returns viewer handle from the streaming source name */
-	FMassViewerHandle GetViewerHandleFromStreamingSource(const FName StreamingSourceName) const;
+	MASSLOD_API FMassViewerHandle GetViewerHandleFromStreamingSource(const FName StreamingSourceName) const;
 
 	/** Returns PlayerController pointer from the viewer handle */
-	APlayerController* GetPlayerControllerFromViewerHandle(const FMassViewerHandle& ViewerHandle) const;
+	MASSLOD_API APlayerController* GetPlayerControllerFromViewerHandle(const FMassViewerHandle& ViewerHandle) const;
 
 	/** Returns the delegate called when new viewer are added to the list */
 	FOnViewerAdded& GetOnViewerAddedDelegate() { return OnViewerAddedDelegate;  }
@@ -108,54 +105,51 @@ public:
 	/** Returns the delegate called when viewer are removed from the list */
 	FOnViewerRemoved& GetOnViewerRemovedDelegate() { return OnViewerRemovedDelegate; }
 
-	void RegisterActorViewer(AActor& ActorViewer);
-	void UnregisterActorViewer(AActor& ActorViewer);
+	MASSLOD_API void RegisterActorViewer(AActor& ActorViewer);
+	MASSLOD_API void UnregisterActorViewer(AActor& ActorViewer);
 
 	bool IsUsingPlayerPawnLocationInsteadOfCamera() const { return bUsePlayerPawnLocationInsteadOfCamera; }
 
 #if WITH_MASSGAMEPLAY_DEBUG
 	void DebugSetGatherPlayers(const bool bInValue) { bGatherPlayerControllers = bInValue; }
 	void DebugSetUsePlayerPawnLocationInsteadOfCamera(const bool bInValue) { bUsePlayerPawnLocationInsteadOfCamera = bInValue; }
-	void DebugUnregisterActorViewer();
+	MASSLOD_API void DebugUnregisterActorViewer();
 #endif
 
 protected:
 	// USubsystem BEGIN
-	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
-	virtual void Deinitialize() override;
+	MASSLOD_API virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	MASSLOD_API virtual void Deinitialize() override;
 	// USubsystem END
 
 	/** Called at the start of the PrePhysics mass processing phase and calls SynchronizeViewers */ 
-	void OnPrePhysicsPhaseStarted(float DeltaTime);
+	MASSLOD_API void OnPrePhysicsPhaseStarted(float DeltaTime);
 
 	/** Synchronizes the viewers from the engine PlayerController list */
-	void SynchronizeViewers();
-
-	UE_DEPRECATED(5.3, "AddViewer has been deprecated. Use AddPlayerViewer or AddStreamingSourceViewer instead")
-	void AddViewer(APlayerController* PlayerController, FName StreamingSourceName = NAME_None);
+	MASSLOD_API void SynchronizeViewers();
 
 	/** Adds the given player as a viewer to the list and sends notification about addition */
-	void AddPlayerViewer(APlayerController& PlayerController);
+	MASSLOD_API void AddPlayerViewer(APlayerController& PlayerController);
 
 	/** Adds the given streaming source as a viewer to the list and sends notification about addition */
-	void AddStreamingSourceViewer(const FName StreamingSourceName);
+	MASSLOD_API void AddStreamingSourceViewer(const FName StreamingSourceName);
 
-	void AddActorViewer(AActor& ActorViewer);
+	MASSLOD_API void AddActorViewer(AActor& ActorViewer);
 
 #if WITH_EDITOR
 	/** Adds the editor viewport client (identified via an index) as a viewer to the list and sends notification about addition */
-	void AddEditorViewer(const int32 HashValue, const int32 ClientIndex);
+	MASSLOD_API void AddEditorViewer(const int32 HashValue, const int32 ClientIndex);
 #endif // WITH_EDITOR
 
 	/** Removes a viewer to the list and send notification about removal */
-	void RemoveViewer(const FMassViewerHandle& ViewerHandle);
+	MASSLOD_API void RemoveViewer(const FMassViewerHandle& ViewerHandle);
 
 	/** Returns the next new viewer serial number */
 	uint32 GetNextViewerSerialNumber() { return ViewerSerialNumberCounter++; }
 
 	/** Player controller EndPlay callback, removing viewers from the list */
 	UFUNCTION()
-	void OnPlayerControllerEndPlay(AActor* Actor, EEndPlayReason::Type EndPlayReason);
+	MASSLOD_API void OnPlayerControllerEndPlay(AActor* Actor, EEndPlayReason::Type EndPlayReason);
 
 protected:
 	/** If true, all PlayerControllers will be gathered as viewers for LOD calculations. */
@@ -180,7 +174,7 @@ protected:
 
 private:
 	/** Removes a viewer to the list and send notification about removal */
-	void RemoveViewerInternal(const FMassViewerHandle& ViewerHandle);
+	MASSLOD_API void RemoveViewerInternal(const FMassViewerHandle& ViewerHandle);
 
 	/** The actual array of viewer's information*/
 	UPROPERTY(Transient)
@@ -212,14 +206,5 @@ private:
 
 public:
 	UE_DEPRECATED(5.4, "GetViewerHandleFromPlayerController is deprecated. Use more teneric GetViewerHandleFromActor")
-	FMassViewerHandle GetViewerHandleFromPlayerController(const APlayerController* PlayerController) const;
-};
-
-template<>
-struct TMassExternalSubsystemTraits<UMassLODSubsystem> final
-{
-	enum
-	{
-		GameThreadOnly = true
-	};
+	MASSLOD_API FMassViewerHandle GetViewerHandleFromPlayerController(const APlayerController* PlayerController) const;
 };

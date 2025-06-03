@@ -15,6 +15,7 @@ SkeletalMeshUpdate.cpp: Helpers to stream in and out skeletal mesh LODs.
 #include "Components/SkinnedMeshComponent.h"
 #include "Streaming/RenderAssetUpdate.inl"
 #include "RHIResourceReplace.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
 
 extern int32 GStreamingMaxReferenceChecks;
 
@@ -86,17 +87,9 @@ void FSkeletalMeshStreamIn::FIntermediateRayTracingGeometry::CreateFromCPUData(F
 
 	if (RayTracingGeometry.RawData.Num())
 	{
+		check(!RayTracing::ShouldForceRuntimeBLAS());
 		check(Initializer.OfflineData == nullptr);
 		Initializer.OfflineData = &RayTracingGeometry.RawData;
-	}
-
-	static const auto CVarDebugForceRuntimeBLAS = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Raytracing.DebugForceRuntimeBLAS"));
-	const bool bDebugForceRuntimeBLAS = (!CVarDebugForceRuntimeBLAS) || (CVarDebugForceRuntimeBLAS->GetValueOnAnyThread() != 0);
-
-	if (bDebugForceRuntimeBLAS && Initializer.OfflineData != nullptr)
-	{
-		Initializer.OfflineData->Discard();
-		Initializer.OfflineData = nullptr;
 	}
 
 	RayTracingGeometryRHI = RHICmdList.CreateRayTracingGeometry(Initializer);
@@ -245,6 +238,7 @@ void FSkeletalMeshStreamIn::DoFinishUpdate(const FContext& Context)
 	if (IsRayTracingAllowed() && Context.RenderData->bSupportRayTracing)
 	{
 		((FRayTracingGeometryManager*)GRayTracingGeometryManager)->SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListImmediate::Get(), Context.RenderData->RayTracingGeometryGroupHandle, Context.RenderData->CurrentFirstLODIdx);
+		GRayTracingGeometryManager->RequestUpdateCachedRenderState(Context.RenderData->RayTracingGeometryGroupHandle);
 	}
 #endif
 
@@ -398,6 +392,7 @@ void FSkeletalMeshStreamOut::ReleaseBuffers(const FContext& Context)
 		if (IsRayTracingAllowed() && Context.RenderData->bSupportRayTracing)
 		{
 			((FRayTracingGeometryManager*)GRayTracingGeometryManager)->SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListImmediate::Get(), Context.RenderData->RayTracingGeometryGroupHandle, Context.RenderData->CurrentFirstLODIdx);
+			GRayTracingGeometryManager->RequestUpdateCachedRenderState(Context.RenderData->RayTracingGeometryGroupHandle);
 		}
 #endif
 
@@ -452,6 +447,8 @@ void FSkeletalMeshStreamIn_IO::SetIORequest(const FContext& Context)
 	FSkeletalMeshRenderData* RenderData = Context.RenderData;
 	if (Mesh && RenderData)
 	{
+		TRACE_IOSTORE_METADATA_SCOPE_TAG(*Mesh->GetName());
+
 		const int32 BatchCount = CurrentFirstLODIdx - PendingFirstLODIdx;
 		FBulkDataBatchRequest::FScatterGatherBuilder Batch = FBulkDataBatchRequest::ScatterGather(BatchCount);
 		for (int32 Index = PendingFirstLODIdx; Index < CurrentFirstLODIdx; ++Index)

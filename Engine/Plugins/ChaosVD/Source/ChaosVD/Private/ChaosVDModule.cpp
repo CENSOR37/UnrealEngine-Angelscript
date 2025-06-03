@@ -4,7 +4,7 @@
 
 #include "ChaosVDCommands.h"
 #include "ChaosVDEngine.h"
-#include "ChaosVDParticleActorCustomization.h"
+#include "ChaosVDSceneParticleCustomization.h"
 #include "ChaosVDSettingsManager.h"
 #include "ChaosVDStyle.h"
 #include "ChaosVDTabsIDs.h"
@@ -16,19 +16,11 @@
 #include "WorkspaceMenuStructure.h"
 #include "WorkspaceMenuStructureModule.h"
 #include "DetailsCustomizations/ChaosVDShapeDataCustomization.h"
+#include "ExtensionsSystem/ChaosVDExtensionsManager.h"
 
 #define LOCTEXT_NAMESPACE "ChaosVisualDebugger"
 
 DEFINE_LOG_CATEGORY(LogChaosVDEditor);
-
-FAutoConsoleCommand ChaosVDSpawnNewCVDInstance(
-	TEXT("p.Chaos.VD.SpawnNewCVDInstance"),
-	TEXT("Opens a new CVD windows wothout closing an existing one"),
-	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
-	{
-		FChaosVDModule::Get().SpawnCVDTab();
-	})
-);
 
 FString FChaosVDModule::ChaosVisualDebuggerProgramName = TEXT("ChaosVisualDebugger");
 
@@ -69,11 +61,6 @@ void FChaosVDModule::ShutdownModule()
 
 	FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(FChaosVDTabID::ChaosVisualDebuggerTab);
 
-	for (const FName TabID : CreatedExtraTabSpawnersIDs)
-	{
-		FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(TabID);
-	}
-
 	if (IsStandaloneChaosVisualDebugger())
 	{
 		FCoreDelegates::OnFEngineLoopInitComplete.RemoveAll(this);
@@ -82,6 +69,8 @@ void FChaosVDModule::ShutdownModule()
 	FCoreDelegates::OnEnginePreExit.RemoveAll(this);
 
 	CloseActiveInstances();
+
+	FChaosVDExtensionsManager::TearDown();
 	
 	FChaosVDSettingsManager::TearDown();
 }
@@ -94,18 +83,7 @@ void FChaosVDModule::SpawnCVDTab()
 		FModuleManager::Get().LoadModule("StatusBar");
 	}
 
-	// Registering new tab spawners with random names is not the best idea to spawn new tabs, but it is good enough to test we can run multiple instances of CVD withing the editor.
-	// This is also why spawning new tabs it is only exposed via console commands for now.
-	// When this feature is deemed stable and exposed in the UI I will investigate a more correct way of implementing this
-	const FName NewTabID = FName(FChaosVDTabID::ChaosVisualDebuggerTab.ToString() + FGuid::NewGuid().ToString());
-
-	FGlobalTabmanager::Get()->RegisterNomadTabSpawner(NewTabID, FOnSpawnTab::CreateRaw(this, &FChaosVDModule::SpawnMainTab))
-						.SetDisplayName(LOCTEXT("VisualDebuggerTabTitle", "Chaos Visual Debugger"))
-						.SetTooltipText(LOCTEXT("VisualDebuggerTabDesc", "Opens the Chaos Visual Debugger window"));
-
-	FGlobalTabmanager::Get()->TryInvokeTab(NewTabID);
-
-	CreatedExtraTabSpawnersIDs.Add(NewTabID);
+	FGlobalTabmanager::Get()->TryInvokeTab(FChaosVDTabID::ChaosVisualDebuggerTab);
 }
 
 TSharedRef<SDockTab> FChaosVDModule::SpawnMainTab(const FSpawnTabArgs& Args)
@@ -221,6 +199,30 @@ void FChaosVDModule::CloseActiveInstances()
 bool FChaosVDModule::IsStandaloneChaosVisualDebugger()
 {
 	return FPlatformProperties::IsProgram() && FApp::GetProjectName() == ChaosVisualDebuggerProgramName;
+}
+
+void FChaosVDModule::ReloadInstanceUI(FGuid InstanceGUID)
+{
+	// CVD UI is (or it should be) fully de-coupled from the tool's non-ui state
+	// Therefore to reload its UI we can just re-spawn the tab widget and initialize it with the existing CVD engine instance
+
+	TWeakPtr<SDockTab>* ActiveTabPtrPtr = ActiveCVDTabs.Find(InstanceGUID);
+	if (TSharedPtr<SDockTab> TabPtr = ActiveTabPtrPtr ? ActiveTabPtrPtr->Pin() : nullptr)
+	{
+		TSharedPtr<FChaosVDEngine>* ChaosVDEngineInstancePtrPtr = ActiveChaosVDInstances.Find(InstanceGUID);
+		if (TSharedPtr<FChaosVDEngine> ChaosVDEngineInstancePtr = ChaosVDEngineInstancePtrPtr ? *ChaosVDEngineInstancePtrPtr : nullptr)
+		{
+			TabPtr->SetContent(SNew(SChaosVDMainTab, ChaosVDEngineInstancePtr).OwnerTab(TabPtr));
+		}
+		else
+		{
+			UE_LOG(LogChaosVDEditor, Error, TEXT("[%hs]: Failed to find CVD engine instance with ID [%s]. The UI was not reloaded."), __func__, *InstanceGUID.ToString());
+		}
+	}
+	else
+	{
+		UE_LOG(LogChaosVDEditor, Error, TEXT("[%hs]: Failed to find CVD tab instance with ID [%s]. The UI was not reloaded."), __func__, *InstanceGUID.ToString());
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

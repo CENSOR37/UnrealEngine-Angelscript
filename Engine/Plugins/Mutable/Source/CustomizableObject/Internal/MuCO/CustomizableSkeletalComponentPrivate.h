@@ -1,8 +1,10 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
 #include "CustomizableSkeletalComponentPrivate.generated.h"
+
+#define UE_API CUSTOMIZABLEOBJECT_API
 
 class UCustomizableSkeletalComponent;
 class UCustomizableObjectInstanceUsage;
@@ -10,37 +12,27 @@ class UPhysicsAsset;
 class USkeletalMesh;
 
 
-UCLASS()
-class CUSTOMIZABLEOBJECT_API UCustomizableSkeletalComponentPrivate : public UObject
+UCLASS(MinimalAPI)
+class UCustomizableSkeletalComponentPrivate : public UObject
 {
 	GENERATED_BODY()
 
 public:
-	UCustomizableSkeletalComponentPrivate();
+	UE_API UCustomizableSkeletalComponentPrivate();
 	
-	void CreateCustomizableObjectInstanceUsage();
-
 	/** Common end point of all updates. Even those which failed. */
-	void Callbacks() const;
+	UE_API void Callbacks() const;
 	
-	USkeletalMesh* GetSkeletalMesh() const;
+	UE_API USkeletalMesh* GetSkeletalMesh() const;
 
-	USkeletalMesh* GetAttachedSkeletalMesh() const;
+	UE_API USkeletalMesh* GetAttachedSkeletalMesh() const;
 	
-	void SetSkeletalMesh(USkeletalMesh* SkeletalMesh);
+	UE_API UCustomizableSkeletalComponent* GetPublic();
 	
-	void SetPhysicsAsset(UPhysicsAsset* PhysicsAsset);
-	
-	void SetPendingSetSkeletalMesh(bool bIsActive);
+	UE_API const UCustomizableSkeletalComponent* GetPublic() const;
 
-#if WITH_EDITOR
-	void EditorUpdateComponent();
-#endif
-
-	bool& PendingSetSkeletalMesh();
-	
-	UCustomizableSkeletalComponent* GetPublic();
-	
-	const UCustomizableSkeletalComponent* GetPublic() const;
+	UPROPERTY(Instanced)
+	TObjectPtr<UCustomizableObjectInstanceUsage> InstanceUsage;
 };
 
+#undef UE_API

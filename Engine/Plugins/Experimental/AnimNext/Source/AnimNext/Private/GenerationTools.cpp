@@ -18,9 +18,12 @@
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AnimNextStats.h"
+#include "Animation/AttributesContainer.h"
 
 DEFINE_STAT(STAT_AnimNext_GenerateReferencePose);
-DEFINE_STAT(STAT_AnimNext_RemapPose);
+DEFINE_STAT(STAT_AnimNext_RemapPose_FromAnimBP);
+DEFINE_STAT(STAT_AnimNext_RemapPose_ToAnimBP);
+DEFINE_STAT(STAT_AnimNext_RemapPose_ToLocalTransforms);
 DEFINE_STAT(STAT_AnimNext_ConvertLocalSpaceToComponentSpace);
 
 DEFINE_LOG_CATEGORY_STATIC(LogAnimGenerationTools, Log, All)
@@ -111,6 +114,7 @@ struct FCompareBoneIndexType
 				const USkeleton* Skeleton = SkeletalMesh->GetSkeleton();
 
 				OutAnimationReferencePose.GenerationFlags = EReferencePoseGenerationFlags::FastPath;
+				OutAnimationReferencePose.SkeletalMeshComponent = SkeletalMeshComponent;
 				OutAnimationReferencePose.SkeletalMesh = SkeletalMesh;
 				OutAnimationReferencePose.Skeleton = Skeleton;
 
@@ -125,13 +129,20 @@ struct FCompareBoneIndexType
 				const FSkeletonToMeshLinkup& LinkupTable = const_cast<USkeleton*>(Skeleton)->FindOrAddMeshLinkupData(SkeletalMesh);
 
 				// Generate a Skeleton to LOD look up table
-				const int32 NumMeshBones = LinkupTable.SkeletonToMeshTable.Num();
+				const int32 NumSkelBones = Skeleton->GetReferenceSkeleton().GetNum();
+				const int32 NumMeshBones = SkeletalMesh->GetRefSkeleton().GetNum();
 				const int32 NumOrderedBones = LODBoneIndexToMeshBoneIndexMap.Num();
 
 				TArray<FBoneIndexType> SkeletonBoneIndexToLODBoneIndexMap;
+				TArray<FBoneIndexType> MeshBoneIndexToLODBoneIndexMap;
 				TArray<FBoneIndexType> LODBoneIndexToSkeletonBoneIndexMap;
-				SkeletonBoneIndexToLODBoneIndexMap.Init(INDEX_NONE, NumMeshBones);
+				TMap<FName, FBoneIndexType> BoneNameToLODIndexMap;
+				TArray<FBoneIndexType> MeshBoneIndexToLODBoneIndex;
+				SkeletonBoneIndexToLODBoneIndexMap.Init(INDEX_NONE, NumSkelBones);
+				MeshBoneIndexToLODBoneIndexMap.Init(INDEX_NONE, NumMeshBones);
 				LODBoneIndexToSkeletonBoneIndexMap.Init(INDEX_NONE, NumOrderedBones);
+				BoneNameToLODIndexMap.Reserve(NumOrderedBones);
+				MeshBoneIndexToLODBoneIndex.Init(INDEX_NONE, NumMeshBones);
 
 				for (int32 LODBoneIndex = 0; LODBoneIndex < NumOrderedBones; ++LODBoneIndex)
 				{
@@ -139,20 +150,34 @@ struct FCompareBoneIndexType
 					const FMeshPoseBoneIndex MeshBoneIndex(LODBoneIndexToMeshBoneIndexMap[LODBoneIndex]);
 
 					// Remap our skeletal mesh bone index into the skeleton bone index we output for
-					const FSkeletonPoseBoneIndex SkeletonBoneIndex(LinkupTable.MeshToSkeletonTable[MeshBoneIndex.GetInt()]);
-					ensure(SkeletonBoneIndex.IsValid());	// We expect the skeletal mesh bone to map to a valid skeleton bone
+					FSkeletonPoseBoneIndex SkeletonBoneIndex(INDEX_NONE);
+					if(LinkupTable.MeshToSkeletonTable.IsValidIndex(MeshBoneIndex.GetInt()))
+					{
+						SkeletonBoneIndex = FSkeletonPoseBoneIndex(LinkupTable.MeshToSkeletonTable[MeshBoneIndex.GetInt()]);
+					}
 
-					SkeletonBoneIndexToLODBoneIndexMap[static_cast<FBoneIndexType>(SkeletonBoneIndex.GetInt())] = LODBoneIndex;
-					LODBoneIndexToSkeletonBoneIndexMap[LODBoneIndex] = static_cast<FBoneIndexType>(SkeletonBoneIndex.GetInt());
-				}
+					if(SkeletonBoneIndexToLODBoneIndexMap.IsValidIndex(SkeletonBoneIndex.GetInt()))
+					{
+						SkeletonBoneIndexToLODBoneIndexMap[static_cast<FBoneIndexType>(SkeletonBoneIndex.GetInt())] = LODBoneIndex;
+						LODBoneIndexToSkeletonBoneIndexMap[LODBoneIndex] = static_cast<FBoneIndexType>(SkeletonBoneIndex.GetInt());
+					}
+					else
+					{
+						LODBoneIndexToSkeletonBoneIndexMap[LODBoneIndex] = INDEX_NONE;
+					}
 
-				TArray<FBoneIndexType> MeshBoneIndexToLODBoneIndex;
-				MeshBoneIndexToLODBoneIndex.Init(INDEX_NONE, NumMeshBones);
+					if(MeshBoneIndexToLODBoneIndexMap.IsValidIndex(MeshBoneIndex.GetInt()))
+					{
+						MeshBoneIndexToLODBoneIndexMap[static_cast<FBoneIndexType>(MeshBoneIndex.GetInt())] = LODBoneIndex;
+					}
 
-				for (int32 LODBoneIndex = 0; LODBoneIndex < NumOrderedBones; ++LODBoneIndex)
-				{
-					const int32 MeshBoneIndex = LODBoneIndexToMeshBoneIndexMap[LODBoneIndex];
-					MeshBoneIndexToLODBoneIndex[MeshBoneIndex] = LODBoneIndex;
+					FName BoneName = SkeletalMesh->GetRefSkeleton().GetBoneName(MeshBoneIndex.GetInt());
+					if (BoneName.IsValid())
+					{
+						BoneNameToLODIndexMap.Add(BoneName, LODBoneIndex);
+					}
+
+					MeshBoneIndexToLODBoneIndex[MeshBoneIndex.GetInt()] = LODBoneIndex;
 				}
 
 				const FReferenceSkeleton& RefSkeleton = SkeletalMesh->GetRefSkeleton();
@@ -175,7 +200,9 @@ struct FCompareBoneIndexType
 					{ LODBoneIndexToMeshBoneIndexMap },
 					{ LODBoneIndexToSkeletonBoneIndexMap },
 					{ SkeletonBoneIndexToLODBoneIndexMap },
+					{ MeshBoneIndexToLODBoneIndexMap },
 					LODNumBones,
+					BoneNameToLODIndexMap,
 					bCanGenerateSingleBonesList);
 
 				ReferencePoseGenerated = true;
@@ -204,7 +231,7 @@ struct FCompareBoneIndexType
 		USkeletalMeshComponent::GetRequiredVirtualBones(SkeletalMesh, OutRequiredBones);
 
 		// Add any bones used by physics SkeletalBodySetups
-		const UPhysicsAsset* const PhysicsAsset = SkeletalMesh->GetPhysicsAsset();
+		const UPhysicsAsset* const PhysicsAsset = SkeletalMeshComponent != nullptr ? SkeletalMeshComponent->GetPhysicsAsset() : SkeletalMesh->GetPhysicsAsset();
 		// If we have a PhysicsAsset, we also need to make sure that all the bones used by it are always updated, as its used
 		// by line checks etc. We might also want to kick in the physics, which means having valid bone transforms.
 		if (PhysicsAsset)
@@ -302,26 +329,26 @@ void FGenerationTools::FixLODRequiredBones(const int32 NumLODs
 	, TArray<FGenerationLODData>& GenerationLODData
 	, TArray<FGenerationLODData>& GenerationComponentSpaceLODData)
 {
+	TArray<FBoneIndexType> MissingBones;
+
 	for (int32 LODIndex = NumLODs - 1; LODIndex > 0; --LODIndex)
 	{
+		MissingBones.Reset();
+
 		FGenerationLODData& LODData = GenerationLODData[LODIndex];
 		FGenerationLODData& PrevLODData = GenerationLODData[LODIndex - 1];
 
-
-		TArray<FBoneIndexType> MissingBones;
-		MissingBones.Reserve(LODData.RequiredBones.Num());
-
 		// Check if all required bones by the current LOD are part of the parent LOD as well.
 		// If a bone is present at a lower LOD while missing from the parent LOD, we will automatically add it to the parent LOD.
-		for (TArray<FBoneIndexType>::TConstIterator ReqBoneIt(LODData.RequiredBones); ReqBoneIt; ++ReqBoneIt)
+		for (FBoneIndexType BoneIdx : LODData.RequiredBones)
 		{
-			if (!PrevLODData.RequiredBones.Contains(*ReqBoneIt))
+			if (!PrevLODData.RequiredBones.Contains(BoneIdx))
 			{
-				MissingBones.Add(*ReqBoneIt);
+				MissingBones.Add(BoneIdx);
 
 				UE_LOG(LogAnimGenerationTools, Warning, TEXT("SkeletalMesh LOD %d does not contain bone [%s] required by LOD %d. Please update the skeletal mesh asset [%s] or its corresponding LOD settings asset.")
 					, LODIndex - 1
-					, *GetBoneNameSafe(SkeletalMesh, *ReqBoneIt)
+					, *GetBoneNameSafe(SkeletalMesh, BoneIdx)
 					, LODIndex
 					, *SkeletalMesh->GetPathName());
 			}
@@ -339,7 +366,7 @@ void FGenerationTools::FixLODRequiredBones(const int32 NumLODs
 				const int32 NumElem = MissingBones.Num();
 				for (int32 i = NumElem - 1; i >= 0; --i)
 				{
-					const FBoneIndexType& BoneIndex = MissingBones[i];
+					const FBoneIndexType BoneIndex = MissingBones[i];
 
 					PrevLODData.ExcludedBones.Remove(BoneIndex);
 					PrevLODData.ExcludedBonesFromPrevLOD.Remove(BoneIndex);
@@ -506,7 +533,7 @@ void FGenerationTools::FixLODRequiredBones(const int32 NumLODs
 // The target pose should be assigned to the correct reference pose prior to this call
 /*static*/ void FGenerationTools::RemapPose(const FPoseContext& SourcePose, FLODPose& TargetPose)
 {
-	SCOPE_CYCLE_COUNTER(STAT_AnimNext_RemapPose);
+	SCOPE_CYCLE_COUNTER(STAT_AnimNext_RemapPose_FromAnimBP);
 	
 	const FBoneContainer& BoneContainer = SourcePose.Pose.GetBoneContainer();
 	const FReferencePose& RefPose = TargetPose.GetRefPose();
@@ -543,7 +570,7 @@ void FGenerationTools::FixLODRequiredBones(const int32 NumLODs
 // The target pose should be assigned to the correct reference pose prior to this call
 /*static*/ void FGenerationTools::RemapPose(const FLODPose& SourcePose, FPoseContext& TargetPose)
 {
-	SCOPE_CYCLE_COUNTER(STAT_AnimNext_RemapPose);
+	SCOPE_CYCLE_COUNTER(STAT_AnimNext_RemapPose_ToAnimBP);
 	
 	const FBoneContainer& BoneContainer = TargetPose.Pose.GetBoneContainer();
 	const FReferencePose& RefPose = SourcePose.GetRefPose();
@@ -582,7 +609,7 @@ void FGenerationTools::FixLODRequiredBones(const int32 NumLODs
 // in by this call if they are not affected by the current LOD.
 /*static*/ void FGenerationTools::RemapPose(const FLODPose& SourcePose, TArrayView<FTransform> TargetTransforms)
 {
-	SCOPE_CYCLE_COUNTER(STAT_AnimNext_RemapPose);
+	SCOPE_CYCLE_COUNTER(STAT_AnimNext_RemapPose_ToLocalTransforms);
 	
 	const FReferencePose& RefPose = SourcePose.GetRefPose();
 	const TArrayView<const FBoneIndexType> LODBoneIndexes = RefPose.GetLODBoneIndexToMeshBoneIndexMap(SourcePose.LODLevel);
@@ -590,10 +617,36 @@ void FGenerationTools::FixLODRequiredBones(const int32 NumLODs
 
 	check(SourcePose.GetNumBones() == NumLODBones);
 
+#if DEFAULT_SOA && DEFAULT_SOA_VIEW
+	const double* RESTRICT RotationPtr = reinterpret_cast<const double*>(SourcePose.LocalTransformsView.Rotations.GetData());
+	const double* RESTRICT RotationEndPtr = RotationPtr + NumLODBones * 4;
+
+	// Our SoA buffer is contiguous
+	// Because the translations/scales have the same size (FVector), each entry is a fixed offset apart and we can use a single ptr/offset pair
+	const double* RESTRICT TranslationPtr = reinterpret_cast<const double*>(SourcePose.LocalTransformsView.Translations.GetData());
+	const int64 ScaleOffset = reinterpret_cast<const double*>(SourcePose.LocalTransformsView.Scales3D.GetData()) - TranslationPtr;
+
+	const FBoneIndexType* RESTRICT LODBoneIndexPtr = LODBoneIndexes.GetData();
+
+	while (RotationPtr < RotationEndPtr)
+	{
+		VectorRegister4Double Rotation = VectorLoadAligned(RotationPtr);
+		VectorRegister4Double Translation = VectorSet_W0(VectorLoadAligned(TranslationPtr));
+		VectorRegister4Double Scale = VectorSet_W0(VectorLoadAligned(TranslationPtr + ScaleOffset));
+
+		const int32 DestTransformIndex = *LODBoneIndexPtr;
+		TargetTransforms[DestTransformIndex] = FTransform(Rotation, Translation, Scale);
+
+		RotationPtr += 4;
+		TranslationPtr += 3;
+		LODBoneIndexPtr++;
+	}
+#else
 	for (int32 LODBoneIndex = 0; LODBoneIndex < NumLODBones; ++LODBoneIndex)
 	{
 		TargetTransforms[LODBoneIndexes[LODBoneIndex]] = SourcePose.LocalTransformsView[LODBoneIndex];
 	}
+#endif
 }
 
 void FGenerationTools::RemapAttributes(
@@ -601,36 +654,75 @@ void FGenerationTools::RemapAttributes(
 	const UE::Anim::FHeapAttributeContainer& InAttributes,
 	UE::Anim::FMeshAttributeContainer& OutAttributes)
 {
-	const TArrayView<const FBoneIndexType> LODBoneIndexToMeshBoneIndexMap = LODPose.GetLODBoneIndexToMeshBoneIndexMap();
+	/** LODPose index to MeshBone index */
+	TMap<FCompactPoseBoneIndex, FMeshPoseBoneIndex> LODToMeshBoneIndexMapping;
+	const uint32 NumberOfTypes = InAttributes.GetUniqueTypes().Num();
 
-	for (const TWeakObjectPtr<UScriptStruct> WeakScriptStruct : InAttributes.GetUniqueTypes())
+	const TArrayView<const FBoneIndexType> LODToMeshBoneMapping = LODPose.RefPose->GetLODBoneIndexToMeshBoneIndexMap(LODPose.LODLevel);
+	for (uint32 TypeIndex = 0; TypeIndex < NumberOfTypes; ++TypeIndex)
 	{
-		const UScriptStruct* ScriptStruct = WeakScriptStruct.Get();
-		const int32 TypeIndex = InAttributes.FindTypeIndex(ScriptStruct);
-		if (TypeIndex != INDEX_NONE)
+		const TArray<int32>& BoneIndices = InAttributes.GetUniqueTypedBoneIndices(TypeIndex);
+
+		for (const int32& BoneIndex : BoneIndices)
 		{
-			const TArray<UE::Anim::TWrappedAttribute<FDefaultAllocator>, FDefaultAllocator>& SourceValues = InAttributes.GetValues(TypeIndex);
-			const TArray<UE::Anim::FAttributeId, FDefaultAllocator>& AttributeIds = InAttributes.GetKeys(TypeIndex);
+			const FBoneIndexType RemappedIndex = LODToMeshBoneMapping[BoneIndex];
+			LODToMeshBoneIndexMapping.Add(FCompactPoseBoneIndex(BoneIndex), FMeshPoseBoneIndex(RemappedIndex));
+		}
+	}
 
-			// Try and remap all the source attributes to their respective new bone indices
-			for (int32 EntryIndex = 0; EntryIndex < AttributeIds.Num(); ++EntryIndex)
+	OutAttributes.CopyFrom(InAttributes, LODToMeshBoneIndexMapping);
+}
+
+void FGenerationTools::RemapAttributes(const FLODPose& LODPose, const UE::Anim::FStackAttributeContainer& InAttributes, UE::Anim::FMeshAttributeContainer& OutAttributes)
+{
+	/** LODPose index to MeshBone index */
+	TMap<FCompactPoseBoneIndex, FMeshPoseBoneIndex> LODToMeshBoneIndexMapping;
+	const uint32 NumberOfTypes = InAttributes.GetUniqueTypes().Num();
+
+	const TArrayView<const FBoneIndexType> LODToMeshBoneMapping = LODPose.RefPose->GetLODBoneIndexToMeshBoneIndexMap(LODPose.LODLevel);
+	for (uint32 TypeIndex = 0; TypeIndex < NumberOfTypes; ++TypeIndex)
+	{
+		const TArray<int32>& BoneIndices = InAttributes.GetUniqueTypedBoneIndices(TypeIndex);
+
+		for (const int32& BoneIndex : BoneIndices)
+		{
+			const FBoneIndexType RemappedIndex = LODToMeshBoneMapping[BoneIndex];
+			LODToMeshBoneIndexMapping.Add(FCompactPoseBoneIndex(BoneIndex), FMeshPoseBoneIndex(RemappedIndex));
+		}
+	}
+
+	OutAttributes.CopyFrom(InAttributes, LODToMeshBoneIndexMapping);
+}
+
+void FGenerationTools::RemapAttributes(const FLODPose& LODPose, const UE::Anim::FMeshAttributeContainer& InAttributes, UE::Anim::FStackAttributeContainer& OutAttributes)
+{
+	/** MeshBone to LODPose index */
+	TMap<FMeshPoseBoneIndex, FCompactPoseBoneIndex> MeshBoneToLODIndexMapping;
+	const uint32 NumberOfTypes = InAttributes.GetUniqueTypes().Num();
+
+	const int32 NumLODBones = LODPose.RefPose->GetNumBonesForLOD(LODPose.LODLevel);
+	const TArrayView<const FBoneIndexType> MeshBoneToLODMapping = LODPose.RefPose->GetMeshBoneIndexToLODBoneIndexMap();
+	for (uint32 TypeIndex = 0; TypeIndex < NumberOfTypes; ++TypeIndex)
+	{
+		const TArray<int32>& BoneIndices = InAttributes.GetUniqueTypedBoneIndices(TypeIndex);
+
+		for (const int32& BoneIndex : BoneIndices)
+		{
+			const FBoneIndexType RemappedIndex = MeshBoneToLODMapping[BoneIndex];
+			if (RemappedIndex < NumLODBones)
 			{
-				const UE::Anim::FAttributeId& AttributeId = AttributeIds[EntryIndex];
-
-				const int32 LODBoneIndex = AttributeId.GetIndex();
-				const int32 MeshBoneIndex = LODBoneIndexToMeshBoneIndexMap[LODBoneIndex];
-
-				const UE::Anim::FAttributeId NewInfo(AttributeId.GetName(), MeshBoneIndex, AttributeId.GetNamespace());
-				uint8* NewAttribute = OutAttributes.FindOrAdd(ScriptStruct, NewInfo);
-				ScriptStruct->CopyScriptStruct(NewAttribute, SourceValues[EntryIndex].GetPtr<void>());
+				MeshBoneToLODIndexMapping.Add(FMeshPoseBoneIndex(BoneIndex), FCompactPoseBoneIndex(RemappedIndex));
 			}
 		}
 	}
+
+	OutAttributes.CopyFrom(InAttributes, MeshBoneToLODIndexMapping);
 }
 
-void FGenerationTools::RemapAttributes(
+template<typename BoneIndexType, typename InAllocator>
+static void RemapAttributesImpl(
 	const FLODPose& LODPose,
-	const UE::Anim::FHeapAttributeContainer& InAttributes,
+	const UE::Anim::TAttributeContainer<BoneIndexType, InAllocator>& InAttributes,
 	FPoseContext& OutPose)
 {
 	const TArrayView<const FBoneIndexType> LODBoneIndexToMeshBoneIndexMap = LODPose.GetLODBoneIndexToMeshBoneIndexMap();
@@ -642,7 +734,7 @@ void FGenerationTools::RemapAttributes(
 		const int32 TypeIndex = InAttributes.FindTypeIndex(ScriptStruct);
 		if (TypeIndex != INDEX_NONE)
 		{
-			const TArray<UE::Anim::TWrappedAttribute<FDefaultAllocator>, FDefaultAllocator>& SourceValues = InAttributes.GetValues(TypeIndex);
+			const TArray<UE::Anim::TWrappedAttribute<InAllocator>, FDefaultAllocator>& SourceValues = InAttributes.GetValues(TypeIndex);
 			const TArray<UE::Anim::FAttributeId, FDefaultAllocator>& AttributeIds = InAttributes.GetKeys(TypeIndex);
 
 			// Try and remap all the source attributes to their respective new bone indices
@@ -664,7 +756,7 @@ void FGenerationTools::RemapAttributes(
 				{
 					const UE::Anim::FAttributeId NewInfo(AttributeId.GetName(), CompactBoneIndex);
 					uint8* NewAttribute = OutPose.CustomAttributes.FindOrAdd(ScriptStruct, NewInfo);
-					ScriptStruct->CopyScriptStruct(NewAttribute, SourceValues[EntryIndex].GetPtr<void>());
+					ScriptStruct->CopyScriptStruct(NewAttribute, SourceValues[EntryIndex].template GetPtr<void>());
 				}
 				else
 				{
@@ -673,6 +765,87 @@ void FGenerationTools::RemapAttributes(
 			}
 		}
 	}
+}
+
+void FGenerationTools::RemapAttributes(
+	const FLODPose& LODPose,
+	const UE::Anim::FHeapAttributeContainer& InAttributes,
+	FPoseContext& OutPose)
+{
+	RemapAttributesImpl(LODPose, InAttributes, OutPose);
+}
+
+void FGenerationTools::RemapAttributes(
+	const FLODPose& LODPose,
+	const UE::Anim::FStackAttributeContainer& InAttributes,
+	FPoseContext& OutPose)
+{
+	RemapAttributesImpl(LODPose, InAttributes, OutPose);
+}
+
+template<typename InBoneIndexType, typename InAllocator, typename OutBoneIndexType, typename OutAllocator>
+static void RemapCompactPoseAttributesToLODPoseAttributes(
+	const FBoneContainer& InBoneContainer,
+	const UE::Anim::TAttributeContainer<InBoneIndexType, InAllocator>& InAttributes,
+	const TArrayView<const FBoneIndexType>& SkeletonBoneIndexToLODBoneIndexMap,
+	UE::Anim::TAttributeContainer<OutBoneIndexType, OutAllocator>& OutAttributes
+	)
+{
+	for (const TWeakObjectPtr<UScriptStruct> WeakScriptStruct : InAttributes.GetUniqueTypes())
+	{
+		const UScriptStruct* ScriptStruct = WeakScriptStruct.Get();
+		const int32 TypeIndex = InAttributes.FindTypeIndex(ScriptStruct);
+		if (TypeIndex != INDEX_NONE)
+		{
+			const TArray<UE::Anim::TWrappedAttribute<InAllocator>, FDefaultAllocator>& SourceValues = InAttributes.GetValues(TypeIndex);
+			const TArray<UE::Anim::FAttributeId, FDefaultAllocator>& AttributeIds = InAttributes.GetKeys(TypeIndex);
+
+			// Try and remap all the source attributes to their respective new bone indices
+			for (int32 EntryIndex = 0; EntryIndex < AttributeIds.Num(); ++EntryIndex)
+			{
+				const UE::Anim::FAttributeId& AttributeId = AttributeIds[EntryIndex];
+
+				// Obtain the compact pose bone index from the attribute
+				const FCompactPoseBoneIndex CompactBoneIndex(AttributeId.GetIndex());
+				ensure(CompactBoneIndex.IsValid());
+
+				// Remap the compact pose bone index to the skeleton index
+				const FSkeletonPoseBoneIndex SkeletonBoneIndex = InBoneContainer.GetSkeletonPoseIndexFromCompactPoseIndex(CompactBoneIndex);
+				ensure(SkeletonBoneIndex.IsValid());	// We expect the skeletal mesh bone to map to a valid skeleton bone
+				
+				// Remap our skeleton bone index into the LOD Pose bone index we output for
+				const FBoneIndexType& LODBoneIndex = SkeletonBoneIndexToLODBoneIndexMap[SkeletonBoneIndex.GetInt()];
+				if (ensure(LODBoneIndex != INDEX_NONE))	// We expect the skeleton bone to map to a valid LOD Pose bone index
+				{
+					const UE::Anim::FAttributeId NewInfo(AttributeId.GetName(), LODBoneIndex, AttributeId.GetNamespace());
+					uint8* NewAttribute = OutAttributes.FindOrAdd(ScriptStruct, NewInfo);
+					ScriptStruct->CopyScriptStruct(NewAttribute, SourceValues[EntryIndex].template GetPtr<void>());
+				}
+				else
+				{
+					// This bone is part of the LOD but isn't part of the required bones
+				}
+			}
+		}
+	}
+}
+
+void FGenerationTools::RemapAttributes(
+	const FPoseContext& OutPose,
+	const FLODPose& LODPose,
+	UE::Anim::FHeapAttributeContainer& OutAttributes
+	)
+{
+	RemapCompactPoseAttributesToLODPoseAttributes(OutPose.Pose.GetBoneContainer(), OutPose.CustomAttributes, LODPose.GetSkeletonBoneIndexToLODBoneIndexMap(), OutAttributes);
+}
+
+void FGenerationTools::RemapAttributes(
+	const FPoseContext& OutPose,
+	const FLODPose& LODPose,
+	UE::Anim::FStackAttributeContainer& OutAttributes
+	)
+{
+	RemapCompactPoseAttributesToLODPoseAttributes(OutPose.Pose.GetBoneContainer(), OutPose.CustomAttributes, LODPose.GetSkeletonBoneIndexToLODBoneIndexMap(), OutAttributes);
 }
 
 void FGenerationTools::ConvertLocalSpaceToComponentSpace(
@@ -763,7 +936,7 @@ namespace AnimNext::Tools::ConsoleCommands
 	};
 
 
-	FAutoConsoleCommand CheckSkeletalMeshesLODs(TEXT("animnext.tools.checkskeletalmesheslods"), TEXT(""), FConsoleCommandDelegate::CreateLambda([]()
+	FAutoConsoleCommand CheckSkeletalMeshesLODs(TEXT("uaf.tools.checkskeletalmesheslods"), TEXT(""), FConsoleCommandDelegate::CreateLambda([]()
 	{
 		FHelper::CheckSkeletalMeshesLODs();
 	}));

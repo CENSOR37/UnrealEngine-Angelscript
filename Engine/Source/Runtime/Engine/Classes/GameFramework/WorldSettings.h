@@ -455,6 +455,18 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = HLODSystem, AdvancedDisplay, meta=(EditConditionHides, EditCondition="WorldPartition == nullptr", DisplayAfter="HierarchicalLODSetup"))
 	uint8 bGenerateSingleClusterForLevel : 1;
 
+	/**
+	 * Allows game logic to temporarily disable all forms of time dilation (when using GetEffectiveTimeDilation().
+	 * When false, logic is still allowed to set time dilation values, but their values will be ignored when calling
+	 * GetEffectiveTimeDilation() until this is set back to true.
+	 *
+	 * Transient because it's used for temporary overrides and shouldn't be saved/loaded from level packages. Not
+	 * replicated because in multiplayer a server should modify the real time dilation, instead of ignoring it on
+	 * a client (which will lead to position desyncs due to delta time mismatches).
+	*/
+	UPROPERTY(Transient)
+	uint8 bAllowTimeDilation : 1;
+
 #if WITH_EDITORONLY_DATA
 	/** if set to true, this hide the streaming disabled warning available in the viewport */
 	UPROPERTY(EditAnywhere, Category = WorldPartitionSetup, AdvancedDisplay, meta = (EditCondition = "WorldPartition != nullptr"))
@@ -562,7 +574,8 @@ public:
 	UFUNCTION()
 	ENGINE_API virtual void OnRep_WorldGravityZ();
 
-	// optional level specific gravity override set by level designer
+	// Set a custom gravity value for this level, in distance units per second squared.
+	// For example, when the project's distance unit is set to centimeters (the default), normal earth gravity would be -980.0.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Physics, meta=(editcondition = "bGlobalGravitySet"))
 	float GlobalGravityZ;
 
@@ -710,6 +723,14 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = Tick, AdvancedDisplay, meta = (UIMin = "0", ClampMin = "0"))
 	float MaxGlobalTimeDilation;
 
+	/** Lowest acceptable cinematic time dilation. */
+	UPROPERTY(config, EditAnywhere, Category = Tick, AdvancedDisplay, meta = (UIMin = "0", ClampMin = "0"))
+	float MinCinematicTimeDilation;
+
+	/** Highest acceptable cinematic time dilation. */
+	UPROPERTY(config, EditAnywhere, Category = Tick, AdvancedDisplay, meta = (UIMin = "0", ClampMin = "0"))
+	float MaxCinematicTimeDilation;
+
 	/** Smallest possible frametime, not considering dilation. Equiv to 1/FastestFPS. */
 	UPROPERTY(config, EditAnywhere, Category = Tick, AdvancedDisplay, meta = (UIMin = "0", ClampMin = "0"))
 	float MinUndilatedFrameTime;
@@ -732,8 +753,14 @@ public:
 protected:
 
 	/** Array of user data stored with the asset */
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Instanced, Category = AssetUserData)
 	TArray<TObjectPtr<UAssetUserData>> AssetUserData;
+
+#if WITH_EDITORONLY_DATA
+	/** Array of editor-only user data stored with the asset */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Instanced, Category = AssetUserData)
+	TArray<TObjectPtr<UAssetUserData>> AssetUserDataEditorOnly;
+#endif
 
 	// If paused, PlayerState of person pausing the game.
 	UPROPERTY(transient, replicated)
@@ -791,9 +818,18 @@ public:
 	 */
 	ENGINE_API virtual float GetGravityZ() const;
 
+	/**
+	 * Multiplies all time dilation sources together and returns the effective overall time dilation. When bAllowTimeDilation is
+	 * set to false, this will return 1.0 regardless of the time dilation sources. See SetAllowTimeDilation(...)/bAllowTimeDilation.
+	 */
 	virtual float GetEffectiveTimeDilation() const
 	{
-		return TimeDilation * CinematicTimeDilation * DemoPlayTimeDilation;
+		if (bAllowTimeDilation)
+		{
+			return TimeDilation * CinematicTimeDilation * DemoPlayTimeDilation;
+		}
+
+		return 1.0f;
 	}
 
 	/**
@@ -801,10 +837,16 @@ public:
 	 */
 	ENGINE_API virtual float FixupDeltaSeconds(float DeltaSeconds, float RealDeltaSeconds);
 
-	/** Sets the global time dilation value (subject to clamping). Returns the final value that was set. */
+	/** Sets the global time dilation value (subject to clamping). Returns the final value that was set (which may be clamped) even if bAllowTimeDilation is set to false. */
 	ENGINE_API virtual float SetTimeDilation(float NewTimeDilation);
 
-	/** @return configuration for NavigationSystem's creation. Null means 
+	/** Sets whether or not Time Dilation is allowed. When true, GetEffectiveTimeDilation() will return the time dilation as determined by the various dilation factors, when false it will return 1.0f. */
+	ENGINE_API virtual void SetAllowTimeDilation(bool NewAllowTimeDilation);
+
+	/** Sets the cinematic time dilation value (subject to clamping). Returns the final value that was set (which may be clamped) even if bAllowTimeDilation is set to false. */
+	ENGINE_API virtual float SetCinematicTimeDilation(float NewCinematicTimeDilation);
+
+	/** @return configuration for NavigationSystem's creation. Null means
 	 *	no navigation system will be created*/
 	UNavigationSystemConfig* const GetNavigationSystemConfig() const { return NavigationSystemConfigOverride ? NavigationSystemConfigOverride : NavigationSystemConfig; }
 
@@ -898,6 +940,12 @@ private:
 	UPROPERTY()
 	TSubclassOf<class UBookmarkBase> LastBookmarkClass;
 
+#if WITH_EDITORONLY_DATA
+	// Bookmark that will be applied when the level is loaded in the editor.
+	UPROPERTY(EditAnywhere, Category=Bookmark)
+	TObjectPtr<class UBookmarkBase> DefaultBookmark;
+#endif 
+
 public:
 	ENGINE_API virtual FSoftClassPath GetAISystemClassName() const;
 
@@ -912,6 +960,9 @@ public:
 
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnNumberOfBookmarksChanged, AWorldSettings*);
 	static ENGINE_API FOnNumberOfBookmarksChanged OnNumberOfBoomarksChanged;
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnDefaultBookmarkChanged, AWorldSettings*);
+	static ENGINE_API FOnDefaultBookmarkChanged OnDefaultBookmarkChanged;
 #endif
 
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnNaniteSettingsChanged, AWorldSettings*);
@@ -980,6 +1031,18 @@ public:
 	 * Clears all references to current bookmarks.
 	 */
 	ENGINE_API void ClearAllBookmarks();
+
+#if WITH_EDITOR
+	/**
+	 * Get the bookmark that will be applied when the map is opened in the editor.
+	 */
+	ENGINE_API class UBookmarkBase* GetDefaultBookmark() const;
+
+	/**
+	 * Set the bookmark that will be applied when the map is opened in the editor.
+	 */
+	ENGINE_API void SetDefaultBookmark(class UBookmarkBase* InDefaultBookmark);
+#endif
 
 #if WITH_EDITORONLY_DATA
 private: //DEPRECATED

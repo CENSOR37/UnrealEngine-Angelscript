@@ -48,6 +48,7 @@
 #include "Editor/UnrealEdEngine.h"
 #include "TextureResource.h"
 #include "EditorModeManager.h"
+#include "IMovieScenePlaybackClient.h"
 #include "Components/PrimitiveComponent.h"
 #include "SequencerSelectabilityTool.h"
 
@@ -58,11 +59,11 @@ static TAutoConsoleVariable<bool> CVarDrawMeshTrails(
 	true,
 	TEXT("Toggle to show or hide Level Sequence VR Editor trails"));
 
-//if true still use old motion trails for sequencer objects.
+//DEPRECRATED
 TAutoConsoleVariable<bool> CVarUseOldSequencerMotionTrails(
 	TEXT("Sequencer.UseOldSequencerTrails"),
 	true,
-	TEXT("If true show old motion trails, if false use new editable motion trails."));
+	TEXT("DEPRECRATED:  Will show old trails outside animation mode, otherwise will show newer version for all objects."));
 
 
 namespace UE
@@ -107,10 +108,27 @@ struct FTrackTransforms
 
 		FInterrogationChannel Channel = Interrogator.ImportTransformHierarchy(SceneComponent, Sequencer, Sequencer->GetFocusedTemplateID());
 
-		if (TrajectoryKeys.Num() > 0)
+		TArray<FMovieSceneSequenceID> SubsequenceHierarchy = Sequencer->GetSubSequenceHierarchy();
+		
+		const FMovieSceneRootEvaluationTemplateInstance& RootInstance = Sequencer->GetEvaluationTemplate();
+		const FMovieSceneSequenceHierarchy* Hierarchy = RootInstance.GetCompiledDataManager()->FindHierarchy(RootInstance.GetCompiledDataID());
+
+		if (Hierarchy)
 		{
-			Times.Add(TrajectoryKeys[0].Time);
-			Interrogator.AddInterrogation(TrajectoryKeys[0].Time);
+			Interrogator.SetHierarchy(const_cast<FMovieSceneSequenceHierarchy*>(Hierarchy));
+
+			FMovieSceneSequenceID OwningSequenceID = MovieSceneSequenceID::Root;
+			for (const FMovieSceneSequenceID SubSequenceID : SubsequenceHierarchy)
+			{
+				if (const UMovieSceneSubSection* SubSection = Sequencer->FindSubSection(SubSequenceID))
+				{
+					if (UMovieSceneTrack* SubTrack = Cast<UMovieSceneTrack>(SubSection->GetOuter()))
+					{
+						Interrogator.ImportTrack(SubTrack, FInterrogationChannel::Default(), OwningSequenceID);
+					}
+				}
+				OwningSequenceID = SubSequenceID;
+			}
 		}
 
 		const int32 NumTrajectoryKeys = TrajectoryKeys.Num();
@@ -145,8 +163,23 @@ struct FTrackTransforms
 			}
 		}
 
+		TArray<FTransform> OriginTransforms;
+
+		// Get the Instance Data override from the world context object.
+		const IMovieScenePlaybackClient*  Client = Sequencer->GetPlaybackClient();
+		const UObject* InstanceData = Client ? Client->GetInstanceData() : nullptr;
+
 		Interrogator.Update();
 		Interrogator.QueryWorldSpaceTransforms(Channel, Transforms);
+		Interrogator.QueryTransformOrigins(OriginTransforms, SubsequenceHierarchy, InstanceData);
+
+		for (int32 Index = 0; Index < Times.Num(); ++Index)
+		{
+			if (Transforms.IsValidIndex(Index))
+			{
+				Transforms[Index] *= OriginTransforms[Index];
+			}
+		}
 
 		check(Transforms.Num() == Times.Num());
 		Interrogator.Reset();
@@ -288,6 +321,11 @@ TSharedPtr<ISequencer> FSequencerEdMode::GetFirstActiveSequencer() const
 
 bool FSequencerEdMode::StartTracking(FEditorViewportClient* InViewportClient, FViewport* InViewport)
 {
+	if (SelectabilityTool->IsSelectionLimited())
+	{
+		SelectabilityTool->StartTracking(InViewportClient, InViewport);
+	}
+
 	if (IsPressingMoveTimeSlider(InViewport))
 	{
 		TSharedPtr<FSequencer> ActiveSequencer;
@@ -320,8 +358,14 @@ bool FSequencerEdMode::StartTracking(FEditorViewportClient* InViewportClient, FV
 	}
 	return FEdMode::StartTracking(InViewportClient, InViewport);
 }
+
 bool FSequencerEdMode::EndTracking(FEditorViewportClient* InViewportClient, FViewport* InViewport)
 {
+	if (SelectabilityTool->IsSelectionLimited())
+	{
+		SelectabilityTool->EndTracking(InViewportClient, InViewport);
+	}
+
 	if (IsPressingMoveTimeSlider(InViewport))
 	{
 		return true;
@@ -845,7 +889,10 @@ void FSequencerEdMode::DrawTracks3D(FPrimitiveDrawInterface* PDI)
 {
 	using namespace UE::Sequencer;
 
-	if (CVarUseOldSequencerMotionTrails->GetBool() == false)
+	//if in control rig mode(aka animation mode) we show new trails
+	const FName ControlRigEditModeModeName("EditMode.ControlRig");
+	const bool bIsInControlRigEditMode = GLevelEditorModeTools().GetActiveMode(ControlRigEditModeModeName) != nullptr;
+	if (bIsInControlRigEditMode == true)
 	{
 		return;
 	}
@@ -1021,8 +1068,6 @@ bool FSequencerEdMode::IsViewportSelectionLimited() const
 void FSequencerEdMode::EnableSelectabilityTool(const bool bInEnabled)
 {
 	SelectabilityTool->EnableLimitedSelection(bInEnabled);
-
-	SetCurrentTool(bInEnabled ? SelectabilityTool->GetID() : DefaultTool->GetID());
 }
 
 bool FSequencerEdMode::IsObjectSelectableInViewport(UObject* const InObject) const

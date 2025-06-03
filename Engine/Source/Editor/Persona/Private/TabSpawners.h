@@ -123,7 +123,7 @@ protected:
 struct FMorphTargetTabSummoner : public FWorkflowTabFactory
 {
 public:
-	FMorphTargetTabSummoner(TSharedPtr<class FAssetEditorToolkit> InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene, FSimpleMulticastDelegate& InOnPostUndo);
+	FMorphTargetTabSummoner(TSharedPtr<class FAssetEditorToolkit> InHostingApp, TSharedRef<IMorphTargetViewer> InViewerWidget);
 
 	virtual TSharedRef<SWidget> CreateTabBody(const FWorkflowTabSpawnInfo& Info) const override;
 
@@ -134,8 +134,7 @@ public:
 	}
 
 private:
-	TWeakPtr<class IPersonaPreviewScene> PreviewScene;
-	FSimpleMulticastDelegate& OnPostUndo;
+	TSharedRef<IMorphTargetViewer> ViewerWidget;
 };
 
 /////////////////////////////////////////////////////
@@ -235,6 +234,7 @@ struct FPreviewViewportSummoner : public FWorkflowTabFactory
 	bool bShowFloorOptions;
 	bool bShowTurnTable;
 	bool bShowPhysicsMenu;
+	FAnimationScrubPanelDelegates TimelineDelegates;
 };
 
 /////////////////////////////////////////////////////
@@ -408,5 +408,27 @@ private:
 	FOnGetAsset OnGetAsset;
 	FOnDetailsCreated OnDetailsCreated;
 };
+
+/////////////////////////////////////////////////////
+// FAnimAttributeViewerTabSummoner
+
+struct FAnimAttributeViewerTabSummoner : public FWorkflowTabFactory
+{
+public:
+	FAnimAttributeViewerTabSummoner(TSharedPtr<class FAssetEditorToolkit> InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene);
+
+	virtual TSharedRef<SWidget> CreateTabBody(const FWorkflowTabSpawnInfo& Info) const override;
+
+	// Create a tooltip widget for the tab
+	virtual TSharedPtr<SToolTip> CreateTabToolTipWidget(const FWorkflowTabSpawnInfo& Info) const override
+	{
+		return IDocumentation::Get()->CreateToolTip(LOCTEXT("AnimAttributeViewTooltip", "The Animation Attribute Viewer tab lets you preview any Animation Attributes resulting from evaluating the current preview asset."), NULL, TEXT("Shared/Editors/Persona"), TEXT("AnimAttributeView_Window"));
+	}
+
+private:
+	TWeakPtr<class IEditableSkeleton> EditableSkeleton;
+	TWeakPtr<class IPersonaPreviewScene> PreviewScene;
+};
+
 
 #undef LOCTEXT_NAMESPACE

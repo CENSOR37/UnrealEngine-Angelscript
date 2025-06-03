@@ -22,8 +22,10 @@ DEFINE_LOG_CATEGORY_STATIC(LogGPUSort, Log, All);
 	Global settings.
 ------------------------------------------------------------------------------*/
 
-static TAutoConsoleVariable<int32> CVarDebugOffsets(TEXT("GPUSort.DebugOffsets"),0,TEXT("Debug GPU sort offsets."));
-static TAutoConsoleVariable<int32> CVarDebugSort(TEXT("GPUSort.DebugSort"),0,TEXT("Debug GPU sorting."));
+static bool GbSortDebugOffsets = false;
+static bool GbSortDebug = false;
+static FAutoConsoleVariableRef CVarDebugOffsets(TEXT("GPUSort.DebugOffsets"), GbSortDebugOffsets, TEXT("Debug GPU sort offsets."));
+static FAutoConsoleVariableRef CVarDebugSort(TEXT("GPUSort.DebugSort"), GbSortDebug, TEXT("Debug GPU sorting."));
 
 #define GPUSORT_BITCOUNT 32
 #define RADIX_BITS 4
@@ -88,21 +90,25 @@ public:
 	{
 		const int32 OffsetsCount = DIGIT_COUNT * MAX_GROUP_COUNT;
 		const int32 OffsetsBufferSize = OffsetsCount * sizeof(uint32);
-		
+
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(TEXT("SortOffset"), OffsetsBufferSize)
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource | EBufferUsageFlags::UnorderedAccess)
+			.DetermineInitialState();
+
 		for (int32 BufferIndex = 0; BufferIndex < 2; ++BufferIndex)
 		{
-			FRHIResourceCreateInfo CreateInfo(TEXT("SortOffset"));
-			Buffers[BufferIndex] = RHICmdList.CreateVertexBuffer(
-				OffsetsBufferSize,
-				BUF_Static | BUF_ShaderResource | BUF_UnorderedAccess,
-				CreateInfo);
+			Buffers[BufferIndex] = RHICmdList.CreateBuffer(CreateDesc);
 			BufferSRVs[BufferIndex] = RHICmdList.CreateShaderResourceView(
 				Buffers[BufferIndex],
-				/*Stride=*/ sizeof(uint32),
-				/*Format=*/ PF_R32_UINT );
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R32_UINT));
 			BufferUAVs[BufferIndex] = RHICmdList.CreateUnorderedAccessView(
 				Buffers[BufferIndex],
-				/*Format=*/ PF_R32_UINT );
+				FRHIViewDesc::CreateBufferUAV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R32_UINT));
 		}
 	}
 
@@ -184,14 +190,17 @@ public:
 	 */
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
-			FRHIResourceCreateInfo CreateInfo(TEXT("FRadixSortParametersBuffer"));
-			SortParametersBufferRHI = RHICmdList.CreateVertexBuffer(
-				/*Size=*/ sizeof(FRadixSortParameters),
-				/*Usage=*/ BUF_Volatile | BUF_ShaderResource,
-				CreateInfo);
-			SortParametersBufferSRV = RHICmdList.CreateShaderResourceView(
-				SortParametersBufferRHI, /*Stride=*/ sizeof(uint32), PF_R32_UINT 
-				);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(TEXT("FRadixSortParametersBuffer"), sizeof(FRadixSortParameters))
+			.AddUsage(EBufferUsageFlags::Volatile | EBufferUsageFlags::ShaderResource)
+			.DetermineInitialState();
+
+		SortParametersBufferRHI = RHICmdList.CreateBuffer(CreateDesc);
+		SortParametersBufferSRV = RHICmdList.CreateShaderResourceView(
+				SortParametersBufferRHI,
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R32_UINT));
 	}
 
 	/**
@@ -507,8 +516,8 @@ int32 SortGPUBuffers(FRHICommandList& RHICmdList, FGPUSortBuffers SortBuffers, i
 {
 	FRadixSortParameters SortParameters;
 	FRadixSortUniformBufferRef SortUniformBufferRef;
-	const bool bDebugOffsets = CVarDebugOffsets.GetValueOnRenderThread() != 0;
-	const bool bDebugSort = CVarDebugSort.GetValueOnRenderThread() != 0;
+	const bool bDebugOffsets = GbSortDebugOffsets;
+	const bool bDebugSort = GbSortDebug;
 
 	SCOPED_DRAW_EVENTF(RHICmdList, SortGPU, TEXT("Sort(%d)"), Count);
 
@@ -716,8 +725,8 @@ static bool RunGPUSortTest(FRHICommandListImmediate& RHICmdList, int32 TestSize,
 	int32 ResultBufferIndex;
 	int32 IncorrectKeyIndex = 0;
 	const int32 BufferSize = TestSize * sizeof(uint32);
-	const bool bDebugOffsets = CVarDebugOffsets.GetValueOnRenderThread() != 0;
-	const bool bDebugSort = CVarDebugSort.GetValueOnRenderThread() != 0;
+	const bool bDebugOffsets = GbSortDebugOffsets;
+	const bool bDebugSort = GbSortDebug;
 
 	// Generate the test keys.
 	Keys.Reserve(TestSize);
@@ -731,29 +740,57 @@ static bool RunGPUSortTest(FRHICommandListImmediate& RHICmdList, int32 TestSize,
 	RefSortedKeys = Keys;
 	RefSortedKeys.Sort();
 
+	// Upload initial keys and values to the GPU.
+	for ( int32 i=0; i < UE_ARRAY_COUNT(KeysBufferRHI); ++i )
+	{
+		const FRHIBufferCreateDesc KeysCreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(TEXT("KeysBuffer"), BufferSize)
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource | EBufferUsageFlags::UnorderedAccess)
+			.SetInitActionInitializer()
+			.DetermineInitialState();
+
+		FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(KeysCreateDesc);
+		Initializer.WriteData(Keys.GetData(), BufferSize);
+		KeysBufferRHI[i] = Initializer.Finalize();
+	}
+
+	for (int32 i = 0; i < UE_ARRAY_COUNT(ValuesBufferRHI); ++i)
+	{
+		const FRHIBufferCreateDesc ValuesCreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(TEXT("ValuesBuffer"), BufferSize)
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource | EBufferUsageFlags::UnorderedAccess)
+			.SetInitActionInitializer()
+			.DetermineInitialState();
+
+		FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(ValuesCreateDesc);
+		Initializer.WriteData(Keys.GetData(), BufferSize);
+		ValuesBufferRHI[i] = Initializer.Finalize();
+	}
+
 	// Allocate GPU resources.
 	for (int32 BufferIndex = 0; BufferIndex < 2; ++BufferIndex)
 	{
-		FRHIResourceCreateInfo CreateInfo(TEXT("KeysBuffer"));
-		KeysBufferRHI[BufferIndex] = RHICmdList.CreateVertexBuffer(BufferSize, BUF_Static | BUF_ShaderResource | BUF_UnorderedAccess, CreateInfo);
-		KeysBufferSRV[BufferIndex] = RHICmdList.CreateShaderResourceView(KeysBufferRHI[BufferIndex], /*Stride=*/ sizeof(uint32), PF_R32_UINT);
-		KeysBufferUAV[BufferIndex] = RHICmdList.CreateUnorderedAccessView(KeysBufferRHI[BufferIndex], PF_R32_UINT);
-		CreateInfo.DebugName = TEXT("ValuesBuffer");
-		ValuesBufferRHI[BufferIndex] = RHICmdList.CreateVertexBuffer(BufferSize, BUF_Static | BUF_ShaderResource | BUF_UnorderedAccess, CreateInfo);
-		ValuesBufferSRV[BufferIndex] = RHICmdList.CreateShaderResourceView(ValuesBufferRHI[BufferIndex], /*Stride=*/ sizeof(uint32), PF_R32_UINT);
-		ValuesBufferUAV[BufferIndex] = RHICmdList.CreateUnorderedAccessView(ValuesBufferRHI[BufferIndex], PF_R32_UINT);
-	}
+		KeysBufferSRV[BufferIndex] = RHICmdList.CreateShaderResourceView(
+			KeysBufferRHI[BufferIndex],
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_UINT));
+		KeysBufferUAV[BufferIndex] = RHICmdList.CreateUnorderedAccessView(
+			KeysBufferRHI[BufferIndex], 
+			FRHIViewDesc::CreateBufferUAV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_UINT));
 
-	// Upload initial keys and values to the GPU.
-	{
-		uint32* Buffer;
-
-		Buffer = (uint32*)RHICmdList.LockBuffer(KeysBufferRHI[0], /*Offset=*/ 0, BufferSize, RLM_WriteOnly);
-		FMemory::Memcpy(Buffer, Keys.GetData(), BufferSize);
-		RHICmdList.UnlockBuffer(KeysBufferRHI[0]);
-		Buffer = (uint32*)RHICmdList.LockBuffer(ValuesBufferRHI[0], /*Offset=*/ 0, BufferSize, RLM_WriteOnly);
-		FMemory::Memcpy(Buffer, Keys.GetData(), BufferSize);
-		RHICmdList.UnlockBuffer(ValuesBufferRHI[0]);
+		ValuesBufferSRV[BufferIndex] = RHICmdList.CreateShaderResourceView(
+			ValuesBufferRHI[BufferIndex],
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_UINT));
+		ValuesBufferUAV[BufferIndex] = RHICmdList.CreateUnorderedAccessView(
+			ValuesBufferRHI[BufferIndex], 
+			FRHIViewDesc::CreateBufferUAV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_UINT));
 	}
 
 	// Execute the GPU sort.
@@ -831,15 +868,9 @@ static bool RunGPUSortTest(FRHICommandListImmediate& RHICmdList, int32 TestSize,
  */
 static void RunGPUSortTestWithDebug(FRHICommandListImmediate& RHICmdList, int32 TestSize, ERHIFeatureLevel::Type FeatureLevel)
 {
-	static IConsoleVariable* IVarDebugOffsets = IConsoleManager::Get().FindConsoleVariable(TEXT("GPUSort.DebugOffsets"));
-	static IConsoleVariable* IVarDebugSort = IConsoleManager::Get().FindConsoleVariable(TEXT("GPUSort.DebugSort"));
-	const bool bWasDebuggingOffsets = CVarDebugOffsets.GetValueOnRenderThread() != 0;
-	const bool bWasDebuggingSort = CVarDebugSort.GetValueOnRenderThread() != 0;
-	IVarDebugOffsets->Set(1, ECVF_SetByCode);
-	IVarDebugSort->Set(1, ECVF_SetByCode);
+	TGuardValue<bool> SortDebugOffsets(GbSortDebugOffsets, true);
+	TGuardValue<bool> SortDebug(GbSortDebug, true);
 	RunGPUSortTest(RHICmdList, TestSize, FeatureLevel);
-	IVarDebugOffsets->Set(bWasDebuggingOffsets ? 1 : 0, ECVF_SetByCode);
-	IVarDebugSort->Set(bWasDebuggingSort ? 1 : 0, ECVF_SetByCode);
 }
 
 /**

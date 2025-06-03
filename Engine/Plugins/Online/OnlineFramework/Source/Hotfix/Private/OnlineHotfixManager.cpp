@@ -24,6 +24,7 @@
 #include "Curves/CurveLinearColor.h"
 #include "Engine/BlueprintGeneratedClass.h"
 
+#include "AutoRTFM.h"
 #include "Serialization/AsyncLoadingFlushContext.h"
 #include "UObject/PropertyAccessUtil.h"
 
@@ -42,8 +43,14 @@ FName NAME_HotfixManager(TEXT("HotfixManager"));
 
 static TAutoConsoleVariable<int32> CVarUseNewDynamicLayersForHotfix(
 	TEXT("ini.UseNewDynamicLayersForHotfix"),
-	0,
+	1,
 	TEXT("If true, use the new dynamic layers that load/unload configs, specifically for Hotfixes"),
+	ECVF_Default);
+
+static TAutoConsoleVariable<bool> CVarEmptyDynamicHotfixContentsOnNewHotfix(
+	TEXT("hotfix.EmptyDynamicHotfixContentsOnNewHotfix"),
+	false,
+	TEXT("If true clear out the existing values for DynamicHotfixContents when a new hotfix is processed. When set to false only remove the files which were removed since the last hotfix."),
 	ECVF_Default);
 
 
@@ -222,8 +229,22 @@ UOnlineHotfixManager* UOnlineHotfixManager::Get(UWorld* World)
 			UClass* HotfixManagerClass = LoadClass<UOnlineHotfixManager>(nullptr, *HotfixManagerClassName, nullptr, LOAD_None, nullptr);
 			if (HotfixManagerClass == nullptr)
 			{
-				// Just use the default class if it couldn't load what was specified
-				HotfixManagerClass = UOnlineHotfixManager::StaticClass();
+				// Retrieve the static value, before any plugins, hotfixes, or any other dynamic configs have been applied, as a fallback
+				// This is not a standard method for retrieving config values, and should not be used as a general solution in other code
+				FString FallbackClassName;
+				GConfig->FindBranch(TEXT("Engine"), TEXT("DefaultEngine"))->CombinedStaticLayers.GetString(TEXT("/Script/Hotfix.OnlineHotfixManager"), TEXT("HotfixManagerClassName"), FallbackClassName);
+				if (FallbackClassName.Len())
+				{
+					UE_LOG(LogHotfixManager, Display, TEXT("Unable to locate hotfix manager class '%s'. Trying '%s' instead."), *HotfixManagerClassName, *FallbackClassName)
+					HotfixManagerClassName = FallbackClassName;
+					HotfixManagerClass = LoadClass<UOnlineHotfixManager>(nullptr, *HotfixManagerClassName, nullptr, LOAD_None, nullptr);
+				}
+				if (HotfixManagerClass == nullptr)
+				{
+					UE_LOG(LogHotfixManager, Warning, TEXT("Failed to find requested hotfix manager class '%s'. Falling back to default."), *HotfixManagerClassName);
+					// Just use the default class if it couldn't load what was specified
+					HotfixManagerClass = UOnlineHotfixManager::StaticClass();
+				}
 			}
 			// Create it and store it
 			HotfixManager = NewObject<UOnlineHotfixManager>(GetTransientPackage(), HotfixManagerClass);
@@ -509,16 +530,20 @@ void UOnlineHotfixManager::CheckAvailability(FOnHotfixAvailableComplete& InCompl
 
 	OnlineTitleFile = Online::GetTitleFileInterface(OSSName.Len() ? FName(*OSSName, FNAME_Find) : NAME_None);
 
-	FOnEnumerateFilesCompleteDelegate OnEnumerateFilesForAvailabilityCompleteDelegate;
-	OnEnumerateFilesForAvailabilityCompleteDelegate.BindUObject(this, &UOnlineHotfixManager::OnEnumerateFilesForAvailabilityComplete, InCompletionDelegate);
-	OnEnumerateFilesForAvailabilityCompleteDelegateHandle = OnlineTitleFile->AddOnEnumerateFilesCompleteDelegate_Handle(OnEnumerateFilesForAvailabilityCompleteDelegate);
-
 	bHotfixingInProgress = true;
 
 	// Kick off an enumeration of the files that are available to download
 	if (OnlineTitleFile.IsValid())
 	{
-		OnlineTitleFile->EnumerateFiles();
+		FOnEnumerateFilesCompleteDelegate OnEnumerateFilesForAvailabilityCompleteDelegate;
+		OnEnumerateFilesForAvailabilityCompleteDelegate.BindUObject(this, &UOnlineHotfixManager::OnEnumerateFilesForAvailabilityComplete, InCompletionDelegate);
+		OnEnumerateFilesForAvailabilityCompleteDelegateHandle = OnlineTitleFile->AddOnEnumerateFilesCompleteDelegate_Handle(OnEnumerateFilesForAvailabilityCompleteDelegate);
+
+		// The hotfix process isn't purely reversible as it kicks off HTTP requests, so we defer the work until transaction commit time.
+		UE_AUTORTFM_ONCOMMIT(this)
+		{
+			OnlineTitleFile->EnumerateFiles();
+		};
 	}
 	else
 	{
@@ -736,6 +761,14 @@ void UOnlineHotfixManager::UpdateProgress(uint32 FileCount, uint64 UpdateSize)
 
 EHotfixResult UOnlineHotfixManager::ApplyHotfix()
 {
+	// Check the CVar value before unmounting any previous hotfixes in case the value was changed by the previous hotfix.
+	const bool bEmptyDynamicHotfixContentsOnNewHotfix = CVarEmptyDynamicHotfixContentsOnNewHotfix->GetBool();
+	if (bEmptyDynamicHotfixContentsOnNewHotfix)
+	{
+		UE_LOG(LogHotfixManager, Log, TEXT("[DynamicHotfixContents] Removing ini data for all pending hotfixes"));
+		DynamicHotfixContents.Empty();
+	}
+
 	// Perform any undo operations needed
 	// This occurs same frame as the application of new hotfixes
 	RestoreBackupIniFiles();
@@ -744,6 +777,13 @@ EHotfixResult UOnlineHotfixManager::ApplyHotfix()
 	for (const FCloudFileHeader& FileHeader : RemovedHotfixFileList)
 	{
 		TriggerOnHotfixRemovedFileDelegates(FileHeader.FileName);
+
+		if (!bEmptyDynamicHotfixContentsOnNewHotfix)
+		{
+			const FString HotfixTag = GetStrippedConfigFileName(FileHeader.FileName).Replace(TEXT(".ini"), TEXT(""));
+			UE_LOG(LogHotfixManager, Log, TEXT("[DynamicHotfixContents] Removing ini data for pending hotfix %s (%s)"), *FileHeader.FileName, *HotfixTag);
+			DynamicHotfixContents.Remove(FName(HotfixTag));
+		}
 	}
 
 	for (const FCloudFileHeader& FileHeader : ChangedHotfixFileList)
@@ -1010,8 +1050,12 @@ bool UOnlineHotfixManager::HotfixIniFile(const FString& FileName, const FString&
 			}
 			else
 			{
-				UE_LOG(LogHotfixManager, Log, TEXT("Storing ini data for pending hotfix file %s"), *FileName);
-				DynamicHotfixContents.Add(*FileName, IniData);
+				const FString HotfixTag = GetStrippedConfigFileName(FileName).Replace(TEXT(".ini"), TEXT(""));
+
+				UE_LOG(LogHotfixManager, Log, TEXT("[DynamicHotfixContents] Storing ini data for pending hotfix %s (%s)"), *FileName, *HotfixTag);
+
+				TArray<TPair<FString, FString>>& HotfixesForTag = DynamicHotfixContents.FindOrAdd(*HotfixTag);
+				HotfixesForTag.Add(TPair<FString, FString>(FileName, IniData));
 			}
 		});
 		
@@ -1443,46 +1487,89 @@ void UOnlineHotfixManager::PatchAssetsFromIniFiles()
 						if (Asset != nullptr)
 						{
 							const FString RowUpdate(TEXT("RowUpdate"));
+							const FString AddRow(TEXT("AddRow"));
 							const FString TableUpdate(TEXT("TableUpdate"));
 							const FString CurveUpdate(TEXT("CurveUpdate"));
 
-							if (HotfixType == RowUpdate && Tokens.Num() == 5)
+							if (HotfixType == RowUpdate)
 							{
-								// The hotfix line should be
-								//	+DataTable=<data table path>;RowUpdate;<row name>;<column name>;<new value>
-								//	+CurveTable=<curve table path>;RowUpdate;<row name>;<column name>;<new value>
-								//	+CurveFloat=<curve float path>;RowUpdate;None;<column name>;<new value>
-								HotfixRowUpdate(Asset, AssetPath, Tokens[2], Tokens[3], Tokens[4], ProblemStrings, &ChangedDataTables, ChangedCurveTablesPointer);
-								bAddAssetToHotfixedList = ProblemStrings.Num() == 0;
-							}
-							else if ((HotfixType == TableUpdate || HotfixType == CurveUpdate) && Tokens.Num() == 3)
-							{
-								// The hotfix line should be
-								//	+DataTable=<data table path>;TableUpdate;"<json data>"
-								//	+CurveTable=<curve table path>;TableUpdate;"<json data>"
-								//	+CurveFloat=<curve float path>;CurveUpdate;"<json data>"
-								//	+CurveVector=<curve vector path>;CurveUpdate;"<json data>"
-								//	+CurveLinearColor=<curve linear color path>;CurveUpdate;"<json data>"
-
-								// We have to read json data as quoted string because tokenizing it creates extra unwanted characters.
-								FString JsonData;
-
-								// Json should be read in its entirety, if the whole buffer wasn't read the string is malformed. 
-								int32 ReadLen = 0;
-								int32 InputLen = Tokens[2].Len();
-								if (FParse::QuotedString(*Tokens[2], JsonData, &ReadLen) && ReadLen == InputLen)
+								if (Tokens.Num() == 5)
 								{
-									HotfixTableUpdate(Asset, AssetPath, JsonData, ProblemStrings);
+									// The hotfix line should be
+									//	+DataTable=<data table path>;RowUpdate;<row name>;<column name>;<new value>
+									//	+CurveTable=<curve table path>;RowUpdate;<row name>;<column name>;<new value>
+									//	+CurveFloat=<curve float path>;RowUpdate;None;<column name>;<new value>
+									HotfixRowUpdate(Asset, AssetPath, Tokens[2], Tokens[3], Tokens[4], ProblemStrings, &ChangedDataTables, ChangedCurveTablesPointer);
 									bAddAssetToHotfixedList = ProblemStrings.Num() == 0;
 								}
 								else
 								{
-									ProblemStrings.Add(TEXT("Json data wasn't able to be parsed as a quoted string. Check that we have opening and closing quotes around the json data."));
+									ProblemStrings.Add(FString::Printf(TEXT("Expected a hotfix type RowUpdate with 5 tokens but got %d"), Tokens.Num()));
+								}
+							}
+							else if (HotfixType == AddRow)
+							{
+								if (Tokens.Num() == 3)
+								{
+									// The hotfix line should be
+									//	+DataTable=<data table path>;AddRow;"<json data>"
+
+									// We have to read json data as quoted string because tokenizing it creates extra unwanted characters.
+									FString JsonData;
+
+									// Json should be read in its entirety, if the whole buffer wasn't read the string is malformed. 
+									int32 ReadLen = 0;
+									int32 InputLen = Tokens[2].Len();
+									if (FParse::QuotedString(*Tokens[2], JsonData, &ReadLen) && ReadLen == InputLen)
+									{
+										HotfixAddRow(Asset, AssetPath, JsonData, ProblemStrings);
+										bAddAssetToHotfixedList = ProblemStrings.Num() == 0;
+									}
+									else
+									{
+										ProblemStrings.Add(TEXT("Json data wasn't able to be parsed as a quoted string. Check that we have opening and closing quotes around the json data."));
+									}
+								}
+								else
+								{
+									ProblemStrings.Add(FString::Printf(TEXT("Expected a hotfix type AddRow with 3 tokens but got %d"), Tokens.Num()));
+								}
+							}
+							else if (HotfixType == TableUpdate || HotfixType == CurveUpdate)
+							{
+								if (Tokens.Num() == 3)
+								{
+									// The hotfix line should be
+									//	+DataTable=<data table path>;TableUpdate;"<json data>"
+									//	+CurveTable=<curve table path>;TableUpdate;"<json data>"
+									//	+CurveFloat=<curve float path>;CurveUpdate;"<json data>"
+									//	+CurveVector=<curve vector path>;CurveUpdate;"<json data>"
+									//	+CurveLinearColor=<curve linear color path>;CurveUpdate;"<json data>"
+
+									// We have to read json data as quoted string because tokenizing it creates extra unwanted characters.
+									FString JsonData;
+
+									// Json should be read in its entirety, if the whole buffer wasn't read the string is malformed. 
+									int32 ReadLen = 0;
+									int32 InputLen = Tokens[2].Len();
+									if (FParse::QuotedString(*Tokens[2], JsonData, &ReadLen) && ReadLen == InputLen)
+									{
+										HotfixTableUpdate(Asset, AssetPath, JsonData, ProblemStrings);
+										bAddAssetToHotfixedList = ProblemStrings.Num() == 0;
+									}
+									else
+									{
+										ProblemStrings.Add(TEXT("Json data wasn't able to be parsed as a quoted string. Check that we have opening and closing quotes around the json data."));
+									}
+								}
+								else
+								{
+									ProblemStrings.Add(FString::Printf(TEXT("Expected a hotfix type %s with 3 tokens but got %d"), *HotfixType, Tokens.Num()));
 								}
 							}
 							else
 							{
-								ProblemStrings.Add(TEXT("Expected a hotfix type of RowUpdate with 5 tokens or TableUpdate/CurveUpdate with 3 tokens."));
+								ProblemStrings.Add(FString::Printf(TEXT("Unknown hotfix type %s"), *HotfixType));
 							}
 						}
 						else
@@ -1552,7 +1639,10 @@ void UOnlineHotfixManager::PatchAssetsFromIniFiles()
 	}
 	else
 	{
-		UE_LOG(LogHotfixManager, Error, TEXT("Only %i of %i assets were successfully patched from 'AssetHotfix' section in the Game .ini file. The patched assets will be forced to remain loaded. Any assets that failed to patch may be left in an invalid state!"), AssetsHotfixedFromIniFiles.Num(), TotalPatchableAssets);
+		// Some assets will fail to patch due to their plugins not being installed or mounted when PatchAssetsFromIniFiles is called.
+		// This behavior is a limitation of having a hotfix for the overall game and will require plugin specific hotfixes to address.
+		// PatchAssetsFromIniFiles must be called again when plugins change to allow patching assets when their plugin is mounted.
+		UE_LOG(LogHotfixManager, Warning, TEXT("Only %i of %i assets were successfully patched from 'AssetHotfix' section in the Game .ini file. The patched assets will be forced to remain loaded. Any assets that failed to patch may be left in an invalid state! Failure may occur due to the plugin not being installed and mounted."), AssetsHotfixedFromIniFiles.Num(), TotalPatchableAssets);
 	}
 }
 
@@ -1562,8 +1652,6 @@ void UOnlineHotfixManager::ReloadConfigsFromIniFiles()
 	{
 		return;
 	}
-
-	FlushAsyncLoading();
 
 	TArray<FString> ClassesToReload;
 
@@ -1588,6 +1676,8 @@ void UOnlineHotfixManager::ReloadConfigsFromIniFiles()
 
 	if (ClassesToReload.Num() > 0)
 	{
+		FlushAsyncLoading();
+		
 		TArray<UClass*> RestoredClasses;
 		RestoredClasses.Reserve(ClassesToReload.Num());
 		for (int32 Index = 0; Index < ClassesToReload.Num(); Index++)
@@ -1692,7 +1782,7 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 								NumProp->SetIntPropertyValue(RowData, NewPropertyValue);
 								OnHotfixTableValueInt64(*Asset, RowName, ColumnName, OldPropertyValue, NewPropertyValue);
 								bWasDataTableChanged = true;
-								UE_LOG(LogHotfixManager, Log, TEXT("Data table %s row %s updated column %s from %i to %i."), *AssetPath, *RowName, *ColumnName, OldPropertyValue, NewPropertyValue);
+								UE_LOG(LogHotfixManager, VeryVerbose, TEXT("Data table %s row %s updated column %s from %" INT64_FMT " to %" INT64_FMT "."), *AssetPath, *RowName, *ColumnName, OldPropertyValue, NewPropertyValue);
 							}
 							// Float
 							else
@@ -1702,7 +1792,7 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 								NumProp->SetFloatingPointPropertyValue(RowData, NewPropertyValue);
 								OnHotfixTableValueDouble(*Asset, RowName, ColumnName, OldPropertyValue, NewPropertyValue);
 								bWasDataTableChanged = true;
-								UE_LOG(LogHotfixManager, Log, TEXT("Data table %s row %s updated column %s from %.2f to %.2f."), *AssetPath, *RowName, *ColumnName, OldPropertyValue, NewPropertyValue);
+								UE_LOG(LogHotfixManager, VeryVerbose, TEXT("Data table %s row %s updated column %s from %.2f to %.2f."), *AssetPath, *RowName, *ColumnName, OldPropertyValue, NewPropertyValue);
 							}
 						}
 						// Not a number.
@@ -1720,7 +1810,7 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 						StrProp->SetPropertyValue(RowData, NewPropertyValue);
 						OnHotfixTableValueString(*Asset, RowName, ColumnName, OldPropertyValue, NewPropertyValue);
 						bWasDataTableChanged = true;
-						UE_LOG(LogHotfixManager, Log, TEXT("Data table %s row %s updated column %s from %s to %s."), *AssetPath, *RowName, *ColumnName, *OldPropertyValue, *NewPropertyValue);
+						UE_LOG(LogHotfixManager, VeryVerbose, TEXT("Data table %s row %s updated column %s from %s to %s."), *AssetPath, *RowName, *ColumnName, *OldPropertyValue, *NewPropertyValue);
 					}
 					// FName property
 					else if (NameProp)
@@ -1730,7 +1820,7 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 						NameProp->SetPropertyValue(RowData, NewPropertyValue);
 						OnHotfixTableValueName(*Asset, RowName, ColumnName, OldPropertyValue, NewPropertyValue);
 						bWasDataTableChanged = true;
-						UE_LOG(LogHotfixManager, Log, TEXT("Data table %s row %s updated column %s from %s to %s."), *AssetPath, *RowName, *ColumnName, *OldPropertyValue.ToString(), *NewPropertyValue.ToString());
+						UE_LOG(LogHotfixManager, VeryVerbose, TEXT("Data table %s row %s updated column %s from %s to %s."), *AssetPath, *RowName, *ColumnName, *OldPropertyValue.ToString(), *NewPropertyValue.ToString());
 					}
 					// Soft Object property
 					else if (SoftObjProp)
@@ -1740,7 +1830,7 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 						SoftObjProp->SetPropertyValue(RowData, NewPropertyValue);
 						OnHotfixTableValueSoftObject(*Asset, RowName, ColumnName, OldPropertyValue, NewPropertyValue);
 						bWasDataTableChanged = true;
-						UE_LOG(LogHotfixManager, Log, TEXT("Data table %s row %s updated column %s from %s to %s."), *AssetPath, *RowName, *ColumnName, *OldPropertyValue.ToString(), *NewPropertyValue.ToString());
+						UE_LOG(LogHotfixManager, VeryVerbose, TEXT("Data table %s row %s updated column %s from %s to %s."), *AssetPath, *RowName, *ColumnName, *OldPropertyValue.ToString(), *NewPropertyValue.ToString());
 					}
 					else
 					{
@@ -1751,7 +1841,7 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 						if (Error.IsEmpty())
 						{
 							bWasDataTableChanged = true;
-							UE_LOG(LogHotfixManager, Log, TEXT("Data table %s row %s updated column %s from %s to %s."), *AssetPath, *RowName, *ColumnName, *OldPropertyValue, *NewValue);
+							UE_LOG(LogHotfixManager, VeryVerbose, TEXT("Data table %s row %s updated column %s from %s to %s."), *AssetPath, *RowName, *ColumnName, *OldPropertyValue, *NewValue);
 						}
 						else
 						{
@@ -1824,11 +1914,11 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 
 						if (bWasExistingKey)
 						{
-							UE_LOG(LogHotfixManager, Log, TEXT("Curve table %s row %s updated column %s from %.2f to %.2f."), *AssetPath, *RowName, *ColumnName, OldPropertyValue, NewPropertyValue);
+							UE_LOG(LogHotfixManager, VeryVerbose, TEXT("Curve table %s row %s updated column %s from %.2f to %.2f."), *AssetPath, *RowName, *ColumnName, OldPropertyValue, NewPropertyValue);
 						}
 						else
 						{
-							UE_LOG(LogHotfixManager, Log, TEXT("Curve table %s row %s added column %s with value %.2f."), *AssetPath, *RowName, *ColumnName, NewPropertyValue);
+							UE_LOG(LogHotfixManager, VeryVerbose, TEXT("Curve table %s row %s added column %s with value %.2f."), *AssetPath, *RowName, *ColumnName, NewPropertyValue);
 						}
 					}
 					else
@@ -1883,7 +1973,7 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 					CurveFloat->FloatCurve.SetKeyValue(Key, NewPropertyValue);
 					OnHotfixTableValueFloat(*Asset, RowName, ColumnName, OldPropertyValue, NewPropertyValue);
 
-					UE_LOG(LogHotfixManager, Log, TEXT("Curve float %s updated column %s from %.2f to %.2f."), *AssetPath, *ColumnName, OldPropertyValue, NewPropertyValue);
+					UE_LOG(LogHotfixManager, VeryVerbose, TEXT("Curve float %s updated column %s from %.2f to %.2f."), *AssetPath, *ColumnName, OldPropertyValue, NewPropertyValue);
 				}
 				else
 				{
@@ -1906,6 +1996,47 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 	else
 	{
 		ProblemStrings.Add(TEXT("The Asset isn't a Data Table, Curve Table, or Curve Float."));
+	}
+}
+
+void UOnlineHotfixManager::HotfixAddRow(
+	UObject* Asset,
+	const FString& AssetPath,
+	const FString& JsonData,
+	TArray<FString>& ProblemStrings,
+	TSet<UDataTable*>* ChangedDataTables)
+{
+	if (AssetPath.IsEmpty())
+	{
+		ProblemStrings.Add(TEXT("The table's path is empty. We cannot continue the hotfix."));
+		return;
+	}
+	if (JsonData.IsEmpty())
+	{
+		ProblemStrings.Add(TEXT("The JSON data is empty. We cannot continue the hotfix."));
+		return;
+	}
+
+	if (UDataTable* DataTable = Cast<UDataTable>(Asset))
+	{
+		FName RowName = NAME_None;
+		// Allow hotfix to be applied multiple times
+		const bool bRemoveDuplicate = true;
+		if (!DataTableUtils::AddRowJSON(*DataTable, JsonData, ProblemStrings, bRemoveDuplicate, &RowName))
+		{
+			return;
+		}
+
+		OnHotfixTableAddRow(*DataTable, RowName);
+
+		if (ChangedDataTables == nullptr)
+		{
+			DataTable->HandleDataTableChanged();
+		}
+		else
+		{
+			ChangedDataTables->Add(DataTable);
+		}
 	}
 }
 
@@ -1986,31 +2117,23 @@ void UOnlineHotfixManager::StopTrackingInvalidHotfixedAssets()
 
 void UOnlineHotfixManager::HotfixDynamicBranch(const FName& Tag, const FName& Branch, class FConfigModificationTracker* ModificationTracker)
 {
-	FConfigBranch* BranchToHotfix = GConfig->FindBranch(Branch, FString());
-	if (BranchToHotfix)
+	const FString HotfixBaseName = Tag.ToString() + Branch.ToString();
+	const TArray<TPair<FString, FString>>* HotfixesForTag = DynamicHotfixContents.Find(*HotfixBaseName);
+
+	UE_LOG(LogHotfixManager, VeryVerbose, TEXT("[DynamicHotfixContents] HotfixDynamicBranch: Searching for hotfix for base name: %s. Result: %s"), *HotfixBaseName, HotfixesForTag ? TEXT("found") : TEXT("not found"));
+
+	if (HotfixesForTag)
 	{
-		// Check in dynamic hotfix contents that we can find a given ini file and apply it as a dynamic layer
-		const auto TryApplyHotfix = [&](const FString Prefix)
+		for (const TPair<FString, FString>& HotfixFilenameAndContents : *HotfixesForTag)
 		{
-			const FString HotfixFileName = Prefix + Tag.ToString() + Branch.ToString() + TEXT(".ini");
-			const FString* IniContents = DynamicHotfixContents.Find(*HotfixFileName);
+			UE_LOG(LogHotfixManager, Log, TEXT("[DynamicHotfixContents] HotfixDynamicBranch: applying hotfix %s for tag %s on branch %s"), *HotfixFilenameAndContents.Key, *Tag.ToString(), *Branch.ToString());
 
-			if (IniContents)
+			FConfigBranch* BranchToHotfix = GConfig->FindBranch(Branch, FString());
+			if (BranchToHotfix && !BranchToHotfix->AddDynamicLayerStringToHierarchy(HotfixFilenameAndContents.Key, HotfixFilenameAndContents.Value, Tag, DynamicLayerPriority::Hotfix, ModificationTracker))
 			{
-				UE_LOG(LogHotfixManager, Log, TEXT("HotfixDynamicBranch: applying hotfix %s for tag %s on branch %s"), *HotfixFileName, *Tag.ToString(), *Branch.ToString());
-				if (!BranchToHotfix->AddDynamicLayerStringToHierarchy(HotfixFileName, *IniContents, Tag, DynamicLayerPriority::Hotfix, ModificationTracker))
-				{
-					UE_LOG(LogHotfixManager, Warning, TEXT("HotfixDynamicBranch: failed to apply hotfix"));
-				}
+				UE_LOG(LogHotfixManager, Warning, TEXT("[DynamicHotfixContents] HotfixDynamicBranch: failed to apply hotfix"));
 			}
-		};
-
-		const FString PlatformName = FPlatformProperties::IniPlatformName();
-
-		// Valid hotfix filenames: $Plugin$Branch.ini, Default$Plugin$Branch.ini, $Platform$PluginBranch.ini
-		TryApplyHotfix(FString());
-		TryApplyHotfix("Default");
-		TryApplyHotfix(PlatformName);
+		}
 	}
 }
 
@@ -2174,6 +2297,7 @@ void UOnlineHotfixManager::ReloadObjectsAffectedByConfigFile(const FString& IniD
 		*IniDataFileName, FPlatformTime::Seconds() - StartTime, NumObjectsReloaded);
 }
 
+#if UE_ALLOW_EXEC_COMMANDS
 struct FHotfixManagerExec :
 	public FSelfRegisteringExec
 {
@@ -2247,8 +2371,24 @@ protected:
 			}
 			return true;
 		}
+		else if (FParse::Command(&Cmd, TEXT("LOGHOTFIXASSETLIST")))
+		{
+			if (UOnlineHotfixManager* HotfixManager = UOnlineHotfixManager::Get(InWorld))
+			{
+				int32 CurrentAsset = 0;
+				const int32 AssetCount = HotfixManager->AssetsHotfixedFromIniFiles.Num();
+				UE_LOG(LogHotfixManager, Log, TEXT("Logging contetents of AssetsHotfixedFromIniFiles. Asset count: %d"), AssetCount);
+				for (const TObjectPtr<UObject>& ObjPtr : HotfixManager->AssetsHotfixedFromIniFiles)
+				{
+					++CurrentAsset;
+					UE_LOG(LogHotfixManager, Log, TEXT("\t[%d/%d]: %s"), CurrentAsset, AssetCount, *GetPathNameSafe(ObjPtr.Get()));
+				}
+				UE_LOG(LogHotfixManager, Log, TEXT("Logging complete."));
+			}
+			return true;
+		}
 		return false;
 	}
 };
 static FHotfixManagerExec HotfixManagerExec;
-
+#endif // UE_ALLOW_EXEC_COMMANDS

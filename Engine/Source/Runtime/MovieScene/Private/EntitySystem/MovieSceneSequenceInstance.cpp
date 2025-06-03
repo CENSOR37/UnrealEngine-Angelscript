@@ -16,6 +16,7 @@
 
 #include "IMovieScenePlayer.h"
 #include "Misc/AssertionMacros.h"
+#include "MovieSceneLegacyPlayer.h"
 #include "MovieSceneSequence.h"
 #include "MovieSceneSequencePlayer.h"
 #include "MovieSceneTimeHelpers.h"
@@ -119,10 +120,15 @@ void FSequenceInstance::Initialize()
 FSequenceInstance::~FSequenceInstance()
 {
 	const int32 RefCount = SharedPlaybackState.GetSharedReferenceCount();
-	ensureAlwaysMsgf(
+	if (!ensureAlwaysMsgf(
 			RootInstanceHandle != InstanceHandle || RefCount == 1,
 			TEXT("References to SharedPlaybackState should not be held past the lifetime of its root sequence instance. SharedPlaybackState has %d references."),
-			RefCount);
+			RefCount))
+	{
+#if !UE_BUILD_SHIPPING
+		SharedPlaybackState->SetDebugBreakOnDestroy();
+#endif
+	}
 }
 
 FSequenceInstance::FSequenceInstance(FSequenceInstance&&) = default;
@@ -148,6 +154,28 @@ void FSequenceInstance::InitializeLegacyEvaluator()
 	if (EnumHasAnyFlags(CompiledEntry.AccumulatedMask, EMovieSceneSequenceCompilerMask::EvaluationTemplate))
 	{
 		IMovieScenePlayer* Player = FPlayerIndexPlaybackCapability::GetPlayer(SharedPlaybackState);
+		if (!Player)
+		{
+			if (ILegacyPlayerProviderPlaybackCapability* LegacyPlayerProvider = SharedPlaybackState->FindCapability<ILegacyPlayerProviderPlaybackCapability>())
+			{
+				UE_LOG(LogMovieScene, Log, TEXT("Initializing a legacy player for sequence '%s'."), *GetNameSafe(SharedPlaybackState->GetRootSequence()));
+				Player = LegacyPlayerProvider->CreateLegacyPlayer(SharedPlaybackState);
+				if (Player)
+				{
+					SharedPlaybackState->SetOrAddCapability<FPlayerIndexPlaybackCapability>(Player->GetUniqueIndex());
+				}
+			}
+		}
+		if (!Player)
+		{
+			UE_LOG(LogMovieScene, Log, TEXT("Initializing a default legacy player for sequence '%s'."), *GetNameSafe(SharedPlaybackState->GetRootSequence()));
+			InitializeLegacyPlayer();
+			Player = LegacyPlayer.Get();
+			if (ensure(Player))
+			{
+				SharedPlaybackState->SetOrAddCapability<FPlayerIndexPlaybackCapability>(Player->GetUniqueIndex());
+			}
+		}
 		if (ensureMsgf(Player, TEXT("Sequence has legacy templates but no player! Legacy tracks will be disabled!")))
 		{
 			UpdateFlags |= ESequenceInstanceUpdateFlags::HasLegacyTemplates;
@@ -167,6 +195,16 @@ void FSequenceInstance::InitializeLegacyEvaluator()
 			LegacyEvaluator = nullptr;
 		}
 		UpdateFlags &= ~ESequenceInstanceUpdateFlags::HasLegacyTemplates;
+	}
+}
+
+void FSequenceInstance::InitializeLegacyPlayer()
+{
+	IMovieScenePlayer* Player = FPlayerIndexPlaybackCapability::GetPlayer(SharedPlaybackState);
+	if (!Player)
+	{
+		LegacyPlayer = MakeUnique<FMovieSceneLegacyPlayer>(SharedPlaybackState);
+		SharedPlaybackState->AddCapability<FPlayerIndexPlaybackCapability>(LegacyPlayer->GetUniqueIndex());
 	}
 }
 

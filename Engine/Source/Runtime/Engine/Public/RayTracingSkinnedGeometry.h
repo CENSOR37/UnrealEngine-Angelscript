@@ -8,49 +8,36 @@
 
 #if RHI_RAYTRACING
 
-enum class EAccelerationStructureBuildMode;
 struct FRayTracingAccelerationStructureSize;
 class FRayTracingGeometry;
 class FRDGBuilder;
 class FRHIBuffer;
 class FRHICommandList;
 
-/** 
- * Queue for ray tracing geometry updates used by the skinned geometry systems. 
- * Note that there's nothing really "skinned mesh" specific here other than some budget settings.
- */
+UE_DEPRECATED(5.6, "The class FRayTracingSkinnedGeometryUpdateQueue has been deprecated - Skinned geometries are collected for update during GetDynamicRayTracingInstances on the proxy automatically.");
 class FRayTracingSkinnedGeometryUpdateQueue
 {
-public:
-	/** Add a pending update. This is guaranteed to be processed on the next renderer update. */
-	ENGINE_API void Add(FRayTracingGeometry* InRayTracingGeometry, const FRayTracingAccelerationStructureSize& StructureSize);
-
-	/** Remove a pending update. Passing a memory estimation will allow us to keep track of memory overhead from pending object release. */
-	ENGINE_API void Remove(FRayTracingGeometry* RayTracingGeometry, uint32 EstimatedMemory = 0);
-
-	/** Compute size for a scratch buffer that needs to be provided when committing pending work. */
-	ENGINE_API uint32 ComputeScratchBufferSize() const;
-	
-	/** Commit all pending work. Requires a scratch buffer that is at least as big as the size provided by ComputeScratchBufferSize(). */
-	UE_DEPRECATED(5.5, "This function has been deprecated. Use the version that takes GraphBuilder as input.")
-	ENGINE_API void Commit(FRHICommandList& RHICmdList, FRHIBuffer* ScratchBuffer);
-
-	/** Commit all pending work using render graph. This allocates a transient scratch buffer internally. */
-	ENGINE_API void Commit(FRDGBuilder& GraphBuilder, ERDGPassFlags ComputePassFlags = ERDGPassFlags::Compute);
-
-private:
-	/** Info about pending updates. */
-	struct FRayTracingUpdateInfo
+	UE_DEPRECATED(5.6, "This function has been deprecated. Skinned geometries are collected for update during GetDynamicRayTracingInstances on the proxy automatically.")
+	void Add(FRayTracingGeometry* InRayTracingGeometry, const FRayTracingAccelerationStructureSize& StructureSize)
 	{
-		EAccelerationStructureBuildMode BuildMode;
-		uint32 ScratchSize;
-	};
+	}
 
-	FCriticalSection CS;
-	TMap<FRayTracingGeometry*, FRayTracingUpdateInfo> ToUpdate;
+	UE_DEPRECATED(5.6, "This function has been deprecated. Geometries don't need to be manually removed anymore.")
+	void Remove(FRayTracingGeometry* RayTracingGeometry, uint32 EstimatedMemory = 0)
+	{
+	}
+
+	UE_DEPRECATED(5.6, "This function has been deprecated - scratch buffer size is auto computed during AddDynamicGeometryUpdatePass")
+	uint32 ComputeScratchBufferSize() const
+	{
+		return 0;
+	}
 	
-	/** Estimate of current memory overhead from objects awaiting RHI release. */
-	uint64 EstimatedMemoryPendingRelease = 0;
+	UE_DEPRECATED(5.5, "This function has been deprecated. Use the version that takes GraphBuilder as input.")
+	void Commit(FRHICommandList& RHICmdList, FRHIBuffer* ScratchBuffer) {}
+
+	UE_DEPRECATED(5.6, "This function has been deprecated because logic is merged with the dynamic geometry manager and is not needed anymore.")
+	void Commit(FRDGBuilder& GraphBuilder, ERDGPassFlags ComputePassFlags = ERDGPassFlags::Compute) {}
 };
 
 #endif // RHI_RAYTRACING

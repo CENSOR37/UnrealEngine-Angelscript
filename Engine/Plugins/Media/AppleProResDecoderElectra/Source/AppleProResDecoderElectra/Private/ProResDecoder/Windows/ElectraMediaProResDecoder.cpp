@@ -15,6 +15,7 @@
 #include "IElectraDecoderResourceDelegate.h"
 #include "ElectraDecodersUtils.h"
 #include "Utils/MPEG/ElectraUtilsMP4.h"	// to read the ProRes header, which is given in the form of an MP4 Atom
+#include "Utils/ElectraBitstreamProcessorGenericVideo.h"
 #include COMPILED_PLATFORM_HEADER(ElectraDecoderGPUBufferHelpers.h)
 
 
@@ -231,17 +232,19 @@ public:
 	EOutputStatus HaveOutput() override;
 	TSharedPtr<IElectraDecoderOutput, ESPMode::ThreadSafe> GetOutput() override;
 
+	TSharedPtr<IElectraDecoderBitstreamProcessor, ESPMode::ThreadSafe> CreateBitstreamProcessor() override
+	{
+		TMap<FString, FVariant> DecoderFeatures;
+		GetFeatures(DecoderFeatures);
+		return FElectraDecoderBitstreamProcessorGenericVideo::Create(DecoderFeatures, InitialCreationOptions);
+	}
+
 	void Suspend() override
 	{ }
 	void Resume() override
 	{ }
 
 private:
-	static constexpr uint32 Make4CC(const uint8 A, const uint8 B, const uint8 C, const uint8 D)
-	{
-		return (static_cast<uint32>(A) << 24) | (static_cast<uint32>(B) << 16) | (static_cast<uint32>(C) << 8) | static_cast<uint32>(D);
-	}
-
 	struct FProResHeader
 	{
 		enum class EChromaType
@@ -373,6 +376,7 @@ private:
 	uint32 Codec4CC = 0;
 	uint32 BufferAllocationSize = 0;
 
+	TMap<FString, FVariant> InitialCreationOptions;
 	TWeakPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> ResourceDelegate;
 
 	IElectraDecoder::FError LastError;
@@ -401,6 +405,11 @@ private:
 class FProResVideoDecoderElectraFactory : public IElectraCodecFactory, public IElectraCodecModularFeature, public TSharedFromThis<FProResVideoDecoderElectraFactory, ESPMode::ThreadSafe>
 {
 public:
+	static constexpr uint32 Make4CC(const uint8 A, const uint8 B, const uint8 C, const uint8 D)
+	{
+		return (static_cast<uint32>(A) << 24) | (static_cast<uint32>(B) << 16) | (static_cast<uint32>(C) << 8) | static_cast<uint32>(D);
+	}
+
 	virtual ~FProResVideoDecoderElectraFactory()
 	{ }
 
@@ -409,9 +418,61 @@ public:
 		OutCodecFactories.Add(AsShared());
 	}
 
-	int32 SupportsFormat(const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
+	int32 SupportsFormat(TMap<FString, FVariant>& OutFormatInfo, const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
 	{
-		return bInEncoder || !Permitted4CCs.Contains(InCodecFormat) ? 0 : 1;
+		if (bInEncoder || !Permitted4CCs.Contains(InCodecFormat))
+		{
+			return 0;
+		}
+		switch((uint32)ElectraDecodersUtil::GetVariantValueSafeU64(InOptions, TEXT("codec_4cc"), 0))
+		{
+			case Make4CC('a','p','c','h'):
+			{
+				OutFormatInfo.Emplace(IElectraDecoderFormatInfo::HumanReadableFormatName, FVariant(FString(TEXT("Apple ProRes 422 High Quality"))));
+				break;
+			}
+			case Make4CC('a','p','c','n'):
+			{
+				OutFormatInfo.Emplace(IElectraDecoderFormatInfo::HumanReadableFormatName, FVariant(FString(TEXT("Apple ProRes 422 Standard Definition"))));
+				break;
+			}
+			case Make4CC('a','p','c','s'):
+			{
+				OutFormatInfo.Emplace(IElectraDecoderFormatInfo::HumanReadableFormatName, FVariant(FString(TEXT("Apple ProRes 422 LT"))));
+				break;
+			}
+			case Make4CC('a','p','c','o'):
+			{
+				OutFormatInfo.Emplace(IElectraDecoderFormatInfo::HumanReadableFormatName, FVariant(FString(TEXT("Apple ProRes 422 Proxy"))));
+				break;
+			}
+			case Make4CC('a','p','4','h'):
+			{
+				OutFormatInfo.Emplace(IElectraDecoderFormatInfo::HumanReadableFormatName, FVariant(FString(TEXT("Apple ProRes 4444"))));
+				break;
+			}
+			case Make4CC('a','p','4','x'):
+			{
+				OutFormatInfo.Emplace(IElectraDecoderFormatInfo::HumanReadableFormatName, FVariant(FString(TEXT("Apple ProRes 4444 XQ"))));
+				break;
+			}
+			case Make4CC('a','p','r','n'):
+			{
+				OutFormatInfo.Emplace(IElectraDecoderFormatInfo::HumanReadableFormatName, FVariant(FString(TEXT("Apple ProRes RAW"))));
+				break;
+			}
+			case Make4CC('a','p','r','h'):
+			{
+				OutFormatInfo.Emplace(IElectraDecoderFormatInfo::HumanReadableFormatName, FVariant(FString(TEXT("Apple ProRes RAW HQ"))));
+				break;
+			}
+			default:
+			{
+				break;
+			}
+		}
+		OutFormatInfo.Emplace(IElectraDecoderFormatInfo::IsEveryFrameKeyframe, FVariant(true));
+		return 1;
 	}
 
 	void GetConfigurationOptions(TMap<FString, FVariant>& OutOptions) const override
@@ -457,6 +518,8 @@ void FElectraMediaProResDecoder::Shutdown()
 /*********************************************************************************************************************/
 
 FVideoDecoderProResElectra::FVideoDecoderProResElectra(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate)
+	: InitialCreationOptions(InOptions)
+	, ResourceDelegate(InResourceDelegate)
 {
 	AspectW = (int32)ElectraDecodersUtil::GetVariantValueSafeI64(InOptions, TEXT("aspect_w"), 0);
 	AspectH = (int32)ElectraDecodersUtil::GetVariantValueSafeI64(InOptions, TEXT("aspect_h"), 0);
@@ -466,7 +529,6 @@ FVideoDecoderProResElectra::FVideoDecoderProResElectra(const TMap<FString, FVari
 	// The decoded width is the same as the display width
 	DecodedWidth = DisplayWidth;
 	DecodedHeight = DisplayHeight;
-	ResourceDelegate = InResourceDelegate;
 
 	MaxOutputBuffers = (uint32)ElectraDecodersUtil::GetVariantValueSafeU64(InOptions, TEXT("max_output_buffers"), 5);
 	MaxOutputBuffers += kElectraDecoderPipelineExtraFrames;

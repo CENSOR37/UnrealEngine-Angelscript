@@ -2,7 +2,9 @@
 
 #pragma once
 
+#include "DynamicMesh/DynamicMesh3.h"
 #include "GeometryFlowCoreNodes.h"
+#include "BaseNodes/TransferNode.h"
 #include "MeshProcessingNodes/MeshProcessingDataTypes.h"
 
 namespace UE::Geometry { class FDynamicMesh3; }
@@ -16,16 +18,23 @@ namespace GeometryFlow
 using namespace UE::Geometry;
 
 // declares FDataDynamicMesh, FDynamicMeshInput, FDynamicMeshOutput, FDynamicMeshSourceNode
-GEOMETRYFLOW_DECLARE_BASIC_TYPES(DynamicMesh, FDynamicMesh3, (int)EMeshProcessingDataTypes::DynamicMesh)
+template<>
+struct TSerializationMethod<FDynamicMesh3> { static void Serialize(FArchive& Ar, FDynamicMesh3& Mesh) { Ar << Mesh; } };
+typedef TMovableData<FDynamicMesh3, (int)EMeshProcessingDataTypes::DynamicMesh> FDataDynamicMesh;
+typedef TBasicNodeInput<FDynamicMesh3, (int)EMeshProcessingDataTypes::DynamicMesh> FDynamicMeshInput;
+typedef TBasicNodeOutput<FDynamicMesh3, (int)EMeshProcessingDataTypes::DynamicMesh> FDynamicMeshOutput;
+class FDynamicMeshSourceNode : public  TSourceNodeBase<FDynamicMesh3, (int)EMeshProcessingDataTypes::DynamicMesh>
+{
+	static constexpr int Version = 1;
+	GEOMETRYFLOW_NODE_INTERNAL(FDynamicMeshSourceNode, Version, FSourceNodeBase)
+};
 
 
-typedef TTransferNode<FDynamicMesh3, (int)EMeshProcessingDataTypes::DynamicMesh> FDynamicMeshTransferNode;
-
+class FDynamicMeshTransferNode : public TTransferNode<FDynamicMesh3, (int)EMeshProcessingDataTypes::DynamicMesh>
+{
+	static constexpr int Version = 1;
+	GEOMETRYFLOW_NODE_INTERNAL(FDynamicMeshTransferNode, Version, FNode)
+};
 
 }	// end namespace GeometryFlow
 }	// end namespace UE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "BaseNodes/TransferNode.h"
-#include "DynamicMesh/DynamicMesh3.h"
-#endif

@@ -8,8 +8,11 @@
 #include "Math/Vector2D.h"
 #include "CrashReportClientApp.h"
 #include "Styling/StyleColors.h"
+#include "Styling/SlateStyleMacros.h"
 
 #if !CRASH_REPORT_UNATTENDED_ONLY
+
+#define RootToContentDir ContentFromEngine
 
 #include "Styling/SlateStyleRegistry.h"
 #include "Styling/SlateTypes.h"
@@ -17,11 +20,11 @@
 
 TSharedPtr< FSlateStyleSet > FCrashReportClientStyle::StyleSet = nullptr;
 
-void FCrashReportClientStyle::Initialize()
+void FCrashReportClientStyle::Initialize(const FCrashReportClientStyleOptions& Options)
 {
 	if(!StyleSet.IsValid())
 	{
-		StyleSet = Create();
+		StyleSet = Create(Options);
 		FSlateStyleRegistry::RegisterSlateStyle(*StyleSet);
 	}
 }
@@ -33,11 +36,6 @@ void FCrashReportClientStyle::Shutdown()
 	StyleSet.Reset();
 }
 
-#define IMAGE_BRUSH( RelativePath, ... ) FSlateImageBrush(ContentFromEngine(TEXT(RelativePath), TEXT(".png")), __VA_ARGS__)
-#define BOX_BRUSH( RelativePath, ... ) FSlateBoxBrush(ContentFromEngine(TEXT(RelativePath), TEXT(".png")), __VA_ARGS__)
-#define BORDER_BRUSH( RelativePath, ... ) FSlateBorderBrush(ContentFromEngine(RelativePath, TEXT(".png")), __VA_ARGS__)
-#define DEFAULT_FONT(...) FCoreStyle::GetDefaultFontStyle(__VA_ARGS__)
-
 namespace
 {
 	FString ContentFromEngine(const FString& RelativePath, const TCHAR* Extension)
@@ -47,7 +45,7 @@ namespace
 	}
 }
 
-TSharedRef< FSlateStyleSet > FCrashReportClientStyle::Create()
+TSharedRef< FSlateStyleSet > FCrashReportClientStyle::Create(const FCrashReportClientStyleOptions& Options)
 {
 	TSharedRef<FSlateStyleSet> StyleRef = MakeShareable(new FSlateStyleSet("CrashReportClientStyle"));
 	FSlateStyleSet& Style = StyleRef.Get();
@@ -74,6 +72,14 @@ TSharedRef< FSlateStyleSet > FCrashReportClientStyle::Create()
 
 	const FVector2D Icon16x16( 16.0f, 16.0f );
 	FSlateBrush* GenericWhiteBox = new IMAGE_BRUSH( "Old/White", Icon16x16 );
+
+	// Load the screenshot image, if one is specified.
+	const FString& ScreenshotPath = Options.OptionalCrashScreenshot.Filepath;
+	bool bHasValidScreenshotFile = FPaths::FileExists(ScreenshotPath);
+	if (bHasValidScreenshotFile && !Options.OptionalCrashScreenshot.ImageSize.IsZero())
+	{
+		Style.Set("CrashScreenshot", new FSlateImageBrush(ScreenshotPath, Options.OptionalCrashScreenshot.ImageSize));
+	}
 
 	// Scrollbar
 	const FScrollBarStyle ScrollBar = FScrollBarStyle()
@@ -124,14 +130,11 @@ TSharedRef< FSlateStyleSet > FCrashReportClientStyle::Create()
 	return StyleRef;
 }
 
-#undef IMAGE_BRUSH
-#undef BOX_BRUSH
-#undef BORDER_BRUSH
-#undef DEFAULT_FONT
-
 const ISlateStyle& FCrashReportClientStyle::Get()
 {
 	return *StyleSet;
 }
+
+#undef RootToContentDir
 
 #endif // !CRASH_REPORT_UNATTENDED_ONLY

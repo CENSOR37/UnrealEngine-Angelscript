@@ -24,9 +24,15 @@ namespace ENamedThreads
 	enum Type : int32;
 }
 
+#if UE_TASK_TRACE_ENABLED
+#define TASK_CORE_API CORE_API
+#else
+#define TASK_CORE_API
+#endif
+
 namespace TaskTrace
 {
-	UE_TRACE_CHANNEL_EXTERN(TaskChannel);
+	UE_TRACE_CHANNEL_EXTERN(TaskChannel, CORE_API);
 
 	using FId = uint64;
 
@@ -34,29 +40,29 @@ namespace TaskTrace
 
 	inline constexpr uint32 TaskTraceVersion = 1;
 
-	FId CORE_API GenerateTaskId();
+	FId TASK_CORE_API GenerateTaskId();
 
-	void CORE_API Init();
-	void CORE_API Created(FId TaskId, uint64 TaskSize); // optional, used only if a task was created but not launched immediately
-	void CORE_API Launched(FId TaskId, const TCHAR* DebugName, bool bTracked, ENamedThreads::Type ThreadToExecuteOn, uint64 TaskSize);
-	void CORE_API Scheduled(FId TaskId);
-	void CORE_API SubsequentAdded(FId TaskId, FId SubsequentId);
-	void CORE_API Started(FId TaskId);
-	void CORE_API Finished(FId TaskId);
-	void CORE_API Completed(FId TaskId);
-	void CORE_API Destroyed(FId TaskId);
+	void TASK_CORE_API Init();
+	void TASK_CORE_API Created(FId TaskId, uint64 TaskSize); // optional, used only if a task was created but not launched immediately
+	void TASK_CORE_API Launched(FId TaskId, const TCHAR* DebugName, bool bTracked, ENamedThreads::Type ThreadToExecuteOn, uint64 TaskSize);
+	void TASK_CORE_API Scheduled(FId TaskId);
+	void TASK_CORE_API SubsequentAdded(FId TaskId, FId SubsequentId);
+	void TASK_CORE_API Started(FId TaskId);
+	void TASK_CORE_API Finished(FId TaskId);
+	void TASK_CORE_API Completed(FId TaskId);
+	void TASK_CORE_API Destroyed(FId TaskId);
 
 	struct FWaitingScope
 	{
-		CORE_API explicit FWaitingScope(const TArray<FId>& Tasks); // waiting for given tasks completion
-		CORE_API explicit FWaitingScope(FId TaskId);
-		CORE_API ~FWaitingScope();
+		TASK_CORE_API explicit FWaitingScope(const TArray<FId>& Tasks); // waiting for given tasks completion
+		TASK_CORE_API explicit FWaitingScope(FId TaskId);
+		TASK_CORE_API ~FWaitingScope();
 	};
 
 	struct FTaskTimingEventScope
 	{
-		CORE_API FTaskTimingEventScope(TaskTrace::FId InTaskId);
-		CORE_API ~FTaskTimingEventScope();
+		TASK_CORE_API FTaskTimingEventScope(TaskTrace::FId InTaskId);
+		TASK_CORE_API ~FTaskTimingEventScope();
 
 	private:
 		bool bIsActive = false;
@@ -82,4 +88,3 @@ namespace TaskTrace
 	inline FTaskTimingEventScope::~FTaskTimingEventScope() {}
 #endif // UE_TASK_TRACE_ENABLED
 }
-

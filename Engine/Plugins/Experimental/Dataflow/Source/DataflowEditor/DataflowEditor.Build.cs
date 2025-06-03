@@ -4,8 +4,16 @@ namespace UnrealBuildTool.Rules
 {
 	public class DataflowEditor : ModuleRules
 	{
-        public DataflowEditor(ReadOnlyTargetRules Target) : base(Target)
+		public DataflowEditor(ReadOnlyTargetRules Target) : base(Target)
 		{
+
+			PrivateDependencyModuleNames.AddRange(
+				new string[]
+				{
+					"TedsOutliner",
+				}
+			);
+
 			PublicIncludePathModuleNames.AddRange(
 				new string[]
 				{
@@ -22,6 +30,7 @@ namespace UnrealBuildTool.Rules
 					"AssetTools",
 					"AssetRegistry",
 					"BaseCharacterFXEditor",
+					"BlueprintGraph",
 					"Chaos",
 					"Core",
 					"CoreUObject",
@@ -31,6 +40,7 @@ namespace UnrealBuildTool.Rules
 					"DataflowEnginePlugin",
 					"DataflowNodes",
 					"DataflowSimulation",
+					"DeveloperSettings",
 					"DynamicMesh",
 					"Engine",
 					"EditorFramework",
@@ -46,6 +56,8 @@ namespace UnrealBuildTool.Rules
 					"LevelEditor",
 					"MeshDescription",
 					"MeshConversion",
+					"MeshModelingTools",
+					"MeshModelingToolsEditorOnly",
 					"MeshModelingToolsEditorOnlyExp",
 					"MeshModelingToolsExp",
 					"ModelingComponentsEditorOnly",
@@ -55,6 +67,8 @@ namespace UnrealBuildTool.Rules
 					"RenderCore",
 					"RHI",
 					"SceneOutliner",
+					"TedsOutliner",
+					"SharedSettingsWidgets",
 					"SkeletonEditor",
 					"Slate",
 					"SlateCore",
@@ -62,13 +76,18 @@ namespace UnrealBuildTool.Rules
 					"ToolMenus",
 					"ToolWidgets",
 					"TypedElementRuntime",
+					"TypedElementFramework",
 					"UnrealEd",
 					"WorkspaceMenuStructure",
 					"XmlParser",
 					"EditorWidgets",
 					"KismetWidgets",      // SScrubControlPanel
 					"AnimGraph", 
-					"ChaosCaching" // UAnimSingleNodeInstance
+					"ChaosCaching", // UAnimSingleNodeInstance
+					"StructUtilsEditor",
+					"MessageLog",
+					"AppFramework",
+					"SkeletalMeshDescription"
 				}
 			);
 		}

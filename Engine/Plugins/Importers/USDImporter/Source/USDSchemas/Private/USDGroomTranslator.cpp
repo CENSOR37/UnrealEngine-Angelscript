@@ -17,14 +17,15 @@
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 
+#include "Objects/USDPrimLinkCache.h"
 #include "UnrealUSDWrapper.h"
 #include "USDAssetUserData.h"
 #include "USDClassesModule.h"
 #include "USDDrawModeComponent.h"
+#include "USDErrorUtils.h"
 #include "USDGroomConversion.h"
 #include "USDGroomTranslatorUtils.h"
 #include "USDIntegrationUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDPrimConversion.h"
@@ -36,6 +37,8 @@
 #include "pxr/usd/usdGeom/basisCurves.h"
 #include "pxr/usd/usdGeom/imageable.h"
 #include "USDIncludesEnd.h"
+
+#define LOCTEXT_NAMESPACE "USDGroomTranslator"
 
 namespace UE::UsdGroomTranslator::Private
 {
@@ -379,38 +382,37 @@ protected:
 					const uint32 GroupCount = HairDescriptionGroups.HairGroups.Num();
 
 					TArray<FHairGroupInfoWithVisibility> HairGroupsInfo = GroomAsset->GetHairGroupsInfo();
-					TArray<FHairDescriptionGroup> HairGroupsData;
-					HairGroupsData.SetNum(GroupCount);
+					TArray<FGroomCacheInputData> CacheInputData;
+					CacheInputData.SetNum(GroupCount);
 					for (uint32 GroupIndex = 0; GroupIndex < GroupCount; ++GroupIndex)
 					{
 						const FHairDescriptionGroup& HairGroup = HairDescriptionGroups.HairGroups[GroupIndex];
-						FHairDescriptionGroup& HairGroupData = HairGroupsData[GroupIndex];
 						FGroomBuilder::BuildData(
 							HairGroup,
 							GroomAsset->GetHairGroupsInterpolation()[GroupIndex],
 							HairGroupsInfo[GroupIndex],
-							HairGroupData.Strands,
-							HairGroupData.Guides
+							CacheInputData[GroupIndex].Strands,
+							CacheInputData[GroupIndex].Guides
 						);
 					}
 
 					// Validate that the GroomCache has the same topology as the static groom
-					if (HairGroupsData.Num() == GroomHairGroupsData.Num())
+					if (CacheInputData.Num() == GroomHairGroupsData.Num())
 					{
 						for (uint32 GroupIndex = 0; GroupIndex < GroupCount; ++GroupIndex)
 						{
-							if (HairGroupsData[GroupIndex].Strands.GetNumPoints() != GroomHairGroupsData[GroupIndex].Strands.BulkData.GetNumPoints())
+							if (CacheInputData[GroupIndex].Strands.GetNumPoints() != GroomHairGroupsData[GroupIndex].Strands.BulkData.GetNumPoints())
 							{
 								bSuccess = false;
-								UE_LOG(
-									LogUsd,
-									Warning,
-									TEXT("GroomCache frame %d does not have the same number of vertices as the static groom (%u instead of %u). "
-										 "Aborting GroomCache import."),
+								USD_LOG_USERWARNING(FText::Format(
+									LOCTEXT(
+										"GroomCacheWrongNumVertices",
+										"GroomCache frame {0} does not have the same number of vertices as the static groom ({1} instead of {2}). Aborting GroomCache import."
+									),
 									FrameIndex,
-									HairGroupsData[GroupIndex].Strands.GetNumPoints(),
+									CacheInputData[GroupIndex].Strands.GetNumPoints(),
 									GroomHairGroupsData[GroupIndex].Strands.BulkData.GetNumPoints()
-								);
+								));
 								break;
 							}
 						}
@@ -418,14 +420,14 @@ protected:
 					else
 					{
 						bSuccess = false;
-						UE_LOG(
-							LogUsd,
-							Warning,
-							TEXT("GroomCache does not have the same number of groups as the static groom (%d instead of %d). Aborting GroomCache "
-								 "import."),
-							HairGroupsData.Num(),
+						USD_LOG_USERWARNING(FText::Format(
+							LOCTEXT(
+								"GroomCacheWrongNumGroups",
+								"GroomCache does not have the same number of groups as the static groom ({0} instead of {1}). Aborting GroomCache import."
+							),
+							CacheInputData.Num(),
 							GroomHairGroupsData.Num()
-						);
+						));
 					}
 
 					if (!bSuccess)
@@ -434,7 +436,7 @@ protected:
 					}
 
 					// The HairGroupData is converted into animated groom data by the GroomCacheProcessor
-					GroomCacheProcessor.AddGroomSample(MoveTemp(HairGroupsData));
+					GroomCacheProcessor.AddGroomSample(MoveTemp(CacheInputData));
 				}
 
 				if (bSuccess)
@@ -449,7 +451,7 @@ protected:
 				else
 				{
 					const FString StrandsGroomCachePrimPath = UsdGroomTranslatorUtils::GetStrandsGroomCachePrimPath(PrimPath);
-					UE_LOG(LogUsd, Warning, TEXT("Failed to create GroomCache for prim '%s'"), *StrandsGroomCachePrimPath);
+					USD_LOG_WARNING(TEXT("Failed to create GroomCache for prim '%s'"), *StrandsGroomCachePrimPath);
 
 					UsdUnreal::TranslatorUtils::AbandonFailedAsset(GroomCache, Context->UsdAssetCache.Get(), Context->PrimLinkCache);
 				}
@@ -648,5 +650,7 @@ TSet<UE::FSdfPath> FUsdGroomTranslator::CollectAuxiliaryPrims() const
 	}
 	return Result;
 }
+
+#undef LOCTEXT_NAMESPACE
 
 #endif	  // #if USE_USD_SDK

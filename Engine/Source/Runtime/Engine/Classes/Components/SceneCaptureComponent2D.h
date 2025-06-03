@@ -13,6 +13,19 @@
 class ISceneViewExtension;
 class FSceneInterface;
 
+UENUM()
+enum class ESceneCaptureUnlitViewmode : uint8
+{
+	/** Disabled */
+	Disabled,
+
+	/** Enabled for regular captures */
+	Capture,
+
+	/** Enabled for scene captures and custom render passes (Render In Main Renderer) */
+	CaptureOrCustomRenderPass
+};
+
 /**
  *	Used to capture a 'snapshot' of the scene from a single plane and feed it to a render target.
  */
@@ -29,6 +42,14 @@ public:
 	/** Camera field of view (in degrees). */
 	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category=Projection, meta=(DisplayName = "Field of View", UIMin = "5.0", UIMax = "170", ClampMin = "0.001", ClampMax = "360.0", editcondition = "ProjectionType==0"))
 	float FOVAngle;
+
+	/** The horizontal field of view (in degrees) used for primitives tagged as FirstPerson. */
+	UPROPERTY(Interp, EditAnywhere, BlueprintReadWrite, Category=Projection, meta = (UIMin = "5.0", UIMax = "170", ClampMin = "0.001", ClampMax = "360.0", Units = deg, EditCondition = "bEnableFirstPersonFieldOfView"))
+	float FirstPersonFieldOfView;
+
+	/** The scale to apply to primitives tagged as FirstPerson. This is used to scale down primitives towards the camera such that they are small enough not to intersect with the scene. */
+	UPROPERTY(Interp, EditAnywhere, BlueprintReadWrite, Category=Projection, meta=(UIMin = "0.001", UIMax = "1.0", ClampMin = "0.001", ClampMax = "1.0", EditCondition = "bEnableFirstPersonScale"))
+	float FirstPersonScale;
 
 	/** The desired width (in world units) of the orthographic view (ignored in Perspective mode) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Projection, meta = (editcondition = "ProjectionType==1"))
@@ -117,9 +138,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category=SceneCapture)
 	FVector ClipPlaneNormal;
 	
-	/** Render scene capture as additional render passes of the main renderer rather than as an independent renderer. Applies to scene depth, device depth, base color, and normal modes. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo, meta = (EditCondition = "CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal"))
+	/** Render scene capture as additional render passes of the main renderer rather than as an independent renderer. Applies to scene depth, device depth, base color, normal, and scene color modes (disables lighting and shadows). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo, meta = (EditCondition = "CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDR || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDRNoAlpha || CaptureSource == ESceneCaptureSource::SCS_SceneColorSceneDepth"))
 	bool bRenderInMainRenderer = false;
+
+	/**
+	 * Option to enable a debug feature which outputs base color to the emissive channel when lighting is disabled via ShowFlag
+	 * or via Render In Main Renderer, which renders the capture as a Custom Render Pass.  Note that the debug feature requires
+	 * development shaders to be compiled, generally only true in non-shipping builds on PC!  To work in other cases, materials
+	 * should directly write to the emissive channel (or be unlit materials), rather than counting on the debug feature.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo)
+	ESceneCaptureUnlitViewmode UnlitViewmode = ESceneCaptureUnlitViewmode::Capture;
 
 	/** 
 	 * True if we did a camera cut this frame. Automatically reset to false at every capture.
@@ -129,11 +159,19 @@ public:
 	UPROPERTY(Transient, BlueprintReadWrite, Category = SceneCapture)
 	uint32 bCameraCutThisFrame : 1;
 
+	/** True if the first person field of view should be used for primitives tagged as FirstPerson. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Projection)
+	uint32 bEnableFirstPersonFieldOfView : 1;
+
+	/** True if the first person scale should be used for primitives tagged as FirstPerson. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Projection)
+	uint32 bEnableFirstPersonScale : 1;
+
 	/** Whether to only render exponential height fog on opaque pixels which were rendered by the scene capture. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = SceneCapture, meta = (DisplayName = "Fog only on rendered pixels"))
 	uint32 bConsiderUnrenderedOpaquePixelAsFullyTranslucent : 1;
 
-	/** Render with main view family (where bIsMainViewFamily == true) */
+	/** Render with main view family, for example with the main editor or game viewport which mark their view families as "main". */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo)
 	uint32 bMainViewFamily : 1;
 
@@ -145,6 +183,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo)
 	uint32 bMainViewCamera : 1;
 
+	/** Inherit the main view camera post-process settings and ignore local default values. Local active overrides will function as usual. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PassInfo, meta = (EditCondition = "bMainViewCamera"))
+	uint32 bInheritMainViewCameraPostProcessSettings : 1;
+
 	/** When rendering with main view resolution, ignore screen percentage scale and render at full resolution.  Temporal AA jitter is also disabled. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PassInfo)
 	uint32 bIgnoreScreenPercentage : 1;
@@ -154,20 +196,20 @@ public:
 	FIntPoint MainViewResolutionDivisor = { 1, 1 };
 
 	/** Expose BaseColor as a UserSceneTexture.  Requires "Render In Main Renderer".  Enables Main View Family and Resolution, disables "Ignore Screen Percentage".  Useful to get multiple outputs from a Custom Render Pass. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo, meta = (EditCondition = "bRenderInMainRenderer && (CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal)"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo, meta = (EditCondition = "bRenderInMainRenderer && (CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDR || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDRNoAlpha || CaptureSource == ESceneCaptureSource::SCS_SceneColorSceneDepth)"))
 	FName UserSceneTextureBaseColor;
 
 	/** Expose Normal as a UserSceneTexture.  Requires "Render In Main Renderer".  Enables Main View Family and Resolution, disables "Ignore Screen Percentage".  Useful to get multiple outputs from a Custom Render Pass. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo, meta = (EditCondition = "bRenderInMainRenderer && (CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal)"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo, meta = (EditCondition = "bRenderInMainRenderer && (CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDR || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDRNoAlpha || CaptureSource == ESceneCaptureSource::SCS_SceneColorSceneDepth)"))
 	FName UserSceneTextureNormal;
 
 	/** Expose SceneColor (emissive/unlit) as a UserSceneTexture.  Requires "Render In Main Renderer".  Enables Main View Family and Resolution, disables "Ignore Screen Percentage".  Useful to get multiple outputs from a Custom Render Pass. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo, meta = (EditCondition = "bRenderInMainRenderer && (CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal)"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PassInfo, meta = (EditCondition = "bRenderInMainRenderer && (CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDR || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDRNoAlpha || CaptureSource == ESceneCaptureSource::SCS_SceneColorSceneDepth)"))
 	FName UserSceneTextureSceneColor;
 
 	inline bool ShouldRenderInMainRenderer() const
 	{
-		return bRenderInMainRenderer && (CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal);
+		return bRenderInMainRenderer && (CaptureSource == ESceneCaptureSource::SCS_SceneDepth || CaptureSource == ESceneCaptureSource::SCS_DeviceDepth || CaptureSource == ESceneCaptureSource::SCS_BaseColor || CaptureSource == ESceneCaptureSource::SCS_Normal || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDR || CaptureSource == ESceneCaptureSource::SCS_SceneColorHDRNoAlpha || CaptureSource == ESceneCaptureSource::SCS_SceneColorSceneDepth);
 	}
 
 	inline bool ShouldRenderWithMainViewResolution() const
@@ -256,7 +298,7 @@ public:
 	UFUNCTION(BlueprintCallable,Category = "Rendering|SceneCapture")
 	ENGINE_API void CaptureScene();
 
-	ENGINE_API void UpdateSceneCaptureContents(FSceneInterface* Scene) override;
+	ENGINE_API void UpdateSceneCaptureContents(FSceneInterface* Scene, ISceneRenderBuilder& SceneRenderBuilder) override;
 
 	/* Return if orthographic tiling rendering is enabled or not */
 	ENGINE_API bool GetEnableOrthographicTiling() const;

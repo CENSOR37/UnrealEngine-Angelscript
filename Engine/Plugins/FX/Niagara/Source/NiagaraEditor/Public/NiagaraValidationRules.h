@@ -56,7 +56,10 @@ namespace NiagaraValidation
 		TArray<TSharedRef<FNiagaraEmitterHandleViewModel>> EmitterHandleViewModels = ViewModel->GetEmitterHandleViewModels();
 		for (TSharedRef<FNiagaraEmitterHandleViewModel> EmitterHandleModel : EmitterHandleViewModels)
 		{
-			Results.Append(NiagaraValidation::GetStackEntries<T>(EmitterHandleModel.Get().GetEmitterStackViewModel(), bRefresh));
+			if (EmitterHandleModel->GetIsEnabled())
+			{
+				Results.Append(NiagaraValidation::GetStackEntries<T>(EmitterHandleModel.Get().GetEmitterStackViewModel(), bRefresh));
+			}
 		}
 		return Results;
 	}
@@ -98,6 +101,22 @@ public:
 	virtual void CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& OutResults) const override;
 };
 
+/** This validation rule ensures that emitters do not use events. */
+UCLASS(Category = "Validation", DisplayName = "No Events")
+class UNiagaraValidationRule_NoEvents : public UNiagaraValidationRule
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, Category = Validation)
+	ENiagaraValidationSeverity Severity = ENiagaraValidationSeverity::Warning;
+
+	UPROPERTY(EditAnywhere, Category = Validation)
+	FNiagaraPlatformSet Platforms;
+
+	virtual void CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& OutResults) const override;
+};
+
 /** This validation rule ensures that GPU emitters have fixed bounds set. */
 UCLASS(Category = "Validation", DisplayName = "Fixed GPU Bounds Set")
 class UNiagaraValidationRule_FixedGPUBoundsSet : public UNiagaraValidationRule
@@ -118,6 +137,12 @@ struct FNiagaraValidationRule_EmitterCountAndPlatformSet
 
 	UPROPERTY(EditAnywhere, Category = Validation)
 	FNiagaraPlatformSet Platforms;
+
+	UPROPERTY(EditAnywhere, Category = Validation, meta = (DisplayName = "Include Regular Emitters"))
+	bool bIncludeStateful = true;
+
+	UPROPERTY(EditAnywhere, Category = Validation, meta = (DisplayName = "Include Lightweight Emitters"))
+	bool bIncludeStateless = true;
 
 	UPROPERTY(EditAnywhere, Category = Validation)
 	int32 EmitterCountLimit = 8;
@@ -188,6 +213,28 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = Validation)
 	TArray<TSubclassOf<UNiagaraRendererProperties>> BannedRenderers;
+
+	virtual void CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& OutResults) const override;
+};
+
+/** Validation rule to check for lightweight usage. */
+UCLASS(Category = "Validation", DisplayName = "Lightweight Validation")
+class UNiagaraValidationRule_Lightweight : public UNiagaraValidationRule
+{
+	GENERATED_BODY()
+
+public:
+	// Platforms this validation rule will apply to.
+	UPROPERTY(EditAnywhere, Category = Validation)
+	FNiagaraPlatformSet Platforms;
+
+	// When set if we have an emitter present it will be flagged at this severity
+	UPROPERTY(EditAnywhere, Category = Validation)
+	TOptional<ENiagaraValidationSeverity> UsedWithEmitter;
+
+	// When set if an experimental module is found it will be flagged at this severity
+	UPROPERTY(EditAnywhere, Category = Validation)
+	TOptional<ENiagaraValidationSeverity> UsingExperimentalModule;
 
 	virtual void CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& OutResults) const override;
 };
@@ -500,4 +547,21 @@ private:
 		bool bContainsMapForNode = false;
 	};
 	mutable TMap<FObjectKey, FGraphCheckResult> CachedResults;
+};
+
+/** This validation rule checks that a module is only used in emitters with the configured runtime target. */
+UCLASS(Category = "Validation", DisplayName = "Module SimTarget Restriction")
+class UNiagaraValidationRule_ModuleSimTargetRestriction : public UNiagaraValidationRule
+{
+	GENERATED_BODY()
+
+public:
+	virtual void CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& OutResults) const override;
+
+	/** How do we want to report the error in the stack */
+	UPROPERTY(EditAnywhere, Category = Validation)
+	ENiagaraValidationSeverity Severity = ENiagaraValidationSeverity::Error;
+	
+	UPROPERTY(EditAnywhere, Category = Validation)
+	ENiagaraSimTarget SupportedSimTarget = ENiagaraSimTarget::CPUSim;
 };

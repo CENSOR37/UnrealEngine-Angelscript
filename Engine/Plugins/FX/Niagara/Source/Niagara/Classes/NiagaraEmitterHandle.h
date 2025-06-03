@@ -5,14 +5,9 @@
 #include "CoreMinimal.h"
 #include "Misc/Guid.h"
 #include "NiagaraTypes.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "NiagaraEmitter.h"
-#include "NiagaraScript.h"
-#endif
-
 #include "NiagaraEmitterHandle.generated.h"
 
+struct FNiagaraPlatformSet;
 class UNiagaraSystem;
 class UNiagaraStatelessEmitter;
 
@@ -71,10 +66,13 @@ public:
 	/** Test to see if the emitter is allowed by scalability or not */
 	NIAGARA_API bool IsAllowedByScalability() const;
 
+#if WITH_EDITORONLY_DATA
 	/** Test to see if the emitter is enabled on the provided quality level or not. */
 	NIAGARA_API bool IsEnabledOnEffectQualityLevel(int32 QualityLevel) const;
 
-#if WITH_EDITORONLY_DATA
+	/** Get the PlatformSet for this emitter. */
+	NIAGARA_API const FNiagaraPlatformSet* GetPlatformSet() const;
+
 	bool IsIsolated() const {	return bIsolated; }
 	void SetIsolated(bool bInIsolated) { bIsolated = bInIsolated; }
 #endif

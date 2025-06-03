@@ -11,6 +11,7 @@
 #include "UserInterface/PropertyEditor/SPropertyEditor.h"
 #include "UserInterface/PropertyEditor/SPropertyEditorNumeric.h"
 #include "UserInterface/PropertyEditor/SPropertyEditorArray.h"
+#include "UserInterface/PropertyEditor/SPropertyEditorColor.h"
 #include "UserInterface/PropertyEditor/SPropertyEditorCombo.h"
 #include "UserInterface/PropertyEditor/SPropertyEditorEditInline.h"
 #include "UserInterface/PropertyEditor/SPropertyEditorText.h"
@@ -310,6 +311,11 @@ TSharedRef<SWidget> SPropertyValueWidget::ConstructPropertyEditorWidget( TShared
 			BoolWidget->GetDesiredWidth( MinDesiredWidth, MaxDesiredWidth );
 
 		}
+		else if ( SPropertyEditorColor::Supports( PropertyEditorRef ) )
+		{
+			TSharedRef<SPropertyEditorColor> ColorWidget = 
+				SAssignNew( PropertyWidget, SPropertyEditorColor, PropertyEditorRef, InPropertyUtilities.ToSharedRef() );
+		}
 		else if ( SPropertyEditorArrayItem::Supports( PropertyEditorRef ) )
 		{
 			TSharedRef<SPropertyEditorArrayItem> ArrayItemWidget = 
@@ -436,6 +442,11 @@ namespace PropertyEditorHelpers
 		return GetMapParent(InPropertyNode) != NULL;
 	}
 
+	bool IsChildOfOption(const FPropertyNode& InPropertyNode)
+	{
+		return GetOptionParent(InPropertyNode) != NULL;
+	}
+
 	bool IsStaticArray( const FPropertyNode& InPropertyNode )
 	{
 		const FProperty* NodeProperty = InPropertyNode.GetProperty();
@@ -492,6 +503,23 @@ namespace PropertyEditorHelpers
 		if (ParentProperty)
 		{
 			if (ParentProperty->IsA<FMapProperty>())
+			{
+				return ParentProperty;
+			}
+
+			//@todo: Also check a key/value node parent property?
+		}
+
+		return NULL;
+	}
+
+	const FProperty* GetOptionParent(const FPropertyNode& InPropertyNode)
+	{
+		const FProperty* ParentProperty = InPropertyNode.GetParentNode() != NULL ? InPropertyNode.GetParentNode()->GetProperty() : NULL;
+
+		if (ParentProperty)
+		{
+			if (ParentProperty->IsA<FOptionalProperty>())
 			{
 				return ParentProperty;
 			}
@@ -687,6 +715,9 @@ namespace PropertyEditorHelpers
 			return;
 		}
 
+		const FProperty* MetadataProperty = PropertyNode->GetMetaDataProperty();
+		check(MetadataProperty); // As NodeProperty is non-null, this should always be valid at this point.
+
 		// If the property is an item of a const container, don't create any buttons.
 		const FArrayProperty* OuterArrayProp = NodeProperty->GetOwner<FArrayProperty>();
 		const FSetProperty* OuterSetProp = NodeProperty->GetOwner<FSetProperty>();
@@ -731,7 +762,7 @@ namespace PropertyEditorHelpers
 					Class = NodeProperty->GetOwnerProperty()->GetClassMetaData(TEXT("MetaClass"));
 				}
 
-				if (Class && FKismetEditorUtilities::CanCreateBlueprintOfClass(Class) && !NodeProperty->HasMetaData("DisallowCreateNew"))
+				if (Class && FKismetEditorUtilities::CanCreateBlueprintOfClass(Class) && !MetadataProperty->HasMetaData("DisallowCreateNew"))
 				{
 					OutRequiredButtons.Add(EPropertyButton::NewBlueprint);
 				}
@@ -820,9 +851,9 @@ namespace PropertyEditorHelpers
 
 		if( OuterArrayProp )
 		{
-			if( PropertyNode->HasNodeFlags(EPropertyNodeFlags::SingleSelectOnly) && !(OuterArrayProp->PropertyFlags & CPF_EditFixedSize) )
+			if( PropertyNode->HasNodeFlags(EPropertyNodeFlags::SingleSelectOnly) && !(MetadataProperty->PropertyFlags & CPF_EditFixedSize) )
 			{
-				if (OuterArrayProp->HasMetaData(TEXT("NoElementDuplicate")))
+				if (MetadataProperty->HasMetaData(TEXT("NoElementDuplicate")))
 				{
 					OutRequiredButtons.Add( EPropertyButton::Insert_Delete );
 				}
@@ -845,8 +876,9 @@ namespace PropertyEditorHelpers
 
 		//////////////////////////////
 		// Handle an optional value node.
-		if (PropertyNode->IsOptionalValueNode())
+		if (PropertyEditorHelpers::IsChildOfOption(*PropertyNode))
 		{
+			// Add optional 'X' button
 			OutRequiredButtons.Add(EPropertyButton::OptionalClear);
 		}
 	}
@@ -1006,26 +1038,26 @@ namespace PropertyEditorHelpers
 	{
 		TSharedPtr<SWidget> NewButton;
 
-		TWeakPtr<FPropertyNode> WeakPropertyEditor = PropertyEditor->GetPropertyNode();
+		TWeakPtr<FPropertyNode> WeakPropertyNode = PropertyEditor->GetPropertyNode();
 
-		TAttribute<bool>::FGetter IsPropertyButtonEnabledDelegate = TAttribute<bool>::FGetter::CreateStatic(&IsPropertyButtonEnabled, WeakPropertyEditor);
+		TAttribute<bool>::FGetter IsPropertyButtonEnabledDelegate = TAttribute<bool>::FGetter::CreateStatic(&IsPropertyButtonEnabled, WeakPropertyNode);
 		TAttribute<bool> IsEnabledAttribute = TAttribute<bool>::Create( IsPropertyButtonEnabledDelegate );
 
 		TAttribute<bool> IsAddEnabledAttribute = TAttribute<bool>::Create(
-			TAttribute<bool>::FGetter::CreateLambda([WeakPropertyEditor, PropertyEditor]() {
-			if (WeakPropertyEditor.IsValid())
+			TAttribute<bool>::FGetter::CreateLambda([WeakPropertyNode, PropertyEditor]() {
+			if (WeakPropertyNode.IsValid())
 			{
-				FProperty* Property = WeakPropertyEditor.Pin()->GetProperty();
+				FProperty* Property = WeakPropertyNode.Pin()->GetProperty();
 				// Check for multiple array selections with mismatched values
 				FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property);
 				if (ArrayProperty)
 				{
 					FString ArrayString;
 					FPropertyAccess::Result GetValResult = PropertyEditor->GetPropertyHandle()->GetValueAsDisplayString(ArrayString);
-					return IsPropertyButtonEnabled(WeakPropertyEditor) && GetValResult == FPropertyAccess::Success;
+					return IsPropertyButtonEnabled(WeakPropertyNode) && GetValResult == FPropertyAccess::Success;
 				}
 			}
-			return IsPropertyButtonEnabled(WeakPropertyEditor);
+			return IsPropertyButtonEnabled(WeakPropertyNode);
 		}));
 
 		switch( ButtonType )
@@ -1072,8 +1104,8 @@ namespace PropertyEditorHelpers
 		case EPropertyButton::Use:
 			{
 				FSimpleDelegate OnClickDelegate = FSimpleDelegate::CreateSP(PropertyEditor, &FPropertyEditor::UseSelected);
-				TAttribute<bool>::FGetter EnabledDelegate = TAttribute<bool>::FGetter::CreateStatic(&IsUseSelectedUnrestricted, WeakPropertyEditor);
-				TAttribute<FText>::FGetter TooltipDelegate = TAttribute<FText>::FGetter::CreateStatic(&GetUseSelectedTooltip, WeakPropertyEditor);
+				TAttribute<bool>::FGetter EnabledDelegate = TAttribute<bool>::FGetter::CreateStatic(&IsUseSelectedUnrestricted, WeakPropertyNode);
+				TAttribute<FText>::FGetter TooltipDelegate = TAttribute<FText>::FGetter::CreateStatic(&GetUseSelectedTooltip, WeakPropertyNode);
 
 				NewButton = PropertyCustomizationHelpers::MakeUseSelectedButton(OnClickDelegate, TAttribute<FText>::Create(TooltipDelegate), TAttribute<bool>::Create(EnabledDelegate));
 				break;
@@ -1104,7 +1136,14 @@ namespace PropertyEditorHelpers
 			break;
 
 		case EPropertyButton::OptionalSet:
-			NewButton = PropertyCustomizationHelpers::MakeSetOptionalButton(FSimpleDelegate::CreateSP(PropertyEditor, &FPropertyEditor::SetOptionalItem, (FProperty*)nullptr), FText(), IsEnabledAttribute);
+			NewButton = PropertyCustomizationHelpers::MakeSetOptionalButton(FOnSetOptional::CreateSP(PropertyEditor, &FPropertyEditor::SetOptionalItem), FText(), IsEnabledAttribute);
+			break;
+
+		case EPropertyButton::OptionalPick:
+			NewButton = PropertyCustomizationHelpers::MakePickOptionalButton(
+				FOnSetOptional::CreateSP(PropertyEditor, &FPropertyEditor::SetOptionalItem), 
+				FSimpleDelegate::CreateSP(PropertyEditor, &FPropertyEditor::ClearOptionalItem),
+				PropertyEditor->GetPropertyNode(), FText(), IsEnabledAttribute);
 			break;
 
 		case EPropertyButton::OptionalClear:

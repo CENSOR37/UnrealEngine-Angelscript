@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ScriptableToolsEditorMode.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "Modules/ModuleManager.h"
 #include "ILevelEditor.h"
 #include "LevelEditor.h"
@@ -19,6 +19,7 @@
 
 #include "ScriptableToolBuilder.h"
 #include "ScriptableToolSet.h"
+#include "ScriptableInteractiveTool.h"
 
 #include "InteractiveToolQueryInterfaces.h" // IInteractiveToolExclusiveToolAPI
 #include "ToolContextInterfaces.h"
@@ -33,6 +34,8 @@
 #include "ContextObjectStore.h"
 
 #include "Engine/StreamableManager.h"
+#include "Engine/Blueprint.h"
+#include "Kismet2/BlueprintEditorUtils.h"
 
 
 
@@ -135,6 +138,12 @@ void UScriptableToolsEditorMode::Tick(FEditorViewportClient* ViewportClient, flo
 		FScriptableToolsEditorModeToolkit* ModeToolkit = (FScriptableToolsEditorModeToolkit*)Toolkit.Get();
 		ModeToolkit->EnableShowRealtimeWarning(ViewportClient->IsRealtime() == false);
 	}
+
+	if (bRebuildScriptableToolSetOnTick)
+	{
+		RebuildScriptableToolSet();
+		bRebuildScriptableToolSetOnTick = false;
+	}
 }
 
 
@@ -174,7 +183,7 @@ void UScriptableToolsEditorMode::Enter()
 	ScriptableTools = NewObject<UScriptableToolSet>(this);
 
 	UScriptableToolsModeCustomizationSettings* ModeSettings = GetMutableDefault<UScriptableToolsModeCustomizationSettings>();
-	ModeSettings->OnSettingChanged().AddLambda([this](UObject*, FPropertyChangedEvent&)
+	ModeSettings->OnSettingChanged().AddWeakLambda(this, [this](UObject*, FPropertyChangedEvent&)
 	{
 		RebuildScriptableToolSet();
 	});
@@ -183,7 +192,6 @@ void UScriptableToolsEditorMode::Enter()
 	GetToolManager()->SelectActiveToolType(EToolSide::Left, TEXT("BeginMeshInspectorTool"));
 
 	BlueprintPreCompileHandle = GEditor->OnBlueprintPreCompile().AddUObject(this, &UScriptableToolsEditorMode::OnBlueprintPreCompile); 
-	BlueprintCompiledHandle = GEditor->OnBlueprintCompiled().AddUObject(this, &UScriptableToolsEditorMode::OnBlueprintCompiled); 
 
 	// do any toolkit UI initialization that depends on the mode setup above
 	if (Toolkit.IsValid())
@@ -199,18 +207,31 @@ void UScriptableToolsEditorMode::Enter()
 
 void UScriptableToolsEditorMode::RebuildScriptableToolSet()
 {
-	UScriptableToolsModeCustomizationSettings* ModeSettings = GetMutableDefault<UScriptableToolsModeCustomizationSettings>();
-
 	auto UnregisterTools = [this]()
 	{
 		// unregister old tools from ToolManager
-		ScriptableTools->ForEachScriptableTool([&](UClass* ToolClass, UInteractiveToolBuilder* ToolBuilder)
-			{
-				FString UseName;
-				ToolClass->GetClassPathName().ToString(UseName);
-				GetToolManager(EToolsContextScope::EdMode)->UnregisterToolType(UseName);
-			});
+		ScriptableTools->ForEachScriptableTool([this](UClass* ToolClass, UInteractiveToolBuilder* ToolBuilder)
+		{
+			FString ToolIdentifier;
+			ToolClass->GetClassPathName().ToString(ToolIdentifier);
+			GetToolManager(EToolsContextScope::EdMode)->UnregisterToolType(ToolIdentifier);
 
+			if (Toolkit.IsValid() && FScriptableToolsEditorModeManagerCommands::IsRegistered())
+			{
+				bool bFoundToolCommand = false;
+				const FScriptableToolsEditorModeManagerCommands& ToolManagerCommands = FScriptableToolsEditorModeManagerCommands::Get();
+				TSharedPtr<FUICommandInfo> ToolCommand = ToolManagerCommands.FindToolByName(ToolIdentifier, bFoundToolCommand);
+
+				if (ToolCommand)
+				{
+					const TSharedRef<FUICommandList>& CommandList = Toolkit->GetToolkitCommands();
+					CommandList->UnmapAction(ToolCommand);
+				}
+			}
+		});
+
+		FScriptableToolsEditorModeManagerCommands::Unregister();
+		
 		if (Toolkit.IsValid())
 		{
 			FScriptableToolsEditorModeToolkit* ModeToolkit = (FScriptableToolsEditorModeToolkit*)Toolkit.Get();
@@ -220,18 +241,86 @@ void UScriptableToolsEditorMode::RebuildScriptableToolSet()
 
 	auto RegisterTools = [this]()
 	{
+		FScriptableToolsEditorModeManagerCommands::Register();
+		
+		FScriptableToolsEditorModeManagerCommands& ToolManagerCommands = const_cast<FScriptableToolsEditorModeManagerCommands&>(FScriptableToolsEditorModeManagerCommands::Get());
 		// register each of them with ToolManager
-		ScriptableTools->ForEachScriptableTool([&](UClass* ToolClass, UInteractiveToolBuilder* ToolBuilder)
+		ScriptableTools->ForEachScriptableTool([this, &ToolManagerCommands](UClass* ToolClass, UInteractiveToolBuilder* ToolBuilder)
 		{
-			FString UseName;
-			ToolClass->GetClassPathName().ToString(UseName);
-			GetToolManager(EToolsContextScope::EdMode)->RegisterToolType(UseName, ToolBuilder);
+			FString ToolIdentifier;
+			ToolClass->GetClassPathName().ToString(ToolIdentifier);
+			GetToolManager(EToolsContextScope::EdMode)->RegisterToolType(ToolIdentifier, ToolBuilder);
+
+			// Register commands for each tool
+			UScriptableInteractiveTool* ToolCDO = Cast<UScriptableInteractiveTool>(ToolClass->GetDefaultObject());
+			if (ToolCDO)
+			{
+				FString ToolNameString = ToolCDO->ToolName.IsEmpty() ? ToolIdentifier : ToolCDO->ToolName.ToString();
+				const FText ToolLabel = ToolCDO->ToolLongName.IsEmpty() ? FText::FromString(ToolNameString) : ToolCDO->ToolLongName;
+				const FText ToolTooltip = ToolCDO->ToolTooltip.IsEmpty() ? ToolLabel : ToolCDO->ToolTooltip;
+				TSharedPtr<FUICommandInfo> ToolCommand = ToolManagerCommands.RegisterCommand(
+					FName(ToolIdentifier),
+					ToolLabel,
+					ToolTooltip,
+					FSlateIcon(),
+					EUserInterfaceActionType::ToggleButton,
+					FInputChord());
+
+				if (Toolkit.IsValid())
+				{
+					const TSharedRef<FUICommandList>& CommandList = Toolkit->GetToolkitCommands();
+					CommandList->MapAction(ToolCommand,
+					FExecuteAction::CreateLambda([this, ToolClass, ToolIdentifier]()
+					{
+						if (GetToolManager()->CanActivateTool(EToolSide::Mouse, ToolIdentifier))
+						{
+							if (GetToolManager()->SelectActiveToolType(EToolSide::Mouse, ToolIdentifier)) 
+							{
+								GetToolManager()->ActivateTool(EToolSide::Mouse);
+							}
+							else
+							{
+								UE_LOG(LogTemp, Warning, TEXT("FAILED TO SET ACTIVE TOOL TYPE!"));
+							}
+						}
+					}),
+					FCanExecuteAction::CreateLambda([this, ToolClass, ToolIdentifier]()
+					{
+						return GetToolManager()->CanActivateTool(EToolSide::Mouse, ToolIdentifier);
+					}),
+					FIsActionChecked::CreateLambda([this, ToolClass, ToolIdentifier]()
+					{
+						return GetToolManager()->GetActiveToolName(EToolSide::Mouse) == ToolIdentifier;
+					}));
+				}
+			}
 		});
 
 		if (Toolkit.IsValid())
 		{
 			FScriptableToolsEditorModeToolkit* ModeToolkit = (FScriptableToolsEditorModeToolkit*)Toolkit.Get();
 			ModeToolkit->EndAsyncToolLoading();
+
+			// Register LoadPalette commands
+			TArray<FName> PaletteNames;
+			ModeToolkit->GetActiveToolPaletteNames(PaletteNames);
+			for (const FName PaletteName : PaletteNames)
+			{
+				const FString PaletteNameString = PaletteName.ToString();
+				ensure(!PaletteNameString.IsEmpty());
+				const FString LoadPaletteString = "LoadPalette" + PaletteNameString;
+				const FText PaletteNameText = FText::FromString(PaletteNameString);
+				ToolManagerCommands.RegisterCommand(
+					FName(LoadPaletteString),
+					PaletteNameText,
+					PaletteNameText,
+					FSlateIcon(),
+					EUserInterfaceActionType::ToggleButton,
+					FInputChord());
+			}
+
+			ToolManagerCommands.NotifyCommandsChanged();
+
 			ModeToolkit->ForceToolPaletteRebuild();
 		}
 	};
@@ -246,22 +335,23 @@ void UScriptableToolsEditorMode::RebuildScriptableToolSet()
 	};
 
 	// find all the Tool Blueprints
-	if (ModeSettings->RegisterAllTools())
+	if (ScriptableTools)
 	{
-		ScriptableTools->ReinitializeScriptableTools(FToolsLoadedDelegate::CreateLambda(UnregisterTools),
-													 FToolsLoadedDelegate::CreateLambda(RegisterTools),
-			                                         FToolsLoadingUpdateDelegate::CreateLambda(ToolLoadingUpdate));
+		UScriptableToolsModeCustomizationSettings* ModeSettings = GetMutableDefault<UScriptableToolsModeCustomizationSettings>();
+		if (ModeSettings->RegisterAllTools())
+		{
+			ScriptableTools->ReinitializeScriptableTools(FToolsLoadedDelegate::CreateLambda(UnregisterTools),
+														 FToolsLoadedDelegate::CreateLambda(RegisterTools),
+														 FToolsLoadingUpdateDelegate::CreateLambda(ToolLoadingUpdate));
+		}
+		else
+		{
+			ScriptableTools->ReinitializeScriptableTools(FToolsLoadedDelegate::CreateLambda(UnregisterTools),
+														 FToolsLoadedDelegate::CreateLambda(RegisterTools),
+														 FToolsLoadingUpdateDelegate::CreateLambda(ToolLoadingUpdate),
+														 &ModeSettings->ToolRegistrationFilters);
+		}
 	}
-	else
-	{
-		ScriptableTools->ReinitializeScriptableTools(FToolsLoadedDelegate::CreateLambda(UnregisterTools),
-												     FToolsLoadedDelegate::CreateLambda(RegisterTools),
-			                                         FToolsLoadingUpdateDelegate::CreateLambda(ToolLoadingUpdate),
-			                                         &ModeSettings->ToolRegistrationFilters);
-	}	
-
-
-
 }
 
 void UScriptableToolsEditorMode::InitializeModeContexts()
@@ -281,10 +371,16 @@ void UScriptableToolsEditorMode::InitializeModeContexts()
 	ViewportWidgetAPI = NewObject<UScriptableToolViewportWidgetAPI>();
 	ViewportWidgetAPI->Initialize(
 		[this](TSharedRef<SWidget> InOverlaidWidget) {
-			Toolkit->GetToolkitHost()->AddViewportOverlayWidget(InOverlaidWidget);
+			if (Toolkit.IsValid() && Toolkit->IsHosted())
+			{
+				Toolkit->GetToolkitHost()->AddViewportOverlayWidget(InOverlaidWidget);
+			}
 		},
 		[this](TSharedRef<SWidget> InOverlaidWidget) {
-			Toolkit->GetToolkitHost()->RemoveViewportOverlayWidget(InOverlaidWidget);
+			if (Toolkit.IsValid() && Toolkit->IsHosted())
+			{
+				Toolkit->GetToolkitHost()->RemoveViewportOverlayWidget(InOverlaidWidget);
+			}
 		}
 		);
 	AddContextObject(ViewportWidgetAPI);
@@ -295,23 +391,39 @@ void UScriptableToolsEditorMode::InitializeModeContexts()
 
 void UScriptableToolsEditorMode::OnBlueprintPreCompile(UBlueprint* Blueprint)
 {
-	// would be nice to only do this if the Blueprint being compiled is being used for this tool...
-	if (GetToolManager()->HasActiveTool(EToolSide::Left))
+	if (!Blueprint)
 	{
-		GetToolManager()->DeactivateTool(EToolSide::Left, EToolShutdownType::Cancel);
+		return;
 	}
-}
+	
+	if (Blueprint->GeneratedClass)
+	{
+		if (UInteractiveTool* ActiveTool = GetToolManager()->GetActiveTool(EToolSide::Left))
+		{
+			if (ActiveTool->IsA(Blueprint->GeneratedClass))
+			{
+				GetToolManager()->DeactivateTool(EToolSide::Left, EToolShutdownType::Cancel);
+			}
+		}
+	}
 
-
-void UScriptableToolsEditorMode::OnBlueprintCompiled()
-{
-	RebuildScriptableToolSet();
+	// If this BP is a ScriptableInteractiveTool, schedule a rebuild of the toolset on tick.
+	// The OnTick is crucial in case the BP compile was initiated during Tool->Setup() for example
+	// which expects the tool to continue to exist after the Setup call. Invoking a rebuild
+	// inline would force deactivate all tools and result in a crash.
+	const UClass* NativeParentClass = FBlueprintEditorUtils::FindFirstNativeClass(Blueprint->ParentClass);
+	if (NativeParentClass->IsChildOf(UScriptableInteractiveTool::StaticClass()))
+	{
+		bRebuildScriptableToolSetOnTick = true;
+	}
 }
 
 void UScriptableToolsEditorMode::Exit()
 {
+	UScriptableToolsModeCustomizationSettings* ModeSettings = GetMutableDefault<UScriptableToolsModeCustomizationSettings>();
+	ModeSettings->OnSettingChanged().RemoveAll(this);
+	
 	GEditor->OnBlueprintPreCompile().Remove(BlueprintPreCompileHandle);
-	GEditor->OnBlueprintCompiled().Remove(BlueprintCompiledHandle);
 
 	// exit any exclusive active tools w/ cancel
 	if (UInteractiveTool* ActiveTool = GetToolManager()->GetActiveTool(EToolSide::Left))

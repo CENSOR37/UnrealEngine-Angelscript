@@ -1,5 +1,7 @@
 // Copyright 2011-2020 Molecular Matters GmbH, all rights reserved.
 
+#if LC_VERSION == 1
+
 // BEGIN EPIC MOD
 //#include PCH_INCLUDE
 // END EPIC MOD
@@ -159,6 +161,10 @@ Process::Environment compiler::CreateEnvironmentCacheEntry(const wchar_t* absolu
 			return Process::Environment { 0u, nullptr };
 		}
 		else if (string::Matches(toolFilename.GetString(), L"clang-cpp.exe"))
+		{
+			return Process::Environment { 0u, nullptr };
+		}
+		else if (string::Matches(toolFilename.GetString(), L"verse-clang-cl.exe"))
 		{
 			return Process::Environment { 0u, nullptr };
 		}
@@ -371,3 +377,5 @@ void compiler::AddEnvironmentToCache(const wchar_t* absolutePathToCompilerExe, P
 	g_compilerEnvironmentCache.Insert(absolutePathToCompilerExe, *environment);
 }
 // END EPIC MOD
+
+#endif

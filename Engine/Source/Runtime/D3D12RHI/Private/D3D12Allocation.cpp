@@ -484,9 +484,6 @@ void FD3D12BuddyAllocator::Allocate(uint32 SizeInBytes, uint32 Alignment, FD3D12
 	// which means that the memory would be counted twice. Because of this the tracking had to be disabled here.
 	// This does mean that non-buffer memory that goes through this allocator won't be tracked, so this does need a better solution.
 	// see UpdateBufferStats for a more detailed explanation.
-#if UE_MEMORY_TRACE_ENABLED
-	MemoryTrace_Alloc(ResourceLocation.GetGPUVirtualAddress(), SizeInBytes, Alignment, EMemoryTraceRootHeap::VideoMemory);
-#endif
 #endif
 }
 
@@ -546,9 +543,6 @@ void FD3D12BuddyAllocator::Deallocate(FD3D12ResourceLocation& ResourceLocation)
 		const uint32 AllocSize = uint32(OrderToUnitSize(Block.Data.Order) * MinBlockSize);
 		LLM_SCOPED_PAUSE_TRACKING_WITH_ENUM_AND_AMOUNT_BYTAG(D3D12AllocatorUnused, int64(AllocSize), ELLMTracker::Default, ELLMAllocType::System);
 	}
-#if UE_MEMORY_TRACE_ENABLED
-	MemoryTrace_Free(ResourceLocation.GetGPUVirtualAddress(), EMemoryTraceRootHeap::VideoMemory);
-#endif
 #endif
 }
 
@@ -872,7 +866,7 @@ FD3D12BucketAllocator::FD3D12BucketAllocator(FD3D12Device* ParentDevice,
 	const FD3D12ResourceInitConfig& InInitConfig,
 	const FString& Name,
 	uint64 InBlockRetentionFrameCount) :
-	FD3D12ResourceAllocator(ParentDevice, VisibleNodes, InitConfig, Name, 32 * 1024 * 1024),
+	FD3D12ResourceAllocator(ParentDevice, VisibleNodes, InInitConfig, Name, 32 * 1024 * 1024),
 	BlockRetentionFrameCount(InBlockRetentionFrameCount)
 {}
 
@@ -1676,7 +1670,8 @@ void FD3D12DefaultBufferAllocator::UpdateMemoryStats()
 
 	// compute fragmentation percentage stats:
 	uint32 Fragmentation = FreeMemory - EndFreeMemory;
-	float FragmentationPercentage = float(Fragmentation) / float(MemoryUsed + AlignmentWaste + Fragmentation);
+	uint32 FragmentationUsed = MemoryUsed + AlignmentWaste + Fragmentation;
+	float FragmentationPercentage = FragmentationUsed == 0 ? 0.0 : float(Fragmentation) / float(FragmentationUsed);
 
 	SET_MEMORY_STAT(STAT_D3D12BufferPoolMemoryAllocated, MemoryAllocated);
 	SET_MEMORY_STAT(STAT_D3D12BufferPoolMemoryUsed, MemoryUsed);

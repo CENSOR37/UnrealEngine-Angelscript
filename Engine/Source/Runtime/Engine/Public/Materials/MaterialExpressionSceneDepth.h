@@ -35,7 +35,7 @@ class UMaterialExpressionSceneDepth : public UMaterialExpression
 
 	/** only used if Input is not hooked up */
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionSceneDepth, meta = (OverridingInputProperty = "Input"))
-	FVector2D ConstInput;
+	FVector2D ConstInput = FVector2D(0.f, 0.f);
 
 	//~ Begin UObject Interface.
 	virtual void PostLoad() override;
@@ -46,7 +46,6 @@ class UMaterialExpressionSceneDepth : public UMaterialExpression
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FName GetInputName(int32 InputIndex) const override;
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 };

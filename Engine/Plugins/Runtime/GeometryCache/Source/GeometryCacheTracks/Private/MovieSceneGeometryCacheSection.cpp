@@ -64,6 +64,11 @@ void UMovieSceneGeometryCacheSection::MigrateFrameTimes(FFrameRate SourceRate, F
 	}
 }
 
+UObject* UMovieSceneGeometryCacheSection::GetSourceObject() const
+{
+	return Params.GeometryCacheAsset;
+}
+
 void UMovieSceneGeometryCacheSection::PostLoad()
 {
 	Super::PostLoad();
@@ -113,7 +118,7 @@ TOptional<TRange<FFrameNumber> > UMovieSceneGeometryCacheSection::GetAutoSizeRan
 {
 	FFrameRate FrameRate = GetTypedOuter<UMovieScene>()->GetTickResolution();
 	FFrameTime AnimationLength = Params.GetSequenceLength() * FrameRate;
-	int32 IFrameNumber = AnimationLength.FrameNumber.Value + (int)(AnimationLength.GetSubFrame() + 0.5f);
+	int32 IFrameNumber = AnimationLength.FrameNumber.Value + static_cast<int32>(AnimationLength.GetSubFrame() + 0.5f);
 
 	return TRange<FFrameNumber>(GetInclusiveStartFrame(), GetInclusiveStartFrame() + IFrameNumber + 1);
 }

@@ -2,16 +2,18 @@
 
 #include "MeshTranslationImpl.h"
 
+#include "Objects/USDInfoCache.h"
+#include "Objects/USDPrimLinkCache.h"
+#include "Objects/USDSchemaTranslator.h"
+#include "UnrealUSDWrapper.h"
 #include "USDAssetCache3.h"
 #include "USDAssetUserData.h"
 #include "USDClassesModule.h"
 #include "USDConversionUtils.h"
+#include "USDErrorUtils.h"
 #include "USDGeomMeshConversion.h"
-#include "USDInfoCache.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
-#include "USDPrimLinkCache.h"
 #include "USDProjectSettings.h"
 #include "USDShadeConversion.h"
 #include "USDTypesConversion.h"
@@ -38,7 +40,7 @@
 #include "pxr/usd/usdGeom/mesh.h"
 #include "USDIncludesEnd.h"
 
-#define UNUSED_UV_INDEX USD_PREVIEW_SURFACE_MAX_UV_SETS
+#define LOCTEXT_NAMESPACE "MeshTranslationImpl"
 
 static_assert(
 	USD_PREVIEW_SURFACE_MAX_UV_SETS <= MAX_MESH_TEXTURE_COORDS_MD,
@@ -186,17 +188,6 @@ namespace UE::MeshTranslationImplInternal::Private
 			return nullptr;
 		}
 
-		UE_LOG(
-			LogUsd,
-			Verbose,
-			TEXT("Getting compatible material based on Material '%s' (Parameter to primvar: %s, primvar to UV index: %s) matching mesh primvar to UV "
-				 "index mapping '%s'"),
-			*Material.GetPathName(),
-			*UsdUtils::StringifyMap(MaterialAssetUserData->ParameterToPrimvar),
-			*UsdUtils::StringifyMap(MaterialAssetUserData->PrimvarToUVIndex),
-			*UsdUtils::StringifyMap(MeshPrimvarToUVIndex)
-		);
-
 		TArray<TSet<FString>> UVIndexToMeshPrimvars;
 		UVIndexToMeshPrimvars.SetNum(USD_PREVIEW_SURFACE_MAX_UV_SETS);
 		for (const TPair<FString, int32>& MeshPair : MeshPrimvarToUVIndex)
@@ -227,9 +218,7 @@ namespace UE::MeshTranslationImplInternal::Private
 			}
 			else
 			{
-				UE_LOG(
-					LogUsd,
-					Log,
+				USD_LOG_INFO(
 					TEXT("Failed to find primvar '%s' needed by material '%s' on its assigned mesh. Available primvars and UV indices: %s"),
 					*MaterialPrimvar,
 					*Material.GetPathName(),
@@ -251,7 +240,6 @@ namespace UE::MeshTranslationImplInternal::Private
 		}
 		if (bCompatible)
 		{
-			UE_LOG(LogUsd, Verbose, TEXT("Material '%s' is compatible with provided primvar to UV index mapping"), *Material.GetPathName());
 			return &Material;
 		}
 
@@ -386,16 +374,6 @@ namespace UE::MeshTranslationImplInternal::Private
 		UMaterialInstance* CompatibleInstance = Cast<UMaterialInstance>(CompatibleMaterial);
 		if (bCreatedNew && CompatibleInstance && CompatibleUserData)
 		{
-			UE_LOG(
-				LogUsd,
-				Verbose,
-				TEXT("Generated compatible version of Material '%s' (Parameter to primvar: %s, primvar to UV index: %s) with hash '%s'"),
-				*Material.GetPathName(),
-				*UsdUtils::StringifyMap(MaterialAssetUserData->ParameterToPrimvar),
-				*UsdUtils::StringifyMap(CompatiblePrimvarToUVIndex),
-				*PrefixedCompatibleHash
-			);
-
 			for (const TPair<FString, FString>& ParameterPair : CompatibleUserData->ParameterToPrimvar)
 			{
 				const FString& Parameter = ParameterPair.Key;
@@ -670,9 +648,7 @@ TMap<const UsdUtils::FUsdPrimMaterialSlot*, UMaterialInterface*> MeshTranslation
 						}
 						else
 						{
-							UE_LOG(
-								LogUsd,
-								Warning,
+							USD_LOG_WARNING(
 								TEXT(
 									"Failed to generate a two-sided material from the material prim at path '%s'. Falling back to using the single-sided material '%s' instead."
 								),
@@ -732,32 +708,28 @@ TMap<const UsdUtils::FUsdPrimMaterialSlot*, UMaterialInterface*> MeshTranslation
 					Material = Cast<UMaterialInterface>(Object);
 					if (!Object)
 					{
-						UE_LOG(
-							LogUsd,
-							Warning,
-							TEXT("UE material '%s' for prim '%s' could not be loaded or was not found."),
-							*Slot.MaterialSource,
-							*UsdToUnreal::ConvertPath(UsdPrim.GetPrimPath())
-						);
+						USD_LOG_USERWARNING(FText::Format(
+							LOCTEXT("FailToLoadMaterial", "UE material '{0}' for prim '{1}' could not be loaded or was not found."),
+							FText::FromString(Slot.MaterialSource),
+							FText::FromString(UsdToUnreal::ConvertPath(UsdPrim.GetPrimPath()))
+						));
 					}
 					else if (!Material)
 					{
-						UE_LOG(
-							LogUsd,
-							Warning,
-							TEXT("Object '%s' assigned as an Unreal Material for prim '%s' is not actually a material (but instead a '%s') and will "
-								 "not be used"),
-							*Slot.MaterialSource,
-							*UsdToUnreal::ConvertPath(UsdPrim.GetPrimPath()),
-							*Object->GetClass()->GetName()
-						);
+						USD_LOG_USERWARNING(FText::Format(
+							LOCTEXT(
+								"NotAMaterial",
+								"Object '{0}' assigned as an Unreal Material for prim '{1}' is not actually a material (but instead a '{2}') and will not be used"
+							),
+							FText::FromString(Slot.MaterialSource),
+							FText::FromString(UsdToUnreal::ConvertPath(UsdPrim.GetPrimPath())),
+							FText::FromString(Object->GetClass()->GetName())
+						));
 					}
 					else if (!Material->IsTwoSided() && Slot.bMeshIsDoubleSided)
 					{
-						UE_LOG(
-							LogUsd,
-							Warning,
-							TEXT("Using one-sided UE material '%s' for doubleSided prim '%s'"),
+						USD_LOG_WARNING(
+							TEXT("Using one-sided UE material '{0}' for doubleSided prim '{1}'"),
 							*Slot.MaterialSource,
 							*UsdToUnreal::ConvertPath(UsdPrim.GetPrimPath())
 						);
@@ -784,15 +756,7 @@ void MeshTranslationImpl::SetMaterialOverrides(
 	const pxr::UsdPrim& Prim,
 	const TArray<UMaterialInterface*>& ExistingAssignments,
 	UMeshComponent& MeshComponent,
-	UUsdAssetCache3& AssetCache,
-	FUsdInfoCache& UsdInfoCache,
-	FUsdPrimLinkCache& PrimLinkCache,
-	float Time,
-	EObjectFlags Flags,
-	bool bInterpretLODs,
-	const FName& RenderContext,
-	const FName& MaterialPurpose,
-	bool bShareAssetsForIdenticalPrims
+	FUsdSchemaTranslationContext& Context
 )
 {
 	FScopedUsdAllocs Allocs;
@@ -801,15 +765,15 @@ void MeshTranslationImpl::SetMaterialOverrides(
 	pxr::UsdStageRefPtr Stage = Prim.GetStage();
 
 	pxr::TfToken RenderContextToken = pxr::UsdShadeTokens->universalRenderContext;
-	if (!RenderContext.IsNone())
+	if (!Context.RenderContext.IsNone())
 	{
-		RenderContextToken = UnrealToUsd::ConvertToken(*RenderContext.ToString()).Get();
+		RenderContextToken = UnrealToUsd::ConvertToken(*Context.RenderContext.ToString()).Get();
 	}
 
 	pxr::TfToken MaterialPurposeToken = pxr::UsdShadeTokens->allPurpose;
-	if (!MaterialPurpose.IsNone())
+	if (!Context.MaterialPurpose.IsNone())
 	{
-		MaterialPurposeToken = UnrealToUsd::ConvertToken(*MaterialPurpose.ToString()).Get();
+		MaterialPurposeToken = UnrealToUsd::ConvertToken(*Context.MaterialPurpose.ToString()).Get();
 	}
 
 	TArray<UsdUtils::FUsdPrimMaterialAssignmentInfo> LODIndexToAssignments;
@@ -817,34 +781,59 @@ void MeshTranslationImpl::SetMaterialOverrides(
 
 	// Extract material assignment info from prim if it is a LOD mesh
 	bool bInterpretedLODs = false;
-	if (bInterpretLODs && UsdUtils::IsGeomMeshALOD(Prim))
+	if (Context.bAllowInterpretingLODs && UsdUtils::IsGeomMeshALOD(Prim))
 	{
-		TMap<int32, UsdUtils::FUsdPrimMaterialAssignmentInfo> LODIndexToAssignmentsMap;
-		TFunction<bool(const pxr::UsdGeomMesh&, int32)> IterateLODs = [&](const pxr::UsdGeomMesh& LODMesh, int32 LODIndex)
+		TMap<int32, UsdUtils::FUsdPrimMaterialAssignmentInfo> LODIndexToMaterialInfoMap;
+		TMap<int32, TSet<UsdUtils::FUsdPrimMaterialSlot>> CombinedSlotsForLODIndex;
+
+		TFunction<bool(const pxr::UsdGeomMesh&, int32)> IterateLODs = [&Context,
+																	   &RenderContextToken,
+																	   &MaterialPurposeToken,
+																	   &LODIndexToMaterialInfoMap,
+																	   &CombinedSlotsForLODIndex](const pxr::UsdGeomMesh& LODMesh, int32 LODIndex)
 		{
 			// In here we need to parse the assignments again and can't rely on the cache because the info cache
 			// only has info about the default variant selection state of the stage: It won't have info about the
 			// LOD variant set setups as that involves actively toggling variants.
 			// TODO: Make the cache rebuild collect this info. Right now is not a good time for this as that would
 			// break the parallel-for setup that that function has
-			UsdUtils::FUsdPrimMaterialAssignmentInfo LODInfo = UsdUtils::GetPrimMaterialAssignments(
+			UsdUtils::FUsdPrimMaterialAssignmentInfo LocalInfo = UsdUtils::GetPrimMaterialAssignments(
 				LODMesh.GetPrim(),
-				pxr::UsdTimeCode(Time),
+				pxr::UsdTimeCode(Context.Time),
 				bProvideMaterialIndices,
 				RenderContextToken,
 				MaterialPurposeToken
 			);
-			LODIndexToAssignmentsMap.Add(LODIndex, LODInfo);
+
+			// When merging slots, we share the same material info across all LODs
+			int32 LODIndexToUse = Context.bMergeIdenticalMaterialSlots ? 0 : LODIndex;
+			TArray<UsdUtils::FUsdPrimMaterialSlot>& LODSlots = LODIndexToMaterialInfoMap.FindOrAdd(LODIndexToUse).Slots;
+			TSet<UsdUtils::FUsdPrimMaterialSlot>& CombinedLODSlotsSet = CombinedSlotsForLODIndex.FindOrAdd(LODIndexToUse);
+
+			for (UsdUtils::FUsdPrimMaterialSlot& LocalSlot : LocalInfo.Slots)
+			{
+				if (Context.bMergeIdenticalMaterialSlots)
+				{
+					if (!CombinedLODSlotsSet.Contains(LocalSlot))
+					{
+						LODSlots.Add(LocalSlot);
+						CombinedLODSlotsSet.Add(LocalSlot);
+					}
+				}
+				else
+				{
+					LODSlots.Add(LocalSlot);
+				}
+			}
 			return true;
 		};
 
 		pxr::UsdPrim ParentPrim = Prim.GetParent();
 		bInterpretedLODs = UsdUtils::IterateLODMeshes(ParentPrim, IterateLODs);
-
 		if (bInterpretedLODs)
 		{
-			LODIndexToAssignmentsMap.KeySort(TLess<int32>());
-			for (TPair<int32, UsdUtils::FUsdPrimMaterialAssignmentInfo>& Entry : LODIndexToAssignmentsMap)
+			LODIndexToMaterialInfoMap.KeySort(TLess<int32>());
+			for (TPair<int32, UsdUtils::FUsdPrimMaterialAssignmentInfo>& Entry : LODIndexToMaterialInfoMap)
 			{
 				LODIndexToAssignments.Add(MoveTemp(Entry.Value));
 			}
@@ -862,7 +851,7 @@ void MeshTranslationImpl::SetMaterialOverrides(
 		// likely just some root Xform prim.
 		// Note: This only works because we'll rebuild the cache when our material purpose/render context changes,
 		// and because in USD relationships (and so material bindings) can't vary with time
-		TOptional<TArray<UsdUtils::FUsdPrimMaterialSlot>> SubtreeSlots = UsdInfoCache.GetSubtreeMaterialSlots(UE::FSdfPath{PrimPath});
+		TOptional<TArray<UsdUtils::FUsdPrimMaterialSlot>> SubtreeSlots = Context.UsdInfoCache->GetSubtreeMaterialSlots(UE::FSdfPath{PrimPath});
 		if (SubtreeSlots.IsSet())
 		{
 			UsdUtils::FUsdPrimMaterialAssignmentInfo& NewInfo = LODIndexToAssignments.Emplace_GetRef();
@@ -872,7 +861,7 @@ void MeshTranslationImpl::SetMaterialOverrides(
 		{
 			LODIndexToAssignments = {UsdUtils::GetPrimMaterialAssignments(
 				ValidPrim,
-				pxr::UsdTimeCode(Time),
+				pxr::UsdTimeCode(Context.Time),
 				bProvideMaterialIndices,
 				RenderContextToken,
 				MaterialPurposeToken
@@ -929,10 +918,10 @@ void MeshTranslationImpl::SetMaterialOverrides(
 		ResolvedMaterials = MeshTranslationImpl::ResolveMaterialAssignmentInfo(
 			ValidPrim,
 			LODIndexToAssignments,
-			AssetCache,
-			PrimLinkCache,
-			Flags,
-			bShareAssetsForIdenticalPrims
+			*Context.UsdAssetCache,
+			*Context.PrimLinkCache,
+			Context.ObjectFlags,
+			Context.bShareAssetsForIdenticalPrims
 		);
 	}
 
@@ -963,9 +952,7 @@ void MeshTranslationImpl::SetMaterialOverrides(
 			}
 			else
 			{
-				UE_LOG(
-					LogUsd,
-					Error,
+				USD_LOG_ERROR(
 					TEXT("Lost track of resolved material for slot '%d' of LOD '%d' for mesh '%s'"),
 					LODSlotIndex,
 					LODIndex,
@@ -1016,5 +1003,7 @@ void MeshTranslationImpl::RecordSourcePrimsForMaterialSlots(
 		}
 	}
 }
+
+#undef LOCTEXT_NAMESPACE
 
 #endif	  // #if USE_USD_SDK

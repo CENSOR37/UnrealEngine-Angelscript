@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -42,6 +43,11 @@ namespace UnrealBuildTool
 		/// Mark for distribution builds
 		/// </summary>
 		bool bForDistribution = false;
+
+		/// <summary>
+		/// Don't use entitlements
+		/// </summary>
+		bool bNoEntitlements = false;
 
 		/// <summary>
 		/// Override BundleID
@@ -102,10 +108,13 @@ namespace UnrealBuildTool
 			: base(InOnlyGameProject)
 		{
 			SingleGameProject = InOnlyGameProject;
-
 			if (CommandLine.HasOption("-distribution"))
 			{
 				bForDistribution = true;
+			}
+			if (CommandLine.HasOption("-noEntitlements"))
+			{
+				bNoEntitlements = true;
 			}
 			if (CommandLine.HasValue("-bundleID="))
 			{
@@ -156,7 +165,10 @@ namespace UnrealBuildTool
 			string Guid = "";
 
 			byte[] Randoms = new byte[12];
-			Rand.NextBytes(Randoms);
+			lock(Rand)
+			{
+				Rand.NextBytes(Randoms);
+			}
 			for (int Index = 0; Index < 12; Index++)
 			{
 				Guid += Randoms[Index].ToString("X2");
@@ -204,7 +216,7 @@ namespace UnrealBuildTool
 			// unfortunately, we can't read the project configs now because we don't have enough information to 
 			// find the .uproject file for that would make this project (we could change the high level to pass it 
 			// down but it would touch all project generators - not worth it if we end up removing the legacy)
-			return new XcodeProjectXcconfig.XcodeProjectFile(InitFilePath, BaseDir, bForDistribution, BundleIdentifier, AppName, bMakeProjectPerTarget, SingleTargetName);
+			return new XcodeProjectXcconfig.XcodeProjectFile(InitFilePath, BaseDir, bForDistribution, bNoEntitlements, BundleIdentifier, AppName, bMakeProjectPerTarget, SingleTargetName);
 		}
 
 		private bool WriteWorkspaceSettingsFile(string Path, ILogger Logger)
@@ -514,6 +526,7 @@ namespace UnrealBuildTool
 
 		protected override void AddAdditionalNativeTargetInformation(PlatformProjectGeneratorCollection PlatformProjectGenerators, List<Tuple<ProjectFile, ProjectTarget>> Targets, ILogger Logger)
 		{
+			using ITimelineEvent Timer = Timeline.ScopeEvent("Adding additional Xcode project info", Logger);
 			DateTime MainStart = DateTime.UtcNow;
 
 			ParallelOptions Options = new ParallelOptions
@@ -543,17 +556,14 @@ namespace UnrealBuildTool
 
 				ProjectTarget CurTarget = TargetPair.Item2;
 
-				UnrealTargetPlatform[] PlatformsToGenerate = { UnrealTargetPlatform.Mac, UnrealTargetPlatform.IOS };
+				HashSet<UnrealTargetPlatform> PlatformsToGenerate = [UnrealTargetPlatform.Mac, UnrealTargetPlatform.IOS];
+				PlatformsToGenerate.IntersectWith(CurTarget.SupportedPlatforms);
+
 				foreach (UnrealTargetPlatform Platform in PlatformsToGenerate)
 				{
 					UnrealArch Arch = UnrealArch.Arm64;
-
-					if (!CurTarget.SupportedPlatforms.Any(x => x == Platform))
-					{
-						continue;
-					}
 					TargetDescriptor TargetDesc = new TargetDescriptor(CurTarget.UnrealProjectFilePath, CurTarget.Name, Platform, UnrealTargetConfiguration.Development,
-						new UnrealArchitectures(Arch), new CommandLineArguments(new string[] { "-skipclangvalidation" }));
+						new UnrealArchitectures(Arch), null);
 					TargetDesc.IntermediateEnvironment = UnrealIntermediateEnvironment.GenerateProjectFiles;
 					DateTime Start = DateTime.UtcNow;
 
@@ -565,8 +575,10 @@ namespace UnrealBuildTool
 						List<UEBuildFramework> Frameworks = new();
 						List<UEBuildBundleResource> Bundles = new();
 						List<ModuleRules.RuntimeDependency> Dylibs = new();
-						// Generate a compile environment for each module in the binary
+						// Generate a compile environment for each module in the binary, and cache the one per Target, since that is the slowest one
 						CppCompileEnvironment GlobalCompileEnvironment = Target.CreateCompileEnvironmentForProjectFiles(Logger);
+						GlobalCompileEnvironmentCache.TryAdd(MakeGlobalCompileEnvironmentCacheKey(CurTarget.UnrealProjectFilePath, CurTarget.Name, Platform, UnrealTargetConfiguration.Development, new UnrealArchitectures(Arch)), GlobalCompileEnvironment);
+
 						foreach (UEBuildBinary Binary in Target.Binaries)
 						{
 							CppCompileEnvironment BinaryCompileEnvironment = Binary.CreateBinaryCompileEnvironment(GlobalCompileEnvironment);
@@ -614,7 +626,7 @@ namespace UnrealBuildTool
 					Logger.LogDebug("GettingNativeInfo [{Project} / {Platform}] {TimeMs}ms", TargetProjectFile.ProjectFilePath.GetFileNameWithoutAnyExtensions(), Platform, (DateTime.UtcNow - Start).TotalMilliseconds);
 				}
 			});
-			Logger.LogInformation("GettingNativeInfo {TimeMs}ms overall", (DateTime.UtcNow - MainStart).TotalMilliseconds);
+			Timer.Finish();
 		}
 	}
 }

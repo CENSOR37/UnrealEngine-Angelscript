@@ -3,8 +3,8 @@
 #include "USDAttributeUtils.h"
 
 #include "UnrealUSDWrapper.h"
+#include "USDErrorUtils.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDProjectSettings.h"
 #include "USDTypesConversion.h"
@@ -243,7 +243,7 @@ void UsdUtils::NotifyIfOverriddenOpinion(const pxr::UsdProperty& Property)
 				FText::FromString(UsdToUnreal::ConvertString(SpecLayer->GetIdentifier()))
 			);
 
-			UE_LOG(LogUsd, Warning, TEXT("%s"), *SubText.ToString().Replace(TEXT("\n\n"), TEXT(" ")));
+			USD_LOG_USERWARNING(FText::FromString(SubText.ToString().Replace(TEXT("\n\n"), TEXT(" "))));
 
 			const UUsdProjectSettings* Settings = GetDefault<UUsdProjectSettings>();
 			if (Settings && Settings->bShowOverriddenOpinionsWarning)
@@ -316,6 +316,11 @@ bool UsdUtils::NotifyIfInstanceProxy(const pxr::UsdPrim& Prim)
 
 	TFunction<void()> RemoveInstanceables = [Prim = UE::FUsdPrim{Prim}]()
 	{
+		if (!Prim)
+		{
+			return;
+		}
+
 		UE::FUsdStage Stage = Prim.GetStage();
 		if (!Stage)
 		{
@@ -362,28 +367,16 @@ bool UsdUtils::NotifyIfInstanceProxy(const pxr::UsdPrim& Prim)
 			{
 				case EUsdEditInInstanceBehavior::Ignore:
 				{
-					UE_LOG(
-						LogUsd,
-						Log,
-						TEXT("Ignoring some edits to prim '%s' as it is an instance proxy"),
-						*UsdToUnreal::ConvertPath(Prim.GetPrimPath())
-					);
+					USD_LOG_INFO(TEXT("Ignoring some edits to prim '%s' as it is an instance proxy"), *UsdToUnreal::ConvertPath(Prim.GetPrimPath()));
 					return true;
-					break;
 				}
 				case EUsdEditInInstanceBehavior::RemoveInstanceable:
 				{
-					UE_LOG(
-						LogUsd,
-						Log,
-						TEXT("Removing all instanceable flags from ancestors of prim '%s'"),
-						*UsdToUnreal::ConvertPath(Prim.GetPrimPath())
-					);
+					USD_LOG_INFO(TEXT("Removing all instanceable flags from ancestors of prim '%s'"), *UsdToUnreal::ConvertPath(Prim.GetPrimPath()));
 					RemoveInstanceables();
 
 					// We shouldn't be instanceable now, so we can probably author whatever we wanted to author
 					return false;
-					break;
 				}
 				default:
 				case EUsdEditInInstanceBehavior::ShowPrompt:
@@ -408,16 +401,12 @@ bool UsdUtils::NotifyIfInstanceProxy(const pxr::UsdPrim& Prim)
 					const FText SubText = FText::Format(
 						LOCTEXT(
 							"AuthoringInsideInstanceSubText",
-							"Trying to author an opinion at or below prim:\n\n{0}\n\nThis prim is an instance proxy, and so cannot be "
-							"edited directly.\n\nIf you wish to modify just this prim, you can remove the instanceable flag for this prim and try "
-							"again. If you wish to "
-							"modify all instances, please edit the prims referenced by prim '{1}' directly."
+							"Trying to author an opinion below prim:\n\n{0}\n\nThis prim is an instance, so its child prim hierarchy cannot be modified directly.\n\nIf you wish to modify the hierarchy below just this particular instance, you can remove the instanceable flag from '{0}' and try again. If you wish to modify all instance hierarchies at the same time, please edit the prims referenced by prim '{0}' directly (i.e. open the referenced/payload layer directly, if any)."
 						),
-						FText::FromString(UsdToUnreal::ConvertPath(Prim.GetPrimPath())),
 						FText::FromString(FirstInstancePath)
 					);
 
-					UE_LOG(LogUsd, Warning, TEXT("%s"), *SubText.ToString().Replace(TEXT("\n\n"), TEXT(" ")));
+					USD_LOG_USERWARNING(FText::FromString(SubText.ToString().Replace(TEXT("\n\n"), TEXT(" "))));
 
 					static TWeakPtr<SNotificationItem> Notification;
 
@@ -511,7 +500,6 @@ bool UsdUtils::NotifyIfInstanceProxy(const pxr::UsdPrim& Prim)
 					}
 
 					return true;
-					break;
 				}
 			}
 		}

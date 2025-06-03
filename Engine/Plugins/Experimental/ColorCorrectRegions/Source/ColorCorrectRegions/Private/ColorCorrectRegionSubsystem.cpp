@@ -13,7 +13,9 @@
 
 #if WITH_EDITOR
 #include "Editor.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "ScopedTransaction.h"
+#include "Widgets/Notifications/SNotificationList.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "CCR"
@@ -59,10 +61,10 @@ namespace
 		}
 	}
 
-	FColorCorrectRenderProxyPtr CreateRenderStateForCCActor(TWeakObjectPtr<AColorCorrectRegion> InActorWeakPtr)
+	FColorCorrectRenderProxyPtr CreateRenderStateForCCActor(TWeakObjectPtr<AColorCorrectRegion> InActorWeakPtr, const bool bInSupportsStencil)
 	{
 		TStrongObjectPtr<AColorCorrectRegion> InActor = InActorWeakPtr.Pin();
-		if (!InActor.IsValid())
+		if (!InActor.IsValid() || !IsValid(InActor->GetWorld()))
 		{
 			return nullptr;
 		}
@@ -110,7 +112,7 @@ namespace
 		TempCCRStateRenderThread->Temperature = InActor->Temperature;
 		TempCCRStateRenderThread->Tint = InActor->Tint;
 		TempCCRStateRenderThread->ColorGradingSettings = InActor->ColorGradingSettings;
-		TempCCRStateRenderThread->bEnablePerActorCC = InActor->bEnablePerActorCC;
+		TempCCRStateRenderThread->bEnablePerActorCC = bInSupportsStencil && InActor->bEnablePerActorCC;
 		TempCCRStateRenderThread->PerActorColorCorrection = InActor->PerActorColorCorrection;
 
 		InActor->GetActorBounds(false, TempCCRStateRenderThread->BoxOrigin, TempCCRStateRenderThread->BoxExtent);
@@ -263,13 +265,20 @@ void UColorCorrectRegionsSubsystem::Tick(float DeltaTime)
 
 void UColorCorrectRegionsSubsystem::TransferStates()
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(TEXT("CCR.TransferStates"));
+	TRACE_CPUPROFILER_EVENT_SCOPE(CCR.TransferStates);
 
 	TArray<FColorCorrectRenderProxyPtr> TempProxiesPriority;
 	TArray<FColorCorrectRenderProxyPtr> TempProxiesDistance;
+
+	// Custom Depth required to be set to Enabled with stencil for Per Actor CC feature to work.
+	static bool bNotifiedAboutCustomDepth = false;
+	static const auto CVarCustomDepth = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.CustomDepth"));
+	constexpr int32 EnabledWithStencil = 3;
+	const bool bSupportsStencil = CVarCustomDepth->GetValueOnAnyThread() == EnabledWithStencil;
+
 	for (TWeakObjectPtr<AColorCorrectRegion> Region : RegionsPriorityBased)
 	{
-		if (FColorCorrectRenderProxyPtr ProxyPtr = CreateRenderStateForCCActor(Region))
+		if (FColorCorrectRenderProxyPtr ProxyPtr = CreateRenderStateForCCActor(Region, bSupportsStencil))
 		{
 			TempProxiesPriority.Add(ProxyPtr);
 		}
@@ -277,7 +286,7 @@ void UColorCorrectRegionsSubsystem::TransferStates()
 
 	for (TWeakObjectPtr<AColorCorrectRegion> Region : RegionsDistanceBased)
 	{
-		if (FColorCorrectRenderProxyPtr ProxyPtr = CreateRenderStateForCCActor(Region))
+		if (FColorCorrectRenderProxyPtr ProxyPtr = CreateRenderStateForCCActor(Region, bSupportsStencil))
 		{
 			TempProxiesDistance.Add(ProxyPtr);
 		}
@@ -288,6 +297,26 @@ void UColorCorrectRegionsSubsystem::TransferStates()
 		// Regions with the same priority could potentially cause flickering on overlap
 		return A->Priority < B->Priority;
 	});
+
+	const int32 TransferCount = TempProxiesPriority.Num() + TempProxiesDistance.Num();
+	if (TransferCount > 0)
+	{
+		if (!bNotifiedAboutCustomDepth && !bSupportsStencil)
+		{
+			FString InvalidCustomDepthSettingString = "Per Actor Color Correction requires Custom Depth Mode to be set to \"Enabled With Stencil\"";
+			UE_LOG(ColorCorrectRegions, Error, TEXT("%s"), *InvalidCustomDepthSettingString);
+
+#if WITH_EDITOR
+			FNotificationInfo Info(FText::FromString(InvalidCustomDepthSettingString));
+			Info.ExpireDuration = 5.0f;
+			Info.Image = FCoreStyle::Get().GetBrush(TEXT("MessageLog.Warning"));
+
+			FSlateNotificationManager::Get().AddNotification(Info);
+#endif
+
+			bNotifiedAboutCustomDepth = true;
+		}
+	}
 
 	ENQUEUE_RENDER_COMMAND(CopyCCProxies)([this, TempProxiesPriority = MoveTemp(TempProxiesPriority), TempProxiesDistance = MoveTemp(TempProxiesDistance)](FRHICommandListImmediate& RHICmdList)
 	{

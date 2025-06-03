@@ -43,9 +43,9 @@ namespace uba
 		TSprintf_s(out, capacity, TC("%08x-%04hx-%04hx-%02hhx%02hhx-%02hhx%02hhx%02hhx%02hhx%02hhx%02hhx"), g.data1, g.data2, g.data3, g.data4[0], g.data4[1], g.data4[2], g.data4[3], g.data4[4], g.data4[5], g.data4[6], g.data4[7]);
 	}
 
-	struct GuidToString
+	struct GuidToString : StringView
 	{
-		GuidToString(const Guid& g) { GuidToStr(str, 37, g); }
+		GuidToString(const Guid& g) : StringView(str, 36) { GuidToStr(str, 37, g); }
 		tchar str[37];
 	};
 
@@ -96,17 +96,20 @@ namespace uba
 	struct StringKeyHasher
 	{
 		StringKeyHasher();
+		void Update(const StringView& str);
 		void Update(const tchar* str, u64 strLen);
+		void UpdateNoCheck(const StringView& str);
 		u64 hasher[1912 / sizeof(u64)];
 	};
 
 	StringKey ToStringKey(const tchar* str, u64 strLen);
 	StringKey ToStringKeyLower(const tchar* str, u64 strLen);
-	StringKey ToStringKey(const StringBufferBase& b);
-	StringKey ToStringKeyLower(const StringBufferBase& b);
+	StringKey ToStringKey(const StringView& b);
+	StringKey ToStringKeyLower(const StringView& b);
 	StringKey ToStringKey(const StringKeyHasher& hasher, const tchar* str, u64 strLen);
 	StringKey ToStringKey(const StringKeyHasher& hasher);
 	StringKey ToStringKeyNoCheck(const tchar* str, u64 strLen);
+	StringKey ToStringKeyRaw(const void* data, u64 dataLen);
 
 	constexpr inline u64 AlignUp(u64 v, u64 a) { return ((v + a - 1)/a) * a; }
 	constexpr u64 InvalidValue = 0x7ffffffff; // ~34gb - the largest number that can 7bit encode to 5 bytes
@@ -169,36 +172,45 @@ namespace uba
 		*pos = 0;
 	}
 
-	struct CasKeyString
+	struct CasKeyString : StringView
 	{
-		CasKeyString(const CasKey& g) { ToString(str, 41, g); }
+		CasKeyString(const CasKey& g) : StringView(str, 40) { uba::ToString(str, 41, g); }
 		tchar str[41];
 	};
 
 	#if UBA_DEBUG
-	inline void CheckPath(const tchar* fileName)
+	inline void CheckPath(const StringView& fileName)
 	{
-		auto pos = fileName;
 		tchar history[3] = { 0 };
-		while (tchar c = *pos++)
+		for (auto i = fileName.data, e = i + fileName.count; i != e; ++i)
 		{
-			UBA_ASSERTF(!CaseInsensitiveFs || c < 'A' || c > 'Z', TC("Path is not valid (%s)"), fileName); // No upper case characters if case insensitive
-			UBA_ASSERTF(!(c == PathSeparator && history[0] == '.' && history[1] == PathSeparator) || (IsWindows && TStrstr(fileName, TC("\\\\.\\pipe"))), TC("Path is not valid (%s)"), fileName);  //  /./ not allowed
-			UBA_ASSERTF(!(c == PathSeparator && history[0] == '.' && history[1] == '.' && history[2] == PathSeparator), TC("Path is not valid (%s)"), fileName); // /../ not allowed
-			UBA_ASSERTF(c != NonPathSeparator, TC("Path is not valid (%s)"), fileName);
-			UBA_ASSERTF(c != PathSeparator || history[0] != PathSeparator || (IsWindows && TStrstr(fileName, TC("\\\\.\\pipe"))), TC("Path is not valid (%s)"), fileName); // Double backslash
+			tchar c = *i;
+			UBA_ASSERTF(!CaseInsensitiveFs || c < 'A' || c > 'Z', TC("Path is not valid (%.*s)"), fileName.count, fileName.data); // No upper case characters if case insensitive
+			UBA_ASSERTF(!(c == PathSeparator && history[0] == '.' && history[1] == PathSeparator) || (IsWindows && fileName.Contains(TC("\\\\.\\pipe"))), TC("Path is not valid (%.*s)"), fileName.count, fileName.data);  //  /./ not allowed
+			UBA_ASSERTF(!(c == PathSeparator && history[0] == '.' && history[1] == '.' && history[2] == PathSeparator), TC("Path is not valid (%.*s)"), fileName.count, fileName.data); // /../ not allowed
+			UBA_ASSERTF(c != NonPathSeparator, TC("Path is not valid (%.*s)"), fileName.count, fileName.data);
+			//UBA_ASSERTF(c != PathSeparator || history[0] != PathSeparator || (IsWindows && fileName.Contains(TC("\\\\.\\pipe"))), TC("Path is not valid (%.*s)"), fileName.count, fileName.data); // Double backslash
 			history[2] = history[1];
 			history[1] = history[0];
 			history[0] = c;
 		}
-		UBA_ASSERTF(history[0] != ' ' && (history[0] != PathSeparator || (fileName[1] == ':' && fileName[3] == 0)), TC("Path is not valid (%s)"), fileName);
+		//UBA_ASSERTF(history[0] != ' ' && (history[0] != PathSeparator || (fileName.data[1] == ':' && fileName.data[3] == 0)), TC("Path is not valid (%.*s)"), fileName.count, fileName.data);
 		// Commented out because this asserts on dlls in subfolders on remote machines (example: 2057\clui.dll). Likely related to helper not having some language id as host
 		// UBA_ASSERTF(!hasSlash || fileName[1] == ':', TC("Invalid path: %s"), fileName);
 	}
-	#define CHECK_PATH(path) CheckPath((const tchar*)path);
+	#define CHECK_PATH(path) CheckPath(path);
 	#else
 	#define CHECK_PATH(path) while (false) {}
 	#endif
+
+	struct BloomFilter
+	{
+		u8 bytes[128] = { 0 };
+
+		void Add(const StringKey& key);
+		bool IsGuaranteedMiss(const StringKey& key) const;
+		bool IsEmpty() const;
+	};
 }
 
 //template<> struct std::hash<uba::Guid> { size_t operator()(const uba::Guid& g) const { std::hash<uba::u64> hash; return hash(((uba::u64*)&g)[0]) ^ hash(((uba::u64*)&g)[1]); } };

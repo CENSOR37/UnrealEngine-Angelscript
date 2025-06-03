@@ -363,37 +363,6 @@ namespace UE::Tasks
 		Task.Wait();
 	}
 
-	// wait for multiple tasks, with timeout
-	// @param TaskCollectionType - an iterable collection of `TTask<T>`, e.g. `TArray<FTask>`
-	template<typename TaskCollectionType>
-	bool Wait(const TaskCollectionType& Tasks, FTimespan InTimeout/* = FTimespan::MaxValue()*/)
-	{
-		TaskTrace::FWaitingScope WaitingScope(Private::GetTraceIds(Tasks));
-		TRACE_CPUPROFILER_EVENT_SCOPE(Tasks::Wait);
-
-		FTimeout Timeout{ InTimeout };
-
-		// ignore the result as we still have to make sure the task is completed upon returning from this function call
-		Private::TryRetractAndExecute(Tasks, Timeout);
-
-		// the event must be alive for the task and this function lifetime, we don't know which one will be finished first as waiting can time out
-		// before the waiting task is completed
-		FSharedEventRef CompletionEvent;
-		auto WaitingTaskBody = [CompletionEvent] { CompletionEvent->Trigger(); };
-		using FWaitingTask = Private::TExecutableTask<decltype(WaitingTaskBody)>;
-
-		TRefCountPtr<FWaitingTask> WaitingTask{ FWaitingTask::Create(TEXT("Waiting Task"), MoveTemp(WaitingTaskBody), ETaskPriority::Default /* doesn't matter */, EExtendedTaskPriority::Inline, ETaskFlags::None), /*bAddRef=*/ false};
-		WaitingTask->AddPrerequisites(Tasks);
-
-		if (WaitingTask->TryLaunch(sizeof(WaitingTask)))
-		{	// was executed inline
-			check(WaitingTask->IsCompleted());
-			return true;
-		}
-
-		return CompletionEvent->Wait(Timeout.GetRemainingRoundedUpMilliseconds());
-	}
-
 	// wait for multiple tasks while executing other tasks
 	template<typename TaskCollectionType>
 	UE_DEPRECATED(5.5, "Use Wait instead.")
@@ -463,6 +432,23 @@ namespace UE::Tasks
 	const TaskCollectionType& Prerequisites(const TaskCollectionType& Tasks)
 	{
 		return Tasks;
+	}
+
+	// wait for multiple tasks, with timeout
+	// @param TaskCollectionType - an iterable collection of `TTask<T>`, e.g. `TArray<FTask>`
+	template<typename TaskCollectionType>
+	bool Wait(const TaskCollectionType& Tasks, FTimespan InTimeout/* = FTimespan::MaxValue()*/)
+	{
+		TaskTrace::FWaitingScope WaitingScope(Private::GetTraceIds(Tasks));
+		TRACE_CPUPROFILER_EVENT_SCOPE(Tasks::Wait);
+
+		return UE::Tasks::Launch(
+				TEXT("Waiting Task"),
+				[](){},
+				UE::Tasks::Prerequisites(Tasks),
+				ETaskPriority::Default /* doesn't matter */,
+				EExtendedTaskPriority::Inline
+			).Wait(InTimeout);
 	}
 
 	/////////////////////////////////////////////////////////////
@@ -559,8 +545,9 @@ namespace UE::Tasks
 					{	// the first completed task
 						Event.Trigger();
 					}
-					else if (UNLIKELY(PrevRefCount == 1))
-					{	// the last competed task
+
+					if (UNLIKELY(PrevRefCount == 1))
+					{	// the last completed task
 						delete SharedData;
 					}
 				},
@@ -653,15 +640,38 @@ namespace UE::Tasks
 
 		void Cancel()
 		{
-			bCanceled = true;
+			bCanceled.store(true, std::memory_order_relaxed);
 		}
 
 		bool IsCanceled() const
 		{
-			return bCanceled;
+			return bCanceled.load(std::memory_order_relaxed);
 		}
 
 	private:
 		std::atomic<bool> bCanceled{ false };
+	};
+
+	class FCancellationTokenScope
+	{
+	public:
+		CORE_API FCancellationTokenScope(FCancellationToken& CancellationToken);
+		CORE_API FCancellationTokenScope(FCancellationToken* CancellationToken);
+		CORE_API ~FCancellationTokenScope();
+
+		CORE_API static FCancellationToken* GetCurrentCancellationToken();
+
+		static bool IsCurrentWorkCanceled()
+		{
+			if (FCancellationToken* CurrentCancellationToken = GetCurrentCancellationToken())
+			{
+				return CurrentCancellationToken->IsCanceled();
+			}
+
+			return false;
+		}
+	private:
+		bool bHasActiveScope = false;
+		void SetToken(FCancellationToken* CancellationToken);
 	};
 }

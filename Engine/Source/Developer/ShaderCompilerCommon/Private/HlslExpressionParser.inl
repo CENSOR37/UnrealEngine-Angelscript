@@ -11,6 +11,7 @@
 #include "Containers/Set.h"
 #include "Developer/ShaderCompilerCommon/Private/HlslParser.h"
 #include "Developer/ShaderCompilerCommon/Private/HlslAST.h"
+#include "Hash/xxhash.h"
 
 class Error;
 
@@ -26,33 +27,103 @@ namespace CrossCompiler
 
 	struct FSymbolScope
 	{
+		enum class EType
+		{
+			Unknown,
+			Global,
+			Namespace,
+			Statement,
+			Do,
+			While,
+			For,
+			If,
+			ScopedDeclaration,
+			Function,
+		};
+
+		// Type tag is for debugging
+		const EType ScopeType;
+
+		FLinearAllocator* Allocator;
 		FSymbolScope* Parent;
 		const TCHAR* Name;
 
 		TSet/*TLinearSet*/<FString> Symbols;
 		TLinearArray<FSymbolScope> Children;
 
-		FSymbolScope(FLinearAllocator* InAllocator, FSymbolScope* InParent) :
-			Parent(InParent),
-			Name(nullptr),
-			Children(InAllocator)
+		struct FIdentifierKeyFuncs : public DefaultKeyFuncs<FStringView>
+		{
+			static FStringView GetSetKey(FStringView K) { return K; }
+			template <typename T>
+			static FStringView GetSetKey(const TPair<FStringView, T>& P) { return P.Key; }
+			static bool Matches(FStringView A, FStringView B) { return A.Equals(B, ESearchCase::CaseSensitive); }
+			static uint32 GetKeyHash(FStringView Key)
+			{
+				return FXxHash64::HashBuffer(Key.GetData(), Key.Len() * sizeof(*Key.GetData())).Hash;
+			}
+		};
+
+		TMap<FStringView, CrossCompiler::AST::FIdentifier*, FDefaultSetAllocator, FIdentifierKeyFuncs> Identifiers;
+
+		FSymbolScope(FLinearAllocator* InAllocator, FSymbolScope* InParent, EType InScopeType)
+			: ScopeType(InScopeType)
+			, Allocator(InAllocator)
+			, Parent(InParent)
+			, Name(nullptr)
+			, Children(InAllocator)
 		{
 		}
-		~FSymbolScope() {}
+		~FSymbolScope() 
+		{
+		
+		}
 
-		void Add(const FString& Type)
+		FORCENOINLINE void Add(const FString& Type)
 		{
 			Symbols.Emplace(Type);
 		}
 
-		void Add(FStringView Type)
+		FORCENOINLINE void Add(FStringView Type)
 		{
 			Symbols.Emplace(Type);
 		}
 
-		void Add(const TCHAR* Type)
+		FORCENOINLINE void Add(const TCHAR* Type)
 		{
 			Symbols.Emplace(Type);
+		}
+
+		CrossCompiler::AST::FIdentifier* FindExistingIdentifier(uint32 IdentifierHash, FStringView Identifier, bool bSearchUpwards)
+		{
+			if (auto ExistingEntry = Identifiers.FindByHash(IdentifierHash, Identifier))
+			{
+				return *ExistingEntry;
+			}
+			else if (bSearchUpwards && Parent)
+			{
+				return Parent->FindExistingIdentifier(IdentifierHash, Identifier, bSearchUpwards);
+			}
+			else
+			{
+				return nullptr;
+			}
+		}
+
+		CrossCompiler::AST::FIdentifier* FindOrAddIdentifier(FStringView IdentifierName)
+		{
+			const uint32 IdentifierHash = FIdentifierKeyFuncs::GetKeyHash(IdentifierName);
+
+			const bool bSearchUpwards = true;
+			if (CrossCompiler::AST::FIdentifier* ExistingEntry = FindExistingIdentifier(IdentifierHash, IdentifierName, bSearchUpwards))
+			{
+				return ExistingEntry;
+			}
+			else
+			{
+				AST::FIdentifier* NewIdentifier = AST::FIdentifier::New(Allocator, IdentifierName);
+				Identifiers.AddByHash(IdentifierHash, IdentifierName, NewIdentifier);
+				return NewIdentifier;
+			}
 		}
 
 		static bool FindType(const FSymbolScope* Scope, const FString& Type, bool bSearchUpwards = true)
@@ -105,16 +176,30 @@ namespace CrossCompiler
 		}
 	};
 
+	inline AST::FIdentifier* FindOrAddIdentifier(FLinearAllocator* Allocator, FSymbolScope* SymbolScope, FStringView IdentifierName)
+	{
+		if (SymbolScope)
+		{
+			return SymbolScope->FindOrAddIdentifier(IdentifierName);
+		}
+		else
+		{
+			return AST::FIdentifier::New(Allocator, IdentifierName);
+		}
+	}
+
 	struct FCreateSymbolScope
 	{
+		UE_NONCOPYABLE(FCreateSymbolScope)
+
 		FSymbolScope* Original;
 		FSymbolScope** Current;
 
-		FCreateSymbolScope(FLinearAllocator* InAllocator, FSymbolScope** InCurrent) :
+		FCreateSymbolScope(FLinearAllocator* InAllocator, FSymbolScope** InCurrent, FSymbolScope::EType ScopeType) :
 			Current(InCurrent)
 		{
 			Original = *InCurrent;
-			auto& NewScope = Original->Children.Emplace_GetRef(InAllocator, Original);
+			auto& NewScope = Original->Children.Emplace_GetRef(InAllocator, Original, ScopeType);
 			*Current = &NewScope;
 		}
 
@@ -429,16 +514,16 @@ namespace CrossCompiler
 		if (bMatched)
 		{
 			//#todo-rco: Don't re-allocate types
-			FString TypeName;
+			TStringBuilder<64> TypeName;
 			TypeName += (ExtraQualifierFlags & EEQ_SNORM) == EEQ_SNORM
-				? TEXT("snorm ")
+				? TEXTVIEW("snorm ")
 				: ((ExtraQualifierFlags & EEQ_UNORM) == EEQ_UNORM
-					? TEXT("unorm ")
-					: TEXT(""));
+					? TEXTVIEW("unorm ")
+					: TEXTVIEW(""));
 			TypeName += Token->String;
 
 			auto* Type = new(Allocator) AST::FTypeSpecifier(Allocator, Token->SourceInfo);
-			Type->TypeName = Allocator->Strdup(TypeName);
+			Type->TypeName = Allocator->Strdup(TypeName.ToView());
 			Type->InnerType = InnerType;
 			Type->bPrecise = (ExtraQualifierFlags & EEQ_PRECISE) == EEQ_PRECISE;
 			*OutSpecifier = Type;
@@ -490,7 +575,7 @@ namespace CrossCompiler
 		{
 			auto* Token1 = Scanner.PeekToken(1);
 			auto* Token2 = Scanner.PeekToken(2);
-			FString TypeString;
+			TStringBuilder<256> TypeString;
 			if (Token && Token->Token == EHlslToken::Identifier && Token1 && Token1->Token == EHlslToken::ColonColon && Token2 && Token2->Token == EHlslToken::Identifier && SymbolScope)
 			{
 				auto* Namespace = SymbolScope->GetGlobalScope();
@@ -528,7 +613,7 @@ namespace CrossCompiler
 							if (FSymbolScope::FindType(Namespace, InnerOrType->String, false))
 							{
 								auto* Type = new(Allocator) AST::FTypeSpecifier(Allocator, Token->SourceInfo);
-								Type->TypeName = Allocator->Strdup(*TypeString);
+								Type->TypeName = Allocator->Strdup(TypeString.ToView());
 								*OutSpecifier = Type;
 								return EParseResult::Matched;
 							}
@@ -819,7 +904,7 @@ namespace CrossCompiler
 					return ParseResultError();
 				}
 				auto* FieldExpression = new(Allocator) AST::FUnaryExpression(Allocator, AST::EOperators::FieldSelection, PrevExpression, Token->SourceInfo);
-				FieldExpression->Identifier = Allocator->Strdup(Identifier->String);
+				FieldExpression->Identifier = AST::FIdentifier::New(Allocator, Identifier->String);
 				PrevExpression = FieldExpression;
 				bFoundAny = true;
 			}
@@ -905,7 +990,7 @@ namespace CrossCompiler
 			return ParseResultError();
 		}
 
-		auto ParseScopedIdentifier = [](FHlslScanner& Scanner, FLinearAllocator* Allocator, FString& Name, const FHlslToken* Token, const FHlslToken* Token1, const FHlslToken* Token2)
+		auto ParseScopedIdentifier = [SymbolScope](FHlslScanner& Scanner, FLinearAllocator* Allocator, FString& Name, const FHlslToken* Token, const FHlslToken* Token1, const FHlslToken* Token2)
 		{
 			while (Token1 && Token1->Token == EHlslToken::ColonColon && Token2 && Token2->Token == EHlslToken::Identifier)
 			{
@@ -918,7 +1003,7 @@ namespace CrossCompiler
 			}
 
 			AST::FExpression* AtomExpression = new(Allocator) AST::FExpression(Allocator, AST::EOperators::Identifier, Token->SourceInfo);
-			AtomExpression->Identifier = Allocator->Strdup(*Name);
+			AtomExpression->Identifier = FindOrAddIdentifier(Allocator, SymbolScope, *Name);
 			return AtomExpression;
 		};
 
@@ -928,7 +1013,7 @@ namespace CrossCompiler
 		case EHlslToken::Literal:
 			Scanner.Advance();
 			AtomExpression = new(Allocator) AST::FExpression(Allocator, AST::EOperators::Literal, Token->SourceInfo);
-			AtomExpression->Identifier = Allocator->Strdup(Token->String);
+			AtomExpression->Identifier = AST::FIdentifier::New(Allocator, Token->String);
 			AtomExpression->LiteralType = Token->LiteralType;
 			break;
 
@@ -962,7 +1047,7 @@ namespace CrossCompiler
 			{
 				Scanner.Advance();
 				AtomExpression = new(Allocator) AST::FExpression(Allocator, AST::EOperators::Identifier, Token->SourceInfo);
-				AtomExpression->Identifier = Allocator->Strdup(Token->String);
+				AtomExpression->Identifier = FindOrAddIdentifier(Allocator, SymbolScope, Token->String);
 			}
 		}
 			break;
@@ -1014,7 +1099,7 @@ namespace CrossCompiler
 			{
 				//@todo-rco: Check this var exists on the symbol table
 				AtomExpression = new(Allocator) AST::FExpression(Allocator, AST::EOperators::Identifier, TypeSpecifier->SourceInfo);
-				AtomExpression->Identifier = TypeSpecifier->TypeName;
+				AtomExpression->Identifier = AST::FIdentifier::New(Allocator, TypeSpecifier->TypeName);
 				break;
 			}
 			// Handle float3(x,y,z)
@@ -1023,7 +1108,7 @@ namespace CrossCompiler
 				if (Scanner.MatchToken(EHlslToken::LeftParenthesis))
 				{
 					auto* TypeExpression = new(Allocator) AST::FExpression(Allocator, AST::EOperators::Identifier, TypeSpecifier->SourceInfo);
-					TypeExpression->Identifier = TypeSpecifier->TypeName;
+					TypeExpression->Identifier = AST::FIdentifier::New(Allocator, TypeSpecifier->TypeName);
 					auto* FunctionCall = new(Allocator) AST::FFunctionExpression(Allocator, Token->SourceInfo, TypeExpression);
 					auto Result = ParseExpressionList(EHlslToken::RightParenthesis, Scanner, SymbolScope, EHlslToken::Invalid, Allocator, FunctionCall);
 					if (Result != EParseResult::Matched)

@@ -162,6 +162,10 @@ void FPhysicsReplicationCache::UnregisterForReplicationCache(UPrimitiveComponent
 void FPhysicsReplicationCacheAsync::OnPreSimulate_Internal()
 {
 	ProcessAsyncInputs();
+}
+
+void FPhysicsReplicationCacheAsync::OnPostSolve_Internal()
+{
 	PopulateReplicationCache_Internal();
 }
 
@@ -169,6 +173,11 @@ void FPhysicsReplicationCacheAsync::OnPhysicsObjectUnregistered_Internal(Chaos::
 {
 	// Unregister physics object from caching state
 	ReplicationCache_Internal.Remove(PhysicsObject);
+	if (const FPhysicsReplicationCacheAsyncInput* AsyncInput = GetConsumerInput_Internal())
+	{
+		// Remove from AsyncInput->AccessedObjects so that we don't potentially add this back again in ProcessAsyncInputs()
+		AsyncInput->AccessedObjects.Remove(PhysicsObject);
+	}
 	bUpdateAfterRemoval = true; // Ensure we produce an async output after this removal, even if the cache is empty
 }
 
@@ -213,7 +222,9 @@ void FPhysicsReplicationCacheAsync::PopulateReplicationCache_Internal()
 	}
 
 	FPhysicsReplicationCacheAsyncOutput& AsyncOutput = GetProducerOutputData_Internal();
-	AsyncOutput.SolverFrame = RigidSolver->GetCurrentFrame();
+	
+	// +1 Because we cache this in PostSolve which has the end result of the physics solve which is equal to the starting state of next physics frame which is what this state correspond to
+	AsyncOutput.SolverFrame = RigidSolver->GetCurrentFrame() + 1;
 
 	// Setup the arrays to marshal replication cache with correct allocation size
 	AsyncOutput.ReplicationCache_Key_Marshal.SetNum(ReplicationCache_Internal.Num());
@@ -246,8 +257,8 @@ void FPhysicsReplicationCacheAsync::PopulateReplicationCache_Internal()
 			if (Chaos::FPBDRigidParticleHandle* Handle = Interface.GetRigidParticle(PhysicsObject))
 			{
 				FRigidBodyState& ReplicationState = ReplicationCacheData.GetState();
-				ReplicationState.Position = Handle->GetP(); // Note, X is not yet updated in PostSolve_Internal so using P which is up to date
-				ReplicationState.Quaternion = Handle->GetQ(); // Note, R is not yet updated in PostSolve_Internal so using Q which is up to date
+				ReplicationState.Position = Handle->GetP();
+				ReplicationState.Quaternion = Handle->GetQ();
 				ReplicationState.LinVel = Handle->GetV();
 				ReplicationState.AngVel = FMath::RadiansToDegrees(Handle->GetW());
 				ReplicationState.Flags = Handle->ObjectState() == Chaos::EObjectStateType::Sleeping ? ERigidBodyFlags::Sleeping : 0;

@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System.Collections.Generic;
 using UnrealBuildTool;
 
 public class LiveLinkHub : ModuleRules
@@ -39,12 +40,14 @@ public class LiveLinkHub : ModuleRules
 				"SettingsEditor",
 				"Slate",
 				"SlateCore",
-				"StandaloneRenderer",
+				"StatusBar",
 				"TimeManagement",
 				"ToolMenus",
 				"ToolWidgets",
+				"TraceLog",
 				"UnrealEd",
 				"OutputLog",
+				"NamingTokens",
 			});
 
 		if (Target.Configuration != UnrealTargetConfiguration.Shipping)

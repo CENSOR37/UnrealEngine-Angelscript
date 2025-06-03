@@ -2,29 +2,29 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
 #include "EditorGizmos/TransformGizmo.h"
 
 #include "GizmoSettings.generated.h"
 
 UCLASS(config=EditorPerProjectUserSettings, meta = (DisplayName = "New TRS Gizmo"))
-class GIZMOSETTINGS_API UGizmoSettings : public UDeveloperSettings
+class UE_DEPRECATED(5.6, "New Gizmos settings can now be found in UTransformGizmoEditorSettings") GIZMOSETTINGS_API UGizmoSettings : public UDeveloperSettings
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
 
 public:
-
 	/** Enable/Disable New TRS Gizmos across the editor. */
-	UPROPERTY(config, EditAnywhere, Category = "New TRS Gizmo")
-	bool bEnableNewGizmos = false;
+	UE_DEPRECATED(5.6, "UGizmoSettings::bEnableNewGizmos is deprecated. See UTransformGizmoEditorSettings::bUseExperimentalGizmo")
+	UPROPERTY(config)
+	bool bEnableNewGizmos_DEPRECATED = false;
 
 	/** Change the current gizmos parameters. */
-	UPROPERTY(config, EditAnywhere, Category = "New TRS Gizmo")
-	FGizmosParameters GizmoParameters;
-	
-	DECLARE_MULTICAST_DELEGATE_OneParam(FOnUpdateSettings,  const UGizmoSettings*);
-	static FOnUpdateSettings OnSettingsChange;
+	UE_DEPRECATED(5.6, "UGizmoSettings::GizmoParameters is deprecated. See UTransformGizmoEditorSettings::GizmoParameters")
+	UPROPERTY(config)
+	FGizmosParameters GizmoParameters_DEPRECATED;
 
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void PostInitProperties() override;
+
+	/** We don't want to show this in the Editor Preferences list */
+	virtual bool SupportsAutoRegistration() const override { return false; }
 };

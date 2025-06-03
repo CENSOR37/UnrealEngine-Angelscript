@@ -7,8 +7,11 @@
 #include "ClothVertBoneData.h"
 #include "EngineDefines.h"
 
+#define UE_API CHAOSCLOTH_API
+
 struct FMeshToMeshVertData;
 struct FClothVertBoneData;
+struct FManagedArrayCollection;
 
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
 class USkeletalMeshComponent;
@@ -21,12 +24,12 @@ namespace Chaos
 	class FClothingSimulationSolver;
 
 	// Mesh simulation node
-	class CHAOSCLOTH_API FClothingSimulationMesh
+	class FClothingSimulationMesh
 	{
 	public:
-		explicit FClothingSimulationMesh(const FString& InDebugName);
+		UE_API explicit FClothingSimulationMesh(const FString& InDebugName);
 
-		virtual ~FClothingSimulationMesh();
+		UE_API virtual ~FClothingSimulationMesh();
 
 		FClothingSimulationMesh(const FClothingSimulationMesh&) = delete;
 		FClothingSimulationMesh(FClothingSimulationMesh&&) = delete;
@@ -132,10 +135,46 @@ namespace Chaos
 		virtual TConstArrayView<FMeshToMeshVertData> GetTransitionDownSkinData(int32 LODIndex) const = 0;
 
 		/** Return this mesh uniform scale as the maximum of the three axis scale value. */
-		virtual Softs::FSolverReal GetScale() const;
+		UE_API virtual Softs::FSolverReal GetScale() const;
+
+		/** Return the associated ManagedArrayCollection for this LOD, if it exists. */
+		virtual TSharedPtr<const FManagedArrayCollection> GetManagedArrayCollection(int32 LODIndex) const
+		{
+			return TSharedPtr<const FManagedArrayCollection>();
+		}
+
+		/** Return the MorphTargetIndex for a given Morph Target Name, if it exists. */
+		virtual int32 FindMorphTargetByName(int32 LODIndex, const FString& Name) const
+		{
+			return INDEX_NONE;
+		}
+
+		/** Get a list of all MorphTargets for a given LODIndex. (Index matches FindMorphTargetByName) */
+		virtual TConstArrayView<FString> GetAllMorphTargetNames(int32 LODIndex) const
+		{
+			return TConstArrayView<FString>();
+		}
+
+		/** Get all Morph Target position deltas for a given MorphTargetIndex (e.g., index returned by FindMorphTargetByName). Deltas index back to Positions via MorphTargetIndices */
+		virtual TConstArrayView<FVector3f> GetMorphTargetPositionDeltas(int32 LODIndex, int32 MorphTargetIndex) const
+		{
+			return TConstArrayView<FVector3f>();
+		}
+
+		/** Get all Morph Target tangent z (normal) deltas for a given MorphTargetIndex (e.g., index returned by FindMorphTargetByName). Deltas index back to Normals via MorphTargetIndices */
+		virtual TConstArrayView<FVector3f> GetMorphTargetTangentZDeltas(int32 LODIndex, int32 MorphTargetIndex) const
+		{
+			return TConstArrayView<FVector3f>();
+		}
+
+		/** Get all Morph Target indices for a given MorphTargetIndex (e.g., index returned by FindMorphTargetByName). These indices can map MorphTargetDeltas back to Positions. */
+		virtual TConstArrayView<int32> GetMorphTargetIndices(int32 LODIndex, int32 MorphTargetIndex) const
+		{
+			return TConstArrayView<int32>();
+		}
 
 		/** Deform the specified positions to match the shape of the previous LOD. */
-		bool WrapDeformLOD(
+		UE_API bool WrapDeformLOD(
 			int32 PrevLODIndex,
 			int32 LODIndex,
 			const Softs::FSolverVec3* Normals,
@@ -143,7 +182,7 @@ namespace Chaos
 			Softs::FSolverVec3* OutPositions) const;
 
 		/** Deform the specified positions and transfer velocities to match the dynamics of the previous LOD. */
-		bool WrapDeformLOD(
+		UE_API bool WrapDeformLOD(
 			int32 PrevLODIndex,
 			int32 LODIndex,
 			const Softs::FSolverVec3* Normals,
@@ -154,23 +193,27 @@ namespace Chaos
 			Softs::FSolverVec3* OutVelocities) const;
 
 		/* Update the mesh for the next solver step, doing skinning and matching the shapes during LOD changes. */
-		void Update(
+		UE_API void Update(
 			FClothingSimulationSolver* Solver,
 			int32 PrevLODIndex,
 			int32 LODIndex,
 			int32 PrevOffset,
-			int32 Offset);
+			int32 Offset,
+			int32 ActiveMorphTargetIndex = INDEX_NONE,
+			float ActiveMorphTargetWeight = 0.f);
 		// ---- End of the Cloth interface ----
 
 	private:
-		void SkinPhysicsMesh(
+		UE_API void SkinPhysicsMesh(
 			int32 LODIndex,
+			int32 ActiveMorphTargetIndex,
+			float ActiveMorphTargetWeight,
 			const FReal LocalSpaceScale,
 			const FVec3& LocalSpaceLocation,
 			TArrayView<Softs::FSolverVec3>& OutPositions,
 			TArrayView<Softs::FSolverVec3>& OutNormals) const;
 
-		bool WrapDeformLOD(
+		UE_API bool WrapDeformLOD(
 			int32 PrevLODIndex,
 			int32 LODIndex,
 			const TConstArrayView<Softs::FSolverVec3>& Positions,
@@ -193,9 +236,15 @@ namespace Chaos
 #define CHAOS_SKIN_PHYSICS_MESH_ISPC_ENABLED_DEFAULT 1
 #endif
 
+#if !defined(USE_ISPC_KERNEL_CONSOLE_VARIABLES_IN_SHIPPING)
+#define USE_ISPC_KERNEL_CONSOLE_VARIABLES_IN_SHIPPING 0
+#endif
+
 // Support run-time toggling on supported platforms in non-shipping configurations
-#if !INTEL_ISPC || UE_BUILD_SHIPPING
+#if !INTEL_ISPC || (UE_BUILD_SHIPPING && !USE_ISPC_KERNEL_CONSOLE_VARIABLES_IN_SHIPPING)
 static constexpr bool bChaos_SkinPhysicsMesh_ISPC_Enabled = INTEL_ISPC && CHAOS_SKIN_PHYSICS_MESH_ISPC_ENABLED_DEFAULT;
 #else
 extern bool bChaos_SkinPhysicsMesh_ISPC_Enabled;
 #endif
+
+#undef UE_API

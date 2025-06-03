@@ -28,7 +28,7 @@ static bool AreObjectsEqual(const UObject* ObjectA, const UObject* ObjectB)
 		const FProperty* ClassProperty = ObjectA->GetClass()->PropertyLink;
 		while (ClassProperty)
 		{
-			if (!ClassProperty->Identical_InContainer(ObjectA, ObjectB, /*ArrayIndex*/ 0, PPF_DeepComparison))
+			if (!ClassProperty->Identical_InContainer(ObjectA, ObjectB, /*ArrayIndex*/ 0, PPF_DeepComparison | PPF_ForDiff))
 			{
 				return false;
 			}
@@ -42,8 +42,8 @@ static bool AreObjectsEqual(const UObject* ObjectA, const UObject* ObjectB)
 static bool AreNodesEqual(const FStateTreeEditorNode& NodeA, const FStateTreeEditorNode& NodeB)
 {
 	return AreObjectsEqual(NodeA.InstanceObject.Get(), NodeB.InstanceObject.Get())
-		&& NodeA.Node.Identical(&NodeB.Node, PPF_DeepComparison)
-		&& NodeA.Instance.Identical(&NodeB.Instance, PPF_DeepComparison)
+		&& NodeA.Node.Identical(&NodeB.Node, PPF_DeepComparison | PPF_ForDiff)
+		&& NodeA.Instance.Identical(&NodeB.Instance, PPF_DeepComparison | PPF_ForDiff)
 		&& NodeA.ExpressionIndent == NodeB.ExpressionIndent
 		&& NodeA.ExpressionOperand == NodeB.ExpressionOperand;
 }
@@ -64,21 +64,15 @@ static bool AreNodeArraysEqual(const TArray<FStateTreeEditorNode>& ArrayA, const
 	}
 	return true;
 }
-
-static bool AreStateTreeStateParametersEqual(const FStateTreeStateParameters& ParametersA, const FStateTreeStateParameters& ParametersB)
+static bool AreStateTreeStatePropertyBagsEqual(const FInstancedPropertyBag& ParametersA, const FInstancedPropertyBag& ParametersB)
 {
-	if (ParametersA.Parameters.GetNumPropertiesInBag() != ParametersB.Parameters.GetNumPropertiesInBag())
+	if (ParametersA.GetNumPropertiesInBag() != ParametersB.GetNumPropertiesInBag())
 	{
 		return false;
 	}
-	if (ParametersA.PropertyOverrides != ParametersB.PropertyOverrides)
-	{
-		return false;
-	}
-	const FInstancedPropertyBag ParamsA = ParametersA.Parameters;
-	const FInstancedPropertyBag ParamsB = ParametersB.Parameters;
-	const UPropertyBag* BagA = ParamsA.GetPropertyBagStruct();
-	const UPropertyBag* BagB = ParamsB.GetPropertyBagStruct();
+	
+	const UPropertyBag* BagA = ParametersA.GetPropertyBagStruct();
+	const UPropertyBag* BagB = ParametersB.GetPropertyBagStruct();
 	if (!BagA || !BagB)
 	{
 		return BagA == BagB;
@@ -96,8 +90,8 @@ static bool AreStateTreeStateParametersEqual(const FStateTreeStateParameters& Pa
 		}
 
 		const FName Name = DescsA[Index].Name;
-		TValueOrError<FString, EPropertyBagResult> SerializedA = ParamsA.GetValueSerializedString(Name);
-		TValueOrError<FString, EPropertyBagResult> SerializedB = ParamsB.GetValueSerializedString(Name);
+		TValueOrError<FString, EPropertyBagResult> SerializedA = ParametersA.GetValueSerializedString(Name);
+		TValueOrError<FString, EPropertyBagResult> SerializedB = ParametersB.GetValueSerializedString(Name);
 		if (SerializedA.HasError() || SerializedB.HasError())
 		{
 			return false;
@@ -113,6 +107,20 @@ static bool AreStateTreeStateParametersEqual(const FStateTreeStateParameters& Pa
 			return false;
 		}
 	}
+	return true;
+}
+
+static bool AreStateTreeStateParametersEqual(const FStateTreeStateParameters& ParametersA, const FStateTreeStateParameters& ParametersB)
+{
+	if (!AreStateTreeStatePropertyBagsEqual(ParametersA.Parameters, ParametersB.Parameters))
+	{
+		return false;
+	}
+	if (ParametersA.PropertyOverrides != ParametersB.PropertyOverrides)
+	{
+		return false;
+	}
+
 	return true;
 }
 
@@ -166,18 +174,7 @@ static bool AreTransitionsEqual(const UStateTreeState* StateA, const UStateTreeS
 			return TransitionA == TransitionB;
 		}
 		// Not checking transitions on IDs
-		const bool bEqual = TransitionA->Trigger == TransitionB->Trigger
-			&& TransitionA->RequiredEvent == TransitionB->RequiredEvent
-			&& TransitionA->State.Name == TransitionB->State.Name
-			&& TransitionA->State.ID == TransitionB->State.ID
-			&& TransitionA->State.LinkType == TransitionB->State.LinkType
-			&& TransitionA->State.StateHandle == TransitionB->State.StateHandle
-			&& TransitionA->Priority == TransitionB->Priority
-			&& TransitionA->bDelayTransition == TransitionB->bDelayTransition
-			&& TransitionA->DelayDuration == TransitionB->DelayDuration
-			&& TransitionA->DelayRandomVariance == TransitionB->DelayRandomVariance
-			&& AreNodeArraysEqual(TransitionA->Conditions, TransitionB->Conditions)
-			&& TransitionA->bTransitionEnabled == TransitionB->bTransitionEnabled;
+		const bool bEqual = FStateTreeTransition::StaticStruct()->CompareScriptStruct(TransitionB, TransitionB, 0);
 		if (!bEqual)
 		{
 			return false;
@@ -192,12 +189,12 @@ static bool AreStateTreePropertiesEqual(const UStateTreeEditorData* StateTreeDat
 	bool bBindingsEqual = StateTreeDataA->EditorBindings.GetBindings().Num() == StateTreeDataB->EditorBindings.GetBindings().Num();
 	if (bBindingsEqual)
 	{
-		for (const FStateTreePropertyPathBinding& PropertyPathBinding : StateTreeDataA->EditorBindings.GetBindings())
+		for (const FPropertyBindingBinding& PropertyPathBinding : StateTreeDataA->EditorBindings.GetBindings())
 		{
-			const FStateTreePropertyPath& PropertyPathTarget = PropertyPathBinding.GetTargetPath();
-			if (StateTreeDataB->EditorBindings.HasPropertyBinding(PropertyPathBinding.GetTargetPath()))
+			const FPropertyBindingPath& PropertyPathTarget = PropertyPathBinding.GetTargetPath();
+			if (StateTreeDataB->EditorBindings.HasBinding(PropertyPathBinding.GetTargetPath()))
 			{
-				if (*StateTreeDataA->EditorBindings.GetPropertyBindingSource(PropertyPathTarget) != *StateTreeDataB->EditorBindings.GetPropertyBindingSource(PropertyPathTarget))
+				if (*StateTreeDataA->EditorBindings.GetBindingSource(PropertyPathTarget) != *StateTreeDataB->EditorBindings.GetBindingSource(PropertyPathTarget))
 				{
 					bBindingsEqual = false;
 					break;
@@ -225,15 +222,15 @@ static bool AreStateTreePropertiesEqual(const UStateTreeEditorData* StateTreeDat
 		return false;
 	}
 
-	// Check the differences in Parameters
-	if (!AreStateTreeStateParametersEqual(StateTreeDataA->RootParameters, StateTreeDataB->RootParameters))
+	// Check the differences in StateTree root level parameters
+	if (!AreStateTreeStatePropertyBagsEqual(StateTreeDataA->GetRootParametersPropertyBag(), StateTreeDataB->GetRootParametersPropertyBag()))
 	{
 		return false;
 	}
 	return true;
 }
 
-static FPropertySoftPath GetPropertyPath(const FStateTreePropertyPath& StateTreePropertyPath, const UStateTreeState* StateTreeState)
+static FPropertySoftPath GetPropertyPath(const FPropertyBindingPath& StateTreePropertyPath, const UStateTreeState* StateTreeState)
 {
 	TArray<FName> Path;
 	auto CheckNodes = [&StateTreePropertyPath, &Path](const TArray<FStateTreeEditorNode>& List, FName PathSegmentName)
@@ -274,7 +271,7 @@ static FPropertySoftPath GetPropertyPath(const FStateTreePropertyPath& StateTree
 		|| CheckNodes(StateTreeState->Tasks, "Tasks")
 		|| CheckTransitions(StateTreeState->Transitions, "Transitions"))
 	{
-		for (const FStateTreePropertyPathSegment& PropertySegment : StateTreePropertyPath.GetSegments())
+		for (const FPropertyBindingPathSegment& PropertySegment : StateTreePropertyPath.GetSegments())
 		{
 			Path.Add(PropertySegment.GetName());
 		}
@@ -287,27 +284,27 @@ static void GetBindingsDifferences(UStateTreeEditorData* StateTreeDataA, UStateT
 {
 	struct FBindingDiff
 	{
-		FStateTreePropertyPath TargetPath;
-		FStateTreePropertyPath SourcePathA;
-		FStateTreePropertyPath SourcePathB;
+		FPropertyBindingPath TargetPath;
+		FPropertyBindingPath SourcePathA;
+		FPropertyBindingPath SourcePathB;
 	};
 
 	TArray<FBindingDiff> BindingDiffs;
 	// Check the differences in Bindings
-	for (const FStateTreePropertyPathBinding& PropertyPathBinding : StateTreeDataA->EditorBindings.GetBindings())
+	for (const FPropertyBindingBinding& PropertyPathBinding : StateTreeDataA->EditorBindings.GetBindings())
 	{
-		FStateTreePropertyPath PropertyPathTarget = PropertyPathBinding.GetTargetPath();
-		FStateTreePropertyPath PropertyPathSource = PropertyPathBinding.GetSourcePath();
+		FPropertyBindingPath PropertyPathTarget = PropertyPathBinding.GetTargetPath();
+		FPropertyBindingPath PropertyPathSource = PropertyPathBinding.GetSourcePath();
 
 		FBindingDiff Entry;
 		Entry.TargetPath = PropertyPathTarget;
 		Entry.SourcePathA = PropertyPathSource;
 		BindingDiffs.Add(Entry);
 	}
-	for (const FStateTreePropertyPathBinding& PropertyPathBinding : StateTreeDataB->EditorBindings.GetBindings())
+	for (const FPropertyBindingBinding& PropertyPathBinding : StateTreeDataB->EditorBindings.GetBindings())
 	{
-		FStateTreePropertyPath PropertyPathTarget = PropertyPathBinding.GetTargetPath();
-		FStateTreePropertyPath PropertyPathSource = PropertyPathBinding.GetSourcePath();
+		FPropertyBindingPath PropertyPathTarget = PropertyPathBinding.GetTargetPath();
+		FPropertyBindingPath PropertyPathSource = PropertyPathBinding.GetSourcePath();
 		bool bFound = false;
 		for (FBindingDiff& Diff : BindingDiffs)
 		{

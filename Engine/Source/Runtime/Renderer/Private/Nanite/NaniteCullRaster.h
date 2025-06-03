@@ -51,7 +51,8 @@ enum class EPipeline : uint8
 	Primary,
 	Shadows,
 	Lumen,
-	HitProxy
+	HitProxy,
+	MaterialCache
 };
 
 struct FSharedContext
@@ -148,10 +149,12 @@ struct FConfiguration
 	uint32 bIsSceneCapture : 1;
 	uint32 bIsReflectionCapture : 1;
 	uint32 bIsLumenCapture : 1;
+	uint32 bIsMaterialCache : 1;
 	uint32 bIsGameView : 1;
 	uint32 bEditorShowFlag : 1;
 	uint32 bGameShowFlag : 1;
 	uint32 bDisableProgrammable : 1;
+	uint32 bExtractVSMPerformanceFeedback : 1;
 	uint32 bExtractStats : 1;
 	EFilterFlags HiddenFilterFlags;
 
@@ -176,13 +179,25 @@ public:
 	IRenderer() = default;
 	virtual ~IRenderer() = default;
 
+	// NOTE: NumViews is not used if InViewDrawRanges is provided; can be set to 0
+	virtual void DrawGeometry(
+		FNaniteRasterPipelines& RasterPipelines,
+		const FNaniteVisibilityQuery* VisibilityQuery,
+		FRDGBufferRef ViewsBuffer,
+		FRDGBufferRef InViewDrawRanges,
+		int32 NumViews,
+		FSceneInstanceCullingQuery* OptionalSceneInstanceCullingQuery,
+		const TConstArrayView<FInstanceDraw>* OptionalInstanceDraws) = 0;
+
+	/**
+	* Draw scene geometry with a CPU-provided view array
+	*/
 	virtual void DrawGeometry(
 		FNaniteRasterPipelines& RasterPipelines,
 		const FNaniteVisibilityQuery* VisibilityQuery,
 		const FPackedViewArray& ViewArray,
 		FSceneInstanceCullingQuery* OptionalSceneInstanceCullingQuery,
 		const TConstArrayView<FInstanceDraw>* OptionalInstanceDraws) = 0;
-
 
 	/**
 	 * Draw scene geometry by brute-force culling against all instances in the scene.

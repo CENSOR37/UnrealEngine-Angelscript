@@ -136,7 +136,7 @@ TArray<FSequencerBoundObjects> USequencerToolsFunctionLibrary::GetBoundObjects(U
 	TRange<FFrameNumber> SpecifiedRange = InRange.ToNative(Resolution);
 	Player->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(SpecifiedRange.GetLowerBoundValue().Value, EUpdatePositionMethod::Play));
 
-	FMovieSceneSequenceID SequenceId = Player->State.FindSequenceId(InSequence);
+	FMovieSceneSequenceID SequenceId = Player->GetEvaluationState()->FindSequenceId(InSequence);
 
 	TArray<FSequencerBoundObjects> BoundObjects;
 	for (FMovieSceneBindingProxy Binding : InBindings)
@@ -171,7 +171,7 @@ TArray<FSequencerBoundObjects> USequencerToolsFunctionLibrary::GetObjectBindings
 		for (FMovieSceneObjectBindingID ObjectBinding : ObjectBindings)
 		{
 			FMovieSceneSequenceID SequenceID = ObjectBinding.ResolveSequenceID(MovieSceneSequenceID::Root, *Player);
-			FMovieSceneBindingProxy Binding(ObjectBinding.GetGuid(), Player->State.FindSequence(SequenceID));
+			FMovieSceneBindingProxy Binding(ObjectBinding.GetGuid(), Player->GetEvaluationState()->FindSequence(SequenceID));
 			BoundObjects.Add(FSequencerBoundObjects(Binding, TArray<UObject*>({ Object })));
 		}
 	}
@@ -240,8 +240,9 @@ bool ExportFBXInternal(const FSequencerExportFBXParams& InParams, UMovieSceneSeq
 		}
 	}
 
-	Player->State.AssignSequence(MovieSceneSequenceID::Root, *RootSequence, *Player);
-	FMovieSceneSequenceIDRef Template = Player->State.FindSequenceId(Sequence);
+	FMovieSceneEvaluationState* State = Player->GetEvaluationState();
+	State->AssignSequence(MovieSceneSequenceID::Root, *RootSequence, *Player);
+	FMovieSceneSequenceIDRef Template = State->FindSequenceId(Sequence);
 	UnFbx::FFbxExporter::FLevelSequenceNodeNameAdapter NodeNameAdapter(MovieScene, Player, Template);
 
 	FMovieSceneSequenceHierarchy Hierarchy = FMovieSceneSequenceHierarchy();
@@ -460,7 +461,8 @@ bool USequencerToolsFunctionLibrary::LinkAnimSequence(ULevelSequence*  Sequence,
 				for (FLevelSequenceAnimSequenceLinkItem& LevelAnimLinkItem : LevelAnimLink->AnimSequenceLinks)
 				{
 					if (LevelAnimLinkItem.IsEqual(Binding.BindingID, ExportOptions->bUseCustomTimeRange,
-						ExportOptions->CustomStartFrame, ExportOptions->CustomEndFrame, ExportOptions->CustomDisplayRate))
+						ExportOptions->CustomStartFrame, ExportOptions->CustomEndFrame, ExportOptions->CustomDisplayRate,
+						ExportOptions->bUseCustomFrameRate, ExportOptions->CustomFrameRate))
 					{
 						bAddItem = false;
 						UAnimSequence* OtherAnimSequence = LevelAnimLinkItem.ResolveAnimSequence();
@@ -495,6 +497,9 @@ bool USequencerToolsFunctionLibrary::LinkAnimSequence(ULevelSequence*  Sequence,
 						LevelAnimLinkItem.CustomStartFrame = ExportOptions->CustomStartFrame;
 						LevelAnimLinkItem.CustomEndFrame = ExportOptions->CustomEndFrame;
 						LevelAnimLinkItem.CustomDisplayRate = ExportOptions->CustomDisplayRate;
+						LevelAnimLinkItem.bUseCustomFrameRate = ExportOptions->bUseCustomFrameRate;
+						LevelAnimLinkItem.CustomFrameRate = ExportOptions->CustomFrameRate;
+
 
 						break;
 					}
@@ -526,6 +531,8 @@ bool USequencerToolsFunctionLibrary::LinkAnimSequence(ULevelSequence*  Sequence,
 				LevelAnimLinkItem.CustomStartFrame = ExportOptions->CustomStartFrame;
 				LevelAnimLinkItem.CustomEndFrame = ExportOptions->CustomEndFrame;
 				LevelAnimLinkItem.CustomDisplayRate = ExportOptions->CustomDisplayRate;
+				LevelAnimLinkItem.bUseCustomFrameRate = ExportOptions->bUseCustomFrameRate;
+				LevelAnimLinkItem.CustomFrameRate = ExportOptions->CustomFrameRate;
 
 				LevelAnimLink->AnimSequenceLinks.Add(LevelAnimLinkItem);
 				AssetUserDataInterface->AddAssetUserData(LevelAnimLink);
@@ -727,15 +734,18 @@ bool ImportFBXInternal(UWorld* World, UMovieSceneSequence* Sequence, const TArra
 	return bResult;
 }
 
-bool USequencerToolsFunctionLibrary::ImportLevelSequenceFBX(UWorld* World, ULevelSequence* Sequence, const TArray<FMovieSceneBindingProxy>& InBindings, UMovieSceneUserImportFBXSettings* ImportFBXSettings, const FString&  ImportFilename)
+bool USequencerToolsFunctionLibrary::ImportLevelSequenceFBX(UWorld* World, ULevelSequence* Sequence, const TArray<FMovieSceneBindingProxy>& InBindings, UMovieSceneUserImportFBXSettings* ImportFBXSettings, const FString&  ImportFilename, ALevelSequenceActor* ActorContext)
 {
-	ALevelSequenceActor* OutActor;
+	ALevelSequenceActor* OutActor = nullptr;
 	FMovieSceneSequencePlaybackSettings Settings;
 	FLevelSequenceCameraSettings CameraSettings;
-	ULevelSequencePlayer* Player = ULevelSequencePlayer::CreateLevelSequencePlayer(World, Sequence, Settings, OutActor);
+	ULevelSequencePlayer* Player = ActorContext ? ActorContext->GetSequencePlayer() : ULevelSequencePlayer::CreateLevelSequencePlayer(World, Sequence, Settings, OutActor);
 
 	bool bSuccess = ImportFBXInternal(World, Sequence, InBindings, ImportFBXSettings, ImportFilename, Player);
-	World->DestroyActor(OutActor);
+	if(OutActor)
+	{
+		World->DestroyActor(OutActor);
+	}
 
 	return bSuccess;
 }
@@ -939,7 +949,7 @@ FSequencerQuickBindingResult USequencerToolsFunctionLibrary::CreateQuickBinding(
 	UEdGraphPin* ThenPin = NewEventEndpoint->FindPin(UEdGraphSchema_K2::PN_Then, EGPD_Output);
 	UEdGraphPin* BoundObjectPin = FMovieSceneDirectorBlueprintUtils::FindCallTargetPin(NewEventEndpoint, EndpointDefinition.PossibleCallTargetClass);
 
-	FVector2D NodePosition(NewEventEndpoint->NodePosX + 400.f, NewEventEndpoint->NodePosY);
+	FVector2f NodePosition(NewEventEndpoint->NodePosX + 400.f, NewEventEndpoint->NodePosY);
 	UEdGraphNode* NewNode = Action.PerformAction(NewEventEndpoint->GetGraph(), BoundObjectPin ? BoundObjectPin : ThenPin, NodePosition);
 
 	if (NewNode == nullptr)

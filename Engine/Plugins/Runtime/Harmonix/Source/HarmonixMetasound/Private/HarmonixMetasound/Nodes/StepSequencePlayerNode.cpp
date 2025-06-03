@@ -82,8 +82,6 @@ namespace HarmonixMetasound::Nodes::StepSequencePlayer
 
 		virtual void BindInputs(FInputVertexInterfaceData& InVertexData) override;
 		virtual void BindOutputs(FOutputVertexInterfaceData& InVertexData) override;
-		virtual FDataReferenceCollection GetInputs() const override;
-		virtual FDataReferenceCollection GetOutputs() const override;
 		void Reset(const FResetParams& ResetParams);
 		void Execute();
 
@@ -145,15 +143,7 @@ namespace HarmonixMetasound::Nodes::StepSequencePlayer
 
 	};
 
-	class FStepSequencePlayerNode : public FNodeFacade
-	{
-	public:
-		FStepSequencePlayerNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FStepSequencePlayerOperator>())
-		{}
-		virtual ~FStepSequencePlayerNode() = default;
-	};
-
+	using FStepSequencePlayerNode = TNodeFacade<FStepSequencePlayerOperator>;
 	METASOUND_REGISTER_NODE(FStepSequencePlayerNode)
 
 	const FNodeClassMetadata& FStepSequencePlayerOperator::GetNodeInfo()
@@ -233,11 +223,11 @@ namespace HarmonixMetasound::Nodes::StepSequencePlayer
 
 		const FInputVertexInterfaceData& InputData = InParams.InputData;
 
-		FMidiStepSequenceAssetReadRef InSequenceAsset = InputData.GetOrConstructDataReadReference<FMidiStepSequenceAsset>(METASOUND_GET_PARAM_NAME(Inputs::SequenceAsset));
-		FMusicTransportEventStreamReadRef InTransport = InputData.GetOrConstructDataReadReference<FMusicTransportEventStream>(METASOUND_GET_PARAM_NAME(Inputs::Transport), InParams.OperatorSettings);
+		FMidiStepSequenceAssetReadRef InSequenceAsset = InputData.GetOrCreateDefaultDataReadReference<FMidiStepSequenceAsset>(METASOUND_GET_PARAM_NAME(Inputs::SequenceAsset), InParams.OperatorSettings);
+		FMusicTransportEventStreamReadRef InTransport = InputData.GetOrCreateDefaultDataReadReference<FMusicTransportEventStream>(METASOUND_GET_PARAM_NAME(Inputs::Transport), InParams.OperatorSettings);
 		FFloatReadRef InSpeed = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(Inputs::Speed), InParams.OperatorSettings);
 		FFloatReadRef InVelocityMult = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(Inputs::VelocityMultiplier), InParams.OperatorSettings);
-		FMidiClockReadRef InMidiClock = InputData.GetOrConstructDataReadReference<FMidiClock>(METASOUND_GET_PARAM_NAME(Inputs::MidiClock), InParams.OperatorSettings);
+		FMidiClockReadRef InMidiClock = InputData.GetOrCreateDefaultDataReadReference<FMidiClock>(METASOUND_GET_PARAM_NAME(Inputs::MidiClock), InParams.OperatorSettings);
 		FFloatReadRef InMaxColumns = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(Inputs::MaxColumns), InParams.OperatorSettings);
 		FFloatReadRef InAdditionalOctaves = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(Inputs::AdditionalOctaves), InParams.OperatorSettings);
 		FFloatReadRef InStepSize = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(Inputs::StepSizeQuarterNotes), InParams.OperatorSettings);
@@ -310,22 +300,6 @@ namespace HarmonixMetasound::Nodes::StepSequencePlayer
 	{
 		using namespace CommonPinNames;
 		InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Outputs::MidiStream), MidiOutPin);
-	}
-
-	FDataReferenceCollection FStepSequencePlayerOperator::GetInputs() const
-	{
-		// This should never be called. Bind(...) is called instead. This method
-		// exists as a stop-gap until the API can be deprecated and removed.
-		checkNoEntry();
-		return {};
-	}
-
-	FDataReferenceCollection FStepSequencePlayerOperator::GetOutputs() const
-	{
-		// This should never be called. Bind(...) is called instead. This method
-		// exists as a stop-gap until the API can be deprecated and removed.
-		checkNoEntry();
-		return {};
 	}
 
 	void FStepSequencePlayerOperator::Reset(const FResetParams& ResetParams)
@@ -781,6 +755,7 @@ namespace HarmonixMetasound::Nodes::StepSequencePlayer
 			int32 CellInRow = TickInTable / TicksPerCell;
 			const int32 TickInCell = TickInTable - (CellInRow * TicksPerCell);
 			int32 SkippedIndex = CurrentStepSkipIndex - 1;
+			const bool bFirstTickInCell = (TickInTable % TicksPerCell) == 0;
 
 			if (CurrentStepSkipIndex >= 2)
 			{
@@ -848,7 +823,7 @@ namespace HarmonixMetasound::Nodes::StepSequencePlayer
 				}
 			}
 
-			if (CellInRow != CurrentCellIndex || CurrentMaxColumns == 1)
+			if (CellInRow != CurrentCellIndex || (CurrentMaxColumns == 1 && bFirstTickInCell))
 			{	
 				for (int32 NoteIdx = 0; NoteIdx < CurrentPage->Rows.Num(); ++NoteIdx)
 				{

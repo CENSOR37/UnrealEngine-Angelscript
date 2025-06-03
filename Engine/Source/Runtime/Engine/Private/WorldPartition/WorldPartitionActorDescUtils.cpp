@@ -65,6 +65,7 @@ FWorldPartitionActorDescUtils::FActorDescInitParams::FActorDescInitParams(const 
 	TUniquePtr<FWorldPartitionActorDesc> ActorDesc(InActor->CreateActorDesc());
 
 	PathName = *InActor->GetPathName();
+	BaseClassName = !InActor->GetClass()->IsNative() ? FName(*InActor->GetClass()->GetPathName()) : NAME_None;
 	NativeClassName = *(GetParentNativeClass(InActor->GetClass()))->GetPathName();
 	AssetData = FWorldPartitionActorDescUtils::GetAssetDataFromActorDescriptor(ActorDesc);
 }
@@ -75,6 +76,7 @@ FWorldPartitionActorDescUtils::FActorDescInitParams::FActorDescInitParams(const 
 	if (InString.ParseIntoArray(ParsedAssetData, TEXT(",")))
 	{
 		PathName = *ParsedAssetData[0];
+		BaseClassName = ParsedAssetData.IsValidIndex(3) ? FName(*ParsedAssetData[3]) : NAME_None;
 		NativeClassName = *ParsedAssetData[1];
 		AssetData = *ParsedAssetData[2];
 	}
@@ -82,7 +84,7 @@ FWorldPartitionActorDescUtils::FActorDescInitParams::FActorDescInitParams(const 
 
 FString FWorldPartitionActorDescUtils::FActorDescInitParams::ToString() const
 {
-	return FString::Printf(TEXT("%s,%s,%s"), *PathName.ToString(), *NativeClassName.ToString(), *AssetData);
+	return FString::Printf(TEXT("%s,%s,%s,%s"), *PathName.ToString(), *NativeClassName.ToString(), *AssetData, *BaseClassName.ToString());
 }
 
 FName FWorldPartitionActorDescUtils::ActorMetaDataClassTagName()
@@ -192,7 +194,7 @@ void FWorldPartitionActorDescUtils::AppendAssetDataTagsFromActor(const AActor* I
 	if (!InActor->HasAnyFlags(RF_ArchetypeObject | RF_ClassDefaultObject))
 	{
 		// If the actor is not added to a world, we can't retrieve its bounding volume, so try to get the existing one
-		if (ULevel* Level = InActor->GetLevel(); !Level || !Level->Actors.Contains(InActor))
+		if (!InActor->HasActorRegisteredAllComponents())
 		{
 			IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
 
@@ -259,6 +261,7 @@ void FWorldPartitionActorDescUtils::UpdateActorDescriptorFromActor(const AActor*
 void FWorldPartitionActorDescUtils::UpdateActorDescriptorFromActorDescriptor(TUniquePtr<FWorldPartitionActorDesc>& InActorDesc, TUniquePtr<FWorldPartitionActorDesc>& OutActorDesc)
 {
 	InActorDesc->TransferFrom(OutActorDesc.Get());
+	InActorDesc->UpdateActorToWorld();
 	OutActorDesc = MoveTemp(InActorDesc);
 }
 

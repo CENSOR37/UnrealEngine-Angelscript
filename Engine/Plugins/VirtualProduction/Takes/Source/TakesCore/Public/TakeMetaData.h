@@ -10,6 +10,8 @@
 #include "TakeMetaData.generated.h"
 
 class UTakePreset;
+class UTakeRecorderNamingTokensContext;
+struct FNamingTokenResultData;
 
 /**
  * Take meta-data that is stored on ULevelSequence assets that are recorded through the Take Recorder.
@@ -45,7 +47,7 @@ public:
 
 	/** The asset registry tag that contains the level-path for this meta-data */
 	static const FName AssetRegistryTag_LevelPath;
-
+	
 	/**
 	 * Access the global config instance that houses default settings for take meta data for a given project
 	 */
@@ -58,7 +60,17 @@ public:
 	 * @param Name     The name for the new object. Must not already exist
 	 */
 	static UTakeMetaData* CreateFromDefaults(UObject* Outer, FName Name);
+	
+	/**
+	 * Retrieve the most recent or active take metadata.
+	 */
+	static UTakeMetaData* GetMostRecentMetaData();
 
+	/**
+	 * Update the most recent accessed metadata.
+	 */
+	static void SetMostRecentMetaData(UTakeMetaData* InMetaData);
+	
 public:
 
 	/**
@@ -178,8 +190,17 @@ public:
 	 * Generate the desired asset path for this take meta-data
 	 */
 	UFUNCTION(BlueprintCallable, Category="Take")
-	FString GenerateAssetPath(const FString& PathFormatString) const;
+	FString GenerateAssetPath(const FString& PathFormatString, UTakeRecorderNamingTokensContext* InContext = nullptr) const;
 
+	/**
+	 * Attempt to generate the root asset path.
+	 * @return true if successful, false if the path couldn't be generated.
+	 */
+	bool TryGenerateRootAssetPath(const FString& PathFormatString, FString& OutGeneratedAssetPath, FText* OutErrorMessage = nullptr, UTakeRecorderNamingTokensContext* InContext = nullptr) const;
+	
+	/** Process TakeRecorder Naming Tokens. */
+	FNamingTokenResultData ProcessTokens(const FText& InText, UTakeRecorderNamingTokensContext* InContext = nullptr) const;
+	
 	/**
 	 * Set the slate for this take and reset its take number to 1
 	 * @param bEmitChanged Whether or not to send a slate changed event
@@ -257,6 +278,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Take")
 	void SetFrameRateFromTimecode(bool InFromTimecode);
 
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnTakeSlateChanged, const FString& SlateName, UTakeMetaData* TakeMetaData);
+	/** Multicast delegate emitted when the slate is changed. */
+	static FOnTakeSlateChanged& OnTakeSlateChanged();
+
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnTakeNumberChanged, int32 TakeNumber, UTakeMetaData* TakeMetaData);
+	/** Multicast delegate emitted when take number is changed. */
+	static FOnTakeNumberChanged& OnTakeNumberChanged();
+	
 private:
 
 	/** Whether the take is locked */
@@ -287,9 +316,9 @@ private:
 	UPROPERTY(config)
 	FFrameTime Duration;
 
-	/** The frame rate the take was recorded at */
+	/** The frame rate the take was recorded at. We default to 60fps. */
 	UPROPERTY()
-	FFrameRate FrameRate;
+	FFrameRate FrameRate = FFrameRate(60, 1);
 
 	/** A user-provided description for the take */
 	UPROPERTY(config)

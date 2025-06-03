@@ -8,7 +8,9 @@
 #include "Toolkits/AssetEditorToolkit.h"
 #include "WaveformEditorTransportController.h"
 #include "WaveformEditorZoomController.h"
+#include "WaveformTransformationTrimFade.h"
 #include "TransformedWaveformView.h"
+#include "WaveformTransformationMarkers.h"
 
 class IToolkitHost;
 class SDockTab;
@@ -23,7 +25,6 @@ class WAVEFORMEDITOR_API FWaveformEditor
 	, public FNotifyHook
 {
 public:
-
 	bool Init(const EToolkitMode::Type Mode, const TSharedPtr<IToolkitHost>& InitToolkitHost, USoundWave* SoundWaveToEdit);
 	virtual ~FWaveformEditor();
 
@@ -33,13 +34,14 @@ public:
 	virtual FName GetEditorName() const override;
 	virtual FName GetToolkitFName() const override;
 	virtual FText GetBaseToolkitName() const override;
+	virtual EVisibility GetVisibilityWhileAssetCompiling() const override;
 	virtual FString GetWorldCentricTabPrefix() const override;
 	virtual FLinearColor GetWorldCentricTabColorScale() const override;
 
 	void OnAssetReimport(UObject* ReimportedObject, bool bSuccessfullReimport);
 
 	/** FNotifyHook interface */
-	void NotifyPreChange(class FEditPropertyChain* PropertyAboutToChange) override {};
+	void NotifyPreChange(class FEditPropertyChain* PropertyAboutToChange) override;
 	void NotifyPostChange(const FPropertyChangedEvent& PropertyChangedEvent, class FEditPropertyChain* PropertyThatChanged) override;
 
 	/** FEditorUndo interface */
@@ -55,6 +57,7 @@ private:
 	bool BindDelegates();
 	bool SetUpAssetReimport();
 	void ExecuteReimport();
+	void ExecuteOverwriteTransformations();
 
 	/**	Sets the wave editor layout */
 	const TSharedRef<FTabManager::FLayout> SetupStandaloneLayout();
@@ -62,6 +65,8 @@ private:
 	/**	Toolbar Setup */
 	bool RegisterToolbar();
 	bool BindCommands();
+	TSharedRef<SWidget> GenerateFadeInOptionsMenu();
+	TSharedRef<SWidget> GenerateFadeOutOptionsMenu();
 	TSharedRef<SWidget> GenerateExportOptionsMenu();
 	TSharedRef<SWidget> GenerateImportOptionsMenu();
 	bool CanExecuteReimport() const;
@@ -96,6 +101,27 @@ private:
 	const UWaveformEditorTransformationsSettings* GetWaveformEditorTransformationsSettings() const;
 	void AddDefaultTransformations();
 
+	/** Transformation Functions*/
+	void NotifyPostTransformationChange(const EPropertyChangeType::Type& PropertyChangeType = EPropertyChangeType::ArrayAdd);
+	TObjectPtr<UWaveformTransformationTrimFade> GetOrAddTrimFadeTransformation();
+
+	TObjectPtr<UWaveformTransformationMarkers> GetOrAddMarkerTransformation();
+	TObjectPtr<UWaveformTransformationMarkers> GetMarkerTransformation();
+	TObjectPtr<UWaveformTransformationMarkers> AddMarkerTransformation();
+	void ToggleFadeIn();
+	bool CanFadeIn();
+
+	void ToggleFadeOut();
+	bool CanFadeOut();
+	void CreateMarker(bool bIsLoopRegion);
+	void DeleteMarker();
+	void SkipToNextMarker(); // Skips the playhead to the next marker
+	void RegenerateTransformations();
+	void UpdateTransportState();
+
+	void ModifyMarkerLoopRegion(ELoopModificationControls Modification);
+	void CycleMarkerLoopRegion(ELoopModificationControls Modification);
+
 	FTransformedWaveformView  WaveformView;
 
 	/** Exports the edited waveform to a new asset */
@@ -129,15 +155,29 @@ private:
 	TObjectPtr<UAudioComponent> AudioComponent = nullptr;
 	bool bWasPlayingBeforeScrubbing = false;
 	bool bIsInteractingWithTransformations = false;
+	bool bWasPlayingBeforeChange = false;
 	float LastReceivedPlaybackPercent = 0.f;
 	EAudioComponentPlayState TransformInteractionPlayState = EAudioComponentPlayState::Stopped;
 	float PlaybackTimeBeforeTransformInteraction = 0.f;
 	float StartTimeBeforeTransformInteraction = 0.f;
 	FWaveTransformUObjectConfiguration TransformationChainConfig;
 
+	static constexpr float DefaultFadeInAmount = 0.5f;
+	float CachedFadeInAmount = 0.f;
+	float FadeInCurve = UWaveformTransformationTrimFade::FadeModeToCurveValueMap[EWaveEditorFadeMode::Exponetial];
+
+	static constexpr float DefaultFadeOutAmount = 0.5f;
+	float CachedFadeOutAmount = 0.f;
+	float FadeOutCurve = UWaveformTransformationTrimFade::FadeModeToCurveValueMap[EWaveEditorFadeMode::Exponetial];
+
+	// Tracking bool to ensure we detect wave cue changes and regenerate transformations
+	// Checking the event is bound may have issues if other systems need to subscribe for wave cue array changes
+	bool bCueChangeRegisteredByWaveformEditor = false;
+
 	enum class EWaveEditorReimportMode : uint8
 	{
-		SameFile = 0, 
+		SameFile = 0,
+		SameFileOverwrite,
 		SelectFile,
 		COUNT
 
@@ -145,5 +185,8 @@ private:
 
 	FText GetReimportButtonToolTip() const;
 	FText GetExportButtonToolTip() const;
+
+	FDelegateHandle OnMapOpenedHandle;
+	TSharedPtr<SNotificationItem> ReopenNotificationItem;
 };
 

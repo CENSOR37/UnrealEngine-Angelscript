@@ -42,8 +42,9 @@
 
 #include "Editor.h"
 #include "LevelEditorViewport.h"
-#include "TransformConstraint.h"
-#include "TransformableHandle.h"
+#include "Transform/TransformConstraint.h"
+#include "Transform/TransformableHandle.h"
+#include "Transform/TransformConstraintUtil.h"
 #include "Constraints/MovieSceneConstraintChannelHelper.h"
 #include "Constraints/TransformConstraintChannelInterface.h"
 #include "Misc/TransactionObjectEvent.h"
@@ -53,6 +54,7 @@
 #include "ISequencerObjectChangeListener.h"
 #include "ISequencerPropertyKeyedStatus.h"
 #include "Systems/MovieSceneTransformOriginSystem.h"
+#include "Systems/MovieSceneSkeletalAnimationSystem.h"
 
 #define LOCTEXT_NAMESPACE "MovieScene_TransformTrack"
 
@@ -207,12 +209,18 @@ void F3DTransformTrackEditor::BuildAssetPickerSubMenu(FMenuBuilder& InMenuBuilde
 	AssetPickerConfig.OnAssetSelected = FOnAssetSelected::CreateLambda(
 		[this, TransformTrackWeak](const FAssetData& InAssetData)
 		{
-			ImportAnimSequenceTransforms(InAssetData, TransformTrackWeak.Get());
+			if (const TSharedPtr<ISequencer> SequencerPtr = GetSequencer())
+			{
+				MovieSceneToolHelpers::ImportAnimSequenceTransforms(SequencerPtr.ToSharedRef(), InAssetData, TransformTrackWeak.Get());
+			}
 		});
 	AssetPickerConfig.OnAssetEnterPressed = FOnAssetEnterPressed::CreateLambda(
 		[this, TransformTrackWeak](const TArray<FAssetData>& InSelectedAssets)
 		{
-			ImportAnimSequenceTransformsEnterPressed(InSelectedAssets, TransformTrackWeak.Get());
+			if (const TSharedPtr<ISequencer> SequencerPtr = GetSequencer())
+			{
+				MovieSceneToolHelpers::ImportAnimSequenceTransformsEnterPressed(SequencerPtr.ToSharedRef(), InSelectedAssets, TransformTrackWeak.Get());
+			}
 		});
 	AssetPickerConfig.SaveSettingsName = TEXT("SequencerAssetPicker");
 	AssetPickerConfig.AdditionalReferencingAssets.Add(FAssetData(Sequence));
@@ -843,13 +851,17 @@ void F3DTransformTrackEditor::GetTransformKeys( const TOptional<FTransformData>&
 		SectionChannelProxy.GetChannelByName<FMovieSceneDoubleChannel>("Scale.Z")
 	};
 
+	USceneComponent* SceneComponent = MovieSceneHelpers::SceneComponentFromRuntimeObject(Object);
+	USceneComponent* AttachParent = SceneComponent ? SceneComponent->GetAttachParent() : nullptr;
+	bool bHasNeutralRotationSpace = IsValid(AttachParent) || GetTransformOrigin().GetRotation() == FQuat::Identity;
+
 	// Set translation keys/defaults
 	{
 		bool bKeyX = EnumHasAnyFlags(ChannelsToKey, EMovieSceneTransformChannel::TranslationX);
 		bool bKeyY = EnumHasAnyFlags(ChannelsToKey, EMovieSceneTransformChannel::TranslationY);
 		bool bKeyZ = EnumHasAnyFlags(ChannelsToKey, EMovieSceneTransformChannel::TranslationZ);
 
-		if (bLastVectorIsValid)
+		if (bLastVectorIsValid && bHasNeutralRotationSpace)
 		{
 			bKeyX &= !FMath::IsNearlyEqual(LastTransform->Translation.X, CurrentTransform.Translation.X);
 			bKeyY &= !FMath::IsNearlyEqual(LastTransform->Translation.Y, CurrentTransform.Translation.Y);
@@ -892,9 +904,12 @@ void F3DTransformTrackEditor::GetTransformKeys( const TOptional<FTransformData>&
 		{
 			KeyRotator = UnwindRotator(LastTransform->Rotation, CurrentTransform.Rotation);
 
-			bKeyX &= !FMath::IsNearlyEqual(LastTransform->Rotation.Roll,  KeyRotator.Roll);
-			bKeyY &= !FMath::IsNearlyEqual(LastTransform->Rotation.Pitch, KeyRotator.Pitch);
-			bKeyZ &= !FMath::IsNearlyEqual(LastTransform->Rotation.Yaw,   KeyRotator.Yaw);
+			if (bHasNeutralRotationSpace)
+			{
+				bKeyX &= !FMath::IsNearlyEqual(LastTransform->Rotation.Roll,  KeyRotator.Roll);
+				bKeyY &= !FMath::IsNearlyEqual(LastTransform->Rotation.Pitch, KeyRotator.Pitch);
+				bKeyZ &= !FMath::IsNearlyEqual(LastTransform->Rotation.Yaw,   KeyRotator.Yaw);
+			}
 		}
 
 		if (GetSequencer()->GetKeyGroupMode() == EKeyGroupMode::KeyGroup && ( bKeyX || bKeyY || bKeyZ) )
@@ -916,7 +931,8 @@ void F3DTransformTrackEditor::GetTransformKeys( const TOptional<FTransformData>&
 		}
 
 		// Do we need to unwind re-composed rotations?
-		KeyRotator = UnwindRotator(CurrentTransform.Rotation, RecomposedTransform.Rotation);
+		KeyRotator = (Section->GetBlendType() != EMovieSceneBlendType::Additive && Section->GetBlendType() != EMovieSceneBlendType::AdditiveFromBase) ?
+			UnwindRotator(CurrentTransform.Rotation, RecomposedTransform.Rotation) : RecomposedTransform.Rotation;
 		OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[3].GetChannelIndex(), (double)KeyRotator.Roll, bKeyX));
 		OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[4].GetChannelIndex(), (double)KeyRotator.Pitch, bKeyY));
 		OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[5].GetChannelIndex(), (double)KeyRotator.Yaw, bKeyZ));
@@ -962,54 +978,41 @@ void F3DTransformTrackEditor::GetTransformKeys( const TOptional<FTransformData>&
 
 FTransform F3DTransformTrackEditor::GetTransformOrigin() const
 {
-	FTransform TransformOrigin;
+	return MovieSceneToolHelpers::GetTransformOriginForFocusedSequence(GetSequencer());
+}
 
-	const IMovieScenePlaybackClient*  Client       = GetSequencer()->GetPlaybackClient();
-	const UObject*                    InstanceData = Client ? Client->GetInstanceData() : nullptr;
-	const IMovieSceneTransformOrigin* RawInterface = Cast<const IMovieSceneTransformOrigin>(InstanceData);
-
-	const bool bHasInterface = RawInterface || (InstanceData && InstanceData->GetClass()->ImplementsInterface(UMovieSceneTransformOrigin::StaticClass()));
-	if (bHasInterface)
-	{
-		// Retrieve the current origin
-		TransformOrigin = RawInterface ? RawInterface->GetTransformOrigin() : IMovieSceneTransformOrigin::Execute_BP_GetTransformOrigin(InstanceData);
-	}
-	
-	const TArray<FMovieSceneSequenceID>& Hierarchy = GetSequencer()->GetSubSequenceHierarchy();
+FTransform F3DTransformTrackEditor::GetRootMotionOffset(UObject* AnimatedObject) const
+{
+	FTransform RootMotionOffset;
 
 	const FMovieSceneRootEvaluationTemplateInstance& EvaluationTemplate = GetSequencer()->GetEvaluationTemplate();
 	const UMovieSceneEntitySystemLinker* EntityLinker = EvaluationTemplate.GetEntitySystemLinker();
-	if(!EntityLinker)
+	if (!EntityLinker)
 	{
-		return TransformOrigin;
+		return RootMotionOffset;
 	}
 
-	const UMovieSceneTransformOriginSystem* TransformOriginSystem = EntityLinker->FindSystem<UMovieSceneTransformOriginSystem>();
-
-	if(!TransformOriginSystem)
+	if (const UMovieSceneSkeletalAnimationSystem* SkeletalAnimationSystem = EntityLinker->FindSystem<UMovieSceneSkeletalAnimationSystem>())
 	{
-		return TransformOrigin;
-	}
-	
-	const TSparseArray<FTransform>& TransformOrigins = TransformOriginSystem->GetTransformOriginsByInstanceID();
-	const TMap<FMovieSceneSequenceID, UE::MovieScene::FInstanceHandle> SequenceIDToInstanceHandle = TransformOriginSystem->GetSequenceIDToInstanceHandle();
-
-	// Transform Origins will be pre-multiplied at this step, so only retrieve the entry for the currently focused sub-sequence.
-	if(Hierarchy.Num())
-	{
-		const FMovieSceneSequenceID CurrentSequence = Hierarchy.Last();
-		if(SequenceIDToInstanceHandle.Contains(CurrentSequence))
-		{
-			const UE::MovieScene::FInstanceHandle CurrentHandle = SequenceIDToInstanceHandle[CurrentSequence];
-			if(TransformOrigins.IsValidIndex(CurrentHandle.InstanceID))
-			{
-				// Override the root origin 
-				TransformOrigin = TransformOrigins[CurrentHandle.InstanceID];
-			}
-		}
+		return SkeletalAnimationSystem->GetRootMotionOffset(AnimatedObject);
 	}
 
-	return TransformOrigin;
+	return RootMotionOffset;
+}
+
+void F3DTransformTrackEditor::UpdateRootMotionOffset(UObject* AnimatedObject)
+{
+	const FMovieSceneRootEvaluationTemplateInstance& EvaluationTemplate = GetSequencer()->GetEvaluationTemplate();
+	const UMovieSceneEntitySystemLinker* EntityLinker = EvaluationTemplate.GetEntitySystemLinker();
+	if (!EntityLinker)
+	{
+		return;
+	}
+
+	if (UMovieSceneSkeletalAnimationSystem* SkeletalAnimationSystem = EntityLinker->FindSystem<UMovieSceneSkeletalAnimationSystem>())
+	{
+		SkeletalAnimationSystem->UpdateRootMotionOffset(AnimatedObject);
+	}
 }
 
 void F3DTransformTrackEditor::AddTransformKeysForHandle(TArray<FGuid> ObjectHandles, EMovieSceneTransformChannel ChannelToKey, ESequencerKeyMode KeyMode)
@@ -1074,6 +1077,10 @@ void F3DTransformTrackEditor::AddTransformKeys( UObject* ObjectToKey, const TOpt
 				}
 			}
 		}
+
+		// Update root motion if necessary so it doesn't double-compensate in the case we don't force update the sequencer frame
+		UpdateRootMotionOffset(ObjectToKey);
+
 		return KeyPropertyResult;
 	};
 
@@ -1107,7 +1114,13 @@ FTransformData F3DTransformTrackEditor::RecomposeTransform(const FTransformData&
 	TArray<FMovieSceneEntityID> ImportedEntityIDs;
 	EvaluationTemplate.FindEntitiesFromOwner(Section, GetSequencer()->GetFocusedTemplateID(), ImportedEntityIDs);
 
-	FTransform CurrentTransform = SceneComponent->GetRelativeTransform();
+	FTransform CurrentTransform = FTransform(InTransformData.Rotation, InTransformData.Translation, InTransformData.Scale);
+
+	// Subtract any root motion first (both from the 'CurrentTransform' and the InTransformData)
+	if (!SceneComponent->GetAttachParent() && Section->GetBlendType() == EMovieSceneBlendType::Absolute)
+	{
+		CurrentTransform = GetRootMotionOffset(AnimatedObject).Inverse() * CurrentTransform;
+	}
 
 	if (ImportedEntityIDs.Num())
 	{
@@ -1142,7 +1155,7 @@ FTransformData F3DTransformTrackEditor::RecomposeTransform(const FTransformData&
 			Query.Object   = SceneComponent;
 			Query.bConvertFromSourceEntityIDs = false;  // We already pass the children entity IDs
 
-			FIntermediate3DTransform CurrentValue(InTransformData.Translation, InTransformData.Rotation, InTransformData.Scale);
+			FIntermediate3DTransform CurrentValue(CurrentTransform.GetTranslation(), CurrentTransform.GetRotation().Rotator(), CurrentTransform.GetScale3D());
 
 			TRecompositionResult<FIntermediate3DTransform> TransformData = System->RecomposeBlendOperational(TrackComponents->ComponentTransform, Query, CurrentValue);
 
@@ -1181,16 +1194,21 @@ FTransformData F3DTransformTrackEditor::RecomposeTransform(const FTransformData&
 		CurrentTransform *= GetTransformOrigin().Inverse();
 	}
 
-	FTransformConstraintUtils::UpdateTransformBasedOnConstraint(CurrentTransform, SceneComponent);
+	UE::TransformConstraintUtil::UpdateTransformBasedOnConstraint(CurrentTransform, SceneComponent);
 	
 	return FTransformData(CurrentTransform.GetLocation(), CurrentTransform.GetRotation().Rotator(), CurrentTransform.GetScale3D());
 }
 
-void F3DTransformTrackEditor::ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer)
+FText F3DTransformTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("3DTransformTrackEditor_DisplayName", "3D Transform");
+}
+
+void F3DTransformTrackEditor::ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer, TArray<UE::Sequencer::FAddKeyResult>* OutResults)
 {
 	using namespace UE::Sequencer;
 
-	auto Iterator = [this, InKeyTime, &Operation, &InSequencer](UMovieSceneTrack* Track, TArrayView<const UE::Sequencer::FKeySectionOperation> Operations)
+	auto Iterator = [this, InKeyTime, &Operation, &InSequencer, OutResults](UMovieSceneTrack* Track, TArrayView<const UE::Sequencer::FKeySectionOperation> Operations)
 	{
 		FGuid ObjectBinding = Track->FindObjectBindingGuid();
 		if (ObjectBinding.IsValid())
@@ -1199,19 +1217,18 @@ void F3DTransformTrackEditor::ProcessKeyOperation(FFrameNumber InKeyTime, const 
 			{
 				if (UObject* Object = WeakObject.Get())
 				{
-					this->ProcessKeyOperation(Object, Operations, InSequencer, InKeyTime);
+					this->ProcessKeyOperation(Object, Operations, InSequencer, InKeyTime, OutResults);
 					return;
 				}
 			}
 		}
 
 		// Default behavior
-		FKeyOperation::ApplyOperations(InKeyTime, Operations, ObjectBinding, InSequencer);
+		FKeyOperation::ApplyOperations(InKeyTime, Operations, ObjectBinding, InSequencer, OutResults);
 	};
 
 	Operation.IterateOperations(Iterator);
 }
-
 
 int32 GetPreviousKey(FMovieSceneDoubleChannel& Channel, FFrameNumber Time)
 {
@@ -1503,7 +1520,7 @@ void F3DTransformTrackEditor::OnTransformPropertyChanged(const FPropertyChangedP
 	AnimatablePropertyChanged(FOnKeyProperty::CreateLambda(KeyProperty));
 }
 
-void F3DTransformTrackEditor::ProcessKeyOperation(UObject* ObjectToKey, TArrayView<const UE::Sequencer::FKeySectionOperation> SectionsToKey, ISequencer& InSequencer, FFrameNumber KeyTime)
+void F3DTransformTrackEditor::ProcessKeyOperation(UObject* ObjectToKey, TArrayView<const UE::Sequencer::FKeySectionOperation> SectionsToKey, ISequencer& InSequencer, FFrameNumber KeyTime, TArray<UE::Sequencer::FAddKeyResult>* OutResults)
 {
 	using namespace UE::MovieScene;
 	using namespace UE::Sequencer;
@@ -1553,214 +1570,30 @@ void F3DTransformTrackEditor::ProcessKeyOperation(UObject* ObjectToKey, TArrayVi
 					}
 
 					EMovieSceneKeyInterpolation Interpolation = GetInterpolationMode(Channel, KeyTime, InSequencer.GetKeyInterpolation());
-					AddKeyToChannel(Channel, KeyTime, Value, Interpolation);
+					FKeyHandle KeyHandle = AddKeyToChannel(Channel, KeyTime, Value, Interpolation);
+
+					if (OutResults)
+					{
+						FAddKeyResult Result;
+						Result.KeyArea = KeyArea;
+						Result.KeyHandle = KeyHandle;
+						OutResults->Add(Result);
+					}
 				}
 			}
 			else
 			{
-				KeyArea->AddOrUpdateKey(KeyTime, FGuid(), InSequencer);
-			}
-		}
-	}
-}
+				FKeyHandle KeyHandle = KeyArea->AddOrUpdateKey(KeyTime, FGuid(), InSequencer);
 
-void AddUnwoundKey(FMovieSceneDoubleChannel& Channel, FFrameNumber Time, double Value)
-{
-	int32 Index = Channel.AddLinearKey(Time, Value);
-
-	TArrayView<FMovieSceneDoubleValue> Values = Channel.GetData().GetValues();
-	if (Index >= 1)
-	{
-		const double PreviousValue = Values[Index - 1].Value;
-		double NewValue = Value;
-
-		while (NewValue - PreviousValue > 180.0f)
-		{
-			NewValue -= 360.f;
-		}
-		while (NewValue - PreviousValue < -180.0f)
-		{
-			NewValue += 360.f;
-		}
-
-		Values[Index].Value = NewValue;
-	}
-}
-
-
-void F3DTransformTrackEditor::ImportAnimSequenceTransforms(const FAssetData& Asset, UMovieScene3DTransformTrack* TransformTrack)
-{
-	if (!IsValid(TransformTrack))
-	{
-		return;
-	}
-
-	const TSharedPtr<ISequencer> SequencerPtr = GetSequencer();
-	if (!SequencerPtr.IsValid())
-	{
-		return;
-	}
-
-	FSlateApplication::Get().DismissAllMenus();
-
-	FQualifiedFrameTime CurrentTime = SequencerPtr->GetLocalTime();
-
-	UAnimSequence* AnimSequence = Cast<UAnimSequence>(Asset.GetAsset());
-
-	// find object binding to recover any component transforms we need to incorporate (for characters)
-	FTransform InvComponentTransform;
-	UMovieSceneSequence* MovieSceneSequence = SequencerPtr->GetFocusedMovieSceneSequence();
-	if(MovieSceneSequence)
-	{
-		UMovieScene* MovieScene = MovieSceneSequence->GetMovieScene();
-		if(MovieScene)
-		{
-			FGuid ObjectBinding;
-			if(MovieScene->FindTrackBinding(*TransformTrack, ObjectBinding))
-			{
-				const UClass* ObjectClass = nullptr;
-				if(FMovieSceneSpawnable* Spawnable = MovieScene->FindSpawnable(ObjectBinding))
+				if (OutResults)
 				{
-					ObjectClass = Spawnable->GetObjectTemplate()->GetClass();
-				}
-				else if(FMovieScenePossessable* Possessable = MovieScene->FindPossessable(ObjectBinding))
-				{
-					ObjectClass = Possessable->GetPossessedObjectClass();
-				}
-
-				if(ObjectClass)
-				{
-					const ACharacter* Character = Cast<const ACharacter>(ObjectClass->ClassDefaultObject);
-					if(Character)
-					{
-						const USkeletalMeshComponent* SkeletalMeshComponent = Character->GetMesh();
-						FTransform MeshRelativeTransform = SkeletalMeshComponent->GetRelativeTransform();
-						InvComponentTransform = MeshRelativeTransform.GetRelativeTransform(SkeletalMeshComponent->GetOwner()->GetTransform()).Inverse();
-					}
+					FAddKeyResult Result;
+					Result.KeyArea = KeyArea;
+					Result.KeyHandle = KeyHandle;
+					OutResults->Add(Result);
 				}
 			}
 		}
-	}
-
-	if (AnimSequence && AnimSequence->GetDataModel()->GetNumBoneTracks() > 0)
-	{
-		const FScopedTransaction Transaction( NSLOCTEXT( "Sequencer", "ImportAnimSequenceTransforms", "Import Anim Sequence Transforms" ) );
-
-		TransformTrack->Modify();
-
-		UMovieScene3DTransformSection* Section = Cast<UMovieScene3DTransformSection>(TransformTrack->CreateNewSection());
-
-		Section->SetBlendType(EMovieSceneBlendType::Additive);
-		Section->SetMask(EMovieSceneTransformChannel::Translation | EMovieSceneTransformChannel::Rotation);
-		
-		FFrameRate TickResolution = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
-
-		// We know that there aren't any channel overrides (all 9 channels are double channels) because we're working
-		// on a brand new transform section.
-		TArrayView<FMovieSceneDoubleChannel*> DoubleChannels = Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
-
-		// Set default translation and rotation
-		for (int32 Index = 0; Index < 6; ++Index)
-		{
-			DoubleChannels[Index]->SetDefault(0.f);
-		}
-		// Set default scale
-		for (int32 Index = 6; Index < 9; ++Index)
-		{
-			DoubleChannels[Index]->SetDefault(1.f);
-		}
-
-		TransformTrack->AddSection(*Section);
-
-		if (Section->TryModify())
-		{
-			struct FTempTransformKey
-			{
-				FTransform Transform;
-				FRotator WoundRotation;
-				float Time;
-			};
-
-			float MinTime = FLT_MAX;
-
-			TArray<FTempTransformKey> TempKeys;
-
-			TArray<FName> BoneTrackNames;
-			AnimSequence->GetDataModelInterface()->GetBoneTrackNames(BoneTrackNames);
-
-			TArray<FTransform> BoneTransforms;
-			AnimSequence->GetDataModelInterface()->GetBoneTrackTransforms(BoneTrackNames[0], BoneTransforms);
-
-			for(int32 KeyIndex = 0; KeyIndex < BoneTransforms.Num(); KeyIndex++)
-			{
-				FTempTransformKey TempKey;
-				TempKey.Time = AnimSequence->GetTimeAtFrame(KeyIndex);
-				TempKey.Transform = BoneTransforms[KeyIndex];
-
-				// apply component transform if any
-				TempKey.Transform = InvComponentTransform * TempKey.Transform;
-
-				TempKey.WoundRotation = TempKey.Transform.GetRotation().Rotator();
-
-				TempKeys.Add(TempKey);
-
-				MinTime = FMath::Min(MinTime, TempKey.Time);
-			}
-
-			int32 TransformCount = TempKeys.Num();
-			for(int32 TransformIndex = 0; TransformIndex < TransformCount - 1; TransformIndex++)
-			{
-				FRotator& Rotator = TempKeys[TransformIndex].WoundRotation;
-				FRotator& NextRotator = TempKeys[TransformIndex + 1].WoundRotation;
-
-				FMath::WindRelativeAnglesDegrees(Rotator.Pitch, NextRotator.Pitch);
-				FMath::WindRelativeAnglesDegrees(Rotator.Yaw, NextRotator.Yaw);
-				FMath::WindRelativeAnglesDegrees(Rotator.Roll, NextRotator.Roll);
-			}
-
-			FFrameNumber MinKeyTime = (MinTime * TickResolution).RoundToFrame();
-
-			TRange<FFrameNumber> Range = Section->GetRange();
-			for(const FTempTransformKey& TempKey : TempKeys)
-			{
-				FFrameNumber KeyTime = (TempKey.Time * TickResolution).RoundToFrame();
-
-				KeyTime = CurrentTime.Time.FrameNumber + (KeyTime - MinKeyTime);
-
-				Range = TRange<FFrameNumber>::Hull(Range, TRange<FFrameNumber>(KeyTime));
-
-				const FVector3f Translation = (FVector3f)TempKey.Transform.GetTranslation();
-				const FVector3f Rotation = (FVector3f)TempKey.WoundRotation.Euler();
-				const FVector3f Scale = (FVector3f)TempKey.Transform.GetScale3D();
-
-				TArrayView<FMovieSceneDoubleChannel*> Channels = Section->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
-
-				Channels[0]->AddLinearKey(KeyTime, Translation.X);
-				Channels[1]->AddLinearKey(KeyTime, Translation.Y);
-				Channels[2]->AddLinearKey(KeyTime, Translation.Z);
-
-				AddUnwoundKey(*Channels[3], KeyTime, Rotation.X);
-				AddUnwoundKey(*Channels[4], KeyTime, Rotation.Y);
-				AddUnwoundKey(*Channels[5], KeyTime, Rotation.Z);
-
-				Channels[6]->AddLinearKey(KeyTime, Scale.X);
-				Channels[7]->AddLinearKey(KeyTime, Scale.Y);
-				Channels[8]->AddLinearKey(KeyTime, Scale.Z);
-			}
-
-			Section->SetRange(Range);
-			Section->SetRowIndex(MovieSceneToolHelpers::FindAvailableRowIndex(TransformTrack, Section));
-
-			SequencerPtr->NotifyMovieSceneDataChanged( EMovieSceneDataChangeType::MovieSceneStructureItemAdded );
-		}
-	}
-}
-
-void F3DTransformTrackEditor::ImportAnimSequenceTransformsEnterPressed(const TArray<FAssetData>& Asset, UMovieScene3DTransformTrack* TransformTrack)
-{
-	if (Asset.Num() > 0)
-	{
-		ImportAnimSequenceTransforms(Asset[0].GetAsset(), TransformTrack);
 	}
 }
 
@@ -2005,7 +1838,9 @@ void F3DTransformTrackEditor::HandleConstraintRemoved(IMovieSceneConstrainedSect
 							break;
 						case EConstraintsManagerNotifyType::ManagerUpdated:
 							InSection->OnConstraintsChanged();
-							break;		
+							break;
+						case EConstraintsManagerNotifyType::GraphUpdated:
+							break;
 					}
 				});
 		ConstraintHandlesToClear.Add(InSection->OnConstraintRemovedHandle);
@@ -2095,3 +1930,4 @@ void F3DTransformTrackEditor::ClearOutConstraintDelegates()
 	UTickableTransformConstraint::GetOnConstraintChanged().RemoveAll(this);
 }
 #undef LOCTEXT_NAMESPACE
+

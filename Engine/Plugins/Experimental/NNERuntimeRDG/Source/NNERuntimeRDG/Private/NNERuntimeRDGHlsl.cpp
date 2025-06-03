@@ -3,14 +3,13 @@
 #include "NNERuntimeRDGHlsl.h"
 
 #include "Misc/SecureHash.h"
-#include "NNEAttributeMap.h"
 #include "NNEHlslShadersLog.h"
 #include "NNEModelData.h"
-#include "NNEModelOptimizerInterface.h"
 #include "NNERuntimeRDG.h"
 #include "NNERuntimeRDGHlslHelper.h"
 #include "NNERuntimeRDGModelHlsl.h"
 #ifdef NNE_UTILITIES_AVAILABLE
+#include "NNERuntimeRDGUtilsModelOptimizerInterface.h"
 #include "NNERuntimeRDGUtilsModelOptimizer.h"
 #endif // NNE_UTILITIES_AVAILABLE
 #include "HAL/IConsoleManager.h"
@@ -166,39 +165,12 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 } // namespace UE::NNERuntimeRDG::Private::Hlsl
 
 
-bool UNNERuntimeRDGHlslImpl::IsCurrentPlatformSupported()
-{
-	bool bResult = true;
-
-#ifndef NNE_FORCE_HARDWARE_SUPPORTS_HLSL
-	if(GMaxRHIFeatureLevel < ERHIFeatureLevel::SM5)
-	{
-		UE_LOG(LogNNERuntimeRDGHlsl, Display, TEXT("Minimum feature level required is SM5 for current RHI platform."));
-		bResult = false;
-	}
-
-	if(!GRHISupportsWaveOperations)
-	{
-		UE_LOG(LogNNERuntimeRDGHlsl, Display, TEXT("Current RHI platform doesn't support wave operations."));
-		bResult = false;
-	}
-
-	if(!GRHIGlobals.SupportsNative16BitOps)
-	{
-		UE_LOG(LogNNERuntimeRDGHlsl, Display, TEXT("Current RHI platform doesn't support native 16-bit operations."));
-		bResult = false;
-	}
-#endif
-
-	return bResult;
-}
-
 UNNERuntimeRDGHlslImpl::ECanCreateModelDataStatus UNNERuntimeRDGHlslImpl::CanCreateModelData(const FString& FileType, TConstArrayView64<uint8> FileData, const TMap<FString, TConstArrayView64<uint8>>& AdditionalFileData, const FGuid& FileId, const ITargetPlatform* TargetPlatform) const
 {
 	return Details::CheckCanCreateModelData(/*bShouldLog*/ false , FileType, FileData, AdditionalFileData, FileId, TargetPlatform);
 }
 
-UNNERuntimeRDGHlslImpl::ECanCreateModelRDGStatus UNNERuntimeRDGHlslImpl::CanCreateModelRDG(const TObjectPtr<UNNEModelData> ModelData) const
+UNNERuntimeRDGHlslImplRDG::ECanCreateModelRDGStatus UNNERuntimeRDGHlslImplRDG::CanCreateModelRDG(const TObjectPtr<UNNEModelData> ModelData) const
 {
 	int32 GuidSize = sizeof(GUID);
 	int32 VersionSize = sizeof(Version);
@@ -218,8 +190,6 @@ UNNERuntimeRDGHlslImpl::ECanCreateModelRDGStatus UNNERuntimeRDGHlslImpl::CanCrea
 	bool bResult = FGenericPlatformMemory::Memcmp(&(Data[0]), &(GUID), GuidSize) == 0;
 	bResult &= FGenericPlatformMemory::Memcmp(&(Data[GuidSize]), &(Version), VersionSize) == 0;
 
-	bResult &= IsCurrentPlatformSupported();
-
 	return bResult ? ECanCreateModelRDGStatus::Ok : ECanCreateModelRDGStatus::Fail;
 };
 
@@ -231,25 +201,21 @@ TSharedPtr<UE::NNE::FSharedModelData> UNNERuntimeRDGHlslImpl::CreateModelData(co
 	}
 
 #ifdef NNE_UTILITIES_AVAILABLE
-	TUniquePtr<UE::NNE::Internal::IModelOptimizer> Optimizer = UE::NNERuntimeRDGUtils::Internal::CreateONNXToNNEModelOptimizer();
-	Optimizer->AddValidator(MakeShared<FModelValidatorHlsl>());
+	TUniquePtr<UE::NNERuntimeRDGUtils::Internal::IModelOptimizer> Optimizer = UE::NNERuntimeRDGUtils::Internal::CreateModelOptimizer();
+	Optimizer->AddValidator(MakeShared<UE::NNERuntimeRDG::Private::TModelValidatorRDG<FOperatorHlsl>>());
 
-	FNNEModelRaw InputModel;
-	InputModel.Data = FileData;
-	InputModel.Format = ENNEInferenceFormat::ONNX;
-
-	FNNEModelRaw OutputModel;
-	if (!Optimizer->Optimize(InputModel, OutputModel, {}))
+	TArray<uint8> OutputModel;
+	if (!Optimizer->Optimize(FileData, OutputModel))
 	{
 		return {};
 	}
 
-	TArray64<uint8> Result;
-	FMemoryWriter64 Writer(Result);
+	TArray<uint8> Result;
+	FMemoryWriter Writer(Result);
 	
 	Writer << GUID;
 	Writer << Version;
-	Writer.Serialize(OutputModel.Data.GetData(), OutputModel.Data.Num());
+	Writer.Serialize(OutputModel.GetData(), OutputModel.Num());
 
 	return MakeShared<UE::NNE::FSharedModelData>(MakeSharedBufferFromArray(MoveTemp(Result)), 0);
 #else //NNE_UTILITIES_AVAILABLE
@@ -262,7 +228,7 @@ FString UNNERuntimeRDGHlslImpl::GetModelDataIdentifier(const FString& FileType, 
 	return FileId.ToString(EGuidFormats::Digits) + "-" + UNNERuntimeRDGHlslImpl::GUID.ToString(EGuidFormats::Digits) + "-" + FString::FromInt(UNNERuntimeRDGHlslImpl::Version);
 }
 
-TSharedPtr<UE::NNE::IModelRDG> UNNERuntimeRDGHlslImpl::CreateModelRDG(const TObjectPtr<UNNEModelData> ModelData)
+TSharedPtr<UE::NNE::IModelRDG> UNNERuntimeRDGHlslImplRDG::CreateModelRDG(const TObjectPtr<UNNEModelData> ModelData)
 {
 	if (CanCreateModelRDG(ModelData) != ECanCreateModelRDGStatus::Ok)
 	{

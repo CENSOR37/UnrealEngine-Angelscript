@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MassVisualizationLODProcessor.h"
+#include "MassCommonFragments.h"
 #include "MassRepresentationDebug.h"
 #include "MassExecutionContext.h"
 
@@ -12,9 +13,9 @@ UMassVisualizationLODProcessor::UMassVisualizationLODProcessor()
 	ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::LODCollector);
 }
 
-void UMassVisualizationLODProcessor::ConfigureQueries()
+void UMassVisualizationLODProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	FMassEntityQuery BaseQuery;
+	FMassEntityQuery BaseQuery(EntityManager);
 	BaseQuery.AddTagRequirement<FMassVisualizationLODProcessorTag>(EMassFragmentPresence::All);
 	BaseQuery.AddRequirement<FMassViewerInfoFragment>(EMassFragmentAccess::ReadOnly);
 	BaseQuery.AddRequirement<FMassRepresentationLODFragment>(EMassFragmentAccess::ReadWrite);
@@ -50,7 +51,7 @@ void UMassVisualizationLODProcessor::Execute(FMassEntityManager& EntityManager, 
 {
 	if (bForceOFFLOD)
 	{
-		CloseEntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+		CloseEntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 		{
 			FMassVisualizationLODSharedFragment& LODSharedFragment = Context.GetMutableSharedFragment<FMassVisualizationLODSharedFragment>();
 			TArrayView<FMassRepresentationLODFragment> RepresentationLODList = Context.GetMutableFragmentView<FMassRepresentationLODFragment>();
@@ -82,8 +83,8 @@ void UMassVisualizationLODProcessor::Execute(FMassEntityManager& EntityManager, 
 			TConstArrayView<FMassViewerInfoFragment> ViewerInfoList = Context.GetFragmentView<FMassViewerInfoFragment>();
 			LODSharedFragment.LODCalculator.CalculateLOD(Context, ViewerInfoList, RepresentationLODList);
 		};
-		CloseEntityQuery.ForEachEntityChunk(EntityManager, Context, CalculateLOD);
-		FarEntityQuery.ForEachEntityChunk(EntityManager, Context, CalculateLOD);
+		CloseEntityQuery.ForEachEntityChunk(Context, CalculateLOD);
+		FarEntityQuery.ForEachEntityChunk(Context, CalculateLOD);
 	}
 
 	if (bDoAdjustmentFromCount)
@@ -97,7 +98,7 @@ void UMassVisualizationLODProcessor::Execute(FMassEntityManager& EntityManager, 
 			}
 		});
 
-		CloseEntityAdjustDistanceQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+		CloseEntityAdjustDistanceQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 		{
 			FMassVisualizationLODSharedFragment& LODSharedFragment = Context.GetMutableSharedFragment<FMassVisualizationLODSharedFragment>();
 			TConstArrayView<FMassViewerInfoFragment> ViewerInfoList = Context.GetFragmentView<FMassViewerInfoFragment>();
@@ -113,7 +114,7 @@ void UMassVisualizationLODProcessor::Execute(FMassEntityManager& EntityManager, 
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(DebugDisplayLOD)
 		UWorld* World = EntityManager.GetWorld();
-		DebugEntityQuery.ForEachEntityChunk(EntityManager, Context, [World](FMassExecutionContext& Context)
+		DebugEntityQuery.ForEachEntityChunk(Context, [World](FMassExecutionContext& Context)
 		{
 			FMassVisualizationLODSharedFragment& LODSharedFragment = Context.GetMutableSharedFragment<FMassVisualizationLODSharedFragment>();
 			TConstArrayView<FMassRepresentationLODFragment> RepresentationLODList = Context.GetFragmentView<FMassRepresentationLODFragment>();
@@ -125,7 +126,7 @@ void UMassVisualizationLODProcessor::Execute(FMassEntityManager& EntityManager, 
 	if (UE::Mass::Representation::Debug::DebugRepresentationLOD >= 2)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(VisLogLOD)
-		DebugEntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+		DebugEntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 		{
 			FMassVisualizationLODSharedFragment& LODSharedFragment = Context.GetMutableSharedFragment<FMassVisualizationLODSharedFragment>();
 			TConstArrayView<FMassRepresentationLODFragment> RepresentationLODList = Context.GetFragmentView<FMassRepresentationLODFragment>();

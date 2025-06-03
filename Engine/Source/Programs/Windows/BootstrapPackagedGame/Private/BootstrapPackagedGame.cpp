@@ -4,6 +4,8 @@
 
 #define IDI_EXEC_FILE 201
 #define IDI_EXEC_ARGS 202
+#define IDI_EXEC_FILE_ARM64 203
+#define IDI_EXEC_FILE_ARM64EC 204
 
 struct VersionInfo
 {
@@ -14,8 +16,8 @@ struct VersionInfo
 };
 
 // This minimum should match the version installed by
-// Engine/Source/Programs/PrereqInstaller/Resources/VCRedist/VC_redist.x64.exe
-static const VersionInfo MinRedistVersion = { 14, 40, 33810, 0 };
+// Engine/Extras/Redist/en-us/vc_redist.x64.exe
+static const VersionInfo MinRedistVersion = { 14, 42, 34438, 0 };
 
 bool IsVersionValid(const VersionInfo& Version, const VersionInfo& MinVersion)
 {
@@ -164,10 +166,32 @@ bool HasAppxPackagedVCRuntime()
 	return bHasVCLibs;
 }
 
+bool IsARM64HostPlatform()
+{
+	// try to find the IsWow64Process2 function
+	HMODULE hModule = GetModuleHandleW(TEXT("kernel32.dll"));
+	typedef BOOL( WINAPI *IsWow64Process2Proc)(HANDLE, USHORT*, USHORT*);
+	IsWow64Process2Proc fnIsWow64Process2 = hModule ? (IsWow64Process2Proc)GetProcAddress(hModule, "IsWow64Process2") : nullptr;
+
+	// query the native machine
+	if (fnIsWow64Process2 != nullptr)
+	{
+		USHORT ProcessMachine, NativeMachine;
+		if (fnIsWow64Process2( GetCurrentProcess(), &ProcessMachine, &NativeMachine))
+		{
+			return (NativeMachine == IMAGE_FILE_MACHINE_ARM64);
+		}
+	}
+
+	return false;
+}
+
 
 
 int InstallMissingPrerequisites(const WCHAR* BaseDirectory, const WCHAR* ExecDirectory)
 {
+	bool bIsARM64HostPlatform = IsARM64HostPlatform();
+
 	// Look for missing prerequisites
 	WCHAR MissingPrerequisites[1024] = { 0, };
 
@@ -178,7 +202,8 @@ int InstallMissingPrerequisites(const WCHAR* BaseDirectory, const WCHAR* ExecDir
 		bool bInstallVCRedist = true;
 
 		// Check the file version of bundled redist dlls
-		if (IsDllValid(ExecDirectory, L"msvcp140_2.dll", MinRedistVersion) &&
+		if (ExecDirectory != nullptr &&
+			IsDllValid(ExecDirectory, L"msvcp140_2.dll", MinRedistVersion) &&
 			IsDllValid(ExecDirectory, L"vcruntime140_1.dll", MinRedistVersion))
 		{
 			bInstallVCRedist = false;
@@ -194,7 +219,10 @@ int InstallMissingPrerequisites(const WCHAR* BaseDirectory, const WCHAR* ExecDir
 		if (bInstallVCRedist)
 		{
 			HKEY Hkey;
-			LSTATUS KeyOpenStatus = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64", 0, KEY_READ, &Hkey);
+			LSTATUS KeyOpenStatus = bIsARM64HostPlatform
+				? RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\arm64", 0, KEY_READ, &Hkey)
+				: RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64", 0, KEY_READ, &Hkey);
+			;
 
 			if (KeyOpenStatus == ERROR_SUCCESS)
 			{
@@ -238,7 +266,15 @@ int InstallMissingPrerequisites(const WCHAR* BaseDirectory, const WCHAR* ExecDir
 			}
 			if (bInstallVCRedist)
 			{
-				wcscat_s(MissingPrerequisites, TEXT("Microsoft Visual C++ Runtime\n"));
+				wcscat_s(MissingPrerequisites, TEXT("Microsoft Visual C++ 2015-2022 Redistributable "));
+				if (bIsARM64HostPlatform)
+				{
+					wcscat_s(MissingPrerequisites, TEXT("(arm64)\n"));
+				}
+				else
+				{
+					wcscat_s(MissingPrerequisites, TEXT("(x64)\n"));
+				}
 			}
 		}
 	}
@@ -252,7 +288,14 @@ int InstallMissingPrerequisites(const WCHAR* BaseDirectory, const WCHAR* ExecDir
 
 		// If we don't have the installer, just notify the user and quit
 		WCHAR PrereqInstaller[MAX_PATH];
-		PathCombine(PrereqInstaller, BaseDirectory, L"Engine\\Extras\\Redist\\en-us\\UEPrereqSetup_x64.exe");
+		if (bIsARM64HostPlatform)
+		{
+			PathCombine(PrereqInstaller, BaseDirectory, L"Engine\\Extras\\Redist\\en-us\\vc_redist.arm64.exe");
+		}
+		else
+		{
+			PathCombine(PrereqInstaller, BaseDirectory, L"Engine\\Extras\\Redist\\en-us\\vc_redist.x64.exe");
+		}
 		if(GetFileAttributes(PrereqInstaller) == INVALID_FILE_ATTRIBUTES)
 		{
 			MessageBox(NULL, MissingPrerequisitesMsg, NULL, MB_OK);
@@ -266,6 +309,9 @@ int InstallMissingPrerequisites(const WCHAR* BaseDirectory, const WCHAR* ExecDir
 			return 9002;
 		}
 
+		WCHAR PrereqParameters[1024] = { 0, };
+		wcscat_s(PrereqParameters, L"/passive /norestart");
+
 		// Start the installer
 		SHELLEXECUTEINFO ShellExecuteInfo;
 		ZeroMemory(&ShellExecuteInfo, sizeof(ShellExecuteInfo));
@@ -273,6 +319,7 @@ int InstallMissingPrerequisites(const WCHAR* BaseDirectory, const WCHAR* ExecDir
 		ShellExecuteInfo.fMask = SEE_MASK_NOCLOSEPROCESS;
 		ShellExecuteInfo.nShow = SW_SHOWNORMAL;
 		ShellExecuteInfo.lpFile = PrereqInstaller;
+		ShellExecuteInfo.lpParameters = PrereqParameters;
 		if(!ShellExecuteExW(&ShellExecuteInfo))
 		{
 			return 9003;
@@ -283,7 +330,8 @@ int InstallMissingPrerequisites(const WCHAR* BaseDirectory, const WCHAR* ExecDir
 		WaitForSingleObject(ShellExecuteInfo.hProcess, INFINITE);
 		GetExitCodeProcess(ShellExecuteInfo.hProcess, &ExitCode);
 		CloseHandle(ShellExecuteInfo.hProcess);
-		if(ExitCode != 0)
+		// 1638: Newer version already installed
+		if(ExitCode != 0 && ExitCode != 1638)
 		{
 			return 9004;
 		}
@@ -321,6 +369,41 @@ int SpawnTarget(WCHAR* CmdLine)
 	return (int)ExitCode;
 }
 
+WCHAR* FindBestExecFile(HINSTANCE hInstance, const WCHAR* BaseDirectory)
+{
+	bool bIsARM64HostPlatform = IsARM64HostPlatform();
+	if (bIsARM64HostPlatform)
+	{
+		WCHAR ExePath[MAX_PATH];
+
+		WCHAR* ExecFileARM64 = ReadResourceString(hInstance, MAKEINTRESOURCE(IDI_EXEC_FILE_ARM64));
+		if (ExecFileARM64 != nullptr)
+		{
+			wsprintf(ExePath, L"%s\\%s", BaseDirectory, ExecFileARM64);
+			if(GetFileAttributes(ExecFileARM64) != INVALID_FILE_ATTRIBUTES)
+			{
+				return ExecFileARM64;
+			}
+
+			delete[] ExecFileARM64;
+		}
+
+		WCHAR* ExecFileARM64EC = ReadResourceString(hInstance, MAKEINTRESOURCE(IDI_EXEC_FILE_ARM64EC));
+		if (ExecFileARM64EC != nullptr)
+		{
+			wsprintf(ExePath, L"%s\\%s", BaseDirectory, ExecFileARM64EC);
+			if(GetFileAttributes(ExecFileARM64EC) != INVALID_FILE_ATTRIBUTES)
+			{
+				return ExecFileARM64EC;
+			}
+
+			delete[] ExecFileARM64EC;
+		}
+	}
+
+	return ReadResourceString(hInstance, MAKEINTRESOURCE(IDI_EXEC_FILE));
+}
+
 int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPWSTR CmdLine, _In_ int ShowCmd)
 {
 	(void)hPrevInstance;
@@ -336,7 +419,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
 	PathRemoveFileSpec(BaseDirectory);
 
 	// Get the executable to run
-	WCHAR* ExecFile = ReadResourceString(hInstance, MAKEINTRESOURCE(IDI_EXEC_FILE));
+	WCHAR* ExecFile = FindBestExecFile(hInstance, BaseDirectory);
 	if(ExecFile == NULL)
 	{
 		MessageBoxW(NULL, L"This program is used for packaged games and is not meant to be run directly.", NULL, MB_OK);

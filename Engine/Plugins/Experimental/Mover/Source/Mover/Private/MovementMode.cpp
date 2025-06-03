@@ -1,102 +1,87 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MovementMode.h"
+#include "MovementModeTransition.h"
 #include "MoverComponent.h"
+#include "MoverLog.h"
 #include "Engine/BlueprintGeneratedClass.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
 #endif
 
-
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovementMode)
 
 #define LOCTEXT_NAMESPACE "Mover"
 
-UBaseMovementMode::UBaseMovementMode(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+UWorld* UBaseMovementMode::GetWorld() const
 {
-
-}
-
-void UBaseMovementMode::DoRegister(const FName ModeName)
-{
-	auto IsImplementedInBlueprint = [](const UFunction* Func) -> bool
+#if WITH_EDITOR
+	// In the editor, GetWorld() is called on the CDO as part of checking ImplementsGetWorld(). Only the CDO can exist without being outer'd to a MoverComponent.
+	if (IsTemplate())
 	{
-		return Func && ensure(Func->GetOuter())
-			&& Func->GetOuter()->IsA(UBlueprintGeneratedClass::StaticClass());
-	};
-
-	static FName SimTickFuncName = FName(TEXT("K2_OnSimulationTick"));
-	UFunction* SimulationTickFunction = GetClass()->FindFunctionByName(SimTickFuncName);
-	bHasBlueprintSimulationTick = IsImplementedInBlueprint(SimulationTickFunction);
-
-	static FName GenMoveFuncName = FName(TEXT("K2_OnGenerateMove"));
-	UFunction* GenMoveFunction = GetClass()->FindFunctionByName(GenMoveFuncName);
-	bHasBlueprintGenerateMove = IsImplementedInBlueprint(GenMoveFunction);
-
-	OnRegistered(ModeName);
-}
-
-void UBaseMovementMode::DoUnregister()
-{
-	OnUnregistered();
+		return nullptr;
+	}
+#endif
+	return GetOuterUMoverComponent()->GetWorld();
 }
 
 
-void UBaseMovementMode::DoGenerateMove(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
+void UBaseMovementMode::OnRegistered(const FName ModeName)
 {
-	if (bHasBlueprintGenerateMove)
+	for (TObjectPtr<UBaseMovementModeTransition>& Transition : Transitions)
 	{
-		OutProposedMove = K2_OnGenerateMove(StartState, TimeStep);
+		if (Transition)
+		{
+			Transition->OnRegistered();
+		}
+		else
+		{
+			UE_LOG(LogMover, Error, TEXT("Invalid or missing transition object on mode of type %s of component %s for actor %s"), *GetPathNameSafe(this), *GetNameSafe(GetOuter()), *GetNameSafe(GetOutermost()));
+		}
 	}
-	else
-	{
-		OnGenerateMove(StartState, TimeStep, OutProposedMove);
-	}
+	
+	K2_OnRegistered(ModeName);
 }
 
-
-void UBaseMovementMode::DoSimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
+void UBaseMovementMode::OnUnregistered()
 {
-	if (bHasBlueprintSimulationTick)
+	for (TObjectPtr<UBaseMovementModeTransition>& Transition : Transitions)
 	{
-		OutputState = K2_OnSimulationTick(Params);
+		if (Transition)
+		{
+			Transition->OnUnregistered();
+		}
+		else
+		{
+			UE_LOG(LogMover, Error, TEXT("Invalid or missing transition object on mode of type %s of component %s for actor %s"), *GetPathNameSafe(this), *GetNameSafe(GetOuter()), *GetNameSafe(GetOutermost()));
+		}
 	}
-	else
-	{
-		OnSimulationTick(Params, OutputState);
-	}
+
+	K2_OnUnregistered();
 }
 
-void UBaseMovementMode::DoActivate()
+void UBaseMovementMode::Activate()
 {
-	if (bHasBlueprintOnActivate)
-	{
-		K2_OnActivate();
-	}
-	else
-	{
-		OnActivate();
-	}
+	K2_OnActivated();
 }
 
-void UBaseMovementMode::DoDeactivate()
+void UBaseMovementMode::Deactivate()
 {
-	if (bHasBlueprintOnDeactivate)
-	{
-		K2_OnDeactivate();
-	}
-	else
-	{
-		OnDeactivate();
-	}
+	K2_OnDeactivated();
 }
 
-
-UMoverComponent* UBaseMovementMode::GetMoverComponent() const
+void UBaseMovementMode::GenerateMove_Implementation(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
 {
-	return CastChecked<UMoverComponent>(GetOuter());
+}
+
+void UBaseMovementMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
+{
+}
+
+UMoverComponent* UBaseMovementMode::K2_GetMoverComponent() const
+{
+	return GetOuterUMoverComponent();
 }
 
 #if WITH_EDITOR
@@ -133,27 +118,14 @@ bool UBaseMovementMode::HasGameplayTag(FGameplayTag TagToFind, bool bExactMatch)
 	return GameplayTags.HasTag(TagToFind);
 }
 
-void UBaseMovementMode::OnRegistered(const FName ModeName)
+const FName UNullMovementMode::NullModeName(TEXT("Null"));
+
+UNullMovementMode::UNullMovementMode(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
 {
 }
 
-void UBaseMovementMode::OnUnregistered()
-{
-}
-
-void UBaseMovementMode::OnGenerateMove(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
-{
-}
-
-void UBaseMovementMode::OnSimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
-{
-}
-
-void UBaseMovementMode::OnActivate()
-{
-}
-
-void UBaseMovementMode::OnDeactivate()
+void UNullMovementMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
 }
 

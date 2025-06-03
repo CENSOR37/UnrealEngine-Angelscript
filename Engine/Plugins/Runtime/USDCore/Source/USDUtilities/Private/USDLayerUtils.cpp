@@ -4,7 +4,6 @@
 
 #include "UnrealUSDWrapper.h"
 #include "USDErrorUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDTypesConversion.h"
 
@@ -15,6 +14,7 @@
 #include "UsdWrappers/UsdStage.h"
 
 #include "Framework/Application/SlateApplication.h"
+#include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 
 #if WITH_EDITOR
@@ -33,6 +33,7 @@
 #include "pxr/usd/usd/modelAPI.h"
 #include "pxr/usd/usd/primCompositionQuery.h"
 #include "pxr/usd/usd/stage.h"
+#include "pxr/usd/usd/zipFile.h"
 #include "pxr/usd/usdGeom/xform.h"
 #include "pxr/usd/usdUtils/flattenLayerStack.h"
 #include "USDIncludesEnd.h"
@@ -79,19 +80,14 @@ FText UsdUtils::ToText(ECanInsertSublayerResult Result)
 		default:
 		case ECanInsertSublayerResult::Success:
 			return FText::GetEmpty();
-			break;
 		case ECanInsertSublayerResult::ErrorSubLayerNotFound:
 			return LOCTEXT("CanAddSubLayerNotFound", "SubLayer not found!");
-			break;
 		case ECanInsertSublayerResult::ErrorSubLayerInvalid:
 			return LOCTEXT("CanAddSubLayerInvalid", "SubLayer is invalid!");
-			break;
 		case ECanInsertSublayerResult::ErrorSubLayerIsParentLayer:
 			return LOCTEXT("CanAddSubLayerIsParent", "SubLayer is the same as the parent layer!");
-			break;
 		case ECanInsertSublayerResult::ErrorCycleDetected:
 			return LOCTEXT("CanAddSubLayerCycle", "Cycles detected!");
-			break;
 	}
 }
 
@@ -167,7 +163,9 @@ bool UsdUtils::InsertSubLayer(
 	FString ParentLayerPath = UsdToUnreal::ConvertString(ParentLayer->GetRealPath());
 	if (FPaths::GetCleanFilename(ParentLayerPath) == RelativeSubLayerPath)
 	{
-		UE_LOG(LogUsd, Warning, TEXT("Tried to add layer '%s' as a sublayer of itself!"), *ParentLayerPath);
+		USD_LOG_USERWARNING(
+			FText::Format(LOCTEXT("SelfSublayer", "Tried to add layer '{0}' as a sublayer of itself!"), FText::FromString(ParentLayerPath))
+		);
 		return false;
 	}
 
@@ -225,7 +223,7 @@ TOptional<FString> UsdUtils::BrowseUsdFile(EBrowseFileMode Mode)
 
 	if (SupportedExtensions.Num() == 0)
 	{
-		UE_LOG(LogUsd, Error, TEXT("No file extensions supported by the USD SDK!"));
+		USD_LOG_ERROR(TEXT("No file extensions supported by the USD SDK!"));
 		return {};
 	}
 
@@ -323,6 +321,123 @@ FString UsdUtils::MakePathRelativeToProjectDir(const FString& Path)
 	return PathConverted;
 }
 
+bool UsdUtils::SplitUSDZAssetPath(const FString& InFilePathIntoUSDZArchive, FString& OutUSDZFilePath, FString& OutInnerAssetPath)
+{
+	// We need at least an opening and closing bracket
+	if (InFilePathIntoUSDZArchive.Len() < 3)
+	{
+		return false;
+	}
+
+	const int32 OpenBracketPos = InFilePathIntoUSDZArchive.Find(TEXT("["), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+	const int32 CloseBracketPos = InFilePathIntoUSDZArchive.Find(TEXT("]"), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+	if (OpenBracketPos != INDEX_NONE &&								 //
+		CloseBracketPos == InFilePathIntoUSDZArchive.Len() - 1 &&	 //
+		CloseBracketPos > OpenBracketPos - 1)
+	{
+		// Should be like "C:/MyFiles/scene.usdz"
+		OutUSDZFilePath = InFilePathIntoUSDZArchive.Left(OpenBracketPos);
+
+		// Should be like "0/texture.png"
+		OutInnerAssetPath = InFilePathIntoUSDZArchive.Mid(OpenBracketPos + 1, CloseBracketPos - OpenBracketPos - 1);
+
+		return true;
+	}
+
+	return false;
+}
+
+bool UsdUtils::DecompressUSDZFile(const FString& InUSDZFilePath, const FString& InOutputDir, FString* OutDecompressedRootLayer)
+{
+	if (!IFileManager::Get().FileExists(*InUSDZFilePath))
+	{
+		return false;
+	}
+
+	// Ensure directory exists
+	const bool bTree = true;
+	if (!IFileManager::Get().MakeDirectory(*InOutputDir, bTree))
+	{
+		return false;
+	}
+
+	FScopedUsdAllocs Allocs;
+
+	bool bTraversedFirstFile = false;
+
+	pxr::UsdZipFile File = pxr::UsdZipFile::Open(UnrealToUsd::ConvertString(*InUSDZFilePath).Get());
+	for (pxr::UsdZipFile::Iterator Iter = File.begin(), End = File.end(); Iter != End; ++Iter)
+	{
+		const pxr::UsdZipFile::FileInfo Info = Iter.GetFileInfo();
+		const std::string InnerFilePath = *Iter;
+		const FString UEInnerFilePath = UsdToUnreal::ConvertString(InnerFilePath);
+		const char* FileStart = Iter.GetFile();
+		const std::size_t InnerFileSizeBytes = Info.size;
+		const FString TargetFilePath = FPaths::Combine(InOutputDir, UEInnerFilePath);
+
+		// According to USDZ spec (https://openusd.org/release/spec_usdz.html),
+		// the very first file in the archive should be a native USD file, which will be the root layer.
+		if (!bTraversedFirstFile && OutDecompressedRootLayer != nullptr)
+		{
+			bTraversedFirstFile = true;
+
+			const bool bIncludeDot = false;
+			FString Extension = FPaths::GetExtension(UEInnerFilePath, bIncludeDot).ToLower();
+			if (Extension.StartsWith(TEXT("usd")))
+			{
+				*OutDecompressedRootLayer = TargetFilePath;
+			}
+			else
+			{
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT("FailedToDecompress", "Failed to decompress {0}: First file '{1}' should always be an USD file!"),
+					FText::FromString(InUSDZFilePath),
+					FText::FromString(UEInnerFilePath)
+				));
+				return false;
+			}
+		}
+
+		// Check for these, but it's very unlikely they differ from these values as USD never uses
+		// compression/encryption, and Usd_UsdzResolver::OpenAsset also just errors out if it runs into these
+		if (Info.compressionMethod != 0)
+		{
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT("FailedToDecompressInternal", "Cannot open {0} in {1}: Compressed files are not supported!"),
+				FText::FromString(UEInnerFilePath),
+				FText::FromString(InUSDZFilePath)
+			));
+			continue;
+		}
+		if (Info.encrypted)
+		{
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT("FailToDecrypt", "Cannot open {0} in {1}: Encrypted files are not supported!"),
+				FText::FromString(UEInnerFilePath),
+				FText::FromString(InUSDZFilePath)
+			));
+			continue;
+		}
+
+		// Create any nested folder (usually a folder named "0")
+		if (!IFileManager::Get().MakeDirectory(*FPaths::GetPath(TargetFilePath), bTree))
+		{
+			continue;
+		}
+
+		TUniquePtr<FArchive> Ar{IFileManager::Get().CreateFileWriter(*TargetFilePath)};
+		if (!Ar)
+		{
+			continue;
+		}
+
+		Ar->Serialize((void*)FileStart, InnerFileSizeBytes);
+		Ar->Close();
+	}
+
+	return true;
+}
+
 TUsdStore<pxr::SdfLayerRefPtr> UsdUtils::CreateNewLayer(
 	TUsdStore<pxr::UsdStageRefPtr> UsdStage,
 	const TUsdStore<pxr::SdfLayerRefPtr>& ParentLayer,
@@ -343,7 +458,7 @@ TUsdStore<pxr::SdfLayerRefPtr> UsdUtils::CreateNewLayer(
 	// New layer needs to be created and in the stage layer stack before we can edit it
 	UsdUtils::InsertSubLayer(ParentLayer.Get(), LayerFilePath);
 
-	UsdUtils::StartMonitoringErrors();
+	FScopedUsdMessageLog ScopedLog;
 	pxr::UsdEditContext UsdEditContext(UsdStage.Get(), LayerRef);
 
 	// Create default prim
@@ -358,9 +473,7 @@ TUsdStore<pxr::SdfLayerRefPtr> UsdUtils::CreateNewLayer(
 		LayerRef->SetDefaultPrim(DefaultPrim.GetPrim().GetName());
 	}
 
-	bool bHadErrors = UsdUtils::ShowErrorsAndStopMonitoring();
-
-	if (bHadErrors)
+	if (FUsdLogManager::HasAccumulatedErrors())
 	{
 		return {};
 	}
@@ -603,7 +716,7 @@ void UsdUtils::AddTimeCodeRangeToLayer(const pxr::SdfLayerRefPtr& Layer, double 
 
 	if (!Layer)
 	{
-		FUsdLogManager::LogMessage(EMessageSeverity::Warning, LOCTEXT("AddTimeCode_InvalidLayer", "Trying to set timecodes on an invalid layer."));
+		USD_LOG_USERWARNING(LOCTEXT("AddTimeCode_InvalidLayer", "Trying to set timecodes on an invalid layer."));
 		return;
 	}
 

@@ -36,6 +36,8 @@ FAllocatedVirtualTexture::FAllocatedVirtualTexture(
 	FMemory::Memzero(TextureLayers);
 	FMemory::Memzero(FallbackColorPerTextureLayer);
 
+	bool bContinuousUpdate = false;
+
 	for (uint32 LayerIndex = 0u; LayerIndex < Description.NumTextureLayers; ++LayerIndex)
 	{
 		FVirtualTextureProducer const* Producer = InProducers[LayerIndex];
@@ -50,6 +52,7 @@ FAllocatedVirtualTexture::FAllocatedVirtualTexture(
 			{
 				ProducerPhysicalGroupIndex = Producer->GetPhysicalGroupIndexForTextureLayer(ProducerLayerIndex);
 				PhysicalSpace = Producer->GetPhysicalSpaceForPhysicalGroup(ProducerPhysicalGroupIndex);
+				bContinuousUpdate |= Producer->GetDescription().bContinuousUpdate;
 			}
 			const uint32 UniquePhysicalSpaceIndex = AddUniquePhysicalSpace(RHICmdList, PhysicalSpace, UniqueProducerIndex, ProducerPhysicalGroupIndex);
 			UniquePageTableLayers[UniquePhysicalSpaceIndex].ProducerTextureLayerMask |= 1 << ProducerLayerIndex;
@@ -101,6 +104,7 @@ FAllocatedVirtualTexture::FAllocatedVirtualTexture(
 	SpaceDesc.TileSize = InDesc.TileSize;
 	SpaceDesc.TileBorderSize = InDesc.TileBorderSize;
 	SpaceDesc.bPrivateSpace = InDesc.bPrivateSpace;
+	SpaceDesc.bContinuousUpdate = bContinuousUpdate;
 	SpaceDesc.MaxSpaceSize = InDesc.MaxSpaceSize > 0 ? InDesc.MaxSpaceSize : SpaceDesc.MaxSpaceSize;
 	SpaceDesc.IndirectionTextureSize = InDesc.IndirectionTextureSize;
 	SpaceDesc.PageTableFormat = bSupport16BitPageTable ? EVTPageTableFormat::UInt16 : EVTPageTableFormat::UInt32;
@@ -438,8 +442,14 @@ FRHITexture* FAllocatedVirtualTexture::GetPhysicalTexture(uint32 InLayerIndex) c
 {
 	if (InLayerIndex < Description.NumTextureLayers)
 	{
-		const FVirtualTexturePhysicalSpace* PhysicalSpace = UniquePageTableLayers[TextureLayers[InLayerIndex].UniquePageTableLayerIndex].PhysicalSpace;
-		return PhysicalSpace ? PhysicalSpace->GetPhysicalTexture(TextureLayers[InLayerIndex].PhysicalTextureIndex) : nullptr;
+		if (const FVirtualTexturePhysicalSpace* PhysicalSpace = UniquePageTableLayers[TextureLayers[InLayerIndex].UniquePageTableLayerIndex].PhysicalSpace)
+		{
+			TRefCountPtr<IPooledRenderTarget> PooledRenderTarget = PhysicalSpace->GetPhysicalTexture(TextureLayers[InLayerIndex].PhysicalTextureIndex);
+			if (PooledRenderTarget.IsValid())
+			{
+				return PooledRenderTarget->GetRHI();
+			}
+		}
 	}
 	return nullptr;
 }
@@ -452,6 +462,15 @@ FRHIShaderResourceView* FAllocatedVirtualTexture::GetPhysicalTextureSRV(uint32 I
 		return PhysicalSpace ? PhysicalSpace->GetPhysicalTextureSRV(TextureLayers[InLayerIndex].PhysicalTextureIndex, bSRGB) : nullptr;
 	}
 	return nullptr;
+}
+
+uint32 FAllocatedVirtualTexture::GetResidencyMipMapBiasGroup() const
+{
+	// For correctness we should fill a 4 bit mask of groups from all layers.
+	// But that approach also requires extra shader maths to accumulate the max bias from all 4 groups in the mask.
+	// So for now we are just take the group from layer 0 and pass it up directly.
+	FVirtualTexturePhysicalSpace* PhysicalSpace = GetPhysicalSpaceForPageTableLayer(0);
+	return PhysicalSpace != nullptr ? PhysicalSpace->GetDescriptionExt().ResidencyMipMapBiasGroup : 0;
 }
 
 static inline uint32 BitcastFloatToUInt32(float v)
@@ -473,6 +492,7 @@ void FAllocatedVirtualTexture::GetPackedPageTableUniform(FUintVector4* OutUnifor
 	const uint32 WidthInPages = GetWidthInTiles();
 	const uint32 HeightInPages = GetHeightInTiles();
 	const uint32 vPageTableMipBias = FMath::FloorLog2(vPageSize);
+	const uint32 MipBiasGroup = GetResidencyMipMapBiasGroup();
 	const uint32 AdaptiveLevelBias = Description.AdaptiveLevelBias;
 
 	// Here MaxAnisotropy only controls the VT mip level selection
@@ -484,6 +504,7 @@ void FAllocatedVirtualTexture::GetPackedPageTableUniform(FUintVector4* OutUnifor
 	checkSlow(vPageX < 4096u);
 	checkSlow(vPageY < 4096u);
 	checkSlow(vPageTableMipBias < 16u);
+	checkSlow(MipBiasGroup < 4u);
 	checkSlow(MaxLevel < 16u);
 	checkSlow(AdaptiveLevelBias < 16u);
 	checkSlow(SpaceID < 16u);
@@ -495,7 +516,7 @@ void FAllocatedVirtualTexture::GetPackedPageTableUniform(FUintVector4* OutUnifor
 	OutUniform[0].W = BitcastFloatToUInt32((float)HeightInPages);
 
 	OutUniform[1].X = BitcastFloatToUInt32((float)MaxAnisotropyLog2);
-	OutUniform[1].Y = vPageX | (vPageY << 12) | (vPageTableMipBias << 24);
+	OutUniform[1].Y = vPageX | (vPageY << 12) | (vPageTableMipBias << 24) | (MipBiasGroup << 28);
 	OutUniform[1].Z = MaxLevel | (AdaptiveLevelBias << 4);
 	OutUniform[1].W = (SpaceID << 28);
 }

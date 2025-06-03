@@ -14,6 +14,7 @@
 
 namespace Verse
 {
+enum class EValueStringFormat;
 
 struct VRational : VHeapValue
 {
@@ -23,22 +24,23 @@ struct VRational : VHeapValue
 	TWriteBarrier<VInt> Numerator;
 	TWriteBarrier<VInt> Denominator;
 
-	static VRational& Add(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
-	static VRational& Sub(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
-	static VRational& Mul(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
-	static VRational& Div(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
-	static VRational& Neg(FAllocationContext Context, VRational& N);
-	static bool Eq(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
-	static bool Gt(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
-	static bool Lt(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
-	static bool Gte(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
-	static bool Lte(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
+	COREUOBJECT_API static VRational& Add(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
+	COREUOBJECT_API static VRational& Sub(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
+	COREUOBJECT_API static VRational& Mul(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
+	COREUOBJECT_API static VRational& Div(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
+	COREUOBJECT_API static VRational& Neg(FAllocationContext Context, VRational& N);
+	COREUOBJECT_API static bool Eq(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
+	COREUOBJECT_API static bool Eq(FAllocationContext Context, VRational& Lhs, VInt Rhs);
+	COREUOBJECT_API static bool Gt(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
+	COREUOBJECT_API static bool Lt(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
+	COREUOBJECT_API static bool Gte(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
+	COREUOBJECT_API static bool Lte(FAllocationContext Context, VRational& Lhs, VRational& Rhs);
 
-	VInt Floor(FAllocationContext Context) const;
-	VInt Ceil(FAllocationContext Context) const;
+	COREUOBJECT_API VInt Floor(FAllocationContext Context) const;
+	COREUOBJECT_API VInt Ceil(FAllocationContext Context) const;
 
-	void Reduce(FAllocationContext Context);
-	void NormalizeSigns(FAllocationContext Context);
+	COREUOBJECT_API void Reduce(FAllocationContext Context);
+	COREUOBJECT_API void NormalizeSigns(FAllocationContext Context);
 	bool IsZero() const { return Numerator.Get().IsZero(); }
 	bool IsReduced() const { return bIsReduced; }
 
@@ -47,13 +49,14 @@ struct VRational : VHeapValue
 		return *new (Context.AllocateFastCell(sizeof(VRational))) VRational(Context, InNumerator, InDenominator);
 	}
 
-	COREUOBJECT_API bool EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
+	COREUOBJECT_API ECompares EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
 
 	COREUOBJECT_API uint32 GetTypeHashImpl();
 
-	COREUOBJECT_API void ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter);
+	COREUOBJECT_API void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
 
-	static void SerializeImpl(VRational*& This, FAllocationContext Context, FAbstractVisitor& Visitor);
+	static void SerializeLayout(FAllocationContext Context, VRational*& This, FStructuredArchiveVisitor& Visitor);
+	COREUOBJECT_API void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
 
 private:
 	VRational(FAllocationContext Context, VInt InNumerator, VInt InDenominator)

@@ -66,7 +66,10 @@ bool FHTNBuilder_Domain::Compile()
 		}
 	}
 
-	uint8* CompiledData = new uint8[MemoryRequired];
+	constexpr std::size_t MemoryAlignment = FMath::Max(FMath::Max3(alignof(FHTNPrimitiveTask), alignof(FHTNEffect), alignof(FHTNMethod)),
+		FMath::Max(alignof(FHTNPolicy::FTaskID), alignof(FHTNCondition)));
+
+	uint8* CompiledData = static_cast<uint8*>(FMemory::Malloc(MemoryRequired, MemoryAlignment));
 	uint8* CurrentAddress = CompiledData;
 	
 	for (auto It = PrimitiveTasks.CreateConstIterator(); It; ++It)
@@ -179,8 +182,8 @@ bool FHTNBuilder_Domain::Compile()
 
 	if (bIssuesFound)
 	{
-		delete[] CompiledData;
-		Domain.RawData = nullptr;
+		Domain.ReleaseRawData();
+		CompiledData = nullptr;
 	}
 	else if (MemoryUsed > 0)	// meaning we have anything scored
 	{
@@ -317,7 +320,7 @@ FString FHTNBuilder_Domain::GetDebugDescription() const
 	for (auto It = PrimitiveTasks.CreateConstIterator(); It; ++It)
 	{
 		Description += FString::Printf(TEXT("%s:\n"), *It->Key.ToString());
-		Description += FString::Printf(TEXT("%\tOp: %d param: %d\n"), It->Value.ActionID, It->Value.Parameter);
+		Description += FString::Printf(TEXT("\tOp: %d param: %d\n"), It->Value.ActionID, It->Value.Parameter);
 
 		if (It->Value.Effects.Num() > 0)
 		{

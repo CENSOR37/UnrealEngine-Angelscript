@@ -27,17 +27,10 @@ struct FLightSceneData
 	// The exponent for the falloff of the light intensity from the distance.
 	float FalloffExponent;
 
-	// Color of the light.
-	float4 Color;
-
 	// Direction of the light if applies.
 	float3 Direction;
 
-	// Factor to applies on the specular.
-	float SpecularScale;
-
-	// Factor to applies on the diffuse.
-	float DiffuseScale;
+	float InverseExposureBlend;
 
 	// One tangent of the light if applies.
 	// Note: BiTangent is on purpose not stored for memory optimisation purposes.
@@ -61,23 +54,41 @@ struct FLightSceneData
 	// Barn door length for rect light
 	float RectLightBarnLength;
 
-	// Rect. light atlas transformation
-	float2 RectLightAtlasUVOffset;
-	float2 RectLightAtlasUVScale;
-	float RectLightAtlasMaxLevel;
+	// Factor to applies on the specular.
+	float SpecularScale;
 
-	float InverseExposureBlend;
-
-	// could pack IESAtlasIndex with other data in the future since it doesn't require 32 bits
-	// FLocalLightData packs it in 16 bits (see UnpackLigthIESAtlasIndex(...))
-	// could probably go down to 8 bits (with some logic in GIESTextureManager to warn about overflow)
-	float IESAtlasIndex;
-
-	// Extra fields
-	uint LightTypeAndShadowMapChannelMaskPacked;
-
-	float2 Padding;
+	// Factor to applies on the diffuse.
+	float DiffuseScale;
 };
+
+// Alternative for sizeof(FLightSceneData). FXC reserves keyword 'sizeof' so we cannot use it for shader permutations that target PCD3D_SM5.
+//  struct struct.FLightSceneData
+//  {
+//
+//      struct struct.FDFVector3
+//      {
+//
+//          float3 a;                                 ; Offset:    0
+//          float3 b;                                 ; Offset:   12
+//      
+//      } WorldPosition;                              ; Offset:    0
+//
+//      float InvRadius;                              ; Offset:   24
+//      float FalloffExponent;                        ; Offset:   28
+//      float3 Direction;                             ; Offset:   32
+//      float InverseExposureBlend;                   ; Offset:   44
+//      float3 Tangent;                               ; Offset:   48
+//      float SourceRadius;                           ; Offset:   60
+//      float2 SpotAngles;                            ; Offset:   64
+//      float SoftSourceRadius;                       ; Offset:   72
+//      float SourceLength;                           ; Offset:   76
+//      float RectLightBarnCosAngle;                  ; Offset:   80
+//      float RectLightBarnLength;                    ; Offset:   84
+//      float SpecularScale;                          ; Offset:   88
+//      float DiffuseScale;                           ; Offset:   92
+//  
+//  } $Element;                                       ; Offset:    0 Size:    96
+#define SIZEOF_LIGHT_SCENE_DATA 96
 
 #ifdef __cplusplus
 } // namespace

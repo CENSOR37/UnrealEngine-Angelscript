@@ -12,7 +12,7 @@
 #include "Logging/LogScopedCategoryAndVerbosityOverride.h"
 #include "Misc/HashBuilder.h"
 #include "Misc/ScopeExit.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "UObject/Package.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
 #include "WorldPartition/DataLayer/WorldDataLayers.h"
@@ -33,6 +33,14 @@ static FAutoConsoleVariableRef CVarBlockOnSlowStreaming(
 	TEXT("wp.Runtime.BlockOnSlowStreaming"),
 	GBlockOnSlowStreaming,
 	TEXT("Set if streaming needs to block when to slow to catchup."));
+
+#if !UE_BUILD_SHIPPING
+bool GDisplayStreamingPerformanceForNonBlockingStreaming = false;
+static FAutoConsoleVariableRef CVarDisplayStreamingPerformanceForNonBlockingStreaming(
+	TEXT("wp.Runtime.DisplayStreamingPerformanceForNonBlockingStreaming"),
+	GDisplayStreamingPerformanceForNonBlockingStreaming,
+	TEXT("Display streaming performance updates for non blocking streaming"));
+#endif
 
 static FString GServerDisallowStreamingOutDataLayersString;
 static FAutoConsoleVariableRef CVarServerDisallowStreamingOutDataLayers(
@@ -63,24 +71,11 @@ FAutoConsoleVariableRef UWorldPartitionStreamingPolicy::CVarAsyncUpdateStreaming
 	TEXT("Set to enable asynchronous World Partition UpdateStreamingState."),
 	ECVF_Default);
 
-namespace UE::Private::WorldPartition
-{
-	static FAutoConsoleTaskPriority CPrio_UpdateStreamingStateAsyncTaskPriority(
-		TEXT("wp.Runtime.TaskPriorities.AsyncUpdateStreamingStateTask"),
-		TEXT("Task and thread priority for world partition asynchronous UpdateStreamingState task."),
-		ENamedThreads::BackgroundThreadPriority, // Run on background threads by default...
-		ENamedThreads::HighTaskPriority, // .. at high task priority
-		ENamedThreads::NormalTaskPriority // if we have to run on a normal thread, run at normal task priority
-	);
-}
-
-DECLARE_CYCLE_STAT(TEXT("WorldPartition_AsyncUpdateStreamingState"), WPStreamingPolicy_AsyncUpdateStreamingState, STATGROUP_TaskGraphTasks);
-DECLARE_CYCLE_STAT(TEXT("WorldPartition_AsyncPostUpdateStreamingState"), WPStreamingPolicy_AsyncPostUpdateStreamingState, STATGROUP_TaskGraphTasks);
-
 UWorldPartitionStreamingPolicy::UWorldPartitionStreamingPolicy(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer) 
 	, WorldPartition(nullptr)
 	, CurrentStreamingPerformance(EWorldPartitionStreamingPerformance::Good)
+	, bCurrentBlockOnSlowStreaming(false)
 	, bShouldMergeStreamingSourceInfo(false)
 	, bCriticalPerformanceRequestedBlockTillOnWorld(false)
 	, CriticalPerformanceBlockTillLevelStreamingCompletedEpoch(0)
@@ -96,6 +91,7 @@ UWorldPartitionStreamingPolicy::UWorldPartitionStreamingPolicy(const FObjectInit
 #if !UE_BUILD_SHIPPING
 	, OnScreenMessageStartTime(0.0)
 	, OnScreenMessageStreamingPerformance(EWorldPartitionStreamingPerformance::Good)
+	, bOnScreenMessageShouldBlock(false)
 #endif
 {
 	if (!IsTemplate())
@@ -293,6 +289,10 @@ void UWorldPartitionStreamingPolicy::UpdateStreamingState()
 	if (WaitForAsyncUpdateStreamingState())
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartitionStreamingPolicy::UpdateTargetStateFromAsyncTask);
+
+		check(AsyncUpdateStreamingStateTask.IsCompleted());
+		PostUpdateStreamingStateInternal_GameThread(AsyncTaskTargetState);
+
 		// Update Target State using asynchronous task results
 		// Filter result (AsyncTaskTargetState) using CurrentState as asynchronous tasks started with a snapshot version of ActivatedCells/LoadedCells
 		for (const UWorldPartitionRuntimeCell* Cell : AsyncTaskTargetState.ToActivateCells)
@@ -313,8 +313,7 @@ void UWorldPartitionStreamingPolicy::UpdateStreamingState()
 		// Reset everything related to last asynchronous tasks
 		check(AsyncUpdateTaskState == EAsyncUpdateTaskState::Started);
 		AsyncUpdateTaskState = EAsyncUpdateTaskState::None;
-		AsyncUpdateStreamingStateTask = nullptr;
-		AsyncPostUpdateStreamingStateTask = nullptr;
+		AsyncUpdateStreamingStateTask = UE::Tasks::TTask<void>();
 		AsyncTaskCurrentState.Reset();
 		AsyncTaskTargetState.Reset();
 	}
@@ -356,7 +355,8 @@ void UWorldPartitionStreamingPolicy::UpdateStreamingState()
 	UpdateStreamingSources(bCanOptimizeUpdate);
 
 	// Determine if update will be async or not
-	const bool bCanUpdateAsync = UWorldPartitionStreamingPolicy::IsAsyncUpdateStreamingStateEnabled && !bIsServer && bCanStream && WorldPartition->IsInitialized() && !IsInBlockTillLevelStreamingCompleted();
+	const bool bIsDedicatedServer = (World->GetNetMode() == NM_DedicatedServer);
+	const bool bCanUpdateAsync = UWorldPartitionStreamingPolicy::IsAsyncUpdateStreamingStateEnabled && !bIsDedicatedServer && bCanStream && WorldPartition->IsInitialized() && !IsInBlockTillLevelStreamingCompleted();
 
 	// Detect if nothing relevant changed and early out
 	const uint32 NewUpdateStreamingHash = ComputeUpdateStreamingHash(bCanOptimizeUpdate);
@@ -658,7 +658,7 @@ void UWorldPartitionStreamingPolicy::UpdateStreamingStateInternal(const FUpdateS
 
 	if (InParams.RuntimeHash)
 	{
-		OutTargetState.StreamingPerformance = InParams.RuntimeHash->GetStreamingPerformance(InParams.FrameActivateCells);
+		OutTargetState.StreamingPerformance = InParams.RuntimeHash->GetStreamingPerformance(InParams.FrameActivateCells, OutTargetState.bBlockOnSlowStreaming);
 	}
 }
 
@@ -711,7 +711,7 @@ void UWorldPartitionStreamingPolicy::PostUpdateStreamingStateInternal_GameThread
 	}
 
 	// Evaluate streaming performance based on cells that should be activated
-	UpdateStreamingPerformance(InOutTargetState.StreamingPerformance);
+	UpdateStreamingPerformance(InOutTargetState.StreamingPerformance, InOutTargetState.bBlockOnSlowStreaming);
 }
 
 void UWorldPartitionStreamingPolicy::OnPreChangeStreamingContent()
@@ -721,14 +721,16 @@ void UWorldPartitionStreamingPolicy::OnPreChangeStreamingContent()
 
 bool UWorldPartitionStreamingPolicy::WaitForAsyncUpdateStreamingState()
 {
-	if (AsyncPostUpdateStreamingStateTask.IsValid())
+	if (AsyncUpdateStreamingStateTask.IsValid())
 	{
-		// Wait for completion
-		TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartitionStreamingPolicy::WaitForAsyncUpdateStreamingState);
 		check(AsyncUpdateTaskState == EAsyncUpdateTaskState::Started);
-		AsyncPostUpdateStreamingStateTask->Wait();
-		check(AsyncUpdateStreamingStateTask.IsValid());
-		check(AsyncUpdateStreamingStateTask->IsComplete());
+		// Wait for completion
+		if (!AsyncUpdateStreamingStateTask.IsCompleted())
+		{
+			QUICK_SCOPE_CYCLE_COUNTER(STAT_WorldPartitionStreamingPolicy_WaitForAsyncUpdateStreamingState);
+			AsyncUpdateStreamingStateTask.Wait();
+			check(AsyncUpdateStreamingStateTask.IsCompleted());
+		}
 		return true;
 	}
 	return false;
@@ -769,12 +771,11 @@ void UWorldPartitionStreamingPolicy::OnStreamingStateUpdated()
 			// Create async tasks
 			TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartitionStreamingPolicy::CreateAndDispatchAsyncTasks);
 			FUpdateStreamingStateParams InputParams = FUpdateStreamingStateParams(this, AsyncTaskCurrentState).SetRequiredWorldDataLayersEffectiveStatesCopy(true);
-			AsyncUpdateStreamingStateTask = FFunctionGraphTask::CreateAndDispatchWhenReady([InputParams = MoveTemp(InputParams), this]()
+			AsyncUpdateStreamingStateTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [InputParams = MoveTemp(InputParams), this]()
 			{
-				TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartitionStreamingPolicy::AsyncUpdateStreamingState);
+				QUICK_SCOPE_CYCLE_COUNTER(STAT_WorldPartitionStreamingPolicy_AsyncUpdateStreamingState);
 				UWorldPartitionStreamingPolicy::UpdateStreamingStateInternal(InputParams, AsyncTaskTargetState);
-			}, GET_STATID(WPStreamingPolicy_AsyncUpdateStreamingState), NULL, UE::Private::WorldPartition::CPrio_UpdateStreamingStateAsyncTaskPriority.Get());
-			AsyncPostUpdateStreamingStateTask = FFunctionGraphTask::CreateAndDispatchWhenReady([this]() { PostUpdateStreamingStateInternal_GameThread(AsyncTaskTargetState); }, GET_STATID(WPStreamingPolicy_AsyncPostUpdateStreamingState), AsyncUpdateStreamingStateTask, ENamedThreads::GameThread);
+			}, UE::Tasks::ETaskPriority::Normal);
 			AsyncUpdateTaskState = EAsyncUpdateTaskState::Started;
 		}
 	}
@@ -814,19 +815,18 @@ void UWorldPartitionStreamingPolicy::UpdateDebugCellsStreamingPriority(const TSe
 }
 #endif
 
-void UWorldPartitionStreamingPolicy::UpdateStreamingPerformance(EWorldPartitionStreamingPerformance NewStreamingPerformance)
+void UWorldPartitionStreamingPolicy::UpdateStreamingPerformance(EWorldPartitionStreamingPerformance NewStreamingPerformance, bool bBlockOnSlowStreaming)
 {
 	check(IsInGameThread());
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartitionStreamingPolicy::UpdateStreamingPerformance);
 	UWorld* World = GetWorld();
 	// If we are currently in a blocked loading just reset the on screen message time and return
-	if (CurrentStreamingPerformance == EWorldPartitionStreamingPerformance::Critical && IsInBlockTillLevelStreamingCompleted())
+	if (CurrentStreamingPerformance >= EWorldPartitionStreamingPerformance::Critical && IsInBlockTillLevelStreamingCompleted())
 	{
 #if !UE_BUILD_SHIPPING
 		OnScreenMessageStartTime = FPlatformTime::Seconds();
 #endif
-		return;
 	}
 
 	if (WorldPartition->RuntimeHash)
@@ -839,18 +839,26 @@ void UWorldPartitionStreamingPolicy::UpdateStreamingPerformance(EWorldPartitionS
 
 			CurrentStreamingPerformance = NewStreamingPerformance;
 		}
+		if (bCurrentBlockOnSlowStreaming != bBlockOnSlowStreaming)
+		{
+			bCurrentBlockOnSlowStreaming = bBlockOnSlowStreaming;
+		}
 	}
 
 #if !UE_BUILD_SHIPPING
 	if (CurrentStreamingPerformance != EWorldPartitionStreamingPerformance::Good)
 	{
-		// performance still bad keep message alive
-		OnScreenMessageStartTime = FPlatformTime::Seconds();
-		OnScreenMessageStreamingPerformance = CurrentStreamingPerformance;
+		if (bOnScreenMessageShouldBlock || GDisplayStreamingPerformanceForNonBlockingStreaming)
+		{
+			// performance still bad keep message alive
+			OnScreenMessageStartTime = FPlatformTime::Seconds();
+			OnScreenMessageStreamingPerformance = CurrentStreamingPerformance;
+			bOnScreenMessageShouldBlock = bBlockOnSlowStreaming;
+		}
 	}
 #endif
 	
-	if (CurrentStreamingPerformance == EWorldPartitionStreamingPerformance::Critical)
+	if (CurrentStreamingPerformance >= EWorldPartitionStreamingPerformance::Critical && bCurrentBlockOnSlowStreaming)
 	{
 		const bool bIsServer = WorldPartition->IsServer();
 		const bool bIsServerStreamingEnabled = WorldPartition->IsServerStreamingEnabled();
@@ -874,11 +882,14 @@ void UWorldPartitionStreamingPolicy::GetOnScreenMessages(FCoreDelegates::FSeveri
 	{
 		switch (OnScreenMessageStreamingPerformance)
 		{
+		case EWorldPartitionStreamingPerformance::Immediate:
+			OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Error, FText::Format(LOCTEXT("WPStreamingImmediate", "[Immediate] WorldPartition Streaming Performance [Blocking:{0}]"), bOnScreenMessageShouldBlock ? LOCTEXT("True", "True") : LOCTEXT("False", "False")));
+			break;
 		case EWorldPartitionStreamingPerformance::Critical:
-			OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Error, LOCTEXT("WPStreamingCritical", "[Critical] WorldPartition Streaming Performance"));
+			OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Error, FText::Format(LOCTEXT("WPStreamingCritical", "[Critical] WorldPartition Streaming Performance [Blocking:{0}]"), bOnScreenMessageShouldBlock ? LOCTEXT("True", "True") : LOCTEXT("False", "False")));
 			break;
 		case EWorldPartitionStreamingPerformance::Slow:
-			OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Warning, LOCTEXT("WPStreamingWarning", "[Slow] WorldPartition Streaming Performance"));
+			OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Warning, FText::Format(LOCTEXT("WPStreamingWarning", "[Slow] WorldPartition Streaming Performance [Blocking:{0}]"), bOnScreenMessageShouldBlock ? LOCTEXT("True", "True") : LOCTEXT("False", "False")));
 			break;
 		default:
 			break;
@@ -1028,6 +1039,10 @@ bool UWorldPartitionStreamingPolicy::IsStreamingCompleted(const TArray<FWorldPar
 	check(World->IsGameWorld());
 	const UDataLayerManager* DataLayerManager = WorldPartition->GetDataLayerManager();
 	const bool bTestProvidedStreamingSource = !!InStreamingSources;
+	
+	// IsStreamingCompleted using streaming sources will be considered as completed
+	// if the content is activated and the target state is loaded.
+	const bool bExactState = false;
 
 	// Always test non-spatial cells
 	{
@@ -1037,7 +1052,7 @@ bool UWorldPartitionStreamingPolicy::IsStreamingCompleted(const TArray<FWorldPar
 		QuerySource.bSpatialQuery = false;
 		QuerySource.bDataLayersOnly = false;
 		QuerySource.DataLayers = DataLayerManager->GetEffectiveActiveDataLayerNames().Array();
-		if (!IsStreamingCompleted(EWorldPartitionRuntimeCellState::Activated, QuerySources, true))
+		if (!IsStreamingCompleted(EWorldPartitionRuntimeCellState::Activated, QuerySources, bExactState))
 		{
 			return false;
 		}
@@ -1047,7 +1062,7 @@ bool UWorldPartitionStreamingPolicy::IsStreamingCompleted(const TArray<FWorldPar
 		{
 			QuerySource.bDataLayersOnly = true;
 			QuerySource.DataLayers = DataLayerManager->GetEffectiveLoadedDataLayerNames().Array();
-			if (!IsStreamingCompleted(EWorldPartitionRuntimeCellState::Loaded, QuerySources, true))
+			if (!IsStreamingCompleted(EWorldPartitionRuntimeCellState::Loaded, QuerySources, bExactState))
 			{
 				return false;
 			}
@@ -1074,7 +1089,7 @@ bool UWorldPartitionStreamingPolicy::IsStreamingCompleted(const TArray<FWorldPar
 
 		// Execute query
 		const EWorldPartitionRuntimeCellState QueryState = (StreamingSource.TargetState == EStreamingSourceTargetState::Loaded) ? EWorldPartitionRuntimeCellState::Loaded : EWorldPartitionRuntimeCellState::Activated;
-		if (!IsStreamingCompleted(QueryState, QuerySources, true))
+		if (!IsStreamingCompleted(QueryState, QuerySources, bExactState))
 		{
 			return false;
 		}
@@ -1106,7 +1121,10 @@ bool UWorldPartitionStreamingPolicy::IsStreamingCompleted(EWorldPartitionRuntime
 					bSkipCell = Cell->GetIsHLOD();
 				}
 
-				if (!bSkipCell)
+				// Test if cell is already in the effective wanted state.
+				// Note that GetCellEffectiveWantedState always return Activated when the cell has no data layers.
+				// In this case, continue testing the QueryState with the CellState to respect bExactState.
+				if (!bSkipCell && Cell->HasDataLayers())
 				{
 					const EDataLayerRuntimeState CellWantedState = Cell->GetCellEffectiveWantedState(StreamingContext);
 					bSkipCell = (CellState == EWorldPartitionRuntimeCellState::Unloaded && CellWantedState == EDataLayerRuntimeState::Unloaded) || 

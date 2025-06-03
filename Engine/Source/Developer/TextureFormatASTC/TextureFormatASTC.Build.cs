@@ -8,6 +8,7 @@ public class TextureFormatASTC : ModuleRules
 	{
 		PrivateIncludePathModuleNames.AddRange(new string[]
 		{
+			"TargetPlatform",
 			"TextureCompressor",
 			"TextureFormat",
 		});
@@ -17,7 +18,6 @@ public class TextureFormatASTC : ModuleRules
 			"Core",
 			"DerivedDataCache", // for FCacheBucket
 			"ImageCore",
-			"ImageWrapper",
 			"TextureBuild",
 			"TextureFormatIntelISPCTexComp",
 			"astcenc",

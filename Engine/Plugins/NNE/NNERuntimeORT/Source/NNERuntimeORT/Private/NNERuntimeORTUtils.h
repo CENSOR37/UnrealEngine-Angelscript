@@ -4,7 +4,6 @@
 
 #include "Containers/Array.h"
 #include "NNEOnnxruntime.h"
-#include "NNERuntimeFormat.h"
 #include "NNETypes.h"
 #include "Templates/UniquePtr.h"
 
@@ -12,6 +11,8 @@ namespace UE::NNERuntimeORT::Private
 {
 
 	class FEnvironment;
+
+	bool IsRHID3D12Available();
 
 	bool IsD3D12Available();
 

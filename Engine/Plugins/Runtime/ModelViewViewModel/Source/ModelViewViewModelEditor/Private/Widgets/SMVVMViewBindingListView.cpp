@@ -176,6 +176,27 @@ namespace Private
 			FilteredRootGroups = RootGroups;
 		}
 	}
+
+	void SetBindingEntrySelection(const TSharedPtr<STreeView<TSharedPtr<FBindingEntry>>>& TreeView, TConstArrayView<TSharedPtr<FBindingEntry>> Entries, TConstArrayView<const TSharedPtr<FBindingEntry>> EntriesToSelect)
+	{
+		if (!TreeView || Entries.IsEmpty() || EntriesToSelect.IsEmpty())
+		{
+			return;
+		}
+
+		for (const TSharedPtr<FBindingEntry>& Entry : Entries)
+		{
+			TFunction<bool(TSharedPtr<FBindingEntry>)> EquivalenceFunc = [Entry](TSharedPtr<FBindingEntry> Other) { return *Entry == *Other; };;
+			if (EntriesToSelect.ContainsByPredicate(EquivalenceFunc))
+			{
+				TreeView->SetItemSelection(Entry, true);
+				TreeView->RequestScrollIntoView(Entry);
+			}
+
+			SetBindingEntrySelection(TreeView, Entry->GetAllChildren(), EntriesToSelect);
+		}
+	}
+
 } // namespace
 
 
@@ -200,7 +221,7 @@ void SBindingsList::Construct(const FArguments& InArgs, TSharedPtr<SBindingsPane
 	[
 		SAssignNew(TreeView, STreeView<TSharedPtr<FBindingEntry>>)
 		.TreeItemsSource(&FilteredRootGroups)
-		.SelectionMode(ESelectionMode::Single)
+		.SelectionMode(ESelectionMode::Multi)
 		.OnGenerateRow(this, &SBindingsList::GenerateEntryRow)
 		.OnGetChildren(this, &SBindingsList::GetChildrenOfEntry)
 		.OnContextMenuOpening(this, &SBindingsList::OnSourceConstructContextMenu)
@@ -419,13 +440,14 @@ void SBindingsList::Refresh()
 						continue;
 					}
 
+					FEdGraphPinType PinType = GraphPin ? GraphPin->PinType : FEdGraphPinType();
 					TSharedPtr<FBindingEntry> ArgumentEntry;
 					if (PreviousGroupEntry)
 					{
 						TSharedPtr<FBindingEntry>* FoundParameter = PreviousGroupEntry->Children.FindByPredicate(
-							[BindingId, ArgumentId = Pin.GetId()](const TSharedPtr<FBindingEntry>& Other)
+							[BindingId, &PinType, ArgumentId = Pin.GetId()](const TSharedPtr<FBindingEntry>& Other)
 							{
-								return Other->GetBindingId() == BindingId && Other->GetRowType() == FBindingEntry::ERowType::BindingParameter && Other->GetBindingParameterId() == ArgumentId;
+								return Other->GetBindingId() == BindingId && Other->GetRowType() == FBindingEntry::ERowType::BindingParameter && Other->GetBindingParameterId() == ArgumentId && Other->GetBindingParameterType() == PinType;
 							});
 						if (FoundParameter)
 						{
@@ -436,7 +458,7 @@ void SBindingsList::Refresh()
 					if (!ArgumentEntry.IsValid())
 					{
 						ArgumentEntry = MakeShared<FBindingEntry>();
-						ArgumentEntry->SetBindingParameter(Binding.BindingId, Pin.GetId());
+						ArgumentEntry->SetBindingParameter(Binding.BindingId, Pin.GetId(), MoveTemp(PinType));
 
 						NewEntries.Add(ArgumentEntry);
 					}
@@ -509,13 +531,14 @@ void SBindingsList::Refresh()
 					continue;
 				}
 
+				FEdGraphPinType PinType = GraphPin ? GraphPin->PinType : FEdGraphPinType();
 				TSharedPtr<FBindingEntry> ArgumentEntry;
 				if (PreviousGroupEntry)
 				{
 					TSharedPtr<FBindingEntry>* FoundParameter = PreviousGroupEntry->Children.FindByPredicate(
-						[Event, ArgumentId = Pin.GetId()](const TSharedPtr<FBindingEntry>& Other)
+						[Event, &PinType, ArgumentId = Pin.GetId()](const TSharedPtr<FBindingEntry>& Other)
 						{
-							return Other->GetRowType() == FBindingEntry::ERowType::EventParameter && Other->GetEvent() == Event && Other->GetEventParameterId() == ArgumentId;
+							return Other->GetRowType() == FBindingEntry::ERowType::EventParameter && Other->GetEvent() == Event && Other->GetEventParameterId() == ArgumentId && Other->GetEventParameterType() == PinType;
 						});
 					if (FoundParameter)
 					{
@@ -526,7 +549,7 @@ void SBindingsList::Refresh()
 				if (!ArgumentEntry.IsValid())
 				{
 					ArgumentEntry = MakeShared<FBindingEntry>();
-					ArgumentEntry->SetEventParameter(Event, Pin.GetId());
+					ArgumentEntry->SetEventParameter(Event, Pin.GetId(), MoveTemp(PinType));
 
 					NewEntries.Add(ArgumentEntry);
 				}
@@ -581,13 +604,14 @@ void SBindingsList::Refresh()
 					continue;
 				}
 
+				FEdGraphPinType PinType = GraphPin ? GraphPin->PinType : FEdGraphPinType();
 				TSharedPtr<FBindingEntry> ArgumentEntry;
 				if (PreviousGroupEntry)
 				{
 					TSharedPtr<FBindingEntry>* FoundParameter = PreviousGroupEntry->Children.FindByPredicate(
-						[Condition, ArgumentId = Pin.GetId()](const TSharedPtr<FBindingEntry>& Other)
+						[Condition, &PinType, ArgumentId = Pin.GetId()](const TSharedPtr<FBindingEntry>& Other)
 						{
-							return Other->GetRowType() == FBindingEntry::ERowType::ConditionParameter && Other->GetCondition() == Condition && Other->GetConditionParameterId() == ArgumentId;
+							return Other->GetRowType() == FBindingEntry::ERowType::ConditionParameter && Other->GetCondition() == Condition && Other->GetConditionParameterId() == ArgumentId && Other->GetConditionParameterType() == PinType;
 						});
 					if (FoundParameter)
 					{
@@ -598,7 +622,7 @@ void SBindingsList::Refresh()
 				if (!ArgumentEntry.IsValid())
 				{
 					ArgumentEntry = MakeShared<FBindingEntry>();
-					ArgumentEntry->SetConditionParameter(Condition, Pin.GetId());
+					ArgumentEntry->SetConditionParameter(Condition, Pin.GetId(), MoveTemp(PinType));
 
 					NewEntries.Add(ArgumentEntry);
 				}
@@ -640,7 +664,7 @@ void SBindingsList::HandleRefreshChildren(FObjectKey ObjectHolder)
 	}
 }
 
-TSharedRef<ITableRow> SBindingsList::GenerateEntryRow(TSharedPtr<FBindingEntry> Entry, const TSharedRef<STableViewBase>& OwnerTable) const
+TSharedRef<ITableRow> SBindingsList::GenerateEntryRow(TSharedPtr<FBindingEntry> Entry, const TSharedRef<STableViewBase>& OwnerTable)
 {
 	TSharedPtr<ITableRow> Row;
 
@@ -662,6 +686,11 @@ TSharedRef<ITableRow> SBindingsList::GenerateEntryRow(TSharedPtr<FBindingEntry> 
 			case FBindingEntry::ERowType::EventParameter:
 			case FBindingEntry::ERowType::ConditionParameter:
 			{
+				if (!Entry->GetBindingParameterId().IsValid())
+				{
+					ensureMsgf(false, TEXT("Corrupted Binding Parameter."));
+					return SNew(STableRow<TSharedPtr<FBindingEntry>>, OwnerTable);
+				}
 				Row = SNew(UE::MVVM::BindingEntry::SFunctionParameterRow, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
 				break;
 			}
@@ -700,8 +729,9 @@ TSharedPtr<SWidget> SBindingsList::OnSourceConstructContextMenu()
 	UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = MVVMExtension.Get();
 	UWidgetBlueprint* WidgetBlueprint = MVVMExtensionPtr ? MVVMExtensionPtr->GetWidgetBlueprint() : nullptr;
 	UMVVMBlueprintView* View = MVVMExtensionPtr ? MVVMExtensionPtr->GetBlueprintView() : nullptr;
+	BindingEntry::FOnContextMenuEntryCallback SelectionCallback = BindingEntry::FOnContextMenuEntryCallback::CreateSP(this, &SBindingsList::SetSelection);
 
-	return BindingEntry::FRowHelper::CreateContextMenu(WidgetBlueprint, View, TreeView->GetSelectedItems()).MakeWidget();
+	return BindingEntry::FRowHelper::CreateContextMenu(WidgetBlueprint, View, TreeView->GetSelectedItems(), SelectionCallback).MakeWidget();
 }
 
 void SBindingsList::RequestNavigateToBinding(FGuid BindingId)
@@ -731,6 +761,52 @@ void SBindingsList::RequestNavigateToCondition(UMVVMBlueprintViewCondition* Cond
 	}
 }
 
+void SBindingsList::SetRootGroupsExpansion(bool InIsExpanded)
+{
+	if (TreeView.IsValid())
+	{
+		for (const TSharedPtr<FBindingEntry>& Entry : TreeView->GetRootItems())
+		{
+			TreeView->SetItemExpansion(Entry, InIsExpanded);
+		}
+	}
+}
+
+void SBindingsList::SetBindingsExpansion(bool InIsExpanded)
+{
+	if (TreeView.IsValid())
+	{
+		TArray< TSharedPtr<FBindingEntry>> EntriesToVisit;
+		for (const TSharedPtr<FBindingEntry>& Entry : TreeView->GetRootItems())
+		{
+			// Ensure expanded binding is visible by expanding root group
+			if (InIsExpanded)
+			{
+				TreeView->SetItemExpansion(Entry, true);
+			}
+
+			EntriesToVisit.Append(Entry->GetAllChildren());
+		}
+
+		while (!EntriesToVisit.IsEmpty())
+		{
+			const TSharedPtr<FBindingEntry>& Entry = EntriesToVisit.Pop();
+			
+			TreeView->SetItemExpansion(Entry, InIsExpanded);
+			EntriesToVisit.Append(Entry->GetAllChildren());
+		}
+	}
+}
+
+void SBindingsList::SetSelection(TConstArrayView<const TSharedPtr<FBindingEntry>> InEntries)
+{
+	if (TreeView.IsValid())
+	{
+		TreeView->ClearSelection();
+		Private::SetBindingEntrySelection(TreeView, TreeView->GetRootItems(), InEntries);
+	}
+}
+
 FReply SBindingsList::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
 	if (InKeyEvent.GetKey() == EKeys::Delete)
@@ -744,6 +820,34 @@ FReply SBindingsList::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& In
 			BindingEntry::FRowHelper::DeleteEntries(WidgetBlueprint, BlueprintView, Selection);
 		}
 		return FReply::Handled();
+	}
+
+	else if (InKeyEvent.GetModifierKeys().IsControlDown())
+	{
+		if (UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = MVVMExtension.Get())
+		{
+			UMVVMBlueprintView* BlueprintView = MVVMExtensionPtr->GetBlueprintView();
+			UWidgetBlueprint* WidgetBlueprint = MVVMExtensionPtr->GetWidgetBlueprint();
+			TArray<TSharedPtr<FBindingEntry>> Selection = TreeView->GetSelectedItems();
+
+			if (InKeyEvent.GetKey() == EKeys::C)
+			{
+				BindingEntry::FRowHelper::CopyEntries(WidgetBlueprint, BlueprintView, Selection);
+				return FReply::Handled();		
+			}
+			else if (InKeyEvent.GetKey() == EKeys::V)
+			{
+				BindingEntry::FRowHelper::PasteEntries(WidgetBlueprint, BlueprintView, Selection);
+				return FReply::Handled();		
+			}
+			else if (InKeyEvent.GetKey() == EKeys::D)
+			{
+				TArray<const TSharedPtr<FBindingEntry>> NewSelection;
+				BindingEntry::FRowHelper::DuplicateEntries(WidgetBlueprint, BlueprintView, Selection, NewSelection);
+				SetSelection(NewSelection);
+				return FReply::Handled();		
+			}
+		}
 	}
 
 	return FReply::Unhandled();
@@ -764,17 +868,50 @@ void SBindingsList::OnSourceListSelectionChanged(TSharedPtr<FBindingEntry> Entry
 			if (UMVVMBlueprintView* View = MVVMExtensionPtr->GetBlueprintView())
 			{
 				TArray<TSharedPtr<FBindingEntry>> SelectedEntries = TreeView->GetSelectedItems();
-				TArray<FMVVMBlueprintViewBinding*> SelectedBindings;
+				TArray<FBindingsSelectionVariantType> SelectionVariants;
 
 				for (const TSharedPtr<FBindingEntry>& SelectedEntry : SelectedEntries)
 				{
-					if (FMVVMBlueprintViewBinding* SelectedBinding = Entry->GetBinding(View))
+					switch (Entry->GetRowType())
 					{
-						SelectedBindings.Add(SelectedBinding);
+					case FBindingEntry::ERowType::Binding:
+					{
+						if (FMVVMBlueprintViewBinding* SelectedBinding = Entry->GetBinding(View))
+						{
+							FBindingsSelectionVariantType SelectionVariant;
+							SelectionVariant.Set<FMVVMBlueprintViewBinding*>(SelectedBinding);
+							SelectionVariants.Add(SelectionVariant);
+						}
+						break;
+					}
+					case FBindingEntry::ERowType::Condition:
+					{
+						if (UMVVMBlueprintViewCondition* SelectedCondition = Entry->GetCondition())
+						{
+							FBindingsSelectionVariantType SelectionVariant;
+							SelectionVariant.Set<UMVVMBlueprintViewCondition*>(SelectedCondition);
+							SelectionVariants.Add(SelectionVariant);
+						}
+						break;
+					}
+					case FBindingEntry::ERowType::Event:
+					{
+						if (UMVVMBlueprintViewEvent* SelectedEvent = Entry->GetEvent())
+						{
+							FBindingsSelectionVariantType SelectionVariant;
+							SelectionVariant.Set<UMVVMBlueprintViewEvent*>(SelectedEvent);
+							SelectionVariants.Add(SelectionVariant);
+						}
+						break;
+					}
+					default:
+					{
+						break;
+					}
 					}
 				}
 
-				BindingPanelPtr->OnBindingListSelectionChanged(SelectedBindings);
+				BindingPanelPtr->OnBindingListSelectionChanged(SelectionVariants);
 			}
 		}
 	}

@@ -21,17 +21,19 @@ namespace UnrealBuildTool
 	public abstract class AppleToolChainSettings
 	{
 		/// <summary>
-		/// Which developer directory to root from? If this is "xcode-select", UBT will query for the currently selected Xcode
+		/// Cached copy of ApplePlatformSDK.GetToolchainDirectory, for existing code to work
 		/// </summary>
-		public static DirectoryReference XcodeDeveloperDir => _XcodeDeveloperDir!;
-
-		// This is not expected to be used before we've made any Settings options, so XcodeDeveloperDir will assert if it's used too early
-		private static DirectoryReference? _XcodeDeveloperDir = null;
+		public DirectoryReference ToolchainDir => ApplePlatformSDK.GetToolchainDirectory();
 
 		/// <summary>
-		/// Directory for the developer binaries
+		/// Name for Xcode plaform directory under Toolchains
 		/// </summary>
-		public DirectoryReference ToolchainDir;
+		public string PlatformDirName;
+		
+		/// <summary>
+		/// Name for Xcode simulator platform directory under Toolchains
+		/// </summary>
+		public string SimulatorPlatformDirName = "";
 
 		/// <summary>
 		/// A portion of the target "tuple"
@@ -39,14 +41,36 @@ namespace UnrealBuildTool
 		private string TargetOSName;
 
 		/// <summary>
-		/// The version of the iOS SDK to target at build time.
+		/// The name apple uses for SDK directories
+		/// </summary>
+		private string TargetSDKName;
+
+		/// <summary>
+		/// The version of the SDK being used to build with
 		/// </summary>
 		public string SDKVersion;
 
 		/// <summary>
-		/// The version in a floating point value for easy comparison
+		/// The version of the iOS SDK to target at build time.
 		/// </summary>
-		public readonly float SDKVersionFloat = 0.0f;
+		public string MinTargetVersion;
+
+		/// <summary>
+		/// The build version in a floating point value for easy comparison
+		/// </summary>
+		public readonly float SDKVersionFloat;
+
+		/// <summary>
+		/// The target version in a floating point value for easy comparison
+		/// </summary>
+		public readonly float MinTargetVersionFloat;
+
+		/// <summary>
+		/// For platforms that need a different min version for editor vs game, this can be overridden
+		/// </summary>
+		/// <param name="Type"></param>
+		/// <returns></returns>
+		public virtual string GetTargetVersionForTargetType(TargetType Type) => MinTargetVersion;
 
 		/// <summary>
 		/// Cache SDK dir for device and simulator (for non-Mac)
@@ -55,38 +79,44 @@ namespace UnrealBuildTool
 		DirectoryReference? SimulatorSDKDir = null;
 
 		/// <summary>
+		/// Dummy UUID for running iOS binary natively on Mac
+		/// </summary>
+		public static readonly string LocalMacUUID = "10CA18AC-10CA18AC10CA18AC";
+
+		/// <summary>
 		/// Constructor, called by platform sybclasses
 		/// </summary>
 		/// <param name="OSPrefix">SDK name (like "MacOSX")</param>
 		/// <param name="SimulatorOSPrefix">Sinulator SDK name (like "iPhoneOSSimulator")</param>
 		/// <param name="TargetOSName">Platform name used in the -target parameter</param>
+		/// <param name="TargetOSVersion">min OS version this project wants to target (not what it's being built with)</param>
 		/// <param name="bVerbose"></param>
 		/// <param name="Logger"></param>
-		protected AppleToolChainSettings(string OSPrefix, string? SimulatorOSPrefix, string TargetOSName, bool bVerbose, ILogger Logger)
+		protected AppleToolChainSettings(string OSPrefix, string? SimulatorOSPrefix, string TargetOSName, string TargetOSVersion, bool bVerbose, ILogger Logger)
 		{
 			this.TargetOSName = TargetOSName;
-
-			if (_XcodeDeveloperDir == null)
-			{
-				SelectXcode(bVerbose, Logger);
-			}
+			this.TargetSDKName = OSPrefix;
+			PlatformDirName = OSPrefix.ToLower();
 
 			// set up directories
-			ToolchainDir = DirectoryReference.Combine(XcodeDeveloperDir, "Toolchains/XcodeDefault.xctoolchain/usr/bin");
-			SDKDir = DirectoryReference.Combine(XcodeDeveloperDir, $"Platforms/{OSPrefix}.platform/Developer/SDKs/{OSPrefix}.sdk");
+			SDKDir = ApplePlatformSDK.GetPlatformSDKDirectory(OSPrefix);
 			if (SimulatorOSPrefix != null)
 			{
-				SimulatorSDKDir = DirectoryReference.Combine(XcodeDeveloperDir, $"Platforms/{SimulatorOSPrefix}.platform/Developer/SDKs/{SimulatorOSPrefix}.sdk");
+				SimulatorSDKDir = ApplePlatformSDK.GetPlatformSDKDirectory(SimulatorOSPrefix);
+				SimulatorPlatformDirName = SimulatorOSPrefix.ToLower();
 			}
 
-			// use one up fro the SDK dir to look in for the version'd name directories next to the SDK dir
-			SDKVersion = SelectSDK(SDKDir.ParentDirectory!, OSPrefix, bVerbose, Logger);
+			MinTargetVersion = TargetOSVersion;
+			MinTargetVersionFloat = Single.Parse(MinTargetVersion, System.Globalization.CultureInfo.InvariantCulture);
 
-			// convert to float for easy comparison
-			SDKVersionFloat = Single.Parse(SDKVersion, System.Globalization.CultureInfo.InvariantCulture);
+			// cache some info for this OS
+			SDKVersion = ApplePlatformSDK.GetPlatformSDKVersion(OSPrefix) ?? "";
+			SDKVersionFloat = ApplePlatformSDK.GetPlatformSDKVersionFloat(OSPrefix);
 
 			// Xcode sdk files are not allowed to be transferred over the network, ensure UBA will not do so
-			EpicGames.UBA.Utils.RegisterDisallowedPaths(XcodeDeveloperDir.FullName);
+			EpicGames.UBA.Utils.RegisterDisallowedPaths(ApplePlatformSDK.DeveloperDir.FullName);
+
+			TestXcode(bVerbose, Logger);
 		}
 
 		/// <summary>
@@ -108,13 +138,17 @@ namespace UnrealBuildTool
 		/// Gets the string used by xcode to taget a platform and version (will return something like "arm64-apple-ios17.0-simulator"
 		/// </summary>
 		/// <param name="Architecture"></param>
+		/// <param name="Platform"></param>
+		/// <param name="TargetType"></param>
+		/// <param name="ForcedVersion"></param>
 		/// <returns></returns>
-		public string GetTargetTuple(UnrealArch Architecture)
+		public virtual string GetTargetTuple(UnrealArch Architecture, UnrealTargetPlatform Platform, TargetType TargetType, string? ForcedVersion=null)
 		{
 			string Prefix = Architecture.AppleName;
 			string Suffix = (Architecture == UnrealArch.IOSSimulator || Architecture == UnrealArch.TVOSSimulator) ? "-simulator" : "";
+			string TargetVersion = ForcedVersion ?? GetTargetVersionForTargetType(TargetType);
 
-			return $"{Prefix}-apple-{TargetOSName}{SDKVersion}{Suffix}";
+			return $"{Prefix}-apple-{TargetOSName}{TargetVersion}{Suffix}";
 		}
 
 		/// <summary>
@@ -123,19 +157,9 @@ namespace UnrealBuildTool
 		/// <param name="bVerbose"></param>
 		/// <param name="Logger"></param>
 		/// <exception cref="BuildException"></exception>
-		public static void SelectXcode(bool bVerbose, ILogger Logger)
+		private static void TestXcode(bool bVerbose, ILogger Logger)
 		{
-			// on the Mac, run xcode-select directly.
-			int ReturnCode;
-			string XcodeSelectResult = Utils.RunLocalProcessAndReturnStdOut("xcode-select", "--print-path", null, out ReturnCode);
-			if (ReturnCode != 0)
-			{
-				string? MinVersion = UEBuildPlatform.GetSDK(UnrealTargetPlatform.Mac)!.GetSDKInfo("Sdk")!.Min;
-				throw new BuildException($"We were unable to find your build tools (via 'xcode-select --print-path'). Please install Xcode, version {MinVersion} or later");
-			}
-
-			_XcodeDeveloperDir = new DirectoryReference(XcodeSelectResult);
-
+			DirectoryReference XcodeDeveloperDir = ApplePlatformSDK.DeveloperDir;
 			// make sure we get a full path
 			if (DirectoryReference.Exists(XcodeDeveloperDir) == false)
 			{
@@ -158,7 +182,7 @@ namespace UnrealBuildTool
 			// Installed engine requires Xcode 13
 			if (Unreal.IsEngineInstalled())
 			{
-				string? InstalledSdkVersion = UnrealBuildBase.ApplePlatformSDK.InstalledSDKVersion;
+				string? InstalledSdkVersion = ApplePlatformSDK.InstalledXcodeVersion.Value;
 				if (String.IsNullOrEmpty(InstalledSdkVersion))
 				{
 					throw new BuildException("Unable to get xcode version");
@@ -168,72 +192,6 @@ namespace UnrealBuildTool
 					throw new BuildException("Building for macOS, iOS and tvOS requires Xcode 13.4.1 or newer, Xcode " + InstalledSdkVersion + " detected");
 				}
 			}
-		}
-
-		private static string SelectSDK(DirectoryReference BaseSDKDir, string OSPrefix, bool bVerbose, ILogger Logger)
-		{
-			string PlatformSDKVersion = "";
-			try
-			{
-				// loop over the subdirs and parse out the version
-				int MaxSDKVersionMajor = 0;
-				int MaxSDKVersionMinor = 0;
-				string? MaxSDKVersionString = null;
-				foreach (DirectoryReference SubDir in DirectoryReference.EnumerateDirectories(BaseSDKDir))
-				{
-					string SubDirName = Path.GetFileNameWithoutExtension(SubDir.GetDirectoryName());
-					if (SubDirName.StartsWith(OSPrefix))
-					{
-						// get the SDK version from the directory name
-						string SDKString = SubDirName.Replace(OSPrefix, "");
-						int Major = 0;
-						int Minor = 0;
-
-						// parse it into whole and fractional parts (since 10.10 > 10.9 in versions, but not in math)
-						try
-						{
-							string[] Tokens = SDKString.Split(".".ToCharArray());
-							if (Tokens.Length == 2)
-							{
-								Major = Int32.Parse(Tokens[0]);
-								Minor = Int32.Parse(Tokens[1]);
-							}
-						}
-						catch (Exception)
-						{
-							// weirdly formatted SDKs
-							continue;
-						}
-
-						// update largest SDK version number
-						if (Major > MaxSDKVersionMajor || (Major == MaxSDKVersionMajor && Minor > MaxSDKVersionMinor))
-						{
-							MaxSDKVersionString = SDKString;
-							MaxSDKVersionMajor = Major;
-							MaxSDKVersionMinor = Minor;
-						}
-					}
-				}
-
-				// use the largest version
-				if (MaxSDKVersionString != null)
-				{
-					PlatformSDKVersion = MaxSDKVersionString;
-				}
-			}
-			catch (Exception Ex)
-			{
-				// on any exception, just use the backup version
-				Logger.LogInformation("Triggered an exception while looking for SDK directory in Xcode.app");
-				Logger.LogInformation("{Ex}", Ex.ToString());
-			}
-
-			if (bVerbose && !ProjectFileGenerator.bGenerateProjectFiles)
-			{
-				Logger.LogInformation("Compiling with {Os} SDK {Sdk}", OSPrefix, PlatformSDKVersion);
-			}
-
-			return PlatformSDKVersion;
 		}
 	}
 
@@ -280,7 +238,15 @@ namespace UnrealBuildTool
 			public VersionNumber AppleClangVersion => VersionNumber.Parse(base.QueryClangVersion().ToString());
 		}
 
-		public Lazy<AppleToolChainSettings> ToolChainSettings;
+		private Lazy<AppleToolChainSettings> ToolChainSettings;
+		
+		protected AppleToolChainSettings Settings => ToolChainSettings.Value;
+
+
+		/// <summary>
+		/// The SDK version being used to compile with the toolchain
+		/// </summary>
+		public float SDKVersionFloat => Settings.SDKVersionFloat;
 
 		public readonly ReadOnlyTargetRules? Target;
 
@@ -296,7 +262,7 @@ namespace UnrealBuildTool
 			ProjectFile = Target?.ProjectFile;
 			ToolChainSettings = new Lazy<AppleToolChainSettings>(InCreateSettings);
 
-			AppleExports.GetSwiftIntegrationSettings(ProjectFile, Target == null ? UnrealTargetPlatform.Mac : Target.Platform, out bUseSwiftUIMain, out bCreateSwiftBridgingHeader);
+			AppleExports.GetSwiftIntegrationSettings(ProjectFile, Target == null ? TargetType.Game : Target.Type, Target == null ? UnrealTargetPlatform.Mac : Target.Platform, out bUseSwiftUIMain, out bCreateSwiftBridgingHeader);
 		}
 
 		/// <summary>
@@ -310,6 +276,11 @@ namespace UnrealBuildTool
 			return "-arch " + String.Join('+', InArchitectures.Architectures.Select(x => x.AppleName));
 		}
 
+		public override string GetSDKVersion()
+		{
+			return Settings.SDKVersion;
+		}
+
 		protected DirectoryReference GetMacDevSrcRoot()
 		{
 			return Unreal.EngineSourceDirectory;
@@ -321,6 +292,9 @@ namespace UnrealBuildTool
 			{
 				return new CPPOutput();
 			}
+
+			// log some iseful info
+			Log.TraceInformationOnce($"Compiling with {CompileEnvironment.Platform} SDK {Settings.SDKVersion}, minimum Target OS version {Settings.GetTargetVersionForTargetType(Target!.Type)}");
 
 			List<string> GlobalArguments = new();
 
@@ -343,10 +317,6 @@ namespace UnrealBuildTool
 			foreach (FileItem SourceFile in InputFiles)
 			{
 				Action CompileAction = CompileCPPFile(CompileEnvironment, SourceFile, OutputDir, ModuleName, Graph, GlobalArguments, Result);
-				if (CompileEnvironment.PrecompiledHeaderAction == PrecompiledHeaderAction.Create)
-				{
-					CompileAction.bCanExecuteInUBA = false;
-				}
 				CompileAction.PrerequisiteItems.UnionWith(FrameworkTokenFiles);
 			}
 			return Result;
@@ -485,6 +455,11 @@ namespace UnrealBuildTool
 			Arguments.Add("-x objective-c++");
 			GetCppStandardCompileArgument(CompileEnvironment, Arguments);
 			Arguments.Add("-stdlib=libc++");
+			Arguments.Add("-fmodules");
+			Arguments.Add("-fno-implicit-modules");
+			Arguments.Add("-fimplicit-module-maps");
+			Arguments.Add("-Wno-module-import-in-extern-c");
+			//Arguments.Add("-fcxx-modules"); // For some reason this does not work
 		}
 
 		protected override void GetCompileArguments_MM(CppCompileEnvironment CompileEnvironment, List<string> Arguments)
@@ -517,6 +492,21 @@ namespace UnrealBuildTool
 			Arguments.Add("-Wno-unknown-warning-option");
 			Arguments.Add("-Wno-range-loop-analysis");
 			Arguments.Add("-Wno-single-bit-bitfield-constant-conversion");
+
+			// Various new warning from Xcode16.3. Disable for now.
+			VersionNumber AppleClangVersion = ((AppleToolChainInfo)Info).AppleClangVersion;
+			if (AppleClangVersion >= new VersionNumber(17))
+			{
+				// "implicit conversion loses integer precision:" in many files
+				Arguments.Add("-Wno-shorten-64-to-32");
+				
+				// clang17 is detecting some uses of cxx-extensions,
+				// such as: "error: variable length arrays in C++ are a Clang extension" 
+				Arguments.Add("-Wno-vla-extension");
+				
+				// From Engine/Plugins/Runtime/Metasound/Source/MetasoundFrontend/Public/MetasoundPrimitives/Time/AudioBuffers.h
+				Arguments.Add("-Wno-extra-qualification");
+			}
 		}
 
 		/// <inheritdoc/>
@@ -606,31 +596,15 @@ namespace UnrealBuildTool
 
 			Arguments.Add("-fmessage-length=0");
 			Arguments.Add("-fpascal-strings");
+
+			string? Override = (CompileEnvironment.bEnableOSX109Support && CompileEnvironment.Platform == UnrealTargetPlatform.Mac) ? "10.9" : null;
+			Arguments.Add($"-target {ToolChainSettings.Value.GetTargetTuple(CompileEnvironment.Architecture, Target!.Platform, Target!.Type, Override)}");
 		}
 
 		public override CppCompileEnvironment CreateSharedResponseFile(CppCompileEnvironment CompileEnvironment, FileReference OutResponseFile, IActionGraphBuilder Graph)
 		{
 			// Temporarily turn of shared response files for apple toolchains
 			return CompileEnvironment;
-		}
-
-		protected override FileItem GetCompileArguments_FileType(CppCompileEnvironment CompileEnvironment, FileItem SourceFile, DirectoryReference OutputDir, List<string> Arguments, Action CompileAction, CPPOutput CompileResult)
-		{
-			FileItem Output = base.GetCompileArguments_FileType(CompileEnvironment, SourceFile, OutputDir, Arguments, CompileAction, CompileResult);
-
-			// @todo hack fix this better - it's so that files can see the generated -Swift.h headers - we don't know when we need them at this point
-			if (CompileEnvironment.Platform == UnrealTargetPlatform.VisionOS)
-			{
-				if (bCreateSwiftBridgingHeader && !SourceFile.HasExtension(".swift") && SourceFile.Location.ContainsName("Launch", 0))
-				{
-					FileItem OutputInteropHeader = GetBridgingHeader("UESwift", OutputDir);
-					Arguments.Add(GetUserIncludePathArgument(OutputInteropHeader.GetDirectoryItem().Location));
-					CompileAction.PrerequisiteItems.Add(OutputInteropHeader);
-				}
-			}
-			Arguments.Add("-DUE_USE_SWIFT_UI_MAIN=" + (bUseSwiftUIMain ? "1" : "0"));
-					
-			return Output;
 		}
 
 		private FileItem GetBridgingHeader(string SourceFile, DirectoryReference OutputDir)
@@ -649,33 +623,32 @@ namespace UnrealBuildTool
 			return base.CompileCPPFile(CompileEnvironment, SourceFile, OutputDir, ModuleName, Graph, GlobalArguments, Result);
 		}
 
-		private Action CompileSwiftFile(CppCompileEnvironment CompileEnvironment, FileItem SourceFile, DirectoryReference OutputDir, IActionGraphBuilder Graph, CPPOutput CompileResult)
+		private void GetSharedSwiftArguments(CppCompileEnvironment CompileEnvironment, List<string> Arguments, string ModuleName)
 		{
-			FileItem OutputFile = FileItem.GetItemByFileReference(FileReference.Combine(OutputDir, GetFileNameFromExtension(SourceFile.Name, ".o")));
+			// TODO: Fix so swiftc path supports vfs
+			CppRootPaths rootPaths = new(CompileEnvironment.RootPaths);
+			rootPaths.bUseVfs = false;
 
-			List<string> Arguments = new();
-			Arguments.Add($"\"{SourceFile}\"");
-
-			// output file settings
-			Arguments.Add("-emit-object"); // same as -c
-			Arguments.Add($"-parse-as-library"); // don't create a main function (even if we use the SwiftUI @main, this still seems to be correctly working)
-			Arguments.Add($"-o \"{OutputFile}\"");
-
-			// platform settings
-			Arguments.Add($"-target {ToolChainSettings.Value.GetTargetTuple(CompileEnvironment.Architecture)}");
+			Arguments.Add($"-target {ToolChainSettings.Value.GetTargetTuple(CompileEnvironment.Architecture, Target!.Platform, Target!.Type)}");
 			Arguments.Add($"-sdk {ToolChainSettings.Value.GetSDKPath(CompileEnvironment.Architecture)}");
 
-			// misc settings copied from Xcode
-			Arguments.Add("-Xllvm");
-			Arguments.Add("-aarch64-use-tbi");
-			Arguments.Add("-stack-check");
 			Arguments.Add($"-swift-version 5");
+			if (CompileEnvironment.bCreateDebugInfo)
+			{
+				Arguments.Add($"-g");
+			}
 
-			Arguments.Add("-enable-objc-interop");
-			Arguments.Add("-cxx-interoperability-mode=default");
-			Arguments.Add($"-import-objc-header \"{Unreal.EngineDirectory}/Source/Runtime/Launch/Private/IOS/UECppToSwift.h\"");
-			Arguments.Add($"-module-name Launch");
+			Arguments.Add($"-module-name {ModuleName}Swift");
 
+			if (CompileEnvironment.ForceIncludeFiles.Count() > 0)
+			{
+				Arguments.Add($"-import-objc-header \"{NormalizeCommandLinePath(CompileEnvironment.ForceIncludeFiles.First(), rootPaths)}\"");
+			}
+
+			// tell swift to define PLATFORM_FOO, and tell C++ to define PLATFORM_FOO=1
+			// swift doesn't pass it's defines along to C++ when importing a C header, and it also doesn't have values for defines
+			Arguments.Add($"-DPLATFORM_{Target.Platform.ToString().ToUpper()}");
+			Arguments.Add($"-Xcc -DPLATFORM_{Target.Platform.ToString().ToUpper()}=1");
 			if (bUseSwiftUIMain)
 			{
 				Arguments.Add("-DUE_USE_SWIFT_UI_MAIN");
@@ -684,6 +657,38 @@ namespace UnrealBuildTool
 					Arguments.Add("-DUE_SDK_VERSION_1");
 				}
 			}
+
+			// pass the UE definitions to C++ land for the imported obj-c header
+			Arguments.AddRange(CompileEnvironment.Definitions.Select(x => $"-Xcc -D{x}"));
+
+			Console.WriteLine("Arguments: {0}", string.Join(", ", Arguments));
+		}
+
+		private Action CompileSwiftFile(CppCompileEnvironment CompileEnvironment, FileItem SourceFile, DirectoryReference OutputDir, IActionGraphBuilder Graph, CPPOutput CompileResult)
+		{
+			string ModuleName = Path.GetFileNameWithoutExtension(SourceFile.FullName);
+			FileItem OutputFile = FileItem.GetItemByFileReference(FileReference.Combine(OutputDir, GetFileNameFromExtension(SourceFile.Name, ".o")));
+
+			List<string> Arguments = new();
+			Arguments.Add($"\"{SourceFile}\"");
+
+			GetSharedSwiftArguments(CompileEnvironment, Arguments, ModuleName);
+			// output file settings
+			Arguments.Add("-emit-object"); // same as -c
+			Arguments.Add($"-parse-as-library"); // don't create a main function (even if we use the SwiftUI @main, this still seems to be correctly working)
+			Arguments.Add($"-o \"{OutputFile}\"");
+
+			// platform settings
+			Arguments.Add($"-target {Settings.GetTargetTuple(CompileEnvironment.Architecture, Target!.Platform, Target!.Type)}");
+			Arguments.Add($"-sdk {Settings.GetSDKPath(CompileEnvironment.Architecture)}");
+
+			// misc settings copied from Xcode
+			Arguments.Add("-Xllvm");
+			Arguments.Add("-aarch64-use-tbi");
+			Arguments.Add("-stack-check");
+
+			Arguments.Add("-enable-objc-interop");
+			Arguments.Add("-cxx-interoperability-mode=default");
 
 			Action CompileAction = Graph.CreateAction(ActionType.Compile);
 			CompileAction.Weight = CompileActionWeight;
@@ -703,14 +708,18 @@ namespace UnrealBuildTool
 			CompileAction.StatusDescription = Path.GetFileName(SourceFile.AbsolutePath);
 			CompileAction.bIsGCCCompiler = true;
 			CompileAction.bCanExecuteRemotely = true;
+			CompileAction.bCanExecuteInUBA = false;
 
-			if (bCreateSwiftBridgingHeader)
+
+			if (CompileEnvironment.ForceIncludeFiles.Count() > 0)
 			{
 				FileItem OutputInteropHeader = GetBridgingHeader(SourceFile.FullName, OutputDir);
 
 				// obj-c bridging header settings
 				Arguments.Clear();
 				Arguments.Add($"\"{SourceFile}\"");
+				GetSharedSwiftArguments(CompileEnvironment, Arguments, ModuleName);
+
 				Arguments.Add("-parse"); // this will allow it to generate the header without writing out any .o/executable
 				Arguments.Add("-emit-objc-header");
 				Arguments.Add($"-emit-objc-header-path \"{OutputInteropHeader}\"");
@@ -718,110 +727,33 @@ namespace UnrealBuildTool
 
 				//Arguments.Add("-enable-objc-interop");
 				//Arguments.Add("-cxx-interoperability-mode=default");
-				Arguments.Add($"-import-objc-header \"{Unreal.EngineDirectory}/Source/Runtime/Launch/Private/IOS/UECppToSwift.h\"");
-
-				// platform settings
-				Arguments.Add($"-target {ToolChainSettings.Value.GetTargetTuple(CompileEnvironment.Architecture)}");
-				Arguments.Add($"-sdk {ToolChainSettings.Value.GetSDKPath(CompileEnvironment.Architecture)}");
-
-				Arguments.Add($"-swift-version 5");
-
-				Arguments.Add($"-module-name Launch");
-
-				if (bUseSwiftUIMain)
-				{
-					Arguments.Add("-DUE_USE_SWIFT_UI_MAIN");
-					if (ToolChainSettings.Value.SDKVersionFloat < 2.0)
-					{
-						Arguments.Add("-DUE_SDK_VERSION_1");
-					}
-				}
 
 
 				// now make an action to export the swift code as a header Obj-C bridging
-				Action HeaderAction = Graph.CreateAction(ActionType.CompileModuleInterface);
+				Action HeaderAction = Graph.CreateAction(ActionType.Compile);
 				HeaderAction.CommandPath = FileReference.Combine(ToolChainSettings.Value.ToolchainDir, "swiftc");
 				HeaderAction.CommandArguments = String.Join(" ", Arguments);
 				HeaderAction.PrerequisiteItems.Add(SourceFile);
 				HeaderAction.ProducedItems.Add(OutputInteropHeader);
-				HeaderAction.CommandDescription = "Generate Header";
+				// swiftc won't touch the output header if the generated content doesn't change, so always delete the output so that 
+				// the timestamp is correct (it must be newer than the input .swift file, or it will build over and over)
+				HeaderAction.DeleteItems.Add(OutputInteropHeader);
+				CompileResult.GeneratedHeaderFiles.Add(OutputInteropHeader);
+				HeaderAction.CommandDescription = "Generate SwiftToCPP Header";
 				HeaderAction.StatusDescription = Path.GetFileName(OutputInteropHeader.AbsolutePath);
 				if (ArchConfig.Mode != UnrealArchitectureMode.SingleArchitecture)
 				{
 					string ReadableArch = ArchConfig.ConvertToReadableArchitecture(CompileEnvironment.Architecture);
-					CompileAction.CommandDescription += $" [{ReadableArch}]";
+					HeaderAction.CommandDescription += $" [{ReadableArch}]";
 				}
 
 				HeaderAction.WorkingDirectory = CompileAction.WorkingDirectory;
 				HeaderAction.bIsGCCCompiler = CompileAction.bIsGCCCompiler;
 				HeaderAction.bCanExecuteRemotely = CompileAction.bCanExecuteRemotely;
+				HeaderAction.bCanExecuteInUBA = CompileAction.bCanExecuteInUBA;
 			}
-			//Console.WriteLine($"{CompileAction.CommandPath} {CompileAction.CommandArguments}");
-			//Console.WriteLine($"{HeaderAction.CommandPath} {HeaderAction.CommandArguments}");
-
 			// this is likely ignored, but the Compile action is the important one
 			return CompileAction;
-		}
-
-		protected string GetDsymutilPath(ILogger Logger, out string ExtraOptions, bool bIsForLTOBuild = false)
-		{
-			FileReference DsymutilLocation = new FileReference("/usr/bin/dsymutil");
-
-			// dsymutil before 10.0.1 has a bug that causes issues, it's fixed in autosdks but not everyone has those set up so for the timebeing we have
-			// a version in P4 - first determine if we need it
-			string DsymutilVersionString = Utils.RunLocalProcessAndReturnStdOut(DsymutilLocation.FullName, "-version", Logger);
-
-			bool bUseInstalledDsymutil = true;
-			int Major = 0, Minor = 0, Patch = 0;
-
-			// tease out the version number
-			string[] Tokens = DsymutilVersionString.Split(" ".ToCharArray());
-
-			// sanity check
-			if (Tokens.Length < 4 || Tokens[3].Contains('.') == false)
-			{
-				Log.TraceInformationOnce("Unable to parse dsymutil version out of: {0}", DsymutilVersionString);
-			}
-			else
-			{
-				string[] Versions = Tokens[3].Split(".".ToCharArray());
-				if (Versions.Length < 3)
-				{
-					Log.TraceInformationOnce("Unable to parse version token: {0}", Tokens[3]);
-				}
-				else
-				{
-					if (!Int32.TryParse(Versions[0], out Major) || !Int32.TryParse(Versions[1], out Minor) || !Int32.TryParse(Versions[2], out Patch))
-					{
-						Log.TraceInformationOnce("Unable to parse version tokens: {0}", Tokens[3]);
-					}
-				}
-			}
-
-			// if the installed one is too old, use a fixed up one if it can
-			if (bUseInstalledDsymutil == false)
-			{
-				FileReference PatchedDsymutilLocation = FileReference.Combine(Unreal.EngineDirectory, "Restricted/NotForLicensees/Binaries/Mac/LLVM/bin/dsymutil");
-
-				if (File.Exists(PatchedDsymutilLocation.FullName))
-				{
-					DsymutilLocation = PatchedDsymutilLocation;
-				}
-
-				DirectoryReference? AutoSdkDir;
-				if (UEBuildPlatformSDK.TryGetHostPlatformAutoSDKDir(out AutoSdkDir))
-				{
-					FileReference AutoSdkDsymutilLocation = FileReference.Combine(AutoSdkDir, "Mac", "LLVM", "bin", "dsymutil");
-					if (FileReference.Exists(AutoSdkDsymutilLocation))
-					{
-						DsymutilLocation = AutoSdkDsymutilLocation;
-					}
-				}
-			}
-
-			// 10.0.1 has an issue with LTO builds where we need to limit the number of threads
-			ExtraOptions = (bIsForLTOBuild && Major == 10 && Minor == 0 && Patch == 1) ? "-j 1" : "";
-			return DsymutilLocation.FullName;
 		}
 
 		public override ICollection<FileItem> PostBuild(ReadOnlyTargetRules Target, FileItem Executable, LinkEnvironment BinaryLinkEnvironment, IActionGraphBuilder Graph)
@@ -831,7 +763,7 @@ namespace UnrealBuildTool
 			bool bIsBuildingAppBundle = !BinaryLinkEnvironment.bIsBuildingDLL && !BinaryLinkEnvironment.bIsBuildingLibrary && !BinaryLinkEnvironment.bIsBuildingConsoleApplication;
 			if (AppleExports.UseModernXcode(Target.ProjectFile) && bIsBuildingAppBundle)
 			{
-				Action PostBuildAction = ApplePostBuildSyncMode.CreatePostBuildSyncAction(Target, Executable, BinaryLinkEnvironment.IntermediateDirectory!, Graph);
+				Action PostBuildAction = ApplePostBuildSyncMode.CreatePostBuildSyncAction(Target, Executable, BinaryLinkEnvironment.IntermediateDirectory!, Graph, AppleExports.ForceNoEntitlements());
 
 				PostBuildAction.PrerequisiteItems.UnionWith(OutputFiles);
 				OutputFiles.AddRange(PostBuildAction.ProducedItems);
@@ -842,19 +774,24 @@ namespace UnrealBuildTool
 			return OutputFiles;
 		}
 
-		private static VersionNumber? AppleClangVersion = null;
-
 		protected virtual void GetLinkArguments_Global(LinkEnvironment LinkEnvironment, List<string> Arguments)
 		{
-			if (AppleClangVersion == null)
-			{
-				AppleClangVersion = ((AppleToolChainInfo)GetToolChainInfo()).AppleClangVersion;
-			}
+			VersionNumber AppleClangVersion = ((AppleToolChainInfo)Info).AppleClangVersion;
 			// Temp solution for UE-191350
 			if (AppleClangVersion >= new VersionNumber(15) && AppleClangVersion < new VersionNumber(16))
 			{
 				Arguments.Add(" -ld_classic");
 			}
+
+			if (!LinkEnvironment.bIsBuildingDLL)
+			{
+				// Todo: This is currently only used when linking binary and swift files have not been tested with dylibs.
+				// The right fix is to move the vfs root one step up to be able to handle the ../lib/ path
+				DirectoryReference dir = DirectoryReference.Combine(ApplePlatformSDK.GetToolchainDirectory(), "../lib/swift", Settings.PlatformDirName);
+				Arguments.Add($"-L{dir}");
+			}
+
+			Arguments.Add("-L/usr/lib/swift");
 		}
 
 		#region Stub Xcode Projects
@@ -876,7 +813,7 @@ namespace UnrealBuildTool
 				Generator.SingleTargetName = SingleTargetName;
 				// don't need the editor data since these are stub projects
 				ProjectFileGenerator.Current = Generator;
-				bool bSucces = Generator.GenerateProjectFiles(PlatformProjectGenerators, Arguments, bCacheDataForEditor: false, Logger);
+				bool bSucces = Generator.GenerateProjectFiles(PlatformProjectGenerators, Arguments, Logger);
 				ProjectFileGenerator.Current = null;
 				XcodeProjectFile = Generator.XCWorkspace;
 				return bSucces;
@@ -900,9 +837,10 @@ namespace UnrealBuildTool
 		/// <param name="Platform">The platform to generate a project for</param>
 		/// <param name="TargetName">The name of the target being built, so we can generate a more minimal project</param>
 		/// <param name="bForDistribution">True if this is making a bild for uploading to app store</param>
+		/// <param name="bNoEntitlements">True if we shouldn't use entitlements</param>
 		/// <param name="Logger">Logging object</param>
 		/// <param name="GeneratedProjectFile">Returns the .xcworkspace that was made</param>
-		internal static void GenerateRunOnlyXcodeProject(FileReference? UProjectFile, UnrealTargetPlatform Platform, string TargetName, bool bForDistribution, ILogger Logger, out DirectoryReference? GeneratedProjectFile)
+		internal static void GenerateRunOnlyXcodeProject(FileReference? UProjectFile, UnrealTargetPlatform Platform, string TargetName, bool bForDistribution, bool bNoEntitlements, ILogger Logger, out DirectoryReference? GeneratedProjectFile)
 		{
 			List<string> Options = new()
 			{
@@ -911,6 +849,7 @@ namespace UnrealBuildTool
 				"-NoIntellisense",
 				"-NoDotNet",
 				"-IgnoreJunk",
+				bNoEntitlements ? "-noEntitlements" : "",
 				bForDistribution ? "-distribution" : "-development",
 				"-IncludeTempTargets",
 				"-projectfileformat=XCode",
@@ -942,22 +881,48 @@ namespace UnrealBuildTool
 			Environment.CurrentDirectory = CurrentCWD;
 		}
 
-		internal static int FinalizeAppWithXcode(DirectoryReference XcodeProject, UnrealTargetPlatform Platform, UnrealArchitectures Architectures, string SchemeName, string Configuration, string Action, string ExtraOptions, ILogger Logger)
+		static string IdOrNameParam(string Id)
+		{
+			string OldFormat = "^[0-9,a-f]{40}$";
+			string NewFormat = "^[0-9,A-F]{8}-[0-9,A-F]{16}$";
+			if (Regex.Match(Id, OldFormat).Success || Regex.Match(Id, NewFormat).Success)
+			{
+				return $"id={Id}";
+			}
+			return $"name={Id}";
+		}
+
+		internal static int FinalizeAppWithXcode(DirectoryReference XcodeProject, UnrealTargetPlatform Platform, UnrealArchitectures Architectures, bool bUseAutomaticCodeSigning, string SchemeName, string Configuration, string Action, string ExtraOptions, ILogger Logger, List<string>? DestinationIds=null)
 		{
 			// Acquire a different mutex to the regular UBT instance, since this mode will be called as part of a build. We need the mutex to ensure that building two modular configurations 
 			// in parallel don't clash over writing shared *.modules files (eg. DebugGame and Development editors).
-			string MutexName = SingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_XcodeBuild", Unreal.RootDirectory.FullName);
-			using (new SingleInstanceMutex(MutexName, true))
+			string MutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_XcodeBuild", Unreal.RootDirectory);
+			using (new GlobalSingleInstanceMutex(MutexName, true))
 			{
+				string DestinationParam;
+				// use generic:
+				//   - for Mac, the destination seems to want name="My Mac", not the real name of the Mac
+				//   - when no destinations were supplied
+				//   - when trying to build iOS app to run on local mac 
+				//   - when using manual codesigning because the main use of this is to update provisioning information (reducing potential for issues)
+				if (Platform == UnrealTargetPlatform.Mac || DestinationIds == null || DestinationIds.Count == 0 || DestinationIds[0] == "" || DestinationIds[0].Contains(AppleToolChainSettings.LocalMacUUID) || !bUseAutomaticCodeSigning)
+				{
+					DestinationParam = $"-destination generic/platform=\"{AppleExports.GetDestinationPlatform(Platform, Architectures)}\"";
+				}
+				else
+				{
+					string DestPlatform = AppleExports.GetDestinationPlatform(Platform, Architectures);
+					DestinationParam = string.Join(" ", DestinationIds.Select(x => $"-destination \"platform={DestPlatform},{IdOrNameParam(x)}\""));
+				}
 				List<string> Arguments = new()
 				{
 					"UBT_NO_POST_DEPLOY=true",
-					FileReference.Combine(AppleToolChainSettings.XcodeDeveloperDir, "usr/bin/xcodebuild").FullName,
+					FileReference.Combine(ApplePlatformSDK.DeveloperDir, "usr/bin/xcodebuild").FullName,
 					Action,
 					$"-workspace \"{XcodeProject.FullName}\"",
 					$"-scheme \"{SchemeName}\"",
 					$"-configuration \"{Configuration}\"",
-					$"-destination generic/platform=\"{AppleExports.GetDestinationPlatform(Platform, Architectures)}\"",
+					DestinationParam,
 					"-hideShellScriptEnvironment",
 					// xcode gets confused it we _just_ wrote out entitlements while generating the temp project, and it thinks it was modified _during_ building
 					// but it wasn't, it was written before the build started
@@ -965,6 +930,8 @@ namespace UnrealBuildTool
 					ExtraOptions,
 					//$"-sdk {SDKName}",
 				};
+
+				Console.WriteLine("params: {0}", String.Join(" ", Arguments));
 
 				Process LocalProcess = new Process();
 				LocalProcess.StartInfo = new ProcessStartInfo("/usr/bin/env", String.Join(" ", Arguments));
@@ -1052,6 +1019,9 @@ namespace UnrealBuildTool
 		// complain that nothing is using it, because where we _do_ use it is outside the normal cmdline parsing functionality
 		[CommandLine("-ModernXcode")]
 		public bool bModernXcode;
+
+		[CommandLine("-noEntitlements")]
+		public bool bNoEntitlements;
 
 		public override Task<int> ExecuteAsync(CommandLineArguments Arguments, ILogger Logger)
 		{
@@ -1216,13 +1186,12 @@ namespace UnrealBuildTool
 			return FileItem.GetItemByFileReference(StagedExe);
 		}
 
-		public static Action CreatePostBuildSyncAction(ReadOnlyTargetRules Target, FileItem Executable, DirectoryReference IntermediateDir, IActionGraphBuilder Graph)
+		public static Action CreatePostBuildSyncAction(ReadOnlyTargetRules Target, FileItem Executable, DirectoryReference IntermediateDir, IActionGraphBuilder Graph, bool bNoEntitlements = false)
 		{
 			ApplePostBuildSyncTarget PostBuildSync = new(Target, Executable, IntermediateDir);
 			FileReference PostBuildSyncFile = FileReference.Combine(IntermediateDir!, "PostBuildSync.dat");
-			BinaryFormatterUtils.Save(PostBuildSyncFile, PostBuildSync);
-
-			string PostBuildSyncArguments = String.Format("-modernxcode -Input=\"{0}\" -XmlConfigCache=\"{1}\" -remoteini=\"{2}\"", PostBuildSyncFile, XmlConfig.CacheFile, UnrealBuildTool.GetRemoteIniPath());
+			BinaryFormatterUtils.Save(PostBuildSyncFile, PostBuildSync);			
+			string PostBuildSyncArguments = String.Format("-modernxcode -Input=\"{0}\" -XmlConfigCache=\"{1}\" -remoteini=\"{2}\" {3}", PostBuildSyncFile, XmlConfig.CacheFile, UnrealBuildTool.GetRemoteIniPath(), bNoEntitlements ? "-noEntitlements" : "");
 			Action PostBuildSyncAction = Graph.CreateRecursiveAction<ApplePostBuildSyncMode>(ActionType.CreateAppBundle, PostBuildSyncArguments);
 			PostBuildSyncAction.PrerequisiteItems.Add(Executable);
 			PostBuildSyncAction.ProducedItems.Add(GetPostBuildOutputFile(Executable.Location, Target.Name, Target.Platform));

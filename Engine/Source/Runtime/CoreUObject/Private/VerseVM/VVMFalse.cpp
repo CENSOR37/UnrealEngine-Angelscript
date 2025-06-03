@@ -6,6 +6,7 @@
 #include "VerseVM/Inline/VVMValueInline.h"
 #include "VerseVM/VVMContext.h"
 #include "VerseVM/VVMCppClassInfo.h"
+#include "VerseVM/VVMStructuredArchiveVisitor.h"
 #include "VerseVM/VVMValue.h"
 
 namespace Verse
@@ -26,9 +27,21 @@ void VFalse::InitializeGlobals(Verse::FAllocationContext Context)
 	GlobalTruePtr.Set(Context, &VOption::New(Context, True));
 }
 
-void VFalse::ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter)
+void VFalse::AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth)
 {
-	Builder.Append("False");
+	Builder << UTF8TEXT("false");
+}
+
+void VFalse::SerializeLayout(FAllocationContext Context, VFalse*& This, FStructuredArchiveVisitor& Visitor)
+{
+	if (Visitor.IsLoading())
+	{
+		This = &GlobalFalse();
+	}
+}
+
+void VFalse::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
+{
 }
 
 } // namespace Verse

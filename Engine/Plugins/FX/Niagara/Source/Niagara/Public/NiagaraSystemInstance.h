@@ -13,6 +13,7 @@
 
 class FNiagaraWorldManager;
 class FNiagaraEmitterInstanceImpl;
+class INiagaraSceneComponentUtils;
 class FNiagaraSystemInstance;
 class FNiagaraSystemSimulation;
 class FNiagaraGpuComputeDispatchInterface;
@@ -159,6 +160,7 @@ public:
 	FORCEINLINE FNiagaraParameterStore& GetInstanceParameters() { return InstanceParameters; }
 	NIAGARA_API FNiagaraLWCConverter GetLWCConverter(bool bLocalSpaceEmitter = false) const;
 	NIAGARA_API FTransform GetLWCSimToWorld(bool bLocalSpaceEmitter = false) const;
+	void UpdateLWCTile(const FVector3f& InLWCTile, FNiagaraDataSet& EmitterDataSet);
 
 	FORCEINLINE uint32 GetParameterIndex(bool PreviousFrame = false) const
 	{
@@ -193,7 +195,15 @@ public:
 	/** Requests the the simulation be reset on the next tick. */
 	NIAGARA_API void Reset(EResetMode Mode);
 
+	/** Manually advances the simulation. Ticks on the game thread. */
 	NIAGARA_API void ManualTick(float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent);
+
+	/** Manually advances the simulation by multiple ticks. Ticks on the game thread.
+	 *  If MaxSimTime >= 0, then unprocessed ticks will be discarded after the time is elapsed to prevent stalling the game thread.
+	 *
+	 *  Note that this overrides a system's fixed tick delta time (if it has one) and uses DeltaSecondsPerTick instead. 
+	 */
+	NIAGARA_API void MultiTick(int32 TicksToProcess, float DeltaSecondsPerTick, float MaxSimTime, const FGraphEventRef& MyCompletionGraphEvent);
 
 	/** Ticks the system using the a SimCache. */
 	NIAGARA_API void SimCacheTick_GameThread(UNiagaraSimCache* SimCache, float DesiredAge, float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent);
@@ -262,6 +272,9 @@ public:
 	FORCEINLINE const FNiagaraUserRedirectionParameterStore* GetOverrideParameters() const { return OverrideParameters; }
 	[[nodiscard]] NIAGARA_API TArrayView<FNiagaraEmitterInstanceRef> GetEmitters() { return Emitters; }
 	[[nodiscard]] NIAGARA_API TConstArrayView<FNiagaraEmitterInstanceRef> GetEmitters() const { return Emitters; }
+
+	UE_DEPRECATED(5.5, "This function is experimental and subject to change.")
+	static const INiagaraSceneComponentUtils& GetSceneComponentUtils(FNiagaraSystemInstance* Instance);
 
 	FORCEINLINE const FBox& GetLocalBounds() const { return LocalBounds;  }
 	FORCEINLINE const FVector3f& GetLWCTile() const { return LWCTile;  }
@@ -500,6 +513,7 @@ private:
 	UNiagaraSystem* System = nullptr;
 	FNiagaraUserRedirectionParameterStore* OverrideParameters;
 	TWeakObjectPtr<USceneComponent> AttachComponent;
+	TUniquePtr<INiagaraSceneComponentUtils> SceneComponentUtils;
 
 	FTransform WorldTransform;
 	TOptional<FVector> PreviousLocation;

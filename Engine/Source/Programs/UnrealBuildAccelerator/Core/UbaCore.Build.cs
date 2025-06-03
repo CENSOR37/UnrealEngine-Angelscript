@@ -7,7 +7,7 @@ public class UbaCore : ModuleRules
 {
 	public UbaCore(ReadOnlyTargetRules Target) : base(Target)
 	{
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 		StaticAnalyzerDisabledCheckers.Clear();
 
 		PrivatePCHHeaderFile = "Public/UbaCorePch.h";
@@ -29,6 +29,7 @@ public class UbaCore : ModuleRules
 		PublicIncludePathModuleNames.AddRange(new string[]
 		{
 			"UbaMimalloc",
+			"OodleDataCompression",
 		});
 
 		if (Target.Platform == UnrealTargetPlatform.Win64)

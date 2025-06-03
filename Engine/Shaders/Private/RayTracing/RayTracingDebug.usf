@@ -6,6 +6,8 @@
 #define SUBSTRATE_COMPLEXSPECIALPATH 1				// Allow to read data from complex special path
 #define SUBSTRATE_INLINE_SHADING 0
 
+#define RAYTRACING_DEBUG_INLINE COMPUTESHADER
+
 #include "/Engine/Shared/RayTracingDebugTypes.h"
 #include "/Engine/Shared/RayTracingTypes.h"
 #include "../Common.ush"
@@ -16,6 +18,7 @@
 #include "../ShaderPrint.ush"
 #include "../Substrate/Substrate.ush"
 #include "../Substrate/SubstrateVisualizeCommon.ush"
+#include "/Engine/Shared/SubstrateVisualizeDefinitions.h"
 
 #include "RayTracingDebugUtils.ush"
 #include "RayTracingLightCullingCommon.ush"
@@ -26,6 +29,7 @@ RWTexture2D<float4> Output;
 RWTexture2D<float> OutputDepth;
 
 RaytracingAccelerationStructure TLAS;
+RaytracingAccelerationStructure FarFieldTLAS;
 
 uint VisualizationMode;
 uint PickerDomain;
@@ -35,17 +39,18 @@ float TimingScale;
 
 float MaxTraceDistance;
 float FarFieldMaxTraceDistance;
-float3 FarFieldReferencePos;
 
 float TriangleHitCountMaxThreshold;
 float TriangleHitCountPerInstanceMaxThreshold;
 uint TopKMostHitInstances;
 uint NumTotalInstances;
 
+StructuredBuffer<FRayTracingInstanceExtraData> InstancesExtraData;
 StructuredBuffer<FRayTracingInstanceDebugData> InstancesDebugData;
+StructuredBuffer<FPlatformRayTracingInstanceDescriptor> InstanceBuffer;
 StructuredBuffer<FRayTracingPickingFeedback> PickingBuffer;
 
-#if USE_DEBUG_CHS == 0 // add functions that require shaded payload
+#if (USE_DEBUG_CHS == 0) && (RAYTRACING_DEBUG_INLINE == 0) // add functions that require shaded payload
 
 float4 AnisoDebugColor(float InAniso)
 {
@@ -60,45 +65,73 @@ float4 RoughnessDebugColor(float InRoughness)
 	return float4(pow(InRoughness, 2.2f).xxx, 0.0f);
 }
 
-float4 DebugRayTracingMaterial(uint2 PixelCoord, FRayDesc Ray, bool bIsFarField, inout bool bWriteOuput)
+float4 DebugRayTracingMaterial(uint2 PixelCoord, FRayDesc Ray, bool bIsFarField)
 {
 	FRayCone RayCone = (FRayCone)0;
 	RayCone.SpreadAngle = View.EyeToPixelSpreadAngle;
 
 	const uint RayFlags = RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
-	const uint InstanceInclusionMask = (bIsFarField) ? RAY_TRACING_MASK_FAR_FIELD : (OpaqueOnly ? (RAY_TRACING_MASK_OPAQUE | RAY_TRACING_MASK_HAIR_STRANDS) : RAY_TRACING_MASK_ALL);
+	const uint InstanceInclusionMask = OpaqueOnly ? (RAY_TRACING_MASK_OPAQUE | RAY_TRACING_MASK_HAIR_STRANDS) : RAY_TRACING_MASK_ALL;
 	const bool bEnableSkyLightContribution = true;
 	const bool bIgnoreTranslucentMaterials = false;
 	const bool bCameraRay = true;
 
-#if PLATFORM_SUPPORTS_SHADER_TIMESTAMP
-	uint64_t TimeBegin = GetShaderTimestamp();
-#endif
-
+	RaytracingAccelerationStructure TLASToTrace = TLAS;
 	if (bIsFarField)
 	{
+		TLASToTrace = FarFieldTLAS;
+
 		Ray.TMin = MaxTraceDistance;
 		Ray.TMax = FarFieldMaxTraceDistance;
-		Ray.Origin += FarFieldReferencePos;
 	}
 	else
 	{
 		Ray.TMax = (MaxTraceDistance > 0.0f) ? MaxTraceDistance : Ray.TMax;
 	}
 	
-	FMaterialClosestHitPayload Payload = TraceMaterialRay(
-		TLAS,
-		RayFlags,
-		InstanceInclusionMask,
-		Ray,
-		RayCone,
-		bEnableSkyLightContribution,
-		bIgnoreTranslucentMaterials,
-		bCameraRay);
+	FMaterialClosestHitPayload Payload = (FMaterialClosestHitPayload)0;
 
 #if PLATFORM_SUPPORTS_SHADER_TIMESTAMP
-	uint64_t TimeEnd = GetShaderTimestamp();
+	uint TimestampDiff = 0;
+
+	if (VisualizationMode == RAY_TRACING_DEBUG_VIZ_TIMING_ANY_HIT)
+	{
+		FTimestamp TimeBegin = GetShaderTimestamp();
+
+		TraceVisibilityRay(
+			TLAS,
+			RayFlags,
+			InstanceInclusionMask,
+			Ray);
+
+		FTimestamp TimeEnd = GetShaderTimestamp();
+
+		TimestampDiff = ShaderTimestampDiff(TimeBegin, TimeEnd);
+	}
+	else
 #endif
+	{
+#if PLATFORM_SUPPORTS_SHADER_TIMESTAMP
+		FTimestamp TimeBegin = GetShaderTimestamp();
+#endif
+
+		Payload = TraceMaterialRay(
+			TLASToTrace,
+			RayFlags,
+			InstanceInclusionMask,
+			Ray,
+			RayCone,
+			bEnableSkyLightContribution,
+			bIgnoreTranslucentMaterials,
+			bCameraRay);
+
+#if PLATFORM_SUPPORTS_SHADER_TIMESTAMP
+		FTimestamp TimeEnd = GetShaderTimestamp();
+
+		TimestampDiff = ShaderTimestampDiff(TimeBegin, TimeEnd);
+#endif
+	}
+
 	if (Payload.IsHit())
 	{
 
@@ -119,12 +152,13 @@ float4 DebugRayTracingMaterial(uint2 PixelCoord, FRayDesc Ray, bool bIsFarField,
 		#endif
 
 		#if PLATFORM_SUPPORTS_SHADER_TIMESTAMP
-		case RAY_TRACING_DEBUG_VIZ_PERFORMANCE:				return float4(ColorMapInferno(float(TimeEnd - TimeBegin) * TimingScale), 0.0f);
+		case RAY_TRACING_DEBUG_VIZ_TIMING_ANY_HIT:
+		case RAY_TRACING_DEBUG_VIZ_TIMING_MATERIAL:				return float4(ColorMapInferno(float(TimestampDiff) * TimingScale), 0.0f);
 		#endif // PLATFORM_SUPPORTS_SHADER_TIMESTAMP
 		}
 
 		// 2. Material dependent view mode
-	#if SUBSTRATE_ENABLED
+	#if SUBTRATE_GBUFFER_FORMAT==1
 		FSubstrateAddressing SubstrateAddressing   = GetSubstratePixelDataByteOffset(0, 0, 0);
 		FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(Payload.SubstrateData, SubstrateAddressing, Payload.SubstrateData);
 
@@ -140,10 +174,11 @@ float4 DebugRayTracingMaterial(uint2 PixelCoord, FRayDesc Ray, bool bIsFarField,
 				const float3 V = -normalize(TranslatedWorldPosition - PrimaryView.TranslatedWorldCameraOrigin);
 				const uint ClosureIndex = 0;
 				SubstratePrintMaterialProperties(Ctx, PixelCoord, TranslatedWorldPosition, V, ClosureIndex, Payload.SubstrateData);
-				bWriteOuput = false;
-				return 0; // No scene color writing
-			}
 
+				SerializeSubstratePixelDebugDataEntry(PixelCoord, Payload.SubstrateData, View.FrameNumber);
+
+			}
+			return float4(0, 0, 0, 1);
 		}
 		else if (SubstratePixelHeader.ClosureCount > 0)
 		{
@@ -156,7 +191,7 @@ float4 DebugRayTracingMaterial(uint2 PixelCoord, FRayDesc Ray, bool bIsFarField,
 			case RAY_TRACING_DEBUG_VIZ_SHADING_MODEL:	return float4(GetShadingModelColor(SubstrateGetLegacyShadingModels(BSDF)), 0.0f);
 			case RAY_TRACING_DEBUG_VIZ_BASE_COLOR:		return float4(SubstrateGetBSDFBaseColor(BSDF), 0.0f);
 			case RAY_TRACING_DEBUG_VIZ_DIFFUSE_COLOR:	return float4(SubstrateGetBSDFDiffuseColor(BSDF), 0.0f);
-			case RAY_TRACING_DEBUG_VIZ_SPECULAR_COLOR:	return float4(SubstrateGetBSDFSpecularColor(BSDF).xxx, 0.0f);
+			case RAY_TRACING_DEBUG_VIZ_SPECULAR_COLOR:	return float4(SubstrateGetBSDFSpecularF0(BSDF).xxx, 0.0f);
 			case RAY_TRACING_DEBUG_VIZ_METALLIC:		return float4(SubstrateGetBSDFMetallic(BSDF).xxx, 0.0f);
 			case RAY_TRACING_DEBUG_VIZ_SPECULAR:		return float4(SubstrateGetBSDFSpecular(BSDF).xxx, 0.0f);
 			case RAY_TRACING_DEBUG_VIZ_ROUGHNESS:		return RoughnessDebugColor(SubstrateGetBSDFRoughness(BSDF));
@@ -167,7 +202,7 @@ float4 DebugRayTracingMaterial(uint2 PixelCoord, FRayDesc Ray, bool bIsFarField,
 			case RAY_TRACING_DEBUG_VIZ_ANISOTROPY:		return AnisoDebugColor(SubstrateGetBSDFAnisotropy(BSDF));
 			}
 		}
-	#else // SUBSTRATE_ENABLED
+	#else // SUBTRATE_GBUFFER_FORMAT==1
 		switch (VisualizationMode)
 		{
 			case RAY_TRACING_DEBUG_VIZ_WORLD_NORMAL:	return float4(Payload.WorldNormal * 0.5 + 0.5, 0.0f);
@@ -185,7 +220,7 @@ float4 DebugRayTracingMaterial(uint2 PixelCoord, FRayDesc Ray, bool bIsFarField,
 			case RAY_TRACING_DEBUG_VIZ_WORLD_TANGENT:	return float4(Payload.WorldTangent * 0.5 + 0.5, 0.0f);
 			case RAY_TRACING_DEBUG_VIZ_ANISOTROPY:		return AnisoDebugColor(Payload.Anisotropy);
 		}
-	#endif // SUBSTRATE_ENABLED
+	#endif // SUBTRATE_GBUFFER_FORMAT==1
 	}
 
 	// HitT is packed into the alpha for far field compositing
@@ -213,6 +248,33 @@ float4 DebugRayTracingInstance(FRayDesc Ray, out float OutDepth)
 	{
 		RayFlags |= RAY_FLAG_FORCE_OPAQUE;
 	}
+
+#if RAYTRACING_DEBUG_INLINE
+	FTraceRayInlineContext TraceRayInlineContext = CreateTraceRayInlineContext();
+
+	FTraceRayInlineResult TraceRayResult = TraceRayInline(
+		TLAS,
+		RayFlags,
+		InstanceInclusionMask,
+		Ray.GetNativeDesc(),
+		TraceRayInlineContext
+	);
+	
+	Payload.HitT = TraceRayResult.HitT;
+
+	const uint GPUSceneInstanceId = TraceRayResult.InstanceID;
+
+	const FInstanceSceneData InstanceSceneData = GetInstanceSceneData(GPUSceneInstanceId);
+
+	Payload.InstanceHash = MurmurAdd(InstanceSceneData.PrimitiveId, InstanceSceneData.RelativeId);
+
+	Payload.TriangleIndex = TraceRayResult.PrimitiveIndex;
+
+	Payload.WorldNormal = TraceRayResult.WorldGeometryNormal;
+	Payload.InstanceIndex = TraceRayResult.InstanceIndex;
+	Payload.GeometryIndex = TraceRayResult.GeometryIndex;
+	Payload.ScenePrimitiveIndex = InstanceSceneData.PrimitiveId;
+#else
 	TraceRay(
 		TLAS,
 		RayFlags  /*RayFlags*/,
@@ -222,11 +284,16 @@ float4 DebugRayTracingInstance(FRayDesc Ray, out float OutDepth)
 		0 /*MissShaderIndex*/,
 		Ray.GetNativeDesc(),
 		Payload);
+#endif
 
 	if (Payload.IsHit())
 	{
 		const float3 InstanceColor = IntToColor(Payload.InstanceHash);
-		const float3 TriangleColor = IntToColor(MurmurMix(Payload.InstanceHash + Payload.TriangleIndex));
+		const float3 GeometryColor = IntToColor(Payload.InstanceHash + Payload.GeometryIndex);
+		const float3 TriangleColor = IntToColor(Payload.InstanceHash + Payload.TriangleIndex);
+
+		const FRayTracingInstanceExtraData InstanceExtraData = InstancesExtraData[Payload.InstanceIndex];
+		const FRayTracingInstanceDebugData InstanceDebugData = InstancesDebugData[InstanceExtraData.SceneInstanceIndex];
 
 		switch (VisualizationMode)
 		{
@@ -250,10 +317,10 @@ float4 DebugRayTracingInstance(FRayDesc Ray, out float OutDepth)
 			Result.rgb = TriangleColor;
 			break;
 		case RAY_TRACING_DEBUG_VIZ_DYNAMIC_INSTANCES:
-			Result.rgb = InstancesDebugData[Payload.InstanceIndex].Flags ? float3(0.25f, 0.50f, 0.25f) : float3(0.50f, 0.25f, 0.25f);
+			Result.rgb = InstanceDebugData.Flags ? float3(0.25f, 0.50f, 0.25f) : float3(0.50f, 0.25f, 0.25f);
 			break;
 		case RAY_TRACING_DEBUG_VIZ_PROXY_TYPE:
-			Result.rgb = IntToColor(InstancesDebugData[Payload.InstanceIndex].ProxyHash);
+			Result.rgb = IntToColor(InstanceDebugData.ProxyHash);
 			break;
 		}
 
@@ -267,24 +334,34 @@ float4 DebugRayTracingInstance(FRayDesc Ray, out float OutDepth)
 			const bool bSameSegment = (PickingBuffer[0].GeometryIndex == Payload.GeometryIndex);
 			const bool bSameInstance = (PickingBuffer[0].InstanceIndex == Payload.InstanceIndex);
 
+			FPlatformRayTracingInstanceDescriptor InstanceDescriptor = InstanceBuffer[Payload.InstanceIndex];
+			uint Flags = TranslateRayTracingPlatformInstanceFlags(GetRayTracingInstanceDescriptorFlags(InstanceDescriptor));
+			uint Mask = GetRayTracingInstanceDescriptorMask(InstanceDescriptor);
+
 			switch (PickerDomain)
 			{
 			case RAY_TRACING_DEBUG_PICKER_DOMAIN_TRIANGLE:
 				Result.rgb = bSameInstance ? (bSameSegment && bSameTriangle ? PickedColor : TriangleColor * BrighterColorScale) : TriangleColor * ColorScale;
 				break;				
 			case RAY_TRACING_DEBUG_PICKER_DOMAIN_SEGMENT:
-				Result.rgb = bSameInstance ? (bSameSegment ? PickedColor : InstanceColor * BrighterColorScale) : InstanceColor * ColorScale; // TODO
+				Result.rgb = bSameInstance ? (bSameSegment ? PickedColor : GeometryColor * BrighterColorScale) : GeometryColor * ColorScale;
 				break;
 			case RAY_TRACING_DEBUG_PICKER_DOMAIN_INSTANCE:
 				Result.rgb = bSameInstance ? PickedColor : InstanceColor * ColorScale;
+				break;
+			case RAY_TRACING_DEBUG_PICKER_DOMAIN_FLAGS:
+				Result.rgb = (PickingBuffer[0].Flags == Flags ? BrighterColorScale : ColorScale) * IntToColor(Flags + 1);
+				break;
+			case RAY_TRACING_DEBUG_PICKER_DOMAIN_MASK:
+				Result.rgb = (PickingBuffer[0].Mask == Mask ? BrighterColorScale : ColorScale) * IntToColor(Mask);
 				break;
 			}
 		}
 
 		// apply some shading based on the primitive normal (map dot product result from [0,1] to [0.75,1] unless we are showing instance heatmap then just use [0,1]).
 		const float FakeLighting = dot(Payload.WorldNormal, normalize(float3(1.0f, 1.0f, 1.0f)));
-		const float FakeLightingScale = (VisualizationMode == RAY_TRACING_DEBUG_VIZ_INSTANCE_OVERLAP) ? 0.5f : 0.125f;
-		const float FakeLightingBias = (VisualizationMode == RAY_TRACING_DEBUG_VIZ_INSTANCE_OVERLAP) ? 0.5f : 0.875f;
+		const float FakeLightingScale = (VisualizationMode == RAY_TRACING_DEBUG_VIZ_INSTANCE_OVERLAP) ? 0.5f : 0.3f;
+		const float FakeLightingBias = (VisualizationMode == RAY_TRACING_DEBUG_VIZ_INSTANCE_OVERLAP) ? 0.5f : 0.7f;
 		const int NoFakeLighting = (VisualizationMode == RAY_TRACING_DEBUG_VIZ_TRIANGLE_HITCOUNT) || (VisualizationMode == RAY_TRACING_DEBUG_VIZ_HITCOUNT_PER_INSTANCE);
 
 		if (!NoFakeLighting)
@@ -307,9 +384,9 @@ float4 DebugRayTracingInstance(FRayDesc Ray, out float OutDepth)
 #endif
 
 
-RAY_TRACING_ENTRY_RAYGEN(RayTracingDebugMainRGS)
+RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(RayTracingDebugMain)
 {
-	uint2 PixelCoord = DispatchRaysIndex().xy + View.ViewRectMin.xy;
+	uint2 PixelCoord = DispatchThreadIndex.xy + View.ViewRectMin.xy;
 
 	float2 RenderTargetUV = (float2(PixelCoord) + .5f) * View.BufferSizeAndInvSize.zw;
 
@@ -323,23 +400,23 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingDebugMainRGS)
 	float OutDepth = 1.0f;
 #endif
 
-	bool bWriteColorOuput = true;
+	bool bWriteColorOuput = VisualizationMode != RAY_TRACING_DEBUG_VIZ_SUBSTRATE_DATA;
 	bool bWriteDepthOutput = VisualizationMode == RAY_TRACING_DEBUG_VIZ_INSTANCE_OVERLAP;
-#if USE_DEBUG_CHS
+#if USE_DEBUG_CHS || RAYTRACING_DEBUG_INLINE
 	{
 		Result = DebugRayTracingInstance(Ray, OutDepth);
 	}
 #else // USE_DEBUG_CHS
 	{
 		bool bIsFarField = false;
-		Result = DebugRayTracingMaterial(PixelCoord, Ray, bIsFarField, bWriteColorOuput);
+		Result = DebugRayTracingMaterial(PixelCoord, Ray, bIsFarField);
 		
 		const bool bNearFieldMiss = Result.w < 0.0;
 		if (VisualizationMode == RAY_TRACING_DEBUG_VIZ_FAR_FIELD && bNearFieldMiss)
 		{
 			bIsFarField = true;
 			const float4 FarFieldTint = float4(1.0f, 0.5f, 0.5f, 1.0f);
-			Result = DebugRayTracingMaterial(PixelCoord, Ray, bIsFarField, bWriteColorOuput) * FarFieldTint;
+			Result = DebugRayTracingMaterial(PixelCoord, Ray, bIsFarField) * FarFieldTint;
 		}
 	}
 #endif // USE_DEBUG_CHS

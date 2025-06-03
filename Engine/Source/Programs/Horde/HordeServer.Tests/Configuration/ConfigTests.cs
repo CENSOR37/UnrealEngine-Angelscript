@@ -139,26 +139,28 @@ namespace HordeServer.Tests.Configuration
 			{
 				Networks = new List<NetworkConfig>()
 				{
-					new() { CidrBlock = "10.0.0.0/30", Id = "foo" },
+					new() { CidrBlock = "10.0.0.0/31", Id = "foo" },
 					new() { CidrBlock = "10.0.0.4/30", Id = "bar" },
 					new() { CidrBlock = "192.168.0.0/16", Id = "baz" },
 				}
 			};
 
-			Assert.AreEqual(null, GetNetworkConfig(gc, "10.0.0.0"));
+			Assert.AreEqual("foo", GetNetworkConfig(gc, "10.0.0.0")!.Id);
 			Assert.AreEqual("foo", GetNetworkConfig(gc, "10.0.0.1")!.Id);
-			Assert.AreEqual("foo", GetNetworkConfig(gc, "10.0.0.2")!.Id);
-			Assert.AreEqual("foo", GetNetworkConfig(gc, "10.0.0.3")!.Id);
+			Assert.AreEqual(null, GetNetworkConfig(gc, "10.0.0.2"));
+			Assert.AreEqual(null, GetNetworkConfig(gc, "10.0.0.3"));
 
-			Assert.AreEqual(null, GetNetworkConfig(gc, "10.0.0.4"));
+			Assert.AreEqual("bar", GetNetworkConfig(gc, "10.0.0.4")!.Id);
 			Assert.AreEqual("bar", GetNetworkConfig(gc, "10.0.0.5")!.Id);
 			Assert.AreEqual("bar", GetNetworkConfig(gc, "10.0.0.6")!.Id);
 			Assert.AreEqual("bar", GetNetworkConfig(gc, "10.0.0.7")!.Id);
-			Assert.AreEqual(null, GetNetworkConfig(gc, "10.0.0.4"));
+			Assert.AreEqual(null, GetNetworkConfig(gc, "10.0.0.8"));
 
-			Assert.AreEqual(null, GetNetworkConfig(gc, "192.168.0.0"));
+			Assert.AreEqual("baz", GetNetworkConfig(gc, "192.168.0.0")!.Id);
 			Assert.AreEqual("baz", GetNetworkConfig(gc, "192.168.0.1")!.Id);
 			Assert.AreEqual("baz", GetNetworkConfig(gc, "192.168.255.254")!.Id);
+			Assert.AreEqual("baz", GetNetworkConfig(gc, "192.168.255.255")!.Id);
+			Assert.AreEqual(null, GetNetworkConfig(gc, "192.169.0.0"));
 			Assert.AreEqual(null, GetNetworkConfig(gc, "192.169.0.1"));
 
 			Assert.AreEqual(null, GetNetworkConfig(gc, "11.0.0.1"));
@@ -171,7 +173,7 @@ namespace HordeServer.Tests.Configuration
 		}
 
 		[TestMethod]
-		public void WorkspaceConfig()
+		public async Task WorkspaceConfigAsync()
 		{
 			Dictionary<string, WorkspaceConfig> inputWorkspaces = new();
 			inputWorkspaces["base"] = new WorkspaceConfig { Identifier = "base", Cluster = "myCluster", MinScratchSpace = 111 };
@@ -184,7 +186,7 @@ namespace HordeServer.Tests.Configuration
 			GlobalConfig gc = new();
 			gc.Plugins.AddComputeConfig(new ComputeConfig());
 			gc.Plugins.AddBuildConfig(buildConfig);
-			gc.PostLoad(new ServerSettings(), Array.Empty<ILoadedPlugin>(), Array.Empty<IDefaultAclModifier>());
+			await gc.PostLoadAsync(new ServerSettings(), Array.Empty<ILoadedPlugin>(), Array.Empty<IDefaultAclModifier>());
 
 			Dictionary<string,WorkspaceConfig> workspaces = gc.Plugins.GetBuildConfig().Projects[0].Streams[0].WorkspaceTypes;
 			Assert.AreEqual(3, workspaces.Count);
@@ -194,7 +196,7 @@ namespace HordeServer.Tests.Configuration
 		}
 
 		[TestMethod]
-		public void WorkspaceInheritFromProjectConfig()
+		public async Task WorkspaceInheritFromProjectConfigAsync()
 		{
 			List<string> autoSdkViews = ["foo", "bar"];
 
@@ -219,7 +221,7 @@ namespace HordeServer.Tests.Configuration
 			GlobalConfig gc = new();
 			gc.Plugins.AddComputeConfig(new ComputeConfig());
 			gc.Plugins.AddBuildConfig(buildConfig);
-			gc.PostLoad(new ServerSettings(), Array.Empty<ILoadedPlugin>(), Array.Empty<IDefaultAclModifier>());
+			await gc.PostLoadAsync(new ServerSettings(), Array.Empty<ILoadedPlugin>(), Array.Empty<IDefaultAclModifier>());
 
 			Dictionary<string, WorkspaceConfig> workspaces = gc.Plugins.GetBuildConfig().Projects[0].Streams[0].WorkspaceTypes;
 			Assert.AreEqual(4, workspaces.Count);

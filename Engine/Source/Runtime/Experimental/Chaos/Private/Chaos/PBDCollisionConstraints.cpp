@@ -5,7 +5,6 @@
 #include "Chaos/CastingUtilities.h"
 #include "Chaos/ChaosPerfTest.h"
 #include "Chaos/ContactModification.h"
-#include "Chaos/MidPhaseModification.h"
 #include "Chaos/CCDModification.h"
 #include "Chaos/CollisionResolution.h"
 #include "Chaos/Collision/CollisionPruning.h"
@@ -404,6 +403,11 @@ namespace Chaos
 		ConstraintAllocator.SetIsDeterministic(bInIsDeterministic);
 	}
 
+	bool FPBDCollisionConstraints::GetIsDeterministic() const
+	{
+		return bIsDeterministic;
+	}
+
 	void FPBDCollisionConstraints::DisableHandles()
 	{
 		check(NumConstraints() == 0);
@@ -606,15 +610,6 @@ namespace Chaos
 		}
 	}
 
-	void FPBDCollisionConstraints::ApplyMidPhaseModifier(const TArray<ISimCallbackObject*>& MidPhaseModifiers, FReal Dt)
-	{
-		FMidPhaseModifierAccessor ModifierAccessor(GetConstraintAllocator());
-		for(ISimCallbackObject* ModifierCallback : MidPhaseModifiers)
-		{
-			ModifierCallback->MidPhaseModification_Internal(ModifierAccessor);
-		}
-	}
-
 	void FPBDCollisionConstraints::ApplyCCDModifier(const TArray<ISimCallbackObject*>& CCDModifiers, FReal Dt)
 	{
 		FCCDModifierAccessor ModifierAccessor(Dt);
@@ -729,7 +724,14 @@ namespace Chaos
 	const FPBDCollisionConstraint& FPBDCollisionConstraints::GetConstraint(int32 Index) const
 	{
 		check(Index < NumConstraints());
-		
+
+		return *GetConstraints()[Index];
+	}
+
+	const FPBDCollisionConstraint& FPBDCollisionConstraints::GetConstConstraint(int32 Index) const
+	{
+		check(Index < NumConstraints());
+
 		return *GetConstraints()[Index];
 	}
 

@@ -16,10 +16,13 @@
 
 class FNamePermissionList;
 class FTextureRenderTargetResource;
+class ICollectionContainer;
 class SWindow;
 class UExporter;
 class UFactory;
 class USoundWave;
+
+DECLARE_DELEGATE_RetVal_ThreeParams(bool, FLoadThumbnailsFromPackage, const FString& /*InPackageFileName*/, const TSet<FName>& /*InObjectFullNames*/, FThumbnailMap& /*InOutThumbnails*/);
 
 namespace ObjectTools
 {
@@ -243,10 +246,26 @@ namespace ObjectTools
 	 * Displays all of the objects the passed in object references
 	 *
 	 * @param	Object			Object whose references should be displayed
+	 */
+	UNREALED_API void ShowReferencedObjs(UObject* Object);
+	/**
+	 * Displays all of the objects the passed in object references
+	 *
+	 * @param	Object			Object whose references should be displayed
 	 * @param	CollectionName	Name of a collection that needs to be made with these referenced objects
 	 * @param	ShareType		The share type of any created collection
 	 */
-	UNREALED_API void ShowReferencedObjs( UObject* Object, const FString& CollectionName = FString(), ECollectionShareType::Type ShareType = ECollectionShareType::CST_Private);
+	UE_DEPRECATED(5.6, "Use the ICollectionContainer overload instead.")
+	UNREALED_API void ShowReferencedObjs(UObject* Object, const FString& CollectionName, ECollectionShareType::Type ShareType = ECollectionShareType::CST_Private);
+	/**
+	 * Displays all of the objects the passed in object references
+	 *
+	 * @param	Object				Object whose references should be displayed
+	 * @param	CollectionContainer	The collection container for any created collection
+	 * @param	CollectionName		Name of a collection that needs to be made with these referenced objects
+	 * @param	ShareType			The share type of any created collection
+	 */
+	UNREALED_API void ShowReferencedObjs(UObject* Object, ICollectionContainer* CollectionContainer, FName CollectionName, ECollectionShareType::Type ShareType);
 
 	/**
 	 * Select the object referencers in the level
@@ -312,7 +331,7 @@ namespace ObjectTools
 	* 
 	* @return The number of objects successfully privatized
 	*/
-	UNREALED_API int32 PrivatizeObjects(const TArray<UObject*>& InObjectsToPrivatize, bool bShowConfirmation = true, EAllowCancelDuringPrivatize AllowCancelDuringPrivatize = EAllowCancelDuringPrivatize::AllowCancel);
+	UNREALED_API int32 PrivatizeObjects(const TArray<UObject*>& InObjectsToPrivatize, bool bShowConfirmation = true, EAllowCancelDuringPrivatize AllowCancelDuringPrivatize = EAllowCancelDuringPrivatize::AllowCancel, const EAssetAccessSpecifier InAssetAccessSpecifier = EAssetAccessSpecifier::Private);
 
 	/**
 	* Deletes the list of objects without checking if they are still being used.  This should not be called directly
@@ -342,7 +361,7 @@ namespace ObjectTools
 	* 
 	* @return The number of assets successfully privatized
 	*/
-	UNREALED_API int32 PrivatizeAssets(const TArray<FAssetData>& AssetsToPrivatize, bool bShowConfirmation = true);
+	UNREALED_API int32 PrivatizeAssets(const TArray<FAssetData>& AssetsToPrivatize, bool bShowConfirmation = true, const EAssetAccessSpecifier InAssetAccessSpecifier = EAssetAccessSpecifier::Private);
 
 	/**
 	 * Delete a single object
@@ -381,6 +400,16 @@ namespace ObjectTools
 	 *
 	 */
 	UNREALED_API void AddExtraObjectsToDelete(TArray< UObject* >& ObjectsToDelete);
+
+	/**
+	 * Gathers additional localized variants to delete
+	 *
+	 * @param	InAssetsToDelete				Initial list of assets to delete
+	 * @param	OutAssetsWithVariantsToDelete	Final list of assets to delete (initial + variants if the user requested it)
+	 *
+	 * @return Whether or not the function succeeded. If it returns false, the delete process should be interrupted.
+	 */
+	UNREALED_API bool AddExtraLocalizedVariantsToDelete(const TArray<FAssetData>& InAssetsToDelete, TArray<FAssetData>& OutAssetsWithVariantsToDelete);
 
 	/**
 	 * Utility function to compose a string list of referencing objects
@@ -759,6 +788,9 @@ namespace ThumbnailTools
 	/** Loads thumbnails from the specified package file name (or from the external thumbnail cache file if it exists) */
 	UNREALED_API bool LoadThumbnailsFromPackage( const FString& InPackageFileName, const TSet<FName>& InObjectFullNames, FThumbnailMap& InOutThumbnails );
 
+	/** Loads thumbnails from the specified package file name (without using external thumbnail cache or delegates, only attempts to read from InPackageFileNameToOpen provided) */
+	UNREALED_API bool LoadThumbnailsFromPackageDirectly( const FString& InPackageFileName, const TSet<FName>& InObjectFullNames, FThumbnailMap& InOutThumbnails, const FString& InPackageFileNameToOpen);
+
 	/** Loads thumbnails from a package unless they're already cached in that package's thumbnail map */
 	UNREALED_API bool ConditionallyLoadThumbnailsFromPackage( const FString& InPackageFileName, const TSet< FName >& InObjectFullNames, FThumbnailMap& InOutThumbnails );
 
@@ -773,4 +805,13 @@ namespace ThumbnailTools
 	UNREALED_API bool AssetHasCustomThumbnail(const FString& InAssetDataFullName, FObjectThumbnail& OutThumbnail);
 	/** Returns true if the given asset has a custom thumbnail cached or on the disk and if the thumbnail was captured from a viewport. */
 	UNREALED_API bool AssetHasCustomCreatedThumbnail(const FString& InAssetDataFullName);
+
+	/** Add delegate to handle loading of thumbnail from package. */
+	UNREALED_API FDelegateHandle AddLoadThumbnailsFromPackageDelegate(FLoadThumbnailsFromPackage InDelegate);
+
+	/** Remove delegate to handle loading of thumbnail from package. */
+	UNREALED_API void RemoveLoadThumbnailsFromPackageDelegate(const FDelegateHandle InHandle);
+
+	/** Loads thumbnails from the specified package file name */
+	UNREALED_API bool LoadThumbnailsFromPackageUsingExternalFolders(const FString& InPackageFileName, const TSet<FName>& InObjectFullNames, FThumbnailMap& InOutThumbnails, TConstArrayView<FString> ExternalFolders);
 }

@@ -1199,11 +1199,11 @@ int32 SSceneOutliner::GetFilterCount() const
 	return Filters->Num();
 }
 
-void SSceneOutliner::AddColumn(FName ColumnId, const FSceneOutlinerColumnInfo& ColumInfo)
+void SSceneOutliner::AddColumn(FName ColumnId, const FSceneOutlinerColumnInfo& ColumnInfo)
 {
 	if (!SharedData->ColumnMap.Contains(ColumnId))
 	{
-		SharedData->ColumnMap.Add(ColumnId, ColumInfo);
+		SharedData->ColumnMap.Add(ColumnId, ColumnInfo);
 
 		// Get the new sorted list of columns to make sure this is added in the right position
 		TArray<FName> SortedColumnIDs;
@@ -1216,7 +1216,7 @@ void SSceneOutliner::AddColumn(FName ColumnId, const FSceneOutlinerColumnInfo& C
 			ColumnVisibilities = OutlinerConfig->ColumnVisibilities;
 		}
 
-		AddColumn_Internal(ColumnId, ColumInfo, ColumnVisibilities, SortedColumnIDs.Find(ColumnId));
+		AddColumn_Internal(ColumnId, ColumnInfo, ColumnVisibilities, SortedColumnIDs.Find(ColumnId));
 	}
 }
 
@@ -1277,6 +1277,11 @@ void SSceneOutliner::SetItemSelection(const FSceneOutlinerTreeItemPtr& InItem, b
 void SSceneOutliner::AddToSelection(const TArray<FSceneOutlinerTreeItemPtr>& InItems, ESelectInfo::Type SelectInfo)
 {
 	OutlinerTreeView->SetItemSelection(InItems, true, SelectInfo);
+}
+
+void SSceneOutliner::AddToSelection(const FSceneOutlinerTreeItemPtr& InItem, ESelectInfo::Type SelectInfo)
+{
+	OutlinerTreeView->SetItemSelection(InItem, true, SelectInfo);
 }
 
 void SSceneOutliner::RemoveFromSelection(const TArray<FSceneOutlinerTreeItemPtr>& InItems, ESelectInfo::Type SelectInfo)
@@ -1700,6 +1705,7 @@ void SSceneOutliner::PasteFoldersEnd()
 
 	if (CacheFoldersEdit.IsEmpty())
 	{
+		FullRefresh();
 		return;
 	}
 
@@ -1940,6 +1946,7 @@ void SSceneOutliner::OnGetChildrenForOutlinerTree( FSceneOutlinerTreeItemPtr InP
 
 			// Empty out the children and repopulate them in the correct order
 			InParent->Children.Empty();
+			InParent->Children.Reserve(OutChildren.Num());
 			for (auto& Child : OutChildren)
 			{
 				InParent->Children.Emplace(Child);
@@ -2133,7 +2140,7 @@ void SSceneOutliner::PostUndo(bool bSuccess)
 	}
 }
 
-void SSceneOutliner::OnItemLabelChanged(FSceneOutlinerTreeItemPtr ChangedItem)
+void SSceneOutliner::OnItemLabelChanged(FSceneOutlinerTreeItemPtr ChangedItem, bool bFlashHighlight)
 {
 	// If the item already exists
 	if (FSceneOutlinerTreeItemPtr* ExistingItem = TreeItemMap.Find(ChangedItem->GetID()))
@@ -2143,7 +2150,10 @@ void SSceneOutliner::OnItemLabelChanged(FSceneOutlinerTreeItemPtr ChangedItem)
 		// The changed item flags will have been set already
 		if (!ChangedItem->Flags.bIsFilteredOut)
 		{
-			OutlinerTreeView->FlashHighlightOnItem(*ExistingItem);
+			if (bFlashHighlight)
+			{
+				OutlinerTreeView->FlashHighlightOnItem(*ExistingItem);
+			}
 			RequestSort();
 		}
 		else

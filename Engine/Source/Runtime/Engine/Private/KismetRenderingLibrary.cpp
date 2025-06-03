@@ -31,6 +31,7 @@
 #include "UObject/Package.h"
 #include "EngineModule.h"
 #include "SceneInterface.h"
+#include "ShaderPipelineCache.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(KismetRenderingLibrary)
 
@@ -208,7 +209,7 @@ void UKismetRenderingLibrary::DrawMaterialToRenderTarget(UObject* WorldContextOb
 		Canvas->Init(TextureRenderTarget->SizeX, TextureRenderTarget->SizeY, nullptr, &RenderCanvas);
 
 		{
-			RHI_BREADCRUMB_EVENT_GAMETHREAD("DrawMaterialToRenderTarget: %s", TextureRenderTarget->GetFName());
+			RHI_BREADCRUMB_EVENT_GAMETHREAD_F("DrawMaterialToRenderTarget", "DrawMaterialToRenderTarget: %s", TextureRenderTarget->GetFName());
 
 			ENQUEUE_RENDER_COMMAND(FlushDeferredResourceUpdateCommand)(
 				[RenderTargetResource](FRHICommandListImmediate& RHICmdList)
@@ -344,6 +345,7 @@ EPixelFormat ReadRenderTargetHelper(
 		}
 		break;
 	case PF_FloatRGBA:
+	case PF_A32B32G32R32F:
 		if (!RenderTarget->ReadLinearColorPixels(OutHDRValues, ReadSurfaceDataFlags, SampleRect))
 		{
 			OutFormat = PF_Unknown;
@@ -387,6 +389,7 @@ FColor UKismetRenderingLibrary::ReadRenderTargetPixel(UObject* WorldContextObjec
 		check(Samples.Num() == 1 && LinearSamples.Num() == 0);
 		return Samples[0];
 	case PF_FloatRGBA:
+	case PF_A32B32G32R32F:
 		check(Samples.Num() == 0 && LinearSamples.Num() == 1);
 		return LinearSamples[0].ToFColor(true);
 	case PF_Unknown:
@@ -412,6 +415,7 @@ bool UKismetRenderingLibrary::ReadRenderTarget(UObject* WorldContextObject, UTex
 			check(OutSamples.Num() == NumSamples && LinearSamples.Num() == 0);
 			return true;
 		case PF_FloatRGBA:
+		case PF_A32B32G32R32F:
 			check(OutSamples.Num() == 0 && LinearSamples.Num() == NumSamples);
 			for (int32 SampleIndex = 0; SampleIndex < NumSamples; ++SampleIndex)
 			{
@@ -438,6 +442,7 @@ FLinearColor UKismetRenderingLibrary::ReadRenderTargetRawPixel(UObject * WorldCo
 		check(Samples.Num() == 1 && LinearSamples.Num() == 0);
 		return FLinearColor(float(Samples[0].R), float(Samples[0].G), float(Samples[0].B), float(Samples[0].A));
 	case PF_FloatRGBA:
+	case PF_A32B32G32R32F:
 		check(Samples.Num() == 0 && LinearSamples.Num() == 1);
 		return LinearSamples[0];
 	case PF_Unknown:
@@ -463,6 +468,7 @@ ENGINE_API TArray<FLinearColor> UKismetRenderingLibrary::ReadRenderTargetRawPixe
 		return LinearSamples;
 
 	case PF_FloatRGBA:
+	case PF_A32B32G32R32F:
 		check(Samples.Num() == 0 && LinearSamples.Num() > 0);
 		return LinearSamples;
 
@@ -508,6 +514,7 @@ bool UKismetRenderingLibrary::ReadRenderTargetRaw(UObject* WorldContextObject, U
 			}
 			return true;
 		case PF_FloatRGBA:
+		case PF_A32B32G32R32F:
 			check(Samples.Num() == 0 && OutLinearSamples.Num() == NumSamples);
 			return true;
 		case PF_Unknown:
@@ -644,8 +651,8 @@ UTexture* RenderTargetCreateStaticTextureEditorOnly(UTextureRenderTarget* InRend
 	}
 #else // WITH_EDITOR
 	FMessageLog("Blueprint").Error(LOCTEXT("RenderTargetCreateStaticTexture_CannotCallAtRuntime", "RenderTargetCreateStaticTextureEditorOnly: Can't create texture at run time. "));
-#endif // !WITH_EDITOR
 	return nullptr;
+	#endif // !WITH_EDITOR
 }
 } // namespace UE::Kismet::RenderingLibrary
 
@@ -797,7 +804,7 @@ void UKismetRenderingLibrary::BeginDrawCanvasToRenderTarget(UObject* WorldContex
 				](FRHICommandListImmediate& RHICmdList)
 			{
 #if  WANTS_DRAW_MESH_EVENTS
-				Breadcrumb->Emplace(RHICmdList, FRHIBreadcrumbData(__FILE__, __LINE__, TStatId(), NAME_None), TEXT("DrawCanvasToTarget: %s"), Name);
+				Breadcrumb->Emplace(RHICmdList, RHI_BREADCRUMB_DESC_FORWARD_VALUES(TEXT("DrawCanvasToTarget"), TEXT("DrawCanvasToTarget: %s"), RHI_GPU_STAT_ARGS_NONE)(Name));
 #endif
 				RenderTargetResource->FlushDeferredResourceUpdate(RHICmdList);
 			});
@@ -964,6 +971,11 @@ ENGINE_API void UKismetRenderingLibrary::RefreshPathTracingOutput()
 			World->Scene->InvalidatePathTracedOutput();
 		}
 	}
+}
+
+ENGINE_API int32 UKismetRenderingLibrary::NumPrecompilingPSOsRemaining()
+{
+	return (int32)FShaderPipelineCache::NumPrecompilesRemaining();
 }
 
 #undef LOCTEXT_NAMESPACE

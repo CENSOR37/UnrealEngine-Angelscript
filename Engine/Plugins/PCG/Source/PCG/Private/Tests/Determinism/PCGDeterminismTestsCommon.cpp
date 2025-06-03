@@ -109,13 +109,14 @@ namespace PCGDeterminismTests
 			PCGComponentCopy->RegisterComponentWithWorld(PCGActor->GetWorld());
 		}
 
-		FPCGGraphExecutor Executor;
+		TSharedPtr<FPCGGraphExecutor> Executor = MakeShared<FPCGGraphExecutor>();
+		Executor->SetKeepIntermediateResults(true);
 
 		ON_SCOPE_EXIT
 		{
-			if (Executor.IsGraphCurrentlyExecuting(InPCGGraph))
+			if (Executor->IsGraphCurrentlyExecuting(InPCGGraph))
 			{
-				Executor.CancelAll();
+				Executor->CancelAll();
 			}
 
 			// Clean up anything generated
@@ -134,10 +135,10 @@ namespace PCGDeterminismTests
 			volatile bool bTasksComplete = false;
 
 			// Clear the cache between runs
-			Executor.GetCache().ClearCache();
+			Executor->GetCache().ClearCache();
 
 			// Schedule final task for waiting
-			Executor.ScheduleGeneric([&bTasksComplete]()
+			Executor->ScheduleGeneric([&bTasksComplete]()
 			{
 				bTasksComplete = true;
 				return true;
@@ -152,11 +153,11 @@ namespace PCGDeterminismTests
 			{
 				if (ExecutionCount++ < CVarDeterminismGraphTestCycleLimit.GetValueOnAnyThread())
 				{
-					Executor.Execute();
+					Executor->Execute();
 				}
 				else
 				{
-					Executor.CancelAll();
+					Executor->CancelAll();
 					return false;
 				}
 			}
@@ -174,7 +175,7 @@ namespace PCGDeterminismTests
 		};
 
 		// Schedule the graph execution
-		FPCGTaskId FinalTaskID = Executor.ScheduleDebugWithTaskCallback(PCGComponentCopy, RecordMappedOutput);
+		FPCGTaskId FinalTaskID = Executor->ScheduleDebugWithTaskCallback(PCGComponentCopy, RecordMappedOutput);
 
 		TMap<FPCGTaskId, TTuple<const UPCGNode*, const FPCGDataCollection>> FirstIntermediateOutputArray;
 		bool bExecutionCompleted = ScheduleAndWaitForExecution(FinalTaskID);
@@ -188,7 +189,7 @@ namespace PCGDeterminismTests
 			PCGComponentCopy->Cleanup();
 
 			// Run again
-			FinalTaskID = Executor.ScheduleDebugWithTaskCallback(PCGComponentCopy, RecordMappedOutput);
+			FinalTaskID = Executor->ScheduleDebugWithTaskCallback(PCGComponentCopy, RecordMappedOutput);
 			bExecutionCompleted &= ScheduleAndWaitForExecution(FinalTaskID);
 		}
 
@@ -248,8 +249,7 @@ namespace PCGDeterminismTests
 			// Check for consistent outputs
 			if (HighestDeterminismLevel == EDeterminismLevel::OrderConsistent)
 			{
-				TArray<int32> IndexOffsets;
-				if (!DataCollectionsMatch(FirstOutput, SecondOutput, IndexOffsets) && !DataCollectionsAreConsistent(FirstOutput, SecondOutput, IndexOffsets.Num()))
+				if (!DataCollectionsAreConsistent(FirstOutput, SecondOutput, FirstOutput.TaggedData.Num()))
 				{
 					// Not consistent, downgrade to orthogonal
 					HighestDeterminismLevel = EDeterminismLevel::OrderOrthogonal;
@@ -585,7 +585,7 @@ namespace PCGDeterminismTests
 
 	void AddSinglePointInputData(FPCGDataCollection& InputData, const FVector& Location, const FName& PinName)
 	{
-		UPCGPointData* PointData = PCGTestsCommon::CreatePointData(Location);
+		UPCGBasePointData* PointData = PCGTestsCommon::CreateBasePointData(Location);
 
 		FPCGTaggedData& TaggedData = InputData.TaggedData.Emplace_GetRef();
 		TaggedData.Data = PointData;
@@ -594,8 +594,15 @@ namespace PCGDeterminismTests
 
 	void AddMultiplePointsInputData(FPCGDataCollection& InputData, const TArray<FPCGPoint>& Points, const FName& PinName)
 	{
-		UPCGPointData* PointData = PCGTestsCommon::CreateEmptyPointData();
-		PointData->SetPoints(Points);
+		UPCGBasePointData* PointData = PCGTestsCommon::CreateEmptyBasePointData();
+		PointData->SetNumPoints(Points.Num());
+		PointData->AllocateProperties(EPCGPointNativeProperties::All);
+
+		FPCGPointValueRanges ValueRanges(PointData, /*bAllocate=*/false);
+		for (int32 Index = 0; Index < Points.Num(); ++Index)
+		{
+			ValueRanges.SetFromPoint(Index, Points[Index]);
+		}
 
 		FPCGTaggedData& TaggedData = InputData.TaggedData.Emplace_GetRef();
 		TaggedData.Data = PointData;
@@ -867,11 +874,15 @@ namespace PCGDeterminismTests
 		MatchedIndices.Reserve(FirstCollectionComparableIndices.Num());
 		OutIndexOffsets.SetNumUninitialized(FirstCollectionComparableIndices.Num());
 
-		for (int32 I : FirstCollectionComparableIndices)
+		for(int32 FirstIndex = 0; FirstIndex < FirstCollectionComparableIndices.Num(); ++FirstIndex)
 		{
+			int32 I = FirstCollectionComparableIndices[FirstIndex];
+
 			bool bFound = false;
-			for (int32 J : SecondCollectionComparableIndices)
+			for(int32 SecondIndex = 0; SecondIndex < SecondCollectionComparableIndices.Num(); ++SecondIndex)
 			{
+				int32 J = SecondCollectionComparableIndices[SecondIndex];
+
 				if (MatchedIndices.Contains(J))
 				{
 					continue;
@@ -887,7 +898,7 @@ namespace PCGDeterminismTests
 					if (CompareFunction(FirstCollection.TaggedData[I].Data, SecondCollection.TaggedData[J].Data))
 					{
 						MatchedIndices.Emplace(J);
-						OutIndexOffsets[I] = J - I;
+						OutIndexOffsets[FirstIndex] = J - I;
 						bFound = true;
 						break;
 					}
@@ -926,7 +937,7 @@ namespace PCGDeterminismTests
 		{
 			return false;
 		}
-		else if (BothDataCastsToDataType<const UPCGPointData>(FirstData, SecondData))
+		else if (BothDataCastsToDataType<const UPCGBasePointData>(FirstData, SecondData))
 		{
 			return PointDataIsIdentical(FirstData, SecondData);
 		}
@@ -955,32 +966,69 @@ namespace PCGDeterminismTests
 		return false;
 	}
 
+	template<class T>
+	bool CompareProperty(const UPCGBasePointData* FirstPointData, const UPCGBasePointData* SecondPointData, EPCGPointNativeProperties Property)
+	{
+		const TConstPCGValueRange<T> FirstRange = FirstPointData->GetConstValueRange<T>(Property);
+		const TConstPCGValueRange<T> SecondRange = SecondPointData->GetConstValueRange<T>(Property);
+		check(FirstRange.Num() == SecondRange.Num());
+
+		for (int32 Index = 0; Index < FirstRange.Num(); ++Index)
+		{
+			if (!PCG::Private::MetadataTraits<T>::Equal(FirstRange[Index], SecondRange[Index]))
+			{
+				return false;
+			}
+		}
+		
+		return true;
+	}
+
 	bool PointDataIsIdentical(const UPCGData* FirstData, const UPCGData* SecondData)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PCGDeterminismTests::PointDataIsIdentical);
 
-		const UPCGPointData* FirstPointData = CastChecked<const UPCGPointData>(FirstData);
-		const UPCGPointData* SecondPointData = CastChecked<const UPCGPointData>(SecondData);
+		const UPCGBasePointData* FirstPointData = CastChecked<const UPCGBasePointData>(FirstData);
+		const UPCGBasePointData* SecondPointData = CastChecked<const UPCGBasePointData>(SecondData);
 
 		if (!SpatialBasicsAreIdentical(FirstPointData, SecondPointData))
 		{
 			return false;
 		}
-
-		const TArray<FPCGPoint>& FirstPoints = FirstPointData->GetPoints();
-		const TArray<FPCGPoint>& SecondPoints = SecondPointData->GetPoints();
-
-		if (FirstPoints.Num() != SecondPoints.Num())
+				
+		if (FirstPointData->GetNumPoints() != SecondPointData->GetNumPoints())
 		{
 			return false;
 		}
 
-		for (int32 I = 0; I < FirstPoints.Num(); ++I)
+		if (!CompareProperty<float>(FirstPointData, SecondPointData, EPCGPointNativeProperties::Steepness))
 		{
-			if (!PCGTestsCommon::PointsAreIdentical(FirstPoints[I], SecondPoints[I]))
-			{
-				return false;
-			}
+			return false;
+		}
+
+		if (!CompareProperty<float>(FirstPointData, SecondPointData, EPCGPointNativeProperties::Density))
+		{
+			return false;
+		}
+		
+		if (!CompareProperty<FVector>(FirstPointData, SecondPointData, EPCGPointNativeProperties::BoundsMin))
+		{
+			return false;
+		}
+		
+		if (!CompareProperty<FVector>(FirstPointData, SecondPointData, EPCGPointNativeProperties::BoundsMax))
+		{
+			return false;
+		}
+		
+		if (!CompareProperty<FVector4>(FirstPointData, SecondPointData, EPCGPointNativeProperties::Color))
+		{
+			return false;
+		}
+		
+		if (!CompareProperty<FTransform>(FirstPointData, SecondPointData, EPCGPointNativeProperties::Transform))
+		{
+			return false;
 		}
 
 		return true;
@@ -1408,7 +1456,7 @@ namespace PCGDeterminismTests
 
 	void ShuffleAllInternalData(PCGTestsCommon::FTestData& TestData)
 	{
-		for (FPCGTaggedData& TaggedData : TestData.InputData.TaggedData)
+		for (const FPCGTaggedData& TaggedData : TestData.InputData.TaggedData)
 		{
 			if (DataCanBeShuffled(TaggedData.Data))
 			{
@@ -1560,6 +1608,8 @@ namespace PCGDeterminismTests
 		}
 
 		TestData.OutputData = MoveTemp(Context->OutputData);
+
+		FPCGContext::Release(Context.Release());
 	}
 
 	void ExecuteWithSameTestData(const PCGTestsCommon::FTestData& TestData, const UPCGNode* PCGNode, FPCGDataCollection& OutFirstOutputData, FPCGDataCollection& OutSecondOutputData)
@@ -1582,6 +1632,9 @@ namespace PCGDeterminismTests
 
 		OutFirstOutputData = FirstContext->OutputData;
 		OutSecondOutputData = SecondContext->OutputData;
+
+		FPCGContext::Release(FirstContext.Release());
+		FPCGContext::Release(SecondContext.Release());
 	}
 
 	void ExecuteWithSameTestDataSameElement(const PCGTestsCommon::FTestData& TestData, const UPCGNode* PCGNode, FPCGDataCollection& OutFirstOutputData, FPCGDataCollection& OutSecondOutputData)
@@ -1603,6 +1656,9 @@ namespace PCGDeterminismTests
 
 		OutFirstOutputData = FirstContext->OutputData;
 		OutSecondOutputData = SecondContext->OutputData;
+
+		FPCGContext::Release(FirstContext.Release());
+		FPCGContext::Release(SecondContext.Release());
 	}
 
 	bool ExecutionIsDeterministic(PCGTestsCommon::FTestData& FirstTestData, PCGTestsCommon::FTestData& SecondTestData, const UPCGNode* PCGNode)

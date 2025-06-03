@@ -75,8 +75,8 @@ class UMaterialExpressionLandscapeLayerBlend : public UMaterialExpression
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-	LANDSCAPE_API virtual uint32 GetInputType(int32 InputIndex) override;
-	virtual uint32 GetOutputType(int32 InputIndex) override { return MCT_Unknown; }
+	LANDSCAPE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
+	virtual EMaterialValueType GetOutputValueType(int32 InputIndex) override { return MCT_Unknown; }
 	LANDSCAPE_API virtual bool IsResultMaterialAttributes(int32 OutputIndex) override;
 	LANDSCAPE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	LANDSCAPE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -84,7 +84,6 @@ class UMaterialExpressionLandscapeLayerBlend : public UMaterialExpression
 	LANDSCAPE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	LANDSCAPE_API virtual FName GetInputName(int32 InputIndex) const override;
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 
 	/**
 	 * Gets the landscape layer names

@@ -80,7 +80,9 @@ void UAttributeBasedRootMotionComponent::TickComponent(float DeltaTime, enum ELe
 				if (const FTransformAnimationAttribute* RootMotionAttribute = Mesh->GetCustomAttributes().Find<FTransformAnimationAttribute>(RootMotionAttributeId))
 				{
 					TranslationVelocity = RootMotionAttribute->Value.GetTranslation() / DeltaTime;
-					RotationVelocity = RootMotionAttribute->Value.GetRotation().ToRotationVector() / DeltaTime;
+
+					const FQuat RootMotionRotation = RootMotionAttribute->Value.GetRotation().GetShortestArcWith(FQuat::Identity);
+					RotationVelocity = RootMotionRotation.ToRotationVector() / DeltaTime;
 
 					if (Mode == EAttributeBasedRootMotionMode::ApplyDelta)
 					{

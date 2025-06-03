@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "ChaosVDCoreSettings.h"
+#include "Settings/ChaosVDCoreSettings.h"
 #include "ChaosVDMiscSettings.generated.h"
 
 /** Structure with the details about a recently open CVD file */
@@ -55,7 +55,7 @@ struct FChaosVDRecentFile
  * General non-core CVD settings
  */
 UCLASS(config=ChaosVD, PerObjectConfig)
-class CHAOSVD_API UChaosVDMiscSettings : public UChaosVDSettingsObjectBase
+class UChaosVDMiscSettings : public UChaosVDSettingsObjectBase
 {
 	GENERATED_BODY()
 
@@ -67,4 +67,8 @@ public:
 	/** Maximum number of recent files we can keep track of*/
 	UPROPERTY(config)
 	int32 MaxRecentFilesNum = 10;
+
+	/** Saved data channel enabled state */
+	UPROPERTY(config)
+	TMap<FString, bool> DataChannelEnabledState;
 };

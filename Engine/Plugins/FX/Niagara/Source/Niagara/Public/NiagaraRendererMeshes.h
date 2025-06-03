@@ -92,7 +92,7 @@ protected:
 		ENiagaraMeshLODMode LODMode = ENiagaraMeshLODMode::LODLevel;
 		int32 LODLevel = 0;
 		float LODDistanceFactor = 1.0f;
-		FVector3f LODScreenSize = FVector3f(0.0f, 2.0f, 1.0f);
+		FVector3f LODScreenSize = FVector3f(0.0f, -1.0f, 1.0f);		// Defaults set to not use screen size culled, 0.0 is min size, -1.0f is max size which is tranlated to > 1.0
 		FVector3f PivotOffset = FVector3f::ZeroVector;
 		ENiagaraMeshPivotOffsetSpace PivotOffsetSpace = ENiagaraMeshPivotOffsetSpace::Mesh;
 		FVector3f Scale = FVector3f(1.0f, 1.0f, 1.0f);
@@ -187,8 +187,10 @@ private:
 	uint32 bEnableFrustumCulling : 1;
 	uint32 bEnableLODCulling : 1;
 	uint32 bAccurateMotionVectors : 1;
-	uint32 bIsHeterogeneousVolume : 1;
 	uint32 bCastShadows : 1;
+#if WITH_EDITORONLY_DATA
+	uint32 bIncludeInHitProxy : 1 = true;
+#endif
 
 	uint32 bSubImageBlend : 1;
 	FVector2f SubImageSize = FVector2f::ZeroVector;
@@ -206,9 +208,6 @@ private:
 	int32 EmitterRendererVisTagOffset = INDEX_NONE;
 	int32 EmitterMeshIndexOffset = INDEX_NONE;
 	uint32 MaterialParamValidMask = 0;
-
-	int32 ResolutionMaxAxisOffset = INDEX_NONE;
-	int32 WorldSpaceSizeOffset = INDEX_NONE;
 
 	int32 VFBoundOffsetsInParamStore[ENiagaraMeshVFLayout::Type::Num_Max];
 	uint32 bSetAnyBoundVars : 1;

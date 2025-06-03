@@ -19,6 +19,7 @@
 #include "MuCO/CustomizableObjectSystem.h"
 #include "MuCO/CustomizableObjectInstancePrivate.h"
 #include "MuCO/CustomizableObjectInstanceUsage.h"
+#include "MuCO/CustomizableObjectInstanceUsagePrivate.h"
 
 
 extern ENGINE_API UEngine* GEngine;
@@ -77,13 +78,10 @@ FLogBenchmarkUtil::~FLogBenchmarkUtil()
 }
 
 
-void FLogBenchmarkUtil::GetInstancesStats(int32& OutNumInstances, int32& OutNumBuiltInstances, int32& OutNumInstancesLOD0, int32& OutNumInstancesLOD1, int32& OutNumInstancesLOD2, int32& OutNumAllocatedSkeletalMeshes) const
+void FLogBenchmarkUtil::GetInstancesStats(int32& OutNumInstances, int32& OutNumBuiltInstances, int32& OutNumAllocatedSkeletalMeshes) const
 {
 	OutNumInstances = 0;
 	OutNumBuiltInstances = 0;
-	OutNumInstancesLOD0 = 0;
-	OutNumInstancesLOD1 = 0;
-	OutNumInstancesLOD2 = 0;
 	OutNumAllocatedSkeletalMeshes = 0;
 	
 	for (TObjectIterator<UCustomizableObjectInstance> Instance; Instance; ++Instance)
@@ -95,21 +93,22 @@ void FLogBenchmarkUtil::GetInstancesStats(int32& OutNumInstances, int32& OutNumB
 		}
 		
 		++OutNumInstances;
-
-		OutNumInstancesLOD0 += Instance->GetCurrentMinLOD() == 0;
-		OutNumInstancesLOD1 += Instance->GetCurrentMinLOD() == 1;
-		OutNumInstancesLOD2 += Instance->GetCurrentMinLOD() >= 2;
-
+		
 		if (Instance->GetPrivate()->SkeletalMeshStatus == ESkeletalMeshStatus::Success)
 		{
 			++OutNumBuiltInstances;
 		}
-		
-		for (int32 ComponentIndex = 0; ComponentIndex < Instance->GetNumComponents(); ++ComponentIndex)
+
+		UCustomizableObject* CO = Instance->GetCustomizableObject();
+		if (CO)
 		{
-			if (Instance->GetSkeletalMesh(ComponentIndex))
+			TArray<FName> InstanceComponents = Instance->GetComponentNames();
+			for (FName ComponentName: InstanceComponents)
 			{
-				++OutNumAllocatedSkeletalMeshes;
+				if (Instance->GetComponentMeshSkeletalMesh(ComponentName))
+				{
+					++OutNumAllocatedSkeletalMeshes;
+				}
 			}
 		}
 	}
@@ -143,18 +142,12 @@ void FLogBenchmarkUtil::UpdateStats()
 	// Instances and Skeletal Mesh
 	int32 LocalNumInstances = 0;
 	int32 LocalNumBuiltInstances = 0;
-	int32 LocalNumInstancesLOD0 = 0;
-	int32 LocalNumInstancesLOD1 = 0;
-	int32 LocalNumInstancesLOD2 = 0;
 	int32 LocalNumAllocatedSkeletalMeshes = 0;
 
-	GetInstancesStats(LocalNumInstances, LocalNumBuiltInstances, LocalNumInstancesLOD0, LocalNumInstancesLOD1, LocalNumInstancesLOD2, LocalNumAllocatedSkeletalMeshes);
+	GetInstancesStats(LocalNumInstances, LocalNumBuiltInstances, LocalNumAllocatedSkeletalMeshes);
 
 	NumInstances = LocalNumInstances;
 	NumBuiltInstances = LocalNumBuiltInstances;
-	NumInstancesLOD0 = LocalNumInstancesLOD0;
-	NumInstancesLOD1 = LocalNumInstancesLOD1;
-	NumInstancesLOD2 = LocalNumInstancesLOD2;
 	NumAllocatedSkeletalMeshes = LocalNumAllocatedSkeletalMeshes;
 
 	NumPendingInstanceUpdates = System->GetNumPendingInstances();
@@ -268,8 +261,8 @@ void FLogBenchmarkUtil::UpdateStats()
 			GEngine->AddOnScreenDebugMessage(MsgIndex++, .0f, FColor::Magenta, TEXT("Meshes: "));
 
 			GEngine->AddOnScreenDebugMessage(MsgIndex++, .0f, FColor::Cyan,
-				TEXT("Player Pawn Mutable Mesh/Animation info for component ") + FString::Printf(TEXT("%d"),
-					CustomizableObjectInstanceUsage->GetComponentIndex()));
+				FString::Printf(TEXT("Player Pawn Mutable Mesh/Animation info for component %s"),
+					*CustomizableObjectInstanceUsage->GetComponentName().ToString()));
 		}
 	}
 
@@ -316,7 +309,7 @@ void FLogBenchmarkUtil::FinishUpdateMesh(const TSharedRef<FUpdateContextPrivate>
 	uint32 TriangleCount = 0;	
 	for (int32 ComponentIndex = 0; ComponentIndex < Object->GetComponentCount(); ComponentIndex++)
 	{
-		const FName ComponentName = Object->GetComponentName(ComponentIndex);
+		const FName ComponentName = Object->GetPrivate()->GetComponentName(FCustomizableObjectComponentIndex(ComponentIndex));
 		
 		// Process the generated components (not null)
 		if (const USkeletalMesh* InstanceSkeletalMesh = Instance->GetComponentMeshSkeletalMesh(ComponentName))

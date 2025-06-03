@@ -266,7 +266,8 @@ struct FNiagaraSimCacheDataBuffersLayout
 		const uint8*			SourceBCurr			= nullptr;
 		uint32					SourceBStride		= 0;
 		const uint8*			Velocity			= nullptr;
-		FTransform				RebaseTransform;
+		FTransform				RebaseATransform;
+		FTransform				RebaseBTransform;
 		TConstArrayView<uint32>	InterpMappings;
 	};
 
@@ -432,6 +433,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category=NiagaraSimCache)
 	ENiagaraSimCacheAttributeCaptureMode GetAttributeCaptureMode() const { return CreateParameters.AttributeCaptureMode; }
 
+	/** Returns true if we have any rebasing enabled. */
+	bool IsRebaseEnabled() const { return CreateParameters.bAllowRebasing; }
+
 	NIAGARA_API bool BeginWrite(FNiagaraSimCacheCreateParameters InCreateParameters, UNiagaraComponent* NiagaraComponent);
 	NIAGARA_API bool BeginWrite(FNiagaraSimCacheCreateParameters InCreateParameters, UNiagaraComponent* NiagaraComponent, FNiagaraSimCacheFeedbackContext& FeedbackContext);
 
@@ -483,7 +487,12 @@ public:
 	NIAGARA_API const UObject* GetDataInterfaceStorageObject(const FNiagaraVariableBase& DataInterface) const;
 
 	/** Returns the debug data stored inside the cache, intended for internal use only. */
-	NIAGARA_API const UNiagaraSimCacheDebugData* GetDebugData() const { return DebugData; }
+	const UNiagaraSimCacheDebugData* GetDebugData() const { return DebugData; }
+
+#if WITH_EDITORONLY_DATA
+	/** Remove the debug data from the cache */
+	NIAGARA_API void RemoveDebugData();
+#endif
 
 	/**
 	Get number of active instances for the emitter at the given frame.

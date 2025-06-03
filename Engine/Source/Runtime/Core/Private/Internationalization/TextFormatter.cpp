@@ -22,14 +22,13 @@
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeRWLock.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "Templates/Less.h"
 #include "Templates/Tuple.h"
 #include "Templates/UnrealTemplate.h"
 #include "Templates/ValueOrError.h"
 #include "Trace/Detail/Channel.h"
-#include "AutoRTFM/AutoRTFM.h"
-#include "Async/Mutex.h"
+#include "AutoRTFM.h"
+#include "Async/TransactionallySafeMutex.h"
 
 #define LOCTEXT_NAMESPACE "TextFormatter"
 
@@ -381,14 +380,8 @@ public:
 	 */
 	FORCEINLINE bool IsValid() const
 	{
-		bool bIsValid = false;
-		UE_AUTORTFM_OPEN
-		{
-			UE::TScopeLock Lock(CompiledDataMutex);
-			bIsValid = IsValid_NoLock();
-		};
-
-		return bIsValid;
+		UE::TScopeLock Lock(CompiledDataMutex);
+		return IsValid_NoLock();
 	}
 
 	/**
@@ -402,14 +395,8 @@ public:
 	 */
 	FORCEINLINE bool ValidatePattern(const FCulturePtr& InCulture, TArray<FString>& OutValidationErrors)
 	{
-		bool bIsValid = false;
-		UE_AUTORTFM_OPEN
-		{
-			UE::TScopeLock Lock(CompiledDataMutex);
-			bIsValid = ValidatePattern_NoLock(InCulture, OutValidationErrors);
-		};
-
-		return bIsValid;
+		UE::TScopeLock Lock(CompiledDataMutex);
+		return ValidatePattern_NoLock(InCulture, OutValidationErrors);
 	}
 
 	/**
@@ -417,14 +404,8 @@ public:
 	 */
 	FORCEINLINE FString Format(const FPrivateTextFormatArguments& InFormatArgs)
 	{
-		FString RetString;
-		UE_AUTORTFM_OPEN
-		{
-			UE::TScopeLock Lock(CompiledDataMutex);
-			RetString = Format_NoLock(InFormatArgs);
-		};
-
-		return RetString;
+		UE::TScopeLock Lock(CompiledDataMutex);
+		return Format_NoLock(InFormatArgs);
 	}
 
 	/**
@@ -432,11 +413,8 @@ public:
 	 */
 	FORCEINLINE void GetFormatArgumentNames(TArray<FString>& OutArgumentNames)
 	{
-		UE_AUTORTFM_OPEN
-		{
-			UE::TScopeLock Lock(CompiledDataMutex);
-			GetFormatArgumentNames_NoLock(OutArgumentNames);
-		};
+		UE::TScopeLock Lock(CompiledDataMutex);
+		GetFormatArgumentNames_NoLock(OutArgumentNames);
 	}
 
 	/**
@@ -462,14 +440,8 @@ public:
 	 */
 	FORCEINLINE FTextFormat::EExpressionType GetExpressionType() const
 	{
-		FTextFormat::EExpressionType RetType = FTextFormat::EExpressionType::Invalid;
-		UE_AUTORTFM_OPEN
-		{
-			UE::TScopeLock Lock(CompiledDataMutex);
-			RetType = CompiledExpressionType;
-		};
-
-		return RetType;
+		UE::TScopeLock Lock(CompiledDataMutex);
+		return CompiledExpressionType;
 	}
 
 	/**
@@ -554,7 +526,7 @@ private:
 	/**
 	 * Mutex protecting the compiled data from being modified concurrently.
 	 */
-	mutable UE::FMutex CompiledDataMutex;
+	mutable UE::FTransactionallySafeMutex CompiledDataMutex;
 
 	/**
 	 * Copy of the string that was last compiled.
@@ -1034,19 +1006,19 @@ FTextFormatter& FTextFormatter::Get()
 
 void FTextFormatter::RegisterTextArgumentModifier(const FTextFormatString& InKeyword, FCompileTextArgumentModifierFuncPtr InCompileFunc)
 {
-	FWriteScopeLock Lock(TextArgumentModifiersRW);
+	UE::TWriteScopeLock Lock(TextArgumentModifiersRW);
 	TextArgumentModifiers.Add(InKeyword, MoveTemp(InCompileFunc));
 }
 
 void FTextFormatter::UnregisterTextArgumentModifier(const FTextFormatString& InKeyword)
 {
-	FWriteScopeLock Lock(TextArgumentModifiersRW);
+	UE::TWriteScopeLock Lock(TextArgumentModifiersRW);
 	TextArgumentModifiers.Remove(InKeyword);
 }
 
 FTextFormatter::FCompileTextArgumentModifierFuncPtr FTextFormatter::FindTextArgumentModifier(const FTextFormatString& InKeyword) const
 {
-	FReadScopeLock Lock(TextArgumentModifiersRW);
+	UE::TReadScopeLock Lock(TextArgumentModifiersRW);
 	return TextArgumentModifiers.FindRef(InKeyword);
 }
 

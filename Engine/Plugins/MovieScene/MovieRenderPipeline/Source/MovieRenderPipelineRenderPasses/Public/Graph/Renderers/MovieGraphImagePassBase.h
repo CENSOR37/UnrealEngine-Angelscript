@@ -17,14 +17,24 @@ namespace UE::MovieGraph::Rendering
 		DefaultRenderer::FSurfaceAccumulatorPool::FInstancePtr AccumulatorInstance;
 		TWeakPtr<IMovieGraphOutputMerger, ESPMode::ThreadSafe> OutputMerger;
 
-		// If it's the first sample then we will reset the accumulator to a clean slate before accumulating into it.
+		UE_DEPRECATED(5.6, "No longer used, calling code now looks at sample state directly.")
 		bool bIsFirstSample;
-		// If it's the last sample, then we will trigger moving the data to the output merger. It can be both the first and last sample at the same time.
+		UE_DEPRECATED(5.6, "No longer used, calling code now looks at sample state directly.")
 		bool bIsLastSample;
+
+
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FMovieGraphRenderDataAccumulationArgs() = default;
+		~FMovieGraphRenderDataAccumulationArgs() = default;
+		FMovieGraphRenderDataAccumulationArgs(const FMovieGraphRenderDataAccumulationArgs&) = default;
+		FMovieGraphRenderDataAccumulationArgs(FMovieGraphRenderDataAccumulationArgs&&) = default;
+		FMovieGraphRenderDataAccumulationArgs& operator=(const FMovieGraphRenderDataAccumulationArgs&) = default;
+		FMovieGraphRenderDataAccumulationArgs& operator=(FMovieGraphRenderDataAccumulationArgs&&) = default;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	};
 
 	// Forward Declare
-	void AccumulateSample_TaskThread(TUniquePtr<FImagePixelData>&& InPixelData, const FMovieGraphSampleState InSampleState, const TSharedRef<::MoviePipeline::IMoviePipelineAccumulationArgs> InAccumulatorArgs);
+	void AccumulateSample_TaskThread(TUniquePtr<FImagePixelData>&& InPixelData, const TSharedRef<::UE::MovieGraph::FMovieGraphSampleState> InSampleState, const TSharedRef<::MoviePipeline::IMoviePipelineAccumulationArgs> InAccumulatorArgs);
 
 	struct MOVIERENDERPIPELINERENDERPASSES_API FViewFamilyInitData
 	{
@@ -68,7 +78,7 @@ namespace UE::MovieGraph::Rendering
 		virtual TWeakObjectPtr<UMovieGraphDefaultRenderer> GetRenderer() const { return WeakGraphRenderer; }
 
 	protected:
-		typedef TFunction<void(TUniquePtr<FImagePixelData>&&, const FMovieGraphSampleState, const TSharedRef<::MoviePipeline::IMoviePipelineAccumulationArgs>)> FAccumulatorSampleFunc;
+		typedef TFunction<void(TUniquePtr<FImagePixelData>&&, const TSharedRef<FMovieGraphSampleState>, const TSharedRef<::MoviePipeline::IMoviePipelineAccumulationArgs>)> FAccumulatorSampleFunc;
 		
 		/** Utility function for calculating a Projection Matrix (Orthographic or Perspective), and modify it based on the overscan percentage, aspect ratio, etc. */
 		virtual void CalculateProjectionMatrix(UE::MovieGraph::DefaultRenderer::FCameraInfo& InOutCameraInfo, FSceneViewProjectionData& InOutProjectionData, const FIntPoint InBackbufferResolution, const FIntPoint InAccumulatorResolution) const;
@@ -80,6 +90,9 @@ namespace UE::MovieGraph::Rendering
 		virtual FVector4f CalculatePrinciplePointOffsetForTiling(const UE::MovieGraph::DefaultRenderer::FMovieGraphTilingParams& InTilingParams) const;
 		
 		/** Utility function for creating FSceneViewInitOptions based on the specified camera info. */
+		virtual FSceneViewInitOptions CreateViewInitOptions(const UE::MovieGraph::DefaultRenderer::FCameraInfo& InCameraInfo, FSceneViewFamilyContext* InViewFamily, FSceneViewStateInterface* InViewStateInterface) const;
+
+		UE_DEPRECATED(5.6, "Use the version which takes a FSceneViewStateInterface pointer instead.")
 		virtual FSceneViewInitOptions CreateViewInitOptions(const UE::MovieGraph::DefaultRenderer::FCameraInfo& InCameraInfo, FSceneViewFamilyContext* InViewFamily, FSceneViewStateReference& InViewStateRef) const;
 		
 		/** Utility function for creating a FSceneView for the given InitOptions, Family, and Camera. */

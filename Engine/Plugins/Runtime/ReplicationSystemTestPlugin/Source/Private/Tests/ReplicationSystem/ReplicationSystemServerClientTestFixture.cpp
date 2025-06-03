@@ -3,16 +3,61 @@
 #include "ReplicationSystemServerClientTestFixture.h"
 #include "Logging/LogScopedVerbosityOverride.h"
 #include "Iris/Core/IrisLog.h"
+#include "Iris/ReplicationSystem/NetRefHandleManager.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/ReplicationSystemInternal.h"
 #include "Iris/ReplicationSystem/ReplicationConnections.h"
 #include "Iris/ReplicationSystem/ReplicationWriter.h"
 #include "Iris/ReplicationSystem/ReplicationReader.h"
 #include "Iris/PacketControl/PacketNotification.h"
+#include "Iris/ReplicationSystem/NetTokenStore.h"
 #include "Net/Core/Trace/NetTrace.h"
 
 namespace UE::Net
 {
+
+void FNetTokenDataStoreTestUtil::SetUp()
+{
+	StoreNetTokenStoreConfig();
+	AddNetTokenStoreTypeIdPair(TEXT("StringTokenStore"), 0);
+	AddNetTokenStoreTypeIdPair(TEXT("NameTokenStore"), 1);
+}
+
+void FNetTokenDataStoreTestUtil::TearDown()
+{
+	RestoreNetTokenStoreConfig();
+}
+
+void FNetTokenDataStoreTestUtil::AddNetTokenStoreTypeIdPair(FString StoreTypeName, uint32 TypeID)
+{
+	bool bFound = false;
+	for (const auto& Elem :  NetTokenTypeIdConfig->ReservedTypeIds)
+	{
+		if (Elem.StoreTypeName == StoreTypeName)
+		{
+			bFound = true;
+			break;
+		}
+	}
+	if (!bFound)
+	{
+		FNetTokenStoreTypeIdPair TypeIdPair = {.StoreTypeName = StoreTypeName, .TypeID = TypeID};
+		NetTokenTypeIdConfig->ReservedTypeIds.Add(TypeIdPair);
+	}
+}
+
+void FNetTokenDataStoreTestUtil::StoreNetTokenStoreConfig()
+{
+	GetDefault<UNetTokenTypeIdConfig>();
+	NetTokenTypeIdConfig = static_cast<UNetTokenTypeIdConfig*>(GetMutableDefault<UNetTokenTypeIdConfig>());
+	check(NetTokenTypeIdConfig != nullptr);
+	OriginalReservedTypeIds = NetTokenTypeIdConfig->ReservedTypeIds;
+}
+
+void FNetTokenDataStoreTestUtil::RestoreNetTokenStoreConfig()
+{
+	Swap(NetTokenTypeIdConfig->ReservedTypeIds, OriginalReservedTypeIds);
+}
 
 // FDataStreamTestUtil implementation
 FDataStreamTestUtil::FDataStreamTestUtil()
@@ -49,15 +94,16 @@ void FDataStreamTestUtil::RestoreDataStreamDefinitions()
 	*PointerToFixupComplete = false;
 }
 
-void FDataStreamTestUtil::AddDataStreamDefinition(const TCHAR* StreamName, const TCHAR* ClassPath, bool bValid)
+void FDataStreamTestUtil::AddDataStreamDefinition(const TCHAR* StreamName, const TCHAR* ClassPath, const FAddDataStreamDefinitionParams& Params)
 {
 	FDataStreamDefinition Definition = {};
 
 	Definition.DataStreamName = FName(StreamName);
-	Definition.ClassName = bValid ? FName(ClassPath): FName();
+	Definition.ClassName = Params.bValid ? FName(ClassPath): FName();
 	Definition.Class = nullptr;
 	Definition.DefaultSendStatus = EDataStreamSendStatus::Send;
-	Definition.bAutoCreate = false;
+	Definition.bAutoCreate = Params.bAutoCreate;
+	Definition.bDynamicCreate = Params.bDynamicCreate;
 
 	CurrentDataStreamDefinitions->Add(Definition);
 }
@@ -79,6 +125,8 @@ void FReplicationSystemTestNode::Setup(bool bIsServer, const TCHAR* Name, FRepli
 	{
 		using namespace UE::Net;
 
+		NetTokenDataStoreUtil.SetUp();
+		
 		NetTokenStore = MakeUnique<FNetTokenStore>();
 
 		FNetTokenStore::FInitParams NetTokenStoreInitParams;
@@ -125,6 +173,7 @@ FReplicationSystemTestNode::~FReplicationSystemTestNode()
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogIris, ELogVerbosity::Error);
 	FReplicationSystemFactory::DestroyReplicationSystem(ReplicationSystem);
 	CreatedObjects.Empty();
+	NetTokenDataStoreUtil.TearDown();
 
 	// End NetTrace session for this instance
 	UE_NET_TRACE_END_SESSION(NetTraceId);
@@ -227,6 +276,16 @@ void FReplicationSystemTestNode::DestroyObject(UReplicatedTestObject* Object, EE
 	Object->MarkAsGarbage();
 }
 
+bool FReplicationSystemTestNode::IsResolvableNetRefHandle(FNetRefHandle RefHandle)
+{
+	return ReplicationBridge->GetReplicatedObject(RefHandle) != nullptr;
+}
+
+bool FReplicationSystemTestNode::IsValidNetRefHandle(FNetRefHandle RefHandle)
+{
+	return ReplicationSystem->GetReplicationSystemInternal()->GetNetRefHandleManager().IsValidNetRefHandle(RefHandle);
+}
+
 uint32 FReplicationSystemTestNode::AddConnection()
 {
 	check(ReplicationSystem);
@@ -234,32 +293,28 @@ uint32 FReplicationSystemTestNode::AddConnection()
 	FConnectionInfo Connection;
 	Connection.ConnectionId = Connections.Num() + 1U;
 
-	// Create DataStreams
-	FDataStreamManagerInitParams InitParams;
-	InitParams.PacketWindowSize = 256;
-	UDataStreamManager* DataStreamManager = NewObject<UDataStreamManager>();
-	DataStreamManager->Init(InitParams);
-	Connection.DataStreamManager = DataStreamManager;
-	CreatedObjects.Add(TStrongObjectPtr<UObject>(Connection.DataStreamManager));
+	UE_NET_TRACE_CONNECTION_CREATED(GetNetTraceId(), Connection.ConnectionId);
+	UE_NET_TRACE_CONNECTION_STATE_UPDATED(GetNetTraceId(), Connection.ConnectionId, static_cast<uint8>(3));
 
 	// Init and store RemoteNetTokenStoreState
 	ReplicationSystem->GetNetTokenStore()->InitRemoteNetTokenStoreState(Connection.ConnectionId);
-	Connection.RemoteNetTokenStoreState = ReplicationSystem->GetNetTokenStore()->GetRemoteNetTokenStoreState(Connection.ConnectionId);
-
-	// Streams created based on config
-	Connection.DataStreamManager->CreateStream("NetToken");
-	Connection.NetTokenDataStream = StaticCast<UNetTokenDataStream*>(Connection.DataStreamManager->GetStream("NetToken"));
-	Connection.DataStreamManager->CreateStream("Replication");
-	Connection.ReplicationDataStream = StaticCast<UReplicationDataStream*>(Connection.DataStreamManager->GetStream("Replication"));
-
-	UE_NET_TRACE_CONNECTION_CREATED(GetNetTraceId(), Connection.ConnectionId);
-	UE_NET_TRACE_CONNECTION_STATE_UPDATED(GetNetTraceId(), Connection.ConnectionId, static_cast<uint8>(3));
+	//Connection.RemoteNetTokenStoreState = ReplicationSystem->GetNetTokenStore()->GetRemoteNetTokenStoreState(Connection.ConnectionId);
 	
 	// Add a connection
 	ReplicationSystem->AddConnection(Connection.ConnectionId);
 
-	// Initialize Streams
-	ReplicationSystem->InitDataStreams(Connection.ConnectionId, Connection.DataStreamManager);
+	Connection.DataStreamManager = NewObject<UDataStreamManager>();
+
+	// Make ReplicationSystem aware of new DataStreamManager associated with connection.
+	ReplicationSystem->InitDataStreamManager(Connection.ConnectionId, Connection.DataStreamManager);
+
+	CreatedObjects.Add(TStrongObjectPtr<UObject>(Connection.DataStreamManager));
+
+	// Streams created based on config
+	Connection.DataStreamManager->CreateStream("NetToken");
+	Connection.DataStreamManager->CreateStream("Replication");
+
+	// Enable replication
 	ReplicationSystem->SetReplicationEnabledForConnection(Connection.ConnectionId, true);
 
 	// Add view
@@ -298,15 +353,14 @@ void FReplicationSystemTestNode::RemoveConnection(uint32 ConnectionId)
 	}
 }
 
-void FReplicationSystemTestNode::PreSendUpdate(const UReplicationSystem::FSendUpdateParams& Params)
+void FReplicationSystemTestNode::NetUpdate()
 {
-	ReplicationSystem->PreSendUpdate(Params);
-	CurrentSendPass = Params.SendPass;
+	ReplicationSystem->NetUpdate(1.f);
 }
 
-void FReplicationSystemTestNode::PreSendUpdate()
+void FReplicationSystemTestNode::TickPostReceive()
 {
-	PreSendUpdate(UReplicationSystem::FSendUpdateParams {.SendPass = EReplicationSystemSendPass::TickFlush, .DeltaSeconds = 1.f});
+	ReplicationSystem->TickPostReceive();
 }
 
 bool FReplicationSystemTestNode::SendUpdate(uint32 ConnectionId, const TCHAR* Desc)
@@ -330,33 +384,40 @@ bool FReplicationSystemTestNode::SendUpdate(uint32 ConnectionId, const TCHAR* De
 		BeginWriteParameters.WriteMode = EDataStreamWriteMode::PostTickDispatch;
 	}
 
-	const bool bResult = (Connection.DataStreamManager->BeginWrite(BeginWriteParameters) != UDataStream::EWriteResult::NoData) && (Connection.DataStreamManager->WriteData(Context, Record)  != UDataStream::EWriteResult::NoData);
-	if (bResult)
+	bool bWroteData = false;
+	if (Connection.DataStreamManager->BeginWrite(BeginWriteParameters) != UDataStream::EWriteResult::NoData)
 	{
-		Writer.CommitWrites();
-		Packet.BitCount = Writer.GetPosBits();
-		Packet.PacketId = PacketId++;
-		if (Desc)
+		Connection.DataStreamManager->WriteData(Context, Record);
+
+		if (Writer.GetPosBits() > 0)
 		{
-			Packet.Desc = FString(Desc);
+			Writer.CommitWrites();
+			Packet.BitCount = Writer.GetPosBits();
+			Packet.PacketId = PacketId++;
+			if (Desc)
+			{
+				Packet.Desc = FString(Desc);
+			}
+
+			Connection.WriteRecords.Enqueue(Record);
+			Connection.WrittenPackets.Enqueue(Packet);
+
+			bWroteData = true;
 		}
 
-		Connection.WriteRecords.Enqueue(Record);
-		Connection.WrittenPackets.Enqueue(Packet);
+		Connection.DataStreamManager->EndWrite();
 	}
 
-	Connection.DataStreamManager->EndWrite();
-
-	if (bResult)
+	if (bWroteData)
 	{
 		UE_NET_TRACE_FLUSH_COLLECTOR(Context.GetTraceCollector(), GetNetTraceId(), Connection.ConnectionId, ENetTracePacketType::Outgoing);
 		UE_NET_TRACE_PACKET_SEND(GetNetTraceId(), Connection.ConnectionId, Packet.PacketId, Packet.BitCount);
-		UE_LOG(LogIris, Log, TEXT("ReplicationSystemTestFixture: Conn: %u Send PacketId: %u %s"), ConnectionId, Packet.PacketId, *Packet.Desc);
+		UE_LOG(LogIris, Verbose, TEXT("ReplicationSystemTestFixture: Conn: %u Send PacketId: %u %s"), ConnectionId, Packet.PacketId, *Packet.Desc);
 	}
 
 	UE_NET_TRACE_DESTROY_COLLECTOR(Context.GetTraceCollector());
 
-	return bResult;
+	return bWroteData;
 }
 
 void FReplicationSystemTestNode::PostSendUpdate()
@@ -370,7 +431,7 @@ void FReplicationSystemTestNode::DeliverTo(FReplicationSystemTestNode& Dest, uin
 	FConnectionInfo& Connection = GetConnectionInfo(LocalConnectionId);
 	if (Connection.WrittenPackets.IsEmpty())
 	{
-		UE_LOG(LogIris, Log, TEXT("ReplicationSystemTestFixture: Conn: %u Unable to %hs packet as there are no packets."), LocalConnectionId, (bDeliver ? "deliver" : "drop"));
+		UE_LOG(LogIris, Verbose, TEXT("ReplicationSystemTestFixture: Conn: %u Unable to %hs packet as there are no packets."), LocalConnectionId, (bDeliver ? "deliver" : "drop"));
 		return;
 	}
 
@@ -384,7 +445,7 @@ void FReplicationSystemTestNode::DeliverTo(FReplicationSystemTestNode& Dest, uin
 
 		Context.SetTraceCollector(UE_NET_TRACE_CREATE_COLLECTOR(ENetTraceVerbosity::Trace));
 
-		UE_LOG(LogIris, Log, TEXT("ReplicationSystemTestFixture: Conn: %u Deliver PacketId: %u %s"), LocalConnectionId, Packet.PacketId, *Packet.Desc);
+		UE_LOG(LogIris, Verbose, TEXT("ReplicationSystemTestFixture: Conn: %u Deliver PacketId: %u %s"), LocalConnectionId, Packet.PacketId, *Packet.Desc);
 		Dest.RecvUpdate(RemoteConnectionId, Context);
 
 		UE_NET_TRACE_FLUSH_COLLECTOR(Context.GetTraceCollector(), Dest.GetNetTraceId(), RemoteConnectionId, ENetTracePacketType::Incoming);
@@ -393,7 +454,7 @@ void FReplicationSystemTestNode::DeliverTo(FReplicationSystemTestNode& Dest, uin
 	}
 	else
 	{
-		UE_LOG(LogIris, Log, TEXT("ReplicationSystemTestFixture: Conn: %u Dropped PacketId: %u %s"), LocalConnectionId, Packet.PacketId, *Packet.Desc);
+		UE_LOG(LogIris, Verbose, TEXT("ReplicationSystemTestFixture: Conn: %u Dropped PacketId: %u %s"), LocalConnectionId, Packet.PacketId, *Packet.Desc);
 		UE_NET_TRACE_PACKET_DROPPED(Dest.GetNetTraceId(), RemoteConnectionId, Packet.PacketId, ENetTracePacketType::Incoming);
 		UE_NET_TRACE_PACKET_DROPPED(GetNetTraceId(), LocalConnectionId, Packet.PacketId, ENetTracePacketType::Outgoing);
 	}
@@ -435,13 +496,13 @@ FReplicationSystemTestClient::FReplicationSystemTestClient(const TCHAR* Name)
 {
 }
 
-bool FReplicationSystemTestClient::UpdateAndSend(FReplicationSystemTestServer* Server, bool bDeliver)
+bool FReplicationSystemTestClient::UpdateAndSend(FReplicationSystemTestServer* Server, bool bDeliver, const TCHAR* Desc)
 {
 	bool bSuccess = false;
 
-	PreSendUpdate();
+	NetUpdate();
 
-	if (SendUpdate())
+	if (SendUpdate(Desc))
 	{
 		constexpr uint32 ServerRemoteConnectionId = 0x01;
 		DeliverTo(*Server, LocalConnectionId, ServerRemoteConnectionId, bDeliver);
@@ -487,15 +548,15 @@ void FReplicationSystemTestServer::DeliverTo(FReplicationSystemTestClient* Clien
 	FReplicationSystemTestNode::DeliverTo(*Client, Client->ConnectionIdOnServer, Client->LocalConnectionId, bDeliver);
 }
 
-bool FReplicationSystemTestServer::UpdateAndSend(const TArrayView<FReplicationSystemTestClient*const>& Clients, bool bDeliver /*= true*/)
+bool FReplicationSystemTestServer::UpdateAndSend(const TArrayView<FReplicationSystemTestClient*const>& Clients, bool bDeliver /*= true*/, const TCHAR* Desc)
 {
 	bool bSuccess = true;
 
-	PreSendUpdate();
+	NetUpdate();
 
 	for (FReplicationSystemTestClient* Client : Clients)
 	{
-		bSuccess &= SendAndDeliverTo(Client, bDeliver);
+		bSuccess &= SendAndDeliverTo(Client, bDeliver, Desc);
 	}
 	
 	PostSendUpdate();
@@ -517,18 +578,20 @@ void FReplicationSystemServerClientTestFixture::SetUp()
 	DataStreamUtil.AddDataStreamDefinition(TEXT("Replication"), TEXT("/Script/IrisCore.ReplicationDataStream"));
 	DataStreamUtil.FixupDefinitions();
 
+	NetTokenDataStoreUtil.SetUp();
+
 	Server = new FReplicationSystemTestServer(GetName());
 }
 
 void FReplicationSystemServerClientTestFixture::TearDown()
 {
-	delete Server;
-	for (FReplicationSystemTestClient* Client : Clients)
+	for (TArray<FReplicationSystemTestClient*> TempClients = Clients; FReplicationSystemTestClient* Client : TempClients)
 	{
 		delete Client;
 	}
-	Clients.Empty();
+	delete Server;
 	DataStreamUtil.TearDown();
+	NetTokenDataStoreUtil.TearDown();
 
 	FNetworkAutomationTestSuiteFixture::TearDown();
 }

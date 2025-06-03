@@ -208,7 +208,14 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.Name = HLODActorName;
 			SpawnParams.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Required_Fatal;
-			HLODActor = InCreationParams.WorldPartition->GetWorld()->SpawnActor<AWorldPartitionHLOD>(HLODLayer->GetHLODActorClass(), SpawnParams);
+			if (InCreationParams.bIsStandalone)
+			{
+				HLODActor = InCreationParams.TargetWorld->SpawnActor<AWorldPartitionHLOD>(HLODLayer->GetHLODActorClass(), SpawnParams);
+			}
+			else
+			{
+				HLODActor = InCreationParams.WorldPartition->GetWorld()->SpawnActor<AWorldPartitionHLOD>(HLODLayer->GetHLODActorClass(), SpawnParams);
+			}
 
 			check(HLODActor->GetContentBundleGuid() == InCreationParams.ContentBundleGuid);
 			check(HLODActor->GetExternalDataLayerAsset() == InCreationParams.GetExternalDataLayerAsset());
@@ -249,6 +256,18 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 			TArray<FWorldPartitionRuntimeCellObjectMapping> SourceActorsArray;
 			SourceActorsMap.KeySort(TLess<FGuid>());
 			SourceActorsMap.GenerateValueArray(SourceActorsArray);
+
+			if (InCreationParams.bIsStandalone)
+			{
+				for (FWorldPartitionRuntimeCellObjectMapping& SourceActor : SourceActorsArray)
+				{
+					if (SourceActor.ContainerID.IsMainContainer())
+					{
+						// Set ContainerID for Standalone HLOD Source Actors to allow them to be loaded in the context of Standalone HLOD Worlds for HLOD build
+						SourceActor.ContainerID = FActorContainerID(FActorContainerID::GetMainContainerID(), FGuid::NewDeterministicGuid(SourceActor.ContainerPackage.ToString()));
+					}
+				}
+			}
 
 			bool bSourceActorsChanged = HLODSourceActors->GetActors().Num() != SourceActorsArray.Num();
 			if (!bSourceActorsChanged)
@@ -332,6 +351,12 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 			DirtyReason = TEXT("MinVisibleDistance");
 		}
 
+		if (HLODActor->IsStandalone() != InCreationParams.bIsStandalone)
+		{
+			HLODActor->SetIsStandalone(InCreationParams.bIsStandalone);
+			DirtyReason = TEXT("Standalone");
+		}
+
 		// If any change was performed, mark HLOD package as dirty
 		if (DirtyReason)
 		{
@@ -352,23 +377,18 @@ TSubclassOf<UHLODBuilder> FWorldPartitionHLODUtilities::GetHLODBuilderClass(cons
 	{
 	case EHLODLayerType::Instancing:
 		return UHLODBuilderInstancing::StaticClass();
-		break;
 
 	case EHLODLayerType::MeshMerge:
 		return UHLODBuilderMeshMerge::StaticClass();
-		break;
 
 	case EHLODLayerType::MeshSimplify:
 		return UHLODBuilderMeshSimplify::StaticClass();
-		break;
 
 	case EHLODLayerType::MeshApproximate:
 		return UHLODBuilderMeshApproximate::StaticClass();
-		break;
 
 	case EHLODLayerType::Custom:
 		return InHLODLayer->GetHLODBuilderClass();
-		break;
 
 	default:
 		checkf(false, TEXT("Unsupported type"));
@@ -741,7 +761,7 @@ uint32 FWorldPartitionHLODUtilities::BuildHLOD(AWorldPartitionHLOD* InHLODActor)
 	    TArray<UObject*> ObjectsToRename;
 	    ForEachObjectWithOuter(InHLODActor->GetPackage(), [&ObjectsToRename](UObject* Obj)
 	    {
-		    if (!Obj->IsA<AActor>() && !Obj->IsA<UMetaData>() && !Obj->IsA<UWorld>())
+		    if (!Obj->IsA<AActor>() && !Obj->IsA<UWorld>())
 		    {
 			    ObjectsToRename.Add(Obj);
 		    }
@@ -804,7 +824,11 @@ uint32 FWorldPartitionHLODUtilities::BuildHLOD(AWorldPartitionHLOD* InHLODActor)
 
 			if (BuildResult.HLODComponents.IsEmpty())
 			{
-				UE_LOG(LogHLODBuilder, Warning, TEXT("HLOD generation created no component for %s"), *InHLODActor->GetActorLabel());
+				UE_LOG(LogHLODBuilder, Log, TEXT("HLOD generation created no component for HLOD actor %s. Listing source components:"), *InHLODActor->GetActorLabel());
+				for (UActorComponent* SourceComponent : HLODBuildContext.SourceComponents)
+				{
+					UE_LOG(LogHLODBuilder, Log, TEXT("\t* %s"), *SourceComponent->GetPathName());
+				}
 			}
 
 			// Ideally, this should be performed elsewhere, to allow more flexibility in the HLOD generation
@@ -846,30 +870,62 @@ uint32 FWorldPartitionHLODUtilities::BuildHLOD(AWorldPartitionHLOD* InHLODActor)
 							{
 								StaticMeshComponent->bRayTracingFarField = true;
 							}
-
-							// Disable navigation data on HLODs
-							StaticMesh->MarkAsNotHavingNavigationData();
-
-							// Ensure we can perform line trace on HLOD static meshes. This is useful for all kind of editor features on HLODs (Actor placement, Play from here, Go Here, etc)
-							// Collision data will be stripped at cook.
-							StaticMesh->CreateBodySetup();
-							UBodySetup* BodySetup = StaticMesh->GetBodySetup();
-							BodySetup->DefaultInstance.SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-							BodySetup->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-							for (int32 LODIndex = 0; LODIndex < StaticMesh->GetNumLODs(); ++LODIndex)
-							{
-								for (int32 SectionIndex = 0; SectionIndex < StaticMesh->GetNumSections(LODIndex); ++SectionIndex)
-								{
-									FMeshSectionInfo MeshSectionInfo = StaticMesh->GetSectionInfoMap().Get(LODIndex, SectionIndex);
-									MeshSectionInfo.bEnableCollision = true;
-									StaticMesh->GetSectionInfoMap().Set(LODIndex, SectionIndex, MeshSectionInfo);
-								}
-							}
-
-							// Rename owned static mesh
-							StaticMesh->Rename(*MakeUniqueObjectName(StaticMesh->GetOuter(), StaticMesh->GetClass(), *FString::Printf(TEXT("StaticMesh_%s"), *HLODLayer->GetName())).ToString());
 						}
 					}
+				}
+
+				// Gather assets created during the HLOD generation process
+				struct FHLODAssets
+				{
+					TArray<UTexture*> Textures;
+					TArray<UStaticMesh*> StaticMeshes;
+				} HLODAssets;				
+
+				// Retrieve assets first, as some of the calls we have to perform can't be done inside of a ForEachObjectWithOuter() (ex: Rename)
+				ForEachObjectWithOuter(HLODBuildContext.AssetsOuter, [&HLODAssets](UObject* Obj)
+				{
+					if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Obj))
+					{
+						HLODAssets.StaticMeshes.Add(StaticMesh);
+					}
+
+					if (UTexture* Texture = Cast<UTexture>(Obj))
+					{
+						HLODAssets.Textures.Add(Texture);
+					}
+				});
+
+				// Static meshes
+				for (UStaticMesh* StaticMesh : HLODAssets.StaticMeshes)
+				{
+					// Disable navigation data on HLODs
+					StaticMesh->MarkAsNotHavingNavigationData();
+
+					// Ensure we can perform line trace on HLOD static meshes. This is useful for all kind of editor features on HLODs (Actor placement, Play from here, Go Here, etc)
+					// Collision data will be stripped at cook.
+					StaticMesh->CreateBodySetup();
+					UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+					BodySetup->DefaultInstance.SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+					BodySetup->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+					for (int32 LODIndex = 0; LODIndex < StaticMesh->GetNumLODs(); ++LODIndex)
+					{
+						for (int32 SectionIndex = 0; SectionIndex < StaticMesh->GetNumSections(LODIndex); ++SectionIndex)
+						{
+							FMeshSectionInfo MeshSectionInfo = StaticMesh->GetSectionInfoMap().Get(LODIndex, SectionIndex);
+							MeshSectionInfo.bEnableCollision = true;
+							StaticMesh->GetSectionInfoMap().Set(LODIndex, SectionIndex, MeshSectionInfo);
+						}
+					}
+				
+					// Rename owned static mesh
+					StaticMesh->Rename(*MakeUniqueObjectName(StaticMesh->GetOuter(), StaticMesh->GetClass(), *FString::Printf(TEXT("StaticMesh_%s"), *HLODLayer->GetName())).ToString());
+				}
+
+				// Textures
+				for (UTexture* Texture : HLODAssets.Textures)
+				{
+					// Make sure all HLOD textures are assigned to the correct LODGroup
+					Texture->LODGroup = TEXTUREGROUP_HierarchicalLOD;
 				}
 			}
 

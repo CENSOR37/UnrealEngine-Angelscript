@@ -17,7 +17,7 @@ namespace mu
 	{
 	public:
 
-		Ptr<const ExtensionData> Value;
+		TSharedPtr<const FExtensionData> Value;
 
 	public:
 
@@ -32,11 +32,11 @@ namespace mu
 		//-----------------------------------------------------------------------------------------
 
 		/** Deprecated. Access Value attribute directly. */
-		void SetValue(const Ptr<const ExtensionData>& In) { Value = In; }
+		void SetValue(const TSharedPtr<const FExtensionData>& In) { Value = In; }
 
 	protected:
 
-		//! Forbidden. Manage with the Ptr<> template.
+		/** Forbidden. Manage with the Ptr<> template. */
 		~NodeExtensionDataConstant() {}
 
 	private:

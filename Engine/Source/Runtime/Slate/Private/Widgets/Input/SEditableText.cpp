@@ -47,6 +47,7 @@ void SEditableText::Construct( const FArguments& InArgs )
 	VirtualKeyboardDismissAction = InArgs._VirtualKeyboardDismissAction;
 	OnKeyCharHandler = InArgs._OnKeyCharHandler;
 	OnKeyDownHandler = InArgs._OnKeyDownHandler;
+	bEnableIntegratedKeyboard = InArgs._EnableIntegratedKeyboard;
 
 	Font = InArgs._Font;
 	ColorAndOpacity = InArgs._ColorAndOpacity;
@@ -90,6 +91,11 @@ void SEditableText::SetText( const TAttribute< FText >& InNewText )
 FText SEditableText::GetText() const
 {
 	return EditableTextLayout->GetText();
+}
+
+bool SEditableText::SetEditableText(const FText& InNewText)
+{
+	return EditableTextLayout->SetEditableText(InNewText);
 }
 
 void SEditableText::SetFont( const TAttribute< FSlateFontInfo >& InNewFont )
@@ -384,6 +390,11 @@ void SEditableText::SetAllowContextMenu(const TAttribute< bool >& InAllowContext
 	bAllowContextMenu = InAllowContextMenu;
 }
 
+void SEditableText::SetEnableIntegratedKeyboard(const TAttribute<bool>& InEnableIntegratedKeyboard)
+{
+	bEnableIntegratedKeyboard = InEnableIntegratedKeyboard;
+}
+
 void SEditableText::SetVirtualKeyboardDismissAction(TAttribute< EVirtualKeyboardDismissAction > InVirtualKeyboardDismissAction)
 {
 	VirtualKeyboardDismissAction = InVirtualKeyboardDismissAction;
@@ -459,6 +470,16 @@ void SEditableText::EnableTextInputMethodContext()
 	EditableTextLayout->EnableTextInputMethodContext();
 }
 
+FTextSelection SEditableText::GetSelection() const
+{
+	return EditableTextLayout->GetSelection();
+}
+
+void SEditableText::SelectText(const FTextLocation& InSelectionStart, const FTextLocation& InCursorLocation)
+{
+	EditableTextLayout->SelectText(InSelectionStart, InCursorLocation);
+}
+
 void SEditableText::SynchronizeTextStyle()
 {
 	// Has the style used for this editable text changed?
@@ -518,6 +539,11 @@ bool SEditableText::IsTextPassword() const
 bool SEditableText::IsMultiLineTextEdit() const
 {
 	return false;
+}
+
+bool SEditableText::IsIntegratedKeyboardEnabled() const
+{
+	return bEnableIntegratedKeyboard.Get(false);
 }
 
 bool SEditableText::ShouldJumpCursorToEndWhenFocused() const

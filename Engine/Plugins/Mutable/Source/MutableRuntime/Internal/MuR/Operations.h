@@ -18,11 +18,9 @@ namespace mu
 {
 
     //!
-    enum class OP_TYPE : uint16
+    enum class EOpType : uint16
     {
-        //-----------------------------------------------------------------------------------------
-        // No operation
-        //-----------------------------------------------------------------------------------------
+        /** No operation. */
         NONE,
 
         //-----------------------------------------------------------------------------------------
@@ -48,8 +46,9 @@ namespace mu
         SC_PARAMETER,
         CO_PARAMETER,
         PR_PARAMETER,
-        IM_PARAMETER,
-        ST_PARAMETER,
+		IM_PARAMETER,
+		ME_PARAMETER,
+		ST_PARAMETER,
     	MA_PARAMETER,
 
 		//! A referenced, but opaque engine resource
@@ -80,10 +79,6 @@ namespace mu
         // Boolean operations
         //-----------------------------------------------------------------------------------------
 
-        //! Compare two scalars, return true if the first is less than the second.
-		//! \TODO: Deprecated?
-		BO_LESS,
-
         //! Compare an integerexpression with an integer constant
         BO_EQUAL_INT_CONST,
 
@@ -97,16 +92,8 @@ namespace mu
         BO_NOT,
 
         //-----------------------------------------------------------------------------------------
-        // Integer operations
-        //-----------------------------------------------------------------------------------------
-
-        //-----------------------------------------------------------------------------------------
         // Scalar operations
         //-----------------------------------------------------------------------------------------
-
-        //! Multiply a scalar value by another onw and add a third one to the result
-		//! \TODO: Deprecated?
-		SC_MULTIPLYADD,
 
         //! Apply an arithmetic operation to two scalars
         SC_ARITHMETIC,
@@ -179,9 +166,6 @@ namespace mu
         //! grey-level.
         IM_COLOURMAP,
 
-        //! Build a horizontal gradient image from two colours
-        IM_GRADIENT,
-
         //! Generate a black and white image from an image and a threshold.
         IM_BINARISE,
 
@@ -222,6 +206,9 @@ namespace mu
         //! Apply a layout to a mesh texture coordinates channel
         ME_APPLYLAYOUT,
 
+		/** */
+		ME_PREPARELAYOUT,
+
         //! Compare two meshes and extract a morph from the first to the second
         //! The meshes must have the same topology, etc.
         ME_DIFFERENCE,
@@ -231,9 +218,6 @@ namespace mu
 
         //! Merge a mesh to a mesh
         ME_MERGE,
-
-        //! Interpolate between several meshes.
-        ME_INTERPOLATE,
 
         //! Create a new mask mesh selecting all the faces of a source that are inside a given
         //! clip mesh.
@@ -272,10 +256,6 @@ namespace mu
 
         //! Deform a skinned mesh applying a skeletal pose
         ME_APPLYPOSE,
-
-		//! Apply a geometry core operation to a mesh.
-		//! \TODO: Deprecated?
-		ME_GEOMETRYOPERATION,
 
 		//! Calculate the binding of a mesh on a shape
 		ME_BINDSHAPE,
@@ -328,6 +308,9 @@ namespace mu
 
 		//! Add extension data to an instance
 		IN_ADDEXTENSIONDATA,
+
+		//! Add overlay material to an instance
+		IN_ADDOVERLAYMATERIAL,
 
         //-----------------------------------------------------------------------------------------
         // Layout operations
@@ -385,35 +368,31 @@ namespace mu
 	static_assert(sizeof(FMeshBindColorChannelUsages) == sizeof(uint32));
 
 
-    //---------------------------------------------------------------------------------------------
-    //!
-    //---------------------------------------------------------------------------------------------
+    /** */
     template<typename ADDRESS_TYPE>
-    struct t_OP
+    struct TOperation
     {
         typedef ADDRESS_TYPE ADDRESS;
 
-        //-----------------------------------------------------------------------------------------
-        // Arguments for every operation type
-        //-----------------------------------------------------------------------------------------
+        /** Arguments for every operation type. */
         struct BoolConstantArgs
         {
-            bool value;
+            bool bValue;
         };
 
         struct IntConstantArgs
         {
-            int32 value;
+            int32 Value;
         };
 
         struct ScalarConstantArgs
         {
-            float value;
+            float Value;
         };
 
-        struct ColourConstantArgs
+        struct ColorConstantArgs
         {
-            float value[4];
+            FVector4f Value;
         };
 
     	struct MatrixConstantArgs
@@ -429,21 +408,29 @@ namespace mu
         struct MeshConstantArgs
         {
             // Index of the mesh in the mesh constant array
-            ADDRESS value;
+            ADDRESS Value;
 
             // If not negative, index of the skeleton to set to the mesh from the skeleton
             // constant array.
-            int32 skeleton;
+            int32 Skeleton;
 
             // If not negative, index of the physics body to set to the mesh from the physics body
             // constant array.
-			int32 physicsBody;
+			int32 PhysicsBody;
         };
 
-        struct ParameterArgs
-        {
-            ADDRESS variable;
-        };
+		struct ParameterArgs
+		{
+			ADDRESS variable;
+		};
+
+		struct MeshParameterArgs
+		{
+			ADDRESS variable;
+			uint8 LOD = 0;
+			uint8 Section = 0;
+			uint32 MeshID = 0;
+		};
 
         struct ConditionalArgs
         {
@@ -458,45 +445,33 @@ namespace mu
 		};
 
         //-------------------------------------------------------------------------------------
-        struct BoolLessArgs
-        {
-            ADDRESS a,b;
-        };
-
         struct BoolEqualScalarConstArgs
         {
-            ADDRESS value;
-            int16 constant;
+            ADDRESS Value;
+            int32 Constant;
         };
 
         struct BoolBinaryArgs
         {
-            ADDRESS a,b;
+            ADDRESS A,B;
         };
 
         struct BoolNotArgs
         {
-            ADDRESS source;
-        };
-
-        //-------------------------------------------------------------------------------------
-        struct ScalarMultiplyAddArgs
-        {
-            ADDRESS factor0,factor1,add;
+            ADDRESS A;
         };
 
         struct ScalarCurveArgs
         {
             ADDRESS time;   // Operation generating the time value to sample the curve
-            ADDRESS curve;  // Constant curve
+            ADDRESS curve;  // Constant curve (not an op)
         };
 
-        //-------------------------------------------------------------------------------------
         struct ColourSampleImageArgs
         {
-            ADDRESS image;
-            ADDRESS x,y;
-            uint8 filter;
+            ADDRESS Image;
+            ADDRESS X,Y;
+            uint8 Filter;
         };
 
         struct ColourSwizzleArgs
@@ -505,14 +480,9 @@ namespace mu
             ADDRESS sources[ MUTABLE_OP_MAX_SWIZZLE_CHANNELS ];
         };
 
-		struct ColourMultiplyArgs
-        {
-            ADDRESS a,b;
-        };
-
 		struct ColourFromScalarsArgs
 		{
-			ADDRESS v[MUTABLE_OP_MAX_SWIZZLE_CHANNELS];
+			ADDRESS V[MUTABLE_OP_MAX_SWIZZLE_CHANNELS];
 		};
 
         struct ArithmeticArgs
@@ -525,9 +495,9 @@ namespace mu
 				MULTIPLY,
 				DIVIDE
 			} OPERATION;
-            uint8 operation;
+            uint8 Operation;
 
-			ADDRESS a, b;
+			ADDRESS A, B;
 		};
 
 
@@ -625,19 +595,17 @@ namespace mu
 
         struct ImageResizeArgs
         {
-            ADDRESS source;
-            uint16 size[2];
-
-            inline uint16 GetSize(int i) const { return size[i]; }
+            ADDRESS Source;
+            uint16 Size[2];
         };
 
         struct ImageResizeLikeArgs
         {
             //! Image that will be resized
-            ADDRESS source;
+            ADDRESS Source;
 
             //! Image whose size will be used to resize the source.
-            ADDRESS sizeSource;
+            ADDRESS SizeSource;
         };
 
         struct ImageResizeVarArgs
@@ -652,25 +620,25 @@ namespace mu
         struct ImageResizeRelArgs
         {
             //! Image that will be resized
-            ADDRESS source;
+            ADDRESS Source;
 
             //! Factor for each axis.
-            float factor[2];
+            float Factor[2];
         };
 
         struct ImageBlankLayoutArgs
         {
-            ADDRESS layout;
+            ADDRESS Layout;
 
-            //! Size of a layout block in pixels.
-            uint16 blockSize[2];
-			EImageFormat format;
+            /** Size of a layout block in pixels. */
+            uint16 BlockSize[2];
+			EImageFormat Format;
 
-            //! If true, generate mipmaps
-            uint8 generateMipmaps;
+            /** If true, generate mipmaps. */
+            uint8 GenerateMipmaps;
 
-            //! Mipmaps to generate if mipmaps are to be generated. 0 means all.
-            uint8 mipmapCount;
+            /** Mipmaps to generate if mipmaps are to be generated. 0 means all. */
+            uint8 MipmapCount;
         };
 
         struct ImageComposeArgs
@@ -682,30 +650,23 @@ namespace mu
 
         struct ImageInterpolateArgs
         {
-            ADDRESS factor;
-            ADDRESS targets[ MUTABLE_OP_MAX_INTERPOLATE_COUNT ];
-        };
-
-        struct ImageInterpolate3Args
-        {
-            ADDRESS factor1, factor2;
-            ADDRESS target0, target1, target2;
+            ADDRESS Factor;
+            ADDRESS Targets[ MUTABLE_OP_MAX_INTERPOLATE_COUNT ];
         };
 
         struct ImageSaturateArgs
         {
-            //! Image to modify.
-            ADDRESS base;
+            /** Image to modify. */
+            ADDRESS Base;
 
-            //! Saturation factor: 0 desaturates, 1 leaves the same, >1 saturates
-            ADDRESS factor;
-
+            /** Saturation factor : 0 desaturates, 1 leaves the same, >1 saturates */
+            ADDRESS Factor;
         };
 
         struct ImageLuminanceArgs
         {
             //! Image to modify.
-            ADDRESS base;
+            ADDRESS Base;
         };
 
         struct ImageSwizzleArgs
@@ -717,37 +678,25 @@ namespace mu
 
         struct ImageColourMapArgs
         {
-            ADDRESS base;
-            ADDRESS mask;
-            ADDRESS map;
-        };
-
-        struct ImageGradientArgs
-        {
-            ADDRESS colour0;
-            ADDRESS colour1;
-            uint16 size[2];
+            ADDRESS Base;
+            ADDRESS Mask;
+            ADDRESS Map;
         };
 
         struct ImageBinariseArgs
         {
-            ADDRESS base;
-            ADDRESS threshold;
+            ADDRESS Base;
+            ADDRESS Threshold;
         };
 
-        struct ImagePlainColourArgs
+        struct ImagePlainColorArgs
         {
-            ADDRESS colour;
-			EImageFormat format;
-            uint16 size[2];
+            ADDRESS Color;
+			EImageFormat Format;
+            uint16 Size[2];
 
 			/** Number of mipmaps to generate. 0 means all the chain. */
 			uint8 LODs;
-        };
-
-        struct ImageGPUArgs
-        {
-            ADDRESS program;
         };
 
         struct ImageCropArgs
@@ -803,13 +752,13 @@ namespace mu
 
         struct ImageDisplaceArgs
         {
-            ADDRESS source;
-            ADDRESS displacementMap;
+            ADDRESS Source;
+            ADDRESS DisplacementMap;
         };
 
 		struct ImageInvertArgs
 		{
-			ADDRESS base;
+			ADDRESS Base;
 		};
 
         struct ImageNormalCompositeArgs
@@ -844,26 +793,29 @@ namespace mu
         //-------------------------------------------------------------------------------------
         struct MeshApplyLayoutArgs
         {
-            ADDRESS mesh;
-            ADDRESS layout;
-            uint16 channel;
+            ADDRESS Mesh;
+            ADDRESS Layout;
+            uint16 Channel;
         };
 
+		struct MeshPrepareLayoutArgs
+		{
+			ADDRESS Mesh;
+			ADDRESS Layout;
+			uint8 LayoutChannel = 0;
+			uint8 bUseAbsoluteBlockIds : 1;
+			uint8 bNormalizeUVs : 1;
+			uint8 bClampUVIslands : 1;
+			uint8 bEnsureAllVerticesHaveLayoutBlock : 1;
+		};
+		
         struct MeshMergeArgs
         {
-            ADDRESS base;
-            ADDRESS added;
+            ADDRESS Base;
+            ADDRESS Added;
 
-            // If 0, it merges the surfaces, otherwise, add a new surface
-            // for the added mesh.
-            uint32 newSurfaceID;
-        };
-
-        struct MeshInterpolateArgs
-        {
-            ADDRESS factor;
-            ADDRESS base;
-            ADDRESS targets[ MUTABLE_OP_MAX_INTERPOLATE_COUNT-1 ];
+            // If 0, it merges the surfaces, otherwise, add a new surface for the added mesh.
+            uint32 NewSurfaceID;
         };
 
 		struct MeshMaskClipMeshArgs
@@ -883,8 +835,8 @@ namespace mu
 
         struct MeshMaskDiffArgs
         {
-            ADDRESS source;
-            ADDRESS fragment;
+            ADDRESS Source;
+            ADDRESS Fragment;
         };
 
         struct MeshFormatArgs
@@ -921,12 +873,11 @@ namespace mu
 
 		struct MeshClipMorphPlaneArgs
 		{
-			ADDRESS source;
+			ADDRESS Source;
+			ADDRESS MorphShape;
+			ADDRESS VertexSelectionShapeOrBone;
 
-			ADDRESS morphShape;
-			ADDRESS vertexSelectionShapeOrBone;
-
-			float dist, factor, maxBoneRadius;
+			float Dist, Factor, MaxBoneRadius;
 
 			EClipVertexSelectionType VertexSelectionType;
 
@@ -935,20 +886,20 @@ namespace mu
 
         struct MeshClipWithMeshArgs
         {
-            ADDRESS source;
-            ADDRESS clipMesh;
+            ADDRESS Source;
+            ADDRESS ClipMesh;
         };
 
         struct MeshSetSkeletonArgs
         {
-            ADDRESS source;
-            ADDRESS skeleton;
+            ADDRESS Source;
+            ADDRESS Skeleton;
         };
 
         struct MeshProjectArgs
         {
-            ADDRESS mesh;
-            ADDRESS projector;
+            ADDRESS Mesh;
+            ADDRESS Projector;
         };
 
         struct MeshApplyPoseArgs
@@ -1021,7 +972,7 @@ namespace mu
 
             ADDRESS name;
 
-            // Index in the FProgram::m_parameterLists with the parameters that are relevant
+            // Index in the FProgram::ParameterLists with the parameters that are relevant
             // for whatever is added by this operation. This is used only for resources like
             // images or meshes.
             ADDRESS relevantParametersListIndex;
@@ -1029,15 +980,23 @@ namespace mu
 
 		struct InstanceAddExtensionDataArgs
 		{
-			// This is a reference to an op that produces the Instance that the ExtensionData will
+			// This is a reference to an op that produces the Instance that the FExtensionData will
 			// be added to.
 			ADDRESS Instance;
-			// An op that produces the ExtensionData to add to the Instance
+			// An op that produces the FExtensionData to add to the Instance
 			ADDRESS ExtensionData;
-			// The name to associate with the ExtensionData
+			// The name to associate with the FExtensionData
 			//
 			// This is an index into the string table
 			ADDRESS ExtensionDataName;
+		};
+
+		struct InstanceAddOverlayMaterialArgs
+		{
+			// This is a reference to an op that produces the Instance that the material will
+			// be added to.
+			ADDRESS Instance;
+			ADDRESS OverlayMaterialId;
 		};
 
         struct LayoutPackArgs
@@ -1066,170 +1025,50 @@ namespace mu
 			ADDRESS Mesh;
 			uint8 LayoutIndex;
 		};
-
-
-        //-------------------------------------------------------------------------------------
-        //-------------------------------------------------------------------------------------
-        //-------------------------------------------------------------------------------------
-        t_OP()
-        {
-            type = OP_TYPE::NONE;
-            unused = 0;
-			FMemory::Memzero( &args, sizeof(args) );
-        }
-
-        bool operator==( const t_OP<ADDRESS>& o ) const
-        {
-            if (o.type!=type) return false;
-            //if (o.flags!=flags) return false;
-            if (FMemory::Memcmp(&o.args, &args, sizeof(FArgs))) return false;
-            return true;
-        }
-
-        bool operator<( const t_OP<ADDRESS>& o ) const
-        {
-            if (o.type<type) return true;
-            if (o.type>type) return false;
-//            if (o.flags<flags) return true;
-//            if (o.flags>flags) return false;
-            if (FMemory::Memcmp(&o.args, &args, sizeof(FArgs))<0) return true;
-            return false;
-        }
-
-        OP_TYPE type;
-
-        typedef enum
-        {
-            //! In a particular state, this op is used only once. Knowing this help optimising the
-            //! build process since it allows reusing the resources in the operation result.
-            //F_SINGLE_USE = 1 << 0
-
-        } FLAGS;
-
-        //! Bitmask of FLAGS values
-        uint16 unused;
-
-        //! Constant arguments per operation type
-		//! Everything in this union needs to be converted to their own AST class eventually.
-        typedef union
-        {
-            IntConstantArgs IntConstant;
-            ScalarConstantArgs ScalarConstant;
-            ColourConstantArgs ColourConstant;
-        	MatrixConstantArgs TransformConstant;
-            //ParameterArgs Parameter;
-
-            //-------------------------------------------------------------------------------------
-            BoolLessArgs BoolLess;
-            BoolEqualScalarConstArgs BoolEqualScalarConst;
-            BoolBinaryArgs BoolBinary;
-            BoolNotArgs BoolNot;
-
-            //-------------------------------------------------------------------------------------
-            ScalarMultiplyAddArgs ScalarMultiplyAdd;
-            ArithmeticArgs ScalarArithmetic;
-
-            //-------------------------------------------------------------------------------------
-            ColourSampleImageArgs ColourSampleImage;
-            ColourSwizzleArgs ColourSwizzle;
-            ColourMultiplyArgs ColourMultiply;
-            ColourFromScalarsArgs ColourFromScalars;
-            ArithmeticArgs ColourArithmetic;
-
-            //-------------------------------------------------------------------------------------
-            ImageResizeArgs ImageResize;
-            ImageResizeLikeArgs ImageResizeLike;
-            ImageResizeVarArgs ImageResizeVar;
-            ImageResizeRelArgs ImageResizeRel;
-            ImageBlankLayoutArgs ImageBlankLayout;
-            ImageInterpolateArgs ImageInterpolate;
-            ImageInterpolate3Args ImageInterpolate3;
-            ImageSaturateArgs ImageSaturate;
-            ImageLuminanceArgs ImageLuminance;
-            ImageColourMapArgs ImageColourMap;
-            ImageGradientArgs ImageGradient;
-            ImageBinariseArgs ImageBinarise;
-            ImagePlainColourArgs ImagePlainColour;
-            ImageGPUArgs ImageGPU;
-            ImageDisplaceArgs ImageDisplace;
-			ImageInvertArgs ImageInvert;
-
-            //-------------------------------------------------------------------------------------
-            MeshApplyLayoutArgs MeshApplyLayout;
-            MeshMergeArgs MeshMerge;
-            MeshInterpolateArgs MeshInterpolate;
-            MeshMaskDiffArgs MeshMaskDiff;
-			MeshClipMorphPlaneArgs MeshClipMorphPlane;
-            MeshClipWithMeshArgs MeshClipWithMesh;
-            MeshSetSkeletonArgs MeshSetSkeleton;
-			MeshProjectArgs MeshProject;
-
-        } FArgs;
-
-        FArgs args;
     };
 
-    typedef t_OP<uint32> OP;
-
-    // OP is not serialisable anymore, we link code now.
-    MUTABLE_DEFINE_POD_SERIALISABLE(OP);
-    MUTABLE_DEFINE_POD_VECTOR_SERIALISABLE(OP);
-    
-    // Check that we didn't go out of control with the operation size
-    static_assert( sizeof(OP::FArgs)==28, "Argument union has an unexpected size." );
-    static_assert( sizeof(OP)==32, "Operation struct has an unexpected size." );
+    typedef TOperation<uint32> OP;
 
 
 	//! Types of data handled by the Mutable runtime.
-	typedef enum
+	enum class EDataType : uint8
 	{
-		DT_NONE,
-		DT_BOOL,
-		DT_INT,
-		DT_SCALAR,
-		DT_COLOUR,
-		DT_IMAGE,
-		DT_VOLUME_DEPRECATED,
-		DT_LAYOUT,
-		DT_MESH,
-		DT_INSTANCE,
-		DT_PROJECTOR,
-		DT_STRING,
-		DT_EXTENSION_DATA,
-		DT_MATRIX,
+		None,
+		Bool,
+		Int,
+		Scalar,
+		Color,
+		Image,
+		Layout,
+		Mesh,
+		Instance,
+		Projector,
+		String,
+		ExtensionData,
+		Matrix,
 
 		// Supporting data types : Never returned as an actual data type for any operation.
-		DT_SHAPE,
-		DT_CURVE,
-		DT_SKELETON,
-		DT_PHYSICS_ASSET,
+		Shape,
+		Curve,
+		Skeleton,
+		PhysicsAsset,
 		
-		DT_COUNT
-	} DATATYPE;
-
-	static_assert(DT_COUNT < 256, "Unexpected enum size.");
+		Count
+	};
 
 
-	// Generic data about a Mutable runtime operation.
+	// Generic data about a Mutable operation that is needed at runtime.
     struct FOpDesc
     {
 		//! Type of data generated by the instruction
-		DATATYPE type;
-
-        //! True if the instruction is worth caching when generating models
-        bool cached;
-
-        //! For image instructions, for every image format, true if it is supported as the base
-        //! format of the operation.
-        //! TODO: Move to tools library?
-		bool supportedBasePixelFormats[uint8(EImageFormat::IF_COUNT)];
+		EDataType type;
     };
 
-	MUTABLERUNTIME_API extern const FOpDesc& GetOpDesc( OP_TYPE type );
+	MUTABLERUNTIME_API extern const FOpDesc& GetOpDesc( EOpType type );
 
 
     //!
-    inline static DATATYPE GetOpDataType( OP_TYPE type )
+    inline static EDataType GetOpDataType( EOpType type )
     {
 		return GetOpDesc(type).type;
     }
@@ -1241,24 +1080,24 @@ namespace mu
 	MUTABLERUNTIME_API extern void ForEachReference( const struct FProgram& program, OP::ADDRESS at, const TFunctionRef<void(OP::ADDRESS)> );
 
 	//!
-	MUTABLERUNTIME_API inline OP_TYPE GetSwitchForType( DATATYPE d )
+	MUTABLERUNTIME_API inline EOpType GetSwitchForType( EDataType d )
     {
         switch (d)
         {
-        case DT_INSTANCE: return OP_TYPE::IN_SWITCH;
-        case DT_MESH: return OP_TYPE::ME_SWITCH;
-		case DT_IMAGE: return OP_TYPE::IM_SWITCH;
-		case DT_LAYOUT: return OP_TYPE::LA_SWITCH;
-        case DT_COLOUR: return OP_TYPE::CO_SWITCH;
-        case DT_SCALAR: return OP_TYPE::SC_SWITCH;
-        case DT_INT: return OP_TYPE::NU_SWITCH;
-		case DT_EXTENSION_DATA: return OP_TYPE::ED_SWITCH;
+		case EDataType::Instance: return EOpType::IN_SWITCH;
+        case EDataType::Mesh: return EOpType::ME_SWITCH;
+		case EDataType::Image: return EOpType::IM_SWITCH;
+		case EDataType::Layout: return EOpType::LA_SWITCH;
+        case EDataType::Color: return EOpType::CO_SWITCH;
+        case EDataType::Scalar: return EOpType::SC_SWITCH;
+        case EDataType::Int: return EOpType::NU_SWITCH;
+		case EDataType::ExtensionData: return EOpType::ED_SWITCH;
 
         default:
 			check(false);
 			break;
         }
-        return OP_TYPE::NONE;
+        return EOpType::NONE;
     }
 }
 

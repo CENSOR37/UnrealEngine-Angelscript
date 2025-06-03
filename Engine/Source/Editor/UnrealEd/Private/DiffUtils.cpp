@@ -550,7 +550,7 @@ FPropertyPath FPropertySoftPath::ResolvePath(const UObject* Object) const
 						Ret.AddProperty(MakKeyInfo);
 					}
 					else if(ensure( PropertyChain[I+1].PropertyName == MapProperty->ValueProp->GetFName() ))
-					{	
+					{
 						++I;
 
 						UpdateContainerAddress( MapProperty->ValueProp, MapHelper.GetValuePtr(InternalIndex), ContainerAddress, ContainerStruct );
@@ -648,7 +648,7 @@ const UObject* DiffUtils::GetCDO(const UBlueprint* ForBlueprint)
 		return NULL;
 	}
 
-	return ForBlueprint->GeneratedClass->ClassDefaultObject;
+	return ForBlueprint->GeneratedClass->GetDefaultObject(false);
 }
 
 void DiffUtils::CompareUnrelatedStructs(const UStruct* StructA, const void* A, const UStruct* StructB, const void* B,
@@ -821,6 +821,15 @@ static void IdenticalHelper(const FProperty* AProperty, const FProperty* BProper
 		return;
 	}
 
+	if (AValue == nullptr || BValue == nullptr)
+	{
+		if (AValue != BValue)
+		{
+			DifferingSubProperties.Push(DiffParameters.RootPath);
+		}
+		return;
+	}
+
 	if (DiffParameters.ShouldIgnorePropertyPredicate
 		&& DiffParameters.ShouldIgnorePropertyPredicate(*AProperty))
 	{
@@ -971,13 +980,15 @@ static void IdenticalHelper(const FProperty* AProperty, const FProperty* BProper
 			FScriptMapHelper::FIterator IteratorB(MapHelperB);
 			for (; IteratorA && IteratorB; ++IteratorA, ++IteratorB)
 			{
-				DiffParameters.RootPath = FPropertySoftPath(RootPath, IteratorA.GetLogicalIndex());
+				const FPropertySoftPath EntryIndexPath = FPropertySoftPath(RootPath, IteratorA.GetLogicalIndex());
 
+				DiffParameters.RootPath = FPropertySoftPath(EntryIndexPath, BPropAsMap->KeyProp);
 				IdenticalHelper(APropAsMap->KeyProp, BPropAsMap->KeyProp, MapHelperA.GetKeyPtr(IteratorA), MapHelperB.GetKeyPtr(IteratorB),
 					OwningOuterA, OwningOuterB, DiffParameters, DifferingSubProperties);
+					
+				DiffParameters.RootPath = FPropertySoftPath(EntryIndexPath, BPropAsMap->ValueProp);
 				IdenticalHelper(APropAsMap->ValueProp, BPropAsMap->ValueProp, MapHelperA.GetValuePtr(IteratorA), MapHelperB.GetValuePtr(IteratorB),
 					OwningOuterA, OwningOuterB, DiffParameters, DifferingSubProperties);
-
 			}
 		}
 		else

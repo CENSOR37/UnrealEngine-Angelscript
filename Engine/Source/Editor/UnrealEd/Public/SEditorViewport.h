@@ -14,6 +14,7 @@
 class FActiveTimerHandle;
 class FSceneViewport;
 class FUICommandList;
+class IPreviewProfileController;
 class SViewport;
 struct FSlateBrush;
 struct FToolMenuContext;
@@ -113,6 +114,14 @@ public:
 	UNREALED_API void OnOpenViewportPerformanceProjectSettings();
 	UNREALED_API void OnOpenViewportPerformanceEditorPreferences();
 
+	UNREALED_API TSharedPtr<IPreviewProfileController> GetPreviewProfileController();
+
+	/**
+	 * A legacy patch built to allow SCommonEditorViewportToolbarBase to automatically switch to the new viewport style.
+	 * This function will go away in the future.
+	 */
+	void MarkLegacyToolbarChildAsAutomaticallyUpgradable(const TSharedRef<SWidget>& ExpectedChild);
+
 ///////////////////////////////////////////////////////////////////////////////
 // begin feature level control functions block
 ///////////////////////////////////////////////////////////////////////////////
@@ -152,16 +161,15 @@ protected:
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() = 0;
 
 	// Implement this to add a viewport toolbar above the viewport that does not cover the viewport.
-	virtual TSharedPtr<SWidget> BuildViewportToolbar()
-	{
-		return TSharedPtr<SWidget>(nullptr);
-	}
+	virtual TSharedPtr<SWidget> BuildViewportToolbar() { return TSharedPtr<SWidget>(nullptr); }
 
 	// Implement this to add a viewport toolbar to the inside top of the viewport
 	virtual TSharedPtr<SWidget> MakeViewportToolbar() { return TSharedPtr<SWidget>(nullptr); }
 
 	// Implement this to add an arbitrary set of toolbars or other overlays to the inside of the viewport
 	virtual void PopulateViewportOverlays(TSharedRef<SOverlay> Overlay) { }
+
+	UNREALED_API virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() { return nullptr; }
 
 	UNREALED_API virtual void BindCommands();
 	UNREALED_API virtual void BindShowCommands( FUICommandList& OutCommandList );
@@ -276,6 +284,22 @@ protected:
 	 */
 	static UNREALED_API bool IsRotateToSurfaceNormalEnabled();
 
+	/**
+	 * Called to enable/disable distance-based perspective camera speed scaling
+	 */
+	static UNREALED_API void OnToggleDistanceBasedCameraSpeed();
+
+	/**
+	 * Called to test whether distance-based perspective camera speed scaling is enabled
+	 */
+	static UNREALED_API bool IsDistanceBasedCameraSpeedEnabled();
+
+	/**
+	 * Creates a widget showing whether the viewport is active or not
+	 * @param InVisibility visibility attribute, can be used to dynamically hide the widget
+	 */
+	static UNREALED_API TSharedPtr<SWidget> CreateViewportIndicatorWidget(const TAttribute<EVisibility>& InVisibility);
+
 protected:
 	TSharedPtr<SOverlay> ViewportOverlay;
 
@@ -290,7 +314,10 @@ protected:
 	
 	/** Commandlist used in the viewport (Maps commands to viewport specific actions) */
 	TSharedPtr<FUICommandList> CommandList;
-	
+
+	/** Handles Preview Profiles */
+	TSharedPtr<IPreviewProfileController> PreviewProfileController;
+
 	/** The last time the viewport was ticked (for visibility determination) */
 	double LastTickTime;
 
@@ -308,4 +335,9 @@ private:
 
 	/** Whether the viewport needs to update, even without input or realtime (e.g. inertial camera movement) */
 	bool bInvalidated;
+	
+	/** For automatic legacy toolbar upgrades. Registers the child widget to expect in order to allow an automatic upgrade. */
+	TWeakPtr<SWidget> AutoUpgradeWidgetChild = nullptr;
+	/** A flag indicating that the automatic toolbar upgrade has been approved */
+	bool bLegacyToolbarIsAutomaticallyUpgradable = false;
 };

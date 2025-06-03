@@ -7,7 +7,7 @@
 #include "IContentBrowserSingleton.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/Paths.h"
-#include "MuCOE/UnrealEditorPortabilityHelpers.h"
+#include "MuCO/LoadUtils.h"
 #include "MuCOE/CustomizableObjectEditor.h"
 #include "MuCOE/CustomizableObjectEditorLevelProfile.h"
 #include "Widgets/Input/SButton.h"
@@ -29,7 +29,7 @@ void SLevelSelectWindow::Construct(const FArguments& InArgs)
 	DefaultSettings = InArgs._DefaultSettings.Get();
 
 	FAssetPickerConfig AssetPickerConfig;
-	UE_MUTABLE_GET_CLASSPATHS(AssetPickerConfig.Filter).Add(UE_MUTABLE_TOPLEVELASSETPATH(TEXT("/Script/Engine"), TEXT("World")));
+	AssetPickerConfig.Filter.ClassPaths.Add(FTopLevelAssetPath(TEXT("/Script/Engine"), TEXT("World")));
 	AssetPickerConfig.OnAssetSelected = FOnAssetSelected::CreateRaw(this, &SLevelSelectWindow::OnLevelAssetSelected);
 	AssetPickerConfig.ThumbnailScale = 0.4f;
 	FContentBrowserModule& ContentBrowserModule = FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser");
@@ -45,14 +45,14 @@ void SLevelSelectWindow::Construct(const FArguments& InArgs)
 			.Padding(2)
 			[
 				SNew(SBorder)
-				.BorderImage(UE_MUTABLE_GET_BRUSH("ToolPanel.GroupBorder"))
+				.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 				[
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot()
 					.FillHeight(1)
 					[
 						SNew(SBorder)
-						.BorderImage(UE_MUTABLE_GET_BRUSH("ToolPanel.GroupBorder"))
+						.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 						[
 							ContentBrowserModule.Get().CreateAssetPicker(AssetPickerConfig)
 						]
@@ -65,14 +65,14 @@ void SLevelSelectWindow::Construct(const FArguments& InArgs)
 			.Padding(5)
 			[
 				SNew(SUniformGridPanel)
-				.SlotPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.SlotPadding"))
-				.MinDesiredSlotWidth(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotWidth"))
-				.MinDesiredSlotHeight(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotHeight"))
+				.SlotPadding(FAppStyle::GetMargin("StandardDialog.SlotPadding"))
+				.MinDesiredSlotWidth(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotWidth"))
+				.MinDesiredSlotHeight(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotHeight"))
 				+ SUniformGridPanel::Slot(0, 0)
 				[
 					SNew(SButton)
 					.HAlign(HAlign_Center)
-					.ContentPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.ContentPadding"))
+					.ContentPadding(FAppStyle::GetMargin("StandardDialog.ContentPadding"))
 					.Text(LOCTEXT("OK", "OK"))
 					.OnClicked(this, &SLevelSelectWindow::OnButtonClick, EAppReturnType::Ok)
 				]
@@ -80,7 +80,7 @@ void SLevelSelectWindow::Construct(const FArguments& InArgs)
 				[
 					SNew(SButton)
 					.HAlign(HAlign_Center)
-					.ContentPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.ContentPadding"))
+					.ContentPadding(FAppStyle::GetMargin("StandardDialog.ContentPadding"))
 					.Text(LOCTEXT("Cancel", "Cancel"))
 					.OnClicked(this, &SLevelSelectWindow::OnButtonClick, EAppReturnType::Cancel)
 				]
@@ -98,13 +98,13 @@ FReply SLevelSelectWindow::OnButtonClick(EAppReturnType::Type ButtonID)
 
 	if (UserResponse == EAppReturnType::Ok)
 	{
-		if (UE_MUTABLE_ASSETCLASS(LevelAssetData) != UE_MUTABLE_TOPLEVELASSETPATH(TEXT("/Script/Engine"), TEXT("World")))
+		if (LevelAssetData.AssetClassPath != FTopLevelAssetPath(TEXT("/Script/Engine"), TEXT("World")))
 		{
 			FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("PostProcessNameValueMissing", "Please select a Level asset"));
 			return FReply::Handled();
 		}
 
-		LevelAssetPath = UE_MUTABLE_GETOBJECTPATH(LevelAssetData);
+		LevelAssetPath = LevelAssetData.GetObjectPathString();
 
 		Result = LevelProfileManage::LoadProfileUObjectNames(LevelAssetPath, ArrayDirectionalLightName, ArrayPostProcessName, ArraySkyLightName);
 
@@ -215,19 +215,19 @@ void SUObjectSelecWindow::Construct(const FArguments& InArgs)
 			.Padding(2)
 			[
 				SNew(SBorder)
-				.BorderImage(UE_MUTABLE_GET_BRUSH("ToolPanel.GroupBorder"))
+				.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 				[
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot()
 					.AutoHeight()
 					[
 						SNew(SBorder)
-						.BorderImage(UE_MUTABLE_GET_BRUSH("ToolPanel.GroupBorder"))
+						.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 						[
 							SNew(SUniformGridPanel)
-							.SlotPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.SlotPadding"))
-							.MinDesiredSlotWidth(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotWidth"))
-							.MinDesiredSlotHeight(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotHeight"))
+							.SlotPadding(FAppStyle::GetMargin("StandardDialog.SlotPadding"))
+							.MinDesiredSlotWidth(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotWidth"))
+							.MinDesiredSlotHeight(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotHeight"))
 							+ SUniformGridPanel::Slot(0, 0)
 							[
 								SNew(STextBlock)
@@ -246,12 +246,12 @@ void SUObjectSelecWindow::Construct(const FArguments& InArgs)
 					.AutoHeight()
 					[
 						SNew(SBorder)
-						.BorderImage(UE_MUTABLE_GET_BRUSH("ToolPanel.GroupBorder"))
+						.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 						[
 							SNew(SUniformGridPanel)
-							.SlotPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.SlotPadding"))
-							.MinDesiredSlotWidth(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotWidth"))
-							.MinDesiredSlotHeight(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotHeight"))
+							.SlotPadding(FAppStyle::GetMargin("StandardDialog.SlotPadding"))
+							.MinDesiredSlotWidth(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotWidth"))
+							.MinDesiredSlotHeight(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotHeight"))
 							+ SUniformGridPanel::Slot(0, 0)
 							[
 								SNew(STextBlock)
@@ -269,12 +269,12 @@ void SUObjectSelecWindow::Construct(const FArguments& InArgs)
 					.AutoHeight()
 					[
 						SNew(SBorder)
-						.BorderImage(UE_MUTABLE_GET_BRUSH("ToolPanel.GroupBorder"))
+						.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 						[
 							SNew(SUniformGridPanel)
-							.SlotPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.SlotPadding"))
-							.MinDesiredSlotWidth(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotWidth"))
-							.MinDesiredSlotHeight(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotHeight"))
+							.SlotPadding(FAppStyle::GetMargin("StandardDialog.SlotPadding"))
+							.MinDesiredSlotWidth(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotWidth"))
+							.MinDesiredSlotHeight(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotHeight"))
 							+ SUniformGridPanel::Slot(0, 0)
 							[
 								SNew(STextBlock)
@@ -292,12 +292,12 @@ void SUObjectSelecWindow::Construct(const FArguments& InArgs)
 					.AutoHeight()
 					[
 						SNew(SBorder)
-						.BorderImage(UE_MUTABLE_GET_BRUSH("ToolPanel.GroupBorder"))
+						.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 						[
 							SNew(SUniformGridPanel)
-							.SlotPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.SlotPadding"))
-							.MinDesiredSlotWidth(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotWidth"))
-							.MinDesiredSlotHeight(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotHeight"))
+							.SlotPadding(FAppStyle::GetMargin("StandardDialog.SlotPadding"))
+							.MinDesiredSlotWidth(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotWidth"))
+							.MinDesiredSlotHeight(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotHeight"))
 							+ SUniformGridPanel::Slot(0, 0)
 							[
 								SNew(STextBlock)
@@ -319,14 +319,14 @@ void SUObjectSelecWindow::Construct(const FArguments& InArgs)
 			.Padding(5)
 			[
 				SNew(SUniformGridPanel)
-				.SlotPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.SlotPadding"))
-				.MinDesiredSlotWidth(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotWidth"))
-				.MinDesiredSlotHeight(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotHeight"))
+				.SlotPadding(FAppStyle::GetMargin("StandardDialog.SlotPadding"))
+				.MinDesiredSlotWidth(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotWidth"))
+				.MinDesiredSlotHeight(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotHeight"))
 				+ SUniformGridPanel::Slot(0, 0)
 				[
 					SNew(SButton)
 					.HAlign(HAlign_Center)
-					.ContentPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.ContentPadding"))
+					.ContentPadding(FAppStyle::GetMargin("StandardDialog.ContentPadding"))
 					.Text(LOCTEXT("OK", "OK"))
 					.OnClicked(this, &SUObjectSelecWindow::OnButtonClick, EAppReturnType::Ok)
 				]
@@ -334,7 +334,7 @@ void SUObjectSelecWindow::Construct(const FArguments& InArgs)
 				[
 					SNew(SButton)
 					.HAlign(HAlign_Center)
-					.ContentPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.ContentPadding"))
+					.ContentPadding(FAppStyle::GetMargin("StandardDialog.ContentPadding"))
 					.Text(LOCTEXT("Cancel", "Cancel"))
 					.OnClicked(this, &SUObjectSelecWindow::OnButtonClick, EAppReturnType::Cancel)
 				]
@@ -438,13 +438,13 @@ void SCustomizableObjectEditorAdvancedPreviewSettings::Construct(const FArgument
 				.HAlign(HAlign_Fill)
 				[
 					SNew(SUniformGridPanel)
-					.SlotPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.SlotPadding"))
-					.MinDesiredSlotWidth(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotWidth"))
-					.MinDesiredSlotHeight(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotHeight"))
+					.SlotPadding(FAppStyle::GetMargin("StandardDialog.SlotPadding"))
+					.MinDesiredSlotWidth(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotWidth"))
+					.MinDesiredSlotHeight(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotHeight"))
 					+ SUniformGridPanel::Slot(0, 0)
 					[
 						SNew(STextBlock)
-						.Font(FSlateFontInfo(FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Bold.ttf"), 12))
+						.Font(FSlateFontInfo(FCoreStyle::GetDefaultFont(), 12, "Regular"))
 						.Text(LOCTEXT("LevelPreviewSettings", "Profile from Level Asset"))
 					]
 					+ SUniformGridPanel::Slot(1, 0)
@@ -482,7 +482,7 @@ void SCustomizableObjectEditorAdvancedPreviewSettings::LoadProfileEnvironment()
 		if (!DefaultSettings->Profiles[i].EnvironmentCubeMapPath.IsEmpty())
 		{
 			UObject* LoadedObject = nullptr;
-			LoadedObject = LoadObject<UObject>(nullptr, *(DefaultSettings->Profiles[i].EnvironmentCubeMapPath));
+			LoadedObject = MutablePrivate::LoadObject<UObject>(nullptr, *DefaultSettings->Profiles[i].EnvironmentCubeMapPath);
 			while (UObjectRedirector* Redirector = Cast<UObjectRedirector>(LoadedObject))
 			{
 				LoadedObject = Redirector->DestinationObject;

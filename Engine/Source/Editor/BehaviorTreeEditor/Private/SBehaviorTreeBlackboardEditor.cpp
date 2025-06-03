@@ -18,11 +18,11 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/MultiBox/MultiBoxExtender.h"
 #include "Framework/SlateDelegates.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "HAL/PlatformCrt.h"
 #include "Internationalization/Internationalization.h"
 #include "Internationalization/Text.h"
 #include "Logging/LogCategory.h"
-#include "Math/UnrealMathSSE.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Attribute.h"
 #include "Misc/CString.h"
@@ -31,9 +31,7 @@
 #include "ScopedTransaction.h"
 #include "Styling/AppStyle.h"
 #include "Textures/SlateIcon.h"
-#include "Trace/Detail/Channel.h"
 #include "Types/SlateEnums.h"
-#include "Types/SlateStructs.h"
 #include "UObject/Class.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectMacros.h"
@@ -69,6 +67,24 @@ void SBehaviorTreeBlackboardEditor::Construct(const FArguments& InArgs, TSharedR
 		);
 
 	CommandList->MapAction(
+		FGenericCommands::Get().Copy,
+		FExecuteAction::CreateSP(this, &SBehaviorTreeBlackboardEditor::HandleCopyEntry),
+		FCanExecuteAction::CreateSP(this, &SBehaviorTreeBlackboardEditor::CanCopyEntry)
+		);
+
+	CommandList->MapAction(
+		FGenericCommands::Get().Paste,
+		FExecuteAction::CreateSP(this, &SBehaviorTreeBlackboardEditor::HandlePasteEntry),
+		FCanExecuteAction::CreateSP(this, &SBehaviorTreeBlackboardEditor::CanPasteEntry)
+		);
+
+	CommandList->MapAction(
+		FGenericCommands::Get().Duplicate,
+		FExecuteAction::CreateSP(this, &SBehaviorTreeBlackboardEditor::HandleDuplicateEntry),
+		FCanExecuteAction::CreateSP(this, &SBehaviorTreeBlackboardEditor::CanDuplicateEntry)
+		);
+
+	CommandList->MapAction(
 		FGenericCommands::Get().Rename,
 		FExecuteAction::CreateSP(this, &SBehaviorTreeBlackboardEditor::HandleRenameEntry),
 		FCanExecuteAction::CreateSP(this, &SBehaviorTreeBlackboardEditor::CanRenameEntry)
@@ -92,9 +108,12 @@ void SBehaviorTreeBlackboardEditor::Construct(const FArguments& InArgs, TSharedR
 
 void SBehaviorTreeBlackboardEditor::FillContextMenu(FMenuBuilder& MenuBuilder) const
 {
-	if(!IsDebuggerActive() && HasSelectedItems())
+	if (!IsDebuggerActive() && HasSelectedItems())
 	{
 		MenuBuilder.AddMenuEntry(FBTBlackboardCommands::Get().DeleteEntry);
+		MenuBuilder.AddMenuEntry(FGenericCommands::Get().Copy, NAME_None, LOCTEXT("Copy", "Copy"), LOCTEXT("Copy_Tooltip", "Copies this blackboard entry.") );
+		MenuBuilder.AddMenuEntry(FGenericCommands::Get().Paste, NAME_None, LOCTEXT("Paste", "Paste"), LOCTEXT("Paste_Tooltip", "Pastes this blackboard entry.") );
+		MenuBuilder.AddMenuEntry(FGenericCommands::Get().Duplicate, NAME_None, LOCTEXT("Duplicate", "Duplicate"), LOCTEXT("Duplicate_Tooltip", "Duplicates this blackboard entry.") );
 		MenuBuilder.AddMenuEntry(FGenericCommands::Get().Rename, NAME_None, LOCTEXT("Rename", "Rename"), LOCTEXT("Rename_Tooltip", "Renames this blackboard entry.") );
 	}
 }
@@ -130,11 +149,11 @@ void SBehaviorTreeBlackboardEditor::HandleDeleteEntry()
 		return;
 	}
 
-	if(!IsDebuggerActive())
+	if (!IsDebuggerActive())
 	{
 		bool bIsInherited = false;
 		FBlackboardEntry* BlackboardEntry = GetSelectedEntry(bIsInherited);
-		if(BlackboardEntry != nullptr && !bIsInherited)
+		if (BlackboardEntry != nullptr && !bIsInherited)
 		{
 			const FScopedTransaction Transaction(LOCTEXT("BlackboardEntryDeleteTransaction", "Delete Blackboard Entry"));
 			BlackboardDataPtr->SetFlags(RF_Transactional);
@@ -143,9 +162,9 @@ void SBehaviorTreeBlackboardEditor::HandleDeleteEntry()
 			FProperty* KeysProperty = FindFProperty<FProperty>(UBlackboardData::StaticClass(), GET_MEMBER_NAME_CHECKED(UBlackboardData, Keys));
 			BlackboardDataPtr->PreEditChange(KeysProperty);
 		
-			for(int32 ItemIndex = 0; ItemIndex < BlackboardDataPtr->Keys.Num(); ItemIndex++)
+			for (int32 ItemIndex = 0; ItemIndex < BlackboardDataPtr->Keys.Num(); ItemIndex++)
 			{
-				if(BlackboardEntry == &BlackboardDataPtr->Keys[ItemIndex])
+				if (BlackboardEntry == &BlackboardDataPtr->Keys[ItemIndex])
 				{
 					BlackboardDataPtr->Keys.RemoveAt(ItemIndex);
 					break;
@@ -153,13 +172,10 @@ void SBehaviorTreeBlackboardEditor::HandleDeleteEntry()
 			}
 
 			GraphActionMenu->RefreshAllActions(true);
-			UE::BehaviorTreeEditor::Delegates::OnBlackboardKeyChanged.Broadcast(*BlackboardDataPtr, nullptr);
+			UE::BehaviorTreeEditor::Delegates::OnBlackboardKeyChanged.Broadcast(*BlackboardDataPtr, /* FBlackboardEntry* */ nullptr);
 
 			// signal de-selection
-			if(OnEntrySelected.IsBound())
-			{
-				OnEntrySelected.Execute(nullptr, false);
-			}
+			OnEntrySelected.ExecuteIfBound( /* FBlackboardEntry* */ nullptr, false);
 
 			FPropertyChangedEvent PropertyChangedEvent(KeysProperty, EPropertyChangeType::ArrayRemove);
 			BlackboardDataPtr->PostEditChangeProperty(PropertyChangedEvent);
@@ -167,9 +183,139 @@ void SBehaviorTreeBlackboardEditor::HandleDeleteEntry()
 	}
 }
 
+namespace BehaviorTreeBlackboardEditorHelper
+{
+	constexpr const char* BlackboardEntryIdentifier = "BlackBoardEntry:";
+	
+	FName GetUniqueName(const UBlackboardData& BlackboardData, const FName& BaseName)
+	{
+		if (BlackboardData.GetKeyID(BaseName) != FBlackboard::InvalidKey)
+		{
+			FString BaseNameString = BaseName.ToString();
+			FString UniqueName = BaseNameString + "Copy";
+			int32 index = 1;
+			while (BlackboardData.GetKeyID(FName(UniqueName)) != FBlackboard::InvalidKey)
+			{
+				UniqueName = BaseNameString + "Copy(" + FString::FromInt(index++) + ')';
+			}
+			return FName(UniqueName);
+		}
+		return BaseName;
+	}
+}
+
+void SBehaviorTreeBlackboardEditor::HandleCopyEntry()
+{
+	if (IsDebuggerActive())
+	{
+		return;
+	}
+
+	UBlackboardData* BlackboardDataPtr = BlackboardData.Get();
+	if (!BlackboardDataPtr)
+	{
+		UE_LOG(LogBlackboardEditor, Error, TEXT("Trying to copy an entry from a blackboard while no Blackboard Asset is set!"));
+		return;
+	}
+
+	bool bIsInherited = false;
+	FBlackboardEntry* BlackboardEntry = GetSelectedEntry(bIsInherited);
+	if (BlackboardEntry != nullptr && !BlackboardEntry->EntryName.IsNone())
+	{
+		FString BlackboardEntryString;
+		FBlackboardEntry DefaultValues;
+		FBlackboardEntry::StaticStruct()->ExportText(BlackboardEntryString, BlackboardEntry, &DefaultValues, nullptr, PPF_SerializedAsImportText, nullptr);
+		
+		FPlatformApplicationMisc::ClipboardCopy(*(BehaviorTreeBlackboardEditorHelper::BlackboardEntryIdentifier + BlackboardEntryString));
+	}
+}
+
+void SBehaviorTreeBlackboardEditor::HandlePasteEntry()
+{
+	UBlackboardData* BlackboardDataPtr = BlackboardData.Get();
+	if (!BlackboardDataPtr)
+	{
+		UE_LOG(LogBlackboardEditor, Error, TEXT("Trying to paste an entry from a blackboard while no Blackboard Asset is set!"));
+		return;
+	}
+
+	FString ClipboardMessage;
+	FPlatformApplicationMisc::ClipboardPaste(ClipboardMessage);
+	if (!ClipboardMessage.RemoveFromStart(BehaviorTreeBlackboardEditorHelper::BlackboardEntryIdentifier))
+	{
+		return;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("BlackboardEntryPasteTransaction", "Paste Blackboard Entry"));
+	BlackboardDataPtr->SetFlags(RF_Transactional);
+	BlackboardDataPtr->Modify();
+	
+	FProperty* KeysProperty = FindFProperty<FProperty>(UBlackboardData::StaticClass(), GET_MEMBER_NAME_CHECKED(UBlackboardData, Keys));
+	BlackboardDataPtr->PreEditChange(KeysProperty);
+	
+	FBlackboardEntry& NewEntry = BlackboardDataPtr->Keys.AddDefaulted_GetRef();
+
+	if (FBlackboardEntry::StaticStruct()->ImportText(*ClipboardMessage, &NewEntry, BlackboardDataPtr, PPF_InstanceSubobjects, nullptr, FString()))
+	{		
+		NewEntry.EntryName = BehaviorTreeBlackboardEditorHelper::GetUniqueName(*BlackboardDataPtr, NewEntry.EntryName);
+		GraphActionMenu->RefreshAllActions(true);
+		UE::BehaviorTreeEditor::Delegates::OnBlackboardKeyChanged.Broadcast(*BlackboardDataPtr, &BlackboardDataPtr->Keys.Last());
+
+		FPropertyChangedEvent PropertyChangedEvent(KeysProperty, EPropertyChangeType::ArrayAdd);
+		BlackboardDataPtr->PostEditChangeProperty(PropertyChangedEvent);
+
+		SetSelectedEntry(NewEntry.EntryName);
+	}
+	else
+	{
+		BlackboardDataPtr->Keys.Pop();
+	}
+}
+
+void SBehaviorTreeBlackboardEditor::HandleDuplicateEntry()
+{
+	UBlackboardData* BlackboardDataPtr = BlackboardData.Get();
+	if (!BlackboardDataPtr)
+	{
+		UE_LOG(LogBlackboardEditor, Error, TEXT("Trying to duplicate an entry from a blackboard while no Blackboard Asset is set!"));
+		return;
+	}
+
+	if (!IsDebuggerActive())
+	{
+		bool bIsInherited = false;
+		FBlackboardEntry* BlackboardEntry = GetSelectedEntry(bIsInherited);
+		if (BlackboardEntry != nullptr)
+		{
+			const FScopedTransaction Transaction(LOCTEXT("BlackboardEntryDuplicateTransaction", "Duplicate Blackboard Entry"));
+			BlackboardDataPtr->SetFlags(RF_Transactional);
+			BlackboardDataPtr->Modify();
+
+			FProperty* KeysProperty = FindFProperty<FProperty>(UBlackboardData::StaticClass(), GET_MEMBER_NAME_CHECKED(UBlackboardData, Keys));
+			BlackboardDataPtr->PreEditChange(KeysProperty);
+
+			FBlackboardEntry NewEntry = *BlackboardEntry;
+			NewEntry.EntryName = BehaviorTreeBlackboardEditorHelper::GetUniqueName(*BlackboardDataPtr, BlackboardEntry->EntryName);
+			NewEntry.KeyType = DuplicateObject<UBlackboardKeyType>(BlackboardEntry->KeyType, BlackboardDataPtr);
+			BlackboardDataPtr->Keys.Add(NewEntry);
+
+			GraphActionMenu->RefreshAllActions(true);
+			UE::BehaviorTreeEditor::Delegates::OnBlackboardKeyChanged.Broadcast(*BlackboardDataPtr, &BlackboardDataPtr->Keys.Last());
+
+			FPropertyChangedEvent PropertyChangedEvent(KeysProperty, EPropertyChangeType::ArrayAdd);
+			BlackboardDataPtr->PostEditChangeProperty(PropertyChangedEvent);
+			
+			if (SetSelectedEntry(NewEntry.EntryName))
+			{
+				GraphActionMenu->OnRequestRenameOnActionNode();
+			}
+		}
+	}
+}
+
 void SBehaviorTreeBlackboardEditor::HandleRenameEntry()
 {
-	if(!IsDebuggerActive())
+	if (!IsDebuggerActive())
 	{
 		GraphActionMenu->OnRequestRenameOnActionNode();
 	}
@@ -179,13 +325,61 @@ bool SBehaviorTreeBlackboardEditor::CanDeleteEntry() const
 {
 	const bool bModeActive = OnIsBlackboardModeActive.IsBound() && OnIsBlackboardModeActive.Execute();
 
-	if(!IsDebuggerActive() && bModeActive)
+	if (!IsDebuggerActive() && bModeActive)
 	{
 		bool bIsInherited = false;
 		FBlackboardEntry* BlackboardEntry = GetSelectedEntry(bIsInherited);
-		if(BlackboardEntry != nullptr)
+		if (BlackboardEntry != nullptr)
 		{
 			return !bIsInherited;
+		}
+	}
+
+	return false;
+}
+
+bool SBehaviorTreeBlackboardEditor::CanCopyEntry() const
+{
+	const bool bModeActive = OnIsBlackboardModeActive.IsBound() && OnIsBlackboardModeActive.Execute();
+
+	if (!IsDebuggerActive() && bModeActive)
+	{
+		bool bIsInherited = false;
+		FBlackboardEntry* BlackboardEntry = GetSelectedEntry(bIsInherited);
+		if (BlackboardEntry != nullptr)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool SBehaviorTreeBlackboardEditor::CanPasteEntry() const
+{
+	const bool bModeActive = OnIsBlackboardModeActive.IsBound() && OnIsBlackboardModeActive.Execute();
+
+	if (!IsDebuggerActive() && bModeActive)
+	{
+		FString ClipboardMessage;
+		FPlatformApplicationMisc::ClipboardPaste(ClipboardMessage);
+		return ClipboardMessage.StartsWith(BehaviorTreeBlackboardEditorHelper::BlackboardEntryIdentifier);
+	}
+
+	return false;
+}
+
+bool SBehaviorTreeBlackboardEditor::CanDuplicateEntry() const
+{
+	const bool bModeActive = OnIsBlackboardModeActive.IsBound() && OnIsBlackboardModeActive.Execute();
+
+	if (!IsDebuggerActive() && bModeActive)
+	{
+		bool bIsInherited = false;
+		FBlackboardEntry* BlackboardEntry = GetSelectedEntry(bIsInherited);
+		if (BlackboardEntry != nullptr)
+		{
+			return true;
 		}
 	}
 
@@ -196,11 +390,11 @@ bool SBehaviorTreeBlackboardEditor::CanRenameEntry() const
 {
 	const bool bModeActive = OnIsBlackboardModeActive.IsBound() && OnIsBlackboardModeActive.Execute();
 
-	if(!IsDebuggerActive() && bModeActive)
+	if (!IsDebuggerActive() && bModeActive)
 	{
 		bool bIsInherited = false;
 		FBlackboardEntry* BlackboardEntry = GetSelectedEntry(bIsInherited);
-		if(BlackboardEntry != nullptr)
+		if (BlackboardEntry != nullptr)
 		{
 			return !bIsInherited;
 		}
@@ -215,7 +409,7 @@ public:
 
 	virtual bool IsClassAllowed(const FClassViewerInitializationOptions& InInitOptions, const UClass* InClass, TSharedRef< FClassViewerFilterFuncs > InFilterFuncs ) override
 	{
-		if(InClass != nullptr)
+		if (InClass != nullptr)
 		{
 			return !InClass->HasAnyClassFlags(CLASS_Abstract | CLASS_HideDropDown) &&
 				InClass->HasAnyClassFlags(CLASS_EditInlineNew) &&
@@ -283,14 +477,14 @@ void SBehaviorTreeBlackboardEditor::HandleKeyClassPicked(UClass* InClass)
 	int32 IndexSuffix = -1;
 	auto DuplicateFunction = [&](const FBlackboardEntry& Key)
 	{		
-		if(Key.EntryName.ToString() == NewKeyName)
+		if (Key.EntryName.ToString() == NewKeyName)
 		{
 			IndexSuffix = FMath::Max(0, IndexSuffix);
 		}
-		if(Key.EntryName.ToString().StartsWith(NewKeyName))
+		if (Key.EntryName.ToString().StartsWith(NewKeyName))
 		{
 			const FString ExistingSuffix = Key.EntryName.ToString().RightChop(NewKeyName.Len());
-			if(ExistingSuffix.IsNumeric())
+			if (ExistingSuffix.IsNumeric())
 			{
 				IndexSuffix = FMath::Max(FCString::Atoi(*ExistingSuffix) + 1, IndexSuffix);
 			}
@@ -298,10 +492,10 @@ void SBehaviorTreeBlackboardEditor::HandleKeyClassPicked(UClass* InClass)
 	};
 
 	// check for existing keys of the same name
-	for(const auto& Key : BlackboardDataPtr->Keys) { DuplicateFunction(Key); };
-	for(const auto& Key : BlackboardDataPtr->ParentKeys) { DuplicateFunction(Key); };
+	for (const auto& Key : BlackboardDataPtr->Keys) { DuplicateFunction(Key); };
+	for (const auto& Key : BlackboardDataPtr->ParentKeys) { DuplicateFunction(Key); };
 
-	if(IndexSuffix != -1)
+	if (IndexSuffix != -1)
 	{
 		NewKeyName += FString::Printf(TEXT("%d"), IndexSuffix);
 	}
@@ -333,7 +527,7 @@ void SBehaviorTreeBlackboardEditor::HandleKeyClassPicked(UClass* InClass)
 
 bool SBehaviorTreeBlackboardEditor::CanCreateNewEntry() const
 {
-	if(OnIsDebuggerReady.IsBound())
+	if (OnIsDebuggerReady.IsBound())
 	{
 		return !OnIsDebuggerReady.Execute();
 	}

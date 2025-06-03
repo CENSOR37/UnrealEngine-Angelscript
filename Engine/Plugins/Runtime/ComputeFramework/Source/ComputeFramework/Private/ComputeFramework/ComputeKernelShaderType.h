@@ -80,9 +80,13 @@ public:
 #if WITH_EDITOR
 		ModifyCompilationEnvironmentType InModifyCompilationEnvironmentRef,
 		ValidateCompiledResultType InValidateCompiledResultRef,
+		GetOverrideJobPriorityType InGetOverrideJobPriorityRef,
 #endif // WITH_EDITOR
 		uint32 InTypeSize,
 		const FShaderParametersMetadata* InRootParametersMetadata = nullptr
+#if WITH_EDITOR
+		, GetPermutationIdStringType InGetPermutationIdStringRef = nullptr
+#endif // WITH_EDITOR
 		):
 		FShaderType(
 			EShaderTypeForDynamicCast::ComputeKernel, 
@@ -101,9 +105,13 @@ public:
 #if WITH_EDITOR
 			InModifyCompilationEnvironmentRef,
 			InValidateCompiledResultRef,
+			InGetOverrideJobPriorityRef,
 #endif // WITH_EDITOR
 			InTypeSize,
 			InRootParametersMetadata
+#if WITH_EDITOR
+			, InGetPermutationIdStringRef
+#endif // WITH_EDITOR
 			)
 	{
 	}

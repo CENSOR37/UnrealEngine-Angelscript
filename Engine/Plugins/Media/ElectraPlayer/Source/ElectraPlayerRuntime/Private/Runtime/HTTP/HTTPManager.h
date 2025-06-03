@@ -24,6 +24,16 @@ namespace Electra
 
 	namespace HTTP
 	{
+		enum EStatusErrorCode
+		{
+			ERRCODE_OK = 0,
+			ERRCODE_HTTP_CONNECTION_TIMEOUT = 1,
+			ERRCODE_HTTP_RETURNED_ERROR = 2,
+			ERRCODE_WRITE_ERROR = 3,
+			ERRCODE_HTTP_RANGE_ERROR = 4,
+			ERRCODE_HTTP_FILE_COULDNT_READ_FILE = 5,
+			ERRCODE_HTTPMODULE_FAILURE = 100
+		};
 
 		struct FStatusInfo
 		{
@@ -47,19 +57,6 @@ namespace Electra
 			bool			bRedirectionError = false;
 			bool			bReadError = false;
 		};
-
-		struct FRetryInfo
-		{
-			FRetryInfo()
-			{
-				AttemptNumber = 0;
-				MaxAttempts = 0;
-			}
-			int32						AttemptNumber;
-			int32						MaxAttempts;
-			TArray<FStatusInfo>			PreviousFailureStates;
-		};
-
 
 		struct FHTTPHeader : public FElectraHTTPStreamHeader
 		{
@@ -108,7 +105,6 @@ namespace Electra
 			bool								bResponseNotRanged = false;			//!< true if the response is not a range as was requested.
 			bool								bIsCachedResponse = false;			//!< true if the response came from the cache.
 			FStatusInfo							StatusInfo;
-			TSharedPtrTS<FRetryInfo>			RetryInfo;
 
 			mutable FCriticalSection			Lock;
 			TArray<IElectraHTTPStreamResponse::FTimingTrace> TimingTraces;
@@ -135,40 +131,36 @@ namespace Electra
 				return *this;
 			}
 
-			private:
-				FConnectionInfo& CopyFrom(const FConnectionInfo& rhs)
-				{
-					FScopeLock l1(&Lock);
-					FScopeLock l2(&rhs.Lock);
-					ResponseHeaders = rhs.ResponseHeaders;
-					EffectiveURL = rhs.EffectiveURL;
-					ContentType = rhs.ContentType;
-					ContentRangeHeader = rhs.ContentRangeHeader;
-					ContentLengthHeader = rhs.ContentLengthHeader;
-					RequestStartTime = rhs.RequestStartTime;
-					RequestEndTime = rhs.RequestEndTime;
-					TimeForDNSResolve = rhs.TimeForDNSResolve;
-					TimeUntilConnected = rhs.TimeUntilConnected;
-					TimeUntilFirstByte = rhs.TimeUntilFirstByte;
-					ContentLength = rhs.ContentLength;
-					BytesReadSoFar = rhs.BytesReadSoFar;
-					NumberOfRedirections = rhs.NumberOfRedirections;
-					HTTPVersionReceived = rhs.HTTPVersionReceived;
-					bIsConnected = rhs.bIsConnected;
-					bHaveResponseHeaders = rhs.bHaveResponseHeaders;
-					bIsChunked = rhs.bIsChunked;
-					bWasAborted = rhs.bWasAborted;
-					bHasFinished = rhs.bHasFinished;
-					bResponseNotRanged = rhs.bResponseNotRanged;
-					bIsCachedResponse = rhs.bIsCachedResponse;
-					StatusInfo = rhs.StatusInfo;
-					if (rhs.RetryInfo.IsValid())
-					{
-						RetryInfo = MakeSharedTS<FRetryInfo>(*rhs.RetryInfo);
-					}
-					TimingTraces = rhs.TimingTraces;
-					return *this;
-				}
+		private:
+			FConnectionInfo& CopyFrom(const FConnectionInfo& rhs)
+			{
+				FScopeLock l1(&Lock);
+				FScopeLock l2(&rhs.Lock);
+				ResponseHeaders = rhs.ResponseHeaders;
+				EffectiveURL = rhs.EffectiveURL;
+				ContentType = rhs.ContentType;
+				ContentRangeHeader = rhs.ContentRangeHeader;
+				ContentLengthHeader = rhs.ContentLengthHeader;
+				RequestStartTime = rhs.RequestStartTime;
+				RequestEndTime = rhs.RequestEndTime;
+				TimeForDNSResolve = rhs.TimeForDNSResolve;
+				TimeUntilConnected = rhs.TimeUntilConnected;
+				TimeUntilFirstByte = rhs.TimeUntilFirstByte;
+				ContentLength = rhs.ContentLength;
+				BytesReadSoFar = rhs.BytesReadSoFar;
+				NumberOfRedirections = rhs.NumberOfRedirections;
+				HTTPVersionReceived = rhs.HTTPVersionReceived;
+				bIsConnected = rhs.bIsConnected;
+				bHaveResponseHeaders = rhs.bHaveResponseHeaders;
+				bIsChunked = rhs.bIsChunked;
+				bWasAborted = rhs.bWasAborted;
+				bHasFinished = rhs.bHasFinished;
+				bResponseNotRanged = rhs.bResponseNotRanged;
+				bIsCachedResponse = rhs.bIsCachedResponse;
+				StatusInfo = rhs.StatusInfo;
+				TimingTraces = rhs.TimingTraces;
+				return *this;
+			}
 		};
 
 	} // namespace HTTP
@@ -196,13 +188,13 @@ namespace Electra
 			}
 			void Clear()
 			{
-				FMediaCriticalSection::ScopedLock lock(Lock);
+				FScopeLock lock(&Lock);
 				ProgressDelegate.Unbind();
 				CompletionDelegate.Unbind();
 			}
 			int32 CallProgressDelegate(const FRequest* Request)
 			{
-				FMediaCriticalSection::ScopedLock lock(Lock);
+				FScopeLock lock(&Lock);
 				if (ProgressDelegate.IsBound())
 				{
 					return ProgressDelegate.Execute(Request);
@@ -211,15 +203,15 @@ namespace Electra
 			}
 			void CallCompletionDelegate(const FRequest* Request)
 			{
-				FMediaCriticalSection::ScopedLock lock(Lock);
+				FScopeLock lock(&Lock);
 				if (CompletionDelegate.IsBound())
 				{
 					CompletionDelegate.Execute(Request);
 				}
 			}
-			FMediaCriticalSection	Lock;
-			FProgressDelegate		ProgressDelegate;
-			FCompletionDelegate		CompletionDelegate;
+			FCriticalSection Lock;
+			FProgressDelegate ProgressDelegate;
+			FCompletionDelegate CompletionDelegate;
 		};
 
 		struct FParams

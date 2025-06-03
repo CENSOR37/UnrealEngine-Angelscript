@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "IMorphTargetViewer.h"
 #include "SlateFwd.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
@@ -24,22 +25,29 @@ public:
 	float Weight;
 	bool bAutoFillData;
 	int32 NumberOfVerts;
-	TArray<FString> SourceFilenames;
+	struct FMorphLodInfo
+	{
+		FString SourceFilename;
+		bool bIsGeneratedByEngine = false;
+		int32 GeneratedFromLodIndex = INDEX_NONE;
+		bool bIsValidLodMorph = false;
+	};
+	TArray<FMorphLodInfo> MorphLodInfos;
 
 	/** Static function for creating a new item, but ensures that you can only have a TSharedRef to one */
-	static TSharedRef<FDisplayedMorphTargetInfo> Make(const FName& Source, int32 InNumberOfVerts, const TArray<FString>& InSourceFilenames)
+	static TSharedRef<FDisplayedMorphTargetInfo> Make(const FName& Source, int32 InNumberOfVerts, const TArray<FMorphLodInfo>& InMorphLodInfos)
 	{
-		return MakeShareable(new FDisplayedMorphTargetInfo(Source, InNumberOfVerts, InSourceFilenames));
+		return MakeShareable(new FDisplayedMorphTargetInfo(Source, InNumberOfVerts, InMorphLodInfos));
 	}
 
 protected:
 	/** Hidden constructor, always use Make above */
-	FDisplayedMorphTargetInfo(const FName& InSource, int32 InNumberOfVerts, const TArray<FString>& InSourceFilenames)
+	FDisplayedMorphTargetInfo(const FName& InSource, int32 InNumberOfVerts, const TArray<FMorphLodInfo>& InMorphLodInfos)
 		: Name( InSource )
 		, Weight( 0 )
 		, bAutoFillData(true)
 		, NumberOfVerts(InNumberOfVerts)
-		, SourceFilenames(InSourceFilenames)
+		, MorphLodInfos(InMorphLodInfos)
 	{}
 
 	/** Hidden constructor, always use Make above */
@@ -51,7 +59,7 @@ typedef SListView< TSharedPtr<FDisplayedMorphTargetInfo> > SMorphTargetListType;
 //////////////////////////////////////////////////////////////////////////
 // SMorphTargetViewer
 
-class SMorphTargetViewer : public SCompoundWidget
+class SMorphTargetViewer : public SCompoundWidget, public IMorphTargetViewer
 {
 public:
 	SLATE_BEGIN_ARGS( SMorphTargetViewer )
@@ -66,6 +74,10 @@ public:
 	*
 	*/
 	void Construct( const FArguments& InArgs, const TSharedRef<class IPersonaPreviewScene>& InPreviewScene, FSimpleMulticastDelegate& OnPostUndo );
+
+	/** IMorphTargetViewer overrides */
+	virtual TArray<FName> GetSelectedMorphTargetNames() const override;
+	virtual TSharedRef<SWidget> AsWidget() override;
 
 	/**
 	* Destructor - resets the morph targets
@@ -190,7 +202,7 @@ private:
 	void CreateMorphTargetList( const FString& SearchText = FString() );
 
 	// Sets the selected morph target
-	void SetSelectedMorphTargets(const TArray<FName>& SelectedMorphTargetNames) const;
+	void PreviewMorphTargets(const TArray<FName>& SelectedMorphTargetNames) const;
 
 	/** Pointer back to the Persona that owns us */
 	TWeakPtr<class IPersonaPreviewScene> PreviewScenePtr;

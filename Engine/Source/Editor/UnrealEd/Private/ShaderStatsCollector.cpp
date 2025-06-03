@@ -1,9 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ShaderStatsCollector.h"
-#include "ShaderStats.h"
 #include "AnalyticsEventAttribute.h"
+#include "CookOnTheSide/CookLog.h"
 #include "Serialization/CompactBinaryWriter.h"
+#include "ShaderStats.h"
 
 static TAutoConsoleVariable<int> CVarShaderCompilerStatsPrintoutInterval(
 	TEXT("r.ShaderCompiler.StatsPrintoutInterval"),
@@ -170,6 +171,7 @@ void FShaderStatsAggregator::ClientTick(UE::Cook::FMPCollectorClientTickContext&
 		LocalStats.WriteToCompactBinary(Writer);
 
 		Writer.EndObject();
+		UE_LOG(LogCook, Verbose, TEXT("Synching shader compile stats to cook director; message size %d bytes"), Writer.GetSaveSize());
 
 		Context.AddMessage(Writer.Save().AsObject());
 	}

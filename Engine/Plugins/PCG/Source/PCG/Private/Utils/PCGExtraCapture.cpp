@@ -19,7 +19,7 @@ void PCGUtils::FExtraCapture::ResetCapturedMessages()
 
 void PCGUtils::FExtraCapture::Update(const PCGUtils::FScopedCall& InScopedCall)
 {
-	if (!InScopedCall.Context || !InScopedCall.Context->Stack)
+	if (!InScopedCall.Context || !InScopedCall.Context->GetStack())
 	{
 		return;
 	}
@@ -145,12 +145,12 @@ namespace PCGUtils
 	}
 }
 
-PCGUtils::FCallTreeInfo PCGUtils::FExtraCapture::CalculateCallTreeInfo(const UPCGComponent* Component, const FPCGStack& RootStack) const
+PCGUtils::FCallTreeInfo PCGUtils::FExtraCapture::CalculateCallTreeInfo(const IPCGGraphExecutionSource* ExecutionSource, const FPCGStack& RootStack) const
 {
 	FCallTreeInfo RootInfo;
 
 	// Basically, what we want is - visit all entries in the "NodeToStacksInWhichNodeExecuted" and build our information from there.
-	TMap<TObjectKey<const UPCGNode>, TSet<UPCGComponent::NodeExecutedNotificationData>> NodeToStacksInWhichNodeExecuted = Component->GetExecutedNodeStacks();
+	TMap<TObjectKey<const UPCGNode>, TSet<FPCGGraphExecutionInspection::FNodeExecutedNotificationData>> NodeToStacksInWhichNodeExecuted = ExecutionSource->GetExecutionState().GetInspection().GetExecutedNodeStacks();
 
 	TArray<const UPCGNode*> NodePath;
 	TArray<int32> NodePathLoop;
@@ -171,7 +171,7 @@ PCGUtils::FCallTreeInfo PCGUtils::FExtraCapture::CalculateCallTreeInfo(const UPC
 		{
 			const FPCGStackFrame& StackFrame = StackFrames[StackFrameIndex];
 
-			if (const UPCGNode* Node = Cast<UPCGNode>(StackFrame.Object.Get()))
+			if (const UPCGNode* Node = StackFrame.GetObject_GameThread<UPCGNode>())
 			{
 				NodePath.Add(Node);
 				NodePathLoop.Add(-1);
@@ -224,9 +224,9 @@ PCGUtils::FCallTreeInfo PCGUtils::FExtraCapture::CalculateCallTreeInfo(const UPC
 	for (const auto& NodeToStacks : NodeToStacksInWhichNodeExecuted)
 	{
 		const UPCGNode* Node = NodeToStacks.Key.ResolveObjectPtr();
-		const TSet<UPCGComponent::NodeExecutedNotificationData>& NodeExecutions = NodeToStacks.Value;
+		const TSet<FPCGGraphExecutionInspection::FNodeExecutedNotificationData>& NodeExecutions = NodeToStacks.Value;
 
-		for(const UPCGComponent::NodeExecutedNotificationData& NodeExecution : NodeExecutions)
+		for(const FPCGGraphExecutionInspection::FNodeExecutedNotificationData& NodeExecution : NodeExecutions)
 		{
 			const FPCGStack& Stack = NodeExecution.Stack;
 
@@ -261,27 +261,39 @@ PCGUtils::FCallTreeInfo PCGUtils::FExtraCapture::CalculateCallTreeInfo(const UPC
 	return RootInfo;
 }
 
-PCGUtils::FScopedCall::FScopedCall(const IPCGElement& InOwner, FPCGContext* InContext)
+PCGUtils::FScopedCall::FScopedCall(const IPCGElement& InOwner, FPCGContext* InContext, FScopedCallOutputDevice& InOutputDevice)
 	: Owner(InOwner)
 	, Context(InContext)
 	, Phase(InContext->CurrentPhase)
-	, ThreadID(FPlatformTLS::GetCurrentThreadId())
+	, OutputDevice(InOutputDevice)
 {
 	StartTime = FPlatformTime::Seconds();
 
-	GLog->AddOutputDevice(this);
+	check(!OutputDevice.ScopedCall);
+	OutputDevice.ScopedCall = this;
 }
 
 PCGUtils::FScopedCall::~FScopedCall()
 {
-	GLog->RemoveOutputDevice(this);
-	if (Context && Context->SourceComponent.IsValid())
+	if (Context && Context->ExecutionSource.IsValid())
 	{
-		Context->SourceComponent->ExtraCapture.Update(*this);
+		Context->ExecutionSource->GetExecutionState().GetExtraCapture().Update(*this);
 	}
+	OutputDevice.ScopedCall = nullptr;
 }
 
-void PCGUtils::FScopedCall::Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category)
+PCGUtils::FScopedCallOutputDevice::FScopedCallOutputDevice()
+	: ThreadID(FPlatformTLS::GetCurrentThreadId())
+{
+	GLog->AddOutputDevice(this);
+}
+
+PCGUtils::FScopedCallOutputDevice::~FScopedCallOutputDevice()
+{
+	GLog->RemoveOutputDevice(this);
+}
+
+void PCGUtils::FScopedCallOutputDevice::Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category)
 {
 	// TODO: this thread id check will also filter out messages spawned from threads spawned inside of nodes. To improve that,
 	// perhaps set at TLS bit on things from here and inside of PCGAsync spawned jobs. If this was done, CapturedMessages below also will
@@ -295,7 +307,10 @@ void PCGUtils::FScopedCall::Serialize(const TCHAR* V, ELogVerbosity::Type Verbos
 	// this is a dumb counter just so messages can be sorted in a similar order as when they were logged
 	static volatile int32 MessageCounter = 0;
 
-	CapturedMessages.Add(PCGUtils::FCapturedMessage{ MessageCounter++, Category, V, Verbosity });
+	if (ScopedCall)
+	{
+		ScopedCall->CapturedMessages.Add(PCGUtils::FCapturedMessage{ MessageCounter++, Category, V, Verbosity });
+	}
 }
 
 #endif // WITH_EDITOR

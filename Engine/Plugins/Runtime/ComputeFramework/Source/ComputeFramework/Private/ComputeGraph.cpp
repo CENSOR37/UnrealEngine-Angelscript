@@ -14,12 +14,19 @@
 #include "ComputeFramework/ComputeKernelSource.h"
 #include "ComputeFramework/ComputeSource.h"
 #include "ComputeFramework/ShaderParameterMetadataAllocation.h"
+#include "DataDrivenShaderPlatformInfo.h"
 #include "GameFramework/Actor.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Misc/App.h"
+#include "Serialization/CompactBinarySerialization.h"
+#include "Serialization/CompactBinaryWriter.h"
 #include "ShaderParameterMetadataBuilder.h"
+#include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
-#include "DataDrivenShaderPlatformInfo.h"
+
+#if WITH_EDITOR
+#include "Cooker/CookEvents.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ComputeGraph)
 
@@ -35,8 +42,19 @@ UComputeGraph::UComputeGraph(FVTableHelper& Helper)
 {
 }
 
-UComputeGraph::~UComputeGraph()
+void UComputeGraph::BeginDestroy()
 {
+	Super::BeginDestroy();
+	
+#if WITH_EDITORONLY_DATA
+	// Cancel any outstanding compilation jobs. These have a pointer to resource ShaderMetadata about to be deleted.
+	for (FComputeKernelResourceSet& KernelResource : KernelResources)
+	{
+		KernelResource.CancelCompilation();
+	}
+#endif
+
+	// Release on render thread. No need to wait on this before continuing destroy.
 	ReleaseRenderProxy(RenderProxy);
 }
 
@@ -91,9 +109,102 @@ void UComputeGraph::PostLoad()
 
 	if (!ComputeFramework::IsDeferredCompilation())
 	{
-		UpdateResources();
+		// Sync compile here so that any downstream tasks like automation tests don't need to wait for shader compilation
+		constexpr bool bSync = true;
+		UpdateResources(bSync);
 	}
 }
+
+#if WITH_EDITOR
+
+/** Shader dependency serialization code used for incremental cooking. */
+namespace ComputeFramework::Private
+{ 
+	constexpr int32 HashDependenciesForCookArgsVersion = 1;
+	
+	void HashDependenciesForCook(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context)
+	{
+		FCbFieldViewIterator ArgField(Args);
+		int32 ArgsVersion = -1;
+		ArgsVersion = (ArgField++).AsInt32();
+
+		bool bValid = ArgsVersion == HashDependenciesForCookArgsVersion;
+		
+		TArray<FName> ShaderFormats;
+		if (bValid)
+		{
+			bValid = LoadFromCompactBinary(ArgField++, ShaderFormats);
+		}
+		
+		TArray<FString> ShaderVirtualPaths;
+		if (bValid)
+		{
+			bValid = LoadFromCompactBinary(ArgField++, ShaderVirtualPaths);
+		}
+
+		if (!bValid)
+		{
+			Context.LogInvalidated(FString::Printf(TEXT("Failed to serialize UComputeGraph cook dependencies. ArgsVersion %d."), ArgsVersion));
+			return;
+		}
+
+		for (FName ShaderFormat : ShaderFormats)
+		{
+			const EShaderPlatform ShaderPlatform = ShaderFormatToLegacyShaderPlatform(ShaderFormat);
+
+			for (FString const& ShaderVirtualPath : ShaderVirtualPaths)
+			{
+				const FSHAHash Hash = GetShaderFileHash(*ShaderVirtualPath, ShaderPlatform);
+				Context.Update(&Hash.Hash, sizeof(Hash.Hash));
+			}
+		}
+	}
+}
+
+UE_COOK_DEPENDENCY_FUNCTION(HashComputeGraphDependenciesForCook, ComputeFramework::Private::HashDependenciesForCook);
+
+#endif // WITH_EDITOR
+
+
+#if WITH_EDITOR
+void UComputeGraph::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	Super::OnCookEvent(CookEvent, CookContext);
+	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
+	{
+		TArray<FName> ShaderFormats;
+		if (ITargetPlatform const* TargetPlatform = CookContext.GetTargetPlatform())
+		{
+			TargetPlatform->GetAllTargetedShaderFormats(ShaderFormats);
+		}
+		
+		TArray<FString> ShaderVirtualPaths;
+		ShaderVirtualPaths.Reserve(DataInterfaces.Num() + 1);
+		
+		// Add dependency on compute graph entry shader file (and its includes).
+		ShaderVirtualPaths.Add(TEXT("/Plugin/ComputeFramework/Private/ComputeKernel.usf"));
+		
+		// Add dependency on data interface shader template files (and their includes).
+		for (UComputeDataInterface const* DataInterface : DataInterfaces)
+		{
+			if (DataInterface != nullptr)
+			{
+				if (TCHAR const* ShaderVirtualPath = DataInterface->GetShaderVirtualPath())
+				{
+					ShaderVirtualPaths.Add(ShaderVirtualPath);
+				}
+			}
+		}
+
+		FCbWriter Writer;
+		Writer << ComputeFramework::Private::HashDependenciesForCookArgsVersion;
+		Writer << ShaderFormats;
+		Writer << ShaderVirtualPaths;
+
+		CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::Function(UE_COOK_DEPENDENCY_FUNCTION_CALL(HashComputeGraphDependenciesForCook), Writer.Save()));
+	}
+}
+#endif
 
 bool UComputeGraph::ValidateGraph(FString* OutErrors)
 {
@@ -151,6 +262,8 @@ bool UComputeGraph::ValidateProviders(TArray< TObjectPtr<UComputeDataProvider> >
 
 void UComputeGraph::CreateDataProviders(int32 InBindingIndex, TObjectPtr<UObject>& InBindingObject, TArray< TObjectPtr<UComputeDataProvider> >& InOutDataProviders) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UComputeGraph::CreateDataProviders);
+
 	InOutDataProviders.SetNumZeroed(DataInterfaces.Num());
 
 	if (ensure(Bindings.IsValidIndex(InBindingIndex)) && (!InBindingObject || InBindingObject.IsA(Bindings[InBindingIndex])))
@@ -167,25 +280,50 @@ void UComputeGraph::CreateDataProviders(int32 InBindingIndex, TObjectPtr<UObject
 					// Gather which input/output bindings are connected in the graph.
 					uint64 InputMask = 0;
 					uint64 OutputMask = 0;
-					for (FComputeGraphEdge const& GraphEdge : GraphEdges)
-					{
-						if (GraphEdge.DataInterfaceIndex == DataInterfaceIndex)
-						{
-							if (GraphEdge.bKernelInput)
-							{
-								InputMask |= 1llu << GraphEdge.DataInterfaceBindingIndex;
-							}
-							else
-							{
-								OutputMask |= 1llu << GraphEdge.DataInterfaceBindingIndex;
-							}
-						}
-					}
+					GetDataInterfaceInputOutputMasks(DataInterfaceIndex, InputMask, OutputMask);
 
-					DataProvider = DataInterface->CreateDataProvider(InBindingObject, InputMask, OutputMask);
+					DataProvider = DataInterface->CreateDataProvider();
+
+					if (DataProvider)
+					{
+						DataProvider->Initialize(DataInterface, InBindingObject, InputMask, InputMask);
+					}
+					PRAGMA_DISABLE_DEPRECATION_WARNINGS
+					else
+					{
+						// Legacy fall back - try to use previous CreateDataProvider path.
+						DataProvider = DataInterface->CreateDataProvider(InBindingObject, InputMask, OutputMask);
+					}
+					PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 
 				InOutDataProviders[DataInterfaceIndex] = DataProvider;
+			}
+		}
+	}
+}
+
+void UComputeGraph::InitializeDataProviders(int32 InBindingIndex, TObjectPtr<UObject>& InBindingObject, TArray< TObjectPtr<UComputeDataProvider> >& InDataProviders) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UComputeGraph::InitializeDataProviders);
+
+	if (ensure(Bindings.IsValidIndex(InBindingIndex)) && (!InBindingObject || InBindingObject.IsA(Bindings[InBindingIndex])))
+	{
+		for (int32 DataInterfaceIndex = 0; DataInterfaceIndex < DataInterfaces.Num(); ++DataInterfaceIndex)
+		{
+			if (ensure(DataInterfaceToBinding.IsValidIndex(DataInterfaceIndex)) && DataInterfaceToBinding[DataInterfaceIndex] == InBindingIndex
+				&& ensure(InDataProviders.IsValidIndex(DataInterfaceIndex)) && ensure(InDataProviders[DataInterfaceIndex]))
+			{
+				UComputeDataInterface const* DataInterface = DataInterfaces[DataInterfaceIndex];
+				if (DataInterface != nullptr)
+				{
+					// Gather which input/output bindings are connected in the graph.
+					uint64 InputMask = 0;
+					uint64 OutputMask = 0;
+					GetDataInterfaceInputOutputMasks(DataInterfaceIndex, InputMask, OutputMask);
+
+					InDataProviders[DataInterfaceIndex]->Initialize(DataInterface, InBindingObject, InputMask, InputMask);
+				}
 			}
 		}
 	}
@@ -204,14 +342,16 @@ enum class EComputeKernelCompilationFlags
 
 	/* Replaces all instances of the shader with the newly compiled version. */
 	ApplyCompletedShaderMapForRendering = 1 << 2,
-
-	IsCooking = 1 << 3,
 };
 
-void UComputeGraph::UpdateResources()
+void UComputeGraph::UpdateResources(bool bSync)
 {
 #if WITH_EDITOR
-	CacheResourceShadersForRendering(uint32(EComputeKernelCompilationFlags::ApplyCompletedShaderMapForRendering));
+	uint32 CompilationFlags = (uint32)EComputeKernelCompilationFlags::ApplyCompletedShaderMapForRendering;
+
+	CompilationFlags |= bSync ? (uint32)EComputeKernelCompilationFlags::Synchronous : (uint32)EComputeKernelCompilationFlags::None;
+
+	CacheResourceShadersForRendering(CompilationFlags);
 #endif
 
 	ReleaseRenderProxy(RenderProxy);
@@ -305,6 +445,12 @@ void UComputeGraph::BuildShaderPermutationVectors(TArray<FComputeKernelPermutati
 
 FComputeGraphRenderProxy* UComputeGraph::CreateRenderProxy() const
 {
+	// Rendering is disabled, so no need to create the render proxy
+	if (!FApp::CanEverRender())
+	{
+		return nullptr;
+	}
+	
 	FComputeGraphRenderProxy* Proxy = new FComputeGraphRenderProxy;
 	Proxy->GraphName = GetFName();
 	Proxy->ShaderParameterMetadataAllocations = MakeUnique<FShaderParametersMetadataAllocations>();
@@ -383,9 +529,22 @@ FComputeGraphRenderProxy* UComputeGraph::CreateRenderProxy() const
 							}
 
 							// If the data interface is requesting readback and is a kernel output, register it.
-							if (!GraphEdge.bKernelInput && DataInterface->GetRequiresReadback())
+							if (!GraphEdge.bKernelInput)
 							{
-								Invocation.ReadbackProviderIndices.AddUnique(GraphEdge.DataInterfaceIndex);
+								if (DataInterface->GetRequiresReadback())
+								{
+									Invocation.ReadbackProviderIndices.AddUnique(GraphEdge.DataInterfaceIndex);
+								}
+
+								if (DataInterface->GetRequiresPreSubmitCall())
+								{
+									Invocation.PreSubmitProviderIndices.AddUnique(GraphEdge.DataInterfaceIndex);
+								}
+
+								if (DataInterface->GetRequiresPostSubmitCall())
+								{
+									Invocation.PostSubmitProviderIndices.AddUnique(GraphEdge.DataInterfaceIndex);
+								}
 							}
 						}
 					}
@@ -408,6 +567,24 @@ void UComputeGraph::ReleaseRenderProxy(FComputeGraphRenderProxy* InRenderProxy) 
 		{
 			delete InRenderProxy;
 		});
+	}
+}
+
+void UComputeGraph::GetDataInterfaceInputOutputMasks(int32 InDataInterfaceIndex, uint64& OutInputMask, uint64& OutOutputMask) const
+{
+	for (FComputeGraphEdge const& GraphEdge : GraphEdges)
+	{
+		if (GraphEdge.DataInterfaceIndex == InDataInterfaceIndex)
+		{
+			if (GraphEdge.bKernelInput)
+			{
+				OutInputMask |= 1llu << GraphEdge.DataInterfaceBindingIndex;
+			}
+			else
+			{
+				OutOutputMask |= 1llu << GraphEdge.DataInterfaceBindingIndex;
+			}
+		}
 	}
 }
 
@@ -732,10 +909,8 @@ void UComputeGraph::CacheShadersForResource(
 	uint32 CompilationFlags,
 	FComputeKernelResource* KernelResource)
 {
-	bool bCooking = (CompilationFlags & uint32(EComputeKernelCompilationFlags::IsCooking)) != 0;
-
 	const bool bIsDefault = (KernelResource->GetKernelFlags() & uint32(EComputeKernelFlags::IsDefaultKernel)) != 0;
-	if (!GIsEditor || GIsAutomationTesting || bIsDefault || bCooking)
+	if (bIsDefault)
 	{
 		CompilationFlags |= uint32(EComputeKernelCompilationFlags::Synchronous);
 	}
@@ -837,7 +1012,7 @@ void UComputeGraph::BeginCacheForCookedPlatformData(ITargetPlatform const* Targe
 					ShaderParameterMetadata,
 					GetOutermost()->GetFName());
 
-				const uint32 CompilationFlags = uint32(EComputeKernelCompilationFlags::IsCooking);
+				const uint32 CompilationFlags = uint32(EComputeKernelCompilationFlags::Synchronous);
 				CacheShadersForResource(ShaderPlatform, TargetPlatform, CompilationFlags, KernelResource.Get());
 
 				Resources.Add(MoveTemp(KernelResource));
@@ -1042,3 +1217,16 @@ void UComputeGraph::FComputeKernelResourceSet::ProcessSerializedShaderMaps()
 	LoadedKernelResources.Reset();
 #endif
 }
+
+#if WITH_EDITORONLY_DATA
+void UComputeGraph::FComputeKernelResourceSet::CancelCompilation()
+{
+	for (int32 FeatureLevel = 0; FeatureLevel < ERHIFeatureLevel::Num; ++FeatureLevel)
+	{
+		if (KernelResourcesByFeatureLevel[FeatureLevel].IsValid())
+		{
+			KernelResourcesByFeatureLevel[FeatureLevel]->CancelCompilation();
+		}
+	}
+}
+#endif

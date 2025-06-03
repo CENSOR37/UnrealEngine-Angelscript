@@ -19,9 +19,10 @@
 #include "AudioCompressionSettingsUtils.h"
 #include "VT/VirtualTextureChunkManager.h"
 #include "Rendering/NaniteCoarseMeshStreamingManager.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "HAL/LowLevelMemStats.h"
 #include "ProfilingDebugging/MetadataTrace.h"
+#include "Streaming/SimpleStreamableAssetManager.h"
 
 #if WITH_EDITOR
 #include "AudioDevice.h"
@@ -372,8 +373,11 @@ FStreamingManagerCollection& IStreamingManager::Get()
 {
 	if (StreamingManagerCollection == nullptr)
 	{
+		LLM_SCOPE(ELLMTag::StreamingManager);
+#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		// Since this is a lazily created static global variable we create it
 		// in the open.
@@ -423,7 +427,7 @@ bool IStreamingManager::HasShutdown()
  * @param Duration				How long the streaming system should keep checking this location (in seconds). 0 means just for the next Tick.
  * @param InActorToBoost		Optional pointer to an actor who's textures should have their streaming priority boosted
  */
-void IStreamingManager::AddViewInfoToArray( TArray<FStreamingViewInfo> &ViewInfos, const FVector& ViewOrigin, float ScreenSize, float FOVScreenSize, float BoostFactor, bool bOverrideLocation, float Duration, TWeakObjectPtr<AActor> InActorToBoost )
+void IStreamingManager::AddViewInfoToArray( TArray<FStreamingViewInfo> &ViewInfos, const FVector& ViewOrigin, float ScreenSize, float FOVScreenSize, float BoostFactor, bool bOverrideLocation, float Duration, TWeakObjectPtr<AActor> InActorToBoost, TWeakObjectPtr<UWorld> InWorld)
 {
 	// Check for duplicates and existing overrides.
 	bool bShouldAddView = true;
@@ -445,7 +449,7 @@ void IStreamingManager::AddViewInfoToArray( TArray<FStreamingViewInfo> &ViewInfo
 
 	if ( bShouldAddView )
 	{
-		new (ViewInfos) FStreamingViewInfo( ViewOrigin, ScreenSize, FOVScreenSize, BoostFactor, bOverrideLocation, Duration, InActorToBoost );
+		new (ViewInfos) FStreamingViewInfo( ViewOrigin, ScreenSize, FOVScreenSize, BoostFactor, bOverrideLocation, Duration, InActorToBoost, InWorld );
 	}
 }
 
@@ -551,7 +555,7 @@ void IStreamingManager::SetupViewInfos( float DeltaTime )
 		const FStreamingViewInfo& ViewInfo = LastingViewInfos[ ViewIndex ];
 		if ( bUseOverrideViews == ViewInfo.bOverrideLocation )
 		{
-			AddViewInfoToArray( CurrentViewInfos, ViewInfo.ViewOrigin, ViewInfo.ScreenSize * SplitScreenFactor, ViewInfo.FOVScreenSize, ViewInfo.BoostFactor, ViewInfo.bOverrideLocation, ViewInfo.Duration, ViewInfo.ActorToBoost );
+			AddViewInfoToArray( CurrentViewInfos, ViewInfo.ViewOrigin, ViewInfo.ScreenSize * SplitScreenFactor, ViewInfo.FOVScreenSize, ViewInfo.BoostFactor, ViewInfo.bOverrideLocation, ViewInfo.Duration, ViewInfo.ActorToBoost, ViewInfo.World );
 		}
 	}
 
@@ -561,7 +565,7 @@ void IStreamingManager::SetupViewInfos( float DeltaTime )
 		const FStreamingViewInfo& ViewInfo = PendingViewInfos[ ViewIndex ];
 		if ( bUseOverrideViews == ViewInfo.bOverrideLocation )
 		{
-			AddViewInfoToArray( CurrentViewInfos, ViewInfo.ViewOrigin, ViewInfo.ScreenSize * SplitScreenFactor, ViewInfo.FOVScreenSize, ViewInfo.BoostFactor, ViewInfo.bOverrideLocation, ViewInfo.Duration, ViewInfo.ActorToBoost );
+			AddViewInfoToArray( CurrentViewInfos, ViewInfo.ViewOrigin, ViewInfo.ScreenSize * SplitScreenFactor, ViewInfo.FOVScreenSize, ViewInfo.BoostFactor, ViewInfo.bOverrideLocation, ViewInfo.Duration, ViewInfo.ActorToBoost, ViewInfo.World );
 		}
 	}
 
@@ -641,7 +645,7 @@ void IStreamingManager::SetupViewInfos( float DeltaTime )
  * @param Duration				How long the streaming system should keep checking this location (in seconds). 0 means just for the next Tick.
  * @param InActorToBoost		Optional pointer to an actor who's textures should have their streaming priority boosted
  */
-void IStreamingManager::AddViewInformation( const FVector& ViewOrigin, float ScreenSize, float FOVScreenSize, float BoostFactor/*=1.0f*/, bool bOverrideLocation/*=false*/, float Duration/*=0.0f*/, TWeakObjectPtr<AActor> InActorToBoost /*=NULL*/ )
+void IStreamingManager::AddViewInformation( const FVector& ViewOrigin, float ScreenSize, float FOVScreenSize, float BoostFactor/*=1.0f*/, bool bOverrideLocation/*=false*/, float Duration/*=0.0f*/, TWeakObjectPtr<AActor> InActorToBoost /*=NULL*/, TWeakObjectPtr<UWorld> InWorld /*= NULL*/)
 {
 	// Is this a reasonable location?
 	if ( FMath::Abs(ViewOrigin.X) < (1.0e+20f) && FMath::Abs(ViewOrigin.Y) < (1.0e+20f) && FMath::Abs(ViewOrigin.Z) < (1.0e+20f) )
@@ -667,11 +671,11 @@ void IStreamingManager::AddViewInformation( const FVector& ViewOrigin, float Scr
 		// Should we remember this location for a while?
 		if ( Duration > 0.0f )
 		{
-			AddViewInfoToArray( LastingViewInfos, ViewOrigin, ScreenSize, FOVScreenSize, BoostFactor, bOverrideLocation, Duration, InActorToBoost );
+			AddViewInfoToArray( LastingViewInfos, ViewOrigin, ScreenSize, FOVScreenSize, BoostFactor, bOverrideLocation, Duration, InActorToBoost, InWorld );
 		}
 		else
 		{
-			AddViewInfoToArray( PendingViewInfos, ViewOrigin, ScreenSize, FOVScreenSize, BoostFactor, bOverrideLocation, 0.0f, InActorToBoost );
+			AddViewInfoToArray( PendingViewInfos, ViewOrigin, ScreenSize, FOVScreenSize, BoostFactor, bOverrideLocation, 0.0f, InActorToBoost, InWorld );
 		}
 	}
 	else
@@ -810,10 +814,20 @@ FStreamingManagerCollection::FStreamingManagerCollection()
 
 	VirtualTextureStreamingManager = new FVirtualTextureChunkStreamingManager();
 	AddStreamingManager(VirtualTextureStreamingManager);
+
+	if (FSimpleStreamableAssetManager::IsEnabled())
+	{
+		FSimpleStreamableAssetManager::Init();
+	}
 }
 
 FStreamingManagerCollection::~FStreamingManagerCollection()
 {
+	if (FSimpleStreamableAssetManager::IsEnabled())
+	{
+		FSimpleStreamableAssetManager::Shutdown();
+	}
+	
 	if (NaniteCoarseMeshStreamingManager)
 	{
 		RemoveStreamingManager(NaniteCoarseMeshStreamingManager);

@@ -38,6 +38,17 @@ enum class EInterchangeMeshCollision : uint8
 	None = 0xFF
 };
 
+UENUM(BlueprintType)
+enum class EInterchangeMotionVectorsHandling : uint8
+{
+	/** No motion vectors will be present in the geometry cache. */
+	NoMotionVectors,
+	/** Imports the velocities and converts them to motion vectors. This will increase file size as the motion vectors will be stored on disc. */
+	ImportVelocitiesAsMotionVectors,
+	/** Force calculation of motion vectors during import. This will increase file size as the motion vectors will be stored on disc. */
+	CalculateMotionVectorsDuringImport
+};
+
 namespace UE
 {
 	namespace Interchange
@@ -56,5 +67,15 @@ namespace UE
 				return FString::Format(TEXT("{0}"), OrderedArguments);
 			}
 		};
+
+		namespace MeshPayload
+		{
+			namespace Attributes
+			{
+				const FString RootJointGlobalTransform = TEXT("__Payload__RootJointGlobalTransform");
+				const FString MeshGlobalTransform = TEXT("__Payload__MeshGlobalTransform");
+				const FString BakeMeshes = TEXT("__Payload__BakeMeshes");
+			}
+		}
 	}
 }

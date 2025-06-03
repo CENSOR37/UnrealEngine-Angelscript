@@ -40,6 +40,7 @@ public:
 		int NumChunks = 2;
 		int ChunkLength = 512 * 1024;
 		int NumReaders = 1;
+		bool Anonymous = false; // Set this to true to use anonymous buffers. This could be used together with for example socket transports
 	};
 
 	HORDE_API FComputeBuffer();
@@ -109,11 +110,11 @@ public:
 	HORDE_API size_t GetMaxReadSize() const;
 
 	// Reads data into the given buffer
-	HORDE_API size_t Read(void* Buffer, size_t MaxSize, int TimeoutMs = -1);
+	HORDE_API size_t Read(void* Buffer, size_t MaxSize, int TimeoutMs = -1, bool* bOutTimedOut = nullptr);
 
 	// Waits until the given amount of data has been read, and returns a pointer to it. Returns nullptr if the timeout expires, or
 	// if the requested amount of data is not in a contiguous block of memory.
-	HORDE_API const unsigned char* WaitToRead(size_t MinSize, int TimeoutMs = -1);
+	HORDE_API const unsigned char* WaitToRead(size_t MinSize, int TimeoutMs = -1, bool* bOutTimedOut = nullptr);
 
 private:
 	struct FReaderRef;

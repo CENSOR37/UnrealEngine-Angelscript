@@ -7,6 +7,18 @@
 #include "SystemTextures.h"
 #include "RenderGraphUtils.h"
 #include "HairStrands/HairStrandsMacroGroup.h"
+#include "RenderCurveSceneExtension.h"
+
+/////////////////////////////////////////////////////////////////////////////////////////
+
+void AddRenderCurveRasterPipeline(
+	FRDGBuilder& GraphBuilder,
+	FScene* Scene,
+	const TArray<FViewInfo>& Views,
+	FRDGTextureRef SceneColorTexture,
+	FRDGTextureRef SceneDepthTexture);
+
+/////////////////////////////////////////////////////////////////////////////////////////
 
 static TRDGUniformBufferRef<FHairStrandsViewUniformParameters> InternalCreateHairStrandsViewUniformBuffer(
 	FRDGBuilder& GraphBuilder, 
@@ -85,7 +97,7 @@ void AddMeshDrawTransitionPass(
 	const FViewInfo& ViewInfo,
 	const FHairStrandsMacroGroupDatas& MacroGroupDatas);
 
-FHairTransientResources* AllocateHairTransientResources(FRDGBuilder& GraphBuilder, FScene* Scene)
+FHairTransientResources* AllocateHairTransientResources(FRDGBuilder& GraphBuilder, FScene* Scene, const TArray<FViewInfo>& Views)
 {
 	if (Scene->HairStrandsSceneData.TransientResources == nullptr)
 	{
@@ -95,6 +107,7 @@ FHairTransientResources* AllocateHairTransientResources(FRDGBuilder& GraphBuilde
 	const uint32 InstanceCount = Scene->HairStrandsSceneData.RegisteredProxies.Num();
 	FHairTransientResources* Out = Scene->HairStrandsSceneData.TransientResources;
 	*Out = FHairTransientResources();
+	Out->TranslatedWorldOffsetView0 = Views.Num() > 0 ? Views[0].ViewMatrices.GetPreViewTranslation() : FVector3d::ZeroVector;
 	if (InstanceCount > 0)
 	{
 		Out->bIsGroupAABBValid.Init(false, InstanceCount);
@@ -113,10 +126,16 @@ FHairTransientResources* AllocateHairTransientResources(FRDGBuilder& GraphBuilde
 void RenderHairPrePass(
 	FRDGBuilder& GraphBuilder,
 	FScene* Scene,
+	const FSceneTextures& SceneTextures,
 	TArray<FViewInfo>& Views,
 	FInstanceCullingManager& InstanceCullingManager,
-	const TArray<EHairInstanceVisibilityType>& InstancesVisibilityType)
+	const FHairInstanceCullingResults& CullingResults)
 {
+	// Experimental curve raster pipeline. The function early outs when it is not enabled.
+	AddRenderCurveRasterPipeline(GraphBuilder, Scene, Views, SceneTextures.Color.Target, SceneTextures.Depth.Target);
+
+	TArray<FViewInfo*> ActiveViews;
+	ActiveViews.Reserve(Views.Num());
 	for (FViewInfo& View : Views)
 	{
 		const bool bIsViewCompatible = IsHairStrandsEnabled(EHairStrandsShaderType::Strands, View.GetShaderPlatform());
@@ -146,7 +165,7 @@ void RenderHairPrePass(
 			}
 		}
 
-		const ERHIFeatureLevel::Type FeatureLevel = Scene->GetFeatureLevel();
+		ActiveViews.Add(&View);
 
 		// Allocate state/feedback data if needed
 		if (View.ViewState && !View.ViewState->HairStrandsViewStateData.IsInit())
@@ -154,15 +173,25 @@ void RenderHairPrePass(
 			View.ViewState->HairStrandsViewStateData.Init();
 		}
 
-		CreateHairStrandsMacroGroups(GraphBuilder, Scene, View, InstancesVisibilityType, View.HairStrandsViewData);
+		CreateHairStrandsMacroGroups(GraphBuilder, Scene, View, CullingResults, View.HairStrandsViewData);
 
 		// Voxelization and Deep Opacity Maps
 		VoxelizeHairStrands(GraphBuilder, Scene, View, InstanceCullingManager, PreViewStereoCorrection);
-		if (View.HairStrandsViewData.MacroGroupDatas.Num() > 0)
+	}
+
+	// Transit resources to be used by draw passes (e.g., primary/shadow draws). 
+	// Note: this will reset references to instances's imported buffers
+	for (FViewInfo* View : ActiveViews)
+	{
+		if (View->HairStrandsViewData.MacroGroupDatas.Num() > 0)
 		{
-			AddMeshDrawTransitionPass(GraphBuilder, View, View.HairStrandsViewData.MacroGroupDatas);
+			AddMeshDrawTransitionPass(GraphBuilder, *View, View->HairStrandsViewData.MacroGroupDatas);
 		}
-		RenderHairStrandsDeepShadows(GraphBuilder, Scene, View, InstanceCullingManager);
+	}
+
+	for (FViewInfo* View : ActiveViews)
+	{
+		RenderHairStrandsDeepShadows(GraphBuilder, Scene, *View, InstanceCullingManager);
 	}
 }
 

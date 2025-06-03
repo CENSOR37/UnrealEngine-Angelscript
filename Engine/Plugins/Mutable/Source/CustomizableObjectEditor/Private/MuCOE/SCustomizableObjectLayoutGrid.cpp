@@ -17,6 +17,7 @@
 #include "Engine/Texture2D.h"
 #include "TextureResource.h"
 #include "RenderGraphBuilder.h"
+#include "MuCO/LoadUtils.h"
 
 class FExtender;
 class FPaintArgs;
@@ -242,7 +243,7 @@ int32 SCustomizableObjectLayoutGrid::OnPaint(const FPaintArgs& Args, const FGeom
 	
 	ELayoutGridMode GridMode = Mode.Get();
 	UVCanvasDrawer->SetLayoutMode(GridMode);
-	UVCanvasDrawer->InitializeDrawingData(UVLayout, UnassignedUVLayoutVertices, Blocks.Get(), SelectedBlocks);
+	UVCanvasDrawer->InitializeDrawingData(UVLayout.Get(), UnassignedUVLayoutVertices, Blocks.Get(), SelectedBlocks);
 	UVCanvasDrawer->Initialize(CanvasRect, ClippingRect, Origin * AllottedGeometry.Scale, Size * AllottedGeometry.Scale, GridSizePoint, AuxCellSize * AllottedGeometry.Scale);
 
 	FSlateDrawElement::MakeCustom(OutDrawElements, RetLayerId, UVCanvasDrawer);
@@ -555,7 +556,7 @@ void SCustomizableObjectLayoutGrid::CloseMenu()
 
 void SCustomizableObjectLayoutGrid::OnMaskAssetSelected(const FAssetData& AssetData)
 {
-	UTexture2D* Mask = Cast<UTexture2D>(AssetData.GetAsset());
+	UTexture2D* Mask = Cast<UTexture2D>(MutablePrivate::LoadObject(AssetData));
 	if (SelectedBlocks.Num())
 	{
 		OnSetBlockMask.ExecuteIfBound(Mask);
@@ -1000,8 +1001,6 @@ FReply SCustomizableObjectLayoutGrid::OnMouseWheel(const FGeometry& MyGeometry, 
 
 		return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse, true);
 	}
-
-	return SCompoundWidget::OnMouseWheel(MyGeometry, MouseEvent);
 }
 
 

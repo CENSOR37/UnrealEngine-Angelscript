@@ -23,8 +23,21 @@ namespace PCGVolumeSampler
 {
 	UPCGPointData* SampleVolume(FPCGContext* Context, const FVolumeSamplerParams& SamplerSettings, const UPCGSpatialData* Volume, const UPCGSpatialData* BoundingShape)
 	{
-		UPCGPointData* Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-		Data->InitializeFromData(Volume);
+		return Cast<UPCGPointData>(SampleVolume(Context, UPCGPointData::StaticClass(), SamplerSettings, Volume, BoundingShape));
+	}
+
+	UPCGBasePointData* SampleVolume(FPCGContext* Context, const UPCGSpatialData* Volume, const FVolumeSamplerParams& SamplerSettings, const UPCGSpatialData* BoundingShape)
+	{
+		return SampleVolume(Context, nullptr, SamplerSettings, Volume, BoundingShape);
+	}
+
+	UPCGBasePointData* SampleVolume(FPCGContext* Context, TSubclassOf<UPCGBasePointData> PointDataClass, const FVolumeSamplerParams& SamplerSettings, const UPCGSpatialData* Volume, const UPCGSpatialData* BoundingShape)
+	{
+		UPCGBasePointData* Data = PointDataClass != nullptr ? FPCGContext::NewObject_AnyThread<UPCGBasePointData>(Context, GetTransientPackage(), PointDataClass) : FPCGContext::NewPointData_AnyThread(Context);
+
+		FPCGInitializeFromDataParams InitializeFromDataParams(Volume);
+		InitializeFromDataParams.bInheritSpatialData = false;
+		Data->InitializeFromDataWithParams(InitializeFromDataParams);
 
 		const bool bTimeSliceIsEnabled = Context ? Context->TimeSliceIsEnabled() : false;
 		SampleVolume(Context, SamplerSettings, Volume, BoundingShape, Data, bTimeSliceIsEnabled);
@@ -32,7 +45,7 @@ namespace PCGVolumeSampler
 		return Data;
 	}
 
-	bool SampleVolume(FPCGContext* Context, const FVolumeSamplerParams& SamplerSettings, const UPCGSpatialData* Volume, const UPCGSpatialData* BoundingShape, UPCGPointData* OutputData, const bool bTimeSlicingIsEnabled)
+	bool SampleVolume(FPCGContext* Context, const FVolumeSamplerParams& SamplerSettings, const UPCGSpatialData* Volume, const UPCGSpatialData* BoundingShape, UPCGBasePointData* OutputData, const bool bTimeSlicingIsEnabled)
 	{
 		check(Volume && OutputData);
 
@@ -47,7 +60,6 @@ namespace PCGVolumeSampler
 			}
 		}
 
-		TArray<FPCGPoint>& Points = OutputData->GetMutablePoints();
 		const FVector& VoxelSize = SamplerSettings.VoxelSize;
 
 		const int32 MinX = FMath::CeilToInt(Bounds.Min.X / VoxelSize.X);
@@ -93,45 +105,85 @@ namespace PCGVolumeSampler
 			}
 		}
 
-		auto AsyncProcessingFunc = [Volume, BoundingShape, PointSteepness = SamplerSettings.PointSteepness, VoxelSize, MinX, MaxX, MinY, MaxY, MinZ](int32 Index, FPCGPoint& OutPoint)
+		auto InitializeFunc = [NumIterations, OutputData]()
 		{
-			const int X = MinX + (Index % (1 + MaxX - MinX));
-			const int Y = MinY + (Index / (1 + MaxX - MinX) % (1 + MaxY - MinY));
-			const int Z = MinZ + (Index / ((1 + MaxX - MinX) * (1 + MaxY - MinY)));
+			OutputData->SetNumPoints(NumIterations, /*bInitializeValues=*/false);
+			// Volume->SamplePoint could write to all properties
+			OutputData->AllocateProperties(EPCGPointNativeProperties::All);
+		};
 
-			const FVector SampleLocation(X * VoxelSize.X, Y * VoxelSize.Y, Z * VoxelSize.Z);
-			const FBox VoxelBox(VoxelSize * -0.5, VoxelSize * 0.5);
+		auto MoveDataRangeFunc = [OutputData](int32 RangeStartIndex, int32 MoveToIndex, int32 NumElements)
+		{
+			OutputData->MoveRange(RangeStartIndex, MoveToIndex, NumElements);
+		};
 
-			const FTransform SampleTransform = FTransform(SampleLocation);
+		auto FinishedFunc = [OutputData](int32 NumWritten)
+		{
+			OutputData->SetNumPoints(NumWritten);
+		};
 
-			// The OutPoint has not been initialized, so do it now
-			OutPoint = FPCGPoint();
+		auto ProcessRangeFunc = [OutputData, Volume, BoundingShape, PointSteepness = SamplerSettings.PointSteepness, VoxelSize, MinX, MaxX, MinY, MaxY, MinZ](int32 StartReadIndex, int32 StartWriteIndex, int32 Count)
+		{
+			int32 NumWritten = 0;
 
-			if (Volume->SamplePoint(SampleTransform, VoxelBox, OutPoint, nullptr))
+			FPCGPointValueRanges OutRanges(OutputData, /*bAllocate=*/false);
+
+			for (int32 ReadIndex = StartReadIndex; ReadIndex < StartReadIndex + Count; ++ReadIndex)
 			{
-				if (BoundingShape)
+				const int32 WriteIndex = StartWriteIndex + NumWritten;
+
+				const int X = MinX + (ReadIndex % (1 + MaxX - MinX));
+				const int Y = MinY + (ReadIndex / (1 + MaxX - MinX) % (1 + MaxY - MinY));
+				const int Z = MinZ + (ReadIndex / ((1 + MaxX - MinX) * (1 + MaxY - MinY)));
+
+				const FVector SampleLocation(X * VoxelSize.X, Y * VoxelSize.Y, Z * VoxelSize.Z);
+				const FBox VoxelBox(VoxelSize * -0.5, VoxelSize * 0.5);
+
+				const FTransform SampleTransform = FTransform(SampleLocation);
+
+				FPCGPoint OutPoint;
+
+				if (Volume->SamplePoint(SampleTransform, VoxelBox, OutPoint, nullptr))
 				{
-					FPCGPoint BoundingShapeSample;
-					if (!BoundingShape->SamplePoint(SampleTransform, VoxelBox, BoundingShapeSample, nullptr))
+					if (BoundingShape)
 					{
-						return false;
+						FPCGPoint BoundingShapeSample;
+						if (!BoundingShape->SamplePoint(SampleTransform, VoxelBox, BoundingShapeSample, nullptr))
+						{
+							continue;
+						}
 					}
-				}
 
-				OutPoint.Seed = PCGHelpers::ComputeSeed(X, Y, Z);
-				OutPoint.Steepness = PointSteepness;
-				// Reset the bounds to the expected bounds, if it was modified by the Sample Point
-				OutPoint.SetLocalBounds(VoxelBox);
-				return true;
+					OutPoint.Seed = PCGHelpers::ComputeSeed(X, Y, Z);
+					OutPoint.Steepness = PointSteepness;
+					// Reset the bounds to the expected bounds, if it was modified by the Sample Point
+					OutPoint.SetLocalBounds(VoxelBox);
+
+					OutRanges.SetFromPoint(WriteIndex, OutPoint);
+					++NumWritten;
+				}
 			}
-			else
-			{
-				return false;
-			}
+
+			return NumWritten;
 		};
 
 		FPCGAsyncState* AsyncState = Context ? &Context->AsyncState : nullptr;
-		return FPCGAsync::AsyncProcessing<FPCGPoint>(AsyncState, NumIterations, Points, AsyncProcessingFunc, /*bEnableTimeSlicing=*/Context && bTimeSlicingIsEnabled);
+		
+		return FPCGAsync::AsyncProcessingRangeEx(
+			AsyncState,
+			NumIterations,
+			InitializeFunc,
+			ProcessRangeFunc,
+			MoveDataRangeFunc,
+			FinishedFunc,
+			/*bEnableTimeSlicing=*/Context && bTimeSlicingIsEnabled);
+	}
+}
+UPCGVolumeSamplerSettings::UPCGVolumeSamplerSettings()
+{
+	if (PCGHelpers::IsNewObjectAndNotDefault(this))
+	{
+		PointSteepness = 1.0f;
 	}
 }
 
@@ -200,10 +252,10 @@ namespace PCGVolumeSamplerHelpers
 				Context->TrackObject(OutState.BoundingShape);
 			}
 
-			if (!OutState.BoundingShape && Context->SourceComponent.IsValid())
+			if (!OutState.BoundingShape && Context->ExecutionSource.IsValid())
 			{
 				// Create a bounding shape from the actor data
-				OutState.BoundingShape = Cast<UPCGSpatialData>(Context->SourceComponent->GetActorPCGData());
+				OutState.BoundingShape = Cast<UPCGSpatialData>(Context->ExecutionSource->GetExecutionState().GetSelfData());
 				bUsedDefaultBoundingShape = true;
 			}
 		}
@@ -272,9 +324,15 @@ bool FPCGVolumeSamplerElement::PrepareDataInternal(FPCGContext* Context) const
 			check(GeneratingShape);
 
 			OutState.Volume = GeneratingShape;
-			OutState.OutputData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-			OutState.OutputData->InitializeFromData(OutState.Volume);
-			Outputs[IterationIndex].Data = OutState.OutputData;
+			OutState.OutputPointData = FPCGContext::NewPointData_AnyThread(Context);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			OutState.OutputData = Cast<UPCGPointData>(OutState.OutputPointData);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+			FPCGInitializeFromDataParams InitializeFromDataParams(OutState.Volume);
+			InitializeFromDataParams.bInheritSpatialData = false;
+			OutState.OutputPointData->InitializeFromDataWithParams(InitializeFromDataParams);
+			Outputs[IterationIndex].Data = OutState.OutputPointData;
 
 			FBox& InputBounds = OutState.Settings.Bounds;
 
@@ -340,12 +398,16 @@ bool FPCGVolumeSamplerElement::ExecuteInternal(FPCGContext* Context) const
 	// The execution would have resulted in an empty set of points for all iterations
 	if (TimeSlicedContext->GetExecutionStateResult() == EPCGTimeSliceInitResult::NoOperation)
 	{
-		for (FPCGTaggedData& Input : TimeSlicedContext->InputData.GetInputs())
+		for (const FPCGTaggedData& Input : TimeSlicedContext->InputData.GetInputsByPin(PCGVolumeSamplerConstants::VolumeLabel))
 		{
 			// TODO: Empty point data (to preserve previous behavior). Eventually, should be replaced with no output at all
 			FPCGTaggedData& Output = TimeSlicedContext->OutputData.TaggedData.Add_GetRef(Input);
-			UPCGPointData* PointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-			PointData->InitializeFromData(Cast<UPCGSpatialData>(Input.Data));
+			UPCGBasePointData* PointData = FPCGContext::NewPointData_AnyThread(Context);
+			
+			FPCGInitializeFromDataParams InitializeFromDataParams(Cast<UPCGSpatialData>(Input.Data));
+			InitializeFromDataParams.bInheritSpatialData = false;
+			PointData->InitializeFromDataWithParams(InitializeFromDataParams);
+
 			Output.Data = PointData;
 		}
 
@@ -358,7 +420,7 @@ bool FPCGVolumeSamplerElement::ExecuteInternal(FPCGContext* Context) const
 
 		if (InitResult == EPCGTimeSliceInitResult::NoOperation)
 		{
-			Context->OutputData.TaggedData[IterationIndex].Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
+			Context->OutputData.TaggedData[IterationIndex].Data = FPCGContext::NewPointData_AnyThread(Context);
 
 			return true;
 		}
@@ -370,31 +432,31 @@ bool FPCGVolumeSamplerElement::ExecuteInternal(FPCGContext* Context) const
 				IterState.Settings,
 				ExecState.GeneratingShapes[IterationIndex],
 				ExecState.BoundingShape,
-				IterState.OutputData,
+				IterState.OutputPointData,
 				Context->TimeSliceIsEnabled());
 
-		PCGE_LOG_C(Verbose, LogOnly, Context, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points in volume"), IterState.OutputData->GetPoints().Num()));
+		PCGE_LOG_C(Verbose, LogOnly, Context, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points in volume"), IterState.OutputPointData->GetNumPoints()));
 
 		return bAsyncDone;
 	});
 }
 
-void FPCGVolumeSamplerElement::GetDependenciesCrc(const FPCGDataCollection& InInput, const UPCGSettings* InSettings, UPCGComponent* InComponent, FPCGCrc& OutCrc) const
+void FPCGVolumeSamplerElement::GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const
 {
 	FPCGCrc Crc;
-	IPCGElement::GetDependenciesCrc(InInput, InSettings, InComponent, Crc);
+	IPCGElement::GetDependenciesCrc(InParams, Crc);
 
-	if (const UPCGVolumeSamplerSettings* Settings = Cast<UPCGVolumeSamplerSettings>(InSettings))
+	if (const UPCGVolumeSamplerSettings* Settings = Cast<UPCGVolumeSamplerSettings>(InParams.Settings))
 	{
 		bool bUnbounded;
-		PCGSettingsHelpers::GetOverrideValue(InInput, Settings, GET_MEMBER_NAME_CHECKED(UPCGVolumeSamplerSettings, bUnbounded), Settings->bUnbounded, bUnbounded);
-		const bool bBoundsConnected = InInput.GetInputsByPin(PCGVolumeSamplerConstants::BoundingShapeLabel).Num() > 0;
+		PCGSettingsHelpers::GetOverrideValue(*InParams.InputData, Settings, GET_MEMBER_NAME_CHECKED(UPCGVolumeSamplerSettings, bUnbounded), Settings->bUnbounded, bUnbounded);
+		const bool bBoundsConnected = InParams.InputData->GetInputsByPin(PCGVolumeSamplerConstants::BoundingShapeLabel).Num() > 0;
 
 		// If we're operating in bounded mode and there is no bounding shape connected then we'll use actor bounds, and therefore take
 		// dependency on actor data.
-		if (!bUnbounded && !bBoundsConnected && InComponent)
+		if (!bUnbounded && !bBoundsConnected && InParams.ExecutionSource)
 		{
-			if (const UPCGData* Data = InComponent->GetActorPCGData())
+			if (const UPCGData* Data = InParams.ExecutionSource->GetExecutionState().GetSelfData())
 			{
 				Crc.Combine(Data->GetOrComputeCrc(/*bFullDataCrc=*/false));
 			}

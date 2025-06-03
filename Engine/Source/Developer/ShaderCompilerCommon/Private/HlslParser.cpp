@@ -7,6 +7,7 @@
 #include "HlslParser.h"
 #include "HlslExpressionParser.inl"
 #include "ShaderCompilerCommon.h"
+#include "Misc/Optional.h"
 
 namespace CrossCompiler
 {
@@ -14,6 +15,7 @@ namespace CrossCompiler
 	EParseResult ParseStructDeclaration(FHlslParser& Parser, FSymbolScope* SymbolScope, FLinearAllocator* Allocator, AST::FTypeSpecifier** OutTypeSpecifier);
 	EParseResult TryParseAttribute(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FAttribute** OutAttribute);
 	EParseResult ParseFunctionDeclaration(FHlslParser& Parser, FLinearAllocator* Allocator, TLinearArray<AST::FAttribute*>& Attributes, AST::FNode** OutFunction);
+	EParseResult TryTranslationUnit(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FNode** OutNode);
 
 	typedef EParseResult(*TTryRule)(class FHlslParser& Scanner, FLinearAllocator* Allocator, AST::FNode** OutStatement);
 	struct FRulePair
@@ -305,12 +307,12 @@ namespace CrossCompiler
 				if (ParseGeneralType(Scanner, ETF_SAMPLER_TEXTURE_BUFFER, nullptr, Allocator, &DummyTypeSpecifier) == EParseResult::Matched)
 				{
 					Declaration = new(Allocator) AST::FDeclaration(Allocator, DummyTypeSpecifier->SourceInfo);
-					Declaration->Identifier = Allocator->Strdup(DummyTypeSpecifier->TypeName);
+					Declaration->Identifier = AST::FIdentifier::New(Allocator, DummyTypeSpecifier->TypeName);
 				}
 				else if (Scanner.MatchToken(EHlslToken::Identifier))
 				{
 					Declaration = new(Allocator) AST::FDeclaration(Allocator, IdentifierToken->SourceInfo);
-					Declaration->Identifier = Allocator->Strdup(IdentifierToken->String);
+					Declaration->Identifier = AST::FIdentifier::New(Allocator, IdentifierToken->String);
 				}
 				else
 				{
@@ -341,7 +343,8 @@ namespace CrossCompiler
 				{
 					if (Scanner.MatchToken(EHlslToken::Equal))
 					{
-						const bool bAllowInitializerList = false;
+						// Setting to true allows declaration of global arrays of textures / buffers
+						const bool bAllowInitializerList = true;
 						if (ParseInitializer(Scanner, SymbolScope, bAllowInitializerList, Allocator, &Declaration->Initializer) != EParseResult::Matched)
 						{
 							Scanner.SourceError(TEXT("Invalid initializer\n"));
@@ -682,10 +685,17 @@ namespace CrossCompiler
 						FullType->Specifier = TypeSpecifier;
 
 						auto* Declaration = new(Allocator)AST::FDeclaration(Allocator, IdentifierToken->SourceInfo);
-						Declaration->Identifier = Allocator->Strdup(IdentifierToken->String);
+						Declaration->Identifier = FindOrAddIdentifier(Allocator, SymbolScope, IdentifierToken->String);
 
 						DeclaratorList->Declarations.Add(Declaration);
 						*OutDeclaratorList = DeclaratorList;
+
+						// Adding variable declarations to symbols defined within specific namespace
+						if (SymbolScope && SymbolScope->Name != nullptr)
+						{
+							SymbolScope->Symbols.Add(IdentifierToken->String);
+						}
+
 						return EParseResult::Matched;
 					}
 				}
@@ -728,7 +738,7 @@ namespace CrossCompiler
 					//... Instance
 
 					auto* Declaration = new(Allocator) AST::FDeclaration(Allocator, IdentifierToken->SourceInfo);
-					Declaration->Identifier = Allocator->Strdup(IdentifierToken->String);
+					Declaration->Identifier = FindOrAddIdentifier(Allocator, SymbolScope, IdentifierToken->String);
 
 					if (ParseDeclarationMultiArrayBracketsAndIndex(Parser.Scanner, SymbolScope, false, Allocator, Declaration) == EParseResult::Error)
 					{
@@ -773,7 +783,7 @@ namespace CrossCompiler
 					}
 
 					auto* Declaration = new(Allocator) AST::FDeclaration(Allocator, IdentifierToken->SourceInfo);
-					Declaration->Identifier = Allocator->Strdup(IdentifierToken->String);
+					Declaration->Identifier = FindOrAddIdentifier(Allocator, SymbolScope, IdentifierToken->String);
 					//AddVar
 
 					if (ParseDeclarationMultiArrayBracketsAndIndex(Parser.Scanner, SymbolScope, false, Allocator, Declaration) == EParseResult::Error)
@@ -1173,7 +1183,7 @@ namespace CrossCompiler
 		return ParseFullType(Parser.Scanner, TypeFlags, TemplateTypeFlags, Parser.CurrentScope, Allocator, OutFullySpecifiedType);
 	}
 
-	EParseResult ParseFunctionDeclarator(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FFunction** OutFunction)
+	EParseResult ParseFunctionDeclarator(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FFunction** OutFunction, TOptional<FCreateSymbolScope>* OutScope)
 	{
 		uint32 OriginalToken = Parser.Scanner.GetCurrentTokenIndex();
 		AST::FFullySpecifiedType* ReturnType = nullptr;
@@ -1244,16 +1254,16 @@ namespace CrossCompiler
 		auto* Function = new(Allocator) AST::FFunction(Allocator, Identifier->SourceInfo);
 		if (OperatorIdentifier)
 		{
-			Function->Identifier = OperatorIdentifier;
+			Function->Identifier = AST::FIdentifier::New(Allocator, OperatorIdentifier);
 			Function->bIsOperator = true;
 		}
 		else
 		{
-			Function->Identifier = Allocator->Strdup(Identifier->String);
+			Function->Identifier = FindOrAddIdentifier(Allocator, Parser.CurrentScope, Identifier->String);
 		}
 		if (ScopeIdentifier)
 		{
-			Function->ScopeIdentifier = Allocator->Strdup(ScopeIdentifier->String);
+			Function->ScopeIdentifier = AST::FIdentifier::New(Allocator, ScopeIdentifier->String);
 		}
 		Function->ReturnType = ReturnType;
 
@@ -1267,6 +1277,11 @@ namespace CrossCompiler
 		}
 		else
 		{
+			if (OutScope)
+			{
+				OutScope->Emplace(Allocator, &Parser.CurrentScope, FSymbolScope::EType::Function);
+			}
+
 			Result = ParseFunctionParameterDeclaration(Parser, Allocator, Function);
 			if (Result == EParseResult::Error)
 			{
@@ -1302,9 +1317,41 @@ Done:
 		return TryStatementRules(Parser, Allocator, OutStatement);
 	}
 
+	EParseResult ParseNamespaceBlock(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FNode** OutStatement)
+	{
+		const FHlslToken* Token = Parser.Scanner.PeekToken();
+		const FHlslToken* Token1 = Parser.Scanner.PeekToken(1);
+		const FHlslToken* Token2 = Parser.Scanner.PeekToken(2);
+
+		if (Token && Token->Token == EHlslToken::Namespace && 
+			Token1 && Token1->Token == EHlslToken::Identifier && 
+			Token2 && Token2->Token == EHlslToken::LeftBrace)
+		{
+			FCreateSymbolScope NamespaceSymbolScope(Allocator, &Parser.CurrentScope, FSymbolScope::EType::Namespace);
+			Parser.CurrentScope->Name = *(Token1->String);
+
+			check(Parser.Scanner.MatchToken(EHlslToken::Namespace));
+			check(Parser.Scanner.MatchToken(EHlslToken::Identifier));
+			check(Parser.Scanner.MatchToken(EHlslToken::LeftBrace));
+
+			do
+			{
+				auto Result = TryTranslationUnit(Parser, Allocator, OutStatement);
+				if (Result != EParseResult::Matched)
+				{
+					return ParseResultError();
+				}
+			}while(!Parser.Scanner.MatchToken(EHlslToken::RightBrace));
+
+			return EParseResult::Matched;
+		}
+
+		return EParseResult::NotMatched;
+	}
+	
 	EParseResult ParseStatementBlock(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FNode** OutStatement)
 	{
-		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope);
+		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope, FSymbolScope::EType::Statement);
 		auto* Block = new(Allocator) AST::FCompoundStatement(Allocator, Parser.Scanner.GetCurrentToken()->SourceInfo);
 		// To help debug
 		AST::FNode* PrevStatement = nullptr;
@@ -1385,8 +1432,13 @@ Done:
 			return ParseResultError();
 		}
 
+		// Symbol scope to be used for function parameters and body, but not the function name itself.
+		// We use TOptional here because FCreateSymbolScope destructor should run here (after finishing parsing the body), 
+		// but it will be constructed inside ParseFunctionDeclarator.
+		TOptional<FCreateSymbolScope> FunctionSymbolScope;
+
 		AST::FFunction* Function = nullptr;
-		EParseResult Result = ParseFunctionDeclarator(Parser, Allocator, &Function);
+		EParseResult Result = ParseFunctionDeclarator(Parser, Allocator, &Function, &FunctionSymbolScope);
 		if (Result == EParseResult::NotMatched)
 		{
 			if (bFoundInline)
@@ -1443,6 +1495,12 @@ Done:
 				FunctionDefinition->Body = (AST::FCompoundStatement*)Body;
 				FunctionDefinition->Prototype = Function;
 				*OutFunction = FunctionDefinition;
+				
+				// Adding function declarations to symbols defined within specific namespace
+				if (Parser.CurrentScope && Parser.CurrentScope->Name != nullptr)
+				{
+					Parser.CurrentScope->Symbols.Add(FunctionDefinition->Prototype->Identifier->ToString());
+				}
 			}
 		}
 
@@ -1451,6 +1509,19 @@ Done:
 
 	EParseResult ParseLocalDeclaration(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FNode** OutDeclaration)
 	{
+		// We don't support namespace declarations in Local scopes, only in Global scopes. Local declarations that start with <namespace>:: are not allowed in language syntax
+		const FHlslToken* Token = Parser.Scanner.PeekToken();
+		const FHlslToken* Token2 = Parser.Scanner.PeekToken(1);
+		if (Token && !Token->String.IsEmpty() && Token2 && Token2->Token == EHlslToken::ColonColon)
+		{
+			const FSymbolScope* Namespace = Parser.CurrentScope->GetGlobalScope();
+			Namespace = Namespace->FindNamespace(*Token->String);
+			if (Namespace)
+			{
+				return EParseResult::NotMatched;
+			}
+		}
+
 		AST::FDeclaratorList* List = nullptr;
 		auto Result = ParseGeneralDeclaration(
 			Parser, Parser.CurrentScope, Allocator, &List, 0,
@@ -1595,7 +1666,7 @@ Done:
 
 	EParseResult ParseDoStatement(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FNode** OutStatement)
 	{
-		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope);
+		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope, FSymbolScope::EType::Do);
 		const auto* Token = Parser.Scanner.GetCurrentToken();
 		AST::FNode* Body = nullptr;
 		auto Result = ParseStatement(Parser, Allocator, &Body);
@@ -1644,7 +1715,7 @@ Done:
 
 	EParseResult ParseWhileStatement(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FNode** OutStatement)
 	{
-		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope);
+		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope, FSymbolScope::EType::While);
 		const auto* Token = Parser.Scanner.GetCurrentToken();
 		if (!Parser.Scanner.MatchToken(EHlslToken::LeftParenthesis))
 		{
@@ -1681,7 +1752,7 @@ Done:
 
 	EParseResult ParseForStatement(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FNode** OutStatement)
 	{
-		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope);
+		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope, FSymbolScope::EType::For);
 		const auto* Token = Parser.Scanner.GetCurrentToken();
 		if (!Parser.Scanner.MatchToken(EHlslToken::LeftParenthesis))
 		{
@@ -1784,7 +1855,7 @@ Done:
 
 	EParseResult ParseIfStatement(FHlslParser& Parser, FLinearAllocator* Allocator, AST::FNode** OutStatement)
 	{
-		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope);
+		FCreateSymbolScope SymbolScope(Allocator, &Parser.CurrentScope, FSymbolScope::EType::If);
 
 		auto* Statement = new(Allocator) AST::FSelectionStatement(Allocator, Parser.Scanner.GetCurrentToken()->SourceInfo);
 
@@ -2079,7 +2150,8 @@ Done:
 		auto* Statement = new(Allocator) AST::FExpressionStatement(Allocator, nullptr, Parser.Scanner.GetCurrentToken()->SourceInfo);
 		if (ParseExpression(Parser.Scanner, Parser.CurrentScope, EEF_ALLOW_ASSIGNMENT, Allocator, &Statement->Expression) == EParseResult::Matched)
 		{
-			if (Parser.Scanner.MatchToken(EHlslToken::Semicolon))
+			// Adding Comma to handle free form expressions that can sometimes be generated from blueprints. We could adjust RulesStatements and swap ParseExpressionStatement there with ParseExpressionList2 but this seems to work as well and less code changes
+			if (Parser.Scanner.MatchToken(EHlslToken::Semicolon) || Parser.Scanner.MatchToken(EHlslToken::Comma))
 			{
 				*OutStatement = Statement;
 				return EParseResult::Matched;
@@ -2149,9 +2221,9 @@ Done:
 						CrossCompiler::AST::FDeclaration* Decl = DeclNode->AsDeclaration();
 						if (Decl)
 						{
-							if (Decl->Identifier && Decl->Identifier[0])
+							if (Decl->Identifier && Decl->Identifier->Len())
 							{
-								Parser.CurrentScope->Add(Decl->Identifier);
+								Parser.CurrentScope->Add(Decl->Identifier->GetData());
 							}
 						}
 						else
@@ -2231,7 +2303,7 @@ Done:
 			break;
 		}
 
-		const auto* Peek = Parser.Scanner.GetCurrentToken();
+		const CrossCompiler::FHlslToken* Peek = Parser.Scanner.GetCurrentToken();
 		if (!Peek)
 		{
 			return ParseResultError();
@@ -2267,13 +2339,19 @@ Done:
 			return Result;
 		}
 
+		Result = ParseNamespaceBlock(Parser, Allocator, OutNode);
+		if (Result == EParseResult::Error || Result == EParseResult::Matched)
+		{
+			return Result;
+		}
+
 		// Ignore semicolons with no code before them.
 		if (Parser.Scanner.MatchToken(EHlslToken::Semicolon))
 		{
 			return EParseResult::Ignore;
 		}
 
-		Parser.Scanner.SourceError(TEXT("Unable to match rule!"));
+		Parser.Scanner.SourceError(FString::Printf(TEXT("Unable to match rule! [Token=\"%s\"]"), *Peek->String));
 		return ParseResultError();
 	}
 
@@ -2304,8 +2382,8 @@ Done:
 	FHlslParser::FHlslParser(FLinearAllocator* InAllocator, FCompilerMessages& InCompilerMessages, TConstArrayView<FScopedDeclarations> InScopedDeclarations) :
 		Scanner(InCompilerMessages),
 		CompilerMessages(InCompilerMessages),
-		GlobalScope(InAllocator, nullptr),
-		Namespaces(InAllocator, nullptr),
+		GlobalScope(InAllocator, nullptr, FSymbolScope::EType::Global),
+		Namespaces(InAllocator, nullptr, FSymbolScope::EType::Namespace),
 		Allocator(InAllocator)
 	{
 		CurrentScope = &GlobalScope;
@@ -2317,7 +2395,7 @@ Done:
 			FSymbolScope* IterScope = CurrentScope;
 			for (FStringView Scope : ScopedDeclarations.Scope)
 			{
-				ScopeStack.Emplace(Allocator, &IterScope);
+				ScopeStack.Emplace(Allocator, &IterScope, FSymbolScope::EType::ScopedDeclaration);
 				IterScope->Name = Scope.GetData();
 			}
 
@@ -2335,41 +2413,13 @@ Done:
 	{
 		bool Parse(const FString& Input, const FString& Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<FScopedDeclarations> InScopedDeclarations, TCallback* Callback, void* CallbackData)
 		{
-			FLinearAllocator Allocator;
-			FHlslParser Parser(&Allocator, OutCompilerMessages, InScopedDeclarations);
-			if (!Parser.Scanner.Lex(Input, Filename))
-			{
-				return false;
-			}
+			CrossCompiler::FNodeContainer Container;
 
-			//Parser.Scanner.Dump();
-
-			bool bSuccess = true;
-			TLinearArray<AST::FNode*> Nodes(&Allocator);
-			while (Parser.Scanner.HasMoreTokens())
-			{
-				auto LastIndex = Parser.Scanner.GetCurrentTokenIndex();
-
-				static FString GlobalDeclOrDefinition(TEXT("Global declaration or definition"));
-				AST::FNode* Node = nullptr;
-				auto Result = TryTranslationUnit(Parser, &Allocator, &Node);
-				if (Result == EParseResult::Error)
-				{
-					bSuccess = false;
-					break;
-				}
-				else
-				{
-					check(Result == EParseResult::Matched);
-					Nodes.Add(Node);
-				}
-
-				check(LastIndex != Parser.Scanner.GetCurrentTokenIndex());
-			}
+			const bool bSuccess = Parse(Input, Filename, OutCompilerMessages, InScopedDeclarations, Container);
 
 			if (bSuccess && Callback)
 			{
-				Callback(CallbackData, &Allocator, Nodes);
+				Callback(CallbackData, &Container.Allocator, Container.Nodes);
 			}
 
 			return bSuccess;
@@ -2377,22 +2427,35 @@ Done:
 
 		bool Parse(const FString& Input, const FString& Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<FScopedDeclarations> InScopedDeclarations, TFunction< void(CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes)> Function)
 		{
-			FLinearAllocator Allocator;
-			FHlslParser Parser(&Allocator, OutCompilerMessages, InScopedDeclarations);
+			CrossCompiler::FNodeContainer Container;
+
+			const bool bSuccess = Parse(Input, Filename, OutCompilerMessages, InScopedDeclarations, Container);
+
+			if (bSuccess)
+			{
+				Function(&Container.Allocator, Container.Nodes);
+			}
+
+			return bSuccess;
+		}
+
+		bool Parse(const FString& Input, const FString& Filename, FCompilerMessages& OutCompilerMessages, TConstArrayView<FScopedDeclarations> InScopedDeclarations, CrossCompiler::FNodeContainer& OutContainer)
+		{
+			FHlslParser Parser(&OutContainer.Allocator, OutCompilerMessages, InScopedDeclarations);
 			if (!Parser.Scanner.Lex(Input, Filename))
 			{
 				return false;
 			}
 
 			bool bSuccess = true;
-			TLinearArray<AST::FNode*> Nodes(&Allocator);
+
 			AST::FNode* PrevNode = nullptr;
 			while (Parser.Scanner.HasMoreTokens())
 			{
 				auto LastIndex = Parser.Scanner.GetCurrentTokenIndex();
 				static FString GlobalDeclOrDefinition(TEXT("Global declaration or definition"));
 				AST::FNode* Node = nullptr;
-				auto Result = TryTranslationUnit(Parser, &Allocator, &Node);
+				auto Result = TryTranslationUnit(Parser, &OutContainer.Allocator, &Node);
 				if (Result == EParseResult::Error)
 				{
 					bSuccess = false;
@@ -2405,25 +2468,14 @@ Done:
 				else
 				{
 					check(Result == EParseResult::Matched);
-					/*
-					if (bDump && Node)
-					{
-					Node->Dump(0);
-					}
-					*/
 					checkf(Node, TEXT("Null AST Node! PrevNode @ %s(%d)"),
 						((PrevNode && PrevNode->SourceInfo.Filename) ? *(*PrevNode->SourceInfo.Filename) : TEXT("<none>")),
 						(PrevNode ? PrevNode->SourceInfo.Line : 0));
-					Nodes.Add(Node);
+					OutContainer.Nodes.Add(Node);
 				}
 
 				check(LastIndex != Parser.Scanner.GetCurrentTokenIndex());
 				PrevNode = Node;
-			}
-
-			if (bSuccess)
-			{
-				Function(&Allocator, Nodes);
 			}
 
 			return bSuccess;

@@ -10,6 +10,7 @@
 #include "UserInterface/PropertyEditor/SPropertyEditorArrayItem.h"
 
 #include "UObject/PropertyOptional.h"
+#include "VerseVM/VVMCVars.h"
 
 #define LOCTEXT_NAMESPACE "ItemPropertyNode"
 
@@ -97,57 +98,109 @@ uint8* FItemPropertyNode::GetValueAddress(uint8* StartAddress, bool bIsSparseDat
 /**
  * Overridden function for special setup
  */
-TSharedPtr<FPropertyNode>& FItemPropertyNode::GetOrCreateOptionalValueNode(void)
+void FItemPropertyNode::InitBeforeNodeFlags()
 {
-	if (OptionalValueNode)
-	{
-		return OptionalValueNode;
-	}
+	FPropertyNode::InitBeforeNodeFlags();
+	
+	const FProperty* MyProperty = Property.Get();
+	const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(MyProperty);
 
-	FProperty* MyProperty = GetProperty();
-	if (FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(MyProperty))
+	if (ObjectProperty)
 	{
-		void* Optional = NULL;
-		FReadAddressList Addresses;
-		if (GetReadAddress(Addresses))
+		if (Verse::CVarUseDynamicSubobjectInstancing->GetBool())
 		{
-			for (int i = 0; i < Addresses.Num(); i++)
+			if (ObjectProperty->GetOwnerClass()->ShouldUseDynamicSubobjectInstancing())
 			{
-				Optional = Addresses.GetAddress(i);
-				if (OptionalProperty->IsSet(Optional))
-				{
-					OptionalValueNode = TSharedRef<FPropertyNode>(new FItemPropertyNode());
+				SetNodeFlags(EPropertyNodeFlags::SupportsDynamicInstancing, true);
+			}
+		}
+		else
+		{
+			static const FName Name_SupportsDynamicInstance("SupportsDynamicInstance");
 
-					FPropertyNodeInitParams InitParams;
-					InitParams.ParentNode = SharedThis(this);
-					InitParams.Property = OptionalProperty->GetValueProperty();
-					InitParams.bAllowChildren = true;
-					InitParams.bForceHiddenPropertyVisibility = !!HasNodeFlags(EPropertyNodeFlags::ShouldShowHiddenProperties);
-					InitParams.bCreateDisableEditOnInstanceNodes = !!HasNodeFlags(EPropertyNodeFlags::ShouldShowDisableEditOnInstance);
-
-					OptionalValueNode->InitNode(InitParams);
-				}
+			if (ObjectProperty->HasMetaData(Name_SupportsDynamicInstance))
+			{
+				SetNodeFlags(EPropertyNodeFlags::SupportsDynamicInstancing, true);
 			}
 		}
 	}
-	return OptionalValueNode;
 }
 
-/**
- * Overridden function for special setup
- */
 void FItemPropertyNode::InitExpansionFlags(void)
 {
 	FProperty* MyProperty = GetProperty();
 
-	if (TSharedPtr<FPropertyNode>& ValueNode = GetOrCreateOptionalValueNode())
-	{
-		// This is a set optional, so check its SetValue instead.
-		MyProperty = ValueNode->GetProperty();
-	}
-
 	bool bExpandableType = CastField<FStructProperty>(MyProperty)
-		|| (CastField<FArrayProperty>(MyProperty) || CastField<FSetProperty>(MyProperty) || CastField<FMapProperty>(MyProperty));
+						|| CastField<FArrayProperty>(MyProperty)
+						|| CastField<FSetProperty>(MyProperty)
+						|| CastField<FMapProperty>(MyProperty)
+						|| CastField<FOptionalProperty>(MyProperty);
+						
+	auto IsDynamicInstanced = [this, MyProperty]()
+	{
+		if (!HasNodeFlags(EPropertyNodeFlags::SupportsDynamicInstancing))
+		{
+			return false;
+		}
+		// Handle dynamic instancing
+		// The property will instance the object under it only if that object is within this object's outer
+		// otherwise the object will be a reference
+		// The Property tree needs to dead end the generation of PropertyNodes for references to objects otherwise initializing
+		// the child nodes amounts to effectively enumerating all paths to a given property on the referenced object which can have considerable
+		// performance and memory issues
+		FObjectProperty* ObjectProperty = CastField<FObjectProperty>(MyProperty);
+		if (!ObjectProperty)
+		{
+			return false;
+		}
+		
+		// Walk up the PropertyNode tree to find the nearest ObjectNode, this will be the outer we check against
+		const FObjectPropertyNode* ParentObjectNode = FindObjectItemParent();
+		if (!ParentObjectNode)
+		{
+			return false;
+		}
+		
+		FReadAddressList ObjectAddresses;
+		if( !GetReadAddress(!!HasNodeFlags(EPropertyNodeFlags::SingleSelectOnly), ObjectAddresses, false ) )
+		{
+			return false;
+		}
+		
+		if (ParentObjectNode->GetNumObjects() != ObjectAddresses.Num())
+		{
+			// Cannot establish a one-to-one mapping of objects, so it is not possible to determine if the object is dynamic instanced
+			return false;
+		}
+		
+		// We've got some addresses, and we know they're all NULL or non-NULL.
+		// Have a peek at them and check if they are instanced.  They must all be instanced otherwise we dead-end the node expansion
+		for (int32 i = 0; i < ObjectAddresses.Num(); i++)
+		{
+			const UObject* Outer = ParentObjectNode->GetUObject(i);
+			UObject* Obj = ObjectProperty->GetObjectPropertyValue(ObjectAddresses.GetAddress(i));
+			if(Outer != nullptr && Obj != nullptr)
+			{
+				if (!Obj->IsInOuter(Outer))
+				{
+					return false;
+				}
+			}
+			else
+			{
+				return false;
+			}
+		}
+		
+		return true;
+	};
+
+	const bool bIsDynamicInstanced = IsDynamicInstanced();
+	if (bIsDynamicInstanced)
+	{
+		SetNodeFlags(EPropertyNodeFlags::DynamicInstance, true);
+		bExpandableType = true;
+	}
 
 	if (bExpandableType
 		|| HasNodeFlags(EPropertyNodeFlags::EditInlineNew)
@@ -169,6 +222,7 @@ void FItemPropertyNode::InitChildNodes()
 	FSetProperty* SetProperty = CastField<FSetProperty>(MyProperty);
 	FMapProperty* MapProperty = CastField<FMapProperty>(MyProperty);
 	FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(MyProperty);
+	FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(MyProperty);
 
 	const bool bShouldShowHiddenProperties = !!HasNodeFlags(EPropertyNodeFlags::ShouldShowHiddenProperties);
 	const bool bShouldShowDisableEditOnInstance = !!HasNodeFlags(EPropertyNodeFlags::ShouldShowDisableEditOnInstance);
@@ -407,6 +461,32 @@ void FItemPropertyNode::InitChildNodes()
 
 				NewObjectNode->InitNode( InitParams );
 				AddChildNode(NewObjectNode);
+			}
+		}
+	}
+	else if (OptionalProperty)
+	{
+		void* Optional = NULL;
+		FReadAddressList Addresses;
+		if (GetReadAddress(Addresses))
+		{
+			for (int i = 0; i < Addresses.Num(); i++)
+			{
+				Optional = Addresses.GetAddress(i);
+				if (OptionalProperty->IsSet(Optional))
+				{
+					TSharedPtr<FItemPropertyNode> ValueNode = MakeShared<FItemPropertyNode>();
+
+					FPropertyNodeInitParams InitParams;
+					InitParams.ParentNode = SharedThis(this);
+					InitParams.Property = OptionalProperty->GetValueProperty();
+					InitParams.bAllowChildren = true;
+					InitParams.bForceHiddenPropertyVisibility = !!HasNodeFlags(EPropertyNodeFlags::ShouldShowHiddenProperties);
+					InitParams.bCreateDisableEditOnInstanceNodes = !!HasNodeFlags(EPropertyNodeFlags::ShouldShowDisableEditOnInstance);
+
+					ValueNode->InitNode(InitParams);
+					AddChildNode(ValueNode);
+				}
 			}
 		}
 	}

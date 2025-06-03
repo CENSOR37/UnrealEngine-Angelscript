@@ -77,8 +77,8 @@ class UParticleModuleBeamSource : public UParticleModuleBeamBase
 	//End UObject Interface
 
 	//Begin UParticleModule Interface
-	virtual void Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase) override;
-	virtual void Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime) override;
+	virtual void Spawn(const FSpawnContext& Context) override;
+	virtual void Update(const FUpdateContext& Context) override;
 	virtual uint32 RequiredBytes(UParticleModuleTypeDataBase* TypeData) override;
 	virtual void AutoPopulateInstanceProperties(UParticleSystemComponent* PSysComp) override;
 	virtual void GetParticleSysParamsUtilized(TArray<FString>& ParticleSysParamList) override;
@@ -97,7 +97,7 @@ class UParticleModuleBeamSource : public UParticleModuleBeamBase
 						
 
 	// @todo document
-	bool ResolveSourceData(FParticleBeam2EmitterInstance* BeamInst, 
+	bool ResolveSourceData(const FContext& Context, FParticleBeam2EmitterInstance* BeamInst, 
 				FBeam2TypeDataPayload* BeamData, const uint8* ParticleBase, 
 				int32& CurrentOffset, int32	ParticleIndex, bool bSpawning,
 				FBeamParticleModifierPayloadData* ModifierData);

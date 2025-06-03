@@ -39,8 +39,8 @@ TSharedRef<SWidget>	SGraphPinString::GetDefaultValueWidget()
 	if (bIsMultiLine)
 	{
 		return SNew(SBox)
-			.MinDesiredWidth(18)
-			.MaxDesiredHeight(200)
+			.MinDesiredWidth(18.0f)
+			.MaxDesiredHeight(200.0f)
 			[
 				SNew(SMultiLineEditableTextBox)
 				.Style(FAppStyle::Get(), "Graph.EditableTextBox")
@@ -50,7 +50,7 @@ TSharedRef<SWidget>	SGraphPinString::GetDefaultValueWidget()
 				.IsReadOnly(this, &SGraphPinString::GetDefaultValueIsReadOnly)
 				.OnTextCommitted(this, &SGraphPinString::SetTypeInValue)
 				.ForegroundColor(FSlateColor::UseForeground())
-				.WrapTextAt(400)
+				.WrapTextAt(400.0f)
 				.ModiferKeyForNewLine(EModifierKey::Shift)
 			];
 	}
@@ -63,8 +63,8 @@ TSharedRef<SWidget>	SGraphPinString::GetDefaultValueWidget()
 		}
 
 		return SNew(SBox)
-			.MinDesiredWidth(18)
-			.MaxDesiredWidth(400)
+			.MinDesiredWidth(18.0f)
+			.MaxDesiredWidth(400.0f)
 			[
 				SNew(SEditableTextBox)
 					.Style(FAppStyle::Get(), "Graph.EditableTextBox")
@@ -142,36 +142,42 @@ TSharedPtr<SWidget> SGraphPinString::TryBuildComboBoxWidget()
 		return nullptr;
 	}
 
+	ComboBoxOptions.Empty();
+
+	TArray<UObject*> PropertyContainers;
+
 	const UK2Node_CallFunction* CallFunctionNode = Cast<UK2Node_CallFunction>(GraphPinObj->GetOwningNode());
-	if (!CallFunctionNode)
+	if (CallFunctionNode)
+	{
+		const UClass* FunctionParentClass = CallFunctionNode->FunctionReference.GetMemberParentClass();
+		if (!FunctionParentClass)
+		{
+			// If we don't have a parent class, then we have to be in self context
+			if (!CallFunctionNode->FunctionReference.IsSelfContext())
+			{
+				return nullptr;
+			}
+
+			// If we're in self context, let's get the Blueprint we're residing in
+			const UBlueprint* Blueprint = GraphPinObj->GetOwningNode()->GetTypedOuter<UBlueprint>();
+			if (!Blueprint || !Blueprint->GeneratedClass)
+			{
+				return nullptr;
+			}
+
+			// Work with the blueprint class the node is in
+			FunctionParentClass = Blueprint->GeneratedClass;
+		}
+
+		PropertyContainers.Add(FunctionParentClass->GetDefaultObject());
+	}
+
+	PropertyEditorUtils::GetPropertyOptions(PropertyContainers, GetOptionsFunctionName, ComboBoxOptions);
+
+	if(ComboBoxOptions.Num() == 0)
 	{
 		return nullptr;
 	}
-
-	const UClass* FunctionParentClass = CallFunctionNode->FunctionReference.GetMemberParentClass();
-	if (!FunctionParentClass)
-	{
-		// If we don't have a parent class, then we have to be in self context
-		if (!CallFunctionNode->FunctionReference.IsSelfContext())
-		{
-			return nullptr;
-		}
-
-		// If we're in self context, let's get the Blueprint we're residing in
-		const UBlueprint* Blueprint = GraphPinObj->GetOwningNode()->GetTypedOuter<UBlueprint>();
-		if (!Blueprint || !Blueprint->GeneratedClass)
-		{
-			return nullptr;
-		}
-
-		// Work with the blueprint class the node is in
-		FunctionParentClass = Blueprint->GeneratedClass;
-	}
-
-	ComboBoxOptions.Empty();
-
-	TArray<UObject*> PropertyContainers = { FunctionParentClass->GetDefaultObject() };
-	PropertyEditorUtils::GetPropertyOptions(PropertyContainers, GetOptionsFunctionName, ComboBoxOptions);
 
 	const FString DefaultString = GraphPinObj->GetDefaultAsString();
 	const TSharedPtr<FString>* DefaultValue = ComboBoxOptions.FindByPredicate([&DefaultString](
@@ -181,8 +187,8 @@ TSharedPtr<SWidget> SGraphPinString::TryBuildComboBoxWidget()
 	});
 
 	return SNew(SBox)
-		.MinDesiredWidth(18)
-		.MaxDesiredWidth(400)
+		.MinDesiredWidth(18.0f)
+		.MaxDesiredWidth(400.0f)
 		[
 			SNew(SSearchableComboBox)
 				.OptionsSource(&ComboBoxOptions)

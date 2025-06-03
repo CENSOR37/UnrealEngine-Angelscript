@@ -1,7 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using UnrealBuildTool;
-
 public class DerivedDataEditor : ModuleRules
 {
 	public DerivedDataEditor(ReadOnlyTargetRules Target)
@@ -24,8 +23,7 @@ public class DerivedDataEditor : ModuleRules
 				"WorkspaceMenuStructure",
 				"MessageLog",
 				"ToolWidgets",
-				"UATHelper",
-				"Zen"
+				"DerivedDataWidgets"
 			});
 
 		DynamicallyLoadedModuleNames.AddRange(
@@ -37,6 +35,6 @@ public class DerivedDataEditor : ModuleRules
 		PrivateIncludePathModuleNames.AddRange(
 			new string[] {
 			});
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 	}
 }

@@ -23,6 +23,8 @@ public:
 
 	void AddValue(FAllocationContext Context, VValue Value);
 
+	COREUOBJECT_API void RemoveRange(uint32 StartIndex, uint32 Count);
+
 	template <typename T>
 	void Append(FAllocationContext Context, VArrayBase& Array);
 	void Append(FAllocationContext Context, VArrayBase& Array);
@@ -33,17 +35,12 @@ public:
 	{
 		static_assert(std::is_base_of_v<VArrayBase, VArray>);
 		static_assert(sizeof(VArray) == sizeof(VArrayBase));
-		SetEmergentType(Context, VEmergentTypeCreator::GetOrCreate(Context, VTypeCreator::GetOrCreate<VTypeArray>(Context, Num()), &VArray::StaticCppClassInfo));
+		SetEmergentType(Context, &VArray::GlobalTrivialEmergentType.Get(Context));
 	}
 
 	static VMutableArray& New(FAllocationContext Context, uint32 NumValues, uint32 InitialCapacity, EArrayType ArrayType)
 	{
 		return *new (Context.AllocateFastCell(sizeof(VMutableArray))) VMutableArray(Context, NumValues, InitialCapacity, ArrayType);
-	}
-
-	static VMutableArray& New(FAllocationContext Context, uint32 NumValues, EArrayType ArrayType)
-	{
-		return VMutableArray::New(Context, NumValues, NumValues, ArrayType);
 	}
 
 	static VMutableArray& New(FAllocationContext Context, std::initializer_list<VValue> InitList)
@@ -67,9 +64,9 @@ public:
 		return VMutableArray::New(Context, 0, 0, EArrayType::None);
 	}
 
-	static void SerializeImpl(VMutableArray*& This, FAllocationContext Context, FAbstractVisitor& Visitor) { Serialize(This, Context, Visitor); }
+	static void SerializeLayout(FAllocationContext Context, VMutableArray*& This, FStructuredArchiveVisitor& Visitor) { SerializeLayoutImpl<VMutableArray>(Context, This, Visitor); }
 
-	COREUOBJECT_API VValue FreezeImpl(FAllocationContext Context);
+	COREUOBJECT_API FOpResult FreezeImpl(FAllocationContext Context);
 
 private:
 	VMutableArray(FAllocationContext Context, uint32 NumValues, uint32 InitialCapacity, EArrayType ArrayType)

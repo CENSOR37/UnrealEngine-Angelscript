@@ -9,6 +9,7 @@
 
 
 struct FMovieSceneSequenceTransform;
+class UMovieScene;
 
 /**
  * Parameter utility that converts section timing parameters to a transform using Seconds values.
@@ -73,6 +74,16 @@ struct FMovieSceneSectionTimingParametersSeconds
 	 * Make a transform out of these parameters
 	 */
 	MOVIESCENE_API FMovieSceneSequenceTransform MakeTransform(const FFrameRate& OuterFrameRate, const TRange<FFrameNumber>& OuterRange, double SourceDuration, double InnerPlayRate) const;
+
+	MOVIESCENE_API void AddPositionInOuterAsOffset(FMovieSceneSequenceTransform& Transform, const FFrameTime& Offset) const;
+
+	MOVIESCENE_API void AddPlayRate(FMovieSceneSequenceTransform& Transform) const;
+
+	MOVIESCENE_API void AddFrameRateConversion(FMovieSceneSequenceTransform& Transform, const FFrameRate& OuterFrameRate, const FFrameRate& InnerFrameRate) const;
+
+	MOVIESCENE_API void AddInnerStartOffset(FMovieSceneSequenceTransform& Transform, const FFrameTime& Offset) const;
+
+	MOVIESCENE_API void AddLoopingOrClampingAndReverse(FMovieSceneSequenceTransform& Result, const double Duration, const double Offset) const;
 };
 
 
@@ -139,6 +150,20 @@ struct FMovieSceneSectionTimingParametersFrames
 	 * Make a transform out of these parameters
 	 */
 	MOVIESCENE_API FMovieSceneSequenceTransform MakeTransform(const FFrameRate& OuterFrameRate, const TRange<FFrameNumber>& OuterRange, const FFrameRate& InnerFrameRate, const TRange<FFrameNumber>& InnerRange) const;
+
+	/**
+	 * Helpers
+	 */
+	MOVIESCENE_API void AddPositionInOuterAsOffset(FMovieSceneSequenceTransform& Transform, const FFrameTime& Offset) const;
+
+	MOVIESCENE_API void AddPlayRate(FMovieSceneSequenceTransform& Transform) const;
+
+	MOVIESCENE_API void AddFrameRateConversion(FMovieSceneSequenceTransform& Transform, const FFrameRate& OuterFrameRate, const FFrameRate& InnerFrameRate) const;
+
+	MOVIESCENE_API void AddInnerStartOffset(FMovieSceneSequenceTransform& Transform, const FFrameTime& Offset) const;
+
+	MOVIESCENE_API void AddLoopingOrClampingAndReverse(FMovieSceneSequenceTransform& Result, const FFrameNumber& Duration, const FFrameNumber& Offset) const;
+
 };
 
 namespace UE::MovieScene

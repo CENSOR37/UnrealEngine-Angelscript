@@ -9,9 +9,17 @@
 #include "Core/CameraObjectRtti.h"
 #include "Templates/SharedPointer.h"
 
+#include "CameraEvaluationContext.generated.h"
+
 class APlayerController;
 class UCameraAsset;
 class UCameraDirector;
+
+UENUM(BlueprintType)
+enum class ECameraEvaluationDataCondition : uint8
+{
+	ActiveCameraRig
+};
 
 namespace UE::Cameras
 {
@@ -37,7 +45,11 @@ struct FCameraEvaluationContextInitializeParams
  */
 struct FCameraEvaluationContextActivateParams
 {
+	/** The system the context will evaluate inside of. */
 	FCameraSystemEvaluator* Evaluator = nullptr;
+
+	/** The parent context, if any. */
+	TSharedPtr<FCameraEvaluationContext> ParentContext;
 };
 
 /**
@@ -86,9 +98,6 @@ public:
 	/** Gets the camera asset that is hosted in this context. */
 	const UCameraAsset* GetCameraAsset() const { return CameraAsset; }
 
-	/** Gets the camera system evaluator. Only valid if this evaluation context is active. */
-	FCameraSystemEvaluator* GetCameraSystemEvaluator() const { return CameraSystemEvaluator; }
-
 	/** Gets the initial evaluation result for all camera rigs in this context. */
 	const FCameraNodeEvaluationResult& GetInitialResult() const { return InitialResult; }
 
@@ -98,8 +107,28 @@ public:
 	/** Gets the camera director evaluator that runs the camera rigs of this context. */
 	FCameraDirectorEvaluator* GetDirectorEvaluator() const { return DirectorEvaluator; }
 
+	/** Gets the parent evaluation context, if any. */
+	TSharedPtr<const FCameraEvaluationContext> GetParentContext() const { return WeakParent.Pin(); }
+
+	/** Gets the parent evaluation context, if any. */
+	TSharedPtr<FCameraEvaluationContext> GetParentContext() { return WeakParent.Pin(); }
+
 	/** Gets the children evaluation contexts running inside this context. */
 	TArrayView<const TSharedPtr<FCameraEvaluationContext>> GetChildrenContexts() const { return ChildrenContexts; }
+
+	/** Gets the size of the viewport that cameras inside the context are being viewed through. */
+	FIntPoint GetViewportSize() const;
+
+public:
+
+	/** Gets an evaluation result that will be conditionally overlaid on some camera rigs in this context. */
+	const FCameraNodeEvaluationResult* GetConditionalResult(ECameraEvaluationDataCondition Condition) const { return ConditionalResults.Find(Condition); }
+
+	/** Gets an evaluation result that will be conditionally overlaid on some camera rigs in this context. */
+	FCameraNodeEvaluationResult* GetConditionalResult(ECameraEvaluationDataCondition Condition) { return ConditionalResults.Find(Condition); }
+
+	/** Gets or adds an evaluation result that will be conditionally overlaid on some camera rigs in this context. */
+	GAMEPLAYCAMERAS_API FCameraNodeEvaluationResult& GetOrAddConditionalResult(ECameraEvaluationDataCondition Condition);
 
 public:
 
@@ -114,20 +143,43 @@ public:
 	 */
 	void Deactivate(const FCameraEvaluationContextDeactivateParams& Params);
 
+	/** Whether this context is active. */
+	bool IsActive() const { return bActivated; }
+
+public:
+
+	/** Adds a child context. */
+	bool AddChildContext(TSharedRef<FCameraEvaluationContext> ChildContext);
+
+	/** Removes a child context. */
+	bool RemoveChildContext(TSharedRef<FCameraEvaluationContext> ChildContext);
+
 public:
 
 	// Internal API.
 	void AddReferencedObjects(FReferenceCollector& Collector);
 
+	void OnEndCameraSystemUpdate();
+
 	bool RegisterChildContext(TSharedRef<FCameraEvaluationContext> ChildContext);
 	bool UnregisterChildContext(TSharedRef<FCameraEvaluationContext> ChildContext);
+
+#if WITH_EDITOR
+	void SetEditorPreviewCameraRigIndex(int32 Index);
+#endif  // WITH_EDITOR
 
 protected:
 
 	virtual void OnActivate(const FCameraEvaluationContextActivateParams& Params) {}
 	virtual void OnDeactivate(const FCameraEvaluationContextDeactivateParams& Params) {}
 
+	FCameraSystemEvaluator* GetCameraSystemEvaluator() const { return CameraSystemEvaluator; }
+
 	void AutoCreateDirectorEvaluator();
+
+#if WITH_EDITOR
+	void AutoCreateEditorPreviewDirectorEvaluator(const FCameraEvaluationContextActivateParams& Params);
+#endif  // WITH_EDITOR
 
 protected:
 
@@ -146,17 +198,28 @@ protected:
 	/** The initial result for all camera rigs in this context. */
 	FCameraNodeEvaluationResult InitialResult;
 
+	/** An optional viewport size, if there is no PlayerController, or its viewport should not be used. */
+	TOptional<FIntPoint> OverrideViewportSize;
+
 private:
 
+	/** The camera director evaluator, usually only valid if this context has been activated. */
 	FCameraDirectorEvaluatorStorage DirectorEvaluatorStorage;
 	FCameraDirectorEvaluator* DirectorEvaluator = nullptr;
 
+	/** The camera system that this context has been activated for, or null if the context isn't currently active. */
 	FCameraSystemEvaluator* CameraSystemEvaluator = nullptr;
 
+	/** The parent context, if any. */
 	TWeakPtr<FCameraEvaluationContext> WeakParent;
 
+	/** The children contexts, if any. */
 	using FChildrenContexts = TArray<TSharedPtr<FCameraEvaluationContext>>;
 	FChildrenContexts ChildrenContexts;
+
+	/** Conditional camera data for camera rigs running inside this context. */
+	using FConditionalResults = TMap<ECameraEvaluationDataCondition, FCameraNodeEvaluationResult>;
+	FConditionalResults ConditionalResults;
 
 	bool bInitialized = false;
 	bool bActivated = false;

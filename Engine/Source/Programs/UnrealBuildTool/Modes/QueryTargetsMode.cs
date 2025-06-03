@@ -35,6 +35,13 @@ namespace UnrealBuildTool
 		bool bIncludeAllTargets = false;
 
 		/// <summary>
+		/// Write all targets from parent assemblies (useful for EngineRules which can be chained)
+		/// </summary>
+		[CommandLine("-IncludeParentAssembly", Value ="true")]
+		[CommandLine("-DontIncludeParentAssembly", Value = "false")]
+		bool bIncludeParentAssembly = true;
+
+		/// <summary>
 		/// Execute the mode
 		/// </summary>
 		/// <param name="Arguments">Command line arguments</param>
@@ -67,7 +74,7 @@ namespace UnrealBuildTool
 			}
 
 			// Write information about these targets
-			WriteTargetInfo(ProjectFile, Assembly, OutputFile, Arguments, Logger, bIncludeAllTargets, bIncludeParentAssembly: true);
+			WriteTargetInfo(ProjectFile, Assembly, OutputFile, Arguments, Logger, bIncludeAllTargets, bIncludeParentAssembly);
 			Logger.LogInformation("Written {OutputFile}", OutputFile);
 			return Task.FromResult(0);
 		}
@@ -105,9 +112,9 @@ namespace UnrealBuildTool
 			List<string> TargetNames = new List<string>();
 			Assembly.GetAllTargetNames(TargetNames, bIncludeParentAssembly);
 
-			// Write the output file
-			DirectoryReference.CreateDirectory(OutputFile.Directory);
-			using (JsonWriter Writer = new JsonWriter(OutputFile))
+			// Generate json
+			using System.IO.StringWriter StringWriter = new();
+			using (JsonWriter Writer = new(StringWriter))
 			{
 				Writer.WriteObjectStart();
 				Writer.WriteArrayStart("Targets");
@@ -174,6 +181,12 @@ namespace UnrealBuildTool
 				Writer.WriteArrayEnd();
 				Writer.WriteObjectEnd();
 			}
+
+			// Write the output file
+			DirectoryReference.CreateDirectory(OutputFile.Directory);
+			FileReference.WriteAllTextIfDifferent(OutputFile, StringWriter.ToString());
+			// even if the contents don't change, we need to update the last write time (this is safer to do in parallel, unlike WriteAllText)
+			FileReference.SetLastWriteTimeUtc(OutputFile, DateTime.UtcNow);
 		}
 	}
 }

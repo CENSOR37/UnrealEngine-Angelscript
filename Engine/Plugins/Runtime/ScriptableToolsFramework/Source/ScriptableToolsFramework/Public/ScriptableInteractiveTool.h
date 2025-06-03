@@ -95,6 +95,7 @@ enum class EScriptableToolGizmoTranslation : uint8
 	TranslatePlaneXY = 1 << 4,
 	TranslatePlaneXZ = 1 << 5,
 	TranslatePlaneYZ = 1 << 6,
+	FreeTranslate = 1 << 7,
 
 	All = 0xFF UMETA(Hidden)
 };
@@ -109,6 +110,8 @@ enum class EScriptableToolGizmoRotation : uint8
 	RotateAxisX = 1 << 1,
 	RotateAxisY = 1 << 2,
 	RotateAxisZ = 1 << 3,
+
+	FreeRotate = 1 << 7,
 
 	All = 0xFF UMETA(Hidden)
 };
@@ -274,6 +277,8 @@ class SCRIPTABLETOOLSFRAMEWORK_API UScriptableInteractiveToolPropertySet : publi
 	UScriptableInteractiveTool* GetOwningTool(
 		EToolsFrameworkOutcomePins& Outcome);
 
+	virtual UWorld* GetWorld() const override;	// must implement this for WorldContextObject dependent BP functions to show.
+
 protected:
 	TWeakObjectPtr<UScriptableInteractiveTool> ParentTool;
 	friend class UScriptableInteractiveTool;
@@ -430,9 +435,9 @@ protected:
 	UPROPERTY(Transient, DuplicateTransient, NonTransactional, SkipSerialization)
 	TWeakObjectPtr<UWorld> TargetWorld;
 
-	virtual UWorld* GetWorld() const override;		// must implement this for some reason, otherwise many BP functions will not show up
-
 public:
+	virtual UWorld* GetWorld() const override;		// must implement this for WorldContextObject dependent BP functions to show.
+	
 	virtual void SetTargetWorld(UWorld* World);		// needs to be accessible to ToolBuilder
 
 	/**

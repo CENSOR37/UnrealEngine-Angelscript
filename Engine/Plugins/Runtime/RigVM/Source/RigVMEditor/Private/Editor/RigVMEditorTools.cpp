@@ -18,12 +18,40 @@ RIGVMEDITOR_API bool PasteNodes(const FVector2D& PasteLocation
 	, URigVMController* InFocusedController
 	, URigVMGraph* InFocusedModel
 	, URigVMFunctionLibrary* InLocalFunctionLibrary
-	, IRigVMGraphFunctionHost* InGraphFunctionHost)
+	, IRigVMGraphFunctionHost* InGraphFunctionHost
+	, bool bSetupUndoRedo
+	, bool bPrintPythonCommands)
+
 {
-	bool bPastePerformed = false;
+	if (bSetupUndoRedo)
+	{
+		InFocusedController->OpenUndoBracket(TEXT("Paste Nodes."));
+	}
 
-	InFocusedController->OpenUndoBracket(TEXT("Pasted Nodes."));
+	TArray<FName> NodeNamesCreated = ImportNodesFromText(PasteLocation, TextToImport, InFocusedController, InFocusedModel, InLocalFunctionLibrary, InGraphFunctionHost, true, bPrintPythonCommands);
 
+	const bool bPastePerformed = NodeNamesCreated.Num() > 0;
+	if (bPastePerformed)
+	{
+		InFocusedController->CloseUndoBracket();
+	}
+	else
+	{
+		InFocusedController->CancelUndoBracket();
+	}
+
+	return bPastePerformed;
+}
+
+RIGVMEDITOR_API TArray<FName> ImportNodesFromText(const FVector2D& PasteLocation
+	, const FString& TextToImport
+	, URigVMController* InFocusedController
+	, URigVMGraph* InFocusedModel
+	, URigVMFunctionLibrary* InLocalFunctionLibrary
+	, IRigVMGraphFunctionHost* InGraphFunctionHost
+	, bool bSetupUndoRedo
+	, bool bPrintPythonCommands)
+{
 	TGuardValue<FRigVMController_RequestLocalizeFunctionDelegate> RequestLocalizeDelegateGuard(
 		InFocusedController->RequestLocalizeFunctionDelegate,
 		FRigVMController_RequestLocalizeFunctionDelegate::CreateLambda([InFocusedController, InLocalFunctionLibrary, InGraphFunctionHost](FRigVMGraphFunctionIdentifier& InFunctionToLocalize)
@@ -35,7 +63,12 @@ RIGVMEDITOR_API bool PasteNodes(const FVector2D& PasteLocation
 			})
 	);
 
-	TArray<FName> NodeNames = InFocusedController->ImportNodesFromText(TextToImport, true, true);
+	if (bSetupUndoRedo)
+	{
+		InFocusedController->OpenUndoBracket(TEXT("Import Nodes."));
+	}
+
+	TArray<FName> NodeNames = InFocusedController->ImportNodesFromText(TextToImport, bSetupUndoRedo, bPrintPythonCommands);
 
 	if (NodeNames.Num() > 0)
 	{
@@ -72,16 +105,22 @@ RIGVMEDITOR_API bool PasteNodes(const FVector2D& PasteLocation
 			check(Node);
 
 			FVector2D Position = Node->GetPosition();
-			InFocusedController->SetNodePositionByName(NodeName, PasteLocation + Position - Bounds.GetCenter(), true, false, true);
+			InFocusedController->SetNodePositionByName(NodeName, PasteLocation + Position - Bounds.GetCenter(), bSetupUndoRedo, false, bPrintPythonCommands);
 		}
 
-		InFocusedController->SetNodeSelection(NodesToSelect);
-		InFocusedController->CloseUndoBracket();
-
-		bPastePerformed = true;
+		InFocusedController->SetNodeSelection(NodesToSelect, bSetupUndoRedo, bPrintPythonCommands);
+		
+		if (NodeNames.Num() > 0)
+		{
+			InFocusedController->CloseUndoBracket();
+		}
+		else
+		{
+			InFocusedController->CancelUndoBracket();
+		}
 	}
 
-	return bPastePerformed;
+	return NodeNames;
 }
 
 RIGVMEDITOR_API void OnRequestLocalizeFunctionDialog(FRigVMGraphFunctionIdentifier& InFunction
@@ -117,6 +156,49 @@ RIGVMEDITOR_API FAssetData FindAssetFromAnyPath(const FString& InPartialOrFullPa
 		return EditorAssetSubsystem->FindAssetData(FSoftObjectPath(InPartialOrFullPath).GetWithoutSubPath().ToString());
 	}
 	return EditorAssetSubsystem->FindAssetData(InPartialOrFullPath);
+}
+
+FFilterByAssetTag::FFilterByAssetTag(TSharedPtr<FFrontendFilterCategory> InCategory, const FRigVMTag& InTag):
+	FFrontendFilter(InCategory), Tag(InTag)
+{}
+
+bool FFilterByAssetTag::PassesFilter(const FContentBrowserItem& InItem) const
+{
+	FAssetData AssetData;
+	if (InItem.Legacy_TryGetAssetData(AssetData))
+	{
+		static const FName AssetVariantPropertyName = GET_MEMBER_NAME_CHECKED(URigVMBlueprint, AssetVariant);
+		const FProperty* AssetVariantProperty = CastField<FProperty>(URigVMBlueprint::StaticClass()->FindPropertyByName(AssetVariantPropertyName));
+		const FString VariantStr = AssetData.GetTagValueRef<FString>(AssetVariantPropertyName);
+		if(!VariantStr.IsEmpty())
+		{
+			FRigVMVariant AssetVariant;
+			AssetVariantProperty->ImportText_Direct(*VariantStr, &AssetVariant, nullptr, EPropertyPortFlags::PPF_None);
+
+			if (Tag.bMarksSubjectAsInvalid)
+			{
+				if (!AssetVariant.Tags.Contains(Tag))
+				{
+					return true;
+				}
+			}
+			else
+			{
+				if (AssetVariant.Tags.Contains(Tag))
+				{
+					return true;
+				}
+			}
+		}
+		else
+		{
+			if (Tag.bMarksSubjectAsInvalid)
+			{
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 

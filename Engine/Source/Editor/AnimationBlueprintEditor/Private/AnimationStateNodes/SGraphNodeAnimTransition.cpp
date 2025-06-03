@@ -65,7 +65,7 @@ void SGraphNodeAnimTransition::GetNodeInfoPopups(FNodeInfoContext* Context, TArr
 {
 }
 
-void SGraphNodeAnimTransition::MoveTo(const FVector2D& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty)
+void SGraphNodeAnimTransition::MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty)
 {
 	// Ignored; position is set by the location of the attached state nodes
 }
@@ -198,6 +198,17 @@ TSharedRef<SWidget> SGraphNodeAnimTransition::GenerateRichTooltip()
 			.Padding( 2.0f )
 			[
 				SNew(SKismetLinearExpression, CanExecPin)
+			];
+	}
+
+	if (TransNode->bDisabled)
+	{
+		Widget->AddSlot()
+			.AutoHeight()
+			.Padding(2.0f)
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("TransitionRuleDisabled", "Disabled"))
 			];
 	}
 
@@ -351,6 +362,11 @@ FLinearColor SGraphNodeAnimTransition::StaticGetTransitionColor(UAnimStateTransi
 	if (TransNode->bSharedRules)
 	{
 		BaseColor = TransNode->SharedColor;
+	}
+
+	if (TransNode->bDisabled)
+	{
+		BaseColor = FLinearColor(0.125, 0.125, 0.125, 0.5);
 	}
 
 	return bIsHovered ? HoverColor : BaseColor;

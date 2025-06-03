@@ -217,7 +217,7 @@ namespace UE::UMGWidgetPreview::Private
 			}
 
 			FName FunctionCategoryName(NAME_Default);
-			if (Function->HasMetaData(FBlueprintMetadata::FBlueprintMetadata::MD_FunctionCategory))
+			if (Function->HasMetaData(FBlueprintMetadata::MD_FunctionCategory))
 			{
 				FunctionCategoryName = FName(*Function->GetMetaData(FBlueprintMetadata::MD_FunctionCategory));
 			}
@@ -358,7 +358,10 @@ namespace UE::UMGWidgetPreview::Private
 
 	void FPreviewableWidgetCustomization::OnWidgetChanged(const EWidgetPreviewWidgetChangeType InChangeType)
 	{
-		PropertyUtilities->RequestForceRefresh();
+		if (InChangeType != EWidgetPreviewWidgetChangeType::Resized)
+		{
+			PropertyUtilities->RequestForceRefresh();
+		}
 	}
 }
 

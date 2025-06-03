@@ -46,8 +46,16 @@ protected:
 	/** Retrieve all property nodes represented by the given property handles. */
 	TArray<TSharedPtr<FPropertyNode>> GetPropertyNodesFromHandles(const TConstArrayView<TSharedPtr<IPropertyHandle>>& InPropertyHandles) const;
 
-	/** Retrieve all property handles represented by this row, and it's children if Recursive specified. */
+	/**
+	 * Retrieve all property handles represented by this row, and it's children if Recursive specified.
+	 * @note: This only returns the visible property handles, not the "primary" one (although often these are the same),
+	 * for example FVector will give you the X, Y and Z handles, not the FVector itself.
+	 * For the "primary" property handle, use GetPrimaryPropertyHandle.
+	 */
 	virtual TArray<TSharedPtr<IPropertyHandle>> GetPropertyHandles(const bool bRecursive = false) const;
+
+	/** Retrieve the primary property handle for this row, ie. an FVector should return the Struct itself, not it's X, Y, Z properties. */
+	virtual TSharedPtr<IPropertyHandle> GetPrimaryPropertyHandle() const;
 
 	/** Refreshes widget and associated list views. */
 	virtual void ForceRefresh();
@@ -60,7 +68,7 @@ private:
 		{
 			const bool bRecursive = true;
 			const bool bIsExpanded = true;
-			OwnerTreeNodePin->GetDetailsView()->SetNodeExpansionState( OwnerTreeNodePin.ToSharedRef(), bIsExpanded, bRecursive );
+			OwnerTreeNodePin->GetDetailsViewSharedPtr()->SetNodeExpansionState( OwnerTreeNodePin.ToSharedRef(), bIsExpanded, bRecursive );
 		}
 	}
 
@@ -71,7 +79,7 @@ private:
 		{
 			const bool bRecursive = true;
 			const bool bIsExpanded = false;
-			OwnerTreeNodePin->GetDetailsView()->SetNodeExpansionState( OwnerTreeNodePin.ToSharedRef(), bIsExpanded, bRecursive );
+			OwnerTreeNodePin->GetDetailsViewSharedPtr()->SetNodeExpansionState( OwnerTreeNodePin.ToSharedRef(), bIsExpanded, bRecursive );
 		}
 	}
 	

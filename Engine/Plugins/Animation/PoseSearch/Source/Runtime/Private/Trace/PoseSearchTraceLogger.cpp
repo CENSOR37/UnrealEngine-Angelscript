@@ -8,39 +8,31 @@
 #include "Serialization/MemoryWriter.h"
 #include "Trace/Trace.inl"
 #include "TraceFilter.h"
+#include "PoseSearch/PoseSearchCustomVersion.h"
 
 UE_TRACE_CHANNEL_DEFINE(PoseSearchChannel);
 
+// No custom versions applied when loading.
 UE_TRACE_EVENT_BEGIN(PoseSearch, MotionMatchingState)
+	UE_TRACE_EVENT_FIELD(uint8[], Data)
+UE_TRACE_EVENT_END()
+
+// We apply the FPoseSearchCustomVersion::DeprecatedTrajectoryTypes version when loading.
+UE_TRACE_EVENT_BEGIN(PoseSearch, MotionMatchingState2)
+	UE_TRACE_EVENT_FIELD(uint8[], Data)
+UE_TRACE_EVENT_END()
+
+// We apply the FPoseSearchCustomVersion::AddedInterruptModeToDebugger version when loading.
+UE_TRACE_EVENT_BEGIN(PoseSearch, MotionMatchingState3)
 	UE_TRACE_EVENT_FIELD(uint8[], Data)
 UE_TRACE_EVENT_END()
 
 namespace UE::PoseSearch
 {
 
+// @todo: These should be deprecated. No need to expose them.
 const FName FTraceLogger::Name("PoseSearch");
-const FName FTraceMotionMatchingStateMessage::Name("MotionMatchingState");
-
-bool IsTracing(const FAnimationBaseContext& InContext)
-{
-#if UE_POSE_SEARCH_TRACE_ENABLED
-	const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(PoseSearchChannel);
-	if (!bChannelEnabled)
-	{
-		return false;
-	}
-
-	if (InContext.GetCurrentNodeId() == INDEX_NONE)
-	{
-		return false;
-	}
-
-	check(InContext.AnimInstanceProxy);
-	return !CANNOT_TRACE_OBJECT(InContext.AnimInstanceProxy->GetSkelMeshComponent());
-#else // UE_POSE_SEARCH_TRACE_ENABLED
-	return false;
-#endif // UE_POSE_SEARCH_TRACE_ENABLED
-}
+const FName FTraceMotionMatchingStateMessage::Name("MotionMatchingState3");
 
 FArchive& operator<<(FArchive& Ar, FTraceMessage& State)
 {
@@ -90,6 +82,12 @@ FArchive& operator<<(FArchive& Ar, FTraceMotionMatchingStateMessage& State)
 	Ar << State.PoseHistories;	
 	Ar << State.CurrentDbEntryIdx;
 	Ar << State.CurrentPoseEntryIdx;
+
+	// InterruptMode has been introduced with AddedInterruptModeToDebugger version
+	if (Ar.CustomVer(FPoseSearchCustomVersion::GUID) >= FPoseSearchCustomVersion::AddedInterruptModeToDebugger)
+	{
+		Ar << State.InterruptMode;
+	}
 	return Ar;
 }
 
@@ -98,8 +96,14 @@ void FTraceMotionMatchingStateMessage::Output()
 #if OBJECT_TRACE_ENABLED
 	TArray<uint8> ArchiveData;
 	FMemoryWriter Archive(ArchiveData);
+
+	// Ensure we have the latest version.
+	FCustomVersionContainer CustomVersionContainer;
+	CustomVersionContainer.SetVersion(FPoseSearchCustomVersion::GUID, FPoseSearchCustomVersion::LatestVersion, TEXT("Dev-PoseSearch-Version"));
+	Archive.SetCustomVersions(CustomVersionContainer);
+	
 	Archive << *this;
-	UE_TRACE_LOG(PoseSearch, MotionMatchingState, PoseSearchChannel) << MotionMatchingState.Data(ArchiveData.GetData(), ArchiveData.Num());
+	UE_TRACE_LOG(PoseSearch, MotionMatchingState3, PoseSearchChannel) << MotionMatchingState3.Data(ArchiveData.GetData(), ArchiveData.Num());
 #endif
 }
 

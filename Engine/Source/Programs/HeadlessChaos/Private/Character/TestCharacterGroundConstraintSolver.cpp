@@ -136,6 +136,31 @@ namespace ChaosTest
 		EXPECT_VECTOR_FLOAT_EQ(Solver.GetAngularImpulse(Dt), FVec3::ZeroVector);
 	}
 
+	TEST_F(CharacterGroundConstraintSolverTest, TestTwoBody_MotionTarget)
+	{
+		CharacterBody.SetX(FVec3(0.0, 0.0, 10.0));
+		CharacterBody.SetP(FVec3(0.0, 0.0, 10.0));
+		GroundBody.SetX(FVec3(0.0, 0.0, 0.0));
+		GroundBody.SetP(FVec3(0.0, 0.0, 0.0));
+		Data.GroundDistance = 10.0f;
+		Settings.TargetHeight = 10.0f;
+		Settings.RadialForceLimit = 1.0e10f;
+		Data.TargetDeltaPosition = FVec3(10.0, 0.0, 0.0);
+		Settings.SwingTorqueLimit = 0.0f;
+		Settings.TwistTorqueLimit = 0.0f;
+		Settings.AssumedOnGroundHeight = 1.0f;
+
+		CharacterBody.SetInvM(1.0f);
+		CharacterBody.SetInvILocal(FVec3(1.0f, 1.0f, 1.0f));
+		GroundBody.SetInvM(1.0f);
+		GroundBody.SetInvILocal(FVec3(1.0f, 1.0f, 1.0f));
+
+		UpdateTwoBody(3, 0);
+
+		EXPECT_VECTOR_FLOAT_EQ(CharacterBody.P(), FVec3(5.0, 0.0, 10.0));
+		EXPECT_VECTOR_FLOAT_EQ(GroundBody.P(), FVec3(-5.0, 0.0, 0.0));
+	}
+
 	// No overlap or projected overlap but overlap due to other constraints
 	// Solver should fix overlap using displacement not correction
 	TEST_F(CharacterGroundConstraintSolverTest, TestSingleBody_NormalImpulse_OtherConstraintOverlap)
@@ -255,6 +280,7 @@ namespace ChaosTest
 		Data.TargetDeltaFacing = 0.6;
 		Settings.SwingTorqueLimit = 0.0f;
 		Settings.TwistTorqueLimit = (1.0 / (CharacterBody.InvILocal().Z * Dt * Dt)) * 0.5;
+		Settings.RadialForceMotionTargetScaling = 0.0f;
 
 		UpdateSingleBody(5, 0);
 
@@ -363,6 +389,7 @@ namespace ChaosTest
 		Settings.SwingTorqueLimit = 0.0f;
 		Settings.TwistTorqueLimit = 0.0f;
 		Settings.AssumedOnGroundHeight = 1.0f;
+		Settings.MotionTargetMassBias = 0.0f;
 
 		UpdateTwoBody(1, 0);
 
@@ -396,6 +423,9 @@ namespace ChaosTest
 		Settings.SwingTorqueLimit = 0.0f;
 		Settings.TwistTorqueLimit = (1.0 / (CharacterBody.InvILocal().Z * Dt * Dt)) * 100.0;
 		Settings.AssumedOnGroundHeight = 1.0f;
+
+		GroundBody.SetInvM(0.0);
+		GroundBody.SetInvILocal(FVec3(0.0, 0.0, 0.0));
 
 		UpdateTwoBody(1, 0);
 
@@ -474,6 +504,52 @@ namespace ChaosTest
 		FVec3 ExpectedImpulse = (1.0 / ((CharacterBody.InvM() + GroundBody.InvM()) * Dt)) * FVec3(0.0, 0.0, 2.0);
 		EXPECT_VECTOR_FLOAT_EQ(Solver.GetLinearImpulse(Dt), ExpectedImpulse);
 		EXPECT_VECTOR_FLOAT_EQ(Solver.GetAngularImpulse(Dt), FVec3::ZeroVector);
+	}
+
+	// No overlap but projected overlap
+	// Solver should fix overlap
+	// Mass of ground shoul be adjusted so that max character/ground mass ratio is respected
+	TEST_F(CharacterGroundConstraintSolverTest, TestSingleBody_NormalImpulse_MassConditioning)
+	{
+		CharacterBody.SetX(FVec3(0.0, 0.0, 20.0));
+		CharacterBody.SetP(FVec3(0.0, 0.0, 10.0));
+		CharacterBody.SetV(FVec3(0.0, 0.0, -10.0 / Dt));
+
+		GroundBody.SetX(FVec3(0.0, 0.0, 0.0));
+		GroundBody.SetP(FVec3(0.0, 0.0, 0.0));
+		GroundBody.SetV(FVec3(0.0, 0.0, 0.0));
+
+		Data.GroundDistance = 20.0f;
+		Settings.TargetHeight = 15.0f;
+		Settings.RadialForceLimit = 0.0f;
+		Settings.SwingTorqueLimit = 0.0f;
+		Settings.TwistTorqueLimit = 0.0f;
+
+		// Set the mass of the ground to be half the mass of the character (i.e. ratio = 2)
+		// and set the max ratio to 1.5. With a ground mass of 100 the character mass
+		// should be adjusted to look like 150
+		Settings.MaxCharacterGroundMassRatio = 1.5f;
+		CharacterBody.SetInvM(1.0 / 200.0);
+		GroundBody.SetInvM(1.0 / 100.0);
+		GroundBody.SetInvILocal(FVec3(0.01, 0.01, 0.01));
+		const FReal ExpectedCharacterInvMass = 1.0f / 150.0f;
+
+		Solver.SetBodies(&CharacterBody, &GroundBody);
+		Solver.GatherInput(Dt, Settings, Data);
+		SolvePosition(1);
+
+		EXPECT_TRUE(CharacterBody.CP() == FSolverVec3::ZeroVector);
+		EXPECT_FALSE(CharacterBody.DP() == FSolverVec3::ZeroVector);
+
+		FVec3 ExpectedImpulse = (1.0 / ((GroundBody.InvM() + ExpectedCharacterInvMass) * Dt)) * FVec3(0.0, 0.0, 5.0);
+		EXPECT_VECTOR_FLOAT_EQ(Solver.GetLinearImpulse(Dt), ExpectedImpulse);
+		EXPECT_VECTOR_FLOAT_EQ(Solver.GetAngularImpulse(Dt), FVec3::ZeroVector);
+
+		const FVec3 ExpectedCharacterCorrectedP = FVec3(0.0, 0.0, 10.0) + ExpectedCharacterInvMass * ExpectedImpulse * Dt;
+		const FVec3 ExpectedGroundCorrectedP = FVec3(0.0, 0.0, 0.0) - FReal(GroundBody.InvM()) * ExpectedImpulse * Dt;
+		EXPECT_VECTOR_FLOAT_EQ(CharacterBody.CorrectedP(), ExpectedCharacterCorrectedP);
+		EXPECT_VECTOR_FLOAT_EQ(GroundBody.CorrectedP(), ExpectedGroundCorrectedP);
+		EXPECT_VECTOR_FLOAT_EQ(FVec3(CharacterBody.CorrectedP() - GroundBody.CorrectedP()), FVec3(0.0, 0.0, 15.0));
 	}
 
 } // namespace ChaosTest

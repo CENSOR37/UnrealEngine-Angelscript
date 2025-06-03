@@ -180,24 +180,40 @@ bool SCurveEditorViewContainer::IsScrubTimeKeyEvent(const FKeyEvent& InKeyEvent)
 
 FReply SCurveEditorViewContainer::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
-	if (InKeyEvent.GetKey() == EKeys::Escape && DragOperation.IsSet())
+	FReply ToolReply = FReply::Unhandled();
+	if (CurveEditor->GetCurrentTool())
+	{
+		ToolReply = CurveEditor->GetCurrentTool()->OnKeyDown(AsShared(), MyGeometry, InKeyEvent);
+	}
+
+	if (!ToolReply.IsEventHandled() &&
+		InKeyEvent.GetKey() == EKeys::Escape && DragOperation.IsSet())
 	{
 		DragOperation->DragImpl->CancelDrag();
 		DragOperation.Reset();
 		return FReply::Handled();
 	}
 
-	if (IsScrubTimeKeyEvent(InKeyEvent))
+	if (!ToolReply.IsEventHandled() && 
+		IsScrubTimeKeyEvent(InKeyEvent))
 	{
 		bIsScrubbingTime = true;
 		return FReply::Handled();
 	}
-	return FReply::Unhandled();
+
+	return ToolReply;
 }
 
 FReply SCurveEditorViewContainer::OnKeyUp(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
-	if (IsScrubTimeKeyEvent(InKeyEvent) && bIsScrubbingTime )
+	FReply ToolReply = FReply::Unhandled();
+	if (CurveEditor->GetCurrentTool())
+	{
+		ToolReply = CurveEditor->GetCurrentTool()->OnKeyUp(AsShared(), MyGeometry, InKeyEvent);
+	}
+
+	if (!ToolReply.IsEventHandled() && 
+		IsScrubTimeKeyEvent(InKeyEvent) && bIsScrubbingTime )
 	{
 		bIsScrubbingTime = false;
 		if (DragOperation.IsSet())
@@ -208,7 +224,7 @@ FReply SCurveEditorViewContainer::OnKeyUp(const FGeometry& MyGeometry, const FKe
 		}
 	}
 	
-	return FReply::Unhandled();
+	return ToolReply;
 }
 
 FReply SCurveEditorViewContainer::OnPreviewMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
@@ -287,7 +303,8 @@ FReply SCurveEditorViewContainer::OnMouseMove(const FGeometry& MyGeometry, const
 {
 	FVector2D MousePixel = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
 	FReply ToolReply = FReply::Unhandled();
-
+	bHadMouseMovesThisTick = true;
+	
 	if (CurveEditor->GetCurrentTool())
 	{
 		ToolReply = CurveEditor->GetCurrentTool()->OnMouseMove(AsShared(), MyGeometry, MouseEvent);
@@ -312,6 +329,26 @@ FReply SCurveEditorViewContainer::OnMouseMove(const FGeometry& MyGeometry, const
 	return ToolReply;
 }
 
+void SCurveEditorViewContainer::OnFinishedPointerInput()
+{
+	if (!bHadMouseMovesThisTick)
+	{
+		return;
+	}
+	// Some tools & operations defer processing Drag calls for performance reasons. Give them a chance to process the accumulated input.
+	
+	if (CurveEditor->GetCurrentTool())
+	{
+		CurveEditor->GetCurrentTool()->OnFinishedPointerInput();
+	}
+	if (DragOperation && DragOperation->IsDragging())
+	{
+		DragOperation->DragImpl->FinishedPointerInput();
+	}
+	
+	bHadMouseMovesThisTick = false;
+}
+
 FReply SCurveEditorViewContainer::OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	FVector2D MousePosition = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
@@ -333,6 +370,7 @@ FReply SCurveEditorViewContainer::OnMouseButtonUp(const FGeometry& MyGeometry, c
 	{
 		if (!MouseEvent.IsShiftDown() && !MouseEvent.IsAltDown() && !MouseEvent.IsControlDown())
 		{
+			const UE::CurveEditor::FScopedSelectionTransaction Transaction(CurveEditor, LOCTEXT("ClearSelection", "Clear selection"));
 			CurveEditor->GetSelection().Clear();
 			Reply = FReply::Handled();
 		}

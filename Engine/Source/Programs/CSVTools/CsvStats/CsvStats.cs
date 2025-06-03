@@ -6,13 +6,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using System.Drawing;
 using System.IO;
 using System.Globalization;
-using System.Diagnostics;
 using System.Collections;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Data;
 
 namespace CSVStats
 {
@@ -286,7 +285,7 @@ namespace CSVStats
             colour = source.colour;
             LegendName = source.LegendName;
         }
-        public StatSamples(string name, int sampleListLength=0)
+        public StatSamples(string name, int sampleListLength=0, bool bInIsDerived = false)
         {
             Name = name;
             LegendName = name;
@@ -301,7 +300,8 @@ namespace CSVStats
             average = 0.0f;
             total = 0.0f;
             colour = new Colour(0, 0.0f);
-        }
+			bIsDerived = bInIsDerived;
+		}
 
         public float GetRatioOfFramesInBudget(float budget)
         {
@@ -447,6 +447,7 @@ namespace CSVStats
         public float average;
         public double total;
         public Colour colour;
+		public bool bIsDerived;
     };
 
 
@@ -501,6 +502,425 @@ namespace CSVStats
 			}
 			return null;
 		}
+
+		public string GetMetadataValue(string key)
+		{
+			if (metaData == null)
+			{
+				return null;
+			}
+			return metaData.GetValue(key, null);
+		}
+
+		// Matches 
+		string ReadQuotedString(string str)
+		{
+			if (str.Length < 2 || str[0] != '\'')
+			{
+				return null;
+			}
+			int endIdx = str.IndexOf('\'',1);
+			if (endIdx == -1)
+			{
+				return null;
+			}
+			return str[1..endIdx];
+		}
+		string ReadBracketString(string str)
+		{
+			if (str.Length < 2 || str[0] != '(')
+			{
+				return null;
+			}
+			string strOut = "";
+			int bracketDepth = 1;
+			bool bInQuotes = false;
+			for (int i=1; i<str.Length; i++)
+			{
+				char c = str[i];
+				if (c=='\'')
+				{
+					bInQuotes = !bInQuotes;
+				}
+				if (!bInQuotes)
+				{
+					if (c == '(')
+					{
+						bracketDepth++;
+					}
+					else if (c == ')')
+					{
+						bracketDepth--;
+						if (bracketDepth == 0)
+						{
+							return strOut;
+						}
+					}
+				}
+				strOut += c;
+			}
+			return null;
+		}
+
+		enum BuiltinFunctionType { addstats, meta, eventcount, framedelta, COUNT };
+		string ReadNextToken(string expression, ref int index, Dictionary<string, StatSamples> statsOut, int tokenIndex)
+		{
+			// Skip leading whitespace
+			while (index < expression.Length && Char.IsWhiteSpace(expression[index]))
+			{
+				index++;
+			}
+
+			if (index >= expression.Length)
+			{
+				// We're done
+				return null;
+			}
+
+			// Match delimiters
+			char[] delimiters = { '+', '-', '*', '(', ')', '/' };
+			if (delimiters.Contains(expression[index]))
+			{
+				index++;
+				return expression[index-1].ToString();
+			}
+
+			string remaining = expression[index..];
+			int oldIndex = index;
+
+			// Match our builtin functions. These are all of the form NAME('PARAM')
+			for ( int i=0; i<(int)BuiltinFunctionType.COUNT; i++)
+			{
+				BuiltinFunctionType funcType = (BuiltinFunctionType)i;
+				string funcName = funcType.ToString();
+				if (remaining.Length > (funcName.Length + 4) && 
+					remaining.StartsWith(funcName+"("))
+				{
+					string paramString = ReadBracketString(remaining[(funcName.Length)..]);
+					if (paramString == null)
+					{
+						continue;
+					}
+					index += funcName.Length + paramString.Length + 2;
+
+					if (funcType == BuiltinFunctionType.meta)
+					{
+						// Quotes are optional. They're supported for consistency with stats
+						string key = ReadQuotedString(paramString);
+						key = (key == null) ? paramString : key;
+						string val = GetMetadataValue(key);
+						float valueNumeric;
+						if (val==null || !float.TryParse(val, out valueNumeric))
+						{
+							throw new Exception("Warning: failed to read metadata: " + expression[oldIndex..index]);
+						}
+						return val.ToString();
+					}
+					else if (funcType == BuiltinFunctionType.eventcount)
+					{
+						// Quotes are optional. They're supported for consistency with stats
+						string eventStr = ReadQuotedString(paramString);
+						eventStr = (eventStr == null) ? paramString : eventStr;
+						if (eventStr == null)
+						{
+							throw new Exception("Warning: eventstr requires an arg: " + expression[oldIndex..index]);
+						}
+						string statName = "__STAT__EVENTCOUNT__" + tokenIndex.ToString();
+						statsOut[statName] = MakeEventCountStat(statName, eventStr);
+						return statName;
+					}
+					else if (funcType == BuiltinFunctionType.addstats)
+					{
+						// Quotes are optional. They're supported for consistency with other stats
+						string statsStr = paramString.Replace("'", "");
+						string[] statNames = statsStr.Split(",");
+						List<StatSamples> foundStats = GetStatsMatchingStringList(statNames);
+						if (foundStats.Count == 0)
+						{
+							// Fail gracefully if the stats weren't found. The sum of no stats is zero
+							return "0";
+						}
+						// Sanitize the stat names and add the stats to statsOut
+						List<string> safeStatNames = new List<string>();
+						foreach (StatSamples stat in foundStats)
+						{
+							string safeName = stat.Name.Replace("/", "__SLASH__");
+							safeStatNames.Add(safeName);
+							statsOut[safeName] = stat;
+						}
+						// Return the stats added together
+						return "("+String.Join("+", safeStatNames)+")";
+					}
+					else if (funcType == BuiltinFunctionType.framedelta)
+					{
+						// Quotes are optional. They're supported for consistency with stats
+						string srcStatName = ReadQuotedString(paramString);
+						srcStatName = (srcStatName == null) ? paramString : srcStatName;
+						if (srcStatName == null)
+						{
+							throw new Exception("Warning: frameDelta requires an arg: " + expression[oldIndex..index]);
+						}
+
+						StatSamples srcStat = GetStat(srcStatName);
+						if (srcStat == null)
+						{
+							throw new Exception("Warning: source stat not found: " + expression[oldIndex..index]);
+						}
+						string destStatName = "__STAT__FRAMEDELTA__" + tokenIndex.ToString();
+						StatSamples newStat = new StatSamples(destStatName, srcStat.samples.Count);
+						for (int j=1; j<srcStat.samples.Count; j++)
+						{
+							newStat.samples[j] = srcStat.samples[j] - srcStat.samples[j-1];
+						}
+						statsOut[destStatName] = newStat;
+						return destStatName;
+					}
+				}
+			}
+
+			// Match stats
+			if (remaining.StartsWith('\''))
+			{
+				// Read the literal stat name in quotes. This is needed for stat names that include slashes
+				string statName = ReadQuotedString(remaining);
+				index += statName.Length + 2;
+				StatSamples stat = GetStat(statName.Trim());
+				if (stat == null)
+				{
+					throw new Exception("Stat not found: " + statName);
+				}
+				string safeName = stat.Name.Replace("/", "__SLASH__");
+				statsOut[safeName] = stat;
+				return safeName;
+			}
+			// Read up to the next delimiter as the stat name
+			int endIdx = remaining.Length;
+			for (int i=0; i<remaining.Length; i++)
+			{
+				if (delimiters.Contains(remaining[i]))
+				{
+					endIdx = i;
+					break;
+				}
+			}
+			string nextToken = remaining[0..endIdx];
+			index += nextToken.Length;
+			
+			// Check if this is a stat. If not, just return it unmodified
+			StatSamples foundStat = GetStat(nextToken.Trim());
+			if ( foundStat != null )
+			{
+				statsOut[foundStat.Name] = foundStat;
+				return foundStat.Name;
+			}
+			return expression[oldIndex..index];
+		}
+
+		string PreProcessExpression(string expression, Dictionary<string,StatSamples> statsOut)
+		{
+			List<string> tokens = new List<string>();
+			expression = expression.Trim();
+			if (expression.Length == 0)
+			{
+				return null;
+			}
+
+			int index = 0;
+			string nextToken;
+			do 
+			{
+				nextToken = ReadNextToken(expression, ref index, statsOut, tokens.Count);
+				if (nextToken != null)
+				{
+					tokens.Add(nextToken);
+				}
+			} while(nextToken != null);
+			return String.Join("", tokens);
+		}
+
+		public StatSamples MakeDerivedStatFromExpression(string expression)
+		{
+			if (expression == "")
+			{
+				return null;
+			}
+
+			expression = expression.Trim();
+
+			// Remove outer brackets if they exist
+			if (expression[0] == '(' && expression[^1]==')' )
+			{
+				expression = expression[1..^1];
+			}
+
+			// If we have an equals, to the left of it is the stat name
+			int equalsIndex = expression.IndexOf('=');
+			string statName;
+			if (equalsIndex != -1)
+			{
+				statName = expression[..equalsIndex];
+				expression = expression[(equalsIndex + 1)..];
+			}
+			else
+			{
+				statName = expression.Replace("'", " ");
+			}
+
+			// Check for collisions
+			if (GetStat(statName) != null) 
+			{
+				Console.WriteLine("Derived expression stat name already exists: " + statName + ". Ignoring.");
+				return null;
+			}
+
+			expression = expression.ToLower();
+
+			Dictionary<string, StatSamples> referencedStats = new Dictionary<string, StatSamples>();
+			string finalExpression;
+			try
+			{
+				finalExpression = PreProcessExpression(expression, referencedStats);
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine("Error: derived stat expression \"" + expression + "\"could not be computed. Preprocessing error:" + ex.ToString());
+				return null;
+			}
+
+			// Construct the datatable with any referenced stats
+			DataTable dataTable = new DataTable();
+			foreach (KeyValuePair<string, StatSamples> entry in referencedStats)
+			{
+				dataTable.Columns.Add(entry.Key, typeof(float));
+			}
+			StatSamples[] statsList = referencedStats.Values.ToArray();
+			for (int i=0; i<SampleCount; i++)
+			{
+				DataRow row = dataTable.NewRow();
+				for (int j=0; j<statsList.Length; j++)
+				{
+					row[j] = statsList[j].samples[i];
+				}
+				dataTable.Rows.Add(row);
+			}
+
+			// Add the result column using the expression to compute
+			int resultColumnIndex = dataTable.Columns.Count;
+			DataColumn resultColumn = new DataColumn("__RESULT__", typeof(float));
+			try
+			{
+				resultColumn.Expression = finalExpression;
+				dataTable.Columns.Add(resultColumn);
+				dataTable.AcceptChanges();
+			}
+			catch (Exception ex) 
+			{ 
+				Console.WriteLine("Error: derived stat expression \""+expression+"\"could not be computed."+ex.ToString());
+				return null;
+			}
+
+			// Write out the derived stat
+			StatSamples statSamples = new StatSamples(statName, dataTable.Rows.Count, true);
+			for (int i=0; i<dataTable.Rows.Count; i++)
+			{
+				DataRow row = dataTable.Rows[i];
+				statSamples.samples[i] = (float)row[resultColumnIndex];
+			}
+			statSamples.ComputeAverageAndTotal();
+			return statSamples;
+		}
+
+		public StatSamples AddDerivedStatFromExpression(string expression)
+		{
+			StatSamples derivedStat = MakeDerivedStatFromExpression(expression);
+			if (derivedStat != null)
+			{
+				AddStat(derivedStat);
+			}
+			return derivedStat;
+		}
+
+		// Splits a list of strings but preserves tokens inside brackets
+		public static List<string> SplitStringListWithBracketGroups(string listStr, char separator)
+		{
+			if (!listStr.Contains('(') && !listStr.Contains('\''))
+			{
+				// If there are no brackets or quotes, we can just split
+				return listStr.Split(separator).Select(token => token.Trim()).ToList();
+			}
+			int bracketDepth = 0;
+			bool bInQuotes = false;
+			string token = "";
+			List<string> listOut = new List<string>();
+			for (int i=0; i<listStr.Length; i++) 
+			{ 
+				char c = listStr[i];
+
+				// If we're not in brackets then match quotes
+				if (bracketDepth == 0 && c == '\'')
+				{
+					bInQuotes = !bInQuotes;
+				}
+				// If we're not in quotes then match brackets
+				if (!bInQuotes)
+				{
+					if (c == '(')
+					{
+						bracketDepth++;
+					}
+					else if (c == ')')
+					{
+						bracketDepth--;
+						bracketDepth = Math.Max(0, bracketDepth);
+					}
+				}
+
+				if (!bInQuotes && bracketDepth==0 && c==separator)
+				{
+					listOut.Add(token.Trim());
+					token = "";
+				}
+				else
+				{
+					token += c;
+				}
+			}
+			if (token != "")
+			{
+				listOut.Add(token.Trim());
+			}
+			return listOut;
+		}
+
+		public StatSamples MakeEventCountStat(string statName, string eventStr)
+		{
+			StatSamples newStat = new StatSamples(statName, SampleCount);
+			List<CsvEvent> matchingEvents = GetEventsMatchingString(eventStr);
+			foreach (CsvEvent ev in matchingEvents)
+			{
+				if (ev.Frame < SampleCount)
+				{
+					newStat.samples[ev.Frame]++;
+				}
+			}
+			newStat.ComputeAverageAndTotal();
+			return newStat;
+		}
+
+		public List<CsvEvent> GetEventsMatchingString(string eventStr)
+		{
+			List<CsvEvent> eventsOut = new List<CsvEvent>();
+			foreach (CsvEvent ev in Events)
+			{
+				if (CsvStats.DoesSearchStringMatch(ev.Name, eventStr))
+				{
+					eventsOut.Add(ev);
+				}
+			}
+			return eventsOut;
+		}
+
+
 		public void AddStat(StatSamples stat)
 		{
 			Stats.Add(stat.Name.ToLower(), stat);
@@ -743,27 +1163,41 @@ namespace CSVStats
 			return results;
 		}
 
-
-		public Dictionary<string, bool> GetStatNamesMatchingStringList_Dict(string[] statNames)
+		public HashSet<StatSamples> GetStatsMatchingStringList_Set(string[] statNames)
 		{
-			Dictionary<string, bool> uniqueStatsDict = new Dictionary<string, bool>();
+			HashSet<StatSamples> uniqueStats = new HashSet<StatSamples>();
 			foreach (string statStr in statNames)
 			{
 				List<StatSamples> statsMatching = GetStatsMatchingString(statStr);
 				foreach (StatSamples stat in statsMatching)
 				{
-					if (!uniqueStatsDict.ContainsKey(stat.Name))
+					if (!uniqueStats.Contains(stat))
 					{
-						uniqueStatsDict.Add(stat.Name, true);
+						uniqueStats.Add(stat);
 					}
 				}
 			}
-			return uniqueStatsDict;
+			return uniqueStats;
+		}
+		public List<StatSamples> GetStatsMatchingStringList(string[] statNames)
+		{
+			return GetStatsMatchingStringList_Set(statNames).ToList();
+		}
+
+		public HashSet<string> GetStatNamesMatchingStringList_Set(string[] statNames)
+		{
+			HashSet<StatSamples> uniqueStats = GetStatsMatchingStringList_Set(statNames);
+			HashSet<string> statNamesOut = new HashSet<string>();
+			foreach (StatSamples stat in uniqueStats)
+			{
+				statNamesOut.Add(stat.Name);
+			}
+			return statNamesOut;
 		}
 
 		public List<string> GetStatNamesMatchingStringList(string[] statNames)
 		{
-			return GetStatNamesMatchingStringList_Dict(statNames).Keys.ToList();
+			return GetStatNamesMatchingStringList_Set(statNames).ToList();
 		}
 
 		public List<StatSamples> GetStatsMatchingString(string statString)
@@ -999,10 +1433,10 @@ namespace CSVStats
 			}
 
 			// Get the list of all stats
-			Dictionary<string, bool> statNamesToReadDict = null;
+			HashSet<string> statNamesToReadSet = null;
 			if (statNamesToRead != null)
 			{
-				statNamesToReadDict = csvStatsOut.GetStatNamesMatchingStringList_Dict(statNamesToRead);
+				statNamesToReadSet = csvStatsOut.GetStatNamesMatchingStringList_Set(statNamesToRead);
 			}
 
 			// Fill in the file info
@@ -1032,7 +1466,7 @@ namespace CSVStats
 				double statTotal = fileReader.ReadDouble();
 
 				int statSizeBytes = fileReader.ReadInt32();
-				bool readThisStat = statNamesToReadDict == null || statNamesToReadDict.ContainsKey(statName);
+				bool readThisStat = statNamesToReadSet == null || statNamesToReadSet.Contains(statName);
 				if (readThisStat == false)
 				{
 					// If we're skipping this stat then just read the bytes and remove it from the stat list
@@ -1682,8 +2116,13 @@ namespace CSVStats
 			return expressionTree.Evaluate(metadata);
 		}
 
+		public static bool IsDerivedStatExpression(string stat)
+		{
+			return stat.StartsWith('(') && stat.EndsWith(')') || stat.Contains('=');
+		}
 
-		public static CsvStats ReadCSVFile(string csvFilename, string[] statNames, int numRowsToSkip = 0, bool bGenerateCsvIdIfMissing=false, CsvFileInfo FileInfoOut=null, bool bJustHeader=false)
+
+		public static CsvStats ReadCSVFile(string csvFilename, string[] statNames=null, int numRowsToSkip = 0, bool bGenerateCsvIdIfMissing=false, CsvFileInfo FileInfoOut=null, bool bJustHeader=false)
         {
 			CsvStats statsOut;
 			if (csvFilename.EndsWith(".csv.bin"))
@@ -1777,7 +2216,7 @@ namespace CSVStats
             return false;
         }
 
-        public static CsvStats ReadCSVFromLines(string[] linesArray, string[] statNames, int numRowsToSkip = 0, bool skipReadingData=false, CsvFileInfo fileInfo=null)
+        public static CsvStats ReadCSVFromLines(string[] linesArray, string[] statNames=null, int numRowsToSkip = 0, bool skipReadingData=false, CsvFileInfo fileInfo=null)
         {
             List<string> lines = linesArray.ToList();
 
@@ -2080,7 +2519,17 @@ namespace CSVStats
         }
         public Colour(Colour colourIn) { r = colourIn.r; g = colourIn.g; b = colourIn.b; alpha = colourIn.alpha; }
 
-        public string SVGString()
+		public Colour(string str)
+		{
+			string hexStr = str.TrimStart('#');
+			int hex = Convert.ToInt32(hexStr, 16);
+			r = (byte)((hex >> 16) & 0xff);
+			g = (byte)((hex >> 8) & 0xff);
+			b = (byte)((hex >> 0) & 0xff);
+			alpha = 1.0f;
+		}
+
+		public string SVGString()
         {
             return "'" + SVGStringNoQuotes() + "'";
         }

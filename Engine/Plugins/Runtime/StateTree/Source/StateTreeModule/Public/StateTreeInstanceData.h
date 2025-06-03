@@ -3,23 +3,74 @@
 #pragma once
 
 #include "StructUtils/InstancedStructContainer.h"
+#include "Debugger/StateTreeRuntimeValidation.h"
 #include "StateTreeEvents.h"
 #include "StateTreeTypes.h"
 #include "StateTreeExecutionTypes.h"
+#include "Misc/MTAccessDetector.h"
+#include "Templates/PimplPtr.h"
 #include "Templates/SharedPointer.h"
 #include "StateTreeInstanceData.generated.h"
 
+#define UE_API STATETREEMODULE_API
+
 struct FStateTreeTransitionRequest;
 struct FStateTreeExecutionState;
+struct FStateTreeDelegateDispatcher;
+
+#if WITH_STATETREE_DEBUG
+namespace UE::StateTree::Debug
+{
+	class FRuntimeValidationInstanceData;
+}
+#endif
+
+namespace UE::StateTree::InstanceData
+{
+	namespace Internal
+	{
+		/** @return whether the handle is valid relative to the given frame. */
+		[[nodiscard]] bool IsHandleSourceValid(
+			const FStateTreeInstanceStorage& InstanceStorage,
+			const FStateTreeExecutionFrame* ParentFrame,
+			const FStateTreeExecutionFrame& CurrentFrame,
+			const FStateTreeDataHandle Handle);
+
+		/** @return data view of the specified handle in temporary instance. */
+		[[nodiscard]] FStateTreeDataView GetTemporaryDataView(
+			FStateTreeInstanceStorage& InstanceStorage,
+			const FStateTreeExecutionFrame* ParentFrame,
+			const FStateTreeExecutionFrame& CurrentFrame,
+			const FStateTreeDataHandle Handle);
+	}
+
+	/** @return data view of the specified handle relative to the given frame. */
+	[[nodiscard]] UE_API FStateTreeDataView GetDataView(
+		FStateTreeInstanceStorage& InstanceStorage,
+		FStateTreeInstanceStorage* SharedInstanceStorage,
+		const FStateTreeExecutionFrame* ParentFrame,
+		const FStateTreeExecutionFrame& CurrentFrame,
+		const FStateTreeDataHandle Handle);
+
+	/** @return data view of the specified handle relative to the given frame, or tries to find a matching temporary instance. */
+	[[nodiscard]] UE_API FStateTreeDataView GetDataViewOrTemporary(
+		FStateTreeInstanceStorage& InstanceStorage,
+		FStateTreeInstanceStorage* SharedInstanceStorage,
+		const FStateTreeExecutionFrame* ParentFrame,
+		const FStateTreeExecutionFrame& CurrentFrame,
+		const FStateTreeDataHandle Handle);
+}
 
 /** Wrapper class to store an object amongst the structs. */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeInstanceObjectWrapper
+struct FStateTreeInstanceObjectWrapper
 {
 	GENERATED_BODY()
 
 	FStateTreeInstanceObjectWrapper() = default;
-	FStateTreeInstanceObjectWrapper(UObject* Object) : InstanceObject(Object) {}
+	FStateTreeInstanceObjectWrapper(UObject* Object)
+		: InstanceObject(Object)
+	{}
 	
 	UPROPERTY()
 	TObjectPtr<UObject> InstanceObject = nullptr;
@@ -30,15 +81,20 @@ struct STATETREEMODULE_API FStateTreeInstanceObjectWrapper
  * The data is identified by Frame (StateTree + RootState) and DataHandle.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeTemporaryInstanceData
+struct FStateTreeTemporaryInstanceData
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
-	TObjectPtr<const UStateTree> StateTree = nullptr;
+	FStateTreeTemporaryInstanceData() = default;
 
-	UPROPERTY()
-	FStateTreeStateHandle RootState = FStateTreeStateHandle::Invalid;
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FStateTreeTemporaryInstanceData(const FStateTreeTemporaryInstanceData& Other) = default;
+	FStateTreeTemporaryInstanceData(FStateTreeTemporaryInstanceData&& Other) = default;
+	FStateTreeTemporaryInstanceData& operator=(FStateTreeTemporaryInstanceData const& Other) = default;
+	FStateTreeTemporaryInstanceData& operator=(FStateTreeTemporaryInstanceData&& Other) = default;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	UE::StateTree::FActiveFrameID FrameID;
 
 	UPROPERTY()
 	FStateTreeDataHandle DataHandle = FStateTreeDataHandle::Invalid;
@@ -48,9 +104,20 @@ struct STATETREEMODULE_API FStateTreeTemporaryInstanceData
 	
 	UPROPERTY()
 	FInstancedStruct Instance;
+
+#if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.6, "Use the frame id to identify the frame.")
+	UPROPERTY()
+	TObjectPtr<const UStateTree> StateTree = nullptr;
+
+	UE_DEPRECATED(5.6, "Use the frame id to identify the frame.")
+	UPROPERTY()
+	FStateTreeStateHandle RootState = FStateTreeStateHandle::Invalid; 
+#endif
 };
 
-struct STATETREEMODULE_API FStateTreeInstanceStorageCustomVersion
+
+struct FStateTreeInstanceStorageCustomVersion
 {
 	enum Type
 	{
@@ -65,7 +132,7 @@ struct STATETREEMODULE_API FStateTreeInstanceStorageCustomVersion
 	};
 
 	/** The GUID for this custom version number */
-	const static FGuid GUID;
+	UE_API const static FGuid GUID;
 
 private:
 	FStateTreeInstanceStorageCustomVersion() = default;
@@ -84,16 +151,16 @@ private:
 
 /** Storage for the actual instance data. */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeInstanceStorage
+struct FStateTreeInstanceStorage
 {
 	GENERATED_BODY()
 
-	FStateTreeInstanceStorage();
-	FStateTreeInstanceStorage(const FStateTreeInstanceStorage& Other);
-	FStateTreeInstanceStorage(FStateTreeInstanceStorage&& Other) noexcept;
+	UE_API FStateTreeInstanceStorage();
+	UE_API FStateTreeInstanceStorage(const FStateTreeInstanceStorage& Other);
+	UE_API FStateTreeInstanceStorage(FStateTreeInstanceStorage&& Other) noexcept;
 
-	FStateTreeInstanceStorage& operator=(const FStateTreeInstanceStorage& Other);
-	FStateTreeInstanceStorage& operator=(FStateTreeInstanceStorage&& Other) noexcept;
+	UE_API FStateTreeInstanceStorage& operator=(const FStateTreeInstanceStorage& Other);
+	UE_API FStateTreeInstanceStorage& operator=(FStateTreeInstanceStorage&& Other) noexcept;
 
 	/** @return reference to the event queue. */
 	FStateTreeEventQueue& GetMutableEventQueue()
@@ -120,14 +187,26 @@ struct STATETREEMODULE_API FStateTreeInstanceStorage
 	}
 
 	/** Sets event queue from another storage. Marks the event queue not owned. */
-	void SetSharedEventQueue(const TSharedRef<FStateTreeEventQueue>& InSharedEventQueue);
+	UE_API void SetSharedEventQueue(const TSharedRef<FStateTreeEventQueue>& InSharedEventQueue);
 	
 	/** 
 	 * Buffers a transition request to be sent to the State Tree.
 	 * @param Owner Optional pointer to an owner UObject that is used for logging errors.
 	 * @param Request transition to request.
 	*/
-	void AddTransitionRequest(const UObject* Owner, const FStateTreeTransitionRequest& Request);
+	UE_API void AddTransitionRequest(const UObject* Owner, const FStateTreeTransitionRequest& Request);
+
+	/** Marks delegate as broadcasted. Use for transitions. */
+	UE_API void MarkDelegateAsBroadcasted(const FStateTreeDelegateDispatcher& Dispatcher);
+
+	/** @return true if a delegate was broadcasted. */
+	UE_API bool IsDelegateBroadcasted(const FStateTreeDelegateDispatcher& Dispatcher) const;
+
+	/** Resets the list of broadcasted delegates. */
+	UE_API void ResetBroadcastedDelegates();
+
+	/** @return true if there's any broadcasted delegates. */
+	UE_API bool HasBroadcastedDelegates() const;
 
 	/** @return currently pending transition requests. */
 	TConstArrayView<FStateTreeTransitionRequest> GetTransitionRequests() const
@@ -136,10 +215,10 @@ struct STATETREEMODULE_API FStateTreeInstanceStorage
 	}
 
 	/** Reset all pending transition requests. */
-	void ResetTransitionRequests();
+	UE_API void ResetTransitionRequests();
 
 	/** @return true if all instances are valid. */
-	bool AreAllInstancesValid() const;
+	UE_API bool AreAllInstancesValid() const;
 
 	/** @return number of items in the storage. */
 	int32 Num() const
@@ -201,16 +280,16 @@ struct STATETREEMODULE_API FStateTreeInstanceStorage
 	 * Adds temporary instance data associated with specified frame and data handle.
 	 * @returns mutable struct view to the instance.
 	 */
-	FStructView AddTemporaryInstance(UObject& InOwner, const FStateTreeExecutionFrame& Frame, const FStateTreeIndex16 OwnerNodeIndex, const FStateTreeDataHandle DataHandle, FConstStructView NewInstanceData);
+	UE_API FStructView AddTemporaryInstance(UObject& InOwner, const FStateTreeExecutionFrame& Frame, const FStateTreeIndex16 OwnerNodeIndex, const FStateTreeDataHandle DataHandle, FConstStructView NewInstanceData);
 	
 	/** @returns mutable view to the specified instance data, or invalid view if not found. */
-	FStructView GetMutableTemporaryStruct(const FStateTreeExecutionFrame& Frame, const FStateTreeDataHandle DataHandle);
+	UE_API FStructView GetMutableTemporaryStruct(const FStateTreeExecutionFrame& Frame, const FStateTreeDataHandle DataHandle);
 
 	/** @returns mutable pointer to the specified instance data object, or invalid view if not found. Will check() if called on non-object data. */
-	UObject* GetMutableTemporaryObject(const FStateTreeExecutionFrame& Frame, const FStateTreeDataHandle DataHandle);
+	UE_API UObject* GetMutableTemporaryObject(const FStateTreeExecutionFrame& Frame, const FStateTreeDataHandle DataHandle);
 
 	/** Empties the temporary instances. */
-	void ResetTemporaryInstances();
+	UE_API void ResetTemporaryInstances();
 
 	/** @return mutable array view to the temporary instances */
 	TArrayView<FStateTreeTemporaryInstanceData> GetMutableTemporaryInstances()
@@ -219,7 +298,7 @@ struct STATETREEMODULE_API FStateTreeInstanceStorage
 	}
 
 	/** Stores copy of provided parameters as State Tree global parameters. */
-	void SetGlobalParameters(const FInstancedPropertyBag& Parameters);
+	UE_API void SetGlobalParameters(const FInstancedPropertyBag& Parameters);
 
 	/** @return view to global parameters. */
 	FConstStructView GetGlobalParameters() const
@@ -233,23 +312,29 @@ struct STATETREEMODULE_API FStateTreeInstanceStorage
 		return GlobalParameters.GetMutableValue();
 	}
 
+	/** @return a unique number used to make active frame id and active state id. */
+	UE_API uint32 GenerateUniqueId();
+
 	/** Note, called by FStateTreeInstanceData. */
-	void AddStructReferencedObjects(FReferenceCollector& Collector);
+	UE_API void AddStructReferencedObjects(FReferenceCollector& Collector);
 
 	/** Resets the storage to initial state. */
-	void Reset();
-	
-	UE_DEPRECATED(5.4, "Use Num() instead.")
-	int32 NumStructs() const { return 0; }
+	UE_API void Reset();
 
-	UE_DEPRECATED(5.4, "Use IsValidIndex() instead.")
-	bool IsValidStructIndex(const int32 Index) const { return false; }
-	
-	UE_DEPRECATED(5.4, "Use Num() instead.")
-	int32 NumObjects() const { return 0; }
+	/** Start the invalid multithreading read-only access detection. */
+	UE_API void AcquireReadAccess();
 
-	UE_DEPRECATED(5.4, "Not used anymore, since ExecutionState is stored separately.")
-	bool IsValid() const { return false; }
+	/** Stop the multitheading read-only access detection. */
+	UE_API void ReleaseReadAccess();
+
+	/** Start the invalid multithreading write access detection. */
+	UE_API void AcquireWriteAccess();
+
+	/** Stop the multitheading write access detection. */
+	UE_API void ReleaseWriteAccess();
+
+	/** Get the data used at runtime to confirm the inner working of the StateTree. */
+	UE_API UE::StateTree::Debug::FRuntimeValidation GetRuntimeValidation() const;
 
 protected:
 	/** Struct instances (Not transient, as we use FStateTreeInstanceData to store default values for instance data) */
@@ -266,10 +351,10 @@ protected:
 
 	/** Events (Transient) */
 	TSharedRef<FStateTreeEventQueue> EventQueue = MakeShared<FStateTreeEventQueue>();
-
-	/* True if the storage owns the event queue. */
-	bool bIsOwningEventQueue = true;
 	
+	/** Array of broadcasted delegates. */
+	TArray<FStateTreeDelegateDispatcher> BroadcastedDelegates;
+
 	/** Requested transitions */
 	UPROPERTY(Transient)
 	TArray<FStateTreeTransitionRequest> TransitionRequests;
@@ -277,6 +362,24 @@ protected:
 	/** Global parameters */
 	UPROPERTY(Transient)
 	FInstancedPropertyBag GlobalParameters;
+
+	/** Unique id.  */
+	UPROPERTY(Transient)
+	uint32 UniqueIdGenerator = 0;
+
+	/**
+	 * Used to detect if we are using the instance data on multiple threads in a safe way.
+	 * The instance data supports multiple reader threads or a single writer thread.
+	 * The detector supports recursive access.
+	 */
+	UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR(AccessDetector)
+
+	/* True if the storage owns the event queue. */
+	bool bIsOwningEventQueue = true;
+
+#if WITH_STATETREE_DEBUG
+	TPimplPtr<UE::StateTree::Debug::FRuntimeValidationInstanceData> RuntimeValidationData;
+#endif
 
 	friend struct FStateTreeInstanceData;
 };
@@ -290,38 +393,45 @@ protected:
  * Note: Serialization is supported only for FArchive::IsModifyingWeakAndStrongReferences(), that is replacing object references.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeInstanceData
+struct FStateTreeInstanceData
 {
 	GENERATED_BODY()
 
-	FStateTreeInstanceData();
-	FStateTreeInstanceData(const FStateTreeInstanceData& Other);
-	FStateTreeInstanceData(FStateTreeInstanceData&& Other) noexcept;
+	UE_API FStateTreeInstanceData();
+	UE_API FStateTreeInstanceData(const FStateTreeInstanceData& Other);
+	UE_API FStateTreeInstanceData(FStateTreeInstanceData&& Other) noexcept;
 
-	FStateTreeInstanceData& operator=(const FStateTreeInstanceData& Other);
-	FStateTreeInstanceData& operator=(FStateTreeInstanceData&& Other) noexcept;
+	UE_API FStateTreeInstanceData& operator=(const FStateTreeInstanceData& Other);
+	UE_API FStateTreeInstanceData& operator=(FStateTreeInstanceData&& Other) noexcept;
 
-	~FStateTreeInstanceData();
-	
+	UE_API ~FStateTreeInstanceData();
+
+	struct FAddArgs
+	{
+		STATETREEMODULE_API static FAddArgs Default;
+		/** Duplicate the object contained by object wrapper. */
+		bool bDuplicateWrappedObject = true;
+	};
+
 	/** Initializes the array with specified items. */
-	void Init(UObject& InOwner, TConstArrayView<FInstancedStruct> InStructs);
-	void Init(UObject& InOwner, TConstArrayView<FConstStructView> InStructs);
+	UE_API void Init(UObject& InOwner, TConstArrayView<FInstancedStruct> InStructs, FAddArgs Args = FAddArgs::Default);
+	UE_API void Init(UObject& InOwner, TConstArrayView<FConstStructView> InStructs, FAddArgs Args = FAddArgs::Default);
 
 	/** Appends new items to the instance. */
-	void Append(UObject& InOwner, TConstArrayView<FInstancedStruct> InStructs);
-	void Append(UObject& InOwner, TConstArrayView<FConstStructView> InStructs);
+	UE_API void Append(UObject& InOwner, TConstArrayView<FInstancedStruct> InStructs, FAddArgs Args = FAddArgs::Default);
+	UE_API void Append(UObject& InOwner, TConstArrayView<FConstStructView> InStructs, FAddArgs Args = FAddArgs::Default);
 
 	/** Appends new items to the instance, and moves existing data into the allocated instances. */
-	void Append(UObject& InOwner, TConstArrayView<FConstStructView> InStructs, TConstArrayView<FInstancedStruct*> InInstancesToMove);
+	UE_API void Append(UObject& InOwner, TConstArrayView<FConstStructView> InStructs, TConstArrayView<FInstancedStruct*> InInstancesToMove, FAddArgs Args = FAddArgs::Default);
 
 	/** Shrinks the array sizes to specified lengths. Sizes must be small or equal than current size. */
-	void ShrinkTo(const int32 Num);
+	UE_API void ShrinkTo(const int32 Num);
 	
 	/** Shares the layout from another instance data, and copies the data over. */
-	void CopyFrom(UObject& InOwner, const FStateTreeInstanceData& InOther);
+	UE_API void CopyFrom(UObject& InOwner, const FStateTreeInstanceData& InOther);
 
 	/** Resets the data to empty. */
-	void Reset();
+	UE_API void Reset();
 
 	/** @return Number of items in the instance data. */
 	int32 Num() const
@@ -378,45 +488,45 @@ struct STATETREEMODULE_API FStateTreeInstanceData
 	}
 
 	/** @return reference to the event queue. */
-	FStateTreeEventQueue& GetMutableEventQueue();
-	const FStateTreeEventQueue& GetEventQueue() const;
-	const TSharedRef<FStateTreeEventQueue>& GetSharedMutableEventQueue();
+	UE_API FStateTreeEventQueue& GetMutableEventQueue();
+	UE_API const FStateTreeEventQueue& GetEventQueue() const;
+	UE_API const TSharedRef<FStateTreeEventQueue>& GetSharedMutableEventQueue();
 
 	/** @return true if the instance data owns its' event queue. */
-	bool IsOwningEventQueue() const;
+	UE_API bool IsOwningEventQueue() const;
 
 	/** Sets event queue from another instance data. Marks the event queue not owned. */
-	void SetSharedEventQueue(const TSharedRef<FStateTreeEventQueue>& InSharedEventQueue);
+	UE_API void SetSharedEventQueue(const TSharedRef<FStateTreeEventQueue>& InSharedEventQueue);
 
 	/** 
 	 * Buffers a transition request to be sent to the State Tree.
 	 * @param Owner Optional pointer to an owner UObject that is used for logging errors.
 	 * @param Request transition to request.
 	*/
-	void AddTransitionRequest(const UObject* Owner, const FStateTreeTransitionRequest& Request);
+	UE_API void AddTransitionRequest(const UObject* Owner, const FStateTreeTransitionRequest& Request);
 
 	/** @return currently pending transition requests. */
-	TConstArrayView<FStateTreeTransitionRequest> GetTransitionRequests() const;
+	UE_API TConstArrayView<FStateTreeTransitionRequest> GetTransitionRequests() const;
 
 	/** Reset all pending transition requests. */
-	void ResetTransitionRequests();
+	UE_API void ResetTransitionRequests();
 
 	/** @return true if all instances are valid. */
-	bool AreAllInstancesValid() const;
+	UE_API bool AreAllInstancesValid() const;
 
-	FStateTreeInstanceStorage& GetMutableStorage();
-	const FStateTreeInstanceStorage& GetStorage() const;
+	UE_API FStateTreeInstanceStorage& GetMutableStorage();
+	UE_API const FStateTreeInstanceStorage& GetStorage() const;
 
-	TWeakPtr<FStateTreeInstanceStorage> GetWeakMutableStorage();
-	TWeakPtr<const FStateTreeInstanceStorage> GetWeakStorage() const;
+	UE_API TWeakPtr<FStateTreeInstanceStorage> GetWeakMutableStorage();
+	UE_API TWeakPtr<const FStateTreeInstanceStorage> GetWeakStorage() const;
 
-	int32 GetEstimatedMemoryUsage() const;
+	UE_API int32 GetEstimatedMemoryUsage() const;
 	
 	/** Type traits */
-	bool Identical(const FStateTreeInstanceData* Other, uint32 PortFlags) const;
-	void AddStructReferencedObjects(FReferenceCollector& Collector);
-	bool Serialize(FArchive& Ar);
-	void GetPreloadDependencies(TArray<UObject*>& OutDeps);
+	UE_API bool Identical(const FStateTreeInstanceData* Other, uint32 PortFlags) const;
+	UE_API void AddStructReferencedObjects(FReferenceCollector& Collector);
+	UE_API bool Serialize(FArchive& Ar);
+	UE_API void GetPreloadDependencies(TArray<UObject*>& OutDeps);
 
 	/**
 	 * Adds temporary instance data associated with specified frame and data handle.
@@ -444,36 +554,12 @@ struct STATETREEMODULE_API FStateTreeInstanceData
 	{
 		return GetMutableStorage().ResetTemporaryInstances();
 	}
-	
-	UE_DEPRECATED(5.4, "Use the structs only Init(), objects should be wrapped in FStateTreeInstanceObjectWrapper.")
-	void Init(UObject& InOwner, TConstArrayView<FInstancedStruct> InStructs, TConstArrayView<const UObject*> InObjects);
 
-	UE_DEPRECATED(5.4, "Use the structs only Init(), objects should be wrapped in FStateTreeInstanceObjectWrapper.")
-	void Init(UObject& InOwner, TConstArrayView<FConstStructView> InStructs, TConstArrayView<const UObject*> InObjects);
-
-	UE_DEPRECATED(5.4, "Use the structs only Init(), objects should be wrapped in FStateTreeInstanceObjectWrapper.")
-	void Append(UObject& InOwner, TConstArrayView<FInstancedStruct> InStructs, TConstArrayView<const UObject*> InObjects);
-
-	UE_DEPRECATED(5.4, "Use the structs only Init(), objects should be wrapped in FStateTreeInstanceObjectWrapper.")
-	void Append(UObject& InOwner, TConstArrayView<FConstStructView> InStructs, TConstArrayView<const UObject*> InObjects);
-
-	UE_DEPRECATED(5.4, "Use the one param ShrinkTo().")
-	void ShrinkTo(const int32 NumStructs, const int32 NumObjects);
-
-	UE_DEPRECATED(5.4, "Use IsValidIndex() instead.")
-	bool IsValidStructIndex(const int32 Index) const { return false; }
-
-	UE_DEPRECATED(5.4, "Use Num() instead.")
-	int32 NumStructs() const { return GetStorage().InstanceStructs.Num(); }
-	
-	UE_DEPRECATED(5.4, "Use Num() instead.")
-	int32 NumObjects() const { return 0; }
-
-	UE_DEPRECATED(5.4, "Use Num() instead.")
-	int32 GetNumItems() const { return 0; }
-
-	UE_DEPRECATED(5.4, "InstanceData is always valid.")
-	bool IsValid() const { return true; }
+	/** Get the data used at runtime to confirm the inner working of the StateTree. */
+	UE::StateTree::Debug::FRuntimeValidation GetRuntimeValidation() const
+	{
+		return GetStorage().GetRuntimeValidation();
+	}
 
 protected:
 	/** Storage for the actual instance data, always stores FStateTreeInstanceStorage. */
@@ -542,8 +628,7 @@ struct TStateTreeInstanceDataStructRef
 {
 	TStateTreeInstanceDataStructRef(FStateTreeInstanceData& InInstanceData, const FStateTreeExecutionFrame& CurrentFrame, const FStateTreeDataHandle InDataHandle)
 		: WeakStorage(InInstanceData.GetWeakMutableStorage())
-		, WeakStateTree(CurrentFrame.StateTree)
-		, RootState(CurrentFrame.RootState)
+		, FrameID(CurrentFrame.FrameID)
 		, DataHandle(InDataHandle)
 	{
 		checkf(InDataHandle.GetSource() == EStateTreeDataSourceType::ActiveInstanceData
@@ -551,28 +636,33 @@ struct TStateTreeInstanceDataStructRef
 			TEXT("TStateTreeInstanceDataStructRef supports only struct instance data."));
 	}
 
-	bool IsValid() const { return WeakStateTree.IsValid() && RootState.IsValid() && DataHandle.IsValid(); }
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	TStateTreeInstanceDataStructRef(const TStateTreeInstanceDataStructRef& Other) = default;
+	TStateTreeInstanceDataStructRef(TStateTreeInstanceDataStructRef&& Other) = default;
+	TStateTreeInstanceDataStructRef& operator=(TStateTreeInstanceDataStructRef const& Other) = default;
+	TStateTreeInstanceDataStructRef& operator=(TStateTreeInstanceDataStructRef&& Other) = default;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	bool IsValid() const
+	{
+		return FrameID.IsValid() && DataHandle.IsValid();
+	}
 
 	T* GetPtr() const
 	{
-		if (!WeakStorage.IsValid())
+		TSharedPtr<FStateTreeInstanceStorage> StoragePtr = WeakStorage.Pin();
+		if (StoragePtr == nullptr)
 		{
 			return nullptr;
 		}
 
-		FStateTreeInstanceStorage& Storage = *WeakStorage.Pin();
-
-		const FStateTreeExecutionState& Exec = Storage.GetExecutionState();
-		const UStateTree* StateTree = WeakStateTree.Get();
-		
-		const FStateTreeExecutionFrame* CurrentFrame = Exec.ActiveFrames.FindByPredicate([StateTree, RootState = RootState](const FStateTreeExecutionFrame& Frame)
-		{
-			return Frame.StateTree == StateTree && Frame.RootState == RootState;
-		});
+		const FStateTreeExecutionState& Exec = StoragePtr->GetExecutionState();
+		const FStateTreeExecutionFrame* CurrentFrame = Exec.FindActiveFrame(FrameID);
 
 		FStructView Struct;
 		if (CurrentFrame)
 		{
+			FStateTreeInstanceStorage& Storage = *(StoragePtr.Get());
 			if (IsHandleSourceValid(Storage, *CurrentFrame, DataHandle))
 			{
 				Struct = GetDataView(Storage, *CurrentFrame, DataHandle);
@@ -581,18 +671,23 @@ struct TStateTreeInstanceDataStructRef
 			{
 				Struct = Storage.GetMutableTemporaryStruct(*CurrentFrame, DataHandle);
 			}
+
+			check(Struct.GetScriptStruct() == TBaseStructure<T>::Get());
 		}
-
-		check(Struct.GetScriptStruct() == TBaseStructure<T>::Get());
+		else
+		{
+			// When selecting a state, the frame is not in the active list.
+			FStateTreeTemporaryInstanceData* ExistingInstance = StoragePtr->GetMutableTemporaryInstances().FindByPredicate([FrameID = FrameID, DataHandle = DataHandle](const FStateTreeTemporaryInstanceData& TempInstance)
+				{
+					return TempInstance.FrameID == FrameID
+						&& TempInstance.DataHandle == DataHandle;
+				});
+			if (ExistingInstance)
+			{
+				Struct = FStructView(ExistingInstance->Instance);
+			}
+		}
 		return reinterpret_cast<T*>(Struct.GetMemory());
-	}
-
-	UE_DEPRECATED(5.4, "Please use GetPtr(), as the ref may be invalidated while in use.")
-	T& operator*()
-	{
-		T* Result = GetPtr();
-		check(Result);
-		return *Result;
 	}
 
 protected:
@@ -630,7 +725,15 @@ protected:
 	}
 	
 	TWeakPtr<FStateTreeInstanceStorage> WeakStorage = nullptr;
-	TWeakObjectPtr<const UStateTree> WeakStateTree = nullptr;
-	FStateTreeStateHandle RootState = FStateTreeStateHandle::Invalid;
+	UE::StateTree::FActiveFrameID FrameID;
 	FStateTreeDataHandle DataHandle = FStateTreeDataHandle::Invalid;
+
+#if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.6, "Use the frame id to identify the frame.")
+	TWeakObjectPtr<const UStateTree> WeakStateTree = nullptr;
+	UE_DEPRECATED(5.6, "Use the frame id to identify the frame.")
+	FStateTreeStateHandle RootState = FStateTreeStateHandle::Invalid;
+#endif
 };
+
+#undef UE_API

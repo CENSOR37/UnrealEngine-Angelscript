@@ -28,6 +28,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Stats/Stats.h"
+#include "Stats/ThreadIdleStats.h"
 #include "Templates/UnrealTemplate.h"
 #include "Trace/Trace.h"
 #include "Trace/Trace.inl"
@@ -43,9 +44,14 @@
 
 #pragma comment(lib, "psapi.lib")
 
+#ifndef WINDOWS_ALLOW_BASEDIR_OVERRIDE
+#define WINDOWS_ALLOW_BASEDIR_OVERRIDE 1
+#endif
+
 PRAGMA_DISABLE_UNSAFE_TYPECAST_WARNINGS
 
 // static variables
+FLaunchURLOverride FWindowsPlatformProcess::LaunchURLOverrideDelegate;
 TArray<FString> FWindowsPlatformProcess::DllDirectoryStack;
 TArray<FString> FWindowsPlatformProcess::DllDirectories;
 TMap<FName, TArray<FString>> FWindowsPlatformProcess::SearchPathDllCache;
@@ -74,7 +80,7 @@ namespace WindowsPlatformProcess
 
 		TCHAR MutexName[MAX_SPRINTF] = TEXT("");
 
-		FCString::Strcpy(MutexName, MAX_SPRINTF, TEXT("UnrealEngine4"));
+		FCString::Strncpy(MutexName, TEXT("UnrealEngine4"), MAX_SPRINTF);
 
 		GNamedMutex = CreateMutex(NULL, true, MutexName);
 
@@ -263,6 +269,17 @@ FString FWindowsPlatformProcess::GenerateApplicationPath( const FString& AppName
 	return ExecutablePath;
 }
 
+const TCHAR* FWindowsPlatformProcess::GetArchitectureSuffix()
+{
+#if defined(_M_ARM64EC)
+	return TEXT("arm64ec");
+#elif defined(_M_ARM64)
+	return TEXT("arm64");
+#else
+	return nullptr;
+#endif
+}
+
 void* FWindowsPlatformProcess::GetDllExport( void* DllHandle, const TCHAR* ProcName )
 {
 	check(DllHandle);
@@ -395,10 +412,22 @@ bool FWindowsPlatformProcess::CanLaunchURL(const TCHAR* URL)
 	return URL != nullptr;
 }
 
-void FWindowsPlatformProcess::LaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error )
+void FWindowsPlatformProcess::LaunchURL(const TCHAR* URL, const TCHAR* Parms, FString* Error)
 {
 	check(URL);
 
+	if (LaunchURLOverrideDelegate.IsBound())
+	{
+		LaunchURLOverrideDelegate.Execute(URL);
+	}
+	else
+	{
+		LaunchURLInternal(URL, Parms, Error);
+	}
+}
+
+void FWindowsPlatformProcess::LaunchURLInternal(const TCHAR* URL, const TCHAR* Parms, FString* Error)
+{
 	if (FCoreDelegates::ShouldLaunchUrl.IsBound() && !FCoreDelegates::ShouldLaunchUrl.Execute(URL))
 	{
 		if (Error)
@@ -803,8 +832,8 @@ bool FWindowsPlatformProcess::GetPerFrameProcessorUsage(uint32 ProcessId, float&
 
 	if (bSuccess)
 	{
-		ProcessUsageFraction = LastProcessTime;
-		IdleUsageFraction = LastIdleTime;
+		ProcessUsageFraction = LastProcessTime * 100.0f;
+		IdleUsageFraction = LastIdleTime * 100.0f;
 	}
 	else
 	{
@@ -1148,6 +1177,7 @@ const TCHAR* FWindowsPlatformProcess::BaseDir()
 	static TCHAR Result[512]=TEXT("");
 	if( !Result[0] )
 	{
+#if WINDOWS_ALLOW_BASEDIR_OVERRIDE
 		// Normally the BaseDir is determined from the path of the running process module, 
 		// but for debugging, particularly client or server, it can be useful to point the
 		// code at an existing cooked directory. If using -BaseFromWorkingDir set the
@@ -1179,6 +1209,7 @@ const TCHAR* FWindowsPlatformProcess::BaseDir()
 			FCString::Strcpy(Result, *TempResult);
 		}
 		else
+#endif // WINDOWS_ALLOW_BASEDIR_OVERRIDE
 		{
 			// Get the directory containing the current module if possible, or use the directory containing the executable if not
 			HMODULE hCurrentModule;
@@ -1293,6 +1324,25 @@ const TCHAR* FWindowsPlatformProcess::UserSettingsDir()
 	return *WindowsUserSettingsDir;
 }
 
+const TCHAR *FWindowsPlatformProcess::UserHomeDir()
+{
+	static FString WindowsUserHomeDir = [&]() -> FString 
+	{
+		if (TCHAR* UserPath; SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &UserPath)))
+		{
+			FString Directory = UserPath;
+			Directory.ReplaceInline(TEXT("\\"), TEXT("/"));
+			Directory.Append(TEXT("/"));
+			Directory.Shrink();
+			CoTaskMemFree(UserPath);
+			return Directory;
+		}
+
+		return {};
+	}();
+	return *WindowsUserHomeDir;
+}
+
 const TCHAR* FWindowsPlatformProcess::UserSettingsDirMediumIntegrity()
 {
 	static FString WindowsUserSettingsDir;
@@ -1387,6 +1437,24 @@ FString FWindowsPlatformProcess::GetApplicationSettingsDir(const ApplicationSett
 		WindowsApplicationSettingsDir += TEXT("Epic/");
 	}
 	return WindowsApplicationSettingsDir;
+}
+
+const TCHAR* FWindowsPlatformProcess::WindowsSystemDir()
+{
+	static FString WindowsSystemDir;
+	if( !WindowsSystemDir.Len() )
+	{
+		TCHAR* SystemPath;
+
+		HRESULT Ret = SHGetKnownFolderPath(FOLDERID_System, 0, nullptr, &SystemPath);
+		if (SUCCEEDED(Ret))
+		{
+			WindowsSystemDir = FString(SystemPath).Replace(TEXT("\\"), TEXT("/"));
+			CoTaskMemFree(SystemPath);
+		}
+	}
+	return *WindowsSystemDir;
+
 }
 
 const TCHAR* FWindowsPlatformProcess::ComputerName()
@@ -1564,7 +1632,7 @@ bool FWindowsPlatformProcess::LaunchFileInDefaultExternalApplication( const TCHA
 	UE_LOG(LogWindows, Log,  TEXT("LaunchFileInExternalEditor %s %s"), FileName, Parms ? Parms : TEXT("") );
 	HINSTANCE Code = ::ShellExecuteW( NULL, VerbString, FileName, Parms ? Parms : TEXT(""), TEXT(""), SW_SHOWNORMAL );
 	
-	UE_LOG(LogWindows, Log,  TEXT("Launch application code for %s %s: %d"), FileName, Parms ? Parms : TEXT(""), (PTRINT)Code );
+	UE_LOG(LogWindows, Log,  TEXT("Launch application code for %s %s: %" PTRINT_FMT), FileName, Parms ? Parms : TEXT(""), (PTRINT)Code );
 
 	// Fallback to a true windows-defined default for the asset type
 	if ((PTRINT)Code == SE_ERR_NOASSOC || (PTRINT)Code == SE_ERR_ASSOCINCOMPLETE)
@@ -1652,7 +1720,7 @@ bool FWindowsPlatformProcess::ResolveNetworkPath( FString InUNCPath, FString& Ou
 void FWindowsPlatformProcess::Sleep( float Seconds )
 {
 	SCOPE_CYCLE_COUNTER( STAT_Sleep );
-	FThreadIdleStats::FScopeIdle Scope;
+	UE::Stats::FThreadIdleStats::FScopeIdle Scope;
 	SleepNoStats( Seconds );
 }
 
@@ -1722,7 +1790,7 @@ bool FEventWin::Wait(uint32 WaitTime, const bool bIgnoreThreadIdleStats /*= fals
 	check(Event);
 
 	LowLevelTasks::FOversubscriptionScope _(WaitTime != 0); // Let the scheduler know one of its thread might be waiting.
-	FThreadIdleStats::FScopeIdle Scope( bIgnoreThreadIdleStats );
+	UE::Stats::FThreadIdleStats::FScopeIdle Scope( bIgnoreThreadIdleStats );
 	return (WaitForSingleObject( Event, WaitTime ) == WAIT_OBJECT_0);
 }
 
@@ -1967,11 +2035,22 @@ FWindowsPlatformProcess::FSemaphore* FWindowsPlatformProcess::NewInterprocessSyn
 		Semaphore = OpenSemaphore(AccessRights, false, Name);
 		if (NULL == Semaphore)
 		{
-			DWORD ErrNo = GetLastError();
-			UE_LOG(LogHAL, Warning, TEXT("OpenSemaphore(AccessRights=0x%08x, bInherit=false, Name='%s') failed with LastError = %d"),
-				AccessRights,
-				Name,
-				ErrNo);
+			const DWORD ErrNo = GetLastError();
+
+			// ERROR_FILE_NOT_FOUND is expected when checking if the semaphore exists but it doesn't,
+			// so we log the failure to open using "Verbose". Other errors will be logged using "Warning" verbosity.
+
+			if (ErrNo == ERROR_FILE_NOT_FOUND)
+			{
+				UE_LOG(LogHAL, Verbose, TEXT("OpenSemaphore(AccessRights=0x%08x, bInherit=false, Name='%s') returned ERROR_FILE_NOT_FOUND (LastError = %d)"),
+					AccessRights, Name, ErrNo);
+			}
+			else
+			{
+				UE_LOG(LogHAL, Warning, TEXT("OpenSemaphore(AccessRights=0x%08x, bInherit=false, Name='%s') failed with LastError = %d"),
+					AccessRights, Name, ErrNo);
+			}
+
 			return NULL;
 		}
 	}
@@ -2294,11 +2373,11 @@ void *FWindowsPlatformProcess::LoadLibraryWithSearchPaths(const FString& FileNam
 		TArray<FString> ImportFileNames;
 		ResolveMissingImportsRecursive(*FullFileName, SearchPaths, ImportFileNames, VisitedImportNames);
 
+		TArray<TTuple<FString, DWORD>> ImportFailed;
+ 
 		// Load all the missing dependencies first
-		for (int32 Idx = 0; Idx < ImportFileNames.Num(); Idx++)
+		for (const FString& ImportFileName : ImportFileNames)
 		{
-			const FString& ImportFileName = ImportFileNames[Idx];
-			
 			if (!GetModuleHandle(*ImportFileName))
 			{
 				const void* DependencyHandle = [&ImportFileName]() 
@@ -2316,9 +2395,17 @@ void *FWindowsPlatformProcess::LoadLibraryWithSearchPaths(const FString& FileNam
 				}
 				else
 				{
-					UE_LOG(LogWindows, Log, TEXT("Failed to preload '%s' (GetLastError=%d)"), *ImportFileName, GetLastError());
-					LogImportDiagnostics(ImportFileName, SearchPaths);
+					ImportFailed.Add({ImportFileName, GetLastError()});
 				}
+			}
+		}
+
+		for (const auto& Import : ImportFailed)
+		{
+			if (!GetModuleHandle(*Import.Key))
+			{
+				UE_LOG(LogWindows, Log, TEXT("Failed to preload '%s' (GetLastError=%d)"), *Import.Key, Import.Value);
+				LogImportDiagnostics(Import.Key, SearchPaths);
 			}
 		}
 	}
@@ -2529,6 +2616,11 @@ namespace WindowsPlatformProcessImpl
 			RealSetThreadDescription(::GetCurrentThread(), lpThreadDescription);
 		}
 	}
+
+	static void SetThreadPriority(int NewPriority)
+	{
+		::SetThreadPriority(::GetCurrentThread(), NewPriority);
+	}
 }
 
 void FWindowsPlatformProcess::SetThreadName( const TCHAR* ThreadName )
@@ -2538,6 +2630,11 @@ void FWindowsPlatformProcess::SetThreadName( const TCHAR* ThreadName )
 	WindowsPlatformProcessImpl::SetThreadDescription(TCHAR_TO_WCHAR(ThreadName));
 
 	WindowsPlatformProcessImpl::SetThreadName(TCHAR_TO_ANSI(ThreadName));
+}
+
+void FWindowsPlatformProcess::SetThreadPriority(EThreadPriority NewPriority)
+{
+	::SetThreadPriority(::GetCurrentThread(), FRunnableThreadWin::TranslateThreadPriority(NewPriority));
 }
 
 PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS

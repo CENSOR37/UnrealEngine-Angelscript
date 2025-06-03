@@ -7,11 +7,10 @@
 #include "PCGCustomVersion.h"
 #include "Data/PCGIntersectionData.h"
 #include "Data/PCGLandscapeSplineData.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGPolyLineData.h"
 #include "Data/PCGSplineData.h"
 #include "Data/PCGSpatialData.h"
-#include "Helpers/PCGBlueprintHelpers.h"
 #include "Helpers/PCGHelpers.h"
 #include "Helpers/PCGSettingsHelpers.h"
 
@@ -353,7 +352,7 @@ namespace PCGSplineSamplerHelpers
 		FVector::FReal Distance = 0.0f;
 	};
 
-	void SetSeed(FPCGPoint& Point, const FVector& LSPosition, const FPCGSplineSamplerParams& Params, int ExternalSeed, int SampleIndex)
+	void SetSeed(int32& OutSeed, const FTransform& InTransform, const FVector& LSPosition, const FPCGSplineSamplerParams& Params, int ExternalSeed, int SampleIndex)
 	{
 		if (Params.SeedingMode == EPCGSplineSamplingSeedingMode::SeedFromPosition)
 		{
@@ -361,29 +360,29 @@ namespace PCGSplineSamplerHelpers
 			{
 				if (!Params.bSeedFrom2DPosition)
 				{
-					Point.Seed = UPCGBlueprintHelpers::ComputeSeedFromPosition(Point.Transform.GetLocation());
+					OutSeed = PCGHelpers::ComputeSeedFromPosition(InTransform.GetLocation());
 				}
 				else
 				{
-					const FVector WSPosition = Point.Transform.GetLocation();
-					Point.Seed = PCGHelpers::ComputeSeed((int)WSPosition.X, (int)WSPosition.Y);
+					const FVector WSPosition = InTransform.GetLocation();
+					OutSeed = PCGHelpers::ComputeSeed((int)WSPosition.X, (int)WSPosition.Y);
 				}
 			}
 			else // Use provided local position
 			{
 				if (!Params.bSeedFrom2DPosition)
 				{
-					Point.Seed = UPCGBlueprintHelpers::ComputeSeedFromPosition(LSPosition);
+					OutSeed = PCGHelpers::ComputeSeedFromPosition(LSPosition);
 				}
 				else
 				{
-					Point.Seed = PCGHelpers::ComputeSeed((int)LSPosition.X, (int)LSPosition.Y);
+					OutSeed = PCGHelpers::ComputeSeed((int)LSPosition.X, (int)LSPosition.Y);
 				}
 			}
 		}
 		else
 		{
-			Point.Seed = PCGHelpers::ComputeSeed(ExternalSeed, SampleIndex);
+			OutSeed = PCGHelpers::ComputeSeed(ExternalSeed, SampleIndex);
 		}
 	}
 
@@ -570,6 +569,16 @@ namespace PCGSplineSamplerHelpers
 
 		virtual void Step(FSamplerResult& OutResult) override
 		{
+			const int NumSegments = LineData->GetNumSegments();
+			// If the current segment exceeds the number of segments, assume the segment is the last valid segment.
+			if (CurrentSegmentIndex >= NumSegments)
+			{
+				CurrentSegmentIndex = NumSegments - 1;
+				// Adjust the current distances relative to the start of the final segment, so that the final control point is sampled.
+				CurrentDistance = LineData->GetSegmentLength(CurrentSegmentIndex);
+				DistanceToCurrentSegment = LineData->GetDistanceAtSegmentStart(CurrentSegmentIndex);
+			}
+
 			FVector::FReal OffsetDistance = CurrentDistance + (bUseRandomOffset ? RandomSource.FRandRange(-MaxRandomOffset, MaxRandomOffset) : 0.0);
 
 			// Prevent samples from wrapping around on open splines.
@@ -660,7 +669,7 @@ namespace PCGSplineSamplerHelpers
 
 	struct FDimensionSampler
 	{
-		FDimensionSampler(const UPCGPolyLineData* InLineData, const UPCGSpatialData* InBoundingShapeData, const UPCGSpatialData* InProjectionTarget, const FPCGProjectionParams& InProjectionParams, const FPCGSplineSamplerParams& InParams, int InSeed, UPCGPointData* OutPointData)
+		FDimensionSampler(const UPCGPolyLineData* InLineData, const UPCGSpatialData* InBoundingShapeData, const UPCGSpatialData* InProjectionTarget, const FPCGProjectionParams& InProjectionParams, const FPCGSplineSamplerParams& InParams, int InSeed, UPCGBasePointData* OutPointData)
 			: Params(InParams)
 			, Seed(InSeed)
 		{
@@ -677,8 +686,7 @@ namespace PCGSplineSamplerHelpers
 			{
 				constexpr double DefaultValue = 0.0;
 
-				bHasCustomMetadata = LineData->HasCustomMetadata();
-				bSetMetadata |= bHasCustomMetadata;
+				bSetMetadata = false;
 
 				if (Params.bComputeDirectionDelta)
 				{
@@ -740,61 +748,57 @@ namespace PCGSplineSamplerHelpers
 			if (bSetMetadata)
 			{
 				OutMetadata->InitializeOnSet(OutPoint.MetadataEntry);
-			}
 
-			if (bHasCustomMetadata)
-			{
-				LineData->WriteMetadataToPoint(InResult.InputKey, OutPoint, OutMetadata);
-			}
+				if (NextDirectionDeltaAttribute)
+				{
+					NextDirectionDeltaAttribute->SetValue(OutPoint.MetadataEntry, InResult.NextDeltaAngle);
+				}
 
-			if (NextDirectionDeltaAttribute)
-			{
-				NextDirectionDeltaAttribute->SetValue(OutPoint.MetadataEntry, InResult.NextDeltaAngle);
-			}
+				if (CurvatureAttribute)
+				{
+					CurvatureAttribute->SetValue(OutPoint.MetadataEntry, InResult.Curvature);
+				}
 
-			if (CurvatureAttribute)
-			{
-				CurvatureAttribute->SetValue(OutPoint.MetadataEntry, InResult.Curvature);
-			}
-
-			if (SegmentIndexAttribute)
-			{
-				SegmentIndexAttribute->SetValue(OutPoint.MetadataEntry, InResult.SegmentIndex);
-			}
+				if (SegmentIndexAttribute)
+				{
+					SegmentIndexAttribute->SetValue(OutPoint.MetadataEntry, InResult.SegmentIndex);
+				}
 			
-			if (SubsegmentIndexAttribute)
-			{
-				SubsegmentIndexAttribute->SetValue(OutPoint.MetadataEntry, InResult.SubsegmentIndex);
-			}
+				if (SubsegmentIndexAttribute)
+				{
+					SubsegmentIndexAttribute->SetValue(OutPoint.MetadataEntry, InResult.SubsegmentIndex);
+				}
 
-			if (ArriveTangentAttribute)
-			{
-				ArriveTangentAttribute->SetValue(OutPoint.MetadataEntry, InResult.ArriveTangent);
-			}
+				if (ArriveTangentAttribute)
+				{
+					ArriveTangentAttribute->SetValue(OutPoint.MetadataEntry, InResult.ArriveTangent);
+				}
 
-			if (LeaveTangentAttribute)
-			{
-				LeaveTangentAttribute->SetValue(OutPoint.MetadataEntry, InResult.LeaveTangent);
-			}
+				if (LeaveTangentAttribute)
+				{
+					LeaveTangentAttribute->SetValue(OutPoint.MetadataEntry, InResult.LeaveTangent);
+				}
 
-			if (AlphaAttribute)
-			{
-				AlphaAttribute->SetValue(OutPoint.MetadataEntry, InResult.Alpha);
-			}
+				if (AlphaAttribute)
+				{
+					AlphaAttribute->SetValue(OutPoint.MetadataEntry, InResult.Alpha);
+				}
 
-			if (DistanceAttribute)
-			{
-				DistanceAttribute->SetValue(OutPoint.MetadataEntry, InResult.Distance);
-			}
+				if (DistanceAttribute)
+				{
+					DistanceAttribute->SetValue(OutPoint.MetadataEntry, InResult.Distance);
+				}
 
-			if (InputKeyAttribute)
-			{
-				InputKeyAttribute->SetValue(OutPoint.MetadataEntry, InResult.InputKey);
+				if (InputKeyAttribute)
+				{
+					InputKeyAttribute->SetValue(OutPoint.MetadataEntry, InResult.InputKey);
+				}
 			}
 		}
 
-		virtual void Sample(const FSamplerResult& InResult, UPCGPointData* OutPointData)
+		virtual void Sample(const FSamplerResult& InResult, UPCGBasePointData* OutPointData)
 		{
+			// Mimic PCGSplineData sampling.
 			const FTransform Transform = InResult.LocalTransform * LineData->GetTransform();
 
 			bool bValid = true;
@@ -803,11 +807,13 @@ namespace PCGSplineSamplerHelpers
 			OutPoint.Density = 1.0f;
 			OutPoint.SetLocalBounds(InResult.Box);
 			OutPoint.Steepness = Params.PointSteepness;
+			
+			LineData->WriteMetadataToPoint(InResult.InputKey, OutPoint, OutPointData->Metadata);
 
 			if (ProjectionTargetData)
 			{
 				FPCGPoint ProjPoint;
-				bValid = ProjectionTargetData->ProjectPoint(Transform, InResult.Box, ProjectionParams, ProjPoint, nullptr);
+				bValid = ProjectionTargetData->ProjectPoint(Transform, InResult.Box, ProjectionParams, ProjPoint, OutPointData->Metadata);
 				OutPoint.Transform = ProjPoint.Transform;
 			}
 			else
@@ -817,11 +823,19 @@ namespace PCGSplineSamplerHelpers
 
 			// Only add valid points within bounds
 			FPCGPoint BoundsTestPoint;
-			if (bValid && (!BoundingShapeData || BoundingShapeData->SamplePoint(Transform, InResult.Box, BoundsTestPoint, nullptr)))
+			if (bValid && (!BoundingShapeData || BoundingShapeData->SamplePoint(Transform, InResult.Box, BoundsTestPoint, OutPointData->Metadata)))
 			{
-				SetSeed(OutPoint, InResult.LocalTransform.GetLocation(), Params, Seed, InResult.SampleIndex);
+				SetSeed(OutPoint.Seed, OutPoint.Transform, InResult.LocalTransform.GetLocation(), Params, Seed, InResult.SampleIndex);
 				SetMetadata(InResult, OutPoint, OutPointData->Metadata);
-				OutPointData->GetMutablePoints().Add(OutPoint);
+				
+				// @todo_pcg: ideally we could preallocate the number of points here if the Samplers could give a hint on number of points
+				const int32 NumPoints = OutPointData->GetNumPoints();
+				OutPointData->SetNumPoints(NumPoints+1);
+				// @todo_pcg: be more precise about allocation (sampler could provide properties to allocate)
+				OutPointData->AllocateProperties(EPCGPointNativeProperties::All);
+
+				FPCGPointValueRanges OutRanges(OutPointData, /*bAllocate=*/false);
+				OutRanges.SetFromPoint(NumPoints, OutPoint);
 			}
 		}
 
@@ -833,7 +847,6 @@ namespace PCGSplineSamplerHelpers
 		int Seed = 0;
 
 		bool bSetMetadata = false;
-		bool bHasCustomMetadata = false;
 		FPCGMetadataAttribute<double>* NextDirectionDeltaAttribute = nullptr;
 		FPCGMetadataAttribute<double>* CurvatureAttribute = nullptr;
 		FPCGMetadataAttribute<int>* SegmentIndexAttribute = nullptr;
@@ -848,7 +861,7 @@ namespace PCGSplineSamplerHelpers
 	/** Samples in a volume surrounding the poly line. */
 	struct FVolumeSampler : public FDimensionSampler
 	{
-		FVolumeSampler(const UPCGPolyLineData* InLineData, const UPCGSpatialData* InBoundingShapeData, const UPCGSpatialData* InProjectionTarget, const FPCGProjectionParams& InProjectionParams, const FPCGSplineSamplerParams& Params, int InSeed, UPCGPointData* OutPointData)
+		FVolumeSampler(const UPCGPolyLineData* InLineData, const UPCGSpatialData* InBoundingShapeData, const UPCGSpatialData* InProjectionTarget, const FPCGProjectionParams& InProjectionParams, const FPCGSplineSamplerParams& Params, int InSeed, UPCGBasePointData* OutPointData)
 			: FDimensionSampler(InLineData, InBoundingShapeData, InProjectionTarget, InProjectionParams, Params, InSeed, OutPointData)
 		{
 			Fill = Params.Fill;
@@ -856,7 +869,7 @@ namespace PCGSplineSamplerHelpers
 			NumHeightSteps = 1 + ((Params.Dimension == EPCGSplineSamplingDimension::OnHorizontal) ? 0 : Params.NumHeightSubdivisions);
 		}
 
-		virtual void Sample(const FSamplerResult& InResult, UPCGPointData* OutPointData) override
+		virtual void Sample(const FSamplerResult& InResult, UPCGBasePointData* OutPointData) override
 		{
 			const FTransform& TransformLS = InResult.LocalTransform;
 			FTransform TransformWS = TransformLS * LineData->GetTransform();
@@ -909,7 +922,7 @@ namespace PCGSplineSamplerHelpers
 
 					// Sample spline to get density.
 					FPCGPoint OutPoint;
-					if (!LineData->SamplePoint(TentativeTransform, SubBox, OutPoint, nullptr))
+					if (!LineData->SamplePoint(TentativeTransform, SubBox, OutPoint, OutPointData->Metadata))
 					{
 						continue;
 					}
@@ -918,7 +931,7 @@ namespace PCGSplineSamplerHelpers
 					if (ProjectionTargetData)
 					{
 						FPCGPoint ProjPoint;
-						if (!ProjectionTargetData->ProjectPoint(OutPoint.Transform, OutPoint.GetLocalBounds(), ProjectionParams, ProjPoint, nullptr))
+						if (!ProjectionTargetData->ProjectPoint(OutPoint.Transform, OutPoint.GetLocalBounds(), ProjectionParams, ProjPoint, OutPointData->Metadata))
 						{
 							continue;
 						}
@@ -927,15 +940,23 @@ namespace PCGSplineSamplerHelpers
 
 					// Prune points outside of bounds
 					FPCGPoint BoundsTestPoint;
-					if (BoundingShapeData && !BoundingShapeData->SamplePoint(OutPoint.Transform, OutPoint.GetLocalBounds(), BoundsTestPoint, nullptr))
+					if (BoundingShapeData && !BoundingShapeData->SamplePoint(OutPoint.Transform, OutPoint.GetLocalBounds(), BoundsTestPoint, OutPointData->Metadata))
 					{
 						continue;
 					}
 
-					SetSeed(OutPoint, TentativeLocationLS, Params, Seed, InResult.SampleIndex);
+					SetSeed(OutPoint.Seed, OutPoint.Transform, TentativeLocationLS, Params, Seed, InResult.SampleIndex);
 					OutPoint.Steepness = Params.PointSteepness;
 					SetMetadata(InResult, OutPoint, OutPointData->Metadata);
-					OutPointData->GetMutablePoints().Add(OutPoint);
+
+					// @todo_pcg: ideally we could preallocate the number of points here if the Samplers could give a hint on number of points
+					const int32 NumPoints = OutPointData->GetNumPoints();
+					OutPointData->SetNumPoints(NumPoints + 1);
+					// @todo_pcg: be more precise about allocation (sampler could provide properties to allocate)
+					OutPointData->AllocateProperties(EPCGPointNativeProperties::All);
+					
+					FPCGPointValueRanges OutRanges(OutPointData, /*bAllocate=*/false);
+					OutRanges.SetFromPoint(NumPoints, OutPoint);
 				}
 
 				CurrentZ += 2.0 * ZHalfStep;
@@ -947,7 +968,7 @@ namespace PCGSplineSamplerHelpers
 		int NumHeightSteps;
 	};
 
-	void SampleLineData(FPCGContext* Context, const UPCGPolyLineData* LineData, const UPCGSpatialData* InBoundingShapeData, const UPCGSpatialData* InProjectionTarget, const FPCGProjectionParams& InProjectionParams, const FPCGSplineSamplerParams& Params, UPCGPointData* OutPointData)
+	void SampleLineData(FPCGContext* Context, const UPCGPolyLineData* LineData, const UPCGSpatialData* InBoundingShapeData, const UPCGSpatialData* InProjectionTarget, const FPCGProjectionParams& InProjectionParams, const FPCGSplineSamplerParams& Params, UPCGBasePointData* OutPointData)
 	{
 		check(LineData && OutPointData);
 
@@ -963,7 +984,7 @@ namespace PCGSplineSamplerHelpers
 			}
 		}
 
-		const int32 Seed = Context ? Context->GetSeed() : 42;
+		const int32 Seed = Context ? Context->GetSeed() : PCGValueConstants::DefaultSeed;
 
 		FSubdivisionStepSampler SubdivisionSampler(LineData, Params, Seed);
 		FDistanceStepSampler DistanceSampler(LineData, Params, Seed);
@@ -1025,7 +1046,7 @@ namespace PCGSplineSamplerHelpers
 		}
 	}
  
-	void SampleInteriorData(FPCGContext* Context, const UPCGPolyLineData* LineData, const UPCGSpatialData* InBoundingShape, const UPCGSpatialData* InProjectionTarget, const FPCGProjectionParams& InProjectionParams, const FPCGSplineSamplerParams& Params, UPCGPointData* OutPointData)
+	void SampleInteriorData(FPCGContext* Context, const UPCGPolyLineData* LineData, const UPCGSpatialData* InBoundingShape, const UPCGSpatialData* InProjectionTarget, const FPCGProjectionParams& InProjectionParams, const FPCGSplineSamplerParams& Params, UPCGBasePointData* OutPointData)
 	{
 		check(LineData && OutPointData);
 
@@ -1198,8 +1219,6 @@ namespace PCGSplineSamplerHelpers
 			}
 		}
 
-		TArray<FPCGPoint>& OutPoints = OutPointData->GetMutablePoints();
-
 		// RayPadding should be large enough to avoid potential misclassifications in SegmentPolygonIntersection2D
 		const FVector::FReal RayPadding = 100.f;
 		const FVector::FReal MinY = FMath::CeilToDouble(MinPoint.Y / Params.InteriorSampleSpacing) * Params.InteriorSampleSpacing;
@@ -1276,7 +1295,7 @@ namespace PCGSplineSamplerHelpers
 
 						// if bTreatAsPolyline, then we shouldnt use this, we should use nearest point on the polygon line segments
 						float Dummy;
-						const float NearestSplineKey = bFindNearestSplineKey ? Spline->SplineCurves.Position.InaccurateFindNearest(SurfaceLocation, Dummy) : 0.f;
+						const float NearestSplineKey = bFindNearestSplineKey ? Spline->GetSplinePointsPosition().InaccurateFindNearest(SurfaceLocation, Dummy) : 0.f;
 
 						const FVector PointLocationLS = (Params.bProjectOntoSurface ? FVector(SurfaceLocation) : FVector(SampleLocation, MinPoint.Z));
 
@@ -1347,7 +1366,7 @@ namespace PCGSplineSamplerHelpers
 						if (InProjectionTarget)
 						{
 							FPCGPoint ProjectedPoint;
-							if (!InProjectionTarget->ProjectPoint(TransformWS, FBox(BoundsMin, BoundsMax), InProjectionParams, ProjectedPoint, nullptr))
+							if (!InProjectionTarget->ProjectPoint(TransformWS, FBox(BoundsMin, BoundsMax), InProjectionParams, ProjectedPoint, OutPointData->Metadata))
 							{
 								continue;
 							}
@@ -1370,7 +1389,7 @@ namespace PCGSplineSamplerHelpers
 
 						// Prune points outside of bounds
 						FPCGPoint BoundsTestPoint;
-						if (InBoundingShape && !InBoundingShape->SamplePoint(TransformWS, GeneratedPointBounds, BoundsTestPoint, nullptr))
+						if (InBoundingShape && !InBoundingShape->SamplePoint(TransformWS, GeneratedPointBounds, BoundsTestPoint, OutPointData->Metadata))
 						{
 							continue;
 						}
@@ -1393,24 +1412,33 @@ namespace PCGSplineSamplerHelpers
 			PointCount += InteriorData.Num();
 		}
 
-		const int32 Seed = Context ? Context->GetSeed() : 42;
+		const int32 Seed = Context ? Context->GetSeed() : PCGValueConstants::DefaultSeed;
 		int32 SampleIndex = 0;
 
 		// TODO: should we parallel for this too?
-		OutPoints.Reserve(PointCount);
+		OutPointData->SetNumPoints(PointCount);
+		OutPointData->AllocateProperties(EPCGPointNativeProperties::Transform | EPCGPointNativeProperties::Seed | EPCGPointNativeProperties::Density);
+
+		// Set Constant values
+		OutPointData->SetBoundsMin(BoundsMin);
+		OutPointData->SetBoundsMax(BoundsMax);
+		OutPointData->SetSteepness(Params.PointSteepness);
+				
+		FPCGPointValueRanges OutRanges(OutPointData, /*bAllocate=*/false);
+
+		int32 NumWritten = 0;
+
 		for (const TArray<TTuple<FTransform, FVector, float>>& InteriorData : InteriorSplinePointData)
 		{
 			for (const TTuple<FTransform, FVector, float>& InteriorPoint : InteriorData)
 			{
-				FPCGPoint& Point = OutPoints.Emplace_GetRef();
-				Point.Transform = InteriorPoint.Get<0>();
-				SetSeed(Point, InteriorPoint.Get<1>(), Params, Seed, ++SampleIndex);
-				Point.Density = InteriorPoint.Get<2>();
-				Point.BoundsMin = BoundsMin;
-				Point.BoundsMax = BoundsMax;
-				Point.Steepness = Params.PointSteepness;
+				OutRanges.TransformRange[NumWritten] = InteriorPoint.Get<0>();
+				SetSeed(OutRanges.SeedRange[NumWritten], OutRanges.TransformRange[NumWritten], InteriorPoint.Get<1>(), Params, Seed, ++SampleIndex);
+				OutRanges.DensityRange[NumWritten] = InteriorPoint.Get<2>();
+				++NumWritten;
 			}
 		}
+		check(NumWritten == PointCount);
 	}
 
 	const UPCGPolyLineData* GetPolyLineData(const UPCGSpatialData* InSpatialData)
@@ -1444,6 +1472,14 @@ namespace PCGSplineSamplerHelpers
 	}
 }
 
+UPCGSplineSamplerSettings::UPCGSplineSamplerSettings()
+{
+	if (PCGHelpers::IsNewObjectAndNotDefault(this))
+	{
+		SamplerParams.PointSteepness = 1.0f;
+	}
+}
+
 #if WITH_EDITOR
 FText UPCGSplineSamplerSettings::GetNodeTooltipText() const
 {
@@ -1470,21 +1506,21 @@ FPCGElementPtr UPCGSplineSamplerSettings::CreateElement() const
 	return MakeShared<FPCGSplineSamplerElement>();
 }
 
-void FPCGSplineSamplerElement::GetDependenciesCrc(const FPCGDataCollection& InInput, const UPCGSettings* InSettings, UPCGComponent* InComponent, FPCGCrc& OutCrc) const
+void FPCGSplineSamplerElement::GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const
 {
 	FPCGCrc Crc;
-	IPCGElement::GetDependenciesCrc(InInput, InSettings, InComponent, Crc);
+	IPCGElement::GetDependenciesCrc(InParams, Crc);
 
-	if (const UPCGSplineSamplerSettings* Settings = Cast<UPCGSplineSamplerSettings>(InSettings))
+	if (const UPCGSplineSamplerSettings* Settings = Cast<UPCGSplineSamplerSettings>(InParams.Settings))
 	{
 		bool bUnbounded;
-		PCGSettingsHelpers::GetOverrideValue(InInput, Settings, GET_MEMBER_NAME_CHECKED(FPCGSplineSamplerParams, bUnbounded), Settings->SamplerParams.bUnbounded, bUnbounded);
-		const bool bBoundsConnected = InInput.GetInputsByPin(PCGSplineSamplerConstants::BoundingShapeLabel).Num() > 0;
+		PCGSettingsHelpers::GetOverrideValue(*InParams.InputData, Settings, GET_MEMBER_NAME_CHECKED(FPCGSplineSamplerParams, bUnbounded), Settings->SamplerParams.bUnbounded, bUnbounded);
+		const bool bBoundsConnected = InParams.InputData->GetInputsByPin(PCGSplineSamplerConstants::BoundingShapeLabel).Num() > 0;
 
 		// If we're operating in bounded mode then we'll use actor bounds, and therefore take dependency on actor data.
-		if (!bUnbounded && !bBoundsConnected && InComponent)
+		if (!bUnbounded && !bBoundsConnected && InParams.ExecutionSource)
 		{
-			if (const UPCGData* Data = InComponent->GetActorPCGData())
+			if (const UPCGData* Data = InParams.ExecutionSource->GetExecutionState().GetSelfData())
 			{
 				Crc.Combine(Data->GetOrComputeCrc(/*bFullDataCrc=*/false));
 			}
@@ -1517,9 +1553,9 @@ bool FPCGSplineSamplerElement::ExecuteInternal(FPCGContext* Context) const
 		BoundingShape = Context->InputData.GetSpatialUnionOfInputsByPin(Context, PCGSplineSamplerConstants::BoundingShapeLabel, bUnionCreated);
 
 		// Fallback to getting bounds from actor
-		if (!BoundingShape && Context->SourceComponent.IsValid())
+		if (!BoundingShape && Context->ExecutionSource.IsValid())
 		{
-			BoundingShape = Cast<UPCGSpatialData>(Context->SourceComponent->GetActorPCGData());
+			BoundingShape = Cast<UPCGSpatialData>(Context->ExecutionSource->GetExecutionState().GetSelfData());
 		}
 	}
 	else if (BoundingShapeInputs.Num() > 0)
@@ -1554,8 +1590,12 @@ bool FPCGSplineSamplerElement::ExecuteInternal(FPCGContext* Context) const
 
 		FPCGTaggedData& Output = Outputs.Emplace_GetRef(Input);
 
-		UPCGPointData* SampledPointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-		SampledPointData->InitializeFromData(SpatialData);
+		UPCGBasePointData* SampledPointData = FPCGContext::NewPointData_AnyThread(Context);
+
+		FPCGInitializeFromDataParams InitializeFromDataParams(SpatialData);
+		InitializeFromDataParams.bInheritSpatialData = false;
+
+		SampledPointData->InitializeFromDataWithParams(InitializeFromDataParams);
 		Output.Data = SampledPointData;
 
 		if (SamplerParams.Dimension == EPCGSplineSamplingDimension::OnInterior)

@@ -7,13 +7,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "RendererInterface.h"
+#include "SceneViewOwner.h"
 #include "Stats/Stats.h"
 #include "Misc/MemStack.h"
 #include "PrimitiveViewRelevance.h"
 #include "SceneTypes.h"
 #include "Engine/Scene.h"
 #include "UniformBuffer.h"
-#include "SceneView.h"
 #include "PrimitiveUniformShaderParameters.h"
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4
 #include "InstanceUniformShaderParameters.h"
@@ -43,8 +44,10 @@ class IHeterogeneousVolumeInterface;
 struct FPrimitiveUniformShaderParametersBuilder;
 struct FPrimitiveSceneProxyDesc;
 class IPrimitiveComponent;
+struct FEngineShowFlags;
 struct FRenderTransform;
 struct FRenderBounds;
+struct FRenderCurveResourceData;
 
 namespace Nanite
 {
@@ -54,7 +57,8 @@ namespace Nanite
 #if RHI_RAYTRACING
 namespace RayTracing
 {
-	using GeometryGroupHandle = int32;
+	using FGeometryGroupHandle = int32;
+	using GeometryGroupHandle UE_DEPRECATED(5.6, "Use FGeometryGroupHandle instead.") = FGeometryGroupHandle;
 }
 #endif
 
@@ -265,7 +269,7 @@ public:
 	 * This is called in the game thread when the object enters/leaves LevelInstance levels.
 	 * @param bInEditingState - true if the parent actor belongs to an editing LevelInstance sublevel
 	 */
-	void SetLevelInstanceEditingState_GameThread(const bool bInEditingState);
+	ENGINE_API void SetLevelInstanceEditingState_GameThread(const bool bInEditingState);
 
 	/**
 	 * Updates hover state for the primitive proxy. This simply sends a message to the rendering thread to call SetHovered_RenderThread.
@@ -310,7 +314,7 @@ public:
 	/**
 	 * Enqueue and update for the render thread to notify it that the primitive color changed.
 	 */
-	void SetPrimitiveColor_GameThread(const FLinearColor& InPrimitiveColor);
+	ENGINE_API void SetPrimitiveColor_GameThread(const FLinearColor& InPrimitiveColor);
 #endif	
 
 	/** Enqueue and update for the render thread to remove the velocity data for this component from the scene. */
@@ -422,9 +426,13 @@ public:
 	virtual Nanite::CoarseMeshStreamingHandle GetCoarseMeshStreamingHandle() const { return INDEX_NONE; }
 
 	/** @return The handle of the ray tracing geometry group used by this primitive */
-	virtual RayTracing::GeometryGroupHandle GetRayTracingGeometryGroupHandle() const { return INDEX_NONE; }
+	virtual RayTracing::FGeometryGroupHandle GetRayTracingGeometryGroupHandle() const { return INDEX_NONE; }
 #endif // RHI_RAYTRACING
 
+	virtual void GetStreamableRenderAssetInfo(const FBoxSphereBounds& PrimitiveBounds, TArray<struct FStreamingRenderAssetPrimitiveInfo>& StreamableRenderAssets) const { check(IsSupportingStreamableRenderAssetsGathering()); }
+	bool IsSupportingStreamableRenderAssetsGathering() const { return bImplementsStreamableAssetGathering; }
+	bool IsForceMipStreaming() const { return bForceMipStreaming; }
+	
 	/** 
 	 * Gathers the primitive's dynamic mesh elements.  This will only be called if GetViewRelevance declares dynamic relevance.
 	 * This is called from the rendering thread for each set of views that might be rendered.  
@@ -500,7 +508,7 @@ public:
 		SelfShadowBias = 0;
 	}
 	UE_DEPRECATED(5.4, "Use generic instance data through GetInstanceSceneDataBuffers().")
-	virtual void GetDistanceFieldInstanceData(TArray<FRenderTransform>& InstanceLocalToPrimitiveTransforms) const
+	virtual void GetDistanceFieldInstanceData(TArray<FRenderTransform>& InstanceLocalToPrimitiveTransforms) const final
 	{
 	}
 
@@ -514,15 +522,14 @@ public:
 		OutVisibilityTexture = nullptr;
 	}
 
+	virtual TConstArrayView<FPrimitiveComponentId> GetSourceLandscapeComponentIds() const { return {}; }
+
 	/**
 	 *	Called when the rendering thread adds the proxy to the scene.
 	 *	This function allows for generating renderer-side resources.
 	 *	Called in the rendering thread.
 	 */
 	virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) {}
-
-	UE_DEPRECATED(5.4, "CreateRenderThreadResources now requires a command list.")
-	virtual void CreateRenderThreadResources() final {}
 
 	/**
 	 *	Called when the rendering thread removes the proxy from the scene.
@@ -545,25 +552,6 @@ public:
 	 * Called in the thread that owns the proxy; game or rendering.
 	 */
 	virtual void OnTransformChanged(FRHICommandListBase& RHICmdList) { }
-
-	UE_DEPRECATED(5.4, "OnTransformChanged now takes a command list.")
-	void OnTransformChanged() { OnTransformChanged(FRHICommandListImmediate::Get()); }
-
-	/**
-	 * Called to notify the proxy that the level has been fully added to
-	 * the world and the primitive will now be rendered.
-	 * Only called if bShouldNotifyOnWorldAddRemove is set to true.
-	 * 
-	 * @return return true if the primitive should be added to the scene
-	 */
-	ENGINE_API virtual bool OnLevelAddedToWorld_RenderThread();
-
-	/**
-	 * Called to notify the proxy that the level has been fully removed from
-	 * the world and the primitive will not be rendered.
-	 * Only called if bShouldNotifyOnWorldAddRemove is set to true.
-	 */
-	ENGINE_API virtual void OnLevelRemovedFromWorld_RenderThread();
 
 	/**
 	* @return true if the proxy can be culled when occluded by other primitives
@@ -588,6 +576,14 @@ public:
 	bool CanSkipRedundantTransformUpdates() const
 	{
 		return bCanSkipRedundantTransformUpdates;
+	}
+
+	/**
+	* Set whether the proxy can skip redundant transform updates where applicable.
+	*/
+	void SetCanSkipRedundantTransformUpdates(bool bCanSkip)
+	{
+		bCanSkipRedundantTransformUpdates = bCanSkip;
 	}
 
 	/**
@@ -627,12 +623,7 @@ public:
 	 * @param View - The view to determine the primitive's DPG for.
 	 * @return The DPG the primitive should be rendered in for the given view.
 	 */
-	ESceneDepthPriorityGroup GetDepthPriorityGroup(const FSceneView* View) const
-	{
-		return (bUseViewOwnerDepthPriorityGroup && IsOwnedBy(View->ViewActor)) ?
-			(ESceneDepthPriorityGroup)ViewOwnerDepthPriorityGroup :
-			(ESceneDepthPriorityGroup)StaticDepthPriorityGroup;
-	}
+	ENGINE_API ESceneDepthPriorityGroup GetDepthPriorityGroup(const FSceneView* View) const;
 
 	/** Every derived class should override these functions */
 	virtual uint32 GetMemoryFootprint( void ) const = 0;
@@ -709,6 +700,7 @@ public:
 	inline int32 GetVirtualTextureLodBias() const { return VirtualTextureLodBias; }
 	inline int32 GetVirtualTextureCullMips() const { return VirtualTextureCullMips; }
 	inline int32 GetVirtualTextureMinCoverage() const {	return VirtualTextureMinCoverage; }
+	inline const TArray<int32>& GetRuntimeVirtualTextureIds() const { return RuntimeVirtualTextures; }
 
 	inline bool IsMovable() const 
 	{ 
@@ -748,21 +740,24 @@ public:
 	inline bool IsVisibleInRayTracing() const { return bVisibleInRayTracing; }
 	inline bool IsVisibleInLumenScene() const { return bVisibleInLumenScene; }
 	inline bool IsOpaqueOrMasked() const { return bOpaqueOrMasked; }
+	inline bool SupportsMaterialCache() const { return bSupportsMaterialCache; }
 	inline bool ShouldRenderInMainPass() const { return bRenderInMainPass; }
 	inline bool ShouldRenderInDepthPass() const { return bRenderInMainPass || bRenderInDepthPass; }
 	inline bool SupportsParallelGDME() const { return bSupportsParallelGDME; }
 	inline bool SinglePassGDME() const { return bSinglePassGDME; }
+	inline bool SupportsParallelGDRTI() const { return bSupportsParallelGDRTI; }
 	inline bool IsCollisionEnabled() const { return bCollisionEnabled; }
 	inline bool IsHovered() const { return bHovered; }
-	inline bool IsOwnedBy(const AActor* Actor) const { return Owners.Find(Actor) != INDEX_NONE; }
+	inline bool IsOwnedBy(const FSceneViewOwner& Owner) const { return Owner.IsPartOf(Owners); }
 	inline bool HasViewDependentDPG() const { return bUseViewOwnerDepthPriorityGroup; }
 	inline bool HasStaticLighting() const { return bStaticLighting; }
 	inline bool NeedsUnbuiltPreviewLighting() const { return bNeedsUnbuiltPreviewLighting; }
 	inline bool CastsStaticShadow() const { return bCastStaticShadow; }
 	inline bool CastsDynamicShadow() const { return bCastDynamicShadow; }
 	inline bool IsEmissiveLightSource() const { return bEmissiveLightSource; }
-	inline bool WritesVirtualTexture() const{ return RuntimeVirtualTextures.Num() > 0; }
-	inline bool WritesVirtualTexture(URuntimeVirtualTexture* VirtualTexture) const { return RuntimeVirtualTextures.Find(VirtualTexture) != INDEX_NONE; }
+	inline bool WritesVirtualTexture() const{ return bSupportsRuntimeVirtualTexture && RuntimeVirtualTextures.Num() > 0; }
+	UE_DEPRECATED(5.6, "Use GetRuntimeVirtualTextureIds() instead.")
+	inline bool WritesVirtualTexture(URuntimeVirtualTexture* VirtualTexture) const { return false; }
 	inline bool AffectsDynamicIndirectLighting() const { return bAffectDynamicIndirectLighting; }
 	inline bool AffectsDistanceFieldLighting() const { return bAffectDistanceFieldLighting; }
 	inline bool AffectsIndirectLightingWhileHidden() const { return bAffectIndirectLightingWhileHidden; }
@@ -800,6 +795,7 @@ public:
 	inline bool IsSplineMesh() const { return bSplineMesh; }
 	inline bool IsSkinnedMesh() const { return bSkinnedMesh; }
 	inline bool IsFirstPerson() const { return bIsFirstPerson; }
+	inline bool IsFirstPersonWorldSpaceRepresentation() const { return bIsFirstPersonWorldSpaceRepresentation; }
 
 	inline FRHIUniformBuffer* GetUniformBuffer() const
 	{
@@ -813,13 +809,15 @@ public:
 	inline FColor GetOverlayColor() const { return OverlayColor; }
 #endif // WITH_EDITOR
 	
-	inline bool UseEditorCompositing(const FSceneView* View) const { return GIsEditor && bUseEditorCompositing && !View->bIsGameView; }
+	ENGINE_API bool UseEditorCompositing(const FSceneView* View) const;
 	inline const FVector& GetActorPosition() const { return ActorPosition; }
 	inline const bool ReceivesDecals() const { return bReceivesDecals; }
 	inline bool WillEverBeLit() const { return bWillEverBeLit; }
 	inline bool HasValidSettingsForStaticLighting() const { return bHasValidSettingsForStaticLighting; }
 	inline bool SupportsDistanceFieldRepresentation() const { return bSupportsDistanceFieldRepresentation; }
 	inline bool SupportsHeightfieldRepresentation() const { return bSupportsHeightfieldRepresentation; }
+	inline bool IsLandscapeNaniteProxy() const { return bIsLandscapeNaniteProxy; }
+	inline bool IsCompatibleWithLumenCardSharing() const { return bCompatibleWithLumenCardSharing; }
 	inline bool SupportsInstanceDataBuffer() const { return InstanceSceneDataBuffersInternal != nullptr; }
 	inline bool SupportsSortedTriangles() const { return bSupportsSortedTriangles; }
 	inline bool TreatAsBackgroundForOcclusion() const { return bTreatAsBackgroundForOcclusion; }
@@ -989,11 +987,17 @@ public:
 		return false;
 	}
 
-	virtual void GetNaniteResourceInfo(uint32& ResourceID, uint32& HierarchyOffset, uint32& ImposterIndex) const
+	virtual void GetNaniteResourceInfo(uint32& ResourceID, uint32& HierarchyOffset, uint32& AssemblyTransformOffset, uint32& ImposterIndex) const
 	{
 		ResourceID = INDEX_NONE;
 		HierarchyOffset = INDEX_NONE;
+		AssemblyTransformOffset = INDEX_NONE;
 		ImposterIndex = INDEX_NONE;
+	}
+
+	virtual FRenderCurveResourceData* GetRenderCurveResourceData()
+	{
+		return nullptr;
 	}
 
 	/** 
@@ -1013,28 +1017,16 @@ public:
 	 */
 	ENGINE_API virtual void ApplyWorldOffset(FRHICommandListBase& RHICmdList, FVector InOffset);
 
-	UE_DEPRECATED(5.4, "ApplyWorldOffset now takes a command list.")
-	void ApplyWorldOffset(FVector InOffset) { ApplyWorldOffset(FRHICommandListImmediate::Get(), InOffset); }
-
 	/**
 	 * Applies a "late in the frame" adjustment to the proxy's existing transform
 	 * @param LateUpdateTransform - The post-transform to be applied to the LocalToWorld matrix
 	 */
 	ENGINE_API virtual void ApplyLateUpdateTransform(FRHICommandListBase& RHICmdList, const FMatrix& LateUpdateTransform);
 
-	UE_DEPRECATED(5.4, "ApplyWorldOffset now takes a command list.")
-	void ApplyLateUpdateTransform(const FMatrix& LateUpdateTransform) { ApplyLateUpdateTransform(FRHICommandListImmediate::Get(), LateUpdateTransform); }
-
 	/**
 	 * Updates the primitive proxy's uniform buffer.
 	 */
 	ENGINE_API void UpdateUniformBuffer(FRHICommandList& RHICmdList);
-
-	UE_DEPRECATED(5.3, "UpdateUniformBuffer now takes a command list.")
-	inline void UpdateUniformBuffer()
-	{
-		UpdateUniformBuffer(FRHICommandListImmediate::Get());
-	}
 
 	/**
 	 * Apply the unform shader parameter settings for the proxy to the builder.
@@ -1112,7 +1104,13 @@ public:
 	virtual int32 GetLightMapCoordinateIndex() const { return INDEX_NONE; }
 
 	/** Tell us if this proxy is drawn in game.*/
-	virtual bool IsDrawnInGame() const { return DrawInGame; }
+	FORCEINLINE bool IsDrawnInGame() const { return DrawInGame; }
+
+	/**
+	 * Set the drawn in game flag, from the render thread.
+	 * @param bInDrawInGame		The new value.
+ 	 */
+	ENGINE_API void SetDrawnInGame_RenderThread(bool bInDrawInGame);
 
 	/** Tell us if this proxy is drawn in editor.*/
 	FORCEINLINE bool IsDrawnInEditor() const { return DrawInEditor; }
@@ -1129,6 +1127,8 @@ public:
 
 	/** */
 	virtual FUintVector2 GetMeshPaintTextureDescriptor() const { return FUintVector2(0, 0); }
+
+	virtual FUintVector2 GetMaterialCacheTextureDescriptor() const { return FUintVector2(0, 0); }
 
 	/** 
 	 * Get the custom primitive data for this scene proxy.
@@ -1175,10 +1175,10 @@ protected:
 	ENGINE_API void UpdateVisibleInLumenScene();
 
 	/** Returns true if a primitive can never be rendered outside of a runtime virtual texture. */
-	bool IsVirtualTextureOnly() const { return bVirtualTextureMainPassDrawNever; }
+	bool IsRuntimeVirtualTextureOnly() const { return bVirtualTextureMainPassDrawNever; }
 
 	/** Returns true if a primitive should currently be hidden because it is drawn only to the runtime virtual texture. The result can depend on the current scene state. */
-	bool DrawInVirtualTextureOnly(bool bEditor) const;
+	bool DrawInRuntimeVirtualTextureOnly(bool bEditor) const;
 
 	/** Allow subclasses to override the primitive name. Used primarily by BSP. */
 	void OverrideOwnerName(FName InOwnerName)
@@ -1186,13 +1186,39 @@ protected:
 		OwnerName = InOwnerName;
 	}
 
-	void SetForceHidden(bool bForceHiddenIn) {bForceHidden = bForceHiddenIn;}
+	/**
+	 * Called to notify the proxy that the level has been fully added to
+	 * the world and the primitive will now be rendered.
+	 * Only called if bShouldNotifyOnWorldAddRemove is set to true.
+	 */
+	ENGINE_API void OnLevelAddedToWorld_RenderThread();
+
+	/**
+	 * Called to notify the proxy that the level has been fully removed from
+	 * the world and the primitive will not be rendered.
+	 * Only called if bShouldNotifyOnWorldAddRemove is set to true.
+	 */
+	ENGINE_API void OnLevelRemovedFromWorld_RenderThread();
+
+	void SetForceHidden(bool bForceHiddenIn)
+	{
+		if (bForceHidden != bForceHiddenIn)
+		{
+			bForceHidden = bForceHiddenIn;
+			OnForceHiddenChanged();
+		}
+	}
+
+	virtual void OnForceHiddenChanged() {}
 
 	/** 
 	 * Call during setup to set flags to indicate GPU-Scene support for the proxy if GPU-Scene is enabled & supported for the current feature level.
 	 */
 	ENGINE_API void EnableGPUSceneSupportFlags();
 
+public:
+	TSharedPtr<int32, ESPMode::ThreadSafe> SimpleStreamableAssetManagerIndex = MakeShared<int32, ESPMode::ThreadSafe>(INDEX_NONE);
+	
 private:
 #if !UE_BUILD_TEST
 	FLinearColor WireframeColor;
@@ -1287,6 +1313,9 @@ protected:
 	 */
 	uint8 bSinglePassGDME : 1;
 
+	/** Whether the proxy supports asynchronously calling GetDynamicRayTracingInstances. If disabled, all calls for various proxies are serialized with respect to each other. */
+	uint8 bSupportsParallelGDRTI : 1;
+
 	/** Whether this component should be tracked by Lumen Scene. Turning this off will remove it from Lumen Scene and Lumen won't generate surface cache for it. */
 	uint8 bVisibleInLumenScene : 1;
 
@@ -1321,6 +1350,8 @@ protected:
 	uint8 bAffectIndirectLightingWhileHidden : 1;
 
 	uint8 bAffectDistanceFieldLighting : 1;
+
+	uint8 bSupportsMaterialCache : 1;
 
 	/** True if the primitive casts static shadows. */
 	uint8 bCastStaticShadow : 1;
@@ -1444,6 +1475,12 @@ protected:
 	/** Whether the primitive implements GetHeightfieldRepresentation() */
 	uint8 bSupportsHeightfieldRepresentation : 1;
 
+	/** Whether this is FLandscapeNaniteSceneProxy and implements GetSourceLandscapeComponentIds(). */
+	uint8 bIsLandscapeNaniteProxy : 1;
+
+	/** Whether Lumen cards of this primitive can be shared. */
+	uint8 bCompatibleWithLumenCardSharing : 1;
+
 	/** Whether the object support triangles when rendered with translucent material */
 	uint8 bSupportsSortedTriangles : 1;
 
@@ -1473,8 +1510,17 @@ protected:
 	/** If this is True, this primitive is a skinned mesh */
 	uint8 bSkinnedMesh : 1;
 
-	/** If this is True, this primitive is to be rendered as a first person view object */
+	/** If this is True, this primitive is to be rendered as a first person view object. Mutually exclusive with bIsFirstPersonWorldSpaceRepresentation. */
 	uint8 bIsFirstPerson : 1;
+
+	/** If this is True, this primitive represents another first person primitive in world space. Mutually exclusive with bIsFirstPerson. */
+	uint8 bIsFirstPersonWorldSpaceRepresentation : 1;
+
+	/** This is only set true by the constructors of proxy types which support writing to runtime virtual texture. */
+	uint8 bSupportsRuntimeVirtualTexture : 1;
+
+	/** This is only set to true by constructors of proxy types witch support gathering of UStreamableAssets */
+	uint8 bImplementsStreamableAssetGathering : 1;
 	
 private:
 
@@ -1504,6 +1550,9 @@ private:
 
 	/** This primitive should be hidden in Scene Capture */
 	uint8 bHiddenInSceneCapture : 1;
+
+	/** if true, forces mips for streamable assets used by this proxy to be resident when this proxy is created. **/
+	uint8 bForceMipStreaming : 1;
 
 	/** This primitive will be available to ray trace as a far field primitive even if hidden. */
 	bool bRayTracingFarField : 1;
@@ -1551,20 +1600,20 @@ protected:
 
 	FVector2f MinMaxMaterialDisplacement;
 
-	/** Array of runtime virtual textures that this proxy should render to. */
-	TArray<URuntimeVirtualTexture*> RuntimeVirtualTextures;
+	/** Array of runtime virtual textures unique ids that this proxy should render to. */
+	TArray<int32> RuntimeVirtualTextures;
 	/** Set of unique runtime virtual texture material types referenced by RuntimeVirtualTextures. */
 	TArray<ERuntimeVirtualTextureMaterialType> RuntimeVirtualTextureMaterialTypes;
 
 private:
-	/** The hierarchy of owners of this primitive.  These must not be dereferenced on the rendering thread, but the pointer values can be used for identification.  */
-	TArray<const AActor*> Owners;
+	/** The hierarchy of owners of this primitive. This array contains the unique id of actors.  */
+	TArray<uint32> Owners;
 
 	/** The primitive's local to world transform. */
 	FMatrix LocalToWorld;
 
 	/** The primitive's bounds. */
-	FBoxSphereBounds Bounds;
+	FBoxSphereBounds Bounds = FBoxSphereBounds(ForceInit);
 
 	/** The primitive's local space bounds. */
 	FBoxSphereBounds LocalBounds = FBoxSphereBounds(ForceInit);
@@ -1669,7 +1718,9 @@ protected:
 	 * @param InLocalBounds - Primitive local space bounds.
 	 * @param InStaticMeshBounds - Bounds of the primitive mesh instance.
 	 */
-	ENGINE_API virtual void UpdateInstances_RenderThread(FRHICommandListBase& RHICmdList, const FBoxSphereBounds& InBounds, const FBoxSphereBounds& InLocalBounds, const FBoxSphereBounds& InStaticMeshBounds);
+	UE_DEPRECATED(5.6, "StaticMeshBounds is no longer a parameter of this interface, please update the implementation.")
+	ENGINE_API virtual void UpdateInstances_RenderThread(FRHICommandListBase& RHICmdList, const FBoxSphereBounds& InBounds, const FBoxSphereBounds& InLocalBounds, const FBoxSphereBounds& InStaticMeshBounds) final;
+	ENGINE_API virtual void UpdateInstances_RenderThread(FRHICommandListBase& RHICmdList, const FBoxSphereBounds& InBounds, const FBoxSphereBounds& InLocalBounds);
 
 	/** Updates selection for the primitive proxy. This is called in the rendering thread by SetSelection_GameThread. */
 	void SetSelection_RenderThread(const bool bInParentSelected, const bool bInIndividuallySelected);
@@ -1682,13 +1733,6 @@ protected:
 
 	/** Allows child implementations to do render-thread work when bEvaluateWorldPositionOffset changes */
 	virtual void OnEvaluateWorldPositionOffsetChanged_RenderThread() {}
-
-	/**
-	 * Sets the instance local bounds for the specified instance index, and optionally will pad the bounds extents to
-	 * accomodate Max World Position Offset Distance.
-	 */
-	UE_DEPRECATED(5.4, "This does not do anything as this has been refactored.")
-	inline void SetInstanceLocalBounds(uint32 InstanceIndex, const FRenderBounds& InBounds, bool bPadForWPO = true) { }
 
 	ENGINE_API FRenderBounds PadInstanceLocalBounds(const FRenderBounds& InBounds);
 };
@@ -1715,3 +1759,10 @@ ENGINE_API extern bool SupportsNaniteRendering(const class FVertexFactoryType* R
 
 // Whether scene proxies will have GetDynamicMeshElements called in parallel.
 ENGINE_API bool IsParallelGatherDynamicMeshElementsEnabled();
+
+// Whether scene proxies will have GetDynamicRayTracingInstances called in parallel.
+ENGINE_API bool IsParallelGatherDynamicRayTracingInstancesEnabled();
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "SceneView.h"
+#endif

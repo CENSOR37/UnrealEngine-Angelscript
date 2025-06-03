@@ -18,6 +18,8 @@ AudioStreaming.h: Definitions of classes used for audio streaming.
 #include "AudioStreaming.h"
 #include "Sound/SoundWave.h"
 #include "Sound/SoundWaveLoadingBehavior.h"
+#include "Templates/DontCopy.h"
+#include "Templates/UniqueObj.h"
 #include "UObject/ObjectKey.h"
 
 
@@ -108,7 +110,6 @@ public:
 	};
 
 	FAudioChunkCache(uint32 InMaxChunkSize, uint32 NumChunks, uint64 InMemoryLimitInBytes);
-	
 	~FAudioChunkCache();
 
 	// Places chunk in cache, or puts this chunk back at the top of the cache if it's already loaded. Returns the static lookup ID of the chunk in the cache on success,
@@ -206,6 +207,8 @@ public:
 	TPair<int, int> DebugVisualDisplay(UWorld* World, FViewport* Viewport, FCanvas* Canvas, int32 X, int32 Y, const FVector* ViewLocation, const FRotator* ViewRotation) const;
 	TPair<int, int> DebugBirdsEyeDisplay(UWorld* World, FViewport* Viewport, FCanvas* Canvas, int32 X, int32 Y, const FVector* ViewLocation, const FRotator* ViewRotation) const;
 
+	void HandleStarvation(const FSoundWaveProxyPtr& SoundWave, const uint32 ChunkIndex, const uint32 InBytesProduced, const uint32 InBytesExpected);
+
 	void IncrementCacheOverflowCounter()
 	{
 		CacheOverflowCount.Increment();
@@ -228,9 +231,10 @@ private:
 		// Number of times this chunk was requested during its time in the cache.
 		int32 NumTimesTouched;
 
-		uint64 TimeLoadStarted;
+		uint64 TimeLoadStartedCycles = 0;
+		uint64 TimeLoadEndedCycles = 0;
 		// Amount of time spent loading the audio file.
-		float TimeToLoad;
+		float TimeToLoadMs;
 
 		// This is a cumulative moving average of a chunks location before it was 
 		float AverageLocationInCacheWhenNeeded;
@@ -239,16 +243,21 @@ private:
 		ESoundWaveLoadingBehavior LoadingBehavior;
 		bool bLoadingBehaviorExternallyOverriden;
 
+		// cached format.
+		FName Format;
+		float OffsetInSeconds=0.f;
+
 		// if true, 
 		bool bWasCacheMiss;
 		bool bWasLoadedFromInlineChunk = false;
 		bool bWasInlinedButUnloaded = false;
+		bool bWaveDestroyed = false;
 
 		FCacheElementDebugInfo()
 			: NumTotalChunks(0)
 			, NumTimesTouched(0)
-			, TimeLoadStarted(0)
-			, TimeToLoad(0.0)
+			, TimeLoadStartedCycles(0)
+			, TimeToLoadMs(0.0)
 			, AverageLocationInCacheWhenNeeded(0.0f)
 			, LoadingBehavior(ESoundWaveLoadingBehavior::Uninitialized)
 			, bWasCacheMiss(false)
@@ -257,15 +266,18 @@ private:
 
 		void Reset()
 		{
+			TimeLoadEndedCycles = 0;
 			NumTotalChunks = 0;
 			NumTimesTouched = 0;
-			TimeLoadStarted = 0;
-			TimeToLoad = 0.0f;
+			TimeLoadStartedCycles = 0;
+			TimeToLoadMs = 0.0f;
 			LoadingBehavior = ESoundWaveLoadingBehavior::Uninitialized;
 			bWasCacheMiss = false;
 			AverageLocationInCacheWhenNeeded = 0.0f;
 			bWasLoadedFromInlineChunk = false;
 			bWasInlinedButUnloaded = false;
+			bWaveDestroyed = false;
+			Format = {};
 		}
 
 	};
@@ -289,7 +301,21 @@ private:
 		TWeakPtr<FSoundWaveData, ESPMode::ThreadSafe> SoundWaveWeakPtr;
 
 		FThreadSafeBool bIsLoaded;
-		
+
+#if !UE_BUILD_SHIPPING
+		// if the chunk belongs to a sound that wants more logging. This should be under LogAudio so its'
+		// with the other extra logging.
+		bool bWantsExtraLogging = false;
+#endif
+		bool WantsFilteredLogging() const
+		{
+#if !UE_BUILD_SHIPPING		
+			return bWantsExtraLogging;
+#else
+			return false;
+#endif //!UE_BUILD_SHIPPING
+		}
+
 		// How many disparate consumers have called GetLoadedChunk.
 		FThreadSafeCounter NumConsumers;
 
@@ -297,8 +323,8 @@ private:
 		TUniquePtr<FAsyncStreamDerivedChunkTask> DDCTask;
 #endif
 
-		// Handle to our async read request operation.
-		IBulkDataIORequest* ReadRequest;
+		FBulkDataBatchRequest Read;
+		EAsyncIOPriorityAndFlags Priority = AIOP_MIN;
 
 #if DEBUG_STREAM_CACHE
 		FCacheElementDebugInfo DebugInfo;
@@ -311,39 +337,11 @@ private:
 			, LessRecentElement(nullptr)
 			, CacheLookupID(InCacheIndex)
 			, bIsLoaded(false)
-			, ReadRequest(nullptr)
 		{
 		}
 
-		void WaitForAsyncLoadCompletion(bool bCancel)
-		{
-#if WITH_EDITORONLY_DATA
-			if (DDCTask.IsValid() && !DDCTask->IsDone())
-			{
-				if (bCancel)
-				{
-					DDCTask->Cancel();
-				}
-				
-				DDCTask->EnsureCompletion(false);
-			}
-#endif
-
-			// Take ownership and close the storage
-			IBulkDataIORequest* LocalReadRequest = (IBulkDataIORequest*)FPlatformAtomics::InterlockedExchangePtr((void* volatile*)&ReadRequest, (void*)0x1);
-
-			if (LocalReadRequest && (void*)LocalReadRequest != (void*)0x1)
-			{
-				if (bCancel)
-				{
-					LocalReadRequest->Cancel();
-				}
-				
-				LocalReadRequest->WaitCompletion();
-				delete LocalReadRequest;
-			}
-		}
-
+		void WaitForAsyncLoadCompletion(bool bCancel);
+	
 		bool IsLoadInProgress() const
 		{
 			return !bIsLoaded;
@@ -403,19 +401,22 @@ private:
 	int32 ChunksInUse;
 
 	// This counter is used to start evicting chunks before we hit CachePool.Num().
-	TAtomic<uint64> MemoryCounterBytes;
+	TUniqueObj<TAtomic<uint64>> MemoryCounterBytes;
 	uint64 MemoryLimitBytes;
 
-	TAtomic<uint64> ForceInlineMemoryCounterBytes;
+	TUniqueObj<TAtomic<uint64>> ForceInlineMemoryCounterBytes;
 
-	TAtomic<uint64> FeatureMemoryCounterBytes;
+	TUniqueObj<TAtomic<uint64>> FeatureMemoryCounterBytes;
 
 	// Number of async load operations we have currently in flight.
 	FThreadSafeCounter NumberOfLoadsInFlight;
 
+	// Time begin play came in. (so we can validate load times against load screen/vs level loads).
+	uint64 TimeOfBeginPlayCycles=0;
+
 	// Critical section: only used when we are modifying element positions in the cache. This only happens in TouchElement, EvictLeastRecentChunk, and TrimMemory.
 	// Individual cache elements should be thread safe to access.
-	mutable FCriticalSection CacheMutationCriticalSection;
+	mutable TDontCopy<FCriticalSection> CacheMutationCriticalSection;
 
 	// Map that USoundWaves, FSoundWaveProxys, FChunkKeys, and FAudioChunkHandles can use to
 	// quickly lookup where their chunks are currently stored in the cache
@@ -429,8 +430,8 @@ private:
 	// A map to look up the number of times a sound wave has been added for memory tracking
 	// as well as the memory added for the "latest" addition
 	TMap<FSoundWaveProxyPtr, FSoundWaveMemoryTracker> SoundWaveTracker;
-	FCriticalSection SoundWaveMemoryTrackerCritSec;
-	 
+	TDontCopy<FCriticalSection> SoundWaveMemoryTrackerCritSec;
+
 	// This struct is used for logging cache misses.
 	struct FCacheMissInfo
 	{
@@ -441,12 +442,12 @@ private:
 	};
 
 	// This queue is pushed to anytime GetChunk fails to get the chunk. and bLogCacheMisses is true.
-	TQueue<FCacheMissInfo> CacheMissQueue;
+	TUniqueObj<TQueue<FCacheMissInfo>> CacheMissQueue;
 
 	// This is set to true when BeginLoggingCacheMisses is called. 
 	bool bLogCacheMisses;
 
-	uint64 GetCurrentMemoryUsageBytes() const { return MemoryCounterBytes + ForceInlineMemoryCounterBytes + FeatureMemoryCounterBytes; }
+	uint64 GetCurrentMemoryUsageBytes() const { return *MemoryCounterBytes + *ForceInlineMemoryCounterBytes + *FeatureMemoryCounterBytes; }
 
 	// Returns cached element if it exists in our cache, nullptr otherwise.
 	// If the index of the element is already known, it can be used here to avoid searching the cache.
@@ -544,7 +545,14 @@ public:
 	virtual void SetProfilingMode(bool bEnabled) override;
 	// End IAudioStreamingManager interface
 
-
+	/**
+	 * Returns the next chunk to kick off a load for, or INDEX_NONE if there is only one chunk to cache.
+	 * @param InSoundWave Wave Proxy
+	 * @param InCurrentChunkIndex Current index to move forwards of
+	 * @return Chunk Index or INDEX_NONE if there is only one chunk 
+	 */
+	static int32 GetNextChunkIndex(const FSoundWaveProxyPtr& InSoundWave, const uint32 InCurrentChunkIndex);
+	
 protected:
 
 	// These are used to reference count consumers of audio chunks.
@@ -555,6 +563,8 @@ protected:
 	virtual void AddMemoryCountedFeature(const FAudioStreamCacheMemoryHandle& Feature) override;
 	virtual void RemoveMemoryCountedFeature(const FAudioStreamCacheMemoryHandle& Feature) override;
 
+	virtual void HandleStarvation(const FSoundWaveProxyPtr& SoundWave, const uint32 ChunkIndex, const uint32 InBytesProduced, const uint32 InBytesExpected) override;
+	
 	/**
 	 * Returns which cache this sound wave should be in,
 	 * based on the size of this sound wave's chunk,
@@ -562,11 +572,6 @@ protected:
 	 */
 	FAudioChunkCache* GetCacheForWave(const FSoundWaveProxyPtr&  InSoundWave) const;
 	FAudioChunkCache* GetCacheForChunkSize(uint32 InChunkSize) const;
-
-	/**
-	 * Returns the next chunk to kick off a load for, or INDEX_NONE if there is only one chunk to cache.
-	 */
-	int32 GetNextChunkIndex(const FSoundWaveProxyPtr&  InSoundWave, uint32 CurrentChunkIndex) const;
 
 	/** Audio chunk caches. These are set up on initialization. */
 	TArray<FAudioChunkCache> CacheArray;

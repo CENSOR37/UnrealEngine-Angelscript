@@ -6,17 +6,19 @@
 #include "Editor.h"
 #include "Editor/Transactor.h"
 #include "HAL/FileManager.h"
-#include "Misc/AutomationTest.h"
+#include "InterchangeAutomatedTestUtils.h"
 #include "InterchangeHelper.h"
 #include "InterchangeImportTestData.h"
 #include "InterchangeImportTestPlan.h"
 #include "InterchangeImportTestStepBase.h"
+#include "InterchangeImportTestStepImport.h"
+#include "InterchangeImportTestStepReimport.h"
+#include "Misc/AutomationTest.h"
 #include "Modules/ModuleManager.h"
 #include "ObjectTools.h"
+#include "Tests/AutomationCommon.h"
 
-IMPLEMENT_CUSTOM_COMPLEX_AUTOMATION_TEST(FInterchangeImportTest, FAutomationTestBase, "Editor.Interchange", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-const FString InterchangeTestsRootGameFolder = TEXT("/Game/Tests/Interchange/");
+IMPLEMENT_CUSTOM_COMPLEX_AUTOMATION_TEST(FInterchangeImportTest, FAutomationTestBase, UE::Interchange::FInterchangeImportTestPlanStaticHelpers::GetBeautifiedTestName(), EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 void FInterchangeImportTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
 {
@@ -24,47 +26,46 @@ void FInterchangeImportTest::GetTests(TArray<FString>& OutBeautifiedNames, TArra
 	// @todo: find a solution to this
 #if PLATFORM_MAC || PLATFORM_LINUX
 	return;
-#endif
-
+#else
 	const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
 	TArray<FAssetData> AllTestPlans;
 	AssetRegistryModule.Get().GetAssetsByClass(UInterchangeImportTestPlan::StaticClass()->GetClassPathName(), AllTestPlans, true);
 
 	// Get a list of all paths containing InterchangeTestPlan assets
-	TSet<FName> Paths;
+	TSet<FString> Paths;
 	for (const FAssetData& TestPlan : AllTestPlans)
 	{
-		Paths.Add(TestPlan.PackagePath);
+		Paths.Add(TestPlan.GetObjectPathString());
 	}
 
 	// And create a sorted list from the set.
 	// Each unique path will be a sub-entry in the automated test list.
 	// All test plans within a given folder will be executed in parallel.
 
-	Paths.Sort([](const FName& A, const FName& B) { return A.ToString() < B.ToString(); });
+	Paths.Sort([](const FString& A, const FString& B) { return A < B; });
 
-	for (const FName& Path : Paths)
+	for (const FString& Path : Paths)
 	{
-		FString PathAsString = Path.ToString();
-		OutTestCommands.Add(PathAsString);
-
-		FString BeautifiedName = PathAsString;
-		FPaths::MakePathRelativeTo(BeautifiedName, *InterchangeTestsRootGameFolder);
-		BeautifiedName.ReplaceCharInline(TEXT('/'), TEXT('.'));
-		BeautifiedName.ReplaceCharInline(TEXT('\\'), TEXT('.'));
-
-		OutBeautifiedNames.Add(BeautifiedName);
+		using namespace UE::Interchange;
+		OutTestCommands.Add(Path);
+		OutBeautifiedNames.Add(FInterchangeImportTestPlanStaticHelpers::GetTestNameFromObjectPathString(Path));
 	}
+#endif
 }
 
 
 bool FInterchangeImportTest::RunTest(const FString& Path)
 {
+	#define ADD_COMMAND(ClassDeclaration) if (bRunSynchornously) {ClassDeclaration.Update();}\
+	else{ADD_LATENT_AUTOMATION_COMMAND(ClassDeclaration)}
+
 	// For now, we can't run Interchange automation tests on Mac, as there's a problem with the InterchangeWorker. For now, do nothing on Mac.
 	// @todo: find a solution to this
 #if PLATFORM_MAC || PLATFORM_LINUX
 	return true;
-#endif
+#else
+	
+	TestParameterContext = FString::Printf(TEXT("Interchange.%s"), *UE::Interchange::FInterchangeImportTestPlanStaticHelpers::GetTestNameFromObjectPathString(Path));
 
 	static const auto CVarInterchangeFbx = IConsoleManager::Get().FindConsoleVariable(TEXT("Interchange.FeatureFlags.Import.FBX"));
 	bool IsInterchangeFbxEnabled = CVarInterchangeFbx->GetBool();
@@ -75,253 +76,119 @@ bool FInterchangeImportTest::RunTest(const FString& Path)
 	//Make sure interchange is enabled for fbx
 	CVarInterchangeFbx->Set(true, ECVF_SetByConsole);
 
-	// Determine the test plan assets within the given path which will be run in parallel
-	TArray<FInterchangeImportTestData> TestPlans;
-	if (Path.Contains(TEXT(".")))
+	TSharedPtr<FInterchangeAutomationTestStepData, ESPMode::ThreadSafe> AutomationTestStepData = MakeShared<FInterchangeAutomationTestStepData, ESPMode::ThreadSafe>();
+	
+	const FName PackageName = FName(FPaths::GetBaseFilename(Path, false));
+	const FName PackagePath = FName(FPaths::GetPath(Path));
+	const FName AssetName = FName(FPaths::GetBaseFilename(Path, true));
+	const FTopLevelAssetPath ClassName = UInterchangeImportTestPlan::StaticClass()->GetClassPathName();
+	AutomationTestStepData->TestPlanData = FInterchangeImportTestData(PackageName, PackagePath, AssetName, ClassName);
+	AutomationTestStepData->TestPlanData.TestPlan = CastChecked<UInterchangeImportTestPlan>(AutomationTestStepData->TestPlanData.GetAsset());
+	
+	if (!ensure(AutomationTestStepData->TestPlanData.TestPlan))
 	{
-		// Run test on a single TestPlan asset
-		FName PackageName = FName(FPaths::GetBaseFilename(Path, false));
-		FName PackagePath = FName(FPaths::GetPath(Path));
-		FName AssetName = FName(FPaths::GetBaseFilename(Path, true));
-		FTopLevelAssetPath ClassName = UInterchangeImportTestPlan::StaticClass()->GetClassPathName();
-		FInterchangeImportTestData& TP = TestPlans.AddDefaulted_GetRef();
-		TP.AssetData = FAssetData(PackageName, PackagePath, AssetName, ClassName);
-		TP.TestPlan = CastChecked<UInterchangeImportTestPlan>(TP.AssetData.GetAsset());
-	}
-	else
-	{
-		// Run tests in parallel on all TestPlan assets in the given directory
-		FARFilter AssetRegistryFilter;
-		AssetRegistryFilter.PackagePaths.Add(FName(Path));
-		AssetRegistryFilter.ClassPaths.Add(UInterchangeImportTestPlan::StaticClass()->GetClassPathName());
-		AssetRegistryFilter.bRecursivePaths = false;
-
-		const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-
-		AssetRegistryModule.Get().EnumerateAssets(AssetRegistryFilter,
-			[this, &TestPlans](const FAssetData& AssetData)
-			{
-				UInterchangeImportTestPlan* AssetObject = CastChecked<UInterchangeImportTestPlan>(AssetData.GetAsset());
-
-				if (AssetObject->bIsEnabledInAutomationTests)
-				{
-					FInterchangeImportTestData& TP = TestPlans.AddDefaulted_GetRef();
-					TP.AssetData = AssetData;
-					TP.TestPlan = AssetObject;
-				}
-				else
-				{
-					FString InfoMessage;
-					if (!AssetObject->DisabledTestReason.IsEmpty())
-					{
-						InfoMessage = FString::Printf(TEXT("InterchangeImportTestPlan %s is disabled because [%s]."), *AssetObject->GetName(), *AssetObject->DisabledTestReason);
-						
-					}
-					else
-					{
-						InfoMessage = FString::Printf(TEXT("InterchangeImportTestPlan %s is disabled."), *AssetObject->GetName());
-					}
-					//Add the disable test as an informative event
-					ExecutionInfo.AddEvent(FAutomationEvent(EAutomationEventType::Info, InfoMessage));
-				}
-
-				return true;
-			}
-		);
+		AutomationTestStepData.Reset();
+		return false;
 	}
 
 	// Base path to import assets to
 
-	FString SubDirToUse = TEXT("Interchange/ImportTest/");
-	FString BasePackagePath = FString(TEXT("/Temp/")) / SubDirToUse;
-	FString BaseFilePath = FPaths::ProjectSavedDir() / SubDirToUse;
+	const FString SubDirToUse = TEXT("Interchange/Temp/ImportTest/");
+	const FString BasePackagePath = FPaths::Combine(TEXT("/Game/Tests"), SubDirToUse);
+	const FString BaseFilePath = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Tests"), SubDirToUse);
+
+	AutomationTestStepData->PendingDeleteDirectoryPath = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Tests/Interchange/Temp/"));
 
 	// Clear out the folder contents before we do anything else
 
-	const bool bRequireExists = false;
-	const bool bDeleteRecursively = true;
+	constexpr bool bRequireExists = false;
+	constexpr bool bDeleteRecursively = true;
 	IFileManager::Get().DeleteDirectory(*BaseFilePath, bRequireExists, bDeleteRecursively);
 
-	TArray<TTuple<UE::Interchange::FAssetImportResultPtr, UE::Interchange::FSceneImportResultPtr>> Results;
+	FString TestPlanAssetName = AutomationTestStepData->TestPlanData.AssetName.ToString().Replace(TEXT("/"), TEXT("_"));
+	AutomationTestStepData->TestPlanData.DestAssetPackagePath = BasePackagePath / TestPlanAssetName;
+	AutomationTestStepData->TestPlanData.DestAssetFilePath = BaseFilePath / TestPlanAssetName;
+	const bool bAddRecursively = true;
+	IFileManager::Get().MakeDirectory(*AutomationTestStepData->TestPlanData.DestAssetFilePath, bAddRecursively);
 
-	int32 StepIndex = 0;
-	bool bFoundValidSteps = true;
-	bool bSuccess = true;
+	AutomationTestStepData->StepIndex = 0;
+	AutomationTestStepData->bSuccess = true;
 
-	while (bFoundValidSteps)
+	const bool bRunSynchornously = AutomationTestStepData->TestPlanData.TestPlan->IsRunningSynchornously();
+
+	// Add an expected message so that Level Hierarchies other than Level Actors should not result in a failed test.
+	// Occurrences are set to -1 to silenty ignore the error messages.
+	constexpr int32 Occurences = -1;
+	AddExpectedMessage("Soft references (.+) which does not exist", ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, Occurences);
+	
+	// If it is a level import, custom level or transient world is made available for the import.
+	AutomationTestStepData->TestPlanData.TestPlan->SetupLevelForImport();
+	
+	// Import
+	if (UInterchangeImportTestStepImport* TestStepImport = AutomationTestStepData->TestPlanData.TestPlan->ImportStep)
 	{
-		Results.Reset();
-		Results.SetNum(TestPlans.Num());
+		constexpr bool bIsReimportStep = false;
+		ADD_COMMAND(FInterchangeIntializeStepCommand(AutomationTestStepData.ToSharedRef(), bIsReimportStep, -1));
+		ADD_COMMAND(FInterchangeInterStepCollectResultCommand(AutomationTestStepData.ToSharedRef()));
 
-		bFoundValidSteps = false;
-
-		// Start parallel import tasks in the interchange manager
-
-		for (int32 PlanIndex = 0; PlanIndex < TestPlans.Num(); PlanIndex++)
+		// Screenshot Tests should only be performed via Test Automation Window
+		if (!bRunSynchornously && TestStepImport->HasScreenshotTest())
 		{
-			FInterchangeImportTestData& Data = TestPlans[PlanIndex];
-			Data.ImportedAssets.Empty();
+			// Wait so that all the materials applied to actors would be visible in the screenshot.
+			ADD_LATENT_AUTOMATION_COMMAND(FWaitForShadersToFinishCompilingInGame());
 
-			FString AssetName = Data.AssetData.AssetName.ToString().Replace(TEXT("/"), TEXT("_"));
-			Data.DestAssetPackagePath = BasePackagePath / AssetName;
-			Data.DestAssetFilePath = BaseFilePath / AssetName;
+			const FInterchangeTestScreenshotParameters ScreenshotParameters = TestStepImport->GetScreenshotParameters();
 
-			const bool bAddRecursively = true;
-			IFileManager::Get().MakeDirectory(*Data.DestAssetFilePath, bAddRecursively);
+			// Focuses camera on relevant actors in the scene.
+			ADD_LATENT_AUTOMATION_COMMAND(FInterchangeSetupScreenshotViewportCommand(AutomationTestStepData.ToSharedRef(), ScreenshotParameters));
 
-			if (Data.TestPlan)
-			{
-				if (Data.TestPlan->Steps.IsValidIndex(StepIndex))
-				{
-					bFoundValidSteps = true;
-					Results[PlanIndex] = Data.TestPlan->Steps[StepIndex]->StartStep(Data);
-				}
-			}
+			// Camera Viewport Transition Time.
+			ADD_LATENT_AUTOMATION_COMMAND(FEngineWaitLatentCommand(0.3f));
+
+			// Send a request for screenshot and wait until comparison is finished.
+			ADD_LATENT_AUTOMATION_COMMAND(FInterchangeCaptureScreenshotCommand(AutomationTestStepData.ToSharedRef(), ScreenshotParameters));
 		}
 
-		if (bFoundValidSteps)
-		{
-			// If we started any test steps, join all the threads here, before proceeding with operations which have to be performed
-			// on the main thread, and which could potentially trigger GC.
-
-			for (int32 PlanIndex = 0; PlanIndex < TestPlans.Num(); PlanIndex++)
-			{
-				if (Results[PlanIndex].Get<0>())
-				{
-					Results[PlanIndex].Get<0>()->WaitUntilDone();
-				}
-
-				if (Results[PlanIndex].Get<1>())
-				{
-					Results[PlanIndex].Get<1>()->WaitUntilDone();
-				}
-			}
-
-			// Start post-steps
-
-			for (int32 PlanIndex = 0; PlanIndex < TestPlans.Num(); PlanIndex++)
-			{
-				FInterchangeImportTestData& Data = TestPlans[PlanIndex];
-
-				if (Data.TestPlan)
-				{
-					if (Data.TestPlan->Steps.IsValidIndex(StepIndex))
-					{
-						FString Context = Data.AssetData.AssetName.ToString() + TEXT(": ") + Data.TestPlan->Steps[StepIndex]->GetContextString();
-						ExecutionInfo.PushContext(Context);
-
-						// Fill out list of result objects in the data object.
-						// These are the UObject* results corresponding to imported assets.
-						if (Results[PlanIndex].Get<0>())
-						{
-							for (UObject* ImportedObject : Results[PlanIndex].Get<0>()->GetImportedObjects())
-							{
-								Data.ResultObjects.AddUnique(ImportedObject);
-							}
-
-							// Also add the InterchangeResultsContainer to the data so that tests can be run on it
-							// (e.g. to check whether something imported with a specific expected error)
-							Data.InterchangeResults = Results[PlanIndex].Get<0>()->GetResults();
-
-							// Fill out list of imported assets as FAssetData
-							for (UObject* Object : Results[PlanIndex].Get<0>()->GetImportedObjects())
-							{
-								Data.ImportedAssets.Emplace(Object);
-							}
-						}
-
-						if (Results[PlanIndex].Get<1>())
-						{
-							for (UObject* ImportedObject : Results[PlanIndex].Get<1>()->GetImportedObjects())
-							{
-								Data.ResultObjects.AddUnique(ImportedObject);
-							}
-
-							if (Data.InterchangeResults)
-							{
-								Data.InterchangeResults->Append(Results[PlanIndex].Get<1>()->GetResults());
-							}
-							else
-							{
-								Data.InterchangeResults = Results[PlanIndex].Get<1>()->GetResults();
-							}
-						}
-
-						// We don't need the Interchange results object any more, as we've already taken everything from it that we need.
-						// If we don't reset it, it will hold on to the trashed versions of the imported assets during GC.
-						Results[PlanIndex] = {};
-
-						Data.TestPlan->Steps[StepIndex]->FinishStep(Data, ExecutionInfo);
-
-						if (Data.InterchangeResults)
-						{
-							// Populate the automation test execution info with the interchange import results
-							for (UInterchangeResult* Result : Data.InterchangeResults->GetResults())
-							{
-								switch (Result->GetResultType())
-								{
-								case EInterchangeResultType::Error:
-									ExecutionInfo.AddError(Result->GetText().ToString());
-									bSuccess = false;
-									break;
-
-								case EInterchangeResultType::Warning:
-									ExecutionInfo.AddWarning(Result->GetText().ToString());
-									break;
-								}
-							}
-						}
-
-						// Finished with the interchange results - null it so it will be GC'd later
-						Data.InterchangeResults = nullptr;
-
-						ExecutionInfo.PopContext();
-					}
-				}
-			}
-
-			// Collect garbage between every step, so that we remove renamed packages which come from the save+reload operation
-			// Note we also reset the transaction buffer here to stop it from holding onto references which would prevent garbage collection.
-			// @todo: not really a big fan of this; is there a better way of just disabling transactions?
-			if ((GEditor != nullptr) && (GEditor->Trans != nullptr))
-			{
-				GEditor->Trans->Reset(FText::FromString("Discard undo history during FBX Automation testing."));
-			}
-			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
-		}
-
-		StepIndex++;
+		ADD_COMMAND(FInterchangeInterStepPerformTestsAndCollectGarbageCommand(AutomationTestStepData.ToSharedRef()));
 	}
 
-	TArray<UObject*> ObjectsToDelete;
-	for (FInterchangeImportTestData& Data : TestPlans)
+	// Reimport 
 	{
-		ObjectsToDelete.Reserve(ObjectsToDelete.Max() + Data.ResultObjects.Num());
-
-		for (UObject* ResultObject : Data.ResultObjects)
+		constexpr bool bIsReimportStep = true;
+		for (int32 TestStepIndex = 0; TestStepIndex < AutomationTestStepData->TestPlanData.TestPlan->ReimportStack.Num(); ++TestStepIndex)
 		{
-			if (AActor* Actor = Cast<AActor>(ResultObject))
+			if (UInterchangeImportTestStepReimport* ReimportTestStep = AutomationTestStepData->TestPlanData.TestPlan->ReimportStack[TestStepIndex])
 			{
-				constexpr bool bShouldModifyLevel = true;
-				Actor->GetWorld()->EditorDestroyActor(Actor, bShouldModifyLevel);
-				// Call UObject::Rename directly on actor to avoid AActor::Rename which unnecessarily unregister and re-register components
-				Actor->UObject::Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
-			}
-			else
-			{
-				if (ResultObject && !ResultObject->HasAnyFlags(RF_BeginDestroyed | RF_FinishDestroyed))
+				ADD_COMMAND(FInterchangeIntializeStepCommand(AutomationTestStepData.ToSharedRef(), bIsReimportStep, TestStepIndex));
+				ADD_COMMAND(FInterchangeInterStepCollectResultCommand(AutomationTestStepData.ToSharedRef()));
+
+				// Screenshot Tests should only be performed via Test Automation Window
+				if (!bRunSynchornously && ReimportTestStep->HasScreenshotTest())
 				{
-					ObjectsToDelete.Add(ResultObject);
+					// Wait so that all the materials applied to actors would be visible in the screenshot.
+					ADD_LATENT_AUTOMATION_COMMAND(FWaitForShadersToFinishCompilingInGame());
+
+					const FInterchangeTestScreenshotParameters ScreenshotParameters = ReimportTestStep->GetScreenshotParameters();
+
+					// Focuses camera on relevant actors in the scene.
+					ADD_LATENT_AUTOMATION_COMMAND(FInterchangeSetupScreenshotViewportCommand(AutomationTestStepData.ToSharedRef(), ScreenshotParameters));
+
+					// Camera Viewport Transition Time.
+					ADD_LATENT_AUTOMATION_COMMAND(FEngineWaitLatentCommand(0.3f));
+
+					// Send a request for screenshot and wait until comparison is finished.
+					ADD_LATENT_AUTOMATION_COMMAND(FInterchangeCaptureScreenshotCommand(AutomationTestStepData.ToSharedRef(), ScreenshotParameters));
 				}
+
+				ADD_COMMAND(FInterchangeInterStepPerformTestsAndCollectGarbageCommand(AutomationTestStepData.ToSharedRef()));
 			}
 		}
 	}
+	ADD_COMMAND(FInterchangeTestCleanUpCommand(AutomationTestStepData.ToSharedRef()));
+	ADD_COMMAND(FInterchangeTestAutomationTestSuccessCommand(AutomationTestStepData.ToSharedRef()));
 
-	//Make sure all compilation is done before deleting some objects
-	FAssetCompilingManager::Get().FinishAllCompilation();
+	return true;
 
-	constexpr bool bShowConfirmation = false;
-	ObjectTools::ForceDeleteObjects(ObjectsToDelete, bShowConfirmation);
-
-	return bSuccess;
+#endif
+#undef ADD_COMMAND
 }

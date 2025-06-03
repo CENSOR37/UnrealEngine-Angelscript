@@ -14,12 +14,20 @@
 #include "Stateless/NiagaraStatelessEmitter.h"
 #include "Stateless/Modules/NiagaraStatelessModule_DynamicMaterialParameters.h"
 
+#include "Algo/Copy.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "MaterialDomain.h"
 #include "SceneInterface.h"
 #include "SceneUtils.h"
 #include "Styling/SlateIconFinder.h"
+
+#if WITH_EDITORONLY_DATA
+#include "Widgets/Images/SImage.h"
+#include "AssetThumbnail.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraRendererProperties)
 
@@ -41,6 +49,12 @@ static FAutoConsoleVariableRef CVarNiagaraRendererCookOutStaticEnabledBinding(
 	TEXT("If none zero renderers with static variables used for enabled binding will cook out if they are not enabled."),
 	ECVF_Scalability
 );
+#endif
+
+namespace NiagaraRendererPropertiesPrivate
+{
+
+#if WITH_EDITORONLY_DATA
 
 // Attempts to resolve a static variable across all the scripts
 // If the state is undetermined (i.e. does not exist or is inconsistent across scripts) we will not return a value
@@ -96,7 +110,30 @@ static TOptional<bool> TryResolveStaticVariableBool(const UNiagaraEmitter* Niaga
 
 	return StaticValue;
 }
+
 #endif
+
+void MarkAndRenameMaterialForGarbage(UMaterialInstanceConstant* MIC)
+{
+	if (MIC)
+	{
+		const ERenameFlags RenameFlags = REN_NonTransactional | REN_DoNotDirty | REN_DontCreateRedirectors;
+		UPackage* TransientPackage = GetTransientPackage();
+
+		MIC->MarkAsGarbage();
+		MIC->Rename(nullptr, TransientPackage, RenameFlags);
+
+#if WITH_EDITORONLY_DATA
+		if (UMaterialInterfaceEditorOnlyData* EditorOnlyData = MIC->GetEditorOnlyData())
+		{
+			EditorOnlyData->MarkAsGarbage();
+			EditorOnlyData->Rename(nullptr, TransientPackage, RenameFlags);
+		}
+#endif
+	}
+}
+
+} // NiagaraRendererPropertiesPrivate
 
 void FNiagaraRendererLayout::Initialize(int32 NumVariables)
 {
@@ -443,68 +480,84 @@ bool UNiagaraRendererProperties::BuildMaterialStaticParameterSet(const FNiagaraR
 	}
 
 	bool bModified = false;
+
+	auto SetMaterialStaticParameter =
+		[&](FName ParameterName, bool bParameterValue)
+		{
+			for (const FMaterialParameterInfo& ParameterInfo : AllStaticSwitchParameterInfos)
+			{
+				if (ParameterInfo.Name != ParameterName)
+				{
+					continue;
+				}
+
+				FStaticSwitchParameter* StaticParameter = StaticParameterSet.StaticSwitchParameters.FindByPredicate(
+					[ParameterInfo](const FStaticSwitchParameter& StaticParameter)
+					{
+						return StaticParameter.ParameterInfo == ParameterInfo;
+					}
+				);
+
+				if (StaticParameter == nullptr)
+				{
+					FGuid ParameterGuid;
+					bool bDefaultValue = false;
+					if (Material->GetStaticSwitchParameterDefaultValue(ParameterInfo, bDefaultValue, ParameterGuid))
+					{
+						if (bDefaultValue != bParameterValue)
+						{
+							FMaterialParameterMetadata ParameterMetadata(bParameterValue);
+							ParameterMetadata.ExpressionGuid = ParameterGuid;
+
+							StaticParameterSet.SetParameterValue(ParameterInfo, ParameterMetadata, EMaterialSetParameterValueFlags::None);
+							bModified = true;
+						}
+					}
+				}
+				else
+				{
+					if (StaticParameter && StaticParameter->Value != bParameterValue)
+					{
+						StaticParameter->Value = bParameterValue;
+						bModified = true;
+					}
+				}
+			}
+		};
+
 	for (const FNiagaraRendererMaterialStaticBoolParameter& ParameterBinding : MaterialParameters.StaticBoolParameters)
 	{
-		NiagaraSystem->ForEachScript(
-			[&](UNiagaraScript* NiagaraScript)
-			{
-				for (const FNiagaraVariable& StaticVariable : NiagaraScript->GetVMExecutableData().StaticVariablesWritten)
+		if (ParameterBinding.StaticValue.IsSet())
+		{
+			SetMaterialStaticParameter(ParameterBinding.MaterialParameterName, ParameterBinding.StaticValue.GetValue());
+		}
+		else
+		{
+			NiagaraSystem->ForEachScript(
+				[&](UNiagaraScript* NiagaraScript)
 				{
-					if (StaticVariable.GetType() != FNiagaraTypeDefinition::GetBoolDef().ToStaticDef())
+					for (const FNiagaraVariable& StaticVariable : NiagaraScript->GetVMExecutableData().StaticVariablesWritten)
 					{
-						continue;
-					}
-
-					FNiagaraVariableBase ResolvedStaticVariable = StaticVariable;
-					if (NiagaraEmitter)
-					{
-						ResolvedStaticVariable.ReplaceRootNamespace(NiagaraEmitter->GetUniqueEmitterName(), FNiagaraConstants::EmitterNamespaceString);
-					}
-					if (ResolvedStaticVariable.GetName() != ParameterBinding.StaticVariableName)
-					{
-						continue;
-					}
-
-					for (const FMaterialParameterInfo& ParameterInfo : AllStaticSwitchParameterInfos)
-					{
-						if (ParameterInfo.Name != ParameterBinding.MaterialParameterName)
+						if (StaticVariable.GetType() != FNiagaraTypeDefinition::GetBoolDef().ToStaticDef())
 						{
 							continue;
 						}
 
-						FStaticSwitchParameter* StaticParameter = StaticParameterSet.StaticSwitchParameters.FindByPredicate(
-							[ParameterInfo](const FStaticSwitchParameter& StaticParameter)
-							{
-								return StaticParameter.ParameterInfo == ParameterInfo;
-							}
-						);
+						FNiagaraVariableBase ResolvedStaticVariable = StaticVariable;
+						if (NiagaraEmitter)
+						{
+							ResolvedStaticVariable.ReplaceRootNamespace(NiagaraEmitter->GetUniqueEmitterName(), FNiagaraConstants::EmitterNamespaceString);
+						}
+						if (ResolvedStaticVariable.GetName() != ParameterBinding.StaticVariableName)
+						{
+							continue;
+						}
 
-						const bool bNewValue = StaticVariable.GetValue<bool>();
-						if (StaticParameter == nullptr)
-						{
-							FGuid ParameterGuid;
-							bool bDefaultValue = false;
-							if (Material->GetStaticSwitchParameterDefaultValue(ParameterInfo, bDefaultValue, ParameterGuid))
-							{
-								if (bDefaultValue != bNewValue)
-								{
-									StaticParameterSet.SetParameterValue(ParameterInfo, FMaterialParameterValue(bNewValue), EMaterialSetParameterValueFlags::None);
-									bModified = true;
-								}
-							}
-						}
-						else
-						{
-							if (StaticParameter && StaticParameter->Value != bNewValue)
-							{
-								StaticParameter->Value = bNewValue;
-								bModified = true;
-							}
-						}
+						SetMaterialStaticParameter(ParameterBinding.MaterialParameterName, StaticVariable.GetValue<bool>());
 					}
 				}
-			}
-		);
+			);
+		}
 	}
 
 	return bModified;
@@ -524,46 +577,16 @@ bool UNiagaraRendererProperties::UpdateMaterialStaticParameters(const FNiagaraRe
 
 void UNiagaraRendererProperties::UpdateMaterialParametersMIC(const FNiagaraRendererMaterialParameters& MaterialParameters, TObjectPtr<UMaterialInterface>& InOutMaterial, TObjectPtr<UMaterialInstanceConstant>& InOutMIC)
 {
-	if (InOutMaterial == nullptr || MaterialParameters.StaticBoolParameters.Num() == 0)
-	{
-		InOutMIC = nullptr;
-		return;
-	}
+	TArray<UMaterialInterface*> LocalMaterials = { InOutMaterial };
+	TArray<TObjectPtr<UMaterialInstanceConstant>> LocalMICs = { InOutMIC };
 
-	FStaticParameterSet MaterialParameterSet;
-	if (BuildMaterialStaticParameterSet(MaterialParameters, InOutMaterial, MaterialParameterSet))
-	{
-		FNameBuilder NameBuilder;
-		InOutMaterial->GetFName().ToString(NameBuilder);
-		NameBuilder.Append(TEXT("_MIC"));
-		if (InOutMIC == nullptr)
-		{
-			InOutMIC = NewObject<UMaterialInstanceConstant>(this, FName(NameBuilder));
-			InOutMIC->SetParentEditorOnly(InOutMaterial);
-		}
-		else if (InOutMIC->Parent != InOutMaterial)
-		{
-			InOutMIC->Rename(NameBuilder.ToString());
-			InOutMIC->SetParentEditorOnly(InOutMaterial);
-		}
+	UpdateMaterialParametersMIC(MaterialParameters, LocalMaterials, LocalMICs);
 
-		InOutMIC->UpdateStaticPermutation(MaterialParameterSet);
-	}
-	else if (InOutMIC)
-	{
-		InOutMIC->MarkAsGarbage();
-		InOutMIC = nullptr;
-	}
+	InOutMIC = LocalMICs.IsEmpty() ? nullptr : LocalMICs[0];
 }
 
 void UNiagaraRendererProperties::UpdateMaterialParametersMIC(const FNiagaraRendererMaterialParameters& MaterialParameters, TArrayView<UMaterialInterface*> Materials, TArray<TObjectPtr<UMaterialInstanceConstant>>& InOutMICs)
 {
-	if (Materials.Num() == 0 || MaterialParameters.StaticBoolParameters.Num() == 0)
-	{
-		InOutMICs.Empty();
-		return;
-	}
-
 	// Create a pool of unique MICs that we can potentially reuse
 	TArray<UMaterialInstanceConstant*> MICPool;
 	MICPool.Reserve(InOutMICs.Num());
@@ -575,6 +598,20 @@ void UNiagaraRendererProperties::UpdateMaterialParametersMIC(const FNiagaraRende
 		}
 	}
 	InOutMICs.Reset(0);
+
+	ON_SCOPE_EXIT
+	{
+		// Garabge the MICs we are no longer going to use
+		for (int i = 0; i < MICPool.Num(); ++i)
+		{
+			NiagaraRendererPropertiesPrivate::MarkAndRenameMaterialForGarbage(MICPool[i]);
+		}
+	};
+
+	if (Materials.Num() == 0 || MaterialParameters.StaticBoolParameters.Num() == 0)
+	{
+		return;
+	}
 
 	// Loop over each material to see if we need to generate a MIC for it
 	for ( int i=0; i < Materials.Num(); ++i )
@@ -594,50 +631,51 @@ void UNiagaraRendererProperties::UpdateMaterialParametersMIC(const FNiagaraRende
 			NameBuilder.Append(TEXT("_MIC"));
 
 			UMaterialInstanceConstant* MIC = nullptr;
-			bool bNeedsRename = false;
 			if (MICPool.Num() > 0)
 			{
 				FName MICName(NameBuilder);
-				const int32 ExistingIndex = MICPool.IndexOfByPredicate([&MICName](UMaterialInstanceConstant* MIC) { return MIC->GetFName() == MICName; });
+				auto MatchesNameAndMaterial = [&MICName, Material](UMaterialInstanceConstant* InMIC) -> bool
+				{
+					return InMIC->GetFName() == MICName && InMIC->Parent == Material;
+				};
+
+				const int32 ExistingIndex = MICPool.IndexOfByPredicate(MatchesNameAndMaterial);
 				if (ExistingIndex != INDEX_NONE)
 				{
 					MIC = MICPool[ExistingIndex];
 					MICPool.RemoveAtSwap(ExistingIndex, EAllowShrinking::No);
 				}
-				else
-				{
-					bNeedsRename = true;
-					MIC = MICPool.Pop();
-				}
-				if (MIC->Parent != Material)
-				{
-					MIC->SetParentEditorOnly(Material);
-				}
+				
+				MIC->PreEditChange(nullptr);
 			}
 			else
 			{
+				if (UObject* ExistingObject = StaticFindObject(UMaterialInstanceConstant::StaticClass(), this, *NameBuilder))
+				{
+					const FString FullName = ExistingObject->GetFullName();
+					const EInternalObjectFlags InternalFlags = ExistingObject->GetInternalFlags();
+					const EObjectFlags Flags = ExistingObject->GetFlags();
+
+					UE_LOG(LogNiagara, Log, TEXT("While trying to allocate %s UNiagaraRendererProperties::UpdateMaterialParametersMIC() found a pre-existing object.  This will result in a re-allocation!  FullName: %s | InternalFlags: %x | Flags: %x"),
+						*NameBuilder, *FullName, InternalFlags, Flags);
+
+					if (UMaterialInstanceConstant* ExistingMIC = Cast<UMaterialInstanceConstant>(ExistingObject))
+					{
+						NiagaraRendererPropertiesPrivate::MarkAndRenameMaterialForGarbage(ExistingMIC);
+					}
+				}
+
 				MIC = NewObject<UMaterialInstanceConstant>(this, FName(NameBuilder));
+				MIC->PreEditChange(nullptr);
 				MIC->SetParentEditorOnly(Material);
 			}
 
 			MIC->UpdateStaticPermutation(MaterialParameterSet);
+			MIC->PostEditChange();
 
 			InOutMICs.SetNum(i + 1);
 			InOutMICs[i] = MIC;
-			if (bNeedsRename)
-			{
-				if (MIC->Rename(NameBuilder.ToString(), nullptr, REN_Test))
-				{
-					MIC->Rename(NameBuilder.ToString());
-				}
-			}
 		}
-	}
-
-	// Garabge the MICs we are no longer going to use
-	for (int i=0; i < MICPool.Num(); ++i)
-	{
-		MICPool[i]->MarkAsGarbage();
 	}
 }
 
@@ -733,6 +771,51 @@ FNiagaraVariable UNiagaraRendererProperties::GetBoundAttribute(const FNiagaraVar
 	return FNiagaraVariable();
 }
 
+void UNiagaraRendererProperties::CreateDefaultRendererWidget(TArray<TSharedPtr<SWidget>>& OutWidgets) const
+{
+	TSharedRef<SWidget> Widget = SNew(SImage)
+		.Image(GetStackIcon());
+	OutWidgets.Add(Widget);
+}
+
+void UNiagaraRendererProperties::CreateRendererWidgetsForAssets(TConstArrayView<UObject*> InAssets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool, TArray<TSharedPtr<SWidget>>& OutWidgets) const
+{
+	constexpr int32 ThumbnailSize = 32;
+
+	bool bNeedsDefaultWidget = true;
+	for (UObject* Asset : InAssets)
+	{
+		if (Asset == nullptr)
+		{
+			continue;
+		}
+		bNeedsDefaultWidget = false;
+
+		TSharedPtr<FAssetThumbnail> AssetThumbnail = MakeShareable(new FAssetThumbnail(Asset, ThumbnailSize, ThumbnailSize, InThumbnailPool));
+
+		TSharedRef<SWidget> ThumbnailWidget = AssetThumbnail->MakeThumbnailWidget();
+		OutWidgets.Add(ThumbnailWidget);
+	}
+
+	if (bNeedsDefaultWidget)
+	{
+		CreateDefaultRendererWidget(OutWidgets);
+	}
+}
+
+void UNiagaraRendererProperties::CreateRendererWidgetsForAssets(TConstArrayView<UMaterialInterface*> InMaterials, TSharedPtr<FAssetThumbnailPool> InThumbnailPool, TArray<TSharedPtr<SWidget>>& OutWidgets) const
+{
+	TArray<UObject*> Assets;
+	Assets.Reserve(InMaterials.Num());
+	Algo::Copy(InMaterials, Assets);
+	CreateRendererWidgetsForAssets(Assets, InThumbnailPool, OutWidgets);
+}
+
+void UNiagaraRendererProperties::GetRendererWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const
+{
+	CreateDefaultRendererWidget(OutWidgets);
+}
+
 void UNiagaraRendererProperties::GetRendererFeedback(const FVersionedNiagaraEmitter& InEmitter, TArray<FNiagaraRendererFeedback>& OutErrors, TArray<FNiagaraRendererFeedback>& OutWarnings,	TArray<FNiagaraRendererFeedback>& OutInfo) const
 {
 	TArray<FText> Errors;
@@ -753,6 +836,74 @@ void UNiagaraRendererProperties::GetRendererFeedback(const FVersionedNiagaraEmit
 	}
 }
 
+void UNiagaraRendererProperties::GetMaterialUsageFeedback(EMaterialUsage Usage, TConstArrayView<EMaterialDomain> InvalidMaterialDomains, TArray<FNiagaraRendererFeedback>& OutFeedback) const
+{
+	TArray<UMaterialInterface*> Materials;
+	GetUsedMaterials(nullptr, Materials);
+
+	auto AppendToString =
+		[](FString& InString, const FString& InItem)
+		{
+			if ( InString.Len() > 0 )
+			{
+				InString.Append(TEXT(", "));
+			}
+			InString.Append(InItem);
+		};
+
+	FString FailedUsageNames;
+	FString FailedDomainNames;
+	for (UMaterialInterface* Material : Materials)
+	{
+		if (!Material)
+		{
+			continue;
+		}
+
+		if (!Material->CheckMaterialUsage(Usage))
+		{
+			AppendToString(FailedUsageNames, Material->GetName());
+		}
+
+		if ( UMaterial* BaseMaterial = Material->GetMaterial() )
+		{
+			if (InvalidMaterialDomains.Contains(BaseMaterial->MaterialDomain))
+			{
+				AppendToString(FailedDomainNames, Material->GetName());
+			}
+		}
+	}
+
+	if (FailedUsageNames.Len() > 0)
+	{
+		OutFeedback.Emplace(
+			FText::Format(LOCTEXT("InvalidMaterialUsage_Desc", "Some materials '{0}' do not have the correct usage flags set, and will use the default material."), FText::FromString(FailedUsageNames)),
+			LOCTEXT("InvalidMaterialUsage_Summary", "Materials might not render correctly.")
+		);
+	}
+
+	if (FailedDomainNames.Len() > 0)
+	{
+		const UEnum* MaterialDomainEnum = StaticEnum<EMaterialDomain>();
+
+		FString InvalidMaterialDomainsString;
+		for (EMaterialDomain MaterialDomain : InvalidMaterialDomains)
+		{
+			AppendToString(InvalidMaterialDomainsString, MaterialDomainEnum->GetDisplayNameTextByIndex(MaterialDomain).ToString());
+		}
+
+		OutFeedback.Emplace(
+			FText::Format(LOCTEXT("InvalidMaterialDomain_Desc", "Some materials '{0}' use material domains '{1}' which are not supported so may not render correctly."), FText::FromString(FailedDomainNames), FText::FromString(InvalidMaterialDomainsString)),
+			LOCTEXT("InvalidMaterialDomain_Summary", "Materials use unsupported material domain.")
+		);
+	}
+}
+
+void UNiagaraRendererProperties::GetMaterialUsageFeedback(EMaterialUsage Usage, TArray<FNiagaraRendererFeedback>& OutFeedback) const
+{
+	GetMaterialUsageFeedback(Usage, MakeArrayView<EMaterialDomain>(nullptr, 0), OutFeedback);
+}
+
 const FSlateBrush* UNiagaraRendererProperties::GetStackIcon() const
 {
 	return FSlateIconFinder::FindIconBrushForClass(GetClass());
@@ -762,6 +913,34 @@ FText UNiagaraRendererProperties::GetWidgetDisplayName() const
 {
 	return GetClass()->GetDisplayNameText();
 }
+
+#if WITH_NIAGARA_RENDERER_DEBUGDRAW
+bool UNiagaraRendererProperties::SupportsDebugDraw() const
+{
+	return false;
+}
+
+TOptional<FText> UNiagaraRendererProperties::GetDebugDrawTooltip() const
+{
+	return {};
+}
+
+bool UNiagaraRendererProperties::IsDebugDrawEnabled() const
+{
+	if (SupportsDebugDraw() && bDebugDrawEnabled)
+	{
+		if (UNiagaraSystem* NiagaraSystem = GetTypedOuter<UNiagaraSystem>())
+		{
+			return NiagaraSystem->ShouldDisableDebugSwitches() == false;
+		}
+	}
+	return false;
+}
+void UNiagaraRendererProperties::SetDebugDrawEnabled(bool bInEnabled)
+{
+	bDebugDrawEnabled = bInEnabled;
+}
+#endif
 
 void UNiagaraRendererProperties::RenameVariable(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitter& InEmitter)
 {
@@ -952,7 +1131,7 @@ bool UNiagaraRendererProperties::NeedsLoadForTargetPlatform(const ITargetPlatfor
 			#if WITH_EDITORONLY_DATA
 				if (GNiagaraRendererCookOutStaticEnabledBinding && RendererEnabledBinding.IsValid())
 				{
-					TOptional<bool> ResolvedStaticValue = TryResolveStaticVariableBool(OwnerEmitter, RendererEnabledBinding.GetParamMapBindableVariable());
+					TOptional<bool> ResolvedStaticValue = NiagaraRendererPropertiesPrivate::TryResolveStaticVariableBool(OwnerEmitter, RendererEnabledBinding.GetParamMapBindableVariable());
 					return ResolvedStaticValue.Get(true);
 				}
 			#endif
@@ -970,7 +1149,7 @@ bool UNiagaraRendererProperties::NeedsLoadForTargetPlatform(const ITargetPlatfor
 //#if WITH_EDITORONLY_DATA
 //				if (GNiagaraRendererCookOutStaticEnabledBinding && RendererEnabledBinding.IsValid())
 //				{
-//					TOptional<bool> ResolvedStaticValue = TryResolveStaticVariableBool(OwnerEmitter, RendererEnabledBinding.GetParamMapBindableVariable());
+//					TOptional<bool> ResolvedStaticValue = NiagaraRendererPropertiesPrivate::TryResolveStaticVariableBool(OwnerEmitter, RendererEnabledBinding.GetParamMapBindableVariable());
 //					return ResolvedStaticValue.Get(true);
 //				}
 //#endif
@@ -1054,18 +1233,21 @@ void UNiagaraRendererProperties::SetIsEnabled(bool bInIsEnabled)
 {
 	if (bIsEnabled != bInIsEnabled)
 	{
-#if WITH_EDITORONLY_DATA
-		// Changing the enabled state will add or remove its renderer binding data stored on the emitters RenderBindings
-		// parameter store, so we need to reset to clear any binding references or add new ones
-		FVersionedNiagaraEmitter SrcEmitter = GetOuterEmitter();
-		if (SrcEmitter.Emitter)
-		{
-			FNiagaraSystemUpdateContext(SrcEmitter, true);
-		}
-#endif
-	}
+		FNiagaraSystemUpdateContext UpdateContext;
+	#if WITH_EDITORONLY_DATA
+		UpdateContext.Add(GetOuterEmitter(), true);
+	#else
+		// Shouldn't really be called at runtime, but let's ensure we handle the case
+		UpdateContext.Add(GetTypedOuter<UNiagaraSystem>(), true);
+	#endif
 
-	bIsEnabled = bInIsEnabled;
+		bIsEnabled = bInIsEnabled;
+
+		if (UNiagaraSystem* NiagaraSystem = GetTypedOuter<UNiagaraSystem>())
+		{
+			NiagaraSystem->ComputeRenderersDrawOrder();
+		}
+	}
 }
 
 void UNiagaraRendererProperties::UpdateSourceModeDerivates(ENiagaraRendererSourceDataMode InSourceMode, bool bFromPropertyEdit)

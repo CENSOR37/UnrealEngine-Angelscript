@@ -282,6 +282,7 @@ private:
 
 URuntimeVirtualTexture::URuntimeVirtualTexture(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
+	, CustomMaterialData(FVector4f::Zero())
 {
 	// Initialize the RHI resources with a null producer
 	if (!HasAnyFlags(RF_ClassDefaultObject) && FApp::CanEverRender())
@@ -364,6 +365,8 @@ void URuntimeVirtualTexture::GetProducerDescription(FVTProducerDescription& OutD
 		OutDesc.PhysicalGroupIndex[Layer] = bSinglePhysicalSpace ? 0 : Layer;
 		OutDesc.bIsLayerSRGB[Layer] = IsLayerSRGB(Layer);
 	}
+
+	OutDesc.Priority = GetPriority();
 }
 
 int32 URuntimeVirtualTexture::GetLayerCount(ERuntimeVirtualTextureMaterialType InMaterialType)
@@ -572,6 +575,34 @@ UE::Shader::EValueType URuntimeVirtualTexture::GetUniformParameterType(int32 Ind
 	return UE::Shader::EValueType::Float4;
 }
 
+EVTProducerPriority URuntimeVirtualTexture::GetPriority() const
+{
+	return bUseCustomPriority ? CustomPriority : GetDefaultPriority();
+}
+
+EVTProducerPriority URuntimeVirtualTexture::GetDefaultPriority() const
+{
+	switch (MaterialType)
+	{
+	case ERuntimeVirtualTextureMaterialType::BaseColor:
+	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness:
+	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular:
+	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_YCoCg:
+	case ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular_Mask_YCoCg:
+		return EVTProducerPriority::High;
+	case ERuntimeVirtualTextureMaterialType::Mask4:
+		return EVTProducerPriority::BelowNormal;
+	case ERuntimeVirtualTextureMaterialType::WorldHeight:
+		return EVTProducerPriority::Low;
+	case ERuntimeVirtualTextureMaterialType::Displacement:
+		return EVTProducerPriority::Lower;
+	default:
+		checkNoEntry();
+	}
+
+	return EVTProducerPriority::Normal;
+}
+
 void URuntimeVirtualTexture::Initialize(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc, FTransform const& InVolumeToWorld, FBox const& InWorldBounds)
 {
 	WorldToUVTransformParameters[0] = InVolumeToWorld.GetTranslation();
@@ -698,6 +729,11 @@ namespace RuntimeVirtualTexture
 					OutStreamingProducerDesc.BlockWidthInTiles = BlockWidthInTiles >> FirstMipToUse;
 					OutStreamingProducerDesc.BlockHeightInTiles = BlockHeightInTiles >> FirstMipToUse;
 					OutStreamingProducerDesc.MaxLevel = NumLevels - FirstMipToUse;
+					
+					for (uint32 LayerIndex = 0u; LayerIndex < VTData->GetNumLayers(); ++LayerIndex)
+					{
+						OutStreamingProducerDesc.LayerFallbackColor[LayerIndex] = VTData->LayerFallbackColors[LayerIndex];
+					}
 
 					return new FUploadingVirtualTexture(InStreamingTexture->GetFName(), VTData, FirstMipToUse);
 				}

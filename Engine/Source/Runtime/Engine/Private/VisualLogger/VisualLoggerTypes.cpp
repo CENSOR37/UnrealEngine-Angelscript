@@ -7,15 +7,19 @@
 #include "Engine/World.h"
 #include "UObject/Interface.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 #include "VisualLogger/VisualLoggerCustomVersion.h"
 #include "VisualLogger/VisualLogger.h"
 #endif
 
-namespace
+namespace UE::VisualLogger
 {
-	const FName NAME_UnnamedCategory = TEXT("UnnamedCategry");
+	const FName NAME_UnnamedCategory = TEXT("UnnamedCategory");
 }
 
+//----------------------------------------------------------------------//
+// UVisualLoggerDebugSnapshotInterface
+//----------------------------------------------------------------------//
 UVisualLoggerDebugSnapshotInterface::UVisualLoggerDebugSnapshotInterface(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -31,22 +35,14 @@ UVisualLoggerDebugSnapshotInterface::UVisualLoggerDebugSnapshotInterface(const F
 //----------------------------------------------------------------------//
 // FVisualLogShapeElement 
 //----------------------------------------------------------------------//
-FVisualLogShapeElement::FVisualLogShapeElement(EVisualLoggerShapeElement InType)
-	: Category(NAME_UnnamedCategory)
-	, Verbosity(ELogVerbosity::All)
-	, TransformationMatrix(FMatrix::Identity)
-	, Type(InType)
-	, Color(0xff)
-	, Thicknes(0)
-{
-
-}
-
-FVisualLogStatusCategory::FVisualLogStatusCategory()
-	: Category(NAME_UnnamedCategory.ToString())
+FVisualLogShapeElement::FVisualLogShapeElement(const EVisualLoggerShapeElement InType)
+	: Type(InType)
 {
 }
 
+//----------------------------------------------------------------------//
+// FVisualLogStatusCategory
+//----------------------------------------------------------------------//
 bool FVisualLogStatusCategory::GetDesc(int32 Index, FString& Key, FString& Value) const
 {
 	if (Data.IsValidIndex(Index))
@@ -63,74 +59,9 @@ bool FVisualLogStatusCategory::GetDesc(int32 Index, FString& Key, FString& Value
 	return false;
 }
 
-FVisualLogEntry::FVisualLogEntry(const AActor* InActor, TArray<TWeakObjectPtr<UObject> >* Children)
-{
-	if (!IsValid(InActor))
-	{
-		Reset();
-		return;
-	}
-
-	WorldTimeStamp = InActor->GetWorld()->TimeSeconds;
-	Location = InActor->GetActorLocation();
-	bIsLocationValid = true;
-
-#if ENABLE_VISUAL_LOG
-	TimeStamp = FVisualLogger::Get().GetTimeStampForObject(InActor);
-#else
-	TimeStamp = WorldTimeStamp;
-#endif
-
-	const IVisualLoggerDebugSnapshotInterface* DebugSnapshotInterface = Cast<const IVisualLoggerDebugSnapshotInterface>(InActor);
-	if (DebugSnapshotInterface)
-	{
-		DebugSnapshotInterface->GrabDebugSnapshot(this);
-	}
-	if (Children != nullptr)
-	{
-		TWeakObjectPtr<UObject>* WeakActorPtr = Children->GetData();
-		for (int32 Index = 0; Index < Children->Num(); ++Index, ++WeakActorPtr)
-		{
-			if (WeakActorPtr->IsValid())
-			{
-				const IVisualLoggerDebugSnapshotInterface* ChildActor = Cast<const IVisualLoggerDebugSnapshotInterface>(WeakActorPtr->Get());
-				if (ChildActor)
-				{
-					ChildActor->GrabDebugSnapshot(this);
-				}
-			}
-		}
-	}
-}
-
-FVisualLogEntry::FVisualLogEntry(double InTimeStamp, FVector InLocation, const UObject* Object, TArray<TWeakObjectPtr<UObject> >* Children)
-{
-	TimeStamp = InTimeStamp;
-	Location = InLocation;
-	bIsLocationValid = true;
-
-	const IVisualLoggerDebugSnapshotInterface* DebugSnapshotInterface = Cast<const IVisualLoggerDebugSnapshotInterface>(Object);
-	if (DebugSnapshotInterface)
-	{
-		DebugSnapshotInterface->GrabDebugSnapshot(this);
-	}
-	if (Children != nullptr)
-	{
-		TWeakObjectPtr<UObject>* WeakActorPtr = Children->GetData();
-		for (int32 Index = 0; Index < Children->Num(); ++Index, ++WeakActorPtr)
-		{
-			if (WeakActorPtr->IsValid())
-			{
-				const IVisualLoggerDebugSnapshotInterface* ChildActor = Cast<const IVisualLoggerDebugSnapshotInterface>(WeakActorPtr->Get());
-				if (ChildActor)
-				{
-					ChildActor->GrabDebugSnapshot(this);
-				}
-			}
-		}
-	}
-}
-
+//----------------------------------------------------------------------//
+// FVisualLogEntry
+//----------------------------------------------------------------------//
 void FVisualLogEntry::InitializeEntry(const double InTimeStamp)
 {
 	Reset();
@@ -141,17 +72,16 @@ void FVisualLogEntry::InitializeEntry(const double InTimeStamp)
 
 void FVisualLogEntry::Reset()
 {
-	TimeStamp = -1.0;
-	WorldTimeStamp = -1.0;
-	Location = FVector::ZeroVector;
-	bIsLocationValid = false;
-	Events.Reset();
-	LogLines.Reset();
-	Status.Reset();
-	ElementsToDraw.Reset();
-	HistogramSamples.Reset();
-	DataBlocks.Reset();
-	bIsInitialized = false;
+	// Entry can be reused so restore flags computed at creation
+	const bool bPrevPassedClassAllowList = bPassedClassAllowList;
+	const bool bPrevPassedObjectAllowList = bPassedObjectAllowList;
+	const bool bPrevIsAllowedToLog = bIsAllowedToLog;
+
+	new (this)FVisualLogEntry();
+
+	bPassedClassAllowList = bPrevPassedClassAllowList;
+	bPassedObjectAllowList = bPrevPassedObjectAllowList;
+	bIsAllowedToLog = bPrevIsAllowedToLog;
 }
 
 void FVisualLogEntry::SetPassedObjectAllowList(const bool bPassed)
@@ -170,6 +100,21 @@ int32 FVisualLogEntry::AddEvent(const FVisualLogEventBase& Event)
 	return Events.Add(Event);
 }
 
+template<typename T>
+FORCEINLINE void AppendMoveArray(TArray<T>& DestArray, TArray<T>& SourceArray)
+{
+	if (DestArray.IsEmpty())
+	{
+		// Safe to do a swap
+		DestArray = MoveTemp(SourceArray);
+	}
+	else
+	{
+		// We have to copy memory from the source to the end of the dest
+		DestArray.Append(MoveTemp(SourceArray));
+	}
+}
+
 void FVisualLogEntry::MoveTo(FVisualLogEntry& Other)
 {
 	ensureMsgf(bIsInitialized && Other.bIsInitialized, TEXT("Both entries need to be initialized to move to the other"));
@@ -177,12 +122,13 @@ void FVisualLogEntry::MoveTo(FVisualLogEntry& Other)
 	ensureMsgf(bPassedClassAllowList == Other.bPassedClassAllowList, TEXT("Can only move similar entries"));
 	ensureMsgf(bPassedObjectAllowList == Other.bPassedObjectAllowList, TEXT("Can only move similar entries"));
 	ensureMsgf(bIsAllowedToLog == Other.bIsAllowedToLog, TEXT("Can only move similar entries"));
-	Other.Events.Append(Events);
-	Other.LogLines.Append(LogLines);
-	Other.Status.Append(Status);
-	Other.ElementsToDraw.Append(ElementsToDraw);
-	Other.HistogramSamples.Append(HistogramSamples);
-	Other.DataBlocks.Append(DataBlocks);
+
+	AppendMoveArray(Other.Events, Events);
+	AppendMoveArray(Other.LogLines, LogLines);
+	AppendMoveArray(Other.Status, Status);
+	AppendMoveArray(Other.ElementsToDraw, ElementsToDraw);
+	AppendMoveArray(Other.HistogramSamples, HistogramSamples);
+	AppendMoveArray(Other.DataBlocks, DataBlocks);
 	Reset();
 }
 
@@ -196,12 +142,6 @@ void FVisualLogEntry::AddElement(const FVisualLogShapeElement& Element)
 	ElementsToDraw.Add(Element);
 }
 
-// Deprecated : 
-void FVisualLogEntry::AddElement(const TArray<FVector>& Points, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness)
-{
-	AddPath(Points, CategoryName, Verbosity, Color, Description, Thickness);
-}
-
 void FVisualLogEntry::AddPath(const TArray<FVector>&Points, const FName & CategoryName, ELogVerbosity::Type Verbosity, const FColor & Color, const FString & Description, uint16 Thickness)
 {
 	FVisualLogShapeElement Element(Description, Color, Thickness, CategoryName);
@@ -211,11 +151,6 @@ void FVisualLogEntry::AddPath(const TArray<FVector>&Points, const FName & Catego
 	ElementsToDraw.Add(Element);
 }
 
-// Deprecated : 
-void FVisualLogEntry::AddElement(const FVector& Point, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness)
-{
-	AddLocation(Point, CategoryName, Verbosity, Color, Description, Thickness);
-}
 void FVisualLogEntry::AddLocation(const FVector& Point, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness)
 {
 	FVisualLogShapeElement Element(Description, Color, Thickness, CategoryName);
@@ -234,11 +169,6 @@ void FVisualLogEntry::AddSphere(const FVector& Center, float Radius, const FName
 	ElementsToDraw.Add(Element);
 }
 
-// Deprecated : 
-void FVisualLogEntry::AddElement(const FVector& Start, const FVector& End, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness)
-{
-	AddSegment(Start, End, CategoryName, Verbosity, Color, Description, Thickness);
-}
 void FVisualLogEntry::AddSegment(const FVector& Start, const FVector& End, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness)
 {
 	FVisualLogShapeElement Element(Description, Color, Thickness, CategoryName);
@@ -250,7 +180,7 @@ void FVisualLogEntry::AddSegment(const FVector& Start, const FVector& End, const
 	ElementsToDraw.Add(Element);
 }
 
-void FVisualLogEntry::AddArrow(const FVector& Start, const FVector& End, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description)
+void FVisualLogEntry::AddArrow(const FVector& Start, const FVector& End, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, const uint16 Mag)
 {
 	FVisualLogShapeElement Element(EVisualLoggerShapeElement::Arrow);
 	Element.Category = CategoryName;
@@ -260,29 +190,26 @@ void FVisualLogEntry::AddArrow(const FVector& Start, const FVector& End, const F
 	Element.Points.Add(Start);
 	Element.Points.Add(End);
 	Element.Verbosity = Verbosity;
+	Element.Mag = Mag;
 	ElementsToDraw.Add(Element);
 }
 
-void FVisualLogEntry::AddCircle(const FVector& Center, const FVector& UpAxis, const float Radius, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, const uint16 Thickness)
+void FVisualLogEntry::AddCircle(const FVector& Center, const FVector& UpAxis, const float Radius, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, const uint16 Thickness, bool bInUseWires)
 {
 	FVisualLogShapeElement Element(EVisualLoggerShapeElement::Circle);
 	Element.Category = CategoryName;
 	Element.SetColor(Color);
-	Element.Thicknes = Thickness;
+	Element.Thickness = Thickness;
 	Element.Description = Description;
 	Element.Points.Reserve(3);
 	Element.Points.Add(Center);
 	Element.Points.Add(UpAxis);
 	Element.Points.Add(FVector(Radius, 0., 0.));
+	Element.Type = bInUseWires ? EVisualLoggerShapeElement::WireCircle : EVisualLoggerShapeElement::Circle;
 	Element.Verbosity = Verbosity;
 	ElementsToDraw.Add(Element);
 }
 
-// Deprecated : 
-void FVisualLogEntry::AddElement(const FBox& Box, const FMatrix& Matrix, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness, bool bInUseWires)
-{
-	AddBox(Box, Matrix, CategoryName, Verbosity, Color, Description, Thickness, bInUseWires);
-}
 void FVisualLogEntry::AddBox(const FBox& Box, const FMatrix& Matrix, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness, bool bInUseWires)
 {
 	FVisualLogShapeElement Element(Description, Color, Thickness, CategoryName);
@@ -309,11 +236,6 @@ void FVisualLogEntry::AddBoxes(const TArray<FBox>& Boxes, const FName& CategoryN
 	Element.Verbosity = Verbosity;
 }
 
-// Deprecated : 
-void FVisualLogEntry::AddElement(const FVector& Origin, const FVector& Direction, float Length, float AngleWidth, float AngleHeight, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness, bool bInUseWires)
-{
-	AddCone(Origin, Direction, Length, AngleWidth, AngleHeight, CategoryName, Verbosity, Color, Description, Thickness, bInUseWires);
-}
 void FVisualLogEntry::AddCone(const FVector& Origin, const FVector& Direction, float Length, float AngleWidth, float AngleHeight, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness, bool bInUseWires)
 {
 	FVisualLogShapeElement Element(Description, Color, Thickness, CategoryName);
@@ -326,11 +248,6 @@ void FVisualLogEntry::AddCone(const FVector& Origin, const FVector& Direction, f
 	ElementsToDraw.Add(Element);
 }
 
-// Deprecated : 
-void FVisualLogEntry::AddElement(const FVector& Start, const FVector& End, float Radius, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness, bool bInUseWires)
-{
-	AddCylinder(Start, End, Radius, CategoryName, Verbosity, Color, Description, Thickness, bInUseWires);
-}
 void FVisualLogEntry::AddCylinder(const FVector& Start, const FVector& End, float Radius, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness, bool bInUseWires)
 {
 	FVisualLogShapeElement Element(Description, Color, Thickness, CategoryName);
@@ -343,11 +260,6 @@ void FVisualLogEntry::AddCylinder(const FVector& Start, const FVector& End, floa
 	ElementsToDraw.Add(Element);
 }
 
-// Deprecated : 
-void FVisualLogEntry::AddElement(const FVector& Base, float HalfHeight, float Radius, const FQuat& Rotation, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, bool bInUseWires)
-{
-	AddCapsule(Base, HalfHeight, Radius, Rotation, CategoryName, Verbosity, Color, Description, bInUseWires);
-}
 void FVisualLogEntry::AddCapsule(const FVector& Base, float HalfHeight, float Radius, const FQuat & Rotation, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, bool bInUseWires)
 {
 	FVisualLogShapeElement Element(Description, Color, 0, CategoryName);
@@ -360,11 +272,6 @@ void FVisualLogEntry::AddCapsule(const FVector& Base, float HalfHeight, float Ra
 	ElementsToDraw.Add(Element);
 }
 
-// Deprecated : 
-void FVisualLogEntry::AddElement(const TArray<FVector>& ConvexPoints, FVector::FReal MinZ, FVector::FReal MaxZ, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description)
-{
-	AddPulledConvex(ConvexPoints, MinZ, MaxZ, CategoryName, Verbosity, Color, Description);
-}
 void FVisualLogEntry::AddPulledConvex(const TArray<FVector>& ConvexPoints, FVector::FReal MinZ, FVector::FReal MaxZ, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description)
 {
 	FVisualLogShapeElement Element(Description, Color, 0, CategoryName);
@@ -376,11 +283,6 @@ void FVisualLogEntry::AddPulledConvex(const TArray<FVector>& ConvexPoints, FVect
 	ElementsToDraw.Add(Element);
 }
 
-// Deprecated : 
-void FVisualLogEntry::AddElement(const TArray<FVector>& Vertices, const TArray<int32>& Indices, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description)
-{
-	AddMesh(Vertices, Indices, CategoryName, Verbosity, Color, Description);
-}
 void FVisualLogEntry::AddMesh(const TArray<FVector>& Vertices, const TArray<int32>& Indices, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description)
 {
 	FVisualLogShapeElement Element(Description, Color, 0, CategoryName);
@@ -423,6 +325,19 @@ void FVisualLogEntry::AddHistogramData(const FVector2D& DataSample, const FName&
 	HistogramSamples.Add(Sample);
 }
 
+void FVisualLogEntry::AddCoordinateSystem(const FVector& AxisLoc, const FRotator& AxisRot, const float Scale, const FName& CategoryName, ELogVerbosity::Type Verbosity, const FColor& Color, const FString& Description, uint16 Thickness)
+{
+	FVisualLogShapeElement Element(Description, Color, Thickness, CategoryName);
+	Element.Type = EVisualLoggerShapeElement::CoordinateSystem;
+	Element.Verbosity = Verbosity;
+	Element.Points.Reserve(3);
+	Element.Points.Add(AxisLoc);
+	Element.Points.Add(AxisRot.Vector());
+	Element.Points.Add(FVector(Scale, 0., 0.));
+
+	ElementsToDraw.Add(Element);
+}
+
 FVisualLogDataBlock& FVisualLogEntry::AddDataBlock(const FString& TagName, const TArray<uint8>& BlobDataArray, const FName& CategoryName, ELogVerbosity::Type Verbosity)
 {
 	FVisualLogDataBlock DataBlock;
@@ -437,6 +352,10 @@ FVisualLogDataBlock& FVisualLogEntry::AddDataBlock(const FString& TagName, const
 
 FArchive& operator<<(FArchive& Ar, FVisualLogDataBlock& Data)
 {
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Make sure to add proper versioning for any modifications
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
 	FVisualLoggerHelpers::Serialize(Ar, Data.TagName);
 	FVisualLoggerHelpers::Serialize(Ar, Data.Category);
 	Ar << Data.Verbosity;
@@ -448,6 +367,10 @@ FArchive& operator<<(FArchive& Ar, FVisualLogDataBlock& Data)
 
 FArchive& operator<<(FArchive& Ar, FVisualLogHistogramSample& Sample)
 {
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Make sure to add proper versioning for any modifications
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
 	FVisualLoggerHelpers::Serialize(Ar, Sample.Category);
 	FVisualLoggerHelpers::Serialize(Ar, Sample.GraphName);
 	FVisualLoggerHelpers::Serialize(Ar, Sample.DataName);
@@ -471,6 +394,10 @@ FArchive& operator<<(FArchive& Ar, FVisualLogHistogramSample& Sample)
 
 FArchive& operator<<(FArchive& Ar, EVisualLoggerShapeElement& Shape)
 {
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Make sure to add proper versioning for any modifications
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
 	uint8 ShapeAsInt = (uint8)Shape;
 	Ar << ShapeAsInt;
 
@@ -484,6 +411,10 @@ FArchive& operator<<(FArchive& Ar, EVisualLoggerShapeElement& Shape)
 
 FArchive& operator<<(FArchive& Ar, FVisualLogShapeElement& Element)
 {
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Make sure to add proper versioning for any modifications
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
 	FVisualLoggerHelpers::Serialize(Ar, Element.Category);
 	Ar << Element.Description;
 	Ar << Element.Verbosity;
@@ -523,13 +454,17 @@ FArchive& operator<<(FArchive& Ar, FVisualLogShapeElement& Element)
 	Ar << Element.UniqueId;
 	Ar << Element.Type;
 	Ar << Element.Color;
-	Ar << Element.Thicknes;
+	Ar << Element.Thickness;
 
 	return Ar;
 }
 
 FArchive& operator<<(FArchive& Ar, FVisualLogEvent& Event)
 {
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Make sure to add proper versioning for any modifications
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
 	Ar << Event.Name;
 	Ar << Event.UserFriendlyDesc;
 	Ar << Event.Verbosity;
@@ -565,19 +500,34 @@ FArchive& operator<<(FArchive& Ar, FVisualLogEvent& Event)
 
 FArchive& operator<<(FArchive& Ar, FVisualLogLine& LogLine)
 {
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Make sure to add proper versioning for any modifications
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
+	const int32 VLogsStreamObjectVer = Ar.CustomVer(FUE5MainStreamObjectVersion::GUID);
+
 	FVisualLoggerHelpers::Serialize(Ar, LogLine.Category);
 	FVisualLoggerHelpers::Serialize(Ar, LogLine.TagName);
 	Ar << LogLine.Verbosity;
 	Ar << LogLine.UniqueId;
 	Ar << LogLine.UserData;
-	Ar << LogLine.Color;
-	Ar << LogLine.bMonospace;
+
+	if (VLogsStreamObjectVer > FUE5MainStreamObjectVersion::VisualLoggerAddedSeparateWorldTime)
+	{
+		Ar << LogLine.Color;
+		Ar << LogLine.bMonospace;
+	}
+
 	Ar << LogLine.Line;
 	return Ar;
 }
 
 FArchive& operator<<(FArchive& Ar, FVisualLogStatusCategory& Status)
 {
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Make sure to add proper versioning for any modifications
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
 	Ar << Status.Category;
 	Ar << Status.Data;
 
@@ -608,6 +558,10 @@ FArchive& operator<<(FArchive& Ar, FVisualLogStatusCategory& Status)
 
 FArchive& operator<<(FArchive& Ar, FVisualLogEntry& LogEntry)
 {
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Make sure to add proper versioning for any modifications
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
 	const int32 VLogsOldVer = Ar.CustomVer(EVisualLoggerVersion::GUID);
 	const int32 VLogsStreamObjectVer = Ar.CustomVer(FUE5MainStreamObjectVersion::GUID);
 
@@ -662,13 +616,31 @@ FArchive& operator<<(FArchive& Ar, FVisualLogEntry& LogEntry)
 
 FArchive& operator<<(FArchive& Ar, FVisualLogDevice::FVisualLogEntryItem& FrameCacheItem)
 {
-	FVisualLoggerHelpers::Serialize(Ar, FrameCacheItem.OwnerName);
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Make sure to add proper versioning for any modifications
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
 	const int32 VLogsVer = Ar.CustomVer(EVisualLoggerVersion::GUID);
+	const int32 FortniteMainLogsVer = Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID);
+
+	FVisualLoggerHelpers::Serialize(Ar, FrameCacheItem.OwnerName);
+	if (FortniteMainLogsVer >= FFortniteMainBranchObjectVersion::VisualLoggerSupportDisplayName)
+	{
+		FVisualLoggerHelpers::Serialize(Ar, FrameCacheItem.OwnerDisplayName);
+	}
+	else if(Ar.IsLoading())
+	{
+		// Fallback to owner name for serialized data where there was no owner display name : 
+		FrameCacheItem.OwnerDisplayName = FrameCacheItem.OwnerName;
+	}
+
 	if (VLogsVer >= EVisualLoggerVersion::AddedOwnerClassName)
 	{
 		FVisualLoggerHelpers::Serialize(Ar, FrameCacheItem.OwnerClassName);
 	}
+
 	Ar << FrameCacheItem.Entry;
+
 	return Ar;
 }
 
@@ -703,8 +675,14 @@ FArchive& FVisualLoggerHelpers::Serialize(FArchive& Ar, FName& Name)
 
 FArchive& FVisualLoggerHelpers::Serialize(FArchive& Ar, TArray<FVisualLogDevice::FVisualLogEntryItem>& RecordedLogs)
 {
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+	// Be aware that this serialization is not managing custom versions like packages
+	// so we need to handle newly added custom versions below (i.e., SetCustomVersion)
+	//!!!!!!!!!!!!!!!! Warning !!!!!!!!!!!!!!!
+
 	Ar.UsingCustomVersion(EVisualLoggerVersion::GUID);
 	Ar.UsingCustomVersion(FUE5MainStreamObjectVersion::GUID);
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
 
 	if (Ar.IsLoading())
 	{
@@ -726,7 +704,9 @@ FArchive& FVisualLoggerHelpers::Serialize(FArchive& Ar, TArray<FVisualLogDevice:
 			}
 			else
 			{
+				// We need to add the newly introduced custom versions when loading older archives
 				Ar.SetCustomVersion(FUE5MainStreamObjectVersion::GUID, FUE5MainStreamObjectVersion::BeforeCustomVersionWasAdded, TEXT("VisualLogger"));
+				Ar.SetCustomVersion(FFortniteMainBranchObjectVersion::GUID, FFortniteMainBranchObjectVersion::BeforeCustomVersionWasAdded, TEXT("VisualLogger"));
 
 				if (FrameTag == VISUAL_LOGGER_MAGIC_NUMBER_OLD_CUSTOM_VERSION)
 				{

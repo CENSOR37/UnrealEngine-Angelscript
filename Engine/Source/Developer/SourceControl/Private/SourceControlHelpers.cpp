@@ -238,6 +238,55 @@ bool ConvertFilesToQualifiedPaths(const TArray<FString>& InFiles, TArray<FString
 	return true;
 }
 
+void RunQueryFileStates(TConstArrayView<FString> InFiles, EConcurrency::Type InConcurrencyType, bool bSilent, TFunction<void(FSourceControlState)> FileStateCallback)
+{
+	// Ensure source control system is up and running
+	ISourceControlProvider* Provider = SourceControlHelpersInternal::VerifySourceControl(bSilent);
+	if (!Provider)
+	{
+		return;
+	}
+
+	TArray<FString> SCFilesToUpdate;
+	for (const FString& File : InFiles)
+	{
+		// Determine file type and ensure it is in form source control wants
+		FString SCFile = SourceControlHelpersInternal::ConvertFileToQualifiedPath(File, bSilent);
+
+		if (SCFile.IsEmpty())
+		{
+			// Improper or invalid SCC state
+			FFormatNamedArguments Arguments;
+			Arguments.Add(TEXT("InFile"), FText::FromString(File));
+			SourceControlHelpersInternal::LogError(FText::Format(LOCTEXT("CouldNotResolveFilepath", "Could not resolve file path for '{InFile}'."), Arguments), bSilent);
+			continue;
+		}
+		SCFilesToUpdate.Emplace(MoveTemp(SCFile));
+	}
+
+	// Make sure we update the modified state of the files (Perforce requires this
+	// since can be a more expensive test).
+	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
+	UpdateStatusOperation->SetUpdateModifiedState(true);
+
+	ISourceControlModule::Get().GetProvider().Execute(
+		UpdateStatusOperation,
+		SCFilesToUpdate,
+		InConcurrencyType,
+		FSourceControlOperationComplete::CreateLambda([FileStateCallback, Provider, SCFilesToUpdate, bSilent](const FSourceControlOperationRef& InOperation, ECommandResult::Type InResult)
+			{
+				TArray<FSourceControlStateRef> SCStates;
+				Provider->GetState(SCFilesToUpdate, SCStates, EStateCacheUsage::Use);
+
+				for (const FSourceControlStatePtr SCState : SCStates)
+				{
+					FSourceControlState State;
+					State.SetFromStatus(SCState);
+					FileStateCallback(State);
+				}
+			}));
+}
+
 }  // namespace SourceControlHelpersInternal
 
 
@@ -918,6 +967,8 @@ bool USourceControlHelpers::ApplyOperationAndReloadPackages(const TArray<FString
 	TArray<FString> PackageFilenames;
 	TArray<FString> FilteredPackages;
 	TArray<FString> NotFoundPackages;
+	TArray<UPackage*> UnlinkPackages;
+
 	/** 
 	 * This is necessary to cover an edge case where the user reverts a deleted Level file.
 	 * In that case PackageFilename_Internal() will not be able to resolve to the correct extension
@@ -926,16 +977,6 @@ bool USourceControlHelpers::ApplyOperationAndReloadPackages(const TArray<FString
 	TMap<FString, FString> MapPackageNamesToFilenames;
 
 	bool bSuccess = false;
-
-	auto DetachLinker = [](UPackage* Package)
-	{
-		if (!Package->IsFullyLoaded())
-		{
-			FlushAsyncLoading();
-			Package->FullyLoad();
-		}
-		ResetLoaders(Package);
-	};
 
 	// Normalize packagenames and filenames
 	for (const FString& Filename : InFilenames)
@@ -961,7 +1002,7 @@ bool USourceControlHelpers::ApplyOperationAndReloadPackages(const TArray<FString
 	// If bReloadWorld=false, remove packages if they are loaded external packages or world
 	// If bReloadWorld=true, include world packages to reload
 	TSet<UPackage*> UniqueLoadedPackages;
-	PackageNames.RemoveAll([&FilteredPackages, &UniqueLoadedPackages, &NotFoundPackages, bReloadWorld, &DetachLinker](const FString& PackageName) -> bool
+	PackageNames.RemoveAll([&FilteredPackages, &UniqueLoadedPackages, &NotFoundPackages, &UnlinkPackages, bReloadWorld](const FString& PackageName) -> bool
 	{
 		UPackage* Package = FindPackage(NULL, *PackageName);
 		
@@ -984,7 +1025,7 @@ bool USourceControlHelpers::ApplyOperationAndReloadPackages(const TArray<FString
 					if (bReloadWorld || !bIsAssetPartOfWorld)
 					{
 						// detach linker on the object
-						DetachLinker(Package);
+						UnlinkPackages.Emplace(Package);
 
 						// track its world for reloading - not the object package itself
 						if (bIsAssetPartOfWorld)
@@ -1084,10 +1125,27 @@ bool USourceControlHelpers::ApplyOperationAndReloadPackages(const TArray<FString
 
 	// Prepare the packages to be reverted...
 	TArray<UPackage*> LoadedPackages = UniqueLoadedPackages.Array();
-	for (UPackage* Package : LoadedPackages)
+
+	// Make sure they are unlinked...
+	UnlinkPackages.Append(LoadedPackages);
+	if (UnlinkPackages.Num() > 0)
 	{
-		// Detach the linkers of any loaded packages so that SCC can overwrite the files...
-		DetachLinker(Package);
+		TArray<UObject*> LoadedObjects;
+		TArray<int32> PendingPackageRequestIds;
+		LoadedObjects.Reserve(UnlinkPackages.Num());
+		PendingPackageRequestIds.Reserve(UnlinkPackages.Num());
+		for (UPackage* Package : UnlinkPackages)
+		{
+			LoadedObjects.Emplace(Package);
+
+			if (!Package->IsFullyLoaded())
+			{
+				PendingPackageRequestIds.Emplace(LoadPackageAsync(Package->GetName()));
+			}
+		}
+
+		FlushAsyncLoading(PendingPackageRequestIds);
+		ResetLoaders(LoadedObjects);
 	}
 
 	for (int32 PackageIndex = 0; PackageIndex < PackageNames.Num(); PackageIndex++)
@@ -1323,14 +1381,37 @@ bool USourceControlHelpers::RevertAndReloadPackages(const TArray<FString>& InPac
 {
 	auto RevertOperation = [bRevertAll](const TArray<FString>& InPackagesToRevert) -> bool
 	{
-		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-
-		auto OperationCompleteCallback = FSourceControlOperationComplete::CreateLambda([](const FSourceControlOperationRef& Operation, ECommandResult::Type InResult)
+		auto OperationCompleteCallback = FSourceControlOperationComplete::CreateLambda([InPackagesToRevert](const FSourceControlOperationRef& Operation, ECommandResult::Type InResult)
 		{
 			if (Operation->GetName() == TEXT("Revert"))
 			{
 				TSharedRef<FRevert> RevertOperation = StaticCastSharedRef<FRevert>(Operation);
 				ISourceControlModule::Get().GetOnFilesDeleted().Broadcast(RevertOperation->GetDeletedFiles());
+
+				// The revert may have caused added files to return to an uncontrolled state when not deleting newly added files
+				// Handle that here, and return any newly uncontrolled files to the default uncontrolled changelist so they're not left in limbo
+				if (GEditor && !RevertOperation->ShouldDeleteNewFiles())
+				{
+					TArray<FSourceControlStateRef> SCStates;
+					if (ISourceControlModule::Get().GetProvider().GetState(InPackagesToRevert, SCStates, EStateCacheUsage::ForceUpdate) == ECommandResult::Succeeded)
+					{
+						TArray<FString> NewlyUncontrolledFiles;
+						for (const FSourceControlStateRef& SCState : SCStates)
+						{
+							if (!SCState->IsSourceControlled())
+							{
+								NewlyUncontrolledFiles.Add(SCState->GetFilename());
+							}
+						}
+
+						if (NewlyUncontrolledFiles.Num() > 0)
+						{
+							FScopedDisableSourceControl DisableSourceControl;
+							GEditor->AddDeferredMarkForAddFiles(NewlyUncontrolledFiles);
+							GEditor->RunDeferredMarkForAddFiles();
+						}
+					}
+				}
 			}
 		});
 
@@ -1341,7 +1422,7 @@ bool USourceControlHelpers::RevertAndReloadPackages(const TArray<FString>& InPac
 			RevertOperation->SetRevertAll(true);
 		}
 
-		return SourceControlProvider.Execute(RevertOperation, InPackagesToRevert, EConcurrency::Synchronous, OperationCompleteCallback) == ECommandResult::Succeeded;
+		return ISourceControlModule::Get().GetProvider().Execute(RevertOperation, InPackagesToRevert, EConcurrency::Synchronous, OperationCompleteCallback) == ECommandResult::Succeeded;
 	};
 
 	return ApplyOperationAndReloadPackages(InPackagesToRevert,RevertOperation, bReloadWorld);
@@ -1555,146 +1636,44 @@ bool USourceControlHelpers::CopyFile(const FString& InSourcePath, const FString&
 	return Result == ECommandResult::Succeeded;
 }
 
+TArray<FSourceControlState> USourceControlHelpers::QueryFileStates(const TArray<FString> InFiles, bool bSilent)
+{
+	TArray<FSourceControlState> States;
+
+	SourceControlHelpersInternal::RunQueryFileStates(InFiles, EConcurrency::Synchronous, bSilent, 
+		[&States](FSourceControlState FileStateOut)
+		{
+			States.Emplace(MoveTemp(FileStateOut));
+		});
+
+	return States;
+}
+
 FSourceControlState USourceControlHelpers::QueryFileState(const FString& InFile, bool bSilent)
 {
 	FSourceControlState State;
-
-	State.bIsValid = false;
-
-	// Determine file type and ensure it is in form source control wants
-	FString SCFile = SourceControlHelpersInternal::ConvertFileToQualifiedPath(InFile, bSilent);
-
-	if (SCFile.IsEmpty())
-	{
-		State.Filename = InFile;
-		return State;
-	}
-
-	State.Filename = SCFile;
-
-	// Ensure source control system is up and running
-	ISourceControlProvider* Provider = SourceControlHelpersInternal::VerifySourceControl(bSilent);
-
-	if (!Provider)
-	{
-		return State;
-	}
-
-	// Make sure we update the modified state of the files (Perforce requires this
-	// since can be a more expensive test).
-	TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
-	UpdateStatusOperation->SetUpdateModifiedState(true);
-	Provider->Execute(UpdateStatusOperation, SCFile);
-
-	FSourceControlStatePtr SCState = Provider->GetState(SCFile, EStateCacheUsage::Use);
-
-	if (!SCState.IsValid())
-	{
-		// Improper or invalid SCC state
-		FFormatNamedArguments Arguments;
-		Arguments.Add(TEXT("InFile"), FText::FromString(InFile));
-		Arguments.Add(TEXT("SCFile"), FText::FromString(SCFile));
-		SourceControlHelpersInternal::LogError(FText::Format(LOCTEXT("CouldNotDetermineState", "Could not determine revision control state of file '{InFile}' ({SCFile})."), Arguments), bSilent);
-
-		return State;
-	}
-
-	// Return FSourceControlState rather than a ISourceControlState directly so that
-	// scripting systems can access it.
-
-	State.bIsValid = true;
-
-	// Copy over state info
-	// - make these assignments a method of FSourceControlState if anything else sets a state
-	State.bIsUnknown			= SCState->IsUnknown();
-	State.bIsSourceControlled	= SCState->IsSourceControlled();
-	State.bCanCheckIn			= SCState->CanCheckIn();
-	State.bCanCheckOut			= SCState->CanCheckout();
-	State.bIsCheckedOut			= SCState->IsCheckedOut();
-	State.bIsCurrent			= SCState->IsCurrent();
-	State.bIsAdded				= SCState->IsAdded();
-	State.bIsDeleted			= SCState->IsDeleted();
-	State.bIsIgnored			= SCState->IsIgnored();
-	State.bCanEdit				= SCState->CanEdit();
-	State.bCanDelete			= SCState->CanDelete();
-	State.bCanAdd				= SCState->CanAdd();
-	State.bIsConflicted			= SCState->IsConflicted();
-	State.bCanRevert			= SCState->CanRevert();
-	State.bIsModified			= SCState->IsModified();
-	State.bIsCheckedOutOther	= SCState->IsCheckedOutOther();
-
-	if (State.bIsCheckedOutOther)
-	{
-		SCState->IsCheckedOutOther(&State.CheckedOutOther);
-	}
+	State.Filename = InFile;
+	SourceControlHelpersInternal::RunQueryFileStates(TArray<FString> {InFile}, EConcurrency::Synchronous, bSilent,
+		[&State](FSourceControlState FileStateOut)
+		{
+			State = MoveTemp(FileStateOut);
+		});
 
 	return State;
 }
 
+void USourceControlHelpers::AsyncQueryFileStates(FQueryFileStateDelegate FileStateCallback, TArray<FString> InFiles, bool bSilent)
+{
+	SourceControlHelpersInternal::RunQueryFileStates(InFiles, EConcurrency::Asynchronous, bSilent,
+		[FileStateCallback](FSourceControlState InState)
+		{
+			FileStateCallback.ExecuteIfBound(InState);
+		});
+}
+
 void USourceControlHelpers::AsyncQueryFileState(FQueryFileStateDelegate FileStateCallback, const FString& InFile, bool bSilent)
 {
-	// Determine file type and ensure it is in form source control wants
-	FString SCFile = SourceControlHelpersInternal::ConvertFileToQualifiedPath(InFile, bSilent);
-
-	if (SCFile.IsEmpty())
-	{
-		return;
-	}
-
-	if (ISourceControlProvider* Provider = SourceControlHelpersInternal::VerifySourceControl(bSilent))
-	{
-		// Make sure we update the modified state of the files (Perforce requires this
-		// since can be a more expensive test).
-		TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> UpdateStatusOperation = ISourceControlOperation::Create<FUpdateStatus>();
-		UpdateStatusOperation->SetUpdateModifiedState(true);
-
-		ISourceControlModule::Get().GetProvider().Execute(UpdateStatusOperation, SCFile, EConcurrency::Asynchronous,
-			FSourceControlOperationComplete::CreateLambda([FileStateCallback, Provider, SCFile, InFile, bSilent](const FSourceControlOperationRef& InOperation, ECommandResult::Type InResult)
-		{
-			FSourceControlState State;
-			const FSourceControlStatePtr SCState = Provider->GetState(SCFile, EStateCacheUsage::Use);
-
-			if (!SCState.IsValid())
-			{
-				// Improper or invalid SCC state
-				FFormatNamedArguments Arguments;
-				Arguments.Add(TEXT("InFile"), FText::FromString(InFile));
-				Arguments.Add(TEXT("SCFile"), FText::FromString(SCFile));
-				SourceControlHelpersInternal::LogError(FText::Format(LOCTEXT("CouldNotDetermineState", "Could not determine revision control state of file '{InFile}' ({SCFile})."), Arguments), bSilent);
-
-				FileStateCallback.ExecuteIfBound(State);
-				return;
-			}
-
-			State.bIsValid = true;
-
-			// Copy over state info
-			// - make these assignments a method of FSourceControlState if anything else sets a state
-			State.bIsUnknown = SCState->IsUnknown();
-			State.bIsSourceControlled = SCState->IsSourceControlled();
-			State.bCanCheckIn = SCState->CanCheckIn();
-			State.bCanCheckOut = SCState->CanCheckout();
-			State.bIsCheckedOut = SCState->IsCheckedOut();
-			State.bIsCurrent = SCState->IsCurrent();
-			State.bIsAdded = SCState->IsAdded();
-			State.bIsDeleted = SCState->IsDeleted();
-			State.bIsIgnored = SCState->IsIgnored();
-			State.bCanEdit = SCState->CanEdit();
-			State.bCanDelete = SCState->CanDelete();
-			State.bCanAdd = SCState->CanAdd();
-			State.bIsConflicted = SCState->IsConflicted();
-			State.bCanRevert = SCState->CanRevert();
-			State.bIsModified = SCState->IsModified();
-			State.bIsCheckedOutOther = SCState->IsCheckedOutOther();
-
-			if (State.bIsCheckedOutOther)
-			{
-				SCState->IsCheckedOutOther(&State.CheckedOutOther);
-			}
-
-			FileStateCallback.ExecuteIfBound(State);
-		}));
-	}
+	AsyncQueryFileStates(FileStateCallback, TArray<FString> {InFile}, bSilent);
 }
 
 bool USourceControlHelpers::GetFilesInDepotAtPath(const FString& Path, TArray<FString>& OutFilesList, bool bIncludeDeleted, bool bSilent, bool bIsFileRegexSearch)
@@ -1806,6 +1785,8 @@ FString USourceControlHelpers::PackageFilename( const UPackage* InPackage )
 TArray<FString> USourceControlHelpers::PackageFilenames( const TArray<UPackage*>& InPackages )
 {
 	TArray<FString> OutNames;
+	OutNames.Reserve(InPackages.Num());
+
 	for (int32 PackageIndex = 0; PackageIndex < InPackages.Num(); PackageIndex++)
 	{
 		OutNames.Add(FPaths::ConvertRelativePathToFull(PackageFilename(InPackages[PackageIndex])));
@@ -1818,6 +1799,8 @@ TArray<FString> USourceControlHelpers::PackageFilenames( const TArray<UPackage*>
 TArray<FString> USourceControlHelpers::PackageFilenames( const TArray<FString>& InPackageNames )
 {
 	TArray<FString> OutNames;
+	OutNames.Reserve(InPackageNames.Num());
+
 	for (int32 PackageIndex = 0; PackageIndex < InPackageNames.Num(); PackageIndex++)
 	{
 		OutNames.Add(FPaths::ConvertRelativePathToFull(PackageFilename_Internal(InPackageNames[PackageIndex])));
@@ -1830,6 +1813,7 @@ TArray<FString> USourceControlHelpers::PackageFilenames( const TArray<FString>& 
 TArray<FString> USourceControlHelpers::AbsoluteFilenames( const TArray<FString>& InFileNames )
 {
 	TArray<FString> AbsoluteFiles;
+	AbsoluteFiles.Reserve(InFileNames.Num());
 
 	for (const FString& FileName : InFileNames)
 	{
@@ -2012,9 +1996,12 @@ namespace
 			FSourceControlStatePtr SourceControlState = SourceControlProvider.GetState(SourceFilename, StateCacheUsage);
 			if (SourceControlState.IsValid() && SourceControlState->IsSourceControlled())
 			{
+				FString DestinationPath = USourceControlHelpers::PackageFilename(DestPackage);
+				FSourceControlStatePtr DestinationState = SourceControlProvider.GetState(DestinationPath, StateCacheUsage);
 				TSharedRef<FCopy, ESPMode::ThreadSafe> CopyOperation = ISourceControlOperation::Create<FCopy>();
-				CopyOperation->SetDestination(USourceControlHelpers::PackageFilename(DestPackage));
+				CopyOperation->SetDestination(DestinationPath);
 				CopyOperation->CopyMethod = CopyMethod;
+				CopyOperation->ResolveMethod = (DestinationState.IsValid() && !DestinationState->CanRevert() && !IFileManager::Get().FileExists(*DestinationPath)) ? FCopy::EResolveMethod::AcceptSource : FCopy::EResolveMethod::AcceptTarget;
 
 				return (SourceControlProvider.Execute(CopyOperation, SourceFilename) == ECommandResult::Succeeded);
 			}

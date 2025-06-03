@@ -328,6 +328,11 @@ namespace Metasound
 		}
 
 	} // namespace SourcePrivate
+
+	FGeneratorInstanceInfo::FGeneratorInstanceInfo(uint64 InAudioComponentID, uint64 InInstanceID, TWeakPtr<FMetasoundGenerator> InGenerator) :
+	AudioComponentID(InAudioComponentID), InstanceID(InInstanceID), Generator(InGenerator)
+	{
+	}
 } // namespace Metasound
 
 FAutoConsoleVariableRef CVarMetaSoundEnableExperimentalRUntimePresetGraphInflation(
@@ -410,6 +415,12 @@ UMetaSoundSource::UMetaSoundSource(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 	, FMetasoundAssetBase()
 {
+	// Default Root Graph uses static ID to distinguish between a default constructed document
+	// (invalid ID) and CDO.  A MetaSoundSource asset should only be constructed using the Document
+	// Builder API to avoid ID collisions, but underlying UObjects must always be deterministically
+	// generated using NewObject for serialization (and for CDOs).
+	RootMetasoundDocument.RootGraph.ID = FGuid(0x4D657461, 0x536F756E, 0x64536F75, 0x72636500);
+
 	bProcedural = true;
 	bRequiresStopFade = true;
 	NumChannels = 1;
@@ -446,7 +457,7 @@ void UMetaSoundSource::PreDuplicate(FObjectDuplicationParameters& DupParams)
 void UMetaSoundSource::PostDuplicate(EDuplicateMode::Type InDuplicateMode)
 {
 	Super::PostDuplicate(InDuplicateMode);
-	Metasound::Engine::FAssetHelper::PostDuplicate(this, InDuplicateMode, AssetClassID);
+	Metasound::Engine::FAssetHelper::PostDuplicate(this, InDuplicateMode);
 }
 
 void UMetaSoundSource::PostEditChangeProperty(FPropertyChangedEvent& InEvent)
@@ -525,7 +536,7 @@ void UMetaSoundSource::PostEditChangeOutputFormat()
 		{
 			EditorGraph->RegisterGraphWithFrontend();
 		}
-		MarkMetasoundDocumentDirty();
+		MarkPackageDirty();
 	}
 }
 
@@ -691,9 +702,9 @@ void UMetaSoundSource::SerializeCookedQualitySettings(const FName PlatformName, 
 }
 
 #if WITH_EDITOR
-void UMetaSoundSource::SetReferencedAssetClasses(TSet<Metasound::Frontend::IMetaSoundAssetManager::FAssetInfo>&& InAssetClasses)
+void UMetaSoundSource::SetReferencedAssets(TSet<Metasound::Frontend::IMetaSoundAssetManager::FAssetRef>&& InAssetRefs)
 {
-	Metasound::Engine::FAssetHelper::SetReferencedAssetClasses(*this, MoveTemp(InAssetClasses));
+	Metasound::Engine::FAssetHelper::SetReferencedAssets(*this, MoveTemp(InAssetRefs));
 }
 #endif // WITH_EDITOR
 
@@ -739,12 +750,6 @@ FText UMetaSoundSource::GetDisplayName() const
 {
 	FString TypeName = UMetaSoundSource::StaticClass()->GetName();
 	return FMetasoundAssetBase::GetDisplayName(MoveTemp(TypeName));
-}
-
-
-void UMetaSoundSource::SetRegistryAssetClassInfo(const Metasound::Frontend::FNodeClassInfo& InNodeInfo)
-{
-	Metasound::Engine::FAssetHelper::SetMetaSoundRegistryAssetClassInfo(*this, InNodeInfo);
 }
 #endif // WITH_EDITORONLY_DATA
 
@@ -941,6 +946,12 @@ bool UMetaSoundSource::IsPlayable() const
 	return true;
 }
 
+void UMetaSoundSource::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
+{
+	Super::GetAssetRegistryTags(Context);
+	Metasound::Engine::FAssetHelper::GetAssetRegistryTags(this, Context);
+}
+
 float UMetaSoundSource::GetDuration() const
 {
 	// This is an unfortunate function required by logic in determining what sounds can be potentially
@@ -979,7 +990,7 @@ Metasound::Frontend::FConstDocumentAccessPtr UMetaSoundSource::GetDocumentConstA
 bool UMetaSoundSource::ImplementsParameterInterface(Audio::FParameterInterfacePtr InInterface) const
 {
 	const FMetasoundFrontendVersion Version { InInterface->GetName(), { InInterface->GetVersion().Major, InInterface->GetVersion().Minor } };
-	return GetConstDocumentChecked().Interfaces.Contains(Version);
+	return GetConstDocument().Interfaces.Contains(Version);
 }
 
 ISoundGeneratorPtr UMetaSoundSource::CreateSoundGenerator(const FSoundGeneratorInitParams& InParams, TArray<FAudioParameter>&& InDefaultParameters)
@@ -1052,7 +1063,9 @@ ISoundGeneratorPtr UMetaSoundSource::CreateSoundGenerator(const FSoundGeneratorI
 				MoveTemp(InDefaultParameters),
 				bBuildSynchronous,
 				DataChannel,
-				GraphRenderCost
+				GraphRenderCost,
+				FName(GetClass()->GetName()),
+				GetAssetPathChecked().GetPackageName()
 			},
 			DynamicTransactor->CreateTransformQueue(InSettings, Environment, GraphRenderCost) // Create transaction queue
 		};
@@ -1091,7 +1104,10 @@ ISoundGeneratorPtr UMetaSoundSource::CreateSoundGenerator(const FSoundGeneratorI
 				GetOutputAudioChannelOrder(),
 				MoveTemp(InDefaultParameters),
 				bBuildSynchronous,
-				DataChannel
+				DataChannel,
+				{}, // RelativeRenderCost
+				FName(GetClass()->GetName()),
+				GetAssetPathChecked().GetPackageName()
 			};
 
 			Generator = MakeShared<FMetasoundConstGraphGenerator>(MoveTemp(InitParams));
@@ -1100,7 +1116,8 @@ ISoundGeneratorPtr UMetaSoundSource::CreateSoundGenerator(const FSoundGeneratorI
 
 	if (Generator.IsValid())
 	{
-		TrackGenerator(InParams.AudioComponentId, Generator);
+		FGeneratorInstanceInfo Info = FGeneratorInstanceInfo(InParams.AudioComponentId, InParams.InstanceID, Generator);
+		TrackGenerator(MoveTemp(Info));
 	}
 
 	return ISoundGeneratorPtr(Generator);
@@ -1118,18 +1135,36 @@ bool UMetaSoundSource::GetAllDefaultParameters(TArray<FAudioParameter>& OutParam
 	using namespace Metasound::Frontend;
 	using namespace Metasound::Engine;
 
-	
-	if(!RuntimeInputData.bIsValid.load())
+	if (Metasound::CanEverExecuteGraph())
 	{
-		UE_CLOG(SourcePrivate::HasNotBeenLoggedForThisObject(*this, __LINE__), LogMetaSound, Warning, TEXT("Default parameters will be ommitted. Accessing invalid runtime data on MetaSound %s. Ensure that UMetaSoundSource::InitResources() is executed on the game thread before calling UMetaSoundSource::GetAllDefaultParameters(...)"), *GetOwningAssetName());
-		return false;
-	}
+		// If we are in an executable context, we expect runtime input data to be
+		// cached as default parameters may be requested many times. 
+		if(!RuntimeInputData.bIsValid.load())
+		{
+			UE_CLOG(SourcePrivate::HasNotBeenLoggedForThisObject(*this, __LINE__), LogMetaSound, Warning, TEXT("Default parameters will be ommitted. Accessing invalid runtime data on MetaSound %s. Ensure that UMetaSoundSource::InitResources() is executed on the game thread before calling UMetaSoundSource::GetAllDefaultParameters(...)"), *GetOwningAssetName());
+			return false;
+		}
 
-	for(const TPair<FVertexName, FRuntimeInput>& Pair : RuntimeInputData.InputMap)
-	{
-		OutParameters.Add(Pair.Value.DefaultParameter);
+		for(const TPair<FVertexName, FRuntimeInput>& Pair : RuntimeInputData.InputMap)
+		{
+			OutParameters.Add(Pair.Value.DefaultParameter);
+		}
+		return true;
 	}
-	return true;
+	else
+	{
+		// Non executable contexts do not have cached runtime data and need their 
+		// parameters created each time they are requested. 
+		constexpr bool bCreateUObjectProxies = false;
+		TSortedVertexNameMap<FRuntimeInput> InputMap = CreateRuntimeInputMap(bCreateUObjectProxies);
+
+		for(const TPair<FVertexName, FRuntimeInput>& Pair : InputMap)
+		{
+			OutParameters.Add(Pair.Value.DefaultParameter);
+		}
+
+		return true;
+	}
 }
 
 void UMetaSoundSource::InitParametersInternal(const Metasound::TSortedVertexNameMap<FRuntimeInput>& InInputMap, TArray<FAudioParameter>& ParametersToInit, FName InFeatureName) const
@@ -1269,7 +1304,7 @@ void UMetaSoundSource::InitParametersInternal(const Metasound::TSortedVertexName
 
 bool UMetaSoundSource::IsParameterValid(const FAudioParameter& InParameter) const
 {
-	const TArray<FMetasoundFrontendClassInput>& Inputs = GetConstDocumentChecked().RootGraph.Interface.Inputs;
+	const TArray<FMetasoundFrontendClassInput>& Inputs = GetConstDocument().RootGraph.GetDefaultInterface().Inputs;
 	const FMetasoundFrontendVertex* Vertex = Algo::FindByPredicate(Inputs, [&InParameter] (const FMetasoundFrontendClassInput& Input)
 	{
 		return Input.Name == InParameter.ParamName;
@@ -1337,49 +1372,41 @@ bool UMetaSoundSource::IsParameterValidInternal(const FAudioParameter& InParamet
 		{
 			return RegistryEntry->GetDataTypeInfo().bIsBoolParsable;
 		}
-		break;
 
 		case EAudioParameterType::BooleanArray:
 		{
 			return RegistryEntry->GetDataTypeInfo().bIsBoolArrayParsable;
 		}
-		break;
 
 		case EAudioParameterType::Float:
 		{
 			return RegistryEntry->GetDataTypeInfo().bIsFloatParsable;
 		}
-		break;
 
 		case EAudioParameterType::FloatArray:
 		{
 			return RegistryEntry->GetDataTypeInfo().bIsFloatArrayParsable;
 		}
-		break;
 
 		case EAudioParameterType::Integer:
 		{
 			return RegistryEntry->GetDataTypeInfo().bIsIntParsable;
 		}
-		break;
 
 		case EAudioParameterType::IntegerArray:
 		{
 			return RegistryEntry->GetDataTypeInfo().bIsIntArrayParsable;
 		}
-		break;
 
 		case EAudioParameterType::String:
 		{
 			return RegistryEntry->GetDataTypeInfo().bIsStringParsable;
 		}
-		break;
 
 		case EAudioParameterType::StringArray:
 		{
 			return RegistryEntry->GetDataTypeInfo().bIsStringArrayParsable;
 		}
-		break;
 
 		case EAudioParameterType::NoneArray:
 		{
@@ -1390,7 +1417,6 @@ bool UMetaSoundSource::IsParameterValidInternal(const FAudioParameter& InParamet
 		{
 			return RegistryEntry->GetDataTypeInfo().bIsDefaultParsable;
 		}
-		break;
 
 		default:
 		{
@@ -1542,6 +1568,7 @@ Metasound::FMetasoundEnvironment UMetaSoundSource::CreateEnvironment(const FSoun
 	Environment.SetValue<uint64>(SourceInterface::Environment::TransmitterID, InParams.InstanceID);
 	Environment.SetValue<Audio::FDeviceId>(SourceInterface::Environment::DeviceID, InParams.AudioDeviceID);
 	Environment.SetValue<int32>(SourceInterface::Environment::AudioMixerNumOutputFrames, InParams.AudioMixerNumOutputFrames);
+	Environment.SetValue<float>(SourceInterface::Environment::AudioMixerSampleRate, InParams.SampleRate);
 
 #if WITH_METASOUND_DEBUG_ENVIRONMENT
 	Environment.SetValue<FString>(SourceInterface::Environment::GraphName, GetFullName());
@@ -1580,11 +1607,14 @@ const TArray<Metasound::FVertexName>& UMetaSoundSource::GetOutputAudioChannelOrd
 	}
 }
 
-void UMetaSoundSource::TrackGenerator(uint64 Id, TSharedPtr<Metasound::FMetasoundGenerator> Generator)
+void UMetaSoundSource::TrackGenerator(Metasound::FGeneratorInstanceInfo&& GeneratorInfo)
 {
 	FScopeLock GeneratorMapLock(&GeneratorMapCriticalSection);
-	Generators.Add(Id, Generator);
-	OnGeneratorInstanceCreated.Broadcast(Id, Generator);
+	Generators.Add(MoveTemp(GeneratorInfo));
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	OnGeneratorInstanceCreated.Broadcast(Generators.Last().AudioComponentID, Generators.Last().Generator.Pin());
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	OnGeneratorInstanceInfoCreated.Broadcast(Generators.Last());
 }
 
 void UMetaSoundSource::ForgetGenerator(ISoundGeneratorPtr Generator)
@@ -1592,29 +1622,50 @@ void UMetaSoundSource::ForgetGenerator(ISoundGeneratorPtr Generator)
 	using namespace Metasound;
 	FMetasoundGenerator* AsMetasoundGenerator = static_cast<FMetasoundGenerator*>(Generator.Get());
 	FScopeLock GeneratorMapLock(&GeneratorMapCriticalSection);
-	for (auto It = Generators.begin(); It != Generators.end(); ++It)
+	const uint32 Index = Generators.IndexOfByPredicate([AsMetasoundGenerator](const FGeneratorInstanceInfo& GeneratorInfo)
 	{
-		if ((*It).Value.HasSameObject(AsMetasoundGenerator))
-		{
-			OnGeneratorInstanceDestroyed.Broadcast((*It).Key, StaticCastSharedPtr<Metasound::FMetasoundGenerator>(Generator));
-			Generators.Remove((*It).Key);
-			return;
-		}
+		return GeneratorInfo.Generator.HasSameObject(AsMetasoundGenerator);
+	});
+	if (Index != INDEX_NONE)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		OnGeneratorInstanceDestroyed.Broadcast(Generators[Index].AudioComponentID, Generators[Index].Generator.Pin());
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		OnGeneratorInstanceInfoDestroyed.Broadcast(Generators[Index]);
+		Generators.RemoveAtSwap(Index);
 	}
 }
 
 TWeakPtr<Metasound::FMetasoundGenerator> UMetaSoundSource::GetGeneratorForAudioComponent(uint64 ComponentId) const
 {
 	using namespace Metasound;
+	check(ComponentId != INDEX_NONE)
 	FScopeLock GeneratorMapLock(&GeneratorMapCriticalSection);
-	const TWeakPtr<FMetasoundGenerator>* Result = Generators.Find(ComponentId);
-	if (!Result)
+	const FGeneratorInstanceInfo* GeneratorInfo = Generators.FindByPredicate([ComponentId](const FGeneratorInstanceInfo& Info)
 	{
-		return TWeakPtr<FMetasoundGenerator>(nullptr);
+		return Info.AudioComponentID == ComponentId;
+	});
+	if (GeneratorInfo != nullptr)
+	{
+		return GeneratorInfo->Generator;
 	}
-	return *Result;
+	return TWeakPtr<FMetasoundGenerator>(nullptr);
 }
 
+TWeakPtr<Metasound::FMetasoundGenerator> UMetaSoundSource::GetGeneratorForInstanceID(uint64 InstanceId) const
+{
+	using namespace Metasound;
+	FScopeLock GeneratorMapLock(&GeneratorMapCriticalSection);
+	const FGeneratorInstanceInfo* GeneratorInfo = Generators.FindByPredicate([InstanceId](const FGeneratorInstanceInfo& Info)
+	{
+		return Info.InstanceID == InstanceId;
+	});
+	if (GeneratorInfo != nullptr)
+	{
+		return GeneratorInfo->Generator;
+	}
+	return TWeakPtr<FMetasoundGenerator>(nullptr);
+}
 
 bool UMetaSoundSource::IsDynamic() const
 {
@@ -1771,7 +1822,7 @@ Metasound::TSortedVertexNameMap<UMetaSoundSource::FRuntimeInput> UMetaSoundSourc
 
 	// Cache all inputs which are not private inputs.
 	TSortedVertexNameMap<FRuntimeInput> PublicInputs;
-	for (const FMetasoundFrontendClassInput& Input : Doc.RootGraph.Interface.Inputs)
+	for (const FMetasoundFrontendClassInput& Input : Doc.RootGraph.GetDefaultInterface().Inputs)
 	{
 		if (!PrivateInputs.Contains(Input.Name))
 		{
@@ -1842,6 +1893,7 @@ const UMetaSoundSource& UMetaSoundSource::FindFirstNoninflatableSource(Metasound
 const UMetaSoundSource& UMetaSoundSource::FindFirstNoninflatableSourceInternal(TArray<FGuid>& OutHierarchy, TFunctionRef<void(const UMetaSoundSource&)> OnTraversal) const
 {
 	using namespace Metasound;
+	using namespace Metasound::Frontend;
 
 	const bool bIsDynamic = DynamicTransactor.IsValid();
 	if (!bIsDynamic && ConsoleVariables::bEnableExperimentalRuntimePresetGraphInflation && bIsPresetGraphInflationSupported)
@@ -1855,8 +1907,10 @@ const UMetaSoundSource& UMetaSoundSource::FindFirstNoninflatableSourceInternal(T
 			TObjectPtr<const UMetaSoundSource> BaseMetaSoundSource = Cast<const UMetaSoundSource>(BaseGraph);
 			if (ensure(BaseMetaSoundSource)) // SourcePresets assume they are referencing a UMetaSoundSource
 			{
-				// Preset graph inflation needs to emulate the graph hierarchy for nodes which depend upon accurate graph hierarchies. 
-				OutHierarchy.Add(AssetClassID);
+				// Preset graph inflation needs to emulate the graph hierarchy for nodes which depend upon accurate graph hierarchies.
+				FGuid ClassID;
+				ensureAlways(IMetaSoundAssetManager::GetChecked().TryGetAssetIDFromClassName(RootMetasoundDocument.RootGraph.Metadata.GetClassName(), ClassID));
+				OutHierarchy.Add(ClassID);
 
 				OnTraversal(*this);
 

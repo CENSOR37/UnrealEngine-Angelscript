@@ -302,6 +302,11 @@ void FJsonArchiveOutputFormatter::Serialize(bool& Value)
 	WriteValue(LexToString(Value));
 }
 
+void FJsonArchiveOutputFormatter::Serialize(UTF32CHAR& Value)
+{
+	WriteValue(LexToString(*(uint32*)&Value));
+}
+
 void FJsonArchiveOutputFormatter::Serialize(FString& Value)
 {
 	// Insert a "String:" prefix to prevent incorrect interpretation as another explicit type
@@ -332,6 +337,21 @@ void FJsonArchiveOutputFormatter::Serialize(UObject*& Value)
 		WriteValue(TEXT("null"));
 	}
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void FJsonArchiveOutputFormatter::Serialize(Verse::VCell*& Value)
+{
+	if (Value != nullptr && IsCellAllowed(Value))
+	{
+		FPackageIndex CellIndex = CellIndicesMap->FindChecked(Value);
+		SerializeStringInternal(LexToString(CellIndex));
+	}
+	else
+	{
+		WriteValue(TEXT("null"));
+	}
+}
+#endif
 
 void FJsonArchiveOutputFormatter::Serialize(FText& Value)
 {
@@ -583,5 +603,12 @@ bool FJsonArchiveOutputFormatter::IsObjectAllowed(UObject* InObject) const
 {
 	return ObjectIndicesMap && ObjectIndicesMap->Contains(InObject);
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+bool FJsonArchiveOutputFormatter::IsCellAllowed(Verse::VCell* InCell) const
+{
+	return CellIndicesMap && CellIndicesMap->Contains(InCell);
+}
+#endif
 
 #endif

@@ -44,7 +44,9 @@ static FGuid GetDefaultActorDescGuid(const FWorldPartitionActorDesc* ActorDesc)
 }
 
 FWorldPartitionActorDesc::FWorldPartitionActorDesc()
-	: RuntimeBounds(ForceInit)
+	: ActorTransformRelative(FTransform::Identity)
+	, RuntimeBoundsRelative(ForceInit)
+	, EditorBoundsRelative(ForceInit)
 	, bIsSpatiallyLoaded(false)
 	, bActorIsEditorOnly(false)
 	, bActorIsRuntimeOnly(false)
@@ -54,7 +56,11 @@ FWorldPartitionActorDesc::FWorldPartitionActorDesc()
 	, bIsUsingDataLayerAsset(false)
 	, ActorNativeClass(nullptr)
 	, Container(nullptr)
+	, ActorTransform(FTransform::Identity)
+	, RuntimeBounds(ForceInit)
+	, EditorBounds(ForceInit)
 	, bIsDefaultActorDesc(false)
+	, bHasValidRelativeBounds(false)
 {}
 
 void FWorldPartitionActorDesc::Init(const AActor* InActor)
@@ -88,14 +94,21 @@ void FWorldPartitionActorDesc::Init(const AActor* InActor)
 
 	check(Guid.IsValid());
 
-	ActorTransform = InActor->GetActorTransform();
-
 	RuntimeBounds.Init();
 	EditorBounds.Init();
 	
 	if (!bIsDefaultActorDesc)
 	{
+		ActorTransform = InActor->GetActorTransform();
+		ActorTransformRelative = InActor->GetRootComponent() ? InActor->GetRootComponent()->GetRelativeTransform() : ActorTransform;
+
 		InActor->GetStreamingBounds(RuntimeBounds, EditorBounds);
+		FixupStreamingBounds();
+
+		RuntimeBoundsRelative = FWorldPartitionRelativeBounds(RuntimeBounds).InverseTransformBy(ActorTransform);
+		EditorBoundsRelative = FWorldPartitionRelativeBounds(EditorBounds).InverseTransformBy(ActorTransform);
+
+		bHasValidRelativeBounds = true;
 	}
 
 	RuntimeGrid = InActor->GetRuntimeGrid();
@@ -221,6 +234,8 @@ void FWorldPartitionActorDesc::InitTransientProperties(const FWorldPartitionActo
 
 void FWorldPartitionActorDesc::Init(const FWorldPartitionActorDescInitData& DescData)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(FWorldPartitionActorDesc::Init);
+
 	InitTransientProperties(DescData);
 
 	auto DeprecateClass = [this](FArchive& Archive)
@@ -292,6 +307,8 @@ void FWorldPartitionActorDesc::Init(const FWorldPartitionActorDescInitData& Desc
 	ActorDisplayClassNameString = GetDisplayClassName().ToString();
 
 	Container = nullptr;
+
+	FixupStreamingBounds();
 }
 
 void FWorldPartitionActorDesc::Patch(const FWorldPartitionActorDescInitData& DescData, TArray<uint8>& OutData, FWorldPartitionAssetDataPatcher* InAssetDataPatcher)
@@ -336,9 +353,9 @@ bool FWorldPartitionActorDesc::Equals(const FWorldPartitionActorDesc* Other) con
 		ActorPackage == Other->ActorPackage &&
 		ActorPath == Other->ActorPath &&
 		ActorLabel == Other->ActorLabel &&
-		ActorTransform.Equals(Other->ActorTransform, 0.1f) &&
-		RuntimeBounds.Equals(Other->RuntimeBounds, 0.1f) &&
-		EditorBounds.Equals(Other->EditorBounds, 0.1f) &&
+		ActorTransformRelative.Equals(Other->ActorTransformRelative, 0.1f) &&
+		RuntimeBoundsRelative.Equals(Other->RuntimeBoundsRelative, 0.1f) &&
+		EditorBoundsRelative.Equals(Other->EditorBoundsRelative, 0.1f) &&
 		RuntimeGrid == Other->RuntimeGrid &&
 		bIsSpatiallyLoaded == Other->bIsSpatiallyLoaded &&
 		bActorIsEditorOnly == Other->bActorIsEditorOnly &&
@@ -371,8 +388,8 @@ bool FWorldPartitionActorDesc::ShouldResave(const FWorldPartitionActorDesc* Othe
 		bActorIsEditorOnly != Other->bActorIsEditorOnly ||
 		bActorIsRuntimeOnly != Other->bActorIsRuntimeOnly ||
 		bActorIsMainWorldOnly != Other->bActorIsMainWorldOnly ||
-		RuntimeBounds.IsValid != Other->RuntimeBounds.IsValid||
-		EditorBounds.IsValid != Other->EditorBounds.IsValid||
+		RuntimeBoundsRelative.IsValid() != Other->RuntimeBoundsRelative.IsValid() ||
+		EditorBoundsRelative.IsValid() != Other->EditorBoundsRelative.IsValid() ||
 		HLODLayer != Other->HLODLayer ||
 		ParentActor != Other->ParentActor ||
 		ContentBundleGuid != Other->ContentBundleGuid ||
@@ -386,10 +403,10 @@ bool FWorldPartitionActorDesc::ShouldResave(const FWorldPartitionActorDesc* Othe
 	}
 
 	// Tolerate up to 5% for bounds change
-	if (RuntimeBounds.IsValid)
+	if (RuntimeBoundsRelative.IsValid())
 	{
-		const FBox ThisBounds = GetRuntimeBounds();
-		const FBox OtherBounds = Other->GetRuntimeBounds();
+		const FBox ThisBounds = RuntimeBoundsRelative.ToAABB();
+		const FBox OtherBounds = Other->RuntimeBoundsRelative.ToAABB();
 		const FVector BoundsChangeTolerance = ThisBounds.GetSize() * 0.05f;
 		const FVector MinDiff = FVector(OtherBounds.Min - ThisBounds.Min).GetAbs();
 		const FVector MaxDiff = FVector(OtherBounds.Max - ThisBounds.Max).GetAbs();
@@ -427,6 +444,11 @@ void FWorldPartitionActorDesc::SerializeTo(TArray<uint8>& OutData, FWorldPartiti
 	// Append data
 	OutData = MoveTemp(HeaderData);
 	OutData.Append(PayloadData);
+}
+
+bool FWorldPartitionActorDesc::GetActorIsEditorOnlyLoadedInPIE() const
+{
+	return ActorNativeClass->GetDefaultObject<AActor>()->IsEditorOnlyLoadedInPIE();
 }
 
 TArray<FName> FWorldPartitionActorDesc::GetDataLayers(bool bIncludeExternalDataLayer) const
@@ -487,14 +509,32 @@ FString FWorldPartitionActorDesc::ToString(EToStringMode Mode) const
 		Append(Name, *Value);
 	};
 
-	auto AppendToString = [&AppendFromString]<typename Type>(const TCHAR* Name, const Type& Value)
+	auto AppendToString = [&Append, &AppendFromString]<typename Type>(const TCHAR* Name, const Type& Value)
 	{
+		if constexpr (std::is_same_v<Type, FBox>)
+		{
+			if (!Value.IsValid)
+			{
+				Append(Name, TEXT("IsValid=false"));
+				return;
+			}
+		}
+
+		if constexpr (std::is_same_v<Type, FWorldPartitionRelativeBounds>)
+		{
+			if (!Value.IsValid())
+			{
+				Append(Name, TEXT("IsValid=false"));
+				return;
+			}
+		}
+
 		AppendFromString(Name, Value.ToString());
 	};
 
 	auto AppendFromBool = [&Append, Mode](const TCHAR* Name, bool bValue)
 	{
-		Append(Name, (Mode >= EToStringMode::Compact) ? (bValue ? TEXT("true") : TEXT("false")) : (bValue ? TEXT("1") : TEXT("0")));
+		Append(Name, *LexToString(bValue));
 	};
 
 	if (Mode >= EToStringMode::Compact)
@@ -516,7 +556,9 @@ FString FWorldPartitionActorDesc::ToString(EToStringMode Mode) const
 		AppendToString(TEXT("Label"), GetActorLabel());
 		AppendFromBool(TEXT("SpatiallyLoaded"), bIsSpatiallyLoaded);
 		AppendToString(TEXT("EditorBounds"), EditorBounds);
+		AppendToString(TEXT("EditorBoundsRelative"), EditorBoundsRelative);
 		AppendToString(TEXT("RuntimeBounds"), RuntimeBounds);
+		AppendToString(TEXT("RuntimeBoundsRelative"), RuntimeBoundsRelative);
 		AppendToString(TEXT("RuntimeGrid"), RuntimeGrid);
 		AppendFromBool(TEXT("EditorOnly"), bActorIsEditorOnly);
 		AppendFromBool(TEXT("RuntimeOnly"), bActorIsRuntimeOnly);
@@ -609,7 +651,14 @@ void FWorldPartitionActorDesc::Serialize(FArchive& Ar)
 
 		if (Ar.CustomVer(FFortniteSeasonBranchObjectVersion::GUID) >= FFortniteSeasonBranchObjectVersion::WorldPartitionActorDescActorTransformSerialization)
 		{
-			Ar << ActorTransform;
+			if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::WorldPartitionActorDescSerializeRelativeTransform)
+			{
+				Ar << ActorTransform;
+			}
+			else
+			{
+				Ar << ActorTransformRelative;
+			}
 		}
 	}
 
@@ -646,9 +695,14 @@ void FWorldPartitionActorDesc::Serialize(FArchive& Ar)
 				EditorBounds.Init();
 			}
 		}
-		else
+		else if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::WorldPartitionActorDescSerializeRelativeTransform)
 		{
 			Ar << RuntimeBounds << EditorBounds;
+		}
+		else
+		{
+			Ar << RuntimeBoundsRelative << EditorBoundsRelative;
+			bHasValidRelativeBounds = true;
 		}
 	}
 	else
@@ -656,7 +710,7 @@ void FWorldPartitionActorDesc::Serialize(FArchive& Ar)
 		RuntimeBounds.Init();
 		EditorBounds.Init();
 	}
-	
+
 	if (Ar.CustomVer(FUE5ReleaseStreamObjectVersion::GUID) < FUE5ReleaseStreamObjectVersion::ConvertedActorGridPlacementToSpatiallyLoadedFlag)
 	{
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -713,9 +767,7 @@ void FWorldPartitionActorDesc::Serialize(FArchive& Ar)
 		{ 
 			FName ActorPathName;
 			Ar << ActorPathName;
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			ActorPath = FSoftObjectPath(ActorPathName);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			ActorPath = FSoftObjectPath(ActorPathName.ToString());
 		}
 		else
 		{
@@ -839,6 +891,18 @@ FBox FWorldPartitionActorDesc::GetRuntimeBounds() const
 	return RuntimeBounds;
 }
 
+void FWorldPartitionActorDesc::SetEditorBounds(const FBox& InEditorBounds)
+{
+	EditorBounds = InEditorBounds;
+	EditorBoundsRelative = FWorldPartitionRelativeBounds(EditorBounds).InverseTransformBy(ActorTransform);
+}
+
+void FWorldPartitionActorDesc::SetRuntimeBounds(const FBox& InRuntimeBounds)
+{
+	RuntimeBounds = InRuntimeBounds;
+	RuntimeBoundsRelative = FWorldPartitionRelativeBounds(RuntimeBounds).InverseTransformBy(ActorTransform);
+}
+
 FName FWorldPartitionActorDesc::GetActorName() const
 {
 	return ActorName;
@@ -924,6 +988,68 @@ bool FWorldPartitionActorDesc::IsEditorRelevant(const FWorldPartitionActorDescIn
 bool FWorldPartitionActorDesc::IsRuntimeRelevant(const FWorldPartitionActorDescInstance* InActorDescInstance) const
 {
 	return !IsMainWorldOnly() || InActorDescInstance->GetContainerInstance()->GetContainerID().IsMainContainer();
+}
+
+void FWorldPartitionActorDesc::UpdateActorToWorld()
+{
+	FTransform ParentTransform = FTransform::Identity;
+	if (ParentActor.IsValid())
+	{
+		if (FWorldPartitionActorDesc* ParentActorDesc = Container->GetActorDesc(ParentActor))
+		{
+			ParentTransform = ParentActorDesc->GetActorTransform();
+		}
+		else
+		{
+			// This can happen if the parent actor is set, but its actor descriptor has not been registered yet.
+			// In that case we can skip this update, since we don't have the parent transform. This actor will be updated
+			// during PropagateActorToWorldUpdate, after the parent actor descriptor is registered.
+			return;
+		}
+	}
+
+	if (bHasValidRelativeBounds == false)
+	{
+		ActorTransformRelative = ActorTransform * ParentTransform.Inverse();
+
+		RuntimeBoundsRelative = FWorldPartitionRelativeBounds(RuntimeBounds).InverseTransformBy(ActorTransform);
+		EditorBoundsRelative = FWorldPartitionRelativeBounds(EditorBounds).InverseTransformBy(ActorTransform);
+
+		bHasValidRelativeBounds = true;
+	}
+	else
+	{
+		ActorTransform = ActorTransformRelative * ParentTransform;
+
+		RuntimeBounds = RuntimeBoundsRelative.TransformBy(ActorTransform).ToAABB();
+		EditorBounds = EditorBoundsRelative.TransformBy(ActorTransform).ToAABB();
+	}
+}
+
+void FWorldPartitionActorDesc::FixupStreamingBounds()
+{
+	const bool bRuntimeBoundsContainsNaN = RuntimeBounds.IsValid && RuntimeBounds.ContainsNaN();
+	const bool bEditorBoundsContainsNaN = EditorBounds.IsValid && EditorBounds.ContainsNaN();
+
+	if (bRuntimeBoundsContainsNaN != bEditorBoundsContainsNaN)
+	{
+		if (bRuntimeBoundsContainsNaN)
+		{
+			UE_LOG(LogWorldPartition, Log, TEXT("Invalid runtime bounds for actor descriptor '%s', overwriting with editor bounds."), *ToString(EToStringMode::Compact));
+			RuntimeBounds = EditorBounds;			
+		}
+		else
+		{
+			UE_LOG(LogWorldPartition, Log, TEXT("Invalid editor bounds for actor descriptor '%s', overwriting with runtime bounds."), *ToString(EToStringMode::Compact));
+			EditorBounds = RuntimeBounds;			
+		}
+	}
+	else if (bRuntimeBoundsContainsNaN && bEditorBoundsContainsNaN)
+	{
+		UE_LOG(LogWorldPartition, Log, TEXT("Invalid streaming bounds for actor descriptor '%s'"), *ToString(EToStringMode::Compact));
+		RuntimeBounds.Init();		
+		EditorBounds.Init();
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -43,6 +43,10 @@
 #include "Algo/RemoveIf.h"
 #include "Misc/DataValidation.h"
 #include "DeletedObjectPlaceholder.h"
+#include "Elements/Columns/TypedElementMiscColumns.h"
+#include "Elements/Common/EditorDataStorageFeatures.h"
+#include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
+#include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 
 #define LOCTEXT_NAMESPACE "ErrorChecking"
 
@@ -336,7 +340,7 @@ void AActor::DebugShowComponentHierarchy(  const TCHAR* Info, bool bShowPosition
 		UE_LOG( LogActor, Warning, TEXT("--------------------------------------------------") );
 	}
 	UE_LOG( LogActor, Warning, TEXT("--------------------------------------------------") );
-	UE_LOG( LogActor, Warning, TEXT("Actor [%x] (%s)"), this, *GetFName().ToString() );
+	UE_LOG( LogActor, Warning, TEXT("Actor [%p] (%s)"), this, *GetFName().ToString() );
 	USceneComponent* SceneComp = GetRootComponent();
 	if( SceneComp )
 	{
@@ -372,11 +376,11 @@ void AActor::DebugShowOneComponentHierarchy( USceneComponent* SceneComp, int32& 
 	AActor* OwnerActor = SceneComp->GetOwner();
 	if( OwnerActor )
 	{
-		UE_LOG(LogActor, Warning, TEXT("%sSceneComp [%x] (%s) Owned by %s %s"), *Nest, SceneComp, *SceneComp->GetFName().ToString(), *OwnerActor->GetFName().ToString(), *PosString );
+		UE_LOG(LogActor, Warning, TEXT("%sSceneComp [%p] (%s) Owned by %s %s"), *Nest, SceneComp, *SceneComp->GetFName().ToString(), *OwnerActor->GetFName().ToString(), *PosString );
 	}
 	else
 	{
-		UE_LOG(LogActor, Warning, TEXT("%sSceneComp [%x] (%s) No Owner"), *Nest, SceneComp, *SceneComp->GetFName().ToString() );
+		UE_LOG(LogActor, Warning, TEXT("%sSceneComp [%p] (%s) No Owner"), *Nest, SceneComp, *SceneComp->GetFName().ToString() );
 	}
 	if( SceneComp->GetAttachParent())
 	{
@@ -390,7 +394,7 @@ void AActor::DebugShowOneComponentHierarchy( USceneComponent* SceneComp, int32& 
 		{
 			PosString = "";
 		}
-		UE_LOG(LogActor, Warning, TEXT("%sAttachParent [%x] (%s) %s"), *Nest, SceneComp->GetAttachParent(), *SceneComp->GetAttachParent()->GetFName().ToString(), *PosString );
+		UE_LOG(LogActor, Warning, TEXT("%sAttachParent [%p] (%s) %s"), *Nest, SceneComp->GetAttachParent(), *SceneComp->GetAttachParent()->GetFName().ToString(), *PosString );
 	}
 	else
 	{
@@ -750,7 +754,7 @@ bool AActor::InternalPostEditUndo()
 	}
 
 	// Restore OwnedComponents array
-	if (IsValid(this))
+	if (IsValidChecked(this))
 	{
 		ResetOwnedComponents();
 
@@ -983,6 +987,21 @@ void AActor::SetIsTemporarilyHiddenInEditor( bool bIsHidden )
 	{
 		bHiddenEdTemporary = bIsHidden;
 		MarkComponentsRenderStateDirty();
+
+		// When updating the visibility we need to add the sync tag to the row in TEDS to ensure the visibility is synced in TEDS properly
+		using namespace UE::Editor::DataStorage;
+		ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+		ICompatibilityProvider* StorageCompatibility = GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName);
+
+		if (Storage && StorageCompatibility)
+		{
+			RowHandle ActorRow = StorageCompatibility->FindRowWithCompatibleObject(this);
+
+			if (Storage->IsRowAvailable(ActorRow))
+			{
+				Storage->AddColumn<FTypedElementSyncFromWorldTag>(ActorRow);
+			}
+		}
 	}
 }
 
@@ -1057,6 +1076,23 @@ bool AActor::EditorCanAttachFrom(const AActor* InChild, FText& OutReason) const
 AActor* AActor::GetSceneOutlinerParent() const
 {
 	return GetAttachParentActor();
+}
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+UPackage* AActor::GetSceneOutlinerPackage() const
+{
+	return GetSceneOutlinerItemPackage();
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+UPackage* AActor::GetSceneOutlinerItemPackage() const
+{
+	return GetExternalPackage();
+}
+
+UPackage* AActor::GetSceneOutlinerTopParentPackage() const
+{
+	return GetPackage();
 }
 
 class UHLODLayer* AActor::GetHLODLayer() const
@@ -1248,23 +1284,36 @@ void AActor::SetActorLabel(const FString& NewActorLabelDirty, bool bMarkDirty)
 		//Invalid actor name
 		UE_LOG(LogActor, Warning, TEXT("SetActorLabel failed: %s"), *OutErrorMessage.ToString());
 	}
+	// Only update the label if it has actually changed. We pass 'false' to GetActorLabel to prevent it
+	//    creating a redundant name and broadcasting PostEditChangeProperty and OnActorLabelChanged unnecessarily
+	else if (FCString::Strcmp(*NewActorLabel, *GetActorLabel(false)) != 0)
+	{
+		// Store new label
+		Modify(bMarkDirty);
+		ActorLabel = MoveTemp(NewActorLabel);
+
+		FPropertyChangedEvent PropertyEvent(FindFProperty<FProperty>(AActor::StaticClass(), "ActorLabel"));
+		PostEditChangeProperty(PropertyEvent);
+
+		FCoreDelegates::OnActorLabelChanged.Broadcast(this);
+	}
+}
+
+void AActor::SetInitialActorLabel(FStringView InitialLabel)
+{
+	if (!ensureMsgf(bHasFinishedSpawning == false, TEXT("It is invalid to call AActor::SetInitialActorLabel after it has finished spawning.")))
+	{
+		return;
+	}
+
+	FText OutErrorMessage;
+	if (!FActorEditorUtils::ValidateActorLabel(InitialLabel, OutErrorMessage))
+	{
+		UE_LOG(LogActor, Warning, TEXT("SetActorLabel failed: %s"), *OutErrorMessage.ToString());
+	}
 	else
 	{
-		// First, update the actor label
-		{
-			// Has anything changed?
-			if (FCString::Strcmp(*NewActorLabel, *GetActorLabel()) != 0)
-			{
-				// Store new label
-				Modify(bMarkDirty);
-				ActorLabel = MoveTemp(NewActorLabel);
-
-				FPropertyChangedEvent PropertyEvent(FindFProperty<FProperty>(AActor::StaticClass(), "ActorLabel"));
-				PostEditChangeProperty(PropertyEvent);
-
-				FCoreDelegates::OnActorLabelChanged.Broadcast(this);
-			}
-		}
+		ActorLabel = FString(InitialLabel);
 	}
 }
 
@@ -1913,6 +1962,7 @@ bool AActor::SupportsDataLayerType(TSubclassOf<UDataLayerInstance> InDataLayerTy
 	return (!bIsLevelNotPartitioned &&
 		!bHasComponentForceActorNoDataLayers &&
 		bActorTypeSupportsDataLayerType &&
+		IsPackageExternal() &&
 		!FActorEditorUtils::IsABuilderBrush(this) &&
 		!GetClass()->GetDefaultObject<AActor>()->bHiddenEd);
 }

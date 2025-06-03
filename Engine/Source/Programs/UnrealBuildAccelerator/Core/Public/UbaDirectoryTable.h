@@ -13,14 +13,13 @@ namespace uba
 	{
 	public:
 		using EntryLookup = GrowingUnorderedMap<StringKey, u32>;
-		struct Directory { Directory(MemoryBlock* block) : files(block) {} u32 tableOffset = InvalidTableOffset; u32 parseOffset = InvalidTableOffset; EntryLookup files; ReaderWriterLock lock; };
+		struct Directory { Directory(MemoryBlock& block) : files(block) {} u32 tableOffset = InvalidTableOffset; u32 parseOffset = InvalidTableOffset; EntryLookup files; ReaderWriterLock lock; };
 
-		void Init(u8* mem, u32 tableCount, u32 tableSize)
+		void Init(const u8* mem, u32 tableCount, u32 tableSize)
 		{
 			m_memory = mem;
 			m_lookup.reserve(tableCount + 100);
-			if (m_memoryBlock)
-				m_memoryBlock->ReserveNoLock(tableCount*(sizeof(GrowingUnorderedMap<StringKey, Directory>::value_type)+16), TC(""));
+			m_memoryBlock.CommitNoLock(tableCount*(sizeof(GrowingUnorderedMap<StringKey, Directory>::value_type)+16), TC(""));
 			ParseDirectoryTable(tableSize);
 		}
 
@@ -34,27 +33,37 @@ namespace uba
 		{
 			if (size <= m_memorySize)
 				return;
-			BinaryReader reader(m_memory, m_memorySize);
+			ParseDirectoryTableNoLock(m_memorySize, size);
+			m_memorySize = size;
+		}
+
+		void ParseDirectoryTableNoLock(u32 from, u32 to)
+		{
+			BinaryReader reader(m_memory, from, to);
 			while (true)
 			{
 				u64 pos = reader.GetPosition();
-				if (pos == size)
+				if (pos == to)
 					break;
-				UBA_ASSERTF(pos < size, TC("Should never read past size (pos: %u, size: %u)"), pos, size);
+				UBA_ASSERTF(pos < to, TC("Should never read past size (pos: %llu, size: %u)"), pos, to);
 				u64 storageSize = reader.Read7BitEncoded();
 				StringKey dirKey = reader.ReadStringKey();
 				auto insres = m_lookup.try_emplace(dirKey, m_memoryBlock); // Note that this is allowed to overwrite
 				insres.first->second.tableOffset = u32(reader.GetPosition());
 				reader.Skip(storageSize - sizeof(dirKey));
 			}
-			m_memorySize = size;
 		}
 
 		void PopulateDirectory(const StringKeyHasher& hasher, Directory& dir)
 		{
+			SCOPED_WRITE_LOCK(dir.lock, lock);
+			PopulateDirectoryNoLock(hasher, dir);
+		}
+
+		void PopulateDirectoryNoLock(const StringKeyHasher& hasher, Directory& dir)
+		{
 			if (dir.parseOffset == dir.tableOffset)
 				return;
-			SCOPED_WRITE_LOCK(dir.lock, lock);
 			PopulateDirectoryRecursive(hasher, dir.tableOffset, dir.parseOffset, dir.files);
 			dir.parseOffset = dir.tableOffset;
 		}
@@ -92,10 +101,11 @@ namespace uba
 				if (firstIsRoot)
 				{
 					firstIsRoot = false;
-					u32 attr = reader.ReadU32();
+					u32 attr = reader.ReadFileAttributes();
 					if (!attr)
 						continue;
-					reader.Skip(sizeof(u32) + sizeof(u64));
+					reader.ReadVolumeSerial(); // Directory volume serial
+					reader.ReadFileIndex(); // Directory file index
 				}
 
 				PopulateDirectoryWithFiles(reader, hasher, files);
@@ -121,7 +131,14 @@ namespace uba
 				reader.ReadString(filename);
 				if (CaseInsensitiveFs)
 					filename.MakeLower();
-				reader.Skip(sizeof(u32)*2 + sizeof(u64)*3);
+				u32 attr = reader.ReadFileAttributes();
+				reader.ReadVolumeSerial();
+				reader.ReadFileIndex();
+				if (!IsDirectory(attr))
+				{
+					reader.ReadFileTime();
+					reader.ReadFileSize();
+				}
 
 				StringKey filenameKey = ToStringKey(hasher, filename.data, filename.count);
 				files[filenameKey] = offset; // Always write, since same file might have been added with new info
@@ -135,14 +152,15 @@ namespace uba
 			Exists_Maybe,
 		};
 
-		Exists EntryExists(StringKey entryKey, const tchar* entryName, u64 entryNameLen, bool checkIfDir = false, u32* tableOffset = nullptr)
+		Exists EntryExists(StringKey entryKey, const StringView& entryName, bool checkIfDir = false, u32* tableOffset = nullptr)
 		{
 			SCOPED_READ_LOCK(m_lookupLock, lock);
-			return EntryExistsNoLock(entryKey, entryName, entryNameLen, checkIfDir, tableOffset);
+			return EntryExistsNoLock(entryKey, entryName, checkIfDir, tableOffset);
 		}
 
-		Exists EntryExistsNoLock(StringKey entryKey, const tchar* entryName, u64 entryNameLen, bool checkIfDir = false, u32* tableOffset = nullptr)
+		Exists EntryExistsNoLock(StringKey entryKey, const StringView& entryName, bool checkIfDir = false, u32* tableOffset = nullptr)
 		{
+			u32 startSkip = 2;
 			if (checkIfDir)
 			{
 				auto findIt = m_lookup.find(entryKey);
@@ -152,22 +170,30 @@ namespace uba
 						*tableOffset = u32(findIt->second.tableOffset) | 0x80000000; // Use significant bit to say that this is a dir
 					return Exists_Yes;
 				}
+				startSkip = 1;
 			}
 
-			// scan backwards first
-			const tchar* rit = entryName + entryNameLen - 2;
+			// Scan backwards
+			const tchar* rend = entryName.data;
+			const tchar* rit = rend + entryName.count - startSkip;
+
 			bool inAncestor = false;
-			while (rit > entryName)
+			while (rit > rend)
 			{
 				if (*rit != PathSeparator)
 				{
 					--rit;
-					continue;
+
+					#if !PLATFORM_WINDOWS
+					if (rit != rend) // We want to test empty for non-windows
+					#endif
+						continue;
 				}
 
-				u64 sublen = u64(rit - entryName);
+				u64 sublen = u64(rit - rend);
+
 				StringKeyHasher ancestorHasher;
-				ancestorHasher.Update(entryName, sublen);
+				ancestorHasher.Update(rend, sublen);
 				StringKey ancestorKey = ToStringKey(ancestorHasher);
 				auto dirIt = m_lookup.find(ancestorKey);
 				if (dirIt != m_lookup.end())
@@ -187,7 +213,13 @@ namespace uba
 					if (entryIt == parentDir.files.end())
 						return Exists_No;
 					if (inAncestor)
+					{
+						BinaryReader reader(m_memory, entryIt->second, m_memorySize);
+						reader.SkipString();
+						if (!IsDirectory(reader.ReadFileAttributes()))
+							return Exists_No;
 						return Exists_Maybe;
+					}
 					if (tableOffset)
 						*tableOffset = entryIt->second;
 					return Exists_Yes;
@@ -200,6 +232,16 @@ namespace uba
 			return Exists_Maybe;
 		}
 
+		Exists EntryExists(const StringView& str, bool checkIfDir = false)
+		{
+			StringBuffer<> str2(str);
+			if (str2[str2.count-1] == PathSeparator)
+				str2.Resize(str2.count-1);
+			if (CaseInsensitiveFs)
+				str2.MakeLower();
+			return EntryExists(ToStringKey(str2), str2, checkIfDir, nullptr);
+		}
+
 		struct EntryInformation
 		{
 			u32 attributes;
@@ -208,6 +250,25 @@ namespace uba
 			u64 size;
 			u64 lastWrite;
 		};
+
+		u32 GetAttributes(u32 tableOffset)
+		{
+			if (tableOffset & 0x80000000)
+			{
+				tableOffset = tableOffset & ~0x80000000;
+				BinaryReader reader(m_memory, tableOffset);
+				u64 prevTableOffset = reader.Read7BitEncoded();
+				while (prevTableOffset != InvalidTableOffset)
+				{
+					reader.SetPosition(prevTableOffset);
+					prevTableOffset = reader.Read7BitEncoded();
+				}
+				return reader.ReadFileAttributes();
+			}
+			BinaryReader reader(m_memory, tableOffset);
+			reader.SkipString();
+			return reader.ReadFileAttributes();
+		}
 
 		u32 GetEntryInformation(EntryInformation& outInfo, u32 tableOffset, tchar* outFileName = nullptr, u32 fileNameCapacity = 0)
 		{
@@ -221,11 +282,11 @@ namespace uba
 					reader.SetPosition(prevTableOffset);
 					prevTableOffset = reader.Read7BitEncoded();
 				}
-				outInfo.attributes = reader.ReadU32();
+				outInfo.attributes = reader.ReadFileAttributes();
 				if (outInfo.attributes)
 				{
-					outInfo.volumeSerial = reader.ReadU32();
-					outInfo.fileIndex = reader.ReadU64();
+					outInfo.volumeSerial = reader.ReadVolumeSerial();
+					outInfo.fileIndex = reader.ReadFileIndex();
 				}
 				outInfo.size = 0;
 				outInfo.lastWrite = 0;
@@ -238,11 +299,19 @@ namespace uba
 				reader.ReadString(outFileName, fileNameCapacity);
 			else
 				reader.SkipString();
-			outInfo.lastWrite = reader.ReadU64();
-			outInfo.attributes = reader.ReadU32();
-			outInfo.volumeSerial = reader.ReadU32();
-			outInfo.fileIndex = reader.ReadU64();
-			outInfo.size = reader.ReadU64();
+			outInfo.attributes = reader.ReadFileAttributes();
+			outInfo.volumeSerial = reader.ReadVolumeSerial();
+			outInfo.fileIndex = reader.ReadFileIndex();
+			if (IsDirectory(outInfo.attributes))
+			{
+				outInfo.size = 0;
+				outInfo.lastWrite = 0;
+			}
+			else
+			{
+				outInfo.lastWrite = reader.ReadFileTime();
+				outInfo.size = reader.ReadFileSize();
+			}
 			return u32(reader.GetPosition());
 		}
 
@@ -254,7 +323,8 @@ namespace uba
 			const tchar* prevSlash = TStrchr(path+3, PathSeparator);
 			if (!prevSlash)
 			{
-				UBA_ASSERTF(false, TC("GetFinalPath got path \"%s\" which has no backslash"), path);
+				// return root directory as-is
+				out.Append(path);
 				return;
 			}
 			out.Append(path, u64(prevSlash - path));
@@ -287,6 +357,7 @@ namespace uba
 					auto fileIt = directory->files.find(fileNameKey);
 					if (fileIt != directory->files.end())
 					{
+						UBA_ASSERT(fileIt->second != ~0u);
 						BinaryReader reader(m_memory, fileIt->second);
 						StringBuffer<> fileName;
 						reader.ReadString(fileName);
@@ -310,6 +381,7 @@ namespace uba
 					continue;
 				}
 				directory = &findIt->second;
+				PopulateDirectory(hasher, *directory); // This is needed to make sure files lookup is populated for query above
 			}
 		}
 
@@ -350,16 +422,16 @@ namespace uba
 		}
 #endif
 
-		DirectoryTable(MemoryBlock* block) : m_memoryBlock(block), m_lookup(block) {}
+		DirectoryTable(MemoryBlock& block) : m_memoryBlock(block), m_lookup(block) {}
 		DirectoryTable(const DirectoryTable&) = delete;
 		void operator=(const DirectoryTable&) = delete;
 
-		MemoryBlock* m_memoryBlock;
+		MemoryBlock& m_memoryBlock;
 		ReaderWriterLock m_lookupLock;
 		GrowingUnorderedMap<StringKey, Directory> m_lookup;
 
 		ReaderWriterLock m_memoryLock;
-		u8* m_memory = nullptr;
+		const u8* m_memory = nullptr;
 		u32 m_memorySize = 0;
 	};
 

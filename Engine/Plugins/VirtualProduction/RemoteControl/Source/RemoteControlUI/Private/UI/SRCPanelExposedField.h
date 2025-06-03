@@ -36,6 +36,7 @@ struct SRCPanelExposedField : public SRCPanelExposedEntity
 		SLATE_ATTRIBUTE(bool, LiveMode)
 		SLATE_ATTRIBUTE(FText, HighlightText)
 		SLATE_ATTRIBUTE(URemoteControlPreset*, Preset)
+		SLATE_ARGUMENT(TSharedPtr<FUICommandList>, CommandList)
 	SLATE_END_ARGS()
 
 	static TSharedPtr<SRCPanelTreeNode> MakeInstance(const FGenerateWidgetArgs& Args);
@@ -74,8 +75,11 @@ struct SRCPanelExposedField : public SRCPanelExposedEntity
 	/** Returns this widget's underlying objects. */
 	void GetBoundObjects(TSet<UObject*>& OutBoundObjects) const;
 
-	/** Get the owner name of this field */
-	FName GetOwnerName() const;
+	/** Get the owner display name of this field */
+	FText GetOwnerDisplayName() const;
+
+	/** Get the owner path name of this field */
+	FName GetOwnerPathName() const;
 
 protected:
 	/** Returns populated args to display this widget. */

@@ -35,6 +35,10 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 	if (NewSelf)
 	{
 		bZoomed = [super isZoomed];
+		bMinimized = [super isMiniaturized];
+		bKeyWindow = [super isKeyWindow];
+		CachedScreen = [super screen];
+		CachedBackingScaleFactor = [super backingScaleFactor];
 		bIsOnActiveSpace = [super isOnActiveSpace];
 		self.TargetWindowMode = EWindowMode::Windowed;
 		[super setAlphaValue:Opacity];
@@ -133,7 +137,7 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 	{
 		MainThreadCall(^{
 			[super setAlphaValue:WindowAlpha];
-		}, UnrealShowEventMode, false);
+		}, false);
 	}
 }
 
@@ -144,7 +148,7 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 		bRenderInitialized = true;
 		MainThreadCall(^{
 			[super setAlphaValue:Opacity];
-		}, UnrealShowEventMode, false);
+		}, false);
 	}
 }
 
@@ -164,7 +168,7 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 				MacApplication->CloseWindow(Window.ToSharedRef());
 			}
 		}
-	}, @[ NSDefaultRunLoopMode ], false);
+	}, false);
 }
 
 - (void)performZoom:(id)Sender
@@ -262,6 +266,16 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 	}
 }
 
+- (void)windowDidBecomeKey:(NSNotification *)notification
+{
+	bKeyWindow = true;
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification
+{
+	bKeyWindow = false;
+}
+
 - (void)windowDidBecomeMain:(NSNotification*)Notification
 {
 	SCOPED_AUTORELEASE_POOL;
@@ -281,7 +295,7 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 					MacApplication->OnWindowActivationChanged(Window.ToSharedRef(), EWindowActivation::Activate);
 				}
 			}
-		}, @[ NSDefaultRunLoopMode, UnrealResizeEventMode, UnrealShowEventMode, UnrealFullscreenEventMode, UnrealCloseEventMode ], true);
+		}, true, @[ NSDefaultRunLoopMode, UnrealResizeEventMode, UnrealShowEventMode, UnrealFullscreenEventMode, UnrealCloseEventMode ]);
 	}
 }
 
@@ -302,7 +316,7 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 					MacApplication->OnWindowActivationChanged(Window.ToSharedRef(), EWindowActivation::Deactivate);
 				}
 			}
-		}, @[ NSDefaultRunLoopMode, UnrealResizeEventMode, UnrealShowEventMode, UnrealFullscreenEventMode, UnrealCloseEventMode ], true);
+		}, true, @[ NSDefaultRunLoopMode, UnrealResizeEventMode, UnrealShowEventMode, UnrealFullscreenEventMode, UnrealCloseEventMode ]);
 	}
 }
 
@@ -345,6 +359,7 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 
 - (void)windowDidChangeScreen:(NSNotification*)Notification
 {
+	CachedScreen = [self screen];
 	// The windowdidChangeScreen notification only comes after you finish dragging.
 	// It does however, work fine for handling display arrangement changes that cause a window to go offscreen.
 	if (bDisplayReconfiguring)
@@ -414,7 +429,7 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 					MacApplication->OnWindowDidResize(Window.ToSharedRef(), false);
 				}
 			}
-		}, @[ NSDefaultRunLoopMode ], false);
+		}, false);
 	}
 
 	GameThreadCall(^{
@@ -426,7 +441,12 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 				MacApplication->OnWindowChangedScreen(Window.ToSharedRef());
 			}
 		}
-	}, @[ NSDefaultRunLoopMode ], false);
+	}, false);
+}
+
+- (void)windowDidChangeBackingProperties:(NSNotification *)notification
+{
+	CachedBackingScaleFactor = [self backingScaleFactor];
 }
 
 - (void)windowWillStartLiveResize:(NSNotification*)Notification
@@ -461,7 +481,7 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 					MacApplication->OnWindowWillResize(Window.ToSharedRef());
 				}
 			}
-		}, @[ NSDefaultRunLoopMode, UnrealResizeEventMode, UnrealShowEventMode, UnrealFullscreenEventMode ], true);
+		}, true, @[ NSDefaultRunLoopMode, UnrealResizeEventMode, UnrealShowEventMode, UnrealFullscreenEventMode ]);
 	}
 	return frameSize;
 }
@@ -572,6 +592,16 @@ NSString* NSPerformDragOperation = @"NSPerformDragOperation";
 		default:
 			return true;
 	}
+}
+
+- (void)windowDidMiniaturize:(NSNotification *)notification
+{
+	bMinimized = true;
+}
+
+- (void)windowDidDeminiaturize:(NSNotification *)notification
+{
+	bMinimized = false;
 }
 
 @end

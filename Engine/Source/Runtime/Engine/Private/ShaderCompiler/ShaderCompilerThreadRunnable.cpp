@@ -16,6 +16,7 @@
 #include "ProfilingDebugging/CookStats.h"
 #include "ProfilingDebugging/DiagnosticTable.h"
 #include "ProfilingDebugging/LoadTimeTracker.h"
+#include "ProfilingDebugging/ScopedTimers.h"
 #include "ProfilingDebugging/StallDetector.h"
 
 
@@ -27,12 +28,6 @@ static FAutoConsoleVariableRef CVarShaderCompilerTooLongIOThresholdSeconds(
 	TEXT("We don't default to parallel writes as it increases the CPU overhead from the shader compiler."),
 	ECVF_Default);
 
-static TAutoConsoleVariable<bool> CVarCompileParallelInProcess(
-	TEXT("r.ShaderCompiler.ParallelInProcess"),
-	false,
-	TEXT("EXPERIMENTAL- If true, shader compilation will be executed in-process in parallel. Note that this will serialize if the legacy preprocessor is enabled."),
-	ECVF_ReadOnly);
-
 int32 GShaderCompilerMemoryLimit = 0;
 static FAutoConsoleVariableRef CVarShaderCompilerMemoryLimit(
 	TEXT("r.ShaderCompiler.MemoryLimit"),
@@ -41,6 +36,15 @@ static FAutoConsoleVariableRef CVarShaderCompilerMemoryLimit(
 	TEXT("If the total memory consumption of all SCW processes exceeds this limit, the editor will start to suspend workers and reschedule compile jobs.") \
 	TEXT("By default 0, effectively disabling the limitation. If this is non-zero, it must be greater than or equal to 1024 since shader compilation must be granted at least 1024 MiB of memory in total."),
 	ECVF_ReadOnly);
+
+int32 GShaderWorkerStateChangeHeartbeat = 15 * 60;
+static TAutoConsoleVariable<int32> CVarShaderWorkerStateChangeHeartbeat(
+	TEXT("r.ShaderCompiler.WorkerHeartbeat"),
+	GShaderWorkerStateChangeHeartbeat,
+	TEXT("Number of seconds until an unchanged state of compile workers will dump their state to diagnose hung shader compile jobs. Default is 15 * 60 seconds."),
+	ECVF_Default);
+
+extern bool GShaderCompilerDumpWorkerDiagnostics;
 
 // Configuration to retry shader compile through workers after a worker has been abandoned
 static constexpr int32 GSingleThreadedRunsDisabled = -2;
@@ -73,8 +77,11 @@ static void ApplyWorkerProcessMemoryLimits(const FProcHandle& Process)
 /** Information tracked for each shader compile worker process instance. */
 struct FShaderCompileWorkerInfo
 {
-	/** Process handle of the worker app once launched.  Invalid handle means no process. */
+	/** Process handle of the worker app once launched. Invalid handle means no process. */
 	FProcHandle WorkerProcess;
+
+	/** Process ID of the worker app once launched. Zero means no process. */
+	uint32 WorkerProcessId;
 
 	/** Tracks whether tasks have been issued to the worker. */
 	bool bIssuedTasksToWorker;	
@@ -97,13 +104,18 @@ struct FShaderCompileWorkerInfo
 	/** Jobs that this worker is responsible for compiling. */
 	TArray<FShaderCommonCompileJobPtr> QueuedJobs;
 
+	/** Current batch ID to uniquely identify each batch for diagnostics output. */
+	uint64 QueuedBatchId;
+
 	FShaderCompileWorkerInfo() :
+		WorkerProcessId(0),
 		bIssuedTasksToWorker(false),
 		bLaunchedWorker(false),
 		bComplete(false),
 		bAvailable(true),
 		StartTime(0.0),
-		FinishTime(0.0)
+		FinishTime(0.0),
+		QueuedBatchId(0)
 	{
 	}
 
@@ -144,19 +156,51 @@ struct FShaderCompileWorkerInfo
 };
 
 FShaderCompileThreadRunnableBase::FShaderCompileThreadRunnableBase(FShaderCompilingManager* InManager)
-	: Manager(InManager)
+	: WorkerStateHash(0)
+	, WorkerStateChangeTimestamp(-1.0)
+	, Manager(InManager)
 	, Thread(nullptr)
 	, MinPriorityIndex(0)
 	, MaxPriorityIndex(NumShaderCompileJobPriorities - 1)
 	, bForceFinish(false)
 {
 }
+
+bool FShaderCompileThreadRunnableBase::WorkerStateHeartbeat(uint64 InWorkerStateHash)
+{
+	// Reset worker state hash if it has changed or requested to reset (value of 0)
+	const double CurrentTimestamp = FPlatformTime::Seconds();
+	if (InWorkerStateHash == 0 || InWorkerStateHash != WorkerStateHash || WorkerStateChangeTimestamp < 0.0)
+	{
+		WorkerStateHash = InWorkerStateHash;
+		WorkerStateChangeTimestamp = CurrentTimestamp;
+	}
+
+	// Report warning when hearbeat failed and reset timer
+	const double ElapsedTimeSinceWorkerStateChanged = CurrentTimestamp - WorkerStateChangeTimestamp;
+	if (ElapsedTimeSinceWorkerStateChanged > (double)GShaderWorkerStateChangeHeartbeat)
+	{
+		UE_LOG(LogShaderCompilers, Warning, TEXT("No shader compile worker state change in %.2f seconds"), ElapsedTimeSinceWorkerStateChanged);
+		WorkerStateChangeTimestamp = CurrentTimestamp;
+		return false;
+	}
+
+	return true;
+}
+
 void FShaderCompileThreadRunnableBase::StartThread()
 {
 	if (Manager->bAllowAsynchronousShaderCompiling && !FPlatformProperties::RequiresCookedData())
 	{
 		Thread = FRunnableThread::Create(this, GetThreadName(), 0, TPri_Normal, FPlatformAffinity::GetPoolThreadMask());
 	}
+}
+
+void FShaderCompileThreadRunnableBase::SetPriorityRange(EShaderCompileJobPriority MinPriority, EShaderCompileJobPriority MaxPriority)
+{
+	MinPriorityIndex = (int32)MinPriority;
+	MaxPriorityIndex = (int32)MaxPriority;
+	check(MaxPriorityIndex >= MinPriorityIndex);
 }
 
 FShaderCompileThreadRunnable::FShaderCompileThreadRunnable(FShaderCompilingManager* InManager)
@@ -264,6 +308,8 @@ uint32 FShaderCompileThreadRunnableBase::Run()
 	return 0;
 }
 
+static std::atomic_uint64_t GLocalShaderCompileBatchCounter = 0;
+
 int32 FShaderCompileThreadRunnable::PullTasksFromQueue()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FShaderCompileThreadRunnable::PullTasksFromQueue);
@@ -275,6 +321,7 @@ int32 FShaderCompileThreadRunnable::PullTasksFromQueue()
 			WorkerInfo.bIssuedTasksToWorker = false;
 			WorkerInfo.bLaunchedWorker = false;
 			WorkerInfo.StartTime = FPlatformTime::Seconds();
+			WorkerInfo.QueuedBatchId = ++GLocalShaderCompileBatchCounter;
 
 			if (WorkerInfo.FinishTime > 0.0)
 			{
@@ -431,13 +478,13 @@ void FShaderCompileThreadRunnable::PushCompletedJobsToManager()
 			{
 				auto& Job = CurrentWorkerInfo.QueuedJobs[JobIndex];
 
-				Manager->ProcessFinishedJob(Job.GetReference());
+				Manager->ProcessFinishedJob(Job.GetReference(), EShaderCompileJobStatus::CompleteLocalExecution);
 			}
 
 			const double ElapsedTime = FPlatformTime::Seconds() - CurrentWorkerInfo.StartTime;
 
 			Manager->WorkersBusyTime += ElapsedTime;
-			COOK_STAT(ShaderCompilerCookStats::AsyncCompileTimeSec += ElapsedTime);
+			COOK_STAT(AtomicDoubleFetchAdd(ShaderCompilerCookStats::AsyncCompileTimeSec, ElapsedTime, std::memory_order_relaxed));
 
 
 			CurrentWorkerInfo.FinishTime = FPlatformTime::Seconds();
@@ -536,7 +583,7 @@ void FShaderCompileThreadRunnable::WriteNewTasks()
 			{
 				FScopeLock Locker(&ArchiveLock);
 				static int ArchivedTransferFileNum = 0;
-				FString JobCacheDir = ShaderCompiler::IsJobCacheEnabled() ? TEXT("JobCache") : TEXT("NoJobCache");
+				FString JobCacheDir = TEXT("JobCache");
 				FString ArchiveDir = FPaths::ProjectSavedDir() / TEXT("ArchivedWorkerInputs") / JobCacheDir;
 				FString ArchiveName = FString::Printf(TEXT("Input-%d"), ArchivedTransferFileNum++);
 				FString ArchivePath = ArchiveDir / ArchiveName;
@@ -651,7 +698,7 @@ bool FShaderCompileThreadRunnable::LaunchWorkersIfNeeded()
 				const FString WorkingDirectory = GetWorkingDirectoryForWorker(WorkerIndex, bRelativePath);
 
 				// Store the handle with this thread so that we will know not to launch it again
-				CurrentWorkerInfo.WorkerProcess = Manager->LaunchWorker(WorkingDirectory, Manager->ProcessId, WorkerIndex, GWorkerInputFilename, GWorkerOutputFilename);
+				CurrentWorkerInfo.WorkerProcess = Manager->LaunchWorker(WorkingDirectory, Manager->ProcessId, WorkerIndex, GWorkerInputFilename, GWorkerOutputFilename, &CurrentWorkerInfo.WorkerProcessId);
 				CurrentWorkerInfo.bLaunchedWorker = true;
 
 				// Assign process to job object to monitor the total memory consumption of all SCW processes. Ignore if we only estimate the memory due to partial support in POSIX/Wine.
@@ -718,7 +765,15 @@ int32 FShaderCompileThreadRunnable::ReadAvailableResults()
 				if (TUniquePtr<FArchive> OutputFile = TUniquePtr<FArchive>(IFileManager::Get().CreateFileReader(*OutputFileNameAndPath, FILEREAD_Silent)))
 				{
 					check(!CurrentWorkerInfo.bComplete);
-					FShaderCompileUtilities::DoReadTaskResults(CurrentWorkerInfo.QueuedJobs, *OutputFile);
+					FShaderCompileWorkerDiagnostics WorkerDiagnostics;
+
+					FShaderCompileUtilities::DoReadTaskResults(CurrentWorkerInfo.QueuedJobs, *OutputFile, GShaderCompilerDumpWorkerDiagnostics ? &WorkerDiagnostics : nullptr);
+
+					if (GShaderCompilerDumpWorkerDiagnostics)
+					{
+						FString BatchLabel = FString::Printf(TEXT("Local-%" UINT64_FMT), CurrentWorkerInfo.QueuedBatchId);
+						GShaderCompilerStats->RegisterWorkerDiagnostics(WorkerDiagnostics, MoveTemp(BatchLabel), CurrentWorkerInfo.QueuedJobs.Num(), CurrentWorkerInfo.WorkerProcessId);
+					}
 
 					// Close the output file.
 					OutputFile.Reset();
@@ -771,7 +826,7 @@ int32 FShaderCompileThreadRunnable::ReadAvailableResults()
 void FShaderCompileThreadRunnable::CompileDirectlyThroughDll()
 {
 	// If we aren't compiling through workers, so we can just track the serial time here.
-	COOK_STAT(FScopedDurationTimer CompileTimer (ShaderCompilerCookStats::AsyncCompileTimeSec));
+	COOK_STAT(FScopedDurationAtomicTimer CompileTimer(ShaderCompilerCookStats::AsyncCompileTimeSec));
 
 	FScopeLock WorkerScopeLock(&WorkerInfosLock);
 	for (int32 WorkerIndex = 0; WorkerIndex < WorkerInfos.Num(); WorkerIndex++)
@@ -1050,9 +1105,9 @@ void FShaderCompileThreadRunnable::CheckMemoryLimitViolation()
 			// This approach suspends workers from 100% to 50% and then resumes them back up to 75%.
 			if (LimitInfo.MemoryUsed < LimitInfo.MemoryLimit / 2)
 			{
-				// Number of workers to resume should be a lower bound (i.e. division by 2 can result in zero),
-				// in which case we accept that we cannot allow the last suspended worker to be resumed.
-				const int32 NumWorkersToResume = GetNumberOfAvailableWorkers() / 2;
+				//	Number of workers to resume is half the currently inactive workers, with 1 added before the divide to always ensure at least one worker
+				//	is attempted to be woken.
+				const int32 NumWorkersToResume = ((GetNumberOfWorkers() - GetNumberOfAvailableWorkers())+1) / 2;
 				const int32 NumResumedWorkers = ResumeSuspendedWorkers(NumWorkersToResume);
 				if (NumResumedWorkers > 0)
 				{
@@ -1158,158 +1213,136 @@ FShaderCompileMemoryUsage FShaderCompileThreadRunnable::GetExternalWorkerMemoryU
 	return MemoryUsage;
 }
 
+static void LogShaderCompileWorkerDiagnostics(const TArray<TUniquePtr<FShaderCompileWorkerInfo>>& InWorkerInfos)
+{
+	UE_LOG(LogShaderCompilers, Display, TEXT("======= ShaderCompileWorker Diagnostics ======="));
+
+	FString JobDiagnostics;
+
+	for (int32 WorkerIndex = 0; WorkerIndex < InWorkerInfos.Num(); ++WorkerIndex)
+	{
+		const TUniquePtr<FShaderCompileWorkerInfo>& WorkerInfo = InWorkerInfos[WorkerIndex];
+		if (!WorkerInfo->QueuedJobs.IsEmpty())
+		{
+			JobDiagnostics.Empty();
+
+			for (int32 JobIndex = 0; JobIndex < WorkerInfo->QueuedJobs.Num(); ++JobIndex)
+			{
+				WorkerInfo->QueuedJobs[JobIndex]->AppendDiagnostics(JobDiagnostics, JobIndex, WorkerInfo->QueuedJobs.Num(), TEXT("  "));
+			}
+
+			UE_LOG(
+				LogShaderCompilers, Display, TEXT("Worker [%d/%d]: bAvailable=%d, bComplete=%d, bIssuedTasksToWorker=%d, bLaunchedWorker=%d\n%s"),
+				WorkerIndex + 1, InWorkerInfos.Num(), (int32)WorkerInfo->bAvailable, (int32)WorkerInfo->bComplete, (int32)WorkerInfo->bIssuedTasksToWorker, (int32)WorkerInfo->bLaunchedWorker, *JobDiagnostics
+			);
+		}
+	}
+}
+
 int32 FShaderCompileThreadRunnable::CompilingLoop()
 {
-	if (!Manager->bAllowCompilingThroughWorkers && CVarCompileParallelInProcess.GetValueOnAnyThread())
+	// Generate hash over all worker states to detect hung shader compile jobs
+	TMemoryHasher<FXxHash64Builder, FXxHash64> WorkerStateHasher;
+	bool bHasAnyJobs = false;
+
+	for (const TUniquePtr<FShaderCompileWorkerInfo>& WorkerInfo : WorkerInfos)
 	{
-		int32 NumJobs = Manager->GetNumPendingJobs();
-		if (NumJobs == 0)
+		WorkerStateHasher << WorkerInfo->bAvailable << WorkerInfo->bComplete << WorkerInfo->bIssuedTasksToWorker << WorkerInfo->bLaunchedWorker;
+		for (const auto& Job : WorkerInfo->QueuedJobs)
 		{
-			return 0;
+			bHasAnyJobs = true;
+			WorkerStateHasher << Job->InputHash;
 		}
-
-		// if -noshaderworker is specified and the experimental in-process parallel compile is enabled, submit tasks for a batch 
-		// of pending jobs to run wide in-process (and a tailing task to mark those jobs as complete in the manager)
-		TUniquePtr<TArray<FShaderCommonCompileJobPtr>> Jobs = TUniquePtr<TArray<FShaderCommonCompileJobPtr>>(new TArray<FShaderCommonCompileJobPtr>());
-		TUniquePtr<TArray<float>> JobTimes = TUniquePtr<TArray<float>>(new TArray<float>());
-		{
-			FScopeLock Lock(&Manager->CompileQueueSection);
-			for (int32 PriorityIndex = MaxPriorityIndex; PriorityIndex >= MinPriorityIndex; --PriorityIndex)
-			{
-				// Throttle how many jobs we kick per tick so we get more frequent progress updates in the UI;
-				// this doesn't seem to have much effect on overall throughput.
-				const int32 MaxNumJobs = 64;
-				Manager->AllJobs.GetPendingJobs(EShaderCompilerWorkerType::LocalThread, (EShaderCompileJobPriority)PriorityIndex, 1, MaxNumJobs, *Jobs);
-			}
-		}
-
-		JobTimes->SetNum(Jobs->Num());
-
-		TArray<UE::Tasks::FTask> CompileTasks;
-		CompileTasks.Reserve(Jobs->Num());
-		for (TArray<FShaderCommonCompileJobPtr>::SizeType JobIndex = 0; JobIndex < Jobs->Num(); ++JobIndex)
-		{
-			FShaderCommonCompileJob* Job = (*Jobs)[JobIndex];
-			float* Time = &(*JobTimes)[JobIndex];
-			CompileTasks.Add(UE::Tasks::Launch(UE_SOURCE_LOCATION, [Job, Time]()
-				{
-					const float StartTime = FPlatformTime::Seconds();
-					FShaderCompileUtilities::ExecuteShaderCompileJob(*Job);
-					*Time = FPlatformTime::Seconds() - StartTime;
-				}));
-		}
-
-		if (!Jobs->IsEmpty())
-		{
-			UE::Tasks::Launch(UE_SOURCE_LOCATION, [Jobs = MoveTemp(Jobs), JobTimes = MoveTemp(JobTimes), this]()
-				{
-					FScopeLock Lock(&Manager->CompileQueueSection);
-					for (FShaderCommonCompileJobPtr Job : *Jobs)
-					{
-						Manager->ProcessFinishedJob(Job.GetReference());
-					}
-
-					float ElapsedTime = 0.0f;
-					for (const float& JobTime : *JobTimes)
-					{
-						ElapsedTime += JobTime;
-					}
-
-					Manager->WorkersBusyTime += ElapsedTime;
-					COOK_STAT(ShaderCompilerCookStats::AsyncCompileTimeSec += ElapsedTime);
-				}, CompileTasks);
-			// num active threads is up to the task system; as long as we return non-zero
-			// this will indicate to the caller that pending jobs remain
-			return 1;
-		}
-		return 0;
 	}
-	else // compile either through worker processes or single-threaded in-process (depending on Manager->bAllowCompilingThroughWorkers)
+
+	if (!WorkerStateHeartbeat(bHasAnyJobs ? WorkerStateHasher.Finalize().Hash : 0))
 	{
-		// push completed jobs to Manager->ShaderMapJobs before asking for new ones, so we can free the workers now and avoid them waiting a cycle
-		PushCompletedJobsToManager();
+		LogShaderCompileWorkerDiagnostics(WorkerInfos);
+	}
 
-		// Grab more shader compile jobs from the input queue
-		const int32 NumActiveThreads = PullTasksFromQueue();
+	// push completed jobs to Manager->ShaderMapJobs before asking for new ones, so we can free the workers now and avoid them waiting a cycle
+	PushCompletedJobsToManager();
 
-		if (NumActiveThreads == 0 && Manager->bAllowAsynchronousShaderCompiling)
+	// Grab more shader compile jobs from the input queue
+	const int32 NumActiveThreads = PullTasksFromQueue();
+
+	if (NumActiveThreads == 0 && Manager->bAllowAsynchronousShaderCompiling)
+	{
+		// Yield while there's nothing to do
+		// Note: sleep-looping is bad threading practice, wait on an event instead!
+		// The shader worker thread does it because it needs to communicate with other processes through the file system
+		FPlatformProcess::Sleep(.010f);
+	}
+
+	if (Manager->bAllowCompilingThroughWorkers)
+	{
+		// Write out the files which are input to the shader compile workers
+		WriteNewTasks();
+
+		// Launch shader compile workers if they are not already running
+		// Workers can time out when idle so they may need to be relaunched
+		bool bAbandonWorkers = LaunchWorkersIfNeeded();
+
+		if (bAbandonWorkers)
 		{
-			// Yield while there's nothing to do
-			// Note: sleep-looping is bad threading practice, wait on an event instead!
-			// The shader worker thread does it because it needs to communicate with other processes through the file system
-			FPlatformProcess::Sleep(.010f);
-		}
-
-		if (Manager->bAllowCompilingThroughWorkers)
-		{
-			// Write out the files which are input to the shader compile workers
-			WriteNewTasks();
-
-			// Launch shader compile workers if they are not already running
-			// Workers can time out when idle so they may need to be relaunched
-			bool bAbandonWorkers = LaunchWorkersIfNeeded();
-
-			if (bAbandonWorkers)
+			// Immediately terminate all worker processes and delete any output files they may have generated;
+			// we will re-run all these jobs locally instead.
+			for (int32 WorkerIndex = 0; WorkerIndex < WorkerInfos.Num(); ++WorkerIndex)
 			{
-				// Immediately terminate all worker processes and delete any output files they may have generated;
-				// we will re-run all these jobs locally instead.
-				for (int32 WorkerIndex = 0; WorkerIndex < WorkerInfos.Num(); ++WorkerIndex)
-				{
-					WorkerInfos[WorkerIndex]->TerminateWorkerProcess();
-					DiscardWorkerOutputFile(WorkerIndex);
-				}
+				WorkerInfos[WorkerIndex]->TerminateWorkerProcess();
+				DiscardWorkerOutputFile(WorkerIndex);
+			}
 
-				// Fall back to local compiles if the SCW crashed.
-				// This is nasty but needed to work around issues where message passing through files to SCW is unreliable on random PCs
-				Manager->bAllowCompilingThroughWorkers = false;
+			// Fall back to local compiles if the SCW crashed.
+			// This is nasty but needed to work around issues where message passing through files to SCW is unreliable on random PCs
+			Manager->bAllowCompilingThroughWorkers = false;
 
-				// Try to recover from abandoned workers after a certain amount of single-threaded compilations
-				if (Manager->NumSingleThreadedRunsBeforeRetry == GSingleThreadedRunsIdle)
-				{
-					// First try to recover, only run single-threaded approach once
-					Manager->NumSingleThreadedRunsBeforeRetry = 1;
-				}
-				else if (Manager->NumSingleThreadedRunsBeforeRetry > GSingleThreadedRunsMaxCount)
-				{
-					// Stop retry approach after too many retries have failed
-					Manager->NumSingleThreadedRunsBeforeRetry = GSingleThreadedRunsDisabled;
-				}
-				else
-				{
-					// Next time increase runs by factor X
-					Manager->NumSingleThreadedRunsBeforeRetry *= GSingleThreadedRunsIncreaseFactor;
-				}
+			// Try to recover from abandoned workers after a certain amount of single-threaded compilations
+			if (Manager->NumSingleThreadedRunsBeforeRetry == GSingleThreadedRunsIdle)
+			{
+				// First try to recover, only run single-threaded approach once
+				Manager->NumSingleThreadedRunsBeforeRetry = 1;
+			}
+			else if (Manager->NumSingleThreadedRunsBeforeRetry > GSingleThreadedRunsMaxCount)
+			{
+				// Stop retry approach after too many retries have failed
+				Manager->NumSingleThreadedRunsBeforeRetry = GSingleThreadedRunsDisabled;
 			}
 			else
 			{
-				// Read files which are outputs from the shader compile workers
-				int32 NumProcessedResults = ReadAvailableResults();
-				if (NumProcessedResults == 0)
-				{
-					// Reduce filesystem query rate while actively waiting for results.
-					FPlatformProcess::Sleep(0.1f);
-				}
+				// Next time increase runs by factor X
+				Manager->NumSingleThreadedRunsBeforeRetry *= GSingleThreadedRunsIncreaseFactor;
 			}
 		}
 		else
 		{
-			// Execute all pending worker tasks single-threaded
-			CompileDirectlyThroughDll();
-
-			// If single-threaded mode was enabled by an abandoned worker, try to recover after the given amount of runs
-			if (Manager->NumSingleThreadedRunsBeforeRetry > 0)
+			// Read files which are outputs from the shader compile workers
+			int32 NumProcessedResults = ReadAvailableResults();
+			if (NumProcessedResults == 0)
 			{
-				Manager->NumSingleThreadedRunsBeforeRetry--;
-				if (Manager->NumSingleThreadedRunsBeforeRetry == 0)
-				{
-					UE_LOG(LogShaderCompilers, Display, TEXT("Retry shader compiling through workers."));
-					Manager->bAllowCompilingThroughWorkers = true;
-				}
+				// Reduce filesystem query rate while actively waiting for results.
+				FPlatformProcess::Sleep(0.1f);
 			}
 		}
-
-		return NumActiveThreads;
 	}
+	else
+	{
+		// Execute all pending worker tasks single-threaded
+		CompileDirectlyThroughDll();
+
+		// If single-threaded mode was enabled by an abandoned worker, try to recover after the given amount of runs
+		if (Manager->NumSingleThreadedRunsBeforeRetry > 0)
+		{
+			Manager->NumSingleThreadedRunsBeforeRetry--;
+			if (Manager->NumSingleThreadedRunsBeforeRetry == 0)
+			{
+				UE_LOG(LogShaderCompilers, Display, TEXT("Retry shader compiling through workers."));
+				Manager->bAllowCompilingThroughWorkers = true;
+			}
+		}
+	}
+
+	return NumActiveThreads;
 }
 
 

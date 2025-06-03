@@ -296,7 +296,7 @@ float UCineCameraComponent::GetHorizontalFieldOfViewInternal(bool bIncludeOversc
 			}
 		}
 
-		const float OverscanScalar = bIncludeOverscan ? (1.0f + Overscan) : 1.0f;
+		const float OverscanScalar = bIncludeOverscan ? (1.0f + Overscan) * 0.5f * (AsymmetricOverscan.X + AsymmetricOverscan.Y + 2.0f) : 1.0f;
 		return FMath::RadiansToDegrees(2.f * FMath::Atan(CropedSensorWidth * OverscanScalar / (2.f * CurrentFocalLength)));
 	}
 
@@ -322,7 +322,7 @@ float UCineCameraComponent::GetVerticalFieldOfViewInternal(bool bIncludeOverscan
 			}
 		}
 
-		const float OverscanScalar = bIncludeOverscan ? (1.0f + Overscan) : 1.0f;
+		const float OverscanScalar = bIncludeOverscan ? (1.0f + Overscan) * 0.5f * (AsymmetricOverscan.Z + AsymmetricOverscan.W + 2.0f) : 1.0f;
 		return FMath::RadiansToDegrees(2.f * FMath::Atan(CropedSensorHeight * OverscanScalar / (2.f * CurrentFocalLength)));
 	}
 
@@ -341,7 +341,9 @@ float UCineCameraComponent::GetHorizontalProjectionOffset() const
 		}
 	}
 
-	return 2.0f * Filmback.SensorHorizontalOffset / (CroppedSensorWidth * (1.0f + Overscan));
+	const float OverscanScalar = (1.0f + Overscan) * 0.5f * (AsymmetricOverscan.X + AsymmetricOverscan.Y + 2.0f);
+	const float AsymmetricOverscanOffset = (AsymmetricOverscan.Y - AsymmetricOverscan.X) / (AsymmetricOverscan.X + AsymmetricOverscan.Y + 2.0f);
+	return 2.0f * Filmback.SensorHorizontalOffset / (CroppedSensorWidth * OverscanScalar) + AsymmetricOverscanOffset;
 }
 
 float UCineCameraComponent::GetVerticalProjectionOffset() const
@@ -356,7 +358,9 @@ float UCineCameraComponent::GetVerticalProjectionOffset() const
 		}
 	}
 
-	return 2.0f * Filmback.SensorVerticalOffset / (CroppedSensorHeight * (1.0f + Overscan));
+	const float OverscanScalar = (1.0f + Overscan) * 0.5f * (AsymmetricOverscan.Z + AsymmetricOverscan.W + 2.0f);
+	const float AsymmetricOverscanOffset = (AsymmetricOverscan.Z - AsymmetricOverscan.W) / (AsymmetricOverscan.Z + AsymmetricOverscan.W + 2.0f);
+	return 2.0f * Filmback.SensorVerticalOffset / (CroppedSensorHeight * OverscanScalar) + AsymmetricOverscanOffset;
 }
 
 FString UCineCameraComponent::GetFilmbackPresetName() const
@@ -620,7 +624,7 @@ FText UCineCameraComponent::GetFilmbackText() const
 	{
 		return FText::Format(
 			LOCTEXT("PresetFormat","FilmbackPreset: {0} | Zoom: {1}mm | Av: {2} | Squeeze: {3}"),
-			FText::FromString(Preset->Name),
+			Preset->DisplayName.IsEmpty() ? FText::FromString(Preset->Name) : Preset->DisplayName,
 			FText::AsNumber(CurrentFocalLength),
 			FText::AsNumber(CurrentAperture),
 			FText::AsNumber(LensSettings.SqueezeFactor)
@@ -695,9 +699,12 @@ void UCineCameraComponent::UpdateDebugFocusPlane()
 
 void UCineCameraComponent::UpdateCameraLens(float DeltaTime, FMinimalViewInfo& DesiredView)
 {
+	// UE-192569: Given that aperture impacts exposure, we always override it.
+	DesiredView.PostProcessSettings.bOverride_DepthOfFieldFstop = true;
+	DesiredView.PostProcessSettings.DepthOfFieldFstop = CurrentAperture;
+
 	if (FocusSettings.FocusMethod == ECameraFocusMethod::DoNotOverride)
 	{
-		DesiredView.PostProcessSettings.bOverride_DepthOfFieldFstop = false;
 		DesiredView.PostProcessSettings.bOverride_DepthOfFieldMinFstop = false;
 		DesiredView.PostProcessSettings.bOverride_DepthOfFieldBladeCount = false;
 		DesiredView.PostProcessSettings.bOverride_DepthOfFieldFocalDistance = false;
@@ -714,9 +721,6 @@ void UCineCameraComponent::UpdateCameraLens(float DeltaTime, FMinimalViewInfo& D
 	{
 		// Update focus/DoF
 		DesiredView.PostProcessBlendWeight = PostProcessBlendWeight;
-
-		DesiredView.PostProcessSettings.bOverride_DepthOfFieldFstop = true;
-		DesiredView.PostProcessSettings.DepthOfFieldFstop = CurrentAperture;
 
 		DesiredView.PostProcessSettings.bOverride_DepthOfFieldMinFstop = true;
 		DesiredView.PostProcessSettings.DepthOfFieldMinFstop = LensSettings.MinFStop;
@@ -743,11 +747,15 @@ void UCineCameraComponent::UpdateCameraLens(float DeltaTime, FMinimalViewInfo& D
 		DesiredView.PostProcessSettings.bOverride_DepthOfFieldFocalDistance = true;
 		DesiredView.PostProcessSettings.DepthOfFieldFocalDistance = CurrentFocusDistance;
 
+		const float OverscanScalar = (1.0f + Overscan) * 0.5f * (AsymmetricOverscan.X + AsymmetricOverscan.Y + 2.0f);
 		DesiredView.PostProcessSettings.bOverride_DepthOfFieldSensorWidth = true;
-		DesiredView.PostProcessSettings.DepthOfFieldSensorWidth = Filmback.SensorWidth * (1.0f + Overscan);
+		DesiredView.PostProcessSettings.DepthOfFieldSensorWidth = Filmback.SensorWidth * OverscanScalar;
 
+		const float AsymmetricSqueezeFactor = bCropOverscan ? (AsymmetricOverscan.X + AsymmetricOverscan.Y + 2.0f) / (AsymmetricOverscan.Z + AsymmetricOverscan.W + 2.0f) : 1.0f;
 		DesiredView.PostProcessSettings.bOverride_DepthOfFieldSqueezeFactor = true;
-		DesiredView.PostProcessSettings.DepthOfFieldSqueezeFactor = LensSettings.SqueezeFactor;
+		DesiredView.PostProcessSettings.DepthOfFieldSqueezeFactor = LensSettings.SqueezeFactor * AsymmetricSqueezeFactor;
+		DesiredView.PostProcessSettings.bOverride_DepthOfFieldAspectRatioScalar = true;
+		DesiredView.PostProcessSettings.DepthOfFieldAspectRatioScalar = AsymmetricSqueezeFactor;
 	}
 }
 

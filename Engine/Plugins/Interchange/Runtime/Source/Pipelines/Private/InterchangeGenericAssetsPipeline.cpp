@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved. 
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "InterchangeGenericAssetsPipeline.h"
 
@@ -8,20 +8,27 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "CoreMinimal.h"
 #include "Engine/SkinnedAssetCommon.h"
+#include "Engine/Texture.h"
 #include "Framework/Docking/TabManager.h"
+#include "GameFramework/Actor.h"
+#include "GeometryCache.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "InterchangeAnimationTrackSetNode.h"
 #include "InterchangeAnimSequenceFactoryNode.h"
+#include "InterchangeAssetUserData.h"
+#include "InterchangeBlueprintPipelineBase.h"
 #include "InterchangeCommonPipelineDataFactoryNode.h"
 #include "InterchangeGenericAnimationPipeline.h"
 #include "InterchangeGenericMaterialPipeline.h"
 #include "InterchangeGenericMeshPipeline.h"
 #include "InterchangeGenericTexturePipeline.h"
+#include "InterchangeManager.h"
 #include "InterchangeMaterialFactoryNode.h"
 #include "InterchangeMeshNode.h"
 #include "InterchangePipelineHelper.h"
 #include "InterchangePipelineLog.h"
 #include "InterchangePipelineMeshesUtilities.h"
+#include "InterchangePythonPipelineBase.h"
 #include "InterchangeSceneNode.h"
 #include "InterchangeSkeletalMeshFactoryNode.h"
 #include "InterchangeSkeletalMeshLodDataNode.h"
@@ -30,17 +37,20 @@
 #include "InterchangeSourceData.h"
 #include "InterchangeStaticMeshFactoryNode.h"
 #include "InterchangeStaticMeshLodDataNode.h"
-#include "InterchangeAssetUserData.h"
+#include "LevelSequence.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Nodes/InterchangeBaseNode.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
+#include "Nodes/InterchangeSourceNode.h"
 #include "Nodes/InterchangeUserDefinedAttribute.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "Styling/AppStyle.h"
 #include "Templates/SubclassOf.h"
+#include "UObject/MetaData.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
-#include "UObject/MetaData.h"
 #include "UObject/ReferencerFinder.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -49,7 +59,6 @@
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/STableRow.h"
-#include "GameFramework/Actor.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeGenericAssetsPipeline)
 
@@ -209,6 +218,7 @@ void UInterchangeGenericAssetsPipeline::FilterPropertiesFromTranslatedData(UInte
 
 		TArray<FString> SkeletalMeshes;
 		TArray<FString> StaticMeshes;
+		TArray<FString> GeometryCaches;
 		int32 RawStaticMesh = 0;
 		int32 RawSkeletalMesh = 0;
 		int32 RawMorphTargetShape = 0;
@@ -224,6 +234,12 @@ void UInterchangeGenericAssetsPipeline::FilterPropertiesFromTranslatedData(UInte
 			if (StaticMeshes.Num() == 0)
 			{
 				PipelineMeshesUtilities->GetAllStaticMeshGeometry(StaticMeshes);
+			}
+
+			PipelineMeshesUtilities->GetAllGeometryCacheInstance(GeometryCaches);
+			if (GeometryCaches.Num() == 0)
+			{
+				PipelineMeshesUtilities->GetAllGeometryCacheGeometry(GeometryCaches);
 			}
 
 			InBaseNodeContainer->IterateNodesOfType<UInterchangeMeshNode>([&RawStaticMesh, &RawSkeletalMesh, &RawMorphTargetShape](const FString& NodeUid, UInterchangeMeshNode* MeshNode)
@@ -275,6 +291,7 @@ void UInterchangeGenericAssetsPipeline::FilterPropertiesFromTranslatedData(UInte
 		//Found which categories to hide
 		bool bHideStaticMeshes = false;
 		bool bHideSkeletalMeshes = false;
+		bool bHideGeometryCaches = GeometryCaches.Num() == 0;
 		bool bHideCommonMeshes = false;
 		bool bHideCommonSkeletalMeshesAndAnimations = false;
 		bool bHideCommonSkeletalMeshesAndAnimations_StaticMesh = false;
@@ -352,6 +369,10 @@ void UInterchangeGenericAssetsPipeline::FilterPropertiesFromTranslatedData(UInte
 		{
 			HideFullCategory(UInterchangeGenericMeshPipeline::GetPipelineCategory(USkeletalMesh::StaticClass()), MeshPipeline);
 		}
+		if (bHideGeometryCaches)
+		{
+			HideFullCategory(UInterchangeGenericMeshPipeline::GetPipelineCategory(UGeometryCache::StaticClass()), MeshPipeline);
+		}
 		if(bHideCommonMeshes)
 		{
 			HideFullCategory(UInterchangeGenericCommonMeshesProperties::GetPipelineCategory(nullptr), CommonMeshesProperties);
@@ -380,6 +401,8 @@ bool UInterchangeGenericAssetsPipeline::IsPropertyChangeNeedRefresh(const FPrope
 	static const TSet<FName> NeedRefreshProperties =
 	{
 		GET_MEMBER_NAME_CHECKED(UInterchangeGenericAssetsPipeline, bUseSourceNameForAsset),
+		GET_MEMBER_NAME_CHECKED(UInterchangeGenericAssetsPipeline, bSceneNameSubFolder),
+		GET_MEMBER_NAME_CHECKED(UInterchangeGenericAssetsPipeline, bAssetTypeSubFolders),
 		GET_MEMBER_NAME_CHECKED(UInterchangeGenericAssetsPipeline, AssetName)
 	};
 
@@ -913,7 +936,7 @@ void UInterchangeGenericAssetsPipeline::CreateSkeletonConflict(USkeleton* Specif
 			return;
 		}
 
-		if (!SpecifiedSkeleton && !SkeletalMesh->GetSkeleton())
+		if (!SpecifiedSkeleton && !(SkeletalMesh && SkeletalMesh->GetSkeleton()))
 		{
 			return;
 		}
@@ -921,7 +944,12 @@ void UInterchangeGenericAssetsPipeline::CreateSkeletonConflict(USkeleton* Specif
 		const bool bConvertStaticToSkeletalActive = CommonSkeletalMeshesAndAnimationsProperties->bConvertStaticsWithMorphTargetsToSkeletals || CommonMeshesProperties->ForceAllMeshAsType == EInterchangeForceMeshType::IFMT_SkeletalMesh;
 		//If we have a compatible skeleton we do not need to create a conflict, for stricter comparisons we check for identical skeletons to report any deviations.
 		constexpr bool bCheckForIdenticalSkeleton = true;
-		if (UE::Interchange::Private::FSkeletonHelper::IsCompatibleSkeleton(SpecifiedSkeleton ? SpecifiedSkeleton : SkeletalMesh->GetSkeleton(), RootJointNodeId, TransientBaseNodeContainer, bConvertStaticToSkeletalActive, bCheckForIdenticalSkeleton))
+		if (UE::Interchange::Private::FSkeletonHelper::IsCompatibleSkeleton(SpecifiedSkeleton ? SpecifiedSkeleton : SkeletalMesh->GetSkeleton()
+			, RootJointNodeId
+			, TransientBaseNodeContainer
+			, bConvertStaticToSkeletalActive
+			, bCheckForIdenticalSkeleton
+			, CommonMeshesProperties->bImportSockets))
 		{
 			return;
 		}
@@ -1018,7 +1046,7 @@ TArray<FInterchangeConflictInfo> UInterchangeGenericAssetsPipeline::GetConflictI
 		CreateMaterialConflict(StaticMesh, SkeletalMesh, TransientBaseNodeContainer);
 	}
 
-	if (SpecifiedSkeleton && SkeletalMesh)
+	if (SpecifiedSkeleton || SkeletalMesh)
 	{
 		CreateSkeletonConflict(SpecifiedSkeleton, SkeletalMesh, TransientBaseNodeContainer);
 	}
@@ -1075,7 +1103,11 @@ void UInterchangeGenericAssetsPipeline::ShowConflictDialog(const FGuid& Conflict
 								//Do not list transient package objects
 								for (UObject* FoundReferencerObject : FoundReferencerObjects)
 								{
-									if (FoundReferencerObject->GetOutermost() != GetTransientPackage())
+									UClass* ObjectClass = FoundReferencerObject->GetClass();
+									if (FoundReferencerObject->GetOutermost() != GetTransientPackage()
+										&& !ObjectClass->IsChildOf(UInterchangePipelineBase::StaticClass())
+										&& !ObjectClass->IsChildOf(UInterchangeBlueprintPipelineBase::StaticClass())
+										&& !ObjectClass->IsChildOf(UInterchangePythonPipelineBase::StaticClass()))
 									{
 										ReferencerObjects.Add(FoundReferencerObject);
 									}
@@ -1114,7 +1146,7 @@ void UInterchangeGenericAssetsPipeline::ShowConflictDialog(const FGuid& Conflict
 								for (const FName& AssetDependencyName : AssetDependencies)
 								{
 									const FString PackageString = AssetDependencyName.ToString();
-									const FSoftObjectPath FullAssetPath(*PackageString, *FPackageName::GetLongPackageAssetName(PackageString), {});
+									const FSoftObjectPath FullAssetPath(FTopLevelAssetPath(*PackageString, *FPackageName::GetLongPackageAssetName(PackageString)));
 									FAssetData AssetData = AssetRegistryModule.Get().GetAssetByObjectPath(FullAssetPath);
 									if (AssetData.GetClass() != nullptr)
 									{
@@ -1238,11 +1270,39 @@ void UInterchangeGenericAssetsPipeline::ExecutePipeline(UInterchangeBaseNodeCont
 	}
 
 	ImplementUseSourceNameForAssetOption(InBaseNodeContainer, InSourceDatas);
-	//Make sure all factory nodes have the specified strategy
-	InBaseNodeContainer->IterateNodesOfType<UInterchangeFactoryBaseNode>([ReimportStrategyClosure = ReimportStrategy](const FString& NodeUid, UInterchangeFactoryBaseNode* FactoryNode)
+
+	// Setup the source node sub paths, which will be used here but also by all other pipelines that run after us and create asset factory nodes
+	UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::FindOrCreateUniqueInstance(InBaseNodeContainer);
+
+	SourceNode->SetCustomReimportStrategyFlags(int8(ReimportStrategy));
+
+	if (bAssetTypeSubFolders)
+	{
+		SourceNode->SetCustomUseAssetTypeSubPathSuffix(bAssetTypeSubFolders);
+	}
+	if (bSceneNameSubFolder)
+	{
+		FString SceneNameFolderPrefix = FPaths::GetBaseFilename(InSourceDatas[0]->GetFilename());
+
+		UInterchangeManager::GetInterchangeManager().SanitizeNameInline(
+			SceneNameFolderPrefix,
+			ESanitizeNameTypeFlags::ObjectName | ESanitizeNameTypeFlags::ObjectPath | ESanitizeNameTypeFlags::LongPackage
+		);
+
+		SourceNode->SetCustomSubPathPrefix(SceneNameFolderPrefix);
+	}
+
+	InBaseNodeContainer->IterateNodesOfType<UInterchangeFactoryBaseNode>(
+		[SourceNode, ReimportStrategyClosure = ReimportStrategy](const FString& NodeUid, UInterchangeFactoryBaseNode* FactoryNode)
 		{
+			// This obviously only covers the factory nodes that were created so far. Any pipeline after this will need
+			// to call this themselves if they create additional asset factory nodes
+			UE::Interchange::PipelineHelper::FillSubPathFromSourceNode(FactoryNode, SourceNode);
+
+			// Make sure all factory nodes have the specified strategy
 			FactoryNode->SetReimportStrategyFlags(ReimportStrategyClosure);
-		});
+		}
+	);
 }
 
 void UInterchangeGenericAssetsPipeline::ExecutePostFactoryPipeline(const UInterchangeBaseNodeContainer* InBaseNodeContainer, const FString& NodeKey, UObject* CreatedAsset, bool bIsAReimport)
@@ -1288,19 +1348,15 @@ void UInterchangeGenericAssetsPipeline::AddMetaData(UObject* CreatedAsset, const
 
 	const FString InterchangeMetaDataPrefix = TEXT("INTERCHANGE.");
 
-	bool bAssetIsActor = CreatedAsset->IsA<AActor>();
+	const bool bAssetIsActor = CreatedAsset->IsA<AActor>();
 #if WITH_EDITORONLY_DATA
-	UMetaData* MetaData = CreatedAsset->GetOutermost()->GetMetaData();
+	FMetaData& MetaData = CreatedAsset->GetPackage()->GetMetaData();
 #endif
-
-	bool bProcessMetaData = 
-#if WITH_EDITORONLY_DATA
-		MetaData ||
-#endif
-		bAssetIsActor;
 
 	TMap<FString, FString> MetaDataMap;
-	if (bProcessMetaData)
+#ifndef WITH_EDITORONLY_DATA
+	if (bAssetIsActor)
+#endif
 	{
 		TArray<FInterchangeUserDefinedAttributeInfo> UserAttributeInfos;
 		UInterchangeUserDefinedAttributesAPI::GetUserDefinedAttributeInfos(Node, UserAttributeInfos);
@@ -1532,43 +1588,40 @@ void UInterchangeGenericAssetsPipeline::AddMetaData(UObject* CreatedAsset, const
 
 #if WITH_EDITORONLY_DATA
 	//Add UObject package meta data
-	if (MetaData)
+	//Cleanup existing INTERCHANGE_ prefix metadata name for this object (in case we re-import)
 	{
-		//Cleanup existing INTERCHANGE_ prefix metadata name for this object (in case we re-import)
+		TArray<FName> InterchangeMetaDataKeys;
+		if(TMap<FName, FString>* MetaDataMapPtr = MetaData.GetMapForObject(CreatedAsset))
 		{
-			TArray<FName> InterchangeMetaDataKeys;
-			if(TMap<FName, FString>* MetaDataMapPtr = MetaData->GetMapForObject(CreatedAsset))
+			for (const TPair<FName, FString>& ObjectMetadata : *MetaDataMapPtr)
 			{
-				for (const TPair<FName, FString>& ObjectMetadata : *MetaDataMapPtr)
+				if (ObjectMetadata.Key.ToString().StartsWith(InterchangeMetaDataPrefix))
 				{
-					if (ObjectMetadata.Key.ToString().StartsWith(InterchangeMetaDataPrefix))
-					{
-						InterchangeMetaDataKeys.Add(ObjectMetadata.Key);
-					}
+					InterchangeMetaDataKeys.Add(ObjectMetadata.Key);
 				}
-				for (const FName& MetaDataKey : InterchangeMetaDataKeys)
-				{
-					MetaData->RemoveValue(CreatedAsset, MetaDataKey);
-				}
+			}
+			for (const FName& MetaDataKey : InterchangeMetaDataKeys)
+			{
+				MetaData.RemoveValue(CreatedAsset, MetaDataKey);
 			}
 		}
-		for (const TPair<FString, FString>& MetaDataPair : MetaDataMap)
+	}
+	for (const TPair<FString, FString>& MetaDataPair : MetaDataMap)
+	{
+		FString MetaDataKeyStr = InterchangeMetaDataPrefix + MetaDataPair.Key;
+		if (MetaDataKeyStr.Len() < NAME_SIZE)
 		{
-			FString MetaDataKeyStr = InterchangeMetaDataPrefix + MetaDataPair.Key;
-			if (MetaDataKeyStr.Len() < NAME_SIZE)
-			{
-				const FName& MetaDataKey = FName(MetaDataKeyStr);
-				//SetValue either add the key or set the new value
-				MetaData->SetValue(CreatedAsset, MetaDataKey, *MetaDataPair.Value);
-			}
-			else if (!bHasNotify_MetaDataAttributeKeyNameTooLong)
-			{
-				bHasNotify_MetaDataAttributeKeyNameTooLong = true;
-				//We cannot add this meta data, notify the user the meta attribute key name is too long
-				UInterchangeResultWarning_Generic* Message = AddMessage<UInterchangeResultWarning_Generic>();
-				Message->Text = FText::Format(NSLOCTEXT("UInterchangeGenericAssetsPipeline", "MetadataKeyNameTooLong", "One or more metadata key(s) cannot be added because the name exceeds the maximum length ({0}) allowed by the engine. The metadata is provided by the source file node's custom attributes."),
-					FText::AsNumber(NAME_SIZE));
-			}
+			const FName& MetaDataKey = FName(MetaDataKeyStr);
+			//SetValue either add the key or set the new value
+			MetaData.SetValue(CreatedAsset, MetaDataKey, *MetaDataPair.Value);
+		}
+		else if (!bHasNotify_MetaDataAttributeKeyNameTooLong)
+		{
+			bHasNotify_MetaDataAttributeKeyNameTooLong = true;
+			//We cannot add this meta data, notify the user the meta attribute key name is too long
+			UInterchangeResultWarning_Generic* Message = AddMessage<UInterchangeResultWarning_Generic>();
+			Message->Text = FText::Format(NSLOCTEXT("UInterchangeGenericAssetsPipeline", "MetadataKeyNameTooLong", "One or more metadata key(s) cannot be added because the name exceeds the maximum length ({0}) allowed by the engine. The metadata is provided by the source file node's custom attributes."),
+				FText::AsNumber(NAME_SIZE));
 		}
 	}
 #endif

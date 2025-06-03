@@ -23,6 +23,8 @@
 #include "UObject/WeakObjectPtr.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#define UE_API MOVIESCENE_API
+
 class IMovieScenePlayer;
 class UMovieSceneSequence;
 class UObject;
@@ -40,9 +42,9 @@ namespace UE::MovieScene
 	/**
 	 * Playback capability for being notified of object bindings changing.
 	 */
-	struct MOVIESCENE_API IObjectBindingNotifyPlaybackCapability
+	struct IObjectBindingNotifyPlaybackCapability
 	{
-		static TPlaybackCapabilityID<IObjectBindingNotifyPlaybackCapability> ID;
+		UE_DECLARE_MOVIESCENE_PLAYBACK_CAPABILITY_API(MOVIESCENE_API, IObjectBindingNotifyPlaybackCapability)
 
 		/** Called when multiple object bindings have changed. */
 		virtual void NotifyBindingsChanged() {}
@@ -54,9 +56,9 @@ namespace UE::MovieScene
 	/**
 	 * Playback capability for storing static object binding overrides.
 	 */
-	struct MOVIESCENE_API IStaticBindingOverridesPlaybackCapability
+	struct IStaticBindingOverridesPlaybackCapability
 	{
-		static TPlaybackCapabilityID<IStaticBindingOverridesPlaybackCapability> ID;
+		UE_DECLARE_MOVIESCENE_PLAYBACK_CAPABILITY_API(MOVIESCENE_API, IStaticBindingOverridesPlaybackCapability)
 
 		virtual ~IStaticBindingOverridesPlaybackCapability() {}
 
@@ -66,6 +68,21 @@ namespace UE::MovieScene
 		virtual void AddBindingOverride(const FMovieSceneEvaluationOperand& InOperand, const FMovieSceneEvaluationOperand& InOverrideOperand) = 0;
 		/** Removes any override set for the given operand */
 		virtual void RemoveBindingOverride(const FMovieSceneEvaluationOperand& InOperand) = 0;
+	};
+
+	/**
+	 * A re-usable implementation of IStaticBindingOverridesPlaybackCapability.
+	 */
+	struct FStaticBindingOverrides : public IStaticBindingOverridesPlaybackCapability
+	{
+		UE_API virtual FMovieSceneEvaluationOperand* GetBindingOverride(const FMovieSceneEvaluationOperand& InOperand) override;
+		UE_API virtual void AddBindingOverride(const FMovieSceneEvaluationOperand& InOperand, const FMovieSceneEvaluationOperand& InOverrideOperand) override;
+		UE_API virtual void RemoveBindingOverride(const FMovieSceneEvaluationOperand& InOperand) override;
+
+	private:
+		TMap<FMovieSceneEvaluationOperand, FMovieSceneEvaluationOperand> BindingOverrides;
+
+		friend class ::IMovieScenePlayer;
 	};
 
 }  // namespace UE::MovieScene
@@ -290,7 +307,11 @@ struct FMovieSceneEvaluationState : public UE::MovieScene::IPlaybackCapability
 {
 	using FSharedPlaybackState = UE::MovieScene::FSharedPlaybackState;
 
-	MOVIESCENE_API static UE::MovieScene::TPlaybackCapabilityID<FMovieSceneEvaluationState> ID;
+	UE_DECLARE_MOVIESCENE_PLAYBACK_CAPABILITY_API(MOVIESCENE_API, FMovieSceneEvaluationState)
+
+	FMovieSceneEvaluationState() = default;
+	FMovieSceneEvaluationState(const FMovieSceneEvaluationState&) = delete;
+	FMovieSceneEvaluationState& operator=(const FMovieSceneEvaluationState&) = delete;
 
 	/**
 	 * Assign a sequence to a specific ID
@@ -500,3 +521,5 @@ private:
 	/** Current serial number of this collection of caches */
 	uint32 SerialNumber = 0;
 };
+
+#undef UE_API

@@ -31,6 +31,20 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
+		public override StringBuilder AppendText(StringBuilder builder, UhtPropertyTextType textType, bool isTemplateArgument = false)
+		{
+			switch (textType)
+			{
+				case UhtPropertyTextType.VerseMangledType:
+					builder.Append("int");
+					return builder;
+
+				default:
+					return base.AppendText(builder, textType, isTemplateArgument);
+			}
+		}
+
+		/// <inheritdoc/>
 		public override StringBuilder AppendMemberDecl(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
 		{
 			return AppendMemberDecl(builder, context, name, nameSuffix, tabs, "FInt64PropertyParams");
@@ -61,9 +75,9 @@ namespace EpicGames.UHT.Types
 		[UhtPropertyType(Keyword = "int64", Options = UhtPropertyTypeOptions.Simple | UhtPropertyTypeOptions.Immediate)]
 		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
 		[SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Attribute accessed method")]
-		private static UhtProperty? Int64Property(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken)
+		private static UhtProperty? Int64Property(UhtPropertyResolveArgs args)
 		{
-			return new UhtInt64Property(propertySettings);
+			return new UhtInt64Property(args.PropertySettings);
 		}
 		#endregion
 	}

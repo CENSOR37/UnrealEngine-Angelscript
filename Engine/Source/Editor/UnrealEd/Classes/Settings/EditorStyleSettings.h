@@ -76,6 +76,18 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "Accessibility")
 	bool bColorVisionDeficiencyCorrectionPreviewWithDeficiency;
 
+	/** The color used for the X axis */
+	UPROPERTY(EditAnywhere, config, Category = UserInterface, meta = (ConfigRestartRequired = true))
+	FLinearColor XAxisColor;
+
+	/** The color used for the Y axis */
+	UPROPERTY(EditAnywhere, config, Category = UserInterface, meta = (ConfigRestartRequired = true))
+	FLinearColor YAxisColor;
+
+	/** The color used for the Z axis */
+	UPROPERTY(EditAnywhere, config, Category = UserInterface, meta = (ConfigRestartRequired = true))
+	FLinearColor ZAxisColor;
+
 	/** The color used to represent selection */
 	UPROPERTY(EditAnywhere, config, Category=UserInterface, meta=(DisplayName="Viewport Selection Color"))
 	FLinearColor SelectionColor;
@@ -106,6 +118,10 @@ public:
 	/** If true the material editor and blueprint editor will show a grid on it's background. */
 	UPROPERTY(EditAnywhere, config, Category = Graphs, meta = (DisplayName = "Use Grids In The Material And Blueprint Editor"))
 	uint32 bUseGrid : 1;
+
+	/** Whether grid lines should be anti-aliased */
+	UPROPERTY(EditAnywhere, config, Category = Graphs, meta = (DisplayName = "Grid Anti-Alias"))
+	uint32 bAntiAliasGrid : 1;
 
 	/** The color used to represent regular grid lines */
 	UPROPERTY(EditAnywhere, config, Category = Graphs, meta = (DisplayName = "Grid Regular Color"))
@@ -165,6 +181,10 @@ public:
 
 	UPROPERTY(config)
 	FGuid CurrentAppliedTheme; 
+
+	/** If true MiddleEllipsis will be used by certain editor widget (ex: Tab Title/Outliner Actor Names), otherwise the default policy will be used instead */
+	UPROPERTY(EditAnywhere, config, Category=Text, meta = (ConfigRestartRequired = true))
+	bool bEnableMiddleEllipsis = true;
 
 public:
 

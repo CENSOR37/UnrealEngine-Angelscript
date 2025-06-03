@@ -81,7 +81,7 @@ namespace
 	 * @param MeshPtr Pointer to the mesh whose channels we want to count
 	 * @return : the amount of channels found.
 	 */
-	int32 GetMeshChannelCount (mu::Ptr<const mu::Mesh> MeshPtr)
+	int32 GetMeshChannelCount (TSharedPtr<const mu::FMesh> MeshPtr)
 	{
 		check(MeshPtr)
 
@@ -135,7 +135,7 @@ public:
 		// The amount of mesh vertex buffer and image buffer channels
 		if (ColumnName == MeshConstantTitles::MeshChannels)
 		{
-			mu::Ptr<const mu::Mesh> Mesh = RowElement->MeshPtr.get();
+			TSharedPtr<const mu::FMesh> Mesh = RowElement->MeshPtr;
 			const int32 ChannelCount =  GetMeshChannelCount(Mesh);
 			const FText ChannelCountText = FText::AsNumber(ChannelCount);
 			return SNew(STextBlock).Text(ChannelCountText);
@@ -144,7 +144,7 @@ public:
 		// The amount of indices of the mesh
 		if (ColumnName == MeshConstantTitles::MeshIndices)
 		{
-			mu::Ptr<const mu::Mesh> Mesh = RowElement->MeshPtr.get();
+			TSharedPtr<const mu::FMesh> Mesh = RowElement->MeshPtr;
 			const FText IndexCount = FText::AsNumber(Mesh->GetIndexCount());
 			return SNew(STextBlock).Text(IndexCount);
 		}
@@ -152,7 +152,7 @@ public:
 		// The amount of vertices of the mesh
 		if (ColumnName == MeshConstantTitles::MeshVertices)
 		{
-			mu::Ptr<const mu::Mesh> Mesh = RowElement->MeshPtr.get();
+			TSharedPtr<const mu::FMesh> Mesh = RowElement->MeshPtr;
 			const FText VertexCount = FText::AsNumber(Mesh->GetVertexCount());
 			return SNew(STextBlock).Text(VertexCount);
 		}
@@ -160,7 +160,7 @@ public:
 		// Memory used by the mesh 
 		if (ColumnName == MeshConstantTitles::MeshMemory)
 		{
-			mu::Ptr<const mu::Mesh> Mesh = RowElement->MeshPtr.get();
+			TSharedPtr<const mu::FMesh> Mesh = RowElement->MeshPtr;
 			const FText SizeAsText = GenerateTextForSize(Mesh->GetDataSize());
 			return SNew(STextBlock).Text(SizeAsText);
 		}
@@ -244,7 +244,7 @@ public:
 	{
 		check(RowElement);
 
-		const mu::Image* Image = RowElement->ImagePtr.get();
+		const mu::FImage* Image = RowElement->ImagePtr.Get();
 		
 		// Index
 		if (ColumnName == ImageConstantTitles::ImageID)
@@ -430,6 +430,27 @@ public:
 	}
 };
 
+class SMutableConstantPhysicsRow final : public STableRow<TSharedPtr<FMutableConstantPhysicsElement>>
+{
+public:
+	void Construct(const FArguments& Args, const TSharedRef<STableViewBase>& InOwnerTableView, const TSharedPtr<FMutableConstantPhysicsElement>& InRowElement)
+	{
+		check(InRowElement);
+		const FText PhysicsProxyText = FText::Format( LOCTEXT("PhysicsConstantProxyLabel", "{0}_PHYSICS "),InRowElement->IndexOnSourceVector);
+
+		this->ChildSlot
+		[
+			SNew(STextBlock)
+			.Text(PhysicsProxyText)
+		];
+
+		STableRow< TSharedPtr<FMutableConstantPhysicsElement> >::ConstructInternal(
+			STableRow::FArguments()
+			.ShowSelection(true)
+			, InOwnerTableView);
+	}
+};
+
 #pragma endregion SUPPORT_CLASSES
 
 
@@ -475,7 +496,7 @@ void SMutableConstantsWidget::Construct(const FArguments& InArgs,const mu::FProg
 	
 		+ SHeaderRow::Column(ImageConstantTitles::ImageSize)
 		.DefaultLabel(FText(LOCTEXT("ImageResolution","Resolution")))
-		.DefaultTooltip(FText(LOCTEXT("ImageResolutionolumnToolTip","Pixel resolution")))
+		.DefaultTooltip(FText(LOCTEXT("ImageResolutionColumnToolTip","Pixel resolution")))
 		.OnSort(this, &SMutableConstantsWidget::OnImageTableSortRequested)
 		.SortMode(this, &SMutableConstantsWidget::GetImageListColumnSortMode, ImageConstantTitles::ImageSize )
 		
@@ -757,6 +778,26 @@ void SMutableConstantsWidget::Construct(const FArguments& InArgs,const mu::FProg
 				.SelectionMode(ESelectionMode::Single)
 			]
 		]
+
+
+		// Physics Constants
+		+ SScrollBox::Slot()
+		.Padding(0,InBetweenListsVerticalPadding)
+		[
+			SAssignNew(PhysicsExpandableArea,SExpandableArea)
+			.OnAreaExpansionChanged(this,&SMutableConstantsWidget::OnPhysicsRegionExpansionChanged)
+			.InitiallyCollapsed(true)
+			.AreaTitle(this,&SMutableConstantsWidget::OnDrawPhysicsAreaTitle)
+			.BodyContent()
+			[
+				SAssignNew(ConstantPhysicsSlate,STileView<TSharedPtr<FMutableConstantPhysicsElement>>)
+				.OnSelectionChanged(this,&SMutableConstantsWidget::OnSelectedPhysicsChanged)
+				.ListItemsSource(&ConstantPhysicsElements)
+				.ItemHeight(ProxyEntryHeight)
+				.OnGenerateTile(this,&SMutableConstantsWidget::OnGeneratePhysicsRow)
+				.SelectionMode(ESelectionMode::Single)
+			]
+		]
 	];
 
 	// Store all the expandable areas so they are later reachable using loops
@@ -769,6 +810,7 @@ void SMutableConstantsWidget::Construct(const FArguments& InArgs,const mu::FProg
 	ExpandableAreas.Add(CurvesExpandableArea);
 	ExpandableAreas.Add(MatricesExpandableArea);
 	ExpandableAreas.Add(SkeletonsExpandableArea);
+	ExpandableAreas.Add(PhysicsExpandableArea);
 }
 
 
@@ -863,6 +905,13 @@ TSharedRef<ITableRow> SMutableConstantsWidget::OnGenerateSkeletonRow(
 	return Row;
 }
 
+TSharedRef<ITableRow> SMutableConstantsWidget::OnGeneratePhysicsRow(
+	TSharedPtr<FMutableConstantPhysicsElement> MutableConstantPhysicsElement,
+	const TSharedRef<STableViewBase>& OwnerTable) const
+{
+	TSharedRef<SMutableConstantPhysicsRow> Row = SNew(SMutableConstantPhysicsRow,OwnerTable,MutableConstantPhysicsElement);
+	return Row;
+}
 
 void SMutableConstantsWidget::OnImageTableSortRequested(EColumnSortPriority::Type ColumnSortPriority, const FName& ColumnID,
                                                         EColumnSortMode::Type ColumnSortMode)
@@ -1112,6 +1161,15 @@ void SMutableConstantsWidget::OnSkeletonsRegionExpansionChanged(bool bExpanded)
 	}
 }
 
+void SMutableConstantsWidget::OnPhysicsRegionExpansionChanged(bool bExpanded)
+{
+	if (bExpanded)
+	{
+		ContractExpandableAreas(PhysicsExpandableArea);
+	}
+}
+
+
 void SMutableConstantsWidget::ContractExpandableAreas(const TSharedPtr<SExpandableArea>& InException)
 {
 #if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
@@ -1147,20 +1205,21 @@ void SMutableConstantsWidget::LoadConstantElements()
 	LoadConstantShapes();
 	LoadConstantCurves();
 	LoadConstantSkeletons();
+	LoadConstantPhysics();
 }
 
 void SMutableConstantsWidget::LoadConstantStrings()
 {
 	check (MutableProgramPtr);
 
-	const int32 ConstantsCount = MutableProgramPtr->m_constantStrings.Num();
+	const int32 ConstantsCount = MutableProgramPtr->ConstantStrings.Num();
 	ConstantStringElements.Empty(ConstantsCount);
 	uint64 ConstantStringsAccumulatedSize = 0;
 	
 	for (int32 StringAddressIndex = 0; StringAddressIndex < ConstantsCount; StringAddressIndex++)
 	{
 		TSharedPtr<FMutableConstantStringElement> ConstantStringElement = MakeShared<FMutableConstantStringElement>();
-		ConstantStringElement->MutableString = MutableProgramPtr->m_constantStrings[StringAddressIndex];
+		ConstantStringElement->MutableString = MutableProgramPtr->ConstantStrings[StringAddressIndex];
 		ConstantStringElement->IndexOnSourceVector = StringAddressIndex;
 		
 		// Cache resource size
@@ -1196,7 +1255,7 @@ void SMutableConstantsWidget::LoadConstantImages()
 		TSharedPtr<FMutableConstantImageElement> ConstantImageElement = MakeShared<FMutableConstantImageElement>();
 
 		MutableProgramPtr->GetConstant(ImageIndex, ConstantImageElement->ImagePtr, 0,
-			[this](int32 x, int32 y, int32 m, mu::EImageFormat f, mu::EInitializationType i) { return new mu::Image(x, y, m, f, i); });
+			[this](int32 x, int32 y, int32 m, mu::EImageFormat f, mu::EInitializationType i) { return MakeShared<mu::FImage>(x, y, m, f, i); });
 
 		ConstantImageElement->IndexOnSourceVector = ImageIndex;
 		
@@ -1213,7 +1272,15 @@ void SMutableConstantsWidget::LoadConstantMeshes()
 {
 	check (MutableProgramPtr);
 	
-	const int32 ConstantsCount = MutableProgramPtr->ConstantMeshes.Num();
+	TArray<TSharedPtr<const mu::FMesh>> AllMeshes;
+	AllMeshes.Reserve(MutableProgramPtr->ConstantMeshesPermanent.Num() + MutableProgramPtr->ConstantMeshesStreamed.Num() );
+	AllMeshes.Append(MutableProgramPtr->ConstantMeshesPermanent);
+	for (const TPair<uint32, TSharedPtr<const mu::FMesh>>& Entry : MutableProgramPtr->ConstantMeshesStreamed)
+	{
+		AllMeshes.Add(Entry.Value);
+	}
+
+	const int32 ConstantsCount = AllMeshes.Num();
 	if (ConstantMeshElements)
 	{
 		ConstantMeshElements->Empty(ConstantsCount);
@@ -1229,12 +1296,12 @@ void SMutableConstantsWidget::LoadConstantMeshes()
 	for (int32 MeshIndex = 0; MeshIndex < ConstantsCount; MeshIndex++)
 	{
 		TSharedPtr< FMutableConstantMeshElement> ConstantMeshElement = MakeShared<FMutableConstantMeshElement>();
-		ConstantMeshElement->MeshPtr = MutableProgramPtr->ConstantMeshes[MeshIndex].Value;
+		ConstantMeshElement->MeshPtr = AllMeshes[MeshIndex];
 		ConstantMeshElement->IndexOnSourceVector = MeshIndex;
 
 		// Actual core disk size would be:
-		//mu::OutputMemoryStream Stream;
-		//mu::OutputArchive Archive{ &Stream };
+		//mu::FOutputMemoryStream Stream;
+		//mu::FOutputArchive Archive{ &Stream };
 		//ConstantMeshElement->MeshPtr->Serialise(Archive);
 		//uint64 OtherSize = Stream.GetBufferSize();
 
@@ -1251,16 +1318,16 @@ void SMutableConstantsWidget::LoadConstantMeshes()
 void SMutableConstantsWidget::LoadConstantLayouts()
 {
 	check (MutableProgramPtr);
-	const int32 ConstantsCount = MutableProgramPtr->m_constantLayouts.Num();
+	const int32 ConstantsCount = MutableProgramPtr->ConstantLayouts.Num();
 	ConstantLayoutElements.Empty(ConstantsCount);
 	
-	mu::OutputMemoryStream Stream;
-	mu::OutputArchive Archive{&Stream};
+	mu::FOutputMemoryStream Stream;
+	mu::FOutputArchive Archive{&Stream};
 	
 	for (int32 LayoutIndex = 0; LayoutIndex < ConstantsCount; LayoutIndex++)
 	{		
 		TSharedPtr<FMutableConstantLayoutElement> ConstantLayoutElement = MakeShared<FMutableConstantLayoutElement>();
-		ConstantLayoutElement->Layout = MutableProgramPtr->m_constantLayouts[LayoutIndex];
+		ConstantLayoutElement->Layout = MutableProgramPtr->ConstantLayouts[LayoutIndex];
 		ConstantLayoutElement->IndexOnSourceVector = LayoutIndex;
 		
 		// Cache resource for later GetBufferSize() call
@@ -1276,16 +1343,16 @@ void SMutableConstantsWidget::LoadConstantLayouts()
 void SMutableConstantsWidget::LoadConstantSkeletons()
 {
 	check (MutableProgramPtr);
-	const int32 ConstantsCount = MutableProgramPtr->m_constantSkeletons.Num();
+	const int32 ConstantsCount = MutableProgramPtr->ConstantSkeletons.Num();
 	ConstantSkeletonElements.Empty(ConstantsCount);
 
-	mu::OutputMemoryStream Stream;
-	mu::OutputArchive Archive{&Stream};
+	mu::FOutputMemoryStream Stream;
+	mu::FOutputArchive Archive{&Stream};
 	
 	for (int32 SkeletonIndex = 0; SkeletonIndex < ConstantsCount; SkeletonIndex++)
 	{
 		TSharedPtr<FMutableConstantSkeletonElement> ConstantSkeletonElement = MakeShared<FMutableConstantSkeletonElement>();
-		ConstantSkeletonElement->Skeleton = MutableProgramPtr->m_constantSkeletons[SkeletonIndex];
+		ConstantSkeletonElement->Skeleton = MutableProgramPtr->ConstantSkeletons[SkeletonIndex];
 		ConstantSkeletonElement->IndexOnSourceVector = SkeletonIndex;
 		
 		ConstantSkeletonElement->Skeleton->Serialise(Archive);
@@ -1297,19 +1364,44 @@ void SMutableConstantsWidget::LoadConstantSkeletons()
 	ConstantSkeletonsFormattedSize = GenerateTextForSize(Stream.GetBufferSize());
 }
 
+void SMutableConstantsWidget::LoadConstantPhysics()
+{
+	check (MutableProgramPtr);
+	const int32 ConstantsCount = MutableProgramPtr->ConstantPhysicsBodies.Num();
+	ConstantPhysicsElements.Empty(ConstantsCount);
+
+	mu::FOutputMemoryStream Stream;
+	mu::FOutputArchive Archive{&Stream};
+	
+	for (int32 PhysicsIndex = 0; PhysicsIndex < ConstantsCount; PhysicsIndex++)
+	{
+		TSharedPtr<FMutableConstantPhysicsElement> ConstantPhysicsElement = MakeShared<FMutableConstantPhysicsElement>();
+		ConstantPhysicsElement->Physics = MutableProgramPtr->ConstantPhysicsBodies[PhysicsIndex];
+		ConstantPhysicsElement->IndexOnSourceVector = PhysicsIndex;
+	
+		ConstantPhysicsElement->Physics->Serialise(Archive);
+
+		ConstantPhysicsElements.Add(ConstantPhysicsElement);
+	}
+
+	// Cache the size in memory of the constants as a formatted text so it is able to be be later used by the UI
+	ConstantPhysicsFormattedSize = GenerateTextForSize(Stream.GetBufferSize());
+}
+
+
 void SMutableConstantsWidget::LoadConstantProjectors()
 {
 	check (MutableProgramPtr);
-	const int32 ConstantsCount = MutableProgramPtr->m_constantProjectors.Num();
+	const int32 ConstantsCount = MutableProgramPtr->ConstantProjectors.Num();
 	ConstantProjectorElements.Empty(ConstantsCount);
 
-	mu::OutputMemoryStream Stream;
-	mu::OutputArchive Archive{&Stream};
+	mu::FOutputMemoryStream Stream;
+	mu::FOutputArchive Archive{&Stream};
 	
 	for (int32 ProjectorIndex = 0; ProjectorIndex < ConstantsCount; ProjectorIndex++)
 	{
 		TSharedPtr<FMutableConstantProjectorElement> ConstantProjectorElement = MakeShared<FMutableConstantProjectorElement>();
-		ConstantProjectorElement->Projector = &(MutableProgramPtr->m_constantProjectors[ProjectorIndex]);
+		ConstantProjectorElement->Projector = &(MutableProgramPtr->ConstantProjectors[ProjectorIndex]);
 		ConstantProjectorElement->IndexOnSourceVector = ProjectorIndex;
 		
 		ConstantProjectorElement->Projector->Serialise(Archive);
@@ -1324,16 +1416,16 @@ void SMutableConstantsWidget::LoadConstantProjectors()
 void SMutableConstantsWidget::LoadConstantMatrices()
 {
 	check (MutableProgramPtr);
-	const int32 ConstantsCount = MutableProgramPtr->m_constantMatrices.Num();
+	const int32 ConstantsCount = MutableProgramPtr->ConstantMatrices.Num();
 	ConstantMatrixElements.Empty(ConstantsCount);
 
-	mu::OutputMemoryStream Stream;
-	mu::OutputArchive Archive{&Stream};
+	mu::FOutputMemoryStream Stream;
+	mu::FOutputArchive Archive{&Stream};
 	
 	for (int32 MatrixIndex = 0; MatrixIndex < ConstantsCount; MatrixIndex++)
 	{
 		TSharedPtr<FMutableConstantMatrixElement> ConstantMatrixElement = MakeShared<FMutableConstantMatrixElement>();
-		ConstantMatrixElement->Matrix = MutableProgramPtr->m_constantMatrices[MatrixIndex];
+		ConstantMatrixElement->Matrix = MutableProgramPtr->ConstantMatrices[MatrixIndex];
 		ConstantMatrixElement->IndexOnSourceVector = MatrixIndex;
 		
 		Archive << ConstantMatrixElement->Matrix;
@@ -1348,16 +1440,16 @@ void SMutableConstantsWidget::LoadConstantMatrices()
 void SMutableConstantsWidget::LoadConstantShapes()
 {
 	check (MutableProgramPtr);
-	const int32 ConstantsCount = MutableProgramPtr->m_constantShapes.Num();
+	const int32 ConstantsCount = MutableProgramPtr->ConstantShapes.Num();
 	ConstantShapeElements.Empty(ConstantsCount);
 
-	mu::OutputMemoryStream Stream;
-	mu::OutputArchive Archive{&Stream};	
+	mu::FOutputMemoryStream Stream;
+	mu::FOutputArchive Archive{&Stream};	
 	
 	for (int32 ShapeIndex = 0; ShapeIndex < ConstantsCount; ShapeIndex++)
 	{
 		TSharedPtr<FMutableConstantShapeElement> ConstantShapeElement = MakeShared<FMutableConstantShapeElement>();
-		ConstantShapeElement->Shape = &(MutableProgramPtr->m_constantShapes[ShapeIndex]);
+		ConstantShapeElement->Shape = &(MutableProgramPtr->ConstantShapes[ShapeIndex]);
 		ConstantShapeElement->IndexOnSourceVector = ShapeIndex;
 		
 		ConstantShapeElement->Shape->Serialise(Archive);
@@ -1375,8 +1467,8 @@ void SMutableConstantsWidget::LoadConstantCurves()
 	const int32 ConstantsCount = MutableProgramPtr->ConstantCurves.Num();
 	ConstantCurveElements.Empty(ConstantsCount);
 	
-	mu::OutputMemoryStream Stream;
-	mu::OutputArchive Archive{&Stream};
+	mu::FOutputMemoryStream Stream;
+	mu::FOutputArchive Archive{&Stream};
 	
 	for (int32 CurveIndex = 0; CurveIndex < ConstantsCount; CurveIndex++)
 	{
@@ -1399,41 +1491,45 @@ void SMutableConstantsWidget::LoadConstantCurves()
 #pragma region Previewer invocation methods
 
 
-void SMutableConstantsWidget::ClearSelectedConstantItems(mu::DATATYPE ExceptionDataType /* = mu::DATATYPE::DT_NONE */) const
+void SMutableConstantsWidget::ClearSelectedConstantItems(mu::EDataType ExceptionDataType /* = mu::EDataType::None */) const
 {
-	if (ExceptionDataType != mu::DATATYPE::DT_MESH)
+	if (ExceptionDataType != mu::EDataType::Mesh)
 	{
 		MeshListViewHandler->ClearSelection();
 	}
-	if (ExceptionDataType != mu::DATATYPE::DT_STRING)
+	if (ExceptionDataType != mu::EDataType::String)
 	{
 		ConstantStringsSlate->ClearSelection();
 	}
-	if (ExceptionDataType != mu::DATATYPE::DT_LAYOUT)
+	if (ExceptionDataType != mu::EDataType::Layout)
 	{
 		ConstantLayoutsSlate->ClearSelection();
 	}
-	if (ExceptionDataType != mu::DATATYPE::DT_PROJECTOR)
+	if (ExceptionDataType != mu::EDataType::Projector)
 	{
 		ConstantProjectorsSlate->ClearSelection();
 	}
-	if (ExceptionDataType != mu::DATATYPE::DT_MATRIX)
+	if (ExceptionDataType != mu::EDataType::Matrix)
 	{
 		ConstantMatricesSlate->ClearSelection();
 	}
-	if (ExceptionDataType != mu::DATATYPE::DT_SHAPE)
+	if (ExceptionDataType != mu::EDataType::Shape)
 	{
 		ConstantShapesSlate->ClearSelection();
 	}
-	if (ExceptionDataType != mu::DATATYPE::DT_CURVE)
+	if (ExceptionDataType != mu::EDataType::Curve)
 	{
 		ConstantCurvesSlate->ClearSelection();
 	}
-	if (ExceptionDataType != mu::DATATYPE::DT_SKELETON)
+	if (ExceptionDataType != mu::EDataType::Skeleton)
 	{
 		ConstantSkeletonsSlate->ClearSelection();
 	}
-	if (ExceptionDataType != mu::DATATYPE::DT_IMAGE)
+	if (ExceptionDataType != mu::EDataType::PhysicsAsset)
+	{
+		ConstantPhysicsSlate->ClearSelection();
+	}
+	if (ExceptionDataType != mu::EDataType::Image)
 	{
 		ImageListViewHandler->ClearSelection();
 		//ConstantImagesListView->ClearSelection();
@@ -1448,7 +1544,7 @@ void SMutableConstantsWidget::OnSelectedStringChanged(
 {
 	if (MutableConstantStringElement)
 	{
-		static constexpr mu::DATATYPE SlateDataType = mu::DATATYPE::DT_STRING;
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::String;
 
 		// Clear the selected CodeViewer row and all other constant viewer slates that are not the type provided.
 		MutableCodeViewerPtr->ClearSelectedTreeRow();
@@ -1466,7 +1562,7 @@ void SMutableConstantsWidget::OnSelectedImageChanged(
 {
 	if (MutableConstantImageElement)
 	{
-		static constexpr mu::DATATYPE SlateDataType = mu::DATATYPE::DT_IMAGE;
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::Image;
 
 		MutableCodeViewerPtr->ClearSelectedTreeRow();
 		ClearSelectedConstantItems(SlateDataType);
@@ -1482,7 +1578,7 @@ void SMutableConstantsWidget::OnSelectedMeshChanged(
 {
 	if (MutableConstantMeshElement)
 	{
-		static constexpr mu::DATATYPE SlateDataType = mu::DATATYPE::DT_MESH;
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::Mesh;
 		
 		MutableCodeViewerPtr->ClearSelectedTreeRow();
 		ClearSelectedConstantItems(SlateDataType);
@@ -1498,7 +1594,7 @@ void SMutableConstantsWidget::OnSelectedLayoutChanged(
 {
 	if (MutableConstantLayoutElement)
 	{
-		static constexpr mu::DATATYPE SlateDataType = mu::DATATYPE::DT_LAYOUT;
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::Layout;
 		
 		MutableCodeViewerPtr->ClearSelectedTreeRow();
 		ClearSelectedConstantItems(SlateDataType);
@@ -1514,7 +1610,7 @@ void SMutableConstantsWidget::OnSelectedProjectorChanged(
 {
 	if (MutableConstantProjectorElement)
 	{
-		static constexpr mu::DATATYPE SlateDataType = mu::DATATYPE::DT_PROJECTOR;
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::Projector;
 
 		MutableCodeViewerPtr->ClearSelectedTreeRow();
 		ClearSelectedConstantItems(SlateDataType);
@@ -1530,7 +1626,7 @@ void SMutableConstantsWidget::OnSelectedMatrixChanged(
 {
 	if (MutableConstantMatrixElement)
 	{
-		static constexpr mu::DATATYPE SlateDataType = mu::DATATYPE::DT_MATRIX;
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::Matrix;
 
 		MutableCodeViewerPtr->ClearSelectedTreeRow();
 		ClearSelectedConstantItems(SlateDataType);
@@ -1546,7 +1642,7 @@ void SMutableConstantsWidget::OnSelectedShapeChanged(
 {
 	if (MutableConstantShapeElement)
 	{
-		static constexpr mu::DATATYPE SlateDataType = mu::DATATYPE::DT_SHAPE;
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::Shape;
 
 		MutableCodeViewerPtr->ClearSelectedTreeRow();
 		ClearSelectedConstantItems(SlateDataType);
@@ -1562,7 +1658,7 @@ void SMutableConstantsWidget::OnSelectedCurveChanged(
 {
 	if (MutableConstantCurveElement)
 	{
-		static constexpr mu::DATATYPE SlateDataType = mu::DATATYPE::DT_CURVE;
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::Curve;
 
 		MutableCodeViewerPtr->ClearSelectedTreeRow();
 		ClearSelectedConstantItems(SlateDataType);
@@ -1578,13 +1674,29 @@ void SMutableConstantsWidget::OnSelectedSkeletonChanged(
 {
 	if (MutableConstantSkeletonElement)
 	{
-		static constexpr mu::DATATYPE SlateDataType = mu::DATATYPE::DT_SKELETON;
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::Skeleton;
 
 		MutableCodeViewerPtr->ClearSelectedTreeRow();
 		ClearSelectedConstantItems(SlateDataType);
 
 		MutableCodeViewerPtr->PreviewMutableSkeleton(MutableConstantSkeletonElement->Skeleton);
 		MutableCodeViewerPtr->CacheAddressesRelatedWithConstantResource(SlateDataType,MutableConstantSkeletonElement->IndexOnSourceVector);
+	}
+}
+
+void SMutableConstantsWidget::OnSelectedPhysicsChanged(
+	TSharedPtr<FMutableConstantPhysicsElement> MutableConstantPhysicsElement,
+	ESelectInfo::Type SelectionType) const
+{
+	if (MutableConstantPhysicsElement)
+	{
+		static constexpr mu::EDataType SlateDataType = mu::EDataType::PhysicsAsset;
+
+		MutableCodeViewerPtr->ClearSelectedTreeRow();
+		ClearSelectedConstantItems(SlateDataType);
+
+		MutableCodeViewerPtr->PreviewMutablePhysics(MutableConstantPhysicsElement->Physics);
+		MutableCodeViewerPtr->CacheAddressesRelatedWithConstantResource(SlateDataType,MutableConstantPhysicsElement->IndexOnSourceVector);
 	}
 }
 
@@ -1636,6 +1748,11 @@ FText SMutableConstantsWidget::OnDrawCurvesAreaTitle() const
 FText SMutableConstantsWidget::OnDrawSkeletonsAreaTitle() const
 {
 	return FText::Format( LOCTEXT("SkeletonConstantsTitle", "Skeleton Constants ({0}) : {1} "), ConstantSkeletonElements.Num(), ConstantSkeletonsFormattedSize);
+}
+
+FText SMutableConstantsWidget::OnDrawPhysicsAreaTitle() const
+{
+	return FText::Format( LOCTEXT("PhysicsConstantsTitle", "Physics Constants ({0}) : {1} "), ConstantPhysicsElements.Num(), ConstantPhysicsFormattedSize);
 }
 
 #pragma endregion

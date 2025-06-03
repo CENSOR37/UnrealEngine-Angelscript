@@ -31,10 +31,10 @@
 
 namespace UE::EnhancedInput
 {
-	/** The name of the slot that these settings will save to */
-	static const FString SETTINGS_SLOT_NAME = TEXT("EnhancedInputUserSettings");
-
 	UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_DefaultProfileIdentifier, "InputUserSettings.Profiles.Default");
+	
+	static const FString DefaultProfileIdentifierString = TEXT("InputUserSettings.Profiles.Default");
+	
 	static const FText DefaultProfileDisplayName = LOCTEXT("Default_Profile_name", "Default Profile");
 	
 	UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_InvalidMappingName, "InputUserSettings.FailureReasons.InvalidMappingName");
@@ -49,7 +49,7 @@ namespace UE::EnhancedInput
 		{
 			if (const UEnhancedInputUserSettings* Settings = Subsystem->GetUserSettings())
 			{
-				if (const UEnhancedPlayerMappableKeyProfile* Profile = Settings->GetCurrentKeyProfile())
+				if (const UEnhancedPlayerMappableKeyProfile* Profile = Settings->GetActiveKeyProfile())
 				{
 					Profile->DumpProfileToLog();	
 				}
@@ -82,6 +82,7 @@ namespace UE::EnhancedInput
 ///////////////////////////////////////////////////////////
 // FMapPlayerKeyArgs
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FMapPlayerKeyArgs::FMapPlayerKeyArgs()
 	: MappingName(NAME_None)
 	, Slot(EPlayerMappableKeySlot::Unspecified)
@@ -91,6 +92,7 @@ FMapPlayerKeyArgs::FMapPlayerKeyArgs()
 	, bDeferOnSettingsChangedBroadcast (false)
 {
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 ///////////////////////////////////////////////////////////
 // FPlayerKeyMapping
@@ -104,7 +106,10 @@ FPlayerKeyMapping::FPlayerKeyMapping()
 	, DefaultKey(EKeys::Invalid)
 	, CurrentKey(EKeys::Invalid)
 	, HardwareDeviceId(FHardwareDeviceIdentifier::Invalid)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	, AssociatedInputAction(nullptr)
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	, AssociatedInputActionSoft(nullptr)
 {
 }
 
@@ -120,8 +125,24 @@ FPlayerKeyMapping::FPlayerKeyMapping(
 	, DefaultKey(OriginalMapping.Key)
 	, CurrentKey(OriginalMapping.Key)
 	, HardwareDeviceId(InHardwareDevice)
-	, AssociatedInputAction(OriginalMapping.Action)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	, AssociatedInputAction(nullptr)
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	, AssociatedInputActionSoft(OriginalMapping.Action)
 {
+}
+
+FPlayerKeyMapping::FPlayerKeyMapping(const FPlayerKeyMapping& Other)
+{
+	MappingName = Other.MappingName;
+	DisplayName = Other.DisplayName;
+	DisplayCategory = Other.DisplayCategory;
+	Slot = Other.Slot;
+	bIsDirty = Other.bIsDirty;
+	DefaultKey = Other.DefaultKey;
+	CurrentKey = Other.CurrentKey;
+	HardwareDeviceId = Other.HardwareDeviceId;
+	AssociatedInputActionSoft = Other.AssociatedInputActionSoft;
 }
 
 // The default constructor creates an invalid mapping. Use this as a way to return references
@@ -159,7 +180,7 @@ FString FPlayerKeyMapping::ToString() const
 			*DefaultKey.ToString(),
 			*CurrentKey.ToString(),
 			*HardwareDeviceId.ToString(),
-			AssociatedInputAction ? *AssociatedInputAction->GetFName().ToString() : TEXT("NULL INPUT ACTION"));
+			AssociatedInputActionSoft.IsValid() ? *AssociatedInputActionSoft.Get()->GetFName().ToString() : TEXT("NULL INPUT ACTION"));
 }
 
 const FName FPlayerKeyMapping::GetMappingName() const
@@ -199,7 +220,7 @@ EHardwareDeviceSupportedFeatures::Type FPlayerKeyMapping::GetHardwareDeviceSuppo
 
 const UInputAction* FPlayerKeyMapping::GetAssociatedInputAction() const
 {
-	return AssociatedInputAction;
+	return AssociatedInputActionSoft.Get();
 }
 
 uint32 GetTypeHash(const FPlayerKeyMapping& InMapping)
@@ -245,7 +266,7 @@ void FPlayerKeyMapping::UpdateMetadataFromActionKeyMapping(const FEnhancedAction
 	
 	DisplayCategory = OriginalMapping.GetDisplayCategory();
 	DisplayName = OriginalMapping.GetDisplayName();
-	AssociatedInputAction = OriginalMapping.Action;
+	AssociatedInputActionSoft = OriginalMapping.Action;
 }
 
 void FPlayerKeyMapping::UpdateDefaultKeyFromActionKeyMapping(const FEnhancedActionKeyMapping& OriginalMapping)
@@ -277,6 +298,36 @@ bool FPlayerKeyMapping::operator!=(const FPlayerKeyMapping& Other) const
 	return !FPlayerKeyMapping::operator==(Other);
 }
 
+FPlayerKeyMapping& FPlayerKeyMapping::operator=(FPlayerKeyMapping& Other)
+{
+	MappingName = Other.MappingName;
+	DisplayName = Other.DisplayName;
+	DisplayCategory = Other.DisplayCategory;
+	Slot = Other.Slot;
+	bIsDirty = Other.bIsDirty;
+	DefaultKey = Other.DefaultKey;
+	CurrentKey = Other.CurrentKey;
+	HardwareDeviceId = Other.HardwareDeviceId;
+	AssociatedInputActionSoft = Other.AssociatedInputActionSoft;
+
+	return *this;
+}
+
+FPlayerKeyMapping& FPlayerKeyMapping::operator=(const FPlayerKeyMapping& Other)
+{
+	MappingName = Other.MappingName;
+	DisplayName = Other.DisplayName;
+	DisplayCategory = Other.DisplayCategory;
+	Slot = Other.Slot;
+	bIsDirty = Other.bIsDirty;
+	DefaultKey = Other.DefaultKey;
+	CurrentKey = Other.CurrentKey;
+	HardwareDeviceId = Other.HardwareDeviceId;
+	AssociatedInputActionSoft = Other.AssociatedInputActionSoft;
+
+	return *this;
+}
+
 const bool FPlayerKeyMapping::IsDirty() const
 {
 	return bIsDirty;
@@ -296,17 +347,17 @@ void UEnhancedPlayerMappableKeyProfile::ResetToDefault()
 		}
 	}
 	
-	UE_LOG(LogEnhancedInput, Verbose, TEXT("Reset Player Mappable Key Profile '%s' to default values"), *ProfileIdentifier.ToString());
+	UE_LOG(LogEnhancedInput, Verbose, TEXT("Reset Player Mappable Key Profile '%s' to default values"), *ProfileIdentifierString);
 }
 
 void UEnhancedPlayerMappableKeyProfile::EquipProfile()
 {
-	UE_LOG(LogEnhancedInput, Verbose, TEXT("Equipping Player Mappable Key Profile '%s'"), *ProfileIdentifier.ToString());
+	UE_LOG(LogEnhancedInput, Verbose, TEXT("Equipping Player Mappable Key Profile '%s'"), *ProfileIdentifierString);
 }
 
 void UEnhancedPlayerMappableKeyProfile::UnEquipProfile()
 {
-	UE_LOG(LogEnhancedInput, Verbose, TEXT("Unequipping Player Mappable Key Profile '%s'"), *ProfileIdentifier.ToString());
+	UE_LOG(LogEnhancedInput, Verbose, TEXT("Unequipping Player Mappable Key Profile '%s'"), *ProfileIdentifierString);
 }
 
 void UEnhancedPlayerMappableKeyProfile::SetDisplayName(const FText& NewDisplayName)
@@ -314,9 +365,16 @@ void UEnhancedPlayerMappableKeyProfile::SetDisplayName(const FText& NewDisplayNa
 	DisplayName = NewDisplayName;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 const FGameplayTag& UEnhancedPlayerMappableKeyProfile::GetProfileIdentifer() const
 {
 	return ProfileIdentifier;
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+const FString& UEnhancedPlayerMappableKeyProfile::GetProfileIdString() const
+{
+	return ProfileIdentifierString;
 }
 
 const FText& UEnhancedPlayerMappableKeyProfile::GetProfileDisplayName() const
@@ -358,7 +416,7 @@ void UEnhancedPlayerMappableKeyProfile::DumpProfileToLog() const
 FString UEnhancedPlayerMappableKeyProfile::ToString() const
 {
 	TStringBuilder<1024> Builder;
-	Builder.Appendf(TEXT("Key Profile '%s' has %d key mappings\n"), *ProfileIdentifier.ToString(), PlayerMappedKeys.Num());
+	Builder.Appendf(TEXT("Key Profile '%s' has %d key mappings\n"), *ProfileIdentifierString, PlayerMappedKeys.Num());
 	
 	for (const TPair<FName, FKeyMappingRow>& Pair : PlayerMappedKeys)
 	{
@@ -387,7 +445,7 @@ int32 UEnhancedPlayerMappableKeyProfile::GetMappedKeysInRow(const FName MappingN
 	}
 	else
 	{
-		UE_LOG(LogEnhancedInput, Verbose, TEXT("Player Mappable Key Profile '%s' doesn't have any mappings for '%s'"), *ProfileIdentifier.ToString(), *MappingName.ToString());
+		UE_LOG(LogEnhancedInput, Verbose, TEXT("Player Mappable Key Profile '%s' doesn't have any mappings for '%s'"), *ProfileIdentifierString, *MappingName.ToString());
 	}
 	return OutKeys.Num();
 }
@@ -435,7 +493,7 @@ int32 UEnhancedPlayerMappableKeyProfile::QueryPlayerMappedKeys(const FPlayerMapp
 	}
 	else
 	{
-		UE_LOG(LogEnhancedInput, Verbose, TEXT("Player Mappable Key Profile '%s' doesn't have any mappings for '%s'"), *ProfileIdentifier.ToString(), *Options.MappingName.ToString());
+		UE_LOG(LogEnhancedInput, Verbose, TEXT("Player Mappable Key Profile '%s' doesn't have any mappings for '%s'"), *ProfileIdentifierString, *Options.MappingName.ToString());
 	}
 
 	return OutKeys.Num();
@@ -576,11 +634,13 @@ UEnhancedInputUserSettings* UEnhancedInputUserSettings::LoadOrCreateSettings(ULo
 		UE_LOG(LogEnhancedInput, Log, TEXT("Unable to determine an owning Local Player for the given Enhanced Player Input object"));
 		return nullptr;
 	}
+
+	const FString& SaveFileName = GetSaveFilename(LocalPlayer);
 	
 	// If the save game exists, load it.
-	if (UGameplayStatics::DoesSaveGameExist(UE::EnhancedInput::SETTINGS_SLOT_NAME, LocalPlayer->GetLocalPlayerIndex()))
+	if (UGameplayStatics::DoesSaveGameExist(SaveFileName, LocalPlayer->GetLocalPlayerIndex()))
 	{
-		USaveGame* Slot = UGameplayStatics::LoadGameFromSlot(UE::EnhancedInput::SETTINGS_SLOT_NAME, LocalPlayer->GetLocalPlayerIndex());
+		USaveGame* Slot = UGameplayStatics::LoadGameFromSlot(SaveFileName, LocalPlayer->GetLocalPlayerIndex());
 		Settings = Cast<UEnhancedInputUserSettings>(Slot);
 	}
 
@@ -595,17 +655,30 @@ UEnhancedInputUserSettings* UEnhancedInputUserSettings::LoadOrCreateSettings(ULo
 		return nullptr;
 	}
 	
-	UE_CLOG((Settings && (Settings->GetClass() != SettingsClass)),
-		LogEnhancedInput,
-		Log,
-		TEXT("[%hs] Enhanced Input User Settings class has been changed from '%s' to '%s'. A new settings save object will be created (your saved settings will be reset)"),
-		__func__, *GetNameSafe(Settings->GetClass()), *GetNameSafe(SettingsClass));
-	
 	// If the settings are null (they dont exist yet) or the class has changed, we need to create a new object.
-	// The class can change if you modify it in the editor to be something else
-	if (Settings == nullptr || (Settings->GetClass() != SettingsClass))
+	if (Settings == nullptr)
 	{
 		Settings = Cast<UEnhancedInputUserSettings>(UGameplayStatics::CreateSaveGameObject(SettingsClass));
+	}
+	// If the class has changed, then we should call into a customizable upgrade path notifying you of the change.
+	// This can happen if you change the class in the editor and there is still an old save file on disk,
+	// or if you change the class of your user settings object and would to keep some of the old data.
+	else if (Settings->GetClass() != SettingsClass)
+	{
+		UE_LOG(
+			LogEnhancedInput,
+			Log,
+			TEXT("[%hs] Enhanced Input User Settings class has been changed from '%s' to '%s'. A new settings save object will be created (your saved settings will be reset). Override HandleSettingsClassChangedOnLoad_Impl to retain data."),
+			__func__, *GetNameSafe(Settings->GetClass()), *GetNameSafe(SettingsClass))
+
+		// Create a new settings object here with the new class which it has been changed to
+		UEnhancedInputUserSettings* NewSettingsObject = Cast<UEnhancedInputUserSettings>(UGameplayStatics::CreateSaveGameObject(SettingsClass));
+
+		// Allow you to upgrade the old settings if you ever change the class of your user settings type
+		NewSettingsObject->HandleSettingsClassChangedOnLoad(Settings);
+
+		// Store our new settings object as the return value
+		Settings = NewSettingsObject;
 	}
 
 	if (ensure(Settings))
@@ -630,12 +703,15 @@ void UEnhancedInputUserSettings::Initialize(ULocalPlayer* InLocalPlayer)
 	ensureMsgf(OwningLocalPlayer.IsValid(), TEXT("UEnhancedInputUserSettings is missing an owning local player!"));
 
 	// Create a default key mapping profile in the case where one doesn't exist
-	if (!GetCurrentKeyProfile())
+	if (!GetActiveKeyProfile())
 	{
 		const ULocalPlayer* LP = GetLocalPlayer();
 		
 		FPlayerMappableKeyProfileCreationArgs Args = {};
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		Args.ProfileIdentifier = UE::EnhancedInput::TAG_DefaultProfileIdentifier;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		Args.ProfileStringIdentifier = UE::EnhancedInput::DefaultProfileIdentifierString;
 		Args.UserId = LP ? LP->GetPlatformUserId() : PLATFORMUSERID_NONE;
 		Args.DisplayName = UE::EnhancedInput::DefaultProfileDisplayName;
 		Args.bSetAsCurrentProfile = true;
@@ -655,7 +731,7 @@ void UEnhancedInputUserSettings::SaveSettings()
 {
 	if (ULocalPlayer* OwningPlayer = GetLocalPlayer())
 	{
-		UGameplayStatics::SaveGameToSlot(this, UE::EnhancedInput::SETTINGS_SLOT_NAME, OwningPlayer->GetLocalPlayerIndex());
+		UGameplayStatics::SaveGameToSlot(this, GetSaveFilename(OwningPlayer), OwningPlayer->GetLocalPlayerIndex());
 		UE_LOG(LogEnhancedInput, Verbose, TEXT("Enhanced Input User Settings saved!"));
 	}
 	else
@@ -671,12 +747,52 @@ void UEnhancedInputUserSettings::AsyncSaveSettings()
 		FAsyncSaveGameToSlotDelegate SavedDelegate;
 		SavedDelegate.BindUObject(this, &UEnhancedInputUserSettings::OnAsyncSaveComplete);
 		
-		UGameplayStatics::AsyncSaveGameToSlot(this, UE::EnhancedInput::SETTINGS_SLOT_NAME, OwningPlayer->GetLocalPlayerIndex(), SavedDelegate);
+		UGameplayStatics::AsyncSaveGameToSlot(this, GetSaveFilename(OwningPlayer), OwningPlayer->GetLocalPlayerIndex(), SavedDelegate);
 	}
 	else
 	{
 		UE_LOG(LogEnhancedInput, Error, TEXT("[UEnhancedInputUserSettings::AsyncSaveSettings] Failed async save, there is no owning local player!"));
 	}
+}
+
+void UEnhancedInputUserSettings::HandleSettingsClassChangedOnLoad(UEnhancedInputUserSettings* OldSettingsObject)
+{
+	// This function is called when the user settings class has changed
+	check(OldSettingsObject);
+	
+	// This should only ever be called for settings objects of two different classes
+	check(OldSettingsObject->GetClass() != GetClass());
+
+	// Call the overridable virtual function to allow games to customize this behavior
+	HandleSettingsClassChangedOnLoad_Impl(OldSettingsObject);
+}
+
+void UEnhancedInputUserSettings::HandleSettingsClassChangedOnLoad_Impl(UEnhancedInputUserSettings* OldSettingsObject)
+{
+	// Copy over any values of properties from the old settings object to this new one for initialization.
+	// This will keep things like the key mappings, profile id, and other UPROPERTY's that are the same across
+	// the two objects.
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	CurrentProfileIdentifier = OldSettingsObject->CurrentProfileIdentifier;
+	SavedKeyProfiles = OldSettingsObject->SavedKeyProfiles;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	
+	CurrentProfileIdentifierString = OldSettingsObject->CurrentProfileIdentifierString;
+	SavedKeyProfilesMap = OldSettingsObject->SavedKeyProfilesMap;
+
+	// Note: Calling any Serialize functions, or something like CopyPropertiesForUnrelatedObjects, will cause
+	// errors to be logged because there will be a size mismatch between the two types, as they are different classes.
+	// This is why we naively assign the data we would like to keep above instead of calling a more complex serialization function.
+}
+
+FString UEnhancedInputUserSettings::GetSaveFilename(const ULocalPlayer* LP)
+{
+	check(LP);
+
+	UEnhancedPlayerInput* PlayerInput = LP->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>()->GetPlayerInput();
+	check(PlayerInput);
+
+	return PlayerInput->GetUserSettingsSaveFileName();
 }
 
 void UEnhancedInputUserSettings::OnAsyncSaveComplete(const FString& SlotName, const int32 UserIndex, bool bSuccess)
@@ -693,8 +809,32 @@ void UEnhancedInputUserSettings::OnAsyncSaveComplete(const FString& SlotName, co
 
 namespace UE::EnhancedInput
 {
-	static const int32 GPlayerMappableSaveVersion = 1;
+	/**
+	* The save version for player mappable keys serialization in Enhanced Input. 
+	* When adding a new version, make sure to set "Current"! 
+	*/
+	struct FPlayerMappableSaveVersion
+	{
+		/**
+		 * The version number which this feature shipped with. Needed for loading previous versions of the save files
+		 */
+		static constexpr int32 Base = 1;
 
+		/**
+		 * Save version for when we converted UEnhancedPlayerMappableKeyProfile to be identified with an FString instead
+		 * of with a FGameplayTags
+		 */
+		static constexpr int32 ConvertProfileIdFromTagToString = 2;
+
+		/**
+		 * The current save version of this feature. In the future, make sure to increment this if a new version is added.
+		 */
+		static constexpr int32 Current = ConvertProfileIdFromTagToString;
+	};	
+
+	/**
+	* Data saved which represents a single dirty key mapping.
+	*/
 	struct FKeyMappingSaveData
 	{
 		friend FArchive& operator<<(FArchive& Ar, FKeyMappingSaveData& Data)
@@ -706,25 +846,73 @@ namespace UE::EnhancedInput
 			return Ar;
 		}
 		
+		/**
+		* The name of the key mapping which is dirty.
+		*/
 		FName ActionName = NAME_None;
+
+		/**
+		* The currently set key that should be used and was set by the player.
+		*/
 		FName CurrentKeyName = NAME_None;
+
+		/**
+		* Specific hardware which this mapping should be applied to if not invalid.
+		*/
 		FHardwareDeviceIdentifier HardwareDeviceId = FHardwareDeviceIdentifier::Invalid;
+
+		/**
+		* Which slot this mapping is for. 
+		*/
 		EPlayerMappableKeySlot Slot = EPlayerMappableKeySlot::Unspecified;
 	};
 
 	/** Struct used to store info about the mappable profile subobjects */
 	struct FMappableKeysHeader
 	{
+		// Support for loading in legacy files
 		friend FArchive& operator<<(FArchive& Ar, FMappableKeysHeader& Header)
 		{
-			Ar << Header.ProfileIdentifier;
+			// We should only ever be going down this code path when loading an old version. 
+			// To save new data, we use the "Serialize" function below which takes a version number. 
+			check(Ar.IsLoading());
+			
+			// HEY! Don't add or modify anything that is being serialized here. Use the new Serialize function which takes a version instead.
+			FGameplayTag ProfileIdentifier;
+			Ar << ProfileIdentifier;
 			Ar << Header.ClassPath;
 			Ar << Header.ObjectPath;
 			Ar << Header.DirtyMappings;
+			// HEY! Don't add or modify anything that is being serialized here.
+
+			// Set the new FString profile ID based on the legacy gameplay tag.
+			Header.ProfileIdentifierString = ProfileIdentifier.ToString();
+			
 			return Ar;
 		}
+		
+		/**
+		* Serializes the given Header while considering the given version.
+		*/
+		static FArchive& Serialize(FArchive& Ar, FMappableKeysHeader& Header, const int32 Version)
+		{			
+			Ar << Header.ClassPath;
+			Ar << Header.ObjectPath;
+			Ar << Header.DirtyMappings;
+			Ar << Header.ProfileIdentifierString;
 
-		FGameplayTag ProfileIdentifier;
+			// Note: When adding new properties to be serialized in the future, make sure to respect the version number! 
+			// i.e.
+			// 
+			// if (Version >= FPlayerMappableSaveVersion::NewVersionName)
+			// { 
+			//		Ar << Header.NewProperty; 
+			// }
+			
+			return Ar;
+		}
+		
+		FString ProfileIdentifierString;
 		FString ClassPath;
 		FString ObjectPath;
 		TArray<FKeyMappingSaveData> DirtyMappings;
@@ -743,28 +931,30 @@ void UEnhancedInputUserSettings::Serialize(FArchive& Ar)
 		return;
 	}
 	
-	int32 SaveVersion = UE::EnhancedInput::GPlayerMappableSaveVersion;
+	int32 SaveVersion = UE::EnhancedInput::FPlayerMappableSaveVersion::Current;
 	Ar << SaveVersion;
 	
 	// Detect a mis-match of byte streams, i.e. file corruption
-	ensure(SaveVersion == UE::EnhancedInput::GPlayerMappableSaveVersion);
+	// The version should be less than or equal to the current version. It can be "less than" if loading an 
+	// older save file version.
+	ensure(SaveVersion <= UE::EnhancedInput::FPlayerMappableSaveVersion::Current);
 	
 	TArray<UE::EnhancedInput::FMappableKeysHeader> Headers;
 	if (Ar.IsSaving())
 	{
 		UObject* Outer = this;
 		
-		for (TPair<FGameplayTag, UEnhancedPlayerMappableKeyProfile*> ProfilePair : SavedKeyProfiles)
+		for (TPair<FString, UEnhancedPlayerMappableKeyProfile*> ProfilePair : SavedKeyProfilesMap)
 		{
 			UE::EnhancedInput::FMappableKeysHeader Header =
 				{
-					/* .ProfileIdentifier = */ ProfilePair.Key,
-					/* .ClassPath = */ ProfilePair.Value->GetClass()->GetPathName(),
-					/* .ObjectPath = */ ProfilePair.Value->GetPathName(Outer),
-					/* .DirtyMappings = */ {}
+					.ProfileIdentifierString = ProfilePair.Key,
+					.ClassPath = ProfilePair.Value->GetClass()->GetPathName(),
+					.ObjectPath = ProfilePair.Value->GetPathName(Outer),
+					.DirtyMappings = {}
 				};
 
-			// Serialize only dirty mappings here
+			// Serialize only dirty mappings here, not every mapping in the key profile.
 			for (TPair<FName, FKeyMappingRow>& MappingRow : ProfilePair.Value->PlayerMappedKeys)
 			{
 				for (FPlayerKeyMapping& Mapping : MappingRow.Value.Mappings)
@@ -774,10 +964,10 @@ void UEnhancedInputUserSettings::Serialize(FArchive& Ar)
 					{
 						Header.DirtyMappings.Push(
 							{
-								/* .MappingName = */ Mapping.MappingName,
-								/* .CurrentKeyName = */ Mapping.CurrentKey.GetFName(),
-								/* .HardwareDeviceId = */ Mapping.HardwareDeviceId, 
-								/* .Slot = */ Mapping.Slot
+								.ActionName = Mapping.MappingName,
+								.CurrentKeyName = Mapping.CurrentKey.GetFName(),
+								.HardwareDeviceId = Mapping.HardwareDeviceId, 
+								.Slot = Mapping.Slot
 							});
 						
 						// Since we are about to save this key mapping, we no longer need to treat
@@ -790,22 +980,45 @@ void UEnhancedInputUserSettings::Serialize(FArchive& Ar)
 			Headers.Push(Header);
 		}
 	}
-	
-	Ar << Headers;
 
+	// We need to support this legacy loading path from before we serialized out the headers with consideration to the version.
+	if (Ar.IsLoading() && SaveVersion < UE::EnhancedInput::FPlayerMappableSaveVersion::ConvertProfileIdFromTagToString)
+	{
+		Ar << (Headers);
+	}
+	else
+	{
+		// Serialize out all the headers, need to track the number of them so that we can read them back in
+		int32 NumberHeaders = Headers.Num();
+		Ar << NumberHeaders;
+
+		// When loading, make sure that there are some values in the header array that we can populate when serializing
+		if (Ar.IsLoading())
+		{
+			Headers.AddZeroed(NumberHeaders);
+		}
+		
+		for (int32 i = 0; i < NumberHeaders; ++i)
+		{	
+			UE::EnhancedInput::FMappableKeysHeader::Serialize(Ar, Headers[i], SaveVersion);
+		}
+	}
+	
+	// Now we can actually re-populate our runtime data with the info from the headers that we just loaded in
 	if (Ar.IsLoading())
 	{
-		for (UE::EnhancedInput::FMappableKeysHeader& Header : Headers)
+		for (const UE::EnhancedInput::FMappableKeysHeader& Header : Headers)
 		{
 			if (const UClass* FoundClass = FindObject<UClass>(nullptr, *Header.ClassPath))
 			{
 				UEnhancedPlayerMappableKeyProfile* NewProfile = NewObject<UEnhancedPlayerMappableKeyProfile>(/* outer */ this, /* class */ FoundClass);
+				NewProfile->ProfileIdentifierString = Header.ProfileIdentifierString;
 
 				// Add the new profile to the settings object. This will replace the old profile if one existed
-				SavedKeyProfiles.Add(Header.ProfileIdentifier, NewProfile);				
+				SavedKeyProfilesMap.Add(Header.ProfileIdentifierString, NewProfile);				
 				
 				// Add any player saved keys to this profile!
-				for (UE::EnhancedInput::FKeyMappingSaveData& SavedKeyData : Header.DirtyMappings)
+				for (const UE::EnhancedInput::FKeyMappingSaveData& SavedKeyData : Header.DirtyMappings)
 				{
 					FKeyMappingRow& MappingRow = NewProfile->PlayerMappedKeys.FindOrAdd(SavedKeyData.ActionName);
 
@@ -833,10 +1046,11 @@ void UEnhancedInputUserSettings::Serialize(FArchive& Ar)
 		}
 	}
 
+	// This is the final piece of serializing the key profiles. It's a sanity and safety check.
 	// Because we are saving subobjects here, we need to serialize their UObject information as well
 	FString SavedObjectTerminator = TEXT("ObjectEnd");
 	
-	for (TPair<FGameplayTag, UEnhancedPlayerMappableKeyProfile*> ProfilePair : SavedKeyProfiles)
+	for (const TPair<FString, TObjectPtr<UEnhancedPlayerMappableKeyProfile>>& ProfilePair : SavedKeyProfilesMap)
 	{
 		// FYI: This call to serialize will only be serializing the basic UObject info of this key profile,
 		// not all the individual key mappings :) 
@@ -881,7 +1095,7 @@ void UEnhancedInputUserSettings::MapPlayerKey(const FMapPlayerKeyArgs& InArgs, F
 	}
 	
 	// Get the key profile that was specific
-	UEnhancedPlayerMappableKeyProfile* KeyProfile = InArgs.ProfileId.IsValid() ? GetKeyProfileWithIdentifier(InArgs.ProfileId) : GetCurrentKeyProfile();
+	UEnhancedPlayerMappableKeyProfile* KeyProfile = !InArgs.ProfileIdString.IsEmpty() ? GetKeyProfileWithId(InArgs.ProfileIdString) : GetActiveKeyProfile();
 	if (!KeyProfile)
 	{
 		FailureReason.AddTag(UE::EnhancedInput::TAG_NoKeyProfile);
@@ -956,7 +1170,7 @@ void UEnhancedInputUserSettings::MapPlayerKey(const FMapPlayerKeyArgs& InArgs, F
 			PlayerMappingData.SetCurrentKey(InArgs.NewKey);
 			PlayerMappingData.DisplayName = ExistingMapping->DisplayName;
 			PlayerMappingData.DisplayCategory = ExistingMapping->DisplayCategory;
-			PlayerMappingData.AssociatedInputAction = ExistingMapping->AssociatedInputAction;
+			PlayerMappingData.AssociatedInputActionSoft = ExistingMapping->AssociatedInputActionSoft;
 			
 			const FSetElementId SetElem = MappingRow->Mappings.Add(PlayerMappingData);
 			OnKeyMappingUpdated(&MappingRow->Mappings.Get(SetElem), InArgs, false);
@@ -1000,7 +1214,7 @@ void UEnhancedInputUserSettings::UnMapPlayerKey(const FMapPlayerKeyArgs& InArgs,
 	}
 	
 	// Get the key profile that was specified
-	UEnhancedPlayerMappableKeyProfile* KeyProfile = InArgs.ProfileId.IsValid() ? GetKeyProfileWithIdentifier(InArgs.ProfileId) : GetCurrentKeyProfile();
+	UEnhancedPlayerMappableKeyProfile* KeyProfile = !InArgs.ProfileIdString.IsEmpty() ? GetKeyProfileWithId(InArgs.ProfileIdString) : GetActiveKeyProfile();
 	if (!KeyProfile)
 	{
 		FailureReason.AddTag(UE::EnhancedInput::TAG_NoKeyProfile);
@@ -1057,13 +1271,13 @@ void UEnhancedInputUserSettings::ResetAllPlayerKeysInRow(const FMapPlayerKeyArgs
 	}
 
 	// Get the key profile that was specified
-	UEnhancedPlayerMappableKeyProfile* KeyProfile = InArgs.ProfileId.IsValid() ? GetKeyProfileWithIdentifier(InArgs.ProfileId) : GetCurrentKeyProfile();
+	UEnhancedPlayerMappableKeyProfile* KeyProfile = !InArgs.ProfileIdString.IsEmpty() ? GetKeyProfileWithId(InArgs.ProfileIdString) : GetActiveKeyProfile();
 	if (!KeyProfile)
 	{
 		FailureReason.AddTag(UE::EnhancedInput::TAG_NoKeyProfile);
 		return;
 	}
-
+	
 	if (FKeyMappingRow* ExistingMappings = KeyProfile->PlayerMappedKeys.Find(InArgs.MappingName))
 	{
 		for (FPlayerKeyMapping& Mapping : ExistingMappings->Mappings)
@@ -1086,9 +1300,16 @@ void UEnhancedInputUserSettings::ResetAllPlayerKeysInRow(const FMapPlayerKeyArgs
 	}
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 void UEnhancedInputUserSettings::ResetKeyProfileToDefault(const FGameplayTag& ProfileId, FGameplayTagContainer& FailureReason)
 {
-	if (UEnhancedPlayerMappableKeyProfile* KeyProfile = GetKeyProfileWithIdentifier(ProfileId))
+	return ResetKeyProfileIdToDefault(ProfileId.ToString(), FailureReason);
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+void UEnhancedInputUserSettings::ResetKeyProfileIdToDefault(const FString& ProfileId, FGameplayTagContainer& FailureReason)
+{
+	if (UEnhancedPlayerMappableKeyProfile* KeyProfile = GetKeyProfileWithId(ProfileId))
 	{
 		KeyProfile->ResetToDefault();
 		OnSettingsChanged.Broadcast(this);
@@ -1106,7 +1327,7 @@ void UEnhancedInputUserSettings::OnKeyMappingUpdated(FPlayerKeyMapping* ChangedM
 
 const TSet<FPlayerKeyMapping>& UEnhancedInputUserSettings::FindMappingsInRow(const FName MappingName) const
 {
-	if (UEnhancedPlayerMappableKeyProfile* KeyProfile = GetCurrentKeyProfile())
+	if (UEnhancedPlayerMappableKeyProfile* KeyProfile = GetActiveKeyProfile())
 	{
 		FKeyMappingRow& ExistingMappings = KeyProfile->PlayerMappedKeys.FindOrAdd(MappingName);
 		return ExistingMappings.Mappings;
@@ -1148,25 +1369,26 @@ const UInputAction* UEnhancedInputUserSettings::FindInputActionForMapping(const 
 	return nullptr;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool UEnhancedInputUserSettings::SetKeyProfile(const FGameplayTag& InProfileId)
 {
-	if (!GetLocalPlayer())
-	{
-		UE_LOG(LogEnhancedInput, Log, TEXT("Failed to find the Local Player associated with the Enhanced Input user settings!"), *InProfileId.ToString());
-		return false;
-	}
+	return SetActiveKeyProfile(InProfileId.ToString());
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	const FGameplayTag OriginalProfileId = CurrentProfileIdentifier;
-	UEnhancedPlayerMappableKeyProfile* OriginalProfile = GetCurrentKeyProfile();
+bool UEnhancedInputUserSettings::SetActiveKeyProfile(const FString& InProfileId)
+{
+	const FString OriginalProfileId = GetActiveKeyProfileId();
+	UEnhancedPlayerMappableKeyProfile* OriginalProfile = GetActiveKeyProfile();
 
 	// If this key profile is already equipped, then there is nothing to do
-	if (InProfileId == CurrentProfileIdentifier)
+	if (InProfileId.Equals(OriginalProfileId))
 	{
-		UE_LOG(LogEnhancedInput, Log, TEXT("Key profile '%s' is already currently equipped. Nothing will happen."), *InProfileId.ToString());
+		UE_LOG(LogEnhancedInput, Log, TEXT("Key profile '%s' is already currently equipped. Nothing will happen."), *InProfileId);
 		return false;
 	}
 	
-	if (const TObjectPtr<UEnhancedPlayerMappableKeyProfile>* NewProfile = SavedKeyProfiles.Find(InProfileId))
+	if (const TObjectPtr<UEnhancedPlayerMappableKeyProfile>* NewProfile = SavedKeyProfilesMap.Find(InProfileId))
 	{
 		// Unequip the original profile if there was one
 		if (OriginalProfile)
@@ -1178,7 +1400,7 @@ bool UEnhancedInputUserSettings::SetKeyProfile(const FGameplayTag& InProfileId)
 		NewProfile->Get()->EquipProfile();
 
 		// Keep track of what the current profile is now
-		CurrentProfileIdentifier = InProfileId;
+		CurrentProfileIdentifierString = InProfileId;
 
 		// TODO: Register all the input mapping contexts with the new key profile to
 		// ensure that it has all the default key mappings
@@ -1188,36 +1410,60 @@ bool UEnhancedInputUserSettings::SetKeyProfile(const FGameplayTag& InProfileId)
 	}
 	else
 	{
-		UE_LOG(LogEnhancedInput, Error, TEXT("No profile with name '%s' exists! Did you call CreateNewKeyProfile at any point?"), *InProfileId.ToString());
+		UE_LOG(LogEnhancedInput, Error, TEXT("No profile with name '%s' exists! Did you call CreateNewKeyProfile at any point?"), *InProfileId);
 		return false;
 	}
 
-	UE_LOG(LogEnhancedInput, Verbose, TEXT("Successfully changed Key Profile from '%s' to '%s'"), *OriginalProfileId.ToString(), *CurrentProfileIdentifier.ToString());
+	UE_LOG(LogEnhancedInput, Verbose, TEXT("Successfully changed Key Profile from '%s' to '%s'"), *OriginalProfileId, *CurrentProfileIdentifierString);
 	return true;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 const FGameplayTag& UEnhancedInputUserSettings::GetCurrentKeyProfileIdentifier() const
 {
 	return CurrentProfileIdentifier;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::GetCurrentKeyProfile() const
+const FString& UEnhancedInputUserSettings::GetActiveKeyProfileId() const
 {
-	return GetKeyProfileWithIdentifier(CurrentProfileIdentifier);
+	return CurrentProfileIdentifierString;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::GetCurrentKeyProfile() const
+{
+	return GetActiveKeyProfile();	
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::GetActiveKeyProfile() const
+{
+	return GetKeyProfileWithId(GetActiveKeyProfileId());
+}
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FPlayerMappableKeyProfileCreationArgs::FPlayerMappableKeyProfileCreationArgs()
 	: ProfileType(GetDefault<UEnhancedInputDeveloperSettings>()->DefaultPlayerMappableKeyProfileClass.Get())
 	, ProfileIdentifier(FGameplayTag::EmptyTag)
+	, ProfileStringIdentifier()
 	, UserId(PLATFORMUSERID_NONE)
 	, DisplayName(FText::GetEmpty())
 	, bSetAsCurrentProfile(true)
 {
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 const TMap<FGameplayTag, TObjectPtr<UEnhancedPlayerMappableKeyProfile>>& UEnhancedInputUserSettings::GetAllSavedKeyProfiles() const
 {
 	return SavedKeyProfiles;
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+const TMap<FString, TObjectPtr<UEnhancedPlayerMappableKeyProfile>>& UEnhancedInputUserSettings::GetAllAvailableKeyProfiles() const
+{
+	return SavedKeyProfilesMap;
 }
 
 UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::CreateNewKeyProfile(const FPlayerMappableKeyProfileCreationArgs& InArgs)
@@ -1228,22 +1474,22 @@ UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::CreateNewKeyProfi
 		return nullptr;
 	}
 	
-	UEnhancedPlayerMappableKeyProfile* OutProfile = GetKeyProfileWithIdentifier(InArgs.ProfileIdentifier);
+	UEnhancedPlayerMappableKeyProfile* OutProfile = GetKeyProfileWithId(InArgs.ProfileStringIdentifier);
 	
 	// Check for an existing profile of this name
 	if (OutProfile)
 	{
-		UE_LOG(LogEnhancedInput, Warning, TEXT("A key profile with the name '%s' already exists! Use a different name."), *InArgs.ProfileIdentifier.ToString());
+		UE_LOG(LogEnhancedInput, Warning, TEXT("A key profile with the name '%s' already exists! Use a different name."), *InArgs.ProfileStringIdentifier);
 	}
 	else
 	{
 		// Create a new mapping profile
 		OutProfile = NewObject<UEnhancedPlayerMappableKeyProfile>(/* outer */ this, /* class */ InArgs.ProfileType);
-		OutProfile->ProfileIdentifier = InArgs.ProfileIdentifier;
+		OutProfile->ProfileIdentifierString = InArgs.ProfileStringIdentifier;
 		OutProfile->DisplayName = InArgs.DisplayName;
 		OutProfile->OwningUserId = InArgs.UserId;
 		
-		SavedKeyProfiles.Add(InArgs.ProfileIdentifier, OutProfile);
+		SavedKeyProfilesMap.Add(InArgs.ProfileStringIdentifier, OutProfile);
 		
 		// We need to populate this key profile with all the known key mappings so that it's up to date 
 		for (const TObjectPtr<const UInputMappingContext>& IMC : RegisteredMappingContexts)
@@ -1255,17 +1501,24 @@ UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::CreateNewKeyProfi
 	// set as current
 	if (InArgs.bSetAsCurrentProfile)
 	{
-		SetKeyProfile(InArgs.ProfileIdentifier);
+		SetActiveKeyProfile(InArgs.ProfileStringIdentifier);
 	}
 
-	UE_LOG(LogEnhancedInput, Verbose, TEXT("Completed creation of key mapping profile '%s'"), *OutProfile->ProfileIdentifier.ToString());
+	UE_LOG(LogEnhancedInput, Verbose, TEXT("Completed creation of key mapping profile '%s'"), *OutProfile->ProfileIdentifierString);
 	
 	return OutProfile;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::GetKeyProfileWithIdentifier(const FGameplayTag& ProfileId) const
 {
-	if (const TObjectPtr<UEnhancedPlayerMappableKeyProfile>* ExistingProfile = SavedKeyProfiles.Find(ProfileId))
+	return GetKeyProfileWithId(ProfileId.ToString());
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::GetKeyProfileWithId(const FString& ProfileId) const
+{
+	if (const TObjectPtr<UEnhancedPlayerMappableKeyProfile>* ExistingProfile = SavedKeyProfilesMap.Find(ProfileId))
 	{		
 		return ExistingProfile->Get();
 	}
@@ -1305,7 +1558,7 @@ bool UEnhancedInputUserSettings::RegisterInputMappingContext(const UInputMapping
 	bool bResult = true;
 
 	// Register the mappings of this IMC to every saved key profile
-	for (TPair<FGameplayTag, TObjectPtr<UEnhancedPlayerMappableKeyProfile>> Pair : SavedKeyProfiles)
+	for (TPair<FString, TObjectPtr<UEnhancedPlayerMappableKeyProfile>>& Pair : SavedKeyProfilesMap)
 	{
 		bResult &= RegisterKeyMappingsToProfile(*Pair.Value, IMC);
 	}
@@ -1348,7 +1601,7 @@ bool UEnhancedInputUserSettings::RegisterKeyMappingsToProfile(UEnhancedPlayerMap
 		FKeyMappingRow& MappingRow = Profile.PlayerMappedKeys.FindOrAdd(MappingName);
 
 		// Determine what Slot and Hardware device this Action Mapping should go in
-		const FHardwareDeviceIdentifier MappingDeviceType = DetermineHardwareDeviceForActionMapping(KeyMapping);
+		const FHardwareDeviceIdentifier MappingDeviceType = DetermineHardwareDeviceForActionMapping(KeyMapping, IMC);
 		
 		FSlotCountToMappingNames& MappingNameToSlotCount = MappingsPerDeviceTypes.FindOrAdd(MappingDeviceType);
 
@@ -1419,7 +1672,7 @@ void UEnhancedInputUserSettings::OnKeyMappingRegistered(FPlayerKeyMapping& Regis
 	// Does nothing by default
 }
 
-FHardwareDeviceIdentifier UEnhancedInputUserSettings::DetermineHardwareDeviceForActionMapping(const FEnhancedActionKeyMapping& ActionMapping) const
+FHardwareDeviceIdentifier UEnhancedInputUserSettings::DetermineHardwareDeviceForActionMapping(const FEnhancedActionKeyMapping& ActionMapping, const UInputMappingContext* IMC) const
 {
 	return FHardwareDeviceIdentifier::Invalid;
 }
@@ -1526,12 +1779,12 @@ void UEnhancedInputUserSettings::ShowDebugInfoInternal(UCanvas* Canvas) const
 	DisplayDebugManager.SetDrawColor(UE::EnhancedInput::DebugColors::NormalColor);
 
 	// number of key profiles	
-	DisplayDebugManager.DrawString(FString::Printf(TEXT("\t There are '%d' saved key profiles"), SavedKeyProfiles.Num()));
+	DisplayDebugManager.DrawString(FString::Printf(TEXT("\t There are '%d' saved key profiles"), SavedKeyProfilesMap.Num()));
 
 	// currently active profile
-	if (UEnhancedPlayerMappableKeyProfile* CurrentProfile = GetCurrentKeyProfile())
+	if (UEnhancedPlayerMappableKeyProfile* CurrentProfile = GetActiveKeyProfile())
 	{
-		DisplayDebugManager.DrawString(FString::Printf(TEXT("\t Currently Active Profile: %s (%s)"), *CurrentProfile->GetProfileIdentifer().ToString(), *GetNameSafe(CurrentProfile->GetClass())));
+		DisplayDebugManager.DrawString(FString::Printf(TEXT("\t Currently Active Profile: %s (%s)"), *CurrentProfile->GetProfileIdString(), *GetNameSafe(CurrentProfile->GetClass())));
 	}
 	else
 	{
@@ -1540,7 +1793,7 @@ void UEnhancedInputUserSettings::ShowDebugInfoInternal(UCanvas* Canvas) const
 	}
 
 	// Draw debug info about the player mappings
-	for (const TPair<FGameplayTag, TObjectPtr<UEnhancedPlayerMappableKeyProfile>>& ProfilePair : SavedKeyProfiles)
+	for (const TPair<FString, TObjectPtr<UEnhancedPlayerMappableKeyProfile>>& ProfilePair : SavedKeyProfilesMap)
 	{
 		UEnhancedPlayerMappableKeyProfile* Profile = ProfilePair.Value;
 		if (!Profile)
@@ -1560,7 +1813,7 @@ void UEnhancedInputUserSettings::ShowDebugInfoInternal(UCanvas* Canvas) const
 		};
 
 		DisplayDebugManager.SetDrawColor(UE::EnhancedInput::DebugColors::TitleColor);
-		DisplayDebugManager.DrawString(FString::Printf(TEXT("Profile: %s (%s)\n"), *Profile->GetProfileIdentifer().ToString(), *GetNameSafe(Profile->GetClass())));
+		DisplayDebugManager.DrawString(FString::Printf(TEXT("Profile: %s (%s)\n"), *Profile->GetProfileIdString(), *GetNameSafe(Profile->GetClass())));
 		
 		DisplayDebugManager.SetDrawColor(UE::EnhancedInput::DebugColors::NormalColor);
 		DisplayDebugManager.DrawString(TEXT("\t -------------------- "));

@@ -29,6 +29,10 @@ public:
 		TArray<FLevelRenderAssetManager*>& LevelStaticInstanceManagers,
 		FDynamicRenderAssetInstanceManager& DynamicComponentManager);
 
+	void Init(
+		TArray<FStreamingViewInfo> InViewInfos,
+		float InLastUpdateTime);
+
 	void ComputeViewInfoExtras(const FRenderAssetStreamingSettings& Settings);
 
 	/** Update everything internally so to allow calls to CalcWantedMips */
@@ -194,6 +198,8 @@ private:
 	void TryKeepMips(TArray<int32>& PrioritizedRenderAssets, int64& MemoryBudgeted, const int64 InMemoryBudget);
 
 	void UpdateBudgetedMips_Async();
+	
+	void UpdateBudgetedVirtualTextureMips_Async();
 
 	void UpdateLoadAndCancelationRequests_Async();
 

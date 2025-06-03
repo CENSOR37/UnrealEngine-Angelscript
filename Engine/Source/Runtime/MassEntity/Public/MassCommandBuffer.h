@@ -3,10 +3,15 @@
 #pragma once
 
 #include "MassEntityTypes.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityManager.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "Misc/MTAccessDetector.h"
 #include "MassEntityUtils.h"
 #include "MassCommands.h"
+
+
+struct FMassEntityManager;
 
 //@TODO: Consider debug information in case there is an assert when replaying the command buffer
 // (e.g., which system added the command, or even file/line number in development builds for the specific call via a macro)
@@ -15,11 +20,11 @@
 checkf(IsFlushing() == false, TEXT("Trying to push commands is not supported while the given buffer is being flushed")); \
 checkf(OwnerThreadId == FPlatformTLS::GetCurrentThreadId(), TEXT("Commands can be pushed only in the same thread where the command buffer was created."))
 
-struct MASSENTITY_API FMassCommandBuffer
+struct FMassCommandBuffer
 {
 public:
-	FMassCommandBuffer();
-	~FMassCommandBuffer();
+	MASSENTITY_API FMassCommandBuffer();
+	MASSENTITY_API ~FMassCommandBuffer();
 
 	/** Adds a new entry to a given TCommand batch command instance */
 	template< template<typename... TArgs> typename TCommand, typename... TArgs >
@@ -68,28 +73,28 @@ public:
 	template<typename T>
 	void AddFragment(FMassEntityHandle Entity)
 	{
-		static_assert(TIsDerivedFrom<T, FMassFragment>::IsDerived, "Given struct type is not a valid fragment type.");
+		static_assert(UE::Mass::CFragment<T>, "Given struct type is not a valid fragment type.");
 		PushCommand<FMassCommandAddFragmentsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entity);
 	}
 
 	template<typename T>
 	void AddFragment_RuntimeCheck(FMassEntityHandle Entity)
 	{
-		checkf(T::StaticStruct()->IsChildOf(FMassFragment::StaticStruct()), TEXT("Given struct type is not a valid fragment type."));
+		checkf(UE::Mass::IsA<FMassFragment>(T::StaticStruct()), TEXT("Given struct type is not a valid fragment type."));
 		PushCommand<FMassCommandAddFragmentsInternal<EMassCommandCheckTime::RuntimeCheck, T>>(Entity);
 	}
 
 	template<typename T>
 	void RemoveFragment(FMassEntityHandle Entity)
 	{
-		static_assert(TIsDerivedFrom<T, FMassFragment>::IsDerived, "Given struct type is not a valid fragment type.");
+		static_assert(UE::Mass::CFragment<T>, "Given struct type is not a valid fragment type.");
 		PushCommand<FMassCommandRemoveFragmentsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entity);
 	}
 
 	template<typename T>
 	void RemoveFragment_RuntimeCheck(FMassEntityHandle Entity)
 	{
-		checkf(T::StaticStruct()->IsChildOf(FMassFragment::StaticStruct()), TEXT("Given struct type is not a valid fragment type."));
+		checkf(UE::Mass::IsA<FMassFragment>(T::StaticStruct()), TEXT("Given struct type is not a valid fragment type."));
 		PushCommand<FMassCommandRemoveFragmentsInternal<EMassCommandCheckTime::RuntimeCheck, T>>(Entity);
 	}
 
@@ -97,14 +102,14 @@ public:
 	template<typename T>
 	void AddTag(FMassEntityHandle Entity)
 	{
-		static_assert(TIsDerivedFrom<T, FMassTag>::IsDerived, "Given struct type is not a valid tag type.");
+		static_assert(UE::Mass::CTag<T>, "Given struct type is not a valid tag type.");
 		PushCommand<FMassCommandAddTagsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entity);
 	}
 
 	template<typename T>
 	void AddTag_RuntimeCheck(FMassEntityHandle Entity)
 	{
-		checkf(T::StaticStruct()->IsChildOf(FMassTag::StaticStruct()), TEXT("Given struct type is not a valid tag type."));
+		checkf(UE::Mass::IsA<FMassTag>(T::StaticStruct()), TEXT("Given struct type is not a valid tag type."));
 		PushCommand<FMassCommandAddTagsInternal<EMassCommandCheckTime::RuntimeCheck, T>>(Entity);
 	}
 
@@ -112,14 +117,14 @@ public:
 	template<typename T>
 	void RemoveTag(FMassEntityHandle Entity)
 	{
-		static_assert(TIsDerivedFrom<T, FMassTag>::IsDerived, "Given struct type is not a valid tag type.");
+		static_assert(UE::Mass::CTag<T>, "Given struct type is not a valid tag type.");
 		PushCommand<FMassCommandRemoveTagsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entity);
 	}
 
 	template<typename T>
 	void RemoveTag_RuntimeCheck(FMassEntityHandle Entity)
 	{
-		checkf(T::StaticStruct()->IsChildOf(FMassTag::StaticStruct()), TEXT("Given struct type is not a valid tag type."));
+		checkf(UE::Mass::IsA<FMassTag>(T::StaticStruct()), TEXT("Given struct type is not a valid tag type."));
 		PushCommand<FMassCommandRemoveTagsInternal<EMassCommandCheckTime::RuntimeCheck, T>>(Entity);
 	}
 
@@ -127,16 +132,16 @@ public:
 	template<typename TOld, typename TNew>
 	void SwapTags(FMassEntityHandle Entity)
 	{
-		static_assert(TIsDerivedFrom<TOld, FMassTag>::IsDerived, "Given struct type is not a valid tag type.");
-		static_assert(TIsDerivedFrom<TNew, FMassTag>::IsDerived, "Given struct type is not a valid tag type.");
+		static_assert(UE::Mass::CTag<TOld>, "Given struct type is not a valid tag type.");
+		static_assert(UE::Mass::CTag<TNew>, "Given struct type is not a valid tag type.");
 		PushCommand<FMassCommandSwapTagsInternal<EMassCommandCheckTime::CompileTimeCheck, TOld, TNew>>(Entity);
 	}
 
 	template<typename TOld, typename TNew>
 	void SwapTags_RuntimeCheck(FMassEntityHandle Entity)
 	{
-		checkf(TOld::StaticStruct()->IsChildOf(FMassTag::StaticStruct()), TEXT("Given struct type is not a valid tag type."));
-		checkf(TNew::StaticStruct()->IsChildOf(FMassTag::StaticStruct()), TEXT("Given struct type is not a valid tag type."));
+		checkf(UE::Mass::IsA<FMassTag>(TOld::StaticStruct()), TEXT("Given struct type is not a valid tag type."));
+		checkf(UE::Mass::IsA<FMassTag>(TNew::StaticStruct()), TEXT("Given struct type is not a valid tag type."));
 		PushCommand<FMassCommandSwapTagsInternal<EMassCommandCheckTime::RuntimeCheck, TOld, TNew>>(Entity);
 	}
 
@@ -150,20 +155,32 @@ public:
 		PushCommand<FMassCommandDestroyEntities>(InEntitiesToDestroy);
 	}
 
-	SIZE_T GetAllocatedSize() const;
+	MASSENTITY_API SIZE_T GetAllocatedSize() const;
 
 	/** 
 	 * Appends the commands from the passed buffer into this one
 	 * @param InOutOther the source buffer to copy the commands from. Note that after the call the InOutOther will be 
 	 *	emptied due to the function using Move semantics
 	 */
-	void MoveAppend(FMassCommandBuffer& InOutOther);
+	MASSENTITY_API void MoveAppend(FMassCommandBuffer& InOutOther);
 
 	bool HasPendingCommands() const 
 	{
 		return ActiveCommandsCounter > 0;
 	}
 	bool IsFlushing() const { return bIsFlushing; }
+
+	/**
+	 * Removes any pending command instances
+	 * This could be required for CommandBuffers that are queued to
+	 * flush their commands on the game thread but the EntityManager is no longer available.
+	 * In such scenario we need to cancel commands to avoid an ensure for unprocessed commands
+	 * when the buffer gets destroyed.
+	 */
+	void CancelCommands()
+	{
+		CleanUp();
+	}
 
 private:
 	friend FMassEntityManager;
@@ -193,7 +210,7 @@ private:
 	 * @return whether any commands have actually been executed
 	 */
 	bool Flush(FMassEntityManager& EntityManager);
-	void CleanUp();
+	MASSENTITY_API void CleanUp();
 
 	FCriticalSection AppendingCommandsCS;
 

@@ -10,6 +10,7 @@
 #include "UObject/ObjectMacros.h"
 #include "UObject/ObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
+#include "EditorGizmos/TransformGizmo.h"
 
 #include "EditorInteractiveGizmoManager.generated.h"
 
@@ -26,7 +27,6 @@ class UObject;
 class UTypedElementSelectionSet;
 struct FToolBuilderState;
 class UTransformGizmo;
-struct FGizmosParameters;
 
 USTRUCT()
 struct FActiveEditorGizmo
@@ -166,6 +166,11 @@ public:
 	 */
     static const TOptional<FGizmosParameters>& GetDefaultGizmosParameters();
 
+	/**
+	 * Returns true if the Explicit mode is enabled;
+	 */
+	static bool IsExplicitModeEnabled();
+
 protected:
 
 	/**
@@ -193,6 +198,9 @@ protected:
 	UPROPERTY()
 	TArray<FActiveEditorGizmo> ActiveEditorGizmos;
 
+	UPROPERTY()
+	TOptional<FGizmosParameters> DefaultGizmoParameters;
+
 	/** If false, only search gizmo builders in current gizmo manager. If true, also search gizmo subsystem */
 	bool bSearchLocalBuildersOnly = false;
 
@@ -210,4 +218,6 @@ private:
 
 	/** Returns the existing default Gizmo instance if any. */
 	UTransformGizmo* FindDefaultTransformGizmo() const;
+
+	void OnEditorModeChanged(const FName& InModeID, bool bInIsEnteringMode);
 };

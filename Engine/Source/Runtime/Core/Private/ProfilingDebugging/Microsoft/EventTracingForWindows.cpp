@@ -10,7 +10,7 @@
 
 #if PLATFORM_SUPPORTS_PLATFORM_EVENTS
 
-#include COMPILED_PLATFORM_HEADER(PlatformEventTracingForWindows.h)
+#include COMPILED_PLATFORM_HEADER(PlatformEventTracingForWindows.h) // IWYU pragma: export
 
 /////////////////////////////////////////////////////////////////////
 
@@ -112,7 +112,9 @@ void FPlatformEvents::TraceEventCallback(PEVENT_RECORD Event)
 	if (Opcode == FContextSwitchEvent::Type)
 	{
 		const FContextSwitchEvent* Payload = (const FContextSwitchEvent*)Event->UserData;
-		if (Payload == nullptr || Event->UserDataLength != sizeof(FContextSwitchEvent))
+		
+		// On some platforms we are getting Event->UserDataLength > sizeof(FContextSwitchEvent), the delta in size is undocumented 
+		if (Payload == nullptr || Event->UserDataLength < sizeof(FContextSwitchEvent))
 		{
 			return;
 		}

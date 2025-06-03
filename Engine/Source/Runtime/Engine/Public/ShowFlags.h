@@ -8,6 +8,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/EngineBaseTypes.h"
+#include "EngineDefines.h"
 
 /** for FShowFlagData, order is not important, adding new elements requires updating some editor code */
 enum EShowFlagGroup
@@ -102,7 +103,7 @@ struct FEngineShowFlags
 	static ENGINE_API FSimpleMulticastDelegate OnCustomShowFlagRegistered;
 
 	/** Retrieve the localized display name for a named show flag */
-	static void FindShowFlagDisplayName(const FString& InName, FText& OutText)
+	static bool FindShowFlagDisplayName(const FString& InName, FText& OutText)
 	{
 		static TMap< FString, FText > LocNames;
 
@@ -141,14 +142,15 @@ struct FEngineShowFlags
 		if (OutName)
 		{
 			OutText = *OutName;
+			return true;
 		}
-		else if (FindCustomShowFlagDisplayName(InName, OutText))
+		if (FindCustomShowFlagDisplayName(InName, OutText))
 		{
+			return true;
 		}
-		else
-		{
-			OutText = FText::FromString(InName);
-		}
+
+		OutText = FText::FromString(InName);
+		return false;
 	}
 
 	/** this function defines the grouping in the editor. If a flag is not defined here it's assumed to be a postprocess flag */
@@ -266,6 +268,24 @@ struct FEngineShowFlags
 		SetVirtualShadowMapPersistentData(false);
 	}
 
+	// Features that make sense to disable together for unlit rendering (custom render passes or unlit scene captures)
+	void DisableFeaturesForUnlit(bool bAllowAtmosphere = false)
+	{
+		SetDynamicShadows(false);		// Not supported for CRPs (shadows aren't used if lighting is disabled)
+		SetLighting(false);				// Not supported for CRPs
+		SetPostProcessing(false);		// Not supported for CRPs (post processing is skipped for unlit scene captures, via bResolveScene being set to false)
+		SetRefraction(false);			// Not supported for CRPs (enables separate translucency, which requires post processing to run to composite it back in)
+
+		SetLightFunctions(false);		// Needless performance cost (updates light function atlas, which is unused if lighting is disabled)
+		SetUnlitRichView(false);		// Needless performance cost (expensive dynamic rendering code path, related to main view debug modes active when lighting is disabled)
+		SetUnlitViewmode(false);		// Development shader feature that writes BaseColor to the emissive channel when lighting is disabled (typically only on non-shipping PC builds)
+
+		if (!bAllowAtmosphere)
+		{
+			SetAtmosphere(false);		// Technically works with unlit, but costs performance, and is assumed to be undesirable by default
+		}
+	}
+
 	bool IsVisualizeCalibrationEnabled() const
 	{
 		return (VisualizeCalibrationColor || VisualizeCalibrationGrayscale || VisualizeCalibrationCustom);
@@ -377,20 +397,29 @@ private:
 		// The following code sets what should be off by default.
 		SetVisualizeHDR(false);
 		SetVisualizeSkyLightIlluminance(false);
+		SetVisualizeLocalFogVolumes(false);
 		SetVisualizeLocalExposure(false);
 		SetVisualizeShadingModels(false);
 		SetOverrideDiffuseAndSpecular(false);
 		SetLightingOnlyOverride(false);
 		SetReflectionOverride(false);
+		SetMaterialNormal(true);
+		SetMaterialAmbientOcclusion(true);
 		SetVisualizeBuffer(false);
 		SetVisualizeNanite(false);
 		SetVisualizeLumen(false);
 		SetVisualizeSubstrate(false);
 		SetVisualizeGroom(false);
 		SetVisualizeVirtualShadowMap(false);
+		SetVisualizeVirtualTexture(false);
 		SetVectorFields(false);
 		SetGBufferHints(false);
 		SetCompositeEditorPrimitives(InitMode == ESFIM_Editor || InitMode == ESFIM_VREditing);
+#if UE_ENABLE_DEBUG_DRAWING
+		SetCompositeDebugPrimitives(true);
+#else
+		SetCompositeDebugPrimitives(false);
+#endif
 		SetOpaqueCompositeEditorPrimitives(false);
 		SetTestImage(false);
 		SetVisualizeDOF(false);
@@ -451,6 +480,7 @@ private:
 		SetVisualizeOutOfBoundsPixels(false);
 		SetHighResScreenshotMask(false);
 		SetHMDDistortion(false); // only effective if a HMD is in use
+		SetAlphaInvert(false);
 		SetStereoRendering(false);
 		SetDistanceCulledPrimitives(InitMode == ESFIM_Editor);
 		SetVisualizeLightCulling(false);
@@ -471,7 +501,6 @@ private:
 		SetMaterialTextureScaleAccuracy(false);
 		SetOutputMaterialTextureScales(false);
 		SetRequiredTextureResolution(false);
-		SetVirtualTexturePendingMips(false);
 		SetMotionBlur(InitMode != ESFIM_Editor && InitMode != ESFIM_VREditing);
 		SetBones(false);
 		SetServerDrawDebug(false);
@@ -623,6 +652,29 @@ struct TCustomShowFlag
 			else
 			{
 				return ShowFlags.GetSingleFlag((uint32)FlagIndex + FEngineShowFlags::SF_FirstCustom);
+			}
+		}
+	}
+
+	bool SetEnabled(FEngineShowFlags& ShowFlags, bool bSet)
+	{
+#if UE_BUILD_SHIPPING
+		if constexpr (ShippingValue == EShowFlagShippingValue::ForceDisabled ||
+			ShippingValue == EShowFlagShippingValue::ForceEnabled)
+		{
+			return false;
+		}
+		else
+#endif
+		{
+			if (FlagIndex == FEngineShowFlags::ECustomShowFlag::None)
+			{
+				return false;
+			}
+			else
+			{
+				ShowFlags.SetSingleFlag((uint32)FlagIndex + FEngineShowFlags::SF_FirstCustom, bSet);
+				return true;
 			}
 		}
 	}

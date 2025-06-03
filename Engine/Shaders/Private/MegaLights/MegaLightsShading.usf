@@ -17,9 +17,42 @@
 #define USE_LIGHT_FUNCTION_ATLAS 1
 
 #include "../Common.ush"
+#include "/Engine/Shared/MegaLightsDefinitions.h"
+
+// Substrate tile for faster shading
+#if SUBSTRATE_ENABLED 
+#if TILE_TYPE == TILE_MODE_SIMPLE_SHADING || TILE_TYPE == TILE_MODE_SIMPLE_SHADING_RECT || TILE_TYPE == TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED || TILE_TYPE == TILE_MODE_EMPTY
+	#define SUBSTRATE_FASTPATH 1
+	#define SUBSTRATE_SINGLEPATH 0
+	#define SUBSTRATE_COMPLEXSPECIALPATH 0
+#elif TILE_TYPE == TILE_MODE_SINGLE_SHADING || TILE_TYPE == TILE_MODE_SINGLE_SHADING_RECT || TILE_TYPE == TILE_MODE_SINGLE_SHADING_RECT_TEXTURED
+	#define SUBSTRATE_FASTPATH 0 
+	#define SUBSTRATE_SINGLEPATH 1
+	#define SUBSTRATE_COMPLEXSPECIALPATH 0
+#elif TILE_TYPE == TILE_MODE_COMPLEX_SHADING || TILE_TYPE == TILE_MODE_COMPLEX_SHADING_RECT || TILE_TYPE == TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED
+	#define SUBSTRATE_FASTPATH 0 
+	#define SUBSTRATE_SINGLEPATH 0
+	#define SUBSTRATE_COMPLEXSPECIALPATH 0
+#else // Special TILE_MODE_COMPLEX_SPECIAL_SHADING || TILE_MODE_SPECIAL_COMPLEX_SHADING_RECT || TILE_MODE_SPECIAL_COMPLEX_SHADING_RECT_TEXTURED
+	#define SUBSTRATE_FASTPATH 0
+	#define SUBSTRATE_SINGLEPATH 0
+	#define SUBSTRATE_COMPLEXSPECIALPATH 1
+#endif
+#endif
+
+#if SUBSTRATE_FASTPATH || SUBSTRATE_SINGLEPATH
+#define SUBSTRATE_LOAD_FROM_MATERIALCONTAINER 0
+#endif
+
 #include "../BlueNoise.ush"
 #include "MegaLightsShading.ush"
 #include "../Lumen/LumenReflectionDenoiserCommon.ush"
+#include "../StochasticLighting/StochasticLightingUpsample.ush"
+
+// For now, allow register spilling when Substrate is enabled, until we reduce register usage
+#if SUBSTRATE_ENABLED
+#pragma warning(disable:7203)
+#endif
 
 ADAPTIVE_LICM
 
@@ -32,6 +65,7 @@ int2 SampleViewSize;
 uint2 DownsampledViewMin;
 uint2 DownsampledViewSize;
 Texture2D<float> DownsampledSceneDepth;
+Texture2D<UNORM float3> DownsampledSceneWorldNormal;
 float2 DownsampledBufferInvSize;
 
 StructuredBuffer<uint> TileAllocator;
@@ -39,9 +73,9 @@ StructuredBuffer<uint> TileData;
 uint TileDataStride;
 
 Texture2D<uint> LightSamples;
-Texture2D<uint> LightSampleUVTexture;
+Texture2D<uint> HairTransmittanceMaskTexture;
 
-float LightWasHiddenPDFWeightScale;
+float MaxShadingWeight;
 uint UseShadingConfidence;
 int UseIESProfiles;
 int UseLightFunctionAtlas;
@@ -49,7 +83,7 @@ uint DebugLightId;
 
 float GetLightSampleWeightRatio(FLightSample LightSample)
 {
-	return (1.0f / LightSample.Weight) * (LightSample.bGuidedAsPartiallyVisibleLight ? 0.25f : 1.0f);
+	return LightSample.bGuidedAsVisible ? 1.0f / LightSample.Weight : 0.0f;
 }
 
 void FindNextLocalLightIndex(uint PackedLightSamples[NUM_SAMPLES_PER_PIXEL_1D], inout uint NextLocalLightIndex, inout float MissWeightRatioSum)
@@ -58,7 +92,7 @@ void FindNextLocalLightIndex(uint PackedLightSamples[NUM_SAMPLES_PER_PIXEL_1D], 
 	{
 		FLightSample LightSample = UnpackLightSample(PackedLightSamples[SampleIndex]);
 		if (LightSample.bVisible)
-		{
+		{	
 			NextLocalLightIndex = min(NextLocalLightIndex, LightSample.LocalLightIndex);
 		}
 		else if (LightSample.LocalLightIndex != MAX_LOCAL_LIGHT_INDEX)
@@ -68,7 +102,7 @@ void FindNextLocalLightIndex(uint PackedLightSamples[NUM_SAMPLES_PER_PIXEL_1D], 
 	}
 }
 
-void AccumulateLightSample(uint PackedLightSamples[NUM_SAMPLES_PER_PIXEL_1D], uint LocalLightIndex, inout uint NextLocalLightIndex, inout float SampleWeightSum, inout float WeightRatioSum)
+void AccumulateLightSample(uint PackedLightSamples[NUM_SAMPLES_PER_PIXEL_1D], uint LocalLightIndex, inout uint NextLocalLightIndex, inout float SampleWeightSum, inout float WeightRatioSum, inout uint ValidSampleMask)
 {
 	for (uint SampleIndex = 0; SampleIndex < NUM_SAMPLES_PER_PIXEL_1D; ++SampleIndex)
 	{
@@ -79,6 +113,7 @@ void AccumulateLightSample(uint PackedLightSamples[NUM_SAMPLES_PER_PIXEL_1D], ui
 			{
 				SampleWeightSum += LightSample.Weight;
 				WeightRatioSum += GetLightSampleWeightRatio(LightSample);
+				ValidSampleMask |= 1u << SampleIndex;
 			}
 
 			if (LightSample.LocalLightIndex > LocalLightIndex)
@@ -92,6 +127,16 @@ void AccumulateLightSample(uint PackedLightSamples[NUM_SAMPLES_PER_PIXEL_1D], ui
 bool IsValidDownsampledCoord(uint2 DownsampledScreenCoord)
 {
 	return all(DownsampledScreenCoord.xy < DownsampledViewMin + DownsampledViewSize);
+}
+
+float GetNormalWeight(float3 SceneWorldNormal, uint2 DownsampledScreenCoord)
+{
+	float3 SampleWorldNormal = normalize(DecodeNormal(DownsampledSceneWorldNormal[DownsampledScreenCoord]));
+
+	float AngleBetweenNormals = acosFast(saturate(dot(SampleWorldNormal, SceneWorldNormal)));
+	float NormalWeight = 1.0f - saturate(AngleBetweenNormals);
+
+	return Pow2(NormalWeight);
 }
 
 /**
@@ -112,17 +157,15 @@ void ShadeLightSamplesCS(
 
 		if (all(ScreenCoord < View.ViewRectMinAndSize.xy + View.ViewRectMinAndSize.zw))
 		{
-	#if DEBUG_MODE
-			int2 DebugScreenCoord = GetDebugScreenCoord();
-			bool bDebug = all(ScreenCoord == DebugScreenCoord);
-			FShaderPrintContext Context = InitShaderPrintContext(true, float2(0.55, 0.05));
-	#endif
+			FShaderPrintContext DebugContext = InitDebugContext(ScreenCoord, /*bDownsampled*/ false, float2(0.55, 0.05));
 
 			const float2 ScreenUV = (ScreenCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
 			const bool bForceSimpleShading = IsSimpleShadingTileType(TILE_TYPE);
 			FMegaLightsMaterial Material = LoadMaterial(ScreenUV, ScreenCoord, bForceSimpleShading);
 
-			const uint LightingChannelMask = GetSceneLightingChannel(ScreenCoord);
+			#if INPUT_TYPE == INPUT_TYPE_GBUFFER
+			Material.LightingChannelMask = GetSceneLightingChannel(ScreenCoord);
+			#endif
 
 			// #ml_todo: handle this path when shadows are disabled
 			float ScreenSpaceAO = 1.0f;//Texture2DSampleLevel(SceneTexturesStruct.ScreenSpaceAOTexture, SceneTexturesStruct_ScreenSpaceAOTextureSampler, ScreenUV, 0).x;
@@ -139,6 +182,7 @@ void ShadeLightSamplesCS(
 				float3 TranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(ScreenUV, Material.Depth);
 				float3 CameraVector = normalize(TranslatedWorldPosition - View.TranslatedWorldCameraOrigin);
 
+#if	DOWNSAMPLE_FACTOR == 2
 				// Prepare weights for upsampling
 				float4 DownsampledScreenWeights = 0.0f;
 				{
@@ -161,9 +205,6 @@ void ShadeLightSamplesCS(
 					InterpolationWeights.w = (2.0f - abs(SampleOffset11.x)) * (2.0f - abs(SampleOffset11.y));
 
 					float4 DepthWeights = 0.0f;	
-
-					#define PLANE_WEIGHTING 1
-					#if PLANE_WEIGHTING
 					{
 						float4 ScenePlane = float4(Material.WorldNormalForPositionBias, dot(TranslatedWorldPosition, Material.WorldNormalForPositionBias));
 
@@ -182,16 +223,16 @@ void ShadeLightSamplesCS(
 
 						DepthWeights = select(CornerDepths > 0.0f, exp2(-10000.0f * (RelativeDepthDifference * RelativeDepthDifference)), 0.0f);
 					}
-					#else
-					{
-						float4 DepthDifference = abs(CornerDepths - Material.Depth.xxxx);
-						float4 RelativeDepthDifference = DepthDifference / Material.Depth;
-
-						DepthWeights = select(CornerDepths > 0.0f, exp2(-100.0f * (RelativeDepthDifference * RelativeDepthDifference)), 0.0f);
-					}
-					#endif
-
 					InterpolationWeights *= DepthWeights;
+
+					float4 NormalWeights = 1.0f;
+					{
+						NormalWeights.x = GetNormalWeight(Material.WorldNormal, DownsampledScreenCoord00 + uint2(0, 0));
+						NormalWeights.y = GetNormalWeight(Material.WorldNormal, DownsampledScreenCoord00 + uint2(1, 0));
+						NormalWeights.z = GetNormalWeight(Material.WorldNormal, DownsampledScreenCoord00 + uint2(0, 1));
+						NormalWeights.w = GetNormalWeight(Material.WorldNormal, DownsampledScreenCoord00 + uint2(1, 1));
+					}
+					InterpolationWeights *= NormalWeights;
 
 					// Skip out of view samples
 					InterpolationWeights.x = IsValidDownsampledCoord(DownsampledScreenCoord00.xy + uint2(0, 0)) ? InterpolationWeights.x : 0.0f;
@@ -199,59 +240,45 @@ void ShadeLightSamplesCS(
 					InterpolationWeights.z = IsValidDownsampledCoord(DownsampledScreenCoord00.xy + uint2(0, 1)) ? InterpolationWeights.z : 0.0f;
 					InterpolationWeights.w = IsValidDownsampledCoord(DownsampledScreenCoord00.xy + uint2(1, 1)) ? InterpolationWeights.w : 0.0f;
 
-					// Renormalize
-					float Epsilon = 0.001f;
-					InterpolationWeights /= max(dot(InterpolationWeights, 1), Epsilon);
 					DownsampledScreenWeights = InterpolationWeights;
 				}
 
-				uint2 StochasticBilinearOffset = 0;
+				const float RandomScalar = BlueNoiseScalar(ScreenCoord, MegaLightsStateFrameIndex);
+				const uint2 StochasticBilinearOffset = GetStochasticBilinearOffset(RandomScalar, DownsampledScreenWeights);
+#endif
 
-				// Stochastic sample interpolation
+				if (DebugContext.bIsActive)
 				{
-					float RandomScalar = BlueNoiseScalar(ScreenCoord, MegaLightsStateFrameIndex);
-					if (RandomScalar < DownsampledScreenWeights.x)
-					{
-						StochasticBilinearOffset = uint2(0, 0);
-					}
-					else if (RandomScalar < DownsampledScreenWeights.x + DownsampledScreenWeights.y)
-					{
-						StochasticBilinearOffset = uint2(1, 0);
-					}
-					else if (RandomScalar < DownsampledScreenWeights.x + DownsampledScreenWeights.y + DownsampledScreenWeights.z)
-					{
-						StochasticBilinearOffset = uint2(0, 1);
-					}
-					else
-					{
-						StochasticBilinearOffset = uint2(1, 1);
-					}
+					Print(DebugContext, TEXT("ShadeSamples"), FontTitle);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("ScreenCoord         : "));
+					Print(DebugContext, ScreenCoord, FontValue);
+#if DOWNSAMPLE_FACTOR == 2
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("DownsampledWeights  : "));
+					Print(DebugContext, DownsampledScreenWeights, FontValue);
+#endif
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("LightId    | Weight  | Diffuse  | Specular"), FontSilver); 
 				}
 
-				#if DEBUG_MODE
-				if (bDebug)
-				{
-					Print(Context, TEXT("ShadeSamples"), FontTitle);
-					Newline(Context);
-					Print(Context, TEXT("ScreenCoord         : "));
-					Print(Context, ScreenCoord, FontValue);
-					Newline(Context);
-					Print(Context, TEXT("DownsampledWeights  : "));
-					Print(Context, DownsampledScreenWeights, FontValue);
-					Newline(Context);
-					Print(Context, TEXT("LightId    | Weight  | Diffuse  | Specular"), FontSilver); 
-				}
-				#endif
-
+#if DOWNSAMPLE_FACTOR == 2
 				int2 DownsampledScreenCoord = (int2(ScreenCoord) - 1) / DOWNSAMPLE_FACTOR + StochasticBilinearOffset;
 				DownsampledScreenCoord = clamp(DownsampledScreenCoord, int2(DownsampledViewMin), int2(DownsampledViewMin) + int2(DownsampledViewSize) - 1);
+#else
+				uint2 DownsampledScreenCoord = ScreenCoord;
+#endif
 
 				// Load samples into registers
 				uint PackedLightSamples[NUM_SAMPLES_PER_PIXEL_1D];
+				uint PackedTransmittanceMasks[NUM_SAMPLES_PER_PIXEL_1D];
 				for (uint SampleIndex = 0; SampleIndex < NUM_SAMPLES_PER_PIXEL_1D; ++SampleIndex)
 				{
 					uint2 LightSampleCoord = DownsampledScreenCoord * uint2(NUM_SAMPLES_PER_PIXEL_2D_X, NUM_SAMPLES_PER_PIXEL_2D_Y) + uint2(SampleIndex % NUM_SAMPLES_PER_PIXEL_2D_X, SampleIndex / NUM_SAMPLES_PER_PIXEL_2D_X);				
 					PackedLightSamples[SampleIndex] = LightSamples[LightSampleCoord];
+					#if INPUT_TYPE == INPUT_TYPE_HAIRSTRANDS
+					PackedTransmittanceMasks[SampleIndex] = HairTransmittanceMaskTexture[LightSampleCoord];
+					#endif
 				}
 
 				float MissWeightRatioSum = 0.0f;
@@ -266,12 +293,14 @@ void ShadeLightSamplesCS(
 					{
 						NextLocalLightIndex = MAX_LOCAL_LIGHT_INDEX;
 						float SampleWeight = 0.0f;
-						AccumulateLightSample(PackedLightSamples, LocalLightIndex, NextLocalLightIndex, SampleWeight, WeightRatioSum);
+						uint ValidSampleMask = 0;
+						AccumulateLightSample(PackedLightSamples, LocalLightIndex, NextLocalLightIndex, SampleWeight, WeightRatioSum, ValidSampleMask);
+						SampleWeight = min(SampleWeight, MaxShadingWeight);
 
-						const FLocalLightData LocalLightData = GetLocalLightDataNonStereo(LocalLightIndex);
-						FDeferredLightData LightData = ConvertToDeferredLight(LocalLightData);
+						const FForwardLightData ForwardLightData = GetForwardLightData(LocalLightIndex, 0);
+						FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
 
-						if ((LightingChannelMask & UnpackLightingChannelMask(LocalLightData)) != 0)
+						if ((Material.LightingChannelMask & UnpackLightingChannelMask(ForwardLightData)) != 0)
 						{
 							if (UseLightFunctionAtlas == 0)
 							{
@@ -298,14 +327,12 @@ void ShadeLightSamplesCS(
 								SampleWeight *= ComputeLightProfileMultiplier(TranslatedWorldPosition, LightData.TranslatedWorldPosition, -LightData.Direction, LightData.Tangent, LightData.IESAtlasIndex);
 							}
 
-							#if DEBUG_MODE
-							if (bDebug)
+							if (DebugContext.bIsActive)
 							{
-								Newline(Context);
-								Print(Context, LocalLightData.LightSceneId, Select(LocalLightData.LightSceneId == DebugLightId, FontSelected, FontValue));
-								Print(Context, SampleWeight, FontValue);
+								Newline(DebugContext);
+								Print(DebugContext, ForwardLightData.LightSceneId, Select(ForwardLightData.LightSceneId == DebugLightId, FontSelected, FontValue));
+								Print(DebugContext, SampleWeight, FontValue);
 							}
-							#endif
 
 							if (SampleWeight > 0.0f)
 							{
@@ -315,6 +342,18 @@ void ShadeLightSamplesCS(
 								float AmbientOcclusion = ScreenSpaceAO;
 								LightData.ShadowedBits = 0;
 
+								#if INPUT_TYPE == INPUT_TYPE_HAIRSTRANDS
+								for (uint SampleIndex = 0; SampleIndex < NUM_SAMPLES_PER_PIXEL_1D; ++SampleIndex)
+								{
+									if ((ValidSampleMask & (1u << SampleIndex)) != 0)
+									{
+										const FHairTransmittanceMask HairTransmittanceMask = UnpackTransmittanceMask(PackedTransmittanceMasks[SampleIndex]); // TODO_HAIR_ML: handle multi light per pixel 
+										LightData.HairTransmittance = GetTransmittanceDataFromTransmitttanceMask(LightData, Material, HairTransmittanceMask, TranslatedWorldPosition, CameraVector);
+										break;
+									}
+								}
+								#endif
+
 								FDeferredLightingSplit SplitLighting = GetMegaLightsSplitLighting(
 									TranslatedWorldPosition, CameraVector, Material, AmbientOcclusion, 
 									LightData, LightAttenuation, Dither, ScreenCoord, 
@@ -323,14 +362,12 @@ void ShadeLightSamplesCS(
 								DiffuseLighting += SplitLighting.DiffuseLighting.xyz * SampleWeight;
 								SpecularLighting += SplitLighting.SpecularLighting.xyz * SampleWeight;
 
-								#if DEBUG_MODE 
-								if (bDebug)
+								if (DebugContext.bIsActive)
 								{
-									Print(Context, SplitLighting.DiffuseLighting.xyz, FontValue);
-									Print(Context, SplitLighting.SpecularLighting.xyz, FontValue);
+									Print(DebugContext, SplitLighting.DiffuseLighting.xyz, FontValue);
+									Print(DebugContext, SplitLighting.SpecularLighting.xyz, FontValue);
 								}
-								#endif
-							}							
+							}				
 						}
 					}
 				}
@@ -339,26 +376,26 @@ void ShadeLightSamplesCS(
 				DiffuseLighting *= View.PreExposure;
 				SpecularLighting *= View.PreExposure;
 
+				#if INPUT_TYPE != INPUT_TYPE_HAIRSTRANDS
 				DemodulateLighting(Material, TranslatedWorldPosition, DiffuseLighting, SpecularLighting);
+				#endif
 			}
 
 			// Normalize weight by a number of samples taken
 			WeightRatioSum /= float(NUM_SAMPLES_PER_PIXEL_1D * NUM_SAMPLES_PER_PIXEL_1D);
 
-			#if DEBUG_MODE
-			if (bDebug)
+			if (DebugContext.bIsActive)
 			{
-				Newline(Context);
-				Print(Context, TEXT("Diffuse             : ")); 
-				Print(Context, DiffuseLighting, FontValue);
-				Newline(Context);
-				Print(Context, TEXT("Specular            : ")); 
-				Print(Context, SpecularLighting, FontValue);
-				Newline(Context);
-				Print(Context, TEXT("WeightRatioSum      : ")); 
-				Print(Context, WeightRatioSum, FontValue);
+				Newline(DebugContext);
+				Print(DebugContext, TEXT("Diffuse             : ")); 
+				Print(DebugContext, DiffuseLighting, FontValue);
+				Newline(DebugContext);
+				Print(DebugContext, TEXT("Specular            : ")); 
+				Print(DebugContext, SpecularLighting, FontValue);
+				Newline(DebugContext);
+				Print(DebugContext, TEXT("WeightRatioSum      : ")); 
+				Print(DebugContext, WeightRatioSum, FontValue);
 			}
-			#endif
 
 			RWResolvedDiffuseLighting[ScreenCoord] = DiffuseLighting;
 			RWResolvedSpecularLighting[ScreenCoord] = SpecularLighting;

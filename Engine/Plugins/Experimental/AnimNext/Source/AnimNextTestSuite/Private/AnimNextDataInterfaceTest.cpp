@@ -1,17 +1,17 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "CoreMinimal.h"
 #include "AnimNextRigVMAssetEditorData.h"
 #include "AnimNextTest.h"
 #include "UncookedOnlyUtils.h"
+#include "Compilation/AnimNextRigVMAssetCompileContext.h"
+#include "Compilation/AnimNextGetVariableCompileContext.h"
 #include "DataInterface/AnimNextDataInterface.h"
 #include "Misc/AutomationTest.h"
 #include "DataInterface/AnimNextDataInterfaceFactory.h"
 #include "DataInterface/AnimNextDataInterface_EditorData.h"
 #include "Entries/AnimNextDataInterfaceEntry.h"
 #include "Entries/AnimNextVariableEntry.h"
-#include "Graph/AnimNextAnimationGraph.h"
-#include "Graph/AnimNextAnimationGraphFactory.h"
 
 // AnimNext Data Interface Tests
 
@@ -38,10 +38,14 @@ bool FDataInterfaceCompile::RunTest(const FString& InParameters)
 
 	auto CompileAndTest = [A, B, C, D](TFunctionRef<void()> InTestFunction)
 	{
-		UncookedOnly::FUtils::CompileVariables(A);
-		UncookedOnly::FUtils::CompileVariables(B);
-		UncookedOnly::FUtils::CompileVariables(C);
-		UncookedOnly::FUtils::CompileVariables(D);
+		FRigVMCompileSettings TempSettings = {};
+		FAnimNextRigVMAssetCompileContext TempContext = {};
+		FAnimNextGetVariableCompileContext TempGetVariableContext = FAnimNextGetVariableCompileContext(TempContext);
+
+		UncookedOnly::FUtils::CompileVariables(TempSettings, A, TempGetVariableContext);
+		UncookedOnly::FUtils::CompileVariables(TempSettings, B, TempGetVariableContext);
+		UncookedOnly::FUtils::CompileVariables(TempSettings, C, TempGetVariableContext);
+		UncookedOnly::FUtils::CompileVariables(TempSettings, D, TempGetVariableContext);
 
 		InTestFunction();
 	};

@@ -204,6 +204,7 @@ const FName FBlueprintMetadata::MD_CallableWithoutWorldContext(TEXT("CallableWit
 const FName FBlueprintMetadata::MD_DevelopmentOnly(TEXT("DevelopmentOnly"));
 const FName FBlueprintMetadata::MD_AutoCreateRefTerm(TEXT("AutoCreateRefTerm"));
 const FName FBlueprintMetadata::MD_HideAssetPicker(TEXT("HideAssetPicker"));
+const FName FBlueprintMetadata::MD_HidePinAssetPicker(TEXT("HidePinAssetPicker"));
 
 const FName FBlueprintMetadata::MD_ShowWorldContextPin(TEXT("ShowWorldContextPin"));
 const FName FBlueprintMetadata::MD_Private(TEXT("BlueprintPrivate"));
@@ -687,6 +688,13 @@ bool UEdGraphSchema_K2::DoesFunctionHaveOutParameters( const UFunction* Function
 	}
 
 	return false;
+}
+
+bool UEdGraphSchema_K2::ShouldShowPanelContextMenuForIncompatibleConnectionsImpl() const
+{
+	// Disabling this behavior for child types as it is experimental and
+	// there are no tests that would exercise this codepath for them:
+	return GetClass() == UEdGraphSchema_K2::StaticClass() && GetDefault<UBlueprintEditorSettings>()->bShowPanelContextMenuForIncompatibleConnections;
 }
 
 bool UEdGraphSchema_K2::CanFunctionBeUsedInGraph(const UClass* InClass, const UFunction* InFunction, const UEdGraph* InDestGraph, uint32 InAllowedFunctionTypes, bool bInCalledForEach, FText* OutReason) const
@@ -1745,6 +1753,12 @@ void UEdGraphSchema_K2::GetContextMenuActions(UToolMenu* Menu, UGraphNodeContext
 							InSection.AddMenuEntry(FGraphEditorCommands::Get().DistributeNodesHorizontally);
 							InSection.AddMenuEntry(FGraphEditorCommands::Get().DistributeNodesVertically);
 						}
+
+						{
+							FToolMenuSection& InSection = AlignmentMenu->AddSection("EdGraphSchemaStack", LOCTEXT("StackHeader", "Stack"));
+							InSection.AddMenuEntry(FGraphEditorCommands::Get().StackNodesHorizontally);
+							InSection.AddMenuEntry(FGraphEditorCommands::Get().StackNodesVertically);						
+						}
 					}));
 				}
 			}
@@ -2522,20 +2536,28 @@ public:
 		}
 	}
 
+	void RegisterDelegates()
+	{
+		OnReloadCompleteDelegateHandle = FCoreUObjectDelegates::ReloadCompleteDelegate.AddStatic(&FAutocastFunctionMap::OnReloadComplete);
+		OnModulesChangedDelegateHandle = FModuleManager::Get().OnModulesChanged().AddStatic(&OnModulesChanged);
+		FCoreDelegates::OnEnginePreExit.AddLambda([]() { FAutocastFunctionMap::Get().UnregisterDelegates(); });
+	}
+
+	void UnregisterDelegates()
+	{
+		FCoreUObjectDelegates::ReloadCompleteDelegate.Remove(OnReloadCompleteDelegateHandle);
+		FModuleManager::Get().OnModulesChanged().Remove(OnModulesChangedDelegateHandle);
+	}
+
 	FAutocastFunctionMap()
 	{
 		Refresh();
-
-		OnReloadCompleteDelegateHandle = FCoreUObjectDelegates::ReloadCompleteDelegate.AddStatic(&FAutocastFunctionMap::OnReloadComplete);
-
-		OnModulesChangedDelegateHandle = FModuleManager::Get().OnModulesChanged().AddStatic(&OnModulesChanged);
+		RegisterDelegates();
 	}
 
 	~FAutocastFunctionMap()
 	{
-		FCoreUObjectDelegates::ReloadCompleteDelegate.Remove(OnReloadCompleteDelegateHandle);
-
-		FModuleManager::Get().OnModulesChanged().Remove(OnModulesChangedDelegateHandle); 
+		UnregisterDelegates();
 	}
 };
 
@@ -3064,7 +3086,7 @@ FLinearColor UEdGraphSchema_K2::GetPinTypeColor(const FEdGraphPinType& PinType) 
 	{
 		return Settings->BooleanPinTypeColor;
 	}
-	else if (TypeName == PC_Byte)
+	else if (TypeName == PC_Byte || TypeName == PC_Enum)
 	{
 		return Settings->BytePinTypeColor;
 	}
@@ -5121,19 +5143,30 @@ bool UEdGraphSchema_K2::ShouldShowAssetPickerForPin(UEdGraphPin* Pin) const
 					if (UFunction* FunctionRef = CallFunctionNode->GetTargetFunction())
 					{
 						const UEdGraphPin* WorldContextPin = CallFunctionNode->FindPin(FunctionRef->GetMetaData(FBlueprintMetadata::MD_WorldContext));
-						bShow = ( WorldContextPin != Pin );
+						bShow = (WorldContextPin != Pin);
 
 						// Check if we have explictly marked this pin as hiding the asset picker
-						const FString& HideAssetPickerMetaData = FunctionRef->GetMetaData(FBlueprintMetadata::MD_HideAssetPicker);
-						if(!HideAssetPickerMetaData.IsEmpty())
+						FString HideAssetPickerMetaData = FunctionRef->GetMetaData(FBlueprintMetadata::MD_HidePinAssetPicker);
+						if (HideAssetPickerMetaData.IsEmpty())
+						{
+							PRAGMA_DISABLE_DEPRECATION_WARNINGS
+							HideAssetPickerMetaData = FunctionRef->GetMetaData(FBlueprintMetadata::MD_HideAssetPicker);
+							PRAGMA_ENABLE_DEPRECATION_WARNINGS
+							if (!HideAssetPickerMetaData.IsEmpty())
+							{
+								UE_LOG(LogBlueprint, Warning, TEXT("Use of deprecated meta 'HideAssetPicker' for function %s. Change to HidePinAssetPicker."), *FunctionRef->GetPathName());
+							}
+						}
+
+						if (!HideAssetPickerMetaData.IsEmpty())
 						{
 							TArray<FString> PinNames;
 							HideAssetPickerMetaData.ParseIntoArray(PinNames, TEXT(","), true);
 							const FString PinName = Pin->GetName();
-							for(FString& ParamNameToHide : PinNames)
+							for (FString& ParamNameToHide : PinNames)
 							{
 								ParamNameToHide.TrimStartAndEndInline();
-								if(ParamNameToHide == PinName)
+								if (ParamNameToHide == PinName)
 								{
 									bShow = false;
 									break;
@@ -5142,9 +5175,15 @@ bool UEdGraphSchema_K2::ShouldShowAssetPickerForPin(UEdGraphPin* Pin) const
 						}
 					}
 				}
-				else if (Cast<UK2Node_CreateDelegate>( Pin->GetOwningNode())) 
+				else if (Cast<UK2Node_CreateDelegate>(Pin->GetOwningNode())) 
 				{
 					bShow = false;
+				}
+
+				const FString& Meta = bShow ? Pin->GetOwningNode()->GetPinMetaData(Pin->PinName, FBlueprintMetadata::MD_HidePinAssetPicker) : FString();
+				if (!Meta.IsEmpty())
+				{
+					bShow = !(Meta.Compare("true", ESearchCase::IgnoreCase) == 0);
 				}
 			}
 		}
@@ -5695,7 +5734,7 @@ void UEdGraphSchema_K2::GetGraphDisplayInformation(const UEdGraph& Graph, /*out*
 	else
 	{
 		// This is essentially GetUserFacingFunctionName but without having an actual UFunction to pull metadata from (no localization)
-		const bool bShowFriendlyNames = bAllowFriendlyNames && (GEditor && GetDefault<UEditorStyleSettings>()->bShowFriendlyNames);
+		const bool bShowFriendlyNames = bAllowFriendlyNames ? (GEditor && GetDefault<UEditorStyleSettings>()->bShowFriendlyNames) : false;
 		if (bShowFriendlyNames)
 		{
 			DisplayInfo.DisplayName = FText::FromString(FName::NameToDisplayString(DisplayInfo.PlainName.ToString(), false));
@@ -5827,7 +5866,7 @@ bool UEdGraphSchema_K2::IsStaticFunctionGraph( const UEdGraph* TestEdGraph ) con
 	return false;
 }
 
-void UEdGraphSchema_K2::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2D& GraphPosition, UEdGraph* Graph) const 
+void UEdGraphSchema_K2::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraph* Graph) const 
 {
 	// only want to spawn event nodes in an event graph
 	if (FBlueprintEditorUtils::IsEventGraph(Graph))
@@ -5839,7 +5878,7 @@ void UEdGraphSchema_K2::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, c
 			// if we can find any actions we want to try to spawn the node - only spawning Input Action event nodes currently
 			if (const FAssetBlueprintGraphActions* GraphActions = Module.GetAssetBlueprintGraphActions(AssetData.GetClass()))
 			{
-				GraphActions->TryCreatingAssetNode(AssetData, Graph, GraphPosition, EK2NewNodeFlags::SelectNewNode);
+				GraphActions->TryCreatingAssetNode(AssetData, Graph, FDeprecateSlateVector2D(GraphPosition), EK2NewNodeFlags::SelectNewNode);
 			}
 		}
 	}
@@ -5850,9 +5889,14 @@ void UEdGraphSchema_K2::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, c
 		float XOffset = 0.0f;
 		for(int32 AssetIdx=0; AssetIdx < Assets.Num(); AssetIdx++)
 		{
-			FVector2D Position = GraphPosition + (AssetIdx * FVector2D(XOffset, 0.0f));
+			FVector2f Position = GraphPosition + (AssetIdx * FVector2f(XOffset, 0.0f));
 
 			UObject* Asset = Assets[AssetIdx].GetAsset();
+			if (!Asset)
+			{
+				UE_LOG(LogBlueprint, Warning, TEXT("Failed to load Asset '%s'."), *Assets[AssetIdx].GetFullName());
+				continue;
+			}
 
 			UClass* AssetClass = Asset->GetClass();		
 			if (UBlueprint* BlueprintAsset = Cast<UBlueprint>(Asset))
@@ -5882,21 +5926,27 @@ void UEdGraphSchema_K2::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, c
 				const FScopedTransaction Transaction(LOCTEXT("CreateAddComponentFromAsset", "Add Component From Asset"), UEdGraphSchemaImpl::ShouldActuallyTransact());
 
 				FComponentTypeEntry ComponentType = { FString(), FString(), DestinationComponentType.GetGCPtr() };
-
-				IBlueprintNodeBinder::FBindingSet Bindings;
-				Bindings.Add(Asset);
-				UBlueprintComponentNodeSpawner::Create(ComponentType)->Invoke(Graph, Bindings, GraphPosition);
+				if (const UBlueprintComponentNodeSpawner* Spawner = UBlueprintComponentNodeSpawner::Create(ComponentType))
+				{
+					IBlueprintNodeBinder::FBindingSet Bindings;
+					Bindings.Add(Asset);
+					Spawner->Invoke(Graph, Bindings, FDeprecateSlateVector2D(GraphPosition));
+				}
+				else
+				{
+					UE_LOG(LogBlueprint, Warning, TEXT("Component Node could not be created for dropped Asset '%s'."), *Asset->GetName());
+				}
 			}
 		}
 	}
 }
 
-void UEdGraphSchema_K2::DroppedAssetsOnNode(const TArray<FAssetData>& Assets, const FVector2D& GraphPosition, UEdGraphNode* Node) const
+void UEdGraphSchema_K2::DroppedAssetsOnNode(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraphNode* Node) const
 {
 	// @TODO: Should dropping on component node change the component?
 }
 
-void UEdGraphSchema_K2::DroppedAssetsOnPin(const TArray<FAssetData>& Assets, const FVector2D& GraphPosition, UEdGraphPin* Pin) const
+void UEdGraphSchema_K2::DroppedAssetsOnPin(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraphPin* Pin) const
 {
 	// If dropping onto an 'object' pin, try and set the literal
 	if ((Pin->PinType.PinCategory == PC_Object) || (Pin->PinType.PinCategory == PC_Interface))
@@ -6071,18 +6121,66 @@ struct FBackwardCompatibilityConversionHelper
 
 		if (OrphanedLinks.Num() > 0)
 		{
-			// Add an orphan pin so warning/connections are not silently lost
-			UEdGraphPin* OrphanPin = NewNode->CreatePin(OldPin->Direction, OldPin->PinType, OldPin->PinName);
+			// The link may have been to a pin on a node that was *also* recreated, so now that
+			// we're recreated, lets make one last ditch effort to reconnect the link:
+			const auto IsUnorphanedPinByNameAndDirection = [](const UEdGraphPin* PinInQuestion, const UEdGraphPin* PinToMatch) 
+			{ 
+				return !PinInQuestion->bOrphanedPin && 
+					PinInQuestion->PinName == PinToMatch->PinName && 
+					PinInQuestion->Direction == PinToMatch->Direction;  
+			};
 
-			OrphanPin->bOrphanedPin = true;
-			OrphanPin->bNotConnectable = true;
-
-			for (UEdGraphPin* OldLink : OrphanedLinks)
+			const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
+			TArray<TPair<UEdGraphPin*, UEdGraphPin*>> PinsToConnect;
+			TArray<UEdGraphPin*> RelinkedOrphanedLinks;
+			for(UEdGraphPin* LinkedPin : OrphanedLinks)
 			{
-				OrphanPin->MakeLinkTo(OldLink);
-			}
+				if(!LinkedPin->bOrphanedPin)
+				{
+					continue;
+				}
 
-			return true;
+				UEdGraphNode* Node = LinkedPin->GetOwningNode();
+				UEdGraphPin* NewPinToLink = Node->FindPinByPredicate(
+					[&IsUnorphanedPinByNameAndDirection, LinkedPin]
+					(const UEdGraphPin* NodePin) 
+					{
+						return IsUnorphanedPinByNameAndDirection(NodePin, LinkedPin);
+					}
+				);
+
+				if( NewPinToLink &&
+					Schema->TryCreateConnection(NewPinToLink, NewPin) )
+				{
+					RelinkedOrphanedLinks.AddUnique(LinkedPin); // NewPinToLink is now linked to NewPin
+				}
+			}
+			
+			// remove pins with no connections if we successfully grabbed all of their connections:
+			for(UEdGraphPin* DirtyPin : RelinkedOrphanedLinks)
+			{
+				if(DirtyPin->LinkedTo.Num() == 0)
+				{
+					DirtyPin->GetOwningNode()->RemovePin(DirtyPin);
+					OrphanedLinks.Remove(DirtyPin);
+				}
+			}
+			
+			if (OrphanedLinks.Num() > 0)
+			{
+				// reconnection failed so add an orphan pin so warning/connections are not silently lost:
+				UEdGraphPin* OrphanPin = NewNode->CreatePin(OldPin->Direction, OldPin->PinType, OldPin->PinName);
+
+				OrphanPin->bOrphanedPin = true;
+				OrphanPin->bNotConnectable = true;
+
+				for (UEdGraphPin* OldLink : OrphanedLinks)
+				{
+					OrphanPin->MakeLinkTo(OldLink);
+				}
+
+				return true;
+			}
 		}
 
 		return false;
@@ -6262,7 +6360,7 @@ struct FBackwardCompatibilityConversionHelper
 					}
 					else
 					{
-						UE_LOG(LogBlueprint, Warning, TEXT("BackwardCompatibilityNodeConversion Error 'missing old pin' in blueprint: %s"),
+						UE_LOG(LogBlueprint, Warning, TEXT("BackwardCompatibilityNodeConversion Error 'missing old pin' in blueprint: %s, pin: %s"),
 							Blueprint ? *Blueprint->GetName() : TEXT("Unknown"),
 							Pin ? *Pin->PinName.ToString() : TEXT("Unknown"));
 					}
@@ -6273,7 +6371,7 @@ struct FBackwardCompatibilityConversionHelper
 			{
 				if (!OldPins.Contains(Pin))
 				{
-					UE_LOG(LogBlueprint, Warning, TEXT("BackwardCompatibilityNodeConversion Error 'missing new pin' in blueprint: %s"),
+					UE_LOG(LogBlueprint, Warning, TEXT("BackwardCompatibilityNodeConversion Error 'missing new pin' in blueprint: %s, pin: %s"),
 						Blueprint ? *Blueprint->GetName() : TEXT("Unknown"),
 						Pin ? *Pin->PinName.ToString() : TEXT("Unknown"));
 				}
@@ -7465,19 +7563,19 @@ void UEdGraphSchema_K2::RecombinePin(UEdGraphPin* Pin) const
 	FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
 }
 
-void UEdGraphSchema_K2::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2D& GraphPosition) const
+void UEdGraphSchema_K2::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const
 {
 	const FScopedTransaction Transaction(LOCTEXT("CreateRerouteNodeOnWire", "Create Reroute Node"), UEdGraphSchemaImpl::ShouldActuallyTransact());
 
 	//@TODO: This constant is duplicated from inside of SGraphNodeKnot
-	const FVector2D NodeSpacerSize(42.0f, 24.0f);
-	const FVector2D KnotTopLeft = GraphPosition - (NodeSpacerSize * 0.5f);
+	const FVector2f NodeSpacerSize(42.0f, 24.0f);
+	const FVector2f KnotTopLeft = GraphPosition - (NodeSpacerSize * 0.5f);
 
 	// Create a new knot
 	UEdGraph* ParentGraph = PinA->GetOwningNode()->GetGraph();
 	if (!FBlueprintEditorUtils::IsGraphReadOnly(ParentGraph))
 	{
-		UK2Node_Knot* NewKnot = FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_Knot>(ParentGraph, KnotTopLeft, EK2NewNodeFlags::SelectNewNode);
+		UK2Node_Knot* NewKnot = FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_Knot>(ParentGraph, FDeprecateSlateVector2D(KnotTopLeft), EK2NewNodeFlags::SelectNewNode);
 
 		// Move the connections across (only notifying the knot, as the other two didn't really change)
 		PinA->BreakLinkTo(PinB);

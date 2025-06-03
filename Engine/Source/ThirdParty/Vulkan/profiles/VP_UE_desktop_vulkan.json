@@ -7,7 +7,7 @@
             "features": {
             },
             "properties": {
-            }
+			}
         },
 		"SM5": {
             "extensions": {
@@ -27,10 +27,14 @@
 		},
 		"SM6": {
             "extensions": {
-                "VK_EXT_shader_image_atomic_int64": 1,
+				"VK_EXT_calibrated_timestamps": 1,
+				"VK_EXT_shader_image_atomic_int64": 1,
 				"VK_EXT_descriptor_indexing": 1,
 				"VK_EXT_scalar_block_layout": 1,
-				"VK_EXT_mesh_shader": 1
+				"VK_EXT_mesh_shader": 1,
+				"VK_KHR_pipeline_library": 1,
+				"VK_KHR_compute_shader_derivatives": 1,
+				"VK_EXT_mutable_descriptor_type": 1
 			},
 			
             "features": {
@@ -69,13 +73,20 @@
                     "meshShader": true,
                     "taskShader": true,
                     "multiviewMeshShader": true
-                }
+                },
+				"VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR": {
+					"computeDerivativeGroupLinear": true
+				},
+				"VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT": {
+					"mutableDescriptorType": true
+				}
 			},
 			
             "properties": {
                 "VkPhysicalDeviceProperties": {
                     "limits": {
-                        "maxBoundDescriptorSets": 9                
+                        "maxBoundDescriptorSets": 9,
+                        "timestampComputeAndGraphics": true
 					}
                 },
 				"VkPhysicalDeviceMeshShaderPropertiesEXT": {
@@ -105,7 +116,8 @@
 				"VK_KHR_buffer_device_address": 1,
 				"VK_EXT_scalar_block_layout": 1,
 				"VK_EXT_descriptor_buffer": 1,
-				"VK_KHR_ray_tracing_position_fetch": 1
+				"VK_KHR_ray_tracing_position_fetch": 1,
+				"VK_EXT_host_query_reset": 1
 			},
             "features": {
                 "VkPhysicalDeviceRayQueryFeaturesKHR": {

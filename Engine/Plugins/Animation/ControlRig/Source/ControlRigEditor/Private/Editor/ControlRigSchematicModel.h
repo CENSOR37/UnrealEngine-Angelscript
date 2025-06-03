@@ -8,7 +8,7 @@
 #include "ControlRigBlueprint.h"
 #include "Input/DragAndDrop.h"
 
-class FControlRigEditor;
+class IControlRigBaseEditor;
 class UControlRig;
 class URigHierarchy;
 struct FRigBaseElement;
@@ -75,7 +75,7 @@ public:
 
 	virtual ~FControlRigSchematicModel() override;
 	
-	void SetEditor(const TSharedRef<FControlRigEditor>& InEditor);
+	void SetEditor(const TSharedRef<IControlRigBaseEditor>& InEditor);
 	virtual void ApplyToPanel(SSchematicGraphPanel* InPanel) override;
 
 	virtual void Reset() override;
@@ -130,9 +130,9 @@ private:
 	void OnShowCandidatesForConnector(const FRigModuleConnector* InModuleConnector);
 	void OnShowCandidatesForMatches(const FModularRigResolveResult& InMatches);
 	void OnHideCandidatesForConnector();
-	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigBaseElement* InElement);
+	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
 
-	TWeakPtr<FControlRigEditor> ControlRigEditor;
+	TWeakPtr<IControlRigBaseEditor> ControlRigEditor;
 	TWeakObjectPtr<UControlRigBlueprint> ControlRigBlueprint;
 	TWeakObjectPtr<UControlRig> ControlRigBeingDebuggedPtr;
 
@@ -142,6 +142,6 @@ private:
 	mutable TMap<FSoftObjectPath, FSlateBrush> ModuleIcons;
 	bool bUpdateElementKeyLinks = true;
 
-	friend class FControlRigEditor;
+	friend class FControlRigBaseEditor;
 	friend class FControlRigSchematicRigElementKeyNode;
 };

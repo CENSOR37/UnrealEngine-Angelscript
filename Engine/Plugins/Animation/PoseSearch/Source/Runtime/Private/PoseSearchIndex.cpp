@@ -1,67 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PoseSearch/PoseSearchIndex.h"
-#include "PoseSearchEigenHelper.h"
+#include "PoseSearchIndex.inl"
 
 namespace UE::PoseSearch
 {
-
-static FORCEINLINE float CompareFeatureVectors(TConstArrayView<float> A, TConstArrayView<float> B, TConstArrayView<float> WeightsSqrt)
-{
-	check(A.Num() == B.Num() && A.Num() == WeightsSqrt.Num());
-
-	Eigen::Map<const Eigen::ArrayXf> VA(A.GetData(), A.Num());
-	Eigen::Map<const Eigen::ArrayXf> VB(B.GetData(), B.Num());
-	Eigen::Map<const Eigen::ArrayXf> VW(WeightsSqrt.GetData(), WeightsSqrt.Num());
-
-	return ((VA - VB) * VW).square().sum();
-}
-
-static FORCEINLINE float CompareAlignedFeatureVectors(TConstArrayView<float> A, TConstArrayView<float> B, TConstArrayView<float> WeightsSqrt)
-{
-	check(A.Num() == B.Num() && A.Num() == WeightsSqrt.Num());
-	check(A.Num() % 4 == 0);
-	check(IsAligned(A.GetData(), alignof(VectorRegister4Float)));
-	check(IsAligned(B.GetData(), alignof(VectorRegister4Float)));
-	check(IsAligned(WeightsSqrt.GetData(), alignof(VectorRegister4Float)));
-	// sufficient condition to check for pointer overlapping
-	check(A.GetData() != B.GetData() && A.GetData() != WeightsSqrt.GetData());
-
-	const int32 NumVectors = A.Num() / 4;
-
-	const VectorRegister4Float* RESTRICT VA = reinterpret_cast<const VectorRegister4Float*>(A.GetData());
-	const VectorRegister4Float* RESTRICT VB = reinterpret_cast<const VectorRegister4Float*>(B.GetData());
-	const VectorRegister4Float* RESTRICT VW = reinterpret_cast<const VectorRegister4Float*>(WeightsSqrt.GetData());
-
-	VectorRegister4Float PartialCost = VectorZero();
-	for (int32 VectorIdx = 0; VectorIdx < NumVectors; ++VectorIdx, ++VA, ++VB, ++VW)
-	{
-		const VectorRegister4Float Diff = VectorSubtract(*VA, *VB);
-		const VectorRegister4Float WeightedDiff = VectorMultiply(Diff, *VW);
-		PartialCost = VectorMultiplyAdd(WeightedDiff, WeightedDiff, PartialCost);
-	}
-
-	// calculating PartialCost.X + PartialCost.Y + PartialCost.Z + PartialCost.W
-	VectorRegister4Float Swizzle = VectorSwizzle(PartialCost, 1, 0, 3, 2);	// (Y, X, W, Z) of PartialCost
-	PartialCost = VectorAdd(PartialCost, Swizzle);							// (X + Y, Y + X, Z + W, W + Z)
-	Swizzle = VectorSwizzle(PartialCost, 2, 3, 0, 1);						// (Z + W, W + Z, X + Y, Y + X)
-	PartialCost = VectorAdd(PartialCost, Swizzle);							// (X + Y + Z + W, Y + X + W + Z, Z + W + X + Y, W + Z + Y + X)
-	float Cost;
-	VectorStoreFloat1(PartialCost, &Cost);
-
-// keeping this debug code to validate CompareAlignedFeatureVectors against CompareFeatureVectors
-//#if DO_CHECK
-//	const float EigenCost = CompareFeatureVectors(A, B, WeightsSqrt);
-//
-//	if (!FMath::IsNearlyEqual(Cost, EigenCost))
-//	{
-//		const float RelativeDifference = Cost > EigenCost ? (Cost - EigenCost) / Cost : (EigenCost - Cost) / EigenCost;
-//		check(FMath::IsNearlyZero(RelativeDifference, UE_KINDA_SMALL_NUMBER));
-//	}
-//#endif //DO_CHECK
-	
-	return Cost;
-}
 
 void CompareFeatureVectors(TConstArrayView<float> A, TConstArrayView<float> B, TConstArrayView<float> WeightsSqrt, TArrayView<float> Result)
 {
@@ -105,28 +47,25 @@ static bool CalculateSimilarities(TArray<FPosePairSimilarity>& PosePairSimilarit
 	check(Values.Num() == NumPoses * DataCardinality);
 	FKDTree KDTree(NumPoses, DataCardinality, Values.GetData());
 
-	TArray<int32> ResultIndexes;
-	TArray<float> ResultDistanceSqr;
-	ResultIndexes.SetNum(NumPoses + 1);
-	ResultDistanceSqr.SetNum(NumPoses + 1);
+	TArray<FKDTree::FKNNMaxHeapResultSet::FResult, TInlineAllocator<256>> Results;
+	Results.SetNumUninitialized(NumPoses);
 
 	for (int32 PoseIdx = 0; PoseIdx < NumPoses; ++PoseIdx)
 	{
 		TConstArrayView<float> ValuesA = GetValuesVector(PoseIdx, DataCardinality);
 
 		// searching for duplicates within a radius of SimilarityThreshold
-		FKDTree::FRadiusResultSet ResultSet(SimilarityThreshold, NumPoses, ResultIndexes, ResultDistanceSqr);
-		KDTree.FindNeighbors(ResultSet, ValuesA);
+		FKDTree::FRadiusMaxHeapResultSet ResultSet(Results, SimilarityThreshold);
+		const int32 NumResults = KDTree.FindNeighbors(ResultSet, ValuesA);
 
-		for (int32 ResultIndex = 0; ResultIndex < ResultSet.Num(); ++ResultIndex)
+		for (int32 ResultIndex = 0; ResultIndex < NumResults; ++ResultIndex)
 		{
-			const int32 ResultPoseIdx = ResultIndexes[ResultIndex];
-			if (PoseIdx != ResultPoseIdx)
+			if (PoseIdx != Results[ResultIndex].Index)
 			{
 				FPosePairSimilarity PosePair;
 				PosePair.PoseIdxA = PoseIdx;
-				PosePair.PoseIdxB = ResultPoseIdx;
-				PosePair.Similarity = ResultDistanceSqr[ResultIndex];
+				PosePair.PoseIdxB = Results[ResultIndex].Index;
+				PosePair.Similarity = Results[ResultIndex].Distance;
 				PosePairSimilarities.Emplace(PosePair);
 			}
 		}
@@ -249,7 +188,8 @@ bool FSearchIndexAsset::operator==(const FSearchIndexAsset& Other) const
 		BlendParameterY == Other.BlendParameterY &&
 		FirstPoseIdx == Other.FirstPoseIdx &&
 		FirstSampleIdx == Other.FirstSampleIdx &&
-		LastSampleIdx == Other.LastSampleIdx;
+		LastSampleIdx == Other.LastSampleIdx &&
+		ToRealTimeFactor == Other.ToRealTimeFactor;
 }
 
 FArchive& operator<<(FArchive& Ar, FSearchIndexAsset& IndexAsset)
@@ -264,6 +204,7 @@ FArchive& operator<<(FArchive& Ar, FSearchIndexAsset& IndexAsset)
 	int32 FirstPoseIdx = IndexAsset.FirstPoseIdx;
 	int32 FirstSampleIdx = IndexAsset.FirstSampleIdx;
 	int32 LastSampleIdx = IndexAsset.LastSampleIdx;
+	float ToRealTimeFactor = IndexAsset.ToRealTimeFactor;
 
 	// @todo: optimize the archived size of FSearchIndexAsset, since most members are bitfields
 	Ar << SourceAssetIdx;
@@ -276,15 +217,24 @@ FArchive& operator<<(FArchive& Ar, FSearchIndexAsset& IndexAsset)
 	Ar << FirstPoseIdx;
 	Ar << FirstSampleIdx;
 	Ar << LastSampleIdx;
+	Ar << ToRealTimeFactor;
 
 	new(&IndexAsset) FSearchIndexAsset(SourceAssetIdx, bMirrored, bLooping, bDisableReselection,
-		PermutationIdx, FVector(BlendParameterX, BlendParameterY, 0.f), FirstPoseIdx, FirstSampleIdx, LastSampleIdx);
+		PermutationIdx, FVector(BlendParameterX, BlendParameterY, 0.f), FirstPoseIdx, FirstSampleIdx, LastSampleIdx, ToRealTimeFactor);
 
 	return Ar;
 }
 
 //////////////////////////////////////////////////////////////////////////
 // FSearchStats
+void FSearchStats::Reset()
+{
+	AverageSpeed = 0.f;
+	MaxSpeed = 0.f;
+	AverageAcceleration = 0.f;
+	MaxAcceleration = 0.f;
+}
+
 bool FSearchStats::operator==(const FSearchStats& Other) const
 {
 	return
@@ -304,7 +254,203 @@ FArchive& operator<<(FArchive& Ar, FSearchStats& Stats)
 }
 
 //////////////////////////////////////////////////////////////////////////
+// FEventDataCollector
+#if WITH_EDITOR
+void FEventDataCollector::Emplace(const FGameplayTag& EventTag, int32 PoseIdx)
+{
+	check(PoseIdx >= 0);
+	Data.FindOrAdd(EventTag).Add(PoseIdx);
+}
+
+void FEventDataCollector::MergeWith(const FEventDataCollector& Other)
+{
+	for (const FTagToPoseIndexes& OtherTagToPoseIndexes : Other.Data)
+	{
+		FPoseIndexes& PoseIndexes = Data.FindOrAdd(OtherTagToPoseIndexes.Key);
+
+		// adding all the missing poses of OtherTagToPoseIndexes to PoseIndexes
+		for (int32 OtherPoseIdx : OtherTagToPoseIndexes.Value)
+		{
+			check(OtherPoseIdx >= 0);
+			PoseIndexes.Add(OtherPoseIdx);
+		}
+	}
+}
+#endif // WITH_EDITOR
+
+//////////////////////////////////////////////////////////////////////////
+// FEventData
+FArchive& operator<<(FArchive& Ar, FEventData& EventData)
+{
+#if WITH_EDITOR
+	if (Ar.IsSaving())
+	{
+		EventData.ValidateEventData();
+	}
+#endif // WITH_EDITOR
+
+	Ar << EventData.Data;
+
+#if WITH_EDITOR
+	if (Ar.IsLoading())
+	{
+		EventData.ValidateEventData();
+	}
+#endif // WITH_EDITOR
+
+	return Ar;
+}
+
+bool FEventData::operator==(const FEventData& Other) const
+{
+	return Data == Other.Data;
+}
+
+const TConstArrayView<int32> FEventData::GetPosesWithEvent(const FGameplayTag& GameplayTag) const
+{
+	// @todo: optmize me: Data is sorted! (or can be sorted differently to accomodate fast searches - maybe a serialized perfect hash map)
+	for (const FEventData::FTagToPoseIndexes& TagToPoseIndexes : Data)
+	{
+		if (TagToPoseIndexes.Key == GameplayTag)
+		{
+			return TagToPoseIndexes.Value;
+		}
+	}
+
+	return TConstArrayView<int32>();
+}
+
+bool FEventData::IsPoseFromEventTag(int32 EventPoseIdx, const FGameplayTag& GameplayTag) const
+{
+	const TConstArrayView<int32> PoseIndexes = GetPosesWithEvent(GameplayTag);
+	// since PoseIndexes is sorted we can perform a binary search instead of PoseIndexes.Contains(EventPoseIdx);
+	return Algo::BinarySearch(PoseIndexes, EventPoseIdx) != INDEX_NONE;
+}
+
+void FEventData::Reset()
+{
+	Data.Reset();
+}
+
+#if WITH_EDITOR
+void FEventData::Initialize(const FEventDataCollector& EventDataCollector)
+{
+	Data.Reset();
+	for (const FEventDataCollector::FTagToPoseIndexes& OtherTagToPoseIndexes : EventDataCollector.GetData())
+	{
+		FTagToPoseIndexes& TagToPoseIndexes = Data.AddDefaulted_GetRef();
+		TagToPoseIndexes.Key = OtherTagToPoseIndexes.Key;
+
+		TagToPoseIndexes.Value.Reserve(OtherTagToPoseIndexes.Value.Num());
+		for (int32 PoseIdx : OtherTagToPoseIndexes.Value)
+		{
+			TagToPoseIndexes.Value.Add(PoseIdx);
+		}
+		TagToPoseIndexes.Value.Sort();
+	}
+
+	Data.Sort([](const FTagToPoseIndexes& A, const FTagToPoseIndexes& B)
+		{
+			// converting FGameplayTag::TagName to string to be deterministic across multiple editor restarts
+			return A.Key.ToString() < B.Key.ToString();
+		});
+}
+
+SIZE_T FEventData::GetAllocatedSize(void) const
+{
+	return Data.GetAllocatedSize();
+}
+
+void FEventData::ValidateEventData() const
+{
+	if (!Algo::IsSorted(Data, [](const FTagToPoseIndexes& A, const FTagToPoseIndexes& B)
+		{
+			// converting FGameplayTag::TagName to string to be deterministic across multiple editor restarts
+			return A.Key.ToString() < B.Key.ToString();
+		}))
+	{
+		UE_LOG(LogPoseSearch, Error, TEXT("FEventData::ValidateEventData FGameplayTag are not properly sorted!"));
+	}
+
+	for (const FEventData::FTagToPoseIndexes& TagToPoseIndexes : Data)
+	{
+		if (!Algo::IsSorted(TagToPoseIndexes.Value))
+		{
+			UE_LOG(LogPoseSearch, Error, TEXT("FEventData::ValidateEventData FPoseIndexes are not properly sorted!"));
+			break;
+		}
+	}
+}
+#endif // WITH_EDITOR
+
+//////////////////////////////////////////////////////////////////////////
 // FPoseSearchBaseIndex
+FSearchIndexBase::FSearchIndexBase()
+	: Values()
+	, ValuesVectorToPoseIndexes()
+	, PoseMetadata()
+	, bAnyBlockTransition(false)
+	, Assets()
+	, EventData()
+	, MinCostAddend(-MAX_FLT)
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	, Stats()
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+{
+}
+
+FSearchIndexBase::~FSearchIndexBase()
+{
+}
+
+FSearchIndexBase::FSearchIndexBase(const FSearchIndexBase& Other)
+	: Values(Other.Values)
+	, ValuesVectorToPoseIndexes(Other.ValuesVectorToPoseIndexes)
+	, PoseMetadata(Other.PoseMetadata)
+	, bAnyBlockTransition(Other.bAnyBlockTransition)
+	, Assets(Other.Assets)
+	, EventData(Other.EventData)
+	, MinCostAddend(Other.MinCostAddend)
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	, Stats(Other.Stats)
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+{
+}
+
+FSearchIndexBase::FSearchIndexBase(FSearchIndexBase&& Other)
+	: Values(MoveTemp(Other.Values))
+	, ValuesVectorToPoseIndexes(MoveTemp(Other.ValuesVectorToPoseIndexes))
+	, PoseMetadata(MoveTemp(Other.PoseMetadata))
+	, bAnyBlockTransition(MoveTemp(Other.bAnyBlockTransition))
+	, Assets(MoveTemp(Other.Assets))
+	, EventData(MoveTemp(Other.EventData))
+	, MinCostAddend(MoveTemp(Other.MinCostAddend))
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	, Stats(MoveTemp(Other.Stats))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+{
+}
+
+FSearchIndexBase& FSearchIndexBase::operator=(const FSearchIndexBase& Other)
+{
+	if (this != &Other)
+	{
+		this->~FSearchIndexBase();
+		new(this) FSearchIndexBase(Other);
+	}
+	return *this;
+}
+
+FSearchIndexBase& FSearchIndexBase::operator=(FSearchIndexBase&& Other)
+{
+	if (this != &Other)
+	{
+		this->~FSearchIndexBase();
+		new(this) FSearchIndexBase(MoveTemp(Other));
+	}
+	return *this;
+}
+
 const FSearchIndexAsset& FSearchIndexBase::GetAssetForPose(int32 PoseIdx) const
 {
 	const uint32 AssetIndex = PoseMetadata[PoseIdx].GetAssetIndex();
@@ -332,12 +478,21 @@ bool FSearchIndexBase::IsEmpty() const
 
 void FSearchIndexBase::Reset()
 {
-	*this = FSearchIndexBase();
+	Values.Reset();
+	ValuesVectorToPoseIndexes = FSparsePoseMultiMap<int32>();
+	PoseMetadata.Reset();
+	bAnyBlockTransition = false;
+	Assets.Reset();
+	EventData.Reset();
+	MinCostAddend = -MAX_FLT;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	Stats.Reset();
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void FSearchIndexBase::PruneDuplicateValues(float SimilarityThreshold, int32 DataCardinality, bool bDoNotGenerateValuesVectorToPoseIndexes)
 {
-	ValuesVectorToPoseIndexes = FSparsePoseMultiMap<int32>();
+	ValuesVectorToPoseIndexes.Reset();
 
 	const int32 NumPoses = GetNumPoses();
 	if (SimilarityThreshold > 0.f && NumPoses >= 2)
@@ -402,6 +557,8 @@ void FSearchIndexBase::AllocateData(int32 DataCardinality, int32 NumPoses)
 
 	Values.SetNumZeroed(DataCardinality * NumPoses);
 	PoseMetadata.SetNumZeroed(NumPoses);
+
+	EventData.Reset();
 }
 
 bool FSearchIndexBase::operator==(const FSearchIndexBase& Other) const
@@ -412,8 +569,11 @@ bool FSearchIndexBase::operator==(const FSearchIndexBase& Other) const
 		PoseMetadata == Other.PoseMetadata &&
 		bAnyBlockTransition == Other.bAnyBlockTransition &&
 		Assets == Other.Assets &&
+		EventData == Other.EventData &&
 		MinCostAddend == Other.MinCostAddend &&
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		Stats == Other.Stats;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 FArchive& operator<<(FArchive& Ar, FSearchIndexBase& Index)
@@ -423,8 +583,11 @@ FArchive& operator<<(FArchive& Ar, FSearchIndexBase& Index)
 	Ar << Index.PoseMetadata;
 	Ar << Index.bAnyBlockTransition;
 	Ar << Index.Assets;
+	Ar << Index.EventData;
 	Ar << Index.MinCostAddend;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Ar << Index.Stats;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	return Ar;
 }
 
@@ -439,7 +602,34 @@ FSearchIndex::FSearchIndex(const FSearchIndex& Other)
 	, Mean(Other.Mean)
 	, KDTree(Other.KDTree)
 	, VPTree(Other.VPTree)
+	#if WITH_EDITORONLY_DATA
+	, DeviationEditorOnly(Other.DeviationEditorOnly)
+	, PCAExplainedVarianceEditorOnly(Other.PCAExplainedVarianceEditorOnly)
+	#endif
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	, PCAExplainedVariance(Other.PCAExplainedVariance)
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+{
+	check(!PCAValues.IsEmpty() || KDTree.DataSource.PointCount == 0);
+	KDTree.DataSource.Data = PCAValues.IsEmpty() ? nullptr : PCAValues.GetData();
+}
+
+FSearchIndex::FSearchIndex(FSearchIndex&& Other)
+	: FSearchIndexBase(MoveTemp(Other))
+	, WeightsSqrt(MoveTemp(Other.WeightsSqrt))
+	, PCAValues(MoveTemp(Other.PCAValues))
+	, PCAValuesVectorToPoseIndexes(MoveTemp(Other.PCAValuesVectorToPoseIndexes))
+	, PCAProjectionMatrix(MoveTemp(Other.PCAProjectionMatrix))
+	, Mean(MoveTemp(Other.Mean))
+	, KDTree(MoveTemp(Other.KDTree))
+	, VPTree(MoveTemp(Other.VPTree))
+	#if WITH_EDITORONLY_DATA
+	, DeviationEditorOnly(MoveTemp(Other.DeviationEditorOnly))
+	, PCAExplainedVarianceEditorOnly(MoveTemp(Other.PCAExplainedVarianceEditorOnly))
+	#endif
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	, PCAExplainedVariance(MoveTemp(Other.PCAExplainedVariance))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 {
 	check(!PCAValues.IsEmpty() || KDTree.DataSource.PointCount == 0);
 	KDTree.DataSource.Data = PCAValues.IsEmpty() ? nullptr : PCAValues.GetData();
@@ -450,7 +640,17 @@ FSearchIndex& FSearchIndex::operator=(const FSearchIndex& Other)
 	if (this != &Other)
 	{
 		this->~FSearchIndex();
-		new(this)FSearchIndex(Other);
+		new(this) FSearchIndex(Other);
+	}
+	return *this;
+}
+
+FSearchIndex& FSearchIndex::operator=(FSearchIndex&& Other)
+{
+	if (this != &Other)
+	{
+		this->~FSearchIndex();
+		new(this) FSearchIndex(MoveTemp(Other));
 	}
 	return *this;
 }
@@ -600,7 +800,7 @@ void FSearchIndex::PrunePCAValuesFromBlockTransitionPoses(int32 NumberOfPrincipa
 
 void FSearchIndex::PruneDuplicatePCAValues(float SimilarityThreshold, int32 NumberOfPrincipalComponents)
 {
-	PCAValuesVectorToPoseIndexes = FSparsePoseMultiMap<int32>();
+	PCAValuesVectorToPoseIndexes.Reset();
 
 	const uint32 NumPoses = GetNumPoses();
 	if (SimilarityThreshold > 0.f && NumPoses >= 2 && NumberOfPrincipalComponents > 0 && !PCAValues.IsEmpty())
@@ -687,6 +887,23 @@ TArray<float> FSearchIndex::GetPoseValuesSafe(int32 PoseIdx) const
 	return PoseValues;
 }
 
+TConstArrayView<float> FSearchIndex::GetPoseValuesSafe(int32 PoseIdx, TArray<float>& BufferUsedForReconstruction) const
+{
+	if (PoseIdx < 0 || PoseIdx >= GetNumPoses())
+	{
+		return TConstArrayView<float>();
+	}
+
+	if (IsValuesEmpty())
+	{
+		const int32 NumDimensions = GetNumDimensions();
+		BufferUsedForReconstruction.Reset(NumDimensions);
+		return GetReconstructedPoseValues(PoseIdx, BufferUsedForReconstruction);
+	}
+		
+	return GetPoseValues(PoseIdx);
+}
+
 TConstArrayView<float> FSearchIndex::GetPCAPoseValues(int32 PCAValuesVectorIdx) const
 {
 	if (PCAValues.IsEmpty())
@@ -709,22 +926,12 @@ TConstArrayView<float> FSearchIndex::GetPCAPoseValues(int32 PCAValuesVectorIdx) 
 
 FPoseSearchCost FSearchIndex::ComparePoses(int32 PoseIdx, float ContinuingPoseCostBias, TConstArrayView<float> PoseValues, TConstArrayView<float> QueryValues) const
 {
-	// base dissimilarity cost representing how the associated PoseIdx differ, in a weighted way, from the query pose (QueryValues)
-	const float DissimilarityCost = CompareFeatureVectors(PoseValues, QueryValues, WeightsSqrt);
-
-	// cost addend associated to Schema->BaseCostBias or overriden by UAnimNotifyState_PoseSearchModifyCost
-	const float NotifyAddend = PoseMetadata[PoseIdx].GetCostAddend();
-	return FPoseSearchCost(DissimilarityCost, NotifyAddend, ContinuingPoseCostBias);
+	return FPoseSearchCost(CompareFeatureVectors<false>(PoseValues, QueryValues, WeightsSqrt), PoseMetadata[PoseIdx].GetCostAddend(), ContinuingPoseCostBias, 0.f);
 }
 
 FPoseSearchCost FSearchIndex::CompareAlignedPoses(int32 PoseIdx, float ContinuingPoseCostBias, TConstArrayView<float> PoseValues, TConstArrayView<float> QueryValues) const
 {
-	// base dissimilarity cost representing how the associated PoseIdx differ, in a weighted way, from the query pose (QueryValues)
-	const float DissimilarityCost = CompareAlignedFeatureVectors(PoseValues, QueryValues, WeightsSqrt);
-
-	// cost addend associated to Schema->BaseCostBias or overriden by UAnimNotifyState_PoseSearchModifyCost
-	const float NotifyAddend = PoseMetadata[PoseIdx].GetCostAddend();
-	return FPoseSearchCost(DissimilarityCost, NotifyAddend, ContinuingPoseCostBias);
+	return FPoseSearchCost(CompareFeatureVectors<true>(PoseValues, QueryValues, WeightsSqrt), PoseMetadata[PoseIdx].GetCostAddend(), ContinuingPoseCostBias, 0.f);
 }
 
 void FSearchIndex::GetPoseToPCAValuesVectorIndexes(TArray<uint32>& PoseToPCAValuesVectorIndexes) const
@@ -751,16 +958,22 @@ void FSearchIndex::GetPoseToPCAValuesVectorIndexes(TArray<uint32>& PoseToPCAValu
 
 bool FSearchIndex::operator==(const FSearchIndex& Other) const
 {
-	return
-		FSearchIndexBase::operator==(Other) &&
-		WeightsSqrt == Other.WeightsSqrt &&
-		PCAValues == Other.PCAValues &&
-		PCAValuesVectorToPoseIndexes == Other.PCAValuesVectorToPoseIndexes &&
-		PCAProjectionMatrix == Other.PCAProjectionMatrix &&
-		Mean == Other.Mean &&
-		PCAExplainedVariance == Other.PCAExplainedVariance &&
-		KDTree == Other.KDTree &&
-		VPTree == Other.VPTree;
+	return FSearchIndexBase::operator==(Other)
+		&& WeightsSqrt == Other.WeightsSqrt
+		&& PCAValues == Other.PCAValues
+		&& PCAValuesVectorToPoseIndexes == Other.PCAValuesVectorToPoseIndexes
+		&& PCAProjectionMatrix == Other.PCAProjectionMatrix
+		&& Mean == Other.Mean
+		&& KDTree == Other.KDTree
+		&& VPTree == Other.VPTree
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		&& PCAExplainedVariance == Other.PCAExplainedVariance
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#if WITH_EDITORONLY_DATA
+		&& DeviationEditorOnly == Other.DeviationEditorOnly
+		&& PCAExplainedVarianceEditorOnly == Other.PCAExplainedVarianceEditorOnly
+#endif
+		;
 }
 
 FArchive& operator<<(FArchive& Ar, FSearchIndex& Index)
@@ -772,11 +985,30 @@ FArchive& operator<<(FArchive& Ar, FSearchIndex& Index)
 	Ar << Index.PCAValuesVectorToPoseIndexes;
 	Ar << Index.PCAProjectionMatrix;
 	Ar << Index.Mean;
-	Ar << Index.PCAExplainedVariance;
 	Ar << Index.VPTree;
 
 	Serialize(Ar, Index.KDTree, Index.PCAValues.GetData());
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	Ar << Index.PCAExplainedVariance;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#if WITH_EDITORONLY_DATA
+	if (!Ar.IsFilterEditorOnly())
+	{
+		Ar << Index.DeviationEditorOnly;
+		Ar << Index.PCAExplainedVarianceEditorOnly;
+	}
+#endif
+
 	return Ar;
+}
+
+    
+float FVPTreeDataSource::GetDistance(const TConstArrayView<float> A, const TConstArrayView<float> B)
+{
+	// Estracting the Sqrt to satisfy the triangle inequality metric space requirements, since a <= b+c doesn't imply a^2 <= b^2 + c^2
+	return FMath::Sqrt(CompareFeatureVectors(A, B));
 }
 
 } // namespace UE::PoseSearch

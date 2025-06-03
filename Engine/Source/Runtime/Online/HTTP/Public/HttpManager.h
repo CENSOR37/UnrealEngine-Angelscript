@@ -19,9 +19,7 @@
 #include "Templates/SharedPointer.h"
 
 class FHttpThreadBase;
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 class FHttpRequestCommon;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 class FOutputDevice;
 class IHttpTaskTimerHandle;
 
@@ -156,15 +154,6 @@ public:
 	HTTP_API void Shutdown();
 
 	/**
-	 * Adds an Http request instance to the manager for tracking/ticking
-	 * Manager should always have a list of requests currently being processed
-	 *
-	 * @param Request - the request object to add
-	 */
-	UE_DEPRECATED(5.4, "AddRequest has been deprecated, use AddThreadedRequest instead")
-	HTTP_API void AddRequest(const FHttpRequestRef& Request);
-
-	/**
 	 * Set a delegate to be triggered when an http request added to http manager. 
 	 * NOTE: The delegate can be triggered from different threads, depends on which
 	 * thread the request created. So make sure the delegate set here is thread-safe.
@@ -218,7 +207,6 @@ public:
 	 */
 	HTTP_API virtual void FlushTick(float DeltaSeconds);
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	/** 
 	 * Add a http request to be executed on the http thread
 	 *
@@ -232,7 +220,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	 * @param Request - the request object to cancel
 	 */
 	HTTP_API void CancelThreadedRequest(const TSharedRef<FHttpRequestCommon, ESPMode::ThreadSafe>& Request);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/**
 	 * List all of the Http requests currently being processed
@@ -346,7 +333,10 @@ protected:
 	HTTP_API bool HasAnyBoundDelegate() const;
 
 	HTTP_API void UpdateUrlPatternsToLogResponse(IConsoleVariable* CVar);
+	HTTP_API void UpdateUrlPatternsToDisableFailedLog(IConsoleVariable* CVar);
 	HTTP_API void UpdateUrlPatternsToMockFailure(IConsoleVariable* CVar);
+
+	HTTP_API void AddRequest(const FHttpRequestRef& Request);
 
 protected:
 	/** List of Http requests that are actively being processed */
@@ -417,10 +407,18 @@ protected:
 	bool bUseEventLoop = true;
 
 	TArray<FString> UrlPatternsToLogResponse;
-	FCriticalSection UrlPatternsToLogResponseCriticalSection;
+	mutable FCriticalSection UrlPatternsToLogResponseCriticalSection;
+
+	TArray<FString> UrlPatternsToDisableFailedLog;
+	mutable FCriticalSection UrlPatternsToDisableFailedLogCriticalSection;
 
 	TMap<FString, int32> UrlPatternsToMockFailure;
-	FCriticalSection UrlPatternsToMockFailureCriticalSection;
+	mutable FCriticalSection UrlPatternsToMockFailureCriticalSection;
+
+#if !UE_BUILD_SHIPPING
+	mutable FCriticalSection ThreadsCompletingRequestCriticalSection;
+	TMap<uint32, bool> ThreadsCompletingRequest;
+#endif
 
 PACKAGE_SCOPE:
 
@@ -457,7 +455,11 @@ PACKAGE_SCOPE:
 	/** Record platform specific stats */
 	HTTP_API void RecordPlatformStats(const FHttpStatsPlatform& PlatformStats);
 
-	HTTP_API bool ShouldLogResponse(FStringView Url);
+	HTTP_API bool ShouldLogResponse(FStringView Url) const;
+	HTTP_API bool ShouldDisableFailedLog(FStringView Url) const;
 
-	HTTP_API TOptional<int32> GetMockFailure(FStringView Url);
+	HTTP_API TOptional<int32> GetMockFailure(FStringView Url) const;
+
+	HTTP_API void MarkCurrentThreadCompletingRequest(bool bCompleting);
+	HTTP_API bool IsCurrentThreadCompletingRequest() const;
 };

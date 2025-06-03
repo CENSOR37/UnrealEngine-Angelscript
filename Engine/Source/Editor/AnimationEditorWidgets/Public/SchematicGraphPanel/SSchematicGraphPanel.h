@@ -90,7 +90,7 @@ public:
 	virtual FReply OnDragDetected(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 
 	virtual EVisibility GetNodeVisibility() const;
-	virtual FVector2d GetPosition() const override;
+	virtual FVector2f GetPosition2f() const override;
 	void EnablePositionAnimation(bool bEnabled = true);
 
 	const FVector2d& GetOriginalSize() const { return OriginalSize; }
@@ -151,7 +151,8 @@ public:
 	SLATE_BEGIN_ARGS(SSchematicGraphPanel)
 	{}
 	SLATE_ARGUMENT(bool, IsOverlay)
-	SLATE_ARGUMENT(FSchematicGraphModel*, GraphData)
+	SLATE_ARGUMENT_DEPRECATED(FSchematicGraphModel*, GraphData, 5.6, "Please, use GraphDataModel instead.")
+	SLATE_ARGUMENT(TWeakPtr<FSchematicGraphModel>, GraphDataModel)
 	SLATE_ARGUMENT(int32, PaddingLeft)
 	SLATE_ARGUMENT(int32, PaddingRight)
 	SLATE_ARGUMENT(int32, PaddingTop)
@@ -180,9 +181,16 @@ public:
 		OnDropDelegate.Unbind();
 	}
 
-	void SetSchematicGraph(FSchematicGraphModel* InGraphData);
-	const FSchematicGraphModel* GetSchematicGraph() const { return GraphData; }
-	FSchematicGraphModel* GetSchematicGraph() { return GraphData; }
+	UE_DEPRECATED(5.6, "SetSchematicGraph with raw pointer has been deprecated, please, use SetSchematicGraphModel with a weak pointer instead.")
+	void SetSchematicGraph(FSchematicGraphModel* InGraphData) {}
+	UE_DEPRECATED(5.6, "GetSchematicGraph with raw pointer has been deprecated, please, use GetSchematicGraphModel with a weak pointer instead.")
+	const FSchematicGraphModel* GetSchematicGraph() const { return nullptr; }
+	UE_DEPRECATED(5.6, "GetSchematicGraph with raw pointer has been deprecated, please, use GetSchematicGraphModel with a weak pointer instead.")
+	FSchematicGraphModel* GetSchematicGraph() { return nullptr; }
+
+	void SetSchematicGraphModel(TWeakPtr<FSchematicGraphModel> InGraphData);
+	const TWeakPtr<const FSchematicGraphModel> GetSchematicGraphModel() const { return GraphDataWeak; }
+	TWeakPtr<FSchematicGraphModel> GetSchematicGraphModel() { return GraphDataWeak; }
 	void Construct(const FArguments& InArgs);
 
 	void RebuildPanel();
@@ -241,6 +249,9 @@ public:
 	FOnCancelDrag& OnCancelDrag() { return OnCancelDragDelegate; }
 	FOnDrop& OnAcceptDrop() { return OnDropDelegate; }
 
+	const FVector2d& GetNodeLabelOffset() const { return NodeLabelOffset; }
+	void IncrementNodeLabelOffset(const FVector2d& InOffset);
+
 private:
 
 	void UpdatePerNodeCaches(bool bRemoveNodesFromAutoGroups);
@@ -255,7 +266,7 @@ private:
 	int32 PaddingTop = 0;
 	int32 PaddingBottom = 0;
 	int32 PaddingInterNode = 0;
-	FSchematicGraphModel* GraphData = nullptr;
+	TWeakPtr<FSchematicGraphModel> GraphDataWeak;
 	FOnNodeClicked OnNodeClickedDelegate;
 	FOnBeginDrag OnBeginDragDelegate;
 	FOnEndDrag OnEndDragDelegate;
@@ -298,6 +309,7 @@ private:
 	mutable TMap<FGuid, ESchematicGraphVisibility::Type> NodeVisibilityByGuid;
 	mutable TOptional<FGuid> DropTarget;
 	mutable TOptional<float> DPIScale;
+	FVector2d NodeLabelOffset = FVector2d::ZeroVector;
 };
 
 #endif

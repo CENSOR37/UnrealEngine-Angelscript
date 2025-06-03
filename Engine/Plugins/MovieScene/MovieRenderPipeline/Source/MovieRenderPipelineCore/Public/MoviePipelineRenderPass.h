@@ -12,9 +12,6 @@ class MOVIERENDERPIPELINECORE_API UMoviePipelineRenderPass : public UMoviePipeli
 {
 	GENERATED_BODY()
 public:
-	// UMoviePipelineSetting Interface
-	virtual void ValidateStateImpl() override;
-	// ~UMoviePipelineSetting Interface
 	
 	void Setup(const MoviePipeline::FMoviePipelineRenderPassInitSettings& InPassInitSettings)
 	{
@@ -27,6 +24,22 @@ public:
 		TeardownImpl();
 	}
 
+	/** Called at the start of a new frame to allow the render pass to perform any pre-frame operations */
+	void OnFrameStart()
+	{
+		OnFrameStartImpl();
+	}
+
+	/** Called at the start and end of tile rendering, allowing per-tile operations */
+	virtual void OnTileStart(FIntPoint TileIndexes)
+	{
+		OnTileStartImpl(TileIndexes);
+	}
+	virtual void OnTileEnd(FIntPoint TileIndexes)
+	{
+		OnTileEndImpl(TileIndexes);
+	}
+	
 	/** An array of identifiers for the output buffers expected as a result of this render pass. */
 	void GatherOutputPasses(TArray<FMoviePipelinePassIdentifier>& ExpectedRenderPasses)
 	{
@@ -39,9 +52,10 @@ public:
 		RenderSample_GameThreadImpl(InSampleState);
 	}
 
+	UE_DEPRECATED(5.6, "This function is no longer in use.")
 	bool IsAlphaInTonemapperRequired() const
 	{
-		return IsAlphaInTonemapperRequiredImpl();
+		return false;
 	}
 
 	virtual bool NeedsFrameThrottle() const { return false; }
@@ -57,7 +71,9 @@ protected:
 	virtual void SetupImpl(const MoviePipeline::FMoviePipelineRenderPassInitSettings& InPassInitSettings) {}
 	virtual void WaitUntilTasksComplete() {}
 	virtual void TeardownImpl() {}
+	virtual void OnFrameStartImpl() {}
+	virtual void OnTileStartImpl(FIntPoint TileIndexes) {}
+	virtual void OnTileEndImpl(FIntPoint TileIndexes) {}
 	virtual void GatherOutputPassesImpl(TArray<FMoviePipelinePassIdentifier>& ExpectedRenderPasses) {}
 	virtual void RenderSample_GameThreadImpl(const FMoviePipelineRenderPassMetrics& InSampleState) {}
-	virtual bool IsAlphaInTonemapperRequiredImpl() const { return false; }
 };

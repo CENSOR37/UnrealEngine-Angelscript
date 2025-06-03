@@ -5,14 +5,17 @@
 #include "UbaFileAccessor.h"
 #include "UbaPlatform.h"
 #include "UbaStringBuffer.h"
+#include "UbaThread.h"
 #include "UbaTimer.h"
 
 #if PLATFORM_WINDOWS
 #include <io.h>
+#include <dbghelp.h>
 #define Fputs fputws
 #else
 #define Fputs fputs
 #define _vsnwprintf_s(buffer,capacity,count,format,args) vsnprintf(buffer, capacity, format, args) // TODO: This will overflow
+#define _vscwprintf(format, args) vsnprintf(0, 0, format, args)
 #endif
 
 
@@ -20,27 +23,54 @@ namespace uba
 {
 	CustomAssertHandler* g_assertHandler;
 
-	ANALYSIS_NORETURN void UbaAssert(const tchar* text, const char* file, u32 line, const char* expr, u32 terminateCode)
+	void ParseCallstack(StringBufferBase& out, BinaryReader& reader)
+	{
+		StringView searchPaths[3];
+		StringBuffer<512> currentModuleDir;
+		LoggerWithWriter logger(g_nullLogWriter);
+		GetDirectoryOfCurrentModule(logger, currentModuleDir);
+		StringBuffer<512> alternativePath;
+		u32 searchPathIndex = 0;
+		if (GetAlternativeUbaPath(logger, alternativePath, currentModuleDir, IsWindows && IsArmBinary))
+			searchPaths[searchPathIndex++] = alternativePath;
+		searchPaths[searchPathIndex] = currentModuleDir;
+
+		tchar executable[512] = { 0 };
+		#if !PLATFORM_WINDOWS
+		readlink("/proc/self/exe", executable, sizeof_array(executable));
+		#endif
+
+		ParseCallstackInfo(out, reader, executable, searchPaths);
+	}
+
+	ANALYSIS_NORETURN void UbaAssert(const tchar* text, const char* file, u32 line, const char* expr, bool allowTerminate, u32 terminateCode, void* context, u32 skipCallstackCount)
 	{
 		static ReaderWriterLock& assertLock = *new ReaderWriterLock(); // Leak to prevent asan annoyances during shutdown when asserts happen
 		SCOPED_WRITE_LOCK(assertLock, lock);
 
-		StringBuffer<4096> b;
-		WriteAssertInfo(b, text, file, line, expr, 1);
+		static u8* writerMem = new u8[4096];
+		BinaryWriter writer(writerMem, 0, 4096);
+		WriteCallstackInfo(writer, 2, context);
+
+		static auto& sb = *new StringBuffer<16*1024>();
+		WriteAssertInfo(sb.Clear(), text, file, line, expr, context);
+
+		BinaryReader reader(writerMem, 0, writer.GetPosition());
+		ParseCallstack(sb, reader);
 
 		if (g_assertHandler)
 		{
-			g_assertHandler(b.data);
+			g_assertHandler(sb.data);
 			return;
 		}
 
-		Fputs(b.data, stdout);
+		Fputs(sb.data, stdout);
 		Fputs(TC("\n"), stdout);
 		fflush(stdout);
 
 #if PLATFORM_WINDOWS
-#if UBA_ASSERT_MESSAGEBOX
-		int ret = MessageBoxW(GetConsoleWindow(), b.data, TC("Assert"), MB_ABORTRETRYIGNORE);
+	#if UBA_ASSERT_MESSAGEBOX
+		int ret = MessageBoxW(GetConsoleWindow(), sb.data, TC("Assert"), MB_ABORTRETRYIGNORE);
 		if (ret != IDABORT)
 		{
 			if (ret == IDRETRY)
@@ -50,13 +80,18 @@ namespace uba
 
 		SetFocus(GetConsoleWindow());
 		SetActiveWindow(GetConsoleWindow());
-#endif
+	#else
+		if (IsDebuggerPresent())
+			DebugBreak();
+	#endif
+
 
 		// *(int*)nullptr = 42; // Use this to force a crashdump instead of exiting
-
-		ExitProcess(terminateCode);
+		if (allowTerminate)
+			ExitProcess(terminateCode);
 #else
-		_Exit(-1);
+		if (allowTerminate)
+			_Exit(-1);
 #endif
 	}
 
@@ -75,48 +110,52 @@ namespace uba
 			TStrcpy_s(buffer, 1024, format);
 		va_end(arg);
 #if PLATFORM_WINDOWS
-		wprintf(TC("FATAL ERROR %u: %s\n"), code, buffer);
+		wprintf(TC("UBA FATAL ERROR %u: %s\n"), code, buffer);
 		fflush(stdout);
 		if (IsDebuggerPresent())
 			DebugBreak();
 		ExitProcess(code);
 #else
-		printf(TC("FATAL ERROR %u: %s\n"), code, buffer);
+		printf(TC("UBA FATAL ERROR %u: %s\n"), code, buffer);
 		fflush(stdout);
 		kill(getpid(), SIGKILL);
 #endif
 	}
 
-	void Logger::Info(const tchar* format, ...)
+	Logger& Logger::Info(const tchar* format, ...)
 	{
 		va_list arg;
 		va_start(arg, format);
 		LogArg(LogEntryType_Info, format, arg);
 		va_end(arg);
+		return *this;
 	}
 
-	void Logger::Detail(const tchar* format, ...)
+	Logger& Logger::Detail(const tchar* format, ...)
 	{
 		va_list arg;
 		va_start(arg, format);
 		LogArg(LogEntryType_Detail, format, arg);
 		va_end(arg);
+		return *this;
 	}
 
-	void Logger::Debug(const tchar* format, ...)
+	Logger& Logger::Debug(const tchar* format, ...)
 	{
 		va_list arg;
 		va_start(arg, format);
 		LogArg(LogEntryType_Debug, format, arg);
 		va_end(arg);
+		return *this;
 	}
 
-	void Logger::Warning(const tchar* format, ...)
+	bool Logger::Warning(const tchar* format, ...)
 	{
 		va_list arg;
 		va_start(arg, format);
 		LogArg(LogEntryType_Warning, format, arg);
 		va_end(arg);
+		return false;
 	}
 
 	bool Logger::Error(const tchar* format, ...)
@@ -140,21 +179,45 @@ namespace uba
 	{
 		#if !PLATFORM_WINDOWS
 		constexpr size_t _TRUNCATE = (size_t)-1;
+		va_list args2;
+		va_copy(args2, args);
+		auto g = MakeGuard([&]() { va_end(args2); });
 		#endif
 
-		tchar buffer[1024];
+		tchar buffer[2048];
 		int len = _vsnwprintf_s(buffer, sizeof_array(buffer), _TRUNCATE, format, args);
-		if (len != -1)
+		if (len >= 0 && len < sizeof_array(buffer))
 		{
 			Log(type, buffer, u32(len));
+			return;
 		}
-		else
+
+		#if PLATFORM_WINDOWS
+		len = _vscwprintf(format, args);
+		if (len < 0)
 		{
-			Vector<tchar> buf;
-			buf.resize(64 * 1024);
-			_vsnwprintf_s(buf.data(), buf.size(), buf.size(), format, args);
-			Log(type, buf.data(), u32(buf.size()));
+			Error(TC("LogArg failed. bad format"));
+			return;
 		}
+		va_list& newArgs = args;
+		#else
+		va_list& newArgs = args2;
+		#endif
+
+		Vector<tchar> buf;
+		buf.resize(len + 1);
+		len = _vsnwprintf_s(buf.data(), buf.size(), buf.size(), format, newArgs);
+		if (len < 0)
+		{
+			Error(TC("LogArg failed. bad format"));
+			return;
+		}
+		Log(type, buf.data(), u32(len));
+	}
+
+	void Logger::Log(LogEntryType type, const StringView& str)
+	{
+		Log(type, str.data, str.count);
 	}
 
 	LoggerWithWriter::LoggerWithWriter(LogWriter& writer, const tchar* prefix)
@@ -180,7 +243,7 @@ namespace uba
 		virtual void Log(LogEntryType type, const tchar* str, u32 strLen, const tchar* prefix = nullptr, u32 prefixLen = 0) override;
 	private:
 		void LogNoLock(LogEntryType type, const tchar* str, u32 strLen, const tchar* prefix, u32 prefixLen);
-		ReaderWriterLock m_lock;
+		Futex m_lock;
 #if PLATFORM_WINDOWS
 		HANDLE m_stdout = 0;
 		u32 m_defaultAttributes = 0;
@@ -215,7 +278,7 @@ namespace uba
 	void ConsoleLogWriter::BeginScope()
 	{
 		if (!t_consoleLogScopeCount++)
-			m_lock.EnterWrite();
+			m_lock.Enter();
 	}
 
 	void ConsoleLogWriter::EndScope()
@@ -226,14 +289,14 @@ namespace uba
 		if (!m_stdout)
 #endif
 			fflush(stdout);
-		m_lock.LeaveWrite();
+		m_lock.Leave();
 	}
 
 	void ConsoleLogWriter::Log(LogEntryType type, const tchar* str, u32 strLen, const tchar* prefix, u32 prefixLen)
 	{
 		if (t_consoleLogScopeCount)
 			return LogNoLock(type, str, strLen, prefix, prefixLen);
-		SCOPED_WRITE_LOCK(m_lock, lock);
+		SCOPED_FUTEX(m_lock, lock);
 		LogNoLock(type, str, strLen, prefix, prefixLen);
 #if PLATFORM_WINDOWS
 		if (!m_stdout)
@@ -345,7 +408,7 @@ namespace uba
 			if (!m_file)
 				return;
 			if (!t_debugLogScopeCount++)
-				m_logLock.EnterWrite();
+				m_logLock.Enter();
 		}
 
 		virtual void EndScope() override
@@ -356,7 +419,7 @@ namespace uba
 				return;
 			//
 
-			m_logLock.LeaveWrite();
+			m_logLock.Leave();
 		}
 
 		virtual void Log(LogEntryType type, const tchar* str, u32 strLen, const tchar* prefix = nullptr, u32 prefixLen = 0) override
@@ -365,7 +428,7 @@ namespace uba
 				return;
 			if (t_debugLogScopeCount)
 				return LogNoLock(type, str, strLen, prefix, prefixLen);
-			SCOPED_WRITE_LOCK(m_logLock, lock);
+			SCOPED_FUTEX(m_logLock, lock);
 			LogNoLock(type, str, strLen, prefix, prefixLen);
 		}
 
@@ -374,15 +437,15 @@ namespace uba
 			#if PLATFORM_WINDOWS
 			char buffer[512];
 			size_t destLen;
-			u32 maxLen = Min(strLen, 256u);
-			if (wcstombs_s(&destLen, buffer, sizeof(buffer), str, maxLen) != 0)
+			if (wcstombs_s(&destLen, buffer, sizeof(buffer), str, sizeof(buffer)-2) != 0)
 			{
 				strcpy_s(buffer, sizeof(buffer), "BAD_STRING\n");
 				destLen = 11;
 			}
 			else
 			{
-				buffer[destLen] = '\n';
+				buffer[destLen-1] = '\r'; // replace null terminator with \r
+				buffer[destLen++] = '\n';
 			}
 			m_file->Write(buffer, destLen);
 			#else
@@ -392,18 +455,19 @@ namespace uba
 
 		TString m_fileName;
 		FileAccessor* m_file = nullptr;
-		ReaderWriterLock m_logLock;
+		Futex m_logLock;
 
-	} g_debugLogWriter;
+	};
 
-	bool StartDebugLogger(Logger& outerLogger, const tchar* fileName)
+	Logger* StartDebugLogger(Logger& outerLogger, const tchar* fileName)
 	{
-		g_debugLogWriter.m_fileName = fileName;
-		auto fa = new FileAccessor(outerLogger, g_debugLogWriter.m_fileName.c_str());
+		auto debugWriter = new DebugLogWriter();
+		debugWriter->m_fileName = fileName;
+		auto fa = new FileAccessor(outerLogger, debugWriter->m_fileName.c_str());
 		if (!fa->CreateWrite())
 		{
 			delete fa;
-			return false;
+			return new LoggerWithWriter(g_nullLogWriter);
 		}
 
 		#if PLATFORM_WINDOWS
@@ -411,31 +475,255 @@ namespace uba
 		fa->Write(utf8BOM, sizeof(utf8BOM));
 		#endif
 
-		g_debugLogWriter.m_file = fa;
-		return true;
+		debugWriter->m_file = fa;
+		return new LoggerWithWriter(*debugWriter);
 	}
 
-	void StopDebugLogger()
+	Logger* StopDebugLogger(Logger* logger)
 	{
-		if (!g_debugLogWriter.m_file)
-			return;
-		g_debugLogWriter.m_file->Close();
-		delete g_debugLogWriter.m_file;
-		g_debugLogWriter.m_file = nullptr;
+		auto debugLogger = (LoggerWithWriter*)logger;
+		if (&debugLogger->m_writer != &g_nullLogWriter)
+		{
+			auto debugWriter = (DebugLogWriter*)&debugLogger->m_writer;
+			if (debugWriter->m_file)
+			{
+				debugWriter->m_file->Close();
+				delete debugWriter->m_file;
+				debugWriter->m_file = nullptr;
+			}
+			delete debugWriter;
+		}
+		delete debugLogger;
+		return nullptr;
 	}
 
-	LoggerWithWriter g_debugLogger(g_debugLogWriter);
 #endif
 
 	#if UBA_TRACK_CONTENTION
 	List<ContentionTracker>& GetContentionTrackerList();
 	#endif
 
+	void ParseCallstackInfo(StringBufferBase& out, BinaryReader& reader, const tchar* executable, const StringView* searchPaths)
+	{
+		#if PLATFORM_WINDOWS
+		bool isRunningWine = reader.ReadBool();
+		#else
+		bool isRunningWine = false;
+		#endif
+
+		struct CallstackEntry { u64 moduleIndex; u64 memoryOffset; };
+		u64 callstackCount = reader.Read7BitEncoded();
+		Vector<CallstackEntry> entries(callstackCount);
+		for (auto& entry : entries)
+		{
+			entry.moduleIndex = reader.Read7BitEncoded();
+			entry.memoryOffset = reader.Read7BitEncoded();
+		}
+
+		struct ModuleEntry { u64 start; u64 size; TString name; bool handled; UnorderedMap<u64, TString> symbols; };
+		u64 moduleCount = reader.Read7BitEncoded();
+		Vector<ModuleEntry> modules(moduleCount);
+		for (auto& mod : modules)
+		{
+			mod.start = reader.Read7BitEncoded();
+			mod.size = reader.Read7BitEncoded();
+			mod.name = reader.ReadString();
+			mod.handled = false;
+		}
+
+		out.Append(TCV("\n CALLSTACK")).Append(isRunningWine ? TCV(" (Wine)") : TCV("")).Append(':');
+
+		if (entries.empty())
+		{
+			out.Append(TCV("\n   <No entries available>"));
+			return;
+		}
+
+#if PLATFORM_WINDOWS
+		static u64 processHandleCounter = 45234523;
+		auto processHandle = (HANDLE)processHandleCounter++; // TODO: Reuse handle based on a bunch of criterias?
+
+		StringBuffer<> searchPathString;
+		for (auto it=searchPaths; it->count; ++it)
+		{
+			if (it != searchPaths)
+				searchPathString.Append(';');
+			searchPathString.Append(*it);
+		}
+
+		if (SymInitializeW(processHandle, searchPathString.data, FALSE))
+		{
+			SymSetOptions(SYMOPT_LOAD_LINES);
+
+			for (auto& mod : modules)
+			{
+				if (mod.name.empty())
+				{
+					mod.name = TC("<Unknown>");
+					continue;
+				}
+
+				auto res = SymLoadModuleExW(processHandle, NULL, mod.name.c_str(), NULL, mod.start, (DWORD)mod.size, NULL, 0);
+				if (res != 0 || GetLastError() == ERROR_SUCCESS)
+				{
+					mod.handled = true;
+					continue;
+				}
+
+				// Try something more?
+			}
+		}
+		auto symCleanup = MakeGuard([processHandle]() { SymCleanup(processHandle); });
+
+		for (auto& entry : entries)
+		{
+			out.Append(TCV("\n   "));
+			if (entry.moduleIndex == ~0u)
+			{
+				out.Append(TCV("<Unknown>"));
+				continue;
+			}
+			auto& mod = modules[entry.moduleIndex];
+			if (mod.handled)
+			{
+				u8 buffer[1024];
+
+				auto& info = *(SYMBOL_INFOW*)buffer;
+				memset(&info, 0, sizeof(info));
+				info.SizeOfStruct = sizeof(info);
+				info.MaxNameLen = (sizeof(buffer) - sizeof(info))/sizeof(tchar);
+				DWORD64 displacement2 = 0;
+				bool gotSymbol = false;
+				if (SymFromAddrW(processHandle, mod.start + entry.memoryOffset, &displacement2, &info))
+				{
+					out.Appendf(TC("%s"), info.Name);
+					gotSymbol = true;
+				}
+
+				auto& line = *(IMAGEHLP_LINEW64*)buffer;
+				line.SizeOfStruct = sizeof(line);
+				DWORD displacement = 0;
+				bool gotLine = false;
+				if (SymGetLineFromAddrW64(processHandle, mod.start + entry.memoryOffset, &displacement, &line))
+				{
+					auto fileName = line.FileName;
+					if (auto lastSlash = TStrrchr(fileName, '\\'))
+						fileName = lastSlash + 1;
+					if (gotSymbol)
+						out.Append(TCV(" ("));
+					out.Appendf(TC("%s:%u"), fileName, line.LineNumber);
+					if (gotSymbol)
+						out.Append(TCV(")"));
+					gotLine = true;
+				}
+				if (gotSymbol || gotLine)
+					continue;
+			}
+			out.Appendf(TC("%s: +0x%llx"), mod.name.c_str(), entry.memoryOffset);
+		}
+#else
+		for (auto& mod : modules)
+		{
+			if (mod.handled)
+				continue;
+			if (mod.name.empty())
+				mod.name = executable;
+			StringView name = StringView(mod.name).GetFileName();
+			for (auto it=searchPaths; it->count; ++it)
+			{
+				struct stat attr;
+				StringBuffer<512> buf;
+				buf.Clear().Append(*it).EnsureEndsWithSlash().Append(name);
+				if (stat(buf.data, &attr) == -1)
+					continue;
+				mod.name = buf.data;
+				break;
+			}
+			mod.handled  = true;
+		}
+
+		for (u64 i=0; i!=modules.size(); ++i)
+		{
+			auto& mod = modules[i];
+			StringBuffer<1024> cmd;
+			#if PLATFORM_LINUX
+			cmd.Append("addr2line");
+			#else
+			cmd.Appendf("atos -o %s --offset", mod.name.c_str());
+			#endif
+			Vector<u64> memoryOffsets;
+			for (auto& entry : entries)
+				if (entry.moduleIndex == i)
+				{
+					cmd.Appendf(" 0x%x", entry.memoryOffset);
+					memoryOffsets.push_back(entry.memoryOffset);
+				}
+			#if PLATFORM_LINUX
+			cmd.Append(" -f -C -p -e ").Append(mod.name);
+			#endif
+			cmd.Append(" 2>/dev/null");
+
+			fflush(stdout);
+
+			u32 memoryOffsetIndex = 0;
+			if (FILE* fp = popen(cmd.data, "r"))
+			{
+				auto cg = MakeGuard([&]() { pclose(fp); });
+
+				u32 index = 0;
+				u32 countBeforeCallstack = out.count;
+				errno = 0;
+				StringBuffer<1024> str;
+				while (true)
+				{
+					if (!fgets(str.data, str.capacity, fp))
+						break;
+					str.count = TStrlen(str.data);
+					if (str.EndsWith("\n"))
+						str.Resize(str.count - 1);
+					mod.symbols.try_emplace(memoryOffsets[memoryOffsetIndex++], str.ToString());
+				}
+			}
+		}
+
+		u32 skipIndex = 0; // remove signal handler logic
+		for (u64 i=0; i!=entries.size() && !skipIndex; ++i)
+			if (entries[i].moduleIndex != ~0u)
+				if (modules[entries[i].moduleIndex].symbols[entries[i].memoryOffset].find("__restore_rt") != -1)
+					skipIndex = i + 1;
+
+		for (auto& entry : entries)
+		{
+			if (skipIndex > 0)
+			{
+				--skipIndex;
+				continue;
+			}
+			if (entry.moduleIndex == ~0u)
+			{
+				out.Appendf(TC("\n   <Unknown>: 0x%llx"), entry.memoryOffset);
+				continue;
+			}
+			auto& mod = modules[entry.moduleIndex];
+		
+			auto pg = MakeGuard([&]() { out.Appendf(TC("\n   %s: 0x%llx"), mod.name.c_str(), entry.memoryOffset); });
+
+			StringBuffer<1024> str(mod.symbols[entry.memoryOffset]);
+			if (!str.count || str[0] == ':' || str[0] == '?')
+				continue;
+			char* fileName = str.data;
+			pg.Cancel();
+			if (out.capacity - out.count < strlen(fileName) + 5)
+				break;
+			out.Appendf(TC("\n   %s"), fileName);
+		}
+#endif
+	}
 
 	void PrintContentionSummary(Logger& logger)
 	{
 	#if UBA_TRACK_CONTENTION
-		logger.Info(TC("Contention summary:"));
+		logger.Info(TC("  ------- Contention summary -------"));
 		List<ContentionTracker*> list;
 		for (auto& ct : GetContentionTrackerList())
 			if (TimeToMs(ct.time) > 1)
@@ -452,9 +740,84 @@ namespace uba
 			StringBuffer<512> fn;
 			fn.Append(ct->file);
 			StringBuffer<256> s;
-			s.Append(TC("  ")).AppendFileName(fn.data).Append(':').AppendValue(ct->line).Append(TC(" - ")).AppendValue(ct->count).Append(TC(" calls in ")).Append(TimeToText(ct->time).str);
+			s.Append(TCV("  ")).AppendFileName(fn.data).Append(':').AppendValue(ct->line).Append(TCV(" - ")).AppendValue(ct->count).Append(TCV(" (")).Append(TimeToText(ct->time).str).Append(')');
 			logger.Info(s.data);
+			ct->count = 0;
+			ct->time = 0;
 		}
 	#endif
+	}
+
+	void TraverseAllCallstacks(const Function<void(const CallstackInfo&)>& func, const TraverseThreadErrorFunc& errorFunc)
+	{
+		UnorderedMap<CasKey, CallstackInfo> callstacks;
+
+		TraverseAllThreads([&](u32 tid, void** callstack, u32 callstackCount, const tchar* desc)
+			{
+				StackBinaryWriter<4096> stackWriter;
+				u32* stackSize = (u32*)stackWriter.AllocWrite(sizeof(u32));
+				WriteCallstackInfo(stackWriter, callstack, callstackCount);
+				*stackSize = u32(stackWriter.GetPosition() - 4);
+
+				CasKeyHasher hasher;
+				hasher.Update(stackWriter.GetData(), stackWriter.GetPosition());
+
+				auto insres = callstacks.try_emplace(ToCasKey(hasher, false));
+				CallstackInfo& cs = insres.first->second;
+				cs.threadIds.push_back(tid);
+				if (!insres.second)
+					return;
+				if (desc)
+					cs.desc = desc;
+				cs.data.resize(stackWriter.GetPosition());
+				memcpy(cs.data.data(), stackWriter.GetData(), cs.data.size());
+			}, errorFunc);
+		for (auto& kv : callstacks)
+		{
+			CallstackInfo& cs = kv.second;
+			StringBuffer<1024> temp;
+			if (!cs.desc.empty())
+				temp.Append(cs.desc).Append(TCV(" - "));
+			temp.Append(TCV("Thread Ids: "));
+			for (u32 tid : cs.threadIds)
+			{
+				if (temp.count >= temp.capacity - 10)
+				{
+					temp.Append(TCV("..."));
+					break;
+				}
+				temp.AppendValue(tid).Append(' ');
+			}
+			cs.desc = temp.data;
+			func(cs);
+		}
+	}
+
+	void PrintAllCallstacks(Logger& logger)
+	{
+		TraverseAllCallstacks([&](const CallstackInfo& cs)
+			{
+				BinaryReader stackReader(cs.data.data(), 0, cs.data.size());
+				stackReader.Skip(4); // Skip the size
+				static auto& sb = *new StringBuffer<16*1024>();
+				ParseCallstack(sb.Clear(), stackReader);
+				logger.Info(TC("%s%s"), cs.desc.c_str(), sb.data);
+			},
+			[&](const StringView& error)
+			{
+				logger.Info(error.data);
+			});
+	}
+
+	LogStallScope::LogStallScope(Logger& l, LogEntryType t, u64 ts, const tchar* m) : logger(l), type(t), timeSeconds(ts), timeStart(GetTime()), messageFormat(m) {}
+	LogStallScope::~LogStallScope() { Leave(); }
+	void LogStallScope::Leave()
+	{
+		if (!timeStart)
+			return;
+		u64 delta = GetTime() - timeStart;
+		if (delta > MsToTime(timeSeconds*1000))
+			logger.Logf(type, messageFormat, TimeToText(delta).str);
+		timeStart = 0;
 	}
 }

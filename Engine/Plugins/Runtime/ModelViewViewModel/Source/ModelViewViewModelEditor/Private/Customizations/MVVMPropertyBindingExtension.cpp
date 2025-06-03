@@ -143,12 +143,36 @@ void FMVVMPropertyBindingExtension::ExtendBindingsMenu(FMenuBuilder& MenuBuilder
 				{
 					const UClass* ViewModelClass = ViewModel.GetViewModelClass();
 					const FProperty* Property = WidgetPropertyHandle->GetProperty();
+					auto IsPropertyVisible = [](const FProperty* VMProperty) -> bool
+						{
+							static FName NAME_BlueprintPrivate = "BlueprintPrivate";
+							if (VMProperty->HasMetaData(NAME_BlueprintPrivate))
+							{
+								return false;
+							}
+							static FName NAME_BlueprintProtected = "BlueprintProtected";
+							if (VMProperty->HasMetaData(NAME_BlueprintProtected))
+							{
+								return false;
+							}
+							if (!VMProperty->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_BlueprintAssignable))
+							{
+								return false;
+							}
+
+							return true;
+						};
 
 					MenuBuilder.BeginSection("ValidDataTypes", LOCTEXT("ValidDataTypes", "Valid Data Types"));
 
 					for (TFieldIterator<FProperty> It(ViewModelClass); It; ++It)
 					{
 						const FProperty* VMProperty = *It;
+						if (!IsPropertyVisible(VMProperty))
+						{
+							continue;
+						}
+
 						if (VMProperty->GetClass() != Property->GetClass())
 						{
 							continue;
@@ -169,6 +193,11 @@ void FMVVMPropertyBindingExtension::ExtendBindingsMenu(FMenuBuilder& MenuBuilder
 					for (TFieldIterator<FProperty> It(ViewModelClass); It; ++It)
 					{
 						const FProperty* VMProperty = *It;
+						if (!IsPropertyVisible(VMProperty))
+						{
+							continue;
+						}
+
 						if (VMProperty->GetClass() == Property->GetClass())
 						{
 							continue;
@@ -213,8 +242,13 @@ EVisibility FMVVMPropertyBindingExtension::GetCheckmarkVisibility(const UWidgetB
 	return EVisibility::Hidden;
 }
 
-TOptional<FName> FMVVMPropertyBindingExtension::GetCurrentValue(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, const FProperty* Property) const
+TOptional<FName> FMVVMPropertyBindingExtension::GetCurrentValue(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, TSharedPtr<IPropertyHandle> PropertyHandle) const
 {
+	if (!PropertyHandle.IsValid())
+	{
+		return TOptional<FName>();
+	}
+
 	const UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = UMVVMWidgetBlueprintExtension_View::GetExtension<UMVVMWidgetBlueprintExtension_View>(WidgetBlueprint);
 	if (MVVMExtensionPtr == nullptr)
 	{
@@ -222,7 +256,7 @@ TOptional<FName> FMVVMPropertyBindingExtension::GetCurrentValue(const UWidgetBlu
 	}
 	const UMVVMBlueprintView* MVVMBlueprintView = MVVMExtensionPtr->GetBlueprintView();
 
-	const FMVVMBlueprintViewBinding* Binding = MVVMBlueprintView ? MVVMBlueprintView->FindBinding(Widget, Property) : nullptr;
+	const FMVVMBlueprintViewBinding* Binding = MVVMBlueprintView ? MVVMBlueprintView->FindBinding(Widget, PropertyHandle->GetProperty()) : nullptr;
 	if (Binding == nullptr)
 	{
 		return TOptional<FName>();
@@ -240,8 +274,13 @@ TOptional<FName> FMVVMPropertyBindingExtension::GetCurrentValue(const UWidgetBlu
 	return TOptional<FName>();
 }
 
-const FSlateBrush* FMVVMPropertyBindingExtension::GetCurrentIcon(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, const FProperty* Property) const
+const FSlateBrush* FMVVMPropertyBindingExtension::GetCurrentIcon(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, TSharedPtr<IPropertyHandle> PropertyHandle) const
 {
+	if (!PropertyHandle.IsValid())
+	{
+		return nullptr;
+	}
+
 	const UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = UMVVMWidgetBlueprintExtension_View::GetExtension<UMVVMWidgetBlueprintExtension_View>(WidgetBlueprint);
 	if (MVVMExtensionPtr == nullptr)
 	{
@@ -249,7 +288,7 @@ const FSlateBrush* FMVVMPropertyBindingExtension::GetCurrentIcon(const UWidgetBl
 	}
 	const UMVVMBlueprintView* MVVMBlueprintView = MVVMExtensionPtr->GetBlueprintView();
 
-	const FMVVMBlueprintViewBinding* Binding = MVVMBlueprintView ? MVVMBlueprintView->FindBinding(Widget, Property) : nullptr;
+	const FMVVMBlueprintViewBinding* Binding = MVVMBlueprintView ? MVVMBlueprintView->FindBinding(Widget, PropertyHandle->GetProperty()) : nullptr;
 	if (Binding == nullptr)
 	{
 		return nullptr;
@@ -276,8 +315,13 @@ const FSlateBrush* FMVVMPropertyBindingExtension::GetCurrentIcon(const UWidgetBl
 	return nullptr;
 }
 
-TOptional<FLinearColor> FMVVMPropertyBindingExtension::GetCurrentIconColor(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, const FProperty* Property) const
+TOptional<FLinearColor> FMVVMPropertyBindingExtension::GetCurrentIconColor(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, TSharedPtr<IPropertyHandle> PropertyHandle) const
 {
+	if (!PropertyHandle.IsValid())
+	{
+		return TOptional<FLinearColor>();
+	}
+
 	const UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = UMVVMWidgetBlueprintExtension_View::GetExtension<UMVVMWidgetBlueprintExtension_View>(WidgetBlueprint);
 	if (MVVMExtensionPtr == nullptr)
 	{
@@ -285,7 +329,7 @@ TOptional<FLinearColor> FMVVMPropertyBindingExtension::GetCurrentIconColor(const
 	}
 	const UMVVMBlueprintView* MVVMBlueprintView = MVVMExtensionPtr->GetBlueprintView();
 
-	const FMVVMBlueprintViewBinding* Binding = MVVMBlueprintView ? MVVMBlueprintView->FindBinding(Widget, Property) : nullptr;
+	const FMVVMBlueprintViewBinding* Binding = MVVMBlueprintView ? MVVMBlueprintView->FindBinding(Widget, PropertyHandle->GetProperty()) : nullptr;
 	if (Binding == nullptr)
 	{
 		return TOptional<FLinearColor>();
@@ -328,17 +372,20 @@ TOptional<FLinearColor> FMVVMPropertyBindingExtension::GetCurrentIconColor(const
 	return TOptional<FLinearColor>();
 }
 
-void FMVVMPropertyBindingExtension::ClearCurrentValue(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, const FProperty* Property)
+void FMVVMPropertyBindingExtension::ClearCurrentValue(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, TSharedPtr<IPropertyHandle> PropertyHandle)
 {
-	if (UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = UMVVMWidgetBlueprintExtension_View::GetExtension<UMVVMWidgetBlueprintExtension_View>(WidgetBlueprint))
+	if (PropertyHandle.IsValid())
 	{
-		if (UMVVMBlueprintView* MVVMBlueprintView = MVVMExtensionPtr->GetBlueprintView())
+		if (UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = UMVVMWidgetBlueprintExtension_View::GetExtension<UMVVMWidgetBlueprintExtension_View>(WidgetBlueprint))
 		{
-			if (FMVVMBlueprintViewBinding* Binding = MVVMBlueprintView->FindBinding(Widget, Property))
+			if (UMVVMBlueprintView* MVVMBlueprintView = MVVMExtensionPtr->GetBlueprintView())
 			{
-				FScopedTransaction Transaction(LOCTEXT("DeleteBindingsTransaction", "Delete Binding"));
-				MVVMBlueprintView->Modify();
-				MVVMBlueprintView->RemoveBinding(Binding);
+				if (FMVVMBlueprintViewBinding* Binding = MVVMBlueprintView->FindBinding(Widget, PropertyHandle->GetProperty()))
+				{
+					FScopedTransaction Transaction(LOCTEXT("DeleteBindingsTransaction", "Delete Binding"));
+					MVVMBlueprintView->Modify();
+					MVVMBlueprintView->RemoveBinding(Binding);
+				}
 			}
 		}
 	}
@@ -351,7 +398,7 @@ TSharedPtr<FExtender> FMVVMPropertyBindingExtension::CreateMenuExtender(const UW
 	return Extender;
 }
 
-bool FMVVMPropertyBindingExtension::CanExtend(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, const FProperty* Property) const
+bool FMVVMPropertyBindingExtension::CanExtend(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, TSharedPtr<const IPropertyHandle> PropertyHandle) const
 {
 	if (!GetDefault<UMVVMDeveloperProjectSettings>()->bAllowBindingFromDetailView)
 	{
@@ -364,7 +411,15 @@ bool FMVVMPropertyBindingExtension::CanExtend(const UWidgetBlueprint* WidgetBlue
 		return false;
 	}
 	const UMVVMBlueprintView* MVVMBlueprintView = MVVMExtensionPtr->GetBlueprintView();
-	return MVVMBlueprintView ? MVVMBlueprintView->GetViewModels().Num() > 0 : false;
+	if (MVVMBlueprintView != nullptr)
+	{
+		if (MVVMBlueprintView->GetViewModels().Num() > 0 || MVVMBlueprintView->GetNumBindings() > 0)
+		{
+			return true;
+		}
+	}
+
+	return false;
 }
 
 IPropertyBindingExtension::EDropResult FMVVMPropertyBindingExtension::OnDrop(const FGeometry& Geometry, const FDragDropEvent& DragDropEvent, UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, TSharedPtr<IPropertyHandle> WidgetPropertyHandle)
@@ -429,11 +484,6 @@ IPropertyBindingExtension::EDropResult FMVVMPropertyBindingExtension::OnDrop(con
 		return EDropResult::HandledContinue;
 	}
 	return EDropResult::Unhandled;
-}
-
-TSharedPtr<FExtender> FMVVMPropertyBindingExtension::CreateMenuExtender(const UWidgetBlueprint* WidgetBlueprint, const UWidget* Widget, const FProperty* Property)
-{
-	return MakeShared<FExtender>();
 }
 }
 #undef LOCTEXT_NAMESPACE

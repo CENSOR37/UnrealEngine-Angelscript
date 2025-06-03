@@ -305,6 +305,12 @@ UEdGraphPin* UNiagaraNodeFunctionCall::AddStaticSwitchInputPin(FNiagaraVariable 
 	TOptional<FGuid> ScriptVariableGuid = Graph->GetScriptVariableGuid(Input);
 	if (SwitchDefaultValue.IsSet() && ScriptVariableGuid.IsSet())
 	{
+		checkf(Input.GetType().GetSize() == sizeof(FNiagaraInt32), TEXT("Incorrectly sized Input variable for UNiagaraNodeFunctionCall::AddStaticSwitchInputPin().  Size: %d (should be %d). Type: %s. Name: %s. Node: %s. ScriptVariableGuid: %s"),
+			Input.GetType().GetSize(), sizeof(FNiagaraInt32),
+			*Input.GetType().GetName(),
+			*Input.GetName().ToString(),
+			*GetFullName(),
+			*ScriptVariableGuid->ToString());
 		Input.AllocateData();
 		Input.SetValue<FNiagaraInt32>( {*SwitchDefaultValue} );
 		PinPersistentGuid = *ScriptVariableGuid;
@@ -428,9 +434,13 @@ void UNiagaraNodeFunctionCall::AllocateDefaultPins()
 		TArray<FNiagaraVariable> SwitchNodeInputs = Graph->FindStaticSwitchInputs();
 		for (FNiagaraVariable& Input : SwitchNodeInputs)
 		{
-			if (ensureMsgf(Input.IsValid(), TEXT("Static switch input %s on function call node %s is invalid"), *Input.GetName().ToString(), *GetPathName()))
+			if (Input.IsValid())
 			{
 				AddStaticSwitchInputPin(Input);
+			}
+			else
+			{
+				UE_LOG(LogNiagaraEditor, Warning, TEXT("Static switch input %s on function call node %s is invalid"), *Input.GetName().ToString(), *GetPathName());
 			}
 		}
 
@@ -660,7 +670,7 @@ static FText GetFormattedDeprecationMessage(const FVersionedNiagaraScriptData* S
 
 	if (ScriptData->DeprecationRecommendation != nullptr)
 	{
-		Args.Add(TEXT("Recommendation"), FText::FromString(ScriptData->DeprecationRecommendation->GetPathName()));
+		Args.Add(TEXT("Recommendation"), FText::FromString(ScriptData->DeprecationRecommendation.GetPathName()));
 	}
 
 	if (ScriptData->DeprecationMessage.IsEmptyOrWhitespace() == false)

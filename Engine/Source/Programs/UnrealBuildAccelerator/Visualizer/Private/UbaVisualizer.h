@@ -16,8 +16,10 @@ namespace uba
 		UBA_VISUALIZER_FLAG(ActiveProcesses, false, L"active processes") \
 		UBA_VISUALIZER_FLAG(TitleBars, true, L"instance title bars") \
 		UBA_VISUALIZER_FLAG(DetailedData, false, L"detailed data (use -UbaDetailedTrace for even more)") \
-		UBA_VISUALIZER_FLAG(NetworkStats, true, L"network stats") \
 		UBA_VISUALIZER_FLAG(CpuMemStats, true, L"cpu/mem stats") \
+		UBA_VISUALIZER_FLAG(NetworkStats, true, L"network stats") \
+		UBA_VISUALIZER_FLAG(ActiveProcessGraph, false, L"graph of active processes over time") \
+		UBA_VISUALIZER_FLAG(DriveStats, true, L"drive stats") \
 		UBA_VISUALIZER_FLAG(ProcessBars, true, L"process bars") \
 		UBA_VISUALIZER_FLAG(FinishedProcesses, true, L"finished process bars") \
 		UBA_VISUALIZER_FLAG(Timeline, true, L"timeline") \
@@ -86,9 +88,9 @@ namespace uba
 		void PaintClient(const Function<void(HDC hdc, HDC memDC, RECT& clientRect)>& paintFunc);
 		void PaintAll(HDC hdc, const RECT& clientRect);
 		void PaintActiveProcesses(int& posY, const RECT& clientRect, const Function<void(TraceView::ProcessLocation&, u32, bool)>& drawProcess);
-		void PaintProcessRect(TraceView::Process& process, HDC hdc, RECT rect, const RECT& progressRect, bool selected, bool writingBitmap);
+		void PaintProcessRect(TraceView::Process& process, HDC hdc, RECT rect, const RECT& progressRect, bool selected, bool writingBitmap, HBRUSH& lastSelectedBrush);
 		void PaintTimeline(HDC hdc, const RECT& clientRect);
-		using DrawTextFunc = Function<void(const StringBufferBase& text, RECT& rect)>;
+		using DrawTextFunc = Function<void(const StringBufferBase& text, RECT& rect, u32* outWidth)>;
 		void PaintDetailedStats(int& posY, const RECT& progressRect, TraceView::Session& session, bool isRemote, u64 playTime, const DrawTextFunc& drawTextFunc);
 
 		struct Stats
@@ -98,7 +100,17 @@ namespace uba
 			u64 ping = 0;
 			u64 memAvail = 0;
 			u64 memTotal = 0;
+			u64 recvBytes = 0;
+			u64 sendBytes = 0;
+			u64 procActive = 0;
 			float cpuLoad = 0;
+			struct Drive
+			{
+				u8 busyPercent;
+				u64 readPerSecond = 0;
+				u64 writePerSecond = 0;
+			};
+			Map<char, Drive> drives;
 		};
 		struct HitTestResult
 		{
@@ -114,6 +126,8 @@ namespace uba
 			bool workSelected = false;
 			u32 workTrack = ~0u;
 			u32 workIndex = ~0u;
+			bool activeProcessGraphSelected = false;
+			u16 activeProcessCount = 0u;
 			TString hyperLink;
 		};
 		u64 GetPlayTime();
@@ -122,6 +136,7 @@ namespace uba
 		void HitTest(HitTestResult& outResult, const POINT& pos);
 
 		void WriteProcessStats(Logger& out, const TraceView::Process& process);
+		void WriteWorkStats(Logger& out, const TraceView::WorkRecord& record);
 		void CopyTextToClipboard(const TString& str);
 		void UnselectAndRedraw();
 		bool UpdateAutoscroll();
@@ -135,6 +150,7 @@ namespace uba
 		void StopDragToScroll();
 		void SaveSettings();
 		void DirtyBitmaps(bool full);
+		void PrintCacheWriteStats(Logger& logger, u32 processId);
 
 		struct Font
 		{
@@ -150,12 +166,18 @@ namespace uba
 		void ChangeFontSize(int offset);
 		void Redraw(bool now);
 		void SetActiveFont(const Font& font);
+		void UpdateTheme();
+		bool ActiveProcessesShouldFillHeight();
+		StringBuffer<128> GetWorldTime(u64 time);
+		StringBuffer<128> GetWorldTime(float seconds);
 
 		StringBuffer<256> m_namedTrace;
 		StringBuffer<256> m_fileName;
 		u32 m_replay = 0;
 		u64 m_startTime = 0;
 		u64 m_pauseTime = 0;
+
+		u64 m_lastPaintTimeMs;
 
 		struct ProcessBrushes
 		{
@@ -180,15 +202,18 @@ namespace uba
 		COLORREF m_recvColor = {};
 		COLORREF m_cpuColor = {};
 		COLORREF m_memColor = {};
+		COLORREF m_driveColor = {};
+		COLORREF m_activeProcColor = {};
 		HBRUSH m_backgroundBrush = 0;
 		HBRUSH m_tooltipBackgroundBrush = 0;
-		HBRUSH m_workBrush = 0;
 		HPEN m_textPen = 0;
 		HPEN m_separatorPen = 0;
 		HPEN m_sendPen = 0;
 		HPEN m_recvPen = 0;
 		HPEN m_cpuPen = 0;
 		HPEN m_memPen = 0;
+		HPEN m_drivePen = 0;
+		HPEN m_activeProcPen = 0;
 		HPEN m_processUpdatePen = 0;
 		HPEN m_checkboxPen = 0;
 		int m_boxHeight = 12;
@@ -244,6 +269,8 @@ namespace uba
 		bool m_processSelected = false;
 		u32 m_sessionSelectedIndex = ~0u;
 		bool m_statsSelected = false;
+		bool m_activeProcessGraphSelected = false;
+		u64 m_activeProcessCount = 0u;
 		Stats m_stats;
 		u32 m_buttonSelected = ~0u;
 		float m_timelineSelected = 0;
@@ -254,6 +281,7 @@ namespace uba
 		u32 m_workTrack = ~0u;
 		u32 m_workIndex = ~0u;
 		
+		bool m_usingNamed = false;
 		bool m_mouseOverWindow = false;
 		bool m_showPopup = false;
 		bool m_locked = false;
@@ -268,7 +296,14 @@ namespace uba
 		float m_scrollAtAnchorY = 0;
 		int m_dragToScrollCounter = 0;
 
+		bool m_horizontalScrollBarEnabled = true;
+		bool m_verticalScrollBarEnabled = true;
+
+		TString m_filterString;
+
 		Thread m_thread;
+
+		UnorderedMap<Color, HBRUSH> m_coloredBrushes;
 
 		void PostNewTrace(u32 replay, bool paused);
 		void PostNewTitle(const StringView& title);

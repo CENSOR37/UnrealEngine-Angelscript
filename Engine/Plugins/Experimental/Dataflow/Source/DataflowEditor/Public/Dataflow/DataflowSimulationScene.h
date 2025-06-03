@@ -42,7 +42,7 @@ public:
 	FTransform BlueprintTransform = FTransform::Identity;
 
 	/** Caching asset to be used to record the simulation  */
-	UPROPERTY(EditAnywhere, Category="Caching", DisplayName="CacheCollection")
+	UPROPERTY(EditAnywhere, Category="Caching", DisplayName="Cache Collection")
 	TObjectPtr<UChaosCacheCollection> CacheAsset = nullptr;
 
 	/** Caching params used to record the simulation */
@@ -50,19 +50,23 @@ public:
 	FDataflowPreviewCacheParams CacheParams;
 
 	/** Geometry cache asset used to extract skeletal mesh results from simulation */
-	UPROPERTY(EditAnywhere, Category = "Geometry", DisplayName="GeometryCache", meta=(EditCondition = "CacheAsset != nullptr"))
+	UPROPERTY(EditAnywhere, Category = "Geometry Cache", DisplayName="Geometry Cache", meta=(EditCondition = "CacheAsset != nullptr"))
 	TObjectPtr<UGeometryCache> GeometryCacheAsset = nullptr;
 
-	/** SkeletalMesh interpolated from simulation. This should match the SkeletalMesh used in GenerateSurfaceBindings node */
-	UPROPERTY(EditAnywhere, Category = "Geometry", DisplayName = "EmbeddedSkeletalMesh", meta = (EditCondition = "CacheAsset != nullptr"))
+	/** Skeletal mesh interpolated from simulation. This should match the SkeletalMesh used in GenerateSurfaceBindings node */
+	UPROPERTY(EditAnywhere, Category = "Geometry Cache", meta = (EditCondition = "CacheAsset != nullptr && EmbeddedStaticMesh == nullptr"))
 	TObjectPtr<USkeletalMesh> EmbeddedSkeletalMesh = nullptr;
 
+	/** Static mesh interpolated from simulation. This should match the Static mesh used in GenerateSurfaceBindings node */
+	UPROPERTY(EditAnywhere, Category = "Geometry Cache", meta = (EditCondition = "CacheAsset != nullptr && EmbeddedSkeletalMesh == nullptr"))
+	TObjectPtr<UStaticMesh> EmbeddedStaticMesh = nullptr;
+
 	/** Interpolates and saves geometry cache from Chaos cache */
-	UFUNCTION(CallInEditor, Category = "Geometry", meta = (EditCondition = "CacheAsset != nullptr && GeometryCacheAsset != nullptr && EmbeddedSkeletalMesh != nullptr"))
+	UFUNCTION(CallInEditor, Category = "Geometry Cache")
 	void GenerateGeometryCache();
 
 	/** Creates a new geometry cache file */
-	UFUNCTION(CallInEditor, Category = "Geometry", meta = (EditCondition = "CacheAsset != nullptr && GeometryCacheAsset != nullptr && EmbeddedSkeletalMesh != nullptr"))
+	UFUNCTION(CallInEditor, Category = "Geometry Cache")
 	void NewGeometryCache();
 
 	/** Visibility of the skeletal mesh */
@@ -104,6 +108,9 @@ public:
 	/** Check if the preview scene can run simulation */
 	virtual bool CanRunSimulation() const { return true; }
 
+	/** Get the bounding box for the selected components or the entire sim scene */
+	virtual FBox GetBoundingBox() const override;
+
 	/** Get the scene description used in the preview scene widget */
 	UDataflowSimulationSceneDescription* GetPreviewSceneDescription() const { return SceneDescription; }
 
@@ -121,6 +128,9 @@ public:
 
 	/** Step the simulation */
 	void StepSimulationScene() const;
+	
+	/** Gets whether the simulation is running */
+	bool IsSimulationEnabled() const;
 
 	/** Rebuild the simulation scene */
 	void RebuildSimulationScene(const bool bIsSimulationEnabled);
@@ -131,14 +141,23 @@ public:
 	/** Update Scene in response to the SceneDescription changing */
 	void SceneDescriptionPropertyChanged(const FName& PropertyName);
 
-	/** Update the simulation cache */
-	void UpdateSimulationCache();
+	/** Record the simulation cache */
+	void RecordSimulationCache();
 
 	/** Get the simulation time range */
 	const FVector2f& GetTimeRange() const {return TimeRange;}
 
 	/** Get the number of frames */
 	const int32& GetNumFrames() const {return NumFrames;}
+
+	/** Get the frame rate */
+	const int32 GetFrameRate() const { return SceneDescription->CacheParams.FrameRate; }
+
+	/** Get the subframe rate */
+	const int32 GetSubframeRate() const { return SceneDescription->CacheParams.SubframeRate; }
+
+	/** Get delta time */
+	float GetDeltaTime() const { return DeltaTime; }
 
 	/** Simulation time used to drive the cache loading */
 	float SimulationTime;
@@ -147,7 +166,14 @@ public:
 	TObjectPtr<AActor> GetPreviewActor() { return PreviewActor; }
 	const TObjectPtr<AActor> GetPreviewActor() const { return PreviewActor; }
 
+	/** LOD for preview actor components */
+	void SetPreviewLOD(int32 InLOD);
+	int32 GetPreviewLOD() const;
+
 private:
+
+	/** Update the simulation cache at some point in time (loading/recording)*/
+	void UpdateSimulationCache(float& DeltaSeconds);
 
 	/** Bind the scene selection to the components */
 	void BindSceneSelection();
@@ -167,6 +193,9 @@ private:
 	/** Number of cache frames */
 	int32 NumFrames;
 
+	/** Delta time (1/fps) */
+	float DeltaTime;
+
 	/** Last context time stamp for which we regenerated the world */
 	UE::Dataflow::FTimestamp LastTimeStamp = UE::Dataflow::FTimestamp::Invalid;
 
@@ -175,6 +204,12 @@ private:
 
 	/** Handle for the delegate */
 	FDelegateHandle OnObjectsReinstancedHandle;
+
+	/** Preview LOD used in the simulation viewport */
+	int32 CurrentPreviewLOD = INDEX_NONE;
+
+	/** Boolean to check if we are recording the cache or not */
+	bool bIsRecordingCache = false;
 };
 
 

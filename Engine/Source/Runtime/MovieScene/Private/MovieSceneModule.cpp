@@ -5,10 +5,13 @@
 #include "IMovieSceneModule.h"
 #include "MovieScene.h"
 #include "Compilation/IMovieSceneTemplateGenerator.h"
+#include "Evaluation/IMovieScenePlaybackCapability.h"
 #include "HAL/IConsoleManager.h"
 #include "Logging/MessageLog.h"
 #include "Misc/UObjectToken.h"
+#include "Modules/VisualizerDebuggingState.h"
 #include "EntitySystem/BuiltInComponentTypes.h"
+#include "EntitySystem/MovieSceneEntityManager.h"
 
 DEFINE_LOG_CATEGORY(LogMovieScene);
 DEFINE_LOG_CATEGORY(LogMovieSceneECS);
@@ -88,7 +91,18 @@ public:
 
 	virtual void StartupModule() override
 	{
+		using namespace UE::Core;
+		using namespace UE::MovieScene;
+
 		FModuleManager::Get().LoadModuleChecked("UniversalObjectLocator");
+
+		// Register the global debug ptrs
+		FGuid GEntityManagerForDebuggingGuid(0xaf15add3, 0xd76b4d2c, 0xa79d574b, 0xb4cd9706);
+		EVisualizerDebuggingStateResult Result1 = FVisualizerDebuggingState::Assign(GEntityManagerForDebuggingGuid, &GEntityManagerForDebuggingVisualizers);
+
+		FGuid GPlaybackCapabilityIDRegistryForDebuggingGuid(0xf9062bb9, 0xd77c4bc7, 0x861e5d87, 0xd5afb22d);
+		EVisualizerDebuggingStateResult Result2 = FVisualizerDebuggingState::Assign(GPlaybackCapabilityIDRegistryForDebuggingGuid, &GPlaybackCapabilityIDRegistryForDebuggingVisualizers);
+		GPlaybackCapabilityIDRegistryForDebuggingVisualizers = FPlaybackCapabilityIDRegistry::Get();
 
 		struct FNoopDefaultDeleter
 		{
@@ -96,7 +110,7 @@ public:
 		};
 		ModuleHandle = MakeShareable(this, FNoopDefaultDeleter());
 
-		UE::MovieScene::FBuiltInComponentTypes::Get();
+		FBuiltInComponentTypes::Get();
 	}
 
 	virtual void ShutdownModule() override

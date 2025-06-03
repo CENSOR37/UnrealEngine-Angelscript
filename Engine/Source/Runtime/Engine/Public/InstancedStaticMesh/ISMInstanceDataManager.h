@@ -70,7 +70,7 @@ public:
 
 	/**
 	 */
-	ENGINE_API EMode GetMode() const { return Mode; }
+	EMode GetMode() const { return Mode; }
 
 	void Add(int32 InInstanceAddAtIndex, bool bInsert);
 
@@ -138,7 +138,7 @@ public:
 	ETrackingState GetState() const { return TrackingState; }
 
 	ENGINE_API TSharedPtr<FISMCInstanceDataSceneProxy, ESPMode::ThreadSafe> GetOrCreateProxy(ERHIFeatureLevel::Type InFeatureLevel);
-
+	const TSharedPtr<FISMCInstanceDataSceneProxy, ESPMode::ThreadSafe>& GetProxy() const { return Proxy; }
 	void Invalidate(int32 InNumInstances);
 	
 #if DO_GUARD_SLOW
@@ -167,6 +167,9 @@ public:
 	void OnRegister(int32 InNumInstances);
 
 #if WITH_EDITOR
+	// Early out test to save performance if no features are enabled that require BeginCacheForCookedPlatformData to be called
+	bool ShouldWriteCookedData(const ITargetPlatform* TargetPlatform, int32 NumInstancesToBuildFor);
+
 	void BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform, FInstanceUpdateComponentDesc &&ComponentData, TStridedView<FMatrix> InstanceTransforms);
 
 	void WriteCookedRenderData(FArchive& Ar, FInstanceUpdateComponentDesc &&ComponentData, TStridedView<FMatrix> InstanceTransforms);
@@ -174,11 +177,7 @@ public:
 	void ReadCookedRenderData(FArchive& Ar);
 
 private:
-	template <typename TaskLambdaType>
-	static void BeginUpdateTask(FInstanceDataUpdateTaskInfo &InstanceDataUpdateTaskInfo, TaskLambdaType &&TaskLambda, const FInstanceDataBufferHeader &InInstanceDataBufferHeader);
-
-	template <typename TaskLambdaType>
-	void DispatchUpdateTask(bool bUnattached, const FInstanceDataBufferHeader &InstanceDataBufferHeader, TaskLambdaType &&TaskLambda);
+	static bool ShouldUsePrecomputed();
 
 	using EChangeFlag = FInstanceAttributeTracker::EFlag;
 
@@ -191,16 +190,11 @@ private:
 
 	bool HasIdentityMapping() const;
 
-	bool ShouldTrackIds() const;
-
 	void FreeInstanceId(FPrimitiveInstanceId InstanceId);
 
 	void InitChangeSet(const union FChangeDesc &ChangeDesc, const FInstanceUpdateComponentDesc &ComponentData, FISMInstanceUpdateChangeSet &ChangeSet);
 
 #if WITH_EDITOR
-
-	bool ShouldWriteCookedData(const ITargetPlatform* TargetPlatform, int32 NumInstancesToBuildFor);
-
 	/**
 	 * Build precomputed data from the input.
 	 */

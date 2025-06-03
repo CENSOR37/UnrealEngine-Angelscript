@@ -91,7 +91,7 @@ def _get_complete_bash():
 function _flow_prompt() {
     if [[ ! -z "$FLOW_PROMPT" ]]; then
         local prompt=${FLOW_PROMPT/:FLOW_CWD:/$(dirs +0)}
-        PS1=$(\$complete -- \$ "$prompt")
+        PS1=$(\$complete \$ "$prompt")
     fi
 }
 if [[ ! -z "$FLOW_PROMPT" ]]; then
@@ -99,7 +99,7 @@ if [[ ! -z "$FLOW_PROMPT" ]]; then
 fi
 
 function _flow_complete() {
-    local choices=$(\$complete -- ${COMP_WORDS[@]}...)
+    local choices=$(\$complete ${COMP_WORDS[@]}...)
     COMPREPLY=($(compgen -W "$choices" -- ${COMP_WORDS[$COMP_CWORD]}))
 }
 complete -F _flow_complete""" # purposely left no trailing CRLF
@@ -156,8 +156,8 @@ class _Zsh(_Base):
 def _get_complete_zsh():
     return r"""
 _flow_prompt() {
-    FLOW_CWD=$(dirs)
     eval $(\$prompt --format=sh)
+    FLOW_CWD=$(dirs)
 }
 setopt promptsubst
 if [[ $FLOW_PROMPT ]]; then
@@ -169,7 +169,7 @@ fi
 
 function _flow_complete() {
     # setopt local_options xtrace
-    compadd $('$complete' -- ${^^words[@]:0:-1} $PREFIX...)
+    compadd - $('$complete' ${^^words[@]:0:-1} $PREFIX...)
 }
 compdef _flow_complete '$$$FLOW_CMDS$$$'
 """

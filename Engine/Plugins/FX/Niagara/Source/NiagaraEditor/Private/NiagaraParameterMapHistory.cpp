@@ -917,54 +917,6 @@ FNiagaraVariable FNiagaraParameterUtilities::ConvertVariableToRapidIterationCons
 	return FNiagaraUtilities::ConvertVariableToRapidIterationConstantName(InVar, InEmitterName, InUsage);
 }
 
-template<>
-FNiagaraCompilationGraphBridge::FParameterCollection TNiagaraParameterMapHistory<FNiagaraCompilationGraphBridge>::IsParameterCollectionParameter(FNiagaraVariable& InVar, bool& bMissingParameter)
-{
-	if (bParameterCollectionsSkipped)
-	{
-		UE_LOG(LogNiagaraEditor, Error, TEXT("NiagaraParameterCollection was skipped during history building.  History which require NPC data can not be generated during PostLoad()."));
-		return nullptr;
-	}
-
-	bMissingParameter = false;
-	FString VarName = InVar.GetName().ToString();
-	for (int32 i = 0; i < EncounteredParameterCollections.Collections.Num(); ++i)
-	{
-		FNameBuilder CollectionNameBuilder(EncounteredParameterCollections.CollectionNamespaces[i]);
-
-		if (VarName.StartsWith(CollectionNameBuilder))
-		{
-			bMissingParameter = !EncounteredParameterCollections.CollectionVariables[i].Contains(InVar);
-			return EncounteredParameterCollections.Collections[i];
-		}
-	}
-	return nullptr;
-}
-
-template<>
-FNiagaraCompilationDigestBridge::FParameterCollection TNiagaraParameterMapHistory<FNiagaraCompilationDigestBridge>::IsParameterCollectionParameter(FNiagaraVariable& InVar, bool& bMissingParameter)
-{
-	if (bParameterCollectionsSkipped)
-	{
-		UE_LOG(LogNiagaraEditor, Error, TEXT("NiagaraParameterCollection was skipped during history building.  History which require NPC data can not be generated during PostLoad()."));
-		return nullptr;
-	}
-
-	bMissingParameter = false;
-	FNameBuilder VarName(InVar.GetName());
-	for (const FNiagaraCompilationNPCHandle& CollectionHandle : EncounteredParameterCollections.Handles)
-	{
-		FNameBuilder CollectionName(CollectionHandle.Namespace);
-		if (VarName.ToView().StartsWith(CollectionName.ToView()))
-		{
-			bMissingParameter = CollectionHandle.Resolve()->Variables.Contains(InVar);
-			return CollectionHandle;
-		}
-	}
-
-	return FNiagaraCompilationNPCHandle();
-}
-
 template<typename GraphBridge>
 bool TNiagaraParameterMapHistory<GraphBridge>::ShouldIgnoreVariableDefault(const FNiagaraVariable& Var)const
 {
@@ -1882,13 +1834,17 @@ int32 TNiagaraParameterMapHistoryBuilder<GraphBridge>::HandleVariableRead(int32 
 				TOptional<ENiagaraDefaultMode> DefaultMode = GraphBridge::GetGraphDefaultMode(Graph, AliasedVar, VariableBinding);
 				if (DefaultMode.IsSet() && *DefaultMode == ENiagaraDefaultMode::Binding && VariableBinding.IsValid())
 				{
-					FNiagaraVariable TempVar = FNiagaraVariable(Var.GetType(), VariableBinding.GetName());
-					if (FNiagaraConstants::GetOldPositionTypeVariables().Contains(TempVar))
+					FNiagaraVariable BoundVar = FNiagaraVariable(Var.GetType(), VariableBinding.GetName());
+					if (FNiagaraConstants::GetOldPositionTypeVariables().Contains(BoundVar))
 					{
 						// Old assets often have vector inputs that default bind to what is now a position type. If we detect that, we change the type to prevent a compiler error.
-						TempVar.SetType(FNiagaraTypeDefinition::GetPositionDef());
+						BoundVar.SetType(FNiagaraTypeDefinition::GetPositionDef());
 					}
-					int32 FoundIdxBinding = AddVariableToHistory(History, TempVar, TempVar, nullptr);
+
+					FNiagaraVariable AliasedBoundVar = BoundVar;
+					BoundVar = ResolveAliases(AliasedBoundVar);
+
+					int32 FoundIdxBinding = AddVariableToHistory(History, BoundVar, AliasedBoundVar, nullptr);
 
 					DefaultValue = History.Variables[FoundIdxBinding].GetName().ToString();
 					bUseRapidIterationParam = false;
@@ -2470,7 +2426,7 @@ bool FCompileConstantResolver::ResolveConstant(FNiagaraVariable& OutConstant) co
 		}
 		if (OutConstant == FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Emitter.InterpolatedSpawn")))
 		{
-			OutConstant.SetValue(EmitterData->bInterpolatedSpawning ? FNiagaraBool(true) : FNiagaraBool(false));
+			OutConstant.SetValue(EmitterData->UsesInterpolatedSpawning() ? FNiagaraBool(true) : FNiagaraBool(false));
 			return true;
 		}
 		if (OutConstant == FNiagaraVariable(FNiagaraTypeDefinition::GetSimulationTargetEnum(), TEXT("Emitter.SimulationTarget")))
@@ -2607,10 +2563,10 @@ uint32 FCompileConstantResolver::BuildTypeHash() const
 		HashUnion.bHasEmitter = true;
 		if (FVersionedNiagaraEmitterData* EmitterData = Emitter.GetEmitterData())
 		{
-			HashUnion.EmitterSimTarget = (uint8)EmitterData->SimTarget;
+			HashUnion.EmitterSimTarget = static_cast<uint8>(EmitterData->SimTarget);
 			HashUnion.bEmitterLocalSpace = EmitterData->bLocalSpace;
 			HashUnion.bEmitterDeterminism = EmitterData->bDeterminism;
-			HashUnion.bEmitterInterpolatedSpawn = EmitterData->bInterpolatedSpawning;
+			HashUnion.bEmitterInterpolatedSpawn = EmitterData->UsesInterpolatedSpawning();
 		}
 	}
 
@@ -2619,8 +2575,8 @@ uint32 FCompileConstantResolver::BuildTypeHash() const
 		HashUnion.bHasSystem = true;
 	}
 
-	HashUnion.Usage = (uint8)Usage;
-	HashUnion.DebugState = (uint8)DebugState;
+	HashUnion.Usage = static_cast<uint8>(Usage);
+	HashUnion.DebugState = static_cast<uint8>(DebugState);
 
 	return HashUnion.Hash;
 }

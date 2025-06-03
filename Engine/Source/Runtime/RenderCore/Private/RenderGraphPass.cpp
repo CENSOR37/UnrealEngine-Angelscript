@@ -117,24 +117,38 @@ FRHIRenderPassInfo FRDGParameterStruct::GetRenderPassInfo() const
 
 FRHICommandList* FRDGDispatchPassBuilder::CreateCommandList()
 {
-	FRHICommandList* RHICmdList = new FRHICommandList(Pass->GetGPUMask());
-	RHICmdList->SwitchPipeline(Pass->GetPipeline());
-
-	// When parallel executing, the pass commands are embedded directly into the first command list.
-	if (Pass->bParallelExecute && Pass->CommandLists.IsEmpty())
+	FRHICommandList* RHICmdList = nullptr;
+	
+	if (RenderPassInfo && Pass->bParallelExecute && GRHISupportsParallelRenderPasses)
 	{
-		FRDGBuilder::PushPreScopes(*RHICmdList, Pass);
-		FRDGBuilder::ExecutePassPrologue(*RHICmdList, Pass);
-	}
+		FRHISubCommandList* SubCmdList = new FRHISubCommandList(Pass->GetGPUMask(), RenderPassInfo);
+		SubCmdList->SwitchPipeline(Pass->GetPipeline());
 
-	if (RenderPassInfo)
+		SubCommandLists.Emplace(SubCmdList);
+		RHICmdList = SubCmdList;
+	}
+	else
 	{
-		RHICmdList->BeginRenderPass(*RenderPassInfo, TEXT("DispatchPass"));
-	}
+		RHICmdList = new FRHICommandList(Pass->GetGPUMask());
+		RHICmdList->SwitchPipeline(Pass->GetPipeline());
 
+		// When parallel executing, the pass commands are embedded directly into the first command list.
+		if (Pass->bParallelExecute && Pass->CommandLists.IsEmpty())
+		{
+			FRDGBuilder::PushPreScopes(*RHICmdList, Pass);
+			FRDGBuilder::ExecutePassPrologue(*RHICmdList, Pass);
+		}
+		
+		if (RenderPassInfo)
+		{
+			RHICmdList->BeginRenderPass(*RenderPassInfo, TEXT("DispatchPass"));
+		}
+		
+		Pass->CommandLists.Emplace(RHICmdList);
+	}
+	
 	RHICmdList->SetStaticUniformBuffers(StaticUniformBuffers);
 
-	Pass->CommandLists.Emplace(RHICmdList);
 	return RHICmdList;
 }
 
@@ -146,47 +160,65 @@ void FRDGDispatchPassBuilder::Finish()
 		Pass->CommandListsEvent.Trigger();
 		return;
 	}
-
-	const bool bEmptyCommandLists = Pass->CommandLists.IsEmpty();
-
-	// Create a command list to embed the epilogue (and prologue as well if no user command lists were requested).
-	FRHICommandList* RHICmdList = new FRHICommandList(Pass->GetGPUMask());
-	Pass->CommandLists.Emplace(RHICmdList);
-	Pass->CommandListsEvent.Trigger();
-
-	RHICmdList->SwitchPipeline(Pass->GetPipeline());
-
-	if (bEmptyCommandLists)
+	
+	FRHICommandList* RHICmdList = nullptr;
+	
+	if(SubCommandLists.Num())
 	{
+		RHICmdList = new FRHICommandList(Pass->GetGPUMask());
+		RHICmdList->SwitchPipeline(Pass->GetPipeline());
+		
 		FRDGBuilder::PushPreScopes(*RHICmdList, Pass);
 		FRDGBuilder::ExecutePassPrologue(*RHICmdList, Pass);
+		
+		RHICmdList->InsertParallelRenderPass(RenderPassInfo, MoveTemp(SubCommandLists));
+		
+		Pass->CommandLists.Emplace(RHICmdList);
+		Pass->CommandListsEvent.Trigger();
 	}
+	else
+	{
+		const bool bEmptyCommandLists = Pass->CommandLists.IsEmpty();
+		
+		// Create a command list to embed the epilogue (and prologue as well if no user command lists were requested).
+		RHICmdList = new FRHICommandList(Pass->GetGPUMask());
+		Pass->CommandLists.Emplace(RHICmdList);
+		Pass->CommandListsEvent.Trigger();
 
+		RHICmdList->SwitchPipeline(Pass->GetPipeline());
+
+		if (bEmptyCommandLists)
+		{
+			FRDGBuilder::PushPreScopes(*RHICmdList, Pass);
+			FRDGBuilder::ExecutePassPrologue(*RHICmdList, Pass);
+		}
+	}
+	
 	FRDGBuilder::ExecutePassEpilogue(*RHICmdList, Pass);
 	FRDGBuilder::PopPreScopes(*RHICmdList, Pass);
 
 	RHICmdList->FinishRecording();
 }
 
-FRDGBarrierBatchBegin::FRDGBarrierBatchBegin(ERHIPipeline InPipelineToBegin, ERHIPipeline InPipelinesToEnd, const TCHAR* InDebugName, FRDGPass* InDebugPass)
+FRDGBarrierBatchBegin::FRDGBarrierBatchBegin(ERHIPipeline InPipelineToBegin, ERHIPipeline InPipelinesToEnd, const TCHAR* InName, FRDGPass* InPass)
 	: PipelinesToBegin(InPipelineToBegin)
 	, PipelinesToEnd(InPipelinesToEnd)
 #if RDG_ENABLE_DEBUG
 	, DebugPasses(InPlace, nullptr)
-	, DebugName(InDebugName)
+	, DebugName(InName)
 #endif
 {
 #if RDG_ENABLE_DEBUG
-	DebugPasses[InPipelineToBegin] = InDebugPass;
+	DebugPasses[InPipelineToBegin] = InPass;
 #endif
 }
 
-FRDGBarrierBatchBegin::FRDGBarrierBatchBegin(ERHIPipeline InPipelinesToBegin, ERHIPipeline InPipelinesToEnd, const TCHAR* InDebugName, FRDGPassesByPipeline InDebugPasses)
+FRDGBarrierBatchBegin::FRDGBarrierBatchBegin(ERHIPipeline InPipelinesToBegin, ERHIPipeline InPipelinesToEnd, const TCHAR* InName, FRDGPassesByPipeline InPasses)
 	: PipelinesToBegin(InPipelinesToBegin)
 	, PipelinesToEnd(InPipelinesToEnd)
 #if RDG_ENABLE_DEBUG
-	, DebugPasses(InDebugPasses)
-	, DebugName(InDebugName)
+	, DebugPasses(InPasses)
+	, DebugName(InName)
 #endif
 {}
 
@@ -341,12 +373,16 @@ FRDGBarrierBatchBegin& FRDGPass::GetPrologueBarriersToBegin(FRDGAllocator& Alloc
 
 FRDGBarrierBatchBegin& FRDGPass::GetEpilogueBarriersToBeginForGraphics(FRDGAllocator& Allocator, FRDGTransitionCreateQueue& CreateQueue)
 {
-	if (!EpilogueBarriersToBeginForGraphics.IsTransitionNeeded())
+	if (!EpilogueBarriersToBeginForGraphics)
 	{
-		EpilogueBarriersToBeginForGraphics.Reserve(TextureStates.Num() + BufferStates.Num());
-		CreateQueue.Emplace(&EpilogueBarriersToBeginForGraphics);
+		EpilogueBarriersToBeginForGraphics = Allocator.AllocNoDestruct<FRDGBarrierBatchBegin>(Pipeline, ERHIPipeline::Graphics, GetEpilogueBarriersToBeginDebugName(ERHIPipeline::Graphics), this);
+		if (!EpilogueBarriersToBeginForGraphics->IsTransitionNeeded())
+		{
+			EpilogueBarriersToBeginForGraphics->Reserve(NumTransitionsToReserve);
+			CreateQueue.Emplace(EpilogueBarriersToBeginForGraphics);
+		}
 	}
-	return EpilogueBarriersToBeginForGraphics;
+	return *EpilogueBarriersToBeginForGraphics;
 }
 
 FRDGBarrierBatchBegin& FRDGPass::GetEpilogueBarriersToBeginForAsyncCompute(FRDGAllocator& Allocator, FRDGTransitionCreateQueue& CreateQueue)
@@ -371,7 +407,11 @@ FRDGBarrierBatchBegin& FRDGPass::GetEpilogueBarriersToBeginForAll(FRDGAllocator&
 
 FRDGBarrierBatchEnd& FRDGPass::GetPrologueBarriersToEnd(FRDGAllocator& Allocator)
 {
-	return PrologueBarriersToEnd;
+	if (!PrologueBarriersToEnd)
+	{
+		PrologueBarriersToEnd = Allocator.AllocNoDestruct<FRDGBarrierBatchEnd>(this, ERDGBarrierLocation::Prologue);
+	}
+	return *PrologueBarriersToEnd;
 }
 
 FRDGBarrierBatchEnd& FRDGPass::GetEpilogueBarriersToEnd(FRDGAllocator& Allocator)
@@ -393,8 +433,6 @@ FRDGPass::FRDGPass(
 	, Flags(InFlags)
 	, TaskMode(InTaskMode)
 	, Pipeline(EnumHasAnyFlags(Flags, ERDGPassFlags::AsyncCompute) ? ERHIPipeline::AsyncCompute : ERHIPipeline::Graphics)
-	, PrologueBarriersToEnd(this, ERDGBarrierLocation::Prologue)
-	, EpilogueBarriersToBeginForGraphics(Pipeline, ERHIPipeline::Graphics, GetEpilogueBarriersToBeginDebugName(ERHIPipeline::Graphics), this)
 {}
 
 #if RDG_ENABLE_DEBUG

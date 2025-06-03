@@ -1420,10 +1420,27 @@ public:
 			PrepareOldClassForReinstancing();
 		}
 
+		const FString CleanPyTypeName = PyUtil::GetCleanTypename(PyType);
+
+		FNameBuilder CleanCDOName;
+		CleanCDOName.Append(DEFAULT_OBJECT_PREFIX);
+		CleanCDOName.Append(CleanPyTypeName);
+
 		Py_BEGIN_ALLOW_THREADS
-		if (UObjectRedirector* ClassRedirector = CreatePythonTypeLegacyRedirector(PyUtil::GetCleanTypename(PyType), FTopLevelAssetPath(NewClass->GetOuter()->GetFName(), *ClassName)))
+		NewClass->ClassRedirector = CreatePythonTypeLegacyRedirector(CleanPyTypeName, FTopLevelAssetPath(NewClass->GetOuter()->GetFName(), *ClassName));
+		if (NewClass->ClassRedirector)
 		{
-			ClassRedirector->DestinationObject = NewClass;
+			NewClass->ClassRedirector->DestinationObject = NewClass;
+		}
+		else
+		{
+			// If the class doesn't have a redirector, then we also need to remove any existing redirector for the CDO (before the real CDO is created below)
+			if (UObjectRedirector* ExistingCDORedirector = FindObject<UObjectRedirector>(GetPythonTypeContainer(), *CleanCDOName))
+			{
+				ExistingCDORedirector->DestinationObject = nullptr;
+				ExistingCDORedirector->ClearFlags(RF_Public | RF_Standalone);
+				ExistingCDORedirector->Rename(*FString::Printf(TEXT("%s_DELETED"), *CleanCDOName), nullptr, REN_DontCreateRedirectors);
+			}
 		}
 		NewClass->Rename(*ClassName, nullptr, REN_DontCreateRedirectors);
 
@@ -1441,9 +1458,17 @@ public:
 		NewClass->PyType = FPyTypeObjectPtr::NewReference(PyType);
 		FPyWrapperTypeRegistry::Get().RegisterWrappedClassType(NewClass, PyType, false);
 
-		// Ensure the CDO exists
+		// Ensure the CDO exists and add a redirector for it if needed
 		Py_BEGIN_ALLOW_THREADS
-		NewClass->GetDefaultObject();
+		if (UObject* NewClassCDO = NewClass->GetDefaultObject())
+		{
+			if (NewClass->ClassRedirector)
+			{
+				// If the class has a redirector, then we also need to redirect the CDO
+				NewClass->CDORedirector = NewObject<UObjectRedirector>(GetPythonTypeContainer(), FName(CleanCDOName), RF_Public | RF_Transient);
+				NewClass->CDORedirector->DestinationObject = NewClassCDO;
+			}
+		}
 		Py_END_ALLOW_THREADS
 
 		// Re-instance the old class and re-parent any derived classes to this new type
@@ -1869,7 +1894,7 @@ public:
 				return false;
 			}
 
-			UMetaData::CopyMetadata((UFunction*)OldFunc, Func);
+			FMetaData::CopyMetadata((UFunction*)OldFunc, Func);
 			NewClass->AddFunctionToFunctionMap(Func, Func->GetFName());
 
 			Func->Bind();
@@ -1970,13 +1995,22 @@ private:
 	UPythonGeneratedClass* NewClass;
 };
 
+void UPythonGeneratedClass::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+{
+	Super::AddReferencedObjects(InThis, Collector);
+
+	UPythonGeneratedClass* This = CastChecked<UPythonGeneratedClass>(InThis);
+	Collector.AddReferencedObject(This->ClassRedirector, This);
+	Collector.AddReferencedObject(This->CDORedirector, This);
+}
+
 void UPythonGeneratedClass::PostRename(UObject* OldOuter, const FName OldName)
 {
 	Super::PostRename(OldOuter, OldName);
 
 	if (PyType)
 	{
-		FPyWrapperTypeRegistry::Get().UnregisterWrappedClassType(FSoftObjectPath::ConstructFromPackageAsset(OldOuter->GetFName(), OldName), PyType, false);
+		FPyWrapperTypeRegistry::Get().UnregisterWrappedClassType(FSoftObjectPath::ConstructFromAssetPath(FTopLevelAssetPath(OldOuter->GetFName(), OldName)), PyType, false);
 		FPyWrapperTypeRegistry::Get().RegisterWrappedClassType(this, PyType, false);
 	}
 }
@@ -1991,6 +2025,8 @@ void UPythonGeneratedClass::PostInitInstance(UObject* InObj, FObjectInstancingGr
 
 		if (PyPostInitFunction)
 		{
+			TGuardValue<bool> IsRunningUserScriptGuard(UE::Python::Private::GIsRunningUserScript, true);
+
 			FPyObjectPtr PySelf = FPyObjectPtr::StealReference((PyObject*)FPyWrapperObjectFactory::Get().CreateInstance(InObj));
 			if (PySelf && ensureAlwaysMsgf(PySelf->ob_type == PyType, TEXT("Object '%s' (class: %s) had an unexpected PyType when calling PostInitInstance! Self is '%s' but we expected '%s'"), *InObj->GetPathName(), *GetPathName(), *PyUtil::GetFriendlyTypename(PySelf), *PyUtil::GetFriendlyTypename(PyType)))
 			{

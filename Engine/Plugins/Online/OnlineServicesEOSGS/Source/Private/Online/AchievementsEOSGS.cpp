@@ -6,7 +6,7 @@
 #include "IEOSSDKManager.h"
 #include "Online/AchievementsErrors.h"
 #include "Online/AuthEOSGS.h"
-#include "Online/OnlineErrorEOSGS.h"
+#include "Online/OnlineErrorEpicCommon.h"
 #include "Online/OnlineIdEOSGS.h"
 #include "Online/OnlineServicesEOSGS.h"
 
@@ -14,7 +14,7 @@
 
 namespace UE::Online {
 
-FAchievementsEOSGS::FAchievementsEOSGS(FOnlineServicesEOSGS& InServices)
+	FAchievementsEOSGS::FAchievementsEOSGS(FOnlineServicesEpicCommon& InServices)
 	: Super(InServices)
 {
 }
@@ -23,52 +23,24 @@ void FAchievementsEOSGS::Initialize()
 {
 	Super::Initialize();
 
-	AchievementsHandle = EOS_Platform_GetAchievementsInterface(*static_cast<FOnlineServicesEOSGS&>(GetServices()).GetEOSPlatformHandle());
+	AchievementsHandle = EOS_Platform_GetAchievementsInterface(*GetServices<FOnlineServicesEpicCommon>().GetEOSPlatformHandle());
 	check(AchievementsHandle);
 
-	// Register for achievement unlocked events
-	EOS_Achievements_AddNotifyAchievementsUnlockedV2Options Options = { };
-	Options.ApiVersion = 2;
+	OnAchievementsUnlocked = EOS_RegisterComponentEventHandler(
+		this,
+		AchievementsHandle,
+		2,
+		&EOS_Achievements_AddNotifyAchievementsUnlockedV2,
+		&EOS_Achievements_RemoveNotifyAchievementsUnlocked,
+		&FAchievementsEOSGS::HandleAchievementsUnlocked);
 	UE_EOS_CHECK_API_MISMATCH(EOS_ACHIEVEMENTS_ADDNOTIFYACHIEVEMENTSUNLOCKEDV2_API_LATEST, 2);
-	NotifyAchievementsUnlockedNotificationId = EOS_Achievements_AddNotifyAchievementsUnlockedV2(AchievementsHandle, &Options, this, [](const EOS_Achievements_OnAchievementsUnlockedCallbackV2Info* Data)
-	{
-		FAchievementsEOSGS* This = reinterpret_cast<FAchievementsEOSGS*>(Data->ClientData);
-
-		const FAccountId LocalAccountId = FindAccountId(Data->UserId);
-		if (LocalAccountId.IsValid())
-		{
-			const FString AchievementId = UTF8_TO_TCHAR(Data->AchievementId);
-			const FDateTime UnlockTime = FDateTime::FromUnixTimestamp(Data->UnlockTime);
-
-			UE_LOG(LogOnlineServices, Verbose, TEXT("EOS_Achievements_OnAchievementsUnlocked User=%s AchievId=%s"), *ToLogString(LocalAccountId), *AchievementId);
-
-			if (FAchievementStateMap* LocalUserAchievementStates = This->AchievementStates.Find(LocalAccountId))
-			{
-				if (FAchievementState* AchievementState = LocalUserAchievementStates->Find(AchievementId))
-				{
-					AchievementState->Progress = 1.0f;
-					AchievementState->UnlockTime = UnlockTime;
-				}
-			}
-			
-			FAchievementStateUpdated EventParams;
-			EventParams.LocalAccountId = LocalAccountId;
-			EventParams.AchievementIds.Emplace(AchievementId);
-
-			This->OnAchievementStateUpdatedEvent.Broadcast(EventParams);
-		}
-	});
 }
 
 void FAchievementsEOSGS::Shutdown()
 {
 	Super::Shutdown();
 
-	if (NotifyAchievementsUnlockedNotificationId != EOS_INVALID_NOTIFICATIONID)
-	{
-		EOS_Achievements_RemoveNotifyAchievementsUnlocked(AchievementsHandle, NotifyAchievementsUnlockedNotificationId);
-		NotifyAchievementsUnlockedNotificationId = EOS_INVALID_NOTIFICATIONID;
-	}
+	OnAchievementsUnlocked = nullptr;
 }
 
 TOnlineAsyncOpHandle<FQueryAchievementDefinitions> FAchievementsEOSGS::QueryAchievementDefinitions(FQueryAchievementDefinitions::Params&& Params)
@@ -431,6 +403,38 @@ TOnlineAsyncOpHandle<FUnlockAchievements> FAchievementsEOSGS::UnlockAchievements
 		.Enqueue(GetSerialQueue());
 	}
 	return Op->GetHandle();
+}
+
+void FAchievementsEOSGS::HandleAchievementsUnlocked(const EOS_Achievements_OnAchievementsUnlockedCallbackV2Info* Data)
+{
+	const FAccountId LocalAccountId = FindAccountId(Data->UserId);
+	if (LocalAccountId.IsValid())
+	{
+		const FString AchievementId = UTF8_TO_TCHAR(Data->AchievementId);
+		const FDateTime UnlockTime = FDateTime::FromUnixTimestamp(Data->UnlockTime);
+
+		UE_LOG(LogOnlineServices, Verbose, TEXT("%hs User=%s AchievId=%s"), __FUNCTION__, *ToLogString(LocalAccountId), *AchievementId);
+
+		if (FAchievementStateMap* LocalUserAchievementStates = AchievementStates.Find(LocalAccountId))
+		{
+			if (FAchievementState* AchievementState = LocalUserAchievementStates->Find(AchievementId))
+			{
+				AchievementState->Progress = 1.0f;
+				AchievementState->UnlockTime = UnlockTime;
+			}
+		}
+			
+		FAchievementStateUpdated EventParams;
+		EventParams.LocalAccountId = LocalAccountId;
+		EventParams.AchievementIds.Emplace(AchievementId);
+
+		OnAchievementStateUpdatedEvent.Broadcast(EventParams);
+	}
+}
+
+FAccountId FAchievementsEOSGS::FindAccountId(const EOS_ProductUserId ProductUserId)
+{
+	return UE::Online::FindAccountId(Services.GetServicesProvider(), ProductUserId);
 }
 
 /* UE::Online */ }

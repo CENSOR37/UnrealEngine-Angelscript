@@ -18,12 +18,11 @@
 
 namespace Verse
 {
-inline VValue VRestValue::Get(FAllocationContext Context)
+FORCEINLINE VValue VRestValue::Get(FAllocationContext Context)
 {
-	if (Value.Get().IsRoot())
+	if (UNLIKELY(Value.Get().IsRoot()))
 	{
-		Value.Set(Context, VValue::Placeholder(VPlaceholder::New(Context, Value.Get().GetSplitDepth())));
-		return Value.Get();
+		return GetSlow(Context);
 	}
 	return Value.Get().Follow();
 }
@@ -72,13 +71,13 @@ inline uint32 VValue::AsUint32() const
 
 inline VValue VValue::FromBool(bool Bool)
 {
-	return Bool ? VValue(*GlobalTruePtr.Get()) : VValue(*GlobalFalsePtr.Get());
+	return Bool ? VValue(GlobalTrue()) : VValue(GlobalFalse());
 }
 
-inline const VValue VValue::Follow() const
+FORCEINLINE VValue VValue::Follow() const
 {
 	checkSlow(!IsRoot());
-	if (IsPlaceholder())
+	if (UNLIKELY(IsPlaceholder()))
 	{
 		return AsPlaceholder().Follow();
 	}
@@ -196,7 +195,7 @@ inline VValue VValue::Melt(FAllocationContext Context, VValue Value)
 	return Value;
 }
 
-inline VValue VValue::Freeze(FAllocationContext Context, VValue Value)
+inline FOpResult VValue::Freeze(FAllocationContext Context, VValue Value)
 {
 	if (Value.IsPlaceholder())
 	{
@@ -206,7 +205,7 @@ inline VValue VValue::Freeze(FAllocationContext Context, VValue Value)
 	{
 		return Value.AsCell().Freeze(Context);
 	}
-	return Value;
+	V_RETURN(Value);
 }
 
 } // namespace Verse

@@ -9,6 +9,8 @@
 #include "DebugRenderSceneProxy.h"
 #include "VisualLoggerRenderingActorBase.generated.h"
 
+class UVisualLoggerRenderingComponent;
+
 /**
 *	Transient actor used to draw visual logger data on level
 *	Base class shared between RewindDebugger and Visual Logger implementations
@@ -24,6 +26,7 @@ public:
 	struct FTimelineDebugShapes
 	{
 		TArray<FDebugRenderSceneProxy::FDebugLine> Lines;
+		TArray<FDebugRenderSceneProxy::FCircle> Circles;
 		TArray<FDebugRenderSceneProxy::FCone> Cones;
 		TArray<FDebugRenderSceneProxy::FDebugBox> Boxes;
 		TArray<FDebugRenderSceneProxy::FSphere> Points;
@@ -32,11 +35,13 @@ public:
 		TArray<FDebugRenderSceneProxy::FWireCylinder> Cylinders;
 		TArray<FDebugRenderSceneProxy::FCapsule> Capsules;
 		TArray<FDebugRenderSceneProxy::FArrowLine> Arrows;
+		TArray<FDebugRenderSceneProxy::FCoordinateSystem> CoordinateSystems;
 		TArray<FVector> LogEntriesPath;
 
 		void Reset()
 		{
 			Lines.Reset();
+			Circles.Reset();
 			Cones.Reset();
 			Boxes.Reset();
 			Points.Reset();
@@ -45,6 +50,7 @@ public:
 			Cylinders.Reset();
 			Capsules.Reset();
 			Arrows.Reset();
+			CoordinateSystems.Reset();
 			LogEntriesPath.Reset();
 		}
 	};
@@ -57,10 +63,14 @@ public:
 	virtual bool IsSelectable() const override { return false; }
 #endif // WITH_EDITOR
 
+// Allows to override the far clipping distance for all the log elements by this actor :
+	void SetFarClippingDistance(double Distance);
+	double GetFarClippingDistance() const;
+
 protected:
 #if ENABLE_VISUAL_LOG
 	void GetDebugShapes(const FVisualLogEntry& EntryItem, bool bAddEntryLocationPointer, FTimelineDebugShapes& OutDebugShapes);
 #endif
 
-	UPrimitiveComponent* RenderingComponent;
+	UVisualLoggerRenderingComponent* RenderingComponent = nullptr;
 };

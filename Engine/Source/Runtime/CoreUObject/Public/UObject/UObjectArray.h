@@ -6,19 +6,28 @@
 
 #pragma once
 
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "HAL/ThreadSafeCounter.h"
 #include "Containers/LockFreeList.h"
+#include "Misc/ScopeLock.h"
 #include "Misc/TransactionallySafeCriticalSection.h"
 #include "UObject/GarbageCollectionGlobals.h"
 #include "UObject/UObjectBase.h"
-#include "Misc/TransactionallySafeScopeLock.h"
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 namespace Verse
 {
 	struct VCell;
 }
+#endif
+
+#ifndef UE_PACK_FUOBJECT_ITEM
+#	define UE_ENABLE_FUOBJECT_ITEM_PACKING 0
+#elif PLATFORM_CPU_ARM_FAMILY && FORCE_ANSI_ALLOCATOR
+//	disable packing on ARM64 is we use Ansi allocator as it might use MTE or HWASan which uses top byte of a pointer and this feature will discard that
+#	define UE_ENABLE_FUOBJECT_ITEM_PACKING 0
+#else
+#	define UE_ENABLE_FUOBJECT_ITEM_PACKING UE_PACK_FUOBJECT_ITEM
 #endif
 
 /**
@@ -37,21 +46,45 @@ namespace UE::GC::Private
 /**
 * Single item in the UObject array.
 */
-struct
-#if !STATS && !ENABLE_STATNAMEDEVENTS_UOBJECT
-	// Packing avoids 20% mem waste and improves perf
-	GCC_PACK(4)
-#endif
-	FUObjectItem
+struct FUObjectItem
 {
 	friend class FUObjectArray;
 	friend class UE::GC::Private::FGCFlags;
 
-	// Pointer to the allocated object
-	class UObjectBase* Object;
+#if !UE_ENABLE_FUOBJECT_ITEM_PACKING
+public:
+	union
+	{
+		// Pointer to the allocated object
+		UE_DEPRECATED(5.6, "Use GetObject() and SetObject() to access Object.")
+		class UObjectBase* Object = nullptr;
+		uint32 ObjectPtrLow;	// this one is used as a dummy for natvis only an will be removed once packing will be enabled by default
+	};
+#else
 private:
-	// Internal flags. These can only be changed via Set* and Clear* functions
+	union
+	{
+		// Stores lower 32 bits of UObject pointer shifted by 3 to the left as all our allocations are at leas 8 bytes aligned and lower 3 bits will always be 0
+		uint32 ObjectPtrLow = 0;
+		uint32 Object;	// this one is used as a dummy for natvis only an will be removed once packing will be enabled by default
+	};
+#endif
+
+private:
+	// Currently we assume UObjects are aligned by 8 bytes, that gives us 3 lower bits as zeros that we can discard.
+	// This will give us total 45 bits in a pointer that we pack into a int32 and the remaining 13 bits we pack with Flags
+	// EInternalObjectFlags_MinFlagBitIndex at the time of writing this is 14 and we have only 1 bit left in the EInternalObjectFlags for future use
+	// We can increase UObject alignment to 16 bytes to get one more bit and reduce the overall addressable virtual memory range to get more bits if necessary
+	constexpr static int32 UObjectAlignment = 8;
+	constexpr static int32 UObjectPtrTrailingZeroes = FMath::CountTrailingZerosConstExpr(UObjectAlignment);
+	static_assert(int(EInternalObjectFlags_MinFlagBitIndex) >= 48 - 32 - UObjectPtrTrailingZeroes, "We need at least 13 bits to pack higher bits of a UObject pointer into Flags");
+	constexpr static int32 FlagsMask = 0xFFFFFFFF << int(EInternalObjectFlags_MinFlagBitIndex);
+	constexpr static int32 PtrMask = ~FlagsMask;
+
+	// Stores EInternalObjectFlags (and higher 13 bits of the UObject pointer packed together if UE_PACK_FUOBJECT_ITEM is set to 1)
+	// These can only be changed via Set* and Clear* functions
 	int32 Flags;
+
 public:
 	// UObject Owner Cluster Index
 	int32 ClusterRootIndex;	
@@ -59,6 +92,11 @@ public:
 	int32 SerialNumber;
 	// RefCount associated with the object preventing its destruction.
 	int32 RefCount;
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	// Globally unique id of this object
+	FRemoteObjectId RemoteId;
+#endif
 
 #if STATS || ENABLE_STATNAMEDEVENTS_UOBJECT
 	/** Stat id of this object, 0 if nobody asked for it yet */
@@ -70,8 +108,7 @@ public:
 #endif // STATS || ENABLE_STATNAMEDEVENTS
 
 	FUObjectItem()
-		: Object(nullptr)
-		, Flags(0)
+		: Flags(0)
 		, ClusterRootIndex(0)
 		, SerialNumber(0)
 		, RefCount(0)
@@ -96,6 +133,31 @@ public:
 	FUObjectItem(const FUObjectItem&) = delete;
 	FUObjectItem& operator=(FUObjectItem&&) = delete;
 	FUObjectItem& operator=(const FUObjectItem&) = delete;
+
+	FORCEINLINE class UObjectBase* GetObject() const
+	{
+#if UE_ENABLE_FUOBJECT_ITEM_PACKING
+		const uintptr_t Obj = (uintptr_t(Flags & PtrMask) << (32 + UObjectPtrTrailingZeroes)) | (uintptr_t(ObjectPtrLow) << UObjectPtrTrailingZeroes);
+		return (class UObjectBase*)Obj;
+#else
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return Object;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
+	}
+
+	FORCEINLINE void SetObject(class UObjectBase* InObject)
+	{
+#if UE_ENABLE_FUOBJECT_ITEM_PACKING
+		const uint32 ObjectPtrHi = ((uintptr_t)InObject & 0xFFFF00000000ULL) >> (32 + UObjectPtrTrailingZeroes);
+		Flags |= ObjectPtrHi;
+		ObjectPtrLow = ((uintptr_t)InObject >> UObjectPtrTrailingZeroes) & 0xFFFFFFFF;
+#else
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		Object = InObject;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
+	}
 
 	FORCEINLINE void SetOwnerIndex(int32 OwnerIndex)
 	{
@@ -125,6 +187,13 @@ public:
 		return SerialNumber;
 	}
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	FORCEINLINE FRemoteObjectId GetRemoteId() const
+	{
+		return RemoteId;
+	}
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
+
 	FORCEINLINE void SetFlags(EInternalObjectFlags FlagsToSet)
 	{
 		ThisThreadAtomicallySetFlag(FlagsToSet);
@@ -132,7 +201,11 @@ public:
 
 	FORCEINLINE EInternalObjectFlags GetFlags() const
 	{
+#if UE_ENABLE_FUOBJECT_ITEM_PACKING
+		return EInternalObjectFlags(GetFlagsInternal() & FlagsMask);
+#else
 		return EInternalObjectFlags(GetFlagsInternal());
+#endif
 	}
 
 	FORCEINLINE void ClearFlags(EInternalObjectFlags FlagsToClear)
@@ -306,6 +379,12 @@ public:
 				SetRootFlags(EInternalObjectFlags::RefCounted);
 			}
 		};
+
+		// If the transaction is aborted we need to remember to release the reference we added in the open!
+		UE_AUTORTFM_ONABORT(this)
+		{
+			this->ReleaseRef();
+		};
 	}
 
 	void ReleaseRef()
@@ -320,6 +399,19 @@ public:
 			{
 				ClearRootFlags(EInternalObjectFlags::RefCounted);
 			}
+		};
+
+		// If the transaction is aborted we need to remember to re-add the reference we released in the open!
+		// Note: this is different to how we handle ref counts in general in UE. Elsewhere we will eagerly
+		// increment ref counts, but delay decrement. This is because `0` is normally the 'destroy the object'
+		// trigger. But for UObject's `0` just clears the `RefCounted` flag, and since GC cannot run between
+		// when we clear the flag and potentially re-add the flag below, the GC couldn't observe the state
+		// that the object wasn't being actively ref-counted and thus could be collected. We do it differently
+		// here because a bunch of the UObject systems depend on the ref count being correct after calls to
+		// add/release.
+		UE_AUTORTFM_ONABORT(this)
+		{
+			this->AddRef();
 		};
 	}
 
@@ -435,15 +527,15 @@ namespace UE::UObjectArrayPrivate
 class FFixedUObjectArray
 {
 	/** Static primary table to chunks of pointers **/
-	FUObjectItem* Objects;
+	TSAN_ATOMIC(FUObjectItem*) Objects;
 	/** Number of elements we currently have **/
-	int32 MaxElements;
+	TSAN_ATOMIC(int32) MaxElements;
 	/** Current number of UObject slots */
-	int32 NumElements;
+	TSAN_ATOMIC(int32) NumElements;
 
 public:
 
-	FFixedUObjectArray() TSAN_SAFE
+	FFixedUObjectArray()
 		: Objects(nullptr)
 		, MaxElements(0)
 		, NumElements(0)
@@ -459,42 +551,42 @@ public:
 	* Expands the array so that Element[Index] is allocated. New pointers are all zero.
 	* @param Index The Index of an element we want to be sure is allocated
 	**/
-	void PreAllocate(int32 InMaxElements) TSAN_SAFE
+	void PreAllocate(int32 InMaxElements)
 	{
 		check(!Objects);
 		Objects = new FUObjectItem[InMaxElements];
 		MaxElements = InMaxElements;
 	}
 
-	int32 AddSingle() TSAN_SAFE
+	int32 AddSingle()
 	{
 		int32 Result = NumElements;
 		UE::UObjectArrayPrivate::CheckUObjectLimitReached(NumElements, MaxElements, 1);
 		check(Result == NumElements);
 		++NumElements;
 		FPlatformMisc::MemoryBarrier();
-		check(Objects[Result].Object == nullptr);
+		check(Objects[Result].GetObject() == nullptr);
 		return Result;
 	}
 
-	int32 AddRange(int32 Count) TSAN_SAFE
+	int32 AddRange(int32 Count)
 	{
 		int32 Result = NumElements + Count - 1;
 		UE::UObjectArrayPrivate::CheckUObjectLimitReached(NumElements, MaxElements, Count);
 		check(Result == (NumElements + Count - 1));
 		NumElements += Count;
 		FPlatformMisc::MemoryBarrier();
-		check(Objects[Result].Object == nullptr);
+		check(Objects[Result].GetObject() == nullptr);
 		return Result;
 	}
 
-	FORCEINLINE FUObjectItem const* GetObjectPtr(int32 Index) const TSAN_SAFE
+	FORCEINLINE FUObjectItem const* GetObjectPtr(int32 Index) const
 	{
 		check(Index >= 0 && Index < NumElements);
 		return &Objects[Index];
 	}
 
-	FORCEINLINE FUObjectItem* GetObjectPtr(int32 Index) TSAN_SAFE
+	FORCEINLINE FUObjectItem* GetObjectPtr(int32 Index)
 	{
 		check(Index >= 0 && Index < NumElements);
 		return &Objects[Index];
@@ -505,7 +597,7 @@ public:
 	* Thread safe, but you know, someone might have added more elements before this even returns
 	* @return	the number of elements in the array
 	**/
-	FORCEINLINE int32 Num() const TSAN_SAFE
+	FORCEINLINE int32 Num() const
 	{
 		return NumElements;
 	}
@@ -515,7 +607,7 @@ public:
 	* Thread safe, but you know, someone might have added more elements before this even returns
 	* @return	the maximum number of elements in the array
 	**/
-	FORCEINLINE int32 Capacity() const TSAN_SAFE
+	FORCEINLINE int32 Capacity() const
 	{
 		return MaxElements;
 	}
@@ -578,19 +670,21 @@ class FChunkedFixedUObjectArray
 	/** If requested, a contiguous memory where all objects are allocated **/
 	FUObjectItem* PreAllocatedObjects;
 	/** Maximum number of elements **/
-	int32 MaxElements;
+	TSAN_ATOMIC(int32) MaxElements;
 	/** Number of elements we currently have **/
-	int32 NumElements;
+	TSAN_ATOMIC(int32) NumElements;
 	/** Maximum number of chunks **/
 	int32 MaxChunks;
 	/** Number of chunks we currently have **/
-	int32 NumChunks;
+	TSAN_ATOMIC(int32) NumChunks;
+
+	static constexpr bool bFUObjectItemIsPacked = UE_ENABLE_FUOBJECT_ITEM_PACKING;
 
 
 	/**
 	* Allocates new chunk for the array
 	**/
-	void ExpandChunksToIndex(int32 Index) TSAN_SAFE
+	void ExpandChunksToIndex(int32 Index)
 	{
 		check(Index >= 0 && Index < MaxElements);
 		int32 ChunkIndex = Index / NumElementsPerChunk;
@@ -616,7 +710,7 @@ class FChunkedFixedUObjectArray
 public:
 
 	/** Constructor : Probably not thread safe **/
-	FChunkedFixedUObjectArray() TSAN_SAFE
+	FChunkedFixedUObjectArray()
 		: Objects(nullptr)
 		, PreAllocatedObjects(nullptr)
 		, MaxElements(0)
@@ -646,7 +740,7 @@ public:
 	* Expands the array so that Element[Index] is allocated. New pointers are all zero.
 	* @param Index The Index of an element we want to be sure is allocated
 	**/
-	void PreAllocate(int32 InMaxElements, bool bPreAllocateChunks) TSAN_SAFE
+	void PreAllocate(int32 InMaxElements, bool bPreAllocateChunks)
 	{
 		check(!Objects);
 		MaxChunks = InMaxElements / NumElementsPerChunk + 1;
@@ -680,7 +774,7 @@ public:
 	* Thread safe, but you know, someone might have added more elements before this even returns
 	* @return	the maximum number of elements in the array
 	**/
-	FORCEINLINE int32 Capacity() const TSAN_SAFE
+	FORCEINLINE int32 Capacity() const
 	{
 		return MaxElements;
 	}
@@ -700,30 +794,30 @@ public:
 	* Return a pointer to the pointer to a given element
 	* @param Index The Index of an element we want to retrieve the pointer-to-pointer for
 	**/
-	FORCEINLINE_DEBUGGABLE FUObjectItem const* GetObjectPtr(int32 Index) const TSAN_SAFE
+	FORCEINLINE_DEBUGGABLE FUObjectItem const* GetObjectPtr(int32 Index) const
 	{
 		const uint32 ChunkIndex = (uint32)Index / NumElementsPerChunk;
 		const uint32 WithinChunkIndex = (uint32)Index % NumElementsPerChunk;
 		checkf(IsValidIndex(Index), TEXT("IsValidIndex(%d)"), Index);
-		checkf(ChunkIndex < (uint32)NumChunks, TEXT("ChunkIndex (%d) < NumChunks (%d)"), ChunkIndex, NumChunks);
-		checkf(Index < MaxElements, TEXT("Index (%d) < MaxElements (%d)"), Index, MaxElements);
+		checkf(ChunkIndex < (uint32)NumChunks, TEXT("ChunkIndex (%d) < NumChunks (%d)"), ChunkIndex, (int32)NumChunks);
+		checkf(Index < MaxElements, TEXT("Index (%d) < MaxElements (%d)"), Index, (int32)MaxElements);
 		FUObjectItem* Chunk = Objects[ChunkIndex];
 		check(Chunk);
 		return Chunk + WithinChunkIndex;
 	}
-	FORCEINLINE_DEBUGGABLE FUObjectItem* GetObjectPtr(int32 Index) TSAN_SAFE
+	FORCEINLINE_DEBUGGABLE FUObjectItem* GetObjectPtr(int32 Index)
 	{
 		const uint32 ChunkIndex = (uint32)Index / NumElementsPerChunk;
 		const uint32 WithinChunkIndex = (uint32)Index % NumElementsPerChunk;
 		checkf(IsValidIndex(Index), TEXT("IsValidIndex(%d)"), Index);
-		checkf(ChunkIndex < (uint32)NumChunks, TEXT("ChunkIndex (%d) < NumChunks (%d)"), ChunkIndex, NumChunks);
-		checkf(Index < MaxElements, TEXT("Index (%d) < MaxElements (%d)"), Index, MaxElements);
+		checkf(ChunkIndex < (uint32)NumChunks, TEXT("ChunkIndex (%d) < NumChunks (%d)"), ChunkIndex, (int32)NumChunks);
+		checkf(Index < MaxElements, TEXT("Index (%d) < MaxElements (%d)"), Index, (int32)MaxElements);
 		FUObjectItem* Chunk = Objects[ChunkIndex];
 		check(Chunk);
 		return Chunk + WithinChunkIndex;
 	}
 
-	FORCEINLINE_DEBUGGABLE void PrefetchObjectPtr(int32 Index) const TSAN_SAFE
+	FORCEINLINE_DEBUGGABLE void PrefetchObjectPtr(int32 Index) const
 	{
 		const uint32 ChunkIndex = (uint32)Index / NumElementsPerChunk;
 		const uint32 WithinChunkIndex = (uint32)Index % NumElementsPerChunk;
@@ -750,7 +844,7 @@ public:
 		return *ItemPtr;
 	}
 
-	int32 AddRange(int32 NumToAdd) TSAN_SAFE
+	int32 AddRange(int32 NumToAdd)
 	{
 		int32 Result = NumElements;
 		UE::UObjectArrayPrivate::CheckUObjectLimitReached(Result, MaxElements, NumToAdd);
@@ -759,7 +853,7 @@ public:
 		return Result;
 	}
 
-	int32 AddSingle() TSAN_SAFE
+	int32 AddSingle()
 	{
 		return AddRange(1);
 	}
@@ -791,7 +885,7 @@ public:
 class FUObjectArray
 {
 	friend class UObject;
-	friend COREUOBJECT_API UObject* StaticAllocateObject(const UClass*, UObject*, FName, EObjectFlags, EInternalObjectFlags, bool, bool*, UPackage*);
+	friend COREUOBJECT_API UObject* StaticAllocateObject(const UClass*, UObject*, FName, EObjectFlags, EInternalObjectFlags, bool, bool*, UPackage*, int32, FRemoteObjectId, class FGCReconstructionGuard*);
 
 private:
 	/**
@@ -818,8 +912,8 @@ public:
 		/**
 		* Provides notification that a UObjectBase has been added to the uobject array
 		 *
-		 * @param Object object that has been destroyed
-		 * @param Index	index of object that is being deleted
+		 * @param Object object that has been added
+		 * @param Index	index of object that is being added
 		 */
 		virtual void NotifyUObjectCreated(const class UObjectBase *Object, int32 Index)=0;
 
@@ -912,7 +1006,7 @@ public:
 	 * @param	AlreadyAllocatedIndex already allocated internal index to use, negative value means allocate a new index
 	 * @param	SerialNumber serial number to use
 	 */
-	COREUOBJECT_API void AllocateUObjectIndex(class UObjectBase* Object, EInternalObjectFlags InitialFlags, int32 AlreadyAllocatedIndex = -1, int32 SerialNumber = 0);
+	COREUOBJECT_API void AllocateUObjectIndex(class UObjectBase* Object, EInternalObjectFlags InitialFlags, int32 AlreadyAllocatedIndex = -1, int32 SerialNumber = 0, FRemoteObjectId RemoteId = FRemoteObjectId());
 
 	/**
 	 * Returns a UObject index top to the global uobject array
@@ -956,11 +1050,11 @@ public:
 	FORCEINLINE FUObjectItem* IndexToObject(int32 Index, bool bEvenIfGarbage)
 	{
 		FUObjectItem* ObjectItem = IndexToObject(Index);
-		if (ObjectItem && ObjectItem->Object)
+		if (ObjectItem && ObjectItem->GetObject())
 		{
 			if (!bEvenIfGarbage && ObjectItem->HasAnyFlags(EInternalObjectFlags::Garbage))
 			{
-				ObjectItem = nullptr;;
+				ObjectItem = nullptr;
 			}
 		}
 		return ObjectItem;
@@ -1157,6 +1251,21 @@ public:
 		return ObjectItem->GetSerialNumber();
 	}
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+
+	/**
+	* Given a UObject index return the remote id.
+	* @param Index - UObject Index
+	* @return - the remote id for this UObject
+	*/
+	FORCEINLINE FRemoteObjectId GetRemoteId(int32 Index)
+	{
+		FUObjectItem* ObjectItem = IndexToObject(Index);
+		checkSlow(ObjectItem);
+		return ObjectItem->GetRemoteId();
+	}
+#endif
+
 	/** Locks the internal object array mutex */
 	void LockInternalArray() const
 	{
@@ -1266,7 +1375,7 @@ public:
 			while(++Index < Array.GetObjectArrayNum())
 			{
 				NextObject = const_cast<FUObjectItem*>(&Array.ObjObjects[Index]);
-				if (NextObject->Object)
+				if (NextObject->GetObject())
 				{
 					CurrentObject = NextObject;
 					return true;
@@ -1346,9 +1455,9 @@ public:
 
     SIZE_T GetAllocatedSize() const
     {
-		FTransactionallySafeScopeLock ObjListLock(&ObjObjectsCritical);
+		UE::TScopeLock ObjListLock(ObjObjectsCritical);
 #if THREADSAFE_UOBJECTS
-		FTransactionallySafeScopeLock ListenersLock(&UObjectDeleteListenersCritical);
+		UE::TScopeLock ListenersLock(UObjectDeleteListenersCritical);
 #endif
         return ObjObjects.GetAllocatedSize() + ObjAvailableList.GetAllocatedSize() + UObjectCreateListeners.GetAllocatedSize() + UObjectDeleteListeners.GetAllocatedSize();
     }
@@ -1356,7 +1465,7 @@ public:
 	SIZE_T GetDeleteListenersAllocatedSize(int32* OutNumListeners = nullptr) const
 	{
 #if THREADSAFE_UOBJECTS
-		FTransactionallySafeScopeLock ListenersLock(&UObjectDeleteListenersCritical);
+		UE::TScopeLock ListenersLock(UObjectDeleteListenersCritical);
 #endif
 		SIZE_T AllocatedSize = 0;
 		for (FUObjectDeleteListener* Listener : UObjectDeleteListeners)
@@ -1492,13 +1601,9 @@ struct FIndexToObject
 	static FORCEINLINE class UObjectBase* IndexToObject(int32 Index, bool bEvenIfGarbage)
 	{
 		FUObjectItem* ObjectItem = GUObjectArray.IndexToObject(Index, bEvenIfGarbage);
-		return ObjectItem ? ObjectItem->Object : nullptr;
+		return ObjectItem ? ObjectItem->GetObject() : nullptr;
 	}
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
 
 namespace verse
 {

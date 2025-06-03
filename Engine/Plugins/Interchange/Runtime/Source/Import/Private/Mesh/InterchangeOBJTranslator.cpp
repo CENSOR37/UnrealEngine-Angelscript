@@ -9,6 +9,7 @@
 #include "InterchangeImportLog.h"
 #include "InterchangeManager.h"
 #include "InterchangeMaterialDefinitions.h"
+#include "InterchangeMeshDefinitions.h"
 #include "InterchangeMeshNode.h"
 #include "InterchangeShaderGraphNode.h"
 #include "InterchangeTexture2DNode.h"
@@ -1328,8 +1329,7 @@ bool UInterchangeOBJTranslator::Translate(UInterchangeBaseNodeContainer& BaseNod
 			FString NodeUid = MakeMeshNodeUid(GroupName);
 
 			UInterchangeMeshNode* MeshNode = NewObject<UInterchangeMeshNode>(&BaseNodeContainer);
-			MeshNode->InitializeNode(NodeUid, GroupName, EInterchangeNodeContainerType::TranslatedAsset);
-			BaseNodeContainer.AddNode(MeshNode);
+			BaseNodeContainer.SetupNode(MeshNode, NodeUid, GroupName, EInterchangeNodeContainerType::TranslatedAsset);
 
 			// The payload key is the group name.
 			// A MeshDescription is generated for each group of faces.
@@ -1362,8 +1362,7 @@ bool UInterchangeOBJTranslator::Translate(UInterchangeBaseNodeContainer& BaseNod
 			FString NodeUid = UInterchangeShaderGraphNode::MakeNodeUid(MakeShaderGraphNodeName(MaterialName));
 
 			UInterchangeShaderGraphNode * ShaderGraphNode = NewObject<UInterchangeShaderGraphNode>(&BaseNodeContainer);
-			ShaderGraphNode->InitializeNode(NodeUid, MaterialName, EInterchangeNodeContainerType::TranslatedAsset);
-			BaseNodeContainer.AddNode(ShaderGraphNode);
+			BaseNodeContainer.SetupNode(ShaderGraphNode, NodeUid, MaterialName, EInterchangeNodeContainerType::TranslatedAsset);
 
 			bool bUnlit = false;
 			bool bSpecular = true;
@@ -1580,10 +1579,12 @@ bool UInterchangeOBJTranslator::Translate(UInterchangeBaseNodeContainer& BaseNod
 	return bSuccess;
 }
 
-
-TOptional<UE::Interchange::FMeshPayloadData> UInterchangeOBJTranslator::GetMeshPayloadData(const FInterchangeMeshPayLoadKey& PayLoadKey, const FTransform& MeshGlobalTransform) const
+TOptional<UE::Interchange::FMeshPayloadData> UInterchangeOBJTranslator::GetMeshPayloadData(const FInterchangeMeshPayLoadKey& PayLoadKey, const UE::Interchange::FAttributeStorage& PayloadAttributes) const
 {
 	using namespace UE::Interchange;
+
+	FTransform MeshGlobalTransform;
+	PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{ MeshPayload::Attributes::MeshGlobalTransform }, MeshGlobalTransform);
 
 	FMeshPayloadData Payload;
 	Payload.MeshDescription = ObjDataPtr->MakeMeshDescriptionForGroup(PayLoadKey.UniqueId, MeshGlobalTransform);
@@ -1597,7 +1598,6 @@ TOptional<UE::Interchange::FMeshPayloadData> UInterchangeOBJTranslator::GetMeshP
 	return Payload;
 }
 
-
 TOptional<UE::Interchange::FImportImage> UInterchangeOBJTranslator::GetTexturePayloadData(const FString& PayLoadKey, TOptional<FString>& AlternateTexturePath) const
 {
 	// @TODO: API design
@@ -1606,7 +1606,7 @@ TOptional<UE::Interchange::FImportImage> UInterchangeOBJTranslator::GetTexturePa
 	// Here, we have a texture source referenced by the .obj which is ideally handled by the existing texture translators.
 	// In this case, we can just implement the texture payload interface here and use a temporary texture translator instance
 	// to generate the payload, but what if the translator needed to do non-trivial work during the Translate() phase?
-	UE::Interchange::Private::FScopedTranslator ScopedTranslator(PayLoadKey, Results);
+	UE::Interchange::Private::FScopedTranslator ScopedTranslator(PayLoadKey, Results, AnalyticsHelper);
 	const IInterchangeTexturePayloadInterface* TextureTranslator = ScopedTranslator.GetPayLoadInterface<IInterchangeTexturePayloadInterface>();
 	if (!ensure(TextureTranslator))
 	{

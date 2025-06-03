@@ -28,20 +28,42 @@ struct FTaskCommandData
 	FString Description; // Optional string describing the task. Shows up in UBA trace files for each job.
 	uint32 DispatcherPID = 0;
 	TArray<FString> Dependencies;
+	TArray<FString> AdditionalOutputFolders; // Optional additional folder(s) which task may write artifacts to
 };
 
-struct FTask
+struct FDistributedBuildTask
 {
 	uint32 ID;
 	FTaskCommandData CommandData;
 	TPromise<FDistributedBuildTaskResult> Promise;
 
-	FTask(uint32 ID, const FTaskCommandData& CommandData, TPromise<FDistributedBuildTaskResult>&& Promise)
-        : ID(ID)
-        , CommandData(CommandData)
-        , Promise(MoveTemp(Promise))
-	{}
+	FDistributedBuildTask(uint32 ID, const FTaskCommandData& CommandData, TPromise<FDistributedBuildTaskResult>&& Promise)
+		: ID(ID)
+		, CommandData(CommandData)
+		, Promise(MoveTemp(Promise))
+	{
+	}
+
+	/** Sets the promised task result to being incomplete, i.e. FDistributedBuildTaskResult::bCompleted=false. */
+	void Cancel()
+	{
+		FDistributedBuildTaskResult Result;
+		Result.ReturnCode = 0;
+		Result.bCompleted = false;
+		Promise.SetValue(Result);
+	}
+
+	/** Sets the promised task result to being completed with the specified return code. */
+	void Finalize(int32 InReturnCode)
+	{
+		FDistributedBuildTaskResult Result;
+		Result.ReturnCode = InReturnCode;
+		Result.bCompleted = true;
+		Promise.SetValue(Result);
+	}
 };
+
+using FTask UE_DEPRECATED(5.6, "FTask from DistributedBUildControllerInterface.h has been renamed to FDistributedBuildTask in UE5.6") = FDistributedBuildTask;
 
 struct FTaskResponse
 {
@@ -53,8 +75,14 @@ class IDistributedBuildController : public IModuleInterface, public IModularFeat
 {
 public:
 	virtual bool SupportsDynamicReloading() override { return false; }
+
+	// Returns true if this distributed controller also supports local workers alongside remote workers. By default false.
+	virtual bool SupportsLocalWorkers() { return false; }
 	
 	virtual bool RequiresRelativePaths() { return false; }
+
+	// Sets the maxmium number of local workers. Ignored if this controller does not support local workers.
+	virtual void SetMaxLocalWorkers(int32 InMaxNumLocalWorkers) { /*dummy*/ }
 
 	virtual void InitializeController() = 0;
 	

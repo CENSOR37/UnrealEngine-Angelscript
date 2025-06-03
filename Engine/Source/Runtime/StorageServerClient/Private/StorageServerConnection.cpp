@@ -2,6 +2,7 @@
 
 #include "StorageServerConnection.h"
 
+#include "IO/IoChunkId.h"
 #include "IO/IoDispatcher.h"
 #include "IPAddress.h"
 #include "Misc/App.h"
@@ -11,6 +12,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/CompactBinary.h"
 #include "Serialization/CompactBinarySerialization.h"
+#include "Serialization/CompactBinaryWriter.h"
 #include "Memory/MemoryView.h"
 #include "Memory/SharedBuffer.h"
 #include "ProfilingDebugging/CountersTrace.h"
@@ -20,18 +22,88 @@
 #include "BuiltInHttpClient/BuiltInHttpClientFSocket.h"
 #include "BuiltInHttpClient/BuiltInHttpClientPlatformSocket.h"
 #include "HAL/PlatformMath.h"
+#include "HAL/RunnableThread.h"
+#include "HAL/Event.h"
+
+#include "Cache/CacheJournalSimple.h"
+#include "Cache/CacheJournalSectioned.h"
+#include "Cache/CacheStorageBlocking.h"
+#include "Cache/CacheStorageMmap.h"
+#include "Cache/CacheStrategyLinear.h"
 
 #if !UE_BUILD_SHIPPING
+
+#ifndef STORAGE_SERVER_PLATFORM_CACHE_SIZE_KB
+	#define STORAGE_SERVER_PLATFORM_CACHE_SIZE_KB 4 * 1024 * 1024 // 4 GB by default
+#endif
+
+#ifndef STORAGE_SERVER_PLATFORM_CACHE_ABANDON_SIZE_KB
+	#define STORAGE_SERVER_PLATFORM_CACHE_ABANDON_SIZE_KB 512 * 1024 // 512 MB by default
+#endif
 
 DEFINE_LOG_CATEGORY(LogStorageServerConnection);
 
 TRACE_DECLARE_INT_COUNTER(ZenHttpClientSerializedBytes, TEXT("ZenClient/SerializedBytes (compressed)"));
 TRACE_DECLARE_INT_COUNTER(ZenHttpClientThroughputBytes, TEXT("ZenClient/ThroughputBytes (decompressed)"));
 
+TRACE_DECLARE_FLOAT_COUNTER (ZenCacheRatio,     TEXT("ZenClient/Cache/HitRatio"));
+TRACE_DECLARE_INT_COUNTER   (ZenCacheHit,       TEXT("ZenClient/Cache/Hit"));
+TRACE_DECLARE_INT_COUNTER   (ZenCacheMiss,      TEXT("ZenClient/Cache/Miss"));
+TRACE_DECLARE_MEMORY_COUNTER(ZenCacheHitBytes,  TEXT("ZenClient/Cache/HitBytes"));
+TRACE_DECLARE_MEMORY_COUNTER(ZenCacheMissBytes, TEXT("ZenClient/Cache/MissBytes"));
+
+static void SetZenCacheRatio()
+{
+	const int64 HitCount = TRACE_COUNTER_GET(ZenCacheHit);
+	const int64 MissCount = TRACE_COUNTER_GET(ZenCacheMiss);
+	const float Ratio = (HitCount + MissCount > 0) ? ((float)HitCount / (HitCount + MissCount)) : 0.0f;
+	TRACE_COUNTER_SET(ZenCacheRatio, Ratio * 100.0f);
+}
+
+static void ZenCacheHit(const uint64 Bytes)
+{
+	TRACE_COUNTER_ADD(ZenCacheHit, 1);
+	TRACE_COUNTER_ADD(ZenCacheHitBytes, Bytes);
+	SetZenCacheRatio();
+}
+
+static void ZenCacheMiss(const uint64 Bytes)
+{
+	TRACE_COUNTER_ADD(ZenCacheMiss, 1);
+	TRACE_COUNTER_ADD(ZenCacheMissBytes, Bytes);
+	SetZenCacheRatio();
+}
+
+static FCbObject ProcessResponse(FIoBuffer IoBuffer, EStorageServerContentType ContentType)
+{
+	FCbObject ResponseObj;
+	if (ContentType == EStorageServerContentType::CbObject)
+	{
+		FMemoryReaderView Reader(IoBuffer.GetView());
+		ResponseObj = LoadCompactBinary(Reader).AsObject();
+	}
+	else if (ContentType == EStorageServerContentType::CompressedBinary)
+	{
+		FCompressedBuffer Compressed = FCompressedBuffer::FromCompressed(FSharedBuffer::MakeView(IoBuffer.GetData(), IoBuffer.GetSize()));
+		FIoBuffer Decompressed(Compressed.GetRawSize());
+		if (FCompressedBufferReader(Compressed).TryDecompressTo(Decompressed.GetMutableView(), 0))
+		{
+			FBufferReader DecompressedAr(Decompressed.GetData(), Decompressed.GetSize(), false);
+			ResponseObj = LoadCompactBinary(DecompressedAr).AsObject();
+		}
+	}
+
+	return ResponseObj;
+}
+
 bool FStorageServerConnection::Initialize(TArrayView<const FString> HostAddresses, const int32 Port, const FAnsiStringView& InBaseURI)
 {
 	BaseURI = InBaseURI;
 	TArray<FString> SortedHostAddresses = SortHostAddressesByLocalSubnet(HostAddresses, Port);
+	if (BaseURI.StartsWith("/ws/"))
+	{
+		bIsUsingZenWorkspace = true;
+	}
 
 	for (const FString& HostAddress : SortedHostAddresses)
 	{
@@ -39,6 +111,8 @@ bool FStorageServerConnection::Initialize(TArrayView<const FString> HostAddresse
 		CurrentHostAddr = HostAddress;
 		if (HandshakeRequest())
 		{
+			UE_LOG(LogStorageServerConnection, Display, TEXT("Zen store connection established to %s:%i."), *CurrentHostAddr, Port);
+			SetupCacheStrategy();
 			return true;
 		}
 	}
@@ -47,17 +121,121 @@ bool FStorageServerConnection::Initialize(TArrayView<const FString> HostAddresse
 	return false;
 }
 
+TIoStatusOr<FStorageServerConnection::Workspaces> FStorageServerConnection::GetWorkspaces()
+{
+	IStorageServerHttpClient::FResult ResultTuple = HttpClient->RequestSync(BaseURI, EStorageServerContentType::CbObject);
+	TIoStatusOr<FIoBuffer> RequestResult = ResultTuple.Get<0>();
+	if (RequestResult.IsOk())
+	{
+		FMemoryReaderView Reader(RequestResult.ValueOrDie().GetView());
+		FCbObject ResponseObj = LoadCompactBinary(Reader).AsObject();
+
+		Workspaces Result;
+		FCbArrayView WorkspacesArray = ResponseObj["workspaces"].AsArrayView();
+		for (FCbFieldView WorkspaceField : WorkspacesArray)
+		{
+			FCbObjectView WorkspaceObject = WorkspaceField.AsObjectView();
+
+			Workspaces::Workspace Workspace = {
+				.Id = *WriteToString<64>(WorkspaceObject["id"].AsObjectId()),
+				.Root = FString(WorkspaceObject["root_path"].AsString()),
+				.AllowShareCreationFromHttp = WorkspaceObject["allow_share_creation_from_http"].AsBool()
+			};
+
+			if (!Workspace.Id.IsEmpty())
+			{
+				FCbArrayView SharesArray = WorkspaceObject["shares"].AsArrayView();
+				for (FCbFieldView ShareField : SharesArray)
+				{
+					FCbObjectView ShareObject = ShareField.AsObjectView();
+
+					Workspaces::Share Share = {
+						.Id = *WriteToString<64>(ShareObject["id"].AsObjectId()),
+						.Path = FString(ShareObject["share_path"].AsString()),
+						.Alias = FString(ShareObject["alias"].AsString())
+					};
+
+					if (!Share.Id.IsEmpty())
+					{
+						Workspace.Shares.Add(Share);
+					}
+				}
+				Result.Workspaces.Add(Workspace);
+			}
+		}
+		return Result;
+	}
+	return RequestResult.Status();
+}
+
+static void PercentEncodeString(FAnsiStringBuilderBase& EncodedBuilder, const FString& String)
+{
+	for (FString::ElementType C : String)
+	{
+		switch (C)
+		{
+		case '!':
+		case '#':
+		case '$':
+		case '&':
+		case '\'':
+		case '(':
+		case ')':
+		case '*':
+		case '+':
+		case ',':
+		case '/':
+		case ':':
+		case ';':
+		case '=':
+		case '?':
+		case '@':
+		case '[':
+		case ']':
+			EncodedBuilder.Append("%02X", C);
+			break;
+		default:
+			EncodedBuilder.Appendf("%c", C);
+		}
+	}
+}
+
+TIoStatusOr<FString> FStorageServerConnection::CreateShare(const FString& WorkspaceId, const FString& SharePath, const FString& Alias)
+{
+	TAnsiStringBuilder<256> ResourceBuilder;
+	ResourceBuilder.Append(BaseURI);
+	ResourceBuilder.Append("/");
+	ResourceBuilder.Append(WorkspaceId);
+	ResourceBuilder.Append("/");
+	ResourceBuilder.Append("000000000000000000000000");
+	ResourceBuilder.Append("?share_path=");
+	PercentEncodeString(ResourceBuilder, SharePath);
+	if (!Alias.IsEmpty())
+	{
+		ResourceBuilder.Append("&alias=");
+		PercentEncodeString(ResourceBuilder, Alias);
+	}
+	IStorageServerHttpClient::FResult ResultTuple = HttpClient->RequestSync(*ResourceBuilder, EStorageServerContentType::Unknown, "PUT");
+	TIoStatusOr<FIoBuffer> Result = ResultTuple.Get<0>();
+	if (Result.IsOk())
+	{
+		FMemoryView TextView(Result.ValueOrDie().GetView());
+		return FString::ConstructFromPtrSize(reinterpret_cast<const ANSICHAR*>(TextView.GetData()), TextView.GetSize());
+	}
+	return Result.Status();
+}
+
 void FStorageServerConnection::PackageStoreRequest(TFunctionRef<void(FPackageStoreEntryResource&&)> Callback)
 {
 	TAnsiStringBuilder<256> ResourceBuilder;
 	ResourceBuilder.Append(BaseURI).Append("/entries?fieldfilter=packagestoreentry");
 
-	IStorageServerHttpClient::FResult ResultTuple = HttpClient->RequestSync(*ResourceBuilder, EStorageServerContentType::CbObject);
+	IStorageServerHttpClient::FResult ResultTuple = HttpClient->RequestSync(*ResourceBuilder, EStorageServerContentType::CompressedBinary);
 	TIoStatusOr<FIoBuffer> Result = ResultTuple.Get<0>();
 	if (Result.IsOk())
 	{
-		FMemoryReaderView Reader(Result.ValueOrDie().GetView());
-		FCbObject ResponseObj = LoadCompactBinary(Reader).AsObject();
+		EStorageServerContentType ContentType = ResultTuple.Get<1>();
+		FCbObject ResponseObj = ProcessResponse(Result.ValueOrDie(), ContentType);
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(StorageServerPackageStoreRequestParseEntries);
 			for (FCbField& OplogEntry : ResponseObj["entries"].AsArray())
@@ -79,14 +257,14 @@ void FStorageServerConnection::FileManifestRequest(TFunctionRef<void(FIoChunkId 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FStorageServerConnection::FileManifestRequest);
 
 	TAnsiStringBuilder<256> ResourceBuilder;
-	ResourceBuilder.Append(BaseURI).Append("/files?fieldnames=id,clientpath,rawsize");
+	ResourceBuilder.Append(BaseURI).Append("/files?refresh=true&fieldnames=id,clientpath,rawsize");
 
-	IStorageServerHttpClient::FResult ResultTuple = HttpClient->RequestSync(*ResourceBuilder, EStorageServerContentType::CbObject);
+	IStorageServerHttpClient::FResult ResultTuple = HttpClient->RequestSync(*ResourceBuilder, EStorageServerContentType::CompressedBinary);
 	TIoStatusOr<FIoBuffer> Result = ResultTuple.Get<0>();
 	if (Result.IsOk())
 	{
-		FMemoryReaderView Reader(Result.ValueOrDie().GetView());
-		FCbObject ResponseObj = LoadCompactBinary(Reader).AsObject();
+		EStorageServerContentType ContentType = ResultTuple.Get<1>();
+		FCbObject ResponseObj = ProcessResponse(Result.ValueOrDie(), ContentType);
 		for (FCbField& FileArrayEntry : ResponseObj["files"].AsArray())
 		{
 			FCbObject Entry = FileArrayEntry.AsObject();
@@ -108,9 +286,51 @@ void FStorageServerConnection::FileManifestRequest(TFunctionRef<void(FIoChunkId 
 	}
 }
 
+void FStorageServerConnection::ChunkInfosRequest(TFunctionRef<void(FIoChunkId Id, FIoHash RawHash, int64 RawSize)> Callback)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FStorageServerConnection::ChunkInfosRequest);
+
+	TAnsiStringBuilder<256> ResourceBuilder;
+	ResourceBuilder.Append(BaseURI).Append("/chunkinfos?fieldnames=id,rawhash,rawsize");
+
+	IStorageServerHttpClient::FResult ResultTuple = HttpClient->RequestSync(*ResourceBuilder, EStorageServerContentType::CbObject);
+	TIoStatusOr<FIoBuffer> Result = ResultTuple.Get<0>();
+	if (Result.IsOk())
+	{
+		FMemoryReaderView Reader(Result.ValueOrDie().GetView());
+		FCbObject ResponseObj = LoadCompactBinary(Reader).AsObject();
+		for (FCbField& FileArrayEntry : ResponseObj["chunkinfos"].AsArray())
+		{
+			FCbObject Entry = FileArrayEntry.AsObject();
+			FCbObjectId Id = Entry["id"].AsObjectId();
+			FIoHash RawHash = Entry["rawhash"].AsHash();
+			int64 ResponseRawSize = Entry["rawsize"].AsInt64(-1);
+
+			FIoChunkId ChunkId;
+			ChunkId.Set(Id.GetView());
+
+			Callback(ChunkId, RawHash, ResponseRawSize);
+		}
+	}
+	else
+	{
+		UE_LOG(LogStorageServerConnection, Fatal, TEXT("Failed to read file manifest from storage server. '%s'"), *Result.Status().ToString());
+	}
+}
+
 int64 FStorageServerConnection::ChunkSizeRequest(const FIoChunkId& ChunkId)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FStorageServerConnection::ChunkSizeRequest);
+
+	bool bCacheAvailable = FinalizeSetupCacheStrategy();
+
+	int64 ChunkSize = 0;
+	if (bCacheAvailable && CacheStrategy.IsValid() && CacheStrategy->TryGetChunkSize(ChunkId, ChunkSize))
+	{
+		return ChunkSize;
+	}
+
+	TRACE_CPUPROFILER_EVENT_SCOPE(FStorageServerConnection::ChunkSizeRequest::Http);
 
 	TAnsiStringBuilder<256> ResourceBuilder;
 	ResourceBuilder.Append(BaseURI);
@@ -126,7 +346,13 @@ int64 FStorageServerConnection::ChunkSizeRequest(const FIoChunkId& ChunkId)
 
 		FMemoryReaderView Reader(Result.ValueOrDie().GetView());
 		FCbObject ResponseObj = LoadCompactBinary(Reader).AsObject();
-		const int64 ChunkSize = ResponseObj["size"].AsInt64(0);
+		ChunkSize = ResponseObj["size"].AsInt64(0);
+
+		if (CacheStrategy.IsValid())
+		{
+			CacheStrategy->CacheChunkSize(ChunkId, ChunkSize);
+		}
+
 		return ChunkSize;
 	}
 	else if (Result.Status().GetErrorCode() != EIoErrorCode::NotFound)
@@ -145,24 +371,294 @@ TIoStatusOr<FIoBuffer> FStorageServerConnection::ReadChunkRequest(
 	const bool bHardwareTargetBuffer
 )
 {
+	// TODO move caching functionality to ReadChunkBatchRequest and remove ReadChunkRequest. 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FStorageServerConnection::ReadChunkRequest);
+
+	bool bCacheAvailable = FinalizeSetupCacheStrategy();
 
 	const double StartTime = FPlatformTime::Seconds();
 
-	TAnsiStringBuilder<256> ResourceBuilder;
-	BuildReadChunkRequestUrl(ResourceBuilder, ChunkId, Offset, Size);
+	IStorageServerHttpClient::FResult ResultTuple;
+	uint64 ResultModTag = 0;
 
-	IStorageServerHttpClient::FResult HttpResultTuple = HttpClient->RequestSync(*ResourceBuilder);
-	TIoStatusOr<FIoBuffer> ResultBuffer = ReadChunkRequestProcessHttpResult(HttpResultTuple, Offset, Size, OptDestination, bHardwareTargetBuffer);
+	bool bWasCached = false;
+	FIoBuffer CacheChunkBuffer;
+	EStorageServerContentType CacheContentType;
+	// TODO is there a way to pass destination directly?
+	if (bCacheAvailable && CacheStrategy.IsValid() && CacheStrategy->ReadChunk(ChunkId, Offset, Size, TOptional<FIoBuffer>(), CacheChunkBuffer, CacheContentType))
+	{
+		bWasCached = true;
+		ZenCacheHit(CacheChunkBuffer.GetSize());
+		ResultTuple = IStorageServerHttpClient::FResult(CacheChunkBuffer, CacheContentType);
+	}
+	else
+	{
+#if HAS_STORAGE_SERVER_RPC_GETCHUNKS_API
+		if (bIsUsingZenWorkspace)
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(FStorageServerConnection::ReadChunkRequest::Http);
+
+			TAnsiStringBuilder<256> ResourceBuilder;
+			BuildReadChunkRequestUrl(ResourceBuilder, ChunkId, Offset, Size);
+
+			ResultTuple = HttpClient->RequestSync(*ResourceBuilder);
+			ResultModTag = 0; // This endpoint doesn't support ModTag.
+		}
+		else
+		{
+			TArray<FChunkBatchRequestEntry> ChunkBatchRequests;
+			ChunkBatchRequests.Add(FChunkBatchRequestEntry::DataRequest(ChunkId, Offset, Size));
+
+			FIoStatus ResultStatus = ReadChunkBatchRequest(ChunkBatchRequests, [&](FIoChunkId Id, EStorageServerContentType MimeType, FIoBuffer Data, const TOptional<uint64>& ModTag)
+				{
+					ensure(ChunkId == Id);
+					Data.MakeOwned();
+					ResultTuple = IStorageServerHttpClient::FResult(Data, MimeType);
+					ResultModTag = ModTag.GetValue(); // ModTag must be present for cache invalidation to work
+				});
+
+			if (!ResultStatus.IsOk())
+			{
+				ResultTuple = IStorageServerHttpClient::FResult(ResultStatus, EStorageServerContentType::Unknown);
+			}
+		}
+#else
+		TRACE_CPUPROFILER_EVENT_SCOPE(FStorageServerConnection::ReadChunkRequest::Http);
+
+		TAnsiStringBuilder<256> ResourceBuilder;
+		BuildReadChunkRequestUrl(ResourceBuilder, ChunkId, Offset, Size);
+
+		ResultTuple = HttpClient->RequestSync(*ResourceBuilder);
+		ResultModTag = 0; // This endpoint doesn't support ModTag.
+#endif
+	}
+
+	TIoStatusOr<FIoBuffer> ResultBuffer = ReadChunkRequestProcessHttpResult(ResultTuple, Offset, Size, OptDestination, bHardwareTargetBuffer);
 
 	if (ResultBuffer.IsOk())
 	{
+		if (!bWasCached && CacheStrategy.IsValid())
+		{
+			ZenCacheMiss(ResultTuple.Key.ValueOrDie().GetSize());
+			CacheStrategy->CacheChunk(ChunkId, Offset, Size, ResultTuple.Key.ValueOrDie(), ResultTuple.Value, ResultModTag);
+		}
+
 		const double Duration = FPlatformTime::Seconds() - StartTime;
 		AddTimingInstance(Duration, ResultBuffer.ValueOrDie().GetSize());
 	}
 
 	return ResultBuffer;
 }
+
+struct FOptionalCbField
+{
+	static TOptional<FIoHash> AsHash(FCbFieldView FieldView)
+	{
+		return FieldView.IsHash() ? FieldView.AsHash() : TOptional<FIoHash>();
+	}
+
+	static TOptional<uint64> AsUInt64(FCbFieldView FieldView)
+	{
+		return FieldView.IsInteger() ? FieldView.AsUInt64() : TOptional<uint64>();
+	}
+};
+
+#if HAS_STORAGE_SERVER_RPC_GETCHUNKS_API
+FIoStatus FStorageServerConnection::ReadChunkBatchRequest(const TArray<FChunkBatchRequestEntry>& Chunks, TFunctionRef<void(FIoChunkId Id, EStorageServerContentType MimeType, FIoBuffer Data, const TOptional<uint64>& ModTag)> OnResponse, bool bSkipData)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FStorageServerConnection::ReadChunkBatchRequest);
+
+	if (Chunks.Num() == 0)
+	{
+		return FIoStatus::Ok;
+	}
+	else if (Chunks.Num() > 1)
+	{
+		// TODO Implement multiple requests to same chunkid in same batch.
+
+		TSet<FIoChunkId> RequestedChunkIds;
+		for (const FChunkBatchRequestEntry& Chunk: Chunks)
+		{
+			if (RequestedChunkIds.Contains(Chunk.ChunkId))
+			{
+				UE_LOG(LogStorageServerConnection, Fatal, TEXT("Multiple requests to the same chunkid are not supported (%s is already present)"), *LexToString(Chunk.ChunkId));
+				return FIoStatus::Unknown;
+			}
+
+			RequestedChunkIds.Add(Chunk.ChunkId);
+		}
+	}
+
+	const double StartTime = FPlatformTime::Seconds();
+
+	FCbWriter Writer;
+	Writer.BeginObject();
+	Writer << "method" << "getchunks";
+
+	Writer.BeginObject("Request");
+	if (bSkipData)
+	{
+		Writer << "SkipData" << bSkipData;
+	}
+	Writer.BeginArray("Chunks");
+
+	for (const FChunkBatchRequestEntry& Chunk : Chunks)
+	{
+		Writer.BeginObject();
+		if (!bSkipData)
+		{
+			Writer << "Offset" << Chunk.Offset;
+			Writer << "Size" << Chunk.Size;
+		}
+		Writer << "Oid" << Chunk.ChunkId;
+		if (Chunk.ModTag.IsSet())
+		{
+			Writer << "ModTag" << *Chunk.ModTag;
+		}
+		Writer.EndObject();
+	}
+
+	Writer.EndArray();
+	Writer.EndObject();
+	Writer.EndObject();
+
+	TAnsiStringBuilder<256> Uri;
+	Uri.Append(BaseURI).Append("/rpc");
+
+	FIoBuffer PostPayload(Writer.GetSaveSize());
+	Writer.Save(PostPayload.GetMutableView());
+
+	IStorageServerHttpClient::FResult HttpResult = HttpClient->RequestSync(
+		*Uri,
+		EStorageServerContentType::CompressedBinary,
+		"POST",
+		PostPayload,
+		EStorageServerContentType::CbObject
+	);
+
+	TIoStatusOr<FIoBuffer> Result = HttpResult.Get<0>();
+
+	if (!Result.IsOk())
+	{
+		return Result.Status();
+	}
+
+	const double Duration = FPlatformTime::Seconds() - StartTime;
+	AddTimingInstance(Duration, Result.ValueOrDie().GetSize());
+
+	// TODO Replace parsing code with FCbPackage.
+
+	struct ResponseHeader
+	{
+		uint32 Magic;
+		uint32 AttachmentCount;
+		uint32 Reserved[2];
+	} Header;
+
+	FMemoryReaderView View(Result.ValueOrDie().GetView());
+	View.Serialize(&Header, sizeof(Header));
+
+	struct AttachmentInfo
+	{
+		uint64 PayloadSize;
+		uint32 Flags;
+		FIoHash Hash;
+
+		enum
+		{
+			IsCompressed = (1u << 0),
+			IsObject = (1u << 1),
+		};
+	};
+
+	if (Header.Magic != 0xaa77aacc)
+	{
+		UE_LOG(LogStorageServerConnection, Fatal, TEXT("Read incorrect header magic from server response - expected %x, got %x"), 0xaa77aacc, Header.Magic);
+		return FIoStatus::Unknown;
+	}
+
+	TArray<AttachmentInfo> Info;
+	Info.AddUninitialized(Header.AttachmentCount + 1); // One extra for the CbPackage root object.
+
+	TMap<FIoHash, int32> AttachmentHashToIndex;
+
+	for (int32 i = 0; i < Info.Num(); ++i)
+	{
+		View.Serialize(&Info[i], sizeof(Info[i]));
+
+		AttachmentHashToIndex.Add(Info[i].Hash, i);
+	}
+
+	FCbObjectView Root(Result.ValueOrDie().GetData() + View.Tell());
+
+	TArray<uint64> InfoOffsets;
+	InfoOffsets.AddUninitialized(Header.AttachmentCount + 1);
+	for (int32 i = 0; i < Info.Num(); ++i)
+	{
+		InfoOffsets[i] = (i == 0) ? View.Tell() : InfoOffsets[i - 1] + Info[i - 1].PayloadSize;
+	}
+
+	FCbArrayView ResponseChunks = Root["Chunks"].AsArrayView();
+
+	uint64 ResponseCount = 0;
+	for (FCbFieldView Field : ResponseChunks)
+	{
+		const FCbObjectView Chunk = Field.AsObjectView();
+		const FCbObjectId Id = Chunk["Id"].AsObjectId();
+		const FIoHash RawHash = Chunk["RawHash"].AsHash();
+		const FIoHash FragmentHash = Chunk["FragmentHash"].AsHash();
+		const FIoHash Hash = Chunk["Hash"].AsHash();
+		const TOptional<uint64> ModTag = FOptionalCbField::AsUInt64(Chunk["ModTag"]);
+
+		FIoChunkId ChunkId;
+		ChunkId.Set(Id.GetView());
+
+		if (bSkipData)
+		{
+			OnResponse(ChunkId, EStorageServerContentType::Unknown, FIoBuffer(), ModTag);
+		}
+		else
+		{
+			if (!ensureMsgf(RawHash != FIoHash() || FragmentHash != FIoHash() || Hash != FIoHash(), TEXT("Failed to find hash in chunk info returned from server")))
+			{
+				continue;
+			}
+
+			const FIoHash& AttachmentHash = (Hash != FIoHash() ? Hash : (RawHash != FIoHash() ? RawHash : FragmentHash));
+
+			int32* InfoIndex = AttachmentHashToIndex.Find(AttachmentHash);
+			if (!ensureMsgf(InfoIndex, TEXT("Failed to find hash in attachments returned from server")))
+			{
+				continue;
+			}
+
+			const AttachmentInfo& Attachment = Info[*InfoIndex];
+			ensureAlways(Attachment.Hash == AttachmentHash);
+
+			EStorageServerContentType MimeType = EStorageServerContentType::CompressedBinary;
+			if (Attachment.Flags & AttachmentInfo::IsCompressed)
+			{
+				MimeType = EStorageServerContentType::CompressedBinary;
+			}
+			else if (Attachment.Flags & AttachmentInfo::IsObject)
+			{
+				MimeType = EStorageServerContentType::CbObject;
+			}
+			else
+			{
+				MimeType = EStorageServerContentType::Binary;
+			}
+
+			FIoBuffer Data(FIoBuffer::Wrap, Result.ValueOrDie().GetData() + InfoOffsets[*InfoIndex], Attachment.PayloadSize);
+			OnResponse(ChunkId, MimeType, Data, ModTag);
+		}
+
+		ResponseCount++;
+	}
+
+	return ResponseCount ? FIoStatus::Ok : EIoErrorCode::NotFound;
+}
+#endif
 
 void FStorageServerConnection::ReadChunkRequestAsync(
 	const FIoChunkId& ChunkId,
@@ -179,6 +675,8 @@ void FStorageServerConnection::ReadChunkRequestAsync(
 
 	TAnsiStringBuilder<256> ResourceBuilder;
 	BuildReadChunkRequestUrl(ResourceBuilder, ChunkId, Offset, Size);
+
+	// TODO use CacheStrategy
 
 	HttpClient->RequestAsync([this, Offset, Size, OptDestination, bHardwareTargetBuffer, OnResponse, StartTime](IStorageServerHttpClient::FResult HttpResultTuple)
 	{
@@ -240,16 +738,23 @@ TArray<FString> FStorageServerConnection::SortHostAddressesByLocalSubnet(TArrayV
 		localAddrStringSubnet = localAddrStringSubnet.LeftChop(localAddrStringSubnet.Len() - localLastDotPos);
 	}
 
-	TArray<FString> PlatformSocketAddress;
+	TArray<FString> PlatformSocketAddresses;
 	TArray<FString> IPV6Loopback;
 	TArray<FString> IPV4Loopback;
 	TArray<FString> RegularAddresses;
+	TArray<FString> HostnameAddresses;
 
 	for (const FString& HostAddress : HostAddresses)
 	{
 		if (IsPlatformSocketAddress(HostAddress))
 		{
-			PlatformSocketAddress.Push(HostAddress);
+			PlatformSocketAddresses.Push(HostAddress);
+			continue;
+		}
+
+		if (IsHostnameAddress(HostAddress))
+		{
+			HostnameAddresses.Push(HostAddress);
 			continue;
 		}
 
@@ -279,6 +784,19 @@ TArray<FString> FStorageServerConnection::SortHostAddressesByLocalSubnet(TArrayV
 				continue;
 			}
 		}
+#elif PLATFORM_IOS
+		if (Addr->GetProtocolType() == FNetworkProtocolTypes::IPv4)
+		{
+			// iOS and Mac have an APIPA address for the ethernet-over-usb connection 
+			// between the devices.  If we have an address that matches that pattern
+			// supplied by the Mac, we should prefer to use it above other reachable
+			// addresses.  Treating it as IPV4 loopback accomplishes that.
+			if (tempAddrStringSubnet.StartsWith("169.254."))
+			{
+				IPV4Loopback.Push(HostAddress);
+				continue;
+			}
+		}
 #endif
 
 		int32 LastDotPos = INDEX_NONE;
@@ -288,30 +806,20 @@ TArray<FString> FStorageServerConnection::SortHostAddressesByLocalSubnet(TArrayV
 		}
 
 		if (localAddrStringSubnet.Equals(tempAddrStringSubnet))
+		{
 			RegularAddresses.Insert(HostAddress, 0);
+		}
 		else
+		{
 			RegularAddresses.Push(HostAddress);
+		}
 	}
 
-	for (const FString& PlatformAddr : PlatformSocketAddress)
-	{
-		Result.Push(PlatformAddr);
-	}
-
-	for (const FString& Addrv6lb : IPV6Loopback)
-	{
-		Result.Push(Addrv6lb);
-	}
-
-	for (const FString& Addrv4lb : IPV4Loopback)
-	{
-		Result.Push(Addrv4lb);
-	}
-
-	for (const FString& RegularAddr : RegularAddresses)
-	{
-		Result.Push(RegularAddr);
-	}
+	Result.Append(PlatformSocketAddresses);
+	Result.Append(IPV6Loopback);
+	Result.Append(IPV4Loopback);
+	Result.Append(RegularAddresses);
+	Result.Append(HostnameAddresses);
 
 	return Result;
 }
@@ -319,6 +827,11 @@ TArray<FString> FStorageServerConnection::SortHostAddressesByLocalSubnet(TArrayV
 bool FStorageServerConnection::IsPlatformSocketAddress(const FString Address)
 {
 	return Address.StartsWith(TEXT("platform://"));
+}
+
+bool FStorageServerConnection::IsHostnameAddress(const FString Address)
+{
+	return Address.StartsWith(TEXT("hostname://"));
 }
 
 TUniquePtr<IStorageServerHttpClient> FStorageServerConnection::CreateHttpClient(const FString Address, const int32 Port)
@@ -347,17 +860,24 @@ TSharedPtr<FInternetAddr> FStorageServerConnection::StringToInternetAddr(const F
 {
 	TSharedPtr<FInternetAddr> Result = TSharedPtr<FInternetAddr>();
 
+	ISocketSubsystem& SocketSubsystem = *ISocketSubsystem::Get();
+
 	if (IsPlatformSocketAddress(HostAddr))
 	{
 		return Result;
 	}
 
-	ISocketSubsystem& SocketSubsystem = *ISocketSubsystem::Get();
-
 	// Numeric IPV6 addresses can be enclosed in brackets, and must have the brackets stripped before calling GetAddressFromString
 	FString ModifiedHostAddr;
 	const FString* EffectiveHostAddr = &HostAddr;
-	if (!HostAddr.IsEmpty() && HostAddr[0] == TEXT('[') && HostAddr[HostAddr.Len() - 1] == TEXT(']'))
+	bool bIsHostname = false;
+	if (IsHostnameAddress(HostAddr))
+	{
+		ModifiedHostAddr = FStringView(HostAddr).RightChop(11); // cut off "hostname://"
+		EffectiveHostAddr = &ModifiedHostAddr;
+		bIsHostname = true;
+	}
+	else if (!HostAddr.IsEmpty() && HostAddr[0] == TEXT('[') && HostAddr[HostAddr.Len() - 1] == TEXT(']'))
 	{
 #if PLATFORM_HAS_BSD_SOCKETS && !PLATFORM_HAS_BSD_IPV6_SOCKETS
 		// If the platform doesn't have IPV6 BSD Sockets, then handle an attempt at conversion of loopback addresses, and skip and warn about other addresses
@@ -377,7 +897,10 @@ TSharedPtr<FInternetAddr> FStorageServerConnection::StringToInternetAddr(const F
 		EffectiveHostAddr = &ModifiedHostAddr;
 	}
 
-	Result = SocketSubsystem.GetAddressFromString(*EffectiveHostAddr);
+	if (!bIsHostname)
+	{
+		Result = SocketSubsystem.GetAddressFromString(*EffectiveHostAddr);
+	}
 	if (!Result.IsValid() || !Result->IsValid())
 	{
 		FAddressInfoResult GAIRequest = SocketSubsystem.GetAddressInfo(**EffectiveHostAddr, nullptr, EAddressInfoFlags::Default, NAME_None);
@@ -397,17 +920,15 @@ TSharedPtr<FInternetAddr> FStorageServerConnection::StringToInternetAddr(const F
 
 bool FStorageServerConnection::HandshakeRequest()
 {
-	TAnsiStringBuilder<256> ResourceBuilder;
-	ResourceBuilder.Append(BaseURI);
-
 	// Handshakes are done with a limited connection timeout so that we can find out if the destination is unreachable in a timely manner.
 	const float ConnectionTimeoutSeconds = 5.0f;
 
 	IStorageServerHttpClient::FResult ResultTuple = HttpClient->RequestSync(
-		*ResourceBuilder,
+		BaseURI,
 		EStorageServerContentType::Unknown,
 		"GET",
 		TOptional<FIoBuffer>(),
+		EStorageServerContentType::Unknown,
 		TOptional<FIoBuffer>(),
 		ConnectionTimeoutSeconds,
 		false
@@ -425,6 +946,202 @@ bool FStorageServerConnection::HandshakeRequest()
 	}
 
 	return false;
+}
+
+void FStorageServerConnection::GetDefaultCacheConfiguration(FCacheConfiguration& OutConfiguration)
+{
+	const TCHAR* CmdLine = FCommandLine::Get();
+
+	const bool bPlatformSupportsCaching = PLATFORM_SUPPORTS_STORAGE_SERVER_CACHE;
+	const bool bPlatformEnablesCachingByDefault = PLATFORM_ENABLES_STORAGE_SERVER_CACHE_BY_DEFAULT;
+
+	OutConfiguration.bEnable = bPlatformSupportsCaching && bPlatformEnablesCachingByDefault;
+
+	// always check it first to ensure we disable cache if cmd arg is provided
+	if ((FCString::Strstr(CmdLine, TEXT("-ZenDisableCache")) != nullptr) || UE::IsUsingZenPakFileStreaming())
+	{
+		OutConfiguration.bEnable = false;
+	}
+	else if (bPlatformSupportsCaching && (FCString::Strstr(CmdLine, TEXT("-ZenEnableCache")) != nullptr))
+	{
+		OutConfiguration.bEnable = true;
+	}
+
+	if (!OutConfiguration.bEnable)
+	{
+		return;
+	}
+
+	OutConfiguration.bForceInvalidate = FCString::Strstr(CmdLine, TEXT("-ZenInvalidateCache")) != nullptr;
+	if (!FParse::Value(CmdLine, TEXT("-ZenCacheSizeKB="), OutConfiguration.CacheSizeKB))
+	{
+		OutConfiguration.CacheSizeKB = STORAGE_SERVER_PLATFORM_CACHE_SIZE_KB;
+	}
+	if (!FParse::Value(CmdLine, TEXT("-ZenCacheAbandonSizeKB="), OutConfiguration.AbandonSizeKB))
+	{
+		OutConfiguration.AbandonSizeKB = STORAGE_SERVER_PLATFORM_CACHE_ABANDON_SIZE_KB;
+	}
+	OutConfiguration.FlushInterval = 10.0f;
+	OutConfiguration.FlushEveryNEntries = 0;
+
+	// use sectioned journal by default
+	OutConfiguration.bUseSectionedJournal = FCString::Strstr(CmdLine, TEXT("-ZenUseSimpleJournal")) == nullptr;
+
+	// use mmapp'ed storage if available and not explicitely disabled 
+	OutConfiguration.bUseMemoryMappedStorage = FPlatformProperties::SupportsMemoryMappedFiles() && (FCString::Strstr(CmdLine, TEXT("-ZenNoMmappedStorage")) == nullptr);
+}
+
+#if !PLATFORM_HAS_CUSTOM_STORAGE_SERVER_CACHE_STRATEGY
+
+void FStorageServerConnection::SetupCacheStrategy()
+{
+	FCacheConfiguration Configuration = {};
+	GetDefaultCacheConfiguration(Configuration);
+	
+	if (!Configuration.bEnable)
+	{
+		CacheStrategy.Reset();
+		return;
+	}
+
+	FString DevStoragePath;
+#if defined(STORAGE_SERVER_PLATFORM_CACHE_ROOT_DIR)
+	DevStoragePath = STORAGE_SERVER_PLATFORM_CACHE_ROOT_DIR;
+#elif PLATFORM_ANDROID
+	DevStoragePath = FPlatformMisc::GamePersistentDownloadDir();
+#elif PLATFORM_IOS
+	DevStoragePath = FPlatformMisc::GetDiscardableCacheDir();
+#endif
+
+	const uint64 Size = ((uint64)Configuration.CacheSizeKB) * 1024;
+	const float FlushInterval = Configuration.FlushInterval;
+	const uint64 FlushEveryNEntries = Configuration.FlushEveryNEntries;
+	const uint64 AbandonSize = ((uint64)Configuration.AbandonSizeKB) * 1024;
+	const bool bShouldInvalidate = Configuration.bForceInvalidate;
+
+	TUniquePtr<StorageServer::ICacheJournal> Journal;
+	if (Configuration.bUseSectionedJournal)
+	{
+		Journal = MakeUnique<StorageServer::FCacheJournalSectioned>(*(DevStoragePath / TEXT("ZenCacheJournalSectioned.db")));
+	}
+	else
+	{
+		Journal = MakeUnique<StorageServer::FCacheJournalSimple>(*(DevStoragePath / TEXT("ZenCache.db")), FlushEveryNEntries);
+	}
+
+	TUniquePtr<StorageServer::ICacheStorage> Storage;
+
+	if (Configuration.bUseMemoryMappedStorage)
+	{
+		Storage = MakeUnique<StorageServer::FCacheStorageMmap>(*(DevStoragePath / TEXT("ZenCache.storage")), Size);
+	}
+	else
+	{
+		Storage = MakeUnique<StorageServer::FCacheStorageBlocking>(*(DevStoragePath / TEXT("ZenCache.storage")), Size);
+	}
+
+	CacheStrategy = MakeUnique<StorageServer::FCacheStrategyLinear>(MoveTemp(Journal), MoveTemp(Storage), AbandonSize, FlushInterval, bShouldInvalidate);
+
+	AsyncQueryLatestServerChunkInfo = MakeShared<FAsyncQueryLatestServerChunkInfo>(*this);
+}
+#endif // !PLATFORM_HAS_CUSTOM_STORAGE_SERVER_CACHE_STRATEGY
+
+bool FStorageServerConnection::FinalizeSetupCacheStrategy()
+{
+	if (!CacheStrategy.IsValid())
+	{
+		return false;
+	}
+
+	// we can read from the cache if the asyncronous initialization has completed
+	if (!AsyncQueryLatestServerChunkInfo.IsValid())
+	{
+		return true;
+	}
+
+	// don't try to read from the cache until we've got the latest chunk hashes from the server 
+	// this will cause files to be read from the server instead of the cache but all early files are
+	// fairly small and it is the only way to guarantee they are up to date
+	if (!AsyncQueryLatestServerChunkInfo->IsFinished())
+	{
+		return false;
+	}
+
+	// the server chunk info will have been updated by the async init thread.
+	// if there is a platform-specific implementation of SetupCacheStrategy that defers cache creation, the expectation is that it will be handled there
+	AsyncQueryLatestServerChunkInfo.Reset();
+	return true;
+}
+
+FStorageServerConnection::FAsyncQueryLatestServerChunkInfo::FAsyncQueryLatestServerChunkInfo(FStorageServerConnection& InOwner)
+	: Owner(InOwner)
+	, IsCompleted(FPlatformProcess::GetSynchEventFromPool(true))
+{
+	if (FRunnableThread::Create( this, TEXT("StorageServerCacheEntriesInit"), 0, EThreadPriority::TPri_Normal) == nullptr)
+	{
+		IsCompleted->Trigger();
+	}
+}
+
+FStorageServerConnection::FAsyncQueryLatestServerChunkInfo::~FAsyncQueryLatestServerChunkInfo()
+{
+	IsCompleted->Wait();
+	FPlatformProcess::ReturnSynchEventToPool(IsCompleted);
+}
+
+bool FStorageServerConnection::FAsyncQueryLatestServerChunkInfo::IsFinished() const
+{
+	return IsCompleted->Wait(0);
+}
+
+void FStorageServerConnection::FAsyncQueryLatestServerChunkInfo::Wait()
+{
+	IsCompleted->Wait();
+}
+
+uint32 FStorageServerConnection::FAsyncQueryLatestServerChunkInfo::Run()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(StorageServerRefreshCacheEntries);
+
+#if HAS_STORAGE_SERVER_RPC_GETCHUNKS_API
+	TArray<FChunkBatchRequestEntry> ChunkBatchRequests;
+	Owner.CacheStrategy->IterateChunkIds([&](const FIoChunkId& ChunkId, const StorageServer::FCacheChunkInfo& ChunkInfo)
+	{
+		// Force a default ModTag value so we invalidate the chunk if we don't have modtag for some reason
+		const uint64 ModTag = ChunkInfo.ModTag.Get(0);
+
+		ChunkBatchRequests.Emplace(FChunkBatchRequestEntry::VerifyModTagRequest(ChunkId, ModTag));
+	});
+
+	TSet<FIoChunkId> ValidChunkIds;
+	ValidChunkIds.Reserve(ChunkBatchRequests.Num());
+	Owner.ReadChunkBatchRequest(ChunkBatchRequests, [&](FIoChunkId Id, EStorageServerContentType MimeType, FIoBuffer Data, const TOptional<uint64>& ModTag)
+	{
+		if (ModTag.IsSet())
+		{
+			// Chunks rpc endpoint indicate invalid chunks by presence of ModTag in result. 
+			TRACE_CPUPROFILER_EVENT_SCOPE(StorageServerRefreshCacheEntries::Invalidate);
+			Owner.CacheStrategy->Invalidate(Id);
+		}
+		else
+		{
+			ValidChunkIds.Add(Id);
+		}
+	}, true);
+
+	for (const FChunkBatchRequestEntry& Request: ChunkBatchRequests)
+	{
+		if (!ValidChunkIds.Contains(Request.ChunkId))
+		{
+			// Absence of chunkid in response means chunk is not present on the server 
+			TRACE_CPUPROFILER_EVENT_SCOPE(StorageServerRefreshCacheEntries::Invalidate);
+			Owner.CacheStrategy->Invalidate(Request.ChunkId);
+		}
+	}
+#endif
+
+	IsCompleted->Trigger();
+	return 0;
 }
 
 void FStorageServerConnection::BuildReadChunkRequestUrl(FAnsiStringBuilderBase& Builder, const FIoChunkId& ChunkId, const uint64 Offset, const uint64 Size)
@@ -467,7 +1184,7 @@ TIoStatusOr<FIoBuffer> FStorageServerConnection::ReadChunkRequestProcessHttpResu
 	EStorageServerContentType MimeType = ResultTuple.Get<1>();
 	if (!Result.IsOk())
 	{
-		UE_LOG(LogStorageServerConnection, Fatal, TEXT("Failed read chunk from storage server. '%s'  Offset:%ull  Size:%ull"), *Result.Status().ToString(), Offset, Size);
+		UE_LOG(LogStorageServerConnection, Warning, TEXT("Failed read chunk from storage server. '%s'  Offset:%" UINT64_FMT "  Size:%" UINT64_FMT), *Result.Status().ToString(), Offset, Size);
 		return Result.Status();
 	}
 
@@ -489,6 +1206,7 @@ TIoStatusOr<FIoBuffer> FStorageServerConnection::ReadChunkRequestProcessHttpResu
 		}
 		else
 		{
+			Buffer.MakeOwned();
 			return Buffer;
 		}
 	}

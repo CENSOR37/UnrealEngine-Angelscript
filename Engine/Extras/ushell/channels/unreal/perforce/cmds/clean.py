@@ -8,6 +8,56 @@ import subprocess as sp
 from pathlib import Path
 
 #-------------------------------------------------------------------------------
+def _running_exes_powershell():
+    ps_cmd = (
+        "powershell.exe",
+        "-NoProfile",
+        "-NoLogo",
+        "-Command",
+        r'(Get-CimInstance -ClassName Win32_Process).ExecutablePath',
+    )
+    startupinfo = sp.STARTUPINFO()
+    startupinfo.dwFlags = sp.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = sp.SW_HIDE
+    proc = sp.Popen(
+        ps_cmd,
+        stdout=sp.PIPE, stderr=sp.DEVNULL, stdin=sp.DEVNULL,
+        startupinfo=startupinfo, creationflags=sp.CREATE_NEW_CONSOLE
+    )
+    with proc:
+        yield from (x.strip().decode() for x in proc.stdout)
+        proc.stdout.close()
+
+#-------------------------------------------------------------------------------
+def _running_exes_wmic():
+    proc = sp.Popen(
+        ("wmic.exe", "process", "get", "executablepath"),
+        stdout=sp.PIPE, stderr=sp.DEVNULL, stdin=sp.DEVNULL
+    )
+    with proc:
+        for line in proc.stdout:
+            line = line.strip().decode()
+            if line:
+                yield line
+        proc.stdout.close()
+
+#-------------------------------------------------------------------------------
+def _read_running_exes():
+    try:
+        gen = _running_exes_powershell()
+    except:
+        gen = _running_exes_wmic()
+    yield from gen
+
+#-------------------------------------------------------------------------------
+def _detect_locked_files(root_dir):
+    for line in _read_running_exes():
+        if line and Path(line).parent.is_relative_to(root_dir):
+            return Path(line)
+
+
+
+#-------------------------------------------------------------------------------
 class _Collector(object):
     def __init__(self):
         self._dirs = []
@@ -79,11 +129,9 @@ class _Cleaner(object):
 
         if os.name == "nt":
             sp.Popen(
-                ("cmd.exe", "/c", "rd", "/q/s", str(self._rubbish_dir)),
+                ("cmd.exe", "/d/c", "rd", "/q/s", str(self._rubbish_dir)),
                 stdout=sp.DEVNULL,
-                stderr=sp.DEVNULL
-                )
-            pass
+                stderr=sp.DEVNULL)
         else:
             if self._rubbish_dir.is_dir() and self._rubbish_dir != "/": # paranoia!
                 sp.Popen(
@@ -104,7 +152,8 @@ class _Cleaner(object):
         print(f"Moving directories to {self._rubbish_dir.name} and removing unversioned files")
 
     def remove_dir(self, path):
-        dest_name = "%08x_%016x_%s_%s" % (os.getpid(), id(path), path.parent.name, path.name)
+        path = path.absolute()
+        dest_name = "%08x_%016x_%s_%s" % (os.getpid(), hash(path), path.parent.name, path.name)
         try:
             path.rename(str(self._rubbish_dir / dest_name))
             self._dir_count += 1
@@ -152,29 +201,14 @@ class Clean(flow.cmd.Cmd):
 
     def _append_saved(self, collector, saved_dir):
         if self.args.allsaved:
-            collector.add_dir(saved_dir)
+            for item in saved_dir.glob("*"):
+                if item.is_dir():
+                    collector.add_dir(item)
             return
 
         for sub_dir in (x for x in saved_dir.glob("*") if x.is_dir()):
             if sub_dir.name.lower() not in self._saved_keeps:
                 collector.add_dir(sub_dir)
-
-    def _detect_locked_files(self, root_dir):
-        proc = sp.Popen(
-            ("wmic.exe", "process", "get", "executablepath"),
-            stdout=sp.PIPE, stderr=sp.DEVNULL
-        )
-
-        ret = False
-        for line in proc.stdout.readlines():
-            line = line.strip().decode()
-            if line and Path(line).parent.is_relative_to(root_dir):
-                ret = line
-                break
-
-        proc.stdout.close()
-        proc.wait()
-        return ret
 
     def main(self):
         self._saved_keeps = {x.strip().lower() for x in self.args.savedkeeps.split(",")}
@@ -185,9 +219,18 @@ class Clean(flow.cmd.Cmd):
 
         if os.name == "nt":
             self.print_info("Checking running processes")
-            if running_exe := self._detect_locked_files(branch.get_dir()):
+            for _ in range(2):
+                running_exe = _detect_locked_files(branch.get_dir())
+                if not running_exe:
+                    break
+
+                if running_exe.name == "dotnet.exe":
+                    print("'dotnet.exe' is playing gooseberry")
+                    print("...lets terminate them")
+                    sp.run(("taskkill", "/f", "/im", str(running_exe.name)))
+                    continue
+
                 raise RuntimeError(f"Not cleaning because '{running_exe}' is running")
-                return False
 
         self.print_info("Finding directories and files to clean")
         root_dirs = [

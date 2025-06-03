@@ -1,11 +1,10 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
-using System.Windows.Forms;
 
 namespace UnrealGameSync
 {
-	public partial class PasswordWindow : Form
+	public partial class PasswordWindow : ThemedForm
 	{
 		public string Password { get; private set; }
 

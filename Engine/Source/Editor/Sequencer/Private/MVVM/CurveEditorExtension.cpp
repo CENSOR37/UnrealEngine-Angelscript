@@ -10,6 +10,7 @@
 #include "IStructureDetailsView.h"
 #include "MVVM/ViewModels/SequencerEditorViewModel.h"
 #include "CurveEditorAxis.h"
+#include "ICurveEditorExtension.h"
 #include "SCurveEditorView.h"
 #include "SCurveEditorPanel.h"
 #include "SCurveEditorToolProperties.h"
@@ -18,6 +19,8 @@
 #include "STemporarilyFocusedSpinBox.h"
 #include "Sequencer.h"
 #include "SequencerCommands.h"
+#include "Menus/SequencerToolbarUtils.h"
+#include "Modification/Utils/ScopedSelectionTransaction.h"
 #include "Toolkits/IToolkitHost.h"
 #include "Tree/SCurveEditorTree.h"
 #include "Tree/SCurveEditorTreeFilterStatusBar.h"
@@ -224,16 +227,37 @@ struct FSequencerCurveEditorBounds : ICurveEditorBounds
 	TWeakPtr<FSequencer> WeakSequencer;
 };
 
-const FName FCurveEditorExtension::CurveEditorTabName = FName(TEXT("SequencerGraphEditor"));
-
-TSharedRef<IPropertyTypeCustomization> CreateFrameNumberCustomization(TWeakPtr<ISequencer> WeakSequencer)
+class FSequencerCurveEditorToolbarExtender : public ICurveEditorExtension
 {
-	TSharedPtr<ISequencer> SequencerPtr = WeakSequencer.Pin();
-	return MakeShared<FFrameNumberDetailsCustomization>(SequencerPtr->GetNumericTypeInterface());
-}
+	TWeakPtr<FSequencer> WeakSequencer;
+public:
+
+	explicit FSequencerCurveEditorToolbarExtender(TWeakPtr<FSequencer> InWeakSequencer) : WeakSequencer(MoveTemp(InWeakSequencer)) {}
+	
+	virtual void BindCommands(TSharedRef<FUICommandList> CommandBindings) override {}
+	virtual TSharedPtr<FExtender> MakeToolbarExtender(const TSharedRef<FUICommandList>& InCommandList) override
+	{
+		TSharedRef<FExtender> Extender = MakeShared<FExtender>();
+		Extender->AddToolBarExtension("Adjustment", EExtensionHook::After, InCommandList,
+			FToolBarExtensionDelegate::CreateLambda([this](FToolBarBuilder& ToolbarBuilder)
+			{
+				TSharedPtr<FSequencer> SequenerPin = WeakSequencer.Pin();
+				
+				ToolbarBuilder.BeginSection("Keying");
+				ToolbarBuilder.PushCommandList(SequenerPin->GetCommandBindings().ToSharedRef());
+				AppendSequencerToolbarEntries(SequenerPin, ToolbarBuilder);
+				ToolbarBuilder.PopCommandList();
+				ToolbarBuilder.EndSection();
+			}));
+		return Extender;
+	}
+};
+
+const FName FCurveEditorExtension::CurveEditorTabName = FName(TEXT("SequencerGraphEditor"));
 
 FCurveEditorExtension::FCurveEditorExtension()
 {
+	
 }
 
 void FCurveEditorExtension::OnCreated(TSharedRef<FViewModel> InWeakOwner)
@@ -265,10 +289,15 @@ void FCurveEditorExtension::CreateCurveEditor(const FTimeSliderArgs& TimeSliderA
 
 	// Create the curve editor;
 	{
-		FCurveEditorInitParams CurveEditorInitParams;
-
 		USequencerSettings* SequencerSettings = Sequencer->GetSequencerSettings();
-
+		
+		FCurveEditorInitParams CurveEditorInitParams;
+		CurveEditorInitParams.AdditionalEditorExtensions = { MakeShared<FSequencerCurveEditorToolbarExtender>(Sequencer.ToWeakPtr()) };
+		CurveEditorInitParams.ZoomScalingAttr.BindLambda([SequencerSettings]
+		{
+			return &SequencerSettings->GetCurveEditorZoomScaling();
+		});
+		
 		CurveEditorModel = MakeShared<FSequencerCurveEditor>(Sequencer, TimeSliderArgs.NumericTypeInterface);
 		CurveEditorModel->SetBounds(MakeUnique<FSequencerCurveEditorBounds>(Sequencer.ToSharedRef()));
 		CurveEditorModel->InitCurveEditor(CurveEditorInitParams);
@@ -292,7 +321,7 @@ void FCurveEditorExtension::CreateCurveEditor(const FTimeSliderArgs& TimeSliderA
 	TSharedRef<ITimeSliderController> CurveEditorTimeSliderController = MakeShared<FSequencerCurveEditorTimeSliderController>(
 			TimeSliderArgs, Sequencer, CurveEditorModel.ToSharedRef());
 	
-	PlayTimeDisplay = StaticCastSharedRef<STemporarilyFocusedSpinBox<double>>(Sequencer->MakePlayTimeDisplay(TimeSliderArgs.NumericTypeInterface.ToSharedRef()));
+	PlayTimeDisplay = StaticCastSharedRef<STemporarilyFocusedSpinBox<double>>(Sequencer->MakePlayTimeDisplay());
 
 	CurveEditorTreeView = SNew(SCurveEditorTree, CurveEditorModel);
 	CurveEditorPanel = SNew(SCurveEditorPanel, CurveEditorModel.ToSharedRef())
@@ -417,10 +446,10 @@ void FCurveEditorExtension::CreateCurveEditor(const FTimeSliderArgs& TimeSliderA
 	TWeakPtr<ISequencer> WeakSequencer(Sequencer);
 	CurveEditorPanel->GetKeyDetailsView()->GetPropertyRowGenerator()->RegisterInstancedCustomPropertyTypeLayout(
 			"FrameNumber", 
-			FOnGetPropertyTypeCustomizationInstance::CreateStatic(CreateFrameNumberCustomization, WeakSequencer));
+			FOnGetPropertyTypeCustomizationInstance::CreateSP(Sequencer.ToSharedRef(), &FSequencer::MakeFrameNumberDetailsCustomization));
 	CurveEditorPanel->GetToolPropertiesPanel()->GetStructureDetailsView()->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout(
 		"FrameNumber",
-		FOnGetPropertyTypeCustomizationInstance::CreateStatic(CreateFrameNumberCustomization, WeakSequencer));
+		FOnGetPropertyTypeCustomizationInstance::CreateSP(Sequencer.ToSharedRef(), &FSequencer::MakeFrameNumberDetailsCustomization));
 
 	// And jump to the Curve Editor tree search if you have the Curve Editor focused
 	CurveEditorModel->GetCommands()->MapAction(
@@ -468,7 +497,7 @@ void FCurveEditorExtension::FilterClassChanged()
 			TWeakPtr<ISequencer> WeakSequencer(Sequencer);
 			FilterPanel->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout(
 				"FrameNumber",
-				FOnGetPropertyTypeCustomizationInstance::CreateStatic(CreateFrameNumberCustomization, WeakSequencer));
+				FOnGetPropertyTypeCustomizationInstance::CreateSP(Sequencer.ToSharedRef(), &FSequencer::MakeFrameNumberDetailsCustomization));
 		}
 	}
 }
@@ -595,7 +624,12 @@ void FCurveEditorExtension::RequestSyncSelection()
 	// right around the time when we want to unload everything (such as when loading a new map in the
 	// editor). We don't want to extend the lifetime of our stuff in that case.
 	TWeakPtr<FSequencerEditorViewModel> WeakRootViewModel(WeakOwnerModel);
-	GEditor->GetTimerManager()->SetTimerForNextTick([WeakRootViewModel]()
+
+	// Key selection supports undo. If RequestSyncSelection is called as part of an ongoing transaction, record the key selection change for undo.
+	const bool bShouldRecord = GUndo != nullptr;
+	TSharedPtr<CurveEditor::FScopedSelectionTransaction> SelectionChange = MakeShared<CurveEditor::FScopedSelectionTransaction>(CurveEditorModel, bShouldRecord);
+	
+	GEditor->GetTimerManager()->SetTimerForNextTick([WeakRootViewModel, SelectionChange = MoveTemp(SelectionChange)]() mutable
 	{
 		bSyncSelectionRequested = false;
 	
@@ -615,6 +649,8 @@ void FCurveEditorExtension::RequestSyncSelection()
 		{
 			This->SyncSelection();
 		}
+
+		SelectionChange.Reset();
 	});
 }
 

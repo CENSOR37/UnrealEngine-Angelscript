@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "ToolContextInterfaces.h"
 #include "UnrealWidgetFwd.h"
+#include "EulerTransform.h"
 #include "TransformGizmoInterfaces.generated.h"
 
 class UMaterial;
@@ -27,6 +28,38 @@ enum class EGizmoTransformScaleType : uint8
 {
 	Default,
 	PercentageBased
+};
+
+enum class EViewportContext : uint8
+{
+	Hovered,
+	Focused
+};
+
+/**
+ * FRotationContext is a datastore for rotation data sent to the gizmo
+ */
+
+USTRUCT()
+struct FRotationContext
+{
+	GENERATED_BODY()
+
+	/** Enable explicit rotation axis */
+	UPROPERTY()
+	bool bUseExplicitRotator = false;
+
+	/** Order in which this rotation is expressed */
+	UPROPERTY()
+	EEulerRotationOrder RotationOrder = EEulerRotationOrder::XYZ;
+
+	/** Rotation values */
+	UPROPERTY()
+	FRotator Rotation = FRotator::ZeroRotator;
+
+	/** Parent offset transform */
+	UPROPERTY()
+	FTransform Offset = FTransform::Identity;
 };
 
 UINTERFACE()
@@ -65,17 +98,22 @@ public:
 	/* 
 	 * Returns whether the gizmo should be visible. 
 	 */
-	virtual bool GetVisible() const PURE_VIRTUAL(ITransformGizmoSource::GetVisible, return false;);
+	virtual bool GetVisible(const EViewportContext InViewportContext = EViewportContext::Focused) const PURE_VIRTUAL(ITransformGizmoSource::GetVisible, return false;);
 
 	/* 
 	 * Returns whether the gizmo can interact.
 	 */
-	virtual bool CanInteract() const PURE_VIRTUAL(ITransformGizmoSource::CanInteract, return false;);
+	virtual bool CanInteract(const EViewportContext InViewportContext = EViewportContext::Focused) const PURE_VIRTUAL(ITransformGizmoSource::CanInteract, return false;);
 
 	/*
 	 * Get current scale type
 	 */
 	virtual EGizmoTransformScaleType GetScaleType() const PURE_VIRTUAL(ITransformGizmoSource::GetScaleType, return EGizmoTransformScaleType::Default;);
+
+	/*
+	 * Get rotation context
+	 */
+	virtual const FRotationContext& GetRotationContext() const PURE_VIRTUAL(ITransformGizmoSource::GetRotationContext, static const FRotationContext Context; return Context;);
 };
 
 /**

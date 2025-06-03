@@ -30,12 +30,14 @@ namespace uba
 	{
 		NetworkServerCreateInfo(LogWriter& w = g_consoleLogWriter) : logWriter(w) {}
 
-		void Apply(Config& config);
+		void Apply(Config& config, const tchar* tableName = TC("NetworkServer"));
 
 		LogWriter& logWriter;
 		u32 workerCount = 0; // Zero means it will use the number of logical cores as worker count
 		u32 sendSize = SendDefaultSize;
-		u32 receiveTimeoutSeconds = 0;
+		u32 receiveTimeoutSeconds = DefaultNetworkReceiveTimeoutSeconds;
+		bool logConnections = true;
+		bool useKeepAlive = false;
 	};
 
 	struct MessageInfo
@@ -56,13 +58,15 @@ namespace uba
 		void DisconnectClients();	// Disconnect all active connections
 
 		bool RegisterCryptoKey(const u8* cryptoKey128, u64 expirationTime = ~u64(0));
+		void SetClientsConfig(const Config& config);
 
 		bool AddClient(NetworkBackend& backend, const tchar* ip, u16 port = DefaultPort, const u8* cryptoKey128 = nullptr); // Adds a client that server will create one or more connections to (note this will return before we know if it was a success or not)
+		bool HasConnectInProgress();
 
 		void PrintSummary(Logger& logger);
 
-		using TypeToNameFunction = const tchar*(u8 type);
-		using WorkerFunction = Function<bool(const ConnectionInfo& connectionInfo, MessageInfo& messageInfo, BinaryReader& reader, BinaryWriter& writer)>;
+		using TypeToNameFunction = StringView(u8 type);
+		using WorkerFunction = Function<bool(const ConnectionInfo& connectionInfo, const WorkContext& workContext, MessageInfo& messageInfo, BinaryReader& reader, BinaryWriter& writer)>;
 		void RegisterService(u8 serviceId, const WorkerFunction& function, TypeToNameFunction* typeToNameFunc = nullptr);
 		void UnregisterService(u8 serviceId);
 
@@ -78,7 +82,7 @@ namespace uba
 		//void RegisterOnConnection(u8 id, const OnConnectionFunction& func);
 		//void UnregisterOnConnection(u8 id);
 
-		virtual void AddWork(const Function<void()>& work, u32 count, const tchar* desc, bool highPriority = false) override final;
+		virtual void AddWork(const WorkFunction& work, u32 count, const tchar* desc, const Color& color = ColorWork, bool highPriority = false) override final;
 		virtual void DoWork(u32 count = 1) override final;
 		virtual u32 GetWorkerCount() override final;
 
@@ -92,12 +96,17 @@ namespace uba
 		MutableLogger& GetLogger();
 		u64 GetTotalSentBytes();
 		u64 GetTotalRecvBytes();
+		Timer& GetTotalSentTimer();
+		u32 GetClientCount();
 		u32 GetConnectionCount();
 		void GetClientStats(ClientStats& out, u32 clientId);
+		bool IsConnected(u32 clientId);
+		void ResetTotalStats();
 
 		bool DoAdditionalWork();
 
 		bool SendResponse(const MessageInfo& info, const u8* body, u32 bodySize);
+		bool SendKeepAlive();
 
 		class Worker;
 	private:
@@ -123,7 +132,7 @@ namespace uba
 			CryptoKey key;
 			u64 expirationTime;
 		};
-		ReaderWriterLock m_cryptoKeysLock;
+		Futex m_cryptoKeysLock;
 		List<CryptoEntry> m_cryptoKeys;
 
 		Guid m_uid;
@@ -139,21 +148,33 @@ namespace uba
 
 		u32 m_maxWorkerCount = 0;
 
-		ReaderWriterLock m_additionalWorkLock;
-		struct AdditionalWork { Function<void()> func; TString desc; };
+		Futex m_additionalWorkLock;
+		struct AdditionalWork { WorkFunction func; TString desc; };
 		List<AdditionalWork> m_additionalWork;
 
-		ReaderWriterLock m_availableWorkersLock;
+		Futex m_availableWorkersLock;
 		Worker* m_firstAvailableWorker = nullptr;
 		Worker* m_firstActiveWorker = nullptr;
-		Event m_workerAvailable;
+
+		struct PopWorkerRequest
+		{
+			Event ev;
+			PopWorkerRequest* next = nullptr;
+			Worker* worker = nullptr;
+		};
+		PopWorkerRequest* m_firstRequest = nullptr;
+		PopWorkerRequest* m_lastRequest = nullptr;
+
 		u32 m_sendSize = 0;
 		u32 m_receiveTimeoutMs = 0;
 		u32 m_createdWorkerCount = 0;
 		u32 m_maxCreatedWorkerCount = 0;
 		bool m_workersEnabled = true;
+		bool m_logConnections = true;
+		bool m_useKeepAlive = false;
+		bool m_allClientsDisconnected = false;
 
-		ReaderWriterLock m_addConnectionsLock;
+		Futex m_addConnectionsLock;
 		List<Thread> m_addConnections;
 
 		ReaderWriterLock m_connectionsLock;
@@ -161,21 +182,25 @@ namespace uba
 		u32 m_connectionIdCounter = 1;
 		u32 m_maxActiveConnections = 0;
 
+		Vector<char> m_clientsConfig;
+
 		struct Client
 		{
 		public:
 			Client(const Guid& uid_, u32 id_) : uid(uid_), id(id_) {}
 			Guid uid;
 			u32 id;
+			u32 queuedConnectionCount = 0;
+			Atomic<u32> refCount;
 			Atomic<u32> connectionCount;
 			Atomic<u64> sendBytes;
 			Atomic<u64> recvBytes;
 		};
 		ReaderWriterLock m_clientsLock;
 		UnorderedMap<u32, Client> m_clients;
+		u32 m_clientCounter = 0;
 
 		Timer m_sendTimer;
-		Timer m_sendRawTimer;
 		Timer m_encryptTimer;
 		Timer m_decryptTimer;
 		Atomic<u64> m_sendBytes;

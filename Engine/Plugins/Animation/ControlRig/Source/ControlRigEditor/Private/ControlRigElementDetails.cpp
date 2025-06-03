@@ -26,6 +26,11 @@
 #include "StructViewerFilter.h"
 #include "StructViewerModule.h"
 #include "Widgets/SRigVMGraphPinEnumPicker.h"
+#include "IStructureDataProvider.h"
+#include "Editor/ControlRigEditor.h"
+#include "Editor/SRigConnectorTargetWidget.h"
+#include "ModularRigRuleManager.h"
+#include "Async/TaskGraphInterfaces.h"
 
 #define LOCTEXT_NAMESPACE "ControlRigElementDetails"
 
@@ -71,6 +76,10 @@ void RigElementKeyDetails_GetCustomizedInfo(TSharedRef<IPropertyHandle> InStruct
 	InStructPropertyHandle->GetOuterObjects(Objects);
 	for (UObject* Object : Objects)
 	{
+		if(!IsValid(Object))
+		{
+			continue;
+		}
 		if (Object->IsA<UControlRigBlueprint>())
 		{
 			OutBlueprint = CastChecked<UControlRigBlueprint>(Object);
@@ -128,6 +137,26 @@ void RigElementKeyDetails_GetCustomizedInfo(TSharedRef<IPropertyHandle> InStruct
 			}
 		}
 	}
+
+	UControlRigGraph* RigGraph = nullptr;
+	if(OutBlueprint)
+	{
+		for (UEdGraph* Graph : OutBlueprint->UbergraphPages)
+		{
+			RigGraph = Cast<UControlRigGraph>(Graph);
+			if (RigGraph)
+			{
+				break;
+			}
+		}
+	}
+
+	// only allow blueprints with at least one rig graph
+	if (RigGraph == nullptr)
+	{
+		OutBlueprint = nullptr;
+	}
+
 }
 
 UControlRigBlueprint* RigElementDetails_GetBlueprintFromHierarchy(URigHierarchy* InHierarchy)
@@ -164,6 +193,8 @@ void SRigElementKeyWidget::Construct(const FArguments& InArgs)
 	OnElementTypeChanged = InArgs._OnElementTypeChanged;
 	
 	UpdateElementNameList();
+
+	TWeakPtr<SRigElementKeyWidget> WeakThisPtr = StaticCastWeakPtr<SRigElementKeyWidget>(AsWeak());
 	
 	ChildSlot
 	[
@@ -175,21 +206,30 @@ void SRigElementKeyWidget::Construct(const FArguments& InArgs)
 				TypeHandle->CreatePropertyValueWidget()
 					:
 				SNew(SEnumComboBox, StaticEnum<ERigElementType>())
-				.CurrentValue_Lambda([this]()
+				.CurrentValue_Lambda([WeakThisPtr]()
 				{
-					if (OnGetElementType.IsBound())
+					if(const TSharedPtr<SRigElementKeyWidget> StrongThisPtr = WeakThisPtr.Pin())
 					{
-						return (int32)OnGetElementType.Execute();
+						if (StrongThisPtr.IsValid() && StrongThisPtr->OnGetElementType.IsBound())
+						{
+							return (int32)StrongThisPtr->OnGetElementType.Execute();
+						}
 					}
 					return (int32)ERigElementType::None;
 				})
-				.OnEnumSelectionChanged_Lambda([this](int32 InEnumValue, ESelectInfo::Type SelectInfo)
+				.OnEnumSelectionChanged_Lambda([WeakThisPtr](int32 InEnumValue, ESelectInfo::Type SelectInfo)
 				{
-					ERigElementType EnumValue = static_cast<ERigElementType>(InEnumValue);
-					OnElementTypeChanged.ExecuteIfBound(EnumValue);
-					UpdateElementNameList();
-					SearchableComboBox->ClearSelection();
-					OnElementNameChanged.ExecuteIfBound(nullptr, ESelectInfo::Direct);
+					if(const TSharedPtr<SRigElementKeyWidget> StrongThisPtr = WeakThisPtr.Pin())
+					{
+						if(StrongThisPtr.IsValid())
+						{
+							ERigElementType EnumValue = static_cast<ERigElementType>(InEnumValue);
+							StrongThisPtr->OnElementTypeChanged.ExecuteIfBound(EnumValue);
+							StrongThisPtr->UpdateElementNameList();
+							StrongThisPtr->SearchableComboBox->ClearSelection();
+							StrongThisPtr->OnElementNameChanged.ExecuteIfBound(nullptr, ESelectInfo::Direct);
+						}
+					}
 				})
 		]
 
@@ -316,24 +356,7 @@ void FRigElementKeyDetails::CustomizeHeader(TSharedRef<IPropertyHandle> InStruct
 	BlueprintBeingCustomized = nullptr;
 	RigElementKeyDetails_GetCustomizedInfo(InStructPropertyHandle, BlueprintBeingCustomized);
 
-	UControlRigGraph* RigGraph = nullptr;
-	if(BlueprintBeingCustomized)
-	{
-		for (UEdGraph* Graph : BlueprintBeingCustomized->UbergraphPages)
-		{
-			RigGraph = Cast<UControlRigGraph>(Graph);
-			if (RigGraph)
-			{
-				break;
-			}
-		}
-	}
-
-	// only allow blueprints with at least one rig graph
-	if (RigGraph == nullptr)
-	{
-		BlueprintBeingCustomized = nullptr;
-	}
+	TWeakPtr<FRigElementKeyDetails> WeakThisPtr = StaticCastWeakPtr<FRigElementKeyDetails>(AsWeak());
 
 	if (BlueprintBeingCustomized == nullptr)
 	{
@@ -362,7 +385,17 @@ void FRigElementKeyDetails::CustomizeHeader(TSharedRef<IPropertyHandle> InStruct
 		[
 			SAssignNew(RigElementKeyWidget, SRigElementKeyWidget, NameHandle, TypeHandle)
 			.Blueprint(BlueprintBeingCustomized)
-			.IsEnabled_Lambda([this](){ return !NameHandle->IsEditConst(); })
+			.IsEnabled_Lambda([WeakThisPtr]()
+			{
+				if(const TSharedPtr<FRigElementKeyDetails> StrongThisPtr = WeakThisPtr.Pin())
+				{
+					if(StrongThisPtr.IsValid())
+					{
+						return !StrongThisPtr->NameHandle->IsEditConst();
+					}
+				}
+				return false;
+			})
 			.ActiveBackgroundColor(FSlateColor(FLinearColor(1.f, 1.f, 1.f, FRigElementKeyDetailsDefs::ActivePinBackgroundAlpha)))
 			.ActiveForegroundColor(FSlateColor(FLinearColor(1.f, 1.f, 1.f, FRigElementKeyDetailsDefs::ActivePinForegroundAlpha)))
 			.InactiveBackgroundColor(FSlateColor(FLinearColor(1.f, 1.f, 1.f, FRigElementKeyDetailsDefs::InactivePinBackgroundAlpha)))
@@ -547,6 +580,201 @@ FReply FRigElementKeyDetails::OnSelectInHierarchyClicked()
 		}	
 	}
 	return FReply::Handled();
+}
+
+void FRigComponentKeyDetails::CustomizeHeader(TSharedRef<IPropertyHandle> InStructPropertyHandle, FDetailWidgetRow& HeaderRow,
+	IPropertyTypeCustomizationUtils& StructCustomizationUtils)
+{
+	BlueprintBeingCustomized = nullptr;
+	RigElementKeyDetails_GetCustomizedInfo(InStructPropertyHandle, BlueprintBeingCustomized);
+
+	HeaderRow
+	.NameContent()
+	[
+		InStructPropertyHandle->CreatePropertyNameWidget()
+	];
+
+	if (BlueprintBeingCustomized == nullptr)
+	{
+		HeaderRow
+		.ValueContent()
+		[
+			InStructPropertyHandle->CreatePropertyValueWidget(false)
+		];
+	}
+}
+
+void FRigComponentKeyDetails::CustomizeChildren(TSharedRef<IPropertyHandle> InStructPropertyHandle, IDetailChildrenBuilder& StructBuilder,
+	IPropertyTypeCustomizationUtils& StructCustomizationUtils)
+{
+	if (InStructPropertyHandle->IsValidHandle())
+	{
+		BlueprintBeingCustomized = nullptr;
+		RigElementKeyDetails_GetCustomizedInfo(InStructPropertyHandle, BlueprintBeingCustomized);
+
+		ElementKeyHandle = InStructPropertyHandle->GetChildHandle(TEXT("ElementKey"));
+		NameHandle = InStructPropertyHandle->GetChildHandle(TEXT("Name"));
+
+		// only fill the children if the blueprint cannot be found
+		if (BlueprintBeingCustomized == nullptr || !ElementKeyHandle.IsValid() || !NameHandle.IsValid())
+		{
+			uint32 NumChildren = 0;
+			InStructPropertyHandle->GetNumChildren(NumChildren);
+			for (uint32 ChildIndex = 0; ChildIndex < NumChildren; ChildIndex++)
+			{
+				StructBuilder.AddProperty(InStructPropertyHandle->GetChildHandle(ChildIndex).ToSharedRef());
+			}
+		}
+		else
+		{
+			TWeakPtr<FRigComponentKeyDetails> WeakThisPtr = StaticCastWeakPtr<FRigComponentKeyDetails>(AsWeak());
+			ElementKeyHandle->SetOnChildPropertyValueChanged(FSimpleDelegate::CreateLambda([WeakThisPtr]()
+			{
+				if(const TSharedPtr<FRigComponentKeyDetails> StrongThisPtr = WeakThisPtr.Pin())
+				{
+					if(StrongThisPtr.IsValid())
+					{
+						StrongThisPtr->UpdateComponentNameList();
+					}
+				}
+			}));
+			
+			StructBuilder
+			.AddProperty(ElementKeyHandle.ToSharedRef());
+
+			StructBuilder
+			.AddProperty(NameHandle.ToSharedRef())
+			.CustomWidget()
+			.NameContent()
+			[
+				NameHandle->CreatePropertyNameWidget()
+			]
+			.ValueContent()
+			[
+				SNew(SHorizontalBox)
+				
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(4.f, 0.f, 0.f, 0.f)
+				[
+					SAssignNew(SearchableComboBox, SSearchableComboBox)
+					.OptionsSource(&ComponentNameList)
+					.OnSelectionChanged(this, &FRigComponentKeyDetails::OnComponentNameChanged)
+					.OnGenerateWidget_Lambda([](TSharedPtr<FString> InItem)
+					{
+						return SNew(STextBlock)
+						.Text(FText::FromString(InItem.IsValid() ? *InItem : FString()))
+						.Font(IDetailLayoutBuilder::GetDetailFont());
+					})
+					.Content()
+					[
+						SNew(STextBlock)
+						.Text(this, &FRigComponentKeyDetails::GetComponentNameAsText)
+						.Font(IDetailLayoutBuilder::GetDetailFont())
+					]
+				]
+			];
+		}
+	}
+
+	UpdateComponentNameList();
+}
+
+FRigElementKey FRigComponentKeyDetails::GetElementKey() const
+{
+	FRigElementKey ElementKey;
+	if (ElementKeyHandle.IsValid())
+	{
+		void* ElementKeyData = nullptr;
+		if(ElementKeyHandle->GetValueData(ElementKeyData) == FPropertyAccess::Success)
+		{
+			ElementKey = *static_cast<const FRigElementKey*>(ElementKeyData);
+		}
+	}
+	return ElementKey;
+}
+
+FString FRigComponentKeyDetails::GetComponentName() const
+{
+	FString ElementNameStr;
+	if (NameHandle.IsValid())
+	{
+		for(int32 ObjectIndex = 0; ObjectIndex < NameHandle->GetNumPerObjectValues(); ObjectIndex++)
+		{
+			FString PerObjectValue;
+			NameHandle->GetPerObjectValue(ObjectIndex, PerObjectValue);
+
+			if(ObjectIndex == 0)
+			{
+				ElementNameStr = PerObjectValue;
+			}
+			else if(ElementNameStr != PerObjectValue)
+			{
+				return ControlRigDetailsMultipleValues.ToString();
+			}
+		}
+	}
+	return ElementNameStr;
+}
+
+void FRigComponentKeyDetails::SetComponentName(FString InName)
+{
+	if (NameHandle.IsValid())
+	{
+		NameHandle->SetValue(InName);
+	}
+}
+
+void FRigComponentKeyDetails::OnComponentNameChanged(TSharedPtr<FString> InItem, ESelectInfo::Type InSelectionInfo)
+{
+	if (InItem.IsValid())
+	{
+		SetComponentName(*InItem);
+	}
+	else
+	{
+		SetComponentName(FString());
+	}
+}
+
+FText FRigComponentKeyDetails::GetComponentNameAsText() const
+{
+	return FText::FromString(GetComponentName());
+}
+
+void FRigComponentKeyDetails::UpdateComponentNameList()
+{
+	if(BlueprintBeingCustomized == nullptr)
+	{
+		return;
+	}
+	
+	const FRigElementKey ElementKey = GetElementKey();
+	if(!ElementKey.IsValid())
+	{
+		return;
+	}
+
+	URigHierarchy* Hierarchy = BlueprintBeingCustomized->Hierarchy;
+	if(UControlRig* RigBeingDebugged = Cast<UControlRig>(BlueprintBeingCustomized->GetObjectBeingDebugged()))
+	{
+		Hierarchy = RigBeingDebugged->GetHierarchy();
+	}
+
+	TArray<FRigComponentKey> ComponentKeys = Hierarchy->GetComponentKeys(ElementKey);
+	ComponentKeys.Sort();
+	
+	ComponentNameList.Reset();
+	ComponentNameList.Emplace(new FString(FName(NAME_None).ToString()));
+	for(const FRigComponentKey& ComponentKey : ComponentKeys)
+	{
+		ComponentNameList.Emplace(new FString(ComponentKey.Name.ToString()));
+	}
+
+	if(SearchableComboBox.IsValid())
+	{
+		SearchableComboBox->RefreshOptions();
+	}
 }
 
 void FRigComputedTransformDetails::CustomizeHeader(TSharedRef<IPropertyHandle> InStructPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils)
@@ -884,8 +1112,6 @@ void FRigBaseElementDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 		];
 	}
 
-	DetailBuilder.HideCategory(TEXT("RigElement"));
-
 	// if we are not a bone, control or null
 	if(!IsAnyElementOfType(ERigElementType::Bone) &&
 		!IsAnyElementOfType(ERigElementType::Control) &&
@@ -893,6 +1119,7 @@ void FRigBaseElementDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 		!IsAnyElementOfType(ERigElementType::Connector) &&
 		!IsAnyElementOfType(ERigElementType::Socket))
 	{
+		CustomizeComponents(DetailBuilder);
 		CustomizeMetadata(DetailBuilder);
 	}
 }
@@ -903,7 +1130,12 @@ void FRigBaseElementDetails::PendingDelete()
 	{
 		for (const FPerElementInfo& Info : PerElementInfos)
 		{
-			if (URigHierarchy* Hierarchy = Info.IsValid() ? Info.GetHierarchy() : nullptr)
+			// We do not check Info.IsValid here, because even if the element
+			// doesn't exist anymore in the hierarchy, we still want to detach the
+			// metadata handle from the hierarchy
+
+			
+			if (URigHierarchy* Hierarchy = Info.GetHierarchy())
 			{
 				if (Hierarchy->OnMetadataChanged().Remove(MetadataHandle))
 				{
@@ -1134,7 +1366,7 @@ bool FRigBaseElementDetails::IsAnyConnectorImported() const
 {
 	return ContainsElementByPredicate([](const FPerElementInfo& Info)
 	{
-		return Info.Element.GetKey().Name.ToString().Contains(UModularRig::NamespaceSeparator);
+		return Info.Element.GetKey().Name.ToString().Contains(FRigHierarchyModulePath::ModuleNameSuffix);
 	});
 }
 
@@ -1293,6 +1525,214 @@ FReply FRigBaseElementDetails::OnSelectElementClicked(const FRigElementKey& InKe
 	return FReply::Handled();
 }
 
+class FRigComponentStructProvider : public IStructureDataProvider
+{
+public:
+	FRigComponentStructProvider(URigHierarchy* InHierarchy)
+		: HierarchyPtr(InHierarchy)
+	{
+	}
+	
+	virtual ~FRigComponentStructProvider() override {}
+
+	int32 Num() const
+	{
+		return ComponentIndices.Num();
+	}
+
+	const FRigBaseComponent* GetComponent(int32 InIndex) const
+	{
+		if(URigHierarchy* Hierarchy = GetHierarchy())
+		{
+			return Hierarchy->GetComponent(ComponentIndices[InIndex]);
+		}
+		return nullptr;
+	}
+
+	URigHierarchy* GetHierarchy() const
+	{
+		if(HierarchyPtr.IsValid())
+		{
+			return HierarchyPtr.Get();
+		}
+		return nullptr;
+	}
+
+	void Reset()
+	{
+		HierarchyPtr.Reset();
+		ComponentIndices.Reset();
+	}
+
+	void AddComponent(const FRigBaseComponent* InComponent)
+	{
+		ComponentIndices.AddUnique(InComponent->GetIndexInHierarchy());
+	}
+	
+	virtual bool IsValid() const override
+	{
+		return GetHierarchy() && Num() != 0;
+	}
+	
+	virtual const UStruct* GetBaseStructure() const override
+	{
+		if(Num() > 0)
+		{
+			if(const FRigBaseComponent* Component = GetComponent(0))
+			{
+				return Component->GetScriptStruct();
+			}
+		}
+		return nullptr;
+	}
+
+	virtual void GetInstances(TArray<TSharedPtr<FStructOnScope>>& OutInstances, const UStruct* ExpectedBaseStructure) const override
+	{
+		for(int32 Index = 0; Index < Num(); Index++)
+		{
+			if(const FRigBaseComponent* Component = GetComponent(Index))
+			{
+				check(Component->GetScriptStruct() == ExpectedBaseStructure);
+				uint8* Memory = reinterpret_cast<uint8*>(const_cast<FRigBaseComponent*>(Component));
+				OutInstances.Add(MakeShareable(new FStructOnScope(ExpectedBaseStructure, Memory)));
+			}
+		}
+	}
+
+	virtual bool IsPropertyIndirection() const override
+	{
+		return false;
+	}
+
+protected:
+
+	mutable TWeakObjectPtr<URigHierarchy> HierarchyPtr;
+	TArray<int32> ComponentIndices;
+};
+
+void FRigBaseElementDetails::CustomizeComponents(IDetailLayoutBuilder& DetailBuilder)
+{
+	if(PerElementInfos.IsEmpty())
+	{
+		return;
+	}
+
+	URigHierarchy* Hierarchy = PerElementInfos[0].GetHierarchy();
+	if(Hierarchy == nullptr)
+	{
+		return;
+	}
+
+	if(const FRigBaseElement* Element = PerElementInfos[0].GetElement<>())
+	{
+		for(int32 ComponentIndex = 0; ComponentIndex < Element->NumComponents(); ComponentIndex++)
+		{
+			if(const FRigBaseComponent* Component = Element->GetComponent(ComponentIndex))
+			{
+				FSharedComponent SharedComponent;
+				SharedComponent.Handle = FRigComponentHandle(Hierarchy, Component);
+				SharedComponent.ScriptStruct = Component->GetScriptStruct();
+				SharedComponent.bIsProcedural = Component->IsProcedural();
+				SharedComponents.Add(SharedComponent);
+			}
+		}
+	}
+	
+	for(int32 ElementIndex = 1; ElementIndex < PerElementInfos.Num(); ElementIndex++)
+	{
+		if(const FRigBaseElement* Element = PerElementInfos[ElementIndex].GetElement<>())
+		{
+			// remove any missing or type-mismatching component from the list to display
+			SharedComponents.RemoveAll([Element, Hierarchy](const FSharedComponent& SharedComponent) -> bool {
+				const FRigComponentKey ComponentKey(Element->GetKey(), SharedComponent.Handle.GetComponentName());
+				if(const FRigBaseComponent* Component = Hierarchy->FindComponent(ComponentKey))
+				{
+					return Component->GetScriptStruct() != SharedComponent.ScriptStruct;
+				}
+				return true;
+			});
+
+			// update the procedural flag in case any component is procedural
+			for(FSharedComponent& SharedComponent : SharedComponents)
+			{
+				if(SharedComponent.bIsProcedural)
+				{
+					continue;
+				}
+				if(const FRigBaseComponent* Component = Element->FindComponent(SharedComponent.Handle.GetComponentName()))
+				{
+					if(Component->IsProcedural())
+					{
+						SharedComponent.bIsProcedural = true;
+					}
+				}
+			}
+		}
+	}
+
+	if(SharedComponents.IsEmpty())
+	{
+		return;
+	}
+
+	for(FSharedComponent& SharedComponent : SharedComponents)
+	{
+		TSharedPtr<FRigComponentStructProvider> StructProvider = MakeShareable(new FRigComponentStructProvider(Hierarchy));
+		for(int32 ElementIndex = 0; ElementIndex < PerElementInfos.Num(); ElementIndex++)
+		{
+			const FRigComponentKey ComponentKey(PerElementInfos[ElementIndex].Element.GetKey(), SharedComponent.Handle.GetComponentName());
+			if(const FRigBaseComponent* Component = Hierarchy->FindComponent(ComponentKey))
+			{
+				StructProvider->AddComponent(Component);
+			}
+		}
+
+		if(StructProvider->Num() == 0)
+		{
+			continue;
+		}
+
+		const FName ComponentName = SharedComponent.Handle.GetComponentName();
+		const FText DisplayName = FText::Format(LOCTEXT("ComponentCategoryTitleFormat", "{0} Component"), FText::FromName(ComponentName));
+		IDetailCategoryBuilder& Category = DetailBuilder.EditCategory(ComponentName, DisplayName);
+
+		TArray<IDetailPropertyRow*> DetailPropertyRows;
+		Category.AddAllExternalStructureProperties(StructProvider, EPropertyLocation::Default, &DetailPropertyRows);
+
+		for(IDetailPropertyRow* DetailPropertyRow : DetailPropertyRows)
+		{
+			if(SharedComponent.bIsProcedural)
+			{
+				DetailPropertyRow->IsEnabled(false);
+			}
+
+			FSimpleDelegate OnThisOrChildPropertyChanged = FSimpleDelegate::CreateLambda([this, ComponentName]()
+            {
+            	for(int32 ElementIndex = 0; ElementIndex < PerElementInfos.Num(); ElementIndex++)
+            	{
+            		if(URigHierarchy* Hierarchy = PerElementInfos[ElementIndex].GetHierarchy())
+            		{
+            			const FRigComponentKey ComponentKey(PerElementInfos[ElementIndex].Element.GetKey(), ComponentName);
+            			if(const FRigBaseComponent* Component = Hierarchy->FindComponent(ComponentKey))
+            			{
+            				if(URigHierarchy* DefaultHierarchy = PerElementInfos[ElementIndex].GetDefaultHierarchy())
+            				{
+            					if(URigHierarchyController* Controller = DefaultHierarchy->GetController())
+            					{
+            						FRigComponentState State = Component->GetState();
+            						Controller->SetComponentState(ComponentKey, State, true);
+            					}
+            				}
+            			}
+            		}
+            	}
+            });
+			DetailPropertyRow->GetPropertyHandle()->SetOnPropertyValueChanged(OnThisOrChildPropertyChanged);
+			DetailPropertyRow->GetPropertyHandle()->SetOnChildPropertyValueChanged(OnThisOrChildPropertyChanged);
+		}
+	}
+}
+
 void FRigBaseElementDetails::CustomizeMetadata(IDetailLayoutBuilder& DetailBuilder)
 {
 	if(PerElementInfos.Num() != 1)
@@ -1310,20 +1750,56 @@ void FRigBaseElementDetails::CustomizeMetadata(IDetailLayoutBuilder& DetailBuild
 		{
 			return;
 		}
-			
-		TWeakPtr<IPropertyUtilities> WeakPropertyUtilities =  DetailBuilder.GetPropertyUtilities().ToWeakPtr();
-		MetadataHandle = Hierarchy->OnMetadataChanged().AddLambda([this, WeakPropertyUtilities](const FRigElementKey& InKey, const FName&)
+
+		if (UControlRigBlueprint* Blueprint = PerElementInfos[0].GetBlueprint())
 		{
-			if(WeakPropertyUtilities.IsValid())
+			UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+			if (IAssetEditorInstance* EditorInstance = AssetEditorSubsystem->FindEditorForAsset(Blueprint, false))
 			{
-				const FRigBaseElement* Element = PerElementInfos.Num() == 1 ? PerElementInfos[0].GetElement() : nullptr;
-				if (InKey.Type == ERigElementType::All || (Element && Element->GetKey() == InKey))
+				if (IControlRigBaseEditor* Editor = FControlRigBaseEditor::GetFromAssetEditorInstance(EditorInstance))
 				{
-					WeakPropertyUtilities.Pin()->ForceRefresh();
+					if (Editor->GetReplayPlaybackMode() != EControlRigReplayPlaybackMode::Live)
+					{
+						Hierarchy->OnMetadataChanged().Remove(MetadataHandle);
+						MetadataHandle.Reset();
+						return;
+					}
 				}
 			}
-		});
-	}
+		}
+
+		if (MetadataHandle.IsValid())
+		{
+			Hierarchy->OnMetadataChanged().Remove(MetadataHandle);
+			MetadataHandle.Reset();
+		}
+
+		TWeakPtr<IPropertyUtilities> WeakPropertyUtilities =  DetailBuilder.GetPropertyUtilities().ToWeakPtr();
+		MetadataHandle = Hierarchy->OnMetadataChanged().AddLambda(
+			[this, WeakPropertyUtilities](const FRigElementKey& InKey, const FName&)
+			{
+				if(WeakPropertyUtilities.IsValid())
+				{
+					const FRigBaseElement* Element = PerElementInfos.Num() == 1 ? PerElementInfos[0].GetElement() : nullptr;
+					if (InKey.Type == ERigElementType::All || (Element && Element->GetKey() == InKey))
+					{
+						if(IsConstructionModeEnabled())
+						{
+							return;
+						}
+						// run the refresh of the user interface on the next tick on the game thread 
+						FFunctionGraphTask::CreateAndDispatchWhenReady([WeakPropertyUtilities]()
+						{
+							const TSharedPtr<IPropertyUtilities> PropertyUtilities = WeakPropertyUtilities.IsValid() ? WeakPropertyUtilities.Pin() : nullptr;
+							if(PropertyUtilities.IsValid())
+							{
+								PropertyUtilities->ForceRefresh();
+							}
+						}, TStatId(), NULL, ENamedThreads::GameThread);
+					}
+				}
+			});
+		}
 	
 	FRigBaseElement* Element = PerElementInfos[0].Element.Get();
 	TArray<FName> MetadataNames = Element->GetOwner()->GetMetadataNames(Element->GetKey());
@@ -1524,7 +2000,8 @@ void FRigTransformElementDetails::CustomizeTransform(IDetailLayoutBuilder& Detai
 	SAdvancedTransformInputBox<FEulerTransform>::FArguments TransformWidgetArgs = SAdvancedTransformInputBox<FEulerTransform>::FArguments()
 	.DisplayToggle(false)
 	.DisplayRelativeWorld(true)
-	.Font(IDetailLayoutBuilder::GetDetailFont());
+	.Font(IDetailLayoutBuilder::GetDetailFont())
+	.PreventThrottling(true);
 
 	for(int32 Index = 0; Index < ButtonLabels.Num(); Index++)
 	{
@@ -2205,17 +2682,24 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 		return bIsRelative ? RelativeTransform : AbsoluteTransform;
 	};
 
-	auto SetSingleTransform = [CurrentTransformType, GetRelativeAbsoluteTransforms, this, Hierarchy](
+	const TWeakPtr<FRigTransformElementDetails> WeakThisPtr = StaticCastWeakPtr<FRigTransformElementDetails>(AsWeak());
+	auto SetSingleTransform = [CurrentTransformType, GetRelativeAbsoluteTransforms, WeakThisPtr, Hierarchy](
 		const FRigElementKey& Key,
 		FEulerTransform InTransform,
 		bool bIsRelative,
 		bool bSetupUndoRedo)
 	{
+		const TSharedPtr<FRigTransformElementDetails> StrongThisPtr = WeakThisPtr.Pin();
+		if(!StrongThisPtr)
+		{
+			return;
+		}
+		
 		const bool bCurrent = CurrentTransformType == ERigTransformElementDetailsTransform::Current; 
 		const bool bInitial = CurrentTransformType == ERigTransformElementDetailsTransform::Initial; 
 
 		bool bConstructionModeEnabled = false;
-		if (UControlRig* DebuggedRig = Cast<UControlRig>(PerElementInfos[0].GetBlueprint()->GetObjectBeingDebugged()))
+		if (UControlRig* DebuggedRig = Cast<UControlRig>(StrongThisPtr->PerElementInfos[0].GetBlueprint()->GetObjectBeingDebugged()))
 		{
 			bConstructionModeEnabled = DebuggedRig->IsConstructionModeEnabled();
 		}
@@ -2224,7 +2708,7 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 		HierarchiesToUpdate.Add(Hierarchy);
 		if(!bCurrent || bConstructionModeEnabled)
 		{
-			HierarchiesToUpdate.Add(PerElementInfos[0].GetDefaultHierarchy());
+			HierarchiesToUpdate.Add(StrongThisPtr->PerElementInfos[0].GetDefaultHierarchy());
 		}
 
 		for(URigHierarchy* HierarchyToUpdate : HierarchiesToUpdate)
@@ -2240,6 +2724,15 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 						switch(ControlElement->Settings.ControlType)
 						{
 							case ERigControlType::Rotator:
+							{
+								const FVector EulerAngle(InTransform.Rotator().Roll, InTransform.Rotator().Pitch, InTransform.Rotator().Yaw);
+								HierarchyToUpdate->SetControlSpecifiedEulerAngle(ControlElement, EulerAngle, bInitial);
+
+								const ERigControlValueType ValueType = bInitial ? ERigControlValueType::Initial : ERigControlValueType::Current;
+								const FRotator Rotator(Hierarchy->GetControlQuaternion(ControlElement, EulerAngle));
+								HierarchyToUpdate->SetControlValue(ControlElement, FRigControlValue::Make<FRotator>(Rotator), ValueType, bSetupUndoRedo);
+								break;
+							}
 							case ERigControlType::EulerTransform:
 							case ERigControlType::Transform:
 							case ERigControlType::TransformNoScale:
@@ -2379,7 +2872,7 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 	TransformWidgetArgs.OnNumericValueChanged_Lambda(
 	[
 		Keys,
-		this,
+		WeakThisPtr,
 		IsComponentRelative,
 		GetSingleTransform,
 		SetSingleTransform,
@@ -2390,6 +2883,12 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 		ESlateTransformSubComponent::Type SubComponent,
 		FVector::FReal InNumericValue)
 	{
+		const TSharedPtr<FRigTransformElementDetails> StrongThisPtr = WeakThisPtr.Pin();
+		if (!StrongThisPtr)
+		{
+			return;
+		}
+			
 		const bool bIsRelative = IsComponentRelative((int32)Component);
 
 		for(const FRigElementKey& Key : Keys)
@@ -2400,9 +2899,9 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 
 			if(!FRigControlElementDetails::Equals(Transform, PreviousTransform))
 			{
-				if(!SliderTransaction.IsValid())
+				if(!StrongThisPtr->SliderTransaction.IsValid())
 				{
-					SliderTransaction = MakeShareable(new FScopedTransaction(NSLOCTEXT("ControlRigElementDetails", "ChangeNumericValue", "Change Numeric Value")));
+					StrongThisPtr->SliderTransaction = MakeShareable(new FScopedTransaction(NSLOCTEXT("ControlRigElementDetails", "ChangeNumericValue", "Change Numeric Value")));
 					HierarchyToChange->Modify();
 				}
 							
@@ -2414,7 +2913,7 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 	TransformWidgetArgs.OnNumericValueCommitted_Lambda(
 	[
 		Keys,
-		this,
+		WeakThisPtr,
 		IsComponentRelative,
 		GetSingleTransform,
 		SetSingleTransform,
@@ -2426,11 +2925,17 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 		FVector::FReal InNumericValue,
 		ETextCommit::Type InCommitType)
 	{
+		const TSharedPtr<FRigTransformElementDetails> StrongThisPtr = WeakThisPtr.Pin();
+		if (!StrongThisPtr)
+		{
+			return;
+		}
+		
 		const bool bIsRelative = IsComponentRelative((int32)Component);
 
 		{
 			FScopedTransaction Transaction(LOCTEXT("ChangeNumericValue", "Change Numeric Value"));
-			if(!SliderTransaction.IsValid())
+			if(!StrongThisPtr->SliderTransaction.IsValid())
 			{
 				HierarchyToChange->Modify();
 			}
@@ -2443,18 +2948,24 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 			}
 		}
 
-		SliderTransaction.Reset();
+		StrongThisPtr->SliderTransaction.Reset();
 	});
 
 	TransformWidgetArgs.OnBeginSliderMovement_Lambda(
 		[
-			this
+			WeakThisPtr
 		](
 			ESlateTransformComponent::Type Component,
 			ESlateRotationRepresentation::Type Representation,
 			ESlateTransformSubComponent::Type SubComponent)
 		{
-			if (UControlRig* DebuggedRig = Cast<UControlRig>(PerElementInfos[0].GetBlueprint()->GetObjectBeingDebugged()))
+			TSharedPtr<FRigTransformElementDetails> StrongThisPtr = WeakThisPtr.Pin();
+			if (!StrongThisPtr)
+			{
+				return;
+			}
+			
+			if (UControlRig* DebuggedRig = Cast<UControlRig>(StrongThisPtr->PerElementInfos[0].GetBlueprint()->GetObjectBeingDebugged()))
 			{
 				EControlRigInteractionType Type = EControlRigInteractionType::None;
 				switch (Component)
@@ -2466,37 +2977,43 @@ FDetailWidgetRow& FRigTransformElementDetails::CreateEulerTransformValueWidgetRo
 				}
 				DebuggedRig->InteractionType = (uint8)Type;
 				DebuggedRig->ElementsBeingInteracted.Reset();
-				for (FPerElementInfo& ElementInfo : PerElementInfos)
+				for (const FPerElementInfo& ElementInfo : StrongThisPtr->PerElementInfos)
 				{
 					DebuggedRig->ElementsBeingInteracted.AddUnique(ElementInfo.Element.GetKey());
 				}
 				
 				FControlRigInteractionScope* InteractionScope = new FControlRigInteractionScope(DebuggedRig);
-				InteractionScopes.Add(InteractionScope);
+				StrongThisPtr->InteractionScopes.Add(InteractionScope);
 			}
 		});
 	TransformWidgetArgs.OnEndSliderMovement_Lambda(
 		[
-			this
+			WeakThisPtr
 		](
 			ESlateTransformComponent::Type Component,
 			ESlateRotationRepresentation::Type Representation,
 			ESlateTransformSubComponent::Type SubComponent,
 			FVector::FReal InNumericValue)
 		{
-			if (UControlRig* DebuggedRig = Cast<UControlRig>(PerElementInfos[0].GetBlueprint()->GetObjectBeingDebugged()))
+			const TSharedPtr<FRigTransformElementDetails> StrongThisPtr = WeakThisPtr.Pin();
+			if (!StrongThisPtr)
+			{
+				return;
+			}
+			
+			if (UControlRig* DebuggedRig = Cast<UControlRig>(StrongThisPtr->PerElementInfos[0].GetBlueprint()->GetObjectBeingDebugged()))
 			{
 				DebuggedRig->InteractionType = (uint8)EControlRigInteractionType::None;
 				DebuggedRig->ElementsBeingInteracted.Reset();
 			}
-			for (FControlRigInteractionScope* InteractionScope : InteractionScopes)
+			for (FControlRigInteractionScope* InteractionScope : StrongThisPtr->InteractionScopes)
 			{
 				if (InteractionScope)
 				{
 					delete InteractionScope; 
 				}
 			}
-			InteractionScopes.Reset();
+			StrongThisPtr->InteractionScopes.Reset();
 		});
 
 	TransformWidgetArgs.OnCopyToClipboard_Lambda([Keys, IsComponentRelative, ConformComponentRelative, GetSingleTransform](
@@ -2801,6 +3318,7 @@ void FRigBoneElementDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 {
 	FRigTransformElementDetails::CustomizeDetails(DetailBuilder);
 	CustomizeTransform(DetailBuilder);
+	CustomizeComponents(DetailBuilder);
 	CustomizeMetadata(DetailBuilder);
 }
 
@@ -2814,6 +3332,7 @@ void FRigControlElementDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 	CustomizeShape(DetailBuilder);
 	CustomizeAvailableSpaces(DetailBuilder);
 	CustomizeAnimationChannels(DetailBuilder);
+	CustomizeComponents(DetailBuilder);
 	CustomizeMetadata(DetailBuilder);
 }
 
@@ -2978,7 +3497,8 @@ void FRigControlElementDetails::CustomizeValue(IDetailLayoutBuilder& DetailBuild
 				SAdvancedTransformInputBox<FEulerTransform>::FArguments TransformWidgetArgs = SAdvancedTransformInputBox<FEulerTransform>::FArguments()
 				.DisplayToggle(false)
 				.DisplayRelativeWorld(true)
-				.Visibility(VisibilityAttribute);
+				.Visibility(VisibilityAttribute)
+				.PreventThrottling(true);
 
 				CreateTransformComponentValueWidgetRow(
 					ControlType,
@@ -3208,15 +3728,17 @@ void FRigControlElementDetails::CustomizeControl(IDetailLayoutBuilder& DetailBui
 
 	if(CVarControlRigHierarchyEnableRotationOrder.GetValueOnAnyThread())
 	{
-		if(IsAnyControlOfValueType(ERigControlType::EulerTransform))
+		if (IsAnyControlOfValueType(ERigControlType::EulerTransform) || IsAnyControlOfValueType(ERigControlType::Rotator))
 		{
 			const TSharedPtr<IPropertyHandle> UsePreferredRotationOrderHandle = SettingsHandle->GetChildHandle(TEXT("bUsePreferredRotationOrder"));
-			ControlCategory.AddProperty(UsePreferredRotationOrderHandle.ToSharedRef()).DisplayName(FText::FromString(TEXT("Use Preferred Rotation Order")))
+			ControlCategory.AddProperty(UsePreferredRotationOrderHandle.ToSharedRef())
+				.DisplayName(FText::FromString(TEXT("Use Preferred Rotation Order")))
 				.IsEnabled(bIsEnabled);
 
 			const TSharedPtr<IPropertyHandle> PreferredRotationOrderHandle = SettingsHandle->GetChildHandle(TEXT("PreferredRotationOrder"));
-			ControlCategory.AddProperty(PreferredRotationOrderHandle.ToSharedRef()).DisplayName(FText::FromString(TEXT("Preferred Rotation Order")))
-			.IsEnabled(bIsEnabled);
+			ControlCategory.AddProperty(PreferredRotationOrderHandle.ToSharedRef())
+				.DisplayName(FText::FromString(TEXT("Preferred Rotation Order")))
+				.IsEnabled(bIsEnabled);
 		}
 	}
 
@@ -3564,7 +4086,8 @@ void FRigControlElementDetails::CustomizeAnimationChannels(IDetailLayoutBuilder&
 					SAdvancedTransformInputBox<FEulerTransform>::FArguments()
 				.DisplayToggle(false)
 				.DisplayRelativeWorld(false)
-				.Visibility(EVisibility::Visible);
+				.Visibility(EVisibility::Visible)
+				.PreventThrottling(true);
 
 				WidgetRow = &CreateTransformComponentValueWidgetRow(
 					AssignedAnimationChannel->Settings.ControlType,
@@ -3586,7 +4109,8 @@ void FRigControlElementDetails::CustomizeAnimationChannels(IDetailLayoutBuilder&
 				.DisplayToggle(false)
 				.DisplayRelativeWorld(false)
 				.Font(IDetailLayoutBuilder::GetDetailFont())
-				.Visibility(EVisibility::Visible);
+				.Visibility(EVisibility::Visible)
+				.PreventThrottling(true);
 
 				WidgetRow = &CreateEulerTransformValueWidgetRow(
 					ChildElementKeys,
@@ -3753,10 +4277,13 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 	DisplaySettings.bShowNulls = true;
 	DisplaySettings.bShowReferences = false;
 	DisplaySettings.bShowSockets = false;
-	DisplaySettings.bShowPhysics = false;
+	DisplaySettings.bShowComponents = false;
 	DisplaySettings.bHideParentsOnFilter = true;
 	DisplaySettings.bFlattenHierarchyOnFilter = true;
 	DisplaySettings.bShowIconColors = true;
+	DisplaySettings.bArrangeByModules = false;
+	DisplaySettings.bFlattenModules = false;
+	DisplaySettings.NameDisplayMode = EElementNameDisplayMode::AssetDefault;
 
 	const TSharedRef<SHorizontalBox> HeaderContentWidget = SNew(SHorizontalBox);
 	HeaderContentWidget->AddSlot()
@@ -3775,8 +4302,14 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 	];
 	Category.HeaderContent(HeaderContentWidget);
 
-	TArray<FRigElementKey> AvailableSpaces = { Hierarchy->GetDefaultParent(ControlElement->GetKey()) };
-	for(const FRigElementKey& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
+	TArray<FRigElementKeyWithLabel> AvailableSpaces;
+	const FRigElementKey DefaultParent = Hierarchy->GetDefaultParent(ControlElement->GetKey());
+	if(DefaultParent.IsValid())
+	{
+		const FName SpaceLabel = Hierarchy->GetDisplayLabelForParent(ControlElement->GetKey(), DefaultParent);
+		AvailableSpaces.Emplace(DefaultParent, SpaceLabel);
+	}
+	for(const FRigElementKeyWithLabel& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
 	{
 		AvailableSpaces.AddUnique(AvailableSpace);
 	}
@@ -3789,14 +4322,14 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 	for(int32 Index = 0; Index < AvailableSpaces.Num(); Index++)
 	{
 		const FRigElementKey ControlKey = ControlElement->GetKey();
-		const FRigElementKey AvailableSpace = AvailableSpaces[Index];
+		const FRigElementKeyWithLabel AvailableSpace = AvailableSpaces[Index];
 		const bool bIsParentSpace = Index == 0;
-		const TPair<const FSlateBrush*, FSlateColor> BrushAndColor = SRigHierarchyItem::GetBrushForElementType(Hierarchy, AvailableSpace);
+		const TPair<const FSlateBrush*, FSlateColor> BrushAndColor = SRigHierarchyItem::GetBrushForElementType(Hierarchy, AvailableSpace.Key);
 
 		TSharedPtr<SButton> SelectSpaceButton, RemoveSpaceButton, MoveSpaceUpButton, MoveSpaceDownButton;
 		TSharedPtr<SImage> SelectSpaceImage, RemoveSpaceImage, MoveSpaceUpImage, MoveSpaceDownImage;
 
-		FDetailWidgetRow& WidgetRow = Category.AddCustomRow(FText::FromString(AvailableSpace.ToString()))
+		FDetailWidgetRow& WidgetRow = Category.AddCustomRow(FText::FromString(AvailableSpace.Key.ToString()))
 		.NameContent()
 		.MinDesiredWidth(200.f)
 		.MaxDesiredWidth(800.f)
@@ -3821,11 +4354,41 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 			.VAlign(VAlign_Center)
 			.Padding(FMargin(0.f, 0.f, 8.f, 0.f))
 			[
-				SNew(STextBlock)
+				SNew(SEditableText)
 				.Font(IDetailLayoutBuilder::GetDetailFont())
+				.IsReadOnly((Index == 0) && bIsEnabled)
 				.Text_Lambda([this, AvailableSpace]() -> FText
 				{
-					return GetDisplayNameForElement(AvailableSpace);
+					const FName Label = PerElementInfos[0].GetHierarchy()->GetDisplayLabelForParent(
+						PerElementInfos[0].Element.GetKey(),
+						AvailableSpace.Key);
+					if(Label.IsNone())
+					{
+						return GetDisplayNameForElement(AvailableSpace.Key);
+					}
+					return FText::FromName(Label);
+				})
+				.OnTextCommitted_Lambda([this, AvailableSpace](const FText& InText, ETextCommit::Type InCommitType)
+				{
+					if(InCommitType == ETextCommit::OnCleared)
+					{
+						return;
+					}
+					UControlRigBlueprint* Blueprint = PerElementInfos[0].GetBlueprint();
+					URigHierarchyController* Controller = Blueprint->GetHierarchyController();
+					(void)Controller->SetAvailableSpaceLabel(PerElementInfos[0].Element.GetKey(), AvailableSpace.Key, *InText.ToString(), true);
+				})
+				.ToolTipText_Lambda([this, Index, AvailableSpace]()
+				{
+					if(Index == 0)
+					{
+						return FText::Format(
+							LOCTEXT("AvailableSpaceToolTipDefaultParentFormat", "{0}\n\nThis is the default parent - the label cannot be edited."),
+							GetDisplayNameForElement(AvailableSpace.Key));
+					}
+					return FText::Format(
+						LOCTEXT("AvailableSpaceToolTipFormat", "{0}\n\nDouble-click here to edit the label of this space."),
+						GetDisplayNameForElement(AvailableSpace.Key));
 				})
 			]
 
@@ -3839,7 +4402,7 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 				.ButtonStyle( FAppStyle::Get(), "NoBorder" )
 				.OnClicked_Lambda([this, AvailableSpace]() -> FReply
 				{
-					return OnSelectElementClicked(AvailableSpace);
+					return OnSelectElementClicked(AvailableSpace.Key);
 				})
 				.ContentPadding(0)
 				.ToolTipText(LOCTEXT("SelectElementInHierarchy", "Select Element in hierarchy"))
@@ -3868,7 +4431,7 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 					{
 						FScopedTransaction Transaction(LOCTEXT("MoveAvailableSpaceUp", "Move Available Space Up"));
 						HierarchyToChange->Modify();
-						Controller->SetAvailableSpaceIndex(ControlKey, AvailableSpace, Index - 2);
+						Controller->SetAvailableSpaceIndex(ControlKey, AvailableSpace.Key, Index - 2);
 						PropertyUtilities->ForceRefresh();
 					}
 					return FReply::Handled();
@@ -3894,7 +4457,7 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 					{
 						FScopedTransaction Transaction(LOCTEXT("MoveAvailableSpaceDown", "Move Available Space Down"));
 						HierarchyToChange->Modify();
-						Controller->SetAvailableSpaceIndex(ControlKey, AvailableSpace, Index);
+						Controller->SetAvailableSpaceIndex(ControlKey, AvailableSpace.Key, Index);
 						PropertyUtilities->ForceRefresh();
 					}
 					return FReply::Handled();
@@ -3923,11 +4486,11 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 						HierarchyToChange->Modify();
 						if(bIsAnimationChannel)
 						{
-							Controller->RemoveChannelHost(ControlKey, AvailableSpace);
+							Controller->RemoveChannelHost(ControlKey, AvailableSpace.Key);
 						}
 						else
 						{
-							Controller->RemoveAvailableSpace(ControlKey, AvailableSpace);
+							Controller->RemoveAvailableSpace(ControlKey, AvailableSpace.Key);
 						}
 						PropertyUtilities->ForceRefresh();
 					}
@@ -3957,7 +4520,7 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 						{
 							FScopedTransaction Transaction(LOCTEXT("MoveAvailableSpaceUp", "Move Available Space Up"));
 							HierarchyToChange->Modify();
-							Controller->SetAvailableSpaceIndex(ControlKey, AvailableSpace, Index - 2);
+							Controller->SetAvailableSpaceIndex(ControlKey, AvailableSpace.Key, Index - 2);
 							PropertyUtilities->ForceRefresh();
 						}
 					}),
@@ -3974,7 +4537,7 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 						{
 							FScopedTransaction Transaction(LOCTEXT("MoveAvailableSpaceDown", "Move Available Space Down"));
 							HierarchyToChange->Modify();
-							Controller->SetAvailableSpaceIndex(ControlKey, AvailableSpace, Index);
+							Controller->SetAvailableSpaceIndex(ControlKey, AvailableSpace.Key, Index);
 							PropertyUtilities->ForceRefresh();
 						}
 					}),
@@ -3994,11 +4557,11 @@ void FRigControlElementDetails::CustomizeAvailableSpaces(IDetailLayoutBuilder& D
 						HierarchyToChange->Modify();
 						if(bIsAnimationChannel)
 						{
-							Controller->RemoveChannelHost(ControlKey, AvailableSpace);
+							Controller->RemoveChannelHost(ControlKey, AvailableSpace.Key);
 						}
 						else
 						{
-							Controller->RemoveAvailableSpace(ControlKey, AvailableSpace);
+							Controller->RemoveAvailableSpace(ControlKey, AvailableSpace.Key);
 						}
 						PropertyUtilities->ForceRefresh();
 					}
@@ -4107,7 +4670,7 @@ TSharedRef<SWidget> FRigControlElementDetails::GetAddSpaceContent(const TSharedR
 		return PerElementInfos[0].GetHierarchy();
 	});
 	RigTreeDelegates.OnGetDisplaySettings = FOnGetRigTreeDisplaySettings::CreateSP(this, &FRigControlElementDetails::GetDisplaySettings);
-	RigTreeDelegates.OnGetSelection = FOnRigTreeGetSelection::CreateLambda([]() -> TArray<FRigElementKey> { return {}; });
+	RigTreeDelegates.OnGetSelection = FOnRigTreeGetSelection::CreateLambda([]() -> TArray<FRigHierarchyKey> { return {}; });
 	RigTreeDelegates.OnSelectionChanged = FOnRigTreeSelectionChanged::CreateSP(this, &FRigControlElementDetails::OnAddSpaceSelection, PropertyUtilities);
 
 	return SNew(SBox)
@@ -4132,7 +4695,7 @@ void FRigControlElementDetails::OnAddSpaceSelection(TSharedPtr<FRigTreeElement> 
 	if(Selection)
 	{
 		const FRigElementKey ChildKey = PerElementInfos[0].GetElement()->GetKey();
-		const FRigElementKey NewParentKey = Selection->Key;
+		const FRigElementKey NewParentKey = Selection->Key.GetElement();
 		URigHierarchy* HierarchyToChange = PerElementInfos[0].GetDefaultHierarchy();
 		AddSpaceMenuAnchor->SetIsOpen(false);
 
@@ -4429,36 +4992,45 @@ void FRigControlElementDetails::CustomizeShape(IDetailLayoutBuilder& DetailBuild
 	.IsEnabled(bIsEnabled)
 	.DisplayToggle(false)
 	.DisplayRelativeWorld(false)
-	.Font(IDetailLayoutBuilder::GetDetailFont());
+	.Font(IDetailLayoutBuilder::GetDetailFont())
+	.PreventThrottling(true);
 
 	TArray<FRigElementKey> Keys = GetElementKeys();
 	Keys = PerElementInfos[0].GetHierarchy()->SortKeys(Keys);
 
-	auto GetShapeTransform = [this](
+	TWeakPtr<FRigControlElementDetails> WeakThisPtr = StaticCastWeakPtr<FRigControlElementDetails>(AsWeak());
+
+	auto GetShapeTransform = [WeakThisPtr](
 		const FRigElementKey& Key
 		) -> FEulerTransform
 	{
-		if(const FPerElementInfo& Info = FindElement(Key))
+		if(const TSharedPtr<FRigTransformElementDetails> StrongThisPtr = WeakThisPtr.Pin())
 		{
-			if(FRigControlElement* ControlElement = Info.GetElement<FRigControlElement>())
+			if(const FPerElementInfo& Info = StrongThisPtr->FindElement(Key))
 			{
-				return FEulerTransform(Info.GetHierarchy()->GetControlShapeTransform(ControlElement, ERigTransformType::InitialLocal));
+				if(FRigControlElement* ControlElement = Info.GetElement<FRigControlElement>())
+				{
+					return FEulerTransform(Info.GetHierarchy()->GetControlShapeTransform(ControlElement, ERigTransformType::InitialLocal));
+				}
 			}
 		}
 		return FEulerTransform::Identity;
 	};
 
-	auto SetShapeTransform = [this](
+	auto SetShapeTransform = [WeakThisPtr](
 		const FRigElementKey& Key,
 		const FEulerTransform& InTransform,
 		bool bSetupUndo
 		)
 	{
-		if(const FPerElementInfo& Info = FindElement(Key))
+		if(const TSharedPtr<FRigTransformElementDetails> StrongThisPtr = WeakThisPtr.Pin())
 		{
-			if(const FRigControlElement* ControlElement = Info.GetDefaultElement<FRigControlElement>())
+			if(const FPerElementInfo& Info = StrongThisPtr->FindElement(Key))
 			{
-				Info.GetDefaultHierarchy()->SetControlShapeTransform((FRigControlElement*)ControlElement, InTransform.ToFTransform(), ERigTransformType::InitialLocal, bSetupUndo, true, bSetupUndo);
+				if(const FRigControlElement* ControlElement = Info.GetDefaultElement<FRigControlElement>())
+				{
+					Info.GetDefaultHierarchy()->SetControlShapeTransform((FRigControlElement*)ControlElement, InTransform.ToFTransform(), ERigTransformType::InitialLocal, bSetupUndo, true, bSetupUndo);
+				}
 			}
 		}
 	};
@@ -5240,7 +5812,7 @@ FDetailWidgetRow& FRigControlElementDetails::CreateEnumValueWidgetRow(
 		else
 		{
 			// If the key was not found for selected elements, it might be a child channel of one of the elements
-			for (const FPerElementInfo ElementInfo : PerElementInfos)
+			for (const FPerElementInfo& ElementInfo : PerElementInfos)
 			{
 				if (const FRigControlElement* ControlElement = ElementInfo.GetElement<FRigControlElement>())
 				{
@@ -5584,6 +6156,7 @@ FDetailWidgetRow& FRigControlElementDetails::CreateVector2DValueWidgetRow(
 		 .OnToggleXChanged(OnToggleXChanged)
 		 .OnToggleYChanged(OnToggleYChanged)
 		 .IsEnabled(bIsEnabled)
+		 .PreventThrottling(true)
 	]
 	.CopyAction(FUIAction(
 	FExecuteAction::CreateLambda([ValueType, Keys, Hierarchy]()
@@ -5654,6 +6227,7 @@ void FRigNullElementDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 {
 	FRigTransformElementDetails::CustomizeDetails(DetailBuilder);
 	CustomizeTransform(DetailBuilder);
+	CustomizeComponents(DetailBuilder);
 	CustomizeMetadata(DetailBuilder);
 }
 
@@ -5661,8 +6235,9 @@ void FRigConnectorElementDetails::CustomizeDetails(IDetailLayoutBuilder& DetailB
 {
 	FRigTransformElementDetails::CustomizeDetails(DetailBuilder);
 	CustomizeSettings(DetailBuilder);
-	//CustomizeTransform(DetailBuilder);
-	//CustomizeMetadata(DetailBuilder);
+	CustomizeComponents(DetailBuilder);
+	CustomizeConnectorTargets(DetailBuilder);
+	CustomizeMetadata(DetailBuilder);
 }
 
 void FRigConnectorElementDetails::CustomizeSettings(IDetailLayoutBuilder& DetailBuilder)
@@ -5682,8 +6257,9 @@ void FRigConnectorElementDetails::CustomizeSettings(IDetailLayoutBuilder& Detail
 
 	IDetailCategoryBuilder& SettingsCategory = DetailBuilder.EditCategory(TEXT("Settings"), LOCTEXT("Settings", "Settings"));
 
+	ConnectorTypeHandle = SettingsHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FRigConnectorSettings, Type));
 	SettingsCategory
-		.AddProperty(SettingsHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FRigConnectorSettings, Type)))
+		.AddProperty(ConnectorTypeHandle)
 		.IsEnabled(false);
 
 	SettingsCategory
@@ -5717,6 +6293,16 @@ void FRigConnectorElementDetails::CustomizeSettings(IDetailLayoutBuilder& Detail
 		}
 	}
 
+	IsArrayHandle = SettingsHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FRigConnectorSettings, bIsArray));
+	IDetailPropertyRow& IsArrayPropertyRow = SettingsCategory
+		.AddProperty(IsArrayHandle)
+		.IsEnabled(IsArrayEnabled());
+
+	if(!IsArrayEnabled())
+	{
+		IsArrayPropertyRow.ToolTip(LOCTEXT("PrimaryConnectorsDontAllowArrayToolTip", "Primary Connectors don't support arrays. Add a secondary connector for that."));
+	}
+
 	if(!bHideRules)
 	{
 		SettingsCategory
@@ -5725,11 +6311,144 @@ void FRigConnectorElementDetails::CustomizeSettings(IDetailLayoutBuilder& Detail
 	}
 }
 
+void FRigConnectorElementDetails::CustomizeConnectorTargets(IDetailLayoutBuilder& DetailBuilder)
+{
+	if(PerElementInfos.Num() != 1)
+	{
+		return;
+	}
+
+	const bool bArrayEnabled = IsArrayEnabled();
+
+	URigHierarchy* Hierarchy = PerElementInfos[0].GetHierarchy();
+	check(Hierarchy);
+
+	FRigTreeDelegates RigTreeDelegates;
+	RigTreeDelegates.OnGetHierarchy.BindLambda([Hierarchy]()
+	{
+		return Hierarchy;
+	});
+
+	TArray<FRigElementKey> CurrentTargets;
+	if(const UControlRig* ControlRig = Hierarchy->GetTypedOuter<UControlRig>())
+	{
+		if(const FRigConnectorElement* Connector = PerElementInfos[0].Element.Get<FRigConnectorElement>())
+		{
+			const FRigElementKeyRedirector Redirector = ControlRig->GetElementKeyRedirector();
+			const FRigElementKeyRedirector::FCachedKeyArray* Cache = Redirector.Find(Connector->GetKey());
+			if(Cache && !Cache->IsEmpty())
+			{
+				for(int32 Index = 0; Index < Cache->Num(); Index++)
+				{
+					CurrentTargets.Add((*Cache)[Index].GetKey());
+				}
+			}
+		}
+	}
+
+	IDetailCategoryBuilder& TargetsCategory = DetailBuilder.EditCategory(TEXT("Targets"), LOCTEXT("Targets", "Targets"));
+	FDetailWidgetRow& TargetsRow = TargetsCategory.AddCustomRow(LOCTEXT("Targets", "Targets"));
+	
+	TSharedRef<SRigConnectorTargetWidget> ConnectorTargetWidget = SNew(SRigConnectorTargetWidget)
+	.Outer(PerElementInfos[0].WrapperObject.Get())
+	.ConnectorKey(PerElementInfos[0].Element.GetKey())
+	.IsArray(bArrayEnabled)
+	.ExpandArrayByDefault(true)
+	.Targets(CurrentTargets)
+	.OnSetTargetArray(FRigConnectorTargetWidget_SetTargetArray::CreateSP(this, &FRigConnectorElementDetails::OnTargetsChanged))
+	.RigTreeDelegates(RigTreeDelegates);
+
+	if(bArrayEnabled)
+	{
+		TargetsRow.WholeRowContent()
+		[
+			ConnectorTargetWidget
+		];
+	}
+	else
+	{
+		TargetsRow
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("Target", "Target"))
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+		]
+		.ValueContent()
+		[
+			ConnectorTargetWidget
+		];
+	}
+}
+
+TOptional<EConnectorType> FRigConnectorElementDetails::GetConnectorType() const
+{
+	TOptional<EConnectorType> Result;
+	for (const FPerElementInfo& Info : PerElementInfos)
+	{
+		if(const FRigConnectorElement* Connector = Info.GetElement<FRigConnectorElement>())
+		{
+			if(!Result.IsSet())
+			{
+				Result = Connector->Settings.Type;
+			}
+			else if(Result.GetValue() != Connector->Settings.Type)
+			{
+				return {};
+			}
+		}
+	}
+	return Result;
+}
+
+TOptional<bool> FRigConnectorElementDetails::GetIsConnectorArray() const
+{
+	TOptional<bool> Result;
+	for (const FPerElementInfo& Info : PerElementInfos)
+	{
+		if(const FRigConnectorElement* Connector = Info.GetElement<FRigConnectorElement>())
+		{
+			if(!Result.IsSet())
+			{
+				Result = Connector->IsArrayConnector();
+			}
+			else if(Result.GetValue() != Connector->IsArrayConnector())
+			{
+				return {};
+			}
+		}
+	}
+	return Result;
+}
+
+bool FRigConnectorElementDetails::IsArrayEnabled() const
+{
+	const TOptional<EConnectorType> ConnectorType = GetConnectorType();
+	if(ConnectorType.Get(EConnectorType::Primary) != EConnectorType::Primary)
+	{
+		return !IsAnyConnectorImported();
+	}
+	return false;
+}
+
+bool FRigConnectorElementDetails::OnTargetsChanged(TArray<FRigElementKey> InTargets)
+{
+	if(PerElementInfos.Num() == 1)
+	{
+		if(UControlRigBlueprint* ControlRigBlueprint = PerElementInfos[0].GetBlueprint())
+		{
+			return ControlRigBlueprint->ResolveConnectorToArray(PerElementInfos[0].Element.GetKey(), InTargets, true);
+		}
+	}
+	return false;
+}
+
 void FRigSocketElementDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 {
 	FRigTransformElementDetails::CustomizeDetails(DetailBuilder);
 	CustomizeSettings(DetailBuilder);
 	CustomizeTransform(DetailBuilder);
+	CustomizeComponents(DetailBuilder);
 	CustomizeMetadata(DetailBuilder);
 }
 
@@ -6047,97 +6766,54 @@ void FRigConnectionRuleDetails::OnRuleContentChanged()
 	StructPropertyHandle->GetParentHandle()->NotifyPostChange(EPropertyChangeType::ValueSet);
 }
 
-void FRigPhysicsElementDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
+void FRigBaseComponentDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 {
-	FRigTransformElementDetails::CustomizeDetails(DetailBuilder);
-	CustomizeSettings(DetailBuilder);
-	CustomizeTransform(DetailBuilder);
-	CustomizeMetadata(DetailBuilder);
-}
+	TArray<TWeakObjectPtr<UObject>> DetailObjects;
+	DetailBuilder.GetObjectsBeingCustomized(DetailObjects);
 
-void FRigPhysicsElementDetails::CustomizeSettings(IDetailLayoutBuilder& DetailBuilder)
-{
-	if(PerElementInfos.IsEmpty())
+	bool bIsReadOnly = false;
+	TArray<URigVMDetailsViewWrapperObject*> WrapperObjects;
+	for(TWeakObjectPtr<UObject> DetailObject : DetailObjects)
 	{
-		return;
-	}
-
-	if(IsAnyElementNotOfType(ERigElementType::Physics))
-	{
-		return;
-	}
-
-	const TSharedPtr<IPropertyHandle> SolverHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(FRigPhysicsElement, Solver));
-	DetailBuilder.HideProperty(SolverHandle);
-
-	const TSharedPtr<IPropertyHandle> SettingsHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(FRigPhysicsElement, Settings));
-	DetailBuilder.HideProperty(SettingsHandle);
-
-	IDetailCategoryBuilder& PhysicsCategory = DetailBuilder.EditCategory(TEXT("Physics"), LOCTEXT("Physics", "Physics"));
-
-	FDetailWidgetRow& SolverNameRow = PhysicsCategory.AddCustomRow(LOCTEXT("SolverName", "Solver Name"));
-	SolverNameRow.IsEnabled(false);
-	SolverNameRow.NameContent()
-	[
-		SNew(STextBlock)
-		.Text(LOCTEXT("SolverName", "Solver Name"))
-		.Font(IDetailLayoutBuilder::GetDetailFont())
-	];
-	SolverNameRow.ValueContent()
-	[
-		SNew(SEditableText)
-		.Text(this, &FRigPhysicsElementDetails::GetSolverNameText)
-		.Font(IDetailLayoutBuilder::GetDetailFont())
-	];
-
-	PhysicsCategory
-	.AddProperty(SolverHandle)
-	.DisplayName(LOCTEXT("SolverGuid", "Solver Guid"))
-	.IsEnabled(false);
-
-	const bool bIsProcedural = IsAnyElementProcedural();
-
-	PhysicsCategory
-		.AddProperty(SettingsHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FRigPhysicsSettings, Mass)))
-		.IsEnabled(!bIsProcedural);
-}
-
-FText FRigPhysicsElementDetails::GetSolverNameText() const
-{
-	if(PerElementInfos.Num() > 0)
-	{
-		if(const URigHierarchy* Hierarchy = PerElementInfos[0].GetHierarchy())
+		URigVMDetailsViewWrapperObject* WrapperObject = CastChecked<URigVMDetailsViewWrapperObject>(DetailObject.Get());
+		if(WrapperObject->GetWrappedStruct()->IsChildOf(FRigBaseComponent::StaticStruct()))
 		{
-			TOptional<FText> FirstValue;
+			WrapperObjects.Add(WrapperObject);
 			
-			for(const FPerElementInfo& Info : PerElementInfos)
+			if (const URigHierarchy* Hierarchy = Cast<URigHierarchy>(WrapperObject->GetSubject()))
 			{
-				if(const FRigPhysicsElement* PhysicsElement = Info.Element.Get<FRigPhysicsElement>())
+				const FRigBaseComponent WrappedComponent = WrapperObject->GetContent<FRigBaseComponent>();
+				if(const FRigBaseComponent* Component = Hierarchy->FindComponent(WrappedComponent.GetKey()))
 				{
-					if(const FRigPhysicsSolverDescription* Solver = Hierarchy->FindPhysicsSolver(PhysicsElement->Solver))
+					if(Component->IsProcedural())
 					{
-						const FText SolverName = FText::FromName(Solver->Name);
-						if(FirstValue.IsSet())
-						{
-							if(!FirstValue.GetValue().EqualTo(SolverName))
-							{
-								return ControlRigDetailsMultipleValues;	
-							}
-						}
-						else
-						{
-							FirstValue = SolverName;
-						}
+						bIsReadOnly = true;
+						break;
 					}
 				}
 			}
+		}
+	}
 
-			if(FirstValue.IsSet())
+	if(bIsReadOnly)
+	{
+		TArray<FName> CategoryNames;
+		DetailBuilder.GetCategoryNames(CategoryNames);
+		for(const FName& CategoryName : CategoryNames)
+		{
+			TArray<TSharedRef<IPropertyHandle>> Properties;
+			IDetailCategoryBuilder& Category = DetailBuilder.EditCategory(CategoryName);
+			Category.GetDefaultProperties(Properties);
+			
+			for(TSharedRef<IPropertyHandle>& Property : Properties)
 			{
-				return FirstValue.GetValue();
+				if(IDetailPropertyRow* Row = DetailBuilder.EditDefaultProperty(Property))
+				{
+					Row->IsEnabled(false);
+				}
 			}
 		}
 	}
-	return FText();
 }
+
 #undef LOCTEXT_NAMESPACE

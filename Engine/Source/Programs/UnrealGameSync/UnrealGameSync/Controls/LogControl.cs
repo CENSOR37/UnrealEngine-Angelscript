@@ -16,7 +16,7 @@ using Microsoft.Extensions.Logging;
 
 namespace UnrealGameSync
 {
-	public class LogControl : UserControl
+	public class LogControl : UserControl, ICustomThemeHandler
 	{
 		[Flags]
 		public enum ScrollInfoMask : int
@@ -119,6 +119,9 @@ namespace UnrealGameSync
 		TextSelection? _selection;
 
 		Size _fontSize;
+		Color _textColor = Color.Black;
+		Color _warningColor = Color.FromArgb(128, 128, 0);
+		Color _errorColor = Color.FromArgb(189, 54, 47);
 
 		Timer? _selectionScrollTimer;
 		int _autoScrollRate = 0;
@@ -201,11 +204,24 @@ namespace UnrealGameSync
 
 			_logFileStream.Seek(0, SeekOrigin.Begin);
 
+			int batchSize = 1024;
 			using StreamReader reader = new StreamReader(_logFileStream, leaveOpen: true);
-			string text = reader.ReadToEnd().TrimEnd('\r', '\n');
-			if (text.Length > 0)
+
+			List<string> lines = new List<string>(batchSize);
+			while (!reader.EndOfStream)
 			{
-				AddLinesInternal(text.Split('\n').Select(x => x + "\n").ToList());
+				lines.Add(reader.ReadLine()!.TrimEnd('\r', '\n'));
+
+				if (lines.Count >= batchSize)
+				{
+					AddLinesInternal(lines.Select(x => x + "\n").ToList());
+					lines.Clear();
+				}
+			}
+
+			if (lines.Any())
+			{
+				AddLinesInternal(lines.Select(x => x + "\n").ToList());
 			}
 
 			Invalidate();
@@ -556,6 +572,7 @@ namespace UnrealGameSync
 			if (e.Button == MouseButtons.Right)
 			{
 				ContextMenuStrip!.Show(this, e.Location);
+				ProgramApplicationContext.GetThemeManager()?.ApplyThemeRecursively(ContextMenuStrip);
 			}
 		}
 
@@ -763,15 +780,15 @@ namespace UnrealGameSync
 				Color textColor;
 				if (Regex.IsMatch(_lines[idx], "(?<!\\w)error[: ]", RegexOptions.IgnoreCase))
 				{
-					textColor = Color.FromArgb(189, 54, 47);
+					textColor = _errorColor;
 				}
 				else if (Regex.IsMatch(_lines[idx], "(?<!\\w)warning[: ]", RegexOptions.IgnoreCase))
 				{
-					textColor = Color.FromArgb(128, 128, 0);
+					textColor = _warningColor;
 				}
 				else
 				{
-					textColor = Color.Black;
+					textColor = _textColor;
 				}
 
 				int textY = (idx - _scrollLine) * _fontSize.Height;
@@ -916,6 +933,17 @@ namespace UnrealGameSync
 					selectMaxIdx = 0;
 				}
 			}
+		}
+
+		public void ApplyTheme(ApplicationThemeManager themeManager)
+		{
+			themeManager.DefaultApplyThemeToControl(this);
+
+			BackColor = themeManager.Theme.InputBackgroundColor;
+			ForeColor = themeManager.Theme.TextColor;
+			_textColor = themeManager.Theme.TextColor;
+			_warningColor= themeManager.Theme.WarningColor;
+			_errorColor = themeManager.Theme.ErrorColor;
 		}
 	}
 

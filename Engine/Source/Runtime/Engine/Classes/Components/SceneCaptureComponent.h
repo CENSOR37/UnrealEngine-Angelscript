@@ -14,6 +14,7 @@
 
 class AActor;
 class FSceneViewStateInterface;
+class UMaterialParameterCollection;
 class UPrimitiveComponent;
 
 /** 
@@ -104,6 +105,14 @@ class USceneCaptureComponent : public USceneComponent
 	 */
 	uint8 bSuppressGpuCaptureOrDump : 1;
 
+	/**
+	 * Whether this capture should be excluded from tracking scene texture extents.  This should be set when this capture is not expected to be
+	 * frequently used, especially if the capture resolution is very large.  Setting this for a single-use capture will avoid influencing other
+	 * scene texture extent decisions and avoid a possible ongoing increase in memory usage.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = SceneCapture)
+	uint8 bExcludeFromSceneTextureExtents : 1;
+
 	/** Whether to persist the rendering state even if bCaptureEveryFrame==false.  This allows velocities for Motion Blur and Temporal AA to be computed. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = SceneCapture, meta = (editcondition = "!bCaptureEveryFrame"))
 	bool bAlwaysPersistRenderingState;
@@ -139,6 +148,22 @@ class USceneCaptureComponent : public USceneComponent
 	/** Whether to use ray tracing for this capture. Ray Tracing must be enabled in the project. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = SceneCapture)
 	bool bUseRayTracingIfEnabled;
+
+	/** Store WorldToLocal and/or Projection matrices (2D capture only) to a Material Parameter Collection on render. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=SceneCapture, AdvancedDisplay)
+	TObjectPtr<UMaterialParameterCollection> CollectionTransform;
+
+	/** Parameter name of the first element of the transform in the CollectionTransform Material Parameter Collection set above.  Requires space for 5 vectors (large world coordinate transform). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=SceneCapture, AdvancedDisplay)
+	FName CollectionTransformWorldToLocal;
+
+	/** Parameter name of the first element of the transform in the CollectionTransform Material Parameter Collection set above.  Requires space for 4 vectors. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=SceneCapture, AdvancedDisplay)
+	FName CollectionTransformProjection;
+
+	/** View / light masking support.  Controls which lights should affect this view. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=SceneCapture)
+	FViewLightingChannels ViewLightingChannels;
 
 	/** ShowFlags for the SceneCapture's ViewFamily, to control rendering settings for this view. Hidden but accessible through details customization */
 	UE_DEPRECATED_FORGAME(5.5, "Public access to this property is deprecated, and it will become private in a future release. Please use SetShowFlagSettings and GetShowFlagSettings instead.")
@@ -240,10 +265,25 @@ public:
 	/** Whether this component is a USceneCaptureComponentCube */
 	virtual bool IsCube() const { return false; }
 
-	/** Updates "FrameUpdated" field, returns "true" if this is one of multiple scene captures this frame.  Called from FScene::UpdateSceneCaptureContents. */
-	ENGINE_API bool SetFrameUpdated();
+	UE_DEPRECATED(5.6, "SetFrameUpdated is no longer used")
+	bool SetFrameUpdated() { return false; }
 
+	UE_DEPRECATED(5.6, "UpdateSceneCaptureContents now requires a SceneRenderBuilder")
 	virtual void UpdateSceneCaptureContents(FSceneInterface* Scene) {};
+
+	virtual void UpdateSceneCaptureContents(FSceneInterface* Scene, class ISceneRenderBuilder& SceneRenderBuilder) {};
+
+	/**
+	 * Returns whether a scene capture doesn't want or need lighting, and can disable several additional rendering features to save performance
+	 * (see DisableFeaturesForUnlit in ShowFlags.h).  Depth or base pass outputs aren't affected by lighting, while SceneColor outputs may be generated
+	 * with the Lighting flag disabled by the user.  FinalColor requires post processing, and so is assumed to require additional features, and can't
+	 * take advantage of disabling features for unlit.
+	 */
+	bool IsUnlit() const
+	{
+		return CaptureSource == SCS_SceneDepth || CaptureSource == SCS_DeviceDepth || CaptureSource == SCS_Normal || CaptureSource == SCS_BaseColor ||
+			(ShowFlags.Lighting == false && (CaptureSource == SCS_SceneColorHDR || CaptureSource == SCS_SceneColorHDRNoAlpha || CaptureSource == SCS_SceneColorSceneDepth));
+	}
 
 protected:
 	/** Update the show flags from our show flags settings (ideally, you'd be able to set this more directly, but currently unable to make FEngineShowFlags a UStruct to use it as a FProperty...) */
@@ -261,9 +301,6 @@ protected:
 	 * NOTE: It is not safe to put a FSceneViewStateReference in a TArray, which moves its contents around without calling element constructors during realloc.
 	 */
 	TIndirectArray<FSceneViewStateReference> ViewStates;
-
-	/** Frame this scene capture was last updated */
-	uint64 FrameUpdated;
 
 #if WITH_EDITORONLY_DATA
 	/** The mesh used by ProxyMeshComponent */

@@ -622,7 +622,7 @@ bool FConcertSandboxPlatformFile::IterateDirectoryStat(const TCHAR* Directory, F
 	return LowerLevel->IterateDirectoryStat(Directory, Visitor); // Note: Using the path we were given here to ensure the calling code gets the expected path
 }
 
-IAsyncReadFileHandle* FConcertSandboxPlatformFile::OpenAsyncRead(const TCHAR* Filename)
+IAsyncReadFileHandle* FConcertSandboxPlatformFile::OpenAsyncRead(const TCHAR* Filename, bool bAllowWrite /*= false*/)
 {
 	const FConcertSandboxPlatformFilePath ResolvedPath = ToSandboxPath(Filename);
 
@@ -630,11 +630,11 @@ IAsyncReadFileHandle* FConcertSandboxPlatformFile::OpenAsyncRead(const TCHAR* Fi
 	{
 		if (IsPathDeleted(ResolvedPath) || LowerLevel->FileExists(*ResolvedPath.GetSandboxPath()))
 		{
-			return LowerLevel->OpenAsyncRead(*ResolvedPath.GetSandboxPath());
+			return LowerLevel->OpenAsyncRead(*ResolvedPath.GetSandboxPath(), bAllowWrite);
 		}
 	}
 
-	return LowerLevel->OpenAsyncRead(*ResolvedPath.GetNonSandboxPath());
+	return LowerLevel->OpenAsyncRead(*ResolvedPath.GetNonSandboxPath(), bAllowWrite);
 }
 
 void FConcertSandboxPlatformFile::SetAsyncMinimumPriority(EAsyncIOPriorityAndFlags MinPriority)
@@ -1212,16 +1212,19 @@ void FConcertSandboxPlatformFile::MigrateFileToSandbox(const FConcertSandboxPlat
 
 	if (LowerLevel->FileExists(*InPath.GetSandboxPath()))
 	{
+		UE_LOG(LogConcert, Verbose, TEXT("MigrateFileToSandbox: Sandbox has the file %s already at this location. Nothing to do."), *InPath.GetSandboxPath() );
 		// Sandbox already has a file at this location - nothing to do
 		return;
 	}
 
 	if (!LowerLevel->FileExists(*InPath.GetNonSandboxPath()))
 	{
+		UE_LOG(LogConcert, Verbose, TEXT("MigrateFileToSandbox: There is no file %s at this location. Nothing to do."), *InPath.GetNonSandboxPath() );
 		// Non-sandbox has no file at this location - nothing to do
 		return;
 	}
 
+	UE_LOG(LogConcert, Verbose, TEXT("MigrateFileToSandbox: Copying file %s into the sandbox."), *InPath.GetNonSandboxPath() );
 	// Copy the file into the sandbox
 	LowerLevel->CopyFile(*InPath.GetSandboxPath(), *InPath.GetNonSandboxPath());
 

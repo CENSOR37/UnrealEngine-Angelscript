@@ -74,6 +74,7 @@
 #include "ClothingAssetFactoryInterface.h"
 #include "Widgets/Layout/SExpandableArea.h"
 #include "SKismetInspector.h"
+#include "PersonaModule.h"
 #include "PropertyEditorDelegates.h"
 #include "IEditableSkeleton.h"
 #include "IMeshReductionManagerModule.h"
@@ -87,6 +88,8 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/CoreMisc.h"
+#include "InterchangeManager.h"
+#include "InterchangeAssetImportData.h"
 #include "SPerQualityLevelPropertiesWidget.h"
 #include "UObject/SavePackage.h"
 
@@ -95,6 +98,16 @@
 DEFINE_LOG_CATEGORY(LogSkeletalMeshPersonaMeshDetail);
 
 #define SUFFIXE_DEFAULT_MATERIAL TEXT(" (Default)")
+
+
+static bool GEnableSKeletalMeshMaterialSlotOverlayMaterialUI = false;
+static FAutoConsoleVariableRef CCvarEnableSKeletalMeshMaterialSlotOverlayMaterialUI(
+	TEXT("SkeletalMesh.FeatureFlags.UI.ShowMaterialSlotOverlayMaterial"),
+	GEnableSKeletalMeshMaterialSlotOverlayMaterialUI,
+	TEXT("Whether skeletal mesh editor show material overlay per material slot UI."),
+	ECVF_Default);
+
+
 /*
 * Custom data key
 */
@@ -157,27 +170,31 @@ IDetailCategoryBuilder&  GetLODIndexCategory(IDetailLayoutBuilder& DetailLayout,
 {
 	FString CategoryName = FString(TEXT("LOD"));
 	CategoryName.AppendInt(LODIndex);
-	FText LODLevelString = FText::FromString(FString(TEXT("LOD ")) + FString::FromInt(LODIndex));
-	return DetailLayout.EditCategory(*CategoryName, LODLevelString, ECategoryPriority::Important);
+	FText LODLevelLabel = FText::Format(LOCTEXT("LODIndexLabel", "LOD {0}"), FText::AsNumber(LODIndex));
+	return DetailLayout.EditCategory(*CategoryName, LODLevelLabel, ECategoryPriority::Important);
 }
 
-enum EButtonFlags
+enum class EButtonFlags
 {
 	/** No special property exporting flags */
-	BF_None = 0x00000000,
+	None = 0x00000000,
 
 	/** Show generate/apply button */
-	BF_Generate = 0x00000001,
+	Generate = 0x00000001,
 
 	/** Show reimport button */
-	BF_Reimport = 0x00000002,
+	Reimport = 0x00000002,
 
 	/** Show reimportnewfile button */
-	BF_ReimportNewFile = 0x00000004,
+	ReimportNewFile = 0x00000004,
 
 	/** Show remove button */
-	BF_Remove = 0x00000008
+	RemoveLOD = 0x00000008,
+
+	/** Show remove geometry button */
+	RemoveGeometry = 0x00000010
 };
+ENUM_CLASS_FLAGS(EButtonFlags)
 
 /**
  * Window for Nanite settings.
@@ -255,15 +272,16 @@ public:
 	SLATE_BEGIN_ARGS(SSkeletalLODActions)
 		: _LODIndex(INDEX_NONE)
 		, _PersonaToolkit(nullptr)
-		, _ButtonFlags(0)
+		, _ButtonFlags(EButtonFlags::None)
 	{}
 	SLATE_ARGUMENT(int32, LODIndex)
 	SLATE_ARGUMENT(TWeakPtr<IPersonaToolkit>, PersonaToolkit)
-	SLATE_ARGUMENT(uint32, ButtonFlags)
+	SLATE_ARGUMENT(EButtonFlags, ButtonFlags)
 	SLATE_ARGUMENT(FString, MeshDescriptionReferenceIDString)
 	SLATE_ARGUMENT(bool, BuildAvailable)
 	SLATE_EVENT(FOnClicked, OnApplyLODChangeClicked)
 	SLATE_EVENT(FOnClicked, OnRemoveLODClicked)
+	SLATE_EVENT(FOnClicked, OnRemoveGeometryClicked)
 	SLATE_EVENT(FOnClicked, OnReimportClicked)
 	SLATE_EVENT(FOnClicked, OnReimportNewFileClicked)
 
@@ -317,19 +335,19 @@ private:
 		if (!SkelMesh->IsValidLODIndex(LODIndex))
 		{
 			// Should be true for the button to exist except if we delete a LOD
-			return LOCTEXT("ReimportButton_NewFile_LODNotValid_ToolTip", "Cannot reimport, LOD was delete");
+			return LOCTEXT("ReimportButton_NewFile_LODNotValid_ToolTip", "Cannot reimport, LOD has been deleted.");
 		}
 
 		FSkeletalMeshLODInfo& LODInfo = *(SkelMesh->GetLODInfo(LODIndex));
 
 		FString Filename = FPaths::GetCleanFilename(LODInfo.SourceImportFilename);
 
-		return FText::Format(LOCTEXT("ReimportButton_NewFile_ToolTip", "Reimport LOD{0} using the current source file ({1})"), FText::AsNumber(LODIndex), FText::FromString(Filename));
+		return FText::Format(LOCTEXT("ReimportButton_NewFile_ToolTip", "Re-import LOD {0} using the current source file ({1})"), FText::AsNumber(LODIndex), FText::FromString(Filename));
 	}
 
 	FText GetReimportButtonNewFileToolTipText() const
 	{
-		return FText::Format(LOCTEXT("ReimportButton_ToolTip", "Choose a new file to reimport over this LOD (LOD{0})"), FText::AsNumber(LODIndex));
+		return FText::Format(LOCTEXT("ReimportButton_ToolTip", "Choose a new file to reimport over LOD {0}"), FText::AsNumber(LODIndex));
 	}
 
 	bool CanReimportFromSource() const
@@ -345,6 +363,18 @@ private:
 			USkeletalMesh* SkeletalMesh = SharedToolkit->GetMesh();
 
 			return LODSettingsChanged(SkeletalMesh, LODIndex);
+		}
+		return false;
+	}
+
+	bool CanRemoveGeometry() const
+	{
+		TSharedPtr<IPersonaToolkit> SharedToolkit = PersonaToolkit.Pin();
+		if (SharedToolkit.IsValid())
+		{
+			USkeletalMesh* SkeletalMesh = SharedToolkit->GetMesh();
+
+			return SkeletalMesh->IsValidLODIndex(LODIndex) && SkeletalMesh->HasMeshDescription(LODIndex);
 		}
 		return false;
 	}
@@ -388,18 +418,19 @@ public:
 
 private:
 	// Incoming arg data
-	int32 LODIndex;
+	int32 LODIndex = INDEX_NONE;
 	TWeakPtr<IPersonaToolkit> PersonaToolkit;
-	uint32 ButtonFlags;
-	bool BuildAvailable;
+	EButtonFlags ButtonFlags = EButtonFlags::None;
+	bool BuildAvailable = false;
 
 	FOnClicked OnApplyLODChangeClicked;
 	FOnClicked OnRemoveLODClicked;
+	FOnClicked OnRemoveGeometryClicked;
 	FOnClicked OnReimportClicked;
 	FOnClicked OnReimportNewFileClicked;
 
 	// Cached exists flag so we don't constantly hit the file system
-	bool bDoesSourceFileExist_Cached;
+	bool bDoesSourceFileExist_Cached = false;
 
 	FString MeshDescriptionReferenceIDString;
 };
@@ -412,6 +443,7 @@ void SSkeletalLODActions::Construct(const FArguments& InArgs)
 	MeshDescriptionReferenceIDString = InArgs._MeshDescriptionReferenceIDString;
 	OnApplyLODChangeClicked = InArgs._OnApplyLODChangeClicked;
 	OnRemoveLODClicked = InArgs._OnRemoveLODClicked;
+	OnRemoveGeometryClicked = InArgs._OnRemoveGeometryClicked;
 	OnReimportClicked = InArgs._OnReimportClicked;
 	OnReimportNewFileClicked = InArgs._OnReimportNewFileClicked;
 	BuildAvailable = InArgs._BuildAvailable;
@@ -428,7 +460,7 @@ void SSkeletalLODActions::Construct(const FArguments& InArgs)
 			]
 		];
 
-	if (OnApplyLODChangeClicked.IsBound() && (ButtonFlags & EButtonFlags::BF_Generate))
+	if (OnApplyLODChangeClicked.IsBound() && EnumHasAllFlags(ButtonFlags, EButtonFlags::Generate))
 	{
 		FText ButtonNameText = BuildAvailable ? LOCTEXT("ApplyLODChange", "Apply Changes") : LOCTEXT("RegenerateLOD", "Regenerate LOD");
 		WrapBox->AddSlot()
@@ -446,7 +478,7 @@ void SSkeletalLODActions::Construct(const FArguments& InArgs)
 		];
 	}
 
-	if (OnRemoveLODClicked.IsBound() && (ButtonFlags & EButtonFlags::BF_Remove))
+	if (OnRemoveLODClicked.IsBound() && EnumHasAllFlags(ButtonFlags, EButtonFlags::RemoveLOD))
 	{
 		WrapBox->AddSlot()
 		[
@@ -462,7 +494,25 @@ void SSkeletalLODActions::Construct(const FArguments& InArgs)
 		];
 	}
 
-	if (OnReimportClicked.IsBound() && (ButtonFlags & EButtonFlags::BF_Reimport))
+	if (OnRemoveGeometryClicked.IsBound() && EnumHasAllFlags(ButtonFlags, EButtonFlags::RemoveGeometry))
+	{
+		WrapBox->AddSlot()
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.ToolTipText(LOCTEXT("RemoveGeometryTooltip", "Remove the geometry stored on this LOD. The LOD will instead be automatically generated, based on another LOD."))
+			.IsEnabled(this, &SSkeletalLODActions::CanRemoveGeometry)
+			.OnClicked(OnRemoveGeometryClicked)
+			[
+				SNew(STextBlock)
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+				.Text(LOCTEXT("RemoveGeometry", "Remove Geometry"))
+			]
+		];
+	}
+	
+	if (OnReimportClicked.IsBound() && EnumHasAllFlags(ButtonFlags, EButtonFlags::Reimport))
 	{
 		WrapBox->AddSlot()
 		[
@@ -480,7 +530,7 @@ void SSkeletalLODActions::Construct(const FArguments& InArgs)
 		];
 	}
 
-	if (OnReimportNewFileClicked.IsBound() && (ButtonFlags & EButtonFlags::BF_ReimportNewFile))
+	if (OnReimportNewFileClicked.IsBound() && EnumHasAllFlags(ButtonFlags, EButtonFlags::ReimportNewFile))
 	{
 		WrapBox->AddSlot()
 		[
@@ -2574,6 +2624,7 @@ void FPersonaMeshDetails::OnPasteMaterialList()
 				if (MeshMaterials.IsValidIndex(MaterialIndex))
 				{
 					MeshMaterials[MaterialIndex].MaterialInterface = TempMaterials[MaterialIndex].MaterialInterface;
+					MeshMaterials[MaterialIndex].OverlayMaterialInterface = TempMaterials[MaterialIndex].OverlayMaterialInterface;
 				}
 			}
 			
@@ -2648,6 +2699,7 @@ void FPersonaMeshDetails::OnPasteMaterialItem(int32 CurrentSlot)
 				FSkeletalMaterial TmpSkeletalMaterial;
 				FJsonObjectConverter::JsonObjectToUStruct(RootJsonObject.ToSharedRef(), FSkeletalMaterial::StaticStruct(), &TmpSkeletalMaterial, 0, 0);
 				Mesh->GetMaterials()[CurrentSlot].MaterialInterface = TmpSkeletalMaterial.MaterialInterface;
+				Mesh->GetMaterials()[CurrentSlot].OverlayMaterialInterface = TmpSkeletalMaterial.OverlayMaterialInterface;
 			}
 
 			Mesh->PostEditChange();
@@ -2899,6 +2951,7 @@ void FPersonaMeshDetails::AddLODLevelCategories(IDetailLayoutBuilder& DetailLayo
 				MaterialListDelegates.OnMaterialChanged.BindSP(this, &FPersonaMeshDetails::OnMaterialArrayChanged, 0);
 				MaterialListDelegates.OnGenerateCustomNameWidgets.BindSP(this, &FPersonaMeshDetails::OnGenerateCustomNameWidgetsForMaterialArray);
 				MaterialListDelegates.OnGenerateCustomMaterialWidgets.BindSP(this, &FPersonaMeshDetails::OnGenerateCustomMaterialWidgetsForMaterialArray, 0);
+				MaterialListDelegates.OnGenerateExtraBottomWidget.BindSP(this, &FPersonaMeshDetails::OnGenerateMaterialListExtraBottomWidget, 0);
 				MaterialListDelegates.OnMaterialListDirty.BindSP(this, &FPersonaMeshDetails::OnMaterialListDirty);
 
 				MaterialListDelegates.OnCopyMaterialItem.BindSP(this, &FPersonaMeshDetails::OnCopyMaterialItem);
@@ -3101,8 +3154,21 @@ void FPersonaMeshDetails::AddLODLevelCategories(IDetailLayoutBuilder& DetailLayo
 					LODCategory.AddCustomBuilder(BuildSettingsWidgetsPerLOD[LODIndex].ToSharedRef());
 				}
 
-				uint32 ButtonFlag = (bShowGenerateButtons ? EButtonFlags::BF_Generate : 0) | (bShowReimportButtons ? EButtonFlags::BF_Reimport | EButtonFlags::BF_ReimportNewFile : 0) | (bShowRemoveButtons ? EButtonFlags::BF_Remove : 0);
-				if (ButtonFlag > 0)
+				EButtonFlags ButtonFlags = EButtonFlags::None;
+				if (bShowGenerateButtons)
+				{
+					ButtonFlags |= EButtonFlags::Generate;
+				}
+				if (bShowReimportButtons)
+				{
+					ButtonFlags |= EButtonFlags::Reimport | EButtonFlags::ReimportNewFile;
+				}
+				if (bShowRemoveButtons)
+				{
+					ButtonFlags |= EButtonFlags::RemoveLOD | EButtonFlags::RemoveGeometry;
+				}
+				
+				if (ButtonFlags != EButtonFlags::None)
 				{
 					FString MeshDescriptionReferenceIDString = LODModel.GetLODModelDeriveDataKey();
 					LODCategory.AddCustomRow(LOCTEXT("LODButtonsRow", "LOD Buttons"))
@@ -3113,12 +3179,12 @@ void FPersonaMeshDetails::AddLODLevelCategories(IDetailLayoutBuilder& DetailLayo
 							SNew(SSkeletalLODActions)
 							.LODIndex(LODIndex)
 							.PersonaToolkit(GetPersonaToolkit())
-							.ButtonFlags(ButtonFlag)
+							.ButtonFlags(ButtonFlags)
 							.MeshDescriptionReferenceIDString(MeshDescriptionReferenceIDString)
 							.BuildAvailable(bIsbuildAvailable)
-							//.OnApplyLODChangeClicked(this, &FPersonaMeshDetails::RegenerateLOD, LODIndex)
 							.OnApplyLODChangeClicked(this, &FPersonaMeshDetails::ApplyLODChanges, LODIndex)
 							.OnRemoveLODClicked(this, &FPersonaMeshDetails::RemoveOneLOD, LODIndex)
+							.OnRemoveGeometryClicked(this, &FPersonaMeshDetails::RemoveGeometryFromLOD, LODIndex)
 							.OnReimportClicked(this, &FPersonaMeshDetails::OnReimportLodClicked, EReimportButtonType::Reimport, LODIndex)
 							.OnReimportNewFileClicked(this, &FPersonaMeshDetails::OnReimportLodClicked, EReimportButtonType::ReimportWithNewFile, LODIndex)
 						];
@@ -3178,7 +3244,7 @@ FText FPersonaMeshDetails::GetLODCustomModeNameContent(int32 LODIndex) const
 	{
 		return LOCTEXT("GetLODCustomModeNameContent_None", "Custom");
 	}
-	return FText::Format(LOCTEXT("GetLODCustomModeNameContent", "LOD{0}"), LODIndex);
+	return FText::Format(LOCTEXT("GetLODCustomModeNameContent", "LOD {0}"), LODIndex);
 }
 
 ECheckBoxState FPersonaMeshDetails::IsLODCustomModeCheck(int32 LODIndex) const
@@ -4125,6 +4191,17 @@ FReply FPersonaMeshDetails::ApplyLODChanges(int32 LODIndex)
 			{
 				//Update the Asset Import Data
 				UFbxSkeletalMeshImportData* SKImportData = Cast<UFbxSkeletalMeshImportData>(SkelMesh->GetAssetImportData());
+				if (!SKImportData)
+				{
+					if (UInterchangeAssetImportData* InterchangeAssetImportData = Cast<UInterchangeAssetImportData>(SkelMesh->GetAssetImportData()))
+					{
+						if (UInterchangeManager::GetInterchangeManager().ConvertImportData(InterchangeAssetImportData, UFbxSkeletalMeshImportData::StaticClass(), reinterpret_cast<UObject**>(&SKImportData)))
+						{
+							SKImportData->SourceData = InterchangeAssetImportData->SourceData;
+						}
+					}
+				}
+
 				if (SKImportData)
 				{
 					check(bSrcBuildDataAvailable);
@@ -4144,6 +4221,17 @@ FReply FPersonaMeshDetails::ApplyLODChanges(int32 LODIndex)
 						SKImportData->ThresholdUV = LODInfo->BuildSettings.ThresholdUV;
 						SKImportData->MorphThresholdPosition = LODInfo->BuildSettings.MorphThresholdPosition;
 					}
+				}
+
+				UInterchangeAssetImportData* NewInterchangeAssetImportData = nullptr;
+				UInterchangeManager::GetInterchangeManager().ConvertImportData(SKImportData, UInterchangeAssetImportData::StaticClass(), reinterpret_cast<UObject**>(&NewInterchangeAssetImportData));
+				if (IsValid(NewInterchangeAssetImportData))
+				{
+					if (SKImportData)
+					{
+						NewInterchangeAssetImportData->SourceData = SKImportData->SourceData;
+					}
+					SkelMesh->SetAssetImportData(NewInterchangeAssetImportData);
 				}
 			}
 
@@ -4356,6 +4444,58 @@ FReply FPersonaMeshDetails::RemoveOneLOD(int32 LODIndex)
 	return FReply::Handled();
 }
 
+
+FReply FPersonaMeshDetails::RemoveGeometryFromLOD(int32 LODIndex)
+{
+	USkeletalMesh* SkelMesh = GetPersonaToolkit()->GetMesh();
+	check(SkelMesh);
+	check(SkelMesh->IsValidLODIndex(LODIndex));
+
+	if (LODIndex <= 0)
+	{
+		return FReply::Handled();
+	}
+	
+	FText ConfirmRemoveLODText = FText::Format( LOCTEXT("PersonaRemoveGeometry_Confirmation", "Are you sure you want to remove all geometry from LOD {0} on {1}?"), LODIndex, FText::FromString(SkelMesh->GetName()) );
+
+	if ( FMessageDialog::Open(EAppMsgType::YesNo, ConfirmRemoveLODText) != EAppReturnType::Yes )
+	{
+		return FReply::Handled();
+	}
+	
+	FText RemoveLODText = FText::Format(LOCTEXT("OnPersonaRemoveGeometry", "Remove geometry from LOD {0}"), LODIndex);
+	FScopedTransaction Transaction(TEXT(""), RemoveLODText, SkelMesh);
+
+	FScopedSuspendAlternateSkinWeightPreview ScopedSuspendAlternateSkinnWeightPreview(SkelMesh);
+	//PostEditChange scope
+	{
+		FScopedSkeletalMeshPostEditChange ScopedPostEditChange(SkelMesh);
+		SkelMesh->PreEditChange(nullptr);
+		SkelMesh->Modify();
+
+		SkelMesh->ModifyMeshDescription(LODIndex);
+		SkelMesh->ClearMeshDescriptionAndBulkData(LODIndex);
+
+		FSkeletalMeshLODInfo* LODInfo = SkelMesh->GetLODInfo(LODIndex);
+		if (LODInfo->ReductionSettings.BaseLOD == LODIndex)
+		{
+			LODInfo->ReductionSettings.BaseLOD--;
+		}
+		
+		// Make sure the reduction settings are kosher.
+		if (SkelMesh->GetLODSettings())
+		{
+			SkelMesh->GetLODSettings()->SetLODSettingsToMesh(SkelMesh);
+		}
+
+		RegenerateOneLOD(LODIndex);
+		RegenerateDependentLODs(LODIndex);
+	}
+
+	return FReply::Handled();
+}
+
+
 FText FPersonaMeshDetails::GetApplyButtonText() const
 {
 	if (IsApplyNeeded() || !IsGenerateAvailable())	
@@ -4499,7 +4639,14 @@ FText FPersonaMeshDetails::GetLODImportedText(int32 LODIndex) const
 	{
 		if (Mesh->GetLODInfo(LODIndex)->bHasBeenSimplified)
 		{
-			return  LOCTEXT("LODMeshReductionText_Label", "[generated]");
+			if (Mesh->HasMeshDescription(LODIndex))
+			{
+				return LOCTEXT("LODMeshReductionText_Label_Inline", "[inline reduced]");
+			}
+			else
+			{
+				return LOCTEXT("LODMeshReductionText_Label_Reduced", "[generated]");
+			}
 		}
 	}
 
@@ -4559,7 +4706,9 @@ void FPersonaMeshDetails::CustomizeDetails( IDetailLayoutBuilder& DetailLayout )
 	NaniteSettings = MakeShareable(new FNaniteSkeletalMeshLayout(*this, GetPersonaToolkit()));
 	NaniteSettings->AddToDetailsPanel(DetailLayout);
 
-	FDetailWidgetRow& PostProcessRow = SkelMeshCategory.AddCustomRow(LOCTEXT("PostProcessFilterString", "Post Process Blueprint"));
+	IDetailCategoryBuilder& AnimationCategory = DetailLayout.EditCategory("Animation");
+
+	FDetailWidgetRow& PostProcessRow = AnimationCategory.AddCustomRow(LOCTEXT("PostProcessFilterString", "Post Process Blueprint"));
 	PostProcessRow.RowTag(TEXT("PostProcessAnimBlueprint"));
 	PostProcessRow.NameContent()
 	[
@@ -4631,6 +4780,15 @@ void FPersonaMeshDetails::CustomizeDetails( IDetailLayoutBuilder& DetailLayout )
 	CustomizeSkinWeightProfiles(DetailLayout);
 
 	HideUnnecessaryProperties(DetailLayout);
+	
+	// Run the customize mesh details delegates.
+	FPersonaModule& PersonaModule = FModuleManager::GetModuleChecked<FPersonaModule>("Persona");
+
+	const TArray<FPersonaModule::FOnCustomizeMeshDetails>& CustomizeMeshDetailsDelegates = PersonaModule.GetCustomizeMeshDetailsDelegates();
+	for (const FPersonaModule::FOnCustomizeMeshDetails& Delegate : CustomizeMeshDetailsDelegates)
+	{
+		Delegate.ExecuteIfBound(DetailLayout, SkeletalMeshPtr);
+	}
 
 	USkeletalMesh* SkelMesh = GetPersonaToolkit()->GetMesh();
 	const int32 SkelMeshLODCount = SkelMesh ? SkelMesh->GetLODNum() : 0;
@@ -4661,6 +4819,7 @@ void FPersonaMeshDetails::CustomizeDetails( IDetailLayoutBuilder& DetailLayout )
 		
 		SafeSetOrder(FName("Clothing"));
 		
+		SafeSetOrder(FName("Animation"));
 		SafeSetOrder(FName("SkeletalMesh"));
 		SafeSetOrder(FName("Mirroring"));
 		SafeSetOrder(FName("Mesh"));
@@ -4982,14 +5141,12 @@ FReply FPersonaMeshDetails::AddMaterialSlot()
 
 FText FPersonaMeshDetails::GetMaterialArrayText() const
 {
-	FString MaterialArrayText = TEXT(" Material Slots");
 	int32 SlotNumber = 0;
 	if (SkeletalMeshPtr.IsValid() && !SkeletalMeshPtr->IsCompiling())
 	{
 		SlotNumber = SkeletalMeshPtr->GetMaterials().Num();
 	}
-	MaterialArrayText = FString::FromInt(SlotNumber) + MaterialArrayText;
-	return FText::FromString(MaterialArrayText);
+	return FText::Format(LOCTEXT("MaterialSlots", "{0} {0}|plural(one=Material Slot,other=Material Slots)"), SlotNumber);
 }
 
 void FPersonaMeshDetails::OnGetSectionsForView(ISectionListBuilder& OutSections, int32 LODIndex)
@@ -5138,40 +5295,66 @@ TSharedRef<SWidget> FPersonaMeshDetails::OnGenerateCustomMaterialWidgetsForMater
 		.ToolTipText(this, &FPersonaMeshDetails::GetOriginalImportMaterialNameText, MaterialIndex);
 }
 
-FText FPersonaMeshDetails::GetFirstMaterialSlotUsedBySection(int32 MaterialIndex) const
+TSharedRef<SWidget> FPersonaMeshDetails::OnGenerateMaterialListExtraBottomWidget(UMaterialInterface* Material, int32 MaterialIndex, int32 LODIndex)
 {
-	if (SkeletalMeshPtr.IsValid() && !SkeletalMeshPtr->IsCompiling() && MaterialUsedMap.Contains(MaterialIndex))
+	if (!SkeletalMeshPtr.IsValid() || !SkeletalMeshPtr->GetMaterials().IsValidIndex(MaterialIndex))
 	{
-		const TArray<FSectionLocalizer> *SectionLocalizers = MaterialUsedMap.Find(MaterialIndex);
-		if (SectionLocalizers->Num() > 0)
-		{
-			FString ArrayItemName = FString::FromInt(SectionLocalizers->Num()) + TEXT(" Sections");
-			return FText::FromString(ArrayItemName);
-		}
+		return SNullWidget::NullWidget;
 	}
-	return FText();
-}
-
-TSharedRef<SWidget> FPersonaMeshDetails::OnGetMaterialSlotUsedByMenuContent(int32 MaterialIndex)
-{
-	FMenuBuilder MenuBuilder(true, NULL);
-
-	TArray<FSectionLocalizer> *SectionLocalizers;
-	if (SkeletalMeshPtr.IsValid() && MaterialUsedMap.Contains(MaterialIndex))
-{
-		SectionLocalizers = MaterialUsedMap.Find(MaterialIndex);
-		FUIAction Action;
-		FText EmptyTooltip;
-		// Add a menu item for each texture.  Clicking on the texture will display it in the content browser
-		for (const FSectionLocalizer& SectionUsingMaterial : (*SectionLocalizers))
-		{
-			FString ArrayItemName = TEXT("Lod ") + FString::FromInt(SectionUsingMaterial.LODIndex) + TEXT("  Index ") + FString::FromInt(SectionUsingMaterial.SectionIndex);
-			MenuBuilder.AddMenuEntry(FText::FromString(ArrayItemName), EmptyTooltip, FSlateIcon(), Action);
-		}
+	TSharedRef<SVerticalBox> VerticalWidget = SNew(SVerticalBox);
+	const FSkeletalMaterial& SkeletalMaterial = SkeletalMeshPtr->GetMaterials()[MaterialIndex];
+	if(GEnableSKeletalMeshMaterialSlotOverlayMaterialUI || SkeletalMaterial.OverlayMaterialInterface)
+	{
+		VerticalWidget->AddSlot()
+		.AutoHeight()
+		.Padding(0, 2, 0, 0)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(SBox)
+				.HAlign(HAlign_Right)
+				[
+					SNew(STextBlock)
+					.Font(IDetailLayoutBuilder::GetDetailFont())
+					.Text(LOCTEXT("OverlayMaterial", "Overlay Material"))
+				]
+			]
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.0f)
+			.Padding(5, 0, 0, 0)
+			[
+				SNew(SObjectPropertyEntryBox)
+				.ObjectPath_Lambda([this, MaterialIndex]()
+					{
+						UMaterialInterface* OverlayMaterial = nullptr;
+						if (SkeletalMeshPtr.IsValid() && SkeletalMeshPtr->GetMaterials().IsValidIndex(MaterialIndex))
+						{
+							OverlayMaterial = SkeletalMeshPtr->GetMaterials()[MaterialIndex].OverlayMaterialInterface;
+						}
+						if (OverlayMaterial)
+						{
+							return OverlayMaterial->GetPathName();
+						}
+						return FString();
+					})
+				.AllowClear(true)
+				.AllowedClass(UMaterialInterface::StaticClass())
+				.OnObjectChanged_Lambda([this, MaterialIndex](const FAssetData& AssetData)
+					{
+					
+						UMaterialInterface* MaterialInterface = AssetData.IsValid() ? Cast<UMaterialInterface>(AssetData.GetAsset()) : nullptr;
+						OnMaterialSlotOverlayMaterialChanged(MaterialInterface, MaterialIndex);
+					})
+				.ThumbnailPool(UThumbnailManager::Get().GetSharedThumbnailPool())
+				.DisplayCompactSize(true)
+			]
+		];
 	}
-	
 
-	return MenuBuilder.MakeWidget();
+	return VerticalWidget;
 }
 
 bool FPersonaMeshDetails::CanDeleteMaterialSlot(int32 MaterialIndex) const
@@ -5305,6 +5488,37 @@ bool FPersonaMeshDetails::OnMaterialListDirty()
 	MaterialUsedMap = TempMaterialUsedMap;
 
 	return ForceMaterialListRefresh;
+}
+
+void FPersonaMeshDetails::OnMaterialSlotOverlayMaterialChanged(UMaterialInterface* NewOverlayMaterial, int32 MaterialIndex)
+{
+	USkeletalMesh* Mesh = GetPersonaToolkit()->GetMesh();
+	if (Mesh == nullptr)
+		return;
+
+	if (!ensure(Mesh->GetMaterials().IsValidIndex(MaterialIndex)))
+	{
+		return;
+	}
+
+	FSkeletalMaterial& SkeletalMaterial = Mesh->GetMaterials()[MaterialIndex];
+
+	if (SkeletalMaterial.OverlayMaterialInterface == NewOverlayMaterial)
+	{
+		//Nothing change
+		return;
+	}
+
+	//Make a transactional change
+	{
+		const FScopedTransaction Transaction(LOCTEXT("PersonaSetSectionOverlayMaterial", "Persona editor: Set Overlay Material For Material Slot"));
+		Mesh->Modify();
+		FScopedSuspendAlternateSkinWeightPreview ScopedSuspendAlternateSkinnWeightPreview(Mesh);
+		{
+			FScopedSkeletalMeshPostEditChange ScopedPostEditChange(Mesh);
+			SkeletalMaterial.OverlayMaterialInterface = NewOverlayMaterial;
+		}
+	}
 }
 
 TSharedRef<SWidget> FPersonaMeshDetails::OnGenerateCustomNameWidgetsForSection(int32 LodIndex, int32 SectionIndex)
@@ -5489,7 +5703,7 @@ TSharedRef<SWidget> FPersonaMeshDetails::OnGenerateCustomSectionWidgetsForSectio
 				SNew(STextBlock)
 				.Font(IDetailLayoutBuilder::GetDetailFont())
 				.Text(this, &FPersonaMeshDetails::GetCurrentRecomputeTangentsSetting, LODIndex, SectionIndex)
-				.ToolTipText(LOCTEXT("RecomputeTangentsToolTip", "Require (Support Skincache Shaders) enabled in Project Settings and compute shaders. None:Do_NOT_Recompute, All:Do_Recompute, R/G/B:Do_Recompute_And_Use_Vertex_Color_Channel_As_Blending_Mask"))
+				.ToolTipText(LOCTEXT("RecomputeTangentsToolTip", "Specifies how tangents are recomputed after skinning, at runtime. Requires skin cache to be enabled for this mesh."))
 			]
 		]
 	];
@@ -5780,8 +5994,13 @@ void FPersonaMeshDetails::UpdateLODCategoryVisibility() const
 
 FText FPersonaMeshDetails::GetCurrentLodName() const
 {
+	if (GetAutoLod(GetPersonaToolkit()->GetPreviewMeshComponent()))
+	{
+		return LOCTEXT("LODAutoLabel", "Auto (LOD 0)");
+	}
+
 	const int32 CurrentDisplayLOD = GetCurrentDisplayLODIndex(GetPersonaToolkit()->GetPreviewMeshComponent());
-	return FText::FromString(GetAutoLod(GetPersonaToolkit()->GetPreviewMeshComponent()) ? FString(TEXT("Auto (LOD0)")) : (FString(TEXT("LOD")) + FString::FromInt(CurrentDisplayLOD)));
+	return FText::Format(LOCTEXT("LODIndexLabel", "LOD {0}"), FText::AsNumber(CurrentDisplayLOD));
 }
 
 bool FPersonaMeshDetails::GetAutoLod(USkeletalMeshComponent* InMeshComponent)
@@ -5803,7 +6022,7 @@ FText FPersonaMeshDetails::GetCurrentLodTooltip() const
 {
 	if (GetPersonaToolkit()->GetPreviewMeshComponent() != nullptr && GetPersonaToolkit()->GetPreviewMeshComponent()->GetForcedLOD() == 0)
 	{
-		return LOCTEXT("PersonaLODPickerCurrentLODTooltip", "With Auto LOD selected, LOD0's properties are visible for editing");
+		return LOCTEXT("PersonaLODPickerCurrentLODTooltip", "With Auto LOD selected, LOD 0's properties are shown by default");
 	}
 	return FText::GetEmpty();
 }
@@ -5861,13 +6080,12 @@ TSharedRef<SWidget> FPersonaMeshDetails::OnGenerateLodMenuForLodPicker()
 	}
 	FMenuBuilder MenuBuilder(true, NULL);
 
-	FText AutoLodText = FText::FromString((TEXT("Auto LOD")));
 	FUIAction AutoLodAction(FExecuteAction::CreateSP(this, &FPersonaMeshDetails::SetCurrentLOD, 0));
-	MenuBuilder.AddMenuEntry(AutoLodText, LOCTEXT("OnGenerateLodMenuForSectionList_Auto_ToolTip", "With Auto LOD selected, LOD0's properties are visible for editing."), FSlateIcon(), AutoLodAction);
+	MenuBuilder.AddMenuEntry(LOCTEXT("LODAutoLabel", "Auto (LOD 0)"), LOCTEXT("OnGenerateLodMenuForSectionList_Auto_ToolTip", "With Auto LOD selected, LOD 0's properties are visible for editing."), FSlateIcon(), AutoLodAction);
 	// Add a menu item for each texture.  Clicking on the texture will display it in the content browser
 	for (int32 AllLodIndex = 0; AllLodIndex < SkelMeshLODCount; ++AllLodIndex)
 	{
-		FText LODLevelString = FText::FromString((TEXT("LOD ") + FString::FromInt(AllLodIndex)));
+		FText LODLevelString = FText::Format(LOCTEXT("LODIndexLabel", "LOD {0}"), FText::AsNumber(AllLodIndex));
 		FUIAction Action(FExecuteAction::CreateSP(this, &FPersonaMeshDetails::SetCurrentLOD, AllLodIndex+1));
 		MenuBuilder.AddMenuEntry(LODLevelString, FText::GetEmpty(), FSlateIcon(), Action);
 	}
@@ -6164,12 +6382,25 @@ void FPersonaMeshDetails::OnSectionVisibleInRayTracingChanged(ECheckBoxState New
 	}
 }
 
-const FString RecomputeTangentsChannelNames[] = {
-			TEXT("None"),
-			TEXT("All"),
-			TEXT("Red"),
-			TEXT("Green"),
-			TEXT("Blue")
+static const FText RecomputeTangentsChannelLabels[][2] = {
+	{
+		LOCTEXT("RecomputeTangentChannel_Disabled", "Disabled"),
+		LOCTEXT("RecomputeTangentChannelTooltip_Disabled", "Tangents will not be recomputed after skinning for this section."),
+	},
+	{LOCTEXT("RecomputeTangentChannel_Enabled", "Enabled with no mask"),
+		LOCTEXT("RecomputeTangentChannelTooltip_Enabled", "Tangents will be recomputed after skinning for this section."),
+	},
+	{LOCTEXT("RecomputeTangentChannel_Red", "Enabled using red mask"), 
+		LOCTEXT("RecomputeTangentChannelTooltip_Red", "Tangents will be recomputed after skinning, for this section, and blended with the base pose normal using the red vertex color channel as a mask to blend in the recomputed tangents."),
+	},
+	{
+		LOCTEXT("RecomputeTangentChannel_Green", "Enabled using green mask"),
+		LOCTEXT("RecomputeTangentChannelTooltip_Green", "Tangents will be recomputed after skinning, for this section, and blended with the base pose normal using the green vertex color channel as a mask to blend in the recomputed tangents."),
+	},
+	{
+		LOCTEXT("RecomputeTangentChannel_Blue", "Enabled using blue mask"),
+		LOCTEXT("RecomputeTangentChannelTooltip_Blue", "Tangents will be recomputed after skinning, for this section, and blended with the base pose normal using the blue vertex color channel as a mask to blend in the recomputed tangents."),
+	},
 };
 
 FText FPersonaMeshDetails::GetCurrentRecomputeTangentsSetting(int32 LODIndex, int32 SectionIndex) const
@@ -6204,16 +6435,16 @@ FText FPersonaMeshDetails::GetCurrentRecomputeTangentsSetting(int32 LODIndex, in
 			ChannelIndex = FMath::Clamp<int32>(static_cast<int32>(Section.RecomputeTangentsVertexMaskChannel) + 2, 0, 4);
 	}
 	
-	return FText::FromString(RecomputeTangentsChannelNames[ChannelIndex]);
+	return RecomputeTangentsChannelLabels[ChannelIndex][0];
 }
 
 TSharedRef<SWidget> FPersonaMeshDetails::OnGenerateRecomputeTangentsSetting(int32 LODIndex, int32 SectionIndex)
 {
-	FMenuBuilder MenuBuilder(true, NULL);
+	FMenuBuilder MenuBuilder(true, nullptr);
 	for (int32 ChannelIndex = 0; ChannelIndex < 5; ChannelIndex++) { 
 		FUIAction Action(FExecuteAction::CreateSP(this, &FPersonaMeshDetails::SetCurrentRecomputeTangentsSetting, LODIndex, SectionIndex, ChannelIndex));
 
-		MenuBuilder.AddMenuEntry(FText::FromString(RecomputeTangentsChannelNames[ChannelIndex]), FText::GetEmpty(), FSlateIcon(), Action);
+		MenuBuilder.AddMenuEntry(RecomputeTangentsChannelLabels[ChannelIndex][0], RecomputeTangentsChannelLabels[ChannelIndex][1], FSlateIcon(), Action);
 	}
 	return MenuBuilder.MakeWidget();
 }
@@ -6591,7 +6822,7 @@ TSharedRef<SUniformGridPanel> FPersonaMeshDetails::MakeClothingDetailsWidget(int
 		[
 			SNew(STextBlock)
 			.Font(DetailFontInfo)
-			.Text(FText::Format(LOCTEXT("LODIndex", "LOD {0}"), FText::AsNumber(LODIndex)))			
+			.Text(FText::Format(LOCTEXT("LODIndexLabel", "LOD {0}"), FText::AsNumber(LODIndex)))			
 		];
 
 		RowNumber++;

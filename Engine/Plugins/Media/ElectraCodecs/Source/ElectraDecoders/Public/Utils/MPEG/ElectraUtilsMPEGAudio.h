@@ -5,41 +5,105 @@
 #include <CoreMinimal.h>
 #include <Containers/Array.h>
 
+#define UE_API ELECTRADECODERS_API
+
 namespace ElectraDecodersUtil
 {
 	namespace MPEG
 	{
 
-		class ELECTRADECODERS_API FAACDecoderConfigurationRecord
+		class FESDescriptor
 		{
 		public:
-			FAACDecoderConfigurationRecord();
+			ELECTRADECODERS_API bool Parse(const TConstArrayView<uint8>& InESDS);
 
-			bool ParseFrom(const void* Data, int64 Size);
-			void Reset();
-			const TArray<uint8>& GetCodecSpecificData() const;
+			inline const TArray<uint8>& GetCodecSpecificData() const
+			{ return CSD; }
 
-			void SetRawData(const TArray<uint8>& InRawData)
+			inline uint32 GetBufferSize() const
+			{ return BufferSize; }
+
+			inline uint32 GetMaxBitrate() const
+			{ return MaxBitrate; }
+
+			inline uint32 GetAvgBitrate() const
+			{ return AvgBitrate; }
+
+			// See http://mp4ra.org/#/object_types
+			enum class FObjectTypeID
 			{
-				RawData = InRawData;
-			}
-			const TArray<uint8>& GetRawData() const
+				Unknown = 0,
+				Text_Stream = 8,
+				MPEG4_Video = 0x20,
+				H264 = 0x21,
+				H264_ParameterSets = 0x22,
+				H265 = 0x23,
+				MPEG4_Audio = 0x40,
+				MPEG1_Audio = 0x6b
+			};
+			enum class FStreamType
 			{
-				return RawData;
-			}
+				Unknown = 0,
+				VisualStream = 4,
+				AudioStream = 5
+			};
 
-			int32		SBRSignal;
-			int32		PSSignal;
-			uint32		ChannelConfiguration;
-			uint32		SamplingFrequencyIndex;
-			uint32		SamplingRate;
-			uint32		ExtSamplingFrequencyIndex;
-			uint32		ExtSamplingFrequency;
-			uint32		AOT;
-			uint32		ExtAOT;
+			inline FObjectTypeID GetObjectTypeID() const
+			{ return ObjectTypeID; }
+
+			inline FStreamType GetStreamType() const
+			{ return StreamTypeID; }
+
 		private:
-			TArray<uint8>	CodecSpecificData;
-			TArray<uint8>	RawData;
+			TArray<uint8> RawData;
+			TArray<uint8> CSD;
+			FObjectTypeID ObjectTypeID = FObjectTypeID::Unknown;
+			FStreamType StreamTypeID = FStreamType::Unknown;
+			uint32 BufferSize = 0;
+			uint32 MaxBitrate = 0;
+			uint32 AvgBitrate = 0;
+			uint16 ESID = 0;
+			uint16 DependsOnStreamESID = 0;
+			uint8 StreamPriority = 0;
+			bool bDependsOnStream = false;
+		};
+
+
+		class FAACDecoderConfigurationRecord
+		{
+		public:
+			UE_API FAACDecoderConfigurationRecord();
+
+			UE_API bool ParseFrom(const void* Data, int64 Size);
+			UE_API void Reset();
+			UE_API const TArray<uint8>& GetCodecSpecificData() const;
+
+			inline bool Parse(const TConstArrayView<uint8>& InDCR)
+			{ return ParseFrom(InDCR.GetData(), InDCR.Num()); }
+
+			inline void SetRawData(const TArray<uint8>& InRawData)
+			{ RawData = InRawData; }
+
+			inline const TArray<uint8>& GetRawData() const
+			{ return RawData; }
+
+			inline FString GetCodecSpecifierRFC6381() const
+			{ return FString::Printf(TEXT("mp4a.40.%u"), ExtAOT ? ExtAOT : AOT); }
+
+			UE_API FString GetFormatInfo() const;
+
+			int32 SBRSignal;
+			int32 PSSignal;
+			uint32 ChannelConfiguration;
+			uint32 SamplingFrequencyIndex;
+			uint32 SamplingRate;
+			uint32 ExtSamplingFrequencyIndex;
+			uint32 ExtSamplingFrequency;
+			uint32 AOT;
+			uint32 ExtAOT;
+		private:
+			TArray<uint8> CodecSpecificData;
+			TArray<uint8> RawData;
 		};
 
 
@@ -75,3 +139,5 @@ namespace ElectraDecodersUtil
 	} // namespace MPEG
 
 } // namespace ElectraDecodersUtil
+
+#undef UE_API

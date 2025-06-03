@@ -38,6 +38,9 @@
 #include "CookOnTheSide/CookOnTheFlyServer.h"
 #include "RigVMEditorModule.h"
 #include "ScopedTransaction.h"
+#if !WITH_RIGVMLEGACYEDITOR
+#include "RigVMEditor/Private/Editor/Kismet/RigVMBlueprintCompilationManager.h"
+#endif
 #endif//WITH_EDITOR
 
 #define LOCTEXT_NAMESPACE "RigVMBlueprint"
@@ -423,7 +426,7 @@ const IRigVMGraphFunctionHost* URigVMBlueprint::GetRigVMGraphFunctionHost() cons
 	return GetRigVMBlueprintGeneratedClass();
 }
 
-UObject* URigVMBlueprint::GetEditorObjectForRigVMGraph(URigVMGraph* InVMGraph) const
+UObject* URigVMBlueprint::GetEditorObjectForRigVMGraph(const URigVMGraph* InVMGraph) const
 {
 	if(InVMGraph)
 	{
@@ -492,7 +495,8 @@ void URigVMBlueprint::HandleRigVMGraphAdded(const FRigVMClient* InClient, const 
 	if(URigVMGraph* Model = InClient->GetModel(InNodePath))
 	{
 		if(!HasAnyFlags(RF_ClassDefaultObject | RF_NeedInitialization | RF_NeedLoad | RF_NeedPostLoad) &&
-			GetOuter() != GetTransientPackage())
+			GetOuter() != GetTransientPackage() &&
+			!GIsTransacting)
 		{
 			CreateEdGraph(Model, true);
 			RecompileVM();
@@ -783,14 +787,17 @@ IRigVMEditorModule* URigVMBlueprint::GetEditorModule() const
 
 void URigVMBlueprint::Serialize(FArchive& Ar)
 {
+	UE_RIGVM_ARCHIVETRACE_SCOPE(Ar, FString::Printf(TEXT("URigVMBlueprint(%s)"), *GetName()));
+	
 	Ar.UsingCustomVersion(FRigVMObjectVersion::GUID);
 	
-	if(IsValid(this))
+	if(IsValidChecked(this))
 	{
 		RigVMClient.SetOuterClientHost(this, GET_MEMBER_NAME_CHECKED(URigVMBlueprint, RigVMClient));
 	}
 	
 	Super::Serialize(Ar);
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Super::Serialize"));
 
 	if(Ar.IsObjectReferenceCollector())
 	{
@@ -839,13 +846,6 @@ void URigVMBlueprint::Serialize(FArchive& Ar)
 			AssetVariant.Guid = FRigVMVariant::GenerateGUID(GetPackage()->GetPathName());
 		}
 	}
-}
-
-void URigVMBlueprint::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 }
 
 void URigVMBlueprint::PreSave(FObjectPreSaveContext ObjectSaveContext)
@@ -1703,7 +1703,7 @@ bool URigVMBlueprint::AddBreakpointToHost(URigVMNode* InBreakpointNode)
 					if (!AddedCallpaths.Contains(BreakpointCallPath))
 					{
 						AddedCallpaths.Add(BreakpointCallPath);
-						CDO->AddBreakpoint(i, InBreakpointNode, BreakpointProxy.GetCallstack().Num());
+						CDO->AddBreakpoint(i, InBreakpointNode, static_cast<uint16>(BreakpointProxy.GetCallstack().Num()));
 					}
 				}
 			}
@@ -2221,6 +2221,28 @@ TArray<FRigVMExternalDependency> URigVMBlueprint::GetExternalDependenciesForCate
 	return Dependencies;
 }
 
+#if WITH_EDITOR
+void URigVMBlueprint::AddVariableSearchMetaDataInfo(const FName InVariableName, TArray<UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const
+{
+	for (const FBPVariableDescription& Variable : NewVariables)
+	{
+		if (Variable.VarName.IsEqual(InVariableName))
+		{
+			OutTaggedMetaData.Emplace(FRigVMSearchTags::FiB_Name, FText::FromName(InVariableName));
+				
+			const FEdGraphPinType& Type = Variable.VarType;
+			OutTaggedMetaData.Emplace(FRigVMSearchTags::FiB_PinCategory, FText::FromName(Type.PinCategory));
+			OutTaggedMetaData.Emplace(FRigVMSearchTags::FiB_PinSubCategory, FText::FromName(Type.PinSubCategory));
+			if (Type.PinSubCategoryObject.IsValid())
+			{
+				OutTaggedMetaData.Emplace(FRigVMSearchTags::FiB_ObjectClass, FText::FromString(Type.PinSubCategoryObject->GetPathName()));
+			}
+			OutTaggedMetaData.Emplace(FRigVMSearchTags::FiB_IsArray, FText::Format(LOCTEXT("RigVMNodePinIsArray", "{0}"), Type.IsArray() ? 1 : 0));
+		}
+	}
+}
+#endif
+
 URigVMGraph* URigVMBlueprint::GetTemplateModel(bool bIsFunctionLibrary)
 {
 #if WITH_EDITORONLY_DATA
@@ -2260,7 +2282,7 @@ URigVMController* URigVMBlueprint::GetTemplateController(bool bIsFunctionLibrary
 #endif
 }
 
-UEdGraph* URigVMBlueprint::GetEdGraph(URigVMGraph* InModel) const
+UEdGraph* URigVMBlueprint::GetEdGraph(const URigVMGraph* InModel) const
 {
 	return Cast<UEdGraph>(GetEditorObjectForRigVMGraph(InModel));
 }
@@ -2695,11 +2717,16 @@ TArray<FRigVMGraphVariableDescription> URigVMBlueprint::GetMemberVariables() con
 		FRigVMGraphVariableDescription NewVariable;
 		NewVariable.Name = BPVariable.VarName;
 		NewVariable.DefaultValue = BPVariable.DefaultValue;
+		NewVariable.Category = BPVariable.Category;
 		FString CPPType;
 		UObject* CPPTypeObject;
 		RigVMTypeUtils::CPPTypeFromPinType(BPVariable.VarType, CPPType, &CPPTypeObject);
 		NewVariable.CPPType = CPPType;
 		NewVariable.CPPTypeObject = CPPTypeObject;
+		if (NewVariable.CPPTypeObject)
+		{
+			NewVariable.CPPTypeObjectPath = *NewVariable.CPPTypeObject->GetPathName();
+		}
 		Variables.Add(NewVariable);
 	}
 
@@ -2712,8 +2739,13 @@ FName URigVMBlueprint::AddMemberVariable(const FName& InName, const FString& InC
 	FName Result = AddHostMemberVariableFromExternal(Variable, InDefaultValue);
 	if (!Result.IsNone())
 	{
+#if WITH_RIGVMLEGACYEDITOR
 		FBPCompileRequest Request(this, EBlueprintCompileOptions::None, nullptr);
 		FBlueprintCompilationManager::CompileSynchronously(Request);
+#else
+		// FRigVMBPCompileRequest Request(this, EBlueprintCompileOptions::None, nullptr);
+		// FRigVMBlueprintCompilationManager::CompileSynchronously(Request);
+#endif
 	}
 	return Result;
 }
@@ -2815,7 +2847,7 @@ bool URigVMBlueprint::ChangeMemberVariableType(const FName& InName, const FStrin
 	{
 		Variable.TypeName = *RigVMTypeUtils::CPPTypeFromEnum(Enum);
 		Variable.TypeObject = Enum;
-		Variable.Size = Enum->GetResourceSizeBytes(EResourceSizeMode::EstimatedTotal);
+		Variable.Size = static_cast<int32>(Enum->GetResourceSizeBytes(EResourceSizeMode::EstimatedTotal));
 	}
 
 	FEdGraphPinType PinType = RigVMTypeUtils::PinTypeFromExternalVariable(Variable);
@@ -2832,6 +2864,11 @@ bool URigVMBlueprint::ChangeMemberVariableType(const FName& InName, const FStrin
 FRigVMVariant URigVMBlueprint::GetAssetVariantBP() const
 {
 	return GetAssetVariant();
+}
+
+FRigVMVariantRef URigVMBlueprint::GetAssetVariantRef() const
+{
+	return FRigVMVariantRef(FSoftObjectPath(this), GetAssetVariant());
 }
 
 bool URigVMBlueprint::SplitAssetVariant()
@@ -3141,10 +3178,10 @@ void URigVMBlueprint::HandleModifiedEvent(ERigVMGraphNotifType InNotifType, URig
 						if(URigVMEdGraph* EdGraph = Cast<URigVMEdGraph>(GetEdGraph(RigVMNode->GetGraph())))
 						{
 							// decide if this graph should be renameable
-							const int32 NumberOfEvents = Algo::CountIf(RigVMNode->GetGraph()->GetNodes(), [](const URigVMNode* NodeToCount) -> bool
+							const int32 NumberOfEvents = static_cast<int32>(Algo::CountIf(RigVMNode->GetGraph()->GetNodes(), [](const URigVMNode* NodeToCount) -> bool
 							{
 								return NodeToCount->IsEvent() && NodeToCount->CanOnlyExistOnce();
-							});
+							}));
 							EdGraph->bAllowRenaming = NumberOfEvents != 1;
 						}
 					}

@@ -22,7 +22,7 @@ struct FTextureImage
 };
 
 // declares FDataTextureImage, FTextureImageInput, FTextureImageOutput, FTextureImageSourceNode
-GEOMETRYFLOW_DECLARE_BASIC_TYPES(TextureImage, FTextureImage, (int)EMeshProcessingDataTypes::TextureImage)
+GEOMETRYFLOW_DECLARE_BASIC_TYPES_NULL_SERIALIZE(TextureImage, FTextureImage, (int)EMeshProcessingDataTypes::TextureImage, 1)
 
 
 struct FMaterialIDToTextureMap
@@ -32,12 +32,9 @@ struct FMaterialIDToTextureMap
 	TMap<int32, TSafeSharedPtr<TImageBuilder<FVector4f>>> MaterialIDTextureMap;
 };
 
-GEOMETRYFLOW_DECLARE_BASIC_TYPES(MaterialIDToTextureMap, FMaterialIDToTextureMap, (int)EMeshProcessingDataTypes::MaterialIDToTextureMap)
+// @todo add some form of serialization 
+GEOMETRYFLOW_DECLARE_BASIC_TYPES_NULL_SERIALIZE(MaterialIDToTextureMap, FMaterialIDToTextureMap, (int)EMeshProcessingDataTypes::MaterialIDToTextureMap, 1)
 
 
 }	// end namespace GeometryFlow
 }	// end namespace UE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "GeometryFlowImmutableData.h"
-#endif

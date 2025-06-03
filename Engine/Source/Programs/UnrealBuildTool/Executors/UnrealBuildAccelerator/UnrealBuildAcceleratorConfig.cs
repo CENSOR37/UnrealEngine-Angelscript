@@ -1,7 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-using System;
 using EpicGames.Core;
+using System;
+using System.Collections.Generic;
 
 namespace UnrealBuildTool
 {
@@ -11,6 +12,60 @@ namespace UnrealBuildTool
 	[System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006:Naming Styles", Justification = "UnrealBuildTool naming style")]
 	class UnrealBuildAcceleratorConfig
 	{
+		/// <summary>
+		/// List of provider names for remote connections.
+		/// </summary>
+		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
+		public string[] Providers { get; set; } = [];
+
+		/// <summary>
+		/// List of provider names for remote connections from ini
+		/// It is recommended to set Providers in ini so the setting can be shared with the uba controller in editor, such as
+		/// Windows:	%ProgramData%/Epic/Unreal Engine/Engine/Config/SystemEngine.ini
+		/// Mac:		~/Library/Application Support/Epic/Unreal Engine/Engine/Config/SystemEngine.ini
+		/// Linux:		~/.config/Epic/Unreal Engine/Engine/Config/SystemEngine.ini
+		/// </summary>
+		[ConfigFile(ConfigHierarchyType.Engine, "UbaController", "Providers")]
+		[CommandLine("-UBAProviders=", ListSeparator = '+')]
+		public List<string> IniProviders { get; set; } = [];
+
+		/// <summary>
+		/// List of provider names for remote connections
+		/// </summary>
+		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
+		public string[] BuildMachineProviders { get; set; } = [];
+
+		/// <summary>
+		/// List of provider names for remote connections from ini
+		/// </summary>
+		[ConfigFile(ConfigHierarchyType.Engine, "UbaController", "BuildMachineProviders")]
+		public List<string> IniBuildMachineProviders { get; set; } = [];
+
+		/// <summary>
+		/// List of provider names for remote cache.
+		/// </summary>
+		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
+		public string[] CacheProviders { get; set; } = [];
+
+		/// <summary>
+		/// List of provider names for remote cache from ini
+		/// </summary>
+		[ConfigFile(ConfigHierarchyType.Engine, "UbaController", "CacheProviders")]
+		[CommandLine("-UBACacheProviders=", ListSeparator = '+')]
+		public List<string> IniCacheProviders { get; set; } = [];
+
+		/// <summary>
+		/// List of provider names for remote cache
+		/// </summary>
+		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
+		public string[] BuildMachineCacheProviders { get; set; } = [];
+
+		/// <summary>
+		/// List of provider names for remote cache from ini
+		/// </summary>
+		[ConfigFile(ConfigHierarchyType.Engine, "UbaController", "BuildMachineCacheProviders")]
+		public List<string> IniBuildMachineCacheProviders { get; set; } = [];
+
 		/// <summary>
 		/// When set to true, UBA will not use any remote help
 		/// </summary>
@@ -26,7 +81,14 @@ namespace UnrealBuildTool
 		public bool bForceBuildAllRemote { get; set; } = false;
 
 		/// <summary>
-		/// When set to true, actions that fail locally with UBA will be retried without UBA.
+		/// When set to true, actions that fail locally with certain error codes will retry without uba.
+		/// </summary>
+		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
+		[CommandLine("-UBANoRetry", Value = "false")]
+		public bool bAllowRetry { get; set; } = true;
+
+		/// <summary>
+		/// When set to true, all actions that fail locally with UBA will be retried without UBA.
 		/// </summary>
 		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
 		[CommandLine("-UBAForcedRetry")]
@@ -170,14 +232,8 @@ namespace UnrealBuildTool
 		/// </summary>
 		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
 		[CommandLine("-UBAStoreObjFilesCompressed", Value = "true")]
+		[CommandLine("-UBADisableStoreObjFilesCompressed", Value = "false")]
 		public bool bStoreObjFilesCompressed { get; set; }
-
-		/// <summary>
-		/// Threshold for when executor should output logging for the process. Defaults to never
-		/// </summary>
-		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
-		[CommandLine("-UBAOutputStatsThresholdMs")]
-		public int OutputStatsThresholdMs { get; set; } = Int32.MaxValue;
 
 		/// <summary>
 		/// Skip writing intermediate and output files to disk. Useful for validation builds where we don't need the output
@@ -212,7 +268,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
 		[CommandLine("-UBAUseKnownInputs", Value = "true")]
-		public bool bUseKnownInputs { get; set; } = false;
+		public bool bUseKnownInputs { get; set; } = true;
 
 		/// <summary>
 		/// Write yaml file with all actions that are queued for build. This can be used to replay using "UbaCli.exe local file.yaml"
@@ -229,18 +285,11 @@ namespace UnrealBuildTool
 		public bool bDetailedLog { get; set; } = false;
 
 		/// <summary>
-		/// Address of the uba cache service. Will automatically use cache if connected
+		/// Disable all detouring making all actions run outside uba
 		/// </summary>
-		[XmlConfigFile(Category = "UnrealBuildAccelerator", Name = "Cache")]
-		[CommandLine("-UBACache=")]
-		public string? CacheServer { get; set; }
-
-		/// <summary>
-		/// Set cache to write instead of fetch
-		/// </summary>
-		[XmlConfigFile(Category = "UnrealBuildAccelerator", Name = "WriteCache")]
-		[CommandLine("-UBAWriteCache")]
-		public bool bWriteCache { get; set; }
+		[XmlConfigFile(Category = "UnrealBuildAccelerator", Name = "AllowDetour")]
+		[CommandLine("-UBANoDetour", Value = "false")]
+		public bool bAllowDetour { get; set; } = true;
 
 		/// <summary>
 		/// Max number of cache download tasks that can execute in parallel
@@ -250,10 +299,24 @@ namespace UnrealBuildTool
 		public int CacheMaxWorkers { get; set; } = 32;
 
 		/// <summary>
+		/// Shuffle the list of cache servers before each read attempt
+		/// </summary>
+		[XmlConfigFile(Category = "UnrealBuildAccelerator", Name = "CacheShuffle")]
+		[CommandLine("-UBAShuffleCache")]
+		public bool bCacheShuffle { get; set; } = false;
+
+		/// <summary>
 		/// Report reason a cache miss happened. Useful when searching for determinism/portability issues
 		/// </summary>
 		[XmlConfigFile(Category = "UnrealBuildAccelerator", Name = "ReportCacheMissReason")]
 		[CommandLine("-UBAReportCacheMissReason")]
 		public bool bReportCacheMissReason { get; set; }
+
+		/// <summary>
+		/// Compression level. Options are None, SuperFast, VeryFast, Fast, Normal, Optimal1 to Optimal5
+		/// </summary>
+		[XmlConfigFile(Category = "UnrealBuildAccelerator")]
+		[CommandLine("-UBACompressionLevel")]
+		public string CompressionLevel { get; set; } = String.Empty;
 	}
 }

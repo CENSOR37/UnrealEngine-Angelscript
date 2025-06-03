@@ -36,6 +36,10 @@ namespace Horde.Commands.Compute
 		[CommandLine("-Cluster")]
 		[Description("Name of the cluster to run the task on.")]
 		public string ClusterId { get; set; } = "default";
+		
+		[CommandLine("-Pool")]
+		[Description("ID of pool to run this task in")]
+		public string? Pool { get; set; }
 
 		[CommandLine("-Requirements=")]
 		[Description("Query string to select the agent to run on")]
@@ -102,6 +106,12 @@ namespace Horde.Commands.Compute
 			{
 				requirements = new Requirements(Condition.Parse(Requirements));
 			}
+			
+			if (Pool != null)
+			{
+				requirements ??= new Requirements();
+				requirements.Pool = Pool;
+			}
 
 			ConnectionMetadataRequest cmr = new();
 			switch (Encryption?.ToUpperInvariant())
@@ -161,7 +171,7 @@ namespace Horde.Commands.Compute
 		{
 			await using IBlobWriter writer = storage.CreateBlobWriter(cancellationToken: cancellationToken);
 
-			IHashedBlobRef<DirectoryNode> sandbox = await writer.WriteFilesAsync(taskFile.Directory, cancellationToken: cancellationToken);
+			IHashedBlobRef<DirectoryNode> sandbox = await writer.AddFilesAsync(taskFile.Directory, cancellationToken: cancellationToken);
 			await writer.FlushAsync(cancellationToken);
 
 			return sandbox.GetLocator();

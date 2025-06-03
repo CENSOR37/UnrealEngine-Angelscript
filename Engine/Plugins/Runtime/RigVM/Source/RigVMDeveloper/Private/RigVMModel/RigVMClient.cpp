@@ -3,11 +3,10 @@
 #include "RigVMModel/RigVMClient.h"
 #include "Misc/TransactionObjectEvent.h"
 #include "Exporters/Exporter.h"
-#include "Algo/Sort.h"
-#include "UnrealExporter.h"
 #include "UObject/ObjectSaveContext.h"
 #include "RigVMModel/RigVMControllerActions.h"
 #include "RigVMModel/Nodes/RigVMDispatchNode.h"
+#include "RigVMCore/RigVMObjectArchive.h"
 #include "EdGraph/RigVMEdGraph.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMClient)
@@ -346,7 +345,7 @@ void FRigVMClient::RefreshAllModels(ERigVMLoadType InLoadType, bool bEnablePostL
 
 						if (UnitNode->GetScriptStruct() == nullptr)
 						{
-							static const TCHAR UnresolvedUnitNodeMessage[] = TEXT("Node %s could not be resolved.");
+							static constexpr TCHAR UnresolvedUnitNodeMessage[] = TEXT("Node %s could not be resolved.");
 							Controller->ReportErrorf(UnresolvedUnitNodeMessage, *ModelNode->GetNodePath(true));
 						}
 					}
@@ -355,7 +354,7 @@ void FRigVMClient::RefreshAllModels(ERigVMLoadType InLoadType, bool bEnablePostL
 				{
 					if (DispatchNode->GetFactory() == nullptr)
 					{
-						static const TCHAR UnresolvedDispatchNodeMessage[] = TEXT("Dispatch node %s has no factory..");
+						static constexpr TCHAR UnresolvedDispatchNodeMessage[] = TEXT("Dispatch node %s has no factory..");
 						Controller->ReportErrorf(UnresolvedDispatchNodeMessage, *ModelNode->GetNodePath(true));
 					}
 					else if (!DispatchNode->HasWildCardPin())
@@ -366,7 +365,7 @@ void FRigVMClient::RefreshAllModels(ERigVMLoadType InLoadType, bool bEnablePostL
 						}
 						if (DispatchNode->GetResolvedFunction() == nullptr)
 						{
-							static const TCHAR UnresolvedDispatchNodeMessage[] = TEXT("Node %s could not be resolved.");
+							static constexpr TCHAR UnresolvedDispatchNodeMessage[] = TEXT("Node %s could not be resolved.");
 							Controller->ReportErrorf(UnresolvedDispatchNodeMessage, *ModelNode->GetNodePath(true));
 						}
 					}
@@ -474,6 +473,12 @@ URigVMController* FRigVMClient::GetOrCreateController(const URigVMGraph* InModel
 	{
 		if(URigVMController* Controller = GetController(InModel))
 		{
+			// We associate controllers to graphs via soft path, so they can match newly created graphs
+			// If this happens make sure the graph is correctly bound to the controller
+			if (!InModel->ModifiedEvent.IsBound())
+			{
+				const_cast<URigVMGraph*>(InModel)->OnModified().AddUObject(Controller, &URigVMController::HandleModifiedEvent);
+			}
 			return Controller;
 		}
 		return CreateController(InModel);
@@ -743,13 +748,26 @@ URigVMFunctionLibrary* FRigVMClient::GetOrCreateFunctionLibrary(TSubclassOf<URig
 	return NewFunctionLibrary;
 }
 
-TArray<FName> FRigVMClient::GetEntryNames() const
+TArray<FName> FRigVMClient::GetEntryNames(UScriptStruct* InUnitScriptStructFilter) const
 {
 	TArray<FName> EntryNames;
 	for(const URigVMGraph* Model : GetModels())
 	{
 		for(const URigVMNode* Node : Model->GetNodes())
 		{
+			// Filter out unit nodes that are not of the specified type
+			if(InUnitScriptStructFilter != nullptr)
+			{
+				if(const URigVMUnitNode* UnitNode = Cast<URigVMUnitNode>(Node))
+				{
+					UScriptStruct* ScriptStruct = UnitNode->GetScriptStruct();
+					if(ScriptStruct == nullptr || !ScriptStruct->IsChildOf(InUnitScriptStructFilter))
+					{
+						continue;
+					}
+				}
+			}
+
 			const FName EntryName = Node->GetEventName();
 			if(!EntryName.IsNone())
 			{
@@ -1214,6 +1232,7 @@ FRigVMClientPatchResult FRigVMClient::PatchModelsOnLoad()
 		TGuardValue<bool> GuardIsTransacting(Controller->bIsTransacting, true);
 		{
 			FRigVMDefaultValueTypeGuard DefaultValueTypeGuard(Controller, ERigVMPinDefaultValueType::KeepValueType);
+			Result.Merge(Controller->PatchLocalVariableTypes());
 			Result.Merge(Controller->PatchRerouteNodesOnLoad());
 			Result.Merge(Controller->PatchUnitNodesOnLoad());
 			Result.Merge(Controller->PatchDispatchNodesOnLoad());
@@ -1224,6 +1243,7 @@ FRigVMClientPatchResult FRigVMClient::PatchModelsOnLoad()
 			Result.Merge(Controller->PatchInvalidLinksOnWildcards());
 			Result.Merge(Controller->PatchExecutePins());
 			Result.Merge(Controller->PatchLazyPins());
+			Result.Merge(Controller->PatchUserDefinedStructPinNames());
 		
 			if (URigVMCollapseNode* CollapseNode = Model->GetTypedOuter<URigVMCollapseNode>())
 			{
@@ -1348,10 +1368,15 @@ void FRigVMClient::PatchFunctionsOnLoad(IRigVMGraphFunctionHost* FunctionHost, T
 					Header.Variant = *Variant;
 				}
 
-				Store->AddFunction(Header, bIsPublic);
+				FRigVMGraphFunctionData* FunctionData = Store->AddFunction(Header, bIsPublic);
 				if (bIsPublic)
 				{
 					UpdateGraphFunctionSerializedGraph(LibraryNode);
+				}
+				else
+				{
+					FunctionData->SerializedCollapsedNode_DEPRECATED.Empty();
+					FunctionData->CollapseNodeArchive.Empty();
 				}
 			}
 
@@ -1558,6 +1583,7 @@ void FRigVMClient::HandleGraphModifiedEvent(ERigVMGraphNotifType InNotifType, UR
 		case ERigVMGraphNotifType::NodeCategoryChanged: // A node's category has changed (Subject == URigVMNode)
 		case ERigVMGraphNotifType::NodeKeywordsChanged: // A node's keywords have changed (Subject == URigVMNode)
 		case ERigVMGraphNotifType::NodeDescriptionChanged: // A node's description has changed (Subject == URigVMNode)
+		case ERigVMGraphNotifType::NodeTitleChanged: // A node's title has changed (Subject == URigVMNode)
 		case ERigVMGraphNotifType::VariantTagsChanged: // The tags in the header of this function variant have changed (Subject == URigVMLibraryNode)
 		{
 			if(InSubject->GetOuter()->IsA<URigVMFunctionLibrary>())
@@ -1646,6 +1672,10 @@ void FRigVMClient::HandleGraphModifiedEvent(ERigVMGraphNotifType InNotifType, UR
 					if (FRigVMGraphFunctionStore* Store = FindFunctionStore(LibraryNode))
 					{
 						Store->MarkFunctionAsPublic(LibraryNode->GetFunctionIdentifier(), bIsPublic);
+						if(bIsPublic)
+						{
+							UpdateGraphFunctionSerializedGraph(LibraryNode);
+						}
 					}
 				}
 			}
@@ -1790,13 +1820,16 @@ bool FRigVMClient::UpdateGraphFunctionSerializedGraph(URigVMLibraryNode* InLibra
 {
 	if (FRigVMGraphFunctionStore* Store = FindFunctionStore(InLibraryNode))
 	{
-		FRigVMGraphFunctionIdentifier Identifier = InLibraryNode->GetFunctionIdentifier();
+		const FRigVMGraphFunctionIdentifier Identifier = InLibraryNode->GetFunctionIdentifier();
 		if (FRigVMGraphFunctionData* Data = Store->FindFunction(Identifier))
 		{
-			FStringOutputDevice Archive;
-			const FExportObjectInnerContext Context;
-			UExporter::ExportToOutputDevice(&Context, InLibraryNode, NULL, Archive, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited, false, nullptr);
-			Data->SerializedCollapsedNode = Archive;
+			Data->SerializedCollapsedNode_DEPRECATED.Empty();
+
+			URigVMController* Controller = GetOrCreateController(InLibraryNode->GetGraph());
+			check(Controller);
+			Data->CollapseNodeArchive.Reset();
+			(void)Controller->ExportFunctionToArchive(Identifier.GetFunctionFName(), Data->CollapseNodeArchive);
+
 			return true;
 		}
 	}

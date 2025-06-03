@@ -15,12 +15,14 @@
 #include "Misc/EnumerateRange.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "StateTreePropertyFunctionBase.h"
+#include "AutoRTFM.h"
+
+#include <atomic>
 
 #if WITH_EDITOR
 #include "Editor.h"
 #include "StateTreeModuleImpl.h"
 #include "StructUtils/UserDefinedStruct.h"
-#include "StructUtilsDelegates.h"
 #include "Templates/GuardValueAccessors.h"
 #include "UObject/LinkerLoad.h"
 #endif
@@ -28,7 +30,10 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StateTree)
 
 const FGuid FStateTreeCustomVersion::GUID(0x28E21331, 0x501F4723, 0x8110FA64, 0xEA10DA1E);
+namespace UE::StateTree::Private
+{
 FCustomVersionRegistration GRegisterStateTreeCustomVersion(FStateTreeCustomVersion::GUID, FStateTreeCustomVersion::LatestVersion, TEXT("StateTreeAsset"));
+}
 
 bool UStateTree::IsReadyToRun() const
 {
@@ -53,6 +58,14 @@ FGuid UStateTree::GetNodeIdFromIndex(const FStateTreeIndex16 NodeIndex) const
 		? IDToNodeMappings.FindByPredicate([NodeIndex](const FStateTreeNodeIdToIndex& Entry){ return Entry.Index == NodeIndex; })
 		: nullptr;
 	return Entry != nullptr ? Entry->Id : FGuid();
+}
+
+const FCompactStateTreeFrame* UStateTree::GetFrameFromHandle(const FStateTreeStateHandle StateHandle) const
+{
+	return Frames.FindByPredicate([StateHandle](const FCompactStateTreeFrame& Frame)
+		{
+			return Frame.RootState == StateHandle;
+		});
 }
 
 const FCompactStateTreeState* UStateTree::GetStateFromHandle(const FStateTreeStateHandle StateHandle) const
@@ -89,7 +102,8 @@ FGuid UStateTree::GetTransitionIdFromIndex(const FStateTreeIndex16 Index) const
 	return Entry != nullptr ? Entry->Id : FGuid();
 }
 
-TSharedPtr<FStateTreeInstanceData> UStateTree::GetSharedInstanceData() const
+UE_AUTORTFM_ALWAYS_OPEN
+static int32 GetThreadIndexForSharedInstanceData()
 {
 	// Create a unique index for each thread.
 	static std::atomic_int ThreadIndexCounter {0};
@@ -99,9 +113,16 @@ TSharedPtr<FStateTreeInstanceData> UStateTree::GetSharedInstanceData() const
 		ThreadIndex = ThreadIndexCounter.fetch_add(1);
 	}
 
+	return ThreadIndex;
+}
+
+TSharedPtr<FStateTreeInstanceData> UStateTree::GetSharedInstanceData() const
+{
+	int32 ThreadIndex = GetThreadIndexForSharedInstanceData();
+
 	// If shared instance data for this thread exists, return it.
 	{
-		FReadScopeLock ReadLock(PerThreadSharedInstanceDataLock);
+		UE::TReadScopeLock ReadLock(PerThreadSharedInstanceDataLock);
 		if (ThreadIndex < PerThreadSharedInstanceData.Num())
 		{
 			return PerThreadSharedInstanceData[ThreadIndex];
@@ -109,7 +130,7 @@ TSharedPtr<FStateTreeInstanceData> UStateTree::GetSharedInstanceData() const
 	}
 
 	// Not initialized yet, create new instances up to the index.
-	FWriteScopeLock WriteLock(PerThreadSharedInstanceDataLock);
+	UE::TWriteScopeLock WriteLock(PerThreadSharedInstanceDataLock);
 
 	// It is possible that multiple threads are waiting for the write lock,
 	// which means that execution may get here so that 'ThreadIndex' is already in valid range.
@@ -172,6 +193,7 @@ namespace UE::StateTree::Compiler
 void UStateTree::ResetCompiled()
 {
 	Schema = nullptr;
+	Frames.Reset();
 	States.Reset();
 	Transitions.Reset();
 	Nodes.Reset();
@@ -180,6 +202,7 @@ void UStateTree::ResetCompiled()
 	ContextDataDescs.Reset();
 	PropertyBindings.Reset();
 	Parameters.Reset();
+	ParameterDataType = EStateTreeParameterDataType::GlobalParameterData;
 	IDToStateMappings.Reset();
 	IDToNodeMappings.Reset();
 	IDToTransitionMappings.Reset();
@@ -190,6 +213,11 @@ void UStateTree::ResetCompiled()
 	GlobalTasksBegin = 0;
 	GlobalTasksNum = 0;
 	bHasGlobalTransitionTasks = false;
+	bHasGlobalTickTasks = false;
+	bHasGlobalTickTasksOnlyOnEvents = false;
+	bCachedRequestGlobalTick = false;
+	bCachedRequestGlobalTickOnlyOnEvents = false;
+	bScheduledTickAllowed = false;
 	
 	ResetLinked();
 
@@ -286,7 +314,7 @@ void UStateTree::OnObjectsReinstanced(const FReplacementObjectMap& ObjectMap)
 	{
 		if (!Link())
 		{
-			UE_LOG(LogStateTree, Error, TEXT("%s failed to link after Object reinstantiation. Take a look at the asset for any errors. Asset will not be usable at runtime."), *GetFullName());
+			UE_LOG(LogStateTree, Error, TEXT("%s failed to link after Object reinstantiation. Take a look at the asset for any errors. Asset will not be usable at runtime."), *GetPathName());
 		}
 	}
 }
@@ -303,7 +331,7 @@ void UStateTree::OnUserDefinedStructReinstanced(const UUserDefinedStruct& UserDe
 	{
 		if (!Link())
 		{
-			UE_LOG(LogStateTree, Error, TEXT("%s failed to link after Struct reinstantiation. Take a look at the asset for any errors. Asset will not be usable at runtime."), *GetFullName());
+			UE_LOG(LogStateTree, Error, TEXT("%s failed to link after Struct reinstantiation. Take a look at the asset for any errors. Asset will not be usable at runtime."), *GetPathName());
 		}
 	}
 }
@@ -329,11 +357,10 @@ void UStateTree::BeginDestroy()
 	Super::BeginDestroy();
 }
 
-void UStateTree::GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const
+void UStateTree::PostDuplicate(EDuplicateMode::Type DuplicateMode)
 {
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::GetAssetRegistryTags(OutTags);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+	Super::PostDuplicate(DuplicateMode);
+	ResetCompiled();
 }
 
 void UStateTree::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
@@ -375,7 +402,7 @@ EDataValidationResult UStateTree::IsDataValid(FDataValidationContext& Context) c
 			const uint32 CurrentHash = UE::StateTree::Delegates::OnRequestEditorHash.Execute(*this);
 			if (CurrentHash != LastCompiledEditorDataHash)
 			{
-				Context.AddWarning(FText::FromString(FString::Printf(TEXT("%s is not compiled. Please recompile the State Tree."), *GetFullName())));
+				Context.AddWarning(FText::FromString(FString::Printf(TEXT("%s is not compiled. Please recompile the State Tree."), *GetPathName())));
 				return EDataValidationResult::Invalid;
 			}
 		}
@@ -383,7 +410,7 @@ EDataValidationResult UStateTree::IsDataValid(FDataValidationContext& Context) c
 
 	if (!const_cast<UStateTree*>(this)->Link())
 	{
-		Context.AddError(FText::FromString(FString::Printf(TEXT("%s failed to link. Please recompile the State Tree for more details errors."), *GetFullName())));
+		Context.AddError(FText::FromString(FString::Printf(TEXT("%s failed to link. Please recompile the State Tree for more details errors."), *GetPathName())));
 		return EDataValidationResult::Invalid;
 	}
 
@@ -399,7 +426,7 @@ void UStateTree::AddReferencedObjects(UObject* InThis, FReferenceCollector& Coll
 	const UStateTree* StateTree = Cast<UStateTree>(InThis);
 	check(StateTree);
 	
-	FReadScopeLock ReadLock(StateTree->PerThreadSharedInstanceDataLock);
+	UE::TReadScopeLock ReadLock(StateTree->PerThreadSharedInstanceDataLock);
 
 	for (const TSharedPtr<FStateTreeInstanceData>& InstanceData : StateTree->PerThreadSharedInstanceData)
 	{
@@ -437,28 +464,27 @@ void UStateTree::PostLoad()
 		}
 	}
 
-	const int32 CurrentVersion = GetLinkerCustomVersion(FStateTreeCustomVersion::GUID);
 #if WITH_EDITOR
 	if (EditorData)
 	{
 		// Make sure all the fix up logic in the editor data has had chance to happen.
 		EditorData->ConditionalPostLoad();
-	}
-	{
+
 		TGuardValueAccessors<bool> IsEditorLoadingPackageGuard(UE::GetIsEditorLoadingPackage, UE::SetIsEditorLoadingPackage, true);
 		Compile();
 	}
 #else
+	const int32 CurrentVersion = GetLinkerCustomVersion(FStateTreeCustomVersion::GUID);
 	if (CurrentVersion < FStateTreeCustomVersion::LatestVersion)
 	{		
-		UE_LOG(LogStateTree, Error, TEXT("%s: compiled data is in older format. Please recompile the StateTree asset."), *GetFullName());
+		UE_LOG(LogStateTree, Error, TEXT("%s: compiled data is in older format. Please recompile the StateTree asset."), *GetPathName());
 		return;
 	}
 #endif
 
 	if (!Link())
 	{
-		UE_LOG(LogStateTree, Log, TEXT("%s failed to link. Asset will not be usable at runtime."), *GetFullName());
+		UE_LOG(LogStateTree, Log, TEXT("%s failed to link. Asset will not be usable at runtime."), *GetPathName());
 	}
 }
 
@@ -488,7 +514,7 @@ void UStateTree::Serialize(const FStructuredArchiveRecord Record)
 	// because property bindings may get invalid, and instance data potentially needs refreshed.
 	if (Record.GetUnderlyingArchive().IsModifyingWeakAndStrongReferences())
 	{
-		if (!Link())
+		if (!Link() && !HasAnyFlags(RF_ClassDefaultObject))
 		{
 			UE_LOG(LogStateTree, Log, TEXT("%s failed to link. Asset will not be usable at runtime."), *GetName());	
 		}
@@ -504,7 +530,7 @@ void UStateTree::ResetLinked()
 	OutOfDateStructs.Reset();
 #endif
 
-	FWriteScopeLock WriteLock(PerThreadSharedInstanceDataLock);
+	UE::TWriteScopeLock WriteLock(PerThreadSharedInstanceDataLock);
 	PerThreadSharedInstanceData.Reset();
 }
 
@@ -531,40 +557,56 @@ bool UStateTree::ValidateInstanceData()
 				}
 			}
 
+			if (CurrentInstanceDataType == nullptr)
+			{
+				UE_LOG(LogStateTree, Error, TEXT("%s: node '%s' failed. Missing instance value, possibly due to Blueprint class or C++ class/struct template deletion."), *GetPathName(), *WriteToString<64>(Node->StaticStruct()->GetFName()));
+
+				bResult = false;
+				continue;
+			}
+
+			auto HasNewerVersionExists = [](const UStruct* InstanceDataType)
 			{
 				// Is the class/scriptstruct a blueprint that got replaced by another class.
-				bool bHasNewerVersionExists = false;
-				if (const UClass* CurrentInstanceDataClass = Cast<UClass>(CurrentInstanceDataType))
+				bool bHasNewerVersionExists = InstanceDataType->HasAnyFlags(RF_NewerVersionExists);
+				if (!bHasNewerVersionExists)
 				{
-					bHasNewerVersionExists = CurrentInstanceDataClass->HasAnyClassFlags(CLASS_NewerVersionExists);
+					if (const UClass* InstanceDataClass = Cast<UClass>(InstanceDataType))
+					{
+						bHasNewerVersionExists = InstanceDataClass->HasAnyClassFlags(CLASS_NewerVersionExists);
+					}
+					else if (const UScriptStruct* InstanceDataStruct = Cast<UScriptStruct>(InstanceDataType))
+					{
+						bHasNewerVersionExists = (InstanceDataStruct->StructFlags & STRUCT_NewerVersionExists) != 0;
+					}
 				}
-				else if (const UScriptStruct* CurrentInstanceDataStruct = Cast<UScriptStruct>(CurrentInstanceDataType))
-				{
-					bHasNewerVersionExists = (CurrentInstanceDataStruct->StructFlags & STRUCT_NewerVersionExists) != 0;
-				}
+				return bHasNewerVersionExists;
+			};
 
-				if (bHasNewerVersionExists)
-				{
-					bool bLogError = true;
+			if (HasNewerVersionExists(CurrentInstanceDataType))
+			{
+				bool bLogError = true;
 #if WITH_EDITOR
-					OutOfDateStructs.Add(CurrentInstanceDataType);
-					bLogError = false;
+				OutOfDateStructs.Add(CurrentInstanceDataType);
+				bLogError = false;
 #endif
 
-					if (bLogError)
-					{
-						UE_LOG(LogStateTree, Error, TEXT("%s: node '%s' failed. The source Instance Data type '%s' has a newer version."), *GetFullName(), *WriteToString<64>(Node->StaticStruct()->GetFName()), *WriteToString<64>(CurrentInstanceDataType->GetFName()));
-					}
-
-					bResult = false;
+				if (bLogError)
+				{
+					UE_LOG(LogStateTree, Error, TEXT("%s: node '%s' failed. The source Instance Data type '%s' has a newer version."), *GetPathName(), *WriteToString<64>(Node->StaticStruct()->GetFName()), *WriteToString<64>(CurrentInstanceDataType->GetFName()));
 				}
+
+				bResult = false;
 			}
 
 			{
 				const UStruct* DesiredInstanceDataType = Node->GetInstanceDataType();
+				// The FMyInstance::StaticStruct doesn't get a notification like the other objects when reinstanced.
+				const bool bDesiredHasNewerVersion = HasNewerVersionExists(DesiredInstanceDataType);
 
 				// Use strict testing so that the users will have option to initialize data mismatch if the type changes (even if potentially compatible).
-				if (CurrentInstanceDataType != DesiredInstanceDataType)
+				if (CurrentInstanceDataType != DesiredInstanceDataType
+					&& !bDesiredHasNewerVersion)
 				{
 					bool bLogError = true;
 #if WITH_EDITOR
@@ -572,7 +614,7 @@ bool UStateTree::ValidateInstanceData()
 					const UClass* DesiredInstanceDataClass = Cast<UClass>(DesiredInstanceDataType);
 					if (CurrentInstanceDataClass && DesiredInstanceDataClass)
 					{
-						// Because of the loading order.It's possible that the OnObjectsReinstanced did complete.
+						// Because of the loading order. It's possible that the OnObjectsReinstanced did not completed.
 						if (CurrentInstanceDataClass->ClassGeneratedBy == DesiredInstanceDataClass->ClassGeneratedBy)
 						{
 							OutOfDateStructs.Add(CurrentInstanceDataType);
@@ -582,7 +624,7 @@ bool UStateTree::ValidateInstanceData()
 #endif
 					if (bLogError)
 					{
-						UE_LOG(LogStateTree, Error, TEXT("%s: node '%s' failed. The source Instance Data type '%s' does not match '%s'"), *GetFullName(), *WriteToString<64>(Node->StaticStruct()->GetFName()), *GetNameSafe(CurrentInstanceDataType), *GetNameSafe(DesiredInstanceDataType));
+						UE_LOG(LogStateTree, Error, TEXT("%s: node '%s' failed. The source Instance Data type '%s' does not match '%s'"), *GetPathName(), *WriteToString<64>(Node->StaticStruct()->GetFName()), *GetNameSafe(CurrentInstanceDataType), *GetNameSafe(DesiredInstanceDataType));
 					}
 					bResult = false;
 				}
@@ -605,25 +647,6 @@ bool UStateTree::Link()
 		return false;
 	}
 
-	// Resolves nodes references to other StateTree data
-	FStateTreeLinker Linker(Schema);
-
-	for (int32 Index = 0; Index < Nodes.Num(); Index++)
-	{
-		FStructView Node = Nodes[Index];
-		if (FStateTreeNodeBase* NodePtr = Node.GetPtr<FStateTreeNodeBase>())
-		{
-			const bool bLinkSucceeded = NodePtr->Link(Linker);
-			if (!bLinkSucceeded || Linker.GetStatus() == EStateTreeLinkerStatus::Failed)
-			{
-				UE_LOG(LogStateTree, Error, TEXT("%s: node '%s' failed to resolve its references."), *GetFullName(), *NodePtr->StaticStruct()->GetName());
-				return false;
-			}
-		}
-	}
-
-	ExternalDataDescs = Linker.GetExternalDataDescs();
-
 	if (States.Num() > 0 && Nodes.Num() > 0)
 	{
 		// Check that all nodes are valid.
@@ -631,21 +654,55 @@ bool UStateTree::Link()
 		{
 			if (!Node.IsValid())
 			{
-				UE_LOG(LogStateTree, Error, TEXT("%s: State Tree asset was not properly loaded (missing node). See log for loading failures, or recompile the StateTree asset."), *GetFullName());
+				UE_LOG(LogStateTree, Error, TEXT("%s: State Tree asset was not properly loaded (missing node). See log for loading failures, or recompile the StateTree asset."), *GetPathName());
 				return false;
 			}
 		}
 	}
 
+	// Resolves nodes references to other StateTree data
+	{
+		FStateTreeLinker Linker(Schema);
+
+		for (int32 Index = 0; Index < Nodes.Num(); Index++)
+		{
+			FStructView Node = Nodes[Index];
+			FStateTreeNodeBase* NodePtr = Node.GetPtr<FStateTreeNodeBase>();
+			if (ensure(NodePtr))
+			{
+				const bool bLinkSucceeded = NodePtr->Link(Linker);
+				if (!bLinkSucceeded || Linker.GetStatus() == EStateTreeLinkerStatus::Failed)
+				{
+					UE_LOG(LogStateTree, Error, TEXT("%s: node '%s' failed to resolve its references."), *GetPathName(), *NodePtr->StaticStruct()->GetName());
+					return false;
+				}
+			}
+		}
+
+		if (Schema)
+		{
+			const bool bSchemaLinkSucceeded = Schema->Link(Linker);
+			if (!bSchemaLinkSucceeded || Linker.GetStatus() == EStateTreeLinkerStatus::Failed)
+			{
+				UE_LOG(LogStateTree, Error, TEXT("%s: schema failed to resolve its references."), *GetPathName());
+				return false;
+			}
+		}
+
+		ExternalDataDescs = Linker.GetExternalDataDescs();
+	}
+
+	UpdateRuntimeFlags();
+
 	if (!DefaultInstanceData.AreAllInstancesValid())
 	{
-		UE_LOG(LogStateTree, Error, TEXT("%s: State Tree asset was not properly loaded (missing instance data). See log for loading failures, or recompile the StateTree asset."), *GetFullName());
+		UE_LOG(LogStateTree, Error, TEXT("%s: State Tree asset was not properly loaded (missing instance data). See log for loading failures, or recompile the StateTree asset."), *GetPathName());
 		return false;
 	}
 
 	if (!SharedInstanceData.AreAllInstancesValid())
 	{
-		UE_LOG(LogStateTree, Error, TEXT("%s: State Tree asset was not properly loaded (missing shared instance data). See log for loading failures, or recompile the StateTree asset."), *GetFullName());
+		UE_LOG(LogStateTree, Error, TEXT("%s: State Tree asset was not properly loaded (missing shared instance data). See log for loading failures, or recompile the StateTree asset."), *GetPathName());
 		return false;
 	}
 	
@@ -666,10 +723,67 @@ bool UStateTree::Link()
 	return true;
 }
 
+void UStateTree::UpdateRuntimeFlags()
+{
+	// Set the tick flags at runtime instead of compilation.
+	//This is to support hotfix (when we only modify cpp code).
+
+	for (FCompactStateTreeState& State : States)
+	{
+		// Update the state task flags.
+		State.bHasTickTasks = false;
+		State.bHasTickTasksOnlyOnEvents = false;
+		State.bHasTransitionTasks = false;
+		State.bCachedRequestTick = false;
+		State.bCachedRequestTickOnlyOnEvents = false;
+		for (int32 TaskIndex = State.TasksBegin; TaskIndex < (State.TasksBegin + State.TasksNum); ++TaskIndex)
+		{
+			const FStateTreeTaskBase& Task = Nodes[TaskIndex].Get<const FStateTreeTaskBase>();
+			if (Task.bTaskEnabled)
+			{
+				State.bHasTickTasks |= Task.bShouldCallTick;
+				State.bHasTickTasksOnlyOnEvents |= Task.bShouldCallTickOnlyOnEvents;
+				State.bHasTransitionTasks |= Task.bShouldAffectTransitions;
+				if (Task.bConsideredForScheduling)
+				{
+					State.bCachedRequestTick |= Task.bShouldCallTick || Task.bShouldAffectTransitions;
+					State.bCachedRequestTickOnlyOnEvents |= Task.bShouldCallTickOnlyOnEvents;
+				}
+			}
+		}
+	}
+
+	// Update the global task flags.
+	{
+		bHasGlobalTickTasks = false;
+		bHasGlobalTickTasksOnlyOnEvents = false;
+		bHasGlobalTransitionTasks = false;
+		bCachedRequestGlobalTick = false;
+		bCachedRequestGlobalTickOnlyOnEvents = false;
+		for (int32 TaskIndex = GlobalTasksBegin; TaskIndex < (GlobalTasksBegin + GlobalTasksNum); ++TaskIndex)
+		{
+			const FStateTreeTaskBase& Task = Nodes[TaskIndex].Get<const FStateTreeTaskBase>();
+			if (Task.bTaskEnabled)
+			{
+				bHasGlobalTickTasks |= Task.bShouldCallTick;
+				bHasGlobalTickTasksOnlyOnEvents |= Task.bShouldCallTickOnlyOnEvents;
+				bHasGlobalTransitionTasks |= Task.bShouldAffectTransitions;
+				if (Task.bConsideredForScheduling)
+				{
+					bCachedRequestGlobalTick |= Task.bShouldCallTick || Task.bShouldAffectTransitions;
+					bCachedRequestGlobalTickOnlyOnEvents |= Task.bShouldCallTickOnlyOnEvents;
+				}
+			}
+		}
+	}
+
+	bScheduledTickAllowed = Schema ? Schema->IsScheduledTickAllowed() : false;
+}
+
 bool UStateTree::PatchBindings()
 {
 	const TArrayView<FStateTreeBindableStructDesc> SourceStructs = PropertyBindings.SourceStructs;
-	const TArrayView<FStateTreePropertyCopyBatch> CopyBatches = PropertyBindings.CopyBatches;
+	TArrayView<FPropertyBindingCopyInfoBatch> CopyBatches = PropertyBindings.GetMutableCopyBatches();
 	const TArrayView<FStateTreePropertyPathBinding> PropertyPathBindings = PropertyBindings.PropertyPathBindings;
 
 	// Make mapping from data handle to source struct.
@@ -699,20 +813,20 @@ bool UStateTree::PatchBindings()
 			}
 		}
 	}
-	for (FStateTreePropertyCopyBatch& CopyBatch : CopyBatches)
+	for (FPropertyBindingCopyInfoBatch& CopyBatch : CopyBatches)
 	{
-		if (const UClass* TargetClass = Cast<UClass>(CopyBatch.TargetStruct.Struct))
+		if (const UClass* TargetClass = Cast<UClass>(CopyBatch.TargetStruct.Get().Struct))
 		{
 			if (TargetClass->HasAnyClassFlags(CLASS_NewerVersionExists))
 			{
-				CopyBatch.TargetStruct.Struct = TargetClass->GetAuthoritativeClass();
+				CopyBatch.TargetStruct.GetMutable<>().Struct = TargetClass->GetAuthoritativeClass();
 			}
 		}
 	}
 
-	auto PatchPropertyPath = [](FStateTreePropertyPath& PropertyPath)
+	auto PatchPropertyPath = [](FPropertyBindingPath& PropertyPath)
 	{
-		for (FStateTreePropertyPathSegment& Segment : PropertyPath.GetMutableSegments())
+		for (FPropertyBindingPathSegment& Segment : PropertyPath.GetMutableSegments())
 		{
 			if (const UClass* InstanceStruct = Cast<UClass>(Segment.GetInstanceStruct()))
 			{
@@ -731,7 +845,8 @@ bool UStateTree::PatchBindings()
 	}
 
 	// Update property bag structs before resolving binding.
-	if (FStateTreeBindableStructDesc* RootParamsDesc = GetSourceStructByHandle(FStateTreeDataHandle(EStateTreeDataSourceType::GlobalParameterData)))
+	const EStateTreeDataSourceType GlobalParameterDataType = UE::StateTree::CastToDataSourceType(ParameterDataType);
+	if (FStateTreeBindableStructDesc* RootParamsDesc = GetSourceStructByHandle(FStateTreeDataHandle(GlobalParameterDataType)))
 	{
 		RootParamsDesc->Struct = Parameters.GetPropertyBagStruct();
 	}
@@ -746,7 +861,7 @@ bool UStateTree::PatchBindings()
 		{
 			if (!State.ParameterTemplateIndex.IsValid())
 			{
-				UE_LOG(LogStateTree, Error, TEXT("%s: Data for state '%s' is malformed. Please recompile the StateTree asset."), *GetFullName(), *State.Name.ToString());
+				UE_LOG(LogStateTree, Error, TEXT("%s: Data for state '%s' is malformed. Please recompile the StateTree asset."), *GetPathName(), *State.Name.ToString());
 				return false;
 			}
 		}
@@ -758,15 +873,15 @@ bool UStateTree::PatchBindings()
 			FStateTreeBindableStructDesc* Desc = GetSourceStructByHandle(State.ParameterDataHandle);
 			if (!Desc)
 			{
-				UE_LOG(LogStateTree, Error, TEXT("%s: Data for state '%s' is malformed. Please recompile the StateTree asset."), *GetFullName(), *State.Name.ToString());
+				UE_LOG(LogStateTree, Error, TEXT("%s: Data for state '%s' is malformed. Please recompile the StateTree asset."), *GetPathName(), *State.Name.ToString());
 				return false;
 			}
 			Desc->Struct = Params.Parameters.GetPropertyBagStruct();
 
 			if (State.ParameterBindingsBatch.IsValid())
 			{
-				FStateTreePropertyCopyBatch& Batch = CopyBatches[State.ParameterBindingsBatch.Get()];
-				Batch.TargetStruct.Struct = Params.Parameters.GetPropertyBagStruct();
+				FPropertyBindingCopyInfoBatch& Batch = CopyBatches[State.ParameterBindingsBatch.Get()];
+				Batch.TargetStruct.GetMutable().Struct = Params.Parameters.GetPropertyBagStruct();
 			}
 		}
 	}
@@ -781,7 +896,7 @@ bool UStateTree::PatchBindings()
 			if (State.ParameterTemplateIndex.IsValid() == false
 				|| LinkedState.ParameterTemplateIndex.IsValid() == false)
 			{
-				UE_LOG(LogStateTree, Error, TEXT("%s: Data for state '%s' is malformed. Please recompile the StateTree asset."), *GetFullName(), *State.Name.ToString());
+				UE_LOG(LogStateTree, Error, TEXT("%s: Data for state '%s' is malformed. Please recompile the StateTree asset."), *GetPathName(), *State.Name.ToString());
 				return false;
 			}
 
@@ -791,7 +906,7 @@ bool UStateTree::PatchBindings()
 
 			if (LinkedStateParams.Parameters.GetPropertyBagStruct() != Params.Parameters.GetPropertyBagStruct())
 			{
-				UE_LOG(LogStateTree, Error, TEXT("%s: The parameters on state '%s' does not match the linked state parameters in state '%s'. Please recompile the StateTree asset."), *GetFullName(), *State.Name.ToString(), *LinkedState.Name.ToString());
+				UE_LOG(LogStateTree, Error, TEXT("%s: The parameters on state '%s' does not match the linked state parameters in state '%s'. Please recompile the StateTree asset."), *GetPathName(), *State.Name.ToString(), *LinkedState.Name.ToString());
 				return false;
 			}
 		}
@@ -804,7 +919,7 @@ bool UStateTree::PatchBindings()
 			if (TargetTreeParameters.GetPropertyBagStruct() != Params.Parameters.GetPropertyBagStruct())
 			{
 				UE_LOG(LogStateTree, Error, TEXT("%s: The parameters on state '%s' does not match the linked asset parameters '%s'. Please recompile the StateTree asset."),
-					*GetFullName(), *State.Name.ToString(), *State.LinkedAsset->GetFullName());
+					*GetPathName(), *State.Name.ToString(), *State.LinkedAsset->GetPathName());
 				return false;
 			}
 		}
@@ -814,7 +929,7 @@ bool UStateTree::PatchBindings()
 	TMap<FStateTreeIndex16, FStateTreeDataView> BindingBatchDataView;
 
 	// Tree parameters
-	DataViews.Add(FStateTreeDataHandle(EStateTreeDataSourceType::GlobalParameterData), Parameters.GetMutableValue());
+	DataViews.Add(FStateTreeDataHandle(GlobalParameterDataType), Parameters.GetMutableValue());
 
 	// Setup data views for context data. Since the external data is passed at runtime, we can only provide the type.
 	for (const FStateTreeExternalDataDesc& DataDesc : ContextDataDescs)
@@ -883,13 +998,16 @@ bool UStateTree::PatchBindings()
 
 	for (int32 BatchIndex = 0; BatchIndex < CopyBatches.Num(); ++BatchIndex)
 	{
-		const FStateTreePropertyCopyBatch& Batch = CopyBatches[BatchIndex];
+		const FPropertyBindingCopyInfoBatch& Batch = CopyBatches[BatchIndex];
 
 		// Find data view for the binding target.
 		FStateTreeDataView TargetView = GetBindingBatchDataView(FStateTreeIndex16(BatchIndex));
 		if (!TargetView.IsValid())
 		{
-			UE_LOG(LogStateTree, Error, TEXT("%hs: Invalid target struct when trying to bind to '%s'."), __FUNCTION__, *Batch.TargetStruct.Name.ToString());
+			UE_LOG(LogStateTree, Error, TEXT("%hs: '%s' Invalid target struct when trying to bind to '%s'")
+				, __FUNCTION__
+				, *GetPathName()
+				, *Batch.TargetStruct.Get().Name.ToString());
 			return false;
 		}
 
@@ -907,14 +1025,22 @@ bool UStateTree::PatchBindings()
 
 				if (!Binding.GetMutableSourcePath().UpdateSegmentsFromValue(SourceView, &ErrorMsg))
 				{
-					UE_LOG(LogStateTree, Error, TEXT("%hs: Failed to update source instance structs for property binding '%s'. Reason: %s"), __FUNCTION__, *Binding.GetTargetPath().ToString(), *ErrorMsg);
+					UE_LOG(LogStateTree, Error, TEXT("%hs: '%s' Failed to update source instance structs for property binding '%s'. Reason: %s")
+						, __FUNCTION__
+						, *GetPathName()
+						, *Binding.GetTargetPath().ToString()
+						, *ErrorMsg);
 					return false;
 				}
 			}
 
 			if (!Binding.GetMutableTargetPath().UpdateSegmentsFromValue(TargetView, &ErrorMsg))
 			{
-				UE_LOG(LogStateTree, Error, TEXT("%hs: Failed to update target instance structs for property binding '%s'. Reason: %s"), __FUNCTION__, *Binding.GetTargetPath().ToString(), *ErrorMsg);
+				UE_LOG(LogStateTree, Error, TEXT("%hs: '%s' Failed to update target instance structs for property binding '%s'. Reason: %s")
+					, __FUNCTION__
+					, *GetPathName()
+					, *Binding.GetTargetPath().ToString()
+					, *ErrorMsg);
 				return false;
 			}
 		}
@@ -1160,14 +1286,14 @@ void UStateTree::CompileIfChanged()
 		const uint32 CurrentHash = UE::StateTree::Delegates::OnRequestEditorHash.Execute(*this);
 		if (LastCompiledEditorDataHash != CurrentHash)
 		{
-			UE_LOG(LogStateTree, Log, TEXT("%s: Editor data has changed. Recompiling state tree."), *GetFullName());
+			UE_LOG(LogStateTree, Log, TEXT("%s: Editor data has changed. Recompiling state tree."), *GetPathName());
 			UE::StateTree::Delegates::OnRequestCompile.Execute(*this);
 		}
 	}
 	else
 	{
 		ResetCompiled();
-		UE_LOG(LogStateTree, Warning, TEXT("%s: could not compile. Please resave the StateTree asset."), *GetFullName());
+		UE_LOG(LogStateTree, Warning, TEXT("%s: could not compile. Please resave the StateTree asset."), *GetPathName());
 	}
 }
 
@@ -1175,13 +1301,13 @@ void UStateTree::Compile()
 {
 	if (UE::StateTree::Delegates::OnRequestCompile.IsBound())
 	{
-		UE_LOG(LogStateTree, Log, TEXT("%s: Editor data has changed. Recompiling state tree."), *GetFullName());
+		UE_LOG(LogStateTree, Log, TEXT("%s: Editor data has changed. Recompiling state tree."), *GetPathName());
 		UE::StateTree::Delegates::OnRequestCompile.Execute(*this);
 	}
 	else
 	{
 		ResetCompiled();
-		UE_LOG(LogStateTree, Warning, TEXT("%s: could not compile. Please resave the StateTree asset."), *GetFullName());
+		UE_LOG(LogStateTree, Warning, TEXT("%s: could not compile. Please resave the StateTree asset."), *GetPathName());
 	}
 }
 #endif //WITH_EDITOR
@@ -1194,9 +1320,11 @@ FString UStateTree::DebugInternalLayoutAsString() const
 	GetFullName(DebugString);
 	DebugString << TEXT("')\n");
 
-	auto PrintObjectNameSafe = [&DebugString](const UObject* Obj)
+	auto PrintObjectNameSafe = [&DebugString](int32 Index, const UObject* Obj)
 		{
-			DebugString << TEXT("  ");
+			DebugString << TEXT("  (");
+			DebugString << Index;
+			DebugString << TEXT(")");
 			if (Obj)
 			{
 				DebugString << Obj->GetFName();
@@ -1207,9 +1335,11 @@ FString UStateTree::DebugInternalLayoutAsString() const
 			}
 			DebugString << TEXT('\n');
 		};
-	auto PrintViewNameSafe = [&DebugString](const FConstStructView& View)
+	auto PrintViewNameSafe = [&DebugString](int32 Index, const FConstStructView& View)
 		{
-			DebugString << TEXT("  ");
+			DebugString << TEXT("  (");
+			DebugString << Index;
+			DebugString << TEXT(")");
 			if (View.IsValid())
 			{
 				DebugString << View.GetScriptStruct()->GetFName();
@@ -1226,7 +1356,7 @@ FString UStateTree::DebugInternalLayoutAsString() const
 	for (int32 Index = 0; Index < Nodes.Num(); Index++)
 	{
 		const FConstStructView Node = Nodes[Index];
-		PrintViewNameSafe(Node);
+		PrintViewNameSafe(Index, Node);
 	}
 
 	// Instance InstanceData data (e.g. tasks)
@@ -1236,12 +1366,12 @@ FString UStateTree::DebugInternalLayoutAsString() const
 		if (DefaultInstanceData.IsObject(Index))
 		{
 			const UObject* Data = DefaultInstanceData.GetObject(Index);
-			PrintObjectNameSafe(Data);
+			PrintObjectNameSafe(Index, Data);
 		}
 		else
 		{
 			const FConstStructView Data = DefaultInstanceData.GetStruct(Index);
-			PrintViewNameSafe(Data);
+			PrintViewNameSafe(Index, Data);
 		}
 	}
 
@@ -1249,30 +1379,40 @@ FString UStateTree::DebugInternalLayoutAsString() const
 	DebugString.Appendf(TEXT("\nExternal Data(%d)\n"), ExternalDataDescs.Num());
 	if (ExternalDataDescs.Num())
 	{
-		DebugString.Appendf(TEXT("  [% -40s | % -8s | % 15s]\n"), TEXT("Name"), TEXT("Optional"), TEXT("Handle"));
-		for (const FStateTreeExternalDataDesc& Desc : ExternalDataDescs)
+		DebugString.Appendf(TEXT("  [ (Idx) | %-40s | %-8s | %15s ]\n"), TEXT("Name"), TEXT("Optional"), TEXT("Handle"));
+		for (int32 DataDescIndex = 0; DataDescIndex < ExternalDataDescs.Num(); ++DataDescIndex)
 		{
-			DebugString.Appendf(TEXT("  | %-40s | %8s | %15s |\n"), Desc.Struct ? *Desc.Struct->GetName() : TEXT("null"), *UEnum::GetDisplayValueAsText(Desc.Requirement).ToString(), *Desc.Handle.DataHandle.Describe());
+			const FStateTreeExternalDataDesc& Desc = ExternalDataDescs[DataDescIndex];
+			DebugString.Appendf(TEXT("  | (%3d) | %-40s | %8s | %15s |\n"),
+				DataDescIndex,
+				Desc.Struct ? *Desc.Struct->GetName() : TEXT("null"),
+				*UEnum::GetDisplayValueAsText(Desc.Requirement).ToString(),
+				*Desc.Handle.DataHandle.Describe());
 		}
 	}
 
 	// Bindings
-	DebugString << PropertyBindings.DebugInternalLayoutAsString();
+#if WITH_PROPERTYBINDINGUTILS_DEBUG
+	DebugString << PropertyBindings.DebugAsString();
+#endif
 
 	// States
 	DebugString.Appendf(TEXT("\nStates(%d)\n"), States.Num());
 	if (States.Num())
 	{
-		DebugString.Appendf(TEXT("  [ %-30s | %15s | %5s [%3s:%-3s[ | Begin Idx : %4s %4s %4s %4s | Num : %4s %4s %4s %4s ]\n"),
+		DebugString.Appendf(TEXT("  [ (Idx) | %-30s | %15s | %5s [%3s:%-3s[ | Begin Idx : %4s %4s %4s %4s | Num : %4s %4s %4s %4s ]\n"),
 			TEXT("Name"), TEXT("Parent"), TEXT("Child"), TEXT("Beg"), TEXT("End"),
 			TEXT("Cond"), TEXT("Tr"), TEXT("Tsk"), TEXT("Uti"), TEXT("Cond"), TEXT("Tr"), TEXT("Tsk"), TEXT("Uti"));
-		for (const FCompactStateTreeState& State : States)
+		for (int32 StateIndex = 0; StateIndex < States.Num(); ++StateIndex)
 		{
-			DebugString.Appendf(TEXT("  | %-30s | %15s | %5s [%3d:%-3d[ | %9s   %4d %4d %4d %4d | %3s   %4d %4d %4d %4d |\n"),
-				*State.Name.ToString(), *State.Parent.Describe(),
-				TEXT(""), State.ChildrenBegin, State.ChildrenEnd,
-				TEXT(""), State.EnterConditionsBegin, State.TransitionsBegin, State.TasksBegin, State.UtilityConsiderationsBegin,
-				TEXT(""), State.EnterConditionsNum, State.TransitionsNum, State.TasksNum, State.UtilityConsiderationsNum);
+			const FCompactStateTreeState& State = States[StateIndex];
+			DebugString.Appendf(TEXT("  | (%3d) | %-30s | %15s | %5s [%3d:%-3d[ | %9s   %4d %4d %4d %4d | %3s   %4d %4d %4d %4d |\n"),
+				StateIndex,
+				*State.Name.ToString(),
+				*State.Parent.Describe(),
+				TEXT(" "), State.ChildrenBegin, State.ChildrenEnd,
+				TEXT(" "), State.EnterConditionsBegin, State.TransitionsBegin, State.TasksBegin, State.UtilityConsiderationsBegin,
+				TEXT(" "), State.EnterConditionsNum, State.TransitionsNum, State.TasksNum, State.UtilityConsiderationsNum);
 		}
 	}
 
@@ -1280,16 +1420,20 @@ FString UStateTree::DebugInternalLayoutAsString() const
 	DebugString.Appendf(TEXT("\nTransitions(%d)\n"), Transitions.Num());
 	if (Transitions.Num())
 	{
-		DebugString.Appendf(TEXT("  [ %-3s | %15s | %-20s | %-40s | %-40s | %-8s ]\n")
+		DebugString.Appendf(TEXT("  [ (Idx) | %-3s | %15s | %-20s | %-40s | %-40s | %-8s ]\n")
 			, TEXT("Idx"), TEXT("State"), TEXT("Transition Trigger"), TEXT("Transition Event Tag"), TEXT("Transition Event Payload"), TEXT("Cond:Num"));
-		for (const FCompactStateTransition& Transition : Transitions)
+		for (int32 TransitionIndex = 0; TransitionIndex < Transitions.Num(); ++TransitionIndex)
 		{
-			DebugString.Appendf(TEXT("  | %3d | %15s | %-20s | %-40s | %-40s | %4d:%3d |\n"),
-				Transition.ConditionsBegin, *Transition.State.Describe(),
+			const FCompactStateTransition& Transition = Transitions[TransitionIndex];
+			DebugString.Appendf(TEXT("  | (%3d) | %3d | %15s | %-20s | %-40s | %-40s | %4d:%3d |\n"),
+				TransitionIndex,
+				Transition.ConditionsBegin,
+				*Transition.State.Describe(),
 				*UEnum::GetDisplayValueAsText(Transition.Trigger).ToString(),
 				*Transition.RequiredEvent.Tag.ToString(),
 				Transition.RequiredEvent.PayloadStruct ? *Transition.RequiredEvent.PayloadStruct->GetName() : TEXT("None"),
-				Transition.ConditionsBegin, Transition.ConditionsNum);
+				Transition.ConditionsBegin,
+				Transition.ConditionsNum);
 		}
 	}
 
@@ -1297,18 +1441,21 @@ FString UStateTree::DebugInternalLayoutAsString() const
 	DebugString.Appendf(TEXT("\nEvaluators(%d)\n"), EvaluatorsNum);
 	if (EvaluatorsNum)
 	{
-		DebugString.Appendf(TEXT("  [ %-30s | %8s | %10s ]\n"),
+		DebugString.Appendf(TEXT("  [ (Idx) | %-30s | %8s | %10s ]\n"),
 			TEXT("Name"), TEXT("Bindings"), TEXT("Struct Idx"));
 		for (int32 EvalIndex = EvaluatorsBegin; EvalIndex < (EvaluatorsBegin + EvaluatorsNum); EvalIndex++)
 		{
 			const FStateTreeEvaluatorBase& Eval = Nodes[EvalIndex].Get<const FStateTreeEvaluatorBase>();
-			DebugString.Appendf(TEXT("  | %-30s | %8d | %10s |\n"),
-				*Eval.Name.ToString(), Eval.BindingsBatch.Get(), *Eval.InstanceDataHandle.Describe());
+			DebugString.Appendf(TEXT("  | (%3d) | %-30s | %8d | %10s |\n"),
+				EvalIndex,
+				*Eval.Name.ToString(),
+				Eval.BindingsBatch.Get(),
+				*Eval.InstanceDataHandle.Describe());
 		}
 	}
 
 	// Tasks
-	DebugString.Appendf(TEXT("\nTasks\n  [ %-30s | %-30s | %8s | %10s ]\n"),
+	DebugString.Appendf(TEXT("\nTasks\n  [ (Idx) | %-30s | %-30s | %8s | %10s ]\n"),
 		TEXT("State"), TEXT("Name"), TEXT("Bindings"), TEXT("Struct Idx"));
 	for (const FCompactStateTreeState& State : States)
 	{
@@ -1317,30 +1464,40 @@ FString UStateTree::DebugInternalLayoutAsString() const
 			for (int32 TaskIndex = State.TasksBegin; TaskIndex < (State.TasksBegin + State.TasksNum); TaskIndex++)
 			{
 				const FStateTreeTaskBase& Task = Nodes[TaskIndex].Get<const FStateTreeTaskBase>();
-				DebugString.Appendf(TEXT("  | %-30s | %-30s | %8d | %10s |\n"),
-					*State.Name.ToString(), *Task.Name.ToString(), Task.BindingsBatch.Get(), *Task.InstanceDataHandle.Describe());
+				DebugString.Appendf(TEXT("  | (%3d) | %-30s | %-30s | %8d | %10s |\n"),
+					TaskIndex,
+					*State.Name.ToString(),
+					*Task.Name.ToString(),
+					Task.BindingsBatch.Get(),
+					*Task.InstanceDataHandle.Describe());
 			}
 		}
 	}
 	for (int32 TaskIndex = GlobalTasksBegin; TaskIndex < (GlobalTasksBegin + GlobalTasksNum); TaskIndex++)
 	{
 		const FStateTreeTaskBase& Task = Nodes[TaskIndex].Get<const FStateTreeTaskBase>();
-		DebugString.Appendf(TEXT("  | %-30s | %-30s | %8d | %10s |\n"),
-			TEXT("Global"), *Task.Name.ToString(), Task.BindingsBatch.Get(), *Task.InstanceDataHandle.Describe());
+		DebugString.Appendf(TEXT("  | (%3d) | %-30s | %-30s | %8d | %10s |\n"),
+			TaskIndex,
+			TEXT("Global"),
+			*Task.Name.ToString(),
+			Task.BindingsBatch.Get(),
+			*Task.InstanceDataHandle.Describe());
 	}
 
 	// Conditions
-	DebugString.Appendf(TEXT("\nCondition\n  [ %-30s | %-30s | %8s | %12s | %10s ]\n"),
-		TEXT("State"), TEXT("Name"), TEXT("Operand"), TEXT("Evaluation"), TEXT("Struct Idx"));
-	for (const FCompactStateTreeState& State : States)
+	DebugString.Appendf(TEXT("\nConditions\n  [ (Idx) | %-30s | %8s | %12s | %10s ]\n"),
+		TEXT("Name"), TEXT("Operand"), TEXT("Evaluation"), TEXT("Struct Idx"));
 	{
-		if (State.EnterConditionsNum)
+		for (int32 Index = 0; Index < Nodes.Num(); ++Index)
 		{
-			for (int32 CondIndex = State.EnterConditionsBegin; CondIndex < (State.EnterConditionsBegin + State.EnterConditionsNum); CondIndex++)
+			if(const FStateTreeConditionBase* Cond = Nodes[Index].GetPtr<const FStateTreeConditionBase>())
 			{
-				const FStateTreeConditionBase& Cond = Nodes[CondIndex].Get<const FStateTreeConditionBase>();
-				DebugString.Appendf(TEXT("  | %-30s | %-30s | %8s | %12s | %10s |\n"),
-					*State.Name.ToString(), *Cond.Name.ToString(), *UEnum::GetDisplayValueAsText(Cond.Operand).ToString(), *UEnum::GetDisplayValueAsText(Cond.EvaluationMode).ToString(), *Cond.InstanceDataHandle.Describe());
+				DebugString.Appendf(TEXT("  | (%3d) | %-30s | %8s | %12s | %10s |\n"),
+					Index,
+					*Cond->Name.ToString(),
+					*UEnum::GetDisplayValueAsText(Cond->Operand).ToString(),
+					*UEnum::GetDisplayValueAsText(Cond->EvaluationMode).ToString(),
+					*Cond->InstanceDataHandle.Describe());
 			}
 		}
 	}

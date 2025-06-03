@@ -42,7 +42,7 @@
 		},
 		{
 			"Name": "MetasoundEngineTest",
-			"Type": "Runtime",
+			"Type": "UncookedOnly",
 			"LoadingPhase": "PreDefault"
 		},
 		{
@@ -59,6 +59,10 @@
 		{
 			"Name": "AudioSynesthesia",
 			"Enabled": true
+		},
+		{
+			"Name": "ContentBrowserAssetDataSource",
+			"Enabled":  true
 		},
 		{
 			"Name": "WaveTable",

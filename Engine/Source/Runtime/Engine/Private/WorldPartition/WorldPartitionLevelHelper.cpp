@@ -87,15 +87,26 @@ FWorldPartitionLevelHelper::FWorldPartitionLevelHelper()
 
 void FWorldPartitionLevelHelper::PreGarbageCollect()
 {
-	for (TWeakObjectPtr<UPackage>& PackageToUnload : PreGCPackagesToUnload)
+	// Don't attempt to unload packages while AsyncLoading.
+	//   
+	// WorldPartitionlevelHelper releases the reference and adds packages to PreGCPackagesToUnload in FinalizeRuntimeLevel, right after the loading is done.
+	// However, AsyncLoading2 also tracks package references using GlobalImportStore. Package references are removed from the GlobalImportStore when FAsyncPackage2 is deleted,
+	// which can happen after PreGarbageCollect, due to usage of DeferredDeletePackages queue.
+	// If we get another request, which involves a package that has already been trashed (via FWorldPartitionPackageHelper::UnloadPackage)
+	// but not yet removed from the GlobalImportStore, AsyncLoading2 will attempt to reuse that package. Since it has already been trashed at that point, it'll lead to undesired behavior.
+	// To prevent this from happening, don't attempt to unload packages while AsyncLoading - IsAsyncLoading returns true until all AsyncPackages have not been deleted - see PackagesWithRemainingWorkCounter and DeleteAsyncPackage
+	if (!IsAsyncLoading())
 	{
-		// Test if WeakObjectPtr is valid since clean up could have happened outside of this helper
-		if (PackageToUnload.IsValid())
+		for (TWeakObjectPtr<UPackage>& PackageToUnload : PreGCPackagesToUnload)
 		{
-			FWorldPartitionPackageHelper::UnloadPackage(PackageToUnload.Get());
+			// Test if WeakObjectPtr is valid since clean up could have happened outside of this helper
+			if (PackageToUnload.IsValid())
+			{
+				FWorldPartitionPackageHelper::UnloadPackage(PackageToUnload.Get());
+			}
 		}
+		PreGCPackagesToUnload.Reset();
 	}
-	PreGCPackagesToUnload.Reset();
 }
 
 void FWorldPartitionLevelHelper::ApplyConstructionScriptPropertyOverridesFromAnnotation(AActor* InActor)
@@ -225,7 +236,10 @@ void FWorldPartitionLevelHelper::MoveExternalActorsToLevel(const TArray<FWorldPa
 			continue;
 		}
 
-		if (PackageObjectMapping.bIsEditorOnly)
+		// Always load editor-only actors during cooking and move them in their corresponding streaming cell, to avoid referencing public objects from the level instance package for embedded actors.
+		// In PIE, we continue to filter out editor-only actors and also null-out references to these objects using the instancing context. In cook, the references will be filtered out by the cooker 
+		// archive will be filtering editor-only objects, and will allow references from other cells because they all share the same outer.
+		if (PackageObjectMapping.bIsEditorOnly && !IsRunningCookCommandlet())
 		{
 			continue;
 		}
@@ -262,6 +276,12 @@ void FWorldPartitionLevelHelper::MoveExternalActorsToLevel(const TArray<FWorldPa
 			}
 			check(Actor->GetPackage() == LevelPackage);
 
+			if (PackageObjectMapping.bIsEditorOnly)
+			{
+				Actor->SetFlags(RF_Transient);
+				UE_LOG(LogWorldPartition, Log, TEXT("Marked actor %s transient as it was referenced by an editor-only context"), *Actor->GetPathName());
+			}
+
 			// Process objects found in the source actor package
 			if (bIsActoPackageExternal)
 			{
@@ -297,6 +317,12 @@ void FWorldPartitionLevelHelper::MoveExternalActorsToLevel(const TArray<FWorldPa
 						{
 							// Move objects in the destination level package
 							Object->Rename(nullptr, LevelPackage, REN_NonTransactional | REN_DoNotDirty | REN_DontCreateRedirectors);
+						}
+
+						if (PackageObjectMapping.bIsEditorOnly)
+						{
+							Object->SetFlags(RF_Transient);
+							UE_LOG(LogWorldPartition, Log, TEXT("Marked actor object %s transient as it was referenced by an editor-only context"), *Object->GetPathName());
 						}
 					}
 				}
@@ -511,6 +537,16 @@ bool FWorldPartitionLevelHelper::LoadActorsWithPropertyOverridesInternal(FLoadAc
 
 			InstancingContext.AddPackageMapping(PackageName, AssetPackageInstanceName);
 			InstancingContext.FixupSoftObjectPath(RemappedPath);
+
+			// If packages are already loaded, add a reference, to make sure they're not trashed before completion callback is called
+			if (UPackage* WorldPackage = FindPackage(nullptr, *RemappedContainerPackage.ToString()))
+			{
+				LoadProgress->Params.PackageReferencer->AddReference(WorldPackage);
+			}
+			if (UPackage* ActorPackage = FindPackage(nullptr, *AssetPackageInstanceName.ToString()))
+			{
+				LoadProgress->Params.PackageReferencer->AddReference(ActorPackage);
+			}
 		}
 
 		FName RemappedPackageName = InstancingContext.RemapPackage(PackageName);
@@ -647,16 +683,17 @@ bool FWorldPartitionLevelHelper::LoadActorsInternal(FLoadActorsParams&& InParams
 			}
 		
 			const FName ContainerPackageInstanceName = Context->RemapPackage(PackageObjectMapping.ContainerPackage);
+			const bool bConsiderActorEditorOnly = PackageObjectMapping.bIsEditorOnly && !IsRunningCookCommandlet(); // See relevant comment in MoveExternalActorsToLevel
 
-			if (PackageObjectMapping.bIsEditorOnly || PackageObjectMapping.ContainerPackage != ContainerPackageInstanceName)
+			if (bConsiderActorEditorOnly || PackageObjectMapping.ContainerPackage != ContainerPackageInstanceName)
 			{
 				const FName ActorPackageName = *FPackageName::ObjectPathToPackageName(PackageObjectMapping.Package.ToString());
-				const FName ActorPackageInstanceName = PackageObjectMapping.bIsEditorOnly ? NAME_None : FName(*ULevel::GetExternalActorPackageInstanceName(ContainerPackageInstanceName.ToString(), ActorPackageName.ToString()));
+				const FName ActorPackageInstanceName = bConsiderActorEditorOnly ? NAME_None : FName(*ULevel::GetExternalActorPackageInstanceName(ContainerPackageInstanceName.ToString(), ActorPackageName.ToString()));
 
 				Context->AddPackageMapping(ActorPackageName, ActorPackageInstanceName);
 			}
 
-			if (!PackageObjectMapping.bIsEditorOnly)
+			if (!bConsiderActorEditorOnly)
 			{
 				ActorPackagesToLoad.Add(&PackageObjectMapping);
 			}
@@ -685,6 +722,16 @@ bool FWorldPartitionLevelHelper::LoadActorsInternal(FLoadActorsParams&& InParams
 		const FLinkerInstancingContext ContainerInstancingContext = FLinkerInstancingContext::DuplicateContext(LinkerInstancingContexts.FindChecked(PackageObjectMapping->ContainerID));
 		const FName PackageName = ContainerInstancingContext.RemapPackage(PackageToLoad);
 
+		if (!PackageObjectMapping->ContainerID.IsMainContainer())
+		{
+			const FName ContainerPackageName = ContainerInstancingContext.RemapPackage(PackageObjectMapping->ContainerPackage);
+			if (UPackage* ContainerPackage = FindPackage(nullptr, *ContainerPackageName.ToString()))
+			{
+				// If container package is already loaded, add a reference, to make sure it's not trashed before completion callback is called
+				InParams.PackageReferencer->AddReference(ContainerPackage);
+			}
+		}
+
 		FLoadPackageAsyncDelegate CompletionCallback = FLoadPackageAsyncDelegate::CreateLambda([LoadProgress, PackageObjectMapping, LoadedOverrides = InLoadedPropertyOverrides, PackageReferencer = InParams.PackageReferencer, OuterWorld = InParams.OuterWorld, DestLevel = InParams.DestLevel, CompletionCallback = InParams.CompletionCallback](const FName& LoadedPackageName, UPackage* LoadedPackage, EAsyncLoadingResult::Type Result)
 		{
 			const FName ActorName = *FPaths::GetExtension(PackageObjectMapping->Path.ToString());
@@ -704,18 +751,6 @@ bool FWorldPartitionLevelHelper::LoadActorsInternal(FLoadActorsParams&& InParams
 				}
 				else
 				{
-					// In PIE, we make sure to clear RF_Standalone flag on objects in external packages (UMetaData) 
-					// This guarantees that external packages of actors that are destroyed during the PIE session will
-					// properly get GC'ed and will allow future edits/modifications of OFPA actors.
-					if (DestLevel && DestLevel->GetPackage()->HasAnyPackageFlags(PKG_PlayInEditor))
-					{
-						ForEachObjectWithPackage(LoadedPackage, [](UObject* Object)
-						{
-							Object->ClearFlags(RF_Standalone);
-							return true;
-						}, false);
-					}
-
 					Actor = FindObject<AActor>(LoadedPackage, *ActorName.ToString());
 				}
 			}
@@ -757,15 +792,6 @@ bool FWorldPartitionLevelHelper::LoadActorsInternal(FLoadActorsParams&& InParams
 
 					// Rename through UObject to avoid changing Actor's external packaging and folder properties
 					Actor->UObject::Rename(*AddActorContainerID(PackageObjectMapping->ContainerID, Actor->GetName()), DestLevel, REN_NonTransactional | REN_DoNotDirty | REN_DontCreateRedirectors);
-
-					// Handle child actors
-					Actor->ForEachComponent<UChildActorComponent>(true, [DestLevel = DestLevel, PackageObjectMapping](UChildActorComponent* ChildActorComponent)
-					{
-						if (AActor* ChildActor = ChildActorComponent->GetChildActor())
-						{
-							ChildActor->UObject::Rename(*AddActorContainerID(PackageObjectMapping->ContainerID, ChildActor->GetName()), DestLevel, REN_NonTransactional | REN_DoNotDirty | REN_DontCreateRedirectors);
-						}
-					});
 
 					// Apply Pre-ConstructionScript Properties
 					TArray<FActorPropertyOverride> ActorPropertyOverrides;
@@ -844,16 +870,6 @@ bool FWorldPartitionLevelHelper::LoadActorsInternal(FLoadActorsParams&& InParams
 
 					DestLevel->Actors.Add(Actor);
 					checkf(Actor->GetLevel() == DestLevel, TEXT("Levels mismatch, got : %s, expected: %s\nActor: %s\nActorFullName: %s\nActorPackage: %s"), *DestLevel->GetFullName(), *Actor->GetLevel()->GetFullName(), *Actor->GetActorNameOrLabel(), *Actor->GetFullName(), *Actor->GetPackage()->GetFullName());
-
-					// Handle child actors
-					Actor->ForEachComponent<UChildActorComponent>(true, [DestLevel = DestLevel](UChildActorComponent* ChildActorComponent)
-					{
-						if (AActor* ChildActor = ChildActorComponent->GetChildActor())
-						{
-							DestLevel->Actors.Add(ChildActor);
-							check(ChildActor->GetLevel() == DestLevel);
-						}
-					});
 				}
 
 				UE_LOG(LogWorldPartition, Verbose, TEXT(" ==> Loaded %s (remaining: %d)"), *Actor->GetFullName(), LoadProgress->NumPendingLoadRequests);

@@ -4,7 +4,6 @@
 
 #include "CoreTypes.h"
 #include "Misc/EnumClassFlags.h"
-#include <atomic>
 
 namespace UE::Net
 {
@@ -24,8 +23,7 @@ enum class EReplicationInstanceProtocolTraits : uint16
 	NeedsLegacyCallbacks		= NeedsPoll << 1,
 	IsBound						= NeedsLegacyCallbacks << 1,
 	NeedsPreSendUpdate			= IsBound << 1,
-	NeedsWorldLocationUpdate	= NeedsPreSendUpdate << 1,
-	HasPartialPushBasedDirtiness = NeedsWorldLocationUpdate << 1,
+	HasPartialPushBasedDirtiness = NeedsPreSendUpdate << 1,
 	HasFullPushBasedDirtiness	 = HasPartialPushBasedDirtiness << 1,
 	// Whether there's a state that has object references
 	HasObjectReference = HasFullPushBasedDirtiness << 1,
@@ -107,7 +105,7 @@ struct FReplicationProtocol
 	// Selected traits from the ReplicationStateDescriptors that might be handy to cache in the protocol.
 	EReplicationProtocolTraits ProtocolTraits;
 
-	mutable std::atomic<int32> RefCount;
+	mutable int32 RefCount;
 };
 
 }

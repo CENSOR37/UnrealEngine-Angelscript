@@ -2,6 +2,7 @@
 
 #include "SUSDStage.h"
 
+#include "Objects/USDSchemaTranslator.h"
 #include "SUSDLayersTreeView.h"
 #include "SUSDPrimInfo.h"
 #include "SUSDStageEditorStyle.h"
@@ -11,10 +12,8 @@
 #include "USDConversionUtils.h"
 #include "USDErrorUtils.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDMaterialUtils.h"
 #include "USDProjectSettings.h"
-#include "USDSchemaTranslator.h"
 #include "USDStageActor.h"
 #include "USDStageEditorSettings.h"
 #include "USDStageImportOptions.h"
@@ -33,12 +32,14 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "ISceneOutliner.h"
 #include "ISceneOutlinerColumn.h"
+#include "LevelSequence.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "SceneOutlinerModule.h"
 #include "ScopedTransaction.h"
 #include "Selection.h"
 #include "Styling/AppStyle.h"
+#include "Subsystems/AssetEditorSubsystem.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SComboButton.h"
@@ -726,7 +727,8 @@ TSharedRef<SWidget> SUsdStage::MakeActorPickerMenuContent()
 				}
 			),
 			bCanBeHidden,
-			FillSize};
+			FillSize
+		};
 
 		FSceneOutlinerInitializationOptions InitOptions;
 		InitOptions.bShowHeaderRow = true;	  // The header lets us resize/hide the columns if we want
@@ -1031,6 +1033,49 @@ void SUsdStage::FillActionsMenu(FMenuBuilder& MenuBuilder)
 		);
 	}
 	MenuBuilder.EndSection();
+
+	MenuBuilder.BeginSection("Stage Actor", LOCTEXT("Stage Actor", "Stage Actor"));
+	{
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("SelectStageActor", "Select stage actor"),
+			LOCTEXT("SelectStageActor_ToolTip", "Selects the currently attached USD Stage Actor"),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateSP(this, &SUsdStage::ActionsSelectStageActor),
+				FCanExecuteAction::CreateLambda(
+					[this]()
+					{
+						return ViewModel.UsdStageActor.Get() != nullptr;
+					}
+				)
+			),
+			NAME_None,
+			EUserInterfaceActionType::Button
+		);
+
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("OpenLevelSequence", "Open level sequence"),
+			LOCTEXT("OpenLevelSequence_ToolTip", "Opens the generated LevelSequence asset for this stage"),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateSP(this, &SUsdStage::ActionsOpenLevelSequence),
+				FCanExecuteAction::CreateLambda(
+					[this]()
+					{
+						if (const AUsdStageActor* StageActor = ViewModel.UsdStageActor.Get())
+						{
+							return static_cast<bool>(StageActor->GetUsdStage()) && (StageActor->GetLevelSequence() != nullptr);
+						}
+
+						return false;
+					}
+				)
+			),
+			NAME_None,
+			EUserInterfaceActionType::Button
+		);
+	}
+	MenuBuilder.EndSection();
 }
 
 void SUsdStage::FillOptionsMenu(FMenuBuilder& MenuBuilder)
@@ -1071,6 +1116,15 @@ void SUsdStage::FillOptionsMenu(FMenuBuilder& MenuBuilder)
 			LOCTEXT("RootMotionHandling", "Root motion handling"),
 			LOCTEXT("RootMotionHandling_ToolTip", "Choose how to handle root motion for generated AnimSequences and LevelSequences"),
 			FNewMenuDelegate::CreateSP(this, &SUsdStage::FillRootMotionSubMenu)
+		);
+
+		MenuBuilder.AddSubMenu(
+			LOCTEXT("FallbackCollisionType", "Fallback collision type"),
+			LOCTEXT(
+				"FallbackCollisionType_ToolTip",
+				"What type of collision to use for static meshes generated from Prims that don't have physics schemas applied"
+			),
+			FNewMenuDelegate::CreateSP(this, &SUsdStage::FillFallbackCollisionTypeMenu)
 		);
 
 		MenuBuilder.AddSubMenu(
@@ -1300,7 +1354,7 @@ void SUsdStage::FillPayloadsSubMenu(FMenuBuilder& MenuBuilder)
 {
 	MenuBuilder.AddMenuEntry(
 		LOCTEXT("LoadAll", "Load all"),
-		LOCTEXT("LoadAll_ToolTip", "Loads all payloads initially"),
+		LOCTEXT("LoadAll_ToolTip", "Loads all payloads, and make new payloads start out loaded"),
 		FSlateIcon(),
 		FUIAction(
 			FExecuteAction::CreateLambda(
@@ -1309,14 +1363,15 @@ void SUsdStage::FillPayloadsSubMenu(FMenuBuilder& MenuBuilder)
 					if (AUsdStageActor* StageActor = GetStageActorOrCDO())
 					{
 						FScopedTransaction Transaction(FText::Format(
-							LOCTEXT("SetLoadAllTransaction", "Set USD stage actor '{0}' actor to load all payloads initially"),
+							LOCTEXT("SetLoadAllTransaction", "Set USD stage actor '{0}' actor to load all payloads"),
 							FText::FromString(StageActor->GetActorLabel())
 						));
 
 						// c.f. comment in SUsdStage::FillCollapsingSubMenu
 						TGuardValue<bool> MaintainSelectionGuard(bUpdatingViewportSelection, true);
 
-						StageActor->SetInitialLoadSet(EUsdInitialLoadSet::LoadAll);
+						ViewModel.SetLoadAllRule();
+
 						if (StageActor->IsTemplate())
 						{
 							StageActor->SaveConfig();
@@ -1330,7 +1385,10 @@ void SUsdStage::FillPayloadsSubMenu(FMenuBuilder& MenuBuilder)
 				{
 					if (AUsdStageActor* StageActor = GetStageActorOrCDO())
 					{
-						return StageActor->InitialLoadSet == EUsdInitialLoadSet::LoadAll;
+						if (!StageActor->GetUsdStage() || ViewModel.HasDefaultLoadRule())
+						{
+							return StageActor->InitialLoadSet == EUsdInitialLoadSet::LoadAll;
+						}
 					}
 					return false;
 				}
@@ -1342,7 +1400,7 @@ void SUsdStage::FillPayloadsSubMenu(FMenuBuilder& MenuBuilder)
 
 	MenuBuilder.AddMenuEntry(
 		LOCTEXT("LoadNone", "Load none"),
-		LOCTEXT("LoadNone_ToolTip", "Don't load any payload initially"),
+		LOCTEXT("LoadNone_ToolTip", "Unload all payloads, and make new payloads start out unloaded"),
 		FSlateIcon(),
 		FUIAction(
 			FExecuteAction::CreateLambda(
@@ -1351,14 +1409,15 @@ void SUsdStage::FillPayloadsSubMenu(FMenuBuilder& MenuBuilder)
 					if (AUsdStageActor* StageActor = GetStageActorOrCDO())
 					{
 						FScopedTransaction Transaction(FText::Format(
-							LOCTEXT("SetLoadNoneTransaction", "Set USD stage actor '{0}' actor to load no payloads initially"),
+							LOCTEXT("SetLoadNoneTransaction", "Set USD stage actor '{0}' actor to load no payloads"),
 							FText::FromString(StageActor->GetActorLabel())
 						));
 
 						// c.f. comment in SUsdStage::FillCollapsingSubMenu
 						TGuardValue<bool> MaintainSelectionGuard(bUpdatingViewportSelection, true);
 
-						StageActor->SetInitialLoadSet(EUsdInitialLoadSet::LoadNone);
+						ViewModel.SetLoadNoneRule();
+
 						if (StageActor->IsTemplate())
 						{
 							StageActor->SaveConfig();
@@ -1372,7 +1431,10 @@ void SUsdStage::FillPayloadsSubMenu(FMenuBuilder& MenuBuilder)
 				{
 					if (AUsdStageActor* StageActor = GetStageActorOrCDO())
 					{
-						return StageActor->InitialLoadSet == EUsdInitialLoadSet::LoadNone;
+						if (!StageActor->GetUsdStage() || ViewModel.HasDefaultLoadRule())
+						{
+							return StageActor->InitialLoadSet == EUsdInitialLoadSet::LoadNone;
+						}
 					}
 					return false;
 				}
@@ -1499,7 +1561,8 @@ void SUsdStage::FillMaterialPurposeSubMenu(FMenuBuilder& MenuBuilder)
 	MaterialPurposes = {
 		MakeShared<FString>(UnrealIdentifiers::MaterialAllPurpose),
 		MakeShared<FString>(UnrealIdentifiers::MaterialPreviewPurpose),
-		MakeShared<FString>(UnrealIdentifiers::MaterialFullPurpose)};
+		MakeShared<FString>(UnrealIdentifiers::MaterialFullPurpose)
+	};
 
 	// Add additional purposes from project settings
 	if (const UUsdProjectSettings* ProjectSettings = GetDefault<UUsdProjectSettings>())
@@ -1509,7 +1572,8 @@ void SUsdStage::FillMaterialPurposeSubMenu(FMenuBuilder& MenuBuilder)
 		TSet<FString> ExistingEntries = {
 			UnrealIdentifiers::MaterialAllPurpose,
 			UnrealIdentifiers::MaterialPreviewPurpose,
-			UnrealIdentifiers::MaterialFullPurpose};
+			UnrealIdentifiers::MaterialFullPurpose
+		};
 
 		for (const FName& AdditionalPurpose : ProjectSettings->AdditionalMaterialPurposes)
 		{
@@ -1691,6 +1755,65 @@ void SUsdStage::FillRootMotionSubMenu(FMenuBuilder& MenuBuilder)
 	AddRootMotionEntry(EUsdRootMotionHandling::NoAdditionalRootMotion, LOCTEXT("NoAdditionalRootMotionText", "No additional root motion"));
 	AddRootMotionEntry(EUsdRootMotionHandling::UseMotionFromSkelRoot, LOCTEXT("UseMotionFromSkelRootText", "Use motion from SkelRoot"));
 	AddRootMotionEntry(EUsdRootMotionHandling::UseMotionFromSkeleton, LOCTEXT("UseMotionFromSkeletonText", "Use motion from Skeleton"));
+}
+
+void SUsdStage::FillFallbackCollisionTypeMenu(FMenuBuilder& MenuBuilder)
+{
+	auto AddFallbackCollisionTypeEntry = [&](const EUsdCollisionType& NewFallbackType, const FText& Text)
+	{
+		UEnum* Enum = StaticEnum<EUsdCollisionType>();
+		FText ToolTip = Enum->GetToolTipTextByIndex(Enum->GetIndexByValue(static_cast<uint8>(NewFallbackType)));
+
+		MenuBuilder.AddMenuEntry(
+			Text,
+			ToolTip,
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda(
+					[this, NewFallbackType]()
+					{
+						if (AUsdStageActor* StageActor = GetStageActorOrCDO())
+						{
+							FScopedTransaction Transaction(FText::Format(
+								LOCTEXT("FallbackCollisionTypeTransaction", "Change fallback collision type for USD stage actor '{0}'"),
+								FText::FromString(StageActor->GetActorLabel())
+							));
+
+							// c.f. comment in SUsdStage::FillCollapsingSubMenu
+							TGuardValue<bool> MaintainSelectionGuard(bUpdatingViewportSelection, true);
+
+							StageActor->SetFallbackCollisionType(NewFallbackType);
+							if (StageActor->IsTemplate())
+							{
+								StageActor->SaveConfig();
+							}
+						}
+					}
+				),
+				FCanExecuteAction{},
+				FIsActionChecked::CreateLambda(
+					[this, NewFallbackType]()
+					{
+						if (AUsdStageActor* StageActor = GetStageActorOrCDO())
+						{
+							return StageActor->FallbackCollisionType == NewFallbackType;
+						}
+						return false;
+					}
+				)
+			),
+			NAME_None,
+			EUserInterfaceActionType::RadioButton
+		);
+	};
+
+	AddFallbackCollisionTypeEntry(EUsdCollisionType::None, LOCTEXT("CollisionNone", "None"));
+	AddFallbackCollisionTypeEntry(EUsdCollisionType::ConvexDecomposition, LOCTEXT("CollisionConvexDecomposition", "Convex decomposition"));
+	AddFallbackCollisionTypeEntry(EUsdCollisionType::ConvexHull, LOCTEXT("CollisionConvexHull", "Convex hull"));
+	AddFallbackCollisionTypeEntry(EUsdCollisionType::Sphere, LOCTEXT("CollisionSphere", "Sphere"));
+	AddFallbackCollisionTypeEntry(EUsdCollisionType::Cube, LOCTEXT("CollisionCube", "Cube"));
+	AddFallbackCollisionTypeEntry(EUsdCollisionType::MeshSimplification, LOCTEXT("CollisionMeshSimplification", "Mesh simplification"));
+	AddFallbackCollisionTypeEntry(EUsdCollisionType::Capsule, LOCTEXT("CollisionCapsule", "Capsule"));
 }
 
 void SUsdStage::FillSubdivisionLevelSubMenu(FMenuBuilder& MenuBuilder)
@@ -2612,7 +2735,10 @@ void SUsdStage::FileExportFlattenedStage(const FString& OutputLayer)
 	const bool bResult = UsdStage.Export(*OutputLayerCopy);
 	if (!bResult)
 	{
-		UE_LOG(LogUsd, Warning, TEXT("Failed to export flattened USD Stage to path '%s'!"), *OutputLayerCopy);
+		USD_LOG_USERERROR(FText::Format(
+			LOCTEXT("FailedToExportFlattened", "Failed to export flattened USD Stage to path '{0}'!"),
+			FText::FromString(OutputLayerCopy)
+		));
 	}
 
 	// Send analytics
@@ -2660,9 +2786,10 @@ void SUsdStage::FileExportFlattenedLayerStack(const FString& OutputLayer)
 
 	double StartTime = FPlatformTime::Cycles64();
 
-	UsdUtils::StartMonitoringErrors();
+	FScopedUsdMessageLog ScopedLog;
+
 	UE::FSdfLayer FlattenedLayer = UsdUtils::FlattenLayerStack(UsdStage);
-	if (UsdUtils::ShowErrorsAndStopMonitoring())
+	if (FUsdLogManager::HasAccumulatedErrors())
 	{
 		return;
 	}
@@ -2670,7 +2797,10 @@ void SUsdStage::FileExportFlattenedLayerStack(const FString& OutputLayer)
 	const bool bResult = FlattenedLayer.Export(*OutputLayerCopy);
 	if (!bResult)
 	{
-		UE_LOG(LogUsd, Warning, TEXT("Failed to export flattened USD Stage to path '%s'!"), *OutputLayerCopy);
+		USD_LOG_USERERROR(FText::Format(
+			LOCTEXT("FailedToExportFlattenedLayerStack", "Failed to export flattened layer stack to path '{0}'!"),
+			FText::FromString(OutputLayerCopy)
+		));
 	}
 
 	// Send analytics
@@ -2744,6 +2874,8 @@ void SUsdStage::FileClose()
 
 void SUsdStage::OnLayerIsolated(const UE::FSdfLayer& IsolatedLayer)
 {
+	FScopedTransaction Transaction(LOCTEXT("StopIsolatingButtonTransaction", "Changed layer isolation"));
+
 	if (AUsdStageActor* StageActor = ViewModel.UsdStageActor.Get())
 	{
 		StageActor->IsolateLayer(IsolatedLayer);
@@ -2770,6 +2902,48 @@ void SUsdStage::ActionsRegenerate()
 	{
 		StageActor->RepopulateLevelSequence();
 	}
+}
+
+void SUsdStage::ActionsSelectStageActor()
+{
+	AUsdStageActor* StageActor = ViewModel.UsdStageActor.Get();
+	if (!StageActor)
+	{
+		return;
+	}
+
+	// Don't use GEditor->SelectNone() as that will affect *every type of selection in the editor*,
+	// including even some UI menus, brushes, etc.
+	if (USelection* SelectedActors = GEditor->GetSelectedActors())
+	{
+		SelectedActors->DeselectAll(AActor::StaticClass());
+	}
+	if (USelection* SelectedComponents = GEditor->GetSelectedComponents())
+	{
+		SelectedComponents->DeselectAll(UActorComponent::StaticClass());
+	}
+
+	const bool bSelected = true;
+	const bool bNotifySelectionChanged = true;
+	GEditor->SelectActor(StageActor, bSelected, bNotifySelectionChanged);
+}
+
+void SUsdStage::ActionsOpenLevelSequence()
+{
+	AUsdStageActor* StageActor = ViewModel.UsdStageActor.Get();
+	if (!StageActor)
+	{
+		return;
+	}
+
+	ULevelSequence* LevelSequence = StageActor->GetLevelSequence();
+	if (!LevelSequence)
+	{
+		return;
+	}
+
+	UAssetEditorSubsystem* AssetEditorSubsystem = GEditor ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
+	AssetEditorSubsystem->OpenEditorForAsset(LevelSequence);
 }
 
 void SUsdStage::ExportSelectedLayers(const FString& OutputLayerOrDirectory)

@@ -37,6 +37,15 @@ Default is disable\n"),
 
 void FDatasmithCADTranslator::Initialize(FDatasmithTranslatorCapabilities& OutCapabilities)
 {
+	IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Interchange.FeatureFlags.Import.CAD"), false);
+	bool bInterchangeCADEnabled = CVar ? CVar->GetBool() : false;
+
+	if (bInterchangeCADEnabled)
+	{
+		OutCapabilities.bIsEnabled = false;
+		return;
+	}
+
 	TFunction<bool()> GetCADInterfaceAvailability = []() -> bool
 	{
 		if (ICADInterfacesModule::GetAvailability() == ECADInterfaceAvailability::Unavailable)
@@ -143,6 +152,14 @@ void FDatasmithCADTranslator::Initialize(FDatasmithTranslatorCapabilities& OutCa
 
 bool FDatasmithCADTranslator::IsSourceSupported(const FDatasmithSceneSource& Source)
 {
+	IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Interchange.FeatureFlags.Import.CAD"), false);
+	bool bInterchangeCADEnabled = CVar ? CVar->GetBool() : false;
+
+	if (bInterchangeCADEnabled)
+	{
+		return false;
+	}
+
 	if (Source.GetSourceFileExtension() != TEXT("xml"))
 	{
 		return true;
@@ -273,6 +290,36 @@ bool FDatasmithCADTranslator::LoadScene(TSharedRef<IDatasmithScene> DatasmithSce
 	FCADFileReader FileReader(ImportParameters, FileDescriptor, *FPaths::EnginePluginsDir(), CachePath);
 	if (FileReader.ProcessFile() != ECADParsingResult::ProcessOk)
 	{
+		// todo: copied from FDatasmithDispatcher::LogMessages
+		for (const TPair<uint8, FString>& Message : FileReader.GetCADFileData().GetMessages())
+		{
+			switch (Message.Key)
+			{
+			case ELogVerbosity::Fatal:
+				UE_LOG(LogCADTranslator, Fatal, TEXT("%s"), *Message.Value);
+				break;
+			case ELogVerbosity::Error:
+				UE_LOG(LogCADTranslator, Error, TEXT("%s"), *Message.Value);
+				break;
+			case ELogVerbosity::Warning:
+				UE_LOG(LogCADTranslator, Warning, TEXT("%s"), *Message.Value);
+				break;
+			case ELogVerbosity::Display:
+				UE_LOG(LogCADTranslator, Display, TEXT("%s"), *Message.Value);
+				break;
+			case ELogVerbosity::Log:
+				UE_LOG(LogCADTranslator, Log, TEXT("%s"), *Message.Value);
+				break;
+			case ELogVerbosity::Verbose:
+				UE_LOG(LogCADTranslator, Verbose, TEXT("%s"), *Message.Value);
+				break;
+			case ELogVerbosity::VeryVerbose:
+			default:
+				UE_LOG(LogCADTranslator, VeryVerbose, TEXT("%s"), *Message.Value);
+				break;
+			}
+		}
+
 		return false;
 	}
 

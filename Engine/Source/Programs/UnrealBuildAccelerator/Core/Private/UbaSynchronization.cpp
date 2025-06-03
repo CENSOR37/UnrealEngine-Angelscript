@@ -3,11 +3,13 @@
 #include "UbaSynchronization.h"
 #include "UbaPlatform.h"
 #include "UbaStringBuffer.h"
+#include <shared_mutex>
+
+#define UBA_USE_SHARED_MUTEX 0
 
 namespace uba
 {
-
-	CriticalSection::CriticalSection()
+	CriticalSection::CriticalSection(bool recursive)
 	{
 		#if PLATFORM_WINDOWS
 		static_assert(alignof(CRITICAL_SECTION) == alignof(CriticalSection));
@@ -16,11 +18,18 @@ namespace uba
 		#else
 		static_assert(alignof(pthread_mutex_t) == alignof(CriticalSection));
 		static_assert(sizeof(data) >= sizeof(pthread_mutex_t));
-		pthread_mutexattr_t attr;
-		pthread_mutexattr_init(&attr);
-		pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-		int res = pthread_mutex_init((pthread_mutex_t*)data, &attr);(void)res;
-		UBA_ASSERTF(res == 0, TC("pthread_mutex_init failed: %i"), res);
+		int res;
+		if (recursive)
+		{
+			pthread_mutexattr_t attr;
+			pthread_mutexattr_init(&attr);
+			pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+			res = pthread_mutex_init((pthread_mutex_t*)data, &attr);
+		}
+		else
+			res = pthread_mutex_init((pthread_mutex_t*)data, nullptr);
+
+		UBA_ASSERTF(res == 0, TC("pthread_mutex_init failed: %i"), res);(void)res;
 		#endif
 	}
 
@@ -40,21 +49,23 @@ namespace uba
 		#endif
 	}
 
-	void CriticalSection::Enter()
+	void CriticalSection::Enter() const
 	{
 		#if PLATFORM_WINDOWS
 		EnterCriticalSection((CRITICAL_SECTION*)&data);
 		#else
-		pthread_mutex_lock((pthread_mutex_t*)data);
+		int res = pthread_mutex_lock((pthread_mutex_t*)data);(void)res;
+		UBA_ASSERTF(res == 0, TC("pthread_mutex_lock failed: %i"), res);
 		#endif
 	}
 
-	void CriticalSection::Leave()
+	void CriticalSection::Leave() const
 	{
 		#if PLATFORM_WINDOWS
 		LeaveCriticalSection((CRITICAL_SECTION*)&data);
 		#else
-		pthread_mutex_unlock((pthread_mutex_t*)data);
+		int res = pthread_mutex_unlock((pthread_mutex_t*)data);(void)res;
+		UBA_ASSERTF(res == 0, TC("pthread_mutex_unlock failed: %i"), res);
 		#endif
 	}
 
@@ -63,7 +74,11 @@ namespace uba
 		#if PLATFORM_WINDOWS
 		static_assert(sizeof(data) >= sizeof(SRWLOCK));
 		static_assert(alignof(SRWLOCK) == alignof(ReaderWriterLock));
-		InitializeSRWLock((SRWLOCK*)&data);
+		*(SRWLOCK*)&data = SRWLOCK_INIT;
+		#elif UBA_USE_SHARED_MUTEX
+		static_assert(alignof(std::shared_mutex) == alignof(ReaderWriterLock));
+		static_assert(sizeof(data) >= sizeof(std::shared_mutex));
+		new (data) std::shared_mutex();
 		#else
 		static_assert(alignof(pthread_rwlock_t) == alignof(ReaderWriterLock));
 		static_assert(sizeof(data) >= sizeof(pthread_rwlock_t));
@@ -81,45 +96,70 @@ namespace uba
 		else
 			UBA_ASSERT(false);
 		#endif
+		#elif UBA_USE_SHARED_MUTEX
+		((std::shared_mutex*)data)->~shared_mutex();
 		#else
 		int res = pthread_rwlock_destroy((pthread_rwlock_t*)data);(void)res;
 		UBA_ASSERTF(res == 0, TC("pthread_rwlock_destroy failed: %i"), res);
 		#endif
 	}
 
-	void ReaderWriterLock::EnterRead()
+	void ReaderWriterLock::EnterRead() const
 	{
 		#if PLATFORM_WINDOWS
 		AcquireSRWLockShared((SRWLOCK*)&data);
+		#elif UBA_USE_SHARED_MUTEX
+		((std::shared_mutex*)data)->lock_shared();
 		#else
-		pthread_rwlock_rdlock((pthread_rwlock_t*)data);
+		int res = pthread_rwlock_rdlock((pthread_rwlock_t*)data);(void)res;
+		UBA_ASSERTF(res == 0, TC("pthread_rwlock_rdlock failed: %i"), res);
 		#endif
 	}
 
-	void ReaderWriterLock::LeaveRead()
+	void ReaderWriterLock::LeaveRead() const
 	{
 		#if PLATFORM_WINDOWS
 		ReleaseSRWLockShared((SRWLOCK*)&data);
+		#elif UBA_USE_SHARED_MUTEX
+		((std::shared_mutex*)data)->unlock_shared();
 		#else
-		pthread_rwlock_unlock((pthread_rwlock_t*)data);
+		int res = pthread_rwlock_unlock((pthread_rwlock_t*)data);(void)res;
+		UBA_ASSERTF(res == 0, TC("pthread_rwlock_unlock failed: %i"), res);
 		#endif
 	}
 
-	void ReaderWriterLock::EnterWrite()
+	void ReaderWriterLock::Enter()
 	{
 		#if PLATFORM_WINDOWS
 		AcquireSRWLockExclusive((SRWLOCK*)&data);
+		#elif UBA_USE_SHARED_MUTEX
+		((std::shared_mutex*)data)->lock();
 		#else
-		pthread_rwlock_wrlock((pthread_rwlock_t*)data);
+		int res = pthread_rwlock_wrlock((pthread_rwlock_t*)data);(void)res;
+		UBA_ASSERTF(res == 0, TC("pthread_rwlock_wrlock failed: %i"), res);
 		#endif
 	}
 
-	void ReaderWriterLock::LeaveWrite()
+	bool ReaderWriterLock::TryEnter()
+	{
+		#if PLATFORM_WINDOWS
+		return TryAcquireSRWLockExclusive((SRWLOCK*)&data) != 0;
+		#elif UBA_USE_SHARED_MUTEX
+		return ((std::shared_mutex*)data)->try_lock();
+		#else
+		return pthread_rwlock_trywrlock((pthread_rwlock_t*)data) == 0;
+		#endif
+	}
+
+	void ReaderWriterLock::Leave()
 	{
 		#if PLATFORM_WINDOWS
 		ReleaseSRWLockExclusive((SRWLOCK*)&data);
+		#elif UBA_USE_SHARED_MUTEX
+		((std::shared_mutex*)data)->unlock();
 		#else
-		pthread_rwlock_unlock((pthread_rwlock_t*)data);
+		int res = pthread_rwlock_unlock((pthread_rwlock_t*)data);(void)res;
+		UBA_ASSERTF(res == 0, TC("pthread_rwlock_unlock failed: %i"), res);
 		#endif
 	}
 
@@ -134,8 +174,8 @@ namespace uba
 
 	ContentionTracker& GetContentionTracker(const char* file, u64 line)
 	{
-		static ReaderWriterLock rwl;
-		ScopedWriteLock l(rwl);
+		static Futex rwl;
+		ScopedFutex l(rwl);
 		ContentionTracker& ct = GetContentionTrackerList().emplace_back();
 		ct.file = file;
 		ct.line = line;

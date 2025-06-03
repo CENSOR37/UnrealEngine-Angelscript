@@ -39,6 +39,7 @@
 #include "Kismet2/SClassPickerDialog.h"
 #include "SPositiveActionButton.h"
 #include "UIComponentUtils.h"
+#include "UIComponentWidgetBlueprintExtension.h"
 
 #define LOCTEXT_NAMESPACE "UMG"
 
@@ -439,7 +440,12 @@ EVisibility SWidgetDetailsView::GetCategoryAreaVisibility() const
 
 EVisibility SWidgetDetailsView::GetAddComponentAreaVisibility() const
 {
-	return IsWidgetCDOSelected() ? EVisibility::Collapsed : EVisibility::Visible;
+	if (IsWidgetCDOSelected() || SelectedObjects.Num() > 1)
+	{
+		return EVisibility::Collapsed;
+	}
+	
+	return EVisibility::Visible;
 }
 
 void SWidgetDetailsView::HandleCategoryTextCommitted(const FText& Text, ETextCommit::Type CommitType)
@@ -656,18 +662,14 @@ FReply SWidgetDetailsView::OnAddComponentButtonClicked(TSharedPtr<FWidgetBluepri
 	UClass* ChosenClass = nullptr;
 	const FText TitleText = LOCTEXT("AddExtension", "Pick a component to add to the widget.");
 	const bool bPressedOk = SClassPickerDialog::PickClass(TitleText, FUIComponentUtils::CreateClassViewerInitializationOptions(), ChosenClass, UUIComponent::StaticClass());
-	UUserWidget* UserWidget = InBlueprintEditor->GetBlueprintObj()->GeneratedClass->GetDefaultObject<UUserWidget>();
-
 	if (ChosenClass)
 	{
-		if (UUIComponentContainer* ComponentsContainer = FUIComponentUtils::GetOrCreateComponentsContainerForUserWidget(UserWidget))
+		for(TWeakObjectPtr<UObject> SelectedObject : SelectedObjects)
 		{
-			UUIComponent* Component = FUIComponentUtils::CreateUIComponent(ChosenClass, UserWidget);
-			UWidget* SelectedWidget = Cast<UWidget>(SelectedObjects[0].Get());
-
-			ComponentsContainer->Modify();
-			ComponentsContainer->AddComponent(SelectedWidget->GetFName(), Component);
-			FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(InBlueprintEditor->GetBlueprintObj());
+			if (const UWidget* SelectedWidget = Cast<UWidget>(SelectedObject.Get()))
+			{
+				FUIComponentUtils::AddComponent(InBlueprintEditor.ToSharedRef(), ChosenClass, SelectedWidget->GetFName());
+			}
 		}
 	}
 	return FReply::Handled();

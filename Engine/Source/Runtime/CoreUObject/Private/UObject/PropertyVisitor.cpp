@@ -98,6 +98,54 @@ FArchiveSerializedPropertyChain FPropertyVisitorPath::ToSerializedPropertyChain(
 	return PropertyVisitorHelpers::PathToSerializedPropertyChain(Path);
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+EPropertyVisitorControlFlow PropertyVisitorHelpers::VisitProperty(const UStruct* PropertyOwner, const FProperty* Property, FPropertyVisitorPath& Path, const FPropertyVisitorData& InData, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc)
+{
+	FPropertyVisitorContext Context(Path, InData);
+	return VisitProperty(PropertyOwner, Property, Context, [&InFunc](const FPropertyVisitorContext& Context) -> EPropertyVisitorControlFlow
+	{
+		return InFunc(Context.Path, Context.Data);
+	});
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+EPropertyVisitorControlFlow PropertyVisitorHelpers::VisitProperty(const UStruct* PropertyOwner, const FProperty* Property, FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc)
+{
+	EPropertyVisitorControlFlow RetVal = EPropertyVisitorControlFlow::StepOver;
+
+	FPropertyVisitorScope Scope(Context.Path, FPropertyVisitorInfo(Property));
+	Context.Path.Top().ParentStructType = PropertyOwner;
+
+	// ArrayDim of one means it is just a single property, not a static array
+	if (Property->ArrayDim == 1)
+	{
+		FPropertyVisitorData Data(Property->ContainerPtrToValuePtr<void>(Context.Data.PropertyData), /*ParentStructData*/Context.Data.PropertyData);
+		FPropertyVisitorContext SubContext(Context.Path, Data, Context.Scope);
+
+		RetVal = Property->Visit(SubContext, InFunc);
+	}
+	else
+	{
+		// In the case of a static array, we need to setup the EPropertyVisitorInfoType
+		for (int32 StaticArrayIndex = 0; StaticArrayIndex < Property->ArrayDim; ++StaticArrayIndex)
+		{
+			Context.Path.Top().SetIndex(StaticArrayIndex, EPropertyVisitorInfoType::StaticArrayIndex);
+
+			FPropertyVisitorData Data(Property->ContainerPtrToValuePtr<void>(Context.Data.PropertyData, StaticArrayIndex), /*ParentStructData*/Context.Data.PropertyData);
+			FPropertyVisitorContext SubContext(Context.Path, Data, Context.Scope);
+
+			RetVal = Property->Visit(SubContext, InFunc);
+
+			if (RetVal == EPropertyVisitorControlFlow::Stop
+				|| RetVal == EPropertyVisitorControlFlow::StepOut)
+			{
+				break;
+			}
+		}
+	}
+	return RetVal;
+}
+
 FString PropertyVisitorHelpers::PathToString(TArrayView<const FPropertyVisitorInfo> Path, const TCHAR* Separator)
 {
 	TStringBuilder<FName::StringBufferSize> PropertyPath;

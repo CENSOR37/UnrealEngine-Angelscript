@@ -17,12 +17,11 @@
 #include "VulkanPipelineState.h"
 
 // All the current compute pipeline states in use
-class FVulkanPendingComputeState : public VulkanRHI::FDeviceChild
+class FVulkanPendingComputeState
 {
 public:
-	FVulkanPendingComputeState(FVulkanDevice* InDevice, FVulkanCommandListContext& InContext)
-		: VulkanRHI::FDeviceChild(InDevice)
-		, Context(InContext)
+	FVulkanPendingComputeState(FVulkanDevice& InDevice)
+		: Device(InDevice)
 	{
 	}
 
@@ -55,7 +54,7 @@ public:
 		}
 	}
 
-	void PrepareForDispatch(FVulkanCmdBuffer* CmdBuffer);
+	void PrepareForDispatch(FVulkanCommandListContext& Context);
 
 	inline const FVulkanComputeShader* GetCurrentShader() const
 	{
@@ -112,18 +111,17 @@ protected:
 
 	TMap<FVulkanComputePipeline*, FVulkanComputePipelineDescriptorState*> PipelineStates;
 
-	FVulkanCommandListContext& Context;
+	FVulkanDevice& Device;
 
 	friend class FVulkanCommandListContext;
 };
 
 // All the current gfx pipeline states in use
-class FVulkanPendingGfxState : public VulkanRHI::FDeviceChild
+class FVulkanPendingGfxState
 {
 public:
-	FVulkanPendingGfxState(FVulkanDevice* InDevice, FVulkanCommandListContext& InContext)
-		: VulkanRHI::FDeviceChild(InDevice)
-		, Context(InContext)
+	FVulkanPendingGfxState(FVulkanDevice& InDevice)
+		: Device(InDevice)
 	{
 		Reset();
 	}
@@ -283,13 +281,13 @@ public:
 		CurrentState->SetPackedGlobalShaderParameter(Stage, BufferIndex, Offset, NumBytes, NewValue);
 	}
 
-	void PrepareForDraw(FVulkanCmdBuffer* CmdBuffer);
+	void PrepareForDraw(FVulkanCommandListContext& Context);
 
 	bool SetGfxPipeline(FVulkanRHIGraphicsPipelineState* InGfxPipeline, bool bForceReset);
 
-	inline void UpdateDynamicStates(FVulkanCmdBuffer* Cmd)
+	inline void UpdateDynamicStates(FVulkanCommandBuffer& CommandBuffer)
 	{
-		InternalUpdateDynamicStates(Cmd);
+		InternalUpdateDynamicStates(CommandBuffer);
 	}
 
 	inline void SetStencilRef(uint32 InStencilRef)
@@ -338,10 +336,10 @@ protected:
 	FVertexStream PendingStreams[MaxVertexElementCount];
 	bool bDirtyVertexStreams;
 
-	void InternalUpdateDynamicStates(FVulkanCmdBuffer* Cmd);
+	void InternalUpdateDynamicStates(FVulkanCommandBuffer& CommandBuffer);
 	void UpdateInputAttachments(FVulkanFramebuffer* Framebuffer);
 
-	FVulkanCommandListContext& Context;
+	FVulkanDevice& Device;
 
 	friend class FVulkanCommandListContext;
 };

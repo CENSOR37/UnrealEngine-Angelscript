@@ -21,43 +21,30 @@ static FVector2D GetMenuOffsetForPlacement(const FGeometry& AllottedGeometry, EM
 	{
 		case MenuPlacement_BelowAnchor:
 			return FVector2D(0.0f, AllottedGeometry.GetLocalSize().Y);
-			break;
 		case MenuPlacement_CenteredBelowAnchor:
 			return FVector2D(-((PopupSizeLocalSpace.X / 2) - (AllottedGeometry.GetLocalSize().X / 2)), AllottedGeometry.GetLocalSize().Y);
-			break;
 		case MenuPlacement_BelowRightAnchor:
 			return FVector2D( -( PopupSizeLocalSpace.X ) + ( AllottedGeometry.GetLocalSize().X ), AllottedGeometry.GetLocalSize().Y );
-			break;
 		case MenuPlacement_ComboBox:
 			return FVector2D(0.0f, AllottedGeometry.GetLocalSize().Y);
-			break;
 		case MenuPlacement_ComboBoxRight:
 			return FVector2D(AllottedGeometry.GetLocalSize().X - PopupSizeLocalSpace.X, AllottedGeometry.GetLocalSize().Y);
-			break;
 		case MenuPlacement_MenuRight:
 			return FVector2D(AllottedGeometry.GetLocalSize().X, 0.0f);
-			break;
 		case MenuPlacement_AboveAnchor:
 			return FVector2D(0.0f, -PopupSizeLocalSpace.Y);
-			break;
 		case MenuPlacement_CenteredAboveAnchor:
 			return FVector2D(-((PopupSizeLocalSpace.X / 2) - (AllottedGeometry.GetLocalSize().X / 2)), -PopupSizeLocalSpace.Y);
-			break;
 		case MenuPlacement_AboveRightAnchor:
 			return FVector2D( -( PopupSizeLocalSpace.X ) - ( AllottedGeometry.GetLocalSize().X ), -PopupSizeLocalSpace.Y );
-			break;
 		case MenuPlacement_MenuLeft:
 			return FVector2D(-PopupSizeLocalSpace.X, 0.0f);
-			break;
 		case MenuPlacement_Center:
 			return FVector2D( -( ( PopupSizeLocalSpace.X / 2 ) - ( AllottedGeometry.GetLocalSize().X / 2 ) ), -( ( PopupSizeLocalSpace.Y / 2 ) - ( AllottedGeometry.GetLocalSize().Y / 2 ) ) );
-			break;
 		case MenuPlacement_RightLeftCenter:
 			return FVector2D( AllottedGeometry.GetLocalSize().X, - ( ( PopupSizeLocalSpace.Y / 2 ) - ( AllottedGeometry.GetLocalSize().Y / 2 ) ) );
-			break;
 		case MenuPlacement_MatchBottomLeft:
 			return FVector2D(0.0f, (AllottedGeometry.GetLocalSize().Y - PopupSizeLocalSpace.Y));
-			break;
 		default:
 			ensureMsgf( false, TEXT("Unhandled placement mode: %d"), PlacementMode );
 			return FVector2D::ZeroVector;
@@ -99,6 +86,7 @@ void SMenuAnchor::Construct( const FArguments& InArgs )
 	Method                                 = InArgs._Method;
 	bShouldDeferPaintingAfterWindowContent = InArgs._ShouldDeferPaintingAfterWindowContent;
 	bUseApplicationMenuStack               = InArgs._UseApplicationMenuStack;
+	bShowMenuBackground					   = InArgs._ShowMenuBackground;
 	bIsCollapsedByParent                   = InArgs._IsCollapsedByParent;
 	bApplyWidgetStyleToMenu                = InArgs._ApplyWidgetStyleToMenu;
 }
@@ -384,7 +372,7 @@ void SMenuAnchor::SetIsOpen( bool InIsOpen, const bool bFocusMenu, const int32 F
 						if (MethodInUse.GetPopupMethod() == EPopupMethod::CreateNewWindow)
 						{
 							// Open the pop-up
-							TSharedPtr<IMenu> NewMenu = FSlateApplication::Get().PushMenu(AsShared(), MyWidgetPath, MenuContentRef, NewPosition, TransitionEffect, bFocusMenu, NewWindowSize, MethodInUse.GetPopupMethod(), bIsCollapsedByParent);
+							TSharedPtr<IMenu> NewMenu = FSlateApplication::Get().PushMenu(AsShared(), MyWidgetPath, MenuContentRef, NewPosition, TransitionEffect, bFocusMenu, NewWindowSize, MethodInUse.GetPopupMethod(), bIsCollapsedByParent, FocusUserIndex);
 							
 							if (ensure(NewMenu.IsValid()))
 							{

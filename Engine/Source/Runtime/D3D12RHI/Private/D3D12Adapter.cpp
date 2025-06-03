@@ -75,7 +75,7 @@ bool D3D12_ShouldBreakOnD3DDebugErrors()
 
 bool D3D12_ShouldBreakOnD3DDebugWarnings()
 {
-	return GD3D12DebugCvar.GetValueOnAnyThread() > 3;
+	return GD3D12DebugCvar.GetValueOnAnyThread() == 3;
 }
 
 #if PLATFORM_WINDOWS
@@ -120,10 +120,10 @@ ED3D12DredMode D3D12_GetDredMode()
 	}
 }
 
-bool GD3D12TrackAllAlocations = false;
-static TAutoConsoleVariable<int32> CVarD3D12TrackAllAllocations(
+bool GD3D12TrackAllAllocations = false;
+static FAutoConsoleVariableRef CVarD3D12TrackAllAllocations(
 	TEXT("D3D12.TrackAllAllocations"),
-	GD3D12TrackAllAlocations,
+	GD3D12TrackAllAllocations,
 	TEXT("Controls whether D3D12 RHI should track all allocation information (default = off)."),
 	ECVF_ReadOnly
 );
@@ -138,6 +138,80 @@ static FAutoConsoleVariableRef CVarD3D12EvictAllResidentResourcesInBackground(
 #endif // PLATFORM_WINDOWS
 
 #if D3D12_SUPPORTS_INFO_QUEUE
+D3D12_MESSAGE_SEVERITY GDebugLayerMinimumSeverity = D3D12_MESSAGE_SEVERITY_ERROR;
+
+struct MessageFilter
+{
+	MessageFilter(D3D12_MESSAGE_ID ID, const TCHAR* MessageSubString ): MessageID(ID), SubString(MessageSubString)
+	{}
+
+	D3D12_MESSAGE_ID MessageID;
+	FString SubString;
+};
+
+TArray<MessageFilter> GIgnoreD3D12MessageArray;
+
+// Returns true if a message is in the ignore list, or with not enough severity, and we don't want to show it
+static bool IsMessageFilteredOut(D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID ID, LPCSTR pDescription)
+{
+	if (Severity > GDebugLayerMinimumSeverity)
+	{
+		return true;
+	}
+
+	for (const MessageFilter& MessageToFilter : GIgnoreD3D12MessageArray)
+	{
+		if (ID == MessageToFilter.MessageID)
+		{
+			if ((MessageToFilter.SubString.IsEmpty()) || (FCStringAnsi::Strstr(pDescription, TCHAR_TO_ANSI(*MessageToFilter.SubString)) != nullptr))
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+// Log with the UE_LOG the message received from D3D12 debug layer
+// Return if we need to break execution or not
+static bool LogD3D12Message(D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID ID, LPCSTR pDescription)
+{
+	bool bBreakOnLog = false;
+
+	if (pDescription)
+	{
+		if (IsMessageFilteredOut(Severity, ID, pDescription))
+		{
+			return false;
+		}
+
+		switch (Severity)
+		{
+		case D3D12_MESSAGE_SEVERITY_CORRUPTION:
+		case D3D12_MESSAGE_SEVERITY_ERROR:
+		{
+			UE_LOG(LogD3D12RHI, Error, TEXT("[D3DDebug] %s"), ANSI_TO_TCHAR(pDescription));
+			bBreakOnLog = D3D12_ShouldBreakOnD3DDebugErrors();
+			break;
+		}
+		case D3D12_MESSAGE_SEVERITY_WARNING:
+		{
+			UE_LOG(LogD3D12RHI, Warning, TEXT("[D3DDebug] %s"), ANSI_TO_TCHAR(pDescription));
+			bBreakOnLog = D3D12_ShouldBreakOnD3DDebugWarnings();
+			break;
+		}
+		default:
+		{
+			UE_LOG(LogD3D12RHI, Log, TEXT("[D3DDebug] %s"), ANSI_TO_TCHAR(pDescription));
+			break;
+		}
+		}
+	}
+
+	return bBreakOnLog;
+}
+
 static bool CheckD3DStoredMessages()
 {
 	bool bResult = false;
@@ -151,8 +225,6 @@ static bool CheckD3DStoredMessages()
 		{
 			D3D12_MESSAGE* d3dMessage = nullptr;
 			SIZE_T AllocateSize = 0;
-
-			static const bool bBreakOnWarning = FParse::Param(FCommandLine::Get(), TEXT("d3dbreakonwarning"));
 
 			int StoredMessageCount = d3dInfoQueue->GetNumStoredMessagesAllowedByRetrievalFilter();
 			for (int MessageIndex = 0; MessageIndex < StoredMessageCount; MessageIndex++)
@@ -186,29 +258,7 @@ static bool CheckD3DStoredMessages()
 					// get the actual message data from the queue
 					hr = d3dInfoQueue->GetMessage(MessageIndex, d3dMessage, &MessageLength);
 
-
-					switch (d3dMessage->Severity)
-					{
-					case D3D12_MESSAGE_SEVERITY_CORRUPTION:
-					case D3D12_MESSAGE_SEVERITY_ERROR:
-						{
-							UE_LOG(LogD3D12RHI, Error, TEXT("[D3DDebug] %s"), ANSI_TO_TCHAR(d3dMessage->pDescription));
-							bResult = true;
-							break;
-						}
-					case D3D12_MESSAGE_SEVERITY_WARNING:
-						{
-							UE_LOG(LogD3D12RHI, Warning, TEXT("[D3DDebug] %s"), ANSI_TO_TCHAR(d3dMessage->pDescription));
-							if (bBreakOnWarning)
-								bResult = true;
-							break;
-						}
-					default:
-						{
-							UE_LOG(LogD3D12RHI, Log, TEXT("[D3DDebug] %s"), ANSI_TO_TCHAR(d3dMessage->pDescription));
-							break;
-						}
-					}
+					bResult = LogD3D12Message(d3dMessage->Severity, d3dMessage->ID, d3dMessage->pDescription);
 				}
 			}
 			d3dInfoQueue->ClearStoredMessages();
@@ -223,21 +273,26 @@ static bool CheckD3DStoredMessages()
 }
 #endif // #if D3D12_SUPPORTS_INFO_QUEUE
 
-#if PLATFORM_WINDOWS
+DWORD GD3D12CallBackCookie = 0;
 
+#if PLATFORM_WINDOWS
 /** Handle d3d messages and write them to the log file **/
 static LONG __stdcall D3DVectoredExceptionHandler(EXCEPTION_POINTERS* InInfo)
 {
 	// Only handle D3D error codes here
 	if (InInfo->ExceptionRecord->ExceptionCode == _FACDXGI)
 	{
-		if (CheckD3DStoredMessages())
+		// Logging and break in code is managed in the D3D12MessageCallBack if ID3D12InfoQueue1 but we handle and continue D3D exception in order to not break while the debugger is not attached
+		if (GD3D12CallBackCookie == 0)
 		{
-			if (FPlatformMisc::IsDebuggerPresent())
+			if (CheckD3DStoredMessages())
 			{
-				// when we get here, then it means that BreakOnSeverity was set for this error message, so request the debug break here as well
-				// when the debugger is attached
-				UE_DEBUG_BREAK();
+				if (FPlatformMisc::IsDebuggerPresent())
+				{
+					// when we get here, then it means that BreakOnSeverity was set for this error message, so request the debug break here as well
+					// when the debugger is attached
+					UE_DEBUG_BREAK();
+				}
 			}
 		}
 
@@ -248,8 +303,21 @@ static LONG __stdcall D3DVectoredExceptionHandler(EXCEPTION_POINTERS* InInfo)
 	// continue searching
 	return EXCEPTION_CONTINUE_SEARCH;
 }
-
 #endif // #if PLATFORM_WINDOWS
+
+#if D3D12_SUPPORTS_INFO_QUEUE
+void D3D12MessageCallBack(D3D12_MESSAGE_CATEGORY Category, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID ID, LPCSTR pDescription, void* pContext)
+{
+	bool bBreakOnLog = LogD3D12Message(Severity, ID, pDescription);
+	
+	if (FPlatformMisc::IsDebuggerPresent() && bBreakOnLog)
+	{
+		// When we get here, then it means that BreakOnSeverity was set for this error message, so request the debug break here as well when the debugger is attached
+		UE_DEBUG_BREAK();
+	}
+
+}
+#endif
 
 
 FTransientUniformBufferAllocator::~FTransientUniformBufferAllocator()
@@ -276,6 +344,7 @@ FD3D12AdapterDesc::FD3D12AdapterDesc(const DXGI_ADAPTER_DESC& InDesc, int32 InAd
 	, ResourceBindingTier(DeviceInfo.ResourceBindingTier)
 	, ResourceHeapTier(DeviceInfo.ResourceHeapTier)
 	, MaxRHIFeatureLevel(DeviceInfo.MaxRHIFeatureLevel)
+	, bUMA(DeviceInfo.bUMA)
 	, bSupportsWaveOps(DeviceInfo.bSupportsWaveOps)
 	, bSupportsAtomic64(DeviceInfo.bSupportsAtomic64)
 {
@@ -392,8 +461,12 @@ void FD3D12Adapter::CreateRootDevice(bool bWithDebug)
 #if PLATFORM_WINDOWS
 	
 #if NV_AFTERMATH
-	UE::RHICore::Nvidia::Aftermath::InitializeBeforeDeviceCreation();
-#endif
+	if (IsRHIDeviceNVIDIA())
+	{
+		UE::RHICore::Nvidia::Aftermath::InitializeBeforeDeviceCreation();
+		UE::RHICore::Nvidia::Aftermath::SetLateShaderAssociateCallback(UE::RHICore::Nvidia::Aftermath::D3D12::CreateShaderAssociations);
+	}
+#endif // NV_AFTERMATH
 
 	// Setup DRED if requested
 	bool bDRED = false;
@@ -582,11 +655,16 @@ void FD3D12Adapter::CreateRootDevice(bool bWithDebug)
 	if (!bDeviceCreated)
 	{
 #if INTEL_EXTENSIONS
-		// Enable Intel App Discovery
 		if (IsRHIDeviceIntel() && UE::RHICore::AllowVendorDevice())
 		{
+			// Enable Intel App Discovery
 			EnableIntelAppDiscovery(GRHIDeviceId);
+
+#if INTEL_GPU_CRASH_DUMPS
+			UE::RHICore::Intel::GPUCrashDumps::InitializeBeforeDeviceCreation(GRHIDeviceId);
+#endif
 		}
+
 #endif
 
 		// Creating the Direct3D device.
@@ -606,7 +684,10 @@ void FD3D12Adapter::CreateRootDevice(bool bWithDebug)
 #endif // ENABLE_RESIDENCY_MANAGEMENT
 
 #if NV_AFTERMATH
-	UE::RHICore::Nvidia::Aftermath::D3D12::InitializeDevice(RootDevice);
+	if (IsRHIDeviceNVIDIA())
+	{
+		UE::RHICore::Nvidia::Aftermath::D3D12::InitializeDevice(RootDevice);
+	}
 #endif
 
 #if PLATFORM_WINDOWS
@@ -649,133 +730,6 @@ void FD3D12Adapter::CreateRootDevice(bool bWithDebug)
 	}
 #endif
 
-#if !(UE_BUILD_SHIPPING && WITH_EDITOR) && D3D12_SUPPORTS_INFO_QUEUE
-	// Add some filter outs for known debug spew messages (that we don't care about)
-	if (bWithDebug)
-	{
-		ID3D12InfoQueue *pd3dInfoQueue = nullptr;
-		VERIFYD3D12RESULT(RootDevice->QueryInterface(__uuidof(ID3D12InfoQueue), (void**)&pd3dInfoQueue));
-		if (pd3dInfoQueue)
-		{
-			D3D12_INFO_QUEUE_FILTER NewFilter;
-			FMemory::Memzero(&NewFilter, sizeof(NewFilter));
-
-			// Turn off info msgs as these get really spewy
-			const bool bLogWarnings = D3D12_ShouldBreakOnD3DDebugWarnings() || D3D12_ShouldLogD3DDebugWarnings();
-			D3D12_MESSAGE_SEVERITY DenySeverity[] = { D3D12_MESSAGE_SEVERITY_INFO, D3D12_MESSAGE_SEVERITY_WARNING };
-			NewFilter.DenyList.NumSeverities = 1 + (bLogWarnings ? 0 : 1);
-			NewFilter.DenyList.pSeverityList = DenySeverity;
-			// Be sure to carefully comment the reason for any additions here!  Someone should be able to look at it later and get an idea of whether it is still necessary.
-			TArray<D3D12_MESSAGE_ID, TInlineAllocator<16>> DenyIds = {
-
-				// The Pixel Shader expects a Render Target View bound to slot 0, but the PSO indicates that none will be bound.
-				// This typically happens when a non-depth-only pixel shader is used for depth-only rendering.
-				D3D12_MESSAGE_ID_CREATEGRAPHICSPIPELINESTATE_RENDERTARGETVIEW_NOT_SET,
-
-				// QUERY_BEGIN_ABANDONING_PREVIOUS_RESULTS - The RHI exposes the interface to make and issue queries and a separate interface to use that data.
-				//		Currently there is a situation where queries are issued and the results may be ignored on purpose.  Filtering out this message so it doesn't
-				//		swarm the debug spew and mask other important warnings
-				//D3D12_MESSAGE_ID_QUERY_BEGIN_ABANDONING_PREVIOUS_RESULTS,
-				//D3D12_MESSAGE_ID_QUERY_END_ABANDONING_PREVIOUS_RESULTS,
-
-				// D3D12_MESSAGE_ID_CREATEINPUTLAYOUT_EMPTY_LAYOUT - This is a warning that gets triggered if you use a null vertex declaration,
-				//       which we want to do when the vertex shader is generating vertices based on ID.
-				D3D12_MESSAGE_ID_CREATEINPUTLAYOUT_EMPTY_LAYOUT,
-
-				// D3D12_MESSAGE_ID_COMMAND_LIST_DRAW_INDEX_BUFFER_TOO_SMALL - This warning gets triggered by Slate draws which are actually using a valid index range.
-				//		The invalid warning seems to only happen when VS 2012 is installed.  Reported to MS.  
-				//		There is now an assert in DrawIndexedPrimitive to catch any valid errors reading from the index buffer outside of range.
-				D3D12_MESSAGE_ID_COMMAND_LIST_DRAW_INDEX_BUFFER_TOO_SMALL,
-
-				// D3D12_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET - This warning gets triggered by shadow depth rendering because the shader outputs
-				//		a color but we don't bind a color render target. That is safe as writes to unbound render targets are discarded.
-				//		Also, batched elements triggers it when rendering outside of scene rendering as it outputs to the GBuffer containing normals which is not bound.
-				//(D3D12_MESSAGE_ID)3146081, // D3D12_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET,
-				// BUGBUG: There is a D3D12_MESSAGE_ID_DEVICE_DRAW_DEPTHSTENCILVIEW_NOT_SET, why not one for RT?
-
-				// D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE/D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE - 
-				//      This warning gets triggered by ClearDepthStencilView/ClearRenderTargetView because when the resource was created
-				//      it wasn't passed an optimized clear color (see CreateCommitedResource). This shows up a lot and is very noisy.
-				D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
-				D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
-
-				// D3D12_MESSAGE_ID_EXECUTECOMMANDLISTS_GPU_WRITTEN_READBACK_RESOURCE_MAPPED - This warning gets triggered by ExecuteCommandLists.
-				//		if it contains a readback resource that still has mapped subresources when executing a command list that performs a copy operation to the resource.
-				//		This may be ok if any data read from the readback resources was flushed by calling Unmap() after the resourcecopy operation completed.
-				//		We intentionally keep the readback resources persistently mapped.
-				D3D12_MESSAGE_ID_EXECUTECOMMANDLISTS_GPU_WRITTEN_READBACK_RESOURCE_MAPPED,
-
-				// This shows up a lot and is very noisy. It would require changes to the resource tracking system
-				// but will hopefully be resolved when the RHI switches to use the engine's resource tracking system.
-				D3D12_MESSAGE_ID_RESOURCE_BARRIER_DUPLICATE_SUBRESOURCE_TRANSITIONS,
-
-				// This error gets generated on the first run when you install a new driver. The code handles this error properly and resets the PipelineLibrary,
-				// so we can safely ignore this message. It could possibly be avoided by adding driver version to the PSO cache filename, but an average user is unlikely
-				// to be interested in keeping PSO caches associated with old drivers around on disk, so it's better to just reset.
-				D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_DRIVERVERSIONMISMATCH,
-
-				// D3D complain about overlapping GPU addresses when aliasing DataBuffers in the same command list when using the Transient Allocator - it looks like
-				// it ignored the aliasing barriers to validate, and probably can't check them when called from IASetVertexBuffers because it only has GPU Virtual Addresses then
-				D3D12_MESSAGE_ID_HEAP_ADDRESS_RANGE_INTERSECTS_MULTIPLE_BUFFERS,
-
-				// Ignore draw vertex buffer not set or too small - these are warnings and if the shader doesn't read from it it's fine. This happens because vertex
-				// buffers are not removed from the cache, but only get removed when another buffer is set at the same slot or when the buffer gets destroyed.
-				D3D12_MESSAGE_ID_COMMAND_LIST_DRAW_VERTEX_BUFFER_NOT_SET,
-				D3D12_MESSAGE_ID_COMMAND_LIST_DRAW_VERTEX_BUFFER_TOO_SMALL,
-
-				// D3D12 complains when a buffer is created with a specific initial resource state while all buffers are currently created in COMMON state. The 
-				// next transition is then done use state promotion. It's just a warning and we need to keep track of the correct initial state as well for upcoming
-				// internal transitions.
-				D3D12_MESSAGE_ID_CREATERESOURCE_STATE_IGNORED,
-
-#if ENABLE_RESIDENCY_MANAGEMENT
-				// TODO: Remove this when the debug layers work for executions which are guarded by a fence
-				D3D12_MESSAGE_ID_INVALID_USE_OF_NON_RESIDENT_RESOURCE,
-#endif
-
-				// When optimizing the graph DirectML tries various configurations to check if meta command can be used.
-				// If a particular configuration is not supported the debug log message will be displayed.
-				// For large DirectML graphs there can be dozens of messages like this.
-				// This is safe to ignore
-				D3D12_MESSAGE_ID_META_COMMAND_UNSUPPORTED_PARAMS,
-
-				// D3D Agility SDK bug (version 614) where scratch allocation memory for BuildRaytracingAccelerationStructure is always computed using build size
-				// while operation is update and needs less memory (verified by MS and will be fixed in the next Agility SDK)
-				// See: UE-222685 to remove again from Deny list after Agility SDK upgrade
-				D3D12_MESSAGE_ID_HEAP_ADDRESS_RANGE_HAS_NO_RESOURCE,
-
-			};
-
-#if PLATFORM_DESKTOP
-			if (!FWindowsPlatformMisc::VerifyWindowsVersion(10, 0, 18363))
-			{
-				// Ignore a known false positive error due to a bug in validation layer in certain older Windows versions
-				DenyIds.Add(D3D12_MESSAGE_ID_COPY_DESCRIPTORS_INVALID_RANGES);
-			}
-#endif // PLATFORM_DESKTOP
-
-			NewFilter.DenyList.NumIDs = DenyIds.Num();
-			NewFilter.DenyList.pIDList = DenyIds.GetData();
-
-			pd3dInfoQueue->PushStorageFilter(&NewFilter);
-
-			// Break on D3D debug errors.
-			pd3dInfoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, D3D12_ShouldBreakOnD3DDebugErrors());
-
-			// Enable this to break on a specific id in order to quickly get a callstack
-			//pd3dInfoQueue->SetBreakOnID(D3D12_MESSAGE_ID_DEVICE_DRAW_CONSTANT_BUFFER_TOO_SMALL, true);
-
-			// Break on D3D warnings if warning log or warning breakpoint is enabled
-			if (bLogWarnings)
-			{
-				pd3dInfoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, D3D12_ShouldBreakOnD3DDebugWarnings());
-			}
-
-			pd3dInfoQueue->Release();
-		}
-	}
-#endif
-
 #if WITH_MGPU
 	GNumExplicitGPUsForRendering = 1;
 	if (Desc.NumDeviceNodes > 1)
@@ -795,6 +749,171 @@ void FD3D12Adapter::CreateRootDevice(bool bWithDebug)
 			checkf(bWorked, TEXT("Enabling state power state requires Windows developer mode to be enabled."));
 		}
 	}
+}
+
+// Add some filter outs for known debug spew messages (that we don't care about)
+void FD3D12Adapter::CreateD3DInfoQueue()
+{
+#if !(UE_BUILD_SHIPPING && WITH_EDITOR) && D3D12_SUPPORTS_INFO_QUEUE
+	ID3D12InfoQueue* pd3dInfoQueue = nullptr;
+	VERIFYD3D12RESULT(RootDevice->QueryInterface(__uuidof(ID3D12InfoQueue), (void**)&pd3dInfoQueue));
+	if (pd3dInfoQueue)
+	{
+		D3D12_INFO_QUEUE_FILTER NewFilter;
+		FMemory::Memzero(&NewFilter, sizeof(NewFilter));
+
+		// Turn off info msgs as these get really spewy
+		const bool bLogWarnings = D3D12_ShouldBreakOnD3DDebugWarnings() || D3D12_ShouldLogD3DDebugWarnings();
+		D3D12_MESSAGE_SEVERITY DenySeverity[] = { D3D12_MESSAGE_SEVERITY_INFO, D3D12_MESSAGE_SEVERITY_WARNING };
+		NewFilter.DenyList.NumSeverities = 1 + (bLogWarnings ? 0 : 1);
+		NewFilter.DenyList.pSeverityList = DenySeverity;
+		// Be sure to carefully comment the reason for any additions here!  Someone should be able to look at it later and get an idea of whether it is still necessary.
+		TArray<D3D12_MESSAGE_ID, TInlineAllocator<16>> DenyIds = {
+
+			// The Pixel Shader expects a Render Target View bound to slot 0, but the PSO indicates that none will be bound.
+			// This typically happens when a non-depth-only pixel shader is used for depth-only rendering.
+			D3D12_MESSAGE_ID_CREATEGRAPHICSPIPELINESTATE_RENDERTARGETVIEW_NOT_SET,
+
+			// QUERY_BEGIN_ABANDONING_PREVIOUS_RESULTS - The RHI exposes the interface to make and issue queries and a separate interface to use that data.
+			//		Currently there is a situation where queries are issued and the results may be ignored on purpose.  Filtering out this message so it doesn't
+			//		swarm the debug spew and mask other important warnings
+			//D3D12_MESSAGE_ID_QUERY_BEGIN_ABANDONING_PREVIOUS_RESULTS,
+			//D3D12_MESSAGE_ID_QUERY_END_ABANDONING_PREVIOUS_RESULTS,
+
+			// D3D12_MESSAGE_ID_CREATEINPUTLAYOUT_EMPTY_LAYOUT - This is a warning that gets triggered if you use a null vertex declaration,
+			//       which we want to do when the vertex shader is generating vertices based on ID.
+			D3D12_MESSAGE_ID_CREATEINPUTLAYOUT_EMPTY_LAYOUT,
+
+			// D3D12_MESSAGE_ID_COMMAND_LIST_DRAW_INDEX_BUFFER_TOO_SMALL - This warning gets triggered by Slate draws which are actually using a valid index range.
+			//		The invalid warning seems to only happen when VS 2012 is installed.  Reported to MS.  
+			//		There is now an assert in DrawIndexedPrimitive to catch any valid errors reading from the index buffer outside of range.
+			//D3D12_MESSAGE_ID_COMMAND_LIST_DRAW_INDEX_BUFFER_TOO_SMALL,
+
+			// D3D12_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET - This warning gets triggered by shadow depth rendering because the shader outputs
+			//		a color but we don't bind a color render target. That is safe as writes to unbound render targets are discarded.
+			//		Also, batched elements triggers it when rendering outside of scene rendering as it outputs to the GBuffer containing normals which is not bound.
+			//(D3D12_MESSAGE_ID)3146081, // D3D12_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET,
+			// BUGBUG: There is a D3D12_MESSAGE_ID_DEVICE_DRAW_DEPTHSTENCILVIEW_NOT_SET, why not one for RT?
+
+			// D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE/D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE - 
+			//      This warning gets triggered by ClearDepthStencilView/ClearRenderTargetView because when the resource was created
+			//      it wasn't passed an optimized clear color (see CreateCommitedResource). This shows up a lot and is very noisy.
+			D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
+			D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
+
+			// D3D12_MESSAGE_ID_EXECUTECOMMANDLISTS_GPU_WRITTEN_READBACK_RESOURCE_MAPPED - This warning gets triggered by ExecuteCommandLists.
+			//		if it contains a readback resource that still has mapped subresources when executing a command list that performs a copy operation to the resource.
+			//		This may be ok if any data read from the readback resources was flushed by calling Unmap() after the resourcecopy operation completed.
+			//		We intentionally keep the readback resources persistently mapped.
+			D3D12_MESSAGE_ID_EXECUTECOMMANDLISTS_GPU_WRITTEN_READBACK_RESOURCE_MAPPED,
+
+			// This error gets generated on the first run when you install a new driver. The code handles this error properly and resets the PipelineLibrary,
+			// so we can safely ignore this message. It could possibly be avoided by adding driver version to the PSO cache filename, but an average user is unlikely
+			// to be interested in keeping PSO caches associated with old drivers around on disk, so it's better to just reset.
+			D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_DRIVERVERSIONMISMATCH,
+
+			// D3D complain about overlapping GPU addresses when aliasing DataBuffers in the same command list when using the Transient Allocator - it looks like
+			// it ignored the aliasing barriers to validate, and probably can't check them when called from IASetVertexBuffers because it only has GPU Virtual Addresses then
+			D3D12_MESSAGE_ID_HEAP_ADDRESS_RANGE_INTERSECTS_MULTIPLE_BUFFERS,
+
+			// Ignore draw vertex buffer not set or too small - these are warnings and if the shader doesn't read from it it's fine. This happens because vertex
+			// buffers are not removed from the cache, but only get removed when another buffer is set at the same slot or when the buffer gets destroyed.
+			D3D12_MESSAGE_ID_COMMAND_LIST_DRAW_VERTEX_BUFFER_NOT_SET,
+			D3D12_MESSAGE_ID_COMMAND_LIST_DRAW_VERTEX_BUFFER_TOO_SMALL,
+
+			// D3D12 complains when a buffer is created with a specific initial resource state while all buffers are currently created in COMMON state. The 
+			// next transition is then done use state promotion. It's just a warning and we need to keep track of the correct initial state as well for upcoming
+			// internal transitions.
+			D3D12_MESSAGE_ID_CREATERESOURCE_STATE_IGNORED,
+
+#if ENABLE_RESIDENCY_MANAGEMENT
+			// TODO: Remove this when the debug layers work for executions which are guarded by a fence
+			D3D12_MESSAGE_ID_INVALID_USE_OF_NON_RESIDENT_RESOURCE,
+#endif
+
+			// When optimizing the graph DirectML tries various configurations to check if meta command can be used.
+			// If a particular configuration is not supported the debug log message will be displayed.
+			// For large DirectML graphs there can be dozens of messages like this.
+			// This is safe to ignore
+			D3D12_MESSAGE_ID_META_COMMAND_UNSUPPORTED_PARAMS,
+
+			// D3D Agility SDK bug (version 614) where scratch allocation memory for BuildRaytracingAccelerationStructure is always computed using build size
+			// while operation is update and needs less memory (verified by MS and will be fixed in the next Agility SDK)
+			// See: UE-222685 to remove again from Deny list after Agility SDK upgrade
+			D3D12_MESSAGE_ID_HEAP_ADDRESS_RANGE_HAS_NO_RESOURCE,
+
+		};
+
+#if PLATFORM_DESKTOP
+		if (!FWindowsPlatformMisc::VerifyWindowsVersion(10, 0, 18363))
+		{
+			// Ignore a known false positive error due to a bug in validation layer in certain older Windows versions
+			DenyIds.Add(D3D12_MESSAGE_ID_COPY_DESCRIPTORS_INVALID_RANGES);
+		}
+#endif // PLATFORM_DESKTOP
+
+		GIgnoreD3D12MessageArray.Add(MessageFilter(D3D12_MESSAGE_ID_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INVALID, TEXT("exceeds end of the virtual address range of Heap")));
+
+		if (GSupportsEfficientAsyncCompute)
+		{
+			// This is not optimal to have it disable but this should be absolutely removed when DX12 can use EB 
+ 			// The reason why this is here is because when async compute is on we can receive from RDG a transition UAV -> SRVMask on the Async Pipe
+ 			// DX12 cannot transition to Gfx states on the Async Pipe therefore we do: UAV->SRVCompute on Async, Fence Async -> Gfx, SRVCompute->SRVMask on Gfx
+ 			// Since the debug layer is on the CPU and the submission is happening in parallel threads the validation layer cannot known that the order on the GPU will be UAV->SRVCompute->SRVMask
+			GIgnoreD3D12MessageArray.Add(MessageFilter(D3D12_MESSAGE_ID_RESOURCE_BARRIER_BEFORE_AFTER_MISMATCH, TEXT("does not match with the state (0x40: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) specified in preceding")));
+			GIgnoreD3D12MessageArray.Add(MessageFilter(D3D12_MESSAGE_ID_RESOURCE_BARRIER_BEFORE_AFTER_MISMATCH, TEXT("does not match with the state (0x8: D3D12_RESOURCE_STATE_UNORDERED_ACCESS) specified in preceding")));
+		}
+
+		// Adding all DenyIds as well with no sub string
+		for (int i = 0; i < DenyIds.Num(); i++)
+		{
+			GIgnoreD3D12MessageArray.Add(MessageFilter(DenyIds[i], TEXT("")));
+		}
+
+		NewFilter.DenyList.NumIDs = DenyIds.Num();
+		NewFilter.DenyList.pIDList = DenyIds.GetData();
+
+		pd3dInfoQueue->PushStorageFilter(&NewFilter);
+
+		// Break on D3D debug errors.
+		pd3dInfoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, D3D12_ShouldBreakOnD3DDebugErrors());
+
+		// Enable this to break on a specific id in order to quickly get a callstack
+		//pd3dInfoQueue->SetBreakOnID(D3D12_MESSAGE_ID_DEVICE_DRAW_CONSTANT_BUFFER_TOO_SMALL, true);
+
+		// Break on D3D warnings if warning log or warning breakpoint is enabled
+		if (bLogWarnings)
+		{
+			pd3dInfoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, D3D12_ShouldBreakOnD3DDebugWarnings());
+		}
+		
+		// Try to use RegisterMessageCallback in the new ID3D12InfoQueue1 (available since Windows 10 Release Preview build 20236)
+		{
+			ID3D12InfoQueue1* pd3dInfoQueue1 = nullptr;
+			RootDevice->QueryInterface(__uuidof(ID3D12InfoQueue1), (void**)&pd3dInfoQueue1);
+			if (pd3dInfoQueue1)
+			{
+				void* ParamContext = this;
+				
+				// To control exactly what we want to print out we need to disale the Debug output and ignore all filters if any
+				pd3dInfoQueue1->RegisterMessageCallback(D3D12MessageCallBack, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, ParamContext, &GD3D12CallBackCookie);
+				pd3dInfoQueue1->SetMuteDebugOutput(true);
+
+				// Set the minimum log severity
+				GDebugLayerMinimumSeverity = (bLogWarnings) ? D3D12_MESSAGE_SEVERITY_WARNING : D3D12_MESSAGE_SEVERITY_ERROR;
+
+				if (GD3D12CallBackCookie == 0)
+				{
+					UE_LOG(LogD3D12RHI, Log, TEXT("ID3D12InfoQueue1::RegisterMessageCallback failed."));
+				}
+
+				pd3dInfoQueue1->Release();
+			}
+		}
+
+		pd3dInfoQueue->Release();
+	}
+#endif
 }
 
 void FD3D12Adapter::SetDrawingViewport(FD3D12Viewport* InViewport)
@@ -941,6 +1060,15 @@ void FD3D12Adapter::InitializeDevices()
 				MaxNonSamplerDescriptors = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_2;
 				MaxSamplerDescriptors = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
 			}
+			
+			if (GetResourceBindingTier() == D3D12_RESOURCE_BINDING_TIER_1)
+			{
+				GRHIGlobals.MaxSimultaneousUAVs = Desc.MaxSupportedFeatureLevel > D3D_FEATURE_LEVEL_11_0 ? MAX_UAVS : 8;
+			}
+			else
+			{
+				GRHIGlobals.MaxSimultaneousUAVs = MAX_UAVS;
+			}
 
 			const bool bRenderDocPresent = D3D12RHI_IsRenderDocPresent(RootDevice);
 
@@ -1016,8 +1144,13 @@ void FD3D12Adapter::InitializeDevices()
 							GRHISupportsRayTracing = RHISupportsRayTracing(GMaxRHIShaderPlatform);
 							GRHISupportsRayTracingShaders = GRHISupportsRayTracing && RHISupportsRayTracingShaders(GMaxRHIShaderPlatform);
 
+							ERHIBindlessConfiguration BindlessResourcesConfiguration = RHIGetRuntimeBindlessResourcesConfiguration(GMaxRHIShaderPlatform);
+
 							GRHISupportsRayTracingPSOAdditions = true;
-							GRHISupportsInlineRayTracing = GRHISupportsRayTracing && RHISupportsInlineRayTracing(GMaxRHIShaderPlatform) && (GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6);
+							GRHISupportsInlineRayTracing = GRHISupportsRayTracing && RHISupportsInlineRayTracing(GMaxRHIShaderPlatform) && (GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6) && (BindlessResourcesConfiguration != ERHIBindlessConfiguration::Disabled);
+														
+							// Inline RayTracing SBT is required
+							GRHIGlobals.RayTracing.RequiresInlineRayTracingSBT = GRHISupportsInlineRayTracing;
 						}
 						else
 						{
@@ -1041,6 +1174,9 @@ void FD3D12Adapter::InitializeDevices()
 				}
 			}
 #endif // PLATFORM_WINDOWS
+
+			static auto CVarRayTracingAllowCompaction = IConsoleManager::Get().FindConsoleVariable(TEXT("r.D3D12.RayTracing.AllowCompaction"));
+			GRHIGlobals.RayTracing.SupportsAccelerationStructureCompaction = CVarRayTracingAllowCompaction->GetInt() != 0;
 
 			GRHIRayTracingAccelerationStructureAlignment = uint32(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 			GRHIRayTracingScratchBufferAlignment = uint32(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
@@ -1108,10 +1244,19 @@ void FD3D12Adapter::InitializeDevices()
 				if (D3D12Caps21.WorkGraphsTier != D3D12_WORK_GRAPHS_TIER_NOT_SUPPORTED)
 				{
 					UE_LOG(LogD3D12RHI, Log, TEXT("Work Graphs are supported"));
-					GRHISupportsShaderWorkGraphsTier1 = true;
+					GRHIGlobals.SupportsShaderWorkGraphsTier1 = true;
 				}
 #endif // D3D12_RHI_WORKGRAPHS
+#if D3D12_RHI_WORKGRAPHS_GRAPHICS
+				if (D3D12Caps21.WorkGraphsTier >= D3D12_WORK_GRAPHS_TIER_1_1)
+				{
+					UE_LOG(LogD3D12RHI, Log, TEXT("Work Graphs Tier 1.1 is supported"));
+					GRHIGlobals.SupportsShaderWorkGraphsTier1_1 = true;
+				}
+#endif // D3D12_RHI_WORKGRAPHS_GRAPHICS
 #endif // D3D12_MAX_FEATURE_OPTIONS
+
+				GRHIGlobals.SupportsShaderTimestamp = IsRHIDeviceNVIDIA();
 			}
 #endif // PLATFORM_WINDOWS
 		}
@@ -1148,6 +1293,11 @@ void FD3D12Adapter::InitializeDevices()
 				}
 			}
 #endif
+		}
+
+		if (bWithD3DDebug)
+		{
+			CreateD3DInfoQueue();
 		}
 
 		if (!FPlatformMemory::SupportsFastVRAMMemory() && GSupportsEfficientAsyncCompute)
@@ -1190,7 +1340,7 @@ void FD3D12Adapter::InitializeDevices()
 		// Set flag if we want to track all allocations - comes with some overhead and only possible when Tier 2 is available
 		// (because we will create placed buffers for texture allocation to retrieve the GPU virtual addresses)
 		const bool bTraceMemAlloc = UE_TRACE_CHANNELEXPR_IS_ENABLED(MemAllocChannel);
-		bTrackAllAllocation = (GD3D12TrackAllAlocations || UE::RHI::UseGPUCrashDebugging() || bTraceMemAlloc) && (GetResourceHeapTier() == D3D12_RESOURCE_HEAP_TIER_2);
+		bTrackAllAllocation = (GD3D12TrackAllAllocations || UE::RHI::UseGPUCrashDebugging() || bTraceMemAlloc) && (GetResourceHeapTier() == D3D12_RESOURCE_HEAP_TIER_2);
 #endif
 
 		ERHIBindlessConfiguration BindlessResourcesConfig = ERHIBindlessConfiguration::Disabled;
@@ -1277,6 +1427,12 @@ void FD3D12Adapter::InitializeDevices()
 		if (BindlessSamplersConfig != ERHIBindlessConfiguration::Disabled)
 		{
 			EnumAddFlags(RayTracingFlags, EShaderBindingLayoutFlags::BindlessSamplers);
+		}
+
+		if (RHIGetStaticShaderBindingLayoutSupport(GMaxRHIShaderPlatform) != ERHIStaticShaderBindingLayoutSupport::Unsupported)
+		{
+			check(EnumHasAllFlags(RayTracingFlags, EShaderBindingLayoutFlags::BindlessResources | EShaderBindingLayoutFlags::BindlessSamplers))
+			EnumAddFlags(RayTracingFlags, EShaderBindingLayoutFlags::ShaderBindingLayoutUsed);
 		}
 
 		StaticRayTracingGlobalRootSignature.InitStaticRayTracingGlobalRootSignatureDesc(RayTracingFlags);
@@ -1405,6 +1561,17 @@ FD3D12Adapter::~FD3D12Adapter()
 
 #if D3D12_SUPPORTS_INFO_QUEUE
 		CheckD3DStoredMessages();
+
+		if (GD3D12CallBackCookie != 0)
+		{
+			ID3D12InfoQueue1* pd3dInfoQueue1 = nullptr;
+			VERIFYD3D12RESULT(RootDevice->QueryInterface(__uuidof(ID3D12InfoQueue1), (void**)&pd3dInfoQueue1));
+			if (pd3dInfoQueue1)
+			{
+				pd3dInfoQueue1->UnregisterMessageCallback(GD3D12CallBackCookie);
+				GD3D12CallBackCookie = 0;
+			}
+		}
 #endif
 	}
 #endif

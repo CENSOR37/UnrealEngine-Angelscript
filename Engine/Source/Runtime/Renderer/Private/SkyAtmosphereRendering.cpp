@@ -12,6 +12,8 @@
 #include "PixelShaderUtils.h"
 #include "Rendering/SkyAtmosphereCommonData.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/SkyAtmosphereSceneProxy.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "SceneRenderTargetParameters.h"
 #include "VolumeLighting.h"
 #include "VolumetricCloudRendering.h"
@@ -217,8 +219,8 @@ static TAutoConsoleVariable<int32> CVarSkyAtmosphereEditorNotifications(
 	TEXT("Enable the rendering of in editor notification to warn the user about missing sky dome pixels on screen. It is better to keep it enabled and will be removed when shipping.\n"),
 	ECVF_RenderThreadSafe | ECVF_Scalability);
 
-static TAutoConsoleVariable<int32> CVarSkyAtmosphereASyncCompute(
-	TEXT("r.SkyAtmosphereASyncCompute"), 0,
+static TAutoConsoleVariable<int32> CVarSkyAtmosphereAsyncCompute(
+	TEXT("r.SkyAtmosphereAsyncCompute"), 0,
 	TEXT("SkyAtmosphere on async compute (default: false). When running on the async pipe, SkyAtmosphere lut generation will overlap with the occlusion pass.\n"),
 	ECVF_RenderThreadSafe);
 
@@ -255,6 +257,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FSkyAtmosphereInternalCommonParameters, )
 	SHADER_PARAMETER(float, FogShowFlagFactor)
 
 	SHADER_PARAMETER(FVector3f, SkyLuminanceFactor)
+	SHADER_PARAMETER(FVector3f, SkyAndAerialPerspectiveLuminanceFactor)
 
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
@@ -284,16 +287,11 @@ IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FSkyAtmosphereInternalCommonParameters,
 
 ESkyAtmospherePassLocation GetSkyAtmospherePassLocation()
 {
-	if (CVarSkyAtmosphereASyncCompute.GetValueOnAnyThread() == 1)
-	{
-		// When SkyAtmLUT is running on async compute, try to kick it before occlusion pass to have better wave occupancy
-		return ESkyAtmospherePassLocation::BeforeOcclusion;
-	}
-	else if (CVarSkyAtmosphereASyncCompute.GetValueOnAnyThread() == 2)
+	if (CVarSkyAtmosphereAsyncCompute.GetValueOnAnyThread() != 0)
 	{
 		return ESkyAtmospherePassLocation::BeforePrePass;
 	}
-	// When SkyAtmLUT is running on graphics pipe, kickbefore BasePass to have a better overlap when DistanceFieldShadows is running async
+	// When SkyAtmLUT is running on graphics pipe, kick before BasePass to have a better overlap when DistanceFieldShadows is running async
 	return ESkyAtmospherePassLocation::BeforeBasePass;
 }
 
@@ -390,6 +388,12 @@ static auto GetSizeAndInvSize = [](int32 Width, int32 Height)
 	return FVector4f(FWidth, FHeight, 1.0f / FWidth, 1.0f / FHeight);
 };
 
+bool ShouldApplyAerialPerspective(EShaderPlatform ShaderPlatform)
+{
+	static auto* MobilePixelFogQuality = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Mobile.PixelFogQuality"));
+	return !IsMobilePlatform(ShaderPlatform) || (MobilePixelFogQuality && (MobilePixelFogQuality->GetValueOnAnyThread() == 1));
+}
+
 void SetupSkyAtmosphereViewSharedUniformShaderParameters(const FViewInfo& View, const FSkyAtmosphereSceneProxy& SkyAtmosphereProxy, FSkyAtmosphereViewSharedUniformShaderParameters& OutParameters)
 {
 	GET_VALID_DATA_FROM_CVAR;
@@ -401,7 +405,7 @@ void SetupSkyAtmosphereViewSharedUniformShaderParameters(const FViewInfo& View, 
 	}
 
 	OutParameters.CameraAerialPerspectiveVolumeSizeAndInvSize = GetSizeAndInvSize(CameraAerialPerspectiveVolumeScreenResolution, CameraAerialPerspectiveVolumeScreenResolution);
-	OutParameters.ApplyCameraAerialPerspectiveVolume = View.SkyAtmosphereCameraAerialPerspectiveVolume == nullptr ? 0.0f : 1.0f;
+	OutParameters.ApplyCameraAerialPerspectiveVolume = (View.SkyAtmosphereCameraAerialPerspectiveVolume == nullptr) || !ShouldApplyAerialPerspective(View.GetShaderPlatform()) ? 0.0f : 1.0f;
 	OutParameters.CameraAerialPerspectiveVolumeDepthResolution = float(CameraAerialPerspectiveVolumeDepthResolution);
 	OutParameters.CameraAerialPerspectiveVolumeDepthResolutionInv = 1.0f / OutParameters.CameraAerialPerspectiveVolumeDepthResolution;
 	OutParameters.CameraAerialPerspectiveVolumeDepthSliceLengthKm = CameraAerialPerspectiveVolumeDepthSliceLengthKm;
@@ -1090,30 +1094,31 @@ public:
 		const uint32 GroupSize = GetSampletCount();
 		const float GroupSizeInv = 1.0f / float(GroupSize);
 
-		UniformSphereSamplesBuffer.Initialize(RHICmdList, TEXT("UniformSphereSamplesBuffer"), sizeof(FVector4f), GroupSize * GroupSize, EPixelFormat::PF_A32B32G32R32F, BUF_Static);
-		FVector4f* Dest = (FVector4f*)RHICmdList.LockBuffer(UniformSphereSamplesBuffer.Buffer, 0, sizeof(FVector4f)*GroupSize*GroupSize, RLM_WriteOnly);
-
-		FRandomStream RandomStream(0xDE4DC0DE);
-		for (uint32 i = 0; i < GroupSize; ++i)
-		{
-			for (uint32 j = 0; j < GroupSize; ++j)
+		UniformSphereSamplesBuffer.InitializeWithData(RHICmdList, TEXT("UniformSphereSamplesBuffer"), sizeof(FVector4f), GroupSize * GroupSize, PF_A32B32G32R32F, EBufferUsageFlags::Static,
+			[GroupSize, GroupSizeInv](FRHIBufferInitializer& Initializer)
 			{
-				const float u0 = (float(i) + RandomStream.GetFraction()) * GroupSizeInv;
-				const float u1 = (float(j) + RandomStream.GetFraction()) * GroupSizeInv;
-		
-				const float a = 1.0f - 2.0f * u0;
-				const float b = FMath::Sqrt(1.0f - a*a);
-				const float phi = 2 * PI * u1;
-		
-				uint32 idx = j * GroupSize + i;
-				Dest[idx].X = b * FMath::Cos(phi);
-				Dest[idx].Y = b * FMath::Sin(phi);
-				Dest[idx].Z = a;
-				Dest[idx].W = 0.0f;
-			}
-		}
+				TArrayView<FVector4f> Dest = Initializer.GetWriteView<FVector4f>();
 
-		RHICmdList.UnlockBuffer(UniformSphereSamplesBuffer.Buffer);
+				FRandomStream RandomStream(0xDE4DC0DE);
+				for (uint32 i = 0; i < GroupSize; ++i)
+				{
+					for (uint32 j = 0; j < GroupSize; ++j)
+					{
+						const float u0 = (float(i) + RandomStream.GetFraction()) * GroupSizeInv;
+						const float u1 = (float(j) + RandomStream.GetFraction()) * GroupSizeInv;
+
+						const float a = 1.0f - 2.0f * u0;
+						const float b = FMath::Sqrt(1.0f - a * a);
+						const float phi = 2 * PI * u1;
+
+						uint32 idx = j * GroupSize + i;
+						Dest[idx].X = b * FMath::Cos(phi);
+						Dest[idx].Y = b * FMath::Sin(phi);
+						Dest[idx].Z = a;
+						Dest[idx].W = 0.0f;
+					}
+				}
+			});
 	}
 
 	virtual void ReleaseRHI()
@@ -1292,8 +1297,9 @@ static void SetupSkyAtmosphereInternalCommonParameters(
 
 	const FSkyAtmosphereSceneProxy& SkyAtmosphereSceneProxy = SkyInfo.GetSkyAtmosphereSceneProxy();
 	InternalCommonParameters.SkyLuminanceFactor = FVector3f(SkyAtmosphereSceneProxy.GetSkyLuminanceFactor());
+	InternalCommonParameters.SkyAndAerialPerspectiveLuminanceFactor = FVector3f(SkyAtmosphereSceneProxy.GetSkyAndAerialPerspectiveLuminanceFactor());
 	InternalCommonParameters.AerialPespectiveViewDistanceScale = SkyAtmosphereSceneProxy.GetAerialPespectiveViewDistanceScale();
-	InternalCommonParameters.FogShowFlagFactor = ViewFamily.EngineShowFlags.Fog > 0 ? 1.0f : 0.0f;
+	InternalCommonParameters.FogShowFlagFactor = ViewFamily.EngineShowFlags.Fog ? 1.0f : 0.0f;
 
 	auto ValidateDistanceValue = [](float& Value)
 	{
@@ -1353,7 +1359,7 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 	FRDGTextureRef MultiScatteredLuminanceLut = GraphBuilder.RegisterExternalTexture(SkyInfo.GetMultiScatteredLuminanceLutTexture());
 	FRDGTextureUAVRef MultiScatteredLuminanceLutUAV = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(MultiScatteredLuminanceLut, 0));
 
-	ERDGPassFlags PassFlag = CVarSkyAtmosphereASyncCompute.GetValueOnAnyThread() ? ERDGPassFlags::AsyncCompute : ERDGPassFlags::Compute;
+	ERDGPassFlags PassFlag = CVarSkyAtmosphereAsyncCompute.GetValueOnAnyThread() ? ERDGPassFlags::AsyncCompute : ERDGPassFlags::Compute;
 
 	// Transmittance LUT
 	FGlobalShaderMap* GlobalShaderMap = GetGlobalShaderMap(FeatureLevel);
@@ -1771,7 +1777,7 @@ void FSkyAtmospherePendingRDGResources::CommitToSceneAndViewUniformBuffers(FRDGB
 	}
 
 	check(TransmittanceLut);
-	SkyInfo.GetTransmittanceLutTexture() = ConvertToExternalAccessTexture(GraphBuilder, ExternalAccessQueue, TransmittanceLut);
+	SkyInfo.GetTransmittanceLutTexture() = ConvertToExternalAccessTexture(GraphBuilder, ExternalAccessQueue, TransmittanceLut, ERHIAccess::SRVMask, ERHIPipeline::All);
 }
 
 FSkyAtmosphereRenderContext::FSkyAtmosphereRenderContext()

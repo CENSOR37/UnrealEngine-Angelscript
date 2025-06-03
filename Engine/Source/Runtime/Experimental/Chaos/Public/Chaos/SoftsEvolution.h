@@ -15,6 +15,8 @@
 namespace Chaos::Softs
 {
 
+
+
 enum struct ESolverMode : uint8
 {
 	None = 0,
@@ -22,6 +24,43 @@ enum struct ESolverMode : uint8
 	ForceBased = 1 << 1
 };
 ENUM_CLASS_FLAGS(ESolverMode);
+
+/**
+ * Per Group context with information about the current solver configuration.
+ */
+struct FEvolutionGroupContext
+{
+	ESolverMode SolverMode = ESolverMode::None;
+	FSolverReal Dt = (FSolverReal)0.;
+
+	int32 NumPBDIterations = 0;
+	int32 CurrentPBDIteration = INDEX_NONE;
+
+	int32 NumNewtonIterations = 0;
+	int32 CurrentNewtonIteration = INDEX_NONE;
+
+	void Reset()
+	{
+		SolverMode = ESolverMode::None;
+		Dt = (FSolverReal)0.;
+
+		NumPBDIterations = 0;
+		CurrentPBDIteration = INDEX_NONE;
+
+		NumNewtonIterations = 0;
+		CurrentNewtonIteration = INDEX_NONE;
+	}
+
+	void Init(ESolverMode InSolverMode, FSolverReal InDt, int32 InNumPBDIterations, int32 InNumNewtonIterations)
+	{
+		SolverMode = InSolverMode;
+		Dt = InDt;
+		NumPBDIterations = InNumPBDIterations;
+		CurrentPBDIteration = INDEX_NONE;
+		NumNewtonIterations = InNumNewtonIterations;
+		CurrentNewtonIteration = INDEX_NONE;
+	}
+};
 
 /**
  * Solver can contain multiple "Groups". Groups do not interact with each other. 
@@ -32,7 +71,7 @@ ENUM_CLASS_FLAGS(ESolverMode);
  * A Group can contain multiple "SoftBodies". SoftBodies can interact but have different 
  * constraint rules/forces.
  */
-class FEvolution 
+class FEvolution
 {
 public:
 
@@ -54,11 +93,27 @@ public:
 	// Giving non-const access so data can be set freely, but do not add or remove particles here. Use AddSoftBody
 	FSolverParticles& GetParticles() { return Particles; }
 
-	const TSet<uint32>& GetActiveGroups() const { return ActiveGroups; }
+	UE_DEPRECATED(5.6, "Use GetActiveGroupsArray instead")
+	TSet<uint32> GetActiveGroups() const 
+	{
+		return TSet<uint32>(GetActiveGroupsArray());
+	}
+	CHAOS_API TArray<uint32> GetActiveGroupsArray() const;
 	CHAOS_API int32 NumActiveParticles() const;
 
+	const FEvolutionGroupContext& GetGroupContext(uint32 GroupId) const
+	{
+		return Groups.SolverContexts[GroupId];
+	}
+
+	// Convenience method to get by SoftBodyId
+	const FEvolutionGroupContext& GetGroupContextForSoftBody(int32 SoftBodyId) const
+	{
+		return Groups.SolverContexts[SoftBodies.GroupId[SoftBodyId]];
+	}
+
 	/** 
-	 * Add a SoftBody to a Group.
+	 * Add a SoftBody to a Group. Adding and removing soft bodies is not threadsafe.
 	 * 
 	 * @return SoftBodyId
 	 */
@@ -71,6 +126,7 @@ public:
 	int32 GetSoftBodyGroupId(int32 SoftBodyId) const { return SoftBodies.GroupId[SoftBodyId]; }
 	CHAOS_API void SetSoftBodyProperties(int32 SoftBodyId, const FCollectionPropertyConstFacade& PropertyCollection,
 		const TMap<FString, TConstArrayView<FRealSingle>>& WeightMaps);
+	// Activating/deactivating Soft Bodies in different groups is threadsafe. Activations within a group is not threadsafe.
 	CHAOS_API void ActivateSoftBody(int32 SoftBodyId, bool bActivate);
 	bool IsSoftBodyActive(int32 SoftBodyId) const { return SoftBodies.Status[SoftBodyId] == FSoftBodies::EStatus::Active; }
 	FSolverParticlesRange& GetSoftBodyParticles(int32 SoftBodyId) { return SoftBodies.ParticleRanges[SoftBodyId]; }
@@ -79,14 +135,15 @@ public:
 	const TSet<int32>& GetGroupActiveSoftBodies(uint32 GroupId) const { return Groups.ActiveSoftBodies[GroupId]; }
 	int32 GetLastLinearSolveIterations(int32 SoftBodyId) const { return SoftBodies.LinearSystems[SoftBodyId].GetLastSolveIterations(); }
 	FSolverReal GetLastLinearSolveError(int32 SoftBodyId) const { return SoftBodies.LinearSystems[SoftBodyId].GetLastSolveError(); }
-
+	
 	/**
-	 * Add Collision particle range to a group.
+	 * Add Collision particle range to a group. Adding and removing collision particle ranges is not threadsafe.
 	 * 
 	 * @return Particle range offset (unique id for this range)
 	 */
 	CHAOS_API int32 AddCollisionParticleRange(uint32 GroupId, int32 NumParticles, bool bEnable);
 	CHAOS_API void RemoveCollisionParticleRange(int32 CollisionRangeId);
+	// Activating/deactivating Collision Particle ranges in different groups is threadsafe. Activations within a group is not threadsafe.
 	CHAOS_API void ActivateCollisionParticleRange(int32 CollisionRangeId, bool bEnable);
 	const TSet<int32>& GetGroupActiveCollisionParticleRanges(uint32 GroupId) const { return Groups.ActiveCollisionParticleRanges[GroupId]; }
 	CHAOS_API TArray<FSolverCollisionParticlesRange> GetActiveCollisionParticles(uint32 GroupId) const;
@@ -162,42 +219,52 @@ public:
 		return AllocateRules(SoftBodyId, NumRules, SoftBodies.PostSubstepConstraintRules);
 	}
 
+	// Presubstep init methods (always run at beginning of substep)
 	TArrayView<ParallelInitFunc> GetPreSubstepParallelInitRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.PreSubstepParallelInits);
 	}
+	// PBD Rules that apply external forces (only run if doing PBD)
 	TArrayView<PBDConstraintRuleFunc> GetPBDExternalForceRulesRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.PBDExternalForceRules);
 	}
+	// Post initial guess init methods (always run after kinematic and initial guess update, before any solving.) 
 	TArrayView<ParallelInitFunc> GetPostInitialGuessParallelInitRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.PostInitialGuessParallelInits);
 	}
+	// Rules that run once per substep after all initial guess and initialization is done.
 	TArrayView<ConstraintRuleFunc> GetPreSubstepConstraintRulesRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.PreSubstepConstraintRules);
 	}
+	// Normal per-iteration PBD rules (only run if doing PBD)
 	TArrayView<PBDConstraintRuleFunc> GetPerIterationPBDConstraintRulesRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.PerIterationPBDConstraintRules);
 	}
+	// Collision per-iteration PBD rules (only run if doing PBD)
 	TArrayView<PBDCollisionConstraintRuleFunc> GetPerIterationCollisionPBDConstraintRulesRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.PerIterationCollisionPBDConstraintRules);
 	}
+	// Normal per-iteration PBD rules that run after collisions (only run if doing PBD)
 	TArrayView<PBDConstraintRuleFunc> GetPerIterationPostCollisionsPBDConstraintRulesRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.PerIterationPostCollisionsPBDConstraintRules);
 	}
+	// Linear system rules (only run if doing ForceBased)
 	TArrayView<UpdateLinearSystemFunc> GetUpdateLinearSystemRulesRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.UpdateLinearSystemRules);
 	}
+	// Linear system collision rules (only run if doing ForceBased)
 	TArrayView<UpdateLinearSystemCollisionsFunc> GetUpdateLinearSystemCollisionsRulesRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.UpdateLinearSystemCollisionsRules);
 	}
+	// Post substep rules (always run at end of substep)
 	TArrayView<ConstraintRuleFunc> GetPostSubstepConstraintRulesRange(int32 SoftBodyId)
 	{
 		return GetRules(SoftBodyId, SoftBodies.PostSubstepConstraintRules);
@@ -358,6 +425,7 @@ private:
 			TArrayCollection::AddArray(&SoftBodies);
 			TArrayCollection::AddArray(&ActiveSoftBodies);
 			TArrayCollection::AddArray(&ActiveCollisionParticleRanges);
+			TArrayCollection::AddArray(&SolverContexts);
 		}
 		
 		void Reset()
@@ -376,6 +444,7 @@ private:
 		TArrayCollectionArray<TArray<int32>> SoftBodies;
 		TArrayCollectionArray<TSet<int32>> ActiveSoftBodies;
 		TArrayCollectionArray<TSet<int32>> ActiveCollisionParticleRanges;
+		TArrayCollectionArray<FEvolutionGroupContext> SolverContexts;
 	};
 
 	// Wrapper around FEvolutionLinearSystemSolverParameters that knows how to read a property collection
@@ -437,6 +506,7 @@ private:
 	FSolverReal SolverFrequency; 
 	FLinearSystemParameters LinearSystemParameters; // Per-solver parameters that need to be passed to the linear system solver
 
+
 	// Per-Particle data
 	FSolverParticles Particles;
 	TArrayCollectionArray<FSolverReal> ParticleDampings;
@@ -458,7 +528,6 @@ private:
 
 	// Per-Group data
 	FGroups Groups;
-	TSet<uint32> ActiveGroups; // Groups with at least one active softbody
 
 	KinematicUpdateFunc KinematicUpdate;
 	CollisionKinematicUpdateFunc CollisionKinematicUpdate;

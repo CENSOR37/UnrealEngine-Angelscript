@@ -16,7 +16,7 @@ using Microsoft.Extensions.Logging;
 
 namespace UnrealGameSync
 {
-	partial class OpenProjectWindow : Form
+	partial class OpenProjectWindow : ThemedForm
 	{
 		string? _serverAndPortOverride;
 		string? _userNameOverride;
@@ -108,7 +108,10 @@ namespace UnrealGameSync
 
 		private void UpdateEnabledControls()
 		{
-			Color workspaceTextColor = WorkspaceRadioBtn.Checked ? SystemColors.ControlText : SystemColors.GrayText;
+			Color activeTextColor = Theme.TextColor;
+			Color inactiveTextColor = Theme.DimmedText;
+			
+			Color workspaceTextColor = WorkspaceRadioBtn.Checked? activeTextColor : inactiveTextColor;
 			WorkspaceNameLabel.ForeColor = workspaceTextColor;
 			WorkspaceNameTextBox.ForeColor = workspaceTextColor;
 			WorkspaceNameNewBtn.ForeColor = workspaceTextColor;
@@ -117,7 +120,7 @@ namespace UnrealGameSync
 			WorkspacePathTextBox.ForeColor = workspaceTextColor;
 			WorkspacePathBrowseBtn.ForeColor = workspaceTextColor;
 
-			Color localFileTextColor = LocalFileRadioBtn.Checked ? SystemColors.ControlText : SystemColors.GrayText;
+			Color localFileTextColor = LocalFileRadioBtn.Checked? activeTextColor : inactiveTextColor;
 			LocalFileLabel.ForeColor = localFileTextColor;
 			LocalFileTextBox.ForeColor = localFileTextColor;
 			LocalFileBrowseBtn.ForeColor = localFileTextColor;
@@ -155,6 +158,14 @@ namespace UnrealGameSync
 			}
 		}
 
+		protected override void OnHandleCreated(EventArgs e)
+		{
+			base.OnHandleCreated(e);
+			
+			// Override the automatic theming colors for the enabled state
+			UpdateEnabledControls();
+		}
+
 		private void UpdateServerLabel()
 		{
 			ServerLabel.Text = GetServerLabelText(_defaultSettings, _serverAndPortOverride, _userNameOverride);
@@ -183,7 +194,7 @@ namespace UnrealGameSync
 			WorkspaceRadioBtn.Checked = true;
 
 			string? workspaceName;
-			if (NewWorkspaceWindow.ShowModal(this, Perforce, null, WorkspaceNameTextBox.Text, _serviceProvider, out workspaceName))
+			if (NewWorkspaceWindow.ShowModal(this, Perforce, null, WorkspaceNameTextBox.Text, _settings, _serviceProvider, out workspaceName))
 			{
 				WorkspaceNameTextBox.Text = workspaceName;
 				UpdateOkButton();
@@ -209,7 +220,7 @@ namespace UnrealGameSync
 			if (TryGetWorkspaceName(out workspaceName))
 			{
 				string? workspacePath = WorkspacePathTextBox.Text.Trim();
-				if (SelectProjectFromWorkspaceWindow.ShowModal(this, Perforce, workspaceName, workspacePath, _serviceProvider, out workspacePath))
+				if (SelectProjectFromWorkspaceWindow.ShowModal(this, Perforce, workspaceName, workspacePath, _serviceProvider, _settings.Global.AllowUEFNProjects, out workspacePath))
 				{
 					WorkspacePathTextBox.Text = workspacePath;
 					UpdateOkButton();
@@ -334,7 +345,15 @@ namespace UnrealGameSync
 			LocalFileRadioBtn.Checked = true;
 
 			using OpenFileDialog dialog = new OpenFileDialog();
-			dialog.Filter = "Project files (*.uproject)|*.uproject|Project directory lists (*.uprojectdirs)|*.uprojectdirs|All supported files (*.uproject;*.uprojectdirs)|*.uproject;*.uprojectdirs|All files (*.*)|*.*";
+
+			string filter = "Project files (*.uproject)|*.uproject|Project directory lists (*.uprojectdirs)|*.uprojectdirs|All supported files (*.uproject;*.uprojectdirs)|*.uproject;*.uprojectdirs|All files (*.*)|*.*";
+
+			if (_settings.Global.AllowUEFNProjects)
+			{
+				filter = "Project files (*.uproject;*.uefnproject)|*.uproject;*.uefnproject|Project directory lists (*.uprojectdirs)|*.uprojectdirs|All supported files (*.uproject;*.uefnproject;*.uprojectdirs)|*.uproject;*.uefnproject;*.uprojectdirs|All files (*.*)|*.*";
+			}
+
+			dialog.Filter = filter;
 			dialog.FilterIndex = _settings.FilterIndex;
 
 			if (!String.IsNullOrEmpty(LocalFileTextBox.Text))

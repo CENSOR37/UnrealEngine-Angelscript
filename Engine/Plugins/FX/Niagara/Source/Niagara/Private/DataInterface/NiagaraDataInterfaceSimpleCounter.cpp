@@ -104,14 +104,18 @@ struct FNDISimpleCounterProxy : public FNiagaraDataInterfaceProxyRW
 			if (FNDISimpleCounterInstanceData_RenderThread* InstanceData = PerInstanceData_RenderThread.Find(SystemInstanceID))
 			{
 				//-TODO:RDG: This should be done using the graph builder
-				const FNiagaraGPUInstanceCountManager& CountManager = Context.GetComputeDispatchInterface().GetGPUInstanceCounterManager();
-				FNiagaraGpuReadbackManager* ReadbackManager = Context.GetComputeDispatchInterface().GetGpuReadbackManager();
+				const FNiagaraGpuComputeDispatch& ComputeDispatch = static_cast<const FNiagaraGpuComputeDispatch&>(Context.GetComputeDispatchInterface());
+				const FNiagaraGPUInstanceCountManager& CountManager = ComputeDispatch.GetGPUInstanceCounterManager();
+				FNiagaraGpuReadbackManager* ReadbackManager = ComputeDispatch.GetGpuReadbackManager();
+
+				const ERHIAccess CountRHIAccess = ComputeDispatch.IsExecutingLastDispatchGroup() ? FNiagaraGPUInstanceCountManager::kCountBufferDefaultState : ERHIAccess::UAVCompute;
 
 				AddPass(
 					Context.GetGraphBuilder(),
 					RDG_EVENT_NAME("NiagaraSimpleCounter::PostStage"),
-					[InstanceData, SystemInstanceID, ReadbackManager, CountBuffer=CountManager.GetInstanceCountBuffer().Buffer, Proxy=this](FRHICommandListImmediate& RHICmdList)
+					[InstanceData, SystemInstanceID, ReadbackManager, CountBuffer=CountManager.GetInstanceCountBuffer().Buffer, CountRHIAccess, Proxy=this](FRHICommandListImmediate& RHICmdList)
 					{
+						RHICmdList.Transition(FRHITransitionInfo(CountBuffer, CountRHIAccess, ERHIAccess::CopySrc));
 						ReadbackManager->EnqueueReadback(
 							RHICmdList,
 							CountBuffer,
@@ -137,6 +141,7 @@ struct FNDISimpleCounterProxy : public FNiagaraDataInterfaceProxyRW
 								);
 							}
 						);
+						RHICmdList.Transition(FRHITransitionInfo(CountBuffer, ERHIAccess::CopySrc, CountRHIAccess));
 					}
 				);
 			}
@@ -531,21 +536,19 @@ bool UNiagaraDataInterfaceSimpleCounter::SimCacheWriteFrame(UObject* StorageObje
 	return true;
 }
 
-bool UNiagaraDataInterfaceSimpleCounter::SimCacheReadFrame(UObject* StorageObject, int FrameA, int FrameB, float Interp, FNiagaraSystemInstance* SystemInstance, void* OptionalPerInstanceData)
+bool UNiagaraDataInterfaceSimpleCounter::SimCacheReadFrame(const FNiagaraSimCacheDataInterfaceReadContext& ReadContext)
 {
-	check(OptionalPerInstanceData && StorageObject);
-
-	const int32 ValueOffset = FrameA * 2;
+	const int32 ValueOffset = ReadContext.GetFrameIndexA() * 2;
 	const int32 ExpectedValues = ValueOffset + 2;
 
-	UNDISimpleCounterSimCacheData* CacheData = CastChecked<UNDISimpleCounterSimCacheData>(StorageObject);
+	UNDISimpleCounterSimCacheData* CacheData = ReadContext.GetStorageObject<UNDISimpleCounterSimCacheData>();
 	if (CacheData->Values.Num() < ExpectedValues)
 	{
 		return false;
 	}
 
 	// Set CPU Data
-	FNDISimpleCounterInstanceData_GameThread* InstanceData_GT = static_cast<FNDISimpleCounterInstanceData_GameThread*>(OptionalPerInstanceData);
+	FNDISimpleCounterInstanceData_GameThread* InstanceData_GT = ReadContext.GetPerInstanceData<FNDISimpleCounterInstanceData_GameThread>();
 	InstanceData_GT->Counter = CacheData->Values[ValueOffset + 0];
 
 	// Set GPU Data
@@ -553,7 +556,7 @@ bool UNiagaraDataInterfaceSimpleCounter::SimCacheReadFrame(UObject* StorageObjec
 	{
 		ENQUEUE_RENDER_COMMAND(FNDISimpleCounter_PushToRender)
 		(
-			[Proxy_RT=GetProxyAs<FNDISimpleCounterProxy>(), InstanceID=SystemInstance->GetId(), NewValue=CacheData->Values[ValueOffset + 1]](FRHICommandListImmediate& RHICmdList)
+			[Proxy_RT=GetProxyAs<FNDISimpleCounterProxy>(), InstanceID=ReadContext.GetSystemInstance()->GetId(), NewValue = CacheData->Values[ValueOffset + 1]](FRHICommandListImmediate& RHICmdList)
 			{
 				if ( FNDISimpleCounterInstanceData_RenderThread* InstanceData_RT=Proxy_RT->PerInstanceData_RenderThread.Find(InstanceID) )
 				{

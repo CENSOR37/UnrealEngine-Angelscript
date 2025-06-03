@@ -5,9 +5,6 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Templates/SubclassOf.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "AI/Navigation/NavigationTypes.h"
-#endif //UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
 #include "EnvironmentQuery/EnvQueryTypes.h"
 #include "DataProviders/AIDataProvider.h"
 #include "EnvironmentQuery/Generators/EnvQueryGenerator_ProjectedPoints.h"
@@ -49,12 +46,13 @@ class UEnvQueryGenerator_OnCircle : public UEnvQueryGenerator_ProjectedPoints
 	UPROPERTY(EditDefaultsOnly, Category=Generator, meta=(EditCondition="bDefineArc"))
 	FEnvDirection ArcDirection;
 
+	/** Offsets the ArcDirection and starts generating points this many degrees clock-wise around the vertical axis */
+	UPROPERTY(EditDefaultsOnly, Category=Generator)
+	FAIDataProviderFloatValue ArcDirectionOffsetDegrees;
+
 	/** If you generate items on a piece of circle you define angle of Arc cut here */
 	UPROPERTY(EditDefaultsOnly, Category=Generator)
 	FAIDataProviderFloatValue ArcAngle;
-	
-	UPROPERTY()
-	mutable float AngleRadians;
 
 	/** context */
 	UPROPERTY(EditAnywhere, Category=Generator)

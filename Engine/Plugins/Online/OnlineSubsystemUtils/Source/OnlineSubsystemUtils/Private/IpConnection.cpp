@@ -11,6 +11,7 @@ Notes:
 #include "Async/TaskGraphInterfaces.h"
 #include "IpNetDriver.h"
 #include "Engine/Engine.h"
+#include "AutoRTFM.h"
 
 #include "Sockets.h"
 #include "Net/NetworkProfiler.h"
@@ -94,15 +95,10 @@ namespace UE::Net::Private
 
 UIpConnection::UIpConnection(const FObjectInitializer& ObjectInitializer) :
 	Super(ObjectInitializer),
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	Socket(nullptr),
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	SocketErrorDisconnectDelay(5.f),
 	SocketError_SendDelayStartTime(0.f),
 	SocketError_RecvDelayStartTime(0.f),
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	Resolver(MakePimpl<UE::Net::Private::FNetConnectionAddressResolution>(Socket))
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	Resolver(MakePimpl<UE::Net::Private::FNetConnectionAddressResolution>())
 {
 	// Auto add address resolution disable flags if the cvar is set.
 	if (!!CVarNetIpConnectionDisableResolution.GetValueOnAnyThread())
@@ -121,9 +117,7 @@ void UIpConnection::InitBase(UNetDriver* InDriver, class FSocket* InSocket, cons
 
 	if (!Resolver->IsAddressResolutionEnabled())
 	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		Socket = InSocket;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		SocketPrivate = InSocket->AsShared();
 	}
 
 	if (CVarNetEnableCongestionControl.GetValueOnAnyThread() > 0)
@@ -243,10 +237,6 @@ void UIpConnection::Tick(float DeltaSeconds)
 		SetConnectionState(USOCK_Closed);
 		Close(ENetCloseResult::AddressResolutionFailed);
 	}
-	else if (CheckResult == ECheckAddressResolutionResult::FindSocketError)
-	{
-		CleanupDeprecatedSocket();
-	}
 
 	// Deferred cleanup of old sockets also waits until packets are received on the new socket (which happens after restart handshake process),
 	// in order to avoid getting kicked by the server, due to closing the old socket too early and triggering ICMP unreachable errors
@@ -313,7 +303,6 @@ void UIpConnection::CleanUp()
 	WaitForSendTasks();
 
 	// Sockets must be cleaned up after send tasks complete, as they can still be in use
-	CleanupDeprecatedSocket();
 	Resolver->CleanupResolutionSockets();
 
 	DeferredCleanupReadyCount = 0;
@@ -329,7 +318,6 @@ void UIpConnection::SetSocket_Local(const TSharedPtr<FSocket>& InSocket)
 	if (ResolutionSocket.IsValid() && InSocket != ResolutionSocket)
 	{
 		SafeDeferredSocketCleanup(ResolutionSocket);
-		CleanupDeprecatedSocket();
 		Resolver->CleanupResolutionSockets();
 	}
 
@@ -338,21 +326,7 @@ void UIpConnection::SetSocket_Local(const TSharedPtr<FSocket>& InSocket)
 		SafeDeferredSocketCleanup(SocketPrivate);
 	}
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	Socket = InSocket.Get();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 	SocketPrivate = InSocket;
-}
-
-void UIpConnection::CleanupDeprecatedSocket()
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (Socket != nullptr && Resolver->IsAddressResolutionEnabled())
-	{
-		Socket = nullptr;
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 // This needs to be removed when the main multithreading changes are added (or implemented in line with them)
@@ -417,13 +391,56 @@ void UIpConnection::LowLevelSend(void* Data, int32 CountBits, FOutPacketTraits& 
 {
 	using namespace UE::Net::Private;
 
-	const uint8* DataToSend = reinterpret_cast<uint8*>(Data);
+	uint8* DataToSend = static_cast<uint8*>(Data);
 
 	// If the remote addr hasn't been set, we need to wait for it.
 	if (!RemoteAddr.IsValid() || !RemoteAddr->IsValid())
 	{
 		return;
 	}
+
+#if !UE_BUILD_SHIPPING
+	if (GNetBlockSend)
+	{
+		return;
+	}
+#endif
+
+	if (Resolver->ShouldBlockSend())
+	{
+		UE_LOG(LogNet, Verbose, TEXT("Skipping send task as we are waiting on the next resolution step"));
+		return;
+	}
+
+	if (AutoRTFM::IsTransactional() && Driver->ShouldDeferTransactionalSend())
+	{
+		// Inside an AutoRTFM transaction, we must postpone network sends until commit time, to account for the
+		// possibility of aborting the transaction. (An abort will prevent any network traffic from occurring.)
+		// We aren't allowed to send packets out of order, so we explicitly jump into the closed here; this ensures
+		// that OnCommit takes effect for _all_ transactional packets, not just packets sent in the closed.
+		const AutoRTFM::EContextStatus Status = AutoRTFM::Close([&]
+		{
+			int32 CountBytes = FMath::DivideAndRoundUp(CountBits, 8);
+
+			AutoRTFM::OnCommit([this, 
+								DataCopy = TArray<uint8>(DataToSend, CountBytes),
+								CountBits,
+								TraitsCopy = Traits]() mutable
+			{
+				SendToRemote(DataCopy.GetData(), CountBits, TraitsCopy);
+			});
+		});
+
+		check(Status == AutoRTFM::EContextStatus::OnTrack);
+	}
+	else
+	{
+		SendToRemote(DataToSend, CountBits, Traits);
+	}
+}
+
+void UIpConnection::SendToRemote(uint8* DataToSend, int32 CountBits, FOutPacketTraits& Traits) {
+	using namespace UE::Net::Private;
 
 #if !UE_BUILD_SHIPPING
 	TSharedPtr<FInternetAddr> OrigAddr;
@@ -447,23 +464,12 @@ void UIpConnection::LowLevelSend(void* Data, int32 CountBits, FOutPacketTraits& 
 			RemoteAddr = OrigAddr;
 		}
 	};
-
-	if (GNetBlockSend)
-	{
-		return;
-	}
 #endif
 
-	if (Resolver->ShouldBlockSend())
-	{
-		UE_LOG(LogNet, Verbose, TEXT("Skipping send task as we are waiting on the next resolution step"));
-		return;
-	}
-
-	// Process any packet modifiers
+	// Process any packet modifiers, such as compression and encryption.
 	if (Handler.IsValid() && !Handler->GetRawSend())
 	{
-		const ProcessedPacket ProcessedData = Handler->Outgoing(reinterpret_cast<uint8*>(Data), CountBits, Traits);
+		const ProcessedPacket ProcessedData = Handler->Outgoing(DataToSend, CountBits, Traits);
 
 		if (!ProcessedData.bError)
 		{
@@ -480,7 +486,7 @@ void UIpConnection::LowLevelSend(void* Data, int32 CountBits, FOutPacketTraits& 
 	int32 CountBytes = FMath::DivideAndRoundUp(CountBits, 8);
 
 #if !UE_BUILD_SHIPPING
-	LowLevelSendDel.ExecuteIfBound((void*)DataToSend, CountBytes, bBlockSend);
+	LowLevelSendDel.ExecuteIfBound(DataToSend, CountBytes, bBlockSend);
 #endif
 
 	if (!bBlockSend)
@@ -489,12 +495,12 @@ void UIpConnection::LowLevelSend(void* Data, int32 CountBits, FOutPacketTraits& 
 		FSocketSendResult SendResult;
 		CLOCK_CYCLES(Driver->SendCycles);
 
-		if ( CountBytes > MaxPacket )
+		if (CountBytes > MaxPacket)
 		{
-			UE_LOG( LogNet, Warning, TEXT( "UIpConnection::LowLevelSend: CountBytes > MaxPacketSize! Count: %i, MaxPacket: %i %s" ), CountBytes, MaxPacket, *Describe() );
+			UE_LOG(LogNet, Warning, TEXT("UIpConnection::LowLevelSend: CountBytes > MaxPacketSize! Count: %i, MaxPacket: %i %s"), CountBytes, MaxPacket, *Describe());
 		}
 
-		FPacketAudit::NotifyLowLevelSend((uint8*)DataToSend, CountBytes, CountBits);
+		FPacketAudit::NotifyLowLevelSend(DataToSend, CountBytes, CountBits);
 
 		if (CountBytes > 0)
 		{

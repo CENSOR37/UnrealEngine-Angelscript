@@ -6,12 +6,14 @@
 #include "Framework/Commands/UICommandList.h"
 #include "Framework/Docking/TabManager.h"
 #include "Framework/Docking/WorkspaceItem.h"
+#include "Modules/ModuleManager.h"
 #include "SlateOptMacros.h"
 #include "Widgets/Docking/SDockTab.h"
 
 // TraceInsights
 #include "Insights/InsightsStyle.h"
 #include "Insights/MemoryProfiler/MemoryProfilerManager.h"
+#include "Insights/MemoryProfiler/ViewModels/MemAllocTable.h"
 #include "Insights/MemoryProfiler/ViewModels/MemorySharedState.h"
 #include "Insights/MemoryProfiler/Widgets/SMemAllocTableTreeView.h"
 #include "Insights/MemoryProfiler/Widgets/SMemInvestigationView.h"
@@ -24,16 +26,14 @@
 
 #define LOCTEXT_NAMESPACE "UE::Insights::MemoryProfiler"
 
-namespace UE::Insights::MemoryProfiler
-{
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
 const FName FMemoryProfilerTabs::TimingViewID(TEXT("TimingView"));
 const FName FMemoryProfilerTabs::MemInvestigationViewID(TEXT("MemInvestigation"));
 const FName FMemoryProfilerTabs::MemTagTreeViewID(TEXT("LowLevelMemTags"));
 const FName FMemoryProfilerTabs::MemAllocTableTreeViewID(TEXT("MemAllocTableTreeView"));
 const FName FMemoryProfilerTabs::ModulesViewID(TEXT("Modules"));
+
+namespace UE::Insights::MemoryProfiler
+{
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -42,6 +42,8 @@ SMemoryProfilerWindow::SMemoryProfilerWindow()
 	, SharedState(MakeShared<FMemorySharedState>())
 {
 	CreateTimingViewMarkers();
+
+	IModularFeatures::Get().RegisterModularFeature(Timing::TimingViewExtenderFeatureName, &SharedState.Get());
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -49,6 +51,8 @@ SMemoryProfilerWindow::SMemoryProfilerWindow()
 SMemoryProfilerWindow::~SMemoryProfilerWindow()
 {
 	CloseAllOpenTabs();
+
+	IModularFeatures::Get().UnregisterModularFeature(Timing::TimingViewExtenderFeatureName, &SharedState.Get());
 
 	check(ModulesView == nullptr);
 	check(MemTagTreeView == nullptr);
@@ -67,6 +71,8 @@ const TCHAR* SMemoryProfilerWindow::GetAnalyticsEventName() const
 
 void SMemoryProfilerWindow::Reset()
 {
+	SharedState->ResetMemoryTags();
+
 	if (TimingView)
 	{
 		TimingView->Reset();
@@ -105,7 +111,6 @@ TSharedRef<SDockTab> SMemoryProfilerWindow::SpawnTab_TimingView(const FSpawnTabA
 
 	SharedState->SetTimingView(TimingView);
 	SharedState->BindCommands();
-	IModularFeatures::Get().RegisterModularFeature(Timing::TimingViewExtenderFeatureName, &SharedState.Get());
 
 	TimingView->Reset(true);
 	TimingView->OnSelectionChanged().AddSP(this, &SMemoryProfilerWindow::OnTimeSelectionChanged);
@@ -133,7 +138,6 @@ void SMemoryProfilerWindow::OnTimingViewTabClosed(TSharedRef<SDockTab> TabBeingC
 		TimingView = nullptr;
 	}
 
-	IModularFeatures::Get().UnregisterModularFeature(Timing::TimingViewExtenderFeatureName, &SharedState.Get());
 	SharedState->SetTimingView(nullptr);
 
 	RemoveOpenTab(TabBeingClosed);
@@ -242,7 +246,7 @@ void SMemoryProfilerWindow::OnMemAllocTableTreeViewTabClosed(TSharedRef<SDockTab
 	ClosingTabId.SetNumber(MemAllocTableTreeView->GetTabIndex());
 
 	TSharedPtr<FQueryTargetWindowSpec> TargetToDelete;
-	const TArray<TSharedPtr<FQueryTargetWindowSpec>>& Targets = this->GetSharedState().GetQueryTargets();
+	const TArray<TSharedPtr<FQueryTargetWindowSpec>>& Targets = SharedState->GetQueryTargets();
 	for (int32 Index = 0; Index < Targets.Num(); ++Index)
 	{
 		if (Targets[Index]->GetName() == ClosingTabId)
@@ -254,13 +258,13 @@ void SMemoryProfilerWindow::OnMemAllocTableTreeViewTabClosed(TSharedRef<SDockTab
 
 	if (TargetToDelete.IsValid())
 	{
-		this->GetSharedState().RemoveQueryTarget(TargetToDelete);
+		SharedState->RemoveQueryTarget(TargetToDelete);
 	}
 
 	if (Targets.Num() > 0)
 	{
 		TSharedPtr<FQueryTargetWindowSpec> NewSelection = Targets[0];
-		this->GetSharedState().SetCurrentQueryTarget(NewSelection);
+		SharedState->SetCurrentQueryTarget(NewSelection);
 		if (MemInvestigationView.IsValid())
 		{
 			MemInvestigationView->QueryTarget_OnSelectionChanged(NewSelection, ESelectInfo::Type::Direct);
@@ -279,11 +283,11 @@ void SMemoryProfilerWindow::OnMemAllocTableTreeViewTabClosed(TSharedRef<SDockTab
 
 void SMemoryProfilerWindow::CloseMemAllocTableTreeTabs()
 {
-	const TArray<TSharedPtr<FQueryTargetWindowSpec>>& Targets = this->GetSharedState().GetQueryTargets();
+	const TArray<TSharedPtr<FQueryTargetWindowSpec>>& Targets = SharedState->GetQueryTargets();
 	while (Targets.Num() > 0)
 	{
 		FName Name = Targets[0]->GetName();
-		this->GetSharedState().RemoveQueryTarget(Targets[0]);
+		SharedState->RemoveQueryTarget(Targets[0]);
 
 		if (Name != FQueryTargetWindowSpec::NewWindow)
 		{
@@ -404,25 +408,44 @@ void SMemoryProfilerWindow::RegisterTabSpawners()
 	check(GetWorkspaceMenuGroup().IsValid());
 	const TSharedRef<FWorkspaceItem> Group = GetWorkspaceMenuGroup().ToSharedRef();
 
-	TabManagerPtr->RegisterTabSpawner(FMemoryProfilerTabs::TimingViewID, FOnSpawnTab::CreateRaw(this, &SMemoryProfilerWindow::SpawnTab_TimingView))
-		.SetDisplayName(LOCTEXT("TimingViewTabTitle", "Timing View"))
-		.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.TimingView"))
-		.SetGroup(Group);
+	IUnrealInsightsModule& InsightsModule = FModuleManager::LoadModuleChecked<IUnrealInsightsModule>("TraceInsights");
+	const FInsightsMajorTabConfig& Config = InsightsModule.FindMajorTabConfig(FInsightsManagerTabs::MemoryProfilerTabId);
 
-	TabManagerPtr->RegisterTabSpawner(FMemoryProfilerTabs::MemInvestigationViewID, FOnSpawnTab::CreateRaw(this, &SMemoryProfilerWindow::SpawnTab_MemInvestigationView))
-		.SetDisplayName(LOCTEXT("MemInvestigationViewTabTitle", "Investigation"))
-		.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.MemInvestigationView"))
-		.SetGroup(Group);
+	if (Config.ShouldRegisterMinorTab(FMemoryProfilerTabs::TimingViewID))
+	{
+		TabManagerPtr->RegisterTabSpawner(FMemoryProfilerTabs::TimingViewID, FOnSpawnTab::CreateRaw(this, &SMemoryProfilerWindow::SpawnTab_TimingView))
+			.SetDisplayName(LOCTEXT("TimingViewTabTitle", "Timing View"))
+			.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.TimingView"))
+			.SetTooltipText(LOCTEXT("TimingViewTabToolTip", "Opens the Timing View."))
+			.SetGroup(Group);
+	}
 
-	TabManagerPtr->RegisterTabSpawner(FMemoryProfilerTabs::MemTagTreeViewID, FOnSpawnTab::CreateRaw(this, &SMemoryProfilerWindow::SpawnTab_MemTagTreeView))
-		.SetDisplayName(LOCTEXT("MemTagTreeViewTabTitle", "LLM Tags"))
-		.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.MemTagTreeView"))
-		.SetGroup(Group);
+	if (Config.ShouldRegisterMinorTab(FMemoryProfilerTabs::MemInvestigationViewID))
+	{
+		TabManagerPtr->RegisterTabSpawner(FMemoryProfilerTabs::MemInvestigationViewID, FOnSpawnTab::CreateRaw(this, &SMemoryProfilerWindow::SpawnTab_MemInvestigationView))
+			.SetDisplayName(LOCTEXT("MemInvestigationViewTabTitle", "Investigation"))
+			.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.MemInvestigationView"))
+			.SetTooltipText(LOCTEXT("MemInvestigationViewTabToolTip", "Opens the Memory Investigation panel.\n\nIt analyses the detailed trace data about memory allocations.\nSee documentation about \"-trace=memalloc\" or \"-trace=memory\"."))
+			.SetGroup(Group);
+	}
 
-	TabManagerPtr->RegisterTabSpawner(FMemoryProfilerTabs::ModulesViewID, FOnSpawnTab::CreateRaw(this, &SMemoryProfilerWindow::SpawnTab_ModulesView))
-		.SetDisplayName(LOCTEXT("ModulesViewTabTitle", "Modules"))
-		.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.ModulesView"))
-		.SetGroup(Group);
+	if (Config.ShouldRegisterMinorTab(FMemoryProfilerTabs::MemTagTreeViewID))
+	{
+		TabManagerPtr->RegisterTabSpawner(FMemoryProfilerTabs::MemTagTreeViewID, FOnSpawnTab::CreateRaw(this, &SMemoryProfilerWindow::SpawnTab_MemTagTreeView))
+			.SetDisplayName(LOCTEXT("MemTagTreeViewTabTitle", "Memory Tags"))
+			.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.MemTagTreeView"))
+			.SetTooltipText(LOCTEXT("MemTagTreeViewTabToolTip", "Opens the Memory Tags (LLM) panel.\n\nIt analyses the per-frame trace data emitted by the Low-Level Memory Tracker system (LLM).\nSee documentation about LLM_ALLOW_ASSETS_TAGS macro and\nabout \"-llm -llmtagsets=assets,assetclasses\" command line parameters."))
+			.SetGroup(Group);
+	}
+
+	if (Config.ShouldRegisterMinorTab(FMemoryProfilerTabs::ModulesViewID))
+	{
+		TabManagerPtr->RegisterTabSpawner(FMemoryProfilerTabs::ModulesViewID, FOnSpawnTab::CreateRaw(this, &SMemoryProfilerWindow::SpawnTab_ModulesView))
+			.SetDisplayName(LOCTEXT("ModulesViewTabTitle", "Modules"))
+			.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.ModulesView"))
+			.SetTooltipText(LOCTEXT("ModulesViewTabToolTip", "Opens the Modules panel."))
+			.SetGroup(Group);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -430,7 +453,7 @@ void SMemoryProfilerWindow::RegisterTabSpawners()
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 TSharedRef<FTabManager::FLayout> SMemoryProfilerWindow::CreateDefaultTabLayout() const
 {
-	return FTabManager::NewLayout("InsightsMemoryProfilerLayout_v1.2")
+	return FTabManager::NewLayout("InsightsMemoryProfilerLayout_v1.3")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
@@ -438,14 +461,14 @@ TSharedRef<FTabManager::FLayout> SMemoryProfilerWindow::CreateDefaultTabLayout()
 			->Split
 			(
 				FTabManager::NewStack()
-				->SetSizeCoefficient(0.77f)
+				->SetSizeCoefficient(0.65f)
 				->SetHideTabWell(true)
 				->AddTab(FMemoryProfilerTabs::TimingViewID, ETabState::OpenedTab)
 			)
 			->Split
 			(
 				FTabManager::NewStack()
-				->SetSizeCoefficient(0.23f)
+				->SetSizeCoefficient(0.35f)
 				->AddTab(FMemoryProfilerTabs::MemInvestigationViewID, ETabState::OpenedTab)
 				->AddTab(FMemoryProfilerTabs::MemTagTreeViewID, ETabState::OpenedTab)
 				->AddTab(FMemoryProfilerTabs::ModulesViewID, ETabState::OpenedTab)
@@ -459,7 +482,10 @@ END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 TSharedRef<SWidget> SMemoryProfilerWindow::CreateToolbar(TSharedPtr<FExtender> Extender)
 {
-	return SNew(SMemoryProfilerToolbar).ToolbarExtender(Extender);
+	IUnrealInsightsModule& InsightsModule = FModuleManager::LoadModuleChecked<IUnrealInsightsModule>("TraceInsights");
+	const FInsightsMajorTabConfig& Config = InsightsModule.FindMajorTabConfig(FInsightsManagerTabs::MemoryProfilerTabId);
+
+	return SNew(SMemoryProfilerToolbar, Config).ToolbarExtender(Extender);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

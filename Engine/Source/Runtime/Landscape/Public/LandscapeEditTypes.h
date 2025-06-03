@@ -7,11 +7,11 @@
 
 #include "LandscapeEditTypes.generated.h"
 
-// APIs marked with LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL are experimental and therefore purposefully marked as UE_INTERNAL : 
+// APIs marked with LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL are experimental and therefore purposefully marked as UE_EXPERIMENTAL : 
 //  These APIs are part of a large refactor of the landscape edit layers system (batched merge) that will eventually replace the previous global 
 //  and local merge code paths but is still optional and therefore considered experimental for the time being. Since the API will likely evolve 
 //  until then, use at your own risk.
-#define LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL UE_INTERNAL
+#define LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL UE_EXPERIMENTAL(5.5, "Landscape edit layers batched merge is still being actively developed, this API may change.")
 
 UENUM()
 enum class ELandscapeToolTargetType : uint8
@@ -63,5 +63,14 @@ inline uint32 GetOutdatedDataFlagIndex(EOutdatedDataFlags InFlag)
 	check((InFlagAsUInt32 > static_cast<uint32>(EOutdatedDataFlags::None)) && (InFlagAsUInt32 < static_cast<uint32>(EOutdatedDataFlags::LastPlusOne)) && (FMath::CountBits(InFlagAsUInt32) == 1u));
 	return FMath::CountTrailingZeros(InFlagAsUInt32);
 }
+
+enum class EBuildFlags : uint8
+{
+	None = 0, 
+
+	WriteFinalLog = (1 << 0), // Log a message at the end of the build operation
+	ForceRebuild = (1 << 1), // Forces a rebuild even if not needed
+};
+ENUM_CLASS_FLAGS(EBuildFlags)
 
 } // namespace UE::Landscape

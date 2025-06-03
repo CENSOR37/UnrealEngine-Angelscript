@@ -29,7 +29,8 @@ namespace CreateReleaseNotes
 		{
 			"...",
 			"-/Engine/Source/Programs/Horde/HordeDashboard/...",
-			"-/Engine/Source/Programs/Horde/HordeServer/...",
+			"-/Engine/Source/Programs/Horde/HordeServer*/...",
+			"-/Engine/Source/Programs/Horde/Plugins/*/HordeServer*/...",
 		};
 
 		static readonly string[] s_dashboardFilter =
@@ -88,12 +89,12 @@ namespace CreateReleaseNotes
 				logger.LogInformation("Querying Horde for currently deployed version...");
 
 				GetServerInfoResponse info = await hordeHttpClient.GetServerInfoAsync();
-				if (serverChange == 0 && !TryParseMinChange(info.ServerVersion, out serverChange))
+				if (serverChange == 0 && !TryParseChange(info.ServerVersion, out serverChange))
 				{
 					logger.LogError("Unexpected server version format: {Version}", info.ServerVersion);
 					return 1;
 				}
-				if (agentChange == 0 && !TryParseMinChange(info.AgentVersion, out agentChange))
+				if (agentChange == 0 && !TryParseChange(info.AgentVersion, out agentChange))
 				{
 					logger.LogError("Unexpected agent version format: {Version}", info.AgentVersion);
 					return 1;
@@ -122,6 +123,12 @@ namespace CreateReleaseNotes
 			List<ChangesRecord> changes = await perforce.GetChangesAsync(ChangesOptions.None, null, change + 1, -1, ChangeStatus.Submitted, null, paths);
 			changes.RemoveAll(x => x.User.Equals("buildmachine", StringComparison.OrdinalIgnoreCase));
 			changes = changes.DistinctBy(x => x.Number).ToList();
+
+			if (changes.Count == 0)
+			{
+				logger.LogError("No changes found. Verify server and client CL numbers.");
+				return 1;
+			}
 
 			List<DescribeRecord> describeRecords = await perforce.DescribeAsync(changes.Select(x => x.Number).ToArray());
 
@@ -233,7 +240,7 @@ namespace CreateReleaseNotes
 			return 0;
 		}
 
-		static bool TryParseMinChange(string? name, out int version)
+		static bool TryParseChange(string? name, out int version)
 		{
 			if (name == null)
 			{
@@ -249,7 +256,7 @@ namespace CreateReleaseNotes
 			}
 			else
 			{
-				version = Int32.Parse(match.Groups[1].Value) + 1;
+				version = Int32.Parse(match.Groups[1].Value);
 				return true;
 			}
 		}

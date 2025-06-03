@@ -19,6 +19,7 @@
 #include "Interfaces/Interface_AsyncCompilation.h"
 #include "MeshUVChannelInfo.h"
 #include "Engine/StreamableRenderAsset.h"
+#include "Tasks/Task.h"
 #include "Templates/UniquePtr.h"
 #include "StaticMeshSourceData.h"
 #include "UObject/PerPlatformProperties.h"
@@ -116,6 +117,7 @@ inline const TCHAR* ToString(EStaticMeshAsyncProperties Value)
 			return TEXT("HiResSourceModel");
 		case EStaticMeshAsyncProperties::UseLegacyTangentScaling:
 			return TEXT("UseLegacyTangentScaling");
+		case EStaticMeshAsyncProperties::All:
 		default: 
 			check(false); 
 			return TEXT("Unknown");
@@ -185,6 +187,8 @@ public:
 		, BuildContext(nullptr)
 	{
 	}
+
+	void MarkAsCanceled();
 
 	FORCEINLINE TStatId GetStatId() const
 	{
@@ -490,6 +494,7 @@ struct FStaticMaterial
 #if WITH_EDITORONLY_DATA
 		, FName InImportedMaterialSlotName = NAME_None
 #endif
+		, class UMaterialInterface* InOverlayMaterialInterface = nullptr
 		);
 
 	friend FArchive& operator<<(FArchive& Ar, FStaticMaterial& Elem);
@@ -512,8 +517,23 @@ struct FStaticMaterial
 	/** Data used for texture streaming relative to each UV channels. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = StaticMesh)
 	FMeshUVChannelInfo			UVChannelData;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = StaticMesh)
+	TObjectPtr<class UMaterialInterface> OverlayMaterialInterface;
 };
 
+USTRUCT()
+struct FStaticMaterialMinimalInfo
+{
+	GENERATED_USTRUCT_BODY()
+
+	FStaticMaterialMinimalInfo(FName InMaterialSlotName = NAME_None, FString InMaterialObjectPath = FString())
+		: MaterialSlotName(InMaterialSlotName), MaterialObjectPath(InMaterialObjectPath)
+		{}
+
+	FName MaterialSlotName;
+	FString MaterialObjectPath;
+};
 
 enum EImportStaticMeshVersion
 {
@@ -605,8 +625,10 @@ private:
 public:
 #if WITH_EDITOR
 	bool IsCompiling() const override { return AsyncTask != nullptr || LockedProperties.load(std::memory_order_relaxed) != 0; }
+	ENGINE_API bool HasAnyDependenciesCompiling() const;
 #else
 	FORCEINLINE bool IsCompiling() const { return false; }
+	bool HasAnyDependenciesCompiling() const { return false; }
 #endif
 	
 	ENGINE_API FStaticMeshRenderData* GetRenderData();
@@ -891,6 +913,36 @@ public:
 	 * This forces the SM to be Nanite even if the flag in the editor is set to false.
 	 */
 	ENGINE_API bool IsNaniteForceEnabled() const;
+
+	/**
+	 * Returns true if this SM is comprised of instanced copies of other SMs for at least
+	 * part of its own internal structure.
+	 **/
+	ENGINE_API bool IsNaniteAssembly() const;
+
+	/**
+	 * Caches the static meshes referenced by the Nanite Assembly data for the mesh to be used for build. Must
+	 * be called on the game thread before any asynchronous building. You should only need to call this externally
+	 * if caching render data manually (as opposed to using CacheDerivedData on the game thread or async mesh build).
+	 */
+	ENGINE_API void CacheNaniteAssemblyReferences(bool bWaitForAsyncCompile = true);
+	
+	/**
+	 * Clears the cache of static meshes referenced by the Nanite Assembly data for this mesh. Must be called from the
+	 * game thread.
+	 */
+	ENGINE_API void ClearNaniteAssemblyReferenceCache();
+
+	/**
+	 * Returns whether or not Nanite Assembly reference meshes are adequately cached for build (always true for non-assemblies).
+	 */
+	ENGINE_API bool HasCachedNaniteAssemblyReferences() const;
+
+	/**
+	 * Retrieves the cached array of static meshes referenced by the Nanite Assembly data.
+	 * NOTE: This array is only meant to contain anything during static mesh build.
+	 */
+	ENGINE_API const TArray<TObjectPtr<UStaticMesh>>& GetCachedNaniteAssemblyReferences() const;
 #endif
 
 	// TODO: Temp/deprecated hack - Do not call
@@ -904,6 +956,16 @@ private:
 	UPROPERTY(BlueprintGetter = GetStaticMaterials, BlueprintSetter = SetStaticMaterials, Category = StaticMesh)
 	TArray<FStaticMaterial> StaticMaterials;
 
+	TArray<FStaticMaterialMinimalInfo> StaticMaterialsInfoCache;
+	mutable FCriticalSection MaterialsInfoCriticalSection;
+	ENGINE_API void UpdateStaticMaterialsInfoCache(const TArray<FStaticMaterial>& InMaterials);
+	ENGINE_API const FString ExportStaticMaterialsInfo() const;
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMesh>> AssemblyReferenceCache;
+#endif
+
 public:
 	static FName GetStaticMaterialsName()
 	{
@@ -911,6 +973,14 @@ public:
 		return GET_MEMBER_NAME_CHECKED(UStaticMesh, StaticMaterials);
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
+
+	const TArray<FStaticMaterialMinimalInfo> GetCopyOfStaticMaterialsInfo() const
+	{
+		FScopeLock Lock(&MaterialsInfoCriticalSection);
+		return StaticMaterialsInfoCache;
+	}
+
+	ENGINE_API static const TArray<FStaticMaterialMinimalInfo> ImportStaticMaterialsInfo(const FString& InData);
 
 	TArray<FStaticMaterial>& GetStaticMaterials()
 	{
@@ -935,6 +1005,7 @@ public:
 		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::StaticMaterials);
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		StaticMaterials = InStaticMaterials;
+		UpdateStaticMaterialsInfoCache(StaticMaterials);
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
@@ -1130,6 +1201,11 @@ public:
 		bUseLegacyTangentScaling = bInUseLegacyTangentScaling;
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
+
+	/** Settings related to building Ray Tracing Proxy data. */
+	UPROPERTY(EditAnywhere, Category = RayTracingProxySettings)
+	FMeshRayTracingProxySettings RayTracingProxySettings;
+
 #endif // WITH_EDITORONLY_DATA
 
 	/**
@@ -1491,6 +1567,15 @@ public:
 	 */
 	ENGINE_API bool SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2D>& TexCoords);
 
+	/**
+	 * Sets the texture coordinates at the specified UV channel index on the given LOD of a StaticMesh.
+	 * @param	LODIndex			Index of the StaticMesh LOD.
+	 * @param	UVChannelIndex		Index where to remove the UV channel.
+	 * @param	TexCoords			The texture coordinates to set on the UV channel.
+	 * @return true if the UV channel could be set.
+	 */
+	ENGINE_API bool SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2f>& TexCoords);
+
 #endif
 
 	/** Create an empty StaticMeshDescription object, to describe a static mesh at runtime */
@@ -1582,7 +1667,7 @@ public:
 	 * @param	LODIndex			Index of the StaticMesh LOD.
 	 * @return the number of UV channels.
 	 */
-	ENGINE_API int32 GetNumUVChannels(int32 LODIndex);
+	ENGINE_API int32 GetNumUVChannels(int32 LODIndex) const;
 
 	/** Pre-build navigation collision */
 private:
@@ -1676,6 +1761,7 @@ public:
 	ENGINE_API virtual void PostLoad() override;
 #if WITH_EDITORONLY_DATA
 	ENGINE_API static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
+	ENGINE_API static void AppendToClassSchema(FAppendToClassSchemaContext& Context);
 #endif
 	ENGINE_API virtual bool IsPostLoadThreadSafe() const override;
 	ENGINE_API virtual void BeginDestroy() override;
@@ -1716,6 +1802,7 @@ public:
 			, OutErrors(nullptr)
 			, bInRebuildUVChannelData(false)
 			, bInEnforceLightmapRestrictions(false)
+			, bIgnoreBoundsDiff(false)
 		{
 		}
 #endif
@@ -1731,6 +1818,9 @@ public:
 
 		// Whether to call EnforceLightmapRestrictions as part of the build process.
 		bool bInEnforceLightmapRestrictions = false;
+
+		// Whether to avoid outputting a warning if the render data and MeshDescription bounds differ too much.
+		bool bIgnoreBoundsDiff = false;
 	};
 
 	/**
@@ -1802,6 +1892,7 @@ public:
 	/**
 	 * Returns the number of vertices for the specified LOD.
 	 */
+	UFUNCTION(BlueprintPure, Category = StaticMesh)
 	ENGINE_API int32 GetNumVertices(int32 LODIndex) const;
 
 	/**
@@ -1840,6 +1931,11 @@ public:
 	 * Returns true if the mesh has valid Nanite render data.
 	 */
 	ENGINE_API bool HasValidNaniteData() const;
+
+	/**
+	 * Returns true if the mesh has Nanite fallback on a specific shader platform.
+	 */
+	ENGINE_API bool HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const;
 
 	/**
 	 * Returns the number of bounds of the mesh.
@@ -2092,7 +2188,7 @@ private:
 	/**
 	 * Complete the static mesh building process - Can't be done in parallel.
 	 */
-	void FinishBuildInternal(const TArray<IStaticMeshComponent*>& InAffectedComponents, bool bHasRenderDataChanged, bool bShouldComputeExtendedBounds = true);
+	void FinishBuildInternal(const TArray<IStaticMeshComponent*>& InAffectedComponents, bool bHasRenderDataChanged, bool bIgnoreBoundsDiff, bool bShouldComputeExtendedBounds = true);
 
 #if WITH_EDITORONLY_DATA
 	/**
@@ -2165,11 +2261,12 @@ public:
 	FStaticMeshCompilationContext(const FStaticMeshCompilationContext&) = delete;
 	FStaticMeshCompilationContext& operator=(const FStaticMeshCompilationContext&) = delete;
 	// Movable
-	FStaticMeshCompilationContext(FStaticMeshCompilationContext&&) = default;
-	FStaticMeshCompilationContext& operator=(FStaticMeshCompilationContext&&) = default;
+	FStaticMeshCompilationContext(FStaticMeshCompilationContext&&) = delete;
+	FStaticMeshCompilationContext& operator=(FStaticMeshCompilationContext&&) = delete;
 
 	bool bShouldComputeExtendedBounds = false;
 	bool bIsEditorLoadingPackage = false;
+	UE::Tasks::FCancellationToken CancellationToken;
 };
 
 class FStaticMeshPostLoadContext : public FStaticMeshCompilationContext

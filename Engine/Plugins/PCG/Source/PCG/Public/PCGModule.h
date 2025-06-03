@@ -4,8 +4,10 @@
 
 #include "PCGDataVisualizationRegistry.h"
 #include "Data/PCGGetDataFunctionRegistry.h"
+#include "Metadata/Accessors/PCGAttributeAccessorFactory.h"
 #include "Utils/PCGLogErrors.h"
 
+#include "Containers/Ticker.h"
 #include "Modules/ModuleInterface.h"
 
 // Logs
@@ -28,21 +30,34 @@ class FPCGModule final : public IModuleInterface
 {
 public:
 	//~ IModuleInterface implementation
-#if WITH_EDITOR
 	virtual void StartupModule() override;
 	virtual void ShutdownModule() override;
-#endif
 	virtual bool SupportsDynamicReloading() override { return true; }
 	//~ End IModuleInterface implementation
+
+	void PreExit();
 
 	PCG_API static FPCGModule& GetPCGModuleChecked();
 	static const FPCGGetDataFunctionRegistry& ConstGetDataFunctionRegistry() { return GetPCGModuleChecked().GetDataFunctionRegistry; }
 	static FPCGGetDataFunctionRegistry& MutableGetDataFunctionRegistry() { return GetPCGModuleChecked().GetDataFunctionRegistry; }
+
+	static const FPCGAttributeAccessorFactory& GetConstAttributeAccessorFactory() { return GetPCGModuleChecked().AttributeAccessorFactory; }
+	static FPCGAttributeAccessorFactory& GetMutableAttributeAccessorFactory() { return GetPCGModuleChecked().AttributeAccessorFactory; }
 	
 	PCG_API static bool IsPCGModuleLoaded();
 	
+	PCG_API void ExecuteNextTick(TFunction<void()> TickFunction);
+
 private:
+	bool Tick(float DeltaTime);
+	
 	FPCGGetDataFunctionRegistry GetDataFunctionRegistry;
+	FPCGAttributeAccessorFactory AttributeAccessorFactory;
+
+	FTSTicker::FDelegateHandle	TickDelegateHandle;
+
+	FCriticalSection ExecuteNextTickLock;
+	TArray<TFunction<void()>> ExecuteNextTicks;
 
 #if WITH_EDITOR
 private:

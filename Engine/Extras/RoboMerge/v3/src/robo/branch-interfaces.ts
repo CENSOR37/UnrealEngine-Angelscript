@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-import { BranchSpec, ConflictedResolveNFile, EdgeServer } from '../common/perforce';
+import { BranchSpec, ConflictedResolveNFile, EdgeServer, ExclusiveFileDetails } from '../common/perforce';
 // TODO: Remove Circular Dependency on bot-interfaces
 import { NodeBotInterface } from './bot-interfaces';
 import { FailureKind } from './status-types';
@@ -52,15 +52,11 @@ export interface StompVerification extends OperationResult {
 	nonBinaryFilesResolved?: boolean // Warning to the user that non-binary files are included in changelist, but passed the first resolve
 	svFiles?: StompVerificationFile[] // Array of remaining files
 
+	// Swarm URL, assumes source and target are on same server as we don't support cross-server stomp
+	swarmURL?: string
+
 	// Convenience booleans to alert user to problems in verification result
 	remainingAllBinary?: boolean // Check to see if unresolved non-binary files are remaining -- we shouldn't stomp those!
-}
-
-export interface ExclusiveFile {
-	depotPath: string
-	name: string
-	user: string
-	client: string
 }
 
 export interface ExclusiveLockUser {
@@ -70,12 +66,12 @@ export interface ExclusiveLockUser {
 
 export interface ExclusiveLockInfo {
 	exclusiveLockUsers: ExclusiveLockUser[]
-	exclusiveFiles: ExclusiveFile[]
+	exclusiveFiles: ExclusiveFileDetails[]
 }
 
 export interface UnlockVerification extends OperationResult {
 	validRequest?: boolean
-	lockedFiles?: ExclusiveFile[] // Array of locked files
+	lockedFiles?: ExclusiveFileDetails[] // Array of locked files
 }
 
 export interface BranchGraphInterface {
@@ -105,7 +101,6 @@ export type EditableBranch = BranchBase & {
 	reachable?: string[]
 	forcedDownstream?: string[]
 	enabled: boolean
-	convertIntegratesToEdits: boolean
 	visibility: string[] | string
 	blockAssetTargets: Set<string>
 	allowDeadend: boolean

@@ -7,9 +7,10 @@
 #include "Engine/CollisionProfile.h"
 #include "Curves/CurveFloat.h"
 #include "SceneInterface.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "Engine/Engine.h"
 #include "PrimitiveSceneProxy.h"
+#include "SceneView.h"
 #include "StaticMeshResources.h"
 #include "PSOPrecache.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -33,8 +34,12 @@ public:
 
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
-		FRHIResourceCreateInfo CreateInfo(TEXT("FMaterialSpriteVertexBuffer"));
-		VertexBufferRHI = RHICmdList.CreateVertexBuffer(sizeof(FMaterialSpriteVertex),BUF_Static,CreateInfo);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(TEXT("FMaterialSpriteVertexBuffer"), sizeof(FMaterialSpriteVertex))
+			.AddUsage(EBufferUsageFlags::Static)
+			.DetermineInitialState();
+
+		VertexBufferRHI = RHICmdList.CreateBuffer(CreateDesc);
 	}
 };
 static TGlobalResource<FMaterialSpriteVertexBuffer> GDummyMaterialSpriteVertexBuffer;
@@ -330,6 +335,8 @@ void UMaterialBillboardComponent::AddElement(
 	Element->BaseSizeY = BaseSizeY;
 	Element->DistanceToSizeCurve = DistanceToSizeCurve;
 
+	PrecachePSOs();
+
 	MarkRenderStateDirty();
 }
 
@@ -337,6 +344,8 @@ void UMaterialBillboardComponent::SetElements(const TArray<FMaterialSpriteElemen
 {
 	// Replace existing array
 	Elements = NewElements;
+
+	PrecachePSOs();
 
 	// Indicate scene proxy needs to be updated
 	MarkRenderStateDirty();
@@ -357,27 +366,7 @@ void UMaterialBillboardComponent::PostLoad()
 {
 	Super::PostLoad();
 
-	if ((IsComponentPSOPrecachingEnabled() && RHISupportsManualVertexFetch(GMaxRHIShaderPlatform)))
-	{
-		FPSOPrecacheParams PrecachePSOParams;
-		SetupPrecachePSOParams(PrecachePSOParams);
-		PrecachePSOParams.PrimitiveType = PT_TriangleStrip;
-		PrecachePSOParams.bDisableBackFaceCulling = true;
-
-		const FVertexFactoryType* VFType = &FLocalVertexFactory::StaticType;
-		FPSOPrecacheVertexFactoryDataList VFDataList;
-		VFDataList.Add(FPSOPrecacheVertexFactoryData(VFType));
-
-		TArray<UMaterialInterface*> UsedMaterials;
-		GetUsedMaterials(UsedMaterials, false);
-		for (UMaterialInterface* MaterialInterface : UsedMaterials)
-		{
-			if (MaterialInterface)
-			{
-				MaterialInterface->PrecachePSOs(VFType, PrecachePSOParams);
-			}
-		}
-	}
+	PrecachePSOs();
 }
 
 void UMaterialBillboardComponent::SetMaterial(int32 ElementIndex, class UMaterialInterface* Material)
@@ -385,6 +374,8 @@ void UMaterialBillboardComponent::SetMaterial(int32 ElementIndex, class UMateria
 	if (Elements.IsValidIndex(ElementIndex))
 	{
 		Elements[ElementIndex].Material = Material;
+
+		PrecachePSOs();
 
 		MarkRenderStateDirty();
 	}
@@ -397,3 +388,42 @@ void UMaterialBillboardComponent::GetUsedMaterials(TArray<UMaterialInterface*>& 
 		OutMaterials.AddUnique(GetMaterial(ElementIndex));
 	}
 }
+
+void UMaterialBillboardComponent::CollectPSOPrecacheData(const FPSOPrecacheParams& BasePrecachePSOParams, FMaterialInterfacePSOPrecacheParamsList& OutParams)
+{
+	FPSOPrecacheParams PrecachePSOParams = BasePrecachePSOParams;
+	PrecachePSOParams.PrimitiveType = PT_TriangleStrip;
+	PrecachePSOParams.bDisableBackFaceCulling = true;
+ 
+	const FVertexFactoryType* VFType = &FLocalVertexFactory::StaticType;
+ 
+	TArray<UMaterialInterface*> UsedMaterials;
+	GetUsedMaterials(UsedMaterials, false);
+	for (UMaterialInterface* MaterialInterface : UsedMaterials)
+	{
+		if (MaterialInterface)
+		{
+			FMaterialInterfacePSOPrecacheParams& ComponentParams = OutParams[OutParams.AddDefaulted()];
+			ComponentParams.MaterialInterface = MaterialInterface;
+			ComponentParams.PSOPrecacheParams = PrecachePSOParams;
+
+			if (RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
+			{
+				ComponentParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(VFType));
+			}
+			else
+			{
+				FVertexDeclarationElementList VtxElements;
+				//Position Float3, 2x PackedNormal, 1x UVs Half2, Color, InstancingID
+				VtxElements.Add(FVertexElement(0, 0, VET_Float3, 0, sizeof(FVector3f)));
+				VtxElements.Add(FVertexElement(1, 0, VET_PackedNormal, 1, sizeof(FPackedNormal) * 2));
+				VtxElements.Add(FVertexElement(1, sizeof(FPackedNormal), VET_PackedNormal, 2, sizeof(FPackedNormal) * 2));
+				VtxElements.Add(FVertexElement(2, 0, VET_Half2, 3, 4));
+				VtxElements.Add(FVertexElement(3, 0, VET_Color, 4, sizeof(FColor)));
+				VtxElements.Add(FVertexElement(4, 0, VET_UInt, 13, sizeof(uint32), true));
+				ComponentParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(VFType, VtxElements));
+			}
+		}
+	}
+}
+

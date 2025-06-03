@@ -1,6 +1,6 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "SequencerTrackFilter_Selected.h"
+#include "Filters/Filters/SequencerTrackFilter_Selected.h"
 #include "EditorModeManager.h"
 #include "Elements/Framework/TypedElementSelectionSet.h"
 #include "Filters/SequencerFilterBar.h"
@@ -100,7 +100,7 @@ FSlateIcon FSequencerTrackFilter_Selected::GetIcon() const
 
 FString FSequencerTrackFilter_Selected::GetName() const
 {
-	return TEXT("Selected");
+	return StaticName();
 }
 
 bool FSequencerTrackFilter_Selected::PassesFilter(FSequencerTrackFilterType InItem) const
@@ -112,15 +112,15 @@ bool FSequencerTrackFilter_Selected::PassesFilter(FSequencerTrackFilterType InIt
 	}
 
 	const UTypedElementSelectionSet* const Selection = LevelEditor->GetElementSelectionSet();
-	if (!IsValid(Selection))
+	if (!Selection)
 	{
 		return false;
 	}
 
-	FSequencerFilterData& FilterData = FilterInterface.GetFilterData();
+	FSequencerFilterData& FilterData = GetFilterInterface().GetFilterData();
 
 	const UObject* const TrackObject = FilterData.ResolveTrackBoundObject(GetSequencer(), InItem);
-	if (!IsValid(TrackObject))
+	if (!TrackObject)
 	{
 		return false;
 	}
@@ -133,13 +133,13 @@ bool FSequencerTrackFilter_Selected::PassesFilter(FSequencerTrackFilterType InIt
 	}
 
 	const USceneComponent* const Component = TrackObject->GetTypedOuter<USceneComponent>();
-	if (IsValid(Component) && SelectedObjects.Contains(Component))
+	if (Component && SelectedObjects.Contains(Component))
 	{
 		return true;
 	}
 
 	const AActor* const Actor = TrackObject->GetTypedOuter<AActor>();
-	if (IsValid(Actor) && SelectedObjects.Contains(Actor))
+	if (Actor && SelectedObjects.Contains(Actor))
 	{
 		return true;
 	}

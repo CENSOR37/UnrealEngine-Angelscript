@@ -3,15 +3,16 @@
 #include "USDGeomXformableTranslator.h"
 
 #include "MeshTranslationImpl.h"
+#include "Objects/USDPrimLinkCache.h"
 #include "UnrealUSDWrapper.h"
 #include "USDAssetCache3.h"
 #include "USDAssetUserData.h"
 #include "USDConversionUtils.h"
 #include "USDDrawModeComponent.h"
+#include "USDErrorUtils.h"
 #include "USDGeomMeshConversion.h"
 #include "USDGeomMeshTranslator.h"
 #include "USDIntegrationUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDPrimConversion.h"
@@ -52,6 +53,8 @@
 #include "pxr/usd/usdGeom/xformable.h"
 #include "pxr/usd/usdSkel/root.h"
 #include "USDIncludesEnd.h"
+
+#define LOCTEXT_NAMESPACE "USDGeomXformableTranslator"
 
 static bool GCollapsePrimsWithoutKind = true;
 static FAutoConsoleVariableRef CVarCollapsePrimsWithoutKind(
@@ -252,7 +255,8 @@ void FUsdGeomXformableCreateAssetsTaskChain::SetupTasks()
 		   }
 
 		   // We're going to put Prim's transform and visibility on the component, so we don't need to bake it into the combined mesh
-		   const bool bSkipRootPrimTransformAndVis = true;
+		   const bool bSkipRootPrimTransform = true;
+		   const bool bSkipRootPrimVisibility = true;
 
 		   UsdToUnreal::FUsdMeshConversionOptions Options;
 		   Options.TimeCode = Context->Time;
@@ -262,7 +266,14 @@ void FUsdGeomXformableCreateAssetsTaskChain::SetupTasks()
 		   Options.bMergeIdenticalMaterialSlots = Context->bMergeIdenticalMaterialSlots;
 		   Options.SubdivisionLevel = Context->SubdivisionLevel;
 
-		   UsdToUnreal::ConvertGeomMeshHierarchy(GetPrim(), AddedMeshDescription, AssignmentInfo, Options, bSkipRootPrimTransformAndVis);
+		   UsdToUnreal::ConvertGeomMeshSubtree(
+			   GetPrim(),
+			   AddedMeshDescription,
+			   AssignmentInfo,
+			   Options,
+			   bSkipRootPrimTransform,
+			   bSkipRootPrimVisibility
+		   );
 
 		   return !AddedMeshDescription.IsEmpty();
 	   });
@@ -487,7 +498,7 @@ USceneComponent* FUsdGeomXformableTranslator::CreateComponentsEx(TOptional<TSubc
 
 	if (!ComponentOuter)
 	{
-		UE_LOG(LogUsd, Warning, TEXT("Invalid outer when trying to create SceneComponent for prim (%s)"), *PrimPath.GetString());
+		USD_LOG_WARNING(TEXT("Invalid outer when trying to create SceneComponent for prim (%s)"), *PrimPath.GetString());
 		return nullptr;
 	}
 
@@ -576,7 +587,7 @@ USceneComponent* FUsdGeomXformableTranslator::CreateComponentsEx(TOptional<TSubc
 		if (!GEnableCollision)
 		{
 			// In most cases this will have no benefit memory-wise, as regular UStaticMeshComponents build their physics meshes anyway
-			// when registering, regardless of these. HISM components will *not* build them though, so disabling the cvar may lead
+			// when registering, regardless of these. ISM components will *not* build them though, so disabling the cvar may lead
 			// to some memory savings
 			if (UPrimitiveComponent* PrimComp = Cast<UPrimitiveComponent>(SceneComponent))
 			{
@@ -771,20 +782,7 @@ void FUsdGeomXformableTranslator::UpdateComponents(USceneComponent* SceneCompone
 						ExistingAssignments.Add(StaticMaterial.MaterialInterface);
 					}
 
-					MeshTranslationImpl::SetMaterialOverrides(
-						GetPrim(),
-						ExistingAssignments,
-						*StaticMeshComponent,
-						*Context->UsdAssetCache,
-						*Context->UsdInfoCache,
-						*Context->PrimLinkCache,
-						Context->Time,
-						Context->ObjectFlags,
-						Context->bAllowInterpretingLODs,
-						Context->RenderContext,
-						Context->MaterialPurpose,
-						Context->bShareAssetsForIdenticalPrims
-					);
+					MeshTranslationImpl::SetMaterialOverrides(GetPrim(), ExistingAssignments, *StaticMeshComponent, *Context);
 				}
 			}
 		}
@@ -937,7 +935,6 @@ USceneComponent* FUsdGeomXformableTranslator::CreateAlternativeDrawModeComponent
 		case EUsdDrawMode::Bounds:
 		{
 			return CreateComponentsEx({UUsdDrawModeComponent::StaticClass()}, bNeedsActor);
-			break;
 		}
 		case EUsdDrawMode::Cards:
 		{
@@ -954,7 +951,6 @@ USceneComponent* FUsdGeomXformableTranslator::CreateAlternativeDrawModeComponent
 				);
 			}
 			return Component;
-			break;
 		}
 		case EUsdDrawMode::Default:
 		case EUsdDrawMode::Inherited:
@@ -996,14 +992,15 @@ void FUsdGeomXformableTranslator::CreateAlternativeDrawModeAssets(EUsdDrawMode D
 				Attr.Get(&TextureAssetPath, Context->Time);
 				FString TargetAssetPath = UsdToUnreal::ConvertString(TextureAssetPath.GetAssetPath());
 
-				UE_LOG(
-					LogUsd,
-					Warning,
-					TEXT("Failed to resolve texture path '%s' specified as a card geometry texture on prim '%s' at time '%f'"),
-					*TargetAssetPath,
-					*UsdToUnreal::ConvertPath(Attr.GetPrim().GetPrimPath()),
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"CardTextureFailResolve",
+						"Failed to resolve texture path '{0}' specified as a card geometry texture on prim '{1}' at time '{2}'"
+					),
+					FText::FromString(TargetAssetPath),
+					FText::FromString(UsdToUnreal::ConvertPath(Attr.GetPrim().GetPrimPath())),
 					Context->Time
-				);
+				));
 			}
 			else
 			{
@@ -1056,7 +1053,6 @@ namespace UE::UsdXformableTranslatorImpl::Private
 			case UsdUtils::ECollapsingPreference::Allow:
 			{
 				return true;
-				break;
 			}
 			case UsdUtils::ECollapsingPreference::Default:
 			{
@@ -1204,5 +1200,7 @@ TSet<UE::FSdfPath> FUsdGeomXformableTranslator::CollectAuxiliaryPrims() const
 	}
 	return Result;
 }
+
+#undef LOCTEXT_NAMESPACE
 
 #endif	  // #if USE_USD_SDK

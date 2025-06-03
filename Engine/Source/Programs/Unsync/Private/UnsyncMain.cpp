@@ -11,6 +11,7 @@
 #include "UnsyncCmdQuery.h"
 #include "UnsyncCmdSync.h"
 #include "UnsyncCmdInfo.h"
+#include "UnsyncCmdVerify.h"
 #include "UnsyncCore.h"
 #include "UnsyncFile.h"
 #include "UnsyncMemory.h"
@@ -187,6 +188,12 @@ InnerMain(int Argc, char** Argv)
 		bPackFiles,
 		"Input files will be copied to compressed pack files during manifest generation and stored next to the manifest file.");
 	SubCommands.push_back(SubHash);
+
+	// Configure verify
+
+	CLI::App* SubVerify = Cli.add_subcommand("verify", "Verify directory contents against its manifest");
+	SubVerify->add_option("Input", InputFilenameUtf8, "Input directory path")->required();
+	SubCommands.push_back(SubVerify);
 
 	// Configure pack
 
@@ -409,6 +416,7 @@ InnerMain(int Argc, char** Argv)
 		Subcommand->add_flag("--buffered-files", GForceBufferedFiles, "Always use buffered file IO");
 		Subcommand->add_flag("--debug", bUseDebugMode, "Enable extra debugging features, such as extra memory safety validation");
 		Subcommand->add_flag("--experimental", GExperimental, "Enable experimental code paths")->group(HiddenGroupId);
+		Subcommand->add_flag("--streaming", GExperimentalStreaming, "Enable experimental file streaming code path")->group(HiddenGroupId);
 
 		SilentFlag->excludes(VerboseFlag);
 		SilentFlag->excludes(VeryVerboseFlag);
@@ -971,6 +979,13 @@ InnerMain(int Argc, char** Argv)
 
 		return CmdHash(HashOptions);
 	}
+	else if (Cli.got_subcommand(SubVerify))
+	{
+		FCmdVerifyOptions Options;
+		Options.Input = InputFilename;
+
+		return CmdVerify(Options);
+	}
 	else if (Cli.got_subcommand(SubPack))
 	{
 		FCmdPackOptions PackOptions;
@@ -1301,7 +1316,11 @@ main(int argc, char** argv)
 		}
 		catch (const std::system_error& E)
 		{
-			UNSYNC_ERROR(L"System error %d: %hs", E.code().value(), E.what())
+			UNSYNC_ERROR(L"System error %d: %hs", E.code().value(), E.what());
+		}
+		catch (const std::exception& E)
+		{
+			UNSYNC_ERROR(L"Unhandled exception: %hs", E.what());
 		}
 	}
 

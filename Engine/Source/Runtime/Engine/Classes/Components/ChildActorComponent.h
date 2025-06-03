@@ -119,7 +119,7 @@ private:
 	TSubclassOf<AActor>	ChildActorClass;
 
 	/** The actor that we spawned and own */
-	UPROPERTY(Replicated, BlueprintReadOnly, ReplicatedUsing=OnRep_ChildActor, Category=ChildActorComponent, TextExportTransient, NonPIEDuplicateTransient, meta=(AllowPrivateAccess="true"))
+	UPROPERTY(Replicated, BlueprintReadOnly, ReplicatedUsing=OnRep_ChildActor, Category=ChildActorComponent, TextExportTransient, DuplicateTransient, meta=(AllowPrivateAccess="true"))
 	TObjectPtr<AActor>	ChildActor;
 
 	/** Property to point to the template child actor for details panel purposes */
@@ -148,6 +148,12 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category=ChildActorComponent)
 	uint8 bChildActorIsTransient:1;
 
+	/**
+	 * Should the owner of this component be set as the owner of the child actor?
+	 */
+	UPROPERTY(EditDefaultsOnly, Category=ChildActorComponent)
+	uint8 bSetOwner:1;
+
 	/** Flag indicating that when the component is registered that the child actor should be recreated */
 	uint8 bNeedsRecreate:1;
 
@@ -159,6 +165,8 @@ private:
 #endif
 
 public:
+
+	ENGINE_API static bool ExperimentalAllowPerInstanceChildActorProperties();
 
 	//~ Begin Object Interface.
 #if WITH_EDITOR
@@ -228,7 +236,7 @@ public:
 private:
 	ENGINE_API bool IsChildActorReplicated() const;
 
-	ENGINE_API bool IsBeingRemovedFromLevel() const;
+	ENGINE_API bool IsLevelBeingRemoved() const;
 
 	UFUNCTION()
 	void OnRep_ChildActor();

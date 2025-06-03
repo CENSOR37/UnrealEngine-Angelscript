@@ -60,7 +60,9 @@ public:
 		UIKRetargeter* InIKRetargetAsset,
 		TWeakObjectPtr<USkeletalMeshComponent> InSourceMeshComponent);
 
-	UIKRetargetProcessor* GetRetargetProcessor();
+	FIKRetargetProcessor* GetRetargetProcessor();
+
+	void ForceInitializeProcessor(USkeletalMeshComponent* TargetComponent);
 
 	const TArray<FTransform>& GetLocalRetargetPose() const { return PreviewPoseNode.GetLocalRetargetPose(); };
 	const TArray<FTransform>& GetGlobalRetargetPose() const { return PreviewPoseNode.GetGlobalRetargetPose(); };

@@ -5,7 +5,7 @@
 #include "Containers/Array.h"
 #include "Containers/ContainerAllocationPolicies.h"
 #include "Containers/UnrealString.h"
-#include "CoreTypes.h"
+#include "PropertyPortFlags.h"
 #include "Delegates/DelegateAccessHandler.h"
 #include "Misc/AssertionMacros.h"
 #include "Templates/SharedPointer.h"
@@ -226,7 +226,12 @@ public:
 	inline bool IsCompactable() const
 	{
 		FReadAccessScope ReadScope = GetReadAccessScope();
-		return FunctionName == NAME_None || !Object.Get(true);
+		return FunctionName == NAME_None || 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			!Object.IsValid(true);
+#else
+			!Object.Get(true);
+#endif
 	}
 
 	/**
@@ -396,6 +401,11 @@ public:
 	}
 
 	WeakPtrType& GetUObjectRef()
+	{
+		return Object;
+	}
+
+	const WeakPtrType& GetUObjectRef() const
 	{
 		return Object;
 	}
@@ -844,7 +854,13 @@ public:
 			FWriteAccessScope WriteScope = D.GetWriteAccessScope();
 			Ar << D.InvocationList;
 			// After loading the delegate, clean up the list to make sure there are no bad object references
-			if (Ar.IsLoading())
+			// unless the archive is used to migrate remote objects in which case we don't want to resolve weak object pointers
+			// which may be pointing to objects that haven't been migrated yet
+			if (Ar.IsLoading() 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+				&& !Ar.HasAnyPortFlags(PPF_AvoidRemoteObjectMigration)
+#endif
+				)
 			{
 				D.CompactInvocationList();
 			}

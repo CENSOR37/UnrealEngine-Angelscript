@@ -5,7 +5,7 @@
 #include "UObject/ObjectMacros.h"
 #include "GeometryCollection/GeometryCollection.h"
 #include "GeometryCollection/ManagedArrayCollection.h"
-
+#include "Chaos/Range.h"
 #include "ChaosDeformableSolverProxy.generated.h"
 
 /**
@@ -86,7 +86,7 @@ namespace Chaos::Softs
 
 		const FManagedArrayCollection& Rest;
 		FManagedArrayCollection Dynamic;
-		FIntVector2 SolverParticleRange = FIntVector2(0, 0);
+		Chaos::FRange SolverParticleRange = Chaos::FRange(0, 0);
 		ChaosDeformableSimSpace SimSpace = ChaosDeformableSimSpace::World;
 		bool bIsCached = false;
 
@@ -235,11 +235,10 @@ namespace Chaos::Softs
 
 		void SetSolverParticleRange(int32 InStart, int32 InRange)
 		{
-			SolverParticleRange[0] = InStart;
-			SolverParticleRange[1] = InRange;
+			SolverParticleRange = Chaos::FRange(InStart, InRange);
 		}
 
-		const FIntVector2& GetSolverParticleRange() const
+		const Chaos::FRange& GetSolverParticleRange() const
 		{
 			return SolverParticleRange;
 		}
@@ -310,6 +309,40 @@ namespace Chaos::Softs
 				, InflationMultiplier(InInflationMultiplier)
 				, SimSpaceBoneIndex(InSimSpaceBoneIndex)
 			{}
+
+			FFleshInputBuffer(
+				const FManagedArrayCollection&& InSimulationCollection,
+				const FTransform& InWorldToComponentXf,
+				const FTransform& InComponentToBoneXf,
+				const int32 InSimSpaceBoneIndex,
+				const TArray<FTransform>&& InTransforms,
+				const TArray<FTransform>&& InRestTransforms,
+				const bool InbEnableGravity,
+				const float InStiffnessMultiplier,
+				const float InDampingMultiplier,
+				const float InMassMultiplier,
+				const float InInCompressibilityMultiplier,
+				const float InInflationMultiplier,
+				const TArray<int32>&& InMuscleIndices,
+				const TArray<float>&& InMuscleActivation,
+				const UObject* InOwner = nullptr)
+				: Super(InOwner, FFleshThreadingProxy::TypeName())
+				, SimulationCollection(InSimulationCollection)
+				, WorldToComponentXf(InWorldToComponentXf)
+				, ComponentToBoneXf(InComponentToBoneXf)
+				, Transforms(InTransforms)
+				, RestTransforms(InRestTransforms)
+				, bEnableGravity(InbEnableGravity)
+				, StiffnessMultiplier(InStiffnessMultiplier)
+				, DampingMultiplier(InDampingMultiplier)
+				, MassMultiplier(InMassMultiplier)
+				, IncompressibilityMultiplier(InInCompressibilityMultiplier)
+				, InflationMultiplier(InInflationMultiplier)
+				, SimSpaceBoneIndex(InSimSpaceBoneIndex)
+				, MuscleIndices(InMuscleIndices)
+				, MuscleActivation(InMuscleActivation)
+			{}
+
 			virtual ~FFleshInputBuffer() {}
 
 			const FManagedArrayCollection SimulationCollection;
@@ -326,6 +359,8 @@ namespace Chaos::Softs
 			float IncompressibilityMultiplier;
 			float InflationMultiplier;
 			int32 SimSpaceBoneIndex = INDEX_NONE;
+			TArray<int32> MuscleIndices;
+			TArray<float> MuscleActivation;
 		};
 
 		class FFleshOutputBuffer : public FThreadingProxy::FBuffer
@@ -346,5 +381,22 @@ namespace Chaos::Softs
 			FManagedArrayCollection Dynamic;
 		};
 
+		class FFleshRestartBuffer : public FThreadingProxy::FBuffer
+		{
+			typedef FThreadingProxy::FBuffer Super;
+
+		public:
+			typedef FFleshThreadingProxy Source;
+			FFleshRestartBuffer(const FManagedArrayCollection& InDynamicCollection,
+				const UObject* InOwner = nullptr)
+				: Super(InOwner, FFleshThreadingProxy::TypeName())
+			{
+				Dynamic.AddAttribute<FVector3f>("Vertex", FGeometryCollection::VerticesGroup);
+				Dynamic.CopyMatchingAttributesFrom(InDynamicCollection);
+			}
+			virtual ~FFleshRestartBuffer() {}
+
+			FManagedArrayCollection Dynamic;
+		};
 	};
 }// namespace Chaos::Softs

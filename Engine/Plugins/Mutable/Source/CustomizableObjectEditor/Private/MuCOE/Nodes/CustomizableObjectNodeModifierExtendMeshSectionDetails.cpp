@@ -31,8 +31,8 @@ void FCustomizableObjectNodeModifierExtendMeshSectionDetails::CustomizeDetails( 
 {
 	FCustomizableObjectNodeModifierBaseDetails::CustomizeDetails(DetailBuilder);
 
-	const IDetailsView* DetailsView = DetailBuilder.GetDetailsView();
-	if ( DetailsView->GetSelectedObjects().Num() )
+	TSharedPtr<const IDetailsView> DetailsView = DetailBuilder.GetDetailsViewSharedPtr();
+	if (DetailsView && DetailsView->GetSelectedObjects().Num())
 	{
 		Node = Cast<UCustomizableObjectNodeModifierExtendMeshSection>( DetailsView->GetSelectedObjects()[0].Get() );
 	}
@@ -55,32 +55,35 @@ void FCustomizableObjectNodeModifierExtendMeshSectionDetails::CustomizeDetails( 
 		EnableTagsPropertyHandle->SetOnChildPropertyValueChanged(FSimpleDelegate::CreateSP(this, &FCustomizableObjectNodeModifierExtendMeshSectionDetails::OnRequiredTagsPropertyChanged));
 
 		TagsCategory.AddCustomRow(FText::FromString(TEXT("Enable Tags")))
-			.PropertyHandleList({ EnableTagsPropertyHandle })
-			.NameContent()
-			.VAlign(VAlign_Fill)
-			[
-				SNew(SVerticalBox)
-					+ SVerticalBox::Slot()
-					.VAlign(VAlign_Top)
-					.Padding(FMargin(0, 4.0f, 0, 4.0f))
-					[
-						SNew(STextBlock)
-							.Text(LOCTEXT("ExtendMeshSectionDetails_Tags", "Tags enabled for extended data"))
-							.Font(IDetailLayoutBuilder::GetDetailFont())
-					]
-			]
-			.ValueContent()
-			.HAlign(HAlign_Fill)
-			[
-				SAssignNew(this->EnableTagListWidget, SMutableTagListWidget)
-					.Node(Node)
-					.TagArray(&Node->Tags)
-					.AllowInternalTags(false)
-					.EmptyListText(LOCTEXT("ExtendMeshSectionDetails_NoTags", "No tags enabled by this extended mesh section."))
-					.OnTagListChanged(this, &FCustomizableObjectNodeModifierExtendMeshSectionDetails::OnEnableTagsPropertyChanged)
-			];
+		.PropertyHandleList({ EnableTagsPropertyHandle })
+		.NameContent()
+		.VAlign(VAlign_Fill)
+		[
+			SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.VAlign(VAlign_Top)
+				.Padding(FMargin(0, 4.0f, 0, 4.0f))
+				[
+					SNew(STextBlock)
+						.Text(LOCTEXT("ExtendMeshSectionDetails_Tags", "Tags enabled for extended data"))
+						.Font(IDetailLayoutBuilder::GetDetailFont())
+						.IsEnabled(this, &FCustomizableObjectNodeModifierExtendMeshSectionDetails::IsTagsPropertyWidgetEnabled)
+						.ToolTipText(this, &FCustomizableObjectNodeModifierExtendMeshSectionDetails::TagsPropertyWidgetTooltip)
+				]
+		]
+		.ValueContent()
+		.HAlign(HAlign_Fill)
+		[
+			SAssignNew(this->EnableTagListWidget, SMutableTagListWidget)
+				.Node(Node)
+				.TagArray(&Node->Tags)
+				.AllowInternalTags(false)
+				.EmptyListText(LOCTEXT("ExtendMeshSectionDetails_NoTags", "No tags enabled by this extended mesh section."))
+				.OnTagListChanged(this, &FCustomizableObjectNodeModifierExtendMeshSectionDetails::OnEnableTagsPropertyChanged)
+				.IsEnabled(this, &FCustomizableObjectNodeModifierExtendMeshSectionDetails::IsTagsPropertyWidgetEnabled)
+				.ToolTipText(this, &FCustomizableObjectNodeModifierExtendMeshSectionDetails::TagsPropertyWidgetTooltip)
+		];
 	}
-
 }
 
 
@@ -89,6 +92,30 @@ void FCustomizableObjectNodeModifierExtendMeshSectionDetails::OnEnableTagsProper
 	// This seems necessary to detect the "Reset to default" actions.
 	EnableTagListWidget->RefreshOptions();
 	Node->Modify();
+}
+
+
+bool FCustomizableObjectNodeModifierExtendMeshSectionDetails::IsTagsPropertyWidgetEnabled() const
+{
+	const UEdGraphPin* EnableTagsPin = Node->GetEnableTagsPin();
+
+	// Disabled if there is a string node linked to the "Enable Tags" pin.
+	return !(EnableTagsPin && FollowInputPinArray(*EnableTagsPin).Num());
+}
+
+
+FText FCustomizableObjectNodeModifierExtendMeshSectionDetails::TagsPropertyWidgetTooltip() const
+{
+	const UEdGraphPin* EnableTagsPin = Node->GetEnableTagsPin();
+
+	if (EnableTagsPin && FollowInputPinArray(*EnableTagsPin).Num())
+	{
+		return LOCTEXT("EnableTagsWidgetTooltip_Ignored", "Disabled. When there are string nodes linked to the Enable Tags pin, the tag list is ignored.");
+	}
+	else
+	{
+		return LOCTEXT("EnableTagsWidgetTooltip", "List of Tags that this node will enable.");
+	}
 }
 
 

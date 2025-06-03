@@ -23,7 +23,7 @@
 #include "UObject/FortniteValkyrieBranchObjectVersion.h"
 #include "UObject/FortniteSeasonBranchObjectVersion.h"
 #include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
-#include "UObject/FortniteShaderworkObjectVersion.h"
+#include "UObject/ParallelRenderingObjectVersion.h"
 #include "UObject/ReflectionCaptureObjectVersion.h"
 #include "UObject/LoadTimesObjectVersion.h"
 #include "UObject/AutomationObjectVersion.h"
@@ -35,7 +35,7 @@
 #include "UObject/VirtualProductionObjectVersion.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 #include "UObject/UE5ReleaseStreamObjectVersion.h"
-#include "UObject/UE5PrivateFrostyStreamObjectVersion.h"
+#include "UObject/UE5SpecialProjectStreamObjectVersion.h"
 #include "UObject/NaniteResearchStreamObjectVersion.h"
 #include "UObject/MediaFrameWorkObjectVersion.h"
 
@@ -282,8 +282,8 @@ const FGuid FFortniteSeasonBranchObjectVersion::GUID(0x5B4C06B7, 0x24634AF8, 0x8
 FDevVersionRegistration GRegisterFortniteSeasonBranchObjectVersion(FFortniteSeasonBranchObjectVersion::GUID, FFortniteSeasonBranchObjectVersion::LatestVersion, TEXT("FortniteSeason"));
 FDevSystemGuidRegistration GRegisterFortniteSeasonBranchSystemGuids(FFortniteSeasonBranchObjectVersion::GetSystemGuids());
 
-// Register Fortnite Shaderwork custom version with Core
-FDevSystemGuidRegistration GRegisterFortniteShaderworkBranchSystemGuids(FFortniteShaderworkObjectVersion::GetSystemGuids());
+// Register Dev-ParallelRendering custom version with Core
+FDevSystemGuidRegistration GRegisterParallelRenderingBranchSystemGuids(FParallelRenderingObjectVersion::GetSystemGuids());
 
 // Unique Fortnite Release Object version id
 const FGuid FFortniteReleaseBranchCustomObjectVersion::GUID(0xE7086368, 0x6B234C58, 0x84391B70, 0x16265E91);
@@ -341,9 +341,10 @@ FDevVersionRegistration GRegisterUE5ReleaseStreamObjectVersion(FUE5ReleaseStream
 FDevSystemGuidRegistration GRegisterUE5ReleaseBranchSystemGuids(FUE5ReleaseStreamObjectVersion::GetSystemGuids());
 
 // Unique UE5 private frosty version id
-const FGuid FUE5PrivateFrostyStreamObjectVersion::GUID(0x59DA5D52, 0x12324948, 0xB8785978, 0x70B8E98B);
+const FGuid FUE5SpecialProjectStreamObjectVersion::GUID(0x59DA5D52, 0x12324948, 0xB8785978, 0x70B8E98B);
 // Register UE5 private frosty stream custom version with Core
-FDevVersionRegistration GRegisterUE5PrivateFrostyStreamObjectVersion(FUE5PrivateFrostyStreamObjectVersion::GUID, FUE5PrivateFrostyStreamObjectVersion::LatestVersion, TEXT("UE5-PrivateFrosty"));
+FDevVersionRegistration GRegisterUE5SpecialProjectStreamObjectVersion(FUE5SpecialProjectStreamObjectVersion::GUID, FUE5SpecialProjectStreamObjectVersion::LatestVersion, TEXT("UE5-SpecialProject"));
+FDevSystemGuidRegistration GRegisterUE5SpecialProjectStreamSystemGuids(FUE5SpecialProjectStreamObjectVersion::GetSystemGuids());
 
 // Unique MediaFramework Object version id
 const FGuid FMediaFrameworkObjectVersion::GUID(0x6f0ed827, 0xa6094895, 0x9c91998d, 0x90180ea4);

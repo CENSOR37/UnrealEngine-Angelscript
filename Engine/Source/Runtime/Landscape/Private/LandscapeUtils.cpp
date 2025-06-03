@@ -8,17 +8,31 @@
 #include "LandscapeProxy.h"
 #include "LandscapeEditTypes.h"
 #include "Algo/Transform.h"
+#include "RenderGraphBuilder.h"
+#include "TextureResource.h"
 
 #if WITH_EDITOR
+#include "Algo/AllOf.h"
+#include "Algo/ForEach.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Editor/EditorEngine.h"
+#include "Editor/UnrealEdEngine.h"
 #include "EditorDirectories.h"
 #include "Engine/Texture2D.h"
+#include "MaterialDomain.h"
 #include "LandscapeComponent.h"
+#include "LandscapeMaterialInstanceConstant.h"
+#include "LandscapeSettings.h"
 #include "ObjectTools.h"
-#include "AssetRegistry/AssetRegistryModule.h"
-#endif
+#include "Selection.h"
+#include "UnrealEdGlobals.h"
+#endif // WITH_EDITOR
 
+#if WITH_EDITOR
 // Channel remapping
 extern const size_t ChannelOffsets[4];
+extern UNREALED_API UEditorEngine* GEditor;
+#endif // WITH_EDITOR
 
 namespace UE::Landscape
 {
@@ -50,11 +64,141 @@ FString GetLandscapeToolTargetTypeFlagsAsString(ELandscapeToolTargetTypeFlags In
 {
 	TArray<FString> TargetTypeStrings;
 	Algo::Transform(MakeFlagsRange(InTargetTypeFlags), TargetTypeStrings, [](ELandscapeToolTargetTypeFlags InTargetTypeFlag) 
-		{ return UEnum::GetValueAsString(GetLandscapeToolTargetTypeSingleFlagAsType(InTargetTypeFlag)); });
+		{ 
+			return UEnum::GetDisplayValueAsText(GetLandscapeToolTargetTypeSingleFlagAsType(InTargetTypeFlag)).ToString(); 
+		});
 	return *FString::Join(TargetTypeStrings, TEXT(","));
 }
 
+
+// ----------------------------------------------------------------------------------
+
+FRDGBuilderRecorder::~FRDGBuilderRecorder()
+{
+	checkf((State == EState::Immediate) && IsEmpty(), 
+	   TEXT("The command recorder has %d commands pending while being destroyed. These commands will not get executed unless they are appended to a render command : use Flush() (or Clear() to remove all commands if this is intended)."), RDGCommands.Num());
+}
+
+void FRDGBuilderRecorder::StartRecording()
+{
+	if (State == EState::Immediate)
+	{
+		State = EState::Recording;
+	}
+}
+
+void FRDGBuilderRecorder::StopRecording()
+{
+	if (State == EState::Recording)
+	{
+		State = EState::Immediate;
+	}
+}
+
+void FRDGBuilderRecorder::StopRecordingAndFlush(FRDGEventName&& EventName)
+{
+	if (State == EState::Recording)
+	{
+		State = EState::Immediate;
+		Flush(MoveTemp(EventName));
+	}
+}
+
+void FRDGBuilderRecorder::Flush(FRDGEventName&& EventName)
+{
+	if (!IsEmpty())
+	{
+		checkf(State == EState::Immediate, TEXT("StopRecording needs to be called before flushing the recorded commands"));
+
+		ENQUEUE_RENDER_COMMAND(FRDGBuilderRecorder_Flush)(
+			[RDGCommands = MoveTemp(RDGCommands), RDGExternalTextureAccessFinal = MoveTemp(RDGExternalTextureAccessFinal), EventName = MoveTemp(EventName)](FRHICommandListImmediate& InRHICmdList) mutable
+			{
+				SCOPED_DRAW_EVENTF(InRHICmdList, FRDGBuilderRecorder_Flush, TEXT("%s"), FString(EventName.GetTCHAR()));
+
+				FRDGBuilder GraphBuilder(InRHICmdList, EventName);
+
+				for (const FRDGRecorderRDGCommand& Command : RDGCommands)
+				{
+					Command(GraphBuilder);
+				}
+				
+				for (auto ItPair : RDGExternalTextureAccessFinal)
+				{
+					FRDGTextureRef TextureRef = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(ItPair.Key->GetTextureRHI(), TEXT("ExternalTexture")));
+					check(TextureRef != nullptr);
+					GraphBuilder.SetTextureAccessFinal(TextureRef, ItPair.Value);
+				}
+
+				GraphBuilder.Execute();
+			});
+		check(IsEmpty());
+
+		Clear();
+	}
+}
+
+void FRDGBuilderRecorder::EnqueueRDGCommand(FRDGRecorderRDGCommand InRDGCommand, TConstArrayView<FRDGExternalTextureAccessFinal> InRDGExternalTextureAccessFinalList)
+{
+	if (State == EState::Recording)
+	{
+		RDGCommands.Add(InRDGCommand);
+		for (const FRDGExternalTextureAccessFinal& TextureAccess : InRDGExternalTextureAccessFinalList)
+		{
+			// Replace the existing value if any : this specifies the state of the texture at the moment the FRDGBuilder executes : 
+			RDGExternalTextureAccessFinal.FindOrAdd(TextureAccess.TextureResource) = TextureAccess.Access;
+		}
+	}
+	else
+	{
+		ENQUEUE_RENDER_COMMAND(FRDGBuilderRecorder_RDGCommand)([InRDGCommand, LocalRDGExternalTextureAccessFinal = TArray<FRDGExternalTextureAccessFinal>(InRDGExternalTextureAccessFinalList)](FRHICommandListImmediate& InRHICmdList)
+			{ 
+				FRDGBuilder GraphBuilder(InRHICmdList, RDG_EVENT_NAME("RDGImmediateRDGCommand"));
+				
+				InRDGCommand(GraphBuilder);
+
+				for (const FRDGExternalTextureAccessFinal& TextureAccess : LocalRDGExternalTextureAccessFinal)
+				{
+					FRDGTextureRef TextureRef = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(TextureAccess.TextureResource->GetTextureRHI(), TEXT("ExternalTexture")));
+					check(TextureRef != nullptr);
+					GraphBuilder.SetTextureAccessFinal(TextureRef, TextureAccess.Access);
+				}
+
+				GraphBuilder.Execute();
+			});
+	}
+}
+
+void FRDGBuilderRecorder::EnqueueRenderCommand(FRDGRecorderRenderCommand InRenderCommand)
+{
+	if (State == EState::Recording)
+	{
+		auto RDGCommand = [InRenderCommand](FRDGBuilder& GraphBuilder)
+			{
+				GraphBuilder.AddPass(RDG_EVENT_NAME("RDGRecordedRenderCommand"), ERDGPassFlags::NeverCull, [InRenderCommand](FRHICommandListImmediate& InRHICmdList) mutable { InRenderCommand(InRHICmdList); });
+			}; 
+		RDGCommands.Add(RDGCommand);
+	}
+	else
+	{
+		ENQUEUE_RENDER_COMMAND(RDGImmediateRenderCommand)(InRenderCommand);
+	}
+}
+
+bool FRDGBuilderRecorder::IsEmpty() const
+{
+	return RDGCommands.IsEmpty();
+}
+
+void FRDGBuilderRecorder::Clear()
+{
+	RDGCommands.Reset();
+	RDGExternalTextureAccessFinal.Reset();
+}
+
+
 #if WITH_EDITOR
+
+// ----------------------------------------------------------------------------------
 
 FString GetSharedAssetsPath(const FString& InPath)
 {
@@ -73,20 +217,19 @@ FString GetSharedAssetsPath(const ULevel* InLevel)
 	return GetSharedAssetsPath(InLevel->GetOutermost()->GetName());
 }
 
-FString GetLayerInfoObjectPackageName(const ULevel* InLevel, const FName& InLayerName, FName& OutLayerObjectName)
+FString GetLayerInfoObjectPackageName(const FName& InLayerName, const FString& InPackagePath, FName& OutLayerObjectName)
 {
 	FString PackageName;
 	FString PackageFilename;
-	FString SharedAssetsPath = GetSharedAssetsPath(InLevel);
 	int32 Suffix = 1;
 
 	OutLayerObjectName = FName(*FString::Printf(TEXT("%s_LayerInfo"), *ObjectTools::SanitizeInvalidChars(*InLayerName.ToString(), INVALID_LONGPACKAGE_CHARACTERS)));
-	FPackageName::TryConvertFilenameToLongPackageName(SharedAssetsPath / OutLayerObjectName.ToString(), PackageName);
+	FPackageName::TryConvertFilenameToLongPackageName(InPackagePath / OutLayerObjectName.ToString(), PackageName);
 
 	while (FPackageName::DoesPackageExist(PackageName, &PackageFilename))
 	{
 		OutLayerObjectName = FName(*FString::Printf(TEXT("%s_LayerInfo_%d"), *ObjectTools::SanitizeInvalidChars(*InLayerName.ToString(), INVALID_LONGPACKAGE_CHARACTERS), Suffix));
-		if (!FPackageName::TryConvertFilenameToLongPackageName(SharedAssetsPath / OutLayerObjectName.ToString(), PackageName))
+		if (!FPackageName::TryConvertFilenameToLongPackageName(InPackagePath / OutLayerObjectName.ToString(), PackageName))
 		{
 			break;
 		}
@@ -95,6 +238,58 @@ FString GetLayerInfoObjectPackageName(const ULevel* InLevel, const FName& InLaye
 	}
 
 	return PackageName;
+}
+
+// Deprecated
+FString GetLayerInfoObjectPackageName(const ULevel* InLevel, const FName& InLayerName, FName& OutLayerObjectName)
+{
+	return GetLayerInfoObjectPackageName(InLayerName, GetSharedAssetsPath(InLevel), OutLayerObjectName);
+}
+
+ULandscapeLayerInfoObject* CreateTargetLayerInfo(const FName& InLayerName, const FString& InFilePath)
+{
+	// Appends %s_LayerInfo_%d to ensure the new asset has a valid filename
+	FName FileName;
+	const FString PackageName = GetLayerInfoObjectPackageName(InLayerName, InFilePath, FileName);
+
+	return CreateTargetLayerInfo(InLayerName, InFilePath, FileName.ToString());
+}
+
+ULandscapeLayerInfoObject* CreateTargetLayerInfo(const FName& InLayerName, const FString& InFilePath, const FString& InFileName)
+{
+	// Get the default asset from the project settings
+	const ULandscapeSettings* Settings = GetDefault<ULandscapeSettings>();
+	TSoftObjectPtr<ULandscapeLayerInfoObject> DefaultLayerInfoObject = Settings->GetDefaultLayerInfoObject().LoadSynchronous();
+
+	// Ensure the package path has a terminating "/"
+	const FString PackagePath = InFilePath.EndsWith("/") ? InFilePath + InFileName : InFilePath + "/" + InFileName;
+
+	UPackage* Package = CreatePackage(*PackagePath);
+	ULandscapeLayerInfoObject* LayerInfo = nullptr;
+	check(Package != nullptr);
+
+	if (DefaultLayerInfoObject.Get() != nullptr)
+	{
+		LayerInfo = DuplicateObject<ULandscapeLayerInfoObject>(DefaultLayerInfoObject.Get(), Package, *InFileName);
+		LayerInfo->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+	}
+	else
+	{
+		// Do not pass RF_Transactional to NewObject, or the asset will mark itself as garbage on Undo (which is not a well-supported path, potentially causing crashes)
+		LayerInfo = NewObject<ULandscapeLayerInfoObject>(Package, *InFileName, RF_Public | RF_Standalone);
+		LayerInfo->SetFlags(RF_Transactional);	// we add RF_Transactional after creation, so that future edits _are_ recorded in undo
+	}
+
+	check(LayerInfo != nullptr);
+	LayerInfo->LayerName = InLayerName;
+	LayerInfo->LayerUsageDebugColor = LayerInfo->GenerateLayerUsageDebugColor();
+
+	// Notify the asset registry
+	FAssetRegistryModule::AssetCreated(LayerInfo);
+	Package->MarkPackageDirty();
+	LayerInfo->MarkPackageDirty();
+
+	return LayerInfo;
 }
 
 bool IsVisibilityLayer(const ULandscapeLayerInfoObject* InLayerInfoObject)
@@ -106,12 +301,16 @@ uint32 GetTypeHash(const FTextureCopyRequest& InKey)
 {
 	uint32 Hash = ::GetTypeHash(InKey.Source);
 	uint32 HashSlice = ::GetTypeHash(InKey.DestinationSlice);
-	return HashCombine(Hash, ::GetTypeHash(InKey.Destination));
+	return HashCombine(Hash, ::GetTypeHash(InKey.Destination)) ^ (HashSlice << 4) ^ ((uint32) InKey.TextureUsage << 2) ^ ((uint32) InKey.TextureType);
 }
 
 bool operator==(const FTextureCopyRequest& InEntryA, const FTextureCopyRequest& InEntryB)
 {
-	return (InEntryA.Source == InEntryB.Source) && (InEntryA.Destination == InEntryB.Destination) && (InEntryA.DestinationSlice == InEntryB.DestinationSlice);
+	return (InEntryA.Source == InEntryB.Source) &&
+		(InEntryA.Destination == InEntryB.Destination) &&
+		(InEntryA.DestinationSlice == InEntryB.DestinationSlice) &&
+		(InEntryA.TextureUsage == InEntryB.TextureUsage) &&
+		(InEntryA.TextureType == InEntryB.TextureType);
 }
 
 bool FBatchTextureCopy::AddWeightmapCopy(UTexture* InDestination, int8 InDestinationSlice, int8 InDestinationChannel, const ULandscapeComponent* InComponent, ULandscapeLayerInfoObject* InLayerInfo)
@@ -159,6 +358,8 @@ struct FDestinationDataMipNumber
 {
 	TArray<uint8*> DestinationDataPtr;
 	int32 MipNumber = 0;
+	ELandscapeTextureUsage TextureUsage = ELandscapeTextureUsage::Unknown;
+	ELandscapeTextureType TextureType = ELandscapeTextureType::Unknown;
 };
 
 bool FBatchTextureCopy::ProcessTextureCopies()
@@ -180,6 +381,8 @@ bool FBatchTextureCopy::ProcessTextureCopies()
 
 		FDestinationDataMipNumber& DestinationData = Destinations.Add(CopyRequest.Key.Destination);
 		DestinationData.MipNumber = CopyRequest.Key.Destination->Source.GetNumMips();
+		DestinationData.TextureUsage = CopyRequest.Key.TextureUsage;
+		DestinationData.TextureType = CopyRequest.Key.TextureType;
 	}
 
 	// Decompress (if needed) and get the source textures ready for access
@@ -255,11 +458,14 @@ bool FBatchTextureCopy::ProcessTextureCopies()
 		{
 			Destination.Key->Source.UnlockMip(MipLevel);
 		}
+
+		ULandscapeTextureHash::UpdateHash(CastChecked<UTexture2D>(Destination.Key), Destination.Value.TextureUsage, Destination.Value.TextureType);
 	}
 
 	return true;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FLayerInfoFinder::FLayerInfoFinder()
 {
 	const UClass* AssetClass = ULandscapeLayerInfoObject::StaticClass();
@@ -284,6 +490,87 @@ ULandscapeLayerInfoObject* FLayerInfoFinder::Find(const FName& LayerName) const
 	}
 	return nullptr;
 }
-#endif //!WITH_EDITOR
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+UMaterialInstance* CreateToolLandscapeMaterialInstanceConstant(UMaterialInterface* BaseMaterial)
+{
+	UObject* Outer = GetTransientPackage();
+	// Use the base material's name as the base of our MIC to help debug: 
+	FString MICName(FString::Format(TEXT("LandscapeMaterialInstanceConstant_{0}"), { *BaseMaterial->GetName() }));
+	ULandscapeMaterialInstanceConstant* MaterialInstance = NewObject<ULandscapeMaterialInstanceConstant>(Outer, MakeUniqueObjectName(Outer, ULandscapeMaterialInstanceConstant::StaticClass(), FName(MICName)));
+	MaterialInstance->bEditorToolUsage = true;
+	MaterialInstance->SetParentEditorOnly(BaseMaterial);
+	MaterialInstance->PostEditChange();
+	return MaterialInstance;
+}
+
+ULandscapeMaterialInstanceConstant* CreateLandscapeLayerThumbnailMIC(FMaterialUpdateContext& MaterialUpdateContext, UMaterialInterface* LandscapeMaterial, FName LayerName)
+{
+	if (!GetDefault<ULandscapeSettings>()->ShouldDisplayTargetLayerThumbnails())
+	{
+		return nullptr;
+	}
+
+	if (LandscapeMaterial == nullptr)
+	{
+		LandscapeMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
+	}
+
+	FlushRenderingCommands();
+
+	ULandscapeMaterialInstanceConstant* MaterialInstance = NewObject<ULandscapeMaterialInstanceConstant>(GetTransientPackage());
+	MaterialInstance->bIsLayerThumbnail = true;
+	MaterialInstance->bMobile = false;
+	MaterialInstance->SetParentEditorOnly(LandscapeMaterial, false);
+
+	FStaticParameterSet StaticParameters;
+	MaterialInstance->GetStaticParameterValues(StaticParameters);
+
+	// Customize that material instance to only enable our terrain layer's weightmap : 
+	StaticParameters.EditorOnly.TerrainLayerWeightParameters.Add(FStaticTerrainLayerWeightParameter(LayerName, /*InWeightmapIndex = */0, /*bInWeightBasedBlend = */false));
+
+	MaterialInstance->UpdateStaticPermutation(StaticParameters, &MaterialUpdateContext);
+
+	static UTexture2D* ThumbnailWeightmap = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EditorLandscapeResources/LandscapeThumbnailWeightmap.LandscapeThumbnailWeightmap"), nullptr, LOAD_None, nullptr);
+	static UTexture2D* ThumbnailHeightmap = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EditorLandscapeResources/LandscapeThumbnailHeightmap.LandscapeThumbnailHeightmap"), nullptr, LOAD_None, nullptr);
+
+	FLinearColor Mask(1.0f, 0.0f, 0.0f, 0.0f);
+	MaterialInstance->SetVectorParameterValueEditorOnly(FName(*FString::Printf(TEXT("LayerMask_%s"), *LayerName.ToString())), Mask);
+	MaterialInstance->SetTextureParameterValueEditorOnly(FName(TEXT("Weightmap0")), ThumbnailWeightmap);
+	MaterialInstance->SetTextureParameterValueEditorOnly(FName(TEXT("Heightmap")), ThumbnailHeightmap);
+
+	MaterialInstance->PostEditChange();
+
+	return MaterialInstance;
+}
+
+FString ConvertTargetLayerNamesToString(const TArrayView<const FName>& InTargetLayerNames)
+{
+	TArray<FString> TargetLayerStrings;
+	Algo::Transform(InTargetLayerNames, TargetLayerStrings, [](FName InTargetLayerName) { return InTargetLayerName.ToString(); });
+	return *FString::Join(TargetLayerStrings, TEXT(","));
+}
+
+bool DeleteActors(const TArray<AActor*>& InActorsToDelete, UWorld* InWorld, bool bInAllowUI)
+{
+	bool bSuccess = true;
+	check(Algo::AllOf(InActorsToDelete, [InWorld](AActor* Actor) { return (Actor != nullptr) && (Actor->GetWorld() == InWorld); }));
+	// If UI is allowed, prefer UUnrealEdEngine::DeleteActors, which handles references to the actor being deleted and asks the user what to do about it :
+	if (bInAllowUI && GUnrealEd && GUnrealEd->GetSelectedActors() && GUnrealEd->GetSelectedActors()->GetElementSelectionSet())
+	{
+		bSuccess = GUnrealEd->DeleteActors(InActorsToDelete, InWorld, GUnrealEd->GetSelectedActors()->GetElementSelectionSet());
+	}
+	else
+	{
+		Algo::ForEach(InActorsToDelete, [InWorld, &bSuccess](AActor* Actor)
+			{
+				bSuccess &= InWorld->DestroyActor(Actor);
+			});
+	}
+
+	return bSuccess;
+}
+
+#endif // WITH_EDITOR
 
 } // end namespace UE::Landscape

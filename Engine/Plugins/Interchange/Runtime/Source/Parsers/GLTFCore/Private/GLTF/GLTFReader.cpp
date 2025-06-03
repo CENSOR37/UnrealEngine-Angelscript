@@ -19,8 +19,6 @@
 
 #include "GenericPlatform/GenericPlatformHttp.h"
 
-#include "Math/UnrealMathVectorConstants.h"
-
 
 #define LOCTEXT_NAMESPACE "InterchangeGLTFReader"
 
@@ -98,19 +96,6 @@ namespace GLTF
 			else
 			{
 				static FAccessor EmptyAccessor;
-				return EmptyAccessor;
-			}
-		}
-
-		const FAccessor& AccessorAtIndex(const TArray<FAccessor>& Accessors, int32 Index)
-		{
-			if (Accessors.IsValidIndex(Index))
-			{
-				return Accessors[Index];
-			}
-			else
-			{
-				static const FAccessor EmptyAccessor;
 				return EmptyAccessor;
 			}
 		}
@@ -387,20 +372,24 @@ namespace GLTF
 	void FFileReader::SetupMorphTarget(const FJsonObject& Object, GLTF::FPrimitive& Primitive, const bool bMeshQuantized) const
 	{
 		const TArray<FAccessor>& A = Asset->Accessors;
-		FAccessor& Position = AccessorAtIndex(Asset->Accessors, GetIndex(Object, TEXT("POSITION")));
-		FAccessor& Normal = AccessorAtIndex(Asset->Accessors, GetIndex(Object, TEXT("NORMAL")));
-		FAccessor& Tangent = AccessorAtIndex(Asset->Accessors, GetIndex(Object, TEXT("TANGENT")));
-		FAccessor& TexCoord0 = AccessorAtIndex(Asset->Accessors, GetIndex(Object, TEXT("TEXCOORD_0")));
-		FAccessor& TexCoord1 = AccessorAtIndex(Asset->Accessors, GetIndex(Object, TEXT("TEXCOORD_1")));
-		const FAccessor& Color0 = AccessorAtIndex(A, GetIndex(Object, TEXT("COLOR_0")));
 
-		Position.bQuantized = bMeshQuantized;
-		Normal.bQuantized = bMeshQuantized;
-		Tangent.bQuantized = bMeshQuantized;
-		TexCoord0.bQuantized = bMeshQuantized;
-		TexCoord1.bQuantized = bMeshQuantized;
+		//Morph targets do not support joints/weights, aka they go only until Color_0
+		// all Accessors have to be updated to bQuantized except for Color_0
 
-		Primitive.MorphTargets.Emplace(Position, Normal, Tangent, TexCoord0, TexCoord1, Color0);
+		TArray<TPair<EMeshAttributeType, FAccessor&>> AttributeAccessors;
+		AttributeAccessors.Reserve(EMeshAttributeType::COLOR_0);
+		for (uint8 AttributeTypeCounter = 0; AttributeTypeCounter < EMeshAttributeType::COLOR_0; AttributeTypeCounter++)
+		{
+			EMeshAttributeType AttributeType = EMeshAttributeType(AttributeTypeCounter);
+			FAccessor& Accessor = AccessorAtIndex(Asset->Accessors, GetIndex(Object, *ToString(AttributeType)));
+			Accessor.bQuantized = bMeshQuantized;
+			AttributeAccessors.Emplace(AttributeType, Accessor);
+		}
+
+		FAccessor& AccessorColor0 = AccessorAtIndex(Asset->Accessors, GetIndex(Object, *ToString(EMeshAttributeType::COLOR_0)));
+		AttributeAccessors.Emplace(EMeshAttributeType::COLOR_0, AccessorColor0);
+
+		Primitive.MorphTargets.Emplace(AttributeAccessors);
 	}
 
 	void FFileReader::SetupPrimitive(const FJsonObject& Object, FMesh& Mesh, const bool bMeshQuantized, const uint32& PrimitiveIndex) const
@@ -420,29 +409,30 @@ namespace GLTF
 				FText::FromString(Mesh.Name)));
 		}
 
-		const int32                   MaterialIndex = GetIndex(Object, TEXT("material"));
-		const TArray<FAccessor>& A             = Asset->Accessors;
-
-		const FAccessor& Indices = AccessorAtIndex(A, GetIndex(Object, TEXT("indices")));
-
-		// the only required attribute is POSITION
+		const int32 MaterialIndex = GetIndex(Object, TEXT("material"));
+		const FAccessor& Indices = AccessorAtIndex(Asset->Accessors, GetIndex(Object, TEXT("indices")));
+		
 		const FJsonObject& Attributes = *Object.GetObjectField(TEXT("attributes"));
-		FAccessor&   Position   = AccessorAtIndex(Asset->Accessors, GetIndex(Attributes, TEXT("POSITION")));
-		FAccessor&   Normal     = AccessorAtIndex(Asset->Accessors, GetIndex(Attributes, TEXT("NORMAL")));
-		FAccessor&   Tangent    = AccessorAtIndex(Asset->Accessors, GetIndex(Attributes, TEXT("TANGENT")));
-		FAccessor&   TexCoord0  = AccessorAtIndex(Asset->Accessors, GetIndex(Attributes, TEXT("TEXCOORD_0")));
-		FAccessor&   TexCoord1  = AccessorAtIndex(Asset->Accessors, GetIndex(Attributes, TEXT("TEXCOORD_1")));
-		const FAccessor&   Color0     = AccessorAtIndex(A, GetIndex(Attributes, TEXT("COLOR_0")));
-		const FAccessor&   Joints0    = AccessorAtIndex(A, GetIndex(Attributes, TEXT("JOINTS_0")));
-		const FAccessor&   Weights0   = AccessorAtIndex(A, GetIndex(Attributes, TEXT("WEIGHTS_0")));
 
-		Position.bQuantized = bMeshQuantized;
-		Normal.bQuantized = bMeshQuantized;
-		Tangent.bQuantized = bMeshQuantized;
-		TexCoord0.bQuantized = bMeshQuantized;
-		TexCoord1.bQuantized = bMeshQuantized;
+		TArray<TPair<EMeshAttributeType, FAccessor&>> AttributeAccessors;
+		AttributeAccessors.Reserve(EMeshAttributeType::COUNT);
+		for (uint8 AttributeTypeCounter = 0; AttributeTypeCounter < EMeshAttributeType::COLOR_0; AttributeTypeCounter++)
+		{
+			EMeshAttributeType AttributeType = EMeshAttributeType(AttributeTypeCounter);
+			FAccessor& Accessor = AccessorAtIndex(Asset->Accessors, GetIndex(Attributes, *ToString(AttributeType)));
+			Accessor.bQuantized = bMeshQuantized;
+			AttributeAccessors.Emplace(AttributeType, Accessor);
+		}
 
-		Mesh.Primitives.Emplace(Mode, MaterialIndex, Indices, Position, Normal, Tangent, TexCoord0, TexCoord1, Color0, Joints0, Weights0);
+		//Color_0 ... do not need the bMeshQuantized setting.
+		for (uint8 AttributeTypeCounter = EMeshAttributeType::COLOR_0; AttributeTypeCounter < EMeshAttributeType::COUNT; AttributeTypeCounter++)
+		{
+			EMeshAttributeType AttributeType = EMeshAttributeType(AttributeTypeCounter);
+			FAccessor& Accessor = AccessorAtIndex(Asset->Accessors, GetIndex(Attributes, *ToString(AttributeType)));
+			AttributeAccessors.Emplace(AttributeType, Accessor);
+		}
+
+		Mesh.Primitives.Emplace(Mode, MaterialIndex, Indices, AttributeAccessors);
 
 		//Morph Targets:
 		if (Object.HasField(TEXT("targets")))
@@ -538,8 +528,6 @@ namespace GLTF
 			{
 				const int32 NodeIndex = Value->AsNumber();
 				Scene.Nodes.Add(NodeIndex);
-
-				BuildParentIndices(INDEX_NONE, NodeIndex);
 			}
 		}
 
@@ -992,6 +980,8 @@ namespace GLTF
 			}
 		}
 		OutAsset.GenerateNames();
+		
+		ResolveConflictingTextures();
 
 		if (OutAsset.ValidationCheck() != FAsset::Valid)
 		{
@@ -1182,6 +1172,14 @@ namespace GLTF
 
 			SetupNodesType();
 
+			for (FScene& Scene : Asset->Scenes)
+			{
+				for (int32 NodeIndex : Scene.Nodes)
+				{
+					BuildParentIndices(INDEX_NONE, INDEX_NONE, NodeIndex);
+				}
+			}
+
 			BuildRootJoints();
 
 			GenerateInverseBindPosesPerSkinIndices();
@@ -1207,7 +1205,7 @@ namespace GLTF
 			}
 		}
 
-		ExtensionsHandler->SetupAssetExtensions(*JsonRoot);
+		ExtensionsHandler->SetupAssetExtensions(*JsonRoot, InResourcesPath);
 	}
 
 	bool FFileReader::CheckForErrors(int32 StartIndex) const
@@ -1294,7 +1292,7 @@ namespace GLTF
 			{
 				Node.Type = FNode::EType::Camera;
 			}
-			else if (Node.LightIndex != INDEX_NONE)
+			else if (Node.LightIndex != INDEX_NONE || Node.LightIES.Index != INDEX_NONE)
 			{
 				Node.Type = FNode::EType::Light;
 			}
@@ -1372,13 +1370,12 @@ namespace GLTF
 				{
 					FNode& CurrentNode = Asset->Nodes[Skin.Joints[JointCounter]];
 
-					if (CurrentNode.ParentIndex != INDEX_NONE &&
-						Asset->Nodes.IsValidIndex(CurrentNode.ParentIndex) &&
-						Asset->Nodes[CurrentNode.ParentIndex].Type == FNode::EType::Joint &&
-						(Asset->Nodes[CurrentNode.ParentIndex].SkinIndexToGlobalInverseBindMatrix.Contains(SkinIndex) || Asset->Nodes[CurrentNode.ParentIndex].SkinIndexToGlobalInverseBindMatrix.Num() > 0)
+					if (CurrentNode.ParentJointIndex != INDEX_NONE &&
+						Asset->Nodes.IsValidIndex(CurrentNode.ParentJointIndex) &&
+						(Asset->Nodes[CurrentNode.ParentJointIndex].SkinIndexToGlobalInverseBindMatrix.Contains(SkinIndex) || Asset->Nodes[CurrentNode.ParentJointIndex].SkinIndexToGlobalInverseBindMatrix.Num() > 0)
 						)
 					{
-						FNode& ParentNode = Asset->Nodes[CurrentNode.ParentIndex];
+						FNode& ParentNode = Asset->Nodes[CurrentNode.ParentJointIndex];
 
 						//LocalBindPose; //bind pose would be CurrentNode.GlobalInverseBindTransform.Inverse() * ParentNode.GlobalInverseBindTransform
 						FMatrix ParentGlobalInverseBindMatrix;
@@ -1474,18 +1471,33 @@ namespace GLTF
 		}
 	}
 
-	void FFileReader::BuildParentIndices(int32 ParentNodeIndex, int32 CurrentNodeIndex) const
+	void FFileReader::BuildParentIndices(int32 ParentNodeIndex, int32 ParentJointIndex, int32 CurrentNodeIndex) const
 	{
 		if (!Asset->Nodes.IsValidIndex(CurrentNodeIndex))
 		{
 			return;
 		}
+
 		GLTF::FNode& Node = Asset->Nodes[CurrentNodeIndex];
+
+		if (Node.ParentIndex != INDEX_NONE)
+		{
+			//it's already so stop the sequence here.
+			return;
+		}
+
 		Node.ParentIndex = ParentNodeIndex;
+
+		//TODO1: we also should differentiate between Skins
+		//		currently while finding roots and joints, but especially roots, we just look at the type of the Node
+		//		However this way we are taking into account that different skins can have different Skeleton compositions.
+		//		We have to update the FNodes' to contain information as to which Skin are they Joint in.
+		//		Then root calculations should take into account the SkinIdx information and create Roots based on said information.
+		Node.ParentJointIndex = ParentJointIndex;
 
 		for (const int32 ChildNodeIndex : Node.Children)
 		{
-			BuildParentIndices(CurrentNodeIndex, ChildNodeIndex);
+			BuildParentIndices(CurrentNodeIndex, Node.Type == GLTF::FNode::EType::Joint ? CurrentNodeIndex : ParentJointIndex, ChildNodeIndex);
 		}
 	}
 
@@ -1495,9 +1507,10 @@ namespace GLTF
 		{
 			return INDEX_NONE;
 		}
-		while (Asset->Nodes.IsValidIndex(Asset->Nodes[CurrentIndex].ParentIndex) && Asset->Nodes[Asset->Nodes[CurrentIndex].ParentIndex].Type == GLTF::FNode::EType::Joint)
+
+		while (Asset->Nodes.IsValidIndex(Asset->Nodes[CurrentIndex].ParentJointIndex))
 		{
-			CurrentIndex = Asset->Nodes[CurrentIndex].ParentIndex;
+			CurrentIndex = Asset->Nodes[CurrentIndex].ParentJointIndex;
 		}
 		return CurrentIndex;
 	}
@@ -1535,7 +1548,7 @@ namespace GLTF
 					continue;
 				}
 
-				//0. Group RootJointNodes by ParentIndices
+				//0. Group RootJointNodes by ParentIndices or by Index if ParentIndex is -1
 				TMap<int32, FRootJoints> ParentToRootJointIndices;
 				for (size_t JointIndex = 0; JointIndex < Skin.Joints.Num(); JointIndex++)
 				{
@@ -1553,7 +1566,7 @@ namespace GLTF
 						}
 						else
 						{
-							RootJoints = &ParentToRootJointIndices.Add(JointNode.ParentIndex);
+							RootJoints = &ParentToRootJointIndices.Add(JointNode.ParentIndex != INDEX_NONE ? JointNode.ParentIndex : JointNode.Index);
 							RootJoints->Indices.Add(JointNode.Index);
 							RootJoints->ParentDistanceFromRoot = GetRootDistance(JointNode);
 						}
@@ -1626,6 +1639,7 @@ namespace GLTF
 						OriginalNode.Children.Reset();
 						OriginalNode.Children.Add(Node.Index);
 						Node.ParentIndex = OriginalNode.Index;
+						Node.ParentJointIndex = OriginalNode.ParentJointIndex;
 
 						Node.Transform = OriginalNode.Transform;
 						Node.bHasLocalBindPose = true;
@@ -1692,6 +1706,100 @@ namespace GLTF
 			{
 				Asset->Nodes[Index].RootJointIndex = FindRootJointIndex(Index);
 			}
+		}
+	}
+
+	void FFileReader::ResolveConflictingTextures()
+	{
+		TSet<int32> DuplicateTexturesForNormalMap;
+
+		struct FAffectedTextureMaps
+		{
+			TArray<FTextureMap*> TextureMaps;
+		};
+
+		TMap<int32, FAffectedTextureMaps> TextureMapsRequiringUpdate;
+
+		auto AddTextureIndex = [&](TSet<int32>& IndicesSet, int32 TextureIndex)
+		{
+			if (Asset->Textures.IsValidIndex(TextureIndex))
+			{
+				IndicesSet.Add(TextureIndex);
+			}
+		};
+
+		auto AddTextureIndexToMap = [&](TMap<int32, GLTF::FTextureMap*>& IndexToTextureMap, GLTF::FTextureMap* TextureMap)
+		{
+			if (TextureMap && Asset->Textures.IsValidIndex(TextureMap->TextureIndex))
+			{
+				IndexToTextureMap.Emplace(TextureMap->TextureIndex, TextureMap);
+			}
+		};
+
+		for (GLTF::FMaterial& Material : Asset->Materials)
+		{
+			TSet<int32> NormalMapTextureIndices;
+			TSet<int32> ColoredTextureIndices;
+			TMap<int32, GLTF::FTextureMap*> IdToTextureMap;
+
+			// Textures that are used as normal maps
+			AddTextureIndex(NormalMapTextureIndices, Material.Normal.TextureIndex);
+			AddTextureIndex(NormalMapTextureIndices, Material.ClearCoat.NormalMap.TextureIndex);
+			AddTextureIndex(NormalMapTextureIndices, Material.Packing.NormalMap.TextureIndex);
+
+			// To quickly identify the FTextureMaps from the Texture Index
+			AddTextureIndexToMap(IdToTextureMap, &Material.Normal);
+			AddTextureIndexToMap(IdToTextureMap, &Material.ClearCoat.NormalMap);
+			AddTextureIndexToMap(IdToTextureMap, &Material.Packing.NormalMap);
+
+			// Textures that are not used as normal maps
+			AddTextureIndex(ColoredTextureIndices, Material.BaseColor.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.MetallicRoughness.Map.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.SpecularGlossiness.Map.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.ClearCoat.ClearCoatMap.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.ClearCoat.RoughnessMap.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Transmission.TransmissionMap.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Sheen.SheenColorMap.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Sheen.SheenRoughnessMap.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Specular.SpecularMap.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Specular.SpecularColorMap.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Packing.Map.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Iridescence.Texture.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Iridescence.Thickness.Texture.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Anisotropy.Texture.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Occlusion.TextureIndex);
+			AddTextureIndex(ColoredTextureIndices, Material.Emissive.TextureIndex);
+
+			TSet<int32> ConflictingTextureIndices = NormalMapTextureIndices.Intersect(ColoredTextureIndices);
+			if (!ConflictingTextureIndices.IsEmpty())
+			{
+				for (const int32& ConflictingTextureIndex : ConflictingTextureIndices)
+				{
+					if (!TextureMapsRequiringUpdate.Contains(ConflictingTextureIndex))
+					{
+						TextureMapsRequiringUpdate.Emplace(ConflictingTextureIndex, FAffectedTextureMaps());
+					}
+
+					DuplicateTexturesForNormalMap.Add(ConflictingTextureIndex);
+					TextureMapsRequiringUpdate[ConflictingTextureIndex].TextureMaps.Add(IdToTextureMap[ConflictingTextureIndex]);
+				}
+			}
+		}
+
+		// Add the Duplicate textures for normal maps.
+		int32 TextureIndex = Asset->Textures.Num();
+		for (const int32& NormalMapIndex : DuplicateTexturesForNormalMap)
+		{
+			FTexture DuplicateTexture = Asset->Textures[NormalMapIndex];
+			DuplicateTexture.Name += TEXT("_greenFlipped");
+			DuplicateTexture.UniqueId = GLTFNodePrefixStaticHelper::GetTexturePrefix(Asset->Name) + FString::FromInt(TextureIndex);
+			Asset->Textures.Add(DuplicateTexture);
+			FAffectedTextureMaps& AffectedTextureMaps = TextureMapsRequiringUpdate.FindChecked(NormalMapIndex);
+			for (FTextureMap* AffectedTextureMap : AffectedTextureMaps.TextureMaps)
+			{
+				AffectedTextureMap->TextureIndex = TextureIndex;
+			}
+			TextureIndex++;
 		}
 	}
 

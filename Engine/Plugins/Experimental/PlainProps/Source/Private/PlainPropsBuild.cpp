@@ -118,11 +118,18 @@ FBuiltRange* CloneLeaves(FScratchAllocator& Scratch, uint64 Num, const void* InD
 
 //////////////////////////////////////////////////////////////////////////
 
+void FMemberBuilder::AddSuperStruct(FStructId SuperSchema, FBuiltStruct* SuperStruct)
+{
+	check(SuperStruct);
+	check(Members.IsEmpty());
+	Members.Emplace(FBuiltMember::MakeSuper(SuperSchema, SuperStruct));
+	check(IsSuper(Members[0].Schema.Type));
+}
+
 void FMemberBuilder::BuildSuperStruct(FScratchAllocator& Scratch, const FStructDeclaration& Super, const FDebugIds& Debug)
 {
-	// If we need to support EMemberPresence::RequireAll for sub structs,
-	// we need access to struct declaration here or create an empty super
-	// structs that we throw away in BuildAndReset.
+	// If we need to support dense substructs, we need access to struct declaration here 
+	// or create an empty super structs that we throw away in BuildAndReset.
 	if (Members.IsEmpty() || (Members.Num() == 1 && IsSuper(Members[0].Schema.Type)))
 	{
 		return;
@@ -130,20 +137,25 @@ void FMemberBuilder::BuildSuperStruct(FScratchAllocator& Scratch, const FStructD
 	
 	FBuiltStruct* OnlyMember = BuildAndReset(Scratch, Super, Debug);
 	Members.Emplace(FBuiltMember::MakeSuper(Super.Id, MoveTemp(OnlyMember)));
-	check(Members[0].Schema.Type.AsStruct().IsSuper);
+	check(IsSuper(Members[0].Schema.Type));
 }
 
 FBuiltStruct* FMemberBuilder::BuildAndReset(FScratchAllocator& Scratch, const FStructDeclaration& Declared, const FDebugIds& Debug)
 {
-	checkf(!(Declared.Super && Declared.Occupancy == EMemberPresence::RequireAll),
-		TEXT("Requiring sub structs to be dense isn't implemented"));
 #if DO_CHECK
+	if (Declared.Occupancy == EMemberPresence::RequireAll)
+	{
+		checkf(Members.Num() == Declared.NumMembers, TEXT("'%s' requires exactly %d members but %d were added"), *Debug.Print(Declared.Id), Declared.NumMembers, Members.Num());
+		checkf(!Declared.Super, TEXT("Bug, dense substructs should fail DeclareStruct() check"));
+	}
+	
 	// Verify members were added in declared order
 	if (int32 Num = Members.Num())
 	{
+		const bool HasSuper = IsSuper(Members[0].Schema.Type);
 		int32 OrderIdx = 0;
 		TConstArrayView<FMemberId> Order = Declared.GetMemberOrder();
-		int32 SkipSuper = Declared.Super && IsSuper(Members[0].Schema.Type);
+		int32 SkipSuper = Declared.Super && HasSuper;
 		for (FBuiltMember* It = Members.GetData() + SkipSuper, *End = Members.GetData() + Num; It != End; ++It)
 		{
 			FBuiltMember& Member = *It;
@@ -193,8 +205,8 @@ FBuiltStruct* FDenseMemberBuilder::BuildHomo(const FStructDeclaration& Declarati
 template<typename IntType, typename FloatType>
 inline IntType CheckFiniteBitCast(FloatType Value)
 {
-	// Reject NaN / INF and ignore negative zero for now
-	checkf(FMath::IsFinite(Value), TEXT("Saving NaN or INF isn't supported"));
+	// Todo: Decide if we should accept, reject or sanitize NaN / INF / -0
+	//checkf(FMath::IsFinite(Value), TEXT("Saving NaN or INF isn't supported"));
 	return BitCast<IntType>(Value);
 }
 
@@ -210,13 +222,13 @@ uint64 ValueCast(double Value)
 
 //////////////////////////////////////////////////////////////////////////
 
-template<typename SchemaIdType>
-static FMemberSchema MakeMemberSchema(FMemberType Type, SchemaIdType InnerSchema)
+template<typename InnerIdType>
+static FMemberSchema MakeMemberSchema(FMemberType Type, InnerIdType InnerSchema)
 {
-	return {Type, Type, 0, FOptionalSchemaId(InnerSchema), nullptr};
+	return {Type, Type, 0, FOptionalInnerId(InnerSchema), nullptr};
 }
 
-FBuiltMember::FBuiltMember(FMemberId Name, FUnpackedLeafType Leaf, FOptionalEnumSchemaId Enum, uint64 Value)
+FBuiltMember::FBuiltMember(FMemberId Name, FUnpackedLeafType Leaf, FOptionalEnumId Enum, uint64 Value)
 : FBuiltMember(Name, MakeMemberSchema(Leaf.Pack(), Enum), { .Leaf = Value})
 {}
 
@@ -224,13 +236,13 @@ FBuiltMember::FBuiltMember(FMemberId Name, FTypedRange Range)
 : FBuiltMember(Name, MoveTemp(Range.Schema), { .Range = Range.Values })
 {}
 
-FBuiltMember::FBuiltMember(FMemberId Name, FStructSchemaId Schema, FBuiltStruct* Value)
-: FBuiltMember(Name, MakeMemberSchema(DefaultStructType, Schema), { .Struct = Value })
+FBuiltMember::FBuiltMember(FMemberId Name, FStructId Id, FBuiltStruct* Value)
+: FBuiltMember(Name, MakeMemberSchema(DefaultStructType, FInnerId(Id)), { .Struct = Value })
 {}
 
-FBuiltMember FBuiltMember::MakeSuper(FStructSchemaId Schema, FBuiltStruct* Value)
+FBuiltMember FBuiltMember::MakeSuper(FStructId Id, FBuiltStruct* Value)
 {
-	return FBuiltMember(NoId, MakeMemberSchema(SuperStructType, Schema), { .Struct = Value });
+	return FBuiltMember(NoId, MakeMemberSchema(SuperStructType, FInnerId(Id)), { .Struct = Value });
 }
 
 //////////////////////////////////////////////////////////////////////////

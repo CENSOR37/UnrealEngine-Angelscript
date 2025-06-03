@@ -33,6 +33,13 @@ FAutoConsoleVariableRef CVar_SyncKinematicOnGameThread(TEXT("P.Chaos.SyncKinemat
 		"their kinematic target is set. Any other value (e.g. the default -1) means that the behavior is "
 		"determined on a per-object basis with the UpdateKinematicFromSimulation flag in BodyInstance."));
 
+static bool bPullPhysicsStateForceUpdateBounds = false;
+static FAutoConsoleVariableRef CVar_PullPhysicsStateForceUpdateBounds(
+	TEXT("P.Chaos.PullPhysicsStateForceUpdateBounds"),
+	bPullPhysicsStateForceUpdateBounds,
+	TEXT("If true, updates rigid particle bounds regardless of if X or R changed. The optimal setting is false.")
+);
+
 FSingleParticlePhysicsProxy::FSingleParticlePhysicsProxy(TUniquePtr<PARTICLE_TYPE>&& InParticle, FParticleHandle* InHandle, UObject* InOwner)
 	: IPhysicsProxyBase(EPhysicsProxyType::SingleParticleProxy, InOwner, MakeShared<FSingleParticleProxyTimestamp>())
 	, Particle(MoveTemp(InParticle))
@@ -61,74 +68,99 @@ void PushToPhysicsStateImp(const Chaos::FDirtyPropertiesManager& Manager, Chaos:
 	auto RigidHandle = bHasDynamicData ? static_cast<Chaos::FPBDRigidParticleHandle*>(Handle) : nullptr;
 	const FDirtyChaosProperties& ParticleData = Dirty.PropertyData;
 	FPBDRigidsEvolutionGBF& Evolution = *Solver.GetEvolution();
+	
+	const FParticleNonFrequentData* NewNonFrequentData = ParticleData.FindNonFrequentData(Manager, DataIdx);
 
-	if (bResimInitialized)	//todo: assumes particles are always initialized as enabled. This is not true in future versions of code, so check PushData
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	if (FSerializedDataBufferPtr PendingStateData = Dirty.Proxy && !Dirty.Proxy->IsInitialized() ? Solver.GetSerializer().PopPendingInternalSerializedStateForProxy(Dirty.Proxy) : nullptr)
 	{
-		Evolution.EnableParticle(Handle);
-	}
-	// move the copied game thread data into the handle
-	{
-		auto NewXR = ParticleData.FindXR(Manager, DataIdx);
-		auto NewNonFrequentData = ParticleData.FindNonFrequentData(Manager, DataIdx);
-
-		if(NewXR)
+		// Currently we don't serialize collision geometry and shape data, so we need to apply it first
+		// This might change in the future
+		if (NewNonFrequentData)
 		{
-			// @todo(chaos): we need to know if this is a teleport or not and pass that on. See UE-165746
-			// For now we just set bIsTeleport to true since that's the no-impact option for SetParticleTransform
-			// (there would be issues if we report a non-teleport move for an initial-position a long way from the origin)
-			const bool bIsTeleport = true;
-			Evolution.SetParticleTransform(Handle, NewXR->X(), NewXR->R(), bIsTeleport);
-		}
-
-		if(NewNonFrequentData)
-		{
-			// Geometry may have changed, we need to remove the particle and its collisions from the graph
-			Evolution.InvalidateParticle(Handle);
-
 			Handle->SetNonFrequentData(*NewNonFrequentData);
 		}
 
-		auto NewVelocities = bHasKinematicData ? ParticleData.FindVelocities(Manager, DataIdx) : nullptr;
-		if(NewVelocities)
+		Solver.GetSerializer().ApplySerializedStateToParticle(Handle, *PendingStateData);
+	}
+	else
+#endif
+	{
+		if (bResimInitialized)	//todo: assumes particles are always initialized as enabled. This is not true in future versions of code, so check PushData
 		{
-			Evolution.SetParticleVelocities(KinematicHandle, NewVelocities->V(), NewVelocities->W());
+			Evolution.EnableParticle(Handle);
 		}
-
-		auto NewKinematicTargetGT = bHasKinematicData ? ParticleData.FindKinematicTarget(Manager, DataIdx) : nullptr;
-		if (NewKinematicTargetGT)
+		// move the copied game thread data into the handle
 		{
-			Evolution.SetParticleKinematicTarget(KinematicHandle, *NewKinematicTargetGT);
-		}
+			auto NewXR = ParticleData.FindXR(Manager, DataIdx);
+			auto NewDynamicMiscData = ParticleData.FindDynamicMisc(Manager, DataIdx);
 
-		if(NewXR || NewNonFrequentData || NewVelocities || NewKinematicTargetGT)
-		{
-			// Update world-space cached state like the bounds
-			// @todo(chaos): do we need to do this here? It should be done in Integrate and ApplyKinematicTarget so only really Statics need this...
-			const bool bHasKinematicTarget = (NewKinematicTargetGT != nullptr) && (NewKinematicTargetGT->GetMode() == EKinematicTargetMode::Position);
-			const FRigidTransform3 WorldTransform = !bHasKinematicTarget ? FRigidTransform3(Handle->GetX(), Handle->GetR()) : NewKinematicTargetGT->GetTransform();
-			Handle->UpdateWorldSpaceState(WorldTransform, FVec3(0));
-
-			Evolution.DirtyParticle(*Handle);
-		}
-
-		if(bHasDynamicData)
-		{
-			if(auto NewData = ParticleData.FindMassProps(Manager,DataIdx))
+			if(NewXR)
 			{
-				RigidHandle->SetMassProps(*NewData);
+				// @todo(chaos): we need to know if this is a teleport or not and pass that on. See UE-165746
+				// For now we just set bIsTeleport to true since that's the no-impact option for SetParticleTransform
+				// (there would be issues if we report a non-teleport move for an initial-position a long way from the origin)
+				const bool bIsTeleport = true;
+				bool bWakeUp = true;
+				if (NewDynamicMiscData && NewDynamicMiscData->ObjectState() == EObjectStateType::Sleeping)
+				{
+					bWakeUp = false;
+				}
+
+				Evolution.SetParticleTransform(Handle, NewXR->X(), NewXR->R(), bIsTeleport, bWakeUp);
 			}
 
-			if(auto NewData = ParticleData.FindDynamics(Manager, DataIdx))
+			if(NewNonFrequentData)
 			{
-				RigidHandle->SetDynamics(*NewData);
-				Evolution.ResetVSmoothFromForces(*RigidHandle);
+				// Geometry may have changed, we need to remove the particle and its collisions from the graph
+				Evolution.InvalidateParticle(Handle);
+
+				Handle->SetNonFrequentData(*NewNonFrequentData);
 			}
 
-			if(auto NewData = ParticleData.FindDynamicMisc(Manager,DataIdx))
+			auto NewVelocities = bHasKinematicData ? ParticleData.FindVelocities(Manager, DataIdx) : nullptr;
+			if(NewVelocities)
 			{
-				Solver.SetParticleDynamicMisc(RigidHandle, *NewData);
+				Evolution.SetParticleVelocities(KinematicHandle, NewVelocities->V(), NewVelocities->W());
+			}
+			
+			auto NewKinematicTargetGT = bHasKinematicData ? ParticleData.FindKinematicTarget(Manager, DataIdx) : nullptr;
+			if (NewKinematicTargetGT)
+			{
+				Evolution.SetParticleKinematicTarget(KinematicHandle, *NewKinematicTargetGT);
+			}
+
+			if(NewXR || NewNonFrequentData || NewVelocities || NewKinematicTargetGT)
+			{
+				// Update world-space cached state like the bounds
+				// @todo(chaos): do we need to do this here? It should be done in Integrate and ApplyKinematicTarget so only really Statics need this...
+				const bool bHasKinematicTarget = (NewKinematicTargetGT != nullptr) && (NewKinematicTargetGT->GetMode() == EKinematicTargetMode::Position);
+				const FRigidTransform3 WorldTransform = !bHasKinematicTarget ? FRigidTransform3(Handle->GetX(), Handle->GetR()) : NewKinematicTargetGT->GetTransform();
+				Handle->UpdateWorldSpaceState(WorldTransform, FVec3(0));
+
+				Evolution.DirtyParticle(*Handle);
+			}
+
+			if(bHasDynamicData)
+			{
+				if(auto NewData = ParticleData.FindMassProps(Manager,DataIdx))
+				{
+					RigidHandle->SetMassProps(*NewData);
+				}
+
+				if(auto NewData = ParticleData.FindDynamics(Manager, DataIdx))
+				{
+					RigidHandle->SetDynamics(*NewData);
+					Evolution.ResetVSmoothFromForces(*RigidHandle);
+				}
+
+				if(NewDynamicMiscData )
+				{
+					Solver.SetParticleDynamicMisc(RigidHandle, *NewDynamicMiscData);
+				}
 			}
 		}
+	}
 
 		//shape properties
 		bool bUpdateCollisionData = false;
@@ -188,7 +220,6 @@ void PushToPhysicsStateImp(const Chaos::FDirtyPropertiesManager& Manager, Chaos:
 				Evolution.RemoveParticleFromAccelerationStructure(*Handle);
 			}
 		}
-	}
 }
 
 //
@@ -278,8 +309,9 @@ bool FSingleParticlePhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyRigidP
 
 	// Move buffered data into the TPBDRigidParticle without triggering invalidation of the physics state.
 	Chaos::FPBDRigidParticle* Rigid = Particle ? Particle->CastToRigidParticle() : nullptr;
-	if(Rigid)
+	if (Rigid)
 	{
+		bool bNeedUpdateShapeBounds = bPullPhysicsStateForceUpdateBounds;
 		// Note that kinematics should either be updated here (following simulation), or when the
 		// kinematic target is set in FChaosEngineInterface::SetKinematicTarget_AssumesLocked If the
 		// logic in one place is changed, it should be checked in the other place too.
@@ -298,14 +330,36 @@ bool FSingleParticlePhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyRigidP
 				InterpData = GetOrCreateErrorInterpolationData<FProxyInterpolationError>();
 			}
 			check(InterpData);
+			
+
+			const FReal ErrorDistanceSqr = Error->ErrorX.SizeSquared();
+			FReal ErrorCorrectionDuration = RenderInterpolationCVars::RenderInterpErrorCorrectionDuration;
+			FReal MaxErrorCorrection = RenderInterpolationCVars::RenderInterpMaximumErrorCorrectionBeforeSnapping;
+			FReal MaxErrorDesyncTime = RenderInterpolationCVars::RenderInterpMaximumErrorCorrectionDesyncTimeBeforeSnapping;
+			if (FErrorInterpolationSettings * ErrorSettings = InterpData->GetErrorInterpolationSettings())
+			{
+				ErrorCorrectionDuration = ErrorSettings->ErrorCorrectionDuration;
+				MaxErrorCorrection = ErrorSettings->MaximumErrorCorrectionBeforeSnapping;
+				MaxErrorDesyncTime = ErrorSettings->MaximumErrorCorrectionDesyncTimeBeforeSnapping;
+			}
+			MaxErrorCorrection = MaxErrorCorrection * MaxErrorCorrection; // Square the value
+
+			auto VelocitySnapLimitHelper = [ErrorDistanceSqr, MaxErrorDesyncTime](const FVec3& Velocity) -> const bool
+			{
+				if (MaxErrorDesyncTime <= 0.0)
+				{
+					return false;
+				}
+				return ErrorDistanceSqr < (Velocity * MaxErrorDesyncTime).SizeSquared();
+			};
 
 			// If error is within interpolation limit, set the number of physics frames to interpolate over, else leave at 0 frames to instantly correct the error.
 			int32 RenderInterpErrorCorrectionDurationTicks = 0;
-			const FReal MaxErrorCorrection = RenderInterpolationCVars::RenderInterpMaximumErrorCorrectionBeforeSnapping;
-			if (Error->ErrorX.SizeSquared() < (MaxErrorCorrection * MaxErrorCorrection))
+			if (ErrorDistanceSqr < MaxErrorCorrection || VelocitySnapLimitHelper(Rigid->V()) || VelocitySnapLimitHelper(PullData.V) || (NextPullData && VelocitySnapLimitHelper(NextPullData->V)))
 			{
-				RenderInterpErrorCorrectionDurationTicks = FMath::FloorToInt32(RenderInterpolationCVars::RenderInterpErrorCorrectionDuration / AsyncFixedTimeStep); // Convert duration from seconds to simulation ticks
+				RenderInterpErrorCorrectionDurationTicks = FMath::FloorToInt32(ErrorCorrectionDuration / AsyncFixedTimeStep); // Convert duration from seconds to simulation ticks
 			}
+
 			InterpData->AccumlateErrorXR(Error->ErrorX, Error->ErrorR, SolverSyncTimestamp, RenderInterpErrorCorrectionDurationTicks);
 			
 			const int32 RenderInterpErrorVelocitySmoothingDurationTicks = FMath::FloorToInt32(RenderInterpolationCVars::RenderInterpErrorVelocitySmoothingDuration / AsyncFixedTimeStep); // Convert duration from seconds to simulation ticks
@@ -340,10 +394,7 @@ bool FSingleParticlePhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyRigidP
 					FVec3 Target = FMath::Lerp(*Prev, NextPullData->X, *Alpha);
 					if (bIsReplicationErrorSmoothing)
 					{
-						if (RenderInterpolationCVars::RenderInterpErrorDirectionalDecayMultiplier > 0.0f)
-						{
-							DirectionalDecayPerformed = InterpData->DirectionalDecay(NextPullData->X - *Prev);
-						}
+						DirectionalDecayPerformed = InterpData->DirectionalDecay(NextPullData->X - *Prev, RenderInterpolationCVars::RenderInterpErrorDirectionalDecayMultiplier);
 
 						Target += InterpData->GetErrorX(*Alpha);
 
@@ -364,7 +415,8 @@ bool FSingleParticlePhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyRigidP
 						}
 					}
 
-					Rigid->SetX(Target, false);					
+					Rigid->SetX(Target, false);
+					bNeedUpdateShapeBounds = true;
 				}
 
 				if (const FQuat* Prev = LerpHelper(PullData.R, ProxyTimestamp->OverWriteR))
@@ -372,9 +424,10 @@ bool FSingleParticlePhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyRigidP
 					FQuat Target = FMath::Lerp(*Prev, NextPullData->R, *Alpha);
 					if (bIsReplicationErrorSmoothing)
 					{
-						Target = InterpData->GetErrorR(*Alpha) * Target;
+						Target = Target * InterpData->GetErrorR(*Alpha); // Add rotational error offset in local space
 					}
 					Rigid->SetR(Target, false);
+					bNeedUpdateShapeBounds = true;
 				}
 				
 #if CHAOS_DEBUG_DRAW
@@ -390,7 +443,7 @@ bool FSingleParticlePhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyRigidP
 						if (Error)
 						{
 							Chaos::FDebugDrawQueue::GetInstance().DrawDebugBox(ZOffset + PullData.X, FVector(4, 2, 2), PullData.R, FColor::Red, false, 5.f, 0, 0.5f);
-							Chaos::FDebugDrawQueue::GetInstance().DrawDebugDirectionalArrow(ZOffset + PullData.X, ZOffset + (PullData.X + InterpData->GetErrorX(0)), 1, FColor::Red, false, 5.0f, 0, 0.5f);
+							Chaos::FDebugDrawQueue::GetInstance().DrawDebugDirectionalArrow(ZOffset + (PullData.X + Error->ErrorX), ZOffset + PullData.X, 1, FColor::Red, false, 5.0f, 0, 0.5f);
 						}
 
 						if (InterpData->IsErrorVelocitySmoothing())
@@ -439,11 +492,13 @@ bool FSingleParticlePhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyRigidP
 				if (SolverSyncTimestamp >= ProxyTimestamp->OverWriteX.Timestamp)
 				{
 					Rigid->SetX(PullData.X, false);
+					bNeedUpdateShapeBounds = true;
 				}
 
 				if (SolverSyncTimestamp >= ProxyTimestamp->OverWriteR.Timestamp)
 				{
 					Rigid->SetR(PullData.R, false);
+					bNeedUpdateShapeBounds = true;
 				}
 			}
 
@@ -463,7 +518,10 @@ bool FSingleParticlePhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyRigidP
 			}
 		}
 		
-		Rigid->UpdateShapeBounds();
+		if (bNeedUpdateShapeBounds)
+		{
+			Rigid->UpdateShapeBounds();
+		}
 	}
 	return true;
 }

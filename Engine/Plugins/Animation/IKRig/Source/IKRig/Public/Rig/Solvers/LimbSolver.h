@@ -1,14 +1,18 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
 #include "CoreMinimal.h"
+#include "IKRigSolverBase.h"
 #include "LimbSolver.generated.h"
 
-USTRUCT()
-struct IKRIG_API FLimbSolverSettings
+USTRUCT(BlueprintType)
+struct FLimbSolverSettings : public FIKRigSolverSettingsBase
 {
 	GENERATED_BODY()
+
+	// make this polymorphic
+	virtual ~FLimbSolverSettings() {};
 
 	/** Precision (distance to the target) */
 	UPROPERTY(EditAnywhere, Category = "Limb Solver Settings", meta = (ClampMin = "0.0"))

@@ -112,8 +112,11 @@ public:
 	TSharedPtr<UE::MovieGraph::IMovieGraphOutputMerger> GetOutputMerger() const { return OutputMerger; }
 
 	/** Gets cached data for cloth simulations, needed to save/restore cloth sub-stepping. */
-	TMap<TWeakObjectPtr<UObject>, TArray<MoviePipeline::FClothSimSettingsCache>> GetClothSimCache() const { return ClothSimCache; }
-	
+	const TMap<TWeakObjectPtr<UObject>, TArray<MoviePipeline::FClothSimSettingsCache>>& GetClothSimCache() const { return ClothSimCache; }
+
+	/** Gets cached data for cloth simulations, needed to save/restore cloth sub-stepping. */
+	TMap<TWeakObjectPtr<UObject>, TArray<MoviePipeline::FClothSimSettingsCache>>& GetClothSimCache() { return ClothSimCache; }
+
 	/** Writing images to disk is an async process. When you start writing, declare a future with the filename you will eventually write to, and complete the future once it is on disk. */
 	void AddOutputFuture(TFuture<bool>&& InOutputFuture, const UE::MovieGraph::FMovieGraphOutputFutureData& InData);
 	
@@ -147,8 +150,21 @@ protected:
 	virtual void OnEngineTickEndFrame();
 	virtual void RenderFrame();
 	virtual void BuildShotListFromDataSource();
+
+	/**
+	 * Sends the rendered pixel data to all file output nodes (they will use the "mask" provided to determine if they need to process the data).
+	 * OnReceiveImageData() will be called on each of these nodes, and in turn they will typically call AddOutputFuture() on the pipeline to
+	 * provide a future that communicates the status of their write task.
+	 */
 	virtual void ProcessOutstandingFinishedFrames();
-	virtual void ProcessOutstandingFutures();
+
+	/**
+	 * Processes any futures that have completed by updating GeneratedOutputData. Futures are processed sequentially in the order that they're
+	 * generated. If the future next-in-line to be processed has not completed, this will early exit, and must be called again to continue
+	 * processing futures. Optionally, all futures can be processed by setting "bStallAndProcessAllFutures" to true; this will still process
+	 * all futures sequentially, but waits for the current one to finish before moving on to the next (and so on).
+	 */
+	virtual void ProcessOutstandingFutures(const bool bStallAndProcessAllFutures = false);
 
 	virtual void TickProducingFrames();
 	virtual void TickPostFinalizeExport(const bool bInForceFinish);
@@ -173,12 +189,6 @@ protected:
 	virtual void ExecutePostJobScripts(const FMoviePipelineOutputData& InData);
 	virtual void ExecutePreShotScripts(const TObjectPtr<UMoviePipelineExecutorShot>& InShot);
 	virtual void ExecutePostShotScripts(const FMoviePipelineOutputData& InData);
-
-	/**
-	 * Helps duplicate graph configs. Prevents re-duplications, duplicates sub-graphs (updates subgraph nodes accordingly), and potentially more.
-	 * Returns the duplicated graph.
-	 */
-	UMovieGraphConfig* DuplicateConfigRecursive(UMovieGraphConfig* InGraphToDuplicate, TMap<TObjectPtr<UMovieGraphConfig>, TObjectPtr<UMovieGraphConfig>>& OutDuplicatedGraphs);
 
 	/** Helps update variable assignments on the provided job to use duplicated graphs (reflected in the original-to-duplicate graph mapping). */
 	template<typename JobType>

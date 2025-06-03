@@ -68,17 +68,17 @@ public class uLangCore : ModuleRules
 			PublicDefinitions.Add("ULANG_IS_MONOLITHIC=0");
 		}
 
-		if (Target.bUseAutoRTFMCompiler)
-		{
-			// bAllowAutoRTFMInstrumentation needs a dependency on Core for the runtime.
-			PrivateDependencyModuleNames.Add("Core");
-		}
+		PrivateDependencyModuleNames.Add("AutoRTFM");
+		PrivateDefinitions.Add("UE_AUTORTFM_DO_NOT_INCLUDE_PLATFORM_H=1");
 
 		// uLang is built and placed in Engine/Binaries/<Platform>/NotForLicensees. We want to add this to others that depend on us
 		string EngineDir = Path.GetFullPath(Target.RelativeEnginePath);
 		if (Target.IsInPlatformGroup(UnrealPlatformGroup.Unix))
 		{
-			PublicRuntimeLibraryPaths.Add(Path.Combine(EngineDir, "Binaries", Target.Platform.ToString()));
+			PublicRuntimeLibraryPaths.Add(Path.Combine(EngineDir, "Binaries", Target.Platform.ToString(), "NotForLicensees"));
 		}
+
+		CppCompileWarningSettings.SwitchUnhandledEnumeratorWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 	}
 }

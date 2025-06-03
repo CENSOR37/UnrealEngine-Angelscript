@@ -5,6 +5,8 @@
 #include "PackedNormal.h"
 #include "GeometryCacheMeshData.generated.h"
 
+#define UE_API GEOMETRYCACHE_API
+
 /** Stores per-batch data used for rendering */
 USTRUCT()
 struct FGeometryCacheMeshBatchInfo
@@ -92,7 +94,7 @@ struct FGeometryCacheVertexInfo
 
 /** Stores per Track/Mesh data used for rendering*/
 USTRUCT()
-struct GEOMETRYCACHE_API FGeometryCacheMeshData
+struct FGeometryCacheMeshData
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -100,20 +102,6 @@ struct GEOMETRYCACHE_API FGeometryCacheMeshData
 	: BoundingBox(EForceInit::ForceInitToZero)
 	, Hash(0)
 	{}
-
-	~FGeometryCacheMeshData()
-	{
-		Positions.Empty();
-		TextureCoordinates.Empty();
-		TangentsX.Empty();
-		TangentsZ.Empty();
-		Colors.Empty();
-		ImportedVertexNumbers.Empty();
-
-		MotionVectors.Empty();
-		BatchesInfo.Empty();
-		BoundingBox.Init();
-	}
 	
 	/** Draw-able vertex data */
 	TArray<FVector3f> Positions;
@@ -135,6 +123,9 @@ struct GEOMETRYCACHE_API FGeometryCacheMeshData
 	TArray<uint32> Indices;	
 	/** Info on the vertex attributes */
 	FGeometryCacheVertexInfo VertexInfo;
+
+	/** A reusable array of bytes used to decode frame data. */
+	TArray<uint8> TempBytes;
 		
 	/** Serialization for FVertexAnimationSample. */
 	friend GEOMETRYCACHE_API FArchive& operator<<(FArchive& Ar, FGeometryCacheMeshData& Mesh);
@@ -173,14 +164,10 @@ struct GEOMETRYCACHE_API FGeometryCacheMeshData
 	}
 
 	/** Return a hash of the content of the GeometryCacheMeshData */
-	uint64 GetHash() const;
+	UE_API uint64 GetHash() const;
 
 private:
 	mutable uint64 Hash;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "DynamicMeshBuilder.h"
-#include "UObject/GeometryObjectVersion.h"
-#endif
+#undef UE_API

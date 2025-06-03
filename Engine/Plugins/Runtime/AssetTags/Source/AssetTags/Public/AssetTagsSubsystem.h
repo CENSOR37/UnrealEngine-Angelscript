@@ -2,23 +2,15 @@
 
 #pragma once
 
+#include "CollectionManagerScriptingTypes.h"
 #include "Subsystems/EngineSubsystem.h"
 #include "UObject/Package.h"
 #include "AssetTagsSubsystem.generated.h"
 
-UENUM(DisplayName="Collection Share Type", meta=(ScriptName="CollectionShareType"))
-enum class ECollectionScriptingShareType : uint8
-{
-	/** This collection is only visible to you and is not in source control. */
-	Local,
-	/** This collection is only visible to you. */
-	Private,
-	/** This collection is visible to everyone. */
-	Shared,
-};
+#define UE_API ASSETTAGS_API
 
-UCLASS()
-class ASSETTAGS_API UAssetTagsSubsystem : public UEngineSubsystem
+UCLASS(MinimalAPI)
+class UAssetTagsSubsystem : public UEngineSubsystem
 {
 	GENERATED_BODY()
 
@@ -32,8 +24,9 @@ public:
 	 *
 	 * @return True if the collection was created, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool CreateCollection(const FName Name, const ECollectionScriptingShareType ShareType);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool CreateCollection(const FName Name, const ECollectionScriptingShareType ShareType);
 	
 	/**
 	 * Destroy the given collection.
@@ -42,8 +35,9 @@ public:
 	 *
 	 * @return True if the collection was destroyed, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool DestroyCollection(const FName Name);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool DestroyCollection(const FName Name);
 	
 	/**
 	 * Rename the given collection.
@@ -53,8 +47,9 @@ public:
 	 *
 	 * @return True if the collection was renamed, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool RenameCollection(const FName Name, const FName NewName);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool RenameCollection(const FName Name, const FName NewName);
 	
 	/**
 	 * Re-parent the given collection.
@@ -64,8 +59,9 @@ public:
 	 *
 	 * @return True if the collection was renamed, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool ReparentCollection(const FName Name, const FName NewParentName);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool ReparentCollection(const FName Name, const FName NewParentName);
 
 	/**
 	 * Remove all assets from the given collection.
@@ -74,8 +70,9 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool EmptyCollection(const FName Name);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool EmptyCollection(const FName Name);
 
 	/**
 	 * Add the given asset to the given collection.
@@ -85,12 +82,13 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags", DisplayName="Add Asset To Collection")
-	bool K2_AddAssetToCollection(const FName Name, const FSoftObjectPath& AssetPath);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", DisplayName="Add Asset To Collection", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool K2_AddAssetToCollection(const FName Name, const FSoftObjectPath& AssetPath);
 
 	UE_DEPRECATED(5.1, "Names containing full asset paths are deprecated. Use Soft Object Path instead.")
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool AddAssetToCollection(const FName Name, const FName AssetPathName);
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta = (DeprecatedFunction, DeprecationMessage = "Names containing full asset paths are deprecated. Use Soft Object Path instead."))
+	UE_API bool AddAssetToCollection(const FName Name, const FName AssetPathName);
 
 	/**
 	 * Add the given asset to the given collection.
@@ -100,8 +98,9 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool AddAssetDataToCollection(const FName Name, const FAssetData& AssetData);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool AddAssetDataToCollection(const FName Name, const FAssetData& AssetData);
 
 	/**
 	 * Add the given asset to the given collection.
@@ -111,8 +110,9 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool AddAssetPtrToCollection(const FName Name, const UObject* AssetPtr);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool AddAssetPtrToCollection(const FName Name, const UObject* AssetPtr);
 	
 	/**
 	 * Add the given assets to the given collection.
@@ -122,12 +122,13 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags", DisplayName="Add Assets To Collection")
-	bool K2_AddAssetsToCollection(const FName Name, const TArray<FSoftObjectPath>& AssetPaths);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", DisplayName="Add Assets To Collection", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool K2_AddAssetsToCollection(const FName Name, const TArray<FSoftObjectPath>& AssetPaths);
 	 
 	UE_DEPRECATED(5.1, "Names containing full asset paths are deprecated. Use Soft Object Path instead.")
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool AddAssetsToCollection(const FName Name, const TArray<FName>& AssetPathNames);
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta = (DeprecatedFunction, DeprecationMessage = "Names containing full asset paths are deprecated. Use Soft Object Path instead."))
+	UE_API bool AddAssetsToCollection(const FName Name, const TArray<FName>& AssetPathNames);
 
 	/**
 	 * Add the given assets to the given collection.
@@ -137,8 +138,9 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool AddAssetDatasToCollection(const FName Name, const TArray<FAssetData>& AssetDatas);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool AddAssetDatasToCollection(const FName Name, const TArray<FAssetData>& AssetDatas);
 
 	/**
 	 * Add the given assets to the given collection.
@@ -148,8 +150,9 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool AddAssetPtrsToCollection(const FName Name, const TArray<UObject*>& AssetPtrs);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool AddAssetPtrsToCollection(const FName Name, const TArray<UObject*>& AssetPtrs);
 
 	/**
 	 * Remove the given asset from the given collection.
@@ -159,12 +162,13 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags", DisplayName="Remove Asset From Collection")
-	bool K2_RemoveAssetFromCollection(const FName Name, const FSoftObjectPath& AssetPath);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", DisplayName="Remove Asset From Collection", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool K2_RemoveAssetFromCollection(const FName Name, const FSoftObjectPath& AssetPath);
 
 	UE_DEPRECATED(5.1, "Names containing full asset paths are deprecated, use Soft Object Path instead.")
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool RemoveAssetFromCollection(const FName Name, const FName AssetPathName);
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta = (DeprecatedFunction, DeprecationMessage = "Names containing full asset paths are deprecated. Use Soft Object Path instead."))
+	UE_API bool RemoveAssetFromCollection(const FName Name, const FName AssetPathName);
 
 	/**
 	 * Remove the given asset from the given collection.
@@ -174,8 +178,9 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool RemoveAssetDataFromCollection(const FName Name, const FAssetData& AssetData);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool RemoveAssetDataFromCollection(const FName Name, const FAssetData& AssetData);
 
 	/**
 	 * Remove the given asset from the given collection.
@@ -185,8 +190,9 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool RemoveAssetPtrFromCollection(const FName Name, const UObject* AssetPtr);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool RemoveAssetPtrFromCollection(const FName Name, const UObject* AssetPtr);
 	
 	/**
 	 * Remove the given assets from the given collection.
@@ -196,12 +202,13 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags", DisplayName="Remove Assets From Collection")
-	bool K2_RemoveAssetsFromCollection(const FName Name, const TArray<FSoftObjectPath>& AssetPaths);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", DisplayName="Remove Assets From Collection", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool K2_RemoveAssetsFromCollection(const FName Name, const TArray<FSoftObjectPath>& AssetPaths);
 
 	UE_DEPRECATED(5.1, "Names containing full asset paths are deprecated. Use Soft Object Path instead.")
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool RemoveAssetsFromCollection(const FName Name, const TArray<FName>& AssetPathNames);
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta = (DeprecatedFunction, DeprecationMessage = "Names containing full asset paths are deprecated. Use Soft Object Path instead."))
+	UE_API bool RemoveAssetsFromCollection(const FName Name, const TArray<FName>& AssetPathNames);
 
 	/**
 	 * Remove the given assets from the given collection.
@@ -211,8 +218,9 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool RemoveAssetDatasFromCollection(const FName Name, const TArray<FAssetData>& AssetDatas);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool RemoveAssetDatasFromCollection(const FName Name, const TArray<FAssetData>& AssetDatas);
 
 	/**
 	 * Remove the given assets from the given collection.
@@ -222,74 +230,78 @@ public:
 	 *
 	 * @return True if the collection was modified, false otherwise (see the output log for details on error).
 	 */
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool RemoveAssetPtrsFromCollection(const FName Name, const TArray<UObject*>& AssetPtrs);
+	UE_DEPRECATED(5.6, "Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead.")
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta=(DeprecatedFunction, DeprecationMessage="Collection Manager Scripting Subsystem has been introduced as a new top level object for managing collections. Use that instead."))
+	UE_API bool RemoveAssetPtrsFromCollection(const FName Name, const TArray<UObject*>& AssetPtrs);
 #endif 	// WITH_EDITOR
 
 	/**
 	 * Check whether the given collection exists.
-	 *
+	 * Use this for in-game access. Use the Collections Manager Scripting Subsystem for any other use case.
+	 * 
 	 * @param Name Name of the collection to test.
 	 *
 	 * @return True if the collection exists, false otherwise.
 	 */
 	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	bool CollectionExists(const FName Name);
+	UE_API bool CollectionExists(const FName Name);
 
 	/**
 	 * Get the names of all available collections.
-	 *
+	 * Use this for in-game access. Use the Collections Manager Scripting Subsystem for any other use case.
+	 * 
 	 * @return Names of all available collections.
 	 */
 	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	TArray<FName> GetCollections();
+	UE_API TArray<FName> GetCollections();
 
 	/**
 	 * Get the assets in the given collection.
+	 * Use this for in-game access. Use the Collections Manager Scripting Subsystem for any other use case.
 	 * 
 	 * @param Name Name of the collection to test.
 	 *
 	 * @return Assets in the given collection.
 	 */
 	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	TArray<FAssetData> GetAssetsInCollection(const FName Name);
+	UE_API TArray<FAssetData> GetAssetsInCollection(const FName Name);
 
 	/**
 	 * Get the names of the collections that contain the given asset.
+	 * Use this for in-game access. Use the Collections Manager Scripting Subsystem for any other use case.
 	 * 
 	 * @param AssetPathName Asset to test (its path name, eg) /Game/MyFolder/MyAsset.MyAsset).
 	 *
 	 * @return Names of the collections that contain the asset.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AssetTags", DisplayName="Get Collections Containing Asset")
-	TArray<FName> K2_GetCollectionsContainingAsset(const FSoftObjectPath& AssetPath);
+	UE_API TArray<FName> K2_GetCollectionsContainingAsset(const FSoftObjectPath& AssetPath);
 
 	UE_DEPRECATED(5.1, "Names containing full asset paths are deprecated. Use Soft Object Path instead.")
-	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	TArray<FName> GetCollectionsContainingAsset(const FName AssetPathName);
+	UFUNCTION(BlueprintCallable, Category="AssetTags", meta = (DeprecatedFunction, DeprecationMessage = "Names containing full asset paths are deprecated. Use Soft Object Path instead."))
+	UE_API TArray<FName> GetCollectionsContainingAsset(const FName AssetPathName);
 
 	/**
 	 * Get the names of the collections that contain the given asset.
+	 * Use this for in-game access. Use the Collections Manager Scripting Subsystem for any other use case.
 	 * 
 	 * @param AssetData Asset to test.
 	 *
 	 * @return Names of the collections that contain the asset.
 	 */
 	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	TArray<FName> GetCollectionsContainingAssetData(const FAssetData& AssetData);
+	UE_API TArray<FName> GetCollectionsContainingAssetData(const FAssetData& AssetData);
 
 	/**
 	 * Get the names of the collections that contain the given asset.
+	 * Use this for in-game access. Use the Collections Manager Scripting Subsystem for any other use case.
 	 * 
 	 * @param AssetPtr Asset to test.
 	 *
 	 * @return Names of the collections that contain the asset.
 	 */
 	UFUNCTION(BlueprintCallable, Category="AssetTags")
-	TArray<FName> GetCollectionsContainingAssetPtr(const UObject* AssetPtr);
+	UE_API TArray<FName> GetCollectionsContainingAssetPtr(const UObject* AssetPtr);
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "AssetRegistry/AssetData.h"
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

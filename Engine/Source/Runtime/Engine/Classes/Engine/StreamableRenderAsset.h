@@ -290,7 +290,10 @@ protected:
 	/** FStreamingRenderAsset index used by the texture streaming system. */
 	UPROPERTY(transient, duplicatetransient, NonTransactional)
 	int32 StreamingIndex = INDEX_NONE;
-
+	
+	friend class FAsyncRenderAssetStreamingData;
+	friend class FSimpleStreamableAssetManager;
+	int32 SimpleStreamableAssetManagerIndex = INDEX_NONE;
 public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = LevelOfDetail, AssetRegistrySearchable, AdvancedDisplay)
 	uint8 NeverStream : 1;
@@ -311,6 +314,10 @@ public:
 	UPROPERTY(transient)
 	uint8 bIgnoreStreamingMipBias : 1;
 
+	/** Object marked as being part of Editors Pool */
+	UPROPERTY(transient)
+	uint8 bMarkAsEditorStreamingPool : 1;
+	
 protected:
 	/** Whether to use the extra cinematic quality mip-levels, when we're forcing mip-levels to be resident. */
 	UPROPERTY(transient)

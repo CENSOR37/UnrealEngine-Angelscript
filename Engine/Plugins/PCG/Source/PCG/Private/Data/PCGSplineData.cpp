@@ -3,17 +3,27 @@
 #include "Data/PCGSplineData.h"
 
 #include "PCGContext.h"
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
 #include "Data/PCGPolyLineData.h"
 #include "Data/PCGProjectionData.h"
 #include "Data/PCGSpatialData.h"
 #include "Elements/PCGSplineSampler.h"
 #include "Helpers/PCGHelpers.h"
+#include "Metadata/Accessors/PCGSplineAccessor.h"
 
 #include "Components/SplineComponent.h"
 #include "Serialization/ArchiveCrc32.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGSplineData)
+
+#define LOCTEXT_NAMESPACE "PCGSplineData"
+
+UPCGSplineData::UPCGSplineData()
+{
+	check(Metadata);
+	Metadata->SetupDomain(PCGMetadataDomainID::Elements, /*bIsDefault=*/true);
+}
 
 void UPCGSplineData::Initialize(const USplineComponent* InSpline)
 {
@@ -35,9 +45,9 @@ void UPCGSplineData::Initialize(const USplineComponent* InSpline)
 	CachedBounds = CachedBounds.ExpandBy(SplinePointsRadius, SplinePointsRadius);
 }
 
-void UPCGSplineData::Initialize(const TArray<FSplinePoint>& InSplinePoints, bool bIsClosedLoop, const FTransform& InTransform)
+void UPCGSplineData::Initialize(const TArray<FSplinePoint>& InSplinePoints, bool bIsClosedLoop, const FTransform& InTransform, TArray<PCGMetadataEntryKey> InOptionalEntryKeys)
 {
-	SplineStruct.Initialize(InSplinePoints, bIsClosedLoop, InTransform);
+	SplineStruct.Initialize(InSplinePoints, bIsClosedLoop, InTransform, std::move(InOptionalEntryKeys));
 
 	CachedBounds = SplineStruct.GetBounds();
 
@@ -52,6 +62,12 @@ void UPCGSplineData::Initialize(const TArray<FSplinePoint>& InSplinePoints, bool
 
 	CachedBounds = CachedBounds.ExpandBy(SplinePointsRadius, SplinePointsRadius);
 	CachedBounds = CachedBounds.TransformBy(InTransform);
+}
+
+void UPCGSplineData::K2_Initialize(const TArray<FSplinePoint>& InSplinePoints, bool bInClosedLoop, const FTransform& InTransform,
+	TArray<int64> InOptionalEntryKeys)
+{
+	Initialize(InSplinePoints, bInClosedLoop, InTransform, std::move(InOptionalEntryKeys));
 }
 
 void UPCGSplineData::Initialize(const FPCGSplineStruct& InSplineStruct)
@@ -86,10 +102,37 @@ void UPCGSplineData::AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const
 		Metadata->AddToCrc(Ar, bFullDataCrc);
 	}
 
-	uint32 UniqueTypeID = StaticClass()->GetDefaultObject()->GetUniqueID();
-	Ar << UniqueTypeID;
+	FString ClassName = StaticClass()->GetPathName();
+	Ar << ClassName;
 
 	Ar << SplineStruct;
+}
+
+FPCGMetadataDomainID UPCGSplineData::GetMetadataDomainIDFromSelector(const FPCGAttributePropertySelector& InSelector) const
+{
+	const FName DomainName = InSelector.GetDomainName();
+
+	if (DomainName == PCGSplineData::ControlPointDomainName)
+	{
+		return PCGMetadataDomainID::Elements;
+	}
+	else
+	{
+		return Super::GetMetadataDomainIDFromSelector(InSelector);
+	}
+}
+
+bool UPCGSplineData::SetDomainFromDomainID(const FPCGMetadataDomainID& InDomainID, FPCGAttributePropertySelector& InOutSelector) const
+{
+	if (InDomainID == PCGMetadataDomainID::Elements)
+	{
+		InOutSelector.SetDomainName(PCGSplineData::ControlPointDomainName, /*bResetExtraNames=*/false);
+		return true;
+	}
+	else
+	{
+		return Super::SetDomainFromDomainID(InDomainID, InOutSelector);
+	}
 }
 
 FTransform UPCGSplineData::GetTransform() const
@@ -104,6 +147,11 @@ int UPCGSplineData::GetNumSegments() const
 
 FVector::FReal UPCGSplineData::GetSegmentLength(int SegmentIndex) const
 {
+	if (SegmentIndex >= SplineStruct.GetNumberOfSplineSegments() || SegmentIndex < 0)
+	{
+		return 0.0;
+	}
+
 	return SplineStruct.GetDistanceAlongSplineAtSplinePoint(SegmentIndex + 1) - SplineStruct.GetDistanceAlongSplineAtSplinePoint(SegmentIndex);
 }
 
@@ -125,13 +173,13 @@ FTransform UPCGSplineData::GetTransformAtDistance(int SegmentIndex, FVector::FRe
 FVector::FReal UPCGSplineData::GetCurvatureAtDistance(int SegmentIndex, FVector::FReal Distance) const
 {
 	const float FullDistance = SplineStruct.GetDistanceAlongSplineAtSplinePoint(SegmentIndex) + Distance;
-	const float Param = SplineStruct.SplineCurves.ReparamTable.Eval(FullDistance, 0.0f);
+	const float Param = SplineStruct.GetSplineRepramTable().Eval(FullDistance, 0.0f);
 
 	// Since we need the first derivative (e.g. very similar to direction) to have its norm, we'll get the value directly
-	const FVector FirstDerivative = SplineStruct.SplineCurves.Position.EvalDerivative(Param, FVector::ZeroVector);
+	const FVector FirstDerivative = SplineStruct.GetSplinePointsPosition().EvalDerivative(Param, FVector::ZeroVector);
 	const FVector::FReal FirstDerivativeLength = FMath::Max(FirstDerivative.Length(), UE_DOUBLE_SMALL_NUMBER);
 	const FVector ForwardVector = FirstDerivative / FirstDerivativeLength;
-	const FVector SecondDerivative = SplineStruct.SplineCurves.Position.EvalSecondDerivative(Param, FVector::ZeroVector);
+	const FVector SecondDerivative = SplineStruct.GetSplinePointsPosition().EvalSecondDerivative(Param, FVector::ZeroVector);
 	// Orthogonalize the second derivative and obtain the curvature vector
 	const FVector CurvatureVector = SecondDerivative - (SecondDerivative | ForwardVector) * ForwardVector;
 	
@@ -146,14 +194,14 @@ FVector::FReal UPCGSplineData::GetCurvatureAtDistance(int SegmentIndex, FVector:
 float UPCGSplineData::GetInputKeyAtDistance(int SegmentIndex, FVector::FReal Distance) const
 {
 	const float FullDistance = GetDistanceAtSegmentStart(SegmentIndex) + Distance;
-	return SplineStruct.SplineCurves.ReparamTable.Eval(FullDistance, 0.0f);
+	return SplineStruct.GetSplineRepramTable().Eval(FullDistance, 0.0f);
 }
 
 void UPCGSplineData::GetTangentsAtSegmentStart(int SegmentIndex, FVector& OutArriveTangent, FVector& OutLeaveTangent) const
 {
-	check(SplineStruct.SplineCurves.Position.Points.IsValidIndex(SegmentIndex));
-	OutArriveTangent = SplineStruct.SplineCurves.Position.Points[SegmentIndex].ArriveTangent;
-	OutLeaveTangent = SplineStruct.SplineCurves.Position.Points[SegmentIndex].LeaveTangent;
+	check(SplineStruct.GetSplinePointsPosition().Points.IsValidIndex(SegmentIndex));
+	OutArriveTangent = SplineStruct.GetSplinePointsPosition().Points[SegmentIndex].ArriveTangent;
+	OutLeaveTangent = SplineStruct.GetSplinePointsPosition().Points[SegmentIndex].LeaveTangent;
 }
 
 FVector::FReal UPCGSplineData::GetDistanceAtSegmentStart(int SegmentIndex) const
@@ -171,19 +219,287 @@ FTransform UPCGSplineData::GetTransformAtAlpha(float Alpha) const
 	return SplineStruct.GetTransformAtSplineInputKey(GetInputKeyAtAlpha(Alpha), ESplineCoordinateSpace::World);
 }
 
+void UPCGSplineData::WriteMetadataToPoint(float InputKey, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const
+{
+	if (!OutMetadata || !ensure(Metadata))
+	{
+		return;
+	}
+
+	const FPCGMetadataDomain* MetadataDomain = Metadata->GetConstMetadataDomain(PCGMetadataDomainID::Elements);
+	FPCGMetadataDomain* OutMetadataDomain = OutMetadata->GetMetadataDomain(PCGMetadataDomainID::Elements);
+
+	if (!MetadataDomain || !OutMetadataDomain)
+	{
+		return;
+	}
+	
+	// TODO: Better interpolation, for now just interpolate values that can be interpolated, otherwise treat the attribute as constant along the segment.
+	TConstArrayView<PCGMetadataEntryKey> EntryKeys = SplineStruct.GetConstControlPointsEntryKeys();
+	if (!EntryKeys.IsEmpty())
+	{
+		const TTuple<int, float> PreviousIndexAndKey = SplineStruct.GetSegmentStartIndexAndKeyAtInputKey(InputKey);
+		const int PreviousIndex = PreviousIndexAndKey.Get<0>();
+		const float PreviousInputKey = PreviousIndexAndKey.Get<1>();
+
+		if (PreviousIndex == INDEX_NONE)
+		{
+			return;
+		}
+		
+		int32 NextIndex = PreviousIndex + 1;
+		float NextInputKey = 0;
+		// In case the spline is not closed, we cannot go further than the last point.
+		// In case the spline is closed, we have to get the input key first (to get the input key associated with the last point, not the first point)
+		// then reset it to zero if it is the last point.
+		if (!IsClosed())
+		{
+			NextIndex = FMath::Min(NextIndex, SplineStruct.GetNumberOfPoints() - 1);
+			NextInputKey = SplineStruct.GetInputKeyAtSegmentStart(NextIndex);
+		}
+		else
+		{
+			NextInputKey = SplineStruct.GetInputKeyAtSegmentStart(NextIndex);
+			NextIndex %= SplineStruct.GetNumberOfPoints();
+		}
+
+		check(EntryKeys.IsValidIndex(PreviousIndex) && EntryKeys.IsValidIndex(NextIndex));
+		
+		OutMetadataDomain->InitializeOnSet(OutPoint.MetadataEntry, EntryKeys[PreviousIndex], MetadataDomain);
+		
+		if (PreviousIndex != NextIndex && !FMath::IsNearlyEqual(PreviousInputKey, NextInputKey))
+		{
+			const float Alpha = (InputKey - PreviousInputKey) / (NextInputKey - PreviousInputKey);
+			TStaticArray<TPair<PCGMetadataEntryKey, float>, 2> Coefficients;
+			Coefficients[0] = {EntryKeys[PreviousIndex], 1.0f - Alpha};
+			Coefficients[1] = {EntryKeys[NextIndex], Alpha};
+			OutMetadataDomain->ComputeWeightedAttribute(OutPoint.MetadataEntry, Coefficients, MetadataDomain);
+		}
+	}
+}
+
+TUniquePtr<IPCGAttributeAccessor> UPCGSplineData::CreateStaticAccessor(const FPCGAttributePropertySelector& InSelector, bool bQuiet)
+{
+	static const FStructProperty* PCGSplineStructProperty = CastFieldChecked<FStructProperty>(UPCGSplineData::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UPCGSplineData, SplineStruct)));
+	static const FProperty* SplineCurveProperty = FPCGSplineStruct::StaticStruct()->FindPropertyByName(TEXT("SplineCurves"));
+
+	const FName DomainName = InSelector.GetDomainName();
+
+	if (InSelector.GetSelection() == EPCGAttributePropertySelection::Property && (DomainName.IsNone() || DomainName == PCGSplineData::ControlPointDomainName))
+	{
+		const FName PropertyName = InSelector.GetName();
+		
+		if (PropertyName == TEXT("Position"))
+		{
+			return MakeUnique<FPCGControlPointsAccessor<FVector, EPCGControlPointsAccessorTarget::Location, /*bWorldCoordinates=*/true>>(PCGSplineStructProperty);
+		}
+		else if (PropertyName == TEXT("LocalPosition"))
+		{
+			return MakeUnique<FPCGControlPointsAccessor<FVector, EPCGControlPointsAccessorTarget::Location, /*bWorldCoordinates=*/false>>(PCGSplineStructProperty);
+		}
+		else if (PropertyName == TEXT("Rotation"))
+		{
+			return MakeUnique<FPCGControlPointsAccessor<FQuat, EPCGControlPointsAccessorTarget::Rotation, /*bWorldCoordinates=*/true>>(PCGSplineStructProperty);
+		}
+		else if (PropertyName == TEXT("LocalRotation"))
+		{
+			return MakeUnique<FPCGControlPointsAccessor<FQuat, EPCGControlPointsAccessorTarget::Rotation, /*bWorldCoordinates=*/false>>(PCGSplineStructProperty);
+		}
+		else if (PropertyName == TEXT("Scale"))
+		{
+			return MakeUnique<FPCGControlPointsAccessor<FVector, EPCGControlPointsAccessorTarget::Scale, /*bWorldCoordinates=*/true>>(PCGSplineStructProperty);
+		}
+		else if (PropertyName == TEXT("LocalScale"))
+		{
+			return MakeUnique<FPCGControlPointsAccessor<FVector, EPCGControlPointsAccessorTarget::Scale, /*bWorldCoordinates=*/false>>(PCGSplineStructProperty);
+		}
+		else if (PropertyName == TEXT("Transform"))
+		{
+			return MakeUnique<FPCGControlPointsAccessor<FTransform, EPCGControlPointsAccessorTarget::Transform, /*bWorldCoordinates=*/true>>(PCGSplineStructProperty);
+		}
+		else if (PropertyName == TEXT("LocalTransform"))
+		{
+			return MakeUnique<FPCGControlPointsAccessor<FTransform, EPCGControlPointsAccessorTarget::Transform, /*bWorldCoordinates=*/false>>(PCGSplineStructProperty);
+		}
+		else if (PropertyName == TEXT("LeaveTangent") || PropertyName == TEXT("ArriveTangent") || PropertyName == TEXT("InterpType"))
+		{
+			TArray<const FProperty*> ExtraProperties = {PCGSplineStructProperty, SplineCurveProperty};
+			
+			// Implementation note:
+			// Tangents and Interpolation type are all linked to the Position property on FSplineCurves, even if technically the rotation and the scale also have tangents and interpolation type.
+			// But in the spline details view, and everywhere we have tangents and interpolation, they are always related to the Position interp curve.
+			// If we need access to the rotation/scale tangents/interpolation modes, we can add them later on.
+			const FStructProperty* PositionProperty = CastField<FStructProperty>(FSplineCurves::StaticStruct()->FindPropertyByName(TEXT("Position")));
+			check(PositionProperty);
+			if (PropertyName == TEXT("LeaveTangent"))
+			{
+				return MakeUnique<FPCGInterpCurveAccessor<FInterpCurveVector, EPCGInterpCurveAccessorTarget::LeaveTangent>>(PositionProperty, std::move(ExtraProperties));
+			}
+			else if (PropertyName == TEXT("ArriveTangent"))
+			{
+				return MakeUnique<FPCGInterpCurveAccessor<FInterpCurveVector, EPCGInterpCurveAccessorTarget::ArriveTangent>>(PositionProperty, std::move(ExtraProperties));
+			}
+			else
+			{
+				return MakeUnique<FPCGInterpCurveAccessor<FInterpCurveVector, EPCGInterpCurveAccessorTarget::InterpMode>>(PositionProperty, std::move(ExtraProperties));
+			}
+		}
+
+		if (!bQuiet)
+		{
+			PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("FailCreateAccessor", "Property {0} is not valid for a control point."), FText::FromName(PropertyName)));
+		}
+	}
+	else if (InSelector.GetSelection() == EPCGAttributePropertySelection::Property && DomainName == PCGDataConstants::DataDomainName)
+	{
+		const FName PropertyName = InSelector.GetName();
+		
+		if (PropertyName == TEXT("SplineTransform"))
+		{
+			return MakeUnique<FPCGSplineAccessor<FTransform, EPCGSplineAccessorTarget::Transform>>(PCGSplineStructProperty);
+		}
+		else if (PropertyName == TEXT("IsClosed"))
+		{
+			return MakeUnique<FPCGSplineAccessor<bool, EPCGSplineAccessorTarget::ClosedLoop>>(PCGSplineStructProperty);
+		}
+	}
+	
+	return {};
+}
+
+FPCGAttributeAccessorMethods UPCGSplineData::GetSplineAccessorMethods()
+{
+	auto CreateAccessorFunc = [](UPCGData* InData, const FPCGAttributePropertySelector& InSelector, bool bQuiet) -> TUniquePtr<IPCGAttributeAccessor>
+	{
+		return CreateStaticAccessor(InSelector, bQuiet);
+	};
+
+	auto CreateConstAccessorFunc = [](const UPCGData* InData, const FPCGAttributePropertySelector& InSelector, bool bQuiet) -> TUniquePtr<const IPCGAttributeAccessor>
+	{
+		return CreateStaticAccessor(InSelector, bQuiet);
+	};
+
+	auto CreateAccessorKeysFunc = [](UPCGData* InData, const FPCGAttributePropertySelector& InSelector, bool bQuiet) -> TUniquePtr<IPCGAttributeAccessorKeys>
+	{
+		UPCGSplineData* SplineData = CastChecked<UPCGSplineData>(InData);
+		const EPCGAttributePropertySelection Selection = InSelector.GetSelection();
+		
+		if (Selection == EPCGAttributePropertySelection::Property || Selection == EPCGAttributePropertySelection::ExtraProperty)
+		{
+			return MakeUnique<FPCGAttributeAccessorKeysSplineData>(SplineData, InSelector.GetDomainName() == PCGDataConstants::DataDomainName);
+		}
+		else if (Selection == EPCGAttributePropertySelection::Attribute)
+		{
+			const FPCGMetadataDomainID DomainID = InData->GetMetadataDomainIDFromSelector(InSelector);
+			if (DomainID.IsDefault() || DomainID == PCGMetadataDomainID::Elements)
+			{
+				return MakeUnique<FPCGAttributeAccessorKeysSplineDataEntries>(SplineData);
+			}
+		}
+
+		return {};
+	};
+	
+	auto CreateConstAccessorKeysFunc = [](const UPCGData* InData, const FPCGAttributePropertySelector& InSelector, bool bQuiet) -> TUniquePtr<const IPCGAttributeAccessorKeys>
+	{
+		const UPCGSplineData* SplineData = CastChecked<UPCGSplineData>(InData);
+		
+		const EPCGAttributePropertySelection Selection = InSelector.GetSelection();
+		if (Selection == EPCGAttributePropertySelection::Property || Selection == EPCGAttributePropertySelection::ExtraProperty)
+		{
+			return MakeUnique<const FPCGAttributeAccessorKeysSplineData>(SplineData, InSelector.GetDomainName() == PCGDataConstants::DataDomainName);
+		}
+		else if (Selection == EPCGAttributePropertySelection::Attribute)
+		{
+			const FPCGMetadataDomainID DomainID = InData->GetMetadataDomainIDFromSelector(InSelector);
+			if (DomainID.IsDefault() || DomainID == PCGMetadataDomainID::Elements)
+			{
+				return MakeUnique<FPCGAttributeAccessorKeysSplineDataEntries>(SplineData);
+			}
+		}
+
+		return {};
+	};
+	
+	FPCGAttributeAccessorMethods Methods
+	{
+		.CreateAccessorFunc = CreateAccessorFunc,
+		.CreateConstAccessorFunc = CreateConstAccessorFunc,
+		.CreateAccessorKeysFunc = CreateAccessorKeysFunc,
+		.CreateConstAccessorKeysFunc = CreateConstAccessorKeysFunc
+	};
+
+#if WITH_EDITOR
+	TArray<FText, TInlineAllocator<2>> Menus = {LOCTEXT("ControlPointSelectorMenuEntry", "Spline")};
+	FText& SubMenu = Menus.Emplace_GetRef();
+	
+	SubMenu = LOCTEXT("ControlPointSelectorMenuEntryPoints", "Control Points");
+	Methods.FillSelectorMenuEntryFromEnum<EPCGSplineStructProperties>(Menus);
+	
+	SubMenu = LOCTEXT("ControlPointSelectorMenuEntryGlobal", "Global");
+	Methods.FillSelectorMenuEntryFromEnum<EPCGSplineDataProperties>(Menus);
+#endif // WITH_EDITOR
+
+	return Methods;
+}
+
 const UPCGPointData* UPCGSplineData::CreatePointData(FPCGContext* Context) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSplineData::CreatePointData);
-	UPCGPointData* Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-	Data->InitializeFromData(this);
+
+	return CastChecked<UPCGPointData>(CreateBasePointData(Context, UPCGPointData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGPointArrayData* UPCGSplineData::CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSplineData::CreatePointArrayData);
+
+	return CastChecked<UPCGPointArrayData>(CreateBasePointData(Context, UPCGPointArrayData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGBasePointData* UPCGSplineData::CreateBasePointData(FPCGContext* Context, TSubclassOf<UPCGBasePointData> PointDataClass) const
+{
+	UPCGBasePointData* Data = FPCGContext::NewObject_AnyThread<UPCGBasePointData>(Context, GetTransientPackage(), PointDataClass);
+
+	FPCGInitializeFromDataParams InitializeFromDataParams(this);
+	InitializeFromDataParams.bInheritSpatialData = false;
+	Data->InitializeFromDataWithParams(InitializeFromDataParams);
 
 	FPCGSplineSamplerParams SamplerParams;
 	SamplerParams.Mode = EPCGSplineSamplingMode::Distance;
 
 	PCGSplineSamplerHelpers::SampleLineData(Context, this, /*InBoundingShape=*/nullptr, /*InProjectionTarget=*/nullptr, /*InProjectionParams=*/{}, SamplerParams, Data);
-	UE_LOG(LogPCG, Verbose, TEXT("Spline generated %d points"), Data->GetPoints().Num());
+	UE_LOG(LogPCG, Verbose, TEXT("Spline generated %d points"), Data->GetNumPoints());
 
 	return Data;
+}
+
+TArray<FSplinePoint> UPCGSplineData::GetSplinePoints() const
+{
+	const FInterpCurveVector& ControlPointsPosition = SplineStruct.GetSplinePointsPosition();
+	const FInterpCurveQuat& ControlPointsRotation = SplineStruct.GetSplinePointsRotation();
+	const FInterpCurveVector& ControlPointsScale = SplineStruct.GetSplinePointsScale();
+
+	TArray<FSplinePoint> ControlPoints;
+	ControlPoints.Reserve(ControlPointsPosition.Points.Num());
+
+	for (int i = 0; i < ControlPointsPosition.Points.Num() - 1; ++i)
+	{
+		ControlPoints.Emplace(static_cast<float>(ControlPoints.Num()),
+			ControlPointsPosition.Points[i].OutVal,
+			ControlPointsPosition.Points[i].ArriveTangent,
+			ControlPointsPosition.Points[i].LeaveTangent,
+			ControlPointsRotation.Points[i].OutVal.Rotator(),
+			ControlPointsScale.Points[i].OutVal,
+			ConvertInterpCurveModeToSplinePointType(ControlPointsPosition.Points[i].InterpMode));
+	}
+
+	return ControlPoints;
+}
+
+TArray<int64> UPCGSplineData::GetMetadataEntryKeysForSplinePoints() const
+{
+	return TArray<int64>(SplineStruct.GetConstControlPointsEntryKeys());
 }
 
 FBox UPCGSplineData::GetBounds() const
@@ -193,7 +509,6 @@ FBox UPCGSplineData::GetBounds() const
 
 bool UPCGSplineData::SamplePoint(const FTransform& InTransform, const FBox& InBounds, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const
 {
-	// TODO: support metadata
 	// TODO: support proper bounds
 
 	// This is a pure SamplePoint implementation.
@@ -216,6 +531,8 @@ bool UPCGSplineData::SamplePoint(const FTransform& InTransform, const FBox& InBo
 		OutPoint.Transform = InTransform;
 		OutPoint.SetLocalBounds(InBounds);
 		OutPoint.Density = 1.0f - Distance;
+
+		WriteMetadataToPoint(NearestPointKey, OutPoint, OutMetadata);
 
 		return true;
 	}
@@ -409,3 +726,5 @@ UPCGSpatialData* UPCGSplineProjectionData::CopyInternal(FPCGContext* Context) co
 
 	return NewProjectionData;
 }
+
+#undef LOCTEXT_NAMESPACE

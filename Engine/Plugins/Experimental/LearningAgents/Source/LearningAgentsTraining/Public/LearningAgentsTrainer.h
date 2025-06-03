@@ -107,6 +107,10 @@ public:
 
 	FLearningAgentsTrainerProcessSettings();
 
+	/** Training task name. Used to avoid filename collisions with other training processes running on the same machine. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents")
+	FString TaskName = TEXT("Training");
+
 	/** The relative path to the engine for editor builds. Defaults to FPaths::EngineDir. */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents", meta = (RelativePath))
 	FDirectoryPath EditorEngineRelativePath;
@@ -143,6 +147,10 @@ public:
 	/** The complete path to a custom trainer module when training with a custom trainer. */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
 	FDirectoryPath CustomTrainerModulePath;
+
+	/** The complete path to a custom trainer module when training with a custom trainer for non-editor builds. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents")
+	FString NonEditorCustomTrainerModulePath;
 
 	/** Trainer file name. The name of the python file to use for training. Do NOT include the '.py' file extension. */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")

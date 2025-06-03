@@ -2,10 +2,13 @@
 
 #include "Trace/ChaosVDTraceManager.h"
 
+#include "ChaosVDEngine.h"
 #include "ChaosVDModule.h"
 #include "Features/IModularFeatures.h"
+#include "GenericPlatform/GenericPlatformFile.h"
 #include "Modules/ModuleManager.h"
 #include "Misc/Paths.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 #include "Trace/ChaosVDTraceModule.h"
 #include "Trace/StoreClient.h"
 #include "TraceServices/AnalysisService.h"
@@ -26,16 +29,19 @@ FChaosVDTraceManager::~FChaosVDTraceManager()
 	IModularFeatures::Get().UnregisterModularFeature(TraceServices::ModuleFeatureName, ChaosVDTraceModule.Get());
 }
 
-FString FChaosVDTraceManager::LoadTraceFile(const FString& InTraceFilename)
+FString FChaosVDTraceManager::LoadTraceFile(const FString& InTraceFilename, const TSharedPtr<FChaosVDRecording>& ExistingRecordingPtr)
 {
 	CloseSession(InTraceFilename);
 
 	ITraceServicesModule& TraceServicesModule = FModuleManager::LoadModuleChecked<ITraceServicesModule>("TraceServices");
 	if (const TSharedPtr<TraceServices::IAnalysisService> TraceAnalysisService = TraceServicesModule.GetAnalysisService())
 	{
+		SetPendingExternalRecordingToProcess(ExistingRecordingPtr);
+
 		if (const TSharedPtr<const TraceServices::IAnalysisSession> NewSession = TraceAnalysisService->StartAnalysis(*InTraceFilename))
 		{
-			AnalysisSessionByName.Add(InTraceFilename, NewSession);
+			AnalysisSessionByName.Add(InTraceFilename, NewSession.ToSharedRef());
+
 			return NewSession->GetName();
 		}
 	}
@@ -43,12 +49,99 @@ FString FChaosVDTraceManager::LoadTraceFile(const FString& InTraceFilename)
 	return FString();
 }
 
-FString FChaosVDTraceManager::ConnectToLiveSession(FStringView InSessionHost, uint32 SessionID)
-{	
+FString FChaosVDTraceManager::LoadTraceFile(TUniquePtr<IFileHandle>&& InFileHandle, const FString& InTraceSessionName, const TSharedPtr<FChaosVDRecording>& ExistingRecordingPtr)
+{
+	ITraceServicesModule& TraceServicesModule = FModuleManager::LoadModuleChecked<ITraceServicesModule>("TraceServices");
+	if (const TSharedPtr<TraceServices::IAnalysisService> TraceAnalysisService = TraceServicesModule.GetAnalysisService())
+	{
+		SetPendingExternalRecordingToProcess(ExistingRecordingPtr);
+
+		if (const TSharedPtr<const TraceServices::IAnalysisSession> NewSession = TraceAnalysisService->StartAnalysis(~0, *InTraceSessionName, CreateFileDataStream(MoveTemp(InFileHandle))))
+		{
+			AnalysisSessionByName.Add(InTraceSessionName, NewSession.ToSharedRef());
+
+			return NewSession->GetName();
+		}
+	}
+
+	return FString();
+}
+
+const UE::Trace::FStoreClient::FSessionInfo* FChaosVDTraceManager::GetTraceSessionInfo(FStringView InSessionHost, FGuid TraceGuid)
+{
+	if (InSessionHost.IsEmpty())
+	{
+		UE_LOG(LogChaosVDEditor, Error, TEXT("[%s] Failed to connect to trace store. Provided session host is empty"), ANSI_TO_TCHAR(__FUNCTION__));
+		return nullptr;
+	}
+
+	using namespace UE::Trace;
+	const FStoreClient* StoreClient = FStoreClient::Connect(InSessionHost.GetData());
+
+	if (!StoreClient)
+	{
+		UE_LOG(LogChaosVDEditor, Error, TEXT("[%s] Failed to connect to trace store at [%s]"), ANSI_TO_TCHAR(__FUNCTION__), InSessionHost.GetData())
+		return nullptr;
+	}
+
+	return StoreClient->GetSessionInfoByGuid(TraceGuid);
+}
+
+TUniquePtr<UE::Trace::IInDataStream> FChaosVDTraceManager::CreateFileDataStream(TUniquePtr<IFileHandle>&& InFileHandle)
+{
+	check(InFileHandle);
+
+	struct FFileDataStream : public UE::Trace::FFileDataStream
+	{
+		virtual int32 Read(void* Data, uint32 Size) override
+		{
+			if (Remaining <= 0)
+			{
+				return 0;
+			}
+			if (Size > Remaining)
+			{
+				Size = static_cast<uint32>(Remaining);
+			}
+			Remaining -= Size;
+			if (!Handle->Read(static_cast<uint8*>(Data), Size))
+			{
+				return 0;
+			}
+			return Size;
+		}
+
+		TUniquePtr<IFileHandle> Handle;
+		uint64 Remaining;
+	};
+
+	FFileDataStream* FileStream = new FFileDataStream();
+	FileStream->Handle = MoveTemp(InFileHandle);
+	FileStream->Remaining = FileStream->Handle->Size();
+
+	TUniquePtr<UE::Trace::IInDataStream> DataStream(FileStream);
+
+	return DataStream;
+}
+
+void FChaosVDTraceManager::SetPendingExternalRecordingToProcess(const TSharedPtr<FChaosVDRecording>& ExistingRecordingPtr)
+{
+	TWeakPtr<FChaosVDRecording>& PendingRecording = FChaosVDTraceManagerThreadContext::Get().PendingExternalRecordingWeakPtr;
+	ensureMsgf(!PendingRecording.Pin(), TEXT("Attempted to start a secondary trace session before a pending recording instance was processed"));
+	PendingRecording = ExistingRecordingPtr;
+}
+
+FString FChaosVDTraceManager::ConnectToLiveSession(FStringView InSessionHost, uint32 SessionID, const TSharedPtr<FChaosVDRecording>& ExistingRecordingPtr)
+{
+	FString SessionName;
+
+	if (InSessionHost.IsEmpty())
+	{
+		return SessionName;
+	}
+
 	using namespace UE::Trace;
 	FStoreClient* StoreClient = FStoreClient::Connect(InSessionHost.GetData());
-
-	FString SessionName;
 
 	if (!StoreClient)
 	{
@@ -80,10 +173,15 @@ FString FChaosVDTraceManager::ConnectToLiveSession(FStringView InSessionHost, ui
 	{
 		// Close this session in case we were already analysing it
 		CloseSession(TraceName);
+		
+		SetPendingExternalRecordingToProcess(ExistingRecordingPtr);
 	
-		const TSharedPtr<const TraceServices::IAnalysisSession> NewSession = TraceAnalysisService->StartAnalysis(SessionID, *TraceName, MoveTemp(TraceData));
-		AnalysisSessionByName.Add(TraceName, NewSession);
-		SessionName = NewSession->GetName();
+		if (const TSharedPtr<const TraceServices::IAnalysisSession> NewSession = TraceAnalysisService->StartAnalysis(SessionID, *TraceName, MoveTemp(TraceData)))
+		{
+			AnalysisSessionByName.Add(TraceName, NewSession.ToSharedRef());
+
+			SessionName = NewSession->GetName();
+		}
 	}
 
 	return SessionName;
@@ -102,7 +200,7 @@ FString FChaosVDTraceManager::GetLocalTraceStoreDirPath()
 	const UE::Trace::FStoreClient::FStatus* Status = StoreClient->GetStatus();
 	if (!Status)
 	{
-		UE_LOG(LogChaosVDEditor, Error, TEXT("[%s] Failed to to get Trace Store staus"), ANSI_TO_TCHAR(__FUNCTION__));
+		UE_LOG(LogChaosVDEditor, Error, TEXT("[%s] Failed to to get Trace Store status"), ANSI_TO_TCHAR(__FUNCTION__));
 		return TEXT("");
 	}
 
@@ -127,7 +225,18 @@ void FChaosVDTraceManager::CloseSession(const FString& InSessionName)
 		{
 			(*Session)->Stop(true);
 		}
-		
+
 		AnalysisSessionByName.Remove(InSessionName);
+	}
+}
+
+void FChaosVDTraceManager::StopSession(const FString& InSessionName)
+{
+	if (const TSharedPtr<const TraceServices::IAnalysisSession>* Session = AnalysisSessionByName.Find(InSessionName))
+	{
+		if (Session->IsValid())
+		{
+			(*Session)->Stop(true);
+		}
 	}
 }

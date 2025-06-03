@@ -18,7 +18,7 @@ enum class EDisplayClusterConfigurationDataSource : uint8
 };
 
 UENUM()
-enum class EDisplayClusterConfigurationFailoverPolicy : uint8
+enum class UE_DEPRECATED(5.6, "Removed as unnecessary in the new failover implementation") EDisplayClusterConfigurationFailoverPolicy : uint8
 {
 	// No failover operations performed. The whole cluster gets terminated in case of any error
 	Disabled                          UMETA(DisplayName = "Disabled"),
@@ -58,6 +58,13 @@ enum class EDisplayClusterConfigurationICVFX_ChromakeyType : uint8
 
 	/** Only actors specified in the custom chromakey actor list are rendered as chromakey */
 	CustomChromakey    UMETA(DisplayName = "Custom Chromakey"),
+
+	/**
+	* Disable chromakey.
+	* This value can be overridden by the viewport ICVFX settings,
+	* by changing the ‘Override Chromakey Type’ property.
+	*/
+	Disabled            UMETA(DisplayName = "Disabled"),
 };
 
 /** Indicates the source of the chromakey settings when an ICVFX camera's inner frustum is rendered as chromakey */
@@ -124,6 +131,23 @@ enum class EDisplayClusterConfigurationICVFX_OverrideLightcardRenderMode : uint8
 
 	/** Always render the In-Camera frame under lightcards for this viewport. */
 	Under   UMETA(DisplayName = "Lightcard Under Frustum"),
+};
+
+/** Override the chromakey type for the viewport. */
+UENUM()
+enum class EDisplayClusterConfigurationICVFX_OverrideChromakeyType : uint8
+{
+	// Use the chromakey type from ICVFX camera
+	Default    UMETA(DisplayName = "Default"),
+
+	// The entire inner frustum is rendered as chromakey for this viewport
+	InnerFrustum       UMETA(DisplayName = "Inner Frustum"),
+
+	/** Only actors specified in the custom chromakey actor list are rendered as chromakey */
+	CustomChromakey    UMETA(DisplayName = "Custom Chromakey"),
+
+	// Disable chromakey
+	Disabled UMETA(DisplayName = "Disabled Chromakey"),
 };
 
 UENUM()
@@ -226,4 +250,30 @@ enum class EDisplayClusterConfigurationRootActorPreviewSettingsSource : uint8
 	// The preview settings will be retrieved from DC ViewportManagerConfiguration.
 	// This option is used when the preview settings need to be customized in a different way, but not to change the RootActor properties.
 	Configuration
+};
+
+/** Determines Upscaling method.
+* Not used as an enum in the UI.
+* Used in the FDisplayClusterConfigurationUpscalerSettingsDetailCustomization.
+*/
+UENUM()
+enum class EDisplayClusterConfigurationUpscalingMethod : uint8
+{
+	/** Use configuration project settings. */
+	Default = 0 UMETA(DisplayName = "Default"),
+
+	/** No Antialiasing. */
+	Disable UMETA(DisplayName = "Disable"),
+
+	/** Fast Approximate Anti-Aliasing. */
+	FXAA UMETA(DisplayName = "Fast Approximate Anti-Aliasing (FXAA)"),
+
+	/** Multisample Anti-Aliasing. (Only supported with forward shading.) */
+	MSAA UMETA(DisplayName = "Multisample Anti-Aliasing (MSAA)"),
+
+	/** Temporal Anti-Aliasing. */
+	TAA UMETA(DisplayName = "Temporal Anti-Aliasing (TAA)"),
+
+	/** Temporal Super-Resolution. Use TSR upscaler with built-in AntiAliasing. */
+	TSR UMETA(DisplayName = "Temporal Super-Resolution (TSR)"),
 };

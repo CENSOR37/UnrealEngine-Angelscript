@@ -19,6 +19,7 @@
 #include "Math/Quat.h"
 #include "Math/QuatRotationTranslationMatrix.h"
 #include "Math/Color.h"
+#include "Math/Box.h"
 #include "Async/ParallelFor.h"
 #include "Misc/ScopeLock.h"
 #include <limits>
@@ -688,15 +689,15 @@ FORCENOINLINE FRotator3f TestQuaternionToRotator(const FQuat4f& Quat)
 	// and we don't want fast approximations to be used here.
 	if (SingularityTest < -SINGULARITY_THRESHOLD)
 	{
-		RotatorFromQuat.Pitch = 270.f;
-		RotatorFromQuat.Yaw = atan2f(YawY, YawX) * RAD_TO_DEG;
-		RotatorFromQuat.Roll = -RotatorFromQuat.Yaw - (2.f * atan2f(X, W) * RAD_TO_DEG);
+		RotatorFromQuat.Pitch = -90.f;
+		RotatorFromQuat.Yaw = (-2.0f * atan2f(X, W) * RAD_TO_DEG);
+		RotatorFromQuat.Roll = 0.f;
 	}
 	else if (SingularityTest > SINGULARITY_THRESHOLD)
 	{
 		RotatorFromQuat.Pitch = 90.f;
-		RotatorFromQuat.Yaw = atan2f(YawY, YawX) * RAD_TO_DEG;
-		RotatorFromQuat.Roll = RotatorFromQuat.Yaw - (2.f * atan2f(X, W) * RAD_TO_DEG);
+		RotatorFromQuat.Yaw = (2.0f * atan2f(X, W) * RAD_TO_DEG);
+		RotatorFromQuat.Roll = 0.f;
 	}
 	else
 	{
@@ -1003,8 +1004,8 @@ MATHTEST_INLINE void TestVectorSinCos(VectorRegisterType& S, VectorRegisterType&
 }
 
 // Generic way to test functions taking a single FloatType param and returning a FloatType value, and comparing to a vectorized version of the same function.
-template<typename FloatType, typename VectorRegisterType, FloatType(*Func)(FloatType), VectorRegisterType(*VectorFunc)(const VectorRegisterType&)>
-FORCENOINLINE bool TestVectorFunction1Param(VectorRegisterType& ReferenceResult, VectorRegisterType& VectorResult, const VectorRegisterType& VParams, FloatType ErrorTolerance)
+template<typename FloatType, typename VectorRegisterType, FloatType(*Func)(FloatType), VectorRegisterType(*VectorFunc)(VectorRegisterType)>
+FORCENOINLINE bool TestVectorFunction1Param(VectorRegisterType& ReferenceResult, VectorRegisterType& VectorResult, VectorRegisterType VParams, FloatType ErrorTolerance)
 {
 	// Load params
 	FloatType FloatParams[4];
@@ -1026,8 +1027,8 @@ FORCENOINLINE bool TestVectorFunction1Param(VectorRegisterType& ReferenceResult,
 }
 
 // Generic way to test functions taking two FloatType params and returning a FloatType value, and comparing to a vectorized version of the same function.
-template<typename FloatType, typename VectorRegisterType, FloatType(*Func)(FloatType, FloatType), VectorRegisterType(*VectorFunc)(const VectorRegisterType&, const VectorRegisterType&)>
-FORCENOINLINE bool TestVectorFunction2Params(VectorRegisterType& ReferenceResult, VectorRegisterType& VectorResult, const VectorRegisterType& VParams0, const VectorRegisterType& VParams1, FloatType ErrorTolerance)
+template<typename FloatType, typename VectorRegisterType, FloatType(*Func)(FloatType, FloatType), VectorRegisterType(*VectorFunc)(VectorRegisterType, VectorRegisterType)>
+FORCENOINLINE bool TestVectorFunction2Params(VectorRegisterType& ReferenceResult, VectorRegisterType& VectorResult, VectorRegisterType VParams0, VectorRegisterType VParams1, FloatType ErrorTolerance)
 {
 	// Load params
 	FloatType FloatParams0[4];
@@ -1520,6 +1521,34 @@ FORCENOINLINE void TestVectorExpLogFunctions()
 			LogTest<FloatType>(TEXT("Log2: Ref vs Vec"), TestVectorFunction1Param<FloatType, VectorRegisterType, FMath::Log2, VectorLog2>(ReferenceResult, VectorResult, Value, GenericTestTolerance));
 		}
 	}
+}
+
+template<typename TransformType>
+FORCENOINLINE void TestTransformFunctions()
+{
+	using FloatType = typename TransformType::FReal;
+	using VectorType = UE::Math::TVector<FloatType>;
+	using RotatorType = UE::Math::TRotator<FloatType>;
+	using Matrix44Type = UE::Math::TMatrix<FloatType>;
+
+	// Negative scale isn't behaving nicely with FTransform, stick to positive non-uniform for now
+	VectorType ScaleA(2.5f, 0.5f, 1.2f);
+	VectorType ScaleB(2.215f, 0.75f, 1.215f);
+
+	VectorType TranslationA(10.34f, -188.1f, 0.017f);
+	VectorType TranslationB(-110.354f, 18.16f, 0.17017f);
+
+	RotatorType RotationA(19.5f, 71.81f, 0.18f);
+	RotatorType RotationB(-13.5f, 1.781f, 7.18f);
+
+	TransformType TransformA(RotationA, TranslationA, ScaleA);
+	TransformType TransformB(RotationB, TranslationB, ScaleB);
+
+	TransformType TransformAB = TransformA * TransformB;
+
+	TransformType ExpectedTransformB = TransformA.GetRelativeTransformReverse(TransformAB);
+
+	LogTest<FloatType>(TEXT("FTransform::GetRelativeTransformReverse"), ExpectedTransformB.Equals(TransformB));
 }
 
 
@@ -2197,6 +2226,8 @@ bool RunDoubleVectorTest()
 		LogTest<double>(TEXT("VectorTransformVector"), TestVectorsEqual(V1, V2, 1e-8));
 	}
 
+	// FTransform
+	TestTransformFunctions<FTransform3d>();
 
 	// Quat / Rotator conversion to vectors, matrices
 	{
@@ -3053,6 +3084,9 @@ TEST_CASE_NAMED(FVectorRegisterAbstractionTest, "System::Core::Math::Vector Regi
 		V2 = TestVectorTransformVector(V0, &M1);
 		LogTest<float>(TEXT("VectorTransformVector"), TestVectorsEqual(V1, V2, 1e-8f));
 	}
+
+	// FTransform
+	TestTransformFunctions<FTransform3f>();
 
 	// NaN / Inf tests
 	SetScratch(0.0f, 0.0f, 0.0f, 0.0f);
@@ -5091,6 +5125,32 @@ TEST_CASE_NAMED(FColorConversionHeavyTest, "System::Core::Math::ColorConversionH
 		REQUIRE(false);
 	}
 	
+}
+
+TEST_CASE_NAMED(FBoxTest, "System::Core::Math::Box Test", "[ApplicationContextMask][SmokeFilter]")
+{
+	// Default ctor
+	CHECK(!FBox3f {}.IsValid);
+	CHECK(!FBox3d {}.IsValid);
+
+	// Constructors from explicit coordinates and from spheres
+	// as well as operator ==
+	CHECK(FBox3f { FVector3f { -1.f, -1.f, -1.f }, FVector3f { 1.f, 1.f, 1.f} } == FBox3f { FSphere3f { FVector3f { 0.f, 0.f, 0.f, }, 1.f } });
+	CHECK(FBox3d { FVector3d { -1.0,  0.0,  1.0 }, FVector3d { 1.0, 2.0, 3.0} } == FBox3d { FSphere3d { FVector3d { 0.0, 1.0, 2.0, }, 1.0 } });
+	
+	// Start with empty box then add points add one by one
+	{
+		FBox3f BoxF;
+		BoxF += FVector3f { 1.f, 0.f, 1.f };
+		BoxF = BoxF + FVector3f { 0.f, 1.f, 0.f };
+		CHECK(BoxF == FBox3f { FVector3f { 0.f, 0.f, 0.f, }, FVector3f { 1.f, 1.f, 1.f } });
+		CHECK(BoxF[0] == BoxF.Min);
+		CHECK(BoxF[1] == BoxF.Max);
+
+		FVector3d DoublePoints[2] { FVector3d { 1.0, -2.0, 3.0 }, FVector3d { -4.0, 5.0, -6.0 } };
+		FBox3d BoxD(DoublePoints, 2);
+		CHECK(BoxD == FBox3d { FVector3d { -4.0, -2.0, -6.0 }, FVector3d { 1.0, 5.0, 3.0 } });
+	}
 }
 
 #endif //WITH_TESTS

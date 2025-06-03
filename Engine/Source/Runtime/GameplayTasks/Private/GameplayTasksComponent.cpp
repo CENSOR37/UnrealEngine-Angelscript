@@ -698,7 +698,9 @@ void UGameplayTasksComponent::DescribeSelfToVisLog(FVisualLogEntry* Snapshot) co
 	static const FString PriorityQueueName = TEXT("Priority Queue");
 	static const FString OtherTasksName = TEXT("Other tasks");
 
-	if (!IsValid(this))
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (!IsThisNotNull(this, "UGameplayTasksComponent::DescribeSelfToVisLog") || !IsValidChecked(this))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		return;
 	}
@@ -768,13 +770,10 @@ EGameplayTaskRunResult UGameplayTasksComponent::RunGameplayTask(IGameplayTaskOwn
 	case EGameplayTaskState::AwaitingActivation:
 	case EGameplayTaskState::Paused:
 		return EGameplayTaskRunResult::Success_Paused;
-		break;
 	case EGameplayTaskState::Active:
 		return EGameplayTaskRunResult::Success_Active;
-		break;
 	case EGameplayTaskState::Finished:
 		return EGameplayTaskRunResult::Success_Active;
-		break;
 	}
 
 	return EGameplayTaskRunResult::Error;
@@ -913,13 +912,10 @@ EGameplayTaskRunResult UGameplayTasksComponent::K2_RunGameplayTask(TScriptInterf
 	case EGameplayTaskState::AwaitingActivation:
 	case EGameplayTaskState::Paused:
 		return EGameplayTaskRunResult::Success_Paused;
-		break;
 	case EGameplayTaskState::Active:
 		return EGameplayTaskRunResult::Success_Active;
-		break;
 	case EGameplayTaskState::Finished:
 		return EGameplayTaskRunResult::Success_Active;
-		break;
 	}
 
 	return EGameplayTaskRunResult::Error;

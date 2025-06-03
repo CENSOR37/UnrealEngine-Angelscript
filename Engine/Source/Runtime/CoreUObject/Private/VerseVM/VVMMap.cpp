@@ -5,14 +5,16 @@
 #include "Async/ExternalMutex.h"
 #include "Async/UniqueLock.h"
 #include "Templates/TypeHash.h"
-#include "VerseVM/Inline/VVMAbstractVisitorInline.h"
 #include "VerseVM/Inline/VVMEqualInline.h"
 #include "VerseVM/Inline/VVMMapInline.h"
 #include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
 #include "VerseVM/Inline/VVMValueInline.h"
 #include "VerseVM/Inline/VVMVarInline.h"
+#include "VerseVM/VVMDebuggerVisitor.h"
 #include "VerseVM/VVMOpResult.h"
+#include "VerseVM/VVMStructuredArchiveVisitor.h"
 #include "VerseVM/VVMTransaction.h"
+#include "VerseVM/VVMValuePrinting.h"
 #include "VerseVM/VVMWriteBarrier.h"
 
 namespace Verse
@@ -26,30 +28,113 @@ void VMapBase::VisitReferencesImpl(TVisitor& Visitor)
 	UE::FExternalMutex ExternalMutex(Mutex);
 	UE::TUniqueLock Lock(ExternalMutex);
 
-	if constexpr (std::is_same_v<TVisitor, FMarkStackVisitor>)
+	Visitor.VisitAux(Data.Get().GetPtr(), TEXT("Data")); // Visit the buffer we allocated for the array as Aux memory
+	Visitor.VisitAux(SequenceData.Get().GetPtr(), TEXT("SequenceData"));
+	Visitor.Visit(begin(), end(), TEXT("Elements"));
+}
+
+ECompares VMapBase::EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder)
+{
+	if (!Other->IsA<VMapBase>())
 	{
-		Visitor.VisitAux(Data.Get().GetPtr(), TEXT("Data")); // Visit the buffer we allocated for the array as Aux memory
-		Visitor.VisitAux(SequenceData.Get().GetPtr(), TEXT("SequenceTable"));
-		for (auto MapIt : *this)
+		return ECompares::Neq;
+	}
+
+	VMapBase& OtherMap = Other->StaticCast<VMapBase>();
+	if (Num() != OtherMap.Num())
+	{
+		return ECompares::Neq;
+	}
+
+	for (int32 i = 0; i < Num(); ++i)
+	{
+		VValue K0 = GetKey(i);
+		VValue K1 = OtherMap.GetKey(i);
+		VValue V0 = GetValue(i);
+		VValue V1 = OtherMap.GetValue(i);
+		if (ECompares CmpKey = VValue::Equal(Context, K0, K1, HandlePlaceholder); CmpKey != ECompares::Eq)
 		{
-			::Verse::Visit(Visitor, MapIt.Key, TEXT("Key"));
-			::Verse::Visit(Visitor, MapIt.Value, TEXT("Value"));
+			return CmpKey;
 		}
+		if (ECompares CmpVal = VValue::Equal(Context, V0, V1, HandlePlaceholder); CmpVal != ECompares::Eq)
+		{
+			return CmpVal;
+		}
+	}
+	return ECompares::Eq;
+}
+
+uint32 VMapBase::GetTypeHashImpl()
+{
+	uint32 Result = 0;
+	for (auto MapIt : *this)
+	{
+		Result = ::HashCombineFast(Result, ::HashCombineFast(GetTypeHash(MapIt.Key), GetTypeHash(MapIt.Value)));
+	}
+	return Result;
+}
+
+void VMapBase::VisitMembersImpl(FAllocationContext Context, FDebuggerVisitor& Visitor)
+{
+	Visitor.VisitMap([this, &Visitor] {
+		for (TPair<VValue, VValue> Pair : *this)
+		{
+			Visitor.Visit(Pair.Key, "Key");
+			Visitor.Visit(Pair.Value, "Value");
+		}
+	});
+}
+
+void VMapBase::AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth)
+{
+	const bool bJSON = Format == EValueStringFormat::JSON;
+	if (!IsCellFormat(Format))
+	{
+		Builder << (bJSON ? UTF8TEXT("{") : UTF8TEXT("map{"));
+	}
+
+	FUtf8StringView Separator = UTF8TEXT("");
+	for (TPair<VValue, VValue> Pair : *this)
+	{
+		Builder << Separator;
+		Separator = UTF8TEXT(", ");
+
+		Pair.Key.AppendToString(Builder, Context, Format, RecursionDepth + 1);
+		Builder << (bJSON ? UTF8TEXT(": ") : UTF8TEXT(" => "));
+		Pair.Value.AppendToString(Builder, Context, Format, RecursionDepth + 1);
+	}
+
+	if (!IsCellFormat(Format))
+	{
+		Builder << UTF8TEXT("}");
+	}
+}
+
+void VMapBase::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
+{
+	if (Visitor.IsLoading())
+	{
+		int32 ScratchNumElements = 0;
+		Visitor.Visit(ScratchNumElements, TEXT("NumElements"));
+		Visitor.VisitArray(TEXT("Elements"), [this, Context, &Visitor, ScratchNumElements] {
+			Reserve(Context, ScratchNumElements * 2);
+			for (uint64 I = 0; I < ScratchNumElements; ++I)
+			{
+				TPair<VValue, VValue> Pair;
+				Visitor.Visit(Pair, TEXT(""));
+
+				uint32 KeyHash = GetTypeHash(Pair.Key);
+				AddWithoutLocking(Context, KeyHash, Pair.Key, Pair.Value);
+			}
+		});
 	}
 	else
 	{
-		uint64 ScratchNumElements = NumElements;
-		Visitor.BeginMap(TEXT("Values"), ScratchNumElements);
-		for (auto MapIt : *this)
-		{
-			Visitor.VisitPair([&Visitor, &MapIt] {
-				::Verse::Visit(Visitor, MapIt.Key, TEXT("Key"));
-				::Verse::Visit(Visitor, MapIt.Value, TEXT("Value"));
-			});
-		}
-		Visitor.EndMap();
+		Visitor.Visit(NumElements, TEXT("NumElements"));
+		Visitor.Visit(begin(), end(), TEXT("Elements"));
 	}
 }
+
 inline VValue FindInPairDataByHashWithSlot(FAllocationContext Context, VMapBase::PairType* PairData, uint32 Capacity, uint32 Hash, VValue Key, uint32* OutSlot)
 {
 	check(Capacity > 0);
@@ -58,7 +143,7 @@ inline VValue FindInPairDataByHashWithSlot(FAllocationContext Context, VMapBase:
 	uint32 LoopCount = 0;
 	while (!PairData[Slot].Key.Get().IsUninitialized() && LoopCount++ < Capacity)
 	{
-		if (VValue::Equal(Context, PairData[Slot].Key.Get(), Key, [](VValue Left, VValue Right) {}))
+		if (ECompares Cmp = VValue::Equal(Context, PairData[Slot].Key.Get(), Key, [](VValue Left, VValue Right) {}); Cmp == ECompares::Eq)
 		{
 			*OutSlot = Slot;
 			return PairData[Slot].Value.Get();
@@ -74,59 +159,6 @@ VValue VMapBase::FindByHashWithSlot(FAllocationContext Context, uint32 Hash, VVa
 	return FindInPairDataByHashWithSlot(Context, GetPairTable(), Capacity, Hash, Key, OutSlot);
 }
 
-uint32 VMapBase::GetTypeHashImpl()
-{
-	uint32 Result = 0;
-	for (auto MapIt : *this)
-	{
-		Result = ::HashCombineFast(Result, ::HashCombineFast(GetTypeHash(MapIt.Key), GetTypeHash(MapIt.Value)));
-	}
-	return Result;
-}
-
-void VMapBase::ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter)
-{
-	uint32 Count = 0;
-	for (auto MapIt : *this)
-	{
-		if (Count > 0)
-		{
-			Builder.Append(TEXT(", "));
-		}
-		++Count;
-		MapIt.Key.ToString(Builder, Context, Formatter);
-		Builder.Append(TEXT(" => "));
-		MapIt.Value.ToString(Builder, Context, Formatter);
-	}
-}
-
-bool VMapBase::EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder)
-{
-	if (!Other->IsA<VMapBase>())
-	{
-		return false;
-	}
-
-	VMapBase& OtherMap = Other->StaticCast<VMapBase>();
-	if (Num() != OtherMap.Num())
-	{
-		return false;
-	}
-
-	for (int32 i = 0; i < Num(); ++i)
-	{
-		VValue K0 = GetKey(i);
-		VValue K1 = OtherMap.GetKey(i);
-		VValue V0 = GetValue(i);
-		VValue V1 = OtherMap.GetValue(i);
-		if (!VValue::Equal(Context, K0, K1, HandlePlaceholder) || !VValue::Equal(Context, V0, V1, HandlePlaceholder))
-		{
-			return false;
-		}
-	}
-	return true;
-}
-
 void VMapBase::Reserve(FAllocationContext Context, uint32 InCapacity)
 {
 	uint32 NewCapacity = FMath::RoundUpToPowerOfTwo(InCapacity < 8 ? 8 : InCapacity);
@@ -134,8 +166,8 @@ void VMapBase::Reserve(FAllocationContext Context, uint32 InCapacity)
 	{
 		return; // should we support shrinking?
 	}
-	TAux<PairType> NewData = TAux<PairType>(FAllocationContext(Context).AllocateAuxCell(GetPairTableSizeForCapacity(NewCapacity)));
-	TAux<SequenceType> NewSequenceData = TAux<SequenceType>(FAllocationContext(Context).AllocateAuxCell(GetSequenceTableSizeForCapacity(NewCapacity)));
+	TAux<PairType> NewData = TAux<PairType>(Context.AllocateAuxCell(GetPairTableSizeForCapacity(NewCapacity)));
+	TAux<SequenceType> NewSequenceData = TAux<SequenceType>(Context.AllocateAuxCell(GetSequenceTableSizeForCapacity(NewCapacity)));
 
 	FMemory::Memzero(NewData.GetPtr(), GetPairTableSizeForCapacity(NewCapacity));
 
@@ -206,14 +238,14 @@ TPair<uint32, bool> VMapBase::AddWithoutLocking(FAllocationContext Context, uint
 	if (ExistingVal != Value)
 	{
 		PairType* PairTable = GetPairTable();
-		checkSlow(PairTable[Slot].Key.Get().IsUninitialized() || VValue::Equal(Context, PairTable[Slot].Key.Get(), Key, [](VValue R, VValue L) {}));
+		checkSlow(PairTable[Slot].Key.Get().IsUninitialized() || ECompares::Eq == VValue::Equal(Context, PairTable[Slot].Key.Get(), Key, [](VValue R, VValue L) {}));
 		// See comment below. These can be reverted without locking because the
 		// table is zero initialized. So if the GC races with the stores to revert
 		// these values, it's guaranteed to see a valid VValue.
 		if (bTransactional)
 		{
-			PairTable[Slot].Get<0>().SetTransactionally(Context, Data.Get(), Key);
-			PairTable[Slot].Get<1>().SetTransactionally(Context, Data.Get(), Value);
+			PairTable[Slot].Get<0>().SetTransactionally(Context, Key);
+			PairTable[Slot].Get<1>().SetTransactionally(Context, Value);
 		}
 		else
 		{
@@ -224,13 +256,6 @@ TPair<uint32, bool> VMapBase::AddWithoutLocking(FAllocationContext Context, uint
 
 	if (bTransactional && (bGrewCapacity || bAddedNewEntry))
 	{
-		Context.CurrentTransaction()->AddRoot(Context, this);
-		if (bGrewCapacity)
-		{
-			Context.CurrentTransaction()->AddAuxRoot(Context, OldData);
-			Context.CurrentTransaction()->AddAuxRoot(Context, OldSequenceData);
-		}
-
 		const AutoRTFM::EContextStatus Status = AutoRTFM::Close([this, bAddedNewEntry, bGrewCapacity, OldCapacity, OldData, OldSequenceData] {
 			// TODO: Check that `this` always lives long enough!
 			AutoRTFM::OnAbort([this, bAddedNewEntry, bGrewCapacity, OldCapacity, OldData, OldSequenceData] {
@@ -287,12 +312,23 @@ VValue VMapBase::FreezeMeltImpl(FAllocationContext Context, TranslationFunc&& Fu
 
 VValue VMapBase::MeltImpl(FAllocationContext Context)
 {
-	return FreezeMeltImpl<VMutableMap>(Context, [](FAllocationContext Context, VValue Value) { return VValue::Melt(Context, Value); });
+	return FreezeMeltImpl<VMutableMap>(
+		Context,
+		[](FAllocationContext Context, VValue Value) {
+			return VValue::Melt(Context, Value);
+		});
 }
 
-VValue VMutableMap::FreezeImpl(FAllocationContext Context)
+FOpResult VMutableMap::FreezeImpl(FAllocationContext Context)
 {
-	return FreezeMeltImpl<VMap>(Context, [](FAllocationContext Context, VValue Value) { return VValue::Freeze(Context, Value); });
+	VValue MapCopy = FreezeMeltImpl<VMap>(
+		Context,
+		[](FAllocationContext Context, VValue Value) {
+			FOpResult Result = VValue::Freeze(Context, Value);
+			V_DIE_UNLESS(Result.IsReturn()); // Map values should always be valid.
+			return Result.Value;
+		});
+	V_RETURN(MapCopy);
 }
 
 DEFINE_DERIVED_VCPPCLASSINFO(VMap);

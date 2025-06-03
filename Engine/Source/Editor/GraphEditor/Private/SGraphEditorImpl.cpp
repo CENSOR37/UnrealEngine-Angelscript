@@ -8,6 +8,7 @@
 #include "EdGraph/EdGraph.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
+#include "MaterialGraph/MaterialGraphNode_Root.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Commands/UIAction.h"
 #include "Framework/Commands/UICommandInfo.h"
@@ -52,7 +53,9 @@
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealNames.h"
 #include "UObject/UnrealType.h"
+#include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SBoxPanel.h"
@@ -60,6 +63,9 @@
 #include "Widgets/SNullWidget.h"
 #include "Widgets/SWidget.h"
 #include "Widgets/Text/STextBlock.h"
+#include "HAL/IConsoleManager.h"
+#include "RenderUtils.h"
+#include "Materials/Material.h"
 
 class FActiveTimerHandle;
 struct FGeometry;
@@ -67,15 +73,15 @@ struct FSlateBrush;
 
 #define LOCTEXT_NAMESPACE "GraphEditorModule"
 
-FVector2D GetNodeSize(const SGraphEditor& GraphEditor, const UEdGraphNode* Node)
+FVector2f GetNodeSize(const SGraphEditor& GraphEditor, const UEdGraphNode* Node)
 {
 	FSlateRect Rect;
 	if (GraphEditor.GetBoundsForNode(Node, Rect, 0.f))
 	{
-		return FVector2D(Rect.Right - Rect.Left, Rect.Bottom - Rect.Top);
+		return Rect.GetSize();
 	}
 
-	return FVector2D(Node->NodeWidth, Node->NodeHeight);
+	return Node->GetSize();
 }
 
 /////////////////////////////////////////////////////
@@ -99,7 +105,7 @@ FAlignmentData FAlignmentHelper::GetAlignmentDataForNode(UEdGraphNode* Node)
 /////////////////////////////////////////////////////
 // SGraphEditorImpl
 
-FVector2D SGraphEditorImpl::GetPasteLocation() const
+UE::Slate::FDeprecateVector2DResult SGraphEditorImpl::GetPasteLocation2f() const
 {
 	return GraphPanel->GetPastePosition();
 }
@@ -587,7 +593,7 @@ bool SGraphEditorImpl::GetBoundsForSelectedNodes( class FSlateRect& Rect, float 
 
 bool SGraphEditorImpl::GetBoundsForNode( const UEdGraphNode* InNode, class FSlateRect& Rect, float Padding) const
 {
-	FVector2D TopLeft, BottomRight;
+	FVector2f TopLeft, BottomRight;
 	if (GraphPanel->GetBoundsForNode(InNode, TopLeft, BottomRight, Padding))
 	{
 		Rect.Left = TopLeft.X;
@@ -671,7 +677,7 @@ void SGraphEditorImpl::Construct( const FArguments& InArgs )
 	EdGraphObj = InArgs._GraphToEdit;
 
 	OnFocused = InArgs._GraphEvents.OnFocused;
-	OnCreateActionMenu = InArgs._GraphEvents.OnCreateActionMenu;
+	OnCreateActionMenuAtLocation = InArgs._GraphEvents.OnCreateActionMenuAtLocation;
 	OnCreateNodeOrPinMenu = InArgs._GraphEvents.OnCreateNodeOrPinMenu;
 	
 	struct Local
@@ -740,11 +746,11 @@ void SGraphEditorImpl::Construct( const FArguments& InArgs )
 			.OnNodeDoubleClicked( InArgs._GraphEvents.OnNodeDoubleClicked )
 			.IsEditable( this, &SGraphEditorImpl::IsGraphEditable )
 			.DisplayAsReadOnly( this, &SGraphEditorImpl::DisplayGraphAsReadOnly )
-			.OnDropActor( InArgs._GraphEvents.OnDropActor )
-			.OnDropStreamingLevel( InArgs._GraphEvents.OnDropStreamingLevel )
+			.OnDropActors(InArgs._GraphEvents.OnDropActors)
+			.OnDropStreamingLevels( InArgs._GraphEvents.OnDropStreamingLevels )
 			.OnVerifyTextCommit( InArgs._GraphEvents.OnVerifyTextCommit )
 			.OnTextCommitted( InArgs._GraphEvents.OnTextCommitted )
-			.OnSpawnNodeByShortcut( InArgs._GraphEvents.OnSpawnNodeByShortcut )
+			.OnSpawnNodeByShortcutAtLocation( InArgs._GraphEvents.OnSpawnNodeByShortcutAtLocation)
 			//.OnUpdateGraphPanel( this, &SGraphEditorImpl::GraphEd_OnPanelUpdated )
 			.OnDisallowedPinConnection( InArgs._GraphEvents.OnDisallowedPinConnection )
 			.ShowGraphStateOverlay(InArgs._ShowGraphStateOverlay)
@@ -854,7 +860,7 @@ void SGraphEditorImpl::Construct( const FArguments& InArgs )
 		]
 	];
 
-	GraphPanel->RestoreViewSettings(FVector2D::ZeroVector, -1);
+	GraphPanel->RestoreViewSettings(FVector2f::ZeroVector, -1.0f);
 
 	NotifyGraphChanged();
 }
@@ -900,7 +906,7 @@ void SGraphEditorImpl::OnClosedActionMenu()
 	GraphPanel->OnStopMakingConnection(/*bForceStop=*/ true);
 }
 
-void SGraphEditorImpl::AddContextMenuCommentSection(UToolMenu* InMenu)
+void SGraphEditorImpl::AddContextMenuCommentSection(UToolMenu* InMenu) 
 {
 		UGraphNodeContextMenuContext* Context = InMenu->FindContext<UGraphNodeContextMenuContext>();
 		if (!Context)
@@ -1012,7 +1018,7 @@ void SGraphEditorImpl::AddContextMenuCommentSection(UToolMenu* InMenu)
 
 							if (Action.IsValid())
 							{
-								Action->PerformAction(Graph, nullptr, FVector2D());
+								Action->PerformAction(Graph, nullptr, FVector2f());
 							}
 						}
 					}
@@ -1161,7 +1167,41 @@ void SGraphEditorImpl::RegisterContextMenu(const UEdGraphSchema* Schema, FToolMe
 			}
 		}));
 
-		Menu->AddDynamicSection("EdGraphSchema", FNewToolMenuDelegate::CreateStatic(&SGraphEditorImpl::AddContextMenuCommentSection));
+		Menu->AddDynamicSection("EdGraphSchema", FNewToolMenuDelegate::CreateStatic(&SGraphEditorImpl::AddContextMenuCommentSection)); 
+
+		if(Substrate::IsSubstrateEnabled())
+		{
+			Menu->AddDynamicSection("SubstrateRootActions", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
+			{
+				if (UGraphNodeContextMenuContext * ContextObject = InMenu->FindContext<UGraphNodeContextMenuContext>())
+				{
+					if (const UEdGraphSchema* GraphSchema = ContextObject->Graph->GetSchema())
+					{
+						if (ContextObject->Node->IsA<UMaterialGraphNode_Root>() && !ContextObject->Pin)
+						{
+							const UMaterialGraphNode_Root* RootNode = Cast<UMaterialGraphNode_Root>(ContextObject->Node);
+
+							TSharedRef<SButton> SubstrateConvertButton = SNew(SButton)
+								.Text(LOCTEXT("SubstrateConvertButtonLabel", "\x26A0 Convert To Substrate \x26A0"))
+								.ToolTipText(LOCTEXT("SubstrateConvertButtonToolTip", "Convert the root node to a Substrate graph. This material will then use Substrate more advanced features and topology processes.\nTo go back to the previous Non-Substrate material, you can use CTRL+Z or you will need to manually relink the graph."))
+								.ButtonStyle(FAppStyle::Get(), "Button")
+								.OnClicked_Lambda([RootNode]()
+								{
+									if (RootNode && RootNode->Material)
+									{
+										RootNode->Material->UserRequestsConvertMaterialToSubstrateMaterial();
+									}
+									return FReply::Handled();
+								});
+						
+							FToolMenuSection& SubstrateSection = InMenu->AddSection("Substrate", LOCTEXT("SubstrateMenuHeader", "Substrate"));
+							SubstrateSection.AddEntry(FToolMenuEntry::InitWidget("NodeCommentBox", SubstrateConvertButton, FText::GetEmpty()));
+						}
+					}
+				}
+			}));
+		}
+
 	}
 
 	if (bDidRegisterNodeMenu)
@@ -1265,9 +1305,9 @@ FActionMenuContent SGraphEditorImpl::GraphEd_OnGetContextMenuFor(const FGraphCon
 		{
 			if (EdGraphObj->GetSchema() != NULL )
 			{
-				if(OnCreateActionMenu.IsBound())
+				if(OnCreateActionMenuAtLocation.IsBound())
 				{
-					Result = OnCreateActionMenu.Execute(
+					Result = OnCreateActionMenuAtLocation.Execute(
 						EdGraphObj, 
 						SpawnInfo.NodeAddPosition,
 						SpawnInfo.DragFromPins,
@@ -1407,7 +1447,7 @@ TSharedPtr<SWidget> SGraphEditorImpl::GetTitleBar() const
 	return TitleBar;
 }
 
-void SGraphEditorImpl::SetViewLocation( const FVector2D& Location, float ZoomAmount, const FGuid& BookmarkId ) 
+void SGraphEditorImpl::SetViewLocation( const FVector2f& Location, float ZoomAmount, const FGuid& BookmarkId ) 
 {
 	if( GraphPanel.IsValid() &&  EdGraphObj && (!IsLocked() || !GraphPanel->HasDeferredObjectFocus()))
 	{
@@ -1415,7 +1455,7 @@ void SGraphEditorImpl::SetViewLocation( const FVector2D& Location, float ZoomAmo
 	}
 }
 
-void SGraphEditorImpl::GetViewLocation( FVector2D& Location, float& ZoomAmount ) 
+void SGraphEditorImpl::GetViewLocation( FVector2f& Location, float& ZoomAmount ) 
 {
 	if( GraphPanel.IsValid() &&  EdGraphObj && (!IsLocked() || !GraphPanel->HasDeferredObjectFocus()))
 	{
@@ -1502,7 +1542,7 @@ EActiveTimerReturnType SGraphEditorImpl::HandleFocusEditorDeferred(double InCurr
 				return EActiveTimerReturnType::Continue;
 			}
 
-			FVector2D TopLeft, BottomRight;
+			FVector2f TopLeft, BottomRight;
 
 			// If the locked graph was instructed to pan to a destination, let it ignore the lock to reach that destination.
 			// this way we can support diffs of moved nodes.
@@ -1677,7 +1717,7 @@ void DistributeNodes(TArray<FAlignmentData>& InData, bool bIsHorizontal)
 {
 	// Sort the data
 	InData.Sort([](const FAlignmentData& A, const FAlignmentData& B) {
-		return A.TargetProperty + A.TargetOffset / 2 < B.TargetProperty + B.TargetOffset / 2;
+		return A.TargetProperty + FMath::RoundToInt(A.TargetOffset / 2) < B.TargetProperty + FMath::RoundToInt(B.TargetOffset / 2);
 	});
 
 	// Measure the available space
@@ -1687,8 +1727,8 @@ void DistributeNodes(TArray<FAlignmentData>& InData, bool bIsHorizontal)
 		TotalWidthOfNodes += InData[Index].TargetOffset;
 	}
 
-	const float SpaceToDistributeIn = InData.Last().TargetProperty - InData[0].GetTarget();
-	const float PaddingAmount = ((SpaceToDistributeIn - TotalWidthOfNodes) / (InData.Num() - 1));
+	const float SpaceToDistributeIn = static_cast<float>(InData.Last().TargetProperty) - InData[0].GetTarget();
+	const float PaddingAmount = ((SpaceToDistributeIn - TotalWidthOfNodes) / static_cast<float>(InData.Num() - 1));
 
 	float TargetPosition = InData[0].GetTarget() + PaddingAmount;
 
@@ -1707,7 +1747,7 @@ void DistributeNodes(TArray<FAlignmentData>& InData, bool bIsHorizontal)
 				{
 					FAlignmentData& Entry = InData[Index];
 
-					FVector2D Target2DPosition(Entry.Node->NodePosX, Entry.Node->NodePosY);
+					FVector2f Target2DPosition = Entry.Node->GetPosition();
  
 					if (bIsHorizontal)
 					{
@@ -1733,7 +1773,7 @@ void DistributeNodes(TArray<FAlignmentData>& InData, bool bIsHorizontal)
 			FAlignmentData& Entry = InData[Index];
 
 			Entry.Node->Modify();
-			Entry.TargetProperty = TargetPosition;
+			Entry.TargetProperty = UE::LWC::FloatToIntCastChecked<int32>(TargetPosition);
 
 			TargetPosition = Entry.GetTarget() + PaddingAmount;
 		}
@@ -1773,6 +1813,113 @@ void SGraphEditorImpl::OnDistributeNodesV()
 	{
 		const FScopedTransaction Transaction(FGraphEditorCommands::Get().DistributeNodesVertically->GetLabel());
 		DistributeNodes(AlignData, false);
+	}
+}
+
+/** Distribute the specified array of node data evenly and align left when aligning vertically, and align top when aligning horizontally */
+void StackNodes(TArray<FAlignmentData>& InData, bool bIsHorizontal)
+{
+	// Sort the data
+	InData.Sort([](const FAlignmentData& A, const FAlignmentData& B) {
+		return A.TargetProperty < B.TargetProperty;
+	});
+
+	float TargetPosition = static_cast<float>(InData[0].TargetProperty);
+	float StackAxisPosition = 0.0f;
+	float PaddingAmount = static_cast<float>(SNodePanel::GetSnapGridSize());
+
+	if (bIsHorizontal)
+	{
+		StackAxisPosition = InData[0].Node->GetNodePosY();
+		PaddingAmount *= 2.0f;
+	}
+	else
+	{
+		StackAxisPosition = InData[0].Node->GetNodePosX();
+	}
+
+	// Now set all the properties on the target
+	if (InData.Num() > 1)
+	{
+		UEdGraph* Graph = InData[0].Node->GetGraph();
+		if (Graph)
+		{
+			const UEdGraphSchema* Schema = Graph->GetSchema();
+
+			if (Schema)
+			{
+				for (int32 Index = 0; Index < InData.Num(); ++Index)
+				{
+					FAlignmentData& Entry = InData[Index];
+
+					FVector2f AdjustedTargetPosition = Entry.Node->GetPosition();
+
+					if (bIsHorizontal)
+					{
+						AdjustedTargetPosition.X = TargetPosition;
+						AdjustedTargetPosition.Y = StackAxisPosition;
+					}
+					else
+					{
+						AdjustedTargetPosition.X = StackAxisPosition;
+						AdjustedTargetPosition.Y = TargetPosition;
+					}
+
+					Schema->SetNodePosition(Entry.Node, AdjustedTargetPosition);
+
+					TargetPosition = Entry.GetTarget() + PaddingAmount;
+				}
+
+				return;
+			}
+		}
+
+		// fall back to the old approach if there isn't a schema
+		for (int32 Index = 0; Index < InData.Num() - 1; ++Index)
+		{
+			FAlignmentData& Entry = InData[Index];
+
+			Entry.Node->Modify();
+			Entry.TargetProperty = UE::LWC::FloatToIntCastChecked<int32>(TargetPosition);
+
+			TargetPosition = Entry.GetTarget() + PaddingAmount;
+		}
+	}
+}
+
+void SGraphEditorImpl::OnStackNodesH()
+{
+	TArray<FAlignmentData> AlignData;
+	for (UObject* It : GetSelectedNodes())
+	{
+		if (UEdGraphNode* Node = Cast<UEdGraphNode>(It))
+		{
+			AlignData.Add(FAlignmentData(Node, Node->NodePosX, GetNodeSize(*this, Node).X));
+		}
+	}
+
+	if (AlignData.Num() > 1)
+	{
+		const FScopedTransaction Transaction(FGraphEditorCommands::Get().StackNodesHorizontally->GetLabel());
+		StackNodes(AlignData, true);
+	}
+}
+
+void SGraphEditorImpl::OnStackNodesV()
+{
+	TArray<FAlignmentData> AlignData;
+	for (UObject* It : GetSelectedNodes())
+	{
+		if (UEdGraphNode* Node = Cast<UEdGraphNode>(It))
+		{
+			AlignData.Add(FAlignmentData(Node, Node->NodePosY, GetNodeSize(*this, Node).Y));
+		}
+	}
+
+	if (AlignData.Num() > 1)
+	{
+		const FScopedTransaction Transaction(FGraphEditorCommands::Get().StackNodesVertically->GetLabel());
+		StackNodes(AlignData, false);
 	}
 }
 

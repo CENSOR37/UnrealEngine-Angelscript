@@ -6,7 +6,9 @@ CustomizableObjectMeshUpdate.cpp: Helpers to stream in CustomizableObject skelet
 
 
 #include "MuCO/CustomizableObjectMeshUpdate.h"
+#include "Components/SkinnedMeshComponent.h"
 
+#include "MutableStreamRequest.h"
 #include "MuCO/CustomizableObjectSystem.h"
 #include "MuCO/CustomizableObjectSystemPrivate.h"
 #include "MuCO/CustomizableObjectSkeletalMesh.h"
@@ -24,9 +26,19 @@ template class TRenderAssetUpdate<FSkelMeshUpdateContext>;
 
 #define UE_MUTABLE_UPDATE_MESH_REGION		TEXT("Task_Mutable_UpdateMesh")
 
-FCustomizableObjectMeshStreamIn::FCustomizableObjectMeshStreamIn(const UCustomizableObjectSkeletalMesh* InMesh, bool bInHighPrio, EThreadType CreateResourcesThread)
-	: FSkeletalMeshStreamIn(InMesh, CreateResourcesThread),
-	bHighPriority(bInHighPrio)
+static bool bEnableGCHangFix = true;
+FAutoConsoleVariableRef CVarMutableEnableGCHangFix(
+	TEXT("mutable.EnableGCHangFix"),
+	bEnableGCHangFix,
+	TEXT("Fix hang when FCustomizableObjectMeshStreamIn is canceled and TaskSynchronization is higher than 0.")
+	TEXT("If true, TaskSynchronization decrement will happen in the Abort method instead of DoCancelMeshUpdate.")
+);
+
+FCustomizableObjectMeshStreamIn::FCustomizableObjectMeshStreamIn(
+	const UCustomizableObjectSkeletalMesh* InMesh,
+	EThreadType CreateResourcesThread,
+	const TSharedPtr<FModelStreamableBulkData>& ModelStreamableBulkData) :
+	FSkeletalMeshStreamIn(InMesh, CreateResourcesThread)
 {
 	OperationData = MakeShared<FMutableMeshOperationData>();
 
@@ -38,6 +50,8 @@ FCustomizableObjectMeshStreamIn::FCustomizableObjectMeshStreamIn(const UCustomiz
 	OperationData->Parameters = InMesh->Parameters;
 	OperationData->State = InMesh->State;
 
+	OperationData->ModelStreamableBulkData = ModelStreamableBulkData;
+	
 	OperationData->MeshIDs = InMesh->MeshIDs;
 	OperationData->Meshes.SetNum(InMesh->MeshIDs.Num());
 
@@ -49,43 +63,85 @@ FCustomizableObjectMeshStreamIn::FCustomizableObjectMeshStreamIn(const UCustomiz
 
 void FCustomizableObjectMeshStreamIn::OnUpdateMeshFinished()
 {
-	check(TaskSynchronization.GetValue() > 0)
+	if (!IsCancelled() || !bEnableGCHangFix)
+	{
+		check(TaskSynchronization.GetValue() > 0)
 
-	// At this point task synchronization would hold the number of pending requests.
-	TaskSynchronization.Decrement();
+		// At this point task synchronization would hold the number of pending requests.
+		TaskSynchronization.Decrement();
 
-	// The tick here is intended to schedule the success or cancel callback.
-	// Using TT_None ensure gets which could create a dead lock.
-	Tick(FSkeletalMeshUpdate::TT_None);
+		// The tick here is intended to schedule the success or cancel callback.
+		// Using TT_None ensure gets which could create a dead lock.
+		Tick(FSkeletalMeshUpdate::TT_None);
+	}
+}
+
+void FCustomizableObjectMeshStreamIn::Abort()
+{
+	if (!IsCancelled() && !IsCompleted() && bEnableGCHangFix)
+	{
+		FSkeletalMeshStreamIn::Abort();
+
+		// At this point task synchronization might hold the number of pending requests.
+		TaskSynchronization.Set(0);
+
+		if (MutableTaskId != FMutableTaskGraph::INVALID_ID && UCustomizableObjectSystem::IsCreated())
+		{
+			if (UCustomizableObjectSystemPrivate* CustomizableObjectSystem = UCustomizableObjectSystem::GetInstance()->GetPrivate())
+			{
+				// Cancel task if not launched yet.
+				CustomizableObjectSystem->MutableTaskGraph.CancelMutableThreadTaskLowPriority(MutableTaskId);
+			}
+		}
+	}
+	else
+	{
+		FSkeletalMeshStreamIn::Abort();
+	}
 }
 
 void FCustomizableObjectMeshStreamIn::DoInitiate(const FContext& Context)
 {
 	check(Context.CurrentThread == TT_Async);
 
-	if (IsCancelled())
-	{
-		return;
-	}
-
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectMeshStreamIn::DoInitiate)
+	
 	// Launch MutableTask
 	RequestMeshUpdate(Context);
 
-	PushTask(Context, TT_Async, SRA_UPDATE_CALLBACK(DoConvertResources), TT_Async, SRA_UPDATE_CALLBACK(DoCancelMeshUpdate));
+	if (bEnableGCHangFix)
+	{
+		PushTask(Context, TT_Async, SRA_UPDATE_CALLBACK(DoConvertResources), TT_Async, SRA_UPDATE_CALLBACK(DoCancel));
+	}
+	else
+	{
+		PushTask(Context, TT_Async, SRA_UPDATE_CALLBACK(DoConvertResources), TT_Async, SRA_UPDATE_CALLBACK(DoCancelMeshUpdate));
+	}
 }
 
 void FCustomizableObjectMeshStreamIn::DoConvertResources(const FContext& Context)
 {
 	check(Context.CurrentThread == TT_Async);
-	ConvertMesh(Context);
 
-	PushTask(Context
-		, CreateResourcesThread, SRA_UPDATE_CALLBACK(DoCreateBuffers)
-		, (EThreadType)Context.CurrentThread, SRA_UPDATE_CALLBACK(DoCancel));
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectMeshStreamIn::DoConvertResources)
+
+	bool bMarkRenderStateDirty = false;
+	ConvertMesh(Context, bMarkRenderStateDirty);
+
+	if (bMarkRenderStateDirty)
+	{
+		PushTask(Context, TT_GameThread, SRA_UPDATE_CALLBACK(MarkRenderStateDirty), TT_None, SRA_UPDATE_CALLBACK(DoCancel));
+	}
+	else
+	{
+		PushTask(Context, CreateResourcesThread, SRA_UPDATE_CALLBACK(DoCreateBuffers), static_cast<EThreadType>(Context.CurrentThread), SRA_UPDATE_CALLBACK(DoCancel));
+	}
 }
 
 void FCustomizableObjectMeshStreamIn::DoCreateBuffers(const FContext& Context)
 {
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectMeshStreamIn::DoCreateBuffers)
+
 	CreateBuffers(Context);
 
 	check(!TaskSynchronization.GetValue());
@@ -99,6 +155,8 @@ void FCustomizableObjectMeshStreamIn::DoCreateBuffers(const FContext& Context)
 
 void FCustomizableObjectMeshStreamIn::DoCancelMeshUpdate(const FContext& Context)
 {
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectMeshStreamIn::DoCancelMeshUpdate)
+
 	CancelMeshUpdate(Context);
 	PushTask(Context, TT_None, nullptr, (EThreadType)Context.CurrentThread, SRA_UPDATE_CALLBACK(DoCancel));
 }
@@ -106,7 +164,7 @@ void FCustomizableObjectMeshStreamIn::DoCancelMeshUpdate(const FContext& Context
 
 namespace impl
 {
-	void Task_Mutable_UpdateMesh_End(const TSharedPtr<FMutableMeshOperationData> OperationData, TRefCountPtr<FCustomizableObjectMeshStreamIn>& Task, mu::Instance::ID InstanceID)
+	void Task_Mutable_UpdateMesh_End(const TSharedPtr<FMutableMeshOperationData> OperationData, TRefCountPtr<FCustomizableObjectMeshStreamIn>& Task, mu::FInstance::FID InstanceID)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_UpdateMesh_End);
 
@@ -119,7 +177,7 @@ namespace impl
 			OperationData->System->ClearWorkingMemory();
 		}
 
-		Task->OnUpdateMeshFinished();
+		OperationData->Event.Trigger();
 		
 		TRACE_END_REGION(UE_MUTABLE_UPDATE_MESH_REGION);
 	}
@@ -127,19 +185,21 @@ namespace impl
 	void Task_Mutable_UpdateMesh_Loop(
 		const TSharedPtr<FMutableMeshOperationData> OperationData,
 		TRefCountPtr<FCustomizableObjectMeshStreamIn>& Task,
-		mu::Instance::ID InstanceID,
+		mu::FInstance::FID InstanceID,
 		int32 LODIndex)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_UpdateMesh_Loop);
 
-		if (LODIndex == OperationData->CurrentFirstLODIdx)
+		if (Task->IsCancelled() || LODIndex == OperationData->CurrentFirstLODIdx + OperationData->AssetLODBias)
 		{
 			Task_Mutable_UpdateMesh_End(OperationData, Task, InstanceID);
 			return;
 		}
 
 		const mu::FResourceID MeshID = OperationData->MeshIDs[LODIndex];
-		UE::Tasks::TTask<mu::Ptr<const mu::Mesh>> GetMeshTask = OperationData->System->GetMesh(InstanceID, MeshID);
+
+		constexpr mu::EMeshContentFlags MeshContentFilter = mu::EMeshContentFlags::AllFlags;
+		UE::Tasks::TTask<TSharedPtr<const mu::FMesh>> GetMeshTask = OperationData->System->GetMesh(InstanceID, MeshID, MeshContentFilter);
 
 		UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Task_MutableGetMeshes_GetMesh_Post"), [=]() mutable
 			{
@@ -154,32 +214,39 @@ namespace impl
 	void Task_Mutable_UpdateMesh(const TSharedPtr<FMutableMeshOperationData> OperationData, TRefCountPtr<FCustomizableObjectMeshStreamIn>& Task)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(Task_Mutable_UpdateMesh);
+
+		if (Task->IsCancelled() && bEnableGCHangFix)
+		{
+			return;
+		}
+
 		TRACE_BEGIN_REGION(UE_MUTABLE_UPDATE_MESH_REGION);
 
-		mu::SystemPtr System = OperationData->System;
-		const TSharedPtr<mu::Model, ESPMode::ThreadSafe> Model = OperationData->Model;
+		TSharedPtr<mu::FSystem> System = OperationData->System;
+		const TSharedPtr<mu::FModel, ESPMode::ThreadSafe> Model = OperationData->Model;
 
 #if WITH_EDITOR
 		// Recompiling a CO in the editor will invalidate the previously generated Model. Check that it is valid before accessing the streamed data.
 		if (!Model || !Model->IsValid())
 		{
 			TRACE_END_REGION(UE_MUTABLE_UPDATE_MESH_REGION);
+			Task->Abort();
 			return;
 		}
 #endif
 
 		// For now, we are forcing the recreation of mutable-side instances with every update.
-		mu::Instance::ID InstanceID = System->NewInstance(Model);
+		mu::FInstance::FID InstanceID = System->NewInstance(Model);
 		UE_LOG(LogMutable, Verbose, TEXT("Creating Mutable instance with id [%d] for a mesh update"), InstanceID);
 
 		// LOD mask, set to all ones to build all LODs
 		const uint32 LODMask = 0xFFFFFFFF;
 
 		// Main instance generation step
-		mu::Ptr<const mu::Instance> Instance = System->BeginUpdate(InstanceID, OperationData->Parameters, OperationData->State, LODMask);
+		TSharedPtr<const mu::FInstance> Instance = System->BeginUpdate(InstanceID, OperationData->Parameters, OperationData->State, LODMask);
 		check(Instance);
 
-		Task_Mutable_UpdateMesh_Loop(OperationData, Task, InstanceID, OperationData->PendingFirstLODIdx);
+		Task_Mutable_UpdateMesh_Loop(OperationData, Task, InstanceID, OperationData->PendingFirstLODIdx + OperationData->AssetLODBias);
 	}
 	
 } // namespace
@@ -187,6 +254,16 @@ namespace impl
 
 void FCustomizableObjectMeshStreamIn::RequestMeshUpdate(const FContext& Context)
 {
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectMeshStreamIn::RequestMeshUpdate)
+	
+	FSoftObjectPath Path(Cast<UCustomizableObjectSkeletalMesh>(Context.Mesh)->CustomizableObjectPathName);
+	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*Path.GetAssetName())
+
+	if (IsCancelled())
+	{
+		return;
+	}
+
 	if (!UCustomizableObjectSystem::IsActive())
 	{
 		Abort();
@@ -204,25 +281,66 @@ void FCustomizableObjectMeshStreamIn::RequestMeshUpdate(const FContext& Context)
 	}
 #endif
 
+	OperationData->AssetLODBias = Context.AssetLODBias;
+
 	UCustomizableObjectSystemPrivate* CustomizableObjectSystem = UCustomizableObjectSystem::GetInstance()->GetPrivate();
 	
 	TaskSynchronization.Increment();
 
-	TRefCountPtr<FCustomizableObjectMeshStreamIn> RefThis = this;
-	TSharedPtr<FMutableMeshOperationData> SharedOperationData = OperationData;
-
-
 	MutableTaskId = CustomizableObjectSystem->MutableTaskGraph.AddMutableThreadTaskLowPriority(
 		TEXT("Mutable_MeshUpdate"),
-		[SharedOperationData, RefThis]() mutable
+		[SharedOperationData = OperationData, RefThis = TRefCountPtr<FCustomizableObjectMeshStreamIn>(this)]() mutable
 		{
 			impl::Task_Mutable_UpdateMesh(SharedOperationData, RefThis);
 		});
+
+	// Stream data (morphs, clothing...).
+	UE::Tasks::TTask StreamData = UE::Tasks::Launch(TEXT("StreamData"),
+		[RefThis = TRefCountPtr(this)]()
+		{
+			FMutableStreamRequest StreamRequest(RefThis->OperationData->ModelStreamableBulkData);
+
+			// Get morphs to be streamed.
+			for (TSharedPtr<const mu::FMesh>& Mesh : RefThis->OperationData->Meshes)
+			{
+				if (!Mesh)
+				{
+					continue;
+				}
+
+				LoadMorphTargetsData(StreamRequest, Mesh.ToSharedRef(), RefThis->OperationData->MorphTargetMeshData);
+				LoadMorphTargetsMetadata(StreamRequest, Mesh.ToSharedRef(), RefThis->OperationData->MorphTargetMeshData);
+				
+				LoadClothing(StreamRequest, Mesh.ToSharedRef(), RefThis->OperationData->ClothingMeshData);
+			}
+
+			// Stream data.
+			UE::Tasks::AddNested(StreamRequest.Stream());
+		},
+		OperationData->Event,
+		UE::Tasks::ETaskPriority::Inherit);
+
+	// Go to next step.
+	UE::Tasks::Launch(TEXT("OnUpdateMeshFinished"),
+		[RefThis = TRefCountPtr(this)]()
+		{
+			RefThis->OnUpdateMeshFinished();
+		},
+		StreamData,
+		UE::Tasks::ETaskPriority::Inherit,
+		UE::Tasks::EExtendedTaskPriority::Inline);
+	
+	if (IsCancelled() && TaskSynchronization.GetValue() > 0 && bEnableGCHangFix)
+	{
+		TaskSynchronization.Set(0);
+	}
 }
 
 
 void FCustomizableObjectMeshStreamIn::CancelMeshUpdate(const FContext& Context)
 {
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectMeshStreamIn::CancelMeshUpdate)
+	
 	UCustomizableObjectSystemPrivate* CustomizableObjectSystem = UCustomizableObjectSystem::GetInstance()->GetPrivate();
 	if (CustomizableObjectSystem && MutableTaskId != FMutableTaskGraph::INVALID_ID)
 	{
@@ -249,13 +367,13 @@ void FCustomizableObjectMeshStreamIn::CancelMeshUpdate(const FContext& Context)
 }
 
 
-void FCustomizableObjectMeshStreamIn::ConvertMesh(const FContext& Context)
+void FCustomizableObjectMeshStreamIn::ConvertMesh(const FContext& Context, bool& bOutMarkRenderStateDirty)
 {
-	MUTABLE_CPUPROFILER_SCOPE(ConvertMesh);
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectMeshStreamIn::ConvertMesh);
 
 	check(!TaskSynchronization.GetValue());
 
-	const USkeletalMesh* Mesh = Context.Mesh;
+	const UCustomizableObjectSkeletalMesh* Mesh = Cast<UCustomizableObjectSkeletalMesh>(Context.Mesh);
 	FSkeletalMeshRenderData* RenderData = Context.RenderData;
 	if (IsCancelled() || !Mesh || !RenderData)
 	{
@@ -264,7 +382,7 @@ void FCustomizableObjectMeshStreamIn::ConvertMesh(const FContext& Context)
 
 	for (int32 LODIndex = PendingFirstLODIdx; LODIndex < CurrentFirstLODIdx; ++LODIndex)
 	{
-		mu::MeshPtrConst MutableMesh = OperationData->Meshes[LODIndex];
+		TSharedPtr<const mu::FMesh> MutableMesh = OperationData->Meshes[LODIndex + Context.AssetLODBias];
 
 		if (!MutableMesh)
 		{
@@ -273,18 +391,54 @@ void FCustomizableObjectMeshStreamIn::ConvertMesh(const FContext& Context)
 			return;
 		}
 
+		if (MutableMesh->GetVertexCount() == 0 || MutableMesh->GetSurfaceCount() == 0 || MutableMesh->GetVertexBuffers().IsDescriptor())
+		{
+			check(false);
+			Abort();
+			return;
+		}
+
+		const bool bNeedsCPUAccess = Mesh->GetResourceForRendering()->RequiresCPUSkinning(GMaxRHIFeatureLevel) || Mesh->NeedCPUData(LODIndex);
+
 		FSkeletalMeshLODRenderData& LODResource = *Context.LODResourcesView[LODIndex];
-		UnrealConversionUtils::CopyMutableVertexBuffers(LODResource, MutableMesh, true);
-		UnrealConversionUtils::CopyMutableIndexBuffers(LODResource, MutableMesh);
-
-		// TODO PERE: Implement missing buffers
-		// SkinWeightProfilesData
-		// MorphTargets (MorphTargetVertexInfoBuffers)
-		// Clothing (ClothVertexBuffer)
-
+		UnrealConversionUtils::CopyMutableVertexBuffers(LODResource, MutableMesh.Get(), bNeedsCPUAccess);
+		UnrealConversionUtils::CopyMutableIndexBuffers(LODResource, MutableMesh.Get(), Mesh->SurfaceIDs[LODIndex], bOutMarkRenderStateDirty);
+		UnrealConversionUtils::CopyMutableSkinWeightProfilesBuffers(LODResource, *const_cast<UCustomizableObjectSkeletalMesh*>(Mesh), LODIndex, MutableMesh.Get(), Mesh->SkinWeightProfileIDs);
+		UnrealConversionUtils::MorphTargetVertexInfoBuffers(LODResource, *Mesh, *MutableMesh.Get(), OperationData->MorphTargetMeshData, LODIndex);
+		UnrealConversionUtils::ClothVertexBuffers(LODResource, *MutableMesh.Get(), OperationData->ClothingMeshData, LODIndex);
+		
 		UnrealConversionUtils::UpdateSkeletalMeshLODRenderDataBuffersSize(LODResource);
 	}
 
 	// Clear MeshUpdate data
 	OperationData = nullptr;
+}
+
+
+void FCustomizableObjectMeshStreamIn::MarkRenderStateDirty(const FContext& Context)
+{
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectMeshStreamIn::ModifyRenderData);
+
+	check(Context.CurrentThread == TT_GameThread);
+	
+	const USkeletalMesh* Mesh = Context.Mesh;
+	FSkeletalMeshRenderData* RenderData = Context.RenderData;
+	
+	if (!IsCancelled() && Mesh && RenderData)
+	{
+		TArray<const UPrimitiveComponent*> Components;
+		IStreamingManager::Get().GetRenderAssetStreamingManager().GetAssetComponents(Mesh, Components);
+
+		for (const UPrimitiveComponent* ConstComponent : Components)
+		{
+			UPrimitiveComponent* Component = const_cast<UPrimitiveComponent*>(ConstComponent);
+			CastChecked<USkinnedMeshComponent>(Component)->MarkRenderStateDirty();
+		}
+	}
+	else
+	{
+		Abort();
+	}
+	
+	PushTask(Context, CreateResourcesThread, SRA_UPDATE_CALLBACK(DoCreateBuffers), (EThreadType)Context.CurrentThread, SRA_UPDATE_CALLBACK(DoCancel));
 }

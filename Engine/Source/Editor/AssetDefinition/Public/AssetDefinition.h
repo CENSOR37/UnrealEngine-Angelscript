@@ -9,6 +9,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Toolkits/IToolkit.h"
 #include "Misc/AssetFilterData.h"
+#include "Widgets/Input/SButton.h"
 
 #include "AssetDefinition.generated.h"
 
@@ -335,8 +336,12 @@ public:
 	/** Image widget displayed in the top left border */
 	TSharedPtr<SWidget> ActionImageWidget;
 
+	UE_DEPRECATED(5.6, "Please use the ActionButtonArgs instead")
 	/** Button widget displayed in the center when hovering the thumbnail */
 	TSharedPtr<SWidget> ActionButtonWidget;
+
+	/** Button Args used to construct the Action Button */
+	SButton::FArguments ActionButtonArgs;
 };
 
 struct FAssetButtonActionExtension
@@ -487,6 +492,11 @@ public:
 		return TArray<FAssetData>(ActivateArgs.Assets);
 	}
 	
+	virtual bool ShouldFindEditorForAsset() const
+	{ 
+		return true;
+	}
+
 	/** Get open support for the method.  Includes required information before we call OpenAsset. */
 	virtual FAssetOpenSupport GetAssetOpenSupport(const FAssetOpenSupportArgs& OpenSupportArgs) const
 	{
@@ -516,7 +526,7 @@ public:
 	{
 		return FAssetSupportResponse::Supported();
 	}
-
+	
 	
 	// Importing
 	virtual bool CanImport() const { return false; }
@@ -600,13 +610,11 @@ public:
 		return false;
 	}
 
-#if UE_CONTENTBROWSER_NEW_STYLE
 	// Implementation will change in the AssetDefinitionDefault in a later update
 	virtual void GetAssetStatusInfo(const TSharedPtr<IAssetStatusInfoProvider>& InAssetStatusInfoProvider, TArray<FAssetDisplayInfo>& OutStatusInfo) const
 	{
 		return;
 	}
-#endif
 
 	/**Optionally adds custom Asset Picker buttons to the Property Editor for the selected AssetDefinition, using the provided extension data this function returns.*/
 	virtual void GetAssetActionButtonExtensions(const FAssetData& InAssetData, TArray<FAssetButtonActionExtension>& OutExtensions) const { };

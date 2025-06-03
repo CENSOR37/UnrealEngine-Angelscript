@@ -16,11 +16,6 @@
 #include "UObject/SoftObjectPath.h"
 #include "UObject/UObjectGlobals.h"
 #include "Containers/ArrayView.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
-
 #include "AssetRegistryHelpers.generated.h"
 
 class IAssetRegistry;
@@ -96,6 +91,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Asset Data", meta=(ScriptMethod))
 	static bool IsAssetLoaded(const FAssetData& InAssetData);
 
+#if WITH_EDITOR
+	/** Returns true if the asset is cooked */
+	UFUNCTION(BlueprintPure, Category = "Asset Data", meta=(ScriptMethod="IsCooked"))
+	static bool IsAssetCooked(const FAssetData& InAssetData);
+
+	/** Returns true if the asset has its editor-only data */
+	UFUNCTION(BlueprintPure, Category = "Asset Data", meta=(ScriptMethod="HasEditorOnlyData"))
+	static bool AssetHasEditorOnlyData(const FAssetData& InAssetData);
+#endif	// WITH_EDITOR
+
 	/** Returns the name for the asset in the form: Class'ObjectPath' */
 	UFUNCTION(BlueprintPure, Category = "Asset Data", meta=(ScriptMethod))
 	static FString GetExportTextName(const FAssetData& InAssetData);
@@ -112,7 +117,7 @@ public:
 
 	/** Gets asset data for all blueprint assets that match the filter. ClassPaths in the filter specify the blueprint's parent class. */
 	UFUNCTION(BlueprintPure, Category = "Asset Registry", meta=(ScriptMethod))
-	static void GetBlueprintAssets(const FARFilter& InFilter, TArray<FAssetData>& OutAssetData);
+	static ASSETREGISTRY_API void GetBlueprintAssets(const FARFilter& InFilter, TArray<FAssetData>& OutAssetData);
 
 	/**
 	 * Returns the first native class of the asset type that can be found.  Normally this is just the FAssetData::GetClass(),
@@ -176,4 +181,16 @@ public:
 	 * @param	InOutSoftObjectPath	Asset path to resolve [In/Out].
 	 */
 	static ASSETREGISTRY_API void FixupRedirectedAssetPath(FSoftObjectPath& InOutSoftObjectPath);
+
+#if WITH_EDITOR
+	/**
+	 * Returns all the corresponding assets from the provided paths that are outered to the provided outer name.
+	 * @param	InPackagePaths List of package paths to scan for assets.
+	 * @param	InOuterPath The outer path to filter asset with.
+	 * @param	bInRecursivePaths If we should scan recursively or not.
+	 * @param	bInIncludeOnlyOnDiskAsset If we should only include on disk assets.
+	 * @param	bInExactOuter If we should only return assets directly outered to the provided outer.
+	 */
+	 static ASSETREGISTRY_API TArray<FAssetData> GetAssetsWithOuterForPaths(const TArray<FName>& InPackagePaths, FName InOuterPath, bool bInRecursivePaths = false, bool bInIncludeOnlyOnDiskAsset = false, bool bInExactOuter = true);
+#endif
 };

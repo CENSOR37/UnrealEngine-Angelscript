@@ -46,6 +46,14 @@ public:
 		return State >= EUploadState::FirstCompletedState;
 	}
 
+	/**
+	 * Determine whether the upload has finished successfully.
+	 */
+	bool IsFinishedSuccessfully() const
+	{
+		return State == EUploadState::Finished;
+	}
+
 	void Cancel()
 	{
 		SetCurrentState(EUploadState::Cancelled);
@@ -251,7 +259,7 @@ public:
 	 * Constructor: pings server
 	 * @param ServerAddress Host IP of the crash report server
 	 */
-	explicit FCrashUploadToDataRouter(const FString& InDataRouterUrl);
+	explicit FCrashUploadToDataRouter(const FString& InDataRouterUrl, const FString& InOptionalDataRouterUnixSocket);
 
 	/**
 	 * Destructor for logging
@@ -259,6 +267,12 @@ public:
 	virtual ~FCrashUploadToDataRouter();
 
 	void BeginUpload(const FPlatformErrorReport& PlatformErrorReport);
+
+	/**
+	 * Compresses all optional attachments files and sends one compressed file.
+	 * Requires the base report to have been already sent (via BeginUpload).
+	 */
+	void BeginUploadOptionalAttachments(const FPlatformErrorReport& PlatformErrorReport);
 
 	/**
 	 * Compresses all crash report files and sends one compressed file.
@@ -288,6 +302,9 @@ private:
 	/** Url for data router requests */
 	FString DataRouterUrl;
 
+	/** Local Unix Socket for data router */
+	FString DataRouterUnixSocket;
+
 	/** HTTP request result */
 	bool bResult = false;
 	
@@ -298,7 +315,7 @@ private:
 	uint32 PayloadSize = 0;
 
 	/** Reports uploaded */
-	uint32 ReportCount;
+	uint32 ReportCount = 0;
 
 	/** Duration of compression + upload */
 	double Duration = 0.0;

@@ -15,6 +15,8 @@
 #include "NiagaraSystem.h"
 #include "UObject/Package.h"
 #include "VectorVM.h"
+#include "VectorVMBridge.h"
+#include "VectorVMOptimizer.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraAsyncCompile)
 
@@ -414,14 +416,6 @@ void FNiagaraAsyncCompileTask::OptimizeByteCode()
 {
 	check(ExeData);
 
-#if VECTORVM_SUPPORTS_LEGACY
-	if (ScriptPair.CompileId.AdditionalDefines.Contains(FNiagaraCompileOptions::ExperimentalVMDisabled))
-	{
-		return;
-	}
-#endif
-
-#if VECTORVM_SUPPORTS_EXPERIMENTAL
 	if (const uint8* ByteCode = ExeData->ByteCode.GetDataPtr())
 	{
 		const double OptimizeStartTime = FPlatformTime::Seconds();
@@ -437,22 +431,23 @@ void FNiagaraAsyncCompileTask::OptimizeByteCode()
 			ExtFnTable[i].NumOutputs = ExeData->CalledVMExternalFunctions[i].GetNumOutputs();
 		}
 
-		FVectorVMOptimizeContext OptimizeContext;
-		FMemory::Memzero(&OptimizeContext, sizeof(OptimizeContext));
-		uint64 AssetPathHash = CityHash64((char *)AssetPath.GetCharArray().GetData(), AssetPath.GetCharArray().Num());
-		OptimizeVectorVMScript(ByteCode, ExeData->ByteCode.GetLength(), ExtFnTable.GetData(), ExtFnTable.Num(), &OptimizeContext, AssetPathHash, VVMFlag_OptOmitStats | VVMFlag_OptSaveIntermediateState);
+		{
+			const uint64 AssetPathHash = CityHash64((char*)AssetPath.GetCharArray().GetData(), AssetPath.GetCharArray().Num());
 
-		// extract a human readable version of the script
-		GenerateHumanReadableVectorVMScript(OptimizeContext, ExeData->LastExperimentalAssemblyScript);
+			VectorVM::Optimizer::FVectorVMOptimizerContext* OptimizerContext = VectorVM::Optimizer::AllocOptimizerContext();
+			VectorVM::Optimizer::OptimizeVectorVMScript(ByteCode, ExeData->ByteCode.GetLength(), ExtFnTable.GetData(), ExtFnTable.Num(), OptimizerContext, AssetPathHash, VectorVM::VVMFlag_OptOmitStats | VectorVM::VVMFlag_OptSaveIntermediateState);
 
-		// freeze the OptimizeContext
-		FreezeVectorVMOptimizeContext(OptimizeContext, ExeData->ExperimentalContextData);
+			// extract a human readable version of the script
+			VectorVM::Optimizer::GenerateHumanReadableScript(*OptimizerContext, ExeData->LastExperimentalAssemblyScript);
 
-		FreeVectorVMOptimizeContext(&OptimizeContext);
+			// freeze the OptimizeContext
+			VectorVM::Bridge::FreezeOptimizerContext(*OptimizerContext, ExeData->ExperimentalContextData);
+
+			VectorVM::Optimizer::FreeOptimizerContext(OptimizerContext);
+		}
 
 		CompileMetrics.ByteCodeOptimizeTime = (float) (FPlatformTime::Seconds() - OptimizeStartTime);
 	}
-#endif // VECTORVM_SUPPORTS_EXPERIMENTAL
 }
 
 void FNiagaraAsyncCompileTask::ProcessNonCompilableScript()
@@ -766,7 +761,7 @@ bool FNiagaraActiveCompilationDefault::QueryCompileComplete(const FNiagaraQueryC
 						for (const FNiagaraVariableWithOffset& ParamWithOffset : RapidIterationParameters)
 						{
 							FNiagaraVariable& Parameter = AsyncTask->BakedRapidIterationParameters.Add_GetRef(ParamWithOffset);
-							Parameter.SetData(CompiledScript->RapidIterationParameters.GetParameterData(ParamWithOffset.Offset));
+							Parameter.SetData(CompiledScript->RapidIterationParameters.GetParameterData(ParamWithOffset));
 						}
 
 						// if preparing the rapid iteration parameters has adjusted the compile id, then we want to be sure

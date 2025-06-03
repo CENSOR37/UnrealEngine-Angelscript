@@ -8,6 +8,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Materials/MaterialRelevance.h"
 #include "Stats/Stats.h"
 #include "ProfilingDebugging/ResourceSize.h"
 #include "Distributions.h"
@@ -36,6 +37,7 @@ class UParticleSystemComponent;
 /*-----------------------------------------------------------------------------
 	Forward declarations
 -----------------------------------------------------------------------------*/
+class IParticleEmitterInstanceOwner;
 //	Emitter and module types
 class UParticleEmitter;
 class UParticleSpriteEmitter;
@@ -60,6 +62,8 @@ class UParticleModuleSpawnPerUnit;
 class UParticleModuleOrientationAxisLock;
 
 class UParticleLODLevel;
+
+enum ETrailWidthMode : int;
 
 struct FLODBurstFired
 {
@@ -214,6 +218,7 @@ struct FParticleEmitterInstanceFixLayout
 	virtual ~FParticleEmitterInstanceFixLayout() = default;
 };
 
+
 /*-----------------------------------------------------------------------------
 	FParticleEmitterInstance
 -----------------------------------------------------------------------------*/
@@ -228,7 +233,7 @@ public:
 	/** The template this instance is based on.							*/
 	UParticleEmitter* SpriteTemplate;
 	/** The component who owns it.										*/
-	UParticleSystemComponent* Component;
+	IParticleEmitterInstanceOwner& Component;
 	/** The currently set LOD level.									*/
 	UParticleLODLevel* CurrentLODLevel;
 	/** The index of the currently set LOD level.						*/
@@ -356,7 +361,7 @@ public:
 	TArray<class UPointLightComponent*> HighQualityLights;
 
 	/** Constructor	*/
-	ENGINE_API FParticleEmitterInstance();
+	ENGINE_API FParticleEmitterInstance(IParticleEmitterInstanceOwner& InComponent);
 
 	/** Destructor	*/
 	ENGINE_API virtual ~FParticleEmitterInstance();
@@ -366,11 +371,8 @@ public:
 #endif
 
 	//
-	ENGINE_API virtual void InitParameters(UParticleEmitter* InTemplate, UParticleSystemComponent* InComponent);
+	ENGINE_API virtual void InitParameters(UParticleEmitter* InTemplate);
 	ENGINE_API virtual void Init();
-
-	/** @return The world that the component that owns this instance is in */
-	ENGINE_API UWorld* GetWorld() const;
 
 	/**
 	 * Ensures enough memory is allocated for the requested number of particles.
@@ -834,7 +836,7 @@ struct FScopeCycleCounterEmitter
 struct FParticleSpriteEmitterInstance : public FParticleEmitterInstance
 {
 	/** Constructor	*/
-	FParticleSpriteEmitterInstance();
+	FParticleSpriteEmitterInstance(IParticleEmitterInstanceOwner& InComponent);
 
 	/** Destructor	*/
 	virtual ~FParticleSpriteEmitterInstance();
@@ -894,9 +896,9 @@ struct FParticleMeshEmitterInstance : public FParticleEmitterInstance
 	TArray<UMaterialInterface*> CurrentMaterials;
 
 	/** Constructor	*/
-	ENGINE_API FParticleMeshEmitterInstance();
+	ENGINE_API FParticleMeshEmitterInstance(IParticleEmitterInstanceOwner& InComponent);
 
-	ENGINE_API virtual void InitParameters(UParticleEmitter* InTemplate, UParticleSystemComponent* InComponent) override;
+	ENGINE_API virtual void InitParameters(UParticleEmitter* InTemplate) override;
 	ENGINE_API virtual void Init() override;
 	ENGINE_API virtual bool Resize(int32 NewMaxActiveParticles, bool bSetMaxActiveCount = true) override;
 	ENGINE_API virtual void Tick(float DeltaTime, bool bSuppressSpawning) override;
@@ -1036,7 +1038,7 @@ struct FParticleBeam2EmitterInstance : public FParticleEmitterInstance
 	TArray<int32>						BeamTrianglesPerSheet;
 
 	/** Constructor	*/
-	FParticleBeam2EmitterInstance();
+	FParticleBeam2EmitterInstance(IParticleEmitterInstanceOwner& InComponent);
 
 	/** Destructor	*/
 	virtual ~FParticleBeam2EmitterInstance();
@@ -1059,7 +1061,7 @@ struct FParticleBeam2EmitterInstance : public FParticleEmitterInstance
 	virtual bool GetBeamTargetTangent(int32 TargetIndex, FVector& OutTangentPoint) const override;
 	virtual bool GetBeamTargetStrength(int32 TargetIndex, float& OutTargetStrength) const override;
 	//
-	virtual void InitParameters(UParticleEmitter* InTemplate, UParticleSystemComponent* InComponent) override;
+	virtual void InitParameters(UParticleEmitter* InTemplate) override;
 	virtual void Init() override;
 	virtual void Tick(float DeltaTime, bool bSuppressSpawning) override;
 	/**
@@ -1384,8 +1386,8 @@ void CheckAllIndices(){}
 #endif
 
 	/** Constructor	*/
-	FParticleTrailsEmitterInstance_Base() :
-		  FParticleEmitterInstance()
+	FParticleTrailsEmitterInstance_Base(IParticleEmitterInstanceOwner& InComponent) :
+		  FParticleEmitterInstance(InComponent)
 		, VertexCount(0)
 		, TriangleCount(0)
 		, TrailCount(0)
@@ -1416,13 +1418,12 @@ void CheckAllIndices(){}
 	}
 
 	virtual void Init() override;
-	virtual void InitParameters(UParticleEmitter* InTemplate, UParticleSystemComponent* InComponent) override;
+	virtual void InitParameters(UParticleEmitter* InTemplate) override;
 	virtual void Tick(float DeltaTime, bool bSuppressSpawning) override;
 
 	bool AddParticleHelper(int32 InTrailIdx,
 		int32 StartParticleIndex, FTrailsBaseTypeDataPayload* StartTrailData,
-		int32 ParticleIndex, FTrailsBaseTypeDataPayload* TrailData,
-		UParticleSystemComponent* InPsysComp = nullptr);
+		int32 ParticleIndex, FTrailsBaseTypeDataPayload* TrailData);
 
 	/**
 	 *	Tick sub-function that handles recalculation of tangents
@@ -1563,12 +1564,12 @@ struct FParticleRibbonEmitterInstance : public FParticleTrailsEmitterInstance_Ba
 	int32 HeadOnlyParticles;
 
 	/** Constructor	*/
-	FParticleRibbonEmitterInstance();
+	FParticleRibbonEmitterInstance(IParticleEmitterInstanceOwner& InComponent);
 
 	/** Destructor	*/
 	virtual ~FParticleRibbonEmitterInstance();
 
-	virtual void InitParameters(UParticleEmitter* InTemplate, UParticleSystemComponent* InComponent) override;
+	virtual void InitParameters(UParticleEmitter* InTemplate) override;
 
 	/**
 	 *	Tick sub-function that handles recalculation of tangents
@@ -1745,12 +1746,12 @@ struct FParticleAnimTrailEmitterInstance : public FParticleTrailsEmitterInstance
 	int32 HeadOnlyParticles;
 
 	/** Constructor	*/
-	FParticleAnimTrailEmitterInstance();
+	FParticleAnimTrailEmitterInstance(IParticleEmitterInstanceOwner& InComponent);
 
 	/** Destructor	*/
 	virtual ~FParticleAnimTrailEmitterInstance();
 
-	virtual void InitParameters(UParticleEmitter* InTemplate, UParticleSystemComponent* InComponent) override;
+	virtual void InitParameters(UParticleEmitter* InTemplate) override;
 
 	/**
 	 *	Helper function for recalculating tangents and the spline interpolation parameter...

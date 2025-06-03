@@ -11,7 +11,7 @@ namespace UE::Net
 /**
  * NetDebugName, carries both string pointer and a debugname id assigned by the persistent debug storage. DebugNameId is used to be able to avoid hashing already seen NetDebugNames
  */
-typedef uint16 FNetDebugNameId;
+typedef uint32 FNetDebugNameId;
 
 struct FNetDebugName
 {
@@ -22,6 +22,8 @@ struct FNetDebugName
 
 NETCORE_API const FNetDebugName* CreatePersistentNetDebugName(const TCHAR* Name, uint32 NameLen);
 inline const FNetDebugName* CreatePersistentNetDebugName(const TCHAR* Name) { return CreatePersistentNetDebugName(Name, FCString::Strlen(Name)); }
+
+NETCORE_API void ResetPersistentNetDebugNameIds();
 
 }
 

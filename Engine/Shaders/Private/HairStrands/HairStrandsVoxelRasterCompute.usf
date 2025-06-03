@@ -24,23 +24,6 @@
 
 #if SHADER_ALLOCATEPAGEINDEX 
 
-
-uint PackVoxelWorldSize(float In)
-{
-	// Encode voxel world size [0..10] onto 10bits, i.e.: 10.f / 1023u
-	const float NormalizedVoxelWorldSize = min(In, 10.f) * 0.1f;
-	return PackUnorm10(NormalizedVoxelWorldSize);
-}
-float UnpackVoxelWorldSize(uint In)
-{
-	return UnpackUnorm10(In) * 10.f;
-}
-
-float QuantizeVoxelWorldSize(float In)
-{
-	return UnpackVoxelWorldSize(PackVoxelWorldSize(In));
-}
-
 float				CPUPageWorldSize;
 float				CPUVoxelWorldSize;
 uint				bUseCPUVoxelWorldSize;	// When adaptive voxel size is disabled, we use CPU voxel size value
@@ -185,6 +168,7 @@ uint			MacroGroupId;
 uint			bUseMacroGroupBoundCPU;
 float3			MacroGroupBoundCPU_TranslatedWorldMinAABB;
 float3			MacroGroupBoundCPU_TranslatedWorldMaxAABB;
+float3			TranslatedWorldOffsetCorrection;
 
 Buffer<int>		GroupAABBsBuffer;
 Buffer<int>		ClusterAABBsBuffer;
@@ -297,6 +281,10 @@ void MarkValid_PrepareCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 	{
 		MacroGroupBound = ReadHairAABB(MacroGroupId, MacroGroupVoxelAlignedAABBBuffer);
 		GroupBound = ReadHairAABB(InstanceRegisteredIndex, GroupAABBsBuffer);
+
+		// Correct View0 translated world offset to ViewX translated world offset
+		GroupBound.Min += TranslatedWorldOffsetCorrection;
+		GroupBound.Max += TranslatedWorldOffsetCorrection;
 	}
 
 	const uint3 MinCoord = PositionToCoord(GroupBound.Min, MacroGroupBound.Min, MacroGroupBound.Max, PageIndexResolution);

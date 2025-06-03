@@ -151,23 +151,29 @@ FRHIShaderLibraryRef FMetalDynamicRHI::RHICreateShaderLibrary(EShaderPlatform Pl
 #endif
 	};
 
- #if !USE_MMAPPED_SHADERARCHIVE
+	auto MapShaderLibraryFile = [](const FString& FilePath, FMetalShaderLibrary::FShaderLibDataOwner& MemOwner)
+	{
+		if (FPlatformProperties::SupportsMemoryMappedFiles())
+		{
+			FOpenMappedResult Res = FPlatformFileManager::Get().GetPlatformFile().OpenMappedEx(*FilePath);
+			MemOwner.MappedCacheFile = Res.HasError() ? nullptr : Res.StealValue();
+			if (MemOwner.MappedCacheFile.IsValid())
+			{
+				MemOwner.MappedRegion = TUniquePtr<IMappedFileRegion>(MemOwner.MappedCacheFile->MapRegion(0, MemOwner.MappedCacheFile->GetFileSize(), EMappedFileFlags::ENone));
+			}
+		}
+	};
+
+#if !USE_MMAPPED_SHADERARCHIVE
     FArchive* BinaryShaderAr = IFileManager::Get().CreateFileReader(*BinaryShaderFile);
 #else
 	FStaticMemoryReader* BinaryShaderAr = nullptr;
     TUniquePtr<FMetalShaderLibrary::FShaderLibDataOwner> MemOwner = MakeUnique<FMetalShaderLibrary::FShaderLibDataOwner>();
-	if (FPlatformProperties::SupportsMemoryMappedFiles())
+	MapShaderLibraryFile(BinaryShaderFile, *MemOwner);
+	if (MemOwner->MappedRegion.IsValid())
 	{
-		MemOwner->MappedCacheFile = TUniquePtr<IMappedFileHandle>(FPlatformFileManager::Get().GetPlatformFile().OpenMapped(*BinaryShaderFile));
-		if (MemOwner->MappedCacheFile.IsValid())
-		{
-			MemOwner->MappedRegion = TUniquePtr<IMappedFileRegion>(MemOwner->MappedCacheFile->MapRegion(0, MemOwner->MappedCacheFile->GetFileSize()));
-			if(MemOwner->MappedRegion.IsValid())
-			{
-				UE_LOG(LogMetal, Display, TEXT("mmapping %s, %d bytes"), *BinaryShaderFile, MemOwner->MappedCacheFile->GetFileSize());
-				BinaryShaderAr = new FStaticMemoryReader(MemOwner->MappedRegion->GetMappedPtr(), MemOwner->MappedCacheFile->GetFileSize());
-			}
-		}
+		UE_LOG(LogMetal, Display, TEXT("mmapping %s, %d bytes"), *BinaryShaderFile, MemOwner->MappedCacheFile->GetFileSize());
+		BinaryShaderAr = new FStaticMemoryReader(MemOwner->MappedRegion->GetMappedPtr(), MemOwner->MappedCacheFile->GetFileSize());
 	}
 
 	if(BinaryShaderAr == nullptr)
@@ -197,59 +203,24 @@ FRHIShaderLibraryRef FMetalDynamicRHI::RHICreateShaderLibrary(EShaderPlatform Pl
         {
             check(((SerializedShaders.GetNumShaders() + Header.NumShadersPerLibrary - 1) / Header.NumShadersPerLibrary) == Header.NumLibraries);
 
-            TArray<MTLLibraryPtr> Libraries;
-            Libraries.Empty(Header.NumLibraries);
+			TArray<TUniquePtr<FMetalShaderLibrary::FLazyMetalLib>> LazyLibraries;
+			LazyLibraries.Empty(Header.NumLibraries);
 
             for (uint32 i = 0; i < Header.NumLibraries; i++)
-            {
-                FString MetalLibraryFilePath = (FilePath / LibName) + FString::Printf(TEXT(".%d.metallib"), i);
-                FString MetalLibraryAbsoluteFilePath = IFileManager::Get().ConvertToAbsolutePathForExternalAppForRead(*MetalLibraryFilePath);
+			{
+				FString MetalLibraryFilePath = (FilePath / LibName) + FString::Printf(TEXT(".%d.metallib"), i);
+				
+				TUniquePtr<FMetalShaderLibrary::FLazyMetalLib> LazyLibrary = MakeUnique<FMetalShaderLibrary::FLazyMetalLib>();
+				LazyLibrary->MetalLibraryFilePath = MetalLibraryFilePath;
+				LazyLibrary->Data = MakeUnique<FMetalShaderLibrary::FShaderLibDataOwner>();
+				MapShaderLibraryFile(MetalLibraryFilePath, *LazyLibrary->Data);
+				
+				LazyLibraries.Add(MoveTemp(LazyLibrary));
+			}
 
-                METAL_GPUPROFILE(FScopedMetalCPUStats CPUStat(FString::Printf(TEXT("NewLibraryFile: %s"), *MetalLibraryAbsoluteFilePath)));
-                NS::Error* Error;
-                NS::String* MetalLibraryFilePathNSString = FStringToNSString(MetalLibraryAbsoluteFilePath);
-                NS::URL *metalLibraryURL = NS::URL::fileURLWithPath(MetalLibraryFilePathNSString);
-                MTLLibraryPtr Library = NS::TransferPtr(Device->GetDevice()->newLibrary(metalLibraryURL, &Error));
-
-                if (Library.get() == nullptr)
-                {
-                    // Metallib not found. Is Zen server being used?
-                    static const bool bRunningWithZenStore = FPlatformFileManager::Get().FindPlatformFile(TEXT("StorageServer")) != nullptr;
-                    if( bRunningWithZenStore )
-                    {
-                        TArray<uint8> LibraryData;
-                        if (FFileHelper::LoadFileToArray(LibraryData, *MetalLibraryFilePath))
-                        {
-                            dispatch_data_t data = dispatch_data_create(LibraryData.GetData(), LibraryData.Num(), nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-                            Library = NS::TransferPtr(Device->GetDevice()->newLibrary(data, &Error));
-                        }
-                        else
-                        {
-                            UE_LOG(LogMetal, Warning, TEXT("Metallib '%s' unable to be read from ZenStore."), *MetalLibraryFilePath);
-                            return nullptr;
-                        }
-                    }
-                    else
-                    {
-                        UE_LOG(LogMetal, Warning, TEXT("Metallib '%s' not found and ZenStore is not being used."), *MetalLibraryFilePath);
-                        return nullptr;
-                    }
-                }
-
-                if (Library.get() != nullptr)
-                {
-                    Libraries.Add(Library);
-                }
-                else
-                {
-                    UE_LOG(LogMetal, Display, TEXT("Failed to create library: %s"), *NSStringToFString(Error->description()));
-                    return nullptr;
-                }
-            }
-
-            FMetalShaderLibrary* MtlLib = new FMetalShaderLibrary(*Device, Platform, Name, BinaryShaderFile, Header, MoveTemp(SerializedShaders), MoveTemp(ShaderCode), Libraries
+			FMetalShaderLibrary* MtlLib = new FMetalShaderLibrary(*Device, Platform, Name, BinaryShaderFile, Header, MoveTemp(SerializedShaders), MoveTemp(ShaderCode), MoveTemp(LazyLibraries)
 #if USE_MMAPPED_SHADERARCHIVE
-				,MoveTemp(MemOwner)
+				, MoveTemp(MemOwner)
 #endif
 			);
             Result = MtlLib;

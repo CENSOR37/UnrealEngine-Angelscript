@@ -81,7 +81,7 @@ void FChaosVDSceneQueryDataComponentVisualizer::DrawVisualization(const UActorCo
 		return;
 	}
 
-	const TSharedPtr<FChaosVDRecording> CVDRecording = CVDScene->LoadedRecording;
+	const TSharedPtr<FChaosVDRecording> CVDRecording = CVDScene->GetLoadedRecording();
 	if (!CVDRecording)
 	{
 		return;
@@ -113,7 +113,7 @@ void FChaosVDSceneQueryDataComponentVisualizer::DrawVisualization(const UActorCo
 
 		TSharedPtr<FChaosVDSolverDataSelectionHandle> SelectionHandle = SolverDataSelectionObject->GetCurrentSelectionHandle();
 		const bool bHasSelectedQuery = SelectionHandle && SelectionHandle->IsA<FChaosVDQueryDataWrapper>();
-		const bool bOnlyDrawSelected = Settings->CurrentVisualizationMode == EChaosVDSQFrameVisualizationMode::RecordingOrder ||
+		const bool bOnlyDrawSelected = Settings->CurrentVisualizationMode == EChaosVDSQFrameVisualizationMode::PerSolverRecordingOrder ||
 										EnumHasAnyFlags(EChaosVDSceneQueryVisualizationFlags::OnlyDrawSelectedQuery, static_cast<EChaosVDSceneQueryVisualizationFlags>(VisualizationContext.VisualizationFlags));
 
 		if (bHasSelectedQuery && bOnlyDrawSelected)

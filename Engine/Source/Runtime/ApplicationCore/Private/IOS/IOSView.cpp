@@ -19,6 +19,14 @@
 #include "IOS/Accessibility/IOSAccessibilityElement.h"
 #endif
 
+static int32 GIOSMetalCacheLayer = 1;
+static FAutoConsoleVariableRef CVarIOSMetalCacheLayer(
+	TEXT("ios.Metal.CacheLayer"),
+	GIOSMetalCacheLayer,
+	TEXT("Whether to cache Metal layer instance. (default = 1)\n"),
+	ECVF_ReadOnly
+);
+
 namespace MTL
 {
     class Device;
@@ -116,7 +124,7 @@ MTL::Device* GMetalDevice = nullptr;
  */
 + (Class)layerClass
 {
-#if BUILD_EMBEDDED_APP
+#if BUILD_EMBEDDED_APP || UE_USE_SWIFT_UI_MAIN
 	SCOPED_BOOT_TIMING("MetalLayer class");
 	GMetalDevice = (__bridge MTL::Device*)MTLCreateSystemDefaultDevice();
 	return [CAMetalLayer class];
@@ -187,6 +195,11 @@ MTL::Device* GMetalDevice = nullptr;
 		MetalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
 		MetalLayer.framebufferOnly = NO;
 		
+		if (GIOSMetalCacheLayer > 0)
+		{
+			CachedMetalLayer = MetalLayer;
+		}
+
 		NSLog(@"::: Created a UIView that will support Metal :::");
 	}
 	
@@ -202,8 +215,8 @@ MTL::Device* GMetalDevice = nullptr;
 	bIsInitialized = false;
 	
 	[self InitKeyboard];
-
-#if BUILD_EMBEDDED_APP
+	
+#if BUILD_EMBEDDED_APP || UE_USE_SWIFT_UI_MAIN 
 	//// FAppEntry::PreInit replacement ///
 	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
 	
@@ -260,8 +273,9 @@ MTL::Device* GMetalDevice = nullptr;
 	
 	int32 Width = ScreenWidth;
 	int32 Height = ScreenHeight;
-	
-	self.contentScaleFactor = mNativeScale;
+
+	CGFloat currentScaleFactor = self.contentScaleFactor;
+	CGFloat newScaleFactor = mNativeScale;
 	
 	// 0 means to use native size
 	if (RequestedContentScaleFactor != 0.0f || RequestedResX > 0 || RequestedResY > 0)
@@ -297,8 +311,19 @@ MTL::Device* GMetalDevice = nullptr;
 		}
 		else
 		{
-			self.contentScaleFactor = RequestedContentScaleFactor;
+			newScaleFactor = RequestedContentScaleFactor;
 		}
+	}
+
+	// As this can be called every tick(), and setting it requires being on the UI thread, only
+	// update the value if it's actually changed.
+	if (currentScaleFactor != newScaleFactor)
+	{
+		FIOSView* __block blockSelf = self;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			blockSelf.contentScaleFactor = newScaleFactor;
+			blockSelf = nil;
+		});
 	}
 
 	_ViewSize.width = Width;
@@ -321,8 +346,12 @@ MTL::Device* GMetalDevice = nullptr;
 - (void)layoutSubviews
 {
 #if !PLATFORM_TVOS
-    auto orientation = [self.window.windowScene interfaceOrientation];
-	FIOSApplication::OrientationChanged(orientation);
+	// IOSApplication::OrientationChange calls into Slate which issues rendering commands
+	if(![IOSAppDelegate GetDelegate].bIsSuspended)
+	{
+		auto orientation = [self.window.windowScene interfaceOrientation];
+		FIOSApplication::OrientationChanged(orientation);
+	}
 #endif
 }
 
@@ -339,9 +368,17 @@ MTL::Device* GMetalDevice = nullptr;
 - (id<CAMetalDrawable>)MakeDrawable
 {
 	__block CAMetalLayer* MetalLayer = nil;
-	dispatch_sync(dispatch_get_main_queue(), ^{
-		MetalLayer = (CAMetalLayer*)[self layer];
-	});
+	if (GIOSMetalCacheLayer > 0)
+	{
+		MetalLayer = CachedMetalLayer;
+		check(MetalLayer);
+	}
+	else
+	{
+		dispatch_sync(dispatch_get_main_queue(), ^ {
+			MetalLayer = (CAMetalLayer*)[self layer];
+			});
+	}
 	// this call cannot be made on the MainThread
 	// thus requiring the code above to MainThreadCall here
 	return [MetalLayer nextDrawable];
@@ -712,6 +749,15 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 	});
 }
 
+-(bool)ShouldUseIntegratedKeyboard
+{
+	bool bUseIntegratedKeyboard = false;
+	GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bUseIntegratedKeyboard"), bUseIntegratedKeyboard, GEngineIni);
+	
+	// get notifications when the keyboard is in view
+	return FParse::Param(FCommandLine::Get(), TEXT("NewKeyboard")) || bUseIntegratedKeyboard;
+}
+
 -(BOOL)becomeFirstResponder
 {
 	volatile int32 ShowCount = KeyboardShowCount;
@@ -995,13 +1041,13 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 {
 #if !PLATFORM_TVOS
 	KeyboardShowCount = 0;
-	
-	bool bUseIntegratedKeyboard = false;
-	GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bUseIntegratedKeyboard"), bUseIntegratedKeyboard, GEngineIni);
-	
-	// get notifications when the keyboard is in view
-	bIsUsingIntegratedKeyboard = FParse::Param(FCommandLine::Get(), TEXT("NewKeyboard")) || bUseIntegratedKeyboard;
-	if (bIsUsingIntegratedKeyboard)
+
+	bool bEnableVirtualKeyboardVisibilityEvent = false;
+	GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bEnableVirtualKeyboardVisibilityEvent"), bEnableVirtualKeyboardVisibilityEvent, GEngineIni);
+
+	bIsUsingIntegratedKeyboard = [self ShouldUseIntegratedKeyboard];
+
+	if (bEnableVirtualKeyboardVisibilityEvent || bIsUsingIntegratedKeyboard)
 	{
 		[[NSNotificationCenter defaultCenter] addObserver:self
 												 selector:@selector(keyboardWasShown:)
@@ -1010,7 +1056,6 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 		[[NSNotificationCenter defaultCenter] addObserver:self
 												 selector:@selector(keyboardWillBeHidden:)
 													 name:UIKeyboardWillHideNotification object:nil];
-		
 	}
 #endif
 }

@@ -41,6 +41,8 @@
 #include "Brushes/SlateColorBrush.h"
 #include "Widgets/SRigVMGraphPinCategory.h"
 #include "Widgets/SRigVMVariantTagWidget.h"
+#include "Widgets/SToolTip.h"
+#include "Overrides/OverrideStatusWidgetMenuBuilder.h"
 
 #if WITH_EDITOR
 #include "Editor.h"
@@ -95,6 +97,11 @@ void SRigVMGraphNode::Construct( const FArguments& InArgs )
 		SNew(SImage)
 		.Image(ImageBrush)
 		.Visibility(EVisibility::Visible);
+
+	OverrideStatusWidget =
+		SNew(SOverrideStatusWidget)
+		.Visibility(EVisibility::Visible)
+		.MenuContent(this, &SRigVMGraphNode::OnOverrideWidgetMenu);
 
 	static const FSlateColorBrush WhiteBrush(FLinearColor::White);
 	
@@ -243,6 +250,12 @@ void SRigVMGraphNode::UpdateCompactNode()
 		InnerVerticalBox
 	];
 
+	if (!SWidget::GetToolTip().IsValid())
+	{
+		TSharedRef<SToolTip> DefaultToolTip = IDocumentation::Get()->CreateToolTip( TAttribute< FText >( this, &SGraphNode::GetNodeTooltip ), NULL, GraphNode->GetDocumentationLink(), GraphNode->GetDocumentationExcerptName() );
+		SetToolTip(DefaultToolTip);
+	}
+
 	CreatePinWidgets();
 }
 
@@ -323,6 +336,62 @@ FReply SRigVMGraphNode::OnAddPin()
 	return FReply::Handled();
 }
 
+void SRigVMGraphNode::CreateWorkflowWidgets()
+{
+	if (!LeftNodeBox.IsValid() || !ModelNode.IsValid())
+	{
+		return;
+	}
+
+	URigVMUnitNode* UnitNode = Cast<URigVMUnitNode>(ModelNode.Get());
+	if(UnitNode == nullptr)
+	{
+		return;
+	}
+
+	URigVMEdGraphNode* EdGraphNode = Cast<URigVMEdGraphNode>(GraphNode);
+	if(EdGraphNode == nullptr)
+	{
+		return;
+	}
+
+	URigVMController* Controller = EdGraphNode->GetController();
+	if(Controller == nullptr)
+	{
+		return;
+	}
+
+	TArray<FRigVMUserWorkflow> Workflows = UnitNode->GetSupportedWorkflows(ERigVMUserWorkflowType::NodeContextButton, UnitNode);
+	for(const FRigVMUserWorkflow& Workflow : Workflows)
+	{
+		TSharedRef<SButton> WorkflowButton = StaticCastSharedRef<SButton>(AddPinButtonContent(
+			FText::FromString(Workflow.GetTitle()),
+			FText::FromString(Workflow.GetTooltip())));
+
+		WorkflowButton->SetOnClicked(FOnClicked::CreateLambda([UnitNode, Controller, Workflow]()
+		{
+			URigVMUserWorkflowOptions* Options = Controller->MakeOptionsForWorkflow(UnitNode, Workflow);
+			Workflow.Perform(Options, Controller);
+			return FReply::Handled();
+		}));
+
+		WorkflowButton->SetToolTipText(FText::FromString(Workflow.GetTooltip()));
+
+		FMargin Padding = Settings->GetInputPinPadding();
+		Padding.Top += 2.0f;
+		Padding.Left -= 2.0f;
+
+		LeftNodeBox->AddSlot()
+			.AutoHeight()
+			.VAlign(VAlign_Center)
+			.HAlign(HAlign_Right)
+			.Padding(Padding)
+			[
+				WorkflowButton
+			];
+	}
+}
+
 bool SRigVMGraphNode::UseLowDetailNodeContent() const
 {
 	if(LastHighDetailSize.IsNearlyZero())
@@ -362,7 +431,7 @@ void SRigVMGraphNode::EndUserInteraction() const
 	SGraphNode::EndUserInteraction();
 }
 
-void SRigVMGraphNode::MoveTo(const FVector2D& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty)
+void SRigVMGraphNode::MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty)
 {
 	if (!NodeFilter.Find(SharedThis(this)))
 	{
@@ -370,7 +439,7 @@ void SRigVMGraphNode::MoveTo(const FVector2D& NewPosition, FNodeSet& NodeFilter,
 		{
 			if (const URigVMEdGraphSchema* RigSchema = Cast<URigVMEdGraphSchema>(GraphNode->GetSchema()))
 			{
-				RigSchema->SetNodePosition(GraphNode, NewPosition, false);
+				RigSchema->SetNodePosition(GraphNode, FVector2D(NewPosition), false);
 			}
 		}
 	}
@@ -671,22 +740,7 @@ TOptional<FSlateColor> SRigVMGraphNode::GetHighlightColor(const SGraphPin* InGra
 	{
 		return FSlateColor(EStyleColor::Hover);
 	}
-	if(HasUserProvidedValue(InGraphPin))
-	{
-		return FSlateColor(FLinearColor::Red);
-	}
 	return SGraphNode::GetHighlightColor(InGraphPin);
-}
-
-TOptional<const FSlateBrush*> SRigVMGraphNode::GetPinBorder(const SGraphPin* InGraphPin) const
-{
-	if(HasUserProvidedValue(InGraphPin) || IsCategoryPin(InGraphPin))
-	{
-		static const FName NAME_Pin_BackgroundHovered("Graph.Pin.BackgroundHovered");
-		static const FSlateBrush* CachedImg_Pin_BackgroundHovered = FAppStyle::GetBrush( NAME_Pin_BackgroundHovered );
-		return CachedImg_Pin_BackgroundHovered;
-	}
-	return SGraphNode::GetPinBorder(InGraphPin);
 }
 
 FSlateColor SRigVMGraphNode::GetVariableLabelTextColor(
@@ -737,7 +791,7 @@ FReply SRigVMGraphNode::HandleAddArrayElement(FString InModelPinPath)
 }
 
 /** Populate the brushes array with any overlay brushes to render */
-void SRigVMGraphNode::GetOverlayBrushes(bool bSelected, const FVector2D WidgetSize, TArray<FOverlayBrushInfo>& Brushes) const
+void SRigVMGraphNode::GetOverlayBrushes(bool bSelected, const FVector2f& WidgetSize, TArray<FOverlayBrushInfo>& Brushes) const
 {
 	URigVMEdGraphNode* RigGraphNode = Cast<URigVMEdGraphNode>(GraphNode);
 
@@ -770,7 +824,7 @@ void SRigVMGraphNode::GetOverlayBrushes(bool bSelected, const FVector2D WidgetSi
 					IPOverlayInfo.OverlayOffset.Y = (Overlap - IPOverlayInfo.Brush->ImageSize.Y);
 				}
 
-				IPOverlayInfo.AnimationEnvelope = FVector2D(0.f, 10.f);
+				IPOverlayInfo.AnimationEnvelope = FVector2f(0.f, 10.f);
 
 				Brushes.Add(IPOverlayInfo);
 			}
@@ -918,12 +972,29 @@ void SRigVMGraphNode::GetNodeInfoPopups(FNodeInfoContext* Context, TArray<FGraph
 	}
 }
 
-TArray<FOverlayWidgetInfo> SRigVMGraphNode::GetOverlayWidgets(bool bSelected, const FVector2D& WidgetSize) const
+TArray<FOverlayWidgetInfo> SRigVMGraphNode::GetOverlayWidgets(bool bSelected, const FVector2f& WidgetSize) const
 {
 	TArray<FOverlayWidgetInfo> Widgets = SGraphNode::GetOverlayWidgets(bSelected, WidgetSize);
 
 	if (ModelNode.IsValid())
 	{
+		float HorizontalOffset = 0;
+		
+		if(CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
+		{
+			EOverrideWidgetStatus::Type Status = GetOverrideStatus();
+			OverrideStatusWidget->SetStatus(Status);
+			
+			const FVector2f ImageSize = OverrideStatusWidget->GetDesiredSize();
+
+			FOverlayWidgetInfo Info;
+			Info.OverlayOffset = FVector2f(WidgetSize.X - ImageSize.X - 6.f - HorizontalOffset, 6.f);
+			HorizontalOffset += ImageSize.X + 6.f;
+			Info.Widget = OverrideStatusWidget;
+
+			Widgets.Add(Info);
+		}
+
 		bool bSetColor = false;
 		FLinearColor Color = FLinearColor::Black;
 		int32 PreviousNumWidgets = Widgets.Num();
@@ -962,10 +1033,11 @@ TArray<FOverlayWidgetInfo> SRigVMGraphNode::GetOverlayWidgets(bool bSelected, co
 
 							   if (Widgets.Num() == PreviousNumWidgets)
 							   {
-								   const FVector2D ImageSize = VisualDebugIndicatorWidget->GetDesiredSize();
+								   const FVector2f ImageSize = VisualDebugIndicatorWidget->GetDesiredSize();
 
 								   FOverlayWidgetInfo Info;
-								   Info.OverlayOffset = FVector2D(WidgetSize.X - ImageSize.X - 6.f, 6.f);
+								   Info.OverlayOffset = FVector2f(WidgetSize.X - ImageSize.X - 6.f - HorizontalOffset, 6.f);
+							   	   HorizontalOffset += ImageSize.X + 6.f;
 								   Info.Widget = VisualDebugIndicatorWidget;
 
 								   Widgets.Add(Info);
@@ -992,10 +1064,10 @@ TArray<FOverlayWidgetInfo> SRigVMGraphNode::GetOverlayWidgets(bool bSelected, co
 						const int32 Count = ModelNode->GetInstructionVisitedCount(DebuggedHost->GetRigVMExtendedExecuteContext(), DebuggedHost->GetVM(), FRigVMASTProxy());
 						if((Count > Blueprint->RigGraphDisplaySettings.NodeRunLowerBound) || bShowInstructionIndex)
 						{
-							const int32 VOffset = bSelected ? -2 : 2;
-							const FVector2D TextSize = InstructionCountTextBlockWidget->GetDesiredSize();
+							const float VOffset = bSelected ? -2.f : 2.f;
+							const FVector2f TextSize = InstructionCountTextBlockWidget->GetDesiredSize();
 							FOverlayWidgetInfo Info;
-							Info.OverlayOffset = FVector2D(WidgetSize.X - TextSize.X - 8.f, VOffset - TextSize.Y);
+							Info.OverlayOffset = FVector2f(WidgetSize.X - TextSize.X - 8.0f, VOffset - TextSize.Y);
 							Info.Widget = InstructionCountTextBlockWidget;
 							Widgets.Add(Info);
 						}
@@ -1006,10 +1078,10 @@ TArray<FOverlayWidgetInfo> SRigVMGraphNode::GetOverlayWidgets(bool bSelected, co
 						const double MicroSeconds = ModelNode->GetInstructionMicroSeconds(DebuggedHost->GetRigVMExtendedExecuteContext(), DebuggedHost->GetVM(), FRigVMASTProxy());
 						if(MicroSeconds >= 0.0)
 						{
-							const int32 VOffset = bSelected ? -2 : 2;
-							const FVector2D TextSize = InstructionDurationTextBlockWidget->GetDesiredSize();
+							const float VOffset = bSelected ? -2.f : 2.f;
+							const FVector2f TextSize = InstructionDurationTextBlockWidget->GetDesiredSize();
 							FOverlayWidgetInfo Info;
-							Info.OverlayOffset = FVector2D(8.f, VOffset - TextSize.Y);
+							Info.OverlayOffset = FVector2f(8.f, VOffset - TextSize.Y);
 							Info.Widget = InstructionDurationTextBlockWidget;
 							Widgets.Add(Info);
 						}
@@ -1349,6 +1421,81 @@ FText SRigVMGraphNode::GetInstructionDurationText() const
 	}
 
 	return FText();
+}
+
+TSharedRef<SWidget> SRigVMGraphNode::OnOverrideWidgetMenu() const
+{
+	if(const URigVMNode* Node = ModelNode.Get())
+	{
+		TSharedPtr<FOverrideStatusWidgetMenuBuilder> MenuBuilder = MakeShared<FOverrideStatusWidgetMenuBuilder>(Node, nullptr /* property path */);
+		MenuBuilder->GetStatusAttribute().Set(GetOverrideStatus());
+		MenuBuilder->OnAddOverride().BindLambda([this](const FOverrideStatusSubject&) -> FReply
+		{
+			if(const URigVMEdGraphNode* EdGraphNode = Cast<URigVMEdGraphNode>(GraphNode))
+			{
+				if(URigVMController* Controller = EdGraphNode->GetController())
+				{
+					if(Controller->AddOverrideToAllPinsOnNode(GraphNode->GetFName()))
+					{
+						return FReply::Handled();
+					}
+				}
+			}
+			return FReply::Unhandled();
+		});
+		MenuBuilder->OnClearOverride().BindLambda([this](const FOverrideStatusSubject&) -> FReply
+		{
+			if(const URigVMEdGraphNode* EdGraphNode = Cast<URigVMEdGraphNode>(GraphNode))
+			{
+				if(URigVMController* Controller = EdGraphNode->GetController())
+				{
+					if(Controller->ClearOverrideOnAllPinsOnNode(GraphNode->GetFName()))
+					{
+						return FReply::Handled();
+					}
+				}
+			}
+			return FReply::Unhandled();
+		});
+		MenuBuilder->OnResetToDefault().BindLambda([this](const FOverrideStatusSubject&) -> FReply
+		{
+			if(const URigVMEdGraphNode* EdGraphNode = Cast<URigVMEdGraphNode>(GraphNode))
+			{
+				if(URigVMController* Controller = EdGraphNode->GetController())
+				{
+					FRigVMDefaultValueTypeGuard _(Controller, ERigVMPinDefaultValueType::KeepValueType, true);
+					if(Controller->ResetDefaultValueForAllPinsOnNode(GraphNode->GetFName()))
+					{
+						return FReply::Handled();
+					}
+				}
+			}
+			return FReply::Unhandled();
+		});
+		MenuBuilder->OnValueDiffersFromDefault().BindLambda([this](const FOverrideStatusSubject&)
+		{
+			if(const URigVMNode* Node = Cast<URigVMNode>(ModelNode.Get()))
+			{
+				for(const URigVMPin* Pin : Node->GetPins())
+				{
+					if(Pin->CanProvideDefaultValue())
+					{
+						if(!Pin->HasOriginalDefaultValue())
+						{
+							return true;
+						}
+					}
+				}
+			}
+			return false;
+		});
+
+		if(const TSharedPtr<SWidget> MenuWidget = MenuBuilder->GenerateWidget())
+		{
+			return MenuWidget.ToSharedRef();
+		}
+	}
+	return SNullWidget::NullWidget;
 }
 
 int32 SRigVMGraphNode::GetNodeTopologyVersion() const
@@ -2045,7 +2192,7 @@ void SRigVMGraphNode::UpdatePinTreeView()
 					[
 						SNew(SButton)
 						.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
-						.ContentPadding(0)
+						.ContentPadding(0.f)
 						.VAlign(VAlign_Center)
 						.HAlign(HAlign_Center)
 						.ClickMethod( EButtonClickMethod::MouseDown )
@@ -2422,7 +2569,9 @@ void SRigVMGraphNode::UpdatePinTreeView()
 	}
 
 	CreateAddPinButton();
-	
+
+	CreateWorkflowWidgets();
+
 	// add spacer widget at the end
 	LeftNodeBox->AddSlot()
 	.HAlign(HAlign_Fill)
@@ -2434,24 +2583,18 @@ void SRigVMGraphNode::UpdatePinTreeView()
 	];
 }
 
-bool SRigVMGraphNode::HasUserProvidedValue(const SGraphPin* InGraphPin) const
+ERigVMNodeDefaultValueOverrideState::Type SRigVMGraphNode::GetPinDefaultValueOverrideState() const
 {
-	if(!CVarRigVMEnablePinDefaultTypes.GetValueOnAnyThread())
+	if(!CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
 	{
-		return false;
+		return ERigVMNodeDefaultValueOverrideState::None;
 	}
 
-	if (const URigVMEdGraphNode* RigVMEdGraphNode = Cast<URigVMEdGraphNode>(GraphNode))
+	if (ModelNode.IsValid())
 	{
-		if (const UEdGraphPin* Pin = InGraphPin->GetPinObj())
-		{
-			if(const URigVMPin* ModelPin = RigVMEdGraphNode->FindModelPinFromGraphPin(Pin))
-			{
-				return ModelPin->HasUserProvidedDefaultValue();
-			}
-		}
+		return ModelNode.Get()->GetPinDefaultValueOverrideState();
 	}
-	return false;
+	return ERigVMNodeDefaultValueOverrideState::None;
 }
 
 bool SRigVMGraphNode::IsCategoryPin(const SGraphPin* InGraphPin) const
@@ -2464,6 +2607,21 @@ bool SRigVMGraphNode::IsCategoryPin(const SGraphPin* InGraphPin) const
 		}
 	}
 	return false;
+}
+
+EOverrideWidgetStatus::Type SRigVMGraphNode::GetOverrideStatus() const
+{
+	const ERigVMNodeDefaultValueOverrideState::Type OverrideState = GetPinDefaultValueOverrideState();
+	if(OverrideState == ERigVMNodeDefaultValueOverrideState::None)
+	{
+		return EOverrideWidgetStatus::None;
+	}
+	if(OverrideState == ERigVMNodeDefaultValueOverrideState::SomePins)
+	{
+		return EOverrideWidgetStatus::ChangedInside;
+	}
+	
+	return EOverrideWidgetStatus::ChangedHere;
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -13,10 +13,13 @@
 
 #include "ModelingObjectsCreationAPI.generated.h"
 
+#define UE_API MODELINGCOMPONENTS_API
+
 
 class UInteractiveToolManager;
 class AActor;
 class UPrimitiveComponent;
+class UActorComponent;
 class UMaterialInterface;
 class UTexture2D;
 
@@ -37,6 +40,7 @@ enum class ECreateModelingObjectResult : uint8
 	Failed_AssetCreationFailed,
 	Failed_ActorCreationFailed,
 	Failed_InvalidMaterial,
+	Failed_InvalidActor
 };
 
 /**
@@ -76,11 +80,11 @@ enum class ECreateObjectTypeHint : uint8
  * The definition of a "mesh object" is implementation-specific.
  */
 USTRUCT(Blueprintable)
-struct MODELINGCOMPONENTS_API FCreateMeshObjectParams
+struct FCreateMeshObjectParams
 {
 	// @param bConstructWithDefaultModelingComponentSettings	Whether to initialize with the default project settings.
 	// Note the modeling component settings will not be used if the CVar "modeling.CreateMesh.IgnoreProjectSettings" is enabled
-	FCreateMeshObjectParams(bool bConstructWithDefaultModelingComponentSettings = true);
+	UE_API FCreateMeshObjectParams(bool bConstructWithDefaultModelingComponentSettings = true);
 
 	GENERATED_BODY()
 
@@ -191,9 +195,9 @@ struct MODELINGCOMPONENTS_API FCreateMeshObjectParams
 	TOptional<FMeshDescription> MeshDescription;
 	TOptional<UE::Geometry::FDynamicMesh3> DynamicMesh;
 
-	void SetMesh(FMeshDescription&& MeshDescriptionIn);
-	void SetMesh(const UE::Geometry::FDynamicMesh3* DynamicMeshIn);
-	void SetMesh(UE::Geometry::FDynamicMesh3&& DynamicMeshIn);
+	UE_API void SetMesh(FMeshDescription&& MeshDescriptionIn);
+	UE_API void SetMesh(const UE::Geometry::FDynamicMesh3* DynamicMeshIn);
+	UE_API void SetMesh(UE::Geometry::FDynamicMesh3&& DynamicMeshIn);
 
 };
 
@@ -203,7 +207,7 @@ struct MODELINGCOMPONENTS_API FCreateMeshObjectParams
  * to indicate success/failure and provide information about created mesh objects
  */
 USTRUCT(BlueprintType)
-struct MODELINGCOMPONENTS_API FCreateMeshObjectResult
+struct FCreateMeshObjectResult
 {
 	GENERATED_BODY()
 
@@ -243,7 +247,7 @@ struct MODELINGCOMPONENTS_API FCreateMeshObjectResult
  * In the UE Editor this is generally a UTexture2D
  */
 USTRUCT(Blueprintable)
-struct MODELINGCOMPONENTS_API FCreateTextureObjectParams
+struct FCreateTextureObjectParams
 {
 	GENERATED_BODY()
 
@@ -296,7 +300,7 @@ struct MODELINGCOMPONENTS_API FCreateTextureObjectParams
  * to indicate success/failure and provide information about created texture objects
  */
 USTRUCT(BlueprintType)
-struct MODELINGCOMPONENTS_API FCreateTextureObjectResult
+struct FCreateTextureObjectResult
 {
 	GENERATED_BODY()
 
@@ -322,7 +326,7 @@ struct MODELINGCOMPONENTS_API FCreateTextureObjectResult
  * UModelingObjectsCreationAPI::CreateMaterialObject().
  */
 USTRUCT(Blueprintable)
-struct MODELINGCOMPONENTS_API FCreateMaterialObjectParams
+struct FCreateMaterialObjectParams
 {
 	GENERATED_BODY()
 
@@ -364,7 +368,7 @@ struct MODELINGCOMPONENTS_API FCreateMaterialObjectParams
  * to indicate success/failure and provide information about created texture objects
  */
 USTRUCT(BlueprintType)
-struct MODELINGCOMPONENTS_API FCreateMaterialObjectResult
+struct FCreateMaterialObjectResult
 {
 	GENERATED_BODY()
 
@@ -388,7 +392,7 @@ struct MODELINGCOMPONENTS_API FCreateMaterialObjectResult
  * UModelingObjectsCreationAPI::CreateNewActor().
  */
 USTRUCT(Blueprintable)
-struct MODELINGCOMPONENTS_API FCreateActorParams
+struct FCreateActorParams
 {
 	GENERATED_BODY()
 	
@@ -430,7 +434,7 @@ struct MODELINGCOMPONENTS_API FCreateActorParams
  * to indicate success/failure and provide information about created actors
  */
 USTRUCT(BlueprintType)
-struct MODELINGCOMPONENTS_API FCreateActorResult
+struct FCreateActorResult
 {
 	GENERATED_BODY()
 
@@ -446,8 +450,55 @@ struct MODELINGCOMPONENTS_API FCreateActorResult
 	bool IsOK() const { return ResultCode == ECreateModelingObjectResult::Ok; }
 };
 
+/**
+ * FCreateComponentParams is a collection of input data intended to be passed to
+ * UModelingObjectsCreationAPI::CreateNewComponentOnActor().
+ */
+USTRUCT(BlueprintType)
+struct FCreateComponentParams
+{
+	GENERATED_BODY()
 
+	/** An actor to host the new component */
+	UPROPERTY(Category = "CreateComponentParams", EditAnywhere)
+	TObjectPtr<AActor> HostActor = nullptr;
 
+	/** A component class to instantiate a new component instance of. */
+	UPROPERTY(Category = "CreateComponentParams", EditAnywhere)
+	TObjectPtr<UClass> ComponentClass;
+
+	/** The base name of the new Component */
+	UPROPERTY(Category = "CreateComponentParams", EditAnywhere)
+	FString BaseName;
+
+	/** If true, and if the component class is derived from USceneComponent, set this component as the root of the Actor. */
+	UPROPERTY(Category = "CreateComponentParams", EditAnywhere)
+	bool bSetAsRoot = false;
+
+	/** If true, wrap the creation operation in a transaction, and create the component with the RF_Transactional object flag set. */
+	UPROPERTY(Category = "CreateComponentParams", EditAnywhere)
+	bool bTransact = false;
+};
+
+/**
+ * FCreateComponentResult is returned by UModelingObjectsCreationAPI::CreateNewComponentOnActor()
+ * to indicate success/failure and provide information about created components
+ */
+USTRUCT(BlueprintType)
+struct FCreateComponentResult
+{
+	GENERATED_BODY()
+
+	/** Success/Failure status for the requested operation */
+	UPROPERTY(Category = "CreateComponentResult", VisibleAnywhere)
+	ECreateModelingObjectResult ResultCode = ECreateModelingObjectResult::Ok;
+
+	/** A pointer to a newly-created Component */
+	UPROPERTY(Category = "CreateComponentResult", VisibleAnywhere)
+	TObjectPtr<UActorComponent> NewComponent = nullptr;
+
+	bool IsOK() const { return ResultCode == ECreateModelingObjectResult::Ok; }
+};
 
 
 /**
@@ -470,8 +521,8 @@ struct MODELINGCOMPONENTS_API FCreateActorResult
  * 
  * See UEditorModelingObjectsCreationAPI for an example implementation suitable for in-Editor use.
  */
-UCLASS(Abstract, BlueprintType)
-class MODELINGCOMPONENTS_API UModelingObjectsCreationAPI : public UObject
+UCLASS(MinimalAPI, Abstract, BlueprintType)
+class UModelingObjectsCreationAPI : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -503,6 +554,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Modeling Objects")
 	virtual FCreateActorResult CreateNewActor(const FCreateActorParams& CreateActorParams) { return FCreateActorResult{ ECreateModelingObjectResult::Failed_Unknown }; }
 
+	/**
+	 * Create a new component on the specified actor of the requested class.
+	 * @return a results data structure, containing a result code and information about the new component created.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Modeling Objects")
+	virtual FCreateComponentResult CreateNewComponentOnActor(const FCreateComponentParams& CreateComponentParams) { return FCreateComponentResult{ ECreateModelingObjectResult::Failed_Unknown }; }
+
 	//
 	// Non-UFunction variants that support std::move operators
 	//
@@ -517,6 +575,7 @@ public:
 	virtual FCreateTextureObjectResult CreateTextureObject(FCreateTextureObjectParams&& CreateTexParams) { return FCreateTextureObjectResult{ ECreateModelingObjectResult::Failed_Unknown }; }
 	virtual FCreateMaterialObjectResult CreateMaterialObject(FCreateMaterialObjectParams&& CreateMaterialParams) { return FCreateMaterialObjectResult{ ECreateModelingObjectResult::Failed_Unknown }; }
 	virtual FCreateActorResult CreateNewActor(FCreateActorParams&& CreateActorParams) { return FCreateActorResult{ ECreateModelingObjectResult::Failed_Unknown }; }
+	virtual FCreateComponentResult CreateNewComponentOnActor(FCreateComponentParams&& CreateComponentParams) { return FCreateComponentResult{ ECreateModelingObjectResult::Failed_Unknown }; }
 
 };
 
@@ -564,7 +623,13 @@ MODELINGCOMPONENTS_API FCreateMaterialObjectResult CreateMaterialObject(UInterac
  */
 MODELINGCOMPONENTS_API FCreateActorResult CreateNewActor(UInteractiveToolManager* ToolManager, FCreateActorParams&& CreateActorParams);
 
-
+/**
+ * Create a new component on an actor based on the data in CreateComponentParams.
+ * This is a convenience function that will try to locate a UModelingObjectsCreationAPI instance in the ToolManager's ContextObjectStore,
+ * and then call UModelingObjectsCreationAPI::CreateNewComponentOnActor()
+ * @return a results data structure, containing a result code and information about any new objects created
+ */
+MODELINGCOMPONENTS_API FCreateComponentResult CreateNewComponentOnActor(UInteractiveToolManager* ToolManager, FCreateComponentParams&& CreateComponentParams);
 
 /**
  * Strip the appended auto-generated _UUID suffix on the given string, if we can detect one
@@ -591,8 +656,10 @@ MODELINGCOMPONENTS_API FString GenerateRandomShortHexString(int32 NumChars = 8);
  * @return the Name for the Component
  */
 MODELINGCOMPONENTS_API FString GetComponentAssetBaseName(
-	UPrimitiveComponent* Component,
+	UActorComponent* Component,
 	bool bRemoveAutoGeneratedSuffixes = true);
 
 }
 }
+
+#undef UE_API

@@ -2,15 +2,13 @@
 
 #pragma once
 
+#include "Styling/CoreStyle.h"
 #include "Styling/SlateStyle.h"
 #include "Styling/SlateStyleRegistry.h"
 #include "Styling/SlateStyleMacros.h"
 #include "Styling/SlateTypes.h"
 #include "Styling/StyleColors.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
-
-#define TTF_FONT(RelativePath, ...) FSlateFontInfo(RootToContentDir(RelativePath, TEXT(".ttf")), __VA_ARGS__)
-#define OTF_FONT(RelativePath, ...) FSlateFontInfo(RootToContentDir(RelativePath, TEXT(".otf")), __VA_ARGS__)
 
 class FControlRigEditorStyle final
 	: public FSlateStyleSet
@@ -55,6 +53,9 @@ public:
 		SetContentRoot(ControlRigPluginContentDir);
 		SetCoreContentRoot(EngineEditorSlateDir);
 
+		const FSlateColor ErrorBorderColor = FAppStyle::GetSlateColor("Colors.Error");
+		FLinearColor ErrorFillColor = ErrorBorderColor.GetSpecifiedColor();
+
 		const FSlateColor DefaultForeground(FLinearColor(0.72f, 0.72f, 0.72f, 1.f));
 
 		// Class Icons
@@ -93,6 +94,8 @@ public:
 			Set("ControlRig.AnimLayerSelected", new IMAGE_BRUSH_SVG("Slate/AnimLayerSelected", Icon16x16));
 			Set("ControlRig.FilterAnimLayerSelected", new IMAGE_BRUSH_SVG("Slate/FilterAnimLayerSelected", Icon16x16));
 			Set("ControlRig.AnimLayers", new IMAGE_BRUSH_SVG("Slate/AnimLayers", Icon16x16));
+			Set("ControlRig.KeyAdd", new IMAGE_BRUSH_SVG("Slate/KeyAdd_14", Icon14x14));
+			Set("ControlRig.KeySpecial", new IMAGE_BRUSH_SVG("Slate/KeySpecial_14", Icon14x14));
 
 		}
 		// Control Rig Editor styles
@@ -120,6 +123,8 @@ public:
 				Set( "ControlRig.Viewport.Notification.ChangeShapeTransform", new BOX_BRUSH("Common/RoundedSelection_16x", 4.0f/16.0f, FLinearColor(FColor(169, 0, 148))));
 				// similar style to "AnimViewport.Notification.Warning"
 				Set( "ControlRig.Viewport.Notification.DirectManipulation", new BOX_BRUSH("Common/RoundedSelection_16x", 4.0f/16.0f, FLinearColor(FColor(0, 112, 224))));
+				// similar style to "AnimViewport.Notification.Warning"
+				Set( "ControlRig.Viewport.Notification.ReplayValidation", new BOX_BRUSH("Common/RoundedSelection_16x", 4.0f/16.0f, ErrorFillColor));
 			}
 		}
 
@@ -141,7 +146,7 @@ public:
 
 		// Font?
 		{
-			Set("ControlRig.Hierarchy.Menu", TTF_FONT("Fonts/Roboto-Regular", 12));
+			Set("ControlRig.Hierarchy.Menu", DEFAULT_FONT("Regular", 12));
 		}
 
 		// Space picker
@@ -152,7 +157,7 @@ public:
 
 		// Test Data
 		{
-			Set("ControlRig.TestData.Record", new IMAGE_BRUSH("Slate/RecordingIndicator", Icon32x32));
+			Set("ControlRig.Replay.Record", new IMAGE_BRUSH("Slate/RecordingIndicator", Icon32x32));
 		}
 
 		Set("ControlRig.ConnectorPrimary", new IMAGE_BRUSH_SVG("Slate/Connector_Primary", Icon128x128));
@@ -213,6 +218,3 @@ public:
 	FLinearColor ConnectorUserInterfaceColor;
 	FLinearColor SocketUserInterfaceColor;
 };
-
-#undef TTF_FONT
-#undef OTF_FONT

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Engine/PoseWatchRenderData.h"
+#include "Animation/AttributesRuntime.h"
 
 #if WITH_EDITORONLY_DATA
 
@@ -21,6 +22,11 @@ FAnimNodePoseWatch::FAnimNodePoseWatch()
 void FAnimNodePoseWatch::SetCurves(const FBlendedCurve& InCurves)
 {
 	Curves.CopyFrom(InCurves);
+}
+
+void FAnimNodePoseWatch::SetAttributes(UE::Anim::FMeshAttributeContainer& InAttributes)
+{
+	MeshAttributes.MoveFrom(InAttributes);
 }
 
 void FAnimNodePoseWatch::SetWorldTransform(const FTransform& InWorldTransform)
@@ -44,18 +50,21 @@ void FAnimNodePoseWatch::CopyPoseWatchData(const FReferenceSkeleton& RefSkeleton
 	const UBlendProfile* Mask = PoseWatchPoseElement->ViewportMask;
 	for (const FBoneIndexType& BoneIndex : RequiredBones)
 	{
-		if (Mask)
+		if (RefSkeleton.IsValidIndex(BoneIndex))
 		{
-			const FName& BoneName = RefSkeleton.GetBoneName(BoneIndex);
-			const bool bBoneBlendScaleMeetsThreshold = Mask->GetBoneBlendScale(BoneName) > PoseWatchPoseElement->BlendScaleThreshold;
-			const bool bBoneRequired = (!PoseWatchPoseElement->bInvertViewportMask && bBoneBlendScaleMeetsThreshold) || (PoseWatchPoseElement->bInvertViewportMask && !bBoneBlendScaleMeetsThreshold);
-			if (!bBoneRequired)
+			if (Mask)
 			{
-				continue;
+				const FName& BoneName = RefSkeleton.GetBoneName(BoneIndex);
+				const bool bBoneBlendScaleMeetsThreshold = Mask->GetBoneBlendScale(BoneName) > PoseWatchPoseElement->BlendScaleThreshold;
+				const bool bBoneRequired = (!PoseWatchPoseElement->bInvertViewportMask && bBoneBlendScaleMeetsThreshold) || (PoseWatchPoseElement->bInvertViewportMask && !bBoneBlendScaleMeetsThreshold);
+				if (!bBoneRequired)
+				{
+					continue;
+				}
 			}
-		}
 
-		ViewportMaskAllowedList.Add(BoneIndex);
+			ViewportMaskAllowedList.Add(BoneIndex);
+		}
 	}
 }
 
@@ -72,6 +81,11 @@ const TArray<FTransform>& FAnimNodePoseWatch::GetBoneTransforms() const
 const FBlendedHeapCurve& FAnimNodePoseWatch::GetCurves() const
 {
 	return Curves;
+}
+
+const UE::Anim::FMeshAttributeContainer& FAnimNodePoseWatch::GetAttributes() const
+{
+	return MeshAttributes;
 }
 
 const FTransform& FAnimNodePoseWatch::GetWorldTransform() const

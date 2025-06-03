@@ -10,6 +10,7 @@
 #include "LatentActions.h"
 #include "ProfilingDebugging/ProfilingHelpers.h"
 #include "GameFramework/UpdateLevelVisibilityLevelInfo.h"
+#include "Misc/Timeout.h"
 
 #if WITH_EDITOR
 #include "Folder.h"
@@ -204,6 +205,9 @@ protected:
 	UPROPERTY(EditAnywhere, Category = LevelStreaming, BlueprintSetter = SetPriority)
 	int32 StreamingPriority;
 
+private:
+	TOptional<int32> StreamingPriorityOverrideBackup;
+
 public:
 
 	/** If this isn't Name_None, then we load from this package on disk to the new package named PackageName					*/
@@ -266,6 +270,9 @@ protected:
 
 	/** Whether the streaming level can safely skip making visible transaction request from the client to the server */
 	uint8 bSkipClientUseMakingVisibleTransactionRequest:1;
+
+	/** Last async load request package path */
+	FPackagePath LastAsyncLoadPackagePath;
 
 	/** IDs used to track the underlying async load requests for the level */
 	TArray<int32> AsyncRequestIDs;
@@ -393,7 +400,7 @@ private:
 	ENGINE_API bool UpdateTargetState();
 
 	/** Update the load process of the streaming level. Out parameters instruct calling code how to proceed. */
-	ENGINE_API void UpdateStreamingState(bool& bOutUpdateAgain, bool& bOutRedetermineTarget);
+	ENGINE_API void UpdateStreamingState(bool& bOutUpdateAgain, bool& bOutRedetermineTarget, const TOptional<const UE::FTimeout>& InExternalTimeout);
 
 	/** Update internal variables when the level is added from the streaming levels array */
 	ENGINE_API void OnLevelAdded();
@@ -448,6 +455,12 @@ public:
 	/** Sets the relative priority of considering the streaming level. Changing the priority will not interrupt the currently considered level, but will affect the next time a level is being selected for evaluation. */
 	UFUNCTION(BlueprintSetter)
 	ENGINE_API void SetPriority(int32 NewPriority);
+
+	/** Provide a temporary priority override for the streaming level. Only one override can be specified at a time. Original priority must be restored with ResetPriorityOverride(). */
+	ENGINE_API void SetPriorityOverride(int32 PriorityOverride);
+
+	/** Restore the original streaming level priority after a call to SetPriorityOverride(). */
+	ENGINE_API void ResetPriorityOverride();
 
 	/** Returns whether the streaming level is in the loading state. */
 	bool HasLoadRequestPending() const { return CurrentState == ELevelStreamingState::Loading; }
@@ -788,7 +801,7 @@ private:
 	/** Determine what the streaming levels target state should be. Returns whether the streaming level should be in the consider list. */
 	static bool UpdateTargetState(ULevelStreaming* StreamingLevel) { return StreamingLevel->UpdateTargetState(); }
 	/** Update the load process of the streaming level. Out parameters instruct calling code how to proceed. */
-	static void UpdateStreamingState(ULevelStreaming* StreamingLevel, bool& bOutUpdateAgain, bool& bOutRedetermineTarget) { StreamingLevel->UpdateStreamingState(bOutUpdateAgain, bOutRedetermineTarget); }
+	static void UpdateStreamingState(ULevelStreaming* StreamingLevel, bool& bOutUpdateAgain, bool& bOutRedetermineTarget, const TOptional<const UE::FTimeout>& InExternalTimeout) { StreamingLevel->UpdateStreamingState(bOutUpdateAgain, bOutRedetermineTarget, InExternalTimeout); }
 
 	/** Friend classes to manipulate the streaming level more extensively */
 	friend class UEngine;

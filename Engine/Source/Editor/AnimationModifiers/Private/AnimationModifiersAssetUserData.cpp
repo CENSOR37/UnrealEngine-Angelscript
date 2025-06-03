@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "AnimationModifiersAssetUserData.h"
-#include "AnimationModifier.h"
+#include "AnimationModifierHelpers.h"
 #include "UObject/UObjectThreadContext.h"
 
 #include "HAL/PlatformCrt.h"
@@ -35,6 +35,44 @@ const TArray<UAnimationModifier*>& UAnimationModifiersAssetUserData::GetAnimatio
 	return AnimationModifierInstances;
 }
 
+bool UAnimationModifiersAssetUserData::AddAnimationModifierOfClass(UAnimSequenceBase* AnimationSequenceBase, TSubclassOf<UAnimationModifier> InModifierClass)
+{
+	if (AnimationSequenceBase != nullptr)
+	{
+		UClass* ModifierClassToAdd = InModifierClass.Get();
+		if (ModifierClassToAdd != nullptr)
+		{
+			if (UAnimationModifiersAssetUserData* AssetUserData = FAnimationModifierHelpers::RetrieveOrCreateModifierUserData(AnimationSequenceBase))
+			{
+				if(UAnimationModifier* ModifierInstance = FAnimationModifierHelpers::CreateModifierInstance(AssetUserData, ModifierClassToAdd))
+				{					
+					AssetUserData->AddAnimationModifier(ModifierInstance);
+					return true;
+				}
+				else
+				{
+					UE_LOG(LogAnimation, Warning, TEXT("Failed to instantiate Animation Modifier class supplied for AddAnimationModifierOfClass"));
+				}
+			}
+			else
+			{
+				UE_LOG(LogAnimation, Warning, TEXT("Invalid Animation Modifier class supplied for AddAnimationModifierOfClass"));
+			}
+			
+		}
+		else
+		{
+			UE_LOG(LogAnimation, Warning, TEXT("Invalid Animation Modifier class supplied for AddAnimationModifierOfClass"));
+		}
+	}
+	else
+	{
+		UE_LOG(LogAnimation, Warning, TEXT("Invalid Animation Sequence supplied for AddAnimationModifierOfClass"));
+	}
+
+	return false;
+}
+
 void UAnimationModifiersAssetUserData::ChangeAnimationModifierIndex(UAnimationModifier* Instance, int32 Direction)
 {
 	checkf(AnimationModifierInstances.Contains(Instance), TEXT("Instance suppose to be moved is not found"));
@@ -53,12 +91,18 @@ void UAnimationModifiersAssetUserData::PostEditChangeProperty(struct FPropertyCh
 }
 
 #if WITH_EDITOR
-void UAnimationModifiersAssetUserData::PostEditChangeOwner()
+void UAnimationModifiersAssetUserData::PostEditChangeOwner(const FPropertyChangedEvent& PropertyChangedEvent)
 {
-	Super::PostEditChangeOwner();
+	Super::PostEditChangeOwner(PropertyChangedEvent);
 
 	// We cant call blueprint implemented functions while routing post load
 	if (FUObjectThreadContext::Get().IsRoutingPostLoad)
+	{
+		return;
+	}
+
+	// Skip interactive changes
+	if (PropertyChangedEvent.ChangeType == EPropertyChangeType::Interactive)
 	{
 		return;
 	}

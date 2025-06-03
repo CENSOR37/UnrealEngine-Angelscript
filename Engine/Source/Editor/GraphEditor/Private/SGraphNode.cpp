@@ -83,7 +83,7 @@ void SNodeTitle::Construct(const FArguments& InArgs, UEdGraphNode* InNode)
 
 	StyleSet = InArgs._StyleSet;
 
-	CachedSize = FVector2D::ZeroVector;
+	CachedSize = FVector2f::ZeroVector;
 
 	// If the user set the text, use it, otherwise use the node title by default
 	if(InArgs._Text.IsSet())
@@ -129,7 +129,7 @@ FText SNodeTitle::GetHeadTitle() const
 	return (GraphNode.IsValid() && GraphNode->GetCanRenameNode()) ? GraphNode->GetNodeTitle(ENodeTitleType::EditableTitle) : CachedHeadTitle;
 }
 
-FVector2D SNodeTitle::GetTitleSize() const
+UE::Slate::FDeprecateVector2DResult SNodeTitle::GetTitleSize() const
 {
 	return CachedSize;
 }
@@ -164,7 +164,7 @@ void SNodeTitle::RebuildWidget()
 	{
 		// Note: This code a little fragile, and will need to be updated if the font or padding of titles
 		// changes in the future, but the failure mode is just a slight misalignment.
-		const int32 EstimatedExtraHeight = (Lines.Num() - 1) * 13;
+		const int32 EstimatedExtraHeight = (Lines.Num() - 1) * 14;
 
 		const int32 SnapSize = (int32)SNodePanel::GetSnapGridSize();
 		const int32 PadSize = SnapSize - (EstimatedExtraHeight % SnapSize);
@@ -356,18 +356,18 @@ FReply SGraphNode::OnDragOver( const FGeometry& MyGeometry, const FDragDropEvent
 }
 
 /** Given a coordinate in SGraphPanel space (i.e. panel widget space), return the same coordinate in graph space while taking zoom and panning into account */
-FVector2D SGraphNode::NodeCoordToGraphCoord( const FVector2D& NodeSpaceCoordinate ) const
+UE::Slate::FDeprecateVector2DResult SGraphNode::NodeCoordToGraphCoord( const UE::Slate::FDeprecateVector2DParameter& NodeSpaceCoordinate ) const
 {
 	TSharedPtr<SGraphPanel> OwnerCanvas = OwnerGraphPanelPtr.Pin();
 	if (OwnerCanvas.IsValid())
 	{
 		//@TODO: NodeSpaceCoordinate != PanelCoordinate
-		FVector2D PanelSpaceCoordinate = NodeSpaceCoordinate;
+		FVector2f PanelSpaceCoordinate = NodeSpaceCoordinate;
 		return OwnerCanvas->PanelCoordToGraphCoord( PanelSpaceCoordinate );
 	}
 	else
 	{
-		return FVector2D::ZeroVector;
+		return FVector2f::ZeroVector;
 	}
 }
 
@@ -385,7 +385,7 @@ FReply SGraphNode::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& Dr
 	{
 		TSharedPtr<FGraphEditorDragDropAction> DragConnectionOp = StaticCastSharedPtr<FGraphEditorDragDropAction>(Operation);
 
-		const FVector2D NodeAddPosition = NodeCoordToGraphCoord( MyGeometry.AbsoluteToLocal( DragDropEvent.GetScreenSpacePosition() ) );
+		const FVector2f NodeAddPosition = NodeCoordToGraphCoord( MyGeometry.AbsoluteToLocal( DragDropEvent.GetScreenSpacePosition() ) );
 
 		FReply Result = DragConnectionOp->DroppedOnNode(DragDropEvent.GetScreenSpacePosition(), NodeAddPosition);
 		
@@ -494,7 +494,7 @@ void SGraphNode::OnToolTipClosing()
 
 void SGraphNode::Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime )
 {
-	CachedUnscaledPosition = FVector2D(AllottedGeometry.AbsolutePosition/AllottedGeometry.Scale);
+	CachedUnscaledPosition = AllottedGeometry.AbsolutePosition/AllottedGeometry.Scale;
 
 	SNodePanel::SNode::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 
@@ -550,8 +550,14 @@ void SGraphNode::SetOwner( const TSharedRef<SGraphPanel>& OwnerPanel )
 		&& LeftNodeBox.IsValid()
 		&& RightNodeBox.IsValid())
 	{
-		this->LeftNodeBox->ClearChildren();
-		this->RightNodeBox->ClearChildren();
+		if (this->LeftNodeBox.IsValid())
+		{
+			this->LeftNodeBox->ClearChildren();
+		}
+		if (this->RightNodeBox.IsValid())
+		{
+			this->RightNodeBox->ClearChildren();
+		}
 		CreatePinWidgets();
 	}
 
@@ -571,7 +577,7 @@ void SGraphNode::SetOwner( const TSharedRef<SGraphPanel>& OwnerPanel )
 }
 
 /** @param NewPosition  The Node should be relocated to this position in the graph panel */
-void SGraphNode::MoveTo( const FVector2D& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty )
+void SGraphNode::MoveTo( const FVector2f& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty )
 {
 	if ( !NodeFilter.Find( SharedThis( this )))
 	{
@@ -579,16 +585,15 @@ void SGraphNode::MoveTo( const FVector2D& NewPosition, FNodeSet& NodeFilter, boo
 		{
 			NodeFilter.Add( SharedThis( this ) );
 			GraphNode->Modify(bMarkDirty);
-			GraphNode->NodePosX = NewPosition.X;
-			GraphNode->NodePosY = NewPosition.Y;
+			GraphNode->SetPosition(NewPosition);
 		}
 	}
 }
 
 /** @return the Node's position within the graph */
-FVector2D SGraphNode::GetPosition() const
+FVector2f SGraphNode::GetPosition2f() const
 {
-	return FVector2D( GraphNode->NodePosX, GraphNode->NodePosY );
+	return GraphNode->GetPosition();
 }
 
 FString SGraphNode::GetEditableNodeTitle() const
@@ -661,12 +666,7 @@ FSlateColor SGraphNode::GetNodeTitleIconColor() const
 
 FLinearColor SGraphNode::GetNodeTitleTextColor() const
 {
-	FLinearColor ReturnTextColor = FLinearColor::White;
-	if(!GraphNode->IsNodeEnabled() || GraphNode->IsDisplayAsDisabledForced() || GraphNode->IsNodeUnrelated())
-	{
-		ReturnTextColor *= FLinearColor(1.0f, 1.0f, 1.0f, 0.3f); 
-	}
-	return ReturnTextColor;
+	return GetNodeObj()->GetNodeTitleTextColor();
 }
 
 FSlateColor SGraphNode::GetNodeCommentColor() const
@@ -868,6 +868,8 @@ void SGraphNode::UpdateGraphNode()
 	TSharedRef<SOverlay> DefaultTitleAreaWidget =
 		SNew(SOverlay)
 		+SOverlay::Slot()
+		.HAlign(HAlign_Fill)
+		.VAlign(VAlign_Fill)
 		[
 			SNew(SImage)
 			.Image( FAppStyle::GetBrush("Graph.Node.TitleGloss") )
@@ -875,7 +877,7 @@ void SGraphNode::UpdateGraphNode()
 		]
 		+SOverlay::Slot()
 		.HAlign(HAlign_Fill)
-		.VAlign(VAlign_Center)
+		.VAlign(VAlign_Fill)
 		[
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot()
@@ -1060,8 +1062,8 @@ void SGraphNode::UpdateGraphNode()
 			.IsGraphNodeHovered(this, &SGraphNode::IsHovered);
 
 		GetOrAddSlot(ENodeZone::TopCenter)
-			.SlotOffset(TAttribute<FVector2D>(CommentBubble.Get(), &SCommentBubble::GetOffset))
-			.SlotSize(TAttribute<FVector2D>(CommentBubble.Get(), &SCommentBubble::GetSize))
+			.SlotOffset2f(TAttribute<FVector2f>(CommentBubble.Get(), &SCommentBubble::GetOffset2f))
+			.SlotSize2f(TAttribute<FVector2f>(CommentBubble.Get(), &SCommentBubble::GetSize2f))
 			.AllowScaling(TAttribute<bool>(CommentBubble.Get(), &SCommentBubble::IsScalingAllowed))
 			.VAlign(VAlign_Top)
 			[
@@ -1385,10 +1387,10 @@ void SGraphNode::PlaySpawnEffect()
 	SpawnAnim.Play( this->AsShared() );
 }
 
-FVector2D SGraphNode::GetContentScale() const
+UE::Slate::FDeprecateVector2DResult SGraphNode::GetContentScale() const
 {
 	const float CurZoomValue = ZoomCurve.GetLerp();
-	return FVector2D( CurZoomValue, CurZoomValue );
+	return FVector2f( CurZoomValue, CurZoomValue );
 }
 
 FLinearColor SGraphNode::GetColorAndOpacity() const
@@ -1407,7 +1409,7 @@ SGraphNode::SGraphNode()
 	, bProvidedComplexTooltip(false)
 	, bRenameIsPending( false )
 	, ErrorColor( FLinearColor::White )
-	, CachedUnscaledPosition( FVector2D::ZeroVector )
+	, CachedUnscaledPosition( FVector2f::ZeroVector )
 	, Settings( GetDefault<UGraphEditorSettings>() )
 {
 	// Set up animation
@@ -1435,47 +1437,46 @@ void SGraphNode::PositionThisNodeBetweenOtherNodes(const TMap< UObject*, TShared
 void SGraphNode::PositionThisNodeBetweenOtherNodes(const TMap< UObject*, TSharedRef<SNode> >& NodeToWidgetLookup, TSet<UEdGraphNode*>& PreviousNodes, TSet<UEdGraphNode*>& NextNodes, float HeightAboveWire) const
 {
 	// Find the previous position centroid
-	FVector2D PrevPos(0.0f, 0.0f);
+	FVector2f PrevPos(0.0f, 0.0f);
 	for (auto NodeIt = PreviousNodes.CreateConstIterator(); NodeIt; ++NodeIt)
 	{
 		UEdGraphNode* PreviousNode = *NodeIt;
-		const FVector2D CornerPos(PreviousNode->NodePosX, PreviousNode->NodePosY);
+		const FVector2f CornerPos = PreviousNode->GetPosition();
 		PrevPos += CornerPos + NodeToWidgetLookup.FindChecked(PreviousNode)->GetDesiredSize() * 0.5f;
 	}
 
 	// Find the next position centroid
-	FVector2D NextPos(0.0f, 0.0f);
+	FVector2f NextPos(0.0f, 0.0f);
 	for (auto NodeIt = NextNodes.CreateConstIterator(); NodeIt; ++NodeIt)
 	{
 		UEdGraphNode* NextNode = *NodeIt;
-		const FVector2D CornerPos(NextNode->NodePosX, NextNode->NodePosY);
+		const FVector2f CornerPos = NextNode->GetPosition();
 		NextPos += CornerPos + NodeToWidgetLookup.FindChecked(NextNode)->GetDesiredSize() * 0.5f;
 	}
 
 	PositionThisNodeBetweenOtherNodes(PrevPos, NextPos, HeightAboveWire);
 }
 
-void SGraphNode::PositionThisNodeBetweenOtherNodes(const FVector2D& PrevPos, const FVector2D& NextPos, float HeightAboveWire) const
+void SGraphNode::PositionThisNodeBetweenOtherNodes(const FVector2f& PrevPos, const FVector2f& NextPos, float HeightAboveWire) const
 {
-	const FVector2D DesiredNodeSize = GetDesiredSize();
+	const FVector2f DesiredNodeSize = GetDesiredSize();
 
-	FVector2D DeltaPos(NextPos - PrevPos);
+	FVector2f DeltaPos(NextPos - PrevPos);
 	if (DeltaPos.IsNearlyZero())
 	{
-		DeltaPos = FVector2D(10.0f, 0.0f);
+		DeltaPos = FVector2f(10.0f, 0.0f);
 	}
 
-	const FVector2D Normal = FVector2D(DeltaPos.Y, -DeltaPos.X).GetSafeNormal();
+	const FVector2f Normal = FVector2f(DeltaPos.Y, -DeltaPos.X).GetSafeNormal();
 
-	const FVector2D SlidingCapsuleBias = FVector2D::ZeroVector;//(0.5f * FMath::Sin(Normal.X * (float)HALF_PI) * DesiredNodeSize.X, 0.0f);
+	const FVector2f SlidingCapsuleBias = FVector2f::ZeroVector;//(0.5f * FMath::Sin(Normal.X * (float)HALF_PI) * DesiredNodeSize.X, 0.0f);
 
-	const FVector2D NewCenter = PrevPos + (0.5f * DeltaPos) + (HeightAboveWire * Normal) + SlidingCapsuleBias;
+	const FVector2f NewCenter = PrevPos + (0.5f * DeltaPos) + (HeightAboveWire * Normal) + SlidingCapsuleBias;
 
 	// Now we need to adjust the new center by the node size and zoom factor
-	const FVector2D NewCorner = NewCenter - (0.5f * DesiredNodeSize);
+	const FVector2f NewCorner = NewCenter - (0.5f * DesiredNodeSize);
 
-	GraphNode->NodePosX = NewCorner.X;
-	GraphNode->NodePosY = NewCorner.Y;
+	GraphNode->SetPosition(NewCorner);
 }
 
 FText SGraphNode::GetErrorMsgToolTip() const
@@ -1581,8 +1582,8 @@ void SGraphNode::ApplyRename()
 
 FSlateRect SGraphNode::GetTitleRect() const
 {
-	const FVector2D NodePosition = GetPosition();
-	const FVector2D NodeSize = GraphNode ? InlineEditableText->GetDesiredSize() : GetDesiredSize();
+	const FVector2f NodePosition = GetPosition2f();
+	const FVector2f NodeSize = GraphNode ? InlineEditableText->GetDesiredSize() : GetDesiredSize();
 
 	return FSlateRect( NodePosition.X, NodePosition.Y + NodeSize.Y, NodePosition.X + NodeSize.X, NodePosition.Y );
 }

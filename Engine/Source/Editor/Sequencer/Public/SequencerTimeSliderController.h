@@ -42,11 +42,12 @@ public:
 	virtual int32 OnPaintTimeSlider( bool bMirrorLabels, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const override;
 	virtual FReply OnMouseButtonDown( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	virtual FReply OnMouseButtonUp( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
+	virtual FReply OnMouseButtonDoubleClick(SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseMove( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	virtual FReply OnMouseWheel( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	virtual FReply OnTimeSliderMouseMove( SWidget& OwnerWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	virtual FCursorReply OnCursorQuery( TSharedRef<const SWidget> WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& CursorEvent ) const override;
-	virtual FReply OnMouseButtonDoubleClick( TSharedRef<const SWidget> WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
+	virtual double ComputeHeight() const override;
 	/** End ITimeSliderController Interface */
 
 	/** Get the current play rate for this controller */
@@ -191,6 +192,29 @@ public:
 		}
 	};
 
+	struct FDrawTickArgs
+	{
+		/** Geometry of the area */
+		FGeometry AllottedGeometry;
+		/** Culling rect of the area */
+		FSlateRect CullingRect;
+		/** Color of each tick */
+		FLinearColor TickColor;
+		/** Offset in Y where to start the tick */
+		float TickOffset;
+		/** Height in of major ticks */
+		float MajorTickHeight;
+		/** Start layer for elements */
+		int32 StartLayer;
+		/** Draw effects to apply */
+		ESlateDrawEffect DrawEffects;
+		/** Whether or not to only draw major ticks */
+		bool bOnlyDrawMajorTicks;
+		/** Whether or not to mirror labels */
+		bool bMirrorLabels;
+		
+	};
+
 	/** Set that's evaluating */
 	void SetIsEvaluating()
 	{
@@ -202,8 +226,6 @@ private:
 	FReply OnMouseMoveImpl( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, bool bFromTimeSlider );
 
 private:
-	// forward declared as class members to prevent name collision with similar types defined in other units
-	struct FDrawTickArgs;
 
 	/**
 	 * Call this method when the user's interaction has changed the scrub position
@@ -223,6 +245,16 @@ private:
 	 * @param InArgs			Parameters for drawing the tick lines
 	 */
 	void DrawTicks( FSlateWindowElementList& OutDrawElements, const TRange<double>& ViewRange, const FScrubRangeToScreen& RangeToScreen, FDrawTickArgs& InArgs ) const;
+
+	/**
+	 * Draw time tick marks
+	 *
+	 * @param OutDrawElements	List to add draw elements to
+	 * @param ViewRange			The currently visible time range in seconds
+	 * @param RangeToScreen		Time range to screen space converter
+	 * @param InArgs			Parameters for drawing the tick lines
+	 */
+	void DrawLinearTicks(FSlateWindowElementList& OutDrawElements, const TRange<double>& ViewRange, const FScrubRangeToScreen& RangeToScreen, FDrawTickArgs& InArgs) const;
 
 	/**
 	 * Draw the selection range.
@@ -259,6 +291,14 @@ private:
 	 */
 	int32 DrawMarkedFrames(const FGeometry& AllottedGeometry, const FScrubRangeToScreen& RangeToScreen, FSlateWindowElementList& OutDrawElements, int32 LayerId, const ESlateDrawEffect& DrawEffects, const FWidgetStyle& InWidgetStyle, bool bDrawLabels) const;
 
+
+	/**
+	 * Draw any scaling anchors.
+	 *
+	 * @return the new layer ID
+	 */
+	int32 DrawScalingAnchors( const FGeometry& AllottedGeometry, const FScrubRangeToScreen& RangeToScreen, FSlateWindowElementList& OutDrawElements, int32 LayerId, const ESlateDrawEffect& DrawEffects ) const;
+
 private:
 
 	/**
@@ -294,6 +334,7 @@ private:
 	void SetMark(FFrameNumber DiffFrame);
 
 	TSharedRef<SWidget> OpenSetPlaybackRangeMenu(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
+	FFrameTime SnapSequencerTime(FFrameTime InTime) const;
 	FFrameTime ComputeScrubTimeFromMouse(const FGeometry& Geometry, const FPointerEvent& MouseEvent, FScrubRangeToScreen RangeToScreen) const;
 	FFrameTime ComputeFrameTimeFromMouse(const FGeometry& Geometry, FVector2D ScreenSpacePosition, FScrubRangeToScreen RangeToScreen, bool CheckSnapping = true) const;
 

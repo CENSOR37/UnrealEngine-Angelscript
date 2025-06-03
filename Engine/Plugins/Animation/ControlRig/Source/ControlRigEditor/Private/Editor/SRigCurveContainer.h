@@ -15,10 +15,10 @@
 // FDisplayedRigCurveInfo
 
 class SInlineEditableTextBlock;
-class FControlRigEditor;
+class IControlRigBaseEditor;
 struct FAssetData;
 class URigVMBlueprint;
-class FRigVMEditor;
+class FRigVMEditorBase;
 
 class FDisplayedRigCurveInfo
 {
@@ -136,7 +136,7 @@ public:
 	* @param InArgs - Arguments passed from Slate
 	*
 	*/
-	void Construct( const FArguments& InArgs, TSharedRef<FControlRigEditor> InControlRigEditor);
+	void Construct( const FArguments& InArgs, TSharedRef<IControlRigBaseEditor> InControlRigEditor);
 
 	/**
 	* Destructor - resets the animation curve
@@ -213,7 +213,7 @@ private:
 	/** Handler for context menus */
 	TSharedPtr<SWidget> OnGetContextMenuContent() const;
 
-	void OnEditorClose(const FRigVMEditor* InEditor, URigVMBlueprint* InBlueprint);
+	void OnEditorClose(IControlRigBaseEditor* InEditor, UControlRigBlueprint* InBlueprint);
 
 	/**
 	* Clears and rebuilds the table, according to an optional search string
@@ -242,7 +242,7 @@ private:
 	void OnSelectionChanged(FDisplayedRigCurveInfoPtr Selection, ESelectInfo::Type SelectInfo);
 
 	bool bIsChangingRigHierarchy;
-	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigBaseElement* InElement);
+	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
 	void HandleRefreshEditorFromBlueprint(URigVMBlueprint* InBlueprint);
 
 	// import curve part
@@ -261,7 +261,7 @@ private:
 
 	/** Control Rig Blueprint */
 	TWeakObjectPtr<UControlRigBlueprint> ControlRigBlueprint;
-	TWeakPtr<FControlRigEditor> ControlRigEditor;
+	TWeakPtr<IControlRigBaseEditor> ControlRigEditor;
 
 	/** Current text typed into NameFilterBox */
 	FText FilterText;

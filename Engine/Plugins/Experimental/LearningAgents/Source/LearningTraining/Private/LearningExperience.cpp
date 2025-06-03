@@ -31,6 +31,13 @@ namespace UE::Learning
 			ActionArrays[NameIndex].SetNumUninitialized({ InMaxInstanceNum, InMaxStepNum, ActionSize });
 		}
 
+		// Action Modifiers
+		for (int32 NameIndex = 0; NameIndex < ActionModifierNames.Num(); NameIndex++)
+		{
+			int32 ActionModifierSize = ActionModifierSizes[NameIndex];
+			ActionModifierArrays[NameIndex].SetNumUninitialized({ InMaxInstanceNum, InMaxStepNum, ActionModifierSize });
+		}
+
 		// Memory States
 		for (int32 NameIndex = 0; NameIndex < MemoryStateNames.Num(); NameIndex++)
 		{
@@ -59,7 +66,7 @@ namespace UE::Learning
 
 	int32 FEpisodeBuffer::AddObservations(const FName& Name, const int32 SchemaId, const int32 Size)
 	{
-		UE_LEARNING_CHECKF(!ObservationNames.Contains(Name), TEXT("Observation name collision!"));
+		checkf(!ObservationNames.Contains(Name), TEXT("Observation name collision!"));
 
 		int32 ObservationId = ObservationNames.Num();
 		ObservationNames.Add(Name);
@@ -77,9 +84,9 @@ namespace UE::Learning
 
 	void FEpisodeBuffer::PushObservations(const int32 ObservationId, const TLearningArrayView<2, const float> InObservations, const FIndexSet Instances)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushObservations);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushObservations);
 
-		UE_LEARNING_CHECKF(ObservationId >= 0 && ObservationId < ObservationArrays.Num(), TEXT("Observation id invalid!"));
+		checkf(ObservationId >= 0 && ObservationId < ObservationArrays.Num(), TEXT("Observation id invalid!"));
 
 		for (const int32 InstanceIdx : Instances)
 		{
@@ -89,14 +96,14 @@ namespace UE::Learning
 
 	const TLearningArrayView<2, const float> FEpisodeBuffer::GetObservations(const int32 ObservationId, const int32 InstanceIdx) const
 	{
-		UE_LEARNING_CHECKF(ObservationId >= 0 && ObservationId < ObservationArrays.Num(), TEXT("Observation id invalid!"));
+		checkf(ObservationId >= 0 && ObservationId < ObservationArrays.Num(), TEXT("Observation id invalid!"));
 
 		return ObservationArrays[ObservationId][InstanceIdx].Slice(0, EpisodeStepNums[InstanceIdx]);
 	}
 
 	int32 FEpisodeBuffer::AddActions(const FName& Name, const int32 SchemaId, const int32 Size)
 	{
-		UE_LEARNING_CHECKF(!ActionNames.Contains(Name), TEXT("Action name collision!"));
+		checkf(!ActionNames.Contains(Name), TEXT("Action name collision!"));
 
 		int32 ActionId = ActionNames.Num();
 		ActionNames.Add(Name);
@@ -114,9 +121,9 @@ namespace UE::Learning
 
 	void FEpisodeBuffer::PushActions(const int32 ActionId, const TLearningArrayView<2, const float> InActions, const FIndexSet Instances)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushActions);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushActions);
 
-		UE_LEARNING_CHECKF(ActionId >= 0 && ActionId < ActionArrays.Num(), TEXT("Action id invalid!"));
+		checkf(ActionId >= 0 && ActionId < ActionArrays.Num(), TEXT("Action id invalid!"));
 
 		for (const int32 InstanceIdx : Instances)
 		{
@@ -126,14 +133,51 @@ namespace UE::Learning
 
 	const TLearningArrayView<2, const float> FEpisodeBuffer::GetActions(const int32 ActionId, const int32 InstanceIdx) const
 	{
-		UE_LEARNING_CHECKF(ActionId >= 0 && ActionId < ActionArrays.Num(), TEXT("Action id invalid!"));
+		checkf(ActionId >= 0 && ActionId < ActionArrays.Num(), TEXT("Action id invalid!"));
 
 		return ActionArrays[ActionId][InstanceIdx].Slice(0, EpisodeStepNums[InstanceIdx]);
 	}
 
+	int32 FEpisodeBuffer::AddActionModifiers(const FName& Name, const int32 SchemaId, const int32 Size)
+	{
+		checkf(!ActionModifierNames.Contains(Name), TEXT("Action Modifier name collision!"));
+
+		int32 ActionModifierId = ActionModifierNames.Num();
+		ActionModifierNames.Add(Name);
+		ActionModifierSchemaIds.Add(SchemaId);
+		ActionModifierSizes.Add(Size);
+		TLearningArray<3, float>& NewActionModifier = ActionModifierArrays.AddDefaulted_GetRef();
+
+		if (bHasBeenSized)
+		{
+			NewActionModifier.SetNumUninitialized({ MaxInstanceNum, MaxStepNum, Size });
+		}
+
+		return ActionModifierId;
+	}
+
+	void FEpisodeBuffer::PushActionModifiers(const int32 ActionModifierId, const TLearningArrayView<2, const float> InActionModifiers, const FIndexSet Instances)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushActionModifiers);
+
+		checkf(ActionModifierId >= 0 && ActionModifierId < ActionModifierArrays.Num(), TEXT("Action Modifier id invalid!"));
+
+		for (const int32 InstanceIdx : Instances)
+		{
+			Array::Copy(ActionModifierArrays[ActionModifierId][InstanceIdx][EpisodeStepNums[InstanceIdx]], InActionModifiers[InstanceIdx]);
+		}
+	}
+
+	const TLearningArrayView<2, const float> FEpisodeBuffer::GetActionModifiers(const int32 ActionModifierId, const int32 InstanceIdx) const
+	{
+		checkf(ActionModifierId >= 0 && ActionModifierId < ActionModifierArrays.Num(), TEXT("Action Modifier id invalid!"));
+
+		return ActionModifierArrays[ActionModifierId][InstanceIdx].Slice(0, EpisodeStepNums[InstanceIdx]);
+	}
+
 	int32 FEpisodeBuffer::AddMemoryStates(const FName& Name, const int32 Size)
 	{
-		UE_LEARNING_CHECKF(!MemoryStateNames.Contains(Name), TEXT("Memory State name collision!"));
+		checkf(!MemoryStateNames.Contains(Name), TEXT("Memory State name collision!"));
 
 		int32 MemoryStateId = MemoryStateNames.Num();
 		MemoryStateNames.Add(Name);
@@ -150,9 +194,9 @@ namespace UE::Learning
 
 	void FEpisodeBuffer::PushMemoryStates(const int32 MemoryStateId, const TLearningArrayView<2, const float> InMemoryStates, const FIndexSet Instances)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushMemoryStates);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushMemoryStates);
 
-		UE_LEARNING_CHECKF(MemoryStateId >= 0 && MemoryStateId < MemoryStateArrays.Num(), TEXT("Memory state id invalid!"));
+		checkf(MemoryStateId >= 0 && MemoryStateId < MemoryStateArrays.Num(), TEXT("Memory state id invalid!"));
 
 		for (const int32 InstanceIdx : Instances)
 		{
@@ -162,14 +206,14 @@ namespace UE::Learning
 
 	const TLearningArrayView<2, const float> FEpisodeBuffer::GetMemoryStates(const int32 MemoryStateId, const int32 InstanceIdx) const
 	{
-		UE_LEARNING_CHECKF(MemoryStateId >= 0 && MemoryStateId < MemoryStateArrays.Num(), TEXT("Memory state id invalid!"));
+		checkf(MemoryStateId >= 0 && MemoryStateId < MemoryStateArrays.Num(), TEXT("Memory state id invalid!"));
 
 		return MemoryStateArrays[MemoryStateId][InstanceIdx].Slice(0, EpisodeStepNums[InstanceIdx]);
 	}
 
 	int32 FEpisodeBuffer::AddRewards(const FName& Name, const int32 Size)
 	{
-		UE_LEARNING_CHECKF(!RewardNames.Contains(Name), TEXT("Reward name collision!"));
+		checkf(!RewardNames.Contains(Name), TEXT("Reward name collision!"));
 
 		int32 RewardId = RewardNames.Num();
 		RewardNames.Add(Name);
@@ -186,9 +230,9 @@ namespace UE::Learning
 
 	void FEpisodeBuffer::PushRewards(const int32 RewardId, const TLearningArrayView<1, const float> InRewards, const FIndexSet Instances)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushRewards);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushRewards);
 
-		UE_LEARNING_CHECKF(RewardId >= 0 && RewardId < RewardArrays.Num(), TEXT("Reward id invalid!"));
+		checkf(RewardId >= 0 && RewardId < RewardArrays.Num(), TEXT("Reward id invalid!"));
 
 		TLearningArrayView<2, const float> RewardsReshaped(InRewards.GetData(), { InRewards.Num(), 1 });
 		for (const int32 InstanceIdx : Instances)
@@ -199,9 +243,9 @@ namespace UE::Learning
 
 	void FEpisodeBuffer::PushRewards(const int32 RewardId, const TLearningArrayView<2, const float> InRewards, const FIndexSet Instances)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushRewards);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::PushRewards);
 
-		UE_LEARNING_CHECKF(RewardId >= 0 && RewardId < RewardArrays.Num(), TEXT("Reward id invalid!"));
+		checkf(RewardId >= 0 && RewardId < RewardArrays.Num(), TEXT("Reward id invalid!"));
 
 		for (const int32 InstanceIdx : Instances)
 		{
@@ -211,18 +255,18 @@ namespace UE::Learning
 
 	const TLearningArrayView<2, const float> FEpisodeBuffer::GetRewards(const int32 RewardId, const int32 InstanceIdx) const
 	{
-		UE_LEARNING_CHECKF(RewardId >= 0 && RewardId < RewardArrays.Num(), TEXT("Reward id invalid!"));
+		checkf(RewardId >= 0 && RewardId < RewardArrays.Num(), TEXT("Reward id invalid!"));
 
-		return RewardArrays[RewardId][RewardId].Slice(0, EpisodeStepNums[InstanceIdx]);
+		return RewardArrays[RewardId][InstanceIdx].Slice(0, EpisodeStepNums[InstanceIdx]);
 	}
 
 	void FEpisodeBuffer::IncrementEpisodeStepNums(const FIndexSet Instances)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::IncrementEpisodeStepNums);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FEpisodeBuffer::IncrementEpisodeStepNums);
 
 		for (const int32 InstanceIdx : Instances)
 		{
-			UE_LEARNING_CHECKF(EpisodeStepNums[InstanceIdx] < MaxStepNum, TEXT("Episode Buffer full!"));
+			checkf(EpisodeStepNums[InstanceIdx] < MaxStepNum, TEXT("Episode Buffer full!"));
 			EpisodeStepNums[InstanceIdx]++;
 		}
 	}
@@ -289,6 +333,18 @@ namespace UE::Learning
 			NewAction.SetNumUninitialized({ InMaxStepNum, ActionSize });
 		}
 
+		// Action Modifiers
+		ActionModifiers.Empty();
+		for (int32 NameIndex = 0; NameIndex < EpisodeBuffer.ActionModifierNames.Num(); NameIndex++)
+		{
+			ActionModifierNames.Add(EpisodeBuffer.ActionModifierNames[NameIndex]);
+			ActionModifierSchemaIds.Add(EpisodeBuffer.ActionModifierSchemaIds[NameIndex]);
+
+			int32 ActionModifierSize = EpisodeBuffer.ActionModifierSizes[NameIndex];
+			TLearningArray<2, float>& NewActionModifier = ActionModifiers.AddDefaulted_GetRef();
+			NewActionModifier.SetNumUninitialized({ InMaxStepNum, ActionModifierSize });
+		}
+
 		// Memory States
 		MemoryStates.Empty();
 		for (int32 NameIndex = 0; NameIndex < EpisodeBuffer.MemoryStateNames.Num(); NameIndex++)
@@ -330,18 +386,19 @@ namespace UE::Learning
 		const FIndexSet Instances,
 		const bool bAddTruncatedEpisodeWhenFull)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FReplayBuffer::AddEpisodes);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FReplayBuffer::AddEpisodes);
 
-		UE_LEARNING_CHECKF(EpisodeBuffer.ObservationArrays.Num() == Observations.Num(), TEXT("Observation number mismatch!"));
-		UE_LEARNING_CHECKF(EpisodeBuffer.ObservationArrays.Num() == InEpisodeFinalObservations.Num(), TEXT("Final Observation number mismatch!"));
-		UE_LEARNING_CHECKF(EpisodeBuffer.ActionArrays.Num() == Actions.Num(), TEXT("Action number mismatch!"));
-		UE_LEARNING_CHECKF(EpisodeBuffer.MemoryStateArrays.Num() == MemoryStates.Num(), TEXT("Memory State number mismatch!"));
-		UE_LEARNING_CHECKF(EpisodeBuffer.MemoryStateArrays.Num() == InEpisodeFinalMemoryStates.Num(), TEXT("Final Memory State number mismatch!"));
-		UE_LEARNING_CHECKF(EpisodeBuffer.RewardArrays.Num() == Rewards.Num(), TEXT("Reward number mismatch!"));
+		checkf(EpisodeBuffer.ObservationArrays.Num() == Observations.Num(), TEXT("Observation number mismatch!"));
+		checkf(EpisodeBuffer.ObservationArrays.Num() == InEpisodeFinalObservations.Num(), TEXT("Final Observation number mismatch!"));
+		checkf(EpisodeBuffer.ActionArrays.Num() == Actions.Num(), TEXT("Action number mismatch!"));
+		checkf(EpisodeBuffer.ActionModifierArrays.Num() == ActionModifiers.Num(), TEXT("Action Modifier number mismatch!"));
+		checkf(EpisodeBuffer.MemoryStateArrays.Num() == MemoryStates.Num(), TEXT("Memory State number mismatch!"));
+		checkf(EpisodeBuffer.MemoryStateArrays.Num() == InEpisodeFinalMemoryStates.Num(), TEXT("Final Memory State number mismatch!"));
+		checkf(EpisodeBuffer.RewardArrays.Num() == Rewards.Num(), TEXT("Reward number mismatch!"));
 
 		for (const int32 InstanceIdx : Instances)
 		{
-			UE_LEARNING_CHECKF(InEpisodeCompletionModes[InstanceIdx] != ECompletionMode::Running,
+			checkf(InEpisodeCompletionModes[InstanceIdx] != ECompletionMode::Running,
 				TEXT("Tried to add experience from episode that is still running..."));
 
 			const int32 EpisodeStepNum = EpisodeBuffer.GetEpisodeStepNums()[InstanceIdx];
@@ -366,6 +423,13 @@ namespace UE::Learning
 					Array::Copy(
 						Actions[Index].Slice(StepNum, EpisodeStepNum),
 						EpisodeBuffer.ActionArrays[Index][InstanceIdx].Slice(0, EpisodeBuffer.EpisodeStepNums[InstanceIdx]));
+				}
+
+				for (int32 Index = 0; Index < ActionModifiers.Num(); Index++)
+				{
+					Array::Copy(
+						ActionModifiers[Index].Slice(StepNum, EpisodeStepNum),
+						EpisodeBuffer.ActionModifierArrays[Index][InstanceIdx].Slice(0, EpisodeBuffer.EpisodeStepNums[InstanceIdx]));
 				}
 
 				for (int32 Index = 0; Index < MemoryStates.Num(); Index++)
@@ -402,7 +466,7 @@ namespace UE::Learning
 			if (bAddTruncatedEpisodeWhenFull && EpisodeNum < MaxEpisodeNum && StepNum < MaxStepNum)
 			{
 				const int32 PartialStepNum = MaxStepNum - StepNum;
-				UE_LEARNING_CHECK(PartialStepNum > 0 && PartialStepNum < EpisodeStepNum);
+				check(PartialStepNum > 0 && PartialStepNum < EpisodeStepNum);
 
 				// Copy the data into the replay buffer
 
@@ -421,6 +485,13 @@ namespace UE::Learning
 					Array::Copy(
 						Actions[Index].Slice(StepNum, PartialStepNum),
 						EpisodeBuffer.ActionArrays[Index][InstanceIdx].Slice(0, PartialStepNum));
+				}
+
+				for (int32 Index = 0; Index < ActionModifiers.Num(); Index++)
+				{
+					Array::Copy(
+						ActionModifiers[Index].Slice(StepNum, PartialStepNum),
+						EpisodeBuffer.ActionModifierArrays[Index][InstanceIdx].Slice(0, PartialStepNum));
 				}
 
 				for (int32 Index = 0; Index < MemoryStates.Num(); Index++)
@@ -575,6 +646,16 @@ namespace UE::Learning
 		return Actions[Index].Slice(0, StepNum);
 	}
 
+	int32 FReplayBuffer::GetActionModifiersNum() const
+	{
+		return ActionModifiers.Num();
+	}
+
+	const TLearningArrayView<2, const float> FReplayBuffer::GetActionModifiers(const int32 Index) const
+	{
+		return ActionModifiers[Index].Slice(0, StepNum);
+	}
+
 	int32 FReplayBuffer::GetMemoryStatesNum() const
 	{
 		return MemoryStates.Num();
@@ -644,6 +725,21 @@ namespace UE::Learning
 		}
 		ConfigObject->SetArrayField(TEXT("Actions"), ActionObjects);
 
+		// Action Modifiers
+		TArray<TSharedPtr<FJsonValue>> ActionModifierObjects;
+		for (int32 Index = 0; Index < ActionModifiers.Num(); Index++)
+		{
+			TSharedPtr<FJsonObject> BufferObject = MakeShared<FJsonObject>();
+			BufferObject->SetNumberField(TEXT("Id"), Index);
+			BufferObject->SetStringField(TEXT("Name"), ActionModifierNames[Index].ToString());
+			BufferObject->SetNumberField(TEXT("SchemaId"), ActionModifierSchemaIds[Index]);
+			BufferObject->SetNumberField(TEXT("VectorDimensionNum"), ActionModifiers[Index].Num<1>());
+
+			TSharedRef<FJsonValueObject> JsonValue = MakeShared<FJsonValueObject>(BufferObject);
+			ActionModifierObjects.Add(JsonValue);
+		}
+		ConfigObject->SetArrayField(TEXT("ActionModifiers"), ActionModifierObjects);
+
 		// Memory States
 		TArray<TSharedPtr<FJsonValue>> MemoryStateObjects;
 		for (int32 Index = 0; Index < MemoryStates.Num(); Index++)
@@ -698,7 +794,7 @@ namespace UE::Learning
 			const TFunctionRef<void(const FIndexSet Instances)> CompletionFunction,
 			const FIndexSet Instances)
 		{
-			UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Experience::GatherExperienceUntilReplayBufferFull);
+			TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Experience::GatherExperienceUntilReplayBufferFull);
 
 			// Reset Everything
 			ReplayBuffer.Reset();

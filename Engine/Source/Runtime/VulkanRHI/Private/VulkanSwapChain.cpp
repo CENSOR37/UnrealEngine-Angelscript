@@ -9,6 +9,7 @@
 #include "VulkanDevice.h"
 #include "VulkanPlatform.h"
 #include "VulkanRHIPrivate.h"
+#include "VulkanSubmission.h"
 #include "Engine/RendererSettings.h"
 #include "HAL/PlatformFramePacer.h"
 #include "IHeadMountedDisplayModule.h"
@@ -147,12 +148,12 @@ bool IsVulkanPreTransformEnabled(const FStaticShaderPlatform Platform)
 			&& CVarVulkanPreTransform.GetValueOnAnyThread() > 0;
 }
 
-FVulkanSwapChain::FVulkanSwapChain(VkInstance InInstance, FVulkanDevice& InDevice, void* InWindowHandle, EPixelFormat& InOutPixelFormat, uint32 Width, uint32 Height, bool bIsFullScreen,
-	uint32* InOutDesiredNumBackBuffers, TArray<VkImage>& OutImages, int8 InLockToVsync, FVulkanSwapChainRecreateInfo* RecreateInfo)
+FVulkanSwapChain::FVulkanSwapChain(VkInstance InInstance, FVulkanDevice& InDevice, EPixelFormat& InOutPixelFormat, uint32 Width, uint32 Height, bool bIsFullScreen,
+	uint32* InOutDesiredNumBackBuffers, TArray<VkImage>& OutImages, int8 InLockToVsync, FVulkanPlatformWindowContext& WindowContext, FVulkanSwapChainRecreateInfo* RecreateInfo)
 	: SwapChain(VK_NULL_HANDLE)
 	, Device(InDevice)
 	, Surface(VK_NULL_HANDLE)
-	, WindowHandle(InWindowHandle)
+	, WindowHandle(WindowContext.GetWindowHandle())
 	, CurrentImageIndex(-1)
 	, SemaphoreIndex(0)
 	, NumPresentCalls(0)
@@ -171,7 +172,7 @@ FVulkanSwapChain::FVulkanSwapChain(VkInstance InInstance, FVulkanDevice& InDevic
 	else
 	{
 		// let the platform create the surface
-		FVulkanPlatform::CreateSurface(WindowHandle, Instance, &Surface);
+		FVulkanPlatform::CreateSurface(WindowContext, Instance, &Surface);
 	}
 
 	uint32 NumFormats;
@@ -544,7 +545,7 @@ FVulkanSwapChain::FVulkanSwapChain(VkInstance InInstance, FVulkanDevice& InDevic
 		Swap(SwapChainInfo.imageExtent.width, SwapChainInfo.imageExtent.height);
 	}
 
-	VkResult Result = FVulkanPlatform::CreateSwapchainKHR(WindowHandle, Device.GetPhysicalHandle(), Device.GetInstanceHandle(), &SwapChainInfo, VULKAN_CPU_ALLOCATOR, &SwapChain);
+	VkResult Result = FVulkanPlatform::CreateSwapchainKHR(WindowContext, Device.GetPhysicalHandle(), Device.GetInstanceHandle(), &SwapChainInfo, VULKAN_CPU_ALLOCATOR, &SwapChain);
 
 	// Swap the aspect ratio back to make it transparent to high level
 	if (bSwapChainNeedsTransform)
@@ -558,7 +559,7 @@ FVulkanSwapChain::FVulkanSwapChain(VkInstance InInstance, FVulkanDevice& InDevic
 		// Unlink fullscreen
 		UE_LOG(LogVulkanRHI, Warning, TEXT("Create swapchain failed with Initialization error; removing FullScreen extension..."));
 		SwapChainInfo.pNext = FullScreenInfo.pNext;
-		Result = FVulkanPlatform::CreateSwapchainKHR(WindowHandle, Device.GetPhysicalHandle(), Device.GetInstanceHandle(), &SwapChainInfo, VULKAN_CPU_ALLOCATOR, &SwapChain);
+		Result = FVulkanPlatform::CreateSwapchainKHR(WindowContext, Device.GetPhysicalHandle(), Device.GetInstanceHandle(), &SwapChainInfo, VULKAN_CPU_ALLOCATOR, &SwapChain);
 	}
 #endif
 	VERIFYVULKANRESULT_EXPANDED(Result);
@@ -603,7 +604,7 @@ FVulkanSwapChain::FVulkanSwapChain(VkInstance InInstance, FVulkanDevice& InDevic
 	ImageAcquiredSemaphore.AddUninitialized(NumSwapChainImages);
 	for (uint32 BufferIndex = 0; BufferIndex < NumSwapChainImages; ++BufferIndex)
 	{
-		ImageAcquiredSemaphore[BufferIndex] = new VulkanRHI::FSemaphore(Device);
+		ImageAcquiredSemaphore[BufferIndex] = new VulkanRHI::FSemaphore(Device, VulkanRHI::EVulkanSemaphoreFlags::ExternallySignaled);
 		ImageAcquiredSemaphore[BufferIndex]->AddRef();
 	}
 
@@ -788,11 +789,9 @@ void FVulkanSwapChain::RenderThreadPacing()
 	}
 }
 
-FVulkanSwapChain::EStatus FVulkanSwapChain::Present(FVulkanQueue* GfxQueue, FVulkanQueue* PresentQueue, VulkanRHI::FSemaphore* BackBufferRenderingDoneSemaphore)
+FVulkanSwapChain::EStatus FVulkanSwapChain::Present(FVulkanQueue* PresentQueue, VulkanRHI::FSemaphore* BackBufferRenderingDoneSemaphore)
 {
 	check(CurrentImageIndex != -1);
-
-	//ensure(GfxQueue == PresentQueue);
 
 	VkPresentInfoKHR Info;
 	ZeroVulkanStruct(Info, VK_STRUCTURE_TYPE_PRESENT_INFO_KHR);
@@ -896,27 +895,27 @@ void FVulkanDevice::SetupPresentQueue(VkSurfaceKHR Surface)
 			return (bSupportsPresent == VK_TRUE);
 		};
 
-		bool bGfx = SupportsPresent(Gpu, GfxQueue);
+		bool bGfx = SupportsPresent(Gpu, GetGraphicsQueue());
 		if (!bGfx)
 		{
 			FPlatformMisc::MessageBoxExt(EAppMsgType::Ok, TEXT("Cannot find a compatible Vulkan device that supports surface presentation.\n\n"), TEXT("Vulkan device not available"));
 			FPlatformMisc::RequestExitWithStatus(true, 1);
 		}
 
-		bool bCompute = SupportsPresent(Gpu, ComputeQueue);
-		if (TransferQueue->GetFamilyIndex() != GfxQueue->GetFamilyIndex() && TransferQueue->GetFamilyIndex() != ComputeQueue->GetFamilyIndex())
+		bool bCompute = SupportsPresent(Gpu, GetComputeQueue());
+		if (GetTransferQueue()->GetFamilyIndex() != GetGraphicsQueue()->GetFamilyIndex() && GetTransferQueue()->GetFamilyIndex() != GetComputeQueue()->GetFamilyIndex())
 		{
-			SupportsPresent(Gpu, TransferQueue);
+			SupportsPresent(Gpu, GetTransferQueue());
 		}
-		if (GAllowPresentOnComputeQueue.GetValueOnAnyThread() != 0 && ComputeQueue->GetFamilyIndex() != GfxQueue->GetFamilyIndex() && bCompute)
+		if (GAllowPresentOnComputeQueue.GetValueOnAnyThread() != 0 && GetComputeQueue()->GetFamilyIndex() != GetGraphicsQueue()->GetFamilyIndex() && bCompute)
 		{
 			//#todo-rco: Do other IHVs have a fast path here?
 			bPresentOnComputeQueue = (VendorId == EGpuVendorId::Amd);
-			PresentQueue = ComputeQueue;
+			PresentQueue = GetComputeQueue();
 		}
 		else
 		{
-			PresentQueue = GfxQueue;
+			PresentQueue = GetGraphicsQueue();
 		}
 	}
 }

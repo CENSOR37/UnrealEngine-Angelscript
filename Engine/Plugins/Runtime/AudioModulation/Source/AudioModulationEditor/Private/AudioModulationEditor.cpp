@@ -17,6 +17,7 @@
 #include "IAudioModulation.h"
 #include "ICurveEditorModule.h"
 #include "Insights/Views/ControlBusDashboardViewFactory.h"
+#include "Insights/Views/ModulationMatrixDashboardViewFactory.h"
 #include "Internationalization/Internationalization.h"
 #include "Layouts/SoundControlBusMixStageLayout.h"
 #include "Layouts/SoundControlModulationPatchLayout.h"
@@ -58,13 +59,17 @@ namespace
 
 	void RegisterModulationInAudioInsights()
 	{
-		if (!bIsModulationRegisteredInAudioInsights)
+		// Don't run providers in any commandlet to avoid additional, unnecessary overhead as audio modulation insights is dormant.
+		if (!IsRunningCommandlet())
 		{
+			if (!bIsModulationRegisteredInAudioInsights)
+			{
+				IAudioInsightsEditorModule& InsightsEditorModule = IAudioInsightsEditorModule::GetChecked();
+				InsightsEditorModule.RegisterDashboardViewFactory(MakeShared<AudioModulationEditor::FControlBusDashboardViewFactory>());
+				InsightsEditorModule.RegisterDashboardViewFactory(MakeShared<AudioModulationEditor::FModulationMatrixDashboardViewFactory>());
 
-			IAudioInsightsEditorModule& InsightsModule = IAudioInsightsEditorModule::GetChecked();
-			InsightsModule.RegisterDashboardViewFactory(MakeShared<AudioModulationEditor::FControlBusDashboardViewFactory>());
-
-			bIsModulationRegisteredInAudioInsights = true;
+				bIsModulationRegisteredInAudioInsights = true;
+			}
 		}
 	}
 
@@ -72,34 +77,17 @@ namespace
 	{
 		if (bIsModulationRegisteredInAudioInsights)
 		{
-			IAudioInsightsEditorModule& InsightsModule = IAudioInsightsEditorModule::GetChecked();
-			InsightsModule.UnregisterDashboardViewFactory("ControlBuses");
-			bIsModulationRegisteredInAudioInsights = false;
+			if (IAudioInsightsEditorModule::IsModuleLoaded())
+			{
+				IAudioInsightsEditorModule& InsightsEditorModule = IAudioInsightsEditorModule::GetChecked();
+				InsightsEditorModule.UnregisterDashboardViewFactory("ControlBuses");
+				InsightsEditorModule.UnregisterDashboardViewFactory("ModulationMatrix");
+
+				bIsModulationRegisteredInAudioInsights = false;
+			}
 		}
 	}
-
-	void OnModulationInsightsCVarValueChanged(int32 CVarValue)
-	{
-		if (CVarValue)
-		{
-			RegisterModulationInAudioInsights();
-		}
-		else
-		{
-			UnregisterModulationInAudioInsights();
-		}
-	}
-
 }
-
-static int32 AudioModulationInsightsTabCVar = 0;
-static FAutoConsoleVariableRef AudioModulationEnableInsightsTab(
-	TEXT("au.Modulation.AudioInsightsTab"),
-	AudioModulationInsightsTabCVar,
-	TEXT("Enable/disable the Audio Modulation Tab in Audio Insights. 1 = enable, 0 = disable\n")
-	TEXT("Requires closing and Reopening Insights to take effect.\n"),
-	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Var) { ::OnModulationInsightsCVarValueChanged(AudioModulationInsightsTabCVar); }),
-	ECVF_Default);
 
 FAudioModulationEditorModule::FAudioModulationEditorModule()
 {
@@ -203,11 +191,7 @@ void FAudioModulationEditorModule::StartupModule()
 		}
 	});
 
-
-	if (AudioModulationInsightsTabCVar)
-	{
-		::RegisterModulationInAudioInsights();
-	}
+	::RegisterModulationInAudioInsights();
 }
 
 void FAudioModulationEditorModule::RegisterCustomPropertyLayouts()
@@ -251,10 +235,7 @@ void FAudioModulationEditorModule::ShutdownModule()
 
 	FSlateStyleRegistry::UnRegisterSlateStyle(*StyleSet.Get());
 
-	if (AudioModulationInsightsTabCVar)
-	{
-		::UnregisterModulationInAudioInsights();
-	}
+	::UnregisterModulationInAudioInsights();
 }
 
 IMPLEMENT_MODULE(FAudioModulationEditorModule, AudioModulationEditor);

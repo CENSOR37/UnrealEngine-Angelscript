@@ -6,10 +6,12 @@
 #include "RigVMCore/RigVMNativized.h"
 #include "RigVMObjectVersion.h"
 #include "RigVMTypeUtils.h"
+#include "PrimitiveDrawingUtils.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/ObjectSaveContext.h"
 #include "SceneView.h"
+#include "Misc/ScopeLock.h"
 
 #if WITH_EDITOR
 #include "Kismet2/BlueprintEditorUtils.h"
@@ -119,7 +121,10 @@ UWorld* URigVMHost::GetWorld() const
 
 void URigVMHost::Serialize(FArchive& Ar)
 {
+	UE_RIGVM_ARCHIVETRACE_SCOPE(Ar, FString::Printf(TEXT("URigVMHost(%s)"), *GetName()));
+
 	Super::Serialize(Ar);
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Super::Serialize"));
 
 	Ar.UsingCustomVersion(FRigVMObjectVersion::GUID);
 
@@ -331,7 +336,7 @@ void URigVMHost::Evaluate_AnyThread()
 	// intermediate stage of evaluation, for example, during evaluate, we can have a call
 	// to copy hierarchy, which empties the hierarchy for a short period of time
 	// and we don't want other systems to see that.
-	FScopeLock EvaluateLock(&GetEvaluateMutex());
+	UE::TScopeLock EvaluateLock(GetEvaluateMutex());
 	
 	// The EventQueueToRun should only be modified in this function
 	ensureMsgf(EventQueueToRun.IsEmpty(), TEXT("Detected a recursive call to the control rig evaluation function %s"), *GetPackage()->GetPathName());
@@ -342,13 +347,10 @@ void URigVMHost::Evaluate_AnyThread()
 
 	AdaptEventQueueForEvaluate(EventQueueToRun);
 	
-	// insert the events queued to run once
-	for(const TPair<FName,int32>& Pair : EventsToRunOnce)
+	// insert the events queued to run once at the beginning of the queue (in the order specified)
 	{
-		if(!EventQueueToRun.Contains(Pair.Key))
-		{
-			EventQueueToRun.Insert(Pair.Key, Pair.Value);
-		}
+		UE::TScopeLock EventQueueToRunOnceLock(GetEventQueueToRunOnceMutex());
+		EventQueueToRun.Insert(EventsToRunOnce, 0);
 	}
 
 #if WITH_EDITOR
@@ -592,6 +594,12 @@ bool URigVMHost::Execute(const FName& InEventName)
 		return false;
 	}
 
+	if (ExecutedEvent.IsBound())
+	{
+		FRigVMBracketScope BracketScope(ExecuteBracket);
+		PreExecutedEvent.Broadcast(this, InEventName);
+	}
+
 	const bool bSuccess = Execute_Internal(InEventName);
 
 #if WITH_EDITOR
@@ -785,16 +793,19 @@ void URigVMHost::RequestInit()
 
 void URigVMHost::RequestRunOnceEvent(const FName& InEventName, int32 InEventIndex)
 {
-	EventsToRunOnce.FindOrAdd(InEventName) = InEventIndex;
+	UE::TScopeLock EventQueueToRunOnceLock(GetEventQueueToRunOnceMutex());
+	EventsToRunOnce.AddUnique(InEventName);
 }
 
 bool URigVMHost::RemoveRunOnceEvent(const FName& InEventName)
 {
+	UE::TScopeLock EventQueueToRunOnceLock(GetEventQueueToRunOnceMutex());
 	return EventsToRunOnce.Remove(InEventName) > 0;
 }
 
 bool URigVMHost::IsRunOnceEvent(const FName& InEventName) const
 {
+	UE::TScopeLock EventQueueToRunOnceLock(GetEventQueueToRunOnceMutex());
 	return EventsToRunOnce.Contains(InEventName);
 }
 

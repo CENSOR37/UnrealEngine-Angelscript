@@ -1,4 +1,4 @@
-// Copyright Epic Games, Inc. All Rights Reserved. 
+// Copyright Epic Games, Inc. All Rights Reserved.
 #include "InterchangeGenericMeshPipeline.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -63,88 +63,173 @@ namespace UE::Interchange::Private
 	}
 }
 
-static TTuple<EInterchangeMeshCollision, FString> GetCollisionMeshType(TObjectPtr<UInterchangePipelineMeshesUtilities> PipelineMeshesUtilities, const UInterchangeBaseNodeContainer& NodeContainer, const FString& NodeUid, const TArray<FString>& AllNodeUids)
+static TTuple<EInterchangeMeshCollision, FString> GetCollisionMeshType(
+	TObjectPtr<UInterchangePipelineMeshesUtilities> PipelineMeshesUtilities,
+	const UInterchangeBaseNodeContainer& NodeContainer,
+	const FString& NodeUid,
+	const TArray<FString>& AllNodeUids,
+	bool bImportCollisionAccordingToMeshName
+)
 {
-	FString MeshName = UE::Interchange::Private::GetNodeName(PipelineMeshesUtilities, NodeContainer, NodeUid);
 	EInterchangeMeshCollision CollisionType = EInterchangeMeshCollision::None;
 
-	// Determine if the mesh name is a potential collision mesh
-
-	if (MeshName.StartsWith(TEXT("UBX_")))
+	// Try to find the mesh node we're actually talking about
+	const UInterchangeBaseNode* BaseNode = NodeContainer.GetNode(NodeUid);
+	const UInterchangeMeshNode* MeshNode = Cast<const UInterchangeMeshNode>(BaseNode);
+	if (!MeshNode)
 	{
-		CollisionType = EInterchangeMeshCollision::Box;
-	}
-	else if (MeshName.StartsWith(TEXT("UCX_")) || MeshName.StartsWith(TEXT("MCDCX_")))
-	{
-		CollisionType = EInterchangeMeshCollision::Convex18DOP;
-	}
-	else if (MeshName.StartsWith(TEXT("USP_")))
-	{
-		CollisionType = EInterchangeMeshCollision::Sphere;
-	}
-	else if (MeshName.StartsWith(TEXT("UCP_")))
-	{
-		CollisionType = EInterchangeMeshCollision::Capsule;
-	}
-	else
-	{
-		return { EInterchangeMeshCollision::None, FString() };
-	}
-
-	// We have a mesh name with a collision type suffix.
-	// However it should only be treated as a collision mesh if its body name corresponds to one of the other meshes.
-	// If we get here, we know there is at least one underscore, so we never expect either of these character searches to fail.
-
-	int32 FirstUnderscore = INDEX_NONE;
-	verify(MeshName.FindChar(TEXT('_'), FirstUnderscore));
-
-	int32 LastUnderscore = INDEX_NONE;
-	verify(MeshName.FindLastChar(TEXT('_'), LastUnderscore));
-
-	auto MatchPredicate = [&PipelineMeshesUtilities , &NodeContainer](FString Body)
-	{
-		// Generate a predicate to be used by the below Finds.
-		return [Body, &PipelineMeshesUtilities, &NodeContainer](const FString& ToCompare) { return Body == UE::Interchange::Private::GetNodeName(PipelineMeshesUtilities, NodeContainer, ToCompare); };
-	};
-
-	// If we find a mesh named the same as the collision mesh (following the collision prefix), we have a match
-	// e.g. this will match 'UBX_House' with a mesh called 'House'
-
-	const FString* CorrespondingMeshUid = AllNodeUids.FindByPredicate(MatchPredicate(MeshName.RightChop(FirstUnderscore + 1)));
-	if (CorrespondingMeshUid)
-	{
-		return { CollisionType, *CorrespondingMeshUid };
-	}
-
-	// Otherwise strip the final underscore suffix from the collision mesh name and look again
-	// e.g. this will match 'UBX_House_01' with a mesh called 'House'
-
-	if (FirstUnderscore != LastUnderscore)
-	{
-		CorrespondingMeshUid = AllNodeUids.FindByPredicate(MatchPredicate(MeshName.Mid(FirstUnderscore + 1, LastUnderscore - FirstUnderscore - 1)));
-		if (CorrespondingMeshUid)
+		if (const UInterchangeSceneNode* SceneNode = Cast<UInterchangeSceneNode>(BaseNode))
 		{
-			return { CollisionType, *CorrespondingMeshUid };
+			FString MeshDependency;
+			if (SceneNode->GetCustomAssetInstanceUid(MeshDependency))
+			{
+				MeshNode = Cast<const UInterchangeMeshNode>(NodeContainer.GetNode(MeshDependency));
+			}
 		}
 	}
 
-	// Mesh had a collision type prefix, but no corresponding mesh, so don't treat it as a collision mesh
+	// If we have an explicit collision type on the mesh, we know the mesh node is a collision mesh itself
+	if (MeshNode)
+	{
+		if (MeshNode->GetCustomCollisionType(CollisionType) && CollisionType != EInterchangeMeshCollision::None)
+		{
+			return {CollisionType, NodeUid};
+		}
+	}
+
+	if (bImportCollisionAccordingToMeshName)
+	{
+		FString MeshName = UE::Interchange::Private::GetNodeName(PipelineMeshesUtilities, NodeContainer, NodeUid);
+
+		// Determine if the mesh name is a potential collision mesh
+
+		if (MeshName.StartsWith(TEXT("UBX_")))
+		{
+			CollisionType = EInterchangeMeshCollision::Box;
+		}
+		else if (MeshName.StartsWith(TEXT("UCX_")) || MeshName.StartsWith(TEXT("MCDCX_")))
+		{
+			CollisionType = EInterchangeMeshCollision::Convex18DOP;
+		}
+		else if (MeshName.StartsWith(TEXT("USP_")))
+		{
+			CollisionType = EInterchangeMeshCollision::Sphere;
+		}
+		else if (MeshName.StartsWith(TEXT("UCP_")))
+		{
+			CollisionType = EInterchangeMeshCollision::Capsule;
+		}
+		else
+		{
+			return { EInterchangeMeshCollision::None, FString() };
+		}
+
+		// We have a mesh name with a collision type suffix.
+		// However it should only be treated as a collision mesh if its body name corresponds to one of the other meshes.
+		// If we get here, we know there is at least one underscore, so we never expect either of these character searches to fail.
+
+		int32 FirstUnderscore = INDEX_NONE;
+		verify(MeshName.FindChar(TEXT('_'), FirstUnderscore));
+
+		int32 LastUnderscore = INDEX_NONE;
+		verify(MeshName.FindLastChar(TEXT('_'), LastUnderscore));
+
+		auto MatchPredicate = [&PipelineMeshesUtilities , &NodeContainer](FString Body)
+		{
+			// Generate a predicate to be used by the below Finds.
+			return [Body, &PipelineMeshesUtilities, &NodeContainer](const FString& ToCompare) { return Body == UE::Interchange::Private::GetNodeName(PipelineMeshesUtilities, NodeContainer, ToCompare); };
+		};
+
+		// If we find a mesh named the same as the collision mesh (following the collision prefix), we have a match
+		// e.g. this will match 'UBX_House' with a mesh called 'House'
+		{
+			const FString RenderMeshName = MeshName.RightChop(FirstUnderscore + 1);
+			const FString* CorrespondingMeshUid = AllNodeUids.FindByPredicate(MatchPredicate(RenderMeshName));
+			if (CorrespondingMeshUid)
+			{
+				return { CollisionType, *CorrespondingMeshUid };
+			}
+		}
+
+		// Otherwise strip the final underscore suffix from the collision mesh name and look again
+		// e.g. this will match 'UBX_House_01' with a mesh called 'House'
+		if (FirstUnderscore != LastUnderscore)
+		{
+			const FString RenderMeshName = MeshName.Mid(FirstUnderscore + 1, LastUnderscore - FirstUnderscore - 1);
+			const FString* CorrespondingMeshUid = AllNodeUids.FindByPredicate(MatchPredicate(RenderMeshName));
+			if (CorrespondingMeshUid)
+			{
+				return { CollisionType, *CorrespondingMeshUid };
+			}
+		}
+
+		// It is possible our target mesh has been renamed away by a name sanitizing process (see UE-248981 and
+		// FFbxParser::EnsureNodeNameAreValid). Since it is unusual to have a prefixed collision mesh and no target, let's 
+		// assume we actually have a render mesh somewhere and try stripping any nameclash-looking suffixes from mesh names 
+		// to see if we have a match
+		{
+			// Like above start by just stripping the prefix (e.g. 'UBX_House_01' --> 'House_01')
+			FString RenderMeshName = MeshName.RightChop(FirstUnderscore + 1);
+
+			auto NameCollisionSearchPredicate = [&RenderMeshName, &PipelineMeshesUtilities, &NodeContainer](const FString& Other)
+			{
+				FString MeshName = UE::Interchange::Private::GetNodeName(PipelineMeshesUtilities, NodeContainer, Other);
+				if (!MeshName.StartsWith(RenderMeshName))
+				{
+					return false;
+				}
+
+				FString MeshNameSuffix = MeshName.RightChop(RenderMeshName.Len());
+
+				// Check if everything after the render mesh name is just some combination of "ncl" (nameclash), numbers and/or underscores
+				MeshNameSuffix = MeshNameSuffix.Replace(TEXT("ncl"), TEXT(""));
+
+				FString LastChar = MeshNameSuffix.Right(1);
+				while ((LastChar.IsNumeric() || LastChar == TEXT("_")) && MeshNameSuffix.Len() > 0)
+				{
+					MeshNameSuffix.LeftChopInline(1, EAllowShrinking::No);
+					LastChar = MeshNameSuffix.Right(1);
+				}
+
+				// If there's nothing left, everything after the RenderMeshName was nameclash stuff, so this is likely our mesh
+				return MeshNameSuffix.Len() == 0;
+			};
+
+			const FString* CorrespondingMeshUid = AllNodeUids.FindByPredicate(NameCollisionSearchPredicate);
+			if (CorrespondingMeshUid)
+			{
+				return {CollisionType, *CorrespondingMeshUid};
+			}
+
+			// If we still have nothing, try also stripping numbered suffixes from the render mesh name and repeating the search
+			// (e.g. 'UBX_House_01' --> 'House')
+			RenderMeshName = MeshName.Mid(FirstUnderscore + 1, LastUnderscore - FirstUnderscore - 1);
+			CorrespondingMeshUid = AllNodeUids.FindByPredicate(NameCollisionSearchPredicate);
+			if (CorrespondingMeshUid)
+			{
+				return {CollisionType, *CorrespondingMeshUid};
+			}
+		}
+	}
 
 	return { EInterchangeMeshCollision::None, FString() };
 }
 
-
-static bool IsCollisionMeshUid(TObjectPtr<UInterchangePipelineMeshesUtilities> PipelineMeshesUtilities, const UInterchangeBaseNodeContainer& NodeContainer, const FString& MeshUid, const TArray<FString>& MeshUids)
+// Returns true if MeshUid describes a Mesh node that is purely the collision mesh of some other mesh
+static bool IsJustCollisionMesh(TObjectPtr<UInterchangePipelineMeshesUtilities> PipelineMeshesUtilities, const UInterchangeBaseNodeContainer& NodeContainer, const FString& MeshUid, const TArray<FString>& MeshUids, bool bImportCollisionAccordingToMeshName)
 {
-	return GetCollisionMeshType(PipelineMeshesUtilities, NodeContainer, MeshUid, MeshUids).Get<0>() != EInterchangeMeshCollision::None;
+	TTuple<EInterchangeMeshCollision, FString> Tuple = GetCollisionMeshType(PipelineMeshesUtilities, NodeContainer, MeshUid, MeshUids, bImportCollisionAccordingToMeshName);
+
+	// If MeshUid is a collision mesh but *of itself*, then it is both a collision and a render mesh, and we should return false
+	return Tuple.Key != EInterchangeMeshCollision::None && Tuple.Value != MeshUid;
 }
 
 
-static void BuildMeshToCollisionMeshMap(TObjectPtr<UInterchangePipelineMeshesUtilities> PipelineMeshesUtilities, const UInterchangeBaseNodeContainer& NodeContainer, const TArray<FString>& MeshUids, TMap<FString, TArray<FString>>& MeshToCollisionMeshMap)
+static void BuildMeshToCollisionMeshMap(TObjectPtr<UInterchangePipelineMeshesUtilities> PipelineMeshesUtilities, const UInterchangeBaseNodeContainer& NodeContainer, const TArray<FString>& MeshUids, TMap<FString, TArray<FString>>& MeshToCollisionMeshMap, bool bImportCollisionAccordingToMeshName)
 {
 	for (const FString& MeshUid : MeshUids)
 	{
-		TTuple<EInterchangeMeshCollision, FString> CollisionType = GetCollisionMeshType(PipelineMeshesUtilities, NodeContainer, MeshUid, MeshUids);
+		TTuple<EInterchangeMeshCollision, FString> CollisionType = GetCollisionMeshType(PipelineMeshesUtilities, NodeContainer, MeshUid, MeshUids, bImportCollisionAccordingToMeshName);
 		if (CollisionType.Get<0>() != EInterchangeMeshCollision::None)
 		{
 			MeshToCollisionMeshMap.FindOrAdd(FString(CollisionType.Get<1>())).Emplace(MeshUid);
@@ -206,6 +291,32 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineStaticMesh()
 					}
 				}
 
+				//We must add all nodes that are not part of any lod to all lods upper then 0
+				if (MeshUidsPerLodIndex.Num() > 1)
+				{
+					constexpr int32 LodIndexZero = 0;
+					for (const FString& MeshUid : MeshUids)
+					{
+						const FInterchangeMeshInstance& MeshInstance = PipelineMeshesUtilities->GetMeshInstanceByUid(MeshUid);
+						if (MeshInstance.LodGroupNode == nullptr
+							&& MeshInstance.SceneNodePerLodIndex.Num() == 1
+							&& MeshInstance.SceneNodePerLodIndex.Contains(LodIndexZero)
+							&& MeshInstance.SceneNodePerLodIndex[LodIndexZero].SceneNodes.Num() == 1)
+						{
+							const UInterchangeSceneNode* SceneNode = MeshInstance.SceneNodePerLodIndex[LodIndexZero].SceneNodes[0];
+							//This mesh must be added to all existing LODs over 0
+							for (TPair<int32, TArray<FString>>& MeshUidsPerLodIndexPair : MeshUidsPerLodIndex)
+							{
+								if (MeshUidsPerLodIndexPair.Key > LodIndexZero)
+								{
+									TArray<FString>& TranslatedNodes = MeshUidsPerLodIndexPair.Value;
+									TranslatedNodes.AddUnique(SceneNode->GetUniqueID());
+								}
+							}
+						}
+					}
+				}
+
 				// If we got some instances, create a static mesh factory node
 				if (MeshUidsPerLodIndex.Num() > 0)
 				{
@@ -248,22 +359,20 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineStaticMesh()
 				{
 					constexpr int32 LodIndexZero = 0;
 					bool bFoundMeshes = false;
+
 					// Work out which meshes are collision meshes which correspond to another mesh
 					TMap<FString, TArray<FString>> MeshToCollisionMeshMap;
-					if (bImportCollisionAccordingToMeshName)
-					{
-						BuildMeshToCollisionMeshMap(PipelineMeshesUtilities, *BaseNodeContainer, MeshUids, MeshToCollisionMeshMap);
-					}
+					BuildMeshToCollisionMeshMap(PipelineMeshesUtilities, *BaseNodeContainer, MeshUids, MeshToCollisionMeshMap, bImportCollisionAccordingToMeshName);
+
 					// Now iterate through each mesh UID, creating a new factory for each one
 					for (const FString& MeshUid : MeshUids)
 					{
-						if (bImportCollisionAccordingToMeshName && IsCollisionMeshUid(PipelineMeshesUtilities, *BaseNodeContainer, MeshUid, MeshUids))
+						// If this is just a collision mesh, don't add a factory node; it will be added as part of another factory node
+						if (IsJustCollisionMesh(PipelineMeshesUtilities, *BaseNodeContainer, MeshUid, MeshUids, bImportCollisionAccordingToMeshName))
 						{
-							// If this is a collision mesh, don't add a factory; it will be added as part of another factory
 							continue;
 						}
-						
-						TArray<FString> ReferencingMeshInstanceUids; //This data is use only when bInstancedMesh is false
+
 						TMap<int32, TArray<FString>> MeshUidsPerLodIndex;
 						if (bInstancedMesh)
 						{
@@ -287,20 +396,25 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineStaticMesh()
 							const FInterchangeMeshGeometry& MeshGeometry = PipelineMeshesUtilities->GetMeshGeometryByUid(MeshUid);
 							TArray<FString>& TranslatedNodes = MeshUidsPerLodIndex.FindOrAdd(LodIndexZero);
 							TranslatedNodes.Add(MeshGeometry.MeshUid);
-							ReferencingMeshInstanceUids = MeshGeometry.ReferencingMeshInstanceUids;
 						}
 
 						if (MeshUidsPerLodIndex.Num() > 0)
 						{
-							if (bCollision && bImportCollisionAccordingToMeshName)
+							if (bCollision)
 							{
 								if (const TArray<FString>* CorrespondingCollisionMeshes = MeshToCollisionMeshMap.Find(MeshUid))
 								{
-									MeshUidsPerLodIndex.FindOrAdd(LodIndexZero).Append(*CorrespondingCollisionMeshes);
+									TArray<FString>& TranslatedNodes = MeshUidsPerLodIndex.FindOrAdd(LodIndexZero);
+									for (const FString& CollisionMesh : *CorrespondingCollisionMeshes)
+									{
+										// AddUnique here because now we support meshes being both collision AND render meshes at the
+										// same time we may already have these entries in MeshUidsPerLodIndex
+										TranslatedNodes.AddUnique(CollisionMesh);
+									}
 								}
 							}
 
-							UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode = CreateStaticMeshFactoryNode(MeshUidsPerLodIndex, ReferencingMeshInstanceUids);
+							UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode = CreateStaticMeshFactoryNode(MeshUidsPerLodIndex);
 							StaticMeshFactoryNodes.Add(StaticMeshFactoryNode);
 							bFoundMeshes = true;
 						}
@@ -376,7 +490,7 @@ bool UInterchangeGenericMeshPipeline::MakeMeshFactoryNodeUidAndDisplayLabel(cons
 	return false;
 }
 
-UInterchangeStaticMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateStaticMeshFactoryNode(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, const TArray<FString>& ReferencingMeshInstanceUids)
+UInterchangeStaticMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateStaticMeshFactoryNode(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex)
 {
 	check(CommonMeshesProperties.IsValid());
 	if (MeshUidsPerLodIndex.Num() == 0)
@@ -401,8 +515,10 @@ UInterchangeStaticMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateStatic
 		return nullptr;
 	}
 
-	StaticMeshFactoryNode->InitializeStaticMeshNode(StaticMeshUid, DisplayLabel, UStaticMesh::StaticClass()->GetName());
-	BaseNodeContainer->AddNode(StaticMeshFactoryNode);
+	StaticMeshFactoryNode->InitializeStaticMeshNode(StaticMeshUid, DisplayLabel, UStaticMesh::StaticClass()->GetName(), BaseNodeContainer);
+
+	//Set the pipeline import sockets property
+	StaticMeshFactoryNode->SetCustomImportSockets(CommonMeshesProperties->bImportSockets);
 
 	if (CommonMeshesProperties->bKeepSectionsSeparate)
 	{
@@ -441,7 +557,7 @@ UInterchangeStaticMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateStatic
 	StaticMeshFactoryNode->SetCustomUseFullPrecisionUVs(CommonMeshesProperties->bUseFullPrecisionUVs);
 	StaticMeshFactoryNode->SetCustomUseBackwardsCompatibleF16TruncUVs(CommonMeshesProperties->bUseBackwardsCompatibleF16TruncUVs);
 	StaticMeshFactoryNode->SetCustomRemoveDegenerates(CommonMeshesProperties->bRemoveDegenerates);
-	
+
 	//Static meshes build options
 	StaticMeshFactoryNode->SetCustomBuildReversedIndexBuffer(bBuildReversedIndexBuffer);
 	StaticMeshFactoryNode->SetCustomGenerateLightmapUVs(bGenerateLightmapUVs);
@@ -457,20 +573,6 @@ UInterchangeStaticMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateStatic
 	StaticMeshFactoryNode->SetCustomBuildNanite(bBuildNanite);
 	StaticMeshFactoryNode->SetCustomAutoComputeLODScreenSizes(bAutoComputeLODScreenSizes);
 	StaticMeshFactoryNode->SetLODScreenSizes(LODScreenSizes);
-	
-
-	if (ReferencingMeshInstanceUids.Num() > 0)
-	{
-		constexpr bool bAddSourceNodeName = true;
-
-		for (const FString& ReferencingMeshInstanceUid : ReferencingMeshInstanceUids)
-		{
-			if (const UInterchangeSceneNode* SceneNode = Cast<UInterchangeSceneNode>(BaseNodeContainer->GetNode(ReferencingMeshInstanceUid)))
-			{
-				UInterchangeUserDefinedAttributesAPI::DuplicateAllUserDefinedAttribute(SceneNode, StaticMeshFactoryNode, bAddSourceNodeName);
-			}
-		}
-	}
 
 	return StaticMeshFactoryNode;
 }
@@ -487,11 +589,13 @@ UInterchangeStaticMeshLodDataNode* UInterchangeGenericMeshPipeline::CreateStatic
 		return nullptr;
 	}
 
-	StaticMeshLodDataNode->InitializeNode(NodeUID, DisplayLabel, EInterchangeNodeContainerType::FactoryData);
+	BaseNodeContainer->SetupNode(StaticMeshLodDataNode, NodeUID, DisplayLabel, EInterchangeNodeContainerType::FactoryData);
+
 	StaticMeshLodDataNode->SetOneConvexHullPerUCX(bOneConvexHullPerUCX);
 	StaticMeshLodDataNode->SetImportCollision(bCollision);
 	StaticMeshLodDataNode->SetImportCollisionType(Collision);
-	BaseNodeContainer->AddNode(StaticMeshLodDataNode);
+	StaticMeshLodDataNode->SetForceCollisionPrimitiveGeneration(bForceCollisionPrimitiveGeneration);
+
 	return StaticMeshLodDataNode;
 }
 
@@ -564,7 +668,7 @@ void UInterchangeGenericMeshPipeline::AddLodDataToStaticMesh(UInterchangeStaticM
 				StaticMeshFactoryNode->AddTargetNodeUid(NodeUid);
 				StaticMeshFactoryNode->AddSocketUids(PipelineMeshesUtilities->GetMeshGeometryByUid(NodeUid).AttachedSocketUids);
 				MeshNode->AddTargetNodeUid(StaticMeshFactoryNode->GetUniqueID());
-				
+
 				MeshNode->GetSlotMaterialDependencies(SlotMaterialDependencies);
 			}
 
@@ -572,23 +676,27 @@ void UInterchangeGenericMeshPipeline::AddLodDataToStaticMesh(UInterchangeStaticM
 
 			if (bImportCollisionAccordingToMeshName)
 			{
-				TTuple<EInterchangeMeshCollision, FStringView> MeshType = GetCollisionMeshType(PipelineMeshesUtilities, *BaseNodeContainer, NodeUid, NodeUids);
-				switch (MeshType.Get<0>())
+				TTuple<EInterchangeMeshCollision, FString> MeshType = GetCollisionMeshType(PipelineMeshesUtilities, *BaseNodeContainer, NodeUid, NodeUids, bImportCollisionAccordingToMeshName);
+				EInterchangeMeshCollision CollisionType = MeshType.Key;
+				const FString& RenderMeshUid = MeshType.Value;
+				const FString& ColliderMeshUid = NodeUid;
+
+				switch (CollisionType)
 				{
 				case EInterchangeMeshCollision::None:
 					LodDataNode->AddMeshUid(NodeUid);
 					break;
 
 				case EInterchangeMeshCollision::Box:
-					LodDataNode->AddBoxCollisionMeshUid(NodeUid);
+					LodDataNode->AddBoxCollisionMeshUids(ColliderMeshUid, RenderMeshUid);
 					break;
 
 				case EInterchangeMeshCollision::Sphere:
-					LodDataNode->AddSphereCollisionMeshUid(NodeUid);
+					LodDataNode->AddSphereCollisionMeshUids(ColliderMeshUid, RenderMeshUid);
 					break;
 
 				case EInterchangeMeshCollision::Capsule:
-					LodDataNode->AddCapsuleCollisionMeshUid(NodeUid);
+					LodDataNode->AddCapsuleCollisionMeshUids(ColliderMeshUid, RenderMeshUid);
 					break;
 
 				case EInterchangeMeshCollision::Convex10DOP_X:
@@ -596,8 +704,15 @@ void UInterchangeGenericMeshPipeline::AddLodDataToStaticMesh(UInterchangeStaticM
 				case EInterchangeMeshCollision::Convex10DOP_Z:
 				case EInterchangeMeshCollision::Convex18DOP:
 				case EInterchangeMeshCollision::Convex26DOP:
-					LodDataNode->AddConvexCollisionMeshUid(NodeUid);
+					LodDataNode->AddConvexCollisionMeshUids(ColliderMeshUid, RenderMeshUid);
 					break;
+				}
+
+				// If the Mesh is both render AND collision mesh let's also add it as a render mesh,
+				// as the above switch will have only added the collision mesh to the LodDataNode
+				if (RenderMeshUid == NodeUid && CollisionType != EInterchangeMeshCollision::None)
+				{
+					LodDataNode->AddMeshUid(NodeUid);
 				}
 			}
 			else

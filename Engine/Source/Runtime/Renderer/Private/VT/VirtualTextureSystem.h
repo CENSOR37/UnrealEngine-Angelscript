@@ -32,8 +32,7 @@ struct FFeedbackAnalysisParameters;
 struct FAddRequestedTilesParameters;
 struct FGatherRequestsParameters;
 struct FPageUpdateBuffer;
-
-extern uint32 GetTypeHash(const FAllocatedVTDescription& Description);
+class ISceneRenderer;
 
 struct FVirtualTextureUpdateSettings
 {
@@ -68,6 +67,7 @@ struct FVirtualTextureUpdateSettings
 	bool bEnableAsyncTasks = true;
 	bool bEnablePageRequests = true;
 	bool bEnableFeedback;
+	bool bEnableFeedbackProduce;
 	bool bEnablePlayback;
 	bool bForceContinuousUpdate;
 	bool bParallelFeedbackTasks;
@@ -111,14 +111,16 @@ public:
 
 	uint32 GetFrame() const { return Frame; }
 
-	void Update(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, FScene* Scene, const FVirtualTextureUpdateSettings& Settings);
+	void Update(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, ISceneRenderer* SceneRenderer, const FVirtualTextureUpdateSettings& Settings);
 
 	// Called in FSceneRenderer::UpdateScene, before FVirtualTextureSystem::BeginUpdate -- see comments there for more info
 	void CallPendingCallbacks();
 
-	TUniquePtr<FVirtualTextureUpdater> BeginUpdate(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, FScene* Scene, const FVirtualTextureUpdateSettings& Settings);
+	TUniquePtr<FVirtualTextureUpdater> BeginUpdate(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, ISceneRenderer* SceneRenderer, const FVirtualTextureUpdateSettings& Settings);
 	void WaitForTasks(FVirtualTextureUpdater* Updater);
 	void EndUpdate(FRDGBuilder& GraphBuilder, TUniquePtr<FVirtualTextureUpdater>&& Updater, ERHIFeatureLevel::Type FeatureLevel);
+
+	void FinalizeRequests(FRDGBuilder& GraphBuilder, ISceneRenderer* SceneRenderer);
 
 	void ReleasePendingResources();
 
@@ -155,6 +157,8 @@ public:
 
 	void LoadPendingTiles(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel);
 	
+	void SetMipLevelToLock(FVirtualTextureProducerHandle ProducerHandle, int32 InMipLevel);
+
 #if WITH_EDITOR
 	void SetVirtualTextureRequestRecordBuffer(uint64 Handle);
 	uint64 GetVirtualTextureRequestRecordBuffer(TSet<uint64>& OutPageRequests);
@@ -162,9 +166,9 @@ public:
 	void RequestRecordedTiles(TArray<uint64>&& InPageRequests);
 
 	void FlushCache();
-	void FlushCache(FVirtualTextureProducerHandle const& ProducerHandle, int32 SpaceID, FIntRect const& TextureRegion, uint32 MaxLevelToEvict, uint32 MaxAgeToKeepMapped);
+	void FlushCache(FVirtualTextureProducerHandle const& ProducerHandle, int32 SpaceID, FIntRect const& TextureRegion, uint32 MaxLevelToEvict, uint32 MaxAgeToKeepMapped, EVTInvalidatePriority InvalidatePriority);
 
-	float GetGlobalMipBias() const;
+	FVector4f GetGlobalMipBias() const;
 
 	bool IsPendingRootPageMap(IAllocatedVirtualTexture* AllocatedVT) const;
 
@@ -205,8 +209,9 @@ private:
 	void RequestTilesForRegionInternal(const IAllocatedVirtualTexture* AllocatedVT, const FVector2D& InScreenSpaceSize, const FVector2D& InViewportPosition, const FVector2D& InViewportSize, const FVector2D& InUV0, const FVector2D& InUV1, int32 InMipLevel);
 	void RequestTilesInternal(const IAllocatedVirtualTexture* AllocatedVT, int32 InMipLevel);
 	void RequestTilesInternal(const IAllocatedVirtualTexture* AllocatedVT, const FVector2D& InScreenSpaceSize, int32 InMipLevel);
-	
-	int32 SubmitRequestsFromLocalTileList(FRHICommandList& RHICmdList, TArray<FVirtualTextureLocalTile>& OutDeferredTiles, const TSet<FVirtualTextureLocalTile>& LocalTileList, EVTProducePageFlags Flags, ERHIFeatureLevel::Type FeatureLevel, uint32 MaxRequestsToProduce);
+
+	int32 SubmitRequestsFromLocalTileRequests(FConcurrentLinearBulkObjectAllocator& Allocator, FRHICommandList& RHICmdList, TSet<FVirtualTextureLocalTileRequest>& OutDeferredTileRequests, const TSet<FVirtualTextureLocalTileRequest>& LocalTileRequests, EVTProducePageFlags Flags, ERHIFeatureLevel::Type FeatureLevel, uint32 MaxRequestsToProduce);
+	TArrayView<FVTLocalTilePriorityAndIndex> SortLocalTileRequests(FConcurrentLinearBulkObjectAllocator& Allocator, const TConstArrayView<FVirtualTextureLocalTileRequest>& InLocalTileRequests);
 
 	void GatherFeedbackRequests(FConcurrentLinearBulkObjectAllocator& Allocator, const FVirtualTextureUpdateSettings& Settings, const FVirtualTextureFeedback::FMapResult& FeedbackResult, FUniqueRequestList* MergedRequestList);
 	void GatherLockedTileRequests(FUniqueRequestList* MergedRequestList);
@@ -220,7 +225,6 @@ private:
 
 	void SubmitThrottledRequests(FRHICommandList& RHICmdList, FVirtualTextureUpdater* Updater, EUpdatePhase UpdatePhase);
 	void SubmitRequests(FRHICommandList& RHICmdList, ERHIFeatureLevel::Type FeatureLevel, FConcurrentLinearBulkObjectAllocator& Allocator, FVirtualTextureUpdateSettings const& Settings, FUniqueRequestList* RequestList, bool bAsync);
-	void FinalizeRequests(FRDGBuilder& GraphBuilder);
 
 	void GatherRequests(FUniqueRequestList* MergedRequestList, const FUniquePageList* UniquePageList, uint32 FrameRequested, FConcurrentLinearBulkObjectAllocator& Allocator, FVirtualTextureUpdateSettings const& Settings);
 
@@ -283,9 +287,9 @@ private:
 	TArray<FVirtualTextureLocalTile> TilesToLockForNextFrame;
 	FTexturePageLocks TileLocks;
 
-	TSet<FVirtualTextureLocalTile> ContinuousUpdateTilesToProduce;
-	TSet<FVirtualTextureLocalTile> MappedTilesToProduce;
-	TArray<FVirtualTextureLocalTile> TransientCollectedPages;
+	TSet<FVirtualTextureLocalTileRequest> ContinuousUpdateTilesToProduce;  
+	TSet<FVirtualTextureLocalTileRequest> MappedTilesToProduce; 
+	TSet<FVirtualTextureLocalTileRequest> TransientCollectedTilesToProduce; 
 	TArray<IVirtualTextureFinalizer*> Finalizers;
 
 #if WITH_EDITOR

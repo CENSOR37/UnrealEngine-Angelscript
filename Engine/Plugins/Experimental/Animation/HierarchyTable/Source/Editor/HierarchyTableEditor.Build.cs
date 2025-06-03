@@ -10,7 +10,6 @@ public class HierarchyTableEditor : ModuleRules
 		ShortName = "HTEd";
 
 		PrivateDependencyModuleNames.AddAll(
-			"AnimGraph",
 			"AssetDefinition",
 			"Core",
 			"CoreUObject",
@@ -20,12 +19,8 @@ public class HierarchyTableEditor : ModuleRules
 			"SlateCore",
 			"UnrealEd",
 			"HierarchyTableRuntime",
-			"TedsOutliner",
-			"TypedElementFramework",
-			"SceneOutliner",
 			"ToolMenus",
-			"Persona",
-			"TedsTableViewer"
+			"ToolWidgets"
 		);
 	}
 }

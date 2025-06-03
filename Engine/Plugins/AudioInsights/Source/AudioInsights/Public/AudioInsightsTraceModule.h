@@ -2,13 +2,23 @@
 #pragma once
 
 #include "Containers/Map.h"
+#include "Containers/Ticker.h"
 #include "IAudioInsightsTraceModule.h"
+#include "ITraceController.h"
+#include "RewindDebuggerRuntimeInterface/IRewindDebuggerRuntimeExtension.h"
 #include "Templates/SharedPointer.h"
+#include "Trace/StoreClient.h"
 #include "TraceServices/Model/AnalysisSession.h"
 #include "UObject/NameTypes.h"
 
 namespace UE::Audio::Insights
 {
+	class FRewindDebugger : public IRewindDebuggerRuntimeExtension
+	{
+	public:
+		virtual void RecordingStarted() override;
+	};
+
 	class AUDIOINSIGHTS_API FTraceModule : public IAudioInsightsTraceModule
 	{
 	public:
@@ -31,24 +41,57 @@ namespace UE::Audio::Insights
 
 		virtual void AddTraceProvider(TSharedPtr<FTraceProviderBase> TraceProvider) override;
 
-		virtual TSharedRef<FTraceChannelManager> GetChannelManager() override;
+		virtual void StartTraceAnalysis(const bool bOnlyTraceAudioChannels) override;
+		virtual bool IsTraceAnalysisActive() const override;
+		virtual void StopTraceAnalysis() override;
+		virtual void OnOnlyTraceAudioChannelsStateChanged(const bool bOnlyTraceAudioChannels) override;
 
-		void StartTraceAnalysis() const override;
-		bool IsTraceAnalysisActive() const override;
-		void StopTraceAnalysis() const override;
+		virtual bool AudioChannelsCanBeManuallyEnabled() const override;
 
-		void SetFirstTimeStamp(double InFirstTimeStamp) { FirstTimeStamp = InFirstTimeStamp; }
-		double GetFirstTimeStamp() const { return FirstTimeStamp; }
+#if !WITH_EDITOR
+		virtual void InitializeSessionInfo(const TraceServices::FSessionInfo& SessionInfo) override;
+		virtual void RequestChannelUpdate() override;
+		virtual void ResetTicker() override;
+		virtual bool TraceControllerIsAvailable() const override;
+#endif
+
+		DECLARE_MULTICAST_DELEGATE_OneParam(FOnAnalysisStarting, const double /*Timestamp*/);
+		FOnAnalysisStarting OnAnalysisStarting;
 
 	private:
 		static const FName GetName();
 
 		static void DisableAllTraceChannels();
-		static void EnableAudioInsightsTraceChannels();
+		bool EnableAudioInsightsTraceChannels();
 
-		TSharedRef<FTraceChannelManager> ChannelManager;
+		void DisableAudioInsightsTraceChannels() const;
+
+		void CacheCurrentlyEnabledTraceChannels();
+		void RestoreCachedChannels() const;
+
+#if !WITH_EDITOR
+		const UE::Trace::FStoreClient::FSessionInfo* GetCurrentAnalysisSessionInfo() const;
+		bool GetAudioTracesAreEnabled() const;
+		void SendDiscoveryRequestToTraceController() const;
+
+		bool Tick(float DeltaTime);
+#endif
+
 		TMap<FName, TSharedPtr<FTraceProviderBase>> TraceProviders;
+		TArray<FString> ChannelsToRestore;
+		FRewindDebugger RewindDebugger;
 
-		double FirstTimeStamp = -TNumericLimits<double>::Min();
+		bool bTraceAnalysisHasStarted = false;
+		bool bStopTracingAfterAudioInsightsIsFinished = false;
+
+#if !WITH_EDITOR
+		FGuid InstanceID;
+
+		FTickerDelegate OnTick;
+		FTSTicker::FDelegateHandle OnTickHandle;
+
+		const TArray<FString> AudioChannels;
+		const TArray<FString> EmptyArray;
+#endif
 	};
 } // namespace UE::Audio::Insights

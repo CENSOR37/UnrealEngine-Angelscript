@@ -36,18 +36,12 @@ void UPhysicsDrivenFlyingMode::UpdateConstraintSettings(Chaos::FCharacterGroundC
 EDataValidationResult UPhysicsDrivenFlyingMode::IsDataValid(FDataValidationContext& Context) const
 {
 	EDataValidationResult Result = Super::IsDataValid(Context);
-	const UClass* BackendClass = GetMoverComponent()->BackendClass;
-	if (BackendClass && !BackendClass->IsChildOf<UMoverNetworkPhysicsLiaisonComponent>())
-	{
-		Context.AddError(LOCTEXT("PhysicsMovementModeHasValidPhysicsLiaison", "Physics movement modes need to have a backend class that supports physics (UMoverNetworkPhysicsLiaisonComponent)."));
-		Result = EDataValidationResult::Invalid;
-	}
-		
+	PhysicsMovementModeUtils::ValidateBackendClass(GetMoverComponent(), Context, Result);
 	return Result;
 }
 #endif // WITH_EDITOR
 
-void UPhysicsDrivenFlyingMode::OnSimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
+void UPhysicsDrivenFlyingMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
 	const UMoverComponent* MoverComp = GetMoverComponent();
 	const FMoverTickStartData& StartState = Params.StartState;

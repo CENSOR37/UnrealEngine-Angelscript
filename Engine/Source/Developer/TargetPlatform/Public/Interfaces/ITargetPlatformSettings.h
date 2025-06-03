@@ -89,7 +89,7 @@ enum class ETargetPlatformFeatures
 	SparseTextures,
 
 	/* Can we use the virtual texture streaming system on this platform. */
-	VirtualTextureStreaming,
+	VirtualTextureStreaming UE_DEPRECATED(5.6, "VirtualTextureStreaming is now deprecated and will be removed."),
 
 	/** Lumen Global Illumination. */
 	LumenGI,
@@ -161,6 +161,11 @@ public:
 	virtual bool UsesSelectiveBasePassOutputs() const = 0;
 
 	/**
+	* Gets whether Nanite fallback meshes should be stripped from cooked builds for the platform.
+	*/
+	virtual bool ShouldStripNaniteFallbackMeshes() const = 0;
+
+	/**
 	* Gets whether the platform will use distance fields.
 	*/
 	virtual bool UsesDistanceFields() const = 0;
@@ -192,6 +197,11 @@ public:
 	* Gets whether the platform will use compression for static mesh offline BVH.
 	*/
 	virtual bool GetStaticMeshOfflineBVHCompression() const = 0;
+
+	/**
+	* Gets skeletal mesh offline BVH mode
+	*/
+	virtual EOfflineBVHMode GetSkeletalMeshOfflineBVHMode() const = 0;
 
 	/**
 	* Gets whether the platform will use SH2 instead of SH3 for sky irradiance.
@@ -232,6 +242,11 @@ public:
 	virtual bool UsesASTCHDR() const = 0;
 
 	/**
+	 * Gets the fallback format when ASTC HDR is not supported
+	 */
+	virtual FName GetFallbackASTCHDR() const = 0;
+
+	/**
 	* Gets the shader formats this platform can use.
 	*
 	* @param OutFormats Will contain the shader formats.
@@ -259,6 +274,20 @@ public:
 	 * @return true if the feature is supported, false otherwise.
 	 */
 	virtual bool SupportsFeature(ETargetPlatformFeatures Feature) const = 0;
+
+	/**
+	 * Get the possible architectures for the target platform
+	 *
+	 * @param OutArchitectures will contain supported architectures.
+	 */
+	virtual void GetPossibleArchitectures(TArray<FString>& OutArchitectures) const = 0;
+
+	/**
+	 * Get the host architectures for the target platform, if any
+	 *
+	 * @return host architecture, or an empty string if it is not relevant
+	 */
+	virtual FString GetHostArchitecture() const = 0;
 
 #if WITH_ENGINE
 	/**

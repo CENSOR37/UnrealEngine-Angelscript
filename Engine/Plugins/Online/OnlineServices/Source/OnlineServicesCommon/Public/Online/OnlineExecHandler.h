@@ -6,6 +6,7 @@
 #include "Misc/DateTime.h"
 #include "Online/OnlineAsyncOpHandle.h"
 #include "Online/OnlineServicesLog.h"
+#include "Online/OnlineUtils.h"
 #include "Online/OnlineResult.h"
 #include "Templates/Function.h"
 
@@ -52,7 +53,7 @@ template <typename OptionalType> struct TOptional;
 			- please note: TMap does not currently support rich syntax so nested objects/arrays/etc may not parse properly
 
 	Full command examples:
-		OnlineServices Index=0 Auth Login Null username s:pwd []
+		OnlineServices Index=0 Auth Login Null username s:pwd s:token []
 		OnlineServices Index=0 Presence UpdatePresence 0 {0 Unknown Unknown Unknown Test1 Test2 {a=b}}
 		OnlineServices Index=0 Presence QueryPresence 0 0 true
 */
@@ -279,6 +280,18 @@ inline bool ParseOnlineExecParams(const TCHAR*& Cmd, FName& Value, IOnlineServic
 	}
 
 	Value = FName(StringValue);
+	return true;
+}
+
+inline bool ParseOnlineExecParams(const TCHAR*& Cmd, FUtf8String& Value, IOnlineServices* Services = nullptr)
+{
+	FString StringValue;
+	if (!ParseOnlineExecParams(Cmd, StringValue))
+	{
+		return false;
+	}
+
+	Value = StringCast<UTF8CHAR>(*StringValue, StringValue.Len());
 	return true;
 }
 
@@ -850,6 +863,7 @@ std::enable_if_t<!TModels_V<Meta::COnlineMetadataAvailable, T>, bool> ParseOnlin
 	FString Token;
 	if (FParse::Token(Cmd, Token, true))
 	{
+		using ::LexFromString;
 		LexFromString(Value, *Token);
 	}
 	else
@@ -889,11 +903,10 @@ std::enable_if_t<TModels_V<Meta::COnlineMetadataAvailable, T>, bool> ParseOnline
 
 /* Private */ }
 
-template <typename MemberFunctionPtrType>
+template <typename InterfaceType, typename MemberFunctionPtrType>
 class TOnlineInterfaceOperationExecHandler : public IOnlineExecHandler
 {
 public:
-	using InterfaceType = typename Private::TOnlineInterfaceOperationMemberFunctionPtrTraits<MemberFunctionPtrType>::InterfaceType;
 	using OpType = typename Private::TOnlineInterfaceOperationMemberFunctionPtrTraits<MemberFunctionPtrType>::OpType;
 
 	TOnlineInterfaceOperationExecHandler(InterfaceType* InInterface, MemberFunctionPtrType InFunction)
@@ -1068,9 +1081,3 @@ TUniquePtr<IOnlineExecHandler> MakeExecHandler(T* Object, bool(T::*Function)(UWo
 }
 
 /* UE::Online */ }
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Online/OnlineAsyncOp.h"
-#include "Online/OnlineServicesRegistry.h"
-#include "Online/OnlineUtils.h"
-#endif

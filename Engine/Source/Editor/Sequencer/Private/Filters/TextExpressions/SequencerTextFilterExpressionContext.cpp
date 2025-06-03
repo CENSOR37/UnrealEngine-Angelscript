@@ -14,51 +14,55 @@ FSequencerTextFilterExpressionContext::FSequencerTextFilterExpressionContext(ISe
 {
 }
 
-void FSequencerTextFilterExpressionContext::SetFilterItem(FSequencerTrackFilterType InFilterItem, UMovieSceneTrack* const InTrackObject)
+void FSequencerTextFilterExpressionContext::SetFilterItem(FSequencerTrackFilterType InFilterItem)
 {
 	FilterItem = InFilterItem;
-	WeakTrackObject = InTrackObject;
 }
 
 bool FSequencerTextFilterExpressionContext::TestBasicStringExpression(const FTextFilterString& InValue
 	, const ETextFilterTextComparisonMode InTextComparisonMode) const
 {
-	if (const TViewModelPtr<FChannelGroupOutlinerModel> ChannelGroupOutlinerModel = FilterItem.ImplicitCast())
-	{
-		const FTextFilterString TrackLabel = ChannelGroupOutlinerModel->GetLabel().ToString();
-		if (TextFilterUtils::TestBasicStringExpression(TrackLabel, InValue, ETextFilterTextComparisonMode::Partial))
-		{
-			return true;
-		}
+	constexpr ETextFilterTextComparisonMode TextComparisonMode = ETextFilterTextComparisonMode::Partial;
 
-		const FTextFilterString ChannelName = ChannelGroupOutlinerModel->GetChannelName();
-		if (TextFilterUtils::TestBasicStringExpression(ChannelName, InValue, ETextFilterTextComparisonMode::Partial))
-		{
-			return true;
-		}
-	}
-	else if (const TViewModelPtr<FCategoryGroupModel> CategoryGroupModel = FilterItem.ImplicitCast())
+	for (const FViewModelPtr& OutlinerItem : FilterItem->GetAncestors(/*bIncludeThis=*/true))
 	{
-		const FTextFilterString CategoryName = CategoryGroupModel->GetCategoryName();
-		if (TextFilterUtils::TestBasicStringExpression(CategoryName, InValue, ETextFilterTextComparisonMode::Partial))
+		if (const TViewModelPtr<FChannelGroupOutlinerModel> ChannelGroupOutlinerModel = OutlinerItem.ImplicitCast())
 		{
-			return true;
+			const FTextFilterString TrackLabel = ChannelGroupOutlinerModel->GetLabel().ToString();
+			if (TextFilterUtils::TestBasicStringExpression(TrackLabel, InValue, TextComparisonMode))
+			{
+				return true;
+			}
+
+			const FTextFilterString ChannelName = ChannelGroupOutlinerModel->GetChannelName();
+			if (TextFilterUtils::TestBasicStringExpression(ChannelName, InValue, TextComparisonMode))
+			{
+				return true;
+			}
 		}
-	}
-	else if (const TViewModelPtr<FChannelGroupModel> ChannelGroupModel = FilterItem.ImplicitCast())
-	{
-		const FTextFilterString CategoryName = ChannelGroupModel->GetChannelName();
-		if (TextFilterUtils::TestBasicStringExpression(CategoryName, InValue, ETextFilterTextComparisonMode::Partial))
+		else if (const TViewModelPtr<FCategoryGroupModel> CategoryGroupModel = OutlinerItem.ImplicitCast())
 		{
-			return true;
+			const FTextFilterString CategoryName = CategoryGroupModel->GetCategoryName();
+			if (TextFilterUtils::TestBasicStringExpression(CategoryName, InValue, TextComparisonMode))
+			{
+				return true;
+			}
 		}
-	}
-	else if (const TViewModelPtr<IOutlinerExtension> OutlinerExtension = FilterItem.ImplicitCast())
-	{
-		const FTextFilterString TrackLabel = OutlinerExtension->GetLabel().ToString();
-		if (TextFilterUtils::TestBasicStringExpression(TrackLabel, InValue, ETextFilterTextComparisonMode::Partial))
+		else if (const TViewModelPtr<FChannelGroupModel> ChannelGroupModel = OutlinerItem.ImplicitCast())
 		{
-			return true;
+			const FTextFilterString CategoryName = ChannelGroupModel->GetChannelName();
+			if (TextFilterUtils::TestBasicStringExpression(CategoryName, InValue, TextComparisonMode))
+			{
+				return true;
+			}
+		}
+		else if (const TViewModelPtr<IOutlinerExtension> OutlinerExtension = OutlinerItem.ImplicitCast())
+		{
+			const FTextFilterString TrackLabel = OutlinerExtension->GetLabel().ToString();
+			if (TextFilterUtils::TestBasicStringExpression(TrackLabel, InValue, TextComparisonMode))
+			{
+				return true;
+			}
 		}
 	}
 
@@ -92,33 +96,15 @@ UMovieSceneSequence* FSequencerTextFilterExpressionContext::GetFocusedMovieScene
 UMovieScene* FSequencerTextFilterExpressionContext::GetFocusedGetMovieScene() const
 {
 	const UMovieSceneSequence* const FocusedMovieSceneSequence = GetFocusedMovieSceneSequence();
-	return IsValid(FocusedMovieSceneSequence) ? FocusedMovieSceneSequence->GetMovieScene() : nullptr;
+	return FocusedMovieSceneSequence ? FocusedMovieSceneSequence->GetMovieScene() : nullptr;
 }
 
-bool FSequencerTextFilterExpressionContext::CompareFStringForExactBool(const FTextFilterString& InValue, const bool bInPassedFilter) const
+UMovieSceneTrack* FSequencerTextFilterExpressionContext::GetMovieSceneTrack() const
 {
-	if (InValue.CompareFString(TEXT("TRUE"), ETextFilterTextComparisonMode::Exact))
-	{
-		return bInPassedFilter;
-	}
-	if (InValue.CompareFString(TEXT("FALSE"), ETextFilterTextComparisonMode::Exact))
-	{
-		return !bInPassedFilter;
-	}
-	return true;
+	return FilterInterface.GetFilterData().ResolveMovieSceneTrackObject(FilterItem);
 }
 
-bool FSequencerTextFilterExpressionContext::CompareFStringForExactBool(const FTextFilterString& InValue
-	, const ETextFilterComparisonOperation InComparisonOperation
-	, const bool bInPassedFilter) const
+UObject* FSequencerTextFilterExpressionContext::GetBoundObject() const
 {
-	switch (InComparisonOperation)
-	{
-	case ETextFilterComparisonOperation::Equal:
-		return CompareFStringForExactBool(InValue, bInPassedFilter);
-	case ETextFilterComparisonOperation::NotEqual:
-		return CompareFStringForExactBool(InValue, !bInPassedFilter);
-	default:
-		return true;
-	}
+	return FilterInterface.GetFilterData().ResolveTrackBoundObject(FilterInterface.GetSequencer(), FilterItem);
 }

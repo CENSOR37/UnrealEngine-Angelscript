@@ -9,6 +9,7 @@
 #include "Internationalization/TextPackageNamespaceUtil.h"
 #include "Misc/RuntimeErrors.h"
 #include "UObject/EnumProperty.h"
+#include "UObject/PropertyAccessUtil.h"
 
 #define LOCTEXT_NAMESPACE "Kismet"
 
@@ -367,7 +368,7 @@ FText UKismetTextLibrary::PolyglotDataToText(const FPolyglotTextData& PolyglotDa
 	return PolyglotData.GetText();
 }
 
-bool UKismetTextLibrary::EditTextSourceString(UObject* TextOwner, FText& Text, const FString& SourceString)
+bool UKismetTextLibrary::EditTextSourceString(UObject* TextOwner, FText& Text, const FString& SourceString, const bool bEmitChangeNotify)
 {
 	// We should never hit this! Stubbed to avoid NoExport on the class.
 	check(0);
@@ -379,9 +380,11 @@ DEFINE_FUNCTION(UKismetTextLibrary::execEditTextSourceString)
 	P_GET_OBJECT(UObject, TextOwner);
 
 	P_GET_PROPERTY_REF(FTextProperty, Text);
-	FTextProperty* TextProperty = CastField<FTextProperty>(Stack.MostRecentProperty);
+	const FTextProperty* TextProperty = CastField<FTextProperty>(Stack.MostRecentProperty);
 
 	P_GET_PROPERTY_REF(FStrProperty, SourceString);
+
+	P_GET_PROPERTY(FBoolProperty, bEmitChangeNotify);
 
 	P_FINISH;
 
@@ -401,43 +404,112 @@ DEFINE_FUNCTION(UKismetTextLibrary::execEditTextSourceString)
 			return;
 		}
 
-		if (!TextOwner->GetClass()->HasProperty(TextProperty))
-		{
-			LogRuntimeWarning(FText::Format(LOCTEXT("EditTextSourceString.Warning.InvalidTextProperty", "The given Text resolved to a TextProperty ({0}) that doesn't belong to the given TextOwner ({1})!"), FText::AsCultureInvariant(TextProperty->GetPathName()), FText::AsCultureInvariant(TextOwner->GetPathName())));
-			return;
-		}
-		
-		auto TextOwnerIsInEditorWorld = [TextOwner]()
-		{
-			const UWorld* WorldContext = TextOwner->GetWorld();
-			return WorldContext && WorldContext->WorldType == EWorldType::Editor;
-		};
-
-		auto TextOwnerIsInAsset = [TextOwner]()
-		{
-			for (const UObject* Obj = TextOwner; Obj; Obj = Obj->GetOuter())
-			{
-				if (Obj->IsAsset())
-				{
-					return true;
-				}
-			}
-			return false;
-		};
-
-		const bool bApplyPackageNamespace = GIsEditor && (TextOwnerIsInEditorWorld() || TextOwnerIsInAsset());
-		auto DeterministicTextKeyGenerator = [TextOwner, TextProperty, bApplyPackageNamespace]()
-		{
-			return TextNamespaceUtil::GenerateDeterministicTextKey(TextOwner, TextProperty, bApplyPackageNamespace);
-		};
-
-		if (TextNamespaceUtil::EditTextProperty(TextOwner, TextProperty, TextNamespaceUtil::ETextEditAction::SourceString, SourceString, DeterministicTextKeyGenerator, bApplyPackageNamespace))
+		if (Generic_EditTextPropertySourceString(TextOwner, TextProperty, SourceString, bEmitChangeNotify))
 		{
 			*(bool*)RESULT_PARAM = true;
 			Text = TextProperty->GetPropertyValue_InContainer(TextOwner);
 		}
 	}
 	P_NATIVE_END;
+}
+
+bool UKismetTextLibrary::EditTextPropertySourceString(UObject* TextOwner, const FName PropertyName, const FString& SourceString, const bool bEmitChangeNotify)
+{
+	if (!TextOwner)
+	{
+		LogRuntimeWarning(LOCTEXT("EditTextPropertySourceString.Warning.NullTextOwner", "The given TextOwner was null!"));
+		return false;
+	}
+
+	const FTextProperty* TextProperty = CastField<FTextProperty>(TextOwner->GetClass()->FindPropertyByName(PropertyName));
+	if (!TextProperty)
+	{
+		LogRuntimeWarning(FText::Format(LOCTEXT("EditTextPropertySourceString.Warning.NullTextProperty", "The given PropertyName ({0}) did not resolve to a TextProperty!"), FText::FromName(PropertyName)));
+		return false;
+	}
+
+	return Generic_EditTextPropertySourceString(TextOwner, TextProperty, SourceString, bEmitChangeNotify);
+}
+
+bool UKismetTextLibrary::Generic_EditTextPropertySourceString(UObject* TextOwner, const FTextProperty* TextProperty, const FString& SourceString, const bool bEmitChangeNotify)
+{
+	checkf(TextOwner, TEXT("TextOwner is null!"));
+	checkf(TextProperty, TEXT("TextProperty is null!"));
+
+	if (!TextOwner->GetClass()->HasProperty(TextProperty))
+	{
+		LogRuntimeWarning(FText::Format(LOCTEXT("EditTextPropertySourceString.Warning.InvalidTextProperty", "The resolved TextProperty ({0}) doesn't belong to the given TextOwner ({1})!"), FText::AsCultureInvariant(TextProperty->GetPathName()), FText::AsCultureInvariant(TextOwner->GetPathName())));
+		return false;
+	}
+		
+	auto TextOwnerIsInEditorWorld = [TextOwner]()
+	{
+		const UWorld* WorldContext = TextOwner->GetWorld();
+		return WorldContext && WorldContext->WorldType == EWorldType::Editor;
+	};
+
+	auto TextOwnerIsInAsset = [TextOwner]()
+	{
+		for (const UObject* Obj = TextOwner; Obj; Obj = Obj->GetOuter())
+		{
+			if (Obj->IsAsset())
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	const bool bIsEditingEditorObject = GIsEditor && (TextOwnerIsInEditorWorld() || TextOwnerIsInAsset());
+	const bool bIsEditingTemplateObject = PropertyAccessUtil::IsObjectTemplate(TextOwner);
+
+	if (PropertyAccessUtil::CanSetPropertyValue(TextProperty, bIsEditingEditorObject ? PropertyAccessUtil::EditorReadOnlyFlags : PropertyAccessUtil::RuntimeReadOnlyFlags, bIsEditingTemplateObject) != EPropertyAccessResultFlags::Success)
+	{
+		LogRuntimeWarning(FText::Format(LOCTEXT("EditTextPropertySourceString.Warning.InvalidAccessPermissions", "The resolved TextProperty ({0}) cannot be edited as it is read-only on the given TextOwner ({1})!"), FText::AsCultureInvariant(TextProperty->GetPathName()), FText::AsCultureInvariant(TextOwner->GetPathName())));
+		return false;
+	}
+
+	TArray<UObject*> InheritedInstances;
+	TUniquePtr<FPropertyAccessChangeNotify> ChangeNotify;
+	if (GIsEditor)
+	{
+		if (TextOwner->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+		{
+			PropertyAccessUtil::GetArchetypeInstancesInheritingPropertyValue(TextProperty, TextOwner, InheritedInstances);
+		}
+
+		if (bEmitChangeNotify)
+		{
+			ChangeNotify = PropertyAccessUtil::BuildBasicChangeNotify(TextProperty, TextOwner, EPropertyAccessChangeNotifyMode::Always, EPropertyChangeType::ValueSet);
+			PropertyAccessUtil::EmitPreChangeNotify(ChangeNotify.Get(), false);
+		}
+	}
+
+	auto DeterministicTextKeyGenerator = [TextOwner, TextProperty, bIsEditingEditorObject]()
+	{
+		return TextNamespaceUtil::GenerateDeterministicTextKey(TextOwner, TextProperty, bIsEditingEditorObject);
+	};
+
+	const bool bEditedValue = TextNamespaceUtil::EditTextProperty(TextOwner, TextProperty, TextNamespaceUtil::ETextEditAction::SourceString, SourceString, DeterministicTextKeyGenerator, bIsEditingEditorObject);
+
+	if (GIsEditor)
+	{
+		if (bEditedValue && bIsEditingTemplateObject)
+		{
+			// Propagate to archetype instances that had the same value prior to the edit
+			for (UObject* InheritedInstance : InheritedInstances)
+			{
+				PropertyAccessUtil::CopySinglePropertyValue(TextProperty, TextProperty->GetPropertyValuePtr_InContainer(TextOwner), TextProperty, TextProperty->GetPropertyValuePtr_InContainer(InheritedInstance));
+			}
+		}
+
+		if (bEmitChangeNotify)
+		{
+			PropertyAccessUtil::EmitPostChangeNotify(ChangeNotify.Get(), false);
+		}
+	}
+
+	return bEditedValue;
 }
 
 FText UKismetTextLibrary::Conv_NumericPropertyToText(const int32& Value)

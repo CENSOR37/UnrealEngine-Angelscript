@@ -47,17 +47,15 @@ namespace Metasound
 			METASOUNDEDITOR_API FSlateIcon CreateSlateIcon(FName InName);
 			METASOUNDEDITOR_API const FSlateBrush& GetSlateBrushSafe(FName InName);
 
-			const FSlateColor& GetDefaultAnalyzerColor();
 			const FSlateColor& GetPageExecutingColor();
-
-			const FAudioMeterDefaultColorStyle& GetMeterDefaultColorStyle();
-			const FAudioOscilloscopePanelStyle& GetOscilloscopeStyle();
-			const FAudioSpectrumPlotStyle& GetSpectrumPlotStyle();
-			const FAudioVectorscopePanelStyle& GetVectorscopeStyle();
 		} // namespace Style
+
+		class FMetaSoundNodeConfigurationDataDetails;
 
 		using EAssetScanStatus = Metasound::Engine::EAssetScanStatus;
 		using EAssetPrimeStatus = Metasound::Engine::ENodeClassRegistryPrimeStatus;
+		using FCreateNodeConfigurationDetails = TFunction<TSharedRef<FMetaSoundNodeConfigurationDataDetails>(
+			TSharedPtr<IPropertyHandle> InStructProperty, TWeakObjectPtr<UMetasoundEditorGraphNode> InNode)>;
 
 		struct FGraphPinParams
 		{
@@ -89,16 +87,19 @@ namespace Metasound
 			UE_DEPRECATED(5.3, "IsMetaSoundAssetClass is deprecated, use IMetasoundUObjectRegistry::IsRegisteredClass")
 			virtual bool IsMetaSoundAssetClass(const FTopLevelAssetPath& InClassName) const = 0;
 
-			UE_DEPRECATED(5.5, "Use PrimeAssetRegistryAsync in MetaSoundEngineModule.")
-			virtual void PrimeAssetRegistryAsync() = 0;
+			UE_DEPRECATED(5.5, "Prime no longer supported (nor recommended as AssetTag updates now enable querying MetaSound assets for interface information without loading full asset.")
+			virtual void PrimeAssetRegistryAsync() { }
 
-			UE_DEPRECATED(5.5, "Use GetNodeClassRegistryPrimeStatus in MetaSoundEngineModule.")
-			virtual EAssetPrimeStatus GetAssetRegistryPrimeStatus() const = 0;
+			UE_DEPRECATED(5.5, "Prime no longer supported (nor recommended as AssetTag updates now enable querying MetaSound assets for interface information without loading full asset.")
+			virtual EAssetPrimeStatus GetAssetRegistryPrimeStatus() const;
 
-			UE_DEPRECATED(5.5, "Use the same function in MetaSoundEngineModule.")
-			virtual EAssetScanStatus GetAssetRegistryScanStatus() const = 0;
+			UE_DEPRECATED(5.5, "Use FMetaSoundAssetManager::IsInitialAssetScanComplete instead")
+			virtual EAssetScanStatus GetAssetRegistryScanStatus() const;
 
 			virtual TUniquePtr<FMetasoundDefaultLiteralCustomizationBase> CreateMemberDefaultLiteralCustomization(UClass& InClass, IDetailCategoryBuilder& DefaultCategoryBuilder) const = 0;
+
+			UE_EXPERIMENTAL(5.6, "Node configuration custom details customizations are experimental.")
+			virtual const FCreateNodeConfigurationDetails* FindCreateCustomNodeConfigurationDetailsCustomization(FName InNodeConfigurationStructType) const = 0;
 
 			virtual const TSubclassOf<UMetasoundEditorGraphMemberDefaultLiteral> FindDefaultLiteralClass(EMetasoundFrontendLiteralType InLiteralType) const = 0;
 
@@ -113,6 +114,16 @@ namespace Metasound
 				const FSlateBrush* InPinConnectedIcon = nullptr, const FSlateBrush* InPinDisconnectedIcon = nullptr) = 0;
 			
 			virtual void RegisterCustomPinType(FName InDataTypeName, const FGraphPinParams& Params) = 0;
+
+			/** Register a custom details customization for a specific substruct of FMetaSoundFrontendNodeConfiguration 
+				InNodeConfigurationStructType - struct type name - use MyStruct::StaticStruct()->GetFName()
+				InCreateDetailsFunc - function that creates the specific details customization */
+			UE_EXPERIMENTAL(5.6, "Node configuration custom details customizations are experimental.")
+			virtual void RegisterCustomNodeConfigurationDetailsCustomization(FName InNodeConfigurationStructType, FCreateNodeConfigurationDetails InCreateDetailsFunc) = 0;
+
+			// Unregister a custom details customization for a node configuration struct type, using the same struct type name as RegisterCustomNodeConfigurationDetailsCustomization
+			UE_EXPERIMENTAL(5.6, "Node configuration custom details customizations are experimental.")
+			virtual void UnregisterCustomNodeConfigurationDetailsCustomization(FName InNodeConfigurationStructType) = 0;
 
 			// For the given node class, register a delegate that can be used for creating in-graph node visualizations.
 			virtual void RegisterGraphNodeVisualization(FName InNodeClassName, FOnCreateGraphNodeVisualizationWidget OnCreateGraphNodeVisualizationWidget) = 0;

@@ -82,3 +82,9 @@ const FRHITextureDesc& FRHITextureReference::GetDesc() const
 	check(ReferencedTexture);
 	return ReferencedTexture->GetDesc();
 }
+
+void FRHITextureReference::SetTrackedAccessFromContext(FRHITrackedAccess InTrackedAccess)
+{
+	check(ReferencedTexture);
+	ReferencedTexture->SetTrackedAccessFromContext(InTrackedAccess);
+}

@@ -2,6 +2,7 @@
 
 #include "SAudioSpectrogram.h"
 
+#include "AudioColorMapper.h"
 #include "ConstantQ.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
@@ -23,7 +24,12 @@ void SAudioSpectrogram::Construct(const FArguments& InArgs)
 	FrequencyAxisPixelBucketMode = InArgs._FrequencyAxisPixelBucketMode;
 	Orientation = InArgs._Orientation;
 	bAllowContextMenu = InArgs._AllowContextMenu;
+	bFillBackground = InArgs._FillBackground;
 	OnContextMenuOpening = InArgs._OnContextMenuOpening;
+	OnFrequencyAxisPixelBucketModeMenuEntryClicked = InArgs._OnFrequencyAxisPixelBucketModeMenuEntryClicked;
+	OnFrequencyAxisScaleMenuEntryClicked = InArgs._OnFrequencyAxisScaleMenuEntryClicked;
+	OnColorMapMenuEntryClicked = InArgs._OnColorMapMenuEntryClicked;
+	OnOrientationMenuEntryClicked = InArgs._OnOrientationMenuEntryClicked;
 
 	SpectrogramViewport = MakeShareable(new FAudioSpectrogramViewport());
 }
@@ -157,7 +163,7 @@ int32 SAudioSpectrogram::OnPaint(const FPaintArgs& Args, const FGeometry& Allott
 	// Create spectrogram render params, setting viewport history size to exact pixel size:
 	const FAudioSpectrogramViewportRenderParams RenderParams
 	{
-		.NumRows = (bRotateViewport) ? RenderWidth : RenderHeight,
+		.NumRows = FMath::Max((bRotateViewport) ? RenderWidth : RenderHeight, 1),
 		.NumPixelsPerRow = FMath::Max((bRotateViewport) ? RenderHeight : RenderWidth, 2),
 		.ViewMinFrequency = ViewMinFrequency.Get(),
 		.ViewMaxFrequency = ViewMaxFrequency.Get(),
@@ -168,6 +174,15 @@ int32 SAudioSpectrogram::OnPaint(const FPaintArgs& Args, const FGeometry& Allott
 		.FrequencyAxisPixelBucketMode = FrequencyAxisPixelBucketMode.Get(),
 	};
 	SpectrogramViewport->SetRenderParams(RenderParams);
+
+	if (bFillBackground.Get())
+	{
+		// Fill allotted geometry with colormap minimum value:
+		const FSlateBrush BackgroundBrush;
+		const FLinearColor BoxColor = FAudioColorMapper(0.0f, 1.0f, RenderParams.ColorMap).GetColorFromValue(0.0f);
+		FSlateDrawElement::MakeBox(OutDrawElements, LayerId, AllottedGeometry.ToPaintGeometry(), &BackgroundBrush, ESlateDrawEffect::None, BoxColor);
+		LayerId++;
+	}
 
 	// Create the viewport using child geometry:
 	FSlateDrawElement::MakeViewport(OutDrawElements, LayerId, ChildGeometry.ToPaintGeometry(), SpectrogramViewport, ESlateDrawEffect::NoGamma);
@@ -182,7 +197,7 @@ TSharedRef<SWidget> SAudioSpectrogram::BuildDefaultContextMenu()
 
 	MenuBuilder.BeginSection(ContextMenuExtensionHook, LOCTEXT("DisplayOptions", "Display Options"));
 
-	if (!FrequencyAxisPixelBucketMode.IsBound())
+	if (OnFrequencyAxisPixelBucketModeMenuEntryClicked.IsBound() || !FrequencyAxisPixelBucketMode.IsBound())
 	{
 		MenuBuilder.AddSubMenu(
 			LOCTEXT("FrequencyAxisPixelBucketMode", "Pixel Plot Mode"),
@@ -190,7 +205,7 @@ TSharedRef<SWidget> SAudioSpectrogram::BuildDefaultContextMenu()
 			FNewMenuDelegate::CreateSP(this, &SAudioSpectrogram::BuildFrequencyAxisPixelBucketModeSubMenu));
 	}
 
-	if (!FrequencyAxisScale.IsBound())
+	if (OnFrequencyAxisScaleMenuEntryClicked.IsBound() || !FrequencyAxisScale.IsBound())
 	{
 		MenuBuilder.AddSubMenu(
 			LOCTEXT("FrequencyAxisScale", "Frequency Scale"),
@@ -198,7 +213,7 @@ TSharedRef<SWidget> SAudioSpectrogram::BuildDefaultContextMenu()
 			FNewMenuDelegate::CreateSP(this, &SAudioSpectrogram::BuildFrequencyAxisScaleSubMenu));
 	}
 
-	if (!ColorMap.IsBound())
+	if (OnColorMapMenuEntryClicked.IsBound() || !ColorMap.IsBound())
 	{
 		MenuBuilder.AddSubMenu(
 			LOCTEXT("ColorMap", "Color Map"),
@@ -206,7 +221,7 @@ TSharedRef<SWidget> SAudioSpectrogram::BuildDefaultContextMenu()
 			FNewMenuDelegate::CreateSP(this, &SAudioSpectrogram::BuildColorMapSubMenu));
 	}
 
-	if (!Orientation.IsBound())
+	if (OnOrientationMenuEntryClicked.IsBound() || !Orientation.IsBound())
 	{
 		MenuBuilder.AddSubMenu(
 			LOCTEXT("Orientation", "Orientation"),
@@ -236,7 +251,15 @@ void SAudioSpectrogram::BuildColorMapSubMenu(FMenuBuilder& SubMenu)
 #endif
 			FSlateIcon(),
 			FUIAction(
-				FExecuteAction::CreateSP(this, &SAudioSpectrogram::SetColorMap, EnumValue),
+				FExecuteAction::CreateSPLambda(this, [this, EnumValue]()
+					{
+						if (!ColorMap.IsBound())
+						{
+							ColorMap = EnumValue;
+						}
+
+						OnColorMapMenuEntryClicked.ExecuteIfBound(EnumValue);
+					}),
 				FCanExecuteAction(),
 				FIsActionChecked::CreateSPLambda(this, [this, EnumValue]() { return (ColorMap.Get() == EnumValue); })
 			),
@@ -262,7 +285,15 @@ void SAudioSpectrogram::BuildFrequencyAxisScaleSubMenu(FMenuBuilder& SubMenu)
 #endif
 			FSlateIcon(),
 			FUIAction(
-				FExecuteAction::CreateSP(this, &SAudioSpectrogram::SetFrequencyAxisScale, EnumValue),
+				FExecuteAction::CreateSPLambda(this, [this, EnumValue]()
+					{
+						if (!FrequencyAxisScale.IsBound())
+						{
+							FrequencyAxisScale = EnumValue;
+						}
+
+						OnFrequencyAxisScaleMenuEntryClicked.ExecuteIfBound(EnumValue);
+					}),
 				FCanExecuteAction(),
 				FIsActionChecked::CreateSPLambda(this, [this, EnumValue]() { return (FrequencyAxisScale.Get() == EnumValue); })
 			),
@@ -288,7 +319,15 @@ void SAudioSpectrogram::BuildFrequencyAxisPixelBucketModeSubMenu(FMenuBuilder& S
 #endif
 			FSlateIcon(),
 			FUIAction(
-				FExecuteAction::CreateSP(this, &SAudioSpectrogram::SetFrequencyAxisPixelBucketMode, EnumValue),
+				FExecuteAction::CreateSPLambda(this, [this, EnumValue]()
+					{
+						if (!FrequencyAxisPixelBucketMode.IsBound())
+						{
+							FrequencyAxisPixelBucketMode = EnumValue;
+						}
+
+						OnFrequencyAxisPixelBucketModeMenuEntryClicked.ExecuteIfBound(EnumValue);
+					}),
 				FCanExecuteAction(),
 				FIsActionChecked::CreateSPLambda(this, [this, EnumValue]() { return (FrequencyAxisPixelBucketMode.Get() == EnumValue); })
 			),
@@ -314,7 +353,15 @@ void SAudioSpectrogram::BuildOrientationSubMenu(FMenuBuilder& SubMenu)
 #endif
 			FSlateIcon(),
 			FUIAction(
-				FExecuteAction::CreateSP(this, &SAudioSpectrogram::SetOrientation, EnumValue),
+				FExecuteAction::CreateSPLambda(this, [this, EnumValue]()
+					{
+						if (!Orientation.IsBound())
+						{
+							Orientation = EnumValue;
+						}
+
+						OnOrientationMenuEntryClicked.ExecuteIfBound(EnumValue);
+					}),
 				FCanExecuteAction(),
 				FIsActionChecked::CreateSPLambda(this, [this, EnumValue]() { return (Orientation.Get() == EnumValue); })
 			),

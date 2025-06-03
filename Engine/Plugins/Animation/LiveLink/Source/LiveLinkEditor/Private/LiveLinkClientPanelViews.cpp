@@ -7,6 +7,7 @@
 #include "Framework/Commands/UICommandList.h"
 #include "IDetailsView.h"
 #include "ILiveLinkClient.h"
+#include "ILiveLinkModule.h"
 #include "Internationalization/Text.h"
 #include "LiveLinkClient.h"
 #include "LiveLinkClientCommands.h"
@@ -17,6 +18,8 @@
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "SLiveLinkDataView.h"
+#include "Styling/SlateStyle.h"
+#include "Styling/SlateStyleRegistry.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
@@ -100,6 +103,10 @@ FText FLiveLinkSourceUIEntry::GetDisplayName() const
 {
 	return GetSourceType();
 }
+FText FLiveLinkSourceUIEntry::GetToolTip() const
+{
+	return Client->GetSourceToolTip(EntryGuid);
+}
 
 FLiveLinkSubjectUIEntry::FLiveLinkSubjectUIEntry(const FLiveLinkSubjectKey& InSubjectKey, FLiveLinkClient* InClient, bool bInIsSource)
 	: SubjectKey(InSubjectKey)
@@ -171,7 +178,7 @@ FText FLiveLinkSubjectUIEntry::GetItemText() const
 
 TSubclassOf<ULiveLinkRole> FLiveLinkSubjectUIEntry::GetItemRole() const
 {
-	return IsSubject() ? Client->GetSubjectRole(SubjectKey) : TSubclassOf<ULiveLinkRole>();
+	return IsSubject() ? Client->GetSubjectRole_AnyThread(SubjectKey) : TSubclassOf<ULiveLinkRole>();
 }
 
 void FLiveLinkSubjectUIEntry::RemoveFromClient() const
@@ -179,6 +186,22 @@ void FLiveLinkSubjectUIEntry::RemoveFromClient() const
 	Client->RemoveSubject_AnyThread(SubjectKey);
 }
 
+void FLiveLinkSubjectUIEntry::PauseSubject()
+{
+	if (IsPaused())
+	{
+		Client->UnpauseSubject_AnyThread(SubjectKey.SubjectName);
+	}
+	else
+	{
+		Client->PauseSubject_AnyThread(SubjectKey.SubjectName);
+	}
+}
+
+bool FLiveLinkSubjectUIEntry::IsPaused() const
+{
+	return Client->GetSubjectState(SubjectKey.SubjectName) == ELiveLinkSubjectState::Paused;
+}
 
 class SLiveLinkClientPanelSubjectRow : public SMultiColumnTableRow<FLiveLinkSubjectUIEntryPtr>
 {
@@ -195,8 +218,15 @@ public:
 		EntryPtr = Args._Entry;
 		bReadOnly = Args._ReadOnly;
 
+		TSharedPtr<FSlateStyleSet> StyleSet = ILiveLinkModule::Get().GetStyle();
+
+		OkayIcon = StyleSet->GetBrush("LiveLink.Subject.Okay");
+		WarningIcon = StyleSet->GetBrush("LiveLink.Subject.Warning");
+		PauseIcon = StyleSet->GetBrush("LiveLink.Subject.Pause");
+
 		SMultiColumnTableRow<FLiveLinkSubjectUIEntryPtr>::Construct(
 			FSuperRowType::FArguments()
+			.Style(&FAppStyle().GetWidgetStyle<FTableRowStyle>("TableView.AlternatingRow"))
 			.Padding(1.0f),
 			OwnerTableView
 		);
@@ -228,6 +258,7 @@ public:
 				.FillWidth(1.0f)
 				[
 					SNew(STextBlock)
+					.ColorAndOpacity(this, &SLiveLinkClientPanelSubjectRow::GetSubjectTextColor)
 					.Text(MakeAttributeSP(this, &SLiveLinkClientPanelSubjectRow::GetItemText))
 				];
 		}
@@ -235,40 +266,19 @@ public:
 		{
 			auto RoleAttribute = MakeAttributeSP(this, &SLiveLinkClientPanelSubjectRow::GetItemRole);
 			return SNew(STextBlock)
+				.ColorAndOpacity(this, &SLiveLinkClientPanelSubjectRow::GetSubjectTextColor)
 				.Text(EntryPtr->IsSubject() ? RoleAttribute : FText::GetEmpty());
 		}
 		else if (ColumnName == SubjectTreeUI::ActionsColumnName)
 		{
-			if (EntryPtr->IsVirtualSubject())
-			{
-				return SNew(SButton)
-					.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
-					.HAlign(HAlign_Center)
-					.VAlign(VAlign_Center)
-					.OnClicked(this, &SLiveLinkClientPanelSubjectRow::OnRemoveClicked)
-					.ToolTipText(LOCTEXT("RemoveVirtualSubject", "Remove selected live link virtual subject"))
-					.ContentPadding(0.f)
-					.ForegroundColor(FSlateColor::UseForeground())
-					.IsFocusable(false)
-					.Visibility(this, &SLiveLinkClientPanelSubjectRow::GetVisibilityFromReadOnly)
-					[
-						SNew(SImage)
-						.Image(FAppStyle::GetBrush("Icons.Delete"))
-						.ColorAndOpacity(FSlateColor::UseForeground())
-					];
-			}
-			else
-			{
-				return SNew(SBox)
-					.HAlign(HAlign_Center)
-					.VAlign(VAlign_Center)
-					[
-						SNew(STextBlock)
-						.Font(FAppStyle::Get().GetFontStyle("FontAwesome.8"))
-						.ColorAndOpacity(this, &SLiveLinkClientPanelSubjectRow::OnGetActivityColor)
-						.Text(FEditorFontGlyphs::Circle)
-					];
-			}
+			return SNew(SBox)
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SImage)
+					.Image(this, &SLiveLinkClientPanelSubjectRow::GetSubjectIcon)
+					.ToolTipText(this, &SLiveLinkClientPanelSubjectRow::GetSubjectIconToolTip)
+				];
 		}
 
 		return SNullWidget::NullWidget;
@@ -288,32 +298,75 @@ private:
 		return FText::GetEmpty();
 	}
 
-	FReply OnRemoveClicked()
-	{
-		EntryPtr->RemoveFromClient();
-		return FReply::Handled();
-	}
-
-	FSlateColor OnGetActivityColor() const
-	{
-		if (EntryPtr->IsSubjectEnabled())
-		{
-			return EntryPtr->IsSubjectValid() ? GetDefault<ULiveLinkSettings>()->GetValidColor() : GetDefault<ULiveLinkSettings>()->GetInvalidColor();
-		}
-
-		return FLinearColor(0.f, 0.f, 0.f, 0.f);
-	}
-
 	/** Get widget visibility according to whether or not the panel is in read-only mode. */
 	EVisibility GetVisibilityFromReadOnly() const
 	{
 		return bReadOnly.Get() ? EVisibility::Collapsed : EVisibility::Visible;
 	}
 
+	/** Get the icon for a subject's status. */
+	const FSlateBrush* GetSubjectIcon() const
+	{
+		const FSlateBrush* IconBrush = nullptr;
+
+		if (EntryPtr->IsSubjectEnabled())
+		{
+			if (!EntryPtr->IsPaused())
+			{
+				IconBrush = EntryPtr->IsSubjectValid() ? OkayIcon : WarningIcon;
+			}
+			else
+			{
+				IconBrush = PauseIcon;
+			}
+		}
+		else
+		{
+			// No icon for disabled subjects, we rely on setting the text color to subdued foreground.
+		}
+
+		return IconBrush;
+	}
+
+	/** Get the tooltip for a subject's status icon. */
+	FText GetSubjectIconToolTip() const
+	{
+		FText IconToolTip;
+
+		if (EntryPtr->IsSubjectEnabled())
+		{
+			IconToolTip = EntryPtr->IsSubjectValid() ? LOCTEXT("ValidSubjectToolTip", "Subject is operating normally.") : LOCTEXT("InvalidSubjectToolTip", "Subject is invalid.");
+		}
+		else
+		{
+			IconToolTip = LOCTEXT("SubjectDisabledToolTip", "Subject is disabled.");
+		}
+
+		return IconToolTip;
+	}
+
+	/** Get the text color for a subject. */
+	FSlateColor GetSubjectTextColor() const
+	{
+		FSlateColor TextColor = FSlateColor::UseForeground();
+
+		if (EntryPtr->IsSubject() && !EntryPtr->IsSubjectEnabled())
+		{
+			TextColor = FSlateColor::UseSubduedForeground();
+		}
+
+		return TextColor;
+	}
+
 	FLiveLinkSubjectUIEntryPtr EntryPtr;
 
 	/** Returns whether the panel is in read-only mode. */
 	TAttribute<bool> bReadOnly;
+
+	//~ Status icons
+	const FSlateBrush* OkayIcon = nullptr;
+	const FSlateBrush* WarningIcon = nullptr;
+	const FSlateBrush* PauseIcon = nullptr;
 };
 
 class SLiveLinkClientPanelSourcesRow : public SMultiColumnTableRow<FLiveLinkSourceUIEntryPtr>
@@ -332,6 +385,7 @@ public:
 
 		SMultiColumnTableRow<FLiveLinkSourceUIEntryPtr>::Construct(
 			FSuperRowType::FArguments()
+			.Style(&FAppStyle().GetWidgetStyle<FTableRowStyle>("TableView.AlternatingRow"))
 			.Padding(1.0f),
 			OwnerTableView
 		);
@@ -377,6 +431,11 @@ public:
 		return SNullWidget::NullWidget;
 	}
 
+	FText GetToolTipText() const
+	{
+		return EntryPtr->GetToolTip();
+	}
+
 private:
 	FText GetMachineName() const
 	{
@@ -419,7 +478,8 @@ TSharedRef<ITableRow> FLiveLinkSourcesView::MakeSourceListViewWidget(FLiveLinkSo
 {
 	return SNew(SLiveLinkClientPanelSourcesRow, OwnerTable)
 		.Entry(Entry)
-		.ReadOnly(bReadOnly);
+		.ReadOnly(bReadOnly)
+		.ToolTipText_Lambda([Entry]() { return Entry->GetToolTip(); });
 }
 
 void FLiveLinkSourcesView::OnSourceListSelectionChanged(FLiveLinkSourceUIEntryPtr Entry, ESelectInfo::Type SelectionType) const
@@ -560,6 +620,8 @@ TSharedPtr<SWidget> FLiveLinkSubjectsView::OnOpenVirtualSubjectContextMenu(TShar
 	}
 	MenuBuilder.EndSection();
 
+	MenuBuilder.AddMenuEntry(FLiveLinkClientCommands::Get().PauseSubject, NAME_None, TAttribute<FText>::CreateSP(this, &FLiveLinkSubjectsView::GetPauseSubjectLabel), TAttribute<FText>::CreateSP(this, &FLiveLinkSubjectsView::GetPauseSubjectToolTip));
+
 	return MenuBuilder.MakeWidget();
 }
 
@@ -643,6 +705,24 @@ void FLiveLinkSubjectsView::RefreshSubjects()
 	}
 }
 
+bool FLiveLinkSubjectsView::CanPauseSubject() const
+{
+	TArray<FLiveLinkSubjectUIEntryPtr> Selected;
+	SubjectsTreeView->GetSelectedItems(Selected);
+
+	return Selected.Num() > 0 && Selected[0] && Selected[0]->IsSubjectValid();
+}
+
+void FLiveLinkSubjectsView::HandlePauseSubject()
+{
+	TArray<FLiveLinkSubjectUIEntryPtr> Selected;
+	SubjectsTreeView->GetSelectedItems(Selected);
+	if (Selected.Num())
+	{
+		Selected[0]->PauseSubject();
+	}
+}
+
 void FLiveLinkSubjectsView::CreateSubjectsTreeView(const TSharedPtr<FUICommandList>& InCommandList)
 {
 	SAssignNew(SubjectsTreeView, SLiveLinkSubjectsTreeView, bReadOnly)
@@ -670,5 +750,39 @@ void FLiveLinkSubjectsView::CreateSubjectsTreeView(const TSharedPtr<FUICommandLi
 		);
 }
 
+FText FLiveLinkSubjectsView::GetPauseSubjectLabel() const
+{
+	FText Label = LOCTEXT("PauseSubjectLabel", "Pause Subject");
+
+	if (IsSelectedSubjectPaused())
+	{
+		Label = LOCTEXT("UnpauseSubjectLabel", "Unpause Subject");
+	}
+
+	return Label;
+}
+
+FText FLiveLinkSubjectsView::GetPauseSubjectToolTip() const
+{
+	FText ToolTip = LOCTEXT("PauseSubjectToolTip", "Pause a subject, the last received data will be used for evaluation.");
+
+	if (IsSelectedSubjectPaused())
+	{
+		ToolTip = LOCTEXT("UnpauseSubjectToolTip", "Unpause Subject and resume operating on live data.");
+	}
+
+	return ToolTip;
+}
+
+bool FLiveLinkSubjectsView::IsSelectedSubjectPaused() const
+{
+	TArray<FLiveLinkSubjectUIEntryPtr> Selected;
+	SubjectsTreeView->GetSelectedItems(Selected);
+	if (Selected.Num())
+	{
+		return Selected[0]->IsPaused();
+	}
+	return false;
+}
 
 #undef LOCTEXT_NAMESPACE /**LiveLinkClientPanel*/

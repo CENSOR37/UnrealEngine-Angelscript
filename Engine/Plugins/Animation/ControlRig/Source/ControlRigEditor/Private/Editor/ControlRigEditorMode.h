@@ -6,14 +6,20 @@
 #include "WorkflowOrientedApp/WorkflowTabManager.h"
 #include "Editor/ControlRigEditor.h"
 #include "ControlRigBlueprint.h"
+#if WITH_RIGVMLEGACYEDITOR
 #include "BlueprintEditorModes.h"
+#include "Editor/ControlRigLegacyEditor.h"
+#endif
+#include "Editor/RigVMNewEditorMode.h" 
+#include "Editor/ControlRigNewEditor.h"
 
 class UControlRigBlueprint;
 
-class FControlRigEditorMode : public FBlueprintEditorApplicationMode
+#if WITH_RIGVMLEGACYEDITOR
+class FControlRigLegacyEditorMode : public FBlueprintEditorApplicationMode
 {
 public:
-	FControlRigEditorMode(const TSharedRef<FControlRigEditor>& InControlRigEditor, bool bCreateDefaultLayout = true);
+	FControlRigLegacyEditorMode(const TSharedRef<FControlRigLegacyEditor>& InControlRigEditor, bool bCreateDefaultLayout = true);
 
 	// FApplicationMode interface
 	virtual void RegisterTabFactories(TSharedPtr<FTabManager> InTabManager) override;
@@ -21,6 +27,31 @@ public:
 protected:
 	// Set of spawnable tabs
 	FWorkflowAllowedTabSet TabFactories;
+
+private:
+	TWeakObjectPtr<UControlRigBlueprint> ControlRigBlueprintPtr;
+};
+
+class FModularRigLegacyEditorMode : public FControlRigLegacyEditorMode
+{
+public:
+	FModularRigLegacyEditorMode(const TSharedRef<FControlRigLegacyEditor>& InControlRigEditor);
+
+	// FApplicationMode interface
+	virtual void RegisterTabFactories(TSharedPtr<FTabManager> InTabManager) override;
+
+	// for now just don't open up the previous edited documents
+	virtual void PostActivateMode() override {}
+};
+#endif
+
+class FControlRigEditorMode : public FRigVMNewEditorMode
+{
+public:
+	FControlRigEditorMode(const TSharedRef<FControlRigEditor>& InControlRigEditor, bool bCreateDefaultLayout = true);
+
+	// FApplicationMode interface
+	virtual void RegisterTabFactories(TSharedPtr<FTabManager> InTabManager) override;
 
 private:
 	TWeakObjectPtr<UControlRigBlueprint> ControlRigBlueprintPtr;

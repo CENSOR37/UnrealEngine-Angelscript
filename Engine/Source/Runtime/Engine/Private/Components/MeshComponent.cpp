@@ -3,6 +3,7 @@
 #include "Components/MeshComponent.h"
 #include "Materials/Material.h"
 #include "MaterialDomain.h"
+#include "Engine/MaterialOverlayHelper.h"
 #include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ContentStreaming.h"
@@ -12,6 +13,7 @@
 #include "PSOPrecache.h"
 #include "UObject/UnrealType.h"
 #include "StaticMeshSceneProxyDesc.h"
+#include "MeshComponentHelper.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MeshComponent)
 
@@ -142,43 +144,9 @@ void UMeshComponent::SetMaterialByName(FName MaterialSlotName, UMaterialInterfac
 	SetMaterial(MaterialIndex, Material);
 }
 
-template<class T> 
-FMaterialRelevance GetMaterialRelevanceImp(const T& Component, ERHIFeatureLevel::Type InFeatureLevel)
-{
-	// Combine the material relevance for all materials.
-	FMaterialRelevance Result;
-	for(int32 ElementIndex = 0;ElementIndex < Component.GetNumMaterials();ElementIndex++)
-	{
-		UMaterialInterface const* MaterialInterface = Component.GetMaterial(ElementIndex);
-		if(!MaterialInterface)
-		{
-			MaterialInterface = UMaterial::GetDefaultMaterial(MD_Surface);
-		}
-		Result |= MaterialInterface->GetRelevance_Concurrent(InFeatureLevel);
-	}
-
-	UMaterialInterface const* OverlayMaterialInterface = Component.GetOverlayMaterial();
-	if (OverlayMaterialInterface != nullptr)
-	{
-		Result |= OverlayMaterialInterface->GetRelevance_Concurrent(InFeatureLevel);
-	}
-
-	return Result;
-}
-
 FMaterialRelevance UMeshComponent::GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const
 {
-	return GetMaterialRelevanceImp(*this, InFeatureLevel);	
-}
-
-FMaterialRelevance FStaticMeshSceneProxyDesc::GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const
-{
-	if (bUseProvidedMaterialRelevance)
-	{
-		return MaterialRelevance; 
-	}
-
-	return GetMaterialRelevanceImp(*this, InFeatureLevel);	
+	return FMeshComponentHelper::GetMaterialRelevance(*this, InFeatureLevel);
 }
 
 int32 UMeshComponent::GetNumOverrideMaterials() const
@@ -196,6 +164,10 @@ void UMeshComponent::PostEditChangeChainProperty(FPropertyChangedChainEvent& Pro
 		if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_STRING_CHECKED(UMeshComponent, OverrideMaterials))
 		{
 			CleanUpOverrideMaterials();
+		}
+		else if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_STRING_CHECKED(UMeshComponent, MaterialSlotsOverlayMaterial))
+		{
+			CleanUpMaterialSlotsOverlayMaterial();
 		}
 	}
 }
@@ -229,10 +201,36 @@ void UMeshComponent::CleanUpOverrideMaterials()
 		MarkRenderStateDirty();
 	}
 }
+
+void UMeshComponent::CleanUpMaterialSlotsOverlayMaterial()
+{
+	//Calling the default will fill all the material slot until we have 
+	const int32 AssetMaterialSlotsOverlayMaterialCount = GetNumMaterials();
+	const int32 ComponentMaterialSlotsOverlayMaterialCount = MaterialSlotsOverlayMaterial.Num();
+	if (ComponentMaterialSlotsOverlayMaterialCount == 0)
+	{
+		return;
+	}
+
+	bool bUpdated = false;
+	if (ComponentMaterialSlotsOverlayMaterialCount > AssetMaterialSlotsOverlayMaterialCount)
+	{
+		int32 RemoveCount = ComponentMaterialSlotsOverlayMaterialCount - AssetMaterialSlotsOverlayMaterialCount;
+		MaterialSlotsOverlayMaterial.RemoveAt(AssetMaterialSlotsOverlayMaterialCount, RemoveCount);
+		bUpdated = true;
+	}
+
+	if (bUpdated)
+	{
+		MarkRenderStateDirty();
+	}
+}
+
 #endif
 
 void UMeshComponent::EmptyOverrideMaterials()
 {
+	bool bRefresh = false;
 	if (OverrideMaterials.Num())
 	{
 		for (int32 MatIndex = 0; MatIndex < OverrideMaterials.Num(); MatIndex++)
@@ -244,6 +242,19 @@ void UMeshComponent::EmptyOverrideMaterials()
 		}
 
 		OverrideMaterials.Reset();
+		bRefresh = true;
+	}
+
+	//Empty the material slot overlay material array
+	//Those are hook to the material list like the override materials
+	if (MaterialSlotsOverlayMaterial.Num())
+	{
+		MaterialSlotsOverlayMaterial.Reset();
+		bRefresh = true;
+	}
+
+	if(bRefresh)
+	{
 		MarkRenderStateDirty();
 
 		// Precache PSOs again
@@ -271,6 +282,12 @@ void UMeshComponent::GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials,
 		}
 	}
 
+	//Add material slot overlay materials
+	TArray<TObjectPtr<UMaterialInterface>> AssetAndComponentMaterialSlotOverlayMaterials;
+	GetMaterialSlotsOverlayMaterial(AssetAndComponentMaterialSlotOverlayMaterials);
+	FMaterialOverlayHelper::AppendAllOverlayMaterial(AssetAndComponentMaterialSlotOverlayMaterials, OutMaterials);
+
+	//Add global mesh overlay
 	UMaterialInterface* OverlayMaterialInterface = GetOverlayMaterial();
 	if (OverlayMaterialInterface != nullptr)
 	{
@@ -320,6 +337,16 @@ void UMeshComponent::SetOverlayMaterialMaxDrawDistance(float InMaxDrawDistance)
 		OverlayMaterialMaxDrawDistance = InMaxDrawDistance;
 		MarkRenderStateDirty();
 	}
+}
+
+const TArray<TObjectPtr<UMaterialInterface>>& UMeshComponent::GetComponentMaterialSlotsOverlayMaterial() const
+{
+	return MaterialSlotsOverlayMaterial;
+}
+
+void UMeshComponent::GetMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotOverlayMaterials) const
+{
+	FMeshComponentHelper::GetMaterialSlotsOverlayMaterial(*this, OutMaterialSlotOverlayMaterials);
 }
 
 void UMeshComponent::PrestreamTextures( float Seconds, bool bPrioritizeCharacterTextures, int32 CinematicTextureGroups )
@@ -379,6 +406,20 @@ void UMeshComponent::SetTextureForceResidentFlag( bool bForceMiplevelsToBeReside
 		}
 	}
 }
+
+#if WITH_EDITOR
+void UMeshComponent::SetMarkTextureAsEditorStreamingPool(bool bInMarkAsEditorStreamingPool)
+{
+	TArray<UTexture*> Textures;
+	GetUsedTextures(/*out*/ Textures, EMaterialQualityLevel::Num);
+	FTextureCompilingManager::Get().FinishCompilation(Textures);
+
+	for (UTexture* Texture : Textures)
+	{
+		Texture->bMarkAsEditorStreamingPool = bInMarkAsEditorStreamingPool;
+	}
+}
+#endif
 
 TArray<class UMaterialInterface*> UMeshComponent::GetMaterials() const
 {

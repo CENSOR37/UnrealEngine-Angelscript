@@ -30,38 +30,38 @@ enum class ERCPanelMode : uint8
 };
 
 class AActor;
-struct EVisibility;
-struct FAssetData;
 class FExposedEntityDragDrop;
-struct FListEntry;
-struct FRCPanelDrawerArgs;
+class FRCBehaviourModel;
+class FRCControllerModel;
 class FRCPanelWidgetRegistry;
-struct FRCPanelStyle;
-struct FRemoteControlEntity;
 class FReply;
-class IToolkitHost;
-class IPropertyRowGenerator;
+class FUICommandList;
 class IPropertyHandle;
+class IPropertyRowGenerator;
+class IToolkitHost;
 class SBox;
 class SClassViewer;
 class SComboButton;
-struct SRCPanelTreeNode;
-class SRCPanelFunctionPicker;
 class SRCActionPanel;
 class SRCLogicPanelBase;
 class SRCPanelDrawer;
 class SRCPanelExposedEntitiesList;
 class SRCPanelFilter;
+class SRCPanelFunctionPicker;
 class SRemoteControlPanel;
 class SSearchBox;
 class STextBlock;
-class URemoteControlPreset;
-
-class URCController;
-class URCBehaviour;
 class URCAction;
-class FRCControllerModel;
-class FRCBehaviourModel;
+class URCBehaviour;
+class URCController;
+class URemoteControlPreset;
+struct EVisibility;
+struct FAssetData;
+struct FListEntry;
+struct FRCPanelDrawerArgs;
+struct FRCPanelStyle;
+struct FRemoteControlEntity;
+struct SRCPanelTreeNode;
 
 DECLARE_DELEGATE_TwoParams(FOnLiveModeChange, TSharedPtr<SRemoteControlPanel> /* Panel */, bool /* bEditModeChange */);
 
@@ -94,6 +94,7 @@ public:
 
 	//~ Begin SWidget interface
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime);
+	virtual FReply OnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
 	//~ End SWidget interface
 
 	/**
@@ -158,6 +159,11 @@ public:
 		return ActionPanel;
 	}
 
+	TSharedPtr<FUICommandList> GetCommandList() const
+	{
+		return CommandList;
+	}
+
 	/** Retrieves the number of controllers. */
 	int32 NumControllerItems() const;
 
@@ -174,6 +180,12 @@ public:
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 
 private:
+	/** Applies all the protocol bindings within this widget's owning preset to their respective protocols */
+	void ApplyProtocolBindings();
+
+	/** Unapplies all the protocol bindings within this widget's owning preset to their respective protocols */
+	void UnapplyProtocolBindings();
+
 	/** Returns a Helper widget for entity details view and protocol details view. */
 	static TSharedRef<SBox> CreateNoneSelectedWidget();
 
@@ -390,6 +402,8 @@ private:
 	static const FName TargetWorldRemoteControlPanelMenuName;
 	/** Holds the preset asset. */
 	TStrongObjectPtr<URemoteControlPreset> Preset;
+	/** Command list of this panel */
+	TSharedPtr<FUICommandList> CommandList;
 	/** Delegate called when the live mode changes. */
 	FOnLiveModeChange OnLiveModeChange;
 	/** Holds the blueprint library picker */
@@ -444,8 +458,6 @@ private:
 	const FRCPanelStyle* RCPanelStyle;
 	/** Stores the active panel that is drawn. */
 	ERCPanelMode ActiveMode = ERCPanelMode::Controller;
-	/** Input Preprocessor which catches the Delete Key when Docked. */
-	TSharedPtr<IInputProcessor> InputProcessor;
 	/** Currently selected world name */
 	FString SelectedWorldName;
 	// ~ Remote Control Logic Panels ~

@@ -5,6 +5,9 @@
 ==============================================================================================*/
 
 #pragma once
+
+#ifdef __clang__
+
 #include "GenericPlatform/GenericPlatformMath.h"
 
 // HEADER_UNIT_UNSUPPORTED - Clang not supporting header units
@@ -21,7 +24,7 @@ struct FClangPlatformMath : public FGenericPlatformMath
 	 *
 	 * @return the number of zeros before the first "on" bit
 	 */
-	static FORCEINLINE uint8 CountLeadingZeros8(uint8 Value)
+	static FORCEINLINE constexpr uint8 CountLeadingZeros8(uint8 Value)
 	{
 		return uint8(__builtin_clz((uint32(Value) << 1) | 1) - 23);
 	}
@@ -33,7 +36,7 @@ struct FClangPlatformMath : public FGenericPlatformMath
 	 *
 	 * @return the number of zeros before the first "on" bit
 	 */
-	static FORCEINLINE uint32 CountLeadingZeros(uint32 Value)
+	static FORCEINLINE constexpr uint32 CountLeadingZeros(uint32 Value)
 	{
 		return __builtin_clzll((uint64(Value) << 1) | 1) - 31;
 	}
@@ -45,7 +48,7 @@ struct FClangPlatformMath : public FGenericPlatformMath
 	 *
 	 * @return the number of zeros before the first "on" bit
 	 */
-	static FORCEINLINE uint64 CountLeadingZeros64(uint64 Value)
+	static FORCEINLINE constexpr uint64 CountLeadingZeros64(uint64 Value)
 	{
 		if (Value == 0)
 		{
@@ -62,7 +65,7 @@ struct FClangPlatformMath : public FGenericPlatformMath
 	 *
 	 * @return the number of zeros after the last "on" bit
 	 */
-	static FORCEINLINE uint32 CountTrailingZeros(uint32 Value)
+	static FORCEINLINE constexpr uint32 CountTrailingZeros(uint32 Value)
 	{
 		if (Value == 0)
 		{
@@ -70,6 +73,11 @@ struct FClangPlatformMath : public FGenericPlatformMath
 		}
 	
 		return (uint32)__builtin_ctz(Value);
+	}
+
+	static FORCEINLINE constexpr uint32 CountTrailingZerosConstExpr(uint32 Value)
+	{
+		return CountTrailingZeros(Value);
 	}
 	
 	/**
@@ -79,7 +87,7 @@ struct FClangPlatformMath : public FGenericPlatformMath
 	 *
 	 * @return the number of zeros after the last "on" bit
 	 */
-	static FORCEINLINE uint64 CountTrailingZeros64(uint64 Value)
+	static FORCEINLINE constexpr uint64 CountTrailingZeros64(uint64 Value)
 	{
 		if (Value == 0)
 		{
@@ -89,22 +97,28 @@ struct FClangPlatformMath : public FGenericPlatformMath
 		return (uint64)__builtin_ctzll(Value);
 	}
 
-	static FORCEINLINE uint32 FloorLog2(uint32 Value)
+	static FORCEINLINE constexpr uint64 CountTrailingZeros64ConstExpr(uint64 Value)
+	{
+		return CountTrailingZeros64(Value);
+	}
+	
+
+	static FORCEINLINE constexpr uint32 FloorLog2(uint32 Value)
 	{
 		return 31 - __builtin_clz(Value | 1);
 	}
 
-	static FORCEINLINE uint32 FloorLog2NonZero(uint32 Value)
+	static FORCEINLINE constexpr uint32 FloorLog2NonZero(uint32 Value)
 	{
 		return 31 - __builtin_clz(Value);
 	}
 
-	static FORCEINLINE uint64 FloorLog2_64(uint64 Value)
+	static FORCEINLINE constexpr uint64 FloorLog2_64(uint64 Value)
 	{
 		return 63 - __builtin_clzll(Value | 1);
 	}
 
-	static FORCEINLINE uint64 FloorLog2NonZero_64(uint64 Value)
+	static FORCEINLINE constexpr uint64 FloorLog2NonZero_64(uint64 Value)
 	{
 		return 63 - __builtin_clzll(Value);
 	}
@@ -151,3 +165,5 @@ struct FClangPlatformMath : public FGenericPlatformMath
 		return !__builtin_mul_overflow(A, B, &OutResult);
 	}
 };
+
+#endif //~__clang__

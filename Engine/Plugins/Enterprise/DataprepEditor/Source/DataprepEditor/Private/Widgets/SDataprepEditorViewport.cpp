@@ -30,6 +30,7 @@
 #include "SEditorViewportToolBarMenu.h"
 #include "Slate/SceneViewport.h"
 #include "Viewports.h"
+#include "SceneInterface.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "DataprepEditorViewport"
@@ -232,7 +233,7 @@ void SDataprepEditorViewport::Construct(const FArguments& InArgs, TSharedPtr<FDa
 
 	// restore last used feature level
 	UWorld* PreviewSceneWorld = PreviewScene->GetWorld();
-	if (PreviewSceneWorld != nullptr)
+	if (ensure(PreviewSceneWorld))
 	{
 		PreviewSceneWorld->ChangeFeatureLevel(GWorld->GetFeatureLevel());
 	}
@@ -244,77 +245,45 @@ void SDataprepEditorViewport::Construct(const FArguments& InArgs, TSharedPtr<FDa
 		PreviewSceneWorld->ChangeFeatureLevel(NewFeatureLevel);
 	});
 
-	TFunction<AActor* (USceneComponent*, const TCHAR*)> CreateActor;
-	CreateActor = [&PreviewSceneWorld](USceneComponent* ParentComponent, const TCHAR* ActorName)-> AActor*
-		{
-			AActor* Actor = PreviewSceneWorld->SpawnActor<AActor>( AActor::StaticClass(), FTransform::Identity );
-
-			if ( Actor->GetRootComponent() == nullptr )
-			{
-				USceneComponent* RootComponent = NewObject< USceneComponent >( Actor, USceneComponent::StaticClass(), ActorName, RF_NoFlags );
-				Actor->SetRootComponent( RootComponent );
-			}
-
-			if(ParentComponent)
-			{
-				Actor->GetRootComponent()->AttachToComponent( ParentComponent, FAttachmentTransformRules::KeepRelativeTransform );
-			}
-
-			Actor->RegisterAllComponents();
-
-			return Actor;
-		};
-
 	// Create root actor of 3D viewport's world
 	AActor* RootActor = CreateActor(nullptr, TEXT("RootPreviewActor"));
 	RootActorComponent = RootActor->GetRootComponent();
 
-
-	// Create actor to hold all 'Static' preview mesh components
-	StaticActor = CreateActor(RootActorComponent.Get(), TEXT("StaticPreviewActor"));
-	StaticActor->GetRootComponent()->SetMobility(EComponentMobility::Static);
-
-	// If HW supports it, create actor to hold all 'Movable' preview mesh components
-	if(GEditor->PreviewPlatform.GetEffectivePreviewFeatureLevel() > ERHIFeatureLevel::ES3_1)
-	{
-		MovableActor = CreateActor(RootActorComponent.Get(), TEXT("MovablePreviewActor"));
-		MovableActor->GetRootComponent()->SetMobility(EComponentMobility::Movable);
-	}
-
 	WorldToPreview = InArgs._WorldToPreview;
-	check(WorldToPreview);
+	ensure(WorldToPreview);
 
 	SEditorViewport::Construct( SEditorViewport::FArguments() );
 }
 
 void SDataprepEditorViewport::ClearScene()
 {
-	const int32 PreviousCount = PreviewMeshComponents.Num();
-	
-	FDetachmentTransformRules DetachmentRules(EDetachmentRule::KeepRelative, true);
-
-	StaticActor->UnregisterAllComponents();
-	MovableActor->UnregisterAllComponents();
-	
-	TArray<UObject*> ObjectsToDelete;
-	ObjectsToDelete.Reserve(PreviousCount);
-
-	for( const TWeakObjectPtr< UStaticMeshComponent >& PreviewMeshComponent : PreviewMeshComponents )
+	if (!StaticActor.IsValid())
 	{
-		if(UStaticMeshComponent* MeshComponent = PreviewMeshComponent.Get())
-		{
-			MeshComponent->DetachFromComponent(DetachmentRules);
-			MeshComponent->SetStaticMesh(nullptr);
-
-			MeshComponent->EmptyOverrideMaterials();
-			ObjectsToDelete.Add( MeshComponent );
-		}
+		ensure(PreviewMeshComponents.IsEmpty() && MeshComponentsMapping.IsEmpty() && MeshComponentsReverseMapping.IsEmpty() && SelectedPreviewComponents.IsEmpty());
+		return;
 	}
 
-	StaticActor->RegisterAllComponents();
-	MovableActor->RegisterAllComponents();
+	UWorld* PreviewSceneWorld = PreviewScene->GetWorld();
 
-	FDataprepCoreUtils::PurgeObjects( MoveTemp( ObjectsToDelete ) );
+	TFunction<void(AActor*)> DeleteActor = [PreviewSceneWorld](AActor* ActorToDelete)
+		{
+			if (IsValid(ActorToDelete))
+			{
+				PreviewSceneWorld->EditorDestroyActor(ActorToDelete, true);
+
+				// Since deletion can be delayed, rename to avoid future name collision
+				// Call UObject::Rename directly on actor to avoid AActor::Rename which unnecessarily sunregister and re-register components
+				ActorToDelete->UObject::Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
+			}
+		};
+
+	DeleteActor(StaticActor.Get());
+	DeleteActor(MovableActor.Get());
+
+	StaticActor = nullptr;
+	MovableActor = nullptr;
+
+	const int32 PreviousCount = PreviewMeshComponents.Num();
 
 	PreviewMeshComponents.Empty(PreviousCount);
 	MeshComponentsMapping.Empty(PreviousCount);
@@ -329,6 +298,18 @@ void SDataprepEditorViewport::UpdateScene()
 	TRACE_CPUPROFILER_EVENT_SCOPE(SDataprepEditorViewport::UpdateScene);
 
 	ClearScene();
+
+	// Create actor to hold all 'Static' preview mesh components
+	StaticActor = CreateActor(RootActorComponent.Get(), TEXT("StaticPreviewActor"));
+	StaticActor->GetRootComponent()->SetMobility(EComponentMobility::Static);
+	ensure(StaticActor.IsValid());
+
+	// If HW supports it, create actor to hold all 'Movable' preview mesh components
+	if (GEditor->PreviewPlatform.GetEffectivePreviewFeatureLevel() > ERHIFeatureLevel::ES3_1)
+	{
+		MovableActor = CreateActor(RootActorComponent.Get(), TEXT("MovablePreviewActor"));
+		MovableActor->GetRootComponent()->SetMobility(EComponentMobility::Movable);
+	}
 
 	ViewportDebug::FTimeLogger TimeLogger( TEXT("Updating viewport") );
 
@@ -435,7 +416,7 @@ void SDataprepEditorViewport::UpdateScene()
 							Mobility = SceneMeshComponent->Mobility;
 						}
 
-						AActor* PreviewActor = Mobility == EComponentMobility::Movable ? MovableActor.Get() : StaticActor.Get();
+						AActor* PreviewActor = Mobility == EComponentMobility::Movable && MovableActor.IsValid() ? MovableActor.Get() : StaticActor.Get();
 
 						UCustomStaticMeshComponent* PreviewMeshComponent = NewObject< UCustomStaticMeshComponent >( PreviewActor, NAME_None, RF_Transient );
 						PreviewMeshComponent->SetMobility( Mobility );
@@ -1601,6 +1582,28 @@ TSharedRef<SWidget> SDataprepEditorViewportToolbar::GenerateRenderingMenu() cons
 	return MenuBuilder.MakeWidget();
 }
 
+AActor* SDataprepEditorViewport::CreateActor(USceneComponent* ParentComponent, const TCHAR* ActorName)
+{
+	UWorld* PreviewSceneWorld = PreviewScene->GetWorld();
+
+	AActor* Actor = PreviewSceneWorld->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity);
+
+	if (Actor->GetRootComponent() == nullptr)
+	{
+		USceneComponent* RootComponent = NewObject< USceneComponent >(Actor, USceneComponent::StaticClass(), ActorName, RF_NoFlags);
+		Actor->SetRootComponent(RootComponent);
+	}
+
+	if (ParentComponent)
+	{
+		Actor->GetRootComponent()->AttachToComponent(ParentComponent, FAttachmentTransformRules::KeepRelativeTransform);
+	}
+
+	Actor->RegisterAllComponents();
+
+	return Actor;
+}
+
 #ifdef VIEWPORT_EXPERIMENTAL
 TSharedRef<SWidget> SDataprepEditorViewportToolbar::GenerateExperimentalMenu() const
 {
@@ -1670,7 +1673,9 @@ void FDataprepEditorViewportCommands::RegisterCommands()
 // Copied from UStaticMeshComponent::CreateSceneProxy
 FPrimitiveSceneProxy* UCustomStaticMeshComponent::CreateSceneProxy()
 {
-	if (GetStaticMesh() == nullptr || GetStaticMesh()->GetRenderData() == nullptr)
+	UStaticMesh* Mesh = GetStaticMesh();
+
+	if (Mesh == nullptr || Mesh->GetRenderData() == nullptr)
 	{
 		return nullptr;
 	}
@@ -1682,9 +1687,18 @@ FPrimitiveSceneProxy* UCustomStaticMeshComponent::CreateSceneProxy()
 		return UStaticMeshComponent::CreateSceneProxy();
 	}
 
-	const FStaticMeshLODResourcesArray& LODResources = GetStaticMesh()->GetRenderData()->LODResources;
-	if (LODResources.Num() == 0	|| LODResources[FMath::Clamp<int32>(GetStaticMesh()->GetDefaultMinLOD(), 0, LODResources.Num()-1)].VertexBuffers.StaticMeshVertexBuffer.GetNumVertices() == 0)
+	FSceneInterface* Scene = GetScene();
+	const EShaderPlatform ShaderPlatform = Scene ? Scene->GetShaderPlatform() : GMaxRHIShaderPlatform;
+	if (Mesh->HasValidNaniteData() && Mesh->HasNaniteFallbackMesh(ShaderPlatform))
 	{
+		UE_LOG(LogStaticMesh, Warning, TEXT("Unable to create a proxy for StaticMeshComponent [%s] because it doesn't have a fallback mesh."), *GetFullName());
+		return nullptr;
+	}
+
+	const FStaticMeshLODResourcesArray& LODResources = Mesh->GetRenderData()->LODResources;
+	if (LODResources.Num() == 0	|| LODResources[FMath::Clamp<int32>(Mesh->GetDefaultMinLOD(), 0, LODResources.Num()-1)].VertexBuffers.StaticMeshVertexBuffer.GetNumVertices() == 0)
+	{
+		UE_LOG(LogStaticMesh, Verbose, TEXT("Skipping CreateSceneProxy for StaticMeshComponent %s (LOD problems)"), *GetFullName());
 		return nullptr;
 	}
 	LLM_SCOPE(ELLMTag::StaticMesh);

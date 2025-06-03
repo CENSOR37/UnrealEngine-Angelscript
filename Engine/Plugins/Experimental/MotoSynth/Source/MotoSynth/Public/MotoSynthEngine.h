@@ -7,6 +7,8 @@
 #include "DSP/Granulator.h"
 #include "MotoSynthDataManager.h"
 
+#define UE_API MOTOSYNTH_API
+
 struct FMotoSynthRuntimeSettings;
 
 class UMotoSynthSource;
@@ -68,52 +70,52 @@ private:
 	int32 NumSamples = 0;
 };
 
-class MOTOSYNTH_API IMotoSynthEngine
+class IMotoSynthEngine
 {
 public:
 	virtual void SetSettings(const FMotoSynthRuntimeSettings& InSettings) = 0;
 };
 
 // Class for granulating an engine
-class MOTOSYNTH_API FMotoSynthEngine : public ISoundGenerator, 
+class FMotoSynthEngine : public ISoundGenerator, 
 									   public IMotoSynthEngine
 {
 public:
-	FMotoSynthEngine();
-	~FMotoSynthEngine();
+	UE_API FMotoSynthEngine();
+	UE_API ~FMotoSynthEngine();
 
 	// Queries if the engine is enabled at all. Checks a cvar.
-	static bool IsMotoSynthEngineEnabled();
+	static UE_API bool IsMotoSynthEngineEnabled();
 
 	//~ Begin IMotoSynthEngine
-	void SetSettings(const FMotoSynthRuntimeSettings& InSettings) final;
+	UE_API void SetSettings(const FMotoSynthRuntimeSettings& InSettings) final;
 	//~ End IMotoSynthEngine
 
 	//~ Begin FSoundGenerator 
 	virtual int32 GetDesiredNumSamplesToRenderPerCallback() const { return 256; }
-	virtual int32 OnGenerateAudio(float* OutAudio, int32 NumSamples) override;
+	UE_API virtual int32 OnGenerateAudio(float* OutAudio, int32 NumSamples) override;
 	//~ End FSoundGenerator
 
-	void Init(int32 InSampleRate);
-	void Reset();
+	UE_API void Init(int32 InSampleRate);
+	UE_API void Reset();
 
 	// Sets all the source data for the moto synth
-	void SetSourceData(uint32 AccelerationSourceID, uint32 DecelerationSourceID);
+	UE_API void SetSourceData(uint32 AccelerationSourceID, uint32 DecelerationSourceID);
 
 	// Returns the min and max RPM range, taking into account the acceleration and deceleration data.
-	void GetRPMRange(FVector2D& OutRPMRange);
+	UE_API void GetRPMRange(FVector2D& OutRPMRange);
 
 	// Sets the RPM directly. Used if the engine is in ManualRPM mode. Will be ignored if we're in simulation mode.
-	void SetRPM(float InRPM, float InTimeSec = 0.0f);
+	UE_API void SetRPM(float InRPM, float InTimeSec = 0.0f);
 
 	// Sets a pitch scale on the moto synth to scale up or down the pitch of the output
-	void SetPitchScale(float InPitchScale);
+	UE_API void SetPitchScale(float InPitchScale);
 
 private:
-	void GenerateGranularEngine(float* OutAudio, int32 NumSamples);
+	UE_API void GenerateGranularEngine(float* OutAudio, int32 NumSamples);
 
-	bool NeedsSpawnGrain();
-	void SpawnGrain(int32& StartingIndex, const MotoSynthDataPtr& SynthData);
+	UE_API bool NeedsSpawnGrain();
+	UE_API void SpawnGrain(int32& StartingIndex, const MotoSynthDataPtr& SynthData);
 
 	float RendererSampleRate = 0.0f;
 
@@ -204,13 +206,4 @@ private:
 	bool bUpdateRPMCalculations = false;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Async/AsyncWork.h"
-#include "AudioDevice.h"
-#include "CoreMinimal.h"
-#include "Curves/CurveFloat.h"
-#include "DSP/BufferVectorOperations.h"
-#include "Engine/EngineTypes.h"
-#include "MotoSynthPreset.h"
-#include "MotoSynthSourceAsset.h"
-#endif
+#undef UE_API

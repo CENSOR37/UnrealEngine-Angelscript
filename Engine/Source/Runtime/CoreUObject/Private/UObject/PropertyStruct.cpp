@@ -251,17 +251,6 @@ FString FStructProperty::GetCPPType( FString* ExtendedTypeText/*=NULL*/, uint32 
 	return Struct->GetStructCPPName(CPPExportFlags);
 }
 
-FString FStructProperty::GetCPPTypeForwardDeclaration() const
-{
-	// Core type structs don't need to forward declare in UHT as every generated.h indirectly includes CoreMinimal.h
-	if (Struct->GetCppStructOps() && Struct->GetCppStructOps()->IsUECoreType())
-	{
-		return FString();
-	}
-
-	return FString::Printf(TEXT("struct F%s;"), *Struct->GetName());
-}
-
 FString FStructProperty::GetCPPMacroType( FString& ExtendedTypeText ) const
 {
 	ExtendedTypeText = GetCPPType(NULL, CPPF_None);
@@ -474,7 +463,7 @@ void FStructProperty::ClearIntrusiveOptionalValue(void* Data) const
  * @param	Owner				the object that contains this property's data
  * @param	InstanceGraph		contains the mappings of instanced objects and components to their templates
  */
-void FStructProperty::InstanceSubobjects( void* Data, void const* DefaultData, UObject* InOwner, FObjectInstancingGraph* InstanceGraph )
+void FStructProperty::InstanceSubobjects( void* Data, void const* DefaultData, TNotNull<UObject*> InOwner, FObjectInstancingGraph* InstanceGraph )
 {
 	for (int32 Index = 0; Index < ArrayDim; Index++)
 	{
@@ -524,10 +513,8 @@ EConvertFromTypeResult FStructProperty::ConvertFromType(const FPropertyTag& Tag,
 				}
 				else
 				{
-					UE::FPropertyTypeNameBuilder Builder;
-					SaveTypeName(Builder);
 					UE_LOG(LogClass, Warning, TEXT("SerializeFromMismatchedTag failed: Type mismatch in %s - Previous (%s) Current(%s) in package: %s"),
-						*WriteToString<32>(Tag.Name), *WriteToString<64>(Tag.GetType()), *WriteToString<64>(Builder.Build()), *UnderlyingArchive.GetArchiveName());
+						*WriteToString<32>(Tag.Name), *WriteToString<64>(Tag.GetType()), *WriteToString<64>(UE::FPropertyTypeName(this)), *UnderlyingArchive.GetArchiveName());
 					return EConvertFromTypeResult::CannotConvert;
 				}
 			}
@@ -535,10 +522,8 @@ EConvertFromTypeResult FStructProperty::ConvertFromType(const FPropertyTag& Tag,
 
 		if (Tag.Type == NAME_StructProperty && !bCanSerialize && (UnderlyingArchive.UEVer() >= VER_UE4_STRUCT_GUID_IN_PROPERTY_TAG || !UseBinaryOrNativeSerialization(UnderlyingArchive)))
 		{
-			UE::FPropertyTypeNameBuilder Builder;
-			SaveTypeName(Builder);
 			UE_LOG(LogClass, Warning, TEXT("Struct Property %s has a struct type mismatch (tag %s != prop %s) in package: %s. If that struct got renamed, add an entry to ActiveStructRedirects."),
-				*WriteToString<32>(Tag.Name), *WriteToString<64>(Tag.GetType().GetParameter(0)), *WriteToString<64>(Builder.Build().GetParameter(0)), *UnderlyingArchive.GetArchiveName());
+				*WriteToString<32>(Tag.Name), *WriteToString<64>(Tag.GetType().GetParameter(0)), *WriteToString<64>(UE::FPropertyTypeName(this).GetParameter(0)), *UnderlyingArchive.GetArchiveName());
 			return EConvertFromTypeResult::CannotConvert;
 		}
 	}
@@ -564,13 +549,10 @@ bool FStructProperty::LoadTypeName(UE::FPropertyTypeName Type, const FPropertyTa
 		return false;
 	}
 
-	if (const FName Name = Type.GetParameterName(0); !Name.IsNone())
+	const UE::FPropertyTypeName TypePath = Type.GetParameter(0);
+	if ((Struct = UE::FindObjectByTypePath<UScriptStruct>(TypePath)))
 	{
-		TStringBuilder<256> NameString(InPlace, Name);
-		if (Struct = FindFirstObject<UScriptStruct>(*NameString, EFindFirstObjectOptions::NativeFirst); Struct)
-		{
-			return true;
-		}
+		return true;
 	}
 
 	// TODO: Look up the struct based on the guid.
@@ -583,7 +565,7 @@ bool FStructProperty::LoadTypeName(UE::FPropertyTypeName Type, const FPropertyTa
 	if (Tag && Tag->SerializeType == EPropertyTagSerializeType::Property)
 	{
 		Struct = GetFallbackStruct();
-		SetMetaData(UE::NAME_OriginalType, *WriteToString<256>(Type.GetParameter(0)));
+		SetMetaData(UE::NAME_OriginalType, *WriteToString<256>(TypePath));
 		return true;
 	}
 #endif // WITH_EDITORONLY_DATA
@@ -633,31 +615,33 @@ bool FStructProperty::CanSerializeFromTypeName(UE::FPropertyTypeName Type) const
 	}
 
 	const FName StructGuidName = Type.GetParameterName(1);
-	if (FGuid StructGuid; !StructGuidName.IsNone() && FGuid::Parse(StructGuidName.ToString(), StructGuid) && StructGuid.IsValid())
+	if (FGuid StructGuid; !StructGuidName.IsNone() && FGuid::Parse(StructGuidName.ToString(), StructGuid) &&
+		StructGuid.IsValid() && StructGuid == LocalStruct->GetCustomGuid())
 	{
-		return StructGuid == LocalStruct->GetCustomGuid();
+		return true;
 	}
 
 #if WITH_EDITORONLY_DATA
-	if (const UE::FPropertyTypeName OriginalType = UE::FindOriginalType(this); !OriginalType.IsEmpty())
+	if (const UE::FPropertyTypeName OriginalType = UE::FindOriginalType(this);
+		!OriginalType.IsEmpty() && StructName == OriginalType.GetName())
 	{
-		return StructName == OriginalType.GetName();
+		return true;
 	}
 #endif // WITH_EDITORONLY_DATA
 
 	return false;
 }
 
-EPropertyVisitorControlFlow FStructProperty::Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const
+EPropertyVisitorControlFlow FStructProperty::Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const
 {
 	// Indicate in the path that this property contains inner properties
-	Path.Top().bContainsInnerProperties = true;
+	Context.Path.Top().bContainsInnerProperties = true;
 
-	EPropertyVisitorControlFlow RetVal = Super::Visit(Path, Data, InFunc);
+	EPropertyVisitorControlFlow RetVal = Super::Visit(Context, InFunc);
 
 	if (RetVal == EPropertyVisitorControlFlow::StepInto)
 	{
-		RetVal = Struct->Visit(Path, Data, InFunc);
+		RetVal = Struct->Visit(Context, InFunc);
 	}
 	return RetVal;
 }

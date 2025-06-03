@@ -7,6 +7,8 @@
 
 #include "EnhancedInputComponent.generated.h"
 
+#define UE_API ENHANCEDINPUT_API
+
 // TODO: Disable in test too?
 #define DEV_ONLY_KEY_BINDINGS_AVAILABLE (!UE_BUILD_SHIPPING)
 
@@ -20,6 +22,12 @@ DECLARE_DYNAMIC_DELEGATE_TwoParams(FInputDebugKeyHandlerDynamicSignature, FKey, 
 DECLARE_DELEGATE(FEnhancedInputActionHandlerSignature);
 DECLARE_DELEGATE_OneParam(FEnhancedInputActionHandlerValueSignature, const FInputActionValue&);
 DECLARE_DELEGATE_OneParam(FEnhancedInputActionHandlerInstanceSignature, const FInputActionInstance&);	// Provides full access to value and timers
+/**
+ * @param ActionValue		The combined value of all inputs mapped to this action.
+ * @param ElapsedTime		The amount of time in seconds that has elapsed since this input action has begun processing its input values. 
+ * @param TriggeredTime		The amount of time in seconds that this input action has been in the "triggered" state.
+ * @param SourceAction		The input action which caused this event to fire. 
+ */
 DECLARE_DYNAMIC_DELEGATE_FourParams(FEnhancedInputActionHandlerDynamicSignature, FInputActionValue, ActionValue, float, ElapsedTime, float, TriggeredTime, const UInputAction*, SourceAction);
 
 // By default this behavior is on in the editor only. If you would like to turn this
@@ -43,13 +51,17 @@ protected:
 	bool bShouldFireWithEditorScriptGuard = false;
 
 public:
+	UObject* GetUObject() const
+	{
+		return IsBound() ? Delegate->GetUObject() : nullptr;
+	}
 	
 	bool IsBound() const
 	{
 		return Delegate.IsValid() && Delegate->IsBound();
 	}
 
-	bool IsBoundToObject(void const* Object) const
+	bool IsBoundToObject(FDelegateUserObjectConst Object) const
 	{
 		return IsBound() && Delegate->IsBoundToObject(Object);
 	}
@@ -176,7 +188,8 @@ public:
 	virtual void Execute(const FInputActionInstance& ActionData) const = 0;
 	virtual TUniquePtr<FEnhancedInputActionEventBinding> Clone() const = 0;
 	virtual void SetShouldFireWithEditorScriptGuard(const bool bNewValue) = 0;
-	virtual bool IsBoundToObject(void const* Object) const = 0;
+	virtual bool IsBoundToObject(FDelegateUserObjectConst Object) const = 0;
+	virtual UObject* GetUObject() const { return nullptr; }
 };
 
 /** Binds an action value for later reference. CurrentValue will be kept up to date with the value of the bound action */
@@ -261,14 +274,19 @@ public:
 		return TUniquePtr<FEnhancedInputActionEventBinding>(new FEnhancedInputActionEventDelegateBinding<TSignature>(*this, EInputBindingClone::ForceClone));
 	}
 
-	virtual void SetShouldFireWithEditorScriptGuard(const bool bNewValue)
+	virtual void SetShouldFireWithEditorScriptGuard(const bool bNewValue) override
 	{
 		Delegate.SetShouldFireWithEditorScriptGuard(bNewValue);
 	}
 
-	virtual bool IsBoundToObject(void const* Object) const override
+	virtual bool IsBoundToObject(FDelegateUserObjectConst Object) const override
 	{
 		return Delegate.IsBoundToObject(Object);
+	}
+
+	virtual UObject* GetUObject() const override
+	{
+		return Delegate.GetUObject();
 	}
 
 	TEnhancedInputUnifiedDelegate<TSignature> Delegate;
@@ -332,8 +350,8 @@ inline void FEnhancedInputActionEventDelegateBinding<FEnhancedInputActionHandler
  *
  * @see https://docs.unrealengine.com/latest/INT/Gameplay/Input/index.html
  */
-UCLASS(transient, config=Input, hidecategories=(Activation, "Components|Activation"))
-class ENHANCEDINPUT_API UEnhancedInputComponent
+UCLASS(MinimalAPI, transient, config=Input, hidecategories=(Activation, "Components|Activation"))
+class UEnhancedInputComponent
 	: public UInputComponent
 {
 	GENERATED_UCLASS_BODY()
@@ -359,7 +377,7 @@ protected:
 
 public:
 
-	void SetShouldFireDelegatesInEditor(const bool bInNewValue);
+	UE_API void SetShouldFireDelegatesInEditor(const bool bInNewValue);
 	
 	bool ShouldFireDelegatesInEditor() const { return bShouldFireDelegatesInEditor; }
 
@@ -368,7 +386,7 @@ public:
 	 *
 	 * @return true if any bindings are set, false otherwise.
 	 */
-	bool HasBindings() const;
+	UE_API virtual bool HasBindings() const override;
 
 	/**
 	 * Removes all action bindings.
@@ -379,10 +397,10 @@ public:
 	void ClearDebugKeyBindings() { DebugKeyBindings.Reset(); }
 
 	/** Removes all action bindings. */
-	virtual void ClearActionBindings() override;
+	UE_API virtual void ClearActionBindings() override;
 	
 	/** Clears any input callback delegates from the given UObject */
-	virtual void ClearBindingsForObject(UObject* InOwner) override;
+	UE_API virtual void ClearBindingsForObject(UObject* InOwner) override;
 
 	/**
 	 * Gets all action bindings of type
@@ -400,9 +418,9 @@ public:
 	 * @return Whether the binding was successfully removed.
 	 * @see BindAction, ClearActionEventBindings, GetActionEventBinding, GetNumActionEventBindings
 	 */
-	bool RemoveActionEventBinding(const int32 BindingIndex);
-	bool RemoveDebugKeyBinding(const int32 BindingIndex);
-	bool RemoveActionValueBinding(const int32 BindingIndex);
+	UE_API bool RemoveActionEventBinding(const int32 BindingIndex);
+	UE_API bool RemoveDebugKeyBinding(const int32 BindingIndex);
+	UE_API bool RemoveActionValueBinding(const int32 BindingIndex);
 
 	/**
 	 * Removes the binding with the specified handle. Binding handles are unique across all bindings.
@@ -411,7 +429,7 @@ public:
 	 * @return Whether the binding was successfully removed.
 	 * @see BindAction, ClearActionEventBindings, GetActionEventBinding, GetNumActionEventBindings
 	 */
-	bool RemoveBindingByHandle(const uint32 Handle);
+	UE_API bool RemoveBindingByHandle(const uint32 Handle);
 
 	/**
 	 * Removes an arbitrary binding
@@ -420,7 +438,7 @@ public:
 	 * @return Whether the binding was successfully removed.
 	 * @see BindAction, BindDebugKey, ClearActionEventBindings, ClearDebugKeyBindings
 	 */
-	bool RemoveBinding(const FInputBindingHandle& BindingToRemove);
+	UE_API bool RemoveBinding(const FInputBindingHandle& BindingToRemove);
 
 	/**
 	 * Binds a delegate function matching any of the handler signatures to a UInputAction assigned via UInputMappingContext to the owner of this component.
@@ -541,7 +559,7 @@ public:
 	 * Helper function to pull the action value for a bound action value.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", HideSelfPin = "true", HidePin = "Action"))
-	FInputActionValue GetBoundActionValue(const UInputAction* Action) const;
+	UE_API FInputActionValue GetBoundActionValue(const UInputAction* Action) const;
 
 	// Delete all InputComponent binding helpers. Indicates intentions going forward and improves intellisense/VAX when working with EnhancedInputCompoennts.
 	template<class UserClass>
@@ -569,6 +587,4 @@ public:
 	FInputGestureBinding& BindGesture(const FKey GestureKey, UserClass* Object, typename FInputGestureHandlerSignature::TMethodPtr< UserClass > Func) = delete;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

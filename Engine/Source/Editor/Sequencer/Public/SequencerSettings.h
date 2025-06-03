@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CurveEditorZoomScaleConfig.h"
 #include "Filters/SequencerFilterBarConfig.h"
 #include "Misc/SequencerThumbnailCaptureSettings.h"
 #include "UObject/ObjectMacros.h"
@@ -138,7 +139,7 @@ public:
 	DECLARE_MULTICAST_DELEGATE_OneParam( FOnAllowEditsModeChanged, EAllowEditsMode );
 	DECLARE_MULTICAST_DELEGATE(FOnLoopStateChanged);
 	DECLARE_MULTICAST_DELEGATE(FOnTimeDisplayFormatChanged);
-
+	
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 
 	/** Gets the current auto change mode. */
@@ -183,25 +184,15 @@ public:
 	/** Sets whether or not snapping is enabled. */
 	void SetIsSnapEnabled(bool InbIsSnapEnabled);
 
-	/** Gets whether or not to snap key times to the interval. */
-	bool GetSnapKeyTimesToInterval() const;
-	/** Sets whether or not to snap keys to the interval. */
-	void SetSnapKeyTimesToInterval(bool InbSnapKeyTimesToInterval);
+	/** Gets whether or not to snap keys to other elements. */
+	bool GetSnapKeyTimesToElements() const;
+	/** Sets whether or not to snap keys to other elements. */
+	void SetSnapKeyTimesToElements(bool InbSnapKeyTimesToElements);
 
-	/** Gets whether or not to snap keys to other keys. */
-	bool GetSnapKeyTimesToKeys() const;
-	/** Sets whether or not to snap keys to other keys. */
-	void SetSnapKeyTimesToKeys(bool InbSnapKeyTimesToKeys);
-
-	/** Gets whether or not to snap sections to the interval. */
-	bool GetSnapSectionTimesToInterval() const;
-	/** Sets whether or not to snap sections to the interval. */
-	void SetSnapSectionTimesToInterval(bool InbSnapSectionTimesToInterval);
-
-	/** Gets whether or not to snap sections to other sections. */
-	bool GetSnapSectionTimesToSections() const;
-	/** sets whether or not to snap sections to other sections. */
-	void SetSnapSectionTimesToSections( bool InbSnapSectionTimesToSections );
+	/** Gets whether or not to snap sections to other elements. */
+	bool GetSnapSectionTimesToElements() const;
+	/** sets whether or not to snap sections to other elements. */
+	void SetSnapSectionTimesToElements( bool InbSnapSectionTimesToElements );
 
 	/** @return true if keys and sections should be kept within the playback range when moving them */
 	bool GetSnapKeysAndSectionsToPlayRange() const;
@@ -223,11 +214,6 @@ public:
 	/** Sets whether or not to snap the play time to markers while scrubbing. */
 	void SetSnapPlayTimeToMarkers(bool InbSnapPlayTimeToMarkers);
 
-	/** Gets whether or not to snap the play time to the interval while scrubbing. */
-	bool GetSnapPlayTimeToInterval() const;
-	/** Sets whether or not to snap the play time to the interval while scrubbing. */
-	void SetSnapPlayTimeToInterval(bool InbSnapPlayTimeToInterval);
-
 	/** Gets whether or not to snap the play time to the pressed key. */
 	bool GetSnapPlayTimeToPressedKey() const;
 	/** Sets whether or not to snap the play time to the pressed key. */
@@ -242,6 +228,11 @@ public:
 	float GetCurveValueSnapInterval() const;
 	/** Sets the snapping interval for curve values. */
 	void SetCurveValueSnapInterval(float InCurveValueSnapInterval);
+
+	/** Gets whether or not to snap keys/sections/playhead to the interval which forces whole frames */
+	bool GetForceWholeFrames() const;
+	/** Sets whether or not to snap keys/sections/playhead to the interval which forces whole frames */
+	void SetForceWholeFrames(bool bInForceWholeFrames);
 
 	/** Gets the state for spacing between grid lines */
 	TOptional<float> GetGridSpacing() const;
@@ -279,6 +270,11 @@ public:
 	/** Sets whether or not to link the curve editor time range. */
 	void SetLinkCurveEditorTimeRange(bool InbLinkCurveEditorTimeRange);
 
+	/** Gets whether or not to link sequence filters with the curve editor tree */
+	bool GetLinkFiltersWithCurveEditor() const;
+	/** Sets whether or not to link sequence filters with the curve editor tree */
+	void SetLinkFiltersWithCurveEditor(bool bInLinkFiltersWithCurveEditor);
+
 	/** Return true if we are to synchronize the curve editor and sequencer trees */
 	bool ShouldSyncCurveEditorSelection() const { return bSynchronizeCurveEditorSelection; }
 	/** Assign whether we are to synchronize the curve editor and sequencer trees */
@@ -293,6 +289,11 @@ public:
 	bool GetCurveEditorVisible() const { return bCurveEditorVisible; }
 	/** Assign whether we should filter the curve editor tree to only nodes that are relevant to the current sequencer selection */
 	void SetCurveEditorVisible(bool bCurveEditorVisible);
+
+	/** @return The config affecting the zooming behavior of Sequencer's Curve Editor. */
+	const FCurveEditorZoomScaleConfig& GetCurveEditorZoomScaling() { return CurveEditorZoomScaling; }
+	/** Sets the config affecting the zooming behaviour of Sequencer's Curve Editor. */
+	void SetCurveEditorZoomScaling(const FCurveEditorZoomScaleConfig& Value);
 
 	/** Gets the loop mode. */
 	ESequencerLoopMode GetLoopMode() const;
@@ -368,6 +369,11 @@ public:
 	bool GetShowMarkedFrames() const;
 	/** Set whether to show marked frames */
 	void SetShowMarkedFrames(bool bShowMarkedFrames);
+
+	/** @return true if showing scaling anchors */
+	bool GetShowScalingAnchors() const;
+	/** Set whether to show scaling anchors */
+	void SetShowScalingAnchors(bool bShowScalingAnchors);
 
 	/** @return Whether the given channel has curve extents */
 	bool HasKeyAreaCurveExtents(const FString& ChannelName) const;
@@ -548,6 +554,11 @@ public:
 	/** Sets how the asset thumbnail is captured when the sequence is saved.  */
 	void SetThumbnailCaptureSettings(const FSequencerThumbnailCaptureSettings& InNewValue);
 
+	/** @return True if the Navigation Tool is visible */
+	bool IsNavigationToolVisible() const { return bNavigationToolVisible; }
+	/** Sets the visibility of the Navigation Tool */
+	void SetNavigationToolVisible(const bool bInVisible);
+
 protected:
 
 	/** The auto change mode (auto-key, auto-track or none). */
@@ -586,21 +597,13 @@ protected:
 	UPROPERTY( config, EditAnywhere, Category=Snapping )
 	bool bIsSnapEnabled;
 
-	/** Enable or disable snapping keys to the time snapping interval. */
+	/** Enable or disable snapping keys to other elements. */
 	UPROPERTY( config, EditAnywhere, Category=Snapping )
-	bool bSnapKeyTimesToInterval;
-
-	/** Enable or disable snapping keys to other keys. */
-	UPROPERTY( config, EditAnywhere, Category=Snapping )
-	bool bSnapKeyTimesToKeys;
+	bool bSnapKeyTimesToElements;
 	
-	/** Enable or disable snapping sections to the time snapping interval. */
+	/** Enable or disable snapping sections to other elements. */
 	UPROPERTY( config, EditAnywhere, Category=Snapping )
-	bool bSnapSectionTimesToInterval;
-
-	/** Enable or disable snapping sections to other sections. */
-	UPROPERTY( config, EditAnywhere, Category=Snapping )
-	bool bSnapSectionTimesToSections;
+	bool bSnapSectionTimesToElements;
 
 	/** Enable or disable keeping keys and sections in the playback range. */
 	UPROPERTY(config, EditAnywhere, Category = Timeline)
@@ -617,10 +620,6 @@ protected:
 	/** Enable or disable snapping the playhead to markers while scrubbing. */
 	UPROPERTY( config, EditAnywhere, Category=Snapping, meta = (DisplayName = "Snap Playhead to Markers"))
 	bool bSnapPlayTimeToMarkers;
-
-	/** Enable or disable snapping the playhead to the time snapping interval while scrubbing. */
-	UPROPERTY( config, EditAnywhere, Category=Snapping, meta = (DisplayName = "Snap Playhead to Interval"))
-	bool bSnapPlayTimeToInterval;
 
 	/** Enable or disable snapping the playhead to the pressed key. */
 	UPROPERTY( config, EditAnywhere, Category=Snapping, meta = (DisplayName = "Snap Playhead to Pressed Key"))
@@ -639,6 +638,10 @@ protected:
 	/** Enable or disable snapping the curve value to the curve value interval. */
 	UPROPERTY( config, EditAnywhere, Category=Snapping )
 	bool bSnapCurveValueToInterval;
+
+	/** Enable or disable snapping keys/sections/playhead to the interval which forces whole frames */
+	UPROPERTY(config, EditAnywhere, Category = Snapping)
+	bool bForceWholeFrames;
 
 	/** Only show selected nodes in the tree view. */
 	UPROPERTY( config, EditAnywhere, Category=General )
@@ -664,6 +667,10 @@ protected:
 	UPROPERTY( config, EditAnywhere, Category=CurveEditor )
 	bool bLinkCurveEditorTimeRange;
 
+	/** Enable or disable linking sequence filters with the curve editor tree */
+	UPROPERTY(config, EditAnywhere, Category = CurveEditor)
+	bool bLinkFiltersWithCurveEditor;
+
 	/** When enabled, changing the sequencer tree selection will also select the relevant nodes in the curve editor tree if possible. */
 	UPROPERTY( config, EditAnywhere, Category=CurveEditor )
 	bool bSynchronizeCurveEditorSelection;
@@ -675,6 +682,10 @@ protected:
 	/** Whether the curve editor is visible */
 	UPROPERTY(config, EditAnywhere, Category=CurveEditor)
 	bool bCurveEditorVisible;
+
+	/** Affects the zooming behavior of in Sequencer's Curve Editor. */
+	UPROPERTY(config, EditAnywhere, Category=CurveEditor)
+	FCurveEditorZoomScaleConfig CurveEditorZoomScaling;
 
 	/** The loop mode of the playback in timeline. */
 	UPROPERTY( config )
@@ -735,6 +746,10 @@ protected:
 	/** Enable or disable showing marked frames */
 	UPROPERTY(config, EditAnywhere, Category = Timeline)
 	bool bShowMarkedFrames;
+
+	/** Enable or disable showing scaling anchors */
+	UPROPERTY(config, EditAnywhere, Category = Timeline)
+	bool bShowScalingAnchors;
 
 	/** The key area curve extents, stored per channel name */
 	UPROPERTY(config, EditAnywhere, Category = Timeline)
@@ -874,6 +889,10 @@ protected:
 	/** Controls how the thumbnail is captured when the sequence is saved. */
 	UPROPERTY(config, EditAnywhere, Category = General, meta = (EditCondition="ShouldShowThumbnailCaptureSettings()", EditConditionHides))
 	FSequencerThumbnailCaptureSettings ThumbnailCaptureSettings;
+
+	/** Last saved visibility of the Navigation Tool to restore after closed */
+	UPROPERTY(config, EditAnywhere, Category = General)
+	bool bNavigationToolVisible;
 
 	UFUNCTION()
 	static bool ShouldShowThumbnailCaptureSettings();

@@ -7,6 +7,7 @@
 #include "Misc/StringBuilder.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "ProfilingDebugging/CountersTrace.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
 #include "HAL/PlatformFileManager.h"
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "GenericPlatformIoDispatcher.h"
@@ -23,96 +24,12 @@
 #include "Containers/Ticker.h"
 #include "Modules/ModuleManager.h"
 #include "IO/IoContainerHeader.h"
+#include "IO/IoDispatcherConfig.h"
+#include "IO/IoDispatcherFilesystemStats.h"
 #include "Serialization/MemoryReader.h"
 #include "FileCache/FileCache.h"
 
 //PRAGMA_DISABLE_OPTIMIZATION
-
-int32 GIoDispatcherBufferSizeKB = 256;
-static FAutoConsoleVariableRef CVar_IoDispatcherBufferSizeKB(
-	TEXT("s.IoDispatcherBufferSizeKB"),
-	GIoDispatcherBufferSizeKB,
-	TEXT("IoDispatcher read buffer size (in kilobytes).")
-);
-
-int32 GIoDispatcherBufferAlignment = 4096;
-static FAutoConsoleVariableRef CVar_IoDispatcherBufferAlignment(
-	TEXT("s.IoDispatcherBufferAlignment"),
-	GIoDispatcherBufferAlignment,
-	TEXT("IoDispatcher read buffer alignment.")
-);
-
-int32 GIoDispatcherBufferMemoryMB = 8;
-static FAutoConsoleVariableRef CVar_IoDispatcherBufferMemoryMB(
-	TEXT("s.IoDispatcherBufferMemoryMB"),
-	GIoDispatcherBufferMemoryMB,
-	TEXT("IoDispatcher buffer memory size (in megabytes).")
-);
-
-int32 GIoDispatcherDecompressionWorkerCount = 4;
-static FAutoConsoleVariableRef CVar_IoDispatcherDecompressionWorkerCount(
-	TEXT("s.IoDispatcherDecompressionWorkerCount"),
-	GIoDispatcherDecompressionWorkerCount,
-	TEXT("IoDispatcher decompression worker count.")
-);
-
-int32 GIoDispatcherCacheSizeMB = 0;
-static FAutoConsoleVariableRef CVar_IoDispatcherCacheSizeMB(
-	TEXT("s.IoDispatcherCacheSizeMB"),
-	GIoDispatcherCacheSizeMB,
-	TEXT("IoDispatcher cache memory size (in megabytes).")
-);
-
-int32 GIoDispatcherSortRequestsByOffset = 1;
-static FAutoConsoleVariableRef CVar_IoDispatcherSortRequestsByOffset(
-	TEXT("s.IoDispatcherSortRequestsByOffset"),
-	GIoDispatcherSortRequestsByOffset,
-	TEXT("If > 0, io dispatcher sorts the outstanding request queue by offset rather than sequence.")
-);
-
-int32 GIoDispatcherMaintainSortingOnPriorityChange = 1;
-static FAutoConsoleVariableRef CVar_IoDispatcherMaintainSortingOnPriorityChange(
-	TEXT("s.IoDispatcherMaintainSortingOnPriorityChange"),
-	GIoDispatcherMaintainSortingOnPriorityChange,
-	TEXT("If s.IoDispatcherSortRequestsByOffset > 0 and this > 0, io dispatcher remembers the last file handle/offset read from even when switching priority levels.")
-);
-
-int32 GIoDispatcherMaxForwardSeekKB = 0;
-static FAutoConsoleVariableRef CVar_IoDispatcherMaxForwardSeekKB(
-	TEXT("s.IoDispatcherMaxForwardSeekKB"),
-	GIoDispatcherMaxForwardSeekKB,
-	TEXT("If s.IoDispatcherSortRequestsByOffset is enabled and this is > 0, if the next sequential read is further than this offset from the last one, read the oldest request instead")
-);
-
-int32 GIoDispatcherRequestLatencyCircuitBreakerMS = 0;
-static FAutoConsoleVariableRef CVar_IoDispatcherRequestLatencyCircuitBreakerMS(
-	TEXT("s.IoDispatcherRequestLatencyCircuitBreakerMS"),
-	GIoDispatcherRequestLatencyCircuitBreakerMS,
-	TEXT("If s.IoDispatcherSortRequestsByOffset is enabled and this is >0, if the oldest request has been in the queue for this long, read it instead of the most optimal read")
-);
-
-int32 GIoDispatcherTocsEnablePerfectHashing = 1;
-static FAutoConsoleVariableRef CVar_IoDispatcherTocsEnablePerfectHashing(
-	TEXT("s.IoDispatcherTocsEnablePerfectHashing"),
-	GIoDispatcherTocsEnablePerfectHashing,
-	TEXT("Enable perfect hashmap lookups for iostore tocs")
-);
-
-int32 GIoDispatcherCanDecompressOnStarvation = 1;
-static FAutoConsoleVariableRef CVar_IoDispatcherCanDecompressOnStarvation(
-	TEXT("s.IoDispatcherCanDecompressOnStarvation"),
-	GIoDispatcherCanDecompressOnStarvation,
-	TEXT("IoDispatcher thread will help with decompression tasks when all worker threads are IO starved to avoid deadlocks on low core count")
-);
-
-int32 GIoDispatcherForceSynchronousScatter = 0;
-static FAutoConsoleVariableRef CVar_IoDispatcherForceSynchronousScatter(
-	TEXT("s.IoDispatcherForceSynchronousScatter"),
-	GIoDispatcherForceSynchronousScatter,
-	TEXT("Force scatter jobs to be synchronous on the IODispatcher thread.\n")
-	TEXT("This can avoid deadlocks in cases where background tasks end up waiting on I/O and we don't have enough background task threads to fulfill decompression requests.")
-);
-
 
 uint32 FFileIoStoreReadRequest::NextSequence = 0;
 #if CHECK_IO_STORE_READ_REQUEST_LIST_MEMBERSHIP
@@ -132,9 +49,9 @@ public:
 
 	virtual ~FMappedFileProxy() { }
 
-	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, bool bPreloadHint = false) override
+	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, FFileMappingFlags Flags = EMappedFileFlags::ENone) override
 	{
-		return SharedMappedFileHandle != nullptr ? SharedMappedFileHandle->MapRegion(Offset, BytesToMap, bPreloadHint) : nullptr;
+		return SharedMappedFileHandle != nullptr ? SharedMappedFileHandle->MapRegion(Offset, BytesToMap, Flags) : nullptr;
 	}
 private:
 	IMappedFileHandle* SharedMappedFileHandle;
@@ -725,12 +642,7 @@ FFileIoStoreReader::~FFileIoStoreReader()
 
 uint64 FFileIoStoreReader::GetTocAllocatedSize() const
 {
-	return TocImperfectHashMapFallback.GetAllocatedSize() +
-		PerfectHashMap.TocOffsetAndLengths.GetAllocatedSize() +
-		PerfectHashMap.TocChunkIds.GetAllocatedSize() +
-		PerfectHashMap.TocChunkHashSeeds.GetAllocatedSize() +
-		ContainerFile.CompressionBlocks.GetAllocatedSize() +
-		(ContainerFile.BlockSignatureTable.IsValid() ? ContainerFile.BlockSignatureTable->Hashes.GetAllocatedSize() : 0);
+	return DataContainer.GetAllocatedSize() + TocImperfectHashMapFallback.GetAllocatedSize();
 }
 
 FIoStatus FFileIoStoreReader::Initialize(const TCHAR* InTocFilePath, int32 InOrder)
@@ -749,9 +661,9 @@ FIoStatus FFileIoStoreReader::Initialize(const TCHAR* InTocFilePath, int32 InOrd
 
 	UE_LOG(LogIoDispatcher, Display, TEXT("Reading toc: %s"), InTocFilePath);
 
-	TUniquePtr<FIoStoreTocResource> TocResourcePtr = MakeUnique<FIoStoreTocResource>();
-	FIoStoreTocResource& TocResource = *TocResourcePtr;
-	FIoStatus Status = FIoStoreTocResource::Read(InTocFilePath, EIoStoreTocReadOptions::Default, TocResource);
+	FIoStoreTocResourceView TocResource;
+	FIoStoreTocResourceStorage TocStorage;
+	FIoStatus Status = FIoStoreTocResourceView::Read(InTocFilePath, EIoStoreTocReadOptions::Default, TocResource, TocStorage);
 	if (!Status.IsOk())
 	{
 		return Status;
@@ -804,15 +716,16 @@ FIoStatus FFileIoStoreReader::Initialize(const TCHAR* InTocFilePath, int32 InOrd
 	ContainerFile.CompressionBlocks		= MoveTemp(TocResource.CompressionBlocks);
 	ContainerFile.ContainerFlags		= TocResource.Header.ContainerFlags;
 	ContainerFile.EncryptionKeyGuid		= TocResource.Header.EncryptionKeyGuid;
-	ContainerFile.BlockSignatureTable	= new FFileIoStoreBlockSignatureTable();
-	ContainerFile.BlockSignatureTable->Hashes = MoveTemp(TocResource.ChunkBlockSignatures);
+	ContainerFile.BlockSignatureTable	= MoveTemp(TocResource.ChunkBlockSignatures);
 	ContainerFile.ContainerInstanceId	= ++GlobalContainerInstanceId;
 
 	Stats.OnTocMounted(GetTocAllocatedSize());
 
 	UE_LOG(LogIoDispatcher, Display, TEXT("Toc loaded : %s, Id=%s, Order=%d, EntryCount=%u, SignatureHash=%s"),
 		InTocFilePath, *LexToString(TocResource.Header.ContainerId), InOrder, TocResource.Header.TocEntryCount, *TocResource.SignatureHash.ToString());
-	
+
+	// Hold onto the handle and mapped regions
+	DataContainer = MoveTemp(TocStorage);
 	ContainerId = TocResource.Header.ContainerId;
 	Order = InOrder;
 	return FIoStatus::Ok;
@@ -832,11 +745,10 @@ FIoStatus FFileIoStoreReader::Close()
 
 	Stats.OnTocUnmounted(GetTocAllocatedSize());
 
-	PerfectHashMap.TocChunkHashSeeds.Empty();
-	PerfectHashMap.TocChunkIds.Empty();
-	PerfectHashMap.TocOffsetAndLengths.Empty();
+	PerfectHashMap = FFileIoStoreReader::FPerfectHashMap();
 	TocImperfectHashMapFallback.Empty();
 	ContainerFile = FFileIoStoreContainerFile();
+	DataContainer = FIoStoreTocResourceStorage();
 	ContainerId = FIoContainerId();
 	Order = INDEX_NONE;
 	bClosed = true;
@@ -927,14 +839,15 @@ IMappedFileHandle* FFileIoStoreReader::GetMappedContainerFileHandle(uint64 TocOf
 		!EnumHasAnyFlags(ContainerFile.ContainerFlags, EIoContainerFlags::Encrypted))
 	{
 		IPlatformFile& Ipf = FPlatformFileManager::Get().GetPlatformFile();
-		Partition.MappedFileHandle.Reset(Ipf.OpenMapped(*Partition.FilePath));
+		FOpenMappedResult Result = Ipf.OpenMappedEx(*Partition.FilePath);
+		Partition.MappedFileHandle = Result.HasError() ? nullptr : Result.StealValue();
 	}
 
 	check(Partition.FileSize > 0);
 	return new FMappedFileProxy(Partition.MappedFileHandle.Get(), Partition.FileSize);
 }
 
-TIoStatusOr<FIoContainerHeader> FFileIoStoreReader::ReadContainerHeader() const
+TIoStatusOr<FIoContainerHeader> FFileIoStoreReader::ReadContainerHeader(bool bReadSoftRefs) const
 {
 	LLM_SCOPE(ELLMTag::AsyncLoading);
 	TRACE_CPUPROFILER_EVENT_SCOPE(ReadContainerHeader);
@@ -997,7 +910,7 @@ TIoStatusOr<FIoContainerHeader> FFileIoStoreReader::ReadContainerHeader() const
 			const uint64 BlockSize = Align(CompressionBlockEntry->GetCompressedSize(), FAES::AESBlockSize);
 			if (bSigned)
 			{
-				const FSHAHash& SignatureHash = ContainerFile.BlockSignatureTable->Hashes[CompressedBlockIndex];
+				const FSHAHash& SignatureHash = ContainerFile.BlockSignatureTable[CompressedBlockIndex];
 				FSHAHash BlockHash;
 				FSHA1::HashBuffer(BlockData, BlockSize, BlockHash.Hash);
 				if (SignatureHash != BlockHash)
@@ -1020,6 +933,28 @@ TIoStatusOr<FIoContainerHeader> FFileIoStoreReader::ReadContainerHeader() const
 		UE_LOG(LogIoDispatcher, Warning, TEXT("Invalid container header in file '%s'"), *ContainerFile.FilePath);
 		ContainerHeader = FIoContainerHeader();
 	}
+
+	if (bReadSoftRefs && ContainerHeader.SoftPackageReferencesSerialInfo.Size > 0)
+	{
+		if (ContainerHeader.SoftPackageReferencesSerialInfo.Offset < 0)
+		{
+			FIoStatus Status = FIoStatusBuilder(EIoErrorCode::ReadError)
+				<< FString::Printf(TEXT("Invalid soft package reference offset '" INT64_FMT "'"), ContainerHeader.SoftPackageReferencesSerialInfo.Offset);
+			return Status;
+		}
+		if ((ContainerHeader.SoftPackageReferencesSerialInfo.Offset + ContainerHeader.SoftPackageReferencesSerialInfo.Size) > Ar.TotalSize())
+		{
+			FIoStatus Status = FIoStatusBuilder(EIoErrorCode::ReadError)
+				<< FString::Printf(TEXT("Soft package reference offset '" INT64_FMT "' and size '" INT64_FMT "' will seek past the end of archive size '" INT64_FMT "'"),
+					ContainerHeader.SoftPackageReferencesSerialInfo.Offset,
+					ContainerHeader.SoftPackageReferencesSerialInfo.Size,
+					Ar.TotalSize());
+			return Status;
+		}
+		Ar.Seek(ContainerHeader.SoftPackageReferencesSerialInfo.Offset);
+		Ar << ContainerHeader.SoftPackageReferences;
+	}
+
 	return ContainerHeader;
 }
 
@@ -1361,8 +1296,14 @@ void FFileIoStore::Shutdown()
 	FScheduler::Get().GetOversubscriptionLimitReachedEvent().Remove(OversubscriptionLimitReached);
 }
 
-TIoStatusOr<FIoContainerHeader> FFileIoStore::Mount(const TCHAR* InTocPath, int32 Order, const FGuid& EncryptionKeyGuid, const FAES::FAESKey& EncryptionKey)
+TIoStatusOr<FIoContainerHeader> FFileIoStore::Mount(
+	const TCHAR* InTocPath, 
+	int32 Order, 
+	const FGuid& EncryptionKeyGuid, 
+	const FAES::FAESKey& EncryptionKey,
+	UE::IoStore::ETocMountOptions Options)
 {
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/FileIoStore"));
 	TUniquePtr<FFileIoStoreReader> Reader(new FFileIoStoreReader(*PlatformImpl, Stats));
 	FIoStatus IoStatus = Reader->Initialize(InTocPath, Order);
 	if (!IoStatus.IsOk())
@@ -1383,7 +1324,8 @@ TIoStatusOr<FIoContainerHeader> FFileIoStore::Mount(const TCHAR* InTocPath, int3
 		}
 	}
 
-	TIoStatusOr<FIoContainerHeader> ContainerHeaderReadResult = Reader->ReadContainerHeader();
+	TIoStatusOr<FIoContainerHeader> ContainerHeaderReadResult = Reader->ReadContainerHeader(
+		EnumHasAnyFlags(Options, UE::IoStore::ETocMountOptions::WithSoftReferences));
 	FIoContainerHeader ContainerHeader;
 	if (ContainerHeaderReadResult.IsOk())
 	{
@@ -1482,6 +1424,7 @@ bool FFileIoStore::Resolve(FIoRequestImpl* Request)
 				Request->Priority);
 			Request->BackendData = ResolvedRequest;
 
+			TRACE_IOSTORE_BACKEND_REQUEST_STARTED(Request, this);
 			if (ResolvedSize > 0)
 			{
 				FFileIoStoreReadRequestList CustomRequests;
@@ -1597,7 +1540,7 @@ FAutoConsoleTaskPriority CPrio_IoDispatcherTaskPriority(
 
 void FFileIoStore::ScatterBlock(FFileIoStoreCompressedBlock* CompressedBlock, bool bIsAsync)
 {
-	LLM_SCOPE(ELLMTag::FileSystem);
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/FileIoStore"));
 	TRACE_CPUPROFILER_EVENT_SCOPE(IoDispatcherScatter);
 	
 	check(!CompressedBlock->bFailed);
@@ -1705,6 +1648,11 @@ void FFileIoStore::CompleteDispatcherRequest(FFileIoStoreResolvedRequest* Resolv
 	if (ResolvedRequest->bFailed)
 	{
 		DispatcherRequest->SetFailed();
+		TRACE_IOSTORE_BACKEND_REQUEST_FAILED(DispatcherRequest);
+	}
+	else
+	{
+		TRACE_IOSTORE_BACKEND_REQUEST_COMPLETED(DispatcherRequest, ResolvedRequest->GetResolvedSize());
 	}
 	DispatcherRequest->BackendData = nullptr;
 	if (!CompletedRequestsTail)
@@ -1785,7 +1733,7 @@ namespace FileIoStoreImpl
 
 FIoRequestImpl* FFileIoStore::GetCompletedIoRequests()
 {
-	LLM_SCOPE(ELLMTag::FileSystem);
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/FileIoStore"));
 	//TRACE_CPUPROFILER_EVENT_SCOPE(GetCompletedRequests);
 	
 	if (!bIsMultithreaded)
@@ -2040,7 +1988,7 @@ TIoStatusOr<FIoMappedRegion> FFileIoStore::OpenMapped(const FIoChunkId& ChunkId,
 			IMappedFileRegion* MappedFileRegion = MappedFileHandle->MapRegion(BlockOffset + Options.GetOffset(), ResolvedSize);
 			if (MappedFileRegion != nullptr)
 			{
-				check(IsAligned(MappedFileRegion->GetMappedPtr(), FPlatformProperties::GetMemoryMappingAlignment()));
+				check(IsAligned(MappedFileRegion->GetMappedPtr(), FPlatformMemory::GetStats().PageSize));
 				return FIoMappedRegion{ MappedFileHandle, MappedFileRegion };
 			}
 			else
@@ -2052,6 +2000,11 @@ TIoStatusOr<FIoMappedRegion> FFileIoStore::OpenMapped(const FIoChunkId& ChunkId,
 
 	// We didn't find any entry for the ChunkId.
 	return FIoStatus(EIoErrorCode::NotFound);
+}
+
+const TCHAR* FFileIoStore::GetName() const
+{
+	return TEXT("PakFile");
 }
 
 void FFileIoStore::ReopenAllFileHandles()
@@ -2107,9 +2060,9 @@ void FFileIoStore::ReadBlocks(FFileIoStoreResolvedRequest& ResolvedRequest)
 			CompressedBlock->CompressionMethod = ContainerFile->CompressionMethods[CompressionBlockEntry.GetCompressionMethodIndex()];
 			if (EnumHasAnyFlags(ContainerFile->ContainerFlags, EIoContainerFlags::Signed))
 			{
-				check(ContainerFile->BlockSignatureTable);
+				check(!ContainerFile->BlockSignatureTable.IsEmpty());
 				CompressedBlock->BlockSignatureTable = ContainerFile->BlockSignatureTable;
-				CompressedBlock->SignatureHash = &ContainerFile->BlockSignatureTable->Hashes[CompressedBlockIndex];
+				CompressedBlock->SignatureHash = &ContainerFile->BlockSignatureTable[CompressedBlockIndex];
 			}
 			CompressedBlock->RawSize = Align(CompressionBlockEntry.GetCompressedSize(), FAES::AESBlockSize); // The raw blocks size is always aligned to AES blocks size;
 
@@ -2267,86 +2220,14 @@ uint32 FFileIoStore::GetThreadId() const
 	return Thread ? Thread->GetThreadID() : 0; 
 }
 
-CSV_DEFINE_CATEGORY(IoDispatcherFileBackend, true);
-CSV_DEFINE_CATEGORY(IoDispatcherFileBackendVerbose, false);
-
-// These stats go to both insights and csv by default
-// TODO: Ideally these should go to insights even if CSV is not capturing, but not be doubled-up if both CSV and Insights are capturing
-// TODO: It would also be nice to send these to insights as int64 without unit conversion where appropriate
-// IoDispatcher thread
-CSV_DEFINE_STAT(IoDispatcherFileBackend,			FrameBytesScatteredKB);
-CSV_DEFINE_STAT(IoDispatcherFileBackend,			QueuedFilesystemReadMB);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	QueuedFilesystemReads);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	QueuedUncompressBlocks);	
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	QueuedUncompressInMB);		
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	QueuedUncompressOutMB);	
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBytesReadKB);				
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBytesUncompressedInKB);	
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBytesUncompressedOutKB);	
-
-// FileIoStore thread			
-CSV_DEFINE_STAT(IoDispatcherFileBackend,			FrameFilesystemBytesReadKB);	
-CSV_DEFINE_STAT(IoDispatcherFileBackend,			FrameSequentialReads);
-CSV_DEFINE_STAT(IoDispatcherFileBackend,			FrameSeeks);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameFilesystemReads);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameForwardSeeks);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBackwardSeeks);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameHandleChangeSeeks);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameSeekDistanceMB);	
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBlockCacheStores);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBlockCacheStoresKB);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBlockCacheHits);	
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBlockCacheHitKB);	
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBlockCacheMisses);
-CSV_DEFINE_STAT(IoDispatcherFileBackendVerbose,	FrameBlockCacheMissKB);
-
 #if UE_FILEIOSTORE_STATS_ENABLED
 
 FFileIoStoreStats::FFileIoStoreStats()
-#if COUNTERSTRACE_ENABLED
-	: QueuedReadRequestsSizeCounter(TEXT("FileIoStore/QueuedReadRequestsSize"), TraceCounterDisplayHint_Memory)
-	, CompletedReadRequestsSizeCounter(TEXT("FileIoStore/CompletedReadRequestsSize"), TraceCounterDisplayHint_Memory)
-	, QueuedCompressedSizeCounter(TEXT("FileIoStore/QueuedCompressedSize"), TraceCounterDisplayHint_Memory)
-	, QueuedUncompressedSizeCounter(TEXT("FileIoStore/QueuedUncompressedSize"), TraceCounterDisplayHint_Memory)
-	, CompletedCompressedSizeCounter(TEXT("FileIoStore/CompletedCompressedSize"), TraceCounterDisplayHint_Memory)
-	, CompletedUncompressedSizeCounter(TEXT("FileIoStore/CompletedUncompressedSize"), TraceCounterDisplayHint_Memory)
-	, FileSystemSeeksTotalDistanceCounter(TEXT("FileIoStore/FileSystemSeeksTotalDistance"), TraceCounterDisplayHint_Memory)
-	, FileSystemSeeksForwardCountCounter(TEXT("FileIoStore/FileSystemSeeksForwardCount"), TraceCounterDisplayHint_None)
-	, FileSystemSeeksBackwardCountCounter(TEXT("FileIoStore/FileSystemSeeksBackwardCount"), TraceCounterDisplayHint_None)
-	, FileSystemSeeksChangeHandleCountCounter(TEXT("FileIoStore/FileSystemSeeksChangeHandleCount"), TraceCounterDisplayHint_None)
-	, FileSystemCompletedRequestsSizeCounter(TEXT("FileIoStore/FileSystemCompletedRequestsSize"), TraceCounterDisplayHint_Memory)
-	, BlockCacheStoredSizeCounter(TEXT("FileIoStore/BlockCacheStoredSize"), TraceCounterDisplayHint_Memory)
-	, BlockCacheHitSizeCounter(TEXT("FileIoStore/BlockCacheHitSize"), TraceCounterDisplayHint_Memory)
-	, BlockCacheMissedSizeCounter(TEXT("FileIoStore/BlockCacheMissedSize"), TraceCounterDisplayHint_Memory)
-	, ScatteredSizeCounter(TEXT("FileIoStore/ScatteredSize"), TraceCounterDisplayHint_Memory)
-	, TocMemoryCounter(TEXT("FileIoStore/TocMemory"), TraceCounterDisplayHint_Memory)
-	, AvailableBuffersCounter(TEXT("FileIoStore/AvailableBuffers"), TraceCounterDisplayHint_None)
-#endif
 {
-#if CSV_PROFILER_STATS
-	TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FFileIoStoreStats::CsvTick));
-#endif
 }
 
 FFileIoStoreStats::~FFileIoStoreStats()
 {
-#if CSV_PROFILER_STATS
-	FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
-#endif
-}
-
-bool FFileIoStoreStats::CsvTick(float DeltaTime)
-{
-#if CSV_PROFILER_STATS
-	CSV_CUSTOM_STAT_DEFINED(QueuedFilesystemReadMB, BytesToApproxMB(QueuedFilesystemReadBytes), ECsvCustomStatOp::Set);
-	CSV_CUSTOM_STAT_DEFINED(QueuedFilesystemReads, (int32)QueuedFilesystemReads, ECsvCustomStatOp::Set);
-
-	CSV_CUSTOM_STAT_DEFINED(QueuedUncompressBlocks, int32(QueuedUncompressBlocks), ECsvCustomStatOp::Set);
-	CSV_CUSTOM_STAT_DEFINED(QueuedUncompressInMB, BytesToApproxMB(QueuedUncompressBytesIn), ECsvCustomStatOp::Set);
-	CSV_CUSTOM_STAT_DEFINED(QueuedUncompressOutMB, BytesToApproxMB(QueuedUncompressBytesOut), ECsvCustomStatOp::Set);
-#endif
-
-	return true;
 }
 
 void FFileIoStoreStats::OnReadRequestsQueued(const FFileIoStoreReadRequestList& Requests)
@@ -2359,89 +2240,33 @@ void FFileIoStoreStats::OnReadRequestsQueued(const FFileIoStoreReadRequestList& 
 		TotalBytes += Request->Size;
 	}
 
-#if CSV_PROFILER_STATS
-	QueuedFilesystemReadBytes += TotalBytes;
-	QueuedFilesystemReads += NumReads;
-#endif
-
-#if COUNTERSTRACE_ENABLED
-	QueuedReadRequestsSizeCounter.Add(TotalBytes);
-#endif
+	Stats.OnReadRequestsQueued(TotalBytes, NumReads);
 }
 
 void FFileIoStoreStats::OnFilesystemReadStarted(const FFileIoStoreReadRequest* Request)
 {
-	CSV_CUSTOM_STAT_DEFINED(FrameFilesystemReads, 1, ECsvCustomStatOp::Accumulate);
-
-	if (LastContainerFilePartition != Request->ContainerFilePartition)
-	{
-		OnHandleChangeSeek();
-	}
-	else if (LastOffset == Request->Offset)
-	{
-		OnSequentialRead();
-	}
-	else
-	{
-		OnSeek(LastOffset, Request->Offset);
-	}
-	LastOffset = Request->Offset + Request->Size;
-	LastContainerFilePartition = Request->ContainerFilePartition;
-
-	CSV_CUSTOM_STAT_DEFINED(FrameFilesystemReads, 1, ECsvCustomStatOp::Accumulate);
+	Stats.OnFilesystemReadStarted(uint64(Request->ContainerFilePartition), Request->Offset, Request->Size);
 }
 
 void FFileIoStoreStats::OnFilesystemReadsStarted(const FFileIoStoreReadRequestList& Requests)
 {
-	int64 TotalBytes = 0;
-	int32 NumReads = 0;
 	for (const FFileIoStoreReadRequest* Request : Requests)
 	{
-		if (LastContainerFilePartition != Request->ContainerFilePartition)
-		{
-			OnHandleChangeSeek();
-		}
-		else if (LastOffset == Request->Offset)
-		{
-			OnSequentialRead();
-		}
-		else
-		{
-			OnSeek(LastOffset, Request->Offset);
-		}
-
-		LastOffset = Request->Offset + Request->Size;
-		LastContainerFilePartition = Request->ContainerFilePartition;
-
-		++NumReads;
-		TotalBytes += Request->Size;
+		Stats.OnFilesystemReadStarted(uint64(Request->ContainerFilePartition), Request->Offset, Request->Size);
 	}
-
-	CSV_CUSTOM_STAT_DEFINED(FrameFilesystemReads, NumReads, ECsvCustomStatOp::Accumulate);
 }
 
 void FFileIoStoreStats::OnFilesystemReadCompleted(const FFileIoStoreReadRequest* CompletedRequest)
 {
-	CSV_CUSTOM_STAT_DEFINED(FrameFilesystemBytesReadKB, BytesToApproxKB(CompletedRequest->Size), ECsvCustomStatOp::Accumulate);
-#if COUNTERSTRACE_ENABLED
-	FileSystemCompletedRequestsSizeCounter.Add(CompletedRequest->Size);
-#endif
+	Stats.OnFilesystemReadCompleted(uint64(CompletedRequest->ContainerFilePartition), CompletedRequest->Offset, CompletedRequest->Size);
 }
 
 void FFileIoStoreStats::OnFilesystemReadsCompleted(const FFileIoStoreReadRequestList& CompletedRequests)
 {
-	int64 TotalBytes = 0;
-	int32 NumReads = 0;
 	for (const FFileIoStoreReadRequest* Request : CompletedRequests)
 	{
-		++NumReads;
-		TotalBytes += Request->Size;
+		Stats.OnFilesystemReadCompleted(uint64(Request->ContainerFilePartition), Request->Offset, Request->Size);
 	}
-
-	CSV_CUSTOM_STAT_DEFINED(FrameFilesystemBytesReadKB, BytesToApproxKB(TotalBytes), ECsvCustomStatOp::Accumulate);
-#if COUNTERSTRACE_ENABLED
-	FileSystemCompletedRequestsSizeCounter.Add(TotalBytes);
-#endif
 }
 
 void FFileIoStoreStats::OnReadRequestsCompleted(const FFileIoStoreReadRequestList& CompletedRequests)
@@ -2453,162 +2278,57 @@ void FFileIoStoreStats::OnReadRequestsCompleted(const FFileIoStoreReadRequestLis
 		++NumReads;
 		TotalBytes += Request->Size;
 	}
-
-#if CSV_PROFILER_STATS
-	QueuedFilesystemReadBytes -= TotalBytes;
-	QueuedFilesystemReads -= NumReads;
-#endif
-
-	CSV_CUSTOM_STAT_DEFINED(FrameBytesReadKB, BytesToApproxKB(TotalBytes), ECsvCustomStatOp::Accumulate); // TODO: Send to insights if CSV is disabled
-
-#if COUNTERSTRACE_ENABLED
-	QueuedReadRequestsSizeCounter.Subtract(TotalBytes);
-	CompletedReadRequestsSizeCounter.Add(TotalBytes);
-#endif
+	Stats.OnReadRequestsCompleted(TotalBytes, NumReads);
 }
 
 void FFileIoStoreStats::OnDecompressQueued(const FFileIoStoreCompressedBlock* CompressedBlock)
 {
-#if CSV_PROFILER_STATS
-	++QueuedUncompressBlocks;
-	QueuedUncompressBytesIn += CompressedBlock->CompressedSize;
-	QueuedUncompressBytesOut += CompressedBlock->UncompressedSize;
-#endif
-
-#if COUNTERSTRACE_ENABLED
-	QueuedCompressedSizeCounter.Add(CompressedBlock->CompressedSize);
-	QueuedUncompressedSizeCounter.Add(CompressedBlock->UncompressedSize);
-#endif
+	Stats.OnDecompressQueued(CompressedBlock->CompressedSize, CompressedBlock->UncompressedSize);
 }
 
 void FFileIoStoreStats::OnDecompressComplete(const FFileIoStoreCompressedBlock* CompressedBlock)
 {
-#if CSV_PROFILER_STATS
-	--QueuedUncompressBlocks;
-	QueuedUncompressBytesIn -= CompressedBlock->CompressedSize;
-	QueuedUncompressBytesOut -= CompressedBlock->UncompressedSize;
-#endif
-
-	CSV_CUSTOM_STAT_DEFINED(FrameBytesUncompressedInKB, BytesToApproxKB(CompressedBlock->CompressedSize), ECsvCustomStatOp::Accumulate); 
-	CSV_CUSTOM_STAT_DEFINED(FrameBytesUncompressedOutKB, BytesToApproxKB(CompressedBlock->UncompressedSize), ECsvCustomStatOp::Accumulate);
-
-#if COUNTERSTRACE_ENABLED
-	QueuedCompressedSizeCounter.Subtract(CompressedBlock->CompressedSize);
-	QueuedUncompressedSizeCounter.Subtract(CompressedBlock->UncompressedSize);
-
-	CompletedCompressedSizeCounter.Add(CompressedBlock->CompressedSize);
-	CompletedUncompressedSizeCounter.Add(CompressedBlock->UncompressedSize);
-#endif
+	Stats.OnDecompressComplete(CompressedBlock->CompressedSize, CompressedBlock->UncompressedSize);
 }
 
 void FFileIoStoreStats::OnBytesScattered(int64 NumBytes)
 {
-	CSV_CUSTOM_STAT_DEFINED(FrameBytesScatteredKB, BytesToApproxKB(NumBytes), ECsvCustomStatOp::Accumulate);
-#if COUNTERSTRACE_ENABLED
-	ScatteredSizeCounter.Add(NumBytes);
-#endif
-}
-
-void FFileIoStoreStats::OnSequentialRead()
-{
-	CSV_CUSTOM_STAT_DEFINED(FrameSequentialReads, 1, ECsvCustomStatOp::Accumulate);
-}
-
-void FFileIoStoreStats::OnSeek(uint64 PrevOffset, uint64 NewOffset)
-{
-	if (NewOffset > PrevOffset)
-	{
-		int64 Delta = NewOffset - PrevOffset;
-
-		CSV_CUSTOM_STAT_DEFINED(FrameForwardSeeks, 1, ECsvCustomStatOp::Accumulate);
-		CSV_CUSTOM_STAT_DEFINED(FrameSeekDistanceMB, BytesToApproxMB(Delta), ECsvCustomStatOp::Accumulate);
-
-#if COUNTERSTRACE_ENABLED
-		FileSystemSeeksTotalDistanceCounter.Add(Delta);
-		FileSystemSeeksForwardCountCounter.Increment();
-#endif
-	}
-	else
-	{
-		int64 Delta = PrevOffset - NewOffset;
-		CSV_CUSTOM_STAT_DEFINED(FrameBackwardSeeks, 1, ECsvCustomStatOp::Accumulate);
-		CSV_CUSTOM_STAT_DEFINED(FrameSeekDistanceMB, BytesToApproxMB(Delta), ECsvCustomStatOp::Accumulate);
-
-#if COUNTERSTRACE_ENABLED
-		FileSystemSeeksTotalDistanceCounter.Add(Delta);
-		FileSystemSeeksBackwardCountCounter.Increment();
-#endif
-	}
-
-	CSV_CUSTOM_STAT_DEFINED(FrameSeeks, 1, ECsvCustomStatOp::Accumulate);
-}
-
-void FFileIoStoreStats::OnHandleChangeSeek()
-{
-	CSV_CUSTOM_STAT_DEFINED(FrameHandleChangeSeeks, 1, ECsvCustomStatOp::Accumulate);
-	CSV_CUSTOM_STAT_DEFINED(FrameSeeks, 1, ECsvCustomStatOp::Accumulate);
-
-#if COUNTERSTRACE_ENABLED
-	FileSystemSeeksChangeHandleCountCounter.Increment();
-#endif
+	Stats.OnBytesScattered(NumBytes);
 }
 
 void FFileIoStoreStats::OnBlockCacheStore(uint64 NumBytes)
 {
-	CSV_CUSTOM_STAT_DEFINED(FrameBlockCacheStores, 1, ECsvCustomStatOp::Accumulate);
-	CSV_CUSTOM_STAT_DEFINED(FrameBlockCacheStoresKB, BytesToApproxKB(NumBytes), ECsvCustomStatOp::Accumulate);
-
-#if COUNTERSTRACE_ENABLED
-	BlockCacheStoredSizeCounter.Add(NumBytes);
-#endif
+	Stats.OnBlockCacheStore(NumBytes);
 }
 
 void FFileIoStoreStats::OnBlockCacheHit(uint64 NumBytes)
 {
-	CSV_CUSTOM_STAT_DEFINED(FrameBlockCacheHits, 1, ECsvCustomStatOp::Accumulate);
-	CSV_CUSTOM_STAT_DEFINED(FrameBlockCacheHitKB, BytesToApproxKB(NumBytes), ECsvCustomStatOp::Accumulate);
-
-#if COUNTERSTRACE_ENABLED
-	BlockCacheHitSizeCounter.Add(NumBytes);
-#endif
+	Stats.OnBlockCacheHit(NumBytes);
 }
 
 void FFileIoStoreStats::OnBlockCacheMiss(uint64 NumBytes)
 {
-	CSV_CUSTOM_STAT_DEFINED(FrameBlockCacheMisses, 1, ECsvCustomStatOp::Accumulate);
-	CSV_CUSTOM_STAT_DEFINED(FrameBlockCacheMissKB, BytesToApproxKB(NumBytes), ECsvCustomStatOp::Accumulate);
-
-#if COUNTERSTRACE_ENABLED
-	BlockCacheMissedSizeCounter.Add(NumBytes);
-#endif
+	Stats.OnBlockCacheMiss(NumBytes);
 }
 
 void FFileIoStoreStats::OnTocMounted(uint64 AllocatedSize)
 {
-#if COUNTERSTRACE_ENABLED
-	TocMemoryCounter.Add(AllocatedSize);
-#endif
+	Stats.OnTocMounted(AllocatedSize);
 }
 
 void FFileIoStoreStats::OnTocUnmounted(uint64 AllocatedSize)
 {
-#if COUNTERSTRACE_ENABLED
-	TocMemoryCounter.Subtract(AllocatedSize);
-#endif
+	Stats.OnTocUnmounted(AllocatedSize);
 }
 
 void FFileIoStoreStats::OnBufferReleased()
 {
-#if COUNTERSTRACE_ENABLED
-	AvailableBuffersCounter.Increment();
-#endif
+	Stats.OnBufferReleased();
 }
 
 void FFileIoStoreStats::OnBufferAllocated()
 {
-#if COUNTERSTRACE_ENABLED
-	AvailableBuffersCounter.Decrement();
-#endif
+	Stats.OnBufferAllocated();
 }
 
 #endif

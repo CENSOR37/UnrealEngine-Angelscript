@@ -36,11 +36,17 @@ public:
 	virtual bool CanUserEditTitle() const override { return false; }
 #endif
 
+	static PCG_API TOptional<FName> GetCollisionFreeNodeName(const UPCGGraph* InGraph, FName BaseName);
+
 protected:
 	virtual TArray<FPCGPinProperties> InputPinProperties() const override;
 	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
 	virtual FPCGElementPtr CreateElement() const override;
-	virtual bool ComputeOutputPinDataDesc(const UPCGPin* OutputPin, const UPCGDataBinding* Binding, FPCGDataCollectionDesc& OutDesc) const override;
+	virtual bool HasExecutionDependencyPin() const override { return false; }
+#if WITH_EDITOR
+	virtual TArray<FPCGPreconfiguredInfo> GetConversionInfo() const override;
+#endif // WITH_EDITOR
+	virtual bool ConvertNode(const FPCGPreconfiguredInfo& ConversionInfo) override;
 	//~End UPCGSettings interface
 };
 
@@ -49,6 +55,12 @@ UCLASS(MinimalAPI, ClassGroup = (Procedural))
 class UPCGNamedRerouteBaseSettings : public UPCGRerouteSettings
 {
 	GENERATED_BODY()
+
+public:
+#if WITH_EDITOR
+	virtual bool CanUserEditTitle() const override { return true; }
+#endif
+
 };
 
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
@@ -65,11 +77,10 @@ public:
 
 protected:
 	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
-
-public:
 #if WITH_EDITOR
-	virtual bool CanUserEditTitle() const override { return true; }
-#endif
+	virtual TArray<FPCGPreconfiguredInfo> GetConversionInfo() const override;
+#endif // WITH_EDITOR
+	virtual bool ConvertNode(const FPCGPreconfiguredInfo& ConversionInfo) override;
 };
 
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
@@ -86,6 +97,10 @@ public:
 
 protected:
 	virtual TArray<FPCGPinProperties> InputPinProperties() const override;
+#if WITH_EDITOR
+	virtual TArray<FPCGPreconfiguredInfo> GetConversionInfo() const override { return {}; }
+#endif // WITH_EDITOR
+	virtual bool ConvertNode(const FPCGPreconfiguredInfo& ConversionInfo) override { return false; }
 
 public:
 	/** Very counter-intuitive but reroute nodes are normally culled by other means, if they aren't we want to make sure they log errors. */
@@ -101,4 +116,5 @@ class FPCGRerouteElement : public IPCGElement
 {
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };

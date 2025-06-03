@@ -18,6 +18,7 @@
 #include "UObject/RenderingObjectVersion.h"
 #include "SceneTypes.h"
 #include "DrawDebugHelpers.h"
+#include "StateStream/StaticMeshStateStreamHandle.h"
 #include "StaticMeshComponent.generated.h"
 
 class FColorVertexBuffer;
@@ -30,6 +31,7 @@ class ULightComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
 class UNavCollisionBase;
+class UWorld;
 struct FConvexVolume;
 struct FEngineShowFlags;
 struct FNavigableGeometryExport;
@@ -133,6 +135,10 @@ private:
 #endif
 	ENGINE_API void NotifyIfStaticMeshChanged();
 
+#if WITH_STATE_STREAM_ACTOR
+	FStaticMeshHandle MeshHandle;
+#endif
+
 public:
 	/** Helper function to get the FName of the private static mesh member */
 	static const FName GetMemberNameChecked_StaticMesh() { return GET_MEMBER_NAME_CHECKED(UStaticMeshComponent, StaticMesh); }
@@ -188,6 +194,9 @@ protected:
 
 	/** Whether mesh painting is supported. This is can be set by derived component types that don't support mesh painting. */
 	uint8 bSupportMeshPainting : 1;
+
+	/** Whether PrecachedPSOs was called. */
+	uint8 bPrecachedPSOs : 1;
 
 public:
 
@@ -324,19 +333,19 @@ public:
 	uint8 bEnableTextureColorMeshPainting : 1;
 
 	/** Whether to override the MeshPaintTextureCoordinateIndex set on the static mesh. */
-	UPROPERTY(EditAnywhere, Category = "Mesh Painting", meta=(InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mesh Painting", meta=(InlineEditConditionToggle))
 	uint8 bOverrideMeshPaintTextureCoordinateIndex : 1;
 
 	/** Whether to override the MeshPaintTextureCoordinateIndex set on the static mesh. */
-	UPROPERTY(EditAnywhere, Category = "Mesh Painting", meta=(InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mesh Painting", meta=(InlineEditConditionToggle))
 	uint8 bOverrideMeshPaintTextureResolution : 1;
 
 	/** The overriden coordinate index to use when texture color painting on this component. */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Mesh Painting", meta=(UIMin = "0", UIMax = "3", editcondition = "bOverrideMeshPaintTextureCoordinateIndex"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "Mesh Painting", meta=(UIMin = "0", UIMax = "3", editcondition = "bOverrideMeshPaintTextureCoordinateIndex"))
 	int32 OverriddenMeshPaintTextureCoordinateIndex;
 
 	/** The overriden resolution of texture color mesh paint textures on this component. */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Mesh Painting", meta = (UIMin = "0", UIMax = "4096", ClampMax = "4096", editcondition = "bOverrideMeshPaintTextureResolution"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "Mesh Painting", meta = (UIMin = "0", UIMax = "4096", ClampMax = "4096", editcondition = "bOverrideMeshPaintTextureResolution"))
 	int32 OverriddenMeshPaintTextureResolution;
 
 	/** Light map resolution to use on this component, used if bOverrideLightMapRes is true and there is a valid StaticMesh. */
@@ -356,6 +365,9 @@ public:
 	/** Set this to override the locally stored mesh paint texture. */
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture> MeshPaintTextureOverride;
+
+	UPROPERTY(Transient, Experimental)
+	TObjectPtr<UTexture> MaterialCacheTexture;
 
 	/** 
 	 * Controls how dark the dynamic indirect shadow can be.
@@ -503,11 +515,7 @@ public:
 	ENGINE_API virtual void UpdateBounds() override;
 #endif // WITH_EDITOR
 #if WITH_EDITORONLY_DATA
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	ENGINE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 #endif // WITH_EDITORONLY_DATA
 	ENGINE_API virtual void PostLoad() override;
 	ENGINE_API virtual bool IsPostLoadThreadSafe() const override;
@@ -547,9 +555,25 @@ protected:
 	ENGINE_API virtual void CreateRenderState_Concurrent(FRegisterComponentContext* Context) override;
 	ENGINE_API virtual void OnCreatePhysicsState() override;
 	ENGINE_API virtual void OnDestroyPhysicsState() override;
+	ENGINE_API virtual void OnAsyncDestroyPhysicsStateEnd_GameThread() override;
 	ENGINE_API virtual bool ShouldCreatePhysicsState() const override;
 	ENGINE_API virtual bool ShouldCreateRenderState() const override;
+	ENGINE_API virtual bool ShouldIncrementalPreRegister(UWorld* WorldContext) const override;
+
+	
+	/**
+	 * Get all default LOD sections overlay materials used by a mesh.
+	 *
+	 * The implementer must add all LOD sections and set them to null if there is no value.
+	 * We need all sections in case they are all active we wont add the global mesh MaterialOverlay in GetUseMaterials or GetMaterialRelevance.
+	 */
+	ENGINE_API virtual void GetDefaultMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotOverlayMaterials) const override;
+
 public:
+
+	ENGINE_API virtual bool AllowsAsyncPhysicsStateCreation() const override;
+	ENGINE_API virtual bool AllowsAsyncPhysicsStateDestruction() const override;
+	ENGINE_API virtual void PrecachePSOs() override;
 	ENGINE_API virtual void InvalidateLightingCacheDetailed(bool bInvalidateBuildEnqueuedLighting, bool bTranslationOnly) override;
 	ENGINE_API virtual UObject const* AdditionalStatObject() const override;
 #if WITH_EDITOR
@@ -558,6 +582,9 @@ public:
 #endif
 	ENGINE_API virtual TStructOnScope<FActorComponentInstanceData> GetComponentInstanceData() const override;
 	ENGINE_API virtual bool IsHLODRelevant() const override;
+#if WITH_EDITOR
+	ENGINE_API virtual void ComputeHLODHash(class FHLODHashBuilder& HashBuilder) const override;
+#endif
 	//~ End UActorComponent Interface.
 
 	//~ Begin UPrimitiveComponent Interface.
@@ -723,6 +750,9 @@ public:
 	ENGINE_API void CopyInstanceVertexColorsIfCompatible( const UStaticMeshComponent* SourceComponent );
 #endif
 
+	UE_DEPRECATED(5.6, "Use UPrimitiveComponent::IsFirstPersonRelevant() instead.")
+	bool IsStaticMeshFirstPersonRelevant() const { return FirstPersonPrimitiveType != EFirstPersonPrimitiveType::None; }
+
 	/**
 	 * Removes instance vertex colors from the specified LOD
 	 * @param LODToRemoveColorsFrom Index of the LOD to remove instance colors from
@@ -735,9 +765,6 @@ public:
 	 */
 	ENGINE_API void RemoveInstanceVertexColors();
 #endif
-
-	UE_DEPRECATED(4.27, "This function is no longer used")
-	ENGINE_API void UpdatePreCulledData(int32 LODIndex, const TArray<uint32>& PreCulledData, const TArray<int32>& NumTrianglesPerSection);
 
 #if WITH_EDITORONLY_DATA
 	/**
@@ -770,6 +797,19 @@ public:
 	ENGINE_API bool CanMeshPaintTextureColors() const;
 	/** Returns the size to use when creating a mesh paint texture on this component. */
 	ENGINE_API int32 GetMeshPaintTextureResolution() const;
+
+	FORCEINLINE bool IsReverseCulling() const { return bReverseCulling; }
+	FORCEINLINE bool IsDisallowNanite() const { return bDisallowNanite; }
+	FORCEINLINE bool IsForceDisableNanite() const { return bForceDisableNanite; }
+	FORCEINLINE bool IsForceNaniteForMasked() const { return bForceNaniteForMasked; }
+	FORCEINLINE int32 GetForcedLodModel() const { return ForcedLodModel; }
+	FORCEINLINE bool GetOverrideMinLOD() const { return bOverrideMinLOD; }
+	FORCEINLINE int32 GetMinLOD() const { return MinLOD; }
+	FORCEINLINE bool GetForceNaniteForMasked() const { return bForceNaniteForMasked; }
+
+#if WITH_EDITORONLY_DATA
+	bool IsDisplayNaniteFallbackMesh() const { return bDisplayNaniteFallbackMesh; }
+#endif
 
 private:
 	/** Initializes the resources used by the static mesh component. */
@@ -872,6 +912,8 @@ private:
 	FOnGetNaniteResources OnGetNaniteResourcesEvent;
 
 	friend class FStaticMeshComponentRecreateRenderStateContext;
+	friend class FStaticMeshComponentHelper;
+	friend class FInstancedStaticMeshComponentHelper;
 };
 
 /** Vertex data stored per-LOD */

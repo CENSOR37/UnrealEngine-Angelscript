@@ -21,22 +21,16 @@ EUserPresenceStatus StatusV1toV2(EOnlinePresenceState::Type Status)
 	{
 	case EOnlinePresenceState::Online:
 		return EUserPresenceStatus::Online;
-		break;
 	case EOnlinePresenceState::Offline:
 		return EUserPresenceStatus::Offline;
-		break;
 	case EOnlinePresenceState::Away:
 		return EUserPresenceStatus::Away;
-		break;
 	case EOnlinePresenceState::ExtendedAway:
 		return EUserPresenceStatus::ExtendedAway;
-		break;
 	case EOnlinePresenceState::DoNotDisturb:
 		return EUserPresenceStatus::DoNotDisturb;
-		break;
 	default:
 		return EUserPresenceStatus::Unknown;
-		break;
 	}
 }
 
@@ -46,22 +40,16 @@ EOnlinePresenceState::Type StatusV2toV1(EUserPresenceStatus Status)
 	{
 	case EUserPresenceStatus::Offline:
 		return EOnlinePresenceState::Offline;
-		break;
 	case EUserPresenceStatus::Online:
 		return EOnlinePresenceState::Online;
-		break;
 	case EUserPresenceStatus::Away:
 		return EOnlinePresenceState::Away;
-		break;
 	case EUserPresenceStatus::ExtendedAway:
 		return EOnlinePresenceState::ExtendedAway;
-		break;
 	case EUserPresenceStatus::DoNotDisturb:
 		return EOnlinePresenceState::DoNotDisturb;
-		break;
 	default:
 		return EOnlinePresenceState::Offline; // no default/unknown value for V1
-		break;
 	}
 }
 
@@ -81,7 +69,7 @@ EUserPresenceGameStatus GameStatusV1toV2(FOnlineUserPresence& Presence)
 	}
 }
 
-void PropertiesV1toV2(FOnlineKeyValuePairs<FPresenceKey, FVariantData>& PropertiesIn, TMap<FString, FPresenceVariant> PropertiesOut)
+void PropertiesV1toV2(FOnlineKeyValuePairs<FPresenceKey, FVariantData>& PropertiesIn, TMap<FString, FPresenceVariant>& PropertiesOut)
 {
 	for (const TPair<FPresenceKey, FVariantData>& Pair : PropertiesIn)
 	{

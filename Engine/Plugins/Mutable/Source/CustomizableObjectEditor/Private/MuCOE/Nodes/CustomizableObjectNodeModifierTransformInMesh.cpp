@@ -33,19 +33,42 @@ void UCustomizableObjectNodeModifierTransformInMesh::AllocateDefaultPins(UCustom
 	TransformPin->bDefaultValueIsIgnored = true;
 	
 	(void)CustomCreatePin(EGPD_Output, Schema->PC_Modifier, FName(OutputPinName));
+
+	//Create Node Modifier Common Pins
+	Super::AllocateDefaultPins(RemapPins);
 }
 
-UEdGraphPin* UCustomizableObjectNodeModifierTransformInMesh::OutputPin() const
+
+void UCustomizableObjectNodeModifierTransformInMesh::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+
+	if (PropertyChangedEvent.Property == nullptr)
+	{
+		return;
+	}
+	
+	if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UCustomizableObjectNodeModifierTransformInMesh, BoundingMeshTransform))
+	{
+		if (TransformChangedDelegate.IsBound())
+		{
+			TransformChangedDelegate.Broadcast(BoundingMeshTransform);
+		}
+	}
+}
+
+
+UEdGraphPin* UCustomizableObjectNodeModifierTransformInMesh::GetOutputPin() const
 {
 	return FindPin(OutputPinName);
 }
 
-UEdGraphPin* UCustomizableObjectNodeModifierTransformInMesh::BoundingMeshPin() const
+UEdGraphPin* UCustomizableObjectNodeModifierTransformInMesh::GetBoundingMeshPin() const
 {
 	return FindPin(BoundingMeshPinName);
 }
 
-UEdGraphPin* UCustomizableObjectNodeModifierTransformInMesh::TransformPin() const
+UEdGraphPin* UCustomizableObjectNodeModifierTransformInMesh::GetTransformPin() const
 {
 	return FindPin(TransformPinName);
 }

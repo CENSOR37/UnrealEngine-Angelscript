@@ -6,12 +6,143 @@
 #include "MassProcessor.h"
 #include "TypedElementDatabaseEnvironment.h"
 #include "Commands/EditorDataStorageCommandBuffer.h"
+#include "Elements/Common/TypedElementDataStorageLog.h"
 #include "Misc/OutputDevice.h"
 #include "Processors/TypedElementProcessorAdaptors.h"
 
 namespace UE::Editor::DataStorage
 {
+	namespace Private
+	{
+		bool bUseTedsMatchFunction = true;
+		static FAutoConsoleVariableRef CVarUseTedsMatchFunction(
+			TEXT("TEDS.Feature.UseTedsMatchFunction"), bUseTedsMatchFunction,
+			TEXT("Override the Mass query's match function to use the TEDS match function"),
+			ECVF_Default);
+	}
 	const FQueryDescription FExtendedQueryStore::EmptyDescription{};
+
+	class FEnvironmentQueryConditionCompileContext : public Queries::IQueryConditionCompileContext
+	{
+	public:
+		explicit FEnvironmentQueryConditionCompileContext(FEnvironment& InEnvironment)
+			: Environment(InEnvironment)
+		{}
+		FEnvironmentQueryConditionCompileContext(const FEnvironmentQueryConditionCompileContext&) = delete;
+		FEnvironmentQueryConditionCompileContext(FEnvironmentQueryConditionCompileContext&&) = delete;
+		FEnvironmentQueryConditionCompileContext& operator=(const FEnvironmentQueryConditionCompileContext&) = delete;
+		FEnvironmentQueryConditionCompileContext& operator=(FEnvironmentQueryConditionCompileContext&&) = delete;
+		
+		virtual const UScriptStruct* GenerateDynamicColumn(const FDynamicColumnDescription& Description) const override
+		{
+			return Environment.GenerateDynamicColumn(*Description.TemplateType, Description.Identifier);
+		}
+	private:
+		FEnvironment& Environment;
+	};
+
+	struct FTedsQueryArchetypeMatchOverride
+	{
+		bool Match(const FMassArchetypeCompositionDescriptor& CompositionDescriptor) const;
+		
+		FExtendedQueryStore::Handle QueryHandle;
+		FEnvironment& Environment;
+	};
+
+	static void FORCENOINLINE PrintQueryCompositionToLog(const FMassArchetypeCompositionDescriptor& CompositionDescriptor)
+	{
+		TStringBuilder<512> StringBuilder;
+		StringBuilder.Append( TEXT("Composition Descriptor:\nColumns: {"));
+		{
+			int32 FragmentsProcessed = 0;
+			const int32 FragmentCount = CompositionDescriptor.Fragments.CountStoredTypes();
+			for(auto IndexIterator = CompositionDescriptor.Fragments.GetIndexIterator(); IndexIterator; ++IndexIterator)
+			{
+				StringBuilder.Append(CompositionDescriptor.Fragments.GetTypeAtIndex(*IndexIterator)->GetName());
+				if (FragmentsProcessed != FragmentCount - 1)
+				{
+					StringBuilder.Append(TEXT(", "));
+				}
+				++FragmentsProcessed;
+			}
+			StringBuilder.Append(TEXT("}\n"));
+		}
+		{
+			int32 TagsProcessed = 0;
+			const int32 TagsCount = CompositionDescriptor.Tags.CountStoredTypes();
+			StringBuilder.Append(TEXT("Tags: {"));
+			for(auto IndexIterator = CompositionDescriptor.Tags.GetIndexIterator(); IndexIterator; ++IndexIterator)
+			{
+				StringBuilder.Append(CompositionDescriptor.Tags.GetTypeAtIndex(*IndexIterator)->GetName());
+				if (TagsProcessed != TagsCount - 1)
+				{
+					StringBuilder.Append(TEXT(", "));
+				}
+				++TagsProcessed;
+			}
+			StringBuilder.Append(TEXT("}"));
+		}
+		UE_LOG(LogEditorDataStorage, Error, TEXT("%s"), StringBuilder.ToString());
+	}
+	
+	bool FTedsQueryArchetypeMatchOverride::Match(const FMassArchetypeCompositionDescriptor& CompositionDescriptor) const
+	{
+		FExtendedQuery* Query = Environment.GetQueryStore().Get(QueryHandle);
+		if (UNLIKELY(!ensureAlwaysMsgf(Query != nullptr, TEXT("Invalid query discovered in Match function"))))
+		{
+			PrintQueryCompositionToLog(CompositionDescriptor);
+			// Failing this is likely a result of subqueries of a processor being unregistered without the processor being unregistered.
+			return false;
+		}
+		if (Query->Description.Conditions)
+		{
+			TArray<TWeakObjectPtr<const UScriptStruct>, TInlineAllocator<64>> ColumnTypes;
+			auto FragmentIterator = CompositionDescriptor.Fragments.GetIndexIterator(true);
+			while (FragmentIterator)
+			{
+				const UScriptStruct* FragmentStruct = CompositionDescriptor.Fragments.GetTypeAtIndex(*FragmentIterator);
+				ColumnTypes.Add(FragmentStruct);
+				++FragmentIterator;
+			}
+			
+			// Check if the archetype matches the selected columns
+			for (int32 Index = 0, SelectionTypesCount = Query->Description.SelectionTypes.Num(); Index < SelectionTypesCount; ++Index)
+			{
+				if (Query->Description.SelectionAccessTypes[Index] != EQueryAccessType::OptionalReadOnly)
+				{
+					if(!ColumnTypes.Contains(Query->Description.SelectionTypes[Index]))
+					{
+						// Archetype doesn't have the required selected column, so reject the archetype outright.
+						return false;
+					}
+				}
+			}
+
+			// Then ensure it also matches the query conditions
+			auto TagIterator = CompositionDescriptor.Tags.GetIndexIterator(true);			
+			while (TagIterator)
+			{
+				const UScriptStruct* TagStruct = CompositionDescriptor.Tags.GetTypeAtIndex(*TagIterator);
+				ColumnTypes.Add(TagStruct);
+				++TagIterator;
+			}
+
+			constexpr bool bAvailableColumnsAreSorted = false;
+			const bool bMatchesQueryConditions = Query->Description.Conditions->Verify(MakeArrayView(ColumnTypes.GetData(),  ColumnTypes.Num()), bAvailableColumnsAreSorted);
+
+			return bMatchesQueryConditions;
+		}
+		else
+		{
+			return Query->GetQuery()->DoesArchetypeMatchRequirements(CompositionDescriptor);
+		}
+
+	}
+	
+	FExtendedQueryStore::FExtendedQueryStore(FDynamicColumnGenerator& InDynamicColumnGenerator)
+		: DynamicColumnGenerator(&InDynamicColumnGenerator)
+	{
+	}
 
 	FExtendedQueryStore::Handle FExtendedQueryStore::RegisterQuery(
 		FQueryDescription Query,
@@ -23,11 +154,12 @@ namespace UE::Editor::DataStorage
 		FExtendedQuery& StoredQuery = GetMutableChecked(Result);
 		StoredQuery.Description = MoveTemp(Query);
 
-		FMassEntityQuery& NativeQuery = SetupNativeQuery(StoredQuery.Description, StoredQuery);
+		FMassEntityQuery& NativeQuery = SetupNativeQuery(StoredQuery.Description, StoredQuery, Environment);
+
 		bool bContinueSetup =               SetupDynamicColumns(StoredQuery.Description, Environment);
 		bContinueSetup = bContinueSetup &&	SetupSelectedColumns(StoredQuery.Description, NativeQuery);
 		bContinueSetup = bContinueSetup && SetupChunkFilters(Result, StoredQuery.Description, Environment, NativeQuery);
-		bContinueSetup = bContinueSetup && SetupConditions(StoredQuery.Description, NativeQuery);
+		bContinueSetup = bContinueSetup && SetupConditions(StoredQuery.Description, Environment, NativeQuery);
 		bContinueSetup = bContinueSetup && SetupDependencies(StoredQuery.Description, NativeQuery);
 		bContinueSetup = bContinueSetup && SetupTickGroupDefaults(StoredQuery.Description);
 		bContinueSetup = bContinueSetup && SetupProcessors(Result, StoredQuery, Environment, EntityManager, PhaseManager);
@@ -37,6 +169,19 @@ namespace UE::Editor::DataStorage
 		{
 			// This will also make the handle invalid.
 			Queries.Remove(Result);
+		}
+		else
+		{
+			if (Private::bUseTedsMatchFunction)
+			{
+				const FTedsQueryArchetypeMatchOverride Context
+				{
+					.QueryHandle = Result,
+					.Environment = Environment
+				};
+
+				NativeQuery.SetArchetypeMatchOverride(Context);
+			}
 		}
 
 		return Result;
@@ -195,7 +340,7 @@ namespace UE::Editor::DataStorage
 			case ActionType::Select:
 				// Fall through: There's nothing to callback to, so only return the total count.
 			case ActionType::Count:
-				Result.Count = QueryData->NativeQuery.GetNumMatchingEntities(EntityManager);
+				Result.Count = QueryData->NativeQuery.GetNumMatchingEntities();
 				Result.Completed = CompletionType::Fully;
 				break;
 			default:
@@ -249,7 +394,7 @@ namespace UE::Editor::DataStorage
 				break;
 			case FQueryDescription::EActionType::Count:
 				// Only the count is requested so no need to trigger the callback.
-				Result.Count = QueryData->NativeQuery.GetNumMatchingEntities(EntityManager);
+				Result.Count = QueryData->NativeQuery.GetNumMatchingEntities();
 				Result.Completed = FQueryResult::ECompletion::Fully;
 				break;
 			default:
@@ -338,6 +483,70 @@ namespace UE::Editor::DataStorage
 			PhaseFinalizationQueries[static_cast<QueryTickPhaseType>(Phase)]);
 	}
 
+	void FExtendedQueryStore::NotifyNewDynamicColumn(const FDynamicColumnGeneratorInfo& GeneratedColumnInfo)
+	{
+		if (!Private::bUseTedsMatchFunction)
+		{
+			return;
+		}
+		// Find all queries that use the template as a condition and add the newly generated type
+		// to the query
+		Queries.ListAliveEntries([&](QueryStore::Handle Handle, FExtendedQuery& Query)
+		{
+			if (!Query.Description.Conditions.IsSet())
+			{
+				// Generic dynamic column template queries only supported for when query conditions used
+				return;
+			}
+			// Handle dynamic Selected columns
+			for (int32 Index = 0, End = Query.Description.DynamicSelectionTypes.Num(); Index < End; ++Index)
+			{
+				// Only consider query descriptions that have a dynamic selection type that is supposed to match all
+				// columns 
+				const bool bIsTemplateSelectionType = Query.Description.DynamicSelectionTypes[Index].Identifier.IsNone();
+				const bool bTemplateMatches = Query.Description.DynamicSelectionTypes[Index].TemplateType == GeneratedColumnInfo.Template;
+				if (bIsTemplateSelectionType && bTemplateMatches)
+				{
+					const UScriptStruct* GeneratedColumnType = GeneratedColumnInfo.Type;
+					const EMassFragmentAccess AccessMode = ConvertToNativeAccessType(Query.Description.DynamicSelectionAccessTypes[Index]);
+					const EMassFragmentPresence PresenceMode = EMassFragmentPresence::Any;
+					if (GeneratedColumnType->IsChildOf<FEditorDataStorageColumn>())
+					{
+						Query.GetQuery()->AddRequirement(GeneratedColumnType, AccessMode, PresenceMode);
+					}
+					else if (GeneratedColumnType->IsChildOf<FEditorDataStorageTag>())
+					{
+						Query.GetQuery()->AddTagRequirement(*GeneratedColumnType, PresenceMode);
+					}
+				}
+			}
+
+			// Handle dynamic conditional columns
+			for (int32 Index = 0, End = Query.Description.DynamicConditionDescriptions.Num(); Index < End; ++Index)
+			{
+				// Only consider query descriptions that have a dynamic selection type that is supposed to match all
+				// columns 
+				const bool bIsTemplateSelectionType = Query.Description.DynamicConditionDescriptions[Index].Identifier.IsNone();
+				const bool bTemplateMatches = Query.Description.DynamicConditionDescriptions[Index].TemplateType == GeneratedColumnInfo.Template;
+				if (bIsTemplateSelectionType && bTemplateMatches)
+				{
+					const UScriptStruct* GeneratedColumnType = GeneratedColumnInfo.Type;
+					const EMassFragmentAccess AccessMode = EMassFragmentAccess::None;
+					const EMassFragmentPresence PresenceMode = EMassFragmentPresence::Any;
+
+					if (GeneratedColumnType->IsChildOf<FEditorDataStorageColumn>())
+					{
+						Query.GetQuery()->AddRequirement(GeneratedColumnType, AccessMode, PresenceMode);
+					}
+					else if (GeneratedColumnType->IsChildOf<FEditorDataStorageTag>())
+					{
+						Query.GetQuery()->AddTagRequirement(*GeneratedColumnType, PresenceMode);
+					}
+				}
+			}
+		});
+	}
+
 	void FExtendedQueryStore::DebugPrintQueryCallbacks(FOutputDevice& Output) const
 	{
 		Output.Log(TEXT("The Typed Elements Data Storage has the following query callbacks:"));
@@ -370,7 +579,12 @@ namespace UE::Editor::DataStorage
 	}
 
 	bool FExtendedQueryStore::SetupDynamicColumns(FQueryDescription& Query, FEnvironment& Environment)
-	{	
+	{
+		auto IsDynamicColumnTemplate = [](const UScriptStruct& Struct, const FName& Identifier)->bool
+		{
+			return Identifier.IsNone();
+		};
+		
 		const int32 SelectionCount = Query.DynamicSelectionTypes.Num();
 
 		for (int32 Index = 0, End = SelectionCount; Index < End; ++Index)
@@ -400,20 +614,35 @@ namespace UE::Editor::DataStorage
 			{
 				continue;
 			}
-			const UScriptStruct* DynamicColumnType = Environment.GenerateDynamicColumn(*Description.TemplateType, Description.Identifier);
-			FQueryDescription::EOperatorType Operation = Query.DynamicConditionOperations[Index];
-			Query.ConditionTypes.Add(Operation);
-			Query.ConditionOperators.Add(FQueryDescription::FOperator
+			if (IsDynamicColumnTemplate(*Description.TemplateType, Description.Identifier))
 			{
-				.Type = DynamicColumnType
-			});
+				FQueryDescription::EOperatorType Operation = Query.DynamicConditionOperations[Index];
+				DynamicColumnGenerator->ForEachDynamicColumn(*Description.TemplateType, [&Query, Operation](const FDynamicColumnGeneratorInfo& Info)
+				{
+					Query.ConditionTypes.Add(Operation);
+					Query.ConditionOperators.Add(FQueryDescription::FOperator
+					{
+						.Type = Info.Type
+					});
+				});
+			}
+			else
+			{
+				const UScriptStruct* DynamicColumnType = DynamicColumnGenerator->GenerateColumn(*Description.TemplateType, Description.Identifier).Type;
+				FQueryDescription::EOperatorType Operation = Query.DynamicConditionOperations[Index];
+				Query.ConditionTypes.Add(Operation);
+				Query.ConditionOperators.Add(FQueryDescription::FOperator
+				{
+					.Type = DynamicColumnType
+				});
+			}
 		}
 
 		return true;
 	}
 
 	FMassEntityQuery& FExtendedQueryStore::SetupNativeQuery(
-		FQueryDescription& Query, FExtendedQuery& StoredQuery)
+		FQueryDescription& Query, FExtendedQuery& StoredQuery, FEnvironment& Environment)
 	{
 		/**
 		 * Mass verifies that queries that are used by processors are on the processor themselves. It does this by taking the address of the query
@@ -422,6 +651,8 @@ namespace UE::Editor::DataStorage
 		 * not an insignificant size it's preferable to have several variants with queries to allow the choice for the minimal size. Unfortunately
 		 * UHT doesn't allow for templates so it had to be done in an explicit way.
 		 */
+
+		StoredQuery.QueryReference = nullptr;
 
 		if (Query.Action == FQueryDescription::EActionType::Select)
 		{
@@ -464,9 +695,12 @@ namespace UE::Editor::DataStorage
 				default:
 					checkf(false, TEXT("The current Typed Elements Data Storage backend doesn't support %i subqueries per processor query."),
 						Query.Subqueries.Num());
+					StoredQuery.NativeQuery.Initialize(Environment.GetMassEntityManager().AsShared());
 					return StoredQuery.NativeQuery;
 				}
 				StoredQuery.Processor.Reset(Processor);
+				StoredQuery.QueryReference = &Processor->GetQuery();
+				StoredQuery.QueryReference->Initialize(Environment.GetMassEntityManager().AsShared());
 				return Processor->GetQuery();
 			}
 			case EQueryCallbackType::ObserveAdd:
@@ -509,6 +743,8 @@ namespace UE::Editor::DataStorage
 					return StoredQuery.NativeQuery;
 				}
 				StoredQuery.Processor.Reset(Observer);
+				StoredQuery.QueryReference = &Observer->GetQuery();
+				StoredQuery.QueryReference->Initialize(Environment.GetMassEntityManager().AsShared());
 				return Observer->GetQuery();
 			}
 			case EQueryCallbackType::PhasePreparation:
@@ -520,6 +756,8 @@ namespace UE::Editor::DataStorage
 				break;
 			}
 		}
+
+		StoredQuery.NativeQuery.Initialize(Environment.GetMassEntityManager().AsShared());
 		return StoredQuery.NativeQuery;
 	}
 
@@ -543,7 +781,7 @@ namespace UE::Editor::DataStorage
 					if (ensureMsgf(Type.IsValid(), TEXT("Provided query selection type can not be null.")) &&
 						ensureMsgf(
 							Type->IsChildOf(FColumn::StaticStruct()) ||
-							Type->IsChildOf(FMassFragment::StaticStruct()),
+							UE::Mass::IsA<FMassFragment>(Type.Get()),
 							TEXT("Provided query selection type '%s' is not based on FColumn or another supported base type."),
 							*Type->GetStructPathName().ToString()))
 					{
@@ -572,49 +810,93 @@ namespace UE::Editor::DataStorage
 		}
 	}
 
-	bool FExtendedQueryStore::SetupConditions(FQueryDescription& Query, FMassEntityQuery& NativeQuery)
+	bool FExtendedQueryStore::SetupConditions(FQueryDescription& Query, FEnvironment& Environment, FMassEntityQuery& NativeQuery)
 	{
-		if (Query.ConditionTypes.IsEmpty())
+		if (Private::bUseTedsMatchFunction && Query.Conditions.IsSet())
 		{
-			return true;
-		}
+			// Will ignore the All/Any/None conditions if in this branch, but let the user know via an ensure anyways
+			ensureAlwaysMsgf(Query.ConditionTypes.IsEmpty(), TEXT("Queries do not support using both QueryConditions and All/Any/None conditions"));
+				
+			// Use the QueryConditions to setup the condition requirements for Mass
+			Queries::FConditions& Conditions = *Query.Conditions;
+			const FEnvironmentQueryConditionCompileContext CompileContext(Environment);
+			Conditions.Compile(CompileContext);
 
-		if (ensureMsgf(Query.ConditionTypes.Num() == Query.ConditionOperators.Num(),
-			TEXT("The types and operators for a typed element query have gone out of sync.")))
-		{
-			const FQueryDescription::FOperator* Operand = Query.ConditionOperators.GetData();
-			for (FQueryDescription::EOperatorType Type : Query.ConditionTypes)
+			const TConstArrayView<TWeakObjectPtr<const UScriptStruct>>& Columns = Conditions.GetColumns();
+
+			// Note: need to remove duplicates to appease Mass
+			TSet<const UScriptStruct*, DefaultKeyFuncs<const UScriptStruct*>, TInlineSetAllocator<128>> DedupedColumns;
+			for (const TWeakObjectPtr<const UScriptStruct>& Column : Columns)
 			{
-				EMassFragmentPresence Presence;
-				switch (Type)
+				// If any of the columns are Dynamic Column Templates, then expand them
+				if (DynamicColumnGenerator->IsDynamicTemplate(*Column.Get()))
 				{
-				case FQueryDescription::EOperatorType::SimpleAll:
-					Presence = EMassFragmentPresence::All;
-					break;
-				case FQueryDescription::EOperatorType::SimpleAny:
-					Presence = EMassFragmentPresence::Any;
-					break;
-				case FQueryDescription::EOperatorType::SimpleNone:
-					Presence = EMassFragmentPresence::None;
-					break;
-				default:
-					continue;
+					DynamicColumnGenerator->ForEachDynamicColumn(*Column.Get(), [&DedupedColumns ](const FDynamicColumnGeneratorInfo& Info)
+					{
+						DedupedColumns.Add(Info.Type);
+					});
 				}
+				else
+				{
+					DedupedColumns.Add(Column.Get());
+				}
+			}
 
-				if (Operand->Type->IsChildOf(FMassTag::StaticStruct()))
+			// Everything is going to be Any, Mass' internals checks requirements 
+			// We override the archetype matching function anyways so Mass will not use the All, Any or None
+			const EMassFragmentPresence Presence = EMassFragmentPresence::Any;
+			for (const UScriptStruct* Column : DedupedColumns)
+			{
+				if (Column->IsChildOf(FEditorDataStorageTag::StaticStruct()))
 				{
-					NativeQuery.AddTagRequirement(*(Operand->Type), Presence);
+					NativeQuery.AddTagRequirement(*Column, Presence);
 				}
-				else if (Operand->Type->IsChildOf(FMassFragment::StaticStruct()))
+				else if (Column->IsChildOf(FEditorDataStorageColumn::StaticStruct()))
 				{
-					NativeQuery.AddRequirement(Operand->Type.Get(), EMassFragmentAccess::None, Presence);
+					// Check that the requirement wasn't already added as a "Selected" column
+					const bool IsSelected = Query.SelectionTypes.Contains(Column);
+					if (ensureMsgf(!IsSelected, TEXT("Cannot add '%s' as a condition if it is a selected column"), *Column->GetName()))
+					{
+						NativeQuery.AddRequirement(Column, EMassFragmentAccess::None, Presence);
+					}
+					else
+					{
+						return false;
+					}
 				}
-
-				++Operand;
 			}
 			return true;
 		}
-		return false;
+		else
+		{
+			if (Query.ConditionTypes.IsEmpty())
+			{
+				return true;
+			}
+			
+			if (ensureMsgf(Query.ConditionTypes.Num() == Query.ConditionOperators.Num(),
+				TEXT("The types and operators for a typed element query have gone out of sync.")))
+			{
+				const FQueryDescription::FOperator* Operand = Query.ConditionOperators.GetData();
+				for (FQueryDescription::EOperatorType Type : Query.ConditionTypes)
+				{
+					const EMassFragmentPresence Presence = ConvertToNativePresenceType(Type);
+					
+					if (UE::Mass::IsA<FMassTag>(Operand->Type.Get()))
+					{
+						NativeQuery.AddTagRequirement(*(Operand->Type), Presence);
+					}
+					else if (UE::Mass::IsA<FMassFragment>(Operand->Type.Get()))
+					{
+						NativeQuery.AddRequirement(Operand->Type.Get(), EMassFragmentAccess::None, Presence);
+					}
+
+					++Operand;
+				}
+				return true;
+			}
+			return false;
+		}
 	}
 
 	bool FExtendedQueryStore::SetupChunkFilters(
@@ -850,6 +1132,27 @@ namespace UE::Editor::DataStorage
 			checkf(false, TEXT("Invalid query access type: %i."), static_cast<uint32>(AccessType));
 			return EMassFragmentPresence::MAX;
 		}
+	}
+
+	EMassFragmentPresence FExtendedQueryStore::ConvertToNativePresenceType(FQueryDescription::EOperatorType OperatorType)
+	{
+		EMassFragmentPresence Presence;
+		switch (OperatorType)
+		{
+		case FQueryDescription::EOperatorType::SimpleAll:
+			Presence = EMassFragmentPresence::All;
+			break;
+		case FQueryDescription::EOperatorType::SimpleAny:
+			Presence = EMassFragmentPresence::Any;
+			break;
+		case FQueryDescription::EOperatorType::SimpleNone:
+			Presence = EMassFragmentPresence::None;
+			break;
+		default:
+			Presence = EMassFragmentPresence::Any;
+			ensureAlwaysMsgf(false, TEXT("OperatorType '%d' cannot be converted to native type"), static_cast<int32>(OperatorType));
+		}
+		return Presence;
 	}
 
 	void FExtendedQueryStore::RegisterPreambleQuery(EQueryTickPhase Phase, Handle Query)

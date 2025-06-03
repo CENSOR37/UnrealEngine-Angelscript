@@ -20,6 +20,7 @@
 #include "ClothingSimulationInterface.h"
 #include "ClothingSimulationFactory.h"
 #include "Animation/AttributesRuntime.h"
+#include "Chaos/Serialization/SerializedDataBuffer.h"
 #if WITH_ENGINE
 #include "Engine/PoseWatchRenderData.h"
 #endif
@@ -40,6 +41,11 @@ struct FConstraintInstance;
 struct FConstraintProfileProperties;
 struct FNavigableGeometryExport;
 struct FCompactPose;
+
+namespace UE::AnimNext
+{
+	class FDataRegistry;	// Temporary
+}
 
 enum class EClothingTeleportMode : uint8;
 
@@ -190,7 +196,7 @@ namespace EPhysicsTransformUpdateMode
 {
 	enum Type : int
 	{
-		SimulationUpatesComponentTransform,
+		SimulationUpatesComponentTransform UMETA(DisplayName="Simulation Updates Component Transform"), 
 		ComponentTransformIsKinematic
 	};
 }
@@ -293,6 +299,11 @@ struct FClosestPointOnPhysicsAsset
 	}
 };
 
+namespace Chaos
+{
+	struct FSerializedDataBuffer;
+}
+
 /**
  * SkeletalMeshComponent is used to create an instance of an animated SkeletalMesh asset.
  *
@@ -313,6 +324,7 @@ class USkeletalMeshComponent : public USkinnedMeshComponent, public IInterface_C
 	friend struct FLinkedInstancesAdapter;
 	friend struct FLinkedAnimLayerClassData;
 	friend struct FRigUnit_AnimNextWriteSkeletalMeshComponentPose;
+	friend struct FRigUnit_AnimNextRemapPose;
 	
 #if WITH_EDITORONLY_DATA 
 private:
@@ -335,6 +347,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Components|SkeletalMesh")
 	ENGINE_API USkeletalMesh* GetSkeletalMeshAsset() const;
 
+	/** Sets the SkeletalMeshAsset to the current SkeletalMesh. */
+	void RefreshSkeletalMeshAsset();
+
 	/** Gets the shared bone container used between all owned anim instances. Creates it on the first call. */
 	ENGINE_API TSharedPtr<struct FBoneContainer> GetSharedRequiredBones();
 
@@ -342,11 +357,11 @@ public:
 	/** The blueprint for creating an AnimationScript. */
 	UPROPERTY()
 	TObjectPtr<class UAnimBlueprint> AnimationBlueprint_DEPRECATED;
-#endif
 
 	UE_DEPRECATED(4.11, "This property is deprecated. Please use AnimClass instead")
 	UPROPERTY(BlueprintReadOnly, Category = Animation, meta = (DeprecationMessage = "This property is deprecated. Please use AnimClass instead"))
 	TObjectPtr<class UAnimBlueprintGeneratedClass> AnimBlueprintGeneratedClass;
+#endif
 
 	/* The AnimBlueprint class to use. Use 'SetAnimInstanceClass' to change at runtime. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Setter = SetAnimInstanceClass_Internal, Category = Animation, meta=(EditCondition = bEnableAnimation))
@@ -430,7 +445,7 @@ public:
 	UPROPERTY()
 	FVector LineCheckBoundsScale;
 
-	/** Temporary storage for curves */
+	UE_DEPRECATED(5.6, "Direct access to this property is deprecated, please use GetAnimCurves or GetCurveValue instead. We will move to private in the future.")
 	FBlendedHeapCurve AnimCurves;
 
 	/** Access cached component space transforms */
@@ -559,6 +574,19 @@ public:
 	*/
 	UFUNCTION(BlueprintCallable, Category = CustomAttributes)
 	ENGINE_API bool GetStringAttribute(const FName& BoneName, const FName& AttributeName, FString DefaultValue, FString& OutValue, ECustomBoneAttributeLookup LookupType = ECustomBoneAttributeLookup::BoneOnly);
+
+	/** 
+	 * Get curve value
+	 * @param CurveName Name of the curve to retrieve
+	 * @param DefaultValue In case the curve could not be found
+	 * @param Value Retrieved curve value if found, otherwise is set to DefaultValue
+	 * @return Whether the curve was successfully retrieved
+	*/
+	UFUNCTION(BlueprintCallable, Category = Curve) 
+	ENGINE_API bool GetCurveValue(FName CurveName, float DefaultValue, float& Value) const;
+
+	/** Get the current set of curve values */
+	ENGINE_API const FBlendedHeapCurve& GetAnimCurves() const;
 
 protected:
 	/** Templated version to try and retrieve a typed bone attribute's value */
@@ -972,6 +1000,13 @@ public:
 	/** Set the anim instance class. Clears and re-initializes the anim instance with the new class and sets animation mode to 'AnimationBlueprint' */
 	UFUNCTION(BlueprintCallable, Category = "Components|SkeletalMesh", meta = (Keywords = "AnimBlueprint", DisplayName = "Set Anim Instance Class"))
 	ENGINE_API virtual void SetAnimInstanceClass(class UClass* NewClass);
+
+	/**
+	* Whether the built-in animation of this component should run when the component ticks. See USkeletalMeshComponent::bEnableAnimation for more details.
+	* Note that this call defers setting the flag to the end of the frame as the flag cannot change during world ticking (as other tasks may be in flight)
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Components|SkeletalMesh", meta = (Keywords = "Animation"))
+	ENGINE_API void SetEnableAnimation(bool bNewEnableAnimation);
 
 	/**
 	 * Returns the animation instance that is driving the class (if available). This is typically an instance of
@@ -1493,9 +1528,6 @@ private:
 	/** Used for pre-computation using tTeleportDistanceThreshold property */
 	float ClothTeleportDistThresholdSquared;
 
-	ENGINE_API void ComputeTeleportRotationThresholdInRadians();
-	ENGINE_API void ComputeTeleportDistanceThresholdInRadians();
-
 public:
 
 	/** Checked whether we have already ticked the pose this frame */
@@ -1548,6 +1580,9 @@ private:
 
 	/** previous root bone matrix to compare the difference and decide to do clothing teleport  */
 	FMatrix	PrevRootBoneMatrix;
+
+	/** previous root body scale to compare the difference when the actor scale is updated. */
+	FVector3f PrevRootRigidBodyScale;
 
 	/** 
 	 * Clothing simulation objects.
@@ -1610,6 +1645,7 @@ private:
 	 * Morph Target Curves. This will override AnimInstance MorphTargetCurves
 	 * if same curve is found
 	 **/
+	UPROPERTY(Transient)
 	TMap<FName, float>	MorphTargetCurves;
 
 public:
@@ -1648,7 +1684,7 @@ public:
 	ENGINE_API void GetUpdateClothSimulationData(TMap<int32, FClothSimulData>& OutClothSimData, USkeletalMeshComponent* OverrideLocalRootComponent = nullptr);
 
 	/** Store cloth simulation data into OutClothSimulData. Override USkinnedMeshComponent. */
-	ENGINE_API virtual void GetUpdateClothSimulationData_AnyThread(TMap<int32, FClothSimulData>& OutClothSimulData, FMatrix& OutLocalToWorld, float& OutClothBlendWeight) override;
+	ENGINE_API virtual void GetUpdateClothSimulationData_AnyThread(TMap<int32, FClothSimulData>& OutClothSimulData, FMatrix& OutLocalToWorld, float& OutClothBlendWeight) const override;
 
 	/** Remove clothing actors from their simulation */
 	ENGINE_API void RemoveAllClothingActors();
@@ -1731,6 +1767,9 @@ public:
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual void PostLoad() override;
 	ENGINE_API virtual void PostInitProperties() override;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ENGINE_API virtual void PostMigrate(const struct FUObjectMigrationContext& MigrationContext) override;
+#endif
 #if WITH_EDITOR
 	DECLARE_MULTICAST_DELEGATE(FOnSkeletalMeshPropertyChangedMulticaster)
 	FOnSkeletalMeshPropertyChangedMulticaster OnSkeletalMeshPropertyChanged;
@@ -1739,6 +1778,14 @@ public:
 	/** Register / Unregister delegates called when the skeletal mesh property is changed */
 	ENGINE_API FDelegateHandle RegisterOnSkeletalMeshPropertyChanged(const FOnSkeletalMeshPropertyChanged& Delegate);
 	ENGINE_API void UnregisterOnSkeletalMeshPropertyChanged(FDelegateHandle Handle);
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSkeletalMeshUnregisterd, const USkeletalMeshComponent*)
+	FOnSkeletalMeshUnregisterd OnSkeletalMeshUnregistered;
+	typedef FOnSkeletalMeshUnregisterd::FDelegate FOnSkeletalMeshUnregisteredDelegate;
+
+	/** Register / Unregister delegates called when the mesh component is unregistered. */
+	ENGINE_API FDelegateHandle RegisterOnSkeletalMeshUnregistered(const FOnSkeletalMeshUnregisteredDelegate& Delegate);
+	ENGINE_API void UnregisterOnSkeletalMeshUnregistered(FDelegateHandle Handle);
 
 	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 
@@ -1752,6 +1799,8 @@ public:
 	//~ End UObject Interface.
 
 	//~ Begin UActorComponent Interface.
+	ENGINE_API virtual bool HasValidPhysicsState() const override;
+
 protected:
 	ENGINE_API virtual void OnRegister() override;
 	ENGINE_API virtual void OnUnregister() override;
@@ -1951,11 +2000,17 @@ public:
 #endif
 protected:
 	/**
-	 * If PhysicsTransformUpdateMode is set to SimulationUpatesComponentTransform, this returns the 
+	 * If PhysicsTransformUpdateMode is set to SimulationUpdatesComponentTransform, this returns the 
 	 * world-space transform of the body passed in (assumed to be the root body), after applying the 
 	 * TransformToRoot offset. Otherwise, it returns the component transform.
 	 */
 	ENGINE_API virtual FTransform GetComponentTransformFromBodyInstance(FBodyInstance* UseBI) override;
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ENGINE_API virtual void MigratePhysicsState(FArchive& Ar) override;
+	ENGINE_API virtual void ApplyMigratedPhysicsState(Chaos::FSerializedDataBufferPtr MigratedStateData = nullptr) override;
+#endif
+
 	//~ End UPrimitiveComponent Interface.
 
 public:
@@ -2351,6 +2406,9 @@ public:
 	 */
 	ENGINE_API void UpdateClothTransform(ETeleportType TeleportType);
 
+	/** Update rigid body scaling when the actor is set with a new uniform scale. */
+	void UpdateRigidBodyScaling(ETeleportType TeleportType);
+
 	/** Set the cloth transform update to trigger with no teleport option. */
 	void UpdateClothTransform() { UpdateClothTransform(ETeleportType::None); }
 
@@ -2656,8 +2714,18 @@ public:
 	ENGINE_API virtual void UnregisterOnBoneTransformsFinalizedDelegate(const FDelegateHandle& DelegateHandle) override;
 
 	/** Register/Unregister for OnLODRequiredBonesUpdate callback */
+	UE_DEPRECATED(5.6, "These should not be used as they rely on a global delegate, ANY change in LOD from ANY skeletal mesh component triggers the callback")
 	ENGINE_API FDelegateHandle RegisterOnLODRequiredBonesUpdate(const FOnLODRequiredBonesUpdate& Delegate);
+
+	UE_DEPRECATED(5.6, "These should not be used as they rely on a global delegate, ANY change in LOD from ANY skeletal mesh component triggers the callback")
 	ENGINE_API void UnregisterOnLODRequiredBonesUpdate(const FDelegateHandle& DelegateHandle);
+
+private:
+	// NOTE: We anticipate that this will go away in the future, it is meant to be a temporary solution
+	/** Register/Unregister for OnLODRequiredBonesUpdate callback */
+	ENGINE_API FDelegateHandle RegisterOnLODRequiredBonesUpdate_Member(const FOnLODRequiredBonesUpdate& Delegate);
+	ENGINE_API void UnregisterOnLODRequiredBonesUpdate_Member(const FDelegateHandle& DelegateHandle);
+	friend class UE::AnimNext::FDataRegistry;
 	
 private:
 
@@ -2694,8 +2762,9 @@ private:
 	/** Multicaster fired when this component bone transforms are finalized */
 	FOnBoneTransformsFinalizedMultiCast OnBoneTransformsFinalizedMC;
 
-	/** Static Multicaster fired when this component finalizes the regeneration of the required bones list for the current LOD*/
-	static ENGINE_API FOnLODRequiredBonesUpdateMulticast OnLODRequiredBonesUpdate;
+	/** Multicaster fired when this component finalizes the regeneration of the required bones list for the current LOD */
+	static ENGINE_API FOnLODRequiredBonesUpdateMulticast OnLODRequiredBonesUpdate_Static;
+	FOnLODRequiredBonesUpdateMulticast OnLODRequiredBonesUpdate_Member;
 
 	/** Mark current anim UID version to up-to-date. Called when it's recalculated */
 	ENGINE_API void MarkRequiredCurveUpToDate();

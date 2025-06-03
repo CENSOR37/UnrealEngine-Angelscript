@@ -153,7 +153,8 @@ Other MoverExamples pawns, and the CharacterMovementComponent, use a "kinematic"
 This physics-based character is NOT using the Network Prediction plugin. Instead, it is driven by the Chaos Networked Physics system, which has many similarities in how it operates. Under the hood, a Character Ground Constraint from the physics system handles performing the proposed motion that the Mover system generates. The physics simulation is running at a fixed tick rate, ahead of the game thread. As the simulation progresses, the game thread's character representation interpolates towards the most recent physics state.
 
 Notes:
-- Due to the async nature of the physics simulation, there is some additional lag time between player input and affecting the pawn's movement seen on screen.
+- Due to the async nature of the physics simulation, there is some additional latency between movement and other gameplay systems. This will affect things like the amount of time between player input occurring and the pawn moving on screen. And when using animation root motion, there may be delay between a character's animation pose and when the motion is seen.
+- Some Mover mechanisms will not work with a physics-based character, such as the teleport effect.
 - Other physics objects that the character interacts with should be set up for replication. Otherwise this will lead to differences between client and server.
 - Interactions with moving non-physics objects will likely show poor results, due to ticking differences between the physics simulation and the rest of the game world.
 - Various gameplay events may not be connected or are unreliable. 
@@ -181,6 +182,8 @@ Notes:
 Additionally, when the simulation runs at a lower rate than rendering, the result is rough-looking movement that is unacceptable for most projects. The 5.5 release introduces options for visual smoothing when using Network Prediction. Set Project Settings' "Network Prediction / Enable Fixed Tick Smoothing" to true, and set your MoverComponent's "Smoothing Mode" to "Visual Component Offset".
 
 **Limited Blueprinting Support:** Blueprint functionality isn't 100% supported yet. There are certain things that still require native C++ code, or are clunky to implement in Blueprints.
+
+**Instanced Subobjects:** There are known issues with removing and replacing elements of the movement mode map on instanced actors placed in a level, potentially preventing them from moving. Consider other workflows that avoid this kind of customization on level-placed instances.
 
 **Arbitrary Gravity, Collision Shapes, etc. in the Default Movement Set:** Although the core MoverComponent tries to make as few requirements as possible on the composition of the actor, the default movement set has more rigid assumptions.  For example, the default movement set currently assumes a capsule shape. Some features such as arbitrary gravity are not fully supported in all cases yet.
 

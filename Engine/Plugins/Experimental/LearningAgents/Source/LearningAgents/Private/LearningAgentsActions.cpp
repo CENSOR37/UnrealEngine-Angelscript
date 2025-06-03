@@ -10,18 +10,45 @@
 
 #include "Containers/StaticArray.h"
 
+bool operator==(const FLearningAgentsActionSchemaElement& Lhs, const FLearningAgentsActionSchemaElement& Rhs)
+{
+	return Lhs.SchemaElement.Index == Rhs.SchemaElement.Index;
+}
+
 bool operator==(const FLearningAgentsActionObjectElement& Lhs, const FLearningAgentsActionObjectElement& Rhs)
 {
 	return Lhs.ObjectElement.Index == Rhs.ObjectElement.Index;
 }
 
-uint32 GetTypeHash(const FLearningAgentsActionObjectElement& Element)
+bool operator==(const FLearningAgentsActionModifierElement& Lhs, const FLearningAgentsActionModifierElement& Rhs)
+{
+	return Lhs.ModifierElement.Index == Rhs.ModifierElement.Index;
+}
+
+uint32 GetTypeHash(const FLearningAgentsActionSchemaElement& Element)
+{
+	return (uint32)Element.SchemaElement.Index;
+}
+
+uint32 GetTypeHash(const FLearningAgentsActionObjectElement & Element)
 {
 	return (uint32)Element.ObjectElement.Index;
 }
 
+uint32 GetTypeHash(const FLearningAgentsActionModifierElement& Element)
+{
+	return (uint32)Element.ModifierElement.Index;
+}
+
 namespace UE::Learning::Agents::Action::Private
 {
+	// We declare this here instead of in LearningArray.h because FName is part of the UObject system and right now the 
+	// Learning core module does not have a dependency on the UObject part of UE which is a nice thing to preserve.	
+	static inline FString FormatNames(const TLearningArrayView<1, const FName> Array, const int32 MaxItemNum = 16)
+	{
+		return Array::Format<FName>(Array, [](const FName& Value) { return FString::Printf(TEXT("%s"), *Value.ToString()); }, MaxItemNum);
+	}
+
 	static inline bool ContainsDuplicates(const TArrayView<const int32> Indices)
 	{
 		TSet<int32, DefaultKeyFuncs<int32>, TInlineSetAllocator<32>> IndicesSet;
@@ -44,13 +71,15 @@ namespace UE::Learning::Agents::Action::Private
 		case Learning::Action::EType::Continuous: return TEXT("Continuous");
 		case Learning::Action::EType::DiscreteExclusive: return TEXT("DiscreteExclusive");
 		case Learning::Action::EType::DiscreteInclusive: return TEXT("DiscreteInclusive");
+		case Learning::Action::EType::NamedDiscreteExclusive: return TEXT("NamedDiscreteExclusive");
+		case Learning::Action::EType::NamedDiscreteInclusive: return TEXT("NamedDiscreteInclusive");
 		case Learning::Action::EType::And: return TEXT("Struct");
 		case Learning::Action::EType::OrExclusive: return TEXT("ExclusiveUnion");
 		case Learning::Action::EType::OrInclusive: return TEXT("InclusiveUnion");
 		case Learning::Action::EType::Array: return TEXT("Array");
 		case Learning::Action::EType::Encoding: return TEXT("Encoding");
 		default:
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 			return TEXT("Unimplemented");
 		}
 	}
@@ -169,12 +198,61 @@ namespace UE::Learning::Agents::Action::Private
 			return true;
 		}
 
+		case Learning::Action::EType::NamedDiscreteExclusive:
+		{
+			const Learning::Action::FSchemaNamedDiscreteExclusiveParameters SchemaParameters = Schema.GetNamedDiscreteExclusive(SchemaElement);
+			const Learning::Action::FObjectNamedDiscreteExclusiveParameters ObjectParameters = Object.GetNamedDiscreteExclusive(ObjectElement);
+			check(SchemaParameters.ElementNames.Num() == SchemaParameters.ElementNames.Num());
+
+			const int32 SchemaSubElementIdx = SchemaParameters.ElementNames.Find(ObjectParameters.ElementName);
+
+			if (SchemaSubElementIdx == INDEX_NONE)
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionObjectMatchesSchema: Action '%s' Schema does not include '%s' action."),
+					*ActionSchemaElementTag.ToString(),
+					*ObjectParameters.ElementName.ToString());
+				return false;
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::NamedDiscreteInclusive:
+		{
+			const Learning::Action::FSchemaNamedDiscreteInclusiveParameters SchemaParameters = Schema.GetNamedDiscreteInclusive(SchemaElement);
+			const Learning::Action::FObjectNamedDiscreteInclusiveParameters ObjectParameters = Object.GetNamedDiscreteInclusive(ObjectElement);
+
+			if (ObjectParameters.ElementNames.Num() > SchemaParameters.ElementNames.Num())
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionObjectMatchesSchema: Action '%s' too many sub-actions provided. Expected at most '%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaParameters.ElementNames.Num(),
+					ObjectParameters.ElementNames.Num());
+				return false;
+			}
+
+			for (int32 ObjectSubElementIdx = 0; ObjectSubElementIdx < ObjectParameters.ElementNames.Num(); ObjectSubElementIdx++)
+			{
+				const int32 SchemaSubElementIdx = SchemaParameters.ElementNames.Find(ObjectParameters.ElementNames[ObjectSubElementIdx]);
+
+				if (SchemaSubElementIdx == INDEX_NONE)
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionObjectMatchesSchema: Action '%s' Schema does not include '%s' Action."),
+						*ActionSchemaElementTag.ToString(),
+						*ObjectParameters.ElementNames[ObjectSubElementIdx].ToString());
+					return false;
+				}
+			}
+
+			return true;
+		}
+
 		case Learning::Action::EType::And:
 		{
 			const Learning::Action::FSchemaAndParameters SchemaParameters = Schema.GetAnd(SchemaElement);
 			const Learning::Action::FObjectAndParameters ObjectParameters = Object.GetAnd(ObjectElement);
-			UE_LEARNING_CHECK(SchemaParameters.Elements.Num() == SchemaParameters.ElementNames.Num());
-			UE_LEARNING_CHECK(ObjectParameters.Elements.Num() == ObjectParameters.ElementNames.Num());
+			check(SchemaParameters.Elements.Num() == SchemaParameters.ElementNames.Num());
+			check(ObjectParameters.Elements.Num() == ObjectParameters.ElementNames.Num());
 
 			if (SchemaParameters.Elements.Num() != ObjectParameters.Elements.Num())
 			{
@@ -214,7 +292,7 @@ namespace UE::Learning::Agents::Action::Private
 		{
 			const Learning::Action::FSchemaOrExclusiveParameters SchemaParameters = Schema.GetOrExclusive(SchemaElement);
 			const Learning::Action::FObjectOrExclusiveParameters ObjectParameters = Object.GetOrExclusive(ObjectElement);
-			UE_LEARNING_CHECK(SchemaParameters.Elements.Num() == SchemaParameters.ElementNames.Num());
+			check(SchemaParameters.Elements.Num() == SchemaParameters.ElementNames.Num());
 
 			const int32 SchemaSubElementIdx = SchemaParameters.ElementNames.Find(ObjectParameters.ElementName);
 
@@ -315,8 +393,408 @@ namespace UE::Learning::Agents::Action::Private
 
 		default:
 		{
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 			return true;
+		}
+		}
+	}
+
+
+	static bool ValidateActionModifierMatchesSchema(
+		const Learning::Action::FSchema& Schema,
+		const Learning::Action::FSchemaElement SchemaElement,
+		const Learning::Action::FModifier& Modifier,
+		const Learning::Action::FModifierElement ModifierElement)
+	{
+		// Check Elements are Valid
+
+		if (!Schema.IsValid(SchemaElement))
+		{
+			UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Invalid Action Schema Element."));
+			return false;
+		}
+
+		if (!Modifier.IsValid(ModifierElement))
+		{
+			UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Invalid Action Modifier Element."));
+			return false;
+		}
+
+		// Null Modifiers Match Everything
+
+		const Learning::Action::EType ActionSchemaElementType = Schema.GetType(SchemaElement);
+		const Learning::Action::EType ActionModifierElementType = Modifier.GetType(ModifierElement);
+
+		if (ActionModifierElementType == Learning::Action::EType::Null)
+		{
+			return true;
+		}
+
+		// Check Names Match
+
+		const FName ActionSchemaElementTag = Schema.GetTag(SchemaElement);
+		const FName ActionModifierElementTag = Modifier.GetTag(ModifierElement);
+
+		if (ActionSchemaElementTag != ActionModifierElementTag)
+		{
+			UE_LOG(LogLearning, Warning, TEXT("ValidateActionModifierMatchesSchema: Action Modifier tag does not match Schema. Expected '%s', got '%s'."),
+				*ActionSchemaElementTag.ToString(), *ActionModifierElementTag.ToString());
+		}
+
+		// Check Types Match
+
+		if (ActionSchemaElementType != ActionModifierElementType)
+		{
+			UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' type does not match Schema. Expected type '%s', got type '%s'."),
+				*ActionSchemaElementTag.ToString(),
+				GetActionTypeString(ActionSchemaElementType),
+				GetActionTypeString(ActionModifierElementType));
+			return false;
+		}
+
+		// Type Specific Checks
+
+		switch (ActionSchemaElementType)
+		{
+		case Learning::Action::EType::Null: return true;
+
+		case Learning::Action::EType::Continuous:
+		{
+			const int32 SchemaElementSize = Schema.GetContinuous(SchemaElement).Num;
+			const int32 ModifierMaskedElementSize = Modifier.GetContinuous(ModifierElement).Masked.Num();
+			const int32 ModifierValueElementSize = Modifier.GetContinuous(ModifierElement).MaskedValues.Num();
+
+			if (SchemaElementSize != ModifierMaskedElementSize)
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' size does not match Schema. Expected '%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaElementSize,
+					ModifierMaskedElementSize);
+				return false;
+			}
+
+			if (SchemaElementSize != ModifierValueElementSize)
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' size does not match Schema. Expected '%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaElementSize,
+					ModifierValueElementSize);
+				return false;
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::DiscreteExclusive:
+		{
+			const int32 SchemaElementSize = Schema.GetDiscreteExclusive(SchemaElement).Num;
+			const TArrayView<const int32> ModifierMaskedIndices = Modifier.GetDiscreteExclusive(ModifierElement).MaskedIndices;
+
+			// For exclusive action we must have one less than the schema size or it means all are masked.
+			if (ModifierMaskedIndices.Num() > SchemaElementSize - 1)
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' too many indices provided. Expected at most '%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaElementSize - 1,
+					ModifierMaskedIndices.Num());
+				return false;
+			}
+
+			for (int32 MaskIdx = 0; MaskIdx < ModifierMaskedIndices.Num(); MaskIdx++)
+			{
+				if (ModifierMaskedIndices[MaskIdx] < 0 || ModifierMaskedIndices[MaskIdx] >= SchemaElementSize)
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' masked index out of range for Schema. Expected '<%i', got '%i'."),
+						*ActionSchemaElementTag.ToString(),
+						SchemaElementSize,
+						ModifierMaskedIndices[MaskIdx]);
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::DiscreteInclusive:
+		{
+			const int32 SchemaElementSize = Schema.GetDiscreteInclusive(SchemaElement).Num;
+			const TArrayView<const int32> ModifierMaskedIndices = Modifier.GetDiscreteInclusive(ModifierElement).MaskedIndices;
+
+			if (ModifierMaskedIndices.Num() > SchemaElementSize)
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' too many indices provided. Expected at most '%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaElementSize,
+					ModifierMaskedIndices.Num());
+				return false;
+			}
+
+			for (int32 MaskIdx = 0; MaskIdx < ModifierMaskedIndices.Num(); MaskIdx++)
+			{
+				if (ModifierMaskedIndices[MaskIdx] < 0 || ModifierMaskedIndices[MaskIdx] >= SchemaElementSize)
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' masked index out of range for Schema. Expected '<%i', got '%i'."),
+						*ActionSchemaElementTag.ToString(),
+						SchemaElementSize,
+						ModifierMaskedIndices[MaskIdx]);
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::NamedDiscreteExclusive:
+		{
+			const TArrayView<const FName> SchemaNames = Schema.GetNamedDiscreteExclusive(SchemaElement).ElementNames;
+			const TArrayView<const FName> ModifierMaskedNames = Modifier.GetNamedDiscreteExclusive(ModifierElement).MaskedElementNames;
+
+			// For exclusive action we must have one less than the schema size or it means all are masked.
+			if (ModifierMaskedNames.Num() > SchemaNames.Num() - 1)
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' too many indices provided. Expected at most '%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaNames.Num() - 1,
+					ModifierMaskedNames.Num());
+				return false;
+			}
+
+			for (int32 MaskIdx = 0; MaskIdx < ModifierMaskedNames.Num(); MaskIdx++)
+			{
+				if (!SchemaNames.Contains(ModifierMaskedNames[MaskIdx]))
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' name '%s' not found in Schema."),
+						*ActionSchemaElementTag.ToString(),
+						*ModifierMaskedNames[MaskIdx].ToString());
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::NamedDiscreteInclusive:
+		{
+			const TArrayView<const FName> SchemaNames = Schema.GetNamedDiscreteInclusive(SchemaElement).ElementNames;
+			const TArrayView<const FName> ModifierMaskedNames = Modifier.GetNamedDiscreteInclusive(ModifierElement).MaskedElementNames;
+
+			for (int32 MaskIdx = 0; MaskIdx < ModifierMaskedNames.Num(); MaskIdx++)
+			{
+				if (!SchemaNames.Contains(ModifierMaskedNames[MaskIdx]))
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' name '%s' not found in Schema."),
+						*ActionSchemaElementTag.ToString(),
+						*ModifierMaskedNames[MaskIdx].ToString());
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::And:
+		{
+			const Learning::Action::FSchemaAndParameters SchemaParameters = Schema.GetAnd(SchemaElement);
+			const Learning::Action::FModifierAndParameters ModifierParameters = Modifier.GetAnd(ModifierElement);
+			check(SchemaParameters.Elements.Num() == SchemaParameters.ElementNames.Num());
+			check(ModifierParameters.Elements.Num() == ModifierParameters.ElementNames.Num());
+
+			if (SchemaParameters.Elements.Num() < ModifierParameters.Elements.Num())
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' too many sub-elements. Expected '<=%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaParameters.Elements.Num(),
+					ModifierParameters.Elements.Num());
+				return false;
+			}
+
+			for (int32 ModifierElementIdx = 0; ModifierElementIdx < ModifierParameters.Elements.Num(); ModifierElementIdx++)
+			{
+				const int32 SchemaElementIdx = SchemaParameters.ElementNames.Find(ModifierParameters.ElementNames[ModifierElementIdx]);
+
+				if (SchemaElementIdx == INDEX_NONE)
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action '%s' does not include '%s' action given by Modifier."),
+						*ActionSchemaElementTag.ToString(),
+						*ModifierParameters.ElementNames[ModifierElementIdx].ToString());
+					return false;
+				}
+
+				if (!ValidateActionModifierMatchesSchema(
+					Schema,
+					SchemaParameters.Elements[SchemaElementIdx],
+					Modifier,
+					ModifierParameters.Elements[ModifierElementIdx]))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::OrExclusive:
+		{
+			const Learning::Action::FSchemaOrExclusiveParameters SchemaParameters = Schema.GetOrExclusive(SchemaElement);
+			const Learning::Action::FModifierOrExclusiveParameters ModifierParameters = Modifier.GetOrExclusive(ModifierElement);
+			check(SchemaParameters.Elements.Num() == SchemaParameters.ElementNames.Num());
+
+			// For exclusive action we must have one less than the schema size or it means all are masked.
+			if (ModifierParameters.MaskedElements.Num() > SchemaParameters.Elements.Num() - 1)
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' too many masked elements. Expected at most '%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaParameters.Elements.Num() - 1,
+					ModifierParameters.MaskedElements.Num());
+				return false;
+			}
+
+			for (int32 ModifierMaskIdx = 0; ModifierMaskIdx < ModifierParameters.MaskedElements.Num(); ModifierMaskIdx++)
+			{
+				const FName MaskedElement = ModifierParameters.MaskedElements[ModifierMaskIdx];
+
+				if (SchemaParameters.ElementNames.Find(MaskedElement) == INDEX_NONE)
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action '%s' does not include '%s' action given by Modifier."),
+						*ActionSchemaElementTag.ToString(),
+						*MaskedElement.ToString());
+					return false;
+				}
+			}
+
+			// TODO: Check Mask does not contain all elements
+
+			if (SchemaParameters.Elements.Num() < ModifierParameters.Elements.Num())
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' too many sub-elements. Expected '<=%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaParameters.Elements.Num(),
+					ModifierParameters.Elements.Num());
+				return false;
+			}
+
+			for (int32 ModifierElementIdx = 0; ModifierElementIdx < ModifierParameters.Elements.Num(); ModifierElementIdx++)
+			{
+				const int32 SchemaElementIdx = SchemaParameters.ElementNames.Find(ModifierParameters.ElementNames[ModifierElementIdx]);
+
+				if (SchemaElementIdx == INDEX_NONE)
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action '%s' does not include '%s' action given by Modifier."),
+						*ActionSchemaElementTag.ToString(),
+						*ModifierParameters.ElementNames[ModifierElementIdx].ToString());
+					return false;
+				}
+
+				if (!ValidateActionModifierMatchesSchema(
+					Schema,
+					SchemaParameters.Elements[SchemaElementIdx],
+					Modifier,
+					ModifierParameters.Elements[ModifierElementIdx]))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::OrInclusive:
+		{
+			const Learning::Action::FSchemaOrInclusiveParameters SchemaParameters = Schema.GetOrInclusive(SchemaElement);
+			const Learning::Action::FModifierOrInclusiveParameters ModifierParameters = Modifier.GetOrInclusive(ModifierElement);
+
+			for (int32 ModifierMaskIdx = 0; ModifierMaskIdx < ModifierParameters.MaskedElements.Num(); ModifierMaskIdx++)
+			{
+				const FName MaskedElement = ModifierParameters.MaskedElements[ModifierMaskIdx];
+
+				if (SchemaParameters.ElementNames.Find(MaskedElement) == INDEX_NONE)
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action '%s' does not include '%s' action given by Modifier."),
+						*ActionSchemaElementTag.ToString(),
+						*MaskedElement.ToString());
+					return false;
+				}
+			}
+
+			if (SchemaParameters.Elements.Num() < ModifierParameters.Elements.Num())
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action Modifier '%s' too many sub-elements. Expected '<=%i', got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaParameters.Elements.Num(),
+					ModifierParameters.Elements.Num());
+				return false;
+			}
+
+			for (int32 ModifierElementIdx = 0; ModifierElementIdx < ModifierParameters.Elements.Num(); ModifierElementIdx++)
+			{
+				const int32 SchemaElementIdx = SchemaParameters.ElementNames.Find(ModifierParameters.ElementNames[ModifierElementIdx]);
+
+				if (SchemaElementIdx == INDEX_NONE)
+				{
+					UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action '%s' does not include '%s' action given by Modifier."),
+						*ActionSchemaElementTag.ToString(),
+						*ModifierParameters.ElementNames[ModifierElementIdx].ToString());
+					return false;
+				}
+
+				if (!ValidateActionModifierMatchesSchema(
+					Schema,
+					SchemaParameters.Elements[SchemaElementIdx],
+					Modifier,
+					ModifierParameters.Elements[ModifierElementIdx]))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::Array:
+		{
+			const Learning::Action::FSchemaArrayParameters SchemaParameters = Schema.GetArray(SchemaElement);
+			const Learning::Action::FModifierArrayParameters ModifierParameters = Modifier.GetArray(ModifierElement);
+
+			if (ModifierParameters.Elements.Num() != SchemaParameters.Num)
+			{
+				UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Action '%s' array incorrect size. Expected '%i' elements, got '%i'."),
+					*ActionSchemaElementTag.ToString(),
+					SchemaParameters.Num,
+					ModifierParameters.Elements.Num());
+				return false;
+			}
+
+			for (int32 ElementIdx = 0; ElementIdx < ModifierParameters.Elements.Num(); ElementIdx++)
+			{
+				if (!ValidateActionModifierMatchesSchema(
+					Schema,
+					SchemaParameters.Element,
+					Modifier,
+					ModifierParameters.Elements[ElementIdx]))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		case Learning::Action::EType::Encoding:
+		{
+			const Learning::Action::FSchemaEncodingParameters SchemaParameters = Schema.GetEncoding(SchemaElement);
+			const Learning::Action::FModifierEncodingParameters ModifierParameters = Modifier.GetEncoding(ModifierElement);
+
+			return ValidateActionModifierMatchesSchema(
+				Schema,
+				SchemaParameters.Element,
+				Modifier,
+				ModifierParameters.Element);
+		}
+
+		default:
+		{
+			checkNoEntry();
+			return false;
 		}
 		}
 	}
@@ -365,6 +843,22 @@ namespace UE::Learning::Agents::Action::Private
 			const UE::Learning::Action::FObjectDiscreteInclusiveParameters Parameters = Object.GetDiscreteInclusive(ObjectElement);
 
 			UE_LOG(LogLearning, Display, TEXT("%s%s \"%s\" (%s) %s"), *Indentation, *Prefix, *Tag.ToString(), GetActionTypeString(Type), *UE::Learning::Array::FormatInt32(Parameters.DiscreteIndices));
+			return;
+		}
+
+		case UE::Learning::Action::EType::NamedDiscreteExclusive:
+		{
+			const UE::Learning::Action::FObjectNamedDiscreteExclusiveParameters Parameters = Object.GetNamedDiscreteExclusive(ObjectElement);
+
+			UE_LOG(LogLearning, Display, TEXT("%s%s \"%s\" (%s) %s"), *Indentation, *Prefix, *Tag.ToString(), GetActionTypeString(Type), *Parameters.ElementName.ToString());
+			return;
+		}
+
+		case UE::Learning::Action::EType::NamedDiscreteInclusive:
+		{
+			const UE::Learning::Action::FObjectNamedDiscreteInclusiveParameters Parameters = Object.GetNamedDiscreteInclusive(ObjectElement);
+
+			UE_LOG(LogLearning, Display, TEXT("%s%s \"%s\" (%s) %s"), *Indentation, *Prefix, *Tag.ToString(), GetActionTypeString(Type), *UE::Learning::Agents::Action::Private::FormatNames(Parameters.ElementNames));
 			return;
 		}
 
@@ -497,7 +991,7 @@ namespace UE::Learning::Agents::Action::Private
 		case ELearningAgentsActivationFunction::ReLU: return Learning::Action::EEncodingActivationFunction::ReLU;
 		case ELearningAgentsActivationFunction::ELU: return Learning::Action::EEncodingActivationFunction::ELU;
 		case ELearningAgentsActivationFunction::TanH: return Learning::Action::EEncodingActivationFunction::TanH;
-		default: UE_LEARNING_NOT_IMPLEMENTED(); return Learning::Action::EEncodingActivationFunction::ReLU;
+		default: checkNoEntry(); return Learning::Action::EEncodingActivationFunction::ReLU;
 		}
 	}
 }
@@ -525,6 +1019,31 @@ bool ULearningAgentsActions::ValidateActionObjectMatchesSchema(
 		SchemaElement.SchemaElement,
 		Object->ActionObject,
 		ObjectElement.ObjectElement);
+}
+
+bool ULearningAgentsActions::ValidateActionModifierMatchesSchema(
+	const ULearningAgentsActionSchema* Schema,
+	const FLearningAgentsActionSchemaElement SchemaElement,
+	const ULearningAgentsActionModifier* Modifier,
+	const FLearningAgentsActionModifierElement ModifierElement)
+{
+	if (!Schema)
+	{
+		UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Schema is nullptr."));
+		return false;
+	}
+
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("ValidateActionModifierMatchesSchema: Modifier is nullptr."));
+		return false;
+	}
+
+	return UE::Learning::Agents::Action::Private::ValidateActionModifierMatchesSchema(
+		Schema->ActionSchema,
+		SchemaElement.SchemaElement,
+		Modifier->ActionModifier,
+		ModifierElement.ModifierElement);
 }
 
 FLearningAgentsActionSchemaElement ULearningAgentsActions::SpecifyNullAction(ULearningAgentsActionSchema* Schema, const FName Tag)
@@ -601,6 +1120,74 @@ FLearningAgentsActionSchemaElement ULearningAgentsActions::SpecifyExclusiveDiscr
 	return { Schema->ActionSchema.CreateDiscreteExclusive({ Size, MakeArrayView(NormalizedPriorProbabilities) }, Tag)};
 }
 
+FLearningAgentsActionSchemaElement ULearningAgentsActions::SpecifyNamedExclusiveDiscreteAction(ULearningAgentsActionSchema* Schema, const TArray<FName>& Names, const TMap<FName, float>& PriorProbabilities, const FName Tag)
+{
+	if (Names.Num() == 0)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("SpecifyNamedExclusiveDiscreteAction: Specifying zero-sized Named Exclusive Discrete Action."));
+	}
+
+	const int32 NameNum = Names.Num();
+
+	TArray<int32, TInlineAllocator<16>> NameIndices;
+	TArray<float, TInlineAllocator<16>> NamePriorProbabilities;
+	NameIndices.Empty(NameNum);
+	NamePriorProbabilities.Empty(NameNum);
+
+	int32 Index = 0;
+	for (const FName& Name : Names)
+	{
+		NameIndices.Add(Index);
+		const float* PriorProb = PriorProbabilities.Find(Name);
+		NamePriorProbabilities.Add(PriorProb ? *PriorProb : 1.0f / NameNum);
+		Index++;
+	}
+
+	// Sort Names According to FName
+
+	NameIndices.Sort([Names](const int32 Lhs, const int32 Rhs)
+		{
+			return Names[Lhs].ToString().ToLower() < Names[Rhs].ToString().ToLower();
+		});
+
+	TArray<FName, TInlineAllocator<16>> SortedNames;
+	TArray<float, TInlineAllocator<16>> SortedPriorProbabilities;
+	SortedNames.SetNumUninitialized(NameNum);
+	SortedPriorProbabilities.SetNumUninitialized(NameNum);
+	for (int32 Idx = 0; Idx < NameNum; Idx++)
+	{
+		SortedNames[Idx] = Names[NameIndices[Idx]];
+		SortedPriorProbabilities[Idx] = NamePriorProbabilities[NameIndices[Idx]];
+	}
+
+	return SpecifyNamedExclusiveDiscreteActionFromArrayViews(Schema, SortedNames, SortedPriorProbabilities, Tag);
+}
+
+FLearningAgentsActionSchemaElement ULearningAgentsActions::SpecifyNamedExclusiveDiscreteActionFromArrayViews(ULearningAgentsActionSchema* Schema, const TArrayView<const FName> Names, const TArrayView<const float> PriorProbabilities, const FName Tag)
+{
+	if (!Schema)
+	{
+		UE_LOG(LogLearning, Error, TEXT("SpecifyNamedExclusiveDiscreteActionFromArrayViews: Schema is nullptr."));
+		return FLearningAgentsActionSchemaElement();
+	}
+
+	if (Names.Num() == 0)
+	{
+		UE_LOG(LogLearning, Error, TEXT("SpecifyNamedExclusiveDiscreteActionFromArrayViews: Specifying zero-sized Named Exclusive Discrete Action."));
+		return FLearningAgentsActionSchemaElement();
+	}
+
+	TArray<float, TInlineAllocator<16>> NormalizedPriorProbabilities;
+	NormalizedPriorProbabilities.Init(1.0f / Names.Num(), Names.Num());
+	for (int32 Idx = 0; Idx < PriorProbabilities.Num(); Idx++)
+	{
+		NormalizedPriorProbabilities[Idx] = PriorProbabilities[Idx];
+	}
+	UE::Learning::Agents::Action::Private::NormalizeProbabilitiesExclusive(NormalizedPriorProbabilities);
+
+	return { Schema->ActionSchema.CreateNamedDiscreteExclusive({ Names, MakeArrayView(NormalizedPriorProbabilities) }, Tag) };
+}
+
 FLearningAgentsActionSchemaElement ULearningAgentsActions::SpecifyInclusiveDiscreteAction(ULearningAgentsActionSchema* Schema, const int32 Size, const TArray<float>& PriorProbabilities, const FName Tag)
 {
 	return SpecifyInclusiveDiscreteActionFromArrayView(Schema, Size, PriorProbabilities, Tag);
@@ -634,6 +1221,73 @@ FLearningAgentsActionSchemaElement ULearningAgentsActions::SpecifyInclusiveDiscr
 	UE::Learning::Agents::Action::Private::NormalizeProbabilitiesInclusive(NormalizedPriorProbabilities);
 
 	return { Schema->ActionSchema.CreateDiscreteInclusive({ Size, MakeArrayView(NormalizedPriorProbabilities) }, Tag) };
+}
+
+FLearningAgentsActionSchemaElement ULearningAgentsActions::SpecifyNamedInclusiveDiscreteAction(ULearningAgentsActionSchema* Schema, const TArray<FName> Names, const TMap<FName, float>& PriorProbabilities, const FName Tag)
+{
+	if (Names.Num() == 0)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("SpecifyNamedInclusiveDiscreteAction: Specifying zero-sized Named Inclusive Discrete Action."));
+	}
+
+	const int32 NameNum = Names.Num();
+
+	TArray<int32, TInlineAllocator<16>> NameIndices;
+	TArray<float, TInlineAllocator<16>> NamePriorProbabilities;
+	NameIndices.Empty(NameNum);
+	NamePriorProbabilities.Empty(NameNum);
+
+	int32 Index = 0;
+	for (const FName& Name : Names)
+	{
+		NameIndices.Add(Index);
+		const float* PriorProb = PriorProbabilities.Find(Name);
+		NamePriorProbabilities.Add(PriorProb ? *PriorProb : 1.0f / NameNum);
+		Index++;
+	}
+
+	// Sort Names According to FName
+
+	NameIndices.Sort([Names](const int32 Lhs, const int32 Rhs)
+		{
+			return Names[Lhs].ToString().ToLower() < Names[Rhs].ToString().ToLower();
+		});
+
+	TArray<FName, TInlineAllocator<16>> SortedNames;
+	TArray<float, TInlineAllocator<16>> SortedPriorProbabilities;
+	SortedNames.SetNumUninitialized(NameNum);
+	SortedPriorProbabilities.SetNumUninitialized(NameNum);
+	for (int32 Idx = 0; Idx < NameNum; Idx++)
+	{
+		SortedNames[Idx] = Names[NameIndices[Idx]];
+		SortedPriorProbabilities[Idx] = NamePriorProbabilities[NameIndices[Idx]];
+	}
+
+	return SpecifyNamedInclusiveDiscreteActionFromArrayViews(Schema, SortedNames, SortedPriorProbabilities, Tag);
+}
+
+FLearningAgentsActionSchemaElement ULearningAgentsActions::SpecifyNamedInclusiveDiscreteActionFromArrayViews(ULearningAgentsActionSchema* Schema, const TArrayView<const FName> Names, const TArrayView<const float> PriorProbabilities, const FName Tag)
+{
+	if (!Schema)
+	{
+		UE_LOG(LogLearning, Error, TEXT("SpecifyNamedInclusiveDiscreteActionFromArrayViews: Schema is nullptr."));
+		return FLearningAgentsActionSchemaElement();
+	}
+
+	if (Names.Num() == 0)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("SpecifyNamedInclusiveDiscreteActionFromArrayViews: Specifying zero-sized Named Inclusive Discrete Action."));
+	}
+
+	TArray<float, TInlineAllocator<16>> NormalizedPriorProbabilities;
+	NormalizedPriorProbabilities.Init(1.0f / Names.Num(), Names.Num());
+	for (int32 Idx = 0; Idx < PriorProbabilities.Num(); Idx++)
+	{
+		NormalizedPriorProbabilities[Idx] = PriorProbabilities[Idx];
+	}
+	UE::Learning::Agents::Action::Private::NormalizeProbabilitiesInclusive(NormalizedPriorProbabilities);
+
+	return { Schema->ActionSchema.CreateNamedDiscreteInclusive({ Names, MakeArrayView(NormalizedPriorProbabilities) }, Tag) };
 }
 
 FLearningAgentsActionSchemaElement ULearningAgentsActions::SpecifyStructAction(ULearningAgentsActionSchema* Schema, const TMap<FName, FLearningAgentsActionSchemaElement>& Elements, const FName Tag)
@@ -1185,12 +1839,28 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeNullAction(ULearn
 	return { Object->ActionObject.CreateNull(Tag) };
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeContinuousAction(ULearningAgentsActionObject* Object, const TArray<float>& Values, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeContinuousAction(
+	ULearningAgentsActionObject* Object,
+	const TArray<float>& Values,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
-	return MakeContinuousActionFromArrayView(Object, Values, Tag);
+	return MakeContinuousActionFromArrayView(Object, Values, Tag, bVisualLoggerEnabled, VisualLoggerListener, VisualLoggerAgentId, VisualLoggerLocation, VisualLoggerColor);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeContinuousActionFromArrayView(ULearningAgentsActionObject* Object, const TArrayView<const float> Values, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeContinuousActionFromArrayView(
+	ULearningAgentsActionObject* Object,
+	const TArrayView<const float> Values,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
 	if (!Object)
 	{
@@ -1203,10 +1873,34 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeContinuousActionF
 		UE_LOG(LogLearning, Warning, TEXT("MakeContinuousActionFromArrayView: Creating zero-sized Continuous Action."));
 	}
 
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nEncoded: %s\nValues: %s"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			*UE::Learning::Array::FormatFloat(Values),
+			*UE::Learning::Array::FormatFloat(Values)); // Encoded is identical to provided values
+	}
+#endif
+
 	return { Object->ActionObject.CreateContinuous({ Values }, Tag) };
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeExclusiveDiscreteAction(ULearningAgentsActionObject* Object, const int32 Index, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeExclusiveDiscreteAction(
+	ULearningAgentsActionObject* Object,
+	const int32 Index,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
 	if (!Object)
 	{
@@ -1220,15 +1914,80 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeExclusiveDiscrete
 		return FLearningAgentsActionObjectElement();
 	}
 
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nIndex: [%i]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			Index);
+	}
+#endif
+
 	return { Object->ActionObject.CreateDiscreteExclusive({ Index }, Tag) };
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeInclusiveDiscreteAction(ULearningAgentsActionObject* Object, const TArray<int32>& Indices, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeNamedExclusiveDiscreteAction(
+	ULearningAgentsActionObject* Object,
+	const FName Name,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
-	return MakeInclusiveDiscreteActionFromArrayView(Object, Indices, Tag);
+	if (!Object)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeNamedExclusiveDiscreteAction: Object is nullptr."));
+		return FLearningAgentsActionObjectElement();
+	}
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nName: [%s]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			*Name.ToString());
+	}
+#endif
+
+	return { Object->ActionObject.CreateNamedDiscreteExclusive({ Name }, Tag) };
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeInclusiveDiscreteActionFromArrayView(ULearningAgentsActionObject* Object, const TArrayView<const int32> Indices, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeInclusiveDiscreteAction(
+	ULearningAgentsActionObject* Object,
+	const TArray<int32>& Indices,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
+{
+	return MakeInclusiveDiscreteActionFromArrayView(Object, Indices, Tag, bVisualLoggerEnabled, VisualLoggerListener, VisualLoggerAgentId, VisualLoggerLocation, VisualLoggerColor);
+}
+
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeInclusiveDiscreteActionFromArrayView(
+	ULearningAgentsActionObject* Object,
+	const TArrayView<const int32> Indices,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
 	if (!Object)
 	{
@@ -1253,7 +2012,75 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeInclusiveDiscrete
 		}
 	}
 
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nIndices: %s"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			*UE::Learning::Array::FormatInt32(Indices, 256));
+	}
+#endif
+
 	return { Object->ActionObject.CreateDiscreteInclusive({ Indices }, Tag) };
+}
+
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeNamedInclusiveDiscreteAction(
+	ULearningAgentsActionObject* Object,
+	const TArray<FName>& Names,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
+{
+	return MakeNamedInclusiveDiscreteActionFromArrayView(Object, Names, Tag, bVisualLoggerEnabled, VisualLoggerListener, VisualLoggerAgentId, VisualLoggerLocation, VisualLoggerColor);
+}
+
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeNamedInclusiveDiscreteActionFromArrayView(
+	ULearningAgentsActionObject* Object,
+	const TArrayView<const FName> Names,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
+{
+	if (!Object)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeNamedInclusiveDiscreteActionFromArrayView: Object is nullptr."));
+		return FLearningAgentsActionObjectElement();
+	}
+
+	if (UE::Learning::Agents::Action::Private::ContainsDuplicates(Names))
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeNamedInclusiveDiscreteActionFromArrayView: Names contain duplicates."));
+		return FLearningAgentsActionObjectElement();
+	}
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nNames: %s"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			*UE::Learning::Agents::Action::Private::FormatNames(Names, 256));
+	}
+#endif
+
+	return { Object->ActionObject.CreateNamedDiscreteInclusive({ Names }, Tag) };
 }
 
 FLearningAgentsActionObjectElement ULearningAgentsActions::MakeStructAction(ULearningAgentsActionObject* Object, const TMap<FName, FLearningAgentsActionObjectElement>& Elements, const FName Tag)
@@ -1443,7 +2270,16 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakePairAction(ULearn
 	return MakeStructActionFromArrayViews(Object, { TEXT("Key"), TEXT("Value") }, { Key, Value }, Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeEnumAction(ULearningAgentsActionObject* Object, const UEnum* Enum, const uint8 EnumValue, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeEnumAction(
+	ULearningAgentsActionObject* Object,
+	const UEnum* Enum,
+	const uint8 EnumValue,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
 	if (!Enum)
 	{
@@ -1459,10 +2295,37 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeEnumAction(ULearn
 		return FLearningAgentsActionObjectElement();
 	}
 
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nEnum: %s\nSize: [%i]\nValue: [%s]\nIndex: [%i]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			*Enum->GetName(),
+			Enum->NumEnums() - 1,
+			*Enum->GetDisplayNameTextByValue(EnumValue).ToString(),
+			EnumValueIndex);
+	}
+#endif
+
 	return MakeExclusiveDiscreteAction(Object, EnumValueIndex, Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeBitmaskAction(ULearningAgentsActionObject* Object, const UEnum* Enum, const int32 BitmaskValue, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeBitmaskAction(
+	ULearningAgentsActionObject* Object,
+	const UEnum* Enum,
+	const int32 BitmaskValue,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
 	if (!Enum)
 	{
@@ -1486,6 +2349,39 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeBitmaskAction(ULe
 			BitmaskIndices.Add(BitmaskIdx);
 		}
 	}
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		FString ValuesString;
+		FString IndicesString;
+
+		for (int32 EnumIdx = 0; EnumIdx < Enum->NumEnums() - 1; EnumIdx++)
+		{
+			if (BitmaskValue & (1 << EnumIdx))
+			{
+				ValuesString += Enum->GetDisplayNameTextByIndex(EnumIdx).ToString() + TEXT(" ");
+				IndicesString += FString::FromInt(EnumIdx) + TEXT(" ");
+			}
+		}
+
+		ValuesString = ValuesString.TrimEnd();
+		IndicesString = IndicesString.TrimEnd();
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nEnum: %s\nSize: [%i]\nValues: [%s]\nIndices: [%s]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			*Enum->GetName(),
+			Enum->NumEnums() - 1,
+			*ValuesString,
+			*IndicesString);
+	}
+#endif
 
 	return MakeInclusiveDiscreteActionFromArrayView(Object, BitmaskIndices, Tag);
 }
@@ -1540,19 +2436,108 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeEncodingAction(UL
 	return { Object->ActionObject.CreateEncoding({ Element.ObjectElement }, Tag) };
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeBoolAction(ULearningAgentsActionObject* Object, const bool bValue, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeBoolAction(
+	ULearningAgentsActionObject* Object,
+	const bool bValue,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nValue: [%s]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			bValue ? TEXT("true") : TEXT("false"));
+	}
+#endif
+
 	return MakeExclusiveDiscreteAction(Object, bValue ? 1 : 0, Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeFloatAction(ULearningAgentsActionObject* Object, const float Value, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeFloatAction(
+	ULearningAgentsActionObject* Object,
+	const float Value,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nValue: [% 6.1f]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			Value);
+	}
+#endif
+
 	return MakeContinuousActionFromArrayView(Object, { Value }, Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeLocationAction(ULearningAgentsActionObject* Object, const FVector Location, const FTransform RelativeTransform, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeLocationAction(
+	ULearningAgentsActionObject* Object,
+	const FVector Location,
+	const FTransform RelativeTransform,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
 	const FVector LocalLocation = RelativeTransform.InverseTransformPosition(Location);
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_LOCATION(VisualLoggerObject, LogLearning, Display,
+			Location,
+			10,
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_SEGMENT(VisualLoggerObject, LogLearning, Display,
+			RelativeTransform.GetTranslation(),
+			Location,
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_TRANSFORM(VisualLoggerObject, LogLearning, Display,
+			RelativeTransform.GetTranslation(),
+			RelativeTransform.GetRotation(),
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nLocal Location: [% 6.1f % 6.1f % 6.1f]\nLocation: [% 6.1f % 6.1f % 6.1f]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			LocalLocation.X, LocalLocation.Y, LocalLocation.Z,
+			Location.X, Location.Y, Location.Z);
+	}
+#endif
 
 	return MakeContinuousActionFromArrayView(Object, {
 		(float)LocalLocation.X,
@@ -1560,16 +2545,59 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeLocationAction(UL
 		(float)LocalLocation.Z }, Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeRotationAction(ULearningAgentsActionObject* Object, const FRotator Rotation, const FRotator RelativeRotation, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeRotationAction(
+	ULearningAgentsActionObject* Object,
+	const FRotator Rotation,
+	const FRotator RelativeRotation,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerRotationLocation,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
-	return MakeRotationActionFromQuat(Object, FQuat::MakeFromRotator(Rotation), FQuat::MakeFromRotator(RelativeRotation), Tag);
+	return MakeRotationActionFromQuat(Object, FQuat::MakeFromRotator(Rotation), FQuat::MakeFromRotator(RelativeRotation), Tag,
+		bVisualLoggerEnabled, VisualLoggerListener, VisualLoggerAgentId, VisualLoggerRotationLocation, VisualLoggerLocation, VisualLoggerColor);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeRotationActionFromQuat(ULearningAgentsActionObject* Object, const FQuat Rotation, const FQuat RelativeRotation, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeRotationActionFromQuat(
+	ULearningAgentsActionObject* Object,
+	const FQuat Rotation,
+	const FQuat RelativeRotation,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerRotationLocation,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
-	FQuat LocalRotation = RelativeRotation.Inverse() * Rotation;
-	LocalRotation.EnforceShortestArcWith(FQuat::Identity);
+	FQuat LocalRotation = (RelativeRotation.Inverse() * Rotation).GetShortestArcWith(FQuat::Identity);
 	const FVector RotationVector = LocalRotation.ToRotationVector();
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_TRANSFORM(VisualLoggerObject, LogLearning, Display,
+			VisualLoggerRotationLocation,
+			LocalRotation.Rotator(),
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nLocal Rotation Vector: [% 6.1f % 6.1f % 6.1f]\nLocal Rotation: [% 6.1f % 6.1f % 6.1f % 6.1f]\nRotation: [% 6.1f % 6.1f % 6.1f % 6.1f]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			RotationVector.X, RotationVector.Y, RotationVector.Z,
+			LocalRotation.X, LocalRotation.Y, LocalRotation.Z, LocalRotation.W,
+			Rotation.X, Rotation.Y, Rotation.Z, Rotation.W);
+	}
+#endif
 
 	return MakeContinuousActionFromArrayView(Object, {
 		(float)FMath::RadiansToDegrees(RotationVector.X),
@@ -1578,11 +2606,36 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeRotationActionFro
 		}, Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeScaleAction(ULearningAgentsActionObject* Object, const FVector Scale, const FVector RelativeScale, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeScaleAction(
+	ULearningAgentsActionObject* Object,
+	const FVector Scale,
+	const FVector RelativeScale,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
 	const FVector LocalLogScale =
 		UE::Learning::Agents::Action::Private::VectorLogSafe(Scale) -
 		UE::Learning::Agents::Action::Private::VectorLogSafe(RelativeScale);
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nLocal Log Scale: [% 6.1f % 6.1f % 6.1f]\nScale: [% 6.1f % 6.1f % 6.1f]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			LocalLogScale.X, LocalLogScale.Y, LocalLogScale.Z,
+			Scale.X, Scale.Y, Scale.Z);
+	}
+#endif
 
 	return MakeContinuousActionFromArrayView(Object, {
 		(float)LocalLogScale.X,
@@ -1591,8 +2644,44 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeScaleAction(ULear
 		}, Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeTransformAction(ULearningAgentsActionObject* Object, const FTransform Transform, const FTransform RelativeTransform, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeTransformAction(
+	ULearningAgentsActionObject* Object,
+	const FTransform Transform,
+	const FTransform RelativeTransform,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
+	FVector Location = Transform.GetLocation();
+	FQuat Rotation = Transform.GetRotation();
+	FVector Scale = Transform.GetScale3D();
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_TRANSFORM(VisualLoggerObject, LogLearning, Display,
+			Location,
+			Rotation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nLocation: [% 6.1f % 6.1f % 6.1f]\nRotation: [% 6.1f % 6.1f % 6.1f % 6.1f]\nScale: [% 6.1f % 6.1f % 6.1f]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			Location.X, Location.Y, Location.Z,
+			Rotation.X, Rotation.Y, Rotation.Z, Rotation.W,
+			Scale.X, Scale.Y, Scale.Z);
+	}
+#endif
+
 	return MakeStructActionFromArrayViews(Object,
 		{
 			TEXT("Location"),
@@ -1600,26 +2689,111 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeTransformAction(U
 			TEXT("Scale")
 		},
 		{
-			MakeLocationAction(Object, Transform.GetLocation(), RelativeTransform),
-			MakeRotationActionFromQuat(Object, Transform.GetRotation(), RelativeTransform.GetRotation()),
-			MakeScaleAction(Object, Transform.GetScale3D(), RelativeTransform.GetScale3D())
+			MakeLocationAction(Object, Location, RelativeTransform),
+			MakeRotationActionFromQuat(Object, Rotation, RelativeTransform.GetRotation()),
+			MakeScaleAction(Object, Scale, RelativeTransform.GetScale3D())
 		},
 		Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeAngleAction(ULearningAgentsActionObject* Object, const float Angle, const float RelativeAngle, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeAngleAction(
+	ULearningAgentsActionObject* Object,
+	const float Angle,
+	const float RelativeAngle,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerAngleLocation,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
-	return MakeContinuousActionFromArrayView(Object, { FMath::FindDeltaAngleDegrees(RelativeAngle, Angle) }, Tag);
+	float LocalAngle = FMath::FindDeltaAngleDegrees(RelativeAngle, Angle);
+	
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_ANGLE_DEGREES(VisualLoggerObject, LogLearning, Display,
+			Angle,
+			0.0f,
+			VisualLoggerAngleLocation,
+			10.0f,
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nLocal Angle: [% 6.1f]\nAngle: [% 6.1f]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			LocalAngle,
+			Angle);
+	}
+#endif
+
+	return MakeContinuousActionFromArrayView(Object, { LocalAngle }, Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeAngleActionRadians(ULearningAgentsActionObject* Object, const float Angle, const float RelativeAngle, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeAngleActionRadians(
+	ULearningAgentsActionObject* Object,
+	const float Angle,
+	const float RelativeAngle,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerAngleLocation,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
-	return MakeAngleAction(Object, FMath::RadiansToDegrees(Angle), FMath::RadiansToDegrees(RelativeAngle), Tag);
+	return MakeAngleAction(Object, FMath::RadiansToDegrees(Angle), FMath::RadiansToDegrees(RelativeAngle), Tag,
+		bVisualLoggerEnabled, VisualLoggerListener, VisualLoggerAgentId, VisualLoggerAngleLocation, VisualLoggerLocation, VisualLoggerColor);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeVelocityAction(ULearningAgentsActionObject* Object, const FVector Velocity, const FTransform RelativeTransform, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeVelocityAction(
+	ULearningAgentsActionObject* Object,
+	const FVector Velocity,
+	const FTransform RelativeTransform,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerVelocityLocation,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
 {
 	const FVector LocalVelocity = RelativeTransform.InverseTransformVectorNoScale(Velocity);
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_ARROW(VisualLoggerObject, LogLearning, Display,
+			VisualLoggerVelocityLocation,
+			VisualLoggerVelocityLocation + Velocity,
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_TRANSFORM(VisualLoggerObject, LogLearning, Display,
+			RelativeTransform.GetTranslation(),
+			RelativeTransform.GetRotation(),
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nLocal Velocity: [% 6.1f % 6.1f % 6.1f]\nVelocity: [% 6.1f % 6.1f % 6.1f]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			LocalVelocity.X, LocalVelocity.Y, LocalVelocity.Z,
+			Velocity.X, Velocity.Y, Velocity.Z);
+	}
+#endif
 
 	return MakeContinuousActionFromArrayView(Object, {
 		(float)LocalVelocity.X,
@@ -1628,11 +2802,593 @@ FLearningAgentsActionObjectElement ULearningAgentsActions::MakeVelocityAction(UL
 		}, Tag);
 }
 
-FLearningAgentsActionObjectElement ULearningAgentsActions::MakeDirectionAction(ULearningAgentsActionObject* Object, const FVector Direction, const FTransform RelativeTransform, const FName Tag)
+FLearningAgentsActionObjectElement ULearningAgentsActions::MakeDirectionAction(
+	ULearningAgentsActionObject* Object,
+	const FVector Direction,
+	const FTransform RelativeTransform,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerDirectionLocation,
+	const FVector VisualLoggerLocation,
+	const float VisualLoggerArrowLength,
+	const FLinearColor VisualLoggerColor)
 {
 	const FVector LocalDirection = RelativeTransform.InverseTransformVectorNoScale(Direction).GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
 
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_ARROW(VisualLoggerObject, LogLearning, Display,
+			VisualLoggerDirectionLocation,
+			VisualLoggerDirectionLocation + VisualLoggerArrowLength * Direction,
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_TRANSFORM(VisualLoggerObject, LogLearning, Display,
+			RelativeTransform.GetTranslation(),
+			RelativeTransform.GetRotation(),
+			VisualLoggerColor.ToFColor(true),
+			TEXT(""));
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nLocal Direction: [% 6.1f % 6.1f % 6.1f]\nDirection: [% 6.1f % 6.1f % 6.1f]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			LocalDirection.X, LocalDirection.Y, LocalDirection.Z,
+			Direction.X, Direction.Y, Direction.Z);
+	}
+#endif
+
 	return MakeContinuousActionFromArrayView(Object, {
+		(float)LocalDirection.X,
+		(float)LocalDirection.Y,
+		(float)LocalDirection.Z,
+		}, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeNullActionModifier(ULearningAgentsActionModifier* Modifier, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeNullActionModifier: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	return { Modifier->ActionModifier.CreateNull(Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeContinuousActionModifier(ULearningAgentsActionModifier* Modifier, const TArray<bool>& Masked, const TArray<float>& MaskedValues, const FName Tag)
+{
+	return MakeContinuousActionModifierFromArrayView(Modifier, Masked, MaskedValues, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeContinuousActionModifierFromArrayView(ULearningAgentsActionModifier* Modifier, const TArrayView<const bool> Masked, const TArrayView<const float> MaskedValues, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeContinuousActionModifierFromArrayView: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (MaskedValues.Num() != Masked.Num())
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeContinuousActionModifierFromArrayView: Masked and MaskedValues sizes don't match. Got %i and %i."), Masked.Num(), MaskedValues.Num());
+		return FLearningAgentsActionModifierElement();
+	}
+
+	return { Modifier->ActionModifier.CreateContinuous({ Masked, MaskedValues }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeExclusiveDiscreteActionModifier(ULearningAgentsActionModifier* Modifier, const TArray<int32>& MaskedIndices, const FName Tag)
+{
+	return MakeExclusiveDiscreteActionModifierFromArrayView(Modifier, MaskedIndices, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeExclusiveDiscreteActionModifierFromArrayView(ULearningAgentsActionModifier* Modifier, const TArrayView<const int32> MaskedIndices, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeExclusiveDiscreteActionModifierFromArrayView: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (UE::Learning::Agents::Action::Private::ContainsDuplicates(MaskedIndices))
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeExclusiveDiscreteActionModifierFromArrayView: MaskedIndices contain duplicates."));
+		return FLearningAgentsActionModifierElement();
+	}	
+
+	return { Modifier->ActionModifier.CreateDiscreteExclusive({ MaskedIndices }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeNamedExclusiveDiscreteActionModifier(ULearningAgentsActionModifier* Modifier, const TArray<FName>& MaskedNames, const FName Tag)
+{
+	return MakeNamedExclusiveDiscreteActionModifierFromArrayView(Modifier, MaskedNames, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeNamedExclusiveDiscreteActionModifierFromArrayView(ULearningAgentsActionModifier* Modifier, const TArrayView<const FName> MaskedNames, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeNamedExclusiveDiscreteActionModifierFromArrayView: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (UE::Learning::Agents::Action::Private::ContainsDuplicates(MaskedNames))
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeNamedExclusiveDiscreteActionModifierFromArrayView: MaskedNames contain duplicates."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	return { Modifier->ActionModifier.CreateNamedDiscreteExclusive({ MaskedNames }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeInclusiveDiscreteActionModifier(ULearningAgentsActionModifier* Modifier, const TArray<int32>& MaskedIndices, const FName Tag)
+{
+	return MakeInclusiveDiscreteActionModifierFromArrayView(Modifier, MaskedIndices, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeInclusiveDiscreteActionModifierFromArrayView(ULearningAgentsActionModifier* Modifier, const TArrayView<const int32> MaskedIndices, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeInclusiveDiscreteActionModifierFromArrayView: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (UE::Learning::Agents::Action::Private::ContainsDuplicates(MaskedIndices))
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeNamedExclusiveDiscreteActionModifierFromArrayView: MaskedIndices contain duplicates."));
+		return FLearningAgentsActionModifierElement();
+	}	
+
+	return { Modifier->ActionModifier.CreateDiscreteInclusive({ MaskedIndices }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeNamedInclusiveDiscreteActionModifier(ULearningAgentsActionModifier* Modifier, const TArray<FName>& MaskedNames, const FName Tag)
+{
+	return MakeNamedInclusiveDiscreteActionModifierFromArrayView(Modifier, MaskedNames, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeNamedInclusiveDiscreteActionModifierFromArrayView(ULearningAgentsActionModifier* Modifier, const TArrayView<const FName> MaskedNames, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeNamedInclusiveDiscreteActionModifierFromArrayView: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+	
+	if (UE::Learning::Agents::Action::Private::ContainsDuplicates(MaskedNames))
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeNamedExclusiveDiscreteActionModifierFromArrayView: MaskedNames contain duplicates."));
+		return FLearningAgentsActionModifierElement();
+	}	
+
+	return { Modifier->ActionModifier.CreateNamedDiscreteInclusive({ MaskedNames }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeStructActionModifier(ULearningAgentsActionModifier* Modifier, const TMap<FName, FLearningAgentsActionModifierElement>& Elements, const FName Tag)
+{
+	if (Elements.Num() == 0)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("MakeStructActionModifier: Creating zero-sized Struct Action Modifier."));
+	}
+
+	const int32 SubElementNum = Elements.Num();
+
+	TArray<FLearningAgentsActionModifierElement, TInlineAllocator<16>> SubElements;
+	TArray<FName, TInlineAllocator<16>> SubElementNames;
+	SubElements.Empty(SubElementNum);
+	SubElementNames.Empty(SubElementNum);
+
+	for (const TPair<FName, FLearningAgentsActionModifierElement>& Element : Elements)
+	{
+		SubElements.Add(Element.Value);
+		SubElementNames.Add(Element.Key);
+	}
+
+	return MakeStructActionModifierFromArrayViews(Modifier, SubElementNames, SubElements, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeStructActionModifierFromArrays(ULearningAgentsActionModifier* Modifier, const TArray<FName>& ElementNames, const TArray<FLearningAgentsActionModifierElement>& Elements, const FName Tag)
+{
+	return MakeStructActionModifierFromArrayViews(Modifier, ElementNames, Elements, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeStructActionModifierFromArrayViews(ULearningAgentsActionModifier* Modifier, const TArrayView<const FName> ElementNames, const TArrayView<const FLearningAgentsActionModifierElement> Elements, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeStructActionModifierFromArrayViews: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (Elements.Num() == 0)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("MakeStructActionModifierFromArrayViews: Creating zero-sized Struct Action Modifier."));
+	}
+
+	if (Elements.Num() != ElementNames.Num())
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeStructActionModifierFromArrayViews: Number of elements (%i) must match number of names (%i)."), Elements.Num(), ElementNames.Num());
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (UE::Learning::Agents::Action::Private::ContainsDuplicates(ElementNames))
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeStructActionModifierFromArrayViews: Element Names contain duplicates."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	TArray<UE::Learning::Action::FModifierElement, TInlineAllocator<16>> SubElements;
+	SubElements.Empty(Elements.Num());
+
+	for (const FLearningAgentsActionModifierElement& Element : Elements)
+	{
+		if (!Modifier->ActionModifier.IsValid(Element.ModifierElement))
+		{
+			UE_LOG(LogLearning, Error, TEXT("MakeStructActionModifierFromArrayViews: Invalid Action Modifier."));
+			return FLearningAgentsActionModifierElement();
+		}
+
+		SubElements.Add(Element.ModifierElement);
+	}
+
+	return { Modifier->ActionModifier.CreateAnd({ ElementNames, SubElements }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeExclusiveUnionActionModifier(ULearningAgentsActionModifier* Modifier, const TMap<FName, FLearningAgentsActionModifierElement>& Elements, const TArray<FName>& MaskedElements, const FName Tag)
+{
+	const int32 SubElementNum = Elements.Num();
+
+	TArray<FLearningAgentsActionModifierElement, TInlineAllocator<16>> SubElements;
+	TArray<FName, TInlineAllocator<16>> SubElementNames;
+	SubElements.Empty(SubElementNum);
+	SubElementNames.Empty(SubElementNum);
+
+	for (const TPair<FName, FLearningAgentsActionModifierElement>& Element : Elements)
+	{
+		SubElements.Add(Element.Value);
+		SubElementNames.Add(Element.Key);
+	}
+
+	return MakeExclusiveUnionActionModifierFromArrayViews(Modifier, SubElementNames, SubElements, MaskedElements, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeExclusiveUnionActionModifierFromArrays(ULearningAgentsActionModifier* Modifier, const TArray<FName>& ElementNames, const TArray<FLearningAgentsActionModifierElement>& Elements, const TArray<FName>& MaskedElements, const FName Tag)
+{
+	return MakeExclusiveUnionActionModifierFromArrayViews(Modifier, ElementNames, Elements, MaskedElements, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeExclusiveUnionActionModifierFromArrayViews(ULearningAgentsActionModifier* Modifier, const TArrayView<const FName> ElementNames, const TArrayView<const FLearningAgentsActionModifierElement> Elements, const TArrayView<const FName> MaskedElements, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeExclusiveUnionActionModifierFromArrayViews: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (Elements.Num() != ElementNames.Num())
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeExclusiveUnionActionModifierFromArrayViews: Number of elements (%i) must match number of names (%i)."), Elements.Num(), ElementNames.Num());
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (UE::Learning::Agents::Action::Private::ContainsDuplicates(ElementNames))
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeExclusiveUnionActionModifierFromArrayViews: Element Names contain duplicates."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	TArray<UE::Learning::Action::FModifierElement, TInlineAllocator<16>> SubElements;
+	SubElements.Empty(Elements.Num());
+
+	for (const FLearningAgentsActionModifierElement& Element : Elements)
+	{
+		if (!Modifier->ActionModifier.IsValid(Element.ModifierElement))
+		{
+			UE_LOG(LogLearning, Error, TEXT("MakeExclusiveUnionActionModifierFromArrayViews: Invalid Action Modifier."));
+			return FLearningAgentsActionModifierElement();
+		}
+
+		SubElements.Add(Element.ModifierElement);
+	}
+
+	return { Modifier->ActionModifier.CreateOrExclusive({ ElementNames, SubElements, MaskedElements }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeInclusiveUnionActionModifier(ULearningAgentsActionModifier* Modifier, const TMap<FName, FLearningAgentsActionModifierElement>& Elements, const TArray<FName>& MaskedElements, const FName Tag)
+{
+	const int32 SubElementNum = Elements.Num();
+
+	TArray<FLearningAgentsActionModifierElement, TInlineAllocator<16>> SubElements;
+	TArray<FName, TInlineAllocator<16>> SubElementNames;
+	SubElements.Empty(SubElementNum);
+	SubElementNames.Empty(SubElementNum);
+
+	for (const TPair<FName, FLearningAgentsActionModifierElement>& Element : Elements)
+	{
+		SubElements.Add(Element.Value);
+		SubElementNames.Add(Element.Key);
+	}
+
+	return MakeInclusiveUnionActionModifierFromArrayViews(Modifier, SubElementNames, SubElements, MaskedElements, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeInclusiveUnionActionModifierFromArrays(ULearningAgentsActionModifier* Modifier, const TArray<FName>& ElementNames, const TArray<FLearningAgentsActionModifierElement>& Elements, const TArray<FName>& MaskedElements, const FName Tag)
+{
+	return MakeInclusiveUnionActionModifierFromArrayViews(Modifier, ElementNames, Elements, MaskedElements, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeInclusiveUnionActionModifierFromArrayViews(ULearningAgentsActionModifier* Modifier, const TArrayView<const FName> ElementNames, const TArrayView<const FLearningAgentsActionModifierElement> Elements, const TArrayView<const FName> MaskedElements, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeInclusiveUnionActionModifierFromArrayViews: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (Elements.Num() != ElementNames.Num())
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeInclusiveUnionActionModifierFromArrayViews: Number of elements (%i) must match number of names (%i)."), Elements.Num(), ElementNames.Num());
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (UE::Learning::Agents::Action::Private::ContainsDuplicates(ElementNames))
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeInclusiveUnionActionModifierFromArrayViews: Element Names contain duplicates."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	TArray<UE::Learning::Action::FModifierElement, TInlineAllocator<16>> SubElements;
+	SubElements.Empty(Elements.Num());
+
+	for (const FLearningAgentsActionModifierElement& Element : Elements)
+	{
+		if (!Modifier->ActionModifier.IsValid(Element.ModifierElement))
+		{
+			UE_LOG(LogLearning, Error, TEXT("MakeInclusiveUnionActionModifierFromArrayViews: Invalid Action Modifier."));
+			return FLearningAgentsActionModifierElement();
+		}
+
+		SubElements.Add(Element.ModifierElement);
+	}
+
+	return { Modifier->ActionModifier.CreateOrInclusive({ ElementNames, SubElements, MaskedElements }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeStaticArrayActionModifier(ULearningAgentsActionModifier* Modifier, const TArray<FLearningAgentsActionModifierElement>& Elements, const FName Tag)
+{
+	return MakeStaticArrayActionModifierFromArrayView(Modifier, Elements, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeStaticArrayActionModifierFromArrayView(ULearningAgentsActionModifier* Modifier, const TArrayView<const FLearningAgentsActionModifierElement> Elements, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeStaticArrayActionModifierFromArrayView: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (Elements.Num() == 0)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("MakeStaticArrayActionModifierFromArrayView: Creating zero-sized Static Array Action."));
+	}
+
+	TArray<UE::Learning::Action::FModifierElement, TInlineAllocator<16>> SubElements;
+	SubElements.Empty(Elements.Num());
+
+	for (const FLearningAgentsActionModifierElement& Element : Elements)
+	{
+		if (!Modifier->ActionModifier.IsValid(Element.ModifierElement))
+		{
+			UE_LOG(LogLearning, Error, TEXT("MakeStaticArrayActionModifierFromArrayView: Invalid Action Modifier."));
+			return FLearningAgentsActionModifierElement();
+		}
+
+		SubElements.Add(Element.ModifierElement);
+	}
+
+	return { Modifier->ActionModifier.CreateArray({ SubElements }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakePairActionModifier(ULearningAgentsActionModifier* Modifier, const FLearningAgentsActionModifierElement Key, const FLearningAgentsActionModifierElement Value, const FName Tag)
+{
+	return MakeStructActionModifierFromArrayViews(Modifier, { TEXT("Key"), TEXT("Value") }, { Key, Value }, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeEnumActionModifier(ULearningAgentsActionModifier* Modifier, const UEnum* Enum, const TArray<uint8>& EnumMaskedValues, const FName Tag)
+{
+	return MakeEnumActionModifierFromArrayView(Modifier, Enum, EnumMaskedValues, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeEnumActionModifierFromArrayView(ULearningAgentsActionModifier* Modifier, const UEnum* Enum, const TArrayView<const uint8> EnumMaskedValues, const FName Tag)
+{
+	if (!Enum)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeEnumActionModifierFromArrayView: Enum is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	TArray<int32, TInlineAllocator<32>> EnumValueIndices;
+
+	for (const uint8 EnumValue : EnumMaskedValues)
+	{
+		const int32 EnumValueIndex = Enum->GetIndexByValue(EnumValue);
+
+		if (EnumValueIndex == INDEX_NONE || EnumValueIndex < 0 || EnumValueIndex >= Enum->NumEnums() - 1)
+		{
+			UE_LOG(LogLearning, Error, TEXT("MakeEnumActionModifierFromArrayView: EnumValue %i not valid for Enum '%s'."), EnumValue, *Enum->GetName());
+			return FLearningAgentsActionModifierElement();
+		}
+	}
+
+	return MakeExclusiveDiscreteActionModifierFromArrayView(Modifier, EnumValueIndices, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeBitmaskActionModifier(ULearningAgentsActionModifier* Modifier, const UEnum* Enum, const int32 MaskedBitmask, const FName Tag)
+{
+	if (!Enum)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeBitmaskActionModifier: Enum is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (Enum->NumEnums() - 1 > 32)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeBitmaskActionModifier: Too many values in Enum to use as Bitmask (%i)."), Enum->NumEnums() - 1);
+		return FLearningAgentsActionModifierElement();
+	}
+
+	TArray<int32, TInlineAllocator<32>> BitmaskIndices;
+	BitmaskIndices.Empty(Enum->NumEnums() - 1);
+
+	for (int32 BitmaskIdx = 0; BitmaskIdx < Enum->NumEnums() - 1; BitmaskIdx++)
+	{
+		if (MaskedBitmask & (1 << BitmaskIdx))
+		{
+			BitmaskIndices.Add(BitmaskIdx);
+		}
+	}
+
+	return MakeInclusiveDiscreteActionModifierFromArrayView(Modifier, BitmaskIndices, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeOptionalActionModifier(ULearningAgentsActionModifier* Modifier, const FLearningAgentsActionModifierElement Element, const bool bAllowOnlyValid, const bool bAllowOnlyNull, const FName Tag)
+{
+	if (bAllowOnlyValid && bAllowOnlyNull)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("MakeOptionalActionModifier: Must either set bAllowOnlyValid or bAllowOnlyNull."));
+	}
+
+	if (bAllowOnlyValid)
+	{
+		return MakeExclusiveUnionActionModifierFromArrayViews(Modifier, { TEXT("Valid") }, { Element }, { TEXT("Null") }, Tag);
+	}
+
+	if (bAllowOnlyNull)
+	{
+		return MakeExclusiveUnionActionModifierFromArrayViews(Modifier, { TEXT("Valid") }, { Element }, { TEXT("Valid") }, Tag);
+	}
+
+	return MakeExclusiveUnionActionModifierFromArrayViews(Modifier, { TEXT("Valid") }, { Element }, {}, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeEitherActionModifier(ULearningAgentsActionModifier* Modifier, const FLearningAgentsActionModifierElement A, const FLearningAgentsActionModifierElement B, const bool bAllowOnlyA, const bool bAllowOnlyB, const FName Tag)
+{
+	if (bAllowOnlyA && bAllowOnlyB)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("MakeEitherActionModifier: Must either set bAllowOnlyA or bAllowOnlyB."));
+	}
+
+	if (bAllowOnlyA)
+	{
+		return MakeExclusiveUnionActionModifierFromArrayViews(Modifier, { TEXT("A"), TEXT("B") }, { A, B }, { TEXT("B") }, Tag);
+	}
+
+	if (bAllowOnlyB)
+	{
+		return MakeExclusiveUnionActionModifierFromArrayViews(Modifier, { TEXT("A"), TEXT("B") }, { A, B }, { TEXT("A") }, Tag);
+	}
+
+	return MakeExclusiveUnionActionModifierFromArrayViews(Modifier, { TEXT("A"), TEXT("B") }, { A, B }, {}, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeEncodingActionModifier(ULearningAgentsActionModifier* Modifier, const FLearningAgentsActionModifierElement Element, const FName Tag)
+{
+	if (!Modifier)
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeEncodingActionModifier: Modifier is nullptr."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	if (!Modifier->ActionModifier.IsValid(Element.ModifierElement))
+	{
+		UE_LOG(LogLearning, Error, TEXT("MakeEncodingActionModifier: Invalid Action Modifier."));
+		return FLearningAgentsActionModifierElement();
+	}
+
+	return { Modifier->ActionModifier.CreateEncoding({ Element.ModifierElement }, Tag) };
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeBoolActionModifier(ULearningAgentsActionModifier* Modifier, const bool bValue, const FName Tag)
+{
+	return MakeExclusiveDiscreteActionModifierFromArrayView(Modifier, { bValue ? 0 : 1 }, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeFloatActionModifier(ULearningAgentsActionModifier* Modifier, const float MaskedValue, const bool bMasked, const FName Tag)
+{
+	return MakeContinuousActionModifierFromArrayView(Modifier, { bMasked }, { MaskedValue }, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeLocationActionModifier(ULearningAgentsActionModifier* Modifier, const FVector MaskedLocation, const bool bMaskedX, const bool bMaskedY, const bool bMaskedZ, const FTransform RelativeTransform, const FName Tag)
+{
+	const FVector LocalLocation = RelativeTransform.InverseTransformPosition(MaskedLocation);
+
+	return MakeContinuousActionModifierFromArrayView(Modifier, {
+		bMaskedX,
+		bMaskedY,
+		bMaskedZ
+		}, {
+		(float)LocalLocation.X, 
+		(float)LocalLocation.Y, 
+		(float)LocalLocation.Z }, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeScaleActionModifier(ULearningAgentsActionModifier* Modifier, const FVector MaskedScale, const bool bMaskedX, const bool bMaskedY, const bool bMaskedZ, const FVector RelativeScale, const FName Tag)
+{
+	const FVector LocalLogScale =
+		UE::Learning::Agents::Action::Private::VectorLogSafe(MaskedScale) -
+		UE::Learning::Agents::Action::Private::VectorLogSafe(RelativeScale);
+
+	return MakeContinuousActionModifierFromArrayView(Modifier, {
+		bMaskedX,
+		bMaskedY,
+		bMaskedZ
+		}, {
+		(float)LocalLogScale.X, 
+		(float)LocalLogScale.Y, 
+		(float)LocalLogScale.Z } , Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeAngleActionModifier(ULearningAgentsActionModifier* Modifier, const float MaskedAngle, const bool bMask, const float RelativeAngle, const FName Tag)
+{
+	return MakeContinuousActionModifierFromArrayView(Modifier, { bMask }, { FMath::FindDeltaAngleDegrees(RelativeAngle, MaskedAngle) }, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeAngleActionModifierRadians(ULearningAgentsActionModifier* Modifier, const float MaskedAngle, const bool bMask, const float RelativeAngle, const FName Tag)
+{
+	return MakeAngleActionModifier(Modifier, FMath::RadiansToDegrees(MaskedAngle), bMask, FMath::RadiansToDegrees(RelativeAngle), Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeVelocityActionModifier(ULearningAgentsActionModifier* Modifier, const FVector MaskedVelocity, const bool bMaskedX, const bool bMaskedY, const bool bMaskedZ, const FTransform RelativeTransform, const FName Tag)
+{
+	const FVector LocalVelocity = RelativeTransform.InverseTransformVectorNoScale(MaskedVelocity);
+
+	return MakeContinuousActionModifierFromArrayView(Modifier, {
+		bMaskedX,
+		bMaskedY,
+		bMaskedZ }, {
+		(float)LocalVelocity.X,
+		(float)LocalVelocity.Y,
+		(float)LocalVelocity.Z,
+		}, Tag);
+}
+
+FLearningAgentsActionModifierElement ULearningAgentsActions::MakeDirectionActionModifier(ULearningAgentsActionModifier* Modifier, const FVector MaskedDirection, const bool bMaskedX, const bool bMaskedY, const bool bMaskedZ, const FTransform RelativeTransform, const FName Tag)
+{
+	const FVector LocalDirection = RelativeTransform.InverseTransformVectorNoScale(MaskedDirection).GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
+
+	return MakeContinuousActionModifierFromArrayView(Modifier, {
+		bMaskedX,
+		bMaskedY,
+		bMaskedZ }, {
 		(float)LocalDirection.X,
 		(float)LocalDirection.Y,
 		(float)LocalDirection.Z,
@@ -1866,6 +3622,66 @@ bool ULearningAgentsActions::GetExclusiveDiscreteAction(
 	return true;
 }
 
+bool ULearningAgentsActions::GetNamedExclusiveDiscreteAction(
+	FName& OutName,
+	const ULearningAgentsActionObject* Object,
+	const FLearningAgentsActionObjectElement Element,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
+{
+	if (!Object)
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedExclusiveDiscreteAction: Object is nullptr."));
+		OutName = NAME_None;
+		return false;
+	}
+
+	if (!Object->ActionObject.IsValid(Element.ObjectElement))
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedExclusiveDiscreteAction: Invalid Action Object."));
+		OutName = NAME_None;
+		return false;
+	}
+
+	if (Object->ActionObject.GetTag(Element.ObjectElement) != Tag)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("GetNamedExclusiveDiscreteAction: Action tag does not match. Action is '%s' but asked for '%s'."), *Object->ActionObject.GetTag(Element.ObjectElement).ToString(), *Tag.ToString());
+	}
+
+	if (Object->ActionObject.GetType(Element.ObjectElement) != UE::Learning::Action::EType::NamedDiscreteExclusive)
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedExclusiveDiscreteAction: Action '%s' type does not match. Action is '%s' but asked for '%s'."),
+			*Object->ActionObject.GetTag(Element.ObjectElement).ToString(),
+			UE::Learning::Agents::Action::Private::GetActionTypeString(Object->ActionObject.GetType(Element.ObjectElement)),
+			UE::Learning::Agents::Action::Private::GetActionTypeString(UE::Learning::Action::EType::NamedDiscreteExclusive));
+		OutName = NAME_None;
+		return false;
+	}
+
+	OutName = Object->ActionObject.GetNamedDiscreteExclusive(Element.ObjectElement).ElementName;
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nName: [%s]"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			*OutName.ToString());
+	}
+#endif
+
+	return true;
+}
+
 bool ULearningAgentsActions::GetInclusiveDiscreteActionNum(int32& OutNum, const ULearningAgentsActionObject* Object, const FLearningAgentsActionObjectElement Element, const FName Tag)
 {
 	if (!Object)
@@ -2000,6 +3816,142 @@ bool ULearningAgentsActions::GetInclusiveDiscreteActionToArrayView(
 
 	return true;
 }
+
+bool ULearningAgentsActions::GetNamedInclusiveDiscreteActionNum(int32& OutNum, const ULearningAgentsActionObject* Object, const FLearningAgentsActionObjectElement Element, const FName Tag)
+{
+	if (!Object)
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedInclusiveDiscreteActionNum: Object is nullptr."));
+		OutNum = 0;
+		return false;
+	}
+
+	if (!Object->ActionObject.IsValid(Element.ObjectElement))
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedInclusiveDiscreteActionNum: Invalid Action Object."));
+		OutNum = 0;
+		return false;
+	}
+
+	if (Object->ActionObject.GetTag(Element.ObjectElement) != Tag)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("GetNamedInclusiveDiscreteActionNum: Action tag does not match. Action is '%s' but asked for '%s'."), *Object->ActionObject.GetTag(Element.ObjectElement).ToString(), *Tag.ToString());
+	}
+
+	if (Object->ActionObject.GetType(Element.ObjectElement) != UE::Learning::Action::EType::NamedDiscreteInclusive)
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedInclusiveDiscreteActionNum: Action '%s' type does not match. Action is '%s' but asked for '%s'."),
+			*Object->ActionObject.GetTag(Element.ObjectElement).ToString(),
+			UE::Learning::Agents::Action::Private::GetActionTypeString(Object->ActionObject.GetType(Element.ObjectElement)),
+			UE::Learning::Agents::Action::Private::GetActionTypeString(UE::Learning::Action::EType::NamedDiscreteInclusive));
+		OutNum = 0;
+		return false;
+	}
+
+	OutNum = Object->ActionObject.GetNamedDiscreteInclusive(Element.ObjectElement).ElementNames.Num();
+	return true;
+}
+
+bool ULearningAgentsActions::GetNamedInclusiveDiscreteAction(
+	TArray<FName>& OutNames,
+	const ULearningAgentsActionObject* Object,
+	const FLearningAgentsActionObjectElement Element,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
+{
+	int32 OutNameNum = 0;
+	if (!GetNamedInclusiveDiscreteActionNum(OutNameNum, Object, Element, Tag))
+	{
+		OutNames.Empty();
+		return false;
+	}
+
+	OutNames.SetNumUninitialized(OutNameNum);
+
+	if (!GetNamedInclusiveDiscreteActionToArrayView(OutNames, Object, Element, Tag, bVisualLoggerEnabled, VisualLoggerListener, VisualLoggerAgentId, VisualLoggerLocation, VisualLoggerColor))
+	{
+		OutNames.Empty();
+		return false;
+	}
+
+	return true;
+}
+
+bool ULearningAgentsActions::GetNamedInclusiveDiscreteActionToArrayView(
+	TArrayView<FName> OutNames,
+	const ULearningAgentsActionObject* Object,
+	const FLearningAgentsActionObjectElement Element,
+	const FName Tag,
+	const bool bVisualLoggerEnabled,
+	ULearningAgentsManagerListener* VisualLoggerListener,
+	const int32 VisualLoggerAgentId,
+	const FVector VisualLoggerLocation,
+	const FLinearColor VisualLoggerColor)
+{
+	if (!Object)
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedInclusiveDiscreteActionToArrayView: Object is nullptr."));
+		UE::Learning::Array::Set<1, FName>(OutNames, NAME_None);
+		return false;
+	}
+
+	if (!Object->ActionObject.IsValid(Element.ObjectElement))
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedInclusiveDiscreteActionToArrayView: Invalid Action Object."));
+		UE::Learning::Array::Set<1, FName>(OutNames, NAME_None);
+		return false;
+	}
+
+	if (Object->ActionObject.GetTag(Element.ObjectElement) != Tag)
+	{
+		UE_LOG(LogLearning, Warning, TEXT("GetNamedInclusiveDiscreteActionToArrayView: Action tag does not match. Action is '%s' but asked for '%s'."), *Object->ActionObject.GetTag(Element.ObjectElement).ToString(), *Tag.ToString());
+	}
+
+	if (Object->ActionObject.GetType(Element.ObjectElement) != UE::Learning::Action::EType::NamedDiscreteInclusive)
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedInclusiveDiscreteActionToArrayView: Action '%s' type does not match. Action is '%s' but asked for '%s'."),
+			*Object->ActionObject.GetTag(Element.ObjectElement).ToString(),
+			UE::Learning::Agents::Action::Private::GetActionTypeString(Object->ActionObject.GetType(Element.ObjectElement)),
+			UE::Learning::Agents::Action::Private::GetActionTypeString(UE::Learning::Action::EType::NamedDiscreteInclusive));
+		UE::Learning::Array::Set<1, FName>(OutNames, NAME_None);
+		return false;
+	}
+
+	const TArrayView<const FName> Names = Object->ActionObject.GetNamedDiscreteInclusive(Element.ObjectElement).ElementNames;
+
+	if (Names.Num() != OutNames.Num())
+	{
+		UE_LOG(LogLearning, Error, TEXT("GetNamedInclusiveDiscreteActionToArrayView: Action '%s' size does not match. Action is '%i' elements but asked for '%i'."),
+			*Object->ActionObject.GetTag(Element.ObjectElement).ToString(),
+			Names.Num(), OutNames.Num());
+		UE::Learning::Array::Set<1, FName>(OutNames, NAME_None);
+		return false;
+	}
+
+	UE::Learning::Array::Copy<1, FName>(OutNames, Names);
+
+#if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
+	if (bVisualLoggerEnabled && VisualLoggerListener)
+	{
+		const ULearningAgentsVisualLoggerObject* VisualLoggerObject = VisualLoggerListener->GetOrAddVisualLoggerObject(Tag);
+
+		UE_LEARNING_AGENTS_VLOG_STRING(VisualLoggerObject, LogLearning, Display, VisualLoggerLocation,
+			VisualLoggerColor.ToFColor(true),
+			TEXT("Listener: %s\nTag: %s\nAgent Id: % 3i\nNames: %s"),
+			*VisualLoggerListener->GetName(),
+			*Tag.ToString(),
+			VisualLoggerAgentId,
+			*UE::Learning::Agents::Action::Private::FormatNames(OutNames, 256));
+	}
+#endif
+
+	return true;
+}
+
 
 bool ULearningAgentsActions::GetStructActionNum(int32& OutNum, const ULearningAgentsActionObject* Object, const FLearningAgentsActionObjectElement Element, const FName Tag)
 {
@@ -2573,7 +4525,6 @@ bool ULearningAgentsActions::GetEnumAction(
 	}
 
 	OutEnumValue = (uint8)EnumValue;
-
 
 #if UE_LEARNING_AGENTS_ENABLE_VISUAL_LOG
 	if (bVisualLoggerEnabled && VisualLoggerListener)

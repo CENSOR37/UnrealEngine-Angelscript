@@ -52,7 +52,9 @@ void AGameplayDebuggerPlayerManager::PostInitProperties()
 			InputComponent->RegisterComponent();
 		}
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		if (UInputDelegateBinding::SupportsInputDelegate(GetClass()))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			UInputDelegateBinding::BindInputDelegates(GetClass(), InputComponent);
 		}
@@ -156,6 +158,11 @@ void AGameplayDebuggerPlayerManager::UpdateAuthReplicators()
 	for (int32 Idx = PlayerData.Num() - 1; Idx >= 0; Idx--)
 	{
 		FGameplayDebuggerPlayerData& TestData = PlayerData[Idx];
+
+		if (IsValid(TestData.Replicator) && TestData.Replicator->GetReplicationOwner().IsRemote())
+		{
+			continue;
+		}
 
 		if (!IsValid(TestData.Replicator) || !IsValid(TestData.Replicator->GetReplicationOwner()))
 		{

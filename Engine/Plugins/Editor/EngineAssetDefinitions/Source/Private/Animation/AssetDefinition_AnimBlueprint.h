@@ -24,12 +24,11 @@ public:
 	virtual TSoftClassPtr<UObject> GetAssetClass() const override { return UAnimBlueprint::StaticClass(); }
 	virtual TConstArrayView<FAssetCategoryPath> GetAssetCategories() const override
 	{
-		static const auto Categories = { EAssetCategoryPaths::Animation };
+		static const auto Categories = { EAssetCategoryPaths::Basic, EAssetCategoryPaths::Animation };
 		return Categories;
 	}
 	
 	virtual EAssetCommandResult PerformAssetDiff(const FAssetDiffArgs& DiffArgs) const override;
-	virtual TSharedPtr<SWidget> GetThumbnailOverlay(const FAssetData& AssetData) const override;
 
 	virtual void BuildFilters(TArray<FAssetFilterData>& OutFilters) const override;
 	
@@ -40,7 +39,3 @@ public:
 	virtual UFactory* GetFactoryForBlueprintType(UBlueprint* InBlueprint) const override;
 	// UAssetDefinition_Blueprint End
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

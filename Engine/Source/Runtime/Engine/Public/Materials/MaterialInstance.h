@@ -543,15 +543,6 @@ enum class EMaterialInstanceClearParameterFlag
 };
 ENUM_CLASS_FLAGS(EMaterialInstanceClearParameterFlag);
 
-enum class EMaterialInstanceUsedByRTFlag : uint32
-{
-	None = 0u,
-	ResourceCreate = (1u << 0),
-	CacheUniformExpressions = (1u << 1),
-
-	All = ResourceCreate | CacheUniformExpressions,
-};
-
 #if WITH_EDITORONLY_DATA
 class FMaterialInstanceParameterUpdateContext
 {
@@ -625,6 +616,10 @@ class UMaterialInstance : public UMaterialInterface
 
 	const FMaterialInstanceCachedData& GetCachedInstanceData() const { return CachedData ? *CachedData : FMaterialInstanceCachedData::EmptyData; }
 
+	/** Defines SpecularProfile override used by this instance. If not set, it uses the parent ones. */
+	UPROPERTY()
+	TObjectPtr<class USpecularProfile> SpecularProfileOverride;
+
 	/**
 	 * Indicates whether the instance has static permutation resources (which are required when static parameters are present) 
 	 * Read directly from the rendering thread, can only be modified with the use of a FMaterialUpdateContext.
@@ -636,6 +631,10 @@ class UMaterialInstance : public UMaterialInterface
 	/** Defines if SubsurfaceProfile from this instance is used or it uses the parent one. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = MaterialInstance)
 	uint8 bOverrideSubsurfaceProfile:1;
+
+	/** Defines if SpecularProfile from this instance is used or it uses the parent one. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = MaterialInstance)
+	uint8 bOverrideSpecularProfile:1;
 
 	/** For post process materials, use BlendableLocationOverride. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = MaterialInstance)
@@ -654,6 +653,7 @@ class UMaterialInstance : public UMaterialInterface
 	uint8 bHasPixelAnimation : 1;
 	uint8 bEnableTessellation : 1;
 	uint8 bEnableDisplacementFade : 1;
+	uint8 bCompatibleWithLumenCardSharing : 1;
 protected:
 	uint8 bLoadedCachedData : 1;
 public:
@@ -679,16 +679,21 @@ public:
 	FORCEINLINE bool GetReentrantFlag(bool bIsInGameThread = IsInGameThread()) const
 	{
 #if WITH_EDITOR
-		return ReentrantFlag[bIsInGameThread ? 0 : 1];
-#else
-		return false;
+		if (!IsInParallelGameThread())
+		{
+			return ReentrantFlag[bIsInGameThread ? 0 : 1];
+		}
 #endif
+		return false;
 	}
 
 	FORCEINLINE void SetReentrantFlag(const bool bValue, bool bIsInGameThread = IsInGameThread())
 	{
 #if WITH_EDITOR
-		ReentrantFlag[bIsInGameThread ? 0 : 1] = bValue;
+		if (!IsInParallelGameThread())
+		{
+			ReentrantFlag[bIsInGameThread ? 0 : 1] = bValue;
+		}
 #endif
 	}
 
@@ -749,12 +754,13 @@ public:
 	 */
 	class FMaterialInstanceResource* Resource;
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+#if WITH_EDITOR
+	ENGINE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
+#endif
 	ENGINE_API virtual float GetTextureDensity(FName TextureName, const struct FMeshUVChannelInfo& UVChannelData) const override;
+#if !WITH_EDITOR
+	ENGINE_API virtual FTextureSamplingInfo CalculateTexturesSamplingInfo(UTexture* Texture) override;
+#endif
 
 	ENGINE_API bool Equivalent(const UMaterialInstance* CompareTo) const;
 
@@ -798,8 +804,12 @@ private:
 	/** Material resources being cached for cooking. */
 	TMap<const ITargetPlatform*, TArray<FMaterialResourceForCooking>> CachedMaterialResourcesForCooking;
 #endif
-	/** Thread-safe flags used to track whether this instance is still in use by the render thread (EMaterialInstanceUsedByRTFlag) */
-	mutable std::atomic<uint32> UsedByRT;
+
+	/** This instance resource has been created and is still alive (the render thread hasn't destroyed it yet). */
+	mutable bool bResourceCreated = false;
+
+	/** This instance is caching uniform expressions (the render thread hasn't canceled its creation). */
+	mutable bool bCachingUniformExpressions = false;
 	
 #if WITH_EDITOR
 	struct FTextureParameterOverride
@@ -829,9 +839,6 @@ public:
 	virtual ENGINE_API const UMaterial* GetMaterial_Concurrent(TMicRecursionGuard RecursionGuard = TMicRecursionGuard()) const override;
 	virtual ENGINE_API void GetMaterialInheritanceChain(FMaterialInheritanceChain& OutChain) const override;
 	virtual ENGINE_API const FMaterialCachedExpressionData& GetCachedExpressionData(TMicRecursionGuard RecursionGuard = TMicRecursionGuard()) const override;
-#if WITH_EDITOR
-	virtual ENGINE_API const FMaterialCachedHLSLTree& GetCachedHLSLTree(TMicRecursionGuard RecursionGuard = TMicRecursionGuard()) const override;
-#endif
 	virtual ENGINE_API FMaterialResource* AllocatePermutationResource();
 	virtual ENGINE_API FMaterialResource* GetMaterialResource(ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::Num) override;
 	virtual ENGINE_API const FMaterialResource* GetMaterialResource(ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::Num) const override;
@@ -889,6 +896,7 @@ public:
 	ENGINE_API virtual bool IsTwoSided() const override;
 	ENGINE_API virtual bool IsThinSurface() const override;
 	ENGINE_API virtual bool IsTranslucencyWritingVelocity() const override;
+	ENGINE_API virtual bool IsTranslucencyVelocityFromDepth() const override;
 	ENGINE_API virtual bool IsDitheredLODTransition() const override;
 	ENGINE_API virtual bool IsMasked() const override;
 	ENGINE_API virtual bool WritesToRuntimeVirtualTexture() const override;
@@ -909,8 +917,13 @@ public:
 	ENGINE_API uint32 NumSubsurfaceProfileRoot_Internal() const override;
 	ENGINE_API USubsurfaceProfile* GetSubsurfaceProfileRoot_Internal(uint32 Index) const override;
 	ENGINE_API virtual USubsurfaceProfile* GetSubsurfaceProfileOverride_Internal() const override;
+	ENGINE_API virtual uint32 NumSpecularProfile_Internal() const override;
+	ENGINE_API virtual USpecularProfile* GetSpecularProfile_Internal(uint32 Index) const override;
+	ENGINE_API virtual USpecularProfile* GetSpecularProfileOverride_Internal() const override;
 	ENGINE_API virtual bool CastsRayTracedShadows() const override;
 	ENGINE_API virtual bool IsTessellationEnabled() const override;
+	ENGINE_API virtual bool HasSubstrateRoughnessTracking() const override;
+	ENGINE_API virtual bool IsCompatibleWithLumenCardSharing() const override;
 
 	/** Checks to see if an input property should be active, based on the state of the material */
 	ENGINE_API virtual bool IsPropertyActive(EMaterialProperty InProperty) const override;
@@ -928,11 +941,14 @@ public:
 	virtual ENGINE_API bool IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform) override;
 	virtual ENGINE_API void ClearCachedCookedPlatformData(const ITargetPlatform *TargetPlatform) override;
 	virtual ENGINE_API void ClearAllCachedCookedPlatformData() override;
+
+	virtual ENGINE_API void AppendCompileStateDebugInfo(FStringBuilderBase& OutDebugInfo) const override;
 #endif
 	virtual ENGINE_API void Serialize(FArchive& Ar) override;
 	virtual ENGINE_API void PostLoad() override;
 #if WITH_EDITORONLY_DATA
 	ENGINE_API static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
+	ENGINE_API virtual void SyncLayersRuntimeGraphCache(FMaterialLayersFunctions* OverrideLayers) override;
 #endif
 	virtual ENGINE_API void BeginDestroy() override;
 	virtual ENGINE_API bool IsReadyForFinishDestroy() override;
@@ -1103,10 +1119,8 @@ protected:
 
 	ENGINE_API bool SetParentInternal(class UMaterialInterface* NewParent, bool RecacheShaders);
 
-	void GetTextureExpressionValues(const FMaterialResource* MaterialResource, TArray<UTexture*>& OutTextures, TArray< TArray<int32> >* OutIndices = nullptr) const;
-
-	UE_DEPRECATED(4.26, "Calling UpdatePermutationAllocations is no longer necessary")
-	inline void UpdatePermutationAllocations(FMaterialResourceDeferredDeletionArray* ResourcesToFree = nullptr) {}
+	void GetTextureExpressionValues(const FMaterialResource* MaterialResource, TArray<UTexture*>& OutTextures, TArray<TArray<int32>>* OutIndices = nullptr, bool bIncludeTextureCollections = false) const;
+	void GetTextureCollectionExpressionValues(const FMaterialResource* MaterialResource, TArray<UTextureCollection*>& OutTextureCollections) const;
 
 #if WITH_EDITOR
 	/**

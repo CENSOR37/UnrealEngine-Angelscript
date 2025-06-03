@@ -3,6 +3,7 @@
 #include "SequencerContextMenus.h"
 #include "Modules/ModuleManager.h"
 #include "Styling/AppStyle.h"
+#include "Decorations/MovieSceneSectionAnchorsDecoration.h"
 #include "SequencerCommonHelpers.h"
 #include "SequencerCommands.h"
 #include "SSequencer.h"
@@ -50,7 +51,8 @@
 #include "Tracks/MovieScenePropertyTrack.h"
 #include "Algo/AnyOf.h"
 #include "IKeyArea.h"
-
+#include "SequencerToolMenuContext.h"
+#include "ToolMenus.h"
 
 #define LOCTEXT_NAMESPACE "SequencerContextMenus"
 
@@ -108,6 +110,36 @@ static void CreateKeyStructForSelection(TWeakPtr<ISequencer> InWeakSequencer, TS
 			OutKeyStructSection = CommonSection;
 		}
 	}
+}
+
+namespace UE::Sequencer::Private
+{
+	
+TSet<TSharedPtr<FChannelModel>> GetChannelModels(const TWeakPtr<FSequencer>& InWeakSequencer)
+{
+	TSet<TSharedPtr<FChannelModel>> Channels;
+	
+	const TSharedPtr<FSequencer> Sequencer = InWeakSequencer.IsValid() ? InWeakSequencer.Pin() : nullptr;
+	if (Sequencer.IsValid())
+	{
+		const FSequencerSelection& Selection = *Sequencer->GetViewModel()->GetSelection();
+		for (const TViewModelPtr<IOutlinerExtension>& Item : Selection.Outliner)
+		{
+			SequencerHelpers::GetAllChannels(Item, Channels);
+		}
+
+		if (Channels.IsEmpty())
+		{
+			for (const TWeakViewModelPtr<IOutlinerExtension>& DisplayNode : Selection.GetNodesWithSelectedKeysOrSections())
+			{
+				SequencerHelpers::GetAllChannels(DisplayNode.Pin(), Channels);
+			}
+		}
+	}
+	
+	return MoveTemp(Channels);
+}
+
 }
 
 void FKeyContextMenu::BuildMenu(FMenuBuilder& MenuBuilder, TSharedPtr<FExtender> MenuExtender, TWeakPtr<FSequencer> InWeakSequencer)
@@ -173,25 +205,50 @@ void FKeyContextMenu::PopulateMenu(FMenuBuilder& MenuBuilder, TSharedPtr<FExtend
 		);
 	}
 
-	MenuBuilder.BeginSection("SequencerKeyEdit", LOCTEXT("EditMenu", "Edit"));
+	if (!UToolMenus::Get()->IsMenuRegistered("Sequencer.KeyContextMenu"))
 	{
-		if (HotspotCast<FKeyHotspot>(Sequencer->GetViewModel()->GetHotspot()))
-		{
-			MenuBuilder.AddMenuEntry(FGenericCommands::Get().Cut);
-			MenuBuilder.AddMenuEntry(FGenericCommands::Get().Copy);
-			MenuBuilder.AddMenuEntry(FGenericCommands::Get().Duplicate);
-		}
-	}
-	MenuBuilder.EndSection(); // SequencerKeyEdit
+		UToolMenu* KeyContextMenu = UToolMenus::Get()->RegisterMenu("Sequencer.KeyContextMenu", NAME_None, EMultiBoxType::Menu);
+		KeyContextMenu->bSearchable = false;
 
-	MenuBuilder.BeginSection("SequencerKeys", LOCTEXT("KeysMenu", "Keys"));
-	{
-		MenuBuilder.AddMenuEntry(FSequencerCommands::Get().SetKeyTime);
-		MenuBuilder.AddMenuEntry(FSequencerCommands::Get().Rekey);
-		MenuBuilder.AddMenuEntry(FSequencerCommands::Get().SnapToFrame);
-		MenuBuilder.AddMenuEntry(FSequencerCommands::Get().DeleteKeys);
+		KeyContextMenu->AddDynamicSection("Edit", FNewToolMenuDelegate::CreateStatic([](UToolMenu* InMenu){
+			USequencerToolMenuContext* ContextObject = InMenu->FindContext<USequencerToolMenuContext>();
+			TSharedPtr<ISequencer>     Sequencer     = ContextObject ? ContextObject->WeakSequencer.Pin() : nullptr;
+
+			if (Sequencer && HotspotCast<FKeyHotspot>(Sequencer->GetViewModel()->GetHotspot()))
+			{
+				FToolMenuSection& Section = InMenu->AddSection("SequencerKeyEdit", LOCTEXT("EditMenu", "Edit"));
+
+				Section.AddMenuEntry(FGenericCommands::Get().Cut);
+				Section.AddMenuEntry(FGenericCommands::Get().Copy);
+				Section.AddMenuEntry(FGenericCommands::Get().Duplicate);
+			}
+		}));
+
+		FToolMenuSection& KeysSection = KeyContextMenu->AddSection("SequencerKeys", LOCTEXT("KeysMenu", "Keys"));
+		KeysSection.AddMenuEntry(FSequencerCommands::Get().SetKeyTime);
+		KeysSection.AddMenuEntry(FSequencerCommands::Get().Rekey);
+		KeysSection.AddMenuEntry(FSequencerCommands::Get().SnapToFrame);
+
+		FToolMenuSection& KeysRemovalSection = KeyContextMenu->AddSection("KeyRemoval");
+		KeysRemovalSection.AddSeparator(NAME_None);
+
+		// This used to be a command in FSequencerCommands; removed because people were rebinding it and confused that delete, bound to FGenericCommands::Delete, still deleted keys.
+		KeysRemovalSection.AddMenuEntry(
+			NAME_None,
+			LOCTEXT("DeleteKeys.Label", "Delete Keys"),
+			LOCTEXT("DeleteKeys.Description", "Deletes the selected keys"),
+			FSlateIcon(),
+			FUIAction(FExecuteAction::CreateSP(WeakSequencer.Pin().Get(), &FSequencer::DeleteSelectedKeys))
+			);
 	}
-	MenuBuilder.EndSection(); // SequencerKeys
+
+	USequencerToolMenuContext* ContextObject = NewObject<USequencerToolMenuContext>();
+	ContextObject->WeakSequencer = Sequencer;
+
+	FToolMenuContext MenuContext(ContextObject);
+	MenuContext.AppendCommandList(Sequencer->GetCommandBindings(ESequencerCommandBindings::Sequencer));
+	MenuContext.AddExtender(MenuExtender);
+	MenuBuilder.AddWidget(UToolMenus::Get()->GenerateWidget("Sequencer.KeyContextMenu", MenuContext), FText(), true, false);
 }
 
 void FKeyContextMenu::AddPropertiesMenu(FMenuBuilder& MenuBuilder)
@@ -385,6 +442,14 @@ void FSectionContextMenu::PopulateMenu(FMenuBuilder& MenuBuilder, TSharedPtr<FEx
 			);
 		}
 
+		if (SelectionSupportsScaling())
+		{
+			MenuBuilder.AddSubMenu(
+				LOCTEXT("ScalingSection", "Scaling"),
+				LOCTEXT("ScalingSectionTooltip", "Options for scaling this section"),
+				FNewMenuDelegate::CreateLambda([=](FMenuBuilder& InMenuBuilder) { Shared->AddScalingMenu(InMenuBuilder); }));
+		}
+
 		MenuBuilder.AddSubMenu(
 			LOCTEXT("EditSection", "Edit"),
 			LOCTEXT("EditSectionTooltip", "Edit section"),
@@ -480,6 +545,98 @@ void FSectionContextMenu::PopulateMenu(FMenuBuilder& MenuBuilder, TSharedPtr<FEx
 	MenuBuilder.EndSection(); // SequencerSections
 }
 
+bool FSectionContextMenu::SelectionSupportsScaling() const
+{
+	TSharedPtr<FSequencer> Sequencer = WeakSequencer.Pin();
+	if (!Sequencer)
+	{
+		return false;
+	}
+
+	TSet<UClass*> CompatibleDecorations;
+	for (UMovieSceneSection* Section : Sequencer->GetViewModel()->GetSelection()->GetSelectedSections())
+	{
+		if (Section)
+		{
+			if (Cast<IMovieSceneScalingDriver>(Section))
+			{
+				return true;
+			}
+
+			Section->GetCompatibleUserDecorations(CompatibleDecorations);
+		}
+	}
+
+	return CompatibleDecorations.Contains(UMovieSceneSectionAnchorsDecoration::StaticClass());
+}
+
+void FSectionContextMenu::AddScalingMenu(FMenuBuilder& MenuBuilder)
+{
+	// Copy a reference to the context menu by value into each lambda handler to ensure the type stays alive until the menu is closed
+	TSharedRef<FSectionContextMenu> Shared = AsShared();
+
+	auto GetScalingDriverCheckState = [Shared]
+	{
+		TOptional<ECheckBoxState> CheckState;
+		TSharedPtr<FSequencer> Sequencer = Shared->WeakSequencer.Pin();
+		if (Sequencer)
+		{
+			for (UMovieSceneSection* Section : Sequencer->GetViewModel()->GetSelection()->GetSelectedSections())
+			{
+				ECheckBoxState ThisCheckState = (Section && Section->FindDecoration<UMovieSceneSectionAnchorsDecoration>() != nullptr)
+					? ECheckBoxState::Checked
+					: ECheckBoxState::Unchecked;
+
+				if (!CheckState.IsSet())
+				{
+					CheckState = ThisCheckState;
+				}
+				else if (CheckState.GetValue() != ThisCheckState)
+				{
+					return ECheckBoxState::Undetermined;
+				}
+			}
+		}
+		return CheckState.Get(ECheckBoxState::Unchecked);
+	};
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("ScalingDriver", "Scaling Driver"),
+		LOCTEXT("ScalingDriverTooltip", "Defines whether this section will rescale the sequence based on its start/end times when being played back."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateLambda([Shared, GetScalingDriverCheckState]
+			{
+				TSharedPtr<FSequencer> Sequencer = Shared->WeakSequencer.Pin();
+				if (Sequencer)
+				{
+					ECheckBoxState State = GetScalingDriverCheckState();
+					FScopedTransaction Transaction(LOCTEXT("ToggleScaling", "Toggle Scaling"));
+
+					for (UMovieSceneSection* Section : Sequencer->GetViewModel()->GetSelection()->GetSelectedSections())
+					{
+						if (Section)
+						{
+							Section->Modify();
+							if (State == ECheckBoxState::Checked)
+							{
+								Section->RemoveDecoration<UMovieSceneSectionAnchorsDecoration>();
+							}
+							else
+							{
+								Section->GetOrCreateDecoration<UMovieSceneSectionAnchorsDecoration>();
+							}
+						}
+					}
+				}
+			}),
+			FCanExecuteAction(),
+			FGetActionCheckState::CreateLambda(GetScalingDriverCheckState)
+		),
+		NAME_None,
+		EUserInterfaceActionType::ToggleButton
+	);
+}
 
 void FSectionContextMenu::AddEditMenu(FMenuBuilder& MenuBuilder)
 {
@@ -640,7 +797,7 @@ void FSectionContextMenu::AddKeyEditMenu(FMenuBuilder& MenuBuilder)
 		[
 			SNew(SSpinBox<float>)
 			.Style(&FAppStyle::GetWidgetStyle<FSpinBoxStyle>(TEXT("Sequencer.HyperlinkSpinBox")))
-			.OnValueCommitted_Lambda([&OnReduceKeysToleranceChanged](float Value, ETextCommit::Type)
+			.OnValueCommitted_Lambda([OnReduceKeysToleranceChanged](float Value, ETextCommit::Type)
 			{
 				OnReduceKeysToleranceChanged(Value);
 			})
@@ -728,27 +885,20 @@ void FSectionContextMenu::SelectAllKeys()
 		return;
 	}
 
-	TArray<FKeyHandle> HandlesScratch;
-
-	FSequencerSelection& Selection = *Sequencer->GetViewModel()->GetSelection();
-	for (TViewModelPtr<FSectionModel> Section : Selection.TrackArea.Filter<FSectionModel>())
+	const TSet<TSharedPtr<FChannelModel>> Channels = Private::GetChannelModels(WeakSequencer);
+	if (!Channels.IsEmpty())
 	{
-		UMovieSceneSection* SectionObject = Section->GetSection();
-		if (SectionObject)
+		FSequencerSelection& Selection = *Sequencer->GetViewModel()->GetSelection();
+		FSelectionEventSuppressor EventSuppressor = Selection.SuppressEvents();
+		
+		TArray<FKeyHandle> HandlesScratch;
+		for (const TSharedPtr<FChannelModel>& Channel: Channels)
 		{
-			// Iterate all channels
-			for (const TViewModelPtr<FChannelModel>& Channel : Section->GetDescendantsOfType<FChannelModel>())
+			if (Channel->GetLinkedOutlinerItem() && !Channel->GetLinkedOutlinerItem()->IsFilteredOut())
 			{
-				if (Channel->GetLinkedOutlinerItem() && !Channel->GetLinkedOutlinerItem()->IsFilteredOut())
-				{
-					HandlesScratch.Reset();
-					Channel->GetKeyArea()->GetKeyHandles(HandlesScratch);
-
-					for (FKeyHandle KeyHandle : HandlesScratch)
-					{
-						Selection.KeySelection.Select(Channel, KeyHandle);
-					}
-				}
+				HandlesScratch.Reset();
+				Channel->GetKeyArea()->GetKeyHandles(HandlesScratch);
+				Selection.KeySelection.SelectRange(Channel, HandlesScratch);
 			}
 		}
 	}
@@ -774,23 +924,20 @@ void FSectionContextMenu::SetSectionToKey()
 		return;
 	}
 
-	if (Sequencer->GetViewModel()->GetSelection()->GetSelectedSections().Num() != 1)
+	TSet<UMovieSceneSection*> SelectedSections = Sequencer->GetViewModel()->GetSelection()->GetSelectedSections();
+	if (SelectedSections.Num() != 1)
 	{
 		return;
 	}
 
 	const bool bToggle = IsSectionToKey();
-	for (UMovieSceneSection* Section : Sequencer->GetViewModel()->GetSelection()->GetSelectedSections())
+	UMovieSceneSection* Section = *SelectedSections.CreateConstIterator();
+	UMovieSceneTrack* Track = Section->GetTypedOuter<UMovieSceneTrack>();
+	if (Track)
 	{
-		UMovieSceneTrack* Track = Section->GetTypedOuter<UMovieSceneTrack>();
-		if (Track)
-		{
-			FScopedTransaction Transaction(LOCTEXT("SetSectionToKey", "Set Section To Key"));
-			Track->Modify();
-			Track->SetSectionToKey(bToggle ? nullptr : Section);
-		}
-
-		break;
+		FScopedTransaction Transaction(LOCTEXT("SetSectionToKey", "Set Section To Key"));
+		Track->Modify();
+		Track->SetSectionToKey(bToggle ? nullptr : Section);
 	}
 }
 
@@ -822,22 +969,17 @@ bool FSectionContextMenu::CanSetSectionToKey() const
 		return false;
 	}
 
-	if (Sequencer->GetViewModel()->GetSelection()->GetSelectedSections().Num() != 1)
+	TSet<UMovieSceneSection*> SelectedSections = Sequencer->GetViewModel()->GetSelection()->GetSelectedSections();
+	if (SelectedSections.Num() != 1)
 	{
 		return false;
 	}
 
-	for (UMovieSceneSection* Section : Sequencer->GetViewModel()->GetSelection()->GetSelectedSections())
+	UMovieSceneSection* Section = *SelectedSections.CreateConstIterator();
+	UMovieSceneTrack* Track = Section->GetTypedOuter<UMovieSceneTrack>();
+	if (Track && Section->GetBlendType().IsValid() && Section->GetBlendType().Get() != EMovieSceneBlendType::Invalid)
 	{
-		UMovieSceneTrack* Track = Section->GetTypedOuter<UMovieSceneTrack>();
-		if (Track && Section->GetBlendType().IsValid() && (Section->GetBlendType().Get() == EMovieSceneBlendType::Absolute 
-			|| Section->GetBlendType().Get() == EMovieSceneBlendType::Additive 
-			|| Section->GetBlendType().Get() == EMovieSceneBlendType::Override))
-		{
-			return true;
-		}
-
-		break;
+		return true;
 	}
 	return false;
 }
@@ -894,45 +1036,55 @@ void FSectionContextMenu::ReduceKeys()
 	{
 		return;
 	}
-
-	FScopedTransaction ReduceKeysTransaction(LOCTEXT("ReduceKeys_Transaction", "Reduce Keys"));
-
-	TSet<TSharedPtr<IKeyArea> > KeyAreas;
-	for (TViewModelPtr<IOutlinerExtension> Item : Sequencer->GetViewModel()->GetSelection()->Outliner)
+	
+	const TSet<TSharedPtr<FChannelModel>> ChannelModels = Private::GetChannelModels(WeakSequencer);
+	if (ChannelModels.IsEmpty())
 	{
-		SequencerHelpers::GetAllKeyAreas(Item, KeyAreas);
+		return;
 	}
 
-	if (KeyAreas.Num() == 0)
+	TSet<UMovieSceneSection*> Sections;
+	TSet<FMovieSceneChannel*> Channels;
+	Channels.Reserve(ChannelModels.Num());
+	
+	for (const TSharedPtr<FChannelModel>& ChannelModel: ChannelModels)
 	{
-		for (const TWeakViewModelPtr<IOutlinerExtension>& DisplayNode : Sequencer->GetViewModel()->GetSelection()->GetNodesWithSelectedKeysOrSections())
+		if (ChannelModel->GetLinkedOutlinerItem() && !ChannelModel->GetLinkedOutlinerItem()->IsFilteredOut())
 		{
-			SequencerHelpers::GetAllKeyAreas(DisplayNode.Pin(), KeyAreas);
-		}
-	}
-
-	FKeyDataOptimizationParams Params;
-	Params.bAutoSetInterpolation = true;
-	Params.Tolerance = Sequencer->GetSequencerSettings()->GetReduceKeysTolerance();
-
-	for (TSharedPtr<IKeyArea> KeyArea : KeyAreas)
-	{
-		if (KeyArea.IsValid())
-		{
-			UMovieSceneSection* Section = KeyArea->GetOwningSection();
-			if (Section)
+			const TSharedPtr<IKeyArea> KeyArea = ChannelModel->GetKeyArea();
+			if (KeyArea.IsValid())
 			{
-				Section->Modify();
-
-				if (FMovieSceneChannel* Channel = KeyArea->GetChannel().Get())
+				FMovieSceneChannel* Channel = KeyArea->GetChannel().Get();
+				UMovieSceneSection* Section = KeyArea->GetOwningSection();
+				if (Channel && Section)
 				{
-					Channel->Optimize(Params);
+					Channels.Add(Channel);
+					Sections.Add(Section);
 				}
 			}
 		}
 	}
 
-	Sequencer->NotifyMovieSceneDataChanged( EMovieSceneDataChangeType::TrackValueChanged );
+	if (!Sections.IsEmpty())
+	{
+		FScopedTransaction ReduceKeysTransaction(LOCTEXT("ReduceKeys_Transaction", "Reduce Keys"));
+
+		for (UMovieSceneSection* Section: Sections)
+		{
+			Section->Modify();
+		}
+
+		FKeyDataOptimizationParams Params;
+		Params.bAutoSetInterpolation = true;
+		Params.Tolerance = Sequencer->GetSequencerSettings()->GetReduceKeysTolerance();
+	
+		for (FMovieSceneChannel* Channel: Channels)
+		{
+			Channel->Optimize(Params);
+		}
+
+		Sequencer->NotifyMovieSceneDataChanged( EMovieSceneDataChangeType::TrackValueChanged );
+	}
 }
 
 bool FSectionContextMenu::CanAutoSize() const
@@ -1874,6 +2026,7 @@ bool FPasteContextMenu::PasteInto(int32 DestinationIndex, FName KeyAreaName, TSe
 	FSequencerPasteEnvironment PasteEnvironment;
 	PasteEnvironment.TickResolution = Sequencer->GetFocusedTickResolution();
 	PasteEnvironment.CardinalTime = Args.PasteAtTime;
+	PasteEnvironment.TimeTransform = Sequencer->GetFocusedMovieSceneSequenceTransform().LinearTransform;
 	PasteEnvironment.OnKeyPasted = [&](FKeyHandle Handle, TSharedPtr<UE::Sequencer::FChannelModel> Channel){
 		NewSelection.Add(FSequencerSelectedKey(*Channel->GetSection(), Channel, Handle));
 	};

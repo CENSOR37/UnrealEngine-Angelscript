@@ -46,6 +46,13 @@ DEFINE_LOG_CATEGORY(LogPython);
 
 #if WITH_PYTHON
 
+namespace UE::Python::Private
+{
+
+bool GIsRunningUserScript = false;
+
+}
+
 namespace PyUtil
 {
 
@@ -526,6 +533,16 @@ void ImportDefaultValue(const FProperty* InProp, void* InPropValue, const FStrin
 
 bool InvokeFunctionCall(UObject* InObj, const UFunction* InFunc, void* InBaseParamsAddr, const TCHAR* InErrorCtxt)
 {
+	// FEditorScriptExecutionGuard isn't thread-safe and most function calls might also not be thread-safe.
+	// Python editor code that creates threads and interact with the Unreal API will always hit this case 
+	// Instead of crashing, raise a Python Exception to alert the user
+	if (!IsInGameThread())
+	{
+		FPyScopedGIL GIL;
+		SetPythonError(PyExc_RuntimeError, InErrorCtxt, TEXT("Attempted to access Unreal API from outside the main game thread."));
+		return false;
+	}
+
 	bool bThrewException = false;
 	FScopedScriptExceptionHandler ExceptionHandler([InErrorCtxt, &bThrewException](ELogVerbosity::Type Verbosity, const TCHAR* ExceptionMessage, const TCHAR* StackMessage)
 	{
@@ -1085,6 +1102,26 @@ FString GetInterpreterExecutablePath(bool* OutIsEnginePython)
 
 	return PythonPath;
 }
+
+FString GetArchString()
+{
+#if PLATFORM_CPU_ARM_FAMILY
+	return TEXT("Arm64");
+#else
+	return TEXT("X64");
+#endif //PLATFORM_CPU_ARM_FAMILY
+}
+
+const TArray<FString>& GetSitePackageSubdirs()
+{
+	const static TArray<FString> CheckSitePackageDirs = {
+		FPaths::Combine(TEXT("Lib"), FPlatformMisc::GetUBTPlatform(), PyUtil::GetArchString(), TEXT("site-packages")),
+		FPaths::Combine(TEXT("Lib"), FPlatformMisc::GetUBTPlatform(), TEXT("site-packages")),
+		FPaths::Combine(TEXT("Lib"), TEXT("site-packages")),
+	};
+	return CheckSitePackageDirs;
+}
+	
 
 void AddSitePackagesPath(const FString& InPath)
 {
@@ -1655,6 +1692,29 @@ bool ReThrowPythonError(FString* OutError)
 	}
 
 	return bFetchedError;
+}
+
+void CollectGarbage(int32 Generations)
+{
+	if (Generations == 2)
+	{
+		// The C API hardcodes Generations == 2 
+		PyGC_Collect();
+	}
+	else
+	{
+		// The Python API allows Generations to be overridden
+		if (FPyObjectPtr PyGCModule = FPyObjectPtr::StealReference(PyImport_ImportModule("gc")))
+		{
+			PyObject* PyGCDict = PyModule_GetDict(PyGCModule);
+
+			if (PyObject* PyCollectFunc = PyDict_GetItemString(PyGCDict, "collect"))
+			{
+				FPyObjectPtr PyCollectResult = FPyObjectPtr::StealReference(PyObject_CallFunction(PyCollectFunc, PyCStrCast("i"), Generations));
+				// PyCollectResult is unused, but the FPyObjectPtr handles its ref-count
+			}
+		}
+	}
 }
 
 }

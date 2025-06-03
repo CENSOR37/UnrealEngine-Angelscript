@@ -3,89 +3,163 @@
 #include "Compute/DataInterfaces/PCGDataCollectionUploadDataInterface.h"
 
 #include "PCGEdge.h"
+#include "PCGGraphExecutionInspection.h"
 #include "PCGModule.h"
 #include "PCGNode.h"
 #include "PCGSettings.h"
+#include "PCGSubsystem.h"
+#include "PCGDataCollectionAdaptorCS.h"
 #include "Compute/PCGComputeCommon.h"
 #include "Compute/PCGComputeGraph.h"
 #include "Compute/PCGDataBinding.h"
+#include "Compute/PCGDataUploadAdaptor.h"
+#include "Compute/Data/PCGProxyForGPUData.h"
 
+#include "RenderCaptureInterface.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphResources.h"
+#include "RenderGraphUtils.h"
 
-UComputeDataProvider* UPCGDataCollectionUploadDataInterface::CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const
+UComputeDataProvider* UPCGDataCollectionUploadDataInterface::CreateDataProvider() const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataCollectionUploadDataInterface::CreateDataProvider);
-	UPCGDataBinding* Binding = CastChecked<UPCGDataBinding>(InBinding);
+	return NewObject<UPCGDataProviderDataCollectionUpload>();
+}
 
-	UPCGDataProviderDataCollectionUpload* Provider = NewObject<UPCGDataProviderDataCollectionUpload>();
-	Provider->Binding = Binding;
+void UPCGDataProviderDataCollectionUpload::Initialize(const UComputeDataInterface* InDataInterface, UObject* InBinding, uint64 InInputMask, uint64 InOutputMask)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataProviderDataCollectionUpload::Initialize);
+
+	// @todo_pcg: Properly initializing this data provider causes unexpected behavior.
+	// Super::Initialize(InDataInterface, InBinding, InInputMask, InOutputMask);
+
+	const UPCGDataCollectionUploadDataInterface* DataInterface = CastChecked<UPCGDataCollectionUploadDataInterface>(InDataInterface);
+
+	Binding = CastChecked<UPCGDataBinding>(InBinding);
+	SetProducerSettings(DataInterface->GetProducerSettings());
+	GraphBindingIndex = DataInterface->GraphBindingIndex;
 
 	// Pick the data items from input data collection using any of the compute graph element virtual input pin labels.
-	// TODO: Ideally we could call ProducerSettings->ComputeOutputPinDataDesc() but some settings do not have associated nodes/pins.
-	check(!DownstreamInputPinLabelAliases.IsEmpty());
-	Provider->PinDesc = FPCGDataCollectionDesc::BuildFromInputDataCollectionAndInputPinLabel(
-		Binding->DataForGPU.InputDataCollection,
-		DownstreamInputPinLabelAliases[0],
-		Binding->GetAttributeLookupTable(),
-		Binding->GetStringTable());
+	check(!DataInterface->DownstreamInputPinLabelAliases.IsEmpty());
+	DownstreamInputPinLabels = DataInterface->DownstreamInputPinLabelAliases;
+}
 
-	Provider->DownstreamInputPinLabels = DownstreamInputPinLabelAliases;
+bool UPCGDataProviderDataCollectionUpload::PrepareForExecute_GameThread(UPCGDataBinding* InBinding)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataProviderDataCollectionUpload::PrepareForExecute_GameThread);
+	check(InBinding);
 
-	return Provider;
+	if (!DataAdaptor)
+	{
+		PinDesc = Binding->GetCachedKernelPinDataDesc(GraphBindingIndex);
+
+		if (ensure(PinDesc))
+		{
+			check(!DownstreamInputPinLabels.IsEmpty());
+			DataAdaptor = MakeShared<FPCGDataUploadAdaptor>(InBinding, PinDesc, DownstreamInputPinLabels[0]);
+		}
+	}
+
+	const bool bPreparationDone = !DataAdaptor || DataAdaptor->PrepareData_GameThread();
+
+#if WITH_EDITOR
+	if (bPreparationDone && DataAdaptor && DataAdaptor->IsUploadingFromCPU())
+	{
+		NotifyProducerUploadedData(InBinding);
+	}
+#endif
+
+	return bPreparationDone;
+}
+
+void UPCGDataProviderDataCollectionUpload::ReleaseTransientResources(const TCHAR* InReason)
+{
+#ifdef PCG_DATA_USAGE_LOGGING
+	UE_LOG(LogPCG, Warning, TEXT("%s: Releasing resources due to %s"), *GetName(), InReason ? InReason : TEXT("NOREASON"));
+#endif
+
+	DataAdaptor.Reset();
 }
 
 FComputeDataProviderRenderProxy* UPCGDataProviderDataCollectionUpload::GetRenderProxy()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataProviderDataCollectionUpload::GetRenderProxy);
-	TArray<uint32> PackedDataCollection;
 
-	// Use any downstream input pin label to grab data from the collection.
-	check(!DownstreamInputPinLabels.IsEmpty());
-	PinDesc.PackDataCollection(Binding->DataForGPU.InputDataCollection, DownstreamInputPinLabels[0], Binding->GetStringTable(), PackedDataCollection);
-
-	if (PCGComputeHelpers::IsBufferSizeTooLarge(PackedDataCollection.Num() * PackedDataCollection.GetTypeSize()))
-	{
-		return nullptr;
-	}
-
-	FPCGDataProviderDataCollectionUploadProxy* Proxy = new FPCGDataProviderDataCollectionUploadProxy(PinDesc, MoveTemp(PackedDataCollection), DownstreamInputPinLabels);
-
-#if WITH_EDITOR
-	if (const UPCGNode* Node = Cast<UPCGNode>(ProducerSettings ? ProducerSettings->GetOuter() : nullptr))
-	{
-		Proxy->SetBufferName(FString::Format(TEXT("PCG_UDC_{0}_{1}"), { Node->GetNodeTitle(EPCGNodeTitleType::ListView).ToString(), OutputPinLabel.ToString() }));
-	}
-	else
-	{
-		Proxy->SetBufferName(TEXT("PCG_UDC"));
-	}
-#endif
-
-	return Proxy;
+	return new FPCGDataProviderDataCollectionUploadProxy(
+		DataAdaptor,
+		this,
+		PinDesc,
+		OutputPinLabel,
+		OutputPinLabelAlias,
+		ExportMode,
+		bRequiresZeroInitialization,
+		ElementCountMultiplier,
+		bExposeElementCounters);
 }
 
-FPCGDataProviderDataCollectionUploadProxy::FPCGDataProviderDataCollectionUploadProxy(const FPCGDataCollectionDesc& InPinDesc, TArray<uint32>&& InPackedDataCollection, const TArray<FName>& InDownstreamInputPinLabels)
-	: FPCGDataCollectionDataProviderProxy(InPinDesc, EPCGReadbackMode::None)
-	, PackedDataCollection(MoveTemp(InPackedDataCollection))
-	, DownstreamInputPinLabels(InDownstreamInputPinLabels)
+void UPCGDataProviderDataCollectionUpload::Reset()
 {
+	DownstreamInputPinLabels.Empty();
+	DataAdaptor.Reset();
+
+	Super::Reset();
+}
+
+FPCGDataProviderDataCollectionUploadProxy::FPCGDataProviderDataCollectionUploadProxy(
+	TSharedPtr<FPCGDataUploadAdaptor> InDataAdaptor,
+	TWeakObjectPtr<UPCGDataCollectionDataProvider> InDataProvider,
+	const FPCGDataCollectionDesc* InPinDesc,
+	FName InOutputPinLabel,
+	FName InOutputPinLabelAlias,
+	EPCGExportMode InExportMode,
+	bool bInZeroInitialize,
+	uint32 InElementCountMultiplier,
+	bool bInExposeElementCounters)
+	: FPCGDataCollectionDataProviderProxy(InDataProvider, InPinDesc, InExportMode, bInZeroInitialize, InElementCountMultiplier, bInExposeElementCounters, InOutputPinLabel, InOutputPinLabelAlias)
+	, DataAdaptor(InDataAdaptor)
+{
+}
+
+bool FPCGDataProviderDataCollectionUploadProxy::IsValid(FValidationData const& InValidationData) const
+{
+	if (!DataAdaptor.IsValid())
+	{
+		UE_LOG(LogPCG, Warning, TEXT("FPCGDataProviderDataCollectionUploadProxy invalid due to null DataAdaptor."));
+		return false;
+	}
+
+	return FPCGDataCollectionDataProviderProxy::IsValid(InValidationData);
 }
 
 void FPCGDataProviderDataCollectionUploadProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGDataProviderDataCollectionUploadProxy::AllocateResources);
 
-	const TCHAR* DebugName =
-#if WITH_EDITOR
-		*BufferName;
-#else
-		TEXT("PCGDataCollectionUploadBuffer");
-#endif
+	{
+		Buffer = DataAdaptor->GetBuffer_RenderThread(GraphBuilder, ExportMode);
+		BufferUAV = GraphBuilder.CreateUAV(Buffer);
+	}
 
-	const FRDGBufferDesc Desc = FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), PackedDataCollection.Num());
-	Buffer = GraphBuilder.CreateBuffer(Desc, DebugName);
-	BufferUAV = GraphBuilder.CreateUAV(Buffer);
+	{
+		// Ensure we always allocate at least 1 element so we have something to bind.
+		const uint32 NumCounters = bExposeElementCounters ? FMath::Max(PinDesc.DataDescs.Num(), 1) : 1;
 
-	GraphBuilder.QueueBufferUpload(Buffer, PackedDataCollection.GetData(), PackedDataCollection.Num() * PackedDataCollection.GetTypeSize(), ERDGInitialDataFlags::None);
+		FRDGBufferDesc CountersDesc = FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), NumCounters);
+		CountersDesc.Usage |= BUF_SourceCopy;
+
+		Counters = GraphBuilder.CreateBuffer(CountersDesc, TEXT("PCGDataCollectionUpload_Counters"));
+		CountersUAV = GraphBuilder.CreateUAV(Counters);
+
+		// A single counter, or a small number of counters, will be a very common case.
+		if (NumCounters <= 4)
+		{
+			GraphBuilder.QueueBufferUpload(Counters, &FUintVector4::ZeroValue, NumCounters * sizeof(uint32));
+		}
+		else
+		{
+			TArray<uint32> Zeroes;
+			Zeroes.SetNumZeroed(NumCounters);
+
+			GraphBuilder.QueueBufferUpload(Counters, Zeroes.GetData(), Zeroes.Num() * Zeroes.GetTypeSize());
+		}
+	}
 }

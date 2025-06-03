@@ -56,7 +56,7 @@ namespace EpicGames.UHT.Types
 
 			ValueProperty.SourceName = SourceName;
 			ValueProperty.EngineName = EngineName;
-			ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToArrayInner;
+			ValueProperty.PropertyFlags = (ValueProperty.PropertyFlags & EPropertyFlags.PropagateKeepInInner) | (PropertyFlags & EPropertyFlags.PropagateToArrayInner);
 // AS FIX(LV): Angelscript-specific property flags
 			ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
 // END AS FIX
@@ -126,17 +126,15 @@ namespace EpicGames.UHT.Types
 					break;
 
 				case UhtPropertyTextType.FunctionThunkParameterArgType:
-					builder.AppendFunctionThunkParameterArrayType(ValueProperty);
+					builder.AppendFunctionThunkParameterArrayType(ValueProperty, true);
+					break;
+
+				case UhtPropertyTextType.VerseMangledType:
+					builder.Append("[]").AppendPropertyText(ValueProperty, textType, true);
 					break;
 
 				default:
-					builder.Append("TArray<").AppendPropertyText(ValueProperty, textType, true);
-					if (builder[^1] == '>')
-					{
-						// if our internal property type is a template class, add a space between the closing brackets b/c VS.NET cannot parse this correctly
-						builder.Append(' ');
-					}
-					builder.Append('>');
+					builder.Append("TArray<").AppendPropertyText(ValueProperty, textType, true).Append('>');
 					break;
 			}
 			return builder;
@@ -245,17 +243,20 @@ namespace EpicGames.UHT.Types
 		#region Keyword
 		[UhtPropertyType(Keyword = "TArray")]
 		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
-		private static UhtProperty? ArrayProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken)
+		private static UhtProperty? ArrayProperty(UhtPropertyResolveArgs args)
 		{
+			UhtPropertySettings propertySettings = args.PropertySettings;
+			IUhtTokenReader tokenReader = args.TokenReader;
+
 			using UhtMessageContext tokenContext = new("TArray");
-			if (!tokenReader.SkipExpectedType(matchedToken.Value, propertySettings.PropertyCategory == UhtPropertyCategory.Member))
+			if (!args.SkipExpectedType())
 			{
 				return null;
 			}
 			tokenReader.Require('<');
 
 			// Parse the value type
-			UhtProperty? value = UhtPropertyParser.ParseTemplateParam(resolvePhase, propertySettings, propertySettings.SourceName, tokenReader);
+			UhtProperty? value = args.ParseTemplateParam(propertySettings.SourceName);
 			if (value == null)
 			{
 				return null;

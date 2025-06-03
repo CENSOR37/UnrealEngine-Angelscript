@@ -77,7 +77,7 @@ public:
 	bool IsConsumingInput() const { return bIsCurrentlyConsumingInput; }
 
 	/** Inputs a key on this subsystem's player input which can then be processed as normal during Tick. */
-	bool InputKey(const FInputKeyParams& Params);
+	bool InputKey(const FInputKeyEventArgs& Params);
 	
 	/** Adds all the default mapping contexts from the UEnhancedInputEditorSettings */
 	void AddDefaultMappingContexts();
@@ -109,7 +109,3 @@ protected:
 	UPROPERTY(Transient) 
 	TMap<TObjectPtr<const UInputAction>, FInjectedInput> ContinuouslyInjectedInputs;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

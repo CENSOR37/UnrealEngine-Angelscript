@@ -17,7 +17,7 @@ UMassNetworkIDFragmentInitializer::UMassNetworkIDFragmentInitializer()
 	Operation = EMassObservedOperation::Add;
 }
 
-void UMassNetworkIDFragmentInitializer::ConfigureQueries()
+void UMassNetworkIDFragmentInitializer::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FMassNetworkIDFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddSubsystemRequirement<UMassReplicationSubsystem>(EMassFragmentAccess::ReadWrite);
@@ -33,16 +33,14 @@ void UMassNetworkIDFragmentInitializer::Execute(FMassEntityManager& EntityManage
 	if (NetMode != NM_Client)
 	{
 #if UE_REPLICATION_COMPILE_SERVER_CODE
-		EntityQuery.ForEachEntityChunk(EntityManager, Context, [](FMassExecutionContext& Context)
+		EntityQuery.ForEachEntityChunk(Context, [](FMassExecutionContext& Context)
 			{
 				UMassReplicationSubsystem& ReplicationSubsystem = Context.GetMutableSubsystemChecked<UMassReplicationSubsystem>();
 
 				const TArrayView<FMassNetworkIDFragment> NetworkIDList = Context.GetMutableFragmentView<FMassNetworkIDFragment>();
-				const int32 NumEntities = Context.GetNumEntities();
-
-				for (int32 Idx = 0; Idx < NumEntities; ++Idx)
+				for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 				{
-					NetworkIDList[Idx].NetID = ReplicationSubsystem.GetNextAvailableMassNetID();
+					NetworkIDList[EntityIt].NetID = ReplicationSubsystem.GetNextAvailableMassNetID();
 				}
 			});
 #endif //UE_REPLICATION_COMPILE_SERVER_CODE

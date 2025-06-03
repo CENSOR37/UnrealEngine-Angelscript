@@ -19,6 +19,7 @@
 #include "SkeletalRenderStatic.h"
 #include "Animation/AnimStats.h"
 #include "SkeletalMeshDeformerHelpers.h"
+#include "Engine/MaterialOverlayHelper.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -45,10 +46,18 @@
 #include "Rendering/RenderCommandPipes.h"
 #include "Rendering/NaniteResources.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
+#include "StateStream/SkinnedMeshStateStream.h"
+#include "TransformStateStream.h"
 #include "ComponentRecreateRenderStateContext.h"
 #include "NaniteSceneProxy.h"
+#include "NaniteVertexFactory.h"
+#include "Animation/MeshDeformerGeometryReadback.h"
+#include "Misc/DataValidation.h"
+#include "Rendering/SkeletalMeshHalfEdgeBufferAccessor.h"
+#include "SkinnedMeshComponentHelper.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSkinnedMeshComp, Log, All);
+#define LOCTEXT_NAMESPACE "SkinnedMeshComponent"
 
 int32 GSkeletalMeshLODBias = 0;
 FAutoConsoleVariableRef CVarSkeletalMeshLODBias(
@@ -104,7 +113,13 @@ static FAutoConsoleVariableRef CVarSkinnedMeshRenderNanite(
 	)
 );
 
-static bool ShouldRenderNaniteSkinnedMeshes()
+static TAutoConsoleVariable<int32> CVarSkinnedMeshSyncStreamingLODClamp(
+	TEXT("r.SkinnedMesh.SyncStreamingLODClamp"),
+	1,
+	TEXT("Whether to sync streaming LOD index clamp among components with SyncAttachParentLOD enabled in the attachment tree."),
+	ECVF_Default);
+
+bool USkinnedMeshComponent::ShouldRenderNaniteSkinnedMeshes()
 {
 	return NaniteSkinnedMeshesSupported() && GSkinnedMeshRenderNanite != 0;
 }
@@ -473,9 +488,12 @@ USkinnedMeshComponent::USkinnedMeshComponent(const FObjectInitializer& ObjectIni
 	bExternalEvaluationRateLimited = false;
 	bExternalTickRateControlled = false;
 
+	MaxFirstLODIdxInAttachmentTree = 0;
 	bMipLevelCallbackRegistered = false;
 
 	bFollowerShouldTickPose = false;
+
+	bHasSocketAttachments = false;
 
 #if UE_ENABLE_DEBUG_DRAWING
 	bDrawDebugSkeleton = false;
@@ -599,6 +617,14 @@ FPrimitiveSceneProxy* USkinnedMeshComponent::CreateSceneProxy()
 	return Result;
 }
 
+void USkinnedMeshComponent::AllowDuplicateTransformUpdates(bool bAllow)
+{
+	if (SceneProxy)
+	{
+		SceneProxy->SetCanSkipRedundantTransformUpdates(!bAllow);
+	}
+}
+
 // UObject interface
 // Override to have counting working better
 void USkinnedMeshComponent::Serialize(FArchive& Ar)
@@ -648,14 +674,25 @@ void USkinnedMeshComponent::CollectPSOPrecacheData(const FPSOPrecacheParams& Bas
 	int32 MinLODIndex = ComputeMinLOD();
 	bool bCPUSkin = bRenderStatic || ShouldCPUSkin();
 
-	FPSOPrecacheVertexFactoryDataPerMaterialIndexList VFsPerMaterials = GetSkinnedAsset()->GetVertexFactoryTypesPerMaterialIndex(this, MinLODIndex, bCPUSkin, FeatureLevel);
+	FPSOPrecacheVertexFactoryDataPerMaterialIndexList VFsPerMaterials;
+	GetSkinnedAsset()->GetVertexFactoryTypesPerMaterialIndex(VFsPerMaterials, this, MinLODIndex, bCPUSkin, FeatureLevel);
 	bool bAnySectionCastsShadows = GetSkinnedAsset()->GetResourceForRendering()->AnyRenderSectionCastsShadows(MinLODIndex);
 
 	FPSOPrecacheParams PrecachePSOParams = BasePrecachePSOParams;
 	PrecachePSOParams.bCastShadow = PrecachePSOParams.bCastShadow && bAnySectionCastsShadows;
+	PrecachePSOParams.bSkinnedMesh = true;
 
 	// Skinned assets shouldn't need dynamic indirect lighting but MDCs for LumenCardCapture can still be setup and created (but not actually used) causing PSO precache misses
 	//PrecachePSOParams.bAffectDynamicIndirectLighting = false;
+	
+	bool bHasValidNaniteMaterials = false;
+	if (ShouldNaniteSkin() && !ShouldCPUSkin())
+	{
+		Nanite::FMaterialAudit NaniteMaterials{};
+		AuditMaterials(this, NaniteMaterials, true /* Set material usage flags */);
+		const bool bIsMaskingAllowed = Nanite::IsMaskingAllowed(GetWorld(), false /* force Nanite for masked */);
+		bHasValidNaniteMaterials = NaniteMaterials.IsValid(bIsMaskingAllowed);
+	}
 
 	for (FPSOPrecacheVertexFactoryDataPerMaterialIndex& VFsPerMaterial : VFsPerMaterials)
 	{
@@ -669,18 +706,46 @@ void USkinnedMeshComponent::CollectPSOPrecacheData(const FPSOPrecacheParams& Bas
 		ComponentParams.MaterialInterface = MaterialInterface;
 		ComponentParams.VertexFactoryDataList = VFsPerMaterial.VertexFactoryDataList;
 		ComponentParams.PSOPrecacheParams = PrecachePSOParams;
+
+		if (bHasValidNaniteMaterials)
+		{
+			ComponentParams.VertexFactoryDataList.Add(&FNaniteVertexFactory::StaticType);
+		}
 	}
 
-	UMaterialInterface* OverlayMaterialInterface = GetOverlayMaterial();
-	if (OverlayMaterialInterface && VFsPerMaterials.Num() != 0)
-	{
-		// Overlay is rendered with the same set of VFs
-		FMaterialInterfacePSOPrecacheParams& ComponentParams = OutParams[OutParams.AddDefaulted()];
+	TArray<UMaterialInterface*> AllOverlayMaterials;
+	TArray<TObjectPtr<UMaterialInterface>> AssetAndComponentMaterialSlotsOverlayMaterial;
+	GetMaterialSlotsOverlayMaterial(AssetAndComponentMaterialSlotsOverlayMaterial);
+	bool bAllMaterialSlotOverride = true;
+	FMaterialOverlayHelper::AppendAllOverlayMaterial(AssetAndComponentMaterialSlotsOverlayMaterial, AllOverlayMaterials, bAllMaterialSlotOverride);
 
-		ComponentParams.MaterialInterface = OverlayMaterialInterface;
-		ComponentParams.VertexFactoryDataList = VFsPerMaterials[0].VertexFactoryDataList;
-		ComponentParams.PSOPrecacheParams = PrecachePSOParams;
-		ComponentParams.PSOPrecacheParams.bCastShadow = false;
+	//If all material slot set an overlay material we wont use the global one
+	if (!bAllMaterialSlotOverride)
+	{
+		AllOverlayMaterials.AddUnique(GetOverlayMaterial());
+	}
+
+	if (AllOverlayMaterials.Num() > 0 && VFsPerMaterials.Num() != 0)
+	{
+		for(UMaterialInterface* OverlayMaterialInterface : AllOverlayMaterials)
+		{
+			if (!OverlayMaterialInterface)
+			{
+				continue;
+			}
+			// Overlay is rendered with the same set of VFs
+			FMaterialInterfacePSOPrecacheParams& ComponentParams = OutParams[OutParams.AddDefaulted()];
+
+			ComponentParams.MaterialInterface = OverlayMaterialInterface;
+			ComponentParams.VertexFactoryDataList = VFsPerMaterials[0].VertexFactoryDataList;
+			ComponentParams.PSOPrecacheParams = PrecachePSOParams;
+			ComponentParams.PSOPrecacheParams.bCastShadow = false;
+
+			if (bHasValidNaniteMaterials)
+			{
+				ComponentParams.VertexFactoryDataList.Add(&FNaniteVertexFactory::StaticType);
+			}
+		}
 	}
 }
 
@@ -849,8 +914,26 @@ void USkinnedMeshComponent::ClearExternalMorphSets(int32 LOD)
 
 void USkinnedMeshComponent::ResizeExternalMorphTargetSets()
 {
-	ExternalMorphSets.Reset();
-	ExternalMorphSets.AddDefaulted(GetNumLODs());
+	const int32 NewNumLODs = GetNumLODs();
+	if (ExternalMorphSets.Num() == NewNumLODs)
+	{
+		return;
+	}
+
+	if (NewNumLODs > ExternalMorphSets.Num())
+	{
+		const int32 NumLODsToAdd = NewNumLODs - ExternalMorphSets.Num();
+		ExternalMorphSets.AddDefaulted(NumLODsToAdd);
+	}
+	else
+	{
+		check(NewNumLODs < ExternalMorphSets.Num());
+		const int32 NumLODsToRemove = ExternalMorphSets.Num() - NewNumLODs;
+		for (int32 Index = 0; Index < NumLODsToRemove; ++Index)
+		{
+			ExternalMorphSets.Pop(EAllowShrinking::No);
+		}
+	}
 }
 
 void USkinnedMeshComponent::RefreshExternalMorphTargetWeights(bool bZeroOldWeights)
@@ -974,6 +1057,27 @@ EPreviousBoneTransformUpdateMode USkinnedMeshComponent::GetPreviousBoneTransform
 void USkinnedMeshComponent::CreateRenderState_Concurrent(FRegisterComponentContext* Context)
 {
 	LLM_SCOPE(ELLMTag::SkeletalMesh);
+	UE::TScopeLock Lock(RenderStateLock);
+
+
+#if WITH_STATE_STREAM_ACTOR
+	if (true) // This branch is here to easily toggle between statestream and not.. will be removed once we are on par
+	{
+		if (GetSkinnedAsset() && FApp::CanEverRender() && ShouldComponentAddToScene())
+		{
+			FSkinnedMeshStaticState Ss;
+			Ss.SetMaterialRelevance(GetMaterialRelevance(ERHIFeatureLevel::SM6).Raw);
+			FSkinnedMeshDynamicState Ds;
+			Ds.SetTransform(GetOrCreateTransformHandle());
+			Ds.SetSkinnedAsset(GetSkinnedAsset());
+			Ds.SetOverrideMaterials(OverrideMaterials);
+			MeshHandle = GetWorld()->GetStateStream<ISkinnedMeshStateStream>().Game_CreateInstance(Ss, Ds);
+		}
+		bRenderStateCreated = true;
+		return;
+	}
+#endif
+
 
 	if( GetSkinnedAsset() )
 	{
@@ -1132,26 +1236,38 @@ void USkinnedMeshComponent::CreateRenderState_Concurrent(FRegisterComponentConte
 
 	if (UMeshDeformerInstance* MeshDeformerInstance = GetMeshDeformerInstanceForLOD(UseLOD))
  	{
-		// Enqueue immediate execution of work here to ensure that we have some deformer outputs written for the next frame.
+
+#if WITH_EDITORONLY_DATA
+		for (TUniquePtr<FMeshDeformerGeometryReadbackRequest>& Request : GeometryReadbackRequests)
+		{
+			MeshDeformerInstance->RequestReadbackDeformerGeometry(MoveTemp(Request));
+		}
+#endif // WITH_EDITORONLY_DATA
+
+		// Enqueue work here to ensure that we have some deformer outputs written for the first frame.
 		UMeshDeformerInstance::FEnqueueWorkDesc Desc;
 		Desc.Scene = GetScene();
-		Desc.ExecutionGroup = UMeshDeformerInstance::ExecutionGroup_Immediate;
 		Desc.OwnerName = GetSkinnedAsset() != nullptr ? GetSkinnedAsset()->GetFName() : GetFName();
 		MeshDeformerInstance->EnqueueWork(Desc);
 	}
+
+#if WITH_EDITORONLY_DATA
+	// Avoid unbound accumulation of readback requests, each readback request must be picked up by the deformer instance within the same frame or ignored otherwise
+	GeometryReadbackRequests.Reset();
+#endif // WITH_EDITORONLY_DATA
 }
 
 void USkinnedMeshComponent::DestroyRenderState_Concurrent()
 {
+	UE::TScopeLock Lock(RenderStateLock);
+
+#if WITH_STATE_STREAM_ACTOR
+	MeshHandle = {};
+#endif
+
 	Super::DestroyRenderState_Concurrent();
 
-	for (UMeshDeformerInstance* MeshDeformerInstance : MeshDeformerInstances.DeformerInstances)
-	{
-		if (MeshDeformerInstance != nullptr)
-		{
-			MeshDeformerInstance->ReleaseResources();
-		}
-	}
+	ReleaseMeshDeformerInstances();
 
 	if(MeshObject)
 	{
@@ -1238,7 +1354,7 @@ void USkinnedMeshComponent::SendRenderDynamicData_Concurrent()
 			{
 				ActiveMorphTargets.Empty();
 			}
-
+			
 			MeshObject->Update(
 				UseLOD,
 				this,
@@ -1258,6 +1374,13 @@ void USkinnedMeshComponent::SendRenderDynamicData_Concurrent()
 		UMeshDeformerInstance* DeformerInstanceForLOD = GetMeshDeformerInstanceForLOD(UseLOD);
 		if (DeformerInstanceForLOD)
 		{
+#if WITH_EDITORONLY_DATA
+			for (TUniquePtr<FMeshDeformerGeometryReadbackRequest>& Request : GeometryReadbackRequests)
+			{
+				DeformerInstanceForLOD->RequestReadbackDeformerGeometry(MoveTemp(Request));
+			}
+#endif // WITH_EDITORONLY_DATA
+			
 			UMeshDeformerInstance::FEnqueueWorkDesc Desc;
 			Desc.Scene = GetScene();
 			Desc.OwnerName = GetSkinnedAsset() != nullptr ? GetSkinnedAsset()->GetFName() : GetFName();
@@ -1269,19 +1392,17 @@ void USkinnedMeshComponent::SendRenderDynamicData_Concurrent()
 	}
 
 	Super::SendRenderDynamicData_Concurrent();
+
+#if WITH_EDITORONLY_DATA
+	// Avoid unbound accumulation of readback requests, each readback request must be picked up by the deformer instance within the same frame or ignored otherwise
+	GeometryReadbackRequests.Reset();
+#endif // WITH_EDITORONLY_DATA 
 }
 
 void USkinnedMeshComponent::ClearMotionVector()
 {
 	if (MeshObject)
 	{
-		int32 UseLOD = GetPredictedLODLevel();
-		// Clamp to loaded streaming data if available
-		if (GetSkinnedAsset()->IsStreamable() && MeshObject)
-		{
-			UseLOD = FMath::Max<int32>(UseLOD, MeshObject->GetSkeletalMeshRenderData().PendingFirstLODIdx);
-		}
-
 		// if you have situation where you want to clear the bone velocity (that causes temporal AA or motion blur)
 		// use this function to clear it
 		BoneTransformUpdateMethodQueue.Add(EBoneTransformUpdateMethod::ClearMotionVector);
@@ -1297,13 +1418,6 @@ void USkinnedMeshComponent::ForceMotionVector()
 {
 	if (MeshObject)
 	{
-		int32 UseLOD = GetPredictedLODLevel();
-		// Clamp to loaded streaming data if available
-		if (GetSkinnedAsset()->IsStreamable() && MeshObject)
-		{
-			UseLOD = FMath::Max<int32>(UseLOD, MeshObject->GetSkeletalMeshRenderData().PendingFirstLODIdx);
-		}
-
 		BoneTransformUpdateMethodQueue.Add(EBoneTransformUpdateMethod::ForceMotionVector);
 		// Similar to FlipEditableSpaceBases(), update revision number before reaching dynamic update to make sure dependency between lead and follower components are preserved.
 		UpdateBoneTransformRevisionNumber();
@@ -1354,6 +1468,68 @@ void USkinnedMeshComponent::PostEditChangeProperty(FPropertyChangedEvent& Proper
 			MeshDeformerInstanceSettings = ActiveMeshDeformer ? ActiveMeshDeformer->CreateSettingsInstance(this) : nullptr;
 		}
 	}
+}
+
+EDataValidationResult USkinnedMeshComponent::IsDataValid(class FDataValidationContext& Context) const
+{
+	EDataValidationResult Result = EDataValidationResult::NotValidated;
+
+	if (USkinnedAsset* Asset = GetSkinnedAsset())
+	{
+		FMeshDeformerSet MeshDeformers = GetActiveMeshDeformers();
+
+		for (int32 LODIndex = 0; LODIndex < MeshDeformers.DeformerIndexForLOD.Num(); LODIndex++)
+		{
+			int32 DeformerIndex = MeshDeformers.DeformerIndexForLOD[LODIndex];
+
+			if (DeformerIndex == INDEX_NONE)
+			{
+				// No deformer is needed for this LOD
+				continue;
+			}
+			else if (!MeshDeformers.DeformerIndexForLOD.IsValidIndex(DeformerIndex))
+			{
+				// Deformer index for this LOD is invalid
+				Context.AddWarning(
+					FText::Format(
+						LOCTEXT("InvalidDeformerIndexForLOD",
+								"The deformer index {0} is invalid for Skeletal Mesh Asset {1} as "
+								"there are only {2} deformers available."),
+						DeformerIndex,
+						FText::FromName(Asset->GetPackage()->GetFName()),
+						MeshDeformers.Deformers.Num()
+					));
+				Result = EDataValidationResult::Invalid;
+				break;
+			}
+
+			UMeshDeformer* Deformer = MeshDeformers.Deformers[DeformerIndex];
+			if (Cast<ISkeletalMeshHalfEdgeBufferAccessor>(Deformer))
+			{
+				if (SkeletalMeshHalfEdgeBufferAccessor::IsHalfEdgeRequired(Deformer))
+				{
+					if (!Asset->HasHalfEdgeBuffer(LODIndex))
+					{
+						// Deformer requires the half edge buffer to work,
+						// but it is missing on the skinned asset,
+						// so notify the user to manual fix it
+						Context.AddWarning(
+							FText::Format(
+								LOCTEXT("SkeletalMeshMissingHalfEdgeBuffer",
+								        "Please add Deformer Graph {0} to TargetMeshDeformers of Skeletal Mesh Asset {1} to "
+								        "make sure extra data required by the Deformer is cooked for non-editor builds."),
+								FText::FromName(Deformer->GetPackage()->GetFName()),
+								FText::FromName(Asset->GetPackage()->GetFName())
+							));
+						Result = EDataValidationResult::Invalid;
+						break;
+					}
+				}
+			}
+		}
+	}
+	
+	return CombineDataValidationResults(Result, Super::IsDataValid(Context));
 }
 
 #endif // WITH_EDITOR
@@ -1472,7 +1648,11 @@ void USkinnedMeshComponent::TickComponent(float DeltaTime, enum ELevelTick TickT
 	}
 
 	// See if this mesh was rendered recently. This has to happen first because other data will rely on this
+#if WITH_STATE_STREAM_ACTOR
+	bRecentlyRendered = true;
+#else
 	bRecentlyRendered = ((bUseScreenRenderStateForUpdate ? GetLastRenderTimeOnScreen() : GetLastRenderTime()) > GetWorld()->TimeSeconds - 1.0f);
+#endif
 
 	// Update component's LOD settings
 	// This must be done BEFORE animation Update and Evaluate (TickPose and RefreshBoneTransforms respectively)
@@ -1572,16 +1752,7 @@ void USkinnedMeshComponent::GetPrimitiveStats(FPrimitiveStats& PrimitiveStats) c
 
 UMaterialInterface* USkinnedMeshComponent::GetMaterial(int32 MaterialIndex) const
 {
-	if(OverrideMaterials.IsValidIndex(MaterialIndex) && OverrideMaterials[MaterialIndex])
-	{
-		return OverrideMaterials[MaterialIndex];
-	}
-	else if (GetSkinnedAsset() && !GetSkinnedAsset()->IsCompiling() && GetSkinnedAsset()->GetMaterials().IsValidIndex(MaterialIndex) && GetSkinnedAsset()->GetMaterials()[MaterialIndex].MaterialInterface)
-	{
-		return GetSkinnedAsset()->GetMaterials()[MaterialIndex].MaterialInterface;
-	}
-
-	return nullptr;
+	return FSkinnedMeshComponentHelper::GetMaterial(*this, MaterialIndex);
 }
 
 int32 USkinnedMeshComponent::GetMaterialIndex(FName MaterialSlotName) const
@@ -1623,11 +1794,10 @@ bool USkinnedMeshComponent::IsMaterialSlotNameValid(FName MaterialSlotName) cons
 
 bool USkinnedMeshComponent::ShouldNaniteSkin()
 {
-	const EShaderPlatform ShaderPlatform = GetScene() ? GetScene()->GetShaderPlatform() : GMaxRHIShaderPlatform;
-	return ShouldRenderNaniteSkinnedMeshes() && UseNanite(ShaderPlatform) && HasValidNaniteData();
+	return FSkinnedMeshComponentHelper::ShouldNaniteSkin(*this);
 }
 
-bool USkinnedMeshComponent::ShouldCPUSkin()
+bool USkinnedMeshComponent::ShouldCPUSkin() const
 {
 	return GetCPUSkinningEnabled();
 }
@@ -1991,7 +2161,7 @@ FTransform USkinnedMeshComponent::GetBoneTransform(int32 BoneIdx, const FTransfo
 			// isn't valid so for now return identity
 			return FTransform::Identity;
 		}
-		if(BoneIdx < LeaderBoneMap.Num())
+		if(BoneIdx >= 0 && BoneIdx < LeaderBoneMap.Num())
 		{
 			const int32 LeaderBoneIndex = LeaderBoneMap[BoneIdx];
 			const int32 NumLeaderTransforms = LeaderPoseComponentInst->GetNumComponentSpaceTransforms();
@@ -2159,8 +2329,10 @@ bool USkinnedMeshComponent::GetTwistAndSwingAngleOfDeltaRotationFromRefPose(FNam
 
 bool USkinnedMeshComponent::IsSkinCacheAllowed(int32 LodIdx) const
 {
-	static const IConsoleVariable* CVarDefaultGPUSkinCacheBehavior = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkinCache.DefaultBehavior"));
-	const bool bGlobalDefault = CVarDefaultGPUSkinCacheBehavior && ESkinCacheDefaultBehavior(CVarDefaultGPUSkinCacheBehavior->GetInt()) == ESkinCacheDefaultBehavior::Inclusive;
+	if (!GEnableGPUSkinCache)
+	{
+		return false;
+	}
 
 	if (GetMeshDeformerInstanceForLOD(LodIdx) != nullptr)
 	{
@@ -2169,15 +2341,25 @@ bool USkinnedMeshComponent::IsSkinCacheAllowed(int32 LodIdx) const
 		return false;
 	}
 
+	const bool bGlobalDefault = GetSkinCacheDefaultBehavior() == ESkinCacheDefaultBehavior::Inclusive;
+
 	if (!GetSkinnedAsset())
 	{
-		return GEnableGPUSkinCache && bGlobalDefault;
+		return bGlobalDefault;
+	}
+
+	if (FSkeletalMeshRenderData* SkelMeshRenderData = GetSkinnedAsset()->GetResourceForRendering())
+	{
+		if (SkelMeshRenderData->bSupportRayTracing && FGPUSkinCache::IsGPUSkinCacheRayTracingSupported() && IsRayTracingEnabled())
+		{
+			return true;
+		}
 	}
 
 	FSkeletalMeshLODInfo* LodInfo = GetSkinnedAsset()->GetLODInfo(LodIdx);
 	if (!LodInfo)
 	{
-		return GEnableGPUSkinCache && bGlobalDefault;
+		return bGlobalDefault;
 	}
 
 	bool bLodEnabled = LodInfo->SkinCacheUsage == ESkinCacheUsage::Auto ?
@@ -2186,14 +2368,14 @@ bool USkinnedMeshComponent::IsSkinCacheAllowed(int32 LodIdx) const
 
 	if (!SkinCacheUsage.IsValidIndex(LodIdx))
 	{
-		return GEnableGPUSkinCache && bLodEnabled;
+		return bLodEnabled;
 	}
 
 	bool bComponentEnabled = SkinCacheUsage[LodIdx] == ESkinCacheUsage::Auto ? 
 		bLodEnabled :
 		SkinCacheUsage[LodIdx] == ESkinCacheUsage::Enabled;
 
-	return GEnableGPUSkinCache && bComponentEnabled;
+	return bComponentEnabled;
 }
 
 void USkinnedMeshComponent::GetBoneNames(TArray<FName>& BoneNames)
@@ -2297,6 +2479,10 @@ void USkinnedMeshComponent::SetSkinnedAssetAndUpdate(USkinnedAsset* InSkinnedAss
 		//Handle destroying and recreating the renderstate
 		FRenderStateRecreator RenderStateRecreator(this);
 
+		// Ensure we clear all skin weight profiles and requests, since any that might be in flight could 
+		// get applied to this new mesh on a LOD switch.
+		ClearAllSkinWeightProfiles();
+
 		SetSkinnedAsset(InSkinnedAsset);
 		SetPredictedLODLevel(0);
 
@@ -2364,8 +2550,7 @@ FMeshDeformerSet USkinnedMeshComponent::GetActiveMeshDeformers() const
 	const FSkeletalMeshRenderData* RenderData = GetSkeletalMeshRenderData();
 
 	if (!RenderData
-		|| !GetSkinnedAsset()
-		|| !GetScene())
+		|| !GetSkinnedAsset())
 	{
 		// In order to select the right deformer, there needs to be a valid mesh and valid render data.
 		return FMeshDeformerSet();
@@ -2385,7 +2570,13 @@ FMeshDeformerSet USkinnedMeshComponent::GetActiveMeshDeformers() const
 
 	// If there's no user-specified deformer, find out if we need to set a default deformer for
 	// Unlimited Bone Influences.
-	const bool bIsDeformerRequiredForUBI = FGPUBaseSkinVertexFactory::GetAlwaysUseDeformerForUnlimitedBoneInfluences(GetScene()->GetShaderPlatform());
+	EShaderPlatform ShaderPlatformToCheck = GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel];
+	if (GetScene())
+	{
+		ShaderPlatformToCheck = GetScene()->GetShaderPlatform();
+	}
+	
+	const bool bIsDeformerRequiredForUBI = FGPUBaseSkinVertexFactory::GetAlwaysUseDeformerForUnlimitedBoneInfluences(ShaderPlatformToCheck);
 
 	if (!bIsDeformerRequestedByUser)
 	{
@@ -2468,6 +2659,8 @@ FMeshDeformerSet USkinnedMeshComponent::GetActiveMeshDeformers() const
 
 void USkinnedMeshComponent::CreateMeshDeformerInstances(const FMeshDeformerSet& DeformerSet)
 {
+	ReleaseMeshDeformerInstances();
+
 	// Only one deformer is supported for now
 	check(DeformerSet.Deformers.Num() <= 1);
 	UMeshDeformer* ActiveMeshDeformer = DeformerSet.Deformers.Num() > 0 ? DeformerSet.Deformers[0] : nullptr;
@@ -2481,6 +2674,17 @@ void USkinnedMeshComponent::CreateMeshDeformerInstances(const FMeshDeformerSet& 
 		MeshDeformerInstances.DeformerInstances.Add(MeshDeformerInstance);
 
 		MeshDeformerInstances.InstanceIndexForLOD = DeformerSet.DeformerIndexForLOD;
+	}
+}
+
+void USkinnedMeshComponent::ReleaseMeshDeformerInstances()
+{
+	for (UMeshDeformerInstance* MeshDeformerInstance : MeshDeformerInstances.DeformerInstances)
+	{
+		if (MeshDeformerInstance != nullptr)
+		{
+			MeshDeformerInstance->ReleaseResources();
+		}
 	}
 }
 
@@ -2547,7 +2751,7 @@ bool USkinnedMeshComponent::GetAlwaysUseMeshDeformer() const
 	return bAlwaysUseMeshDeformer;
 }
 
-static TAutoConsoleVariable<int32> CVarMeshDeformerMaxLod(
+TAutoConsoleVariable<int32> CVarMeshDeformerMaxLod(
 	TEXT("r.MeshDeformerMaxLOD"),
 	-1,
 	TEXT("Don't apply MeshDeformers to SkinnedMeshs above this LOD.\n")
@@ -2560,23 +2764,33 @@ int32 USkinnedMeshComponent::GetMeshDeformerMaxLOD() const
 	return MaxLod >= 0 ? MaxLod : GetNumLODs() - 1;
 }
 
+#if WITH_EDITORONLY_DATA
+bool USkinnedMeshComponent::RequestReadbackRenderGeometry(TUniquePtr<FMeshDeformerGeometryReadbackRequest> InRequest)
+{
+	if (!IsInGameThread())
+	{
+		return false;
+	}
+
+	// At the moment only support mesh deformed by mesh deformer
+	if (!HasMeshDeformer())
+	{
+		return false;
+	}
+	
+	// These readback requests will be picked up by the deformer instance during CreateRenderStage/SendRenderDynamicData
+	GeometryReadbackRequests.Add(MoveTemp(InRequest));
+	
+	return true;
+}
+#endif //WITH_EDITORONLY_DATA
+
 FSkeletalMeshRenderData* USkinnedMeshComponent::GetSkeletalMeshRenderData() const
 {
-	if (MeshObject)
-	{
-		return &MeshObject->GetSkeletalMeshRenderData();
-	}
-	else if (GetSkinnedAsset())
-	{
-		return GetSkinnedAsset()->GetResourceForRendering();
-	}
-	else
-	{
-		return nullptr;
-	}
+	return FSkinnedMeshComponentHelper::GetSkeletalMeshRenderData(*this);
 }
 
-void USkinnedMeshComponent::GetUpdateClothSimulationData_AnyThread(TMap<int32, FClothSimulData>& OutClothSimulData, FMatrix& OutLocalToWorld, float& OutClothBlendWeight)
+void USkinnedMeshComponent::GetUpdateClothSimulationData_AnyThread(TMap<int32, FClothSimulData>& OutClothSimulData, FMatrix& OutLocalToWorld, float& OutClothBlendWeight) const
 {
 	OutClothSimulData.Reset();
 	OutLocalToWorld = FMatrix::Identity;
@@ -2860,6 +3074,11 @@ float USkinnedMeshComponent::GetDefaultOverlayMaterialMaxDrawDistance() const
 		return GetSkinnedAsset()->GetOverlayMaterialMaxDrawDistance();
 	}
 	return 0.f;
+}
+
+void USkinnedMeshComponent::GetDefaultMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotOverlayMaterials) const
+{
+	FSkinnedMeshComponentHelper::GetDefaultMaterialSlotsOverlayMaterial(*this, OutMaterialSlotOverlayMaterials);
 }
 
 #if WITH_EDITOR
@@ -3150,6 +3369,37 @@ void USkinnedMeshComponent::RemoveSocketOverrides(FName SourceSocketName)
 void USkinnedMeshComponent::RemoveAllSocketOverrides()
 {
 	SocketOverrideLookup.Reset();
+}
+
+void USkinnedMeshComponent::OnChildAttached(USceneComponent* ChildComponent)
+{
+	Super::OnChildAttached(ChildComponent);
+	UpdateCachedSocketAttachmentFlag();
+}
+
+void USkinnedMeshComponent::OnChildDetached(USceneComponent* ChildComponent)
+{
+	Super::OnChildDetached(ChildComponent);
+	UpdateCachedSocketAttachmentFlag();
+}
+
+void USkinnedMeshComponent::UpdateCachedSocketAttachmentFlag()
+{
+	// Update whether any of our attachments are socket-attached
+	bHasSocketAttachments = false;
+	for (const USceneComponent* AttachedComponent : GetAttachChildren())
+	{
+		if (AttachedComponent && AttachedComponent->GetAttachSocketName() != NAME_None)
+		{
+			bHasSocketAttachments = true;
+			break;
+		}
+	}
+}
+
+bool USkinnedMeshComponent::HasAnyAttachedSockets() const
+{
+	return bHasSocketAttachments;
 }
 
 bool USkinnedMeshComponent::DoesSocketExist(FName InSocketName) const
@@ -3577,33 +3827,7 @@ bool USkinnedMeshComponent::IsMaterialSectionShown(int32 MaterialID, int32 LODIn
 
 void USkinnedMeshComponent::GetUsedMaterials( TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials ) const
 {
-	if(GetSkinnedAsset())
-	{
-		// The max number of materials used is the max of the materials on the skeletal mesh and the materials on the mesh component
-		const int32 NumMaterials = FMath::Max(GetSkinnedAsset()->GetMaterials().Num(), OverrideMaterials.Num() );
-		for( int32 MatIdx = 0; MatIdx < NumMaterials; ++MatIdx )
-		{
-			// GetMaterial will determine the correct material to use for this index.  
-			UMaterialInterface* MaterialInterface = GetMaterial( MatIdx );
-			OutMaterials.Add( MaterialInterface );
-		}
-
-		UMaterialInterface* OverlayMaterialInterface = GetOverlayMaterial();
-		if (OverlayMaterialInterface != nullptr)
-		{
-			OutMaterials.Add(OverlayMaterialInterface);
-		}
-	}
-
-	if (bGetDebugMaterials)
-	{
-#if WITH_EDITOR
-		if (UPhysicsAsset* PhysicsAssetForDebug = GetPhysicsAsset())
-		{
-			PhysicsAssetForDebug->GetUsedMaterials(OutMaterials);
-		}
-#endif
-	}
+	FSkinnedMeshComponentHelper::GetUsedMaterials(*this, OutMaterials, bGetDebugMaterials);
 }
 
 FSkinWeightVertexBuffer* USkinnedMeshComponent::GetSkinWeightBuffer(int32 LODIndex) const
@@ -3783,7 +4007,7 @@ void USkinnedMeshComponent::GetCurrentRefToLocalMatrices(TArray<FMatrix44f>& Out
 			TEXT("GetCurrentRefToLocalMatrices (SkelMesh :%s) input LODIndex (%d) doesn't match with render data size (%d)."),
 			*Asset->GetPathName(), InLodIdx, RenderData->LODRenderData.Num()))
 		{
-			UpdateRefToLocalMatrices(OutRefToLocals, this, RenderData, InLodIdx, ExtraRequiredBoneIndices);
+			UpdateRefToLocalMatrices(OutRefToLocals, FSkinnedMeshSceneProxyDynamicData(this), GetSkinnedAsset(), RenderData, InLodIdx, ExtraRequiredBoneIndices);
 		}
 		else
 		{
@@ -3986,13 +4210,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 int32 USkinnedMeshComponent::GetNumLODs() const
 {
-	int32 NumLODs = 0;
-	FSkeletalMeshRenderData* RenderData = GetSkeletalMeshRenderData();
-	if (RenderData)
-	{
-		NumLODs = RenderData->LODRenderData.Num();
-	}
-	return NumLODs;
+	return FSkinnedMeshComponentHelper::GetNumLODs(*this);
 }
 
 void USkinnedMeshComponent::SetMinLOD(int32 InNewMinLOD)
@@ -4008,25 +4226,12 @@ void USkinnedMeshComponent::OverrideMinLOD(int32 InNewMinLOD)
 
 int32 USkinnedMeshComponent::ComputeMinLOD() const
 {
-	const int32 AssetMinLOD = GetSkinnedAsset()->GetMinLodIdx();
-	// overriden MinLOD can't be higher than asset MinLOD
-	int32 MinLODIndex = bOverrideMinLod ? FMath::Max(MinLodModel, AssetMinLOD) : AssetMinLOD;
-	MinLODIndex = GetValidMinLOD(MinLODIndex);
-	return MinLODIndex;
+	return FSkinnedMeshComponentHelper::ComputeMinLOD(*this);
 }
 
 int32 USkinnedMeshComponent::GetValidMinLOD(const int32 InMinLODIndex) const
 {
-	// Iterate the render data to validate that our min LOD has data that can be used.
-	const int32 MaxLODIndex = GetNumLODs() - 1;
-	const FSkeletalMeshRenderData* RenderData = GetSkeletalMeshRenderData();
-	const int32 FirstValidLODIndex = RenderData != nullptr ? RenderData->GetFirstValidLODIdx(InMinLODIndex) : INDEX_NONE;
-
-	// Return the first LOD that has render data that can be used.
-	/** NOTE: We're logging if the index is not valid in the render data but we still want to return a valid value from 0 to max. 
-	  * Render data could be invalid if we're still loading/streaming in the asset.
-	  */
-	return FMath::Clamp<int32>(FirstValidLODIndex, 0, MaxLODIndex);
+	return FSkinnedMeshComponentHelper::GetValidMinLOD(*this, InMinLODIndex);
 }
 
 #if WITH_EDITOR
@@ -4155,6 +4360,24 @@ bool USkinnedMeshComponent::UpdateLODStatus_Internal(int32 InLeaderPoseComponent
 	const int32 OldPredictedLODLevel = GetPredictedLODLevel();
 	int32 NewPredictedLODLevel = OldPredictedLODLevel;
 
+	if (CVarSkinnedMeshSyncStreamingLODClamp.GetValueOnAnyThread() != 0)
+	{
+		// Pull parent value which has already been updated if this can use it. Otherwise, recompute using this as root
+		if (bSyncAttachParentLOD && GetAttachParent() && GetAttachParent()->IsA<USkinnedMeshComponent>())
+		{
+			const USkinnedMeshComponent* ParentComponent = Cast<USkinnedMeshComponent>(GetAttachParent());
+			MaxFirstLODIdxInAttachmentTree = ParentComponent->MaxFirstLODIdxInAttachmentTree;
+		}
+		else
+		{
+			MaxFirstLODIdxInAttachmentTree = ComputeMaxFirstLODIdxInAttachmentTree();
+		}
+	}
+	else
+	{
+		MaxFirstLODIdxInAttachmentTree = 0;
+	}
+
 	if (GetSkinnedAsset() != nullptr)
 	{
 #if WITH_EDITOR
@@ -4186,7 +4409,8 @@ bool USkinnedMeshComponent::UpdateLODStatus_Internal(int32 InLeaderPoseComponent
 			}
 			else if (bSyncAttachParentLOD && GetAttachParent() && GetAttachParent()->IsA(USkinnedMeshComponent::StaticClass()))
 			{
-				NewPredictedLODLevel = FMath::Clamp(CastChecked<USkinnedMeshComponent>(GetAttachParent())->GetPredictedLODLevel(), 0, MaxLODIndex);
+				const USkinnedMeshComponent* ParentComponent = CastChecked<USkinnedMeshComponent>(GetAttachParent());
+				NewPredictedLODLevel = FMath::Min(FMath::Max(ParentComponent->GetPredictedLODLevel(), (int32)MaxFirstLODIdxInAttachmentTree), MaxLODIndex);
 			}
 			else if (MeshObject)
 			{
@@ -4279,11 +4503,46 @@ bool USkinnedMeshComponent::UpdateLODStatus_Internal(int32 InLeaderPoseComponent
 	return bLODChanged;
 }
 
+uint8 USkinnedMeshComponent::ComputeMaxFirstLODIdxInAttachmentTree() const
+{
+	const TArray<TObjectPtr<USceneComponent>>& LocalAttachChildren = GetAttachChildren();
+	uint8 Result = 0;
+	
+	for (const TObjectPtr<USceneComponent>& AttachChild : LocalAttachChildren)
+	{
+		const USkinnedMeshComponent* AttachSkinnedMeshComponent = Cast<USkinnedMeshComponent>(AttachChild);
+		if (AttachSkinnedMeshComponent && AttachSkinnedMeshComponent->bSyncAttachParentLOD)
+		{
+			const uint8 ChildResult = AttachSkinnedMeshComponent->ComputeMaxFirstLODIdxInAttachmentTree();
+			Result = FMath::Max(Result, ChildResult);
+		}
+	}
+
+	if (GetSkinnedAsset() && GetSkinnedAsset()->IsStreamable() && MeshObject)
+	{
+		const FSkeletalMeshRenderData& RenderData = MeshObject->GetSkeletalMeshRenderData();
+		Result = FMath::Max(Result, RenderData.PendingFirstLODIdx);
+		Result = FMath::Max(Result, RenderData.CurrentFirstLODIdx);
+	}
+
+	return Result;
+}
+
 void USkinnedMeshComponent::FinalizeBoneTransform()
 {
 	FlipEditableSpaceBases();
 	// we finalized bone transform, now we have valid bone buffer
 	bHasValidBoneTransform = true;
+
+#if WITH_STATE_STREAM_ACTOR
+	if (TransformHandle.IsValid())
+	{
+		FTransformDynamicState Ds;
+		Ds.SetBoneTransforms(GetComponentSpaceTransforms());
+		const_cast<FTransformHandle&>(TransformHandle).Update(Ds);
+	}
+#endif
+
 }
 
 void USkinnedMeshComponent::FlipEditableSpaceBases()
@@ -4395,18 +4654,12 @@ void USkinnedMeshComponent::GetCPUSkinnedCachedFinalVertices(TArray<FFinalSkinVe
 
 const Nanite::FResources* USkinnedMeshComponent::GetNaniteResources() const
 {
-	if (GetSkinnedAsset() && GetSkinnedAsset()->GetResourceForRendering())
-	{
-		return GetSkinnedAsset()->GetResourceForRendering()->NaniteResourcesPtr.Get();
-	}
-
-	return nullptr;
+	return FSkinnedMeshComponentHelper::GetNaniteResources(*this);
 }
 
 bool USkinnedMeshComponent::HasValidNaniteData() const
 {
-	const Nanite::FResources* NaniteResources = GetNaniteResources();
-	return NaniteResources != nullptr ? NaniteResources->PageStreamingStates.Num() > 0 : false;
+	return FSkinnedMeshComponentHelper::HasValidNaniteData(*this);
 }
 
 void USkinnedMeshComponent::ReleaseResources()
@@ -5585,3 +5838,5 @@ template FVector3f GetTypedSkinnedVertexPosition<true>(const USkinnedMeshCompone
 
 template FVector3f GetTypedSkinnedVertexPosition<false>(const USkinnedMeshComponent* SkinnedComp, const FSkelMeshRenderSection& Section, const FPositionVertexBuffer& PositionVertexBuffer,
 	const FSkinWeightVertexBuffer& SkinWeightVertexBuffer, const int32 VertIndex, const TArray<FMatrix44f> & RefToLocals);
+
+#undef LOCTEXT_NAMESPACE

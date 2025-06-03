@@ -39,7 +39,7 @@ protected:
 	 *
 	 * @return true if the handler consumed the input, false to continue searching handlers
 	 */
-	virtual bool Exec_Runtime(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar) override;
+	HTTP_API virtual bool Exec_Runtime(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar) override;
 
 public:
 
@@ -68,7 +68,7 @@ public:
 	 *
 	 * @return new Http request instance
 	 */
-	virtual TSharedRef<IHttpRequest, ESPMode::ThreadSafe> CreateRequest();
+	HTTP_API virtual TSharedRef<IHttpRequest, ESPMode::ThreadSafe> CreateRequest();
 
 	/**
 	 * Only meant to be used by Http request/response implementations
@@ -82,15 +82,6 @@ public:
 	}
 
 	/**
-	 * @return timeout in seconds for the entire http request to complete
-	 */
-	UE_DEPRECATED(5.4, "GetHttpTimeout has been deprecated, use GetHttpActivityTimeout or GetHttpTotalTimeout instead")
-	inline float GetHttpTimeout() const
-	{
-		return HttpTotalTimeout;
-	}
-
-	/**
 	 * @return total timeout in seconds for the entire http request to complete
 	 */
 	inline float GetHttpTotalTimeout() const
@@ -99,38 +90,11 @@ public:
 	}
 
 	/**
-	 * Sets timeout in seconds for the entire http request to complete
-	 */
-	UE_DEPRECATED(5.4, "SetHttpTimeout has been deprecated, config it through HttpActivityTimeout or HttpTotalTimeout instead")
-	inline void SetHttpTimeout(float TimeOutInSec)
-	{
-		HttpTotalTimeout = TimeOutInSec;
-	}
-
-	/**
 	 * @return timeout in seconds to establish the connection
 	 */
 	inline float GetHttpConnectionTimeout() const
 	{
 		return HttpConnectionTimeout;
-	}
-
-	/**
-	 * @return timeout in seconds to receive a response on the connection 
-	 */
-	UE_DEPRECATED(5.4, "GetHttpReceiveTimeout has been deprecated, Use GetHttpActivityTimeout instead to decide if there is still any ongoing activity.")
-	inline float GetHttpReceiveTimeout() const
-	{
-		return HttpReceiveTimeout;
-	}
-
-	/**
-	 * @return timeout in seconds to send a request on the connection
-	 */
-	UE_DEPRECATED(5.4, "GetHttpSendTimeout has been deprecated, The legacy behavior doesn't make use of HttpSendTimeout at all, and there is no such support on some platforms. Use GetHttpActivityTimeout instead to decide if there is still any ongoing activity.")
-	inline float GetHttpSendTimeout() const
-	{
-		return HttpSendTimeout;
 	}
 
 	/**
@@ -326,6 +290,31 @@ public:
 		return bSupportsDynamicProxy;
 	}
 
+	// IModuleInterface
+
+	/**
+	 * Called when Http module is loaded
+	 * load dependant modules
+	 */
+	HTTP_API virtual void StartupModule() override;
+
+	/**
+	 * Called after Http module is loaded
+	 * Initialize platform specific parts of Http handling
+	 */
+	HTTP_API virtual void PostLoadCallback() override;
+	
+	/**
+	 * Called before Http module is unloaded
+	 * Shutdown platform specific parts of Http handling
+	 */
+	HTTP_API virtual void PreUnloadCallback() override;
+
+	/**
+	 * Called when Http module is unloaded
+	 */
+	HTTP_API virtual void ShutdownModule() override;
+
 protected:
 	/** timeout in seconds to establish the connection */
 	float HttpConnectionTimeout;
@@ -335,32 +324,6 @@ protected:
 	float HttpActivityTimeout;
 
 private:
-
-	// IModuleInterface
-
-	/**
-	 * Called when Http module is loaded
-	 * load dependant modules
-	 */
-	virtual void StartupModule() override;
-
-	/**
-	 * Called after Http module is loaded
-	 * Initialize platform specific parts of Http handling
-	 */
-	virtual void PostLoadCallback() override;
-	
-	/**
-	 * Called before Http module is unloaded
-	 * Shutdown platform specific parts of Http handling
-	 */
-	virtual void PreUnloadCallback() override;
-
-	/**
-	 * Called when Http module is unloaded
-	 */
-	virtual void ShutdownModule() override;
-
 	/**
 	 * Delegate for config file changes.
 	 */

@@ -87,7 +87,6 @@ APawn::APawn(const FObjectInitializer& ObjectInitializer)
 	SetReplicatingMovement(true);
 	BaseEyeHeight = 64.0f;
 	AllowedYawError = 10.99f;
-	BlendedReplayViewPitch = 0.0f;
 	bCollideWhenPlacing = true;
 	SpawnCollisionHandlingMethod = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding;
 	bGenerateOverlapEventsDuringLevelStreaming = true;
@@ -136,13 +135,13 @@ void APawn::PostInitializeComponents()
 
 	Super::PostInitializeComponents();
 	
-	if (IsValid(this))
+	if (IsValidChecked(this))
 	{
 		UWorld* World = GetWorld();
 
 		// Automatically add Controller to AI Pawns if we are allowed to.
 		if (AutoPossessPlayer == EAutoReceiveInput::Disabled
-			&& AutoPossessAI != EAutoPossessAI::Disabled && Controller == nullptr && GetNetMode() != NM_Client
+			&& AutoPossessAI != EAutoPossessAI::Disabled && GetController() == nullptr && GetNetMode() != NM_Client
 #if WITH_EDITOR
 			&& (GIsEditor == false || World->IsGameWorld())
 #endif // WITH_EDITOR
@@ -191,12 +190,17 @@ UPawnMovementComponent* APawn::GetMovementComponent() const
 
 void APawn::UpdateNavAgent()
 {
-	UPawnMovementComponent* MovementComponent = GetMovementComponent();
+	INavMovementInterface* NavMovementInterface = FindComponentByInterface<INavMovementInterface>();
+	
 	//// Update Nav Agent props with collision component's setup if it's not set yet
-	if (RootComponent != nullptr && MovementComponent != nullptr && MovementComponent->ShouldUpdateNavAgentWithOwnersCollision())
+	if (RootComponent != nullptr && NavMovementInterface != nullptr)
 	{
-		RootComponent->UpdateBounds();
-		MovementComponent->UpdateNavAgent(*this);
+		const FNavMovementProperties* NavMovementProperties = NavMovementInterface->GetNavMovementProperties();
+		if (NavMovementProperties && NavMovementProperties->bUpdateNavAgentWithOwnersCollision != 0)
+		{
+			RootComponent->UpdateBounds();
+			NavMovementInterface->UpdateNavAgent(*this);
+		}
 	}
 }
 
@@ -246,12 +250,12 @@ FVector APawn::GetVelocity() const
 
 bool APawn::IsLocallyControlled() const
 {
-	return ( Controller && Controller->IsLocalController() );
+	return ( GetController() && GetController()->IsLocalController() );
 }
 
 FPlatformUserId APawn::GetPlatformUserId() const
 {
-	if (const APlayerController* PC = Cast<APlayerController>(Controller))
+	if (const APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
 		return PC->GetPlatformUserId();
 	}
@@ -260,18 +264,18 @@ FPlatformUserId APawn::GetPlatformUserId() const
 
 bool APawn::IsPlayerControlled() const
 {
-	return PlayerState && !PlayerState->IsABot();
+	return GetPlayerState() && !GetPlayerState()->IsABot();
 }
 
 bool APawn::IsBotControlled() const
 {
-	return PlayerState && PlayerState->IsABot();
+	return GetPlayerState() && GetPlayerState()->IsABot();
 }
 
 bool APawn::ReachedDesiredRotation()
 {
 	// Only base success on Yaw 
-	FRotator DesiredRotation = Controller ? Controller->GetDesiredRotation() : GetActorRotation();
+	FRotator DesiredRotation = GetController() ? GetController()->GetDesiredRotation() : GetActorRotation();
 	float YawDiff = FMath::Abs(FRotator::ClampAxis(DesiredRotation.Yaw) - FRotator::ClampAxis(GetActorRotation().Yaw));
 	return ( (YawDiff < AllowedYawError) || (YawDiff > 360.f - AllowedYawError) );
 }
@@ -294,19 +298,19 @@ float APawn::GetDefaultHalfHeight() const
 	}
 }
 
-void APawn::SetRemoteViewPitch(float NewRemoteViewPitch)
+void APawn::SetRemoteViewPitch(double NewRemoteViewPitch)
 {
-	// Compress pitch to 1 byte
-	RemoteViewPitch = FRotator::CompressAxisToByte(NewRemoteViewPitch);
+	// Compress pitch to a 16-bit short
+	RemoteViewPitch16 = FRotator::CompressAxisToShort(NewRemoteViewPitch);
 }
 
 
 UPawnNoiseEmitterComponent* APawn::GetPawnNoiseEmitterComponent() const
 {
 	 UPawnNoiseEmitterComponent* NoiseEmitterComponent = FindComponentByClass<UPawnNoiseEmitterComponent>();
-	 if (!NoiseEmitterComponent && Controller)
+	 if (!NoiseEmitterComponent && GetController())
 	 {
-		 NoiseEmitterComponent = Controller->FindComponentByClass<UPawnNoiseEmitterComponent>();
+		 NoiseEmitterComponent = GetController()->FindComponentByClass<UPawnNoiseEmitterComponent>();
 	 }
 
 	 return NoiseEmitterComponent;
@@ -334,9 +338,9 @@ FVector APawn::GetPawnViewLocation() const
 
 FRotator APawn::GetViewRotation() const
 {
-	if (Controller != nullptr)
+	if (GetController() != nullptr)
 	{
-		return Controller->GetControlRotation();
+		return GetController()->GetControlRotation();
 	}
 	else if (GetLocalRole() < ROLE_Authority)
 	{
@@ -358,7 +362,7 @@ FRotator APawn::GetViewRotation() const
 
 void APawn::SpawnDefaultController()
 {
-	if ( Controller != nullptr || GetNetMode() == NM_Client)
+	if (GetController() != nullptr || GetNetMode() == NM_Client)
 	{
 		return;
 	}
@@ -472,7 +476,7 @@ void APawn::PawnClientRestart()
 {
 	Restart();
 
-	APlayerController* PC = Cast<APlayerController>(Controller);
+	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (PC && PC->IsLocalController())
 	{
 		// Handle camera possession
@@ -489,7 +493,9 @@ void APawn::PawnClientRestart()
 			{
 				SetupPlayerInputComponent(InputComponent);
 				InputComponent->RegisterComponent();
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				if (UInputDelegateBinding::SupportsInputDelegate(GetClass()))
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS	
 				{
 					InputComponent->bBlockInput = bBlockInput;
 					UInputDelegateBinding::BindInputDelegatesWithSubojects(this, InputComponent);
@@ -560,7 +566,7 @@ float APawn::TakeDamage(float Damage, FDamageEvent const& DamageEvent, AControll
 	// respond to the damage
 	if (ActualDamage != 0.f)
 	{
-		if ( EventInstigator && EventInstigator != Controller )
+		if ( EventInstigator && EventInstigator != GetController())
 		{
 			LastHitBy = EventInstigator;
 		}
@@ -571,27 +577,28 @@ float APawn::TakeDamage(float Damage, FDamageEvent const& DamageEvent, AControll
 
 bool APawn::IsControlled() const
 {
-	APlayerController* const PC = Cast<APlayerController>(Controller);
+	APlayerController* const PC = Cast<APlayerController>(GetController());
 	return(PC != nullptr);
 }
 
 bool APawn::IsPawnControlled() const
 {
-	return (Controller != nullptr);
+	return (GetController() != nullptr);
 }
 
 FRotator APawn::GetControlRotation() const
 {
-	return Controller ? Controller->GetControlRotation() : FRotator::ZeroRotator;
+	return GetController() ? GetController()->GetControlRotation() : FRotator::ZeroRotator;
 }
 
 void APawn::OnRep_Controller()
 {
+	AController* const ThisController = GetController();
 	bool bNotifyControllerChange = UE::Gameplay::CVars::bAlwaysNotifyClientOnControllerChange ?
-		(Controller != PreviousController) :	// By default, notify whenever the PreviousController is out of date for any reason
-		(Controller == nullptr);				// In backward compatibility, only notify when changing from null or the edge case below
+		(ThisController != PreviousController) :	// By default, notify whenever the PreviousController is out of date for any reason
+		(ThisController == nullptr);				// In backward compatibility, only notify when changing from null or the edge case below
 	
-	if ( (Controller != nullptr) && (Controller->GetPawn() == nullptr) )
+	if ( (ThisController != nullptr) && (ThisController->GetPawn() == nullptr) )
 	{
 		// This ensures that AController::OnRep_Pawn is called. Since we cant ensure replication order of APawn::Controller and AController::Pawn,
 		// if APawn::Controller is repped first, it will set AController::Pawn locally. When AController::Pawn is repped, the rep value will not
@@ -599,10 +606,10 @@ void APawn::OnRep_Controller()
 		//
 		// It would be better to never ever set replicated properties locally, but this is pretty core in the gameplay framework and I think there are
 		// lots of assumptions made in the code base that the Pawn and Controller will always be linked both ways.
-		Controller->SetPawnFromRep(this); 
+		ThisController->SetPawnFromRep(this); 
 
-		APlayerController* const PC = Cast<APlayerController>(Controller);
-		if ( (PC != nullptr) && PC->bAutoManageActiveCameraTarget && (PC->PlayerCameraManager->ViewTarget.Target == Controller) )
+		APlayerController* const PC = Cast<APlayerController>(ThisController);
+		if ( (PC != nullptr) && PC->bAutoManageActiveCameraTarget && (PC->PlayerCameraManager->ViewTarget.Target == GetController()) )
 		{
 			PC->AutoManageActiveCameraTarget(this);
 		}
@@ -618,7 +625,7 @@ void APawn::OnRep_Controller()
 
 void APawn::OnRep_PlayerState()
 {
-	SetPlayerState(PlayerState);
+	SetPlayerState(GetPlayerState());
 }
 
 void APawn::SetPlayerState(APlayerState* NewPlayerState)
@@ -644,9 +651,9 @@ void APawn::PossessedBy(AController* NewController)
 {
 	SetOwner(NewController);
 	
-	AController* const OldController = Controller;
+	AController* const OldController = GetController();
 
-	Controller = NewController;
+	SetController(NewController);
 	ForceNetUpdate();
 
 #if UE_WITH_IRIS
@@ -654,12 +661,12 @@ void APawn::PossessedBy(AController* NewController)
 	UpdateOwningNetConnection();
 #endif
 
-	if (Controller->PlayerState != nullptr)
+	if (GetController()->PlayerState != nullptr)
 	{
-		SetPlayerState(Controller->PlayerState);
+		SetPlayerState(GetController()->PlayerState);
 	}
 
-	if (APlayerController* PlayerController = Cast<APlayerController>(Controller))
+	if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
 	{
 		if (GetNetMode() != NM_Standalone)
 		{
@@ -678,7 +685,7 @@ void APawn::PossessedBy(AController* NewController)
 	// dispatch Blueprint event if necessary
 	if (OldController != NewController)
 	{
-		ReceivePossessed(Controller);
+		ReceivePossessed(GetController());
 	
 		NotifyControllerChanged();
 	}
@@ -686,13 +693,13 @@ void APawn::PossessedBy(AController* NewController)
 
 void APawn::UnPossessed()
 {
-	AController* const OldController = Controller;
+	AController* const OldController = GetController();
 
 	ForceNetUpdate();
 
 	SetPlayerState(nullptr);
 	SetOwner(nullptr);
-	Controller = nullptr;
+	SetController(nullptr);
 
 #if UE_WITH_IRIS
 	// The owning connection depends on the Controller having the new value.
@@ -715,23 +722,23 @@ void APawn::UnPossessed()
 
 void APawn::NotifyControllerChanged()
 {
-	ReceiveControllerChanged(PreviousController, Controller);
-	ReceiveControllerChangedDelegate.Broadcast(this, PreviousController, Controller);
+	ReceiveControllerChanged(PreviousController, GetController());
+	ReceiveControllerChangedDelegate.Broadcast(this, PreviousController, GetController());
 	if (UGameInstance* GameInstance = GetGameInstance())
 	{
-		GameInstance->GetOnPawnControllerChanged().Broadcast(this, Controller);
+		GameInstance->GetOnPawnControllerChanged().Broadcast(this, GetController());
 	}
 
 	// Update the cached controller
-	PreviousController = Controller;
+	PreviousController = GetController();
 }
 
 class UNetConnection* APawn::GetNetConnection() const
 {
 	// if have a controller, it has the net connection
-	if ( Controller )
+	if (GetController())
 	{
-		return Controller->GetNetConnection();
+		return GetController()->GetNetConnection();
 	}
 	return Super::GetNetConnection();
 }
@@ -745,9 +752,9 @@ class UPlayer* APawn::GetNetOwningPlayer()
 {
 	if (GetLocalRole() == ROLE_Authority)
 	{
-		if (Controller)
+		if (GetController())
 		{
-			APlayerController* PC = Cast<APlayerController>(Controller);
+			APlayerController* PC = Cast<APlayerController>(GetController());
 			return PC ? PC->Player : nullptr;
 		}
 	}
@@ -755,6 +762,16 @@ class UPlayer* APawn::GetNetOwningPlayer()
 	return Super::GetNetOwningPlayer();
 }
 
+class UPlayer* APawn::GetNetOwningPlayerAnyRole()
+{
+	if (GetController())
+	{
+		APlayerController* PC = Cast<APlayerController>(GetController());
+		return PC ? PC->Player : nullptr;
+	}
+
+	return Super::GetNetOwningPlayer();
+}
 
 UInputComponent* APawn::CreatePlayerInputComponent()
 {
@@ -775,7 +792,7 @@ void APawn::DestroyPlayerInputComponent()
 
 bool APawn::IsMoveInputIgnored() const
 {
-	return Controller != nullptr && Controller->IsMoveInputIgnored();
+	return GetController() != nullptr && GetController()->IsMoveInputIgnored();
 }
 
 TSubclassOf<UInputComponent> APawn::GetOverrideInputComponentClass() const
@@ -840,27 +857,27 @@ FVector APawn::Internal_ConsumeMovementInputVector()
 
 void APawn::AddControllerPitchInput(float Val)
 {
-	if (Val != 0.f && Controller && Controller->IsLocalPlayerController())
+	if (Val != 0.f && GetController() && GetController()->IsLocalPlayerController())
 	{
-		APlayerController* const PC = CastChecked<APlayerController>(Controller);
+		APlayerController* const PC = CastChecked<APlayerController>(GetController());
 		PC->AddPitchInput(Val);
 	}
 }
 
 void APawn::AddControllerYawInput(float Val)
 {
-	if (Val != 0.f && Controller && Controller->IsLocalPlayerController())
+	if (Val != 0.f && GetController() && GetController()->IsLocalPlayerController())
 	{
-		APlayerController* const PC = CastChecked<APlayerController>(Controller);
+		APlayerController* const PC = CastChecked<APlayerController>(GetController());
 		PC->AddYawInput(Val);
 	}
 }
 
 void APawn::AddControllerRollInput(float Val)
 {
-	if (Val != 0.f && Controller && Controller->IsLocalPlayerController())
+	if (Val != 0.f && GetController() && GetController()->IsLocalPlayerController())
 	{
-		APlayerController* const PC = CastChecked<APlayerController>(Controller);
+		APlayerController* const PC = CastChecked<APlayerController>(GetController());
 		PC->AddRollInput(Val);
 	}
 }
@@ -904,7 +921,7 @@ void APawn::RecalculateBaseEyeHeight()
 
 void APawn::Reset()
 {
-	if ( (Controller == nullptr) || (Controller->PlayerState != nullptr) )
+	if ( (GetController() == nullptr) || (GetController()->PlayerState != nullptr) )
 	{
 		DetachFromControllerPendingDestroy();
 		Destroy();
@@ -917,7 +934,7 @@ void APawn::Reset()
 
 FString APawn::GetHumanReadableName() const
 {
-	return PlayerState ? PlayerState->GetPlayerName() : Super::GetHumanReadableName();
+	return GetPlayerState() ? GetPlayerState()->GetPlayerName() : Super::GetHumanReadableName();
 }
 
 
@@ -935,13 +952,13 @@ void APawn::DisplayDebug(class UCanvas* Canvas, const FDebugDisplayInfo& DebugDi
 // 	}
 
 	FDisplayDebugManager& DisplayDebugManager = Canvas->DisplayDebugManager;
-	if ( PlayerState == nullptr )
+	if (GetPlayerState() == nullptr )
 	{
 		DisplayDebugManager.DrawString(TEXT("NO PlayerState"));
 	}
 	else
 	{
-		PlayerState->DisplayDebug(Canvas, DebugDisplay, YL, YPos);
+		GetPlayerState()->DisplayDebug(Canvas, DebugDisplay, YL, YPos);
 	}
 
 	Super::DisplayDebug(Canvas, DebugDisplay, YL, YPos);
@@ -954,14 +971,14 @@ void APawn::DisplayDebug(class UCanvas* Canvas, const FDebugDisplayInfo& DebugDi
 	}
 
 	// Controller
-	if ( Controller == nullptr )
+	if (GetController() == nullptr )
 	{
 		DisplayDebugManager.SetDrawColor(FColor(255, 0, 0));
 		DisplayDebugManager.DrawString(TEXT("NO Controller"));
 	}
 	else
 	{
-		Controller->DisplayDebug(Canvas, DebugDisplay, YL, YPos);
+		GetController()->DisplayDebug(Canvas, DebugDisplay, YL, YPos);
 	}
 }
 
@@ -979,9 +996,9 @@ FRotator APawn::GetBaseAimRotation() const
 	// that is by default Controller.Rotation for AI, and camera (crosshair) rotation for human players.
 	FVector POVLoc;
 	FRotator POVRot;
-	if( Controller != nullptr && !InFreeCam() )
+	if(GetController() != nullptr && !InFreeCam() )
 	{
-		Controller->GetPlayerViewPoint(POVLoc, POVRot);
+		GetController()->GetPlayerViewPoint(POVLoc, POVRot);
 		return POVRot;
 	}
 
@@ -991,26 +1008,27 @@ FRotator APawn::GetBaseAimRotation() const
 	// If our Pitch is 0, then use a replicated view pitch
 	if( FMath::IsNearlyZero(POVRot.Pitch) )
 	{
-		if (BlendedReplayViewPitch != 0.0f)
+		const UWorld* World = GetWorld();
+		const UDemoNetDriver* DemoNetDriver = World ? World->GetDemoNetDriver() : nullptr;
+
+		if (DemoNetDriver && DemoNetDriver->IsPlaying() && (DemoNetDriver->GetPlaybackEngineNetworkProtocolVersion() < FEngineNetworkCustomVersion::PawnRemoteViewPitch))
 		{
-			// If we are in a replay and have a blended value for playback, use that
-			POVRot.Pitch = BlendedReplayViewPitch;
+			// Use deprecated 8-bit value serialized from old replays
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			POVRot.Pitch = RemoteViewPitch;
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			POVRot.Pitch = POVRot.Pitch * 360.0f / 255.0f;
+		}
+		else if (DemoNetDriver && DemoNetDriver->IsPlaying() && (DemoNetDriver->GetPlaybackEngineNetworkProtocolVersion() < FEngineNetworkCustomVersion::PawnRemoteViewPitchTo16Bit))
+		{
+			// Use deprecated 8-bit value serialized from old replays
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			POVRot.Pitch = FRotator::DecompressAxisFromByte(RemoteViewPitch);
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 		else
 		{
-			// Else use the RemoteViewPitch
-			const UWorld* World = GetWorld();
-			const UDemoNetDriver* DemoNetDriver = World ? World->GetDemoNetDriver() : nullptr;
-
-			if (DemoNetDriver && DemoNetDriver->IsPlaying() && (DemoNetDriver->GetPlaybackEngineNetworkProtocolVersion() < FEngineNetworkCustomVersion::PawnRemoteViewPitch))
-			{
-				POVRot.Pitch = RemoteViewPitch;
-				POVRot.Pitch = POVRot.Pitch * 360.0f / 255.0f;
-			}
-			else
-			{
-				POVRot.Pitch = FRotator::DecompressAxisFromByte(RemoteViewPitch);
-			}
+			POVRot.Pitch = FRotator::DecompressAxisFromShort(RemoteViewPitch16);
 		}
 	}
 
@@ -1019,7 +1037,7 @@ FRotator APawn::GetBaseAimRotation() const
 
 bool APawn::InFreeCam() const
 {
-	const APlayerController* PC = Cast<const APlayerController>(Controller);
+	const APlayerController* PC = Cast<const APlayerController>(GetController());
 	static FName NAME_FreeCam =  FName(TEXT("FreeCam"));
 	static FName NAME_FreeCamDefault = FName(TEXT("FreeCam_Default"));
 	return (PC != nullptr && PC->PlayerCameraManager != nullptr && (PC->PlayerCameraManager->CameraStyle == NAME_FreeCam || PC->PlayerCameraManager->CameraStyle == NAME_FreeCamDefault) );
@@ -1031,7 +1049,7 @@ void APawn::OutsideWorldBounds()
 	{
 		bProcessingOutsideWorldBounds = true;
 		// AI pawns on the server just destroy
-		if (GetLocalRole() == ROLE_Authority && Cast<APlayerController>(Controller) == nullptr)
+		if (GetLocalRole() == ROLE_Authority && Cast<APlayerController>(GetController()) == nullptr)
 		{
 			Destroy();
 		}
@@ -1081,20 +1099,21 @@ void APawn::FaceRotation(FRotator NewControlRotation, float DeltaTime)
 
 void APawn::DetachFromControllerPendingDestroy()
 {
-	if ( Controller != nullptr && Controller->GetPawn() == this )
+	AController* const ThisController = GetController();
+	if (ThisController != nullptr && ThisController->GetPawn() == this )
 	{
-		Controller->PawnPendingDestroy(this);
-		if (Controller != nullptr)
+		ThisController->PawnPendingDestroy(this);
+		if (ThisController != nullptr)
 		{
-			Controller->UnPossess();
-			Controller = nullptr;
+			ThisController->UnPossess();
+			SetController(nullptr);
 		}
 	}
 }
 
 AController* APawn::GetDamageInstigator(AController* InstigatedBy, const UDamageType& DamageType) const
 {
-	if ( (InstigatedBy != nullptr) && (InstigatedBy != Controller) )
+	if ( (InstigatedBy != nullptr) && (InstigatedBy != GetController()) )
 	{
 		return InstigatedBy;
 	}
@@ -1112,9 +1131,9 @@ void APawn::EditorApplyRotation(const FRotator& DeltaRotation, bool bAltDown, bo
 	Super::EditorApplyRotation(DeltaRotation, bAltDown, bShiftDown, bCtrlDown);
 
 	// Forward new rotation on to the pawn's controller.
-	if( Controller )
+	if(GetController())
 	{
-		Controller->SetControlRotation( GetActorRotation() );
+		GetController()->SetControlRotation( GetActorRotation() );
 	}
 }
 
@@ -1133,7 +1152,7 @@ void APawn::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChanged
 
 void APawn::EnableInput(class APlayerController* PlayerController)
 {
-	if (PlayerController == Controller || PlayerController == nullptr)
+	if (PlayerController == GetController() || PlayerController == nullptr)
 	{
 		bInputEnabled = true;
 	}
@@ -1145,7 +1164,7 @@ void APawn::EnableInput(class APlayerController* PlayerController)
 
 void APawn::DisableInput(class APlayerController* PlayerController)
 {
-	if (PlayerController == Controller || PlayerController == nullptr)
+	if (PlayerController == GetController() || PlayerController == nullptr)
 	{
 		bInputEnabled = false;
 	}
@@ -1241,7 +1260,7 @@ bool APawn::IsBasedOnActor(const AActor* Other) const
 bool APawn::IsNetRelevantFor(const AActor* RealViewer, const AActor* ViewTarget, const FVector& SrcLocation) const
 {
 	CA_SUPPRESS(6011);
-	if (bAlwaysRelevant || RealViewer == Controller || IsOwnedBy(ViewTarget) || IsOwnedBy(RealViewer) || this == ViewTarget || ViewTarget == GetInstigator()
+	if (bAlwaysRelevant || RealViewer == GetController() || IsOwnedBy(ViewTarget) || IsOwnedBy(RealViewer) || this == ViewTarget || ViewTarget == GetInstigator()
 		|| IsBasedOnActor(ViewTarget) || (ViewTarget && ViewTarget->IsBasedOnActor(this)))
 	{
 		return true;
@@ -1271,7 +1290,17 @@ void APawn::GetLifetimeReplicatedProps( TArray< FLifetimeProperty > & OutLifetim
 	DOREPLIFETIME( APawn, PlayerState ); 
 	DOREPLIFETIME( APawn, Controller );
 
-	DOREPLIFETIME_CONDITION( APawn, RemoteViewPitch, 	COND_SkipOwner );
+	// Deprecated RemoteViewPitch, still loaded for old replays
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	DOREPLIFETIME_CONDITION( APawn, RemoteViewPitch, COND_ReplayOnly );
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	DOREPLIFETIME_CONDITION( APawn, RemoteViewPitch16, 	COND_SkipOwner );
+}
+
+void APawn::SetController(AController* InController)
+{
+	Controller = InController;
 }
 
 void APawn::PreReplication( IRepChangedPropertyTracker & ChangedPropertyTracker )
@@ -1313,7 +1342,7 @@ void APawn::PawnMakeNoise(float Loudness, FVector NoiseLocation, bool bUseNoiseM
 
 const FNavAgentProperties& APawn::GetNavAgentPropertiesRef() const
 {
-	UPawnMovementComponent* MovementComponent = GetMovementComponent();
-	return MovementComponent ? MovementComponent->GetNavAgentPropertiesRef() : FNavAgentProperties::DefaultProperties;
+	INavMovementInterface* NavMovementInterface = FindComponentByInterface<INavMovementInterface>();
+	return NavMovementInterface ? NavMovementInterface->GetNavAgentPropertiesRef() : FNavAgentProperties::DefaultProperties;
 }
 

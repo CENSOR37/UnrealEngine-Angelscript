@@ -18,17 +18,25 @@ namespace UnrealBuildTool.Rules
 					"MovieScene",
 					"NiagaraCore",
 					"NiagaraShader",
+					"DataflowCore",
+					"DataflowEngine",
 					"RenderCore",
 					"Renderer",
 					"VectorVM",
 					"RHI",
-					"StaticMeshDescription"
+					"TraceLog",
+					"StaticMeshDescription",
+					"Eigen",
+					"ChaosCore",
+					"Chaos",
+					"GeometryCore"
 				});
 
 			PublicDependencyModuleNames.AddRange(
 				new string[]
 				{
-					"Niagara"
+					"Niagara",
+					"ChaosCaching"
 				});
 
 			PrivateIncludePathModuleNames.AddRange(
@@ -42,7 +50,6 @@ namespace UnrealBuildTool.Rules
 				PrivateDependencyModuleNames.AddRange(
 					new string[]
 					{
-						"Eigen",
 						"DerivedDataCache",
 					});
 

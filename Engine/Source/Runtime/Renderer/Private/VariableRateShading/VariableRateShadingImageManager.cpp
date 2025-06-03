@@ -441,11 +441,17 @@ FRDGTextureDesc FVariableRateShadingImageManager::GetSRIDesc(const FSceneViewFam
 	const FIntRect FamilyViewRect = ViewInfo->GetFamilyViewRect(); // May vary from the size of the scene textures if using constrained aspect ratios
 	const FIntPoint SRISize = FMath::DivideAndRoundUp(FamilyViewRect.Size(), GetSRITileSize(bSoftwareVRS));
 
+	ETextureCreateFlags Flags = TexCreate_UAV | TexCreate_ShaderResource | TexCreate_DisableDCC;
+	if (GRHIGlobals.VariableRateShading.SupportsAttachment)
+	{
+		Flags |= TexCreate_Foveation;
+	}
+
 	return FRDGTextureDesc::Create2D(
 		SRISize,
 		bSoftwareVRS ? PF_R8_UINT : GRHIVariableRateShadingImageFormat,
 		FClearValueBinding::None,
-		TexCreate_Foveation | TexCreate_UAV | TexCreate_ShaderResource | TexCreate_DisableDCC);
+		Flags);
 }
 
 int32 FVariableRateShadingImageManager::GetNumberOfSupportedRates()
@@ -518,7 +524,7 @@ FRDGTextureRef FVariableRateShadingImageManager::GetVariableRateShadingImage(FRD
 	}
 }
 
-void FVariableRateShadingImageManager::PrepareImageBasedVRS(FRDGBuilder& GraphBuilder, const FSceneViewFamily& ViewFamily, const FMinimalSceneTextures& SceneTextures, bool bLumenEnabled)
+void FVariableRateShadingImageManager::PrepareImageBasedVRS(FRDGBuilder& GraphBuilder, const FSceneViewFamily& ViewFamily, const FMinimalSceneTextures& SceneTextures)
 {
 	EShaderPlatform ShaderPlatform = ViewFamily.Scene->GetShaderPlatform();
 	static const auto CVarLocalNaniteSoftwareVRS = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite.SoftwareVRS")); // "CVarNaniteSoftwareVRS" would shadow the static declaration in NaniteShading.cpp
@@ -530,11 +536,7 @@ void FVariableRateShadingImageManager::PrepareImageBasedVRS(FRDGBuilder& GraphBu
 	bSoftwareVRSEnabledForFrame = 
 		CVarEnableVRSSoftwareImage.GetValueOnRenderThread() > 0 &&
 		CVarLocalNaniteSoftwareVRS->GetInt() > 0 &&
-		!Substrate::IsSubstrateEnabled() &&
-		IsFeatureLevelSupported(ShaderPlatform, ERHIFeatureLevel::SM6)
-		// VRS breaks Lumen denoising, as Lumen is very sensitive to velocity buffer precision
-		// This can be visualized with DEBUG_VISUALIZE_PROBE_WORLD_SPEED 1 in LumenScreenProbeGather.usf
-		&& !bLumenEnabled;
+		IsFeatureLevelSupported(ShaderPlatform, ERHIFeatureLevel::SM6);
 
 	if (!IsVRSEnabledForFrame())
 	{

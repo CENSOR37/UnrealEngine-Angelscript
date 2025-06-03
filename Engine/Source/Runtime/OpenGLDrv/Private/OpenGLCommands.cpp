@@ -19,6 +19,7 @@
 #include "RHICoreShader.h"
 #include "RHIShaderParametersShared.h"
 #include "DataDrivenShaderPlatformInfo.h"
+#include "RHIUniformBufferUtilities.h"
 
 /*
 #define DECLARE_ISBOUNDSHADER(ShaderType) template <typename TShaderType> inline void ValidateBoundShader(TRefCountPtr<FOpenGLBoundShaderState> InBoundShaderState, FRHIGraphicsShader* GfxShader, TShaderType* ShaderTypeRHI) \
@@ -206,7 +207,7 @@ void FOpenGLDynamicRHI::RHISetRasterizerState(FRHIRasterizerState* NewStateRHI)
 	PendingState.RasterizerState = NewState->Data;
 }
 
-void FOpenGLDynamicRHI::UpdateRasterizerStateInOpenGLContext( FOpenGLContextState& ContextState )
+void FOpenGLDynamicRHI::UpdateRasterizerStateInOpenGLContext()
 {
 	VERIFY_GL_SCOPE();
 	if (FOpenGL::SupportsPolygonMode() && ContextState.RasterizerState.FillMode != PendingState.RasterizerState.FillMode)
@@ -281,7 +282,7 @@ void FOpenGLDynamicRHI::UpdateRasterizerStateInOpenGLContext( FOpenGLContextStat
 	}
 }
 
-void FOpenGLDynamicRHI::UpdateViewportInOpenGLContext( FOpenGLContextState& ContextState )
+void FOpenGLDynamicRHI::UpdateViewportInOpenGLContext()
 {
 	VERIFY_GL_SCOPE();
 	if (ContextState.Viewport != PendingState.Viewport)
@@ -328,7 +329,7 @@ void FOpenGLDynamicRHI::RHISetScissorRect(bool bEnable,uint32 MinX,uint32 MinY,u
 	PendingState.Scissor.Max.Y = MaxY;
 }
 
-inline void FOpenGLDynamicRHI::UpdateScissorRectInOpenGLContext( FOpenGLContextState& ContextState )
+void FOpenGLDynamicRHI::UpdateScissorRectInOpenGLContext()
 {
 	VERIFY_GL_SCOPE();
 	if (ContextState.bScissorEnabled != PendingState.bScissorEnabled)
@@ -344,8 +345,7 @@ inline void FOpenGLDynamicRHI::UpdateScissorRectInOpenGLContext( FOpenGLContextS
 		ContextState.bScissorEnabled = PendingState.bScissorEnabled;
 	}
 
-	if( PendingState.bScissorEnabled &&
-		ContextState.Scissor != PendingState.Scissor )
+	if (PendingState.bScissorEnabled && ContextState.Scissor != PendingState.Scissor)
 	{
 		check(PendingState.Scissor.Min.X <= PendingState.Scissor.Max.X);
 		check(PendingState.Scissor.Min.Y <= PendingState.Scissor.Max.Y);
@@ -386,14 +386,14 @@ void FOpenGLDynamicRHI::InternalSetSamplerStates(GLint TextureIndex, FOpenGLSamp
 	PendingState.SamplerStates[TextureIndex] = SamplerState;
 }
 
-void FOpenGLDynamicRHI::CachedSetupTextureStageInner(FOpenGLContextState& ContextState, GLint TextureIndex, GLenum Target, GLuint Resource, GLint LimitMip, GLint NumMips)
+void FOpenGLDynamicRHI::CachedSetupTextureStageInner(GLint TextureIndex, GLenum Target, GLuint Resource, GLint LimitMip, GLint NumMips)
 {
 	DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_CachedSetupTextureStage);
 	VERIFY_GL_SCOPE();
 	FTextureStage& TextureState = ContextState.Textures[TextureIndex];
 
 	// Something will have to be changed. Switch to the stage in question.
-	if( ContextState.ActiveTexture != TextureIndex )
+	if (ContextState.ActiveTexture != TextureIndex)
 	{
 		glActiveTexture( GL_TEXTURE0 + TextureIndex );
 		ContextState.ActiveTexture = TextureIndex;
@@ -491,7 +491,7 @@ void FOpenGLDynamicRHI::CachedSetupTextureStageInner(FOpenGLContextState& Contex
 	TextureState.Resource = Resource;
 }
 
-inline void FOpenGLDynamicRHI::ApplyTextureStage(FOpenGLContextState& ContextState, GLint TextureIndex, const FTextureStage& TextureStage, FOpenGLSamplerState* SamplerState)
+inline void FOpenGLDynamicRHI::ApplyTextureStage(GLint TextureIndex, const FTextureStage& TextureStage, FOpenGLSamplerState* SamplerState)
 {
 	GLenum Target = TextureStage.Target;
 	VERIFY_GL_SCOPE();
@@ -499,7 +499,7 @@ inline void FOpenGLDynamicRHI::ApplyTextureStage(FOpenGLContextState& ContextSta
 	if (!bHasTexture || TextureStage.Texture->SamplerState != SamplerState)
 	{
 		// Texture must be bound first
-		if( ContextState.ActiveTexture != TextureIndex )
+		if (ContextState.ActiveTexture != TextureIndex)
 		{
 			glActiveTexture(GL_TEXTURE0 + TextureIndex);
 			ContextState.ActiveTexture = TextureIndex;
@@ -550,7 +550,7 @@ inline void FOpenGLDynamicRHI::ApplyTextureStage(FOpenGLContextState& ContextSta
 }
 
 template <typename StateType>
-void FOpenGLDynamicRHI::SetupTexturesForDraw( FOpenGLContextState& ContextState, const StateType& ShaderState, int32 MaxTexturesNeeded )
+void FOpenGLDynamicRHI::SetupTexturesForDraw(const StateType& ShaderState, int32 MaxTexturesNeeded)
 {
 	VERIFY_GL_SCOPE();
 	SCOPE_CYCLE_COUNTER_DETAILED(STAT_OpenGLTextureBindTime);
@@ -566,7 +566,7 @@ void FOpenGLDynamicRHI::SetupTexturesForDraw( FOpenGLContextState& ContextState,
 			// it won't be useful for this draw, so telling OpenGL we don't really need it to give the driver
 			// more leeway in memory management, and avoid false alarms about same texture being set on
 			// texture stage and in framebuffer.
-			CachedSetupTextureStage( ContextState, TextureStageIndex, GL_NONE, 0, -1, 1 );
+			CachedSetupTextureStage(TextureStageIndex, GL_NONE, 0, -1, 1 );
 		}
 		else
 		{
@@ -603,7 +603,7 @@ void FOpenGLDynamicRHI::SetupTexturesForDraw( FOpenGLContextState& ContextState,
 				}
 			}
 #endif
-			CachedSetupTextureStage( ContextState, TextureStageIndex, TextureStage.Target, TextureStage.Resource, TextureStage.LimitMip, TextureStage.NumMips );
+			CachedSetupTextureStage(TextureStageIndex, TextureStage.Target, TextureStage.Resource, TextureStage.LimitMip, TextureStage.NumMips );
 			
 			bool bExternalTexture = (TextureStage.Target == GL_TEXTURE_EXTERNAL_OES);
 			if (!bExternalTexture)
@@ -620,24 +620,24 @@ void FOpenGLDynamicRHI::SetupTexturesForDraw( FOpenGLContextState& ContextState,
 			{
 				FOpenGL::BindSampler(TextureStageIndex, 0);
 				ContextState.SamplerStates[TextureStageIndex] = nullptr;
-				ApplyTextureStage( ContextState, TextureStageIndex, TextureStage, PendingState.SamplerStates[TextureStageIndex] );
+				ApplyTextureStage(TextureStageIndex, TextureStage, PendingState.SamplerStates[TextureStageIndex] );
 			}
 		}
 	}
 
 	// For now, continue to clear unused stages
-	for( int32 TextureStageIndex = MaxProgramTexture + 1; TextureStageIndex < MaxTexturesNeeded; ++TextureStageIndex )
+	for (int32 TextureStageIndex = MaxProgramTexture + 1; TextureStageIndex < MaxTexturesNeeded; ++TextureStageIndex)
 	{
-		CachedSetupTextureStage( ContextState, TextureStageIndex, GL_NONE, 0, -1, 1 );
+		CachedSetupTextureStage(TextureStageIndex, GL_NONE, 0, -1, 1 );
 	}
 }
 
-void FOpenGLDynamicRHI::SetupTexturesForDraw( FOpenGLContextState& ContextState )
+void FOpenGLDynamicRHI::SetupTexturesForDraw()
 {
-	SetupTexturesForDraw(ContextState, PendingState.BoundShaderState, FOpenGL::GetMaxCombinedTextureImageUnits());
+	SetupTexturesForDraw(PendingState.BoundShaderState, FOpenGL::GetMaxCombinedTextureImageUnits());
 }
 
-void FOpenGLDynamicRHI::InternalSetShaderImageUAV(GLint UAVIndex, GLenum Format, GLuint Resource, bool bLayered, GLint Layer, GLenum Access)
+void FOpenGLDynamicRHI::InternalSetShaderImageUAV(GLint UAVIndex, GLenum Format, GLuint Resource, bool bLayered, GLint Layer, GLenum Access, GLint Level)
 {
 	VERIFY_GL_SCOPE();
 	PendingState.UAVs[UAVIndex].Format = Format;
@@ -645,6 +645,7 @@ void FOpenGLDynamicRHI::InternalSetShaderImageUAV(GLint UAVIndex, GLenum Format,
 	PendingState.UAVs[UAVIndex].Access = Access;
 	PendingState.UAVs[UAVIndex].Layer = Layer;
 	PendingState.UAVs[UAVIndex].bLayered = bLayered;
+	PendingState.UAVs[UAVIndex].Level = Level;
 }
 
 void FOpenGLDynamicRHI::InternalSetShaderBufferUAV(GLint UAVIndex, GLuint Resource)
@@ -657,21 +658,21 @@ void FOpenGLDynamicRHI::InternalSetShaderBufferUAV(GLint UAVIndex, GLuint Resour
 	PendingState.UAVs[UAVIndex].bLayered = false;
 }
 
-void FOpenGLDynamicRHI::SetupUAVsForDraw(FOpenGLContextState& ContextState)
+void FOpenGLDynamicRHI::SetupUAVsForDraw()
 {
 	int32 MaxUAVUnitUsed = 0;
 	const TBitArray<>& NeededBits = PendingState.BoundShaderState->GetUAVNeeds(MaxUAVUnitUsed);
-	SetupUAVsForProgram(ContextState, NeededBits, MaxUAVUnitUsed);
+	SetupUAVsForProgram(NeededBits, MaxUAVUnitUsed);
 }
 
-void FOpenGLDynamicRHI::SetupUAVsForCompute(FOpenGLContextState& ContextState, const FOpenGLComputeShader* ComputeShader)
+void FOpenGLDynamicRHI::SetupUAVsForCompute(const FOpenGLComputeShader* ComputeShader)
 {
 	int32 MaxUAVUnitUsed = 0;
 	const TBitArray<>& NeededBits = ComputeShader->GetUAVNeeds(MaxUAVUnitUsed);
-	SetupUAVsForProgram(ContextState, NeededBits, MaxUAVUnitUsed);
+	SetupUAVsForProgram(NeededBits, MaxUAVUnitUsed);
 }
 
-void FOpenGLDynamicRHI::SetupUAVsForProgram(FOpenGLContextState& ContextState, const TBitArray<>& NeededBits, int32 MaxUAVUnitUsed)
+void FOpenGLDynamicRHI::SetupUAVsForProgram(const TBitArray<>& NeededBits, int32 MaxUAVUnitUsed)
 {
 	if (MaxUAVUnitUsed < 0 && ContextState.ActiveUAVMask == 0)
 	{
@@ -683,12 +684,12 @@ void FOpenGLDynamicRHI::SetupUAVsForProgram(FOpenGLContextState& ContextState, c
 	{
 		if (!NeededBits[UAVStageIndex])
 		{
-			CachedSetupUAVStage(ContextState, UAVStageIndex, 0, 0, false, 0, GL_READ_WRITE);
+			CachedSetupUAVStage(UAVStageIndex, 0, 0, false, 0, GL_READ_WRITE, 0);
 		}
 		else
 		{
 			const FUAVStage& UAVStage = PendingState.UAVs[UAVStageIndex];
-			CachedSetupUAVStage(ContextState, UAVStageIndex, UAVStage.Format, UAVStage.Resource, UAVStage.bLayered, UAVStage.Layer, UAVStage.Access);
+			CachedSetupUAVStage(UAVStageIndex, UAVStage.Format, UAVStage.Resource, UAVStage.bLayered, UAVStage.Layer, UAVStage.Access, UAVStage.Level);
 		}
 	}
 
@@ -699,7 +700,7 @@ void FOpenGLDynamicRHI::SetupUAVsForProgram(FOpenGLContextState& ContextState, c
 		const int32 NumUAVs = ContextState.UAVs.Num();
 		for (; UAVStageIndex < NumUAVs; ++UAVStageIndex)
 		{
-			CachedSetupUAVStage(ContextState, UAVStageIndex, 0, 0, false, 0, GL_READ_WRITE);
+			CachedSetupUAVStage(UAVStageIndex, 0, 0, false, 0, GL_READ_WRITE, 0);
 		}
 	}
 }
@@ -734,17 +735,18 @@ static bool IsImageTextureFormatSupported(GLenum Format)
 	return true;
 }
 
-void FOpenGLDynamicRHI::CachedSetupUAVStage( FOpenGLContextState& ContextState, GLint UAVIndex, GLenum Format, GLuint Resource, bool bLayered, GLint Layer, GLenum Access)
+void FOpenGLDynamicRHI::CachedSetupUAVStage(GLint UAVIndex, GLenum Format, GLuint Resource, bool bLayered, GLint Layer, GLenum Access, GLint Level)
 {
 	VERIFY_GL_SCOPE();
 	
-	FUAVStage& UAVStage = ContextState.UAVs[UAVIndex];	
+	FUAVStage& UAVStage = ContextState.UAVs[UAVIndex];
 
 	if (UAVStage.Format == Format && 
 		UAVStage.Resource == Resource &&
 		UAVStage.Access == Access &&
 		UAVStage.Layer == Layer &&
-		UAVStage.bLayered == bLayered)
+		UAVStage.bLayered == bLayered &&
+		UAVStage.Level == Level)
 	{
 		// Nothing's changed, no need to update
 		return;
@@ -771,6 +773,7 @@ void FOpenGLDynamicRHI::CachedSetupUAVStage( FOpenGLContextState& ContextState, 
 			UAVStage.Access = GL_READ_WRITE;
 			UAVStage.Layer = 0;
 			UAVStage.bLayered = false;
+			UAVStage.Level = 0;
 		}
 	}
 	else
@@ -791,6 +794,7 @@ void FOpenGLDynamicRHI::CachedSetupUAVStage( FOpenGLContextState& ContextState, 
 			UAVStage.Access = GL_READ_WRITE;
 			UAVStage.Layer = 0;
 			UAVStage.bLayered = false;
+			UAVStage.Level = 0;
 			ContextState.StorageBufferBound = Resource;
 		}
 		else // Image
@@ -804,24 +808,25 @@ void FOpenGLDynamicRHI::CachedSetupUAVStage( FOpenGLContextState& ContextState, 
 			
 			check(IsImageTextureFormatSupported(Format));
 	
-			FOpenGL::BindImageTexture(UAVIndex, Resource, 0, bLayered ? GL_TRUE : GL_FALSE, Layer, Access, Format);
+			FOpenGL::BindImageTexture(UAVIndex, Resource, Level, bLayered ? GL_TRUE : GL_FALSE, Layer, Access, Format);
 	
 			UAVStage.Format = Format;
 			UAVStage.Resource = Resource;
 			UAVStage.Access = Access;
 			UAVStage.Layer = Layer;
 			UAVStage.bLayered = bLayered;
+			UAVStage.Level = Level;
 		}
 	}
 	
 	uint32 UAVBit = 1 << UAVIndex;
 	if (Resource != 0)
 	{
-		ContextState.ActiveUAVMask|= UAVBit;
+		ContextState.ActiveUAVMask |= UAVBit;
 	}
 	else
 	{
-		ContextState.ActiveUAVMask&= ~UAVBit;
+		ContextState.ActiveUAVMask &= ~UAVBit;
 	}
 }
 
@@ -845,7 +850,11 @@ void FOpenGLDynamicRHI::UpdateSRV(FOpenGLShaderResourceView* SRV)
 		uint32 SizeY = Texture->GetSizeY();
 		
 		uint32 MipBytes = SizeX * SizeY;
-		TRefCountPtr<FOpenGLPixelBuffer> PixelBuffer = new FOpenGLPixelBuffer(nullptr, GL_PIXEL_UNPACK_BUFFER, FRHIBufferDesc(MipBytes, 0, BUF_Dynamic), nullptr);
+
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::Create(TEXT("PixelBuffer"), MipBytes, 0, EBufferUsageFlags::Dynamic);
+
+		TRefCountPtr<FOpenGLPixelBuffer> PixelBuffer = new FOpenGLPixelBuffer(nullptr, GL_PIXEL_UNPACK_BUFFER, CreateDesc, nullptr);
 		
 		glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
 		glBindBuffer( GL_PIXEL_PACK_BUFFER, PixelBuffer->Resource );
@@ -854,13 +863,11 @@ void FOpenGLDynamicRHI::UpdateSRV(FOpenGLShaderResourceView* SRV)
 		glPixelStorei(GL_PACK_ALIGNMENT, 4);
 		glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
 		
-		FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-		
 		GLenum Target = SRV->Target;
 		
-		CachedSetupTextureStage(ContextState, FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, SRV->Resource, -1, 1);
+		CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, SRV->Resource, -1, 1);
 		
-		CachedBindPixelUnpackBuffer(ContextState, PixelBuffer->Resource);
+		CachedBindBuffer(GL_PIXEL_UNPACK_BUFFER, PixelBuffer->Resource);
 		
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, SizeX);
 		
@@ -870,7 +877,7 @@ void FOpenGLDynamicRHI::UpdateSRV(FOpenGLShaderResourceView* SRV)
 		
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 		
-		CachedBindPixelUnpackBuffer(ContextState, 0);
+		CachedBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 		
 		glBindFramebuffer(GL_FRAMEBUFFER, ContextState.Framebuffer);
 		ContextState.Framebuffer = -1;
@@ -1029,7 +1036,7 @@ struct FOpenGLResourceBinder
 			if (UAV->Resource)
 			{
 				const GLenum Access = (ShaderFrequency == SF_Compute) ? GL_READ_WRITE : GL_WRITE_ONLY;
-				RHI.InternalSetShaderImageUAV(UAVIndex, UAV->Format, UAV->Resource, UAV->IsLayered(), UAV->GetLayer(), Access);
+				RHI.InternalSetShaderImageUAV(UAVIndex, UAV->Format, UAV->Resource, UAV->IsLayered(), UAV->GetLayer(), Access, UAV->Level);
 			}
 			else
 			{
@@ -1235,7 +1242,7 @@ void FOpenGLDynamicRHI::RHISetStencilRef(uint32 StencilRef)
 	PendingState.StencilRef = StencilRef;
 }
 
-void FOpenGLDynamicRHI::UpdateDepthStencilStateInOpenGLContext( FOpenGLContextState& ContextState )
+void FOpenGLDynamicRHI::UpdateDepthStencilStateInOpenGLContext()
 {
 	VERIFY_GL_SCOPE();
 	if (ContextState.DepthStencilState.bZEnable != PendingState.DepthStencilState.bZEnable)
@@ -1372,7 +1379,7 @@ void FOpenGLDynamicRHI::UpdateDepthStencilStateInOpenGLContext( FOpenGLContextSt
 	}
 }
 
-void FOpenGLDynamicRHI::SetPendingBlendStateForActiveRenderTargets( FOpenGLContextState& ContextState )
+void FOpenGLDynamicRHI::SetPendingBlendStateForActiveRenderTargets()
 {
 	VERIFY_GL_SCOPE();
 
@@ -1630,7 +1637,8 @@ void FOpenGLDynamicRHI::SetRenderTargets(
 	}
 
 	FOpenGLTexture* NewDepthStencilRT = ResourceCast(NewDepthStencilTargetRHI ? NewDepthStencilTargetRHI->Texture : nullptr);
-	
+	FExclusiveDepthStencil NewDepthStencilAccess = NewDepthStencilTargetRHI ? NewDepthStencilTargetRHI->GetDepthStencilAccess() : FExclusiveDepthStencil();
+		
 	PendingState.DepthStencil = NewDepthStencilRT;
 	PendingState.StencilStoreAction = NewDepthStencilTargetRHI ? NewDepthStencilTargetRHI->GetStencilStoreAction() : ERenderTargetStoreAction::ENoAction;
 	PendingState.DepthTargetWidth   = NewDepthStencilRT ? NewDepthStencilRT->GetDesc().Extent.X : 0u;
@@ -1645,7 +1653,7 @@ void FOpenGLDynamicRHI::SetRenderTargets(
 		return;
 	}
 
-	PendingState.Framebuffer = GetOpenGLFramebuffer(NumSimultaneousRenderTargets, PendingState.RenderTargets, PendingState.RenderTargetArrayIndex, PendingState.RenderTargetMipmapLevels, PendingState.DepthStencil, PendingState.NumRenderingSamples);
+	PendingState.Framebuffer = GetOpenGLFramebuffer(NumSimultaneousRenderTargets, PendingState.RenderTargets, PendingState.RenderTargetArrayIndex, PendingState.RenderTargetMipmapLevels, PendingState.DepthStencil, NewDepthStencilAccess, PendingState.NumRenderingSamples);
 	PendingState.bFramebufferSetupInvalid = false;
 
 	if (PendingState.FirstNonzeroRenderTarget != -1)
@@ -1802,7 +1810,7 @@ void FOpenGLDynamicRHI::SetRenderTargetsAndClear(const FRHISetRenderTargetsInfo&
 
 // Primitive drawing.
 
-void FOpenGLDynamicRHI::SetupVertexArrays(FOpenGLContextState& ContextState, uint32 BaseVertexIndex, FOpenGLStream* Streams, uint32 NumStreams, uint32 MaxVertices)
+void FOpenGLDynamicRHI::SetupVertexArrays(uint32 BaseVertexIndex, FOpenGLStream* Streams, uint32 NumStreams, uint32 MaxVertices)
 {
 	VERIFY_GL_SCOPE();
 	bool KnowsDivisor[NUM_OPENGL_VERTEX_STREAMS] = { 0 };
@@ -1828,7 +1836,7 @@ void FOpenGLDynamicRHI::SetupVertexArrays(FOpenGLContextState& ContextState, uin
 			const uint32 StreamIndex = VertexElement.StreamIndex;
 
 			//only setup/track attributes actually in use
-			FOpenGLCachedAttr &Attr = ContextState.VertexAttrs[AttributeIndex];
+			FOpenGLCachedAttr& Attr = ContextState.VertexAttrs[AttributeIndex];
 			if (AttributeMask.IsFieldEnabled(AttributeIndex))
 			{
 				if (VertexElement.StreamIndex < NumStreams)
@@ -1978,139 +1986,68 @@ void FOpenGLDynamicRHI::SetupVertexArrays(FOpenGLContextState& ContextState, uin
 	check(NotUsedButActiveStreamMask == 0);
 }
 
-void FOpenGLDynamicRHI::OnProgramDeletion( GLint ProgramResource )
+void FOpenGLDynamicRHI::OnProgramDeletion(GLint ProgramResource)
 {
 	VERIFY_GL_SCOPE();
-	if( SharedContextState.Program == ProgramResource )
+	if (ContextState.Program == ProgramResource)
 	{
-		SharedContextState.Program = -1;
-	}
-
-	if( RenderingContextState.Program == ProgramResource )
-	{
-		RenderingContextState.Program = -1;
+		ContextState.Program = -1;
 	}
 }
 
-void FOpenGLDynamicRHI::OnBufferDeletion( GLuint BufferResource )
+void FOpenGLDynamicRHI::OnBufferDeletion(GLenum Type, GLuint BufferResource)
 {
 	VERIFY_GL_SCOPE();
-
-	if (SharedContextState.ArrayBufferBound == BufferResource)
+	if (Type == GL_PIXEL_UNPACK_BUFFER)
 	{
-		SharedContextState.ArrayBufferBound = -1;	// will force refresh
-	}
-
-	if (RenderingContextState.ArrayBufferBound == BufferResource)
-	{
-		RenderingContextState.ArrayBufferBound = -1;	// will force refresh
-	}
-
-	if (SharedContextState.StorageBufferBound == BufferResource)
-	{
-		SharedContextState.StorageBufferBound = -1;	// will force refresh
-	}
-
-	if (RenderingContextState.StorageBufferBound == BufferResource)
-	{
-		RenderingContextState.StorageBufferBound = -1;	// will force refresh
-	}
-
-	// loop through active streams
-	uint32 ActiveStreamMask = SharedContextState.ActiveStreamMask;
-	for (GLuint StreamIndex = 0; StreamIndex < NUM_OPENGL_VERTEX_STREAMS && ActiveStreamMask; StreamIndex++)
-	{
-		FOpenGLStream& CachedStream = SharedContextState.VertexStreams[StreamIndex];
-		if ((ActiveStreamMask & 0x1) && 
-			CachedStream.VertexBufferResource == BufferResource)
+		if (ContextState.PixelUnpackBufferBound == BufferResource)
 		{
-			FOpenGL::BindVertexBuffer(StreamIndex, 0, 0, 0); // brianh@nvidia: work around driver bug 1809000
-			CachedStream.VertexBufferResource = 0;
-			CachedStream.Offset = 0;
-			CachedStream.Stride = 0;
+			ContextState.PixelUnpackBufferBound = -1;	// will force refresh
 		}
-		ActiveStreamMask >>= 1;
 	}
+	else
+	{
+		if (ContextState.ArrayBufferBound == BufferResource)
+		{
+			ContextState.ArrayBufferBound = -1; // will force refresh
+		}
+
+		if (ContextState.StorageBufferBound == BufferResource)
+		{
+			ContextState.StorageBufferBound = -1; // will force refresh
+		}
 	
-	// loop through active streams
-	ActiveStreamMask = RenderingContextState.ActiveStreamMask;
-	for (GLuint StreamIndex = 0; StreamIndex < NUM_OPENGL_VERTEX_STREAMS && ActiveStreamMask; StreamIndex++)
-	{
-		FOpenGLStream& CachedStream = RenderingContextState.VertexStreams[StreamIndex];
-		if ((ActiveStreamMask & 0x1) && 
-			CachedStream.VertexBufferResource == BufferResource)
+		// loop through active streams
+		uint32 ActiveStreamMask = ContextState.ActiveStreamMask;
+		for (GLuint StreamIndex = 0; StreamIndex < NUM_OPENGL_VERTEX_STREAMS && ActiveStreamMask; StreamIndex++)
 		{
-			FOpenGL::BindVertexBuffer(StreamIndex, 0, 0, 0); // brianh@nvidia: work around driver bug 1809000
-			CachedStream.VertexBufferResource = 0;
-			CachedStream.Offset = 0;
-			CachedStream.Stride = 0;
-		}
-		ActiveStreamMask >>= 1;
-	}	
+			FOpenGLStream& CachedStream = ContextState.VertexStreams[StreamIndex];
+			if ((ActiveStreamMask & 0x1) && 
+				CachedStream.VertexBufferResource == BufferResource)
+			{
+				FOpenGL::BindVertexBuffer(StreamIndex, 0, 0, 0); // brianh@nvidia: work around driver bug 1809000
+				CachedStream.VertexBufferResource = 0;
+				CachedStream.Offset = 0;
+				CachedStream.Stride = 0;
+			}
+			ActiveStreamMask >>= 1;
+		}	
 	
-	// Storage buffer
-	{
-		int32 NumStorageBuffers = PendingState.UAVs.Num();
-		for (int32 StorageBufferIndex = 0; StorageBufferIndex < NumStorageBuffers; StorageBufferIndex++)
+		// Storage buffer
 		{
-			if (PendingState.UAVs[StorageBufferIndex].Format == 0 && PendingState.UAVs[StorageBufferIndex].Resource == BufferResource)
+			int32 NumStorageBuffers = PendingState.UAVs.Num();
+			for (int32 StorageBufferIndex = 0; StorageBufferIndex < NumStorageBuffers; StorageBufferIndex++)
 			{
-				PendingState.UAVs[StorageBufferIndex].Resource = 0;
+				if (PendingState.UAVs[StorageBufferIndex].Format == 0 && PendingState.UAVs[StorageBufferIndex].Resource == BufferResource)
+				{
+					PendingState.UAVs[StorageBufferIndex].Resource = 0;
+				}
 			}
 		}
-	}
 
-	if (SharedContextState.ElementArrayBufferBound == BufferResource)
-	{
-		SharedContextState.ElementArrayBufferBound = -1;	// will force refresh
-	}
-
-	if (RenderingContextState.ElementArrayBufferBound == BufferResource)
-	{
-		RenderingContextState.ElementArrayBufferBound = -1;	// will force refresh
-	}
-}
-
-void FOpenGLDynamicRHI::OnPixelBufferDeletion( GLuint PixelBufferResource )
-{
-	VERIFY_GL_SCOPE();
-	if (SharedContextState.PixelUnpackBufferBound == PixelBufferResource)
-	{
-		SharedContextState.PixelUnpackBufferBound = -1;	// will force refresh
-	}
-
-	if (RenderingContextState.PixelUnpackBufferBound == PixelBufferResource)
-	{
-		RenderingContextState.PixelUnpackBufferBound = -1;	// will force refresh
-	}
-}
-
-void FOpenGLDynamicRHI::OnUniformBufferDeletion( GLuint UniformBufferResource, uint32 AllocatedSize, bool bStreamDraw )
-{
-	VERIFY_GL_SCOPE();
-	if (SharedContextState.UniformBufferBound == UniformBufferResource)
-	{
-		SharedContextState.UniformBufferBound = -1;	// will force refresh
-	}
-
-	if (RenderingContextState.UniformBufferBound == UniformBufferResource)
-	{
-		RenderingContextState.UniformBufferBound = -1;	// will force refresh
-	}
-
-	if (!GUseEmulatedUniformBuffers)
-	{
-		for (GLuint UniformBufferIndex = 0; UniformBufferIndex < CrossCompiler::NUM_SHADER_STAGES*OGL_MAX_UNIFORM_BUFFER_BINDINGS; UniformBufferIndex++)
+		if (ContextState.ElementArrayBufferBound == BufferResource)
 		{
-			if (SharedContextState.UniformBuffers[UniformBufferIndex] == UniformBufferResource)
-			{
-				SharedContextState.UniformBuffers[UniformBufferIndex] = FOpenGLCachedUniformBuffer_Invalid;	// that'll enforce state update on next cache test
-			}
-
-			if (RenderingContextState.UniformBuffers[UniformBufferIndex] == UniformBufferResource)
-			{
-				RenderingContextState.UniformBuffers[UniformBufferIndex] = FOpenGLCachedUniformBuffer_Invalid;	// that'll enforce state update on next cache test
-			}
+			ContextState.ElementArrayBufferBound = -1;	// will force refresh
 		}
 	}
 }
@@ -2166,7 +2103,7 @@ FORCEINLINE void FOpenGLDynamicRHI::SetResourcesFromTables(ShaderType* Shader)
 
 	static constexpr EShaderFrequency Frequency = ShaderType::Frequency;
 
-	UE::RHICore::SetResourcesFromTables(
+	UE::RHI::Private::SetUniformBufferResourcesFromTables(
 		FOpenGLResourceBinder(*this, Frequency, true)
 		, *Shader
 		, PendingState.DirtyUniformBuffers[Frequency]
@@ -2220,204 +2157,156 @@ void FOpenGLDynamicRHI::CommitComputeResourceTables(FOpenGLComputeShader* Comput
 	PendingState.DirtyUniformBuffers[SF_Compute] = 0;
 }
 
-class FOpengGLFenceKick
+FOpenGLDynamicRHI::FOpenGLFenceKick::~FOpenGLFenceKick()
 {
-public:
+	Reset();
+}
 
-	~FOpengGLFenceKick() { Reset(); }
-
-	void OnDrawCall(const FOpenGLContextState& ContextState)
+void FOpenGLDynamicRHI::FOpenGLFenceKick::OnDrawCall()
+{
+	if (OpenGLConsoleVariables::GOpenGLFenceKickPerDrawCount)
 	{
-		if(OpenGLConsoleVariables::GOpenGLFenceKickPerDrawCount)
+		// we kick every GOpenGLFenceKickPerDrawCount draws within a render pass.
+		// counter is reset when the FBO changes.
+		if (RHI.ContextState.Framebuffer != LastSeenFramebuffer)
 		{
-			// we kick every GOpenGLFenceKickPerDrawCount draws within a render pass.
-			// counter is reset when the FBO changes.
-			if (ContextState.Framebuffer != LastSeenFramebuffer)
-			{
-				LastSeenFramebuffer = ContextState.Framebuffer;
-				DrawCounter = 0;
-			}
-			else if (++DrawCounter >= OpenGLConsoleVariables::GOpenGLFenceKickPerDrawCount)
-			{
-				InsertKick();
-				DrawCounter = 0;
-			}
+			LastSeenFramebuffer = RHI.ContextState.Framebuffer;
+			DrawCounter = 0;
+		}
+		else if (++DrawCounter >= OpenGLConsoleVariables::GOpenGLFenceKickPerDrawCount)
+		{
+			InsertKick();
+			DrawCounter = 0;
 		}
 	}
+}
 
-	void Reset()
-	{
-		for (UGLsync Sync : Syncs)
-		{
-			FOpenGL::DeleteSync(Sync);
-		}
-		Syncs.Reset();
-		DrawCounter = 0;
-		LastSeenFramebuffer = 0;
-	}
-
-private:
-
-	void InsertKick()
-	{
-		// record syncs incase a create/destroy pair is optimised by the driver.
-		UGLsync Sync = FOpenGL::FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-		Syncs.Add(Sync);
-		check(Syncs.Num() < 10000); // arbitrary check to ensure that we do eventually reset the array.
-	}
-
-	TArray<UGLsync> Syncs;
-	int32 DrawCounter = 0;
-	GLuint LastSeenFramebuffer = 0;
-};
-static FOpengGLFenceKick GOpenGLKickHint;
-
-void OpenGLCommands_OnEndFrame()
+void FOpenGLDynamicRHI::FOpenGLFenceKick::Reset()
 {
-	GOpenGLKickHint.Reset();
+	for (UGLsync Sync : Syncs)
+	{
+		FOpenGL::DeleteSync(Sync);
+	}
+	Syncs.Reset();
+	DrawCounter = 0;
+	LastSeenFramebuffer = 0;
+}
+
+void FOpenGLDynamicRHI::FOpenGLFenceKick::InsertKick()
+{
+	// record syncs incase a create/destroy pair is optimised by the driver.
+	UGLsync Sync = FOpenGL::FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	Syncs.Add(Sync);
+	check(Syncs.Num() < 10000); // arbitrary check to ensure that we do eventually reset the array.
 }
 
 void FOpenGLDynamicRHI::RHIDrawPrimitive(uint32 BaseVertexIndex,uint32 NumPrimitives,uint32 NumInstances)
 {
-	SCOPE_CYCLE_COUNTER_DETAILED(STAT_OpenGLDrawPrimitiveTime);
 	VERIFY_GL_SCOPE();
-	RHI_DRAW_CALL_STATS(PrimitiveType,NumPrimitives*NumInstances);
+	SCOPE_CYCLE_COUNTER_DETAILED(STAT_OpenGLDrawPrimitiveTime);
 
-	FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-	BindPendingFramebuffer(ContextState);
-	SetPendingBlendStateForActiveRenderTargets(ContextState);
-	UpdateViewportInOpenGLContext(ContextState);
-	UpdateScissorRectInOpenGLContext(ContextState);
-	UpdateRasterizerStateInOpenGLContext(ContextState);
-	UpdateDepthStencilStateInOpenGLContext(ContextState);
-	BindPendingShaderState(ContextState);
-	CommitGraphicsResourceTables();
-	SetupTexturesForDraw(ContextState);
-	SetupUAVsForDraw(ContextState);
-	CommitNonComputeShaderConstants();
-	CachedBindElementArrayBuffer(ContextState,0);
-	uint32 VertexCount = GetVertexCountForPrimitiveCount(NumPrimitives,PrimitiveType);
-	SetupVertexArrays(ContextState, BaseVertexIndex, PendingState.Streams, NUM_OPENGL_VERTEX_STREAMS, VertexCount);
+	uint32 VertexCount = GetVertexCountForPrimitiveCount(NumPrimitives, PrimitiveType);
+
+	RHI_DRAW_CALL_STATS(PrimitiveType, VertexCount, NumPrimitives, NumInstances);
+
+	SetupDraw(nullptr, BaseVertexIndex, VertexCount);
 
 	GLenum DrawMode = GL_TRIANGLES;
 	GLsizei NumElements = 0;
 	FindPrimitiveType(PrimitiveType, NumPrimitives, DrawMode, NumElements);
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(NumPrimitives * NumInstances, VertexCount * NumInstances);
+#endif
 	if (NumInstances == 1)
 	{
 		SCOPE_CYCLE_COUNTER_DETAILED(STAT_OpenGLDrawPrimitiveDriverTime);
 		CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_OpenGLShaderFirstDrawTime, PendingState.BoundShaderState->RequiresDriverInstantiation());
+
 		glDrawArrays(DrawMode, 0, NumElements);
 	}
 	else
 	{
 		SCOPE_CYCLE_COUNTER_DETAILED(STAT_OpenGLDrawPrimitiveDriverTime);
 		CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_OpenGLShaderFirstDrawTime, PendingState.BoundShaderState->RequiresDriverInstantiation());
+
 		FOpenGL::DrawArraysInstanced(DrawMode, 0, NumElements, NumInstances);
 	}
-	GOpenGLKickHint.OnDrawCall(ContextState);
+
+	KickHint.OnDrawCall();
 }
 
 void FOpenGLDynamicRHI::RHIDrawPrimitiveIndirect(FRHIBuffer* ArgumentBufferRHI, uint32 ArgumentOffset)
 {
-	if (FOpenGL::SupportsDrawIndirect())
+	if (!FOpenGL::SupportsDrawIndirect())
 	{
-		VERIFY_GL_SCOPE();
-
-		check(ArgumentBufferRHI);
-		RegisterGPUWork(0);
-
-		FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-		BindPendingFramebuffer(ContextState);
-		SetPendingBlendStateForActiveRenderTargets(ContextState);
-		UpdateViewportInOpenGLContext(ContextState);
-		UpdateScissorRectInOpenGLContext(ContextState);
-		UpdateRasterizerStateInOpenGLContext(ContextState);
-		UpdateDepthStencilStateInOpenGLContext(ContextState);
-		BindPendingShaderState(ContextState);
-		CommitGraphicsResourceTables();
-		SetupTexturesForDraw(ContextState);
-		SetupUAVsForDraw(ContextState);
-		CommitNonComputeShaderConstants();
-		CachedBindElementArrayBuffer(ContextState,0);
-
-		// Zero-stride buffer emulation won't work here, need to use VAB with proper zero strides
-		SetupVertexArrays(ContextState, 0, PendingState.Streams, NUM_OPENGL_VERTEX_STREAMS, 1);
-
-		GLenum DrawMode = GL_TRIANGLES;
-		GLsizei NumElements = 0;
-		FindPrimitiveType(PrimitiveType, 0, DrawMode, NumElements);
-
-		FOpenGLBuffer* ArgumentBuffer = ResourceCast(ArgumentBufferRHI);
-
-
-		glBindBuffer( GL_DRAW_INDIRECT_BUFFER, ArgumentBuffer->Resource);
-		{
-			CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_OpenGLShaderFirstDrawTime, PendingState.BoundShaderState->RequiresDriverInstantiation());
-			FOpenGL::DrawArraysIndirect( DrawMode, INDEX_TO_VOID(ArgumentOffset));
-		}
-		glBindBuffer( GL_DRAW_INDIRECT_BUFFER, 0);
-		GOpenGLKickHint.OnDrawCall(ContextState);
+		UE_LOG(LogRHI, Fatal, TEXT("OpenGL RHI does not yet support indirect draw calls."));
+		return;
 	}
-	else
+
+	VERIFY_GL_SCOPE();
+
+	check(ArgumentBufferRHI);
+#if (RHI_NEW_GPU_PROFILER == 0)
+	RegisterGPUWork(0);
+#endif
+
+	// Zero-stride buffer emulation won't work here, need to use VAB with proper zero strides
+	SetupDraw(nullptr, 0, 1);
+
+	GLenum DrawMode = GL_TRIANGLES;
+	GLsizei NumElements = 0;
+	FindPrimitiveType(PrimitiveType, 0, DrawMode, NumElements);
+
+	FOpenGLBuffer* ArgumentBuffer = ResourceCast(ArgumentBufferRHI);
+	glBindBuffer( GL_DRAW_INDIRECT_BUFFER, ArgumentBuffer->Resource);
+
 	{
-		UE_LOG(LogRHI, Fatal,TEXT("OpenGL RHI does not yet support indirect draw calls."));
+		CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_OpenGLShaderFirstDrawTime, PendingState.BoundShaderState->RequiresDriverInstantiation());
+		FOpenGL::DrawArraysIndirect( DrawMode, INDEX_TO_VOID(ArgumentOffset));
 	}
+
+	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+
+	KickHint.OnDrawCall();
 }
 
 void FOpenGLDynamicRHI::RHIDrawIndexedIndirect(FRHIBuffer* IndexBufferRHI, FRHIBuffer* ArgumentsBufferRHI, int32 DrawArgumentsIndex, uint32 /*NumInstances*/)
 {
-	if (FOpenGL::SupportsDrawIndirect())
+	if (!FOpenGL::SupportsDrawIndirect())
 	{
-		VERIFY_GL_SCOPE();
+		UE_LOG(LogRHI, Fatal, TEXT("OpenGL RHI does not yet support indirect draw calls."));
+		return;
+	}
 
-		FOpenGLBuffer* IndexBuffer = ResourceCast(IndexBufferRHI);
-		RegisterGPUWork(1);
+	VERIFY_GL_SCOPE();
+#if (RHI_NEW_GPU_PROFILER == 0)
+	RegisterGPUWork(1);
+#endif
 
-		check(ArgumentsBufferRHI);
+	FOpenGLBuffer* IndexBuffer = ResourceCast(IndexBufferRHI);
+	SetupDraw(IndexBuffer, 0, 1);
 
-		FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-		BindPendingFramebuffer(ContextState);
-		SetPendingBlendStateForActiveRenderTargets(ContextState);
-		UpdateViewportInOpenGLContext(ContextState);
-		UpdateScissorRectInOpenGLContext(ContextState);
-		UpdateRasterizerStateInOpenGLContext(ContextState);
-		UpdateDepthStencilStateInOpenGLContext(ContextState);
-		BindPendingShaderState(ContextState);
-		CommitGraphicsResourceTables();
-		SetupTexturesForDraw(ContextState);
-		SetupUAVsForDraw(ContextState);
-		CommitNonComputeShaderConstants();
-		CachedBindElementArrayBuffer(ContextState,IndexBuffer->Resource);
+	GLenum DrawMode = GL_TRIANGLES;
+	GLsizei NumElements = 0;
+	FindPrimitiveType(PrimitiveType, 0, DrawMode, NumElements);
 
-		// Zero-stride buffer emulation won't work here, need to use VAB with proper zero strides
-		SetupVertexArrays(ContextState, 0, PendingState.Streams, NUM_OPENGL_VERTEX_STREAMS, 1);
+	GLenum IndexType = IndexBuffer->GetStride() == sizeof(uint32) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
 
-		GLenum DrawMode = GL_TRIANGLES;
-		GLsizei NumElements = 0;
-		FindPrimitiveType(PrimitiveType, 0, DrawMode, NumElements);
+	check(ArgumentsBufferRHI);
+	FOpenGLBuffer* ArgumentsBuffer = ResourceCast(ArgumentsBufferRHI);
+	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, ArgumentsBuffer->Resource);
 
-		GLenum IndexType = IndexBuffer->GetStride() == sizeof(uint32) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
-
-		FOpenGLBuffer* ArgumentsBuffer = ResourceCast(ArgumentsBufferRHI);
-
-
-		glBindBuffer( GL_DRAW_INDIRECT_BUFFER, ArgumentsBuffer->Resource);
-		{
-			CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_OpenGLShaderFirstDrawTime, PendingState.BoundShaderState->RequiresDriverInstantiation());
+	{
+		CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_OpenGLShaderFirstDrawTime, PendingState.BoundShaderState->RequiresDriverInstantiation());
 	
-			// Offset is based on an index into the list of structures
-			FOpenGL::DrawElementsIndirect( DrawMode, IndexType, INDEX_TO_VOID(DrawArgumentsIndex * 5 *sizeof(uint32)));
-		}
-		glBindBuffer( GL_DRAW_INDIRECT_BUFFER, 0);
+		// Offset is based on an index into the list of structures
+		FOpenGL::DrawElementsIndirect(DrawMode, IndexType, INDEX_TO_VOID(DrawArgumentsIndex * 5 * sizeof(uint32)));
+	}
 
-		GOpenGLKickHint.OnDrawCall(ContextState);
-	}
-	else
-	{
-		UE_LOG(LogRHI, Fatal,TEXT("OpenGL RHI does not yet support indirect draw calls."));
-	}
+	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+
+	KickHint.OnDrawCall();
 }
 
 void FOpenGLDynamicRHI::RHIDrawIndexedPrimitive(FRHIBuffer* IndexBufferRHI, int32 BaseVertexIndex, uint32 FirstInstance, uint32 NumVertices, uint32 StartIndex, uint32 NumPrimitives, uint32 NumInstances)
@@ -2427,61 +2316,9 @@ void FOpenGLDynamicRHI::RHIDrawIndexedPrimitive(FRHIBuffer* IndexBufferRHI, int3
 
 	FOpenGLBuffer* IndexBuffer = ResourceCast(IndexBufferRHI);
 
-	RHI_DRAW_CALL_STATS(PrimitiveType,NumPrimitives*NumInstances);
+	RHI_DRAW_CALL_STATS(PrimitiveType, NumVertices, NumPrimitives, NumInstances);
 
-	FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_BindPendingFramebuffer);
-		BindPendingFramebuffer(ContextState);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_SetPendingBlendStateForActiveRenderTargets);
-		SetPendingBlendStateForActiveRenderTargets(ContextState);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_UpdateViewportInOpenGLContext);
-		UpdateViewportInOpenGLContext(ContextState);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_UpdateScissorRectInOpenGLContext);
-		UpdateScissorRectInOpenGLContext(ContextState);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_UpdateRasterizerStateInOpenGLContext);
-		UpdateRasterizerStateInOpenGLContext(ContextState);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_UpdateDepthStencilStateInOpenGLContext);
-		UpdateDepthStencilStateInOpenGLContext(ContextState);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_BindPendingShaderState);
-		BindPendingShaderState(ContextState);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_CommitGraphicsResourceTables);
-		CommitGraphicsResourceTables();
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_SetupTexturesForDraw);
-		SetupTexturesForDraw(ContextState);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_SetupUAVsForDraw);
-		SetupUAVsForDraw(ContextState);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_CommitNonComputeShaderConstants);
-		CommitNonComputeShaderConstants();
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_CachedBindElementArrayBuffer);
-		CachedBindElementArrayBuffer(ContextState, IndexBuffer->Resource);
-	}
-	{
-		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_SetupVertexArrays);
-		SetupVertexArrays(ContextState, BaseVertexIndex, PendingState.Streams, NUM_OPENGL_VERTEX_STREAMS, NumVertices + StartIndex);
-	}
+	SetupDraw(IndexBuffer, BaseVertexIndex, NumVertices + StartIndex);
 
 	GLenum DrawMode = GL_TRIANGLES;
 	GLsizei NumElements = 0;
@@ -2490,7 +2327,10 @@ void FOpenGLDynamicRHI::RHIDrawIndexedPrimitive(FRHIBuffer* IndexBufferRHI, int3
 	GLenum IndexType = IndexBuffer->GetStride() == sizeof(uint32) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
 	StartIndex *= IndexBuffer->GetStride() == sizeof(uint32) ? sizeof(uint32) : sizeof(uint16);
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(NumPrimitives * NumInstances, NumElements * NumInstances);
+#endif
+
 	if (NumInstances > 1)
 	{
 		SCOPE_CYCLE_COUNTER_DETAILED(STAT_OpenGLDrawPrimitiveDriverTime);
@@ -2502,7 +2342,7 @@ void FOpenGLDynamicRHI::RHIDrawIndexedPrimitive(FRHIBuffer* IndexBufferRHI, int3
 	{
 		SCOPE_CYCLE_COUNTER_DETAILED(STAT_OpenGLDrawPrimitiveDriverTime);
 		CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_OpenGLShaderFirstDrawTime, PendingState.BoundShaderState->RequiresDriverInstantiation());
-		if ( FOpenGL::SupportsDrawIndexOffset() )
+		if (FOpenGL::SupportsDrawIndexOffset())
 		{
 			FOpenGL::DrawRangeElements(DrawMode, 0, NumVertices, NumElements, IndexType, INDEX_TO_VOID(StartIndex));
 		}
@@ -2511,60 +2351,105 @@ void FOpenGLDynamicRHI::RHIDrawIndexedPrimitive(FRHIBuffer* IndexBufferRHI, int3
 			glDrawElements(DrawMode, NumElements, IndexType, INDEX_TO_VOID(StartIndex));
 		}
 	}
-	GOpenGLKickHint.OnDrawCall(ContextState);
+	KickHint.OnDrawCall();
 }
 
 void FOpenGLDynamicRHI::RHIDrawIndexedPrimitiveIndirect(FRHIBuffer* IndexBufferRHI, FRHIBuffer* ArgumentBufferRHI, uint32 ArgumentOffset)
 {
-	if (FOpenGL::SupportsDrawIndirect())
+	if (!FOpenGL::SupportsDrawIndirect())
 	{
-		VERIFY_GL_SCOPE();
-
-		FOpenGLBuffer* IndexBuffer = ResourceCast(IndexBufferRHI);
-		RegisterGPUWork(1);
-
-		check(ArgumentBufferRHI);
-
-		FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-		BindPendingFramebuffer(ContextState);
-		SetPendingBlendStateForActiveRenderTargets(ContextState);
-		UpdateViewportInOpenGLContext(ContextState);
-		UpdateScissorRectInOpenGLContext(ContextState);
-		UpdateRasterizerStateInOpenGLContext(ContextState);
-		UpdateDepthStencilStateInOpenGLContext(ContextState);
-		BindPendingShaderState(ContextState);
-		CommitGraphicsResourceTables();
-		SetupTexturesForDraw(ContextState);
-		SetupUAVsForDraw(ContextState);
-		CommitNonComputeShaderConstants();
-		CachedBindElementArrayBuffer(ContextState,IndexBuffer->Resource);
-
-		// @ToDo Zero-stride buffer emulation won't work here, need to use VAB with proper zero strides
-		SetupVertexArrays(ContextState, 0, PendingState.Streams, NUM_OPENGL_VERTEX_STREAMS, 1);
-
-		GLenum DrawMode = GL_TRIANGLES;
-		GLsizei NumElements = 0;
-		FindPrimitiveType(PrimitiveType, 0, DrawMode, NumElements);
-
-		GLenum IndexType = IndexBuffer->GetStride() == sizeof(uint32) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
-
-		FOpenGLBuffer* ArgumentBuffer = ResourceCast(ArgumentBufferRHI);
-
-
-		glBindBuffer( GL_DRAW_INDIRECT_BUFFER, ArgumentBuffer->Resource);
-		{
-			CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_OpenGLShaderFirstDrawTime, PendingState.BoundShaderState->RequiresDriverInstantiation());
-		
-			// Offset is based on an index into the list of structures
-			FOpenGL::DrawElementsIndirect( DrawMode, IndexType, INDEX_TO_VOID(ArgumentOffset));
-		}
-		glBindBuffer( GL_DRAW_INDIRECT_BUFFER, 0);
-
-		GOpenGLKickHint.OnDrawCall(ContextState);
+		UE_LOG(LogRHI, Fatal, TEXT("OpenGL RHI does not yet support indirect draw calls."));
+		return;
 	}
-	else
+
+	VERIFY_GL_SCOPE();
+
+	FOpenGLBuffer* IndexBuffer = ResourceCast(IndexBufferRHI);
+#if (RHI_NEW_GPU_PROFILER == 0)
+	RegisterGPUWork(1);
+#endif
+
+	check(ArgumentBufferRHI);
+
+	// @ToDo Zero-stride buffer emulation won't work here, need to use VAB with proper zero strides
+	SetupDraw(IndexBuffer, 0, 1);
+
+	GLenum DrawMode = GL_TRIANGLES;
+	GLsizei NumElements = 0;
+	FindPrimitiveType(PrimitiveType, 0, DrawMode, NumElements);
+
+	GLenum IndexType = IndexBuffer->GetStride() == sizeof(uint32)	
+		? GL_UNSIGNED_INT
+		: GL_UNSIGNED_SHORT;
+
+	FOpenGLBuffer* ArgumentBuffer = ResourceCast(ArgumentBufferRHI);
+	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, ArgumentBuffer->Resource);
+
 	{
-		UE_LOG(LogRHI, Fatal,TEXT("OpenGL RHI does not yet support indirect draw calls."));
+		CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_OpenGLShaderFirstDrawTime, PendingState.BoundShaderState->RequiresDriverInstantiation());
+		
+		// Offset is based on an index into the list of structures
+		FOpenGL::DrawElementsIndirect( DrawMode, IndexType, INDEX_TO_VOID(ArgumentOffset));
+	}
+
+	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+
+	KickHint.OnDrawCall();
+}
+
+void FOpenGLDynamicRHI::SetupDraw(FOpenGLBuffer* IndexBuffer, uint32 BaseVertexIndex, uint32 MaxVertices)
+{
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_BindPendingFramebuffer);
+		BindPendingFramebuffer();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_SetPendingBlendStateForActiveRenderTargets);
+		SetPendingBlendStateForActiveRenderTargets();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_UpdateViewportInOpenGLContext);
+		UpdateViewportInOpenGLContext();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_UpdateScissorRectInOpenGLContext);
+		UpdateScissorRectInOpenGLContext();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_UpdateRasterizerStateInOpenGLContext);
+		UpdateRasterizerStateInOpenGLContext();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_UpdateDepthStencilStateInOpenGLContext);
+		UpdateDepthStencilStateInOpenGLContext();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_BindPendingShaderState);
+		BindPendingShaderState();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_CommitGraphicsResourceTables);
+		CommitGraphicsResourceTables();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_SetupTexturesForDraw);
+		SetupTexturesForDraw();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_SetupUAVsForDraw);
+		SetupUAVsForDraw();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_CommitNonComputeShaderConstants);
+		CommitNonComputeShaderConstants();
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_CachedBindBuffer);
+		CachedBindBuffer(GL_ELEMENT_ARRAY_BUFFER, IndexBuffer ? IndexBuffer->Resource : 0);
+	}
+	{
+		DETAILED_QUICK_SCOPE_CYCLE_COUNTER(STAT_SetupVertexArrays);
+		SetupVertexArrays(BaseVertexIndex, PendingState.Streams, NUM_OPENGL_VERTEX_STREAMS, MaxVertices);
 	}
 }
 
@@ -2590,7 +2475,7 @@ static inline void ClearCurrentDepthStencilWithCurrentScissor( int8 ClearType, f
 	}
 }
 
-void FOpenGLDynamicRHI::ClearCurrentFramebufferWithCurrentScissor(FOpenGLContextState& ContextState, int8 ClearType, int32 NumClearColors, const bool* bClearColorArray, const FLinearColor* ClearColorArray, float Depth, uint32 Stencil)
+void FOpenGLDynamicRHI::ClearCurrentFramebufferWithCurrentScissor(int8 ClearType, int32 NumClearColors, const bool* bClearColorArray, const FLinearColor* ClearColorArray, float Depth, uint32 Stencil)
 {
 	VERIFY_GL_SCOPE();
 		
@@ -2644,9 +2529,11 @@ void FOpenGLDynamicRHI::RHIClearMRT(const bool* bClearColorArray,int32 NumClearC
 	bool bPrevScissorEnabled = PendingState.bScissorEnabled;
 
 	bool bScissorChanged = false;
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(0);
-	FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-	BindPendingFramebuffer(ContextState);
+#endif
+
+	BindPendingFramebuffer();
 
 	if (bPrevScissorEnabled || PendingState.Viewport.Min.X != 0 || PendingState.Viewport.Min.Y != 0 || PendingState.Viewport.Max.X != PendingState.RenderTargetWidth || PendingState.Viewport.Max.Y != PendingState.RenderTargetHeight)
 	{
@@ -2655,7 +2542,7 @@ void FOpenGLDynamicRHI::RHIClearMRT(const bool* bClearColorArray,int32 NumClearC
 	}
 
 	// Always update in case there are uncommitted changes to disable scissor
-	UpdateScissorRectInOpenGLContext(ContextState);
+	UpdateScissorRectInOpenGLContext();
 
 	int8 ClearType = CT_None;
 
@@ -2708,7 +2595,7 @@ void FOpenGLDynamicRHI::RHIClearMRT(const bool* bClearColorArray,int32 NumClearC
 	}
 
 	// Just one clear
-	ClearCurrentFramebufferWithCurrentScissor(ContextState, ClearType, NumClearColors, bClearColorArray, ClearColorArray, Depth, Stencil);
+	ClearCurrentFramebufferWithCurrentScissor(ClearType, NumClearColors, bClearColorArray, ClearColorArray, Depth, Stencil);
 
 	if (bScissorChanged)
 	{
@@ -2727,15 +2614,6 @@ void FOpenGLDynamicRHI::RHIBlockUntilGPUIdle()
 	});
 	
 	// @todo dev-pr use a render query to determine when the GPU is done
-}
-
-/**
- * Returns the total GPU time taken to render the last frame. Same metric as FPlatformTime::Cycles().
- */
-uint32 FOpenGLDynamicRHI::RHIGetGPUFrameCycles(uint32 GPUIndex)
-{
-	check(GPUIndex == 0);
-	return GGPUFrameTime;
 }
 
 template <typename TRHIShader>
@@ -2810,6 +2688,19 @@ void FOpenGLDynamicRHI::RHISetComputeShader(FRHIComputeShader* ComputeShaderRHI)
 	ApplyStaticUniformBuffers(ComputeShaderRHI);
 }
 
+void FOpenGLDynamicRHI::SetupDispatch()
+{
+	FOpenGLComputeShader* ComputeShader = PendingState.CurrentComputeShader;
+	check(ComputeShader);
+	LinkComputeProgram(ComputeShader);
+
+	BindPendingComputeShaderState(ComputeShader);
+	CommitComputeResourceTables(ComputeShader);
+	SetupTexturesForDraw(ComputeShader, FOpenGL::GetMaxComputeTextureImageUnits());
+	SetupUAVsForCompute(ComputeShader);
+	CommitComputeShaderConstants(ComputeShader);
+}
+
 void FOpenGLDynamicRHI::RHIDispatchComputeShader(uint32 ThreadGroupCountX, uint32 ThreadGroupCountY, uint32 ThreadGroupCountZ)
 { 
 	if (OpenGLConsoleVariables::bSkipCompute)
@@ -2817,22 +2708,16 @@ void FOpenGLDynamicRHI::RHIDispatchComputeShader(uint32 ThreadGroupCountX, uint3
 		return;
 	}
 
+	RHI_DISPATCH_CALL_INC();
+
 	VERIFY_GL_SCOPE();
-		
-	FOpenGLComputeShader* ComputeShader = PendingState.CurrentComputeShader;
-	check(ComputeShader);
-	LinkComputeProgram(ComputeShader);
 
-	FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-
-	RegisterGPUDispatch(FIntVector(ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ));	
-
-	BindPendingComputeShaderState(ContextState, ComputeShader);
-	CommitComputeResourceTables(ComputeShader);
-	SetupTexturesForDraw(ContextState, ComputeShader, FOpenGL::GetMaxComputeTextureImageUnits());
-	SetupUAVsForCompute(ContextState, ComputeShader);
-	CommitComputeShaderConstants(ComputeShader);
+#if (RHI_NEW_GPU_PROFILER == 0)
+	RegisterGPUDispatch(FIntVector(ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ));
+#endif
 	
+	SetupDispatch();
+
 	FOpenGL::MemoryBarrier(GL_ALL_BARRIER_BITS);
 	FOpenGL::DispatchCompute(ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
 	FOpenGL::MemoryBarrier(GL_ALL_BARRIER_BITS);
@@ -2840,28 +2725,17 @@ void FOpenGLDynamicRHI::RHIDispatchComputeShader(uint32 ThreadGroupCountX, uint3
 
 void FOpenGLDynamicRHI::RHIDispatchIndirectComputeShader(FRHIBuffer* ArgumentBufferRHI, uint32 ArgumentOffset)
 {
+	RHI_DISPATCH_CALL_INC();
+
 	VERIFY_GL_SCOPE();
 
-	FOpenGLComputeShader* ComputeShader = PendingState.CurrentComputeShader;
-	check(ComputeShader);
-	LinkComputeProgram(ComputeShader);
+#if (RHI_NEW_GPU_PROFILER == 0)
+	RegisterGPUDispatch(FIntVector(1, 1, 1));
+#endif
 
+	SetupDispatch();
+	
 	FOpenGLBuffer* ArgumentBuffer = ResourceCast(ArgumentBufferRHI);
-
-	FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-
-	RegisterGPUDispatch(FIntVector(1, 1, 1));	
-
-	BindPendingComputeShaderState(ContextState, ComputeShader);
-
-	CommitComputeResourceTables(ComputeShader);
-
-	SetupTexturesForDraw(ContextState, ComputeShader, FOpenGL::GetMaxComputeTextureImageUnits());
-
-	SetupUAVsForCompute(ContextState, ComputeShader);
-	
-	CommitComputeShaderConstants(ComputeShader);
-	
 	glBindBuffer( GL_DISPATCH_INDIRECT_BUFFER, ArgumentBuffer->Resource);
 	
 	FOpenGL::MemoryBarrier(GL_ALL_BARRIER_BITS);
@@ -2873,7 +2747,7 @@ void FOpenGLDynamicRHI::RHIDispatchIndirectComputeShader(FRHIBuffer* ArgumentBuf
 
 void FOpenGLDynamicRHI::RHISetMultipleViewports(uint32 Count, const FViewportBounds* Data)
 {
-	UE_LOG(LogRHI, Fatal,TEXT("OpenGL Render path does not support multiple Viewports!"));
+	UE_LOG(LogRHI, Fatal, TEXT("OpenGL Render path does not support multiple Viewports!"));
 }
 
 void FOpenGLDynamicRHI::RHIEnableDepthBoundsTest(bool bEnable)
@@ -2912,6 +2786,10 @@ IRHIComputeContext* FOpenGLDynamicRHI::RHIGetCommandContext(ERHIPipeline Pipelin
 
 void FOpenGLDynamicRHI::RHIFinalizeContext(FRHIFinalizeContextArgs&& Args, TRHIPipelineArray<IRHIPlatformCommandList*>& Output)
 {
+#if RHI_NEW_GPU_PROFILER
+	FlushProfilerStats();
+#endif
+
 	for(IRHIComputeContext* Context : Args.Contexts)
 	{
 		// "Context" will always be the default context, since we don't implement parallel execution.
@@ -2925,8 +2803,9 @@ void FOpenGLDynamicRHI::RHIFinalizeContext(FRHIFinalizeContextArgs&& Args, TRHIP
 
 void FOpenGLDynamicRHI::RHISubmitCommandLists(FRHISubmitCommandListsArgs&& Args)
 {
-	// Periodically poll for completed queries
+	// Periodically poll for completed queries and fences
 	FOpenGLRenderQuery::PollQueryResults();
+	FOpenGLGPUFence::PollFences();
 }
 
 void FOpenGLDynamicRHI::RHICopyToStagingBuffer(FRHIBuffer* SourceBufferRHI, FRHIStagingBuffer* DestinationStagingBufferRHI, uint32 InOffset, uint32 InNumBytes)
@@ -2966,43 +2845,73 @@ void FOpenGLDynamicRHI::RHICopyToStagingBuffer(FRHIBuffer* SourceBufferRHI, FRHI
 	glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 }
 
-void FOpenGLDynamicRHI::RHIWriteGPUFence(FRHIGPUFence* FenceRHI)
-{
-	check(FenceRHI);
-	FOpenGLGPUFence* CopyFence = ResourceCast(FenceRHI);
-	CopyFence->WriteInternal();
-}
-
 void FOpenGLDynamicRHI::RHIPostExternalCommandsReset()
 {
-	auto &RCS = RenderingContextState;
-	auto &SCS = SharedContextState;
-	if((int)RCS.Program >= 0) FOpenGL::BindProgramPipeline(RCS.Program);
-	glViewport(RCS.Viewport.Min.X, RCS.Viewport.Min.Y, RCS.Viewport.Max.X - RCS.Viewport.Min.X, RCS.Viewport.Max.Y - RCS.Viewport.Min.Y);
-	FOpenGL::DepthRange(RCS.DepthMinZ, RCS.DepthMaxZ);
-	RCS.bScissorEnabled ? glEnable(GL_SCISSOR_TEST) : glDisable(GL_SCISSOR_TEST);
-	glScissor(RCS.Scissor.Min.X, RCS.Scissor.Min.Y, RCS.Scissor.Max.X - RCS.Scissor.Min.X, RCS.Scissor.Max.Y - RCS.Scissor.Min.Y);
-	if((int)RCS.Framebuffer >= 0) glBindFramebuffer(GL_FRAMEBUFFER, RCS.Framebuffer);
-	if((int)RCS.ArrayBufferBound >= 0) glBindBuffer(GL_ARRAY_BUFFER, RCS.ArrayBufferBound);
-	if((int)RCS.ElementArrayBufferBound >= 0) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, RCS.ElementArrayBufferBound);
-	glBindBuffer(GL_PIXEL_UNPACK_BUFFER, RCS.PixelUnpackBufferBound);
-	glBindBuffer(GL_UNIFORM_BUFFER, RCS.UniformBufferBound);
-	SCS.BlendState = RCS.BlendState = {};
+	if ((int)ContextState.Program >= 0)
+	{
+		FOpenGL::BindProgramPipeline(ContextState.Program);
+	}
+
+	glViewport(
+		ContextState.Viewport.Min.X,
+		ContextState.Viewport.Min.Y,
+		ContextState.Viewport.Max.X - ContextState.Viewport.Min.X,
+		ContextState.Viewport.Max.Y - ContextState.Viewport.Min.Y
+	);
+
+	FOpenGL::DepthRange(ContextState.DepthMinZ, ContextState.DepthMaxZ);
+
+	if (ContextState.bScissorEnabled)
+	{
+		glEnable(GL_SCISSOR_TEST);
+	}
+	else
+	{
+		glDisable(GL_SCISSOR_TEST);
+	}
+
+	glScissor(
+		ContextState.Scissor.Min.X,
+		ContextState.Scissor.Min.Y,
+		ContextState.Scissor.Max.X - ContextState.Scissor.Min.X,
+		ContextState.Scissor.Max.Y - ContextState.Scissor.Min.Y
+	);
+
+	if ((int)ContextState.Framebuffer >= 0)
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, ContextState.Framebuffer);
+	}
+	if ((int)ContextState.ArrayBufferBound >= 0)
+	{
+		glBindBuffer(GL_ARRAY_BUFFER, ContextState.ArrayBufferBound);
+	}
+	if ((int)ContextState.ElementArrayBufferBound >= 0)
+	{
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ContextState.ElementArrayBufferBound);
+	}
+
+	glBindBuffer(GL_PIXEL_UNPACK_BUFFER, ContextState.PixelUnpackBufferBound);
+	glBindBuffer(GL_UNIFORM_BUFFER, ContextState.UniformBufferBound);
+
+	ContextState.BlendState = {};
+
 	glActiveTexture(GL_TEXTURE0);
-	SCS.ActiveTexture = RCS.ActiveTexture = 0;
-	SCS.RasterizerState = RCS.RasterizerState = {};
-	UpdateRasterizerStateInOpenGLContext(RCS);
-	SCS.ActiveStreamMask = RCS.ActiveStreamMask = 0;
+	ContextState.ActiveTexture = 0;
+	ContextState.RasterizerState = {};
+
+	UpdateRasterizerStateInOpenGLContext();
+	ContextState.ActiveStreamMask = 0;
+
 	for (GLuint UniformBufferIndex = 0; UniformBufferIndex < CrossCompiler::NUM_SHADER_STAGES * OGL_MAX_UNIFORM_BUFFER_BINDINGS; UniformBufferIndex++)
 	{
-		SCS.UniformBuffers[UniformBufferIndex] = FOpenGLCachedUniformBuffer_Invalid;	// that'll enforce state update on next cache test
-		RCS.UniformBuffers[UniformBufferIndex] = FOpenGLCachedUniformBuffer_Invalid;	// that'll enforce state update on next cache test
+		ContextState.UniformBuffers[UniformBufferIndex] = FOpenGLCachedUniformBuffer_Invalid;	// that'll enforce state update on next cache test
 	}
+
 	for (uint32 Index = 0; Index < NUM_OPENGL_VERTEX_STREAMS; Index++)
 	{
-		if (RCS.VertexStreams[Index].VertexBufferResource > 0)
+		if (ContextState.VertexStreams[Index].VertexBufferResource > 0)
 		{
-			FOpenGL::BindVertexBuffer(Index, RCS.VertexStreams[Index].VertexBufferResource, RCS.VertexStreams[Index].Offset, RCS.VertexStreams[Index].Stride);
+			FOpenGL::BindVertexBuffer(Index, ContextState.VertexStreams[Index].VertexBufferResource, ContextState.VertexStreams[Index].Offset, ContextState.VertexStreams[Index].Stride);
 		}
 		else
 		{
@@ -3012,10 +2921,10 @@ void FOpenGLDynamicRHI::RHIPostExternalCommandsReset()
 
 	for (uint32 Index = 0; Index < NUM_OPENGL_VERTEX_STREAMS; Index++)
 	{
-		if(RCS.GetVertexAttrEnabled(Index)) 
+		if (ContextState.GetVertexAttrEnabled(Index))
 		{
-			FOpenGLCachedAttr& Attr = RCS.VertexAttrs[Index];
-			if (Attr.StreamIndex < NUM_OPENGL_VERTEX_STREAMS && RCS.VertexStreams[Attr.StreamIndex].VertexBufferResource > 0)
+			FOpenGLCachedAttr& Attr = ContextState.VertexAttrs[Index];
+			if (Attr.StreamIndex < NUM_OPENGL_VERTEX_STREAMS && ContextState.VertexStreams[Attr.StreamIndex].VertexBufferResource > 0)
 			{
 				if (!Attr.bShouldConvertToFloat)
 				{

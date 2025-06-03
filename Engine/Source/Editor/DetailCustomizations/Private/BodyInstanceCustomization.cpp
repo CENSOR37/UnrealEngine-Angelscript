@@ -55,7 +55,7 @@ class USceneComponent;
 
 #define LOCTEXT_NAMESPACE "BodyInstanceCustomization"
 
-#define RowWidth_Customization 50
+#define RowWidth_Customization 50.f
 
 ////////////////////////////////////////////////////////////////
 FBodyInstanceCustomization::FBodyInstanceCustomization()
@@ -434,7 +434,7 @@ void FBodyInstanceCustomization::CreateCustomCollisionSetup(TSharedRef<IProperty
 			.OnGenerateWidget(this, &FBodyInstanceCustomization::MakeObjectTypeComboWidget)
 			.OnSelectionChanged(this, &FBodyInstanceCustomization::OnObjectTypeChanged)
 			.InitiallySelectedItem(ObjectTypeComboList[IndexSelected])
-			.ContentPadding(2)
+			.ContentPadding(2.f)
 			.Content()
 			[
 				SNew(STextBlock)
@@ -449,8 +449,8 @@ void FBodyInstanceCustomization::CreateCustomCollisionSetup(TSharedRef<IProperty
 	.IsEnabled(CustomCollisionEnabled)
 	.Visibility(CustomCollisionVisibility)
 	.ValueContent()
-	.MaxDesiredWidth(0)
-	.MinDesiredWidth(0)
+	.MaxDesiredWidth(0.f)
+	.MinDesiredWidth(0.f)
 	[
 		SNew(SHorizontalBox)
 		+SHorizontalBox::Slot()
@@ -738,7 +738,7 @@ void FBodyInstanceCustomization::OnObjectTypeChanged( TSharedPtr<FString> NewSel
 	if (SelectInfo != ESelectInfo::Direct)
 	{
 		FString NewValue = *NewSelection.Get();
-		uint8 NewEnumVal = ECC_WorldStatic;
+		ECollisionChannel NewEnumVal = ECC_WorldStatic;
 		// find index of NewValue
 		for (auto Iter = ObjectTypeComboList.CreateConstIterator(); Iter; ++Iter)
 		{
@@ -748,7 +748,7 @@ void FBodyInstanceCustomization::OnObjectTypeChanged( TSharedPtr<FString> NewSel
 				NewEnumVal = ObjectTypeValues[Iter.GetIndex()];
 			}
 		}
-		ensure(ObjectTypeHandle->SetValue(NewEnumVal) == FPropertyAccess::Result::Success);
+		ensure(ObjectTypeHandle->SetValue((uint8)NewEnumVal) == FPropertyAccess::Result::Success);
 	}
 }
 
@@ -1137,7 +1137,7 @@ void FBodyInstanceCustomization::SetResponse(int32 ValidIndex, ECollisionRespons
 
 ECheckBoxState FBodyInstanceCustomization::IsCollisionChannelChecked( int32 ValidIndex, ECollisionResponse InCollisionResponse) const
 {
-	TArray<uint8> CollisionResponses;
+	TArray<ECollisionResponse> CollisionResponses;
 
 	if ( ValidCollisionChannels.IsValidIndex(ValidIndex) )
 	{
@@ -1388,18 +1388,6 @@ void FBodyInstanceCustomizationHelper::CustomizeDetails(IDetailLayoutBuilder& De
 		{
 			AddMaxAngularVelocity(PhysicsCategory, BodyInstanceHandler);
 		}
-
-		// Hide legacy settings in Chaos
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, DOFMode))->MarkHiddenByCustomization();
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, bLockTranslation))->MarkHiddenByCustomization();
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, bLockRotation))->MarkHiddenByCustomization();
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, bLockXTranslation))->MarkHiddenByCustomization();
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, bLockYTranslation))->MarkHiddenByCustomization();
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, bLockZTranslation))->MarkHiddenByCustomization();
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, bLockXRotation))->MarkHiddenByCustomization();
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, bLockYRotation))->MarkHiddenByCustomization();
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, bLockZRotation))->MarkHiddenByCustomization();
-		BodyInstanceHandler->GetChildHandle(GET_MEMBER_NAME_CHECKED(FBodyInstance, CustomDOFPlaneNormal))->MarkHiddenByCustomization();
 
 		//Add the rest
 		uint32 NumChildren = 0;

@@ -148,6 +148,7 @@ bool FNiagaraEmitterHandle::SetIsEnabled(bool bInIsEnabled, UNiagaraSystem& InOw
 			FString InvalidateReason = TEXT("Emitter enabled changed.");
 			InOwnerSystem.GetSystemSpawnScript()->InvalidateCompileResults(InvalidateReason);
 			InOwnerSystem.GetSystemUpdateScript()->InvalidateCompileResults(InvalidateReason);
+			InOwnerSystem.RefreshSystemParametersFromEmitter(*this);
 
 			// Clean out the emitter's compile results for cleanliness.
 			FVersionedNiagaraEmitterData* EmitterData = VersionedInstance.GetEmitterData();
@@ -192,6 +193,19 @@ bool FNiagaraEmitterHandle::IsEnabledOnEffectQualityLevel(int32 QualityLevel) co
 	else
 	{
 		return StatelessEmitter ? StatelessEmitter->GetPlatformSet().IsEffectQualityEnabled(QualityLevel) : false;
+	}
+}
+
+const FNiagaraPlatformSet* FNiagaraEmitterHandle::GetPlatformSet() const
+{
+	if (EmitterMode == ENiagaraEmitterMode::Standard)
+	{
+		FVersionedNiagaraEmitterData* EmitterData = VersionedInstance.GetEmitterData();
+		return EmitterData ? &EmitterData->Platforms : nullptr;
+	}
+	else
+	{
+		return StatelessEmitter ? &StatelessEmitter->GetPlatformSet() : nullptr;
 	}
 }
 

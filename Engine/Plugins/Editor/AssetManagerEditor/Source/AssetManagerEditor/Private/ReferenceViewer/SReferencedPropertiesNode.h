@@ -2,9 +2,10 @@
 
 #pragma once
 
-#include "SGraphNode.h"
+#include "ReferenceViewer/EdGraphNode_ReferencedProperties.h"
 #include "ReferenceViewer/EdGraph_ReferenceViewer.h"
-#include "Widgets/SCompoundWidget.h"
+#include "SGraphNode.h"
+#include "Widgets/Views/SListView.h"
 
 class UEdGraphNode_ReferencedProperties;
 
@@ -31,10 +32,18 @@ public:
 	// ~End SGraphNode
 
 	// ~Begin SNode
-	virtual bool CanBeSelected(const FVector2D& InMousePositionInNode) const override { return false; }
+	virtual bool CanBeSelected(const FVector2f& InMousePositionInNode) const override { return false; }
 	// ~End SNode
 
 	// ~Begin SWidget
 	virtual void Tick(const FGeometry& InAllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 	// ~End SWidget
+
+private:
+	TSharedRef<ITableRow> OnGenerateRow(FReferencingPropertyDescriptionPtr ReferencingPropertyDescription, const TSharedRef<STableViewBase>& TableViewBase) const;
+	FReply CloseNode() const;
+	FText GetTooltipText() const;
+
+	TArray<FReferencingPropertyDescriptionPtr> ReferencingPropertiesSource;
+	TSharedPtr<SListView<FReferencingPropertyDescriptionPtr>> PropertiesTreeView;
 };

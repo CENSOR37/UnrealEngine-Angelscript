@@ -2,14 +2,17 @@
 
 #include "RigEditor/IKRigDetailCustomizations.h"
 
+#include "Editor.h"
 #include "DetailLayoutBuilder.h"
 #include "DetailCategoryBuilder.h"
 #include "DetailWidgetRow.h"
 #include "IDetailGroup.h"
 #include "IDetailPropertyRow.h"
+#include "IKRig.h"
 #include "Widgets/SWidget.h"
 #include "Widgets/Input/SSegmentedControl.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Retargeter/RetargetOps/PinBoneOp.h"
 
 #define LOCTEXT_NAMESPACE "IKRigDetailCustomizations"
 

@@ -1,8 +1,8 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
 #include "CoreMinimal.h"
-#include "SCommonEditorViewportToolbarBase.h"
+#include "Dataflow/DataflowEditorViewportToolBarBase.h"
 
 // ----------------------------------------------------------------------------------
 class SDataflowSimulationViewport;
@@ -10,7 +10,7 @@ class FExtender;
 class FUICommandList;
 
 /** Base toolbar for the dataflow. Should be extended to add more features */
-class SDataflowSimulationViewportToolBar : public SCommonEditorViewportToolbarBase
+class SDataflowSimulationViewportToolBar : public SDataflowEditorViewportToolBarBase
 {
 public:
 	SLATE_BEGIN_ARGS(SDataflowSimulationViewportToolBar) {}
@@ -27,6 +27,11 @@ private:
 	TWeakPtr<SDataflowSimulationViewport> EditorViewport;
 
 	TSharedRef<SWidget> MakeToolBar(const TSharedPtr<FExtender> InExtenders) const;
+
+	EVisibility LODButtonVisibility() const;
+	FText LODButtonLabel() const;
+	int32 NumLODs() const;
+	TSharedRef<SWidget> MakeLODMenu() const;
 
 	TSharedPtr<FUICommandList> CommandList;
 	TSharedPtr<FExtender> Extenders;

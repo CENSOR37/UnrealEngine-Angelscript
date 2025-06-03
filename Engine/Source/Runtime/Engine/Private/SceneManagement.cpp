@@ -48,7 +48,7 @@ bool DoesPlatformSupportDistanceFieldShadowing(EShaderPlatform Platform)
 
 bool DoesPlatformSupportDistanceFieldAO(EShaderPlatform Platform)
 {
-	return DoesPlatformSupportDistanceFields(Platform);
+	return DoesPlatformSupportDistanceFields(Platform) && (!IsMobilePlatform(Platform) || IsMobileDistanceFieldAOEnabled(Platform));
 }
 
 bool DoesProjectSupportDistanceFields()
@@ -146,6 +146,7 @@ void FDefaultWorkingColorSpaceUniformBuffer::Update(FRHICommandListBase& RHICmdL
 	Parameters.FromAP1 = Parameters.ToAP1.Inverse();
 	
 	Parameters.ToAP0 = Transpose<float>(FColorSpaceTransform(InColorSpace, FColorSpace(EColorSpace::ACESAP0)));
+	Parameters.FromAP0 = Parameters.ToAP0.Inverse();
 
 	Parameters.bIsSRGB = InColorSpace.IsSRGB();
 
@@ -368,11 +369,19 @@ void FRayTracingInstanceCollector::AddRayTracingInstance(FRayTracingInstance Ins
 	RayTracingInstances.Add(MoveTemp(Instance));
 }
 
-void FRayTracingInstanceCollector::AddReferencedGeometryGroup(RayTracing::GeometryGroupHandle GeometryGroup)
+void FRayTracingInstanceCollector::AddReferencedGeometryGroup(RayTracing::FGeometryGroupHandle GeometryGroup)
 {
 	if (bTrackReferencedGeometryGroups)
 	{
 		ReferencedGeometryGroups.Add(GeometryGroup);
+	}
+}
+
+void FRayTracingInstanceCollector::AddReferencedGeometryGroupForDynamicUpdate(RayTracing::FGeometryGroupHandle GeometryGroup)
+{
+	if (bTrackReferencedGeometryGroups)
+	{
+		ReferencedGeometryGroupsForDynamicUpdate.Add(GeometryGroup);
 	}
 }
 
@@ -431,7 +440,7 @@ void FRayTracingMaterialGatheringContext::Reset()
 	ReferencedGeometryGroups.Reset();
 }
 
-void FRayTracingMaterialGatheringContext::AddReferencedGeometryGroup(RayTracing::GeometryGroupHandle GeometryGroup)
+void FRayTracingMaterialGatheringContext::AddReferencedGeometryGroup(RayTracing::FGeometryGroupHandle GeometryGroup)
 {
 	if (bUsingReferenceBasedResidency)
 	{
@@ -439,7 +448,7 @@ void FRayTracingMaterialGatheringContext::AddReferencedGeometryGroup(RayTracing:
 	}
 }
 
-const TSet<RayTracing::GeometryGroupHandle>& FRayTracingMaterialGatheringContext::GetReferencedGeometryGroups() const
+const TSet<RayTracing::FGeometryGroupHandle>& FRayTracingMaterialGatheringContext::GetReferencedGeometryGroups() const
 {
 	return ReferencedGeometryGroups;
 }
@@ -465,7 +474,26 @@ FMeshElementCollector::~FMeshElementCollector()
 	MaterialProxiesToDelete.Empty();
 }
 
-void FMeshElementCollector::SetPrimitive(const FPrimitiveSceneProxy* InPrimitiveSceneProxy, FHitProxyId DefaultHitProxyId)
+void FMeshElementCollector::RegisterOneFrameMaterialProxy(FMaterialRenderProxy* Proxy)
+{
+	check(Proxy);
+	Proxy->MarkTransient();
+	MaterialProxiesToDelete.Add(Proxy);
+}
+
+FPrimitiveDrawInterface* FMeshElementCollector::GetPDI(int32 ViewIndex)
+{
+	return SimpleElementCollectors[ViewIndex];
+}
+
+#if UE_ENABLE_DEBUG_DRAWING
+FPrimitiveDrawInterface* FMeshElementCollector::GetDebugPDI(int32 ViewIndex)
+{
+	return DebugSimpleElementCollectors[ViewIndex];
+}
+#endif
+
+void FMeshElementCollector::SetPrimitive(const FPrimitiveSceneProxy* InPrimitiveSceneProxy, const FHitProxyId& DefaultHitProxyId)
 {
 	check(InPrimitiveSceneProxy);
 	PrimitiveSceneProxy = InPrimitiveSceneProxy;
@@ -1043,7 +1071,7 @@ FLODMask ComputeLODForMeshes(const TArray<class FStaticMeshBatchRelevance>& Stat
 		for (int32 MeshIndex = 0; MeshIndex < StaticMeshRelevances.Num(); ++MeshIndex)
 		{
 			const FStaticMeshBatchRelevance& Mesh = StaticMeshRelevances[MeshIndex];
-			if (Mesh.ScreenSize > 0.0f)
+			if (Mesh.ScreenSize > 0.0f && !Mesh.bOverlayMaterial)
 			{
 				MinLOD = FMath::Min(MinLOD, (int32)Mesh.GetLODIndex());
 				MaxLOD = FMath::Max(MaxLOD, (int32)Mesh.GetLODIndex());
@@ -1065,10 +1093,11 @@ FLODMask ComputeLODForMeshes(const TArray<class FStaticMeshBatchRelevance>& Stat
 				for (int32 MeshIndex = NumMeshes - 1; MeshIndex >= 0; --MeshIndex)
 				{
 					const FStaticMeshBatchRelevance& Mesh = StaticMeshRelevances[MeshIndex];
-					if (Mesh.ScreenSize > 0.0f)
+					// We skip overlay material meshes as they always use base mesh LOD
+					if (Mesh.ScreenSize > 0.0f && !Mesh.bOverlayMaterial)
 					{
 						float MeshScreenSize = Mesh.ScreenSize * ScreenSizeScale;
-
+						
 						if (FMath::Square(MeshScreenSize * 0.5f) >= OutScreenRadiusSquared)
 						{
 							LODToRender.SetLODSample(Mesh.GetLODIndex(), SampleIndex);
@@ -1097,8 +1126,8 @@ FLODMask ComputeLODForMeshes(const TArray<class FStaticMeshBatchRelevance>& Stat
 				const FStaticMeshBatchRelevance& Mesh = StaticMeshRelevances[MeshIndex];
 
 				float MeshScreenSize = Mesh.ScreenSize * ScreenSizeScale;
-
-				if (FMath::Square(MeshScreenSize * 0.5f) >= OutScreenRadiusSquared)
+				// We skip overlay material meshes as they always use base mesh LOD
+				if (FMath::Square(MeshScreenSize * 0.5f) >= OutScreenRadiusSquared && !Mesh.bOverlayMaterial)
 				{
 					LODToRender.SetLOD(Mesh.GetLODIndex());
 					bFoundLOD = true;
@@ -1322,6 +1351,8 @@ FViewUniformShaderParameters::FViewUniformShaderParameters()
 	SpecularProfileSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 
 	VTFeedbackBuffer = GEmptyStructuredBufferWithUAV->UnorderedAccessViewRHI;
+
+	BlueNoiseScalarTexture = GBlackTextureWithSRV->TextureRHI;
 }
 
 FInstancedViewUniformShaderParameters::FInstancedViewUniformShaderParameters()
@@ -1418,8 +1449,7 @@ void GetLightmapClusterResourceParameters(
 {
 	const bool bAllowHighQualityLightMaps = AllowHighQualityLightmaps(FeatureLevel);
 
-	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VirtualTexturedLightmaps"));
-	const bool bUseVirtualTextures = (CVar->GetValueOnRenderThread() != 0) && UseVirtualTexturing(GetFeatureLevelShaderPlatform(FeatureLevel));
+	const bool bUseVirtualTextures = UseVirtualTextureLightmap(GetFeatureLevelShaderPlatform(FeatureLevel));
 
 	Parameters.LightMapTexture = GBlackTexture->TextureRHI;
 	Parameters.SkyOcclusionTexture = GWhiteTexture->TextureRHI;

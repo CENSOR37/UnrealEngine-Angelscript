@@ -71,6 +71,8 @@ struct FMovieSceneObjectPathChannel : public FMovieSceneChannel
 {
 	GENERATED_BODY()
 
+	typedef FMovieSceneObjectPathChannelKeyValue CurveValueType;
+
 	/** Default constructor */
 	FMovieSceneObjectPathChannel()
 		: PropertyClass(nullptr)
@@ -124,7 +126,7 @@ public:
 	MOVIESCENE_API virtual void DuplicateKeys(TArrayView<const FKeyHandle> InHandles, TArrayView<FKeyHandle> OutNewHandles) override;
 	MOVIESCENE_API virtual void DeleteKeys(TArrayView<const FKeyHandle> InHandles) override;
 	MOVIESCENE_API virtual void DeleteKeysFrom(FFrameNumber InTime, bool bDeleteKeysBefore) override;
-	MOVIESCENE_API virtual void ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate) override;
+	MOVIESCENE_API virtual void RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer) override;
 	MOVIESCENE_API virtual TRange<FFrameNumber> ComputeEffectiveRange() const override;
 	MOVIESCENE_API virtual int32 GetNumKeys() const override;
 	MOVIESCENE_API virtual void Reset() override;
@@ -142,6 +144,11 @@ public:
 	 * @param InDefaultValue The desired default value
 	 */
 	FORCEINLINE void SetDefault(UObject* InDefaultValue)
+	{
+		DefaultValue = InDefaultValue;
+	}
+
+	FORCEINLINE void SetDefault(FMovieSceneObjectPathChannelKeyValue InDefaultValue)
 	{
 		DefaultValue = InDefaultValue;
 	}
@@ -193,3 +200,11 @@ struct TMovieSceneChannelTraits<FMovieSceneObjectPathChannel> : TMovieSceneChann
 
 #endif
 };
+
+inline bool EvaluateChannel(const FMovieSceneObjectPathChannel* InChannel, FFrameTime InTime, FMovieSceneObjectPathChannelKeyValue& OutValue)
+{
+	UObject* Value = nullptr;
+	bool bSuccess = InChannel->Evaluate(InTime, Value);
+	OutValue = FMovieSceneObjectPathChannelKeyValue(Value);
+	return bSuccess;
+}

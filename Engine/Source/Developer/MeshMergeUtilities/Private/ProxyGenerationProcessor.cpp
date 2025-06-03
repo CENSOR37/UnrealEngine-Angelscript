@@ -29,6 +29,22 @@ FProxyGenerationProcessor::FProxyGenerationProcessor(const FMeshMergeUtilities* 
 	FEditorDelegates::NewCurrentLevel.AddRaw(this, &FProxyGenerationProcessor::OnNewCurrentLevel);
 	
 	IMeshReductionManagerModule& Module = FModuleManager::Get().LoadModuleChecked<IMeshReductionManagerModule>("MeshReductionInterface");
+	Module.OnModuleConfigurationCompleted(FSimpleDelegate::CreateRaw(this, &FProxyGenerationProcessor::OnModuleConfigurationCompleted));
+#endif // WITH_EDITOR
+}
+
+FProxyGenerationProcessor::~FProxyGenerationProcessor()
+{
+#if WITH_EDITOR
+	FEditorDelegates::MapChange.RemoveAll(this);
+	FEditorDelegates::NewCurrentLevel.RemoveAll(this);
+#endif // WITH_EDITOR
+}
+
+void FProxyGenerationProcessor::OnModuleConfigurationCompleted()
+{
+#if WITH_EDITOR
+	IMeshReductionManagerModule& Module = FModuleManager::Get().LoadModuleChecked<IMeshReductionManagerModule>("MeshReductionInterface");
 	IMeshMerging* MeshMerging = Module.GetMeshMergingInterface();
 	if (!MeshMerging)
 	{
@@ -50,15 +66,7 @@ FProxyGenerationProcessor::FProxyGenerationProcessor(const FMeshMergeUtilities* 
 		DistributedMeshMerging->CompleteDelegate.BindRaw(this, &FProxyGenerationProcessor::ProxyGenerationComplete);
 		DistributedMeshMerging->FailedDelegate.BindRaw(this, &FProxyGenerationProcessor::ProxyGenerationFailed);
 	}
-#endif // WITH_EDITOR
-}
-
-FProxyGenerationProcessor::~FProxyGenerationProcessor()
-{
-#if WITH_EDITOR
-	FEditorDelegates::MapChange.RemoveAll(this);
-	FEditorDelegates::NewCurrentLevel.RemoveAll(this);
-#endif // WITH_EDITOR
+#endif
 }
 
 void FProxyGenerationProcessor::AddProxyJob(FGuid InJobGuid, FMergeCompleteData* InCompleteData)
@@ -343,8 +351,6 @@ void FProxyGenerationProcessor::ProcessJob(const FGuid& JobGuid, FProxyGeneratio
 		SectionIndex++;
 	}
 
-	StaticMesh->Build();
-
 	if (ImposterBounds.IsValid)
 	{
 		const FBox StaticMeshBox = StaticMesh->GetBoundingBox();
@@ -354,7 +360,14 @@ void FProxyGenerationProcessor::ProcessJob(const FGuid& JobGuid, FProxyGeneratio
 		StaticMesh->CalculateExtendedBounds();
 	}
 
-	StaticMesh->PostEditChange();	
+	UStaticMesh::FBuildParameters BuildParameters;
+
+	// Nanite meshes can sometime contain smaller triangles that could be discarded in the proxy mesh.
+	// If those are found on the outskirt of a merged mesh, the static mesh build will complain about
+	// the bounds delta being too high.
+	BuildParameters.bIgnoreBoundsDiff = StaticMesh->NaniteSettings.bEnabled;
+
+	StaticMesh->Build(BuildParameters);
 
 	OutAssetsToSync.Add(StaticMesh);
 

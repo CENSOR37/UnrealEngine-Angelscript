@@ -39,11 +39,50 @@ UObject* UMovieSceneSpawnableActorBindingBase::SpawnObjectInternal(UWorld* World
 
 	AActor* ActorTemplate = GetActorTemplate();
 
+	FString SpawnLabel;
+
+#if WITH_EDITOR
+	const IConsoleVariable* AllowSetActorLabelCvar = IConsoleManager::Get().FindConsoleVariable(TEXT("LevelSequence.EnableReadableActorLabelsForSpawnables"));
+	const bool bAllowSetActorLabel = AllowSetActorLabelCvar && AllowSetActorLabelCvar->GetBool();
+	
+	// Historically, setting the actor label has caused performance issues in some scenarios (by causing async loading flushes); however, there's no
+	// evidence for this anymore, so the cvar is here to turn off this behavior if needed.
+	if ((WorldContext->WorldType == EWorldType::Editor) || bAllowSetActorLabel)
+	{
+		if (FMovieScenePossessable* Possessable = MovieScene.FindPossessable(BindingId))
+		{
+			UMovieSceneSequence*                Sequence          = MovieScene.GetTypedOuter<UMovieSceneSequence>();
+			const FMovieSceneBindingReferences* BindingReferences = Sequence ? Sequence->GetBindingReferences() : nullptr;
+
+			if (ActorTemplate && BindingReferences && BindingReferences->GetReferences(BindingId).Num() > 1)
+			{
+				// If there are multiple bound objects, use the Object Template actor label instead of the possessable name
+				SpawnLabel = ActorTemplate->GetActorLabel();
+			}
+			else
+			{
+				SpawnLabel = Possessable->GetName();
+			}
+		}
+		else
+		{
+			SpawnLabel = GetDesiredBindingName();
+			if (SpawnLabel.Len() == 0)
+			{
+				SpawnLabel = SpawnName.ToString();
+			}
+		}
+	}
+#endif
+
 	// Spawn the actor
 	FActorSpawnParameters SpawnInfo;
 	{
 		SpawnInfo.Name = SpawnName;
 		SpawnInfo.ObjectFlags = SpawnObjectFlags;
+#if WITH_EDITOR
+		SpawnInfo.InitialActorLabel = SpawnLabel;
+#endif
 		SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		// allow pre-construction variables to be set.
 		SpawnInfo.bDeferConstruction = true;
@@ -93,6 +132,18 @@ UObject* UMovieSceneSpawnableActorBindingBase::SpawnObjectInternal(UWorld* World
 				}
 			}
 		}
+	}
+	
+	// The below block duplicates code in UMovieSceneSpawnableBinding, but this ensures that at least for this
+	// type of binding, these tags are added before calling FinishSpawning, as some client code may check for this tag
+	// in component initialization.
+	{
+	#if WITH_EDITOR
+		SpawnedActor->bIsEditorPreviewActor = false;
+	#endif
+
+		// tag this actor so we know it was spawned by sequencer
+		SpawnedActor->Tags.AddUnique(SequencerActorTag);
 	}
 
 	const bool bIsDefaultTransform = true;
@@ -242,9 +293,12 @@ FName UMovieSceneSpawnableActorBindingBase::GetNetAddressableName(TSharedRef<con
 	{
 		AddressingContext = Player->AsUObject();
 	}
-	else if (UObject* PlaybackContext = SharedPlaybackState->GetPlaybackContext())
+	if (!AddressingContext)
 	{
-		AddressingContext = PlaybackContext;
+		if (UObject* PlaybackContext = SharedPlaybackState->GetPlaybackContext())
+		{
+			AddressingContext = PlaybackContext;
+		}
 	}
 
 	if (!AddressingContext)
@@ -324,7 +378,9 @@ void UMovieSceneSpawnableActorBinding::CopyObjectTemplate(UObject* InSourceObjec
 
 		if (ActorTemplate)
 		{
-			ActorTemplate->Rename(*MakeUniqueObjectName(MovieSceneSequence.GetMovieScene(), GetActorClass(), "ExpiredSpawnable").ToString());
+			const FString NewName = MakeUniqueObjectName(MovieSceneSequence.GetMovieScene(), GetActorClass(), "ExpiredSpawnable").ToString();
+			// Without REN_DontCreateRedirectors, we'd create a redirector causing a name collision when we call MakeSpawnableTemplateFromInstance.
+			ActorTemplate->Rename(*NewName, nullptr, REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
 			ActorTemplate->MarkAsGarbage();
 			ActorTemplate = nullptr;
 		}

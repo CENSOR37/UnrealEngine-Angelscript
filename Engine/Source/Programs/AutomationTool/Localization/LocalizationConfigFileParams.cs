@@ -17,6 +17,7 @@ namespace EpicGames.Localization
 		public bool bSkipSourceCheck { get; set; } = false;
 		public bool bValidateFormatPatterns { get; set; } = true;
 		public bool bValidateSafeWhitespace { get; set; } = false;
+		public bool bValidateRichTextTags { get; set; } = false;
 		public string NativeCulture { get; set; } = "";
 		public List<string> CulturesToGenerate { get; set; } = new List<string>();
 
@@ -39,6 +40,7 @@ namespace EpicGames.Localization
 			commonSettings.bSkipSourceCheck = false;
 			commonSettings.bValidateFormatPatterns = true;
 			commonSettings.bValidateSafeWhitespace = true;
+			commonSettings.bValidateRichTextTags = true;
 			return commonSettings;
 		}
 	}
@@ -71,6 +73,7 @@ namespace EpicGames.Localization
 		public List<string> ExcludePathFilters { get; set; } = new List<string>();
 		public List<string> PackageFileNameFilters { get; set; } = new List<string>();
 		public List<string> CollectionFilters { get; set; } = new List<string>();
+		public List<string> WorldCollectionFilters { get; set; } = new List<string>();
 		public bool bShouldExcludeDerivedClasses { get; set; } = false;
 		public bool bShouldGatherFromEditorOnlyData { get; set; } = false;
 		public bool bSkipGatherCache { get; set; } = false;
@@ -86,8 +89,9 @@ namespace EpicGames.Localization
 			gatherTextFromAssets.ExcludePathFilters.Add(Path.Combine(localizationTargetRootDirectory, "Content", "*Test", "*"));
 			
 			gatherTextFromAssets.PackageFileNameFilters= new List<string>() { "*.umap", "*.uasset" };
-			//@TODOLocalization: Some licensees might not have a need for an Audit_InCook file...should remove this from defaults after config file generation with templates is implemented
-			gatherTextFromAssets.CollectionFilters = new List<string>() { "Audit_InCook" };
+			// @TODOLocalization: Decide whether or not to relax the errors when gathering assets as right now allowing this as a collection will cause
+			// Engine plugins that rely on default auto plugin localization to fail 
+			//gatherTextFromAssets.WorldCollectionFilters = new List<string>() { "Audit_InCook" };
 
 			gatherTextFromAssets.bShouldExcludeDerivedClasses = false;
 			gatherTextFromAssets.bShouldGatherFromEditorOnlyData = false;

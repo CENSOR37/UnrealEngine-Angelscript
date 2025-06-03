@@ -79,6 +79,9 @@ DECLARE_DELEGATE_OneParam(FOnAssetEnterPressed, const TArray<FAssetData>& /*Sele
 /** Called when a new folder is starting to be created */
 DECLARE_DELEGATE_OneParam(FOnCreateNewFolder, const FContentBrowserItemTemporaryContext& /*NewItemContext*/);
 
+/** Called when one or more folders are being deleted */
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnDeleteFolders, const TArray<FContentBrowserItemPath>& /*PathsToDelete*/);
+
 /** Called to request the menu when right clicking on an asset */
 DECLARE_DELEGATE_RetVal_OneParam(TSharedPtr<SWidget>, FOnGetAssetContextMenu, const TArray<FAssetData>& /*SelectedAssets*/);
 
@@ -139,15 +142,23 @@ struct FAssetViewDragAndDropExtender
 {
 	struct FPayload
 	{
-		FPayload(TSharedPtr<FDragDropOperation> InDragDropOp, const TArray<FName>& InPackagePaths, const TArray<FCollectionNameType>& InCollections)
-			: DragDropOp(MoveTemp(InDragDropOp))
-			, PackagePaths(InPackagePaths)
-			, Collections(InCollections)
-		{ }
+		FPayload(TSharedPtr<FDragDropOperation> InDragDropOp, const TArray<FName>& InPackagePaths, const TArray<FCollectionRef>& InCollectionSources);
+
+		UE_DEPRECATED(5.6, "Use the FCollectionRef overload instead.")
+		FPayload(TSharedPtr<FDragDropOperation> InDragDropOp, const TArray<FName>& InPackagePaths, const TArray<FCollectionNameType>& InCollections);
 
 		TSharedPtr<FDragDropOperation> DragDropOp;
+
+	private:
+		TArray<FCollectionRef> TempCollectionSources;
+		TArray<FCollectionNameType> TempCollections;
+
+	public:
 		const TArray<FName>& PackagePaths;
-		const TArray<FCollectionNameType>& Collections;
+		const TArray<FCollectionRef>& CollectionSources;
+
+		UE_DEPRECATED(5.6, "Use CollectionSources instead.")
+		const TArray<FCollectionNameType> Collections;
 	};
 
 	DECLARE_DELEGATE_RetVal_OneParam(bool, FOnDropDelegate, const FPayload&);

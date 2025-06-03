@@ -12,11 +12,14 @@
 #include "uLang/Common/Text/Named.h"
 #include "uLang/Common/Text/UTF8StringBuilder.h"
 #include "uLang/Semantics/Effects.h"
+#include "uLang/Semantics/IntOrInfinity.h"
 #include "uLang/Semantics/MemberOrigin.h"
 #include "uLang/Semantics/Revision.h"
 #include "uLang/Semantics/SmallDefinitionArray.h"
 #include "uLang/Semantics/VisitStamp.h"
 #include <cmath> // isnan
+
+#define UE_API VERSECOMPILER_API
 
 namespace uLang
 {
@@ -35,11 +38,14 @@ class CFunction;
 class CNamedType;
 class CNormalType;
 class CNominalType;
+class CScope;
 class CSemanticProgram;
 class CTypeVariable;
 class CTupleType;
 class CUnknownType;
 class CAliasType;
+class CClassDefinition;
+class CDataDefinition;
 
 // NOTE: (YiLiangSiew) Currently, Visual Verse relies on the numerical values of these enumerations. If you
 // change this, be sure to update `BaseVisualVerseSettings.ini` as well.
@@ -105,8 +111,15 @@ enum class EComparability : uint8_t
     ComparableAndHashable
 };
 
+// See EFunctionStringFlag.
+enum class ETypeStringFlag : uint8_t
+{
+    Simple,
+    Qualified
+};
+
 /// Base class for all types
-class VERSECOMPILER_API CTypeBase
+class CTypeBase
 {
 public:
     CTypeBase(CSemanticProgram& Program): _Program(Program) {}
@@ -129,36 +142,44 @@ public:
 
     virtual bool CanBeCustomAccessorDataType() const = 0;
 
+    virtual bool CanBePredictsVarDataType() const { return false; }
+
+    virtual bool RequiresCastable() const { return false; }
+
     /**
      * Converts this class into its source code string equivalent, for use in error messages.
      * This is essentially a disassembly of the internal language data-structures into source code.
      * @Notes: The code generated may not round-trip to an equivalent CTypeBase.
      **/
-    CUTF8String AsCode(ETypeSyntaxPrecedence OuterPrecedence = ETypeSyntaxPrecedence::Min) const
+    CUTF8String AsCode(ETypeSyntaxPrecedence OuterPrecedence = ETypeSyntaxPrecedence::Min, ETypeStringFlag Flag = ETypeStringFlag::Simple) const
     {
         TArray<const CFlowType*> VisitedFlowTypes;
-        return AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, false);
+        return AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, false, Flag);
     }
 
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const = 0;
+    virtual CUTF8String AsCodeRecursive(
+        ETypeSyntaxPrecedence OuterPrecedence,
+        TArray<const CFlowType*>& VisitedFlowTypes,
+        bool bLinkable,
+        ETypeStringFlag Flag) const = 0;
 
     /**
     * As above, but if it's a tuple then doesn't write the enclosing parenthesis, and : before the type.
     **/
-    CUTF8String AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence = ETypeSyntaxPrecedence::Min) const
+    CUTF8String AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence = ETypeSyntaxPrecedence::Min, ETypeStringFlag Flag = ETypeStringFlag::Simple) const
     {
         TArray<const CFlowType*> VisitedFlowTypes;
-        return AsParamsCode(OuterPrecedence, VisitedFlowTypes, true);
+        return AsParamsCode(OuterPrecedence, VisitedFlowTypes, true, Flag);
     }
 
-    virtual CUTF8String AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon) const
+    virtual CUTF8String AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon, ETypeStringFlag Flag = ETypeStringFlag::Simple) const
     {
         CUTF8StringBuilder DestCode;
         if (WithColon)
         {
             DestCode.Append(":");
         }
-        DestCode.Append(AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, false));
+        DestCode.Append(AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, false, Flag));
         return DestCode.MoveToString();
     }
 
@@ -168,7 +189,7 @@ public:
     CUTF8String AsLinkableCode() const
     {
         TArray<const CFlowType*> VisitedFlowTypes;
-        return AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, true);
+        return AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, true, ETypeStringFlag::Simple);
     }
 
 private:
@@ -179,7 +200,7 @@ private:
 };
 
 /// A normal type: a head normal form of types where the head is not a parametric type instantiation.
-class VERSECOMPILER_API CNormalType : public CTypeBase
+class CNormalType : public CTypeBase
 {
 public:
 
@@ -225,9 +246,9 @@ public:
     /**
      * Look up a member in this type.
      */
-    SmallDefinitionArray FindInstanceMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier, const CAstPackage* ContextPackage = nullptr) const;
+    UE_API SmallDefinitionArray FindInstanceMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier, const CAstPackage* ContextPackage = nullptr) const;
     virtual SmallDefinitionArray FindInstanceMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier, const CAstPackage* ContextPackage, VisitStampType VisitStamp) const { return {}; }
-    SmallDefinitionArray FindTypeMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier) const;
+    UE_API SmallDefinitionArray FindTypeMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier) const;
     virtual SmallDefinitionArray FindTypeMember(const CSymbol& MemberName, EMemberOrigin Origin, const SQualifier& Qualifier, VisitStampType VisitStamp) const { return {}; }
 
     // CTypeBase interface.
@@ -245,7 +266,7 @@ public:
     static const ETypeKind StaticTypeKind = Kind;
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
         if      (Kind == ETypeKind::False)          { return "false";       }
         else if (Kind == ETypeKind::True)           { return "true";        }
@@ -267,6 +288,7 @@ public:
     {
         if (Kind == ETypeKind::Comparable
             || Kind == ETypeKind::Logic
+            || Kind == ETypeKind::Rational
             || Kind == ETypeKind::Char8
             || Kind == ETypeKind::Char32
             || Kind == ETypeKind::False)
@@ -303,6 +325,13 @@ public:
             >;
     }
 
+    virtual bool CanBePredictsVarDataType() const override
+    {
+        return Kind == Cases<
+            ETypeKind::Logic
+            >;
+    }
+
 private:
     CGlobalType(CSemanticProgram& Program): CNormalType(StaticTypeKind, Program) {}
     
@@ -322,19 +351,22 @@ using CPathType = CGlobalType<ETypeKind::Path>;
 using CRangeType = CGlobalType<ETypeKind::Range>;
 using CPersistableType = CGlobalType<ETypeKind::Persistable>;
 
-class VERSECOMPILER_API CTypeType : public CNormalType
+enum class ERequiresCastable { No, Yes, Negative, Positive };
+
+class CTypeType : public CNormalType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Type;
 
-    CTypeType(CSemanticProgram& Program, const CTypeBase* NegativeType, const CTypeBase* PositiveType)
+    CTypeType(CSemanticProgram& Program, const CTypeBase* NegativeType, const CTypeBase* PositiveType, const ERequiresCastable RequiresCastable = ERequiresCastable::Positive)
         : CNormalType(StaticTypeKind, Program)
         , _NegativeType(NegativeType)
         , _PositiveType(PositiveType)
+        , _RequiresCastable(RequiresCastable)
     {
     }
 
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override;
+    UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
 
     virtual SmallDefinitionArray FindInstanceMember(
         const CSymbol& MemberName,
@@ -350,42 +382,63 @@ public:
 
     const CTypeBase* PositiveType() const { return _PositiveType; }
 
+    // You probably want to call RequiresCastable() instead of this.
+    // Access to the TypeType _RequiresCastable value is only useful when 
+    // propagating types through the semantic analyzer.
+    ERequiresCastable GetRequiresCastableSetting() const { return _RequiresCastable; }
+
+    virtual bool RequiresCastable() const override 
+    { 
+        switch (_RequiresCastable)
+        {
+        case ERequiresCastable::No: return false;
+        case ERequiresCastable::Yes: return true;
+        case ERequiresCastable::Negative: return _NegativeType->RequiresCastable();
+        case ERequiresCastable::Positive: return _PositiveType->RequiresCastable();
+        }
+
+        ULANG_UNREACHABLE();
+    }
+
     struct Key
     {
         const CTypeBase* NegativeType;
         const CTypeBase* PositiveType;
+        const ERequiresCastable RequiresCastable;
 
         friend bool operator==(const Key& Left, const Key& Right)
         {
             return
                 Left.NegativeType == Right.NegativeType &&
-                Left.PositiveType == Right.PositiveType;
+                Left.PositiveType == Right.PositiveType && 
+                Left.RequiresCastable == Right.RequiresCastable;
         }
 
         friend bool operator!=(const Key& Left, const Key& Right)
         {
             return
                 Left.NegativeType != Right.NegativeType ||
-                Left.PositiveType != Right.PositiveType;
+                Left.PositiveType != Right.PositiveType ||
+                Left.RequiresCastable != Right.RequiresCastable;
         }
 
         friend bool operator<(const Key& Left, const Key& Right)
         {
-            if (Left.NegativeType < Right.NegativeType)
+            if (Left.NegativeType == Right.NegativeType)
             {
-                return true;
+                if (Left.PositiveType == Right.PositiveType)
+                {
+                    return Left.RequiresCastable < Right.RequiresCastable;
+                }
+                return Left.PositiveType < Right.PositiveType;
             }
-            if (Right.NegativeType < Left.NegativeType)
-            {
-                return false;
-            }
-            return Left.PositiveType < Right.PositiveType;
+            return Left.NegativeType < Right.NegativeType;
         }
     };
 
     operator Key() const
     {
-        return {_NegativeType, _PositiveType};
+        return { _NegativeType, _PositiveType, _RequiresCastable };
     }
 
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
@@ -393,10 +446,11 @@ public:
 private:
     const CTypeBase* _NegativeType;
     const CTypeBase* _PositiveType;
+    const ERequiresCastable _RequiresCastable;
 };
 
 /// Class defining instance and class objects
-class VERSECOMPILER_API CNominalType : public CNormalType
+class CNominalType : public CNormalType
 {
 public:
     CNominalType(ETypeKind Kind, CSemanticProgram& Program): CNormalType(Kind, Program) {} 
@@ -404,14 +458,14 @@ public:
     virtual const CDefinition* Definition() const = 0;
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override;
+    UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
 
     // CNormalType interface.
     virtual const CNominalType* AsNominalType() const override  { return this; }
 
 };
 
-class VERSECOMPILER_API CInvariantValueType : public CNormalType
+class CInvariantValueType : public CNormalType
 {
 public:
     CInvariantValueType(ETypeKind Kind, CSemanticProgram& Program, const CTypeBase* NegativeValueType, const CTypeBase* PositiveValueType)
@@ -474,19 +528,19 @@ protected:
 /**
  * Represents a pointer to mutable inner type.
  **/
-class VERSECOMPILER_API CPointerType : public CInvariantValueType
+class CPointerType : public CInvariantValueType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Pointer;
 
-    CPointerType(CSemanticProgram&, const CTypeBase* NegativeValueType, const CTypeBase* PositiveValueType);
+    UE_API CPointerType(CSemanticProgram&, const CTypeBase* NegativeValueType, const CTypeBase* PositiveValueType);
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
         return CUTF8String(
             "^%s",
-            PositiveValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable).AsCString());
+            PositiveValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
 
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
@@ -495,22 +549,22 @@ public:
 /**
  * Represents a reference to (possibly mutable) inner type.
  **/
-class VERSECOMPILER_API CReferenceType : public CInvariantValueType
+class CReferenceType : public CInvariantValueType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Reference;
 
-    CReferenceType(CSemanticProgram&, const CTypeBase* NegativeValueType, const CTypeBase* PositiveValueType);
+    UE_API CReferenceType(CSemanticProgram&, const CTypeBase* NegativeValueType, const CTypeBase* PositiveValueType);
 
     // CNormalType interface.
     virtual const CTypeBase* GetReferenceValueType() const override { return PositiveValueType(); }
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
         return CUTF8String(
             "ref %s",
-            PositiveValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable).AsCString());
+            PositiveValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
 
     virtual bool CanBeCustomAccessorDataType() const override { return false; };
@@ -519,7 +573,7 @@ public:
 /**
  * Abstract type that has an additional sub-type representing a value (ex: List)
  **/
-class VERSECOMPILER_API CValueType : public CNormalType
+class CValueType : public CNormalType
 {
 public:
 
@@ -538,22 +592,23 @@ protected:
 /**
  * Option type
  */
-class VERSECOMPILER_API COptionType : public CValueType
+class COptionType : public CValueType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Option;
 
-    COptionType(CSemanticProgram& Program, const CTypeBase* ValueType);
+    UE_API COptionType(CSemanticProgram& Program, const CTypeBase* ValueType);
 
     const CTypeBase* GetValueType() const { return _ValueType; }
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
-        return CUTF8String("?%s", _ValueType->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable).AsCString());
+        return CUTF8String("?%s", _ValueType->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
 
     virtual bool CanBeCustomAccessorDataType() const override { return GetValueType()->GetNormalType().CanBeCustomAccessorDataType(); }
+    virtual bool CanBePredictsVarDataType() const override { return GetValueType()->GetNormalType().CanBePredictsVarDataType(); }
 
     // CNormalType interface.
     virtual EComparability GetComparability() const override { return _ValueType->GetNormalType().GetComparability(); }
@@ -563,7 +618,7 @@ public:
 /**
  * A parametric type of arrays with a specific element type: []t where t:type
  **/
-class VERSECOMPILER_API CArrayType : public CValueType
+class CArrayType : public CValueType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Array;
@@ -581,9 +636,9 @@ public:
     }
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
-        return CUTF8String("[]%s", GetElementType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable).AsCString());
+        return CUTF8String("[]%s", GetElementType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
     virtual bool CanBeCustomAccessorDataType() const override { return _ValueType->CanBeCustomAccessorDataType(); }
 
@@ -616,7 +671,7 @@ public:
 /**
  * A parametric type of generators with a specific element type: generator(t) where t:type
  **/
-class VERSECOMPILER_API CGeneratorType : public CValueType
+class CGeneratorType : public CValueType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Generator;
@@ -628,9 +683,9 @@ public:
     const CTypeBase* GetElementType() const { return _ValueType; }
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
-        return CUTF8String("generator(%s)", GetElementType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable).AsCString());
+        return CUTF8String("generator(%s)", GetElementType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
 };
@@ -638,7 +693,7 @@ public:
 /**
  * A parametric type of maps with specific key and value types: [t]u where t&u:type
  */
-class VERSECOMPILER_API CMapType : public CNormalType
+class CMapType : public CNormalType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Map;
@@ -690,22 +745,22 @@ public:
     }
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
         if (_bWeak)
         {
             return CUTF8String(
                 "weak_map(%s, %s)",
-                GetKeyType()->AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, bLinkable).AsCString(),
-                GetValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, bLinkable).AsCString());
+                GetKeyType()->AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, bLinkable, Flag).AsCString(),
+                GetValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, bLinkable, Flag).AsCString());
         }
         return CUTF8String(
             "[%s]%s",
-            GetKeyType()->AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, bLinkable).AsCString(),
-            GetValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable).AsCString());
+            GetKeyType()->AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, bLinkable, Flag).AsCString(),
+            GetValueType()->AsCodeRecursive(ETypeSyntaxPrecedence::Call, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
 
-    virtual bool CanBeCustomAccessorDataType() const override { return false; }
+    virtual bool CanBeCustomAccessorDataType() const override { return _ValueType->CanBeCustomAccessorDataType(); }
 
     struct SKey
     {
@@ -756,7 +811,7 @@ private:
     bool _bWeak;
 };
 
-class VERSECOMPILER_API CTupleType : public CNormalType
+class CTupleType : public CNormalType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Tuple;
@@ -775,22 +830,22 @@ public:
     ULANG_FORCEINLINE int32_t Num() const { return _Elements.Num(); }
     const CTypeBase* operator[](int32_t Index) const { return _Elements[Index]; }
     const ElementArray& GetElements() const { return _Elements; }
-    ElementArray ElementsWithSortedNames() const;
+    UE_API ElementArray ElementsWithSortedNames() const;
 
-    const CNamedType* FindNamedType(CSymbol Name) const;
+    UE_API const CNamedType* FindNamedType(CSymbol Name) const;
 
     int32_t GetFirstNamedIndex() const { return _FirstNamedIndex; }
     int32_t NumNonNamedElements() const { return GetFirstNamedIndex(); }
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override;
-    virtual CUTF8String AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon) const override;
-    CUTF8String AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon, bool bLinkable) const;
+    UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
+    UE_API virtual CUTF8String AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon, ETypeStringFlag Flag) const override;
+    UE_API CUTF8String AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon, bool bLinkable, ETypeStringFlag Flag) const;
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
 
     // CNormalType interface.
-    virtual EComparability GetComparability() const override;
-    virtual bool IsPersistable() const override;
+    UE_API virtual EComparability GetComparability() const override;
+    UE_API virtual bool IsPersistable() const override;
 
 private:
     ElementArray _Elements;
@@ -801,7 +856,7 @@ private:
     mutable VisitStampType _LastVisitStamp;
 };
 
-class VERSECOMPILER_API CFunctionType : public CNormalType
+class CFunctionType : public CNormalType
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Function;
@@ -829,9 +884,9 @@ public:
     bool ImplicitlySpecialized() const                     { return _bImplicitlySpecialized; }
     const TArray<const CTypeVariable*>& GetTypeVariables() const { return _TypeVariables; }
 
-    static const CTypeBase* GetOrCreateParamType(CSemanticProgram&, CTupleType::ElementArray&& ParamTypes);
+    static UE_API const CTypeBase* GetOrCreateParamType(CSemanticProgram&, CTupleType::ElementArray&& ParamTypes);
 
-    static const CTypeBase* GetOrCreateParamType(CSemanticProgram&, CTupleType::ElementArray&& ParamTypes, int32_t FirstNamedIndex);
+    static UE_API const CTypeBase* GetOrCreateParamType(CSemanticProgram&, CTupleType::ElementArray&& ParamTypes, int32_t FirstNamedIndex);
 
     static ParamTypes AsParamTypes(CTypeBase const* const& Type)
     {
@@ -847,19 +902,21 @@ public:
         return AsParamTypes(_ParamsType);
     }
 
-    void BuildTypeVariableCode(CUTF8StringBuilder& Builder, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const;
-    void BuildTypeVariableCode(CUTF8StringBuilder& Builder) const
+    UE_API void BuildTypeVariableCode(CUTF8StringBuilder& Builder, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const;
+    void BuildTypeVariableCode(CUTF8StringBuilder& Builder, ETypeStringFlag Flag = ETypeStringFlag::Simple) const
     {
         TArray<const CFlowType*> VisitedFlowTypes;
-        BuildTypeVariableCode(Builder, VisitedFlowTypes, false);
+        BuildTypeVariableCode(Builder, VisitedFlowTypes, false, Flag);
     }
 
-    void BuildEffectAttributeCode(CUTF8StringBuilder& Builder) const;
-    void BuildParameterBlockCode(CUTF8StringBuilder& Builder, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const;
+    UE_API void BuildEffectAttributeCode(CUTF8StringBuilder& Builder) const;
+    UE_API void BuildParameterBlockCode(CUTF8StringBuilder& Builder, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const;
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override;
+    UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
+
+    UE_API bool CanBeCalledFromPredicts() const;
 
 private:
     const CTypeBase* _ParamsType;
@@ -881,7 +938,7 @@ inline ETypePolarity FlipPolarity(ETypePolarity Polarity)
     }
 }
 
-class VERSECOMPILER_API CFlowType : public CTypeBase
+class CFlowType : public CTypeBase
 {
 public:
     CFlowType(CSemanticProgram& Program, ETypePolarity Polarity, const CTypeBase* Child)
@@ -891,30 +948,32 @@ public:
     {
     }
 
-    ETypePolarity Polarity() const;
+    UE_API ETypePolarity Polarity() const;
 
-    const CTypeBase* GetChild() const;
+    UE_API const CTypeBase* GetChild() const;
 
-    void SetChild(const CTypeBase*) const;
+    UE_API void SetChild(const CTypeBase*) const;
 
     TSet<const CFlowType*>& FlowEdges() const
     {
         return _FlowEdges;
     }
 
-    void AddFlowEdge(const CFlowType*) const;
+    UE_API void AddFlowEdge(const CFlowType*) const;
 
-    void EmptyFlowEdges() const;
+    UE_API void EmptyFlowEdges() const;
 
-    virtual const CNormalType& GetNormalType() const override;
+    UE_API virtual const CNormalType& GetNormalType() const override;
 
     virtual CFlowType* AsFlowType() override { return this; }
 
     virtual const CFlowType* AsFlowType() const override { return this; }
 
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override;
+    UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
 
     virtual bool CanBeCustomAccessorDataType() const override { return false; }
+
+    virtual bool RequiresCastable() const override { return _Child->RequiresCastable(); }
 
 private:
     ETypePolarity _Polarity;
@@ -922,7 +981,7 @@ private:
     mutable TSet<const CFlowType*> _FlowEdges;
 };
 
-struct VERSECOMPILER_API STypeVariableSubstitution
+struct STypeVariableSubstitution
 {
     const CTypeVariable* _TypeVariable;
     const CTypeBase* _NegativeType;
@@ -944,7 +1003,7 @@ struct VERSECOMPILER_API STypeVariableSubstitution
     }
 };
 
-struct VERSECOMPILER_API SInstantiatedTypeVariable
+struct SInstantiatedTypeVariable
 {
     const CTypeBase* _NegativeType;
     const CTypeBase* _PositiveType;
@@ -965,7 +1024,7 @@ struct VERSECOMPILER_API SInstantiatedTypeVariable
 
 /// Type representing an instantiation of some underlying type.  This is used to
 /// lazily evaluate expensive type instantiation.
-class VERSECOMPILER_API CInstantiatedType : public CTypeBase
+class CInstantiatedType : public CTypeBase
 {
     virtual const CNormalType& GetNormalType() const override
     {
@@ -977,9 +1036,9 @@ class VERSECOMPILER_API CInstantiatedType : public CTypeBase
     }
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
-        return GetNormalType().AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable);
+        return GetNormalType().AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable, Flag);
     }
 
 protected:
@@ -1006,7 +1065,7 @@ private:
     mutable const CNormalType* _NormalType = nullptr;
 };
 
-class VERSECOMPILER_API CNamedType : public CValueType
+class CNamedType : public CValueType
 {
 public:
     static constexpr ETypeKind StaticTypeKind = ETypeKind::Named;
@@ -1024,9 +1083,9 @@ public:
 
     bool HasValue() const { return _HasValue; }
 
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override;
+    UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
 
-    const CTupleType& ToTupleType() const;
+    UE_API const CTupleType& ToTupleType() const;
 
     virtual CNamedType* AsNamedType() override { return this; }
 
@@ -1088,68 +1147,40 @@ private:
     bool _HasValue;
 };
 
-class VERSECOMPILER_API CIntType : public CNormalType
+class CIntType : public CNormalType
 {
 public:
     static constexpr ETypeKind StaticTypeKind = ETypeKind::Int;
 
-    // We use this to support unconstrained integers
-    struct Constraint : public TOptional<int64_t>
-    {
-        Constraint(int64_t Constraint)
-            : TOptional<int64_t>(Constraint) {}
-
-        friend bool operator<(const Constraint& lhs, const Constraint& rhs)
-        {
-            if (lhs == rhs)
-            {
-                return false;
-            }
-            if (!lhs) // LHS = unconstrained, RHS = constrained
-            {
-                return true;
-            }
-            if (!rhs) // LHS = constrained, RHS = unconstrained
-            {
-                return false;
-            }
-
-            return *lhs < *rhs;
-        }
-
-        friend bool operator<=(const Constraint& lhs, const Constraint& rhs) { return lhs == rhs || lhs < rhs; }
-        friend bool operator>(const Constraint& lhs, const Constraint& rhs) { return rhs < lhs; }
-        friend bool operator>=(const Constraint& lhs, const Constraint& rhs) { return lhs == rhs || rhs < lhs; }
-    };
-
-    CIntType(CSemanticProgram& Program, Constraint Min, Constraint Max)
+    CIntType(CSemanticProgram& Program, const FIntOrNegativeInfinity& Min, const FIntOrPositiveInfinity& Max)
         : CNormalType(StaticTypeKind, Program)
         , _MinInclusive(Min)
         , _MaxInclusive(Max)
     {
     }
 
-    Constraint GetMin() const { return _MinInclusive; }
-    Constraint GetMax() const { return _MaxInclusive; }
+    const FIntOrNegativeInfinity& GetMin() const { return _MinInclusive; }
+    const FIntOrPositiveInfinity& GetMax() const { return _MaxInclusive; }
 
     bool IsInhabitable() const { return GetMin() <= GetMax(); }
 
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override;
+    UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
 
     virtual EComparability GetComparability() const override { return EComparability::ComparableAndHashable; }
 
     virtual bool IsPersistable() const override { return true; }
 
     virtual bool CanBeCustomAccessorDataType() const override { return true; }
+    virtual bool CanBePredictsVarDataType() const override { return true; }
 
 private:
-    Constraint _MinInclusive;
-    Constraint _MaxInclusive;
+    FIntOrNegativeInfinity _MinInclusive;
+    FIntOrPositiveInfinity _MaxInclusive;
 };
 
 // the float type is a special form of CFloatType where _MaxInclusive is NaN. The only other way NaN can be encoded is for the NaN literal intrinsic.
 // Given these constraints on NaN, we simpify our implementation by turning all doubles into a total order via CMath::FloatRanking.
-class VERSECOMPILER_API CFloatType : public CNormalType
+class CFloatType : public CNormalType
 {
 public:
     static constexpr ETypeKind StaticTypeKind = ETypeKind::Float;
@@ -1172,12 +1203,13 @@ public:
     bool IsIntrinsicFloatType() const { return std::isnan(GetMax()) && GetMin() == -INFINITY; }
 
     // The only reason we preserve the "original" doubles is for AsCode.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override;
+    UE_API virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override;
 
     virtual EComparability GetComparability() const override { return EComparability::ComparableAndHashable; }
     virtual bool IsPersistable() const override { return true; }
 
     virtual bool CanBeCustomAccessorDataType() const override { return true; }
+    virtual bool CanBePredictsVarDataType() const override { return true; }
 
 private:
     double _MinInclusive;
@@ -1269,12 +1301,19 @@ namespace SemanticTypeUtils
     {
         Yes,
         NotEditableType,
-        MissingConcreteOrEditable,
-        MissingConcrete
+        MissingConcrete,
+        CastableTypesNotEditable,
     };
     VERSECOMPILER_API const char* IsEditableToCMessage(EIsEditable IsEditable);
-    VERSECOMPILER_API EIsEditable IsEditableType(const uLang::CTypeBase* Type, bool bAllowNonConcreteClasses);
+    VERSECOMPILER_API EIsEditable IsEditableType(const uLang::CTypeBase* Type, const CAstPackage* ContextPackage);
+    VERSECOMPILER_API EIsEditable IsEditableClassType(const uLang::CTypeBase* Type);
+
+    VERSECOMPILER_API const CTypeBase* RemovePointer(const CTypeBase* Type /* can be null */, ETypePolarity Polarity);
+    VERSECOMPILER_API const CTypeBase* RemoveReference(const CTypeBase* Type /* can be null */, ETypePolarity Polarity);
+    VERSECOMPILER_API CClassDefinition* EnclosingClassOfDataDefinition(const CDataDefinition* Def /* can be null */);
 }
 
 
 }  // namespace uLang
+
+#undef UE_API

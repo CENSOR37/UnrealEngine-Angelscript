@@ -132,6 +132,9 @@ public:
 
 	/** Set the selected bone */
 	virtual void SetSelectedBone(const FName& InBoneName, ESelectInfo::Type InSelectInfo) = 0;
+	
+	/** Set the selected bone(s) */
+	virtual void SetSelectedBones(const TArray<FName>& InBoneNames, ESelectInfo::Type InSelectInfo) = 0;
 
 	/** Deselect everything that is currently selected */
 	virtual void DeselectAll() = 0;
@@ -140,7 +143,7 @@ public:
 	virtual TArray<TSharedPtr<ISkeletonTreeItem>> GetSelectedItems() const = 0;
 
 	/** Select items using the passed in predicate  */
-	virtual void SelectItemsBy(TFunctionRef<bool(const TSharedRef<ISkeletonTreeItem>& /* InItem */, bool& /* bInOutExpand */)> Predicate) const = 0;
+	virtual void SelectItemsBy(TFunctionRef<bool(const TSharedRef<ISkeletonTreeItem>& /* InItem */, bool& /* bInOutExpand */)> Predicate, const ESelectInfo::Type SelectInfo = ESelectInfo::Direct) const = 0;
 
 	/** Duplicate the socket and select it */
 	virtual void DuplicateAndSelectSocket(const FSelectedSocketInfo& SocketInfoToDuplicate, const FName& NewParentBoneName = FName()) = 0;
@@ -162,4 +165,7 @@ public:
 
 	/** Get the pinned commands widget, if any, for this tree */
 	virtual TSharedPtr<IPinnedCommandList> GetPinnedCommandList() const = 0;
+
+	/** Function to reset the transforms of selected bones */
+	virtual void ResetBoneTransforms(const bool bSelectedOnly) = 0;
 };

@@ -182,6 +182,13 @@ public:
 	virtual bool IsEnabledByDefault(bool bAllowEnginePluginsEnabledByDefault) const = 0;
 
 	/**
+	 * Determines if the plugin is mounted.
+	 *
+	 * @return True if the plugin is currently mounted.
+	 */
+	virtual bool IsMounted() const = 0;
+
+	/**
 	 * Determines if the plugin is should be displayed in-editor for the user to enable/disable freely.
 	 *
 	 * @return True if the plugin should be hidden.
@@ -210,10 +217,12 @@ public:
 	virtual const FString& GetVersePath() const = 0;
 
 	/**
-	 * Sets the Verse path to the root of the plugin's content directory
-	 * @param InVersePath Verse path to set
+	 * Gets the engine version that this plugin was deprecated.  If unset
+	 * then this plugin is not deprecated.
+	 *
+	 * @return Deprecated engine version.  This may be an empty string.
 	 */
-	virtual void SetVersePath(FString&& InVersePath) = 0;
+	virtual const FString& GetDeprecatedEngineVersion() const = 0;
 
 	/**
 	 * Return the Verse language version to compile the plugin with (if unspecified, the latest stable version is used)
@@ -221,10 +230,9 @@ public:
 	virtual TOptional<uint32> GetVerseVersion() const = 0;
 
 	/**
-	 * Sets the Verse language version to compile the plugin with (if unspecified, the latest stable version is used)
-	 * @param InVerseVersion Verse version to set on the plugin
+	 * Return whether Scene Graph is enabled or not. This impacts which Verse asset digest is generated.
 	 */
-	virtual void SetVerseVersion(TOptional<uint32> InVerseVersion) = 0;
+	virtual bool IsSceneGraphEnabled() const = 0;
 
 	/**
 	 * Returns the plugin's location
@@ -434,6 +442,15 @@ public:
 	 */
 	virtual TArray<TSharedRef<IPlugin>> GetDiscoveredPlugins() = 0;
 
+	/**
+	 * Returns the set of plugins compiled into the current application and enabled at startup.
+	 * For internal use only.
+	 * TODO: Needs improved for the GameFeaturePlugin system to one day remove the concept of LoadedAsBuiltIn
+	 * 
+	 * @return set of plugin names.
+	 */
+	UE_INTERNAL virtual const TSet<FString>& GetPluginsEnabledAtStartup() const = 0;
+
 #if WITH_EDITOR
 	/**
 	 * Returns the set of built-in plugin names
@@ -532,17 +549,27 @@ public:
 	/**
 	 * Start loading localization data for an explicitly loaded plugin that has previously been mounted via one of the MountExplicitlyLoadedPlugin functions.
 	 * @note Localization data is ref-counted, so this should be paired with a call to UnmountExplicitlyLoadedPluginLocalizationData.
+	 * 
+	 * @param PluginName The name of the plugin to load the localization data for.
+	 * @param Notification An optional notification function to call when the localization data load has finished (from any thread), or immediately if there was no localization data to load.
+	 *            bLoadedLocalization corresponds to the return value of this function.
+	 * 
 	 * @return True if localization data started to load, or false if the plugin was missing or had no localization data to load.
 	 */
-	virtual bool MountExplicitlyLoadedPluginLocalizationData(const FString& PluginName) = 0;
+	virtual bool MountExplicitlyLoadedPluginLocalizationData(const FString& PluginName, TUniqueFunction<void(bool bLoadedLocalization, const FString& PluginName)>&& Notification = nullptr) = 0;
 
 	/**
 	 * Start unloading localization data for an explicitly loaded plugin that had its localization data mounted via MountExplicitlyLoadedPluginLocalizationData.
 	 * @note Localization data is ref-counted, so this should be paired with a call to MountExplicitlyLoadedPluginLocalizationData.
 	 * @note Localization data is also automatically (and regardless of ref-count) unloaded when calling UnmountExplicitlyLoadedPlugin.
+	 *
+	 * @param PluginName The name of the plugin to unload the localization data for.
+	 * @param Notification An optional notification function to call when the localization data unload has finished (from any thread), or immediately if there was no localization data to unload.
+	 *            bUnloadedLocalization corresponds to the return value of this function.
+	 *
 	 * @return True if localization data started to unload, or false if the plugin was missing or had no localization data to unload.
 	 */
-	virtual bool UnmountExplicitlyLoadedPluginLocalizationData(const FString& PluginName) = 0;
+	virtual bool UnmountExplicitlyLoadedPluginLocalizationData(const FString& PluginName, TUniqueFunction<void(bool bUnloadedLocalization, const FString& PluginName)>&& Notification = nullptr) = 0;
 
 	/**
 	 * Marks an explicitly loaded plugin as disabled, unmounts its content (does not work on plugins with compiled modules).
@@ -563,9 +590,12 @@ public:
 	virtual FName PackageNameFromModuleName(FName ModuleName) = 0;
 
 	/**
-	* Does a reverse lookup to try to figure out what the package name is from a VersePath
+	* Enumerates all mounted plug-ins to find mount points that the Verse path maps to.
+	* 
+	* @param VersePath The full Verse path to check against the plug-in Verse path.
+	* @param Callback Function to call for each plug-in that maps to the Verse path. Return false to stop enumerating.
 	*/
-	virtual bool TrySplitVersePath(const UE::Core::FVersePath& VersePath, FName& OutPackageName, FString& OutLeafPath) = 0;
+	UE_INTERNAL virtual void EnumerateVersePathMountPoints(const UE::Core::FVersePath& VersePath, TFunctionRef<bool(FStringView /*MountedAssetPath*/, FStringView /*LeafPath*/)> Callback) = 0;
 
 	/**
 	 * Determines if a content-only project requires a temporary target due to having a plugin enabled
@@ -588,7 +618,8 @@ public:
 	 * @param PlatformName The name of the platform this config is made for
 	 * @param StagedPluginsFile A path to a file that contains all plugins that have been staged, and should be evaluated
 	 */
-	virtual bool IntegratePluginsIntoConfig(FConfigCacheIni& ConfigSystem, const TCHAR* EngineIniName, const TCHAR* PlatformName, const TCHAR* StagedPluginsFile) = 0;
+	UE_DEPRECATED(5.6, "This has never worked and is unsafe. Do not call this function")
+	virtual bool IntegratePluginsIntoConfig(FConfigCacheIni& ConfigSystem, const TCHAR* EngineIniName, const TCHAR* PlatformName, const TCHAR* StagedPluginsFile) { return false; }
 
 	/**
 	* Set root directories for where to find binaries for plugins.

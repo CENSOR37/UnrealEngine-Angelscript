@@ -1,13 +1,16 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
 #include "MassEntityTypes.h"
+#include "MassEntityHandle.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassNavigationSubsystem.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassAvoidanceFragments.generated.h"
 
 USTRUCT()
-struct MASSNAVIGATION_API FMassMovingAvoidanceParameters : public FMassConstSharedFragment
+struct FMassMovingAvoidanceParameters : public FMassConstSharedFragment
 {
 	GENERATED_BODY()
 
@@ -56,6 +59,7 @@ struct MASSNAVIGATION_API FMassMovingAvoidanceParameters : public FMassConstShar
 	UPROPERTY(EditAnywhere, Category = "Separation", meta = (ClampMin = "0", ForceUnits="x"))
 	float SeparationRadiusScale = 0.9f;
 
+	
 	/** Separation force stiffness between agents and obstacles. Range: 100..500 N/cm */
 	UPROPERTY(EditAnywhere, Category = "Separation", meta = (ClampMin = "0"))
 	float ObstacleSeparationStiffness = 250.f;
@@ -72,6 +76,7 @@ struct MASSNAVIGATION_API FMassMovingAvoidanceParameters : public FMassConstShar
 	UPROPERTY(EditAnywhere, Category = "Separation", meta = (ClampMin = "0", ForceUnits="cm"))
 	float EnvironmentSeparationDistance = 50.f;
 
+	
 	/** How far in the future the agent reacts to collisions. Range: 1..3, Indoor humans 1.4, outdoor humans 2.4 (seconds). */
 	UPROPERTY(EditAnywhere, Category = "Predictive Avoidance", meta = (ClampMin = "0.1", ForceUnits="s"))
 	float PredictiveAvoidanceTime = 2.5f;
@@ -94,7 +99,7 @@ struct MASSNAVIGATION_API FMassMovingAvoidanceParameters : public FMassConstShar
 };
 
 USTRUCT()
-struct MASSNAVIGATION_API FMassStandingAvoidanceParameters : public FMassConstSharedFragment
+struct FMassStandingAvoidanceParameters : public FMassConstSharedFragment
 {
 	GENERATED_BODY()
 
@@ -145,7 +150,7 @@ struct MASSNAVIGATION_API FMassStandingAvoidanceParameters : public FMassConstSh
 	UPROPERTY(EditAnywhere, Category = "Ghost", meta = (ClampMin = "0", ForceUnits="N/cm"))
 	float GhostSeparationStiffness = 200.0f;
 
-	/** Much much avoidance is scaled for moving obstacles. Range: 1..5. */
+	/** How much avoidance is scaled for moving obstacles. Range: 1..5. */
 	UPROPERTY(EditAnywhere, Category = "Ghost", meta = (ClampMin = "0", ForceUnits="x"))
 	float MovingObstacleAvoidanceScale = 3.0f;
 
@@ -160,13 +165,13 @@ struct MASSNAVIGATION_API FMassStandingAvoidanceParameters : public FMassConstSh
 
 
 /** Edge with normal */
-struct MASSNAVIGATION_API FNavigationAvoidanceEdge
+struct FNavigationAvoidanceEdge
 {
 	FNavigationAvoidanceEdge(const FVector InStart, const FVector InEnd)
 	{
 		Start = InStart;
 		End = InEnd;
-		LeftDir = FVector::CrossProduct((End - Start).GetSafeNormal(), FVector::UpVector);
+		LeftDir = FVector::CrossProduct((End - Start), FVector::UpVector).GetSafeNormal();
 	}
 	FVector Start = FVector::ZeroVector;
 	FVector End = FVector::ZeroVector;
@@ -174,10 +179,22 @@ struct MASSNAVIGATION_API FNavigationAvoidanceEdge
 };
 
 USTRUCT()
-struct MASSNAVIGATION_API FMassNavigationEdgesFragment : public FMassFragment
+struct FMassNavigationEdgesFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
-	static const int MaxEdgesCount = 8;
+	static constexpr int MaxEdgesCount = 16;
 	TArray<FNavigationAvoidanceEdge, TFixedAllocator<MaxEdgesCount>> AvoidanceEdges;
+
+	/* Set to true if the edges already account for the agent radius. */
+	bool bExtrudedEdges = false;
+};
+
+USTRUCT()
+struct FMassAvoidanceEntitiesToIgnoreFragment : public FMassFragment
+{
+	GENERATED_BODY()
+
+	static constexpr int EntityCount = 4;
+	TArray<FMassEntityHandle, TFixedAllocator<EntityCount>> EntitiesToIgnore;
 };

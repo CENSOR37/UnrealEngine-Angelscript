@@ -91,8 +91,8 @@ struct SActorDescTreeLabel : FSceneOutlinerCommonLabelData, public SCompoundWidg
 				.Padding(FSceneOutlinerDefaultTreeItemMetrics::IconPadding())
 				[
 					SNew(SBox)
-					.WidthOverride(FSceneOutlinerDefaultTreeItemMetrics::IconSize())
-					.HeightOverride(FSceneOutlinerDefaultTreeItemMetrics::IconSize())
+					.WidthOverride(static_cast<float>(FSceneOutlinerDefaultTreeItemMetrics::IconSize()))
+					.HeightOverride(static_cast<float>(FSceneOutlinerDefaultTreeItemMetrics::IconSize()))
 					[
 						SNew(SImage)
 						.Image(this, &SActorDescTreeLabel::GetIcon)
@@ -312,6 +312,7 @@ void FActorDescTreeItem::CopyActorFilePathtoClipboard() const
 		if (FPackageName::TryConvertLongPackageNameToFilename(ActorDescInstance->GetActorPackage().ToString(), PackageFilename, FPackageName::GetAssetPackageExtension()))
 		{
 			FString Result = FPaths::ConvertRelativePathToFull(PackageFilename);
+			FPaths::MakePlatformFilename(Result);
 			FPlatformApplicationMisc::ClipboardCopy(*Result);
 		}
 	}

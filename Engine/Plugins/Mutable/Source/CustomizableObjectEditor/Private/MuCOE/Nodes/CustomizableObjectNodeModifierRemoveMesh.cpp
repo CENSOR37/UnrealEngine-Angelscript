@@ -3,7 +3,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierRemoveMesh.h"
 
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
-#include "MuCOE/ICustomizableObjectEditor.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectGraphEditorToolkit.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
 
 class UCustomizableObjectNodeRemapPins;
@@ -19,6 +19,9 @@ void UCustomizableObjectNodeModifierRemoveMesh::AllocateDefaultPins(UCustomizabl
 	RemoveMeshPin->bDefaultValueIsIgnored = true;
 
 	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Modifier, FName("Modifier"));
+
+	//Create Node Modifier Common Pins
+	Super::AllocateDefaultPins(RemapPins);
 }
 
 
@@ -32,9 +35,9 @@ void UCustomizableObjectNodeModifierRemoveMesh::PinConnectionListChanged(UEdGrap
 {
 	Super::PinConnectionListChanged(Pin);
 
-	if (Pin == OutputPin())
+	if (Pin == GetOutputPin())
 	{
-		TSharedPtr<ICustomizableObjectEditor> Editor = GetGraphEditor();
+		TSharedPtr<FCustomizableObjectGraphEditorToolkit> Editor = GetGraphEditor();
 
 		if (Editor.IsValid())
 		{
@@ -46,7 +49,9 @@ void UCustomizableObjectNodeModifierRemoveMesh::PinConnectionListChanged(UEdGrap
 FText UCustomizableObjectNodeModifierRemoveMesh::GetTooltipText() const
 {
 	return LOCTEXT("Remove_Mesh_Tooltip",
-	"Removes the faces of a material that are defined only by vertexes shared by the material and the input mesh.It also removes any vertex\nand edge that only define deleted faces, they are not left dangling. If the mesh removed covers at least all the faces included in one or\nmore layout blocs, those blocs are removed, freeing final texture layout space.");
+	"Removes the faces of a mesh section that are defined only by the vertexes shared by said mesh section and the input mesh. \n"
+	"It also removes any vertex and edge that only define deleted faces. \n"
+	"If the removed mesh covers all the faces included in one or more layout blocks those blocks get removed, freeing layout space in the final texture.");
 }
 
 bool UCustomizableObjectNodeModifierRemoveMesh::IsSingleOutputNode() const

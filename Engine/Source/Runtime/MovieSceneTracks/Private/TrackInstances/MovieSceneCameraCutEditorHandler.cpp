@@ -8,6 +8,7 @@
 #include "Evaluation/CameraCutPlaybackCapability.h"
 #include "IMovieScenePlayer.h"
 #include "LevelEditorViewport.h"
+#include "MovieSceneTracksSettings.h"
 #include "Systems/MovieSceneMotionVectorSimulationSystem.h"
 #include "TrackInstances/MovieSceneCameraCutTrackInstance.h"
 #include "TrackInstances/MovieSceneCameraCutViewportPreviewer.h"
@@ -17,12 +18,17 @@ namespace UE::MovieScene
 
 bool FPreAnimatedCameraCutEditorTraits::ShouldHandleViewportCameraCuts(UWorld* ViewportWorld)
 {
+	const bool bSupportsSimulateWorlds = GetDefault<UMovieSceneTracksSettings>()->GetPreviewCameraCutsInSimulate();
+
 	return ViewportWorld && 
 		// We can handle editor worlds, and game worlds that don't have an active player controller/pawn,
-		// such as PIE/SIE where the user has "ejected" out of the player controller.
+		// such as PIE/SIE where the user has "ejected" out of the player controller, as long as the user
+		// hasn't opt out of that in the settings.
 		(ViewportWorld->WorldType == EWorldType::Editor || 
 			ViewportWorld->WorldType == EWorldType::EditorPreview ||
-			(ViewportWorld->WorldType == EWorldType::PIE && 
+			(
+				bSupportsSimulateWorlds &&
+				ViewportWorld->WorldType == EWorldType::PIE && 
 				GEditor && GEditor->bIsSimulatingInEditor));
 }
 
@@ -32,7 +38,6 @@ FPreAnimatedCameraCutEditorState FPreAnimatedCameraCutEditorTraits::CachePreAnim
 	FPreAnimatedCameraCutEditorState CachedValue;
 	CachedValue.ViewportLocation = InKey->GetViewLocation();
 	CachedValue.ViewportRotation = InKey->GetViewRotation();
-	CachedValue.ViewportFOV = InKey->ViewFOV;
 	return CachedValue;
 }
 
@@ -46,7 +51,8 @@ void FPreAnimatedCameraCutEditorTraits::RestorePreAnimatedValue(
 		return;
 	}
 
-	// Check that our pointer is still valid by searching it in active viewports.
+	// Check that our pointer is still valid by searching it in active viewports,
+	// in case the user removed that viewport since we cached the pre-animated state.
 	if (GEditor->GetLevelViewportClients().Find(InKey) == INDEX_NONE)
 	{
 		return;
@@ -75,7 +81,7 @@ void FPreAnimatedCameraCutEditorTraits::RestorePreAnimatedValue(
 	{
 		InKey->SetViewLocation(CachedValue.ViewportLocation);
 		InKey->SetViewRotation(CachedValue.ViewportRotation);
-		InKey->ViewFOV = CachedValue.ViewportFOV;
+		InKey->ViewFOV = InKey->FOVAngle;
 	}
 
 	InKey->SetCinematicActorLock(nullptr);
@@ -312,7 +318,7 @@ void FCameraCutEditorHandler::SetCameraCutForViewport(
 			FPreAnimatedCameraCutEditorState CachedValue = PreAnimatedStorage->GetCachedValue(StorageIndex);
 			ViewLocation = CachedValue.ViewportLocation;
 			ViewRotation = CachedValue.ViewportRotation;
-			ViewFOV = CachedValue.ViewportFOV;
+			ViewFOV = ViewportClient.FOVAngle;
 		}
 	}
 
@@ -442,7 +448,7 @@ void FCameraCutEditorHandler::ReleaseCameraCutForViewport(
 		FPreAnimatedCameraCutEditorState CachedValue = PreAnimatedStorage->GetCachedValue(StorageIndex);
 		ViewportClient.SetViewLocation(CachedValue.ViewportLocation);
 		ViewportClient.SetViewRotation(CachedValue.ViewportRotation);
-		ViewportClient.ViewFOV = CachedValue.ViewportFOV;
+		ViewportClient.ViewFOV = ViewportClient.FOVAngle;
 	}
 
 	// Actually release control.

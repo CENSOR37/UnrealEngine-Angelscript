@@ -3,19 +3,20 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Async/UniqueLock.h"
+#include "AutoRTFM.h"
 #include "HAL/Allocators/CachedOSPageAllocator.h"
 #include "HAL/Allocators/CachedOSVeryLargePageAllocator.h"
 #include "HAL/Allocators/PooledVirtualMemoryAllocator.h"
-#include "HAL/CriticalSection.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "HAL/MallocBinnedCommon.h"
+#include "HAL/PlatformMutex.h"
 #include "HAL/UnrealMemory.h"
 #include "Math/NumericLimits.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Fork.h"
 #include "Templates/Atomic.h"
 
-struct FGenericMemoryStats;
 
 #define UE_MB2_MAX_CACHED_OS_FREES (64)
 #if PLATFORM_64BITS
@@ -27,19 +28,11 @@ struct FGenericMemoryStats;
 #define UE_MB2_LARGE_ALLOC					65536		// Alignment of OS-allocated pointer - pool-allocated pointers will have a non-aligned pointer
 
 #if AGGRESSIVE_MEMORY_SAVING
-#	define UE_MB2_MAX_SMALL_POOL_SIZE		(13104)		// Maximum bin size in SmallBinSizes in cpp file
+#	define UE_MB2_MAX_SMALL_POOL_SIZE		(13104)		// Maximum bin size in SmallBinSizesInternal in cpp file
 #	define UE_MB2_SMALL_POOL_COUNT			48
 #else
-#	define UE_MB2_MAX_SMALL_POOL_SIZE		(32768-16)	// Maximum bin size in SmallBinSizes in cpp file
+#	define UE_MB2_MAX_SMALL_POOL_SIZE		(32768-16)	// Maximum bin size in SmallBinSizesInternal in cpp file
 #	define UE_MB2_SMALL_POOL_COUNT			51
-#endif
-
-
-// When book keeping is at the end of FFreeBlock, MallocBinned2 cannot tell if the allocation comes from a large allocation (higher than 64KB, also named as "OSAllocation") 
-// or from VeryLargePageAllocator that fell back to FCachedOSPageAllocator. In both cases the allocation (large or small) might be aligned to 64KB.
-// bookKeeping at the end needs to be disabled if we want VeryLargePageAllocator to properly fallback to regular TCachedOSPageAllocator if needed
-#ifndef UE_MB2_BOOKKEEPING_AT_THE_END_OF_LARGEBLOCK
-#	define UE_MB2_BOOKKEEPING_AT_THE_END_OF_LARGEBLOCK 0
 #endif
 
 // If we are emulating forking on a windows server or are a linux server, enable support for avoiding dirtying pages owned by the parent. 
@@ -51,14 +44,10 @@ struct FGenericMemoryStats;
 #define UE_MB2_ALLOCATOR_STATS_VALIDATION	(UE_MB2_ALLOCATOR_STATS && 0)
 
 #if UE_MB2_ALLOCATOR_STATS_VALIDATION
-#	include "Misc/ScopeLock.h"
-
 	extern int64 AllocatedSmallPoolMemoryValidation;
-	extern FCriticalSection ValidationCriticalSection;
+	extern UE::FPlatformRecursiveMutex ValidationCriticalSection;
 	extern int32 RecursionCounter;
 #endif
-
-extern int32 EnableLegacyCachedOSPageAllocatorFreeMemReporting;
 
 // Canary value used in FFreeBlock
 // A constant value unless we're compiled with fork support in which case there are two values identifying whether the page
@@ -83,6 +72,8 @@ class FMallocBinned2 : public TMallocBinnedCommon<FMallocBinned2, UE_MB2_SMALL_P
 	struct FFreeBlock;
 
 public:
+	struct FPoolTable;
+
 	struct FPoolInfo
 	{
 		enum class ECanary : uint16
@@ -148,20 +139,13 @@ private:
 		FORCEINLINE void* AllocateBin()
 		{
 			--NumFreeBins;
-#if !UE_USE_VERYLARGEPAGEALLOCATOR || !UE_MB2_BOOKKEEPING_AT_THE_END_OF_LARGEBLOCK
+			// this is a pointer to a whole 64KB block
 			if (IsAligned(this, UE_MB2_LARGE_ALLOC))
 			{
 				return (uint8*)this + UE_MB2_LARGE_ALLOC - (NumFreeBins + 1) * BinSize;
 			}
-#else
-			if (IsAligned((uintptr_t)this + sizeof(FFreeBlock), UE_MB2_LARGE_ALLOC))
-			{
-				// The book keeping FreeBlock is at the end of the "page" so we align down to get to the beginning of the page
-				const uintptr_t Ptr = AlignDown((uintptr_t)this, UE_MB2_LARGE_ALLOC);
-				// And we offset the returned pointer based on how many free blocks are left.
-				return (uint8*)Ptr + (NumFreeBins * BinSize);
-			}
-#endif
+
+			// this is a pointer to a single bin within the 64KB block
 			return (uint8*)this + (NumFreeBins * BinSize);
 		}
 
@@ -189,7 +173,7 @@ private:
 
 		void LinkToFront(FPoolInfo* Pool);
 
-		FPoolInfo& PushNewPoolToFront(FMallocBinned2& Allocator, uint32 InBytes, uint32 InPoolIndex);
+		FPoolInfo& PushNewPoolToFront(FMallocBinned2& Allocator, FPoolTable& Table, uint32 InPoolIndex);
 
 		void ValidateActivePools() const;
 		void ValidateExhaustedPools() const;
@@ -198,14 +182,21 @@ private:
 		FPoolInfo* Front = nullptr;
 	};
 
+public:
 	/** Pool table. */
 	struct FPoolTable
 	{
 		FPoolList ActivePools;
 		FPoolList ExhaustedPools;
-		uint32    BinSize = 0;
+		uint32 BinSize = 0;
 
-		FCriticalSection Mutex;
+#if UE_MB2_ALLOCATOR_STATS
+		uint32 TotalUsedBins = 0;			// Used to calculated load factor, i.e.: 
+		uint32 TotalAllocatedBins = 0;		// used bins divided by total bins number in all allocated blocks
+		uint32 TotalAllocatedMem = 0;
+#endif
+
+		UE::FPlatformRecursiveMutex Mutex;
 
 		FPoolTable() = default;
 	};
@@ -213,6 +204,7 @@ private:
 	// Pool tables for different pool sizes
 	FPoolTable SmallPoolTables[UE_MB2_SMALL_POOL_COUNT];
 
+private:
 #if BINNED2_FORK_SUPPORT
 	EBlockCanary CurrentCanary = EBlockCanary::PreFork; // The value of the canary for pages we have allocated this side of the fork 
 	EBlockCanary OldCanary = EBlockCanary::PreFork;		// If we have forked, the value canary of old pages we should avoid touching 
@@ -241,11 +233,7 @@ private:
 
 	static FORCEINLINE FFreeBlock* GetPoolHeaderFromPointer(void* Ptr)
 	{
-#if !UE_USE_VERYLARGEPAGEALLOCATOR || !UE_MB2_BOOKKEEPING_AT_THE_END_OF_LARGEBLOCK
 		return (FFreeBlock*)AlignDown(Ptr, UE_MB2_LARGE_ALLOC);
-#else
-		return (FFreeBlock*)(AlignDown((uintptr_t) Ptr, UE_MB2_LARGE_ALLOC) + UE_MB2_LARGE_ALLOC - sizeof(FFreeBlock));
-#endif
 	}
 
 public:
@@ -255,10 +243,11 @@ public:
 	// FMalloc interface.
 	CORE_API virtual bool IsInternallyThreadSafe() const override;
 
+	UE_AUTORTFM_NOAUTORTFM
 	FORCEINLINE virtual void* Malloc(SIZE_T Size, uint32 Alignment) override
 	{
 #if UE_MB2_ALLOCATOR_STATS_VALIDATION
-		FScopeLock Lock(&ValidationCriticalSection);
+		UE::TUniqueLock Lock(ValidationCriticalSection);
 		++RecursionCounter;
 		void *Result = MallocInline(Size, Alignment);
 		if (!IsOSAllocation(Result))
@@ -282,6 +271,7 @@ public:
 #endif
 	}
 
+protected:
 	FORCEINLINE void* MallocInline(SIZE_T Size, uint32 Alignment)
 	{
 		// Only allocate from the small pools if the size is small enough and the alignment isn't crazy large.
@@ -309,16 +299,7 @@ public:
 
 	FORCEINLINE static bool UseSmallAlloc(SIZE_T Size, uint32 Alignment)
 	{
-#if UE_USE_VERYLARGEPAGEALLOCATOR && UE_MB2_BOOKKEEPING_AT_THE_END_OF_LARGEBLOCK
-		if (Alignment > UE_MBC_MIN_SMALL_POOL_ALIGNMENT)
-		{
-			Size = Align(Size, Alignment);
-		}
-		const bool bResult = (Size <= UE_MB2_MAX_SMALL_POOL_SIZE);
-#else
-		const bool bResult = ((Size <= UE_MB2_MAX_SMALL_POOL_SIZE) & (Alignment <= UE_MBC_MIN_SMALL_POOL_ALIGNMENT)); // one branch, not two
-#endif
-		return bResult;
+		return ((Size <= UE_MB2_MAX_SMALL_POOL_SIZE) & (Alignment <= UE_MBC_MIN_SMALL_POOL_ALIGNMENT)); // one branch, not two
 	}
 
 	CORE_API void* MallocSelect(SIZE_T Size, uint32 Alignment, bool bUseSmallPool);
@@ -327,6 +308,8 @@ public:
 		return MallocSelect(Size, Alignment, UseSmallAlloc(Size, Alignment));
 	}
 
+public:
+	UE_AUTORTFM_NOAUTORTFM
 	FORCEINLINE virtual void* Realloc(void* Ptr, SIZE_T NewSize, uint32 Alignment) override
 	{
 #if UE_MB2_ALLOCATOR_STATS_VALIDATION
@@ -337,7 +320,7 @@ public:
 			ensure(GetAllocationSize(Ptr, OldSize));
 		}
 
-		FScopeLock Lock(&ValidationCriticalSection);
+		UE::TUniqueLock Lock(ValidationCriticalSection);
 		++RecursionCounter;
 		void *Result = ReallocInline(Ptr, NewSize, Alignment);
 		if (!bOldIsOsAllocation)
@@ -365,17 +348,10 @@ public:
 #endif
 	}
 
+protected:
 	FORCEINLINE void* ReallocInline(void* Ptr, SIZE_T NewSize, uint32 Alignment) 
 	{
-#if UE_USE_VERYLARGEPAGEALLOCATOR && UE_MB2_BOOKKEEPING_AT_THE_END_OF_LARGEBLOCK
-		if (Alignment > UE_MBC_MIN_SMALL_POOL_ALIGNMENT && (NewSize <= UE_MB2_MAX_SMALL_POOL_SIZE))
-		{
-			NewSize = Align(NewSize, Alignment);
-		}
-		if (NewSize <= UE_MB2_MAX_SMALL_POOL_SIZE)
-#else
 		if (NewSize <= UE_MB2_MAX_SMALL_POOL_SIZE && Alignment <= UE_MBC_MIN_SMALL_POOL_ALIGNMENT) // one branch, not two
-#endif
 		{
 			FPerThreadFreeBlockLists* Lists = GMallocBinnedPerThreadCaches ? FPerThreadFreeBlockLists::Get() : nullptr;
 			if (Lists && (!Ptr || !IsOSAllocation(Ptr)))
@@ -419,9 +395,7 @@ public:
 						{
 							const bool bDidPush = Lists->Free(Ptr, PoolIndex, BinSize);
 							checkSlow(bDidPush);
-#if UE_MB2_ALLOCATOR_STATS
-							Lists->AllocatedMemory -= BinSize;
-#endif
+							UE_MBC_UPDATE_STATS(Lists->AllocatedMemory -= BinSize);
 						}
 
 						return Result;
@@ -433,10 +407,12 @@ public:
 		return Result;
 	}
 
+public:
+	UE_AUTORTFM_NOAUTORTFM
 	FORCEINLINE virtual void Free(void* Ptr) override
 	{
 #if UE_MB2_ALLOCATOR_STATS_VALIDATION
-		FScopeLock Lock(&ValidationCriticalSection);
+		UE::TUniqueLock Lock(ValidationCriticalSection);
 		++RecursionCounter;
 		if (!IsOSAllocation(Ptr))
 		{
@@ -459,6 +435,7 @@ public:
 #endif
 	}
 
+protected:
 	FORCEINLINE void FreeInline(void* Ptr)
 	{
 		if (!IsOSAllocation(Ptr))
@@ -471,9 +448,7 @@ public:
 				// If canary is invalid we will assert in FreeExternal. Otherwise it's the pre-fork canary and we will turn this free into a no-op.
 				if (BasePtr->CanaryAndForkState == CurrentCanary && Lists->Free(Ptr, BasePtr->PoolIndex, BinSize))
 				{
-#if UE_MB2_ALLOCATOR_STATS
-					Lists->AllocatedMemory -= BinSize;
-#endif
+					UE_MBC_UPDATE_STATS(Lists->AllocatedMemory -= BinSize);
 					return;
 				}
 			}
@@ -481,6 +456,7 @@ public:
 		FreeExternal(Ptr);
 	}
 
+public:
 	FORCEINLINE bool GetSmallAllocationSize(void* Ptr, SIZE_T& SizeOut) const
 	{
 		if (!IsOSAllocation(Ptr))
@@ -514,14 +490,13 @@ public:
 	CORE_API virtual void OnMallocInitialized() override;
 	CORE_API virtual void OnPreFork() override;
 	CORE_API virtual void OnPostFork() override;
-	virtual uint64 GetFreeCachedMemorySize() const
+	virtual uint64 GetImmediatelyFreeableCachedMemorySize() const override
 	{
-		if (EnableLegacyCachedOSPageAllocatorFreeMemReporting)
-		{
-			return CachedOSPageAllocator.GetCachedFreeTotal();
-		}
-
 		return CachedOSPageAllocator.GetCachedImmediatelyFreeable();
+	}
+	virtual uint64 GetTotalFreeCachedMemorySize() const override
+	{
+		return CachedOSPageAllocator.GetCachedFreeTotal();
 	}
 	// End FMalloc interface.
 
@@ -544,13 +519,11 @@ public:
 		}
 	}
 
-	CORE_API virtual void GetAllocatorStats( FGenericMemoryStats& out_Stats ) override;
 	/** Dumps current allocator stats to the log. */
 	CORE_API virtual void DumpAllocatorStats(class FOutputDevice& Ar) override;
 	
-	static CORE_API uint16 SmallBinSizesReversed[UE_MB2_SMALL_POOL_COUNT]; // this is reversed to get the smallest elements on our main cache line
+	static CORE_API uint16 SmallBinSizes[UE_MB2_SMALL_POOL_COUNT];
 	static CORE_API FMallocBinned2* MallocBinned2;
-	static CORE_API uint32 PageSize;
 	// Mapping of sizes to small table indices
 	static CORE_API uint8 MemSizeToPoolIndex[1 + (UE_MB2_MAX_SMALL_POOL_SIZE >> UE_MBC_MIN_SMALL_POOL_ALIGNMENT_SHIFT)];
 
@@ -559,7 +532,7 @@ public:
 
 	FORCEINLINE uint32 PoolIndexToBinSize(uint32 PoolIndex) const
 	{
-		return SmallBinSizesReversed[UE_MB2_SMALL_POOL_COUNT - PoolIndex - 1];
+		return SmallBinSizes[PoolIndex];
 	}
 
 	void FreeBundles(FBundleNode* Bundles, uint32 PoolIndex);
@@ -576,3 +549,9 @@ public:
 	#endif
 #endif
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#	include "HAL/CriticalSection.h"
+#	if UE_MB2_ALLOCATOR_STATS_VALIDATION
+#		include "Misc/ScopeLock.h"
+#	endif
+#endif

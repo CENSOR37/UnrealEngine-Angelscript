@@ -189,13 +189,16 @@ void SSkeletonTree::Construct(const FArguments& InArgs, const TSharedRef<FEditab
 
 	if(PreviewScene.IsValid())
 	{
-		PreviewScene.Pin()->RegisterOnLODChanged(FSimpleDelegate::CreateSP(this, &SSkeletonTree::OnLODSwitched));
-		PreviewScene.Pin()->RegisterOnPreviewMeshChanged(FOnPreviewMeshChanged::CreateSP(this, &SSkeletonTree::OnPreviewMeshChanged));
-		PreviewScene.Pin()->RegisterOnSelectedBoneChanged(FOnSelectedBoneChanged::CreateSP(this, &SSkeletonTree::HandleSelectedBoneChanged));
-		PreviewScene.Pin()->RegisterOnSelectedSocketChanged(FOnSelectedSocketChanged::CreateSP(this, &SSkeletonTree::HandleSelectedSocketChanged));
-		PreviewScene.Pin()->RegisterOnDeselectAll(FSimpleDelegate::CreateSP(this, &SSkeletonTree::HandleDeselectAll));
+		if (TSharedPtr<IPersonaPreviewScene> PreviewScenePtr = PreviewScene.Pin())
+		{
+			PreviewScenePtr->RegisterOnLODChanged(FSimpleDelegate::CreateSP(this, &SSkeletonTree::OnLODSwitched));
+			PreviewScenePtr->RegisterOnPreviewMeshChanged(FOnPreviewMeshChanged::CreateSP(this, &SSkeletonTree::OnPreviewMeshChanged));
+			PreviewScenePtr->RegisterOnSelectedBonesChanged(FOnSelectedBonesChanged::CreateSP(this, &SSkeletonTree::HandleSelectedBonesChanged));
+			PreviewScenePtr->RegisterOnSelectedSocketChanged(FOnSelectedSocketChanged::CreateSP(this, &SSkeletonTree::HandleSelectedSocketChanged));
+			PreviewScenePtr->RegisterOnDeselectAll(FSimpleDelegate::CreateSP(this, &SSkeletonTree::HandleDeselectAll));
 
-		RegisterOnSelectionChanged(FOnSkeletonTreeSelectionChanged::CreateRaw(PreviewScene.Pin().Get(), &IPersonaPreviewScene::HandleSkeletonTreeSelectionChanged));
+			RegisterOnSelectionChanged(FOnSkeletonTreeSelectionChanged::CreateRaw(PreviewScenePtr.Get(), &IPersonaPreviewScene::HandleSkeletonTreeSelectionChanged));
+		}
 	}
 
 	if (InSkeletonTreeArgs.OnSelectionChanged.IsBound())
@@ -476,9 +479,14 @@ void SSkeletonTree::BindCommands()
 		MenuActions.CopyBoneNames,
 		FExecuteAction::CreateSP( this, &SSkeletonTree::OnCopyBoneNames ));
 
+	static constexpr bool bSelectedOnly = true;
 	CommandList.MapAction(
 		MenuActions.ResetBoneTransforms,
-		FExecuteAction::CreateSP(this, &SSkeletonTree::OnResetBoneTransforms ) );
+		FExecuteAction::CreateSP(this, &SSkeletonTree::OnResetBoneTransforms, bSelectedOnly ) );
+
+	CommandList.MapAction(
+		MenuActions.ResetAllBonesTransforms,
+		FExecuteAction::CreateSP(this, &SSkeletonTree::OnResetBoneTransforms, !bSelectedOnly ) );
 
 	CommandList.MapAction(
 		MenuActions.CopySockets,
@@ -1200,7 +1208,7 @@ void SSkeletonTree::OnCopyBoneNames()
 	}
 }
 
-void SSkeletonTree::OnResetBoneTransforms()
+void SSkeletonTree::OnResetBoneTransforms(const bool bSelectedOnly)
 {
 	if (GetPreviewScene().IsValid())
 	{
@@ -1209,6 +1217,24 @@ void SSkeletonTree::OnResetBoneTransforms()
 		UAnimPreviewInstance* PreviewInstance = PreviewComponent->PreviewInstance;
 		check(PreviewInstance);
 
+		const TArray<FAnimNode_ModifyBone>& ModifyBones = PreviewInstance->GetBoneControllers();
+		if (ModifyBones.IsEmpty())
+		{
+			return;
+		}
+		
+		if (!bSelectedOnly)
+		{
+			GEditor->BeginTransaction(LOCTEXT("SkeletonTree_ResetAllBonesTransforms", "Reset All Bone Transforms"));
+			{
+				PreviewInstance->SetFlags(RF_Transactional);
+				PreviewInstance->Modify();
+				PreviewInstance->ResetModifiedBone();
+			}
+			GEditor->EndTransaction();
+			return;
+		}
+		
 		TArray<TSharedPtr<ISkeletonTreeItem>> SelectedItems = SkeletonTreeView->GetSelectedItems();
 		FSkeletonTreeSelection TreeSelection(SelectedItems);
 		TArray<TSharedPtr<FSkeletonTreeBoneItem>> SelectedBones = TreeSelection.GetSelectedItems<FSkeletonTreeBoneItem>();
@@ -1867,6 +1893,44 @@ void SSkeletonTree::SetSelectedBone( const FName& BoneName, ESelectInfo::Type In
 	}
 }
 
+void SSkeletonTree::SetSelectedBones(const TArray<FName>& InBoneNames, ESelectInfo::Type InSelectInfo)
+{
+	if (InBoneNames.IsEmpty())
+	{
+		return;
+	}
+	
+	if (!bSelecting)
+	{
+		TGuardValue<bool> RecursionGuard(bSelecting, true);
+
+		const TArray<TSharedPtr<ISkeletonTreeItem>> SkeletonTreeItems = LinearItems.FilterByPredicate([&InBoneNames](const TSharedPtr<ISkeletonTreeItem>& SkeletonRow)
+		{
+			if (SkeletonRow->GetFilterResult() == ESkeletonTreeFilterResult::Hidden)
+			{
+				return false;
+			}
+
+			if (SkeletonRow->IsOfType<FSkeletonTreeBoneItem>() || SkeletonRow->IsOfType<FSkeletonTreeVirtualBoneItem>())
+			{
+				return InBoneNames.Contains(SkeletonRow->GetRowItemName());	
+			}
+
+			return false;
+		});
+
+		if (SkeletonTreeItems.IsEmpty())
+		{
+			return;
+		}
+
+		ExpandTreeOnSelection(SkeletonTreeItems[0]);
+		constexpr bool bSelected = true;
+		SkeletonTreeView->SetItemSelection(SkeletonTreeItems, bSelected, InSelectInfo);
+		SkeletonTreeView->RequestScrollIntoView(SkeletonTreeItems[0]);
+	}
+}
+
 void SSkeletonTree::DeselectAll()
 {
 	if (!bSelecting)
@@ -2368,7 +2432,7 @@ void SSkeletonTree::OnPreviewMeshChanged(USkeletalMesh* InOldSkeletalMesh, USkel
 	}
 }
 
-void SSkeletonTree::SelectItemsBy(TFunctionRef<bool(const TSharedRef<ISkeletonTreeItem>&, bool&)> Predicate) const
+void SSkeletonTree::SelectItemsBy(TFunctionRef<bool(const TSharedRef<ISkeletonTreeItem>&, bool&)> Predicate, const ESelectInfo::Type SelectInfo) const
 {
 	TArray<TPair<TSharedPtr<ISkeletonTreeItem>, bool>> ItemsToSelect;
 	TSharedPtr<ISkeletonTreeItem> ScrollItem = nullptr;
@@ -2393,7 +2457,7 @@ void SSkeletonTree::SelectItemsBy(TFunctionRef<bool(const TSharedRef<ISkeletonTr
 		{
 			TSharedPtr<ISkeletonTreeItem> Item = ItemPair.Key;
 
-			SkeletonTreeView->SetItemSelection(Item, true);
+			SkeletonTreeView->SetItemSelection(Item, true, SelectInfo);
 			if (ItemPair.Value)
 			{
 				if(Item->GetChildren().Num() == 0)
@@ -2433,6 +2497,11 @@ void SSkeletonTree::DuplicateAndSelectSocket(const FSelectedSocketInfo& SocketIn
 
 	FSelectedSocketInfo NewSocketInfo(NewSocket, SocketInfoToDuplicate.bSocketIsOnSkeleton);
 	SetSelectedSocket(NewSocketInfo);
+}
+
+void SSkeletonTree::ResetBoneTransforms(const bool bSelectedOnly)
+{
+	OnResetBoneTransforms(bSelectedOnly);
 }
 
 void SSkeletonTree::HandleFocusCamera()
@@ -2538,9 +2607,9 @@ ESkeletonTreeFilterResult SSkeletonTree::HandleFilterSkeletonTreeItem(const FSke
 	return Result;
 }
 
-void SSkeletonTree::HandleSelectedBoneChanged(const FName& InBoneName, ESelectInfo::Type InSelectInfo)
+void SSkeletonTree::HandleSelectedBonesChanged(const TArray<FName>& InBoneNames, ESelectInfo::Type InSelectInfo)
 {
-	SetSelectedBone(InBoneName, InSelectInfo);
+	SetSelectedBones(InBoneNames, InSelectInfo);
 }
 
 void SSkeletonTree::HandleSelectedSocketChanged(const FSelectedSocketInfo& InSocketInfo)

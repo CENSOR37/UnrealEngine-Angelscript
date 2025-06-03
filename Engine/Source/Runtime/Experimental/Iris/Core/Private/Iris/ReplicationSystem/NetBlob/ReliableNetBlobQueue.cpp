@@ -116,13 +116,6 @@ uint32 FReliableNetBlobQueue::SerializeInternal(FNetSerializationContext& Contex
 		// GetRefCount() is not const.
 		TRefCountPtr<FNetBlob>& Attachment = NetBlobs[Index];
 
-#if UE_NET_USE_READER_WRITER_SENTINEL
-		{
-			UE_NET_TRACE_SCOPE(Sentintel, *Writer, Context.GetTraceCollector(), ENetTraceVerbosity::Verbose);
-			Writer->WriteBits(0x5e4714e1, 32);
-		}
-#endif
-
 		// If this sequence is disjoint from the previous sequence we need to serialize the full index.
 		// It's important that the sequence number is sent first so we can validate it before receiving exports and payload.
 		if (Writer->WriteBool(Seq != PrevWrittenSeq + 1U))
@@ -225,6 +218,38 @@ void FReliableNetBlobQueue::CommitReplicationRecord(const FReliableNetBlobQueue:
 	}
 }
 
+SIZE_T FReliableNetBlobQueue::GetUnreliableCount() const
+{
+	SIZE_T UnreliableCount = 0U;
+
+	for (uint32 Seq = FirstSeq; Seq < LastSeq; ++Seq)
+	{
+		const uint32 Index = SequenceToIndex(Seq);
+		const TRefCountPtr<FNetBlob>& RefCntBlob = NetBlobs[Index];
+		if (const FNetBlob* Blob = RefCntBlob.GetReference())
+		{
+			UnreliableCount += Blob && !Blob->IsReliable() ? 1 : 0;
+		}
+	}
+
+	return UnreliableCount;
+}
+
+void FReliableNetBlobQueue::DropUnreliable()
+{
+	for (uint32 Seq = FirstSeq; Seq < LastSeq; ++Seq)
+	{
+		const uint32 Index = SequenceToIndex(Seq);
+
+		TRefCountPtr<FNetBlob>& RefCntBlob = NetBlobs[Index];
+		const FNetBlob* Blob = RefCntBlob.GetReference();
+		if (Blob && !Blob->IsReliable())
+		{
+			RefCntBlob.SafeRelease();
+		}
+	}
+}
+
 uint32 FReliableNetBlobQueue::Deserialize(FNetSerializationContext& Context)
 {
 	FNetRefHandle InvalidNetHandle;
@@ -249,20 +274,6 @@ uint32 FReliableNetBlobQueue::DeserializeInternal(FNetSerializationContext& Cont
 	bool bHasMoreBlobs = false;
 	do
 	{
-
-#if UE_NET_USE_READER_WRITER_SENTINEL
-		{
-			UE_NET_TRACE_SCOPE(Sentintel, *Reader, Context.GetTraceCollector(), ENetTraceVerbosity::Verbose);
-			const uint32 Sentinel = Reader->ReadBits(32);
-			if (Sentinel != 0x5e4714e1U)
-			{
-				UE_LOG(LogIris, Error, TEXT("Wrong sentinel %u != %u"), Sentinel, 0x5e4714e1U);
-				Context.SetError(GNetError_BitStreamError);
-				return 0;
-			}
-		}
-#endif
-
 		if (const bool bIsNewSequence = Reader->ReadBool())
 		{
 			Index = Reader->ReadBits(IndexBitCount);

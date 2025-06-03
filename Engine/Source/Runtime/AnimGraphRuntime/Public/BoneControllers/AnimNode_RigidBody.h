@@ -77,8 +77,17 @@ struct FSimSpaceSettings
 
 	// Multiplier on the Z-component of velocity and acceleration that is passed to the simulation. Usually from 0.0 to 1.0 to 
 	// reduce the effects of jumping and crouching on the simulation, but it can be higher than 1.0 if you need to exaggerate this motion for some reason.
+	// Should probably have been called "WorldAlphaScaleZ".
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings, meta = (ClampMin = "0.0"))
 	float VelocityScaleZ;
+
+	// A muliplier to control how much of the simulation space movement is used to calculate the drag forces from Linear/Angular Damping in the Physics Asset.
+	// When DampingAlpha=1.0, Damping drag forces are equivalent to a world-space simulation. This is similar to air resistance.
+	// When DampingAlpha=0.0, Damping drag forces depend only on local-space body velocity and not on the simulation space velocity.
+	// It can be useful to set this to zero so that the Linear/Angular Damping settings on the BodyInstances do not contribute to air resistance. 
+	// Air resistance can be re-added in a controlled way using the ExternalLinearDrag setting below.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings, meta = (ClampMin = "0.0"))
+	float DampingAlpha;
 
 	// A clamp on the effective world-space velocity that is passed to the simulation. Units are cm/s. The default value effectively means "unlimited". It is not usually required to
 	// change this but you would reduce this to limit the effects of drag on the bodies in the simulation (if you have bodies that have LinearDrag set to non-zero in the physics asset). 
@@ -109,10 +118,11 @@ struct FSimSpaceSettings
 	float ExternalLinearDrag_DEPRECATED;
 #endif
 
-	// Additional linear drag applied to every body in addition to linear drag specified on them in the physics asset. 
-	// When combined with ExternalLinearVelocity, this can be used to add a temporary wind-blown effect without having to tune linear drag on 
-	// all the bodies in the physics asset. The result is that each body has a force equal to -ExternalLinearDragV * ExternalLinearVelocity applied to it, in 
-	// additional to all other forces. The vector is in simulation local space.
+	// Additional linear drag applied to each body based on total body velocity. This is in addition to per-body linear damping in the physics asset (but see DampingAlpha to control that).
+	// (NOTE: The "V" suffix is to differentiate from the deprecated float property of the same name. It means "Vector" and not "Velocity").
+	//
+	// NOTE: ExternalLinearDragV is in simulation space, so if the RB AnimNode is set to Bone Space the ExternalLinearDragV.Z will be the drag in the
+	// Up direction of the selected bone.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings)
 	FVector ExternalLinearDragV;
 
@@ -348,13 +358,12 @@ private:
 		const FTransform& BoneToComponent);
 
 	// Calculate simulation space transform, velocity etc to pass into the solver
-	ANIMGRAPHRUNTIME_API void CalculateSimulationSpace(
+	ANIMGRAPHRUNTIME_API void CalculateSimulationSpaceMotion(
 		ESimulationSpace Space,
+		const FTransform& SpaceTransform,
 		const FTransform& ComponentToWorld,
-		const FTransform& BoneToComponent,
 		const float Dt,
 		const FSimSpaceSettings& Settings,
-		FTransform& SpaceTransform,
 		FVector& SpaceLinearVel,
 		FVector& SpaceAngularVel,
 		FVector& SpaceLinearAcc,
@@ -525,12 +534,9 @@ private:
 	FVector PreviousComponentLinearVelocity;
 
 	// Used by the world-space to simulation-space motion transfer system in Component- or Bone-Space sims
-	FTransform SimSpacePreviousComponentToWorld;
-	FTransform SimSpacePreviousBoneToComponent;
-	FVector SimSpacePreviousComponentLinearVelocity;
-	FVector SimSpacePreviousComponentAngularVelocity;
-	FVector SimSpacePreviousBoneLinearVelocity;
-	FVector SimSpacePreviousBoneAngularVelocity;
+	FTransform PreviousSimulationSpaceTransform;
+	FTransform PreviousPreviousSimulationSpaceTransform;
+	float PreviousDt;
 
 #if ENABLE_LOW_LEVEL_MEM_TRACKER
 	FName OwningAssetPackageName;

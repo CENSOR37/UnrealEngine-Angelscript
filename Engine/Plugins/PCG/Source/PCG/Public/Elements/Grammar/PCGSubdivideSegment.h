@@ -47,7 +47,7 @@ public:
 	FPCGAttributePropertyInputSelector FlipAxisAttribute;
 
 	/** If the subdivision with a given grammar doesn't fill the entire segment, setting it to true makes it a valid case. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
 	bool bAcceptIncompleteSubdivision = false;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Extra Output Attributes", meta = (PCG_Overridable, InlineEditConditionToggle))
@@ -86,4 +86,5 @@ public:
 	friend class PCGSubdivideSegmentHelpers;
 protected:
 	virtual bool ExecuteInternal(FPCGContext* InContext) const override;
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };

@@ -16,6 +16,7 @@
 #include "UObject/NameTypes.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
+#include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 
 #include "ContentBrowserDataSource.generated.h"
@@ -263,7 +264,7 @@ public:
 	 * @param Flags Currently unused
 	 * @param ContentsFilter Optional filter for limiting visibility to only folders with a certain type of contents based on desired view filtering. If this is unset, folders may be visible regardless of their contents or empty status.
 	 */
-	virtual bool IsFolderVisible(const FName Path, const EContentBrowserIsFolderVisibleFlags Flags, TOptional<FContentBrowserFolderContentsFilter> ContentsFilter);
+	virtual bool IsFolderVisible(const FName Path, const EContentBrowserIsFolderVisibleFlags Flags, const FContentBrowserFolderContentsFilter& ContentsFilter);
 
 	/*
 	 * Query whether a folder can be created at the given virtual path, optionally providing error information if it cannot.
@@ -283,7 +284,7 @@ public:
 	 *
 	 * @return True if the pending folder was created, false otherwise.
 	 */
-	virtual bool CreateFolder(const FName InPath, FContentBrowserItemDataTemporaryContext& OutPendingItem);
+	virtual bool CreateFolder(const FName InPath, const TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>& HideFolderIfEmptyFilter, FContentBrowserItemDataTemporaryContext& OutPendingItem);
 
 	/*
 	 * Query whether the given item passes the given compiled filter. Should be called after ConvertItemForFilter
@@ -550,16 +551,17 @@ public:
 	*
 	* @return True if the item was marked private, false otherwise
 	*/
-	virtual bool PrivatizeItem(const FContentBrowserItemData& InItem);
+	virtual bool PrivatizeItem(const FContentBrowserItemData& InItem, const EAssetAccessSpecifier InAssetAccessSpecifier = EAssetAccessSpecifier::Private);
 
 	/**
-	* Attempt to mark the given items as private (NotExternallyReferenceable)
+	* Attempt to mark the given items as InAssetAccessSpecifier
 	* 
-	* @param InItems The items to be marked private.
+	* @param InItems The items to be marked InAssetAccessSpecifier.
+	* @param InAssetAccessSpecifier The AssetAccessSpecifier to be marked the assets as.
 	* 
-	* @return True if any items were marked private, false otherwise
+	* @return True if any items were marked InAssetAccessSpecifier, false otherwise
 	*/
-	virtual bool BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems);
+	virtual bool BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems, const EAssetAccessSpecifier InAssetAccessSpecifier = EAssetAccessSpecifier::Private);
 
 	/**
 	 * Query whether the given item is can be renamed, optionally providing error information if it cannot.
@@ -570,7 +572,7 @@ public:
 	 *
 	 * @return True if the item can be renamed, false otherwise.
 	 */
-	virtual bool CanRenameItem(const FContentBrowserItemData& InItem, const FString* InNewName, FText* OutErrorMsg);
+	virtual bool CanRenameItem(const FContentBrowserItemData& InItem, const FString* InNewName, const IContentBrowserHideFolderIfEmptyFilter* HideFolderIfEmptyFilter, FText* OutErrorMsg);
 
 	/**
 	 * Attempt to rename the given item.
@@ -749,20 +751,6 @@ public:
 	 * @return True if the ID was retrieved, false otherwise.
 	 */
 	virtual bool TryGetCollectionId(const FContentBrowserItemData& InItem, FSoftObjectPath& OutCollectionId);
-
-	UE_DEPRECATED(5.1, "FNames containing full object paths are deprecated. Use FSoftObjectPath instead.")
-	bool TryGetCollectionId(const FContentBrowserItemData& InItem, FName& OutCollectionId)
-	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FSoftObjectPath Temp;
-		if (TryGetCollectionId(InItem, Temp))
-		{
-			OutCollectionId = Temp.ToFName();
-			return true;
-		}
-		return false;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
 
 	/**
 	 * Attempt to retrieve the package path associated with the given item.

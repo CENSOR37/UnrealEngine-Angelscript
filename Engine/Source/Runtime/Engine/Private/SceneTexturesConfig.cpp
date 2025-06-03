@@ -30,8 +30,10 @@ FSceneTextureShaderParameters GetSceneTextureShaderParameters(TRDGUniformBufferR
 	return Parameters;
 }
 
-static EPixelFormat GetDefaultMobileSceneColorLowPrecisionFormat()
+static EPixelFormat GetDefaultMobileSceneColorLowPrecisionFormat(bool bRequiresAlphaChannel)
 {
+	bool bShouldUseRGBRT = !bRequiresAlphaChannel && GPixelFormats[PF_R8G8B8].Supported && !!(GPixelFormats[PF_R8G8B8].Capabilities & EPixelFormatCapabilities::RenderTarget);
+
 	if (UNLIKELY(GEngine && GEngine->XRSystem.IsValid() && GEngine->StereoRenderingDevice.IsValid()))
 	{
 		IStereoRenderTargetManager* RTManager = GEngine->StereoRenderingDevice->GetRenderTargetManager();
@@ -46,10 +48,10 @@ static EPixelFormat GetDefaultMobileSceneColorLowPrecisionFormat()
 		
 		if (GEngine->StereoRenderingDevice->IsStandaloneStereoOnlyDevice())
 		{
-			return PF_R8G8B8A8;
+			return bShouldUseRGBRT ? PF_R8G8B8 : PF_R8G8B8A8;
 		}
 	}
-	return PF_B8G8R8A8;
+	return  bShouldUseRGBRT ? PF_R8G8B8 : PF_B8G8R8A8;
 }
 
 static EPixelFormat GetMobileSceneColorFormat(bool bRequiresAlphaChannel)
@@ -58,7 +60,7 @@ static EPixelFormat GetMobileSceneColorFormat(bool bRequiresAlphaChannel)
 	const bool bUseLowPrecisionFormat = !IsMobileHDR() || !GSupportsRenderTargetFormat_PF_FloatRGBA;
 	if (bUseLowPrecisionFormat)
 	{
-		DefaultColorFormat = GetDefaultMobileSceneColorLowPrecisionFormat();
+		DefaultColorFormat = GetDefaultMobileSceneColorLowPrecisionFormat(bRequiresAlphaChannel);
 	}
 	else
 	{
@@ -80,12 +82,12 @@ static EPixelFormat GetMobileSceneColorFormat(bool bRequiresAlphaChannel)
 		if (bUseLowPrecisionFormat)
 		{
 			// if bUseLowPrecisionFormat, DefaultColorFormat already contains the value of GetDefaultMobileSceneColorLowPrecisionFormat
-			checkSlow(DefaultColorFormat == GetDefaultMobileSceneColorLowPrecisionFormat());
+			checkSlow(DefaultColorFormat == GetDefaultMobileSceneColorLowPrecisionFormat(bRequiresAlphaChannel));
 			Format = DefaultColorFormat;
 		}
 		else
 		{
-			Format = GetDefaultMobileSceneColorLowPrecisionFormat();
+			Format = GetDefaultMobileSceneColorLowPrecisionFormat(bRequiresAlphaChannel);
 		}
 		break;
 	default:
@@ -124,7 +126,7 @@ static EPixelFormat GetSceneColorFormat(bool bRequiresAlphaChannel)
 		Format = PF_FloatRGBA;
 	}
 
-	if (bRequiresAlphaChannel && Format != PF_FloatRGBA)
+	if (bRequiresAlphaChannel && !(Format == PF_FloatRGBA || Format == PF_A32B32G32R32F))
 	{
 		UE_CALL_ONCE([]()
 			{
@@ -173,7 +175,7 @@ void GetSceneColorFormatAndCreateFlags(ERHIFeatureLevel::Type FeatureLevel, bool
 	SceneColorCreateFlags |= sRGBFlag;
 }
 
-static ETextureCreateFlags GetSceneDepthStencilCreateFlags(uint32 NumSamples, bool bKeepDepthContent, bool bMemorylessMSAA, EShaderPlatform ShaderPlatform, ETextureCreateFlags ExtraSceneDepthCreateFlags) //ericado
+static ETextureCreateFlags GetSceneDepthStencilCreateFlags(uint32 NumSamples, bool bKeepDepthContent, bool bMemorylessMSAA, EShaderPlatform ShaderPlatform, ETextureCreateFlags ExtraSceneDepthCreateFlags)
 {
 	ETextureCreateFlags DepthCreateFlags = TexCreate_DepthStencilTargetable | TexCreate_ShaderResource | TexCreate_InputAttachmentRead | ExtraSceneDepthCreateFlags;
 	// We can't discard the SceneDepth MSAA target if full depth prepass is enabled because it will be used in the base pass later on.
@@ -222,9 +224,7 @@ uint32 FSceneTexturesConfig::GetEditorPrimitiveNumSamples(ERHIFeatureLevel::Type
 static void SetupMobileGBufferFlags(FGBufferBindings GBufferBindings[GBL_Num], bool bRequiresMultiPass)
 {
 	ETextureCreateFlags AddFlags = TexCreate_InputAttachmentRead;
-	
-	// Mobile uses FBF/subpassLoad to fetch data from GBuffer, and FBF does not always work with sRGB targets 
-	ETextureCreateFlags RemoveFlags = TexCreate_SRGB;
+	ETextureCreateFlags RemoveFlags = TexCreate_None;
 
 	if (!bRequiresMultiPass)
 	{

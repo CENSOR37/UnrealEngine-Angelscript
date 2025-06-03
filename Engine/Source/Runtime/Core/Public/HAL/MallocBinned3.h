@@ -4,20 +4,20 @@
 
 #include "CoreTypes.h"
 
-#if PLATFORM_64BITS && PLATFORM_HAS_FPlatformVirtualMemoryBlock
+#if PLATFORM_HAS_FPlatformVirtualMemoryBlock
+#include "AutoRTFM.h"
 #include "HAL/Allocators/CachedOSPageAllocator.h"
 #include "HAL/Allocators/PooledVirtualMemoryAllocator.h"
-#include "HAL/CriticalSection.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "HAL/MallocBinnedCommon.h"
 #include "HAL/PlatformMemory.h"
+#include "HAL/PlatformMutex.h"
 #include "HAL/UnrealMemory.h"
 #include "Math/NumericLimits.h"
 #include "Misc/AssertionMacros.h"
 #include "Templates/AlignmentTemplates.h"
 #include "Templates/Atomic.h"
 
-struct FGenericMemoryStats;
 
 #define UE_MB3_USE_CACHED_PAGE_ALLOCATOR_FOR_LARGE_ALLOCS (0)
 
@@ -94,8 +94,8 @@ public:
 	{
 		enum class ECanary : uint32
 		{
-			LargeUnassigned = 0x39431234,
-			LargeAssigned = 0x17ea5678,
+			Unassigned = 0x39431234,
+			Assigned = 0x17ea5678,
 		};
 
 		FPoolInfo();
@@ -116,14 +116,13 @@ public:
 		void SetOSAllocationSize(uint32 InRequestedBytes);
 		void SetOSAllocationSizes(uint32 InRequestedBytes, UPTRINT InCommittedBytes, uint32 InVMSizeDivVirtualSizeAlignment);
 
-	private:
 		ECanary	Canary;
+	private:
 		uint32 AllocSize;						// Number of bytes allocated
 		uint32 VMSizeDivVirtualSizeAlignment;	// Number of VM bytes allocated aligned for OS
 		uint32 CommitSize;						// Number of bytes committed by the OS
 	};
 
-private:
 	// Forward declarations
 	struct FPoolInfoSmall;
 	struct FPoolTable;
@@ -133,24 +132,30 @@ private:
 	struct FPoolTable
 	{
 		uint32 BinSize;						// Bin size, i.e. 16, 32, 64 etc bytes. Pretty redundant and can be computed
-		//uint32 BlockSize;					// Size of a block. A block contains N bins in a way to minimize tail memory waste
-		uint32 NumMemoryPagesPerBlock;		// Num memory pages needed to allocate one block. 
+		uint32 BlockSize;					// Size of a block. A block contains N bins in a way to minimize tail memory waste
+		uint32 NumMemoryPagesPerBlock;		// Num memory pages needed to allocate one block.
+		uint32 NumEverUsedBlocks = 0;
 
-		FBitTree BlocksAllocatedBits;		// One bits in here mean the virtual memory is committed
-		FBitTree BlocksExhaustedBits;		// One bit in here means the pool is completely full
+		FBitTree BlocksAllocatedBits;		// A bit per per block, one indicates a committed block
+		FBitTree BlocksExhaustedBits;		// One here means that the block is completely full
 
-		uint32 NumEverUsedBlocks;
 		FPoolInfoSmall** PoolInfos;			// Book keeping info about every allocated area for this bin's pool
 
-		uint64 UnusedAreaOffsetLow;			// High watermark for allocated vm memory for this pool
+		uint64 UnusedAreaOffsetLow = 0;		// High watermark for allocated vm memory for this pool
 
-		FCriticalSection Mutex;
+#if UE_MB3_ALLOCATOR_STATS
+		uint32 TotalUsedBins = 0;			// Used to calculated load factor, i.e.: 
+		uint32 TotalAllocatedBins = 0;		// used bins divided by total bins number in all allocated blocks
+		uint32 TotalAllocatedMem = 0;
+#endif
+
+		UE::FPlatformRecursiveMutex Mutex;
 
 #if UE_M3_ALLOCATOR_PER_BIN_STATS
 		// these are "head end" stats, above the TLS cache
-		std::atomic<int64> TotalRequestedAllocSize;
-		std::atomic<int64> TotalAllocCount;
-		std::atomic<int64> TotalFreeCount;
+		std::atomic<int64> TotalRequestedAllocSize = 0;
+		std::atomic<int64> TotalAllocCount = 0;
+		std::atomic<int64> TotalFreeCount = 0;
 
 		FORCEINLINE void HeadEndAlloc(SIZE_T Size)
 		{
@@ -175,6 +180,7 @@ private:
 	// Pool tables for different pool sizes
 	FPoolTable SmallPoolTables[UE_MB3_SMALL_POOL_COUNT];
 
+private:
 	uint32 SmallPoolInfosPerPlatformPage;
 
 #if !BINNED3_USE_SEPARATE_VM_PER_POOL
@@ -286,12 +292,14 @@ private:
 
 public:
 
-	CORE_API FMallocBinned3();
+	CORE_API FMallocBinned3(const FPlatformMemory::FPlatformVirtualMemoryBlock* ExternalMemoryBlock = nullptr);
 
 	CORE_API virtual ~FMallocBinned3();
 
 	// FMalloc interface.
 	CORE_API virtual bool IsInternallyThreadSafe() const override;
+
+	UE_AUTORTFM_NOAUTORTFM
 	FORCEINLINE virtual void* Malloc(SIZE_T Size, uint32 Alignment) override
 	{
 		void* Result = nullptr;
@@ -304,12 +312,12 @@ public:
 			if (Lists)
 			{
 				const uint32 PoolIndex = BoundSizeToPoolIndex(Size, MemSizeToPoolIndex);
-				const uint32 BinSize = PoolIndexToBinSize(PoolIndex);
 				Result = Lists->Malloc(PoolIndex);
 #if UE_MB3_ALLOCATOR_STATS
 				if (Result)
 				{
 					SmallPoolTables[PoolIndex].HeadEndAlloc(Size);
+					const uint32 BinSize = PoolIndexToBinSize(PoolIndex);
 					Lists->AllocatedMemory += BinSize;
 				}
 #endif
@@ -323,6 +331,7 @@ public:
 		return Result;
 	}
 
+	UE_AUTORTFM_NOAUTORTFM
 	FORCEINLINE virtual void* Realloc(void* Ptr, SIZE_T NewSize, uint32 Alignment) override
 	{
 		if (NewSize <= UE_MB3_MAX_SMALL_POOL_SIZE && Alignment <= UE_MBC_MIN_SMALL_POOL_ALIGNMENT) // one branch, not two
@@ -386,6 +395,7 @@ public:
 		return Result;
 	}
 
+	UE_AUTORTFM_NOAUTORTFM
 	FORCEINLINE virtual void Free(void* Ptr) override
 	{
 		const uint64 PoolIndex = PoolIndexFromPtr(Ptr);
@@ -395,7 +405,7 @@ public:
 			if (Lists)
 			{
 				const int32 BinSize = PoolIndexToBinSize(PoolIndex);
-				if (Lists->Free(Ptr, PoolIndex, BinSize))
+				if (Lists->Free(Ptr, PoolIndex, BinSize))	//TODO: move BinSize into the FPerThreadFreeBlockLists list itself to avoid doing a lookup here
 				{
 #if UE_MB3_ALLOCATOR_STATS
 					SmallPoolTables[PoolIndex].HeadEndFree();
@@ -405,7 +415,7 @@ public:
 				}
 			}
 		}
-		FreeExternal(Ptr);
+		FreeExternal(Ptr, PoolIndex);
 	}
 
 	FORCEINLINE bool GetSmallAllocationSize(void* Ptr, SIZE_T& SizeOut) const
@@ -437,19 +447,21 @@ public:
 	CORE_API virtual bool ValidateHeap() override;
 	CORE_API virtual void Trim(bool bTrimThreadCaches) override;
 	CORE_API virtual const TCHAR* GetDescriptiveName() override;
+	/** Dumps current allocator stats to the log. */
+	CORE_API virtual void DumpAllocatorStats(class FOutputDevice& Ar) override;
+	CORE_API virtual void UpdateStats() override
+	{
+		UpdateStatsCommon(*this);
+	}
 	// End FMalloc interface.
 
 	CORE_API void* MallocExternal(SIZE_T Size, uint32 Alignment);
 	CORE_API void* ReallocExternal(void* Ptr, SIZE_T NewSize, uint32 Alignment);
-	CORE_API void FreeExternal(void *Ptr);
-
-	CORE_API virtual void GetAllocatorStats( FGenericMemoryStats& out_Stats ) override;
-	/** Dumps current allocator stats to the log. */
-	CORE_API virtual void DumpAllocatorStats(class FOutputDevice& Ar) override;
+	CORE_API void FreeExternal(void *Ptr, uint64 PoolIndex);
 	
 	// +1 enables PoolIndexToBinSize(~0u / -1) dummy access that helps avoid PoolIndex == 0 branching in Realloc(),
 	// see ((!PoolIndex) | (NewSize > PoolIndexToBinSize(static_cast<uint32>(PoolIndex - 1)))
-	static uint16 SmallBinSizesReversedShifted[UE_MB3_SMALL_POOL_COUNT + 1]; // this is reversed to get the smallest elements on our main cache line
+	static uint16 SmallBinSizesShifted[UE_MB3_SMALL_POOL_COUNT + 1];
 	static FMallocBinned3* MallocBinned3;
 
 #if !BINNED3_USE_SEPARATE_VM_PER_POOL
@@ -466,7 +478,7 @@ public:
 
 	FORCEINLINE uint32 PoolIndexToBinSize(uint32 PoolIndex) const
 	{
-		return uint32(SmallBinSizesReversedShifted[UE_MB3_SMALL_POOL_COUNT - PoolIndex - 1]) << UE_MBC_MIN_SMALL_POOL_ALIGNMENT_SHIFT;
+		return uint32(SmallBinSizesShifted[PoolIndex + 1]) << UE_MBC_MIN_SMALL_POOL_ALIGNMENT_SHIFT;
 	}
 
 	void FreeBundles(FBundleNode* Bundles, uint32 PoolIndex);
@@ -490,5 +502,9 @@ PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS
 		#include "FMemory.inl" // IWYU pragma: export
 	#endif
 #endif
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#	include "HAL/CriticalSection.h"
 #endif
 
+#endif	//~PLATFORM_HAS_FPlatformVirtualMemoryBlock

@@ -10,6 +10,7 @@
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Input/SSegmentedControl.h"
 #include "LandscapeEdMode.h"
+#include "LandscapeEditorDetailCustomization_Blueprint.h"
 #include "LandscapeEditorDetailCustomization_NewLandscape.h"
 #include "LandscapeEditorDetailCustomization_ResizeLandscape.h"
 #include "LandscapeEditorDetailCustomization_CopyPaste.h"
@@ -22,6 +23,7 @@
 #include "DetailCategoryBuilder.h"
 #include "DetailLayoutBuilder.h" 
 #include "VariablePrecisionNumericInterface.h"
+#include "LevelInstance/LevelInstanceSubsystem.h"
 
 #include "Templates/SharedPointer.h"
 
@@ -200,8 +202,13 @@ void FLandscapeEditorDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuild
 	Customization_AlphaBrush = MakeShareable(new FLandscapeEditorDetailCustomization_AlphaBrush);
 	Customization_AlphaBrush->CustomizeDetails(DetailBuilder);
 
-	if (LandscapeEdMode->CanHaveLandscapeLayersContent())
+	// Hide Layers/LayersBrushStack when New Landscape tab is active
+	if (LandscapeEdMode->CanHaveLandscapeLayersContent() && LandscapeEdMode->CurrentTool->GetToolName() != FName("NewLandscape"))
 	{
+		// Blueprint tool
+		Customization_Blueprint = MakeShareable(new FLandscapeEditorDetailCustomization_Blueprint);
+		Customization_Blueprint->CustomizeDetails(DetailBuilder);
+
 		// Layers
 		Customization_Layers = MakeShareable(new FLandscapeEditorDetailCustomization_Layers);
 		Customization_Layers->CustomizeDetails(DetailBuilder);
@@ -278,6 +285,23 @@ EVisibility FLandscapeEditorDetails::GetTargetLandscapeSelectorVisibility()
 	return EVisibility::Collapsed;
 }
 
+FText FLandscapeEditorDetails::GetLandscapeDisplayName(ALandscape* InLandscape)
+{
+	FString DisplayString = InLandscape->GetActorLabel();
+	if (UWorld* OwningWorld = InLandscape->GetWorld())
+	{
+		ULevel* Level = InLandscape->GetLevel();
+		ULevelInstanceSubsystem* LevelInstanceSubsystem = UWorld::GetSubsystem<ULevelInstanceSubsystem>(OwningWorld);
+		if ((LevelInstanceSubsystem != nullptr)
+			&& (Level != nullptr)
+			&& (Level != OwningWorld->PersistentLevel))
+		{
+			DisplayString = LevelInstanceSubsystem->PrefixWithParentLevelInstanceActorLabels(DisplayString, Level);
+		}
+	}
+	return FText::FromString(DisplayString);
+}
+
 FText FLandscapeEditorDetails::GetTargetLandscapeName()
 {
 	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
@@ -286,14 +310,12 @@ FText FLandscapeEditorDetails::GetTargetLandscapeName()
 		ULandscapeInfo* Info = LandscapeEdMode->CurrentToolTarget.LandscapeInfo.Get();
 		if (Info)
 		{
-			ALandscapeProxy* Proxy = Info->GetLandscapeProxy();
-			if (Proxy)
+			if (ALandscape* LandscapeActor = Info->LandscapeActor.Get())
 			{
-				return FText::FromString(Proxy->GetActorLabel());
+				return GetLandscapeDisplayName(LandscapeActor);
 			}
 		}
 	}
-
 	return FText();
 }
 
@@ -307,8 +329,11 @@ TSharedRef<SWidget> FLandscapeEditorDetails::GetTargetLandscapeMenu()
 		const TArray<FLandscapeListInfo>& LandscapeList = LandscapeEdMode->GetLandscapeList();
 		for (auto It = LandscapeList.CreateConstIterator(); It; It++)
 		{
-			FUIAction Action = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorDetails::OnChangeTargetLandscape, MakeWeakObjectPtr(It->Info)));
-			MenuBuilder.AddMenuEntry(FText::FromString(It->Info->GetLandscapeProxy()->GetActorLabel()), FText(), FSlateIcon(), Action);
+			if (ALandscape* LandscapeActor = It->Info->LandscapeActor.Get())
+			{
+				FUIAction Action = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorDetails::OnChangeTargetLandscape, MakeWeakObjectPtr(It->Info)));
+				MenuBuilder.AddMenuEntry(GetLandscapeDisplayName(LandscapeActor), FText(), FSlateIcon(), Action);
+			}
 		}
 
 		return MenuBuilder.MakeWidget();

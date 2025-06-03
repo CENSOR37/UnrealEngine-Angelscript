@@ -475,6 +475,15 @@ private:
 	*/
 	TSharedRef<SWidget> OnGenerateCustomMaterialWidgetsForMaterialArray(UMaterialInterface* Material, int32 MaterialIndex, int32 LODIndex);
 
+	/**
+	* Called by the material list widget on generating each thumbnail widget
+	* Those generated widget will be stack under the material list row
+	*
+	* @param Material		The material that is being displayed
+	* @param MaterialIndex	The index of the material slot
+	*/
+	TSharedRef<SWidget> OnGenerateMaterialListExtraBottomWidget(UMaterialInterface* Material, int32 MaterialIndex, int32 LODIndex);
+
 	/* If the material list is dirty this function will return true */
 	bool OnMaterialListDirty();
 
@@ -482,9 +491,8 @@ private:
 
 	void OnDeleteMaterialSlot(int32 MaterialIndex);
 
-	TSharedRef<SWidget> OnGetMaterialSlotUsedByMenuContent(int32 MaterialIndex);
-
-	FText GetFirstMaterialSlotUsedBySection(int32 MaterialIndex) const;
+	/* Call when user change the material slot overlay material. */
+	void OnMaterialSlotOverlayMaterialChanged(UMaterialInterface* NewOverlayMaterial, int32 MaterialIndex);
 
 	/**
 	* Handler for check box display based on whether the material is highlighted
@@ -646,6 +654,8 @@ private:
 	FReply RegenerateLOD(int32 LODIndex);
 	/** Removes the specified lod from the skeletal mesh */
 	FReply RemoveOneLOD(int32 LODIndex);
+	/** Removes any editable geometry from the given LOD, making it auto-generated */
+	FReply RemoveGeometryFromLOD(int32 LODIndex);
 	/** Restore the LOD imported data if the LOD is no longer reduced */
 	void RestoreNonReducedLOD(int32 LODIndex);
 	/** hide properties which don't need to be showed to end users */

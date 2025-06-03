@@ -23,6 +23,63 @@
 #include "NaniteCulling.ush"
 #include "NaniteSceneCommon.ush"
 
+struct FNodeCullingBounds
+{
+	float3 BoxCenter;
+	float3 BoxExtent;
+	float4 Sphere; // XYZ = Center, W = Radius
+
+	// These values are the approximate amount of scaling due to deformation (such as spline meshes). This is used when
+	// scaling error for culling. One is the smallest average dimension for the whole mesh and is used to scale error,
+	// which must necessarily be uniform between a parent node and its children or it's possible the two may not agree on
+	// visibility, resulting in missing clusters. The second is the largest deformation dimension for the node, and is
+	// used to scale the edge length when determining if the cluster should be rendered in HW or SW, as we can use a more
+	// localized value to get more accurate results.
+	float MeshMinDeformScale;
+	float NodeMaxDeformScale;
+};
+
+FNodeCullingBounds InitNodeCullingBounds(FHierarchyNodeSlice HierarchyNodeSlice)
+{
+	FNodeCullingBounds Bounds;
+	Bounds.BoxCenter = HierarchyNodeSlice.BoxBoundsCenter;
+	Bounds.BoxExtent = HierarchyNodeSlice.BoxBoundsExtent;
+	Bounds.Sphere = HierarchyNodeSlice.LODBounds;
+	Bounds.MeshMinDeformScale = Bounds.NodeMaxDeformScale = 1.0f;
+
+	return Bounds;
+}
+
+FNodeCullingBounds InitNodeCullingBounds(FInstanceSceneData InstanceData, FVisibleCluster VisibleCluster, FCluster Cluster)
+{
+	FNodeCullingBounds Bounds;
+	Bounds.BoxCenter = Cluster.BoxBoundsCenter;
+	Bounds.BoxExtent = Cluster.BoxBoundsExtent;
+	Bounds.Sphere = Cluster.LODBounds;
+	Bounds.MeshMinDeformScale = Bounds.NodeMaxDeformScale = 1.0f;
+
+	// Cluster culling bounds of assembly parts must be transformed
+	if (IsAssemblyPartCluster(VisibleCluster))
+	{
+		const float4x4 AssemblyTransform = LoadNaniteAssemblyTransform(InstanceData, VisibleCluster);
+		const float3x3 AssemblyScaleRot = (float3x3)AssemblyTransform;
+		const float3 ScaleSq = {
+			length2(AssemblyScaleRot[0]),
+			length2(AssemblyScaleRot[1]),
+			length2(AssemblyScaleRot[2])
+		};
+		const float MaxScale = sqrt(max3(ScaleSq.x, ScaleSq.y, ScaleSq.z));
+		
+		Bounds.BoxCenter = mul(float4(Bounds.BoxCenter, 1.0f), AssemblyTransform).xyz;
+		Bounds.BoxExtent = mul(Bounds.BoxExtent, abs(AssemblyScaleRot));
+
+		Bounds.Sphere.xyz = mul(float4(Bounds.Sphere.xyz, 1.0f), AssemblyTransform).xyz;
+		Bounds.Sphere.w *= MaxScale;
+	}
+
+	return Bounds;
+}
+
 float GetGlobalClipPlaneDistance(FNaniteView NaniteView, float3 TranslatedWorldPosition)
 {
 	return dot(NaniteView.TranslatedGlobalClipPlane, float4(TranslatedWorldPosition, 1.0f));
@@ -64,9 +121,13 @@ struct FBoxCull
 	uint		PageFlagMask;
 	bool        bDetailGeometry;
 	uint4		RectPages;
-	// controls which HZB layer is used, static is always safe to use but cached static geometry should not use the dynamic HZB or we get incorrect cached pages
-	// If there is only one layer (static separate is off) then this flag does not matter.
-	bool bUseStaticOcclusion;
+	// controls which HZB layer is used and whether the DynamicDepthCullRange is used.
+	// static HZB is always safe to use but cached static geometry should not use the dynamic HZB or we get incorrect cached pages
+	bool bIsStaticGeometry;
+	// Maps to NANITE_VIEW_FLAG_USE_RECEIVER_MASK, in the future may be driven differently (always on for dynamic paths).
+	bool bUseReceiverMask;
+	// Extra range used to cull dynamic geometry tighter than static so as to allow using a large depth range to "scrolling" cached pages while tight culling of dynamic geo
+	float2 DynamicDepthCullRange;
 #endif
 
 	void Init(
@@ -110,6 +171,13 @@ struct FBoxCull
 		bSkipDisplacementFadeOutDistance	= false;
 	#endif
 
+#if MATERIAL_CACHE
+		bSkipCullFrustum		 = true;
+		bSkipCullHZB			 = true;
+		bSkipCullGlobalClipPlane = true;
+		bSkipDrawDistance		 = true;
+#endif // MATERIAL_CACHE
+
 		bIsVisible			= true;
 		bWasOccluded		= false;
 		bNeedsClipping		= false;
@@ -123,7 +191,9 @@ struct FBoxCull
 		// Whether we consider this "detail geometry", i.e. not rendered into coarse pages
 		bDetailGeometry = false;
 		// Always safe to use the static occlusion HZB (when result may be cached) but better to use the dynamic (combined) as it has more info if not cached.
-		bUseStaticOcclusion = true;
+		bIsStaticGeometry = true;
+		bUseReceiverMask	= (NaniteView.Flags & NANITE_VIEW_FLAG_USE_RECEIVER_MASK) != 0u;
+		DynamicDepthCullRange = NaniteView.DynamicDepthCullRange;
 	#endif
 	}
 
@@ -160,35 +230,55 @@ struct FBoxCull
 	#endif
 	}
 
+	/*
+	 * Helper to collect shared data between the different flavors of distance testing. 
+	 * Not moving this data to the parent class as it changes life times, potentially to the detriment of register allocation.
+	 */ 
+	struct FDistanceCullSetup
+	{
+		float3 CenterTranslatedWorld;
+		float Radius;
+	};
+
+	FDistanceCullSetup ViewDistanceInternal(bool bTestViewDistance)
+	{
+		FDistanceCullSetup DistanceCullSetup;
+		DistanceCullSetup.CenterTranslatedWorld = mul( float4( LocalBoxCenter, 1.0f ), LocalToTranslatedWorld ).xyz;
+		DistanceCullSetup.Radius = length( LocalBoxExtent * NonUniformScale.xyz );
+		if( bTestViewDistance )
+		{
+			bIsVisible = length2( DistanceCullSetup.CenterTranslatedWorld ) <= Square( NaniteView.RangeBasedCullingDistance + DistanceCullSetup.Radius );
+		}
+		return DistanceCullSetup;
+	}
+
+	/**
+	 * Only NaniteView.RangeBasedCullingDistance test, useful where there is no primitive available.
+	 */
 	void Distance()
 	{
 		BRANCH
 		if( bIsVisible && bDistanceCull )
 		{
-			const float3 CenterTranslatedWorld = mul( float4( LocalBoxCenter, 1.0f ), LocalToTranslatedWorld ).xyz;
-			const float Radius = length( LocalBoxExtent * NonUniformScale.xyz );
-
-			bIsVisible = length2( CenterTranslatedWorld ) <= Square( NaniteView.RangeBasedCullingDistance + Radius );
+			ViewDistanceInternal(true);
 		}
 	}
 
+	/**
+	 * Both NaniteView.RangeBasedCullingDistance and draw distance test based on center point
+	 * as well as ProgrammableRasterDistance
+	 */
 	void Distance( FPrimitiveSceneData PrimitiveData )
 	{
 		BRANCH
 		if( bIsVisible )
 		{
-			const float3 CenterTranslatedWorld = mul( float4( LocalBoxCenter, 1.0f ), LocalToTranslatedWorld ).xyz;
-			const float Radius = length( LocalBoxExtent * NonUniformScale.xyz );
+			FDistanceCullSetup DistanceCullSetup = ViewDistanceInternal(bDistanceCull);
 
-			// Check to cull the instances based on its distance from the view's camera (per-view setting)
-			if( bIsVisible && bDistanceCull )
-			{
-				bIsVisible = length2( CenterTranslatedWorld ) <= Square( NaniteView.RangeBasedCullingDistance + Radius );
-			}
-
-			const float InstanceDrawDistSq = length2( CenterTranslatedWorld - NaniteView.CullingViewOriginTranslatedWorld);
+			const float InstanceDrawDistSq = length2( DistanceCullSetup.CenterTranslatedWorld - NaniteView.CullingViewOriginTranslatedWorld);
 
 			// Check to cull the instance based on its distance from the main view's location (per-primitive setting)
+			// Note: tests just the center-point.
 			const bool bDrawDistance = (PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_INSTANCE_DRAW_DISTANCE_CULL) != 0u;
 			if ( bIsVisible && bDrawDistance && !bSkipDrawDistance )
 			{
@@ -198,7 +288,26 @@ struct FBoxCull
 				bIsVisible = InstanceDrawDistSq >= MinDistanceSq && InstanceDrawDistSq <= MaxDistanceSq;
 			}
 			
-			ProgrammableRasterDistanceInternal( PrimitiveData, CenterTranslatedWorld, Radius, InstanceDrawDistSq );
+			ProgrammableRasterDistanceInternal( PrimitiveData, DistanceCullSetup.CenterTranslatedWorld, DistanceCullSetup.Radius, InstanceDrawDistSq );
+		}
+	}
+
+	/**
+	 * Both NaniteView.RangeBasedCullingDistance and conservative draw distance test including the radius (as opposed to using the center point).
+	 * Does not perform the ProgrammableRasterDistance.
+	 */
+	void DistanceConservative( bool bDrawDistance, float MinDistanceSq, float MaxDistanceSq)
+	{
+		BRANCH
+		if( bIsVisible )
+		{
+			FDistanceCullSetup DistanceCullSetup = ViewDistanceInternal(bDistanceCull);
+
+			if ( bIsVisible && bDrawDistance && !bSkipDrawDistance )
+			{
+				const float InstanceDrawDist = length( DistanceCullSetup.CenterTranslatedWorld - NaniteView.CullingViewOriginTranslatedWorld);
+				bIsVisible = Square(InstanceDrawDist + DistanceCullSetup.Radius) >= MinDistanceSq && Square(InstanceDrawDist - DistanceCullSetup.Radius) <= MaxDistanceSq;
+			}
 		}
 	}
 
@@ -265,6 +374,13 @@ struct FBoxCull
 		FFrustumCullData FrustumCull = BoxCullFrustum( LocalBoxCenter, LocalBoxExtent, LocalToTranslatedWorld, NaniteView.TranslatedWorldToClip, NaniteView.ViewToClip, bIsOrtho, bNearClip, bSkipCullFrustum );
 		bIsVisible		= bIsVisible && FrustumCull.bIsVisible;
 		bNeedsClipping	= bNeedsClipping || FrustumCull.bCrossesNearPlane || FrustumCull.bCrossesFarPlane;
+
+#if VIRTUAL_TEXTURE_TARGET
+		if (bIsVisible && !bIsStaticGeometry)
+		{
+			bIsVisible = FrustumCull.RectMax.z > DynamicDepthCullRange.x && FrustumCull.RectMin.z < DynamicDepthCullRange.y;
+		}
+#endif
 		return FrustumCull;
 	}
 
@@ -295,8 +411,7 @@ struct FBoxCull
 			if (MinScreenSize != MaxScreenSize)
 #endif
 			{
-				float ScreenMultiple = NaniteView.CullingViewScreenMultiple;
-				float ScreenSizeSq = ScreenMultiple * ScreenMultiple * RadiusSq / max(InstanceDrawDistSq, 1.0f);
+				float ScreenSizeSq = NaniteView.CullingViewScreenMultipleSq * RadiusSq / max(InstanceDrawDistSq, 1.0f);
 				float MinScreenSizeSq = MinScreenSize * MinScreenSize;
 				float MaxScreenSizeSq = MaxScreenSize * MaxScreenSize;
 				bIsVisible = ScreenSizeSq >= MinScreenSizeSq && (MaxScreenSize == 0 || ScreenSizeSq < MaxScreenSizeSq);
@@ -321,8 +436,11 @@ struct FBoxCull
 		BRANCH
 		if( bIsVisible )
 		{
-			RectPages = VirtualShadowMapGetUncachedPageRect( Rect, NaniteView.TargetLayerIndex, NaniteView.TargetMipLevel );
-			bIsVisible = OverlapsAnyValidPage( NaniteView.TargetLayerIndex, NaniteView.TargetMipLevel, RectPages, PageFlagMask, bDetailGeometry );
+			// Clamp the screen rect to the mapped page area.
+			Rect = VirtualShadowMapGetUncachedScreenRect( Rect, NaniteView.TargetLayerIndex, NaniteView.TargetMipLevel );
+			bIsVisible = OverlapsAnyValidPage( NaniteView.TargetLayerIndex, NaniteView.TargetMipLevel, Rect, PageFlagMask, bDetailGeometry, bUseReceiverMask );
+			// purvey the rect unto any further uses (cluster culling does)
+			RectPages = VirtualShadowMapGetPageRect( Rect );
 		}
 	#endif
 
@@ -346,7 +464,7 @@ struct FBoxCull
 			{
 			#if VIRTUAL_TEXTURE_TARGET
 				FScreenRect PrevRect = GetScreenRect(NaniteView.ViewRect, PrevFrustumCull, 4);	// Assume HZBTestViewRect=ViewRect for VSM. Don't load it redundantly.
-				bWasOccluded = !IsVisibleMaskedHZB(NaniteView.TargetPrevLayerIndex, NaniteView.TargetMipLevel, PrevRect, bClampToPageLevel, bTreatUnmappedAsOccluded, 0U, 0xFFFFFFFF, bUseStaticOcclusion);
+				bWasOccluded = !IsVisibleMaskedHZB(NaniteView.TargetPrevLayerIndex, NaniteView.TargetMipLevel, PrevRect, bClampToPageLevel, bTreatUnmappedAsOccluded, 0U, 0xFFFFFFFF, bIsStaticGeometry);
 			#else
 				FScreenRect PrevRect = GetScreenRect(NaniteView.HZBTestViewRect, PrevFrustumCull, 4);
 				bWasOccluded = !IsVisibleHZB(PrevRect, true);
@@ -363,7 +481,7 @@ struct FBoxCull
 			{
 			#if VIRTUAL_TEXTURE_TARGET
 				// The logic here is that if the thing has moved it should test against all hzb pages, whereas if it is static we can skip the cached ones (since we'd not render into those anyway).
-				bWasOccluded = !IsVisibleMaskedHZB(NaniteView.TargetLayerIndex, NaniteView.TargetMipLevel, Rect, bClampToPageLevel, true, 0U, PageFlagMask, bUseStaticOcclusion);
+				bWasOccluded = !IsVisibleMaskedHZB(NaniteView.TargetLayerIndex, NaniteView.TargetMipLevel, Rect, bClampToPageLevel, true, 0U, PageFlagMask, bIsStaticGeometry);
 			#else
 				bWasOccluded = !IsVisibleHZB(Rect, true);
 			#endif
@@ -374,11 +492,13 @@ struct FBoxCull
 
 	void FrustumHZB( bool bClampToPageLevel )
 	{
+#if !MATERIAL_CACHE
 		BRANCH
 		if( bIsVisible )
 		{
 			FFrustumCullData FrustumCull = Frustum();
 			HZB( FrustumCull, bClampToPageLevel );
 		}
+#endif // MATERIAL_CACHE
 	}
 };

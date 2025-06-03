@@ -14,10 +14,15 @@
 
 class FLocalVertexFactoryUniformShaderParameters;
 class FRawStaticIndexBuffer;
+struct FAdditionalStaticMeshIndexBuffers;
+struct FStaticMeshSection;
 struct FStaticMeshVertexFactories;
 using FStaticMeshVertexFactoriesArray = TArray<FStaticMeshVertexFactories>;
 struct FStaticMeshSceneProxyDesc;
 class FTextureResource;
+enum class EPSOPrecachePriority : uint8;
+
+ENGINE_API EPSOPrecachePriority GetStaticMeshComponentBoostPSOPrecachePriority();
 
 /**
  * A static mesh component scene proxy.
@@ -48,11 +53,14 @@ public:
 	ENGINE_API virtual bool GetMeshElement(
 		int32 LODIndex, 
 		int32 BatchIndex, 
-		int32 ElementIndex, 
+		int32 SectionIndex,
 		uint8 InDepthPriorityGroup, 
 		bool bUseSelectionOutline,
 		bool bAllowPreCulledIndices,
 		FMeshBatch& OutMeshBatch) const;
+
+	/** Sets up a ray tracing FMeshBatch for a specific LOD. */
+	ENGINE_API virtual bool GetRayTracingMeshElement(int32 LODIndex, int32 BatchIndex, int32 SectionIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch) const;
 
 	ENGINE_API virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
 
@@ -70,7 +78,7 @@ public:
 		const FMaterialRenderProxy* RenderProxy,
 		FMeshBatch& OutMeshBatch) const;
 
-	ENGINE_API virtual void SetEvaluateWorldPositionOffsetInRayTracing(FRHICommandListBase& RHICmdList, bool NewValue);
+	ENGINE_API virtual void SetEvaluateWorldPositionOffsetInRayTracing(FRHICommandListBase& RHICmdList, bool bEvaluate);
 
 	virtual uint8 GetCurrentFirstLODIdx_RenderThread() const final override
 	{
@@ -86,8 +94,10 @@ public:
 
 	ENGINE_API virtual bool GetInstanceWorldPositionOffsetDisableDistance(float& OutWPODisableDistance) const override;
 
+	ENGINE_API virtual void GetStreamableRenderAssetInfo(const FBoxSphereBounds& InPrimitiveBounds, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamableRenderAssets) const override;
+
 protected:
-	/** Configures mesh batch vertex / index state. Returns the number of primitives used in the element. */
+	UE_DEPRECATED(5.6, "Provide FStaticMeshSection, IndexBuffer and AdditionalIndexBuffers instead of LODIndex, etc.")
 	ENGINE_API uint32 SetMeshElementGeometrySource(
 		int32 LODIndex,
 		int32 ElementIndex,
@@ -95,6 +105,16 @@ protected:
 		bool bUseInversedIndices,
 		bool bAllowPreCulledIndices,
 		const FVertexFactory* VertexFactory,
+		FMeshBatch& OutMeshElement) const;
+
+	/** Configures mesh batch vertex / index state. Returns the number of primitives used in the element. */
+	ENGINE_API uint32 SetMeshElementGeometrySource(
+		const FStaticMeshSection& Section,
+		const FRawStaticIndexBuffer& IndexBuffer,
+		const FAdditionalStaticMeshIndexBuffers* AdditionalIndexBuffers,
+		const FVertexFactory* VertexFactory,
+		bool bWireframe,
+		bool bUseInversedIndices,
 		FMeshBatch& OutMeshElement) const;
 
 	/** Sets the screen size on a mesh element. */
@@ -123,7 +143,7 @@ public:
 	ENGINE_API virtual int32 GetLOD(const FSceneView* View) const override;
 	ENGINE_API virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override;
 	ENGINE_API virtual bool CanBeOccluded() const override;
-	ENGINE_API virtual bool AllowInstanceCullingOcclusionQueries() const override { return true; }
+	virtual bool AllowInstanceCullingOcclusionQueries() const override { return true; }
 	ENGINE_API virtual bool IsUsingDistanceCullFade() const override;
 	ENGINE_API virtual void GetLightRelevance(const FLightSceneProxy* LightSceneProxy, bool& bDynamic, bool& bRelevant, bool& bLightMapped, bool& bShadowMapped) const override;
 	ENGINE_API virtual void GetDistanceFieldAtlasData(const FDistanceFieldVolumeData*& OutDistanceFieldData, float& SelfShadowBias) const override;
@@ -139,9 +159,11 @@ public:
 
 	ENGINE_API virtual const FCardRepresentationData* GetMeshCardRepresentation() const override;
 
-	ENGINE_API virtual bool IsCullingReversedByComponent() const override { return bReverseCulling; }
+	virtual bool IsCullingReversedByComponent() const override { return bReverseCulling; }
+	
+	virtual FUintVector2 GetMeshPaintTextureDescriptor() const override { return MeshPaintTextureDescriptor; }
 
-	ENGINE_API virtual FUintVector2 GetMeshPaintTextureDescriptor() const override { return MeshPaintTextureDescriptor; }
+	virtual FUintVector2 GetMaterialCacheTextureDescriptor() const override { return MaterialCacheTextureDescriptor; }
 
 #if RHI_RAYTRACING
 	ENGINE_API virtual TArray<FRayTracingGeometry*> GetStaticRayTracingGeometries() const override;
@@ -155,8 +177,11 @@ public:
 		const bool bIsStaticInstance = !bDynamicRayTracingGeometry;
 		return bIsStaticInstance && !HasViewDependentDPG() && !(bAllowStaticLighting && HasStaticLighting() && !HasValidSettingsForStaticLighting());
 	}
-	ENGINE_API virtual RayTracing::GeometryGroupHandle GetRayTracingGeometryGroupHandle() const override;
+	ENGINE_API virtual RayTracing::FGeometryGroupHandle GetRayTracingGeometryGroupHandle() const override;
 #endif // RHI_RAYTRACING
+
+	static void GetRayTracingWPOConfig(bool& bOutHasRayTracingRepresentation, bool& bOutDynamicRayTracingGeometry);
+	static bool ShouldEvaluateWPOInRayTracing(FVector ViewCenter, const FBoxSphereBounds& Bounds);
 
 	ENGINE_API virtual void GetLCIs(FLCIArray& LCIs) override;
 
@@ -179,35 +204,22 @@ protected:
 		/** Information about an element of a LOD. */
 		struct FSectionInfo
 		{
-			/** Default constructor. */
-			FSectionInfo()
-				: Material(nullptr)
-			#if WITH_EDITOR
-				, bSelected(false)
-				, HitProxy(nullptr)
-			#endif
-				, FirstPreCulledIndex(0)
-				, NumPreCulledTriangles(-1)
-			{}
-
 			/** The material with which to render this section. */
-			UMaterialInterface* Material;
+			UMaterialInterface* Material = nullptr;
 
 		#if WITH_EDITOR
 			/** True if this section should be rendered as selected (editor only). */
-			bool bSelected;
+			bool bSelected = false;
 
 			/** The editor needs to be able to individual sub-mesh hit detection, so we store a hit proxy on each mesh. */
-			HHitProxy* HitProxy;
+			HHitProxy* HitProxy = nullptr;
 		#endif
-
-		#if WITH_EDITORONLY_DATA
+			
 			// The material index from the component. Used by the texture streaming accuracy viewmodes.
-			int32 MaterialIndex;
-		#endif
-
-			int32 FirstPreCulledIndex;
-			int32 NumPreCulledTriangles;
+			int32 MaterialIndex = 0;
+			
+			/** The overlay material with which to render a second time this section. */
+			UMaterialInterface* OverlayMaterial = nullptr;
 		};
 
 		/** Per-section information. */
@@ -217,8 +229,6 @@ protected:
 		FColorVertexBuffer* OverrideColorVertexBuffer;
 
 		TUniformBufferRef<FLocalVertexFactoryUniformShaderParameters> OverrideColorVFUniformBuffer;
-
-		const FRawStaticIndexBuffer* PreCulledIndexBuffer;
 
 		/** Initialization constructor. */
 		FLODInfo(const FStaticMeshSceneProxyDesc& InProxyDesc, const FStaticMeshVertexFactoriesArray& InLODVertexFactories, int32 InLODIndex, int32 InClampedMinLOD, bool bLODsShareStaticLighting);
@@ -235,29 +245,48 @@ protected:
 		bool bUsesMeshModifyingMaterials;
 	};
 
+	/** Information used by the proxy about a single ray tracing proxy LOD of the mesh. */
+	class FRayTracingLODInfo
+	{
+	public:
+
+		struct FSectionInfo
+		{
+			UMaterialInterface* Material = nullptr;
+		};
+
+		TArray<FSectionInfo, TInlineAllocator<1>> Sections;
+
+		// TODO: Support OverrideColorVertexBuffer (needs to be generated similar to what is done for regular LODs)
+
+		FRayTracingLODInfo(const FStaticMeshSceneProxyDesc& InProxyDesc, int32 InLODIndex);
+	};
+
 	FStaticMeshRenderData* RenderData;
 
 	TArray<FLODInfo> LODs;
+	TArray<FRayTracingLODInfo> RayTracingLODInfos;
 
 	const FDistanceFieldVolumeData* DistanceFieldData;	
 	const FCardRepresentationData* CardRepresentationData;	
 
 	UMaterialInterface* OverlayMaterial;
 	float OverlayMaterialMaxDrawDistance;
+	TArray<TObjectPtr<UMaterialInterface>> MaterialSlotsOverlayMaterial;
 
 #if RHI_RAYTRACING
 	ENGINE_API void CreateDynamicRayTracingGeometries(FRHICommandListBase& RHICmdList);
 	ENGINE_API void ReleaseDynamicRayTracingGeometries();
 
 	bool bSupportRayTracing : 1;
+	bool bHasRayTracingRepresentation : 1;
 	bool bDynamicRayTracingGeometry : 1;
-	bool bNeedsDynamicRayTracingGeometries : 1;
 
 	TArray<FRayTracingGeometry, TInlineAllocator<MAX_MESH_LOD_COUNT>> DynamicRayTracingGeometries;
 	TArray<FMeshBatch> CachedRayTracingMaterials;
 	int16 CachedRayTracingMaterialsLODIndex = INDEX_NONE;
 
-	RayTracing::GeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
+	RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
 #endif
 	/**
 	 * The forcedLOD set in the static mesh editor, copied from the mesh component
@@ -304,6 +333,9 @@ private:
 
 	FTextureResource* MeshPaintTextureResource = nullptr;
 	FUintVector2 MeshPaintTextureDescriptor = FUintVector2(0, 0);
+
+	FTextureResource* MaterialCacheTextureResource = nullptr;
+	FUintVector2 MaterialCacheTextureDescriptor = FUintVector2(0, 0);
 
 #if STATICMESH_ENABLE_DEBUG_RENDERING
 	UObject* Owner;

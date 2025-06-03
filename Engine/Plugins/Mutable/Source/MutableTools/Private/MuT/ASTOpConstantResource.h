@@ -21,7 +21,7 @@ namespace mu
 	private:
 
 		//!
-		Ptr<const RefCounted> LoadedValue;
+		TSharedPtr<const FResource> LoadedValue;
 		Ptr<RefCounted> Proxy;
 
 		//! Value hash
@@ -33,7 +33,7 @@ namespace mu
 	public:
 
 		//! Type of constant
-		OP_TYPE Type;
+		EOpType Type;
 
 		/** Source data descriptor. */
 		FSourceDataDescriptor SourceDataDescriptor;
@@ -47,17 +47,17 @@ namespace mu
 		//! Get a hash of the stored value.
 		uint64 GetValueHash() const;
 
-		//! Get a copy of the stored value
-		Ptr<const RefCounted> GetValue() const;
+		//! Get a pointer to the stored value.
+		TSharedPtr<const FResource> GetValue() const;
 
 		/** Set the value to store in this op.
 		* If the DiskCacheContext is not null, the disk cache will be used.
 		*/
-		void SetValue(const Ptr<const RefCounted>& v, FProxyFileContext* DiskCacheContext);
+		void SetValue(const TSharedPtr<const FResource>& Value, FProxyFileContext* DiskCacheContext);
 
 
 		// ASTOp interface
-		virtual OP_TYPE GetOpType() const override { return Type; }
+		virtual EOpType GetOpType() const override { return Type; }
 		virtual void ForEachChild(const TFunctionRef<void(ASTChild&)>) override;
 		virtual bool IsEqual(const ASTOp& otherUntyped) const override;
 		virtual Ptr<ASTOp> Clone(MapChildFuncRef mapChild) const override;
@@ -70,6 +70,7 @@ namespace mu
 		virtual bool IsImagePlainConstant(FVector4f& colour) const override;
 		virtual Ptr<ImageSizeExpression> GetImageSizeExpression() const override;
 		virtual FSourceDataDescriptor GetSourceDataDescriptor(FGetSourceDataDescriptorContext*) const override;
+		virtual EClosedMeshTest IsClosedMesh(TMap<const ASTOp*, EClosedMeshTest>* Cache) const override;
 	};
 
 

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SProjectDialog.h"
+#include "Algo/Transform.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/SBoxPanel.h"
 #include "GameProjectGenerationModule.h"
@@ -14,6 +15,8 @@
 #include "SourceCodeNavigation.h"
 #include "GameProjectUtils.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Framework/Commands/UIAction.h"
 #include "Editor.h"
 #include "Internationalization/BreakIterator.h"
 #include "Settings/EditorSettings.h"
@@ -32,6 +35,7 @@
 #include "Widgets/SToolTip.h"
 #include "Widgets/Layout/SGridPanel.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SButton.h"
 #include "SWarningOrErrorBox.h"
@@ -43,7 +47,6 @@
 #include "SPrimaryButton.h"
 #include "Styling/StyleColors.h"
 #include "Styling/AppStyle.h"
-
 
 #define LOCTEXT_NAMESPACE "GameProjectGeneration"
 
@@ -594,37 +597,6 @@ TSharedRef<SWidget> SProjectDialog::MakeOpenProjectDialogButtons()
 	return
 		SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot()
-		.Padding(8.0f, 0.0f, 16.0f, 0.0f)
-		.VAlign(VAlign_Center)
-		.AutoWidth()
-		[
-			SNew(SButton)
-			.ToolTipText(LOCTEXT("MarketplaceToolTip", "Check out the Marketplace to find new projects!"))
-			.Visibility(FLauncherPlatformModule::Get()->CanOpenLauncher(true) ? EVisibility::Visible : EVisibility::Collapsed)
-			.OnClicked(ProjectBrowserRef, &SProjectBrowser::OnOpenMarketplace)
-			[	
-				SNew(SHorizontalBox)
-				+SHorizontalBox::Slot()
-				.Padding(4.0f,0.0f)
-				.AutoWidth()
-				.HAlign(HAlign_Left)
-				.VAlign(VAlign_Center)
-				[
-					SNew(SImage)
-					.Image(FAppStyle::Get().GetBrush("LevelEditor.OpenMarketplace"))
-					.DesiredSizeOverride(FVector2D(16,16))
-					.ColorAndOpacity(FSlateColor::UseForeground())
-				]
-				+ SHorizontalBox::Slot()
-				.Padding(4.0f, 0.0f)
-				.VAlign(VAlign_Center)
-				[
-					SNew(STextBlock)
-					.Text(LOCTEXT("OpenMarketplace", "Marketplace..."))
-				]
-			]
-		]
-		+ SHorizontalBox::Slot()
 		.Padding(8.0f, 0.0f)
 		.VAlign(VAlign_Center)
 		.AutoWidth()
@@ -633,6 +605,7 @@ TSharedRef<SWidget> SProjectDialog::MakeOpenProjectDialogButtons()
 			.HAlign(HAlign_Center)
 			.VAlign(VAlign_Center)
 			.Text(LOCTEXT("BrowseForProjects", "Browse..."))
+			.ToolTipText(LOCTEXT("BrowseForProjects_Tooltip", "Browse to and open a project on your computer."))
 			.OnClicked(ProjectBrowserRef, &SProjectBrowser::OnBrowseToProject)
 		]
 		+SHorizontalBox::Slot()
@@ -643,6 +616,7 @@ TSharedRef<SWidget> SProjectDialog::MakeOpenProjectDialogButtons()
 			SNew(SPrimaryButton)
 			.Visibility(this, &SProjectDialog::GetCreateButtonVisibility)
 			.Text(LOCTEXT("OpenProject", "Open"))
+			.ToolTipText(LOCTEXT("OpenProject_Tooltip", "Open the selected project."))
 			.IsEnabled(ProjectBrowserRef, &SProjectBrowser::HasSelectedProjectFile)
 			.OnClicked(ProjectBrowserRef, &SProjectBrowser::OnOpenProject)
 		]
@@ -787,11 +761,8 @@ TSharedRef<SWidget> SProjectDialog::MakeTemplateProjectView()
 
 TSharedRef<SWidget> SProjectDialog::MakeHybridView(EProjectDialogModeMode Mode)
 {
-	bCopyStarterContent = GEditor ? GetDefault<UEditorSettings>()->bCopyStarterContentPreference : true;
-
 	SelectedHardwareClassTarget = EHardwareClass::Desktop;
 	SelectedGraphicsPreset = EGraphicsPreset::Maximum;
-	bIsStarterContentAvailable = true;
 
 	// Find all template projects
 	Templates = FindTemplateProjects();
@@ -970,10 +941,9 @@ TSharedRef<SWidget> SProjectDialog::MakeProjectOptionsWidget()
 			]
 			+ SHorizontalBox::Slot()
 			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Left)
+			.HAlign(HAlign_Fill)
 			[
 				SNew(SBox)
-				.WidthOverride(120.0f)
 				[
 					HardwareClassTarget
 				]
@@ -1002,75 +972,49 @@ TSharedRef<SWidget> SProjectDialog::MakeProjectOptionsWidget()
 			]
 			+ SHorizontalBox::Slot()
 			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Left)
+			.HAlign(HAlign_Fill)
 			[
 				SNew(SBox)
-				.WidthOverride(120.0f)
 				[
 					GraphicsPreset
 				]
 			]
 		];
 	}
-
-	if (!HiddenSettings.Contains(ETemplateSetting::StarterContent))
+	
+	ResetVariants(); // Needs to be called after we have set bShouldGenerateCode
+	if (!HiddenSettings.Contains(ETemplateSetting::Variants))
 	{
-		FProjectInformation ProjectInfo = CreateProjectInfo();
-		bIsStarterContentAvailable = GameProjectUtils::IsStarterContentAvailableForProject(ProjectInfo);
-
 		ProjectOptionsBox->AddSlot()
 			.Padding(0.0f, 8.0f, 0.0f, 0.0f)
 			.AutoHeight()
 			[
 				SNew(SHorizontalBox)
-				.ToolTipText(LOCTEXT("CopyStarterContent_ToolTip", "Enable to include an additional content pack containing simple placeable meshes with basic materials and textures.\nYou can also add the Starter Content to your project later using the Content Browser."))
-				.IsEnabled(this, &SProjectDialog::IsStarterContentAvailable)
+				.ToolTipText(LOCTEXT("Variants_ToolTip", "Which variant would you like to use?"))
+				.Visibility(this, &SProjectDialog::GetVariantsVisibility)
 				+ SHorizontalBox::Slot()
 				.Padding(0.0f, 0.0f, 8.0f, 0.0f)
 				.VAlign(VAlign_Center)
 				.HAlign(HAlign_Right)
 				[
 					SNew(STextBlock)
-					.Text(LOCTEXT("IncludeStarterContent", "Starter Content"))
+					.Text(LOCTEXT("Variant", "Variant"))
 				]
 				+ SHorizontalBox::Slot()
 				.VAlign(VAlign_Center)
+				.HAlign(HAlign_Fill)
 				[
-					SNew(SCheckBox)
-					.IsChecked(this, &SProjectDialog::GetCopyStarterContentCheckState)
-					.OnCheckStateChanged(this, &SProjectDialog::OnSetCopyStarterContent)
+					SNew(SComboButton)
+					.ContentPadding(FMargin(4.0f, 0.0f))
+					.OnGetMenuContent(this, &SProjectDialog::GetVariantsDropdownContent)
+					.ButtonContent()
+					[
+						SNew(STextBlock)
+						.Text(this, &SProjectDialog::GetVariantsButtonText)
+						.ToolTipText(this, &SProjectDialog::GetVariantsButtonTooltip)
+					]
 				]
 			];
-
-		// Only add the option to add starter content if its there to add!
-		if (!bIsStarterContentAvailable)
-		{
-			bCopyStarterContent = false;
-		}
-/*
-
-		TSharedRef<SWidget> Enum = SNew(SOverlay)
-			+ SOverlay::Slot()
-			[
-				SNew(SDecoratedEnumCombo<int32>, MoveTemp(StarterContentOptions))
-				.SelectedEnum()
-				.OnEnumChanged()
-				.Orientation(Orient_Vertical)
-			]
-			+ SOverlay::Slot()
-			.HAlign(HAlign_Right)
-			.VAlign(VAlign_Top)
-			.Padding(4)
-			[
-				// Warning when enabled for mobile, since the current starter content is bad for mobile
-				SNew(SImage)
-				.Image(FAppStyle::GetBrush("Icons.Warning"))
-				.ToolTipText(this, &SNewProjectWizard::GetStarterContentWarningTooltip)
-				.Visibility(this, &SNewProjectWizard::GetStarterContentWarningVisibility)
-			];
-*/
-
-		//AddToProjectSettingsGrid(GridPanel, Enum, Description, CurrentSlot);
 	}
 
 #if 0 // @todo: XR settings cannot be shown at the moment as the setting causes issues with binary builds.
@@ -1211,11 +1155,6 @@ TSharedRef<SWidget> SProjectDialog::MakeOpenProjectPathArea()
 		];
 }
 
-void SProjectDialog::OnSetCopyStarterContent(ECheckBoxState NewState)
-{
-	bCopyStarterContent = NewState == ECheckBoxState::Checked;
-}
-
 bool SProjectDialog::CanCreateProject() const
 {
 	return bLastGlobalValidityCheckSuccessful && bLastNameAndLocationValidityCheckSuccessful;
@@ -1234,8 +1173,8 @@ void SProjectDialog::OnSetBlueprintOrCppIndex(int32 Index)
 	bShouldGenerateCode = Index == 1;
 	UpdateProjectFileValidity();
 	FProjectInformation ProjectInfo = CreateProjectInfo();
-	bIsStarterContentAvailable = GameProjectUtils::IsStarterContentAvailableForProject(ProjectInfo);
-	bCopyStarterContent &= bIsStarterContentAvailable;
+
+	ResetVariants();
 }
 
 void SProjectDialog::SetHardwareClassTarget(EHardwareClass InHardwareClass)
@@ -1248,16 +1187,69 @@ void SProjectDialog::SetGraphicsPreset(EGraphicsPreset InGraphicsPreset)
 	SelectedGraphicsPreset = InGraphicsPreset;
 }
 
-void SProjectDialog::HandleTemplateListViewSelectionChanged(TSharedPtr<FTemplateItem> TemplateItem, ESelectInfo::Type SelectInfo)
+EVisibility SProjectDialog::GetVariantsVisibility() const
 {
-	if (TemplateItem.IsValid())
+	const UTemplateProjectDefs* ProjectDefs = GetSelectedTemplateDefs();
+	return ProjectDefs && !ProjectDefs->Variants.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+TSharedRef<SWidget> SProjectDialog::GetVariantsDropdownContent()
+{
+	FMenuBuilder MenuBuilder(true, nullptr, nullptr, true);
+
+	for (const FName& VariantName : TemplateVariantNames)
 	{
-		if (TemplateItem->HiddenSettings.Contains(ETemplateSetting::StarterContent))
-		{
-			bCopyStarterContent = false;
-		}
+		const FTemplateVariant* Variant = GetSelectedTemplateDefsVariant(VariantName);
+		MenuBuilder.AddMenuEntry(
+			Variant ? Variant->GetDisplayNameText() : LOCTEXT("NoVariant", "None"),
+			Variant ? Variant->GetLocalizedDescription() : LOCTEXT("NoVariantDescription", "Do not include a variant"),
+			FSlateIcon(),
+			FUIAction
+			(
+				FExecuteAction::CreateLambda([this, VariantName]()
+				{
+					SelectedVariantName = VariantName;
+				})
+			)
+		);
 	}
 
+	return MenuBuilder.MakeWidget();
+}
+
+FText SProjectDialog::GetVariantsButtonText() const
+{
+	const FTemplateVariant* Variant = GetSelectedTemplateDefsVariant();
+    return Variant ? Variant->GetDisplayNameText() : LOCTEXT("NoVariant", "None");
+}
+
+FText SProjectDialog::GetVariantsButtonTooltip() const
+{
+	const FTemplateVariant* Variant = GetSelectedTemplateDefsVariant();
+	return Variant ? Variant->GetLocalizedDescription() : LOCTEXT("NoVariantDescription", "Do not include a variant");
+}
+
+void SProjectDialog::ResetVariants()
+{
+	// Recreate the VariantNames. BP and CPP templates can have different variants
+	TemplateVariantNames.Empty();
+	TemplateVariantNames.Add(NAME_None); // The user can choose to have no variants
+	
+	const UTemplateProjectDefs* ProjectDefs = GetSelectedTemplateDefs();
+	if (ProjectDefs)
+	{
+		Algo::Transform(ProjectDefs->Variants, TemplateVariantNames, [](const FTemplateVariant& Variant) { return Variant.Name; });
+	}
+	// Check if this template has a variant of the same name as the one previously selected, otherwise resets it
+	const bool bFoundVariant = ProjectDefs && ProjectDefs->FindVariant(SelectedVariantName);
+	if (!bFoundVariant)
+	{
+		SelectedVariantName = NAME_None;
+	}
+}
+
+void SProjectDialog::HandleTemplateListViewSelectionChanged(TSharedPtr<FTemplateItem> TemplateItem, ESelectInfo::Type SelectInfo)
+{
 	(*ProjectOptionsSlot)
 	[
 		MakeProjectOptionsWidget()
@@ -1275,6 +1267,21 @@ TSharedPtr<FTemplateItem> SProjectDialog::GetSelectedTemplateItem() const
 	}
 
 	return nullptr;
+}
+
+UTemplateProjectDefs* SProjectDialog::GetSelectedTemplateDefs() const
+{
+	if (const TSharedPtr<FTemplateItem> TemplateItem = GetSelectedTemplateItem())
+	{
+		return bShouldGenerateCode ? TemplateItem->CodeTemplateDefs : TemplateItem->BlueprintTemplateDefs;
+	}
+	return nullptr;
+}
+
+const FTemplateVariant* SProjectDialog::GetSelectedTemplateDefsVariant(FName VariantName) const
+{
+	const UTemplateProjectDefs* ProjectDefs = GetSelectedTemplateDefs();
+	return ProjectDefs ? ProjectDefs->FindVariant(VariantName) : nullptr;
 }
 
 namespace
@@ -1616,26 +1623,11 @@ FProjectInformation SProjectDialog::CreateProjectInfo() const
 
 	FProjectInformation ProjectInfo;
 	ProjectInfo.bShouldGenerateCode = bShouldGenerateCode;
-	ProjectInfo.bCopyStarterContent = bCopyStarterContent;
 	ProjectInfo.TemplateFile = bShouldGenerateCode ? SelectedTemplate->CodeProjectFile : SelectedTemplate->BlueprintProjectFile;
+	ProjectInfo.Variant = SelectedVariantName;
 	ProjectInfo.TemplateCategory = ActiveCategory;
 	ProjectInfo.bIsEnterpriseProject = SelectedTemplate->bIsEnterprise;
 	ProjectInfo.bIsBlankTemplate = SelectedTemplate->bIsBlankTemplate;
-
-	if (bShouldGenerateCode)
-	{
-		if (SelectedTemplate->CodeTemplateDefs != nullptr)
-		{
-			ProjectInfo.StarterContent = SelectedTemplate->CodeTemplateDefs->StarterContent;
-		}
-	}
-	else
-	{
-		if (SelectedTemplate->BlueprintTemplateDefs != nullptr)
-		{
-			ProjectInfo.StarterContent = SelectedTemplate->BlueprintTemplateDefs->StarterContent;
-		}
-	}
 
 	const TArray<ETemplateSetting>& HiddenSettings = SelectedTemplate->HiddenSettings;
 
@@ -1694,7 +1686,6 @@ bool SProjectDialog::CreateProject(const FString& ProjectFile)
 	UEditorSettings* Settings = GetMutableDefault<UEditorSettings>();
 	Settings->CreatedProjectPaths.Remove(CreatedProjectPath);
 	Settings->CreatedProjectPaths.Insert(CreatedProjectPath, 0);
-	Settings->bCopyStarterContentPreference = bCopyStarterContent;
 	Settings->PostEditChange();
 
 	return true;
@@ -1974,8 +1965,9 @@ bool SProjectDialog::IsIDERequired() const
 {
 #if PLATFORM_LINUX
 	return false;
-#endif
+#else
 	return true;
+#endif
 }
 
 EVisibility SProjectDialog::GetProjectSettingsVisibility() const

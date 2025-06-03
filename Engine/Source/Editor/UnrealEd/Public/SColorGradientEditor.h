@@ -30,8 +30,9 @@ public:
 	UNREALED_API bool IsValidAlphaMark( const TArray<FRichCurveEditInfo>& Curves ) const;
 	UNREALED_API bool IsValidColorMark( const TArray<FRichCurveEditInfo>& Curves ) const;
 	UNREALED_API FLinearColor GetColor( FCurveOwnerInterface& CurveOwner ) const;
+	UNREALED_API float GetTime(FCurveOwnerInterface& CurveOwner) const;
 	UNREALED_API void SetColor( const FLinearColor& InColor, FCurveOwnerInterface& CurveOwner );
-	UNREALED_API void SetTime( float NewTime, FCurveOwnerInterface& CurveOwner );
+	UNREALED_API void SetTime(float NewTime, FCurveOwnerInterface& CurveOwner);
 
 public:
 	float Time;
@@ -50,11 +51,13 @@ public:
 		, _ViewMaxInput(0.0f)
 		, _IsEditingEnabled( true )
 		, _ClampStopsToViewRange( false )
+		, _DrawColorAndAlphaSeparate( true )
 	{}
 		SLATE_ATTRIBUTE( float, ViewMinInput )
 		SLATE_ATTRIBUTE( float, ViewMaxInput )
 		SLATE_ATTRIBUTE( bool, IsEditingEnabled )
 		SLATE_ARGUMENT( bool, ClampStopsToViewRange )
+		SLATE_ARGUMENT(bool, DrawColorAndAlphaSeparate )
 	SLATE_END_ARGS()
 
 
@@ -79,6 +82,13 @@ public:
 	UNREALED_API void SetCurveOwner( FCurveOwnerInterface* InCurveOwner );
 
 private:
+	/**
+	 * Opens a context menu with options for how we display the gradient
+	 *
+	 * @param MouseEvent	The mouse event that raised this handler (containing the location and widget path of the click)
+	 */
+	UNREALED_API void OpenGradientOptionsMenu(const FPointerEvent& MouseEvent);
+
 	/**
 	 * Opens a context menu with options for the selected gradient stop
 	 *
@@ -131,12 +141,9 @@ private:
 	UNREALED_API void OnRemoveSelectedGradientStop();
 
 	/**
-	 * Called when the gradient stop time is changed from the text entry popup
-	 *
-	 * @param NewText	The new time as text
-	 * @param Type		How the value was committed 
+	 * Called when the gradient stop time is changed by typing into the text box
 	 */
-	UNREALED_API void OnSetGradientStopTimeFromPopup( const FText& NewText, ETextCommit::Type Type );
+	UNREALED_API void OnTimeValueCommited( float NewValue, ETextCommit::Type Type );
 
 	/**
 	 * Draws a single gradient stop
@@ -181,7 +188,7 @@ private:
 	 * @param MyGeometry	The geometry of the stop area
 	 * @param bColorStop	If true a color stop is added, otherwise an alpha stop is added
 	 */
-	UNREALED_API FGradientStopMark AddStop( const FVector2D& Position, const FGeometry& MyGeometry, bool bColorStop );
+	UNREALED_API FGradientStopMark AddStop( const FVector2D& Position, const FGeometry& MyGeometry, bool bColorStop, TOptional<FLinearColor> Color );
 
 	/**
 	 * Moves a gradient stop to a new time
@@ -194,8 +201,6 @@ private:
 private:
 	/** The currently selected stop */
 	FGradientStopMark SelectedStop;
-	/** The color that was last modified. New stops are added with this color */
-	FLinearColor LastModifiedColor;
 	/** interface to the curves being edited */
 	FCurveOwnerInterface* CurveOwner;
 	/** Current min input value that is visible */
@@ -218,4 +223,6 @@ private:
 	bool bDraggingAlphaValue;
 	/** True if a gradient stop is being dragged */
 	bool bDraggingStop;
+	/** Do we draw a gradient for color and alpha separate or combined? */
+	bool bDrawColorAndAlphaSeparate;
 };

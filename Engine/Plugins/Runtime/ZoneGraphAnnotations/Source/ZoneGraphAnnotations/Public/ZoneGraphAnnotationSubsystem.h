@@ -6,9 +6,12 @@
 #include "ZoneGraphTypes.h"
 #include "ZoneGraphAnnotationTypes.h"
 #include "Misc/MTAccessDetector.h"
+#include "Misc/SpinLock.h"
 #include "Subsystems/WorldSubsystem.h"
-
+#include "MassExternalSubsystemTraits.h"
 #include "ZoneGraphAnnotationSubsystem.generated.h"
+
+#define UE_API ZONEGRAPHANNOTATIONS_API
 
 class UZoneGraphAnnotationComponent;
 class AZoneGraphData;
@@ -17,7 +20,7 @@ class AZoneGraphData;
 /**
  * Struct holding combined tags for a specific ZoneGraphData.
  */
-struct ZONEGRAPHANNOTATIONS_API FZoneGraphDataAnnotationTags
+struct FZoneGraphDataAnnotationTags
 {
 	TArray<FZoneGraphTagMask> LaneTags;	// Combined array of tags from all Annotations.
 	FZoneGraphDataHandle DataHandle;	// Handle of the data
@@ -27,7 +30,7 @@ struct ZONEGRAPHANNOTATIONS_API FZoneGraphDataAnnotationTags
 /**
  * Annotation tags per zone graph data
  */
-struct ZONEGRAPHANNOTATIONS_API FZoneGraphAnnotationTagContainer
+struct FZoneGraphAnnotationTagContainer
 {
 	TArrayView<FZoneGraphTagMask> GetMutableAnnotationTagsForData(const FZoneGraphDataHandle DataHandle)
 	{
@@ -64,27 +67,28 @@ struct FRegisteredZoneGraphAnnotation
 /**
 * A subsystem managing Zonegraph Annotations.
 */
-UCLASS()
-class ZONEGRAPHANNOTATIONS_API UZoneGraphAnnotationSubsystem : public UTickableWorldSubsystem
+UCLASS(MinimalAPI)
+class UZoneGraphAnnotationSubsystem : public UTickableWorldSubsystem
 {
 	GENERATED_BODY()
 	
 public:
-	UZoneGraphAnnotationSubsystem();
+	UE_API UZoneGraphAnnotationSubsystem();
 
 	/** Registers Annotation component */
-	void RegisterAnnotationComponent(UZoneGraphAnnotationComponent& Component);
+	UE_API void RegisterAnnotationComponent(UZoneGraphAnnotationComponent& Component);
 	
 	/** Unregisters Annotation component */
-	void UnregisterAnnotationComponent(UZoneGraphAnnotationComponent& Component);
+	UE_API void UnregisterAnnotationComponent(UZoneGraphAnnotationComponent& Component);
 
 	/** Sends an event to the Annotations. */
 	template <typename T>
 	typename TEnableIf<TIsDerivedFrom<T, FZoneGraphAnnotationEventBase>::IsDerived, void>::Type SendEvent(const T& InRequest)
 	{
-		// This method is thread safe.
-		UE_MT_SCOPED_WRITE_ACCESS(EventsDetector);
 		FConstStructView Event = FConstStructView::Make(InRequest);
+
+		// Allow multiple threads to append events (as long as they don't do so while the subsystem gets ticked)
+		UE::TScopeLock ScopeLock(EventsLock);
 		Events[CurrentEventStream].Append(MakeArrayView(&Event, 1));
 	}
 
@@ -104,21 +108,21 @@ public:
 
 	/** Signals the subsystem to re-register all tags. */
 #if WITH_EDITOR
-	void ReregisterTagsInEditor();
+	UE_API void ReregisterTagsInEditor();
 #endif
 
 protected:
 
-	void PostZoneGraphDataAdded(const AZoneGraphData* ZoneGraphData);
-	void PreZoneGraphDataRemoved(const AZoneGraphData* ZoneGraphData);
+	UE_API void PostZoneGraphDataAdded(const AZoneGraphData* ZoneGraphData);
+	UE_API void PreZoneGraphDataRemoved(const AZoneGraphData* ZoneGraphData);
 
-	void AddToAnnotationLookup(UZoneGraphAnnotationComponent& Annotation, const FZoneGraphTagMask AnnotationTags);
-	void RemoveFromAnnotationLookup(UZoneGraphAnnotationComponent& Annotation);
+	UE_API void AddToAnnotationLookup(UZoneGraphAnnotationComponent& Annotation, const FZoneGraphTagMask AnnotationTags);
+	UE_API void RemoveFromAnnotationLookup(UZoneGraphAnnotationComponent& Annotation);
 	
-	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
-	virtual void Deinitialize() override;
-	virtual void Tick(float DeltaTime) override;
-	virtual TStatId GetStatId() const override;
+	UE_API virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	UE_API virtual void Deinitialize() override;
+	UE_API virtual void Tick(float DeltaTime) override;
+	UE_API virtual TStatId GetStatId() const override;
 
 	/** Array of registered components. */
 	UPROPERTY(Transient)
@@ -128,9 +132,7 @@ protected:
 	UPROPERTY(Transient)
 	FInstancedStructContainer Events[2];
 	UE_MT_DECLARE_RW_ACCESS_DETECTOR(EventsDetector);
-
-	/** Index of the current event stream. */
-	int32 CurrentEventStream = 0;
+	UE::FSpinLock EventsLock;
 
 	/** Lookup table from tag index to Annotation */
 	UPROPERTY(Transient)
@@ -141,4 +143,23 @@ protected:
 
 	FDelegateHandle OnPostZoneGraphDataAddedHandle;
 	FDelegateHandle OnPreZoneGraphDataRemovedHandle;
+
+private:
+	/**
+	 * Index of the current event stream.
+	 * It's marked as "private" to ensure the correctness of the assumptions regarding when it can change. 
+	 */
+	int32 CurrentEventStream = 0;
 };
+
+template<>
+struct TMassExternalSubsystemTraits<UZoneGraphAnnotationSubsystem> final
+{
+	enum
+	{
+		GameThreadOnly = false,
+		ThreadSafeWrite = false
+	};
+};
+
+#undef UE_API

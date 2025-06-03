@@ -5,7 +5,8 @@
 #include "HAL/Platform.h"
 #include "Engine/NetDriver.h"
 
-class APlayerController;
+#include "GameFramework/PlayerController.h"
+
 class IConsoleVariable;
 class UGameInstance;
 class UWorld;
@@ -22,7 +23,7 @@ namespace UE::Net
 /*
  * Used to set a cvar and restore it to it's original value when destroyed
  */
-class FScopedCVarOverrideInt
+class [[nodiscard]] FScopedCVarOverrideInt
 {
 public:
 	ENGINE_API FScopedCVarOverrideInt(const TCHAR* VariableName, int32 Value);
@@ -36,6 +37,22 @@ public:
 private:
 	IConsoleVariable* Variable = nullptr;
 	int32 SavedValue = 0;
+};
+
+class [[nodiscard]] FScopedCVarOverrideFloat
+{
+public:
+	ENGINE_API FScopedCVarOverrideFloat(const TCHAR* VariableName, float Value);
+	ENGINE_API ~FScopedCVarOverrideFloat();
+
+	FScopedCVarOverrideFloat(FScopedCVarOverrideFloat&&) = delete;
+	FScopedCVarOverrideFloat(const FScopedCVarOverrideFloat&) = delete;
+	FScopedCVarOverrideFloat& operator=(FScopedCVarOverrideFloat&&) = delete;
+	FScopedCVarOverrideFloat& operator=(const FScopedCVarOverrideFloat&) = delete;
+
+private:
+	IConsoleVariable* Variable = nullptr;
+	float SavedValue = 0;
 };
 
 /**
@@ -93,8 +110,9 @@ struct FTestWorldInstance
 	struct FContext;
 
 public:
-	ENGINE_API static FTestWorldInstance CreateServer(const TCHAR* InURL);
+	ENGINE_API static FTestWorldInstance CreateServer(const TCHAR* InURL, const EReplicationSystem ReplicationSystem = EReplicationSystem::Default);
 	ENGINE_API static FTestWorldInstance CreateClient(int32 ServerPort);
+	ENGINE_API static FTestWorldInstance CreateProxy();
 
 	ENGINE_API ~FTestWorldInstance();
 
@@ -152,10 +170,25 @@ private:
  */
 struct FTestWorlds
 {
+	/** Creates a server world using the default map (Entry) and default GameMode class (GameMode) */
+	ENGINE_API FTestWorlds(const EReplicationSystem ReplicationSystem = EReplicationSystem::Default);
+
+	/** 
+	 * Creates a server world using a specific map name and GameMode class
+	 * @param MapName Full path name of the map. ex: /Engine/Maps/Entry
+	 * @param GameModeName Full path name of the game mode. ex: /Script/EngineTest.MyGameMode
+	 */
+	ENGINE_API FTestWorlds(const FString& MapName, const FString& GameModeName, const EReplicationSystem ReplicationSystem = EReplicationSystem::Default);
+
 	/** Creates a server world using the given URL. */
-	ENGINE_API explicit FTestWorlds(const TCHAR* ServerURL, float DeltaSeconds = 0.0166f);
+	ENGINE_API explicit FTestWorlds(const TCHAR* ServerURL, const EReplicationSystem ReplicationSystem = EReplicationSystem::Default);
+
 	ENGINE_API ~FTestWorlds();
 
+	ENGINE_API void SetTickInSeconds(float TickInSeconds);
+	float GetTickDeltaSeconds() const { return TickDeltaSeconds; }
+	
+	/** Create a client and fully connect it to the server before returning */
 	ENGINE_API bool CreateAndConnectClient();
 
 	/** Ticks all server & client worlds NumTick times synchronously. */
@@ -185,12 +218,41 @@ struct FTestWorlds
 	ENGINE_API APlayerController* GetServerPlayerControllerOfClient(uint32 ClientIndex);
 
 	/**
-	 * Find the remote instance of a replicated object.
+	 * Find the remote instance of a replicated object and ensures if it can't find it
 	 * @param ServerObject The server object that you want the remote version of.
 	 * @param ClientIndex The client you want a remote instance of
 	 * @return Return the remote (client) instance of the same object if it exists.
 	 */
 	ENGINE_API UObject* FindReplicatedObjectOnClient(UObject* ServerObject, uint32 ClientIndex) const;
+
+	template<typename T>
+	T* FindReplicatedObjectOnClient(UObject* ServerObject, uint32 ClientIndex) const
+	{
+		return Cast<T>(FindReplicatedObjectOnClient(ServerObject, ClientIndex));
+	}
+
+	/**
+	 * Returns if the remote instance of a replicated object exists on the client or not.
+	 * @param ServerObject The server object you want to see if it is replicated
+	 * @param ClientIndex The client you want to test on
+	 */
+	ENGINE_API bool DoesReplicatedObjectExistOnClient(UObject* ServerObject, uint32 ClientIndex) const;
+
+	/**
+	 * Returns if the object is registered for replication on the server.
+	 * @param ServerObject The server object you want to see if it is replicated
+	 */
+	ENGINE_API bool IsServerObjectReplicated(const UObject* ServerObject) const;
+
+public:
+
+	/** Delegate called before a TickAll is executed */
+	DECLARE_MULTICAST_DELEGATE(FPreTickAll);
+	FPreTickAll PreTickAllDelegate;
+
+	/** Delegate called after a client finished connecting to the server */
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnClientConnected, const FTestWorldInstance& Client);
+	FOnClientConnected OnClientConnected;
 
 public:
 
@@ -199,6 +261,8 @@ public:
 	TArray<FTestWorldInstance> Clients;
 
 private:
+
+	void InitDelegates();
 
 	void OnNetDriverCreated(UWorld* InWorld, UNetDriver* InNetDriver);
 	FDelegateHandle NetDriverCreatedHandle;
@@ -221,6 +285,8 @@ private:
 template<class PredicateT>
 inline bool FTestWorlds::TickAllUntil(const PredicateT& Predicate, float DeltaSeconds, int32 MaxTicks)
 {
+	PreTickAllDelegate.Broadcast();
+
 	int32 TickCount = 0;
 	bool bPredicateResult = Predicate();
 		

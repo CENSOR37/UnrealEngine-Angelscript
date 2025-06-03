@@ -22,7 +22,7 @@ public:
 
 // Specifies the chosen domain parameters for trajectory sample retention and creation
 USTRUCT(BlueprintType, Category="Motion Trajectory")
-struct MOTIONTRAJECTORY_API FMotionTrajectorySettings
+struct FMotionTrajectorySettings
 {
 	GENERATED_BODY()
 
@@ -30,7 +30,3 @@ struct MOTIONTRAJECTORY_API FMotionTrajectorySettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Settings", meta=(ClampMin="0.0"))
 	float Seconds = 2.f;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Modules/ModuleManager.h"
-#endif

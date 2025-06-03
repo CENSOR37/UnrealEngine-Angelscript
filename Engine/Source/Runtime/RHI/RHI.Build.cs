@@ -11,9 +11,7 @@ public class RHI : ModuleRules
 		PrivateDependencyModuleNames.Add("Core");
 		PrivateDependencyModuleNames.Add("TraceLog");
 		PrivateDependencyModuleNames.Add("ApplicationCore");
-
-		// @todo - new gpu profiler. This is experimental.
-		PublicDefinitions.Add("RHI_NEW_GPU_PROFILER=0");
+		PrivateDependencyModuleNames.Add("Cbor");
 
 		PublicDefinitions.AddDefinition("WITH_MGPU", Target.Platform.IsInGroup(UnrealPlatformGroup.Windows) && Target.Platform.IsInGroup(UnrealPlatformGroup.Desktop));
 

@@ -7,7 +7,7 @@ namespace UnrealBuildTool.Rules
 	{
 		public NaniteBuilder(ReadOnlyTargetRules Target) : base(Target)
 		{
-			UnsafeTypeCastWarningLevel = WarningLevel.Error;
+			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 
 			StaticAnalyzerDisabledCheckers.Add("core.StackAddressEscape");
 
@@ -26,7 +26,7 @@ namespace UnrealBuildTool.Rules
 			PrivateIncludePathModuleNames.Add("MeshUtilitiesCommon");
 			AddEngineThirdPartyPrivateStaticDependencies(Target, "metis");
 			AddEngineThirdPartyPrivateStaticDependencies(Target, "MikkTSpace");
-			AddEngineThirdPartyPrivateStaticDependencies(Target, "Embree3");
+			AddEngineThirdPartyPrivateStaticDependencies(Target, "Embree");
 		}
 	}
 }

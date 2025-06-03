@@ -2,14 +2,20 @@
 
 #pragma once
 
-#include "MassEntityManager.h"
+#include "MassEntityHandle.h"
 #include "MassArchetypeTypes.h"
-
+#include "MassArchetypeGroup.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassEntityManager.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "HAL/LowLevelMemTracker.h"
 
 struct FMassEntityQuery;
 struct FMassExecutionContext;
 class FOutputDevice;
 struct FMassArchetypeEntityCollection;
+struct FMassFragmentRequirementDescription;
+struct FMassFragmentRequirements;
 
 namespace UE::Mass
 {
@@ -33,6 +39,8 @@ public:
 		, ChunkFragmentData(InChunkFragmentTemplates)
 		, SharedFragmentValues(InSharedFragmentValues)
 	{
+		
+		LLM_SCOPE_BYNAME(TEXT("Mass/ArchetypeChunk"));
 		RawMemory = (uint8*)FMemory::Malloc(AllocSize);
 	}
 
@@ -49,7 +57,18 @@ public:
 	// Returns the Entity array element at the specified index
 	FMassEntityHandle& GetEntityArrayElementRef(int32 ChunkBase, int32 IndexWithinChunk)
 	{
-		return ((FMassEntityHandle*)(RawMemory + ChunkBase))[IndexWithinChunk];
+		uint8* RawMemoryChunkBase = RawMemory + ChunkBase;
+		checkSlow(ChunkBase + IndexWithinChunk * sizeof(FMassEntityHandle) < AllocSize
+			&& (reinterpret_cast<SIZE_T>(RawMemoryChunkBase) % alignof(FMassEntityHandle)) == 0);
+		return reinterpret_cast<FMassEntityHandle*>(RawMemoryChunkBase)[IndexWithinChunk];
+	}
+
+	const FMassEntityHandle* GetEntityArray(int32 ChunkBase) const
+	{
+		uint8* RawMemoryChunkBase = RawMemory + ChunkBase;
+		checkSlow(ChunkBase < AllocSize
+			&& (reinterpret_cast<SIZE_T>(RawMemoryChunkBase) % alignof(FMassEntityHandle)) == 0);
+		return reinterpret_cast<const FMassEntityHandle*>(RawMemoryChunkBase);
 	}
 
 	uint8* GetRawMemory() const
@@ -169,16 +188,34 @@ private:
 	
 	TMap<const UScriptStruct*, int32> FragmentIndexMap;
 
+	UE::Mass::FArchetypeGroups Groups;
+
 	int32 NumEntitiesPerChunk;
 	SIZE_T TotalBytesPerEntity = 0;
 	int32 EntityListOffsetWithinChunk;
 
-	// Archetype version at which this archetype was created, useful for query to do incremental archetype matching
+	/**
+	 * Archetype version at which this archetype was created, useful for query to do incremental archetype matching.
+	 * Note that it's set once and never changed afterward.
+	 */
 	uint32 CreatedArchetypeDataVersion = 0;
 
+	/**
+	 * Incremented whenever an operation modifies the order of hosted entities, for example entity removal and compaction.
+	 * This value is used to validate stored entity ranges, including FMassArchetypeEntityCollection.
+	 */
+	uint32 EntityOrderVersion = 0;
+
 #if WITH_MASSENTITY_DEBUG
-	// Arrays of names the archetype is referred as.
+	/** Arrays of names the archetype is referred as. */
 	TArray<FName> DebugNames;
+
+	/**
+	 * Color to be used when representing this archetype. If not set with FMassArchetypeCreationParams
+	 * will be deterministically set based on archetype's composition. Can be overridden at any point 
+	 * via SetDebugColor.
+	 */
+	FColor DebugColor;
 #endif // WITH_MASSENTITY_DEBUG
 
 	// Defaults to UMassEntitySettings.ChunkMemorySize. In near future will support being set via constructor.
@@ -211,23 +248,25 @@ public:
 		return GetSharedFragmentValues(Entity.Index);
 	}
 
+	const UE::Mass::FArchetypeGroups& GetGroups() const;
+	bool IsInGroup(const UE::Mass::FArchetypeGroupHandle GroupHandle) const;
+	bool IsInGroupOfType(const UE::Mass::FArchetypeGroupType GroupType) const;
+
 	/** Method to iterate on all the fragment types */
 	void ForEachFragmentType(TFunction< void(const UScriptStruct* /*FragmentType*/)> Function) const;
 	bool HasFragmentType(const UScriptStruct* FragmentType) const;
 	bool HasTagType(const UScriptStruct* FragmentType) const { check(FragmentType); return CompositionDescriptor.Tags.Contains(*FragmentType); }
 
-	bool IsEquivalent(const FMassArchetypeCompositionDescriptor& OtherCompositionDescriptor) const
-	{
-		return CompositionDescriptor.IsEquivalent(OtherCompositionDescriptor);
-	}
+	bool IsEquivalent(const FMassArchetypeCompositionDescriptor& OtherCompositionDescriptor, const UE::Mass::FArchetypeGroups& OtherGroups) const;
 
-	void Initialize(const FMassArchetypeCompositionDescriptor& InCompositionDescriptor, const uint32 ArchetypeDataVersion);
+	void Initialize(const FMassEntityManager& EntityManager, const FMassArchetypeCompositionDescriptor& InCompositionDescriptor, const uint32 ArchetypeDataVersion);
 
 	/** 
 	 * A special way of initializing an archetype resulting in a copy of BaseArchetype's setup with OverrideTags
 	 * replacing original tags of BaseArchetype
 	 */
-	void InitializeWithSimilar(const FMassArchetypeData& BaseArchetype, FMassArchetypeCompositionDescriptor&& NewComposition, const uint32 ArchetypeDataVersion);
+	void InitializeWithSimilar(const FMassEntityManager& EntityManager, const FMassArchetypeData& BaseArchetype
+		, FMassArchetypeCompositionDescriptor&& NewComposition, const UE::Mass::FArchetypeGroups& InGroups, const uint32 ArchetypeDataVersion);
 
 	void AddEntity(FMassEntityHandle Entity, const FMassArchetypeSharedFragmentValues& InSharedFragmentValues);
 	void RemoveEntity(FMassEntityHandle Entity);
@@ -248,7 +287,22 @@ public:
 	int32 GetChunkCount() const { return Chunks.Num(); }
 	int32 GetNonEmptyChunkCount() const;
 
-	uint32 GetCreatedArchetypeDataVersion() const { return CreatedArchetypeDataVersion; }
+	FORCEINLINE static int32 CalculateRangeLength(FMassArchetypeEntityCollection::FArchetypeEntityRange EntityRange, const FMassArchetypeChunk& Chunk)
+	{
+		return EntityRange.Length > 0
+			? EntityRange.Length
+			: (Chunk.GetNumInstances() - EntityRange.SubchunkStart);	
+	}
+
+	int32 CalculateRangeLength(FMassArchetypeEntityCollection::FArchetypeEntityRange EntityRange) const
+	{
+		check(Chunks.IsValidIndex(EntityRange.ChunkIndex));
+		const FMassArchetypeChunk& Chunk = Chunks[EntityRange.ChunkIndex];
+		return CalculateRangeLength(EntityRange, Chunk);
+	}
+
+	uint32 GetCreatedArchetypeDataVersion() const;
+	uint32 GetEntityOrderVersion() const;
 
 	void ExecuteFunction(FMassExecutionContext& RunContext, const FMassExecuteFunction& Function, const FMassQueryRequirementIndicesMapping& RequirementMapping
 		, FMassArchetypeEntityCollection::FConstEntityRangeArrayView EntityRangeContainer, const FMassChunkConditionFunction& ChunkCondition);
@@ -297,6 +351,10 @@ public:
 
 	SIZE_T GetAllocatedSize() const;
 
+	void ExportEntityHandles(const TConstArrayView<FMassArchetypeEntityCollection::FArchetypeEntityRange> Ranges, TArray<FMassEntityHandle>& InOutHandles) const;
+
+	void ExportEntityHandles(TArray<FMassEntityHandle>& InOutHandles) const;
+
 	// Converts the list of fragments into a user-readable debug string
 	FString DebugGetDescription() const;
 
@@ -335,6 +393,8 @@ public:
 	void DebugPrintEntity(FMassEntityHandle Entity, FOutputDevice& Ar, const TCHAR* InPrefix = TEXT("")) const;
 #endif // WITH_MASSENTITY_DEBUG
 
+	void SetDebugColor(const FColor InDebugColor);
+
 	void REMOVEME_GetArrayViewForFragmentInChunk(int32 ChunkIndex, const UScriptStruct* FragmentType, void*& OutChunkBase, int32& OutNumEntities);
 
 	//////////////////////////////////////////////////////////////////////
@@ -342,20 +402,45 @@ public:
 	FORCEINLINE const int32* GetFragmentIndex(const UScriptStruct* FragmentType) const { return FragmentIndexMap.Find(FragmentType); }
 	FORCEINLINE int32 GetFragmentIndexChecked(const UScriptStruct* FragmentType) const { return FragmentIndexMap.FindChecked(FragmentType); }
 
-	FORCEINLINE void* GetFragmentData(const int32 FragmentIndex, const FMassRawEntityInChunkData EntityIndex) const
+	FORCEINLINE void* GetFragmentData(const int32 FragmentIndex, const FMassRawEntityInChunkData RawEntityInChunkHandle) const
 	{
-		return FragmentConfigs[FragmentIndex].GetFragmentData(EntityIndex.ChunkRawMemory, EntityIndex.IndexWithinChunk);
+		return FragmentConfigs[FragmentIndex].GetFragmentData(RawEntityInChunkHandle.ChunkRawMemory, RawEntityInChunkHandle.IndexWithinChunk);
 	}
 
-	FORCEINLINE FMassRawEntityInChunkData MakeEntityHandle(int32 EntityIndex) const
+	FORCEINLINE bool IsValidHandle(const FMassEntityInChunkDataHandle Handle) const
+	{
+		return Handle.IsSet() && Chunks.IsValidIndex(Handle.ChunkIndex) && Chunks[Handle.ChunkIndex].GetSerialModificationNumber() == Handle.ChunkSerialNumber;
+	}
+
+	FORCEINLINE void* GetFragmentData(const int32 FragmentIndex, const FMassEntityInChunkDataHandle EntityInChunkHandle) const
+	{
+		checkf(IsValidHandle(EntityInChunkHandle), TEXT("Input FMassRawEntityInChunkData is out of date."));
+		return FragmentConfigs[FragmentIndex].GetFragmentData(EntityInChunkHandle.ChunkRawMemory, EntityInChunkHandle.IndexWithinChunk);
+	}
+
+	FORCEINLINE FMassRawEntityInChunkData MakeRawEntityHandle(int32 EntityIndex) const
 	{
 		const int32 AbsoluteIndex = EntityMap.FindChecked(EntityIndex);
 		const int32 ChunkIndex = AbsoluteIndex / NumEntitiesPerChunk;
 	
-		return FMassRawEntityInChunkData(Chunks[ChunkIndex].GetRawMemory(), AbsoluteIndex % NumEntitiesPerChunk); 
+		return FMassRawEntityInChunkData(Chunks[ChunkIndex].GetRawMemory(), AbsoluteIndex % NumEntitiesPerChunk);
 	}
 
-	FORCEINLINE FMassRawEntityInChunkData MakeEntityHandle(FMassEntityHandle Entity) const
+	FORCEINLINE FMassRawEntityInChunkData MakeRawEntityHandle(const FMassEntityHandle Entity) const
+	{
+		return MakeRawEntityHandle(Entity.Index); 
+	}
+
+	FORCEINLINE FMassEntityInChunkDataHandle MakeEntityHandle(int32 EntityIndex) const
+	{
+		const int32 AbsoluteIndex = EntityMap.FindChecked(EntityIndex);
+		const int32 ChunkIndex = AbsoluteIndex / NumEntitiesPerChunk;
+	
+		return FMassEntityInChunkDataHandle(Chunks[ChunkIndex].GetRawMemory(), AbsoluteIndex % NumEntitiesPerChunk
+			, ChunkIndex, Chunks[ChunkIndex].GetSerialModificationNumber());
+	}
+
+	FORCEINLINE FMassEntityInChunkDataHandle MakeEntityHandle(const FMassEntityHandle Entity) const
 	{
 		return MakeEntityHandle(Entity.Index); 
 	}
@@ -388,7 +473,7 @@ protected:
 	};
 	void MoveFragmentsToAnotherArchetypeInternal(FMassArchetypeData& TargetArchetype, FTransientChunkLocation Target, const FTransientChunkLocation Source, const int32 ElementsNum);
 	void MoveFragmentsToNewLocationInternal(FTransientChunkLocation Target, const FTransientChunkLocation Source, const int32 NumberToMove);
-	void ConfigureFragments();
+	void ConfigureFragments(const FMassEntityManager& EntityManager);
 
 	FORCEINLINE void* GetFragmentData(const int32 FragmentIndex, uint8* ChunkRawMemory, const int32 IndexWithinChunk) const
 	{
@@ -444,3 +529,36 @@ struct FMassArchetypeHelper
 	MASSENTITY_API static bool DoesArchetypeMatchRequirements(const FMassArchetypeData& Archetype, const FMassFragmentRequirements& Requirements);
 	MASSENTITY_API static bool DoesArchetypeMatchRequirements(const FMassArchetypeCompositionDescriptor& ArchetypeComposition, const FMassFragmentRequirements& Requirements);
 };
+
+//-----------------------------------------------------------------------------
+// INLINES
+//-----------------------------------------------------------------------------
+inline const UE::Mass::FArchetypeGroups& FMassArchetypeData::GetGroups() const
+{
+	return Groups;
+}
+
+inline bool FMassArchetypeData::IsInGroup(const UE::Mass::FArchetypeGroupHandle GroupHandle) const
+{
+	if (GroupHandle.IsValid())
+	{
+		UE::Mass::FArchetypeGroupID FoundGroupID = Groups.GetID(GroupHandle.GetGroupType());
+		return FoundGroupID.IsValid() && FoundGroupID == GroupHandle.GetGroupID();
+	}
+	return false;
+}
+
+inline bool FMassArchetypeData::IsInGroupOfType(const UE::Mass::FArchetypeGroupType GroupType) const
+{
+	return Groups.ContainsType(GroupType);
+}
+
+inline uint32 FMassArchetypeData::GetCreatedArchetypeDataVersion() const
+{
+	return CreatedArchetypeDataVersion;
+}
+
+inline uint32 FMassArchetypeData::GetEntityOrderVersion() const
+{
+	return EntityOrderVersion;
+}

@@ -16,7 +16,8 @@ FPerQualityLevelProperties.h: Property types that can be overridden on a quality
 #include "PerQualityLevelProperties.generated.h"
 
 #if WITH_EDITOR
-	typedef TSet<int32> FSupportedQualityLevelArray;
+class UObject;
+typedef TSet<int32> FSupportedQualityLevelArray;
 #endif
 
 
@@ -63,9 +64,16 @@ namespace QualityLevelProperty
 		return ConvertQualityLevelData(Data);
 	}
 
+	template <typename ValueType>
+	struct FSavedData
+	{
+		ValueType Default = 0;
+		TMap<int32, ValueType> PerQuality;
+	};
+
 #if WITH_EDITOR
 	ENGINE_API TArray<FName> GetEnginePlatformsForPlatformOrGroupName(const FString& InPlatformName);
-	ENGINE_API FSupportedQualityLevelArray PerPlatformOverrideMapping(FString& InPlatformName);
+	ENGINE_API FSupportedQualityLevelArray PerPlatformOverrideMapping(FString& InPlatformName, UObject* RequestingAsset = nullptr);
 #endif
 };
 
@@ -195,13 +203,28 @@ struct FPerQualityLevelProperty
 	FString ScalabilitySection;
 #endif
 	FString CVarName;
+
+private:
+
+	/* Make this operator friend so it can access private member SavedValue. */
+	friend FArchive& operator<<(FArchive& Ar, FPerQualityLevelProperty& Property) { Property.StreamArchive(Ar); return Ar; } 
+	friend void operator<<(FStructuredArchive::FSlot Slot, FPerQualityLevelProperty& Property) { Property.StreamStructuredArchive(Slot); }
+
+	ENGINE_API void StreamArchive(FArchive& Ar);
+	ENGINE_API void StreamStructuredArchive(FStructuredArchive::FSlot Slot);
+
+#if WITH_EDITOR
+	/** 
+	* Store values here during harvesting so they can be restored during PostSave. 
+	* Why is this a TPimplPtr<...>. The idea is to only restore the state if it was first saved in SavedValue.
+	* To detect if a value was saved, I simply check if the object was allocated. Using a TUniquePtr<...> would be better
+	* but compilation fails because this class has a compiler generated copy operator and a unique ptr can't be copied. So using
+	* a TPimplPtr is equivalent to using a unique ptr but it can be deep copied and the compiler is happy.
+	*/
+	TPimplPtr<QualityLevelProperty::FSavedData<ValueType>, EPimplPtrMode::DeepCopy> SavedValue;
+#endif
+
 };
-
-template< typename _StructType, typename _ValueType, EName _BasePropertyName>
-ENGINE_API FArchive& operator<<(FArchive& Ar, FPerQualityLevelProperty<_StructType, _ValueType, _BasePropertyName>& Property);
-
-template<typename _StructType, typename _ValueType, EName _BasePropertyName>
-ENGINE_API void operator<<(FStructuredArchive::FSlot Slot, FPerQualityLevelProperty<_StructType, _ValueType, _BasePropertyName>& Property);
 
 USTRUCT(BlueprintType)
 struct FPerQualityLevelInt 
@@ -230,9 +253,6 @@ struct FPerQualityLevelInt
 	ENGINE_API FString ToString() const;
 	int32 MaxType() const { return MAX_int32; }
 };
-
-extern template ENGINE_API FArchive& operator<<(FArchive&, FPerQualityLevelProperty<FPerQualityLevelInt, int32, NAME_IntProperty>&);
-extern template ENGINE_API void operator<<(FStructuredArchive::FSlot Slot, FPerQualityLevelProperty<FPerQualityLevelInt, int32, NAME_IntProperty>&);
 
 template<>
 struct TStructOpsTypeTraits<FPerQualityLevelInt>
@@ -273,9 +293,6 @@ struct FPerQualityLevelFloat
 	ENGINE_API FString ToString() const;
 	float MaxType() const { return UE_MAX_FLT; }
 };
-
-extern template ENGINE_API FArchive& operator<<(FArchive&, FPerQualityLevelProperty<FPerQualityLevelFloat, float, NAME_FloatProperty>&);
-extern template ENGINE_API void operator<<(FStructuredArchive::FSlot Slot, FPerQualityLevelProperty<FPerQualityLevelFloat, float, NAME_FloatProperty>&);
 
 template<>
 struct TStructOpsTypeTraits<FPerQualityLevelFloat>

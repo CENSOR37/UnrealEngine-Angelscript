@@ -5,12 +5,19 @@
 #include "Dataflow/DataflowEdNode.h"
 #include "Dataflow/DataflowNodeParameters.h"
 #include "Dataflow/DataflowObjectInterface.h"
+#include "Dataflow/DataflowSubGraph.h"
+
 #if WITH_EDITOR
 #include "EdGraph/EdGraphPin.h"
 #endif
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowObject)
 
 #define LOCTEXT_NAMESPACE "UDataflow"
+
+FDataflowAssetDelegates::FOnVariablesChanged FDataflowAssetDelegates::OnVariablesChanged;
+FDataflowAssetDelegates::FOnSubGraphsChanged FDataflowAssetDelegates::OnSubGraphsChanged;
+FDataflowAssetDelegates::FOnNodeInvalidated FDataflowAssetDelegates::OnNodeInvalidated;
+FDataflowAssetDelegates::FOnVariablesOverrideStateChanged FDataflowAssetDelegates::OnVariablesOverrideStateChanged;
 
 namespace UE::Dataflow::CVars
 {
@@ -20,6 +27,85 @@ namespace UE::Dataflow::CVars
 			false,
 			TEXT("If true enable the use of simulation dataflow (WIP)"),
 			ECVF_Default);
+}
+
+namespace UE::Dataflow::Private
+{
+	// EdNode visitor helper function (non-const version)
+	template<typename ActionType>
+	bool ForEachEdGraphNodeInEdGraph(UEdGraph* EdGraph, ActionType Action)
+	{
+		if (!EdGraph)
+		{
+			return false;
+		}
+		for (UEdGraphNode* EdNode : EdGraph->Nodes)
+		{
+			if (EdNode)
+			{
+				if (!Action(*EdGraph, *EdNode))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	// EdNode visitor helper function (const version)
+	template<typename ActionType>
+	bool ForEachEdGraphNodeInEdGraph(const UEdGraph* EdGraph, ActionType Action)
+	{
+		if (!EdGraph)
+		{
+			return false;
+		}
+		for (const UEdGraphNode* EdNode : EdGraph->Nodes)
+		{
+			if (EdNode)
+			{
+				if (!Action(*EdGraph, *EdNode))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	// EdNode visitor helper function (non-const version)
+	// this explore the subgraphs as well
+	template<typename ActionType>
+	void ForEachEdGraphNodeInDataflowAsset(UDataflow* DataflowAsset, ActionType Action)
+	{
+		if (ForEachEdGraphNodeInEdGraph(DataflowAsset, Action))
+		{
+			for (UEdGraph* SubGraph : DataflowAsset->GetSubGraphs())
+			{
+				if (!ForEachEdGraphNodeInEdGraph(SubGraph, Action))
+				{
+					return;
+				}
+			}
+		}
+	}
+
+	// EdNode visitor helper function (const version)
+	// this explore the subgraphs as well
+	template<typename ActionType>
+	void ForEachEdGraphNodeInDataflowAsset(const UDataflow* DataflowAsset, ActionType Action)
+	{
+		if (ForEachEdGraphNodeInEdGraph(DataflowAsset, Action))
+		{
+			for (const UEdGraph* SubGraph : DataflowAsset->GetSubGraphs())
+			{
+				if (!ForEachEdGraphNodeInEdGraph(SubGraph, Action))
+				{
+					return;
+				}
+			}
+		}
+	}
 }
 
 FDataflowAssetEdit::FDataflowAssetEdit(UDataflow* InAsset, FPostEditFunctionCallback InCallback)
@@ -46,6 +132,14 @@ UDataflow::UDataflow(const FObjectInitializer& ObjectInitializer)
 	: UEdGraph(ObjectInitializer)
 	, Dataflow(new UE::Dataflow::FGraph())
 {}
+
+void UDataflow::BeginDestroy()
+{
+	BeginDestroyEvent.Broadcast(this);
+	BeginDestroyEvent.Clear();
+	
+	Super::BeginDestroy();
+}
 
 void UDataflow::EvaluateTerminalNodeByName(FName NodeName, UObject* Asset)
 {
@@ -74,7 +168,7 @@ void UDataflow::AddReferencedObjects(UObject* InThis, FReferenceCollector& Colle
 
 void UDataflow::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
 {
-	UObject::PostEditChangeProperty(PropertyChangedEvent);
+	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
 
 #endif
@@ -84,22 +178,23 @@ void UDataflow::PostLoad()
 #if WITH_EDITOR
 	const TSet<FName>& DisabledNodes = Dataflow->GetDisabledNodes();
 
-	for (UEdGraphNode* EdNode : Nodes)
-	{
-		UDataflowEdNode* DataflowEdNode = Cast<UDataflowEdNode>(EdNode);
-
-		// Not all nodes are UDataflowEdNode (There is now UDataflowEdNodeComment)
-		if (DataflowEdNode)
+	UE::Dataflow::Private::ForEachEdGraphNodeInDataflowAsset(this, 
+		[this, &DisabledNodes](UEdGraph& EdGraph, UEdGraphNode& EdNode)
 		{
-			DataflowEdNode->SetDataflowGraph(Dataflow);
-			DataflowEdNode->UpdatePinsFromDataflowNode();
-		}
+			// Not all nodes are UDataflowEdNode (There is now UDataflowEdNodeComment)
+			if (UDataflowEdNode* DataflowEdNode = Cast<UDataflowEdNode>(&EdNode))
+			{
+				DataflowEdNode->SetDataflowGraph(Dataflow);
+				DataflowEdNode->SetDataflowNodeGuid(DataflowEdNode->DataflowNodeGuid);
+				DataflowEdNode->UpdatePinsFromDataflowNode();
+			}
 
-		if (DisabledNodes.Contains(FName(EdNode->GetName())))
-		{
-			EdNode->SetEnabledState(ENodeEnabledState::Disabled);
-		}
-	}
+			if (DisabledNodes.Contains(FName(EdNode.GetName())))
+			{
+				EdNode.SetEnabledState(ENodeEnabledState::Disabled);
+			}
+			return true; // visit all nodes
+		});
 
 	// Resync connections (nodes might have redirected connections
 	for (const UE::Dataflow::FLink& Link : Dataflow->GetConnections())
@@ -183,32 +278,177 @@ void UDataflow::Serialize(FArchive& Ar)
 
 TObjectPtr<const UDataflowEdNode> UDataflow::FindEdNodeByDataflowNodeGuid(const FGuid& Guid) const
 {
-	for (const UEdGraphNode* const EdNode : Nodes)
-	{
-		if (const UDataflowEdNode* const DataflowEdNode = Cast<UDataflowEdNode>(EdNode))
+	TObjectPtr<const UDataflowEdNode> FoundNode(nullptr);
+
+	UE::Dataflow::Private::ForEachEdGraphNodeInDataflowAsset(this, 
+		[&Guid, &FoundNode](const UEdGraph& EdGraph, const UEdGraphNode& EdNode)
 		{
-			if (DataflowEdNode->GetDataflowNodeGuid() == Guid)
+			if (const UDataflowEdNode* const DataflowEdNode = Cast<UDataflowEdNode>(&EdNode))
 			{
-				return TObjectPtr<const UDataflowEdNode>(DataflowEdNode);
+				if (DataflowEdNode->GetDataflowNodeGuid() == Guid)
+				{
+					FoundNode = DataflowEdNode;
+					return false; // early exit
+				}
 			}
-		}
-	}
-	return TObjectPtr<const UDataflowEdNode>(nullptr);
+			return true; // continue visiting 
+		});
+
+	return FoundNode;
 }
 
 TObjectPtr<UDataflowEdNode> UDataflow::FindEdNodeByDataflowNodeGuid(const FGuid& Guid)
 {
-	for (UEdGraphNode* const EdNode : Nodes)
-	{
-		if (UDataflowEdNode* const DataflowEdNode = Cast<UDataflowEdNode>(EdNode))
+	TObjectPtr<UDataflowEdNode> FoundNode(nullptr);
+
+	UE::Dataflow::Private::ForEachEdGraphNodeInDataflowAsset(this,
+		[&Guid, &FoundNode](UEdGraph& EdGraph, UEdGraphNode& EdNode)
 		{
-			if (DataflowEdNode->GetDataflowNodeGuid() == Guid)
+			if (UDataflowEdNode* DataflowEdNode = Cast<UDataflowEdNode>(&EdNode))
 			{
-				return TObjectPtr<UDataflowEdNode>(DataflowEdNode);
+				if (DataflowEdNode->GetDataflowNodeGuid() == Guid)
+				{
+					FoundNode = DataflowEdNode;
+					return false; // early exit
+				}
+			}
+			return true; // continue visiting 
+		});
+
+	return FoundNode;
+}
+
+UDataflow* UDataflow::GetDataflowAssetFromEdGraph(UEdGraph* EdGraph)
+{
+	// main graph is the dataflow asset
+	UDataflow* DataflowAsset = Cast<UDataflow>(EdGraph);
+	if (!DataflowAsset && EdGraph)
+	{
+		UEdGraph* EdParentGraph = Cast<UEdGraph>(EdGraph->GetOuter());
+		DataflowAsset = UDataflow::GetDataflowAssetFromEdGraph(EdParentGraph);
+	}
+	return DataflowAsset;
+}
+
+const UDataflow* UDataflow::GetDataflowAssetFromEdGraph(const UEdGraph* EdGraph)
+{
+	// main graph is the dataflow asset
+	const UDataflow* DataflowAsset = Cast<const UDataflow>(EdGraph);
+	if (!DataflowAsset && EdGraph)
+	{
+		const UEdGraph* EdParentGraph = Cast<const UEdGraph>(EdGraph->GetOuter());
+		DataflowAsset = UDataflow::GetDataflowAssetFromEdGraph(EdParentGraph);
+	}
+	return DataflowAsset;
+}
+
+const UDataflowSubGraph* UDataflow::FindSubGraphByName(FName Name) const
+{
+	for (const UDataflowSubGraph* SubGraph : DataflowSubGraphs)
+	{
+		if (SubGraph->GetFName() == Name)
+		{
+			return SubGraph;
+		}
+	}
+	return nullptr;
+}
+
+UDataflowSubGraph* UDataflow::FindSubGraphByName(FName Name)
+{
+	for (UDataflowSubGraph* SubGraph : DataflowSubGraphs)
+	{
+		if (SubGraph->GetFName() == Name)
+		{
+			return SubGraph;
+		}
+	}
+	return nullptr;
+}
+
+const UDataflowSubGraph* UDataflow::FindSubGraphByGuid(const FGuid& SubGraphGuid) const
+{
+	for (const UDataflowSubGraph* SubGraph : DataflowSubGraphs)
+	{
+		if (SubGraph->GetSubGraphGuid() == SubGraphGuid)
+		{
+			return SubGraph;
+		}
+	}
+	return nullptr;
+}
+
+UDataflowSubGraph* UDataflow::FindSubGraphByGuid(const FGuid& SubGraphGuid)
+{
+	for (UDataflowSubGraph* SubGraph : DataflowSubGraphs)
+	{
+		if (SubGraph->GetSubGraphGuid() == SubGraphGuid)
+		{
+			return SubGraph;
+		}
+	}
+	return nullptr;
+}
+
+void UDataflow::AddSubGraph(UDataflowSubGraph* SubGraph)
+{
+	if (ensure(SubGraph))
+	{
+		if (ensure(SubGraph->IsInOuter(this)))
+		{
+#if WITH_EDITORONLY_DATA
+			SubGraphs.AddUnique(SubGraph);
+#endif
+			DataflowSubGraphs.AddUnique(SubGraph);
+			Modify();
+		}
+	}	
+}
+
+void UDataflow::RemoveSubGraph(UDataflowSubGraph* SubGraph)
+{
+	if (ensure(SubGraph))
+	{
+#if WITH_EDITORONLY_DATA
+			SubGraphs.Remove(SubGraph);
+#endif
+			DataflowSubGraphs.Remove(SubGraph);
+			Modify();
+	}
+}
+
+const TArray<TObjectPtr<UDataflowSubGraph>>& UDataflow::GetSubGraphs() const
+{
+	return DataflowSubGraphs;
+}
+
+void UDataflow::RefreshEdNodeByGuid(const FGuid NodeGuid)
+{
+	RefreshEdNode(FindEdNodeByDataflowNodeGuid(NodeGuid));
+}
+
+void UDataflow::RefreshEdNode(TObjectPtr<UDataflowEdNode> EdNode)
+{
+	if (EdNode)
+	{
+		EdNode->UpdatePinsFromDataflowNode();
+		EdNode->UpdatePinsConnectionsFromDataflowNode();
+		if (Nodes.Contains(EdNode))
+		{
+			NotifyNodeChanged(EdNode);
+			//NotifyGraphChanged();
+			return;
+		}
+		for (TObjectPtr<UDataflowSubGraph> Subgraph : DataflowSubGraphs)
+		{
+			if (Subgraph && Subgraph->Nodes.Contains(EdNode))
+			{
+				Subgraph->NotifyNodeChanged(EdNode);
+				//Subgraph->NotifyGraphChanged();
+				return;
 			}
 		}
 	}
-	return TObjectPtr<UDataflowEdNode>(nullptr);
 }
 
 #if WITH_EDITOR
@@ -228,6 +468,7 @@ bool UDataflow::CanEditChange(const FProperty* InProperty) const
 
 	return true;
 }
+
 #endif
 
 #undef LOCTEXT_NAMESPACE

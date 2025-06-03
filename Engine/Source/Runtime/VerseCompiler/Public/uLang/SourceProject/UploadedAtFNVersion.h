@@ -29,6 +29,22 @@ namespace VerseFN
         inline bool OptionTypeDoesntIgnoreValueHashability(const uint32_t CurrentVersion)  { return CurrentVersion >= 3100; }
         inline bool SortSourceSubmodulesLexicographically(const uint32_t CurrentVersion)   { return CurrentVersion >= 3200; }
         inline bool EnforceSnippetNameValidity(const uint32_t CurrentVersion)              { return CurrentVersion >= 3200; }
+        inline bool EnableCastableSubtype(const uint32_t CurrentVersion)                   { return CurrentVersion >= 3200; }
+        inline bool EnforceCorrectQualifiedNames(const uint32_t CurrentVersion)            { return CurrentVersion >= 3300; }
+        inline bool StrictConstructorFunctionInvocation(const uint32_t CurrentVersion)     { return CurrentVersion >= 3300; }
+        inline bool EnforceUECaseInsensitiveNames(const uint32_t CurrentVersion)           { return CurrentVersion >= 3300; }
         inline bool AttributesRequireComputes(const uint32_t CurrentVersion)               { return CurrentVersion >= 3300; }
+        inline bool DisallowNonClassEditableSubtypes(const uint32_t CurrentVersion)        { return CurrentVersion >= 3400; }
+        inline bool DetectInaccessibleTypeDependenciesLate(const uint32_t CurrentVersion)  { return CurrentVersion >= 3400; }
+        inline bool DisallowInstanceInAttributeExpression(const uint32_t CurrentVersion)   { return CurrentVersion >= 3410; }
+        inline bool EnforceConcreteInterfaceData(const uint32_t CurrentVersion)            { return CurrentVersion >= 3420; }
+        inline bool PersistableClassesMustNotImplementInterfaces(const uint32_t CurrentVersion) { return CurrentVersion >= 3430; }
+        inline bool RelaxInstancedReferenceSemantics(const uint32_t CurrentVersion)          { return CurrentVersion >= 3600; }
+        inline bool DisallowSetExprOutsideAssignment(const uint32_t CurrentVersion)          { return CurrentVersion >= 3500; }
+        inline bool EnforceNoReservedWordsAsEnumerators(const uint32_t CurrentVersion)       { return CurrentVersion >= 3430; }
+        inline bool AllowEnumeratorsToAliasBuiltinDefinitions(const uint32_t CurrentVersion) { return CurrentVersion <  3430; }
+        inline bool DetectInaccessibleTypeArguments(const uint32_t CurrentVersion)           { return CurrentVersion >= 3600; }
+        inline bool EnforceTupleElementExprFallibility(const uint32_t CurrentVersion)        { return CurrentVersion >= 3600; }
+        inline bool AllowRedirectorReflection(const uint32_t CurrentVersion)                 { return CurrentVersion >= 3600; }
     }
 }

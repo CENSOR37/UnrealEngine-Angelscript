@@ -69,6 +69,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = Settings, meta = (EditCondition = "bTokenizeOnWhiteSpace", EditConditionHides, DeprecationMessage = "bTokenizeOnWhiteSpace has been deprecated."))
 	bool bTokenizeOnWhiteSpace = false;
 
+	/** When deleting attributes, it only target a single domain that can be specified here. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
+	FName MetadataDomain = PCGDataConstants::DefaultDomainName;
+
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	TArray<FName> AttributesToKeep_DEPRECATED;
@@ -81,4 +85,5 @@ class FPCGDeleteAttributesElement : public IPCGElement
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
 	virtual EPCGElementExecutionLoopMode ExecutionLoopMode(const UPCGSettings* Settings) const override { return EPCGElementExecutionLoopMode::SinglePrimaryPin; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };

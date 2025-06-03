@@ -11,6 +11,7 @@ class FPerformanceAnalyticsStats;
 class FTickableEditorObject;
 class FUICommandInfo;
 class FConsoleCommandExecutor;
+class FEditorAxisDisplayInfo;
 
 enum class EMapChangeType : uint8
 {
@@ -102,16 +103,12 @@ public:
 	 *
 	 * @param bIsEnabled	true if saving on close is allowed.
 	 */
-	void AllowSavingLayoutOnClose(bool bIsEnabled)
-	{
-		bSaveLayoutOnClose = bIsEnabled;
-	}
+	UE_DEPRECATED(5.6, "Please use FGlobalTabmanager::Get()->SetCanSavePersistentLayouts instead.")
+	UNREALED_API void AllowSavingLayoutOnClose(bool bIsEnabled);
 
 	/** Returns true if saving layout on close is allowed. */
-	bool IsSavingLayoutOnClosedAllowed()
-	{
-		return bSaveLayoutOnClose;
-	}
+	UE_DEPRECATED(5.6, "Please use FGlobalTabmanager::Get()->CanSavePersistentLayouts instead.")
+	UNREALED_API bool IsSavingLayoutOnClosedAllowed();
 
 	/**
 	 * Sets the config file to use for restoring Config files.
@@ -308,9 +305,6 @@ private:
 	/** Map of config->backup filenames to restore on shutdown of the editor */
 	TMap<FString, FString> RestoreConfigFiles;
 
-	/** true if the layout should be saved when closing the editor. */
-	bool bSaveLayoutOnClose;
-
 	/** true if the preferences config file should be deleted. */
 	bool bDeletePreferences;
 
@@ -338,6 +332,9 @@ private:
 	/** Pointer to the classic "Cmd" executor */
 	TUniquePtr<FConsoleCommandExecutor> CmdExec;
 
+	/** Pointer to the EditorAxisDisplayInfo implementation. */
+	TUniquePtr<FEditorAxisDisplayInfo> EditorAxisDisplayInfo;
+
 	/** Handle to the registered OnUserDefinedChordChanged delegate. */
 	FDelegateHandle OnUserDefinedChordChangedDelegateHandle;
 
@@ -351,4 +348,7 @@ private:
 	FDelegateHandle OnTabForegroundedDelegateHandle;
 
 	FTimerHandle EditorAnalyticsHeartbeatTimerHandle;	
+
+	/** Handle used to register the "OnProfileGPU" delegate in the RHI. */
+	FDelegateHandle OnProfileGPUHandle;
 };

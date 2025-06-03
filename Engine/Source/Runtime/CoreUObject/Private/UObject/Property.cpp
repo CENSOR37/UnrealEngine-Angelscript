@@ -11,17 +11,21 @@
 #include "Math/Sphere.h"
 #include "Misc/AsciiSet.h"
 #include "Misc/Guid.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/StringBuilder.h"
 #include "Misc/FrameRate.h"
 #include "Misc/FrameTime.h"
 #include "Misc/QualifiedFrameTime.h"
 #include "Misc/FrameNumber.h"
 #include "Misc/Timecode.h"
+#include "Serialization/ArchiveSerializedPropertyChain.h"
 #include "Serialization/TestUndeclaredScriptStructObjectReferences.h"
 #include "Templates/Casts.h"
 #include "UObject/Class.h"
 #include "UObject/CoreNetTypes.h"
 #include "UObject/CoreRedirects.h"
+#include "UObject/InstanceDataObjectUtils.h"
+#include "UObject/OverridableManager.h"
 #include "UObject/Package.h"
 #include "UObject/PropertyHelper.h"
 #include "UObject/PropertyTypeName.h"
@@ -927,7 +931,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		check( !IsEditorOnlyProperty() );
 	}
 
-	Ar << RepIndex;
+	decltype(RepIndex) DefaultRepIndex = 0;
+	Ar << DefaultRepIndex; // RepIndex is built lazily on demand. Serialize default value for backwards compat, but discard it.
 	Ar << RepNotifyFunc;
 
 	if (Ar.IsLoading())
@@ -1064,154 +1069,6 @@ FString FProperty::GetCPPMacroType( FString& ExtendedTypeText ) const
 	return TEXT("PROPERTY");
 }
 
-bool FProperty::PassCPPArgsByRef() const
-{
-	return false;
-}
-
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-void FProperty::ExportCppDeclaration(FOutputDevice& Out, EExportedDeclaration::Type DeclarationType, const TCHAR* ArrayDimOverride, uint32 AdditionalExportCPPFlags
-	, bool bSkipParameterName, const FString* ActualCppType, const FString* ActualExtendedType, const FString* ActualParameterName) const
-{
-	const bool bIsParameter = (DeclarationType == EExportedDeclaration::Parameter) || (DeclarationType == EExportedDeclaration::MacroParameter);
-	const bool bIsInterfaceProp = CastField<const FInterfaceProperty>(this) != nullptr;
-
-	// export the property type text (e.g. FString; int32; TArray, etc.)
-	FString ExtendedTypeText;
-	const uint32 ExportCPPFlags = AdditionalExportCPPFlags | (bIsParameter ? CPPF_ArgumentOrReturnValue : 0);
-	FString TypeText;
-	if (ActualCppType)
-	{
-		TypeText = *ActualCppType;
-	}
-	else
-	{
-		TypeText = GetCPPType(&ExtendedTypeText, ExportCPPFlags);
-	}
-
-	if (ActualExtendedType)
-	{
-		ExtendedTypeText = *ActualExtendedType;
-	}
-
-	const bool bCanHaveRef = 0 == (AdditionalExportCPPFlags & CPPF_NoRef);
-	const bool bCanHaveConst = 0 == (AdditionalExportCPPFlags & CPPF_NoConst);
-	if (!CastField<const FBoolProperty>(this) && bCanHaveConst) // can't have const bitfields because then we cannot determine their offset and mask from the compiler
-	{
-		const FObjectProperty* ObjectProp = CastField<FObjectProperty>(this);
-
-		// export 'const' for parameters
-		const bool bIsConstParam   = bIsParameter && (HasAnyPropertyFlags(CPF_ConstParm) || (bIsInterfaceProp && !HasAllPropertyFlags(CPF_OutParm)));
-		const bool bIsOnConstClass = ObjectProp && ObjectProp->PropertyClass && ObjectProp->PropertyClass->HasAnyClassFlags(CLASS_Const);
-		const bool bShouldHaveRef = bCanHaveRef && HasAnyPropertyFlags(CPF_OutParm | CPF_ReferenceParm);
-
-		const bool bConstAtTheBeginning = bIsOnConstClass || (bIsConstParam && !bShouldHaveRef);
-		if (bConstAtTheBeginning)
-		{
-			TypeText = FString::Printf(TEXT("const %s"), *TypeText);
-		}
-
-		const UClass* const MyPotentialConstClass = (DeclarationType == EExportedDeclaration::Member) ? GetOwner<UClass>() : nullptr;
-		const bool bFromConstClass = MyPotentialConstClass && MyPotentialConstClass->HasAnyClassFlags(CLASS_Const);
-		const bool bConstAtTheEnd = bFromConstClass || (bIsConstParam && bShouldHaveRef);
-		if (bConstAtTheEnd)
-		{
-			ExtendedTypeText += TEXT(" const");
-		}
-	}
-
-	FString NameCpp;
-	if (!bSkipParameterName)
-	{
-		ensure((0 == (AdditionalExportCPPFlags & CPPF_BlueprintCppBackend)) || ActualParameterName);
-		NameCpp = ActualParameterName ? *ActualParameterName : GetNameCPP();
-	}
-	if (DeclarationType == EExportedDeclaration::MacroParameter)
-	{
-		NameCpp = FString(TEXT(", ")) + NameCpp;
-	}
-
-	TCHAR ArrayStr[MAX_SPRINTF] = {};
-	const bool bExportStaticArray = 0 == (CPPF_NoStaticArray & AdditionalExportCPPFlags);
-	if ((ArrayDim != 1) && bExportStaticArray)
-	{
-		if (ArrayDimOverride)
-		{
-			FCString::Sprintf( ArrayStr, TEXT("[%s]"), ArrayDimOverride );
-		}
-		else
-		{
-			FCString::Sprintf( ArrayStr, TEXT("[%i]"), ArrayDim );
-		}
-	}
-
-	if(auto BoolProperty = CastField<const FBoolProperty>(this) )
-	{
-		// if this is a member variable, export it as a bitfield
-		if( ArrayDim==1 && DeclarationType == EExportedDeclaration::Member )
-		{
-			bool bCanUseBitfield = !BoolProperty->IsNativeBool();
-			// export as a uint32 member....bad to hardcode, but this is a special case that won't be used anywhere else
-			Out.Logf(TEXT("%s%s %s%s%s"), *TypeText, *ExtendedTypeText, *NameCpp, ArrayStr, bCanUseBitfield ? TEXT(":1") : TEXT(""));
-		}
-
-		//@todo we currently can't have out bools.. so this isn't really necessary, but eventually out bools may be supported, so leave here for now
-		else if( bIsParameter && HasAnyPropertyFlags(CPF_OutParm) )
-		{
-			// export as a reference
-			Out.Logf(TEXT("%s%s%s %s%s"), *TypeText, *ExtendedTypeText
-				, bCanHaveRef ? TEXT("&") : TEXT("")
-				, *NameCpp, ArrayStr);
-		}
-
-		else
-		{
-			Out.Logf(TEXT("%s%s %s%s"), *TypeText, *ExtendedTypeText, *NameCpp, ArrayStr);
-		}
-	}
-	else 
-	{
-		if ( bIsParameter )
-		{
-			if ( ArrayDim > 1 )
-			{
-				// export as a pointer
-				//Out.Logf( TEXT("%s%s* %s"), *TypeText, *ExtendedTypeText, *GetNameCPP() );
-				// don't export as a pointer
-				Out.Logf(TEXT("%s%s %s%s"), *TypeText, *ExtendedTypeText, *NameCpp, ArrayStr);
-			}
-			else
-			{
-				if ( PassCPPArgsByRef() )
-				{
-					// export as a reference (const ref if it isn't an out parameter)
-					Out.Logf(TEXT("%s%s%s%s %s"),
-						(bCanHaveConst && !HasAnyPropertyFlags(CPF_OutParm | CPF_ConstParm)) ? TEXT("const ") : TEXT(""),
-						*TypeText, *ExtendedTypeText,
-						bCanHaveRef ? TEXT("&") : TEXT(""),
-						*NameCpp);
-				}
-				else
-				{
-					// export as a pointer if this is an optional out parm, reference if it's just an out parm, standard otherwise...
-					TCHAR ModifierString[2] = { TCHAR('\0'), TCHAR('\0') };
-					if (bCanHaveRef && (HasAnyPropertyFlags(CPF_OutParm | CPF_ReferenceParm) || bIsInterfaceProp))
-					{
-						ModifierString[0] = TEXT('&');
-					}
-					Out.Logf(TEXT("%s%s%s %s%s"), *TypeText, *ExtendedTypeText, ModifierString, *NameCpp, ArrayStr);
-				}
-			}
-		}
-		else
-		{
-			Out.Logf(TEXT("%s%s %s%s"), *TypeText, *ExtendedTypeText, *NameCpp, ArrayStr);
-		}
-	}
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 bool FProperty::ExportText_Direct
 	(
 	FString&	ValueStr,
@@ -1222,7 +1079,10 @@ bool FProperty::ExportText_Direct
 	UObject*	ExportRootScope
 	) const
 {
-	if( Data==Delta || !Identical(Data,Delta,PortFlags) )
+	const bool bExportOverride = FOverridableSerializationLogic::IsEnabled() && FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization);
+	if( Data==Delta || 
+		(bExportOverride && FOverridableSerializationLogic::GetOverriddenPropertyOperationForPortText(Data, Delta, PortFlags) != EOverriddenPropertyOperation::None)  ||
+		(!bExportOverride && !Identical(Data,Delta,PortFlags)) )
 	{
 		ExportText_Internal
 			(
@@ -1325,6 +1185,10 @@ bool FProperty::SupportsNetSharedSerialization() const
 void FProperty::AppendSchemaHash(FBlake3& Builder, bool bSkipEditorOnly) const
 {
 	AppendHash(Builder, NamePrivate);
+	// Hash the EditorOnlyProperty so if a property changes from UsedInGame to EditorOnly it will still cause
+	// a change in the KeepEditorOnlyProperties hash.
+	uint8 FlagsRelevantToSchema = (IsEditorOnlyProperty() ? 1 : 0);
+	Builder.Update(&FlagsRelevantToSchema, sizeof(FlagsRelevantToSchema));
 	Builder.Update(&ArrayDim, sizeof(ArrayDim));
 	AppendHash(Builder, GetID());
 }
@@ -1388,7 +1252,7 @@ FName FProperty::GetID() const
 	return GetClass()->GetFName();
 }
 
-void FProperty::InstanceSubobjects( void* Data, void const* DefaultData, UObject* InOwner, struct FObjectInstancingGraph* InstanceGraph )
+void FProperty::InstanceSubobjects( void* Data, void const* DefaultData, TNotNull<UObject*> InOwner, struct FObjectInstancingGraph* InstanceGraph )
 {
 }
 
@@ -1420,17 +1284,28 @@ namespace UE::CoreUObject::Private
 	}
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 EPropertyVisitorControlFlow FProperty::Visit(const FPropertyVisitorData& Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath&, const FPropertyVisitorData&)> InFunc) const
 {
+	return Visit(Data, [&InFunc](const FPropertyVisitorContext& Context) -> EPropertyVisitorControlFlow
+	{
+		return InFunc(Context.Path, Context.Data);
+	});
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+EPropertyVisitorControlFlow FProperty::Visit(const FPropertyVisitorData& Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const
+{
 	FPropertyVisitorPath Path(FPropertyVisitorInfo(this));
-	return Visit(Path, Data, InFunc);
+	FPropertyVisitorContext Context(Path, Data);
+	return Visit(Context, InFunc);
 }
 
-EPropertyVisitorControlFlow FProperty::Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const
+EPropertyVisitorControlFlow FProperty::Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const
 {
-	checkf(Path.Top().Property == this, TEXT("The property set in the info has to match to this property"));
+	checkf(Context.Path.Top().Property == this, TEXT("The property set in the info has to match to this property"));
 
-	return InFunc(Path, Data);
+	return InFunc(Context);
 }
 
 void* FProperty::ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info) const
@@ -1446,17 +1321,10 @@ int32 FProperty::SetupOffset()
 	{
 		UStruct* OwnerStruct = (UStruct*)OwnerUObject;
 		Offset_Internal = Align(OwnerStruct->GetPropertiesSize(), GetMinAlignment());
-	#if WITH_EDITORONLY_DATA
-		IndexInOwner = OwnerStruct->TotalFieldCount;
-		OwnerStruct->TotalFieldCount += ArrayDim;
-	#endif
 	}
 	else
 	{
 		Offset_Internal = Align(0, GetMinAlignment());
-	#if WITH_EDITORONLY_DATA
-		IndexInOwner = 0;
-	#endif
 	}
 
 	uint32 UnsignedTotal = (uint32)Offset_Internal + (uint32)GetSize();
@@ -1635,7 +1503,8 @@ static const int32 ReadArrayIndex(const UStruct* ObjectStruct, const TCHAR*& Str
 		FString IndexText(TEXT(""));
 		while ( *Str && *Str != ')' && *Str != ']' )
 		{
-			if ( *Str == TCHAR('=') )
+			// Stop at either we reach the = or the beginning of the overridable operation ex: <replace>
+			if ( *Str == TCHAR('=') || *Str == TCHAR('<'))
 			{
 				// we've encountered an equals sign before the closing bracket
 				Warn->Logf(ELogVerbosity::Warning, TEXT("Missing ')' in default properties subscript: %s"), Start);
@@ -1697,6 +1566,65 @@ static const int32 ReadArrayIndex(const UStruct* ObjectStruct, const TCHAR*& Str
 	return Index;
 }
 
+/**
+ * Attempts to read an array index (xxx) sequence.  Handles const/enum replacements, etc.
+ * @param	ObjectStruct	the scope of the object/struct containing the property we're currently importing
+ * @param	Str				[out] pointer to the the buffer containing the property value to import
+ * @param	Warn			the output device to send errors/warnings to
+ * @return	the array index for this defaultproperties line.  INDEX_NONE if this line doesn't contains an array specifier, or 0 if there was an error parsing the specifier.
+ */
+static TOptional<EOverriddenPropertyOperation> ReadOverriddenOperation(const TCHAR*& Str, FOutputDevice* Warn)
+{
+	const TCHAR* Start = Str;
+	TOptional<EOverriddenPropertyOperation> Operation;
+	SkipWhitespace(Str);
+
+	if (*Str == '<')
+	{
+		Str++;
+		FString IndexText(TEXT(""));
+		while (*Str && *Str != '>')
+		{
+			if (*Str == TCHAR('='))
+			{
+				// we've encountered an equals sign before the closing bracket
+				Warn->Logf(ELogVerbosity::Warning, TEXT("Missing '>' in default properties subscript: %s"), Start);
+				return Operation;
+			}
+
+			IndexText += *Str++;
+		}
+
+		if (*Str++)
+		{
+			if (IndexText.Len() > 0)
+			{
+				Operation = GetOverriddenOperationFromString(IndexText);
+				if (!Operation.IsSet())
+				{
+					// unknown or invalid identifier specified for array subscript
+					Warn->Logf(ELogVerbosity::Warning, TEXT("Invalid overridable in default properties: %s"), Start);
+				}
+			}
+			else
+			{
+				// nothing was specified between the opening and closing parenthesis
+				Warn->Logf(ELogVerbosity::Warning, TEXT("Empty overridable operation: %s"), Start);
+			}
+		}
+		else
+		{
+			Warn->Logf(ELogVerbosity::Warning, TEXT("Missing '>' in default properties subscript: %s"), Start );
+		}
+	}
+	if (FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization))
+	{
+		return Operation;
+	}
+	return TOptional<EOverriddenPropertyOperation>();
+}
+
+
 /** 
  * Do not attempt to import this property if there is no value for it - i.e. (Prop1=,Prop2=)
  * This normally only happens for empty strings or empty dynamic arrays, and the alternative
@@ -1722,7 +1650,7 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 	check(ObjectStruct);
 
 	constexpr FAsciiSet Whitespaces(" \t");
-	constexpr FAsciiSet Delimiters("=([.");
+	constexpr FAsciiSet Delimiters("=([.<");
 
 	// strip leading whitespace
 	const TCHAR* Start = FAsciiSet::Skip(Str, Whitespaces);
@@ -1787,6 +1715,8 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 			return Str;
 		}
 
+		FOverridableTextPortPropertyPathScope Scope(Property);
+
 		// Parse an array operation, if present.
 		enum EArrayOp
 		{
@@ -1820,6 +1750,27 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 		}
 
 		FArrayProperty* const ArrayProperty = ExactCastField<FArrayProperty>(Property);
+
+		// Parse overridable info
+		TOptional<EOverriddenPropertyOperation> Operation = ReadOverriddenOperation(Str, Warn);
+		FOverriddenPropertySet* OverriddenProperties = nullptr;
+		FPropertyVisitorPath* Path = nullptr;
+		// Skip add and remove operations as they should be handled independently
+		if (Operation.IsSet())
+		{
+			OverriddenProperties = FOverridableSerializationLogic::GetOverriddenProperties();
+			Path = FOverridableSerializationLogic::GetOverriddenPortTextPropertyPath();
+			if (OverriddenProperties &&
+				!Property->HasAllPropertyFlags(CPF_ExperimentalAlwaysOverriden) &&
+				Operation.GetValue() != EOverriddenPropertyOperation::Add && 
+				Operation.GetValue() != EOverriddenPropertyOperation::Remove)
+			{
+				checkf(Path, TEXT("Expecting a path"));
+				FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
+				OverriddenProperties->RestoreOverriddenPropertyOperation(Operation.GetValue(), &Chain, /*Property*/nullptr);
+			}
+		}
+
 		FMulticastDelegateProperty* const MulticastDelegateProperty = CastField<FMulticastDelegateProperty>(Property);
 		if( MulticastDelegateProperty != NULL && ArrayOp != ADO_None )
 		{
@@ -2016,8 +1967,268 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 			// try to read an array index
 			int32 Index = ReadArrayIndex(ObjectStruct, Str, Warn);
 
+			// strip whitespace before =
+			SkipWhitespace(Str);
+			if (*Str++ != '=')
+			{
+				Warn->Logf(ELogVerbosity::Warning, TEXT("Missing '=' in default properties assignment: %s"), Start );
+				return Str;
+			}
+			// strip whitespace after =
+			SkipWhitespace(Str);
+
+			auto ImportText = [SubobjectOuter, PortFlags, Warn, Start, ObjectStruct](const TCHAR* Buffer, const FProperty* Property, void* PropertyPtr)
+			{
+				FStringOutputDevice ImportError;
+				const TCHAR* Result = Property->ImportText_Direct(Buffer, PropertyPtr, SubobjectOuter, PortFlags, &ImportError);
+
+				// Spit any error we had while importing property
+				if (ImportError.Len() > 0)
+				{
+					TArray<FString> ImportErrors;
+					ImportError.ParseIntoArray(ImportErrors,LINE_TERMINATOR,true);
+
+					Warn->Logf(ELogVerbosity::Warning, TEXT("While importing text for property '%s' in '%s':"), *Property->GetName(), *ObjectStruct->GetName());
+					for (int32 ErrorIndex = 0; ErrorIndex < ImportErrors.Num(); ErrorIndex++)
+					{
+						Warn->Logf(ELogVerbosity::Warning, TEXT("%s"), *ImportErrors[ErrorIndex]);
+					}
+				}
+				else if (Result == Buffer && *Buffer == TCHAR('\0'))
+				{
+					Warn->Logf(ELogVerbosity::Warning, TEXT("Invalid property value in defaults: %s"), Start);
+				}
+				return Result;
+			};
+
+			// Handle modifying overridable operations on arrays
+			if (Operation.IsSet() && Operation.GetValue() != EOverriddenPropertyOperation::Replace)
+			{
+				if (ArrayProperty)
+				{
+					FScriptArrayHelper_InContainer ArrayHelper(ArrayProperty, DestData);
+					switch(Operation.GetValue())
+					{
+						case EOverriddenPropertyOperation::Remove:
+						{
+							checkf(ArrayProperty->Inner->HasAnyPropertyFlags(CPF_PersistentInstance), TEXT("Only instanced sub object is supporting remove operation"));
+							const FObjectPropertyBase* InnerObjectProperty = CastFieldChecked<FObjectPropertyBase>(ArrayProperty->Inner);
+
+							uint8* TempValueStorage = (uint8*)FMemory_Alloca(InnerObjectProperty->GetElementSize());
+							InnerObjectProperty->InitializeValue(TempValueStorage);
+
+							const TCHAR* Result = ImportText(Str, InnerObjectProperty, TempValueStorage);
+							if (UObject* RemovedSubObject = InnerObjectProperty->GetObjectPropertyValue(TempValueStorage))
+							{
+								const int32 ArrayNum = ArrayHelper.Num();
+								for (int i = 0; i < ArrayNum; ++i)
+								{
+									UObject* CurrentObject = InnerObjectProperty->GetObjectPropertyValue(ArrayHelper.GetElementPtr(i));
+									if (CurrentObject->GetArchetype() == RemovedSubObject)
+									{
+										ArrayHelper.RemoveValues(i);
+										break;
+									}
+								}
+
+								if (Path)
+								{
+									// Need to fetch the ArrayOverriddenPropertyNode every loop as the previous iteration might have reallocated the node.
+									FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
+									if (FOverriddenPropertyNode* ArrayOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+									{
+										// Rebuild the overridden info
+										OverriddenProperties->SetSubObjectOperation(EOverriddenPropertyOperation::Remove, *ArrayOverriddenPropertyNode, RemovedSubObject);
+									}
+								}
+							}
+
+							InnerObjectProperty->DestroyValue(TempValueStorage);
+							return Result;
+						}
+						case EOverriddenPropertyOperation::Add:
+						{
+							// Special case for instanced sub objects
+							if (const FObjectPropertyBase* InnerObjectProperty =  ArrayProperty->Inner->HasAnyPropertyFlags(CPF_PersistentInstance) ? CastField<FObjectPropertyBase>(ArrayProperty->Inner) : nullptr)
+							{
+								uint8* TempValueStorage = (uint8*)FMemory_Alloca(InnerObjectProperty->GetElementSize());
+								InnerObjectProperty->InitializeValue(TempValueStorage);
+
+								const TCHAR* Result = ImportText(Str, InnerObjectProperty, TempValueStorage);
+								if (UObject* AddedSubObject = InnerObjectProperty->GetObjectPropertyValue(TempValueStorage))
+								{
+									UObject* AddedSubObjectArchetype = AddedSubObject->GetArchetype();
+									const int32 ArrayNum = ArrayHelper.Num();
+									for (int i = 0; i < ArrayNum; ++i)
+									{
+										UObject* CurrentObject = InnerObjectProperty->GetObjectPropertyValue(ArrayHelper.GetElementPtr(i));
+										if (CurrentObject == AddedSubObject || (CurrentObject == AddedSubObjectArchetype))
+										{
+											Index = i;
+											break;
+										}
+									}
+
+									if (Index == INDEX_NONE)
+									{
+										Index = ArrayHelper.Num();
+										ArrayHelper.ExpandForIndex(Index);
+									}
+
+									InnerObjectProperty->SetObjectPropertyValue(ArrayHelper.GetRawPtr(Index), AddedSubObject);
+
+									if (Path)
+									{
+										// Need to fetch the ArrayOverriddenPropertyNode every loop as the previous iteration might have reallocated the node.
+										FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
+										if (FOverriddenPropertyNode* ArrayOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+										{
+											// Rebuild the overridden info
+											OverriddenProperties->SetSubObjectOperation(EOverriddenPropertyOperation::Add, *ArrayOverriddenPropertyNode, AddedSubObject);
+										}
+									}
+								}
+
+								InnerObjectProperty->DestroyValue(TempValueStorage);
+								return Result;
+							}
+
+							Index = ArrayHelper.Num();
+							ArrayHelper.ExpandForIndex(Index);
+							break;
+						}
+
+						default:
+							checkf(false, TEXT("Unsupported array operation while importing text"));
+							return nullptr;
+					}
+				}
+				else if (FMapProperty* const MapProperty = ExactCastField<FMapProperty>(Property))
+				{
+					FScriptMapHelper_InContainer MapHelper(MapProperty, DestData);
+
+					uint8* TempKeyValueStorage = (uint8*)FMemory_Alloca(MapProperty->MapLayout.SetLayout.Size);
+					MapProperty->KeyProp->InitializeValue(TempKeyValueStorage);
+					MapProperty->ValueProp->InitializeValue(TempKeyValueStorage + MapProperty->MapLayout.ValueOffset);
+					ON_SCOPE_EXIT
+					{
+						MapProperty->KeyProp->DestroyValue(TempKeyValueStorage);
+						MapProperty->ValueProp->DestroyValue(TempKeyValueStorage + MapProperty->MapLayout.ValueOffset);
+					};
+
+					switch(Operation.GetValue())
+					{
+						case EOverriddenPropertyOperation::Remove:
+						{
+							const TCHAR* Result = ImportText(Str, MapHelper.KeyProp, TempKeyValueStorage);
+							MapHelper.RemovePair(TempKeyValueStorage);
+
+							if (Path)
+							{
+								// Need to fetch the MapOverriddenPropertyNode every loop as the previous might have reallocated the node.
+								FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
+								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+								{
+									// Rebuild the overridden info
+									FOverriddenPropertyNodeID RemovedKeyID = FOverriddenPropertyNodeID::FromMapKey(MapProperty->KeyProp, TempKeyValueStorage);
+									OverriddenProperties->SetSubPropertyOperation(EOverriddenPropertyOperation::Remove, *MapOverriddenPropertyNode, RemovedKeyID);
+								}
+							}
+
+							return Result;
+						}
+						case EOverriddenPropertyOperation::Modified:
+						{
+							const TCHAR* Result = Str;
+
+							SkipWhitespace(Result);
+							if (*Result++ != TCHAR('('))
+							{
+								return nullptr;
+							}
+							SkipWhitespace(Result);
+
+							Result = ImportText(Result, MapHelper.KeyProp, TempKeyValueStorage);
+							const int32 InternalIndex = MapHelper.FindMapPairIndexFromHash(TempKeyValueStorage);
+
+							SkipWhitespace(Result);
+							if (*Result++ != TCHAR(','))
+							{
+								return nullptr;
+							}
+
+							uint8* ValuePtr = InternalIndex != INDEX_NONE ? MapHelper.GetValuePtr(InternalIndex) : TempKeyValueStorage + MapHelper.MapLayout.ValueOffset;
+							Result = ImportText(Result, MapHelper.ValueProp, ValuePtr);
+
+							SkipWhitespace(Result);
+							if (*Result++ != TCHAR(')'))
+							{
+								return nullptr;
+							}
+
+							if (Path)
+							{
+								// Need to fetch the MapOverriddenPropertyNode every loop as the previous might have reallocated the node.
+								FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
+								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+								{
+									// Rebuild the overridden info
+									FOverriddenPropertyNodeID ModifiedKeyID = FOverriddenPropertyNodeID::FromMapKey(MapProperty->KeyProp, TempKeyValueStorage);
+									OverriddenProperties->SetSubPropertyOperation(EOverriddenPropertyOperation::Modified, *MapOverriddenPropertyNode, ModifiedKeyID);
+								}
+							}
+							return Result;
+						}
+						case EOverriddenPropertyOperation::Add:
+						{
+							const TCHAR* Result = Str;
+							SkipWhitespace(Result);
+							if (*Result++ != TCHAR('('))
+							{
+								return nullptr;
+							}
+							SkipWhitespace(Result);
+
+							Result = ImportText(Result, MapHelper.KeyProp, TempKeyValueStorage);
+
+							SkipWhitespace(Result);
+							if (*Result++ != TCHAR(','))
+							{
+								return nullptr;
+							}
+							SkipWhitespace(Result);
+
+							void* ValuePtr =  MapHelper.FindOrAdd(TempKeyValueStorage);;
+							Result = ImportText(Result, MapHelper.ValueProp, ValuePtr);
+
+							SkipWhitespace(Result);
+							if (*Result++ != TCHAR(')'))
+							{
+								return nullptr;
+							}
+
+							if (Path)
+							{
+								// Need to fetch the MapOverriddenPropertyNode every loop as the previous might have reallocated the node.
+								FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
+								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+								{
+									// Rebuild the overridden info
+									FOverriddenPropertyNodeID AddedKeyID = FOverriddenPropertyNodeID::FromMapKey(MapProperty->KeyProp, TempKeyValueStorage);
+									OverriddenProperties->SetSubPropertyOperation(EOverriddenPropertyOperation::Add, *MapOverriddenPropertyNode, AddedKeyID);
+								}
+							}
+							return Result;
+						}
+						default:
+							checkf(false, TEXT("Unsupported map operation while importing text"));
+							return nullptr;
+					}
+				}
+			}
+
 			// check for out of bounds on static arrays
-			if (ArrayProperty == NULL && Index >= Property->ArrayDim)
+			if (ArrayProperty == nullptr && Index >= Property->ArrayDim)
 			{
 				Warn->Logf(ELogVerbosity::Warning, TEXT("Out of bound array default property (%i/%i): %s"), Index, Property->ArrayDim, Start);
 				return Str;
@@ -2034,16 +2245,6 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 			}
 			DefinedProperties.Add(D);
 
-			// strip whitespace before =
-			SkipWhitespace(Str);
-			if (*Str++ != '=')
-			{
-				Warn->Logf(ELogVerbosity::Warning, TEXT("Missing '=' in default properties assignment: %s"), Start );
-				return Str;
-			}
-			// strip whitespace after =
-			SkipWhitespace(Str);
-
 			if (!IsPropertyValueSpecified(Str) && ArrayProperty == nullptr)
 			{
 				// if we're not importing default properties for classes (i.e. we're pasting something in the editor or something)
@@ -2056,33 +2257,65 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 			// not done above with ShouldPort() check because this is intentionally exported so we don't want it to cause errors on import
 			if (Property->GetFName() != NAME_Name || !Property->GetOwnerVariant().IsUObject() || Property->GetOwner<UObject>()->GetFName() != NAME_Object)
 			{
-				if (Index > -1 && ArrayProperty != NULL) //set single dynamic array element
+				if (Index > -1 && ArrayProperty != nullptr) //set single dynamic array element
 				{
 					FScriptArrayHelper_InContainer ArrayHelper(ArrayProperty, DestData);
 
 					ArrayHelper.ExpandForIndex(Index);
 
-					FStringOutputDevice ImportError;
-					const TCHAR* Result = ArrayProperty->Inner->ImportText_Direct(Str, ArrayHelper.GetRawPtr(Index), SubobjectOuter, PortFlags, &ImportError);
-					// Spit any error we had while importing property
-					if (ImportError.Len() > 0)
-					{
-						TArray<FString> ImportErrors;
-						ImportError.ParseIntoArray(ImportErrors,LINE_TERMINATOR,true);
-
-						for ( int32 ErrorIndex = 0; ErrorIndex < ImportErrors.Num(); ErrorIndex++ )
-						{
-							Warn->Logf(ELogVerbosity::Warning, TEXT("%s"), *ImportErrors[ErrorIndex]);
-						}
-					}
-					else if (Result == Str)
-					{
-						Warn->Logf(ELogVerbosity::Warning, TEXT("Invalid property value in defaults: %s"), Start);
-					}
+					const TCHAR* Result = ImportText(Str, ArrayProperty->Inner, ArrayHelper.GetRawPtr(Index));
 					// in the failure case, don't return NULL so the caller can potentially skip less and get values further in the string
-					if (Result != NULL)
+					if (Result != nullptr)
 					{
 						Str = Result;
+					}
+				}
+				else if (FEnumProperty* const EnumProperty = ExactCastField<FEnumProperty>(Property))
+				{
+					//We need to support the case where a bitmask enum is surrounded by Quotes. Non-struct properties
+					//remove quotes before passing to ImportText, so we do the same here by checking for a leading
+					//quote, and then consuming the closing quote after importing the enum property string
+
+					if (Index == INDEX_NONE)
+					{
+						Index = 0;
+					}
+
+					SkipWhitespace(Str);
+					
+					bool bQuoteToBeConsumed = false;
+					if (*Str == TCHAR('"'))
+					{
+						Str++;
+						bQuoteToBeConsumed = true;
+					}
+
+					const TCHAR* Result = ImportText(Str, Property, Property->ContainerPtrToValuePtr<void>(DestData, Index));
+
+#if WITH_EDITORONLY_DATA
+					UE::FInitializedPropertyValueState(ObjectStruct, DestData).Set(Property, Index);
+#endif
+
+					// in the failure case, don't return NULL so the caller can potentially skip less and get values further in the string
+					if (Result != nullptr)
+					{
+						if (bQuoteToBeConsumed)
+						{
+							SkipWhitespace(Result);
+							if (*Result == TCHAR('"'))
+							{
+								Str = Result + 1;
+							}
+							else
+							{
+								Warn->Logf(ELogVerbosity::Warning, TEXT("Property delineated by quotes is missing ending quote: %s"), Start);
+								Str = Result;
+							}
+						}
+						else
+						{
+							Str = Result;
+						}
 					}
 				}
 				else
@@ -2092,28 +2325,15 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 						Index = 0;
 					}
 
-					FStringOutputDevice ImportError;
 
-					const TCHAR* Result = Property->ImportText_Direct(Str, Property->ContainerPtrToValuePtr<void>(DestData, Index), SubobjectOuter, PortFlags, &ImportError);
+					const TCHAR* Result = ImportText(Str, Property, Property->ContainerPtrToValuePtr<void>(DestData, Index));
+
+#if WITH_EDITORONLY_DATA
+					UE::FInitializedPropertyValueState(ObjectStruct, DestData).Set(Property, Index);
+#endif
 					
-					// Spit any error we had while importing property
-					if (ImportError.Len() > 0)
-					{
-						TArray<FString> ImportErrors;
-						ImportError.ParseIntoArray(ImportErrors, LINE_TERMINATOR, true);
-
-						Warn->Logf(ELogVerbosity::Warning, TEXT("While importing text for property '%s' in '%s':"), *Property->GetName(), *ObjectStruct->GetName());
-						for ( int32 ErrorIndex = 0; ErrorIndex < ImportErrors.Num(); ErrorIndex++ )
-						{
-							Warn->Logf(ELogVerbosity::Warning, TEXT("%s"), *ImportErrors[ErrorIndex]);
-						}
-					}
-					else if ((Result == NULL && ArrayProperty == nullptr) || Result == Str)
-					{
-						UE_SUPPRESS(LogExec, Verbose, Warn->Logf(TEXT("Unknown property in %s: %s "), *ObjectStruct->GetName(), Start));
-					}
 					// in the failure case, don't return NULL so the caller can potentially skip less and get values further in the string
-					if (Result != NULL)
+					if (Result != nullptr)
 					{
 						Str = Result;
 					}
@@ -2124,6 +2344,26 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 	return Str;
 }
 
+#if WITH_EDITORONLY_DATA
+static FCoreRedirectObjectName BuildCoreRedirectPropertyName(FName PropertyName, UE::FPropertyTypeName TypeName)
+{
+	FName OuterName = TypeName.GetName();
+	if (const int32 OuterCount = TypeName.GetParameterCount() - 1; OuterCount > 0)
+	{
+		TStringBuilder<256> OuterChain;
+		for (int32 OuterIndex = 0; OuterIndex < OuterCount; ++OuterIndex)
+		{
+			OuterChain << TypeName.GetParameterName(OuterIndex + 1) << (OuterIndex == 0 ? TEXT(':') : TEXT('.'));
+		}
+		OuterChain << OuterName;
+		OuterName = FName(OuterChain);
+	}
+
+	const FName PackageName = TypeName.GetParameterName(0);
+	return FCoreRedirectObjectName(PropertyName, OuterName, PackageName);
+}
+#endif // WITH_EDITORONLY_DATA
+
 FName FProperty::FindRedirectedPropertyName(const UStruct* ObjectStruct, FName OldName)
 {
 	DECLARE_SCOPE_CYCLE_COUNTER(TEXT("FProperty::FindRedirectedPropertyName"), STAT_LinkerLoad_FindRedirectedPropertyName, STATGROUP_LoadTimeVerbose);
@@ -2132,15 +2372,28 @@ FName FProperty::FindRedirectedPropertyName(const UStruct* ObjectStruct, FName O
 	UPackage* StructPackage = ObjectStruct->GetOutermost();
 	FName PackageName = StructPackage->GetFName();
 	// Avoid GetPathName string allocation and FName initialization when there is only one outer
-	FName OuterName = (StructPackage == ObjectStruct->GetOuter()) ? ObjectStruct->GetFName() : FName(*ObjectStruct->GetPathName(StructPackage));
+	FName OuterName = (StructPackage == ObjectStruct->GetOuter()) ? ObjectStruct->GetFName() : FName(ObjectStruct->GetPathName(StructPackage));
 
 	FCoreRedirectObjectName OldRedirectName(OldName, OuterName, PackageName);
 	FCoreRedirectObjectName NewRedirectName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Property, OldRedirectName);
-
 	if (NewRedirectName != OldRedirectName)
 	{
 		return NewRedirectName.ObjectName;
 	}
+
+#if WITH_EDITORONLY_DATA
+	// Compare against the original type of an impersonated type.
+	if (const UE::FPropertyTypeName OriginalType = UE::FindOriginalType(ObjectStruct); !OriginalType.IsEmpty())
+	{
+		OldRedirectName = BuildCoreRedirectPropertyName(OldName, OriginalType);
+		NewRedirectName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Property, OldRedirectName);
+		if (NewRedirectName != OldRedirectName)
+		{
+			return NewRedirectName.ObjectName;
+		}
+	}
+#endif // WITH_EDITORONLY_DATA
+
 
 	return NAME_None;
 }
@@ -2251,6 +2504,19 @@ FProperty* UStruct::FindPropertyByName(FName InName) const
 	for (FProperty* Property = PropertyLink; Property != nullptr; Property = Property->PropertyLinkNext)
 	{
 		if (Property->GetFName() == InName)
+		{
+			return Property;
+		}
+	}
+
+	return nullptr;
+}
+
+FProperty* UStruct::FindPropertyByOffset(int32 Offset) const
+{
+	for (FProperty* Property = PropertyLink; Property != nullptr; Property = Property->PropertyLinkNext)
+	{
+		if (Property->GetOffset_ForInternal() == Offset)
 		{
 			return Property;
 		}

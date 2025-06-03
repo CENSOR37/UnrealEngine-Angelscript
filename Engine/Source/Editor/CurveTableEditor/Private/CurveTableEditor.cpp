@@ -171,6 +171,7 @@ class FCurveTableEditorItem : public ICurveEditorTreeItem,  public TSharedFromTh
 					SAssignNew(InlineRenameWidget, SInlineEditableTextBlock)
 					.Text(DisplayName)
 					.ColorAndOpacity(FSlateColor::UseForeground())
+					.MaximumLength(NAME_SIZE-1)
 					.OnTextCommitted(this, &FCurveTableEditorItem::HandleNameCommitted)
 					.OnVerifyTextChanged(this, &FCurveTableEditorItem::VerifyNameChanged)
 				];
@@ -516,7 +517,7 @@ void FCurveTableEditor::ExtendToolbar()
 				NAME_None,
 				FText::GetEmpty(),
 				LOCTEXT("Reimport_Tooltip", "Reimport the Curve Table from the source file.  All changes will be lost.  This action cannot be undone."),
-				FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Toolbar.Import")
+				FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Toolbar.Reimport")
 			);
 
 			bool HasRichCurves = GetCurveTable()->HasRichCurves();
@@ -750,12 +751,15 @@ TSharedRef<SDockTab> FCurveTableEditor::SpawnTab_CurveTable( const FSpawnTabArgs
 
 void FCurveTableEditor::RefreshTableRows()
 {
-	TableView->RequestListRefresh();
+	if (TableView && CurveEditor)
+	{
+		TableView->RequestListRefresh();
+	}
 }
 
 void FCurveTableEditor::RefreshTableRowsSelection()
 {
-	if(bUpdatingTableViewSelection == false)
+	if(bUpdatingTableViewSelection == false && TableView && CurveEditor)
 	{
 		TGuardValue<bool> SelectionGuard(bUpdatingTableViewSelection, true);
 
@@ -780,7 +784,7 @@ void FCurveTableEditor::RefreshTableRowsSelection()
 
 void FCurveTableEditor::OnTableViewSelectionChanged(FCurveEditorTreeItemID ItemID, ESelectInfo::Type)
 {
-	if (bUpdatingTableViewSelection == false)
+	if (bUpdatingTableViewSelection == false && TableView && CurveEditor)
 	{
 		TGuardValue<bool> SelectionGuard(bUpdatingTableViewSelection, true);
 		CurveEditor->GetTree()->SetDirectSelection(TableView->GetSelectedItems(), CurveEditor.Get());
@@ -789,6 +793,11 @@ void FCurveTableEditor::OnTableViewSelectionChanged(FCurveEditorTreeItemID ItemI
 
 void FCurveTableEditor::RefreshCachedCurveTable()
 {
+	if (!CurveEditor)
+	{
+		return;
+	}
+
 	// This will trigger to remove any cached widgets in the TableView while we rebuild the model from the source CurveTable
 
 	const TSet<FCurveModelID>& Pinned = CurveEditor->GetPinnedCurves();
@@ -818,7 +827,10 @@ void FCurveTableEditor::RefreshCachedCurveTable()
 	// New Selection 
 	TArray<FCurveEditorTreeItemID> NewSelectedItems;
 
-	TableView->SetItemsSource(&EmptyItems);
+	if (TableView)
+	{
+		TableView->SetItemsSource(&EmptyItems);
+	}
 	
 	CurveEditor->RemoveAllTreeItems();
 
@@ -922,7 +934,10 @@ void FCurveTableEditor::RefreshCachedCurveTable()
 		}
 	}
 
-	TableView->SetItemsSource(&CurveEditorTree->GetSourceItems());
+	if (TableView)
+	{
+		TableView->SetItemsSource(&CurveEditorTree->GetSourceItems());
+	}
 
 	TGuardValue<bool> SelectionGuard(bUpdatingTableViewSelection, true);
 	CurveEditor->SetTreeSelection(MoveTemp(NewSelectedItems));
@@ -932,7 +947,10 @@ void FCurveTableEditor::RefreshCachedCurveTable()
 void FCurveTableEditor::OnCurveTreeViewScrolled(double InScrollOffset)
 {
 	// Synchronize the list views
-	TableView->SetScrollOffset(InScrollOffset);
+	if (TableView)
+	{
+		TableView->SetScrollOffset(InScrollOffset);
+	}
 }
 
 
@@ -974,7 +992,7 @@ bool FCurveTableEditor::IsCurveViewChecked() const
 TSharedRef<SWidget> FCurveTableEditor::MakeToolbar(TSharedRef<SCurveEditorPanel>& InEditorPanel)
 {
 
-	FToolBarBuilder ToolBarBuilder(InEditorPanel->GetCommands(), FMultiBoxCustomization::None, InEditorPanel->GetToolbarExtender(), true);
+	FSlimHorizontalToolBarBuilder ToolBarBuilder(InEditorPanel->GetCommands(), FMultiBoxCustomization::None, InEditorPanel->GetToolbarExtender(), true);
 	ToolBarBuilder.BeginSection("Asset");
 	ToolBarBuilder.EndSection();
 	// We just use all of the extenders as our toolbar, we don't have a need to create a separate toolbar.

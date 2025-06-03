@@ -8,92 +8,47 @@ namespace UE::IoStore::HTTP
 // {{{1 trace ..................................................................
 
 ////////////////////////////////////////////////////////////////////////////////
-#define MAKE_TRACE_ENUM(x) \
-	x(LoopCreate) \
-	x(LoopTick) \
-	x(LoopDestroy) \
-	x(ActivityCreate) \
-	x(ActivityDestroy) \
-	x(SocketCreate) \
-	x(SocketDestroy) \
-	x(RequestBegin) \
-	x(StateChange) \
-	x(Wait) \
-	x(Unwait) \
-	x(Connect) \
-	x(Send) \
-	x(Recv) \
-	x(StartWork) \
-	x($)
-
 enum class ETrace
 {
-#define TRACE_ENUM_VALUES(x) x,
-	MAKE_TRACE_ENUM(TRACE_ENUM_VALUES)
-#undef TRACE_ENUM_VALUES
+	LoopCreate,
+	LoopTick,
+	LoopDestroy,
+	ActivityCreate,
+	ActivityDestroy,
+	SocketCreate,
+	SocketDestroy,
+	RequestBegin,
+	StateChange,
+	Wait,
+	Unwait,
+	Connect,
+	Send,
+	Recv,
+	StartWork,
 };
 
-static const FAnsiStringView TraceEnumNames[] = {
-#define TRACE_ENUM_VALUES(x) #x ,
-	MAKE_TRACE_ENUM(TRACE_ENUM_VALUES)
-#undef TRACE_ENUM_VALUES
-};
-
-#undef MAKE_TRACE_ENUM
-
-UE_TRACE_CHANNEL(IasHttpChannel);
-
-UE_TRACE_EVENT_BEGIN(IasHttp, Enum, NoSync)
-	UE_TRACE_EVENT_FIELD(UE::Trace::AnsiString, Name)
-UE_TRACE_EVENT_END()
-
-UE_TRACE_EVENT_BEGIN(IasHttp, Event, NoSync)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-	UE_TRACE_EVENT_FIELD(uint32, Id)
-	UE_TRACE_EVENT_FIELD(uint32, Param)
-	UE_TRACE_EVENT_FIELD(uint8, Action)
-UE_TRACE_EVENT_END()
-
-static void Activity_TraceStateNames();
-
 ////////////////////////////////////////////////////////////////////////////////
-static void TraceEnum(const FAnsiStringView* Names)
-{
-	for (;; ++Names)
-	{
-		UE_TRACE_LOG(IasHttp, Enum, IasHttpChannel)
-			<< Enum.Name(Names[0].GetData(), Names[0].Len());
-
-		if (*Names == "$")
-		{
-			break;
-		}
-	}
-}
-
-////////////////////////////////////////////////////////////////////////////////
-static void TraceInner(const UPTRINT Id, ETrace Action, UPTRINT Param)
-{
 #if UE_TRACE_ENABLED
-	static bool Once = [] {
-		TraceEnum(TraceEnumNames);
-		Activity_TraceStateNames();
-		return true;
-	}();
 
-	UE_TRACE_LOG(IasHttp, Event, IasHttpChannel)
-		<< Event.Cycle(FPlatformTime::Cycles64())
-		<< Event.Id(uint32(Id))
-		<< Event.Param(uint32(Param))
-		<< Event.Action(uint8(Action));
-#endif // UE_TRACE_ENABLED
-}
+static void Trace(const struct FActivity*, ETrace, uint32);
+static void Trace(UPTRINT, ETrace Action, const class FOutcome* =nullptr);
 
-template <typename T, typename U=UPTRINT>
-static void Trace(T Id, ETrace Action, U Param=0)
+static void Trace(ETrace Action)					{}
+static void Trace(const void*, ETrace Action, ...)	{}
+
+////////////////////////////////////////////////////////////////////////////////
+IOSTOREHTTPCLIENT_API const void* GetIaxTraceChannel()
 {
-	TraceInner(UPTRINT(Id), Action, UPTRINT(Param));
+	UE_TRACE_CHANNEL(Iax);
+	return &Iax;
 }
+
+#else
+
+static void							Trace(...)				{}
+IOSTOREHTTPCLIENT_API const void*	GetIaxTraceChannel()	{ return nullptr; }
+
+#endif // UE_TRACE_ENABLED
 
 
 
@@ -111,7 +66,7 @@ static void Trace(T Id, ETrace Action, U Param=0)
 
 ////////////////////////////////////////////////////////////////////////////////
 static IAS_CVAR(int32, RecvWorkThresholdKiB,80,		"Threshold of data remaining at which next request is sent (in KiB)");
-static IAS_CVAR(int32, IdleMs,				50'000,	"Time in seconds to close idle connections or fail waits");
+static IAS_CVAR(int32, IdleMs,				50'000,	"Time in milliseconds to close idle connections or fail waits");
 
 ////////////////////////////////////////////////////////////////////////////////
 class FOutcome
@@ -514,17 +469,17 @@ public:
 private:
 	char*						GetDataPtr();
 	void						Extend(uint32 AtLeast, uint32 PageSize);
+	UPTRINT						Data;
+	uint32						Max = 0;
 	union
 	{
 		struct
 		{
-			UPTRINT				Data : 63;
-			UPTRINT				Inline : 1;
+			uint32				Used : 31;
+			uint32				Inline : 1;
 		};
-		UPTRINT					DataInline = 0;
+		uint32					UsedInline = 0;
 	};
-	uint32						Max = 0;
-	uint32						Used = 0;
 
 private:
 								FBuffer(FBuffer&&) = delete;
@@ -535,9 +490,9 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 FBuffer::FBuffer(char* InData, uint32 InMax)
 : Data(UPTRINT(InData))
-, Inline(1)
 , Max(InMax)
 {
+	Inline = 1;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -552,9 +507,9 @@ FBuffer::~FBuffer()
 ////////////////////////////////////////////////////////////////////////////////
 FBuffer& FBuffer::operator = (FBuffer&& Rhs)
 {
-	Swap(DataInline, Rhs.DataInline);
+	Swap(Data, Rhs.Data);
 	Swap(Max, Rhs.Max);
-	Swap(Used, Rhs.Used);
+	Swap(UsedInline, Rhs.UsedInline);
 	return *this;
 }
 
@@ -703,30 +658,27 @@ public:
 			FThrottler();
 	void	SetLimit(uint32 KiBPerSec);
 	int32	GetAllowance();
-	void	ReturnUnused(uint32 Unused);
+	void	ReturnUnused(int32 Unused);
 
 private:
 	friend	void ThrottleTest(FAnsiStringView);
-	int32	GetAllowance(uint64 CycleDelta);
-	int32	GetWaitEstimateMs() const;
-	uint64	CycleFreq;
-	uint64	CycleLast;
-	uint64	CycleIdle;
+	int32	GetAllowance(int64 CycleDelta);
+	int64	CycleFreq;
+	int64	CycleLast = 0;
+	int64	CyclePeriod = 0;
 	uint32	Limit = 0;
-	int32	Available = 0;
 
-	enum {
+	enum : uint32 {
 		LIMITLESS	= MAX_int32,
-		THRESHOLD	= 2 << 10,
+		SLICES_POW2	= 5,
 	};
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 FThrottler::FThrottler()
 {
-	CycleFreq = uint64(1.0 / FPlatformTime::GetSecondsPerCycle());
-	CycleLast = FPlatformTime::Cycles64() - CycleFreq;
-	CycleIdle = CycleFreq * 8;
+	CycleFreq = int64(1.0 / FPlatformTime::GetSecondsPerCycle64());
+	check(CycleFreq >> SLICES_POW2);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -734,6 +686,10 @@ void FThrottler::SetLimit(uint32 KiBPerSec)
 {
 	// 512MiB/s might as well be limitless.
 	KiBPerSec = (KiBPerSec < (512 << 10)) ? KiBPerSec : 0;
+	if (KiBPerSec)
+	{
+		KiBPerSec = FMath::Max(KiBPerSec, 1u << SLICES_POW2);
+	}
 	Limit = KiBPerSec << 10;
 }
 
@@ -742,67 +698,41 @@ int32 FThrottler::GetAllowance()
 {
 	int64 Cycle = FPlatformTime::Cycles64();
 	int64 CycleDelta = Cycle - CycleLast;
-	if (CycleDelta < 0)
-	{
-		return Limit;
-	}
 	CycleLast = Cycle;
 	return GetAllowance(CycleDelta);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-int32 FThrottler::GetAllowance(uint64 CycleDelta)
+int32 FThrottler::GetAllowance(int64 CycleDelta)
 {
 	if (Limit == 0)
 	{
 		return LIMITLESS;
 	}
 
-	// If we're idle for too long then reset the throttling
-	if (CycleDelta >= CycleIdle)
+	int64 CycleSlice = CycleFreq >> SLICES_POW2;
+	CycleDelta = FMath::Min(CycleDelta, CycleSlice);
+	CyclePeriod -= CycleDelta;
+	if (CyclePeriod > 0)
 	{
-		Available = 0;
-		return Limit;
+		return 0 - int32((CyclePeriod * 1000ll) / CycleFreq);
 	}
+	CyclePeriod += CycleSlice;
 
-	uint64 Delta = (uint64(Limit) * CycleDelta) / CycleFreq;
-
-	// A gate against lost precision
-	if (Delta == 0)
-	{
-		CycleLast -= CycleDelta;
-		return 0 - GetWaitEstimateMs();
-	}
-
-	// Don't let available run away
-	uint64 Next = FMath::Min<uint64>(uint64(Available) + Delta, Limit * 4);
-
-	Available = uint32(Next);
-
-	// Doesn't make sense to trickle out tiny allowances
-	if (Available < THRESHOLD)
-	{
-		return 0 - GetWaitEstimateMs();
-	}
-
-	int32 Released = Available;
-	Available = 0;
+	int32 Released = Limit >> SLICES_POW2;
 	return Released;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FThrottler::ReturnUnused(uint32 Unused)
+void FThrottler::ReturnUnused(int32 Unused)
 {
-	Available += Unused;
-}
+	if (Limit == 0 || Unused == 0)
+	{
+		return;
+	}
 
-////////////////////////////////////////////////////////////////////////////////
-int32 FThrottler::GetWaitEstimateMs() const
-{
-	// Calculate an approximate time to wait for more allowance
-	int64 Estimate = THRESHOLD - Available;
-	Estimate = (Estimate * 1000ll) / int64(Limit);
-	return FMath::Max(int32(Estimate), 0);
+	int64 CycleReturn = (CycleFreq * Unused) / Limit;
+	CycleLast -= CycleReturn;
 }
 
 // }}}

@@ -15,6 +15,7 @@
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/IPlatformFileLogWrapper.h"
 #include "Templates/UniquePtr.h"
+#include "Async/MappedFileHandle.h"
 
 class IAsyncReadFileHandle;
 
@@ -451,13 +452,13 @@ public:
 	{
 		return LowerLevel->SendMessageToServer(Message, Handler);
 	}
-	virtual IAsyncReadFileHandle* OpenAsyncRead(const TCHAR* Filename) override
+	virtual IAsyncReadFileHandle* OpenAsyncRead(const TCHAR* Filename, bool bAllowWrite = false) override
 	{
-		return LowerLevel->OpenAsyncRead(Filename);
+		return LowerLevel->OpenAsyncRead(Filename, bAllowWrite);
 	}
-	virtual IMappedFileHandle* OpenMapped(const TCHAR* Filename) override
+	virtual FOpenMappedResult OpenMappedEx(const TCHAR* Filename, EOpenReadFlags OpenOptions = EOpenReadFlags::None, int64 MaximumSize = 0) override
 	{
-		return LowerLevel->OpenMapped(Filename);
+		return LowerLevel->OpenMappedEx(Filename, OpenOptions, MaximumSize);
 	}
 	virtual void SetAsyncMinimumPriority(EAsyncIOPriorityAndFlags MinPriority) override
 	{

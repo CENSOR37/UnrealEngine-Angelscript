@@ -114,7 +114,7 @@ namespace EpicGames.UHT.Types
 		/// Return the engine name without and 'b' prefixes
 		/// </summary>
 		[JsonIgnore]
-		public override string StrippedEngineName => EngineName.StartsWith('b') ? EngineName.Substring(1) : EngineName;
+		public override string StrippedEngineName => EngineName.StartsWith('b') ? EngineName[1..] : EngineName;
 
 		/// <summary>
 		/// Construct a new boolean property
@@ -147,6 +147,7 @@ namespace EpicGames.UHT.Types
 					builder.Append(CppTypeText);
 					break;
 
+				default:
 				case UhtPropertyTextType.Sparse:
 				case UhtPropertyTextType.SparseShort:
 				case UhtPropertyTextType.GenericFunctionArgOrRetValImpl:
@@ -157,6 +158,10 @@ namespace EpicGames.UHT.Types
 				case UhtPropertyTextType.EventParameterFunctionMember:
 				case UhtPropertyTextType.GetterSetterArg:
 					builder.Append("bool");
+					break;
+
+				case UhtPropertyTextType.VerseMangledType:
+					builder.Append("logic");
 					break;
 			}
 			return builder;
@@ -266,14 +271,14 @@ namespace EpicGames.UHT.Types
 		[UhtPropertyType(Keyword = "bool", Options = UhtPropertyTypeOptions.Simple | UhtPropertyTypeOptions.Immediate)]
 		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
 		[SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Attribute accessed method")]
-		private static UhtProperty? BoolProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken)
+		private static UhtProperty? BoolProperty(UhtPropertyResolveArgs args)
 		{
-			if (propertySettings.IsBitfield)
+			if (args.PropertySettings.IsBitfield)
 			{
-				tokenReader.LogError("bool bitfields are not supported.");
+				args.TokenReader.LogError("bool bitfields are not supported.");
 				return null;
 			}
-			return new UhtBoolProperty(propertySettings, UhtBoolType.Native);
+			return new UhtBoolProperty(args.PropertySettings, UhtBoolType.Native);
 		}
 		#endregion
 	}

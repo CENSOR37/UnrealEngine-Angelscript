@@ -23,11 +23,30 @@ DEFINE_LOG_CATEGORY(LogCineCapture);
 class FCineCameraCaptureSceneViewExtension : public ISceneViewExtension, public TSharedFromThis<FCineCameraCaptureSceneViewExtension, ESPMode::ThreadSafe>
 {
 public:
+
+	/** Constructor */
+	FCineCameraCaptureSceneViewExtension(TWeakObjectPtr<UCineCaptureComponent2D> InCineCaptureComponent)
+		: CineCaptureComponentWeak(InCineCaptureComponent)
+		, DeltaTime(0.0f)
+		, CachedResourcesRenderThread()
+		, bIsOcioEnabledRenderThread(false)
+	{ }
+
+	virtual ~FCineCameraCaptureSceneViewExtension() = default;
+
 	//~ Begin FSceneViewExtensionBase Interface
 	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) override {};
 	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override
 	{
-		if (!CineCameraComponent.IsValid())
+		TStrongObjectPtr<UCineCaptureComponent2D> CineCaptureComponent = CineCaptureComponentWeak.Pin();
+
+		if (!CineCaptureComponent.IsValid())
+		{
+			return;
+		}
+
+		UCineCameraComponent* CineCameraComponent = CineCaptureComponent->CineCameraComponent.Get();
+		if (!IsValid(CineCameraComponent))
 		{
 			return;
 		}
@@ -36,23 +55,26 @@ public:
 
 		// Immitate the behaviour of viewports.
 		CineCameraComponent->GetCameraView(DeltaTime, DesiredView);
-		FTransform Transform = CineCameraComponent->GetComponentToWorld();
-		FVector ViewLocation = Transform.GetTranslation();
+		const FVector ViewLocation = CineCameraComponent->GetComponentToWorld().GetTranslation();
 		InView.StartFinalPostprocessSettings(ViewLocation);
-
+		if (CineCaptureComponent->bOverrideUserFlags)
+		{
+			DesiredView.PostProcessSettings.bOverride_UserFlags = CineCaptureComponent->bOverrideUserFlags;
+			DesiredView.PostProcessSettings.UserFlags = CineCaptureComponent->UserFlags;
+		}
 		InView.OverridePostProcessSettings(DesiredView.PostProcessSettings, 1.0);
 		FSceneViewInitOptions ViewInitOptions;
 		InView.EndFinalPostprocessSettings(ViewInitOptions);
 
 		// Required for certain effects (lighting) to match that of Cine Camera.
-		InView.bIsSceneCapture = bFollowSceneCaptureRenderPath;
+		InView.bIsSceneCapture = CineCaptureComponent->bFollowSceneCaptureRenderPath;
 
-		bIsOcioEnabledRenderThread = DisplayConfiguration.bIsEnabled;
+		bIsOcioEnabledRenderThread = CineCaptureComponent->OCIOConfiguration.bIsEnabled;
 
 		// Setup OCIO.
-		if (DisplayConfiguration.bIsEnabled)
+		if (bIsOcioEnabledRenderThread)
 		{
-			FOpenColorIORenderPassResources PassResources = FOpenColorIORendering::GetRenderPassResources(DisplayConfiguration.ColorConfiguration, InViewFamily.GetFeatureLevel());
+			FOpenColorIORenderPassResources PassResources = FOpenColorIORendering::GetRenderPassResources(CineCaptureComponent->OCIOConfiguration.ColorConfiguration, InViewFamily.GetFeatureLevel());
 
 			if (PassResources.IsValid())
 			{
@@ -73,19 +95,9 @@ public:
 		}
 	}
 
-	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override {};
 	//~ End FSceneViewExtensionBase Interface
 
-	/**
-	* Prepare the scene view extension with relevant camera and render mode info.
-	*/
-	void PrepareRender(TSoftObjectPtr<UCineCameraComponent> InCineCameraComponent, bool bInFollowSceneCaptureRenderPath)
-	{
-		CineCameraComponent = InCineCameraComponent;
-		bFollowSceneCaptureRenderPath = bInFollowSceneCaptureRenderPath;
-	};
-
-	/**
+	/** 
 	* Delta time is needed for the purposes of camera smoothing.
 	*/
 	void SetFrameDeltaTime(float InDeltaTime)
@@ -130,29 +142,19 @@ public:
 		return MoveTemp(Output);
 	}
 
-	void SetDisplayConfiguration(const FOpenColorIODisplayConfiguration& InDisplayConfiguration) { DisplayConfiguration = InDisplayConfiguration; };
-
 private:
 	/**
-	* Translates to View.bIsSceneCapture.
+	* A transient property that is used to deliver settings from CineCaptureComponent to views that are related to cine capture.
 	*/
-	bool bFollowSceneCaptureRenderPath = true;
-
-	/**
-	* A transient property that is used to deliver settings from CineCameraComponent to views that are related to cine capture.
-	*/
-	TSoftObjectPtr<UCineCameraComponent> CineCameraComponent = nullptr;
+	TWeakObjectPtr<UCineCaptureComponent2D> CineCaptureComponentWeak;
 
 	/**
 	* Delta time between frames. Used for camera smoothing.
 	*/
-	float DeltaTime = 0.0f;
+	float DeltaTime;
 
 	/** Cached pass resources required to apply conversion for render thread */
 	FOpenColorIORenderPassResources CachedResourcesRenderThread;
-
-	/** Configuration to apply during post render callback */
-	FOpenColorIODisplayConfiguration DisplayConfiguration;
 
 	/** Indicates if OCIO is enabled. */
 	std::atomic<bool> bIsOcioEnabledRenderThread;
@@ -164,9 +166,12 @@ UCineCaptureComponent2D::UCineCaptureComponent2D(const FObjectInitializer& Objec
 {
 	CaptureSource = ESceneCaptureSource::SCS_FinalToneCurveHDR;
 	bAlwaysPersistRenderingState = true;
+
+	// Enable HWRT by default on the scene capture render path to minimize artifacts
+	bUseRayTracingIfEnabled = true;
 }
 
-void UCineCaptureComponent2D::UpdateSceneCaptureContents(FSceneInterface* Scene)
+void UCineCaptureComponent2D::UpdateSceneCaptureContents(FSceneInterface* Scene, ISceneRenderBuilder& SceneRenderBuilder)
 {
 	if (!CineCameraComponent.IsValid() || !CineCaptureSVE.IsValid())
 	{
@@ -177,12 +182,14 @@ void UCineCaptureComponent2D::UpdateSceneCaptureContents(FSceneInterface* Scene)
 	
 	PostProcessSettings = CineCameraComponent->PostProcessSettings;
 	FOVAngle = CineCameraComponent->FieldOfView;
+	FirstPersonFieldOfView = CineCameraComponent->FirstPersonFieldOfView;
+	FirstPersonScale = CineCameraComponent->FirstPersonScale;
 	bOverride_CustomNearClippingPlane = CineCameraComponent->bOverride_CustomNearClippingPlane;
 	CustomNearClippingPlane = CineCameraComponent->CustomNearClippingPlane;
+	bEnableFirstPersonFieldOfView = CineCameraComponent->bEnableFirstPersonFieldOfView;
+	bEnableFirstPersonScale = CineCameraComponent->bEnableFirstPersonScale;
 
-	CineCaptureSVE->PrepareRender(CineCameraComponent, bFollowSceneCaptureRenderPath);
-
-	Scene->UpdateSceneCaptureContents(this);
+	Scene->UpdateSceneCaptureContents(this, SceneRenderBuilder);
 }
 
 void UCineCaptureComponent2D::CheckResizeRenderTarget()
@@ -225,11 +232,9 @@ void UCineCaptureComponent2D::OnRegister()
 	if (!CineCaptureSVE.IsValid())
 	{
 		// This will create a new scene extension per each capture.
-		CineCaptureSVE = MakeShared<FCineCameraCaptureSceneViewExtension>();
+		CineCaptureSVE = MakeShared<FCineCameraCaptureSceneViewExtension>(this);
 		SceneViewExtensions.Add(CineCaptureSVE);
 	}
-
-	CineCaptureSVE->SetDisplayConfiguration(OCIOConfiguration);
 
 	ValidateCineCameraComponent();
 }
@@ -275,7 +280,9 @@ void UCineCaptureComponent2D::TickComponent(float DeltaTime, ELevelTick TickType
 
 void UCineCaptureComponent2D::ValidateCineCameraComponent()
 {
-	if (!IsValid(this))
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (!IsThisNotNull(this, "UCineCaptureComponent2D::ValidateCineCameraComponent") || !IsValidChecked(this))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		return;
 	}

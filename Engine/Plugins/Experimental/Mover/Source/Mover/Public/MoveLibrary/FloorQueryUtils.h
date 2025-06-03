@@ -3,9 +3,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "MovementUtilsTypes.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Components/PrimitiveComponent.h"
 #include "FloorQueryUtils.generated.h"
+
+#define UE_API MOVER_API
 
 namespace UE::FloorQueryUtility
 {
@@ -16,35 +19,35 @@ namespace UE::FloorQueryUtility
 
 /** Data about the floor for walking movement, used by Mover simulations */
 USTRUCT(BlueprintType)
-struct MOVER_API FFloorCheckResult
+struct FFloorCheckResult
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 	/**
 	* True if there was a blocking hit in the floor test that was NOT in initial penetration.
 	* The HitResult can give more info about other circumstances.
 	*/
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = CharacterFloor)
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadWrite, Category = CharacterFloor)
 	uint32 bBlockingHit : 1;
 
 	/** True if the hit found a valid walkable floor. */
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = CharacterFloor)
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadWrite, Category = CharacterFloor)
 	uint32 bWalkableFloor : 1;
 
 	/** True if the hit found a valid walkable floor using a line trace (rather than a sweep test, which happens when the sweep test fails to yield a walkable surface). */
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = CharacterFloor)
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadWrite, Category = CharacterFloor)
 	uint32 bLineTrace : 1;
 
 	/** The distance to the floor, computed from the trace. Only valid if bLineTrace is true. */
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = CharacterFloor)
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadWrite, Category = CharacterFloor)
     float LineDist;
 
 	/** The distance to the floor, computed from the swept capsule trace. */
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = CharacterFloor)
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadWrite, Category = CharacterFloor)
 	float FloorDist;
 
 	/** Hit result of the test that found a floor. Includes more specific data about the point of impact and surface normal at that point. */
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = CharacterFloor)
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadWrite, Category = CharacterFloor)
 	FHitResult HitResult;
 
 public:
@@ -82,9 +85,9 @@ public:
 	}
 
 	/** Sets the passed in hit result with data from the floor Sweep */
-	void SetFromSweep(const FHitResult& InHit, const float InSweepFloorDist, const bool bIsWalkableFloor);
+	UE_API void SetFromSweep(const FHitResult& InHit, const float InSweepFloorDist, const bool bIsWalkableFloor);
 	/** Sets the passed in hit result with data from the line trace */
-	void SetFromLineTrace(const FHitResult& InHit, const float InSweepFloorDist, const float InLineDist, const bool bIsWalkableFloor);
+	UE_API void SetFromLineTrace(const FHitResult& InHit, const float InSweepFloorDist, const float InLineDist, const bool bIsWalkableFloor);
 };
 
 /** Used by some movement operations to conditionally return a floor check result, if one was performed */
@@ -102,24 +105,26 @@ struct FOptionalFloorCheckResult
 /**
  * FloorQueryUtils: a collection of stateless static BP-accessible functions for a variety of operations involving floor checks
  */
-UCLASS()
-class MOVER_API UFloorQueryUtils : public UBlueprintFunctionLibrary
+UCLASS(MinimalAPI)
+class UFloorQueryUtils : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 
 public:
-	static void FindFloor(const USceneComponent* UpdatedComponent, const UPrimitiveComponent* UpdatedPrimitive, float FloorSweepDistance, float MaxWalkSlopeCosine, const FVector& Location, FFloorCheckResult& OutFloorResult);
+	static UE_API void FindFloor(const FMovingComponentSet& MovingComps, float FloorSweepDistance, float MaxWalkSlopeCosine, const FVector& Location, FFloorCheckResult& OutFloorResult);
 
-	static void ComputeFloorDist(const USceneComponent* UpdatedComponent, const UPrimitiveComponent* UpdatedPrimitive, float LineTraceDistance, float FloorSweepDistance, float MaxWalkSlopeCosine, const FVector& Location, FFloorCheckResult& OutFloorResult);
+	static UE_API void ComputeFloorDist(const FMovingComponentSet& MovingComps, float LineTraceDistance, float FloorSweepDistance, float MaxWalkSlopeCosine, const FVector& Location, FFloorCheckResult& OutFloorResult);
 
-	static bool FloorSweepTest(const UPrimitiveComponent* UpdatedPrimitive, FHitResult& OutHit, const FVector& Start, const FVector& End, ECollisionChannel TraceChannel, const struct FCollisionShape& CollisionShape, const struct FCollisionQueryParams& Params, const struct FCollisionResponseParams& ResponseParam);
+	static UE_API bool FloorSweepTest(const FMovingComponentSet& MovingComps, FHitResult& OutHit, const FVector& Start, const FVector& End, ECollisionChannel TraceChannel, const struct FCollisionShape& CollisionShape, const struct FCollisionQueryParams& Params, const struct FCollisionResponseParams& ResponseParam);
 
 	UFUNCTION(BlueprintCallable, Category=Mover)
-	static bool IsHitSurfaceWalkable(const FHitResult& Hit, float MaxWalkSlopeCosine);
+	static UE_API bool IsHitSurfaceWalkable(const FHitResult& Hit, const FVector& UpDirection, float MaxWalkSlopeCosine);
 
 	/**
 	 * Return true if the 2D distance to the impact point is inside the edge tolerance (CapsuleRadius minus a small rejection threshold).
 	 * Useful for rejecting adjacent hits when finding a floor or landing spot.
 	 */
-	static bool IsWithinEdgeTolerance(const FVector& CapsuleLocation, const FVector& TestImpactPoint, float CapsuleRadius);
+	static UE_API bool IsWithinEdgeTolerance(const FVector& CapsuleLocation, const FVector& TestImpactPoint, float CapsuleRadius, const FVector& UpDirection);
 };
+
+#undef UE_API

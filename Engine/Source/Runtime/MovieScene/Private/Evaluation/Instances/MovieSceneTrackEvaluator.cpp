@@ -8,7 +8,7 @@
 #include "Compilation/MovieSceneCompiledDataManager.h"
 #include "Evaluation/MovieSceneEvaluationTemplateInstance.h"
 #include "Evaluation/PreAnimatedState/MovieScenePreAnimatedCaptureSources.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 
 #include "IMovieSceneModule.h"
 #include "Algo/Sort.h"
@@ -134,7 +134,10 @@ void FMovieSceneTrackEvaluator::Evaluate(FMovieSceneContext Context, IMovieScene
 	CallSetupTearDown(Player, &DelayedRestore);
 
 	// Ensure any null objects are not cached
-	Player.State.InvalidateExpiredObjects();
+	if (FMovieSceneEvaluationState* State = Player.GetEvaluationState())
+	{
+		State->InvalidateExpiredObjects();
+	}
 
 	// Accumulate execution tokens into this structure
 	EvaluateGroup(*GroupToEvaluate, Context, Player);

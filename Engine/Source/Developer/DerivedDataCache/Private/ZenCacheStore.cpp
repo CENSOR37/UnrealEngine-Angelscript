@@ -19,8 +19,10 @@
 #include "DerivedDataRequestOwner.h"
 #include "Experimental/ZenStatistics.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/Thread.h"
 #include "Http/HttpClient.h"
+#include "Http/HttpHostBuilder.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/App.h"
 #include "Misc/ConfigCacheIni.h"
@@ -31,9 +33,10 @@
 #include "Serialization/CompactBinaryPackage.h"
 #include "Serialization/CompactBinaryWriter.h"
 #include "Serialization/LargeMemoryWriter.h"
-#include "Serialization/MemoryReader.h"
 #include "Templates/Function.h"
+#include "ZenAsyncCbPackageReceiver.h"
 #include "ZenBackendUtils.h"
+#include "ZenCbPackageReceiver.h"
 #include "ZenSerialization.h"
 
 TRACE_DECLARE_ATOMIC_INT_COUNTER(ZenDDC_Get, TEXT("ZenDDC Get"));
@@ -44,6 +47,13 @@ TRACE_DECLARE_ATOMIC_INT_COUNTER(ZenDDC_BytesReceived, TEXT("ZenDDC Bytes Receiv
 TRACE_DECLARE_ATOMIC_INT_COUNTER(ZenDDC_BytesSent, TEXT("ZenDDC Bytes Sent"));
 TRACE_DECLARE_ATOMIC_INT_COUNTER(ZenDDC_CacheRecordRequestCountInFlight, TEXT("ZenDDC CacheRecord Request Count"));
 TRACE_DECLARE_ATOMIC_INT_COUNTER(ZenDDC_ChunkRequestCountInFlight, TEXT("ZenDDC Chunk Request Count"));
+
+static TAutoConsoleVariable<bool> CVarZenCacheLimitSandboxProcessLifetime(
+	TEXT("zen.cache.limitsandboxprocesslifetime"),
+	true,
+	TEXT("When true, Zen server process for sandbox cache instances will be shut down when the process which started it exits. When false, process will persist.\n")
+	TEXT("Default: true"),
+	ECVF_ReadOnly);
 
 namespace UE::DerivedData
 {
@@ -166,7 +176,7 @@ private:
 
 	static FCompositeBuffer SaveRpcPackage(const FCbPackage& Package);
 	void CreateRpcRequest(IRequestOwner& Owner, FHttpRequestQueue::FOnRequest&& OnRequest);
-	using FOnRpcComplete = TUniqueFunction<void(const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response)>;
+	using FOnRpcComplete = TUniqueFunction<void(const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response, FStringView ResponseText)>;
 	void EnqueueAsyncRpc(IRequestOwner& Owner, FCbObject RequestObject, FOnRpcComplete&& OnComplete);
 	void EnqueueAsyncRpc(IRequestOwner& Owner, const FCbPackage& RequestPackage, FOnRpcComplete&& OnComplete);
 
@@ -194,6 +204,15 @@ private:
 		RequestTypeAccessorType TypeAccessor,
 		const ERequestOp Op);
 
+	[[nodiscard]] bool ValidateAndPrepareReceivedValue(
+		FStringView Name,
+		const FCacheKey& Key,
+		const FValueId& Id,
+		const FValue& Value,
+		ECachePolicy Policy,
+		FValue& OutValue,
+		FRequestStats& Stats) const;
+
 	class FPutOp;
 	class FGetOp;
 	class FPutValueOp;
@@ -211,8 +230,7 @@ private:
 	class FHealthReceiver;
 	class FAsyncHealthReceiver;
 
-	class FCbPackageReceiver;
-	class FAsyncCbPackageReceiver;
+	class FRequestAsyncCbPackageReceiver;
 
 	FString NodeName;
 	FString Namespace;
@@ -253,7 +271,7 @@ struct FZenCacheStore::TRequestWithStats
 	void EndRequest(FZenCacheStore& Outer, const EStatus Status) const
 	{
 		{
-			TUniqueLock Lock(Stats.Mutex);
+			TUniqueLock Lock(Stats.Mutex.Get());
 			Stats.EndTime = FMonotonicTimePoint::Now();
 			Stats.Status = Status;
 		}
@@ -283,6 +301,62 @@ void FZenCacheStore::StartRequests(
 		RequestWithStats.Stats.Op = Op;
 		RequestWithStats.Stats.StartTime = Now;
 	}
+}
+
+bool FZenCacheStore::ValidateAndPrepareReceivedValue(
+		FStringView Name,
+		const FCacheKey& Key,
+		const FValueId& Id,
+		const FValue& Value,
+		ECachePolicy Policy,
+		FValue& OutValue,
+		FRequestStats& Stats) const
+{
+	if (!EnumHasAnyFlags(Policy, ECachePolicy::Query))
+	{
+		// Ensure any data accompanying the value is removed.
+		OutValue = Value.RemoveData();
+		return true;
+	}
+
+	if (EnumHasAnyFlags(Policy, ECachePolicy::SkipData))
+	{
+		// Ensure any data accompanying the value is removed.
+		OutValue = Value.RemoveData();
+		return true;
+	}
+
+	if (!Value.HasData())
+	{
+		UE_LOG(LogDerivedDataCache, Verbose,
+			TEXT("%s: Cache miss with missing value %s with hash %s for %s from '%.*s'"),
+			*GetName(), *WriteToString<16>(Id), *WriteToString<48>(Value.GetRawHash()), *WriteToString<96>(Key),
+			Name.Len(), Name.GetData());
+		return false;
+	}
+
+	if (Value.GetRawHash().IsZero() || Value.GetRawSize() == MAX_uint64)
+	{
+		UE_LOG(LogDerivedDataCache, Display, TEXT("%s: Cache miss with invalid value for %s from '%.*s'"),
+			*GetName(), *WriteToString<96>(Key), Name.Len(), Name.GetData());
+		OutValue = Value.RemoveData();
+		return false;
+	}
+
+	if (Value.GetData().GetRawHash() != Value.GetRawHash())
+	{
+		UE_LOG(LogDerivedDataCache, Display,
+			TEXT("%s: Cache miss with corrupted value %s with hash %s for %s from '%.*s'"),
+			*GetName(), *WriteToString<16>(Id), *WriteToString<48>(Value.GetRawHash()),
+			*WriteToString<96>(Key), Name.Len(), Name.GetData());
+		OutValue = Value.RemoveData();
+		return false;
+	}
+
+	OutValue = Value;
+	Stats.AddLogicalRead(Value);
+	Stats.PhysicalReadSize += Value.GetData().GetCompressedSize();
+	return true;
 }
 
 class FZenCacheStore::FPutOp final : public FThreadSafeRefCountedObject
@@ -363,7 +437,7 @@ public:
 			BatchWriter.EndObject();
 			BatchPackage.SetObject(BatchWriter.Save().AsObject());
 
-			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FPutOp>(this), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response)
+			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FPutOp>(this), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response, FStringView ResponseText)
 			{
 				const bool bCanceled = !HttpResponse || HttpResponse->GetErrorCode() == EHttpErrorCode::Canceled;
 
@@ -405,8 +479,8 @@ public:
 				else if (!bCanceled && (HttpResponse->GetStatusCode() != 404))
 				{
 					UE_LOG(LogDerivedDataCache, Display,
-						TEXT("%s: Error response received from PutCacheRecords RPC: from %s"),
-						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse));
+						TEXT("%s: Error response received from PutCacheRecords RPC: from %s. \"%.*s\""),
+						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse), ResponseText.Len(), ResponseText.GetData());
 				}
 
 				for (const TRequestWithStats<FCachePutRequest>& RequestWithStats : Batch.RightChop(RequestIndex))
@@ -570,7 +644,7 @@ public:
 			BatchRequest.EndObject();
 
 			FGetOp* OriginalOp = this;
-			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FGetOp>(OriginalOp), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response)
+			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FGetOp>(OriginalOp), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response, FStringView ResponseText)
 			{
 				const bool bCanceled = !HttpResponse || HttpResponse->GetErrorCode() == EHttpErrorCode::Canceled;
 
@@ -601,7 +675,7 @@ public:
 
 						if (CacheStore.DebugOptions.ShouldSimulateGetMiss(Key))
 						{
-							UE_LOG(LogDerivedDataCache, Verbose, TEXT("%s: Simulated miss for put of '%s' from '%s'"),
+							UE_LOG(LogDerivedDataCache, Verbose, TEXT("%s: Simulated miss for get of '%s' from '%s'"),
 								*CacheStore.GetName(), *WriteToString<96>(Key), *RequestWithStats.Request.Name);
 						}
 						else if (!RecordField.IsNull())
@@ -620,8 +694,8 @@ public:
 				else if (!bCanceled && (HttpResponse->GetStatusCode() != 404))
 				{
 					UE_LOG(LogDerivedDataCache, Display,
-						TEXT("%s: Error response received from GetCacheRecords RPC: from %s"),
-						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse));
+						TEXT("%s: Error response received from GetCacheRecords RPC: from %s.\"%.*s\""),
+						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse), ResponseText.Len(), ResponseText.GetData());
 				}
 					
 				for (const TRequestWithStats<FCacheGetRequest>& RequestWithStats : Batch.RightChop(RequestIndex))
@@ -644,38 +718,59 @@ public:
 private:
 	void OnHit(const TRequestWithStats<FCacheGetRequest>& RequestWithStats, FCacheRecord&& Record)
 	{
-		UE_LOG(LogDerivedDataCache, Verbose, TEXT("%s: Cache hit for '%s' from '%s'"),
-			*CacheStore.GetName(), *WriteToString<96>(RequestWithStats.Request.Key), *RequestWithStats.Request.Name);
+		FCacheRecordBuilder RecordBuilder(RequestWithStats.Request.Key);
 
-		bool bInComplete = false;
-		if (const FCbObject& Meta = Record.GetMeta())
+		const ECachePolicy RecordPolicy = RequestWithStats.Request.Policy.GetRecordPolicy();
+		if (!EnumHasAnyFlags(RecordPolicy, ECachePolicy::SkipMeta))
 		{
-			RequestWithStats.Stats.PhysicalReadSize += Meta.GetSize();
+			if (FCbObject Meta = Record.GetMeta())
+			{
+				RequestWithStats.Stats.PhysicalReadSize += Meta.GetSize();
+				RecordBuilder.SetMeta(MoveTemp(Meta));
+			}
 		}
+
+		EStatus Status = EStatus::Ok;
+		const bool bPartialRecord = EnumHasAnyFlags(RecordPolicy, ECachePolicy::PartialRecord);
 		for (const FValueWithId& Value : Record.GetValues())
 		{
-			RequestWithStats.Stats.AddLogicalRead(Value);
-			RequestWithStats.Stats.PhysicalReadSize += Value.GetData().GetCompressedSize();
-			ECachePolicy ValuePolicy = RequestWithStats.Request.Policy.GetValuePolicy(Value.GetId());
-			if (EnumHasAnyFlags(ValuePolicy, ECachePolicy::SkipData))
+			const FValueId& Id = Value.GetId();
+			const ECachePolicy ValuePolicy = RequestWithStats.Request.Policy.GetValuePolicy(Value.GetId());
+			FValue Content;
+			if (CacheStore.ValidateAndPrepareReceivedValue(RequestWithStats.Request.Name,
+				RequestWithStats.Request.Key,
+				Id,
+				Value,
+				ValuePolicy,
+				Content,
+				RequestWithStats.Stats))
 			{
-				continue;
+				RecordBuilder.AddValue(Id, MoveTemp(Content));
 			}
-			if (Value.HasData())
+			else if (bPartialRecord)
 			{
-				continue;
+				Status = EStatus::Error;
+				RecordBuilder.AddValue(Value);
 			}
-			if (EnumHasAnyFlags(ValuePolicy, ECachePolicy::Query))
+			else
 			{
-				bInComplete = true;
+				// End immediately with error and no record
+				RequestWithStats.EndRequest(CacheStore, EStatus::Error);
+				OnComplete(RequestWithStats.Request.MakeResponse(EStatus::Error));
+				return;
+			}
 		}
+
+		if (Status == EStatus::Ok)
+		{
+			UE_LOG(LogDerivedDataCache, Verbose, TEXT("%s: Cache hit for '%s' from '%s'"),
+				*CacheStore.GetName(), *WriteToString<96>(RequestWithStats.Request.Key), *RequestWithStats.Request.Name);
 		}
-		EStatus Status = bInComplete ? EStatus::Error : EStatus::Ok;
 		RequestWithStats.EndRequest(CacheStore, Status);
 
 		TRACE_COUNTER_INCREMENT(ZenDDC_GetHit);
 		TRACE_COUNTER_ADD(ZenDDC_BytesReceived, int64(RequestWithStats.Stats.PhysicalReadSize));
-		OnComplete({RequestWithStats.Request.Name, MoveTemp(Record), RequestWithStats.Request.UserData, Status});
+		OnComplete({RequestWithStats.Request.Name, RecordBuilder.Build(), RequestWithStats.Request.UserData, Status});
 	}
 
 	void OnMiss(const TRequestWithStats<FCacheGetRequest>& RequestWithStats)
@@ -780,7 +875,7 @@ public:
 			BatchWriter.EndObject();
 			BatchPackage.SetObject(BatchWriter.Save().AsObject());
 
-			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FPutValueOp>(this), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response)
+			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FPutValueOp>(this), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response, FStringView ResponseText)
 			{
 				const bool bCanceled = !HttpResponse || HttpResponse->GetErrorCode() == EHttpErrorCode::Canceled;
 
@@ -821,8 +916,8 @@ public:
 				else if (!bCanceled && (HttpResponse->GetStatusCode() != 404))
 				{
 					UE_LOG(LogDerivedDataCache, Display,
-						TEXT("%s: Error response received from PutCacheValues RPC: from %s"),
-						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse));
+						TEXT("%s: Error response received from PutCacheValues RPC: from %s. \"%.*s\""),
+						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse), ResponseText.Len(), ResponseText.GetData());
 				}
 
 				for (const TRequestWithStats<FCachePutValueRequest>& RequestWithStats : Batch.RightChop(RequestIndex))
@@ -974,7 +1069,7 @@ public:
 			BatchRequest.EndObject();
 
 			FGetValueOp* OriginalOp = this;
-			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FGetValueOp>(OriginalOp), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response)
+			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FGetValueOp>(OriginalOp), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response, FStringView ResponseText)
 			{
 				const bool bCanceled = !HttpResponse || HttpResponse->GetErrorCode() == EHttpErrorCode::Canceled;
 
@@ -1038,8 +1133,8 @@ public:
 				else if (!bCanceled && (HttpResponse->GetStatusCode() != 404))
 				{
 					UE_LOG(LogDerivedDataCache, Display,
-						TEXT("%s: Error response received from GetCacheValues RPC: from %s"),
-						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse));
+						TEXT("%s: Error response received from GetCacheValues RPC: from %s. \"%.*s\""),
+						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse), ResponseText.Len(), ResponseText.GetData());
 				}
 
 				for (const TRequestWithStats<FCacheGetValueRequest>& RequestWithStats : Batch.RightChop(RequestIndex))
@@ -1062,11 +1157,22 @@ public:
 private:
 	void OnHit(const TRequestWithStats<FCacheGetValueRequest>& RequestWithStats, FValue&& Value)
 	{
+		if (!CacheStore.ValidateAndPrepareReceivedValue(RequestWithStats.Request.Name,
+			RequestWithStats.Request.Key,
+			{},
+			Value,
+			RequestWithStats.Request.Policy,
+			Value,
+			RequestWithStats.Stats))
+		{
+			// End immediately with error and no value
+			RequestWithStats.EndRequest(CacheStore, EStatus::Error);
+			OnComplete(RequestWithStats.Request.MakeResponse(EStatus::Error));
+			return;
+		}
+
 		UE_LOG(LogDerivedDataCache, Verbose, TEXT("%s: Cache hit for '%s' from '%s'"),
 			*CacheStore.GetName(), *WriteToString<96>(RequestWithStats.Request.Key), *RequestWithStats.Request.Name);
-
-		RequestWithStats.Stats.AddLogicalRead(Value);
-		RequestWithStats.Stats.PhysicalReadSize += Value.GetData().GetCompressedSize();
 		RequestWithStats.EndRequest(CacheStore, EStatus::Ok);
 
 		TRACE_COUNTER_INCREMENT(ZenDDC_GetHit);
@@ -1199,7 +1305,7 @@ public:
 			BatchRequest.EndObject();
 
 			FGetChunksOp* OriginalOp = this;
-			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FGetChunksOp>(OriginalOp), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response)
+			auto OnRpcComplete = [this, OpRef = TRefCountPtr<FGetChunksOp>(OriginalOp), Batch](const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response, FStringView ResponseText)
 			{
 				const bool bCanceled = !HttpResponse || HttpResponse->GetErrorCode() == EHttpErrorCode::Canceled;
 
@@ -1288,8 +1394,8 @@ public:
 				else if (!bCanceled && (HttpResponse->GetStatusCode() != 404))
 				{
 					UE_LOG(LogDerivedDataCache, Display,
-						TEXT("%s: Error response received from GetChunks RPC: from %s"),
-						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse));
+						TEXT("%s: Error response received from GetChunks RPC: from %s. \"%.*s\""),
+						*CacheStore.GetName(), *WriteToString<256>(*HttpResponse), ResponseText.Len(), ResponseText.GetData());
 				}
 
 				for (const TRequestWithStats<FCacheGetChunkRequest>& RequestWithStats : Batch.RightChop(RequestIndex))
@@ -1486,67 +1592,31 @@ private:
 	FOnHealthComplete OnHealthComplete;
 };
 
-class FZenCacheStore::FCbPackageReceiver final : public IHttpReceiver
+class FZenCacheStore::FRequestAsyncCbPackageReceiver final : public FRequestBase, public Zen::FAsyncCbPackageReceiver
 {
 public:
-	FCbPackageReceiver(const FCbPackageReceiver&) = delete;
-	FCbPackageReceiver& operator=(const FCbPackageReceiver&) = delete;
+	using FOnComplete = TUniqueFunction<void(const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& ResponsePackage, FStringView ResponseText)>;
 
-	explicit FCbPackageReceiver(FCbPackage& OutPackage, IHttpReceiver* InNext = nullptr)
-		: Package(OutPackage)
-		, Next(InNext)
-	{
-	}
+	FRequestAsyncCbPackageReceiver(const FAsyncCbPackageReceiver&) = delete;
+	FRequestAsyncCbPackageReceiver& operator=(const FAsyncCbPackageReceiver&) = delete;
 
-private:
-	IHttpReceiver* OnCreate(IHttpResponse& Response) final
-	{
-		return &BodyReceiver;
-	}
-
-	IHttpReceiver* OnComplete(IHttpResponse& Response) final
-	{
-		if (Response.GetErrorCode() == EHttpErrorCode::None)
-		{
-			FMemoryView MemoryView = MakeMemoryView(BodyArray);
-			{
-				FMemoryReaderView Ar(MemoryView);
-				if (Zen::Http::TryLoadCbPackage(Package, Ar))
-				{
-					return Next;
-				}
-			}
-			FMemoryReaderView Ar(MemoryView);
-			Package.TryLoad(Ar);
-		}
-		return Next;
-	}
-
-private:
-	FCbPackage& Package;
-	IHttpReceiver* Next;
-	TArray64<uint8> BodyArray;
-	FHttpByteArrayReceiver BodyReceiver{BodyArray, this};
-};
-
-class FZenCacheStore::FAsyncCbPackageReceiver final : public FRequestBase, public IHttpReceiver
-{
-public:
-	FAsyncCbPackageReceiver(const FAsyncCbPackageReceiver&) = delete;
-	FAsyncCbPackageReceiver& operator=(const FAsyncCbPackageReceiver&) = delete;
-
-	FAsyncCbPackageReceiver(
+	FRequestAsyncCbPackageReceiver(
 		THttpUniquePtr<IHttpRequest>&& InRequest,
 		IRequestOwner* InOwner,
 		Zen::FZenServiceInstance& InZenServiceInstance,
-		FOnRpcComplete&& InOnRpcComplete)
-		: Request(MoveTemp(InRequest))
+		FOnComplete&& InOnComplete)
+		: FAsyncCbPackageReceiver(MoveTemp(InRequest), InZenServiceInstance,
+		[Self = this, LocalOnComplete = MoveTemp(InOnComplete)]
+		(FAsyncCbPackageReceiver* Receiver, const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& InPackage) mutable
+		{
+			Self->Owner->LaunchTask(TEXT("FRequestAsyncCbPackageReceiver::OnComplete"), [Self = TRefCountPtr(Self), InnerOnComplete = MoveTemp(LocalOnComplete)]
+			{
+				InnerOnComplete(Self->Response, Self->Package, Self->GetPayloadAsString());
+			});
+		},
+		/*MaxAttempts*/ 3)
 		, Owner(InOwner)
-		, ZenServiceInstance(InZenServiceInstance)
-		, BaseReceiver(Package, this)
-		, OnRpcComplete(MoveTemp(InOnRpcComplete))
 	{
-		Request->SendAsync(this, Response);
 	}
 
 private:
@@ -1562,60 +1632,21 @@ private:
 	{
 		Monitor = LocalResponse.GetMonitor();
 		Owner->Begin(this);
-		return &BaseReceiver;
-	}
-
-	bool ShouldRecoverAndRetry(IHttpResponse& LocalResponse)
-	{
-		if (!ZenServiceInstance.IsServiceRunningLocally())
-		{
-			return false;
-		}
-
-		if ((LocalResponse.GetErrorCode() == EHttpErrorCode::Connect) ||
-			(LocalResponse.GetErrorCode() == EHttpErrorCode::TlsConnect) ||
-			(LocalResponse.GetErrorCode() == EHttpErrorCode::TimedOut))
-		{
-			return true;
-		}
-
-		return false;
+		return FAsyncCbPackageReceiver::OnCreate(LocalResponse);
 	}
 
 	IHttpReceiver* OnComplete(IHttpResponse& LocalResponse) final
 	{
 		Owner->End(this, [Self = this, &LocalResponse]
 		{
-			if (Self->ShouldRecoverAndRetry(LocalResponse) && Self->ZenServiceInstance.TryRecovery())
-			{
-				new FAsyncCbPackageReceiver(MoveTemp(Self->Request), Self->Owner, Self->ZenServiceInstance, MoveTemp(Self->OnRpcComplete));
-				return;
-			}
-
-			Self->Request.Reset();
-			if (Self->OnRpcComplete)
-			{
-				// Launch a task for the completion function since it can execute arbitrary code.
-				Self->Owner->LaunchTask(TEXT("ZenHttpComplete"), [Self = TRefCountPtr(Self)]
-				{
-					// Ensuring that the OnRpcComplete method is destroyed by the time we exit this method by moving it to a local scope variable
-					FOnRpcComplete LocalOnComplete = MoveTemp(Self->OnRpcComplete);
-					LocalOnComplete(Self->Response, Self->Package);
-				});
-			}
+			Self->FAsyncCbPackageReceiver::OnComplete(LocalResponse);
 		});
 		return nullptr;
 	}
 
 private:
-	THttpUniquePtr<IHttpRequest> Request;
-	THttpUniquePtr<IHttpResponse> Response;
 	TRefCountPtr<IHttpResponseMonitor> Monitor;
 	IRequestOwner* Owner;
-	Zen::FZenServiceInstance& ZenServiceInstance;
-	FCbPackage Package;
-	FCbPackageReceiver BaseReceiver;
-	FOnRpcComplete OnRpcComplete;
 };
 
 FZenCacheStore::FZenCacheStore(
@@ -1835,13 +1866,19 @@ void FZenCacheStore::EnqueueAsyncRpc(IRequestOwner& Owner, FCbObject RequestObje
 	{
 		if (UNLIKELY(!Request))
 		{
-			OnComplete({}, {});
+			OnComplete({}, {}, {});
 			return;
 		}
 		Request->SetContentType(EHttpMediaType::CbObject);
 		Request->SetBody(RequestObject.GetBuffer().MakeOwned());
-		new FAsyncCbPackageReceiver(MoveTemp(Request), &Owner, ZenService.GetInstance(), MoveTemp(OnComplete));
-	});
+		// Receiver will self-delete
+		FRequestAsyncCbPackageReceiver* Receiver = new FRequestAsyncCbPackageReceiver(
+			MoveTemp(Request),
+			&Owner,
+			ZenService.GetInstance(),
+			MoveTemp(OnComplete));
+		Receiver->SendAsync();
+	}); //-V773
 }
 
 void FZenCacheStore::EnqueueAsyncRpc(IRequestOwner& Owner, const FCbPackage& RequestPackage, FOnRpcComplete&& OnComplete)
@@ -1850,13 +1887,19 @@ void FZenCacheStore::EnqueueAsyncRpc(IRequestOwner& Owner, const FCbPackage& Req
 	{
 		if (UNLIKELY(!Request))
 		{
-			OnComplete({}, {});
+			OnComplete({}, {}, {});
 			return;
 		}
 		Request->SetContentType(EHttpMediaType::CbPackage);
 		Request->SetBody(SaveRpcPackage(RequestPackage));
-		new FAsyncCbPackageReceiver(MoveTemp(Request), &Owner, ZenService.GetInstance(), MoveTemp(OnComplete));
-	});
+		// Receiver will self-delete
+		FRequestAsyncCbPackageReceiver* Receiver = new FRequestAsyncCbPackageReceiver(
+			MoveTemp(Request),
+			&Owner,
+			ZenService.GetInstance(),
+			MoveTemp(OnComplete));
+		Receiver->SendAsync();
+	}); //-V773
 }
 
 void FZenCacheStore::ActivatePerformanceEvaluationThread()
@@ -2085,6 +2128,10 @@ void FZenCacheStore::GetChunks(
 
 void FZenCacheStoreParams::Parse(const TCHAR* NodeName, const TCHAR* Config)
 {
+	auto RegisterInheritedCommandlineArg = [](const FStringView ArgName)
+	{
+		FCommandLine::RegisterArgument(ArgName, ECommandLineArgumentFlags::EditorContext | ECommandLineArgumentFlags::CommandletContext | ECommandLineArgumentFlags::Inherit);
+	};
 	Name = NodeName;
 
 	if (FString ServerId; FParse::Value(Config, TEXT("ServerID="), ServerId))
@@ -2118,6 +2165,7 @@ void FZenCacheStoreParams::Parse(const TCHAR* NodeName, const TCHAR* Config)
 	{
 		if (FParse::Value(FCommandLine::Get(), *(OverrideName + TEXT("=")), Host))
 		{
+			RegisterInheritedCommandlineArg(OverrideName);
 			UE_LOG(LogDerivedDataCache, Log, TEXT("%s: Found command line override for Host %s=%s"), NodeName, *OverrideName, *Host);
 		}
 	}
@@ -2169,6 +2217,29 @@ ILegacyCacheStore* CreateZenCacheStore(const TCHAR* NodeName, const TCHAR* Confi
 		UE_LOG(LogDerivedDataCache, Warning, TEXT("%s: Missing required parameter 'Namespace', falling back to '%s'"), NodeName, *Params.Namespace);
 	}
 
+	if (!Params.Host.IsEmpty())
+	{
+		// if a host is specified we check to see if that is potentially a list of multiple hosts and then benchmark them to find the best to use
+		// if the host is empty it just means to connect to localhost, no need to do any benchmarking then
+		
+		TAnsiStringBuilder<256> ResolvedHost;
+		double ResolvedLatency;
+		FHttpHostBuilder HostBuilder;
+		HostBuilder.AddFromString(Params.Host);
+
+		if (HostBuilder.ResolveHost(/* Warning timeout */ 1.0, 4.0 /* Max duration timeout*/, ResolvedHost, ResolvedLatency))
+		{
+			Params.Host = FString(ResolvedHost);
+		}
+		else
+		{
+			// even if we fail to resolve a host to use the returned host will at least contain the first of the possible hosts which we can attempt to use
+			Params.Host = FString(ResolvedHost);
+			FString HostCandidates = HostBuilder.GetHostCandidatesString();
+			UE_LOG(LogDerivedDataCache, Warning, TEXT("%s: Unable to resolve best host candidate to use, most likely none of the suggested hosts was reachable. Attempted hosts were: '%s' ."), NodeName, *HostCandidates);
+		}		
+	}
+
 	bool bHasSandbox = !Params.Sandbox.IsEmpty();
 	bool bUseLocalDataCachePathOverrides = !bHasSandbox;
 
@@ -2210,8 +2281,8 @@ ILegacyCacheStore* CreateZenCacheStore(const TCHAR* NodeName, const TCHAR* Confi
 		AutoLaunchSettings.DataPath += Params.Sandbox;
 		AutoLaunchSettings.bIsDefaultSharedRunContext = false;
 
-		// The unique local instances will always limit process lifetime for now to avoid accumulating many of them
-		AutoLaunchSettings.bLimitProcessLifetime = true;
+		// The unique local instances will always limit process lifetime by default for now to avoid accumulating many of them
+		AutoLaunchSettings.bLimitProcessLifetime = CVarZenCacheLimitSandboxProcessLifetime.GetValueOnAnyThread();
 
 		// Flush the cache if requested.
 		uint32 MultiprocessId = UE::GetMultiprocessId();

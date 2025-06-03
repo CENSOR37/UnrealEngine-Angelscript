@@ -7,16 +7,18 @@
 #include "PCGContext.h"
 #include "PCGData.h"
 #include "PCGGraph.h"
+#include "Compute/PCGComputeCommon.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGCollisionShapeData.h"
 #include "Data/PCGIntersectionData.h"
 #include "Data/PCGLandscapeData.h"
 #include "Data/PCGLandscapeSplineData.h"
-#include "Data/PCGPointData.h"
 #include "Data/PCGPrimitiveData.h"
 #include "Data/PCGProjectionData.h"
 #include "Data/PCGSpatialData.h"
 #include "Data/PCGSplineData.h"
 #include "Data/PCGUnionData.h"
+#include "Data/PCGVirtualTextureData.h"
 #include "Data/PCGVolumeData.h"
 #include "Grid/PCGPartitionActor.h"
 #include "Helpers/PCGActorHelpers.h"
@@ -29,11 +31,13 @@
 #include "Components/ActorComponent.h"
 #include "Components/BillboardComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/RuntimeVirtualTextureComponent.h"
 #include "Components/ShapeComponent.h"
 #include "Components/SplineComponent.h"
 #include "Components/SplineMeshComponent.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Volume.h"
+#include "VT/RuntimeVirtualTexture.h"
 
 FPCGGetDataFunctionRegistry::FFunctionHandle FPCGGetDataFunctionRegistry::RegisterDataFromActorFunction(const FPCGGetDataFunctionRegistry::FDataFromActorFunction& InFunction)
 {
@@ -117,7 +121,7 @@ int FPCGGetDataFunctionRegistry::DefaultDataFromActor(FPCGContext* InContext, co
 	AVolume* VolumeActor = !!(InDataFilter & EPCGDataType::Volume) ? Cast<AVolume>(Actor) : nullptr;
 	if (!bParseActor && !!(InDataFilter & EPCGDataType::Point))
 	{
-		UPCGPointData* Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(InContext);
+		UPCGBasePointData* Data = FPCGContext::NewPointData_AnyThread(InContext);
 		Data->InitializeFromActor(Actor, &Output.bSanitizedTagAttributeNames);
 
 		FPCGTaggedData& TaggedData = Output.Collection.TaggedData.Emplace_GetRef();
@@ -242,6 +246,7 @@ int FPCGGetDataFunctionRegistry::DefaultDataFromComponent(FPCGContext* InContext
 	// Splines component
 	// Shape component
 	// Primitive component, but ignore billboard components
+	// RuntimeVirtualTexture component
 	FPCGTaggedData TaggedData;
 
 	if (!TaggedData.Data && !!(InDataFilter & EPCGDataType::Spline))
@@ -277,6 +282,31 @@ int FPCGGetDataFunctionRegistry::DefaultDataFromComponent(FPCGContext* InContext
 			UPCGPrimitiveData* PrimitiveData = FPCGContext::NewObject_AnyThread<UPCGPrimitiveData>(InContext);
 			PrimitiveData->Initialize(PrimitiveComponent);
 			TaggedData.Data = PrimitiveData;
+		}
+	}
+
+	if (!TaggedData.Data && !!(InDataFilter & EPCGDataType::VirtualTexture))
+	{
+		if (URuntimeVirtualTextureComponent* VirtualTextureComponent = Cast<URuntimeVirtualTextureComponent>(InComponent))
+		{
+			UPCGVirtualTextureData* VirtualTextureData = FPCGContext::NewObject_AnyThread<UPCGVirtualTextureData>(InContext);
+			VirtualTextureData->Initialize(VirtualTextureComponent);
+			TaggedData.Data = VirtualTextureData;
+
+			if (const URuntimeVirtualTexture* VirtualTexture = VirtualTextureData->GetRuntimeVirtualTexture())
+			{
+				FString VirtualTextureName;
+				VirtualTexture->GetName(VirtualTextureName);
+
+				const UEnum* MaterialTypeEnum = StaticEnum<ERuntimeVirtualTextureMaterialType>();
+				check(MaterialTypeEnum);
+
+				const FString MaterialTypeString = MaterialTypeEnum->GetNameStringByValue(static_cast<int64>(VirtualTexture->GetMaterialType()));
+
+				TaggedData.Tags.Add(PCGComputeHelpers::GetPrefixedDataLabel(VirtualTextureName));
+				TaggedData.Tags.Add(PCGComputeHelpers::GetPrefixedDataLabel(MaterialTypeString));
+			}
+
 		}
 	}
 

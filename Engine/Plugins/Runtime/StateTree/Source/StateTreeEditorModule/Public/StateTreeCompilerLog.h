@@ -75,18 +75,24 @@ struct STATETREEEDITORMODULE_API FStateTreeCompilerLog
 	}
 
 	/** Formatted version of the Report(). */
-	template <typename FmtType, typename... Types>
-	void Reportf(EMessageSeverity::Type InSeverity, const FStateTreeBindableStructDesc& InItem, const FmtType& Fmt, Types... Args)
+	template <typename... Types>
+	void Reportf(EMessageSeverity::Type InSeverity,
+						 const FStateTreeBindableStructDesc& InItem,
+						 UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt,
+						 Types... Args)
 	{
 		Report(InSeverity, InItem, FString::Printf(Fmt, Args...));
 	}
 
 	/** Formatted version of the Report(), omits Item for convenience. */
-	template <typename FmtType, typename... Types>
-	void Reportf(EMessageSeverity::Type InSeverity, const FmtType& Fmt, Types... Args)
+	template <typename... Types>
+	void Reportf(EMessageSeverity::Type InSeverity, UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args)
 	{
 		Report(InSeverity, FStateTreeBindableStructDesc(), FString::Printf(Fmt, Args...));
 	}
+
+	/** Generates tokenized messages from the messages in this log */
+	TArray<TSharedRef<FTokenizedMessage>> ToTokenizedMessages() const;
 
 	/** Appends StateTree log to log listing. */
 	void AppendToLog(class IMessageLogListing* LogListing) const;
@@ -120,7 +126,3 @@ struct FStateTreeCompilerLogStateScope
 	FStateTreeCompilerLog& Log; 
 	const UStateTreeState* State = nullptr;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

@@ -317,12 +317,6 @@ namespace Electra
 		virtual FTimeRange GetPlaybackRange(EPlaybackRangeType InRangeType) const = 0;
 
 		/**
-		 * Returns the timestamps of the segments from the video or audio track (if no video is present).
-		 * Segments are required to start with a keyframe and can thus be used to start playback with.
-		 */
-		virtual void GetSeekablePositions(TArray<FTimespan>& OutPositions) const = 0;
-
-		/**
 		 * Returns the duration of the assets on the timeline.
 		 * Typically this is the difference of the end and start values of the total time range
 		 * unless this is a Live presentation for which the duration will be set to infinite.
@@ -400,6 +394,7 @@ namespace Electra
 
 		virtual void TriggerPlaylistRefresh() = 0;
 
+		virtual void ReachedStableBuffer() = 0;
 
 		//-------------------------------------------------------------------------
 		// Stream fragment reader
@@ -553,23 +548,10 @@ namespace Electra
 			 */
 			virtual void IncreaseSegmentFetchDelay(const FTimeValue& IncreaseAmount) = 0;
 
-			struct FSegmentInformation
-			{
-				FTimeValue	Duration;
-				int64		ByteSize = 0;
-			};
-
 			/**
-			 * Obtains information on the stream segmentation of a particular stream starting at a given current reference segment (optional, if not given returns suitable default values).
-			 *
-			 * @param OutSegmentInformation
-			 * @param OutAverageSegmentDuration
-			 * @param CurrentSegment
-			 * @param LookAheadTime
-			 * @param AdaptationSetID
-			 * @param RepresentationID
+			 * Returns the average segment duration.
 			 */
-			virtual void GetSegmentInformation(TArray<FSegmentInformation>& OutSegmentInformation, FTimeValue& OutAverageSegmentDuration, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FTimeValue& LookAheadTime, const FString& AdaptationSetID, const FString& RepresentationID) = 0;
+			virtual void GetAverageSegmentDuration(FTimeValue& OutAverageSegmentDuration, const FString& AdaptationSetID, const FString& RepresentationID) = 0;
 		};
 
 		//! Finds the playback period the specified start time falls into.

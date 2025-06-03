@@ -1,11 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ReplicationSystemServerClientTestFixture.h"
+#include "Iris/Core/IrisLog.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
+#include "Logging/LogScopedVerbosityOverride.h"
+#include "Misc/ScopeExit.h"
 #include "NetBlob/PartialNetBlobTestFixture.h"
 #include "NetBlob/MockNetBlob.h"
-#include "Misc/ScopeExit.h"
+#include "UObject/CoreNetTypes.h"
 
 namespace UE::Net::Private
 {
@@ -22,7 +25,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	UReplicatedTestObject* ServerObject = Server->CreateObject(0, 0);
 	FNetRefHandle ObjectHandle = ServerObject->NetRefHandle;
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -40,7 +43,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	Server->DestroyObject(ServerObject);
 
 	// Deliver a packet, this should flush the object and deliver the attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -48,7 +51,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
 
 	// Deliver a packet. Should destroy the object on the client unless that was done
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -252,7 +255,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	UReplicatedTestObject* ServerObject = Server->CreateObject(0, 0);
 	FNetRefHandle ObjectHandle = ServerObject->NetRefHandle;
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -267,7 +270,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	}
 
 	// Setup a situation where we have reliable data in flight when the object is destroyed
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client);
 	Server->PostSendUpdate();
 
@@ -278,7 +281,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	Server->DeliverTo(Client, false);
 
 	// Deliver a packet, this should flush the object and deliver the attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -286,7 +289,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
 
 	// Deliver a packet. Should destroy the object on the client unless that was done
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -321,7 +324,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	// Setup a situation where we have creation info in flight when the object is destroyed
 
 	// Send creation info
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client, TEXT("WaitOnCreateConfirmation"));
 	Server->PostSendUpdate();
 
@@ -337,7 +340,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	Server->DestroyObject(ServerObject);
 
 	// Previously this would issue a flush and send the attachment data even though creation was not yet confirmed leading to a client disconnect..
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	const bool bDataWasSent = Server->SendTo(Client, TEXT("State should still be WaitOnCreateConfirmation"));
 	Server->PostSendUpdate();
 
@@ -375,7 +378,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	// Setup a situation where we have creation info in flight when the object is destroyed
 
 	// Send creation info
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client, TEXT("WaitOnCreateConfirmation"));
 	Server->PostSendUpdate();
 
@@ -391,7 +394,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	Server->DestroyObject(ServerObject);
 
 	// Previously this would issue a flush and send data before creation is confirmed.
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	const bool bDataWasSentInError = Server->SendTo(Client, TEXT("State should still be WaitOnCreateConfirmation"));
 	Server->PostSendUpdate();
 	
@@ -409,7 +412,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	}
 
 	// Expected to write the attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket, TEXT("WaitOnFlush"));
 	Server->PostSendUpdate();
 
@@ -417,7 +420,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
 
 	// Expected to destroy the object
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket, TEXT("Destroy"));
 	Server->PostSendUpdate();
 
@@ -436,7 +439,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	// Setup a situation where we have creation info in flight when the object is destroyed
 
 	// Send creation info
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client, TEXT("WaitOnCreateConfirmation"));
 	Server->PostSendUpdate();
 
@@ -452,7 +455,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	Server->DestroyObject(ServerObject, EEndReplicationFlags::Destroy | EEndReplicationFlags::Flush);
 
 	// Previously this would issue a flush and send data before creation is confirmed.
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	const bool bDataWasSentInError = Server->SendTo(Client, TEXT("State should still be WaitOnCreateConfirmation"));
 	Server->PostSendUpdate();
 	
@@ -470,7 +473,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	}
 
 	// Expected to create object and send attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket, TEXT("CreateResend"));
 	Server->PostSendUpdate();
 
@@ -481,12 +484,12 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentFlushe
 	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
 
 	// Expected to write the attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket, TEXT("WaitOnFlush"));
 	Server->PostSendUpdate();
 
 	// Expected to destroy the object
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket, TEXT("Destroy"));
 	Server->PostSendUpdate();
 
@@ -505,7 +508,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentSubObj
 	UReplicatedTestObject* ServerSubObject = Server->CreateSubObject(ObjectHandle, 0, 0);
 	FNetRefHandle SubObjectHandle = ServerSubObject->NetRefHandle;
 	
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -523,7 +526,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentSubObj
 	Server->DestroyObject(ServerSubObject);
 
 	// Deliver a packet, this should flush the object and deliver the attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -531,7 +534,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentSubObj
 	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
 
 	// Deliver a packet. Should destroy the object on the client unless that was done
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -549,7 +552,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentSubObj
 	UReplicatedTestObject* ServerSubObject = Server->CreateSubObject(ObjectHandle, 0, 0);
 	FNetRefHandle SubObjectHandle = ServerSubObject->NetRefHandle;
 	
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -567,7 +570,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentSubObj
 	Server->DestroyObject(ServerObject);
 
 	// Deliver a packet, this should flush the object and deliver the attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -575,7 +578,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestReliableAttachmentSubObj
 	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
 
 	// Deliver a packet. Should destroy the object on the client unless that was done
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -592,7 +595,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestStateFlushedBeforeDestro
 	UTestReplicatedIrisObject* ServerObject = Server->CreateObject(0, 0);
 	FNetRefHandle ObjectHandle = ServerObject->NetRefHandle;
 	
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -606,7 +609,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestStateFlushedBeforeDestro
 	Server->DestroyObject(ServerObject, EEndReplicationFlags::Destroy | EEndReplicationFlags::Flush);
 
 	// Deliver a packet, this should flush the object and deliver the last state
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -619,7 +622,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestStateFlushedBeforeDestro
 	UE_NET_ASSERT_EQ(ClientObject->IntA, 3);
 	
 	// Deliver a packet.
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -635,7 +638,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestStateInFlightFlushedBefo
 	UTestReplicatedIrisObject* ServerObject = Server->CreateObject(0, 0);
 	FNetRefHandle ObjectHandle = ServerObject->NetRefHandle;
 	
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -645,7 +648,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestStateInFlightFlushedBefo
 	// Modify state
 	ServerObject->IntA = 3;
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client);
 	Server->PostSendUpdate();
 
@@ -659,7 +662,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestStateInFlightFlushedBefo
 	Server->DeliverTo(Client, false);
 
 	// Deliver a packet, this should flush the object and deliver the complete last state
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -673,7 +676,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestStateInFlightFlushedBefo
 	UE_NET_ASSERT_EQ(ClientObject->IntB, 4);
 
 	// Deliver a packet. Should destroy the object on the client unless that was done
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -696,7 +699,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestDroppedPendingTearOffIsC
 	FReplicationSystemTestClient* Client = CreateClient();
 	RegisterNetBlobHandlers(Client);
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -716,7 +719,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestDroppedPendingTearOffIsC
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
 
 	// Send packet so that we have creationdata in flight
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client);
 	Server->PostSendUpdate();
 
@@ -728,7 +731,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestDroppedPendingTearOffIsC
 	Server->DeliverTo(Client, false);
 
 	// Deliver a packet, this should flush the object and deliver the attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -736,7 +739,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestDroppedPendingTearOffIsC
 	UE_NET_ASSERT_NE(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
 
 	// Deliver a packet. Should destroy the object on the client unless that was already done
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -775,14 +778,14 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestPendingCreateTearOffIsCa
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
 
 	// PreUpdate to update scoping to get the object into the PendingCreate state.
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->PostSendUpdate();
 
 	// Force destroy object already pending tearoff/flush. DestroyLocalNetHandle will invalidate cached creationinfo.
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::Destroy);
 
 	// Send a packet.
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -814,14 +817,14 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestPendingCreateTearOffIsNo
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
 
 	// PreUpdate to update scoping to get the object into the PendingCreate state.
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->PostSendUpdate();
 
 	// This should be ignored as we are already pending tear off.
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::Destroy);
 
 	// Deliver a packet, this should flush the object and deliver the attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -837,7 +840,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestDroppedTearOffIsNotCance
 	FReplicationSystemTestClient* Client = CreateClient();
 	RegisterNetBlobHandlers(Client);
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -857,7 +860,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestDroppedTearOffIsNotCance
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
 
 	// Send packet so that we have creationdata in flight
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client);
 	Server->PostSendUpdate();
 
@@ -868,7 +871,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestDroppedTearOffIsNotCance
 	Server->DeliverTo(Client, false);
 
 	// Deliver a packet, this should flush the object and deliver the attachment
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -876,7 +879,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestDroppedTearOffIsNotCance
 	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
 
 	// Deliver a packet. Should tear off the object on the client
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -894,7 +897,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubObjectStateFlushedBef
 	UTestReplicatedIrisObject* ServerSubObject = Server->CreateSubObject(ObjectHandle, 0, 0);
 	FNetRefHandle SubObjectHandle = ServerSubObject->NetRefHandle;
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -909,7 +912,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubObjectStateFlushedBef
 	Server->DestroyObject(ServerObject, EEndReplicationFlags::Destroy | EEndReplicationFlags::Flush);
 
 	// Deliver a packet, this should flush the object and deliver the last state
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -924,7 +927,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubObjectStateFlushedBef
 	UE_NET_ASSERT_EQ(ClientSubObject->IntA, 3);
 	
 	// Deliver a packet.
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -943,7 +946,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubObjectStateFlushedBef
 	UTestReplicatedIrisObject* ServerSubObject = Server->CreateSubObject(ObjectHandle, 0, 0);
 	FNetRefHandle SubObjectHandle = ServerSubObject->NetRefHandle;
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -958,7 +961,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubObjectStateFlushedBef
 	Server->DestroyObject(ServerSubObject, EEndReplicationFlags::Destroy | EEndReplicationFlags::Flush);
 
 	// Deliver a packet, this should flush the object and deliver the last state
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -973,7 +976,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubObjectStateFlushedBef
 	UE_NET_ASSERT_EQ(ClientSubObject->IntA, 3);
 	
 	// Deliver a packet.
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
@@ -1007,7 +1010,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffNewObjectWithReli
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true);
 	Server->PostSendUpdate();
 
@@ -1021,7 +1024,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffNewObjectWithReli
 	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true);
 	Server->PostSendUpdate();
 
@@ -1043,7 +1046,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffExistingObjectWit
 	ServerObject->IntA = 1;
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true);
 	Server->PostSendUpdate();
 
@@ -1068,7 +1071,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffExistingObjectWit
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true);
 	Server->PostSendUpdate();
 
@@ -1080,7 +1083,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffExistingObjectWit
 	UE_NET_ASSERT_TRUE(Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle)) != nullptr);
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true);
 	Server->PostSendUpdate();
 
@@ -1108,7 +1111,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestImmediateTearOffExisting
 	ServerSubObject->IntA = 1;
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true);
 	Server->PostSendUpdate();
 
@@ -1136,7 +1139,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestImmediateTearOffExisting
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true);
 	Server->PostSendUpdate();
 
@@ -1145,7 +1148,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestImmediateTearOffExisting
 	UE_NET_ASSERT_EQ(ServerSubObject->IntA, ClientSubObjectThatWillBeTornOff->IntA);
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true);
 	Server->PostSendUpdate();
 
@@ -1173,7 +1176,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestImmediateTearOffWithSubO
 	ServerSubObject->IntA = 1;
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true, TEXT("Create Objects"));
 	Server->PostSendUpdate();
 
@@ -1197,21 +1200,21 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestImmediateTearOffWithSubO
 		Server->GetReplicationSystem()->QueueNetObjectAttachment(Client->ConnectionIdOnServer, AttachmentTarget, Attachment);
 	}
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client, TEXT("State data + Attachment"));
 	Server->PostSendUpdate();
 
 	// Modify the value of object only
 	++ServerObject->IntA ;
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client, TEXT("State data"));
 	Server->PostSendUpdate();
 
 	// TearOff the object using immediate tear-off
 	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client, TEXT("Tear off"));
 	Server->PostSendUpdate();
 
@@ -1222,7 +1225,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestImmediateTearOffWithSubO
 	Server->DeliverTo(Client, false);
 
 	// This earlier caused an unwanted state transition
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client, TEXT("Packet after tearoff"));
 	Server->PostSendUpdate();
 
@@ -1233,7 +1236,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestImmediateTearOffWithSubO
 	Server->DeliverTo(Client, true);
 
 	// This should contain resend of lost state
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, true, TEXT("Resending tearoff"));
 	Server->PostSendUpdate();
 
@@ -1260,7 +1263,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestCancelPendingDestroyWait
 	UTestReplicatedIrisObject* ServerObject = Server->CreateObject(0,0);
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client0, true, TEXT("Create Objects"));
 	Server->PostSendUpdate();
 
@@ -1277,7 +1280,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestCancelPendingDestroyWait
 		Server->GetReplicationSystem()->QueueNetObjectAttachment(Client0->ConnectionIdOnServer, AttachmentTarget, Attachment);
 	}
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client0, TEXT("Attachment"));
 	Server->PostSendUpdate();
 
@@ -1289,7 +1292,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestCancelPendingDestroyWait
 	Server->ReplicationSystem->SetGroupFilterStatus(ExclusionGroupHandle, Client0->ConnectionIdOnServer, ENetFilterStatus::Disallow);
 	Server->ReplicationSystem->SetGroupFilterStatus(ExclusionGroupHandle, Client1->ConnectionIdOnServer, ENetFilterStatus::Allow);
 
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendTo(Client0, TEXT("Out of scope"));
 	Server->PostSendUpdate();
 
@@ -1297,7 +1300,7 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestCancelPendingDestroyWait
 	++ServerObject->IntA ;
 
 	// Trigger poll + propagate of state
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->PostSendUpdate();
 	
 	// Trigger WaitOnFlush -> Created
@@ -1308,12 +1311,976 @@ UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestCancelPendingDestroyWait
 	Server->DeliverTo(Client0, false);
 
 	// Do a normal update, should send state changed that occurred while we where in pending flush state
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client0, DeliverPacket, TEXT("Expected state"));
 	Server->PostSendUpdate();
 
 	// Verify that ClientObject is torn-off and that the final state was applied
 	UE_NET_ASSERT_EQ(ServerObject->IntA, ClientObject->IntA);
+}
+
+// Test modifying an OwnerOnly property on an object and tear it off
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestModifyingOwnerOnlyProperty)
+{
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject({.ConnectionFilteredComponentCount = 1U});
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, Client->ConnectionIdOnServer);
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	const UTestReplicatedIrisObject* ClientObject = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle));
+	const int PrevSkipOwnerA = ClientObject->ConnectionFilteredComponents[0]->SkipOwnerA;
+
+	ServerObject->ConnectionFilteredComponents[0]->ToOwnerA = 11;
+	ServerObject->ConnectionFilteredComponents[0]->SkipOwnerA = 17;
+
+	// Request tear off of object
+	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off object to no longer be in scope
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket);
+
+	// Send update
+	Server->UpdateAndSend({Client}, DeliverPacket);
+
+	// Verify we got the updated owner only state
+	UE_NET_ASSERT_EQ(ClientObject->ConnectionFilteredComponents[0]->ToOwnerA, ServerObject->ConnectionFilteredComponents[0]->ToOwnerA);
+	UE_NET_ASSERT_EQ(ClientObject->ConnectionFilteredComponents[0]->SkipOwnerA, PrevSkipOwnerA);
+}
+
+// Test modifying a OwnerOnly property on a subobject and tear it off
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestModifyingOwnerOnlyPropertyOnSubobject)
+{
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, Client->ConnectionIdOnServer);
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	const UTestReplicatedIrisObject* ClientSubObject = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject->NetRefHandle));
+	const int PrevSkipOwnerA = ClientSubObject->ConnectionFilteredComponents[0]->SkipOwnerA;
+
+	ServerSubObject->ConnectionFilteredComponents[0]->ToOwnerA = 11;
+	ServerSubObject->ConnectionFilteredComponents[0]->SkipOwnerA = 17;
+
+	// Request tear off of subobject
+	Server->ReplicationBridge->EndReplication(ServerSubObject, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off subobject to no longer be in scope
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket);
+
+	// Send update
+	Server->UpdateAndSend({Client}, DeliverPacket);
+
+	// Verify we got the updated owner only state
+	UE_NET_ASSERT_EQ(ClientSubObject->ConnectionFilteredComponents[0]->ToOwnerA, ServerSubObject->ConnectionFilteredComponents[0]->ToOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject->ConnectionFilteredComponents[0]->SkipOwnerA, PrevSkipOwnerA);
+}
+
+// Test modifying a OwnerOnly property on a subobject and tear it off and switch owners before subobject state has flushed
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestModifyingOwnerOnlyPropertyOnSubobjectAndSwitchOwnerBeforeFlushed)
+{
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	const UTestReplicatedIrisObject* ClientSubObject = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject->NetRefHandle));
+	const int PrevSkipOwnerA = ClientSubObject->ConnectionFilteredComponents[0]->SkipOwnerA;
+
+	ServerSubObject->ConnectionFilteredComponents[0]->ToOwnerA = 11;
+	ServerSubObject->ConnectionFilteredComponents[0]->SkipOwnerA = 17;
+
+	// Request tear off of subobject
+	Server->ReplicationBridge->EndReplication(ServerSubObject, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off subobject to no longer be in scope
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket);
+
+	// Switch owners on root object
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, Client->ConnectionIdOnServer);
+
+	// Send update
+	Server->UpdateAndSend({Client}, DeliverPacket);
+
+	// Verify we got the updated owner only state
+	UE_NET_ASSERT_EQ(ClientSubObject->ConnectionFilteredComponents[0]->ToOwnerA, ServerSubObject->ConnectionFilteredComponents[0]->ToOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject->ConnectionFilteredComponents[0]->SkipOwnerA, PrevSkipOwnerA);
+}
+
+// Test modifying a SkipOwner property on a subobject and tear it off and switch owners before subobject state has flushed
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestModifyingSkipOwnerPropertyOnSubobjectAndSwitchOwnerBeforeFlushed)
+{
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, Client->ConnectionIdOnServer);
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	const UTestReplicatedIrisObject* ClientSubObject = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject->NetRefHandle));
+	const int PrevOwnerA = ClientSubObject->ConnectionFilteredComponents[0]->ToOwnerA;
+
+	ServerSubObject->ConnectionFilteredComponents[0]->ToOwnerA = 11;
+	ServerSubObject->ConnectionFilteredComponents[0]->SkipOwnerA = 17;
+
+	// Request tear off of subobject
+	Server->ReplicationBridge->EndReplication(ServerSubObject, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off subobject to no longer be in scope
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket);
+
+	// Switch owners on root object
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, InvalidConnectionId);
+
+	// Send update
+	Server->UpdateAndSend({Client}, DeliverPacket);
+
+	// Verify we got the updated owner only state
+	UE_NET_ASSERT_EQ(ClientSubObject->ConnectionFilteredComponents[0]->ToOwnerA, PrevOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject->ConnectionFilteredComponents[0]->SkipOwnerA, ServerSubObject->ConnectionFilteredComponents[0]->SkipOwnerA);
+}
+
+// Test setting subobject conditions before root object tear off
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubobjectConditionOnRootObjectTearOff)
+{
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, Client->ConnectionIdOnServer);
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	const UTestReplicatedIrisObject* ClientSubObject0 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject0->NetRefHandle));
+	const UTestReplicatedIrisObject* ClientSubObject1 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject1->NetRefHandle));
+
+	const int SubObjectPrevIntA = ClientSubObject1->IntA;
+	const int SubObjectPrevOwnerA = ClientSubObject1->ConnectionFilteredComponents[0]->ToOwnerA;
+	const int SubObjectPrevSkipOwnerA = ClientSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA;
+
+	ServerSubObject0->IntA += 11;
+	ServerSubObject0->ConnectionFilteredComponents[0]->ToOwnerA += 12;
+	ServerSubObject0->ConnectionFilteredComponents[0]->SkipOwnerA += 13;
+	ServerSubObject1->IntA += 14;
+	ServerSubObject1->ConnectionFilteredComponents[0]->ToOwnerA += 15;
+	ServerSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA += 16;
+
+	// Set different subobject conditions
+	Server->ReplicationBridge->SetSubObjectNetCondition(ServerSubObject0->NetRefHandle, ELifetimeCondition::COND_OwnerOnly);
+	Server->ReplicationBridge->SetSubObjectNetCondition(ServerSubObject1->NetRefHandle, ELifetimeCondition::COND_SkipOwner);
+
+	// Request tear off of object
+	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off object to no longer be in scope
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket);
+
+	// Send update
+	Server->UpdateAndSend({Client}, DeliverPacket);
+
+	// Verify we got the updated state only for the OwnerOnly subobject
+	UE_NET_ASSERT_EQ(ClientSubObject0->IntA, ServerSubObject0->IntA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->ConnectionFilteredComponents[0]->ToOwnerA, ServerSubObject0->ConnectionFilteredComponents[0]->ToOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->ConnectionFilteredComponents[0]->SkipOwnerA, SubObjectPrevSkipOwnerA);
+
+	UE_NET_ASSERT_EQ(ClientSubObject1->IntA, SubObjectPrevIntA);
+	UE_NET_ASSERT_EQ(ClientSubObject1->ConnectionFilteredComponents[0]->ToOwnerA, SubObjectPrevOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA, SubObjectPrevSkipOwnerA);
+}
+
+// Test setting subobject conditions before subobject tear off
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubobjectConditionOnSubobjectTearOff)
+{
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, Client->ConnectionIdOnServer);
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	const UTestReplicatedIrisObject* ClientSubObject0 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject0->NetRefHandle));
+	const UTestReplicatedIrisObject* ClientSubObject1 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject1->NetRefHandle));
+
+	const int SubObjectPrevIntA = ClientSubObject1->IntA;
+	const int SubObjectPrevOwnerA = ClientSubObject1->ConnectionFilteredComponents[0]->ToOwnerA;
+	const int SubObjectPrevSkipOwnerA = ClientSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA;
+
+	ServerSubObject0->IntA += 11;
+	ServerSubObject0->ConnectionFilteredComponents[0]->ToOwnerA += 12;
+	ServerSubObject0->ConnectionFilteredComponents[0]->SkipOwnerA += 13;
+	ServerSubObject1->IntA += 14;
+	ServerSubObject1->ConnectionFilteredComponents[0]->ToOwnerA += 15;
+	ServerSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA += 16;
+
+	// Set different subobject conditions
+	Server->ReplicationBridge->SetSubObjectNetCondition(ServerSubObject0->NetRefHandle, ELifetimeCondition::COND_OwnerOnly);
+	Server->ReplicationBridge->SetSubObjectNetCondition(ServerSubObject1->NetRefHandle, ELifetimeCondition::COND_SkipOwner);
+
+	// Request tear off of subobjects
+	Server->ReplicationBridge->EndReplication(ServerSubObject0, EEndReplicationFlags::TearOff);
+	Server->ReplicationBridge->EndReplication(ServerSubObject1, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off object to no longer be in scope
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket);
+
+	// Send update
+	Server->UpdateAndSend({Client}, DeliverPacket);
+
+	// Verify we got the updated state only for the OwnerOnly subobject
+	UE_NET_ASSERT_EQ(ClientSubObject0->IntA, ServerSubObject0->IntA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->ConnectionFilteredComponents[0]->ToOwnerA, ServerSubObject0->ConnectionFilteredComponents[0]->ToOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->ConnectionFilteredComponents[0]->SkipOwnerA, SubObjectPrevSkipOwnerA);
+
+	UE_NET_ASSERT_EQ(ClientSubObject1->IntA, SubObjectPrevIntA);
+	UE_NET_ASSERT_EQ(ClientSubObject1->ConnectionFilteredComponents[0]->ToOwnerA, SubObjectPrevOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA, SubObjectPrevSkipOwnerA);
+}
+
+// Test setting subobject condition on subobjects before subobject tear off and set owner before subobject state has flushed
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubobjectConditionOnSubobjectTearOffAndSetOwnerBeforeFlushed)
+{
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	const UTestReplicatedIrisObject* ClientSubObject0 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject0->NetRefHandle));
+	const UTestReplicatedIrisObject* ClientSubObject1 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject1->NetRefHandle));
+
+	const int SubObjectPrevIntA = ClientSubObject1->IntA;
+	const int SubObjectPrevOwnerA = ClientSubObject1->ConnectionFilteredComponents[0]->ToOwnerA;
+	const int SubObjectPrevSkipOwnerA = ClientSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA;
+
+	ServerSubObject0->IntA += 11;
+	ServerSubObject0->ConnectionFilteredComponents[0]->ToOwnerA += 12;
+	ServerSubObject0->ConnectionFilteredComponents[0]->SkipOwnerA += 13;
+	ServerSubObject1->IntA += 14;
+	ServerSubObject1->ConnectionFilteredComponents[0]->ToOwnerA += 15;
+	ServerSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA += 16;
+
+	// Set different subobject conditions
+	Server->ReplicationBridge->SetSubObjectNetCondition(ServerSubObject0->NetRefHandle, ELifetimeCondition::COND_OwnerOnly);
+	Server->ReplicationBridge->SetSubObjectNetCondition(ServerSubObject1->NetRefHandle, ELifetimeCondition::COND_SkipOwner);
+
+	// Request tear off of subobjects
+	Server->ReplicationBridge->EndReplication(ServerSubObject0, EEndReplicationFlags::TearOff);
+	Server->ReplicationBridge->EndReplication(ServerSubObject1, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off object to no longer be in scope
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket);
+
+	// Set owner on root object
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, Client->ConnectionIdOnServer);
+ 
+	// Send update
+	Server->UpdateAndSend({Client}, DeliverPacket);
+
+	// Verify we got the updated state only for the OwnerOnly subobject
+	UE_NET_ASSERT_EQ(ClientSubObject0->IntA, ServerSubObject0->IntA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->ConnectionFilteredComponents[0]->ToOwnerA, ServerSubObject0->ConnectionFilteredComponents[0]->ToOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->ConnectionFilteredComponents[0]->SkipOwnerA, SubObjectPrevSkipOwnerA);
+
+	UE_NET_ASSERT_EQ(ClientSubObject1->IntA, SubObjectPrevIntA);
+	UE_NET_ASSERT_EQ(ClientSubObject1->ConnectionFilteredComponents[0]->ToOwnerA, SubObjectPrevOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA, SubObjectPrevSkipOwnerA);
+}
+
+// Test setting subobject condition on subobjects before subobject tear off and switch owners before subobject state has flushed
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubobjectConditionOnSubobjectTearOffAndSwitchOwnerBeforeFlushed)
+{
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle, {.ConnectionFilteredComponentCount = 1U});
+
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, Client->ConnectionIdOnServer);
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	const UTestReplicatedIrisObject* ClientSubObject0 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject0->NetRefHandle));
+	const UTestReplicatedIrisObject* ClientSubObject1 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject1->NetRefHandle));
+
+	const int SubObjectPrevIntA = ClientSubObject1->IntA;
+	const int SubObjectPrevOwnerA = ClientSubObject1->ConnectionFilteredComponents[0]->ToOwnerA;
+	const int SubObjectPrevSkipOwnerA = ClientSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA;
+
+	ServerSubObject0->IntA += 11;
+	ServerSubObject0->ConnectionFilteredComponents[0]->ToOwnerA += 12;
+	ServerSubObject0->ConnectionFilteredComponents[0]->SkipOwnerA += 13;
+	ServerSubObject1->IntA += 14;
+	ServerSubObject1->ConnectionFilteredComponents[0]->ToOwnerA += 15;
+	ServerSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA += 16;
+
+	// Set different subobject conditions
+	Server->ReplicationBridge->SetSubObjectNetCondition(ServerSubObject0->NetRefHandle, ELifetimeCondition::COND_OwnerOnly);
+	Server->ReplicationBridge->SetSubObjectNetCondition(ServerSubObject1->NetRefHandle, ELifetimeCondition::COND_SkipOwner);
+
+	// Request tear off of subobjects
+	Server->ReplicationBridge->EndReplication(ServerSubObject0, EEndReplicationFlags::TearOff);
+	Server->ReplicationBridge->EndReplication(ServerSubObject1, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off object to no longer be in scope
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket);
+
+	// Switch owners on root object
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, UE::Net::InvalidConnectionId);
+ 
+	// Send update
+	Server->UpdateAndSend({Client}, DeliverPacket);
+
+	// Verify we got the updated state only for the SkipOwner subobject
+	UE_NET_ASSERT_EQ(ClientSubObject0->IntA, SubObjectPrevIntA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->ConnectionFilteredComponents[0]->ToOwnerA, SubObjectPrevOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->ConnectionFilteredComponents[0]->SkipOwnerA, SubObjectPrevSkipOwnerA);
+
+	UE_NET_ASSERT_EQ(ClientSubObject1->IntA, ServerSubObject1->IntA);
+	UE_NET_ASSERT_EQ(ClientSubObject1->ConnectionFilteredComponents[0]->ToOwnerA, SubObjectPrevOwnerA);
+	UE_NET_ASSERT_EQ(ClientSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA, ServerSubObject1->ConnectionFilteredComponents[0]->SkipOwnerA);
+}
+
+// Test sending attachment to connection filtered object and tear it off
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffOfConnectionFilteredObject)
+{
+	// Add clients
+	FReplicationSystemTestClient* ClientArray[] = {CreateClient(), CreateClient()};
+	TStrongObjectPtr<UMockNetObjectAttachmentHandler> ClientMockNetObjectAttachmentHandlers[UE_ARRAY_COUNT(ClientArray)];
+	for (FReplicationSystemTestClient*& Client : ClientArray)
+	{
+		RegisterNetBlobHandlers(Client);
+		ClientMockNetObjectAttachmentHandlers[&Client - ClientArray] = ClientMockNetObjectAttachmentHandler;
+	}
+
+	// Setup case where we have a new object for which we have an attachment which should execute a tearoff after we have confirmed creation
+	UReplicatedTestObject* ServerObject = Server->CreateObject();
+
+	// Apply connection filter
+	TBitArray<> AllowedConnections;
+	AllowedConnections.Init(false, Clients[0]->ConnectionIdOnServer + 1);
+	AllowedConnections[Clients[0]->ConnectionIdOnServer] = true;
+	Server->ReplicationSystem->SetConnectionFilter(ServerObject->NetRefHandle, AllowedConnections, ENetFilterStatus::Allow);
+
+	// Send update
+	Server->UpdateAndSend({ClientArray}, DeliverPacket);
+
+	// Create attachment
+	{
+		constexpr uint32 PayloadBitCount = 24;
+		const TRefCountPtr<FNetObjectAttachment>& Attachment = MockNetObjectAttachmentHandler->CreateReliableNetObjectAttachment(PayloadBitCount);
+		FNetObjectReference AttachmentTarget = FObjectReferenceCache::MakeNetObjectReference(ServerObject->NetRefHandle);
+		for (FReplicationSystemTestClient* Client : ClientArray)
+		{
+			Server->GetReplicationSystem()->QueueNetObjectAttachment(Client->ConnectionIdOnServer, AttachmentTarget, Attachment);
+		}
+	}
+
+	// Request tearoff
+	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off object to no longer be in scope
+	Server->UpdateAndSend({ClientArray}, DoNotDeliverPacket);
+
+	// Deliver a packet, this should flush the object and deliver the attachment to the allowed connection
+	Server->UpdateAndSend({ClientArray}, DeliverPacket);
+
+	// Verify that the attachment has been received on the allowed connection
+	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandlers[0]->GetFunctionCallCounts().OnNetBlobReceived, 1U);
+
+	// Verify that the attachment was not received on the disallowed connection
+	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandlers[1]->GetFunctionCallCounts().OnNetBlobReceived, 0U);
+}
+
+// Test sending attachment to owner filtered object and tear it off
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffOfOwnerFilteredObject)
+{
+	// Add clients
+	FReplicationSystemTestClient* ClientArray[] = {CreateClient(), CreateClient()};
+	TStrongObjectPtr<UMockNetObjectAttachmentHandler> ClientMockNetObjectAttachmentHandlers[UE_ARRAY_COUNT(ClientArray)];
+	for (FReplicationSystemTestClient*& Client : ClientArray)
+	{
+		RegisterNetBlobHandlers(Client);
+		ClientMockNetObjectAttachmentHandlers[&Client - ClientArray] = ClientMockNetObjectAttachmentHandler;
+	}
+
+	// Setup case where we have a new object for which we have an attachment which should execute a tearoff after we have confirmed creation
+	UReplicatedTestObject* ServerObject = Server->CreateObject();
+
+	// Apply owner and owner filter
+	Server->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, ClientArray[0]->ConnectionIdOnServer);
+	Server->ReplicationSystem->SetFilter(ServerObject->NetRefHandle, ToOwnerFilterHandle);
+
+	// Send update
+	Server->UpdateAndSend({ClientArray}, DeliverPacket);
+
+	// Create attachment
+	{
+		constexpr uint32 PayloadBitCount = 24;
+		const TRefCountPtr<FNetObjectAttachment>& Attachment = MockNetObjectAttachmentHandler->CreateReliableNetObjectAttachment(PayloadBitCount);
+		FNetObjectReference AttachmentTarget = FObjectReferenceCache::MakeNetObjectReference(ServerObject->NetRefHandle);
+		for (FReplicationSystemTestClient* Client : ClientArray)
+		{
+			Server->GetReplicationSystem()->QueueNetObjectAttachment(Client->ConnectionIdOnServer, AttachmentTarget, Attachment);
+		}
+	}
+
+	// Request tearoff
+	Server->ReplicationBridge->EndReplication(ServerObject, EEndReplicationFlags::TearOff);
+
+	// Update once and fail sending to cause torn off object to no longer be in scope
+	Server->UpdateAndSend({ClientArray}, DoNotDeliverPacket);
+
+	// Deliver a packet, this should flush the object and deliver the attachment to the owning connection
+	Server->UpdateAndSend({ClientArray}, DeliverPacket);
+
+	// Verify that the attachment has been received on the allowed connection
+	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandlers[0]->GetFunctionCallCounts().OnNetBlobReceived, 1U);
+
+	// Verify that the attachment was not received on the disallowed connection
+	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandlers[1]->GetFunctionCallCounts().OnNetBlobReceived, 0U);
+}
+
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestDelayedTearOffAndSubobjectDestroy)
+{
+	// Add a client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle);
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({Client}, DeliverPacket, TEXT("Create objects"));
+
+	Server->ReplicationSystem->TearOffNextUpdate(ServerObject->NetRefHandle);
+
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket, TEXT("Tear off"));
+
+	Server->DestroyObject(ServerSubObject1);
+
+	Server->UpdateAndSend({Client}, DoNotDeliverPacket, TEXT("Tear off and destroy"));
+}
+
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffAndFilterOutInSameFrameWhileSubobjectHasReliableAttachment)
+{
+	// Uncomment the verbosiy override scopes and enable UE_NET_ENABLE_REPLICATIONWRITER_LOG to track down issues if test fails.
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIris, ELogVerbosity::Verbose);
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIrisBridge, ELogVerbosity::Verbose);
+
+	FTestEnsureScope EnsureScope;
+
+	// Add a client
+	FReplicationSystemTestClient* Client = CreateClient();
+	RegisterNetBlobHandlers(Client);
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({Client}, DeliverPacket, TEXT("Create objects"));
+
+	UTestReplicatedIrisObject* ClientObject = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle));
+	UTestReplicatedIrisObject* ClientSubObject0 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject0->NetRefHandle));
+
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle);
+	// Create reliable attachment to ServerSubObject1
+	{
+		constexpr uint32 PayloadBitCount = 128U;
+		const TRefCountPtr<FNetObjectAttachment>& Attachment = MockNetObjectAttachmentHandler->CreateReliableNetObjectAttachment(PayloadBitCount);
+		FNetObjectReference AttachmentTarget = FObjectReferenceCache::MakeNetObjectReference(ServerSubObject1->NetRefHandle);
+		Server->GetReplicationSystem()->QueueNetObjectAttachment(Client->ConnectionIdOnServer, AttachmentTarget, Attachment);
+	}
+
+	Server->DestroyObject(ServerSubObject1);
+
+	// Put data in flight
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	// Filter out object
+	FNetObjectGroupHandle ExclusionGroupHandle = Server->ReplicationSystem->CreateGroup(NAME_None);
+	Server->ReplicationSystem->AddToGroup(ExclusionGroupHandle, ServerObject->NetRefHandle);
+	Server->ReplicationSystem->AddExclusionFilterGroup(ExclusionGroupHandle);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+	UE_NET_ASSERT_EQ(EnsureScope.GetCount(), 0);
+
+	ServerObject->IntA++;
+	ServerSubObject0->IntA++;
+
+	// Filter in object
+	Server->ReplicationSystem->RemoveFromGroup(ExclusionGroupHandle, ServerObject->NetRefHandle);
+
+	// Tear off 
+	Server->ReplicationSystem->TearOffNextUpdate(ServerObject->NetRefHandle);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+	UE_NET_ASSERT_EQ(EnsureScope.GetCount(), 0);
+
+	// Deliver remaining packets
+	{
+		const SIZE_T PacketCount = Server->GetConnectionInfo(Client->ConnectionIdOnServer).WrittenPackets.Count();
+		for (SIZE_T PacketIt = 0; PacketIt != PacketCount; ++PacketIt)
+		{
+			Server->DeliverTo(Client, DeliverPacket);
+		}
+	}
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	// Verify all objects are unresolvable on the client
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerObject->NetRefHandle));
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerSubObject0->NetRefHandle));
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerSubObject1->NetRefHandle));
+
+	// Verify we got the latest state and received the reliable attachment
+	UE_NET_ASSERT_EQ(ClientObject->IntA, ServerObject->IntA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->IntA, ServerSubObject0->IntA);
+	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
+}
+
+// This test is almost like the one above but with some minor differences to updates.
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffAndFilterOutInSameFrameWhileSubobjectHasReliableAttachment2)
+{
+	// Uncomment the verbosiy override scopes and enable UE_NET_ENABLE_REPLICATIONWRITER_LOG to track down issues if test fails.
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIris, ELogVerbosity::Verbose);
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIrisBridge, ELogVerbosity::Verbose);
+
+	FTestEnsureScope EnsureScope;
+
+	// Add a client
+	FReplicationSystemTestClient* Client = CreateClient();
+	RegisterNetBlobHandlers(Client);
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({Client}, DeliverPacket, TEXT("Create objects"));
+
+	UTestReplicatedIrisObject* ClientObject = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle));
+	UTestReplicatedIrisObject* ClientSubObject0 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject0->NetRefHandle));
+
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle);
+	// Create reliable attachment to ServerSubObject1
+	{
+		constexpr uint32 PayloadBitCount = 128U;
+		const TRefCountPtr<FNetObjectAttachment>& Attachment = MockNetObjectAttachmentHandler->CreateReliableNetObjectAttachment(PayloadBitCount);
+		FNetObjectReference AttachmentTarget = FObjectReferenceCache::MakeNetObjectReference(ServerSubObject1->NetRefHandle);
+		Server->GetReplicationSystem()->QueueNetObjectAttachment(Client->ConnectionIdOnServer, AttachmentTarget, Attachment);
+	}
+
+	Server->DestroyObject(ServerSubObject1);
+
+	// Put data in flight
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	// Filter out object
+	FNetObjectGroupHandle ExclusionGroupHandle = Server->ReplicationSystem->CreateGroup(NAME_None);
+	Server->ReplicationSystem->AddToGroup(ExclusionGroupHandle, ServerObject->NetRefHandle);
+	Server->ReplicationSystem->AddExclusionFilterGroup(ExclusionGroupHandle);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+	UE_NET_ASSERT_EQ(EnsureScope.GetCount(), 0);
+
+	ServerObject->IntA++;
+	ServerSubObject0->IntA++;
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+	UE_NET_ASSERT_EQ(EnsureScope.GetCount(), 0);
+
+	Server->DeliverTo(Client, DeliverPacket);
+
+	// Filter in object
+	Server->ReplicationSystem->RemoveFromGroup(ExclusionGroupHandle, ServerObject->NetRefHandle);
+
+	// Tear off 
+	Server->ReplicationSystem->TearOffNextUpdate(ServerObject->NetRefHandle);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+	UE_NET_ASSERT_EQ(EnsureScope.GetCount(), 0);
+
+	// Deliver remaining packets
+	{
+		const SIZE_T PacketCount = Server->GetConnectionInfo(Client->ConnectionIdOnServer).WrittenPackets.Count();
+		for (SIZE_T PacketIt = 0; PacketIt != PacketCount; ++PacketIt)
+		{
+			Server->DeliverTo(Client, DeliverPacket);
+		}
+	}
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	// Verify all objects are unresolvable on the client
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerObject->NetRefHandle));
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerSubObject0->NetRefHandle));
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerSubObject1->NetRefHandle));
+
+	// Verify we got the latest state and received the reliable attachment
+	UE_NET_ASSERT_EQ(ClientObject->IntA, ServerObject->IntA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->IntA, ServerSubObject0->IntA);
+	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
+}
+
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffOfObjectNotInScopeWithSubObjectPendingDestroy)
+{
+	// Uncomment the verbosiy override scopes and enable UE_NET_ENABLE_REPLICATIONWRITER_LOG to track down issues if test fails.
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIris, ELogVerbosity::Verbose);
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIrisBridge, ELogVerbosity::Verbose);
+
+	FTestEnsureScope EnsureScope;
+
+	// Add a client
+	FReplicationSystemTestClient* Client = CreateClient();
+	RegisterNetBlobHandlers(Client);
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({Client}, DeliverPacket, TEXT("Create objects"));
+
+	UTestReplicatedIrisObject* ClientObject = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle));
+	UTestReplicatedIrisObject* ClientSubObject0 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject0->NetRefHandle));
+
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle);
+	// Create reliable attachment to ServerSubObject1
+	{
+		constexpr uint32 PayloadBitCount = 128U;
+		const TRefCountPtr<FNetObjectAttachment>& Attachment = MockNetObjectAttachmentHandler->CreateReliableNetObjectAttachment(PayloadBitCount);
+		FNetObjectReference AttachmentTarget = FObjectReferenceCache::MakeNetObjectReference(ServerSubObject1->NetRefHandle);
+		Server->GetReplicationSystem()->QueueNetObjectAttachment(Client->ConnectionIdOnServer, AttachmentTarget, Attachment);
+	}
+
+	Server->DestroyObject(ServerSubObject1);
+
+	ServerObject->IntA++;
+	ServerSubObject0->IntA++;
+
+	// Put data in flight
+	Server->NetUpdate();
+	Server->SendTo(Client, TEXT("SubObject1 creation"));
+	Server->PostSendUpdate();
+
+	// Filter out object. This will cause root to end up in WaitOnFlush
+	FNetObjectGroupHandle ExclusionGroupHandle = Server->ReplicationSystem->CreateGroup(NAME_None);
+	Server->ReplicationSystem->AddToGroup(ExclusionGroupHandle, ServerObject->NetRefHandle);
+	Server->ReplicationSystem->AddExclusionFilterGroup(ExclusionGroupHandle);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	UE_NET_ASSERT_EQ(EnsureScope.GetCount(), 0);
+
+	// Do not deliver SubObject1 creation
+	Server->DeliverTo(Client, DoNotDeliverPacket);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	// At this point we're expecting Root in WaitOnFlush, SubObject0 in PendingDestroy and SubObject1 in WaitOnCreateConfirmation.
+	
+	// Tear off 
+	Server->ReplicationSystem->TearOffNextUpdate(ServerObject->NetRefHandle);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+	UE_NET_ASSERT_EQ(EnsureScope.GetCount(), 0);
+
+	// Do not deliver remaining packets
+	{
+		const SIZE_T PacketCount = Server->GetConnectionInfo(Client->ConnectionIdOnServer).WrittenPackets.Count();
+		for (SIZE_T PacketIt = 0; PacketIt != PacketCount; ++PacketIt)
+		{
+			Server->DeliverTo(Client, DoNotDeliverPacket);
+		}
+	}
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	// Verify all objects are unresolvable on the client
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerObject->NetRefHandle));
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerSubObject0->NetRefHandle));
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerSubObject1->NetRefHandle));
+
+	// Once an object starts getting destroyed it will clear dirtiness. A subsequent tear off will not automatically get that latest state over. 
+	UE_NET_ASSERT_EQ(ClientObject->IntA, ServerObject->IntA);
+	UE_NET_ASSERT_EQ(ClientSubObject0->IntA, ServerSubObject0->IntA);
+
+	// Verify we got the latest state and received the reliable attachment
+	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
+}
+
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestTearOffOfObjectNotInScopeWithSubObjectPendingDestroy2)
+{
+	// Uncomment the verbosiy override scopes and enable UE_NET_ENABLE_REPLICATIONWRITER_LOG to track down issues if test fails.
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIris, ELogVerbosity::Verbose);
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIrisBridge, ELogVerbosity::Verbose);
+
+	FTestEnsureScope EnsureScope;
+
+	// Add a client
+	FReplicationSystemTestClient* Client = CreateClient();
+	RegisterNetBlobHandlers(Client);
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({Client}, DeliverPacket, TEXT("Create objects"));
+
+	UTestReplicatedIrisObject* ClientObject = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle));
+	UTestReplicatedIrisObject* ClientSubObject0 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject0->NetRefHandle));
+
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle);
+	// Create reliable attachment to ServerSubObject1
+	{
+		constexpr uint32 PayloadBitCount = 128U;
+		const TRefCountPtr<FNetObjectAttachment>& Attachment = MockNetObjectAttachmentHandler->CreateReliableNetObjectAttachment(PayloadBitCount);
+		FNetObjectReference AttachmentTarget = FObjectReferenceCache::MakeNetObjectReference(ServerSubObject1->NetRefHandle);
+		Server->GetReplicationSystem()->QueueNetObjectAttachment(Client->ConnectionIdOnServer, AttachmentTarget, Attachment);
+	}
+
+	Server->DestroyObject(ServerSubObject1);
+
+	ServerObject->IntA++;
+	ServerSubObject0->IntA++;
+
+	// Put data in flight
+	Server->NetUpdate();
+	Server->SendTo(Client, TEXT("SubObject1 creation"));
+	Server->PostSendUpdate();
+
+	// Filter out object. This will cause root to end up in WaitOnFlush
+	FNetObjectGroupHandle ExclusionGroupHandle = Server->ReplicationSystem->CreateGroup(NAME_None);
+	Server->ReplicationSystem->AddToGroup(ExclusionGroupHandle, ServerObject->NetRefHandle);
+	Server->ReplicationSystem->AddExclusionFilterGroup(ExclusionGroupHandle);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	UE_NET_ASSERT_EQ(EnsureScope.GetCount(), 0);
+
+	// Do not deliver SubObject1 creation
+	Server->DeliverTo(Client, DoNotDeliverPacket);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	// Deliver SubObject1 creation
+	Server->DeliverTo(Client, DeliverPacket);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	// At this stage we're expecting all objects to be in WaitOnDestroyConfirmation
+	
+	// Tear off 
+	Server->ReplicationSystem->TearOffNextUpdate(ServerObject->NetRefHandle);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+	UE_NET_ASSERT_EQ(EnsureScope.GetCount(), 0);
+
+	// Do not deliver remaining packets
+	{
+		const SIZE_T PacketCount = Server->GetConnectionInfo(Client->ConnectionIdOnServer).WrittenPackets.Count();
+		for (SIZE_T PacketIt = 0; PacketIt != PacketCount; ++PacketIt)
+		{
+			Server->DeliverTo(Client, DoNotDeliverPacket);
+		}
+	}
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	// Send update
+	Server->UpdateAndSend({Client});
+
+	// Verify all objects are unresolvable on the client
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerObject->NetRefHandle));
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerSubObject0->NetRefHandle));
+	UE_NET_ASSERT_FALSE(Client->IsResolvableNetRefHandle(ServerSubObject1->NetRefHandle));
+
+	// Verify we received the reliable attachment
+	UE_NET_ASSERT_EQ(ClientMockNetObjectAttachmentHandler->GetFunctionCallCounts().OnNetBlobReceived, 1U);
+}
+
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubObjectIsNotDestroyedBeforeRoot)
+{
+	// Uncomment the verbosiy override scopes and enable UE_NET_ENABLE_REPLICATIONWRITER_LOG to track down issues if test fails.
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIris, ELogVerbosity::Verbose);
+	//LOG_SCOPE_VERBOSITY_OVERRIDE(LogIrisBridge, ELogVerbosity::Verbose);
+
+	FTestEnsureScope EnsureScope;
+
+	// Add a client
+	FReplicationSystemTestClient* Client = CreateClient();
+	RegisterNetBlobHandlers(Client);
+
+	// Spawn object on server
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	UTestReplicatedIrisObject* ServerSubObject0 = Server->CreateSubObject(ServerObject->NetRefHandle);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({Client}, DeliverPacket, TEXT("Create objects"));
+
+	UTestReplicatedIrisObject* ClientObject = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle));
+	UTestReplicatedIrisObject* ClientSubObject0 = Cast<UTestReplicatedIrisObject>(Client->GetReplicationBridge()->GetReplicatedObject(ServerSubObject0->NetRefHandle));
+
+	UTestReplicatedIrisObject* ServerSubObject1 = Server->CreateSubObject(ServerObject->NetRefHandle);
+	// Create reliable attachment to ServerSubObject1
+	{
+		// Create a huge attachment such that it takes more than a couple of frames to deliver
+		constexpr uint32 PayloadBitCount = 4000U*8U;
+		const TRefCountPtr<FNetObjectAttachment>& Attachment = MockNetObjectAttachmentHandler->CreateReliableNetObjectAttachment(PayloadBitCount);
+		FNetObjectReference AttachmentTarget = FObjectReferenceCache::MakeNetObjectReference(ServerSubObject1->NetRefHandle);
+		Server->GetReplicationSystem()->QueueNetObjectAttachment(Client->ConnectionIdOnServer, AttachmentTarget, Attachment);
+	}
+
+	Server->DestroyObject(ServerSubObject1);
+
+	// Put data in flight
+	Server->NetUpdate();
+	Server->SendTo(Client, TEXT("SubObject1 creation"));
+	Server->PostSendUpdate();
+
+	// Filter out object. This will cause root to end up in WaitOnFlush
+	FNetObjectGroupHandle ExclusionGroupHandle = Server->ReplicationSystem->CreateGroup(NAME_None);
+	Server->ReplicationSystem->AddToGroup(ExclusionGroupHandle, ServerObject->NetRefHandle);
+	Server->ReplicationSystem->AddExclusionFilterGroup(ExclusionGroupHandle);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	UE_NET_EXPECT_EQ(EnsureScope.GetCount(), 0);
+
+	// Do not deliver SubObject1 creation
+	Server->DeliverTo(Client, DoNotDeliverPacket);
+
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	// Update and make sure all objects are created
+	Server->DeliverTo(Client, DeliverPacket);
+
+	UE_NET_ASSERT_TRUE(Client->IsResolvableNetRefHandle(ServerObject->NetRefHandle));
+	UE_NET_ASSERT_TRUE(Client->IsResolvableNetRefHandle(ServerSubObject0->NetRefHandle));
+	UE_NET_ASSERT_TRUE(Client->IsResolvableNetRefHandle(ServerSubObject1->NetRefHandle));
+}
+
+// The following test can crash if the state update is sent with the destroy
+UE_NET_TEST_FIXTURE(FTestFlushBeforeDestroyFixture, TestSubObjectStateIsNotSentWithDestroy)
+{
+	FReplicationSystemTestClient* Client = CreateClient();
+	RegisterNetBlobHandlers(Client);
+
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	FNetRefHandle ObjectHandle = ServerObject->NetRefHandle;
+	UTestReplicatedIrisObject* ServerSubObject = Server->CreateSubObject(ObjectHandle);
+	FNetRefHandle SubObjectHandle = ServerSubObject->NetRefHandle;
+
+	Server->NetUpdate();
+	Server->SendAndDeliverTo(Client, DeliverPacket);
+	Server->PostSendUpdate();
+
+	// Verify that objects is created
+	UE_NET_ASSERT_TRUE(Client->IsResolvableNetRefHandle(ObjectHandle));
+	UE_NET_ASSERT_TRUE(Client->IsResolvableNetRefHandle(SubObjectHandle));
+
+	// Modify state on SubObject
+	ServerSubObject->IntDWithOnRep += 3;
+
+	// Update but do not ack/nak the packet just yet
+	Server->NetUpdate();
+	Server->SendTo(Client);
+	Server->PostSendUpdate();
+
+	// Destroy subobject without flush
+	Server->DestroyObject(ServerSubObject);
+
+	// Fail to deliver subobject update
+	Server->DeliverTo(Client, DoNotDeliverPacket);
+
+	// Update and deliver packet
+	Server->UpdateAndSend({Client}, DeliverPacket);
+
+	UE_NET_ASSERT_FALSE(Client->IsValidNetRefHandle(SubObjectHandle));
 }
 
 }

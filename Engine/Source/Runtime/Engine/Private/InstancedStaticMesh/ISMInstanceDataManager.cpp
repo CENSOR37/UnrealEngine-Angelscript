@@ -2,7 +2,7 @@
 
 #include "InstancedStaticMesh/ISMInstanceDataManager.h"
 #include "InstancedStaticMesh/ISMInstanceUpdateChangeSet.h"
-#include "InstancedStaticMesh/ISMScatterGatherUtil.h"
+#include "InstanceData/InstanceDataUpdateUtils.h"
 
 #include "Engine/InstancedStaticMesh.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -40,25 +40,6 @@ static TAutoConsoleVariable<int32> CVarInstanceDataMinInstanceCountToOptimize(
 	TEXT("r.InstanceData.MinInstanceCountToOptimize"),
 	2,
 	TEXT("Minimum number of instances to perform optimized build for (if enabled), can be used to disable optimized build for small ISMs as there is some overhead from doing so."));
-
-namespace RenderingSpatialHash
-{
-	template <typename ScalarType>
-	FArchive& operator<<(FArchive& Ar, TLocation<ScalarType>& Item)
-	{
-		Ar << Item.Coord;
-		Ar << Item.Level;
-		return Ar;
-	}
-}
-
-FArchive& operator<<(FArchive& Ar, FInstanceSceneDataBuffers::FCompressedSpatialHashItem& Item)
-{
-	Ar << Item.Location;
-	Ar << Item.NumInstances;
-
-	return Ar;
-}
 
 FPrimitiveInstanceDataManager::FPrimitiveInstanceDataManager(UPrimitiveComponent* InPrimitiveComponent) 
 	: bNumCustomDataChanged(false)
@@ -392,86 +373,6 @@ union FChangeDesc
 
 };
 
-template <typename TaskLambdaType>
-void FPrimitiveInstanceDataManager::BeginUpdateTask(FInstanceDataUpdateTaskInfo &InstanceDataUpdateTaskInfo, TaskLambdaType &&TaskLambda, const FInstanceDataBufferHeader &InInstanceDataBufferHeader)
-{
-	// Make sure any previous tasks are done.
-	InstanceDataUpdateTaskInfo.WaitForUpdateCompletion();
-	InstanceDataUpdateTaskInfo.InstanceDataBufferHeader = InInstanceDataBufferHeader;
-
-#if IDPROXY_ENABLE_ASYNC_TASK
-	auto OuterTaskFunc = [TaskLambda = MoveTemp(TaskLambda)]() mutable
-	{
-		const float DebugDelay = CVarInstanceUpdateTaskDebugDelay.GetValueOnAnyThread();
-		if (DebugDelay != 0.0f)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("Instance update debug delay %5.1fs (CVar r.InstanceUpdateTaskDebugDelay)"), DebugDelay);
-			FPlatformProcess::Sleep(DebugDelay);
-		}
-
-		TaskLambda();
-	};
-	InstanceDataUpdateTaskInfo.UpdateTaskHandle = UE::Tasks::Launch(TEXT("FInstanceDataUpdateTaskInfo::BeginUpdateTask"), MoveTemp(OuterTaskFunc));
-#else
-	InstanceDataUpdateTaskInfo.UpdateTaskHandle = UE::Tasks::FTask();
-	TaskLambda();
-#endif
-}
-
-template <typename TaskLambdaType>
-void FPrimitiveInstanceDataManager::DispatchUpdateTask(bool bIsUnattached, const FInstanceDataBufferHeader &InstanceDataBufferHeader, TaskLambdaType &&TaskLambda)
-{
-	FInstanceDataUpdateTaskInfo *InstanceDataUpdateTaskInfo = Proxy->GetUpdateTaskInfo();
-#if DO_CHECK
-	auto OuterTaskLambda = [InnerTaskLambda = MoveTemp(TaskLambda), InstanceDataBufferHeader, Proxy = Proxy]() mutable
-	{
-		FInstanceDataUpdateTaskInfo *InstanceDataUpdateTaskInfo = Proxy->GetUpdateTaskInfo();
-		check(!InstanceDataUpdateTaskInfo || InstanceDataUpdateTaskInfo->GetHeader() == InstanceDataBufferHeader);
-		InnerTaskLambda();
-		check(!InstanceDataUpdateTaskInfo || InstanceDataUpdateTaskInfo->GetHeader() == InstanceDataBufferHeader);
-		check(!InstanceDataUpdateTaskInfo || InstanceDataBufferHeader.NumInstances == Proxy->GetData().GetNumInstances());
-		// check(InstanceDataBufferHeader.Flags == Proxy->GetData().GetFlags());
-		const FInstanceDataFlags HeaderFlags = InstanceDataBufferHeader.Flags;
-		const bool bHasAnyPayloadData = HeaderFlags.bHasPerInstanceHierarchyOffset || HeaderFlags.bHasPerInstanceLocalBounds || HeaderFlags.bHasPerInstanceDynamicData || HeaderFlags.bHasPerInstanceLMSMUVBias || HeaderFlags.bHasPerInstanceCustomData || HeaderFlags.bHasPerInstancePayloadExtension || HeaderFlags.bHasPerInstanceEditorData;
-		check(bHasAnyPayloadData || InstanceDataBufferHeader.PayloadDataStride == 0);
-		check(!bHasAnyPayloadData || InstanceDataBufferHeader.PayloadDataStride != 0);
-	};
-#else
-	TaskLambdaType OuterTaskLambda = MoveTemp(TaskLambda);
-#endif
-	// Dispatch from any thread.
-	if (bIsUnattached)
-	{
-		if (InstanceDataUpdateTaskInfo)
-		{
-			BeginUpdateTask(*InstanceDataUpdateTaskInfo, MoveTemp(OuterTaskLambda), InstanceDataBufferHeader);
-		}
-		else
-		{
-			OuterTaskLambda();
-		}
-	}
-	else
-	{
-		// Mutating an existing data, must dispatch from RT (such that it does not happen mid-frame).
-		// (One could imagine other scheduling mechanisms)
-		ENQUEUE_RENDER_COMMAND(UpdateInstanceProxyData)(
-			[InstanceDataUpdateTaskInfo, 
-			InstanceDataBufferHeader, 
-			OuterTaskLambda = MoveTemp(OuterTaskLambda)](FRHICommandList& RHICmdList) mutable
-		{
-			if (InstanceDataUpdateTaskInfo)
-			{
-				BeginUpdateTask(*InstanceDataUpdateTaskInfo, MoveTemp(OuterTaskLambda), InstanceDataBufferHeader);
-			}
-			else
-			{
-				OuterTaskLambda();
-			}
-		});
-	}
-}
-
 /**
  * Data captured that may be flushed to rebuild the proxy from legacy data AKA FStaticMeshInstanceData.
  * Is marshalled across via the FLegacyRebuildChangeSet.
@@ -513,11 +414,7 @@ void FPrimitiveInstanceDataManager::InitChangeSet(const FChangeDesc &ChangeDesc,
 		Gather(ChangeSet.GetIndexChangedDelta(), ChangeSet.IndexToIdMapDeltaData, IndexToIdMap);
 	}
 
-	ChangeSet.bNumCustomDataChanged = bNumCustomDataChanged;
-	ChangeSet.bBakedLightingDataChanged = bBakedLightingDataChanged;
-
 #if WITH_EDITOR
-	ChangeSet.bAnyEditorDataChanged = bAnyEditorDataChanged;
 	bAnyEditorDataChanged = false;
 #endif	
 
@@ -534,7 +431,7 @@ void FPrimitiveInstanceDataManager::InitChangeSet(const FChangeDesc &ChangeDesc,
 	ChangeSet.NumCustomDataFloats = NumCustomDataFloats;
 
 	// This is the odd one out
-	ChangeSet.SetInstanceLocalBounds(ComponentData.StaticMeshBounds);
+	ChangeSet.SetSharedLocalBounds(ComponentData.StaticMeshBounds);
 }
 
 bool FPrimitiveInstanceDataManager::FlushChanges(FInstanceUpdateComponentDesc &&ComponentData, bool bNewPrimitiveProxy)
@@ -616,7 +513,7 @@ bool FPrimitiveInstanceDataManager::FlushChanges(FInstanceUpdateComponentDesc &&
 		InstanceDataBufferHeader.PayloadDataStride = FInstanceSceneDataBuffers::CalcPayloadDataStride(ExternalChangeSet.Flags, NumCustomDataFloats, 0);
 		InstanceDataBufferHeader.Flags = ExternalChangeSet.Flags;
 
-		DispatchUpdateTask(bIsUnattached, InstanceDataBufferHeader, [ExternalChangeSet = MoveTemp(ExternalChangeSet), Proxy = Proxy] () mutable 
+		DispatchInstanceDataUpdateTask(bIsUnattached, Proxy, InstanceDataBufferHeader, [ExternalChangeSet = MoveTemp(ExternalChangeSet), Proxy = Proxy] () mutable 
 		{
 			FISMCInstanceDataSceneProxy &ProxyRef = *Proxy;
 			
@@ -672,7 +569,8 @@ bool FPrimitiveInstanceDataManager::FlushChanges(FInstanceUpdateComponentDesc &&
 		ChangeDesc.bPrimitiveTransformChanged = true;
 	}
 
-	FMatrix PrevPrimitiveLocalToWorld = PrimitiveLocalToWorld;
+	// Init previous LocalToWorld to current on inital update
+	FMatrix PrevPrimitiveLocalToWorld = GetState() == ETrackingState::Initial ? ComponentData.PrimitiveLocalToWorld : PrimitiveLocalToWorld;
 	// Update the tracked state
 	PrimitiveLocalToWorld = ComponentData.PrimitiveLocalToWorld;
 	AbsMaxDisplacement = NewAbsMaxDisplacement;
@@ -711,7 +609,7 @@ bool FPrimitiveInstanceDataManager::FlushChanges(FInstanceUpdateComponentDesc &&
 		bool bNeedFullUpdate = ChangeDesc.bUntrackedState || ChangeDesc.bMaterialUsageFlagsChanged || GetState() == ETrackingState::Optimized;
 
 		// NOTE: Moving the update tracker to the change set implicitly resets it.
-		FISMInstanceUpdateChangeSet ChangeSet(bNeedFullUpdate, MoveTemp(InstanceUpdateTracker));
+		FISMInstanceUpdateChangeSet ChangeSet(bNeedFullUpdate, MoveTemp(InstanceUpdateTracker), ComponentData.NumProxyInstances);
 		ChangeSet.bUpdateAllInstanceTransforms = ChangeDesc.bPrimitiveTransformChanged || bTransformChangedAllInstances;
 		ChangeSet.PostUpdateNumInstances = ComponentData.NumProxyInstances;
 		ChangeSet.NumSourceInstances = ComponentData.NumSourceInstances;
@@ -762,7 +660,7 @@ bool FPrimitiveInstanceDataManager::FlushChanges(FInstanceUpdateComponentDesc &&
 		{
 			LOG_INST_DATA(TEXT("Primitive Transform Update %s"), TEXT(""));
 			SuccessorTrackingState = ETrackingState::Initial;
-			DispatchUpdateTask(bIsUnattached, InstanceDataBufferHeader, [ChangeSet = MoveTemp(ChangeSet), Proxy = Proxy, NumHeaderInstances = InstanceDataBufferHeader.NumInstances] () mutable 
+			DispatchInstanceDataUpdateTask(bIsUnattached, Proxy, InstanceDataBufferHeader, [ChangeSet = MoveTemp(ChangeSet), Proxy = Proxy, NumHeaderInstances = InstanceDataBufferHeader.NumInstances] () mutable 
 			{
 				Proxy->UpdatePrimitiveTransform(MoveTemp(ChangeSet));
 				check(NumHeaderInstances == Proxy->GeInstanceSceneDataBuffers()->GetNumInstances());
@@ -782,7 +680,7 @@ bool FPrimitiveInstanceDataManager::FlushChanges(FInstanceUpdateComponentDesc &&
 				SuccessorTrackingState = ETrackingState::Optimized;
 			}
 
-			DispatchUpdateTask(bIsUnattached, InstanceDataBufferHeader, [ChangeSet = MoveTemp(ChangeSet), Proxy = Proxy, NumHeaderInstances = InstanceDataBufferHeader.NumInstances] () mutable 
+			DispatchInstanceDataUpdateTask(bIsUnattached, Proxy, InstanceDataBufferHeader, [ChangeSet = MoveTemp(ChangeSet), Proxy = Proxy, NumHeaderInstances = InstanceDataBufferHeader.NumInstances] () mutable 
 			{
 				Proxy->Build(MoveTemp(ChangeSet));
 				check(NumHeaderInstances == Proxy->GeInstanceSceneDataBuffers()->GetNumInstances());
@@ -792,7 +690,7 @@ bool FPrimitiveInstanceDataManager::FlushChanges(FInstanceUpdateComponentDesc &&
 		{
 			LOG_INST_DATA(TEXT("Delta Update %s"), TEXT(""));
 			check(!ChangeDesc.bUntrackedState);
-			DispatchUpdateTask(bIsUnattached, InstanceDataBufferHeader, [ChangeSet = MoveTemp(ChangeSet), Proxy = Proxy, NumHeaderInstances = InstanceDataBufferHeader.NumInstances] () mutable 
+			DispatchInstanceDataUpdateTask(bIsUnattached, Proxy, InstanceDataBufferHeader, [ChangeSet = MoveTemp(ChangeSet), Proxy = Proxy, NumHeaderInstances = InstanceDataBufferHeader.NumInstances] () mutable 
 			{
 				Proxy->Update(MoveTemp(ChangeSet));
 				check(NumHeaderInstances == Proxy->GeInstanceSceneDataBuffers()->GetNumInstances());
@@ -930,11 +828,6 @@ void FPrimitiveInstanceDataManager::MarkComponentRenderInstancesDirty()
 bool FPrimitiveInstanceDataManager::HasIdentityMapping() const
 {
 	return IndexToIdMap.IsEmpty();
-}
-
-bool FPrimitiveInstanceDataManager::ShouldTrackIds() const
-{
-	return Proxy != nullptr;
 }
 
 void FPrimitiveInstanceDataManager::FreeInstanceId(FPrimitiveInstanceId InstanceId)
@@ -1083,17 +976,22 @@ void FPrimitiveInstanceDataManager::OnRegister(int32 InNumInstances)
 	}
 }
 
-static bool ShouldUsePrecomputed()
+bool FPrimitiveInstanceDataManager::ShouldUsePrecomputed()
 {
 	static const auto CVarPrecomputed = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.SceneCulling.Precomputed"));
-	static const auto CVarSceneCull = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.SceneCulling"));
-
-	return CVarSceneCull && CVarSceneCull->GetValueOnAnyThread() != 0
-		&& CVarPrecomputed && CVarPrecomputed->GetValueOnAnyThread() != 0;
+	
+	return CVarPrecomputed && CVarPrecomputed->GetValueOnAnyThread() != 0;
 }
 
 #if WITH_EDITOR
 
+// Calling this early can save performance if no features are enabled that require BeginCacheForCookedPlatformData to be called.  Specifically, that function
+// does no work if this function returns false.  If additional features require BeginCacheForCookedPlatformData to be called, or logic is added outside the
+// "bShouldBuild" condition in that function, this would need to be revisited.
+//
+// The big advantage of this early out is that unnecessarily computing the FInstanceUpdateComponentDesc argument to BeginCacheForCookedPlatformData can
+// have catastrophic effects on cook performance, because it forces an early flush of the static mesh compilation queue where GetUsedMaterials() is called,
+// reducing parallelism.  On a test project, this optimization saves 11% in overall cook time following a StaticMesh version bump.
 bool FPrimitiveInstanceDataManager::ShouldWriteCookedData(const ITargetPlatform* TargetPlatform, int32 NumInstancesToBuildFor)
 {
 	EComponentMobility::Type Mobility = PrimitiveComponent.IsValid() ? PrimitiveComponent->Mobility.GetValue() : EComponentMobility::Type::Movable;
@@ -1129,74 +1027,13 @@ void FPrimitiveInstanceDataManager::BeginCacheForCookedPlatformData(const ITarge
 	}	
 }
 
-class FSpatialHashSortBuilder
-{
-public:
-	//int32 FirstLevel;
-	struct FSortedInstanceItem
-	{
-		RenderingSpatialHash::FLocation64 InstanceLoc;
-		int32 InstanceIndex;
-	};
-
-	template <typename GetWorldSpaceInstanceSphereFuncType>
-	void BuildOptimizedSpatialHashOrder(int32 NumInstances, GetWorldSpaceInstanceSphereFuncType &&GetWorldSpaceInstanceSphere)
-	{
-		// TODO: Fix the cvar interaction here, need to unify code path with SceneCulling, or something maybe even come up with some heuristic to allow using fewer bits?
-		int32 FirstLevel = 0;
-		{
-			static const auto CVarInstanceHierarchyMinCellSize = IConsoleManager::Get().FindTConsoleVariableDataFloat(TEXT("r.SceneCulling.MinCellSize"));
-			if (CVarInstanceHierarchyMinCellSize)
-			{
-				// TODO: only one code path to compute this value!!!
-				FirstLevel = RenderingSpatialHash::CalcLevel(CVarInstanceHierarchyMinCellSize->GetValueOnAnyThread() - 1.0);
-			}
-		}
-
-		SortedInstances.Reserve(NumInstances);
-		for (int32 InstanceIndex = 0; InstanceIndex < NumInstances; ++InstanceIndex)
-		{
-			FSphere InstanceWorldSpaceSphere = GetWorldSpaceInstanceSphere(InstanceIndex);
-
-			RenderingSpatialHash::FLocation64 InstanceLoc = RenderingSpatialHash::CalcLevelAndLocationClamped(InstanceWorldSpaceSphere.Center, InstanceWorldSpaceSphere.W, FirstLevel);
-
-			FSortedInstanceItem& Item = SortedInstances.AddDefaulted_GetRef();
-			Item.InstanceLoc = InstanceLoc;
-			Item.InstanceIndex = InstanceIndex;
-		}
-	
-		// Sort the instances according to hash location (first level, then coordinate) and last on instance Index.
-		SortedInstances.Sort(
-			[](const FSortedInstanceItem& A, const FSortedInstanceItem& B) -> bool
-			{
-				if (A.InstanceLoc.Level != B.InstanceLoc.Level)
-				{
-					return A.InstanceLoc.Level < B.InstanceLoc.Level;
-				}
-				if (A.InstanceLoc.Coord.X != B.InstanceLoc.Coord.X)
-				{
-					return A.InstanceLoc.Coord.X < B.InstanceLoc.Coord.X;
-				}
-				if (A.InstanceLoc.Coord.Y != B.InstanceLoc.Coord.Y)
-				{
-					return A.InstanceLoc.Coord.Y < B.InstanceLoc.Coord.Y;
-				}
-				if (A.InstanceLoc.Coord.Z != B.InstanceLoc.Coord.Z)
-				{
-					return A.InstanceLoc.Coord.Z < B.InstanceLoc.Coord.Z;
-				}
-				return A.InstanceIndex < B.InstanceIndex;
-			}
-		);
-	}
-	TArray<FSortedInstanceItem> SortedInstances;
-};
 
 FISMPrecomputedSpatialHashData FPrimitiveInstanceDataManager::PrecomputeOptimizationData(FInstanceUpdateComponentDesc &&ComponentData, TStridedView<FMatrix> InstanceTransforms)
 {
 	FSpatialHashSortBuilder SortBuilder;
 	const float LocalAbsMaxDisplacement = FMath::Max(-ComponentData.PrimitiveMaterialDesc.MinMaxMaterialDisplacement.X, ComponentData.PrimitiveMaterialDesc.MinMaxMaterialDisplacement.Y)
 									+ ComponentData.PrimitiveMaterialDesc.MaxWorldPositionOffsetDisplacement;
+
 
 	const FVector3f PadExtent = FISMCInstanceDataSceneProxy::GetLocalBoundsPadExtent(ComponentData.PrimitiveLocalToWorld, LocalAbsMaxDisplacement);
 	FRenderBounds InstanceLocalBounds = ComponentData.StaticMeshBounds;
@@ -1205,7 +1042,15 @@ FISMPrecomputedSpatialHashData FPrimitiveInstanceDataManager::PrecomputeOptimiza
 
 	FSphere LocalInstanceSphere = InstanceLocalBounds.ToBoxSphereBounds().GetSphere();
 
-	SortBuilder.BuildOptimizedSpatialHashOrder(InstanceTransforms.Num(),
+	int32 MinLevel = 0;
+	static const auto CVarInstanceHierarchyMinCellSize = IConsoleManager::Get().FindTConsoleVariableDataFloat(TEXT("r.SceneCulling.MinCellSize"));
+	if (CVarInstanceHierarchyMinCellSize)
+	{
+		// TODO: only one code path to compute this value!!!
+		MinLevel = RenderingSpatialHash::CalcLevel(CVarInstanceHierarchyMinCellSize->GetValueOnAnyThread() - 1.0);
+	}
+
+	SortBuilder.BuildOptimizedSpatialHashOrder(InstanceTransforms.Num(), MinLevel, 
 		[&](int32 InstanceIndex) -> FSphere
 		{
 			FMatrix InstanceLocalToWorld = InstanceTransforms[InstanceIndex] * ComponentData.PrimitiveLocalToWorld;

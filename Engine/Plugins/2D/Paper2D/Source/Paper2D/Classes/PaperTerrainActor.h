@@ -6,6 +6,8 @@
 
 #include "PaperTerrainActor.generated.h"
 
+#define UE_API PAPER2D_API
+
 class UPaperTerrainComponent;
 class UPaperTerrainSplineComponent;
 
@@ -13,8 +15,8 @@ class UPaperTerrainSplineComponent;
  * An instance of a piece of 2D terrain in the level
  */
 
-UCLASS(BlueprintType, Experimental)
-class PAPER2D_API APaperTerrainActor : public AActor
+UCLASS(MinimalAPI, BlueprintType, Experimental)
+class APaperTerrainActor : public AActor
 {
 	GENERATED_UCLASS_BODY()
 
@@ -31,7 +33,7 @@ public:
 
 	// AActor interface
 #if WITH_EDITOR
-	virtual bool GetReferencedContentObjects(TArray<UObject*>& Objects) const override;
+	UE_API virtual bool GetReferencedContentObjects(TArray<UObject*>& Objects) const override;
 #endif
 	// End of AActor interface
 
@@ -43,7 +45,4 @@ public:
 	FORCEINLINE class UPaperTerrainComponent* GetRenderComponent() const { return RenderComponent; }
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "UObject/ObjectMacros.h"
-#endif
+#undef UE_API

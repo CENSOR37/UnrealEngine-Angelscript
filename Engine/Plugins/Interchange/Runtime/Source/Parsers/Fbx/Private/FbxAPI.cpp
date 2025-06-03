@@ -141,7 +141,7 @@ namespace UE
 
 				//We always convert scene to UE axis and units
 				FbxAMatrix AxisConversionInverseMatrix;
-				FFbxConvert::ConvertScene(SDKScene, bConvertScene, bForceFrontXAxis, bConvertSceneUnit, FileDetails.AxisDirection, FileDetails.UnitSystem, AxisConversionInverseMatrix);
+				FFbxConvert::ConvertScene(SDKScene, bConvertScene, bForceFrontXAxis, bConvertSceneUnit, FileDetails.AxisDirection, FileDetails.UnitSystem, AxisConversionInverseMatrix, JointOrientationMatrix);
 
 				//Save the AxisConversionInverseTransform into InterchangeSourceNode (so that socket transport can use it accordingly).
 				FTransform AxisConversionInverseTransform = FFbxConvert::ConvertTransform<FTransform, FVector, FQuat>(AxisConversionInverseMatrix);
@@ -157,10 +157,10 @@ namespace UE
 					SourceNode->SetCustomSourceFrameRateDenominator(Denominator);
 				}
 
-				// Temporary 5.5.2: fbx legacy has a special way to bake the skeletal mesh that do not fit the interchange standard
+				// Fbx legacy has a special way to bake the skeletal mesh that do not fit the interchange standard
 				// The interchange skeletal mesh factory will read this to use the proper bake transform so it match legacy behavior.
 				// This fix the issue with blender armature bone skip
-				SourceNode->AddBooleanAttribute(TEXT("SkeletalMesh-Bake-UseSceneNodeGlobalTransform"), true);
+				SourceNode->SetCustomUseLegacySkeletalMeshBakeTransform(true);
 
 				// Get the version number of the FBX file format.
 				int32 FileMajor, FileMinor, FileRevision;
@@ -184,11 +184,15 @@ namespace UE
 					FString LastSavedAppName(UTF8_TO_TCHAR(DocInfo->LastSaved_ApplicationName.Get().Buffer()));
 					FString LastSavedAppVersion(UTF8_TO_TCHAR(DocInfo->LastSaved_ApplicationVersion.Get().Buffer()));
 
-					FileDetails.FbxFileCreatorApplication = LastSavedVendor + TEXT(" ") + LastSavedAppName + TEXT(" ") + LastSavedAppVersion;
+					FileDetails.ApplicationVendor = LastSavedVendor;
+					FileDetails.ApplicationName = LastSavedAppName;
+					FileDetails.ApplicationVersion = LastSavedAppVersion;
 				}
 				else
 				{
-					FileDetails.FbxFileCreatorApplication = TEXT("");
+					FileDetails.ApplicationVendor = TEXT("");
+					FileDetails.ApplicationName = TEXT("");
+					FileDetails.ApplicationVersion = TEXT("");
 				}
 
 				return true;
@@ -450,10 +454,28 @@ namespace UE
 
 				SourceNode->SetExtraInformation(TEXT("File Version"), FileDetails.FbxFileVersion);
 				SourceNode->SetExtraInformation(TEXT("File Creator"), FileDetails.FbxFileCreator);
-				SourceNode->SetExtraInformation(TEXT("File Creator Application"), FileDetails.FbxFileCreatorApplication);
 				SourceNode->SetExtraInformation(TEXT("File Units"), FileDetails.UnitSystem);
 				SourceNode->SetExtraInformation(TEXT("File Axis Direction"), FileDetails.AxisDirection);
 				SourceNode->SetExtraInformation(TEXT("File Frame Rate"), FileDetails.FrameRate);
+
+				// Analytics Data
+				{
+					using namespace UE::Interchange;
+					if (!FileDetails.ApplicationVendor.IsEmpty())
+					{
+						SourceNode->SetExtraInformation(FSourceNodeExtraInfoStaticData::GetApplicationVendorExtraInfoKey(), FileDetails.ApplicationVendor);
+					}
+
+					if (!FileDetails.ApplicationName.IsEmpty())
+					{
+						SourceNode->SetExtraInformation(FSourceNodeExtraInfoStaticData::GetApplicationNameExtraInfoKey(), FileDetails.ApplicationName);
+					}
+
+					if (!FileDetails.ApplicationVersion.IsEmpty())
+					{
+						SourceNode->SetExtraInformation(FSourceNodeExtraInfoStaticData::GetApplicationVersionExtraInfoKey(), FileDetails.ApplicationVersion);
+					}
+				}
 			}
 		} //ns Private
 	} //ns Interchange

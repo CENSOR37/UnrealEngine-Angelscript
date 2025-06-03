@@ -31,10 +31,10 @@ FAnimCurveBufferAccess::FAnimCurveBufferAccess(const UAnimSequenceBase* InSequen
 		{
 			if (InSequence->IsCurveCompressedDataValid())
 			{
-				const FCompressedAnimSequence& CompressedAnimSequence = InSequence->CompressedData;
-				if (UAnimCurveCompressionCodec_UniformIndexable* IndexableCompressedCurve = Cast<UAnimCurveCompressionCodec_UniformIndexable>(CompressedAnimSequence.CurveCompressionCodec))
+				UAnimSequence::FScopedCompressedAnimSequence CompressedAnimSequence = InSequence->GetCompressedData();
+				if (UAnimCurveCompressionCodec_UniformIndexable* IndexableCompressedCurve = Cast<UAnimCurveCompressionCodec_UniformIndexable>(CompressedAnimSequence.Get().CurveCompressionCodec))
 				{
-					bUseCompressedData = IndexableCompressedCurve->GetCurveBufferAndSamples(CompressedAnimSequence, InName, CompressedBuffer, NumSamples, SampleRate);
+					bUseCompressedData = IndexableCompressedCurve->GetCurveBufferAndSamples(CompressedAnimSequence.Get(), InName, CompressedBuffer, NumSamples, SampleRate);
 				}
 				else
 				{
@@ -154,6 +154,19 @@ bool UAnimCurveCompressionCodec_UniformIndexable::Compress(const FCompressibleAn
 	OutResult.Codec = this;
 
 	return true;
+}
+
+int64 UAnimCurveCompressionCodec_UniformIndexable::EstimateCompressionMemoryUsage(const UAnimSequence& AnimSequence) const
+{
+	const int64 NumCurves = AnimSequence.GetDataModelInterface()->GetFloatCurves().Num();
+	const int64 NumSamples = AnimSequence.GetNumberOfSampledKeys();
+
+	int64 BufferSize = 0;
+	BufferSize += sizeof(int32);	// NumSamples
+	BufferSize += sizeof(float);	// SampleRate
+	BufferSize += sizeof(float) * NumCurves * NumSamples;	// Animated curve samples
+
+	return BufferSize;
 }
 
 void UAnimCurveCompressionCodec_UniformIndexable::PopulateDDCKey(FArchive& Ar)

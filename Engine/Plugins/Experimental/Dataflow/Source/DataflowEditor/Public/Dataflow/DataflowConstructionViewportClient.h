@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "EditorViewportClient.h"
+#include "Dataflow/DataflowEditorViewportClientBase.h"
 #include "Dataflow/DataflowNodeParameters.h"
 #include "Dataflow/DataflowComponentSelectionState.h"
 #include "Dataflow/DataflowContent.h"
@@ -19,18 +19,21 @@ class FDataflowPreviewSceneBase;
 class UInputBehaviorSet;
 class USelection;
 class FDataflowConstructionViewportClient;
+class IClickDragBehaviorTarget;
 namespace UE::Dataflow
 {
 	class IDataflowConstructionViewMode;
 }
 
-class DATAFLOWEDITOR_API FDataflowConstructionViewportClient : public FEditorViewportClient
+class DATAFLOWEDITOR_API FDataflowConstructionViewportClient : public FDataflowEditorViewportClientBase
 {
 public:
-	using Super = FEditorViewportClient;
+	using Super = FDataflowEditorViewportClientBase;
 
 	FDataflowConstructionViewportClient(FEditorModeTools* InModeTools, FPreviewScene* InPreviewScene,  const bool bCouldTickScene,
 								  const TWeakPtr<SEditorViewport> InEditorViewportWidget = nullptr);
+
+	virtual ~FDataflowConstructionViewportClient();
 
 	void SetConstructionViewMode(const UE::Dataflow::IDataflowConstructionViewMode* InViewMode);
 
@@ -48,13 +51,22 @@ public:
 	void SetToolCommandList(TWeakPtr<FUICommandList> ToolCommandList);
 
 	// FGCObject Interface
-	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual FString GetReferencerName() const override { return TEXT("FDataflowConstructionViewportClient"); }
 
-	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSelectionChangedMulticast, const TArray<UPrimitiveComponent*>&)
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnSelectionChangedMulticast, const TArray<UPrimitiveComponent*>&, const TArray<FDataflowBaseElement*>&)
 	FOnSelectionChangedMulticast OnSelectionChangedMulticast;
 
+	FString GetOverlayString() const;
+
+protected:
+
+	// FGCObject
+	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
+
 private:
+
+	// FDataflowEditorViewportClientBase
+	virtual void OnViewportClicked(HHitProxy* HitProxy) override;
 
 	// FEditorViewportClient interface
 	virtual void Tick(float DeltaSeconds) override;
@@ -62,6 +74,10 @@ private:
 	virtual void ProcessClick(FSceneView& View, HHitProxy* HitProxy, FKey Key, EInputEvent Event, uint32 HitX, uint32 HitY) override;
 	virtual void Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI) override;
 	virtual void DrawCanvas(FViewport& InViewport, FSceneView& View, FCanvas& Canvas) override;
+	virtual float GetMinimumOrthoZoom() const override;
+
+	TUniquePtr<IClickDragBehaviorTarget> OrthoScrollBehaviorTarget;
+	TArray<TObjectPtr<UInputBehavior>> BehaviorsFor2DMode;
 
 	/** Toolkit used to create the viewport client */
 	TWeakPtr<FDataflowEditorToolkit> DataflowEditorToolkitPtr = nullptr;
@@ -75,9 +91,6 @@ private:
 	/** Construction view mode */
 	const UE::Dataflow::IDataflowConstructionViewMode* ConstructionViewMode = nullptr;
 
-	/** Behavior set for the behavior UI */
-	TObjectPtr<UInputBehaviorSet> BehaviorSet;
-	
 	/** Flag to enable scene ticking from the client */
 	bool bEnableSceneTicking = false;
 

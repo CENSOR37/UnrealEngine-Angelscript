@@ -6,13 +6,14 @@
 #include "Internationalization/Text.h"
 #include "TedsAssetDataColumns.h"
 #include "UObject/ObjectMacros.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
 
-void UDiskSizeWidgetFactory::RegisterWidgetConstructors(IEditorDataStorageProvider& DataStorage,
-                                                        IEditorDataStorageUiProvider& DataStorageUi) const
+void UDiskSizeWidgetFactory::RegisterWidgetConstructors(UE::Editor::DataStorage::ICoreProvider& DataStorage,
+	UE::Editor::DataStorage::IUiProvider& DataStorageUi) const
 {
 	using namespace UE::Editor::DataStorage::Queries;
-	DataStorageUi.RegisterWidgetFactory<FDiskSizeWidgetConstructor>(TEXT("General.Cell"), TColumn<FDiskSizeColumn>());
+	DataStorageUi.RegisterWidgetFactory<FDiskSizeWidgetConstructor>(DataStorageUi.FindPurpose(DataStorageUi.GetGeneralWidgetPurposeID()), TColumn<FDiskSizeColumn>());
 }
 
 FDiskSizeWidgetConstructor::FDiskSizeWidgetConstructor()
@@ -20,16 +21,21 @@ FDiskSizeWidgetConstructor::FDiskSizeWidgetConstructor()
 {
 }
 
-TSharedPtr<SWidget> FDiskSizeWidgetConstructor::CreateWidget(IEditorDataStorageProvider* DataStorage,
-	IEditorDataStorageUiProvider* DataStorageUi, UE::Editor::DataStorage::RowHandle TargetRow, UE::Editor::DataStorage::RowHandle WidgetRow,
+TSharedPtr<SWidget> FDiskSizeWidgetConstructor::CreateWidget(UE::Editor::DataStorage::ICoreProvider* DataStorage,
+	UE::Editor::DataStorage::IUiProvider* DataStorageUi, UE::Editor::DataStorage::RowHandle TargetRow, UE::Editor::DataStorage::RowHandle WidgetRow,
 	const UE::Editor::DataStorage::FMetaDataView& Arguments)
 {
 	UE::Editor::DataStorage::FAttributeBinder Binder(TargetRow, DataStorage);
-	
-	return SNew(STextBlock)
-			.Text(Binder.BindData(&FDiskSizeColumn::DiskSize, [](int64 DiskSize)
-				{
-					return FText::AsMemory(DiskSize);
-				}));
-			
+
+	static const FMargin ColumnItemPadding(5, 0, 5, 0);
+
+	return SNew(SBox)
+			.Padding(ColumnItemPadding)
+			[
+				SNew(STextBlock)
+				.Text(Binder.BindData(&FDiskSizeColumn::DiskSize, [](int64 DiskSize)
+					{
+						return FText::AsMemory(DiskSize);
+					}))
+			];
 }

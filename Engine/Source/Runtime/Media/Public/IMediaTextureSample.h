@@ -130,6 +130,22 @@ enum class EMediaTextureSampleFormat
 namespace MediaTextureSampleFormat
 {
 	 MEDIA_API const TCHAR* EnumToString(const EMediaTextureSampleFormat InSampleFormat);
+
+	 static inline bool IsBlockCompressedFormat(EMediaTextureSampleFormat InSampleFormat)
+	 {
+		PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
+		switch (InSampleFormat)
+		{
+		case EMediaTextureSampleFormat::DXT1:
+		case EMediaTextureSampleFormat::DXT5:
+		case EMediaTextureSampleFormat::BC4:
+		case EMediaTextureSampleFormat::YCoCg_DXT5:
+		case EMediaTextureSampleFormat::YCoCg_DXT5_Alpha_BC4:
+		 return true;
+		}
+		PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
+		return false;
+	 }
 };
 
 /** Description of how the media texture sample is tiled (only used by tiled image sequences currently).*/
@@ -364,6 +380,14 @@ public:
 	}
 
 	/**
+	 * Indicate if this sample references an "external image"
+	 */
+	virtual bool IsExternalImage() const
+	{
+		return false;
+	}
+	
+	/**
 	 * Get the ScaleRotation (2x2 matrix) for the sample.
 	 *
 	 * @return FLinearColor with xy = row 0 (dotted with U), zw = row 1 (dotted with V)
@@ -469,6 +493,14 @@ public:
 	virtual FVector2d GetDisplayPrimaryBlue() const
 	{
 		return FVector2d(0.15, 0.06);
+	}
+
+	/**
+	* Chromatic adaptation method to be used when applying a color space transform (i.e. from source to working color space).
+	*/
+	virtual UE::Color::EChromaticAdaptationMethod GetChromaticAdapationMethod() const
+	{
+		return UE::Color::DEFAULT_CHROMATIC_ADAPTATION_METHOD;
 	}
 
 	/**

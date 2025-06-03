@@ -86,13 +86,17 @@ FLiveLinkSourceCollection::FLiveLinkSourceCollection()
 
 void FLiveLinkSourceCollection::AddSource(FLiveLinkCollectionSourceItem InSource)
 {
-	UE::TUniqueLock Lock(SourcesLock);
-	FLiveLinkCollectionSourceItem& SourceItem = Sources.Add_GetRef(MoveTemp(InSource));
+	FGuid SourceGuid;
+	{
+		UE::TUniqueLock Lock(SourcesLock);
+		FLiveLinkCollectionSourceItem& SourceItem = Sources.Add_GetRef(MoveTemp(InSource));
+		LiveLinkSourceCollection::SendAnalyticsSourceAdded(SourceItem.Source.Get());
+		SourceGuid = SourceItem.Guid;
+	}
 
-	OnLiveLinkSourceAdded().Broadcast(SourceItem.Guid);
+	OnLiveLinkSourceAdded().Broadcast(SourceGuid);
 	OnLiveLinkSourcesChanged().Broadcast();
 
-	LiveLinkSourceCollection::SendAnalyticsSourceAdded(SourceItem.Source.Get());
 }
 
 
@@ -100,7 +104,7 @@ void FLiveLinkSourceCollection::RemoveSource(FGuid InSourceGuid)
 {
 	if (InSourceGuid != FLiveLinkSourceCollection::DefaultVirtualSubjectGuid)
 	{
-		UE::TMultiUniqueLock<UE::FRecursiveMutex> MultiLock({&SubjectsLock, &SourcesLock});
+		UE::TMultiUniqueLock<UE::FTransactionallySafeRecursiveMutex> MultiLock({&SubjectsLock, &SourcesLock});
 
 		int32 SourceIndex = Sources.IndexOfByPredicate([InSourceGuid](const FLiveLinkCollectionSourceItem& Other) { return Other.Guid == InSourceGuid; });
 		if (SourceIndex != INDEX_NONE)
@@ -120,12 +124,12 @@ void FLiveLinkSourceCollection::RemoveSource(FGuid InSourceGuid)
 
 			if (bRemovedSubject)
 			{
-				OnLiveLinkSubjectsChanged().Broadcast();
+				BroadcastOnGameThread(OnLiveLinkSubjectsChanged());
 			}
 
 			Sources.RemoveAtSwap(SourceIndex);
-			OnLiveLinkSourceRemoved().Broadcast(InSourceGuid);
-			OnLiveLinkSourcesChanged().Broadcast();
+			BroadcastOnGameThread(OnLiveLinkSourceRemoved(), InSourceGuid);
+			BroadcastOnGameThread(OnLiveLinkSourcesChanged());
 		}
 	}
 }
@@ -228,6 +232,11 @@ int32 FLiveLinkSourceCollection::NumSources() const
 void FLiveLinkSourceCollection::AddSubject(FLiveLinkCollectionSubjectItem InSubject)
 {
 	FLiveLinkSubjectKey Key = InSubject.Key;
+
+	if (FLiveLinkSubject* LiveLinkSubject = InSubject.GetLiveSubject())
+	{
+		LiveLinkSubject->OnStateChanged().BindRaw(this, &FLiveLinkSourceCollection::HandleSubjectStateChanged, Key);
+	}
 
 	{
 		UE::TUniqueLock Lock(SubjectsLock);
@@ -334,7 +343,7 @@ void FLiveLinkSourceCollection::SetSubjectEnabled(FLiveLinkSubjectKey InSubjectK
 
 void FLiveLinkSourceCollection::RemovePendingKill()
 {
-	UE::TMultiUniqueLock<UE::FRecursiveMutex> MultiLock({&SubjectsLock, &SourcesLock});
+	UE::TMultiUniqueLock<UE::FTransactionallySafeRecursiveMutex> MultiLock({&SubjectsLock, &SourcesLock});
 
 	for (int32 SourceIndex = Sources.Num() - 1; SourceIndex >= 0; --SourceIndex)
 	{
@@ -396,7 +405,7 @@ bool FLiveLinkSourceCollection::RequestShutdown()
 
 void FLiveLinkSourceCollection::ForEachSubject(TFunctionRef<void(FLiveLinkCollectionSourceItem&, FLiveLinkCollectionSubjectItem&)> VisitorFunc)
 {
-	UE::TMultiUniqueLock<UE::FRecursiveMutex> MultiLock({&SubjectsLock, &SourcesLock});
+	UE::TMultiUniqueLock<UE::FTransactionallySafeRecursiveMutex> MultiLock({&SubjectsLock, &SourcesLock});
 
 	for (FLiveLinkCollectionSubjectItem& Subject : Subjects)
 	{
@@ -410,7 +419,7 @@ void FLiveLinkSourceCollection::ForEachSubject(TFunctionRef<void(FLiveLinkCollec
 
 void FLiveLinkSourceCollection::ForEachSubject(TFunctionRef<void(const FLiveLinkCollectionSourceItem&, const FLiveLinkCollectionSubjectItem&)> VisitorFunc) const
 {
-	UE::TMultiUniqueLock<UE::FRecursiveMutex> MultiLock({ &SubjectsLock, &SourcesLock });
+	UE::TMultiUniqueLock<UE::FTransactionallySafeRecursiveMutex> MultiLock({ &SubjectsLock, &SourcesLock });
 
 	for (const FLiveLinkCollectionSubjectItem& Subject : Subjects)
 	{
@@ -441,4 +450,9 @@ void FLiveLinkSourceCollection::ForEachSource(TFunctionRef<void(const FLiveLinkC
 	{
 		VisitorFunc(Source);
 	}
+}
+
+void FLiveLinkSourceCollection::HandleSubjectStateChanged(ELiveLinkSubjectState NewState, FLiveLinkSubjectKey SubjectKey)
+{
+	BroadcastOnGameThread(OnLiveLinkSubjectStateChanged(), SubjectKey, NewState);
 }

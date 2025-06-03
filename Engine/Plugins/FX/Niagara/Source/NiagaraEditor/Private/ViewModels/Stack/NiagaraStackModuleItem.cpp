@@ -254,7 +254,17 @@ const UNiagaraStackModuleItem::FCollectedUsageData& UNiagaraStackModuleItem::Get
 				CachedCollectedUsageData.GetValue().bHasReferencedParameterWrite = true;
 		}
 
-
+		if(InputRoot)
+		{
+			if(InputRoot->GetCollectedUsageData().bHasReferencedParameterRead)
+			{
+				CachedCollectedUsageData.GetValue().bHasReferencedParameterRead = true;
+			}
+			if (InputRoot->GetCollectedUsageData().bHasReferencedParameterWrite)
+			{
+				CachedCollectedUsageData.GetValue().bHasReferencedParameterWrite = true;
+			}
+		}
 
 		if (OutputCollection)
 		{
@@ -337,8 +347,9 @@ namespace NiagaraStackModuleItemIssues {
 				break;
 			}
 
-			if (CurrentStackModuleData.ModuleNode->GetScriptData() != nullptr &&
-				CurrentStackModuleData.ModuleNode->GetScriptData()->RequiredDependencies.ContainsByPredicate(
+			UNiagaraNodeFunctionCall* ModuleNode = CurrentStackModuleData.WeakModuleNode.Get();
+			if (ModuleNode && ModuleNode->GetScriptData() != nullptr &&
+				ModuleNode->GetScriptData()->RequiredDependencies.ContainsByPredicate(
 					[&RequiredDependency](const FNiagaraModuleDependency& CurrentRequiredDependency) { return CurrentRequiredDependency.Id == RequiredDependency.Id; }))
 			{
 				LastModuleDataIndexRequiringDependency = StackModuleDataIndex;
@@ -371,12 +382,17 @@ namespace NiagaraStackModuleItemIssues {
 		if (UNiagaraScript::ContainsEquivilentUsage(CompatibleUsages, LastDependentModuleData.Usage))
 		{
 			// If the dependency provider is compatible with the last dependent usage it can be added directly before or after the last dependent.
-			OutTargetOutputNode = FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*LastDependentModuleData.ModuleNode);
-			OutTargetIndex = LastDependentModuleData.Index + (RequiredDependency.Type == ENiagaraModuleDependencyType::PostDependency ? 1 : 0);
+			if ( UNiagaraNodeFunctionCall* ModuleNode = LastDependentModuleData.WeakModuleNode.Get() )
+			{
+				OutTargetOutputNode = FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*ModuleNode);
+				OutTargetIndex = LastDependentModuleData.Index + (RequiredDependency.Type == ENiagaraModuleDependencyType::PostDependency ? 1 : 0);
+			}
 		}
 		else
 		{
 			// Otherwise we need to search for a compatible script to insert the module into.
+			// We always use INDEX_NONE as target index (add to end), because PreDependency and PostDependency across stages doesn't mean much
+			// If a module in ParticleSpawn requires a module in ParticleUpdate, only other ParticleUpdate scripts are relevant for its placement
 			TArray<UNiagaraScript*> OrderedScripts;
 			DependentSystemViewModel->GetOrderedScriptsForEmitterHandleId(EmitterHandleId, OrderedScripts);
 			int32 DependentScriptIndex = OrderedScripts.IndexOfByPredicate([&LastDependentModuleData](UNiagaraScript* Script)
@@ -399,7 +415,7 @@ namespace NiagaraStackModuleItemIssues {
 					if (CompatibleOutputNode != nullptr)
 					{
 						OutTargetOutputNode = CompatibleOutputNode;
-						OutTargetIndex = 0;
+						OutTargetIndex = INDEX_NONE;
 					}
 				}
 			}
@@ -436,7 +452,7 @@ namespace NiagaraStackModuleItemIssues {
 		}
 
 		const TArray<FNiagaraStackModuleData>& StackModuleData = DependentSystemViewModel->GetStackModuleDataByEmitterHandleId(DependentEmitterHandleId);
-		int32 DependentModuleIndex = StackModuleData.IndexOfByPredicate([DependentModuleNode](const FNiagaraStackModuleData& StackModuleDataItem) { return StackModuleDataItem.ModuleNode == DependentModuleNode; });
+		int32 DependentModuleIndex = StackModuleData.IndexOfByPredicate([DependentModuleNode](const FNiagaraStackModuleData& StackModuleDataItem) { return StackModuleDataItem.WeakModuleNode.Get() == DependentModuleNode; });
 		
 		UNiagaraNodeOutput* TargetOutputNode = nullptr;
 		TOptional<int32> TargetIndex;
@@ -603,10 +619,14 @@ namespace NiagaraStackModuleItemIssues {
 
 			if (TargetIndex != INDEX_NONE)
 			{
-				FText FixDescription = FText::Format(LOCTEXT("MoveDependentFixDescriptionFormat", "Move module {0} {1} {2}"), FText::FromString(DependentModuleNode.GetFunctionName()), LocationText, FText::FromString(CurrentStackModuleData.ModuleNode->GetFunctionName()));
-				OutFixes.Add(UNiagaraStackEntry::FStackIssueFix(FixDescription, UNiagaraStackEntry::FStackIssueFixDelegate::CreateStatic(&MoveModuleToFixDependencyIssue,
-					TWeakObjectPtr<UNiagaraSystem>(&DependentSystemViewModel->GetSystem()), DependentEmitterHandleId, TWeakObjectPtr<UNiagaraScript>(&DependentScript), TWeakObjectPtr<UNiagaraNodeFunctionCall>(&DependentModuleNode),
-					CurrentStackModuleData.Usage, CurrentStackModuleData.UsageId, TargetIndex)));
+				UNiagaraNodeFunctionCall* ModuleNode = CurrentStackModuleData.WeakModuleNode.Get();
+				if (ensure(ModuleNode))
+				{
+					FText FixDescription = FText::Format(LOCTEXT("MoveDependentFixDescriptionFormat", "Move module {0} {1} {2}"), FText::FromString(DependentModuleNode.GetFunctionName()), LocationText, FText::FromString(ModuleNode->GetFunctionName()));
+					OutFixes.Add(UNiagaraStackEntry::FStackIssueFix(FixDescription, UNiagaraStackEntry::FStackIssueFixDelegate::CreateStatic(&MoveModuleToFixDependencyIssue,
+						TWeakObjectPtr<UNiagaraSystem>(&DependentSystemViewModel->GetSystem()), DependentEmitterHandleId, TWeakObjectPtr<UNiagaraScript>(&DependentScript), TWeakObjectPtr<UNiagaraNodeFunctionCall>(&DependentModuleNode),
+						CurrentStackModuleData.Usage, CurrentStackModuleData.UsageId, TargetIndex)));
+				}
 			}
 		}
 	}
@@ -663,7 +683,7 @@ namespace NiagaraStackModuleItemIssues {
 		for (int32 WrongVersionDependencyProviderIndex : WrongVersionDependencyProviderIndices)
 		{
 			const FNiagaraStackModuleData& CurrentStackModuleData = StackModuleData[WrongVersionDependencyProviderIndex];
-			UNiagaraNodeFunctionCall* ModuleNode = CurrentStackModuleData.ModuleNode;
+			UNiagaraNodeFunctionCall* ModuleNode = CurrentStackModuleData.WeakModuleNode.Get();
 			
 			if (FindStackModuleItem(SourceSystemViewModel, SourceEmitterHandleId, ModuleNode) == nullptr)
 			{
@@ -718,17 +738,26 @@ namespace NiagaraStackModuleItemIssues {
 		for (int32 DisabledDependencyProviderIndex : DisabledDependencyProviderIndices)
 		{
 			const FNiagaraStackModuleData& CurrentStackModuleData = StackModuleData[DisabledDependencyProviderIndex];
-			FText FixDescription = FText::Format(LOCTEXT("EnableDependencyProviderFixDescriptionFormat", "Enable module {0} which provides the dependency."),
-				FText::FromString(CurrentStackModuleData.ModuleNode->GetFunctionName()));
-			OutFixes.Add(UNiagaraStackEntry::FStackIssueFix(FixDescription, UNiagaraStackEntry::FStackIssueFixDelegate::CreateStatic(&EnableModuleToFixDependencyIssue,
-				TWeakObjectPtr<UNiagaraNodeFunctionCall>(CurrentStackModuleData.ModuleNode))));
+			UNiagaraNodeFunctionCall* ModuleNode = CurrentStackModuleData.WeakModuleNode.Get();
+			if (ensure(ModuleNode))
+			{
+				FText FixDescription = FText::Format(LOCTEXT("EnableDependencyProviderFixDescriptionFormat", "Enable module {0} which provides the dependency."),
+					FText::FromString(ModuleNode->GetFunctionName()));
+				OutFixes.Add(UNiagaraStackEntry::FStackIssueFix(FixDescription, UNiagaraStackEntry::FStackIssueFixDelegate::CreateStatic(&EnableModuleToFixDependencyIssue,
+					TWeakObjectPtr<UNiagaraNodeFunctionCall>(ModuleNode))));
+			}
 		}
 	}
 
 	bool IsCorrectDependencyVersion(const FNiagaraStackModuleData& StackModuleData, const FNiagaraModuleDependency& SourceModuleRequiredDependency)
 	{
-		FVersionedNiagaraScriptData* ScriptData = StackModuleData.ModuleNode->FunctionScript->GetScriptData(StackModuleData.ModuleNode->SelectedScriptVersion);
-		return SourceModuleRequiredDependency.IsVersionAllowed(ScriptData->Version);
+		UNiagaraNodeFunctionCall* ModuleNode = StackModuleData.WeakModuleNode.Get();
+		if (ensure(ModuleNode))
+		{
+			FVersionedNiagaraScriptData* ScriptData = ModuleNode->FunctionScript->GetScriptData(ModuleNode->SelectedScriptVersion);
+			return SourceModuleRequiredDependency.IsVersionAllowed(ScriptData->Version);
+		}
+		return false;
 	}
 
 	void GenerateDependencyIssues(
@@ -747,7 +776,7 @@ namespace NiagaraStackModuleItemIssues {
 		}
 
 		FVersionedNiagaraScriptData* ScriptData = SourceModuleNode.FunctionScript->GetScriptData(SourceModuleNode.SelectedScriptVersion);
-		int32 ModuleIndex = SourceStackModuleData.IndexOfByPredicate([&SourceModuleNode](const FNiagaraStackModuleData& ModuleData) { return ModuleData.ModuleNode == &SourceModuleNode; });
+		int32 ModuleIndex = SourceStackModuleData.IndexOfByPredicate([&SourceModuleNode](const FNiagaraStackModuleData& ModuleData) { return ModuleData.WeakModuleNode.Get() == &SourceModuleNode; });
 		if (ensureMsgf(ModuleIndex != INDEX_NONE, TEXT("In system %s, module %s (%s) did not exist in the stack module data."),
 			*SourceSystemViewModel->GetSystem().GetPathName(), *SourceModuleNode.GetFunctionName(), *SourceModuleNode.GetName()))
 		{
@@ -775,11 +804,12 @@ namespace NiagaraStackModuleItemIssues {
 				for (int32 DependencyProviderIndex : DependencyProviderIndices)
 				{
 					const FNiagaraStackModuleData& DependencyProviderData = SourceStackModuleData[DependencyProviderIndex];
+					UNiagaraNodeFunctionCall* ModuleNode = DependencyProviderData.WeakModuleNode.Get();
 					bool bCorrectOrder =
 						(SourceRequiredDependency.Type == ENiagaraModuleDependencyType::PreDependency && DependencyProviderIndex < ModuleIndex) ||
 						(SourceRequiredDependency.Type == ENiagaraModuleDependencyType::PostDependency && DependencyProviderIndex > ModuleIndex);
 					bool bCorrectVersion = IsCorrectDependencyVersion(DependencyProviderData, SourceRequiredDependency);
-					bool bEnabled = DependencyProviderData.ModuleNode->GetDesiredEnabledState() == ENodeEnabledState::Enabled;
+					bool bEnabled = ModuleNode && ModuleNode->GetDesiredEnabledState() == ENodeEnabledState::Enabled;
 					bool bUsageIsSupported = UNiagaraScript::ContainsEquivilentUsage(SupportedUsages, DependencyProviderData.Usage);
 
 					if (bEnabled && bCorrectOrder && bCorrectVersion)
@@ -1313,6 +1343,23 @@ void UNiagaraStackModuleItem::SetIsEnabledInternal(bool bInIsEnabled)
 	OnRequestFullRefreshDeferred().Broadcast();
 }
 
+bool UNiagaraStackModuleItem::SupportsDebugDraw() const
+{
+	return GetModuleNode().ContainsDebugSwitch();
+}
+
+TOptional<FText> UNiagaraStackModuleItem::GetDebugDrawTooltip() const
+{
+	if (FVersionedNiagaraScriptData* ScriptData = GetModuleNode().GetScriptData())
+	{
+		if (ScriptData->DebugDrawMessage.IsEmpty() == false)
+		{
+			return ScriptData->DebugDrawMessage;
+		}
+	}
+	return {};
+}
+
 bool UNiagaraStackModuleItem::IsDebugDrawEnabled() const
 {
 	return FunctionCallNode->DebugState != ENiagaraFunctionDebugState::NoDebug;
@@ -1718,9 +1765,9 @@ FText UNiagaraStackModuleItem::GetInheritanceMessage() const
 	return LOCTEXT("ModuleItemInheritanceMessage", "This module is inherited from a parent emitter.  Inherited modules\ncan only be moved, deleted, and versioned while editing the parent emitter.");
 }
 
-FNiagaraHierarchyIdentity UNiagaraStackModuleItem::DetermineSummaryIdentity() const
+FHierarchyElementIdentity UNiagaraStackModuleItem::DetermineSummaryIdentity() const
 {
-	FNiagaraHierarchyIdentity Identity;
+	FHierarchyElementIdentity Identity;
 	Identity.Guids.Add(GetModuleNode().NodeGuid);
 	return Identity;
 }

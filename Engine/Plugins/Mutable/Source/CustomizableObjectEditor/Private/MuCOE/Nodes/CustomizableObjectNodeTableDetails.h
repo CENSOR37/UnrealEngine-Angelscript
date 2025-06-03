@@ -106,7 +106,7 @@ private:
 	void OnThumbnailColumnComboBoxSelectionReset();
 
 
-	// Version Control Category -------------
+	// Compilation Restrictions Category -------------
 
 	// Generates MutableMetadata columns combobox options
 	// Returns the current selected option or a null pointer

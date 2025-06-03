@@ -26,6 +26,7 @@
 #include "FileHelpers.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "ISourceControlModule.h"
 #include "ISourceControlOperation.h"
@@ -45,6 +46,7 @@
 #include "Particles/ParticleEmitter.h"
 #include "Particles/ParticleSystem.h"
 #include "PlatformInfo.h"
+#include "Serialization/BulkDataRegistry.h"
 #include "SourceControlHelpers.h"
 #include "SourceControlOperations.h"
 #include "StaticMeshCompiler.h"
@@ -137,7 +139,7 @@ int32 UResavePackagesCommandlet::InitializeResaveParameters( const TArray<FStrin
 	for( int32 SwitchIdx = 0; SwitchIdx < Switches.Num(); SwitchIdx++ )
 	{
 		FString Package;
-		FString PackageFolder;
+		FString PackageFolderArg;
 		FString Maps;
 		FString File;
 		const FString& CurrentSwitch = Switches[ SwitchIdx ];
@@ -155,20 +157,26 @@ int32 UResavePackagesCommandlet::InitializeResaveParameters( const TArray<FStrin
 			
 			bExplicitPackages = true;
 		}
-		else if( FParse::Value( *CurrentSwitch, TEXT( "PACKAGEFOLDER="), PackageFolder ) )
+		else if( FParse::Value( *CurrentSwitch, TEXT( "PACKAGEFOLDER="), PackageFolderArg) )
 		{
-			FPaths::NormalizeDirectoryName(PackageFolder);
-
-			TArray<FString> FilesInPackageFolder;
-			FPackageName::FindPackagesInDirectory(FilesInPackageFolder, PackageFolder);
-			for( int32 FileIndex = 0; FileIndex < FilesInPackageFolder.Num(); FileIndex++ )
+			// Allow support for -PACKAGEFOLDER=Value1+Value2+Value3
+			TArray<FString> PackageFolders;
+			PackageFolderArg.ParseIntoArray(PackageFolders, TEXT("+"));
+			for (FString& PackageFolder : PackageFolders)
 			{
-				FString PackageFile(FilesInPackageFolder[FileIndex]);
-				FPaths::MakeStandardFilename(PackageFile);
-				PackageNames.Add( *PackageFile );
+				FPaths::NormalizeDirectoryName(PackageFolder);
+
+				TArray<FString> FilesInPackageFolder;
+				FPackageName::FindPackagesInDirectory(FilesInPackageFolder, PackageFolder);
+				for( int32 FileIndex = 0; FileIndex < FilesInPackageFolder.Num(); FileIndex++ )
+				{
+					FString PackageFile(FilesInPackageFolder[FileIndex]);
+					FPaths::MakeStandardFilename(PackageFile);
+					PackageNames.Add( *PackageFile );
+				}
 			}
 
-			UE_CLOG(PackageNames.IsEmpty(), LogContentCommandlet, Warning, TEXT("Failed to find any packages in folder: '%s'"), *PackageFolder);
+			UE_CLOG(PackageNames.IsEmpty(), LogContentCommandlet, Warning, TEXT("Failed to find any packages in folder: '%s'"), *PackageFolderArg);
 			bExplicitPackages = true;
 		}
 		else if (FParse::Value(*CurrentSwitch, TEXT("MAP="), Maps))
@@ -376,6 +384,12 @@ int32 UResavePackagesCommandlet::InitializeResaveParameters( const TArray<FStrin
 			*SystemNames);
 		bResaveOnDemand = true;
 		UE::SavePackageUtilities::OnAddResaveOnDemandPackage.BindUObject(this, &UResavePackagesCommandlet::OnAddResaveOnDemandPackage);
+
+		if (!IBulkDataRegistry::IsEnabled() && ResaveOnDemandSystems.Contains(FName("bulkdataduplicates")))
+		{
+			UE_LOG(LogContentCommandlet, Error, TEXT("The BulkDataRegistry must be enabled to use -ResaveOnDemand=BulkDataDuplicates! Try using the -AllowCommandletBulkDataRegistry cmdline switch."));
+			return 1;
+		}
 	}
 
 	// This option allows the dependency graph and soft object path redirect map to be populated. This is useful if you want soft object references to redirectors to be followed to the destination asset at save time.
@@ -858,8 +872,11 @@ void UResavePackagesCommandlet::LoadAndSaveOnePackage(const FString& Filename)
 			if (bResaveOnDemand && bSavePackage)
 			{
 				// Finish all async loading for the package, in case the systems marking it for load do so only from the async loading
-				FAssetCompilingManager::Get().FinishAllCompilation();
-				FlushAsyncLoading();
+				{
+					TRACE_CPUPROFILER_EVENT_SCOPE(UResavePackagesCommandlet::LoadAndSaveOnePackage::ResaveOnDemandFlush);
+					FAssetCompilingManager::Get().FinishAllCompilation();
+					FlushAsyncLoading();
+				}
 				// Skip saving the package if no systems requested it
 				FScopeLock ScopeLock(&ResaveOnDemandPackagesLock);
 				bSavePackage = ResaveOnDemandPackages.Contains(Package->GetFName());
@@ -867,22 +884,21 @@ void UResavePackagesCommandlet::LoadAndSaveOnePackage(const FString& Filename)
 
 			if (bSavePackage == true)
 			{
-				bool bIsEmpty = true;
-				// Check to see if this package contains only metadata, and if so delete the package instead of resaving it
-
-				TArray<UObject *> ObjectsInOuter;
+				TArray<UObject*> ObjectsInOuter;
 				GetObjectsWithOuter(Package, ObjectsInOuter);
-				for (UObject* Obj : ObjectsInOuter)
+
 				{
-					if (!Obj->IsA(UMetaData::StaticClass()))
-					{
-						// This package has a real object
-						bIsEmpty = false;
-						break;
-					}
+					// Added to guard against FBulkData being used in an async task while ::ResetLoaders is called later on this thread.
+					// Can be removed when bulkdata attachment issues are sorted.
+					// If this shows up as a perf issue we could consider only waiting if the package's FLinkerLoad has attached
+					// FBulkData.
+					// NOTE: This call will wait for any async job related to one of the UObjects in the package, the ::FinishAllCompilation
+					// call above (if bResaveOnDemand is true) will wait for all sync compilation jobs to complete.
+					TRACE_CPUPROFILER_EVENT_SCOPE(UResavePackagesCommandlet::LoadAndSaveOnePackage::FinishCompilationForObjects);
+					FAssetCompilingManager::Get().FinishCompilationForObjects(ObjectsInOuter);
 				}
 
-				if (bIsEmpty)
+				if (ObjectsInOuter.IsEmpty())
 				{
 					bSavePackage = false;
 					Package = nullptr;
@@ -943,6 +959,11 @@ void UResavePackagesCommandlet::LoadAndSaveOnePackage(const FString& Filename)
 							VerboseMessage(TEXT("Post ForceGetStatus2"));
 						}
 					}
+					else if (!ISourceControlModule::Get().GetProvider().UsesCheckout())
+					{
+						// Handle git which does not set files readonly and does not use checkout
+						FilesToSubmit.AddUnique(*Filename);
+					}
 
 					// Update the readonly state now that source control has had a chance to run
 					bIsReadOnly = IFileManager::Get().IsReadOnly(*Filename);
@@ -969,8 +990,7 @@ void UResavePackagesCommandlet::LoadAndSaveOnePackage(const FString& Filename)
 							*Filename,Linker->Summary.GetFileVersionUE().ToValue(), Linker->Summary.GetFileVersionLicenseeUE(), GPackageFileUEVersion.ToValue(), VER_LATEST_ENGINE_LICENSEEUE4 );
 					}
 
-					const static bool bKeepPackageGUIDOnSave = FParse::Param(FCommandLine::Get(), TEXT("KeepPackageGUIDOnSave"));
-					ESaveFlags SaveFlags = bKeepPackageGUIDOnSave ? SAVE_KeepGUID : SAVE_None;
+					ESaveFlags SaveFlags = SAVE_None;
 					
 					if (bIsReadOnly == false || SourceControlQueue == nullptr)
 					{
@@ -1007,6 +1027,11 @@ void UResavePackagesCommandlet::LoadAndSaveOnePackage(const FString& Filename)
 			if (FApp::CanEverRender())
 			{
 				FAssetCompilingManager::Get().FinishAllCompilation();
+			}
+
+			if (IBulkDataRegistry::IsEnabled())
+			{
+				FTickableEditorObject::TickObjects(0.0f);
 			}
 
 			if (GarbageCollectionFrequency > 1)
@@ -1147,6 +1172,11 @@ int32 UResavePackagesCommandlet::Main( const FString& Params )
 	bSkipCheckedOutFiles = Switches.Contains(TEXT("SkipCheckedOutPackages"));
 	/** if we should auto checkin packages that were checked out**/
 	bAutoCheckIn = bAutoCheckOut && (Switches.Contains(TEXT("AutoCheckIn")) || Switches.Contains(TEXT("AutoSubmit")));
+	if (!ISourceControlModule::Get().GetProvider().UsesCheckout())
+	{
+		// Handle git which does not set files readonly and does not use checkout
+		bAutoCheckIn = Switches.Contains(TEXT("AutoCheckIn")) || Switches.Contains(TEXT("AutoSubmit"));
+	}
 	/** if we should skip trying to virtualize packages being checked in **/
 	bSkipVirtualization = Switches.Contains(TEXT("SkipVirtualization"));
 	/** determine if we are building lighting for the map packages on the pass. **/
@@ -1175,6 +1205,14 @@ int32 UResavePackagesCommandlet::Main( const FString& Params )
 	/** determine if we are building navigation data for the map packages on the pass. **/
 	bShouldBuildNavigationData = Switches.Contains(TEXT("BuildNavigationData"));
 
+	// UE_DEPRECATED(5.6)
+	bool bKeepPackageGUIDOnSave = FParse::Param(FCommandLine::Get(), TEXT("KeepPackageGUIDOnSave"));
+	if (bKeepPackageGUIDOnSave)
+	{
+		UE_LOG(LogContentCommandlet, Warning,
+			TEXT("KeepPackageGUIDOnSave is no longer supported, because package save no longer records arbitrary guids but instead records a hash of the package's bytes - PackageSavedHash."));
+	}
+
 	/** check for filtering packages by collection. **/
 	FString FilterByCollection;
 	FParse::Value(*Params, TEXT("FilterByCollection="), FilterByCollection);
@@ -1183,8 +1221,12 @@ int32 UResavePackagesCommandlet::Main( const FString& Params )
 	if (!FilterByCollection.IsEmpty())
 	{
 		ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
+		TSharedPtr<ICollectionContainer> CollectionContainer;
+		FName CollectionName;
+		ECollectionShareType::Type ShareType = ECollectionShareType::CST_All;
 		TArray<FSoftObjectPath> CollectionAssets;
-		if (!CollectionManager.GetAssetsInCollection(FName(*FilterByCollection), ECollectionShareType::CST_All, CollectionAssets))
+		if (!CollectionManager.TryParseCollectionPath(FilterByCollection, &CollectionContainer, &CollectionName, &ShareType) ||
+			!CollectionContainer->GetAssetsInCollection(CollectionName, ShareType, CollectionAssets))
 		{
 			UE_LOG(LogContentCommandlet, Warning, TEXT("Could not get assets in collection '%s'. Skipping filter."), *FilterByCollection);
 		}
@@ -1906,7 +1948,7 @@ void UResavePackagesCommandlet::PerformAdditionalOperations(class UWorld* World,
 
 	bool bRevertCheckedOutFilesIfNotSaving = true;
 
-	const bool bFixupRedirects = (Switches.Contains(TEXT("FixupRedirects")) || Switches.Contains(TEXT("FixupRedirectors")));
+	const bool bAllowExternalPackageResaves = !Switches.Contains(TEXT("FixupRedirects")) && !Switches.Contains(TEXT("FixupRedirectors")) && !Switches.Contains(TEXT("NoExternalPackages"));
 	const bool bShouldBuildTextureStreamingForWorld = bShouldBuildTextureStreaming && !bShouldBuildTextureStreamingForAll;
 	const bool bBuildingNonHLODData = (bShouldBuildLighting || bShouldBuildTextureStreamingForWorld || bShouldBuildReflectionCaptures);
 
@@ -1918,7 +1960,7 @@ void UResavePackagesCommandlet::PerformAdditionalOperations(class UWorld* World,
 	const int32 DefaultExternalActorGCFreq = 2048;
 
 	// Load and Save Level's external packages
- 	if (!bResaveWorldPartitionExternalPackages && !bFixupRedirects)
+ 	if (!bResaveWorldPartitionExternalPackages && bAllowExternalPackageResaves)
 	{
 		// Use a default GC frequency for external actors if GarbageCollectionFrequency is 0.
 		TGuardValue<int32> ScopedGCFreq(GarbageCollectionFrequency, GarbageCollectionFrequency ? GarbageCollectionFrequency : DefaultExternalActorGCFreq);
@@ -1956,7 +1998,7 @@ void UResavePackagesCommandlet::PerformAdditionalOperations(class UWorld* World,
 		// Use a default GC frequency for external actors if GarbageCollectionFrequency is 0.
 		TGuardValue<int32> ScopedGCFreq(GarbageCollectionFrequency, GarbageCollectionFrequency ? GarbageCollectionFrequency : DefaultExternalActorGCFreq);
 
-		if (!bFixupRedirects)
+		if (bAllowExternalPackageResaves)
 		{
 			auto ResaveExternalPackage = [this](const UPackage* Package)
 			{
@@ -2771,10 +2813,15 @@ int32 UWrangleContentCommandlet::Main( const FString& Params )
 			for (FConfigSectionMap::TConstIterator CollectionIt(*CollectionsToFullyLoadSection); CollectionIt; ++CollectionIt)
 			{
 				CollectionAssets.Reset();
-				FString CollectionName = CollectionIt.Value().GetValue();
-				if (!CollectionManager.GetAssetsInCollection(FName(*CollectionName), ECollectionShareType::CST_All, CollectionAssets))
+				const FString& Collection = CollectionIt.Value().GetValue();
+
+				TSharedPtr<ICollectionContainer> CollectionContainer;
+				FName CollectionName;
+				ECollectionShareType::Type ShareType = ECollectionShareType::CST_All;
+				if (!CollectionManager.TryParseCollectionPath(Collection, &CollectionContainer, &CollectionName, &ShareType) ||
+					!CollectionContainer->GetAssetsInCollection(CollectionName, ShareType, CollectionAssets))
 				{
-					UE_LOG(LogContentCommandlet, Warning, TEXT("Could not get assets in collection '%s'. Skipping filter."), *CollectionName);
+					UE_LOG(LogContentCommandlet, Warning, TEXT("Could not get assets in collection '%s'. Skipping filter."), *Collection);
 				}
 				else
 				{
@@ -3649,7 +3696,7 @@ int32 UStaticMeshMinLodCommandlet::Main(const FString& Params)
 	bool bNoSourceControl = FParse::Param(*Params, TEXT("nosourcecontrol"));
 	bool bGenerateCollections = FParse::Param(*Params, TEXT("collections"));
 	ISourceControlProvider* SourceControlProvider = bNoSourceControl ? nullptr : &ISourceControlModule::Get().GetProvider();
-	ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
+	const TSharedRef<ICollectionContainer>& CollectionContainer = FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer();
 
 	struct OverrideGroupInfo
 	{
@@ -3776,9 +3823,9 @@ int32 UStaticMeshMinLodCommandlet::Main(const FString& Params)
 
 		if (bGenerateCollections)
 		{
-			if (!CollectionManager.CollectionExists(Pair.Key, ECollectionShareType::CST_Local))
+			if (!CollectionContainer->CollectionExists(Pair.Key, ECollectionShareType::CST_Local))
 			{
-				CollectionManager.CreateCollection(Pair.Key, ECollectionShareType::CST_Local, ECollectionStorageMode::Static);
+				CollectionContainer->CreateCollection(Pair.Key, ECollectionShareType::CST_Local, ECollectionStorageMode::Static);
 			}
 		}
 
@@ -3792,13 +3839,13 @@ int32 UStaticMeshMinLodCommandlet::Main(const FString& Params)
 
 			if (bGenerateCollections)
 			{
-				CollectionManager.AddToCollection(Pair.Key, ECollectionShareType::CST_Local, FSoftObjectPath(Info.Paths[i]));
+				CollectionContainer->AddToCollection(Pair.Key, ECollectionShareType::CST_Local, FSoftObjectPath(Info.Paths[i]));
 			}
 		}
 
 		if (bGenerateCollections)
 		{
-			CollectionManager.SaveCollection(Pair.Key, ECollectionShareType::CST_Local);
+			CollectionContainer->SaveCollection(Pair.Key, ECollectionShareType::CST_Local);
 		}
 
 		UE_LOG(LogContentCommandlet, Display, TEXT("-------------------------------------------------------------------"));
@@ -3894,9 +3941,7 @@ int32 ULandscapeGrassTypeCommandlet::Main(const FString& Params)
 	}
 
 	bool bNoSourceControl = FParse::Param(*Params, TEXT("nosourcecontrol"));
-	bool bGenerateCollections = FParse::Param(*Params, TEXT("collections"));
 	ISourceControlProvider* SourceControlProvider = bNoSourceControl ? nullptr : &ISourceControlModule::Get().GetProvider();
-	ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
 
 	// Load the asset registry module
 	FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));

@@ -59,11 +59,6 @@ FString FSoftObjectProperty::GetCPPMacroType( FString& ExtendedTypeText ) const
 	return TEXT("SOFTOBJECT");
 }
 
-FString FSoftObjectProperty::GetCPPTypeForwardDeclaration() const
-{
-	return FString::Printf(TEXT("class %s%s;"), PropertyClass->GetPrefixCPP(), *PropertyClass->GetName());
-}
-
 FName FSoftObjectProperty::GetID() const
 {
 	// SoftClass shares the same tag, they are binary compatible
@@ -103,7 +98,7 @@ void FSoftObjectProperty::SerializeItem( FStructuredArchive::FSlot Slot, void* V
 		{
 			if (OldValue.GetUniqueID() != ((FSoftObjectPtr*)Value)->GetUniqueID())
 			{
-				CheckValidObject(Value, nullptr); // FSoftObjectProperty is never non-nullable at this point so it's ok to pass null as the current value
+				CheckValidObject(Value, nullptr, Defaults); // FSoftObjectProperty is never non-nullable at this point so it's ok to pass null as the current value
 			}
 		}
 #endif

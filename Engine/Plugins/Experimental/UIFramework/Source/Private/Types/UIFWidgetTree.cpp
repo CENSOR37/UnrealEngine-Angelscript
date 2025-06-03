@@ -142,6 +142,7 @@ void FUIFrameworkWidgetTree::PostReplicatedAdd(const TArrayView<int32> AddedIndi
 			{
 				WidgetByIdMap.FindOrAdd(Entry.ParentId) = Entry.Parent;
 			}
+ 			LocalOnWidgetAdded.Broadcast(Entry.Child);
 		}
 	}
 }
@@ -221,18 +222,7 @@ void FUIFrameworkWidgetTree::AuthorityAddChildInternal(UUIFrameworkWidget* Paren
 			//If the outer is the transient package, then there are no replication owner yet and it safe to rename it with the correct new outer.
 			//If the Outer is not the transient, then the widget got replicated with another player.There are no "reset" and we should duplicate and delete the object.
 			//For now only do the rename.It works but it is not the best.
-
-			UObject* OldOuter = Child->GetOuter();
-
-			UE_AUTORTFM_OPEN
-			{
-				Child->Rename(nullptr, ReplicatedOwner);
-			};
-
-			UE_AUTORTFM_ONABORT(Child, OldOuter)
-			{
-				Child->Rename(nullptr, OldOuter);
-			};
+ 			Child->Rename(nullptr, ReplicatedOwner);
 		}
 	}
 
@@ -338,26 +328,26 @@ bool FUIFrameworkWidgetTree::AuthorityRemoveChildRecursiveInternal(UUIFrameworkW
 
 	Widget->AuthoritySetWidgetTreeOwner(nullptr);
 	const FObjectKey WidgetKey = Widget;
-	if (int32* PreviousEntryIndexPtr = AuthorityIndexByWidgetMap.Find(WidgetKey))
+	int32 PreviousEntryIndex = INDEX_NONE;
+	if (AuthorityIndexByWidgetMap.RemoveAndCopyValue(WidgetKey, PreviousEntryIndex))
 	{
-		check(Entries.IsValidIndex(*PreviousEntryIndexPtr));
+		check(Entries.IsValidIndex(PreviousEntryIndex));
 
-		AuthorityIndexByWidgetMap.Remove(WidgetKey);
 		WidgetByIdMap.Remove(Widget->GetWidgetId());
 
 		if (ensure(ReplicatedOwner) && ReplicatedOwner->IsUsingRegisteredSubObjectList())
 		{
-			ReplicatedOwner->RemoveReplicatedSubObject(Widget);
+			ReplicatedOwner->DestroyReplicatedSubObjectOnRemotePeers(Widget);
 		}
 
-		Entries.RemoveAtSwap(*PreviousEntryIndexPtr);
+		Entries.RemoveAtSwap(PreviousEntryIndex);
 
 		// Fix up the swap item
-		if (Entries.IsValidIndex(*PreviousEntryIndexPtr))
+		if (Entries.IsValidIndex(PreviousEntryIndex))
 		{
-			if (int32* FixUpChildIndexPtr = AuthorityIndexByWidgetMap.Find(FObjectKey(Entries[*PreviousEntryIndexPtr].Child)))
+			if (int32* FixUpChildIndexPtr = AuthorityIndexByWidgetMap.Find(FObjectKey(Entries[PreviousEntryIndex].Child)))
 			{
-				*FixUpChildIndexPtr = *PreviousEntryIndexPtr;
+				*FixUpChildIndexPtr = PreviousEntryIndex;
 			}
 		}
 
@@ -397,7 +387,7 @@ void FUIFrameworkWidgetTree::AuthorityRemoveAllWidgetsFromActorChannel()
 		{
 			if (Entry.Child && ReplicatedOwner->IsReplicatedSubObjectRegistered(Entry.Child))
 			{
-				ReplicatedOwner->RemoveReplicatedSubObject(Entry.Child);
+				ReplicatedOwner->DestroyReplicatedSubObjectOnRemotePeers(Entry.Child);
 			}
 		}
 	}
@@ -405,11 +395,10 @@ void FUIFrameworkWidgetTree::AuthorityRemoveAllWidgetsFromActorChannel()
 
 FUIFrameworkWidgetTreeEntry* FUIFrameworkWidgetTree::LocalGetEntryByReplicationId(int32 ReplicationId)
 {
-	if (const int32* Index = ItemMap.Find(ReplicationId))
+	return Entries.FindByPredicate([ReplicationId](const FUIFrameworkWidgetTreeEntry& Entry)
 	{
-		return &Entries[*Index];
-	}
-	return nullptr;
+		return Entry.ReplicationID == ReplicationId;
+	});
 }
 
 const FUIFrameworkWidgetTreeEntry* FUIFrameworkWidgetTree::LocalGetEntryByReplicationId(int32 ReplicationId) const
@@ -426,6 +415,35 @@ UUIFrameworkWidget* FUIFrameworkWidgetTree::FindWidgetById(FUIFrameworkWidgetId 
 const UUIFrameworkWidget* FUIFrameworkWidgetTree::FindWidgetById(FUIFrameworkWidgetId WidgetId) const
 {
 	return const_cast<FUIFrameworkWidgetTree*>(this)->FindWidgetById(WidgetId);
+}
+
+const FUIFrameworkWidgetTreeEntry* FUIFrameworkWidgetTree::FindRootEntryById(FUIFrameworkWidgetId WidgetId) const
+{
+	FUIFrameworkWidgetId NextWidgetId = WidgetId;
+	while (NextWidgetId.IsValid())
+	{
+		const FUIFrameworkWidgetTreeEntry* Entry = Entries.FindByPredicate([NextWidgetId](const FUIFrameworkWidgetTreeEntry& Entry)
+			{
+				return Entry.ChildId == NextWidgetId;
+			});
+
+		if (Entry)
+		{
+			if (Entry->ParentId.IsRoot())
+			{
+				return Entry;
+			}
+			else
+			{
+				NextWidgetId = Entry->ParentId;
+			}
+		}
+		else
+		{
+			return nullptr;
+		}
+	}
+	return nullptr;
 }
 
 #if UE_UIFRAMEWORK_WITH_DEBUG

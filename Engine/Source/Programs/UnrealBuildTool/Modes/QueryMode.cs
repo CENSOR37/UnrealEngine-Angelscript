@@ -22,7 +22,9 @@ namespace UnrealBuildTool
 		Capabilities,
 		AvailableTargets,
 		TargetDetails,
+		TargetModuleReferences,
 	}
+
 	internal class TargetIntellisenseInfo
 	{
 		internal class CompileSettings
@@ -53,6 +55,7 @@ namespace UnrealBuildTool
 			}
 			return null;
 		}
+
 		public UEBuildModule? FindModuleForDirectory(DirectoryReference Directory)
 		{
 			DirectoryReference? Dir = Directory;
@@ -114,6 +117,9 @@ namespace UnrealBuildTool
 		[CommandLine("-Indented")]
 		public bool bIndented;
 
+		[CommandLine("-NoIntellisense")]
+		public bool bNoIntellisense = false;
+
 		private BuildConfiguration BuildConfiguration = new();
 
 		public override Task<int> ExecuteAsync(CommandLineArguments Arguments, ILogger Logger)
@@ -169,6 +175,9 @@ namespace UnrealBuildTool
 				case QueryType.TargetDetails:
 					Logger.LogInformation("QueryTargetDetails");
 					return QueryTargetDetails(Arguments, Logger, ResponseOptions);
+				case QueryType.TargetModuleReferences:
+					Logger.LogInformation("QueryTargetModuleReferences");
+					return QueryTargetModuleReferences(Arguments, Logger, ResponseOptions);
 			}
 
 			return Task.FromResult(0);
@@ -190,7 +199,7 @@ namespace UnrealBuildTool
 		{
 			var Reply = new
 			{
-				Queries = new List<string> { QueryType.Capabilities.ToString(), QueryType.AvailableTargets.ToString(), QueryType.TargetDetails.ToString() }
+				Queries = new List<string> { QueryType.Capabilities.ToString(), QueryType.AvailableTargets.ToString(), QueryType.TargetDetails.ToString(), QueryType.TargetModuleReferences.ToString() }
 			};
 			await WriteResultsAsync(Reply, JsonOptions, Logger);
 			return 0;
@@ -200,7 +209,7 @@ namespace UnrealBuildTool
 		{
 			try
 			{
-				GenerateProjectFilesMode.TryParseProjectFileArgument(Arguments, Logger, out FileReference? ProjectFileArg);
+				Utils.TryParseProjectFileArgument(Arguments, Logger, out FileReference? ProjectFileArg);
 
 				List<UnrealTargetPlatform> Platforms = new();
 				foreach (UnrealTargetPlatform Platform in UnrealTargetPlatform.GetValidPlatforms())
@@ -265,8 +274,8 @@ namespace UnrealBuildTool
 								bool bUsePrecompiled = false;
 
 								// Prevent multiple conflicting processes building TargetRules at the same time
-								string MutexName = SingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_QueryMode_UEBuildTarget-Create", Unreal.RootDirectory.FullName);
-								using (new SingleInstanceMutex(MutexName, true))
+								string MutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_QueryMode_UEBuildTarget-Create", Unreal.RootDirectory);
+								using (new GlobalSingleInstanceMutex(MutexName, true))
 								{
 									CurrentTarget = UEBuildTarget.Create(TargetDescriptors[0], false, false, bUsePrecompiled, TargetDescriptors[0].IntermediateEnvironment, NullLogger.Instance);
 								}
@@ -333,7 +342,7 @@ namespace UnrealBuildTool
 				return 1;
 			}
 
-			GenerateProjectFilesMode.TryParseProjectFileArgument(Arguments, Logger, out FileReference? ProjectFileArg);
+			Utils.TryParseProjectFileArgument(Arguments, Logger, out FileReference? ProjectFileArg);
 			List<string> RawArgs = new List<string> { TargetName, TargetConfiguration, TargetPlatform };
 			if (ProjectFileArg != null)
 			{
@@ -362,8 +371,191 @@ namespace UnrealBuildTool
 					bool bUsePrecompiled = false;
 
 					// Prevent multiple conflicting processes building TargetRules at the same time
-					string MutexName = SingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_QueryMode_UEBuildTarget-Create", Unreal.RootDirectory.FullName);
-					using (new SingleInstanceMutex(MutexName, true))
+					string MutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_QueryMode_UEBuildTarget-Create", Unreal.RootDirectory);
+					using (new GlobalSingleInstanceMutex(MutexName, true))
+					{
+						CurrentTarget = UEBuildTarget.Create(TargetDescriptors[0], false, false, bUsePrecompiled, TargetDescriptors[0].IntermediateEnvironment, Logger);
+					}
+				}
+
+				UEBuildBinary? LaunchBinary = CurrentTarget.Binaries.FirstOrDefault(Binary => Binary.Modules.Any(Module => Module.Name == CurrentTarget.Rules.LaunchModuleName));
+				if (LaunchBinary == null)
+				{
+					throw new BuildException("Unable to find launch binary for target");
+				}
+
+				LaunchSettings CurrentLaunchSettings = new LaunchSettings();
+				CurrentLaunchSettings.Description = $"{CurrentTarget.TargetName} {CurrentTarget.Configuration} {CurrentTarget.Platform}";
+				CurrentLaunchSettings.BinaryPath = LaunchBinary.OutputFilePath.FullName;
+				if (CurrentTarget.ProjectFile != null && CurrentTarget.TargetType != TargetType.Program)
+				{
+					CurrentLaunchSettings.Arguments.Add(CurrentTarget.ProjectFile.FullName);
+				}
+
+				TargetIntellisenseInfo? CurrentTargetIntellisenseInfo = null;
+				if (!bNoIntellisense)
+				{
+					// Create the makefile for the target and export the module information
+					{
+						using ISourceFileWorkingSet WorkingSet = new EmptySourceFileWorkingSet();
+						TargetMakefile Makefile;
+						try
+						{
+							Makefile = await BuildMode.CreateMakefileAsync(BuildConfiguration, TargetDescriptors[0], WorkingSet, Logger);
+						}
+						finally
+						{
+							SourceFileMetadataCache.SaveAll();
+						}
+					}
+
+					CurrentTargetIntellisenseInfo = new TargetIntellisenseInfo();
+					// Partially duplicated from UEBuildTarget.Build because we just want to get C++ compile actions without running UHT
+					// or generating link actions / full dependency graph 
+					CppConfiguration CppConfiguration = UEBuildTarget.GetCppConfiguration(CurrentTarget.Configuration);
+					SourceFileMetadataCache MetadataCache = SourceFileMetadataCache.CreateHierarchy(null, Logger);
+					CppCompileEnvironment GlobalCompileEnvironment = new CppCompileEnvironment(CurrentTarget.Platform, CppConfiguration, CurrentTarget.Architectures, MetadataCache);
+					LinkEnvironment GlobalLinkEnvironment = new LinkEnvironment(GlobalCompileEnvironment.Platform, GlobalCompileEnvironment.Configuration, GlobalCompileEnvironment.Architectures);
+
+					UEToolChain TargetToolChain = CurrentTarget.CreateToolchain(CurrentTarget.Platform, Logger);
+					TargetToolChain.SetEnvironmentVariables();
+					CurrentTarget.SetupGlobalEnvironment(TargetToolChain, GlobalCompileEnvironment, GlobalLinkEnvironment);
+
+					if (CurrentTarget.Rules.bUseSharedPCHs)
+					{
+						// Find all the shared PCHs.
+						CurrentTarget.FindSharedPCHs(CurrentTarget.Binaries, GlobalCompileEnvironment, Logger);
+
+						// Create all the shared PCH instances before processing the modules
+						CurrentTarget.CreateSharedPCHInstances(CurrentTarget.Rules, TargetToolChain, CurrentTarget.Binaries, GlobalCompileEnvironment, new NullActionGraphBuilder(Logger), Logger);
+					}
+
+
+					await Parallel.ForEachAsync(CurrentTarget.Binaries, async (Binary, CancellationToken) =>
+					{
+						CppCompileEnvironment BinaryCompileEnvironment = Binary.CreateBinaryCompileEnvironment(GlobalCompileEnvironment);
+
+						IEnumerable<UEBuildModuleCPP> Modules = Binary.Modules.OfType<UEBuildModuleCPP>().Where(x => x.Binary == Binary);
+
+						await Parallel.ForEachAsync(Modules, (Module, CancellationToken) =>
+						{
+							if (CurrentTargetIntellisenseInfo.ModuleToCompileSettings.ContainsKey(Module))
+							{
+								return ValueTask.CompletedTask;
+							}
+
+							foreach (DirectoryReference Dir in Module.ModuleDirectories)
+							{
+								CurrentTargetIntellisenseInfo.DirToModule.TryAdd(Dir, Module);
+							}
+							if (Module.GeneratedCodeDirectory != null)
+							{
+								CurrentTargetIntellisenseInfo.DirToModule.TryAdd(Module.GeneratedCodeDirectory, Module);
+							}
+
+							CppCompileEnvironment ModuleCompileEnvironment = Module.CreateCompileEnvironmentForIntellisense(CurrentTarget.Rules, BinaryCompileEnvironment, Logger);
+							if (ModuleCompileEnvironment.PrecompiledHeaderAction == PrecompiledHeaderAction.Include)
+							{
+								FileItem IncludeHeader = FileItem.GetItemByFileReference(ModuleCompileEnvironment.PrecompiledHeaderIncludeFilename!);
+								ModuleCompileEnvironment.ForceIncludeFiles.Insert(0, IncludeHeader);
+							}
+
+							// Remove include paths and defintiions from an environment used to get the command line args
+							CppCompileEnvironment ModuleCompileEnvironmentForArgs = new CppCompileEnvironment(ModuleCompileEnvironment);
+							ModuleCompileEnvironmentForArgs.SystemIncludePaths.Clear();
+							ModuleCompileEnvironmentForArgs.UserIncludePaths.Clear();
+							ModuleCompileEnvironmentForArgs.Definitions.Clear();
+
+							TargetIntellisenseInfo.CompileSettings Settings = new TargetIntellisenseInfo.CompileSettings();
+							Settings.IncludePaths.AddRange(ModuleCompileEnvironment.UserIncludePaths.Select(x => x.ToString()));
+							Settings.IncludePaths.AddRange(ModuleCompileEnvironment.SystemIncludePaths.Select(x => x.ToString()));
+							if (TargetToolChain is VCToolChain TargetVCToolChain)
+							{
+								Settings.IncludePaths.AddRange(TargetVCToolChain.GetVCIncludePaths().Select(x => x.ToString()));
+							}
+							Settings.Defines = ModuleCompileEnvironment.Definitions;
+							Settings.Standard = ModuleCompileEnvironment.CppStandard.ToString();
+							Settings.ForcedIncludes = ModuleCompileEnvironment.ForceIncludeFiles.Select(x => x.ToString()).ToList();
+							Settings.CompilerPath = TargetToolChain.GetCppCompilerPath()?.ToString();
+							Settings.CompilerArgs = TargetToolChain.GetGlobalCommandLineArgs(ModuleCompileEnvironmentForArgs).ToList();
+							Settings.CompilerAdditionalArgs.Add("c", TargetToolChain.GetCCommandLineArgs(ModuleCompileEnvironmentForArgs).ToList());
+							Settings.CompilerAdditionalArgs.Add("cpp", TargetToolChain.GetCPPCommandLineArgs(ModuleCompileEnvironmentForArgs).ToList());
+							Settings.WindowsSdkVersion = CurrentTarget.Rules.WindowsPlatform.WindowsSdkVersion;
+							CurrentTargetIntellisenseInfo.ModuleToCompileSettings.TryAdd(Module, Settings);
+
+							return ValueTask.CompletedTask;
+						});
+					});
+				}
+
+				var Result = new
+				{
+					DirToModule = CurrentTargetIntellisenseInfo?.DirToModule.ToImmutableSortedDictionary(x => x.Key.ToString(), x => x.Value.Name),
+					ModuleToCompileSettings = CurrentTargetIntellisenseInfo?.ModuleToCompileSettings.ToImmutableSortedDictionary(x => x.Key.Name, x => x.Value),
+					LaunchSettings = CurrentLaunchSettings,
+					IsTestTarget = CurrentTarget.Rules.IsTestTarget
+				};
+
+				await WriteResultsAsync(Result, JsonOptions, Logger);
+				return 0;
+			}
+			catch (Exception Ex)
+			{
+				Logger.LogError("Failed to query available targets: {Error}", Ex.Message);
+				Logger.LogDebug(Ex, "Unhandled exception: {Ex}", ExceptionUtils.FormatExceptionDetails(Ex));
+				return 1;
+			}
+		}
+
+		private async Task<int> QueryTargetModuleReferences(CommandLineArguments Arguments, ILogger Logger, JsonSerializerOptions JsonOptions)
+		{
+			if (TargetName == null)
+			{
+				Logger.LogError("Missing argument Target");
+				return 1;
+			}
+			else if (TargetConfiguration == null)
+			{
+				Logger.LogError("Missing argument Configuration");
+				return 1;
+			}
+			else if (TargetPlatform == null)
+			{
+				Logger.LogError("Missing argument Platform");
+				return 1;
+			}
+
+			Utils.TryParseProjectFileArgument(Arguments, Logger, out FileReference? ProjectFileArg);
+			List<string> RawArgs = new List<string> { TargetName, TargetConfiguration, TargetPlatform };
+			if (ProjectFileArg != null)
+			{
+				RawArgs.Add(ProjectFileArg.ToString());
+			}
+			RawArgs.AddRange(Arguments.GetUnusedArguments());
+			RawArgs.Add("-NoPCHChain"); // Currently unsupported
+			CommandLineArguments Args = new CommandLineArguments(RawArgs.ToArray());
+			List<TargetDescriptor> TargetDescriptors = new();
+
+			TargetDescriptor.ParseSingleCommandLine(Args, false, false, false, TargetDescriptors, Logger);
+			if (TargetDescriptors.Count == 0)
+			{
+				// TOOD: Error 
+				return 1;
+			}
+
+			// Ensure the intermediate environment does not conflict with normal builds
+			TargetDescriptors[0].IntermediateEnvironment = UnrealIntermediateEnvironment.Query;
+
+			try
+			{
+				UEBuildTarget CurrentTarget;
+				using (GlobalTracer.Instance.BuildSpan("UEBuildTarget.Create()").StartActive())
+				{
+					bool bUsePrecompiled = false;
+
+					// Prevent multiple conflicting processes building TargetRules at the same time
+					string MutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_QueryMode_UEBuildTarget-Create", Unreal.RootDirectory);
+					using (new GlobalSingleInstanceMutex(MutexName, true))
 					{
 						CurrentTarget = UEBuildTarget.Create(TargetDescriptors[0], false, false, bUsePrecompiled, TargetDescriptors[0].IntermediateEnvironment, Logger);
 					}
@@ -389,87 +581,30 @@ namespace UnrealBuildTool
 					}
 				}
 
-				TargetIntellisenseInfo CurrentTargetIntellisenseInfo = new TargetIntellisenseInfo();
-
-				// Partially duplicated from UEBuildTarget.Build because we just want to get C++ compile actions without running UHT
-				// or generating link actions / full dependency graph 
-				CppConfiguration CppConfiguration = UEBuildTarget.GetCppConfiguration(CurrentTarget.Configuration);
-				SourceFileMetadataCache MetadataCache = SourceFileMetadataCache.CreateHierarchy(null, Logger);
-				CppCompileEnvironment GlobalCompileEnvironment = new CppCompileEnvironment(CurrentTarget.Platform, CppConfiguration, CurrentTarget.Architectures, MetadataCache);
-				LinkEnvironment GlobalLinkEnvironment = new LinkEnvironment(GlobalCompileEnvironment.Platform, GlobalCompileEnvironment.Configuration, GlobalCompileEnvironment.Architectures);
-
-				UEToolChain TargetToolChain = CurrentTarget.CreateToolchain(CurrentTarget.Platform, Logger);
-				TargetToolChain.SetEnvironmentVariables();
-				CurrentTarget.SetupGlobalEnvironment(TargetToolChain, GlobalCompileEnvironment, GlobalLinkEnvironment);
-
-				if (CurrentTarget.Rules.bUseSharedPCHs)
-				{
-					// Find all the shared PCHs.
-					CurrentTarget.FindSharedPCHs(CurrentTarget.Binaries, GlobalCompileEnvironment, Logger);
-
-					// Create all the shared PCH instances before processing the modules
-					CurrentTarget.CreateSharedPCHInstances(CurrentTarget.Rules, TargetToolChain, CurrentTarget.Binaries, GlobalCompileEnvironment, new NullActionGraphBuilder(Logger), Logger);
-				}
-
-				LaunchSettings CurrentLaunchSettings = new LaunchSettings();
-				CurrentLaunchSettings.Description = $"{CurrentTarget.TargetName} {CurrentTarget.Configuration} {CurrentTarget.Platform}";
-				CurrentLaunchSettings.BinaryPath = LaunchBinary.OutputFilePath.FullName;
-				if (CurrentTarget.ProjectFile != null && CurrentTarget.TargetType != TargetType.Program)
-				{
-					CurrentLaunchSettings.Arguments.Add(CurrentTarget.ProjectFile.FullName);
-				}
+				ConcurrentDictionary<UEBuildModuleCPP, object> ModuleInfo = [];
 
 				await Parallel.ForEachAsync(CurrentTarget.Binaries, async (Binary, CancellationToken) =>
 				{
-					CppCompileEnvironment BinaryCompileEnvironment = Binary.CreateBinaryCompileEnvironment(GlobalCompileEnvironment);
-
 					IEnumerable<UEBuildModuleCPP> Modules = Binary.Modules.OfType<UEBuildModuleCPP>().Where(x => x.Binary == Binary);
 
 					await Parallel.ForEachAsync(Modules, (Module, CancellationToken) =>
 					{
-						if (CurrentTargetIntellisenseInfo.ModuleToCompileSettings.ContainsKey(Module))
+						if (ModuleInfo.ContainsKey(Module))
 						{
 							return ValueTask.CompletedTask;
 						}
 
-						foreach (DirectoryReference Dir in Module.ModuleDirectories)
+						var Info = new
 						{
-							CurrentTargetIntellisenseInfo.DirToModule.TryAdd(Dir, Module);
-						}
-						if (Module.GeneratedCodeDirectory != null)
-						{
-							CurrentTargetIntellisenseInfo.DirToModule.TryAdd(Module.GeneratedCodeDirectory, Module);
-						}
+							Public = new SortedSet<string>(Module.PublicDependencyModules?.Where(x => x is UEBuildModuleCPP).Select(x => x.Name) ?? []),
+							Private = new SortedSet<string>(Module.PrivateDependencyModules?.Where(x => x is UEBuildModuleCPP).Select(x => x.Name) ?? []),
+							PublicInclude = new SortedSet<string>(Module.PublicIncludePathModules?.Where(x => x is UEBuildModuleCPP).Select(x => x.Name) ?? []),
+							PrivateInclude = new SortedSet<string>(Module.PrivateIncludePathModules?.Where(x => x is UEBuildModuleCPP).Select(x => x.Name) ?? []),
+							DynamicallyLoaded = new SortedSet<string>(Module.DynamicallyLoadedModules?.Where(x => x is UEBuildModuleCPP).Select(x => x.Name) ?? []),
+							Circular = new SortedSet<string>(Module.Rules.CircularlyReferencedDependentModules),
+						};
 
-						CppCompileEnvironment ModuleCompileEnvironment = Module.CreateCompileEnvironmentForIntellisense(CurrentTarget.Rules, BinaryCompileEnvironment, Logger);
-						if (ModuleCompileEnvironment.PrecompiledHeaderAction == PrecompiledHeaderAction.Include)
-						{
-							FileItem IncludeHeader = FileItem.GetItemByFileReference(ModuleCompileEnvironment.PrecompiledHeaderIncludeFilename!);
-							ModuleCompileEnvironment.ForceIncludeFiles.Insert(0, IncludeHeader);
-						}
-
-						// Remove include paths and defintiions from an environment used to get the command line args
-						CppCompileEnvironment ModuleCompileEnvironmentForArgs = new CppCompileEnvironment(ModuleCompileEnvironment);
-						ModuleCompileEnvironmentForArgs.SystemIncludePaths.Clear();
-						ModuleCompileEnvironmentForArgs.UserIncludePaths.Clear();
-						ModuleCompileEnvironmentForArgs.Definitions.Clear();
-
-						TargetIntellisenseInfo.CompileSettings Settings = new TargetIntellisenseInfo.CompileSettings();
-						Settings.IncludePaths.AddRange(ModuleCompileEnvironment.UserIncludePaths.Select(x => x.ToString()));
-						Settings.IncludePaths.AddRange(ModuleCompileEnvironment.SystemIncludePaths.Select(x => x.ToString()));
-						if (TargetToolChain is VCToolChain TargetVCToolChain)
-						{
-							Settings.IncludePaths.AddRange(TargetVCToolChain.GetVCIncludePaths().Select(x => x.ToString()));
-						}
-						Settings.Defines = ModuleCompileEnvironment.Definitions;
-						Settings.Standard = ModuleCompileEnvironment.CppStandard.ToString();
-						Settings.ForcedIncludes = ModuleCompileEnvironment.ForceIncludeFiles.Select(x => x.ToString()).ToList();
-						Settings.CompilerPath = TargetToolChain.GetCppCompilerPath()?.ToString();
-						Settings.CompilerArgs = TargetToolChain.GetGlobalCommandLineArgs(ModuleCompileEnvironmentForArgs).ToList();
-						Settings.CompilerAdditionalArgs.Add("c", TargetToolChain.GetCCommandLineArgs(ModuleCompileEnvironmentForArgs).ToList());
-						Settings.CompilerAdditionalArgs.Add("cpp", TargetToolChain.GetCPPCommandLineArgs(ModuleCompileEnvironmentForArgs).ToList());
-						Settings.WindowsSdkVersion = CurrentTarget.Rules.WindowsPlatform.WindowsSdkVersion;
-						CurrentTargetIntellisenseInfo.ModuleToCompileSettings.TryAdd(Module, Settings);
+						ModuleInfo.TryAdd(Module, Info);
 
 						return ValueTask.CompletedTask;
 					});
@@ -477,9 +612,7 @@ namespace UnrealBuildTool
 
 				var Result = new
 				{
-					DirToModule = CurrentTargetIntellisenseInfo.DirToModule.ToImmutableSortedDictionary(x => x.Key.ToString(), x => x.Value.Name),
-					ModuleToCompileSettings = CurrentTargetIntellisenseInfo.ModuleToCompileSettings.ToImmutableSortedDictionary(x => x.Key.Name, x => x.Value),
-					LaunchSettings = CurrentLaunchSettings,
+					Modules = ModuleInfo.ToImmutableSortedDictionary(x => x.Key.Name, x => x.Value)
 				};
 
 				await WriteResultsAsync(Result, JsonOptions, Logger);

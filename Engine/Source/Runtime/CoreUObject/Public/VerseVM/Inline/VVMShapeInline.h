@@ -59,11 +59,14 @@ inline bool VShape::VEntry::operator==(const VShape::VEntry& Other) const
 		case EFieldType::FVerseProperty:
 			return UProperty == Other.UProperty;
 		case EFieldType::Constant:
-			return VValue::Equal(FAllocationContext(FRunningContextPromise()), Value.Get(), Other.Value.Get(),
+		{
+			ECompares Cmp = VValue::Equal(FAllocationContext(FRunningContextPromise()), Value.Get(), Other.Value.Get(),
 				[](VValue Left, VValue Right) {
 					checkSlow(!Left.IsPlaceholder());
 					checkSlow(!Right.IsPlaceholder());
 				});
+			return Cmp == ECompares::Eq;
+		}
 	}
 }
 
@@ -110,16 +113,18 @@ inline uint32 GetTypeHash(const VShape::VEntry& Field)
 			return HashCombineFast(::GetTypeHash(static_cast<int8>(Field.Type)), ::GetTypeHash(Field.Index));
 		case Verse::EFieldType::Constant:
 			return HashCombineFast(::GetTypeHash(static_cast<int8>(Field.Type)), GetTypeHash(Field.Value.Get()));
+		case Verse::EFieldType::FProperty:
+		case Verse::EFieldType::FPropertyVar:
+		case Verse::EFieldType::FVerseProperty:
 		default:
-			break;
+			VERSE_UNREACHABLE();
 	}
-	VERSE_UNREACHABLE();
 }
 
 inline uint32 GetTypeHash(const VShape& Shape)
 {
 	uint32 Hash = 0;
-	for (auto It : Shape.Fields)
+	for (const auto& It : Shape.Fields)
 	{
 		Hash = HashCombineFast(Hash, GetTypeHash(It.Key));
 		Hash = HashCombineFast(Hash, GetTypeHash(It.Value));

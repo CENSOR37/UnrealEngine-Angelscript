@@ -10,14 +10,12 @@ import threading
 import time
 import re
 import sys
-import json
 from typing import Callable, List, Optional, Set, Union
 
 from pathlib import Path
 
 from PySide6 import QtCore
 from PySide6 import QtGui
-from PySide6 import QtUiTools
 from PySide6 import QtWidgets
 
 from PySide6.QtWidgets import QWidgetAction, QMenu
@@ -28,13 +26,13 @@ from switchboard import p4_utils
 from switchboard import recording
 from switchboard import resources  # noqa
 from switchboard import switchboard_application
+from switchboard import switchboard_logging
 from switchboard import switchboard_utils
 from switchboard import switchboard_widgets as sb_widgets
-from switchboard import ue_plugin_utils
 from switchboard import ugs_utils
 from switchboard.add_config_dialog import AddConfigDialog
 from switchboard.config import CONFIG, DEFAULT_MAP_TEXT, ENABLE_UGS_SUPPORT, SETTINGS, EngineSyncMethod
-from switchboard.device_list_widget import DeviceListWidget, DeviceWidgetHeader
+from switchboard.device_list_widget import DeviceListWidget
 from switchboard.devices.device_base import Device, DeviceStatus
 from switchboard.devices.device_manager import DeviceManager
 from switchboard.settings_dialog import SettingsDialog
@@ -46,6 +44,9 @@ from switchboard.devices.unreal.plugin_unreal import DeviceUnreal
 from switchboard.devices.ndisplay.plugin_ndisplay import DevicenDisplay, PackagingClientConfig
 from switchboard.devices.unreal.redeploy_dialog import RedeployListenerDialog
 from switchboard.util import collect_logs
+from switchboard.ui.switchboard_ui import Ui_switchboard_window
+
+import switchboard.debug_utils as debug_utils
 
 ENGINE_PATH = "../../../../.."
 RELATIVE_PATH = os.path.dirname(__file__)
@@ -264,6 +265,7 @@ class SwitchboardDialog(QtCore.QObject):
     def __init__(self, script_manager):
         super().__init__()
 
+        self.window = None
         self.script_manager = script_manager
 
         font_dir = os.path.join(ENGINE_PATH, 'Content/Slate/Fonts')
@@ -277,15 +279,8 @@ class SwitchboardDialog(QtCore.QObject):
         self.logger_autoscroll = True
         ConsoleStream.stderr().message_written.connect(self._console_pipe)
 
-        # Set the UI object
-        loader = QtUiTools.QUiLoader()
-        loader.registerCustomWidget(sb_widgets.FramelessQLineEdit)
-        loader.registerCustomWidget(DeviceWidgetHeader)
-        loader.registerCustomWidget(DeviceListWidget)
-        loader.registerCustomWidget(sb_widgets.ControlQPushButton)
-
-        self.window = loader.load(
-            os.path.join(RELATIVE_PATH, "ui/switchboard.ui"))
+        # Create an instance of the UI class
+        self.window = Ui_switchboard_window()
 
         # Add Tools Menu
         self.add_tools_menu()
@@ -328,6 +323,11 @@ class SwitchboardDialog(QtCore.QObject):
         # Convenience Open Logs Folder menu item
         self.register_open_logs_menuitem()
         self.register_zip_logs_menuitem()
+
+        # Debugging menu item
+        if debug_utils.ADD_MENU:
+            self.debug_menu = self.window.menu_bar.addMenu("&Debug")
+            debug_utils.register_menu_actions(self.debug_menu)
 
         # Redeploy menu item
         self.register_redeploy_menuitem()
@@ -959,14 +959,14 @@ class SwitchboardDialog(QtCore.QObject):
         # that directory as we go. Config files in the root configs directory
         # will go at the top level.
         menu_hierarchy = {
-            config.ROOT_CONFIGS_PATH: self.window.menu_load_config
+            config.CONFIG_MGR.config_dir: self.window.menu_load_config
         }
 
         def _get_menu_for_path(path):
             # Safe guard to make sure we don't accidentally traverse up past
             # the root configs path.
-            if (path != config.ROOT_CONFIGS_PATH and
-                    config.ROOT_CONFIGS_PATH not in path.parents):
+            if (path != config.CONFIG_MGR.config_dir and
+                    config.CONFIG_MGR.config_dir not in path.parents):
                 return None
 
             path_menu = menu_hierarchy.get(path)
@@ -980,7 +980,7 @@ class SwitchboardDialog(QtCore.QObject):
 
             return path_menu
 
-        config_paths = config.list_config_paths()
+        config_paths = config.CONFIG_MGR.list_config_paths()
 
         # Take a first pass through the config paths just creating the
         # submenus. This makes sure that all submenus appear before any configs
@@ -1012,7 +1012,7 @@ class SwitchboardDialog(QtCore.QObject):
         '''
         config_path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self.window,
-            'Select config file', str(config.ROOT_CONFIGS_PATH),
+            'Select config file', str(config.CONFIG_MGR.config_dir),
             f'Config files (*{config.CONFIG_SUFFIX})'
         )
 
@@ -1064,30 +1064,16 @@ class SwitchboardDialog(QtCore.QObject):
 
         title = ['Switchboard']
 
-        # The objective is to show the UE version associated with Switchboard,
-        # which is not guaranteed to be the same as the engine_dir settings.
-        # We will rely on the location of this application, and get the associated
-        # Build.version file to get the version. An alternative to this could be to
-        # query it from the UnrealEditor executable (not SBL due to possible mis-redeployment).
+        buildver_data = ugs_utils.get_sb_buildver()
+        buildver = [
+            (f"{buildver_data.get('MajorVersion', '?')}"
+             f".{buildver_data.get('MinorVersion', '?')}"
+             f".{buildver_data.get('PatchVersion', '?')}"),
+            str(buildver_data.get('Changelist', '(unknown CL)')),
+            str(buildver_data.get('BranchName', '(unknown branch)'))
+        ]
 
-        sbmod_dir = Path(os.path.dirname(sys.modules['switchboard'].__file__))
-
-        for parent in sbmod_dir.parents:
-            if parent.name == "Engine":
-                buildver_path = parent / "Build" / "Build.version"
-                try:
-                    buildver_data = json.load(open(buildver_path, "r"))
-                    buildver = [
-                        f"{buildver_data['MajorVersion']}.{buildver_data['MinorVersion']}.{buildver_data['PatchVersion']}",
-                        str(buildver_data['Changelist']),
-                        str(buildver_data['BranchName'])
-                    ]
-
-                    title.append(f" (Unreal Engine {'-'.join(buildver)})")
-                except Exception as e:
-                    LOGGER.warning(f"Error while parsing {buildver_path}: {e}")
-
-                break
+        title.append(f" (Unreal Engine {'-'.join(buildver)})")
 
         project_name = CONFIG.PROJECT_NAME.get_value()
 
@@ -1155,7 +1141,7 @@ class SwitchboardDialog(QtCore.QObject):
 
         new_config_path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self.window,
-            'Select config file', str(config.ROOT_CONFIGS_PATH),
+            'Select config file', str(config.CONFIG_MGR.config_dir),
             f'Config files (*{config.CONFIG_SUFFIX})'
         )
 
@@ -1214,7 +1200,7 @@ class SwitchboardDialog(QtCore.QObject):
         config.list_config_paths(), or it will create a new config.
         """
         # Show the confirmation dialog using a relative path to the config.
-        rel_config_path = config.get_relative_config_path(SETTINGS.CONFIG)
+        rel_config_path = config.CONFIG_MGR.get_relative_config_path(SETTINGS.CONFIG)
         reply = QtWidgets.QMessageBox.question(
             self.window,
             'Delete Config',
@@ -1230,7 +1216,7 @@ class SwitchboardDialog(QtCore.QObject):
                 LOGGER.error(f'menu_delete_config: {e}')
 
             # Grab a new config to lead once this one is deleted
-            config_paths = config.list_config_paths()
+            config_paths = config.CONFIG_MGR.list_config_paths()
 
             if config_paths:
                 self.set_current_config(config_paths[0])
@@ -1325,15 +1311,28 @@ class SwitchboardDialog(QtCore.QObject):
             if (do_sync and not can_sync) or (do_build and not can_build):
                 continue
 
-            workspace = CONFIG.SOURCE_CONTROL_WORKSPACE.get_value(
-                device.name).casefold()
-            if existing_device := workspace_to_device_map.get(workspace):
-                LOGGER.info(f'Skipping {actions_str} for {device.name} '
-                            f'because {existing_device.name} is already '
-                            'queued using the same workspace')
+            engine_workspace = CONFIG.SOURCE_CONTROL_WORKSPACE.get_value(device.name).casefold()
+            project_workspace = CONFIG.PROJECT_WORKSPACE.get_value(device.name).casefold()
+
+            workspaces = [ws for ws in [engine_workspace, project_workspace] if ws]
+
+            if len(workspaces) == 0:
+                LOGGER.info(f'Skipping {actions_str} for {device.name} because it has empty workspaces')
                 continue
 
-            workspace_to_device_map[workspace] = device
+            already_queued = False
+            for workspace in workspaces:
+                if existing_device := workspace_to_device_map.get(workspace):
+                    LOGGER.info(f'Skipping {actions_str} for {device.name} '
+                                f'because {existing_device.name} is already '
+                                'queued using the same workspace')
+                    already_queued = True
+                    continue
+
+                workspace_to_device_map[workspace] = device
+
+            if already_queued:
+                continue
 
             if do_sync:
                 device.widget.sync_button_clicked()
@@ -1446,7 +1445,7 @@ class SwitchboardDialog(QtCore.QObject):
         device.device_qt_handler.signal_device_client_disconnected.connect(self.device_client_disconnected, QtCore.Qt.QueuedConnection)
         device.device_qt_handler.signal_device_project_changelist_changed.connect(self.device_project_changelist_changed, QtCore.Qt.QueuedConnection)
         device.device_qt_handler.signal_device_engine_changelist_changed.connect(self.device_engine_changelist_changed, QtCore.Qt.QueuedConnection)
-        device.device_qt_handler.signal_device_built_engine_changelist_changed.connect(self.device_built_engine_changelist_changed, QtCore.Qt.QueuedConnection)
+        device.device_qt_handler.signal_device_built_changelist_changed.connect(self.device_built_changelist_changed, QtCore.Qt.QueuedConnection)
         device.device_qt_handler.signal_device_status_changed.connect(self.device_status_changed, QtCore.Qt.QueuedConnection)
         device.device_qt_handler.signal_device_sync_failed.connect(self.device_sync_failed, QtCore.Qt.QueuedConnection)
         device.device_qt_handler.signal_device_is_recording_device_changed.connect(self.device_is_recording_device_changed, QtCore.Qt.QueuedConnection)
@@ -1721,7 +1720,7 @@ class SwitchboardDialog(QtCore.QObject):
         self._project_changelist = value
 
         if self.window.project_cl_combo_box.currentText() != self._project_changelist:
-            self.window.project_cl_combo_box.setText(self._project_changelist)
+            self.window.project_cl_combo_box.setCurrentText(self._project_changelist)
 
         # Check if all of the devices are on the right changelist
         for device in self.device_manager.devices():
@@ -1744,7 +1743,7 @@ class SwitchboardDialog(QtCore.QObject):
         self._engine_changelist = changelist_value
 
         if self.window.engine_cl_combo_box.currentText() != self._engine_changelist:
-            self.window.engine_cl_combo_box.setText(self._engine_changelist)
+            self.window.engine_cl_combo_box.setCurrentText(self._engine_changelist)
 
         # Check if all of the devices are on the right changelist
         for device in self.device_manager.devices():
@@ -1752,8 +1751,7 @@ class SwitchboardDialog(QtCore.QObject):
                 device_widget = self.device_list_widget.device_widget_by_hash(device.device_hash)
                 device_widget.update_engine_changelist(
                     required_cl=self.engine_changelist if self.engine_changelist != EMPTY_SYNC_ENTRY else None, 
-                    synched_cl=device.engine_changelist,
-                    built__cl=device.built_engine_changelist
+                    device=device
                 )
 
     @QtCore.Slot(object)
@@ -1814,7 +1812,18 @@ class SwitchboardDialog(QtCore.QObject):
         device = self.device_manager.device_with_hash(device_widget.device_hash)
         project_cl = None if self.project_changelist == EMPTY_SYNC_ENTRY else self.project_changelist
         engine_cl = None if self.engine_changelist == EMPTY_SYNC_ENTRY else self.engine_changelist
-        device.sync(engine_cl, project_cl)
+
+        workspace = CONFIG.SOURCE_CONTROL_WORKSPACE.get_value(device.name)
+        project_workspace = CONFIG.PROJECT_WORKSPACE.get_value(device.name)
+
+        # If the project workspace is separate and there is a target project_cl, then we need to issue separate
+        # sync commands for engine and project.
+        if project_cl and project_workspace and (project_workspace != workspace):
+            puuid = device.sync(engine_cl=engine_cl, project_cl=None)
+            device.sync(engine_cl=None, project_cl=project_cl, puuid_dependency=puuid)
+        else:
+            # Specify engine and project together because they are in the same workspace
+            device.sync(engine_cl, project_cl)
 
     @QtCore.Slot(object)
     def device_widget_build(self, device_widget):
@@ -1876,8 +1885,7 @@ class SwitchboardDialog(QtCore.QObject):
         device_widget = self.device_list_widget.device_widget_by_hash(device.device_hash)
         device_widget.update_engine_changelist(
             required_cl=self.engine_changelist if self.engine_changelist != EMPTY_SYNC_ENTRY else None,
-            synched_cl=device.engine_changelist,
-            built__cl=device.built_engine_changelist
+            device=device
         )
 
         cl = device.engine_changelist
@@ -1887,12 +1895,9 @@ class SwitchboardDialog(QtCore.QObject):
                 device.engine_changelist = cl
 
     @QtCore.Slot(object)
-    def device_built_engine_changelist_changed(self, device):
+    def device_built_changelist_changed(self, device):
         device_widget = self.device_list_widget.device_widget_by_hash(device.device_hash)
-        device_widget.update_build_info(
-            synched_cl=device.engine_changelist,
-            built_cl=device.built_engine_changelist
-        )
+        device_widget.update_build_info(device)
 
     @QtCore.Slot(object)
     def device_status_changed(self, device, previous_status):
@@ -1922,9 +1927,9 @@ class SwitchboardDialog(QtCore.QObject):
             self.device_list_widget.get_connect_and_open_all_button_states()
 
         self.update_connect_all_button_state(checked=connect_checked,
-                                            enabled=connect_enabled)
+                                             enabled=connect_enabled)
         self.update_start_all_button_state(checked=open_checked,
-                                        enabled=open_enabled)
+                                           enabled=open_enabled)
 
     def update_connect_all_button_state(self, checked, enabled):
         """ Refresh state of connect-all button. """
@@ -2024,13 +2029,13 @@ class SwitchboardDialog(QtCore.QObject):
         value = self.window.logger_level_comboBox.currentText()
 
         if value == 'Message':
-            LOGGER.setLevel(logging.MESSAGE_LEVEL_NUM)
+            switchboard_logging.QT_HANDLER.setLevel(switchboard_logging.SBLevels.MESSAGE)
         elif value == 'OSC':
-            LOGGER.setLevel(logging.OSC_LEVEL_NUM)
+            switchboard_logging.QT_HANDLER.setLevel(switchboard_logging.SBLevels.OSC)
         elif value == 'Debug':
-            LOGGER.setLevel(logging.DEBUG)
+            switchboard_logging.QT_HANDLER.setLevel(logging.DEBUG)
         else:
-            LOGGER.setLevel(logging.INFO)
+            switchboard_logging.QT_HANDLER.setLevel(logging.INFO)
 
     def logger_autoscroll_stateChanged(self, value):
         if QtCore.Qt.CheckState(value) == QtCore.Qt.Checked:
@@ -2072,16 +2077,21 @@ class SwitchboardDialog(QtCore.QObject):
         changelists: Optional[list[int]] = None
         descriptions: Optional[list[str]] = None
 
+        client = CONFIG.SOURCE_CONTROL_WORKSPACE.get_value()
+        project_client = CONFIG.PROJECT_WORKSPACE.get_value()
+
+        if project_client:
+            client = project_client
+
         if use_ugs:
             LOGGER.info("Using UnrealGameSync to refresh project changelists.")
-            changelists = ugs_utils.latest_chagelists(Path(CONFIG.UPROJECT_PATH.get_value()), client=CONFIG.SOURCE_CONTROL_WORKSPACE.get_value())
+            changelists = ugs_utils.latest_chagelists(Path(CONFIG.UPROJECT_PATH.get_value()), client=client)
             if not changelists:
                 LOGGER.error("UnrealGameSync failed to get the project's latest changelists. Falling back to using p4 commands directly.")
 
         if not changelists:
 
             LOGGER.info("Refreshing p4 project changelists")
-            client = CONFIG.SOURCE_CONTROL_WORKSPACE.get_value()
             paths = [f'{CONFIG.P4_PROJECT_PATH.get_value()}/...']
 
             if DeviceUnreal.ugs_config:

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "ActorEditorContextState.h"
 #include "Containers/Array.h"
 #include "Containers/Set.h"
 #include "CoreMinimal.h"
@@ -11,7 +12,7 @@
 #include "EditorSubsystem.h"
 #include "Engine/World.h"
 #include "IActorEditorContextClient.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UnrealTemplate.h"
 #include "Tickable.h"
@@ -70,6 +71,19 @@ struct DATALAYEREDITOR_API FDataLayerCreationParameters
 };
 
 UCLASS()
+class UActorEditorContextDataLayerState : public UActorEditorContextClientState
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(VisibleAnywhere, Category="Data Layers")
+	TObjectPtr<const UExternalDataLayerAsset> ExternalDataLayerAsset;
+	
+	UPROPERTY(VisibleAnywhere, Category="Data Layers")
+	TArray<TSoftObjectPtr<const UDataLayerAsset>> DataLayerAssets;
+};
+
+UCLASS()
 class DATALAYEREDITOR_API UDataLayerEditorSubsystem final : public UEditorSubsystem, public IActorEditorContextClient, public FTickableGameObject
 {
 	GENERATED_BODY()
@@ -111,6 +125,8 @@ public:
 
 	//~ Begin IActorEditorContextClient interface
 	virtual void OnExecuteActorEditorContextAction(UWorld* InWorld, const EActorEditorContextAction& InType, AActor* InActor = nullptr) override;
+	virtual void CaptureActorEditorContextState(UWorld* InWorld, UActorEditorContextStateCollection* InStateCollection) const override;
+	virtual void RestoreActorEditorContextState(UWorld* InWorld, const UActorEditorContextStateCollection* InStateCollection) override;
 	virtual bool GetActorEditorContextDisplayInfo(UWorld* InWorld, FActorEditorContextClientDisplayInfo& OutDiplayInfo) const override;
 	virtual bool CanResetContext(UWorld* InWorld) const override { return true; };
 	virtual TSharedRef<SWidget> GetActorEditorContextWidget(UWorld* InWorld) const override;
@@ -621,6 +637,24 @@ public:
 	void SetParentDataLayerForDataLayers(const TArray<UDataLayerInstance*>& DataLayers, UDataLayerInstance* ParentDataLayer);
 
 	/**
+	 * Sets the initial runtime state of the DataLayers
+	 *
+	 * @param	DataLayer						The DataLayer to affect
+	 * @param	InitialRuntimeState				The initial runtime state.
+	 */
+	UFUNCTION(BlueprintCallable, Category = DataLayers)
+	void SetDataLayerInitialRuntimeState(UDataLayerInstance* DataLayer, EDataLayerRuntimeState InitialRuntimeState);
+
+	/**
+	 * Sets the initial editor visibility state of the DataLayers
+	 *
+	 * @param	DataLayer						The DataLayer to affect
+	 * @param	InitialRuntimeState				The initial editor visibility state.
+	 */
+	UFUNCTION(BlueprintCallable, Category = DataLayers)
+	void SetDataLayerIsInitiallyVisible(UDataLayerInstance* DataLayer, bool bIsInitiallyVisible);
+
+	/**
 	 * Deletes all of the provided DataLayers
 	 *
 	 * @param DataLayersToDelete	A valid list of DataLayer.
@@ -661,6 +695,13 @@ public:
 	 * Assign new unique short name to DataLayerInstance if it supports it. 
 	 */
 	bool SetDataLayerShortName(UDataLayerInstance* InDataLayerInstance, const FString& InNewShortName);
+
+	/**
+	 * Move actors to the Actor Editor Context's Data Layers.
+	 * 
+	 * @return true if operation succeeded.
+	 */
+	bool ApplyActorEditorContextDataLayersToActors(const TArray<AActor*>& InActors);
 
 	//~ Begin Deprecated
 
@@ -776,9 +817,12 @@ private:
 	void OnEditorActorReplaced(AActor* InOldActor, AActor* InNewActor);
 	void OnExternalDataLayerAssetRegistrationStateChanged(const UExternalDataLayerAsset* ExternalDataLayerAsset, EExternalDataLayerRegistrationState OldState, EExternalDataLayerRegistrationState NewState);
 	TUniquePtr<FLevelEditorDragDropWorldSurrogateReferencingObject> OnLevelEditorDragDropWorldSurrogateReferencingObject(UWorld* ReferencingWorld, const FSoftObjectPath& Object);
-	void ApplyContext(AActor* InActor, bool bInForceTryApply = false);
+	void ApplyContext(AActor* InActor, bool bInForceTryApply = false, AActor* InReplacedActor = nullptr);
 	const UExternalDataLayerInstance* GetActorSpawningExternalDataLayerInstance(AActor* InActor) const;
 	static const UExternalDataLayerAsset* GetReferencingWorldSurrogateObjectForObject(UWorld* ReferencingWorld, const FSoftObjectPath& ObjectPath);
+	bool MoveActorToDataLayers(AActor* InActor, const TArray<UDataLayerInstance*>& InDataLayerInstances);
+	void MoveActorToExternalDataLayer(AActor* InActor, const UExternalDataLayerInstance* InExternalDataLayerInstance, bool bInNotifyFailureReason = true);
+	bool ShouldHandleActor(AActor* InActor) const;
 
 	/** Contains Data Layers that contain actors that are part of the editor selection */
 	mutable TSet<TWeakObjectPtr<const UDataLayerInstance>> SelectedDataLayersFromEditorSelection;

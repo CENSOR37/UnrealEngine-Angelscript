@@ -8,6 +8,7 @@
 #include "Async/ParallelFor.h"
 #include "Misc/TimeGuard.h"
 #include "GameFramework/WorldSettings.h"
+#include "StateStreamManager.h"
 #include "UObject/UObjectStats.h"
 #include "EngineStats.h"
 #include "RenderingThread.h"
@@ -27,6 +28,7 @@
 #include "UObject/Stack.h"
 #include "PhysicsEngine/CollisionAnalyzerCapture.h"
 #include "Rendering/RenderCommandPipes.h"
+#include "Stats/ThreadIdleStats.h"
 
 #if !UE_SERVER
 #include "IMediaModule.h"
@@ -399,7 +401,7 @@ void AController::TickActor( float DeltaSeconds, ELevelTick TickType, FActorTick
 		return;
 	}
 
-	if( IsValid(this) )
+	if(IsValidChecked(this))
 	{
 		Tick(DeltaSeconds);	// perform any tick functions unique to an actor subclass
 	}
@@ -571,11 +573,14 @@ void UWorld::ProcessLevelStreamingVolumes(FVector* OverrideViewLocation)
 	bool bStreamingVolumesAreRelevant = false;
 	for (FConstPlayerControllerIterator Iterator = GetPlayerControllerIterator(); Iterator; ++Iterator)
 	{
-		APlayerController* PlayerActor = Iterator->Get();
-		if (PlayerActor && PlayerActor->bIsUsingStreamingVolumes)
+		if (!Iterator->IsRemote())
 		{
-			bStreamingVolumesAreRelevant = true;
-			break;
+			APlayerController* PlayerActor = Iterator->Get();
+			if (PlayerActor && PlayerActor->bIsUsingStreamingVolumes)
+			{
+				bStreamingVolumesAreRelevant = true;
+				break;
+			}
 		}
 	}
 
@@ -613,6 +618,11 @@ void UWorld::ProcessLevelStreamingVolumes(FVector* OverrideViewLocation)
 		// volumes that contain player viewpoints.
 		for( FConstPlayerControllerIterator Iterator = GetPlayerControllerIterator(); Iterator; ++Iterator )
 		{
+			if (Iterator->IsRemote())
+			{
+				continue;
+			}
+			
 			APlayerController* PlayerActor = Iterator->Get();
 			if (PlayerActor && PlayerActor->bIsUsingStreamingVolumes)
 			{
@@ -771,6 +781,10 @@ void UWorld::RunTickGroup(ETickingGroup Group, bool bBlockTillComplete = true)
 {
 	check(TickGroup == Group); // this should already be at the correct value, but we want to make sure things are happening in the right order
 	FTickTaskManagerInterface::Get().RunTickGroup(Group, bBlockTillComplete);
+
+	// Flush any grouped updates (TODO replace this with a more generic end of tick group callback)
+	ProcessPendingGroupMoves(true);
+
 	TickGroup = ETickingGroup(TickGroup + 1); // new actors go into the next tick group because this one is already gone
 }
 
@@ -954,21 +968,6 @@ bool UWorld::HasEndOfFrameUpdates() const
 	return ComponentsThatNeedEndOfFrameUpdate_OnGameThread.Num() > 0 || ComponentsThatNeedEndOfFrameUpdate.Num() > 0 || bMaterialParameterCollectionInstanceNeedsDeferredUpdate;
 }
 
-struct FSendAllEndOfFrameUpdates
-{
-	FSendAllEndOfFrameUpdates(FSceneInterface* InScene)
-	{
-		if (InScene != nullptr)
-		{
-			GPUSkinCache = InScene->GetGPUSkinCache();
-			FeatureLevel = InScene->GetFeatureLevel();
-		}
-	}
-	
-	FGPUSkinCache* GPUSkinCache = nullptr;
-	ERHIFeatureLevel::Type FeatureLevel = ERHIFeatureLevel::Num;
-};
-
 DECLARE_GPU_STAT(EndOfFrameUpdates);
 DECLARE_GPU_STAT(GPUSkinCacheRayTracingGeometry);
 
@@ -992,7 +991,14 @@ void UWorld::SendAllEndOfFrameUpdates()
 
 	// Wait for tasks that are generating data for the render proxies, but are not awaited in any TickFunctions 
 	// E.g., see cloth USkeletalMeshComponent::UpdateClothStateAndSimulate
-	for (UActorComponent* Component : ComponentsThatNeedPreEndOfFrameSync)
+	static TArray<TObjectPtr<UActorComponent>> LocalComponentsThatNeedPreEndOfFrameSync;
+	{
+		QUICK_SCOPE_CYCLE_COUNTER(STAT_PostTickComponentUpdate_PreEndOfFrameSync_Gather);
+		check(IsInGameThread() && !LocalComponentsThatNeedPreEndOfFrameSync.Num());
+		LocalComponentsThatNeedPreEndOfFrameSync.Append(ComponentsThatNeedPreEndOfFrameSync.Array());
+	}
+
+	for (UActorComponent* Component : LocalComponentsThatNeedPreEndOfFrameSync)
 	{
 		if (Component)
 		{
@@ -1004,6 +1010,7 @@ void UWorld::SendAllEndOfFrameUpdates()
 			FMarkComponentEndOfFrameUpdateState::ClearMarkedForPreEndOfFrameSync(Component);
 		}
 	}
+	LocalComponentsThatNeedPreEndOfFrameSync.Reset();
 	ComponentsThatNeedPreEndOfFrameSync.Reset();
 
 	//If we call SendAllEndOfFrameUpdates during a tick, we must ensure that all marked objects have completed any async work etc before doing the updates.
@@ -1032,9 +1039,6 @@ void UWorld::SendAllEndOfFrameUpdates()
 	RHI_BREADCRUMB_EVENT_GAMETHREAD("SendAllEndOfFrameUpdates");
 #endif
 
-	// Issue a GPU event to wrap GPU work done during SendAllEndOfFrameUpdates, like skin cache updates
-	FSendAllEndOfFrameUpdates SendAllEndOfFrameUpdates(Scene);
-
 	// update all dirty components. 
 	FGuardValue_Bitfield(bPostTickComponentUpdate, true); 
 
@@ -1052,7 +1056,7 @@ void UWorld::SendAllEndOfFrameUpdates()
 	auto ParallelWork = [IsUsingParallelNotifyEvents](int32 Index)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(DeferredRenderUpdates);
-		FOptionalTaskTagScope Scope(ETaskTag::EParallelGameThread);
+		FTaskTagScope Scope(ETaskTag::EParallelGameThread);
 #if WITH_EDITOR
 		if (!IsInParallelGameThread() && IsInGameThread() && IsUsingParallelNotifyEvents)
 		{
@@ -1186,6 +1190,7 @@ static TAutoConsoleVariable<int32> CVarRecordActorCountsToCSVThreshold(
 	5,
 	TEXT("Number of instances of an native Actor class required before recording to CSV stat"));
 
+extern FCriticalSection CSVActorClassNameToCountMapLock;
 extern TMap<FName, int32> CSVActorClassNameToCountMap;
 extern int32 CSVActorTotalCount;
 
@@ -1222,11 +1227,14 @@ static void RecordWorldCountsToCSV(UWorld* World, bool bDoingActorTicks)
 
 			const int32 Threshold = CVarRecordActorCountsToCSVThreshold.GetValueOnAnyThread();
 
-			for (auto It = CSVActorClassNameToCountMap.CreateConstIterator(); It; ++It)
 			{
-				if (It->Value > Threshold)
+				FScopeLock Lock(&CSVActorClassNameToCountMapLock);
+				for (auto It = CSVActorClassNameToCountMap.CreateConstIterator(); It; ++It)
 				{
-					FCsvProfiler::Get()->RecordCustomStat(It->Key, CSV_CATEGORY_INDEX(ActorCount), It->Value, ECsvCustomStatOp::Set);
+					if (It->Value > Threshold)
+					{
+						FCsvProfiler::Get()->RecordCustomStat(It->Key, CSV_CATEGORY_INDEX(ActorCount), It->Value, ECsvCustomStatOp::Set);
+					}
 				}
 			}
 
@@ -1268,7 +1276,7 @@ void UWorld::Tick( ELevelTick TickType, float DeltaSeconds )
 		return;
 	}
 
-	FThreadIdleStats::BeginCriticalPath();
+	UE::Stats::FThreadIdleStats::BeginCriticalPath();
 
 	RHI_BREADCRUMB_EVENT_GAMETHREAD("WorldTick");
 
@@ -1371,10 +1379,14 @@ void UWorld::Tick( ELevelTick TickType, float DeltaSeconds )
 	// give the async loading code more time if we're performing a high priority load or are in seamless travel
 	if (Info->bHighPriorityLoading || Info->bHighPriorityLoadingLocal || IsInSeamlessTravel())
 	{
-		CSV_SCOPED_SET_WAIT_STAT(AsyncLoading);
-		TRACE_CPUPROFILER_EVENT_SCOPE(HighPriorityAsyncLoading)
-		// Force it to use the entire time slice, even if blocked on I/O
-		ProcessAsyncLoading(true, true, GPriorityAsyncLoadingExtraTime / 1000.0f);
+		// GUseUnifiedTimeBudgetForStreaming handles this in HandleUnifiedStreaming
+		if (!GUseUnifiedTimeBudgetForStreaming)
+		{
+			CSV_SCOPED_SET_WAIT_STAT(AsyncLoading);
+			TRACE_CPUPROFILER_EVENT_SCOPE(HighPriorityAsyncLoading)
+			// Force it to use the entire time slice, even if blocked on I/O
+			ProcessAsyncLoading(true, true, GPriorityAsyncLoadingExtraTime / 1000.0f);
+		}
 	}
 
 	// Translate world origin if requested
@@ -1399,6 +1411,9 @@ void UWorld::Tick( ELevelTick TickType, float DeltaSeconds )
 	bool bDoingActorTicks = 
 		(TickType!=LEVELTICK_TimeOnly)
 		&&	!bIsPaused
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+		&&  IsActorTickAndUserCallbacksEnabled()
+#endif
 		&&	(!NetDriver || !NetDriver->ServerConnection || NetDriver->ServerConnection->GetConnectionState()==USOCK_Open);
 
 	FLatentActionManager& CurrentLatentActionManager = GetLatentActionManager();
@@ -1569,12 +1584,20 @@ void UWorld::Tick( ELevelTick TickType, float DeltaSeconds )
 			}
 
 			// Update cameras
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+			if (IsActorTickAndUserCallbacksEnabled())
+#endif
 			{
 				SCOPE_CYCLE_COUNTER(STAT_UpdateCameraTime);
 				CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Camera);
 				// Update cameras last. This needs to be done before NetUpdates, and after all actors have been ticked.
 				for( FConstPlayerControllerIterator Iterator = GetPlayerControllerIterator(); Iterator; ++Iterator )
 				{
+					if (Iterator->IsRemote())
+					{
+						continue;
+					}
+					
 					if (APlayerController* PlayerController = Iterator->Get())
 					{
 						if (!bIsPaused || PlayerController->ShouldPerformFullTickWhenPaused())
@@ -1590,6 +1613,9 @@ void UWorld::Tick( ELevelTick TickType, float DeltaSeconds )
 			}
 
 			// Update streaming volumes
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+			if (IsActorTickAndUserCallbacksEnabled())
+#endif
 			{
 				if (!bIsPaused && IsGameWorld())
 				{
@@ -1633,7 +1659,10 @@ void UWorld::Tick( ELevelTick TickType, float DeltaSeconds )
 		TRACE_CPUPROFILER_EVENT_SCOPE(bDoingActorTicks);
 		SCOPE_CYCLE_COUNTER(STAT_TickTime);
 
-		FWorldDelegates::OnWorldPostActorTick.Broadcast(this, TickType, DeltaSeconds);
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(FWorldDelegates::OnWorldPostActorTick)
+			FWorldDelegates::OnWorldPostActorTick.Broadcast(this, TickType, DeltaSeconds);
+		}
 
 		// All tick is done, execute async trace
 		{
@@ -1801,7 +1830,12 @@ void UWorld::Tick( ELevelTick TickType, float DeltaSeconds )
 
 	FWorldDelegates::OnWorldTickEnd.Broadcast(this, TickType, DeltaSeconds);
 
-	FThreadIdleStats::EndCriticalPath();
+#if WITH_STATE_STREAM
+	StateStreamManager->Game_EndTick(RealTimeSeconds);
+	StateStreamManager->Game_BeginTick();
+#endif
+
+	UE::Stats::FThreadIdleStats::EndCriticalPath();
 }
 
 void UWorld::CleanupActors()
@@ -1813,7 +1847,7 @@ void UWorld::CleanupActors()
 		// Don't compact actors array for levels that are currently in the process of being made visible as the
 		// code that spreads this work across several frames relies on the actor count not changing as it keeps
 		// an index into the array.
-		if( ensure(Level != nullptr) && (CurrentLevelPendingVisibility != Level) )
+		if( ensure(Level != nullptr) && !IsLevelMakingVisible(Level))
 		{
 			// Actor 0 (world info) and 1 (default brush) are special and should never be removed from the actor array even if NULL
 			const int32 FirstDynamicIndex = 2;

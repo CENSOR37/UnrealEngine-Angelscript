@@ -7,11 +7,14 @@
 #include "Dataflow/DataflowContent.h"
 #include "Dataflow/DataflowEditorToolkit.h"
 #include "Dataflow/DataflowEdNode.h"
+#include "Dataflow/DataflowInstance.h"
 #include "Dataflow/DataflowObject.h"
 #include "Dataflow/DataflowRenderingFactory.h"
+#include "Dataflow/DataflowRenderingViewMode.h"
 #include "DynamicMesh/MeshNormals.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/Skeleton.h"
+#include "GeometryCollection/Facades/CollectionRenderingFacade.h"
 #include "Materials/Material.h"
 
 
@@ -31,24 +34,12 @@ namespace UE::Dataflow::Private
 	
 	bool HasDataflowAsset(UObject* InObject)
 	{
-		if (UClass* Class = InObject->GetClass())
-		{
-			return Class->FindPropertyByName(FName("DataflowAsset")) &&
-				   Class->FindPropertyByName(FName("DataflowTerminal"));
-		}
-		return false;
+		return UE::Dataflow::InstanceUtils::HasValidDataflowAsset(InObject);
 	}
 	
 	UDataflow* GetDataflowAssetFrom(UObject* InObject)
 	{
-		if (UClass* Class = InObject->GetClass())
-		{
-			if (FProperty* Property = Class->FindPropertyByName(FName("DataflowAsset")))
-			{
-				return *Property->ContainerPtrToValuePtr<UDataflow*>(InObject);
-			}
-		}
-		return nullptr;
+		return UE::Dataflow::InstanceUtils::GetDataflowAssetFromObject(InObject);
 	}
 
 	USkeletalMesh* GetSkeletalMeshFrom(UObject* InObject)
@@ -89,14 +80,7 @@ namespace UE::Dataflow::Private
 
 	FString GetDataflowTerminalFrom(UObject* InObject)
 	{
-		if (UClass* Class = InObject->GetClass())
-		{
-			if (FProperty* Property = Class->FindPropertyByName(FName("DataflowTerminal")))
-			{
-				return *Property->ContainerPtrToValuePtr<FString>(InObject);
-			}
-		}
-		return FString();
+		return UE::Dataflow::InstanceUtils::GetTerminalNodeNameFromObject(InObject).ToString();
 	}
 };
 
@@ -148,18 +132,23 @@ namespace UE::Dataflow
 						}
 					}
 				}
+				if (NodeTarget->CanDebugDrawViewMode(ViewMode.GetName()))
+				{
+					return true;
+				}
 			}
 		}
 
 		return false;
 	}
 
-	void RenderNodeOutput(GeometryCollection::Facades::FRenderingFacade& Facade, const UDataflowEdNode& Node, const UDataflowBaseContent& EditorContent)
+	bool RenderNodeOutput(GeometryCollection::Facades::FRenderingFacade& RenderingFacade, const UDataflowEdNode& Node, const UDataflowBaseContent& EditorContent, const bool bEvaluateOutputs)
 	{
 		const TObjectPtr<UDataflow>& DataflowAsset = EditorContent.GetDataflowAsset();
 		const IDataflowConstructionViewMode* ConstructionViewMode = EditorContent.GetConstructionViewMode();
 		const TSharedPtr<FEngineContext>& DataflowContext = EditorContent.GetDataflowContext();
 
+		bool bHasPrimitives = false;
 		if (DataflowAsset && DataflowContext && ConstructionViewMode)
 		{
 			if (FRenderingFactory* const Factory = FRenderingFactory::GetInstance())
@@ -170,9 +159,29 @@ namespace UE::Dataflow
 					{
 						if (TSharedPtr<const FDataflowNode> NodeTarget = Graph->FindBaseNode(FName(Node.GetName())))
 						{
-							Factory->RenderNodeOutput(Facade, FGraphRenderingState{ Node.GetDataflowNodeGuid(), NodeTarget.Get(), Parameter, *DataflowContext, *ConstructionViewMode });
+							Factory->RenderNodeOutput(RenderingFacade, FGraphRenderingState{ Node.GetDataflowNodeGuid(), NodeTarget.Get(), Parameter, *DataflowContext, *ConstructionViewMode, bEvaluateOutputs });
+							bHasPrimitives = bHasPrimitives || NodeTarget->HasPrimitives();
 						}
 					}
+				}
+			}
+		}
+		return bHasPrimitives;
+	}
+
+
+	void GetViewModesForNode(const UDataflowEdNode& EdNode, const UDataflowBaseContent& EditorContent, TArray<FName>& OutValidViewModeNames)
+	{
+		TArray<FName> AllViewModeNames;
+		FRenderingViewModeFactory::GetInstance().GetViewModes().GetKeys(AllViewModeNames);
+
+		for (const FName& ViewModeName : AllViewModeNames)
+		{
+			if (const IDataflowConstructionViewMode* const ViewMode = FRenderingViewModeFactory::GetInstance().GetViewMode(ViewModeName))
+			{
+				if (CanRenderNodeOutput(EdNode, EditorContent, *ViewMode))
+				{
+					OutValidViewModeNames.Add(ViewModeName);
 				}
 			}
 		}

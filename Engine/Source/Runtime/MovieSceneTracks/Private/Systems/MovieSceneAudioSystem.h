@@ -9,6 +9,7 @@
 #include "UObject/ObjectMacros.h"
 #include "Channels/MovieSceneAudioTriggerChannel.h"
 #include "EntitySystem/MovieSceneEntitySystem.h"
+#include "Generators/SoundWaveScrubber.h"
 
 #include "MovieSceneAudioSystem.generated.h"
 
@@ -39,11 +40,16 @@ namespace UE::MovieScene
 		/** The audio component that was created to play audio */
 		TWeakObjectPtr<UAudioComponent> AudioComponent;
 
+#if WITH_EDITOR
+		/** While in editor, we can scrub the audio in the audio component. */
+		TStrongObjectPtr<UScrubbedSound> ScrubbedSound;
+#endif
+
 		/** Volume multiplier to use this frame */
-		double VolumeMultiplier;
+		double VolumeMultiplier = 1.0;
 
 		/** Pitch multiplier to use this frame */
-		double PitchMultiplier;
+		double PitchMultiplier = 1.0;
 
 		/**
 		 * Set whenever we ask the Audio component to start playing a sound.
@@ -51,8 +57,16 @@ namespace UE::MovieScene
 		 */
 		TOptional<float> PartialDesyncComputation;
 
+		/** Previous audio time taking into account any time dilation */
+		TOptional<float> LastAudioTime;
+		/** The context time from the previous evaluation pass */
+		TOptional<float> LastContextTime;
+
 		/** Flag to keep track of audio components evaluated on a given frame */
-		bool bEvaluatedThisFrame;
+		bool bEvaluatedThisFrame = false;
+
+		/** Flag to keep track of if the audio component was played in a previous frame. */
+		bool bAudioComponentHasBeenPlayed = false;
 	};
 }
 

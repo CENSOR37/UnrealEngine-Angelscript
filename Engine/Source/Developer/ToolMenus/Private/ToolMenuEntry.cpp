@@ -13,6 +13,117 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ToolMenuEntry)
 
+FToolMenuVisibilityChoice::FToolMenuVisibilityChoice()
+{
+}
+
+FToolMenuVisibilityChoice::FToolMenuVisibilityChoice(const FToolMenuVisibilityChoice& Other)
+	: Value(Other.Value)
+{
+}
+
+FToolMenuVisibilityChoice::FToolMenuVisibilityChoice(const TAttribute<EVisibility>& InVisibility)
+{
+	Value.Set<TAttribute<EVisibility>>(InVisibility);
+}
+
+FToolMenuVisibilityChoice::FToolMenuVisibilityChoice(const TAttribute<bool>& InIsVisible)
+{
+	Value.Set<TAttribute<bool>>(InIsVisible);
+}
+
+FToolMenuVisibilityChoice::FToolMenuVisibilityChoice(const FIsActionButtonVisible& InIsActionButtonVisible)
+{
+	Value.Set<FIsActionButtonVisible>(InIsActionButtonVisible);
+}
+
+FToolMenuVisibilityChoice& FToolMenuVisibilityChoice::operator=(TFunction<EVisibility()> VisibilityFunc)
+{
+	Value.Set<TAttribute<EVisibility>>(TAttribute<EVisibility>::CreateLambda(VisibilityFunc));
+	return *this;
+}
+
+FToolMenuVisibilityChoice& FToolMenuVisibilityChoice::operator=(TFunction<bool()> IsVisibleFunc)
+{
+	Value.Set<TAttribute<bool>>(TAttribute<bool>::CreateLambda(IsVisibleFunc));
+	return *this;
+}
+
+TAttribute<EVisibility> FToolMenuVisibilityChoice::ToVisibilityAttribute() const
+{
+	if (const TAttribute<EVisibility>* Visibility = Value.TryGet<TAttribute<EVisibility>>())
+	{
+		return *Visibility;
+	}
+	
+	if (const TAttribute<bool>* IsVisible = Value.TryGet<TAttribute<bool>>())
+	{
+		return TAttribute<EVisibility>::CreateLambda([IsVisible = *IsVisible]
+		{
+			return IsVisible.Get() ? EVisibility::Visible : EVisibility::Collapsed;
+		});
+	}
+	
+	if (const FIsActionButtonVisible* Action = Value.TryGet<FIsActionButtonVisible>())
+	{
+		if (Action->IsBound())
+		{
+			return TAttribute<EVisibility>::CreateLambda([Action = *Action]
+			{
+				return Action.Execute() ? EVisibility::Visible : EVisibility::Collapsed;
+			});
+		}
+	}
+	
+	return TAttribute<EVisibility>();
+}
+
+bool FToolMenuVisibilityChoice::IsSet() const
+{
+	if (const TAttribute<EVisibility>* Visibility = Value.TryGet<TAttribute<EVisibility>>())
+	{
+		return Visibility->IsSet();
+	}
+	
+	if (const TAttribute<bool>* IsVisible = Value.TryGet<TAttribute<bool>>())
+	{
+		return IsVisible->IsSet();
+	}
+	
+	if (const FIsActionButtonVisible* Action = Value.TryGet<FIsActionButtonVisible>())
+	{
+		return Action->IsBound();
+	}
+	
+	return false;
+}
+
+EVisibility FToolMenuVisibilityChoice::Get() const
+{
+	if (const TAttribute<EVisibility>* Visibility = Value.TryGet<TAttribute<EVisibility>>())
+	{
+		return Visibility->Get();
+	}
+	
+	if (const TAttribute<bool>* IsVisible = Value.TryGet<TAttribute<bool>>())
+	{
+		if (IsVisible->IsSet())
+		{
+			return IsVisible->Get() ? EVisibility::Visible : EVisibility::Collapsed;
+		}
+	}
+	
+	if (const FIsActionButtonVisible* Action = Value.TryGet<FIsActionButtonVisible>())
+	{
+		if (Action->IsBound())
+		{
+			return Action->Execute() ? EVisibility::Visible : EVisibility::Collapsed;
+		}
+	}
+	
+	return EVisibility::Visible;
+}
+
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FToolMenuEntry::FToolMenuEntry()
 	: Type(EMultiBlockType::None)
@@ -45,6 +156,34 @@ FToolMenuEntry::FToolMenuEntry(FToolMenuEntry&&) = default;
 FToolMenuEntry& FToolMenuEntry::operator=(const FToolMenuEntry&) = default;
 FToolMenuEntry& FToolMenuEntry::operator=(FToolMenuEntry&&) = default;
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+ECheckBoxState FToolMenuEntry::GetCheckState(const FToolMenuContext& InContext) const
+{
+	{
+		TSharedPtr<const FUICommandList> UnusedCommandList;
+		if (const FUIAction* UIAction = GetActionForCommand(InContext, UnusedCommandList))
+		{
+			return UIAction->GetCheckState();
+		}
+	}
+
+	if (const FUIAction* UIAction = Action.GetUIAction())
+	{
+		return UIAction->GetCheckState();
+	}
+
+	if (const FToolUIAction* ToolUIAction = Action.GetToolUIAction())
+	{
+		return ToolUIAction->GetActionCheckState.Execute(InContext);
+	}
+
+	if (const FToolDynamicUIAction* ToolDynamicUIAction = Action.GetToolDynamicUIAction())
+	{
+		return ToolDynamicUIAction->GetActionCheckState.Execute(InContext);
+	}
+
+	return ECheckBoxState::Undetermined;
+}
 
 const FUIAction* FToolMenuEntry::GetActionForCommand(const FToolMenuContext& InContext, TSharedPtr<const FUICommandList>& OutCommandList) const
 {

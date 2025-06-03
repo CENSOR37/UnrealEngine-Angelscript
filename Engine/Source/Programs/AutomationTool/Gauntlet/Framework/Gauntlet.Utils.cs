@@ -56,6 +56,14 @@ namespace Gauntlet
 			}
 		}
 
+		/// <summary>
+		/// This acts as a broad feature flag to allow for a smoother integration of large flow changes without impacting licensees.
+		/// When true, Gauntlet will execute alternative "experimental" code paths in several areas of project, primarily effecting executions of RunUnreal
+		/// Most notable areas this is used:
+		///		- UnrealSession	| Modifies the code path of LaunchSession to better reserve, setup, and handle errors for devices.
+		///		- DevicePool	| Removes the strict expectation that Horde is used as a device service. Allows users to specify new services, such as a cloud provider.
+		/// </summary>
+		public static bool UseExperimentalFeatures => Params.ParseParam("Experimental") || Params.ParseParam("ExperimentalLaunchFlow");
 
 		public static string TempDir
 		{
@@ -817,20 +825,36 @@ namespace Gauntlet
 
 		public static class InterfaceHelpers
 		{
-
-			public static IEnumerable<InterfaceType> FindImplementations<InterfaceType>(bool bIncludeCompiledScripts = false)
+			public static IEnumerable<Type> FindTypes<InterfaceType>(bool bIncludeCompiledScripts = false, bool bConcreteTypesOnly = false)
 				where InterfaceType : class
 			{
-				HashSet<Type> AllTypes = new HashSet<Type>(Assembly.GetExecutingAssembly().GetTypes().Where(T => typeof(InterfaceType).IsAssignableFrom(T)));
+				HashSet<Type> AllTypes = new HashSet<Type>(Assembly.GetExecutingAssembly().GetTypes().Where(Type => typeof(InterfaceType).IsAssignableFrom(Type)));
+				if (bConcreteTypesOnly)
+				{
+					AllTypes = AllTypes.Where(Type => !Type.IsAbstract && !Type.IsInterface).ToHashSet();
+				}
 
 				if (bIncludeCompiledScripts)
 				{
 					foreach (Assembly Assembly in ScriptManager.AllScriptAssemblies)
 					{
-						List<Type> AssemblyTypes = Assembly.GetTypes().Where(T => typeof(InterfaceType).IsAssignableFrom(T)).ToList();
+						HashSet<Type> AssemblyTypes = new HashSet<Type>(Assembly.GetTypes().Where(T => typeof(InterfaceType).IsAssignableFrom(T)));
+						if (bConcreteTypesOnly)
+						{
+							AssemblyTypes = AssemblyTypes.Where(Type => !Type.IsAbstract && !Type.IsInterface).ToHashSet();
+						}
+
 						AllTypes.UnionWith(AssemblyTypes);
 					}
 				}
+
+				return AllTypes;
+			}
+
+			public static IEnumerable<InterfaceType> FindImplementations<InterfaceType>(bool bIncludeCompiledScripts = false)
+				where InterfaceType : class
+			{
+				HashSet<Type> AllTypes = FindTypes<InterfaceType>(bIncludeCompiledScripts).ToHashSet();
 
 				List<InterfaceType> ConstructedTypes = new List<InterfaceType>();
 
@@ -1637,7 +1661,7 @@ namespace Gauntlet
 			}
 
 
-			public static bool SaveImagesAsGif(IEnumerable<string> FilePaths, string OutPath, int Delay=100)
+			public static bool SaveImagesAsGif(IEnumerable<string> FilePaths, string OutPath, uint Delay=100)
 			{
 				Log.Verbose("Turning {0} files into {1}", FilePaths.Count(), OutPath);
 				try
@@ -1699,7 +1723,7 @@ namespace Gauntlet
 				return SaveImagesAsGif(Files.Select(F => F.FullName), OutPath);
 			}
 
-			public static bool ResizeImages(string InDirectory, int MaxWidth)
+			public static bool ResizeImages(string InDirectory, uint MaxWidth)
 			{
 				var Files = GetSupportedFilesAtPath(InDirectory);
 
@@ -2922,7 +2946,10 @@ namespace Gauntlet
 						bHasExited = LocalProcess.HasExited;
 						if (bHasExited)
 						{
-							Logger?.CloseStream();
+							lock (OutputSyncObject)
+							{
+								Logger?.CloseStream();
+							}
 							ExitCode = LocalProcess.ExitCode;
 						}
 					}
@@ -3051,7 +3078,10 @@ namespace Gauntlet
 			{
 				Log.Info("Outputs did not close in time after process {ProcessName} exited.", LocalProcess.ProcessName);
 			}
-			Logger?.CloseStream();
+			lock (OutputSyncObject)
+			{
+				Logger?.CloseStream();
+			}
 		}
 	}
 }

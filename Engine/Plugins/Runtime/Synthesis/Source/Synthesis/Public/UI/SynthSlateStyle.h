@@ -5,6 +5,8 @@
 #include "Styling/SlateWidgetStyle.h"
 #include "SynthSlateStyle.generated.h"
 
+#define UE_API SYNTHESIS_API
+
 struct FSlateDynamicImageBrush;
 
 UENUM(BlueprintType)
@@ -58,20 +60,20 @@ private:
  * Represents the appearance of synth UI elements in slate.
  */
 USTRUCT(BlueprintType)
-struct SYNTHESIS_API FSynthSlateStyle : public FSlateWidgetStyle
+struct FSynthSlateStyle : public FSlateWidgetStyle
 {
 	GENERATED_USTRUCT_BODY()
 
-	FSynthSlateStyle();
+	UE_API FSynthSlateStyle();
 
-	virtual ~FSynthSlateStyle();
+	UE_API virtual ~FSynthSlateStyle();
 
-	static const FName TypeName;
+	static UE_API const FName TypeName;
 	virtual const FName GetTypeName() const override { return TypeName; };
 
-	static const FSynthSlateStyle& GetDefault();
+	static UE_API const FSynthSlateStyle& GetDefault();
 
-	const FSlateBrush* GetBrushForValue(const float InValue) const;
+	UE_API const FSlateBrush* GetBrushForValue(const float InValue) const;
 
 	/** The size of the knobs to use. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Appearance)
@@ -86,15 +88,7 @@ struct SYNTHESIS_API FSynthSlateStyle : public FSlateWidgetStyle
 protected:
 	virtual ISynthSlateResources* CreateSynthSlateResources() { return nullptr; }
 
-	static ISynthSlateResources* SynthSlateResources;
+	static UE_API ISynthSlateResources* SynthSlateResources;
 };
 
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Brushes/SlateImageBrush.h"
-#include "Components/Widget.h"
-#include "CoreMinimal.h"
-#include "Styling/SlateStyle.h"
-#include "Styling/SlateTypes.h"
-#include "Widgets/SWidget.h"
-#endif
+#undef UE_API

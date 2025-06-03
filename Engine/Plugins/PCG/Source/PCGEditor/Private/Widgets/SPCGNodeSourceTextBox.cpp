@@ -2,6 +2,8 @@
 
 #include "SPCGNodeSourceTextBox.h"
 
+#include "Compute/IPCGNodeSourceTextProvider.h"
+
 #include "PCGEditorStyle.h"
 #include "SPCGShaderTextSearchWidget.h"
 
@@ -55,7 +57,7 @@ static bool IsWhiteSpace(const TCHAR& InCharacter)
 FPCGNodeSourceEditorTextBoxCommands::FPCGNodeSourceEditorTextBoxCommands() 
 	: TCommands<FPCGNodeSourceEditorTextBoxCommands>(
 		"PCGShaderTextEditorDocumentTextBox", // Context name for fast lookup
-		NSLOCTEXT("Contexts", "PCGShaderTextEditorDocumentTextBox", "PCG Node Source Editor Document TextBox"), // Localized context name for display
+		NSLOCTEXT("Contexts", "PCGShaderTextEditorDocumentTextBox", "PCG HLSL Source Editor Document TextBox"), // Localized context name for display
 		NAME_None,
 		FAppStyle::GetAppStyleSetName()
 	)
@@ -125,10 +127,11 @@ void SPCGNodeSourceTextBox::Construct(const FArguments& InArgs)
 							InBuilder.PushCommandList(TextCommandList);
 							InBuilder.AddMenuEntry(Commands.ApplyChanges);
 							InBuilder.AddMenuEntry(Commands.ToggleComment);
+							InBuilder.PopCommandList();
 						}
 						
 					}))
-			.IsReadOnly(bReadOnly)
+			.IsReadOnly(this, &SPCGNodeSourceTextBox::IsReadOnly)
 			.HScrollBar(HScrollBar)
 			.VScrollBar(VScrollBar);
 
@@ -165,6 +168,13 @@ void SPCGNodeSourceTextBox::Construct(const FArguments& InArgs)
 			]
 		]
 	];
+}
+
+void SPCGNodeSourceTextBox::SetTextProviderObject(UObject* InProviderObject)
+{
+	ShaderTextProviderObject = InProviderObject;
+
+	Refresh();
 }
 
 void SPCGNodeSourceTextBox::RegisterCommands()
@@ -736,6 +746,16 @@ void SPCGNodeSourceTextBox::HandleAutoIndent() const
 			}
 		}
 	}
+}
+
+bool SPCGNodeSourceTextBox::IsReadOnly() const
+{
+	if (IPCGNodeSourceTextProvider* Provider = Cast<IPCGNodeSourceTextProvider>(ShaderTextProviderObject))
+	{
+		return Provider->IsShaderTextReadOnly();
+	}
+
+	return true;
 }
 
 #undef LOCTEXT_NAMESPACE

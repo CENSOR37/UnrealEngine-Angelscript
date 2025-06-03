@@ -83,10 +83,10 @@ void FMediaFoundationMovieStreamer::ConvertSample(FRHICommandListImmediate& RHIC
 
 	{
 		const bool SrgbTexture = false;
-		const ETextureCreateFlags InputCreateFlags = TexCreate_Dynamic | (SrgbTexture ? TexCreate_SRGB : TexCreate_None);
+		const ETextureCreateFlags InputCreateFlags = SrgbTexture ? TexCreate_SRGB : TexCreate_None;
 
 		// create a new input render target if necessary
-		if (!InputTarget.IsValid() || (InputTarget->GetSizeXY() != SourceFormat.BufferDim) || (InputTarget->GetFormat() != InputPixelFormat) || ((InputTarget->GetFlags() & InputCreateFlags) != InputCreateFlags))
+		if (!InputTarget.IsValid() || (InputTarget->GetSizeXY() != SourceFormat.BufferDim) || (InputTarget->GetFormat() != InputPixelFormat) || ((InputTarget->GetFlags() & TexCreate_SRGB) != InputCreateFlags))
 		{
 			const FRHITextureCreateDesc Desc =
 				FRHITextureCreateDesc::Create2D(TEXT("FMediaFoundationMovieStreamer"))
@@ -156,7 +156,7 @@ void FMediaFoundationMovieStreamer::ConvertSample(FRHICommandListImmediate& RHIC
 		}
 
 		// draw full size quad into render target
-		FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer();
+		FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(RHICmdList);
 		RHICmdList.SetStreamSource(0, VertexBuffer, 0);
 		// set viewport to RT size
 		RHICmdList.SetViewport(0, 0, 0.0f, OutputDim.X, OutputDim.Y, 1.0f);

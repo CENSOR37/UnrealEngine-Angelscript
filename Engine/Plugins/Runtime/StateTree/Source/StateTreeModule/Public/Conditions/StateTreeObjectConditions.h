@@ -5,8 +5,10 @@
 #include "StateTreeConditionBase.h"
 #include "StateTreeObjectConditions.generated.h"
 
+#define UE_API STATETREEMODULE_API
+
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeObjectIsValidConditionInstanceData
+struct FStateTreeObjectIsValidConditionInstanceData
 {
 	GENERATED_BODY()
 	
@@ -18,7 +20,7 @@ struct STATETREEMODULE_API FStateTreeObjectIsValidConditionInstanceData
  * Condition testing if specified object is valid.
  */
 USTRUCT(DisplayName = "Object Is Valid", Category = "Object")
-struct STATETREEMODULE_API FStateTreeObjectIsValidCondition : public FStateTreeConditionCommonBase
+struct FStateTreeObjectIsValidCondition : public FStateTreeConditionCommonBase
 {
 	GENERATED_BODY()
 
@@ -29,8 +31,15 @@ struct STATETREEMODULE_API FStateTreeObjectIsValidCondition : public FStateTreeC
 		: bInvert(InInverts == EStateTreeCompare::Invert)
 	{}
 
-	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
-	virtual bool TestCondition(FStateTreeExecutionContext& Context) const override;
+	virtual const UStruct* GetInstanceDataType() const override
+	{
+		return FInstanceDataType::StaticStruct();
+	}
+	UE_API virtual bool TestCondition(FStateTreeExecutionContext& Context) const override;
+
+#if WITH_EDITOR
+	UE_API virtual FText GetDescription(const FGuid& ID, FStateTreeDataView InstanceDataView, const IStateTreeBindingLookup& BindingLookup, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const override;
+#endif
 
 	UPROPERTY(EditAnywhere, Category = Parameter)
 	bool bInvert = false;
@@ -38,7 +47,7 @@ struct STATETREEMODULE_API FStateTreeObjectIsValidCondition : public FStateTreeC
 
 
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeObjectEqualsConditionInstanceData
+struct FStateTreeObjectEqualsConditionInstanceData
 {
 	GENERATED_BODY()
 	
@@ -53,7 +62,7 @@ struct STATETREEMODULE_API FStateTreeObjectEqualsConditionInstanceData
  * Condition testing if two object pointers point to the same object.
  */
 USTRUCT(DisplayName = "Object Equals", Category = "Object")
-struct STATETREEMODULE_API FStateTreeObjectEqualsCondition : public FStateTreeConditionCommonBase
+struct FStateTreeObjectEqualsCondition : public FStateTreeConditionCommonBase
 {
 	GENERATED_BODY()
 
@@ -64,8 +73,15 @@ struct STATETREEMODULE_API FStateTreeObjectEqualsCondition : public FStateTreeCo
 		: bInvert(InInverts == EStateTreeCompare::Invert)
 	{}
 
-	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
-	virtual bool TestCondition(FStateTreeExecutionContext& Context) const override;
+	virtual const UStruct* GetInstanceDataType() const override
+	{
+		return FInstanceDataType::StaticStruct();
+	}
+	UE_API virtual bool TestCondition(FStateTreeExecutionContext& Context) const override;
+
+#if WITH_EDITOR
+	UE_API virtual FText GetDescription(const FGuid& ID, FStateTreeDataView InstanceDataView, const IStateTreeBindingLookup& BindingLookup, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const override;
+#endif
 
 	UPROPERTY(EditAnywhere, Category = "Parameter")
 	bool bInvert = false;
@@ -73,7 +89,7 @@ struct STATETREEMODULE_API FStateTreeObjectEqualsCondition : public FStateTreeCo
 
 
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeObjectIsChildOfClassConditionInstanceData
+struct FStateTreeObjectIsChildOfClassConditionInstanceData
 {
 	GENERATED_BODY()
 	
@@ -88,7 +104,7 @@ struct STATETREEMODULE_API FStateTreeObjectIsChildOfClassConditionInstanceData
  * Condition testing if object is child of specified class.
  */
 USTRUCT(DisplayName = "Object Class Is", Category = "Object")
-struct STATETREEMODULE_API FStateTreeObjectIsChildOfClassCondition : public FStateTreeConditionCommonBase
+struct FStateTreeObjectIsChildOfClassCondition : public FStateTreeConditionCommonBase
 {
 	GENERATED_BODY()
 
@@ -99,9 +115,18 @@ struct STATETREEMODULE_API FStateTreeObjectIsChildOfClassCondition : public FSta
 		: bInvert(InInverts == EStateTreeCompare::Invert)
 	{}
 
-	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
-	virtual bool TestCondition(FStateTreeExecutionContext& Context) const override;
+	virtual const UStruct* GetInstanceDataType() const override
+	{
+		return FInstanceDataType::StaticStruct();
+	}
+	UE_API virtual bool TestCondition(FStateTreeExecutionContext& Context) const override;
+
+#if WITH_EDITOR
+		UE_API virtual FText GetDescription(const FGuid& ID, FStateTreeDataView InstanceDataView, const IStateTreeBindingLookup& BindingLookup, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const override;
+#endif
 
 	UPROPERTY(EditAnywhere, Category = "Parameter")
 	bool bInvert = false;
 };
+
+#undef UE_API

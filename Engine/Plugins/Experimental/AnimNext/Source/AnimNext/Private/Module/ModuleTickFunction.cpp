@@ -2,25 +2,42 @@
 
 #include "Module/ModuleTickFunction.h"
 
+#include "AnimNextDebugDraw.h"
+#include "AnimNextStats.h"
 #include "RigVMRuntimeDataRegistry.h"
 #include "Algo/TopologicalSort.h"
+#include "Component/AnimNextWorldSubsystem.h"
 #include "Module/AnimNextModule.h"
 #include "Module/ModuleTaskContext.h"
 #include "Module/ProxyVariablesContext.h"
 #include "Module/RigUnit_AnimNextModuleEvents.h"
 #include "Module/ModuleEvents.h"
 #include "TraitCore/TraitEventList.h"
+#include "Module/ModuleGuard.h"
+
 
 namespace UE::AnimNext
 {
 
-void FModuleEndTickFunction::ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
+void FModuleEventTickFunction::Initialize(float InDeltaTime)
 {
-	Run();
+	ModuleInstance->RunRigVMEvent(FRigUnit_AnimNextInitializeEvent::EventName, InDeltaTime);
 }
 
-void FModuleEndTickFunction::Run()
+void FModuleEventTickFunction::ExecuteBindings_WT(float InDeltaTime)
 {
+	ModuleInstance->RunRigVMEvent(FRigUnit_AnimNextExecuteBindings_WT::EventName, InDeltaTime);
+}
+
+void FModuleEventTickFunction::EndTick(float DeltaTime)
+{
+	SCOPED_NAMED_EVENT(AnimNext_Module_EndTick, FColor::Orange);
+
+	FModuleWriteGuard Guard(ModuleInstance);
+
+	// Give module a chance to finish up processing
+	ModuleInstance->EndExecution(DeltaTime);
+
 	// Decrement the remaining lifetime of the input events we processed and queue up any remaining events
 	DecrementLifetimeAndPurgeExpired(ModuleInstance->InputEventList, ModuleInstance->OutputEventList);
 
@@ -53,59 +70,35 @@ void FModuleEndTickFunction::Run()
 		// Reset our list of output events, we don't retain any
 		ModuleInstance->OutputEventList.Reset();
 	}
-	
-	auto RunTaskOnGameThread = [](TUniqueFunction<void(void)>&& InFunction)
-	{
-		if(IsInGameThread())
-		{
-			InFunction();
-		}
-		else
-		{
-			FFunctionGraphTask::CreateAndDispatchWhenReady(MoveTemp(InFunction), TStatId(), nullptr, ENamedThreads::GameThread);
-		}
-	};
 
-	auto DisableInitializeEvent = [this]()
+	if(ModuleInstance->InitState == FAnimNextModuleInstance::EInitState::FirstUpdate)
 	{
-		if(ModuleInstance->TickFunctions.Num() > 0 && ModuleInstance->TickFunctions[0].EventName == FRigUnit_AnimNextInitializeEvent::EventName)
-		{
-			// Disable the initialize event as we have already run it
-			ModuleInstance->TickFunctions[0].SetTickFunctionEnable(false);
-		}
-	};
+		ModuleInstance->TransitionToInitState(FAnimNextModuleInstance::EInitState::Initialized);
 
-	if(ModuleInstance->RunState == FAnimNextModuleInstance::ERunState::PendingInitialUpdate)
-	{
 		if(ModuleInstance->InitMethod == EAnimNextModuleInitMethod::InitializeAndPause
 #if WITH_EDITOR
-			|| (ModuleInstance->InitMethod == EAnimNextModuleInitMethod::InitializeAndPauseInEditor && ModuleInstance->bIsEditor)
+			|| (ModuleInstance->InitMethod == EAnimNextModuleInitMethod::InitializeAndPauseInEditor && ModuleInstance->WorldType == EWorldType::Editor)
 #endif
-			)
+		)
 		{
-			// Queue task to disable our tick functions now we have performed our initial update
-			RunTaskOnGameThread([this, &DisableInitializeEvent]()
+			// Queue task to disable ourselves
+			FAnimNextModuleInstance::RunTaskOnGameThread([ModuleHandle = ModuleInstance->Handle, WeakObject = TWeakObjectPtr<UObject>(ModuleInstance->Object)]()
 			{
 				check(IsInGameThread());
-				DisableInitializeEvent();
-				ModuleInstance->Enable(false);
+				if (UObject* Object = WeakObject.Get())
+				{
+					UAnimNextWorldSubsystem* WorldSubsystem = UAnimNextWorldSubsystem::Get(Object);
+					WorldSubsystem->EnableHandle(ModuleHandle, false);
+				}
 			});
 		}
-	}
-	else if(ModuleInstance->RunState != FAnimNextModuleInstance::ERunState::Running)
-	{
-		RunTaskOnGameThread([this, &DisableInitializeEvent]()
-		{
-			check(IsInGameThread());
-			DisableInitializeEvent();
-			ModuleInstance->TransitionToRunState(FAnimNextModuleInstance::ERunState::Running);
-		});
 	}
 
 	if (!MainThreadActionEventList.IsEmpty())
 	{
-		RunTaskOnGameThread([MainThreadActionEventList = MoveTemp(MainThreadActionEventList)]()
+		FAnimNextModuleInstance::RunTaskOnGameThread([MainThreadActionEventList = MoveTemp(MainThreadActionEventList)]()
 			{
+				SCOPED_NAMED_EVENT(AnimNext_Module_EndTick_GameThread, FColor::Orange);
 				check(IsInGameThread());
 				for (const FAnimNextTraitEventPtr& Event : MainThreadActionEventList)
 				{
@@ -114,11 +107,11 @@ void FModuleEndTickFunction::Run()
 				}
 			});
 	}
-}
 
-FString FModuleEndTickFunction::DiagnosticMessage()
-{
-	return TEXT("AnimNext: ModuleEnd");
+#if UE_ENABLE_DEBUG_DRAWING
+	// Perform any debug drawing
+	ModuleInstance->DebugDraw->Draw();
+#endif
 }
 
 void FModuleEventTickFunction::ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
@@ -128,6 +121,26 @@ void FModuleEventTickFunction::ExecuteTick(float DeltaTime, ELevelTick TickType,
 
 void FModuleEventTickFunction::Run(float InDeltaTime)
 {
+	SCOPED_NAMED_EVENT(AnimNext_Module_EventTick, FColor::Orange);
+
+	FModuleWriteGuard Guard(ModuleInstance);
+
+	if (bFirstUserEvent)
+	{
+		if (bRunBindingsEvent)
+		{
+			// Execute any WT bindings
+			ExecuteBindings_WT(InDeltaTime);
+		}
+
+		// Run the pending initialize if required
+		if (ModuleInstance->InitState == FAnimNextModuleInstance::EInitState::PendingInitializeEvent)
+		{
+			Initialize(InDeltaTime);
+			ModuleInstance->TransitionToInitState(FAnimNextModuleInstance::EInitState::FirstUpdate);
+		}
+	}
+
 	while (!PreExecuteTasks.IsEmpty())
 	{
 		TOptional<TUniqueFunction<void(const FModuleTaskContext&)>> Function = PreExecuteTasks.Dequeue();
@@ -135,25 +148,13 @@ void FModuleEventTickFunction::Run(float InDeltaTime)
 		Function.GetValue()(FModuleTaskContext(*ModuleInstance));
 	}
 
-	if (URigVM* VM = ModuleInstance->GetModule()->RigVM)
-	{
-		FRigVMExtendedExecuteContext& Context = ModuleInstance->GetExtendedExecuteContext();
-		check(Context.VMHash == VM->GetVMHash());
+	ModuleInstance->RaiseTraitEvents(ModuleInstance->InputEventList);
 
-		FAnimNextExecuteContext& AnimNextContext = Context.GetPublicDataSafe<FAnimNextExecuteContext>();
+	OnPreModuleEvent.Broadcast(FModuleTaskContext(*ModuleInstance));
 
-		// RigVM setup
-		AnimNextContext.SetDeltaTime(InDeltaTime);
+	ModuleInstance->RunRigVMEvent(EventName, InDeltaTime);
 
-		// Module setup
-		AnimNextContext.SetContextData<FAnimNextModuleContextData>(ModuleInstance);
-
-		// Run the VM for this event
-		VM->ExecuteVM(Context, EventName);
-
-		// Reset the context to avoid issues if we forget to reset it the next time we use it
-		AnimNextContext.DebugReset<FAnimNextModuleContextData>();
-	}
+	ModuleInstance->RaiseTraitEvents(ModuleInstance->OutputEventList);
 
 	while (!PostExecuteTasks.IsEmpty())
 	{
@@ -161,51 +162,63 @@ void FModuleEventTickFunction::Run(float InDeltaTime)
 		check(Function.IsSet());
 		Function.GetValue()(FModuleTaskContext(*ModuleInstance));
 	}
+
+	if (bLastUserEvent)
+	{
+		EndTick(InDeltaTime);
+	}
 }
 
 #if WITH_EDITOR
 
 void FModuleEventTickFunction::InitializeAndRunModule(FAnimNextModuleInstance& InModuleInstance)
 {
-	// Sort tick functions topologically
-	TArray<FModuleEventTickFunction*> TickFunctionPtrs;
-	TickFunctionPtrs.Reserve(InModuleInstance.TickFunctions.Num());
-	Algo::Transform(InModuleInstance.TickFunctions, TickFunctionPtrs, [](const FModuleEventTickFunction& InTickFunction){ return const_cast<FModuleEventTickFunction*>(&InTickFunction); });
-	TArray<FModuleEventTickFunction*> DependencyPtrs;
-	Algo::TopologicalSort(
-		TickFunctionPtrs,
-		[&DependencyPtrs, &InModuleInstance](FModuleEventTickFunction* InTickFunction)
-		{
-			DependencyPtrs.Reset();
-
-			// Add direct prereqs
-			for(const FTickPrerequisite& Prerequisite : InTickFunction->GetPrerequisites())
-			{
-				DependencyPtrs.Add(static_cast<FModuleEventTickFunction*>(Prerequisite.PrerequisiteTickFunction));
-			}
-
-			// Also add any tick functions in prior tick groups that we don't already have
-			for(FModuleEventTickFunction& TickFunction : InModuleInstance.TickFunctions)
-			{
-				if(TickFunction.TickGroup < InTickFunction->TickGroup && !DependencyPtrs.Contains(&TickFunction))
-				{
-					DependencyPtrs.Add(&TickFunction);
-				}
-			}
-
-			return DependencyPtrs;
-		},
-		Algo::ETopologicalSort::None);
-
 	// Run sorted tick functions
-	for(FModuleEventTickFunction* TickFunction : TickFunctionPtrs)
+	for(FModuleEventTickFunction& TickFunction : InModuleInstance.TickFunctions)
 	{
-		TickFunction->Run(0.0f);
+		TickFunction.Run(0.0f);
 	}
-	InModuleInstance.EndTickFunction.Run();
 }
 
 #endif
+
+void FModuleEventTickFunction::AddSubsequent(UObject* InObject, FTickFunction& InTickFunction)
+{
+	auto FindExistingSubsequent = [InObject, &InTickFunction](const FTickPrerequisite& InSubsequent)
+	{
+		return InSubsequent.PrerequisiteObject == InObject && InSubsequent.PrerequisiteTickFunction == &InTickFunction;
+	};
+
+	InTickFunction.AddPrerequisite(ModuleInstance->GetObject(), *this);
+	if(!ExternalSubsequents.ContainsByPredicate(FindExistingSubsequent))
+	{
+		ExternalSubsequents.Emplace(InObject, InTickFunction);
+	}
+}
+
+void FModuleEventTickFunction::RemoveSubsequent(UObject* InObject, FTickFunction& InTickFunction)
+{
+	auto FindExistingSubsequent = [InObject, &InTickFunction](const FTickPrerequisite& InSubsequent)
+	{
+		return InSubsequent.PrerequisiteObject == InObject && InSubsequent.PrerequisiteTickFunction == &InTickFunction;
+	};
+
+	InTickFunction.RemovePrerequisite(ModuleInstance->GetObject(), *this);
+	ExternalSubsequents.RemoveAllSwap(FindExistingSubsequent, EAllowShrinking::No);
+}
+
+void FModuleEventTickFunction::RemoveAllExternalSubsequents()
+{
+	for(FTickPrerequisite& Subsequent : ExternalSubsequents)
+	{
+		if(FTickFunction* TickFunction = Subsequent.Get())
+		{
+			TickFunction->RemovePrerequisite(ModuleInstance->GetObject(), *this);
+		}
+	}
+
+	ExternalSubsequents.Reset();
+}
 
 FString FModuleEventTickFunction::DiagnosticMessage()
 {

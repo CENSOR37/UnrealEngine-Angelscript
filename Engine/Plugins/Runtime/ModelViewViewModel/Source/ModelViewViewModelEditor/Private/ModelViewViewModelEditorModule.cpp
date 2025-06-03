@@ -12,6 +12,7 @@
 #include "Customizations/MVVMListViewBaseExtensionCustomizationExtender.h"
 #include "Customizations/MVVMPanelWidgetExtensionCustomizationExtender.h"
 #include "Customizations/MVVMPropertyBindingExtension.h"
+#include "Customizations/MVVMWidgetContextMenuExtension.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Docking/LayoutExtender.h"
 #include "Kismet2/BlueprintEditorUtils.h"
@@ -54,6 +55,9 @@ void FModelViewViewModelEditorModule::StartupModule()
 	DragDropExtension = MakeShared<UE::MVVM::FWidgetDragDropExtension>();
 	UMGEditorModule.GetWidgetDragDropExtensibilityManager()->AddExtension(DragDropExtension.ToSharedRef());
 
+	WidgetContextMenuCustomization = MakeShared<UE::MVVM::FWidgetContextMenuExtension>();
+	UMGEditorModule.GetWidgetContextMenuExtensibilityManager()->AddExtension(WidgetContextMenuCustomization.ToSharedRef());
+
 	ListViewBaseCustomizationExtender = UE::MVVM::FMVVMListViewBaseExtensionCustomizationExtender::MakeInstance();
 	UMGEditorModule.AddWidgetCustomizationExtender(ListViewBaseCustomizationExtender.ToSharedRef());
 
@@ -68,7 +72,8 @@ void FModelViewViewModelEditorModule::StartupModule()
 		, IUMGEditorModule::FOnGetInstancePropertyTypeCustomizationInstance::CreateStatic(UE::MVVM::FBlueprintViewModelContextDetailCustomization::MakeInstance)
 		);
 
-	FBlueprintEditorUtils::OnRenameVariableReferencesEvent.AddRaw(this, &FModelViewViewModelEditorModule::HandleRenameVariableReferences);
+	FBlueprintEditorUtils::OnRenameVariableReferencesEvent.AddRaw(this, &FModelViewViewModelEditorModule::HandleRenameFieldReferences);
+	FBlueprintEditorUtils::OnRenameFunctionReferencesEvent.AddRaw(this, &FModelViewViewModelEditorModule::HandleRenameFieldReferences);
 
 	{
 		FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
@@ -101,12 +106,14 @@ void FModelViewViewModelEditorModule::ShutdownModule()
 	}
 
 	FBlueprintEditorUtils::OnRenameVariableReferencesEvent.RemoveAll(this);
+	FBlueprintEditorUtils::OnRenameFunctionReferencesEvent.RemoveAll(this);
 
 	if (IUMGEditorModule* UMGEditorModule = FModuleManager::GetModulePtr<IUMGEditorModule>("UMGEditor"))
 	{
 		UMGEditorModule->GetDesignerExtensibilityManager()->RemoveDesignerExtensionFactory(BlueprintViewDesignerExtensionFactory.ToSharedRef());
 		UMGEditorModule->OnRegisterTabsForEditor().RemoveAll(this);
 		UMGEditorModule->GetWidgetDragDropExtensibilityManager()->RemoveExtension(DragDropExtension.ToSharedRef());
+		UMGEditorModule->GetWidgetContextMenuExtensibilityManager()->RemoveExtension(WidgetContextMenuCustomization.ToSharedRef());
 		UMGEditorModule->GetClipboardExtensibilityManager()->RemoveExtension(ClipboardExtension.ToSharedRef());
 		UMGEditorModule->GetPropertyBindingExtensibilityManager()->RemoveExtension(PropertyBindingExtension.ToSharedRef());
 
@@ -150,7 +157,7 @@ void FModelViewViewModelEditorModule::HandleRegisterBlueprintEditorTab(const FWi
 }
 
 
-void FModelViewViewModelEditorModule::HandleRenameVariableReferences(UBlueprint* Blueprint, UClass* VariableClass, const FName& OldVarName, const FName& NewVarName)
+void FModelViewViewModelEditorModule::HandleRenameFieldReferences(UBlueprint* Blueprint, UClass* FieldOwnerClass, const FName& OldVarName, const FName& NewVarName)
 {
 	if (UWidgetBlueprint* WidgetBlueprint = Cast<UWidgetBlueprint>(Blueprint))
 	{
@@ -158,10 +165,10 @@ void FModelViewViewModelEditorModule::HandleRenameVariableReferences(UBlueprint*
 		{
 			if (UMVVMBlueprintView* BlueprintView = ViewExtension->GetBlueprintView())
 			{
-				BlueprintView->WidgetRenamed(OldVarName, NewVarName);
+				BlueprintView->OnFieldRenamed(FieldOwnerClass, OldVarName, NewVarName);
 			}
 
-			ViewExtension->RenameWidgetExtensions(OldVarName, NewVarName);
+			ViewExtension->OnFieldRenamed(FieldOwnerClass, OldVarName, NewVarName);
 		}
 	}
 }
@@ -284,7 +291,7 @@ void FModelViewViewModelEditorModule::HandleCollectSaveOverrides(const UWidgetBl
 				for (FName FunctionName : ExtensionView->GetGeneratedFunctions())
 				{
 					UFunction* Function = GeneratedClass->FindFunctionByName(FunctionName);
-					if (ensure(Function))
+					if (Function)
 					{
 						SaveContext.AddSaveOverride(Function, ObjectSaveOverride);
 					}

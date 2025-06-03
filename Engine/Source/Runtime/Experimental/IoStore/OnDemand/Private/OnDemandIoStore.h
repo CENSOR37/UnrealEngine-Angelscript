@@ -8,10 +8,11 @@
 #include "Containers/AnsiString.h"
 #include "Containers/BitArray.h"
 #include "IO/IoBuffer.h"
-#include "IO/IoStoreOnDemand.h"
-#include "IO/IoHash.h"
 #include "IO/IoChunkEncoding.h"
 #include "IO/IoChunkId.h"
+#include "IO/IoHash.h"
+#include "IO/IoStoreOnDemandInternals.h"
+#include "IasHostGroup.h"
 #include "Misc/AES.h"
 #include "Misc/EnumClassFlags.h"
 
@@ -25,31 +26,14 @@ using FSharedContainerHeader		= TSharedPtr<FIoContainerHeader>;
 namespace UE::IoStore
 {
 
-class IOnDemandPackageStoreBackend;
-class IOnDemandInstallCache;
-using FSharedPackageStoreBackend	= TSharedPtr<IOnDemandPackageStoreBackend>;
-using FSharedInstallCache			= TSharedPtr<IOnDemandInstallCache>;
-using FWeakOnDemandIoStore			= TWeakPtr<FOnDemandIoStore, ESPMode::ThreadSafe>;
+class FOnDemandContentInstaller;
+class FOnDemandHttpThread;
+struct FOnDemandEndpointConfig;
+enum class ELogOnDemandCacheUsage : uint8;
 
-///////////////////////////////////////////////////////////////////////////////
-class FOnDemandInternalContentHandle
-{
-public:
-	FOnDemandInternalContentHandle()
-		: DebugName(TEXT("NoName"))
-	{ }
-	FOnDemandInternalContentHandle(FSharedString InDebugName)
-		: DebugName(InDebugName)
-	{ }
-	~FOnDemandInternalContentHandle();
-
-	UPTRINT HandleId() const { return UPTRINT(this); }
-
-	FSharedString			DebugName;
-	FWeakOnDemandIoStore	IoStore;
-};
-
-FString LexToString(const FOnDemandInternalContentHandle& Handle);
+using FSharedStreamingBackend		= TSharedPtr<class IOnDemandIoDispatcherBackend>;
+using FSharedPackageStoreBackend	= TSharedPtr<class IOnDemandPackageStoreBackend>;
+using FSharedInstallCache			= TSharedPtr<class IOnDemandInstallCache>;
 
 ///////////////////////////////////////////////////////////////////////////////
 enum class EOnDemandContainerFlags : uint8
@@ -60,12 +44,11 @@ enum class EOnDemandContainerFlags : uint8
 	StreamOnDemand			= (1 << 2),
 	InstallOnDemand			= (1 << 3),
 	Encrypted				= (1 << 4),
-	Count
+	WithSoftReferences		= (1 << 5),
+	PendingHostGroup		= (1 << 6),
+	Last = PendingHostGroup
 };
 ENUM_CLASS_FLAGS(EOnDemandContainerFlags);
-
-void LexToString(EOnDemandContainerFlags Flags, FStringBuilderBase& Out);
-FString LexToString(EOnDemandContainerFlags Flags);
 
 ///////////////////////////////////////////////////////////////////////////////
 struct FOnDemandChunkEntry
@@ -91,8 +74,17 @@ struct FOnDemandTagSet
 ///////////////////////////////////////////////////////////////////////////////
 struct FOnDemandChunkEntryReferences
 {
-	UPTRINT ContentHandleId = 0;	
+	UPTRINT		ContentHandleId = 0;
 	TBitArray<>	Indices;
+};
+
+using FSharedOnDemandContainer = TSharedPtr<struct FOnDemandContainer, ESPMode::ThreadSafe>;
+
+///////////////////////////////////////////////////////////////////////////////
+struct FOnDemandContainerChunkEntryReferences
+{
+	FSharedOnDemandContainer	Container;
+	TBitArray<>					Indices;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -100,13 +92,17 @@ struct FOnDemandContainer
 {
 	FString									UniqueName() const;
 	inline int32							FindChunkEntryIndex(const FIoChunkId& ChunkId) const;
-	inline const FOnDemandChunkEntry*		FindChunkEntry(const FIoChunkId& ChunkId) const;
-	inline FOnDemandChunkEntry*				FindChunkEntry(const FIoChunkId& ChunkId);
+	inline const FOnDemandChunkEntry*		FindChunkEntry(const FIoChunkId& ChunkId, int32* OutIndex = nullptr) const;
 	inline FOnDemandChunkEntryReferences&	FindOrAddChunkEntryReferences(const FOnDemandInternalContentHandle& ContentHandle);
 	inline TBitArray<>						GetReferencedChunkEntries() const;
+	inline bool								IsReferenced(int32 ChunkEntryIndex) const;
+	inline FAnsiString						GetTestUrl();
+	bool									HasAnyFlags(EOnDemandContainerFlags Contains) const { return EnumHasAnyFlags(Flags, Contains); }
+	bool									HasAllFlags(EOnDemandContainerFlags Contains) const { return EnumHasAllFlags(Flags, Contains); }
 
 	FAES::FAESKey							EncryptionKey;
 	FSharedContainerHeader					Header;
+	FIASHostGroup							HostGroup;
 	FString									EncryptionKeyGuid;
 	FString									Name;
 	FString									MountId;
@@ -121,10 +117,9 @@ struct FOnDemandContainer
 	TArray<FOnDemandChunkEntryReferences>	ChunkEntryReferences;
 	FIoContainerId							ContainerId;
 	uint32									BlockSize = 0;
+	FName									HostGroupName = FOnDemandHostGroup::DefaultName;
 	EOnDemandContainerFlags 				Flags = EOnDemandContainerFlags::None;
 };
-
-using FSharedOnDemandContainer = TSharedPtr<FOnDemandContainer, ESPMode::ThreadSafe>;
 
 int32 FOnDemandContainer::FindChunkEntryIndex(const FIoChunkId& ChunkId) const
 {
@@ -132,27 +127,21 @@ int32 FOnDemandContainer::FindChunkEntryIndex(const FIoChunkId& ChunkId) const
 	{
 		if (ChunkIds[Index] == ChunkId)
 		{
-			return Index; 
+			return Index;
 		}
 	}
 
 	return INDEX_NONE;
 }
 
-const FOnDemandChunkEntry* FOnDemandContainer::FindChunkEntry(const FIoChunkId& ChunkId) const
+const FOnDemandChunkEntry* FOnDemandContainer::FindChunkEntry(const FIoChunkId& ChunkId, int32* OutIndex) const
 {
 	if (int32 Index = FindChunkEntryIndex(ChunkId); Index != INDEX_NONE)
 	{
-		return &ChunkEntries[Index];
-	}
-
-	return nullptr;
-}
-
-FOnDemandChunkEntry* FOnDemandContainer::FindChunkEntry(const FIoChunkId& ChunkId)
-{
-	if (int32 Index = FindChunkEntryIndex(ChunkId); Index != INDEX_NONE)
-	{
+		if (OutIndex != nullptr)
+		{
+			*OutIndex = Index;
+		}
 		return &ChunkEntries[Index];
 	}
 
@@ -188,12 +177,58 @@ TBitArray<> FOnDemandContainer::GetReferencedChunkEntries() const
 	return Indices;
 }
 
+bool FOnDemandContainer::IsReferenced(int32 ChunkEntryIndex) const
+{
+	for (const FOnDemandChunkEntryReferences& Refs : ChunkEntryReferences)
+	{
+		if (Refs.Indices[ChunkEntryIndex])
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+FAnsiString FOnDemandContainer::GetTestUrl()
+{
+	if (ChunkEntries.IsEmpty())
+	{
+		return FAnsiString();
+	}
+
+	TAnsiStringBuilder<41> HashString;
+	HashString << ChunkEntries[0].Hash;
+
+	TAnsiStringBuilder<256> Url;
+	Url << "/" << ChunksDirectory
+		<< "/" << HashString.ToView().Left(2)
+		<< "/" << HashString << ANSITEXTVIEW(".iochunk");
+
+	return Url.ToString();
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 struct FOnDemandChunkInfo
 {
 	FOnDemandChunkInfo()
 		: Entry(FOnDemandChunkEntry::Null)
 	{ }
+
+	FOnDemandChunkInfo(const FOnDemandChunkInfo& Other)
+		: SharedContainer(Other.SharedContainer)
+		, Entry(Other.Entry)
+	{
+
+	}
+
+	FOnDemandChunkInfo(FOnDemandChunkInfo&& Other)
+		: SharedContainer(MoveTemp(Other.SharedContainer))
+		, Entry(Other.Entry)
+	{
+
+	}
+
 
 	const									FIoHash& Hash() const { return Entry.Hash; }
 	uint32									RawSize() const { return Entry.RawSize; }
@@ -205,14 +240,18 @@ struct FOnDemandChunkInfo
 	inline TConstArrayView<FIoBlockHash>	BlockHashes() const;
 	FAnsiStringView							ChunksDirectory() const { return SharedContainer->ChunksDirectory; }
 	const FOnDemandChunkEntry&				ChunkEntry() const { return Entry; }
+	inline const FIASHostGroup&				HostGroup() const;
 
 	bool									IsValid() const { return SharedContainer.IsValid(); }
 	operator								bool() const { return IsValid(); }
 	
 	inline static FOnDemandChunkInfo		Find(FSharedOnDemandContainer Container, const FIoChunkId& ChunkId);
 
+	inline void								GetUrl(FAnsiStringBuilderBase& Url) const;
+
 private:
 	friend class FOnDemandIoStore;
+	friend class FOnDemandContentInstaller;
 
 	FOnDemandChunkInfo(FSharedOnDemandContainer InContainer, const FOnDemandChunkEntry& InEntry)
 		: SharedContainer(InContainer)
@@ -235,6 +274,11 @@ TConstArrayView<FIoBlockHash> FOnDemandChunkInfo::BlockHashes() const
 		: TConstArrayView<FIoBlockHash>(SharedContainer->BlockHashes.GetData() + Entry.BlockOffset, Entry.BlockCount);
 }
 
+const FIASHostGroup& FOnDemandChunkInfo::HostGroup() const
+{
+	return SharedContainer->HostGroup;
+}
+
 FOnDemandChunkInfo FOnDemandChunkInfo::Find(FSharedOnDemandContainer Container, const FIoChunkId& ChunkId)
 {
 	check(Container.IsValid());
@@ -246,9 +290,21 @@ FOnDemandChunkInfo FOnDemandChunkInfo::Find(FSharedOnDemandContainer Container, 
 	return FOnDemandChunkInfo();
 }
 
+void FOnDemandChunkInfo::GetUrl(FAnsiStringBuilderBase& Url) const
+{
+	TAnsiStringBuilder<41> HashString;
+	HashString << Hash();
+
+	Url.Reset();
+	Url << "/" << ChunksDirectory()
+		<< "/" << HashString.ToView().Left(2)
+		<< "/" << HashString << ANSITEXTVIEW(".iochunk");
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 class FOnDemandIoStore
 	: public TSharedFromThis<FOnDemandIoStore, ESPMode::ThreadSafe>
+	, public IOnDemandIoStore
 {
 	struct FMountRequest
 	{
@@ -259,94 +315,93 @@ class FOnDemandIoStore
 
 	using FSharedMountRequest	= TSharedRef<FMountRequest>;
 
-	struct FInstallRequest
-	{
-		FOnDemandInstallArgs				Args;
-		FOnDemandInstallCompleted			OnCompleted;
-		FOnDemandInstallProgressed			OnProgressed;
-		const FOnDemandCancellationToken*	CancellationToken = nullptr;
-	};
-
-	using FSharedInstallRequest	= TSharedRef<FInstallRequest>;
-
-	struct FPurgeRequest
-	{
-		FOnDemandPurgeArgs					Args;
-		FOnDemandPurgeCompleted				OnCompleted;
-	};
-
-	using FSharedPurgeRequest = TSharedRef<FPurgeRequest>;
-
 public:
-	FOnDemandIoStore();
-	~FOnDemandIoStore();
-	FOnDemandIoStore(const FOnDemandIoStore&) = delete;
-	FOnDemandIoStore(FOnDemandIoStore&&) = delete;
-	FOnDemandIoStore& operator=(const FOnDemandIoStore&) = delete;
-	FOnDemandIoStore& operator=(FOnDemandIoStore&&) = delete;
+	UE_NONCOPYABLE(FOnDemandIoStore);
 
-	FIoStatus				Initialize();
-	void					Mount(FOnDemandMountArgs&& Args, FOnDemandMountCompleted&& OnCompleted);
-	void					Install(
-								FOnDemandInstallArgs&& Args,
-								FOnDemandInstallCompleted&& OnCompleted,
-								FOnDemandInstallProgressed&& OnProgress = nullptr,
-								const FOnDemandCancellationToken* CancellationToken = nullptr);
-	void					Purge(FOnDemandPurgeArgs&& Args, FOnDemandPurgeCompleted&& OnCompleted);
-	FIoStatus				Unmount(FStringView MountId);
-	TIoStatusOr<uint64>		GetInstallSize(const FOnDemandGetInstallSizeArgs& Args) const;
-	FIoStatus				GetInstallSizesByMountId(const FOnDemandGetInstallSizeArgs& Args, TMap<FString, uint64>& OutSizesByMountId) const;
-	FOnDemandChunkInfo		GetStreamingChunkInfo(const FIoChunkId& ChunkId);
-	FOnDemandChunkInfo		GetInstalledChunkInfo(const FIoChunkId& ChunkId);
-	void					ReleaseContent(FOnDemandInternalContentHandle& ContentHandle);
-	void					GetReferencedContent(TArray<FSharedOnDemandContainer>& OutContainers, TArray<TBitArray<>>& OutChunkEntryIndices);
-	FOnDemandCacheUsage		GetCacheUsage() const;
+										FOnDemandIoStore();
+										~FOnDemandIoStore();
+
+	FIoStatus							InitializeStreamingBackend(const FOnDemandEndpointConfig& EndpointConfig);
+
+	FOnDemandChunkInfo					GetStreamingChunkInfo(const FIoChunkId& ChunkId);
+	FOnDemandChunkInfo					GetInstalledChunkInfo(const FIoChunkId& ChunkId, EIoErrorCode& OutErrorCode);
+
+#if !UE_BUILD_SHIPPING
+	/** Used to access a number of FIoChunkId that exist in the system when running tests and is not intended for production use */
+	TArray<FIoChunkId>					DebugFindStreamingChunkIds(int32 NumToFind);
+#endif //!UE_BUILD_SHIPPING
+	void								GetReferencedContent(TArray<FSharedOnDemandContainer>& OutContainers, TArray<TBitArray<>>& OutChunkEntryIndices, bool bPackageStore = false);
+	void								GetReferencedContentByHandle(TMap<FOnDemandWeakContentHandle, TArray<FOnDemandContainerChunkEntryReferences>>& OutReferencesByHandle) const;
+
+	// IOnDemandIoStore interface
+	virtual FIoStatus					Initialize() override;
+	virtual FIoStatus					InitializePostHotfix() override;
+	virtual void						Mount(FOnDemandMountArgs&& Args, FOnDemandMountCompleted&& OnCompleted) override;
+	virtual FOnDemandInstallRequest 	Install(FOnDemandInstallArgs&& Args,
+											FOnDemandInstallCompleted&& OnCompleted,
+											FOnDemandInstallProgressed&& OnProgress = nullptr) override;
+	virtual void						Purge(FOnDemandPurgeArgs&& Args, FOnDemandPurgeCompleted&& OnCompleted) override;
+	virtual void						Defrag(FOnDemandDefragArgs&& Args, FOnDemandDefragCompleted&& OnCompleted) override;
+	virtual void						Verify(FOnDemandVerifyCacheCompleted&& OnCompleted) override;
+	virtual FIoStatus					Unmount(FStringView MountId) override;
+	virtual TIoStatusOr<uint64> 		GetInstallSize(const FOnDemandGetInstallSizeArgs& Args) const override;
+	virtual FIoStatus					GetInstallSizesByMountId(const FOnDemandGetInstallSizeArgs& Args, TMap<FString, uint64>& OutSizesByMountId) const override;
+	virtual FOnDemandCacheUsage			GetCacheUsage(const FOnDemandGetCacheUsageArgs& Args) const override;
+	virtual bool						IsOnDemandStreamingEnabled() const override;
+	virtual void						SetStreamingOptions(EOnDemandStreamingOptions Options) override;
+	virtual void						ReportAnalytics(TArray<FAnalyticsEventAttribute>& OutAnalyticsArray) const override;
+	virtual TUniquePtr<IAnalyticsRecording> StartAnalyticsRecording() const override;
+	virtual void						CancelInstallRequest(FSharedInternalInstallRequest InstallRequest) override;
+	virtual void						UpdateInstallRequestPriority(FSharedInternalInstallRequest InstallRequest, int32 NewPriority) override;
+	virtual void						ReleaseContent(FOnDemandInternalContentHandle& ContentHandle) override;
+	TArray<FSharedOnDemandContainer>	GetContainers(EOnDemandContainerFlags ContainerFlags = EOnDemandContainerFlags::None) const;
 
 private:
-	FIoStatus				GetContainersForInstall(
-								FStringView MountId,
-								TSet<FSharedOnDemandContainer>& OutContainersForInstallation,
-								TSet<FSharedOnDemandContainer>& OutContainersWithMountId) const;
-	FIoStatus				GetContainersAndPackagesForInstall(
-								FStringView MountId,
-								const TArray<FString>& TagSets,
-								const TArray<FPackageId>& PackageIds,
-								TSet<FSharedOnDemandContainer>& OutContainersForInstallation,
-								TSet<FPackageId>& OutPackageIdsToInstall) const;
-	void					OnPostFork(EForkProcessRole ProcessRole);
-	FIoStatus				InitializeOnDemandInstallCache();
-	FOnDemandChunkInfo		GetChunkInfo(const FIoChunkId& ChunkId, EOnDemandContainerFlags ContainerFlags);
-	void					TryEnterTickLoop();
-	void					TickLoop();
-	bool					Tick();
-	FIoStatus				TickMountRequest(FMountRequest& MountRequest);
-	void					CompleteMountRequest(FMountRequest& MountRequest, FOnDemandMountResult&& MountResult);
-	FOnDemandInstallResult	TickInstallRequest(const FInstallRequest& InstallRequest);
-	void					CompleteInstallRequest(FInstallRequest& InstallRequest, FOnDemandInstallResult&& InstallResult);
-	void					ProgressInstallRequest(const FInstallRequest& InstallRequest, const FOnDemandInstallProgress& Progress);
-	void					CompletePurgeRequest(FPurgeRequest& PurgeRequest, FOnDemandPurgeResult&& Result);
-	void					OnEncryptionKeyAdded(const FGuid& Id, const FAES::FAESKey& Key);
-	static void				CreateContainersFromToc(
-								FStringView MountId,
-								FStringView TocPath,
-								FOnDemandToc& Toc,
-								TArray<FSharedOnDemandContainer>& Out);
+	friend class FOnDemandContentInstaller;
 
-	FSharedInstallCache					InstallCache;
-	FSharedPackageStoreBackend			PackageStoreBackend;
-	FDelegateHandle						OnMountPakHandle;
-	TArray<FSharedOnDemandContainer>	Containers;
-	TMap<FString, FIoBuffer>			PendingContainerHeaders;
-	mutable UE::FMutex					ContainerMutex;
+	FIoStatus							GetContainersAndPackagesForInstall(
+											FStringView MountId,
+											const TArray<FString>& TagSets,
+											const TArray<FPackageId>& PackageIds,
+											TSet<FSharedOnDemandContainer>& OutContainersForInstallation,
+											TSet<FPackageId>& OutPackageIdsToInstall) const;
+	FIoStatus							InitializeInstallCache();
+	void								TryEnterTickLoop();
+	void								TickLoop();
+	bool								Tick();
+	FIoStatus							TickMountRequest(FMountRequest& MountRequest);
+	void								CompleteMountRequest(FMountRequest& MountRequest, FOnDemandMountResult&& MountResult);
+	void								OnEncryptionKeyAdded(const FGuid& Id, const FAES::FAESKey& Key);
+	static void							CreateContainersFromToc(
+											FStringView MountId,
+											FStringView TocPath,
+											FOnDemandToc& Toc,
+											const TArray<FString>& ExistingContainers,
+											TArray<FSharedOnDemandContainer>& Out);
 
-	TArray<FSharedMountRequest>			MountRequests;
-	TArray<FSharedInstallRequest>		InstallRequests;
-	TArray<FSharedPurgeRequest>			PurgeRequests;
-	UE::FMutex							MountRequestMutex;
+	TUniquePtr<FOnDemandHttpThread>			HttpClient;
+	TUniquePtr<FOnDemandContentInstaller>	Installer;
+	FSharedInstallCache						InstallCache;
+	FSharedPackageStoreBackend				PackageStoreBackend;
+	FSharedStreamingBackend					StreamingBackend;
+	FDelegateHandle							OnMountPakHandle;
+	FDelegateHandle							OnServerPostForkHandle;
+	TArray<FSharedOnDemandContainer>		Containers;
+	TMap<FString, FIoBuffer>				PendingContainerHeaders;
+	mutable UE::FMutex						ContainerMutex;
 
-	bool								bTicking = false;
-	bool								bTickRequested = false;
-	TFuture<void>						TickFuture;
+	TArray<FSharedMountRequest>				MountRequests;
+	UE::FMutex								RequestMutex;
+
+	EOnDemandStreamingOptions				StreamingOptions = EOnDemandStreamingOptions::Default;
+	bool									bTicking = false;
+	bool									bTickRequested = false;
+	TFuture<void>							TickFuture;
 };
 
 } // namespace UE::IoStore
+
+////////////////////////////////////////////////////////////////////////////////
+FStringBuilderBase& operator<<(FStringBuilderBase& Sb, UE::IoStore::EOnDemandContainerFlags Flags);
+FString LexToString(UE::IoStore::EOnDemandContainerFlags Flags);
+

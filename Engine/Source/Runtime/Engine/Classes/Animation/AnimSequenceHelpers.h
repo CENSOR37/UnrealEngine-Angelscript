@@ -132,12 +132,13 @@ namespace Anim {
 		* Trim a specific window from the animation data
 		*
 		* @param	InSequence		Animation Sequence to add the animated frame to
-		* @param	TrimStart		Time value at which to start removing frames
-		* @param	TrimEnd			Time value at which to stop removing frames
-		* @param	bInclusiveEnd   Whether or not the TrimEnd should be included in the trimming range
+		* @param	TrimRange		Range of _frame numbers_ to remove
 		*
 		* @return Whether or not the operation was succesful
 		*/
+		ENGINE_API bool Trim(UAnimSequence* InSequence, TRange<FFrameNumber> TrimRange);
+
+		UE_DEPRECATED(5.6, "Trimming operation using time values has been deprecated use Trim with FFrameNumbers instead")
 		ENGINE_API bool Trim(UAnimSequence* InSequence, float TrimStart, float TrimEnd, bool bInclusiveEnd=false);
 				
 		/**
@@ -193,6 +194,18 @@ namespace Anim {
 	 * @returns Transform mirrored based on the mirror data table.
 	 */
 	ENGINE_API FTransform MirrorTransform(const FTransform& Transform, const UMirrorDataTable& MirrorDataTable);
+
+	/**
+	 * Extract relative root motion between start and end position of the animation asset. With optional looping if applicable.
+	 * NOTE WELL: Our second time param is a delta time, not an end like like other variations of this API.
+	 *
+	 * @param	Animation		Animation asset to extract the root motion from.
+	 * @param	MirrorDataTable	[optional] Animation data mirroring data table.
+	 * @param	StartTime		Start Position of the animation.
+	 * @param	DeltaTime		Delta time to Advance, can be negative.
+	 * @param	bAllowLooping	True if we should accumulate and loop.
+	 */
+	ENGINE_API FTransform ExtractRootMotionFromAnimationAsset(const UAnimationAsset* Animation, const UMirrorDataTable* MirrorDataTable, float StartTime, float DeltaTime, bool bAllowLooping);
 
 	/**
 	 * Extract relative root motion between start and end position of the animation asset.

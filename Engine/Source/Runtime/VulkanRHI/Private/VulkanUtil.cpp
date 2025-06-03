@@ -9,12 +9,21 @@
 #include "VulkanPendingState.h"
 #include "VulkanContext.h"
 #include "VulkanMemory.h"
+#include "Engine/GameEngine.h"
 #include "Misc/App.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "RHIValidationContext.h"
+#include "PipelineStateCache.h"
+#include "Async/ParallelFor.h"
 #include "HAL/FileManager.h"
 #include "RenderCore.h"
 #include "RHICoreNvidiaAftermath.h"
+#include "VulkanRayTracing.h"
+#include "VulkanQuery.h"
+
+#if PLATFORM_ANDROID
+#include "Android/AndroidStats.h"
+#endif
 
 FVulkanDynamicRHI*	GVulkanRHI = nullptr;
 
@@ -24,8 +33,6 @@ extern CORE_API bool GIsGPUCrashed;
 
 static FString		EventDeepString(TEXT("EventTooDeep"));
 static const uint32	EventDeepCRC = FCrc::StrCrc32<TCHAR>(*EventDeepString);
-static const uint32 BUFFERED_TIMING_QUERIES = 1;
-static const uint32 TIMING_QUERY_RETRIES = 1;
 
 /**
  * Initializes the static variables, if necessary.
@@ -65,7 +72,6 @@ void FVulkanGPUTiming::CalibrateTimers(FVulkanDevice& Device)
 
 FVulkanGPUTiming::~FVulkanGPUTiming()
 {
-	check(!Pool);
 }
 
 /**
@@ -76,14 +82,6 @@ void FVulkanGPUTiming::Initialize(uint32 PoolSize)
 	StaticInitialize(this, PlatformStaticInitialize);
 
 	bIsTiming = false;
-
-	if (FVulkanPlatform::SupportsTimestampRenderQueries() && GIsSupported)
-	{
-		check(!Pool);
-		Pool = new FVulkanTimingQueryPool(Device, CmdContext->GetCommandBufferManager(), PoolSize);
-		Pool->ResultsBuffer = Device->GetStagingManager().AcquireBuffer(Pool->GetMaxQueries() * sizeof(uint64) * 2, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-		Pool->MappedPointer = (uint64*)Pool->ResultsBuffer->GetMappedPointer();
-	}
 }
 
 /**
@@ -91,60 +89,39 @@ void FVulkanGPUTiming::Initialize(uint32 PoolSize)
  */
 void FVulkanGPUTiming::Release()
 {
-	if (FVulkanPlatform::SupportsTimestampRenderQueries() && GIsSupported)
-	{
-		check(Pool);
-		Device->GetStagingManager().ReleaseBuffer(nullptr, Pool->ResultsBuffer);
-		delete Pool;
-		Pool = nullptr;
-	}
 }
 
 /**
  * Start a GPU timing measurement.
  */
-void FVulkanGPUTiming::StartTiming(FVulkanCmdBuffer* CmdBuffer)
+void FVulkanGPUTiming::StartTiming(FVulkanContextCommon* InContext)
 {
 	// Issue a timestamp query for the 'start' time.
 	if (GIsSupported && !bIsTiming)
 	{
-		if (CmdBuffer == nullptr)
+		if (InContext == nullptr)
 		{
-			CmdBuffer = CmdContext->GetCommandBufferManager()->GetActiveCmdBuffer();
+			InContext = Context;
 		}
 
 		// In case we aren't reading queries, remove oldest
-		if (NumPendingQueries >= Pool->BufferSize)
+		if (NumPendingQueries >= MaxPendingQueries)
 		{
-			DiscardExpiredQueries(true);
-
-			if (NumPendingQueries >= Pool->BufferSize)
+			DiscardOldestQuery();
+			if (NumPendingQueries >= MaxPendingQueries)
 			{
 				return;
 			}
 		}
 
-		RefreshPendingQueries(*CmdBuffer);
+		check(!ActiveQuery);
+		ActiveQuery = new FPendingQuery;
 
-		Pool->CurrentTimestamp = (Pool->CurrentTimestamp + 1) % Pool->BufferSize;
-		const uint32 QueryStartIndex = Pool->CurrentTimestamp * 2;
+		FVulkanQueryPool* CurrentPool = InContext->GetCurrentTimestampQueryPool();
+		const uint32 IndexInPool = CurrentPool->ReserveQuery(&ActiveQuery->StartResult);
+		VulkanRHI::vkCmdWriteTimestamp(InContext->GetCommandBuffer().GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, CurrentPool->GetHandle(), IndexInPool);
+		ActiveQuery->StartSyncPoint = InContext->GetContextSyncPoint();
 
-		// Since we use non-blocking queries, we need to reset them before using them
-		// Use host query resets if supported since there's no need to consider host/GPU sync
-		if (Device->GetOptionalExtensions().HasEXTHostQueryReset)
-		{
-			VulkanRHI::vkResetQueryPoolEXT(Device->GetInstanceHandle(), Pool->GetHandle(), QueryStartIndex, 2);
-		}
-		else
-		{
-			VulkanRHI::vkCmdResetQueryPool(CmdBuffer->GetHandle(), Pool->GetHandle(), QueryStartIndex, 2);
-		}
-
-		VulkanRHI::vkCmdWriteTimestamp(CmdBuffer->GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, Pool->GetHandle(), QueryStartIndex);
-		Pool->TimestampListHandles[QueryStartIndex].CmdBuffer = CmdBuffer;
-		Pool->TimestampListHandles[QueryStartIndex].FenceCounter = CmdBuffer->GetFenceSignaledCounter();
-		Pool->TimestampListHandles[QueryStartIndex].FrameCount = CmdContext->GetFrameCounter();
-		Pool->TimestampListHandles[QueryStartIndex].Attempts = 0;
 		bIsTiming = true;
 	}
 }
@@ -153,124 +130,50 @@ void FVulkanGPUTiming::StartTiming(FVulkanCmdBuffer* CmdBuffer)
  * End a GPU timing measurement.
  * The timing for this particular measurement will be resolved at a later time by the GPU.
  */
-void FVulkanGPUTiming::EndTiming(FVulkanCmdBuffer* CmdBuffer)
+void FVulkanGPUTiming::EndTiming(FVulkanContextCommon* InContext)
 {
 	// Issue a timestamp query for the 'end' time.
 	if (GIsSupported && bIsTiming)
 	{
-		if (CmdBuffer == nullptr)
+		if (InContext == nullptr)
 		{
-			CmdBuffer = CmdContext->GetCommandBufferManager()->GetActiveCmdBuffer();
+			InContext = Context;
 		}
-		check(Pool->CurrentTimestamp < Pool->BufferSize);
-		const uint32 QueryStartIndex = Pool->CurrentTimestamp * 2;
-		// Keep Start and End contiguous to fetch them together with a single AddPendingTimestampQuery(QueryStartIndex,2,...)
-		const uint32 QueryEndIndex = QueryStartIndex + 1;   
 
-		PendingQueries.Enqueue(Pool->CurrentTimestamp);
+		check(ActiveQuery);
+
+		FVulkanQueryPool* CurrentPool = InContext->GetCurrentTimestampQueryPool();
+		const uint32 IndexInPool = CurrentPool->ReserveQuery(&ActiveQuery->EndResult);
+		VulkanRHI::vkCmdWriteTimestamp(InContext->GetCommandBuffer().GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, CurrentPool->GetHandle(), IndexInPool);
+		ActiveQuery->EndSyncPoint = InContext->GetContextSyncPoint();
+
+		PendingQueries.Enqueue(ActiveQuery);
 		NumPendingQueries++;
-
-		VulkanRHI::vkCmdWriteTimestamp(CmdBuffer->GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, Pool->GetHandle(), QueryEndIndex);
-		CmdBuffer->AddPendingTimestampQuery(QueryStartIndex, 2, Pool->GetHandle(), Pool->ResultsBuffer->GetHandle(), false);
-		Pool->TimestampListHandles[QueryStartIndex].CmdBuffer = CmdBuffer;
-		Pool->TimestampListHandles[QueryStartIndex].FenceCounter = CmdBuffer->GetFenceSignaledCounter();
-		Pool->TimestampListHandles[QueryEndIndex].CmdBuffer = CmdBuffer;
-		Pool->TimestampListHandles[QueryEndIndex].FenceCounter = CmdBuffer->GetFenceSignaledCounter();
-		Pool->TimestampListHandles[QueryEndIndex].FrameCount = CmdContext->GetFrameCounter();
-		Pool->TimestampListHandles[QueryEndIndex].Attempts = 0;
-		Pool->NumIssuedTimestamps = FMath::Min<uint32>(Pool->NumIssuedTimestamps + 1, Pool->BufferSize);
+		ActiveQuery = nullptr;
 
 		bIsTiming = false;
 		bEndTimestampIssued = true;
 	}
 }
 
-void FVulkanGPUTiming::DiscardExpiredQueries(bool bNeedSpace)
+void FVulkanGPUTiming::DiscardOldestQuery()
 {
-	// Returns true if we can safely throw away the query
-	auto CanBeDiscarded = [this](uint32 QueryIndex)
+	FPendingQuery* PendingQuery = nullptr;
+	if (PendingQueries.Peek(PendingQuery))
 	{
-		FVulkanTimingQueryPool::FCmdBufferFence& QuerySyncPoint = Pool->TimestampListHandles[QueryIndex];
-		if (QuerySyncPoint.CmdBuffer && (QuerySyncPoint.FenceCounter < QuerySyncPoint.CmdBuffer->GetFenceSignaledCounter()))
+		if (!PendingQuery->StartSyncPoint->IsComplete() || !PendingQuery->EndSyncPoint->IsComplete())
 		{
-			const uint64 Availability = Pool->MappedPointer[QueryIndex * 2 + 1];
-
-			if (Availability || (QuerySyncPoint.Attempts < TIMING_QUERY_RETRIES))
-			{
-				return false;
-			}
+			FVulkanDynamicRHI::Get().ProcessInterruptQueueUntil(nullptr);  // leave null, we don't want to force a wait on the SyncPoint
 		}
-		return true;
-	};
 
-	auto IsQueryExpired = [&](uint32 QueryIndex)
-	{
-		bool QueryExpired = CanBeDiscarded(QueryIndex);
-		if (!QueryExpired && bNeedSpace)
+		if (PendingQuery->StartSyncPoint->IsComplete() && PendingQuery->EndSyncPoint->IsComplete())
 		{
-			// If the hold back for a query is the fence and the command buffer was submitted, take a shot at updating its status
-			FVulkanTimingQueryPool::FCmdBufferFence& QuerySyncPoint = Pool->TimestampListHandles[QueryIndex];
-			if ((QuerySyncPoint.FenceCounter >= QuerySyncPoint.CmdBuffer->GetFenceSignaledCounter()) && QuerySyncPoint.CmdBuffer->IsSubmitted())
-			{
-				QuerySyncPoint.CmdBuffer->GetOwner()->RefreshFenceStatus();
-				if (QuerySyncPoint.FenceCounter < QuerySyncPoint.CmdBuffer->GetFenceSignaledCounter())
-				{
-					QueryExpired = CanBeDiscarded(QueryIndex);
-				}
-			}
-		}
-		return QueryExpired;
-	};
-
-	Pool->ResultsBuffer->InvalidateMappedMemory();
-
-	uint32 OldestTimestamp;
-	while (PendingQueries.Peek(OldestTimestamp))
-	{
-		const uint32 QueryStartIndex = OldestTimestamp * 2;
-		const uint32 QueryEndIndex = QueryStartIndex + 1;
-
-		const bool StartQueryExpired = IsQueryExpired(QueryStartIndex);
-		const bool EndQueryExpired = IsQueryExpired(QueryEndIndex);
-
-		if (StartQueryExpired || EndQueryExpired)
-		{
-			// If the queries is no good anymore, throw it away and try the next one
 			PendingQueries.Pop();
+			delete PendingQuery;
 			NumPendingQueries--;
 		}
-		else
-		{
-			break;
-		}
 	}
 }
-
-void FVulkanGPUTiming::RefreshPendingQueries(FVulkanCmdBuffer& CmdBuffer)
-{
-	for (int32 QueryIndex=0; QueryIndex < Pool->TimestampListHandles.Num(); ++QueryIndex)
-	{
-		FVulkanTimingQueryPool::FCmdBufferFence& QuerySyncPoint = Pool->TimestampListHandles[QueryIndex];
-
-		if (QuerySyncPoint.CmdBuffer && (QuerySyncPoint.FenceCounter < QuerySyncPoint.CmdBuffer->GetFenceSignaledCounter()))
-		{
-			Pool->ResultsBuffer->InvalidateMappedMemory();
-			const uint64 Availability = Pool->MappedPointer[QueryIndex * 2 + 1];
-
-			if (!Availability && (QuerySyncPoint.Attempts < TIMING_QUERY_RETRIES))
-			{
-				QuerySyncPoint.CmdBuffer = &CmdBuffer;
-				QuerySyncPoint.FenceCounter = CmdBuffer.GetFenceSignaledCounter();
-				QuerySyncPoint.FrameCount = CmdContext->GetFrameCounter();
-				++QuerySyncPoint.Attempts;
-
-				CmdBuffer.AddPendingTimestampQuery(
-					QueryIndex, 1, Pool->GetHandle(), Pool->ResultsBuffer->GetHandle(), false);
-			}
-		}
-	}
-}
-
 
 /**
  * Retrieves the most recently resolved timing measurement.
@@ -282,121 +185,46 @@ uint64 FVulkanGPUTiming::GetTiming(bool bGetCurrentResultsAndBlock)
 {
 	if (GIsSupported)
 	{
-		check(Pool->CurrentTimestamp < Pool->BufferSize);
-		uint64 StartTime, EndTime, StartTimeAvailability, EndTimeAvailability;
-		uint32 TimestampIndex;
-
-		uint64 TotalTime = 0;
-
-		uint64_t FrameCount = CmdContext->GetFrameCounter();
-
-		// If these timings have been processed return the same time
-		if (PreviousFrame == FrameCount)
+		FPendingQuery* PendingQuery = nullptr;
+		while (PendingQueries.Peek(PendingQuery))
 		{
-			return PreviousTime;
-		}
-
-		PreviousFrame = FrameCount;
-
-		DiscardExpiredQueries(false);
-
-		while (PendingQueries.Peek(TimestampIndex))
-		{
-			const uint32 QueryStartIndex = TimestampIndex * 2;
-			const uint32 QueryEndIndex = QueryStartIndex + 1;
-
-			const FVulkanTimingQueryPool::FCmdBufferFence& StartQuerySyncPoint = Pool->TimestampListHandles[QueryStartIndex];
-			const FVulkanTimingQueryPool::FCmdBufferFence& EndQuerySyncPoint = Pool->TimestampListHandles[QueryEndIndex];
-
-			// Block if we require results or we are backed up
-			bool bBlocking = bGetCurrentResultsAndBlock;
-
-			if (!bBlocking)
-			{
-				const uint64_t QueryFrameCount = EndQuerySyncPoint.FrameCount;
-				
-				// Allow queries to back up if we are non-blocking
-				if (FrameCount < BUFFERED_TIMING_QUERIES || FrameCount - BUFFERED_TIMING_QUERIES < QueryFrameCount)
-				{
-					PreviousTime = TotalTime;
-					return TotalTime;
-				}
-				else
-				{
-					// Otherwise if we don't have a result we have to block
-					bBlocking = true;
-				}
-			}
-
-			if (EndQuerySyncPoint.FenceCounter < EndQuerySyncPoint.CmdBuffer->GetFenceSignaledCounter() &&
-				StartQuerySyncPoint.FenceCounter < StartQuerySyncPoint.CmdBuffer->GetFenceSignaledCounter())
-			{
-				Pool->ResultsBuffer->InvalidateMappedMemory();
-				StartTimeAvailability = Pool->MappedPointer[QueryStartIndex * 2 + 1];
-				EndTimeAvailability = Pool->MappedPointer[QueryEndIndex * 2 + 1];
-				StartTime = Pool->MappedPointer[QueryStartIndex * 2];
-				EndTime = Pool->MappedPointer[QueryEndIndex * 2];
-
-				if (!StartTimeAvailability || !EndTimeAvailability)
-				{
-					break;
-				}
-
-				PendingQueries.Pop();
-				NumPendingQueries--;
-
-				if (EndTime > StartTime)
-				{
-					// Only keep the most recent result
-					TotalTime = EndTime - StartTime;
-				}
-
-				continue;
-			}
-
-			if (bBlocking)
+			if (bGetCurrentResultsAndBlock && PendingQuery->StartSyncPoint.IsValid() && PendingQuery->EndSyncPoint.IsValid())
 			{
 				SCOPE_CYCLE_COUNTER(STAT_RenderQueryResultTime);
 				{
 					FRenderThreadIdleScope IdleScope(ERenderThreadIdleTypes::WaitingForGPUQuery);
 
-					const bool bWaitForStart = StartQuerySyncPoint.FenceCounter >= StartQuerySyncPoint.CmdBuffer->GetFenceSignaledCounter();
-					const bool bWaitForEnd = EndQuerySyncPoint.FenceCounter >= EndQuerySyncPoint.CmdBuffer->GetFenceSignaledCounter();
-					if (bWaitForEnd || bWaitForStart)
-					{
-						// Need to submit the open command lists.
-						Device->SubmitCommandsAndFlushGPU();
-					}
-
 					// CPU wait for query results to be ready.
-					if (bWaitForStart && StartQuerySyncPoint.FenceCounter >= StartQuerySyncPoint.CmdBuffer->GetFenceSignaledCounter())
+					if (!PendingQuery->StartSyncPoint->IsComplete())
 					{
-						CmdContext->GetCommandBufferManager()->WaitForCmdBuffer(StartQuerySyncPoint.CmdBuffer);
+						FVulkanDynamicRHI::Get().ProcessInterruptQueueUntil(PendingQuery->StartSyncPoint);
 					}
-					if (bWaitForEnd && EndQuerySyncPoint.FenceCounter >= EndQuerySyncPoint.CmdBuffer->GetFenceSignaledCounter())
+					if (!PendingQuery->EndSyncPoint->IsComplete())
 					{
-						CmdContext->GetCommandBufferManager()->WaitForCmdBuffer(EndQuerySyncPoint.CmdBuffer);
+						FVulkanDynamicRHI::Get().ProcessInterruptQueueUntil(PendingQuery->EndSyncPoint);
 					}
 				}
+			}
 
-				Pool->ResultsBuffer->InvalidateMappedMemory();
-				StartTimeAvailability = Pool->MappedPointer[QueryStartIndex * 2 + 1];
-				EndTimeAvailability = Pool->MappedPointer[QueryEndIndex * 2 + 1];
-				StartTime = Pool->MappedPointer[QueryStartIndex * 2];
-				EndTime = Pool->MappedPointer[QueryEndIndex * 2];
+			if (PendingQuery->EndSyncPoint->IsComplete() && PendingQuery->StartSyncPoint->IsComplete())
+			{
+				if (PendingQuery->EndResult > PendingQuery->StartResult)
+				{
+					// Only keep the most recent result
+					LastTime = PendingQuery->EndResult - PendingQuery->StartResult;
+				}
 
 				PendingQueries.Pop();
+				delete PendingQuery;
 				NumPendingQueries--;
-
-				if (EndTime > StartTime && StartTimeAvailability && EndTimeAvailability)
-				{
-					TotalTime += EndTime - StartTime;
-				}
+			}
+			else
+			{
+				break;
 			}
 		}
 
-		PreviousTime = TotalTime;
-		return TotalTime;
+		return LastTime;
 	}
 
 	return 0;
@@ -443,10 +271,10 @@ float FVulkanEventNode::GetTiming()
 	return Result;
 }
 
-FVulkanGPUProfiler::FVulkanGPUProfiler(FVulkanCommandListContext* InCmd, FVulkanDevice* InDevice)
+FVulkanGPUProfiler::FVulkanGPUProfiler(FVulkanContextCommon* InContext, FVulkanDevice* InDevice)
 	: bCommandlistSubmitted(false)
 	, Device(InDevice)
-	, CmdContext(InCmd)
+	, CmdContext(InContext)
 	, bBeginFrame(false)
 {
 	BeginFrame();
@@ -555,7 +383,7 @@ void FVulkanGPUProfiler::EndFrame()
 	{
 		if (bTrackingEvents)
 		{
-			CmdContext->GetDevice()->SubmitCommandsAndFlushGPU();
+			CmdContext->FlushCommands(EVulkanFlushFlags::None);
 
 			SetEmitDrawEvents(bOriginalGEmitDrawEvents);
 			UE_LOG(LogRHI, Warning, TEXT(""));
@@ -582,7 +410,7 @@ void FVulkanGPUProfiler::EndFrame()
 
 #if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
 
-void FVulkanGPUProfiler::PushMarkerForCrash(FVulkanCmdBuffer* CmdBuffer, VkBuffer DestBuffer, const TCHAR* Name)
+void FVulkanGPUProfiler::PushMarkerForCrash(FVulkanCommandBuffer* CmdBuffer, VkBuffer DestBuffer, const TCHAR* Name)
 {
 	uint32 CRC = 0;
 	if (GPUCrashDataDepth < 0 || PushPopStack.Num() < GPUCrashDataDepth)
@@ -609,7 +437,7 @@ void FVulkanGPUProfiler::PushMarkerForCrash(FVulkanCmdBuffer* CmdBuffer, VkBuffe
 	FVulkanPlatform::WriteCrashMarker(Device->GetOptionalExtensions(), CmdBuffer, DestBuffer, TArrayView<uint32>(PushPopStack), true);
 }
 
-void FVulkanGPUProfiler::PopMarkerForCrash(FVulkanCmdBuffer* CmdBuffer, VkBuffer DestBuffer)
+void FVulkanGPUProfiler::PopMarkerForCrash(FVulkanCommandBuffer* CmdBuffer, VkBuffer DestBuffer)
 {
 	if (PushPopStack.Num() > 0)
 	{
@@ -691,6 +519,146 @@ void AftermathResolveMarkerCallback(const void* Marker, void** ResolvedMarkerDat
 	}
 #endif // VULKAN_SUPPORTS_NV_DIAGNOSTICS
 }
+
+void ConditionallyAddShader(const FVulkanShader* Value, TArray<const FVulkanShader*>& Shaders, TSet<const FVulkanShader*>& ShaderSet)
+{
+	if (Value && !ShaderSet.Contains(Value))
+	{
+		Shaders.Add(Value);
+		ShaderSet.Add(Value);
+	}
+}
+
+bool IsPipelineUnused(const VulkanResourceFrameCounter& Counter, uint32_t Threshold)
+{
+	// Check in case that it's ahead of the adapter, just in case it entered a strange state
+	const uint32 PipelineFrameIndex = Counter.Get();
+	return (PipelineFrameIndex <= GFrameNumberRenderThread) && (GFrameNumberRenderThread - PipelineFrameIndex) > Threshold;
+}
+
+void AftermathLateAssociate(float TimeLimitSeconds, uint32 FrameLimit)
+{
+	uint64 CycleStart = FPlatformTime::Cycles64();
+
+	UE_LOG(LogVulkanRHI, Log, TEXT("Starting late shader associations..."));
+
+	TArray<const FVulkanShader*> Shaders;
+	TSet<const FVulkanShader*>   ShaderSet;
+
+	uint32_t IgnoredPipelines = 0;
+
+	// Get active pipelines, allow one second for consolidation to finish
+	TArray<TRefCountPtr<FRHIResource>> PipelineResources;
+	PipelineStateCache::GetPipelineStates(PipelineResources, true, UE::FTimeout(FTimespan::FromSeconds(1)));
+
+	// Deduplicate shaders, Aftermath hashes are not local to the parent pipeline
+	for (FRHIResource* Resource : PipelineResources)
+	{
+		if (!Resource)
+		{
+			continue;
+		}
+		
+		switch (Resource->GetType())
+		{
+			default:
+				checkNoEntry();
+			case RRT_GraphicsPipelineState:
+			{
+				auto* Pipeline = static_cast<FVulkanRHIGraphicsPipelineState*>(Resource);
+					
+				if (IsPipelineUnused(Pipeline->FrameCounter, FrameLimit))
+				{
+					IgnoredPipelines++;
+					continue;
+				}
+					
+				ConditionallyAddShader(static_cast<FVulkanVertexShader*>(Pipeline->GetShader(SF_Vertex)), Shaders, ShaderSet);
+				ConditionallyAddShader(static_cast<FVulkanGeometryShader*>(Pipeline->GetShader(SF_Geometry)), Shaders, ShaderSet);
+				ConditionallyAddShader(static_cast<FVulkanGeometryShader*>(Pipeline->GetShader(SF_Amplification)), Shaders, ShaderSet);
+				ConditionallyAddShader(static_cast<FVulkanGeometryShader*>(Pipeline->GetShader(SF_Mesh)), Shaders, ShaderSet);
+				ConditionallyAddShader(static_cast<FVulkanPixelShader*>(Pipeline->GetShader(SF_Pixel)), Shaders, ShaderSet);
+				break;
+			}
+			case RRT_ComputePipelineState:
+			{
+				auto* Pipeline = static_cast<FVulkanComputePipeline*>(Resource);
+				
+				if (IsPipelineUnused(Pipeline->FrameCounter, FrameLimit))
+				{
+					IgnoredPipelines++;
+					continue;
+				}
+					
+				ConditionallyAddShader(static_cast<FVulkanComputeShader*>(Pipeline->GetComputeShader()), Shaders, ShaderSet);
+				break;
+			}
+			case RRT_RayTracingPipelineState:
+			{
+				auto* Pipeline = static_cast<FVulkanRayTracingPipelineState*>(Resource);
+					
+				if (IsPipelineUnused(Pipeline->FrameCounter, FrameLimit))
+				{
+					IgnoredPipelines++;
+					continue;
+				}
+
+				for (int32 i = 0; i < Pipeline->GetVulkanShaderNum(SF_RayGen); i++)
+				{
+					ConditionallyAddShader(Pipeline->GetVulkanShader(SF_RayGen, i), Shaders, ShaderSet);
+				}
+
+				for (int32 i = 0; i < Pipeline->GetVulkanShaderNum(SF_RayCallable); i++)
+				{
+					ConditionallyAddShader(Pipeline->GetVulkanShader(SF_RayCallable, i), Shaders, ShaderSet);
+				}
+
+				for (int32 i = 0; i < Pipeline->GetVulkanShaderNum(SF_RayHitGroup); i++)
+				{
+					ConditionallyAddShader(Pipeline->GetVulkanShader(SF_RayHitGroup, i), Shaders, ShaderSet);
+				}
+
+				for (int32 i = 0; i < Pipeline->GetVulkanShaderNum(SF_RayMiss); i++)
+				{
+					ConditionallyAddShader(Pipeline->GetVulkanShader(SF_RayMiss, i), Shaders, ShaderSet);
+				}
+				break;
+			}
+		}
+	}
+
+	UE_LOG(LogVulkanRHI, Log, TEXT("Late shader associations ignored %u pipelines based on frame fences"), IgnoredPipelines);
+
+	// Parallelize as much as possible to avoid timeouts
+	ParallelFor(Shaders.Num(), [CycleStart, TimeLimitSeconds, &Shaders](int32 Index)
+	{
+		// Aftermath handling is time constrained, if we hit the limit just stop
+		float Elapsed = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - CycleStart);
+		if (Elapsed >= TimeLimitSeconds)
+		{
+			UE_CALL_ONCE([Elapsed]
+			{
+				UE_LOG(LogVulkanRHI, Warning, TEXT("Late shader associations timed out at %f.5ms"), Elapsed);
+			});
+			return;
+		}
+
+		const FVulkanShader*      Shader = Shaders[Index];
+		FVulkanShader::FSpirvCode Code   = Shader->GetSpirvCode();
+
+		ANSICHAR EntryPointName[1024];
+		Shader->GetEntryPoint(EntryPointName, 1024);
+
+		UE::RHICore::Nvidia::Aftermath::RegisterShaderBinary(
+			Code.GetCodeView().GetData(),
+			Code.GetCodeView().Num() * sizeof(uint32_t),
+			FString(EntryPointName)
+		);
+	});
+	
+	double TimeMS = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - CycleStart);
+	UE_LOG(LogVulkanRHI, Log, TEXT("Created late shader associations, took %f.5ms"), TimeMS);
+}
 #endif
 
 #endif // (RHI_NEW_GPU_PROFILER == 0)
@@ -729,20 +697,7 @@ FStagingBufferRHIRef FVulkanDynamicRHI::RHICreateStagingBuffer()
 void* FVulkanDynamicRHI::RHILockStagingBuffer(FRHIStagingBuffer* StagingBufferRHI, FRHIGPUFence* FenceRHI, uint32 Offset, uint32 NumBytes)
 {
 	FVulkanStagingBuffer* StagingBuffer = ResourceCast(StagingBufferRHI);
-
-	if (FenceRHI && !FenceRHI->Poll())
-	{
-		Device->SubmitCommandsAndFlushGPU();
-
-		// SubmitCommandsAndFlushGPU might update fence state if it was tied to a previously submitted command buffer.
-		// Its state will have been updated from Submitted to NeedReset, and would assert in WaitForCmdBuffer (which is not needed in such a case)
-		if (!FenceRHI->Poll())
-		{
-			FVulkanGPUFence* Fence = ResourceCast(FenceRHI);
-			Device->GetImmediateContext().GetCommandBufferManager()->WaitForCmdBuffer(Fence->GetCmdBuffer());
-		}
-	}
-
+	checkSlow(!FenceRHI || FenceRHI->Poll());
 	return StagingBuffer->Lock(Offset, NumBytes);
 }
 
@@ -752,20 +707,101 @@ void FVulkanDynamicRHI::RHIUnlockStagingBuffer(FRHIStagingBuffer* StagingBufferR
 	StagingBuffer->Unlock();
 }
 
+extern int32 GAllowTimelineSemaphores;
+
+FVulkanGPUFence::FVulkanGPUFence(FVulkanDevice& InDevice, FName InName)
+	: FRHIGPUFence(InName)
+	, Device(InDevice)
+{
+	if (!GAllowTimelineSemaphores)
+	{
+		VkEventCreateInfo EventCreateInfo;
+		ZeroVulkanStruct(EventCreateInfo, VK_STRUCTURE_TYPE_EVENT_CREATE_INFO);
+		VERIFYVULKANRESULT(VulkanRHI::vkCreateEvent(InDevice.GetInstanceHandle(), &EventCreateInfo, VULKAN_CPU_ALLOCATOR, &Event));
+		VERIFYVULKANRESULT(VulkanRHI::vkResetEvent(InDevice.GetInstanceHandle(), Event));
+	}
+}
+
+FVulkanGPUFence::~FVulkanGPUFence()
+{
+	if (Event)
+	{
+		Device.GetDeferredDeletionQueue().EnqueueResource(VulkanRHI::FDeferredDeletionQueue2::EType::Event, Event);
+		Event = VK_NULL_HANDLE;
+	}
+}
+
 void FVulkanGPUFence::Clear()
 {
-	CmdBuffer = nullptr;
-	FenceSignaledCounter = MAX_uint64;
+	CompletedSyncPoint = nullptr;
+
+	if (Event)
+	{
+		VERIFYVULKANRESULT(VulkanRHI::vkResetEvent(Device.GetInstanceHandle(), Event));
+		SubmittedSyncPoint = nullptr;
+	}
 }
 
 bool FVulkanGPUFence::Poll() const
 {
-	return (CmdBuffer && (FenceSignaledCounter < CmdBuffer->GetFenceSignaledCounter()));
+	if (CompletedSyncPoint.IsValid() && CompletedSyncPoint->IsComplete())
+	{
+		return true;
+	}
+
+	if (Event && SubmittedSyncPoint.IsValid() && SubmittedSyncPoint->IsComplete())
+	{
+		return (VulkanRHI::vkGetEventStatus(Device.GetInstanceHandle(), Event) == VK_EVENT_SET);
+	}
+
+	return false;
+}
+
+void FVulkanGPUFence::Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUMask) const
+{
+	if (!Poll())
+	{
+		SCOPED_NAMED_EVENT_TEXT("FVulkanGPUFence_Wait", FColor::Turquoise);
+		FVulkanDynamicRHI::Get().ProcessInterruptQueueUntil(CompletedSyncPoint);
+	}
 }
 
 FGPUFenceRHIRef FVulkanDynamicRHI::RHICreateGPUFence(const FName& Name)
 {
-	return new FVulkanGPUFence(Name);
+	return new FVulkanGPUFence(*Device, Name);
+}
+
+void FVulkanDynamicRHI::RHIWriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdList, FRHIGPUFence* FenceRHI)
+{
+	FVulkanGPUFence* Fence = ResourceCast(FenceRHI);
+	check(Fence);
+
+	checkf(!Fence->SubmittedSyncPoint.IsValid() && !Fence->CompletedSyncPoint.IsValid(), TEXT("The fence for the current GPU node has already been issued."));
+	Fence->CompletedSyncPoint = CreateVulkanSyncPoint();
+
+	if (Fence->Event)
+	{
+		Fence->SubmittedSyncPoint = FGraphEvent::CreateGraphEvent();
+	}
+
+	Fence->NumPendingWriteCommands.Increment();
+	RHICmdList.EnqueueLambda([Fence](FRHICommandListBase& CmdList)
+	{
+		FVulkanCommandListContext& Context = FVulkanCommandListContext::Get(CmdList);
+
+		if (Fence->Event)
+		{
+			VulkanRHI::vkCmdSetEvent(Context.GetCommandBuffer().GetHandle(), Fence->Event, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+			Context.AddSubmissionEvent(Fence->SubmittedSyncPoint);
+			Context.AddPendingSyncPoint(Fence->CompletedSyncPoint);
+		}
+		else
+		{
+			Context.SignalSyncPoint(Fence->CompletedSyncPoint);
+		}
+
+		Fence->NumPendingWriteCommands.Decrement();
+	});
 }
 
 namespace VulkanRHI
@@ -879,7 +915,12 @@ namespace VulkanRHI
 		VKERRORCASE(VK_ERROR_OUT_OF_HOST_MEMORY); bDumpMemory = true; break;
 		VKERRORCASE(VK_ERROR_OUT_OF_DEVICE_MEMORY); bDumpMemory = true; break;
 		VKERRORCASE(VK_ERROR_INITIALIZATION_FAILED); break;
-		VKERRORCASE(VK_ERROR_DEVICE_LOST); GIsGPUCrashed = true; break;
+		VKERRORCASE(VK_ERROR_DEVICE_LOST); 
+			GIsGPUCrashed = true; 
+#if PLATFORM_ANDROID
+			FAndroidStats::LogGPUStats();
+#endif
+			break;
 		VKERRORCASE(VK_ERROR_MEMORY_MAP_FAILED); break;
 		VKERRORCASE(VK_ERROR_LAYER_NOT_PRESENT); break;
 		VKERRORCASE(VK_ERROR_EXTENSION_NOT_PRESENT); break;
@@ -937,8 +978,15 @@ namespace VulkanRHI
 
 			// Make sure we wait on the Aftermath crash dump before we crash.
 #if NV_AFTERMATH
-			UE::RHICore::Nvidia::Aftermath::OnGPUCrash();
+			TArray<UE::RHICore::Nvidia::Aftermath::FCrashResult> AftermathResults;
+			UE::RHICore::Nvidia::Aftermath::OnGPUCrash(AftermathResults);
 #endif
+
+			UGameEngine* GameEngine = Cast<UGameEngine>(GEngine);
+			if (GameEngine)
+			{
+				GameEngine->OnGPUCrash();
+			}
 		}
 
 #if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
@@ -947,9 +995,11 @@ namespace VulkanRHI
 			GVulkanRHI->DumpMemory();
 		}
 #endif
+		UE_LOG(LogVulkanRHI, Fatal, TEXT("%s failed, VkResult=%d\n at %s:%u \n with error %s"),
+			ANSI_TO_TCHAR(VkFunction), (int32)Result, ANSI_TO_TCHAR(Filename), Line, *ErrorString);
 
 		// Force shutdown, we can't do anything useful anymore.
-		FPlatformMisc::RequestExit(true, TEXT("VerifyVulkanResult"));
+//		FPlatformMisc::RequestExit(true, TEXT("VerifyVulkanResult"));
 	}
 }
 

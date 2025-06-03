@@ -33,10 +33,10 @@ FRigTreeDisplaySettings FRigTreeDelegates::DefaultDisplaySettings;
 //////////////////////////////////////////////////////////////
 /// FRigTreeElement
 ///////////////////////////////////////////////////////////
-FRigTreeElement::FRigTreeElement(const FRigElementKey& InKey, TWeakPtr<SRigHierarchyTreeView> InTreeView, bool InSupportsRename, ERigTreeFilterResult InFilterResult)
+FRigTreeElement::FRigTreeElement(const FRigHierarchyKey& InKey, TWeakPtr<SRigHierarchyTreeView> InTreeView, bool InSupportsRename, ERigTreeFilterResult InFilterResult)
 {
 	Key = InKey;
-	ShortName = InKey.Name;
+	ShortName = LongName = FText::FromName(InKey.GetFName());
 	ChannelName = NAME_None;
 	bIsTransient = false;
 	bIsAnimationChannel = false;
@@ -49,7 +49,11 @@ FRigTreeElement::FRigTreeElement(const FRigElementKey& InKey, TWeakPtr<SRigHiera
 	{
 		if(const URigHierarchy* Hierarchy = InTreeView.Pin()->GetRigTreeDelegates().GetHierarchy())
 		{
-			ShortName = *Hierarchy->GetDisplayNameForUI(InKey, false).ToString();
+			if(InKey.IsElement())
+			{
+				LongName = Hierarchy->GetDisplayNameForUI(InKey.GetElement(), EElementNameDisplayMode::ForceLong);
+				ShortName = Hierarchy->GetDisplayNameForUI(InKey.GetElement(), EElementNameDisplayMode::ForceShort);
+			}
 			
 			const FRigTreeDisplaySettings& Settings = InTreeView.Pin()->GetRigTreeDelegates().GetDisplaySettings();
 			RefreshDisplaySettings(Hierarchy, Settings);
@@ -75,19 +79,27 @@ void FRigTreeElement::RefreshDisplaySettings(const URigHierarchy* InHierarchy, c
 {
 	const TPair<const FSlateBrush*, FSlateColor> Result = SRigHierarchyItem::GetBrushForElementType(InHierarchy, Key);
 
-	if(const FRigBaseElement* Element = InHierarchy->Find(Key))
+	bIsProcedural = false;
+	if(Key.IsElement())
 	{
-		bIsProcedural = Element->IsProcedural();
-				
-		if(const FRigControlElement* ControlElement = Cast<FRigControlElement>(Element))
+		if(const FRigBaseElement* Element = InHierarchy->Find(Key.GetElement()))
 		{
-			bIsTransient = ControlElement->Settings.bIsTransientControl;
-			bIsAnimationChannel = ControlElement->IsAnimationChannel();
-			if(bIsAnimationChannel)
+			bIsProcedural = Element->IsProcedural();
+				
+			if(const FRigControlElement* ControlElement = Cast<FRigControlElement>(Element))
 			{
-				ChannelName = ControlElement->GetDisplayName();
+				bIsTransient = ControlElement->Settings.bIsTransientControl;
+				bIsAnimationChannel = ControlElement->IsAnimationChannel();
+				if(bIsAnimationChannel)
+				{
+					ChannelName = ControlElement->GetDisplayName();
+				}
 			}
 		}
+	}
+	else
+	{
+		bIsProcedural = InHierarchy->IsProcedural(Key.GetComponent());
 	}
 
 	IconBrush = Result.Key;
@@ -102,8 +114,8 @@ void FRigTreeElement::RefreshDisplaySettings(const URigHierarchy* InHierarchy, c
 	}
 
 	TextColor = FilterResult == ERigTreeFilterResult::Shown ?
-		(InHierarchy->IsProcedural(Key) ? FSlateColor(FLinearColor(0.9f, 0.8f, 0.4f)) : FSlateColor::UseForeground()) :
-		(InHierarchy->IsProcedural(Key) ? FSlateColor(FLinearColor(0.9f, 0.8f, 0.4f) * 0.5f) : FSlateColor(FLinearColor::Gray * 0.5f));
+		(bIsProcedural ? FSlateColor(FLinearColor(0.9f, 0.8f, 0.4f)) : FSlateColor::UseForeground()) :
+		(bIsProcedural ? FSlateColor(FLinearColor(0.9f, 0.8f, 0.4f) * 0.5f) : FSlateColor(FLinearColor::Gray * 0.5f));
 }
 
 FSlateColor FRigTreeElement::GetIconColor() const
@@ -244,10 +256,10 @@ void SRigHierarchyItem::Construct(const FArguments& InArgs, const TSharedRef<STa
 
 FText SRigHierarchyItem::GetNameForUI() const
 {
-	return GetName(Delegates.GetDisplaySettings().bUseShortName);
+	return GetName(Delegates.GetDisplaySettings().NameDisplayMode);
 }
 
-FText SRigHierarchyItem::GetName(bool bUseShortName) const
+FText SRigHierarchyItem::GetName(EElementNameDisplayMode InNameDisplayMode) const
 {
 	if(WeakRigTreeElement.Pin()->bIsTransient)
 	{
@@ -258,11 +270,33 @@ FText SRigHierarchyItem::GetName(bool bUseShortName) const
 	{
 		return FText::FromName(WeakRigTreeElement.Pin()->ChannelName);
 	}
-	if(bUseShortName)
+
+	if(InNameDisplayMode == EElementNameDisplayMode::AssetDefault)
 	{
-		return (FText::FromName(WeakRigTreeElement.Pin()->ShortName));
+		if(const URigHierarchy* Hierarchy = Delegates.GetHierarchy())
+		{
+			if(const UControlRig* ControlRig = Cast<UControlRig>(Hierarchy->GetOuter()))
+			{
+				InNameDisplayMode = ControlRig->HierarchySettings.ElementNameDisplayMode;
+			}
+		}
 	}
-	return (FText::FromName(WeakRigTreeElement.Pin()->Key.Name));
+
+	if(InNameDisplayMode == EElementNameDisplayMode::Auto)
+	{
+		if(const URigHierarchy* Hierarchy = Delegates.GetHierarchy())
+		{
+			const FRigElementKey& Key = WeakRigTreeElement.Pin()->Key.GetElement();
+			InNameDisplayMode = Hierarchy->HasUniqueShortName(Key.Type, Key.Name) ? EElementNameDisplayMode::ForceShort : EElementNameDisplayMode::ForceLong;
+		}
+	}
+
+	if(InNameDisplayMode == EElementNameDisplayMode::ForceShort)
+	{
+		return WeakRigTreeElement.Pin()->ShortName;
+	}
+	
+	return WeakRigTreeElement.Pin()->LongName;
 }
 
 FText SRigHierarchyItem::GetItemTooltip() const
@@ -275,8 +309,8 @@ FText SRigHierarchyItem::GetItemTooltip() const
 			return ToolTip.GetValue();
 		}
 	}
-	const FText FullName = GetName(false);
-	const FText ShortName = GetName(true);
+	const FText FullName = GetName(EElementNameDisplayMode::ForceLong);
+	const FText ShortName = GetName(EElementNameDisplayMode::ForceShort);
 	if(FullName.EqualTo(ShortName))
 	{
 		return FText();
@@ -380,7 +414,7 @@ void SRigHierarchyTreeView::Tick(const FGeometry& AllottedGeometry, const double
 	}
 }
 
-TSharedPtr<FRigTreeElement> SRigHierarchyTreeView::FindElement(const FRigElementKey& InElementKey) const
+TSharedPtr<FRigTreeElement> SRigHierarchyTreeView::FindElement(const FRigHierarchyKey& InElementKey) const
 {
 	for (int32 RootIndex = 0; RootIndex < RootElements.Num(); ++RootIndex)
 	{
@@ -393,7 +427,7 @@ TSharedPtr<FRigTreeElement> SRigHierarchyTreeView::FindElement(const FRigElement
 	return TSharedPtr<FRigTreeElement>();
 }
 
-TSharedPtr<FRigTreeElement> SRigHierarchyTreeView::FindElement(const FRigElementKey& InElementKey, TSharedPtr<FRigTreeElement> CurrentItem)
+TSharedPtr<FRigTreeElement> SRigHierarchyTreeView::FindElement(const FRigHierarchyKey& InElementKey, TSharedPtr<FRigTreeElement> CurrentItem)
 {
 	if (CurrentItem->Key == InElementKey)
 	{
@@ -412,7 +446,7 @@ TSharedPtr<FRigTreeElement> SRigHierarchyTreeView::FindElement(const FRigElement
 	return TSharedPtr<FRigTreeElement>();
 }
 
-bool SRigHierarchyTreeView::AddElement(FRigElementKey InKey, FRigElementKey InParentKey)
+bool SRigHierarchyTreeView::AddElement(FRigHierarchyKey InKey, FRigHierarchyKey InParentKey)
 {
 	if(ElementMap.Contains(InKey))
 	{
@@ -420,13 +454,16 @@ bool SRigHierarchyTreeView::AddElement(FRigElementKey InKey, FRigElementKey InPa
 	}
 
 	// skip transient controls
-	if(const URigHierarchy* Hierarchy = Delegates.GetHierarchy())
+	if(InKey.IsElement())
 	{
-		if(const FRigControlElement* ControlElement = Hierarchy->Find<FRigControlElement>(InKey))
+		if(const URigHierarchy* Hierarchy = Delegates.GetHierarchy())
 		{
-			if(ControlElement->Settings.bIsTransientControl)
+			if(const FRigControlElement* ControlElement = Hierarchy->Find<FRigControlElement>(InKey.GetElement()))
 			{
-				return false;
+				if(ControlElement->Settings.bIsTransientControl)
+				{
+					return false;
+				}
 			}
 		}
 	}
@@ -448,12 +485,12 @@ bool SRigHierarchyTreeView::AddElement(FRigElementKey InKey, FRigElementKey InPa
 		if (InKey.IsValid())
 		{
 			ElementMap.Add(InKey, NewItem);
-			if (InParentKey)
+			if (InParentKey.IsValid())
 			{
 				ParentMap.Add(InKey, InParentKey);
 			}
 
-			if (InParentKey)
+			if (InParentKey.IsValid())
 			{
 				TSharedPtr<FRigTreeElement>* FoundItem = ElementMap.Find(InParentKey);
 				check(FoundItem);
@@ -476,9 +513,23 @@ bool SRigHierarchyTreeView::AddElement(FRigElementKey InKey, FRigElementKey InPa
 		{
 			bIsFilteredOut = !Delegates.OnRigTreeIsItemVisible.Execute(InKey);
 		}
+
+		const URigHierarchy* Hierarchy = Delegates.GetHierarchy();
+		auto GetFirstParent = [Hierarchy](const FRigHierarchyKey& InKey) -> FRigHierarchyKey
+		{
+			if(InKey.IsElement())
+			{
+				return Hierarchy->GetFirstParent(InKey.GetElement());;
+			}
+			if(InKey.IsComponent())
+			{
+				return InKey.GetComponent().ElementKey;
+			}
+			return FRigHierarchyKey();
+		};
 		
 		FString FilteredStringUnderScores = FilteredString.Replace(TEXT(" "), TEXT("_"));
-		if (!bIsFilteredOut && (InKey.Name.ToString().Contains(FilteredString) || InKey.Name.ToString().Contains(FilteredStringUnderScores)))
+		if (!bIsFilteredOut && (InKey.GetName().Contains(FilteredString) || InKey.GetName().Contains(FilteredStringUnderScores)))
 		{
 			TSharedPtr<FRigTreeElement> NewItem = MakeShared<FRigTreeElement>(InKey, SharedThis(this), bSupportsRename, ERigTreeFilterResult::Shown);
 			ElementMap.Add(InKey, NewItem);
@@ -486,10 +537,10 @@ bool SRigHierarchyTreeView::AddElement(FRigElementKey InKey, FRigElementKey InPa
 
 			if (!Settings.bFlattenHierarchyOnFilter && !Settings.bHideParentsOnFilter)
 			{
-				if(const URigHierarchy* Hierarchy = Delegates.GetHierarchy())
+				if(Hierarchy)
 				{
 					TSharedPtr<FRigTreeElement> ChildItem = NewItem;
-					FRigElementKey ParentKey = Hierarchy->GetFirstParent(InKey);
+					FRigHierarchyKey ParentKey = GetFirstParent(InKey);
 					while (ParentKey.IsValid())
 					{
 						if (!ElementMap.Contains(ParentKey))
@@ -501,7 +552,7 @@ bool SRigHierarchyTreeView::AddElement(FRigElementKey InKey, FRigElementKey InPa
 							ReparentElement(ChildItem->Key, ParentKey);
 
 							ChildItem = ParentItem;
-							ParentKey = Hierarchy->GetFirstParent(ParentKey);
+							ParentKey = GetFirstParent(ParentKey);
 						}
 						else
 						{
@@ -563,15 +614,7 @@ bool SRigHierarchyTreeView::AddElement(const FRigBaseElement* InElement)
 		}
 		case ERigElementType::Physics:
 		{
-			if(!Settings.bShowPhysics)
-			{
-				return false;
-			}
-			if(CVarControlRigHierarchyEnablePhysics.GetValueOnAnyThread() == false)
-			{
-				return false;
-			}
-			break;
+			return false;
 		}
 		case ERigElementType::Reference:
 		{
@@ -593,70 +636,84 @@ bool SRigHierarchyTreeView::AddElement(const FRigBaseElement* InElement)
 				if(UControlRig* ControlRig = Hierarchy->GetTypedOuter<UControlRig>())
 				{
 					FRigElementKeyRedirector& Redirector = ControlRig->GetElementKeyRedirector();
-					if(const FCachedRigElement* Cache = Redirector.Find(InElement->GetKey()))
+					if(const FRigElementKeyRedirector::FCachedKeyArray* Cache = Redirector.Find(InElement->GetKey()))
 					{
-						if(const_cast<FCachedRigElement*>(Cache)->UpdateCache(Hierarchy))
+						bool bValid = true;
+						TArray<TSharedPtr<FRigTreeElement>> TargetElementPtrs;
+						for(const FCachedRigElement& CachedRigElement : *Cache)
 						{
-							if(const TSharedPtr<FRigTreeElement>* TargetElementPtr = ElementMap.Find(Cache->GetKey()))
+							if(!const_cast<FCachedRigElement*>(&CachedRigElement)->UpdateCache(Hierarchy))
 							{
-								const FRigElementKey ConnectorKey = InElement->GetKey();
-
-								SRigHierarchyTagWidget::FArguments TagArguments;
-
-								static const FLinearColor BackgroundColor = FColor::FromHex(TEXT("#26BBFF"));
-								static const FLinearColor TextColor = FColor::FromHex(TEXT("#0F0F0F"));
-								static const FLinearColor IconColor = FColor::FromHex(TEXT("#1A1A1A"));
-
-								static const FSlateBrush* PrimaryBrush = FControlRigEditorStyle::Get().GetBrush("ControlRig.ConnectorPrimary");
-								static const FSlateBrush* SecondaryBrush = FControlRigEditorStyle::Get().GetBrush("ControlRig.ConnectorSecondary");
-								static const FSlateBrush* OptionalBrush = FControlRigEditorStyle::Get().GetBrush("ControlRig.ConnectorOptional");
-
-								const FSlateBrush* IconBrush = PrimaryBrush;
-								if(const FRigConnectorElement* ConnectorElement = Cast<FRigConnectorElement>(InElement))
-								{
-									if(ConnectorElement->Settings.Type == EConnectorType::Secondary)
-									{
-										IconBrush = ConnectorElement->Settings.bOptional ? OptionalBrush : SecondaryBrush;
-									}
-								}
-
-								FName Name = ConnectorKey.Name;
-								if (GetRigTreeDelegates().GetDisplaySettings().bUseShortName)
-								{
-									Name = *Hierarchy->GetDisplayNameForUI(ConnectorKey).ToString();
-								}
-								TagArguments.Text(FText::FromName(Name));
-								TagArguments.TooltipText(FText::FromName(ConnectorKey.Name));
-								TagArguments.Color(BackgroundColor);
-								TagArguments.IconColor(IconColor);
-								TagArguments.TextColor(TextColor);
-								TagArguments.Icon(IconBrush);
-								TagArguments.IconSize(FVector2d(16.f, 16.f));
-								TagArguments.AllowDragDrop(true);
-								FString Identifier;
-								FRigElementKey::StaticStruct()->ExportText(Identifier, &ConnectorKey, nullptr, nullptr, PPF_None, nullptr);
-								TagArguments.Identifier(Identifier);
-
-								TagArguments.OnClicked_Lambda([ConnectorKey, this]()
-								{
-									Delegates.RequestDetailsInspection(ConnectorKey);
-								});
-
-								if (!ControlRig->IsModularRig())
-								{
-									TagArguments.OnRenamed_Lambda([ConnectorKey, this](const FText& InNewName, ETextCommit::Type InCommitType)
-									{
-										Delegates.HandleRenameElement(ConnectorKey, InNewName.ToString());
-									});
-									TagArguments.OnVerifyRename_Lambda([ConnectorKey, this](const FText& InText, FText& OutError)
-									{
-										return Delegates.HandleVerifyElementNameChanged(ConnectorKey, InText.ToString(), OutError);
-									});
-								}
-
-								TargetElementPtr->Get()->Tags.Add(TagArguments);
-								return true;
+								bValid = false;
 							}
+							if(const TSharedPtr<FRigTreeElement>* TargetElementPtr = ElementMap.Find(CachedRigElement.GetKey()))
+							{
+								if(TargetElementPtr->IsValid())
+								{
+									TargetElementPtrs.Add(*TargetElementPtr);
+								}
+							}
+						}
+						
+						if(bValid && !TargetElementPtrs.IsEmpty())
+						{
+							const FRigElementKey ConnectorKey = InElement->GetKey();
+
+							SRigHierarchyTagWidget::FArguments TagArguments;
+
+							static const FLinearColor BackgroundColor = FColor::FromHex(TEXT("#26BBFF"));
+							static const FLinearColor TextColor = FColor::FromHex(TEXT("#0F0F0F"));
+							static const FLinearColor IconColor = FColor::FromHex(TEXT("#1A1A1A"));
+
+							static const FSlateBrush* PrimaryBrush = FControlRigEditorStyle::Get().GetBrush("ControlRig.ConnectorPrimary");
+							static const FSlateBrush* SecondaryBrush = FControlRigEditorStyle::Get().GetBrush("ControlRig.ConnectorSecondary");
+							static const FSlateBrush* OptionalBrush = FControlRigEditorStyle::Get().GetBrush("ControlRig.ConnectorOptional");
+
+							const FSlateBrush* IconBrush = PrimaryBrush;
+							if(const FRigConnectorElement* ConnectorElement = Cast<FRigConnectorElement>(InElement))
+							{
+								if(ConnectorElement->Settings.Type == EConnectorType::Secondary)
+								{
+									IconBrush = ConnectorElement->Settings.bOptional ? OptionalBrush : SecondaryBrush;
+								}
+							}
+
+							const EElementNameDisplayMode NameDisplayMode = GetRigTreeDelegates().GetDisplaySettings().NameDisplayMode;
+							const FText Label = Hierarchy->GetDisplayNameForUI(ConnectorKey, NameDisplayMode);
+							TagArguments.Text(Label);
+							TagArguments.TooltipText(FText::FromName(ConnectorKey.Name));
+							TagArguments.Color(BackgroundColor);
+							TagArguments.IconColor(IconColor);
+							TagArguments.TextColor(TextColor);
+							TagArguments.Icon(IconBrush);
+							TagArguments.IconSize(FVector2d(16.f, 16.f));
+							TagArguments.AllowDragDrop(true);
+							FString Identifier;
+							FRigElementKey::StaticStruct()->ExportText(Identifier, &ConnectorKey, nullptr, nullptr, PPF_None, nullptr);
+							TagArguments.Identifier(Identifier);
+
+							TagArguments.OnClicked_Lambda([ConnectorKey, this]()
+							{
+								Delegates.RequestDetailsInspection(ConnectorKey);
+							});
+
+							if (!ControlRig->IsModularRig())
+							{
+								TagArguments.OnRenamed_Lambda([ConnectorKey, this](const FText& InNewName, ETextCommit::Type InCommitType)
+								{
+									(void)Delegates.HandleRenameElement(ConnectorKey, InNewName.ToString());
+								});
+								TagArguments.OnVerifyRename_Lambda([ConnectorKey, this](const FText& InText, FText& OutError)
+								{
+									return Delegates.HandleVerifyElementNameChanged(ConnectorKey, InText.ToString(), OutError);
+								});
+							}
+
+							for(TSharedPtr<FRigTreeElement> TargetElementPtr : TargetElementPtrs)
+							{
+								TargetElementPtr->Tags.Add(TagArguments);
+							}
+							return true;
 						}
 					}
 				}
@@ -677,7 +734,7 @@ bool SRigHierarchyTreeView::AddElement(const FRigBaseElement* InElement)
 		}
 	}
 
-	if(!AddElement(InElement->GetKey(), FRigElementKey()))
+	if(!AddElement(InElement->GetKey(), FRigHierarchyKey()))
 	{
 		return false;
 	}
@@ -694,7 +751,7 @@ bool SRigHierarchyTreeView::AddElement(const FRigBaseElement* InElement)
 			FRigElementKey ParentKey = Hierarchy->GetFirstParent(InElement->GetKey());
 			if(InElement->GetType() == ERigElementType::Connector)
 			{
-				ParentKey = Delegates.GetResolvedKey(InElement->GetKey());
+				ParentKey = Delegates.GetResolvedKey(InElement->GetKey()).GetElement();
 				if(ParentKey == InElement->GetKey())
 				{
 					ParentKey.Reset();
@@ -732,24 +789,55 @@ bool SRigHierarchyTreeView::AddElement(const FRigBaseElement* InElement)
 		}
 	}
 
+	for(int32 ComponentIndex = 0; ComponentIndex < InElement->NumComponents(); ComponentIndex++)
+	{
+		AddComponent(InElement->GetComponent(ComponentIndex));
+	}
+
+	return true;
+}
+
+bool SRigHierarchyTreeView::AddComponent(const FRigBaseComponent* InComponent)
+{
+	check(InComponent);
+	
+	if (ElementMap.Contains(InComponent->GetKey()))
+	{
+		return false;
+	}
+
+	const FRigTreeDisplaySettings& Settings = Delegates.GetDisplaySettings();
+	if(!Settings.bShowComponents)
+	{
+		return false;
+	}
+
+	if(!AddElement(InComponent->GetKey(), InComponent->GetElementKey()))
+	{
+		return false;
+	}
+
 	return true;
 }
 
 void SRigHierarchyTreeView::AddSpacerElement()
 {
-	AddElement(FRigElementKey(), FRigElementKey());
+	AddElement(FRigElementKey(), FRigHierarchyKey());
 }
 
-bool SRigHierarchyTreeView::ReparentElement(FRigElementKey InKey, FRigElementKey InParentKey)
+bool SRigHierarchyTreeView::ReparentElement(FRigHierarchyKey InKey, FRigHierarchyKey InParentKey)
 {
 	if (!InKey.IsValid() || InKey == InParentKey)
 	{
 		return false;
 	}
 
-	if(InKey.Type == ERigElementType::Connector)
+	if(InKey.IsElement())
 	{
-		return false;
+		if(InKey.GetElement().Type == ERigElementType::Connector)
+		{
+			return false;
+		}
 	}
 
 	const FRigTreeDisplaySettings& Settings = Delegates.GetDisplaySettings();
@@ -765,7 +853,7 @@ bool SRigHierarchyTreeView::ReparentElement(FRigElementKey InKey, FRigElementKey
 		return false;
 	}
 
-	if (const FRigElementKey* ExistingParentKey = ParentMap.Find(InKey))
+	if (const FRigHierarchyKey* ExistingParentKey = ParentMap.Find(InKey))
 	{
 		if (*ExistingParentKey == InParentKey)
 		{
@@ -789,7 +877,7 @@ bool SRigHierarchyTreeView::ReparentElement(FRigElementKey InKey, FRigElementKey
 		RootElements.Remove(*FoundItem);
 	}
 
-	if (InParentKey)
+	if (InParentKey.IsValid())
 	{
 		ParentMap.Add(InKey, InParentKey);
 
@@ -807,7 +895,7 @@ bool SRigHierarchyTreeView::ReparentElement(FRigElementKey InKey, FRigElementKey
 	return true;
 }
 
-bool SRigHierarchyTreeView::RemoveElement(FRigElementKey InKey)
+bool SRigHierarchyTreeView::RemoveElement(FRigHierarchyKey InKey)
 {
 	TSharedPtr<FRigTreeElement>* FoundItem = ElementMap.Find(InKey);
 	if (FoundItem == nullptr)
@@ -815,7 +903,7 @@ bool SRigHierarchyTreeView::RemoveElement(FRigElementKey InKey)
 		return false;
 	}
 
-	ReparentElement(InKey, FRigElementKey());
+	ReparentElement(InKey, FRigHierarchyKey());
 
 	RootElements.Remove(*FoundItem);
 	return ElementMap.Remove(InKey) > 0;
@@ -823,11 +911,11 @@ bool SRigHierarchyTreeView::RemoveElement(FRigElementKey InKey)
 
 void SRigHierarchyTreeView::RefreshTreeView(bool bRebuildContent)
 {
-		TMap<FRigElementKey, bool> ExpansionState;
+		TMap<FRigHierarchyKey, bool> ExpansionState;
 
 	if(bRebuildContent)
 	{
-		for (TPair<FRigElementKey, TSharedPtr<FRigTreeElement>> Pair : ElementMap)
+		for (TPair<FRigHierarchyKey, TSharedPtr<FRigTreeElement>> Pair : ElementMap)
 		{
 			ExpansionState.FindOrAdd(Pair.Key) = IsItemExpanded(Pair.Value);
 		}
@@ -879,6 +967,12 @@ void SRigHierarchyTreeView::RefreshTreeView(bool bRebuildContent)
 				bContinue = true;
 			});
 
+			// first add the root components
+			for(int32 Index = 0; Index < Hierarchy->NumTopLevelComponents(); Index++)
+			{
+				AddComponent(Hierarchy->GetTopLevelComponent(Index));
+			}
+
 			// sort the sockets by depth
 			Algo::SortBy(Sockets, [ElementDepth](const FRigSocketElement* Socket) -> int32
 			{
@@ -911,7 +1005,7 @@ void SRigHierarchyTreeView::RefreshTreeView(bool bRebuildContent)
 			}
 			else if (ExpansionState.Num() < ElementMap.Num())
 			{
-				for (const TPair<FRigElementKey, TSharedPtr<FRigTreeElement>>& Element : ElementMap)
+				for (const TPair<FRigHierarchyKey, TSharedPtr<FRigTreeElement>>& Element : ElementMap)
 				{
 					if (!ExpansionState.Contains(Element.Key))
 					{
@@ -957,18 +1051,15 @@ void SRigHierarchyTreeView::RefreshTreeView(bool bRebuildContent)
 	{
 		ClearSelection();
 
-		if(const URigHierarchy* Hierarchy = Delegates.GetHierarchy())
+		TArray<FRigHierarchyKey> Selection = Delegates.GetSelection();
+		for (const FRigHierarchyKey& Key : Selection)
 		{
-			TArray<FRigElementKey> Selection = Delegates.GetSelection();
-			for (const FRigElementKey& Key : Selection)
+			for (int32 RootIndex = 0; RootIndex < RootElements.Num(); ++RootIndex)
 			{
-				for (int32 RootIndex = 0; RootIndex < RootElements.Num(); ++RootIndex)
+				TSharedPtr<FRigTreeElement> Found = FindElement(Key, RootElements[RootIndex]);
+				if (Found.IsValid())
 				{
-					TSharedPtr<FRigTreeElement> Found = FindElement(Key, RootElements[RootIndex]);
-					if (Found.IsValid())
-					{
-						SetItemSelection(Found, true, ESelectInfo::OnNavigation);
-					}
+					SetItemSelection(Found, true, ESelectInfo::OnNavigation);
 				}
 			}
 		}
@@ -982,7 +1073,7 @@ void SRigHierarchyTreeView::SetExpansionRecursive(TSharedPtr<FRigTreeElement> In
 
 	if (bTowardsParent)
 	{
-		if (const FRigElementKey* ParentKey = ParentMap.Find(InElement->Key))
+		if (const FRigHierarchyKey* ParentKey = ParentMap.Find(InElement->Key))
 		{
 			if (TSharedPtr<FRigTreeElement>* ParentItem = ElementMap.Find(*ParentKey))
 			{
@@ -1017,9 +1108,9 @@ void SRigHierarchyTreeView::OnElementKeyTagDragDetected(const FRigElementKey& In
 	(void)Delegates.OnRigTreeElementKeyTagDragDetected.ExecuteIfBound(InDraggedTag);
 }
 
-TArray<FRigElementKey> SRigHierarchyTreeView::GetSelectedKeys() const
+TArray<FRigHierarchyKey> SRigHierarchyTreeView::GetSelectedKeys() const
 {
-	TArray<FRigElementKey> Keys;
+	TArray<FRigHierarchyKey> Keys;
 	TArray<TSharedPtr<FRigTreeElement>> SelectedElements = GetSelectedItems();
 	for(const TSharedPtr<FRigTreeElement>& SelectedElement : SelectedElements)
 	{
@@ -1039,7 +1130,7 @@ const TSharedPtr<FRigTreeElement>* SRigHierarchyTreeView::FindItemAtPosition(FVe
 			TSharedRef<SRigHierarchyItem> ItemWidget = StaticCastSharedRef<SRigHierarchyItem>(ArrangedChildren[Index].Widget);
 			if (ItemWidget->WeakRigTreeElement.IsValid())
 			{
-				const FRigElementKey Key = ItemWidget->WeakRigTreeElement.Pin()->Key;
+				const FRigHierarchyKey Key = ItemWidget->WeakRigTreeElement.Pin()->Key;
 				const TSharedPtr<FRigTreeElement>* ResultPtr = SListView<TSharedPtr<FRigTreeElement>>::GetItems().FindByPredicate([Key](const TSharedPtr<FRigTreeElement>& Item) -> bool
 					{
 						return Item->Key == Key;
@@ -1125,11 +1216,11 @@ FText SRigHierarchyTreeView::GetConnectorWarningMessage(TSharedPtr<FRigTreeEleme
 bool SRigHierarchyItem::OnVerifyNameChanged(const FText& InText, FText& OutErrorMessage)
 {
 	const FString NewName = InText.ToString();
-	const FRigElementKey OldKey = WeakRigTreeElement.Pin()->Key;
+	const FRigHierarchyKey OldKey = WeakRigTreeElement.Pin()->Key;
 	return Delegates.HandleVerifyElementNameChanged(OldKey, NewName, OutErrorMessage);
 }
 
-TPair<const FSlateBrush*, FSlateColor> SRigHierarchyItem::GetBrushForElementType(const URigHierarchy* InHierarchy, const FRigElementKey& InKey)
+TPair<const FSlateBrush*, FSlateColor> SRigHierarchyItem::GetBrushForElementType(const URigHierarchy* InHierarchy, const FRigHierarchyKey& InKey)
 {
 	static const FSlateBrush* ProxyControlBrush = FControlRigEditorStyle::Get().GetBrush("ControlRig.Tree.ProxyControl"); 
 	static const FSlateBrush* ControlBrush = FControlRigEditorStyle::Get().GetBrush("ControlRig.Tree.Control");
@@ -1145,120 +1236,131 @@ TPair<const FSlateBrush*, FSlateColor> SRigHierarchyItem::GetBrushForElementType
 
 	const FSlateBrush* Brush = nullptr;
 	FSlateColor Color = FSlateColor::UseForeground();
-	switch (InKey.Type)
+
+	if(InKey.IsElement())
 	{
-		case ERigElementType::Control:
+		switch (InKey.GetElement().Type)
 		{
-			if(const FRigControlElement* Control = InHierarchy->Find<FRigControlElement>(InKey))
+			case ERigElementType::Control:
 			{
-				FLinearColor ShapeColor = FLinearColor::White;
-				
-				if(Control->Settings.SupportsShape())
+				if(const FRigControlElement* Control = InHierarchy->Find<FRigControlElement>(InKey.GetElement()))
 				{
-					if(Control->Settings.AnimationType == ERigControlAnimationType::ProxyControl)
+					FLinearColor ShapeColor = FLinearColor::White;
+					
+					if(Control->Settings.SupportsShape())
 					{
-						Brush = ProxyControlBrush;
+						if(Control->Settings.AnimationType == ERigControlAnimationType::ProxyControl)
+						{
+							Brush = ProxyControlBrush;
+						}
+						else
+						{
+							Brush = ControlBrush;
+						}
+						ShapeColor = Control->Settings.ShapeColor;
 					}
 					else
 					{
-						Brush = ControlBrush;
+						static const FLazyName TypeIcon(TEXT("Kismet.VariableList.TypeIcon"));
+						Brush = FAppStyle::GetBrush(TypeIcon);
+						ShapeColor = GetColorForControlType(Control->Settings.ControlType, Control->Settings.ControlEnum);
 					}
-					ShapeColor = Control->Settings.ShapeColor;
+					
+					// ensure the alpha is always visible
+					ShapeColor.A = 1.f;
+					Color = FSlateColor(ShapeColor);
 				}
 				else
 				{
-					static const FLazyName TypeIcon(TEXT("Kismet.VariableList.TypeIcon"));
-					Brush = FAppStyle::GetBrush(TypeIcon);
-					ShapeColor = GetColorForControlType(Control->Settings.ControlType, Control->Settings.ControlEnum);
+					Brush = ControlBrush;
 				}
-				
-				// ensure the alpha is always visible
-				ShapeColor.A = 1.f;
-				Color = FSlateColor(ShapeColor);
+				break;
 			}
-			else
+			case ERigElementType::Null:
 			{
-				Brush = ControlBrush;
+				Brush = NullBrush;
+				break;
 			}
-			break;
-		}
-		case ERigElementType::Null:
-		{
-			Brush = NullBrush;
-			break;
-		}
-		case ERigElementType::Bone:
-		{
-			ERigBoneType BoneType = ERigBoneType::User;
-
-			if(InHierarchy)
+			case ERigElementType::Bone:
 			{
-				const FRigBoneElement* BoneElement = InHierarchy->Find<FRigBoneElement>(InKey);
-				if(BoneElement)
-				{
-					BoneType = BoneElement->BoneType;
-				}
-			}
+				ERigBoneType BoneType = ERigBoneType::User;
 
-			switch (BoneType)
-			{
-				case ERigBoneType::Imported:
+				if(InHierarchy)
 				{
-					Brush = BoneImportedBrush;
-					break;
-				}
-				case ERigBoneType::User:
-				default:
-				{
-					Brush = BoneUserBrush;
-					break;
-				}
-			}
-
-			break;
-		}
-		case ERigElementType::Physics:
-		{
-			Brush = PhysicsBrush;
-			break;
-		}
-		case ERigElementType::Reference:
-		case ERigElementType::Socket:
-		{
-			Brush = SocketOpenBrush;
-
-			if(UControlRig* ControlRig = Cast<UControlRig>(InHierarchy->GetOuter()))
-			{
-				if(const FRigElementKey* ConnectorKey = ControlRig->GetElementKeyRedirector().FindReverse(InKey))
-				{
-					if(ConnectorKey->Type == ERigElementType::Connector)
+					const FRigBoneElement* BoneElement = InHierarchy->Find<FRigBoneElement>(InKey.GetElement());
+					if(BoneElement)
 					{
-						Brush = SocketClosedBrush;
+						BoneType = BoneElement->BoneType;
 					}
 				}
-			}
 
-			if(const FRigSocketElement* Socket = InHierarchy->Find<FRigSocketElement>(InKey))
-			{
-				Color = Socket->GetColor(InHierarchy);
-			}
-			break;
-		}
-		case ERigElementType::Connector:
-		{
-			Brush = PrimaryConnectorBrush;
-			if(const FRigConnectorElement* Connector = InHierarchy->Find<FRigConnectorElement>(InKey))
-			{
-				if(!Connector->IsPrimary())
+				switch (BoneType)
 				{
-					Brush = Connector->IsOptional() ? OptionalConnectorBrush : SecondaryConnectorBrush;
+					case ERigBoneType::Imported:
+					{
+						Brush = BoneImportedBrush;
+						break;
+					}
+					case ERigBoneType::User:
+					default:
+					{
+						Brush = BoneUserBrush;
+						break;
+					}
 				}
+
+				break;
 			}
-			break;
+			case ERigElementType::Physics:
+			{
+				Brush = PhysicsBrush;
+				break;
+			}
+			case ERigElementType::Reference:
+			case ERigElementType::Socket:
+			{
+				Brush = SocketOpenBrush;
+
+				if(UControlRig* ControlRig = Cast<UControlRig>(InHierarchy->GetOuter()))
+				{
+					if(const FRigElementKey* ConnectorKey = ControlRig->GetElementKeyRedirector().FindReverse(InKey.GetElement()))
+					{
+						if(ConnectorKey->Type == ERigElementType::Connector)
+						{
+							Brush = SocketClosedBrush;
+						}
+					}
+				}
+
+				if(const FRigSocketElement* Socket = InHierarchy->Find<FRigSocketElement>(InKey.GetElement()))
+				{
+					Color = Socket->GetColor(InHierarchy);
+				}
+				break;
+			}
+			case ERigElementType::Connector:
+			{
+				Brush = PrimaryConnectorBrush;
+				if(const FRigConnectorElement* Connector = InHierarchy->Find<FRigConnectorElement>(InKey.GetElement()))
+				{
+					if(!Connector->IsPrimary())
+					{
+						Brush = Connector->IsOptional() ? OptionalConnectorBrush : SecondaryConnectorBrush;
+					}
+				}
+				break;
+			}
+			default:
+			{
+				break;
+			}
 		}
-		default:
+	}
+	else if(InKey.IsComponent())
+	{
+		if(const FRigBaseComponent* Component = InHierarchy->FindComponent(InKey.GetComponent()))
 		{
-			break;
+			Brush = Component->GetIconForUI().GetIcon();
 		}
 	}
 
@@ -1333,7 +1435,7 @@ void SRigHierarchyItem::OnNameCommitted(const FText& InText, ETextCommit::Type I
 	if (InCommitType == ETextCommit::OnEnter)
 	{
 		FString NewName = InText.ToString();
-		const FRigElementKey OldKey = WeakRigTreeElement.Pin()->Key;
+		const FRigHierarchyKey OldKey = WeakRigTreeElement.Pin()->Key;
 
 		const FName NewSanitizedName = Delegates.HandleRenameElement(OldKey, NewName);
 		if (NewSanitizedName.IsNone())
@@ -1344,7 +1446,7 @@ void SRigHierarchyItem::OnNameCommitted(const FText& InText, ETextCommit::Type I
 
 		if (WeakRigTreeElement.IsValid())
 		{
-			WeakRigTreeElement.Pin()->Key.Name = *NewName;
+			WeakRigTreeElement.Pin()->Key.SetName(*NewName);
 		}
 	}
 }

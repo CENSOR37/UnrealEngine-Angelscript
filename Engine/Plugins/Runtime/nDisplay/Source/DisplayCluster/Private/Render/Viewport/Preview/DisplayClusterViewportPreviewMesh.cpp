@@ -9,6 +9,8 @@
 #include "Components/DisplayClusterCameraComponent.h"
 #include "Components/StaticMeshComponent.h"
 
+#include "CompositeCoreSubsystem.h"
+
 namespace UE::DisplayCluster::ViewportPreviewMesh
 {
 	/** Reset the mesh material to default values from its archetype. */
@@ -47,6 +49,49 @@ namespace UE::DisplayCluster::ViewportPreviewMesh
 
 		// Ignore deleted materials
 		return OutMaterial;
+	}
+
+	/** Configure Holdout for the preview mesh
+	* 
+	* @param Configuration   - current configuration
+	* @param InMeshComponent - Mesh for to be configured for Holdout
+	* @param InMeshType      - Mesh type
+	* @param InMaterialType  - Type of material on mesh
+	*/
+	static void UpdateHoldoutForMeshComponent(
+		FDisplayClusterViewportConfiguration& Configuration,
+		UMeshComponent* InMeshComponent,
+		const EDisplayClusterDisplayDeviceMeshType InMeshType,
+		const EDisplayClusterDisplayDeviceMaterialType InMaterialType = EDisplayClusterDisplayDeviceMaterialType::PreviewMeshMaterial)
+	{
+		if (!IsValid(InMeshComponent) || !UCompositeCoreSubsystem::IsProjectSettingsValid())
+		{
+			return;
+		}
+
+		UCompositeCoreSubsystem* CompositeSubsystem = UWorld::GetSubsystem<UCompositeCoreSubsystem>(Configuration.GetCurrentWorld());
+		if (!IsValid(CompositeSubsystem))
+		{
+			return;
+		}
+
+		//By default, all materials must support Holdout.
+		bool bUseHoldout = true;
+		if (InMeshType == EDisplayClusterDisplayDeviceMeshType::DefaultMesh)
+		{
+			bUseHoldout = false;
+		}
+
+		if (bUseHoldout && Configuration.GetRenderFrameSettings().ShouldUseHoldout())
+		{
+			// Render this mesh using into default (holdout) composite pipeline
+			CompositeSubsystem->RegisterPrimitive(InMeshComponent);
+		}
+		else
+		{
+			// Use normal rendering
+			CompositeSubsystem->UnregisterPrimitive(InMeshComponent);
+		}
 	}
 };
 
@@ -126,6 +171,9 @@ void FDisplayClusterViewportPreviewMesh::Update(FDisplayClusterViewport* InViewp
 
 		// The material must be assigned to the mesh at each tick, without any conditions in case it can be changed externally.
 		MeshComponent->SetMaterial(0, MaterialInstancePtr.Get());
+
+		// Apply a holdout to this mesh component if possible.
+		UpdateHoldoutForMeshComponent(*Configuration, MeshComponent, MeshType, GetCurrentMaterialType());
 	}
 
 	// Handling the material overlay logic for the preview mesh:
@@ -198,6 +246,8 @@ void FDisplayClusterViewportPreviewMesh::ReleaseMeshComponent(FDisplayClusterVie
 
 	if (MeshComponent)
 	{
+		UpdateHoldoutForMeshComponent(*Configuration, MeshComponent, EDisplayClusterDisplayDeviceMeshType::DefaultMesh);
+
 		EnumAddFlags(RuntimeFlags, EDisplayClusterViewportPreviewMeshFlags::HasDeletedMeshComponent);
 
 		UMaterial* const DefaultMaterial = DefaultMaterialPtr.Get();

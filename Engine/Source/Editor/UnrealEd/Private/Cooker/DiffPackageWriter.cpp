@@ -4,6 +4,7 @@
 
 #include "Containers/Array.h"
 #include "Containers/Map.h"
+#include "Cooker/CookTypes.h"
 #include "CookOnTheSide/CookLog.h"
 #include "CoreGlobals.h"
 #include "EditorDomain/EditorDomainUtils.h"
@@ -20,7 +21,6 @@
 #include "Serialization/LargeMemoryWriter.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/UnrealTemplate.h"
-#include "UObject/LinkerDiff.h"
 #include "UObject/LinkerSave.h"
 #include "UObject/SavePackage.h"
 #include "UObject/UObjectGlobals.h"
@@ -92,7 +92,7 @@ void FDiffPackageWriter::ParseCmds()
 
 	if (FParse::Param(CommandLine, TEXT("DiffDenyList")))
 	{
-		for (FTopLevelAssetPath& DenyBaseClassPath : UE::EditorDomain::ConstructTargetIterativeClassBlockList())
+		for (FTopLevelAssetPath& DenyBaseClassPath : UE::EditorDomain::ConstructTargetIncrementalClassBlockList())
 		{
 			UClass* DenyBaseClass = FindObject<UClass>(DenyBaseClassPath);
 			if (DenyBaseClass)
@@ -308,10 +308,7 @@ void FDiffPackageWriter::UpdateSaveArguments(FSavePackageArgs& SaveArgs)
 	{
 		SaveArgs.SaveFlags |= SAVE_Optional;
 	}
-	else
-	{
-		SaveArgs.SaveFlags &= ~SAVE_Optional;
-	}
+
 	Inner->UpdateSaveArguments(SaveArgs);
 }
 
@@ -390,7 +387,7 @@ void FDiffPackageWriter::ConditionallyDumpObjList()
 			FString ObjListExec = TEXT("OBJ LIST ");
 			ObjListExec += DumpObjListParams;
 
-			TGuardValue<ELogTimes::Type> GuardLogTimes(GPrintLogTimes, ELogTimes::None);
+			TGuardValue GuardLogTimes(GPrintLogTimes, ELogTimes::None);
 			TGuardValue GuardLogCategory(GPrintLogCategory, false);
 			TGuardValue GuardPrintLogVerbosity(GPrintLogVerbosity, false);
 
@@ -415,7 +412,7 @@ void FDiffPackageWriter::ConditionallyDumpObjects()
 				AllObjects.Sort();
 			}
 
-			TGuardValue<ELogTimes::Type> GuardLogTimes(GPrintLogTimes, ELogTimes::None);
+			TGuardValue GuardLogTimes(GPrintLogTimes, ELogTimes::None);
 			TGuardValue GuardLogCategory(GPrintLogCategory, false);
 			TGuardValue GuardPrintLogVerbosity(GPrintLogVerbosity, false);
 
@@ -424,93 +421,5 @@ void FDiffPackageWriter::ConditionallyDumpObjects()
 				UE_LOG(LogCook, Display, TEXT("%s"), *Obj);
 			}
 		}
-	}
-}
-
-FLinkerDiffPackageWriter::FLinkerDiffPackageWriter(TUniquePtr<ICookedPackageWriter>&& InInner)
-	: Inner(MoveTemp(InInner))
-{
-	FString DiffModeText;
-	FParse::Value(FCommandLine::Get(), TEXT("-LINKERDIFF="), DiffModeText);
-	DiffMode = EDiffMode::LDM_Consistent; // (DiffModeText == TEXT("2") || DiffModeText == TEXT("consistent"))
-}
-
-void FLinkerDiffPackageWriter::BeginPackage(const FBeginPackageInfo& Info)
-{
-	bHasStartedSecondSave = false;
-	BeginInfo = Info;
-	Inner->BeginPackage(Info);
-	SetupOtherAlgorithm();
-}
-
-void FLinkerDiffPackageWriter::UpdateSaveArguments(FSavePackageArgs& SaveArgs)
-{
-	SaveArgs.SaveFlags |= SAVE_CompareLinker;
-	Inner->UpdateSaveArguments(SaveArgs);
-}
-
-bool FLinkerDiffPackageWriter::IsAnotherSaveNeeded(FSavePackageResultStruct& PreviousResult,
-	FSavePackageArgs& SaveArgs)
-{
-	checkf(!Inner->IsAnotherSaveNeeded(PreviousResult, SaveArgs),
-		TEXT("LinkerDiffPackageWriter does not support an Inner that needs multiple saves."));
-	if (PreviousResult == ESavePackageResult::Timeout)
-	{
-		OtherResult.LinkerSave.Reset();
-		PreviousResult.LinkerSave.Reset();
-		return false;
-	}
-
-	if (!bHasStartedSecondSave)
-	{
-		bHasStartedSecondSave = true;
-		OtherResult = MoveTemp(PreviousResult);
-
-		// Resave the package with the current save algorithm.
-		SetupCurrentAlgorithm();
-
-		// The contract with the Inner is that every Begin is paired with a single commit.
-		// Send the old commit and the new begin.
-		IPackageWriter::FCommitPackageInfo CommitInfo;
-		if (OtherResult == ESavePackageResult::Success)
-		{
-			CommitInfo.Status = IPackageWriter::ECommitStatus::Success;
-		}
-		else
-		{
-			CommitInfo.Status = IPackageWriter::ECommitStatus::Error;
-		}
-		CommitInfo.PackageName = BeginInfo.PackageName;
-		CommitInfo.WriteOptions = IPackageWriter::EWriteOptions::None;
-		Inner->CommitPackage(MoveTemp(CommitInfo));
-		Inner->BeginPackage(BeginInfo);
-		return true;
-	}
-	else
-	{
-		CompareResults(PreviousResult);
-
-		OtherResult.LinkerSave.Reset();
-		PreviousResult.LinkerSave.Reset();
-
-		return false;
-	}
-}
-
-void FLinkerDiffPackageWriter::SetupOtherAlgorithm()
-{
-}
-
-void FLinkerDiffPackageWriter::SetupCurrentAlgorithm()
-{
-}
-
-void FLinkerDiffPackageWriter::CompareResults(FSavePackageResultStruct& CurrentResult)
-{
-	if (OtherResult.LinkerSave && CurrentResult.LinkerSave)
-	{
-		FLinkerDiff LinkerDiff =
-			FLinkerDiff::CompareLinkers(OtherResult.LinkerSave.Get(), CurrentResult.LinkerSave.Get());
-		LinkerDiff.PrintDiff(*GWarn);
 	}
 }

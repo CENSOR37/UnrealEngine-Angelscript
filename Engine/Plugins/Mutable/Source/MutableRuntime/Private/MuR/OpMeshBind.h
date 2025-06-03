@@ -136,8 +136,8 @@ namespace mu
 	{
 		constexpr static int32 ElementSize = sizeof(FReshapeVertexBindingData);
 		constexpr static int32 Channels = 4;
-		constexpr static EMeshBufferSemantic Semantics[Channels] = { MBS_BARYCENTRICCOORDS, MBS_DISTANCE, MBS_TRIANGLEINDEX, MBS_OTHER };
-		constexpr static EMeshBufferFormat Formats[Channels] = { MBF_FLOAT32, MBF_FLOAT32, MBF_INT32, MBF_FLOAT32 };
+		constexpr static EMeshBufferSemantic Semantics[Channels] = { EMeshBufferSemantic::BarycentricCoords, EMeshBufferSemantic::Distance, EMeshBufferSemantic::TriangleIndex, EMeshBufferSemantic::Other };
+		constexpr static EMeshBufferFormat Formats[Channels] = { EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Int32, EMeshBufferFormat::Float32 };
 		constexpr static int32 Components[Channels] = { 2, 3, 1, 2+3+3+1 };
 		constexpr static int32 Offsets[Channels] = { 0, 4*2, (2+3)*4, (2+3+1)*4};
 
@@ -163,8 +163,8 @@ namespace mu
 	{
 		constexpr static int32 ElementSize = sizeof(FReshapeVertexBindingData);
 		constexpr static int32 Channels = 4;
-		constexpr static EMeshBufferSemantic Semantics[Channels] = { MBS_BARYCENTRICCOORDS, MBS_DISTANCE, MBS_TRIANGLEINDEX, MBS_OTHER };
-		constexpr static EMeshBufferFormat Formats[Channels] = { MBF_FLOAT32, MBF_FLOAT32, MBF_INT32, MBF_FLOAT32 };
+		constexpr static EMeshBufferSemantic Semantics[Channels] = { EMeshBufferSemantic::BarycentricCoords, EMeshBufferSemantic::Distance, EMeshBufferSemantic::TriangleIndex, EMeshBufferSemantic::Other };
+		constexpr static EMeshBufferFormat Formats[Channels] = { EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Int32, EMeshBufferFormat::Float32 };
 		constexpr static int32 Components[Channels] = { 2, 3, 1, 1 };
 		constexpr static int32 Offsets[Channels] = { 0, 8, 20, 24 };
 
@@ -180,8 +180,8 @@ namespace mu
 	{
 		constexpr static int32 ElementSize = sizeof(int32);
 		constexpr static int32 Channels = 1;
-		constexpr static EMeshBufferSemantic Semantics[Channels] = { MBS_OTHER };
-		constexpr static EMeshBufferFormat Formats[Channels] = { MBF_INT32 };
+		constexpr static EMeshBufferSemantic Semantics[Channels] = { EMeshBufferSemantic::Other };
+		constexpr static EMeshBufferFormat Formats[Channels] = { EMeshBufferFormat::Int32 };
 		constexpr static int32 Components[Channels] = { 1 };
 		constexpr static int32 Offsets[Channels] = { 0 };
 		constexpr static int32 SemanticIndices[Channels] = { 0 };
@@ -210,8 +210,8 @@ namespace mu
 	struct FClipDeformVertexBindingDataBufferDescriptor
 	{
 		constexpr static int32 Channels = 3;
-		constexpr static EMeshBufferSemantic Semantics[Channels] = { MBS_BARYCENTRICCOORDS, MBS_TRIANGLEINDEX, MBS_OTHER };
-		constexpr static EMeshBufferFormat Formats[Channels] = { MBF_FLOAT32, MBF_INT32, MBF_FLOAT32 };
+		constexpr static EMeshBufferSemantic Semantics[Channels] = { EMeshBufferSemantic::BarycentricCoords, EMeshBufferSemantic::TriangleIndex, EMeshBufferSemantic::Other };
+		constexpr static EMeshBufferFormat Formats[Channels] = { EMeshBufferFormat::Float32, EMeshBufferFormat::Int32, EMeshBufferFormat::Float32 };
 		constexpr static int32 Components[Channels] = { 2, 1, 1 };
 		constexpr static int32 Offsets[Channels] = { 0, 8, 12 };
 
@@ -235,7 +235,7 @@ namespace mu
 
 	inline float GetVertexMaskWeight(const UntypedMeshBufferIteratorConst& ColorIter, const FMeshBindColorChannelUsageMasks& ChannelUsages)
 	{
-		check(ColorIter.GetFormat() == MBF_UINT8 || ColorIter.GetFormat() == MBF_NUINT8);
+		check(ColorIter.GetFormat() == EMeshBufferFormat::UInt8 || ColorIter.GetFormat() == EMeshBufferFormat::NUInt8);
 		check(ColorIter.GetComponents() == 4);
 		check(ColorIter.ptr());
 
@@ -245,7 +245,7 @@ namespace mu
 
 	inline uint32 GetVertexClusterId(const UntypedMeshBufferIteratorConst& ColorIter, const FMeshBindColorChannelUsageMasks& ChannelUsages)
 	{	
-		check(ColorIter.GetFormat() == MBF_UINT8 || ColorIter.GetFormat() == MBF_NUINT8);
+		check(ColorIter.GetFormat() == EMeshBufferFormat::UInt8 || ColorIter.GetFormat() == EMeshBufferFormat::NUInt8);
 		check(ColorIter.GetComponents() == 4);
 		check(ColorIter.ptr());
 
@@ -363,7 +363,7 @@ namespace mu
 	//! Colour {1,1,1,1} is reserved for the non rigid cluster
     //---------------------------------------------------------------------------------------------
 	
-	inline void FindRigidClusters(const Mesh* Mesh, const FMeshBindColorChannelUsageMasks& ColorUsageMasks, TArray<TArray<int32>>& OutClusters, int32& OutNonRigidClusterIdx)
+	inline void FindRigidClusters(const FMesh* Mesh, const FMeshBindColorChannelUsageMasks& ColorUsageMasks, TArray<TArray<int32>>& OutClusters, int32& OutNonRigidClusterIdx)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(MeshFindRigidClusters);
 		
@@ -371,7 +371,7 @@ namespace mu
 
 		OutNonRigidClusterIdx = -1;
 		
-		const UntypedMeshBufferIteratorConst ItColorBase(Mesh->GetVertexBuffers(), MBS_COLOUR);
+		const UntypedMeshBufferIteratorConst ItColorBase(Mesh->GetVertexBuffers(), EMeshBufferSemantic::Color);
 		if (ItColorBase.ptr())
 		{
 			const int32 VertexCount = Mesh->GetVertexCount();
@@ -421,10 +421,10 @@ namespace mu
 	}
 	
 	inline void FindBindingForCluster( 
-			const Mesh* BaseMesh, FShapeMeshTree& ShapeMeshTree,
+			const FMesh* BaseMesh, FShapeMeshTree& ShapeMeshTree,
 			const TArray<int32>& Cluster, FReshapeVertexBindingData& OutBindingData, float BindTolerance)
 	{
-		const UntypedMeshBufferIteratorConst ItPositionBase(BaseMesh->GetVertexBuffers(), MBS_POSITION);
+		const UntypedMeshBufferIteratorConst ItPositionBase(BaseMesh->GetVertexBuffers(), EMeshBufferSemantic::Position);
 
 		FBox3f ClusterBoundingBox(ForceInit);
 		for (const int32& V : Cluster)
@@ -441,7 +441,7 @@ namespace mu
 	}
 
 	inline TTuple<TArray<FReshapePointBindingData>, TArray<int32>, TArray<int32>> BindPhysicsBodies( 
-			TArray<const PhysicsBody*> PhysicsBodies, FShapeMeshTree& ShapeMeshTree, const Mesh* pMesh, 
+			TArray<const FPhysicsBody*> PhysicsBodies, FShapeMeshTree& ShapeMeshTree, const FMesh* pMesh, 
 			const TArray<FBoneName>& PhysicsToDeform )
 	{
 		TTuple<TArray<FReshapePointBindingData>, TArray<int32>, TArray<int32>> ReturnValue;
@@ -457,7 +457,7 @@ namespace mu
 		BodiesToDeformOffsets[0] = 0;
 		for (int32 PhysicsBodyIndex = 0; PhysicsBodyIndex < NumPhysicsBodies; ++PhysicsBodyIndex)
 		{
-			if (const PhysicsBody* Body = PhysicsBodies[PhysicsBodyIndex])
+			if (const FPhysicsBody* Body = PhysicsBodies[PhysicsBodyIndex])
 			{
 				const int32 NumBodies = PhysicsBodies[PhysicsBodyIndex]->GetBodyCount();
 				for (int32 BodyIndex = 0; BodyIndex < NumBodies; ++BodyIndex)
@@ -481,7 +481,7 @@ namespace mu
 			TArrayView<int32> BodyIndices = TArrayView<int32>(
 				BodiesToDeformIndices.GetData() + IndicesBegin, IndicesEnd - IndicesBegin);
 
-			const PhysicsBody* Body = PhysicsBodies[PhysicsBodyIndex];
+			const FPhysicsBody* Body = PhysicsBodies[PhysicsBodyIndex];
 		
 			int32 BodyNumPoints = 0;
 			for (const int32 I : BodyIndices)
@@ -518,7 +518,7 @@ namespace mu
 
 		for (int32 PhysicsBodyIndex = 0; PhysicsBodyIndex < NumPhysicsBodies; ++PhysicsBodyIndex)
 		{
-			const PhysicsBody* Body = PhysicsBodies[PhysicsBodyIndex];
+			const FPhysicsBody* Body = PhysicsBodies[PhysicsBodyIndex];
 
 			const int32 IndicesBegin = BodiesToDeformOffsets[PhysicsBodyIndex];
 			const int32 IndicesEnd = BodiesToDeformOffsets[PhysicsBodyIndex + 1];
@@ -703,7 +703,7 @@ namespace mu
 	}
 
 	inline TArray<FReshapeVertexBindingData> BindVerticesReshape(
-			const Mesh* BaseMesh, FShapeMeshTree& ShapeMeshTree, const FMeshBindColorChannelUsageMasks& ColorUsageMasks)	
+			const FMesh* BaseMesh, FShapeMeshTree& ShapeMeshTree, const FMeshBindColorChannelUsageMasks& ColorUsageMasks)	
 	{
 	
 		UE::Geometry::FAxisAlignedBox3d ShapeAABBox = ShapeMeshTree.GetBoundingBox();
@@ -728,13 +728,13 @@ namespace mu
 
 			BindData.SetNum(MeshVertexCount);
 
-			const UntypedMeshBufferIteratorConst ItPositionBase(BaseMesh->GetVertexBuffers(), MBS_POSITION);
-			const UntypedMeshBufferIteratorConst ItNormalBase(BaseMesh->GetVertexBuffers(), MBS_NORMAL);
+			const UntypedMeshBufferIteratorConst ItPositionBase(BaseMesh->GetVertexBuffers(), EMeshBufferSemantic::Position);
+			const UntypedMeshBufferIteratorConst ItNormalBase(BaseMesh->GetVertexBuffers(), EMeshBufferSemantic::Normal);
 
 			// Disable vertex color reads if the color is not used for mask weights.
 			const UntypedMeshBufferIteratorConst ItColorBase = ColorUsageMasks.MaskWeight == 0 
 				? UntypedMeshBufferIteratorConst()
-				: UntypedMeshBufferIteratorConst(BaseMesh->GetVertexBuffers(), MBS_COLOUR);
+				: UntypedMeshBufferIteratorConst(BaseMesh->GetVertexBuffers(), EMeshBufferSemantic::Color);
 
 			// Special case for non rigid parts
 
@@ -799,7 +799,7 @@ namespace mu
 		return BindData;
 	}
 
-	inline void GenerateAndAddLaplacianData(Mesh& InOutMesh)
+	inline void GenerateAndAddLaplacianData(FMesh& InOutMesh)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(GenerateLaplacianData);
 
@@ -812,12 +812,12 @@ namespace mu
 
 		TArrayView<const FVector3f> VerticesView;
 		{
-			const UntypedMeshBufferIteratorConst PositionBegin(InOutMesh.GetVertexBuffers(), MBS_POSITION);
+			const UntypedMeshBufferIteratorConst PositionBegin(InOutMesh.GetVertexBuffers(), EMeshBufferSemantic::Position);
 			const int32 NumVertices = InOutMesh.GetVertexBuffers().GetElementCount();
 			
 			const bool bIsCompatibleBuffer =
 				PositionBegin.GetElementSize() == sizeof(FVector3f) &&
-				PositionBegin.GetFormat() == MBF_FLOAT32 &&
+				PositionBegin.GetFormat() == EMeshBufferFormat::Float32 &&
 				PositionBegin.GetComponents() == 3;
 			
 			const bool bIsAlignmentGood = reinterpret_cast<UPTRINT>(PositionBegin.ptr()) % alignof(FVector3f) == 0;
@@ -841,12 +841,12 @@ namespace mu
 
 		TArrayView<const uint32> IndicesView;
 		{
-			const UntypedMeshBufferIteratorConst IndicesBegin(InOutMesh.GetIndexBuffers(), MBS_VERTEXINDEX);
+			const UntypedMeshBufferIteratorConst IndicesBegin(InOutMesh.GetIndexBuffers(), EMeshBufferSemantic::VertexIndex);
 			const int32 NumIndices = InOutMesh.GetIndexBuffers().GetElementCount();
 			
 			const bool bIsCompatibleBuffer =
 				IndicesBegin.GetElementSize() == sizeof(uint32) &&
-				IndicesBegin.GetFormat() == MBF_UINT32 &&
+				IndicesBegin.GetFormat() == EMeshBufferFormat::UInt32 &&
 				IndicesBegin.GetComponents() == 1;
 
 			const bool bIsAlignmentGood = reinterpret_cast<UPTRINT>(IndicesBegin.ptr()) % alignof(uint32) == 0;
@@ -917,7 +917,7 @@ namespace mu
 
 
 	inline TTuple<TArray<FReshapePointBindingData>, TArray<int32>> BindPose(
-			const Mesh* Mesh, FShapeMeshTree& ShapeMeshTree, const TArray<FBoneName>& BonesToDeform )
+			const FMesh* Mesh, FShapeMeshTree& ShapeMeshTree, const TArray<FBoneName>& BonesToDeform )
 	{
 		UE::Geometry::FAxisAlignedBox3d ShapeAABBox = ShapeMeshTree.GetBoundingBox();
 
@@ -996,8 +996,8 @@ namespace mu
     //! Generate the mesh-shape binding data
     //---------------------------------------------------------------------------------------------
     inline void MeshBindShapeReshape(
-			Mesh* Result,
-			const Mesh* BaseMesh, const Mesh* ShapeMesh, 
+			FMesh* Result,
+			const FMesh* BaseMesh, const FMesh* ShapeMesh, 
 			const TArray<FBoneName>& BonesToDeform, const TArray<FBoneName>& PhysicsToDeform,
 			EMeshBindShapeFlags BindFlags, FMeshBindColorChannelUsages ColorChannelUsages,
 			bool& bOutSuccess)
@@ -1053,8 +1053,8 @@ namespace mu
 			ShapeMeshDescriptor.Normals.SetNum(ShapeVertexCount);
 
 			// \TODO: Simple but inefficient
-			const UntypedMeshBufferIteratorConst ItPosition(ShapeMesh->GetVertexBuffers(), MBS_POSITION);
-			const UntypedMeshBufferIteratorConst ItNormal(ShapeMesh->GetVertexBuffers(), MBS_NORMAL);
+			const UntypedMeshBufferIteratorConst ItPosition(ShapeMesh->GetVertexBuffers(), EMeshBufferSemantic::Position);
+			const UntypedMeshBufferIteratorConst ItNormal(ShapeMesh->GetVertexBuffers(), EMeshBufferSemantic::Normal);
 			for (int32 ShapeVertexIndex = 0; ShapeVertexIndex < ShapeVertexCount; ++ShapeVertexIndex)
 			{
 				FVector3f Position = (ItPosition + ShapeVertexIndex).GetAsVec3f();
@@ -1070,7 +1070,7 @@ namespace mu
 			MUTABLE_CPUPROFILER_SCOPE(GenerateTrianglesQueryData);	
 			ShapeMeshDescriptor.Triangles.SetNum(ShapeTriangleCount);
 			// \TODO: Simple but inefficient
-			const UntypedMeshBufferIteratorConst ItIndices(ShapeMesh->GetIndexBuffers(), MBS_VERTEXINDEX);
+			const UntypedMeshBufferIteratorConst ItIndices(ShapeMesh->GetIndexBuffers(), EMeshBufferSemantic::VertexIndex);
 			for (int32 TriangleIndex = 0; TriangleIndex < ShapeTriangleCount; ++TriangleIndex)
 			{
 				UE::Geometry::FIndex3i Triangle;
@@ -1154,8 +1154,8 @@ namespace mu
 			SkeletonBuffer.SetBuffer(0, sizeof(FReshapePointBindingData), BufDesc.Channels, BufDesc.Semantics, BufDesc.SemanticIndices, BufDesc.Formats, BufDesc.Components);
 
 			// Bone indices buffer
-			EMeshBufferSemantic BoneSemantics[1] = { MBS_OTHER };
-			EMeshBufferFormat BoneFormats[1] = { MBF_INT32 };
+			EMeshBufferSemantic BoneSemantics[1] = { EMeshBufferSemantic::Other };
+			EMeshBufferFormat BoneFormats[1] = { EMeshBufferFormat::Int32 };
 			int32 BoneSemanticIndices[1] = { 0 };
 			int32 BoneComponents[1] = { 1 };
 			int32 BoneOffsets[1] = { 0 };
@@ -1168,21 +1168,21 @@ namespace mu
 			Result->AdditionalBuffers.Emplace(EMeshBufferType::SkeletonDeformBinding, MoveTemp(SkeletonBuffer));
 		}
 
-		const PhysicsBody* ResultPhysicsBody = Result->PhysicsBody.get();
+		const FPhysicsBody* ResultPhysicsBody = Result->PhysicsBody.Get();
 		if (bReshapePhysics && (ResultPhysicsBody || Result->AdditionalPhysicsBodies.Num()) && PhysicsToDeform.Num())
 		{
 			MUTABLE_CPUPROFILER_SCOPE(BindPhysicsBody);
 
 			// Gather bodies respecting order, firts main physics body then additional bodies.
 			// Null entries are need to be able to mantin that order.  
-			TArray<const PhysicsBody*> PhysicsBodiesToBind;
+			TArray<const FPhysicsBody*> PhysicsBodiesToBind;
 			{
 				PhysicsBodiesToBind.Reserve(Result->AdditionalPhysicsBodies.Num() + 1);
 
 				PhysicsBodiesToBind.Add(ResultPhysicsBody);
-				for (const Ptr<const PhysicsBody>& Body : Result->AdditionalPhysicsBodies)
+				for (const TSharedPtr<const FPhysicsBody>& Body : Result->AdditionalPhysicsBodies)
 				{
-					PhysicsBodiesToBind.Add(Body.get());
+					PhysicsBodiesToBind.Add(Body.Get());
 				}
 			}
 
@@ -1373,7 +1373,7 @@ namespace mu
 	}
 	
 	inline TArray<FClipDeformVertexBindingData> BindVerticesClipDeform(
-			const Mesh* BaseMesh, 
+			const FMesh* BaseMesh, 
 			FShapeMeshTree& ShapeMeshTree, 
 			EShapeBindingMethod BindingMethod )
 	{	
@@ -1391,8 +1391,8 @@ namespace mu
 
 			BindData.SetNum( MeshVertexCount );
 
-			UntypedMeshBufferIteratorConst ItPositionBase(BaseMesh->GetVertexBuffers(), MBS_POSITION);
-			UntypedMeshBufferIteratorConst ItNormalBase(BaseMesh->GetVertexBuffers(), MBS_NORMAL);
+			UntypedMeshBufferIteratorConst ItPositionBase(BaseMesh->GetVertexBuffers(), EMeshBufferSemantic::Position);
+			UntypedMeshBufferIteratorConst ItNormalBase(BaseMesh->GetVertexBuffers(), EMeshBufferSemantic::Normal);
 
 			EShapeBindingMethod ActualBindingMethod = BindingMethod == EShapeBindingMethod::ClipDeformNormalProject && !ItNormalBase.ptr() 
 					? EShapeBindingMethod::ClipDeformClosestToSurface 
@@ -1443,7 +1443,7 @@ namespace mu
 		return BindData;
 	}
 
-    inline void MeshBindShapeClipDeform(Mesh* Result, const Mesh* BaseMesh, const Mesh* ShapeMesh, EShapeBindingMethod BindingMethod, bool& bOutSuccess)
+    inline void MeshBindShapeClipDeform(FMesh* Result, const FMesh* BaseMesh, const FMesh* ShapeMesh, EShapeBindingMethod BindingMethod, bool& bOutSuccess)
     {
 		MUTABLE_CPUPROFILER_SCOPE(MeshBindShapeClipDeform);
 	
@@ -1477,8 +1477,8 @@ namespace mu
 			ShapeMeshDescriptor.Normals.SetNum(ShapeVertexCount);
 
 			// \TODO: Simple but inefficient
-			UntypedMeshBufferIteratorConst ItPosition(ShapeMesh->GetVertexBuffers(), MBS_POSITION);
-			UntypedMeshBufferIteratorConst ItNormal(ShapeMesh->GetVertexBuffers(), MBS_NORMAL);
+			UntypedMeshBufferIteratorConst ItPosition(ShapeMesh->GetVertexBuffers(), EMeshBufferSemantic::Position);
+			UntypedMeshBufferIteratorConst ItNormal(ShapeMesh->GetVertexBuffers(), EMeshBufferSemantic::Normal);
 			for (int32 ShapeVertexIndex = 0; ShapeVertexIndex < ShapeVertexCount; ++ShapeVertexIndex)
 			{
 				FVector3f Position = (ItPosition + ShapeVertexIndex).GetAsVec3f();
@@ -1494,7 +1494,7 @@ namespace mu
 			MUTABLE_CPUPROFILER_SCOPE(GenerateTrianglesQueryData);	
 			ShapeMeshDescriptor.Triangles.SetNum(ShapeTriangleCount);
 			// \TODO: Simple but inefficient
-			const UntypedMeshBufferIteratorConst ItIndices(ShapeMesh->GetIndexBuffers(), MBS_VERTEXINDEX);
+			const UntypedMeshBufferIteratorConst ItIndices(ShapeMesh->GetIndexBuffers(), EMeshBufferSemantic::VertexIndex);
 			for (int32 TriangleIndex = 0; TriangleIndex < ShapeTriangleCount; ++TriangleIndex)
 			{
 				UE::Geometry::FIndex3i Triangle;

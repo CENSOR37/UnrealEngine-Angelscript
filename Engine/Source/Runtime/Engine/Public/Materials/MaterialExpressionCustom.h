@@ -91,7 +91,7 @@ class UMaterialExpressionCustom : public UMaterialExpression
 	//~ Begin UObject Interface.
 #if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	void RebuildOutputs();
+	ENGINE_API void RebuildOutputs();
 #endif // WITH_EDITOR
 	virtual void Serialize(FStructuredArchive::FRecord Record) override;
 	//~ End UObject Interface.
@@ -104,10 +104,9 @@ class UMaterialExpressionCustom : public UMaterialExpression
 	virtual TArrayView<FExpressionInput*> GetInputsView() override;
 	virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	virtual FName GetInputName(int32 InputIndex) const override;
-	virtual uint32 GetInputType(int32 InputIndex) override {return MCT_Unknown;}
-	virtual uint32 GetOutputType(int32 OutputIndex) override;
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override {return MCT_Unknown;}
+	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex) override;
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 	virtual void GetIncludeFilePaths(TSet<FString>& OutIncludeFilePaths) const override;
 #endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface

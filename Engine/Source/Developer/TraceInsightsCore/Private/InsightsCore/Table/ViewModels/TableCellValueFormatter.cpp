@@ -57,18 +57,37 @@ FText FTableCellValueFormatter::CopyTooltip(const FTableColumn& Column, const FB
 
 TSharedPtr<IToolTip> FTableCellValueFormatter::GetCustomTooltip(const FTableColumn& Column, const FBaseTreeNode& Node) const
 {
-	return SNew(SToolTip)
+	if (Column.IsDynamic())
+	{
+		return SNew(SToolTip)
 			.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FTableCellValueFormatter::GetTooltipVisibility)))
-		[
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.Padding(2.0f)
 			[
-				SNew(STextBlock)
-				.Text(FormatValueForTooltip(Column.GetValueGetter()->GetValue(Column, Node)))
-			]
-		];
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f)
+				[
+					SNew(STextBlock)
+					.Text_Lambda([this, &Column, &Node]
+					{ return FormatValueForTooltip(Column.GetValueGetter()->GetValue(Column, Node)); })
+				]
+			];
+	}
+	else
+	{
+		return SNew(SToolTip)
+			.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FTableCellValueFormatter::GetTooltipVisibility)))
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f)
+				[
+					SNew(STextBlock)
+					.Text(FormatValueForTooltip(Column.GetValueGetter()->GetValue(Column, Node)))
+				]
+			];
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -109,7 +128,7 @@ FText FInt64ValueFormatterAsUInt32InfinteNumber::FormatValue(const TOptional<FTa
 		const int64 Value = InValue.GetValue().Int64;
 		if (Value == int64(uint32(~0)))
 		{
-			return LOCTEXT("AsUInt32InfinteNumber_Inf", "∞");
+			return LOCTEXT("AsUInt32InfiniteNumber_Inf", "∞");
 		}
 		return FText::AsNumber(Value);
 	}
@@ -125,7 +144,7 @@ FText FInt64ValueFormatterAsUInt32InfinteNumber::FormatValueForTooltip(const TOp
 		const int64 Value = InValue.GetValue().Int64;
 		if (Value == int64(uint32(~0)))
 		{
-			return FText::Format(LOCTEXT("AsUInt32InfinteNumber_Inf_Fmt", "{0} (∞)"), FText::AsNumber(Value));
+			return FText::Format(LOCTEXT("AsUInt32InfiniteNumber_Inf_Fmt", "{0} (∞)"), FText::AsNumber(Value));
 		}
 		return FText::AsNumber(Value);
 	}
@@ -141,8 +160,6 @@ FText FInt64ValueFormatterAsMemory::FormatValue(const TOptional<FTableCellValue>
 		const int64 Value = InValue.GetValue().Int64;
 		if (Value > 0)
 		{
-			FNumberFormattingOptions FormattingOptions;
-			FormattingOptions.MaximumFractionalDigits = 1;
 			return FText::AsMemory(Value, &FormattingOptions);
 		}
 		else if (Value == 0)
@@ -151,8 +168,6 @@ FText FInt64ValueFormatterAsMemory::FormatValue(const TOptional<FTableCellValue>
 		}
 		else // Value < 0
 		{
-			FNumberFormattingOptions FormattingOptions;
-			FormattingOptions.MaximumFractionalDigits = 1;
 			return FText::Format(LOCTEXT("AsMemory_NegativeValue_Fmt1", "-{0}"), FText::AsMemory(-Value, &FormattingOptions));
 		}
 	}
@@ -163,55 +178,59 @@ FText FInt64ValueFormatterAsMemory::FormatValue(const TOptional<FTableCellValue>
 
 FText FInt64ValueFormatterAsMemory::FormatValueForTooltip(const TOptional<FTableCellValue>& InValue) const
 {
-	if (InValue.IsSet())
+	return InValue.IsSet() ? FormatForTooltip(InValue.GetValue().Int64) : FText::GetEmpty();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FText FInt64ValueFormatterAsMemory::FormatForTooltip(int64 Value)
+{
+	if (Value > 0)
 	{
-		const int64 Value = InValue.GetValue().Int64;
-		if (Value > 0)
+		if (Value < 1024)
 		{
-			if (Value < 1024)
+			if (Value == 1)
 			{
-				if (Value == 1)
-				{
-					return LOCTEXT("AsMemory_Tooltip_1byte", "1 byte");
-				}
-				else
-				{
-					return FText::Format(LOCTEXT("AsMemory_PositiveValue_TooltipFmt1", "{0} bytes"), FText::AsNumber(Value));
-				}
+				return LOCTEXT("AsMemory_Tooltip_1byte", "1 byte");
 			}
 			else
 			{
-				FNumberFormattingOptions FormattingOptions;
-				FormattingOptions.MaximumFractionalDigits = 2;
-				return FText::Format(LOCTEXT("AsMemory_PositiveValue_TooltipFmt2", "{0} bytes ({1})"), FText::AsNumber(Value), FText::AsMemory(Value, &FormattingOptions));
+				return FText::Format(LOCTEXT("AsMemory_PositiveValue_TooltipFmt1", "{0} bytes"), FText::AsNumber(Value));
 			}
 		}
-		else if (Value == 0)
+		else
 		{
-			return LOCTEXT("AsMemory_ZeroValue", "0");
-		}
-		else // Value < 0
-		{
-			if (-Value < 1024)
-			{
-				if (Value == -1)
-				{
-					return LOCTEXT("AsMemory_Tooltip_minus1byte", "-1 byte");
-				}
-				else
-				{
-					return FText::Format(LOCTEXT("AsMemory_NegativeValue_TooltipFmt1", "-{0} bytes"), FText::AsNumber(-Value));
-				}
-			}
-			else
-			{
-				FNumberFormattingOptions FormattingOptions;
-				FormattingOptions.MaximumFractionalDigits = 2;
-				return FText::Format(LOCTEXT("AsMemory_NegativeValue_TooltipFmt2", "-{0} bytes (-{1})"), FText::AsNumber(-Value), FText::AsMemory(-Value, &FormattingOptions));
-			}
+			FNumberFormattingOptions FormattingOptions;
+			FormattingOptions.MaximumFractionalDigits = 2;
+			return FText::Format(LOCTEXT("AsMemory_PositiveValue_TooltipFmt2", "{0} bytes ({1})"), FText::AsNumber(Value), FText::AsMemory(Value, &FormattingOptions));
 		}
 	}
-	return FText::GetEmpty();
+
+	if (Value == 0)
+	{
+		return LOCTEXT("AsMemory_ZeroValue", "0");
+	}
+
+	// Value < 0
+	{
+		if (-Value < 1024)
+		{
+			if (Value == -1)
+			{
+				return LOCTEXT("AsMemory_Tooltip_minus1byte", "-1 byte");
+			}
+			else
+			{
+				return FText::Format(LOCTEXT("AsMemory_NegativeValue_TooltipFmt1", "-{0} bytes"), FText::AsNumber(-Value));
+			}
+		}
+		else
+		{
+			FNumberFormattingOptions FormattingOptions;
+			FormattingOptions.MaximumFractionalDigits = 2;
+			return FText::Format(LOCTEXT("AsMemory_NegativeValue_TooltipFmt2", "-{0} bytes (-{1})"), FText::AsNumber(-Value), FText::AsMemory(-Value, &FormattingOptions));
+		}
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

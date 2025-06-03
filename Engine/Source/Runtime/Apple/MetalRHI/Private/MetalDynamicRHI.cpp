@@ -102,10 +102,10 @@ FGraphicsPipelineStateRHIRef FMetalDynamicRHI::RHICreateGraphicsPipelineState(co
     return FGraphicsPipelineStateRHIRef(MoveTemp(State));
 }
 
-TRefCountPtr<FRHIComputePipelineState> FMetalDynamicRHI::RHICreateComputePipelineState(FRHIComputeShader* ComputeShader)
+TRefCountPtr<FRHIComputePipelineState> FMetalDynamicRHI::RHICreateComputePipelineState(const FComputePipelineStateInitializer& Initializer)
 {
-    MTL_SCOPED_AUTORELEASE_POOL;
-    return new FRHIComputePipelineState(ComputeShader);
+	MTL_SCOPED_AUTORELEASE_POOL;
+	return new FRHIComputePipelineState(Initializer.ComputeShader);
 }
 
 
@@ -126,7 +126,7 @@ void* FMetalDynamicRHI::RHILockStagingBuffer(FRHIStagingBuffer* StagingBuffer, F
 		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
 		RHICmdList.SubmitAndBlockUntilGPUIdle();
 		
-		ResourceCast(Fence)->WaitCPU();
+		ResourceCast(Fence)->Wait(RHICmdList, FRHIGPUMask::All());
 	}
 	
 	FMetalRHIStagingBuffer* Buffer = ResourceCast(StagingBuffer);
@@ -269,16 +269,26 @@ bool FMetalDynamicRHI::RHIMatchPrecachePSOInitializers(const FGraphicsPipelineSt
 	return true;
 }
 
-void FMetalDynamicRHI::AddDeferredDeleteFence(TSharedPtr<FMetalCommandBufferFence, ESPMode::ThreadSafe> Fence)
+void FMetalDynamicRHI::RHIRunOnQueue(TFunction<void(FMetalCommandQueue&)>&& CodeToRun, bool bWaitForSubmission)
 {
-	FScopeLock Lock(&ObjectsToDeleteCS);
-	DeferredDeleteFences.Add(Fence);
-}
+	FGraphEventRef SubmissionEvent;
 
-void FMetalDynamicRHI::GatherDeferredDeleteObjects(TArray<FMetalDeferredDeleteObject>& DeferredDeleteObjects,
-											   TArray<TSharedPtr<FMetalCommandBufferFence, ESPMode::ThreadSafe>>& WaitFences)
-{
-	FScopeLock Lock(&ObjectsToDeleteCS);
-	WaitFences = MoveTemp(DeferredDeleteFences);
-	DeferredDeleteObjects = MoveTemp(ObjectsToDelete);
+	TArray<FMetalPayload*> Payloads;
+	FMetalPayload* Payload = new FMetalPayload(Device->GetCommandQueue(EMetalQueueType::Direct));
+	Payloads.Add(Payload);
+
+	Payload->PreExecuteCallback = MoveTemp(CodeToRun);
+
+	if (bWaitForSubmission)
+	{
+		SubmissionEvent = FGraphEvent::CreateGraphEvent();
+		Payload->SubmissionEvent = SubmissionEvent;
+	}
+
+	SubmitPayloads(MoveTemp(Payloads));
+	
+	if (SubmissionEvent && !SubmissionEvent->IsComplete())
+	{
+		SubmissionEvent->Wait();
+	}
 }

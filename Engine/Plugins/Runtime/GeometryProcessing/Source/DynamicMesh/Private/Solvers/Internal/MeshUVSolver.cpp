@@ -43,6 +43,17 @@ public:
 			// set lower-right block value
 			EntryTriplets.push_back(MatrixTripletT(NumVert + RowIdx, NumVert + ColIdx, Value));
 		};
+
+		AddEntriesFunc = [this](const FTupleData* Data, int32 NumData)
+		{
+			for (int32 Index = 0; Index < NumData; Index++)
+			{
+				// set upper-left block value
+				EntryTriplets.push_back(MatrixTripletT(Data[Index].I, Data[Index].J, Data[Index].Value));
+				// set lower-right block value
+				EntryTriplets.push_back(MatrixTripletT(NumVert + Data[Index].I, NumVert + Data[Index].J, Data[Index].Value));
+			}
+		};
 	}
 
 	void ExtractResult(FSparseMatrixD& Result)

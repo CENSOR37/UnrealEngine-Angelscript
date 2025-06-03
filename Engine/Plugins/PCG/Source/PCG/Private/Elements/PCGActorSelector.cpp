@@ -7,6 +7,7 @@
 #include "Grid/PCGPartitionActor.h"
 #include "Helpers/PCGActorHelpers.h"
 
+#include "Algo/AnyOf.h"
 #include "Components/ActorComponent.h"
 #include "GameFramework/Actor.h"
 
@@ -14,6 +15,43 @@
 
 namespace PCGActorSelector
 {
+	template<typename NameRangeType>
+	bool TagListMatchesTag(const NameRangeType& Range, const FName& TargetTag, bool bUseWildcardSearch, const FString& WildcardTag)
+	{
+		if (bUseWildcardSearch)
+		{
+			return Algo::AnyOf(Range, [&WildcardTag](const FName& TagName) { return TagName.ToString().MatchesWildcard(WildcardTag); });
+		}
+		else
+		{
+			return Range.Contains(TargetTag);
+		}
+	}
+
+	void PrepareTag(bool bWillUseTag, FName InTag, bool& OutTagContainsWildcard, FString& OutTagString)
+	{
+		if (bWillUseTag)
+		{
+			int32 DummyIndex;
+			FString TagString = InTag.ToString();
+			if (TagString.FindChar(TCHAR('*'), DummyIndex) || TagString.FindChar(TCHAR('?'), DummyIndex))
+			{
+				OutTagString = std::move(TagString);
+				OutTagContainsWildcard = true;
+			}
+			else
+			{
+				OutTagString = FString();
+				OutTagContainsWildcard = false;
+			}
+		}
+		else
+		{
+			OutTagString = FString();
+			OutTagContainsWildcard = false;
+		}
+	}
+
 	// Filter is required if it is not disabled and if we are gathering all world actors or gathering all children.
 	bool FilterRequired(const FPCGActorSelectorSettings& InSettings)
 	{
@@ -21,8 +59,11 @@ namespace PCGActorSelector
 	}
 
 	// Need to pass a pointer of pointer to the found actor. The lambda will capture this pointer and modify its value when an actor is found.
+	// Note: depending on the filtering type, the settings must stay alive longer than the returned filtering function here.
 	TFunction<bool(AActor*)> GetFilteringFunction(const FPCGActorSelectorSettings& InSettings, const TFunction<bool(const AActor*)>& BoundsCheck, const TFunction<bool(const AActor*)>& SelfIgnoreCheck, TArray<AActor*>& InFoundActors)
 	{
+		InSettings.PrepareForFiltering(/*bForce=*/true);
+
 		if (!FilterRequired(InSettings))
 		{
 			return [&InFoundActors, &BoundsCheck, &SelfIgnoreCheck](AActor* Actor) -> bool
@@ -40,9 +81,9 @@ namespace PCGActorSelector
 		switch (InSettings.ActorSelection)
 		{
 		case EPCGActorSelection::ByTag:
-			return[ActorSelectionTag = InSettings.ActorSelectionTag, &InFoundActors, bMultiSelect, &BoundsCheck, &SelfIgnoreCheck](AActor* Actor) -> bool
+			return[&InSettings, &InFoundActors, bMultiSelect, &BoundsCheck, &SelfIgnoreCheck](AActor* Actor) -> bool
 			{
-				if (Actor && Actor->ActorHasTag(ActorSelectionTag) && BoundsCheck(Actor) && SelfIgnoreCheck(Actor))
+				if(Actor && InSettings.MatchesTag(Actor) && BoundsCheck(Actor) && SelfIgnoreCheck(Actor))
 				{
 					InFoundActors.Add(Actor);
 					return bMultiSelect;
@@ -109,8 +150,10 @@ namespace PCGActorSelector
 		// In case of iterating over all actors in the world, call our filtering function and get out.
 		if (Settings.ActorFilter == EPCGActorFilter::AllWorldActors)
 		{
+			// If we are going to filter by class in the FilteringFunction, might as well avoid the cost of iterating over all actor types (which can get really expensive)
+			const TSubclassOf<AActor> ActorSelectionClass = Settings.ActorSelection == EPCGActorSelection::ByClass && Settings.ActorSelectionClass ? Settings.ActorSelectionClass.Get() : AActor::StaticClass();
 			// A potential optimization if we know the sought actors are collide-able could be to obtain overlaps via a collision query.
-			UPCGActorHelpers::ForEachActorInWorld<AActor>(World, FilteringFunction);
+			UPCGActorHelpers::ForEachActorInWorld(World, ActorSelectionClass, FilteringFunction);
 
 			// FoundActor is set by the FilteringFunction (captured)
 			return FoundActors;
@@ -282,6 +325,7 @@ FPCGSelectionKey::FPCGSelectionKey(FName InTag)
 	Selection = EPCGActorSelection::ByTag;
 	Tag = InTag;
 	ActorFilter = EPCGActorFilter::AllWorldActors;
+	UpdateAfterTagChange();
 }
 
 FPCGSelectionKey::FPCGSelectionKey(TSubclassOf<UObject> InSelectionClass)
@@ -316,7 +360,13 @@ void FPCGSelectionKey::SetExtraDependency(const UClass* InExtraDependency)
 	OptionalExtraDependency = InExtraDependency;
 }
 
+// DEPRECATED 5.6
 bool FPCGSelectionKey::IsMatching(const UObject* InObject, const UPCGComponent* InComponent) const
+{
+	return IsMatching(InObject, FSoftObjectPath(InObject), InComponent);
+}
+
+bool FPCGSelectionKey::IsMatching(const UObject* InObject, const FSoftObjectPath& InObjectPath, const UPCGComponent* InComponent) const
 {
 	if (!InObject)
 	{
@@ -348,18 +398,24 @@ bool FPCGSelectionKey::IsMatching(const UObject* InObject, const UPCGComponent* 
 	case EPCGActorSelection::ByTag:
 	{
 		const AActor* InActor = Cast<const AActor>(InObject);
-		return InActor && InActor->ActorHasTag(Tag);
+		return InActor && PCGActorSelector::TagListMatchesTag(InActor->Tags, Tag, bTagContainsWildcard, CachedTagString);
 	}
 	case EPCGActorSelection::ByClass:
 		return InObject && InObject->GetClass()->IsChildOf(SelectionClass);
 	case EPCGActorSelection::ByPath:
-		return FSoftObjectPath(InObject) == ObjectPath;
+		return InObjectPath == ObjectPath;
 	default:
 		return false;
 	}
 }
 
+// DEPRECATED 5.6
 bool FPCGSelectionKey::IsMatching(const UObject* InObject, const TSet<FName>& InRemovedTags, const TSet<UPCGComponent*>& InComponents, TSet<UPCGComponent*>* OptionalMatchedComponents) const
+{
+	return IsMatching(InObject, FSoftObjectPath(InObject), InRemovedTags, InComponents, OptionalMatchedComponents);
+}
+
+bool FPCGSelectionKey::IsMatching(const UObject* InObject, const FSoftObjectPath& InObjectPath, const TSet<FName>& InRemovedTags, const TSet<UPCGComponent*>& InComponents, TSet<UPCGComponent*>* OptionalMatchedComponents) const
 {
 	if (!InObject)
 	{
@@ -427,14 +483,15 @@ bool FPCGSelectionKey::IsMatching(const UObject* InObject, const TSet<FName>& In
 	case EPCGActorSelection::ByTag:
 	{
 		const AActor* InActor = Cast<const AActor>(InObject);
-		bIsMatched = InRemovedTags.Contains(Tag) || (InActor && InActor->ActorHasTag(Tag));
+		bIsMatched = PCGActorSelector::TagListMatchesTag(InRemovedTags, Tag, bTagContainsWildcard, CachedTagString) ||
+			(InActor && PCGActorSelector::TagListMatchesTag(InActor->Tags, Tag, bTagContainsWildcard, CachedTagString));
 		break;
 	}
 	case EPCGActorSelection::ByClass:
 		bIsMatched = InObject->IsA(SelectionClass);
 		break;
 	case EPCGActorSelection::ByPath:
-		bIsMatched = FSoftObjectPath(InObject) == ObjectPath;
+		bIsMatched = InObjectPath == ObjectPath;
 		break;
 	default:
 		bIsMatched = false;
@@ -475,6 +532,11 @@ bool FPCGSelectionKey::operator==(const FPCGSelectionKey& InOther) const
 	}
 }
 
+void FPCGSelectionKey::UpdateAfterTagChange()
+{
+	PCGActorSelector::PrepareTag(Selection == EPCGActorSelection::ByTag, Tag, bTagContainsWildcard, CachedTagString);
+}
+
 FArchive& operator<<(FArchive& Ar, FPCGSelectionKey& Key)
 {
 	// Serialize the normal UPROPERTY data
@@ -483,6 +545,11 @@ FArchive& operator<<(FArchive& Ar, FPCGSelectionKey& Key)
 		if (UScriptStruct* ThisStruct = FPCGSelectionKey::StaticStruct())
 		{
 			ThisStruct->SerializeTaggedProperties(Ar, reinterpret_cast<uint8*>(&Key), ThisStruct, nullptr);
+		}
+
+		if (Ar.IsLoading())
+		{
+			Key.UpdateAfterTagChange();
 		}
 	}
 
@@ -501,17 +568,17 @@ uint32 GetTypeHash(const FPCGSelectionKey& In)
 }
 
 #if WITH_EDITOR
-FText FPCGActorSelectorSettings::GetTaskNameSuffix() const
+FText FPCGActorSelectorSettings::GetTaskName() const
 {
 	if (ActorFilter == EPCGActorFilter::AllWorldActors)
 	{
 		if (ActorSelection == EPCGActorSelection::ByClass)
 		{
-			return FText::Format(NSLOCTEXT("PCGActorSelectorSettings", "ClassLabel", "Class: {0}"), (ActorSelectionClass.Get() ? ActorSelectionClass->GetDisplayNameText() : FText::FromName(NAME_None)));
+			return NSLOCTEXT("PCGActorSelectorSettings", "ClassLabel", "Class");
 		}
 		else if (ActorSelection == EPCGActorSelection::ByTag)
 		{
-			return FText::Format(NSLOCTEXT("PCGActorSelectorSettings", "TagLabel", "Tag: {0}"), FText::FromName(ActorSelectionTag));
+			return NSLOCTEXT("PCGActorSelectorSettings", "TagLabel", "Tag");
 		}
 	}
 	else if(const UEnum* EnumPtr = StaticEnum<EPCGActorFilter>())
@@ -522,9 +589,21 @@ FText FPCGActorSelectorSettings::GetTaskNameSuffix() const
 	return FText();
 }
 
-FName FPCGActorSelectorSettings::GetTaskName(const FText& Prefix) const
+FText FPCGActorSelectorSettings::GetTaskNameSuffix() const
 {
-	return FName(FText::Format(NSLOCTEXT("PCGActorSelectorSettings", "NodeTitleFormat", "{0} ({1})"), Prefix, GetTaskNameSuffix()).ToString());
+	if (ActorFilter == EPCGActorFilter::AllWorldActors)
+	{
+		if (ActorSelection == EPCGActorSelection::ByClass)
+		{
+			return ActorSelectionClass.Get() ? ActorSelectionClass->GetDisplayNameText() : FText::FromName(NAME_None);
+		}
+		else if (ActorSelection == EPCGActorSelection::ByTag)
+		{
+			return FText::FromName(ActorSelectionTag);
+		}
+	}
+
+	return FText();
 }
 #endif // WITH_EDITOR
 
@@ -564,8 +643,33 @@ FPCGActorSelectorSettings FPCGActorSelectorSettings::ReconstructFromKey(const FP
 	Result.ActorSelection = InKey.Selection;
 	Result.ActorSelectionTag = InKey.Tag;
 	Result.ActorSelectionClass = InKey.SelectionClass;
+	Result.PrepareForFiltering();
 
 	return Result;
+}
+
+void FPCGActorSelectorSettings::PrepareForFiltering(bool bForce) const
+{
+	if (bForce || !bHasPreparedTag)
+	{
+		PCGActorSelector::PrepareTag(ActorSelection == EPCGActorSelection::ByTag, ActorSelectionTag, bTagContainsWildcards, ActorSelectionTagString);
+		bHasPreparedTag = true;
+	}
+}
+
+bool FPCGActorSelectorSettings::MatchesTag(AActor* Actor) const
+{
+	PrepareForFiltering();
+	return PCGActorSelector::TagListMatchesTag(Actor->Tags, ActorSelectionTag, bTagContainsWildcards, ActorSelectionTagString);
+}
+
+void FPCGComponentSelectorSettings::PrepareForFiltering(bool bForce) const
+{
+	if (bForce || !bHasPreparedTag)
+	{
+		PCGActorSelector::PrepareTag(ComponentSelection == EPCGComponentSelection::ByTag, ComponentSelectionTag, bTagContainsWildcards, ComponentSelectionTagString);
+		bHasPreparedTag = true;
+	}
 }
 
 bool FPCGComponentSelectorSettings::FilterComponent(UActorComponent* InComponent) const
@@ -578,8 +682,19 @@ bool FPCGComponentSelectorSettings::FilterComponent(UActorComponent* InComponent
 	}
 	else
 	{
-		return (ComponentSelection == EPCGComponentSelection::ByTag) ? (ComponentSelectionTag == NAME_None || InComponent->ComponentTags.Contains(ComponentSelectionTag)) :
-			(ComponentSelectionClass == nullptr || ComponentSelectionClass == UActorComponent::StaticClass() || InComponent->GetClass()->IsChildOf(ComponentSelectionClass));
+		if (ComponentSelection == EPCGComponentSelection::ByTag)
+		{
+			PrepareForFiltering();
+
+			return ComponentSelectionTag == NAME_None ||
+				PCGActorSelector::TagListMatchesTag(InComponent->ComponentTags, ComponentSelectionTag, bTagContainsWildcards, ComponentSelectionTagString);
+		}
+		else
+		{
+			return ComponentSelectionClass == nullptr || 
+				ComponentSelectionClass == UActorComponent::StaticClass() || 
+				InComponent->GetClass()->IsChildOf(ComponentSelectionClass);
+		}
 	}
 }
 
@@ -624,9 +739,11 @@ TArray<UActorComponent*> FPCGComponentSelectorSettings::FilterComponents(TArrayV
 	}
 	else if (ComponentSelection == EPCGComponentSelection::ByTag)
 	{
+		PrepareForFiltering();
+
 		for (UActorComponent* Component : Components)
 		{
-			if (Component && Component->ComponentTags.Contains(ComponentSelectionTag))
+			if (Component && PCGActorSelector::TagListMatchesTag(Component->ComponentTags, ComponentSelectionTag, bTagContainsWildcards, ComponentSelectionTagString))
 			{
 				FilteredComponents.Add(Component);
 			}

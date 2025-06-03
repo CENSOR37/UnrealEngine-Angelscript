@@ -15,6 +15,23 @@ struct GeometyCacheHelpers
 	}
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Math/UnrealMath.h"
-#endif
+namespace MeshAttribute::VertexInstance
+{
+	extern GEOMETRYCACHE_API const FName Velocity;
+}
+
+struct FGeometryCacheMeshData;
+struct FMeshDescription;
+
+namespace UE::GeometryCache::Utils
+{
+	struct FMeshDataConversionArguments
+	{	
+		int32 MaterialOffset = 0;
+		float FramesPerSecond = 24.0f;
+		bool bUseVelocitiesAsMotionVectors = true;
+		bool bStoreImportedVertexNumbers = false;
+	};
+
+	GEOMETRYCACHE_API void GetGeometryCacheMeshDataFromMeshDescription(FGeometryCacheMeshData& OutMeshData, FMeshDescription& MeshDescription, const FMeshDataConversionArguments& Args);
+}

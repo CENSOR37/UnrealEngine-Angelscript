@@ -3,6 +3,7 @@
 #include "MediaPlateResourceCustomization.h"
 #include "DetailLayoutBuilder.h"
 #include "DetailWidgetRow.h"
+#include "EditorDirectories.h"
 #include "MediaPlateComponent.h"
 #include "MediaPlaylist.h"
 #include "MediaSource.h"
@@ -24,8 +25,13 @@ void FMediaPlateResourceCustomization::CustomizeHeader(TSharedRef<IPropertyHandl
 	const TAttribute<EVisibility> MediaSourceFileVisibility(this, &FMediaPlateResourceCustomization::GetFileSelectorVisibility);
 	const TAttribute<EVisibility> MediaSourceAssetVisibility(this, &FMediaPlateResourceCustomization::GetAssetSelectorVisibility);
 	const TAttribute<EVisibility> MediaSourcePlaylistVisibility(this, &FMediaPlateResourceCustomization::GetPlaylistSelectorVisibility);
+	const TAttribute<EVisibility> MultipleValuesVisibility(this, &FMediaPlateResourceCustomization::GetMultipleValuesVisibility);
 
 	MediaPlateResourcePropertyHandle = InStructPropertyHandle;
+	ResourceTypePropertyHandle = MediaPlateResourcePropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMediaPlateResource, Type));
+	ExternalMediaPathPropertyHandle = MediaPlateResourcePropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMediaPlateResource, ExternalMediaPath));
+	MediaAssetPropertyHandle = MediaPlateResourcePropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMediaPlateResource, MediaAsset));
+	SourcePlaylistPropertyHandle = MediaPlateResourcePropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMediaPlateResource, SourcePlaylist));
 
 	void* StructRawData;
 	// Try accessing the raw value, so we make sure there's only one struct edited. Multiple Access edit is currently not supported
@@ -33,29 +39,31 @@ void FMediaPlateResourceCustomization::CustomizeHeader(TSharedRef<IPropertyHandl
 
 	TSharedPtr<SWidget> ValueWidgetContent;
 
-	if (AccessResult == FPropertyAccess::Success)
+	if (AccessResult == FPropertyAccess::Success || AccessResult == FPropertyAccess::MultipleValues)
 	{
 		ValueWidgetContent = SNew(SBox)
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot()
 			.HAlign(HAlign_Left)
+			.MinHeight(22)
+			.MaxHeight(22)
 			[
-				SNew(SSegmentedControl<EMediaPlateResourceType>)
+				SNew(SSegmentedControl<TOptional<EMediaPlateResourceType>>)
 					.Value(this, &FMediaPlateResourceCustomization::GetAssetType)
 					.OnValueChanged(this, &FMediaPlateResourceCustomization::OnAssetTypeChanged)
 
-				+ SSegmentedControl<EMediaPlateResourceType>::Slot(EMediaPlateResourceType::External)
+				+ SSegmentedControl<TOptional<EMediaPlateResourceType>>::Slot(EMediaPlateResourceType::External)
 					.Text(LOCTEXT("File", "File"))
 					.ToolTip(LOCTEXT("File_ToolTip",
 						"Select this if you want to use a file path to a media file on disk."))
 
-				+ SSegmentedControl<EMediaPlateResourceType>::Slot(EMediaPlateResourceType::Asset)
+				+ SSegmentedControl<TOptional<EMediaPlateResourceType>>::Slot(EMediaPlateResourceType::Asset)
 					.Text(LOCTEXT("Asset", "Asset"))
 					.ToolTip(LOCTEXT("Asset_ToolTip",
 						"Select this if you want to use a Media Source asset."))
 
-				+ SSegmentedControl<EMediaPlateResourceType>::Slot(EMediaPlateResourceType::Playlist)
+				+ SSegmentedControl<TOptional<EMediaPlateResourceType>>::Slot(EMediaPlateResourceType::Playlist)
 					.Text(LOCTEXT("Playlist", "Playlist"))
 					.ToolTip(LOCTEXT("Playlist_ToolTip",
 						"Select this if you want to use a Media Playlist asset."))
@@ -68,8 +76,7 @@ void FMediaPlateResourceCustomization::CustomizeHeader(TSharedRef<IPropertyHandl
 				[
 					SNew(SObjectPropertyEntryBox)
 					.AllowedClass(UMediaSource::StaticClass())
-					.ObjectPath(this, &FMediaPlateResourceCustomization::GetMediaAssetPath)
-					.OnObjectChanged(this, &FMediaPlateResourceCustomization::OnMediaAssetChanged)
+					.PropertyHandle(MediaAssetPropertyHandle)
 				]
 			]
 			+ SVerticalBox::Slot()
@@ -82,6 +89,7 @@ void FMediaPlateResourceCustomization::CustomizeHeader(TSharedRef<IPropertyHandl
 					.BrowseButtonImage(FAppStyle::GetBrush("PropertyWindow.Button_Ellipsis"))
 					.BrowseButtonStyle(FAppStyle::Get(), "HoverHintOnly")
 					.BrowseButtonToolTip(LOCTEXT("FileButtonToolTipText", "Choose a file from this computer"))
+					.BrowseDirectory(this, &FMediaPlateResourceCustomization::GetMediaBrowseDirectory)
 					.BrowseTitle(LOCTEXT("PropertyEditorTitle", "File picker..."))
 					.FilePath(this, &FMediaPlateResourceCustomization::GetMediaPath)
 					.FileTypeFilter(TEXT("All files (*.*)|*.*"))
@@ -96,19 +104,24 @@ void FMediaPlateResourceCustomization::CustomizeHeader(TSharedRef<IPropertyHandl
 				[
 					SNew(SObjectPropertyEntryBox)
 					.AllowedClass(UMediaPlaylist::StaticClass())
-					.ObjectPath(this, &FMediaPlateResourceCustomization::GetPlaylistPath)
-					.OnObjectChanged(this, &FMediaPlateResourceCustomization::OnPlaylistChanged)
+					.PropertyHandle(SourcePlaylistPropertyHandle)
+				]
+			]
+			+ SVerticalBox::Slot()
+			[
+				SNew(SBox)
+				.Visibility(MultipleValuesVisibility)
+				.HAlign(HAlign_Fill)
+				.VAlign(VAlign_Center)
+				.Padding(0, 4)
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("MultipleValues", "Multiple Values"))
+					.ToolTipText(LOCTEXT("MultipleValues_ToolTip", "Multiple Values can't be displayed."))
+					.Font(IDetailLayoutBuilder::GetDetailFont())
 				]
 			]
 		];
-	}
-	else if (AccessResult == FPropertyAccess::MultipleValues)
-	{
-		ValueWidgetContent = SNew(STextBlock)
-			.Text(LOCTEXT("MultipleValues", "Multiple Selection"))
-			.ToolTipText(LOCTEXT("MultipleValues_ToolTip",
-			"Multiple Media Player Resource properties selected. Select a single property to edit it."))
-			.Font(IDetailLayoutBuilder::GetDetailFont());
 	}
 	else
 	{
@@ -133,186 +146,175 @@ void FMediaPlateResourceCustomization::CustomizeChildren(TSharedRef<IPropertyHan
 {
 }
 
-EMediaPlateResourceType FMediaPlateResourceCustomization::GetAssetType() const
+TOptional<EMediaPlateResourceType> FMediaPlateResourceCustomization::GetAssetType() const
 {
-	constexpr EMediaPlateResourceType DefaultType = EMediaPlateResourceType::Asset;
-
-	if (const FMediaPlateResource* MediaPlateResource = GetMediaPlateSourcePtr())
+	if (ResourceTypePropertyHandle)
 	{
-		return MediaPlateResource->GetResourceType();
-	}
-
-	return DefaultType;
-}
-
-FMediaPlateResource* FMediaPlateResourceCustomization::GetMediaPlateSourcePtr() const
-{
-	if (!MediaPlateResourcePropertyHandle)
-	{
-		return nullptr;
-	}
-
-	void* StructRawData;
-	const FPropertyAccess::Result AccessResult = MediaPlateResourcePropertyHandle->GetValueData(StructRawData);
-	if (AccessResult == FPropertyAccess::Success)
-	{
-		return static_cast<FMediaPlateResource*>(StructRawData);
-	}
-
-	return nullptr;
-}
-
-UObject* FMediaPlateResourceCustomization::GetMediaPlateResourceOwner() const
-{
-	TArray<UObject*> OuterObjects;
-	MediaPlateResourcePropertyHandle->GetOuterObjects(OuterObjects);
-
-	if (OuterObjects.Num() != 1)
-	{
-		return nullptr;
-	}
-
-	if (UObject* Outer = OuterObjects[0])
-	{
-		return Outer;
-	}
-
-	return nullptr;
-}
-
-void FMediaPlateResourceCustomization::OnAssetTypeChanged(EMediaPlateResourceType InMediaSourceType)
-{
-	if (GetAssetType() != InMediaSourceType)
-	{
-		// Updating value and notifying, in case the user is switching between already specified options
-		if (FMediaPlateResource* MediaPlateResource = GetMediaPlateSourcePtr())
+		using UnderlyingType = std::underlying_type_t<EMediaPlateResourceType>;
+		UnderlyingType ResourceType;
+		if (ResourceTypePropertyHandle->GetValue(ResourceType) == FPropertyAccess::Success)
 		{
-			const FScopedTransaction Transaction(LOCTEXT("OnMediaSourceTypeChanged", "Media Source type changed"));
-
-			if (UObject* MediaPlateResourceOwner = GetMediaPlateResourceOwner())
-			{
-				MediaPlateResourceOwner->Modify();
-				MediaPlateResource->Modify();
-			}
-
-			MediaPlateResource->SetResourceType(InMediaSourceType);
-			MediaPlateResourcePropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
+			return static_cast<EMediaPlateResourceType>(ResourceType);
 		}
 	}
+	return TOptional<EMediaPlateResourceType>();
 }
 
-FString FMediaPlateResourceCustomization::GetMediaAssetPath() const
+void FMediaPlateResourceCustomization::OnAssetTypeChanged(TOptional<EMediaPlateResourceType> InMediaSourceType)
 {
-	FString MediaAssetPath;
-
-	if (const FMediaPlateResource* MediaPlateResource = GetMediaPlateSourcePtr())
+	if (ResourceTypePropertyHandle && InMediaSourceType.IsSet())
 	{
-		return MediaPlateResource->GetMediaAsset()->GetPathName();
+		using UnderType = std::underlying_type_t<EMediaPlateResourceType>;
+		ResourceTypePropertyHandle->SetValue(*reinterpret_cast<UnderType*>(&InMediaSourceType));
 	}
-
-	return MediaAssetPath;
-}
-
-FString FMediaPlateResourceCustomization::GetPlaylistPath() const
-{
-	FString PlaylistAssetPath;
-
-	if (const FMediaPlateResource* MediaPlateResource = GetMediaPlateSourcePtr())
-	{
-		if (const UMediaPlaylist* Playlist = MediaPlateResource->GetSourcePlaylist())
-		{
-			PlaylistAssetPath = Playlist->GetPathName();
-		}
-	}
-
-	return PlaylistAssetPath;
 }
 
 FString FMediaPlateResourceCustomization::GetMediaPath() const
 {
-	FString ExternalMediaPath;
-
-	if (const FMediaPlateResource* MediaPlateResource = GetMediaPlateSourcePtr())
+	if (ExternalMediaPathPropertyHandle)
 	{
-		ExternalMediaPath = MediaPlateResource->GetExternalMediaPath();
+		FString Path;
+		const FPropertyAccess::Result AccessResult = ExternalMediaPathPropertyHandle->GetValue(Path);
+		if (AccessResult == FPropertyAccess::Success)
+		{
+			return Path;
+		}
+		if (AccessResult == FPropertyAccess::MultipleValues)
+		{
+			return TEXT("(Multiple values)");
+		}
 	}
-
-	return ExternalMediaPath;
+	return FString();
 }
 
-void FMediaPlateResourceCustomization::OnMediaAssetChanged(const FAssetData& InAssetData)
+namespace UE::MediaPlateResourceCustomization::Private
 {
-	if (!MediaPlateResourcePropertyHandle)
+	/**
+	 * Returns list of possible media base paths in order of priority. 
+	 */
+	const TArray<FString>& GetPossibleBasePaths()
 	{
-		return;
+		static const TArray<FString> PossibleBasePaths
+		{
+			FPaths::ProjectContentDir(),
+			FPaths::ProjectDir()
+		};
+		return PossibleBasePaths;
 	}
 
-	if (const UMediaSource* MediaAsset = Cast<UMediaSource>(InAssetData.GetAsset()))
+	FString EnsureStartWithDotSlash(const FString& InPath)
 	{
-		if (FMediaPlateResource* MediaPlateResource = GetMediaPlateSourcePtr())
+		// Note: exception for tokens that start with "{".		
+		if (!InPath.StartsWith(TEXT("./")) && !InPath.StartsWith(TEXT("{")))
 		{
-			if (UObject* MediaPlateResourceOwner = GetMediaPlateResourceOwner())
-			{
-				const FScopedTransaction Transaction(LOCTEXT("OnMediaSourceAssetChanged", "Media Source asset changed"));
-				MediaPlateResourceOwner->Modify();
-				MediaPlateResource->Modify();
+			return FPaths::Combine(TEXT("."), InPath);
+		}
+		return InPath;
+	}
 
-				MediaPlateResource->SelectAsset(MediaAsset, MediaPlateResourceOwner);
-				MediaPlateResourcePropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
+	/** Converts the given path relative to one of the possible base paths. */
+	bool TryConvertAbsoluteToRelative(FString& InAbsolutePath)
+	{
+		FString ConvertedPath = InAbsolutePath;
+
+		for (const FString& BasePath : GetPossibleBasePaths())
+		{
+			const FString FullBasePath = FPaths::ConvertRelativePathToFull(BasePath);
+			if (FPaths::IsUnderDirectory(ConvertedPath, FullBasePath) && FPaths::MakePathRelativeTo(ConvertedPath, *FullBasePath)) 
+			{
+				InAbsolutePath = EnsureStartWithDotSlash(ConvertedPath);
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	/**
+	 * Returns a sanitized path compliant with the path resolution rules
+	 * of ImgMediaSource and FileMediaSource.
+	 * 
+	 * @param InPickedPath Picked path to an existing file.
+	 * @return sanitized path 
+	 */
+	FString SanitizePickedPath(const FString& InPickedPath)
+	{
+		if (InPickedPath.IsEmpty())
+		{
+			return InPickedPath;	
+		}
+
+		FString NormalizedPath = InPickedPath.TrimStartAndEnd().Replace(TEXT("\""), TEXT(""));	
+		FPaths::NormalizeDirectoryName(NormalizedPath);
+
+		if (FPaths::IsRelative(NormalizedPath))
+		{
+			// 1- Try to resolve as relative to BaseDir...
+			FString FullMediaPath = FPaths::ConvertRelativePathToFull(NormalizedPath);
+			if (FPaths::FileExists(FullMediaPath))
+			{
+				// Convert absolute path to relative (if possible), leave absolute if not.
+				TryConvertAbsoluteToRelative(FullMediaPath);
+				return FullMediaPath;
+			}
+
+			// 2- Try to find under which possible base path this path is relative to.
+			for (const FString& BasePath : GetPossibleBasePaths())
+			{
+				const FString FullBasePath = FPaths::ConvertRelativePathToFull(BasePath);
+				FString CombinedMediaPath = FPaths::Combine(FullBasePath, NormalizedPath);
+				
+				if (FPaths::FileExists(CombinedMediaPath) && FPaths::MakePathRelativeTo(CombinedMediaPath, *FullBasePath))
+				{
+					return EnsureStartWithDotSlash(CombinedMediaPath);
+				}
+			}
+
+			// 3- Couldn't find a base, leave as is, but make sure it has a ./
+			return EnsureStartWithDotSlash(NormalizedPath);
+		}
+
+		// Convert absolute path to relative (if possible), leave absolute if not.
+		TryConvertAbsoluteToRelative(NormalizedPath);
+		return NormalizedPath;
+	}
+}
+
+FString FMediaPlateResourceCustomization::GetMediaBrowseDirectory() const
+{
+	const FString MediaPath = GetMediaPath();
+	if (!MediaPath.IsEmpty())
+	{
+		const FString MediaDirectory = FPaths::GetPath(MediaPath);
+		
+		if (FPaths::DirectoryExists(MediaDirectory))
+		{
+			return MediaDirectory;
+		}
+		
+		if (FPaths::IsRelative(MediaDirectory))
+		{
+			for (const FString& BasePath : UE::MediaPlateResourceCustomization::Private::GetPossibleBasePaths())
+			{
+				FString ExpandedDirectory = FPaths::ConvertRelativePathToFull(FPaths::Combine(BasePath, MediaDirectory));
+				if (FPaths::DirectoryExists(ExpandedDirectory))
+				{
+					return ExpandedDirectory;
+				}
 			}
 		}
 	}
+
+	// Fallback to last opened directory.
+	return FEditorDirectories::Get().GetLastDirectory(ELastDirectory::GENERIC_OPEN);
 }
 
 void FMediaPlateResourceCustomization::OnMediaPathPicked(const FString& InPickedPath)
 {
-	if (!MediaPlateResourcePropertyHandle)
+	if (ExternalMediaPathPropertyHandle)
 	{
-		return;
-	}
-
-	FMediaPlateResource* MediaPlateResource = GetMediaPlateSourcePtr();
-
-	if (!MediaPlateResource)
-	{
-		return;
-	}
-
-	if (!InPickedPath.IsEmpty() && InPickedPath != MediaPlateResource->GetExternalMediaPath())
-	{
-		const FScopedTransaction Transaction(LOCTEXT("OnMediaExternalPathChanged", "Media external file path changed"));
-		if (UObject* MediaPlateResourceOwner = GetMediaPlateResourceOwner())
-		{
-			MediaPlateResourceOwner->Modify();
-			MediaPlateResource->Modify();
-
-			MediaPlateResource->LoadExternalMedia(InPickedPath, MediaPlateResourceOwner);
-			MediaPlateResourcePropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
-		}
-	}
-}
-
-void FMediaPlateResourceCustomization::OnPlaylistChanged(const FAssetData& InAssetData)
-{
-	if (!MediaPlateResourcePropertyHandle)
-	{
-		return;
-	}
-
-	const UMediaPlaylist* Playlist = Cast<UMediaPlaylist>(InAssetData.GetAsset());
-	if (FMediaPlateResource* MediaPlateResource = GetMediaPlateSourcePtr())
-	{
-		const FScopedTransaction Transaction(LOCTEXT("OnPlaylistChanged", "Media Playlist changed"));
-		if (UObject* MediaPlateResourceOwner = GetMediaPlateResourceOwner())
-		{
-			MediaPlateResourceOwner->Modify();
-		}
-
-		// No need to call MediaPlateResource->Modify():
-		// ActivePlaylist property will be overwritten, not modified
-
-		MediaPlateResource->SelectPlaylist(Playlist);
-		MediaPlateResourcePropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
+		const FString SanitizedMediaPath = UE::MediaPlateResourceCustomization::Private::SanitizePickedPath(InPickedPath);
+		ExternalMediaPathPropertyHandle->SetValue(SanitizedMediaPath);
+		FEditorDirectories::Get().SetLastDirectory(ELastDirectory::GENERIC_OPEN, FPaths::GetPath(InPickedPath));
 	}
 }
 
@@ -329,6 +331,11 @@ EVisibility FMediaPlateResourceCustomization::GetFileSelectorVisibility() const
 EVisibility FMediaPlateResourceCustomization::GetPlaylistSelectorVisibility() const
 {
 	return GetAssetType() == EMediaPlateResourceType::Playlist ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+EVisibility FMediaPlateResourceCustomization::GetMultipleValuesVisibility() const
+{
+	return GetAssetType().IsSet() ? EVisibility::Collapsed : EVisibility::Visible;
 }
 
 #undef LOCTEXT_NAMESPACE

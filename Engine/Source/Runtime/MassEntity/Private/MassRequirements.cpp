@@ -3,6 +3,8 @@
 #include "MassRequirements.h"
 #include "MassArchetypeData.h"
 #include "MassProcessorDependencySolver.h"
+#include "MassTypeManager.h"
+#include "MassEntityManager.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MassRequirements)
 
@@ -51,9 +53,9 @@ namespace UE::Mass::Private
 	}
 }
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // FMassSubsystemRequirements
-
+//-----------------------------------------------------------------------------
 void FMassSubsystemRequirements::ExportRequirements(FMassExecutionRequirements& OutRequirements) const
 {
 	OutRequirements.RequiredSubsystems.Read += RequiredConstSubsystems;
@@ -67,23 +69,49 @@ void FMassSubsystemRequirements::Reset()
 	bRequiresGameThreadExecution = false;
 }
 
-//////////////////////////////////////////////////////////////////////
-// FMassFragmentRequirements
-
-FMassFragmentRequirements::FMassFragmentRequirements(std::initializer_list<UScriptStruct*> InitList)
+bool FMassSubsystemRequirements::IsGameThreadOnlySubsystem(const TSubclassOf<USubsystem> SubsystemClass, const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	for (const UScriptStruct* FragmentType : InitList)
+	const UE::Mass::FTypeInfo* TypeInfo = EntityManager->GetTypeManager().GetTypeInfo(SubsystemClass);
+	if (ensureMsgf(TypeInfo, TEXT("Failed to find type information for %s"), *GetNameSafe(SubsystemClass)))
 	{
-		AddRequirement(FragmentType, EMassFragmentAccess::ReadWrite, EMassFragmentPresence::All);
+		const UE::Mass::FSubsystemTypeTraits* SystemTraits = TypeInfo->GetAsSystemTraits();
+		if (ensureMsgf(SystemTraits, TEXT("Type information for %s doesn't represent subsystem traits"), *GetNameSafe(SubsystemClass)))
+		{
+			return SystemTraits->bGameThreadOnly;
+		}
+	}
+	// using `true` as default as the safer one of the options
+	// since it's safer to run everything on GT rather than on an arbitrary thread
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+// FMassFragmentRequirements
+//-----------------------------------------------------------------------------
+FMassFragmentRequirements::FMassFragmentRequirements(const TSharedPtr<FMassEntityManager>& EntityManager)
+{
+	if (ensure(EntityManager))
+	{
+		Initialize(EntityManager.ToSharedRef());
 	}
 }
 
-FMassFragmentRequirements::FMassFragmentRequirements(TConstArrayView<const UScriptStruct*> InitList)
+FMassFragmentRequirements::FMassFragmentRequirements(const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	for (const UScriptStruct* FragmentType : InitList)
+	Initialize(EntityManager);
+}
+
+void FMassFragmentRequirements::Initialize(const TSharedRef<FMassEntityManager>& EntityManager)
+{
+	UE_CLOG(CachedEntityManager && (CachedEntityManager != EntityManager), LogMass, Warning
+		, TEXT("Trying to initialize FMassFragmentRequirements with another entity manager"));
+	if (bInitialized)
 	{
-		AddRequirement(FragmentType, EMassFragmentAccess::ReadWrite, EMassFragmentPresence::All);
+		return;
 	}
+
+	CachedEntityManager = EntityManager;
+	bInitialized = true;
 }
 
 FMassFragmentRequirements& FMassFragmentRequirements::ClearTagRequirements(const FMassTagBitSet& TagsToRemoveBitSet)
@@ -94,6 +122,33 @@ FMassFragmentRequirements& FMassFragmentRequirements::ClearTagRequirements(const
 	RequiredOptionalTags.Remove(TagsToRemoveBitSet);
 
 	return *this;
+}
+
+uint32 GetTypeHash(const FMassFragmentRequirements& Instance)
+{
+	// @todo consider calculating hash only for non-empty elements, or any other optimization
+	uint32 Hash = FCrc::MemCrc32(Instance.FragmentRequirements.GetData(), Instance.FragmentRequirements.Num() * sizeof(FMassFragmentRequirementDescription));
+	Hash = HashCombine(Hash, FCrc::MemCrc32(Instance.ChunkFragmentRequirements.GetData(), Instance.ChunkFragmentRequirements.Num() * sizeof(FMassFragmentRequirementDescription)));
+	Hash = HashCombine(Hash, FCrc::MemCrc32(Instance.ConstSharedFragmentRequirements.GetData(), Instance.ConstSharedFragmentRequirements.Num() * sizeof(FMassFragmentRequirementDescription)));
+	Hash = HashCombine(Hash, FCrc::MemCrc32(Instance.SharedFragmentRequirements.GetData(), Instance.SharedFragmentRequirements.Num() * sizeof(FMassFragmentRequirementDescription)));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredAllTags));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredAnyTags));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredNoneTags));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredOptionalTags));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredAllFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredAnyFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredOptionalFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredNoneFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredAllChunkFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredOptionalChunkFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredNoneChunkFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredAllSharedFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredOptionalSharedFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredNoneSharedFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredAllConstSharedFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredOptionalConstSharedFragments));
+	Hash = HashCombine(Hash, GetTypeHash(Instance.RequiredNoneConstSharedFragments));
+	return HashCombine(Hash, PointerHash(Instance.CachedEntityManager.Get()));
 }
 
 void FMassFragmentRequirements::SortRequirements()
@@ -108,7 +163,25 @@ void FMassFragmentRequirements::SortRequirements()
 	SharedFragmentRequirements.Sort(FScriptStructSortOperator());
 }
 
-FORCEINLINE void FMassFragmentRequirements::CachePropreties() const
+bool FMassFragmentRequirements::IsGameThreadOnlySharedFragment(TNotNull<const UScriptStruct*> SharedFragmentType) const
+{
+	checkf(CachedEntityManager, TEXT("Not having a cached EntityManager at this point is not expected."));
+
+	const UE::Mass::FTypeInfo* TypeInfo = CachedEntityManager->GetTypeManager().GetTypeInfo(SharedFragmentType);
+	if (ensureMsgf(TypeInfo, TEXT("Failed to find type information for %s"), *SharedFragmentType->GetName()))
+	{
+		const UE::Mass::FSharedFragmentTypeTraits* SharedFragmentTraits = TypeInfo->GetAsSharedFragmentTraits();
+		if (ensureMsgf(SharedFragmentTraits, TEXT("Type information for %s doesn't represent shared fragment traits"), *SharedFragmentType->GetName()))
+		{
+			return SharedFragmentTraits->bGameThreadOnly;
+		}
+	}
+	// using `true` as default as the safer one of the options
+	// since it's safer to run everything on GT rather than on an arbitrary thread
+	return true;
+}
+
+FORCEINLINE void FMassFragmentRequirements::CacheProperties() const
 {
 	if (bPropertiesCached == false)
 	{
@@ -138,14 +211,14 @@ FORCEINLINE void FMassFragmentRequirements::CachePropreties() const
 
 bool FMassFragmentRequirements::CheckValidity() const
 {
-	CachePropreties();
+	CacheProperties();
 	// @todo we need to add more sophisticated testing somewhere to detect contradicting requirements - like having and not having a given tag.
 	return bHasPositiveRequirements || bHasNegativeRequirements || bHasOptionalRequirements;
 }
 
 bool FMassFragmentRequirements::IsEmpty() const
 {
-	CachePropreties();
+	CacheProperties();
 	// note that even though at the moment the following condition is the same as negation of current CheckValidity value
 	// that will change in the future (with additional validity checks).
 	return !bHasPositiveRequirements && !bHasNegativeRequirements && !bHasOptionalRequirements;
@@ -172,7 +245,7 @@ bool FMassFragmentRequirements::DoesArchetypeMatchRequirements(const FMassArchet
 	
 bool FMassFragmentRequirements::DoesArchetypeMatchRequirements(const FMassArchetypeCompositionDescriptor& ArchetypeComposition) const
 {
-	CachePropreties();
+	CacheProperties();
 
 	const bool bPassNegativeFilter = bHasNegativeRequirements == false
 		|| (ArchetypeComposition.Fragments.HasNone(RequiredNoneFragments)
@@ -241,4 +314,27 @@ void FMassFragmentRequirements::Reset()
 	RequiredNoneConstSharedFragments.Reset();
 
 	IncrementalChangesCount = 0;
+
+	// note that we're not resetting bInitialized nor CachedEntityManager, on purpose
+	// the point of this function is to just reset the contents while still being able
+	// to add elements to it. This "requirements" instance is now "empty" but still valid
+}
+
+//-----------------------------------------------------------------------------
+// DEPRECATED
+//-----------------------------------------------------------------------------
+FMassFragmentRequirements::FMassFragmentRequirements(std::initializer_list<UScriptStruct*> InitList)
+{
+	for (const UScriptStruct* FragmentType : InitList)
+	{
+		AddRequirement(FragmentType, EMassFragmentAccess::ReadWrite, EMassFragmentPresence::All);
+	}
+}
+
+FMassFragmentRequirements::FMassFragmentRequirements(TConstArrayView<const UScriptStruct*> InitList)
+{
+	for (const UScriptStruct* FragmentType : InitList)
+	{
+		AddRequirement(FragmentType, EMassFragmentAccess::ReadWrite, EMassFragmentPresence::All);
+	}
 }

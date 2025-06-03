@@ -10,45 +10,66 @@
 #include "Framework/Commands/Commands.h"
 
 class FEditorViewportClient;
+class UToolMenu;
+struct FToolMenuSection;
 
 class UNREALED_API FRayTracingDebugVisualizationMenuCommands : public TCommands<FRayTracingDebugVisualizationMenuCommands>
 {
 public:
-	struct FRayTracingDebugVisualizationRecord
+	enum class FVisualizationType : uint8
 	{
-		uint32 Index;
+		Overview,
+		Standard,
+		Performance,
+		Timing,
+		Other,
+	};
+
+	struct FVisualizationRecord
+	{
 		FName Name;
 		TSharedPtr<FUICommandInfo> Command;
+		FVisualizationType Type;
 
-		FRayTracingDebugVisualizationRecord()
-			: Index(0),
-				Name(),
-				Command()
+		FVisualizationRecord()
+			: Name()
+			, Command()
+			, Type(FVisualizationType::Overview)
 		{
 		}
 	};
 
+	typedef TMultiMap<FName, FVisualizationRecord> TVisualizationModeCommandMap;
+	typedef TVisualizationModeCommandMap::TConstIterator TCommandConstIterator;
+
 	FRayTracingDebugVisualizationMenuCommands();
 
+	TCommandConstIterator CreateCommandConstIterator() const;
+
+	UE_DEPRECATED(5.6, "Please use the version taking UToolMenu* as argument")
 	static void BuildVisualisationSubMenu(FMenuBuilder& Menu);
+
+	static void BuildVisualisationSubMenu(UToolMenu* InMenu);
 
 	virtual void RegisterCommands() override;
 
 	void BindCommands(FUICommandList& CommandList, const TSharedPtr<FEditorViewportClient>& Client) const;
 
-	static bool DebugModeShouldBeTonemapped(const FName& RayTracingDebugModeName);
+	inline bool IsPopulated() const
+	{
+		return CommandMap.Num() > 0;
+	}
 
 private:
 	void BuildCommandMap();
 
-	void CreateRayTracingDebugVisualizationCommands();
+	/** Remove this function when removing deprecated BuildVisualisationSubMenu(FMenuBuilder& Menu) */
+	bool AddCommandTypeToMenu(FMenuBuilder& Menu, const FVisualizationType Type) const;
 
-	void AddRayTracingDebugVisualizationCommandsToMenu(FMenuBuilder& menu) const;
+	bool AddCommandTypeToSection(FToolMenuSection& InSection, const FVisualizationType Type) const;
 
 	static void ChangeRayTracingDebugVisualizationMode(TWeakPtr<FEditorViewportClient> WeakClient, FName InName);
 	static bool IsRayTracingDebugVisualizationModeSelected(TWeakPtr<FEditorViewportClient> WeakClient, FName InName);
 
-	TArray<FRayTracingDebugVisualizationRecord> RayTracingDebugVisualizationCommands;
-
-	static TArray<FText> RayTracingDebugModeNames;
+	TVisualizationModeCommandMap CommandMap;
 };

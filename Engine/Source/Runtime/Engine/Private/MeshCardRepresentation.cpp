@@ -72,6 +72,15 @@ static TAutoConsoleVariable<int32> CVarCardRepresentationDebugSurfelDirection(
 	TEXT("Generate cards for only surfels pointing in a specific direction."),
 	ECVF_Default);
 
+FAsyncCardRepresentationTask* CreateCardRepresentationTask(
+	const FString& InDDCKey,
+	UStaticMesh* Mesh,
+	UStaticMesh* GenerateSource,
+	int32 MaxLumenMeshCards,
+	bool bGenerateDistanceFieldAsIfTwoSided,
+	FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData,
+	FCardRepresentationData& OutRenderData);
+
 float MeshCardRepresentation::GetMinDensity()
 {
 	return FMath::Clamp(CVarCardRepresentationMinDensity.GetValueOnAnyThread(), 0.0f, 1.0f);
@@ -96,12 +105,73 @@ int32 MeshCardRepresentation::GetDebugSurfelDirection()
 	return FMath::Clamp(CVarCardRepresentationDebugSurfelDirection.GetValueOnAnyThread(), -1, 5);
 }
 
+FVector3f MeshCardRepresentation::GetAxisAlignedDirection(uint32 AxisAlignedDirectionIndex)
+{
+	const uint32 AxisIndex = AxisAlignedDirectionIndex / 2;
+
+	FVector3f Direction(0.0f, 0.0f, 0.0f);
+	Direction[AxisIndex] = AxisAlignedDirectionIndex & 1 ? 1.0f : -1.0f;
+	return Direction;
+}
+
+void MeshCardRepresentation::SetCardsFromBounds(FMeshCardsBuildData& CardData, bool bCardCoversHalfBounds)
+{
+	CardData.CardBuildData.SetNum(6);
+
+	const FVector3f MeshCenter(CardData.Bounds.GetCenter());
+	const FVector3f MeshExtent(CardData.Bounds.GetExtent());
+	const float CardZOffset = 5.f;
+
+	for (uint32 DirectionIndex = 0; DirectionIndex < 6u; ++DirectionIndex)
+	{
+		FLumenCardOBBf OBB;
+
+		OBB.AxisZ = GetAxisAlignedDirection(DirectionIndex);
+		OBB.AxisZ.FindBestAxisVectors(OBB.AxisX, OBB.AxisY);
+		OBB.AxisX = FVector3f::CrossProduct(OBB.AxisZ, OBB.AxisY);
+		OBB.AxisX.Normalize();
+
+		// Project 3D mesh extent onto the specific axes of this CardOBB (this just reshuffles them but the combinatorics are messy).
+		OBB.Extent.X = FMath::Abs(OBB.AxisX.Dot(MeshExtent));
+		OBB.Extent.Y = FMath::Abs(OBB.AxisY.Dot(MeshExtent));
+		OBB.Extent.Z = FMath::Abs(OBB.AxisZ.Dot(MeshExtent));
+
+		if (bCardCoversHalfBounds)
+		{
+			// Shrink and shift the card box to cover half the mesh bounds along Z and then bump it forward a bit
+			OBB.Extent.Z = OBB.Extent.Z * 0.5f + CardZOffset;
+			OBB.Origin = MeshCenter + OBB.Extent.Z * OBB.AxisZ;
+		}
+		else
+		{
+			OBB.Extent.Z += CardZOffset;
+			OBB.Origin = MeshCenter + CardZOffset * OBB.AxisZ;
+		}
+
+		CardData.CardBuildData[DirectionIndex].OBB = OBB;
+		CardData.CardBuildData[DirectionIndex].AxisAlignedDirectionIndex = DirectionIndex;
+	}
+}
+
 FCardRepresentationAsyncQueue* GCardRepresentationAsyncQueue = NULL;
 
-#if WITH_EDITOR
+#if WITH_EDITORONLY_DATA
 
 // DDC key for card representation data, must be changed when modifying the generation code or data format
-#define CARDREPRESENTATION_DERIVEDDATA_VER TEXT("7DD7930F-6ED7-4CF1-BE60-E9819779DBAF")
+#define CARDREPRESENTATION_DERIVEDDATA_VER TEXT("C832711A-D404-4898-80FE-21B263DEF19E")
+
+void AppendMeshCardConstantsToClassSchema(FAppendToClassSchemaContext& Context)
+{
+	const float MinDensity = MeshCardRepresentation::GetMinDensity();
+	const float NormalTreshold = MeshCardRepresentation::GetNormalTreshold();
+	uint8 DebugMode = MeshCardRepresentation::IsDebugMode() ? 1 : 0;
+	FStringView VersionString(CARDREPRESENTATION_DERIVEDDATA_VER);
+
+	Context.Update(&MinDensity, sizeof(MinDensity));
+	Context.Update(&NormalTreshold, sizeof(NormalTreshold));
+	Context.Update(&DebugMode, sizeof(DebugMode));
+	Context.Update(VersionString.GetData(), VersionString.Len() * sizeof(VersionString[0]));
+}
 
 FString BuildCardRepresentationDerivedDataKey(const FString& InMeshKey, int32 MaxLumenMeshCards)
 {
@@ -117,20 +187,20 @@ FString BuildCardRepresentationDerivedDataKey(const FString& InMeshKey, int32 Ma
 		TEXT(""));
 }
 
-#endif
-
-#if WITH_EDITORONLY_DATA
-
 extern void BuildSignedDistanceFieldBuildSectionData(UStaticMesh* Mesh, uint32 LODIndex, TArray<FSignedDistanceFieldBuildSectionData>& OutData);
 
-void BeginCacheMeshCardRepresentation(const ITargetPlatform* TargetPlatform, UStaticMesh* StaticMeshAsset, FStaticMeshRenderData& RenderData, const FString& DistanceFieldKey, FSourceMeshDataForDerivedDataTask* OptionalSourceMeshData)
+FAsyncCardRepresentationTask* BeginCacheMeshCardRepresentationInternal(
+	UStaticMesh* StaticMeshAsset,
+	FStaticMeshRenderData& RenderData,
+	const FString& DistanceFieldKey,
+	FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData)
 {
 	static const auto CVarCards = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.MeshCardRepresentation"));
 
+	FAsyncCardRepresentationTask* NewTask = nullptr;
+
 	if (CVarCards->GetValueOnAnyThread() != 0)
 	{
-		const FMeshBuildSettings& BuildSettings = StaticMeshAsset->GetSourceModel(0).BuildSettings;
-		FString Key = BuildCardRepresentationDerivedDataKey(DistanceFieldKey, BuildSettings.MaxLumenMeshCards);
 		if (RenderData.LODResources.IsValidIndex(0))
 		{
 			if (!RenderData.LODResources[0].CardRepresentationData)
@@ -138,21 +208,47 @@ void BeginCacheMeshCardRepresentation(const ITargetPlatform* TargetPlatform, USt
 				RenderData.LODResources[0].CardRepresentationData = new FCardRepresentationData();
 			}
 
-			UStaticMesh* MeshToGenerateFrom = StaticMeshAsset;
+			// Only generate distance fields and card representations for the base render data, not platform render data.
+			if (&RenderData == StaticMeshAsset->GetRenderData())
+			{
+				const FMeshBuildSettings& BuildSettings = StaticMeshAsset->GetSourceModel(0).BuildSettings;
+				FString Key = BuildCardRepresentationDerivedDataKey(DistanceFieldKey, BuildSettings.MaxLumenMeshCards);
 
-			RenderData.LODResources[0].CardRepresentationData->CacheDerivedData(
-				Key,
-				TargetPlatform,
-				StaticMeshAsset,
-				MeshToGenerateFrom,
-				BuildSettings.MaxLumenMeshCards,
-				BuildSettings.bGenerateDistanceFieldAsIfTwoSided,
-				OptionalSourceMeshData);
+				UStaticMesh* MeshToGenerateFrom = StaticMeshAsset;
+
+				NewTask = CreateCardRepresentationTask(
+					Key,
+					StaticMeshAsset,
+					MeshToGenerateFrom,
+					BuildSettings.MaxLumenMeshCards,
+					BuildSettings.bGenerateDistanceFieldAsIfTwoSided,
+					MoveTemp(OptionalSourceMeshData),
+					*RenderData.LODResources[0].CardRepresentationData);
+			}
+			else
+			{
+				// Copy the base render data to platform render data.  If it hasn't been generated or loaded from DDC yet, it will be empty,
+				// and the async queue will later copy the actual data when complete.
+				FCardRepresentationData* BaseCardRepresentationData = StaticMeshAsset->GetRenderData()->LODResources[0].CardRepresentationData;
+				if (BaseCardRepresentationData)
+				{
+					*RenderData.LODResources[0].CardRepresentationData = *BaseCardRepresentationData;
+				}
+			}
 		}
 	}
+
+	return NewTask;
 }
 
-void FCardRepresentationData::CacheDerivedData(const FString& InDDCKey, const ITargetPlatform* TargetPlatform, UStaticMesh* Mesh, UStaticMesh* GenerateSource, int32 MaxLumenMeshCards, bool bGenerateDistanceFieldAsIfTwoSided, FSourceMeshDataForDerivedDataTask* OptionalSourceMeshData)
+FAsyncCardRepresentationTask* CreateCardRepresentationTask(
+	const FString& InDDCKey,
+	UStaticMesh* Mesh,
+	UStaticMesh* GenerateSource,
+	int32 MaxLumenMeshCards,
+	bool bGenerateDistanceFieldAsIfTwoSided,
+	FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData,
+	FCardRepresentationData& OutRenderData)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FCardRepresentationData::CacheDerivedData);
 
@@ -164,7 +260,7 @@ void FCardRepresentationData::CacheDerivedData(const FString& InDDCKey, const IT
 	{
 		COOK_STAT(Timer.AddHit(DerivedData.Num()));
 		FMemoryReader Ar(DerivedData, /*bIsPersistent=*/ true);
-		Ar << *this;
+		Ar << OutRenderData;
 
 		if (Ar.IsError())
 		{
@@ -189,19 +285,54 @@ void FCardRepresentationData::CacheDerivedData(const FString& InDDCKey, const IT
 		BuildSignedDistanceFieldBuildSectionData(Mesh, LODIndex, NewTask->SectionData);
 
 		// Nanite overrides source static mesh with a coarse representation. Need to load original data before we build the mesh SDF.
-		if (OptionalSourceMeshData)
+		if (OptionalSourceMeshData.IsValid())
 		{
-			NewTask->SourceMeshData = *OptionalSourceMeshData;
+			NewTask->SourceMeshData = MoveTemp(OptionalSourceMeshData);
 		}
 		else if (Mesh->IsNaniteEnabled())
 		{
-			IMeshBuilderModule& MeshBuilderModule = IMeshBuilderModule::GetForPlatform(TargetPlatform);
+			// Always use GetRunningTargetPlatform() here (the cooker's platform, typically Windows Editor), as the data is intended to be platform independent.
+			// Besides that, TargetPlatform is only used to fetch an IMeshBuilderModule interface, and in practice the BuildMeshVertexPositions function on
+			// that interface doesn't vary per platform (all platforms internally use FStaticMeshBuilder::BuildMeshVertexPositions).
+			IMeshBuilderModule& MeshBuilderModule = IMeshBuilderModule::GetForPlatform(GetTargetPlatformManagerRef().GetRunningTargetPlatform());
 			if (!MeshBuilderModule.BuildMeshVertexPositions(Mesh, NewTask->SourceMeshData.TriangleIndices, NewTask->SourceMeshData.VertexPositions, NewTask->SourceMeshData.Sections))
 			{
 				UE_LOG(LogStaticMesh, Error, TEXT("Failed to build static mesh. See previous line(s) for details."));
 			}
 		}
 
+		return NewTask;
+	}
+
+	return nullptr;
+}
+
+void BeginCacheMeshCardRepresentation(
+	UStaticMesh* StaticMeshAsset,
+	FStaticMeshRenderData& RenderData,
+	const FString& DistanceFieldKey,
+	FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData)
+{
+	FAsyncCardRepresentationTask* NewTask = BeginCacheMeshCardRepresentationInternal(StaticMeshAsset, RenderData, DistanceFieldKey, MoveTemp(OptionalSourceMeshData));
+
+	if (NewTask)
+	{
+		GCardRepresentationAsyncQueue->AddTask(NewTask);
+	}
+}
+
+void FCardRepresentationData::CacheDerivedData(
+	const FString& InDDCKey,
+	UStaticMesh* Mesh,
+	UStaticMesh* GenerateSource,
+	int32 MaxLumenMeshCards,
+	bool bGenerateDistanceFieldAsIfTwoSided,
+	FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData)
+{
+	FAsyncCardRepresentationTask* NewTask = CreateCardRepresentationTask(InDDCKey, Mesh, GenerateSource, MaxLumenMeshCards, bGenerateDistanceFieldAsIfTwoSided, MoveTemp(OptionalSourceMeshData), *this);
+
+	if (NewTask)
+	{
 		GCardRepresentationAsyncQueue->AddTask(NewTask);
 	}
 }
@@ -380,6 +511,24 @@ void FCardRepresentationAsyncQueue::StartBackgroundTask(FAsyncCardRepresentation
 	Task->AsyncTask->StartBackgroundTask(ThreadPool.Get(), EQueuedWorkPriority::Lowest, EQueuedWorkFlags::DoNotRunInsideBusyWait, RequiredMemory, TEXT("Card"));
 }
 
+void FCardRepresentationAsyncQueue::RunImmediateTask(FAsyncCardRepresentationTask* Task)
+{
+#if WITH_EDITOR
+	if (!MeshUtilities)
+	{
+		FPlatformAtomics::InterlockedCompareExchangePointer((void**)&MeshUtilities, &FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities")), nullptr);
+	}
+
+	// Thread pool argument isn't actually used by the function
+	Build(Task, *ThreadPool.Get());
+
+	// Array protection when called from multiple threads
+	FScopeLock Lock(&CriticalSection);
+	ReferencedTasks.Add(Task);
+	CompletedTasks.Add(Task);
+#endif
+}
+
 void FCardRepresentationAsyncQueue::ProcessPendingTasks()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FCardRepresentationAsyncQueue::ProcessPendingTasks);
@@ -411,7 +560,7 @@ void FCardRepresentationAsyncQueue::AddTask(FAsyncCardRepresentationTask* Task)
 
 	if (!MeshUtilities)
 	{
-		MeshUtilities = &FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities"));
+		FPlatformAtomics::InterlockedCompareExchangePointer((void**)&MeshUtilities, &FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities")), nullptr);
 	}
 
 	const bool bUseAsyncBuild = GUseAsyncCardRepresentationBuildQueue || !IsInGameThread();
@@ -509,6 +658,36 @@ void FCardRepresentationAsyncQueue::FinishCompilationForObjects(TArrayView<UObje
 	for (UStaticMesh* StaticMesh : StaticMeshes)
 	{
 		BlockUntilBuildComplete(StaticMesh, false);
+	}
+}
+
+void FCardRepresentationAsyncQueue::MarkCompilationAsCanceled(TArrayView<UObject* const> InObjects)
+{
+	TSet<UStaticMesh*> StaticMeshes;
+	for (UObject* Object : InObjects)
+	{
+		if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Object))
+		{
+			StaticMeshes.Add(StaticMesh);
+		}
+	}
+
+	if (StaticMeshes.Num())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FCardRepresentationAsyncQueue::MarkCompilationAsCanceled);
+
+		CancelAndDeleteTaskByPredicate(
+		    [&StaticMeshes](FAsyncCardRepresentationTask* Task)
+		    {
+			    // Mark canceled is only a hint and should be non-blocking so only remove or cancel tasks that are either not started or already finished.
+			    if (Task->AsyncTask == nullptr || Task->AsyncTask->IsDone())
+			    {
+				    return StaticMeshes.Contains(Task->GenerateSource) || StaticMeshes.Contains(Task->StaticMesh);
+			    }
+
+				return false;
+		    }
+		);
 	}
 }
 
@@ -648,6 +827,8 @@ void FCardRepresentationAsyncQueue::BlockUntilAllBuildsComplete()
 void FCardRepresentationAsyncQueue::Build(FAsyncCardRepresentationTask* Task, FQueuedThreadPool& BuildThreadPool)
 {
 #if WITH_EDITOR
+	COOK_STAT(auto Timer = CardRepresentationCookStats::UsageStats.TimeSyncWork());
+	COOK_STAT(Timer.TrackCyclesOnly());
 	
 	// Editor 'force delete' can null any UObject pointers which are seen by reference collecting (eg UProperty or serialized)
 	if (Task->StaticMesh && Task->GenerateSource)
@@ -656,13 +837,15 @@ void FCardRepresentationAsyncQueue::Build(FAsyncCardRepresentationTask* Task, FQ
 
 		const FStaticMeshLODResources& LODModel = Task->GenerateSource->GetRenderData()->LODResources[0];
 
+		FMeshDataForDerivedDataTask MeshData;
+		MeshData.SourceMeshData = &Task->SourceMeshData;
+		MeshData.LODModel = &LODModel;
+		MeshData.SectionData = Task->SectionData;
+		MeshData.Bounds = (FBoxSphereBounds3f)Task->GenerateSource->GetRenderData()->Bounds;
+
 		Task->bSuccess = MeshUtilities->GenerateCardRepresentationData(
 			Task->StaticMesh->GetName(),
-			Task->SourceMeshData,
-			LODModel,
-			BuildThreadPool,
-			Task->SectionData,
-			Task->GenerateSource->GetRenderData()->Bounds,
+			MeshData,
 			Task->GenerateSource->GetRenderData()->LODResources[0].DistanceFieldData,
 			Task->MaxLumenMeshCards,
 			Task->bGenerateDistanceFieldAsIfTwoSided,

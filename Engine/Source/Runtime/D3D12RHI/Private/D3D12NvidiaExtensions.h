@@ -25,6 +25,7 @@
 		typedef struct GFSDK_Aftermath_ResourceHandle__* FResource;
 
 		void InitializeDevice(ID3D12Device* RootDevice);
+		void CreateShaderAssociations(float TimeLimitSeconds, uint32 FrameLimit);
 
 		FCommandList RegisterCommandList(ID3D12CommandList* D3DCommandList);
 		void UnregisterCommandList(FCommandList CommandList);

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Trace/Config.h"
+#include "Trace/Platform.h"
 
 #if TRACE_PRIVATE_MINIMAL_ENABLED && TRACE_PRIVATE_ALLOW_IMPORTANTS
 
@@ -50,11 +51,11 @@ extern FStatistics		GTraceStatistics;
 ////////////////////////////////////////////////////////////////////////////////
 static FCacheBuffer* Writer_CacheCreateBuffer(uint32 Size)
 {
+	const uint32 CacheBufferSize = sizeof(FCacheBuffer) + Size;
+	void* Block = Writer_MemoryAllocate(CacheBufferSize, alignof(FCacheBuffer));
 #if TRACE_PRIVATE_STATISTICS
-	GTraceStatistics.CacheAllocated += Size;
+	GTraceStatistics.CacheAllocated += CacheBufferSize;
 #endif
-
-	void* Block = Writer_MemoryAllocate(sizeof(FCacheBuffer) + Size, alignof(FCacheBuffer));
 	auto* Buffer = (FCacheBuffer*)Block;
 	Buffer->Size = Size;
 	Buffer->Remaining = Buffer->Size;
@@ -65,6 +66,8 @@ static FCacheBuffer* Writer_CacheCreateBuffer(uint32 Size)
 ////////////////////////////////////////////////////////////////////////////////
 static void Writer_CacheCommit(const FCacheBuffer* Collector)
 {
+	FProfilerScope _(__func__);
+	
 	// Check there's enough size to compress Data into.
 	uint32 InputSize = uint32(Collector->Size - Collector->Remaining);
 	uint32 EncodeMaxSize = GetEncodeMaxSize(InputSize);
@@ -103,6 +106,8 @@ static void Writer_CacheCommit(const FCacheBuffer* Collector)
 ////////////////////////////////////////////////////////////////////////////////
 void Writer_CacheData(uint8* Data, uint32 Size)
 {
+	FProfilerScope _(__func__);
+	
 	Writer_SendData(ETransportTid::Importants, Data, Size);
 
 	if (GCacheCollector == nullptr)
@@ -137,6 +142,8 @@ void Writer_CacheData(uint8* Data, uint32 Size)
 ////////////////////////////////////////////////////////////////////////////////
 void Writer_CacheOnConnect()
 {
+	FProfilerScope _(__func__);
+	
 	if (GCacheCollector == nullptr)
 	{
 		return;
@@ -176,12 +183,20 @@ void Writer_ShutdownCache()
 	for (FCacheBuffer* Buffer = GCacheHeadBuffer; Buffer != nullptr;)
 	{
 		FCacheBuffer* Next = Buffer->Next;
-		Writer_MemoryFree(Buffer, GCacheBufferSize);
+		const uint32 CacheBufferSize = Buffer->Size + sizeof(FCacheBuffer);
+		Writer_MemoryFree(Buffer, CacheBufferSize);
+#if TRACE_PRIVATE_STATISTICS
+		GTraceStatistics.CacheAllocated -= CacheBufferSize;
+#endif
 		Buffer = Next;
 	}
 
 	Writer_MemoryFree(GCacheActiveBuffer, GCacheBufferSize);
 	Writer_MemoryFree(GCacheCollector, GCacheCollectorSize);
+#if TRACE_PRIVATE_STATISTICS
+	GTraceStatistics.CacheAllocated -= GCacheBufferSize;
+	GTraceStatistics.CacheAllocated -= GCacheCollectorSize;
+#endif
 }
 
 } // namespace Private

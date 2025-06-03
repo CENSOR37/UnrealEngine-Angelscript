@@ -35,7 +35,7 @@
 #include "GenericPlatform/GenericPlatformCrashContext.h"
 #include "Windows/WindowsPlatformCrashContext.h"
 #include "HAL/PlatformOutputDevices.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 #include "GenericPlatform/GenericPlatformChunkInstall.h"
 #include "GenericPlatform/GenericPlatformDriver.h"
@@ -43,7 +43,7 @@
 #include "ProfilingDebugging/ExternalProfiler.h"
 
 // Resource includes.
-#include "Runtime/Launch/Resources/Windows/Resource.h"
+#include "Runtime/Launch/Resources/Windows/resource.h"
 
 #include "Windows/AllowWindowsPlatformTypes.h"
 THIRD_PARTY_INCLUDES_START
@@ -75,9 +75,21 @@ THIRD_PARTY_INCLUDES_END
 #include <fcntl.h>
 #include <io.h>
 
+#if PLATFORM_COMPILER_CLANG
+	#include <cpuid.h>
+#else
+	#include <intrin.h>
+#endif // PLATFORM_COMPILER_CLANG
+
 #include "Windows/AllowWindowsPlatformTypes.h"
 
 #include "FramePro/FrameProProfiler.h"
+
+// Collect extended storage information is only enabled if target has explicitly enabled it
+// Reason is because we've seen 6+ minutes stalls in the dcom ConnectServer call when compiling shaders
+#ifndef ALLOW_COLLECT_STORAGE_INFORMATION
+#define ALLOW_COLLECT_STORAGE_INFORMATION 0
+#endif
 
 // This might not be defined by Windows when maintaining backwards-compatibility to pre-Win8 builds
 #ifndef SM_CONVERTIBLESLATEMODE
@@ -96,6 +108,12 @@ static TAutoConsoleVariable<int32> CVarDriverDetectionMethod(
 	     "  4: Use Windows functions, use names such as DirectX Device (newest, most promising)\n"
 	     "  5: Use Windows SetupAPI functions"),
 	ECVF_RenderThreadSafe);
+
+#if PLATFORM_COMPILER_CLANG
+	#define UE_CPUID(Info, FunctionID) __cpuid(FunctionID, Info[0], Info[1], Info[2], Info[3]);
+#else
+	#define UE_CPUID(Info, FunctionID) __cpuid(Info, FunctionID);
+#endif //PLATFORM_COMPILER_CLANG
 
 int32 GetOSVersionsHelper( TCHAR* OutOSVersionLabel, int32 OSVersionLabelLength, TCHAR* OutOSSubVersionLabel, int32 OSSubVersionLabelLength )
 {
@@ -337,8 +355,8 @@ int32 GetOSVersionsHelper( TCHAR* OutOSVersionLabel, int32 OSVersionLabelLength,
 		ErrorCode |= FWindowsOSVersionHelper::ERROR_GETVERSIONEX_FAILED;
 	}
 
-	FCString::Strcpy(OutOSVersionLabel, OSVersionLabelLength, *OSVersionLabel);
-	FCString::Strcpy(OutOSSubVersionLabel, OSSubVersionLabelLength, *OSSubVersionLabel);
+	FCString::Strncpy(OutOSVersionLabel, *OSVersionLabel, OSVersionLabelLength);
+	FCString::Strncpy(OutOSSubVersionLabel, *OSSubVersionLabel, OSSubVersionLabelLength);
 
 	return ErrorCode;
 }
@@ -444,6 +462,8 @@ namespace
 
 	static bool CollectStorageInformation()
 	{
+#if ALLOW_COLLECT_STORAGE_INFORMATION
+
 		IWbemLocator* WbemLocator = nullptr;
 		IWbemServices* WbemServices = nullptr;
 
@@ -679,6 +699,8 @@ namespace
 		WbemLocator->Release();
 		FWindowsPlatformMisc::CoUninitialize();
 		FWindowsPlatformMisc::UpdateDriveFreeSpace();
+
+#endif // ALLOW_COLLECT_STORAGE_INFORMATION
 
 		return true;
 	}
@@ -930,7 +952,7 @@ void FWindowsPlatformMisc::PlatformInit()
 
 	// Get CPU info.
 	const FPlatformMemoryConstants& MemoryConstants = FPlatformMemory::GetConstants();
-	UE_LOG(LogInit, Log, TEXT("CPU Page size=%i, Cores=%i"), MemoryConstants.PageSize, FPlatformMisc::NumberOfCores() );
+	UE_LOG(LogInit, Log, TEXT("CPU Page size=%" SIZE_T_FMT ", Cores=%i"), MemoryConstants.PageSize, FPlatformMisc::NumberOfCores() );
 
 	// Timer resolution.
 	UE_LOG(LogInit, Log, TEXT("High frequency timer resolution =%f MHz"), 0.000001 / FPlatformTime::GetSecondsPerCycle() );
@@ -938,6 +960,7 @@ void FWindowsPlatformMisc::PlatformInit()
 	// Register on the game thread.
 	FWindowsPlatformStackWalk::RegisterOnModulesChanged();
 
+	// Collecting storage information using dcom services.
 	CollectStorageInformation();
 }
 
@@ -1252,57 +1275,14 @@ EProcessDiagnosticFlags FWindowsPlatformMisc::GetProcessDiagnostics()
 }
 #endif //!UE_BUILD_SHIPPING
 
-#if STATS || ENABLE_STATNAMEDEVENTS
-void FWindowsPlatformMisc::CustomNamedStat(const TCHAR* Text, float Value, const TCHAR* Graph, const TCHAR* Unit)
+void FWindowsPlatformMisc::AsymmetricThreadFenceHeavy()
 {
-	FRAMEPRO_DYNAMIC_CUSTOM_STAT(TCHAR_TO_WCHAR(Text), Value, TCHAR_TO_WCHAR(Graph), TCHAR_TO_WCHAR(Unit), FRAMEPRO_COLOUR(255,255,255));
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPlatformMisc::AsymmetricThreadFenceHeavy);
+
+	// The function generates an interprocessor interrupt (IPI) to all processors that are part of the current process affinity.
+	// It guarantees the visibility of write operations performed on one processor to the other processors.
+	FlushProcessWriteBuffers();
 }
-
-void FWindowsPlatformMisc::CustomNamedStat(const ANSICHAR* Text, float Value, const ANSICHAR* Graph, const ANSICHAR* Unit)
-{
-	FRAMEPRO_DYNAMIC_CUSTOM_STAT(Text, Value, Graph, Unit, FRAMEPRO_COLOUR(255,255,255));
-}
-
-void FWindowsPlatformMisc::BeginNamedEventFrame()
-{
-	FGenericPlatformMisc::TickStatNamedEvents();
-
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::FrameStart();
-#endif
-}
-
-void FWindowsPlatformMisc::BeginNamedEvent(const struct FColor& Color, const TCHAR* Text)
-{
-	FGenericPlatformMisc::StatNamedEvent(Text);
-
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PushEvent(Text);
-#elif UE_EXTERNAL_PROFILING_ENABLED
-	FExternalProfilerTrace::StartScopedEvent(Color, Text);
-#endif
-}
-
-void FWindowsPlatformMisc::BeginNamedEvent(const struct FColor& Color, const ANSICHAR* Text)
-{
-	FGenericPlatformMisc::StatNamedEvent(Text);
-
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PushEvent(Text);
-#elif UE_EXTERNAL_PROFILING_ENABLED
-	FExternalProfilerTrace::StartScopedEvent(Color, Text);
-#endif
-}
-
-void FWindowsPlatformMisc::EndNamedEvent()
-{
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PopEvent();
-#elif UE_EXTERNAL_PROFILING_ENABLED
-	FExternalProfilerTrace::EndScopedEvent();
-#endif
-}
-#endif // STATS || ENABLE_STATNAMEDEVENTS
 
 bool FWindowsPlatformMisc::IsRemoteSession()
 {
@@ -1311,14 +1291,40 @@ bool FWindowsPlatformMisc::IsRemoteSession()
 
 void FWindowsPlatformMisc::SetUTF8Output()
 {
-	CA_SUPPRESS(6031)
-	_setmode(_fileno(stdout), _O_U8TEXT);
+	// Unicode support requires the UTF-8 code page and the use of printf.
+	// Note that this impacts stdout whether or not a console is attached.
+	SetConsoleOutputCP(CP_UTF8);
 }
 
-void FWindowsPlatformMisc::LocalPrint( const TCHAR *Message )
+void FWindowsPlatformMisc::LocalPrint(const TCHAR* Message)
 {
 #if USE_DEBUG_LOGGING
-	OutputDebugString(Message);
+	// Use SRWLOCK directly until we have a trivially destructible FSharedMutex.
+	static SRWLOCK PrivateLock;
+	static PSRWLOCK Lock = (InitializeSRWLock(&PrivateLock), &PrivateLock);
+
+	// OutputDebugString has no documented maximum length but the OUTPUT_DEBUG_STRING_INFO
+	// type that receives debug strings in debuggers has a WORD count of bytes including
+	// the null terminator. Break up the string into parts if it exceeds this limit to
+	// avoid truncation in debuggers that do not scan for the null terminator.
+	constexpr int32 MaxOutputDebugStringLength = WORD_MAX / sizeof(TCHAR) - 1;
+	if (const int32 Len = FCString::Strlen(Message); LIKELY(Len <= MaxOutputDebugStringLength))
+	{
+		AcquireSRWLockShared(Lock);
+		OutputDebugString(Message);
+		ReleaseSRWLockShared(Lock);
+	}
+	else
+	{
+		AcquireSRWLockExclusive(Lock);
+		FStringView MessageView(Message, Len);
+		for (FString Part; !MessageView.IsEmpty(); MessageView.RightChopInline(MaxOutputDebugStringLength))
+		{
+			Part = MessageView.Left(MaxOutputDebugStringLength);
+			OutputDebugString(*Part);
+		}
+		ReleaseSRWLockExclusive(Lock);
+	}
 #endif
 }
 
@@ -1404,9 +1410,21 @@ const TCHAR* FWindowsPlatformMisc::GetSystemErrorMessage(TCHAR* OutBuffer, int32
 	return OutBuffer;
 }
 
-UE_AUTORTFM_ALWAYS_OPEN void FWindowsPlatformMisc::CreateGuid(FGuid& Result)
+void FWindowsPlatformMisc::CreateGuid(FGuid& Result)
 {
-	verify( CoCreateGuid( (GUID*)&Result )==S_OK );
+	if (AutoRTFM::IsTransactional())
+	{
+		Result = AutoRTFM::Open([]
+		{
+			FGuid Guid;
+			verify( CoCreateGuid( (GUID*)&Guid )==S_OK );
+			return Guid;
+		});
+	}
+	else
+	{
+		verify( CoCreateGuid( (GUID*)&Result )==S_OK );
+	}
 }
 
 class FWindowsDialog
@@ -2365,7 +2383,7 @@ bool FWindowsPlatformMisc::IsValidAbsolutePathFormat(const FString& Path)
 	}
 
 	// Find any unnamed directory changes
-	if ( bIsValid && (Path.Find(TEXT("//"))!=INDEX_NONE) || (Path.Find(TEXT("\\/"))!=INDEX_NONE) || (Path.Find(TEXT("/\\"))!=INDEX_NONE) || (Path.Find(TEXT("\\\\"))!=INDEX_NONE) )
+	if ( bIsValid && (Path.Find(TEXT("//"))!=INDEX_NONE || Path.Find(TEXT("\\/"))!=INDEX_NONE || Path.Find(TEXT("/\\"))!=INDEX_NONE || Path.Find(TEXT("\\\\"))!=INDEX_NONE) )
 	{
 		bIsValid = false;
 	}
@@ -2578,7 +2596,6 @@ int32 FWindowsPlatformMisc::NumberOfWorkerThreadsToSpawn()
 	static int32 MaxServerWorkerThreads = 4;
 
 	int32 MaxWorkerThreads = INT32_MAX;
-
 	int32 NumberOfCores = FWindowsPlatformMisc::NumberOfCores();
 	int32 NumberOfCoresIncludingHyperthreads = FWindowsPlatformMisc::NumberOfCoresIncludingHyperthreads();
 	int32 NumberOfThreads = 0;
@@ -2998,7 +3015,7 @@ private:
 #else
 		bool bSupportsTpause = false;
 		int CPUInfo[4];
-		__cpuid(CPUInfo, 0);
+		UE_CPUID(CPUInfo, 0);
 
 		if (CPUInfo[0] >= 7)
 		{
@@ -3045,7 +3062,7 @@ private:
 		} VendorResult;
 
 		int Args[4];
-		__cpuid(Args, 0);
+		UE_CPUID(Args, 0);
 
 		VendorResult.Dw.dw0 = Args[1];
 		VendorResult.Dw.dw1 = Args[3];
@@ -3067,7 +3084,7 @@ private:
 		int32 CPUInfo[4] = {-1};
 		const SIZE_T CPUInfoSize = sizeof( CPUInfo );
 
-		__cpuid( CPUInfo, 0x80000000 );
+		UE_CPUID(CPUInfo, 0x80000000);
 		const uint32 MaxExtIDs = CPUInfo[0];
 
 		if( MaxExtIDs >= 0x80000004 )
@@ -3076,7 +3093,7 @@ private:
 			const uint32 NumBrandStrings = 3;
 			for( uint32 Index = 0; Index < NumBrandStrings; Index++ )
 			{
-				__cpuid( CPUInfo, FirstBrandString + Index );
+				UE_CPUID(CPUInfo, FirstBrandString + Index);
 				FPlatformMemory::Memcpy( BrandString + CPUInfoSize * Index, CPUInfo, CPUInfoSize );
 			}
 		}
@@ -3091,7 +3108,7 @@ private:
 	 */
 	static void QueryCPUInfo(int Args[4])
 	{
-		__cpuid(Args, 1);
+		UE_CPUID(Args, 1);
 	}
 
 	/**
@@ -3104,7 +3121,7 @@ private:
 		int32 Result = 1;
 
 		int Args[4];
-		__cpuid(Args, 0x80000006);
+		UE_CPUID(Args, 0x80000006);
 
 		Result = Args[2] & 0xFF;
 		check(Result && !(Result & (Result - 1))); // assumed to be a power of two
@@ -3198,20 +3215,53 @@ uint32 FWindowsPlatformMisc::GetFeatureBits_X86()
 	uint32 MaxLeaf;
 
 	// Basic CPUID information
-	CpuId(CpuInfo, 0);
+	UE_CPUID(CpuInfo, 0);
 	MaxLeaf = CpuInfo[0];
 
 	// Basic feature flags
-	CpuId(CpuInfo, 1);
+	UE_CPUID(CpuInfo, 1);
 
 	FeatureBits |= (CpuInfo[3] & (1u << 26)) ? ECPUFeatureBits_X86::SSE2 : 0;
 	FeatureBits |= (CpuInfo[2] & (1u << 9)) ? ECPUFeatureBits_X86::SSSE3 : 0;
 	FeatureBits |= (CpuInfo[2] & (1u << 20)) ? ECPUFeatureBits_X86::SSE42 : 0;
-	FeatureBits |= (CpuInfo[2] & (1u << 28)) ? ECPUFeatureBits_X86::AVX : 0;
-	FeatureBits |= (CpuInfo[2] & (1u << 29)) ? ECPUFeatureBits_X86::F16C : 0;
 
-	// We don't have a feature flag we report for this, but we do use it later
-	bool has_popcnt = (CpuInfo[2] & (1u << 23)) != 0;
+	// Feature flags we don't report directly (because they need further checks), but use internally
+	bool bHasPopcnt = (CpuInfo[2] & (1u << 23)) != 0;
+	bool bHasOsXsave = (CpuInfo[2] & (1u << 27)) != 0;
+	bool bHasAVX = (CpuInfo[2] & (1u << 28)) != 0;
+	bool bHasF16C = (CpuInfo[2] & (1u << 29)) != 0;
+
+	// Get XCR0 if available (context save bits) - required for AVX and other extensions
+	// to test this, on Admin command prompt: (WARNING: this can brick your machine
+	// depending on your drivers. You might need to boot from a recovery/install USB
+	// image to undo if that's the case!)
+	//     bcdedit /set xsavedisable 1
+	// (be sure to "/set xsavedisable 0" again once you're done testing)
+	uint64 Xcr0 = 0;
+	if (bHasOsXsave)
+	{
+		Xcr0 = _xgetbv(0);
+	}
+
+	// Required context save bits to use AVX and AVX-512, respectively
+	bool bAVXContextSupport = (Xcr0 & 0x6) == 0x6;
+	bool bAVX512ContextSupport = (Xcr0 & 0xe6) == 0xe6;
+
+	// Combine these to determine effective AVX support
+	if (bAVXContextSupport)
+	{
+		if (bHasAVX)
+		{
+			FeatureBits |= ECPUFeatureBits_X86::AVX;
+		}
+
+		// Even though F16C does not require using AVX registers, the relevant instructions
+		// fault if XSAVE support is disabled
+		if (bHasF16C)
+		{
+			FeatureBits |= ECPUFeatureBits_X86::F16C;
+		}
+	}
 
 	if (MaxLeaf >= 7)
 	{
@@ -3226,13 +3276,12 @@ uint32 FWindowsPlatformMisc::GetFeatureBits_X86()
 		// Also only report AVX or the BMIs if POPCNT is present; all processors I know of
 		// have either both or neither, and it's convenient for us to be able to assume
 		// that either BMI1/BMI2 or AVX2 implies POPCNT.
-		if ((FeatureBits & ECPUFeatureBits_X86::AVX) && has_popcnt)
+		if (bAVXContextSupport && bHasAVX && bHasPopcnt)
 		{
-			if (CpuInfo[1] & (1u << 3))	FeatureBits |= ECPUFeatureBits_X86::BMI1;
-			if (CpuInfo[1] & (1u << 8))	FeatureBits |= ECPUFeatureBits_X86::BMI2;
-
-			// OS must save YMM registers between context switch
-			bool OsSavesAvxRegs = (_xgetbv(0) & 6) == 6;
+			// These don't actually require XSAVE support to use, but let's not increase
+			// the size of the testing matrix further.
+			FeatureBits |= (CpuInfo[1] & (1u << 3)) ? ECPUFeatureBits_X86::BMI1 : 0;
+			FeatureBits |= (CpuInfo[1] & (1u << 8)) ? ECPUFeatureBits_X86::BMI2 : 0;
 
 			// In addition to the above, only report AVX2 if BMI1 (and thus LZCNT/TZCNT)
 			// are also reported present; finally VC++ with /arch:AVX2 will emit BMI2
@@ -3242,20 +3291,29 @@ uint32 FWindowsPlatformMisc::GetFeatureBits_X86()
 			// In practice this is not a limitation, AVX2 and BMI2 are a package deal on
 			// all uArchs I'm aware of.
 			const uint32 Avx2Bits = (1u << 3) /* BMI1 */ | (1u << 5) /* AVX2 */ | (1u << 8) /* BMI2 */;
-			if (((CpuInfo[1] & Avx2Bits) == Avx2Bits) && OsSavesAvxRegs)
+			if ((CpuInfo[1] & Avx2Bits) == Avx2Bits)
+			{
 				FeatureBits |= ECPUFeatureBits_X86::AVX2;
+			}
 
-			// For us to report AVX512, we want the Skylake feature set
-			const uint32 Avx512Bits = (1u << 31) /* AVX512VL */ | (1u << 30) /* AVX512BW */ | (1u << 17) /* AVX512DQ */ | (1u << 16) /* AVX512F */;
-			if ((CpuInfo[1] & Avx512Bits) == Avx512Bits)
-				FeatureBits |= ECPUFeatureBits_X86::AVX512;
+			if (bAVX512ContextSupport)
+			{
+				// For us to report AVX512, we want the Skylake feature set
+				const uint32 Avx512Bits = (1u << 31) /* AVX512VL */ | (1u << 30) /* AVX512BW */ | (1u << 17) /* AVX512DQ */ | (1u << 16) /* AVX512F */;
+				if ((CpuInfo[1] & Avx512Bits) == Avx512Bits)
+				{
+					FeatureBits |= ECPUFeatureBits_X86::AVX512;
+				}
 
-			// Use the VBMI2 bit (set on ICL+) to set the NOCAVEATS flag. This is available
-			// on a generation of cores where AVX-512 has no major clock penalty anymore so
-			// whether to use AVX-512 or not is a much more straightforward calculation,
-			// and not so dependent on what else is running at the same time.
-			if (CpuInfo[2] & (1u << 6))
-				FeatureBits |= ECPUFeatureBits_X86::AVX512_NOCAVEATS;
+				// Use the VBMI2 bit (set on ICL+) to set the NOCAVEATS flag. This is available
+				// on a generation of cores where AVX-512 has no major clock penalty anymore so
+				// whether to use AVX-512 or not is a much more straightforward calculation,
+				// and not so dependent on what else is running at the same time.
+				if (CpuInfo[2] & (1u << 6))
+				{
+					FeatureBits |= ECPUFeatureBits_X86::AVX512_NOCAVEATS;
+				}
+			}
 		}
 	}
 
@@ -3275,6 +3333,128 @@ bool FWindowsPlatformMisc::HasAVX2InstructionSupport()
 #else
 	return CheckFeatureBit_X86(ECPUFeatureBits_X86::AVX2);
 #endif
+}
+
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <tbs.h>
+bool FWindowsPlatformMisc::HasTPM2Support()
+{
+	auto HasTPM2SupportInternal = []() -> bool
+	{
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+#pragma comment(lib, "tbs.lib")
+		TPM_DEVICE_INFO TpmInfo;
+		FMemory::Memzero(TpmInfo);
+		if (Tbsi_GetDeviceInfo(sizeof(TpmInfo), &TpmInfo) == TBS_SUCCESS)
+		{
+			return TpmInfo.tpmVersion == TPM_VERSION_20;
+		}
+#else
+		// Until _WIN32_WINNT is set to _WIN32_WINNT_WIN8 we will need to check TPM status dynamically
+		if (void* hTbs = FPlatformProcess::GetDllHandle(TEXT("tbs.dll")))
+		{
+			struct TPM_DEVICE_INFO
+			{
+				UINT32 structVersion;
+				UINT32 tpmVersion; // 1.2 = 1, 2.0 = 2
+				UINT32 tpmInterfaceType;
+				UINT32 tpmImpRevision;
+			};
+			// https://learn.microsoft.com/en-us/windows/win32/api/tbs/nf-tbs-tbsi_getdeviceinfo
+			typedef TBS_RESULT (WINAPI *pfnTbsiGetDeviceInfo)(UINT32 Size, PVOID Info);
+			if (const pfnTbsiGetDeviceInfo Tbsi_GetDeviceInfo = reinterpret_cast<pfnTbsiGetDeviceInfo>(FPlatformProcess::GetDllExport(hTbs, TEXT("Tbsi_GetDeviceInfo"))))
+			{
+				TPM_DEVICE_INFO TpmInfo;
+				FMemory::Memzero(TpmInfo);
+				if (Tbsi_GetDeviceInfo(sizeof(TpmInfo), &TpmInfo) == TBS_SUCCESS)
+				{
+					FPlatformProcess::FreeDllHandle(hTbs);
+					return TpmInfo.tpmVersion == 2;
+				}
+				UE_LOG(LogWindows, Warning, TEXT("Failed to retrieve TPM device information"));
+			}
+			else
+			{
+				UE_LOG(LogWindows, Warning, TEXT("Failed to load proc address for Tbsi_GetDeviceInfo"));
+			}
+			FPlatformProcess::FreeDllHandle(hTbs);
+		}
+		else
+		{
+			UE_LOG(LogWindows, Warning, TEXT("Failed to load tbs.dll"));
+		}
+#endif
+		return false;
+	};
+	static bool bSupportsTpm2 = HasTPM2SupportInternal();
+	return bSupportsTpm2;
+}
+
+#include "winternl.h"
+#include "ntstatus.h"
+bool FWindowsPlatformMisc::HasSecureBootSupport()
+{
+	auto HasSecureBootSupportInternal = []() -> bool
+	{
+		if (void* hNtDll = FPlatformProcess::GetDllHandle(TEXT("ntdll.dll")))
+		{
+			// Using an undocumented SYSTEM_INFORMATION_CLASS type SYSTEM_SECUREBOOT_INFORMATION
+			static SYSTEM_INFORMATION_CLASS SecureBootInformationClassId = static_cast<SYSTEM_INFORMATION_CLASS>(0x91);
+			struct SYSTEM_SECUREBOOT_INFORMATION
+			{
+				bool bSecureBootEnabled;
+				bool bSecureBootCapable;
+			};
+			// https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation
+			typedef NTSTATUS (*pfnNtQuerySystemInformation)(SYSTEM_INFORMATION_CLASS SystemInformationClass, PVOID SystemInformation, ULONG SystemInformationLength, PULONG ReturnLength);
+			if (const pfnNtQuerySystemInformation fnNtQuerySystemInformation = reinterpret_cast<pfnNtQuerySystemInformation>(FPlatformProcess::GetDllExport(hNtDll, TEXT("NtQuerySystemInformation"))))
+			{
+				SYSTEM_SECUREBOOT_INFORMATION SecureBootInfo;
+				FMemory::Memzero(SecureBootInfo);
+				if (fnNtQuerySystemInformation(SecureBootInformationClassId, &SecureBootInfo, sizeof(SecureBootInfo), nullptr) == STATUS_SUCCESS)
+				{
+					FPlatformProcess::FreeDllHandle(hNtDll);
+					return SecureBootInfo.bSecureBootCapable;
+				}
+				UE_LOG(LogWindows, Warning, TEXT("Failed to retrieve secure boot information"));
+			}
+			else
+			{
+				UE_LOG(LogWindows, Warning, TEXT("Failed to load proc address for NtQuerySystemInformation"));
+			}
+			FPlatformProcess::FreeDllHandle(hNtDll);
+		}
+		else
+		{
+			UE_LOG(LogWindows, Warning, TEXT("Failed to load ntdll.dll"));
+		}
+		return false;
+	};
+	static bool bHasSecureBootSupport = HasSecureBootSupportInternal();
+	return bHasSecureBootSupport;
+}
+#include "Windows/HideWindowsPlatformTypes.h"
+
+bool FWindowsPlatformMisc::SupportsWindows11()
+{
+	static struct FWindows11SupportCheck
+	{
+		bool bSupported;
+		
+		FWindows11SupportCheck()
+		{
+			// https://www.microsoft.com/en-us/windows/windows-11-specifications?r=1
+			// Note that this check is mostly complete, but does not check for:
+			// - Whether the CPU is on Microsoft's approved processor list https://aka.ms/CPUlist
+			// - DX12 Support
+			bSupported = HasTPM2Support();
+			bSupported &= HasSecureBootSupport();
+			bSupported &= NumberOfCores() >= 2;
+			bSupported &= FPlatformMemory::GetPhysicalGBRam() >= 4;
+		}
+	} Win11Check;
+	
+	return Win11Check.bSupported;
 }
 
 #include "Windows/AllowWindowsPlatformTypes.h"
@@ -4021,22 +4201,55 @@ FText FWindowsPlatformMisc::GetFileManagerName()
 	return NSLOCTEXT("WindowsPlatform", "FileManagerName", "Explorer");
 }
 
+static bool IsRunningOnBatteryInternal(SYSTEM_POWER_STATUS Status)
+{
+	BYTE BatteryPresentFlags = 4  // Critical-the battery capacity is at less than five percent.
+		| 2  // Low-the battery capacity is at less than 33 percent.
+		| 1  // High-the battery capacity is at more than 66 percent.
+		| 8; // Charging.
+
+	BYTE BatteryNotPresentFlags = 128; // No system battery.
+
+	bool BatteryPresent = ((Status.BatteryFlag & BatteryPresentFlags) != 0) && ((Status.BatteryFlag & BatteryNotPresentFlags) == 0);
+
+	// We also need to check for 0, which means "the battery is not being charged and the battery capacity is between low and high".
+	return BatteryPresent || Status.BatteryFlag == 0;
+}
+
 bool FWindowsPlatformMisc::IsRunningOnBattery()
 {
-	SYSTEM_POWER_STATUS status;
-	GetSystemPowerStatus(&status);
-	switch(status.BatteryFlag)
+	SYSTEM_POWER_STATUS Status;
+	if (GetSystemPowerStatus(&Status) == 0)
 	{
-	case 4://	"Critical-the battery capacity is at less than five percent"
-	case 2://	"Low-the battery capacity is at less than 33 percent"
-	case 1://	"High-the battery capacity is at more than 66 percent"
-	case 8://	"Charging"
-		return true;
-	case 128://	"No system battery" - desktop, NB: UPS don't count as batteries under Windows
-	case 255://	"Unknown status-unable to read the battery flag information"
-	default:
 		return false;
 	}
+	return IsRunningOnBatteryInternal(Status);
+}
+
+int FWindowsPlatformMisc::GetBatteryLevel()
+{
+	SYSTEM_POWER_STATUS Status;
+	if (GetSystemPowerStatus(&Status) == 0 || !IsRunningOnBatteryInternal(Status))
+	{
+		return -1; 
+	}
+	if (Status.BatteryLifePercent == 255)
+	{
+		return -1; // Unknown battery status
+	}
+	return Status.BatteryLifePercent;
+}
+
+bool FWindowsPlatformMisc::IsUsingBatterySaver()
+{
+	SYSTEM_POWER_STATUS Status;
+	if (GetSystemPowerStatus(&Status) == 0 || !IsRunningOnBatteryInternal(Status))
+	{
+		return false;
+	}
+	// A SystemStatusFlag value of 1 indicates battery saver is enabled
+	// https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-system_power_status
+	return Status.SystemStatusFlag == 1;
 }
 
 FString FWindowsPlatformMisc::GetOperatingSystemId()
@@ -4045,6 +4258,38 @@ FString FWindowsPlatformMisc::GetOperatingSystemId()
 	// more info on this key can be found here: http://stackoverflow.com/questions/99880/generating-a-unique-machine-id
 	QueryRegKey(HKEY_LOCAL_MACHINE, TEXT("Software\\Microsoft\\Cryptography"), TEXT("MachineGuid"), Result);
 	return Result;
+}
+
+FString FWindowsPlatformMisc::GetHostArchitecture()
+{
+#if defined(_M_ARM64EC) || defined(_M_ARM64)
+
+	// these build targets can only run on arm64 (assuming there's no emulation)
+	return TEXT("arm64");
+
+#else
+
+	// try to find new Windows 10+ API
+#pragma warning( push )
+#pragma warning( disable: 4191 )	// unsafe conversion from 'type of expression' to 'type required'
+#pragma warning( disable: 6387 )	// 'GetModuleHandleW("kernel32")' could be '0'
+	typedef BOOL( WINAPI *LPFN_IsWow64Process2)(HANDLE, USHORT*, USHORT*);
+	LPFN_IsWow64Process2 fnIsWow64Process2 = (LPFN_IsWow64Process2)GetProcAddress( GetModuleHandle(TEXT("kernel32")), "IsWow64Process2" );
+#pragma warning( pop )
+
+	USHORT ProcessMachine, NativeMachine;
+	if (fnIsWow64Process2 != nullptr && fnIsWow64Process2(::GetCurrentProcess(), &ProcessMachine, &NativeMachine) )
+	{
+		if (NativeMachine == IMAGE_FILE_MACHINE_ARM64)
+		{
+			return TEXT("arm64");
+		}
+	}
+
+	// assume normal x64 by default
+	return "x64";
+
+#endif
 }
 
 
@@ -4173,3 +4418,5 @@ const FPlatformDriveStats* FWindowsPlatformMisc::GetDriveStats(WIDECHAR DriveLet
 	}
 	return nullptr;
 }
+
+#undef UE_CPUID

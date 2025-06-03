@@ -40,6 +40,24 @@ bool UCustomizableObjectNode::IsSingleOutputNode() const
 }
 
 
+UEdGraphPin* UCustomizableObjectNode::CustomCreatePinSimple(EEdGraphPinDirection Direction, const FName& Category, bool bIsArray)
+{
+	const FName NewPinName = UEdGraphSchema_CustomizableObject::GetPinCategoryName(Category);
+	const FText NewPinFriendlyName = UEdGraphSchema_CustomizableObject::GetPinCategoryFriendlyName(Category);
+
+	UEdGraphPin* Pin = CreatePin(Direction, Category, NewPinName);
+	check(Pin);
+	Pin->PinFriendlyName = NewPinFriendlyName;
+	
+	if (bIsArray)
+	{
+		Pin->PinType.ContainerType = EPinContainerType::Array;
+	}
+
+	return Pin;
+}
+
+
 UEdGraphPin* UCustomizableObjectNode::CustomCreatePin(EEdGraphPinDirection Direction, const FName& Type, const FName& Name, bool bIsArray)
 {
 	UEdGraphPin* Pin = CreatePin(Direction, Type, Name);
@@ -85,21 +103,21 @@ void UCustomizableObjectNode::PostEditChangeProperty(FPropertyChangedEvent& Prop
 }
 
 
-TSharedPtr<ICustomizableObjectEditor> UCustomizableObjectNode::GetGraphEditor() const
+TSharedPtr<FCustomizableObjectGraphEditorToolkit> UCustomizableObjectNode::GetGraphEditor() const
 {
 	const UCustomizableObject* CustomizableObject = Cast<UCustomizableObject>(GetCustomizableObjectGraph()->GetOuter());
 
-	TSharedPtr<ICustomizableObjectEditor> CustomizableObjectEditor;
+	TSharedPtr<FCustomizableObjectGraphEditorToolkit> CustomizableObjectEditor;
 	if (CustomizableObject)
 	{
 		TSharedPtr< IToolkit > FoundAssetEditor = FToolkitManager::Get().FindEditorForAsset(CustomizableObject);
 		if (FoundAssetEditor.IsValid())
 		{
-			return StaticCastSharedPtr<ICustomizableObjectEditor>(FoundAssetEditor);
+			return StaticCastSharedPtr<FCustomizableObjectGraphEditorToolkit>(FoundAssetEditor);
 		}
 	}
 
-	return TSharedPtr<ICustomizableObjectEditor>();
+	return TSharedPtr<FCustomizableObjectGraphEditorToolkit>();
 }
 
 
@@ -429,9 +447,15 @@ bool UCustomizableObjectNode::IsAffectedByLOD() const
 }
 
 
-TArray<FString>* UCustomizableObjectNode::GetEnableTags()
+TArray<FString> UCustomizableObjectNode::GetEnableTags(TArray<const UCustomizableObjectNodeMacroInstance*>* MacroContext)
 { 
-	return nullptr; 
+	return TArray<FString>(); 
+}
+
+
+TArray<FString>* UCustomizableObjectNode::GetEnableTagsArray()
+{
+	return nullptr;
 }
 
 
@@ -475,7 +499,7 @@ bool UCustomizableObjectNode::FindNodeForInternalTag(const FString& Tag, UCustom
 	}
 
 	// Scan all potential receivers
-	UCustomizableObject* ThisNodeObject = GetRootObject(*this);
+	UCustomizableObject* ThisNodeObject = GraphTraversal::GetObject(*this);
 	UCustomizableObject* RootObject = GraphTraversal::GetRootObject(ThisNodeObject);
 
 	TSet<UCustomizableObject*> AllCustomizableObject;
@@ -675,9 +699,9 @@ int32 UCustomizableObjectNode::GetLOD() const
 			{
 				for (UEdGraphPin* LinkedPin : FollowOutputPinArray(*Pin))
 				{
-					if (UCustomizableObjectNodeComponentMeshBase* ComponentMesh = Cast<UCustomizableObjectNodeComponentMeshBase>(LinkedPin->GetOwningNode()))
+					if (ICustomizableObjectNodeComponentMeshInterface* ComponentMesh = Cast<ICustomizableObjectNodeComponentMeshInterface>(LinkedPin->GetOwningNode()))
 					{
-						return ComponentMesh->LODPins.IndexOfByPredicate([&](const FEdGraphPinReference& LODPin)
+						return ComponentMesh->GetLODPins().IndexOfByPredicate([&](const FEdGraphPinReference& LODPin)
 						{
 							return LinkedPin == LODPin.Get();
 						});
@@ -758,6 +782,29 @@ UCustomizableObjectNodePinData* UCustomizableObjectNode::GetPinData(const UEdGra
 	{
 		return nullptr;
 	}
+}
+
+
+bool UCustomizableObjectNode::IsNodeSupportedInMacros() const
+{
+	return true;
+}
+
+
+bool UCustomizableObjectNode::IsInMacro() const
+{
+	if (UCustomizableObjectGraph* Graph = Cast<UCustomizableObjectGraph>(GetGraph()))
+	{
+		return Graph->IsMacro();
+	}
+	
+	return false;
+}
+
+
+bool UCustomizableObjectNode::CreateStaticStringPinWidget() const
+{
+	return true;
 }
 
 

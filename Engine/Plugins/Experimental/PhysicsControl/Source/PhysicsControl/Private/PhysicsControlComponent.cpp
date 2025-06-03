@@ -3,7 +3,7 @@
 #include "PhysicsControlComponent.h"
 #include "PhysicsControlLog.h"
 #include "PhysicsControlRecord.h"
-#include "PhysicsControlComponentHelpers.h"
+#include "PhysicsControlHelpers.h"
 #include "PhysicsControlOperatorNameGeneration.h"
 
 #include "PhysicsEngine/ConstraintInstance.h"
@@ -21,7 +21,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/Texture2D.h"
 
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 
 DECLARE_CYCLE_STAT(TEXT("PhysicsControl UpdateTargetCaches"), STAT_PhysicsControl_UpdateTargetCaches, STATGROUP_Anim);
 DECLARE_CYCLE_STAT(TEXT("PhysicsControl UpdateControls"), STAT_PhysicsControl_UpdateControls, STATGROUP_Anim);
@@ -1207,11 +1207,10 @@ bool UPhysicsControlComponent::SetControlTargetOrientation(
 	{
 		if (AngularVelocityDeltaTime != 0)
 		{
-			FQuat OldQ = Record->ControlTarget.TargetOrientation.Quaternion();
+			const FQuat OldQ = Record->ControlTarget.TargetOrientation.Quaternion();
 			const FQuat OrientationQ = Orientation.Quaternion();
-			OldQ.EnforceShortestArcWith(OrientationQ);
 			// Note that quats multiply in the opposite order to TMs
-			const FQuat DeltaQ = OrientationQ * OldQ.Inverse();
+			const FQuat DeltaQ = (OrientationQ * OldQ.Inverse()).GetShortestArcWith(FQuat::Identity);
 			Record->ControlTarget.TargetAngularVelocity =
 				DeltaQ.ToRotationVector() / (UE_TWO_PI * AngularVelocityDeltaTime);
 		}
@@ -1358,12 +1357,10 @@ bool UPhysicsControlComponent::SetControlTargetPoses(
 
 		if (VelocityDeltaTime != 0)
 		{
-			FQuat OldQ = Record->ControlTarget.TargetOrientation.Quaternion();
-			OldQ.EnforceShortestArcWith(OrientationQ);
+			const FQuat OldQ = Record->ControlTarget.TargetOrientation.Quaternion();
 			// Note that quats multiply in the opposite order to TMs
-			FQuat DeltaQ = OrientationQ * OldQ.Inverse();
-			Record->ControlTarget.TargetAngularVelocity =
-				DeltaQ.ToRotationVector() / (UE_TWO_PI * VelocityDeltaTime);
+			FQuat DeltaQ = (OrientationQ * OldQ.Inverse()).GetShortestArcWith(FQuat::Identity);
+			Record->ControlTarget.TargetAngularVelocity = DeltaQ.ToRotationVector() / (UE_TWO_PI * VelocityDeltaTime);
 
 			Record->ControlTarget.TargetVelocity =
 				(Position - Record->ControlTarget.TargetPosition) / VelocityDeltaTime;

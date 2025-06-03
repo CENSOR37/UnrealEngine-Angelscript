@@ -11,6 +11,8 @@
 #include "AudioCompressionSettings.h"
 #include "WindowsTargetSettings.generated.h"
 
+#define UE_API WINDOWSTARGETPLATFORMSETTINGS_API
+
 UENUM()
 enum class ECompilerVersion : uint8
 {
@@ -35,14 +37,14 @@ enum class EDefaultGraphicsRHI : uint8
  * WindowsTargetPlatform, really early during the startup sequence before the CDO has been constructed, so its config 
  * settings are read manually from there.
  */
-UCLASS(config=Engine, defaultconfig)
-class WINDOWSTARGETPLATFORMSETTINGS_API UWindowsTargetSettings
+UCLASS(MinimalAPI, config=Engine, defaultconfig)
+class UWindowsTargetSettings
 	: public UObject
 {
 public:
 	GENERATED_UCLASS_BODY()
 
-	virtual void PostInitProperties() override;
+	UE_API virtual void PostInitProperties() override;
 
 	/** Select which RHI to use. Make sure its also selected as a Targeted RHI. Requires Editor restart. */
 	UPROPERTY(EditAnywhere, config, Category="Targeted RHIs", Meta = (DisplayName = "Default RHI", ConfigRestartRequired = true))
@@ -60,6 +62,10 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "Rendering", Meta = (ConfigRestartRequired = true))
 	TArray<FString> VulkanTargetedShaderFormats;
 
+	/** Whether to include Nanite Fallback Meshes in cooked builds for Windows. Can be overriden for specific assets in Static Mesh Editor. */
+	UPROPERTY(config, EditAnywhere, Category = "Renderer", meta = (DisplayName = "Generate Nanite Fallback Meshes", ConfigRestartRequired = true))
+	bool bGenerateNaniteFallbackMeshes = true;
+
 	/** The compiler version to use for this project. May be different to the chosen IDE. */
 	UPROPERTY(EditAnywhere, config, Category = "Toolchain", Meta = (DisplayName = "Compiler Version"))
 	ECompilerVersion Compiler;
@@ -69,11 +75,11 @@ public:
 	int32 AudioSampleRate;
 
 	/** The amount of audio to compute each callback block. Lower values decrease latency but may increase CPU cost. */
-	UPROPERTY(config, EditAnywhere, Category = "Audio", meta = (ClampMin = "64", ClampMax = "4096", DisplayName = "Callback Buffer Size"))
+	UPROPERTY(config, EditAnywhere, Category = "Audio", meta = (ClampMin = "64", ClampMax = "4096", DisplayName = "Callback Buffer Size", ConfigRestartRequired = true))
 	int32 AudioCallbackBufferFrameSize;
 
 	/** The number of buffers to keep enqueued. More buffers increases latency, but can compensate for variable compute availability in audio callbacks on some platforms. */
-	UPROPERTY(config, EditAnywhere, Category = "Audio", meta = (ClampMin = "1", UIMin = "1", DisplayName = "Number of Buffers To Enqueue"))
+	UPROPERTY(config, EditAnywhere, Category = "Audio", meta = (ClampMin = "1", UIMin = "1", DisplayName = "Number of Buffers To Enqueue", ConfigRestartRequired = true))
 	int32 AudioNumBuffersToEnqueue;
 
 	/** The max number of channels (voices) to limit for this platform. The max channels used will be the minimum of this value and the global audio quality settings. A value of 0 will not apply a platform channel count max. */
@@ -152,3 +158,5 @@ public:
 	}
 
 };
+
+#undef UE_API

@@ -9,6 +9,7 @@
 #include "Engine/EngineBaseTypes.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/ScopeRWLock.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "SystemSettings.h"
 
 static bool IsValidNameChar(TCHAR c)
@@ -214,7 +215,7 @@ int32 FEngineShowFlags::FindIndexByName(const TCHAR* Name, const TCHAR* CommaSep
 
 		#include "ShowFlagsValues.inl" // IWYU pragma: keep
 
-		ECustomShowFlag CustomFlagIndex = FindCustomShowFlagByName(Name);
+		ECustomShowFlag CustomFlagIndex = FindCustomShowFlagByName(Search);
 		if (CustomFlagIndex != ECustomShowFlag::None)
 		{
 			return SF_FirstCustom + (uint32)CustomFlagIndex;
@@ -265,7 +266,6 @@ FString FEngineShowFlags::FindNameByIndex(uint32 InIndex)
 		#include "ShowFlagsValues.inl" // IWYU pragma: keep
 	default:
 		return GetCustomShowFlagName(ECustomShowFlag(InIndex - SF_FirstCustom));
-		break;
 	}
 
 	return Name;
@@ -327,7 +327,6 @@ void ApplyViewMode(EViewModeIndex ViewModeIndex, bool bPerspective, FEngineShowF
 		case VMI_MeshUVDensityAccuracy:
 		case VMI_MaterialTextureScaleAccuracy:
 		case VMI_RequiredTextureResolution:
-		case VMI_VirtualTexturePendingMips:
 		case VMI_LODColoration:
 		case VMI_HLODColoration:
 			bPostProcessing = false;
@@ -394,6 +393,7 @@ void ApplyViewMode(EViewModeIndex ViewModeIndex, bool bPerspective, FEngineShowF
 	EngineShowFlags.SetVisualizeSubstrate(ViewModeIndex == VMI_VisualizeSubstrate);
 	EngineShowFlags.SetVisualizeGroom(ViewModeIndex == VMI_VisualizeGroom);
 	EngineShowFlags.SetVisualizeVirtualShadowMap(ViewModeIndex == VMI_VisualizeVirtualShadowMap);
+	EngineShowFlags.SetVisualizeVirtualTexture(ViewModeIndex == VMI_VisualizeVirtualTexture);
 	EngineShowFlags.SetVisualizeLightCulling(ViewModeIndex == VMI_LightComplexity);
 	EngineShowFlags.SetShaderComplexity(ViewModeIndex == VMI_ShaderComplexity || ViewModeIndex == VMI_QuadOverdraw || ViewModeIndex == VMI_ShaderComplexityWithQuadOverdraw);
 	EngineShowFlags.SetQuadOverdraw(ViewModeIndex == VMI_QuadOverdraw);
@@ -402,7 +402,6 @@ void ApplyViewMode(EViewModeIndex ViewModeIndex, bool bPerspective, FEngineShowF
 	EngineShowFlags.SetMeshUVDensityAccuracy(ViewModeIndex == VMI_MeshUVDensityAccuracy);
 	EngineShowFlags.SetMaterialTextureScaleAccuracy(ViewModeIndex == VMI_MaterialTextureScaleAccuracy);
 	EngineShowFlags.SetRequiredTextureResolution(ViewModeIndex == VMI_RequiredTextureResolution);
-	EngineShowFlags.SetVirtualTexturePendingMips(ViewModeIndex == VMI_VirtualTexturePendingMips);
 	EngineShowFlags.SetStationaryLightOverlap(ViewModeIndex == VMI_StationaryLightOverlap);
 	EngineShowFlags.SetLightMapDensity(ViewModeIndex == VMI_LightmapDensity || ViewModeIndex == VMI_LitLightmapDensity);
 	EngineShowFlags.SetPostProcessing(bPostProcessing);
@@ -479,6 +478,14 @@ void EngineShowFlagOverride(EShowFlagInitMode ShowFlagInitMode, EViewModeIndex V
 		}
 	}
 
+	{
+		static const auto ICVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("r.AlphaInvertPass"));
+		if (ICVar->GetValueOnGameThread())
+		{
+			EngineShowFlags.SetAlphaInvert(true); 
+		}
+	}
+
 	if (!IsRayTracingEnabled())
 	{
 		EngineShowFlags.SetPathTracing(false);
@@ -516,7 +523,6 @@ void EngineShowFlagOverride(EShowFlagInitMode ShowFlagInitMode, EViewModeIndex V
 			ViewModeIndex == VMI_MeshUVDensityAccuracy ||
 			ViewModeIndex == VMI_MaterialTextureScaleAccuracy ||
 			ViewModeIndex == VMI_RequiredTextureResolution ||
-			ViewModeIndex == VMI_VirtualTexturePendingMips ||
 			ViewModeIndex == VMI_LightmapDensity ||
 			ViewModeIndex == VMI_LitLightmapDensity)
 		{
@@ -541,7 +547,6 @@ void EngineShowFlagOverride(EShowFlagInitMode ShowFlagInitMode, EViewModeIndex V
 			ViewModeIndex == VMI_MeshUVDensityAccuracy ||
 			ViewModeIndex == VMI_MaterialTextureScaleAccuracy ||
 			ViewModeIndex == VMI_RequiredTextureResolution ||
-			ViewModeIndex == VMI_VirtualTexturePendingMips ||
 			ViewModeIndex == VMI_LODColoration ||
 			ViewModeIndex == VMI_HLODColoration ||
 			ViewModeIndex == VMI_VisualizeGPUSkinCache ||
@@ -579,8 +584,7 @@ void EngineShowFlagOverride(EShowFlagInitMode ShowFlagInitMode, EViewModeIndex V
 		if (ViewModeIndex == VMI_PrimitiveDistanceAccuracy ||
 			ViewModeIndex == VMI_MeshUVDensityAccuracy ||
 			ViewModeIndex == VMI_MaterialTextureScaleAccuracy || 
-			ViewModeIndex == VMI_RequiredTextureResolution ||
-			ViewModeIndex == VMI_VirtualTexturePendingMips)
+			ViewModeIndex == VMI_RequiredTextureResolution)
 		{
 			EngineShowFlags.SetDecals(false); // Decals require the use of FDebugPSInLean.
 			EngineShowFlags.SetParticles(false); // FX are fully streamed.
@@ -772,9 +776,9 @@ EViewModeIndex FindViewMode(const FEngineShowFlags& EngineShowFlags)
 	{
 		return VMI_RequiredTextureResolution;
 	}
-	else if (EngineShowFlags.VirtualTexturePendingMips)
+	else if (EngineShowFlags.VisualizeVirtualTexture)
 	{
-		return VMI_RequiredTextureResolution;
+		return VMI_VisualizeVirtualTexture;
 	}
 	else if (EngineShowFlags.ShaderComplexity)
 	{
@@ -882,7 +886,6 @@ const TCHAR* GetViewModeName(EViewModeIndex ViewModeIndex)
 		case VMI_MeshUVDensityAccuracy:		return TEXT("MeshUVDensityAccuracy");
 		case VMI_MaterialTextureScaleAccuracy: return TEXT("MaterialTextureScaleAccuracy");
 		case VMI_RequiredTextureResolution: return TEXT("RequiredTextureResolution");
-		case VMI_VirtualTexturePendingMips:	return TEXT("VirtualTexturePendingMips");
 		case VMI_StationaryLightOverlap:	return TEXT("StationaryLightOverlap");
 		case VMI_LightmapDensity:			return TEXT("LightmapDensity");
 		case VMI_LitLightmapDensity:		return TEXT("LitLightmapDensity");
@@ -893,6 +896,7 @@ const TCHAR* GetViewModeName(EViewModeIndex ViewModeIndex)
 		case VMI_VisualizeSubstrate:		return TEXT("VisualizeSubstrate");
 		case VMI_VisualizeGroom:			return TEXT("VisualizeGroom");
 		case VMI_VisualizeVirtualShadowMap:	return TEXT("VisualizeVirtualShadowMap");
+		case VMI_VisualizeVirtualTexture:	return TEXT("VisualizeVirtualTexture");
 		case VMI_RayTracingDebug:			return TEXT("RayTracingDebug");
 		case VMI_PathTracing:				return TEXT("PathTracing");
 		case VMI_CollisionPawn:				return TEXT("CollisionPawn");
@@ -927,9 +931,9 @@ namespace CustomShowFlagsInternal
 		return RegisteredCustomShowFlags;
 	}
 
-	FRWLock& GetLock()
+	FTransactionallySafeRWLock& GetLock()
 	{
-		static FRWLock Lock;
+		static FTransactionallySafeRWLock Lock;
 		return Lock;
 	}
 
@@ -974,7 +978,7 @@ FEngineShowFlags::ECustomShowFlag FEngineShowFlags::RegisterCustomShowFlag(const
 			}
 		}
 
-		FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_Write);
+		UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_Write);
 		ReturnIndex = (FEngineShowFlags::ECustomShowFlag)CustomShowFlagsInternal::GetRegisteredCustomShowFlags().AddDefaulted(1);
 		CustomShowFlagsInternal::GetDefaultState().Add(1);
 		CustomShowFlagsInternal::GetNameToIndex().Add(Name, ReturnIndex);
@@ -1021,7 +1025,7 @@ FSimpleMulticastDelegate FEngineShowFlags::OnCustomShowFlagRegistered;
 // Private custom show flags functions
 FEngineShowFlags::ECustomShowFlag FEngineShowFlags::FindCustomShowFlagByName(const FString& Name)
 {
-	FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
+	UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
 
 	if (FEngineShowFlags::ECustomShowFlag* Existing = CustomShowFlagsInternal::GetNameToIndex().Find(Name))
 	{
@@ -1032,13 +1036,13 @@ FEngineShowFlags::ECustomShowFlag FEngineShowFlags::FindCustomShowFlagByName(con
 
 bool FEngineShowFlags::IsRegisteredCustomShowFlag(ECustomShowFlag Index)
 {
-	FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
+	UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
 	return CustomShowFlagsInternal::GetRegisteredCustomShowFlags().IsValidIndex((uint32)Index);
 }
 
 FString FEngineShowFlags::GetCustomShowFlagName(ECustomShowFlag Index)
 {
-	FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
+	UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
 	if (CustomShowFlagsInternal::GetRegisteredCustomShowFlags().IsValidIndex((uint32)Index))
 	{
 		return  CustomShowFlagsInternal::GetRegisteredCustomShowFlags()[(uint32)Index].Name;
@@ -1048,7 +1052,7 @@ FString FEngineShowFlags::GetCustomShowFlagName(ECustomShowFlag Index)
 
 FText FEngineShowFlags::GetCustomShowFlagDisplayName(ECustomShowFlag Index)
 {
-	FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
+	UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
 	if (CustomShowFlagsInternal::GetRegisteredCustomShowFlags().IsValidIndex((uint32)Index))
 	{
 		return CustomShowFlagsInternal::GetRegisteredCustomShowFlags()[(uint32)Index].DisplayName;
@@ -1058,7 +1062,7 @@ FText FEngineShowFlags::GetCustomShowFlagDisplayName(ECustomShowFlag Index)
 
 EShowFlagGroup FEngineShowFlags::GetCustomShowFlagGroup(ECustomShowFlag Index)
 {
-	FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
+	UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
 	if (CustomShowFlagsInternal::GetRegisteredCustomShowFlags().IsValidIndex((uint32)Index))
 	{
 		return CustomShowFlagsInternal::GetRegisteredCustomShowFlags()[(uint32)Index].Group;
@@ -1068,7 +1072,7 @@ EShowFlagGroup FEngineShowFlags::GetCustomShowFlagGroup(ECustomShowFlag Index)
 
 void FEngineShowFlags::InitCustomShowFlags(EShowFlagInitMode InitMode)
 {
-	FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
+	UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
 	if (InitMode == ESFIM_All0)
 	{
 		CustomShowFlags.Init(false, CustomShowFlagsInternal::GetDefaultState().Num());
@@ -1081,7 +1085,7 @@ void FEngineShowFlags::InitCustomShowFlags(EShowFlagInitMode InitMode)
 
 void FEngineShowFlags::UpdateNewCustomShowFlags()
 {
-	FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
+	UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
 	for (int32 i = CustomShowFlags.Num(); i < CustomShowFlagsInternal::GetDefaultState().Num(); ++i)
 	{
 		CustomShowFlags.Add(CustomShowFlagsInternal::GetDefaultState()[i]);
@@ -1090,7 +1094,7 @@ void FEngineShowFlags::UpdateNewCustomShowFlags()
 
 bool FEngineShowFlags::FindCustomShowFlagDisplayName(const FString& Name, FText& OutText)
 {
-	FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
+	UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
 	if (FEngineShowFlags::ECustomShowFlag* Existing = CustomShowFlagsInternal::GetNameToIndex().Find(Name))
 	{
 		OutText = CustomShowFlagsInternal::GetRegisteredCustomShowFlags()[(int32)*Existing].DisplayName;
@@ -1101,7 +1105,7 @@ bool FEngineShowFlags::FindCustomShowFlagDisplayName(const FString& Name, FText&
 
 void FEngineShowFlags::EngineOverrideCustomShowFlagsFromCVars()
 {
-	FRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
+	UE::TRWScopeLock Lock(CustomShowFlagsInternal::GetLock(), SLT_ReadOnly);
 	for (int32 i = 0; i < CustomShowFlagsInternal::GetRegisteredCustomShowFlags().Num(); ++i)
 	{
 		int32 Val = CustomShowFlagsInternal::GetRegisteredCustomShowFlags()[i].CVar->GetInt();

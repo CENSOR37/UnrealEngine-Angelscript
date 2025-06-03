@@ -3,6 +3,7 @@
 #include "Data/PCGDifferenceData.h"
 
 #include "PCGContext.h"
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Data/PCGSpatialDataTpl.h"
@@ -42,9 +43,6 @@ void UPCGDifferenceData::Initialize(const UPCGSpatialData* InData)
 #if WITH_EDITOR
 	RawPointerSource = Source;
 #endif
-
-	check(Metadata);
-	Metadata->Initialize(Source->Metadata);
 }
 
 void UPCGDifferenceData::K2_AddDifference(const UPCGSpatialData* InDifference)
@@ -137,26 +135,19 @@ FPCGCrc UPCGDifferenceData::ComputeCrc(bool bFullDataCrc) const
 {
 	FArchiveCrc32 Ar;
 
-	if (PropagateCrcThroughBooleanData())
+	AddToCrc(Ar, bFullDataCrc);
+
+	// Chain together CRCs of operands
+	check(GetSource());
+	uint32 SourceCrc = GetSource()->GetOrComputeCrc(bFullDataCrc).GetValue();
+	Ar << SourceCrc;
+
+	if (GetDifference())
 	{
-		AddToCrc(Ar, bFullDataCrc);
-
-		// Chain together CRCs of operands
-		check(GetSource());
-		uint32 SourceCrc = GetSource()->GetOrComputeCrc(bFullDataCrc).GetValue();
-		Ar << SourceCrc;
-
-		if (GetDifference())
-		{
-			uint32 DifferenceCrc = GetDifference()->GetOrComputeCrc(bFullDataCrc).GetValue();
-			Ar << DifferenceCrc;
-		}
+		uint32 DifferenceCrc = GetDifference()->GetOrComputeCrc(bFullDataCrc).GetValue();
+		Ar << DifferenceCrc;
 	}
-	else
-	{
-		AddUIDToCrc(Ar);
-	}
-
+	
 	return FPCGCrc(Ar.GetCrc());
 }
 
@@ -165,9 +156,10 @@ void UPCGDifferenceData::AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const
 	Super::AddToCrc(Ar, bFullDataCrc);
 
 	// Implementation note: no metadata in composite data at this point.
+	// @todo_pcg: need metadata serialization now
 
-	uint32 UniqueTypeID = StaticClass()->GetDefaultObject()->GetUniqueID();
-	Ar << UniqueTypeID;
+	FString ClassName = StaticClass()->GetPathName();
+	Ar << ClassName;
 
 	uint32 DiffMetadata = bDiffMetadata ? 1 : 0;
 	Ar << DiffMetadata;
@@ -237,43 +229,64 @@ const UPCGPointData* UPCGDifferenceData::CreatePointData(FPCGContext* Context) c
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDifferenceData::CreatePointData);
 	
-	// This is similar to what we are doing in UPCGUnionData::CreatePointData
-	const UPCGPointData* SourcePointData = GetSource()->ToPointData(Context);
+	const UPCGBasePointData* SourcePointData = GetSource()->ToPointData(Context);
 
+	return CastChecked<UPCGPointData>(CreateBasePointData(Context, SourcePointData, UPCGPointData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGPointArrayData* UPCGDifferenceData::CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDifferenceData::CreatePointArrayData);
+
+	const UPCGBasePointData* SourcePointData = GetSource()->ToPointArrayData(Context);
+
+	return CastChecked<UPCGPointArrayData>(CreateBasePointData(Context, SourcePointData, UPCGPointArrayData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGBasePointData* UPCGDifferenceData::CreateBasePointData(FPCGContext* Context, const UPCGBasePointData* SourcePointData, TSubclassOf<UPCGBasePointData> PointDataClass) const
+{
 	if (!SourcePointData)
 	{
 		UE_LOG(LogPCG, Error, TEXT("Difference unable to get source points"));
 		return SourcePointData;
 	}
 
-	if (!GetDifference())
+	const UPCGSpatialData* DifferenceData = GetDifference();
+
+	if (!DifferenceData)
 	{
 		UE_LOG(LogPCG, Verbose, TEXT("Difference is trivial"));
 		return SourcePointData;
 	}
+		
+	UPCGBasePointData* TargetPointData = FPCGContext::NewObject_AnyThread<UPCGBasePointData>(Context, GetTransientPackage(), PointDataClass);
+	const UPCGMetadata* SourceMetadata = SourcePointData->ConstMetadata();
 
-	const UPCGMetadata* SourceMetadata = SourcePointData->Metadata;
-	const TArray<FPCGPoint>& SourcePoints = SourcePointData->GetPoints();
+	FPCGInitializeFromDataParams InitializeFromDataParams(this);
+	InitializeFromDataParams.bInheritSpatialData = false;
+	// Since we have collapsed the source data, we need to inherit from this one.
+	InitializeFromDataParams.SourceOverride = SourcePointData;
+	TargetPointData->InitializeFromDataWithParams(InitializeFromDataParams);
 
-	UPCGPointData* Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-	Data->InitializeFromData(this, SourceMetadata);
-	
-	UPCGMetadata* OutMetadata = Data->Metadata;
-	TArray<FPCGPoint>& TargetPoints = Data->GetMutablePoints();
+	UPCGMetadata* OutMetadata = TargetPointData->Metadata;
 
-	const UPCGMetadata* DifferenceMetadata = GetDifference()->Metadata;
 	UPCGMetadata* TempDiffMetadata = nullptr;
-	if (bDiffMetadata && OutMetadata && DifferenceMetadata)
+	if (bDiffMetadata && OutMetadata)
 	{
 		TempDiffMetadata = FPCGContext::NewObject_AnyThread<UPCGMetadata>(Context);
-		TempDiffMetadata->Initialize(DifferenceMetadata);
+		DifferenceData->InitializeTargetMetadata(FPCGInitializeFromDataParams{DifferenceData}, TempDiffMetadata);
 	}
 
 	constexpr int ChunkSize = FPCGSpatialDataProcessing::DefaultSamplePointsChunkSize;
 
-	auto ChunkSamplePoints = [this, SourceMetadata, TempDiffMetadata, OutMetadata](const TArrayView<TPair<FTransform, FBox>>& Samples, const TArrayView<const FPCGPoint>& SourcePoints, TArray<FPCGPoint, TInlineAllocator<ChunkSize>>& OutPoints)
+	auto ChunkSamplePoints = [this, SourceMetadata, TempDiffMetadata, OutMetadata](const TArrayView<TPair<FTransform, FBox>>& Samples, const UPCGBasePointData* SourcePointData, int32 SourceReadIndex, UPCGBasePointData* TargetPointData, int32 TargetWriteIndex)
 	{
-		const int NumPoints = Samples.Num();
+		int32 NumWritten = 0;
+
+		FConstPCGPointValueRanges SourceRanges(SourcePointData);
+		FPCGPointValueRanges TargetRanges(TargetPointData, /*bAllocate=*/false);
+
+		const int32 NumPoints = Samples.Num();
 
 		TArray<FPCGPoint, TInlineAllocator<ChunkSize>> PointsFromDiff;
 		PointsFromDiff.SetNum(NumPoints);
@@ -281,44 +294,79 @@ const UPCGPointData* UPCGDifferenceData::CreatePointData(FPCGContext* Context) c
 		check(GetDifference());
 		GetDifference()->SamplePoints(Samples, PointsFromDiff, TempDiffMetadata);
 
-		TArray<FPCGPoint, TInlineAllocator<ChunkSize>> KeptPoints;
-		TArray<FPCGPoint, TInlineAllocator<ChunkSize>> RejectedPoints;
+		struct FKeptPoint
+		{
+			int32 Index = 0;
+			float Density = 0.f;
+		};
+
+		TArray<FKeptPoint, TInlineAllocator<ChunkSize>> KeptPoints;
+		TArray<int32, TInlineAllocator<ChunkSize>> RejectedPoints;
 
 		const bool bBinaryDensity = (DensityFunction == EPCGDifferenceDensityFunction::Binary);
 
 		for (int PointIndex = 0; PointIndex < NumPoints; ++PointIndex)
 		{
-			const FPCGPoint& Point = SourcePoints[PointIndex];
-			FPCGPoint& PointFromDiff = PointsFromDiff[PointIndex];
+			const int32 SourceIndex = SourceReadIndex + PointIndex;
+			
+			const FPCGPoint& PointFromDiff = PointsFromDiff[PointIndex];
 
-			const float Density = (bBinaryDensity && PointFromDiff.Density > 0) ? 0.0f : Point.Density - PointFromDiff.Density;
+			const float Density = (bBinaryDensity && PointFromDiff.Density > 0) ? 0.0f : SourceRanges.DensityRange[SourceIndex] - PointFromDiff.Density;
 
 			if (Density > 0)
 			{
-				FPCGPoint& OutPoint = KeptPoints.Add_GetRef(Point);
-				OutPoint.Density = Density;
-
-				// TODO: create an array-based MergePointsAttributeSubset
-				if (TempDiffMetadata && PointFromDiff.MetadataEntry != PCGInvalidEntryKey)
-				{
-					OutMetadata->MergePointAttributesSubset(Point, SourceMetadata, SourceMetadata, PointFromDiff, TempDiffMetadata, TempDiffMetadata, OutPoint, EPCGMetadataOp::Sub);
-				}
+				KeptPoints.Add({ PointIndex, Density });
 			}
-			else if(bKeepZeroDensityPoints)
+			else if (bKeepZeroDensityPoints)
 			{
-				FPCGPoint& RejectedPoint = RejectedPoints.Add_GetRef(Point);
-				RejectedPoint.Density = 0;
+				RejectedPoints.Add(PointIndex);
 			}
 		}
 
-		OutPoints.Append(KeptPoints);
-		OutPoints.Append(RejectedPoints);
+		if (KeptPoints.Num() > 0)
+		{
+			for (const FKeptPoint& KeptPoint : KeptPoints)
+			{
+				const int32 WriteIndex = TargetWriteIndex + NumWritten;
+				const int32 ReadIndex = SourceReadIndex + KeptPoint.Index;
+
+				const FPCGPoint& PointFromDiff = PointsFromDiff[KeptPoint.Index];
+								
+				TargetRanges.SetFromValueRanges(WriteIndex, SourceRanges, ReadIndex);
+				TargetRanges.DensityRange[WriteIndex] = KeptPoint.Density;
+				
+				if (TempDiffMetadata && PointFromDiff.MetadataEntry != PCGInvalidEntryKey)
+				{
+					OutMetadata->MergeAttributesSubset(SourceRanges.MetadataEntryRange[ReadIndex], SourceMetadata, SourceMetadata, PointFromDiff.MetadataEntry, TempDiffMetadata, TempDiffMetadata, TargetRanges.MetadataEntryRange[WriteIndex], EPCGMetadataOp::Sub);
+				}
+				
+				++NumWritten;
+			}
+		}
+
+		if (RejectedPoints.Num() > 0)
+		{
+			for (int32 RejectedIndex : RejectedPoints)
+			{
+				const int32 WriteIndex = TargetWriteIndex + NumWritten;
+				const int32 ReadIndex = SourceReadIndex + RejectedIndex;
+
+				TargetRanges.SetFromValueRanges(WriteIndex, SourceRanges, ReadIndex);
+				TargetRanges.DensityRange[WriteIndex] = 0.f;
+				
+				++NumWritten;
+			}
+		}
+
+		return NumWritten;
 	};
 
-	FPCGSpatialDataProcessing::SampleBasedRangeProcessing<ChunkSize>(Context ? &Context->AsyncState : nullptr, ChunkSamplePoints, SourcePoints, TargetPoints);
-	
-	UE_LOG(LogPCG, Verbose, TEXT("Difference generated %d points from %d source points"), TargetPoints.Num(), SourcePointData->GetPoints().Num());	
-	return Data;
+	const EPCGPointNativeProperties PropertiesToAllocate = SourcePointData->GetAllocatedProperties() | EPCGPointNativeProperties::Density | EPCGPointNativeProperties::MetadataEntry;
+
+	FPCGSpatialDataProcessing::SampleBasedRangeProcessing<ChunkSize>(Context ? &Context->AsyncState : nullptr, ChunkSamplePoints, SourcePointData, TargetPointData, PropertiesToAllocate);
+
+	UE_LOG(LogPCG, Verbose, TEXT("Difference generated %d points from %d source points"), TargetPointData->GetNumPoints(), SourcePointData->GetNumPoints());
+	return TargetPointData;
 }
 
 UPCGSpatialData* UPCGDifferenceData::CopyInternal(FPCGContext* Context) const
@@ -343,4 +391,30 @@ UPCGSpatialData* UPCGDifferenceData::CopyInternal(FPCGContext* Context) const
 #endif
 
 	return NewDifferenceData;
+}
+
+void UPCGDifferenceData::InitializeTargetMetadata(const FPCGInitializeFromDataParams& InParams, UPCGMetadata* MetadataToInitialize) const
+{
+	check(InParams.bInheritMetadata);
+	check(MetadataToInitialize);
+
+	// Duplicate data case, call the spatial base method
+	if (InParams.bIsDuplicatingData)
+	{
+		UPCGSpatialData::InitializeTargetMetadata(InParams, MetadataToInitialize);
+		return;
+	}
+
+	// In the case of the difference, we initialize the data from the source, not the difference itself. The difference will add its own
+	// attributes afterward.
+	if (Source)
+	{
+		FPCGInitializeFromDataParams CopyParams = InParams;
+		CopyParams.SourceOverride = nullptr;
+
+		CopyParams.Source = InParams.SourceOverride ? InParams.SourceOverride : Source;
+		CopyParams.Source->InitializeTargetMetadata(CopyParams, MetadataToInitialize);
+	}
+
+	MetadataToInitialize->AddAttributes(Metadata);
 }

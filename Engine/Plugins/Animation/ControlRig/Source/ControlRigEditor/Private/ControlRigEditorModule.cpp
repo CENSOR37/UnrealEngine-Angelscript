@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ControlRigEditorModule.h"
+
+#include "AnimDetails/Customizations/AnimDetailsProxyDetails.h"
 #include "BlueprintActionDatabaseRegistrar.h"
 #include "BlueprintNodeSpawner.h"
 #include "PropertyEditorModule.h"
@@ -21,7 +23,6 @@
 #include "EditorModeManager.h"
 #include "Sequencer/MovieSceneControlRigParameterSection.h"
 #include "Sequencer/MovieSceneControlRigSectionDetailsCustomization.h"
-#include "EditMode/ControlsProxyDetailCustomization.h"
 #include "EditMode/ControlRigEditModeCommands.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "ToolMenus.h"
@@ -48,16 +49,15 @@
 #include "ControlRigDrawingDetails.h"
 #include "ControlRigAnimGraphDetails.h"
 #include "ControlRigBlueprintDetails.h"
+#include "ControlRigOverrideDetails.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Sequencer/ControlRigParameterTrackEditor.h"
 #include "ActorFactories/ActorFactorySkeletalMesh.h"
 #include "ControlRigThumbnailRenderer.h"
 #include "RigVMModel/RigVMController.h"
 #include "ControlRigBlueprint.h"
-#include "SKismetInspector.h"
 #include "Dialogs/Dialogs.h"
 #include "Settings/ControlRigSettings.h"
-#include "EditMode/ControlRigControlsProxy.h"
 #include "IPersonaToolkit.h"
 #include "LevelSequence.h"
 #include "AnimSequenceLevelSequenceLink.h"
@@ -99,6 +99,16 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "SequencerUtilities.h"
 #include "Bindings/MovieSceneSpawnableActorBinding.h"
+#if WITH_RIGVMLEGACYEDITOR
+#include "Editor/ControlRigLegacyEditor.h"
+#endif
+#include "Editor/ControlRigNewEditor.h"
+
+#if WITH_RIGVMLEGACYEDITOR
+#include "SKismetInspector.h"
+#else
+#include "Editor/SRigVMDetailsInspector.h"
+#endif
 
 #define LOCTEXT_NAMESPACE "ControlRigEditorModule"
 
@@ -106,6 +116,8 @@ DEFINE_LOG_CATEGORY(LogControlRigEditor);
 
 void FControlRigEditorModule::StartupModule()
 {
+	using namespace UE::ControlRigEditor;
+
 	FControlRigEditModeCommands::Register();
 	FControlRigEditorCommands::Register();
 	FControlRigHierarchyCommands::Register();
@@ -132,134 +144,25 @@ void FControlRigEditorModule::StartupModule()
 
 	ClassesToUnregisterOnShutdown.Add(UControlRig::StaticClass()->GetFName());
 
-	// proxies
 	const FName PropertyEditorModuleName("PropertyEditor");
 	FPropertyEditorModule& PropertyModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>(PropertyEditorModuleName);
 
-	ClassesToUnregisterOnShutdown.Add(UAnimDetailControlsProxyFloat::StaticClass()->GetFName());
-	PropertyEditorModule.RegisterCustomClassLayout(UAnimDetailControlsProxyFloat::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateLambda([]() {
-		FName CategoryName = FName(TEXT("Float"));
-		return FAnimDetailProxyDetails::MakeInstance(CategoryName);
-		}));
-
-	{	
-		TSharedRef<FPropertySection> Section = RegisterPropertySection(PropertyModule, "AnimDetailControlsProxyFloat", "General", LOCTEXT("General", "General"));
-		Section->AddCategory("Attributes");
-	}
-
-	ClassesToUnregisterOnShutdown.Add(UAnimDetailControlsProxyInteger::StaticClass()->GetFName());
-	PropertyEditorModule.RegisterCustomClassLayout(UAnimDetailControlsProxyInteger::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateLambda([]() {
-		FName CategoryName = FName(TEXT("Integer"));
-		return FAnimDetailProxyDetails::MakeInstance(CategoryName);
-		}));
-
-	{
-		TSharedRef<FPropertySection> Section = RegisterPropertySection(PropertyModule, "AnimDetailControlsProxyInteger", "General", LOCTEXT("General", "General"));
-		Section->AddCategory("Attributes");
-	}
-
-	ClassesToUnregisterOnShutdown.Add(UAnimDetailControlsProxyBool::StaticClass()->GetFName());
-	PropertyEditorModule.RegisterCustomClassLayout(UAnimDetailControlsProxyBool::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateLambda([]() {
-		FName CategoryName = FName(TEXT("Bool"));
-		return FAnimDetailProxyDetails::MakeInstance(CategoryName);
-		}));
-
-	{
-		TSharedRef<FPropertySection> Section = RegisterPropertySection(PropertyModule, "AnimDetailControlsProxyBool", "General", LOCTEXT("General", "General"));
-		Section->AddCategory("Attributes");
-	}
-
-	ClassesToUnregisterOnShutdown.Add(UAnimDetailControlsProxyTransform::StaticClass()->GetFName());
-	PropertyEditorModule.RegisterCustomClassLayout(UAnimDetailControlsProxyTransform::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateLambda([]() {
-		FName CategoryName = FName(TEXT("Transform"));
-		return FAnimDetailProxyDetails::MakeInstance(CategoryName);
-		}));
-
-	{
-		TSharedRef<FPropertySection> Section = RegisterPropertySection(PropertyModule, "AnimDetailControlsProxyTransform", "General", LOCTEXT("General", "General"));
-		Section->AddCategory("Attributes");
-	}
-
-	ClassesToUnregisterOnShutdown.Add(UAnimDetailControlsProxyLocation::StaticClass()->GetFName());
-	PropertyEditorModule.RegisterCustomClassLayout(UAnimDetailControlsProxyLocation::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateLambda([]() {
-		FName CategoryName = FName(TEXT("Location"));
-		return FAnimDetailProxyDetails::MakeInstance(CategoryName);
-		}));
-
-	{
-		TSharedRef<FPropertySection> Section = RegisterPropertySection(PropertyModule, "AnimDetailControlsProxyLocation", "General", LOCTEXT("General", "General"));
-		Section->AddCategory("Attributes");
-	}
-
-	ClassesToUnregisterOnShutdown.Add(UAnimDetailControlsProxyRotation::StaticClass()->GetFName());
-	PropertyEditorModule.RegisterCustomClassLayout(UAnimDetailControlsProxyRotation::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateLambda([]() {
-		FName CategoryName = FName(TEXT("Rotation"));
-		return FAnimDetailProxyDetails::MakeInstance(CategoryName);
-		}));
-
-	{
-		TSharedRef<FPropertySection> Section = RegisterPropertySection(PropertyModule, "AnimDetailControlsProxyRotation", "General", LOCTEXT("General", "General"));
-		Section->AddCategory("Attributes");
-	}
-
-	ClassesToUnregisterOnShutdown.Add(UAnimDetailControlsProxyScale::StaticClass()->GetFName());
-	PropertyEditorModule.RegisterCustomClassLayout(UAnimDetailControlsProxyScale::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateLambda([]() {
-		FName CategoryName = FName(TEXT("Scale"));
-		return FAnimDetailProxyDetails::MakeInstance(CategoryName);
-		}));
-	{
-		TSharedRef<FPropertySection> Section = RegisterPropertySection(PropertyModule, "AnimDetailControlsProxyScale", "General", LOCTEXT("General", "General"));
-		Section->AddCategory("Attributes");
-	}
-
-	ClassesToUnregisterOnShutdown.Add(UAnimDetailControlsProxyVector2D::StaticClass()->GetFName());
-	PropertyEditorModule.RegisterCustomClassLayout(UAnimDetailControlsProxyVector2D::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateLambda([]() {
-		FName CategoryName = FName(TEXT("Vector2D"));
-		return FAnimDetailProxyDetails::MakeInstance(CategoryName);
-		}));
-
-	{
-		TSharedRef<FPropertySection> Section = RegisterPropertySection(PropertyModule, "AnimDetailControlsProxyVector2D", "General", LOCTEXT("General", "General"));
-		Section->AddCategory("Attributes");
-	}
-	
 	// same as ClassesToUnregisterOnShutdown but for properties, there is none right now
 	PropertiesToUnregisterOnShutdown.Reset();
 	PropertiesToUnregisterOnShutdown.Add(FRigVMCompileSettings::StaticStruct()->GetFName());
 	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FRigVMCompileSettingsDetails::MakeInstance));
 
-	PropertiesToUnregisterOnShutdown.Add(FAnimDetailProxyFloat::StaticStruct()->GetFName());
-	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FAnimDetailValueCustomization::MakeInstance));
-
-	PropertiesToUnregisterOnShutdown.Add(FAnimDetailProxyInteger::StaticStruct()->GetFName());
-	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FAnimDetailValueCustomization::MakeInstance));
-
-	PropertiesToUnregisterOnShutdown.Add(FAnimDetailProxyBool::StaticStruct()->GetFName());
-	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FAnimDetailValueCustomization::MakeInstance));
-
-	PropertiesToUnregisterOnShutdown.Add(FAnimDetailProxyVector2D::StaticStruct()->GetFName());
-	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FAnimDetailValueCustomization::MakeInstance));
-
-	PropertiesToUnregisterOnShutdown.Add(FAnimDetailProxyLocation::StaticStruct()->GetFName());
-	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FAnimDetailValueCustomization::MakeInstance));
-
-	PropertiesToUnregisterOnShutdown.Add(FAnimDetailProxyRotation::StaticStruct()->GetFName());
-	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FAnimDetailValueCustomization::MakeInstance));
-
-	PropertiesToUnregisterOnShutdown.Add(FAnimDetailProxyScale::StaticStruct()->GetFName());
-	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FAnimDetailValueCustomization::MakeInstance));
-	
 	PropertiesToUnregisterOnShutdown.Add(FRigVMPythonSettings::StaticStruct()->GetFName());
 	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FControlRigPythonLogDetails::MakeInstance));
 
 	PropertiesToUnregisterOnShutdown.Add(FRigVMDrawContainer::StaticStruct()->GetFName());
 	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FControlRigDrawContainerDetails::MakeInstance));
 
-	PropertiesToUnregisterOnShutdown.Add(FControlRigEnumControlProxyValue::StaticStruct()->GetFName());
-	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FControlRigEnumControlProxyValueDetails::MakeInstance));
-
 	PropertiesToUnregisterOnShutdown.Add(FRigElementKey::StaticStruct()->GetFName());
 	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FRigElementKeyDetails::MakeInstance));
+
+	PropertiesToUnregisterOnShutdown.Add(FRigComponentKey::StaticStruct()->GetFName());
+	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FRigComponentKeyDetails::MakeInstance));
 
 	PropertiesToUnregisterOnShutdown.Add(FRigComputedTransform::StaticStruct()->GetFName());
 	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FRigComputedTransformDetails::MakeInstance));
@@ -274,6 +177,9 @@ void FControlRigEditorModule::StartupModule()
 	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FRigConnectionRuleDetails::MakeInstance));
 
 	FRigBaseElementDetails::RegisterSectionMappings(PropertyEditorModule);
+
+	PropertiesToUnregisterOnShutdown.Add(FControlRigOverrideContainer::StaticStruct()->GetFName());
+	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FControlRigOverrideDetails::MakeInstance));
 
 	// Register asset tools
 	auto RegisterAssetTypeAction = [this](const TSharedRef<IAssetTypeActions>& InAssetTypeAction)
@@ -663,8 +569,11 @@ void FControlRigEditorModule::GetNodeContextMenuActions(IRigVMClientHost* RigVMC
 
 				FRigVMMirrorSettings Settings;
 				TSharedPtr<FStructOnScope> StructToDisplay = MakeShareable(new FStructOnScope(FRigVMMirrorSettings::StaticStruct(), (uint8*)&Settings));
-
+#if WITH_RIGVMLEGACYEDITOR
 				TSharedRef<SKismetInspector> KismetInspector = SNew(SKismetInspector);
+#else
+				TSharedRef<SRigVMDetailsInspector> KismetInspector = SNew(SRigVMDetailsInspector);
+#endif
 				KismetInspector->ShowSingleStruct(StructToDisplay);
 
 				TSharedRef<SCustomDialog> MirrorDialog = SNew(SCustomDialog)
@@ -1262,8 +1171,10 @@ void FControlRigEditorModule::BakeToControlRig(UClass* ControlRigClass, UAnimSeq
 							FSmartReduceParams SmartReduce;
 							SmartReduce.TolerancePercentage = KeyReduceTolerance;
 							SmartReduce.SampleRate = BakeFrameRate;
+							TOptional<TRange<FFrameNumber>> AnimFrameRamge; //use whole range there
+							const bool bOntoSelectedControls = false;
 							FControlRigParameterTrackEditor::LoadAnimationIntoSection(SequencerPtr, AnimSequence, SkelMeshComp, FFrameNumber(0),
-								bKeyReduce, SmartReduce, bResetControls, ParamSection);
+								bKeyReduce, SmartReduce, bResetControls, AnimFrameRamge, bOntoSelectedControls, ParamSection);
 						}
 						SequencerPtr->EmptySelection();
 						SequencerPtr->SelectSection(ParamSection);
@@ -1492,9 +1403,37 @@ void FControlRigEditorModule::ExtendAnimSequenceMenu()
 
 TSharedRef<IControlRigEditor> FControlRigEditorModule::CreateControlRigEditor(const EToolkitMode::Type Mode, const TSharedPtr< IToolkitHost >& InitToolkitHost, class UControlRigBlueprint* InBlueprint)
 {
+
+#if WITH_RIGVMLEGACYEDITOR
+	if (CVarRigVMUseDualEditor.GetValueOnAnyThread())
+	{
+		TSharedRef< FControlRigLegacyEditor > LegacyRigVMExampleEditor(new FControlRigLegacyEditor());
+		LegacyRigVMExampleEditor->InitRigVMEditor(Mode, InitToolkitHost, InBlueprint);
+
+		TSharedRef< FControlRigEditor > NewControlRigEditor(new FControlRigEditor());
+		NewControlRigEditor->InitRigVMEditor(Mode, InitToolkitHost, InBlueprint);
+
+		return NewControlRigEditor;
+	}
+	
+	if(CVarRigVMUseNewEditor.GetValueOnAnyThread())
+	{
+		TSharedRef< FControlRigEditor > NewControlRigEditor(new FControlRigEditor());
+		NewControlRigEditor->InitRigVMEditor(Mode, InitToolkitHost, InBlueprint);
+		return NewControlRigEditor;
+	}
+
+	TSharedRef< FControlRigLegacyEditor > LegacyRigVMExampleEditor(new FControlRigLegacyEditor());
+	LegacyRigVMExampleEditor->InitRigVMEditor(Mode, InitToolkitHost, InBlueprint);
+	return LegacyRigVMExampleEditor;
+
+#else
+	
 	TSharedRef< FControlRigEditor > NewControlRigEditor(new FControlRigEditor());
 	NewControlRigEditor->InitRigVMEditor(Mode, InitToolkitHost, InBlueprint);
 	return NewControlRigEditor;
+#endif
+	
 }
 
 FControlRigClassFilter::FControlRigClassFilter(bool bInCheckSkeleton, bool bInCheckAnimatable, bool bInCheckInversion, USkeleton* InSkeleton) :	bFilterAssetBySkeleton(bInCheckSkeleton),

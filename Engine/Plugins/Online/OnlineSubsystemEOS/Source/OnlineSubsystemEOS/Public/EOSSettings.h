@@ -8,6 +8,8 @@
 #include "EOSShared.h"
 #include "EOSSettings.generated.h"
 
+#define UE_API ONLINESUBSYSTEMEOS_API
+
 /** Native version of the UObject based config data */
 struct FEOSArtifactSettings
 {
@@ -87,6 +89,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	bool bPreferPersistentAuth;
 	bool bUseEAS;
 	bool bUseEOSConnect;
+	bool bUseEOSRTC;
+	UE_DEPRECATED(5.6, "EOSPlus is deprecated, and related settings will be removed soon.")
 	bool bUseEOSSessions;
 	UE_DEPRECATED(5.5, "EOSPlus is deprecated, and related settings will be removed soon.")
 	bool bMirrorStatsToEOS;
@@ -100,8 +104,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	TArray<FString> AuthScopeFlags;
 };
 
-UCLASS(Config=Engine, DefaultConfig)
-class ONLINESUBSYSTEMEOS_API UEOSSettings :
+UCLASS(MinimalAPI, Config=Engine, DefaultConfig)
+class UEOSSettings :
 	public URuntimeOptionsBase
 {
 	GENERATED_BODY()
@@ -159,13 +163,17 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "EOS Settings")
 	TArray<FString> AuthScopeFlags;
 
-	/** Set to true to have Epic Accounts used (friends list will be unified with the default platform) */
-	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category="EOSPlus Login Settings", DisplayName="Use Epic Account for EOS login (requires account linking)")
+	/** Set to true to login to EOS_Auth (required to use Epic Account Services) */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category="EOS Settings",  DisplayName="Login to EOS Auth, and use Epic Account Services")
 	bool bUseEAS = false;
 
-	/** Set to true to have EOS Connect APIs used to link accounts for crossplay */
-	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category="EOSPlus Login Settings", DisplayName="Use EOS Connect APIs to create and link Product User IDs (PUIDs), and use EOS Game Services")
+	/** Set to true to login to EOS_Connect (required to use Epic Game Services) */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category="EOS Settings", DisplayName="Login to EOS Connect, and use EOS Game Services")
 	bool bUseEOSConnect = false;
+
+	/** Whether real-time chat is initialized when creating the EOS platform */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category="EOS Settings", DisplayName="Enable Real-Time chat")
+	bool bUseEOSRTC = true;
 
 	/** Set to true to write stats to EOS as well as the default platform */
 	UE_DEPRECATED(5.5, "EOSPlus is deprecated, and related settings will be removed soon.")
@@ -178,6 +186,7 @@ public:
 	bool bMirrorAchievementsToEOS = false;
 
 	/** Set to true to use EOS for session registration with data mirrored to the default platform */
+	UE_DEPRECATED(5.6, "EOSPlus is deprecated, and related settings will be removed soon.")
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category="Crossplay Settings", DisplayName="Use Crossplay Sessions")
 	bool bUseEOSSessions = false;
 
@@ -214,25 +223,31 @@ public:
 	FString NintendoTokenType = TEXT("NintendoServiceAccount");
 
 	/** Get the settings for the selected artifact */
-	static bool GetSelectedArtifactSettings(FEOSArtifactSettings& OutSettings);
+	static UE_API bool GetSelectedArtifactSettings(FEOSArtifactSettings& OutSettings);
 
-	static FEOSSettings GetSettings();
-	FEOSSettings ToNative() const;
+	static UE_API FEOSSettings GetSettings();
+	UE_API FEOSSettings ToNative() const;
 
 private:
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 
-	static FString GetDefaultArtifactName();
+	static UE_API FString GetDefaultArtifactName();
 
-	static bool GetArtifactSettings(const FString& ArtifactName, FEOSArtifactSettings& OutSettings);
-	static bool GetArtifactSettings(const FString& ArtifactName, const FString& SandboxId, FEOSArtifactSettings& OutSettings);
-	static bool GetArtifactSettings(const FString& ArtifactName, const FString& SandboxId, const FString& DeploymentId, FEOSArtifactSettings& OutSettings);
-	static bool GetArtifactSettingsImpl(const FString& ArtifactName, const TOptional<FString>& SandboxId, const TOptional<FString>& DeploymentId, FEOSArtifactSettings& OutSettings);
+	static UE_API bool GetArtifactSettings(const FString& ArtifactName, FEOSArtifactSettings& OutSettings);
+	static UE_API bool GetArtifactSettings(const FString& ArtifactName, const FString& SandboxId, FEOSArtifactSettings& OutSettings);
+	static UE_API bool GetArtifactSettings(const FString& ArtifactName, const FString& SandboxId, const FString& DeploymentId, FEOSArtifactSettings& OutSettings);
+	static UE_API bool GetArtifactSettingsImpl(const FString& ArtifactName, const TOptional<FString>& SandboxId, const TOptional<FString>& DeploymentId, FEOSArtifactSettings& OutSettings);
 
-	static const TArray<FEOSArtifactSettings>& GetCachedArtifactSettings();
+	static UE_API const TArray<FEOSArtifactSettings>& GetCachedArtifactSettings();
 
-	static FEOSSettings AutoGetSettings();
-	static const FEOSSettings& ManualGetSettings();
+	static UE_API FEOSSettings AutoGetSettings();
+	static UE_API const FEOSSettings& ManualGetSettings();
+
+	friend class FOnlineSubsystemEOSModule;
+	static UE_API void ModuleInit();
+	static UE_API void ModuleShutdown();
 };
+
+#undef UE_API

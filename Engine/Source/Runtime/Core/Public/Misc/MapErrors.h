@@ -111,6 +111,9 @@ struct FMapErrors
 	/** {LandscapeComponent} : Fixed up deleted layer weightmap: */
     static CORE_API FLazyName FixedUpDeletedLayerWeightmap;
     
+	/** {LandscapeComponent} : Fixed up target layer info object not matching with the parent landscape's: */
+	static CORE_API FLazyName FixedUpNonMatchingTargetLayer;
+
 	/** {LandscapeComponent} : Fixed up incorrect layer weightmap texture index: */
     static CORE_API FLazyName FixedUpIncorrectLayerWeightmap;
     
@@ -154,6 +157,9 @@ struct FMapErrors
 	
 	/** bUseFauxOrthoViewPos has been deprecated. Property will be lost on re-save. */
 	static CORE_API FLazyName UseFauxOrthoViewPosDeprecation_Warning;
+
+	/** {LightComponent} is using static lighting while Lumen is enabled. Static lights will fail to render. */
+	static CORE_API FLazyName StaticLightWithLumen_Warning;
 
 	/** Navigation */
 

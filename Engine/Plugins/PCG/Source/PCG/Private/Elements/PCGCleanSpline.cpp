@@ -108,14 +108,23 @@ bool FPCGCleanSplineElement::ExecuteInternal(FPCGContext* InContext) const
 		}
 
 		const FTransform& SplineTransform = InputSplineData->SplineStruct.Transform;
-		const FInterpCurveVector& ControlPointsPosition = InputSplineData->SplineStruct.SplineCurves.Position;
-		const FInterpCurveQuat& ControlPointsRotation = InputSplineData->SplineStruct.SplineCurves.Rotation;
-		const FInterpCurveVector& ControlPointsScale = InputSplineData->SplineStruct.SplineCurves.Scale;
+		const FInterpCurveVector& ControlPointsPosition = InputSplineData->SplineStruct.GetSplinePointsPosition();
+		const FInterpCurveQuat& ControlPointsRotation = InputSplineData->SplineStruct.GetSplinePointsRotation();
+		const FInterpCurveVector& ControlPointsScale = InputSplineData->SplineStruct.GetSplinePointsScale();
+		const TConstArrayView<PCGMetadataEntryKey> ControlPointsMetadataEntry = InputSplineData->SplineStruct.GetConstControlPointsEntryKeys();
 		const int32 NumControlPoints = ControlPointsPosition.Points.Num();
 		bool bControlPointWasRemoved = false;
+		const bool bIsClosed = InputSplineData->IsClosed();
 
 		TArray<FSplinePoint> ControlPoints;
 		ControlPoints.Reserve(NumControlPoints);
+
+		// Making sure that the number of metadata entry keys matches, if not, we are in an invalid state and will reset the metadata entry keys.
+		TArray<PCGMetadataEntryKey> ControlPointsKeys;
+		if (ControlPointsMetadataEntry.Num() == NumControlPoints)
+		{
+			ControlPointsKeys.Append(ControlPointsMetadataEntry);
+		}
 
 		// For code clarity, generate the points first and remove them as needed.
 		for (int32 i = 0; i < NumControlPoints; ++i)
@@ -132,91 +141,130 @@ bool FPCGCleanSplineElement::ExecuteInternal(FPCGContext* InContext) const
 			   ESplinePointType::CurveCustomTangent);
 		}
 
+		auto RemovePoint = [&ControlPoints, &ControlPointsKeys, &bControlPointWasRemoved](int Index)
+		{
+			if (!ControlPointsKeys.IsEmpty())
+			{
+				check(ControlPointsKeys.IsValidIndex(Index));
+				ControlPointsKeys.RemoveAt(Index, EAllowShrinking::No);
+			}
+
+			check(ControlPoints.IsValidIndex(Index));
+			ControlPoints.RemoveAt(Index, EAllowShrinking::No);
+			bControlPointWasRemoved = true;
+		};
+
+		auto GetPreviousIndexFromOffset = [&ControlPoints](int32 Index, int32 Offset)
+		{
+			if (!ensure(!ControlPoints.IsEmpty()))
+			{
+				return 0;
+			}
+			
+			int32 Result = Index - Offset;
+			while (Result < 0)
+			{
+				Result += ControlPoints.Num();
+			}
+			
+			return Result;
+		};
+
 		if (Settings->bFuseColocatedControlPoints)
 		{
+			const int32 MinIndex = bIsClosed ? 0 : 1;
+			
 			// Will evaluate by pairs. Reverse order for optimizing RemoveAt.
-			for (int Index = ControlPoints.Num() - 1; Index > 0; --Index)
+			for (int Index = ControlPoints.Num() - 1; Index >= MinIndex; --Index)
 			{
+				const int32 PreviousPointIndex = GetPreviousIndexFromOffset(Index, 1);
+				const int32 CurrentPointIndex = Index;
+				
 				// Evaluate by pairs for colocated.
 				if (PCGCleanSplineHelpers::ControlPointsAreColocated(
-						ControlPoints[Index - 1],
-						ControlPoints[Index],
+						ControlPoints[PreviousPointIndex],
+						ControlPoints[CurrentPointIndex],
 						SplineTransform,
 						Settings->ColocationDistanceThreshold,
 						Settings->bUseSplineLocalSpace))
 				{
 					EPCGControlPointFuseMode FuseMode = Settings->FuseMode;
-					// Generally, keep the first control point, but preserve the final control point to maintain the spline's length
+					// Generally, keep the previous control point (first), but preserve the final control point to maintain the spline's length (second) in non-closed splines.
 					if (FuseMode == EPCGControlPointFuseMode::Auto)
 					{
-						FuseMode = (Index == ControlPoints.Num() - 1) ? EPCGControlPointFuseMode::KeepFirst : FuseMode = EPCGControlPointFuseMode::KeepSecond;
+						FuseMode = (!bIsClosed && CurrentPointIndex == ControlPoints.Num() - 1) ? EPCGControlPointFuseMode::KeepSecond : EPCGControlPointFuseMode::KeepFirst;
 					}
 
 					switch (FuseMode)
 					{
 						// Keep the first control point
 						case EPCGControlPointFuseMode::KeepFirst:
-							ControlPoints[Index - 1].LeaveTangent = ControlPoints[Index].LeaveTangent;
-							ControlPoints.RemoveAt(Index, EAllowShrinking::No);
+							ControlPoints[PreviousPointIndex].LeaveTangent = ControlPoints[CurrentPointIndex].LeaveTangent;
+							RemovePoint(CurrentPointIndex);
 							break;
 						// Keep the second control point
 						case EPCGControlPointFuseMode::KeepSecond:
-							ControlPoints[Index].ArriveTangent = ControlPoints[Index - 1].ArriveTangent;
-							ControlPoints.RemoveAt(Index - 1, EAllowShrinking::No);
+							ControlPoints[CurrentPointIndex].ArriveTangent = ControlPoints[PreviousPointIndex].ArriveTangent;
+							RemovePoint(PreviousPointIndex);
 							break;
 						// Average the two control points' transforms and update the leave tangent
 						case EPCGControlPointFuseMode::Merge:
-							ControlPoints[Index - 1].Position = FMath::Lerp(ControlPoints[Index - 1].Position, ControlPoints[Index].Position, 0.5);
-							ControlPoints[Index - 1].Rotation = FMath::Lerp(ControlPoints[Index - 1].Rotation, ControlPoints[Index].Rotation, 0.5);
-							ControlPoints[Index - 1].Scale = FMath::Lerp(ControlPoints[Index - 1].Scale, ControlPoints[Index].Scale, 0.5);
-							ControlPoints[Index - 1].LeaveTangent = ControlPoints[Index].LeaveTangent;
-							ControlPoints.RemoveAt(Index, EAllowShrinking::No);
+							ControlPoints[PreviousPointIndex].Position = FMath::Lerp(ControlPoints[PreviousPointIndex].Position, ControlPoints[CurrentPointIndex].Position, 0.5);
+							ControlPoints[PreviousPointIndex].Rotation = FMath::Lerp(ControlPoints[PreviousPointIndex].Rotation, ControlPoints[CurrentPointIndex].Rotation, 0.5);
+							ControlPoints[PreviousPointIndex].Scale = FMath::Lerp(ControlPoints[PreviousPointIndex].Scale, ControlPoints[CurrentPointIndex].Scale, 0.5);
+							ControlPoints[PreviousPointIndex].LeaveTangent = ControlPoints[CurrentPointIndex].LeaveTangent;
+							RemovePoint(CurrentPointIndex);
 							break;
 						case EPCGControlPointFuseMode::Auto: // Should've been picked up by now. Fallthrough...
-						default:
 							checkNoEntry();
+						default:
 							break;
 					}
-
-					bControlPointWasRemoved = true;
 				}
 			}
 		}
 
 		if (Settings->bRemoveCollinearControlPoints)
 		{
+			const int32 MinIndex = bIsClosed ? 0 : 2;
+			
 			// Will evaluate by triplets. Reverse order for optimizing RemoveAt.
-			for (int Index = ControlPoints.Num() - 1; Index > 1; --Index)
+			for (int Index = ControlPoints.Num() - 1; Index >= MinIndex; --Index)
 			{
+				const int32 SecondPreviousPointIndex = GetPreviousIndexFromOffset(Index, 2);
+				const int32 PreviousPointIndex = GetPreviousIndexFromOffset(Index, 1);
+				const int32 CurrentPointIndex = Index;
+				
 				if (PCGCleanSplineHelpers::ControlPointsAreCollinear(
-						ControlPoints[Index - 2],
-						ControlPoints[Index - 1],
-						ControlPoints[Index],
+						ControlPoints[SecondPreviousPointIndex],
+						ControlPoints[PreviousPointIndex],
+						ControlPoints[CurrentPointIndex],
 						DotProductTolerance))
 				{
-					ControlPoints[Index - 2].LeaveTangent = ControlPoints[Index].Position - ControlPoints[Index - 2].Position;
-					ControlPoints[Index].ArriveTangent = ControlPoints[Index - 2].LeaveTangent;
-					ControlPoints.RemoveAt(Index - 1, EAllowShrinking::No);
-					bControlPointWasRemoved = true;
+					ControlPoints[SecondPreviousPointIndex].LeaveTangent = ControlPoints[CurrentPointIndex].Position - ControlPoints[SecondPreviousPointIndex].Position;
+					ControlPoints[CurrentPointIndex].ArriveTangent = ControlPoints[SecondPreviousPointIndex].LeaveTangent;
+					RemovePoint(PreviousPointIndex);
 				}
 			}
 		}
 
-		// Update input keys if a point was removed, to keep them monotonically incremental
+		FPCGTaggedData& Output = InContext->OutputData.TaggedData.Emplace_GetRef(InputData);
+
+		// We only need to create a new data if a point was removed.
 		if (bControlPointWasRemoved)
 		{
+			// Update input keys if a point was removed, to keep them monotonically incremental
 			for (int i = 0; i < ControlPoints.Num(); ++i)
 			{
 				ControlPoints[i].InputKey = i;
 			}
+			
+			UPCGSplineData* NewSplineData = FPCGContext::NewObject_AnyThread<UPCGSplineData>(InContext);
+			NewSplineData->InitializeFromData(InputSplineData);
+			NewSplineData->Initialize(ControlPoints, InputSplineData->IsClosed(), InputSplineData->GetTransform(), std::move(ControlPointsKeys));
+
+			Output.Data = NewSplineData;
 		}
-
-		UPCGSplineData* NewSplineData = FPCGContext::NewObject_AnyThread<UPCGSplineData>(InContext);
-		NewSplineData->InitializeFromData(InputSplineData);
-		NewSplineData->Initialize(ControlPoints, InputSplineData->IsClosed(), InputSplineData->GetTransform());
-
-		FPCGTaggedData& Output = InContext->OutputData.TaggedData.Emplace_GetRef(InputData);
-		Output.Data = NewSplineData;
 	}
 
 	return true;

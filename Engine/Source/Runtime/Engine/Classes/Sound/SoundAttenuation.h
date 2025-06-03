@@ -33,8 +33,8 @@ enum ESoundSpatializationAlgorithm : int
 	// Standard panning method for spatialization (linear or equal power method defined in project settings)
 	SPATIALIZATION_Default UMETA(DisplayName = "Panning"),
 
-	// Binaural spatialization method if available (requires headphones, enabled by plugins)
-	SPATIALIZATION_HRTF UMETA(DisplayName = "Binaural"),
+	// Spatialization method provided by spatialization plugin currently selected in the project settings
+	SPATIALIZATION_HRTF UMETA(DisplayName = "Plugin-Spatialized"),
 };
 
 UENUM(BlueprintType)
@@ -408,6 +408,7 @@ struct FSoundAttenuationSettings : public FBaseAttenuationSettings
 
 	ENGINE_API FSoundAttenuationSettings();
 	ENGINE_API ~FSoundAttenuationSettings();
+	ENGINE_API FSoundAttenuationSettings(const FSoundAttenuationSettings&);
 
 	ENGINE_API bool operator==(const FSoundAttenuationSettings& Other) const;
 #if WITH_EDITORONLY_DATA
@@ -419,7 +420,7 @@ struct FSoundAttenuationSettings : public FBaseAttenuationSettings
 	ENGINE_API float GetFocusAttenuation(const struct FGlobalFocusSettings& FocusSettings, float FocusFactor) const;
 	ENGINE_API float GetFocusDistanceScale(const struct FGlobalFocusSettings& FocusSettings, float FocusFactor) const;
 
-	void AddStructReferencedObjects(FReferenceCollector& Collector);
+	ENGINE_API void AddStructReferencedObjects(FReferenceCollector& Collector);
 };
 
 template<>

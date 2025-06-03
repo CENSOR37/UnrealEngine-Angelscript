@@ -20,8 +20,10 @@
 namespace UE::DynamicConfig
 {
 TMulticastDelegate<void(const FName&, const FName&, class FConfigModificationTracker*)> HotfixPluginForBranch;
-TMulticastDelegate<void(const class FConfigModificationTracker* ChangeTracker)> ReloadObjects;
-TMulticastDelegate<void(const TSet<FString>&)> UpdateDeviceProfiles;
+TMulticastDelegate<void(const FConfigModificationTracker* ChangeTracker)> ReloadObjects;
+TMulticastDelegate<void(const FConfigModificationTracker* ChangeTracker)> UpdateCVarsAndDeviceProfiles;
+// deprecated:
+TMulticastDelegate<void(const TSet<FString>& ModifiedSections)> UpdateDeviceProfiles;
 
 void PerformDynamicConfig(FName Tag, TFunction<void(class FConfigModificationTracker*)> PerformModification,
 	TFunction<void(class FConfigModificationTracker*)> PostModification)
@@ -35,28 +37,28 @@ void PerformDynamicConfig(FName Tag, TFunction<void(class FConfigModificationTra
 	// now update everything if anything was read in!
 	if (ChangeTracker.ModifiedSectionsPerBranch.Num() > 0)
 	{
-		// reload objects that had their configs changed
-		for (const auto& SectionPair : ChangeTracker.CVars)
+		if (ReloadObjects.IsBound())
 		{
-			const FConfigModificationTracker::FCVarTracker& CVars = SectionPair.Value;
-			EConsoleVariableFlags Priority = (EConsoleVariableFlags)CVars.CVarPriority;
-
-			// now walk over the updated cvars and set them based on the priority
-			for (const auto& BranchPair : CVars.CVarEntriesPerBranch)
+			// check for any object-reload control in each branch that was modified
+			for (const auto& BranchPair : ChangeTracker.ModifiedSectionsPerBranch)
 			{
-				const FConfigSection& Section = BranchPair.Value;
-
-				for (const auto& CVarPair : Section)
-				{
-					UE::ConfigUtilities::OnSetCVarFromIniEntry(TEXT("DynamicLayer"), *CVarPair.Key.ToString(), *CVarPair.Value.GetValue(), Priority, false, false, Tag);
-				}
+				// @todo: if this ever needs to look in other config systems for some reason, then we'd have to move this
+				// code probably into AddDynamicLayerStringToHierarchy/AddDynamicLayersToHierarchy (they could call a helper
+				// in ConfigTracker and pass it the branch)
+				FString IniNameString = BranchPair.Key.ToString();
+				GConfig->GetArray(TEXT("DynamicLayerClassReloadControl"), TEXT("SkipReloadInstances"), ChangeTracker.ClassesToSkipInstances, IniNameString);
+				GConfig->GetArray(TEXT("DynamicLayerClassReloadControl"), TEXT("SkipReloadSubclasses"), ChangeTracker.ClassesToSkipSubclasses, IniNameString);
 			}
+
+			// reload any config uobjects that were updated (assuming the uobject system is in use)
+			ReloadObjects.Broadcast(&ChangeTracker);
 		}
 
-		// reload any config uobjects that were updated (assuming the uobject system is in use)
-		ReloadObjects.Broadcast(&ChangeTracker);
-		
-		// if we updated GDeviceProfilesIni, then fixup active DP if needed
+		// update any CVars and DPs that were updated
+		UpdateCVarsAndDeviceProfiles.Broadcast(&ChangeTracker);
+
+
+		// deprecated:
 		TSet<FString>* DPSections = ChangeTracker.ModifiedSectionsPerBranch.Find(*GDeviceProfilesIni);
 		if (DPSections != nullptr)
 		{
@@ -102,14 +104,18 @@ void PerformDynamicConfig(FName Tag, TFunction<void(class FConfigModificationTra
 				UE_LOG(LogConfig, Verbose, TEXT("  Branch: %s, SetBy Priority: %d"), *SectionPair.Key, CVars.CVarPriority);
 
 				// now walk over the updated cvars and set them based on the priority
-				for (const auto& BranchPair : CVars.CVarEntriesPerBranch)
+				for (const auto& TagPair : CVars.CVarEntriesPerBranchPerTag)
 				{
-					UE_LOG(LogConfig, Verbose, TEXT("    Section %s:"), *BranchPair.Key.ToString());
-					const FConfigSection& Section = BranchPair.Value;
-					
-					for (const auto& CVarPair : Section)
+					UE_LOG(LogConfig, Verbose, TEXT("    Tag %s:"), *TagPair.Key.ToString());
+					for (const auto& BranchPair : TagPair.Value)
 					{
-						UE_LOG(LogConfig, Verbose, TEXT("      %s = %s"), *CVarPair.Key.ToString(), *CVarPair.Value.GetValue());
+						UE_LOG(LogConfig, Verbose, TEXT("      Section %s:"), *BranchPair.Key.ToString());
+						const FConfigSection& Section = BranchPair.Value;
+						
+						for (const auto& CVarPair : Section)
+						{
+							UE_LOG(LogConfig, Verbose, TEXT("        %s = %s"), *CVarPair.Key.ToString(), *CVarPair.Value.GetValue());
+						}
 					}
 				}
 			}
@@ -380,20 +386,21 @@ void OnSetCVarFromIniEntry(const TCHAR *IniFile, const TCHAR *Key, const TCHAR* 
 }
 
 
-void ApplyCVarSettingsFromIni(const TCHAR* InSectionName, const TCHAR* InIniFilename, uint32 SetBy, bool bAllowCheating)
+void ApplyCVarSettingsFromIni(const TCHAR* InSectionName, const TCHAR* InIniFilename, uint32 SetBy, bool bAllowCheating, FName Tag)
 {
 	FCoreDelegates::OnApplyCVarFromIni.Broadcast(InSectionName, InIniFilename, SetBy, bAllowCheating);
 
 	UE_LOG(LogConfig,Log,TEXT("Applying CVar settings from Section [%s] File [%s]"),InSectionName,InIniFilename);
 
-	if(const FConfigSection* Section = GConfig->GetSection(InSectionName, false, InIniFilename))
+	if (const FConfigSection* Section = GConfig->GetSection(InSectionName, false, InIniFilename))
 	{
-		for(FConfigSectionMap::TConstIterator It(*Section); It; ++It)
+		for (FConfigSectionMap::TConstIterator It(*Section); It; ++It)
 		{
-			const FString& KeyString = It.Key().GetPlainNameString(); 
+			TStringBuilder<128> KeyString;
+			It.Key().ToString(KeyString);
 			const FString& ValueString = It.Value().GetValue();
 
-			OnSetCVarFromIniEntry(InIniFilename, *KeyString, *ValueString, SetBy, bAllowCheating, false);
+			OnSetCVarFromIniEntry(InIniFilename, *KeyString, *ValueString, SetBy, bAllowCheating, false, Tag);
 		}
 	}
 }
@@ -404,7 +411,7 @@ void ForEachCVarInSectionFromIni(const TCHAR* InSectionName, const TCHAR* InIniF
 	{
 		for (FConfigSectionMap::TConstIterator It(*Section); It; ++It)
 		{
-			const FString& KeyString = It.Key().GetPlainNameString();
+			const FString& KeyString = It.Key().ToString();
 			const FString& ValueString = ConvertValueFromHumanFriendlyValue(*It.Value().GetValue());
 
 			IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*KeyString);
@@ -469,9 +476,9 @@ public:
 			{
 				for (FConfigSectionMap::TConstIterator It(*Section); It; ++It)
 				{
-					const FString& KeyString = It.Key().GetPlainNameString();
+					TStringBuilder<128> KeyString;
+					It.Key().ToString(KeyString);
 					const FString& ValueString = It.Value().GetValue();
-
 
 					IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*KeyString);
 

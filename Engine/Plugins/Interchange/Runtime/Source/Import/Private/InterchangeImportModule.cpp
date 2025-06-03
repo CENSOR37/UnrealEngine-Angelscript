@@ -13,6 +13,7 @@
 #include "InterchangeManager.h"
 #include "Material/InterchangeMaterialFactory.h"
 #include "MaterialX/InterchangeMaterialXTranslator.h"
+#include "Mesh/InterchangeGeometryCacheFactory.h"
 #include "Mesh/InterchangeOBJTranslator.h"
 #include "Mesh/InterchangePhysicsAssetFactory.h"
 #include "Mesh/InterchangeSkeletalMeshFactory.h"
@@ -22,22 +23,24 @@
 #include "Modules/ModuleManager.h"
 #include "Scene/InterchangeActorFactory.h"
 #include "Scene/InterchangeCameraActorFactory.h"
-#include "Scene/InterchangeSceneImportAssetFactory.h"
+#include "Scene/InterchangeDecalActorFactory.h"
+#include "Scene/InterchangeHeterogeneousVolumeActorFactory.h"
 #include "Scene/InterchangeLevelFactory.h"
 #include "Scene/InterchangeLevelInstanceActorFactory.h"
 #include "Scene/InterchangeLightActorFactory.h"
+#include "Scene/InterchangeSceneImportAssetFactory.h"
 #include "Scene/InterchangeSceneVariantSetsFactory.h"
-#include "Scene/InterchangeStaticMeshActorFactory.h"
 #include "Scene/InterchangeSkeletalMeshActorFactory.h"
-#include "Scene/InterchangeDecalActorFactory.h"
-#include "Texture/InterchangeImageWrapperTranslator.h"
+#include "Scene/InterchangeStaticMeshActorFactory.h"
+#include "SpecularProfile/InterchangeSpecularProfileFactory.h"
 #include "Texture/InterchangeDDSTranslator.h"
 #include "Texture/InterchangeIESTranslator.h"
+#include "Texture/InterchangeImageWrapperTranslator.h"
 #include "Texture/InterchangeJPGTranslator.h"
-#include "Texture/InterchangeUEJPEGTranslator.h"
 #include "Texture/InterchangePSDTranslator.h"
 #include "Texture/InterchangeTextureFactory.h"
-#include "Usd/InterchangeUsdTranslator.h"
+#include "Texture/InterchangeUEJPEGTranslator.h"
+#include "Volume/InterchangeSparseVolumeTextureFactory.h"
 
 DEFINE_LOG_CATEGORY(LogInterchangeImport);
 
@@ -83,7 +86,6 @@ void FInterchangeImportModule::StartupModule()
 		UInterchangeFbxTranslator::CleanUpTemporaryFolder();
 		InterchangeManager.RegisterTranslator(UInterchangeFbxTranslator::StaticClass());
 #endif
-		InterchangeManager.RegisterTranslator(UInterchangeUSDTranslator::StaticClass());
 		InterchangeManager.RegisterTranslator(UInterchangeGLTFTranslator::StaticClass());
 		InterchangeManager.RegisterTranslator(UInterchangeOBJTranslator::StaticClass());
 
@@ -105,6 +107,7 @@ void FInterchangeImportModule::StartupModule()
 		InterchangeManager.RegisterFactory(UInterchangeSkeletonFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeSkeletalMeshFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeStaticMeshFactory::StaticClass());
+		InterchangeManager.RegisterFactory(UInterchangeGeometryCacheFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangePhysicsAssetFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeActorFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeLevelFactory::StaticClass());
@@ -119,8 +122,14 @@ void FInterchangeImportModule::StartupModule()
 		InterchangeManager.RegisterFactory(UInterchangeSceneVariantSetsFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeLightActorFactory::StaticClass());
 		InterchangeManager.RegisterFactory(UInterchangeSceneImportAssetFactory::StaticClass());
+		InterchangeManager.RegisterFactory(UInterchangeSpecularProfileFactory::StaticClass());
+		InterchangeManager.RegisterFactory(UInterchangeHeterogeneousVolumeActorFactory::StaticClass());
+#if WITH_EDITOR
+		// Editor-only because SVT internals like UStreamableSparseVolumeTexture::AppendFrame are editor-only
+		InterchangeManager.RegisterFactory(UInterchangeSparseVolumeTextureFactory::StaticClass());
+#endif
 	};
-	
+
 	if (GEngine)
 	{
 		RegisterItems();

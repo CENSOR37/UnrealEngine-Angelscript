@@ -22,6 +22,7 @@
 #include "ShapeApproximation/MeshSimpleShapeApproximation.h"
 #include "MinVolumeSphere3.h"
 #include "MinVolumeBox3.h"
+#include "FitCapsule3.h"
 
 #include "Clustering/FaceNormalClustering.h"
 #include "CompGeom/ConvexDecomposition3.h"
@@ -41,6 +42,7 @@
 #include "PhysicsEngine/BodySetup.h"
 
 // requires ModelingComponents
+#include "Physics/CollisionGeometryConversion.h"
 #include "Physics/PhysicsDataCollection.h"
 #include "UObject/UObjectIterator.h"
 
@@ -265,6 +267,51 @@ static UE::Geometry::FNegativeSpaceSampleSettings::ESampleMethod ConvertNegative
 	return UE::Geometry::FNegativeSpaceSampleSettings::ESampleMethod::Uniform;
 }
 
+static void ApplyNegativeSpaceToleranceDirectionalScales(UE::Geometry::FNegativeSpaceSampleSettings& NegativeSpaceSettings, const TArray<FNegativeSpaceDirectionalToleranceScale>& ToleranceDirectionalScales)
+{
+	if (ToleranceDirectionalScales.IsEmpty())
+	{
+		return;
+	}
+
+	// Copy the input scalars to transform them for use by the custom scale function
+	TArray<FNegativeSpaceDirectionalToleranceScale> TransformedScalars = ToleranceDirectionalScales;
+	double MinScale = 1.0;
+
+	for (FNegativeSpaceDirectionalToleranceScale& Scalar : TransformedScalars)
+	{
+		Scalar.Direction.Normalize();
+		Scalar.AngleRange = FMath::Max(FMathd::ZeroTolerance, FMath::Cos(FMathd::DegToRad * Scalar.AngleRange)); // transform to dot product threshold
+		Scalar.ScaleFactor = FMath::Clamp(Scalar.ScaleFactor, .1, 1.0); // clamp to supported range
+		MinScale = FMath::Min(Scalar.ScaleFactor, MinScale);
+	}
+	TransformedScalars.Sort([](const FNegativeSpaceDirectionalToleranceScale& A, const FNegativeSpaceDirectionalToleranceScale& B)
+		{
+			return A.ScaleFactor < B.ScaleFactor;
+		});
+	if (MinScale < 1.0)
+	{
+		NegativeSpaceSettings.MinCustomMarginScale = MinScale;
+		NegativeSpaceSettings.CustomRadiusMarginScale =
+			[Scalars = MoveTemp(TransformedScalars)](const FDynamicMesh3& Mesh, int32 NearTID, FVector3d Pos)
+			{
+				FDistPoint3Triangle3d Query = TMeshQueries<FDynamicMesh3>::TriangleDistance(Mesh, NearTID, Pos);
+				FVector3d ToSurfaceDir = Query.ClosestTrianglePoint - Pos;
+				if (ToSurfaceDir.Normalize())
+				{
+					for (const FNegativeSpaceDirectionalToleranceScale& Scalar : Scalars)
+					{
+						if (Scalar.Direction.Dot(ToSurfaceDir) > Scalar.AngleRange)
+						{
+							return Scalar.ScaleFactor;
+						}
+					}
+				}
+				return 1.0;
+			};
+	}
+}
+
 // local helper to convert negative space settings from the blueprint-accessible struct to the geometrycore equivalent
 static FNegativeSpaceSampleSettings ConvertNegativeSpaceOptions(const FComputeNegativeSpaceOptions& NegativeSpaceOptions)
 {
@@ -277,6 +324,7 @@ static FNegativeSpaceSampleSettings ConvertNegativeSpaceOptions(const FComputeNe
 	NegativeSpaceSettings.bRequireSearchSampleCoverage = NegativeSpaceOptions.bRequireSearchSampleCoverage;
 	NegativeSpaceSettings.bOnlyConnectedToHull = NegativeSpaceOptions.bOnlyConnectedToHull;
 	NegativeSpaceSettings.MaxVoxelsPerDim = NegativeSpaceOptions.MaxVoxelsPerDim;
+	ApplyNegativeSpaceToleranceDirectionalScales(NegativeSpaceSettings, NegativeSpaceOptions.ToleranceDirectionalScales);
 	NegativeSpaceSettings.Sanitize();
 	return NegativeSpaceSettings;
 }
@@ -1028,7 +1076,7 @@ void UGeometryScriptLibrary_CollisionFunctions::ApproximateConvexHullsWithSimple
 {
 	bHasApproximated = false;
 
-	if (!ApproximateOptions.bFitBoxes && !ApproximateOptions.bFitSpheres)
+	if (!ApproximateOptions.bFitBoxes && !ApproximateOptions.bFitSpheres && !ApproximateOptions.bFitCapsules)
 	{
 		// nothing to approximate
 		return;
@@ -1068,10 +1116,11 @@ void UGeometryScriptLibrary_CollisionFunctions::ApproximateConvexHullsWithSimple
 		const FKConvexElem& Elem = ConvexElems[ConvexIdx];
 		double HullVolume = UELocal::GetConvexElemVolume(Elem);
 
-		bool bFoundBox = false, bFoundSphere = false;
+		bool bFoundBox = false, bFoundSphere = false, bFoundCapsule = false;
 		UE::Geometry::FSphere3d ApproxSphere;
 		FOrientedBox3d ApproxBox;
-		double SphereVolumeDiff = FMathd::MaxReal, BoxVolumeDiff = FMathd::MaxReal;
+		FCapsule3d ApproxCapsule;
+		double SphereVolumeDiff = FMathd::MaxReal, BoxVolumeDiff = FMathd::MaxReal, CapsuleVolumeDiff = FMathd::MaxReal;
 
 		if (ApproximateOptions.bFitSpheres)
 		{
@@ -1105,23 +1154,46 @@ void UGeometryScriptLibrary_CollisionFunctions::ApproximateConvexHullsWithSimple
 			}
 		}
 
-		if (bFoundSphere || bFoundBox)
+		if (ApproximateOptions.bFitCapsules)
+		{
+			
+			if (FFitCapsule3d::Solve(Elem.VertexData.Num(), [&Elem](int32 Idx) {return Elem.VertexData[Idx];}, ApproxCapsule))
+			{
+				double CapsuleVolume = ApproxCapsule.Volume();
+				CapsuleVolumeDiff = GetVolumeDifferenceFrac(HullVolume, CapsuleVolume);
+				bFoundCapsule = (CapsuleVolumeDiff < ApproximateOptions.VolumeDiffThreshold_Fraction)
+					&& SampleHull(Elem, [&ApproxCapsule, &ApproximateOptions](FVector V) -> bool
+					{
+						return FMath::Abs(ApproxCapsule.SignedDistance(V)) < ApproximateOptions.DistanceThreshold;
+					});
+			}
+		}
+
+		if (bFoundSphere || bFoundBox || bFoundCapsule)
 		{
 			// Add the approximating element
-			if (BoxVolumeDiff < SphereVolumeDiff)
+			switch (FMathd::Min3Index(BoxVolumeDiff, SphereVolumeDiff, CapsuleVolumeDiff))
+			{
+			case 0: // Box is better
 			{
 				FKBoxElem& ElemBox = SimpleCollision.AggGeom.BoxElems.Emplace_GetRef();
-				ElemBox.Center = ApproxBox.Center();
-				ElemBox.Rotation = (FRotator)ApproxBox.Frame.Rotation;
-				ElemBox.X = ApproxBox.Extents.X * 2;
-				ElemBox.Y = ApproxBox.Extents.Y * 2;
-				ElemBox.Z = ApproxBox.Extents.Z * 2;
+				GetFKElement(ApproxBox, ElemBox);
+				break;
 			}
-			else // sphere is better
+			case 1: // Sphere is better
 			{
 				FKSphereElem& ElemSphere = SimpleCollision.AggGeom.SphereElems.Emplace_GetRef();
-				ElemSphere.Center = ApproxSphere.Center;
-				ElemSphere.Radius = ApproxSphere.Radius;
+				GetFKElement(ApproxSphere, ElemSphere);
+				break;
+			}
+			case 2: // Capsule is better
+			{
+				FKSphylElem& ElemCapsule = SimpleCollision.AggGeom.SphylElems.Emplace_GetRef();
+				GetFKElement(ApproxCapsule, ElemCapsule);
+				break;
+			}
+			default: // Min3Index can only return 0, 1, or 2
+				checkNoEntry();
 			}
 
 			// Remove the approximated convex hull
@@ -1195,7 +1267,7 @@ FGeometryScriptSimpleCollision UGeometryScriptLibrary_CollisionFunctions::MergeS
 		{
 			for (int32 Idx = HullIdxStart; Idx < HullVertices.Num(); ++Idx)
 			{
-				ShapeTransform->TransformPosition(HullVertices[Idx]);
+				HullVertices[Idx] = ShapeTransform->TransformPosition(HullVertices[Idx]);
 			}
 		}
 		HullVertexCounts.Add(Vertices.Num());
@@ -1460,6 +1532,7 @@ FGeometryScriptSimpleCollision UGeometryScriptLibrary_CollisionFunctions::Comput
 		NegativeSpaceSettings.ReduceRadiusMargin = NegativeSpaceOptions.Tolerance;
 		NegativeSpaceSettings.MinRadius = NegativeSpaceOptions.MinRadius;
 		NegativeSpaceSettings.MinSpacing = 0;
+		UELocal::ApplyNegativeSpaceToleranceDirectionalScales(NegativeSpaceSettings, NegativeSpaceOptions.ToleranceDirectionalScales);
 
 		if (!NegativeSpaceOptions.UnreachablePlanes.IsEmpty())
 		{
@@ -1485,7 +1558,7 @@ FGeometryScriptSimpleCollision UGeometryScriptLibrary_CollisionFunctions::Comput
 		constexpr int32 MaxAllowedSplits = 1000000; // more parts than any expected / reasonable decomposition
 		for (int32 Split = 0; ; Split++)
 		{
-			int32 NumSplit = ConvexDecomposition.SplitWorst(false, -1, true, NegativeSpaceSettings.ReduceRadiusMargin * .5);
+			int32 NumSplit = ConvexDecomposition.SplitWorst(false, -1, true, NegativeSpaceSettings.ReduceRadiusMargin * NegativeSpaceSettings.MinCustomMarginScale * .5);
 
 			if (NumSplit == 0)
 			{

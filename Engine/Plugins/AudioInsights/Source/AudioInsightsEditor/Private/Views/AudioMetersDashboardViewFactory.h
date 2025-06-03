@@ -23,18 +23,24 @@ namespace UE::Audio::Insights
 		virtual FText GetDisplayName() const override;
 		virtual EDefaultDashboardTabStack GetDefaultTabStack() const override;
 		virtual FSlateIcon GetIcon() const override;
-		virtual TSharedRef<SWidget> MakeWidget() override;
+		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
 
 	private:
-		void HandleOnSubmixAssetChecked(const bool bInIsChecked, const TWeakObjectPtr<USoundSubmix> InSoundSubmix);
+		void HandleOnSubmixAssetInit(const bool bInIsChecked, const uint32 InSubmixId, const FString& InSubmixName);
+		void HandleOnAudioBusAssetInit(const bool bInIsChecked, const TWeakObjectPtr<UAudioBus> InAudioBus);
+
+		void HandleOnSubmixAssetChecked(const bool bInIsChecked, const uint32 InSubmixId, const FString& InSubmixName);
 		void HandleOnAudioBusAssetChecked(const bool bInIsChecked, const TWeakObjectPtr<UAudioBus> InAudioBus);
 
-		void HandleOnAssetRemoved(const TWeakObjectPtr<UObject> InAsset);
+		void HandleOnSubmixAssetRemoved(const uint32 InSubmixId);
+		void HandleOnAudioBusAssetRemoved(const TWeakObjectPtr<UObject> InAudioBusAsset);
 
 		TSharedPtr<SScrollBox> MeterViewsScrollBox;
 		TSharedPtr<SHorizontalBox> AudioMeterViewsContainer;
 		TMap<uint32, TSharedRef<FAudioMeterView>> AudioMeterViews;
 
+		FDelegateHandle OnSubmixAssetInit;
+		FDelegateHandle OnAudioBusAssetInit;
 		FDelegateHandle OnSubmixAssetCheckedHandle;
 		FDelegateHandle OnAudioBusAssetCheckedHandle;
 		FDelegateHandle OnSubmixAssetRemovedHandle;

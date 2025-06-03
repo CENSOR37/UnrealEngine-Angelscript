@@ -196,8 +196,8 @@ class UBodySetup : public UBodySetupCore
 	/** Indicates whether this setup has any cooked collision data. This is set when writing to or reading from cooked data, but not authoritative for assets in the editor. */
 	uint8 bHasCookedCollisionData:1;
 
-	/** Indicates that we will never use convex or trimesh shapes. This is an optimization to skip checking for binary data. */
 	/** 
+	 * Indicates that we will never use convex or trimesh shapes. This is an optimization to skip checking for binary data.
 	 * TODO Chaos this is to opt out of CreatePhysicsMeshes for certain meshes
 	 * Better long term mesh is to not call CreatePhysicsMeshes until it is known there is a mesh instance that needs it.
 	 */
@@ -219,6 +219,15 @@ class UBodySetup : public UBodySetupCore
 
 	/** Cooked physics data for each format */
 	FFormatContainer CookedFormatData;
+
+#if WITH_EDITORONLY_DATA
+	/** 
+	 * The format container may be queried from multiple threads and mutated if a thread fails to find a format.
+	 * This mutex protects the cook path in TryGetCookedData so we don't have multiple threads attempting to
+	 * write to the format data
+	 */
+	FCriticalSection CookedFormatDataMutex;
+#endif
 
 	/** GUID used to uniquely identify this setup so it can be found in the DDC */
 	FGuid BodySetupGuid;

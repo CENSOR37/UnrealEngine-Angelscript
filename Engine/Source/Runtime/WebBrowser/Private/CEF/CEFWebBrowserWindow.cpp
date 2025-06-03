@@ -1413,7 +1413,14 @@ bool FCEFWebBrowserWindow::OnJSDialog(CefJSDialogHandler::JSDialogType DialogTyp
 	return Retval;
 }
 
-bool FCEFWebBrowserWindow::OnFileDialog(CefDialogHandler::FileDialogMode Mode, const CefString& DialogTitle, const CefString& DefaultFilePath, const std::vector<CefString>& AcceptFilters, int SelectedAcceptFilter, CefRefPtr<CefFileDialogCallback> Callback)
+bool FCEFWebBrowserWindow::OnFileDialog(CefDialogHandler::FileDialogMode Mode, const CefString& DialogTitle, const CefString& DefaultFilePath, const std::vector<CefString>& AcceptFilters,
+#if CEF_VERSION_MAJOR < 128
+		int SelectedAcceptFilter,
+#else
+		const std::vector<CefString>& AcceptExtensions,
+		const std::vector<CefString>& AcceptDescriptions,
+#endif
+		CefRefPtr<CefFileDialogCallback> Callback)
 {
 	// This would prevent a file dialog from opening.
 	UE_LOG(LogWebBrowser, Error, TEXT("FileDialogs are prevented."));
@@ -1679,10 +1686,14 @@ void FCEFWebBrowserWindow::OnFocus(bool SetFocus, bool bIsPopup)
 	Ime->SetFocus(!bPopupHasFocus && bMainHasFocus);
 #endif
 
-	// Only notify focus if there is no popup menu with focus, as SendFocusEvent will dismiss any popup menus.
+	// Only notify focus if there is no popup menu with focus, as SetFocus will dismiss any popup menus.
 	if (IsValid() && !bPopupHasFocus)
 	{
+#if CEF_VERSION_MAJOR < 128
 		InternalCefBrowser->GetHost()->SendFocusEvent(bMainHasFocus);
+#else
+		InternalCefBrowser->GetHost()->SetFocus(bMainHasFocus);
+#endif
 	}
 }
 
@@ -1964,6 +1975,11 @@ void FCEFWebBrowserWindow::HandleRenderingError()
 
 void FCEFWebBrowserWindow::OnPaint(CefRenderHandler::PaintElementType Type, const CefRenderHandler::RectList& DirtyRects, const void* Buffer, int Width, int Height)
 {
+	if (ViewportSize == FIntPoint::ZeroValue)
+	{
+		return;
+	}
+
 	bool bNeedsRedraw = false;
 	if (bUsingAcceleratedPaint)
 	{
@@ -2002,21 +2018,36 @@ void FCEFWebBrowserWindow::OnPaint(CefRenderHandler::PaintElementType Type, cons
 		}
 		else
 		{
-			UpdatableTextures[Type]->UpdateTextureThreadSafeRaw(Width, Height, Buffer, Dirty);
-			HandleRenderingError();
+			// Ignore the frame and force a CEF repaint if the texture size doesn't match the current viewport size.
+			// This is another side-effect of https://github.com/chromiumembedded/cef/issues/3826:
+			// When resizing the view, the last frame we receive occasionally still has a previous viewport size,
+			// which results in contents looking stretched or with black borders.
+#if CEF_VERSION_MAJOR >= 128
+			if (Type == PET_VIEW && ViewportSize != FIntPoint(Width / ViewportDPIScaleFactor, Height / ViewportDPIScaleFactor))
+			{
+				// Note that calling Invalidate() doesn't work here, and there's no other CEF API to trigger a repaint.
+				InternalCefBrowser->GetHost()->WasHidden(true);
+				InternalCefBrowser->GetHost()->WasHidden(false);
+			}
+			else
+#endif
+			{
+				UpdatableTextures[Type]->UpdateTextureThreadSafeRaw(Width, Height, Buffer, Dirty);
+				HandleRenderingError();
+				bNeedsRedraw = true;
+			}
 
-		    if (Type == PET_POPUP && bShowPopupRequested)
-		    {
-			    bShowPopupRequested = false;
-			    bPopupHasFocus = true;
+			if (Type == PET_POPUP && bShowPopupRequested)
+			{
+				bShowPopupRequested = false;
+				bPopupHasFocus = true;
 
 				const float DPIScale = FPlatformApplicationMisc::GetDPIScaleFactorAtPoint(PopupPosition.X, PopupPosition.Y);
-			    FIntPoint PopupSize = FIntPoint(Width / DPIScale, Height / DPIScale);
+				FIntPoint PopupSize = FIntPoint(Width / DPIScale, Height / DPIScale);
 
-			    FIntRect PopupRect = FIntRect(PopupPosition, PopupPosition + PopupSize);
-			    OnShowPopup().Broadcast(PopupRect);
-		    }
-			bNeedsRedraw = true;
+				FIntRect PopupRect = FIntRect(PopupPosition, PopupPosition + PopupSize);
+				OnShowPopup().Broadcast(PopupRect);
+			}
 		}
 	}
 
@@ -2027,7 +2058,12 @@ void FCEFWebBrowserWindow::OnPaint(CefRenderHandler::PaintElementType Type, cons
 	}
 }
 
-void FCEFWebBrowserWindow::OnAcceleratedPaint(CefRenderHandler::PaintElementType Type, const CefRenderHandler::RectList& DirtyRects, void* SharedHandle)
+void FCEFWebBrowserWindow::OnAcceleratedPaint(CefRenderHandler::PaintElementType Type, const CefRenderHandler::RectList& DirtyRects,
+#if CEF_VERSION_MAJOR < 128
+	void* SharedHandle)
+#else
+	const CefAcceleratedPaintInfo& Info)
+#endif
 {
 	bool bNeedsRedraw = false;
 	if (!bUsingAcceleratedPaint)
@@ -2044,6 +2080,16 @@ void FCEFWebBrowserWindow::OnAcceleratedPaint(CefRenderHandler::PaintElementType
 			}
 		}
 	}
+
+#if CEF_VERSION_MAJOR >= 128
+#  if PLATFORM_WINDOWS
+	void* SharedHandle = Info.shared_texture_handle;
+#  elif PLATFORM_MAC
+	void* SharedHandle = Info.shared_texture_io_surface;
+#  else
+	void* SharedHandle = nullptr;
+#  endif
+#endif
 
 #if PLATFORM_MAC
 	// an IOSurface backs the handle here and its texture is automatically updated if changed, so we only need to
@@ -2661,6 +2707,17 @@ void FCEFWebBrowserWindow::CheckTickActivity()
 	{
 		bNeedsResize = false;
 		InternalCefBrowser->GetHost()->WasResized();
+
+		// Recent CEF versions fail to trigger a repaint after WasResized() is called
+		// so we must force one on the view (and the popup if visible):
+		// (upstream issue: https://github.com/chromiumembedded/cef/issues/3826)
+#if CEF_VERSION_MAJOR >= 128
+		InternalCefBrowser->GetHost()->Invalidate(PET_VIEW);
+		if (bPopupHasFocus)
+		{
+			InternalCefBrowser->GetHost()->Invalidate(PET_POPUP);
+		}
+#endif
 	}
 
 	bTickedLastFrame = false;
@@ -2712,7 +2769,7 @@ void FCEFWebBrowserWindow::ProcessPendingNavigation()
 		{
 			MainThreadCall(^{
 				MainFrame->LoadURL(Url);
-			}, NSDefaultRunLoopMode, true);
+			});
 		}
 #else
 		MainFrame->LoadURL(Url);
@@ -2845,6 +2902,24 @@ CefRefPtr<CefDictionaryValue> FCEFWebBrowserWindow::GetProcessInfo()
 
 bool FCEFWebBrowserWindow::OnProcessMessageReceived(CefRefPtr<CefBrowser> Browser, CefRefPtr<CefFrame> frame, CefProcessId SourceProcess, CefRefPtr<CefProcessMessage> Message)
 {
+	if (IsClosing())
+	{
+		UE_LOG(LogWebBrowser, Warning, TEXT("Received a process message for a browser window in closing state, ignoring."));
+		return false;
+	}
+	if (!IsValid())
+	{
+		UE_LOG(LogWebBrowser, Warning, TEXT("Received a process message for a browser window in invalid state, ignoring."));
+		return false;
+	}
+#if CEF_VERSION_MAJOR >= 128
+	if (!Browser || !Browser->IsValid())
+	{
+		UE_LOG(LogWebBrowser, Warning, TEXT("Received a process message with an invalid browser state, ignoring."));
+		return false;
+	}
+#endif
+
 	bool bHandled = Scripting->OnProcessMessageReceived(Browser, SourceProcess, Message);
 
 	if (!bHandled)

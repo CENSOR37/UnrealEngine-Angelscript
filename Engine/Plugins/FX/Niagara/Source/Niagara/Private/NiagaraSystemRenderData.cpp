@@ -182,15 +182,22 @@ void FNiagaraSystemRenderData::GenerateSetDynamicDataCommands(FSetDynamicDataCom
 		EmitterInst->ForEachEnabledRenderer(
 			[&](const UNiagaraRendererProperties* Properties)
 			{
+			#if WITH_EDITOR
+				if ( RendererIndex >= NumEmitterRenderers )
+				{
+					++RendererIndex;
+					return;
+				}
+			#endif
 				FNiagaraRenderer* Renderer = EmitterRenderers_GT[RendererIndex];
 				FNiagaraDynamicDataBase* NewData = nullptr;
 
 				if (Renderer && Properties->GetIsActive())
 				{
 					bool bRendererEditorEnabled = true;
-#if WITH_EDITORONLY_DATA
+				#if WITH_EDITORONLY_DATA
 					bRendererEditorEnabled = EmitterInst->IsDisabledFromIsolation() == false;
-#endif
+				#endif
 					if (bRendererEditorEnabled && !EmitterInst->IsComplete() && !SystemInstance->IsComplete())
 					{
 						NewData = Renderer->GenerateDynamicData(&SceneProxy, Properties, EmitterInst);
@@ -220,7 +227,10 @@ void FNiagaraSystemRenderData::GenerateSetDynamicDataCommands(FSetDynamicDataCom
 	{
 		// This can happen in the editor when modifying the number or renderers while the system is running and the render thread is already processing the data.
 		// in this case we just skip drawing this frame since the system will be reinitialized.
-		Commands.SetNum(Commands.Num() - RendererIndex);
+		if ( RendererIndex > NumEmitterRenderers )
+		{
+			Commands.SetNum(NumEmitterRenderers);
+		}
 	}
 #endif
 }
@@ -311,7 +321,17 @@ void FNiagaraSystemRenderData::RecacheRenderers(const FNiagaraSystemInstance& Sy
 	}
 
 	// If we have renderers then the draw order on the system should match, when compiling the number of renderers can be zero
+#if WITH_EDITOR
+	// In editor builds we may have cases where modifications to the enabled state is inside undo / redo and we have no pre/post calls to execute an update context.
+	// We can handle these invalid cases by clearing the renderers and logging an ensure, when we have a solid repro we can investigate fixing, or we can separate out editor vs runtime data.
+	if (!ensureMsgf(EmitterRenderers_GT.Num() == 0|| (EmitterRenderers_GT.Num() == RendererDrawOrder.Num()), TEXT("EmitterRenderers Num %d does not match System DrawOrder %d"), EmitterRenderers_GT.Num(), RendererDrawOrder.Num()))
+	{
+		EmitterRenderers_GT.Empty();
+	}
+#else
+	// In cooked builds the enabled state will not be mutated so any failures here are fatals
 	checkf((EmitterRenderers_GT.Num() == 0) || (EmitterRenderers_GT.Num() == RendererDrawOrder.Num()), TEXT("EmitterRenderers Num %d does not match System DrawOrder %d"), EmitterRenderers_GT.Num(), RendererDrawOrder.Num());
+#endif
 
 	UE::Tasks::FTaskEvent TaskEvent{ UE_SOURCE_LOCATION };
 

@@ -1,41 +1,47 @@
-// Copyright Epic Games, Inc. All Rights Reserved. 
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "InterchangeGenericMaterialPipeline.h"
 
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
-#include "CoreMinimal.h"
 #include "InterchangeGenericTexturePipeline.h"
+#include "InterchangeManager.h"
 #include "InterchangeMaterialDefinitions.h"
 #include "InterchangeMaterialFactoryNode.h"
+#include "InterchangeMaterialInstanceNode.h"
+#include "InterchangeMaterialReferenceNode.h"
+#include "InterchangePipelineLog.h"
 #include "InterchangeShaderGraphNode.h"
-#include "InterchangeTexture2DNode.h"
+#include "InterchangeSourceData.h"
+#include "InterchangeSparseVolumeTexturePipeline.h"
+#include "InterchangeSpecularProfileNode.h"
+#include "InterchangeSpecularProfileFactoryNode.h"
 #include "InterchangeTexture2DArrayNode.h"
+#include "InterchangeTexture2DNode.h"
 #include "InterchangeTextureBlurNode.h"
 #include "InterchangeTextureCubeNode.h"
 #include "InterchangeTextureFactoryNode.h"
 #include "InterchangeTextureNode.h"
-#include "InterchangePipelineLog.h"
-#include "InterchangeSourceData.h"
 #include "Materials/Material.h"
-#include "Misc/PackageName.h"
-#include "Nodes/InterchangeBaseNode.h"
-#include "Nodes/InterchangeUserDefinedAttribute.h"
-#include "InterchangeMaterialInstanceNode.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionComponentMask.h"
-#include "Materials/MaterialExpressionDivide.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionCosine.h"
 #include "Materials/MaterialExpressionFresnel.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionNoise.h"
 #include "Materials/MaterialExpressionOneMinus.h"
+#include "Materials/MaterialExpressionRotateAboutAxis.h"
 #include "Materials/MaterialExpressionRotator.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionSine.h"
 #include "Materials/MaterialExpressionStaticBoolParameter.h"
-#include "Materials/MaterialExpressionConstant.h"
-#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionSubstrate.h"
+#include "Materials/MaterialExpressionSwitch.h"
+#include "Materials/MaterialExpressionTangent.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureObject.h"
 #include "Materials/MaterialExpressionTextureSample.h"
@@ -43,25 +49,25 @@
 #include "Materials/MaterialExpressionTextureSampleParameter2DArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCube.h"
 #include "Materials/MaterialExpressionTime.h"
-#include "Materials/MaterialExpressionTransformPosition.h"
 #include "Materials/MaterialExpressionTransform.h"
+#include "Materials/MaterialExpressionTransformPosition.h"
 #include "Materials/MaterialExpressionVectorNoise.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
-#include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MaterialX/MaterialExpressions/MaterialExpressionSwizzle.h"
 #include "MaterialX/MaterialExpressions/MaterialExpressionTextureSampleParameterBlur.h"
 #include "Misc/CoreMisc.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Nodes/InterchangeBaseNode.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
 #include "Nodes/InterchangeSourceNode.h"
+#include "Nodes/InterchangeUserDefinedAttribute.h"
 #include "Templates/Function.h"
 #include "Templates/SubclassOf.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
-#include "InterchangeManager.h"
 
 #if UE_BUILD_DEBUG
 #include "HAL/PlatformFileManager.h"
@@ -69,6 +75,8 @@
 
 // Material Hash Utils
 #include "Material/InterchangeMaterialFactory.h"
+
+#include <string_view>
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeGenericMaterialPipeline)
 
@@ -176,7 +184,7 @@ namespace UE::Interchange::InterchangeGenericMaterialPipeline::Private
 		UClass* CustomExpressionClass = UMaterialExpressionMaterialFunctionCall::StaticClass();
 
 		FunctionCallExpression.SetCustomExpressionClassName(CustomExpressionClass->GetName());
-		
+
 		FunctionCallExpression.AddStringAttribute(MaterialFunctionMemberName.ToString(), MaterialFunctionPath);
 		FunctionCallExpression.AddApplyAndFillDelegates<FString>(MaterialFunctionMemberName.ToString(), CustomExpressionClass, MaterialFunctionMemberName);
 	}
@@ -188,20 +196,17 @@ namespace UE::Interchange::InterchangeGenericMaterialPipeline::Private
 		const FString& MaterialFunctionPath)
 	{
 		const FString UniqueId = MaterialFactoryNode->GetUniqueID() + Label;
-		
+
 		UInterchangeMaterialExpressionFactoryNode* Expression = NewObject<UInterchangeMaterialExpressionFactoryNode>(BaseNodeContainer, NAME_None);
 		if (!Expression)
 		{
 			return nullptr;
 		}
 
-		Expression->InitializeNode(UniqueId, Label, EInterchangeNodeContainerType::FactoryData);
-
-		BaseNodeContainer->AddNode(Expression);
-		BaseNodeContainer->SetNodeParentUid(UniqueId, MaterialFactoryNode->GetUniqueID());
+		BaseNodeContainer->SetupNode(Expression, UniqueId, Label, EInterchangeNodeContainerType::FactoryData, MaterialFactoryNode->GetUniqueID());
 
 		UpdateFunctionCallExpression(*Expression, MaterialFunctionPath);
-		
+
 		return Expression;
 	}
 
@@ -211,11 +216,15 @@ namespace UE::Interchange::InterchangeGenericMaterialPipeline::Private
 		FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
 		IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
 
+		//Make sure we scan the root paths only one time per editor session.
+		//There can be thousands of root path and it is a slow task even if everything is already scan.
+		static bool bRootPathScanned = false;
 		// Finish/update any scans
 		TArray<FString> ScanPaths;
-		if (BasePath.IsEmpty() || BasePath == TEXT("/"))
+		if (!bRootPathScanned && (BasePath.IsEmpty() || BasePath == TEXT("/")))
 		{
 			FPackageName::QueryRootContentPaths(ScanPaths);
+			bRootPathScanned = true;
 		}
 		else if (!BasePath.StartsWith(TEXT("/Temp"), ESearchCase::IgnoreCase)) //We must exclude Temp path to avoid asset registry scan path warnings
 		{
@@ -327,6 +336,19 @@ namespace UE::Interchange::InterchangeGenericMaterialPipeline::Private
 
 		return FoundMaterial;
 	}
+
+	void AddSpecularProfileToFactoryNode(const UInterchangeBaseNode* ShaderNode, UInterchangeFactoryBaseNode* FactoryNode, UInterchangeBaseNodeContainer* BaseNodeContainer)
+	{
+		using namespace UE::Interchange::Materials;
+		if (FString SpecularProfileUid; ShaderNode->GetStringAttribute(SubstrateMaterial::SpecularProfile.ToString(), SpecularProfileUid))
+		{
+			if (BaseNodeContainer->GetNode(SpecularProfileUid))
+			{
+				FactoryNode->AddStringAttribute(SubstrateMaterial::SpecularProfile.ToString(), SpecularProfileUid);
+				FactoryNode->AddFactoryDependencyUid(UInterchangeFactoryBaseNode::BuildFactoryNodeUid(SpecularProfileUid));
+			}
+		}
+	}
 }
 
 namespace UE::Interchange::Materials::HashUtils
@@ -337,7 +359,7 @@ namespace UE::Interchange::Materials::HashUtils
 	public:
 		FMaterialHashDebugData(const FString& InLogDirectoryPath)
 			:LogDirectoryPath(InLogDirectoryPath) {}
-		
+
 		void Reset();
 
 		void SaveLogsToFile(const FString& FileName);
@@ -474,12 +496,12 @@ namespace UE::Interchange::Materials::HashUtils
 		void CopyLeafInputsToFactoryNode(UInterchangeBaseMaterialFactoryNode* FactoryNode);
 
 		void ComputMaterialHash(const UInterchangeShaderGraphNode* ShaderGraphNode);
-		
+
 		void SetupOverridableScalarParameter(const UInterchangeShaderNode* ShaderNode, const FString& ParameterKey, const FString& OverridableParameterNameKey);
 		void SetupOverridableVectorParameter(const UInterchangeShaderNode* ShaderNode, const FString& ParameterKey, const FString& OverridableParameterNameKey);
 		void SetupOverridableStaticBoolParameter(const UInterchangeShaderNode* ShaderNode, const FString& ParameterKey, const FString& OverridableParameterNameKey);
 		void SetupOverridableTextureParameter(const UInterchangeShaderNode* ShaderNode, const FString& InputKey, const FString& OverridableParameterNameKey);
-		
+
 		/**
 		 * Creates a Base Material Factory Node based on if the material is a duplicate material or if it is found for the first time.
 		 * If the option to create a material instance for the parent is enabled, then additional material instance factory for parent would also be created.
@@ -576,8 +598,8 @@ HashDebugData->PopNodeAddressesToLastPopIndex();\
 #else
 
 #define ADD_LOG_MESSAGE(...)
-#define ADD_NODE_ADDRESS_MESSAGE() 
-#define PUSH_NODE_ADDRESS(Node) 
+#define ADD_NODE_ADDRESS_MESSAGE()
+#define PUSH_NODE_ADDRESS(Node)
 #define PUSH_NODE_ADDRESS_WITHOUT_CHECKPOINT(Node)
 #define POP_NODE_ADDRESSES()
 
@@ -586,6 +608,7 @@ HashDebugData->PopNodeAddressesToLastPopIndex();\
 UInterchangeGenericMaterialPipeline::UInterchangeGenericMaterialPipeline()
 {
 	TexturePipeline = CreateDefaultSubobject<UInterchangeGenericTexturePipeline>("TexturePipeline");
+	SparseVolumeTexturePipeline = CreateDefaultSubobject<UInterchangeSparseVolumeTexturePipeline>("SparseVolumeTexturePipeline");
 }
 
 FString UInterchangeGenericMaterialPipeline::GetPipelineCategory(UClass* AssetClass)
@@ -598,6 +621,11 @@ void UInterchangeGenericMaterialPipeline::PreDialogCleanup(const FName PipelineS
 	if (TexturePipeline)
 	{
 		TexturePipeline->PreDialogCleanup(PipelineStackName);
+	}
+
+	if (SparseVolumeTexturePipeline)
+	{
+		SparseVolumeTexturePipeline->PreDialogCleanup(PipelineStackName);
 	}
 
 	//Save only pipeline if we are a stand alone pipeline (not a sub object of another pipeline)
@@ -614,6 +642,11 @@ bool UInterchangeGenericMaterialPipeline::IsSettingsAreValid(TOptional<FText>& O
 		return false;
 	}
 
+	if (SparseVolumeTexturePipeline && !SparseVolumeTexturePipeline->IsSettingsAreValid(OutInvalidReason))
+	{
+		return false;
+	}
+
 	return Super::IsSettingsAreValid(OutInvalidReason);
 }
 
@@ -624,6 +657,10 @@ void UInterchangeGenericMaterialPipeline::AdjustSettingsForContext(const FInterc
 	if (TexturePipeline)
 	{
 		TexturePipeline->AdjustSettingsForContext(ContextParams);
+	}
+	if (SparseVolumeTexturePipeline)
+	{
+		SparseVolumeTexturePipeline->AdjustSettingsForContext(ContextParams);
 	}
 #if WITH_EDITOR
 	TArray<FString> HideCategories;
@@ -657,7 +694,7 @@ void UInterchangeGenericMaterialPipeline::AdjustSettingsForContext(const FInterc
 			HideProperty(OuterMostPipeline, this, GET_MEMBER_NAME_CHECKED(UInterchangeGenericMaterialPipeline, AssetName));
 		}
 	}
-	
+
 #endif //WITH_EDITOR
 	using namespace UE::Interchange;
 
@@ -696,6 +733,10 @@ void UInterchangeGenericMaterialPipeline::FilterPropertiesFromTranslatedData(UIn
 	{
 		TexturePipeline->FilterPropertiesFromTranslatedData(InBaseNodeContainer);
 	}
+	if(SparseVolumeTexturePipeline)
+	{
+		SparseVolumeTexturePipeline->FilterPropertiesFromTranslatedData(InBaseNodeContainer);
+	}
 }
 
 bool UInterchangeGenericMaterialPipeline::IsPropertyChangeNeedRefresh(const FPropertyChangedEvent& PropertyChangedEvent) const
@@ -709,6 +750,10 @@ bool UInterchangeGenericMaterialPipeline::IsPropertyChangeNeedRefresh(const FPro
 	{
 		return true;
 	}
+	if (SparseVolumeTexturePipeline && SparseVolumeTexturePipeline->IsPropertyChangeNeedRefresh(PropertyChangedEvent))
+	{
+		return true;
+	}
 	return Super::IsPropertyChangeNeedRefresh(PropertyChangedEvent);
 }
 
@@ -717,6 +762,10 @@ void UInterchangeGenericMaterialPipeline::GetSupportAssetClasses(TArray<UClass*>
 	if (TexturePipeline)
 	{
 		TexturePipeline->GetSupportAssetClasses(PipelineSupportAssetClasses);
+	}
+	if (SparseVolumeTexturePipeline)
+	{
+		SparseVolumeTexturePipeline->GetSupportAssetClasses(PipelineSupportAssetClasses);
 	}
 
 	PipelineSupportAssetClasses.Add(UMaterial::StaticClass());
@@ -748,6 +797,10 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 		{
 			TexturePipeline->SetResultsContainer(Results);
 		}
+		if (SparseVolumeTexturePipeline)
+		{
+			SparseVolumeTexturePipeline->SetResultsContainer(Results);
+		}
 	}
 
 	BaseNodeContainer = InBaseNodeContainer;
@@ -756,30 +809,94 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 	{
 		SourceDatas.Add(SourceData);
 	}
-	
+
 	if (TexturePipeline)
 	{
 		TexturePipeline->ScriptedExecutePipeline(InBaseNodeContainer, InSourceDatas, ContentBasePath);
 	}
-
-	
-	MaterialNodes.Empty();
-	MaterialFactoryNodes.Empty();
-	//Find all translated node we need for this pipeline
-	BaseNodeContainer->IterateNodes([this](const FString& NodeUid, UInterchangeBaseNode* Node)
+	if (SparseVolumeTexturePipeline)
 	{
-		switch(Node->GetNodeContainerType())
+		SparseVolumeTexturePipeline->ScriptedExecutePipeline(InBaseNodeContainer, InSourceDatas, ContentBasePath);
+	}
+
+	TSet<UInterchangeShaderGraphNode*> ShaderGraphNodes;
+	TSet<UInterchangeMaterialInstanceNode*> MaterialInstanceNodes;
+	TSet<UInterchangeMaterialReferenceNode*> MaterialReferenceNodes;
+	TSet<UInterchangeBaseMaterialFactoryNode*> BaseMaterialFactoryNodes;
+
+	auto FixMaterialName = [](UInterchangeBaseNode* Node)
 		{
-			case EInterchangeNodeContainerType::TranslatedAsset:
+			FString MaterialName = Node->GetDisplayLabel();
+
+			bool bUpdateMaterialName = false;
+			if (MaterialName.Len() > 6)
 			{
-				if (UInterchangeShaderGraphNode* MaterialNode = Cast<UInterchangeShaderGraphNode>(Node))
+				int32 Offset = MaterialName.Find(TEXT("_SKIN"), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+				if (Offset != INDEX_NONE)
 				{
-					MaterialNodes.Add(MaterialNode);
+					// Chop off the material name so we are left with the number in _SKINXX
+					FString SkinXXNumber = MaterialName.Right(MaterialName.Len() - (Offset + 1)).RightChop(4);
+
+					if (SkinXXNumber.IsNumeric())
+					{
+						// remove the '_skinXX' suffix from the material name					
+						MaterialName.LeftChopInline(MaterialName.Len() - Offset, EAllowShrinking::No);
+						bUpdateMaterialName = true;
+					}
 				}
 			}
-			break;
+			else if (MaterialName.IsEmpty())
+			{
+				MaterialName = TEXT("UnnamedMaterial");
+				bUpdateMaterialName = true;
+			}
+
+			if (bUpdateMaterialName)
+			{
+				Node->SetDisplayLabel(MaterialName);
+			}
+		};
+
+	// Find all nodes we need for this pipeline
+	BaseNodeContainer->IterateNodes(
+		[&ShaderGraphNodes,
+		 &MaterialInstanceNodes,
+		 &MaterialReferenceNodes,
+		 &BaseMaterialFactoryNodes,
+		 &FixMaterialName](const FString& NodeUid, UInterchangeBaseNode* Node)
+		{
+			switch (Node->GetNodeContainerType())
+			{
+				case EInterchangeNodeContainerType::TranslatedAsset:
+				{
+					if (UInterchangeShaderGraphNode* ShaderGraphNode = Cast<UInterchangeShaderGraphNode>(Node))
+					{
+						FixMaterialName(ShaderGraphNode);
+						ShaderGraphNodes.Add(ShaderGraphNode);
+					}
+					else if (UInterchangeMaterialInstanceNode* InstanceNode = Cast<UInterchangeMaterialInstanceNode>(Node))
+					{
+						FixMaterialName(InstanceNode);
+						MaterialInstanceNodes.Add(InstanceNode);
+					}
+					else if (UInterchangeMaterialReferenceNode* ReferenceNode = Cast<UInterchangeMaterialReferenceNode>(Node))
+					{
+						FixMaterialName(ReferenceNode);
+						MaterialReferenceNodes.Add(ReferenceNode);
+					}
+				}
+				case EInterchangeNodeContainerType::FactoryData:
+				{
+					if (UInterchangeBaseMaterialFactoryNode* BaseMaterialFactoryNode = Cast<UInterchangeBaseMaterialFactoryNode>(Node))
+					{
+						FixMaterialName(BaseMaterialFactoryNode);
+						BaseMaterialFactoryNodes.Add(BaseMaterialFactoryNode);
+					}
+				}
+				break;
+			}
 		}
-	});
+	);
 
 	// Check to see whether materials should be created even if unused
 	// By default we let the setting of the pipeline to decide if we create the materials, every node with mesh attribute can enable/disable them, depending on the pipeline stack chosen.
@@ -799,10 +916,10 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 
 	if (MaterialImport == EInterchangeMaterialImportOption::ImportAsMaterials)
 	{
-		for (const UInterchangeShaderGraphNode* ShaderGraphNode : MaterialNodes)
+		for (const UInterchangeShaderGraphNode* ShaderGraphNode : ShaderGraphNodes)
 		{
 			UInterchangeBaseMaterialFactoryNode* MaterialBaseFactoryNode = nullptr;
-			
+
 			bool bIsAShaderFunction;
 			if (ShaderGraphNode->GetCustomIsAShaderFunction(bIsAShaderFunction) && bIsAShaderFunction)
 			{
@@ -827,53 +944,24 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 				/* Clearing the AttributeStorageNode as it might affect how the MaterialFunctionsFactories are created. */
 				AttributeStorageNode = nullptr;
 			}
+
+			if (MaterialBaseFactoryNode)
+			{
+				BaseMaterialFactoryNodes.Add(MaterialBaseFactoryNode);
+			}
 		}
 	}
 	else if (MaterialImport == EInterchangeMaterialImportOption::ImportAsMaterialInstances)
 	{
-		for (const UInterchangeShaderGraphNode* ShaderGraphNode : MaterialNodes)
+		for (const UInterchangeShaderGraphNode* ShaderGraphNode : ShaderGraphNodes)
 		{
 			if (UInterchangeMaterialInstanceFactoryNode* MaterialInstanceFactoryNode = CreateMaterialInstanceFactoryNode(ShaderGraphNode))
 			{
+				BaseMaterialFactoryNodes.Add(MaterialInstanceFactoryNode);
 				MaterialInstanceFactoryNode->SetEnabled(bImportUnusedMaterial);
 			}
 		}
 	}
-
-	
-	BaseNodeContainer->IterateNodesOfType<UInterchangeBaseMaterialFactoryNode>([&ContentBasePath, bClosureImportMaterials = bImportMaterials || bImportUnusedMaterial, ClosureSearchLocation = SearchLocation](const FString& NodeUid, UInterchangeBaseMaterialFactoryNode* MaterialBaseFactoryNode)
-		{
-			if (MaterialBaseFactoryNode)
-			{
-				MaterialBaseFactoryNode->SetCustomIsMaterialImportEnabled(bClosureImportMaterials);
-				//Disable all materials if the toggle is off
-				if (!bClosureImportMaterials)
-				{
-					MaterialBaseFactoryNode->SetEnabled(false);
-				}
-				
-				//See if we can assign an existing material from the search location
-				FString MaterialName = MaterialBaseFactoryNode->GetDisplayLabel();
-				if (UMaterialInterface* ExistingMaterial = UE::Interchange::InterchangeGenericMaterialPipeline::Private::FindExistingMaterialFromSearchLocation(MaterialName, ContentBasePath, ClosureSearchLocation))
-				{
-					//Make sure we have the correct type of material (can be material instance) before setting the custom object reference.
-					const bool bIsMaterial = MaterialBaseFactoryNode->IsA<UInterchangeMaterialFactoryNode>() && ExistingMaterial->IsA<UMaterial>();
-					const bool bIsMaterialinstance = MaterialBaseFactoryNode->IsA<UInterchangeMaterialInstanceFactoryNode>() && ExistingMaterial->IsA<UMaterialInstance>();
-
-					MaterialBaseFactoryNode->SetCustomReferenceObject(ExistingMaterial);
-					//Reimport can only be done on material instances
-					const bool bEnableReimport = !bIsMaterial && bIsMaterialinstance;
-					MaterialBaseFactoryNode->SetCustomIsMaterialImportEnabled(bEnableReimport);
-					MaterialBaseFactoryNode->SetEnabled(bEnableReimport);
-				}
-			}
-		});
-
-	TArray<UInterchangeMaterialInstanceNode*> MaterialInstanceNodes;
-	BaseNodeContainer->IterateNodesOfType<UInterchangeMaterialInstanceNode>([&MaterialInstanceNodes](const FString& NodeUid, UInterchangeMaterialInstanceNode* MaterialNode)
-		{
-			MaterialInstanceNodes.Add(MaterialNode);
-		});
 
 	for (UInterchangeMaterialInstanceNode* MaterialNode : MaterialInstanceNodes)
 	{
@@ -900,17 +988,16 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 			MaterialFactoryNode = NewObject<UInterchangeMaterialInstanceFactoryNode>(BaseNodeContainer);
 			if (!ensure(MaterialFactoryNode))
 			{
-				MaterialFactoryNode = nullptr;
+				continue;
 			}
 			//Creating a Material
-			MaterialFactoryNode->InitializeNode(NodeUid, DisplayLabel, EInterchangeNodeContainerType::FactoryData);
+			BaseNodeContainer->SetupNode(MaterialFactoryNode, NodeUid, DisplayLabel, EInterchangeNodeContainerType::FactoryData);
 
-			BaseNodeContainer->AddNode(MaterialFactoryNode);
-			MaterialFactoryNodes.Add(MaterialFactoryNode);
 			MaterialFactoryNode->AddTargetNodeUid(MaterialNode->GetUniqueID());
 			MaterialNode->AddTargetNodeUid(MaterialFactoryNode->GetUniqueID());
 		}
 
+		BaseMaterialFactoryNodes.Add(MaterialFactoryNode);
 
 		// Set MaterialFactoryNode's display label to MaterialNode's uniqueID
 		// to reconcile mesh's slot names and material assets
@@ -919,6 +1006,8 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 
 		const UClass* MaterialClass = (EditorUtilities && EditorUtilities->IsRuntimeOrPIE()) ? UMaterialInstanceDynamic::StaticClass() : UMaterialInstanceConstant::StaticClass();
 		MaterialFactoryNode->SetCustomInstanceClassName(MaterialClass->GetPathName());
+
+		UE::Interchange::InterchangeGenericMaterialPipeline::Private::AddSpecularProfileToFactoryNode(MaterialNode, MaterialFactoryNode, BaseNodeContainer);
 
 		TArray<FString> Inputs;
 		UInterchangeShaderPortsAPI::GatherInputs(MaterialNode, Inputs);
@@ -973,6 +1062,26 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 		}
 	}
 
+	for (UInterchangeMaterialReferenceNode* MaterialReferenceNode : MaterialReferenceNodes)
+	{
+		FString MaterialContentPath;
+		if (MaterialReferenceNode->GetCustomContentPath(MaterialContentPath))
+		{
+			UInterchangeMaterialReferenceFactoryNode* FactoryNode = NewObject<UInterchangeMaterialReferenceFactoryNode>(BaseNodeContainer);
+
+			const FString DisplayLabel = MaterialReferenceNode->GetDisplayLabel();
+			const FString NodeUid = UInterchangeFactoryBaseNode::BuildFactoryNodeUid(MaterialReferenceNode->GetUniqueID());
+			BaseNodeContainer->SetupNode(FactoryNode, NodeUid, DisplayLabel, EInterchangeNodeContainerType::FactoryData);
+
+			FactoryNode->SetCustomReferenceObject(FSoftObjectPath{MaterialContentPath});
+
+			BaseMaterialFactoryNodes.Add(FactoryNode);
+
+			FactoryNode->AddTargetNodeUid(MaterialReferenceNode->GetUniqueID());
+			MaterialReferenceNode->AddTargetNodeUid(FactoryNode->GetUniqueID());
+		}
+	}
+
 	//If we have a valid override name
 	FString OverrideAssetName = IsStandAlonePipeline() ? DestinationName : FString();
 	if (OverrideAssetName.IsEmpty() && IsStandAlonePipeline())
@@ -980,19 +1089,66 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 		OverrideAssetName = AssetName;
 	}
 
-	if (IsStandAlonePipeline() && !OverrideAssetName.IsEmpty())
+	// Enable or disable factory nodes according to import/reimport context
+	const bool bCombinedImportMaterials = bImportMaterials || bImportUnusedMaterial;
+	for (UInterchangeBaseMaterialFactoryNode* BaseMaterialFactoryNode : BaseMaterialFactoryNodes)
 	{
-		TArray<UInterchangeBaseMaterialFactoryNode*> BaseMaterialNodes;
-		BaseNodeContainer->IterateNodesOfType<UInterchangeBaseMaterialFactoryNode>([&BaseMaterialNodes](const FString& NodeUid, UInterchangeBaseMaterialFactoryNode* MaterialNode)
-			{
-				BaseMaterialNodes.Add(MaterialNode);
-			});
+		using namespace UE::Interchange::InterchangeGenericMaterialPipeline::Private;
 
-		if(BaseMaterialNodes.Num() == 1)
+		bool bEnableFactoryNode = bCombinedImportMaterials;
+
+		// Note: Even if import materials is fully disabled we still want to search for existing materials to use,
+		// and even potentially re-enable the node if we're reimporting
+		FString MaterialName = BaseMaterialFactoryNode->GetDisplayLabel();
+		if (UMaterialInterface* ExistingMaterial = FindExistingMaterialFromSearchLocation(MaterialName, ContentBasePath, SearchLocation))
 		{
-			BaseMaterialNodes[0]->SetAssetName(OverrideAssetName);
-			BaseMaterialNodes[0]->SetDisplayLabel(OverrideAssetName);
+			BaseMaterialFactoryNode->SetCustomReferenceObject(ExistingMaterial);
+
+			// We're reimporting the existing material we found: Enable the factory node if we can.
+			// TODO: Can this potentially lead to issues, since the existing material to reimport is discovered by name and search location?
+			if (CacheContextParam.ReimportAsset && CacheContextParam.ReimportAsset == ExistingMaterial)
+			{
+				const bool bIsMaterial = BaseMaterialFactoryNode->IsA<UInterchangeMaterialFactoryNode>()
+											&& ExistingMaterial->IsA<UMaterial>();
+
+				const bool bIsMaterialinstance = BaseMaterialFactoryNode->IsA<UInterchangeMaterialInstanceFactoryNode>()
+													&& ExistingMaterial->IsA<UMaterialInstance>();
+
+				// Reimport can only be done on material instances
+				bEnableFactoryNode = !bIsMaterial && bIsMaterialinstance;
+			}
+			// Found an existing material on the search location during an import --> Just use it as-is
+			else
+			{
+				// Disabling the factory node here is important so that we don't overwrite the existing asset.
+				// The existing material will still actually be used for the import's material assignments and etc.
+				bEnableFactoryNode = false;
+			}
 		}
+
+		BaseMaterialFactoryNode->SetCustomIsMaterialImportEnabled(bEnableFactoryNode);
+		BaseMaterialFactoryNode->SetEnabled(bEnableFactoryNode);
+	}
+
+	if (IsStandAlonePipeline() && !OverrideAssetName.IsEmpty() && BaseMaterialFactoryNodes.Num() == 1)
+	{
+		if (UInterchangeBaseMaterialFactoryNode* Node = *BaseMaterialFactoryNodes.CreateIterator())
+		{
+			Node->SetAssetName(OverrideAssetName);
+			Node->SetDisplayLabel(OverrideAssetName);
+		}
+	}
+
+
+	TArray<UInterchangeSpecularProfileNode*> SpecularProfileNodes;
+	BaseNodeContainer->IterateNodesOfType<UInterchangeSpecularProfileNode>([&](const FString& NodeUid, UInterchangeSpecularProfileNode* Node)
+																			 {
+																			   SpecularProfileNodes.Add(Node);
+																			 });
+
+	for (const UInterchangeSpecularProfileNode* SpecularProfileNode : SpecularProfileNodes)
+	{
+		CreateSpecularProfileFactoryNode(SpecularProfileNode);
 	}
 }
 
@@ -1002,6 +1158,10 @@ void UInterchangeGenericMaterialPipeline::ExecutePostFactoryPipeline(const UInte
 	{
 		TexturePipeline->ScriptedExecutePostFactoryPipeline(InBaseNodeContainer, NodeKey, CreatedAsset, bIsAReimport);
 	}
+	if (SparseVolumeTexturePipeline)
+	{
+		SparseVolumeTexturePipeline->ScriptedExecutePostFactoryPipeline(InBaseNodeContainer, NodeKey, CreatedAsset, bIsAReimport);
+	}
 }
 
 void UInterchangeGenericMaterialPipeline::ExecutePostImportPipeline(const UInterchangeBaseNodeContainer* InBaseNodeContainer, const FString& NodeKey, UObject* CreatedAsset, bool bIsAReimport)
@@ -1010,6 +1170,10 @@ void UInterchangeGenericMaterialPipeline::ExecutePostImportPipeline(const UInter
 	{
 		TexturePipeline->ScriptedExecutePostImportPipeline(InBaseNodeContainer, NodeKey, CreatedAsset, bIsAReimport);
 	}
+	if (SparseVolumeTexturePipeline)
+	{
+		SparseVolumeTexturePipeline->ScriptedExecutePostImportPipeline(InBaseNodeContainer, NodeKey, CreatedAsset, bIsAReimport);
+	}
 }
 
 void UInterchangeGenericMaterialPipeline::SetReimportSourceIndex(UClass* ReimportObjectClass, const int32 SourceFileIndex)
@@ -1017,6 +1181,10 @@ void UInterchangeGenericMaterialPipeline::SetReimportSourceIndex(UClass* Reimpor
 	if (TexturePipeline)
 	{
 		TexturePipeline->ScriptedSetReimportSourceIndex(ReimportObjectClass, SourceFileIndex);
+	}
+	if (SparseVolumeTexturePipeline)
+	{
+		SparseVolumeTexturePipeline->ScriptedSetReimportSourceIndex(ReimportObjectClass, SourceFileIndex);
 	}
 }
 
@@ -1048,11 +1216,9 @@ UInterchangeBaseMaterialFactoryNode* UInterchangeGenericMaterialPipeline::Create
 		{
 			return nullptr;
 		}
-		//Creating a Material
-		MaterialFactoryNode->InitializeNode(NodeUid, DisplayLabel, EInterchangeNodeContainerType::FactoryData);
-		
-		BaseNodeContainer->AddNode(MaterialFactoryNode);
-		MaterialFactoryNodes.Add(MaterialFactoryNode);
+
+		BaseNodeContainer->SetupNode(MaterialFactoryNode, NodeUid, DisplayLabel, EInterchangeNodeContainerType::FactoryData);
+
 		MaterialFactoryNode->AddTargetNodeUid(MaterialNode->GetUniqueID());
 		MaterialNode->AddTargetNodeUid(MaterialFactoryNode->GetUniqueID());
 	}
@@ -1800,6 +1966,11 @@ void UInterchangeGenericMaterialPipeline::HandleCommonParameters(const UIntercha
 			{
 				MaterialFactoryNode->ConnectOutputToDisplacement(DisplacementExpressionFactoryNode.Get<0>()->GetUniqueID(), DisplacementExpressionFactoryNode.Get<1>());
 			}
+
+			if (float DisplacementCenter; !bOverrideDisplacement && ShaderGraphNode->GetCustomDisplacementCenterMode(DisplacementCenter))
+			{
+				MaterialFactoryNode->SetCustomDisplacementCenter(DisplacementCenter);
+			}
 		}
 	}
 }
@@ -1957,9 +2128,9 @@ void UInterchangeGenericMaterialPipeline::HandleMakeFloat3Node(const UInterchang
 }
 
 void UInterchangeGenericMaterialPipeline::HandleTextureNode(
-	const UInterchangeTextureNode* TextureNode, 
-	UInterchangeBaseMaterialFactoryNode* MaterialFactoryNode, 
-	UInterchangeMaterialExpressionFactoryNode* TextureBaseFactoryNode, 
+	const UInterchangeTextureNode* TextureNode,
+	UInterchangeBaseMaterialFactoryNode* MaterialFactoryNode,
+	UInterchangeMaterialExpressionFactoryNode* TextureBaseFactoryNode,
 	const FString & ExpressionClassName,
 	bool bIsAParameter)
 {
@@ -2198,7 +2369,7 @@ void UInterchangeGenericMaterialPipeline::HandleTextureCoordinateNode(const UInt
 			TexCoordFactoryNode = MultiplyExpression;
 		}
 	}
-	
+
 	// Rotate
 	{
 		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> RotateExpression =
@@ -2264,7 +2435,7 @@ void UInterchangeGenericMaterialPipeline::HandleLerpNode(const UInterchangeShade
 				ColorAExpression.Get<0>()->GetUniqueID(), ColorAExpression.Get<1>());
 		}
 	}
-	
+
 	// B
 	{
 		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> ColorBExpression =
@@ -2276,7 +2447,7 @@ void UInterchangeGenericMaterialPipeline::HandleLerpNode(const UInterchangeShade
 				ColorBExpression.Get<0>()->GetUniqueID(), ColorBExpression.Get<1>());
 		}
 	}
-	
+
 	// Factor
 	{
 		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> FactorExpression =
@@ -2399,6 +2570,65 @@ void UInterchangeGenericMaterialPipeline::HandleRotatorNode(const UInterchangeSh
 		const FName SpeedMemberName = GET_MEMBER_NAME_CHECKED(UMaterialExpressionRotator, Speed);
 		RotatorFactoryNode->AddFloatAttribute(SpeedMemberName.ToString(), Speed);
 		RotatorFactoryNode->AddApplyAndFillDelegates<float>(SpeedMemberName.ToString(), UMaterialExpressionRotator::StaticClass(), SpeedMemberName);
+	}
+}
+
+void UInterchangeGenericMaterialPipeline::HandleRotateAboutAxisNode(const UInterchangeShaderNode* ShaderNode, UInterchangeBaseMaterialFactoryNode* MaterialFactoryNode, UInterchangeMaterialExpressionFactoryNode* RotateAboutAxisFactoryNode)
+{
+	using namespace UE::Interchange::Materials::Standard::Nodes;
+	RotateAboutAxisFactoryNode->SetCustomExpressionClassName(UMaterialExpressionRotateAboutAxis::StaticClass()->GetName());
+
+	// NormalizedRotationAxis
+	{
+		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> NormalizedRotationAxisExpression =
+			CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, RotateAboutAxis::Inputs::NormalizedRotationAxis.ToString(), RotateAboutAxisFactoryNode->GetUniqueID());
+		if (NormalizedRotationAxisExpression.Get<0>())
+		{
+			UInterchangeShaderPortsAPI::ConnectOuputToInputByName(RotateAboutAxisFactoryNode, GET_MEMBER_NAME_CHECKED(UMaterialExpressionRotateAboutAxis, NormalizedRotationAxis).ToString(),
+																  NormalizedRotationAxisExpression.Get<0>()->GetUniqueID(), NormalizedRotationAxisExpression.Get<1>());
+		}
+	}
+
+	// PivotPoint
+	{
+		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> RotateAboutAxisExpression =
+			CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, RotateAboutAxis::Inputs::PivotPoint.ToString(), RotateAboutAxisFactoryNode->GetUniqueID());
+		if (RotateAboutAxisExpression.Get<0>())
+		{
+			UInterchangeShaderPortsAPI::ConnectOuputToInputByName(RotateAboutAxisFactoryNode, GET_MEMBER_NAME_CHECKED(UMaterialExpressionRotateAboutAxis, PivotPoint).ToString(),
+																  RotateAboutAxisExpression.Get<0>()->GetUniqueID(), RotateAboutAxisExpression.Get<1>());
+		}
+	}
+
+	// Position
+	{
+		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> PositionExpression =
+			CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, RotateAboutAxis::Inputs::Position.ToString(), RotateAboutAxisFactoryNode->GetUniqueID());
+		if (PositionExpression.Get<0>())
+		{
+			UInterchangeShaderPortsAPI::ConnectOuputToInputByName(RotateAboutAxisFactoryNode, GET_MEMBER_NAME_CHECKED(UMaterialExpressionRotateAboutAxis, Position).ToString(),
+																  PositionExpression.Get<0>()->GetUniqueID(), PositionExpression.Get<1>());
+		}
+	}
+
+	// RotationAngle
+	{
+		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> RotationAngleExpression =
+			CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, RotateAboutAxis::Inputs::RotationAngle.ToString(), RotateAboutAxisFactoryNode->GetUniqueID());
+		if (RotationAngleExpression.Get<0>())
+		{
+			UInterchangeShaderPortsAPI::ConnectOuputToInputByName(RotateAboutAxisFactoryNode, GET_MEMBER_NAME_CHECKED(UMaterialExpressionRotateAboutAxis, RotationAngle).ToString(),
+																  RotationAngleExpression.Get<0>()->GetUniqueID(), RotationAngleExpression.Get<1>());
+		}
+	}
+
+	// Period (By default the period is 1, but the angle is in radians, let's default it to 2Pi
+	{
+		float Period = 2.f * UE_PI;
+		ShaderNode->GetFloatAttribute(RotateAboutAxis::Attributes::Period.ToString(), Period);
+		const FName PeriodMemberName = GET_MEMBER_NAME_CHECKED(UMaterialExpressionRotateAboutAxis, Period);
+		RotateAboutAxisFactoryNode->AddFloatAttribute(PeriodMemberName.ToString(), Period);
+		RotateAboutAxisFactoryNode->AddApplyAndFillDelegates<float>(PeriodMemberName.ToString(), UMaterialExpressionRotateAboutAxis::StaticClass(), PeriodMemberName);
 	}
 }
 
@@ -2688,6 +2918,148 @@ void UInterchangeGenericMaterialPipeline::HandleSwizzleNode(const UInterchangeSh
 	}
 }
 
+void UInterchangeGenericMaterialPipeline::HandleSwitchNode(const UInterchangeShaderNode* ShaderNode, UInterchangeBaseMaterialFactoryNode* MaterialFactoryNode, UInterchangeMaterialExpressionFactoryNode* SwitchFactoryNode)
+{
+	using namespace UE::Interchange::Materials::Standard::Nodes;
+	SwitchFactoryNode->SetCustomExpressionClassName(UMaterialExpressionSwitch::StaticClass()->GetName());
+
+	// SwitchValue
+	{
+		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> SwitchValueExpression =
+			CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, Switch::Inputs::Value.ToString(), SwitchFactoryNode->GetUniqueID());
+		if (SwitchValueExpression.Get<0>())
+		{
+			UInterchangeShaderPortsAPI::ConnectOuputToInputByName(SwitchFactoryNode, GET_MEMBER_NAME_CHECKED(UMaterialExpressionSwitch, SwitchValue).ToString(),
+																  SwitchValueExpression.Get<0>()->GetUniqueID(), SwitchValueExpression.Get<1>());
+		}
+	}
+
+	// Default
+	{
+		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> DefaultExpression =
+			CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, Switch::Inputs::Default.ToString(), SwitchFactoryNode->GetUniqueID());
+		if (DefaultExpression.Get<0>())
+		{
+			UInterchangeShaderPortsAPI::ConnectOuputToInputByName(SwitchFactoryNode, GET_MEMBER_NAME_CHECKED(UMaterialExpressionSwitch, Default).ToString(),
+																  DefaultExpression.Get<0>()->GetUniqueID(), DefaultExpression.Get<1>());
+		}
+	}
+
+	// Inputs
+	if (int32 InputCount; ShaderNode->GetInt32Attribute(Switch::Attributes::InputCount.ToString(), InputCount))
+	{
+		SwitchFactoryNode->AddInt32Attribute(Switch::Attributes::InputCount.ToString(), InputCount);
+
+		for (int32 Index = 0; Index < InputCount; ++Index)
+		{
+			if (FString InputName; ShaderNode->GetStringAttribute(Switch::Inputs::InputName.ToString() + FString::FromInt(Index), InputName))
+			{
+				SwitchFactoryNode->AddStringAttribute(Switch::Inputs::InputName.ToString() + FString::FromInt(Index), InputName);
+
+				TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> InputExpression =
+					CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, InputName, SwitchFactoryNode->GetUniqueID());
+				if (InputExpression.Get<0>())
+				{
+					UInterchangeShaderPortsAPI::ConnectOuputToInputByName(SwitchFactoryNode, InputName, InputExpression.Get<0>()->GetUniqueID(), InputExpression.Get<1>());
+				}
+			}
+		}
+	}
+}
+
+void UInterchangeGenericMaterialPipeline::HandleSlabBSDFNode(const UInterchangeShaderNode* ShaderNode, UInterchangeBaseMaterialFactoryNode* MaterialFactoryNode, UInterchangeMaterialExpressionFactoryNode* SlabBSDFFactoryNode)
+{
+	using namespace UE::Interchange::Materials::Standard::Nodes;
+	using namespace UE::Interchange::InterchangeGenericMaterialPipeline::Private;
+
+	SlabBSDFFactoryNode->SetCustomExpressionClassName(UMaterialExpressionSubstrateSlabBSDF::StaticClass()->GetName());
+
+	// ensure that SlabBSDF expression have the same members define as Interchange;
+#define SubstrateSlabBSDF_MEMBER_CHECKED(X) GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionSubstrateSlabBSDF, X), SlabBSDF::Inputs::X.ToString()
+	const TSet<FString> SlabInputs{
+		SubstrateSlabBSDF_MEMBER_CHECKED(Anisotropy),
+		SubstrateSlabBSDF_MEMBER_CHECKED(DiffuseAlbedo),
+		SubstrateSlabBSDF_MEMBER_CHECKED(EmissiveColor),
+		SubstrateSlabBSDF_MEMBER_CHECKED(F0),
+		SubstrateSlabBSDF_MEMBER_CHECKED(F90),
+		SubstrateSlabBSDF_MEMBER_CHECKED(FuzzAmount),
+		SubstrateSlabBSDF_MEMBER_CHECKED(FuzzColor),
+		SubstrateSlabBSDF_MEMBER_CHECKED(FuzzRoughness),
+		SubstrateSlabBSDF_MEMBER_CHECKED(GlintUV),
+		SubstrateSlabBSDF_MEMBER_CHECKED(GlintValue),
+		SubstrateSlabBSDF_MEMBER_CHECKED(Normal),
+		SubstrateSlabBSDF_MEMBER_CHECKED(Roughness),
+		SubstrateSlabBSDF_MEMBER_CHECKED(SecondRoughness),
+		SubstrateSlabBSDF_MEMBER_CHECKED(SecondRoughnessWeight),
+		SubstrateSlabBSDF_MEMBER_CHECKED(SSSMFP),
+		SubstrateSlabBSDF_MEMBER_CHECKED(SSSMFPScale),
+		SubstrateSlabBSDF_MEMBER_CHECKED(SSSPhaseAnisotropy),
+		SubstrateSlabBSDF_MEMBER_CHECKED(Tangent),
+	};
+#undef SubstrateSlabBSDF_MEMBER_CHECKED
+
+	TArray<FString> Inputs;
+	UInterchangeShaderPortsAPI::GatherInputs(ShaderNode, Inputs);
+
+	for (const FString& InputName : Inputs)
+	{
+		if(SlabInputs.Contains(InputName))
+		{
+			TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> InputExpression =
+				CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, InputName, SlabBSDFFactoryNode->GetUniqueID());
+
+			if (InputExpression.Get<0>())
+			{
+				UInterchangeShaderPortsAPI::ConnectOuputToInputByName(SlabBSDFFactoryNode, InputName, InputExpression.Get<0>()->GetUniqueID(), InputExpression.Get<1>());
+			}
+		}
+	}
+
+	// Specular Profile
+	AddSpecularProfileToFactoryNode(ShaderNode, SlabBSDFFactoryNode, BaseNodeContainer);
+}
+
+/** Trigonometry expressions are unitless and sets the period to 1 by default to let the user sets their period*/
+void UInterchangeGenericMaterialPipeline::HandleTrigonometryNode(const UInterchangeShaderNode* ShaderNode, UClass* StaticClass, UInterchangeBaseMaterialFactoryNode* MaterialFactoryNode, UInterchangeMaterialExpressionFactoryNode* TrigonometryFactoryNode)
+{
+	using namespace UE::Interchange::Materials::Standard::Nodes;
+
+	using StringView =
+#if PLATFORM_WIDECHAR_IS_CHAR16
+		std::u16string_view;
+#else
+		std::wstring_view;
+#endif
+
+	// ensure that trig expressions have the Input and Period members;
+	static_assert(StringView(GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionSine, Input)) == StringView(GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionCosine, Input)));
+	static_assert(StringView(GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionSine, Input)) == StringView(GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionTangent, Input)));
+	static_assert(StringView(GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionSine, Period)) == StringView(GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionCosine, Period)));
+	static_assert(StringView(GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionSine, Period)) == StringView(GET_MEMBER_NAME_STRING_CHECKED(UMaterialExpressionTangent, Period)));
+
+	TrigonometryFactoryNode->SetCustomExpressionClassName(StaticClass->GetName());
+
+	// Input
+	{
+		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> InputExpression =
+			CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, Trigonometry::Inputs::Input.ToString(), TrigonometryFactoryNode->GetUniqueID());
+		if (InputExpression.Get<0>())
+		{
+			UInterchangeShaderPortsAPI::ConnectOuputToInputByName(TrigonometryFactoryNode, GET_MEMBER_NAME_CHECKED(UMaterialExpressionSine, Input).ToString(),
+																  InputExpression.Get<0>()->GetUniqueID(), InputExpression.Get<1>());
+		}
+	}
+
+	// Period (should be 2Pi, unlike sine, a period of 0 always return cos(0) / tan(0) instead of cos(Input)/tan(Input), to be consistent over all 3, let's just set by default 2Pi
+	{
+		float Period = 2.f * UE_PI;
+		ShaderNode->GetFloatAttribute(Trigonometry::Attributes::Period.ToString(), Period);
+		const FName PeriodMemberName = GET_MEMBER_NAME_CHECKED(UMaterialExpressionSine, Period);
+		TrigonometryFactoryNode->AddFloatAttribute(PeriodMemberName.ToString(), Period);
+		TrigonometryFactoryNode->AddApplyAndFillDelegates<float>(PeriodMemberName.ToString(), StaticClass, PeriodMemberName);
+	}
+}
+
 void UInterchangeGenericMaterialPipeline::HandleScalarParameterNode(const UInterchangeShaderNode* ShaderNode, UInterchangeMaterialExpressionFactoryNode* ScalarParameterFactoryNode)
 {
 	using namespace UE::Interchange::Materials::Standard::Nodes;
@@ -2769,8 +3141,7 @@ UInterchangeMaterialExpressionFactoryNode* UInterchangeGenericMaterialPipeline::
 	FString ShaderType;
 	ShaderNode->GetCustomShaderType(ShaderType);
 
-	MaterialExpression->InitializeNode(MaterialExpressionUid, ShaderNode->GetDisplayLabel(), EInterchangeNodeContainerType::FactoryData);
-	BaseNodeContainer->AddNode(MaterialExpression);
+	BaseNodeContainer->SetupNode(MaterialExpression, MaterialExpressionUid, ShaderNode->GetDisplayLabel(), EInterchangeNodeContainerType::FactoryData, ParentUid);
 
 	if (*ShaderType == Nodes::FlattenNormal::Name)
 	{
@@ -2796,9 +3167,17 @@ UInterchangeMaterialExpressionFactoryNode* UInterchangeGenericMaterialPipeline::
 	{
 		HandleNormalFromHeightMapNode(ShaderNode, MaterialFactoryNode, MaterialExpression);
 	}
+	else if(*ShaderType == Nodes::RotateAboutAxis::Name)
+	{
+		HandleRotateAboutAxisNode(ShaderNode, MaterialFactoryNode, MaterialExpression);
+	}
 	else if(*ShaderType == Nodes::Rotator::Name)
 	{
 		HandleRotatorNode(ShaderNode, MaterialFactoryNode, MaterialExpression);
+	}
+	else if (*ShaderType == Nodes::Switch::Name)
+	{
+		HandleSwitchNode(ShaderNode, MaterialFactoryNode, MaterialExpression);
 	}
 	else if(*ShaderType == Nodes::Swizzle::Name)
 	{
@@ -2832,6 +3211,22 @@ UInterchangeMaterialExpressionFactoryNode* UInterchangeGenericMaterialPipeline::
 	{
 		HandleVectorNoiseNode(ShaderNode, MaterialFactoryNode, MaterialExpression);
 	}
+	else if (*ShaderType == Nodes::SlabBSDF::Name)
+	{
+		HandleSlabBSDFNode(ShaderNode, MaterialFactoryNode, MaterialExpression);
+	}
+	else if(*ShaderType == Nodes::Cosine::Name)
+	{
+		HandleTrigonometryNode(ShaderNode, UMaterialExpressionCosine::StaticClass(), MaterialFactoryNode, MaterialExpression);
+	}
+	else if(*ShaderType == Nodes::Sine::Name)
+	{
+		HandleTrigonometryNode(ShaderNode, UMaterialExpressionSine::StaticClass(), MaterialFactoryNode, MaterialExpression);
+	}
+	else if(*ShaderType == Nodes::Tangent::Name)
+	{
+		HandleTrigonometryNode(ShaderNode, UMaterialExpressionTangent::StaticClass(), MaterialFactoryNode, MaterialExpression);
+	}
 	else if (*ShaderType == Nodes::ScalarParameter::Name)
 	{
 		HandleScalarParameterNode(ShaderNode, MaterialExpression);
@@ -2864,18 +3259,13 @@ UInterchangeMaterialExpressionFactoryNode* UInterchangeGenericMaterialPipeline::
 		}
 	}
 
-	if (!ParentUid.IsEmpty())
-	{
-		BaseNodeContainer->SetNodeParentUid(MaterialExpressionUid, ParentUid);
-	}
-
 	MaterialExpression->AddTargetNodeUid(ShaderNode->GetUniqueID());
 
 	if (*ShaderType == Nodes::TextureSample::Name
 		|| *ShaderType == Nodes::TextureObject::Name)
 	{
 		FString TextureUid;
-		
+
 		if (*ShaderType == Nodes::TextureSample::Name)
 		{
 			const bool bIsAParameter = UInterchangeShaderPortsAPI::HasParameter(ShaderNode, Nodes::TextureSample::Inputs::Texture);
@@ -2919,9 +3309,7 @@ UInterchangeMaterialExpressionFactoryNode* UInterchangeGenericMaterialPipeline::
 
 	UInterchangeMaterialExpressionFactoryNode* MaterialExpressionFactoryNode = NewObject<UInterchangeMaterialExpressionFactoryNode>(BaseNodeContainer);
 	MaterialExpressionFactoryNode->SetCustomExpressionClassName(MaterialExpressionClass->GetName());
-	MaterialExpressionFactoryNode->InitializeNode(MaterialExpressionUid, ExpressionName, EInterchangeNodeContainerType::FactoryData);
-	BaseNodeContainer->AddNode(MaterialExpressionFactoryNode);
-	BaseNodeContainer->SetNodeParentUid(MaterialExpressionUid, ParentUid);
+	BaseNodeContainer->SetupNode(MaterialExpressionFactoryNode, MaterialExpressionUid, ExpressionName, EInterchangeNodeContainerType::FactoryData, ParentUid);
 
 	return MaterialExpressionFactoryNode;
 }
@@ -3137,6 +3525,11 @@ UInterchangeMaterialFactoryNode* UInterchangeGenericMaterialPipeline::CreateMate
 	UInterchangeMaterialFactoryNode* MaterialFactoryNode = Cast<UInterchangeMaterialFactoryNode>( CreateBaseMaterialFactoryNode(ShaderGraphNode, UInterchangeMaterialFactoryNode::StaticClass()) );
 
 	UInterchangeUserDefinedAttributesAPI::DuplicateAllUserDefinedAttribute(ShaderGraphNode, MaterialFactoryNode, false);
+	
+	if (bOverrideDisplacement)
+	{
+		MaterialFactoryNode->SetCustomDisplacementCenter(OverrideDisplacementCenter);
+	}
 
 	if(HandleSubstrate(ShaderGraphNode, MaterialFactoryNode))
 	{
@@ -3187,6 +3580,8 @@ UInterchangeMaterialFactoryNode* UInterchangeGenericMaterialPipeline::CreateMate
 
 UInterchangeMaterialInstanceFactoryNode* UInterchangeGenericMaterialPipeline::CreateMaterialInstanceFactoryNode(const UInterchangeShaderGraphNode* ShaderGraphNode)
 {
+	using namespace UE::Interchange::InterchangeGenericMaterialPipeline::Private;
+
 	UInterchangeMaterialInstanceFactoryNode* MaterialInstanceFactoryNode =
 		Cast<UInterchangeMaterialInstanceFactoryNode>( CreateBaseMaterialFactoryNode(ShaderGraphNode, UInterchangeMaterialInstanceFactoryNode::StaticClass()) );
 
@@ -3260,7 +3655,37 @@ UInterchangeMaterialInstanceFactoryNode* UInterchangeGenericMaterialPipeline::Cr
 
 	VisitShaderGraphNode(ShaderGraphNode, MaterialInstanceFactoryNode);
 
+	AddSpecularProfileToFactoryNode(ShaderGraphNode, MaterialInstanceFactoryNode, BaseNodeContainer);
+
 	return MaterialInstanceFactoryNode;
+}
+
+void UInterchangeGenericMaterialPipeline::CreateSpecularProfileFactoryNode(const UInterchangeSpecularProfileNode* SpecularProfileNode)
+{
+	const FString FactoryNodeUid = UInterchangeFactoryBaseNode::BuildFactoryNodeUid(SpecularProfileNode->GetUniqueID());
+
+	UInterchangeSpecularProfileFactoryNode* FactoryNode = NewObject<UInterchangeSpecularProfileFactoryNode>(BaseNodeContainer, NAME_None);
+
+	BaseNodeContainer->SetupNode(FactoryNode, FactoryNodeUid, SpecularProfileNode->GetDisplayLabel(), EInterchangeNodeContainerType::FactoryData);
+
+	FactoryNode->SetEnabled(true);
+
+	if (uint8 Format; SpecularProfileNode->GetCustomFormat(Format))
+	{
+		FactoryNode->SetCustomFormat(ESpecularProfileFormat{ Format });
+	}
+
+	if (FString TextureUid; SpecularProfileNode->GetCustomTexture(TextureUid))
+	{
+		if(BaseNodeContainer->GetNode(TextureUid))
+		{
+			FactoryNode->SetCustomTexture(TextureUid);
+			FactoryNode->AddFactoryDependencyUid(UInterchangeFactoryBaseNode::BuildFactoryNodeUid(TextureUid));
+		}
+	}
+
+	FactoryNode->AddTargetNodeUid(SpecularProfileNode->GetUniqueID());
+	SpecularProfileNode->AddTargetNodeUid(FactoryNode->GetUniqueID());
 }
 
 void UInterchangeGenericMaterialPipeline::VisitShaderGraphNode(const UInterchangeShaderGraphNode* ShaderGraphNode, UInterchangeMaterialInstanceFactoryNode* MaterialInstanceFactoryNode) const
@@ -3453,7 +3878,7 @@ bool UInterchangeGenericMaterialPipeline::HandleBxDFInput(const UInterchangeShad
 UInterchangeMaterialFunctionFactoryNode* UInterchangeGenericMaterialPipeline::CreateMaterialFunctionFactoryNode(const UInterchangeShaderGraphNode* ShaderGraphNode)
 {
 	UInterchangeMaterialFunctionFactoryNode* FactoryNode = Cast<UInterchangeMaterialFunctionFactoryNode>(CreateBaseMaterialFactoryNode(ShaderGraphNode, UInterchangeMaterialFunctionFactoryNode::StaticClass()));
-	
+
 	TArray<FString> InputNames;
 	UInterchangeShaderPortsAPI::GatherInputs(ShaderGraphNode, InputNames);
 
@@ -3570,6 +3995,11 @@ bool UInterchangeGenericMaterialPipeline::HandleSubstrate(const UInterchangeShad
 			{
 				UInterchangeShaderPortsAPI::ConnectOuputToInputByName(MaterialFactoryNode, SubstrateMaterial::Parameters::Displacement.ToString(), DisplacementFactoryNode.Get<0>()->GetUniqueID(), DisplacementFactoryNode.Get<1>());
 			}
+
+			if (float DisplacementCenter; !bOverrideDisplacement && ShaderGraphNode->GetCustomDisplacementCenterMode(DisplacementCenter))
+			{
+				MaterialFactoryNode->SetCustomDisplacementCenter(DisplacementCenter);
+			}
 		}
 
 		if(UInterchangeShaderPortsAPI::HasInput(ShaderGraphNode, SubstrateMaterial::Parameters::Occlusion))
@@ -3636,9 +4066,8 @@ UInterchangeMaterialExpressionFactoryNode* UInterchangeGenericMaterialPipeline::
 		return nullptr;
 	}
 
-	FunctionCallFactoryNode->InitializeNode(MaterialExpressionUid, ShaderNode->GetDisplayLabel(), EInterchangeNodeContainerType::FactoryData);
-	BaseNodeContainer->AddNode(FunctionCallFactoryNode);
-
+	BaseNodeContainer->SetupNode(FunctionCallFactoryNode, MaterialExpressionUid, ShaderNode->GetDisplayLabel(), EInterchangeNodeContainerType::FactoryData);
+	
 	if (BaseNodeContainer->GetNode(MaterialFunctionAttribute))
 	{
 		const FString MaterialFunctionFactoryNodeUid = UInterchangeFactoryBaseNode::BuildFactoryNodeUid(MaterialFunctionAttribute);
@@ -3899,7 +4328,7 @@ namespace UE::Interchange::Materials::HashUtils
 
 			// Just setup all the Parameters as overridable parameters. Do not include the values in the Hash
 			if (bIsAParameter)
-			{				
+			{
 				using namespace UE::Interchange::Materials::HashUtils;
 				const FString ParameterKey = UInterchangeShaderPortsAPI::MakeInputParameterKey(InputName);
 				const FString OverridableParameterNameKey = FInterchangeMaterialInstanceOverridesAPI::MakeOverrideParameterName(ShaderNode->GetDisplayLabel());
@@ -3986,7 +4415,7 @@ namespace UE::Interchange::Materials::HashUtils
 	}
 
 	void FDuplicateMaterialHelper::SetupOverridableVectorParameter(const UInterchangeShaderNode* ShaderNode, const FString& ParameterKey, const FString& OverridableParameterNameKey)
-	{		
+	{
 		FLinearColor InputValue;
 		if (ShaderNode->GetLinearColorAttribute(ParameterKey, InputValue))
 		{
@@ -4055,7 +4484,7 @@ namespace UE::Interchange::Materials::HashUtils
 	{
 		UInterchangeBaseNode::CopyStorageAttributes(AttributeStorageNode, FactoryNode, LeafInputAttributeKeys);
 	}
-	
+
 	UInterchangeBaseMaterialFactoryNode* FDuplicateMaterialHelper::CreateFactoryForDuplicateMaterials(const UInterchangeShaderGraphNode* ShaderGraphNode, bool bImportUnusedMaterial, bool bCreateMaterialInstanceForParent)
 	{
 		UInterchangeBaseMaterialFactoryNode* MaterialFactoryNode = nullptr;
@@ -4092,7 +4521,7 @@ namespace UE::Interchange::Materials::HashUtils
 		{
 			ParentMaterialFactory = *ParentMaterialFactoryEntry;
 		}
-		
+
 		ensure(ParentMaterialFactory);
 
 		if (!ParentMaterialFactory)

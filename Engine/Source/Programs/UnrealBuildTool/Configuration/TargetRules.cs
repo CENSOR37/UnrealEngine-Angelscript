@@ -182,12 +182,13 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Include order used in Unreal 5.3
 		/// </summary>
-		[Obsolete("The Unreal 5.3 include order is deprecated and will be unsupported in 5.6.")]
+		[Obsolete("The Unreal 5.3 include order is unsupported.")]
 		Unreal5_3,
 
 		/// <summary>
 		/// Include order used in Unreal 5.4
 		/// </summary>
+		[Obsolete("The Unreal 5.4 include order is deprecated and will be unsupported in 5.7.")]
 		Unreal5_4,
 
 		/// <summary>
@@ -195,12 +196,17 @@ namespace UnrealBuildTool
 		/// </summary>
 		Unreal5_5,
 
+		/// <summary>
+		/// Include order used in Unreal 5.6
+		/// </summary>
+		Unreal5_6,
+
 		// *** When adding new entries here, be sure to update UEBuildModuleCPP.CurrentIncludeOrderDefine to ensure that the correct guard is used. ***
 
 		/// <summary>
 		/// Always use the latest version of include order. This value is updated every Unreal release, use with caution if you intend to integrate newer Unreal releases.
 		/// </summary>
-		Latest = Unreal5_5,
+		Latest = Unreal5_6,
 
 		/// <summary>
 		/// Contains the oldest version of include order that the engine supports.
@@ -231,7 +237,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Use the built-in Visual C++ static analyzer
 		/// </summary>
-		VisualCpp = Default,
+		VisualCpp,
 
 		/// <summary>
 		/// Use PVS-Studio for static analysis
@@ -397,6 +403,33 @@ namespace UnrealBuildTool
 	}
 
 	/// <summary>
+	/// List of supported allocators to select in compile time for target.
+	/// Can be none for Desktop\Editor targets where allocator can be changed with command line.
+	/// </summary>
+	public enum StaticAllocatorType
+	{
+		/// <summary>
+		/// Default C allocator
+		/// </summary>
+		Ansi,
+
+		/// <summary>
+		/// Binned malloc
+		/// </summary>
+		Binned2,
+
+		/// <summary>
+		/// Newer VM-based binned malloc, 64 bit only
+		/// </summary>
+		Binned3,
+
+		/// <summary>
+		/// Default for Desktop\Editor targets that allows allocator selection to be overridden with a command line
+		/// </summary>
+		None,
+	}
+
+	/// <summary>
 	/// Utility class for EngineIncludeOrderVersion defines
 	/// </summary>
 	public static class EngineIncludeOrderHelper
@@ -406,11 +439,13 @@ namespace UnrealBuildTool
 			switch (inVersion)
 			{
 				default:
+				case EngineIncludeOrderVersion.Unreal5_6:
+					return "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6";
 				case EngineIncludeOrderVersion.Unreal5_5:
 					return "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5";
+#pragma warning disable CS0618 // Type or member is obsolete
 				case EngineIncludeOrderVersion.Unreal5_4:
 					return "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4";
-#pragma warning disable CS0618 // Type or member is obsolete
 				case EngineIncludeOrderVersion.Unreal5_3:
 					return "UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3";
 				case EngineIncludeOrderVersion.Unreal5_2:
@@ -435,9 +470,10 @@ namespace UnrealBuildTool
 #pragma warning disable CS0618 // Type or member is obsolete
 				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_2),
 				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_3),
-#pragma warning restore CS0618 // Type or member is obsolete
 				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_4),
+#pragma warning restore CS0618 // Type or member is obsolete
 				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_5),
+				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_6),
 			};
 		}
 
@@ -453,9 +489,10 @@ namespace UnrealBuildTool
 #pragma warning disable CS0618 // Type or member is obsolete
 				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_2, inVersion),
 				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_3, inVersion),
-#pragma warning restore CS0618 // Type or member is obsolete
 				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_4, inVersion),
+#pragma warning restore CS0618 // Type or member is obsolete
 				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_5, inVersion),
+				GetDeprecationDefine(EngineIncludeOrderVersion.Unreal5_6, inVersion),
 			};
 		}
 
@@ -801,7 +838,12 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// How to treat conflicts when a disabled plugin is being enabled by another plugin referencing it
 		/// </summary>
-		public WarningLevel DisablePluginsConflictWarningLevel { get; set; } = WarningLevel.Default;
+		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.DisablePluginsConflictWarningLevel")]
+		public WarningLevel DisablePluginsConflictWarningLevel
+		{
+			get => CppCompileWarningSettings.DisablePluginsConflictWarningLevel;
+			set => CppCompileWarningSettings.DisablePluginsConflictWarningLevel = value; 
+		}
 
 		/// <summary>
 		/// A list of Plugin names that are allowed to exist as dependencies without being defined in the uplugin descriptor
@@ -901,6 +943,24 @@ namespace UnrealBuildTool
 		[CommandLine("-UseAutoRTFMVerifier", Value = "true")]
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		public bool bUseAutoRTFMVerifier { get; set; } = false;
+
+		/// <summary>
+		/// Whether to run LLVM verification after the AutoRTFM compiler pass.
+		/// This is used by our compiler folks to ensure the pass works with
+		/// the various code-paths UBT can take us down.
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-AutoRTFMVerify", Value = "true")]
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		public bool bAutoRTFMVerify { get; set; } = false;
+
+		/// <summary>
+		/// Whether to link closed function declarations statically.
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-AutoRTFMClosedStaticLinkage", Value = "true")]
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		public bool bAutoRTFMClosedStaticLinkage { get; set; } = false;
 
 		/// <summary>
 		/// Whether to compile the Chaos physics plugin.
@@ -1238,7 +1298,7 @@ namespace UnrealBuildTool
 				{
 					return bForceEnableTracePrivate.Value;
 				}
-				
+
 				return false;
 			}
 			set => bForceEnableTracePrivate = value;
@@ -1450,10 +1510,11 @@ namespace UnrealBuildTool
 		public bool bUseDebugLiveCodingConsole { get; set; }
 
 		/// <summary>
-		/// Whether to enable support for DirectX Math
-		/// LWC_TODO: No longer supported. Needs removing.
+		/// Obsolete: whether to enable support for DirectX Math
+		/// Not compatible with LWC so has been disabled since UE 5.
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]
+		[Obsolete("Deprecated in UE 5.6 - DirectXMath path was incompatible with LWC and unused since 5.0")]
 		public bool bWithDirectXMath { get; set; }
 
 		/// <summary>
@@ -1682,6 +1743,13 @@ namespace UnrealBuildTool
 		public bool bForceUnityBuild { get; set; }
 
 		/// <summary>
+		/// Whether to force generated files to be placed in a unity file even when unity files are otherwise disabled.
+		/// It is not recommended to disable this unless debugging issues with UHT file generation.
+		/// </summary>
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		public bool bAlwaysUseUnityForGeneratedFiles { get; set; } = true;
+
+		/// <summary>
 		/// Whether to merge module and generated unity files for faster compilation.
 		/// </summary>
 		[Obsolete("Deprecated in UE5.3; use DisableMergingModuleAndGeneratedFilesInUnityFiles instead")]
@@ -1694,9 +1762,10 @@ namespace UnrealBuildTool
 		public string[]? DisableMergingModuleAndGeneratedFilesInUnityFiles = null;
 
 		/// <summary>
-		/// Use a heuristic to determine which files are currently being iterated on and exclude them from unity blobs, result in faster
-		/// incremental compile times. The current implementation uses the read-only flag to distinguish the working set, assuming that files will
-		/// be made writable by the source control system if they are being modified. This is true for Perforce, but not for Git.
+		/// Use a heuristic to determine which files are currently being iterated on and exclude them from unity blobs. This results in faster
+		/// incremental compile times. For Perforce repositories, the current implementation uses the read-only flag to distinguish the working
+		/// set, assuming that files will be made writable by the source control system if they are being modified. For Git repositories, the
+		/// implementation uses the git status command. Source code archives downloaded from Git as .zip files are not supported.
 		/// </summary>
 		[CommandLine("-DisableAdaptiveUnity", Value = "false")]
 		[XmlConfigFile(Category = "BuildConfiguration")]
@@ -1795,23 +1864,28 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Level to report deprecation warnings as errors
 		/// </summary>
-		[RequiresUniqueBuildEnvironment]
+		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.DeprecationWarningLevel")]
 		public WarningLevel DeprecationWarningLevel
 		{
-			get => (DeprecationWarningLevelPrivate == WarningLevel.Default) ? DefaultWarningLevel : DeprecationWarningLevelPrivate;
-			set => DeprecationWarningLevelPrivate = value;
+			get => CppCompileWarningSettings.DeprecationWarningLevel;
+			set => CppCompileWarningSettings.DeprecationWarningLevel = value;
 		}
 
-		/// <inheritdoc cref="DeprecationWarningLevel"/>
-		[XmlConfigFile(Category = "BuildConfiguration", Name = nameof(DeprecationWarningLevel))]
-		private WarningLevel DeprecationWarningLevelPrivate;
+		/// <summary>
+		/// C++ Warnings settings object used by the target
+		/// </summary>
+		[ConfigSubObject]
+		public CppCompileWarnings CppCompileWarningSettings { get; init; }
 
 		/// <summary>
 		/// Forces shadow variable warnings to be treated as errors on platforms that support it.
 		/// </summary>
-		[CommandLine("-ShadowVariableErrors", Value = nameof(WarningLevel.Error))]
-		[RequiresUniqueBuildEnvironment]
-		public WarningLevel ShadowVariableWarningLevel { get; set; } = WarningLevel.Warning;
+		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.ShadowVariableWarningLevel")]
+		public WarningLevel ShadowVariableWarningLevel
+		{
+			get => CppCompileWarningSettings.ShadowVariableWarningLevel;
+			set => CppCompileWarningSettings.ShadowVariableWarningLevel = value;
+		}
 
 		/// <summary>
 		/// Whether to enable all warnings as errors. UE enables most warnings as errors already, but disables a few (such as deprecation warnings).
@@ -1824,9 +1898,12 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Indicates what warning/error level to treat unsafe type casts as on platforms that support it (e.g., double->float or int64->int32)
 		/// </summary>
-		[XmlConfigFile(Category = "BuildConfiguration")]
-		[RequiresUniqueBuildEnvironment]
-		public WarningLevel UnsafeTypeCastWarningLevel { get; set; } = WarningLevel.Off;
+		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.UnsafeTypeCastWarningLevel")]
+		public WarningLevel UnsafeTypeCastWarningLevel 
+		{
+			get => CppCompileWarningSettings.UnsafeTypeCastWarningLevel;
+			set => CppCompileWarningSettings.UnsafeTypeCastWarningLevel = value;
+		}
 
 		/// <summary>
 		/// Forces the use of undefined identifiers in conditional expressions to be treated as errors.
@@ -1838,38 +1915,52 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Indicates what warning/error level to treat undefined identifiers in conditional expressions.
 		/// </summary>
-		[XmlConfigFile(Category = "BuildConfiguration")]
-		[CommandLine("-UndefinedIdentifierWarningLevel=")]
-		[RequiresUniqueBuildEnvironment]
-		public WarningLevel UndefinedIdentifierWarningLevel { get; set; } = WarningLevel.Error;
+		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.UndefinedIdentifierWarningLevel")]
+		public WarningLevel UndefinedIdentifierWarningLevel 
+		{
+			get => CppCompileWarningSettings.UndefinedIdentifierWarningLevel;
+			set => CppCompileWarningSettings.UndefinedIdentifierWarningLevel = value;
+		}
 
 		/// <summary>
 		/// Indicates what warning/error level to treat potential PCH performance issues.
 		/// </summary>
-		[XmlConfigFile(Category = "BuildConfiguration")]
-		[CommandLine("-PCHPerformanceIssueWarningLevel=")]
-		public WarningLevel PCHPerformanceIssueWarningLevel { get; set; } = WarningLevel.Off;
+		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.PCHPerformanceIssueWarningLevel")]
+		public WarningLevel PCHPerformanceIssueWarningLevel
+		{
+			get => CppCompileWarningSettings.PCHPerformanceIssueWarningLevel;
+			set => CppCompileWarningSettings.PCHPerformanceIssueWarningLevel = value;
+		}
 
 		/// <summary>
 		/// How to treat general module include path validation messages
 		/// </summary>
-		[XmlConfigFile(Category = "BuildConfiguration")]
-		[CommandLine("-ModuleIncludePathWarningLevel=")]
-		public WarningLevel ModuleIncludePathWarningLevel { get; set; } = WarningLevel.Off;
+		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.ModuleIncludePathWarningLevel")]
+		public WarningLevel ModuleIncludePathWarningLevel
+		{
+			get => CppCompileWarningSettings.ModuleIncludePathWarningLevel;
+			set => CppCompileWarningSettings.ModuleIncludePathWarningLevel = value;
+		}
 
 		/// <summary>
 		/// How to treat private module include path validation messages, where a module is adding an include path that exposes private headers
 		/// </summary>
-		[XmlConfigFile(Category = "BuildConfiguration")]
-		[CommandLine("-ModuleIncludePrivateWarningLevel=")]
-		public WarningLevel ModuleIncludePrivateWarningLevel { get; set; } = WarningLevel.Off;
+		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.ModuleIncludePrivateWarningLevel")]
+		public WarningLevel ModuleIncludePrivateWarningLevel
+		{
+			get => CppCompileWarningSettings.ModuleIncludePrivateWarningLevel;
+			set => CppCompileWarningSettings.ModuleIncludePrivateWarningLevel = value;
+		}
 
 		/// <summary>
 		/// How to treat unnecessary module sub-directory include path validation messages
 		/// </summary>
-		[XmlConfigFile(Category = "BuildConfiguration")]
-		[CommandLine("-ModuleIncludeSubdirectoryWarningLevel=")]
-		public WarningLevel ModuleIncludeSubdirectoryWarningLevel { get; set; } = WarningLevel.Off;
+		[Obsolete("Deprecated in UE5.6 - Replace with TargetRules.CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel")]
+		public WarningLevel ModuleIncludeSubdirectoryWarningLevel
+		{
+			get => CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel;
+			set => CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel = value;
+		}
 
 		/// <summary>
 		/// Print out files that are included by each source file
@@ -1929,9 +2020,8 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Whether to add additional information to the unity files, such as '_of_X' in the file name. Not recommended.
 		/// </summary>
-		[CommandLine("-DetailedUnityFiles", Value = "true")]
-		[CommandLine("-NoDetailedUnityFiles", Value = "false")]
 		[XmlConfigFile(Category = "BuildConfiguration")]
+		[Obsolete("Deprecated in UE5.6")]
 		public bool bDetailedUnityFiles { get; set; }
 
 		/// <summary>
@@ -2034,6 +2124,15 @@ namespace UnrealBuildTool
 		private bool? bDeterministicPrivate;
 
 		/// <summary>
+		/// Experimental work in progress: Set flags to use toolchain virtual file system support, to generate consistent pathing in outputs
+		/// </summary>
+		[CommandLine("-VFS", Value = "true")]
+		[CommandLine("-NoVFS", Value = "false")]
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		[RequiresUniqueBuildEnvironment]
+		public bool bUseVFS { get; set; }
+
+		/// <summary>
 		/// Whether PCHs should be chained when compiling with clang.
 		/// </summary>
 		[CommandLine("-NoPCHChain", Value = "false")]
@@ -2106,6 +2205,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Only run static analysis against project modules, skipping engine modules
 		/// </summary>
+		/// <remarks>PVS-Studio: warnings that are disabled via Engine/Source/Runtime/Core/Public/Microsoft/MicrosoftPlatformCodeAnalysis.h will be reenabled</remarks>
 		[CommandLine("-StaticAnalyzerProjectOnly")]
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		public bool bStaticAnalyzerProjectOnly { get; set; } = false;
@@ -2499,6 +2599,16 @@ namespace UnrealBuildTool
 		public MinimumCpuArchitectureX64 MinCpuArchX64 { get; set; } = MinimumCpuArchitectureX64.Default;
 
 		/// <summary>
+		/// Select a minimum ARM64 target CPU. This will change what ARMv8(9)-A ISA + extension code will be compiled for.
+		/// Changing it from default will guarantee not to work on all ARM64 CPUs.
+		/// Currently supported by clang compiler only
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-MinArm64CpuTarget")]
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		public Arm64TargetCpuType MinArm64CpuTarget { get; set; } = Arm64TargetCpuType.Default;
+
+		/// <summary>
 		/// Do not allow manifest changes when building this target. Used to cause earlier errors when building multiple targets with a shared build environment.
 		/// </summary>
 		[CommandLine("-NoManifestChanges")]
@@ -2540,6 +2650,15 @@ namespace UnrealBuildTool
 		[RequiresUniqueBuildEnvironment]
 		[CommandLine("-MergePlugins=", ListSeparator = '+')]
 		public List<string> MergePlugins { get; } = new();
+
+		/// <summary>
+		/// Experimental: List of plugins (and their dependencies) to ignore when processing merged libraries. Requires bMergeModules to be enabled
+		/// Ignored plugins will still be compiled, but if they're kept in the base executable, their dependencies will not be forced out of merged library with them.
+		/// This should be used carefully, for organisational plugins known to have dependencies they don't actually need at runtime.
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-MergePluginsIgnored=", ListSeparator = '+')]
+		public List<string> MergePluginsIgnored { get; } = new();
 
 		/// <summary>
 		/// Experimental: List of merged plugins to move common dependencies to a shared library, requires MergePlugins. Can be chained
@@ -2777,6 +2896,12 @@ namespace UnrealBuildTool
 		public WindowsTargetRules WindowsPlatform { get; init; } // Requires 'this' parameter; initialized in constructor
 
 		/// <summary>
+		/// Statically selected allocator to use
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		public StaticAllocatorType StaticAllocator { get; set; } = StaticAllocatorType.None;
+
+		/// <summary>
 		/// Checks if the target needs to care about sdk version - if not, we can share the target between projects that are on differnet sdk versions.
 		/// For instance, ShaderCompileWorker is very tied to, say, console sdk versions, but UnrealPak doesn't have sdk things compiled in
 		/// </summary>
@@ -2903,6 +3028,31 @@ namespace UnrealBuildTool
 				}
 			}
 
+			// Iterate through all fields with the [ApplyWarnings] attribute, which are consumed by the CppCompileWarnings system and inserted into the compile arguments
+			for (int idx = 0; idx < baseObjects.Length; idx++)
+			{
+				Type objectType = baseObjects[idx].GetType();
+				foreach (FieldInfo field in objectType.GetFields().Where(field => field.GetCustomAttributes<ApplyWarningsAttribute>().FirstOrDefault() != null))
+				{
+					object? thisValue = field.GetValue(thisObjects[idx]);
+					object? baseValue = field.GetValue(baseObjects[idx]);
+					if (!CheckValuesMatch(field.FieldType, thisValue, baseValue))
+					{
+						propNamesThatRequireUnique.Add(field.Name, (thisValue?.ToString(), baseValue?.ToString()));
+					}
+				}
+
+				foreach (PropertyInfo property in objectType.GetProperties().Where(property => property.GetCustomAttributes<ApplyWarningsAttribute>().FirstOrDefault() != null))
+				{
+					object? thisValue = property.GetValue(thisObjects[idx]);
+					object? baseValue = property.GetValue(baseObjects[idx]);
+					if (!CheckValuesMatch(property.PropertyType, thisValue, baseValue))
+					{
+						propNamesThatRequireUnique.Add(property.Name, (thisValue?.ToString(), baseValue?.ToString()));
+					}
+				}
+			}
+
 			// if any properties require a unique build environment, return true
 			return propNamesThatRequireUnique.Count > 0;
 		}
@@ -3017,6 +3167,7 @@ namespace UnrealBuildTool
 			try
 			{
 				constructor.Invoke(rules, new object[] { targetInfo });
+				CppCompileWarnings.ApplyTargetDefaults(rules.CppCompileWarningSettings);
 			}
 			catch (Exception ex)
 			{
@@ -3027,6 +3178,17 @@ namespace UnrealBuildTool
 			return rules;
 		}
 
+		/// <summary>
+		/// Validate the target rules for its current platform when using modular build
+		/// </summary>
+		/// <param name="target">Rules to validate</param>
+		/// <param name="platform">Explicit platform to use</param>
+		public static void ValidateMergedTarget(TargetRules target, UnrealTargetPlatform platform)
+		{
+			UEBuildPlatform BuildPlatform = UEBuildPlatform.GetBuildPlatform(platform);
+			BuildPlatform.ValidateMergedTarget(target);
+		}
+		
 		/// <summary>
 		/// Constructor.
 		/// </summary>
@@ -3041,6 +3203,7 @@ namespace UnrealBuildTool
 			ProjectFile = target.ProjectFile;
 			Version = target.Version;
 			WindowsPlatform = new WindowsTargetRules(this);
+			CppCompileWarningSettings = new CppCompileWarnings(this, Logger);
 
 			// Make sure the logger was initialized by the caller
 			if (Logger == null)
@@ -3182,7 +3345,7 @@ namespace UnrealBuildTool
 				bBuildAdditionalConsoleApp = false;
 			}
 
-			GlobalDefinitions.Add("ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR=1");
+			GlobalDefinitions.Add("ASSETREGISTRY_FORCE_PREMADE_REGISTRY_IN_EDITOR=1");
 			bUseLoggingInShipping = true;
 
 			GlobalDefinitions.Add("UE_IS_COOKED_EDITOR=1");
@@ -3258,6 +3421,10 @@ namespace UnrealBuildTool
 			else if (Type == TargetType.Editor)
 			{
 				return Utils.GetPlatformsInClass(UnrealPlatformClass.Editor);
+			}
+			else if (Type == TargetType.Server)
+			{
+				return Utils.GetPlatformsInClass(UnrealPlatformClass.Server);
 			}
 			else
 			{
@@ -3374,7 +3541,7 @@ namespace UnrealBuildTool
 				if (BuildSettingsVersion.V2 <= latestVersion && DefaultBuildSettings < BuildSettingsVersion.V2)
 				{
 					modifiedSettings.Add(Tuple.Create(String.Format("{0} = false", nameof(bLegacyPublicIncludePaths)), "Omits subfolders from public include paths to reduce compiler command line length. (Previously: true)."));
-					modifiedSettings.Add(Tuple.Create(String.Format("{0} = WarningLevel.Error", nameof(ShadowVariableWarningLevel)), "Treats shadowed variable warnings as errors. (Previously: WarningLevel.Warning)."));
+					modifiedSettings.Add(Tuple.Create(String.Format("{0} = WarningLevel.Error", nameof(CppCompileWarningSettings.ShadowVariableWarningLevel)), "Treats shadowed variable warnings as errors. (Previously: WarningLevel.Warning)."));
 					modifiedSettings.Add(Tuple.Create(String.Format("{0} = PCHUsageMode.UseExplicitOrSharedPCHs", nameof(ModuleRules.PCHUsage)), "Set in build.cs files to enables IWYU-style PCH model. See https://docs.unrealengine.com/en-US/Programming/BuildTools/UnrealBuildTool/IWYU/index.html. (Previously: PCHUsageMode.UseSharedPCHs)."));
 				}
 

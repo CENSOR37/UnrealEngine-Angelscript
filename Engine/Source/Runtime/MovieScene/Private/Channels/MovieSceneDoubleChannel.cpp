@@ -21,9 +21,43 @@ static_assert(
 		"You also need to update the layout in FMovieSceneDoubleValue so that they match!");
 
 
+namespace UE::MovieScene
+{
+	void OnRemapChannelKeyTime(const FMovieSceneChannel* Channel, const IRetimingInterface& Retimer, FFrameNumber PreviousTime, FFrameNumber CurrentTime, FMovieSceneDoubleValue& InOutValue)
+	{
+		if (InOutValue.InterpMode == ERichCurveInterpMode::RCIM_Cubic)
+		{
+			// This is a bit of a hack, but we scale tangents if the remapper has stretched the time around the key that was remapped
+			//    We figure out this stretch factor by retiming a time slightly ahead (1/4 of a second) of the key, and seeing how it differs from the new key time
+			FFrameTime Diff = 0.25 * static_cast<const FMovieSceneDoubleChannel*>(Channel)->GetTickResolution();
+
+			const double StretchFactor = (Retimer.RemapTime(FFrameTime(PreviousTime + Diff)) - CurrentTime).AsDecimal() / Diff.AsDecimal();
+			if (!FMath::IsNearlyEqual(StretchFactor, 1.0) && !FMath::IsNearlyEqual(StretchFactor, 0.0))
+			{
+				if (InOutValue.Tangent.ArriveTangent != 0.0)
+				{
+					InOutValue.Tangent.ArriveTangent = static_cast<float>(InOutValue.Tangent.ArriveTangent / StretchFactor);
+				}
+				else
+				{
+					InOutValue.Tangent.ArriveTangentWeight = static_cast<float>(InOutValue.Tangent.ArriveTangentWeight * StretchFactor);
+				}
+
+				if (InOutValue.Tangent.LeaveTangent != 0.0)
+				{
+					InOutValue.Tangent.LeaveTangent  = static_cast<float>(InOutValue.Tangent.LeaveTangent  / StretchFactor);
+				}
+				else
+				{
+					InOutValue.Tangent.LeaveTangentWeight = static_cast<float>(InOutValue.Tangent.LeaveTangentWeight * StretchFactor);
+				}
+			}
+		}
+	}
+} // namespace UE::MovieScene
+
 namespace UE::MovieScene::Interpolation
 {
-
 	struct FDoubleChannelPiecewiseData
 	{
 		const FMovieSceneDoubleChannel* Channel;
@@ -91,7 +125,8 @@ namespace UE::MovieScene::Interpolation
 		}
 	};
 
-} // namespace UE::MovieScene
+} // namespace UE::MovieScene::Interpolation
+
 
 
 bool FMovieSceneDoubleValue::Serialize(FArchive& Ar)
@@ -200,9 +235,9 @@ void FMovieSceneDoubleChannel::DeleteKeysFrom(FFrameNumber InTime, bool bDeleteK
 	AutoSetTangents();
 }
 
-void FMovieSceneDoubleChannel::ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate)
+void FMovieSceneDoubleChannel::RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer)
 {
-	FMovieSceneDoubleChannelImpl::ChangeFrameResolution(this, SourceRate, DestinationRate);
+	FMovieSceneDoubleChannelImpl::RemapTimes(this, Retimer);
 }
 
 TRange<FFrameNumber> FMovieSceneDoubleChannel::ComputeEffectiveRange() const
@@ -553,7 +588,7 @@ UE::MovieScene::Interpolation::FInterpolationExtents FMovieSceneDoubleChannel::C
 	return ComputePiecewiseExtents(FDoubleChannelPiecewiseData{ this }, StartTime, EndTime);
 }
 
-UE::MovieScene::FPiecewiseCurve FMovieSceneDoubleChannel::AsPiecewiseCurve() const
+UE::MovieScene::FPiecewiseCurve FMovieSceneDoubleChannel::AsPiecewiseCurve(bool bWithPreAndPostInfinityExtrap) const
 {
 	using namespace UE::MovieScene;
 	using namespace UE::MovieScene::Interpolation;
@@ -569,7 +604,7 @@ UE::MovieScene::FPiecewiseCurve FMovieSceneDoubleChannel::AsPiecewiseCurve() con
 		return Curve;
 	}
 
-	if (PreInfinityExtrap != RCCE_None)
+	if (bWithPreAndPostInfinityExtrap && PreInfinityExtrap != RCCE_None)
 	{
 		Interpolation::FCachedInterpolation PreExtrap;
 		if (FMovieSceneDoubleChannelImpl::CacheExtrapolation(this, Times[0] - 1, PreExtrap))
@@ -582,19 +617,32 @@ UE::MovieScene::FPiecewiseCurve FMovieSceneDoubleChannel::AsPiecewiseCurve() con
 		}
 	}
 
-	if (Times.Num() > 1)
+	Curve.Values.Reserve(Times.Num());
+	for (int32 Index = 0; Index < Times.Num() - 1; ++Index)
 	{
-		for (int32 Index = 0; Index < Times.Num()-1; ++Index)
+		using namespace UE::MovieScene::Interpolation;
+
+		// Add a constant interp if this is the index of the last key, or if the next key sits on the same frame
+		const bool bNoRange =
+			Index == Times.Num() - 1 ||
+			Times[Index] == Times[Index + 1];
+
+		if (bNoRange)
+		{
+			FCachedInterpolationRange Range = FCachedInterpolationRange::Only(Times[Index]);
+			Curve.Values.Emplace(Range, FConstantValue(Range.Start, Values[Index].Value));
+		}
+		else
 		{
 			Interpolation::FCachedInterpolation Interp = FMovieSceneDoubleChannelImpl::GetInterpolationForKey(this, Index);
 			if (ensure(Interp.IsValid()))
 			{
-				Curve.Values.Emplace(Interp);
+				Curve.Values.Add(MoveTemp(Interp));
 			}
 		}
 	}
 
-	if (PostInfinityExtrap != RCCE_None)
+	if (bWithPreAndPostInfinityExtrap && PostInfinityExtrap != RCCE_None)
 	{
 		Interpolation::FCachedInterpolation PostExtrap;
 		if (FMovieSceneDoubleChannelImpl::CacheExtrapolation(this, Times.Last() + 1, PostExtrap))
@@ -650,6 +698,16 @@ void AssignValue(FMovieSceneDoubleChannel* InChannel, FKeyHandle InKeyHandle, fl
 	return TMovieSceneCurveChannelImpl<FMovieSceneDoubleChannel>::AssignValue(InChannel, InKeyHandle, (double)InValue);
 }
 
+void InvertValue(double& InOutValue)
+{
+	InOutValue = -InOutValue;
+}
+
+void InvertValue(float& InOutValue)
+{
+	InOutValue = -InOutValue;
+}
+
 void FMovieSceneDoubleChannel::AddKeys(const TArray<FFrameNumber>& InTimes, const TArray<FMovieSceneDoubleValue>& InValues)
 {
 	check(InTimes.Num() == InValues.Num());
@@ -660,6 +718,13 @@ void FMovieSceneDoubleChannel::AddKeys(const TArray<FFrameNumber>& InTimes, cons
 	{
 		KeyHandles.AllocateHandle(Index);
 	}
+	AutoSetTangents();
+}
+
+void FMovieSceneDoubleChannel::UpdateOrAddKeys(const TArrayView<const FFrameNumber> InTimes, const TArrayView<FMovieSceneDoubleValue> InValues)
+{
+	GetData().UpdateOrAddKeys(InTimes, InValues);
+
 	AutoSetTangents();
 }
 

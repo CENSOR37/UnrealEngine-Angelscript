@@ -13,14 +13,13 @@
 #include "Misc/AssertionMacros.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/TransactionallySafeRWLock.h"
-#include "Misc/TransactionallySafeRWScopeLock.h"
 #include "Serialization/Archive.h"
 #include "Serialization/StructuredArchive.h"
 #include "Serialization/StructuredArchiveAdapters.h"
 #include "Serialization/StructuredArchiveNameHelpers.h"
 #include "Serialization/StructuredArchiveSlots.h"
 #include "UObject/UnrealNames.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 namespace
 {
@@ -181,7 +180,7 @@ FCustomVersionContainer FCurrentCustomVersions::GetAll()
 	FStaticCustomVersionRegistry& Registry = FStaticCustomVersionRegistry::Get();
 
 	{
-		FTransactionallySafeReadScopeLock Scope(Registry.Lock);
+		UE::TReadScopeLock Scope(Registry.Lock);
 
 		if (Registry.Queue.Num() == 0)
 		{
@@ -189,7 +188,7 @@ FCustomVersionContainer FCurrentCustomVersions::GetAll()
 		}
 	}
 
-	FTransactionallySafeWriteScopeLock Scope(Registry.Lock);
+	UE::TWriteScopeLock Scope(Registry.Lock);
 	Registry.RegisterQueue();
 	return Registry.Registered;
 }
@@ -198,7 +197,7 @@ TOptional<FCustomVersion> FCurrentCustomVersions::Get(const FGuid& Guid)
 {
 	FStaticCustomVersionRegistry& Registry = FStaticCustomVersionRegistry::Get();
 
-	FTransactionallySafeReadScopeLock Scope(Registry.Lock);
+	UE::TReadScopeLock Scope(Registry.Lock);
 	return Registry.Find(Guid);
 }
 
@@ -210,7 +209,7 @@ TArray<FCustomVersionDifference> FCurrentCustomVersions::Compare(const FCustomVe
 	{
 		FStaticCustomVersionRegistry& Registry = FStaticCustomVersionRegistry::Get();
 
-		FTransactionallySafeReadScopeLock Scope(Registry.Lock);
+		UE::TReadScopeLock Scope(Registry.Lock);
 
 		for (const FCustomVersion& CompareVersion : CompareVersions)
 		{
@@ -240,7 +239,7 @@ void FCurrentCustomVersions::Register(const FGuid& Key, int32 Version, const TCH
 {
 	FStaticCustomVersionRegistry& Registry = FStaticCustomVersionRegistry::Get();
 
-	FTransactionallySafeWriteScopeLock Scope(Registry.Lock);
+	UE::TWriteScopeLock Scope(Registry.Lock);
 	check(Registry.Queue.Find(Key) == nullptr);
 	Registry.Queue.Add(Key, { Version, Name, ValidatorFunc });
 }
@@ -249,7 +248,7 @@ void FCurrentCustomVersions::Unregister(const FGuid& Key)
 {
 	FStaticCustomVersionRegistry& Registry = FStaticCustomVersionRegistry::Get();
 
-	FTransactionallySafeWriteScopeLock Scope(Registry.Lock);
+	UE::TWriteScopeLock Scope(Registry.Lock);
 	Registry.Unregister(Key);
 }
 
@@ -270,7 +269,7 @@ const FCustomVersionContainer& FCustomVersionContainer::GetRegistered()
 	FStaticCustomVersionRegistry& Registry = FStaticCustomVersionRegistry::Get();
 
 	// Even though returning a reference isn't thread-safe, we can still synchronize access to the queue
-	FTransactionallySafeWriteScopeLock Scope(Registry.Lock);
+	UE::TWriteScopeLock Scope(Registry.Lock);
 	Registry.RegisterQueue();
 	return Registry.Registered;
 }
@@ -313,12 +312,12 @@ void operator<<(FStructuredArchive::FSlot Slot, FCustomVersion& Version)
 	Record << SA_VALUE(TEXT("Version"), Version.Version);
 }
 
-void FCustomVersionContainer::Serialize(FArchive& Ar, ECustomVersionSerializationFormat::Type Format)
+void FCustomVersionContainer::Serialize(FArchive& Ar, ECustomVersionSerializationFormat Format)
 {
 	Serialize(FStructuredArchiveFromArchive(Ar).GetSlot(), Format);
 }
 
-void FCustomVersionContainer::Serialize(FStructuredArchive::FSlot Slot, ECustomVersionSerializationFormat::Type Format)
+void FCustomVersionContainer::Serialize(FStructuredArchive::FSlot Slot, ECustomVersionSerializationFormat Format)
 {
 	switch (Format)
 	{

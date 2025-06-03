@@ -2,12 +2,12 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMTask.h"
-#include "VVMFailureContext.h"
-#include "VerseVM/Inline/VVMAbstractVisitorInline.h"
 #include "VerseVM/Inline/VVMCellInline.h"
 #include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
 #include "VerseVM/Inline/VVMUniqueStringInline.h"
+#include "VerseVM/VVMBytecodeEmitter.h"
 #include "VerseVM/VVMCppClassInfo.h"
+#include "VerseVM/VVMFailureContext.h"
 #include "VerseVM/VVMFrame.h"
 
 namespace Verse
@@ -18,7 +18,7 @@ TGlobalHeapPtr<VEmergentType> VTask::EmergentType;
 
 void VTask::BindStruct(FAllocationContext Context, VClass& TaskClass)
 {
-	Verse::VPackage* VerseNativePackage = TaskClass.GetScope();
+	Verse::VPackage* VerseNativePackage = &TaskClass.GetPackage();
 
 	const FUtf8StringView VerseModulePath = "/Verse.org/Concurrency";
 	const FUtf8StringView VerseScopeName = "task";
@@ -38,7 +38,7 @@ void VTask::BindStruct(FAllocationContext Context, VClass& TaskClass)
 	Verse::VNativeFunction::SetThunk(VerseNativePackage, VerseScopePath, "Await", &VTask::AwaitImpl);
 	Verse::VNativeFunction::SetThunk(VerseNativePackage, VerseScopePath, "Cancel", &VTask::CancelImpl);
 
-	VEmergentType& NewEmergentType = TaskClass.GetOrCreateEmergentTypeForArchetype(Context, VUniqueStringSet::New(Context, {}), &VTask::StaticCppClassInfo);
+	VEmergentType& NewEmergentType = TaskClass.GetOrCreateEmergentTypeForVObject(Context, &VTask::StaticCppClassInfo, TaskClass.GetArchetype());
 	VTask::EmergentType.Set(Context, &NewEmergentType);
 }
 
@@ -54,7 +54,7 @@ FOpResult VTask::ActiveImpl(FRunningContext Context, VValue Scope, VNativeFuncti
 	V_DIE_UNLESS(Scope.IsCellOfType<VTask>());
 	VTask* Self = &Scope.StaticCast<VTask>();
 
-	V_FAIL_UNLESS(Self->Phase < EPhase::CancelStarted && !Self->Result);
+	V_FAIL_UNLESS(Self->Active());
 	V_RETURN(GlobalFalse());
 }
 
@@ -63,7 +63,7 @@ FOpResult VTask::CompletedImpl(FRunningContext Context, VValue Scope, VNativeFun
 	V_DIE_UNLESS(Scope.IsCellOfType<VTask>());
 	VTask* Self = &Scope.StaticCast<VTask>();
 
-	V_FAIL_UNLESS(Self->Result);
+	V_FAIL_UNLESS(Self->Completed());
 	V_RETURN(GlobalFalse());
 }
 
@@ -128,14 +128,12 @@ FOpResult VTask::AwaitImpl(FRunningContext Context, VValue Scope, VNativeFunctio
 
 	if (!Self->Result)
 	{
-		VTask* Task = Context.NativeContext().Task;
+		VTask* Task = Context.NativeFrame()->Task;
 
 		Task->Park(Context, Self->LastAwait);
-
-		V_DIE_IF(Task->NativeDefer);
-		Task->NativeDefer = [Self](FAccessContext Context, VTask* Task) {
+		Task->Defer(Context, [Self](FAccessContext Context, VTask* Task) {
 			AutoRTFM::Open([&] { Task->Unpark(Context, Self->LastAwait); });
-		};
+		});
 
 		V_YIELD();
 	}
@@ -170,19 +168,17 @@ FOpResult VTask::CancelImpl(FRunningContext Context, VValue Scope, VNativeFuncti
 	{
 		if (!Self->RequestCancel(Context))
 		{
-			VTask* Task = Context.NativeContext().Task;
+			VTask* Task = Context.NativeFrame()->Task;
 
 			Task->Park(Context, Self->LastCancel);
-
-			V_DIE_IF(Task->NativeDefer);
-			Task->NativeDefer = [Self](FAccessContext Context, VTask* Task) {
+			Task->Defer(Context, [Self](FAccessContext Context, VTask* Task) {
 				AutoRTFM::Open([&] { Task->Unpark(Context, Self->LastCancel); });
-			};
+			});
 
 			V_YIELD();
 		}
 
-		Self->UnwindInTransaction(Context);
+		Self->Unwind(Context);
 	}
 
 	V_RETURN(GlobalFalse());
@@ -228,10 +224,100 @@ bool VTask::CancelChildren(FRunningContext Context)
 		}
 
 		V_DIE_UNLESS(Child == LastChild.Get());
-		Child->UnwindInTransaction(Context);
+		Child->Unwind(Context);
 	}
 
 	return true;
+}
+
+void VTask::Await(FAccessContext Context, VTaskNativeHook& Hook)
+{
+	// This function expects to be run in the open
+	V_DIE_IF(AutoRTFM::IsClosed());
+
+	if (NativeAwaitsTail)
+	{
+		NativeAwaitsTail->Next.Set(Context, &Hook);
+	}
+	NativeAwaitsTail.Set(Context, &Hook);
+	if (!NativeAwaitsHead)
+	{
+		NativeAwaitsHead.Set(Context, &Hook);
+	}
+}
+
+void VTask::ExecNativeDefer(FAccessContext Context)
+{
+	// This function expects to be run in the open
+	V_DIE_IF(AutoRTFM::IsClosed());
+
+	if (NativeDefer)
+	{
+		VTaskNativeHook& Hook = *NativeDefer;
+		NativeDefer.Reset();
+		AutoRTFM::EContextStatus Status = AutoRTFM::Close([&] { Hook.Invoke(Context, this); });
+		V_DIE_UNLESS(Status == AutoRTFM::EContextStatus::OnTrack);
+	}
+}
+
+void VTask::ExecNativeAwaits(FAccessContext Context)
+{
+	// This function expects to be run in the open
+	V_DIE_IF(AutoRTFM::IsClosed());
+
+	while (NativeAwaitsHead)
+	{
+		VTaskNativeHook& Hook = *NativeAwaitsHead;
+		NativeAwaitsHead.Set(Context, Hook.Next.Get());
+		AutoRTFM::EContextStatus Status = AutoRTFM::Close([&] { Hook.Invoke(Context, this); });
+		V_DIE_UNLESS(Status == AutoRTFM::EContextStatus::OnTrack);
+	}
+	NativeAwaitsTail.Reset();
+}
+
+namespace
+{
+struct
+{
+	TGlobalHeapPtr<VProcedure> Procedure;
+	FRegisterIndex ResultRegister;
+	FOp* EndTaskPC;
+} EndTaskHelper;
+} // namespace
+
+void VTask::InitializeGlobals(FAllocationContext Context)
+{
+	VUniqueString& FunctionName = VUniqueString::New(Context, "__SpawnReturnImpl__");
+	FOpEmitter Emitter(Context, FunctionName, FunctionName, 0, 0);
+	// We capture ResultRegister here, so we can't let register allocation change it.
+	// There is really only one way to allocate this function, but this is here just
+	// to safeguard in case we ever add more registers.
+	Emitter.DisableRegisterAllocation();
+	EndTaskHelper.ResultRegister = Emitter.AllocateRegister(EmptyLocation());
+	FOpEmitter::FLabel EndTasklabel = Emitter.AllocateLabel();
+	Emitter.EnterUnwindRegion(EndTasklabel);
+	Emitter.Err(EmptyLocation());                                                  // There must be at least one bytecode op inside the unwind region
+	Emitter.BeginTask(EmptyLocation(), Emitter.NoRegister(), false, EndTasklabel); // This will never run, but it appeases the static analysis in BytecodeAnalysis.
+	Emitter.Err(EmptyLocation());
+	Emitter.NoteUnwind();
+	Emitter.LeaveUnwindRegion(); // This is inclusive of the EndTask instruction below.
+	Emitter.BindLabel(EndTasklabel);
+	Emitter.EndTask(EmptyLocation(), Emitter.NoRegister(), FValueOperand{}, EndTaskHelper.ResultRegister);
+	Emitter.Return(EmptyLocation(), EndTaskHelper.ResultRegister);
+	VProcedure& EndTaskProcedure = Emitter.MakeProcedure(Context);
+	EndTaskHelper.EndTaskPC = EndTaskProcedure.GetPCForOffset(Emitter.GetOffsetForLabel(EndTasklabel));
+	EndTaskHelper.Procedure.Set(Context, &EndTaskProcedure);
+}
+
+VTask::FCallerSpec VTask::MakeFrameForSpawn(FAllocationContext Context)
+{
+	COREUOBJECT_API extern FOpErr StopInterpreterSentry;
+
+	VFrame& EndTaskFrame = VFrame::New(Context, &StopInterpreterSentry, nullptr, nullptr, *EndTaskHelper.Procedure);
+	return {
+		.PC = EndTaskHelper.EndTaskPC,
+		.Frame = &EndTaskFrame,
+		.ReturnSlot = &EndTaskFrame.Registers[EndTaskHelper.ResultRegister.Index]};
 }
 
 template <typename TVisitor>
@@ -239,8 +325,12 @@ void VTask::VisitReferencesImpl(TVisitor& Visitor)
 {
 	TIntrusiveTree<VTask>::VisitReferencesImpl(Visitor);
 
+	Visitor.Visit(NativeDefer, TEXT("NativeDefer"));
+	Visitor.Visit(NativeAwaitsHead, TEXT("NativeAwaitsHead"));
+	Visitor.Visit(NativeAwaitsTail, TEXT("NativeAwaitsTail"));
+
 	Visitor.Visit(ResumeFrame, TEXT("ResumeFrame"));
-	ResumeSlot.Visit(Visitor);
+	Visitor.Visit(ResumeSlot, TEXT("ResumeSlot"));
 
 	Visitor.Visit(YieldFrame, TEXT("YieldFrame"));
 	Visitor.Visit(YieldTask, TEXT("YieldTask"));
@@ -251,6 +341,18 @@ void VTask::VisitReferencesImpl(TVisitor& Visitor)
 
 	Visitor.Visit(PrevTask, TEXT("PrevTask"));
 	Visitor.Visit(NextTask, TEXT("NextTask"));
+}
+
+void VTask::SerializeLayout(FAllocationContext Context, VTask*& This, FStructuredArchiveVisitor& Visitor)
+{
+	// VTask does not support serialization
+	VCell::SerializeLayout(Context, This, Visitor);
+}
+
+void VTask::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
+{
+	// VTask does not support serialization
+	VCell::SerializeImpl(Context, Visitor);
 }
 
 DEFINE_DERIVED_VCPPCLASSINFO(VSemaphore);

@@ -2,6 +2,7 @@
 
 #include "PCGSubsystem.h"
 
+#include "PCGActorAndComponentMapping.h"
 #include "PCGComponent.h"
 #include "PCGGraph.h"
 #include "PCGModule.h"
@@ -17,11 +18,14 @@
 #include "RuntimeGen/PCGGenSourceManager.h"
 #include "RuntimeGen/PCGRuntimeGenScheduler.h"
 
+#include "Algo/Transform.h"
 #include "Engine/Level.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGSubsystem)
 
 #if WITH_EDITOR
+#include "Editor/IPCGEditorModule.h"
+
 #include "Editor.h"
 #include "PackageSourceControlHelper.h"
 #include "ObjectTools.h"
@@ -30,6 +34,7 @@
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionHelpers.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
+#include "WorldPartition/LoaderAdapter/LoaderAdapterShape.h"
 #else
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -64,6 +69,17 @@ namespace PCGSubsystemConsole
 			}
 		}),
 		ECVF_Scalability);
+
+	static FAutoConsoleCommand CommandRefreshRuntimeGen(
+		TEXT("pcg.RuntimeGeneration.Refresh"),
+		TEXT("Cleans up and re-generates all GenerateAtRuntime PCG components, including their partition actors."),
+		FConsoleCommandDelegate::CreateLambda([]()
+		{
+			if (UPCGSubsystem* PCGSubsystem = UPCGSubsystem::GetSubsystemForCurrentWorld())
+			{
+				PCGSubsystem->RefreshAllRuntimeGenComponents(EPCGChangeType::GenerationGrid);
+			}
+		}));
 
 #if WITH_EDITOR
 	static FAutoConsoleCommand CommandBuildLandscapeCache(
@@ -114,28 +130,42 @@ namespace PCGSubsystemConsole
 				PCGSubsystem->DestroyAllPCGWorldActors();
 			}
 		}));
-
-	static FAutoConsoleCommand CommandRefreshRuntimeGen(
-		TEXT("pcg.RuntimeGeneration.Refresh"),
-		TEXT("Cleans up and re-generates all GenerateAtRuntime PCG components, including their partition actors."),
-		FConsoleCommandDelegate::CreateLambda([]()
-		{
-			if (UPCGSubsystem* PCGSubsystem = UPCGSubsystem::GetSubsystemForCurrentWorld())
-			{
-				PCGSubsystem->RefreshAllRuntimeGenComponents(EPCGChangeType::GenerationGrid);
-			}
-		}));
 #endif
 }
 
 #if WITH_EDITOR
 TSet<UWorld*> UPCGSubsystem::DisablePartitionActorCreationForWorld;
+
+struct FPCGPartitionActorLoaderAdapter : public FLoaderAdapterShape
+{
+public:
+	FPCGPartitionActorLoaderAdapter(UWorld* InWorld, const FBox& InBoundingBox, const FString& InLabel)
+		: FLoaderAdapterShape(InWorld, InBoundingBox, InLabel)
+	{ }
+
+	virtual bool PassActorDescFilter(const FWorldPartitionHandle& Actor) const override
+	{
+		return FLoaderAdapterShape::PassActorDescFilter(Actor) && Actor->GetActorNativeClass() && Actor->GetActorNativeClass()->IsChildOf<APCGPartitionActor>();
+	}
+};
 #endif
 
 UPCGSubsystem::UPCGSubsystem()
 	: Super()
-	, ActorAndComponentMapping(this)
+	, ActorAndComponentMapping(new FPCGActorAndComponentMapping(this)) // Can't use MakeUnique because the ctor of FPCGActorAndComponentMapping is private
 {
+}
+
+void UPCGSubsystem::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+{
+	Super::AddReferencedObjects(InThis, Collector);
+
+	UPCGSubsystem* PCGSubsystem = CastChecked<UPCGSubsystem>(InThis);
+	
+	if (FPCGRuntimeGenScheduler* RuntimeGenScheduler = PCGSubsystem->GetRuntimeGenScheduler())
+	{
+		RuntimeGenScheduler->AddReferencedObjects(Collector);
+	}
 }
 
 UPCGSubsystem* UPCGSubsystem::GetSubsystemForCurrentWorld()
@@ -168,7 +198,6 @@ void UPCGSubsystem::Deinitialize()
 {
 	// Cancel all tasks
 	// TODO
-	delete GraphExecutor;
 	GraphExecutor = nullptr;
 
 	delete RuntimeGenScheduler;
@@ -177,7 +206,7 @@ void UPCGSubsystem::Deinitialize()
 	PCGWorldActor = nullptr;
 	bHasTickedOnce = false;
 
-	ActorAndComponentMapping.Deinitialize();
+	ActorAndComponentMapping->Deinitialize();
 
 	Super::Deinitialize();
 }
@@ -199,15 +228,15 @@ void UPCGSubsystem::PostInitialize()
 		}
 	}
 
-	ActorAndComponentMapping.Initialize();
+	ActorAndComponentMapping->Initialize();
 
 	// Initialize graph executor
 	check(!GraphExecutor);
-	GraphExecutor = new FPCGGraphExecutor(GetWorld());
+	GraphExecutor = MakeShared<FPCGGraphExecutor>(GetWorld());
 
 	// Initialize runtime generation scheduler
 	check(!RuntimeGenScheduler);
-	RuntimeGenScheduler = new FPCGRuntimeGenScheduler(GetWorld(), &ActorAndComponentMapping);
+	RuntimeGenScheduler = new FPCGRuntimeGenScheduler(GetWorld(), ActorAndComponentMapping.Get());
 }
 
 UPCGSubsystem* UPCGSubsystem::GetInstance(UWorld* World)
@@ -272,6 +301,8 @@ bool UPCGSubsystem::RemoveAndCopyConstructionScriptSourceComponent(AActor* InCom
 
 void UPCGSubsystem::Tick(float DeltaSeconds)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSubsystem::Tick);
+
 	Super::Tick(DeltaSeconds);
 
 	ExecuteBeginTickActions();
@@ -285,7 +316,7 @@ void UPCGSubsystem::Tick(float DeltaSeconds)
 #if WITH_EDITOR
 		if (PCGSubsystemConsole::CVarRebuildLandscapeOnPIE.GetValueOnAnyThread() && PCGHelpers::IsRuntimeOrPIE())
 		{
-			BuildLandscapeCache(/*bQuiet=*/true);
+			BuildLandscapeCache(/*bQuiet=*/true, /*bForceBuild=*/false);
 		}
 #endif
 
@@ -299,14 +330,16 @@ void UPCGSubsystem::Tick(float DeltaSeconds)
 		GetLandscapeCache()->Tick(DeltaSeconds);
 	}
 	
-	// If we have any tasks to execute, schedule some
-	GraphExecutor->Execute();
+	double EndTime = FPlatformTime::Seconds() + FPCGGraphExecutor::GetTickBudgetInSeconds();
 
-	ActorAndComponentMapping.Tick();
+	// If we have any tasks to execute, schedule some
+	GraphExecutor->Execute(EndTime);
+
+	ActorAndComponentMapping->Tick();
 
 	if (PCGWorldActor)
 	{
-		RuntimeGenScheduler->Tick(PCGWorldActor);
+		RuntimeGenScheduler->Tick(PCGWorldActor, EndTime);
 	}
 }
 
@@ -315,14 +348,41 @@ APCGWorldActor* UPCGSubsystem::GetPCGWorldActor()
 #if WITH_EDITOR
 	if (!PCGWorldActor && !PCGHelpers::IsRuntimeOrPIE())
 	{
-		PCGWorldActorLock.Lock();
+		FScopeLock Lock(&PCGWorldActorLock);
+
 		if (!PCGWorldActor)
 		{
 			PCGWorldActor = APCGWorldActor::CreatePCGWorldActor(GetWorld());
 		}
-		PCGWorldActorLock.Unlock();
 	}
 #endif
+
+	return PCGWorldActor;
+}
+
+APCGWorldActor* UPCGSubsystem::GetPCGWorldActorForPartitionActor(APCGPartitionActor* InActor)
+{
+	APCGWorldActor* FoundWorldActor = GetPCGWorldActor();
+	if (FoundWorldActor)
+	{
+		return FoundWorldActor;
+	}
+	
+	// We're at runtime and we didn't find a World Actor. This can happen if the partition actor is not in the same level than the persistent
+	// level of the world. In that case, look for the PCG World Actor in the same level as the Partition Actor. If we find one, register it.
+	if (ensure(PCGHelpers::IsRuntimeOrPIE()) && ensure(InActor))
+	{
+		UPCGActorHelpers::ForEachActorInLevel<APCGWorldActor>(InActor->GetLevel(), [this](AActor* InActor)
+		{
+			FScopeLock Lock(&PCGWorldActorLock);
+			if (!PCGWorldActor)
+			{
+				PCGWorldActor = Cast<APCGWorldActor>(InActor);
+			}
+
+			return PCGWorldActor == nullptr;
+		});
+	}
 
 	return PCGWorldActor;
 }
@@ -340,7 +400,7 @@ int32 UPCGSubsystem::GetPCGQualityLevel()
 void UPCGSubsystem::OnPCGQualityLevelChanged()
 {
 	// Trigger deep refresh of all runtime generated components.
-	ActorAndComponentMapping.ForAllOriginalComponents([this](UPCGComponent* InComponent)
+	ActorAndComponentMapping->ForAllOriginalComponents([this](UPCGComponent* InComponent)
 	{
 		if (InComponent && InComponent->IsManagedByRuntimeGenSystem())
 		{
@@ -518,37 +578,17 @@ void UPCGSubsystem::OnOriginalComponentUnregistered(UPCGComponent* InComponent)
 	}
 
 #if WITH_EDITOR
-	ClearExecutionMetadata(InComponent);
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
+	{
+		PCGEditorModule->ClearExecutionMetadata(InComponent);
+	}
 #endif
 }
 
 #if WITH_EDITOR
 void UPCGSubsystem::OnScheduleGraph(const FPCGStackContext& StackContext)
 {
-	// Always clear any possibly related warnings/errors on schedule.
-	for (const FPCGStack& Stack : StackContext.GetStacks())
-	{
-		GetNodeVisualLogsMutable().ClearLogs(Stack);
-	}
-
-	// Flush out all stacks that begin from the component / top graph as the existing dynamic
-	// stacks may not be occur during the next execution.
-	if (const FPCGStack* BaseStack = StackContext.GetStack(0))
-	{
-		if (BaseStack->IsCurrentFrameInRootGraph())
-		{
-			ClearExecutionMetadata(*BaseStack);
-		}
-	}
-
-	// Record executed stacks.
-	{
-		FWriteScopeLock Lock(ExecutedStacksLock);
-		for (const FPCGStack& ExecutedStack : StackContext.GetStacks())
-		{
-			ExecutedStacks.AddUnique(ExecutedStack);
-		}
-	}
+	// nothing to do for now
 }
 #endif
 
@@ -582,7 +622,7 @@ FPCGTaskId UPCGSubsystem::ScheduleComponent(UPCGComponent* PCGComponent, EPCGHiG
 		}
 #endif // WITH_EDITOR
 
-		ActorAndComponentMapping.UpdateMappingPCGComponentPartitionActor(PCGComponent);
+		ActorAndComponentMapping->UpdateMappingPCGComponentPartitionActor(PCGComponent);
 	}
 
 	// Execution dependencies require a task to finish executing before the dependent task.
@@ -632,7 +672,7 @@ FPCGTaskId UPCGSubsystem::ScheduleComponent(UPCGComponent* PCGComponent, EPCGHiG
 			if (!GridSizes.Contains(LocalComponent->GetGenerationGridSize()))
 			{
 				// Local component with invalid grid size. Grid sizes may have changed in graph.
-				return LocalComponent->CleanupInternal(/*bRemoveComponents=*/true, Dependencies);
+				return LocalComponent->CleanupLocal(/*bRemoveComponents=*/true, Dependencies);
 			}
 			else if (Grid != EPCGHiGenGrid::Uninitialized && !(Grid & LocalComponent->GetGenerationGrid()))
 			{
@@ -650,17 +690,28 @@ FPCGTaskId UPCGSubsystem::ScheduleComponent(UPCGComponent* PCGComponent, EPCGHiG
 			// Ensure that the PCG actor match our original
 			LocalComponent->SetPropertiesFromOriginal(OriginalComponent);
 
+			FPCGTaskId LocalCleanupTaskId = InvalidPCGTaskId;
 			if (LocalComponent->bGenerated && !OriginalComponent->bGenerated)
 			{
 				// Detected a mismatch between the original component and the local component.
 				// Request a cleanup first
-				LocalComponent->CleanupLocalImmediate(true);
+				LocalCleanupTaskId = LocalComponent->CleanupLocal(/*bRemoveComponents=*/true, Dependencies);
 			}
 
-			return LocalComponent->GenerateInternal(bForce, LocalComponent->GetGenerationGrid(), EPCGComponentGenerationTrigger::GenerateOnDemand, Dependencies);
+			TArray<FPCGTaskId> AdditionalDependencies;
+			const TArray<FPCGTaskId>* AllDependencies = &Dependencies;
+			if (LocalCleanupTaskId != InvalidPCGTaskId)
+			{
+				AdditionalDependencies.Reserve(Dependencies.Num() + 1);
+				AdditionalDependencies.Append(Dependencies);
+				AdditionalDependencies.Add(LocalCleanupTaskId);
+				AllDependencies = &AdditionalDependencies;
+			}
+
+			return LocalComponent->GenerateInternal(bForce, LocalComponent->GetGenerationGrid(), EPCGComponentGenerationTrigger::GenerateOnDemand, *AllDependencies);
 		};
 
-		ExecutionDependencyTasks.Append(ActorAndComponentMapping.DispatchToRegisteredLocalComponents(PCGComponent, LocalGenerateTask));
+		ExecutionDependencyTasks.Append(ActorAndComponentMapping->DispatchToRegisteredLocalComponents(PCGComponent, LocalGenerateTask));
 	}
 
 	if (!ExecutionDependencyTasks.IsEmpty() || !DataDependencyTasks.IsEmpty())
@@ -682,7 +733,7 @@ FPCGTaskId UPCGSubsystem::ScheduleComponent(UPCGComponent* PCGComponent, EPCGHiG
 			}
 
 			return true;
-		}, PCGComponent, ExecutionDependencyTasks, DataDependencyTasks);
+		}, PCGComponent, ExecutionDependencyTasks, DataDependencyTasks, /*bSupportBasePointDataInput=*/true);
 	}
 	else
 	{
@@ -731,10 +782,10 @@ FPCGTaskId UPCGSubsystem::ScheduleCleanup(UPCGComponent* PCGComponent, bool bRem
 			}
 
 			// Always executes regardless of local component grid size - clean up as much as possible.
-			return LocalComponent->CleanupInternal(bRemoveComponents, Dependencies);
+			return LocalComponent->CleanupLocal(bRemoveComponents, Dependencies);
 		};
 
-		AllTasks.Append(ActorAndComponentMapping.DispatchToRegisteredLocalComponents(PCGComponent, LocalCleanupTask));
+		AllTasks.Append(ActorAndComponentMapping->DispatchToRegisteredLocalComponents(PCGComponent, LocalCleanupTask));
 	}
 
 	TWeakObjectPtr<UPCGComponent> ComponentPtr(PCGComponent);
@@ -748,13 +799,13 @@ FPCGTaskId UPCGSubsystem::ScheduleCleanup(UPCGComponent* PCGComponent, bool bRem
 				return true;
 			}
 
-			Component->PostCleanupGraph();
+			Component->PostCleanupGraph(bRemoveComponents);
 
 			// Remove the local component mappings if requested and the component is partitioned. If 'bRemoveComponents' is false, that indicates we are doing a refresh, so destroying
 			// the component mappings is counterproductive.
 			if (bRemoveComponents && Component->IsPartitioned())
 			{
-				ActorAndComponentMapping.DeleteMappingPCGComponentPartitionActor(Component);
+				ActorAndComponentMapping->DeleteMappingPCGComponentPartitionActor(Component);
 			}
 		}
 
@@ -798,9 +849,14 @@ FPCGTaskId UPCGSubsystem::ScheduleGraph(
 	const FPCGStack* InFromStack, 
 	bool bAllowHierarchicalGeneration)
 {
-	if (SourceComponent)
+	return ScheduleGraph(FPCGScheduleGraphParams(Graph, SourceComponent, PreGraphElement, InputElement, Dependencies, InFromStack, bAllowHierarchicalGeneration));
+}
+
+FPCGTaskId UPCGSubsystem::ScheduleGraph(const FPCGScheduleGraphParams& InParams)
+{
+	if (InParams.ExecutionSource)
 	{
-		return GraphExecutor->Schedule(Graph, SourceComponent, PreGraphElement, InputElement, Dependencies, InFromStack, bAllowHierarchicalGeneration);
+		return GraphExecutor->ScheduleGraph(InParams);
 	}
 	else
 	{
@@ -816,6 +872,12 @@ ETickableTickType UPCGSubsystem::GetTickableTickType() const
 TStatId UPCGSubsystem::GetStatId() const
 {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UPCGSubsystem, STATGROUP_Tickables);
+}
+
+FPCGTaskId UPCGSubsystem::ScheduleGeneric(const FPCGScheduleGenericParams& InParams)
+{
+	check(GraphExecutor);
+	return GraphExecutor->ScheduleGeneric(InParams);
 }
 
 FPCGTaskId UPCGSubsystem::ScheduleGeneric(TFunction<bool()> InOperation, UPCGComponent* SourceComponent, const TArray<FPCGTaskId>& TaskExecutionDependencies)
@@ -867,15 +929,15 @@ void UPCGSubsystem::CancelGeneration(UPCGComponent* Component, bool bCleanupUnus
 			return InvalidPCGTaskId;
 		};
 
-		ActorAndComponentMapping.DispatchToRegisteredLocalComponents(Component, LocalCancel);
+		ActorAndComponentMapping->DispatchToRegisteredLocalComponents(Component, LocalCancel);
 	}
 
-	TArray<UPCGComponent*> CancelledComponents = GraphExecutor->Cancel(Component);
-	for (UPCGComponent* CancelledComponent : CancelledComponents)
+	TArray<IPCGGraphExecutionSource*> CancelledExecutionSources = GraphExecutor->Cancel(Component);
+	for (IPCGGraphExecutionSource* CancelledExecutionSource : CancelledExecutionSources)
 	{
-		if (CancelledComponent)
+		if (CancelledExecutionSource)
 		{
-			CancelledComponent->OnProcessGraphAborted(/*bQuiet=*/true, bCleanupUnusedResources);
+			CancelledExecutionSource->GetExecutionState().OnGraphExecutionAborted(/*bQuiet=*/true, bCleanupUnusedResources);
 		}
 	}	
 }
@@ -889,12 +951,12 @@ void UPCGSubsystem::CancelGeneration(UPCGGraph* Graph)
 		return;
 	}
 
-	TArray<UPCGComponent*> CancelledComponents = GraphExecutor->Cancel(Graph);
-	for (UPCGComponent* CancelledComponent : CancelledComponents)
+	TArray<IPCGGraphExecutionSource*> CancelledExecutionSources = GraphExecutor->Cancel(Graph);
+	for (IPCGGraphExecutionSource* CancelledExecutionSource : CancelledExecutionSources)
 	{
-		if (ensure(CancelledComponent))
+		if (ensure(CancelledExecutionSource))
 		{
-			CancelledComponent->OnProcessGraphAborted(/*bQuiet=*/true);
+			CancelledExecutionSource->GetExecutionState().OnGraphExecutionAborted(/*bQuiet=*/true);
 		}
 	}
 }
@@ -903,12 +965,12 @@ void UPCGSubsystem::CancelAllGeneration()
 {
 	check(GraphExecutor);
 
-	TArray<UPCGComponent*> CancelledComponents = GraphExecutor->CancelAll();
-	for (UPCGComponent* CancelledComponent : CancelledComponents)
+	TArray<IPCGGraphExecutionSource*> CancelledExecutionSources = GraphExecutor->CancelAll();
+	for (IPCGGraphExecutionSource* CancelledExecutionSource : CancelledExecutionSources)
 	{
-		if (ensure(CancelledComponent))
+		if (ensure(CancelledExecutionSource))
 		{
-			CancelledComponent->OnProcessGraphAborted(/*bQuiet=*/true);
+			CancelledExecutionSource->GetExecutionState().OnGraphExecutionAborted(/*bQuiet=*/true);
 		}
 	}
 }
@@ -977,7 +1039,7 @@ void UPCGSubsystem::ForAllRegisteredLocalComponents(UPCGComponent* InOriginalCom
 		return InvalidPCGTaskId;
 	};
 
-	ActorAndComponentMapping.DispatchToRegisteredLocalComponents(InOriginalComponent, WrapperFunc);
+	ActorAndComponentMapping->DispatchToRegisteredLocalComponents(InOriginalComponent, WrapperFunc);
 }
 
 void UPCGSubsystem::ForAllRegisteredIntersectingLocalComponents(UPCGComponent* InOriginalComponent, const FBoxCenterAndExtent& InBounds, const TFunctionRef<void(UPCGComponent*)>& InFunc) const
@@ -991,7 +1053,7 @@ void UPCGSubsystem::ForAllRegisteredIntersectingLocalComponents(UPCGComponent* I
 		return;
 	}
 
-	ActorAndComponentMapping.ForAllIntersectingPartitionActors(Overlap, [InOriginalComponent, &InFunc](APCGPartitionActor* Actor)
+	ActorAndComponentMapping->ForAllIntersectingPartitionActors(Overlap, [InOriginalComponent, &InFunc](APCGPartitionActor* Actor)
 	{
 		if (UPCGComponent* LocalComponent = Actor->GetLocalComponent(InOriginalComponent))
 		{
@@ -1016,7 +1078,7 @@ void UPCGSubsystem::ForAllOverlappingComponentsInHierarchy(UPCGComponent* InComp
 	});
 }
 
-FPCGTaskId UPCGSubsystem::ForAllOverlappingCells(UPCGComponent* InComponent, const FBox& InBounds, const PCGHiGenGrid::FSizeArray& InGridSizes, bool bCanCreateActor, const TArray<FPCGTaskId>& Dependencies, TFunctionRef<FPCGTaskId(APCGPartitionActor*, const FBox&)> InFunc) const
+FPCGTaskId UPCGSubsystem::ForAllOverlappingCells(UPCGComponent* InComponent, const FBox& InBounds, const PCGHiGenGrid::FSizeArray& InGridSizes, bool bCanCreateActor, const TArray<FPCGTaskId>& Dependencies, TFunctionRef<FPCGTaskId(APCGPartitionActor*, const FBox&)> InFunc, TFunctionRef<FPCGTaskId(const FPCGGridDescriptor&, const FIntVector&, const FBox&)> InUnloadedFunc) const
 {
 	if (!GraphExecutor || !PCGWorldActor)
 	{
@@ -1054,13 +1116,26 @@ FPCGTaskId UPCGSubsystem::ForAllOverlappingCells(UPCGComponent* InComponent, con
 		}
 
 		// Helper lambda to apply 'InFunc' to the specified grid cell. Only applies if the cell overlaps the modified bounds, and the actor can be found or created and is not unloaded.
-		auto ApplyOnCell = [this, &CellTasks, ModifiedInBounds, bCanCreateActor, &Descriptor, &InFunc](const FIntVector& CellCoord, const FBox& CellBounds)
+		auto ApplyOnCell = [this, &CellTasks, ModifiedInBounds, bCanCreateActor, &Descriptor, &InFunc, InUnloadedFunc](const FIntVector& CellCoord, const FBox& CellBounds)
 		{
 			const FBox IntersectedBounds = ModifiedInBounds.Overlap(CellBounds);
 
 			if (IntersectedBounds.IsValid)
 			{
-				if (APCGPartitionActor* Actor = FindOrCreatePCGPartitionActor(Descriptor, CellCoord, bCanCreateActor))
+				APCGPartitionActor* Actor = FindOrCreatePCGPartitionActor(Descriptor, CellCoord, bCanCreateActor);
+#if WITH_EDITOR
+				if (!Actor && !GetWorld()->IsGameWorld() && ActorAndComponentMapping->DoesPartitionActorRecordExist(Descriptor, CellCoord))
+				{
+					FPCGTaskId ExecuteTaskId = InUnloadedFunc(Descriptor, CellCoord, IntersectedBounds);
+					
+					if (ExecuteTaskId != InvalidPCGTaskId)
+					{
+						CellTasks.Add(ExecuteTaskId);
+					}
+				}
+				else 
+#endif
+				if(Actor)
 				{
 					FPCGTaskId ExecuteTaskId = InFunc(Actor, IntersectedBounds);
 
@@ -1097,8 +1172,9 @@ FPCGTaskId UPCGSubsystem::ForAllOverlappingCells(UPCGComponent* InComponent, con
 	// Create a dummy task to wait on dependencies, which creates a dummy task to wait on all cells.
 	if (!CellTasks.IsEmpty())
 	{
-		const FPCGTaskId DependenciesTaskId = GraphExecutor->ScheduleGeneric([]() { return true; }, /*InSourceComponent=*/nullptr, Dependencies);
-		return GraphExecutor->ScheduleGeneric([]() { return true; }, /*InSourceComponent=*/nullptr, { DependenciesTaskId });
+		TArray<FPCGTaskId> AllDependencies(Dependencies);
+		AllDependencies.Append(CellTasks);
+		return GraphExecutor->ScheduleGeneric([]() { return true; }, /*InSourceComponent=*/nullptr, AllDependencies);
 	}
 	else
 	{
@@ -1123,13 +1199,13 @@ void UPCGSubsystem::CleanupLocalComponentsImmediate(UPCGComponent* InOriginalCom
 		return InvalidPCGTaskId;
 	};
 
-	ActorAndComponentMapping.DispatchToRegisteredLocalComponents(InOriginalComponent, LocalCleanupTask);
+	ActorAndComponentMapping->DispatchToRegisteredLocalComponents(InOriginalComponent, LocalCleanupTask);
 
 	// Remove the local component mappings if requested and the component is partitioned. If 'bRemoveComponents' is false, that indicates we are doing a refresh, so destroying
 	// the component mappings is counterproductive.
 	if (bRemoveComponents && InOriginalComponent->IsPartitioned())
 	{
-		ActorAndComponentMapping.DeleteMappingPCGComponentPartitionActor(InOriginalComponent);
+		ActorAndComponentMapping->DeleteMappingPCGComponentPartitionActor(InOriginalComponent);
 	}
 }
 
@@ -1169,12 +1245,12 @@ APCGPartitionActor* UPCGSubsystem::FindOrCreatePCGPartitionActor(const FGuid& Gu
 UPCGComponent* UPCGSubsystem::GetLocalComponent(const FPCGGridDescriptor& GridDescriptor, const FIntVector& CellCoords, const UPCGComponent* InOriginalComponent) const
 {
 	check(InOriginalComponent);
-	return ActorAndComponentMapping.GetLocalComponent(GridDescriptor, CellCoords, InOriginalComponent);
+	return ActorAndComponentMapping->GetLocalComponent(GridDescriptor, CellCoords, InOriginalComponent);
 }
 
 APCGPartitionActor* UPCGSubsystem::GetRegisteredPCGPartitionActor(const FPCGGridDescriptor& GridDescriptor, const FIntVector& GridCoords) const
 {
-	return ActorAndComponentMapping.GetPartitionActor(GridDescriptor, GridCoords);
+	return ActorAndComponentMapping->GetPartitionActor(GridDescriptor, GridCoords);
 }
 
 APCGPartitionActor* UPCGSubsystem::FindOrCreatePCGPartitionActor(const FPCGGridDescriptor& GridDescriptor, const FIntVector& GridCoords, bool bCanCreateActor, bool bHideFromOutliner) const
@@ -1211,7 +1287,7 @@ APCGPartitionActor* UPCGSubsystem::FindOrCreatePCGPartitionActor(const FPCGGridD
 
 #if WITH_EDITOR
 		// Check if there is already an unloaded actor for this cell. RuntimeGenerated PAs are never unloaded, so we ignore them.
-		if (ActorAndComponentMapping.DoesPartitionActorRecordExist(GridDescriptor, GridCoords))
+		if (ActorAndComponentMapping->DoesPartitionActorRecordExist(GridDescriptor, GridCoords))
 		{
 			return nullptr;
 		}
@@ -1317,6 +1393,11 @@ APCGPartitionActor* UPCGSubsystem::FindOrCreatePCGPartitionActor(const FPCGGridD
 	return NewActor;
 }
 
+TSet<TObjectPtr<APCGPartitionActor>> UPCGSubsystem::GetPCGComponentPartitionActorMappings(UPCGComponent* InComponent) const
+{
+	return ActorAndComponentMapping->GetPCGComponentPartitionActorMappings(InComponent);
+}
+
 bool UPCGSubsystem::IsGraphCacheDebuggingEnabled() const
 {
 	return GraphExecutor && GraphExecutor->IsGraphCacheDebuggingEnabled();
@@ -1384,7 +1465,7 @@ void UPCGSubsystem::DirtyGraph(UPCGComponent* Component, const FBox& InBounds, E
 		return InvalidPCGTaskId;
 	};
 
-	ActorAndComponentMapping.DispatchToRegisteredLocalComponents(Component, DirtyTask);
+	ActorAndComponentMapping->DispatchToRegisteredLocalComponents(Component, DirtyTask);
 }
 
 void UPCGSubsystem::ClearPCGLink(UPCGComponent* InComponent, const FBox& InBounds, AActor* InNewActor)
@@ -1392,21 +1473,43 @@ void UPCGSubsystem::ClearPCGLink(UPCGComponent* InComponent, const FBox& InBound
 	TWeakObjectPtr<AActor> NewActorPtr(InNewActor);
 	TWeakObjectPtr<UPCGComponent> ComponentPtr(InComponent);
 
-	auto ScheduleTask = [this, NewActorPtr, ComponentPtr](APCGPartitionActor* PCGActor, const FBox& InIntersectedBounds)
+	auto MoveTask = [this, NewActorPtr, ComponentPtr](APCGPartitionActor* PCGActor, const FBox& InIntersectedBounds)
 	{
-		auto MoveTask = [this, NewActorPtr, ComponentPtr, PCGActor]()
-		{
-			check(NewActorPtr.IsValid() && ComponentPtr.IsValid() && PCGActor != nullptr);
+		check(NewActorPtr.IsValid() && ComponentPtr.IsValid() && PCGActor != nullptr);
 
-			if (TObjectPtr<UPCGComponent> LocalComponent = PCGActor->GetLocalComponent(ComponentPtr.Get()))
+		if (TObjectPtr<UPCGComponent> LocalComponent = PCGActor->GetLocalComponent(ComponentPtr.Get()))
+		{
+			LocalComponent->MoveResourcesToNewActor(NewActorPtr.Get(), /*bCreateChild=*/true);
+		}
+
+		return true;
+	};
+
+	auto ScheduleTask = [this, ComponentPtr, MoveTask](APCGPartitionActor* InPCGActor, const FBox& InIntersectedBounds)
+	{
+		auto MoveTaskInternal = [MoveTask, InPCGActor, InIntersectedBounds]()
+		{
+			return MoveTask(InPCGActor, InIntersectedBounds);
+		};
+
+		return GraphExecutor->ScheduleGeneric(MoveTaskInternal, ComponentPtr.Get(), /*TaskExecutionDependencies=*/{});
+	};
+
+	auto ScheduleUnloadedTask = [this, ComponentPtr, MoveTask](const FPCGGridDescriptor& InGridDescriptor, const FIntVector& InGridCoord, const FBox& InIntersectedBounds)
+	{
+		auto MoveTaskInternal = [this, MoveTask, InGridDescriptor, InGridCoord, InIntersectedBounds]()
+		{
+			TUniquePtr<IWorldPartitionActorLoaderInterface::ILoaderAdapter> LoaderAdapter = MakeUnique<FPCGPartitionActorLoaderAdapter>(GetWorld(), InIntersectedBounds, TEXT("UPCGSubsystem::ClearPCGLink"));
+			LoaderAdapter->Load();
+			if (APCGPartitionActor* PCGActor = FindOrCreatePCGPartitionActor(InGridDescriptor, InGridCoord, /*bCanCreateActor=*/false))
 			{
-				LocalComponent->MoveResourcesToNewActor(NewActorPtr.Get(), /*bCreateChild=*/true);
+				return MoveTask(PCGActor, InIntersectedBounds);
 			}
 
 			return true;
 		};
 
-		return GraphExecutor->ScheduleGeneric(MoveTask, ComponentPtr.Get(), /*TaskExecutionDependencies=*/{});
+		return GraphExecutor->ScheduleGeneric(MoveTaskInternal, ComponentPtr.Get(), /*TaskExecutionDependencies=*/{});
 	};
 
 	bool bHasUnbounded = false;
@@ -1416,7 +1519,8 @@ void UPCGSubsystem::ClearPCGLink(UPCGComponent* InComponent, const FBox& InBound
 	FPCGTaskId TaskId = InvalidPCGTaskId;
 	if (!GridSizes.IsEmpty())
 	{
-		TaskId = ForAllOverlappingCells(InComponent, InBounds, GridSizes, /*bCanCreateActor=*/false, /*Dependencies=*/{}, ScheduleTask);
+		// Load unloaded PAs to make sure Clear PCG Link is not partial
+		TaskId = ForAllOverlappingCells(InComponent, InBounds, GridSizes, /*bCanCreateActor=*/false, /*Dependencies=*/{}, ScheduleTask, ScheduleUnloadedTask);
 	}
 
 	// Verify if the NewActor has some components attached to its root or attached actors. If not, destroy it.
@@ -1480,7 +1584,7 @@ void UPCGSubsystem::DeleteSerializedPartitionActors(bool bOnlyDeleteUnused, bool
 	UWorldPartition* WorldPartition = World->GetWorldPartition();
 	TMap<FGuid, TArray<FGuid>> Attachments;
 
-	auto GetAttachments = [WorldPartition](const FGuid& ParentActor, const TMap<FGuid, TArray<FGuid>>& Attachments, auto GetAttachmentsRecursive, TArray<FGuid>& OutAttachedActors) -> void
+	auto GetAttachments = [WorldPartition](const FGuid& ParentActor, const TMap<FGuid, TArray<FGuid>>& Attachments, auto&& GetAttachmentsRecursive, TArray<FGuid>& OutAttachedActors) -> void
 	{
 		if (const TArray<FGuid>* Attached = Attachments.Find(ParentActor))
 		{
@@ -1656,13 +1760,6 @@ void UPCGSubsystem::DeleteSerializedPartitionActors(bool bOnlyDeleteUnused, bool
 
 void UPCGSubsystem::NotifyGraphChanged(UPCGGraph* InGraph, EPCGChangeType ChangeType)
 {
-	if (!!(ChangeType & (EPCGChangeType::Structural | EPCGChangeType::GenerationGrid)))
-	{
-		// If change was deep enough, clear out all executed stacks, and let them refresh upon next generate. Fixes
-		// cases where stale stacks never got flushed.
-		ClearExecutedStacks(InGraph);
-	}
-
 	if (GraphExecutor)
 	{
 		GraphExecutor->NotifyGraphChanged(InGraph, ChangeType);
@@ -1673,13 +1770,13 @@ void UPCGSubsystem::PropagateEditingModeToLocalComponents(UPCGComponent* InCompo
 {
 	if (ensure(InComponent && InComponent->IsPartitioned()))
 	{
-		FBox Bounds = ActorAndComponentMapping.PartitionedOctree.GetBounds(InComponent);
+		FBox Bounds = ActorAndComponentMapping->PartitionedOctree.GetBounds(InComponent);
 		if (!Bounds.IsValid)
 		{
 			return;
 		}
 
-		ActorAndComponentMapping.ForAllIntersectingPartitionActors(Bounds, [InComponent, EditingMode](APCGPartitionActor* Actor)
+		ActorAndComponentMapping->ForAllIntersectingPartitionActors(Bounds, [InComponent, EditingMode](APCGPartitionActor* Actor)
 		{
 			Actor->ChangeTransientState(InComponent, EditingMode);
 		});
@@ -1694,12 +1791,15 @@ void UPCGSubsystem::CleanFromCache(const IPCGElement* InElement, const UPCGSetti
 	}
 }
 
-void UPCGSubsystem::BuildLandscapeCache(bool bQuiet)
+void UPCGSubsystem::BuildLandscapeCache(bool bQuiet, bool bForceBuild)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSubsystem::BuildLandscapeCache);
 	if (UPCGLandscapeCache* LandscapeCache = GetLandscapeCache())
 	{
-		LandscapeCache->PrimeCache();
+		if (bForceBuild || LandscapeCache->SerializationMode != EPCGLandscapeCacheSerializationMode::NeverSerialize)
+		{
+			LandscapeCache->PrimeCache();
+		}
 	}
 	else if(!bQuiet)
 	{
@@ -1715,35 +1815,48 @@ void UPCGSubsystem::ClearLandscapeCache()
 	}
 }
 
-bool UPCGSubsystem::GetStackContext(const UPCGComponent* InComponent, FPCGStackContext& OutStackContext)
+bool UPCGSubsystem::GetStackContext(UPCGGraph* InGraph, uint32 InGridSize, bool bIsPartitioned, FPCGStackContext& OutStackContext)
 {
-	UPCGGraph* Graph = InComponent ? InComponent->GetGraph() : nullptr;
-	if (!InComponent || !Graph)
+	if (!InGraph)
 	{
 		return false;
 	}
 
 	// A non-partitioned component generally executes (original component or local component).
-	bool bDoesComponentExecute = !InComponent->IsPartitioned();
-
-	// A partitioned higen original component will execute if the graph has UB grid level.
-	if (!bDoesComponentExecute && Graph->IsHierarchicalGenerationEnabled())
+	if(bIsPartitioned)
 	{
-		PCGHiGenGrid::FSizeArray GridSizes;
-		Graph->GetGridSizes(GridSizes, /*bOutHasUnbounded=*/bDoesComponentExecute);
-	}
-
-	if (bDoesComponentExecute)
-	{
-		if (FPCGGraphCompiler* GraphCompiler = GetGraphCompiler())
+		// A partitioned higen original component will execute if the graph has UB grid level.
+		if (InGraph->IsHierarchicalGenerationEnabled())
 		{
-			GraphCompiler->GetCompiledTasks(Graph, InComponent->GetGenerationGridSize(), OutStackContext, /*bIsTopGraph=*/false);
-			return true;
+			PCGHiGenGrid::FSizeArray GridSizes;
+			bool bHasUnbounded = false;
+			InGraph->GetGridSizes(GridSizes, bHasUnbounded);
+
+			if (!bHasUnbounded)
+			{
+				return false;
+			}
+		}
+		else
+		{
+			return false;
 		}
 	}
 
-	OutStackContext = FPCGStackContext();
-	return false;
+	if (FPCGGraphCompiler* GraphCompiler = GetGraphCompiler())
+	{
+		GraphCompiler->GetCompiledTasks(InGraph, InGridSize, OutStackContext, /*bIsTopGraph=*/false);
+		return true;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+bool UPCGSubsystem::GetStackContext(const UPCGComponent* InComponent, FPCGStackContext& OutStackContext)
+{
+	return InComponent && GetStackContext(InComponent->GetGraph(), InComponent->IsPartitioned() ? PCGHiGenGrid::UnboundedGridSize() : InComponent->GetGenerationGridSize(), InComponent->IsPartitioned(), OutStackContext);
 }
 
 uint32 UPCGSubsystem::GetGraphCacheEntryCount(IPCGElement* InElement) const
@@ -1751,74 +1864,145 @@ uint32 UPCGSubsystem::GetGraphCacheEntryCount(IPCGElement* InElement) const
 	return GraphExecutor ? GraphExecutor->GetGraphCacheEntryCount(InElement) : 0;
 }
 
-void UPCGSubsystem::NotifyLandscapeEditModeExited()
+void UPCGSubsystem::GenerateAllPCGComponents(bool bForce) const
 {
-	ActorAndComponentMapping.NotifyLandscapeEditModeExited();
+	for (UPCGComponent* Component : ActorAndComponentMapping->GetAllRegisteredComponents())
+	{
+		Component->Generate(bForce);
+	}
 }
 
+void UPCGSubsystem::CleanupAllPCGComponents(bool bPurge) const
+{
+	for (UPCGComponent* Component : ActorAndComponentMapping->GetAllRegisteredComponents())
+	{
+		if (bPurge)
+		{
+			Component->CleanupLocalDeleteAllGeneratedObjects({});
+		}
+		else
+		{
+			Component->Cleanup(/*bRemoveComponents=*/true);
+		}
+	}
+}
+
+const FPCGNodeVisualLogs& UPCGSubsystem::GetNodeVisualLogs() const
+{
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
+	{
+		return PCGEditorModule->GetNodeVisualLogs();
+	}
+	else
+	{
+		// Not meant to be used but to respect the existing API return a placeholder log
+		static FPCGNodeVisualLogs Placeholder;
+		return Placeholder;
+	}
+}
+
+FPCGNodeVisualLogs& UPCGSubsystem::GetNodeVisualLogsMutable()
+{
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
+	{
+		return PCGEditorModule->GetNodeVisualLogsMutable();
+	}
+	else
+	{
+		// Not meant to be used but to respect the existing API return a placeholder log
+		static FPCGNodeVisualLogs Placeholder;
+		return Placeholder;
+	}
+}
+
+void UPCGSubsystem::NotifyLandscapeEditModeExited()
+{
+	ActorAndComponentMapping->NotifyLandscapeEditModeExited();
+}
+
+/* UE_DEPRECATED(5.6) */
 void UPCGSubsystem::ClearExecutionMetadata(const FPCGStack& BaseStack)
 {
-	ClearExecutedStacks(BaseStack);
-
-	if (UPCGComponent* Component = const_cast<UPCGComponent*>(BaseStack.GetRootComponent()))
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
 	{
-		Component->ClearInspectionData();
-
-		NodeVisualLogs.ClearLogs(Component);
+		if (UPCGComponent* Component = const_cast<UPCGComponent*>(BaseStack.GetRootComponent()))
+		{
+			PCGEditorModule->ClearExecutionMetadata(Component);
+		}
 	}
 }
 
 void UPCGSubsystem::ClearExecutionMetadata(UPCGComponent* InComponent)
 {
-	FPCGStack Stack;
-	Stack.PushFrame(InComponent);
-	ClearExecutionMetadata(Stack);
-}
-
-TArray<FPCGStack> UPCGSubsystem::GetExecutedStacks(const UPCGComponent* InComponent, const UPCGGraph* InSubgraph)
-{
-	FReadScopeLock Lock(ExecutedStacksLock);
-
-	TArray<FPCGStack> MatchingStacks;
-
-	for (const FPCGStack& Stack : ExecutedStacks)
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
 	{
-		if ((!InComponent || Stack.GetRootComponent() == InComponent) && Stack.GetGraphForCurrentFrame() == InSubgraph)
-		{
-			MatchingStacks.Add(Stack);
-		}
-	}
-
-	return MatchingStacks;
-}
-
-void UPCGSubsystem::ClearExecutedStacks(FPCGStack BeginningWithStack)
-{
-	FWriteScopeLock Lock(ExecutedStacksLock);
-
-	for (int StackIndex = ExecutedStacks.Num() - 1; StackIndex >= 0; --StackIndex)
-	{
-		// Clear any dynamic stack that starts with the given base stack, we don't know what stacks will
-		// execute so clean out everything.
-		if (ExecutedStacks[StackIndex].BeginsWith(BeginningWithStack))
-		{
-			ExecutedStacks.RemoveAtSwap(StackIndex);
-		}
+		PCGEditorModule->ClearExecutionMetadata(InComponent);
 	}
 }
 
+/* UE_DEPRECATED(5.6) */
+TArray<FPCGStack> UPCGSubsystem::GetExecutedStacks(const UPCGComponent* InComponent, const UPCGGraph* InSubgraph, bool bOnlyWithSubgraphAsCurrentFrame)
+{
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
+	{
+		TArray<FPCGStackSharedPtr> StackPtrs = PCGEditorModule->GetExecutedStacksPtrs(InComponent, InSubgraph, bOnlyWithSubgraphAsCurrentFrame);
+		TArray<FPCGStack> Stacks;
+		Stacks.Reserve(StackPtrs.Num());
+		Algo::Transform(StackPtrs, Stacks, [](const FPCGStackSharedPtr& StackPtr) { return *StackPtr; });
+
+		return Stacks;
+	}
+	else
+	{
+		return {};
+	}
+}
+
+/* UE_DEPRECATED(5.6) */
+TArray<FPCGStack> UPCGSubsystem::GetExecutedStacks(const FPCGStack& BeginningWithStack)
+{
+	IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get();
+	if (!PCGEditorModule)
+	{
+		return {};
+	}
+
+	TArray<FPCGStackSharedPtr> StackPtrs = PCGEditorModule->GetExecutedStacksPtrs(BeginningWithStack);
+	TArray<FPCGStack> Stacks;
+
+	Stacks.Reserve(StackPtrs.Num());
+
+	for (FPCGStackSharedPtr StackPtr : StackPtrs)
+	{
+		Stacks.Add(*StackPtr);
+	}
+
+	return Stacks;
+}
+
+/* UE_DEPRECATED(5.6) */
+void UPCGSubsystem::ClearExecutedStacks(const FPCGStack& BeginningWithStack)
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return ClearExecutedStacks(BeginningWithStack.GetRootComponent());
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+/* UE_DEPRECATED(5.6) */
+void UPCGSubsystem::ClearExecutedStacks(const UPCGComponent* InRootComponent)
+{
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
+	{
+		PCGEditorModule->ClearExecutedStacks(InRootComponent);
+	}
+}
+
+/* UE_DEPRECATED(5.6) */
 void UPCGSubsystem::ClearExecutedStacks(const UPCGGraph* InContainingGraph)
 {
-	FWriteScopeLock Lock(ExecutedStacksLock);
-
-	for (int StackIndex = ExecutedStacks.Num() - 1; StackIndex >= 0; --StackIndex)
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
 	{
-		// Clear any dynamic stack that starts with the given base stack, we don't know what stacks will
-		// execute so clean out everything.
-		if (ExecutedStacks[StackIndex].HasObject(InContainingGraph))
-		{
-			ExecutedStacks.RemoveAtSwap(StackIndex);
-		}
+		PCGEditorModule->ClearExecutedStacks(InContainingGraph);
 	}
 }
 
@@ -1826,7 +2010,7 @@ void UPCGSubsystem::CreateMissingPartitionActors()
 {
 	if (!PCGHelpers::IsRuntimeOrPIE())
 	{
-		ActorAndComponentMapping.ForAllOriginalComponents([this](UPCGComponent* PCGComponent)
+		ActorAndComponentMapping->ForAllOriginalComponents([this](UPCGComponent* PCGComponent)
 		{
 			if (PCGComponent->IsPartitioned() && !PCGComponent->IsManagedByRuntimeGenSystem())
 			{
@@ -1837,7 +2021,7 @@ void UPCGSubsystem::CreateMissingPartitionActors()
 				{
 					CreatePartitionActorsWithinBounds(PCGComponent, PCGComponent->GetGridBounds(), GridSizes);
 				}
-				ActorAndComponentMapping.UpdateMappingPCGComponentPartitionActor(PCGComponent);
+				ActorAndComponentMapping->UpdateMappingPCGComponentPartitionActor(PCGComponent);
 			}
 		});
 	}
@@ -1846,45 +2030,48 @@ void UPCGSubsystem::CreateMissingPartitionActors()
 void UPCGSubsystem::CreatePartitionActorsWithinBounds(UPCGComponent* InComponent, const FBox& InBounds, const PCGHiGenGrid::FSizeArray& InGridSizes)
 {
 	UWorld* World = GetWorld();
-	if (!PCGHelpers::IsRuntimeOrPIE() && !IsPartitionActorCreationDisabledForWorld(World))
+	if (!PCGHelpers::IsRuntimeOrPIE() && !UE::GetIsEditorLoadingPackage() && !IsPartitionActorCreationDisabledForWorld(World))
 	{
 		// We can't spawn actors if we are running constructions scripts, asserting when we try to get the actor with the WP API.
 		// We should never enter this if we are in a construction script. If the ensure is hit, we need to fix it.
 		if (ensure(World && !World->bIsRunningConstructionScript))
 		{
-			ForAllOverlappingCells(InComponent, InBounds, InGridSizes, true, {}, [](APCGPartitionActor*, const FBox&) { return InvalidPCGTaskId; });
+			ForAllOverlappingCells(InComponent, InBounds, InGridSizes, /*bCanCreateActor=*/true, {}, [](APCGPartitionActor*, const FBox&) { return InvalidPCGTaskId; });
 		}
 	}
 }
 
 void UPCGSubsystem::UpdateMappingPCGComponentPartitionActor(UPCGComponent* InComponent) 
 { 
-	ActorAndComponentMapping.UpdateMappingPCGComponentPartitionActor(InComponent); 
-}
-
-TSet<TObjectPtr<APCGPartitionActor>> UPCGSubsystem::GetPCGComponentPartitionActorMappings(UPCGComponent* InComponent) const 
-{ 
-	return ActorAndComponentMapping.GetPCGComponentPartitionActorMappings(InComponent); 
+	ActorAndComponentMapping->UpdateMappingPCGComponentPartitionActor(InComponent); 
 }
 
 void UPCGSubsystem::OnPCGGraphCancelled(UPCGComponent* InComponent)
 {
-	ActorAndComponentMapping.OnPCGGraphCancelled(InComponent);
+	ActorAndComponentMapping->OnPCGGraphCancelled(InComponent);
 }
 
 void UPCGSubsystem::OnPCGGraphStartGenerating(UPCGComponent* InComponent)
 {
-	ActorAndComponentMapping.OnPCGGraphStartsGenerating(InComponent);
+	ActorAndComponentMapping->OnPCGGraphStartsGenerating(InComponent);
 }
 
 void UPCGSubsystem::OnPCGGraphGenerated(UPCGComponent* InComponent)
 {
-	ActorAndComponentMapping.OnPCGGraphGeneratedOrCleaned(InComponent);
+	ActorAndComponentMapping->OnPCGGraphGeneratedOrCleaned(InComponent);
 }
 
 void UPCGSubsystem::OnPCGGraphCleaned(UPCGComponent* InComponent)
 {
-	ActorAndComponentMapping.OnPCGGraphGeneratedOrCleaned(InComponent);
+	ActorAndComponentMapping->OnPCGGraphGeneratedOrCleaned(InComponent);
+}
+
+void UPCGSubsystem::SetDisableClearResults(bool bInDisableClearResults)
+{
+	if (GraphExecutor)
+	{
+		GraphExecutor->SetDisableClearResults(bInDisableClearResults);
+	}
 }
 
 #endif // WITH_EDITOR
@@ -1999,3 +2186,60 @@ void UPCGSubsystem::FlushCache()
 	}
 #endif
 }
+
+bool UPCGSubsystem::RegisterOrUpdatePCGComponent(UPCGComponent* InComponent, bool bDoActorMapping)
+{
+	return ActorAndComponentMapping->RegisterOrUpdatePCGComponent(InComponent, bDoActorMapping);
+}
+
+void UPCGSubsystem::UnregisterPartitionActor(APCGPartitionActor* InActor)
+{
+	ActorAndComponentMapping->UnregisterPartitionActor(InActor);
+}
+
+TSet<UPCGComponent*> UPCGSubsystem::GetAllRegisteredPartitionedComponents() const
+{
+	return ActorAndComponentMapping->GetAllRegisteredPartitionedComponents();
+}
+
+TSet<UPCGComponent*> UPCGSubsystem::GetAllRegisteredComponents() const
+{
+	return ActorAndComponentMapping->GetAllRegisteredComponents();
+}
+
+void UPCGSubsystem::ForAllIntersectingPartitionedComponents(const FBoxCenterAndExtent& InBounds, TFunctionRef<void(UPCGComponent*)> InFunc) const
+{
+	return ActorAndComponentMapping->ForAllIntersectingPartitionedComponents(InBounds, std::move(InFunc));
+}
+
+TArray<UPCGComponent*> UPCGSubsystem::GetAllIntersectingComponents(const FBoxCenterAndExtent& InBounds) const
+{
+	return ActorAndComponentMapping->GetAllIntersectingComponents(InBounds);
+}
+
+bool UPCGSubsystem::RemapPCGComponent(const UPCGComponent* OldComponent, UPCGComponent* NewComponent, bool bDoActorMapping)
+{
+	return ActorAndComponentMapping->RemapPCGComponent(OldComponent, NewComponent, bDoActorMapping);
+}
+
+void UPCGSubsystem::UnregisterPCGComponent(UPCGComponent* InComponent, bool bForce)
+{
+	ActorAndComponentMapping->UnregisterPCGComponent(InComponent, bForce);
+}
+
+void UPCGSubsystem::RegisterPartitionActor(APCGPartitionActor* InActor)
+{
+	ActorAndComponentMapping->RegisterPartitionActor(InActor);
+}
+
+#if WITH_EDITOR
+void UPCGSubsystem::UpdateComponentTracking(UPCGComponent* InComponent, bool bShouldDirtyActors, const TArray<FPCGSelectionKey>* OptionalChangedKeys)
+{
+	ActorAndComponentMapping->UpdateTracking(InComponent, bShouldDirtyActors, OptionalChangedKeys);
+}
+
+void UPCGSubsystem::ResetPartitionActorsMap()
+{
+	ActorAndComponentMapping->ResetPartitionActorsMap();
+}
+#endif // WITH_EDITOR

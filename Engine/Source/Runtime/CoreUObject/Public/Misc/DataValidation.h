@@ -76,6 +76,11 @@ public:
 		return ValidationUsecase;
 	}
 	
+	/**
+	 * Other objects associated with the asset being validated. 
+	 * e.g. if the asset being validated is a world, these may be actors within that world's PersistentLevel with external packages.
+	 * May also be actors in a streamed in sublevel which are stored in external packages.
+	 */
 	TConstArrayView<FAssetData> GetAssociatedExternalObjects() const
 	{
 		return AssociatedExternalObjects;
@@ -91,6 +96,11 @@ public:
 		return bWasAssetLoadedForValidation;
 	}
 
+	void MarkAssetLoadedForValidation()
+	{
+		bWasAssetLoadedForValidation = true;
+	}
+
 	COREUOBJECT_API TSharedRef<FTokenizedMessage> AddMessage(const FAssetData& ForAsset, EMessageSeverity::Type InSeverity, FText InText = {});
 	COREUOBJECT_API TSharedRef<FTokenizedMessage> AddMessage(EMessageSeverity::Type InSeverity, FText InText = {});
 	COREUOBJECT_API void AddMessage(TSharedRef<FTokenizedMessage> Message);
@@ -101,7 +111,7 @@ public:
 	uint32 GetNumWarnings() const { return NumWarnings; }
 	uint32 GetNumErrors() const { return NumErrors; }
 
-	COREUOBJECT_API void SplitIssues(TArray<FText>& Warnings, TArray<FText>& Errors) const;
+	COREUOBJECT_API void SplitIssues(TArray<FText>& Warnings, TArray<FText>& Errors, TArray<TSharedRef<FTokenizedMessage>>* Messages = nullptr) const;
 	
 private:
 	TArray<FIssue> Issues;

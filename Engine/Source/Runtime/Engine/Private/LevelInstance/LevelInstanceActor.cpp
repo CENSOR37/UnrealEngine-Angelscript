@@ -7,11 +7,13 @@
 #include "Engine/World.h"
 #include "LevelInstancePrivate.h"
 #include "Net/UnrealNetwork.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(LevelInstanceActor)
 
 #if WITH_EDITOR
 #include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
 #include "UObject/ObjectSaveContext.h"
 #include "WorldPartition/LevelInstance/LevelInstanceActorDesc.h"
 #include "LevelInstance/LevelInstanceEditorPivotActor.h"
@@ -34,6 +36,8 @@ ALevelInstance::ALevelInstance()
 
 void ALevelInstance::Serialize(FArchive& Ar)
 {
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
 	Super::Serialize(Ar);
 	Ar << LevelInstanceActorGuid;
 
@@ -46,20 +50,30 @@ void ALevelInstance::Serialize(FArchive& Ar)
 		// force this softobjectpath to be processed by FSoftObjectPath::FixupForPIE (even one that comes from a level instance).
 		WorldAsset = FSoftObjectPath(UWorld::RemovePIEPrefix(WorldAsset.ToString()));
 	}
+
+	// Level instances were previously always considered HLOD relevant.
+	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::ResetLevelInstanceHLODRelevancy)
+	{
+		bEnableAutoLODGeneration = true;
+	}
 #endif
 }
 
 void ALevelInstance::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+
 	FDoRepLifetimeParams Params;
 	Params.Condition = COND_InitialOnly;
 	DOREPLIFETIME_WITH_PARAMS_FAST(ALevelInstance, LevelInstanceSpawnGuid, Params);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ALevelInstance, CookedWorldAsset, Params);
 }
 
-void ALevelInstance::OnRep_LevelInstanceSpawnGuid()
+void ALevelInstance::PostNetInit()
 {
-	if (GetLocalRole() != ENetRole::ROLE_Authority && !LevelInstanceActorGuid.IsValid())
+	Super::PostNetInit();
+	
+	if (ensure(!LevelInstanceActorGuid.IsValid()))
 	{
 		check(LevelInstanceSpawnGuid.IsValid());
 		LevelInstanceActorGuid.ActorGuid = LevelInstanceSpawnGuid;
@@ -101,10 +115,13 @@ bool ALevelInstance::IsLoadingEnabled() const
 const TSoftObjectPtr<UWorld>& ALevelInstance::GetWorldAsset() const
 {
 #if WITH_EDITORONLY_DATA
-	return GetPropertyOverrideAsset() ? GetPropertyOverrideAsset()->GetWorldAsset() : WorldAsset;
-#else
-	return CookedWorldAsset;
+	const TSoftObjectPtr<UWorld> &Result = GetPropertyOverrideAsset() ? GetPropertyOverrideAsset()->GetWorldAsset() : WorldAsset;
+	if (!Result.IsNull())
+	{
+		return Result;
+	}
 #endif
+	return CookedWorldAsset;
 }
 
 const FLevelInstanceID& ALevelInstance::GetLevelInstanceID() const
@@ -186,14 +203,17 @@ void ALevelInstance::PostLoad()
 #endif
 }
 
-void ALevelInstance::PreSave(FObjectPreSaveContext SaveContext)
+void ALevelInstance::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
 {
-	Super::PreSave(SaveContext);
+	Super::OnCookEvent(CookEvent, CookContext);
 
-	FName WorldPackageName = FName(GetWorldAsset().GetLongPackageName());
-	if (!WorldPackageName.IsNone())
+	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies)
 	{
-		SaveContext.AddCookBuildDependency(UE::Cook::FCookDependency::Package(WorldPackageName));
+		FName WorldPackageName = FName(GetWorldAsset().GetLongPackageName());
+		if (!WorldPackageName.IsNone())
+		{
+			CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::Package(WorldPackageName));
+		}
 	}
 }
 
@@ -367,11 +387,6 @@ bool ALevelInstance::EditorCanAttachFrom(const AActor* InChild, FText& OutReason
 	return false;
 }
 
-bool ALevelInstance::IsEditorOnly() const
-{
-	return Super::IsEditorOnly();
-}
-
 FBox ALevelInstance::GetComponentsBoundingBox(bool bNonColliding, bool bIncludeFromChildActors) const
 {
 	FBox Box = Super::GetComponentsBoundingBox(bNonColliding, bIncludeFromChildActors);
@@ -397,6 +412,22 @@ void ALevelInstance::PushLevelInstanceEditingStateToProxies(bool bInEditingState
 	Super::PushLevelInstanceEditingStateToProxies(bInEditingState);
 
 	LevelInstanceActorImpl.PushLevelInstanceEditingStateToProxies(bInEditingState);
+}
+
+bool ALevelInstance::IsHLODRelevant() const
+{
+	if (!IsWorldAssetValid())
+	{
+		return false;
+	}
+
+	return Super::IsHLODRelevant();
+}
+
+bool ALevelInstance::HasHLODRelevantComponents() const
+{
+	// Assume LIs can provide HLOD relevant components
+	return true;
 }
 
 #endif // WITH_EDITOR

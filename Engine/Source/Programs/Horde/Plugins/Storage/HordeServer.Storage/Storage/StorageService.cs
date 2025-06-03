@@ -592,8 +592,8 @@ namespace HordeServer.Storage
 
 			List<MongoIndex<BlobInfo>> blobIndexes = new List<MongoIndex<BlobInfo>>();
 			blobIndexes.Add(keys => keys.Ascending(x => x.Imports));
-			blobIndexes.Add(keys => keys.Ascending(x => x.NamespaceId).Ascending(x => x.Path), unique: true);
 			blobIndexes.Add(keys => keys.Ascending(x => x.NamespaceId).Ascending(s_blobAliasField));
+			blobIndexes.Add(keys => keys.Ascending(x => x.NamespaceId).Ascending(x => x.Path), unique: true);
 			_blobCollection = mongoService.GetCollection<BlobInfo>("Storage.Blobs", blobIndexes);
 
 			List<MongoIndex<RefInfo>> refIndexes = new List<MongoIndex<RefInfo>>();
@@ -786,15 +786,7 @@ namespace HordeServer.Storage
 		/// <inheritdoc/>
 		internal async Task<BlobInfo> AddBlobAsync(NamespaceId namespaceId, BlobLocator locator, IReadOnlyCollection<BlobLocator> imports, List<AliasInfo>? exports = null, CancellationToken cancellationToken = default)
 		{
-			List<ObjectId> importIds = new List<ObjectId>();
-			if (imports.Count > 0)
-			{
-				foreach (BlobLocator import in imports)
-				{
-					ObjectId importId = await FindOrAddShadowBlobAsync(namespaceId, import, cancellationToken);
-					importIds.Add(importId);
-				}
-			}
+			List<ObjectId> importIds = await FindOrAddShadowBlobsAsync(namespaceId, imports, cancellationToken);
 
 			FilterDefinition<BlobInfo> insertFilter =
 				Builders<BlobInfo>.Filter.Eq(x => x.NamespaceId, namespaceId) &
@@ -818,17 +810,83 @@ namespace HordeServer.Storage
 			return blobInfo;
 		}
 
-		async Task<ObjectId> FindOrAddShadowBlobAsync(NamespaceId namespaceId, BlobLocator locator, CancellationToken cancellationToken = default)
+		async Task<List<ObjectId>> FindOrAddShadowBlobsAsync(NamespaceId namespaceId, IReadOnlyCollection<BlobLocator> imports, CancellationToken cancellationToken = default)
 		{
-			FilterDefinition<BlobInfo> filter =
-				Builders<BlobInfo>.Filter.Eq(x => x.NamespaceId, namespaceId) &
-				Builders<BlobInfo>.Filter.Eq(x => x.Path, locator.ToString());
+			using TelemetrySpan span = _tracer.StartActiveSpan($"{nameof(StorageService)}.{nameof(FindOrAddShadowBlobsAsync)}");
 
-			UpdateDefinition<BlobInfo> update =
-				Builders<BlobInfo>.Update.SetOnInsert(x => x.Shadow, true);
+			List<ObjectId> importIds = new List<ObjectId>(imports.Count);
+			if(imports.Count > 0)
+			{
+				// Find all the unique import paths
+				HashSet<string> remaining = new HashSet<string>(imports.Count, StringComparer.Ordinal);
+				foreach (BlobLocator import in imports)
+				{
+					remaining.Add(import.ToString());
+				}
 
-			BlobInfo result = await _blobCollection.FindOneAndUpdateAsync(filter, update, new FindOneAndUpdateOptions<BlobInfo, BlobInfo> { IsUpsert = true, ReturnDocument = ReturnDocument.After }, cancellationToken);
-			return result.Id;
+				// Get the corresponding import ids
+				Dictionary<BlobLocator, ObjectId> locatorToId = new Dictionary<BlobLocator, ObjectId>(imports.Count);
+				for (; ;)
+				{
+					// Find all the existing blobs, in batches of 100
+					foreach (IReadOnlyList<string> batch in remaining.Batch(100))
+					{
+						FilterDefinition<BlobInfo> filter =
+							Builders<BlobInfo>.Filter.Eq(x => x.NamespaceId, namespaceId) &
+							Builders<BlobInfo>.Filter.In(x => x.Path, batch);
+
+						ProjectionDefinition<BlobInfo> projection =
+							Builders<BlobInfo>.Projection.Include(x => x.Id).Include(x => x.Path);
+
+						await foreach (BlobInfo blobInfo in _blobCollection.Find(filter).Project<BlobInfo>(projection).ToAsyncEnumerable(cancellationToken))
+						{
+							remaining.Remove(blobInfo.Path);
+							locatorToId.Add(new BlobLocator(blobInfo.Path), blobInfo.Id);
+						}
+					}
+
+					// Break out if there's nothing to upsert
+					if (remaining.Count == 0)
+					{
+						break;
+					}
+
+					// If there's anything left, try to insert shadow blobs for them. We'll do a separate query to figure out which succeeded.
+					List<WriteModel<BlobInfo>> writes = new List<WriteModel<BlobInfo>>();
+					foreach (string import in remaining)
+					{
+						FilterDefinition<BlobInfo> filter =
+							Builders<BlobInfo>.Filter.Eq(x => x.NamespaceId, namespaceId) &
+							Builders<BlobInfo>.Filter.Eq(x => x.Path, import);
+
+						UpdateDefinition<BlobInfo> update =
+							Builders<BlobInfo>.Update.SetOnInsert(x => x.Shadow, true);
+
+						writes.Add(new UpdateOneModel<BlobInfo>(filter, update) { IsUpsert = true });
+					}
+					try
+					{
+						await _blobCollection.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false }, cancellationToken);
+					}
+					catch (MongoBulkWriteException ex)
+					{
+						foreach (WriteError writeError in ex.WriteErrors)
+						{
+							if (writeError.Category != ServerErrorCategory.DuplicateKey)
+							{
+								throw;
+							}
+						}
+					}
+				}
+
+				// Find all the matching import ids in order
+				foreach (BlobLocator import in imports)
+				{
+					importIds.Add(locatorToId[import]);
+				}
+			}
+			return importIds;
 		}
 
 		internal async Task<BlobInfo?> GetBlobAsync(ObjectId id, CancellationToken cancellationToken = default)

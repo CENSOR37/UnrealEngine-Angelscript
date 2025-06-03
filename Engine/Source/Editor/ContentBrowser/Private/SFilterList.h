@@ -146,7 +146,7 @@ public:
 	/** Add a custom widget to the filter bar alongside the filters */
 	void AddWidgetToCurrentLayout(TSharedRef<SWidget> InWidget);
 
-	virtual void SaveSettings() override;
+	using Super::SaveSettings;
 	virtual void LoadSettings() override;
 
 	/* Copy the settings from a specific instance name */
@@ -159,15 +159,37 @@ public:
 
 	virtual void SetFilterLayout(EFilterBarLayout InFilterBarLayout) override;
 
+	/** Handler for when a custom text filter is created */
+	virtual void OnCreateCustomTextFilter(const FCustomTextFilterData& InFilterData, bool bApplyFilter) override;
+
+	/** Deletes the custom text filter with the matching label */
+	void DeleteCustomTextFilterByLabel(const FText& FilterLabel);
+
+	/** Modifies the custom text filter with the matching label */
+	void ModifyCustomTextFilterByLabel(const FCustomTextFilterData& NewFilterData, const FText& FilterLabel);
+
+	/** Whether the filters are being applied to paths recursively */
+	bool IsFilteringPathsRecursively() const;
+
+	/** Sets whether the filters are being applied to paths recursively */
+	void SetFilterPathsRecursively(const bool bInFilterRecursively);
+
+	/** Toggle whether the filters are being applied to paths recursively */
+	void ToggleFilterPathsRecursively();
+
+	/** Returns a pointer to the active filter container widget (Horizontal or Vertical), nullptr if neither is active */
+	TSharedPtr<SWidget> GetActiveFilterContainer() const;
+
 protected:
 	
 	/** Handler for when the add filter button was clicked */
 	//virtual TSharedRef<SWidget> MakeAddFilterMenu() override;
+
+	virtual void SaveSettingsInternal(FFilterBarSettings* InSettingsToSave) override;
 	
-	/** Handler for when a custom text filter is created */
-	virtual void OnCreateCustomTextFilter(const FCustomTextFilterData& InFilterData, bool bApplyFilter) override;
 	/** Handler for when a custom text filter is modified */
 	virtual void OnModifyCustomTextFilter(const FCustomTextFilterData& InFilterData, TSharedPtr<ICustomTextFilter<FAssetFilterType>> InFilter) override;
+
 	/** Handler for when a custom text filter is deleted */
 	virtual void OnDeleteCustomTextFilter(const TSharedPtr<ICustomTextFilter<FAssetFilterType>> InFilter) override;
 
@@ -177,6 +199,9 @@ private:
 	// TSharedRef<SWidget> MakeAddFilterMenu(FAssetCategoryPath MenuExpansion = EAssetCategoryPaths::Basic);
 
 	virtual UAssetFilterBarContext* CreateAssetFilterBarContext() override;
+
+	/** Handler to Populate the Add Filter Menu. Use OnFilterAssetType in Subclasses to add classes to the exclusion list */
+	virtual void PopulateAddFilterMenu(UToolMenu* Menu, TSharedPtr<FFilterCategory> MenuExpansion, FOnFilterAssetType OnFilterAssetType) override;
 	
 	/** Handler for when another SFilterList using shared settings creates a custom text filter */
 	void OnExternalCustomTextFilterCreated(TSharedPtr<SWidget> BroadcastingFilterList);
@@ -217,6 +242,9 @@ private:
 
 	/** Whether this FilterList wants to load/save from the settings common to all instances */
 	bool bUseSharedSettings;
+
+	/** Whether this FilterList applies to paths recursively */
+	bool bFilterPathsRecursively = true;
 
 	/** The event that executes when a custom text filter is created/modified/deleted in any filter list that is using Shared Settings */
 	static FCustomTextFilterEvent CustomTextFilterEvent;

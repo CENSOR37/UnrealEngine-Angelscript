@@ -19,6 +19,9 @@
 #include "MeshBakingNodes/BakeMeshMultiTextureNode.h"
 
 #include "MeshDecompositionNodes/MakeTriangleSetsNode.h"
+#include "MeshProcessingNodeRegistration.h"
+#include "MeshProcessingEditorNodeRegistration.h"
+#include "GeometryFlowCoreNodeRegistration.h"
 
 using namespace UE::Geometry;
 using namespace UE::GeometryFlow;
@@ -35,7 +38,8 @@ void FGenerateMeshLODGraph::SetSourceMesh(const FDynamicMesh3& SourceMeshIn)
 
 void FGenerateMeshLODGraph::UpdatePreFilterSettings(const FMeshLODGraphPreFilterSettings& PreFilterSettings)
 {
-	UpdateSourceNodeValue<FNameSourceNode>(*Graph, FilterGroupsLayerNameNode, PreFilterSettings.FilterGroupLayerName);
+	FName FilterGroupLayerName = { PreFilterSettings.FilterGroupLayerName };
+	UpdateSourceNodeValue<FNameSourceNode>(*Graph, FilterGroupsLayerNameNode, FilterGroupLayerName);
 	CurrentPreFilterSettings = PreFilterSettings;
 }
 
@@ -292,6 +296,13 @@ static bool IsSingleMaterialMesh(const FDynamicMesh3& Mesh, int32& UniqueMateria
 
 void FGenerateMeshLODGraph::BuildGraph(const FDynamicMesh3* SourceMeshHint)
 {
+	// does nothing if all the node types are already registered.
+	{
+		UE::GeometryFlow::FCoreNodeRegistration::RegisterNodes();
+		UE::GeometryFlow::FMeshProcessingNodeRegistration::RegisterNodes();
+		UE::GeometryFlow::FMeshProcessingEditorNodeRegistration::RegisterNodes();
+	}
+
 	// precompute hints (async?)
 	int32 UniqueMaterialID = 0;
 	bool bIsSingleMaterialMesh = (SourceMeshHint != nullptr) ? IsSingleMaterialMesh(*SourceMeshHint, UniqueMaterialID) : false;
@@ -499,22 +510,22 @@ void FGenerateMeshLODGraph::BuildGraph(const FDynamicMesh3* SourceMeshHint)
 	// TODO: can use simpler settings if there is only one material...
 	FMeshSimplifySettings SimplifySettings;
 	SimplifySettings.bDiscardAttributes = false;
-	SimplifySettings.SimplifyType = EMeshSimplifyType::AttributeAware;
+	SimplifySettings.SimplifyType = ToUEnum(EMeshSimplifyType::AttributeAware);
 	//SimplifySettings.TargetType = EMeshSimplifyTargetType::TriangleCount;
 	//SimplifySettings.TargetCount = 500;
-	SimplifySettings.TargetType = EMeshSimplifyTargetType::GeometricDeviation;
+	SimplifySettings.TargetType = ToUEnum(EMeshSimplifyTargetType::GeometricDeviation);
 	SimplifySettings.GeometricTolerance = 0.5;
 	SimplifySettings.TargetCount = 500;
-	SimplifySettings.MaterialBorderConstraints = EEdgeRefineFlags::NoFlip;
+	SimplifySettings.MaterialBorderConstraints = ToUEnum(EEdgeRefineFlags::NoFlip);
 	UpdateSimplifySettings(SimplifySettings);
 
 	FMeshNormalsSettings NormalsSettings;
-	NormalsSettings.NormalsType = EComputeNormalsType::FromFaceAngleThreshold;
+	NormalsSettings.NormalsType = ToUEnum(EComputeNormalsType::FromFaceAngleThreshold);
 	NormalsSettings.AngleThresholdDeg = 60.0;
 	UpdateNormalsSettings(NormalsSettings);
 
 	FMeshAutoGenerateUVsSettings AutoUVSettings;
-	AutoUVSettings.Method = EAutoUVMethod::PatchBuilder;
+	AutoUVSettings.Method = ToUEnum(EAutoUVMethod::PatchBuilder);
 	AutoUVSettings.UVAtlasNumCharts = 20;
 	AutoUVSettings.UVAtlasStretch = 0.1;
 	AutoUVSettings.XAtlasMaxIterations = 1;
@@ -540,7 +551,7 @@ void FGenerateMeshLODGraph::BuildGraph(const FDynamicMesh3* SourceMeshHint)
 
 
 	FMeshMakeBakingCacheSettings BakeCacheSettings;
-	BakeCacheSettings.Dimensions = FImageDimensions(1024, 1024);
+	BakeCacheSettings.Dimensions = FIntPoint(1024, 1024);
 	BakeCacheSettings.Thickness = 5.0;
 	UpdateBakeCacheSettings(BakeCacheSettings);
 
@@ -555,7 +566,7 @@ void FGenerateMeshLODGraph::BuildGraph(const FDynamicMesh3* SourceMeshHint)
 	UpdateCollisionGroupLayerName(CollisionGroupLayerName);
 
 	FGenerateSimpleCollisionSettings GenSimpleCollisionSettings;
-	GenSimpleCollisionSettings.Type = UE::GeometryFlow::ESimpleCollisionGeometryType::AlignedBoxes;
+	GenSimpleCollisionSettings.Type = EGeometryFlow_SimpleCollisionGeometryType::AlignedBoxes;
 	UpdateGenerateSimpleCollisionSettings(GenSimpleCollisionSettings);
 
 	TArray<float> Weights;

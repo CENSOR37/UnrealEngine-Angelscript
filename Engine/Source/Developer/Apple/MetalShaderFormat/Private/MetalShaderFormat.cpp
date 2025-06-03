@@ -103,28 +103,26 @@ public:
 
 	virtual void GetSupportedFormats(TArray<FName>& OutFormats) const override final
 	{
-		OutFormats.Add(NAME_SF_METAL);
-		OutFormats.Add(NAME_SF_METAL_MRT);
-		OutFormats.Add(NAME_SF_METAL_TVOS);
-		OutFormats.Add(NAME_SF_METAL_MRT_TVOS);
+		OutFormats.Add(NAME_SF_METAL_ES3_1_IOS);
+		OutFormats.Add(NAME_SF_METAL_SM5_IOS);
+		OutFormats.Add(NAME_SF_METAL_ES3_1_TVOS);
+		OutFormats.Add(NAME_SF_METAL_SM5_TVOS);
 		OutFormats.Add(NAME_SF_METAL_SM5);
 		OutFormats.Add(NAME_SF_METAL_SM6);
 		OutFormats.Add(NAME_SF_METAL_SIM);
-		OutFormats.Add(NAME_SF_METAL_MACES3_1);
-		OutFormats.Add(NAME_SF_METAL_MRT_MAC);
+		OutFormats.Add(NAME_SF_METAL_ES3_1);
 	}
 
 	void CheckShaderFormat(FName Format) const
 	{
-		check(Format == NAME_SF_METAL
-			|| Format == NAME_SF_METAL_MRT
-			|| Format == NAME_SF_METAL_TVOS
-			|| Format == NAME_SF_METAL_MRT_TVOS
+		check(Format == NAME_SF_METAL_ES3_1_IOS
+			|| Format == NAME_SF_METAL_SM5_IOS
+			|| Format == NAME_SF_METAL_ES3_1_TVOS
+			|| Format == NAME_SF_METAL_SM5_TVOS
 			|| Format == NAME_SF_METAL_SM5
 			|| Format == NAME_SF_METAL_SM6
 			|| Format == NAME_SF_METAL_SIM
-			|| Format == NAME_SF_METAL_MACES3_1
-			|| Format == NAME_SF_METAL_MRT_MAC);
+			|| Format == NAME_SF_METAL_ES3_1);
 	}
 
 	virtual bool PreprocessShader(
@@ -188,12 +186,12 @@ public:
 		check(Components.Num() == 2);
 		FName ShaderFormatName(Components[0]);
 
-		check(ShaderFormatName == NAME_SF_METAL || ShaderFormatName == NAME_SF_METAL_MRT || ShaderFormatName == NAME_SF_METAL_TVOS || ShaderFormatName == NAME_SF_METAL_MRT_TVOS || ShaderFormatName == NAME_SF_METAL_SM5 || ShaderFormatName == NAME_SF_METAL_SM6 || ShaderFormatName == NAME_SF_METAL_SIM || ShaderFormatName == NAME_SF_METAL_MACES3_1 || ShaderFormatName == NAME_SF_METAL_MRT_MAC);
+		check(ShaderFormatName == NAME_SF_METAL_ES3_1_IOS || ShaderFormatName == NAME_SF_METAL_SM5_IOS || ShaderFormatName == NAME_SF_METAL_ES3_1_TVOS || ShaderFormatName == NAME_SF_METAL_SM5_TVOS || ShaderFormatName == NAME_SF_METAL_SM5 || ShaderFormatName == NAME_SF_METAL_SM6 || ShaderFormatName == NAME_SF_METAL_SIM || ShaderFormatName == NAME_SF_METAL_ES3_1);
 
 		// SM6 needs a lower limit of shaders per library as the packing process takes a significant amount of RAM
 		if(ShaderFormatName == NAME_SF_METAL_SM6)
 		{
-			NumShadersPerLibrary = 2000;
+			NumShadersPerLibrary = 1000;
 		}
 		
 		const FString ArchivePath = (WorkingDirectory / ShaderFormatAndShaderPlatformName.GetPlainNameString());
@@ -364,21 +362,16 @@ public:
 
 		Input.Environment.SetDefine(TEXT("COMPILER_METAL"), 1);
 
-		if (Input.ShaderFormat == NAME_SF_METAL || Input.ShaderFormat == NAME_SF_METAL_TVOS)
+		if (Input.ShaderFormat == NAME_SF_METAL_ES3_1_IOS ||
+			Input.ShaderFormat == NAME_SF_METAL_ES3_1_TVOS ||
+			Input.ShaderFormat == NAME_SF_METAL_SIM ||
+			Input.ShaderFormat == NAME_SF_METAL_ES3_1)
 		{
-			Input.Environment.SetDefine(TEXT("METAL_PROFILE"), 1);
+			Input.Environment.SetDefine(TEXT("METAL_ES3_1_PROFILE"), 1);
 		}
-		else if (Input.ShaderFormat == NAME_SF_METAL_SIM)
+		else if (Input.ShaderFormat == NAME_SF_METAL_SM5_IOS || Input.ShaderFormat == NAME_SF_METAL_SM5_TVOS)
 		{
-			Input.Environment.SetDefine(TEXT("METAL_PROFILE"), 1);
-		}
-		else if (Input.ShaderFormat == NAME_SF_METAL_MRT || Input.ShaderFormat == NAME_SF_METAL_MRT_TVOS)
-		{
-			Input.Environment.SetDefine(TEXT("METAL_MRT_PROFILE"), 1);
-		}
-		else if (Input.ShaderFormat == NAME_SF_METAL_MACES3_1)
-		{
-			Input.Environment.SetDefine(TEXT("METAL_PROFILE"), 1);
+			Input.Environment.SetDefine(TEXT("METAL_SM5_IOS_TVOS_PROFILE"), 1);
 		}
 		else if (Input.ShaderFormat == NAME_SF_METAL_SM5)
 		{
@@ -387,10 +380,6 @@ public:
 		else if (Input.ShaderFormat == NAME_SF_METAL_SM6)
 		{
 			Input.Environment.SetDefine(TEXT("METAL_SM6_PROFILE"), 1);
-		}
-		else if (Input.ShaderFormat == NAME_SF_METAL_MRT_MAC)
-		{
-			Input.Environment.SetDefine(TEXT("METAL_MRT_PROFILE"), 1);
 		}
 
 		Input.Environment.SetDefine(TEXT("COMPILER_HLSLCC"), 2);
@@ -483,7 +472,7 @@ public:
 
 IMPLEMENT_MODULE(FMetalShaderFormatModule, MetalShaderFormat);
 
-static FMetalCompilerToolchain::EMetalToolchainStatus ParseCompilerVersionAndTarget(const FString& OutputOfMetalDashV, FString& VersionString, FMetalCompilerToolchain::PackedVersion& PackedVersionNumber, FMetalCompilerToolchain::PackedVersion& PackedTargetNumber)
+static FMetalCompilerToolchain::EMetalToolchainStatus ParseCompilerVersionAndTarget(const FString& OutputOfMetalDashV, FString& OutVersionString, FMetalCompilerToolchain::PackedVersion& OutPackedVersionNumber, FMetalCompilerToolchain::PackedVersion& OutPackedTargetNumber)
 {
 	/*
 		Output of metal -v might look like this:
@@ -493,20 +482,27 @@ static FMetalCompilerToolchain::EMetalToolchainStatus ParseCompilerVersionAndTar
 		InstalledDir: C:\Program Files\Metal Developer Tools\ios\bin
 	*/
 
+	// Default initialize output parameters
+	OutVersionString.Empty();
+	OutPackedVersionNumber = {};
+	OutPackedTargetNumber = {};
+
 	TArray<FString> Lines;
 	OutputOfMetalDashV.ParseIntoArrayLines(Lines);
 	int32 VersionLineIndex = 0;
-	{
-		for (int32 Index = 0; Index < Lines.Num(); ++Index)
-		{
-			if (Lines[Index].StartsWith(TEXT("Apple ")) && Lines[Index].Contains(TEXT(" version ")) && Lines[Index].EndsWith(TEXT(")")))
-			{
-				VersionLineIndex = Index;
-				break;
-			}
-		}
 
-		VersionString = Lines[VersionLineIndex];
+	for (int32 Index = 0; Index < Lines.Num(); ++Index)
+	{
+		if (Lines[Index].StartsWith(TEXT("Apple ")) && Lines[Index].Contains(TEXT(" version ")) && Lines[Index].EndsWith(TEXT(")")))
+		{
+			VersionLineIndex = Index;
+			break;
+		}
+	}
+
+	if (VersionLineIndex < Lines.Num())
+	{
+		OutVersionString = Lines[VersionLineIndex];
 		FString& Version = Lines[VersionLineIndex];
 		check(!Version.IsEmpty());
 
@@ -528,20 +524,21 @@ static FMetalCompilerToolchain::EMetalToolchainStatus ParseCompilerVersionAndTar
 			UE_LOG(LogMetalCompilerSetup, Warning, TEXT("Obtained: %s"), *Version);
 		}
 		
-		PackedVersionNumber.Major = Major;
-		PackedVersionNumber.Minor = Minor;
+		OutPackedVersionNumber.Major = Major;
+		OutPackedVersionNumber.Minor = Minor;
 		// The version name in brackets is too irregular to extract a useful patch version
 		// Sometimes (metalfe-31001.667.2), sometimes (metalfe-31001.643.2.1), sometimes (metalfe-31001.362-windows)
-		PackedVersionNumber.Patch = 0;
+		OutPackedVersionNumber.Patch = 0;
 	}
 
-	if (PackedVersionNumber.Version == 0)
+	if (OutPackedVersionNumber.Version == 0)
 	{
 		return FMetalCompilerToolchain::EMetalToolchainStatus::CouldNotParseCompilerVersion;
 	}
 
+	if (VersionLineIndex + 1 < Lines.Num())
 	{
-		FString& FormatVersion = Lines[VersionLineIndex + 1];
+		const FString& FormatVersion = Lines[VersionLineIndex + 1];
 		int32 Major = 0, Minor = 0, Patch = 0;
 		int32 NumResults = 0;
 #if !PLATFORM_WINDOWS
@@ -549,12 +546,12 @@ static FMetalCompilerToolchain::EMetalToolchainStatus ParseCompilerVersionAndTar
 #else
 		NumResults = swscanf_s(*FormatVersion, TEXT("Target: air64-apple-darwin%d.%d.%d"), &Major, &Minor, &Patch);
 #endif
-		PackedTargetNumber.Major = Major;
-		PackedTargetNumber.Minor = Minor;
-		PackedTargetNumber.Patch = Patch;
+		OutPackedTargetNumber.Major = Major;
+		OutPackedTargetNumber.Minor = Minor;
+		OutPackedTargetNumber.Patch = Patch;
 	}
 
-	if (PackedTargetNumber.Version == 0)
+	if (OutPackedTargetNumber.Version == 0)
 	{
 		return FMetalCompilerToolchain::EMetalToolchainStatus::CouldNotParseTargetVersion;
 	}
@@ -622,7 +619,8 @@ FString FMetalCompilerToolchain::XcrunPath(TEXT("/usr/bin/xcrun"));
 FString FMetalCompilerToolchain::MetalMacSDK(TEXT("macosx"));
 FString FMetalCompilerToolchain::MetalMobileSDK(TEXT("iphoneos"));
 
-FString FMetalCompilerToolchain::WindowsToolchainVersion(TEXT("4.1"));
+FString FMetalCompilerToolchain::WindowsToolchainVersion(TEXT("4.4"));
+FString FMetalCompilerToolchain::WindowsToolchainSubversion(TEXT(""));
 
 // Static methods
 
@@ -641,15 +639,14 @@ void FMetalCompilerToolchain::Destroy()
 
 EShaderPlatform FMetalCompilerToolchain::MetalShaderFormatToLegacyShaderPlatform(FName ShaderFormat)
 {
-	if (ShaderFormat == NAME_SF_METAL)				return SP_METAL;
-	if (ShaderFormat == NAME_SF_METAL_MRT)			return SP_METAL_MRT;
-	if (ShaderFormat == NAME_SF_METAL_TVOS)			return SP_METAL_TVOS;
-	if (ShaderFormat == NAME_SF_METAL_MRT_TVOS)		return SP_METAL_MRT_TVOS;
-	if (ShaderFormat == NAME_SF_METAL_MRT_MAC)		return SP_METAL_MRT_MAC;
+	if (ShaderFormat == NAME_SF_METAL_ES3_1_IOS)	return SP_METAL_ES3_1_IOS;
+	if (ShaderFormat == NAME_SF_METAL_SM5_IOS)		return SP_METAL_SM5_IOS;
+	if (ShaderFormat == NAME_SF_METAL_ES3_1_TVOS)	return SP_METAL_ES3_1_TVOS;
+	if (ShaderFormat == NAME_SF_METAL_SM5_TVOS)		return SP_METAL_SM5_TVOS;
 	if (ShaderFormat == NAME_SF_METAL_SM5)			return SP_METAL_SM5;
     if (ShaderFormat == NAME_SF_METAL_SM6)          return SP_METAL_SM6;
     if (ShaderFormat == NAME_SF_METAL_SIM)          return SP_METAL_SIM;
-	if (ShaderFormat == NAME_SF_METAL_MACES3_1)		return SP_METAL_MACES3_1;
+	if (ShaderFormat == NAME_SF_METAL_ES3_1)		return SP_METAL_ES3_1;
 
 	return SP_NumPlatforms;
 }
@@ -933,23 +930,39 @@ FMetalCompilerToolchain::EMetalToolchainStatus FMetalCompilerToolchain::DoWindow
 	if (SDKPath.Len() != 0)
 	{
 		FString HostPlatform(TEXT("HostWin64"));
-		ToolchainBase = FPaths::Combine(*SDKPath, *HostPlatform, TEXT("Win64"), TEXT("MetalDeveloperTools"), WindowsToolchainVersion);
+		ToolchainBase = FPaths::Combine(*SDKPath, *HostPlatform, TEXT("Win64"), TEXT("MetalDeveloperTools"), WindowsToolchainVersion, TEXT("metal"), WindowsToolchainSubversion);
 	}
 	
 	const bool bUseAutoSDK = (!ToolchainBase.IsEmpty() && FPaths::DirectoryExists(ToolchainBase));
 	if(!bUseAutoSDK)
 	{
+		// We expect WindowsMetalToolchainOverride to contains the path up to the folder that contains bin & lib
 		GConfig->GetString(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("WindowsMetalToolchainOverride"), ToolchainBase, GEngineIni);
 
 		const bool bUseOverride = (!ToolchainBase.IsEmpty() && FPaths::DirectoryExists(ToolchainBase));
 		if (!bUseOverride)
 		{
-			ToolchainBase = FPaths::Combine(*ProgramFilesPath, TEXT("Metal Developer Tools"));;
+			ToolchainBase = FPaths::Combine(*ProgramFilesPath, TEXT("Metal Developer Tools"), TEXT("metal"), WindowsToolchainSubversion);
 		}
 	}
-	// Look for the windows native toolchain
-	MetalFrontendBinaryCommand[AppleSDKMac] = ToolchainBase / TEXT("metal") / TEXT("macos") / TEXT("bin") / MetalFrontendBinary;
-	MetalFrontendBinaryCommand[AppleSDKMobile] = ToolchainBase / TEXT("metal") / TEXT("ios") / TEXT("bin") / MetalFrontendBinary;
+
+	FString MacBinaryBasePath;
+	FString IOSBinaryBasePath;
+
+	// Starting Metal Developers Tools 5.0 we have a WindowsToolchainSubversion and mac & ios use the same binary on Windows
+	if (WindowsToolchainSubversion.IsEmpty())
+	{
+		MacBinaryBasePath = ToolchainBase / TEXT("macos") / TEXT("bin");
+		IOSBinaryBasePath = ToolchainBase / TEXT("ios") / TEXT("bin");
+	}
+	else
+	{
+		MacBinaryBasePath = ToolchainBase / TEXT("bin");
+		IOSBinaryBasePath = MacBinaryBasePath;
+	}
+
+	MetalFrontendBinaryCommand[AppleSDKMac] = MacBinaryBasePath / MetalFrontendBinary;
+	MetalFrontendBinaryCommand[AppleSDKMobile] = IOSBinaryBasePath / MetalFrontendBinary;
 
 	bool bUseLocalMetalToolchain = FPaths::FileExists(MetalFrontendBinaryCommand[AppleSDKMac]) && FPaths::FileExists(MetalFrontendBinaryCommand[AppleSDKMobile]);
 	if (!bUseLocalMetalToolchain)
@@ -962,14 +975,14 @@ FMetalCompilerToolchain::EMetalToolchainStatus FMetalCompilerToolchain::DoWindow
 		return EMetalToolchainStatus::ToolchainNotFound;
 	}
 
-	MetalArBinaryCommand[AppleSDKMac] = ToolchainBase / TEXT("metal") / TEXT("macos") / TEXT("bin") / MetalArBinary;
-	MetalArBinaryCommand[AppleSDKMobile] = ToolchainBase / TEXT("metal") / TEXT("ios") / TEXT("bin") / MetalArBinary;
+	MetalArBinaryCommand[AppleSDKMac] = MacBinaryBasePath / MetalArBinary;
+	MetalArBinaryCommand[AppleSDKMobile] = IOSBinaryBasePath / MetalArBinary;
 
-	MetalLibBinaryCommand[AppleSDKMac] = ToolchainBase / TEXT("metal") / TEXT("macos") / TEXT("bin") / MetalLibraryBinary;
-	MetalLibBinaryCommand[AppleSDKMobile] = ToolchainBase / TEXT("metal") / TEXT("ios") / TEXT("bin") / MetalLibraryBinary;
+	MetalLibBinaryCommand[AppleSDKMac] = MacBinaryBasePath / MetalLibraryBinary;
+	MetalLibBinaryCommand[AppleSDKMobile] = IOSBinaryBasePath / MetalLibraryBinary;
 
-	AirPackBinaryCommand[AppleSDKMac] = ToolchainBase / TEXT("metal") / TEXT("macos") / TEXT("bin") / AirPackBinary;
-    AirPackBinaryCommand[AppleSDKMobile] = ToolchainBase / TEXT("metal") / TEXT("ios") / TEXT("bin") / AirPackBinary;
+	AirPackBinaryCommand[AppleSDKMac] = MacBinaryBasePath / AirPackBinary;
+    AirPackBinaryCommand[AppleSDKMobile] = IOSBinaryBasePath / AirPackBinary;
     
 	if (!FPaths::FileExists(MetalArBinaryCommand[AppleSDKMac]) ||
 		!FPaths::FileExists(MetalArBinaryCommand[AppleSDKMobile]) ||
@@ -1120,14 +1133,21 @@ bool FMetalCompilerToolchain::CompileMetalShader(FMetalShaderBytecodeJob& Job, F
 	FString IncludeArgs = Job.IncludeDir.Len() ? FString::Printf(TEXT("-I %s"), *Job.IncludeDir) : TEXT("");
 	{
 		// Invoke the metal frontend.
-		FString MetalParams = FString::Printf(TEXT("%s %s %s %s -Wno-null-character -fbracket-depth=1024 %s %s %s %s %s -o %s"), *Job.MinOSVersion, *Job.PreserveInvariance, *Job.DebugInfo, *Job.MathMode, TEXT("-c"), *Job.Standard, *Job.Defines, *IncludeArgs, *LocalInputMetalFilePath, *LocalOutputMetalAIRFilePath);
+		FString MetalParams = FString::Printf(TEXT("%s %s %s %s -Wno-null-character -fbracket-depth=1024 %s %s %s %s %s -fmodules-cache-path=%s -o %s"), *Job.MinOSVersion, *Job.PreserveInvariance, *Job.DebugInfo, *Job.MathMode, TEXT("-c"), *Job.Standard, *Job.Defines, *IncludeArgs, *LocalInputMetalFilePath, *Job.ModuleCacheDirectory, *LocalOutputMetalAIRFilePath);
+		
 		if (Job.bOptimizeForSize)
 		{
 			MetalParams += TEXT(" -Os");
 		}
+		
+		// We don't use incremental build and this void creating temporary files in C drive in Windows
+		MetalParams += TEXT(" -fno-temp-file");
 
 		bool bSuccess = this->ExecMetalFrontend(SDK, *MetalParams, &Job.ReturnCode, &Job.Results, &Job.Errors);
 
+		// Delete the cache directory because it takes a approx 5mb per compile
+		IFileManager::Get().DeleteDirectory(*Job.ModuleCacheDirectory, false, true);
+		
 		if (!bSuccess || (Job.ReturnCode != 0))
 		{
 			Job.Message = FString::Printf(TEXT("Failed to compile %s to bytecode %s, code: %d, output: %s %s"), *LocalInputMetalFilePath, *LocalOutputMetalAIRFilePath, Job.ReturnCode, *Job.Results, *Job.Errors);
@@ -1153,11 +1173,20 @@ bool FMetalCompilerToolchain::CompileMetalShader(FMetalShaderBytecodeJob& Job, F
 	{
 		// Retain the .air. This usually means we are using shared native libraries.
 		bool bSuccess = FFileHelper::LoadFileToArray(Output.ObjectFile, *LocalOutputMetalAIRFilePath);
+		
+		// Clean up the .air file
+		IFileManager::Get().Delete(*LocalOutputMetalAIRFilePath);
+		
 		if (!bSuccess)
 		{
 			Job.Message = FString::Printf(TEXT("Failed to store AIR %s"), *LocalOutputMetalAIRFilePath);
 			return false;
 		}
+	}
+	else
+	{
+		// Clean up the .air file
+		IFileManager::Get().Delete(*LocalOutputMetalAIRFilePath);
 	}
 
 	{
@@ -1165,9 +1194,12 @@ bool FMetalCompilerToolchain::CompileMetalShader(FMetalShaderBytecodeJob& Job, F
 		Output.NativePath = LocalInputMetalFilePath;
 		bool bSuccess = FFileHelper::LoadFileToArray(Output.OutputFile, *LocalOutputMetalLibFilePath);
 
+		// Clean up the .metallib file
+		IFileManager::Get().Delete(*LocalOutputMetalLibFilePath);
+		
 		if (!bSuccess)
 		{
-			Job.Message = FString::Printf(TEXT("Failed to store metallib %s"), *LocalOutputMetalAIRFilePath);
+			Job.Message = FString::Printf(TEXT("Failed to store metallib %s"), *LocalOutputMetalLibFilePath);
 			return false;
 		}
 	}

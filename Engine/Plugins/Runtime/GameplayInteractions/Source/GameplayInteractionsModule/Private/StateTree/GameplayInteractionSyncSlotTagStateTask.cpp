@@ -1,6 +1,7 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "GameplayInteractionSyncSlotTagStateTask.h"
+#include "StateTreeAsyncExecutionContext.h"
 #include "StateTreeExecutionContext.h"
 #include "SmartObjectSubsystem.h"
 #include "StateTreeLinker.h"
@@ -25,25 +26,6 @@ bool FGameplayInteractionSyncSlotTagStateTask::Link(FStateTreeLinker& Linker)
 	return true;
 }
 
-EDataValidationResult FGameplayInteractionSyncSlotTagStateTask::Compile(FStateTreeDataView InstanceDataView, TArray<FText>& ValidationMessages)
-{
-	EDataValidationResult Result = EDataValidationResult::Valid;
-
-	if (!TagToMonitor.IsValid())
-	{
-		ValidationMessages.Add(LOCTEXT("MissingTagToMonitor", "TagToMonitor property is empty, expecting valid tag."));
-		Result = EDataValidationResult::Invalid;
-	}
-
-	if (!BreakEventTag.IsValid())
-	{
-		ValidationMessages.Add(LOCTEXT("MissingBreakEventTag", "BreakEventTag property is empty, expecting valid tag."));
-		Result = EDataValidationResult::Invalid;
-	}
-
-	return Result;
-}
-
 EStateTreeRunStatus FGameplayInteractionSyncSlotTagStateTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
 {
 	USmartObjectSubsystem& SmartObjectSubsystem = Context.GetExternalData(SmartObjectSubsystemHandle);
@@ -64,32 +46,35 @@ EStateTreeRunStatus FGameplayInteractionSyncSlotTagStateTask::EnterState(FStateT
 		return EStateTreeRunStatus::Failed;
 	}
 
-	FStateTreeEventQueue& EventQueue = Context.GetMutableEventQueue();
 	
 	// Check initial state
-	const FSmartObjectSlotView SlotView = SmartObjectSubsystem.GetSlotView(InstanceData.TargetSlot);
-	if (!SlotView.IsValid())
+	bool bHasTagToMonitor = false;
+	const bool bValidSlotView = SmartObjectSubsystem.ReadSlotData(InstanceData.TargetSlot
+		, [this, &InstanceData, &bHasTagToMonitor](const FConstSmartObjectSlotView& SlotView)
+		{
+			InstanceData.bBreakSignalled = false;
+			bHasTagToMonitor = SlotView.GetTags().HasTag(TagToMonitor);
+		});
+
+	if (!bValidSlotView)
 	{
 		UE_VLOG_UELOG(Context.GetOwner(), LogStateTree, Error, TEXT("[GameplayInteractionSyncSlotTagStateTask] Expected valid slot view."));
 		return EStateTreeRunStatus::Failed;
 	}
 
-	InstanceData.bBreakSignalled = false;
-
-	// Check initial state.
-	if (!SlotView.GetTags().HasTag(TagToMonitor))
+	if (!bHasTagToMonitor)
 	{
 		UE_VLOG_UELOG(Context.GetOwner(), LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagStateTask] Sync state (initial): [%s] -> Event %s"), *TagToMonitor.ToString(), *BreakEventTag.ToString());
 
 		// Signal the other slot to change.
-		EventQueue.SendEvent(Context.GetOwner(), BreakEventTag);
+		Context.SendEvent(BreakEventTag);
 		SmartObjectSubsystem.SendSlotEvent(InstanceData.TargetSlot, BreakEventTag);
 		InstanceData.bBreakSignalled = true;
 	}
 
 	if (!InstanceData.bBreakSignalled)
 	{
-		InstanceData.OnEventHandle = OnEventDelegate->AddLambda([TargetSlot = InstanceData.TargetSlot, this, InstanceDataRef = Context.GetInstanceDataStructRef(*this), &EventQueue, SmartObjectSubsystem = &SmartObjectSubsystem, Owner = Context.GetOwner()](const FSmartObjectEventData& Data) mutable
+		InstanceData.OnEventHandle = OnEventDelegate->AddLambda([TargetSlot = InstanceData.TargetSlot, this, InstanceDataRef = Context.GetInstanceDataStructRef(*this), SmartObjectSubsystem = &SmartObjectSubsystem, WeakExecutionContext = Context.MakeWeakExecutionContext()](const FSmartObjectEventData& Data) mutable
 		{
 			if (TargetSlot == Data.SlotHandle
 				&& Data.Reason == ESmartObjectChangeReason::OnTagRemoved)
@@ -99,10 +84,10 @@ EStateTreeRunStatus FGameplayInteractionSyncSlotTagStateTask::EnterState(FStateT
 				{
 					if (!InstanceData->bBreakSignalled && Data.Tag.MatchesTag(TagToMonitor))
 					{
-						UE_VLOG_UELOG(Owner, LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagStateTask] Sync state: [%s] -> Event %s"), *TagToMonitor.ToString(), *BreakEventTag.ToString());
+						UE_VLOG_UELOG(WeakExecutionContext.GetOwner().Get(), LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagStateTask] Sync state: [%s] -> Event %s"), *TagToMonitor.ToString(), *BreakEventTag.ToString());
 
 						SmartObjectSubsystem->SendSlotEvent(InstanceData->TargetSlot, BreakEventTag);
-						EventQueue.SendEvent(Owner, BreakEventTag);
+						WeakExecutionContext.SendEvent(BreakEventTag);
 						InstanceData->bBreakSignalled = true;
 					}
 				}
@@ -136,13 +121,32 @@ void FGameplayInteractionSyncSlotTagStateTask::ExitState(FStateTreeExecutionCont
 }
 
 #if WITH_EDITOR
+EDataValidationResult FGameplayInteractionSyncSlotTagStateTask::Compile(UE::StateTree::ICompileNodeContext& Context)
+{
+	EDataValidationResult Result = EDataValidationResult::Valid;
+
+	if (!TagToMonitor.IsValid())
+	{
+		Context.AddValidationError(LOCTEXT("MissingTagToMonitor", "TagToMonitor property is empty, expecting valid tag."));
+		Result = EDataValidationResult::Invalid;
+	}
+
+	if (!BreakEventTag.IsValid())
+	{
+		Context.AddValidationError(LOCTEXT("MissingBreakEventTag", "BreakEventTag property is empty, expecting valid tag."));
+		Result = EDataValidationResult::Invalid;
+	}
+
+	return Result;
+}
+
 FText FGameplayInteractionSyncSlotTagStateTask::GetDescription(const FGuid& ID, FStateTreeDataView InstanceDataView, const IStateTreeBindingLookup& BindingLookup, EStateTreeNodeFormatting Formatting) const
 {
 	const FInstanceDataType* InstanceData = InstanceDataView.GetPtr<FInstanceDataType>();
 	check(InstanceData);
 
 	// Slot
-	FText SlotValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TargetSlot)), Formatting);
+	FText SlotValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TargetSlot)), Formatting);
 	if (SlotValue.IsEmpty())
 	{
 		SlotValue = LOCTEXT("None", "None");

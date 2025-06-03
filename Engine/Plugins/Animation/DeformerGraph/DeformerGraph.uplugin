@@ -18,29 +18,18 @@
 		{
 			"Name": "OptimusSettings",
 			"Type": "Runtime",
-			"LoadingPhase": "PostConfigInit",
-			"PlatformDenyList": [
-				"Android",
-				"IOS"
-			]
+			"LoadingPhase": "PostConfigInit"
 		},
 		{
 			"Name": "OptimusCore",
 			"Type": "Runtime",
-			"LoadingPhase": "PreDefault",
-			"PlatformDenyList": [
-				"Android",
-				"IOS"
-			]
+			"LoadingPhase": "PreDefault"
 		},
 		{
 			"Name": "OptimusDeveloper",
 			"Type": "UncookedOnly",
-			"LoadingPhase": "PreDefault",
-			"PlatformDenyList": [
-				"Android",
-				"IOS"
-			]
+			"LoadingPhase": "PreDefault"
+			
 		},
 		{
 			"Name": "OptimusEditor",

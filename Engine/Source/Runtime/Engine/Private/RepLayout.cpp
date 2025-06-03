@@ -7,23 +7,30 @@
 #include "Net/RepLayout.h"
 #include "Containers/StaticBitArray.h"
 #include "Misc/MemStack.h"
-#include "Net/Core/PropertyConditions/RepChangedPropertyTracker.h"
+
+#include "Net/Core/NetBitArray.h"
+#include "Net/Core/NetCoreModule.h"
+#include "Net/Core/Misc/NetCVars.h"
 #include "Net/Core/NetToken/NetTokenExportContext.h"
-#include "Net/Serialization/FastArraySerializer.h"
+#include "Net/Core/PropertyConditions/RepChangedPropertyTracker.h"
+#include "Net/Core/PushModel/PushModel.h"
+#include "Net/Core/PushModel/PushModelMacros.h"
+#include "Net/Core/PushModel/Types/PushModelPerNetDriverState.h"
+#include "Net/Core/Trace/NetTrace.h"
+#include "Net/Core/Trace/Private/NetTraceInternal.h"
+
 #include "EngineStats.h"
 #include "Engine/PackageMapClient.h"
 #include "Engine/NetConnection.h"
-#include "Net/Core/PushModel/PushModel.h"
-#include "Net/Core/PushModel/PushModelMacros.h"
+
+#include "Net/Serialization/FastArraySerializer.h"
 #include "Net/NetworkProfiler.h"
 #include "Engine/ActorChannel.h"
 #include "Misc/App.h"
-#include "Net/Core/Trace/Private/NetTraceInternal.h"
+
 #include "Net/NetworkGranularMemoryLogging.h"
 #include "Serialization/ArchiveCountMem.h"
-#include "Net/Core/PushModel/Types/PushModelPerNetDriverState.h"
-#include "Net/Core/Trace/NetTrace.h"
-#include "Net/Core/NetCoreModule.h"
+
 #include "Stats/StatsTrace.h"
 #include "UObject/EnumProperty.h"
 #if UE_WITH_IRIS
@@ -85,6 +92,9 @@ static FAutoConsoleVariableRef CVarTrackNetSerializeObjectReferences(TEXT("net.T
 bool GbWithArrayOnRepFix = false;
 static FAutoConsoleVariableRef CVarWithArrayOnRepFix(TEXT("net.WithArrayOnRepFix"), GbWithArrayOnRepFix, TEXT("If true, attempt to prevent issues with Arrays not receiving OnRep calls until their size changes if their Archetypes have different values from instances in levels."));
 
+bool GbWithObjectValidationCheck = false;
+static FAutoConsoleVariableRef CVarWithObjectValidationCheck(TEXT("net.WithObjectValidationCheck"), GbWithObjectValidationCheck, TEXT("If true, will run object property validation on property storage."));
+
 #if WITH_PUSH_VALIDATION_SUPPORT
 
 static bool GbPushModelValidateProperties = false;
@@ -102,18 +112,11 @@ namespace UE::Net::Private
 	static bool bDeltaInitialFastArrayElements = false;
 	static FAutoConsoleVariableRef CVarDeltaInitialFastArrayElements(TEXT("net.DeltaInitialFastArrayElements"), bDeltaInitialFastArrayElements, TEXT("If true, send delta struct changelists for initial fast array elements."));
 
-	/* FastArrays and other custom delta properties may have order dependencies due to callbacks being fired during serialization at which time other custom delta properties have not yet received their state.
-	 * This cvar toggles the behavior between using the RepIndex of the property or the order of appearance in the lifetime property array filled during a GetLifetimeReplicatedProps() call.
-	 * Default is false to keep the legacy behavior of using the GetLifetimeReplicatedProps() order for the custom delta properties.
-	 * The cvar is used in ReplicationStateDescriptorBuilder as well. Search for the cvar name in the code base before removing it.
-	 */
-	static bool bReplicateCustomDeltaPropertiesInRepIndexOrder = false;
-	static FAutoConsoleVariableRef CVarReplicateCustomDeltaPropertiesInRepIndexOrder(TEXT("net.ReplicateCustomDeltaPropertiesInRepIndexOrder"), bReplicateCustomDeltaPropertiesInRepIndexOrder, TEXT("If false (default) custom delta properties will replicate in the same order as they're added to the lifetime property array during the call to GetLifetimeReplicatedProps. If true custom delta properties will be replicated in the property RepIndex order, which is typically in increasing property offset order. Note that custom delta properties are always serialized after regular properties."));
-
 	static bool bAlwaysUpdateGuidReferenceMapForNetSerializeObjectStruct = false;
 	static FAutoConsoleVariableRef CVarAlwaysUpdateGuidReferenceMapForNetSerializeStruct(TEXT("net.AlwaysUpdateGuidReferenceMapForNetSerializeObjectStruct"), bAlwaysUpdateGuidReferenceMapForNetSerializeObjectStruct,
 		TEXT("Requires net.TrackNetSerializeObjectReferences. If true, entries in the GuidReferenceMap for NetSerialize struct properties with object properties will always be updated, not just when the Guid changes or goes NULL. This should prevent issues with old property data being applied when an unmapped actor ref in the struct is mapped."));
-}
+
+} // end namespace UE::Net::Private
 
 extern int32 GNumSharedSerializationHit;
 extern int32 GNumSharedSerializationMiss;
@@ -132,10 +135,10 @@ namespace UEPushModelPrivate
 namespace UE_RepLayout_Private
 {
 	template<typename OutputType, typename CommandType, typename BufferType>
-	static typename TCopyQualifiersFromTo<BufferType, OutputType>::Type*
+	static TCopyQualifiersFromTo_T<BufferType, OutputType>*
 	GetTypedProperty(const BufferType& Buffer, const CommandType& Cmd)
 	{
-		using ConstOrNotOutputType = typename TCopyQualifiersFromTo<BufferType, OutputType>::Type;
+		using ConstOrNotOutputType = TCopyQualifiersFromTo_T<BufferType, OutputType>;
 
 		using BaseBufferType = typename TRemovePointer<typename TDecay<BufferType>::Type>::Type;
 
@@ -147,10 +150,10 @@ namespace UE_RepLayout_Private
 	}
 
 	template<typename OutputType, typename CommandType, enum ERepDataBufferType BufferDataType, typename BufferUnderlyingType>
-	static typename TCopyQualifiersFromTo<typename TRepDataBufferBase<BufferDataType, BufferUnderlyingType>::ConstOrNotVoid, OutputType>::Type*
+	static TCopyQualifiersFromTo_T<typename TRepDataBufferBase<BufferDataType, BufferUnderlyingType>::ConstOrNotVoid, OutputType>*
 	GetTypedProperty(const TRepDataBufferBase<BufferDataType, BufferUnderlyingType>& Buffer, const CommandType& Cmd)
 	{
-		using ConstOrNotOutputType = typename TCopyQualifiersFromTo<typename TRepDataBufferBase<BufferDataType, BufferUnderlyingType>::ConstOrNotVoid, OutputType>::Type;
+		using ConstOrNotOutputType = TCopyQualifiersFromTo_T<typename TRepDataBufferBase<BufferDataType, BufferUnderlyingType>::ConstOrNotVoid, OutputType>;
 
 		static_assert(!TIsPointer<OutputType>::Value, "GetTypedProperty invalid OutputType! Don't specify output as a pointer.");
 
@@ -599,10 +602,17 @@ static FORCEINLINE bool CompareObject(
 {
 	// Until FObjectPropertyBase::Identical is made safe for GC'd objects, we need to do it manually
 	// This saves us from having to add referenced objects during GC
-	FObjectPropertyBase* ObjProperty = CastFieldChecked<FObjectPropertyBase>(Cmd.Property);
+	const FObjectPropertyBase* ObjProperty = CastFieldChecked<FObjectPropertyBase>(Cmd.Property);
 
-	UObject* ObjectA = ObjProperty->GetObjectPropertyValue(A);
-	UObject* ObjectB = ObjProperty->GetObjectPropertyValue(B);
+	// With remote object handles, use TObjectPtrs so that the objects don't have to be resolved.
+	// Since that's not safe for GC'd objects, use raw pointers otherwise.
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	const TObjectPtr<UObject> ObjectA = ObjProperty->GetObjectPtrPropertyValue(A);
+	const TObjectPtr<UObject> ObjectB = ObjProperty->GetObjectPtrPropertyValue(B);
+#else
+	const UObject* ObjectA = ObjProperty->GetObjectPropertyValue(A);
+	const UObject* ObjectB = ObjProperty->GetObjectPropertyValue(B);
+#endif
 
 	return ObjectA == ObjectB;
 }
@@ -827,6 +837,30 @@ static FORCEINLINE bool PropertiesAreIdentical(
 static FORCEINLINE void StoreProperty(const FRepLayoutCmd& Cmd, void* A, const void* B)
 {
 	UE_LOG(LogRepCompares, VeryVerbose, TEXT("StoreProperty: %s"), *GetNameSafe(Cmd.Property));
+
+	if (GbWithObjectValidationCheck)
+	{
+		if (Cmd.Type == ERepLayoutCmdType::PropertyObject ||
+			Cmd.Type == ERepLayoutCmdType::PropertyWeakObject ||
+			Cmd.Type == ERepLayoutCmdType::PropertySoftObject)
+		{
+			if (const FObjectPropertyBase* ObjProperty = CastFieldChecked<FObjectPropertyBase>(Cmd.Property))
+			{
+				const UObject* AObjValue = ObjProperty->GetObjectPropertyValue(A);
+				if (AObjValue && !IsValid(AObjValue))
+				{
+					UE_LOG(LogRepCompares, Warning, TEXT("Destination Object %s was not valid when storing for replication. StoreProperty: %s"), *GetNameSafe(AObjValue), *GetFullNameSafe(Cmd.Property));
+				}
+
+				const UObject* BObjValue = ObjProperty->GetObjectPropertyValue(B);
+				if (BObjValue && !IsValid(BObjValue))
+				{
+					UE_LOG(LogRepCompares, Warning, TEXT("Source Object %s was not valid when storing for replication. StoreProperty: %s"), *GetNameSafe(BObjValue), *GetFullNameSafe(Cmd.Property));
+				}
+			}
+		}
+	}
+
 	Cmd.Property->CopySingleValue(A, B);
 }
 
@@ -4118,7 +4152,7 @@ bool FRepLayout::ReceiveProperties_BackwardsCompatible_r(
 
 			if (TempReader.GetBitsLeft() != 0)
 			{
-				UE_LOG(LogRep, Warning, TEXT("ReceiveProperties_BackwardsCompatible_r: Array didn't read proper number of bits. Owner: %s, Name: %s, NetFieldExportHandle: %i, Checksum: %u, BitsLeft:%d"), *Owner->GetName(), *NetFieldExportGroup->NetFieldExports[NetFieldExportHandle].ExportName.ToString(), NetFieldExportHandle, Checksum, TempReader.GetBitsLeft());
+				UE_LOG(LogRep, Warning, TEXT("ReceiveProperties_BackwardsCompatible_r: Array didn't read proper number of bits. Owner: %s, Name: %s, NetFieldExportHandle: %i, Checksum: %u, BitsLeft:%" INT64_FMT), *Owner->GetName(), *NetFieldExportGroup->NetFieldExports[NetFieldExportHandle].ExportName.ToString(), NetFieldExportHandle, Checksum, TempReader.GetBitsLeft());
 				return false;
 			}
 		}
@@ -4150,7 +4184,7 @@ bool FRepLayout::ReceiveProperties_BackwardsCompatible_r(
 
 			if (TempReader.GetBitsLeft() != 0)
 			{
-				UE_LOG(LogRep, Warning, TEXT("ReceiveProperties_BackwardsCompatible_r: Property didn't read proper number of bits. Owner: %s, Name: %s, NetFieldExportHandle: %i, Checksum: %u, BitsLeft:%d"), *Owner->GetName(), *NetFieldExportGroup->NetFieldExports[NetFieldExportHandle].ExportName.ToString(), NetFieldExportHandle, Checksum, TempReader.GetBitsLeft());
+				UE_LOG(LogRep, Warning, TEXT("ReceiveProperties_BackwardsCompatible_r: Property didn't read proper number of bits. Owner: %s, Name: %s, NetFieldExportHandle: %i, Checksum: %u, BitsLeft:%" INT64_FMT), *Owner->GetName(), *NetFieldExportGroup->NetFieldExports[NetFieldExportHandle].ExportName.ToString(), NetFieldExportHandle, Checksum, TempReader.GetBitsLeft());
 				return false;
 			}
 
@@ -6176,16 +6210,44 @@ void FRepLayout::InitFromClass(
 		NetSerializeLayouts.Shrink();
 	}
 
-	// Initialize lifetime props
-	// Properties that replicate for the lifetime of the channel
+	// Initialize replicated properties
+
+	// The list of all replicated properties
 	TArray<FLifetimeProperty> LifetimeProps;
 	LifetimeProps.Reserve(Parents.Num());
-
+	
+	// Ask the user code for explicit settings
 	UObject* Object = InObjectClass->GetDefaultObject();
-
 	Object->GetLifetimeReplicatedProps(LifetimeProps);
+
+	// Set default settings for properties not explicitely registered
+	{
+		UE::Net::FNetBitArray RegisteredProperties(InObjectClass->ClassReps.Num());
+		for (const FLifetimeProperty& UserProp : LifetimeProps)
+		{
+			RegisteredProperties.SetBit(UserProp.RepIndex);
+		}
+
+		RegisteredProperties.ForAllUnsetBits([&LifetimeProps, InObjectClass](uint32 Index)
+		{
+			const uint32 PropIndex = LifetimeProps.Emplace(FLifetimeProperty(Index));
+
+			// Check if the registration is missing if we don't automatically replicate unregistered variables
+			if (!UE::Net::bAutoRegisterReplicatedProperties)
+			{
+				LifetimeProps[PropIndex].Condition = COND_Never;
+
+				if (UE::Net::bEnsureForMissingProperties)
+				{
+					ensureMsgf(false, TEXT("Property %s::%s (SourceClass: %s) was not registered in GetLifetimeReplicatedProps. This property will not be replicated. Use DISABLE_REPLICATED_PROPERTY if not replicating was intentional."), 
+							   *GetNameSafe(InObjectClass), *GetNameSafe(InObjectClass->ClassReps[Index].Property), *GetNameSafe(InObjectClass->ClassReps[Index].Property->GetOwnerClass()));
+				}
+			}
+		});
+	}
+
 	// If there are custom delta properties we may have to change the order we traverse the replicated props.
-	if (UE::Net::Private::bReplicateCustomDeltaPropertiesInRepIndexOrder && (HighestCustomDeltaRepIndex != INDEX_NONE))
+	if (UE::Net::bReplicateCustomDeltaPropertiesInRepIndexOrder && (HighestCustomDeltaRepIndex != INDEX_NONE))
 	{
 		Algo::SortBy(LifetimeProps, [](const FLifetimeProperty& Element) { return Element.RepIndex; }, TLess<decltype(FLifetimeProperty::RepIndex)>());
 	}
@@ -6201,57 +6263,76 @@ void FRepLayout::InitFromClass(
 	int32 NumberOfFastArrayProperties = 0;
 	int32 NumberOfFastArrayPushModelProperties = 0;
 
-	// Setup lifetime replicated properties
-	for (int32 i = 0; i < LifetimeProps.Num(); i++)
-	{
-		const int32 ParentIndex = LifetimeProps[i].RepIndex;
+	// Use default settings when auto-registering properties
+	FLifetimeProperty DefaultLifetimeProp;
 
-		if (!ensureMsgf(Parents.IsValidIndex(ParentIndex), TEXT("Parents array index %d out of bounds! i = %d, LifetimeProps.Num() = %d, Parents.Num() = %d, InObjectClass = %s"),
-				ParentIndex, i, LifetimeProps.Num(), Parents.Num(), *GetFullNameSafe(InObjectClass)))
+	// Setup lifetime replicated properties
+	for (int32 ParentIndex=0; ParentIndex < InObjectClass->ClassReps.Num(); ++ParentIndex)
+	{
+		const FRepRecord& ReplicatedProp = InObjectClass->ClassReps[ParentIndex];
+	
+		const bool bIsValid = ensureMsgf(Parents.IsValidIndex(ParentIndex), TEXT("ClassReps RepRecord of %s point to invalid RepIndex=%i for replicated property: %s. Parents.Num() = %d"), *GetFullNameSafe(InObjectClass), ParentIndex, *GetNameSafe(ReplicatedProp.Property), Parents.Num());
+		if (!bIsValid)
 		{
 			continue;
 		}
 
+		FRepParentCmd& RepParentCmd = Parents[ParentIndex];
+
+		// Find a lifetime condition defined for this replicated property
+		const FLifetimeProperty* UserLifetimeProp = LifetimeProps.FindByPredicate([ParentIndex](const FLifetimeProperty& Item)
+		{
+			return Item.RepIndex == ParentIndex;
+		});
+
+		
+
+		// Set the correct RepIndex just in case its refereced.
+		DefaultLifetimeProp.RepIndex = ParentIndex;
+
+		// Use Default settings if the user didn't 
+		const FLifetimeProperty& LifetimeProp = UserLifetimeProp ? *UserLifetimeProp : DefaultLifetimeProp;
+
 		// Don't bother doing any setup work for COND_Never properties.
 		// These are never expected to replicate.
-		if (COND_Never == LifetimeProps[i].Condition)
+		if (COND_Never == LifetimeProp.Condition)
 		{
 			continue;
 		}
 
 		// Store the condition on the parent in case we need it
-		Parents[ParentIndex].Condition = LifetimeProps[i].Condition;
-		Parents[ParentIndex].RepNotifyCondition = LifetimeProps[i].RepNotifyCondition;
+		RepParentCmd.Condition = LifetimeProp.Condition;
+		RepParentCmd.RepNotifyCondition = LifetimeProp.RepNotifyCondition;
 
-		if (UFunction* RepNotifyFunc = InObjectClass->FindFunctionByName(Parents[ParentIndex].Property->RepNotifyFunc))
+		if (UFunction* RepNotifyFunc = InObjectClass->FindFunctionByName(RepParentCmd.Property->RepNotifyFunc))
 		{
-			Parents[ParentIndex].RepNotifyNumParams = RepNotifyFunc->NumParms;
+			RepParentCmd.RepNotifyNumParams = RepNotifyFunc->NumParms;
 		}
 
-		if (!EnumHasAnyFlags(Parents[ParentIndex].Flags, ERepParentFlags::IsCustomDelta))
+		if (!EnumHasAnyFlags(RepParentCmd.Flags, ERepParentFlags::IsCustomDelta))
 		{
-			Parents[ParentIndex].Flags |= ERepParentFlags::IsLifetime;
-			if (LifetimeProps[i].Condition == COND_None)
+			RepParentCmd.Flags |= ERepParentFlags::IsLifetime;
+			if (RepParentCmd.Condition == COND_None)
 			{
-				Parents[ParentIndex].Flags &= ~ERepParentFlags::IsConditional;
+				RepParentCmd.Flags &= ~ERepParentFlags::IsConditional;
 			}
-			else if (LifetimeProps[i].Condition == COND_InitialOnly)
+			else if (RepParentCmd.Condition == COND_InitialOnly)
 			{
 				Flags |= ERepLayoutFlags::HasInitialOnlyProperties;
 			}
-			else if (LifetimeProps[i].Condition == COND_Dynamic)
+			else if (RepParentCmd.Condition == COND_Dynamic)
 			{
 				Flags |= ERepLayoutFlags::HasDynamicConditionProperties;
 			}
 
-			if (EnumHasAnyFlags(Parents[ParentIndex].Flags, ERepParentFlags::HasNetSerializeProperties | ERepParentFlags::HasObjectProperties))
+			if (EnumHasAnyFlags(RepParentCmd.Flags, ERepParentFlags::HasNetSerializeProperties | ERepParentFlags::HasObjectProperties))
 			{
 				Flags |= ERepLayoutFlags::HasObjectOrNetSerializeProperties;
 			}
 
 			++NumberOfLifetimeProperties;
 #if WITH_PUSH_MODEL
-			if (bIsPushModelEnabled && LifetimeProps[i].bIsPushBased)
+			if (bIsPushModelEnabled && LifetimeProp.bIsPushBased)
 			{
 				++NumberOfLifetimePushModelProperties;
 				PushModelProperties[ParentIndex] = true;
@@ -6291,11 +6372,11 @@ void FRepLayout::InitFromClass(
 
 			bool bAddedFastArray = false;
 
-			if (EnumHasAnyFlags(Parents[ParentIndex].Flags, ERepParentFlags::IsFastArray))
+			if (EnumHasAnyFlags(RepParentCmd.Flags, ERepParentFlags::IsFastArray))
 			{
 				int32 FastArrayItemArrayCmd = INDEX_NONE;
 
-				for (int32 CmdIndex = Parents[ParentIndex].CmdStart; CmdIndex < Parents[ParentIndex].CmdEnd; ++CmdIndex)
+				for (int32 CmdIndex = RepParentCmd.CmdStart; CmdIndex < RepParentCmd.CmdEnd; ++CmdIndex)
 				{
 					const FRepLayoutCmd& Cmd = Cmds[CmdIndex];
 					if (ERepLayoutCmdType::DynamicArray == Cmd.Type)
@@ -6324,7 +6405,7 @@ void FRepLayout::InitFromClass(
 
 								++NumberOfFastArrayProperties;
 #if WITH_PUSH_MODEL
-								if (bIsPushModelEnabled && LifetimeProps[i].bIsPushBased)
+								if (bIsPushModelEnabled && LifetimeProp.bIsPushBased)
 								{
 									++NumberOfFastArrayPushModelProperties;
 									PushModelProperties[ParentIndex] = true;
@@ -6341,7 +6422,7 @@ void FRepLayout::InitFromClass(
 
 				if (!bAddedFastArray)
 				{
-					UE_LOG(LogRep, Warning, TEXT("FRepLayout::InitFromClass: Unable to find Fast Array Item array in Fast Array Serializer: %s"), *Parents[ParentIndex].CachedPropertyName.ToString());
+					UE_LOG(LogRep, Warning, TEXT("FRepLayout::InitFromClass: Unable to find Fast Array Item array in Fast Array Serializer: %s"), *RepParentCmd.CachedPropertyName.ToString());
 				}
 			}
 

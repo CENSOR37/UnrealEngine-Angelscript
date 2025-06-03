@@ -12,6 +12,9 @@
 namespace PlainProps
 {
 
+class FLeafRangeLoadView;
+class FMemberLoader;
+class FMemberPrinter;
 struct FEnumSchema;
 struct FSchemaBatch;
 struct FStructSchema;
@@ -19,7 +22,7 @@ struct FStructSchema;
 //////////////////////////////////////////////////////////////////////////
 
 // Represents a batch currently being read from
-class FReadBatchId
+class FSchemaBatchId
 {
 	friend class FReadSchemaRegistry;
 	uint16 Idx = 0;
@@ -27,14 +30,14 @@ class FReadBatchId
 
 // @param Schemas must outlive read batch
 PLAINPROPS_API const FSchemaBatch*		ValidateSchemas(FMemoryView Schemas);
-PLAINPROPS_API FReadBatchId				MountReadSchemas(const FSchemaBatch* Schemas);
-PLAINPROPS_API const FSchemaBatch*		UnmountReadSchemas(FReadBatchId Batch);
+PLAINPROPS_API FSchemaBatchId				MountReadSchemas(const FSchemaBatch* Schemas);
+PLAINPROPS_API const FSchemaBatch*		UnmountReadSchemas(FSchemaBatchId Batch);
 
-PLAINPROPS_API uint32					NumStructSchemas(FReadBatchId Batch);
-PLAINPROPS_API const FStructSchema&		ResolveStructSchema(FReadBatchId Batch, FStructSchemaId Id);
-PLAINPROPS_API const FEnumSchema&		ResolveEnumSchema(FReadBatchId Batch, FEnumSchemaId Id);
-PLAINPROPS_API FNestedScope				ResolveUntranslatedNestedScope(FReadBatchId Batch, FNestedScopeId Id);
-PLAINPROPS_API FParametricTypeView		ResolveUntranslatedParametricType(FReadBatchId Batch, FParametricTypeId Id);
+PLAINPROPS_API uint32					NumStructSchemas(FSchemaBatchId Batch);
+PLAINPROPS_API const FStructSchema&		ResolveStructSchema(FSchemaBatchId Batch, FStructSchemaId Id);
+PLAINPROPS_API const FEnumSchema&		ResolveEnumSchema(FSchemaBatchId Batch, FEnumSchemaId Id);
+PLAINPROPS_API FNestedScope				ResolveUntranslatedNestedScope(FSchemaBatchId Batch, FNestedScopeId Id);
+PLAINPROPS_API FParametricTypeView		ResolveUntranslatedParametricType(FSchemaBatchId Batch, FParametricTypeId Id);
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -55,9 +58,11 @@ public:
 #endif
 	{}
 
-	[[nodiscard]] const uint8* GrabBytes(uint64 NumBytes)
+	[[nodiscard]] inline const uint8* GrabBytes(uint64 NumBytes)
 	{
+#if DO_CHECK
 		check(It + NumBytes <= End);
+#endif
 		const uint8* Out = It;
 		It += NumBytes;
 		return Out;
@@ -84,13 +89,17 @@ public:
 		return FPlatformMemory::ReadUnaligned<T>(GrabBytes(sizeof(T)));
 	}
 	
-	[[nodiscard]] uint64 GrabVarIntU()
+	[[nodiscard]] FORCEINLINE uint64 GrabVarIntU()
 	{
-		check(It < End);
+#if DO_CHECK
+		checkSlow(It < End);
+#endif
 		uint32 NumBytesRead;
 		uint64 Out = ReadVarUInt(It, NumBytesRead);
 		It += NumBytesRead;
+#if DO_CHECK
 		checkSlow(It <= End);
+#endif
 		return Out;
 	}
 
@@ -107,9 +116,24 @@ public:
 		}
 	}
 	
-	void CheckEmpty() const { check(It == End); }
-	void CheckNonEmpty() const { check(It != End); }
-	void CheckSize(int64 ExpectedSize) const { check(End - It == ExpectedSize); }
+	void CheckEmpty() const
+	{
+#if DO_CHECK
+		check(It == End);
+#endif
+	}
+	void CheckNonEmpty() const
+	{
+#if DO_CHECK
+		check(It != End);
+#endif
+	}
+	void CheckSize(int64 ExpectedSize) const
+	{
+#if DO_CHECK
+		check(End - It == ExpectedSize);
+#endif
+	}
 };
 
 // Helper that consumes 8 bits from the byte value stream
@@ -156,10 +180,9 @@ public:
 struct FStructSchemaHandle
 {
 	FStructSchemaId			Id;
-	FReadBatchId			Batch;
+	FSchemaBatchId			Batch;
 
 	const FStructSchema&	Resolve() const { return ResolveStructSchema(Batch, Id); }
-	const FStructSchema&	ResolveSuper() const;
 };
 
 struct FStructView
@@ -179,8 +202,8 @@ union FMemberValue
 struct FLeafView
 {
 	FUnpackedLeafType		Leaf;
-	FReadBatchId			Batch;
-	FEnumSchemaId			Enum;
+	FSchemaBatchId			Batch;
+	FOptionalEnumSchemaId	Enum;
 	FMemberValue			Value;
 
 	FORCEINLINE bool		AsBool() const		{ return Value.bValue; }
@@ -197,23 +220,17 @@ struct FLeafView
 	FORCEINLINE char8_t		AsChar8() const		{ return As<char8_t>(); }
 	FORCEINLINE char16_t	AsChar16() const	{ return As<char16_t>(); }
 	FORCEINLINE char32_t	AsChar32() const	{ return As<char32_t>(); }
-	FORCEINLINE uint8		AsEnum8() const		{ return As<uint8,	FUnpackedLeafType{ELeafType::Enum, ELeafWidth::B8}>(); }
-	FORCEINLINE uint16		AsEnum16() const	{ return As<uint16,	FUnpackedLeafType{ELeafType::Enum, ELeafWidth::B16}>(); }
-	FORCEINLINE uint32		AsEnum32() const	{ return As<uint32,	FUnpackedLeafType{ELeafType::Enum, ELeafWidth::B32}>(); }
-	FORCEINLINE uint64		AsEnum64() const	{ return As<uint64,	FUnpackedLeafType{ELeafType::Enum, ELeafWidth::B64}>(); }
 
-private:
-	template<Arithmetic T, FUnpackedLeafType ExpectedLeaf = ReflectArithmetic<T>>
-	FORCEINLINE T As() const
+	template<Arithmetic T>
+	FORCEINLINE T			AsUnderlyingValue() const
 	{
-		check(ExpectedLeaf == Leaf);
-		return *reinterpret_cast<const T*>(Value.Ptr);
+		return As<T, FUnpackedLeafType{ELeafType::Enum, ReflectArithmetic<T>.Width}>();
 	}
-
-	template<Enumeration T, FUnpackedLeafType ExpectedLeaf = ReflectEnum<T>>
-	FORCEINLINE T As() const
+	
+	template<typename T, FUnpackedLeafType ExpectedLeaf = ReflectLeaf<T>>
+	FORCEINLINE T			As() const
 	{
-		check(ExpectedLeaf == Leaf);
+		check(Leaf == ExpectedLeaf);
 		return *reinterpret_cast<const T*>(Value.Ptr);
 	}
 };
@@ -258,9 +275,8 @@ private:
 //////////////////////////////////////////////////////////////////////////
 
 class FMemberReader;
-class FRangeLoader;
-class FStructRangeIterator;
 class FNestedRangeIterator;
+class FStructRangeIterator;
 
 template<typename IteratorType>
 class TStructuralRangeView;
@@ -272,7 +288,7 @@ using FNestedRangeView = TStructuralRangeView<FNestedRangeIterator>;
 struct FRangeSchema
 {
 	FMemberType				ItemType;
-	FReadBatchId			Batch; // Needed to resolve inner schema
+	FSchemaBatchId			Batch; // Needed to resolve inner schema
 	FOptionalSchemaId		InnermostSchema;
 	const FMemberType*		NestedItemTypes; // For nested ranges, can be out-of-bounds otherwise
 };
@@ -282,6 +298,7 @@ class FRangeView
 public:
 	uint64							Num() const				{ return NumItems;}
 	bool							IsEmpty() const			{ return NumItems == 0; }
+	FMemberType						GetItemType() const		{ return Schema.ItemType; }
 	bool							IsLeafRange() const		{ return Schema.ItemType.GetKind() == EMemberKind::Leaf; }
 	bool							IsStructRange() const	{ return Schema.ItemType.GetKind() == EMemberKind::Struct; }
 	bool							IsNestedRange() const	{ return Schema.ItemType.GetKind() == EMemberKind::Range; }
@@ -291,9 +308,10 @@ public:
 	PLAINPROPS_API FNestedRangeView	AsRanges() const;		// @pre IsNestedRange()
 
 private:
+	friend FMemberLoader;
+	friend FMemberPrinter;
 	friend FMemberReader;
 	friend FNestedRangeIterator;
-	friend FRangeLoader;
 
 	FRangeSchema					Schema;
 	uint64							NumItems;
@@ -326,6 +344,13 @@ public:
 		return *this;
 	}
 
+	FBoolRangeIterator operator++(int)
+	{
+		FBoolRangeIterator Tmp(*this);
+		operator++();
+		return Tmp;
+	}
+
 	bool operator!=(FBoolRangeIterator Rhs)
 	{
 		return Byte != Rhs.Byte || Mask != Rhs.Mask;
@@ -344,10 +369,11 @@ public:
 	, NumBits(InNum)
 	{}
 
-	uint64 Num() const					{ return NumBits;}
-	bool operator[](uint64 Idx) const	{ return *FBoolRangeIterator(Data, Idx); }
-	FBoolRangeIterator begin() const	{ return FBoolRangeIterator(Data, 0); }
-	FBoolRangeIterator end() const		{ return FBoolRangeIterator(Data, NumBits); }
+	inline uint64				Num() const								{ return NumBits;}
+	inline bool					operator[](uint64 Idx) const			{ return *FBoolRangeIterator(Data, Idx); }
+	inline void					Copy(void* Dst, uint64 NumBytes) const;
+	inline FBoolRangeIterator	begin() const							{ return FBoolRangeIterator(Data, 0); }
+	inline FBoolRangeIterator	end() const								{ return FBoolRangeIterator(Data, NumBits); }
 
 private:
 	const uint8* Data;
@@ -367,10 +393,11 @@ public:
 	, NumItems(InNum)
 	{}
 
-	uint64 Num() const					{ return NumItems;}
-	T operator[](uint64 Idx) const		{ check(Idx < NumItems); return Data[Idx]; }
-	const T* begin() const				{ return Data; }
-	const T* end() const				{ return Data + NumItems; }
+	inline uint64			Num() const								{ return NumItems;}
+	inline T				operator[](uint64 Idx) const			{ check(Idx < NumItems); return Data[Idx]; }
+	inline void				Copy(void* Dst, uint64 NumBytes) const;
+	inline const T*			begin() const							{ return Data; }
+	inline const T*			end() const								{ return Data + NumItems; }
 private:
 	const T* Data;
 	uint64 NumItems;
@@ -400,27 +427,68 @@ bool EqualItems(RangeTypeA&& A, RangeTypeB&& B)
 	return true;
 }
 
+inline void	FBoolRangeView::Copy(void* Dst, uint64 NumBytes) const
+{
+	check(NumBytes == NumBits);
+	bool* bOut = static_cast<bool*>(Dst);
+	for (bool b : *this)
+	{
+		*bOut++ = b;
+	}	
+}
+
+template<typename T>
+inline void TRangeView<T>::Copy(void* Dst, uint64 NumBytes) const
+{
+	check(NumBytes == NumItems * sizeof(T));
+	if (NumBytes)
+	{
+		FMemory::Memcpy(Dst, Data, NumBytes);
+	}
+}
+
 //////////////////////////////////////////////////////////////////////////
 
 class FLeafRangeView
 {
 public:
-	ELeafType				GetType() const;
-	SIZE_T					GetSizeOf() const;
+	FLeafRangeView(FUnpackedLeafType Leaf, FSchemaBatchId InBatch, FOptionalEnumSchemaId InEnum, uint64 Num, const uint8* Data) 
+	: Type(Leaf.Type)
+	, Width(Leaf.Width)
+	, Batch(InBatch)
+	, Enum(InEnum)
+	, NumItems(Num)
+	, Values(Data)
+	{}
+
 	uint64					Num() const			{ return NumItems; }
-	uint64					NumBytes() const	{ return NumItems * GetSizeOf(); }
-	
-	// These ranges hide the internal representations so we can change format in the future, 
-	// e.g. store zeroes or 1.0f in some compact fashion or even var int encodings
+
+	// These range views hide the internal representations to enable future format changes, 
+	// e.g. store zeroes or 1.0f in some compact fashion or even variable length int encodings
 	//
 	// They could also provide various conversion helpers
+	
+	template<typename T, FUnpackedLeafType ExpectedLeaf = ReflectLeaf<T>>
+	auto					As() const
+	{
+		check(FUnpackedLeafType(Type, Width) == ExpectedLeaf);
+		return TRangeView<T>(reinterpret_cast<const T*>(Values), NumItems);	
+	}
+
+	template<> auto			As<bool>() const	{ return AsBools(); }
 
 	FBoolRangeView			AsBools() const
 	{
 		check(Type == ELeafType::Bool);
 		return FBoolRangeView(Values, NumItems);
 	}
-	
+
+	template<Arithmetic T>
+	auto					AsUnderlyingValues() const
+	{
+		return As<T, FUnpackedLeafType{ELeafType::Enum, ReflectArithmetic<T>.Width}>();
+	}
+
 	TRangeView< int8>		AsS8s() const		{ return As< int8>(); }
 	TRangeView<uint8>		AsU8s() const		{ return As<uint8>(); }
 	TRangeView< int16>		AsS16s() const		{ return As< int16>(); }
@@ -434,55 +502,13 @@ public:
 	TRangeView<char8_t>		AsUtf8() const		{ return As<char8_t>(); }
 	TRangeView<char16_t>	AsUtf16() const		{ return As<char16_t>(); }
 	TRangeView<char32_t>	AsUtf32() const		{ return As<char32_t>(); }
-	
-	template<Arithmetic T>
-	TRangeView<T> As() const
-	{
-		static_assert(!std::is_same_v<T, bool>);
-		check(FUnpackedLeafType(Type, Width) == ReflectArithmetic<T>);
-		return TRangeView<T>(reinterpret_cast<const T*>(Values), NumItems);
-	}
 
-	template<Enumeration T>
-	TRangeView<T> As() const
-	{
-		check(FUnpackedLeafType(Type, Width) == ReflectEnum<T>);
-		return TRangeView<T>(reinterpret_cast<const T*>(Values), NumItems);
-	}
-
-	//FEnumFlatRangeView		AsFlatEnums();	// @pre GetType() == ELeafType::Enum
-	//FEnumFlagRangeView		AsFlagEnums();	// @pre GetType() == ELeafType::Enum && 
-
-	//// Option B Memcopying + copy conversion apis
-	//
-	//void					ConvertBits(TArrayView<bool> Out);
-	//void					ConvertBits(TArrayView<uint8> Out);
-	//void					ConvertBits(TArrayView<uint16> Out);
-	//void					ConvertBits(TArrayView<uint32> Out);
-	//void					ConvertBits(TArrayView<uint64> Out);
-
-	//template<typename T>
-	//void					CopyExact(TArrayView<T> Out);
-
-	//// E.g. IntCastChecked, double -> float ok but not float -> double if it loses precision
-	////						uint64 -> uint32 ok if all 
-	//template<typename T>
-	//bool					TryConvertLossless(TArrayView<uint64> Out);
-
-	////  
-	//template<typename T>
-	//bool					TryConvert(TArrayView<T> Out);
-
-	//template<typename T>
-	//void					CopyStaticCast(TArrayView<T> Out);
-
+	FLeafRangeLoadView		AsLoadView() const;
 
 private:
-	friend class FRangeView;
-
 	ELeafType						Type;
 	ELeafWidth						Width;
-	FReadBatchId					Batch;
+	FSchemaBatchId					Batch;
 	FOptionalEnumSchemaId			Enum;
 	uint64							NumItems;
 	const uint8*					Values;
@@ -530,16 +556,15 @@ class TStructuralRangeView
 {
 public:
 	using SchemaType = decltype(IteratorType::Schema);
+	TStructuralRangeView(uint64 N, FMemoryView D, SchemaType S) : NumItems(N), Data(D), Schema(S) {}
 
-	uint64			Num() const		{ return NumItems; }
-	SchemaType		GetSchema() const { return Schema; }
+	uint64				Num() const			{ return NumItems; }
+	const SchemaType&	GetSchema() const	{ return Schema; }
+	IteratorType		begin() const		{ return IteratorType(Schema, Data); }
+	IteratorType		end() const			{ return IteratorType(Schema, FMemoryView(Data.GetDataEnd(), 0)); }
 
-	IteratorType	begin() const	{ return IteratorType(Schema, Data); }
-	IteratorType	end() const		{ return IteratorType(Schema, FMemoryView(Data.GetDataEnd(), 0)); }
 
 private:
-	friend class FRangeView;
-
 	uint64				NumItems;
 	FMemoryView			Data;
 	SchemaType			Schema;
@@ -568,37 +593,40 @@ private:
 //	FMemberValue		Value;
 //};
 
+//////////////////////////////////////////////////////////////////////////
+
 // Iterates over struct members
 class FMemberReader
 {
 public:
 	explicit FMemberReader(FStructView Struct) : FMemberReader(Struct.Schema.Resolve(), Struct.Values, Struct.Schema.Batch) {}
+	FMemberReader(const FStructSchema& Schema, FByteReader Values, FSchemaBatchId InBatch);
 
-	bool					HasMore() const			{ return MemberIdx < NumMembers; }
+	bool								HasMore() const			{ return MemberIdx < NumMembers; }
 	
-	FOptionalMemberId		PeekName() const;		// @pre HasMore()
-	FOptionalMemberId		PeekNameUnchecked() const; // @pre HasMore()
-	EMemberKind				PeekKind() const;		// @pre HasMore()
-	FMemberType				PeekType() const;		// @pre HasMore()
+	PLAINPROPS_API FOptionalMemberId	PeekName() const;			// @pre HasMore()
+	PLAINPROPS_API FOptionalMemberId	PeekNameUnchecked() const; // @pre HasMore()
+	PLAINPROPS_API EMemberKind			PeekKind() const;			// @pre HasMore()
+	PLAINPROPS_API FMemberType			PeekType() const;			// @pre HasMore()
 
-	FLeafView				GrabLeaf();				// @pre PeekKind() == EMemberKind::Leaf
-	FRangeView				GrabRange();			// @pre PeekKind() == EMemberKind::Range
-	FStructView				GrabStruct();			// @pre PeekKind() == EMemberKind::Struct
-	//FAnyMemberView		GrabAny();				// @pre HasMore()
+	PLAINPROPS_API FLeafView			GrabLeaf();					// @pre PeekKind() == EMemberKind::Leaf
+	PLAINPROPS_API FRangeView			GrabRange();				// @pre PeekKind() == EMemberKind::Range
+	PLAINPROPS_API FStructView			GrabStruct();				// @pre PeekKind() == EMemberKind::Struct
+	//FAnyMemberView					GrabAny();					// @pre HasMore()
 
 	// Experimental 
 	// @pre Has N more contiguous members of the expected leaf type
 	template<Arithmetic T>
-	void					GrabLeaves(T* Out, uint32 N);
+	void								GrabLeaves(T* Out, uint32 N);
 
 	// Experimental
 	// @pre Has N more contiguous members of the expected leaf type
 	template<Enumeration T>
-	void					GrabEnums(T* Out, uint32 N);
+	void								GrabEnums(T* Out, uint32 N);
 
 protected: // for unit tests
 	const FMemberType*		Footer;
-	const FReadBatchId		Batch;					// Needed to resolve schemas
+	const FSchemaBatchId	Batch;					// Needed to resolve schemas
 	const bool				IsSparse : 1;
 	const bool				HasSuper : 1;
 	const uint32			NumMembers;
@@ -613,8 +641,6 @@ protected: // for unit tests
 #if DO_CHECK
 	const uint32			NumInnerSchemas;		// Number of static structs and enums
 #endif
-
-	FMemberReader(const FStructSchema& Schema, FByteReader Values, FReadBatchId InBatch);
 
 	const FMemberType*		GetMemberTypes() const;
 	const FMemberType*		GetRangeTypes() const;
@@ -679,7 +705,7 @@ public:
 
 	FMemberId				PeekName() const		{ return It->PeekName().Get(); }
 	EMemberKind				PeekKind() const		{ return It->PeekKind(); }
-	FTypeId					PeekOwner() const		{ return It->Owner; }
+	FType					PeekOwner() const		{ return It->Owner; }
 
 	FLeafView				GrabLeaf()				{ return Grabbed(It->GrabLeaf()); }
 	FRangeView				GrabRange()				{ return Grabbed(It->GrabRange()); }
@@ -689,7 +715,7 @@ private:
 	struct FReader : public FMemberReader
 	{
 		FReader(FStructView Struct);
-		FTypeId Owner;
+		FType Owner;
 	};
 	TArray<FReader, TInlineAllocator<8>> Lineage;
 	FReader* It = nullptr;
@@ -700,6 +726,66 @@ private:
 		It -= (It != &Lineage[0] && !It->HasMore());
 		return Out;
 	}
+};
+
+//////////////////////////////////////////////////////////////////////////
+
+// Serialized id resolver
+class FBatchIds : public FIdsBase
+{
+public:
+	using FIdsBase::Resolve;
+	using FIdsBase::AppendString;
+
+	PLAINPROPS_API FBatchIds(FSchemaBatchId Batch);
+
+	PLAINPROPS_API virtual uint32	NumEnums() const;
+	PLAINPROPS_API virtual uint32	NumStructs() const;
+	PLAINPROPS_API virtual FType	Resolve(FEnumSchemaId Id) const;
+	PLAINPROPS_API virtual FType	Resolve(FStructSchemaId Id) const;
+
+	PLAINPROPS_API virtual void		AppendString(FUtf8Builder& Out, FEnumSchemaId Enum) const;
+	PLAINPROPS_API virtual void		AppendString(FUtf8Builder& Out, FStructSchemaId Struct) const;
+
+	const FSchemaBatch& GetSchemas() const { return Schemas; } 
+	FSchemaBatchId GetBatchId() const { return BatchId; } 
+protected:
+	const FSchemaBatch& Schemas;
+	FSchemaBatchId BatchId;
+};
+
+// Serialized id resolver for ESchemaFormat::InMemoryNames
+class FMemoryBatchIds final : public FBatchIds
+{
+public:
+	using FBatchIds::Resolve;
+	using FBatchIds::AppendString;
+
+	FMemoryBatchIds(FSchemaBatchId Batch, const FIdsBase& InNames) : FBatchIds(Batch), Names(InNames) {}
+
+	virtual uint32				NumNames() const override						{ return Names.NumNames(); }
+	virtual uint32				NumNestedScopes() const override				{ return Names.NumNestedScopes(); }
+	virtual uint32				NumParametricTypes() const override				{ return Names.NumParametricTypes(); }
+	virtual FNestedScope		Resolve(FNestedScopeId Id) const override		{ return Names.Resolve(Id); }
+	virtual FParametricTypeView	Resolve(FParametricTypeId Id) const override	{ return Names.Resolve(Id); }
+
+	virtual void				AppendString(FUtf8Builder& Out, FNameId Name) const override { Names.AppendString(Out, Name); }
+
+private:
+	const FIdsBase& Names;
+};
+
+// Serialized id resolver for ESchemaFormat::StableNames
+class FStableBatchIds : public FBatchIds
+{
+public:
+	using FBatchIds::FBatchIds;
+	using FBatchIds::Resolve;
+
+	PLAINPROPS_API virtual uint32				NumNestedScopes() const override final;
+	PLAINPROPS_API virtual uint32				NumParametricTypes() const override final;
+	PLAINPROPS_API virtual FNestedScope			Resolve(FNestedScopeId Id) const override final;
+	PLAINPROPS_API virtual FParametricTypeView	Resolve(FParametricTypeId Id) const override final;
 };
 
 } // namespace PlainProps

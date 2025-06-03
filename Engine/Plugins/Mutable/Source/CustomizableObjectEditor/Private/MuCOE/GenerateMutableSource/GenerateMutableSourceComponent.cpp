@@ -2,49 +2,49 @@
 
 #include "GenerateMutableSourceComponent.h"
 
-#include "GenerateMutableSourceModifier.h"
 #include "Factories/FbxMeshImportData.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSource.h"
 
-#include "MuCOE/CustomizableObjectCompiler.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceMesh.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceSurface.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceFloat.h"
+#include "MuCOE/GenerateMutableSource/GenerateMutableSourceMacro.h"
 #include "MuCOE/GraphTraversal.h"
-#include "MuCOE/MutableUtils.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentMeshAddTo.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentPassthroughMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentSwitch.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentVariation.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierBase.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeTunnel.h"
 #include "MuT/NodeComponent.h"
 #include "MuT/NodeComponentEdit.h"
 #include "MuT/NodeComponentNew.h"
 #include "MuT/NodeComponentSwitch.h"
 #include "MuT/NodeComponentVariation.h"
 #include "MuT/NodeLOD.h"
+#include "MuT/NodeScalar.h"
+#include "MuT/NodeScalarConstant.h"
 #include "MuT/NodeSurfaceNew.h"
 #include "MuT/NodeMeshConstant.h"
-#include "MuT/NodeObjectNew.h"
 
 #include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
-#include "Rendering/SkeletalMeshRenderData.h"
 #include "Interfaces/ITargetPlatform.h"
 
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
-
 /** Generate LOD pins of the given NodeComponentBase (NodeComponent, NodeComponentExtend...).
  * @param TypedComponentMesh Given component node.
  * @param NodeComponent Core node to connect LOD generated pins. */
-void GenerateMutableSourceComponentMesh(FMutableGraphGenerationContext& GenerationContext, const UCustomizableObjectNodeComponentMeshBase& TypedComponentMesh, mu::Ptr<mu::NodeComponent> NodeComponent)
+void GenerateMutableSourceComponentMesh(FMutableGraphGenerationContext& GenerationContext, const ICustomizableObjectNodeComponentMeshInterface& TypedComponentMesh, mu::Ptr<mu::NodeComponent> NodeComponent)
 {
 	int32 FirstLOD = -1;
 
-	const int32 NumLODsInRoot = GenerationContext.NumLODsInRoot;
+	const int32 NumLODsInRoot = GenerationContext.NumLODs[GenerationContext.CurrentMeshComponent];
 	for (int32 CurrentLOD = 0; CurrentLOD < NumLODsInRoot; ++CurrentLOD)
 	{
 		GenerationContext.CurrentLOD = CurrentLOD;
@@ -58,7 +58,7 @@ void GenerateMutableSourceComponentMesh(FMutableGraphGenerationContext& Generati
 
 		LODNode->SetMessageContext(&TypedComponentMesh);
 
-		const int32 NumLODs = TypedComponentMesh.LODPins.Num();
+		const int32 NumLODs = TypedComponentMesh.GetLODPins().Num();
 
 		const bool bUseAutomaticLods = GenerationContext.CurrentAutoLODStrategy == ECustomizableObjectAutomaticLODStrategy::AutomaticFromMesh;
 		FirstLOD = (CurrentLOD < NumLODs) && (FirstLOD == INDEX_NONE || !bUseAutomaticLods) ? CurrentLOD : FirstLOD;
@@ -68,7 +68,7 @@ void GenerateMutableSourceComponentMesh(FMutableGraphGenerationContext& Generati
 			continue;
 		}
 
-		if (GenerationContext.CurrentLOD < GenerationContext.FirstLODAvailable)
+		if (GenerationContext.CurrentLOD < GenerationContext.FirstLODAvailable[GenerationContext.CurrentMeshComponent])
 		{
 			continue;
 		} 
@@ -76,12 +76,12 @@ void GenerateMutableSourceComponentMesh(FMutableGraphGenerationContext& Generati
 		// Generate all relevant LODs for this object up until the current LODIndex.
 		for (int32 LODIndex = FirstLOD; LODIndex <= CurrentLOD; ++LODIndex)
 		{
-			if (!TypedComponentMesh.LODPins.IsValidIndex(LODIndex))
+			if (!TypedComponentMesh.GetLODPins().IsValidIndex(LODIndex))
 			{
 				continue;
 			}
 			
-			const UEdGraphPin* LODPin = TypedComponentMesh.LODPins[LODIndex].Get();
+			const UEdGraphPin* LODPin = TypedComponentMesh.GetLODPins()[LODIndex].Get();
 			check(LODPin);
 			
 			GenerationContext.FromLOD = LODIndex;
@@ -95,7 +95,7 @@ void GenerateMutableSourceComponentMesh(FMutableGraphGenerationContext& Generati
 				if (Cast<UCustomizableObjectNodeModifierBase>(ChildNodePin->GetOwningNode()))
 				{
 					FString Msg = FString::Printf(TEXT("The object has legacy modifier connections that cannot be generated. Their connections should be updated."));
-					GenerationContext.Log(FText::FromString(Msg), &TypedComponentMesh, EMessageSeverity::Warning);
+					GenerationContext.Log(FText::FromString(Msg), TypedComponentMesh.GetOwningNode(), EMessageSeverity::Warning);
 					continue;
 				}
 				
@@ -125,12 +125,16 @@ mu::Ptr<mu::NodeComponent> GenerateMutableSourceComponent(const UEdGraphPin* Pin
 	{
 		return static_cast<mu::NodeComponent*>(Generated->Node.get());
 	}
+
+	// Bool that determines if a node can be added to the cache of nodes.
+	// Most nodes need to be added to the cache but there are some that don't. For example, MacroInstanceNodes
+	bool bCacheNode = true;
 	
 	mu::Ptr<mu::NodeComponent> Result;
 	
 	if (const UCustomizableObjectNodeComponentMesh* TypedComponentMesh = Cast<UCustomizableObjectNodeComponentMesh>(Node))
 	{
-		if (!GenerationContext.ComponentInfos.ContainsByPredicate([&](const FMutableComponentInfo& ComponentInfo)
+		if (!GenerationContext.CompilationContext.ComponentInfos.ContainsByPredicate([&](const FMutableComponentInfo& ComponentInfo)
 		{
 			return ComponentInfo.Node == TypedComponentMesh;
 		}))
@@ -139,12 +143,28 @@ mu::Ptr<mu::NodeComponent> GenerateMutableSourceComponent(const UEdGraphPin* Pin
 		}
 		
 		mu::Ptr<mu::NodeComponentNew> NodeComponentNew = new mu::NodeComponentNew();
-		NodeComponentNew->Id = GenerationContext.ComponentNames.Find(TypedComponentMesh->ComponentName);
+		const FName& ComponentName = TypedComponentMesh->GetComponentName(&GenerationContext.MacroNodesStack);
+
+		NodeComponentNew->Id = GenerationContext.ComponentNames.Find(ComponentName);
 		NodeComponentNew->SetMessageContext(Node);
 		
+		UEdGraphPin* MaterialAssetPin = TypedComponentMesh->GetOverlayMaterialAssetPin();
+		if (const UEdGraphPin* ConnectedPin = MaterialAssetPin ? FollowInputPin(*MaterialAssetPin) : nullptr)
+		{
+			GenerationContext.CurrentMaterialTableParameterId = TEXT("__MutableMaterialId") + ConnectedPin->PinId.ToString();
+			mu::Ptr<mu::NodeScalar> ScalarNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			NodeComponentNew->OverlayMaterial = ScalarNode;
+		}
+		else if(UMaterialInterface* OverlayMaterial = GenerationContext.LoadObject(TypedComponentMesh->GetOverlayMaterial()))
+		{
+			mu::Ptr<mu::NodeScalarConstant> ScalarNode = new mu::NodeScalarConstant();
+			ScalarNode->Value = GenerationContext.ReferencedMaterials.AddUnique(OverlayMaterial);
+			NodeComponentNew->OverlayMaterial = ScalarNode;
+		}
+
 		Result = NodeComponentNew;
 
-		GenerationContext.CurrentMeshComponent = TypedComponentMesh->ComponentName;
+		GenerationContext.CurrentMeshComponent = ComponentName;
 		GenerationContext.CurrentAutoLODStrategy = TypedComponentMesh->AutoLODStrategy;
 		
 		GenerateMutableSourceComponentMesh(GenerationContext, *TypedComponentMesh, NodeComponentNew);
@@ -155,26 +175,37 @@ mu::Ptr<mu::NodeComponent> GenerateMutableSourceComponent(const UEdGraphPin* Pin
 
 	else if (const UCustomizableObjectNodeComponentMeshAddTo* TypedComponentMeshExtend = Cast<UCustomizableObjectNodeComponentMeshAddTo>(Node))
 	{
-		if (FMutableComponentInfo* FindResult = GenerationContext.ComponentInfos.FindByPredicate([&](const FMutableComponentInfo& Element)
+		const FName& ParentComponentName = TypedComponentMeshExtend->GetParentComponentName(&GenerationContext.MacroNodesStack);
+
+		if (FMutableComponentInfo* FindResult = GenerationContext.CompilationContext.ComponentInfos.FindByPredicate([&](const FMutableComponentInfo& Element)
 		{
-			return Element.ComponentName == TypedComponentMeshExtend->ParentComponentName;
+			return Element.ComponentName == ParentComponentName;
 		}))
 		{
 			UCustomizableObjectNodeComponentMesh* TypedParentComponentMesh = FindResult->Node;
 
 			if (TypedComponentMeshExtend->NumLODs > TypedParentComponentMesh->NumLODs)
 			{
-				FText Msg = FText::Format(LOCTEXT("ExtendMeshComponentLODs", "Add To Mesh Component can not have more LODs than its parent Mesh Component [{0}]."), FText::FromName(TypedComponentMeshExtend->ParentComponentName));
+				FText Msg = FText::Format(LOCTEXT("ExtendMeshComponentLODs", "Add To Mesh Component can not have more LODs than its parent Mesh Component [{0}]."), FText::FromName(ParentComponentName));
 				GenerationContext.Log(Msg, TypedComponentMeshExtend, EMessageSeverity::Warning);
 			}
 
+			// Swap the macro contex since this component can be in another macro
+			TArray<const UCustomizableObjectNodeMacroInstance*> MacroContextCopy = GenerationContext.MacroNodesStack;
+			GenerationContext.MacroNodesStack = FindResult->MacroContext;
+
 			mu::Ptr<mu::NodeComponent> ParentNodeComponent = GenerateMutableSourceComponent(TypedParentComponentMesh->OutputPin.Get(), GenerationContext);
 
+			// Get the parent name using the parent's macro context
+			GenerationContext.CurrentMeshComponent = TypedParentComponentMesh->GetComponentName(&GenerationContext.MacroNodesStack);
+
+			// Restore GenerationContext MacroContex
+			GenerationContext.MacroNodesStack = MacroContextCopy;
+
 			mu::Ptr<mu::NodeComponentEdit> NodeComponentEdit = new mu::NodeComponentEdit();
-			NodeComponentEdit->SetParent(ParentNodeComponent.get());
+			NodeComponentEdit->Parent = ParentNodeComponent.get();
 			NodeComponentEdit->SetMessageContext(TypedComponentMeshExtend);
 		
-			GenerationContext.CurrentMeshComponent = TypedParentComponentMesh->ComponentName;
 			GenerationContext.CurrentAutoLODStrategy = TypedComponentMeshExtend->AutoLODStrategy == ECustomizableObjectAutomaticLODStrategy::Inherited ?
 				TypedParentComponentMesh->AutoLODStrategy :
 				TypedComponentMeshExtend->AutoLODStrategy;
@@ -188,16 +219,17 @@ mu::Ptr<mu::NodeComponent> GenerateMutableSourceComponent(const UEdGraphPin* Pin
 		}
 		else
 		{
-			FText Msg = FText::Format(LOCTEXT("ExtendMeshComponent", "Can not find parent Mesh Component {0}."), FText::FromName(TypedComponentMeshExtend->ParentComponentName));
+			FText Msg = FText::Format(LOCTEXT("ExtendMeshComponent", "Can not find parent Mesh Component {0}."), FText::FromName(ParentComponentName));
 			GenerationContext.Log(Msg, TypedComponentMeshExtend, EMessageSeverity::Error);
 		}
 	}
 	
 	else if (const UCustomizableObjectNodeComponentPassthroughMesh* TypedComponentPassthroughMesh = Cast<UCustomizableObjectNodeComponentPassthroughMesh>(Node))
 	{
-		GenerationContext.CurrentMeshComponent = TypedComponentPassthroughMesh->ComponentName;
+		const FName& ComponentName = TypedComponentPassthroughMesh->GetComponentName(&GenerationContext.MacroNodesStack);
+		GenerationContext.CurrentMeshComponent = ComponentName;
 
-		if (TypedComponentPassthroughMesh->ComponentName.IsNone())
+		if (ComponentName.IsNone())
 		{
 			FString Msg = FString::Printf(TEXT("Invalid Component Name."));
 			GenerationContext.Log(FText::FromString(Msg), TypedComponentPassthroughMesh, EMessageSeverity::Warning);
@@ -210,8 +242,8 @@ mu::Ptr<mu::NodeComponent> GenerateMutableSourceComponent(const UEdGraphPin* Pin
 			GenerationContext.Log(FText::FromString(Msg), TypedComponentPassthroughMesh, EMessageSeverity::Warning);
 			return nullptr;
 		}
-
-		USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(TypedComponentPassthroughMesh->Mesh.TryLoad());
+		
+		USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(GenerationContext.LoadObject(TSoftObjectPtr<USkeletalMesh>(TypedComponentPassthroughMesh->Mesh)));
 		if (!SkeletalMesh)
 		{
 			FString Msg = FString::Printf(TEXT("Only SkeletalMeshes are supported in this node, for now."));
@@ -224,31 +256,22 @@ mu::Ptr<mu::NodeComponent> GenerateMutableSourceComponent(const UEdGraphPin* Pin
 		{
 			MeshNode = new mu::NodeMeshConstant();
 
-			FString MeshUniqueTags;
-			constexpr bool bIsReference = true;
-			TSoftClassPtr<UAnimInstance> AnimInstance;
-			mu::Ptr<mu::Mesh> MutableMesh = GenerateMutableMesh(SkeletalMesh, AnimInstance, 0, 0, 0, 0, MeshUniqueTags, 0, 
-																GenerationContext, TypedComponentPassthroughMesh, nullptr, bIsReference);
+			FMutableSourceMeshData Source;
+			Source.Mesh = SkeletalMesh;
+			Source.bIsPassthrough = true;
+			TSharedPtr<mu::FMesh> MutableMesh = GenerateMutableSkeletalMesh(Source, 0, 0, 0, 0, {}, GenerationContext, Node);
 
-			MeshNode->SetValue(MutableMesh);
+			MeshNode->Value = MutableMesh;
 		}
 
 		// Create the component node
 		mu::Ptr<mu::NodeComponentNew> ComponentNode = new mu::NodeComponentNew;
-		if (GenerationContext.ComponentNames.Contains(TypedComponentPassthroughMesh->ComponentName))
+		if (GenerationContext.ComponentNames.Contains(ComponentName))
 		{
-			FString Msg = FString::Printf(TEXT("More than one component with the same name [%s] have been found. This is not supported."), *TypedComponentPassthroughMesh->ComponentName.ToString());
+			FString Msg = FString::Printf(TEXT("More than one component with the same name [%s] have been found. This is not supported."), *ComponentName.ToString());
 			GenerationContext.Log(FText::FromString(Msg), TypedComponentPassthroughMesh, EMessageSeverity::Warning);
 		}
-		ComponentNode->Id = GenerationContext.ComponentNames.Add(TypedComponentPassthroughMesh->ComponentName);
-
-		// While we don't handle the LODs per component, make sure we have some LODs for the passthrough mesh to appear.
-		if (GenerationContext.NumLODsInRoot == 0)
-		{
-			GenerationContext.NumLODsInRoot = SkeletalMesh->GetLODNum();
-			GenerationContext.NumMaxLODsToStream = FMath::Clamp(GenerationContext.NumMaxLODsToStream, 0, GenerationContext.NumLODsInRoot - 1);
-			GenerationContext.FirstLODAvailable = FMath::Clamp(GenerationContext.FirstLODAvailable, 0, GenerationContext.NumLODsInRoot - 1);
-		}
+		ComponentNode->Id = GenerationContext.ComponentNames.Add(ComponentName);
 
 		// Create a LOD for each pass-through mesh LOD.
 		const FSkeletalMeshModel* Model = SkeletalMesh->GetImportedModel();
@@ -325,7 +348,7 @@ mu::Ptr<mu::NodeComponent> GenerateMutableSourceComponent(const UEdGraphPin* Pin
 					const int32 NumSwitchOptions = TypedNodeSwitch->GetNumElements();
 
 					mu::NodeScalarEnumParameter* EnumParameter = static_cast<mu::NodeScalarEnumParameter*>(SwitchParam.get());
-					if (NumSwitchOptions != EnumParameter->GetValueCount())
+					if (NumSwitchOptions != EnumParameter->Options.Num())
 					{
 						const FText Message = LOCTEXT("MismatchedSwitch", "Switch enum and switch node have different number of options. Please refresh the switch node to make sure the outcomes are labeled properly.");
 						GenerationContext.Log(Message, Node);
@@ -388,7 +411,7 @@ mu::Ptr<mu::NodeComponent> GenerateMutableSourceComponent(const UEdGraphPin* Pin
 
 			if (UEdGraphPin* VariationPin = TypedNodeVar->VariationPin(VariationIndex))
 			{
-				SurfNode->Variations[VariationIndex].Tag = TypedNodeVar->GetVariation(VariationIndex).Tag;
+				SurfNode->Variations[VariationIndex].Tag = TypedNodeVar->GetVariationTag(VariationIndex, &GenerationContext.MacroNodesStack);
 				for (const UEdGraphPin* ConnectedPin : FollowInputPinArray(*VariationPin))
 				{
 					// Is it a modifier?
@@ -406,33 +429,51 @@ mu::Ptr<mu::NodeComponent> GenerateMutableSourceComponent(const UEdGraphPin* Pin
 		}
 	}
 
+	else if (const UCustomizableObjectNodeMacroInstance* TypedNodeMacro = Cast<UCustomizableObjectNodeMacroInstance>(Node))
+	{
+		bCacheNode = false;
+
+		Result = GenerateMutableSourceMacro<mu::NodeComponent>(*Pin, GenerationContext, GenerateMutableSourceComponent);
+	}
+
+	else if (const UCustomizableObjectNodeTunnel* TypedNodeTunnel = Cast<UCustomizableObjectNodeTunnel>(Node))
+	{
+		bCacheNode = false;
+		Result = GenerateMutableSourceMacro<mu::NodeComponent>(*Pin, GenerationContext, GenerateMutableSourceComponent);
+	}
+
 	else
 	{
 		GenerationContext.Log(LOCTEXT("UnimplementedNode", "Node type not implemented yet."), Node);
 		ensure(false);
 	}
 
-	GenerationContext.Generated.Add(Key, FGeneratedData(Node, Result));
-	GenerationContext.GeneratedNodes.Add(Node);
-	
+	if (bCacheNode)
+	{
+		GenerationContext.Generated.Add(Key, FGeneratedData(Node, Result));
+		GenerationContext.GeneratedNodes.Add(Node);
+	}
+
 	return Result;
 }
 
 
 void FirstPass(UCustomizableObjectNodeComponentMesh& Node, FMutableGraphGenerationContext& GenerationContext)
 {
-	if (Node.ComponentName.IsNone())
+	FName ComponentName = Node.GetComponentName(&GenerationContext.MacroNodesStack);
+
+	if (ComponentName.IsNone())
 	{
 		GenerationContext.Log(LOCTEXT("EmptyComponentNameError", "Error! Missing name in a component of the Customizable Object."), &Node, EMessageSeverity::Error);
 		return;
 	}
 	
-	if (FMutableComponentInfo* Result = GenerationContext.ComponentInfos.FindByPredicate([&](const FMutableComponentInfo& Element)
+	if (FMutableComponentInfo* Result = GenerationContext.CompilationContext.ComponentInfos.FindByPredicate([&](const FMutableComponentInfo& Element)
 	{
-		return Element.ComponentName == Node.ComponentName;
+		return Element.ComponentName == ComponentName;
 	}))
 	{
-		FText Msg = FText::Format(LOCTEXT("ComponentNodeWithSameNameExists", "Error! It already exists a Mesh Component node with the same name in Customizable Object [{0}]"), FText::FromString(GetRootObject(*Result->Node)->GetName()));
+		FText Msg = FText::Format(LOCTEXT("ComponentNodeWithSameNameExists", "Error! A Mesh Component node with the same name already exists in the Customizable Object [{0}]"), FText::FromString(GraphTraversal::GetObject(*Result->Node)->GetName()));
 		GenerationContext.Log(Msg, &Node, EMessageSeverity::Error);
 		return;
 	}
@@ -461,93 +502,95 @@ void FirstPass(UCustomizableObjectNodeComponentMesh& Node, FMutableGraphGenerati
 	}
 
 	// Fill the basic LOD Settings
-	const int32 NumLODs = Node.LODPins.Num();
+	uint8 NumLODs = Node.LODPins.Num();
 
-	if (!GenerationContext.NumLODsInRoot)
+	// NumLODsInRoot
+	int32 MaxRefMeshLODs = Node.ReferenceSkeletalMesh->GetLODNum();
+	if (MaxRefMeshLODs < NumLODs)
 	{
-		// NumLODsInRoot
-		int32 MaxRefMeshLODs = Node.ReferenceSkeletalMesh->GetLODNum();
-		if (MaxRefMeshLODs < NumLODs)
-		{
-			FString Msg = FString::Printf(TEXT("The object has %d LODs but the reference mesh only %d. Resulting objects will have %d LODs."),
-				NumLODs, MaxRefMeshLODs, MaxRefMeshLODs);
-			GenerationContext.Log(FText::FromString(Msg), &Node, EMessageSeverity::Warning);
-			GenerationContext.NumLODsInRoot = MaxRefMeshLODs;
-		}
-		else
-		{
-			GenerationContext.NumLODsInRoot = FMath::Max(GenerationContext.NumLODsInRoot, static_cast<uint8>(NumLODs));
-		}
-	
-		const FMutableLODSettings& LODSettings = GenerationContext.Object->LODSettings;
-
-		// Find the MinLOD available for the target platform
-		if (RefSkeletalMesh->IsMinLodQualityLevelEnable())
-		{
-			FSupportedQualityLevelArray SupportedQualityLevels = LODSettings.MinQualityLevelLOD.GetSupportedQualityLevels(*GenerationContext.Options.TargetPlatform->GetPlatformInfo().IniPlatformName.ToString());
-			
-			int32 MinValue = GenerationContext.NumLODsInRoot - 1;
-			for (int32& QL : SupportedQualityLevels)
-			{
-				// check if have data for the supported quality level or set to default.
-				if (LODSettings.MinQualityLevelLOD.IsQualityLevelValid(QL))
-				{
-					MinValue = FMath::Min(LODSettings.MinQualityLevelLOD.GetValueForQualityLevel(QL), MinValue);
-				}
-				else 
-				{
-					MinValue = LODSettings.MinQualityLevelLOD.GetDefault();
-					break;
-				}
-			}
-
-			GenerationContext.FirstLODAvailable = FMath::Max(0, MinValue);
-		}
-		else
-		{
-			GenerationContext.FirstLODAvailable = LODSettings.MinLOD.GetValueForPlatform(*GenerationContext.Options.TargetPlatform->IniPlatformName());
-		}
-
-		GenerationContext.FirstLODAvailable = FMath::Clamp(GenerationContext.FirstLODAvailable, 0, GenerationContext.NumLODsInRoot - 1);
-
-		// Find the streaming settings for the target platform
-		if (LODSettings.bOverrideLODStreamingSettings)
-		{
-			GenerationContext.bEnableLODStreaming = LODSettings.bEnableLODStreaming.GetValueForPlatform(*GenerationContext.Options.TargetPlatform->IniPlatformName());
-			GenerationContext.NumMaxLODsToStream = LODSettings.NumMaxStreamedLODs.GetValueForPlatform(*GenerationContext.Options.TargetPlatform->IniPlatformName());
-		}
-		else
-		{
-			for (int32 MeshIndex = 0; MeshIndex < GenerationContext.ComponentInfos.Num(); ++MeshIndex)
-			{
-				RefSkeletalMesh = GenerationContext.ComponentInfos[MeshIndex].RefSkeletalMesh;
-				check(RefSkeletalMesh);
-
-				GenerationContext.bEnableLODStreaming = GenerationContext.bEnableLODStreaming &&
-					RefSkeletalMesh->GetEnableLODStreaming(GenerationContext.Options.TargetPlatform);
-
-				GenerationContext.NumMaxLODsToStream = FMath::Min(static_cast<int32>(GenerationContext.NumMaxLODsToStream),
-					RefSkeletalMesh->GetMaxNumStreamedLODs(GenerationContext.Options.TargetPlatform));
-			}
-		}
-
-		GenerationContext.NumMaxLODsToStream = FMath::Clamp(GenerationContext.NumMaxLODsToStream, 0, GenerationContext.NumLODsInRoot - 1);
+		FString Msg = FString::Printf(TEXT("The object has %d LODs but the reference mesh only %d. Resulting objects will have %d LODs."),
+			NumLODs, MaxRefMeshLODs, MaxRefMeshLODs);
+		GenerationContext.Log(FText::FromString(Msg), &Node, EMessageSeverity::Warning);
+		NumLODs = MaxRefMeshLODs;
 	}
 	
+	const FMutableLODSettings& LODSettings = Node.LODSettings;
+
+	uint8 FirstLODAvailable = MAX_MESH_LOD_COUNT;
+	
+	// Find the MinLOD available for the target platform
+	if (RefSkeletalMesh->IsMinLodQualityLevelEnable()) // Engine global setting. Current implementation has nothing to do with the USkeletalMesh.
+	{
+		// Array of Quality values for each of the scalability settings. The valid values go from [0,4] each one representing one Scalability setting:
+		//		0 = Low
+		//		4 = Cine = Cinematic
+		FSupportedQualityLevelArray SupportedQualityLevels = LODSettings.MinQualityLevelLOD.GetSupportedQualityLevels(*GenerationContext.CompilationContext.Options.TargetPlatform->GetPlatformInfo().IniPlatformName.ToString());
+			
+		// If no scalability settings are found, use the MaxLOD as the MinLOD to be used.
+		int32 MinValue = NumLODs - 1;
+		for (const int32& QualityLevel : SupportedQualityLevels)
+		{
+			// check if we have data for the supported quality level or set to default.
+			if (LODSettings.MinQualityLevelLOD.IsQualityLevelValid(QualityLevel))
+			{
+				MinValue = FMath::Min(LODSettings.MinQualityLevelLOD.GetValueForQualityLevel(QualityLevel), MinValue);
+			}
+			else 
+			{
+				MinValue = LODSettings.MinQualityLevelLOD.GetDefault();
+				break;
+			}
+		}
+
+		FirstLODAvailable = FMath::Max(0, MinValue);
+	}
+	else
+	{
+		FirstLODAvailable = LODSettings.MinLOD.GetValueForPlatform(*GenerationContext.CompilationContext.Options.TargetPlatform->IniPlatformName());
+	}
+
+	FirstLODAvailable = FMath::Clamp(FirstLODAvailable, 0, NumLODs - 1);
+
+	uint8 NumMaxLODsToStream = MAX_MESH_LOD_COUNT;
+
+	// Find the streaming settings for the target platform
+	if (LODSettings.bOverrideLODStreamingSettings)
+	{
+		GenerationContext.bEnableLODStreaming = LODSettings.bEnableLODStreaming.GetValueForPlatform(*GenerationContext.CompilationContext.Options.TargetPlatform->IniPlatformName());
+		NumMaxLODsToStream = LODSettings.NumMaxStreamedLODs.GetValueForPlatform(*GenerationContext.CompilationContext.Options.TargetPlatform->IniPlatformName());
+	}
+	else
+	{
+		for (int32 MeshIndex = 0; MeshIndex < GenerationContext.CompilationContext.ComponentInfos.Num(); ++MeshIndex)
+		{
+			RefSkeletalMesh = GenerationContext.CompilationContext.ComponentInfos[MeshIndex].RefSkeletalMesh.Get();
+			check(RefSkeletalMesh);
+
+			GenerationContext.bEnableLODStreaming = GenerationContext.bEnableLODStreaming &&
+				RefSkeletalMesh->GetEnableLODStreaming(GenerationContext.CompilationContext.Options.TargetPlatform);
+
+			NumMaxLODsToStream = FMath::Min(NumMaxLODsToStream, static_cast<uint8>(RefSkeletalMesh->GetMaxNumStreamedLODs(GenerationContext.CompilationContext.Options.TargetPlatform)));
+		}
+	}
+
+	NumMaxLODsToStream = FMath::Clamp(NumMaxLODsToStream, 0, NumLODs - 1);
+
+	GenerationContext.NumLODs.Add(ComponentName, NumLODs);
+	GenerationContext.FirstLODAvailable.Add(ComponentName, FirstLODAvailable);
+	GenerationContext.NumMaxLODsToStream.Add(ComponentName, NumMaxLODsToStream);
+	
 	// Add a new entry to the list of Component Infos
-	FMutableComponentInfo ComponentInfo(Node.ComponentName, RefSkeletalMesh);
+	FMutableComponentInfo ComponentInfo(ComponentName, RefSkeletalMesh);
 	ComponentInfo.Node = &Node;
 	ComponentInfo.AccumulateBonesToRemovePerLOD(Node.LODReductionSettings, Node.NumLODs);
+	ComponentInfo.MacroContext = GenerationContext.MacroNodesStack;
 
-	GenerationContext.ComponentInfos.Add(ComponentInfo);
+	GenerationContext.CompilationContext.ComponentInfos.Add(ComponentInfo);
 
 	// Make sure the Skeleton from the reference mesh is added to the list of referenced Skeletons.
-	GenerationContext.ReferencedSkeletons.Add(RefSkeleton);
+	GenerationContext.CompilationContext.ReferencedSkeletons.Add(RefSkeleton);
 
-	GenerationContext.ComponentNames.Add(Node.ComponentName);
-
-	// Add reference meshes to the participating objects
-	GenerationContext.AddParticipatingObject(*RefSkeletalMesh);
+	GenerationContext.ComponentNames.Add(ComponentName);
 }
 
 

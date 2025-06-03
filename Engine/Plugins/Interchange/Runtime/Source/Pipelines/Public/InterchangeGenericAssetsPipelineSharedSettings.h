@@ -15,6 +15,8 @@
 
 #include "InterchangeGenericAssetsPipelineSharedSettings.generated.h"
 
+#define UE_API INTERCHANGEPIPELINES_API
+
 class UInterchangeSkeletonFactoryNode;
 class USkeleton;
 
@@ -46,8 +48,8 @@ enum class EInterchangeVertexColorImportOption : uint8
 };
 
 
-UCLASS(BlueprintType, hidedropdown)
-class INTERCHANGEPIPELINES_API UInterchangeGenericCommonMeshesProperties : public UInterchangePipelineBase
+UCLASS(MinimalAPI, BlueprintType, hidedropdown)
+class UInterchangeGenericCommonMeshesProperties : public UInterchangePipelineBase
 {
 	GENERATED_BODY()
 public:
@@ -98,6 +100,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Common Meshes")
 	FColor VertexOverrideColor;
 
+	/**
+	 * If checked, import sockets
+	 * StaticMesh, naming convention, SOCKET_MeshName_xx where "MeshName" should match the mesh you want to add socket to. The xx part is to add a unique id if many socket on the same mesh exist.
+	 * SkeletalMesh, Naming convention, any leaf scene node under the skeleton root with a name starting with "SOCKET_" prefix.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Common Meshes")
+	bool bImportSockets = true;
+
 	/** If enabled, normals in the imported mesh are ignored and recomputed. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Common Meshes", meta = (SubCategory = "Build"))
 	bool bRecomputeNormals = true;
@@ -147,8 +157,8 @@ public:
 #endif //WITH_EDITOR
 };
 
-UCLASS(BlueprintType, hidedropdown)
-class INTERCHANGEPIPELINES_API UInterchangeGenericCommonSkeletalMeshesAndAnimationsProperties : public UInterchangePipelineBase
+UCLASS(MinimalAPI, BlueprintType, hidedropdown)
+class UInterchangeGenericCommonSkeletalMeshesAndAnimationsProperties : public UInterchangePipelineBase
 {
 	GENERATED_BODY()
 public:
@@ -173,13 +183,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Common Skeletal Meshes and Animations")
 	bool bImportMeshesInBoneHierarchy = true;
 
-	/** If enabled, frame 0 is used as the reference pose for skeletal meshes. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Common Skeletal Meshes and Animations")
+	/** If enabled, skinned meshes will be rebind using the joints transform pose at frame 0 instead of being import with the bind pose. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Common Skeletal Meshes and Animations", meta=(DisplayName="Use T0 As Ref Pose"))
 	bool bUseT0AsRefPose = false;
+
+	/** Determines whether to automatically add curve metadata to a skeleton. If this setting is disabled, curve metadata will be added to skeletal meshes for morph targets, but no metadata entry will be created for general curves. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Common Skeletal Meshes and Animations")
+	bool bAddCurveMetadataToSkeleton = true;
 
 	/** If enabled, all static meshes that have morph targets will be imported as skeletal meshes instead. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Static Meshes")
 	bool bConvertStaticsWithMorphTargetsToSkeletals = false;
+
 #if WITH_EDITOR
 	virtual bool IsPropertyChangeNeedRefresh(const FPropertyChangedEvent& PropertyChangedEvent) const override
 	{
@@ -210,5 +225,7 @@ public:
 	}
 
 	/** Create a UInterchangeSkeletonFactorynode */
-	UInterchangeSkeletonFactoryNode* CreateSkeletonFactoryNode(UInterchangeBaseNodeContainer* BaseNodeContainer, const FString& RootJointUid);
+	UE_API UInterchangeSkeletonFactoryNode* CreateSkeletonFactoryNode(UInterchangeBaseNodeContainer* BaseNodeContainer, const FString& RootJointUid);
 };
+
+#undef UE_API

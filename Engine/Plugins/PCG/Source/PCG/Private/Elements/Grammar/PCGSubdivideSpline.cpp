@@ -3,7 +3,7 @@
 #include "Elements/Grammar/PCGSubdivideSpline.h"
 
 #include "PCGContext.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGSplineData.h"
 #include "Elements/Metadata/PCGMetadataElementCommon.h"
 #include "Helpers/PCGHelpers.h"
@@ -23,10 +23,10 @@ namespace PCGSubdivideSplineHelpers
 		bool bAcceptIncompleteSubdivision = false;
 		double ModuleHeight = 0.0;
 		int32 AdditionalSeed = 0;
+		double BisectionTolerance = 0.01;
 
 		const UPCGPolyLineData* PolyLineData = nullptr;
-		TArray<FPCGPoint>* OutPoints = nullptr;
-		UPCGMetadata* OutputMetadata = nullptr;
+		UPCGBasePointData* OutputPointData = nullptr;
 
 		FPCGMetadataAttribute<FName>* SymbolAttribute = nullptr;
 		FPCGMetadataAttribute<FVector4>* DebugColorAttribute = nullptr;
@@ -47,7 +47,7 @@ namespace PCGSubdivideSplineHelpers
 	}
 
 	// Using a numerical method (s.a. bisection), determine the spline alpha from a segment length. Bisection can be slower, but guaranteed to converge.
-	static double FindRootAtLinearDistance_Bisection(const UPCGPolyLineData* PolyLineData, const double SegmentLength, const double StartingAlpha, const double Tolerance = 1)
+	static double FindRootAtLinearDistance_Bisection(const UPCGPolyLineData* PolyLineData, const double SegmentLength, const double StartingAlpha, const double Tolerance)
 	{
 		check(PolyLineData);
 
@@ -160,7 +160,8 @@ namespace PCGSubdivideSplineHelpers
 				if (!bAtSplineEnd)
 				{
 					const double PreviousAlpha = ModuleAlphas.Last();
-					const double CurrentAlpha = FindRootAtLinearDistance_Bisection(InOutParameters.PolyLineData, SubmoduleSize, PreviousAlpha);
+					const double BisectionTolerance = FMath::Max(FMath::Min(InOutParameters.BisectionTolerance, SubmoduleSize), PCGSubdivideSplineConstants::MinimumBisectionTolerance);
+					const double CurrentAlpha = FindRootAtLinearDistance_Bisection(InOutParameters.PolyLineData, SubmoduleSize, PreviousAlpha, BisectionTolerance);
 
 					ModuleAlphas.Add(CurrentAlpha);
 
@@ -221,6 +222,12 @@ namespace PCGSubdivideSplineHelpers
 
 		FVector PreviousSegmentEndPoint = (ModuleAlphas.IsEmpty() ? FVector::Zero() : InOutParameters.PolyLineData->GetLocationAtAlpha(ModuleAlphas[0]));
 		const int32 NumIterations = FMath::Min(ModulesInstances.Num(), ModuleAlphas.Num() - 1);
+
+		const int32 WriteIndex = InOutParameters.OutputPointData->GetNumPoints();
+		InOutParameters.OutputPointData->SetNumPoints(WriteIndex + NumIterations, /*bInitializeValues=*/false);
+		InOutParameters.OutputPointData->AllocateProperties(EPCGPointNativeProperties::Transform | EPCGPointNativeProperties::BoundsMin | EPCGPointNativeProperties::BoundsMax | EPCGPointNativeProperties::Seed | EPCGPointNativeProperties::MetadataEntry);
+		FPCGPointValueRanges OutRanges(InOutParameters.OutputPointData, /*bAllocate=*/false);
+
 		for (int32 ModuleInstanceIndex = 0; ModuleInstanceIndex < NumIterations; ModuleInstanceIndex++)
 		{
 			const PCGSubdivisionBase::TModuleInstance<PCGGrammar::FTokenizedModule>& ModuleInstance = ModulesInstances[ModuleInstanceIndex];
@@ -245,44 +252,44 @@ namespace PCGSubdivideSplineHelpers
 			const FRotator Rotation = FRotationMatrix::MakeFromXZ(SubdivisionDirection, CenterPointTransform.GetRotation().GetUpVector()).Rotator();
 			const FVector Scale = FVector(1.0 + ModuleInstance.ExtraScale, 1.0, 1.0);
 
-			FPCGPoint& OutPoint = InOutParameters.OutPoints->Emplace_GetRef(FTransform(Rotation, Position, Scale), /*InDensity=*/1, PCGHelpers::ComputeSeedFromPosition(Position));
+			FPCGPoint OutPoint(FTransform(Rotation, Position, Scale), /*InDensity=*/1, PCGHelpers::ComputeSeedFromPosition(Position));
 
 			const double HalfSubmoduleSize = SubdivisionSubmodule.Size * 0.5;
 			OutPoint.SetLocalBounds(FBox(FVector(-HalfSubmoduleSize, 0, 0), FVector(HalfSubmoduleSize, 1, InOutParameters.ModuleHeight)));
 
 			// Now, handle the metadata attributes
-			if (!bHasMetadata)
+			if (bHasMetadata)
 			{
-				continue;
+				InOutParameters.OutputPointData->Metadata->InitializeOnSet(OutPoint.MetadataEntry);
+				if (InOutParameters.SymbolAttribute)
+				{
+					InOutParameters.SymbolAttribute->SetValue(OutPoint.MetadataEntry, Symbol);
+				}
+
+				if (InOutParameters.DebugColorAttribute)
+				{
+					InOutParameters.DebugColorAttribute->SetValue(OutPoint.MetadataEntry, FVector4(SubdivisionSubmodule.DebugColor, 1.0));
+				}
+
+				if (InOutParameters.ModuleIndexAttribute)
+				{
+					InOutParameters.ModuleIndexAttribute->SetValue(OutPoint.MetadataEntry, ModuleInstanceIndex);
+				}
+
+				const bool bIsFirstModule = (ModuleInstanceIndex == 0);
+				if (bIsFirstModule && InOutParameters.IsFirstPointAttribute)
+				{
+					InOutParameters.IsFirstPointAttribute->SetValue(OutPoint.MetadataEntry, true);
+				}
+
+				const bool bIsFinalModule = (ModuleInstanceIndex == NumIterations - 1);
+				if (bIsFinalModule && InOutParameters.IsFinalPointAttribute)
+				{
+					InOutParameters.IsFinalPointAttribute->SetValue(OutPoint.MetadataEntry, true);
+				}
 			}
 
-			InOutParameters.OutputMetadata->InitializeOnSet(OutPoint.MetadataEntry);
-			if (InOutParameters.SymbolAttribute)
-			{
-				InOutParameters.SymbolAttribute->SetValue(OutPoint.MetadataEntry, Symbol);
-			}
-
-			if (InOutParameters.DebugColorAttribute)
-			{
-				InOutParameters.DebugColorAttribute->SetValue(OutPoint.MetadataEntry, FVector4(SubdivisionSubmodule.DebugColor, 1.0));
-			}
-
-			if (InOutParameters.ModuleIndexAttribute)
-			{
-				InOutParameters.ModuleIndexAttribute->SetValue(OutPoint.MetadataEntry, ModuleInstanceIndex);
-			}
-
-			const bool bIsFirstModule = (ModuleInstanceIndex == 0);
-			if (bIsFirstModule && InOutParameters.IsFirstPointAttribute)
-			{
-				InOutParameters.IsFirstPointAttribute->SetValue(OutPoint.MetadataEntry, true);
-			}
-
-			const bool bIsFinalModule = (ModuleInstanceIndex == NumIterations - 1);
-			if (bIsFinalModule && InOutParameters.IsFinalPointAttribute)
-			{
-				InOutParameters.IsFinalPointAttribute->SetValue(OutPoint.MetadataEntry, true);
-			}
+			OutRanges.SetFromPoint(WriteIndex + ModuleInstanceIndex, OutPoint);
 		}
 	}
 }
@@ -331,7 +338,8 @@ bool FPCGSubdivideSplineElement::ExecuteInternal(FPCGContext* InContext) const
 	{
 		.Context = InContext,
 		.ModulesInfo = ModulesInfo,
-		.bAcceptIncompleteSubdivision = Settings->bAcceptIncompleteSubdivision
+		.bAcceptIncompleteSubdivision = Settings->bAcceptIncompleteSubdivision,
+		.BisectionTolerance = Settings->ModulePlacementTolerance
 	};
 
 	for (const FPCGTaggedData& Input : Inputs)
@@ -347,29 +355,31 @@ bool FPCGSubdivideSplineElement::ExecuteInternal(FPCGContext* InContext) const
 			check(InputPolyLineData->Metadata);
 			const FPCGAttributePropertyInputSelector Selector = Settings->ModuleHeightAttribute.CopyAndFixLast(InputPolyLineData);
 			TUniquePtr<const IPCGAttributeAccessor> HeightAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(InputPolyLineData, Selector);
+			TUniquePtr<const IPCGAttributeAccessorKeys> HeightAccessorKeys = PCGAttributeAccessorHelpers::CreateConstKeys(InputPolyLineData, Selector);
 
-			if (!HeightAccessor)
+			if (!HeightAccessor || !HeightAccessorKeys)
 			{
 				PCGLog::Metadata::LogFailToCreateAccessorError(Selector, InContext);
 				continue;
 			}
 
-			if (!HeightAccessor->Get<double>(ModuleHeight, FPCGAttributeAccessorKeysEntries(PCGInvalidEntryKey), EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible))
+			if (!HeightAccessor->Get<double>(ModuleHeight, *HeightAccessorKeys, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible))
 			{
 				PCGLog::Metadata::LogFailToGetAttributeError(Selector, InContext);
 				continue;
 			}
 		}
 
-		UPCGPointData* OutputPointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(InContext);
+		UPCGBasePointData* OutputPointData = FPCGContext::NewPointData_AnyThread(InContext);
 		OutputPointData->InitializeFromData(InputPolyLineData);
+		OutputPointData->SetDensity(1.0f);
+
 		FPCGTaggedData& Output = Outputs.Emplace_GetRef(Input);
 		Output.Data = OutputPointData;
 
 		// Update 'per-input' parameters
 		Parameters.PolyLineData = InputPolyLineData;
-		Parameters.OutPoints = &OutputPointData->GetMutablePoints();
-		Parameters.OutputMetadata = OutputPointData->Metadata;
+		Parameters.OutputPointData = OutputPointData;
 		Parameters.ModuleHeight = ModuleHeight;
 
 		auto CreateAndValidateAttribute = [InContext, OutputMetadata = OutputPointData->Metadata]<typename T>(const FName AttributeName, const T DefaultValue, const bool bShouldCreate, FPCGMetadataAttribute<T>*& OutAttribute) -> bool
@@ -401,14 +411,15 @@ bool FPCGSubdivideSplineElement::ExecuteInternal(FPCGContext* InContext) const
 		if (Settings->bUseSeedAttribute)
 		{
 			const FPCGAttributePropertyInputSelector Selector = Settings->SeedAttribute.CopyAndFixLast(InputPolyLineData);
-			TUniquePtr<const IPCGAttributeAccessor> SeedAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(InputPolyLineData, Selector);
+			const TUniquePtr<const IPCGAttributeAccessor> SeedAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(InputPolyLineData, Selector);
+			const TUniquePtr<const IPCGAttributeAccessorKeys> SeedAccessorKeys = PCGAttributeAccessorHelpers::CreateConstKeys(InputPolyLineData, Selector);
 
-			if (!SeedAccessor)
+			if (!SeedAccessor || !SeedAccessorKeys)
 			{
 				PCGLog::Metadata::LogFailToCreateAccessorError(Selector, InContext);
 			}
 			// Otherwise, get the value, if it fails, the attribute wasn't compatible
-			else if (!SeedAccessor->Get(Parameters.AdditionalSeed, FPCGAttributeAccessorKeysEntries(PCGInvalidEntryKey), EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible))
+			else if (!SeedAccessor->Get(Parameters.AdditionalSeed, *SeedAccessorKeys, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible))
 			{
 				PCGLog::Metadata::LogFailToGetAttributeError<int32>(Selector, SeedAccessor.Get(), InContext);
 			}
@@ -418,19 +429,23 @@ bool FPCGSubdivideSplineElement::ExecuteInternal(FPCGContext* InContext) const
 		{
 			const FPCGAttributePropertyInputSelector Selector = Settings->GrammarSelection.GrammarAttribute.CopyAndFixLast(InputPolyLineData);
 			const TUniquePtr<const IPCGAttributeAccessor> GrammarAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(InputPolyLineData, Selector);
-			const FPCGAttributeAccessorKeysEntries Keys(PCGInvalidEntryKey);
-			if (!GrammarAccessor)
+			const TUniquePtr<const IPCGAttributeAccessorKeys> GrammarAccessorKeys = PCGAttributeAccessorHelpers::CreateConstKeys(InputPolyLineData, Selector);
+			if (!GrammarAccessor || !GrammarAccessorKeys)
 			{
 				PCGLog::Metadata::LogFailToCreateAccessorError(Selector, InContext);
 				continue;
 			}
-
-			auto Process = [&Parameters](const FString& InGrammar, int32 Index) -> void
+			
+			// Otherwise, get the value, if it fails, the attribute wasn't compatible
+			FString Grammar;
+			if (GrammarAccessor->Get(Grammar, *GrammarAccessorKeys, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible))
 			{
-				PCGSubdivideSplineHelpers::Process(Parameters, InGrammar);
-			};
-
-			PCGMetadataElementCommon::ApplyOnAccessor<FString>(Keys, *GrammarAccessor, Process);
+				PCGSubdivideSplineHelpers::Process(Parameters, Grammar);
+			}
+			else
+			{
+				PCGLog::Metadata::LogFailToGetAttributeError<int32>(Selector, GrammarAccessor.Get(), InContext);
+			}
 		}
 		else
 		{

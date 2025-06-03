@@ -6,13 +6,16 @@
 #include "Engine/TextureRenderTarget2DArray.h"
 #include "Landscape.h"
 #include "LandscapeCircleHeightPatchPS.h"
+#include "LandscapeEditLayerMergeRenderContext.h"
 #include "LandscapeEditResourcesSubsystem.h" // ULandscapeScratchRenderTarget
 #include "LandscapeInfo.h"
 #include "LandscapePatchUtil.h" // GetHeightmapToWorld
 #include "LandscapeUtils.h" // IsVisibilityLayer
+#include "Materials/MaterialExpressionLandscapeVisibilityMask.h" 
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h" // AddCopyTexturePass
 #include "RenderingThread.h"
+#include "SystemTextures.h"
 #include "TextureResource.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(LandscapeCircleHeightPatch)
@@ -43,87 +46,114 @@ void ULandscapeCircleHeightPatch::OnComponentCreated()
 	}
 }
 
+#if WITH_EDITOR
 UTextureRenderTarget2D* ULandscapeCircleHeightPatch::RenderLayer_Native(const FLandscapeBrushParameters& InParameters, const FTransform& HeightmapCoordsToWorld)
 {
+	using namespace UE::Landscape;
+
 	// Circle height patch doesn't affect regular weightmap layers.
 	if ((bEditVisibility && (InParameters.LayerType != ELandscapeToolTargetType::Visibility)) || (!bEditVisibility && (InParameters.LayerType != ELandscapeToolTargetType::Heightmap)))
 	{
 		return InParameters.CombinedResult;
 	}
 
-	ApplyCirclePatch(InParameters.LayerType == ELandscapeToolTargetType::Visibility,
-		[CombinedResult = InParameters.CombinedResult] { return CombinedResult->GetResource()->GetTexture2DRHI(); }, 0, 
+	// We render in immediate mode for the legacy path so we use an immediate recorder :  
+	FRDGBuilderRecorder RDGBuilderRecorderImmediate;
+	ApplyCirclePatch(/*bInPerformBlending = */true, /*RenderParams = */nullptr, RDGBuilderRecorderImmediate, InParameters.LayerType == ELandscapeToolTargetType::Visibility,
+		InParameters.CombinedResult->GetResource(), 0,
 		FIntPoint(InParameters.CombinedResult->SizeX, InParameters.CombinedResult->SizeY),
-		HeightmapCoordsToWorld);
+		HeightmapCoordsToWorld, /*OutputAccess = */ERHIAccess::SRVMask); // in the legacy path the RT leaves as a SRV
 
 	return InParameters.CombinedResult;
 }
 
-#if WITH_EDITOR
-void ULandscapeCircleHeightPatch::RenderLayer(FRenderParams& InRenderParams)
+UE::Landscape::EditLayers::ERenderFlags ULandscapeCircleHeightPatch::GetRenderFlags(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const
+{
+	using namespace UE::Landscape::EditLayers;
+
+	return ERenderFlags::RenderMode_Recorded | ERenderFlags::BlendMode_SeparateBlend | ERenderFlags::RenderLayerGroup_SupportsGrouping;
+}
+
+bool ULandscapeCircleHeightPatch::CanGroupRenderLayerWith(TScriptInterface<ILandscapeEditLayerRenderer> InOtherRenderer) const
+{
+	UObject* OtherRenderer = InOtherRenderer.GetObject();
+	check(OtherRenderer != nullptr);
+	// Circle height patches are compatible with one another : 
+	return OtherRenderer->IsA<ULandscapeCircleHeightPatch>();
+}
+
+bool ULandscapeCircleHeightPatch::RenderLayer(UE::Landscape::EditLayers::FRenderParams& RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder)
 {
 	using namespace UE::Landscape::PatchUtil;
 	using namespace UE::Landscape::EditLayers;
 
-	FTransform HeightmapCoordsToWorld = GetHeightmapToWorld(InRenderParams.RenderAreaWorldTransform);
+	checkf(RDGBuilderRecorder.IsRecording(), TEXT("ERenderFlags::RenderMode_Recorded means the command recorder should be recording at this point"));
+	FTransform HeightmapCoordsToWorld = GetHeightmapToWorld(RenderParams.RenderAreaWorldTransform);
 
-	ULandscapeScratchRenderTarget* LandscapeRT = InRenderParams.MergeRenderContext->GetBlendRenderTargetWrite();
+	ULandscapeScratchRenderTarget* LandscapeRT = RenderParams.MergeRenderContext->GetBlendRenderTargetWrite();
 
-	const bool bIsHeightmapTarget = InRenderParams.MergeRenderContext->IsHeightmapMerge();
+	const bool bIsHeightmapTarget = RenderParams.MergeRenderContext->IsHeightmapMerge();
 	if (bIsHeightmapTarget)
 	{
 		UTextureRenderTarget2D* OutputToBlendInto = LandscapeRT->TryGetRenderTarget2D();
-		if (ensure(OutputToBlendInto))
-		{
-			// graph builder expects external textures to start as SRV
-			LandscapeRT->TransitionTo(ERHIAccess::SRVMask); 
-
-			ApplyCirclePatch(false, [OutputToBlendInto] { return OutputToBlendInto->GetResource()->GetTexture2DRHI(); },
-				0, InRenderParams.RenderAreaSectionRect.Size(), HeightmapCoordsToWorld);
-		}
-		return;
+		check(OutputToBlendInto != nullptr);
+		return ApplyCirclePatch(/*bInPerformBlending = */false, &RenderParams, RDGBuilderRecorder, /*bIsVisibilityLayer = */false, OutputToBlendInto->GetResource(),
+			0, RenderParams.RenderAreaSectionRect.Size(), HeightmapCoordsToWorld);
 	}
 
 	// If we got to here, we're not processing a heightmap, so we only need to do anything if the 
 	//  patch edits visibility.
 	if (!bEditVisibility)
 	{
-		return;
+		return false;
 	}
 
 	UTextureRenderTarget2DArray* TextureArray = LandscapeRT->TryGetRenderTarget2DArray();
-	if (!ensure(TextureArray))
-	{
-		return;
-	}
+	check(TextureArray != nullptr);
 
-	int32 NumLayers = InRenderParams.RenderGroupTargetLayerInfos.Num();
-	if (!ensure(TextureArray->Slices == NumLayers))
-	{
-		NumLayers = FMath::Min(NumLayers, TextureArray->Slices);
-	}
+	int32 NumLayers = RenderParams.TargetLayerGroupLayerInfos.Num();
+	check(LandscapeRT->GetEffectiveNumSlices() == NumLayers);
 
+	bool bDidRenderSomething = false;
 	for (int32 LayerIndex = 0; LayerIndex < NumLayers; ++LayerIndex)
 	{
-		if (UE::Landscape::IsVisibilityLayer(InRenderParams.RenderGroupTargetLayerInfos[LayerIndex]))
+		if (UE::Landscape::IsVisibilityLayer(RenderParams.TargetLayerGroupLayerInfos[LayerIndex]))
 		{
-			// graph builder expects external textures to start as SRV
-			LandscapeRT->TransitionTo(ERHIAccess::SRVMask);
-
-			ApplyCirclePatch(true, [TextureArray] { return TextureArray->GetResource()->GetTexture2DArrayRHI(); }, 
-				LayerIndex, InRenderParams.RenderAreaSectionRect.Size(), HeightmapCoordsToWorld);
+			bDidRenderSomething |= ApplyCirclePatch(/*bInPerformBlending = */false, &RenderParams, RDGBuilderRecorder, /*bIsVisibilityLayer = */true, TextureArray->GetResource(),
+				LayerIndex, RenderParams.RenderAreaSectionRect.Size(), HeightmapCoordsToWorld);
 		}
 	}
+	return bDidRenderSomething;
 }
-#endif // WITH_EDITOR
 
-void ULandscapeCircleHeightPatch::ApplyCirclePatch(bool bIsVisibilityLayer,
-	const TFunction<FRHITexture* ()>& RenderThreadLandscapeTextureGetter, int32 LandscapeTextureSliceIndex,
-	const FIntPoint& DestinationResolution, const FTransform & HeightmapCoordsToWorld)
+void ULandscapeCircleHeightPatch::BlendLayer(UE::Landscape::EditLayers::FRenderParams& RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder)
 {
+	using namespace UE::Landscape::EditLayers;
+
+	FBlendParams BlendParams;
+	if (RenderParams.MergeRenderContext->IsHeightmapMerge())
+	{
+		BlendParams.HeightmapBlendParams.BlendMode = EHeightmapBlendMode::AlphaBlend;
+	}
+	// Circle height patch only supports visibility (the others are using EWeightmapBlendMode::Passthrough): 
+	else if (bEditVisibility)
+	{
+		BlendParams.WeightmapBlendParams.Emplace(UMaterialExpressionLandscapeVisibilityMask::ParameterName, EWeightmapBlendMode::Additive);
+	}
+
+	// Then perform the generic blend : 
+	RenderParams.MergeRenderContext->GenericBlendLayer(BlendParams, RenderParams, RDGBuilderRecorder);
+}
+
+bool ULandscapeCircleHeightPatch::ApplyCirclePatch(bool bInPerformBlending, UE::Landscape::EditLayers::FRenderParams* RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder, bool bIsVisibilityLayer,
+	FTextureResource* InMergedLandscapeTextureResource, int32 LandscapeTextureSliceIndex,
+	const FIntPoint& DestinationResolution, const FTransform& HeightmapCoordsToWorld, ERHIAccess OutputAccess)
+{
+	using namespace UE::Landscape;
+
 	if (bEditVisibility != bIsVisibilityLayer)
 	{
-		return;
+		return false;
 	}
 
 	double ToHeightmapRadiusScale = GetComponentTransform().GetScale3D().X / HeightmapCoordsToWorld.GetScale3D().X;
@@ -136,81 +166,131 @@ void ULandscapeCircleHeightPatch::ApplyCirclePatch(bool bIsVisibilityLayer,
 	float HeightmapFalloff = Falloff * ToHeightmapRadiusScale + RadiusAdjustment;
 
 	FIntRect DestinationBounds(
-		FMath::Clamp(FMath::Floor(CenterInHeightmapCoordinates.X - HeightmapRadius - HeightmapFalloff), 
+		FMath::Clamp(FMath::Floor(CenterInHeightmapCoordinates.X - HeightmapRadius - HeightmapFalloff),
 			0, DestinationResolution.X),
-		FMath::Clamp(FMath::Floor(CenterInHeightmapCoordinates.Y - HeightmapRadius - HeightmapFalloff), 
+		FMath::Clamp(FMath::Floor(CenterInHeightmapCoordinates.Y - HeightmapRadius - HeightmapFalloff),
 			0, DestinationResolution.Y),
-		FMath::Clamp(FMath::CeilToInt(CenterInHeightmapCoordinates.X + HeightmapRadius + HeightmapFalloff) + 1, 
+		FMath::Clamp(FMath::CeilToInt(CenterInHeightmapCoordinates.X + HeightmapRadius + HeightmapFalloff) + 1,
 			0, DestinationResolution.X),
-		FMath::Clamp(FMath::CeilToInt(CenterInHeightmapCoordinates.Y + HeightmapRadius + HeightmapFalloff) + 1, 
+		FMath::Clamp(FMath::CeilToInt(CenterInHeightmapCoordinates.Y + HeightmapRadius + HeightmapFalloff) + 1,
 			0, DestinationResolution.Y));
 
 	if (DestinationBounds.Area() <= 0)
 	{
 		// Must be outside the landscape
-		return;
+		return false;
 	}
 
-	ENQUEUE_RENDER_COMMAND(LandscapeCircleHeightPatch)([RenderThreadLandscapeTextureGetter, LandscapeTextureSliceIndex, DestinationBounds,
-		CenterInHeightmapCoordinates, HeightmapRadius, HeightmapFalloff, bEditVisibility = bEditVisibility](FRHICommandListImmediate& RHICmdList)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeCircleHeightPatch);
+	FTextureResource* OutputResource = InMergedLandscapeTextureResource;
+	FString OutputResourceName = OutputResource->GetResourceName().ToString();
+	if (!bInPerformBlending)
+	{ 
+		check(RenderParams != nullptr);
+		ULandscapeScratchRenderTarget* WriteRT = RenderParams->MergeRenderContext->GetBlendRenderTargetWrite();
+	    // After this point, the render cannot fail so if we're the first in our render layer group to render, we can cycle the blend render targets and 
+	    //  start rendering in the write one : 
+	    if (RenderParams->NumSuccessfulRenderLayerStepsUntilBlendLayerStep == 0)
+	    {
+		    RenderParams->MergeRenderContext->CycleBlendRenderTargets(RDGBuilderRecorder);
+		    WriteRT = RenderParams->MergeRenderContext->GetBlendRenderTargetWrite();
+		    WriteRT->Clear(RDGBuilderRecorder);
+			check(WriteRT->GetCurrentState() == ERHIAccess::RTV);
+	    }
+		OutputResource = WriteRT->GetRenderTarget()->GetResource();
+		OutputResourceName = WriteRT->GetDebugName();
+	}
 
-		const TCHAR* OutputName = bEditVisibility ? TEXT("LandscapeCircleVisibilityPatchOutput") : TEXT("LandscapeCircleHeightPatchOutput");
-		const TCHAR* InputCopyName = bEditVisibility ? TEXT("LandscapeCircleVisibilityPatchInputCopy") : TEXT("LandscapeCircleHeightPatchInputCopy");
-
-		FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("ApplyLandscapeCirclePatch"));
-		
-		TRefCountPtr<IPooledRenderTarget> RenderTarget = CreateRenderTarget(RenderThreadLandscapeTextureGetter(), OutputName);
-		FRDGTextureRef DestinationTexture = GraphBuilder.RegisterExternalTexture(RenderTarget);
-
-		// Make a copy of the portion of our weightmap input that we're writing to so that we can 
-		//  read and write at the same time (needed for blending)
-		FRDGTextureDesc InputCopyDescription = DestinationTexture->Desc;
-		InputCopyDescription.Dimension = ETextureDimension::Texture2D;
-		InputCopyDescription.ArraySize = 1;
-		InputCopyDescription.NumMips = 1;
-		InputCopyDescription.Extent = DestinationBounds.Size();
-		FRDGTextureRef InputCopy = GraphBuilder.CreateTexture(InputCopyDescription, InputCopyName);
-
-		FRHICopyTextureInfo CopyTextureInfo;
-		CopyTextureInfo.SourceMipIndex = 0;
-		CopyTextureInfo.NumMips = 1;
-		CopyTextureInfo.SourceSliceIndex = LandscapeTextureSliceIndex;
-		CopyTextureInfo.NumSlices = 1;
-		CopyTextureInfo.SourcePosition = FIntVector(DestinationBounds.Min.X, DestinationBounds.Min.Y, 0);
-		CopyTextureInfo.Size = FIntVector(InputCopyDescription.Extent.X, InputCopyDescription.Extent.Y, 0);
-		AddCopyTexturePass(GraphBuilder, DestinationTexture, InputCopy, CopyTextureInfo);
-
-		FRDGTextureSRVRef InputCopySRV = GraphBuilder.CreateSRV(FRDGTextureSRVDesc::CreateForMipLevel(InputCopy, 0));
-
-		FLandscapeCircleHeightPatchPS::FParameters* ShaderParams = GraphBuilder.AllocParameters<FLandscapeCircleHeightPatchPS::FParameters>();
-		ShaderParams->InCenter = (FVector3f)CenterInHeightmapCoordinates;
-		ShaderParams->InRadius = HeightmapRadius;
-		ShaderParams->InFalloff = HeightmapFalloff;
-		ShaderParams->InSourceTexture = InputCopySRV;
-		ShaderParams->InSourceTextureOffset = DestinationBounds.Min;
-		ShaderParams->RenderTargets[0] = FRenderTargetBinding(DestinationTexture, ERenderTargetLoadAction::ENoAction, 
-			/*InMipIndex = */0, LandscapeTextureSliceIndex);
-
-		if (bEditVisibility)
+	auto RDGCommand =
+		[ OutputResource
+		, OutputResourceName
+		, LandscapeTextureSliceIndex
+		, DestinationBounds
+		, CenterInHeightmapCoordinates
+		, HeightmapRadius
+		, HeightmapFalloff
+		, bEditVisibility = bEditVisibility
+		, bInPerformBlending](FRDGBuilder& GraphBuilder)
 		{
-			FLandscapeCircleVisibilityPatchPS::AddToRenderGraph(GraphBuilder, ShaderParams, DestinationBounds);
-		}
-		else
-		{
-			FLandscapeCircleHeightPatchPS::AddToRenderGraph(GraphBuilder, ShaderParams, DestinationBounds);
-		}
+			TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeCircleHeightPatch);
 
-		GraphBuilder.Execute();
-	});
+			FRDGTextureRef DestinationTexture = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(OutputResource->TextureRHI, TEXT("OutputTexture")));
+			const TCHAR* OutputName = bEditVisibility ? TEXT("LandscapeCircleVisibilityPatchOutput") : TEXT("LandscapeCircleHeightPatchOutput");
+
+			FRDGTextureSRVRef InputCopySRV = nullptr;
+			if (bInPerformBlending)
+			{
+			    // Make a copy of the portion of our weightmap input that we're writing to so that we can 
+			    //  read and write at the same time (needed for blending)
+			    FRDGTextureDesc InputCopyDescription = DestinationTexture->Desc;
+			    InputCopyDescription.Dimension = ETextureDimension::Texture2D;
+			    InputCopyDescription.ArraySize = 1;
+			    InputCopyDescription.NumMips = 1;
+			    InputCopyDescription.Extent = DestinationBounds.Size();
+			    const TCHAR* InputCopyName = bEditVisibility ? TEXT("LandscapeCircleVisibilityPatchInputCopy") : TEXT("LandscapeCircleHeightPatchInputCopy");
+			    FRDGTextureRef InputCopy = GraphBuilder.CreateTexture(InputCopyDescription, InputCopyName);
+    
+			    FRHICopyTextureInfo CopyTextureInfo;
+			    CopyTextureInfo.SourceMipIndex = 0;
+			    CopyTextureInfo.NumMips = 1;
+			    CopyTextureInfo.SourceSliceIndex = LandscapeTextureSliceIndex;
+			    CopyTextureInfo.NumSlices = 1;
+			    CopyTextureInfo.SourcePosition = FIntVector(DestinationBounds.Min.X, DestinationBounds.Min.Y, 0);
+			    CopyTextureInfo.Size = FIntVector(InputCopyDescription.Extent.X, InputCopyDescription.Extent.Y, 0);
+			    AddCopyTexturePass(GraphBuilder, DestinationTexture, InputCopy, CopyTextureInfo);
+    
+			    InputCopySRV = GraphBuilder.CreateSRV(FRDGTextureSRVDesc::CreateForMipLevel(InputCopy, 0));
+			}
+
+			FLandscapeCircleHeightPatchPSBase::FParameters* ShaderParams = GraphBuilder.AllocParameters<FLandscapeCircleHeightPatchPSBase::FParameters>();
+			ShaderParams->InCenter = (FVector3f)CenterInHeightmapCoordinates;
+			ShaderParams->InRadius = HeightmapRadius;
+			ShaderParams->InFalloff = HeightmapFalloff;
+			
+			ShaderParams->InSourceTexture = GraphBuilder.CreateSRV(FRDGTextureSRVDesc::Create(GSystemTextures.GetBlackDummy(GraphBuilder)));
+			ShaderParams->InSourceTextureOffset = FIntPoint(ForceInit);
+			if (bInPerformBlending)
+			{
+				ShaderParams->InSourceTexture = InputCopySRV;
+				ShaderParams->InSourceTextureOffset = DestinationBounds.Min;
+			}
+
+			ShaderParams->RenderTargets[0] = FRenderTargetBinding(DestinationTexture, ERenderTargetLoadAction::ENoAction,
+				/*InMipIndex = */0, LandscapeTextureSliceIndex);
+
+			if (bEditVisibility)
+			{
+				if (bInPerformBlending)
+				{
+					FLandscapeCircleVisibilityPatchPS</*bPerformBlending = */true>::AddToRenderGraph(RDG_EVENT_NAME("RenderCircleVisibilityPatch -> %s", *OutputResourceName), GraphBuilder, ShaderParams, DestinationBounds);
+				}
+				else
+				{
+					FLandscapeCircleVisibilityPatchPS</*bPerformBlending = */false>::AddToRenderGraph(RDG_EVENT_NAME("RenderCircleVisibilityPatch -> %s", *OutputResourceName), GraphBuilder, ShaderParams, DestinationBounds);
+				}
+			}
+			else
+			{
+				if (bInPerformBlending)
+				{
+					FLandscapeCircleHeightPatchPS</*bPerformBlending = */true>::AddToRenderGraph(RDG_EVENT_NAME("RenderCircleHeightPatch -> %s", *OutputResourceName), GraphBuilder, ShaderParams, DestinationBounds);
+				}
+				else
+				{
+					FLandscapeCircleHeightPatchPS</*bPerformBlending = */false>::AddToRenderGraph(RDG_EVENT_NAME("RenderCircleHeightPatch -> %s", *OutputResourceName), GraphBuilder, ShaderParams, DestinationBounds);
+				}
+			}
+		};
+
+	// We need to specify the final state of the external texture to prevent the graph builder from transitioning it to SRVMask :
+	RDGBuilderRecorder.EnqueueRDGCommand(RDGCommand, { { InMergedLandscapeTextureResource, (OutputAccess == ERHIAccess::None) ? ERHIAccess::RTV : OutputAccess} });
+
+	return true;
 }
 
-#if WITH_EDITOR
-void ULandscapeCircleHeightPatch::GetRendererStateInfo(const ULandscapeInfo* InLandscapeInfo,
+void ULandscapeCircleHeightPatch::GetRendererStateInfo(const UE::Landscape::EditLayers::FMergeContext* InMergeContext,
 	FEditLayerTargetTypeState& OutSupported,
 	FEditLayerTargetTypeState& OutEnabled,
-	TArray<TSet<FName>>& OutRenderGroups) const
+	TArray<TBitArray<>>& OutTargetLayerGroups) const
 {
 	OutSupported.AddTargetType(bEditVisibility ? ELandscapeToolTargetType::Visibility
 		: ELandscapeToolTargetType::Heightmap);
@@ -226,7 +306,7 @@ FString ULandscapeCircleHeightPatch::GetEditLayerRendererDebugName() const
 	return FString::Printf(TEXT("%s:%s"), *GetOwner()->GetActorNameOrLabel(), *GetName());
 }
 
-TArray<UE::Landscape::EditLayers::FEditLayerRenderItem> ULandscapeCircleHeightPatch::GetRenderItems(const ULandscapeInfo* InLandscapeInfo) const
+TArray<UE::Landscape::EditLayers::FEditLayerRenderItem> ULandscapeCircleHeightPatch::GetRenderItems(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const
 {
 	using namespace UE::Landscape::EditLayers;
 
@@ -237,8 +317,7 @@ TArray<UE::Landscape::EditLayers::FEditLayerRenderItem> ULandscapeCircleHeightPa
 	// Figure out the extents of the patch. It will be radius + falloff + an adjustment if we're
 	//  trying to make the whole circle lie flat. The adjustment will be the size of one landscape
 	//  quad, but to be safe we'll make it two quads in each direction.
-	FVector3d LandscapeScale = InLandscapeInfo->LandscapeActor.IsValid() ?
-		InLandscapeInfo->LandscapeActor->GetActorTransform().GetScale3D() : FVector3d::Zero();
+	FVector3d LandscapeScale = InMergeContext->GetLandscape()->GetActorTransform().GetScale3D();
 	FVector2D Extents(2 * FMath::Max(LandscapeScale.X, LandscapeScale.Y) + Radius + Falloff);
 
 	FOOBox2D PatchArea(ComponentTransform, Extents);
@@ -246,11 +325,8 @@ TArray<UE::Landscape::EditLayers::FEditLayerRenderItem> ULandscapeCircleHeightPa
 	FInputWorldArea InputWorldArea = FInputWorldArea::CreateOOBox(PatchArea);
 	FOutputWorldArea OutputWorldArea = FOutputWorldArea::CreateOOBox(PatchArea);
 
-	FEditLayerTargetTypeState TargetInfo(bEditVisibility ? ELandscapeToolTargetTypeFlags::Visibility
-		: ELandscapeToolTargetTypeFlags::Heightmap);
-	FEditLayerRenderItem Item(TargetInfo, InputWorldArea, OutputWorldArea,
-		// ModifyExistingWeightmapsOnly: we want the patch to allocate the visibility layer if it needs to, in its region.
-		false);
+	FEditLayerTargetTypeState TargetInfo(InMergeContext, bEditVisibility ? ELandscapeToolTargetTypeFlags::Visibility : ELandscapeToolTargetTypeFlags::Heightmap);
+	FEditLayerRenderItem Item(TargetInfo, InputWorldArea, OutputWorldArea, /*bInModifyExistingWeightmapsOnly = */false); 
 	AffectedAreas.Add(Item);
 
 	return AffectedAreas;

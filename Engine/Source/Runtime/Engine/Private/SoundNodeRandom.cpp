@@ -95,6 +95,14 @@ void USoundNodeRandom::PostLoad()
 	FixHasBeenUsedArray();
 }
 
+void USoundNodeRandom::PostEditImport()
+{
+	Super::PostEditImport();
+	
+	FixWeightsArray();
+	FixHasBeenUsedArray();
+}
+
 int32 USoundNodeRandom::ChooseNodeIndex(FActiveSound& ActiveSound)
 {
 	int32 NodeIndex = 0;
@@ -228,7 +236,10 @@ void USoundNodeRandom::ParseNodes( FAudioDevice* AudioDevice, const UPTRINT Node
 		}
 
 		// set the node that has JUST played to be true so we don't repeat it
-		HasBeenUsed[NodeIndex] = true;
+		if (HasBeenUsed.IsValidIndex(NodeIndex))
+		{
+			HasBeenUsed[NodeIndex] = true;
+		}
 		NumRandomUsed = 1;
 	}
 

@@ -8,11 +8,11 @@
 #include "UObject/ObjectMacros.h"
 #include "UObject/ObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
+#include "AnimationModifier.h"
 
 #include "AnimationModifiersAssetUserData.generated.h"
 
 class FArchive;
-class UAnimationModifier;
 class UObject;
 template <typename T> struct TObjectPtr;
 
@@ -30,13 +30,16 @@ class ANIMATIONMODIFIERS_API UAnimationModifiersAssetUserData : public UAssetUse
 public:
 	UAnimationModifiersAssetUserData(const FObjectInitializer& ObjectInitializer);
 	const TArray<UAnimationModifier*>& GetAnimationModifierInstances() const;
+	
+	UFUNCTION(BlueprintCallable, Category=Animation, meta = (ScriptMethod))
+	static bool AddAnimationModifierOfClass(UAnimSequenceBase* AnimationSequenceBase, TSubclassOf<UAnimationModifier> InModifierClass);
 protected:	 
 	/** Begin UAssetUserData overrides */
 	virtual void PostLoad() override;
 	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;	
 	virtual void Serialize(FArchive& Ar) override;
 #if WITH_EDITOR
-	virtual void PostEditChangeOwner() override;
+	virtual void PostEditChangeOwner(const FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif // WITH_EDITOR
 	/** End UAssetUserData overrides */
 

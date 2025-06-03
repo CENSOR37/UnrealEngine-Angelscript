@@ -41,7 +41,7 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable, PCG_OverrideAliases="bUseComplexCollision"))
 	EPCGCollisionQueryFlag CollisionQueryFlag = EPCGCollisionQueryFlag::Simple;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Advanced")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, AdvancedDisplay)
 	bool bWarnIfAttributeCouldNotBeUsed = true;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Debug")
@@ -57,16 +57,17 @@ private:
 
 struct FPCGCreateCollisionContext : public FPCGContext, public IPCGAsyncLoadingContext
 {
-	~FPCGCreateCollisionContext();
-
 	struct InputMeshData
 	{
 		int InputIndex = INDEX_NONE;
 		TArray<FSoftObjectPath> MeshPaths;
-		UPCGCollisionWrapperData* Data = nullptr;
+		TObjectPtr<UPCGCollisionWrapperData> Data = nullptr;
 	};
 
 	TArray<InputMeshData> PerInputData;
+
+protected:
+	virtual void AddExtraStructReferencedObjects(FReferenceCollector& Collector) override;
 };
 
 class FPCGCreateCollisionDataElement : public IPCGElementWithCustomContext<FPCGCreateCollisionContext>
@@ -78,5 +79,6 @@ public:
 protected:
 	virtual bool PrepareDataInternal(FPCGContext* Context) const override;
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 	virtual EPCGElementExecutionLoopMode ExecutionLoopMode(const UPCGSettings* Settings) const override { return EPCGElementExecutionLoopMode::SinglePrimaryPin; }
 };

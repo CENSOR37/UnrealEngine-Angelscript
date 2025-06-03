@@ -160,7 +160,7 @@ private:
 	void ExecuteResetLocalizationId();
 
 	/** Handler for showing the cached list of localized texts stored in the package header */
-	void ExecuteShowLocalizationCache(const FString InPackageFilename);
+	void ExecuteShowLocalizationCache(const FAssetData InAsset, const FString InPackageFilename);
 
 	/** Handler for Export */
 	void ExecuteExport();
@@ -249,8 +249,3 @@ private:
 	/** */
 	int32 ChunkIDSelected = 0;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "Input/Reply.h"
-#endif

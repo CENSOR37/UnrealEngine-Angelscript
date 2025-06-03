@@ -55,6 +55,9 @@
 #include "ActorFactories/ActorFactoryPlanarReflection.h"
 #include "SPlacementModeTools.h"
 #include "AssetSelection.h"
+#include "PlacementModeLog.h"
+
+#define LOCTEXT_NAMESPACE "PlacementMode"
 
 namespace PlacementModeModuleLocals
 {
@@ -85,7 +88,7 @@ TOptional<FLinearColor> GetBasicShapeColorOverride()
 }
 
 FPlacementModeModule::FPlacementModeModule()
-	: CategoryPermissionList(MakeShareable(new FNamePermissionList()))
+	: CategoryPermissionList(MakeShared<FNamePermissionList>())
 {
 	CategoryPermissionList->OnFilterChanged().AddRaw(this, &FPlacementModeModule::OnCategoryPermissionListChanged);
 }
@@ -119,7 +122,7 @@ void FPlacementModeModule::StartupModule()
 
 	RegisterPlacementCategory(
 		FPlacementCategoryInfo(
-			NSLOCTEXT("PlacementMode", "Favorites", "Favorites"),
+			LOCTEXT("Favorites", "Favorites"),
 			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Favorites.Small"),
 			FBuiltInPlacementCategories::Favorites(),
 			TEXT("Favorites"),
@@ -129,7 +132,7 @@ void FPlacementModeModule::StartupModule()
 	
 	RegisterPlacementCategory(
 		FPlacementCategoryInfo(
-			NSLOCTEXT("PlacementMode", "RecentlyPlaced", "Recent"),
+			LOCTEXT("RecentlyPlaced", "Recent"),
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlacementBrowser.Icons.Recent"),
 			FBuiltInPlacementCategories::RecentlyPlaced(),
 			TEXT("PMRecentlyPlaced"),
@@ -143,7 +146,7 @@ void FPlacementModeModule::StartupModule()
 		FName CategoryName = FBuiltInPlacementCategories::Basic();
 		RegisterPlacementCategory(
 			FPlacementCategoryInfo(
-				NSLOCTEXT("PlacementMode", "Basic", "Basic"),
+				LOCTEXT("Basic", "Basic"),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlacementBrowser.Icons.Basic"),
 				CategoryName,
 				TEXT("PMBasic"),
@@ -152,14 +155,14 @@ void FPlacementModeModule::StartupModule()
 		);
 
 		FPlacementCategory* Category = Categories.Find(CategoryName);
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryEmptyActor::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryCharacter::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryPawn::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryPointLight::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryPlayerStart::StaticClass(), SortOrder += 10)));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryEmptyActor::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryCharacter::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryPawn::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryPointLight::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryPlayerStart::StaticClass(), SortOrder += 10));
 	
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryTriggerBox::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryTriggerSphere::StaticClass(), SortOrder += 10)));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryTriggerBox::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryTriggerSphere::StaticClass(), SortOrder += 10));
 	}
 
 	{
@@ -167,7 +170,7 @@ void FPlacementModeModule::StartupModule()
 		FName CategoryName = FBuiltInPlacementCategories::Lights();
 		RegisterPlacementCategory(
 			FPlacementCategoryInfo(
-				NSLOCTEXT("PlacementMode", "Lights", "Lights"),
+				LOCTEXT("Lights", "Lights"),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlacementBrowser.Icons.Lights"),
 				CategoryName,
 				TEXT("PMLights"),
@@ -176,11 +179,11 @@ void FPlacementModeModule::StartupModule()
 		);
 
 		FPlacementCategory* Category = Categories.Find(CategoryName);
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryDirectionalLight::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryPointLight::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactorySpotLight::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryRectLight::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactorySkyLight::StaticClass(), SortOrder += 10)));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryDirectionalLight::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryPointLight::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactorySpotLight::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryRectLight::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactorySkyLight::StaticClass(), SortOrder += 10));
 	}
 
 	{
@@ -189,48 +192,48 @@ void FPlacementModeModule::StartupModule()
 		FName CategoryName = FBuiltInPlacementCategories::Shapes();
 		RegisterPlacementCategory(
 			FPlacementCategoryInfo(
-				NSLOCTEXT("PlacementMode", "Shapes", "Shapes"),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.Cube"),
+				LOCTEXT("Shapes", "Shapes"),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlacementBrowser.Icons.Shapes"),
 				CategoryName,
 				TEXT("PMShapes"),
 				25	
 				)
 			);
 
-		static const FText CubeText = NSLOCTEXT("PlacementMode", "Cube", "Cube");
-		static const FText SphereText = NSLOCTEXT("PlacementMode", "Sphere", "Sphere");
-		static const FText CylinderText = NSLOCTEXT("PlacementMode", "Cylinder", "Cylinder");
-		static const FText ConeText = NSLOCTEXT("PlacementMode", "Cone", "Cone");
-		static const FText PlaneText = NSLOCTEXT("PlacementMode", "Plane", "Plane");
+		static const FText CubeText = LOCTEXT("Cube", "Cube");
+		static const FText SphereText = LOCTEXT("Sphere", "Sphere");
+		static const FText CylinderText = LOCTEXT("Cylinder", "Cylinder");
+		static const FText ConeText = LOCTEXT("Cone", "Cone");
+		static const FText PlaneText = LOCTEXT("Plane", "Plane");
 
 		FPlacementCategory* Category = Categories.Find(CategoryName);
 		// Cube
 		{
-			TSharedPtr<FPlaceableItem> Cube = MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCube.ToString())), FName("ClassThumbnail.Cube"), FName("ClassIcon.Cube"), BasicShapeColorOverride, SortOrder += 10, CubeText));
+			TSharedPtr<FPlaceableItem> Cube = MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCube.ToString())), FName("ClassThumbnail.Cube"), FName("ClassIcon.Cube"), BasicShapeColorOverride, SortOrder += 10, CubeText);
 			ManuallyCreatedPlaceableItems.Add(MakePlacementInfo(*Cube), Cube);
 			Category->Items.Add(CreateID(), Cube);
 		}
 		// Sphere
 		{
-			TSharedPtr<FPlaceableItem> Sphere = MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicSphere.ToString())), FName("ClassThumbnail.Sphere"), FName("ClassIcon.Sphere"), BasicShapeColorOverride, SortOrder += 10, SphereText));
+			TSharedPtr<FPlaceableItem> Sphere = MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicSphere.ToString())), FName("ClassThumbnail.Sphere"), FName("ClassIcon.Sphere"), BasicShapeColorOverride, SortOrder += 10, SphereText);
 			ManuallyCreatedPlaceableItems.Add(MakePlacementInfo(*Sphere), Sphere);
 			Category->Items.Add(CreateID(), Sphere);
 		}
 		// Cylinder
 		{
-			TSharedPtr<FPlaceableItem> Cylinder = MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCylinder.ToString())), FName("ClassThumbnail.Cylinder"), FName("ClassIcon.Cylinder"), BasicShapeColorOverride, SortOrder += 10, CylinderText));
+			TSharedPtr<FPlaceableItem> Cylinder = MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCylinder.ToString())), FName("ClassThumbnail.Cylinder"), FName("ClassIcon.Cylinder"), BasicShapeColorOverride, SortOrder += 10, CylinderText);
 			ManuallyCreatedPlaceableItems.Add(MakePlacementInfo(*Cylinder), Cylinder);
 			Category->Items.Add(CreateID(), Cylinder);
 		}
 		// Cone
 		{
-			TSharedPtr<FPlaceableItem> Cone = MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCone.ToString())), FName("ClassThumbnail.Cone"), FName("ClassIcon.Cone"), BasicShapeColorOverride, SortOrder += 10, ConeText));
+			TSharedPtr<FPlaceableItem> Cone = MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCone.ToString())), FName("ClassThumbnail.Cone"), FName("ClassIcon.Cone"), BasicShapeColorOverride, SortOrder += 10, ConeText);
 			ManuallyCreatedPlaceableItems.Add(MakePlacementInfo(*Cone), Cone);
 			Category->Items.Add(CreateID(), Cone);
 		}
 		// Plane
 		{
-			TSharedPtr<FPlaceableItem> Plane = MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicPlane.ToString())), FName("ClassThumbnail.Plane"), FName("ClassIcon.Plane"), BasicShapeColorOverride, SortOrder += 10, PlaneText));
+			TSharedPtr<FPlaceableItem> Plane = MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicPlane.ToString())), FName("ClassThumbnail.Plane"), FName("ClassIcon.Plane"), BasicShapeColorOverride, SortOrder += 10, PlaneText);
 			ManuallyCreatedPlaceableItems.Add(MakePlacementInfo(*Plane), Plane);
 			Category->Items.Add(CreateID(), Plane);
 		}
@@ -241,32 +244,32 @@ void FPlacementModeModule::StartupModule()
 		FName CategoryName = FBuiltInPlacementCategories::Visual();
 
 		FPlacementCategoryInfo VfxCategoryInfo = FPlacementCategoryInfo(
-				NSLOCTEXT("PlacementMode", "VisualEffects", "Visual Effects"),
+				LOCTEXT("VisualEffects", "Visual Effects"),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlacementBrowser.Icons.VisualEffects"),
 				CategoryName,
 				TEXT("PMVisual"),
 				30
 			);
-		VfxCategoryInfo.ShortDisplayName = NSLOCTEXT("PlacementMode", "VisualEffectsShortCategoryName", "VFX");
+		VfxCategoryInfo.ShortDisplayName = LOCTEXT("VisualEffectsShortCategoryName", "VFX");
 		RegisterPlacementCategory(MoveTemp(VfxCategoryInfo));
 
 		UActorFactory* PPFactory = GEditor->FindActorFactoryByClassForActorClass(UActorFactoryBoxVolume::StaticClass(), APostProcessVolume::StaticClass());
 
 		FPlacementCategory* Category = Categories.Find(CategoryName);
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(PPFactory, FAssetData(APostProcessVolume::StaticClass()), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactorySkyAtmosphere::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryVolumetricCloud::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryExponentialHeightFog::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryLocalFogVolume::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactorySphereReflectionCapture::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryBoxReflectionCapture::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryPlanarReflection::StaticClass(), SortOrder += 10)));
-		Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryDeferredDecal::StaticClass(), SortOrder += 10)));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(PPFactory, FAssetData(APostProcessVolume::StaticClass()), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactorySkyAtmosphere::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryVolumetricCloud::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryExponentialHeightFog::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryLocalFogVolume::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactorySphereReflectionCapture::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryBoxReflectionCapture::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryPlanarReflection::StaticClass(), SortOrder += 10));
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryDeferredDecal::StaticClass(), SortOrder += 10));
 	}
 
 	RegisterPlacementCategory(
 		FPlacementCategoryInfo(
-			NSLOCTEXT("PlacementMode", "Volumes", "Volumes"),
+			LOCTEXT("Volumes", "Volumes"),
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlacementBrowser.Icons.Volumes"),
 			FBuiltInPlacementCategories::Volumes(),
 			TEXT("PMVolumes"),
@@ -276,7 +279,7 @@ void FPlacementModeModule::StartupModule()
 
 	RegisterPlacementCategory(
 		FPlacementCategoryInfo(
-			NSLOCTEXT("PlacementMode", "AllClasses", "All"),
+			LOCTEXT("AllClasses", "All"),
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "PlacementBrowser.Icons.All"),
 			FBuiltInPlacementCategories::AllClasses(),
 			TEXT("PMAllClasses"),
@@ -342,7 +345,7 @@ void FPlacementModeModule::StartupModule()
 		
 		UToolMenu* ContentMenu = UToolMenus::Get()->ExtendMenu("LevelEditor.LevelEditorToolBar.AddQuickMenu");
 		FName CreateSectionName = TEXT("PMQCreateMenu");
-		FText CreateSectionDisplayName = NSLOCTEXT("PlacementMode", "PMQCreateMenu", "Place Actors");
+		FText CreateSectionDisplayName = LOCTEXT("PMQCreateMenu", "Place Actors");
 
 		GenerateCategorySubMenu(ContentMenu, CreateSectionName, CreateSectionDisplayName, FBuiltInPlacementCategories::Basic());
 
@@ -506,7 +509,9 @@ void FPlacementModeModule::OnInitialAssetsScanComplete()
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
 	AssetRegistry.OnAssetAdded().AddRaw(this, &FPlacementModeModule::OnAssetAdded);
 	AssetRegistry.OnFilesLoaded().RemoveAll(this);
-
+	
+	RegenerateItemsForCategory(FBuiltInPlacementCategories::AllClasses());
+	UE_LOG(LogPlacementMode, Display, TEXT("The Asset Registry is done with its initial scan, the list of placeable classes has been updated."))
 	AllPlaceableAssetsChanged.Broadcast();
 }
 
@@ -764,7 +769,7 @@ void FPlacementModeModule::RefreshRecentlyPlaced()
 			continue;
 		}
 
-		TSharedPtr<FPlaceableItem> Ptr = MakeShareable(new FPlaceableItem(Factory, AssetData));
+		TSharedPtr<FPlaceableItem> Ptr = MakeShared<FPlaceableItem>(Factory, AssetData);
 		Category->Items.Add(CreateID(), Ptr);
 	}
 }
@@ -790,7 +795,7 @@ void FPlacementModeModule::RefreshVolumes()
 			Class->ClassGeneratedBy == nullptr)
 		{
 			UActorFactory* Factory = GEditor->FindActorFactoryByClassForActorClass(UActorFactoryBoxVolume::StaticClass(), Class);
-			Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(Factory, FAssetData(Class))));
+			Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(Factory, FAssetData(Class)));
 		}
 	}
 }
@@ -804,6 +809,13 @@ void FPlacementModeModule::RefreshAllPlaceableClasses()
 		return;
 	}
 
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("FPlacementModeModule::RefreshAllPlaceableClasses");
+	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+	if (AssetRegistry.IsLoadingAssets())
+	{
+		UE_LOG(LogPlacementMode, Display, TEXT("The Asset Registry is not yet fully loaded so some placeable classes might be missing."))
+	}
+	
 	Category->Items.Reset();
 
 
@@ -816,36 +828,109 @@ void FPlacementModeModule::RefreshAllPlaceableClasses()
 	}
 
 	// Manually add some special cases that aren't added below
-	Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryEmptyActor::StaticClass())));
-	Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryCharacter::StaticClass())));
-	Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryPawn::StaticClass())));
-	Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCube.ToString())), FName("ClassThumbnail.Cube"), FName("ClassIcon.Cube"), GetBasicShapeColorOverride(), TOptional<int32>(), NSLOCTEXT("PlacementMode", "Cube", "Cube"))));
-	Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicSphere.ToString())), FName("ClassThumbnail.Sphere"), FName("ClassIcon.Sphere"), GetBasicShapeColorOverride(), TOptional<int32>(), NSLOCTEXT("PlacementMode", "Sphere", "Sphere"))));
-	Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCylinder.ToString())), FName("ClassThumbnail.Cylinder"), FName("ClassIcon.Cylinder"), GetBasicShapeColorOverride(), TOptional<int32>(), NSLOCTEXT("PlacementMode", "Cylinder", "Cylinder"))));
-	Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCone.ToString())), FName("ClassThumbnail.Cone"), FName("ClassIcon.Cone"), GetBasicShapeColorOverride(), TOptional<int32>(), NSLOCTEXT("PlacementMode", "Cone", "Cone"))));
-	Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicPlane.ToString())), FName("ClassThumbnail.Plane"), FName("ClassIcon.Plane"), GetBasicShapeColorOverride(), TOptional<int32>(), NSLOCTEXT("PlacementMode", "Plane", "Plane"))));
+	Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryEmptyActor::StaticClass()));
+	Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryCharacter::StaticClass()));
+	Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryPawn::StaticClass()));
+	Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCube.ToString())), FName("ClassThumbnail.Cube"), FName("ClassIcon.Cube"), GetBasicShapeColorOverride(), TOptional<int32>(), LOCTEXT("Cube", "Cube")));
+	Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicSphere.ToString())), FName("ClassThumbnail.Sphere"), FName("ClassIcon.Sphere"), GetBasicShapeColorOverride(), TOptional<int32>(), LOCTEXT("Sphere", "Sphere")));
+	Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCylinder.ToString())), FName("ClassThumbnail.Cylinder"), FName("ClassIcon.Cylinder"), GetBasicShapeColorOverride(), TOptional<int32>(), LOCTEXT("Cylinder", "Cylinder")));
+	Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicCone.ToString())), FName("ClassThumbnail.Cone"), FName("ClassIcon.Cone"), GetBasicShapeColorOverride(), TOptional<int32>(), LOCTEXT("Cone", "Cone")));
+	Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(*UActorFactoryBasicShape::StaticClass(), FAssetData(LoadObject<UStaticMesh>(nullptr, *UActorFactoryBasicShape::BasicPlane.ToString())), FName("ClassThumbnail.Plane"), FName("ClassIcon.Plane"), GetBasicShapeColorOverride(), TOptional<int32>(), LOCTEXT("Plane", "Plane")));
 
+	// Below, we will be checking if the actor factory classes inherit from certain classes, but these actor factory classes might not be loaded
+	// To handle this, we retrieve the derived classes via the Asset Registry
+	TSet<FTopLevelAssetPath> DerivedActorClassNames, DerivedVolumeClassNames, DerivedBrushClassNames;
+	AssetRegistry.GetDerivedClassNames({ AActor::StaticClass()->GetClassPathName() }, {}, DerivedActorClassNames);
+	AssetRegistry.GetDerivedClassNames({ AVolume::StaticClass()->GetClassPathName() }, {}, DerivedVolumeClassNames);
+	AssetRegistry.GetDerivedClassNames({ ABrush::StaticClass()->GetClassPathName() }, {}, DerivedBrushClassNames);
+	
 	// Make a map of UClasses to ActorFactories that support them
 	const TArray< UActorFactory *>& ActorFactories = GEditor->ActorFactories;
-	TMap<UClass*, UActorFactory*> ActorFactoryMap;
+	TMap<FTopLevelAssetPath, UActorFactory*> ActorFactoryPathMap;
+	FAssetData NoAssetData;
+	FText UnusedErrorMessage;
 	for (int32 FactoryIdx = 0; FactoryIdx < ActorFactories.Num(); ++FactoryIdx)
 	{
 		UActorFactory* ActorFactory = ActorFactories[FactoryIdx];
-
-		if (ActorFactory)
+		if (!ActorFactory)
 		{
-			ActorFactoryMap.Add(ActorFactory->GetDefaultActorClass(FAssetData()), ActorFactory);
+			continue;
 		}
-	}
+		
+		FTopLevelAssetPath ActorClassPath{};
+		if (ActorFactory->NewActorClass)
+		{
+			ActorClassPath = ActorFactory->NewActorClass->GetClassPathName();
+		}
+		else if (!ActorFactory->NewActorClassName.IsEmpty())
+		{
+			if (FPackageName::IsShortPackageName(ActorFactory->NewActorClassName))
+			{
+				// We cannot create a FTopLevelAssetPath from a short package name so we try resolving the name, which is what would happen if we were using
+				// UActorFactory::GetDefaultActorClass. The parameters for ResolveName are the same to the ones used in StaticLoadObject, but without raising errors
+				UObject* OuterPackage = nullptr;
+				FString ResolvedName = ActorFactory->NewActorClassName;
+				if (ResolveName(OuterPackage, ResolvedName, true, false, LOAD_NoWarn))
+				{
+					ActorClassPath = FTopLevelAssetPath{ OuterPackage->GetFName(), FName{ResolvedName} };
+				}
+			}
+			else
+			{
+				ActorClassPath = FTopLevelAssetPath{ ActorFactory->NewActorClassName };
+			}
+		}
 
-	FAssetData NoAssetData;
-	FText UnusedErrorMessage;
+		// This is the equivalent check as the one in the loop below but using the cached data from the asset registry:
+		// We only want an Actor that is not a Brush unless it is a Volume
+		if (!DerivedActorClassNames.Contains(ActorClassPath) ||
+			(DerivedBrushClassNames.Contains(ActorClassPath) && !DerivedVolumeClassNames.Contains(ActorClassPath)))
+		{
+			continue;
+		}
+		
+		const bool bSkipARFilteredAssets = false; // Allow the retrieval of BlueprintGeneratedClasses
+		FAssetData ActorClassAssetData = AssetRegistry.GetAssetByObjectPath(FSoftObjectPath{ActorClassPath}, false, bSkipARFilteredAssets);
+
+		// Only Blueprint classes might not be loaded at this point
+		int32 BPClassFlagsInt;
+		if (!ActorClassAssetData.GetTagValue(FBlueprintTags::ClassFlags, BPClassFlagsInt) || ActorClassAssetData.IsAssetLoaded())
+		{
+			// If the class is already loaded, it will be picked up in the class iterator loop below
+			ActorFactoryPathMap.Add(ActorClassPath, ActorFactory);
+			continue; 
+		}
+			
+		const EClassFlags BPClassFlags = static_cast<EClassFlags>(BPClassFlagsInt);
+		if (EnumHasAllFlags(BPClassFlags, CLASS_NotPlaceable) ||
+			EnumHasAnyFlags(BPClassFlags, CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+		{
+			continue;
+		}
+
+		const bool bIsVolume = DerivedVolumeClassNames.Contains(ActorClassPath);
+		if (bIsVolume)
+		{
+			// Retrieving the ActorFactory for a volume requires a call to GEditor->FindActorFactoryByClassForActorClass which requires the class
+			// to be loaded to access its default actor. We therefore need to load the class here, but now that the class is loaded, we will defer
+			// the processing of this Volume to the loop of loaded classes below, otherwise we would double up the entry for this AssetClass.
+			const UClass* AssetClass = Cast<UClass>(ActorClassAssetData.GetAsset());
+			ActorFactoryPathMap.Add(ActorClassPath, ActorFactory);
+			continue; 
+		}
+		else if (ActorFactory && !ActorFactory->CanCreateActorFrom(NoAssetData, UnusedErrorMessage))
+		{
+			continue;
+		}
+			
+		Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(ActorFactory, ActorClassAssetData));
+	}
 
 	// Add loaded classes
 	for (TObjectIterator<UClass> ClassIt; ClassIt; ++ClassIt)
 	{
 		// Don't offer skeleton classes
-		bool bIsSkeletonClass = FKismetEditorUtilities::IsClassABlueprintSkeleton(*ClassIt);
+		const bool bIsSkeletonClass = FKismetEditorUtilities::IsClassABlueprintSkeleton(*ClassIt);
 
 		if (!ClassIt->HasAllClassFlags(CLASS_NotPlaceable) &&
 			!ClassIt->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists) &&
@@ -853,11 +938,10 @@ void FPlacementModeModule::RefreshAllPlaceableClasses()
 			(!ClassIt->IsChildOf(ABrush::StaticClass()) || ClassIt->IsChildOf(AVolume::StaticClass())) &&
 			!bIsSkeletonClass)
 		{
-			UActorFactory* ActorFactory = ActorFactoryMap.FindRef(*ClassIt);
+			UActorFactory* ActorFactory = ActorFactoryPathMap.FindRef(ClassIt->GetClassPathName());
 
-			const bool IsVolume = ClassIt->IsChildOf(AVolume::StaticClass());
-
-			if (IsVolume)
+			const bool bIsVolume = ClassIt->IsChildOf(AVolume::StaticClass());
+			if (bIsVolume)
 			{
 				ActorFactory = GEditor->FindActorFactoryByClassForActorClass(UActorFactoryBoxVolume::StaticClass(), *ClassIt);
 			}
@@ -866,7 +950,7 @@ void FPlacementModeModule::RefreshAllPlaceableClasses()
 				continue;
 			}
 
-			Category->Items.Add(CreateID(), MakeShareable(new FPlaceableItem(ActorFactory, FAssetData(*ClassIt))));
+			Category->Items.Add(CreateID(), MakeShared<FPlaceableItem>(ActorFactory, FAssetData(*ClassIt)));
 		}
 	}
 
@@ -941,3 +1025,5 @@ void FPlacementModeModule::OnCategoryPermissionListChanged()
 {
 	PlacementModeCategoryListChanged.Broadcast();
 }
+
+#undef LOCTEXT_NAMESPACE

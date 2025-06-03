@@ -54,7 +54,7 @@ public:
 	UE_DEPRECATED(5.4, "InnerName has been deprecated and replaced by GetType(). If Type is ArrayProperty/SetProperty/MapProperty/OptionalProperty then InnerType is GetType().GetParameterName(0).")
 	FName	InnerType;	// Inner type if FArrayProperty, FSetProperty, FMapProperty, or OptionalProperty
 	UE_DEPRECATED(5.4, "ValueName has been deprecated and replaced by GetType(). If Type is MapProperty then ValueType is GetType().GetParameterName(1).")
-	FName	ValueType;	// Value type if UMapPropery
+	FName	ValueType;	// Value type if UMapProperty
 	int32	Size = 0;   // Property size.
 	int32	ArrayIndex = INDEX_NONE; // Index if an array; else 0.
 	int64	SizeOffset = INDEX_NONE; // location in stream of tag size member
@@ -126,7 +126,3 @@ private:
 
 	static thread_local const FPropertyTag* CurrentPropertyTag;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

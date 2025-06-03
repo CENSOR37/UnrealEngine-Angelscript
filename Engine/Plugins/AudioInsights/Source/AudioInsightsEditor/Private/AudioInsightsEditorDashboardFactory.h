@@ -31,10 +31,11 @@ namespace UE::Audio::Insights
 	private:
 		void OnWorldRegisteredToAudioDevice(const UWorld* InWorld, ::Audio::FDeviceId InDeviceId);
 		void OnWorldUnregisteredFromAudioDevice(const UWorld* InWorld, ::Audio::FDeviceId InDeviceId);
+
+		void OnDeviceCreated(::Audio::FDeviceId InDeviceId);
 		void OnDeviceDestroyed(::Audio::FDeviceId InDeviceId);
 
 		void OnPIEStarted(bool bSimulating);
-		void OnPostPIEStarted(bool bSimulating);
 		void OnPIEStopped(bool bSimulating);
 
 		void RefreshDeviceSelector();
@@ -43,6 +44,7 @@ namespace UE::Audio::Insights
 		TSharedRef<SWidget> MakeMenuBarWidget();
 		TSharedRef<SWidget> MakeMainToolbarWidget();
 
+		void StartTraceAnalysis(const TObjectPtr<const UWorld> InWorld, const ::Audio::FDeviceId InDeviceId);
 		void InitDelegates();
 		TSharedRef<FTabManager::FLayout> GetDefaultTabLayout();
 
@@ -52,16 +54,16 @@ namespace UE::Audio::Insights
 		TSharedRef<FTabManager::FLayout> LoadLayoutFromConfig();
 		void SaveLayoutToConfig();
 
-		FDelegateHandle OnDeviceDestroyedHandle;
 		FDelegateHandle OnWorldRegisteredToAudioDeviceHandle;
 		FDelegateHandle OnWorldUnregisteredFromAudioDeviceHandle;
 
+		FDelegateHandle OnDeviceCreatedHandle;
+		FDelegateHandle OnDeviceDestroyedHandle;
+
 		FDelegateHandle OnPIEStartedHandle;
-		FDelegateHandle OnPostPIEStartedHandle;
 		FDelegateHandle OnPIEStoppedHandle;
 
-		bool bStartWithPIE = true;
-		bool bStopWithPIE = true;
+		bool bOnlyTraceAudioChannels = false;
 
 		TSharedPtr<FTabManager> DashboardTabManager;
 		TSharedPtr<FWorkspaceItem> DashboardWorkspace;

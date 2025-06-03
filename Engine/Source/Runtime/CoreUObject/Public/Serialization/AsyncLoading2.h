@@ -22,6 +22,9 @@
 #include "UObject/ObjectMacros.h"
 #include "UObject/ObjectResource.h"
 #include "UObject/ObjectVersion.h"
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#include "VerseVM/VVMUniqueString.h"
+#endif
 
 class FArchive;
 class FIoDispatcher;
@@ -76,6 +79,7 @@ class FPackageObjectIndex
 	inline explicit FPackageObjectIndex(EType InType, uint64 InId) : TypeAndId((uint64(InType) << TypeShift) | InId) {}
 
 	COREUOBJECT_API static uint64 GenerateImportHashFromObjectPath(const FStringView& ObjectPath);
+	COREUOBJECT_API static uint64 GenerateImportHashFromVersePath(FUtf8StringView VersePath);
 
 public:
 	FPackageObjectIndex() = default;
@@ -88,6 +92,17 @@ public:
 	inline static FPackageObjectIndex FromScriptPath(const FStringView& ScriptObjectPath)
 	{
 		return FPackageObjectIndex(ScriptImport, GenerateImportHashFromObjectPath(ScriptObjectPath));
+	}
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	inline static FPackageObjectIndex FromVersePath(Verse::VUniqueString* VersePath)
+	{
+		return FromVersePath(VersePath->AsStringView());
+	}
+#endif
+	inline static FPackageObjectIndex FromVersePath(FUtf8StringView VersePath)
+	{
+		return FPackageObjectIndex(ScriptImport, GenerateImportHashFromVersePath(VersePath));
 	}
 
 	inline static FPackageObjectIndex FromPackageImportRef(const FPackageImportReference& PackageImportRef)
@@ -242,6 +257,17 @@ enum class EExportFilterFlags : uint8
 	NotForClient,
 	NotForServer
 };
+static const TCHAR* LexToString(EExportFilterFlags Flags)
+{
+	switch (Flags)
+	{
+		case EExportFilterFlags::NotForServer: return TEXT("NotForServer");
+		case EExportFilterFlags::NotForClient: return TEXT("NotForClient");
+		case EExportFilterFlags::None: return TEXT("None");
+		default: checkNoEntry();
+	}
+	return TEXT("");
+}
 
 enum class EZenPackageVersion : uint32
 {
@@ -288,6 +314,12 @@ struct FZenPackageSummary
 	int32 DependencyBundleHeadersOffset;
 	int32 DependencyBundleEntriesOffset;
 	int32 ImportedPackageNamesOffset;
+};
+
+struct FZenPackageCellOffsets
+{
+	int32 CellImportMapOffset;
+	int32 CellExportMapOffset;
 };
 
 /**
@@ -359,6 +391,16 @@ struct FExportMapEntry
 
 	COREUOBJECT_API friend FArchive& operator<<(FArchive& Ar, FExportMapEntry& ExportMapEntry);
 };
+struct FCellExportMapEntry
+{
+	uint64 CookedSerialOffset = 0;
+	uint64 CookedSerialLayoutSize = 0;
+	uint64 CookedSerialSize = 0;
+	FMappedName CppClassInfo;
+	uint64 PublicExportHash;
+
+	COREUOBJECT_API friend FArchive& operator<<(FArchive& Ar, FCellExportMapEntry& CellExportMapEntry);
+};
 
 struct FBulkDataMapEntry
 {
@@ -378,7 +420,12 @@ static_assert(sizeof(FBulkDataCookedIndex) == sizeof(uint8));
 // We don't want to grow the size of FBulkDataMapEntry accidently
 static_assert(sizeof(FBulkDataMapEntry) <= 32, "The memory layout of FBulkDataMapEntry now exceeds 32 bytes, was this intended?");
 
-COREUOBJECT_API void FindAllRuntimeScriptPackages(TArray<UPackage*>& OutPackages);
+struct FRuntimeScriptPackages
+{
+	TArray<UPackage*> Script;
+	TArray<UPackage*> VerseVNI;
+};
+COREUOBJECT_API void FindAllRuntimeScriptPackages(FRuntimeScriptPackages& OutPackages);
 
 /**
  * Creates a new instance of the AsyncPackageLoader #2.

@@ -13,6 +13,8 @@
 
 #include "Elements/Framework/TypedElementSelectionSet.h"
 
+struct FRotationContext;
+class UEditorTransformGizmoContextObject;
 class ITypedElementWorldInterface;
 class FCanvas;
 class FEditorViewportClient;
@@ -139,6 +141,7 @@ public:
 	UNREALED_API FMatrix GetCustomInputCoordinateSystem() const;
 	UNREALED_API FMatrix GetLocalCoordinateSystem() const;
 	UNREALED_API FMatrix GetParentSpaceCoordinateSystem() const;
+	UNREALED_API FMatrix GetExplicitCoordinateSystem() const;
 	
 	/** 
 	 * Returns true if the passed in editor mode is active 
@@ -394,7 +397,14 @@ public:
 
 	/**	Broadcasts the CoordSystemChangedEvent event */
 	void BroadcastCoordSystemChanged(ECoordSystem InCoordSystem) { CoordSystemChangedEvent.Broadcast(InCoordSystem); }
-	
+
+	/** Delegate type for triggering when a mode Editing Disallowed changed */
+	DECLARE_EVENT(FEditorModeTools, FIsEditingDisallowedChangedEvent);
+	FIsEditingDisallowedChangedEvent& OnIsEditingDisallowedChanged() { return IsEditingDisallowedChangedEvent; }
+
+	/**	Broadcasts the IsEditingDisallowedChangedEvent event */
+	void BroadcastIsEditingDisallowedChanged() { IsEditingDisallowedChangedEvent.Broadcast(); }
+
 	/**
 	 * Returns the current CoordSystem
 	 * 
@@ -497,6 +507,8 @@ public:
 
 	UNREALED_API bool IsSelectionHandled(AActor* InActor, const bool bInSelected) const;
 
+	UNREALED_API bool IsEditingDisallowed(AActor* InActor) const;
+
 	UNREALED_API bool ProcessEditDuplicate();
 	UNREALED_API bool ProcessEditDelete();
 	UNREALED_API bool ProcessEditCut();
@@ -515,6 +527,7 @@ public:
 	UNREALED_API void ActorsDuplicatedNotify(TArray<AActor*>& InPreDuplicateSelection, TArray<AActor*>& InPostDuplicateSelection, const bool bOffsetLocations);
 	UNREALED_API void ActorMoveNotify();
 	UNREALED_API void ActorSelectionChangeNotify();
+	UNREALED_API void ElementSelectionChangeNotify();
 	UNREALED_API void ActorPropChangeNotify();
 	UNREALED_API void UpdateInternalData();
 	UNREALED_API bool IsOnlyVisibleActiveMode(FEditorModeID InMode) const;
@@ -536,11 +549,14 @@ public:
 	/** @return ToolsContext for this Mode Manager */
 	UNREALED_API UModeManagerInteractiveToolsContext* GetInteractiveToolsContext() const;
 
-	/** New TRS Gizmo interface */
+	/** Begin New TRS Gizmo interface */
 	UNREALED_API IGizmoStateTarget* GetGizmoStateTarget();
 	UNREALED_API bool BeginTransform(const FGizmoState& InState);
 	UNREALED_API bool EndTransform(const FGizmoState& InState) const;
 	UNREALED_API bool HasOngoingTransform() const;
+	UNREALED_API UEditorTransformGizmoContextObject* GetGizmoContext() const;
+	UNREALED_API const FRotationContext& GetRotationContext() const;
+	/** End New TRS Gizmo interface */
 	
 protected:
 	/** 
@@ -626,6 +642,9 @@ private:
 	/** Multicast delegate that is broadcast when the coordinate system is changed */
 	FCoordSystemChangedEvent CoordSystemChangedEvent;
 
+	/** Multicast delegate that is broadcast when a mode Editing Disallowed changed */
+	FIsEditingDisallowedChangedEvent IsEditingDisallowedChangedEvent;
+
 	/** Flag set between calls to StartTracking() and EndTracking() */
 	bool bIsTracking;
 
@@ -633,7 +652,10 @@ private:
 	bool bIsExitingModesDuringTick = false;
 
 	/** GizmoStateTarget used to handle a new TRS gizmo transform begin/end sequence. */
-	TWeakObjectPtr<UEditorGizmoStateTarget> GizmoStateTarget;
+	TWeakObjectPtr<UEditorGizmoStateTarget> WeakGizmoStateTarget;
+
+	/** GizmoContext used to get context specific gizmo properties. */
+	mutable TWeakObjectPtr<UEditorTransformGizmoContextObject> WeakGizmoContext;
 
 	/** Flag to track if we started a new TRS gizmo transform.
 	 * NOTE: we have to use it for now as StartTracking / EndTracking iterates thru the modes even if the ITF context captured something.

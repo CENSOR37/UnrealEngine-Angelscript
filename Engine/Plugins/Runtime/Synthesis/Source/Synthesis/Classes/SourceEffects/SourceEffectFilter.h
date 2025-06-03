@@ -8,6 +8,8 @@
 #include "DSP/EnvelopeFollower.h"
 #include "SourceEffectFilter.generated.h"
 
+#define UE_API SYNTHESIS_API
+
 class UAudioBus;
 
 UENUM(BlueprintType)
@@ -38,98 +40,90 @@ enum class ESourceEffectFilterParam : uint8
 };
 
 USTRUCT(BlueprintType)
-struct SYNTHESIS_API FSourceEffectFilterAudioBusModulationSettings
+struct FSourceEffectFilterAudioBusModulationSettings
 {
 	GENERATED_USTRUCT_BODY()
 
 	// Audio bus to use to modulate the filter
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Preset|AudioBus")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Filter)
 	TObjectPtr<UAudioBus> AudioBus = nullptr;
 
 	// The amplitude envelope follower attack time (in milliseconds) on the audio bus.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Modulation Envelope", meta = (ClampMin = "0", UIMin = "0", UIMax = "2000.0", DisplayName = "Attack Time (ms)"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Filter, meta = (ClampMin = "0", UIMin = "0", UIMax = "2000.0", DisplayName = "Attack Time (ms)"))
 	int32 EnvelopeFollowerAttackTimeMsec = 10;
 
 	// The amplitude envelope follower release time (in milliseconds) on the audio bus.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Modulation Envelope", meta = (ClampMin = "0", UIMin = "0", UIMax = "2000.0", DisplayName = "Release Time (ms)"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Filter, meta = (ClampMin = "0", UIMin = "0", UIMax = "2000.0", DisplayName = "Release Time (ms)"))
 	int32 EnvelopeFollowerReleaseTimeMsec = 100;
 
 	// An amount to scale the envelope follower output to map to the modulation values.  
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Modulation Envelope", meta = (ClampMin = "0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Filter, meta = (ClampMin = "0"))
 	float EnvelopeGainMultiplier = 1.0f;
 
 	// Which parameter to modulate.
-	UPROPERTY(EditAnywhere, Category = "SourceEffect|Filter Modulation Params", meta = (InlineCategoryProperty))
+	UPROPERTY(EditAnywhere, Category = ModulationParameters, meta = (InlineCategoryProperty))
 	ESourceEffectFilterParam FilterParam = ESourceEffectFilterParam::FilterFrequency;
 
 	// The frequency modulation value (in semitones from the filter frequency) to use when the envelope is quietest
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Filter Modulation Params", meta = (EditCondition = "FilterParam == ESourceEffectFilterParam::FilterFrequency", DisplayName = "Min Frequency Modulation Amount", EditConditionHides))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ModulationParameters, meta = (EditCondition = "FilterParam == ESourceEffectFilterParam::FilterFrequency", DisplayName = "Min Frequency Modulation Amount", EditConditionHides))
 	float MinFrequencyModulation = -12.0f;
 
 	// The frequency modulation value (in semitones from the filter frequency) to use when the envelope is loudest
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Filter Modulation Params", meta = (EditCondition = "FilterParam == ESourceEffectFilterParam::FilterFrequency", DisplayName = "Max Frequency Modulation Amount", EditConditionHides))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ModulationParameters, meta = (EditCondition = "FilterParam == ESourceEffectFilterParam::FilterFrequency", DisplayName = "Max Frequency Modulation Amount", EditConditionHides))
 	float MaxFrequencyModulation = 12.0f;
 
 	// The resonance modulation value to use when the envelope is quietest
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Filter Modulation Params", meta = (ClampMin = "0.0", ClampMax = "10.0", UIMin = "0", UIMax = "10.0", EditCondition = "FilterParam == ESourceEffectFilterParam::FilterResonance", DisplayName = "Min Resonance Modulation Amount", EditConditionHides))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ModulationParameters, meta = (ClampMin = "0.0", ClampMax = "10.0", UIMin = "0", UIMax = "10.0", EditCondition = "FilterParam == ESourceEffectFilterParam::FilterResonance", DisplayName = "Min Resonance Modulation Amount", EditConditionHides))
 	float MinResonanceModulation = 0.2f;
 
 	// The resonance modulation value to use when the envelope is loudest
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Filter Modulation Params", meta = (ClampMin = "0.0", ClampMax = "10.0", UIMin = "0", UIMax = "10.0", EditCondition = "FilterParam == ESourceEffectFilterParam::FilterResonance", DisplayName = "Max Resonance Modulation Amount", EditConditionHides))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ModulationParameters, meta = (ClampMin = "0.0", ClampMax = "10.0", UIMin = "0", UIMax = "10.0", EditCondition = "FilterParam == ESourceEffectFilterParam::FilterResonance", DisplayName = "Max Resonance Modulation Amount", EditConditionHides))
 	float MaxResonanceModulation = 3.0f;
 };
 
 USTRUCT(BlueprintType)
-struct SYNTHESIS_API FSourceEffectFilterSettings
+struct FSourceEffectFilterSettings
 {
 	GENERATED_USTRUCT_BODY()
 
 	// The type of filter circuit to use.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect")
-	ESourceEffectFilterCircuit FilterCircuit;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Filter, meta = (DisplayName = "Circuit"))
+	ESourceEffectFilterCircuit FilterCircuit = ESourceEffectFilterCircuit::StateVariable;
 
 	// The type of filter to use.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect")
-	ESourceEffectFilterType FilterType;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Filter, meta = (DisplayName = "Type"))
+	ESourceEffectFilterType FilterType = ESourceEffectFilterType::LowPass;
 
 	// The filter cutoff frequency
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect", meta = (ClampMin = "20.0", UIMin = "20.0", UIMax = "12000.0"))
-	float CutoffFrequency;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Filter, meta = (DisplayName = "Cutoff Frequency (hz)", ClampMin = "20.0", UIMin = "20.0", UIMax = "12000.0"))
+	float CutoffFrequency = 800.0f;
 
 	// The filter resonance.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect", meta = (ClampMin = "0.5", ClampMax = "10.0", UIMin = "0.5", UIMax = "10.0"))
-	float FilterQ;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Filter, meta = (DisplayName = "Resonance (Q)", ClampMin = "0.5", ClampMax = "10.0", UIMin = "0.5", UIMax = "10.0"))
+	float FilterQ = 2.0f;
 
 	// Audio bus settings to use to modulate the filter frequency cutoff (auto-wah) with arbitrary audio from an audio bus
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Filter, meta = (ShowOnlyInnerProperties))
 	TArray<FSourceEffectFilterAudioBusModulationSettings> AudioBusModulation;
-
-	FSourceEffectFilterSettings()
-		: FilterCircuit(ESourceEffectFilterCircuit::StateVariable)
-		, FilterType(ESourceEffectFilterType::LowPass)
-		, CutoffFrequency(800.0f)
-		, FilterQ(2.0f)
-	{
-	}
 };
 
-class SYNTHESIS_API FSourceEffectFilter : public FSoundEffectSource
+class FSourceEffectFilter : public FSoundEffectSource
 {
 public:
-	FSourceEffectFilter();
-	virtual ~FSourceEffectFilter();
+	UE_API FSourceEffectFilter();
+	UE_API virtual ~FSourceEffectFilter();
 
 	// Called on an audio effect at initialization on main thread before audio processing begins.
-	virtual void Init(const FSoundEffectSourceInitData& InitData) override;
+	UE_API virtual void Init(const FSoundEffectSourceInitData& InitData) override;
 	
 	// Called when an audio effect preset is changed
-	virtual void OnPresetChanged() override;
+	UE_API virtual void OnPresetChanged() override;
 
 	// Process the input block of audio. Called on audio thread.
-	virtual void ProcessAudio(const FSoundEffectSourceInputData& InData, float* OutAudioBufferData) override;
+	UE_API virtual void ProcessAudio(const FSoundEffectSourceInputData& InData, float* OutAudioBufferData) override;
 
 protected:
-	void UpdateFilter();
+	UE_API void UpdateFilter();
 
 	Audio::FStateVariableFilter StateVariableFilter;
 	Audio::FLadderFilter LadderFilter;
@@ -167,8 +161,8 @@ protected:
 	uint32 AudioDeviceId;
 };
 
-UCLASS(ClassGroup = AudioSourceEffect, AutoExpandCategories = (SourceEffect), meta = (BlueprintSpawnableComponent))
-class SYNTHESIS_API USourceEffectFilterPreset : public USoundEffectSourcePreset
+UCLASS(MinimalAPI, ClassGroup = AudioSourceEffect, AutoExpandCategories = (SourceEffect), meta = (BlueprintSpawnableComponent))
+class USourceEffectFilterPreset : public USoundEffectSourcePreset
 {
 	GENERATED_BODY()
 
@@ -178,8 +172,10 @@ public:
 	virtual FColor GetPresetColor() const override { return FColor(139.0f, 152.0f, 98.0f); }
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects")
-	void SetSettings(const FSourceEffectFilterSettings& InSettings);
+	UE_API void SetSettings(const FSourceEffectFilterSettings& InSettings);
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Audio|Effects")
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = SourceEffectPreset, meta = (ShowOnlyInnerProperties))
 	FSourceEffectFilterSettings Settings;
 };
+
+#undef UE_API

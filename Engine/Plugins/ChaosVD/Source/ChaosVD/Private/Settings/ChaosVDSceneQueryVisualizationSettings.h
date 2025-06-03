@@ -1,7 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
-#include "ChaosVDCoreSettings.h"
+
+#include "Settings/ChaosVDCoreSettings.h"
 
 #include "ChaosVDSceneQueryVisualizationSettings.generated.h"
 
@@ -28,8 +29,8 @@ enum class EChaosVDSQFrameVisualizationMode : uint8
 	/** All the recorded scene queries for the current frame, that passes the visualization flag filter
 	 * will be shown */
 	AllEnabledQueries,
-	/** Scene queries will be shown one at the time, in the order they were recorded, controlled by the Scene Query browser timeline */
-	RecordingOrder
+	/** Scene queries will be shown one at the time, in the order they were recorded (per solver), controlled by the Scene Query browser timeline */
+	PerSolverRecordingOrder
 };
 
 UCLASS(config=ChaosVD, PerObjectConfig)
@@ -42,8 +43,10 @@ public:
 	static void SetDataVisualizationFlags(EChaosVDSceneQueryVisualizationFlags NewFlags);
 	static EChaosVDSceneQueryVisualizationFlags GetDataVisualizationFlags();
 
+	virtual bool CanVisualizationFlagBeChangedByUI(uint32 Flag) override;
+
 	/** If true, any debug draw text available will be drawn */
-	UPROPERTY(EditAnywhere, Category=DebugDraw)
+	UPROPERTY(config, EditAnywhere, Category=DebugDraw)
 	bool bShowText = false;
 
 	/** The depth priority used for while drawing. Can be World or Foreground (with this one the shapes representing the query

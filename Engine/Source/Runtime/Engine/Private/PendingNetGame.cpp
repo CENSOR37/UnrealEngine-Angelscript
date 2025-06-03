@@ -31,7 +31,7 @@ UPendingNetGame::UPendingNetGame(const FObjectInitializer& ObjectInitializer)
 {
 }
 
-void UPendingNetGame::InitNetDriver()
+void UPendingNetGame::InitNetDriver(UNetDriver* InNetDriver)
 {
 	LLM_SCOPE(ELLMTag::Networking);
 
@@ -40,9 +40,18 @@ void UPendingNetGame::InitNetDriver()
 		NETWORK_PROFILER(GNetworkProfiler.TrackSessionChange(true, URL));
 
 		// Try to create network driver.
-		if (GEngine->CreateNamedNetDriver(this, NAME_PendingNetDriver, NAME_GameNetDriver))
+		if (InNetDriver == nullptr)
 		{
-			NetDriver = GEngine->FindNamedNetDriver(this, NAME_PendingNetDriver);
+			if (GEngine->CreateNamedNetDriver(this, NAME_PendingNetDriver, NAME_GameNetDriver))
+			{
+				NetDriver = GEngine->FindNamedNetDriver(this, NAME_PendingNetDriver);
+			}
+		}
+		else
+		{
+			ensureMsgf(InNetDriver->ServerConnection == nullptr, TEXT("UPendingNetGame: Provided NetDriver is already connected/connecting to a remote server."));
+			ensureMsgf(!InNetDriver->ConnectionlessHandler.IsValid(), TEXT("UPendingNetGame: Provided NetDriver is already listening for incoming connections."));
+			NetDriver = InNetDriver;
 		}
 
 		if (NetDriver == nullptr)
@@ -56,7 +65,7 @@ void UPendingNetGame::InitNetDriver()
 		{
 			FNetDelegates::OnPendingNetGameConnectionCreated.Broadcast(this);
 
-			ULocalPlayer* LocalPlayer = GEngine->GetFirstGamePlayer(this);
+			ULocalPlayer* LocalPlayer = GetFirstGamePlayer();
 			if (LocalPlayer)
 			{
 				LocalPlayer->PreBeginHandshake(ULocalPlayer::FOnPreBeginHandshakeCompleteDelegate::CreateWeakLambda(this,
@@ -89,6 +98,15 @@ void UPendingNetGame::InitNetDriver()
 	{
 		ConnectionError = NSLOCTEXT("Engine", "UsedCheatCommands", "Console commands were used which are disallowed in netplay.  You must restart the game to create a match.").ToString();
 	}
+}
+
+void UPendingNetGame::FinishDestroy()
+{
+	ensureMsgf(NetDriver == nullptr, TEXT("PendingNetGame's NetDriver was not shutdown before destruction."));
+	
+	NetDriver = nullptr;
+
+	Super::FinishDestroy();
 }
 
 void UPendingNetGame::BeginHandshake()
@@ -303,7 +321,7 @@ void UPendingNetGame::NotifyControlMessage(UNetConnection* Connection, uint8 Mes
 					}
 				}
 
-				ULocalPlayer* LocalPlayer = GEngine->GetFirstGamePlayer(this);
+				ULocalPlayer* LocalPlayer = GetFirstGamePlayer();
 				if (LocalPlayer)
 				{
 					// Send the player nickname if available
@@ -551,9 +569,26 @@ void UPendingNetGame::Tick( float DeltaTime )
 
 void UPendingNetGame::SendJoin()
 {
-	bSentJoinRequest = true;
-
-	FNetControlMessage<NMT_Join>::Send(NetDriver->ServerConnection);
-	NetDriver->ServerConnection->FlushNet(true);
+	SendJoinWithFlags(UE::Net::EJoinFlags::None);
 }
 
+void UPendingNetGame::SendJoinWithFlags(UE::Net::EJoinFlags Flags)
+{
+	bSentJoinRequest = true;
+
+	if (EnumHasAllFlags(Flags, UE::Net::EJoinFlags::NoPawn))
+	{
+		FNetControlMessage<NMT_JoinNoPawn>::Send(NetDriver->ServerConnection);
+		NetDriver->ServerConnection->FlushNet(true);
+	}
+	else
+	{
+		FNetControlMessage<NMT_Join>::Send(NetDriver->ServerConnection);
+		NetDriver->ServerConnection->FlushNet(true);
+	}
+}
+
+ULocalPlayer* UPendingNetGame::GetFirstGamePlayer()
+{
+	return GEngine->GetFirstGamePlayer(this);
+}

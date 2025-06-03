@@ -5,6 +5,8 @@
 #include "AssetRegistry/CookTagList.h"
 #include "UObject/CookEnums.h"
 
+namespace UE::Cook { class ICookInfo; }
+
 /**
 *	Accessor for data about the package being cooked during UObject::Serialize calls.
 */
@@ -36,36 +38,102 @@ private:
 	bool bCookTagListEnabled = false;
 	UE::Cook::ECookType CookType = UE::Cook::ECookType::Unknown;
 	UE::Cook::ECookingDLC CookingDLC = UE::Cook::ECookingDLC::Unknown;
+	UE::Cook::ICookInfo* CookInfo = nullptr;
 
 public:
 
-	UE_DEPRECATED(5.4, "Call version that takes the TargetPlatform")
-	FArchiveCookContext(UPackage* InPackage, UE::Cook::ECookType InCookType, UE::Cook::ECookingDLC InCookingDLC)
-		: FArchiveCookContext(InPackage, InCookType, InCookingDLC, nullptr)
-	{
-	}
+	UE_DEPRECATED(5.4, "Call version that takes TargetPlatform and CookInfo")
+	FArchiveCookContext(UPackage* InPackage, UE::Cook::ECookType InCookType, UE::Cook::ECookingDLC InCookingDLC);
+	UE_DEPRECATED(5.6, "Call version that takes CookInfo")
+	FArchiveCookContext(UPackage* InPackage, UE::Cook::ECookType InCookType, UE::Cook::ECookingDLC InCookingDLC,
+		const ITargetPlatform* InTargetPlatform);
 
 	FArchiveCookContext(UPackage* InPackage, UE::Cook::ECookType InCookType, UE::Cook::ECookingDLC InCookingDLC,
-		const ITargetPlatform* InTargetPlatform)
-		: CookTagList(InPackage)
-		, TargetPlatform(InTargetPlatform)
-		, bCookTagListEnabled(InPackage && InCookType == UE::Cook::ECookType::ByTheBook)
-		, CookType(InCookType)
-		, CookingDLC(InCookingDLC)
-	{
-	}
+		const ITargetPlatform* InTargetPlatform, UE::Cook::ICookInfo* InCookInfo);
 
-	void Reset()
-	{
-		CookTagList.Reset();
-	}
+	void Reset();
 
-	FCookTagList* GetCookTagList() { return bCookTagListEnabled ? &CookTagList : nullptr; }
-	const ITargetPlatform* GetTargetPlatform() const { return TargetPlatform; }
+	FCookTagList* GetCookTagList();
+	const ITargetPlatform* GetTargetPlatform() const;
 
-	bool IsCookByTheBook() const { return CookType == UE::Cook::ECookType::ByTheBook; }
-	bool IsCookOnTheFly() const { return CookType == UE::Cook::ECookType::OnTheFly; }
-	bool IsCookTypeUnknown() const { return CookType == UE::Cook::ECookType::Unknown; }
-	UE::Cook::ECookType GetCookType() const { return CookType; }
-	UE::Cook::ECookingDLC GetCookingDLC() const { return CookingDLC; }
+	bool IsCookByTheBook() const;
+	bool IsCookOnTheFly() const;
+	bool IsCookTypeUnknown() const;
+	UE::Cook::ECookType GetCookType() const;
+	UE::Cook::ECookingDLC GetCookingDLC() const;
+	UE::Cook::ICookInfo* GetCookInfo();
 };
+
+
+///////////////////////////////////////////////////////
+// Inline implementations
+///////////////////////////////////////////////////////
+
+
+inline FArchiveCookContext::FArchiveCookContext(UPackage* InPackage, UE::Cook::ECookType InCookType, 
+	UE::Cook::ECookingDLC InCookingDLC)
+	: FArchiveCookContext(InPackage, InCookType, InCookingDLC, nullptr, nullptr)
+{
+}
+
+inline FArchiveCookContext::FArchiveCookContext(UPackage* InPackage, UE::Cook::ECookType InCookType,
+	UE::Cook::ECookingDLC InCookingDLC, const ITargetPlatform* InTargetPlatform)
+	: FArchiveCookContext(InPackage, InCookType, InCookingDLC, InTargetPlatform, nullptr)
+{
+}
+
+inline FArchiveCookContext::FArchiveCookContext(UPackage* InPackage, UE::Cook::ECookType InCookType,
+	UE::Cook::ECookingDLC InCookingDLC, const ITargetPlatform* InTargetPlatform, UE::Cook::ICookInfo* InCookInfo)
+	: CookTagList(InPackage)
+	, TargetPlatform(InTargetPlatform)
+	, bCookTagListEnabled(InPackage && InCookType == UE::Cook::ECookType::ByTheBook)
+	, CookType(InCookType)
+	, CookingDLC(InCookingDLC)
+	, CookInfo(InCookInfo)
+{
+}
+
+inline void FArchiveCookContext::Reset()
+{
+	CookTagList.Reset();
+}
+
+inline FCookTagList* FArchiveCookContext::GetCookTagList()
+{
+	return bCookTagListEnabled ? &CookTagList : nullptr;
+}
+
+inline const ITargetPlatform* FArchiveCookContext::GetTargetPlatform() const
+{
+	return TargetPlatform;
+}
+
+inline bool FArchiveCookContext::IsCookByTheBook() const
+{
+	return CookType == UE::Cook::ECookType::ByTheBook;
+}
+
+inline bool FArchiveCookContext::IsCookOnTheFly() const
+{
+	return CookType == UE::Cook::ECookType::OnTheFly;
+}
+
+inline bool FArchiveCookContext::IsCookTypeUnknown() const
+{
+	return CookType == UE::Cook::ECookType::Unknown;
+}
+
+inline UE::Cook::ECookType FArchiveCookContext::GetCookType() const
+{
+	return CookType;
+}
+
+inline UE::Cook::ECookingDLC FArchiveCookContext::GetCookingDLC() const
+{
+	return CookingDLC;
+}
+
+inline UE::Cook::ICookInfo* FArchiveCookContext::GetCookInfo()
+{
+	return CookInfo;
+}

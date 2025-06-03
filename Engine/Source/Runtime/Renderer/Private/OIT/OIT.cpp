@@ -171,6 +171,9 @@ class FOITPixelCombineCS : public FGlobalShader
 	DECLARE_GLOBAL_SHADER(FOITPixelCombineCS);
 	SHADER_USE_PARAMETER_STRUCT(FOITPixelCombineCS, FGlobalShader);
 
+	class FModulate : SHADER_PERMUTATION_BOOL("PERMUTATION_MODULATE");
+	using FPermutationDomain = TShaderPermutationDomain<FModulate>;
+
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
 		SHADER_PARAMETER(FIntPoint, Resolution)
 		SHADER_PARAMETER(uint32, MaxSideSampleCount)
@@ -180,6 +183,9 @@ class FOITPixelCombineCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<uint>, SampleDataTexture)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, SampleCountTexture)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, OutColorTexture)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, OutLightingTexture)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, OutTransmittanceTexture)
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
 	END_SHADER_PARAMETER_STRUCT()
 public:
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return IsOITSortedPixelsSupported(Parameters.Platform); }
@@ -197,18 +203,21 @@ static void AddInternalOITComposePass(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	FOITData& OITData,
-	FRDGTextureRef SceneColorTexture)
+	FRDGTextureRef OutColorTexture,
+	FRDGTextureRef OutLightingTexture,
+	FRDGTextureRef OutTransmittanceTexture)
 {
-	// TODO: Add tile composition based on the coarse translucent raster AABB buffer
+	const bool bValidSceneColor = OutColorTexture && OutColorTexture->Desc.NumSamples == 1;
+	const bool bValidModulateColor = OutLightingTexture && OutLightingTexture->Desc.NumSamples == 1 && OutTransmittanceTexture && OutTransmittanceTexture->Desc.NumSamples == 1;
+	const bool bModulate = bValidModulateColor;
 
-	if (!SceneColorTexture ||
-		 SceneColorTexture->Desc.NumSamples > 1 ||
+	if (!(bValidSceneColor || bValidModulateColor) ||
 		!OITData.SampleDataTexture ||
 		!OITData.SampleCountTexture)
 		return;
 
 	FIntPoint InResolution = OITData.SampleDataTexture->Desc.Extent;
-	FIntPoint OutResolution = SceneColorTexture->Desc.Extent;
+	FIntPoint OutResolution = bModulate ? OutLightingTexture->Desc.Extent : OutColorTexture->Desc.Extent;
 	FIntPoint Resolution = FIntPoint(FMath::Min(InResolution.X, OutResolution.X), FMath::Min(InResolution.Y, OutResolution.Y));
 
 	FOITPixelCombineCS::FParameters* Parameters = GraphBuilder.AllocParameters<FOITPixelCombineCS::FParameters>();
@@ -219,9 +228,19 @@ static void AddInternalOITComposePass(
 	Parameters->MaxSideSampleCount = OITData.MaxSideSamplePerPixel;
 	Parameters->SampleDataTexture = OITData.SampleDataTexture;
 	Parameters->SampleCountTexture = OITData.SampleCountTexture;
-	Parameters->OutColorTexture = GraphBuilder.CreateUAV(SceneColorTexture);
+	Parameters->ViewUniformBuffer = View.ViewUniformBuffer;
+	if (bModulate)
+	{
+		Parameters->OutLightingTexture = GraphBuilder.CreateUAV(OutLightingTexture);
+		Parameters->OutTransmittanceTexture = GraphBuilder.CreateUAV(OutTransmittanceTexture);
+	}
+	else
+	{
+		Parameters->OutColorTexture = GraphBuilder.CreateUAV(OutColorTexture);
+	}
 
 	FOITPixelCombineCS::FPermutationDomain PermutationVector;
+	PermutationVector.Set<FOITPixelCombineCS::FModulate>(bModulate);
 	TShaderMapRef<FOITPixelCombineCS > ComputeShader(View.ShaderMap, PermutationVector);
 
 	// Add 64 threads permutation
@@ -268,10 +287,22 @@ public:
 		check(BytesPerElement == 2 || BytesPerElement == 4);
 		const EPixelFormat Format = BytesPerElement == 2 ? PF_R16_UINT : PF_R32_UINT;
 
-		FRHIResourceCreateInfo CreateInfo(DebugName);
-		IndexBufferRHI = RHICmdList.CreateBuffer(NumIndices * BytesPerElement, BUF_UnorderedAccess | BUF_ShaderResource | BUF_IndexBuffer, BytesPerElement /*Stride*/, ERHIAccess::VertexOrIndexBuffer, CreateInfo);
-		SortedIndexUAV = RHICmdList.CreateUnorderedAccessView(IndexBufferRHI, Format);
-		SourceIndexSRV = RHICmdList.CreateShaderResourceView(SourceIndexBuffer->IndexBufferRHI, BytesPerElement, Format);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateIndex(DebugName, NumIndices * BytesPerElement, BytesPerElement)
+			.AddUsage(EBufferUsageFlags::UnorderedAccess | EBufferUsageFlags::ShaderResource)
+			.SetInitialState(ERHIAccess::VertexOrIndexBuffer);
+
+		IndexBufferRHI = RHICmdList.CreateBuffer(CreateDesc);
+		SortedIndexUAV = RHICmdList.CreateUnorderedAccessView(
+			IndexBufferRHI,
+			FRHIViewDesc::CreateBufferUAV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(Format));
+		SourceIndexSRV = RHICmdList.CreateShaderResourceView(
+			SourceIndexBuffer->IndexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(Format));
 	}
 
 	virtual void ReleaseRHI() override
@@ -473,7 +504,7 @@ public:
 		{
 			return false;
 		}
-		return true;
+		return OIT::IsSortedTrianglesEnabled(Parameters.Platform);
 	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
@@ -508,6 +539,10 @@ class FOITSortTriangleIndex_AllocateCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, SliceOffsetsBuffer)
 	END_SHADER_PARAMETER_STRUCT()
 public:
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) 
+	{ 
+		return OIT::IsSortedTrianglesEnabled(Parameters.Platform);
+	}
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
 		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
@@ -539,6 +574,10 @@ class FOITSortTriangleIndex_WriteOutCS : public FGlobalShader
 		SHADER_PARAMETER_UAV(RWBuffer<uint>, OutIndexBuffer)
 	END_SHADER_PARAMETER_STRUCT()
 public:
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) 
+	{ 
+		return OIT::IsSortedTrianglesEnabled(Parameters.Platform);
+	}
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
 		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
@@ -621,8 +660,6 @@ static void AddOITSortTriangleIndexPass(
 	FTriangleSortingOrder SortType,
 	FOITDebugData& DebugData)
 {
-	static const FVertexFactoryType* CompatibleVF = FVertexFactoryType::GetVFByName(TEXT("FLocalVertexFactory"));
-
 	// Fat format: PF_R32G32_UINT | Compact format: PF_R32_UINT
 	const EPixelFormat PackedFormat = PF_R32_UINT;
 	const uint32 PackedFormatInBytes = 4;
@@ -630,7 +667,7 @@ static void AddOITSortTriangleIndexPass(
 	const bool bIsValid = 
 		MeshBatch.Mesh != nullptr && 
 		MeshBatch.Mesh->VertexFactory != nullptr &&
-		MeshBatch.Mesh->VertexFactory->GetType()->GetHashedName() == CompatibleVF->GetHashedName() &&
+		MeshBatch.Mesh->VertexFactory->SupportsTriangleSorting() &&
 		MeshBatch.Mesh->Elements.Num() > 0 && 
 		MeshBatch.Mesh->Elements[0].DynamicIndexBuffer.IndexBuffer != nullptr;
 	if (!bIsValid)
@@ -650,9 +687,7 @@ static void AddOITSortTriangleIndexPass(
 		SortedIndexBuffer->InitResource(GraphBuilder.RHICmdList);
 	}
 
-	const FLocalVertexFactory* VF = (const FLocalVertexFactory*)MeshBatch.Mesh->VertexFactory;
-	if (!VF) { return; }
-	const FShaderResourceViewRHIRef VertexPosition = VF->GetPositionsSRV();
+	const FShaderResourceViewRHIRef VertexPosition = MeshBatch.Mesh->VertexFactory->GetTriangleSortingPositionSRV();
 	if (!VertexPosition) { return; }
 
 	const FSortedIndexBuffer* OITIndexBuffer = (const FSortedIndexBuffer*)MeshBatch.Mesh->Elements[0].DynamicIndexBuffer.IndexBuffer;
@@ -832,7 +867,7 @@ namespace OIT
 {
 	bool IsSortedTrianglesEnabled(EShaderPlatform InPlatform)
 	{
-		return CVarOIT_SortedTriangles_Enable_Project.GetValueOnAnyThread() > 0;
+		return CVarOIT_SortedTriangles_Enable_Project.GetValueOnAnyThread() > 0 && !IsOpenGLPlatform(InPlatform);
 	}
 
 	bool IsSortedPixelsEnabledForProject(EShaderPlatform InPlatform)
@@ -857,14 +892,7 @@ namespace OIT
 
 	bool IsCompatible(const FMeshBatch& InMesh, ERHIFeatureLevel::Type InFeatureLevel)
 	{
-		// Only support local vertex factory at the moment as we need to have direct access to the position
-		static const FVertexFactoryType* CompatibleVF = FVertexFactoryType::GetVFByName(TEXT("FLocalVertexFactory"));
-
-		if (InMesh.IsTranslucent(InFeatureLevel))
-		{
-			return InMesh.VertexFactory->GetType()->GetHashedName() == CompatibleVF->GetHashedName();
-		}
-		return false;
+		return InMesh.IsTranslucent(InFeatureLevel) && InMesh.VertexFactory && InMesh.VertexFactory->SupportsTriangleSorting();
 	}
 
 	void AddSortTrianglesPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FOITSceneData& OITSceneData, FTriangleSortingOrder SortType)
@@ -995,7 +1023,12 @@ namespace OIT
 
 	void AddOITComposePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FOITData& OITData, FRDGTextureRef SceneColorTexture)
 	{
-		AddInternalOITComposePass(GraphBuilder, View, OITData, SceneColorTexture);
+		AddInternalOITComposePass(GraphBuilder, View, OITData, SceneColorTexture, nullptr, nullptr);
+	}
+
+	void AddOITComposePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FOITData& OITData, FRDGTextureRef LightingTexture, FRDGTextureRef ModulateTexture)
+	{
+		AddInternalOITComposePass(GraphBuilder, View, OITData, nullptr, LightingTexture, ModulateTexture);
 	}
 
 	void OnRenderBegin(FOITSceneData& OITSceneData)

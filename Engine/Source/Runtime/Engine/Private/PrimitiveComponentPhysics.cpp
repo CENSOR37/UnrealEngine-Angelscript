@@ -13,6 +13,8 @@
 #include "UObject/UObjectThreadContext.h"
 #include "PhysicsEngine/PhysicsObjectExternalInterface.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMeshSocket.h"
 
 //////////////// PRIMITIVECOMPONENT ///////////////
 
@@ -20,7 +22,7 @@
 
 DECLARE_CYCLE_STAT(TEXT("WeldPhysics"), STAT_WeldPhysics, STATGROUP_Physics);
 DECLARE_CYCLE_STAT(TEXT("UnweldPhysics"), STAT_UnweldPhysics, STATGROUP_Physics);
-DECLARE_CYCLE_STAT(TEXT("PrimComp SetCollisionProfileName"), STAT_PrimComp_SetCollisionProfileName, STATGROUP_Physics);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("PrimComp SetCollisionProfileName"), STAT_PrimComp_SetCollisionProfileName, STATGROUP_Physics, EStatFlags::Verbose);
 
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -64,6 +66,34 @@ void UPrimitiveComponent::SetRigidBodyReplicatedTarget(FRigidBodyState& UpdatedS
 				}
 				
 				PhysicsReplication->SetReplicatedTarget(this, BoneName, UpdatedState, ServerFrame);
+			}
+		}
+	}
+}
+
+void UPrimitiveComponent::RegisterAsFocalPointInPhysicsReplicationLOD() const
+{
+	if (UWorld* World = GetWorld())
+	{
+		if (FPhysScene* PhysScene = World->GetPhysicsScene())
+		{
+			if (IPhysicsReplicationLOD* PhysicsReplicationLOD = PhysScene->GetPhysicsReplicationLOD())
+			{
+				PhysicsReplicationLOD->RegisterFocalPoint_External(this);
+			}
+		}
+	}
+}
+
+void UPrimitiveComponent::UnregisterAsFocalPointInPhysicsReplicationLOD() const
+{
+	if (UWorld* World = GetWorld())
+	{
+		if (FPhysScene* PhysScene = World->GetPhysicsScene())
+		{
+			if (IPhysicsReplicationLOD* PhysicsReplicationLOD = PhysScene->GetPhysicsReplicationLOD())
+			{
+				PhysicsReplicationLOD->UnregisterFocalPoint_External(this);
 			}
 		}
 	}
@@ -159,7 +189,7 @@ void UPrimitiveComponent::SetConstraintMode(EDOFMode::Type ConstraintMode)
 {
 	FBodyInstance * RootBI = GetBodyInstance(NAME_None, false);
 
-	if (RootBI == NULL || !IsValid(this))
+	if (RootBI == NULL || !IsValidChecked(this))
 	{
 		return;
 	}
@@ -542,6 +572,25 @@ bool UPrimitiveComponent::GetUpdateKinematicFromSimulation() const
 	return false;
 }
 
+void UPrimitiveComponent::SetGyroscopicTorqueEnabled(bool bEnable)
+{
+	FBodyInstance* BI = GetBodyInstance();
+	if (BI)
+	{
+		BI->SetGyroscopicTorqueEnabled(bEnable);
+	}
+}
+
+bool UPrimitiveComponent::GetGyroscopicTorqueEnabled() const
+{
+	FBodyInstance* BI = GetBodyInstance();
+	if (BI)
+	{
+		return BI->bGyroscopicTorqueEnabled;
+	}
+	return false;
+}
+
 void UPrimitiveComponent::SetLinearDamping(float InDamping)
 {
 	FBodyInstance* BI = GetBodyInstance();
@@ -840,7 +889,7 @@ void UPrimitiveComponent::SyncComponentToRBPhysics()
 		}
 	}
 
-	if (!IsValid(this) || !IsSimulatingPhysics() || !RigidBodyIsAwake())
+	if (!IsValidChecked(this) || !IsSimulatingPhysics() || !RigidBodyIsAwake())
 	{
 		return;
 	}
@@ -882,7 +931,7 @@ UPrimitiveComponent * GetRootWelded(const UPrimitiveComponent* PrimComponent, FN
 		PrevSocketName = RootComponent->GetAttachSocketName();
 
 		RootBI = RootComponent->GetBodyInstance(SocketName, false);
-		if (RootBI && RootBI->WeldParent != nullptr)
+		if (RootBI && (!RootBI->IsValidBodyInstance() || RootBI->WeldParent != nullptr))
 		{
 			continue;
 		}
@@ -954,7 +1003,21 @@ bool UPrimitiveComponent::WeldToImplementation(USceneComponent * InParent, FName
 
 	if (RootComponent)
 	{
-		if (FBodyInstance* RootBI = RootComponent->GetBodyInstance(SocketName, false))
+		FBodyInstance* RootBI = RootComponent->GetBodyInstance(SocketName, false);
+		FName BoneName = SocketName;
+
+		//If initial lookup fails, check if we need to lookup the bone from the socket instead
+		if (!RootBI && RootComponent->IsA<USkeletalMeshComponent>())
+		{
+			USkeletalMeshComponent* RootSkeletal = Cast<USkeletalMeshComponent>(RootComponent);
+			if (const USkeletalMeshSocket* Socket = RootSkeletal->GetSocketByName(SocketName))
+			{
+				BoneName = Socket->BoneName;
+				RootBI = RootComponent->GetBodyInstance(BoneName, false);
+			}
+		}
+
+		if (RootBI)
 		{
 			if (BI->WeldParent == RootBI)	//already welded so stop
 			{
@@ -967,7 +1030,7 @@ bool UPrimitiveComponent::WeldToImplementation(USceneComponent * InParent, FName
 			//Child always inherits from root
 
 			//if root is kinematic simply set child to be kinematic and we're done
-			if ((RootComponent->IsSimulatingPhysics(SocketName) == false) && (bWeldToKinematicParent == false))
+			if ((RootComponent->IsSimulatingPhysics(BoneName) == false) && (bWeldToKinematicParent == false))
 			{
 				void* OriginalWeldParent = nullptr;
 
@@ -980,7 +1043,7 @@ bool UPrimitiveComponent::WeldToImplementation(USceneComponent * InParent, FName
 						void* Old = FPlatformAtomics::InterlockedExchangePtr((void**)&BI->WeldParent, OriginalWeldParent);
 						ensure(nullptr == Old);
 					});
-				
+
 				SetSimulatePhysics(false);
 				return false;	//return false because we need to continue with regular body initialization
 			}
@@ -1010,8 +1073,6 @@ void UPrimitiveComponent::WeldTo(USceneComponent* InParent, FName InSocketName /
 
 void UPrimitiveComponent::UnWeldFromParent()
 {
-	SCOPE_CYCLE_COUNTER(STAT_UnweldPhysics);
-
 	FBodyInstance* NewRootBI = GetBodyInstance(NAME_None, false);
 	UWorld* CurrentWorld = GetWorld();
 	if (NewRootBI == NULL || NewRootBI->WeldParent == nullptr || CurrentWorld == nullptr || CurrentWorld->GetPhysicsScene() == nullptr || !IsValidChecked(this) || IsUnreachable())
@@ -1025,6 +1086,8 @@ void UPrimitiveComponent::UnWeldFromParent()
 	{
 		return;
 	}
+
+	SCOPE_CYCLE_COUNTER(STAT_UnweldPhysics);
 
 	FName SocketName;
 	UPrimitiveComponent * RootComponent = GetRootWelded(this, GetAttachSocketName(), &SocketName);
@@ -1472,7 +1535,7 @@ Chaos::FPhysicsObject* UPrimitiveComponent::GetPhysicsObjectById(Chaos::FPhysics
 		return nullptr;
 	}
 
-	return BodyInstance.ActorHandle->GetPhysicsObject();
+	return BodyInstance.GetPhysicsActor()->GetPhysicsObject();
 }
 
 Chaos::FPhysicsObject* UPrimitiveComponent::GetPhysicsObjectByName(const FName& Name) const

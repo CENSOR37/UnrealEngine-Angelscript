@@ -30,7 +30,7 @@ namespace uba
 		const u8* knownInputs;
 		u32 knownInputsCount;
 		float weight = 1.0f;
-		u64 queryCacheTime = 0;
+		u32 cacheBucketId = 0;
 	};
 
 
@@ -56,7 +56,8 @@ namespace uba
 		virtual const Vector<u8>& GetTrackedInputs() const override { static Vector<u8> v; return v;}
 		virtual const Vector<u8>& GetTrackedOutputs() const override { static Vector<u8> v; return v;}
 		virtual bool IsRemote() const override { return false; }
-		virtual ProcessExecutionType GetExecutionType() const override { return ProcessExecutionType_Native; }
+		virtual bool IsCache() const { return false; }
+		virtual ProcessExecutionType GetExecutionType() const override { return ProcessExecutionType_Skipped; }
 		ProcessStartInfoHolder startInfo;
 	};
 
@@ -72,12 +73,13 @@ namespace uba
 		virtual const Vector<u8>& GetTrackedInputs() const override { static Vector<u8> v; return v;}
 		virtual const Vector<u8>& GetTrackedOutputs() const override { static Vector<u8> v; return v;}
 		virtual bool IsRemote() const override { return false; }
+		virtual bool IsCache() const { return false; }
 		virtual ProcessExecutionType GetExecutionType() const override { return ProcessExecutionType_FromCache; }
 		ProcessStartInfoHolder startInfo;
 		Vector<ProcessLogLine> logLines;
 	};
 
-	void SchedulerCreateInfo::Apply(Config& config)
+	void SchedulerCreateInfo::Apply(const Config& config)
 	{
 		if (const ConfigTable* table = config.GetTable(TC("Scheduler")))
 		{
@@ -97,13 +99,15 @@ namespace uba
 	,	m_forceRemote(info.forceRemote)
 	,	m_forceNative(info.forceNative)
 	,	m_processConfigs(info.processConfigs)
-	,	m_cacheClient(info.cacheClient)
-	,	m_writeToCache(info.writeToCache && info.cacheClient)
+	,	m_writeToCache(info.writeToCache && info.cacheClientCount)
 	{
+		m_cacheClients.insert(m_cacheClients.end(), info.cacheClients, info.cacheClients + info.cacheClientCount);
 		m_session.RegisterGetNextProcess([this](Process& process, NextProcessInfo& outNextProcess, u32 prevExitCode)
 			{
 				return HandleReuseMessage(process, outNextProcess, prevExitCode);
 			});
+
+		m_session.SetOuterScheduler(this);
 	}
 
 	Scheduler::~Scheduler()
@@ -116,10 +120,10 @@ namespace uba
 	void Scheduler::Start()
 	{
 		m_session.SetRemoteProcessReturnedEvent([this](Process& process) { RemoteProcessReturned(process); });
-		m_session.SetRemoteProcessSlotAvailableEvent([this]() { RemoteSlotAvailable(); });
+		m_session.SetRemoteProcessSlotAvailableEvent([this](bool isCrossArchitecture) { RemoteSlotAvailable(isCrossArchitecture); });
 
 		m_loop = true;
-		m_thread.Start([this]() { ThreadLoop(); return 0; });
+		m_thread.Start([this]() { ThreadLoop(); return 0; }, TC("UbaSchedLoop"));
 	}
 
 	void Scheduler::Stop()
@@ -128,22 +132,55 @@ namespace uba
 		m_updateThreadLoop.Set();
 		m_thread.Wait();
 		m_session.WaitOnAllTasks();
+		SkipAllQueued();
+		Cleanup();
+	}
 
+	void Scheduler::Cancel()
+	{
+		m_enableProcessReuse = false;
+		SkipAllQueued();
+		m_session.CancelAllProcesses();
+	}
+
+	void Scheduler::SkipAllQueued()
+	{
+		Vector<ProcessStartInfo2*> skipped;
+		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+		for (auto& entry : m_processEntries)
+			if (entry.status < ProcessStatus_Running)
+			{
+				entry.status = ProcessStatus_Skipped;
+				skipped.push_back(entry.info);
+			}
+		lock.Leave();
+		for (auto pi : skipped)
+			SkipProcess(*pi);
+	}
+
+	void Scheduler::Cleanup()
+	{
 		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
 		for (auto& entry : m_processEntries)
 		{
-			UBA_ASSERTF(entry.status !=ProcessStatus_Running, TC("Found processes in running state when stopping scheduler."));
+			UBA_ASSERTF(entry.status > ProcessStatus_Running, TC("Found processes in queue/running state when stopping scheduler."));
 			delete[] entry.dependencies;
 			delete entry.info;
 		}
 		m_processEntries.clear();
 		m_processEntriesStart = 0;
+		m_session.SetOuterScheduler(nullptr);
 	}
 
 	void Scheduler::SetMaxLocalProcessors(u32 maxLocalProcessors)
 	{
 		m_maxLocalProcessors = maxLocalProcessors;
 		m_updateThreadLoop.Set();
+	}
+
+	void Scheduler::SetAllowDisableRemoteExecution(bool allow)
+	{
+		m_allowDisableRemoteExecution = allow;
 	}
 
 	u32 Scheduler::EnqueueProcess(const EnqueueProcessInfo& info)
@@ -165,11 +202,12 @@ namespace uba
 		auto info2 = new ProcessStartInfo2(info.info, ki, info.knownInputsCount);
 		info2->Expand();
 		info2->weight = info.weight;
+		info2->cacheBucketId = info.cacheBucketId;
 
 		const ApplicationRules* rules = m_session.GetRules(*info2);
 		info2->rules = rules;
 
-		bool useCache = m_cacheClient && !m_writeToCache && rules->IsCacheable();
+		bool useCache = info.cacheBucketId && !m_cacheClients.empty() && !m_writeToCache && rules->IsCacheable();
 
 		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
 		u32 index = u32(m_processEntries.size());
@@ -198,6 +236,8 @@ namespace uba
 
 		lock.Leave();
 
+		++m_totalProcesses;
+
 		UpdateQueueCounter(1);
 
 		m_updateThreadLoop.Set();
@@ -212,6 +252,12 @@ namespace uba
 		outQueued = m_queuedProcesses;
 	}
 
+	bool Scheduler::IsEmpty()
+	{
+		SCOPED_READ_LOCK(m_processEntriesLock, lock);
+		return m_processEntries.size() <= m_finishedProcesses;
+	}
+
 	void Scheduler::SetProcessFinishedCallback(const Function<void(const ProcessHandle&)>& processFinished)
 	{
 		m_processFinished = processFinished;
@@ -219,6 +265,9 @@ namespace uba
 
 	u32 Scheduler::GetProcessCountThatCanRunRemotelyNow()
 	{
+		if (m_session.IsRemoteExecutionDisabled())
+			return 0;
+
 		u32 count = 0;
 		SCOPED_READ_LOCK(m_processEntriesLock, lock);
 		for (auto& entry : m_processEntries)
@@ -233,6 +282,35 @@ namespace uba
 		count += m_activeRemoteProcesses;
 
 		return count;
+	}
+
+	float Scheduler::GetProcessWeightThatCanRunRemotelyNow()
+	{
+		if (m_session.IsRemoteExecutionDisabled())
+			return 0;
+
+		float weight = 0;
+		SCOPED_READ_LOCK(m_processEntriesLock, lock);
+		for (auto& entry : m_processEntries)
+		{
+			if (!entry.canExecuteRemotely)
+				continue;
+			if (entry.status != ProcessStatus_QueuedForRun)
+				continue;
+			bool canRun = true;
+			for (u32 j=0, je=entry.dependencyCount; j!=je; ++j)
+			{
+				auto depIndex = entry.dependencies[j];
+				if (m_processEntries[depIndex].status == ProcessStatus_Success)
+					continue;
+				canRun = false;
+				break;
+			}
+			if (!canRun)
+				continue;
+			weight += entry.info->weight;
+		}
+		return weight;
 	}
 
 	void Scheduler::ThreadLoop()
@@ -271,11 +349,8 @@ namespace uba
 		m_updateThreadLoop.Set();
 	}
 
-	void Scheduler::HandleCacheMissed(ExitProcessInfo* ei)
+	void Scheduler::HandleCacheMissed(u32 processIndex)
 	{
-		u32 processIndex = ei->processIndex;
-		delete ei;
-
 		if (processIndex == ~0u)
 			return;
 
@@ -292,9 +367,24 @@ namespace uba
 		m_updateThreadLoop.Set();
 	}
 
-	void Scheduler::RemoteSlotAvailable()
+	void Scheduler::RemoteSlotAvailable(bool isCrossArchitecture)
 	{
-		RunQueuedProcess(false);
+		UBA_ASSERTF(!isCrossArchitecture, TC("Cross architecture code path not implemented"));
+		if (RunQueuedProcess(false))
+			return;
+		if (!m_allowDisableRemoteExecution)
+			return;
+		if (m_session.IsRemoteExecutionDisabled())
+			return;
+		u32 count = 0;
+		SCOPED_READ_LOCK(m_processEntriesLock, lock);
+		for (auto& entry : m_processEntries)
+			count += u32(entry.canExecuteRemotely && entry.status <= ProcessStatus_QueuedForRun);
+		lock.Leave();
+		if (count < m_maxLocalProcessors)
+			m_session.DisableRemoteExecution();
+		else
+			m_session.SetMaxRemoteProcessCount(count);
 	}
 
 	void Scheduler::ProcessExited(ExitProcessInfo* info, const ProcessHandle& handle)
@@ -309,13 +399,6 @@ namespace uba
 		{
 			UBA_ASSERT(info->processIndex == ~0u);
 			return;
-		}
-
-		if (si->queryCacheTime) // A bit hacky but we know this is a local process
-		{
-			Timer& timer = ((ProcessImpl*)handle.m_process)->m_processStats.queryCache;
-			timer.count = 1;
-			timer.time = si->queryCacheTime;
 		}
 
 		ExitProcess(*info, *handle.m_process, handle.m_process->GetExitCode(), false);
@@ -429,6 +512,48 @@ namespace uba
 
 			UpdateActiveProcessCounter(isLocal, 1);
 	
+			if (prevStatus == ProcessStatus_QueuedForCache)
+			{
+				// TODO: This should not use work manager since it is mostly waiting on network
+				m_session.GetServer().AddWork([this, indexToRun, info](const WorkContext&)
+					{
+						ProcessStartInfo2& si = *info;
+
+						CacheResult cacheResult;
+						bool isHit = false;
+						for (auto& cacheClient : m_cacheClients)
+						{
+							if (!cacheClient->FetchFromCache(cacheResult, si.rootsHandle, si.cacheBucketId, si) && cacheResult.hit)
+								continue;
+
+							isHit = true;
+							auto process = new CachedProcess(si);
+							process->logLines.swap(cacheResult.logLines);
+							ProcessHandle ph(process);
+							ExitProcessInfo exitInfo;
+							exitInfo.scheduler = this;
+							exitInfo.startInfo = info;
+							exitInfo.isLocal = true;
+							exitInfo.processIndex = indexToRun;
+							ExitProcess(exitInfo, *process, 0, true);
+							++m_cacheHitCount;
+							break;
+						}
+
+						if (!isHit)
+						{
+							HandleCacheMissed(indexToRun);
+							++m_cacheMissCount;
+						}
+
+						StringBuffer<> str;
+						str.Appendf(TC("Hits %u Misses %u"), m_cacheHitCount.load(), m_cacheMissCount.load());
+						m_session.GetTrace().StatusUpdate(1, 6, str.data, LogEntryType_Info, nullptr);
+
+					}, 1, TC("DownloadCache"));
+				return true;
+			}
+
 			auto exitInfo = new ExitProcessInfo();
 			exitInfo->scheduler = this;
 			exitInfo->startInfo = info;
@@ -437,39 +562,13 @@ namespace uba
 
 			ProcessStartInfo si = *info;
 			si.userData = exitInfo;
-			si.exitedFunc = [](void* userData, const ProcessHandle& handle)
+			si.trackInputs = m_writeToCache && si.rules->IsCacheable();
+			si.exitedFunc = [](void* userData, const ProcessHandle& handle, ProcessExitedResponse& response)
 				{
 					auto ei = (ExitProcessInfo*)userData;
 					ei->scheduler->ProcessExited(ei, handle);
 				};
-
 			UBA_ASSERT(si.rules);
-			if (m_writeToCache && si.rules->IsCacheable())
-				si.trackInputs = true;
-			else if (prevStatus == ProcessStatus_QueuedForCache)
-			{
-				// TODO: This should not use work manager since it is mostly waiting on network
-				m_session.GetServer().AddWork([this, exitInfo]()
-					{
-						ProcessStartInfo& si = *exitInfo->startInfo;
-						u64 startTime = GetTime();
-
-						CacheResult cacheResult;
-						if (m_cacheClient->FetchFromCache(cacheResult, *m_rootPaths[0], 0, si) && cacheResult.hit)
-						{
-							auto process = new CachedProcess(si);
-							ProcessHandle ph(process);
-							exitInfo->startInfo->queryCacheTime = GetTime() - startTime;
-							ExitProcess(*exitInfo, *process, 0, true);
-						}
-						else
-						{
-							exitInfo->startInfo->queryCacheTime = GetTime() - startTime;
-							HandleCacheMissed(exitInfo);
-						}
-					}, 1, TC("DownloadCache"));
-				return true;
-			}
 
 			if (isLocal)
 				m_session.RunProcess(si, true, canDetour);
@@ -529,6 +628,7 @@ namespace uba
 			outNextProcess.workingDir = si.workingDir;
 			outNextProcess.description = si.description;
 			outNextProcess.logFile = si.logFile;
+			outNextProcess.breadcrumbs = si.breadcrumbs;
 
 			#if UBA_DEBUG
 			auto PrepPath = [this](StringBufferBase& out, const ProcessStartInfo& psi)
@@ -536,7 +636,7 @@ namespace uba
 					if (IsAbsolutePath(psi.application))
 						FixPath(psi.application, nullptr, 0, out);
 					else
-						SearchPathForFile(m_session.GetLogger(), out, psi.application, psi.workingDir);
+						SearchPathForFile(m_session.GetLogger(), out, psi.application, ToView(psi.workingDir), {});
 				};
 			StringBuffer<> temp1;
 			StringBuffer<> temp2;
@@ -551,19 +651,38 @@ namespace uba
 
 	void Scheduler::ExitProcess(ExitProcessInfo& info, Process& process, u32 exitCode, bool fromCache)
 	{
+		auto si = info.startInfo;
+		if (!si)
+			return;
+
 		ProcessHandle ph;
 		ph.m_process = &process;
 
-		auto si = info.startInfo;
+		ProcessExitedResponse exitedResponse = ProcessExitedResponse_None;
 		if (auto func = si->exitedFunc)
-			func(si->userData, ph);
+			func(si->userData, ph, exitedResponse);
+
+		bool isDone = exitedResponse == ProcessExitedResponse_None;
 
 		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
 		auto& entry = m_processEntries[info.processIndex];
+
 		u32* dependencies = entry.dependencies;
-		entry.status = exitCode == 0 ? ProcessStatus_Success : ProcessStatus_Failed;
-		entry.info = nullptr;
-		entry.dependencies = nullptr;
+
+		if (isDone)
+		{
+			entry.status = exitCode == 0 ? ProcessStatus_Success : ProcessStatus_Failed;
+			entry.info = nullptr;
+			entry.dependencies = nullptr;
+		}
+		else
+		{
+			entry.canExecuteRemotely = false;
+			entry.canDetour = exitedResponse != ProcessExitedResponse_RerunNative;
+			entry.status = ProcessStatus_QueuedForRun;
+			m_processEntriesStart = Min(m_processEntriesStart, info.processIndex);
+		}
+
 		if (info.isLocal)
 		{
 			if (fromCache)
@@ -571,13 +690,21 @@ namespace uba
 			else
 				m_activeLocalProcessWeight -= si->weight;
 		}
+
 		lock.Leave();
 
 		UpdateActiveProcessCounter(info.isLocal, -1);
-		FinishProcess(ph);
 		m_updateThreadLoop.Set();
-		delete[] dependencies;
-		delete si;
+
+		if (isDone)
+		{
+			if (exitCode != 0)
+				++m_errorCount;
+
+			FinishProcess(ph);
+			delete[] dependencies;
+			delete si;
+		}
 
 		if (m_writeToCache && exitCode == 0)
 		{
@@ -591,15 +718,17 @@ namespace uba
 	void Scheduler::SkipProcess(ProcessStartInfo2& info)
 	{
 		ProcessHandle ph(new SkippedProcess(info));
+		ProcessExitedResponse exitedResponse = ProcessExitedResponse_None;
 		if (auto func = info.exitedFunc)
-			func(info.userData, ph);
+			func(info.userData, ph, exitedResponse);
+		UBA_ASSERT(exitedResponse == ProcessExitedResponse_None);
 		FinishProcess(ph);
 	}
 
 	void Scheduler::UpdateQueueCounter(int offset)
 	{
 		m_queuedProcesses += u32(offset);
-		m_session.UpdateProgress(m_queuedProcesses + m_activeLocalProcesses + m_activeRemoteProcesses + m_finishedProcesses, m_finishedProcesses, 0);
+		m_session.UpdateProgress(m_totalProcesses, m_finishedProcesses, m_errorCount);
 	}
 
 	void Scheduler::UpdateActiveProcessCounter(bool isLocal, int offset)
@@ -612,13 +741,13 @@ namespace uba
 
 	void Scheduler::FinishProcess(const ProcessHandle& handle)
 	{
-		++m_finishedProcesses;
 		if (m_processFinished)
 			m_processFinished(handle);
-		m_session.UpdateProgress(m_queuedProcesses + m_activeLocalProcesses + m_activeRemoteProcesses + m_finishedProcesses, m_finishedProcesses, 0);
+		++m_finishedProcesses;
+		m_session.UpdateProgress(m_totalProcesses, m_finishedProcesses, m_errorCount);
 	}
 
-	bool Scheduler::EnqueueFromFile(const tchar* yamlFilename)
+	bool Scheduler::EnqueueFromFile(const tchar* yamlFilename, const Function<void(EnqueueProcessInfo&)>& enqueued)
 	{
 		auto& logger = m_session.GetLogger();
 
@@ -646,7 +775,7 @@ namespace uba
 				{
 					static u32 processId = 1; // TODO: This should be done in a better way.. or not at all?
 					GenerateNameForProcess(logFile, si.arguments, ++processId);
-					logFile.Append(TC(".log"));
+					logFile.Append(TCV(".log"));
 					si.logFile = logFile.data;
 				};
 				#endif
@@ -657,6 +786,8 @@ namespace uba
 				info.canDetour = allowDetour;
 				info.canExecuteRemotely = allowRemote;
 				info.weight = weight;
+				if (enqueued)
+					enqueued(info);
 				EnqueueProcess(info);
 				app.clear();
 				arg.clear();
@@ -712,19 +843,19 @@ namespace uba
 				{
 				case InsideArray_None:
 				{
-					if (key.Equals(TC("environment")))
+					if (key.Equals(TCV("environment")))
 					{
 						#if PLATFORM_WINDOWS
 						SetEnvironmentVariable(TC("PATH"), valueStart);
 						#endif
 						return true;
 					}
-					if (key.Equals(TC("cacheroots")))
+					if (key.Equals(TCV("cacheroots")))
 					{
 						insideArray = InsideArray_CacheRoots;
 						return true;
 					}
-					if (key.Equals(TC("processes")))
+					if (key.Equals(TCV("processes")))
 					{
 						insideArray = InsideArray_Processes;
 						return true;
@@ -749,21 +880,21 @@ namespace uba
 							enqueueProcess();
 					}
 
-					if (key.Equals(TC("app")))
+					if (key.Equals(TCV("app")))
 						app = valueStart;
-					else if (key.Equals(TC("arg")))
+					else if (key.Equals(TCV("arg")))
 						arg = valueStart;
-					else if (key.Equals(TC("dir")))
+					else if (key.Equals(TCV("dir")))
 						dir = valueStart;
-					else if (key.Equals(TC("desc")))
+					else if (key.Equals(TCV("desc")))
 						desc = valueStart;
-					else if (key.Equals(TC("detour")))
+					else if (key.Equals(TCV("detour")))
 						allowDetour = !Equals(valueStart, TC("false"));
-					else if (key.Equals(TC("remote")))
+					else if (key.Equals(TCV("remote")))
 						allowRemote = !Equals(valueStart, TC("false"));
-					else if (key.Equals(TC("weight")))
+					else if (key.Equals(TCV("weight")))
 						StringBuffer<32>(valueStart).Parse(weight);
-					else if (key.Equals(TC("dep")))
+					else if (key.Equals(TCV("dep")))
 					{
 						const tchar* depStart = TStrchr(valueStart, '[');
 						if (!depStart)
@@ -804,4 +935,149 @@ namespace uba
 		return true;
 	}
 
+	bool Scheduler::EnqueueFromSpecialJson(const tchar* jsonFilename, const tchar* workingDir, const tchar* description, RootsHandle rootsHandle, void* userData)
+	{
+		Logger& logger = m_session.GetLogger();
+		FileAccessor fa(logger, jsonFilename);
+		if (!fa.OpenMemoryRead())
+			return false;
+
+		auto data = (const char*)fa.GetData();
+		u64 dataLen = fa.GetSize();
+		auto i = data;
+		auto e = data + dataLen;
+		u32 scope = 0;
+		const char* stringStart = nullptr;
+		std::string lastString;
+		char lastChar = 0;
+
+		struct Command { TString application; TString arguments; };
+		Vector<Command> commands;
+
+		while (i != e)
+		{
+			if (!stringStart)
+			{
+				if (*i == '{')
+				{
+					++scope;
+				}
+				else if (*i == '}')
+				{
+					--scope;
+				}
+				else if (*i == '\"' && lastChar != '\\')
+				{
+					stringStart = i+1;
+				}
+			}
+			else
+			{
+				if (*i == '\"' && lastChar != '\\')
+				{
+					if (lastString == "command")
+					{
+						Command& command = commands.emplace_back();
+						StringBuffer<2048> args;
+						ParseArguments(stringStart, int(i - stringStart), [&](char* arg, u32 argLen)
+						{
+							// Strip out double backslash
+							char* readIt = arg;
+							char* writeIt = arg;
+							char last = 0;
+							while (true)
+							{
+								char c = *readIt;
+								*writeIt = c;
+								if (!(c == '\\' && last == '\\'))
+									++writeIt;
+								if (c == 0)
+									break;
+								++readIt;
+								last = c;
+							};
+							argLen = u32(writeIt - arg);
+
+							if (command.application.empty())
+							{
+								command.application.assign(arg, arg + argLen);
+								return;
+							}
+							if (args.count)
+								args.Append(' ');
+							args.Append(arg, argLen);
+						});
+						command.arguments = args.ToString();
+					}
+					lastString.assign(stringStart, int(i - stringStart));
+					stringStart = nullptr;
+				}
+			}
+			lastChar = *i;
+			++i;
+		}
+		UBA_ASSERT(scope == 0);
+
+		float weight = 0;
+		if (userData)
+		{
+			auto& ei = *(ExitProcessInfo*)userData;
+			weight = ei.startInfo->weight;
+		}
+
+		// Return weight while running these tasks
+		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+		m_activeLocalProcessWeight -= weight;
+		lock.Leave();
+
+		Event done(true);
+		struct Context
+		{
+			Logger& logger;
+			Event& done;
+			Atomic<u32> counter;
+		} context { logger, done };
+
+		auto exitedFunc = [](void* userData, const ProcessHandle& ph, ProcessExitedResponse&)
+			{
+				auto& context = *(Context*)userData;
+				if (ph.GetExitCode() != 0 && ph.GetExecutionType() != ProcessExecutionType_Skipped)
+					for (auto& line : ph.GetLogLines())
+						context.logger.Log(LogEntryType_Error, line.text);
+
+				if (!--context.counter)
+					context.done.Set();
+			};
+
+		for (auto& command : commands)
+		{
+			StringBuffer<> application(command.application);
+			m_session.DevirtualizePath(application, rootsHandle);
+			//StringBuffer<> logFile;
+			//logFile.Appendf(L"%s_LOG_FILE_%u.log", description, context.counter.load());
+			++context.counter;
+			ProcessStartInfo si;
+			si.application = application.data;
+			si.workingDir = workingDir;
+			si.arguments = command.arguments.c_str();
+			si.description = description;
+			si.exitedFunc = exitedFunc;
+			si.userData = &context;
+			si.rootsHandle = rootsHandle;
+			//si.logFile = logFile.data;
+			EnqueueProcess({si});
+		}
+
+		m_session.ReenableRemoteExecution();
+
+		if (!done.IsSet(2*60*60*1000))
+			logger.Error(TC("Something went wrong waiting for %s"), description);
+
+		// Take back weight.. TODO: Should this wait for available weight before returning?
+		lock.Enter();
+		m_activeLocalProcessWeight += weight;
+		lock.Leave();
+
+		return true;
+	}
 }

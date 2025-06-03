@@ -21,10 +21,43 @@ using namespace Electra;
 
 //-----------------------------------------------------------------------------
 
+std::atomic<uint32> FElectraPlayerPlugin::NextPlayerUniqueID { 0 };
+
+//-----------------------------------------------------------------------------
+
+namespace ElectraMediaOptions
+{
+	static const FName GetSafeMediaOptions(TEXT("GetSafeMediaOptions"));
+	static const FName ElectraNoPreloading(TEXT("ElectraNoPreloading"));
+	static const FName PlaylistProperties(TEXT("playlist_properties"));
+	static const FName ElectraInitialBitrate(TEXT("ElectraInitialBitrate"));
+	static const FName MaxElectraVerticalResolution(TEXT("MaxElectraVerticalResolution"));
+	static const FName MaxElectraVerticalResolutionOf60fpsVideos(TEXT("MaxElectraVerticalResolutionOf60fpsVideos"));
+	static const FName ElectraLivePresentationOffset(TEXT("ElectraLivePresentationOffset"));
+	static const FName ElectraLiveAudioPresentationOffset(TEXT("ElectraLiveAudioPresentationOffset"));
+	static const FName ElectraLiveUseConservativePresentationOffset(TEXT("ElectraLiveUseConservativePresentationOffset"));
+	static const FName ElectraThrowErrorWhenRebuffering(TEXT("ElectraThrowErrorWhenRebuffering"));
+	static const FName ElectraGetDenyStreamCode(TEXT("ElectraGetDenyStreamCode"));
+	static const FName MaxResolutionForMediaStreaming(TEXT("MaxResolutionForMediaStreaming"));
+	static const FName ElectraMaxStreamingBandwidth(TEXT("ElectraMaxStreamingBandwidth"));
+	static const FName ElectraPlayerDataCache(TEXT("ElectraPlayerDataCache"));
+	static const FName Mimetype(TEXT("mimetype"));
+	static const FName CodecOptions[] = { TEXT("excluded_codecs_video"), TEXT("excluded_codecs_audio"), TEXT("excluded_codecs_subtitles"), TEXT("preferred_codecs_video"), TEXT("preferred_codecs_audio"),TEXT("preferred_codecs_subtitles") };
+	static const FName ElectraGetPlaylistData(TEXT("ElectraGetPlaylistData"));
+	static const FName ElectraGetLicenseKeyData(TEXT("ElectraGetLicenseKeyData"));
+	static const FName ElectraGetPlaystartPosFromSeekPositions(TEXT("ElectraGetPlaystartPosFromSeekPositions"));
+
+	static const FName KeyUniquePlayerID(TEXT("UniquePlayerID"));
+	static const FName OptionKeyParseTimecodeInfo(TEXT("parse_timecode_info"));
+}
+
+//-----------------------------------------------------------------------------
+
 FElectraPlayerPlugin::FElectraPlayerPlugin()
 {
 	// Make sure a few assumptions are correct...
 	static_assert((int32)EMediaEvent::MediaBuffering == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::MediaBuffering, "check alignment of both enums");
+	static_assert((int32)EMediaEvent::MediaBufferingComplete == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::MediaBufferingComplete, "check alignment of both enums");
 	static_assert((int32)EMediaEvent::MediaClosed == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::MediaClosed, "check alignment of both enums");
 	static_assert((int32)EMediaEvent::MediaConnecting == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::MediaConnecting, "check alignment of both enums");
 	static_assert((int32)EMediaEvent::MediaOpened == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::MediaOpened, "check alignment of both enums");
@@ -36,9 +69,6 @@ FElectraPlayerPlugin::FElectraPlayerPlugin()
 	static_assert((int32)EMediaEvent::TracksChanged == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::TracksChanged, "check alignment of both enums");
 	static_assert((int32)EMediaEvent::MetadataChanged == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::MetadataChanged, "check alignment of both enums");
 	static_assert((int32)EMediaEvent::Internal_PurgeVideoSamplesHint == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::Internal_PurgeVideoSamplesHint, "check alignment of both enums");
-	static_assert((int32)EMediaEvent::Internal_ResetForDiscontinuity == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::Internal_ResetForDiscontinuity, "check alignment of both enums");
-	static_assert((int32)EMediaEvent::Internal_RenderClockStart == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::Internal_RenderClockStart, "check alignment of both enums");
-	static_assert((int32)EMediaEvent::Internal_RenderClockStop == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::Internal_RenderClockStop, "check alignment of both enums");
 	static_assert((int32)EMediaEvent::Internal_VideoSamplesAvailable == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::Internal_VideoSamplesAvailable, "check alignment of both enums");
 	static_assert((int32)EMediaEvent::Internal_VideoSamplesUnavailable == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::Internal_VideoSamplesUnavailable, "check alignment of both enums");
 	static_assert((int32)EMediaEvent::Internal_AudioSamplesAvailable == (int32)IElectraPlayerAdapterDelegate::EPlayerEvent::Internal_AudioSamplesAvailable, "check alignment of both enums");
@@ -270,46 +300,30 @@ Electra::FVariantValue FElectraPlayerPlugin::QueryOptions(EOptionType Type, cons
 			{
 				case EOptionType::MaxVerticalStreamResolution:
 				{
-					static const FName MaxResolutionOptionKey = TEXT("MaxResolutionForMediaStreaming");
-					return FVariantValue((int64)SafeOptions->GetMediaOption(MaxResolutionOptionKey, (int64)0));
+					return FVariantValue((int64)SafeOptions->GetMediaOption(ElectraMediaOptions::MaxResolutionForMediaStreaming, (int64)0));
 				}
 
 				case EOptionType::MaxBandwidthForStreaming:
 				{
-					static const FName MaxBandwidthOptionKey = TEXT("ElectraMaxStreamingBandwidth");
-					return FVariantValue((int64)SafeOptions->GetMediaOption(MaxBandwidthOptionKey, (int64)0));
+					return FVariantValue((int64)SafeOptions->GetMediaOption(ElectraMediaOptions::ElectraMaxStreamingBandwidth, (int64)0));
 				}
 
 				case EOptionType::PlayListData:
 				{
-					static const FName PlaylistOptionKey = TEXT("ElectraGetPlaylistData");
-					if (SafeOptions->HasMediaOption(PlaylistOptionKey))
+					if (SafeOptions->HasMediaOption(ElectraMediaOptions::ElectraGetPlaylistData))
 					{
 						check(Param.IsType(FVariantValue::EDataType::TypeFString));
-						return FVariantValue(SafeOptions->GetMediaOption(PlaylistOptionKey, Param.GetFString()));
+						return FVariantValue(SafeOptions->GetMediaOption(ElectraMediaOptions::ElectraGetPlaylistData, Param.GetFString()));
 					}
 					break;
 				}
 
 				case EOptionType::LicenseKeyData:
 				{
-					static const FName LicenseKeyDataOptionKey = TEXT("ElectraGetLicenseKeyData");
-					if (SafeOptions->HasMediaOption(LicenseKeyDataOptionKey))
+					if (SafeOptions->HasMediaOption(ElectraMediaOptions::ElectraGetLicenseKeyData))
 					{
 						check(Param.IsType(FVariantValue::EDataType::TypeFString));
-						return FVariantValue(SafeOptions->GetMediaOption(LicenseKeyDataOptionKey, Param.GetFString()));
-					}
-					break;
-				}
-
-				case EOptionType::MediaMetadataUpdate:
-				{
-					static const FName MetadataUpdateOptionKey = TEXT("ElectraMetaDataUpdate");
-					if (SafeOptions->HasMediaOption(MetadataUpdateOptionKey))
-					{
-						check(Param.IsType(FVariantValue::EDataType::TypeFString));
-						// This only provides metadata, the return value of the Get is of no consequence.
-						SafeOptions->GetMediaOption(MetadataUpdateOptionKey, Param.GetFString());
+						return FVariantValue(SafeOptions->GetMediaOption(ElectraMediaOptions::ElectraGetLicenseKeyData, Param.GetFString()));
 					}
 					break;
 				}
@@ -330,15 +344,14 @@ Electra::FVariantValue FElectraPlayerPlugin::QueryOptions(EOptionType Type, cons
 
 				case EOptionType::PlaystartPosFromSeekPositions:
 				{
-					static const FName PlaystartOptionKey = TEXT("ElectraGetPlaystartPosFromSeekPositions");
-					if (SafeOptions->HasMediaOption(PlaystartOptionKey))
+					if (SafeOptions->HasMediaOption(ElectraMediaOptions::ElectraGetPlaystartPosFromSeekPositions))
 					{
 						check(Param.IsType(FVariantValue::EDataType::TypeSharedPointer));
 
 						TSharedPtr<TArray<FTimespan>, ESPMode::ThreadSafe> PosArray = Param.GetSharedPointer<TArray<FTimespan>>();
 						if (PosArray.IsValid())
 						{
-							TSharedPtr<FElectraSeekablePositions, ESPMode::ThreadSafe> Res = StaticCastSharedPtr<FElectraSeekablePositions, IMediaOptions::FDataContainer, ESPMode::ThreadSafe>(SafeOptions->GetMediaOption(PlaystartOptionKey, MakeShared<FElectraSeekablePositions, ESPMode::ThreadSafe>(*PosArray)));
+							TSharedPtr<FElectraSeekablePositions, ESPMode::ThreadSafe> Res = StaticCastSharedPtr<FElectraSeekablePositions, IMediaOptions::FDataContainer, ESPMode::ThreadSafe>(SafeOptions->GetMediaOption(ElectraMediaOptions::ElectraGetPlaystartPosFromSeekPositions, MakeShared<FElectraSeekablePositions, ESPMode::ThreadSafe>(*PosArray)));
 							if (Res.IsValid() && Res->Data.Num())
 							{
 								return FVariantValue(int64(Res->Data[0].GetTicks())); // return HNS
@@ -411,7 +424,6 @@ void FElectraPlayerPlugin::PresentVideoFrame(const FVideoDecoderOutputPtr& InVid
 	TSharedPtr<FElectraTextureSamplePool, ESPMode::ThreadSafe> TexturePool = OutputTexturePool;
 	if (VideoFrame.IsValid() && TexturePool.IsValid())
 	{
-		SequenceIndexMapperVideo.Remap(VideoFrame);
 		FElectraTextureSampleRef TextureSample = TexturePool->AcquireShared();
 		TextureSample->Initialize(VideoFrame.Get());
 		MediaSamples->AddVideo(TextureSample);
@@ -426,7 +438,6 @@ void FElectraPlayerPlugin::PresentAudioFrame(const IAudioDecoderOutputPtr& InAud
 	IAudioDecoderOutputPtr AudioFrame = InAudioFrame;
 	if (AudioFrame.IsValid())
 	{
-		SequenceIndexMapperAudio.Remap(AudioFrame);
 		TSharedRef<FElectraPlayerAudioSample, ESPMode::ThreadSafe> AudioSample = OutputAudioPool.AcquireShared();
 		AudioSample->Initialize(InAudioFrame);
 		MediaSamples->AddAudio(AudioSample);
@@ -441,7 +452,6 @@ void FElectraPlayerPlugin::PresentSubtitleSample(const ISubtitleDecoderOutputPtr
 	ISubtitleDecoderOutputPtr Subtitle = InSubtitleSample;
 	if (Subtitle.IsValid())
 	{
-		SequenceIndexMapperSubtitle.Remap(Subtitle);
 		TSharedRef<FElectraSubtitleSample, ESPMode::ThreadSafe> SubtitleSample = MakeShared<FElectraSubtitleSample, ESPMode::ThreadSafe>();
 		SubtitleSample->Subtitle = InSubtitleSample;
 		MediaSamples->AddSubtitle(SubtitleSample);
@@ -456,7 +466,6 @@ void FElectraPlayerPlugin::PresentMetadataSample(const IMetaDataDecoderOutputPtr
 	IMetaDataDecoderOutputPtr MetadataFrame = InMetadataFrame;
 	if (MetadataFrame.IsValid())
 	{
-		SequenceIndexMapperMetadata.Remap(MetadataFrame);
 		TSharedRef<FElectraBinarySample, ESPMode::ThreadSafe> MetaDataSample = MakeShared<FElectraBinarySample, ESPMode::ThreadSafe>();
 		MetaDataSample->Metadata = InMetadataFrame;
 		MediaSamples->AddMetadata(MetaDataSample);
@@ -476,12 +485,6 @@ bool FElectraPlayerPlugin::CanReceiveAudioSamples(int32 NumFrames)
 	FScopeLock SampleLock(&MediaSamplesLock);
 	return MediaSamples->CanReceiveAudioSamples(NumFrames);
 }
-
-void FElectraPlayerPlugin::PrepareForDecoderShutdown()
-{
-	OutputTexturePool->PrepareForDecoderShutdown();
-}
-
 
 FString FElectraPlayerPlugin::GetVideoAdapterName() const
 {
@@ -532,11 +535,26 @@ bool FElectraPlayerPlugin::Open(const FString& Url, const IMediaOptions* Options
 
 bool FElectraPlayerPlugin::Open(const FString& Url, const IMediaOptions* Options, const FMediaPlayerOptions* InPlayerOptions)
 {
+	PlayerUniqueID = ++NextPlayerUniqueID;
+
+	if (Options == nullptr)
+	{
+		UE_LOG(LogElectraPlayerPlugin, Error, TEXT("[%u] IMediaPlayer::Open: Options == nullptr"), PlayerUniqueID);
+
+		FScopeLock lock(&CallbackPointerLock);
+		if (EventSink)
+		{
+			EventSink->ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
+		}
+
+		return false;
+	}
+
 	// Get the safe option interface to poll for changes during playback.
 	CallbackPointerLock.Lock();
-	OptionInterface = StaticCastSharedPtr<IElectraSafeMediaOptionInterface>(Options->GetMediaOption(TEXT("GetSafeMediaOptions"), TSharedPtr<IElectraSafeMediaOptionInterface, ESPMode::ThreadSafe>()));
+	OptionInterface = StaticCastSharedPtr<IElectraSafeMediaOptionInterface>(Options->GetMediaOption(ElectraMediaOptions::GetSafeMediaOptions, TSharedPtr<IElectraSafeMediaOptionInterface, ESPMode::ThreadSafe>()));
 	CallbackPointerLock.Unlock();
-	UE_LOG(LogElectraPlayerPlugin, Log, TEXT("[%p] IMediaPlayer::Open: Options@%p"), this, Options);
+	UE_LOG(LogElectraPlayerPlugin, Log, TEXT("[%u] IMediaPlayer::Open"), PlayerUniqueID);
 
 	IElectraPlayerInterface::FPlaystartOptions LocalPlaystartOptions;
 
@@ -548,7 +566,25 @@ bool FElectraPlayerPlugin::Open(const FString& Url, const IMediaOptions* Options
 		{
 			LocalPlaystartOptions.TimeOffset = InPlayerOptions->SeekTime;
 		}
-		if (InPlayerOptions->TrackSelection == EMediaPlayerOptionTrackSelectMode::UseTrackOptionIndices)
+		if (InPlayerOptions->TrackSelection == EMediaPlayerOptionTrackSelectMode::UseLanguageCodes)
+		{
+			if (InPlayerOptions->TracksByLanguage.Video.Len())
+			{
+				LocalPlaystartOptions.InitialVideoTrackAttributes.Language_RFC4647 = InPlayerOptions->TracksByLanguage.Video;
+				UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Asking for initial video language \"%s\""), PlayerUniqueID, *InPlayerOptions->TracksByLanguage.Video);
+			}
+			if (InPlayerOptions->TracksByLanguage.Audio.Len())
+			{
+				LocalPlaystartOptions.InitialAudioTrackAttributes.Language_RFC4647 = InPlayerOptions->TracksByLanguage.Audio;
+				UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Asking for initial audio language \"%s\""), PlayerUniqueID, *InPlayerOptions->TracksByLanguage.Audio);
+			}
+			if (InPlayerOptions->TracksByLanguage.Subtitle.Len())
+			{
+				LocalPlaystartOptions.InitialSubtitleTrackAttributes.Language_RFC4647 = InPlayerOptions->TracksByLanguage.Subtitle;
+				UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Asking for initial subtitle language \"%s\""), PlayerUniqueID, *InPlayerOptions->TracksByLanguage.Subtitle);
+			}
+		}
+		else if (InPlayerOptions->TrackSelection == EMediaPlayerOptionTrackSelectMode::UseTrackOptionIndices)
 		{
 			LocalPlaystartOptions.InitialAudioTrackAttributes.TrackIndexOverride = InPlayerOptions->Tracks.Audio;
 			LocalPlaystartOptions.InitialSubtitleTrackAttributes.TrackIndexOverride = InPlayerOptions->Tracks.Subtitle;
@@ -556,97 +592,86 @@ bool FElectraPlayerPlugin::Open(const FString& Url, const IMediaOptions* Options
 		const FVariant* Env = InPlayerOptions->InternalCustomOptions.Find(MediaPlayerOptionValues::Environment());
 		Environment = Env ? Env->GetValue<FName>() : Environment;
 	}
-	FString InitialAudioLanguage = Options->GetMediaOption(TEXT("InitialAudioLanguage"), FString());
-	if (InitialAudioLanguage.Len())
-	{
-		LocalPlaystartOptions.InitialAudioTrackAttributes.Language_ISO639 = InitialAudioLanguage;
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Asking for initial audio language \"%s\""), this, *InitialAudioLanguage);
-	}
-	FString InitialSubtitleLanguage = Options->GetMediaOption(TEXT("InitialSubtitleLanguage"), FString());
-	if (InitialSubtitleLanguage.Len())
-	{
-		LocalPlaystartOptions.InitialSubtitleTrackAttributes.Language_ISO639 = InitialSubtitleLanguage;
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Asking for initial subtitle language \"%s\""), this, *InitialSubtitleLanguage);
-	}
-	bool bNoPreloading = Options->GetMediaOption(TEXT("ElectraNoPreloading"), (bool)false);
+	bool bNoPreloading = Options->GetMediaOption(ElectraMediaOptions::ElectraNoPreloading, (bool)false);
 	if (bNoPreloading)
 	{
 		LocalPlaystartOptions.bDoNotPreload = true;
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: No preloading after opening media"), this);
+		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: No preloading after opening media"), PlayerUniqueID);
 	}
-
 
 	// Set up options to initialize the internal player with.
 	Electra::FParamDict PlayerOptions;
-	const FName OptionsByString[] = { TEXT("excluded_codecs_video"), TEXT("excluded_codecs_audio"), TEXT("excluded_codecs_subtitles"), TEXT("preferred_codecs_video"), TEXT("preferred_codecs_audio"),TEXT("preferred_codecs_subtitles") };
-	for(auto &StringOption : OptionsByString)
+	PlayerOptions.Set(ElectraMediaOptions::KeyUniquePlayerID, Electra::FVariantValue((int64)PlayerUniqueID));
+	for(auto &CodecOption : ElectraMediaOptions::CodecOptions)
 	{
-		FString Value = Options->GetMediaOption(StringOption, FString());
+		FString Value = Options->GetMediaOption(CodecOption, FString());
 		if (Value.Len())
 		{
-			PlayerOptions.Set(StringOption, Electra::FVariantValue(Value));
+			PlayerOptions.Set(CodecOption, Electra::FVariantValue(Value));
 		}
 	}
-
-	if (InPlayerOptions)
+	// Required playlist properties?
+	FString PlaylistProperties = Options->GetMediaOption(ElectraMediaOptions::PlaylistProperties, FString());
+	if (PlaylistProperties.Len())
 	{
-		if (InPlayerOptions->InternalCustomOptions.Find(MediaPlayerOptionValues::ParseTimecodeInfo()))
-		{
-			static const FName OptionKeyParseTimecodeInfo(TEXT("parse_timecode_info"));
-			PlayerOptions.Set(OptionKeyParseTimecodeInfo, FVariantValue());
-		}
+		PlayerOptions.Set(ElectraMediaOptions::PlaylistProperties, Electra::FVariantValue(PlaylistProperties));
+	}
+
+	if (InPlayerOptions && InPlayerOptions->InternalCustomOptions.Find(MediaPlayerOptionValues::ParseTimecodeInfo()))
+	{
+		PlayerOptions.Set(ElectraMediaOptions::OptionKeyParseTimecodeInfo, FVariantValue());
 	}
 
 	// Check for one-time initialization options that can't be changed during playback.
-	int64 InitialStreamBitrate = Options->GetMediaOption(TEXT("ElectraInitialBitrate"), (int64)-1);
+	int64 InitialStreamBitrate = Options->GetMediaOption(ElectraMediaOptions::ElectraInitialBitrate, (int64)-1);
 	if (InitialStreamBitrate > 0)
 	{
 		PlayerOptions.Set(TEXT("initial_bitrate"), Electra::FVariantValue(InitialStreamBitrate));
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Using initial bitrate of %d bits/second"), this, (int32)InitialStreamBitrate);
+		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Using initial bitrate of %d bits/second"), PlayerUniqueID, (int32)InitialStreamBitrate);
 	}
-	FString MediaMimeType = Options->GetMediaOption(TEXT("mimetype"), FString());
+	FString MediaMimeType = Options->GetMediaOption(ElectraMediaOptions::Mimetype, FString());
 	if (MediaMimeType.Len())
 	{
 		PlayerOptions.Set(TEXT("mime_type"), Electra::FVariantValue(MediaMimeType));
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Setting media mime type to \"%s\""), this, *MediaMimeType);
+		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Setting media mime type to \"%s\""), PlayerUniqueID, *MediaMimeType);
 	}
-	int64 MaxVerticalHeight = Options->GetMediaOption(TEXT("MaxElectraVerticalResolution"), (int64)-1);
+	int64 MaxVerticalHeight = Options->GetMediaOption(ElectraMediaOptions::MaxElectraVerticalResolution, (int64)-1);
 	if (MaxVerticalHeight > 0)
 	{
 		PlayerOptions.Set(TEXT("max_resoY"), Electra::FVariantValue(MaxVerticalHeight));
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Limiting vertical resolution to %d for all streams"), this, (int32)MaxVerticalHeight);
+		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Limiting vertical resolution to %d for all streams"), PlayerUniqueID, (int32)MaxVerticalHeight);
 	}
-	int64 MaxVerticalHeightAt60 = Options->GetMediaOption(TEXT("MaxElectraVerticalResolutionOf60fpsVideos"), (int64)-1);
+	int64 MaxVerticalHeightAt60 = Options->GetMediaOption(ElectraMediaOptions::MaxElectraVerticalResolutionOf60fpsVideos, (int64)-1);
 	if (MaxVerticalHeightAt60 > 0)
 	{
 		PlayerOptions.Set(TEXT("max_resoY_above_30fps"), Electra::FVariantValue(MaxVerticalHeightAt60));
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Limiting vertical resolution to %d for streams >30fps"), this, (int32)MaxVerticalHeightAt60);
+		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Limiting vertical resolution to %d for streams >30fps"), PlayerUniqueID, (int32)MaxVerticalHeightAt60);
 	}
-	double LiveEdgeDistanceForNormalPresentation = Options->GetMediaOption(TEXT("ElectraLivePresentationOffset"), (double)-1.0);
+	double LiveEdgeDistanceForNormalPresentation = Options->GetMediaOption(ElectraMediaOptions::ElectraLivePresentationOffset, (double)-1.0);
 	if (LiveEdgeDistanceForNormalPresentation > 0.0)
 	{
 		PlayerOptions.Set(TEXT("seekable_range_live_end_offset"), Electra::FVariantValue(Electra::FTimeValue().SetFromSeconds(LiveEdgeDistanceForNormalPresentation)));
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Setting distance to live edge for normal presentations to %.3f seconds"), this, LiveEdgeDistanceForNormalPresentation);
+		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Setting distance to live edge for normal presentations to %.3f seconds"), PlayerUniqueID, LiveEdgeDistanceForNormalPresentation);
 	}
-	double LiveEdgeDistanceForAudioOnlyPresentation = Options->GetMediaOption(TEXT("ElectraLiveAudioPresentationOffset"), (double)-1.0);
+	double LiveEdgeDistanceForAudioOnlyPresentation = Options->GetMediaOption(ElectraMediaOptions::ElectraLiveAudioPresentationOffset, (double)-1.0);
 	if (LiveEdgeDistanceForAudioOnlyPresentation > 0.0)
 	{
 		PlayerOptions.Set(TEXT("seekable_range_live_end_offset_audioonly"), Electra::FVariantValue(Electra::FTimeValue().SetFromSeconds(LiveEdgeDistanceForAudioOnlyPresentation)));
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Setting distance to live edge for audio-only presentation to %.3f seconds"), this, LiveEdgeDistanceForAudioOnlyPresentation);
+		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Setting distance to live edge for audio-only presentation to %.3f seconds"), PlayerUniqueID, LiveEdgeDistanceForAudioOnlyPresentation);
 	}
-	bool bUseConservativeLiveEdgeDistance = Options->GetMediaOption(TEXT("ElectraLiveUseConservativePresentationOffset"), (bool)false);
+	bool bUseConservativeLiveEdgeDistance = Options->GetMediaOption(ElectraMediaOptions::ElectraLiveUseConservativePresentationOffset, (bool)false);
 	if (bUseConservativeLiveEdgeDistance)
 	{
 		PlayerOptions.Set(TEXT("seekable_range_live_end_offset_conservative"), Electra::FVariantValue(bUseConservativeLiveEdgeDistance));
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Using conservative live edge for distance calculation"), this);
+		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Using conservative live edge for distance calculation"), PlayerUniqueID);
 	}
-	bool bThrowErrorWhenRebuffering = Options->GetMediaOption(TEXT("ElectraThrowErrorWhenRebuffering"), (bool)false);
+	bool bThrowErrorWhenRebuffering = Options->GetMediaOption(ElectraMediaOptions::ElectraThrowErrorWhenRebuffering, (bool)false);
 	if (bThrowErrorWhenRebuffering)
 	{
 		PlayerOptions.Set(TEXT("throw_error_when_rebuffering"), Electra::FVariantValue(bThrowErrorWhenRebuffering));
-		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: Throw playback error when rebuffering"), this);
+		UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: Throw playback error when rebuffering"), PlayerUniqueID);
 	}
-	FString CDNHTTPStatusDenyStream = Options->GetMediaOption(TEXT("ElectraGetDenyStreamCode"), FString());
+	FString CDNHTTPStatusDenyStream = Options->GetMediaOption(ElectraMediaOptions::ElectraGetDenyStreamCode, FString());
 	if (CDNHTTPStatusDenyStream.Len())
 	{
 		int32 HTTPStatus = -1;
@@ -654,7 +679,7 @@ bool FElectraPlayerPlugin::Open(const FString& Url, const IMediaOptions* Options
 		if (HTTPStatus > 0 && HTTPStatus < 1000)
 		{
 			PlayerOptions.Set(TEXT("abr:cdn_deny_httpstatus"), Electra::FVariantValue((int64)HTTPStatus));
-			UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%p] IMediaPlayer::Open: CDN HTTP status %d will deny a stream permanently"), this, HTTPStatus);
+			UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaPlayer::Open: CDN HTTP status %d will deny a stream permanently"), PlayerUniqueID, HTTPStatus);
 		}
 	}
 
@@ -662,62 +687,33 @@ bool FElectraPlayerPlugin::Open(const FString& Url, const IMediaOptions* Options
 	// Certain optimization settings apply for dedicated environments.
 	if (Environment == MediaPlayerOptionValues::Environment_Preview() || Environment == MediaPlayerOptionValues::Environment_Sequencer())
 	{
-		PlayerOptions.Set(TEXT("optimize_seek_for_scrubbing"), Electra::FVariantValue(true));
-		//PlayerOptions.Set(TEXT("do_not_hold_back_first_frame"), Electra::FVariantValue(true));
-		//PlayerOptions.Set(TEXT("always_emit_samples_when_paused"), Electra::FVariantValue(true));
 		PlayerOptions.Set(TEXT("worker_threads"), Electra::FVariantValue(FString(TEXT("worker"))));
-	}
-	else
-	{
-		// Check if there are options to tweak for scrubbing
-		bool bUseScrubOptimizations = Options->GetMediaOption(TEXT("ElectraScrubOptimization"), (bool)false);
-		if (bUseScrubOptimizations)
-		{
-			int64 ScrubSeekBitrate = Options->GetMediaOption(TEXT("ElectraScrubBitrate"), (int64)-1);
-			int64 ScrubCacheSizeKiB = Options->GetMediaOption(TEXT("ElectraScrubCacheSizeKiB"), (int64)-1);
-			if (ScrubSeekBitrate >= 0)
-			{
-				PlayerOptions.Set(TEXT("seekstart_bitrate"), Electra::FVariantValue(ScrubSeekBitrate));
-			}
-			if (ScrubCacheSizeKiB > 0)
-			{
-				PlayerOptions.Set(TEXT("httpcache_max_bytesize"), Electra::FVariantValue(ScrubCacheSizeKiB << 10));
-				PlayerOptions.Set(TEXT("httpcache_max_entries"), Electra::FVariantValue((int64)10000));
-			}
-			PlayerOptions.Set(TEXT("optimize_seek_for_scrubbing"), Electra::FVariantValue(true));
-			PlayerOptions.Set(TEXT("do_not_hold_back_first_frame"), Electra::FVariantValue(true));
-		}
 	}
 
 	// Check for options that can be changed during playback and apply them at startup already.
 	// If a media source supports the MaxResolutionForMediaStreaming option then we can override the max resolution.
 	int64 DefaultValue = 0;
-	int64 MaxVerticalStreamResolution = Options->GetMediaOption(TEXT("MaxResolutionForMediaStreaming"), DefaultValue);
+	int64 MaxVerticalStreamResolution = Options->GetMediaOption(ElectraMediaOptions::MaxResolutionForMediaStreaming, DefaultValue);
 	if (MaxVerticalStreamResolution != 0)
 	{
-		UE_LOG(LogElectraPlayerPlugin, Log, TEXT("[%p] IMediaPlayer::Open: Limiting max resolution to %d"), this, (int32)MaxVerticalStreamResolution);
+		UE_LOG(LogElectraPlayerPlugin, Log, TEXT("[%u] IMediaPlayer::Open: Limiting max resolution to %d"), PlayerUniqueID, (int32)MaxVerticalStreamResolution);
 		LocalPlaystartOptions.MaxVerticalStreamResolution = (int32)MaxVerticalStreamResolution;
 	}
 
-	int64 MaxBandwidthForStreaming = Options->GetMediaOption(TEXT("ElectraMaxStreamingBandwidth"), (int64)0);
+	int64 MaxBandwidthForStreaming = Options->GetMediaOption(ElectraMediaOptions::ElectraMaxStreamingBandwidth, (int64)0);
 	if (MaxBandwidthForStreaming > 0)
 	{
-		UE_LOG(LogElectraPlayerPlugin, Log, TEXT("[%p] Limiting max streaming bandwidth to %d bps"), this, (int32)MaxBandwidthForStreaming);
+		UE_LOG(LogElectraPlayerPlugin, Log, TEXT("[%u] Limiting max streaming bandwidth to %d bps"), PlayerUniqueID, (int32)MaxBandwidthForStreaming);
 		LocalPlaystartOptions.MaxBandwidthForStreaming = (int32)MaxBandwidthForStreaming;
 	}
 
 	bMetadataChanged = false;
 	CurrentMetadata.Reset();
 
-	SequenceIndexMapperVideo.Reset();
-	SequenceIndexMapperAudio.Reset();
-	SequenceIndexMapperSubtitle.Reset();
-	SequenceIndexMapperMetadata.Reset();
-
 	// Check if we can get a segment cache interface for this playback request...
 	TSharedPtr<FElectraPlayerDataCacheContainer, ESPMode::ThreadSafe> ElectraPlayerDataCacheContainer;
 	TSharedPtr<IMediaOptions::FDataContainer, ESPMode::ThreadSafe> ElectraPlayerDataCacheDefaultValue;
-	TSharedPtr<IMediaOptions::FDataContainer, ESPMode::ThreadSafe> DataContainer = Options->GetMediaOption(TEXT("ElectraPlayerDataCache"), ElectraPlayerDataCacheDefaultValue);
+	TSharedPtr<IMediaOptions::FDataContainer, ESPMode::ThreadSafe> DataContainer = Options->GetMediaOption(ElectraMediaOptions::ElectraPlayerDataCache, ElectraPlayerDataCacheDefaultValue);
 	if (DataContainer.IsValid())
 	{
 		ElectraPlayerDataCacheContainer = StaticCastSharedPtr<FElectraPlayerDataCacheContainer, IMediaOptions::FDataContainer, ESPMode::ThreadSafe>(DataContainer);
@@ -737,7 +733,7 @@ bool FElectraPlayerPlugin::Open(const FString& Url, const IMediaOptions* Options
 bool FElectraPlayerPlugin::Open(const TSharedRef<FArchive, ESPMode::ThreadSafe>& Archive, const FString& OriginalUrl, const IMediaOptions* /*Options*/)
 {
 	// we support playback only from an external file, not from a "resource" (e.g. a packaged asset)
-	UE_LOG(LogElectraPlayerPlugin, Error, TEXT("[%p] IMediaPlayer::Archive"), this);
+	UE_LOG(LogElectraPlayerPlugin, Error, TEXT("[%u] IMediaPlayer::Archive"), PlayerUniqueID);
 	unimplemented();
 	return false;
 }
@@ -767,7 +763,7 @@ void FElectraPlayerPlugin::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 
 FVariant FElectraPlayerPlugin::GetMediaInfo(FName InInfoName) const
 {
-	return Player.IsValid() ?  Player->GetMediaInfo(InInfoName).ToFVariant() : FVariant();
+	return Player.IsValid() ? Player->GetMediaInfo(InInfoName).ToFVariant() : FVariant();
 }
 
 //-----------------------------------------------------------------------------
@@ -868,7 +864,7 @@ bool FElectraPlayerPlugin::CanControl(EMediaControl Control) const
 	EMediaState CurrentState = GetState();
 	if (Control == EMediaControl::BlockOnFetch)
 	{
-		return CurrentState == EMediaState::Playing;
+		return CurrentState == EMediaState::Playing || CurrentState == EMediaState::Paused;
 	}
 	else if (Control == EMediaControl::Pause)
 	{
@@ -952,122 +948,19 @@ FTimespan FElectraPlayerPlugin::GetDuration() const
 
 bool FElectraPlayerPlugin::SetRate(float Rate)
 {
-	UE_LOG(LogElectraPlayerPlugin, Log, TEXT("[%p] IMediaControls::SetRate(%f)"), this, Rate);
+	UE_LOG(LogElectraPlayerPlugin, Log, TEXT("[%u] IMediaControls::SetRate(%f)"), PlayerUniqueID, Rate);
 	CSV_EVENT(ElectraPlayer, TEXT("Setting Rate"));
 
 	return Player->SetRate(Rate);
 }
 
 
-bool FElectraPlayerPlugin::Seek(const FTimespan& Time)
+bool FElectraPlayerPlugin::Seek(const FTimespan& Time, const FMediaSeekParams& InAdditionalParams)
 {
-	UE_LOG(LogElectraPlayerPlugin, Log, TEXT("[%p] IMediaControls::Seek() to %s"), this, *Time.ToString(TEXT("%h:%m:%s.%f")));
+	UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("[%u] IMediaControls::Seek() to %s"), PlayerUniqueID, *Time.ToString(TEXT("%h:%m:%s.%f")));
 	CSV_EVENT(ElectraPlayer, TEXT("Seeking"));
-
-	const int32 NextSequenceIndex = CurrentSequenceIndex + 1;
-
-	// Check if the target time is already available.
-	FScopeLock SampleLock(&MediaSamplesLock);
-	if (!MediaSamples.Get())
-	{
-		return false;
-	}
-	FMediaSamples& Samples = *MediaSamples;
-	const float Rate = Player->GetRate();
-	if (Rate >= 0.0f)
-	{
-		TArray<TRange<FMediaTimeStamp>> QueuedRange;
-		// Note: When a Seek() is performed, the loop counter contractually restarts at 0 !!
-		FMediaTimeStamp TargetTime = FMediaTimeStamp(Time, FMediaTimeStamp::MakeSequenceIndex(CurrentSequenceIndex, 0));
-		if (Samples.PeekVideoSampleTimeRanges(QueuedRange) && QueuedRange.Num())
-		{
-			FMediaTimeStamp MinTime(FTimespan::MinValue(), FMediaTimeStamp::MakeSequenceIndex(-1, 0));
-			FMediaTimeStamp DiscardTo = MinTime;
-			// Loop over all entries in case there are several candidates in a (more or less)
-			// degenerate case of a single looping frame.
-			for(int32 i=0; i<QueuedRange.Num(); ++i)
-			{
-				// For comparison reasons we need to assume the loop counter of the sample range we're looking at.
-				TargetTime.SetSecondaryIndex(QueuedRange[i].GetLowerBoundValue().GetSecondaryIndex());
-				if (QueuedRange[i].Contains(TargetTime))
-				{
-					DiscardTo = QueuedRange[i].GetLowerBoundValue() - FTimespan(1);
-				}
-			}
-			if (DiscardTo > MinTime)
-			{
-				UE_LOG(LogElectraPlayerPlugin, Verbose, TEXT("Seek time %lld (%d,%d) already available, rolling forward"), (long long int)TargetTime.Time.GetTicks(), TargetTime.GetPrimaryIndex(), TargetTime.GetSecondaryIndex());
-				TRange<FMediaTimeStamp> DiscardRange(MinTime, DiscardTo);
-
-				Samples.DiscardVideoSamples(DiscardRange, false);
-				Samples.DiscardAudioSamples(DiscardRange, false);
-				Samples.DiscardCaptionSamples(DiscardRange, false);
-				Samples.DiscardSubtitleSamples(DiscardRange, false);
-				Samples.DiscardMetadataSamples(DiscardRange, false);
-
-				TOptional<int32> LastVideoLoopIndex;
-				TOptional<int32> LastAudioLoopIndex;
-
-				// We now need to "renumber" the (primary) sequence index of what is left in the sample queues.
-				// The secondary index (the loop index) restarts at 0. See above.
-				FMediaSamples TempSamples;
-				TRange<FTimespan> AllTime(FTimespan::MinValue(), FTimespan::MaxValue());
-				// Video
-				{
-					TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe> TempSample;
-					while(Samples.FetchVideo(AllTime, TempSample))
-					{
-						TSharedPtr<FElectraTextureSample, ESPMode::ThreadSafe> vs = StaticCastSharedPtr<FElectraTextureSample>(TempSample);
-						FMediaTimeStamp ts = vs->GetTime();
-						LastVideoLoopIndex = ts.GetSecondaryIndex();
-						vs->SetTime(ts.SetPrimaryIndex(NextSequenceIndex).SetSecondaryIndex(0));
-						TempSamples.AddVideo(TempSample.ToSharedRef());
-					}
-					while(TempSamples.FetchVideo(AllTime, TempSample))
-					{
-						Samples.AddVideo(TempSample.ToSharedRef());
-					}
-				}
-				// Audio
-				{
-					TSharedPtr<IMediaAudioSample, ESPMode::ThreadSafe> TempSample;
-					while(Samples.FetchAudio(AllTime, TempSample))
-					{
-						TSharedPtr<FElectraPlayerAudioSample, ESPMode::ThreadSafe> as = StaticCastSharedPtr<FElectraPlayerAudioSample>(TempSample);
-						FMediaTimeStamp ts = as->GetTime();
-						LastAudioLoopIndex = ts.GetSecondaryIndex();
-						as->SetTime(ts.SetPrimaryIndex(NextSequenceIndex).SetSecondaryIndex(0));
-						TempSamples.AddAudio(TempSample.ToSharedRef());
-					}
-					while(TempSamples.FetchAudio(AllTime, TempSample))
-					{
-						Samples.AddAudio(TempSample.ToSharedRef());
-					}
-				}
-				// Set the index remappers. The primary index changes only with a Seek() call, and since we are not
-				// actually seeking whatever the player still has available needs to be remapped to the new index
-				// the facade is expecting.
-				SequenceIndexMapperVideo.SetRemapPrimaryIndex(NextSequenceIndex, LastVideoLoopIndex);
-				SequenceIndexMapperAudio.SetRemapPrimaryIndex(NextSequenceIndex, LastAudioLoopIndex);
-				SequenceIndexMapperSubtitle.SetRemapPrimaryIndex(NextSequenceIndex, TOptional<int32>());
-				SequenceIndexMapperMetadata.SetRemapPrimaryIndex(NextSequenceIndex, TOptional<int32>());
-				CurrentSequenceIndex = NextSequenceIndex;
-				SampleLock.Unlock();
-				SendMediaEvent(EPlayerEvent::SeekCompleted);
-				return true;
-			}
-		}
-	}
-
-	SequenceIndexMapperVideo.SetExpectedPrimaryIndex(NextSequenceIndex);
-	SequenceIndexMapperAudio.SetExpectedPrimaryIndex(NextSequenceIndex);
-	SequenceIndexMapperSubtitle.SetExpectedPrimaryIndex(NextSequenceIndex);
-	SequenceIndexMapperMetadata.SetExpectedPrimaryIndex(NextSequenceIndex);
-	CurrentSequenceIndex = NextSequenceIndex;
-	SampleLock.Unlock();
-
 	IElectraPlayerInterface::FSeekParam sp;
-	sp.SequenceIndex = CurrentSequenceIndex;
+	sp.SequenceIndex = InAdditionalParams.NewSequenceIndex;
 	return Player->Seek(Time, sp);
 }
 
@@ -1230,11 +1123,3 @@ bool FElectraPlayerPlugin::SetVideoTrackFrameRate(int32 TrackIndex, int32 Format
 {
 	return false;
 }
-
-
-void FElectraPlayerPlugin::SetLastAudioRenderedSampleTime(FTimespan SampleTime)
-{
-	// No-op.
-}
-
-

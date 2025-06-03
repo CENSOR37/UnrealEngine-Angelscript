@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Animation/AnimTypes.h"
 #include "TransformArrayView.h"
+#include "AnimNextStats.h"
 #include <algorithm>
 
 #define ANIM_ENABLE_POINTER_ITERATION 1
@@ -39,7 +40,7 @@ struct TTransformArrayAoS
 		Transforms.Reset(NumTransforms);
 	}
 
-	void SetNum(int32 NumTransforms, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void SetNum(int32 NumTransforms, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		Transforms.SetNum(NumTransforms, AllowShrinking);
 	}
@@ -49,7 +50,7 @@ struct TTransformArrayAoS
 		SetNum(NumTransforms, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
 
-	void SetNumUninitialized(int32 NumTransforms, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void SetNumUninitialized(int32 NumTransforms, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		Transforms.SetNumUninitialized(NumTransforms, AllowShrinking);
 	}
@@ -203,6 +204,12 @@ struct TTransformArrayAoS
 		return true;
 	}
 
+	// Sets the whole array to 0xCDCDCDCD to aid debugging
+	void DebugFill()
+	{
+		FMemory::Memset(Transforms.GetData(), 0xCD, sizeof(FTransform) * Transforms.Num());
+	}
+
 private:
 #if ENABLE_NAN_DIAGNOSTIC
 	FORCEINLINE static void DiagnosticCheckNaN_Rotate(const FQuat& Rotation)
@@ -269,6 +276,11 @@ using FTransformArrayAoSStack = TTransformArrayAoS<FAnimStackAllocator>;
 template <typename AllocatorType>
 struct TTransformArraySoA
 {
+	// We add a bit of padding at the end of our buffer to allow 32-byte wide load/stores
+	// without the risk of triggering access exceptions
+	static constexpr int32 PaddingSize = sizeof(double);
+	static constexpr int32 TransformSize = sizeof(FVector) + sizeof(FQuat) + sizeof(FVector);
+
 	TArrayView<FVector> Translations;
 	TArrayView<FQuat> Rotations;
 	TArrayView<FVector> Scales3D;
@@ -294,6 +306,8 @@ struct TTransformArraySoA
 
 	TTransformArraySoA(const TTransformArraySoA& Other)
 	{
+		SCOPE_CYCLE_COUNTER(STAT_AnimNext_CopyTransforms_SoA);
+
 		AllocatedMemory = Other.AllocatedMemory;
 
 		UpdateViews(AllocatedMemory.GetData(), Other.Num());
@@ -301,9 +315,12 @@ struct TTransformArraySoA
 
 	TTransformArraySoA& operator= (const TTransformArraySoA& Other)
 	{
-		TTransformArraySoA Tmp(Other);
+		SCOPE_CYCLE_COUNTER(STAT_AnimNext_CopyTransforms_SoA);
 
-		Swap(*this, Tmp);
+		AllocatedMemory = Other.AllocatedMemory;
+
+		UpdateViews(AllocatedMemory.GetData(), Other.Num());
+
 		return *this;
 	}
 
@@ -325,40 +342,31 @@ struct TTransformArraySoA
 
 	inline void Empty(int32 Slack = 0)
 	{
-		AllocatedMemory.Empty(Slack);
+		const int32 Padding = Slack != 0 ? PaddingSize : 0;
+		AllocatedMemory.Empty(Slack + Padding);
 		UpdateViews(AllocatedMemory.GetData(), 0);
 	}
 
 	inline void Reset(int32 NumTransforms)
 	{
-		constexpr int32 TransformSize = sizeof(FVector) + sizeof(FQuat) + sizeof(FVector);
-		AllocatedMemory.Reset(NumTransforms * TransformSize);
+		const int32 Padding = NumTransforms != 0 ? PaddingSize : 0;
+		AllocatedMemory.Reset(NumTransforms * TransformSize + Padding);
 	}
 
-	void SetNum(int32 NumTransforms, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void SetNum(int32 NumTransforms, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
-		constexpr int32 TransformSize = sizeof(FVector) + sizeof(FQuat) + sizeof(FVector);
-		AllocatedMemory.SetNum(NumTransforms * TransformSize, AllowShrinking);
-
-		UpdateViews(AllocatedMemory.GetData(), NumTransforms);
-	}
-	UE_ALLOWSHRINKING_BOOL_DEPRECATED("SetNum")
-	FORCEINLINE void SetNum(int32 NumTransforms, bool bAllowShrinking)
-	{
-		SetNum(NumTransforms, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
-	}
-
-	void SetNumUninitialized(int32 NumTransforms, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
-	{
-		constexpr int32 TransformSize = sizeof(FVector) + sizeof(FQuat) + sizeof(FVector);
-		AllocatedMemory.SetNumUninitialized(NumTransforms * TransformSize, AllowShrinking);
+		const int32 Padding = NumTransforms != 0 ? PaddingSize : 0;
+		AllocatedMemory.SetNum(NumTransforms * TransformSize + Padding, AllowShrinking);
 
 		UpdateViews(AllocatedMemory.GetData(), NumTransforms);
 	}
-	UE_ALLOWSHRINKING_BOOL_DEPRECATED("SetNumUninitialized")
-	FORCEINLINE void SetNumUninitialized(int32 NumTransforms, bool bAllowShrinking)
+
+	void SetNumUninitialized(int32 NumTransforms, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
-		SetNumUninitialized(NumTransforms, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
+		const int32 Padding = NumTransforms != 0 ? PaddingSize : 0;
+		AllocatedMemory.SetNumUninitialized(NumTransforms * TransformSize + Padding, AllowShrinking);
+
+		UpdateViews(AllocatedMemory.GetData(), NumTransforms);
 	}
 
 	inline void SetIdentity(bool bAdditiveIdentity = false)
@@ -370,6 +378,20 @@ struct TTransformArraySoA
 
 	inline void CopyTransforms(const TTransformArraySoA& Other, int32 Index, int32 NumTransforms)
 	{
+		SCOPE_CYCLE_COUNTER(STAT_AnimNext_CopyTransforms_SoA);
+
+		check(Index < Num() && Index < Other.Num());
+		check(Index + (NumTransforms - 1) < Num() && Index + (NumTransforms - 1) < Other.Num());
+
+		std::copy(Other.Translations.begin() + Index, Other.Translations.begin() + (Index + NumTransforms), Translations.begin());
+		std::copy(Other.Rotations.begin() + Index, Other.Rotations.begin() + (Index + NumTransforms), Rotations.begin());
+		std::copy(Other.Scales3D.begin() + Index, Other.Scales3D.begin() + (Index + NumTransforms), Scales3D.begin());
+	}
+
+	inline void CopyTransforms(const FTransformArraySoAConstView& Other, int32 Index, int32 NumTransforms)
+	{
+		SCOPE_CYCLE_COUNTER(STAT_AnimNext_CopyTransforms_SoA);
+
 		check(Index < Num() && Index < Other.Num());
 		check(Index + (NumTransforms - 1) < Num() && Index + (NumTransforms - 1) < Other.Num());
 
@@ -544,6 +566,12 @@ struct TTransformArraySoA
 		}
 
 		return true;
+	}
+
+	// Sets the whole array to 0xCDCDCDCD to aid debugging
+	void DebugFill()
+	{
+		FMemory::Memset(AllocatedMemory.GetData(), 0xCD, AllocatedMemory.Num());
 	}
 
 private:

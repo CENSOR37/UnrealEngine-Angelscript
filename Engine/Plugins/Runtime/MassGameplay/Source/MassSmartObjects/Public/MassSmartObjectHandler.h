@@ -5,6 +5,8 @@
 #include "MassSmartObjectRequest.h"
 #include "MassSmartObjectTypes.h"
 
+#define UE_API MASSSMARTOBJECTS_API
+
 struct FMassEntityManager;
 class UMassSignalSubsystem;
 class USmartObjectSubsystem;
@@ -21,20 +23,24 @@ enum class ESmartObjectSlotState : uint8;
  * Mediator struct that encapsulates communication between SmartObjectSubsystem and Mass.
  * This object is meant to be created and used in method scope to guarantee subsystems validity.
  */
-struct MASSSMARTOBJECTS_API FMassSmartObjectHandler
+struct FMassSmartObjectHandler
 {
 	/**
 	 * FMassSmartObjectHandler constructor
-	 * @param InEntitySubsystem is the entity subsystem that the smart object should belong to
 	 * @param InExecutionContext is the current execution context of the entity subsystem
 	 * @param InSmartObjectSubsystem is the smart object subsystem
 	 * @param InSignalSubsystem is the mass signal subsystem to use to send signal to affected entities
 	 */
-	FMassSmartObjectHandler(FMassEntityManager& InEntityManager, FMassExecutionContext& InExecutionContext, USmartObjectSubsystem& InSmartObjectSubsystem, UMassSignalSubsystem& InSignalSubsystem)
-		: EntityManager(InEntityManager)
-		, ExecutionContext(InExecutionContext)
+	FMassSmartObjectHandler(FMassExecutionContext& InExecutionContext, USmartObjectSubsystem& InSmartObjectSubsystem, UMassSignalSubsystem& InSignalSubsystem)
+		: ExecutionContext(InExecutionContext)
 		, SmartObjectSubsystem(InSmartObjectSubsystem)
 		, SignalSubsystem(InSignalSubsystem)
+	{
+	}
+
+	UE_DEPRECATED(5.6, "Use the other constructor that doesn't require MassEntityManager")
+	FMassSmartObjectHandler(FMassEntityManager& InEntityManager, FMassExecutionContext& InExecutionContext, USmartObjectSubsystem& InSmartObjectSubsystem, UMassSignalSubsystem& InSignalSubsystem)
+		: FMassSmartObjectHandler(InExecutionContext, InSmartObjectSubsystem, InSignalSubsystem)
 	{
 	}
 
@@ -46,7 +52,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectHandler
 	 * @param Location The center of the query
 	 * @return Request identifier that can be used to try claiming a result once available
 	 */
-	[[nodiscard]] FMassSmartObjectRequestID FindCandidatesAsync(const FMassEntityHandle RequestingEntity, const FGameplayTagContainer& UserTags, const FGameplayTagQuery& ActivityRequirements, const FVector& Location) const;
+	[[nodiscard]] UE_API FMassSmartObjectRequestID FindCandidatesAsync(const FMassEntityHandle RequestingEntity, const FGameplayTagContainer& UserTags, const FGameplayTagQuery& ActivityRequirements, const FVector& Location) const;
 
 	/**
 	 * Creates an async request to build a list of compatible smart objects
@@ -56,7 +62,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectHandler
 	 * @param LaneLocation The lane location as reference for the query
 	 * @return Request identifier that can be used to try claiming a result once available
 	 */
-	[[nodiscard]] FMassSmartObjectRequestID FindCandidatesAsync(const FMassEntityHandle RequestingEntity, const FGameplayTagContainer& UserTags, const FGameplayTagQuery& ActivityRequirements, const FZoneGraphCompactLaneLocation& LaneLocation) const;
+	[[nodiscard]] UE_API FMassSmartObjectRequestID FindCandidatesAsync(const FMassEntityHandle RequestingEntity, const FGameplayTagContainer& UserTags, const FGameplayTagQuery& ActivityRequirements, const FZoneGraphCompactLaneLocation& LaneLocation) const;
 
 	/**
 	 * Provides the result of a previously created request from FindCandidatesAsync to indicate if it has been processed
@@ -64,13 +70,13 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectHandler
 	 * @param RequestID A valid request identifier (method will ensure otherwise)
 	 * @return The current request's result, nullptr if request not ready yet.
 	 */
-	[[nodiscard]] const FMassSmartObjectCandidateSlots* GetRequestCandidates(const FMassSmartObjectRequestID& RequestID) const;
+	[[nodiscard]] UE_API const FMassSmartObjectCandidateSlots* GetRequestCandidates(const FMassSmartObjectRequestID& RequestID) const;
 
 	/**
 	 * Deletes the request associated to the specified identifier
 	 * @param RequestID A valid request identifier (method will ensure otherwise)
 	 */
-	void RemoveRequest(const FMassSmartObjectRequestID& RequestID) const;
+	UE_API void RemoveRequest(const FMassSmartObjectRequestID& RequestID) const;
 
 	/**
 	 * Claims the first available smart object from the provided candidates.
@@ -80,7 +86,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectHandler
 	 * @param ClaimPriority Claim priority, a slot claimed at lower priority can be claimed by higher priority (unless already in use).
 	 * @return Whether the slot has been successfully claimed or not
 	 */
-	[[nodiscard]] FSmartObjectClaimHandle ClaimCandidate(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const FMassSmartObjectCandidateSlots& Candidates, ESmartObjectClaimPriority ClaimPriority = ESmartObjectClaimPriority::Normal) const;
+	[[nodiscard]] UE_API FSmartObjectClaimHandle ClaimCandidate(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const FMassSmartObjectCandidateSlots& Candidates, ESmartObjectClaimPriority ClaimPriority = ESmartObjectClaimPriority::Normal) const;
 
 	/**
 	 * Claims the first available slot holding any type of USmartObjectMassBehaviorDefinition in the smart object
@@ -91,7 +97,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectHandler
 	 * @param ClaimPriority Claim priority, a slot claimed at lower priority can be claimed by higher priority (unless already in use).
 	 * @return Whether the slot has been successfully claimed or not
 	 */
-	[[nodiscard]] FSmartObjectClaimHandle ClaimSmartObject(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const FSmartObjectRequestResult& RequestResult, ESmartObjectClaimPriority ClaimPriority = ESmartObjectClaimPriority::Normal) const;
+	[[nodiscard]] UE_API FSmartObjectClaimHandle ClaimSmartObject(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const FSmartObjectRequestResult& RequestResult, ESmartObjectClaimPriority ClaimPriority = ESmartObjectClaimPriority::Normal) const;
 
 	/**
 	 * Activates the mass gameplay behavior associated to the previously claimed smart object.
@@ -101,7 +107,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectHandler
 	 * @param Transform Fragment holding the transform of the user claiming
 	 * @return Whether the slot has been successfully claimed or not
 	 */
-	bool StartUsingSmartObject(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const FSmartObjectClaimHandle ClaimHandle) const;
+	UE_API bool StartUsingSmartObject(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const FSmartObjectClaimHandle ClaimHandle) const;
 
 	/**
 	 * Deactivates the mass gameplay behavior started using StartUsingSmartObject.
@@ -109,7 +115,7 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectHandler
 	 * @param User Fragment of the user claiming
 	 * @param NewStatus Reason of the deactivation.
 	 */
-	void StopUsingSmartObject(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const EMassSmartObjectInteractionStatus NewStatus) const;
+	UE_API void StopUsingSmartObject(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const EMassSmartObjectInteractionStatus NewStatus) const;
 
 	/**
 	 * Releases a claimed/in-use smart object and update user fragment.
@@ -117,11 +123,12 @@ struct MASSSMARTOBJECTS_API FMassSmartObjectHandler
 	 * @param User Fragment of the user claiming
 	 * @param ClaimHandle claimed smart object slot to release.
 	 */
-	void ReleaseSmartObject(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const FSmartObjectClaimHandle ClaimHandle) const;
+	UE_API void ReleaseSmartObject(const FMassEntityHandle Entity, FMassSmartObjectUserFragment& User, const FSmartObjectClaimHandle ClaimHandle) const;
 
 private:
-	FMassEntityManager& EntityManager;
 	FMassExecutionContext& ExecutionContext;
 	USmartObjectSubsystem& SmartObjectSubsystem;
 	UMassSignalSubsystem& SignalSubsystem;
 };
+
+#undef UE_API

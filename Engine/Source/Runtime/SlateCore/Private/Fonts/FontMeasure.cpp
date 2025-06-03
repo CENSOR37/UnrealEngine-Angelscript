@@ -207,7 +207,8 @@ FVector2f FSlateFontMeasure::MeasureStringInternal( FStringView Text, int32 Star
 		}
 		else
 		{
-			const FCharacterEntry& Entry = CharacterList.GetCharacter(CurrentChar, InFontInfo.FontFallback);
+			// copy the value as we may be invoking GetCharacter() below and it could invalidate our reference
+			const FCharacterEntry Entry = CharacterList.GetCharacter(CurrentChar, InFontInfo.FontFallback);
 
 			int32 Kerning = 0;
 			if( PreviousChar != 0 )
@@ -306,9 +307,9 @@ FMeasureCache* FSlateFontMeasure::FindOrAddMeasureCache( const FSlateFontInfo& I
 	FoundMeasureCache = MakeShareable( new FSlateFontMeasureCache( CompositeFont ) );
 	FontToMeasureCache.Add( FontKey, FoundMeasureCache );
 	return &FoundMeasureCache->MeasureCache;
-#endif
-
+#else
 	return nullptr;
+#endif
 }
 
 uint16 FSlateFontMeasure::GetMaxCharacterHeight( const FSlateFontInfo& InFontInfo, float FontScale ) const

@@ -15,6 +15,9 @@
 #include "Templates/SharedPointer.h"
 
 class FCurveEditor;
+namespace UE::CurveEditor::KeySelection { class FAddInternal; }
+namespace UE::CurveEditor::KeySelection { class FSetSerialNumber; }
+
 struct FCurvePointHandle;
 
 /**
@@ -58,6 +61,16 @@ struct CURVEEDITOR_API FKeyHandleSet
 	 */
 	ECurvePointType PointType(FKeyHandle Handle) const { return HandleToPointType.FindChecked(Handle); }
 
+	/**
+	 * Serializes the handle set
+	 */
+	friend FArchive& operator<<(FArchive& Ar, FKeyHandleSet& HandleSet)
+	{
+		Ar << HandleSet.SortedHandles;
+		Ar << HandleSet.HandleToPointType;
+		return Ar;
+	}
+
 private:
 
 	/** Sorted array of key handles */
@@ -74,6 +87,9 @@ private:
  */
 struct CURVEEDITOR_API FCurveEditorSelection
 {
+	friend UE::CurveEditor::KeySelection::FAddInternal;
+	friend UE::CurveEditor::KeySelection::FSetSerialNumber;
+	
 	/**
 	 * Default constructor
 	 */
@@ -180,6 +196,11 @@ public:
 	 */
 	void Clear();
 
+public:
+
+	/** Serializes the SerialNumber and CurveToSelectedKeys. */
+	void SerializeSelection(FArchive& Ar);
+
 private:
 
 	/** Weak reference to the curve editor to check whether keys are locked or not */
@@ -190,4 +211,7 @@ private:
 
 	/** A map of selected handles stored by curve ID */
 	TMap<FCurveModelID, FKeyHandleSet> CurveToSelectedKeys;
+	
+	/** Adds the specified key handles from the selection without validating whether CurveId and Keys exists in the owning curve editor. */
+	void AddInternal(FCurveModelID CurveID, ECurvePointType PointType, TArrayView<const FKeyHandle> Keys, bool bIncrementSerialNumber = true);
 };

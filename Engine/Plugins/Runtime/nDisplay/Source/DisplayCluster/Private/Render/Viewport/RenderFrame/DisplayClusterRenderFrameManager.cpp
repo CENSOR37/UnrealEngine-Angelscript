@@ -5,6 +5,7 @@
 #include "Render/Viewport/RenderFrame/DisplayClusterRenderFrameSettings.h"
 #include "Render/Viewport/Configuration/DisplayClusterViewportConfiguration.h"
 #include "Render/Viewport/DisplayClusterViewport.h"
+#include "Render/Upscaler/DisplayClusterUpscaler.h"
 
 #include "Misc/Parse.h"
 
@@ -79,12 +80,13 @@ bool FDisplayClusterRenderFrameManager::BuildRenderFrame(FViewport* InViewport, 
 
 bool FDisplayClusterRenderFrameManager::BuildSimpleFrame(FViewport* InViewport, const TArray<TSharedPtr<FDisplayClusterViewport, ESPMode::ThreadSafe>>& InViewports, FDisplayClusterRenderFrame& OutRenderFrame)
 {
-	const FDisplayClusterRenderFrameSettings& InRenderFrameSettings = Configuration->GetRenderFrameSettings();
-
 	for (const TSharedPtr<FDisplayClusterViewport, ESPMode::ThreadSafe>& ViewportIt : InViewports)
 	{
 		if (ViewportIt.IsValid())
 		{
+			// Exclude all ViewExtensions. They are added later, in FDisplayClusterViewportManager::PostConfigureViewFamily()
+			ViewportIt->GetRenderSettingsImpl().UpscalerSettings.bIsActive = false;
+
 			for (const FDisplayClusterViewport_Context& ContextIt : ViewportIt->GetContexts())
 			{
 				FDisplayClusterRenderFrameTargetView FrameView;
@@ -99,11 +101,16 @@ bool FDisplayClusterRenderFrameManager::BuildSimpleFrame(FViewport* InViewport, 
 				{
 					FrameViewFamily.Views.Add(FrameView);
 					FrameViewFamily.CustomBufferRatio = ContextIt.CustomBufferRatio;
-					FrameViewFamily.ViewExtensions = ViewportIt->GatherActiveExtensions(InViewport);
+					FrameViewFamily.UpscalerSettings = ViewportIt->GetRenderSettings().UpscalerSettings;
+
+					// We need to determine if we can use upscalers in the future when AntiAliasing methods are configured in SceneViews.
+					FrameViewFamily.ViewExtensions = ViewportIt->GatherActiveExtensions(ContextIt.ContextNum, InViewport);
 				}
 
 				FDisplayClusterRenderFrameTarget FrameRenderTarget;
 				{
+					FrameRenderTarget.Viewport = InViewport;
+
 					// Simple frame use unique RTT  for each viewport, so disable RTT when viewport rendering disabled
 					FrameRenderTarget.bShouldUseRenderTarget = ViewportIt->GetViewportResources(EDisplayClusterViewportResource::RenderTargets).Num() > 0;
 
@@ -115,6 +122,9 @@ bool FDisplayClusterRenderFrameManager::BuildSimpleFrame(FViewport* InViewport, 
 
 				OutRenderFrame.RenderTargets.Add(FrameRenderTarget);
 			}
+
+			// After the GatherActiveExtensions() enable upscalers ViewExtensions back.
+			ViewportIt->GetRenderSettingsImpl().UpscalerSettings.bIsActive = true;
 		}
 	}
 

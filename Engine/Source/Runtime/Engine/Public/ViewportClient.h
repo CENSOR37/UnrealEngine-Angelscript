@@ -39,28 +39,11 @@ public:
 	/**
 	 * Check a key event received by the viewport.
 	 * If the viewport client uses the event, it should return true to consume it.
+	 * 
 	 * @param	EventArgs - The Input event args.
 	 * @return	True to consume the key event, false to pass it on.
 	 */
-	ENGINE_API virtual bool InputKey(const FInputKeyEventArgs& EventArgs);
-
-	UE_DEPRECATED(5.1, "Use the new InputKey(const FInputKeyEventArgs& EventArgs) function.")
-	virtual bool InputKey(FViewport* Viewport,int32 ControllerId,FKey Key,EInputEvent Event,float AmountDepressed = 1.f,bool bGamepad=false) { return false; }
-
-	/**
-	 * Check an axis movement received by the viewport.
-	 * If the viewport client uses the movement, it should return true to consume it.
-	 * @param	Viewport - The viewport which the axis movement is from.
-	 * @param	ControllerId - The controller which the axis movement is from.
-	 * @param	Key - The name of the axis which moved.
-	 * @param	Delta - The axis movement delta.
-	 * @param	DeltaTime - The time since the last axis update.
-	 * @param	NumSamples - The number of device samples that contributed to this Delta, useful for things like smoothing
-	 * @param	bGamepad - input came from gamepad (ie xbox controller)
-	 * @return	True to consume the axis movement, false to pass it on.
-	 */
-	UE_DEPRECATED(5.1, "Use the new InputAxis function that takes a FInputDeviceId.")
-	virtual bool InputAxis(FViewport* Viewport,int32 ControllerId,FKey Key,float Delta,float DeltaTime,int32 NumSamples=1,bool bGamepad=false) { return false; }
+	virtual bool InputKey(const FInputKeyEventArgs& EventArgs) { return false; }
 
 	/**
 	 * Check an axis movement received by the viewport.
@@ -74,8 +57,26 @@ public:
 	 * @param	bGamepad - input came from gamepad (ie xbox controller)
 	 * @return	True to consume the axis movement, false to pass it on.
 	 */
-	virtual bool InputAxis(FViewport* Viewport, FInputDeviceId InputDevice, FKey Key, float Delta, float DeltaTime, int32 NumSamples = 1, bool bGamepad = false) { return false; }
+	UE_DEPRECATED(5.6, "Use the version of InputAxis which takes in a FInputKeyEventArgs instead.")
+	ENGINE_API virtual bool InputAxis(
+	 	FViewport* Viewport,
+	 	FInputDeviceId InputDevice,
+	 	FKey Key,
+	 	float Delta,
+	 	float DeltaTime,
+	 	int32 NumSamples = 1,
+	 	bool bGamepad = false) final;
 
+	/**
+	 * Check an axis movement received by the viewport. If this viewport client uses this input
+	 * and wants to consume it (stop it from being passed along to further viewports) then it should
+	 * return true.
+	 * 
+	 * @param Args The input event arguments for this axis movement.
+	 * @return True to consume the axis movement, false to pass it on.
+	 */
+	virtual bool InputAxis(const FInputKeyEventArgs& Args) { return false; }
+	
 	/**
 	 * Check a character input received by the viewport.
 	 * If the viewport client uses the character, it should return true to consume it.
@@ -99,7 +100,34 @@ public:
 	 * @param	TouchpadIndex - For devices with multiple touchpads, this is the index of which one
 	 * @return	True to consume the key event, false to pass it on.
 	 */
-	virtual bool InputTouch(FViewport* Viewport, int32 ControllerId, uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex) { return false; }
+	UE_DEPRECATED(5.6, "Use the version which takes a uint64 timestamp instead")
+	ENGINE_API virtual bool InputTouch(FViewport* Viewport, int32 ControllerId, uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex) final;
+
+	/**
+	 * Check a key event received by the viewport.
+	 * If the viewport client uses the event, it should return true to consume it.
+	 * @param	Viewport - The viewport which the event is from.
+	 * @param	DeviceId - The input device id from which this event is from
+	 * @param	Handle - Identifier unique to this touch event
+	 * @param	Type - What kind of touch event this is (see ETouchType)
+	 * @param	TouchLocation - Screen position of the touch
+	 * @param	Force - How hard the touch is
+	 * @param	TouchpadIndex - For devices with multiple touchpads, this is the index of which one
+	 * @param	Timestamp - The timestamp of when this input event was originally polled in the form of CPU cycles.
+	 * @return	True to consume the key event, false to pass it on.
+	 */
+	virtual bool InputTouch(
+		FViewport* Viewport,
+		const FInputDeviceId DeviceId,
+		uint32 Handle,
+		ETouchType::Type Type,
+		const FVector2D& TouchLocation,
+		float Force,		
+		uint32 TouchpadIndex,
+		const uint64 Timestamp)
+	{
+		return false;
+	}
 
 	/**
 	 * Check a gesture event received by the viewport.
@@ -109,7 +137,31 @@ public:
 	 * @param	GestureDelta - @todo desc
 	 * @return	True to consume the gesture event, false to pass it on.
 	 */
-	virtual bool InputGesture(FViewport* Viewport, EGestureEvent GestureType, const FVector2D& GestureDelta, bool bIsDirectionInvertedFromDevice) { return false; }
+	UE_DEPRECATED(5.6, "Use the version which takes in a FInputDeviceId and uint64 Timestamp instead.")
+	ENGINE_API virtual bool InputGesture(FViewport* Viewport, EGestureEvent GestureType, const FVector2D& GestureDelta, bool bIsDirectionInvertedFromDevice) final;
+
+	/**
+	 * Check a gesture event received by the viewport.
+	 * If the viewport client uses the event, it should return true to consume it.
+	 * 
+	 * @param	Viewport - The viewport which the event is from.
+	 * @param	DeviceId - The input device id from which this gesture came from
+	 * @param	GestureType - The type of gesture being input
+	 * @param	GestureDelta - Delta values of this gesture from the previous instance of it
+	 * @param	Timestamp - The timestamp of when this input event was originally polled in the form of CPU cycles.
+	 * 
+	 * @return	True to consume the gesture event, false to pass it on.
+	 */
+	virtual bool InputGesture(
+		FViewport* Viewport,
+		const FInputDeviceId DeviceId,
+		EGestureEvent GestureType,
+		const FVector2D& GestureDelta,
+		bool bIsDirectionInvertedFromDevice,
+		const uint64 Timestamp)
+	{
+		return false;
+	}
 
 	/**
 	 * Each frame, the input system will update the motion data.
@@ -122,10 +174,36 @@ public:
 	 * @param Acceleration  Describes the acceleration of the device
 	 * @return	True to consume the motion event, false to pass it on.
 	 */
-	virtual bool InputMotion(FViewport* Viewport, int32 ControllerId, const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration) { return false; }
+	UE_DEPRECATED(5.6, "Use the version which takes in a FInputDeviceId and a timestamp instead")
+	ENGINE_API virtual bool InputMotion(FViewport* Viewport, int32 ControllerId, const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration) final;
+
+	/**
+	 * Each frame, the input system will update the motion data.
+	 *
+	 * @param Viewport - The viewport which the key event is from.
+	 * @param DeviceId - The input device which this event is from
+	 * @param Tilt			The current orientation of the device
+	 * @param RotationRate	How fast the tilt is changing
+	 * @param Gravity		Describes the current gravity of the device
+	 * @param Acceleration  Describes the acceleration of the device
+	 * @param Timestamp The timestamp of when this input event was originally polled in the form of CPU cycles.
+	 * @return	True to consume the motion event, false to pass it on.
+	 */
+	virtual bool InputMotion(
+		FViewport* Viewport,
+		const FInputDeviceId DeviceId,
+		const FVector& Tilt,
+		const FVector& RotationRate,
+		const FVector& Gravity,
+		const FVector& Acceleration,
+		const uint64 Timestamp)
+	{
+		return false;
+	}
 
 	virtual void SetIsSimulateInEditorViewport(bool bInIsSimulateInEditorViewport) { };
 
+	UE_DEPRECATED(5.6, "This function will be removed in a future release.")
 	virtual bool WantsPollingMouseMovement(void) const { return true; }
 
 	virtual void MouseEnter( FViewport* Viewport,int32 x, int32 y ) {}
@@ -343,7 +421,7 @@ public:
 		, bShouldUpdateDPIScale(true)
 	{}
 
-	ENGINE_API virtual ~FCommonViewportClient();
+	ENGINE_API virtual ~FCommonViewportClient() override;
 
 	/** Tells this viewport to update editor dpi scale when needed */
 	ENGINE_API void RequestUpdateDPIScale();

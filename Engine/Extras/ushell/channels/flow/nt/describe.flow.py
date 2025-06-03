@@ -4,9 +4,11 @@ import flow.describe
 
 #-------------------------------------------------------------------------------
 clink = flow.describe.Tool()
-clink.version("1.0.0a5")
-clink.payload("https://github.com/mridgers/clink/releases/download/$VERSION/clink-$VERSION.zip")
-clink.sha1("70289e92e3313a2b0e8dee801901eae61f8992a3")
+clink.version("1.0.0a6")
+#clink.payload("https://github.com/mridgers/clink/releases/download/$VERSION/clink-$VERSION.zip")
+#clink.sha1("70289e92e3313a2b0e8dee801901eae61f8992a3")
+clink.payload("https://www.dropbox.com/scl/fi/umxccnk4irsucu71z9keu/clink-1.0.0a6.7dc5c7.zip?rlkey=1l1f0u1gnt0mqertbpwc5zy2a&st=z6b9078t&dl=1")
+clink.sha1("6dd8010ed2118ce032e5ab4ca3697aecdfdc600a")
 clink.platform("win32")
 clink.bin("clink_x64.exe")
 
@@ -20,13 +22,13 @@ fd.bin("fd.exe")
 fd.source("https://github.com/sharkdp/fd/releases/latest", "fd-v([0-9.]+)-x86_64")
 
 #-------------------------------------------------------------------------------
-fzf_win32 = flow.describe.Tool()
-fzf_win32.version("0.54.3")
-fzf_win32.payload("https://github.com/junegunn/fzf/releases/download/v$VERSION/fzf-$VERSION-windows_amd64.zip")
-fzf_win32.sha1("2c3ceab1a099ad3ab30eaffb6edaaa8f1a8ce2b4")
-fzf_win32.platform("win32")
-fzf_win32.bin("fzf.exe")
-fzf_win32.source("https://github.com/junegunn/fzf/releases/latest", r"fzf-(\d+\.\d+\.\d+)-windows")
+fzf = flow.describe.Tool()
+fzf.version("0.56.3")
+fzf.source("https://github.com/junegunn/fzf/releases/latest", r"fzf-(\d+\.\d+\.\d+)-windows")
+if bundle := fzf.bundle(platform="win32"):
+    bundle.payload("https://github.com/junegunn/fzf/releases/download/v$VERSION/fzf-$VERSION-windows_amd64.zip")
+    bundle.bin("fzf.exe")
+    bundle.sha1("9dc22afb3a687b10eac57fe27f1a0e4d65c52944")
 
 #-------------------------------------------------------------------------------
 shell_cmd = flow.describe.Command()

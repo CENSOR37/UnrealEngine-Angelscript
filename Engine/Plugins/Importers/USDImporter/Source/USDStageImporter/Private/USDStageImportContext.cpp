@@ -67,8 +67,6 @@ bool FUsdStageImportContext::Init(
 			PackagePath = FString::Printf(TEXT("%s/%s/"), *PickContentPathDlg->GetPath().ToString(), *InName);
 		}
 
-		ImportOptions->EnableActorImport(bAllowActorImport);
-
 		// Show dialog for import options
 		bool bProceedWithImport = SUsdOptionsWindow::ShowImportOptions(*ImportOptions, &Stage);
 		if (!bProceedWithImport)
@@ -112,7 +110,7 @@ void FUsdStageImportContext::Reset()
 	bReadFromStageCache = true;
 
 	bStageWasOriginallyOpenInCache = false;
-	OriginalMetersPerUnit = 0.01f;
+	OriginalMetersPerUnit = 0.01;
 	OriginalUpAxis = EUsdUpAxis::ZAxis;
 
 	bNeedsGarbageCollection = false;

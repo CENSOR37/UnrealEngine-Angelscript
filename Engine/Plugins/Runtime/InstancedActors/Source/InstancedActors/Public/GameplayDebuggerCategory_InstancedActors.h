@@ -9,7 +9,8 @@
 #if WITH_GAMEPLAY_DEBUGGER && WITH_INSTANCEDACTORS_DEBUG && WITH_MASSENTITY_DEBUG
 
 #include "GameplayDebuggerCategory.h"
-#include "MassEntityTypes.h"
+#include "HAL/IConsoleManager.h"
+#include "MassEntityHandle.h"
 
 struct FMassEntityManager;
 

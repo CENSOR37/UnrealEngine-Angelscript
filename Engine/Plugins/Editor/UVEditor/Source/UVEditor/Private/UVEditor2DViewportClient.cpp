@@ -6,7 +6,7 @@
 #include "BaseBehaviors/MouseWheelBehavior.h"
 #include "ContextObjectStore.h"
 #include "EditorModeManager.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "Drawing/MeshDebugDrawing.h"
 #include "FrameTypes.h"
 #include "UVEditorMode.h"
@@ -417,13 +417,10 @@ UE::Widget::EWidgetMode FUVEditor2DViewportClient::GetWidgetMode() const
 	{
 	case UUVToolViewportButtonsAPI::EGizmoMode::Select:
 		return UE::Widget::EWidgetMode::WM_None;
-		break;
 	case UUVToolViewportButtonsAPI::EGizmoMode::Transform:
 		return UE::Widget::EWidgetMode::WM_Translate;
-		break;
 	default:
 		return UE::Widget::EWidgetMode::WM_None;
-		break;
 	}
 }
 

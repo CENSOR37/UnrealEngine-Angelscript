@@ -8,6 +8,7 @@
 #include "Dataflow/SelectionViewWidget.h"
 #include "Dataflow/DataflowSelection.h"
 
+struct FDataflowBaseElement;
 class UPrimitiveComponent;
 class UDataflowEditor;
 class UDataflowBaseContent;
@@ -19,9 +20,11 @@ class UDataflowBaseContent;
 class IDataflowViewListener
 {
 public:
-	virtual void OnConstructionViewSelectionChanged(const TArray<UPrimitiveComponent*>& InSelectedComponents) = 0;
+	virtual void OnConstructionViewSelectionChanged(const TArray<UPrimitiveComponent*>& SelectedComponents, const TArray<FDataflowBaseElement*>& SelectedElements) = 0;
+	virtual void OnSimulationViewSelectionChanged(const TArray<UPrimitiveComponent*>& SelectedComponents, const TArray<FDataflowBaseElement*>& SelectedElements) = 0;
 	virtual void OnSelectedNodeChanged(UDataflowEdNode* InNode) = 0;  // nullptr is valid
 	virtual void OnNodeInvalidated(FDataflowNode* InvalidatedNode) = 0;
+	virtual void RefreshView() = 0;
 };
 
 
@@ -34,7 +37,6 @@ class FDataflowNodeView : public FGCObject, public IDataflowViewListener
 {
 public:
 	FDataflowNodeView(TObjectPtr<UDataflowBaseContent> InContent = nullptr);
-	virtual ~FDataflowNodeView();
 
 	UDataflowEdNode* GetSelectedNode() const { return SelectedNode; }
 	bool SelectedNodeHaveSupportedOutputTypes(UDataflowEdNode* InNode);
@@ -48,8 +50,8 @@ public:
 	*/
 	virtual void UpdateViewData() = 0;
 	virtual void SetSupportedOutputTypes() = 0;
-	virtual void ConstructionViewSelectionChanged(const TArray<UPrimitiveComponent*>& InComponent) = 0;
-
+	virtual void ConstructionViewSelectionChanged(const TArray<UPrimitiveComponent*>& SelectedComponents, const TArray<FDataflowBaseElement*>& SelectedElements) = 0;
+	virtual void SimulationViewSelectionChanged(const TArray<UPrimitiveComponent*>& SelectedComponents, const TArray<FDataflowBaseElement*>& SelectedElements) = 0;
 	/**
 	* Callback for PinnedDown change
 	*/
@@ -63,10 +65,11 @@ public:
 	/**
 	* Virtual function overrides from IDataflowViewListener base class
 	*/
-	virtual void OnConstructionViewSelectionChanged(const TArray<UPrimitiveComponent*>& InNode) override;
+	virtual void OnConstructionViewSelectionChanged(const TArray<UPrimitiveComponent*>& SelectedComponents, const TArray<FDataflowBaseElement*>& SelectedElements) override;
+	virtual void OnSimulationViewSelectionChanged(const TArray<UPrimitiveComponent*>& SelectedComponents, const TArray<FDataflowBaseElement*>& SelectedElements) override;
 	virtual void OnSelectedNodeChanged(UDataflowEdNode* InNode) override;  // nullptr is valid
-	virtual void OnNodeInvalidated(FDataflowNode* InvalidatedNode) override;
-
+	virtual void OnNodeInvalidated(FDataflowNode* InvalidatedNode) override {}
+	virtual void RefreshView() override;
 
 	/** FGCObject interface */
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;

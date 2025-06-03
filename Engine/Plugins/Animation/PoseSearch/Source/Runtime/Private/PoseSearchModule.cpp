@@ -8,8 +8,10 @@
 #include "PoseSearch/PoseSearchDatabase.h"
 #include "PoseSearch/PoseSearchLibrary.h"
 #include "PoseSearch/PoseSearchSchema.h"
-#include "PoseSearchFeatureChannel_PermutationTime.h"
+#include "PoseSearch/PoseSearchFeatureChannel_PermutationTime.h"
 #include "RewindDebuggerRuntimeInterface/IRewindDebuggerRuntimeExtension.h"
+#include "Animation/AttributeTypes.h"
+#include "PoseSearch/PoseSearchHistoryAttribute.h"
 
 class FRewindDebuggerPoseSearchRuntime : public IRewindDebuggerRuntimeExtension 
 {
@@ -34,12 +36,16 @@ public:
 	{
 		IModularFeatures::Get().RegisterModularFeature(UE::Anim::IPoseSearchProvider::GetModularFeatureName(), this);
 		IModularFeatures::Get().RegisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, &RewindDebuggerPoseSearchRuntime);
+
+		UE::Anim::AttributeTypes::RegisterType<FPoseHistoryAnimationAttribute>();
 	}
 
 	virtual void ShutdownModule() override
 	{
 		IModularFeatures::Get().UnregisterModularFeature(UE::Anim::IPoseSearchProvider::GetModularFeatureName(), this);
 		IModularFeatures::Get().UnregisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, &RewindDebuggerPoseSearchRuntime);
+
+		UE::Anim::AttributeTypes::UnregisterType<FPoseHistoryAnimationAttribute>();
 	}
 
 	// IPoseSearchProvider
@@ -51,6 +57,8 @@ public:
 		FPoseSearchContinuingProperties ContinuingProperties;
 		ContinuingProperties.PlayingAsset = PlayingAsset.Asset;
 		ContinuingProperties.PlayingAssetAccumulatedTime = PlayingAsset.AccumulatedTime;
+		ContinuingProperties.bIsPlayingAssetMirrored = PlayingAsset.bMirrored;
+		ContinuingProperties.PlayingAssetBlendParameters = PlayingAsset.BlendParameters;
 
 		FPoseSearchFutureProperties Future;
 		Future.Animation = FutureAsset.Asset;
@@ -63,11 +71,10 @@ public:
 			PoseHistory = &PoseHistoryProvider->GetPoseHistory();
 		}
 
-		UAnimInstance* AnimInstance = Cast<UAnimInstance>(GraphContext.AnimInstanceProxy->GetAnimInstanceObject());
-		check(AnimInstance);
-		
-		const UE::PoseSearch::FSearchResult SearchResult = UPoseSearchLibrary::MotionMatch(MakeArrayView(&AnimInstance, 1),
-			MakeArrayView(&DefaultRole, 1), MakeArrayView(&PoseHistory, 1), AssetsToSearch, ContinuingProperties, Future);
+		// @todo: Add event support
+		const UObject* AnimContext = GraphContext.AnimInstanceProxy->GetAnimInstanceObject();
+		const UE::PoseSearch::FSearchResult SearchResult = UPoseSearchLibrary::MotionMatch(MakeArrayView(&AnimContext, 1),
+			MakeArrayView(&DefaultRole, 1), MakeArrayView(&PoseHistory, 1), AssetsToSearch, ContinuingProperties, Future, FPoseSearchEvent());
 
 		UE::Anim::IPoseSearchProvider::FSearchResult ProviderResult;
 		if (const UE::PoseSearch::FSearchIndexAsset* SearchIndexAsset = SearchResult.GetSearchIndexAsset())
@@ -76,10 +83,11 @@ public:
 			if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(*SearchIndexAsset))
 			{
 				ProviderResult.SelectedAsset = DatabaseAnimationAssetBase->GetAnimationAsset();
-				ProviderResult.Dissimilarity = SearchResult.PoseCost.GetTotalCost();
+				ProviderResult.Dissimilarity = SearchResult.PoseCost;
 				ProviderResult.TimeOffsetSeconds = SearchResult.AssetTime;
 				ProviderResult.bIsFromContinuingPlaying = SearchResult.bIsContinuingPoseSearch;
 				ProviderResult.bMirrored = SearchIndexAsset->IsMirrored();
+				ProviderResult.BlendParameters = SearchIndexAsset->GetBlendParameters();
 
 				// figuring out the WantedPlayRate
 				ProviderResult.WantedPlayRate = 1.f;

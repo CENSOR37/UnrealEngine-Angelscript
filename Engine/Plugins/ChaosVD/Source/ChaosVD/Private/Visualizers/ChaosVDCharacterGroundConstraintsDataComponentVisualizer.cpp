@@ -6,7 +6,7 @@
 #include "ChaosVDSettingsManager.h"
 #include "ChaosVDTabsIDs.h"
 #include "EditorViewportClient.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "SceneView.h"
 #include "Actors/ChaosVDSolverInfoActor.h"
 #include "Components/ChaosVDSolverCharacterGroundConstraintDataComponent.h"
@@ -71,7 +71,7 @@ void FChaosVDCharacterGroundConstraintDataComponentVisualizer::DrawVisualization
 		return;
 	}
 
-	const TSharedPtr<FChaosVDRecording> CVDRecording = CVDScene->LoadedRecording;
+	const TSharedPtr<FChaosVDRecording> CVDRecording = CVDScene->GetLoadedRecording();
 	if (!CVDRecording)
 	{
 		return;
@@ -161,7 +161,7 @@ void FChaosVDCharacterGroundConstraintDataComponentVisualizer::DrawConstraint(co
 
 	TSharedPtr<const FChaosVDParticleDataWrapper> CharacterParticleData = nullptr;
 
-	if (AChaosVDParticleActor* CharacterParticle = VisualizationContext.SolverInfoActor->GetParticleActor(InConstraintData.CharacterParticleIndex))
+	if (TSharedPtr<FChaosVDSceneParticle> CharacterParticle = VisualizationContext.SolverInfoActor->GetParticleInstance(InConstraintData.CharacterParticleIndex))
 	{
 		CharacterParticleData = CharacterParticle->GetParticleData();
 	}
@@ -185,8 +185,8 @@ void FChaosVDCharacterGroundConstraintDataComponentVisualizer::DrawConstraint(co
 	const FVector CharacterPos = CharacterParticleData->ParticlePositionRotation.MX;
 	const FVector UpDir = InConstraintData.Settings.VerticalAxis;
 
-	const float GroundDistance = InConstraintData.Data.GroundDistance;
-	const float TargetHeight = InConstraintData.Settings.TargetHeight;
+	const double GroundDistance = InConstraintData.Data.GroundDistance;
+	const double TargetHeight = InConstraintData.Settings.TargetHeight;
 
 	// TODO: The target data is valid for pre-sim positions and the force/torque for post sim
 	// but we don't have a way of differentiating here which state the particle is in so just draw

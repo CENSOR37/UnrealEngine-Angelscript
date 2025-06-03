@@ -21,11 +21,13 @@
 #include "IAssetViewport.h"
 #include "LevelEditorViewport.h"
 
+class SLevelViewportToolBar;
 class FLevelEditorViewportClient;
 class FLevelViewportLayout;
 class FSceneViewport;
 class FUICommandList;
 class ILevelEditor;
+class SActionableMessageViewportWidget;
 class SActorPreview;
 class SCaptureRegionWidget;
 class SGameLayerManager;
@@ -127,6 +129,7 @@ public:
 	virtual void OnFocusViewportToSelection() override;
 	virtual EVisibility GetTransformToolbarVisibility() const override;
 	virtual UWorld* GetWorld() const override;
+	virtual FReply OnFocusReceived(const FGeometry& MyGeometry, const FFocusEvent& InFocusEvent) override;
 	virtual void ToggleInViewportContextMenu() override;
 
 	virtual void HideInViewportContextMenu() override;
@@ -148,6 +151,13 @@ public:
 	 * @return true if this viewport can be maximized, false otherwise
 	 */
 	bool CanMaximize() const;
+
+	/**
+	 * Attempt to switch this viewport into a maximized or normal mode
+	 * @param bWantMaximized Whether to witch to maximized or normal
+	 * @param bAllowAnimation True to allow animation when transitioning, otherwise false
+	 */
+	void MakeMaximized(bool bWantMaximized, bool bAllowAnimation = true);
 
 	/**
 	 * Attempts to switch this viewport into immersive mode
@@ -176,6 +186,11 @@ public:
 	 * @return true if the active viewport is currently being used for play in editor
 	 */
 	bool IsPlayInEditorViewportActive() const;
+
+	/**
+	 * @return The active play client, if any 
+	 */
+	UGameViewportClient* GetPlayClient() const;
 
 	/**
 	 * Called on all viewports, when actor selection changes.
@@ -401,11 +416,14 @@ public:
 	/** Actions to perform whenever the viewports floating buttons are pressed */
 	void OnFloatingButtonClicked();
 
-	/** Get the visibility for viewport toolbar */
+	UE_DEPRECATED(5.6, "Call GetOptionsMenuVisibility() instead.")
 	EVisibility GetToolbarVisibility() const;
 
+	/** Get the visibility for viewport toolbar's options menu. */
+	EVisibility GetOptionsMenuVisibility() const;
+
 	/** Get the visibility for items considered to be part of the 'full' viewport toolbar */
-	EVisibility GetFullToolbarVisibility() const { return (bShowToolbarAndControls && bShowFullToolbar) ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; }
+	EVisibility GetFullToolbarVisibility() const { return (bShowToolbarAndControls && bShowEditorToolbar) ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; }
 
 	/** Unpin and close all actor preview windows */
 	void RemoveAllPreviews(const bool bRemoveFromDesktopViewport = true);
@@ -455,11 +473,22 @@ public:
 	 */
 	FName GetConfigKey() const { return ConfigKey; }
 
+	/**
+	 * Toggles the current viewport toolbar visibility. 
+	 */
+	void ToggleViewportToolbarVisibility();
+
+	/**
+	 * Whether the viewport toolbar is currently visible.
+	 */
+	bool IsViewportToolbarVisible() const; 
+
 protected:
 	/** SEditorViewport interface */
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
 	virtual TSharedPtr<SWidget> MakeViewportToolbar() override;
 	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
+	TSharedRef<SWidget> BuildPIEViewportToolbar();
 
 	virtual void OnIncrementPositionGridSize() override;
 	virtual void OnDecrementPositionGridSize() override;
@@ -481,9 +510,19 @@ private:
 	void HandleViewportSettingChanged(FName PropertyName);
 
 	/**
+	 * Handles which viewport toolbar is active.
+	 */
+	int32 GetViewportToolbarIndex() const;
+
+	/**
 	 * Called when the advanced settings should be opened.
 	 */
 	void OnAdvancedSettings();
+
+	/**
+	 * Called when the play settings should be opened.
+	 */
+	void OnPlaySettings();
 
 	/**
 	 * Called when immersive mode is toggled by the user
@@ -515,6 +554,11 @@ private:
 	 * Called to bring up the screenshot UI
 	 */
 	void OnTakeHighResScreenshot();
+
+	/**
+	 * Returns whether this level viewport is the active level viewport 
+	 */
+	bool IsActiveLevelViewport() const;
 
 	/**
 	 * Called to check currently selected editor viewport is a perspective one
@@ -696,6 +740,47 @@ private:
 	* @param InCommandName	The command used by the functions
 	*/
 	void BindStatCommand(const TSharedPtr<FUICommandInfo> InMenuItem, const FString& InCommandName);
+
+	/**
+	 * Binds commands for PIE-specific behavior
+	 * @param OutCommandList	The list to bind commands to
+	 */
+	void BindPIECommands( FUICommandList& OutCommandList );
+
+	/**
+	 * Resets the PIE show flags to default.
+	 */
+	void ResetPIEShowFlags();
+	
+	/**
+	 * Toggles a PIE show flag on or off.
+	 */
+	void TogglePIEShowFlag(FEngineShowFlags::EShowFlag Flag);
+
+	/**
+	 * Returns whether a show flag is on in PIE.
+	 */
+	bool IsPIEShowFlagEnabled(FEngineShowFlags::EShowFlag Flag) const;
+
+	/**
+	 * Sets the view mode on the PIE viewport.
+	 */
+	void SetPIEViewMode(EViewModeIndex ViewMode);
+
+	/**
+	 * Gets whether the view mode is enabled in the PIE Viewport
+	 */
+	bool IsPIEViewModeEnabled(EViewModeIndex ViewMode) const;
+
+	/**
+	 * Refreshes the PIE viewport.
+	 */
+	void RefreshPIEViewport();
+
+	/**
+	 * A handler for processing input events before gameplay does.
+	 */
+	bool OnPIEViewportInputOverride(FInputKeyEventArgs& Input);
 	
 	/**
 	 * Called to build the viewport context menu when the user is Drag Dropping from the Content Browser
@@ -761,6 +846,9 @@ private:
 
 	/** Show the mouse capture label with the specified vertical and horizontal alignment */
 	void ShowMouseCaptureLabel(ELabelAnchorMode AnchorMode);
+	
+	/** Build the mouse capture label widget */
+	TSharedRef<SWidget> BuildMouseCaptureWidget();
 
 	/** Hide the mouse capture label */
 	void HideMouseCaptureLabel();
@@ -770,13 +858,7 @@ private:
 
 	/** Gets the active scene viewport for the game */
 	FSceneViewport* GetGameSceneViewport() const;
-
-	/** Called when the user toggles the full toolbar */
-	void OnToggleShowFullToolbar() { bShowFullToolbar = !bShowFullToolbar; }
-
-	/** Check whether we should display the full toolbar or not */
-	bool ShouldShowFullToolbar() const { return bShowFullToolbar; }
-
+	
 	/** Handle any level viewport changes on entering PIE or simulate */
 	void TransitionToPIE(bool bIsSimulating);
 
@@ -827,8 +909,16 @@ private:
 	 */
 	FDelegateHandle PIEPreviewFeatureLevelChangedHandle;
 
+	TSharedPtr<SLevelViewportToolBar> LevelViewportToolBar;
+
 	/** Level viewport client */
 	TSharedPtr<FLevelEditorViewportClient> LevelViewportClient;
+	
+	/** The GameViewportClient */
+	TWeakObjectPtr<UGameViewportClient> PlayClient;
+	
+	/** Commands specifically for PIE */
+	TSharedPtr<FUICommandList> PIECommands;
 
 	/** The brush to use if this viewport is in debug mode */
 	const FSlateBrush* DebuggingBorder;
@@ -846,7 +936,7 @@ private:
 	TArray<UObject*> DroppedObjects;
 
 	/** Caching off of the DragDropEvent Local Mouse Position grabbed from OnDrop */
-	FVector2D CachedOnDropLocalMousePos;
+	FIntPoint CachedOnDropLocalMousePos;
 
 	/** Weak pointer to the highres screenshot dialog if it's open. Will become invalid if UI is closed whilst the viewport is open */
 	TWeakPtr<class SWindow> HighResScreenshotDialog;
@@ -957,8 +1047,15 @@ private:
 	/** Whether to show toolbar or buttons */
 	bool bShowToolbarAndControls;
 
-	/** Whether to show a full toolbar, or a compact one */
-	bool bShowFullToolbar;
+	/** Whether to show the editor toolbar */
+	bool bShowEditorToolbar = true;
+	
+	/** Whether to show the in-PIE toolbar */
+	bool bShowPIEToolbar = true;
+	
+	/** Whether to show the in-PIE toolbar in immersive mode */
+	bool bShowImmersivePIEToolbar = false;
+	
 	TSharedPtr<class SWidget> InViewportMenuWrapper;
 	bool bIsInViewportMenuShowing;
 	bool bIsInViewportMenuInitialized;
@@ -967,8 +1064,20 @@ private:
 
 	TSharedPtr<SWorldPartitionViewportWidget> WorldPartitionViewportWidget;
 
+	/** Viewport widget for warning messages */
+	TSharedPtr<SActionableMessageViewportWidget> ActionableMessageViewportWidget;
+
+	/**
+	 * Used to store last perspective camera transform before piloting (Actor Lock)
+	 * Once piloting ends, this transform is re-applied to the camera.
+	 */
+	FViewportCameraTransform CachedPerspectiveCameraTransform;
+
 protected:
 	void LockActorInternal(AActor* NewActorToLock);
+
+	/** Can be overriden by derived classes to add new context objects to the new toolbar */
+	virtual void ExtendToolbarContext(FToolMenuContext& InToolMenuContext) {};
 
 public:
 	static bool GetCameraInformationFromActor(AActor* Actor, FMinimalViewInfo& out_CameraInfo);

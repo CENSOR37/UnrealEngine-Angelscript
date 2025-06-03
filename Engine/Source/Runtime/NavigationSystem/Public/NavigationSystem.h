@@ -300,7 +300,7 @@ class UNavigationSystemV1 : public UNavigationSystemBase
 
 public:
 	NAVIGATIONSYSTEM_API UNavigationSystemV1(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-	NAVIGATIONSYSTEM_API virtual ~UNavigationSystemV1();
+	virtual ~UNavigationSystemV1() = default;
 
 	NAVIGATIONSYSTEM_API void GatherDebugLabels(TArray<FString>& InOutDebugLabels) const;
 
@@ -459,7 +459,12 @@ private:
 
 	double NextInvokersUpdateTime;
 	NAVIGATIONSYSTEM_API void UpdateInvokers();
-	
+
+public:
+#if !UE_BUILD_SHIPPING
+	void DebugLogInvokers(FOutputDevice& OutputDevice) const;
+#endif // !UE_BUILD_SHIPPING
+
 protected:
 	NAVIGATIONSYSTEM_API virtual void UpdateNavDataActiveTiles();
 
@@ -592,6 +597,7 @@ public:
 
 	//~ Begin UObject Interface
 	NAVIGATIONSYSTEM_API virtual void PostInitProperties() override;
+	NAVIGATIONSYSTEM_API virtual void FinishDestroy() override;
 	static NAVIGATIONSYSTEM_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 #if WITH_EDITOR
 	NAVIGATIONSYSTEM_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
@@ -640,10 +646,8 @@ public:
 	/** 
 	 *	Asynchronously looks for a path from @StartLocation to @EndLocation for agent with properties @AgentProperties. NavData actor appropriate for specified 
 	 *	FNavAgentProperties will be found automatically
+	 *	@param AgentProperties optional agent properties used to determine the NavData to use, only when the NavData inside the FPathFindingQuery was left empty.
 	 *	@param ResultDelegate delegate that will be called once query has been processed and finished. Will be called even if query fails - in such case see comments for delegate's params
-	 *	@param NavData optional navigation data that will be used instead of the one that would be deducted from AgentProperties
-	 *	@param PathToFill if points to an actual navigation path instance than this instance will be filled with resulting path. Otherwise a new instance will be created and 
-	 *		used in call to ResultDelegate
 	 *  @param Mode switch between normal and hierarchical path finding algorithms
 	 *	@return request ID
 	 */
@@ -892,6 +896,7 @@ public:
 	//----------------------------------------------------------------------//
 	// navigation octree related functions
 	//----------------------------------------------------------------------//
+	static NAVIGATIONSYSTEM_API bool SupportsDynamicChanges(UWorld* World);
 	static NAVIGATIONSYSTEM_API FNavigationElementHandle AddNavigationElement(UWorld* World, FNavigationElement&& Element);
 	static NAVIGATIONSYSTEM_API void RemoveNavigationElement(UWorld* World, FNavigationElementHandle ElementHandle);
 	static NAVIGATIONSYSTEM_API void OnNavigationElementUpdated(UWorld* World, FNavigationElementHandle ElementHandle, FNavigationElement&& Element);
@@ -1277,10 +1282,6 @@ protected:
 	
 	FNavigationOctreeController DefaultOctreeController;
 
-	/** Map of all custom navigation links, that are relevant for path following */
-	UE_DEPRECATED(5.3, "LinkIds are now based on FNavLinkId. Use CustomNavLinksMap instead, CustomLinksMap is no longer populated or used in the engine.")
-	TMap<uint32, FNavigationSystem::FCustomLinkOwnerInfo> CustomLinksMap;
-
 	TMap<FNavLinkId, FNavigationSystem::FCustomLinkOwnerInfo> CustomNavLinksMap;
 
 	FNavigationDirtyAreasController DefaultDirtyAreasController;
@@ -1422,7 +1423,11 @@ protected:
 	NAVIGATIONSYSTEM_API void OnLevelRemovedFromWorld(ULevel* InLevel, UWorld* InWorld);
 
 	/** Handler for FWorldDelegates::OnWorldPostActorTick event */
-	void OnWorldPostActorTick(UWorld* World, ELevelTick TickType, float DeltaTime) { PostponeAsyncQueries(); }
+	void OnWorldPostActorTick(UWorld* World, ELevelTick TickType, float DeltaTime)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UNavigationSystemV1::OnWorldPostActorTick)
+		PostponeAsyncQueries();
+	}
 
 	/** Adds given request to requests queue. Note it's to be called only on game thread only */
 	NAVIGATIONSYSTEM_API void AddAsyncQuery(const FAsyncPathFindingQuery& Query);

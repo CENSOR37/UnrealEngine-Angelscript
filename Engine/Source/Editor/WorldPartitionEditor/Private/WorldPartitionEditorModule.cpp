@@ -57,6 +57,9 @@
 #include "Framework/Docking/LayoutExtender.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Filters/CustomClassFilterData.h"
+#include "ISourceControlModule.h"
+#include "ISourceControlProvider.h"
+#include "SourceControlOperations.h"
 
 #include "Styling/AppStyle.h"
 #include "WorldPartition/ContentBundle/SContentBundleBrowser.h"
@@ -64,6 +67,9 @@
 #include "WorldPartition/ContentBundle/ContentBundleEditorSubsystem.h"
 #include "UObject/UObjectBase.h"
 #include "WorldPartition/ContentBundle/ContentBundleEditor.h"
+
+#include "EditorState/EditorStateSubsystem.h"
+#include "WorldPartition/WorldPartitionEditorState.h"
 
 IMPLEMENT_MODULE( FWorldPartitionEditorModule, WorldPartitionEditor );
 
@@ -212,8 +218,6 @@ void FWorldPartitionEditorModule::StartupModule()
 {
 	SWorldPartitionEditorGrid::RegisterPartitionEditorGridCreateInstanceFunc(NAME_None, &SWorldPartitionEditorGrid::CreateInstance);
 	SWorldPartitionEditorGrid::RegisterPartitionEditorGridCreateInstanceFunc(TEXT("SpatialHash"), &SWorldPartitionEditorGridSpatialHash::CreateInstance);
-	
-	UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FWorldPartitionEditorModule::RegisterMenus));	
 
 	FPropertyEditorModule& PropertyEditor = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
 	PropertyEditor.RegisterCustomClassLayout("WorldPartition", FOnGetDetailCustomizationInstance::CreateStatic(&FWorldPartitionDetails::MakeInstance));
@@ -227,6 +231,8 @@ void FWorldPartitionEditorModule::StartupModule()
 
 	EditorInitializedHandle = FEditorDelegates::OnEditorInitialized.AddLambda([this](double TimeToInitializeEditor)
 	{
+		UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FWorldPartitionEditorModule::RegisterMenus));
+
 		// Register the Scene Outliner "World" filter category
 		if (FModuleManager::Get().IsModuleLoaded("LevelEditor"))
 		{
@@ -251,7 +257,15 @@ void FWorldPartitionEditorModule::StartupModule()
 				LevelEditorModule.AddCustomClassFilterToOutliner(ClassFilterData);
 			}
 		}
-	});
+
+		UEditorStateSubsystem::RegisterEditorStateType<UWorldPartitionEditorState>();
+
+		EditorCloseHandle = GEditor->OnEditorClose().AddLambda([this]()
+		{
+			UEditorStateSubsystem::UnregisterEditorStateType<UWorldPartitionEditorState>();
+			GEditor->OnEditorClose().Remove(EditorCloseHandle);
+		});
+	});		
 
 	IAssetReferenceFilter::OnIsCrossPluginReferenceAllowed().BindRaw(this, &FWorldPartitionEditorModule::OnIsCrossPluginReferenceAllowed);
 }
@@ -891,15 +905,25 @@ bool FWorldPartitionEditorModule::Build(const FRunBuilderParams& InParams)
 	FRunBuilderParams ParamsCopy(InParams);
 	OnPreExecuteCommandletEvent.Broadcast(ParamsCopy);
 
+	UWorld* World = ParamsCopy.World;
+	UPackage* WorldPackage = World->GetPackage();
+	
 	// Ask user to save dirty packages
 	if (!AskSaveDirtyPackages(/*bAskSaveContentPackages=*/true))
-	{
+	{			
 		return false;
 	}
 
+	// Validate that a newly created world was actually saved
+	if (WorldPackage->HasAnyPackageFlags(PKG_NewlyCreated))
+	{
+		FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("NewMap", "New world must be saved before performing this operation."));
+		return false;
+	}
+	
 	// Unload map if required
-	FString MapPackage = ParamsCopy.World->GetPackage()->GetName();
-	if (!UnloadCurrentMap(MapPackage))
+	FString WorldPackageName = WorldPackage->GetName();
+	if (!UnloadCurrentMap(WorldPackageName))
 	{
 		return false;
 	}
@@ -908,7 +932,7 @@ bool FWorldPartitionEditorModule::Build(const FRunBuilderParams& InParams)
 	GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->CloseAllAssetEditors();
 
 	TStringBuilder<512> CommandletArgsBuilder;
-	CommandletArgsBuilder.Append(MapPackage);
+	CommandletArgsBuilder.Append(WorldPackageName);
 	CommandletArgsBuilder.Append(" -run=WorldPartitionBuilderCommandlet -Builder=");
 	CommandletArgsBuilder.Append(ParamsCopy.BuilderClass->GetName());
 		
@@ -926,8 +950,8 @@ bool FWorldPartitionEditorModule::Build(const FRunBuilderParams& InParams)
 	FString CommandletArgs(CommandletArgsBuilder.ToString());
 	RunCommandletAsExternalProcess(CommandletArgs, OperationDescription, Result, bCancelled);
 
-	RescanAssets(MapPackage);
-	LoadMap(MapPackage);
+	RescanAssets(WorldPackageName);
+	LoadMap(WorldPackageName);
 
 	if (bCancelled)
 	{
@@ -1005,6 +1029,145 @@ void FWorldPartitionEditorModule::RegisterWorldPartitionTabs(TSharedPtr<FTabMana
 void FWorldPartitionEditorModule::RegisterWorldPartitionLayout(FLayoutExtender& Extender)
 {
 	Extender.ExtendLayout(FTabId("LevelEditorSelectionDetails"), ELayoutExtensionPosition::After, FTabManager::FTab(WorldPartitionEditorTabId, ETabState::ClosedTab));
+}
+
+static bool ShouldRepairWorldDataLayers(UWorld* World)
+{
+	AWorldDataLayers* WorldDataLayers = World ? World->PersistentLevel->GetWorldDataLayers() : nullptr;
+	if (WorldDataLayers &&
+		WorldDataLayers->GetPackage()->HasAnyPackageFlags(PKG_NewlyCreated) &&
+		!World->GetPackage()->HasAnyPackageFlags(PKG_NewlyCreated) &&
+		!FPackageName::DoesPackageExist(WorldDataLayers->GetPackage()->GetName()) &&
+		FPackageName::DoesPackageExist(World->GetPackage()->GetName()))
+	{
+		return true;
+	}
+	return false;
+}
+
+bool FWorldPartitionEditorModule::HasErrors(UWorld* World) const
+{
+	if (UWorldPartition* const WorldPartition = World ? World->GetWorldPartition() : nullptr)
+	{
+		if (ShouldRepairWorldDataLayers(World))
+		{
+			return true;
+		}
+
+		bool bHasErrors = false;
+
+		WorldPartition->ForEachActorDescContainerInstanceBreakable([&bHasErrors](UActorDescContainerInstance* ActorDescContainerInstance)
+		{
+			if (ActorDescContainerInstance->GetContainer()->HasInvalidActors())
+			{
+				bHasErrors = true;
+			}
+			return !bHasErrors;
+		});
+
+		return bHasErrors;
+	}
+
+	return false;
+}
+
+void FWorldPartitionEditorModule::RepairErrors(UWorld* World)
+{
+	if (UWorldPartition* const WorldPartition = World ? World->GetWorldPartition() : nullptr)
+	{
+		if (ShouldRepairWorldDataLayers(World))
+		{
+			TSet<UPackage*> PackagesToSave;
+			PackagesToSave.Add(World->PersistentLevel->GetWorldDataLayers()->GetPackage());
+			PackagesToSave.Add(World->GetPackage());
+			if (PackagesToSave.Num())
+			{
+				FEditorFileUtils::FPromptForCheckoutAndSaveParams SaveParams;
+				SaveParams.bCheckDirty = false;
+				SaveParams.bPromptToSave = false;
+				SaveParams.bIsExplicitSave = true;
+				FEditorFileUtils::PromptForCheckoutAndSave(PackagesToSave.Array(), SaveParams);
+			}
+		}
+
+		ISourceControlModule& SourceControlModule = ISourceControlModule::Get();
+		ISourceControlProvider& SourceControlProvider = SourceControlModule.GetProvider();
+
+		TArray<FAssetData> InvalidActorAssets;
+		WorldPartition->ForEachActorDescContainerInstance([&InvalidActorAssets](UActorDescContainerInstance* ActorDescContainerInstance)
+		{
+			for (const FAssetData& InvalidActor : ActorDescContainerInstance->GetContainer()->GetInvalidActors())
+			{
+				InvalidActorAssets.Add(InvalidActor);
+			}
+			ActorDescContainerInstance->GetContainer()->ClearInvalidActors();
+		});
+
+		FlushAsyncLoading();
+
+		TArray<FString> ActorFilesToDelete;
+		TArray<FString> ActorFilesToRevert;
+		{
+			FScopedSlowTask SlowTask(InvalidActorAssets.Num(), LOCTEXT("UpdatingSourceControlStatus", "Updating source control status..."));
+			SlowTask.MakeDialogDelayed(1.0f);
+
+			for (const FAssetData& InvalidActorAsset : InvalidActorAssets)
+			{
+				FPackagePath PackagePath;
+				if (FPackagePath::TryFromPackageName(InvalidActorAsset.PackageName, PackagePath))
+				{
+					if (UPackage* ExistingPackage = FindObject<UPackage>(nullptr, *InvalidActorAsset.PackageName.ToString()))
+					{
+						ResetLoaders(ExistingPackage);
+					}
+
+					const FString ActorFile = PackagePath.GetLocalFullPath();
+					FSourceControlStatePtr SCState = SourceControlProvider.GetState(ActorFile, EStateCacheUsage::ForceUpdate);
+
+					if (SCState.IsValid() && SCState->IsSourceControlled())
+					{
+						if (SCState->IsAdded())
+						{
+							ActorFilesToRevert.Add(ActorFile);
+						}
+						else
+						{
+							if (SCState->IsCheckedOut())
+							{
+								ActorFilesToRevert.Add(ActorFile);
+							}
+
+							ActorFilesToDelete.Add(ActorFile);
+						}
+					}
+					else
+					{
+						IFileManager::Get().Delete(*ActorFile, false, true);
+					}
+				}
+
+				SlowTask.EnterProgressFrame(1);
+			}
+		}
+
+		if (ActorFilesToRevert.Num() || ActorFilesToDelete.Num())
+		{
+			FScopedSlowTask SlowTask(ActorFilesToRevert.Num() + ActorFilesToDelete.Num(), LOCTEXT("DeletingFiles", "Deleting files..."));
+			SlowTask.MakeDialogDelayed(1.0f);
+
+			if (ActorFilesToRevert.Num())
+			{
+				SourceControlProvider.Execute(ISourceControlOperation::Create<FRevert>(), ActorFilesToRevert);
+				SlowTask.EnterProgressFrame(ActorFilesToRevert.Num());
+			}
+
+			if (ActorFilesToDelete.Num())
+			{
+				SourceControlProvider.Execute(ISourceControlOperation::Create<FDelete>(), ActorFilesToDelete);
+				SlowTask.EnterProgressFrame(ActorFilesToDelete.Num());
+			}
+		}
+	}
 }
 
 FString UWorldPartitionConvertOptions::ToCommandletArgs() const

@@ -41,6 +41,8 @@ class UPCGCreatePointsSphereSettings : public UPCGSettings
 	GENERATED_BODY()
 
 public:
+	UPCGCreatePointsSphereSettings();
+
 	//~Begin UPCGSettings interface
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return FName(TEXT("CreatePointsSphere")); }
@@ -141,7 +143,7 @@ public:
 class FPCGCreatePointsSphereElement : public IPCGElement
 {
 public:
-	virtual void GetDependenciesCrc(const FPCGDataCollection& InInput, const UPCGSettings* InSettings, UPCGComponent* InComponent, FPCGCrc& OutCrc) const override;
+	virtual void GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const override;
 
 protected:
 	virtual bool ExecuteInternal(FPCGContext* InContext) const override;

@@ -3,14 +3,11 @@
 #pragma once
 
 #include "MassEntityTypes.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "AI/Navigation/NavigationTypes.h"
-#endif //UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
 #include "MassCommonFragments.generated.h"
 
 
 USTRUCT()
-struct MASSCOMMON_API FTransformFragment : public FMassFragment
+struct FTransformFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -29,7 +26,7 @@ protected:
 };
 
 USTRUCT()
-struct MASSCOMMON_API FAgentRadiusFragment : public FMassFragment
+struct FAgentRadiusFragment : public FMassFragment
 {
 	GENERATED_BODY()
 	UPROPERTY(EditAnywhere, Category = "")

@@ -108,7 +108,7 @@ namespace
 		return MotionBlurQuality;
 	}
 
-DECLARE_GPU_STAT(MotionBlur)
+	DECLARE_GPU_STAT(MotionBlur);
 
 }
 
@@ -1063,7 +1063,7 @@ FMotionBlurOutputs AddMotionBlurFilterPass(
 				ColorTexture->Desc.Texture->Desc.Extent,
 				bAlphaChannel ? PF_FloatRGBA : PF_FloatRGB,
 				FClearValueBinding::None,
-				TexCreate_UAV | TexCreate_ShaderResource | GFastVRamConfig.MotionBlur);
+				TexCreate_UAV | TexCreate_ShaderResource | TexCreate_RenderTargetable | GFastVRamConfig.MotionBlur);
 
 			FRDGTextureRef FullResTexture = GraphBuilder.CreateTexture(Desc, TEXT("MotionBlur.SceneColor"));
 
@@ -1095,7 +1095,6 @@ FMotionBlurOutputs AddMotionBlurFilterPass(
 
 			FRDGTextureRef DummyTexture = GraphBuilder.CreateTexture(Desc, TEXT("MotionBlur.DummyOutput"));
 			OriginalPassParameters.SceneColorOutputMip1 = GraphBuilder.CreateUAV(DummyTexture, ERDGUnorderedAccessViewFlags::SkipBarrier);
-			GraphBuilder.RemoveUnusedTextureWarning(DummyTexture);
 		}
 
 		if (OriginalPassParameters.OutputMip2)
@@ -1121,7 +1120,6 @@ FMotionBlurOutputs AddMotionBlurFilterPass(
 
 			FRDGTextureRef DummyTexture = GraphBuilder.CreateTexture(Desc, TEXT("MotionBlur.DummyOutput"));
 			OriginalPassParameters.SceneColorOutputMip2 = GraphBuilder.CreateUAV(DummyTexture, ERDGUnorderedAccessViewFlags::SkipBarrier);
-			GraphBuilder.RemoveUnusedTextureWarning(DummyTexture);
 		}
 
 		OriginalPassParameters.DebugOutput = CreateDebugUAV(GraphBuilder, Output.FullRes.TextureSRV->Desc.Texture->Desc.Extent, TEXT("Debug.MotionBlur.Filter"));

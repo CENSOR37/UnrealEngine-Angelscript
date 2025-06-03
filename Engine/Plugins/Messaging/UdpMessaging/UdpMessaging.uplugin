@@ -24,7 +24,9 @@
 		"CrashReportClientEditor",
 		"LiveLinkHub",
 		"TimeSynchronizationWriter",
-        "LiveLinkProviderSample"
+		"LiveLinkProviderSample",
+		"SpatialMetricsProfiler",
+		"ChaosVisualDebugger"
 	],
 	"Modules" :
 	[
@@ -45,7 +47,9 @@
 				"CrashReportClientEditor",
 				"LiveLinkHub",
 				"TimeSynchronizationWriter",
-                "LiveLinkProviderSample"
+				"LiveLinkProviderSample",
+				"SpatialMetricsProfiler",
+				"ChaosVisualDebugger"
 			]
 		}
 	]

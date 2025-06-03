@@ -34,9 +34,9 @@ namespace uba
 			coordinatorBin.EnsureEndsWithSlash();
 
 			#if PLATFORM_WINDOWS
-			coordinatorBin.Append(TC("UbaCoordinator")).Append(coordinatorType).Append(TC(".dll"));
+			coordinatorBin.Append(TCV("UbaCoordinator")).Append(coordinatorType).Append(TCV(".dll"));
 			#else
-			coordinatorBin.Append(TC("libUbaCoordinator")).Append(coordinatorType).Append(TC(".so"));
+			coordinatorBin.Append(TCV("libUbaCoordinator")).Append(coordinatorType).Append(TCV(".so"));
 			#endif
 
 			HMODULE coordinatorModule = LoadLibrary(coordinatorBin.data);
@@ -61,7 +61,7 @@ namespace uba
 			m_networkServer = &networkServer;
 			m_scheduler = scheduler;
 
-			m_coordinatorThread.Start([this, mcc = info.maxCoreCount]() { ThreadUpdate(mcc); return 0; });
+			m_coordinatorThread.Start([this, mcc = info.maxCoreCount]() { ThreadUpdate(mcc); return 0; }, TC("UbaCoordWrap"));
 
 			return true;
 		}

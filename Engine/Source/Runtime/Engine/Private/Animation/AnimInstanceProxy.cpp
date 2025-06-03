@@ -5,6 +5,7 @@
 #include "Animation/AnimNodeFunctionRef.h"
 #include "Animation/AnimSlotEvaluationPose.h"
 #include "Animation/AnimNotifies/AnimNotify.h"
+#include "Animation/AnimTrace.h"
 #include "Animation/PoseAsset.h"
 #include "Animation/AnimNotifies/AnimNotifyState.h"
 #include "Animation/AnimStats.h"
@@ -685,27 +686,30 @@ void FAnimInstanceProxy::PostUpdate(UAnimInstance* InAnimInstance) const
 #if ENABLE_ANIM_DRAW_DEBUG
 void FAnimInstanceProxy::FlushQueuedDebugDrawItems(AActor* InActor, UWorld* InWorld) const
 {
-	for (const FQueuedDrawDebugItem& DebugItem : QueuedDrawDebugItems)
+	if (GEngine->GetNetMode(InWorld) != NM_DedicatedServer)
 	{
-		switch (DebugItem.ItemType)
+		for (const FQueuedDrawDebugItem& DebugItem : QueuedDrawDebugItems)
 		{
-			case EDrawDebugItemType::OnScreenMessage: GEngine->AddOnScreenDebugMessage(INDEX_NONE, 0.f, DebugItem.Color, DebugItem.Message, false, DebugItem.TextScale); break;
-			case EDrawDebugItemType::InWorldMessage: DrawDebugString(InWorld, DebugItem.StartLoc, DebugItem.Message, InActor, DebugItem.Color, DebugItem.LifeTime, false /*bDrawShadow*/, DebugItem.TextScale.X); break;
-			case EDrawDebugItemType::DirectionalArrow: DrawDebugDirectionalArrow(InWorld, DebugItem.StartLoc, DebugItem.EndLoc.Value, DebugItem.Size, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
-			case EDrawDebugItemType::Sphere: DrawDebugSphere(InWorld, DebugItem.Center, DebugItem.Radius, DebugItem.Segments, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
-			case EDrawDebugItemType::Line: DrawDebugLine(InWorld, DebugItem.StartLoc, DebugItem.EndLoc.Value, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
-			case EDrawDebugItemType::CoordinateSystem: DrawDebugCoordinateSystem(InWorld, DebugItem.StartLoc, DebugItem.Rotation, DebugItem.Size, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
-			case EDrawDebugItemType::Point: DrawDebugPoint(InWorld, DebugItem.StartLoc, DebugItem.Size, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority); break;
-			case EDrawDebugItemType::Circle:
+			switch (DebugItem.ItemType)
 			{
-				const FMatrix RotationMatrix = FRotationMatrix::MakeFromZ(DebugItem.Direction.Value);
-				const FVector ForwardVector = RotationMatrix.GetScaledAxis(EAxis::X);
-				const FVector RightVector = RotationMatrix.GetScaledAxis(EAxis::Y);
-				DrawDebugCircle(InWorld, DebugItem.Center, DebugItem.Radius, DebugItem.Segments, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness, ForwardVector, RightVector, false);
-				break;
+				case EDrawDebugItemType::OnScreenMessage: GEngine->AddOnScreenDebugMessage(INDEX_NONE, 0.f, DebugItem.Color, DebugItem.Message, false, DebugItem.TextScale); break;
+				case EDrawDebugItemType::InWorldMessage: DrawDebugString(InWorld, DebugItem.StartLoc, DebugItem.Message, InActor, DebugItem.Color, DebugItem.LifeTime, false /*bDrawShadow*/, DebugItem.TextScale.X); break;
+				case EDrawDebugItemType::DirectionalArrow: DrawDebugDirectionalArrow(InWorld, DebugItem.StartLoc, DebugItem.EndLoc.Value, DebugItem.Size, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
+				case EDrawDebugItemType::Sphere: DrawDebugSphere(InWorld, DebugItem.Center, DebugItem.Radius, DebugItem.Segments, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
+				case EDrawDebugItemType::Line: DrawDebugLine(InWorld, DebugItem.StartLoc, DebugItem.EndLoc.Value, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
+				case EDrawDebugItemType::CoordinateSystem: DrawDebugCoordinateSystem(InWorld, DebugItem.StartLoc, DebugItem.Rotation, DebugItem.Size, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
+				case EDrawDebugItemType::Point: DrawDebugPoint(InWorld, DebugItem.StartLoc, DebugItem.Size, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority); break;
+				case EDrawDebugItemType::Circle:
+				{
+					const FMatrix RotationMatrix = FRotationMatrix::MakeFromZ(DebugItem.Direction.Value);
+					const FVector ForwardVector = RotationMatrix.GetScaledAxis(EAxis::X);
+					const FVector RightVector = RotationMatrix.GetScaledAxis(EAxis::Y);
+					DrawDebugCircle(InWorld, DebugItem.Center, DebugItem.Radius, DebugItem.Segments, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness, ForwardVector, RightVector, false);
+					break;
+				}
+				case EDrawDebugItemType::Cone: DrawDebugCone(InWorld, DebugItem.Center, DebugItem.Direction.Value, DebugItem.Length, DebugItem.AngleWidth, DebugItem.AngleHeight, DebugItem.Segments, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
+				case EDrawDebugItemType::Capsule: DrawDebugCapsule(InWorld, DebugItem.Center, DebugItem.Size, DebugItem.Radius, DebugItem.Rotation.Quaternion(), DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
 			}
-			case EDrawDebugItemType::Cone: DrawDebugCone(InWorld, DebugItem.Center, DebugItem.Direction.Value, DebugItem.Length, DebugItem.AngleWidth, DebugItem.AngleHeight, DebugItem.Segments, DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, DebugItem.DepthPriority, DebugItem.Thickness); break;
-			case EDrawDebugItemType::Capsule: DrawDebugCapsule(InWorld, DebugItem.Center, DebugItem.Size, DebugItem.Radius, DebugItem.Rotation.Quaternion(), DebugItem.Color, DebugItem.bPersistentLines, DebugItem.LifeTime, 0, DebugItem.Thickness); break;
 		}
 	}
 
@@ -1614,7 +1618,8 @@ void FAnimInstanceProxy::SlotEvaluatePoseWithBlendProfiles(const FName& SlotNode
 			// Add montage curves.
 			FBlendedCurve MontageCurve;
 			MontageCurve.InitFrom(*RequiredBones);
-			Montage->EvaluateCurveData(MontageCurve, EvalState.MontagePosition);
+			const FAnimExtractContext Context(static_cast<double>(EvalState.MontagePosition));
+			Montage->EvaluateCurveData(MontageCurve, Context);
 			NewPose.Curve.Combine(MontageCurve);
 
 			// Capture non-additive poses only in the non-additive pass.
@@ -1955,7 +1960,7 @@ void FAnimInstanceProxy::SlotEvaluatePose(const FName& SlotNodeName, const FAnim
 			// add montage curves 
 			FBlendedCurve MontageCurve;
 			MontageCurve.InitFrom(*RequiredBones);
-			Montage->EvaluateCurveData(MontageCurve, EvalState.MontagePosition);
+			Montage->EvaluateCurveData(MontageCurve, ExtractionContext);
 			NewPose.Curve.Combine(MontageCurve);
 
 #if DEBUG_MONTAGEINSTANCE_WEIGHT
@@ -1970,6 +1975,28 @@ void FAnimInstanceProxy::SlotEvaluatePose(const FName& SlotNodeName, const FAnim
 			{
 				AdditivePoses.Add(FSlotEvaluationPose(MoveTemp(NewPose)));
 			}
+
+#if ANIM_TRACE_ENABLED
+			if (UE_TRACE_CHANNELEXPR_IS_ENABLED(AnimationChannel))
+			{
+				FAnimationBaseContext Context;
+				Context.AnimInstanceProxy = this;
+
+				const float ClampedTime = FMath::Clamp(ExtractionContext.CurrentTime, 0.f, AnimTrack->GetLength());
+
+				if (const FAnimSegment* const AnimSegment = AnimTrack->GetSegmentAtTime(ClampedTime))
+				{
+					float CurrentTime = 0;
+					FAnimTickRecord TickRecord;
+					TickRecord.SourceAsset = AnimSegment->GetAnimationData(ClampedTime, CurrentTime);
+					TickRecord.PlayRateMultiplier = AnimSegment->AnimPlayRate;
+					TickRecord.TimeAccumulator = &CurrentTime;
+					TickRecord.DeltaTimeRecord = &ExtractionContext.DeltaTimeRecord;
+					TickRecord.EffectiveBlendWeight = MontageWeight;
+					TRACE_ANIM_TICK_RECORD(Context, TickRecord);
+				}
+			}
+#endif
 		} // if IsValidSlot
 	} // for all MontageEvaluationData
 
@@ -2378,7 +2405,7 @@ void FAnimInstanceProxy::AnimDrawDebugCone(const FVector& Center, float Length, 
 	QueuedDrawDebugItems.Add(DrawDebugItem);
 }
 
-void FAnimInstanceProxy::AnimDrawDebugCapsule(const FVector& Center, float HalfHeight, float Radius, const FRotator& Rotation, const FColor& Color, bool bPersistentLines /*= false*/, float LifeTime /*= -1.f*/, float Thickness /*= 0.f*/)
+void FAnimInstanceProxy::AnimDrawDebugCapsule(const FVector& Center, float HalfHeight, float Radius, const FRotator& Rotation, const FColor& Color, bool bPersistentLines /*= false*/, float LifeTime /*= -1.f*/, float Thickness /*= 0.f*/, ESceneDepthPriorityGroup DepthPriority /*= SDPG_World*/)
 {
 	FQueuedDrawDebugItem DrawDebugItem;
 
@@ -2391,6 +2418,7 @@ void FAnimInstanceProxy::AnimDrawDebugCapsule(const FVector& Center, float HalfH
 	DrawDebugItem.bPersistentLines = bPersistentLines;
 	DrawDebugItem.LifeTime = LifeTime;
 	DrawDebugItem.Thickness = Thickness;
+	DrawDebugItem.DepthPriority = DepthPriority;
 
 	QueuedDrawDebugItems.Add(DrawDebugItem);
 }
@@ -3267,9 +3295,9 @@ void FAnimInstanceProxy::ResetDynamics()
 	ResetDynamics(ETeleportType::ResetPhysics);
 }
 
-#if ANIM_TRACE_ENABLED
 void FAnimInstanceProxy::TraceMontageEvaluationData(const FAnimationUpdateContext& InContext, const FName& InSlotName)
 {
+#if ANIM_TRACE_ENABLED
 	for (const FMontageEvaluationState& MontageEvaluationState : GetMontageEvaluationData())
 	{
 		if (MontageEvaluationState.Montage != nullptr && MontageEvaluationState.Montage->IsValidSlot(InSlotName))
@@ -3290,8 +3318,8 @@ void FAnimInstanceProxy::TraceMontageEvaluationData(const FAnimationUpdateContex
 			}
 		}
 	}
-}
 #endif
+}
 
 TArray<const FAnimNode_AssetPlayerBase*> FAnimInstanceProxy::GetInstanceAssetPlayers(const FName& GraphName) const
 {
@@ -3402,12 +3430,25 @@ void FAnimInstanceProxy::RecordNodeAttribute(const FAnimInstanceProxy& InSourceP
 	}
 }
 
-void FAnimInstanceProxy::RegisterWatchedPose(const FCompactPose& Pose, int32 LinkID)
+void FAnimInstanceProxy::RegisterWatchedPose(const FCompactPose& Pose, const FBlendedCurve& Curve, int32 LinkID)
 {
-	RegisterWatchedPose(Pose, FBlendedCurve(), LinkID);
+	FPoseContext Context(this);
+	Context.Pose = Pose;
+	Context.Curve = Curve;
+
+	RegisterWatchedPose(Context, LinkID);
 }
 
-void FAnimInstanceProxy::RegisterWatchedPose(const FCompactPose& Pose, const FBlendedCurve& InCurve, int32 LinkID)
+void FAnimInstanceProxy::RegisterWatchedPose(const FCSPose<FCompactPose>& Pose, const FBlendedCurve& Curve, int32 LinkID)
+{
+	FComponentSpacePoseContext Context(this);
+	Context.Pose = Pose;
+	Context.Curve = Curve;
+
+	RegisterWatchedPose(Context, LinkID);
+}
+
+void FAnimInstanceProxy::RegisterWatchedPose(const FPoseContext& PoseContext, int32 LinkID)
 {
 	if (bIsBeingDebugged)
 	{
@@ -3424,22 +3465,25 @@ void FAnimInstanceProxy::RegisterWatchedPose(const FCompactPose& Pose, const FBl
 						PoseWatch.PoseWatch->SetIsNodeEnabled(true);
 
 						TArray<FTransform> BoneTransforms;
-						BoneTransforms.AddUninitialized(Pose.GetBoneContainer().GetNumBones());
+						BoneTransforms.AddUninitialized(PoseContext.Pose.GetBoneContainer().GetNumBones());
 
 						TArray<FBoneIndexType> TmpRequiredBones;
-						TmpRequiredBones.Reserve(Pose.GetBoneContainer().GetNumBones());
+						TmpRequiredBones.Reserve(PoseContext.Pose.GetBoneContainer().GetNumBones());
 
-						for (FCompactPoseBoneIndex BoneIndex : Pose.ForEachBoneIndex())
+						for (FCompactPoseBoneIndex BoneIndex : PoseContext.Pose.ForEachBoneIndex())
 						{
-							FMeshPoseBoneIndex MeshBoneIndex = Pose.GetBoneContainer().MakeMeshPoseIndex(BoneIndex);
-
-							BoneTransforms[MeshBoneIndex.GetInt()] = Pose[BoneIndex];
+							FMeshPoseBoneIndex MeshBoneIndex = PoseContext.Pose.GetBoneContainer().MakeMeshPoseIndex(BoneIndex);
+							BoneTransforms[MeshBoneIndex.GetInt()] = PoseContext.Pose[BoneIndex];
 							TmpRequiredBones.Add(MeshBoneIndex.GetInt());
 						}
 
 						PoseWatch.SetPose(TmpRequiredBones, BoneTransforms);
-						PoseWatch.SetCurves(InCurve);
+						PoseWatch.SetCurves(PoseContext.Curve);
 						PoseWatch.SetWorldTransform(SkelMeshComponent->GetComponentTransform());
+
+						UE::Anim::FMeshAttributeContainer MeshAttributeContainer;
+						MeshAttributeContainer.CopyFrom(PoseContext.CustomAttributes, PoseContext.Pose.GetBoneContainer());
+						PoseWatch.SetAttributes(MeshAttributeContainer);
 
 						TRACE_ANIM_POSE_WATCH(*this, PoseWatch.PoseWatchPoseElement, PoseWatch.NodeID, PoseWatch.GetBoneTransforms(), PoseWatch.GetCurves(), PoseWatch.GetRequiredBones(), PoseWatch.GetWorldTransform(), PoseWatch.PoseWatchPoseElement->GetIsVisible());
 						break;
@@ -3450,17 +3494,41 @@ void FAnimInstanceProxy::RegisterWatchedPose(const FCompactPose& Pose, const FBl
 	}
 }
 
-void FAnimInstanceProxy::RegisterWatchedPose(const FCSPose<FCompactPose>& Pose, int32 LinkID)
+void FAnimInstanceProxy::RegisterWatchedPose(const FComponentSpacePoseContext& PoseContext, int32 LinkID)
 {
-	RegisterWatchedPose(Pose, FBlendedCurve(), LinkID);
-}
+	if (bIsBeingDebugged)
+	{
+		FAnimBlueprintDebugData* DebugData = GetAnimBlueprintDebugData();
+		if (DebugData)
+		{
+			if (USkeletalMeshComponent* SkelMeshComponent = GetSkelMeshComponent())
+			{
+				for (FAnimNodePoseWatch& PoseWatch : DebugData->AnimNodePoseWatch)
+				{
+					if (PoseWatch.PoseWatch && PoseWatch.NodeID == LinkID)
+					{
+						FCompactPose TempPose;
+						FCSPose<FCompactPose>::ConvertComponentPosesToLocalPoses(PoseContext.Pose, TempPose);
+						PoseWatch.Object = GetAnimInstanceObject();
+						PoseWatch.PoseWatch->SetIsNodeEnabled(true);
 
-void FAnimInstanceProxy::RegisterWatchedPose(const FCSPose<FCompactPose>& Pose, const FBlendedCurve& InCurve, int32 LinkID)
-{
-	FCompactPose LocalPose;
-	FCSPose<FCompactPose>::ConvertComponentPosesToLocalPoses(Pose, LocalPose);
+						const TArray<FTransform, FAnimStackAllocator>& BoneTransforms = TempPose.GetBones();
+						const TArray<FBoneIndexType>& TmpRequiredBones = TempPose.GetBoneContainer().GetBoneIndicesArray();
+						PoseWatch.SetPose(TmpRequiredBones, BoneTransforms);
+						PoseWatch.SetCurves(PoseContext.Curve);
+						PoseWatch.SetWorldTransform(SkelMeshComponent->GetComponentTransform());
 
-	RegisterWatchedPose(LocalPose, InCurve, LinkID);
+						UE::Anim::FMeshAttributeContainer MeshAttributeContainer;
+						MeshAttributeContainer.CopyFrom(PoseContext.CustomAttributes, TempPose.GetBoneContainer());
+						PoseWatch.SetAttributes(MeshAttributeContainer);
+
+						TRACE_ANIM_POSE_WATCH(*this, PoseWatch.PoseWatchPoseElement, PoseWatch.NodeID, PoseWatch.GetBoneTransforms(), PoseWatch.GetCurves(), PoseWatch.GetRequiredBones(), PoseWatch.GetWorldTransform(), PoseWatch.PoseWatchPoseElement->GetIsVisible());
+						break;
+					}
+				}
+			}
+		}
+	}
 }
 #endif
 

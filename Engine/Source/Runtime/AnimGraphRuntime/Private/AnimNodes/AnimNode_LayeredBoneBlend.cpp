@@ -32,6 +32,20 @@ void FAnimNode_LayeredBoneBlend::Initialize_AnyThread(const FAnimationInitialize
 	}
 }
 
+void FAnimNode_LayeredBoneBlend::SyncBlendMasksAndLayers()
+{
+	if (BlendMode == ELayeredBoneBlendMode::BlendMask)
+	{
+		BlendMasks.SetNum(BlendPoses.Num());
+		LayerSetup.Reset();
+	}
+	else
+	{
+		BlendMasks.Reset();
+		LayerSetup.SetNum(BlendPoses.Num());
+	}
+}
+
 void FAnimNode_LayeredBoneBlend::RebuildPerBoneBlendWeights(const USkeleton* InSkeleton)
 {
 	if (InSkeleton)
@@ -257,6 +271,11 @@ void FAnimNode_LayeredBoneBlend::Evaluate_AnyThread(FPoseContext& Output)
 		if (bMeshSpaceRotationBlend)
 		{
 			BlendFlags |= FAnimationRuntime::EBlendPosesPerBoneFilterFlags::MeshSpaceRotation;
+
+			if (bRootSpaceRotationBlend)
+			{
+				BlendFlags |= FAnimationRuntime::EBlendPosesPerBoneFilterFlags::RootSpaceRotation;
+			}
 		}
 		if (bMeshSpaceScaleBlend)
 		{

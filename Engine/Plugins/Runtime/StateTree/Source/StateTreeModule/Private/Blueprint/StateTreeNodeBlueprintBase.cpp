@@ -6,6 +6,7 @@
 #include "VisualLogger/VisualLogger.h"
 #include "StateTreePropertyRef.h"
 #include "StateTreePropertyRefHelpers.h"
+#include "StateTreeDelegate.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StateTreeNodeBlueprintBase)
 
@@ -22,9 +23,9 @@ UWorld* UStateTreeNodeBlueprintBase::GetWorld() const
 	// The CDO is used by the BP editor to check for certain functionality, make it return nullptr so that the GetWorld() passes as overridden. 
 	if (!HasAnyFlags(RF_ClassDefaultObject))
 	{
-		if (CachedOwner != nullptr)
+		if (TStrongObjectPtr<UObject> Owner = WeakExecutionContext.GetOwner())
 		{
-			return CachedOwner->GetWorld();
+			return Owner.Get()->GetWorld();
 		}
 		if (UObject* Outer = GetOuter())
 		{
@@ -47,85 +48,54 @@ AActor* UStateTreeNodeBlueprintBase::GetOwnerActor(const FStateTreeExecutionCont
 
 void UStateTreeNodeBlueprintBase::SetCachedInstanceDataFromContext(const FStateTreeExecutionContext& Context) const
 {
-	if (FStateTreeInstanceData* InstanceData = Context.GetMutableInstanceData())
-	{
-		WeakInstanceStorage = InstanceData->GetWeakMutableStorage();
-	}
-	CachedState = Context.GetCurrentlyProcessedState();
-	CachedOwner = Context.GetOwner();
-
-	const FStateTreeExecutionFrame* CurrentlyProcessedFrame = Context.GetCurrentlyProcessedFrame();
-	check(CurrentlyProcessedFrame);
-
-	CachedFrameStateTree = CurrentlyProcessedFrame->StateTree;
-	CachedFrameRootState = CurrentlyProcessedFrame->RootState;
+	WeakExecutionContext = Context.MakeWeakExecutionContext();
 }
 
 void UStateTreeNodeBlueprintBase::ClearCachedInstanceData() const
 {
-	WeakInstanceStorage = nullptr;
-	CachedState = FStateTreeStateHandle::Invalid;
-	CachedOwner = nullptr;
-	CachedFrameStateTree = nullptr;
-	CachedFrameRootState = FStateTreeStateHandle::Invalid;
+	WeakExecutionContext = FStateTreeWeakExecutionContext();
 }
 
 void* UStateTreeNodeBlueprintBase::GetMutablePtrToProperty(const FStateTreeBlueprintPropertyRef& PropertyRef, FProperty*& OutSourceProperty) const
 {
-	TSharedPtr<FStateTreeInstanceStorage> InstanceStorage = WeakInstanceStorage.Pin();
-	if (InstanceStorage == nullptr)
+	using namespace UE::StateTree;
+	const FStateTreeStrongExecutionContext StrongContext = WeakExecutionContext.MakeStrongExecutionContext();
+
+	const Async::FActivePathInfo ActivePath = StrongContext.GetActivePathInfo();
+	if (!ActivePath.IsValid())
 	{
 		UE_VLOG_UELOG(this, LogStateTree, Error, TEXT("Trying to GetMutablePtrToProperty while node is not active."));
 		return nullptr;
 	}
 
-	check(CachedFrameStateTree && CachedFrameRootState.IsValid());
-
-	TConstArrayView<FStateTreeExecutionFrame> ActiveFrames = InstanceStorage->GetExecutionState().ActiveFrames;
-	const FStateTreeExecutionFrame* CurrentParentFrame = nullptr;
-	const FStateTreeExecutionFrame* CurrentFrame = FStateTreeExecutionContext::FindFrame(CachedFrameStateTree, CachedFrameRootState, ActiveFrames, CurrentParentFrame);
-	check(CurrentFrame);
-
+	check(StrongContext.IsValid());
 	const FProperty* SourceProperty = nullptr;
-	void* PropertyAddress = UE::StateTree::PropertyRefHelpers::GetMutablePtrToProperty<void>(PropertyRef, *InstanceStorage, *CurrentFrame, CurrentParentFrame, &SourceProperty);
-	if (PropertyAddress && UE::StateTree::PropertyRefHelpers::IsBlueprintPropertyRefCompatibleWithProperty(*SourceProperty, &PropertyRef))
+	void* PropertyAddress = PropertyRefHelpers::GetMutablePtrToProperty<void>(PropertyRef, *const_cast<FStateTreeInstanceStorage*>(StrongContext.GetStorage().Get()), *ActivePath.Frame, ActivePath.ParentFrame, &SourceProperty);
+	if (PropertyAddress && PropertyRefHelpers::IsBlueprintPropertyRefCompatibleWithProperty(*SourceProperty, &PropertyRef))
 	{
 		OutSourceProperty = const_cast<FProperty*>(SourceProperty);
 		return PropertyAddress;
 	}
 
 	OutSourceProperty = nullptr;
+	
 	return nullptr;
 }
 
 void UStateTreeNodeBlueprintBase::SendEvent(const FStateTreeEvent& Event)
 {
-	TSharedPtr<FStateTreeInstanceStorage> InstanceStorage = WeakInstanceStorage.Pin();
-
-	if (InstanceStorage == nullptr || CachedOwner == nullptr)
+	if (!WeakExecutionContext.SendEvent(Event.Tag, Event.Payload, Event.Origin))
 	{
-		UE_VLOG_UELOG(this, LogStateTree, Error, TEXT("Trying to call SendEvent() while node is not active. Use SendEvent() on UStateTreeComponent instead for sending signals externally."));
-		return;
+		UE_VLOG_UELOG(this, LogStateTree, Error, TEXT("Failed to send the event. The instance probably stopped."));
 	}
-	InstanceStorage->GetMutableEventQueue().SendEvent(CachedOwner, Event.Tag, Event.Payload, Event.Origin);
 }
 
 void UStateTreeNodeBlueprintBase::RequestTransition(const FStateTreeStateLink& TargetState, const EStateTreeTransitionPriority Priority)
 {
-	TSharedPtr<FStateTreeInstanceStorage> InstanceStorage = WeakInstanceStorage.Pin();
-
-	if (InstanceStorage == nullptr || CachedOwner == nullptr)
+	if (!WeakExecutionContext.RequestTransition(TargetState.StateHandle, Priority, TargetState.Fallback))
 	{
-		UE_VLOG_UELOG(this, LogStateTree, Error, TEXT("Trying to call SendEvent() while node is not active. Use SendEvent() on UStateTreeComponent instead for sending signals externally."));
-		return;
+		UE_VLOG_UELOG(this, LogStateTree, Error, TEXT("Failed to request a transition. The instance probably stopped."));
 	}
-
-	FStateTreeTransitionRequest Request;
-	Request.SourceState = CachedState;
-	Request.TargetState = TargetState.StateHandle;
-	Request.Priority = Priority;
-	
-	InstanceStorage->AddTransitionRequest(CachedOwner, Request);
 }
 
 bool UStateTreeNodeBlueprintBase::IsPropertyRefValid(const FStateTreeBlueprintPropertyRef& PropertyRef) const
@@ -192,7 +162,7 @@ FText UStateTreeNodeBlueprintBase::GetPropertyDescriptionByPropertyName(FName Pr
 	// Try property binding first
 	if (CachedBindingLookup)
 	{
-		const FStateTreePropertyPath Path(CachedNodeID, PropertyName);
+		const FPropertyBindingPath Path(CachedNodeID, PropertyName);
 		Result = CachedBindingLookup->GetBindingSourceDisplayName(Path);
 	}
 

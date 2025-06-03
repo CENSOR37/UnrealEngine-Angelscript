@@ -33,6 +33,14 @@ class FEvent;
 #	endif
 #endif
 
+// Assume ThreadRipper is the max number of cores we can have
+#if PLATFORM_DESKTOP
+#define MAX_NUM_PROCESSORS 128
+#else
+#define MAX_NUM_PROCESSORS 16
+#endif
+
+
 class Error;
 struct FProcHandle;
 template <typename FuncType> class TFunctionRef;
@@ -130,6 +138,36 @@ struct FPlatformProcessMemoryStats
 	/** The peak amount of virtual memory used by the process, in bytes. */
 	uint64 PeakUsedVirtual;
 };
+
+// Only used on Unix-like (Linux, Unix, Android) platforms because you have to scrape /proc/stat
+namespace UE::Profiling
+{
+	struct FCPUStatTime{
+		uint64_t			TotalTime;
+		uint64_t			UserTime;
+		uint64_t			NiceTime;
+		uint64_t			SystemTime;
+		uint64_t			SoftIRQTime;
+		uint64_t			IRQTime;
+		uint64_t			IdleTime;
+		uint64_t			IOWaitTime;
+	};
+	
+	struct FCPUState
+	{
+		constexpr static int32		MaxSupportedCores = MAX_NUM_PROCESSORS; 
+		int32						CoreCount;
+		int32						ActivatedCoreCount;
+		ANSICHAR					Name[6];
+		FCPUStatTime				CurrentUsage[MaxSupportedCores]; 
+		FCPUStatTime				PreviousUsage[MaxSupportedCores];
+		int32						Status[MaxSupportedCores];
+		double						Utilization[MaxSupportedCores];
+		double						IdleTime[MaxSupportedCores];
+		double						AverageUtilization;
+		double						AverageIdleTime;
+	};
+}
 
 /**
 * Generic implementation for most platforms, these tend to be unused and unimplemented
@@ -235,6 +273,13 @@ struct FGenericPlatformProcess
 	 * @return the current hardware core.
 	 */
 	static CORE_API uint32 GetCurrentCoreNumber();
+	
+	/**
+	 * Retrieves the current CPU Utilization for the current process in terms of percentage of all capacity
+	 *
+	 * @return the current hardware core.
+	 */
+	static bool GetPerFrameProcessorUsage(uint32 ProcessId, float& ProcessUsageFraction, float& IdleUsageFraction) {return false;}
 
 	/**	 
 	 * Change the thread processor affinity
@@ -379,6 +424,15 @@ struct FGenericPlatformProcess
 	static CORE_API FString GenerateApplicationPath( const FString& AppName, EBuildConfiguration BuildConfiguration);
 
 	/**
+	 * Get the architecture suffix, if any
+	 * 
+	 * Relates to UnrealArchitectureConfig.RequiresArchitectureFilenames in UnrealBuildTool
+	 * 
+	 * @return The platform's architecture suffix, or null if it isn't required
+	 */
+	static CORE_API const TCHAR* GetArchitectureSuffix();
+
+	/**
 	 * Return the prefix of dynamic library (e.g. lib)
 	 *
 	 * @return The prefix string.
@@ -406,6 +460,13 @@ struct FGenericPlatformProcess
 	 * @see GetModulePrefix, GetModuleExtension
 	 */
 	static CORE_API const FString GetModulesDirectory();
+
+	/**
+	 * Used only by platforms with DLLs, this confirms the existence of a given module.
+	 * This should be called with the proper extension for modules.
+	 * Returning true should ensure that GetDllHandle() will find the same file.
+	 */
+	static CORE_API bool ModuleExists(const FString& Filename);
 	
 	/**
 	 * Launch a uniform resource locator (i.e. http://www.epicgames.com/unreal).
@@ -775,7 +836,7 @@ struct FGenericPlatformProcess
 	/**
 	 * Queries the memory usage of the process. Returns whether the operation is supported and succeeded.
 	 */
-	static CORE_API bool TryGetMemoryUsage(FProcHandle& ProcessHandle, FPlatformProcessMemoryStats& OutStats) { return false; }
+	static bool TryGetMemoryUsage(FProcHandle& ProcessHandle, FPlatformProcessMemoryStats& OutStats) { return false; }
 
 	/**
 	 * specifies the thread to use for UObject reference collection

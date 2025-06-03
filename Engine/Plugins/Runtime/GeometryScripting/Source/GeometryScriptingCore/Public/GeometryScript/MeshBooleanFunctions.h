@@ -7,6 +7,8 @@
 #include "GeometryScript/GeometryScriptTypes.h"
 #include "MeshBooleanFunctions.generated.h"
 
+#define UE_API GEOMETRYSCRIPTINGCORE_API
+
 
 
 UENUM(BlueprintType)
@@ -14,13 +16,28 @@ enum class EGeometryScriptBooleanOperation : uint8
 {
 	Union,
 	Intersection,
-	Subtract
+	Subtract,
+	TrimInside,
+	TrimOutside,
+	NewPolyGroupInside UMETA(DisplayName = "New PolyGroup Inside"),
+	NewPolyGroupOutside UMETA(DisplayName = "New PolyGroup Outside")
 };
 
 
+// Options for the output coordinate space for the mesh boolean result
+UENUM(BlueprintType)
+enum class EGeometryScriptBooleanOutputSpace : uint8
+{
+	// Transform the boolean result into the local space of the target mesh
+	TargetTransformSpace,
+	// Transform the boolean result into the local space of the tool mesh
+	ToolTransformSpace,
+	// Keep the boolean result in the shared space where the boolean was computed
+	SharedTransformSpace
+};
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptMeshBooleanOptions
+struct FGeometryScriptMeshBooleanOptions
 {
 	GENERATED_BODY()
 public:
@@ -36,11 +53,15 @@ public:
 	// Whether to allow the Mesh Boolean operation to generate an empty mesh as its result
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	bool bAllowEmptyResult = false;
+
+	// The coordinate space to use for the result mesh
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	EGeometryScriptBooleanOutputSpace OutputTransformSpace = EGeometryScriptBooleanOutputSpace::TargetTransformSpace;
 };
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptMeshSelfUnionOptions
+struct FGeometryScriptMeshSelfUnionOptions
 {
 	GENERATED_BODY()
 public:
@@ -63,7 +84,7 @@ public:
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptMeshPlaneCutOptions
+struct FGeometryScriptMeshPlaneCutOptions
 {
 	GENERATED_BODY()
 public:
@@ -86,7 +107,7 @@ public:
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptMeshPlaneSliceOptions
+struct FGeometryScriptMeshPlaneSliceOptions
 {
 	GENERATED_BODY()
 public:
@@ -109,7 +130,7 @@ public:
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptMeshMirrorOptions
+struct FGeometryScriptMeshMirrorOptions
 {
 	GENERATED_BODY()
 public:
@@ -123,10 +144,22 @@ public:
 	bool bWeldAlongPlane = true;
 };
 
+USTRUCT(BlueprintType)
+struct FGeometryScriptMeshIsoCurveOptions
+{
+	GENERATED_BODY()
+public:
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	float CurveIsoValueSnapTolerance = 0.f;
 
-UCLASS(meta = (ScriptName = "GeometryScript_MeshBooleans"))
-class GEOMETRYSCRIPTINGCORE_API UGeometryScriptLibrary_MeshBooleanFunctions : public UBlueprintFunctionLibrary
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options, meta = (Units = "cm"))
+	float SnapToExistingVertexTolerance = UE_KINDA_SMALL_NUMBER;
+
+};
+
+UCLASS(MinimalAPI, meta = (ScriptName = "GeometryScript_MeshBooleans"))
+class UGeometryScriptLibrary_MeshBooleanFunctions : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 public:
@@ -141,7 +174,7 @@ public:
 	* @param Options selects additional options that are applied to the result
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Booleans", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	ApplyMeshBoolean( 
 		UDynamicMesh* TargetMesh, 
 		FTransform TargetTransform,
@@ -155,7 +188,7 @@ public:
 	* Mesh-Boolean-Union an object with itself to repair self-intersections, remove floating geometry, etc.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Booleans", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	ApplyMeshSelfUnion( 
 		UDynamicMesh* TargetMesh, 
 		FGeometryScriptMeshSelfUnionOptions Options,
@@ -169,7 +202,7 @@ public:
 	* @param Options selects additional clean-up operations performed after the cut.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Booleans", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	ApplyMeshPlaneCut( 
 		UDynamicMesh* TargetMesh, 
 		FTransform CutFrame,
@@ -183,7 +216,7 @@ public:
 	 * @param Options selects additional clean-up operations performed after the cut.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Booleans", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	ApplyMeshPlaneSlice( 
 		UDynamicMesh* TargetMesh, 
 		FTransform CutFrame,
@@ -197,11 +230,30 @@ public:
 	* @param Options selects  additional clean-up operations performed after the mirror.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Booleans", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	ApplyMeshMirror( 
 		UDynamicMesh* TargetMesh, 
 		FTransform MirrorFrame,
 		FGeometryScriptMeshMirrorOptions Options,
 		UGeometryScriptDebug* Debug = nullptr);
 
+	/**
+	* Insert edges along the curve where the interpolated per-vertex values match a given isovalue
+	*
+	* @param TargetMesh Dynamic Mesh to be updated.
+	* @param Options Settings for processing to perform after inserting the curve edges
+	* @param PerVertexValue Values to interpolate, must be one per vertex
+	* @param IsoValue Value at which to insert the new curve
+	*/
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Booleans", meta = (ScriptMethod))
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
+	ApplyMeshIsoCurves(
+		UDynamicMesh* TargetMesh,
+		FGeometryScriptMeshIsoCurveOptions Options,
+		const FGeometryScriptScalarList& PerVertexValue,
+		float IsoValue = .5,
+		UGeometryScriptDebug* Debug = nullptr);
+
 };
+
+#undef UE_API

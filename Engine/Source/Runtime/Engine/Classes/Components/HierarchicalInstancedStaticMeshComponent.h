@@ -44,7 +44,7 @@ struct FClusterNode_DEPRECATED
 	FClusterNode_DEPRECATED()
 		: BoundMin(MAX_flt, MAX_flt, MAX_flt)
 		, FirstChild(-1)
-		, BoundMax(MIN_flt, MIN_flt, MIN_flt)
+		, BoundMax(-MAX_flt, -MAX_flt, -MAX_flt)
 		, LastChild(-1)
 		, FirstInstance(-1)
 		, LastInstance(-1)
@@ -93,7 +93,7 @@ struct FClusterNode
 	FClusterNode()
 		: BoundMin(MAX_flt, MAX_flt, MAX_flt)
 		, FirstChild(-1)
-		, BoundMax(MIN_flt, MIN_flt, MIN_flt)
+		, BoundMax(-MAX_flt, -MAX_flt, -MAX_flt)
 		, LastChild(-1)
 		, FirstInstance(-1)
 		, LastInstance(-1)
@@ -143,7 +143,7 @@ class UHierarchicalInstancedStaticMeshComponent : public UInstancedStaticMeshCom
 	TSharedPtr<TArray<FClusterNode>, ESPMode::ThreadSafe> ClusterTreePtr;
 
 	// If true then we allow a translated space when building the cluster tree.
-	// This can help for impementations (foliage) where we can have instances with offsets to large for single float precision.
+	// This can help for implementations (foliage) where we can have instances with offsets to large for single float precision.
 	UPROPERTY()
 	uint32 bUseTranslatedInstanceSpace : 1;
 
@@ -354,15 +354,14 @@ protected:
 	ENGINE_API virtual void BuildComponentInstanceData(ERHIFeatureLevel::Type FeatureLevel, FInstanceUpdateComponentDesc& OutData) override;
 
 
-	ENGINE_API void BuildTree();
-	ENGINE_API void BuildTreeAsync();
+	ENGINE_API virtual void BuildTree();
+	ENGINE_API virtual void BuildTreeAsync();
 	ENGINE_API void ApplyBuildTree(FClusterBuilder& Builder, const bool bWasAsyncBuild);
 	ENGINE_API void ApplyEmpty();
 	ENGINE_API void SetPerInstanceLightMapAndEditorData(FStaticMeshInstanceData& PerInstanceData, const TArray<TRefCountPtr<HHitProxy>>& HitProxies);
 
 	ENGINE_API FVector CalcTranslatedInstanceSpaceOrigin() const;
 	ENGINE_API void GetInstanceTransforms(TArray<FMatrix>& InstanceTransforms, FVector const& Offset) const;
-	ENGINE_API void InitializeInstancingRandomSeed();
 
 	/** Removes specified instances */ 
 	ENGINE_API void RemoveInstancesInternal(TConstArrayView<int32> InstanceIndices);

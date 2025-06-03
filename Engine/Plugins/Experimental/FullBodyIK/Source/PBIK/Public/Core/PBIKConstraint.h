@@ -4,11 +4,11 @@
 
 #include "Math/Quat.h"
 
-namespace PBIK { struct FRigidBody; }
 struct FPBIKSolverSettings;
 
 namespace PBIK
 {
+	struct FRigidBody;
 
 struct FConstraint
 {
@@ -16,6 +16,7 @@ struct FConstraint
 
 	virtual void Solve(const FPBIKSolverSettings& Settings) = 0;
 	virtual void RemoveStretch(const float Percent){};
+	virtual void FinalPass(){};
 	virtual void UpdateFromInputs(){};
 };
 
@@ -49,6 +50,8 @@ private:
 	float AngleY;
 	float AngleZ;
 
+	bool bInFinalPass = false;
+
 public:
 
 	FJointConstraint(FRigidBody* InA, FRigidBody* InB);
@@ -58,6 +61,8 @@ public:
 	virtual void Solve(const FPBIKSolverSettings& Settings) override;
 
 	virtual void RemoveStretch(const float Percent) override;
+
+	virtual void FinalPass() override;
 
 	virtual void UpdateFromInputs() override;
 
@@ -123,8 +128,3 @@ private:
 };
 
 } // namespace
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "PBIKBody.h"
-#endif

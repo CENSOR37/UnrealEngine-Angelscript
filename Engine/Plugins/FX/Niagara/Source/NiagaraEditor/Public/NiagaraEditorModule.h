@@ -14,7 +14,10 @@
 #include "NiagaraDebuggerCommon.h"
 #include "NiagaraRendererProperties.h"
 #include "Customizations/NiagaraDataInterfaceSimCacheVisualizer.h"
+#include "Customizations/NiagaraStackObjectPropertyCustomization.h"
 #include "NiagaraEditorModule.generated.h"
+
+class UNiagaraStackObject;
 
 namespace UE::Niagara::Wizard
 {
@@ -60,12 +63,18 @@ class UNiagaraParameterCollection;
 struct FNiagaraSystemAsyncCompileResults;
 class ITargetPlatform;
 
+namespace UE::Niagara::TraversalCache
+{
+	class FTraversalCache;
+}
+
 DECLARE_STATS_GROUP(TEXT("Niagara Editor"), STATGROUP_NiagaraEditor, STATCAT_Niagara);
 
 extern NIAGARAEDITOR_API int32 GbShowNiagaraDeveloperWindows;
 extern NIAGARAEDITOR_API int32 GbPreloadSelectablePluginAssetsOnDemand;
 extern NIAGARAEDITOR_API int32 GbEnableExperimentalInlineDynamicInputs;
 extern NIAGARAEDITOR_API int32 GbEnableCustomInlineDynamicInputFormats;
+extern NIAGARAEDITOR_API int32 GbEnableTraversalCache;
 
 /* Defines methods for allowing external modules to supply widgets to the core editor module. */
 class INiagaraEditorWidgetProvider
@@ -134,6 +143,18 @@ struct FNiagaraRendererCreationInfo
 	FTopLevelAssetPath RendererClassPath;
 	
 	FRendererFactory RendererFactory;
+};
+
+struct FNiagaraStackObjectCustomizationRegistry
+{
+	DECLARE_DELEGATE_RetVal(TSharedRef<FNiagaraStackObjectPropertyCustomization>, FOnGetStackObjectCustomizationInstance);
+public:
+	void RegisterStackObjectCustomization(UClass& Class, FOnGetStackObjectCustomizationInstance Customization);
+	void UnregisterStackObjectCustomization(UClass& Class);
+
+	TSharedPtr<const FNiagaraStackObjectPropertyCustomization> GetCustomizationForStackObject(UNiagaraStackObject& StackObject);
+private:
+	TMap<UClass*, TSharedPtr<FNiagaraStackObjectPropertyCustomization>> Customizations;
 };
 
 FORCEINLINE uint32 GetTypeHash(const FReservedParameter& ReservedParameter) { return GetTypeHash(ReservedParameter.GetParameter().GetName()); };
@@ -209,7 +230,7 @@ public:
 	NIAGARAEDITOR_API void RegisterDataInterfaceCacheVisualizer(UClass* DataInterfaceClass, TSharedRef<INiagaraDataInterfaceSimCacheVisualizer> InCacheVisualizer);
 	NIAGARAEDITOR_API void UnregisterDataInterfaceCacheVisualizer(UClass* DataInterfaceClass, TSharedRef<INiagaraDataInterfaceSimCacheVisualizer> InCacheVisualizer);
 	TArrayView<TSharedRef<INiagaraDataInterfaceSimCacheVisualizer>> FindDataInterfaceCacheVisualizer(UClass* DataInterfaceClass);
-
+	
 	TSharedRef<FNiagaraScriptMergeManager> GetScriptMergeManager() const;
 
 	// Object pooling methods used to prevent unnecessary object allocation during compiles
@@ -242,6 +263,8 @@ public:
 	NIAGARAEDITOR_API const FNiagaraEditorCommands& GetCommands() const;
 
 	void InvalidateCachedScriptAssetData();
+
+	FNiagaraStackObjectCustomizationRegistry& GetStackObjectCustomizationRegistry() { return StackObjectCustomizationRegistry; }
 	
 	const TArray<UNiagaraScript*>& GetCachedTypeConversionScripts() const;
 
@@ -281,12 +304,14 @@ public:
 
 	void PreloadSelectablePluginAssetsByClass(UClass* InClass);
 
-	void ScriptApplied(UNiagaraScript* Script, FGuid VersionGuid = FGuid()) const;
+	NIAGARAEDITOR_API void ScriptApplied(UNiagaraScript* Script, FGuid VersionGuid = FGuid()) const;
 	
 	/** Callback whenever a script is applied/updated in the editor. */
 	FOnScriptApplied& OnScriptApplied();
 
 	UPackage* GetTempPackage() { return TempPackage; }
+
+	UE::Niagara::TraversalCache::FTraversalCache& GetParameterTraversalCache() { return *TraversalCache.Get(); }
 
 private:
 	class FDeferredDestructionContainerBase
@@ -402,6 +427,8 @@ private:
 		StackIssueGenerators.Add(StructName) = Generator;
 	}
 
+	void RegisterDefaultStackObjectCustomizations();
+
 	void OnAssetRegistryLoadComplete();
 	
 	void OnAssetsPreDelete(const TArray<UObject*>& Objects);
@@ -463,6 +490,8 @@ private:
 	TSharedPtr<FNiagaraComponentBroker> NiagaraComponentBroker;
 
 	TMap<const UScriptStruct*, FOnCreateMovieSceneTrackForParameter> TypeToParameterTrackCreatorMap;
+
+	FNiagaraStackObjectCustomizationRegistry StackObjectCustomizationRegistry;
 	
 	IConsoleCommand* TestCompileScriptCommand;
 	IConsoleCommand* ValidateScriptVariableGuidsCommand;
@@ -529,4 +558,6 @@ private:
 	TSharedPtr<FNiagaraRecentAndFavoritesManager> RecentAndFavoritesManager;
 
 	UPackage* TempPackage = nullptr;
+
+	TSharedPtr<UE::Niagara::TraversalCache::FTraversalCache> TraversalCache;
 };

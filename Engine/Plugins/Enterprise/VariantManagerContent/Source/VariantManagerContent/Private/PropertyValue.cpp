@@ -164,7 +164,6 @@ int32 EnumValueBytesToIndex(UEnum* Enum, const TArray<uint8>& ValueBytes, bool b
 		default:
 			UE_LOG(LogVariantContent, Error, TEXT("Invalid size for signed int value: %d"), Size);
 			return INDEX_NONE;
-			break;
 		}
 	}
 	else
@@ -198,7 +197,6 @@ int32 EnumValueBytesToIndex(UEnum* Enum, const TArray<uint8>& ValueBytes, bool b
 		default:
 			UE_LOG(LogVariantContent, Error, TEXT("Invalid size for unsigned int value: %d"), Size);
 			return INDEX_NONE;
-			break;
 		}
 	}
 
@@ -600,8 +598,7 @@ bool UPropertyValue::HasValidResolve() const
 		{
 			// Replicate IsValidLowLevel without the warning, plus a couple of extra
 			// checks because this random address might be pointing at a destroyed component
-			if (this == nullptr ||
-				!GUObjectArray.IsValid(this) ||
+			if (!GUObjectArray.IsValid(this) ||
 				!Container->GetClass() ||
 				!IsValidChecked(Container) ||
 				Container->IsUnreachable() ||

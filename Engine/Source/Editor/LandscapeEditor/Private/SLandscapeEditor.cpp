@@ -4,8 +4,10 @@
 #include "Framework/MultiBox/MultiBoxDefs.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Materials/Material.h"
+#include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
+#include "Widgets/Layout/SExpandableArea.h"
 #include "Modules/ModuleManager.h"
 #include "SlateOptMacros.h"
 #include "Widgets/Layout/SBox.h"
@@ -20,6 +22,7 @@
 #include "PropertyEditorModule.h"
 #include "LandscapeSettings.h"
 #include "HAL/IConsoleManager.h"
+#include "Toolkits/AssetEditorModeUILayer.h"
 
 #define LOCTEXT_NAMESPACE "LandscapeEditor"
 
@@ -33,25 +36,37 @@ namespace UE::Landscape::Private {
 	);
 }
 
-void SLandscapeAssetThumbnail::Construct(const FArguments& InArgs, UObject* Asset, TSharedRef<FAssetThumbnailPool> ThumbnailPool)
+void SLandscapeAssetThumbnail::Construct(const FArguments& InArgs, UObject* Asset, TSharedRef<FAssetThumbnailPool> ThumbnailPool, const FName& ClassThumbnailBrushOverride)
 {
 	FIntPoint ThumbnailSize = InArgs._ThumbnailSize;
 
 	AssetThumbnail = MakeShareable(new FAssetThumbnail(Asset, ThumbnailSize.X, ThumbnailSize.Y, ThumbnailPool));
 	OnAccessAsset = InArgs._OnAccessAsset;
 
+	FAssetThumbnailConfig AssetThumbnailConfig;
+	AssetThumbnailConfig.ShowAssetColor = false;
+
+	// If the asset is null, then we purposefully don't want this layer to have a thumbnail. Display a generic icon in that case :
+	if (Asset == nullptr)
+	{
+		AssetThumbnailConfig.bForceGenericThumbnail = true;
+		AssetThumbnailConfig.ClassThumbnailBrushOverride = ClassThumbnailBrushOverride;
+		AssetThumbnailConfig.bAllowHintText = false;
+		AssetThumbnailConfig.AlwaysExpandTooltip = false;
+		AssetThumbnailConfig.AllowAssetStatusThumbnailOverlay = false;
+		AssetThumbnailConfig.ThumbnailLabel = EThumbnailLabel::Type::NoLabel;
+	}
 	ChildSlot
 	[
 		SNew(SBox)
 		.WidthOverride(static_cast<float>(ThumbnailSize.X))
 		.HeightOverride(static_cast<float>(ThumbnailSize.Y))
 		[
-			AssetThumbnail->MakeThumbnailWidget()
+			AssetThumbnail->MakeThumbnailWidget(AssetThumbnailConfig)
 		]
 	];
 
-	UMaterialInterface* MaterialInterface = Cast<UMaterialInterface>(Asset);
-	if (MaterialInterface)
+	if (UMaterialInterface* MaterialInterface = Cast<UMaterialInterface>(Asset))
 	{
 		UMaterial::OnMaterialCompilationFinished().AddSP(this, &SLandscapeAssetThumbnail::OnMaterialCompilationFinished);
 	}
@@ -227,6 +242,10 @@ void FLandscapeToolKit::BuildToolPalette(FName PaletteName, class FToolBarBuilde
 		ToolBarBuilder.AddToolBarButton(Commands.MoveToLevelTool);
 		ToolBarBuilder.AddToolBarButton(Commands.ResizeLandscape);
 		ToolBarBuilder.AddToolBarButton(Commands.SplineTool);
+		if (Settings->AreBlueprintToolsAllowed())
+		{
+			ToolBarBuilder.AddToolBarButton(Commands.BlueprintBrushTool);
+		}
 	}
 
 	else if (PaletteName == LandscapeEditorNames::Sculpt)
@@ -246,11 +265,6 @@ void FLandscapeToolKit::BuildToolPalette(FName PaletteName, class FToolBarBuilde
 		}
 		ToolBarBuilder.AddToolBarButton(Commands.VisibilityTool);
 
-		if (Settings->AreBlueprintToolsAllowed())
-		{
-			ToolBarBuilder.AddToolBarButton(Commands.BlueprintBrushTool);
-		}
-
 		ToolBarBuilder.AddToolBarButton(Commands.MirrorTool);
 		ToolBarBuilder.AddToolBarButton(Commands.RegionCopyPasteTool);
 
@@ -263,12 +277,6 @@ void FLandscapeToolKit::BuildToolPalette(FName PaletteName, class FToolBarBuilde
 		ToolBarBuilder.AddToolBarButton(Commands.SmoothTool);
 		ToolBarBuilder.AddToolBarButton(Commands.FlattenTool);
 		ToolBarBuilder.AddToolBarButton(Commands.NoiseTool);
-
-		if (LandscapeEdMode->CanHaveLandscapeLayersContent() && Settings->AreBlueprintToolsAllowed())
-		{
-			ToolBarBuilder.AddToolBarButton(Commands.BlueprintBrushTool);
-		}
-
 		ToolBarBuilder.AddToolBarButton(Commands.RegionSelectTool);
 	}
 
@@ -323,6 +331,29 @@ void FLandscapeToolKit::NotifyBrushChanged()
 void FLandscapeToolKit::RefreshDetailPanel()
 {
 	LandscapeEditorWidgets->RefreshDetailPanel();
+}
+
+void FLandscapeToolKit::RefreshInspectedObjectsDetailPanel()
+{
+	// Focus or re-open the inspected objects details view
+	if (TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin())
+	{
+		TSharedPtr<FTabManager> TabManagerPtr = ModeUILayerPtr->GetTabManager();
+		if (!TabManagerPtr)
+		{
+			return;
+		}
+		InspectedObjectsTab = TabManagerPtr->TryInvokeTab(UAssetEditorUISubsystem::BottomLeftTabID);
+
+		// It's possible we fail to create a tab (e.g. permission issue)
+		if (InspectedObjectsTab.IsValid())
+		{
+			// If we managed to create a tab, the callback should have assigned a InspectedObjectsDetailsView, though 
+			check(InspectedObjectsDetailsView != nullptr);
+			// Refresh the selected objects
+			InspectedObjectsDetailsView->RefreshDetailPanel();
+		}
+	}
 }
 
 void FLandscapeToolKit::OnChangeMode(FName ModeName)
@@ -486,6 +517,49 @@ bool FLandscapeToolKit::IsBrushActive(FName BrushName) const
 	return false;
 }
 
+void FLandscapeToolKit::RequestModeUITabs()
+{
+	FModeToolkit::RequestModeUITabs();
+	if (TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin())
+	{
+		TSharedPtr<FWorkspaceItem> MenuModeCategoryPtr = ModeUILayerPtr->GetModeMenuCategory();
+
+		if (!MenuModeCategoryPtr)
+		{
+			return;
+		}
+
+		InspectedObjectsTabInfo.OnSpawnTab = FOnSpawnTab::CreateSP(SharedThis(this), &FLandscapeToolKit::CreateInspectedObjectsDetailsViewTab);
+		InspectedObjectsTabInfo.TabLabel = LOCTEXT("LandscapeModeDetailsViewToolboxTabLabel", "Landscape Details");
+		InspectedObjectsTabInfo.TabTooltip = LOCTEXT("LandscapeModeDetailsViewToolboxTabTooltipText", "Open the Landscape Details tab, which contains the landscape editor mode's inspected object details.");
+		InspectedObjectsTabInfo.TabIcon = GetEditorModeIcon();
+		ModeUILayerPtr->SetModePanelInfo(UAssetEditorUISubsystem::BottomLeftTabID, InspectedObjectsTabInfo);
+	}
+}
+
+void FLandscapeToolKit::InvokeUI()
+{
+	FModeToolkit::InvokeUI();
+}
+
+TSharedRef<SDockTab> FLandscapeToolKit::CreateInspectedObjectsDetailsViewTab(const FSpawnTabArgs& Args)
+{
+	TSharedPtr<SDockTab> CreatedTab = SNew(SDockTab)
+		.Label(LOCTEXT("LandscapeDetailsTab", "Landscape Details"))
+		.ToolTipText(LOCTEXT("LandscapeDetailsTabToolTip", "Landscape Details"))
+		[
+			SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.Padding(2.0)
+				[
+					SAssignNew(InspectedObjectsDetailsView, SLandscapeEditorInspectedDetailsView)
+				]
+		];
+
+	InspectedObjectsTab = CreatedTab;
+	return CreatedTab.ToSharedRef();
+}
+
 //////////////////////////////////////////////////////////////////////////
 
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
@@ -503,7 +577,7 @@ void SLandscapeEditor::Construct(const FArguments& InArgs, TSharedRef<FLandscape
 	DetailsPanel = PropertyEditorModule.CreateDetailView(DetailsViewArgs);
 	DetailsPanel->SetIsPropertyVisibleDelegate(FIsPropertyVisible::CreateSP(this, &SLandscapeEditor::GetIsPropertyVisible));
 
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+	const FEdModeLandscape* LandscapeEdMode = GetEditorMode();
 	if (LandscapeEdMode)
 	{
 		DetailsPanel->SetObject(LandscapeEdMode->UISettings);
@@ -512,23 +586,24 @@ void SLandscapeEditor::Construct(const FArguments& InArgs, TSharedRef<FLandscape
 	ChildSlot
 	[
 		SNew(SVerticalBox)
-		+ SVerticalBox::Slot()
-		.AutoHeight()
-		.Padding(0, 0, 0, 5)
-		[
-			SAssignNew(Error, SErrorText)
-		]
-		+ SVerticalBox::Slot()
-		.Padding(0)
-		[
-			SNew(SVerticalBox)
-			.IsEnabled(this, &SLandscapeEditor::GetLandscapeEditorIsEnabled)
 			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0, 0, 0, 5)
+			[
+				SAssignNew(Error, SErrorText)
+			]
+			+ SVerticalBox::Slot()
+			.FillHeight(1.0f)
 			.Padding(0)
 			[
-				DetailsPanel.ToSharedRef()
+				SNew(SVerticalBox)
+					.IsEnabled(this, &SLandscapeEditor::GetLandscapeEditorIsEnabled)
+					+ SVerticalBox::Slot()
+					.Padding(0)
+					[
+						DetailsPanel.ToSharedRef()
+					]
 			]
-		]
 	];
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
@@ -555,7 +630,6 @@ FText SLandscapeEditor::GetErrorText() const
 			{
 				return LOCTEXT("IsSimulatingError_edit", "Can't edit landscape while simulating!");
 			}
-			break;
 		}
 		case ELandscapeEditingState::PIEWorld:
 		{
@@ -567,7 +641,6 @@ FText SLandscapeEditor::GetErrorText() const
 			{
 				return LOCTEXT("IsPIEError_edit", "Can't edit landscape in PIE!");
 			}
-			break;
 		}
 		case ELandscapeEditingState::BadFeatureLevel:
 		{
@@ -579,7 +652,6 @@ FText SLandscapeEditor::GetErrorText() const
 			{
 				return LOCTEXT("IsFLError_edit", "Can't edit landscape with a feature level less than SM4!");
 			}
-			break;
 		}
 		case ELandscapeEditingState::NoLandscape:
 		{
@@ -603,6 +675,15 @@ bool SLandscapeEditor::GetLandscapeEditorIsEnabled() const
 	{
 		Error->SetError(GetErrorText());
 		return LandscapeEdMode->GetEditingState() == ELandscapeEditingState::Enabled;
+	}
+	return false;
+}
+
+bool SLandscapeEditor::GetInspectedObjectsDetailsIsVisible() const
+{
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
+	{
+		return !LandscapeEdMode->GetInspectedObjects().IsEmpty();
 	}
 	return false;
 }
@@ -718,11 +799,60 @@ void SLandscapeEditor::NotifyBrushChanged()
 
 void SLandscapeEditor::RefreshDetailPanel()
 {
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode)
+	if (const FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 	{
 		// Refresh details panel
 		DetailsPanel->SetObject(LandscapeEdMode->UISettings, true);
+	}
+}
+
+//////////////////////////////////////////////////////////////////////////
+
+void SLandscapeEditorInspectedDetailsView::Construct(const FArguments& InArgs)
+{
+	FPropertyEditorModule& PropertyEditorModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
+
+	FDetailsViewArgs DetailsViewArgs;
+	DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::ObjectsUseNameArea;
+	DetailsViewArgs.bAllowSearch = false;
+	DetailsViewArgs.bShowScrollBar = true;
+	DetailsViewArgs.bCustomNameAreaLocation = true;
+	// Minimum size to allow the ResetToDefault button to be hit testable.
+	DetailsViewArgs.RightColumnMinWidth = 35;
+
+	DetailsView = PropertyEditorModule.CreateDetailView(DetailsViewArgs);
+
+	ChildSlot
+		[
+			SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.Padding(10.f, 6.f, 0.f, 4.f)
+				.AutoHeight()
+				[
+					DetailsView->GetNameAreaWidget().ToSharedRef()
+				]
+				+ SVerticalBox::Slot()
+				.FillHeight(1.0f)
+				[
+					DetailsView.ToSharedRef()
+				]
+		];
+
+	// Ensure that the details view calls SetObjects on construction
+	// If its not called the panel will not show the "Select an object" message
+	RefreshDetailPanel();
+}
+
+FEdModeLandscape* SLandscapeEditorInspectedDetailsView::GetEditorMode() const
+{
+	return (FEdModeLandscape*)GLevelEditorModeTools().GetActiveMode(FBuiltinEditorModes::EM_Landscape);
+}
+
+void SLandscapeEditorInspectedDetailsView::RefreshDetailPanel()
+{
+	if (const FEdModeLandscape* LandscapeEdMode = GetEditorMode())
+	{
+		DetailsView->SetObjects(LandscapeEdMode->GetInspectedObjects());
 	}
 }
 

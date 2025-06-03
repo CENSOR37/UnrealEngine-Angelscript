@@ -38,7 +38,7 @@ public:
 	 * Maximum number of steps recorded in an episode before it is added to the replay buffer. This can generally be left at the default value and
 	 * does not have a large impact on training.
 	 */
-	UPROPERTY(EditAnywhere, Category = "LearningAgents", meta = (ClampMin = "1", UIMin = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "LearningAgents", meta = (ClampMin = "1", UIMin = "1"))
 	int32 MaxEpisodeStepNum = 512;
 
 	/**
@@ -46,7 +46,7 @@ public:
 	 * MaximumRecordedEpisodesPerIteration is reached. Typical values for this should be around 1000. Setting this too small means there is not
 	 * enough data each iteration for the system to train. Setting it too large means training will be very slow.
 	 */
-	UPROPERTY(EditAnywhere, Category = "LearningAgents", meta = (ClampMin = "1", UIMin = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "LearningAgents", meta = (ClampMin = "1", UIMin = "1"))
 	int32 MaximumRecordedEpisodesPerIteration = 1000;
 
 	/**
@@ -54,7 +54,7 @@ public:
 	 * MaximumRecordedEpisodesPerIteration is reached. Typical values for this should be around 10000. Setting this too small means there is not
 	 * enough data each iteration for the system to train. Setting it too large means training will be very slow.
 	 */
-	UPROPERTY(EditAnywhere, Category = "LearningAgents", meta = (ClampMin = "1", UIMin = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "LearningAgents", meta = (ClampMin = "1", UIMin = "1"))
 	int32 MaximumRecordedStepsPerIteration = 10000;
 };
 
@@ -229,13 +229,26 @@ public:
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
 	ELearningAgentsTrainingDevice Device = ELearningAgentsTrainingDevice::GPU;
 
-	/** If true, TensorBoard logs will be emitted to the intermediate directory. */
+	/**
+	 * If true, TensorBoard logs will be emitted to the intermediate directory.
+	 * 
+	 * TensorBoard will only work if it is installed in Unreal Engine's python environment. This can be done by
+	 * enabling the "Tensorboard" plugin in your project.
+	 */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
 	bool bUseTensorboard = false;
 
 	/** If true, snapshots of the trained networks will be emitted to the intermediate directory. */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
 	bool bSaveSnapshots = false;
+
+	/** If true, MLflow will be used for experiment tracking. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents")
+	bool bUseMLflow = false;
+
+	/** The URI of the MLflow Tracking Server to log to. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents")
+	FString MLflowTrackingUri = "";
 
 	TSharedRef<FJsonObject> AsJsonConfig() const;
 };
@@ -324,7 +337,7 @@ public:
 	 * @param TrainingGameSettings		The settings that will affect the game's simulation.
 	 * @param bResetAgentsOnBegin		If true, reset all agents at the beginning of training.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "TrainerTrainingSettings,TrainingGameSettings,TrainerPathSettings"))
+	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "TrainerTrainingSettings,TrainingGameSettings"))
 	void BeginTraining(
 		const FLearningAgentsPPOTrainingSettings& TrainerTrainingSettings = FLearningAgentsPPOTrainingSettings(),
 		const FLearningAgentsTrainingGameSettings& TrainingGameSettings = FLearningAgentsTrainingGameSettings(),
@@ -355,7 +368,7 @@ public:
 	 * @param bResetAgentsOnBegin				If true, reset all agents at the beginning of training.
 	 * @param bResetAgentsOnUpdate				If true, reset all agents whenever an updated policy is received.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "TrainerTrainingSettings,TrainingGameSettings,TrainerPathSettings"))
+	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "TrainerTrainingSettings,TrainingGameSettings"))
 	void RunTraining(
 		const FLearningAgentsPPOTrainingSettings& TrainerTrainingSettings = FLearningAgentsPPOTrainingSettings(),
 		const FLearningAgentsTrainingGameSettings& TrainingGameSettings = FLearningAgentsTrainingGameSettings(),
@@ -414,8 +427,19 @@ private:
 	TUniquePtr<UE::Learning::FReplayBuffer> ReplayBuffer;
 	TSharedPtr<UE::Learning::IExternalTrainer> Trainer;
 
-	TSharedRef<FJsonObject> CreateConfig(const FLearningAgentsPPOTrainingSettings& TrainingSettings) const;
-	void SendConfig(const TSharedRef<FJsonObject>& ConfigObject);
+	/**
+	 * The data config contains the info needed to create the neural network models and the supporting data buffers.
+	 * These need to stay synchronized between UE and the trainer process, otherwise we will run into memory errors.
+	 */
+	TSharedRef<FJsonObject> CreateDataConfig() const;
+
+	/**
+	 * The trainer config contains the info needed run our specific training algorithm.
+	 * In theory, most of these values can be easily overridden on the trainer process side without causing any errors.
+	 */
+	TSharedRef<FJsonObject> CreateTrainerConfig(const FLearningAgentsPPOTrainingSettings& TrainingSettings) const;
+
+	void SendConfigs(const TSharedRef<FJsonObject>& DataConfigObject, const TSharedRef<FJsonObject>& TrainerConfigObject);
 
 	void DoneTraining();
 
@@ -430,6 +454,7 @@ private:
 
 	int32 ObservationId = INDEX_NONE;
 	int32 ActionId = INDEX_NONE;
+	int32 ActionModifierId = INDEX_NONE;
 	int32 MemoryStateId = INDEX_NONE;
 	int32 RewardId = INDEX_NONE;
 };

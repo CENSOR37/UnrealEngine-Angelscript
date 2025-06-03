@@ -4,6 +4,7 @@
 #include "AssetEditorModeManager.h"
 #include "Dataflow/DataflowObject.h"
 #include "Dataflow/DataflowEditorMode.h"
+#include "Dataflow/DataflowEditorOptions.h"
 #include "Dataflow/DataflowEditorToolkit.h"
 #include "Dataflow/DataflowEditorCollectionComponent.h"
 #include "Dataflow/DataflowEngineSceneHitProxies.h"
@@ -12,7 +13,7 @@
 #include "Dataflow/DataflowSimulationScene.h"
 #include "Dataflow/DataflowSimulationVisualization.h"
 #include "EditorModeManager.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "GraphEditor.h"
 #include "PreviewScene.h"
 #include "Selection.h"
@@ -22,7 +23,7 @@
 FDataflowSimulationViewportClient::FDataflowSimulationViewportClient(FEditorModeTools* InModeTools,
                                                              FPreviewScene* InPreviewScene,  const bool bCouldTickScene,
                                                              const TWeakPtr<SEditorViewport> InEditorViewportWidget)
-	: FEditorViewportClient(InModeTools, InPreviewScene, InEditorViewportWidget)
+	: FDataflowEditorViewportClientBase(InModeTools, InPreviewScene, bCouldTickScene, InEditorViewportWidget)
 {
 	// We want our near clip plane to be quite close so that we can zoom in further.
 	OverrideNearClipPlane(KINDA_SMALL_NUMBER);
@@ -30,8 +31,24 @@ FDataflowSimulationViewportClient::FDataflowSimulationViewportClient(FEditorMode
 	EngineShowFlags.SetSelectionOutline(true);
 	EngineShowFlags.EnableAdvancedFeatures();
 
-	PreviewScene = static_cast<FDataflowPreviewSceneBase*>(InPreviewScene);
 	bEnableSceneTicking = bCouldTickScene;
+
+	if (UDataflowEditorOptions* const Options = UDataflowEditorOptions::StaticClass()->GetDefaultObject<UDataflowEditorOptions>())
+	{
+		FOVAngle = Options->SimulationViewFOV;
+		ViewFOV = FOVAngle;
+		ExposureSettings.bFixed = Options->bSimulationViewFixedExposure;
+	}
+}
+
+FDataflowSimulationViewportClient::~FDataflowSimulationViewportClient()
+{
+	if (UDataflowEditorOptions* const Options = UDataflowEditorOptions::StaticClass()->GetDefaultObject<UDataflowEditorOptions>())
+	{
+		Options->SimulationViewFOV = FOVAngle;
+		Options->bSimulationViewFixedExposure = ExposureSettings.bFixed;
+		Options->SaveConfig();
+	}
 }
 
 void FDataflowSimulationViewportClient::SetDataflowEditorToolkit(TWeakPtr<FDataflowEditorToolkit> InDataflowEditorToolkitPtr)
@@ -44,24 +61,23 @@ void FDataflowSimulationViewportClient::SetToolCommandList(TWeakPtr<FUICommandLi
 	ToolCommandList = InToolCommandList;
 }
 
-//const UInputBehaviorSet* FDataflowSimulationViewportClient::GetInputBehaviors() const
-//{
-//	return BehaviorSet;
-//}
-
 void FDataflowSimulationViewportClient::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (PreviewScene)
+	if (DataflowPreviewScene)
 	{
-		PreviewScene->TickDataflowScene(DeltaSeconds);
+		DataflowPreviewScene->TickDataflowScene(DeltaSeconds);
 	}
 }
 
 void FDataflowSimulationViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy, FKey Key, EInputEvent Event, uint32 HitX, uint32 HitY)
 {
 	Super::ProcessClick(View, HitProxy, Key, Event, HitX, HitY);
+	OnViewportClicked(HitProxy);
+}
 
+void FDataflowSimulationViewportClient::OnViewportClicked(HHitProxy* HitProxy)
+{
 	USelection* SelectedComponents = ModeTools->GetSelectedComponents();
 	
 	TArray<UPrimitiveComponent*> PreviouslySelectedComponents;
@@ -82,25 +98,27 @@ void FDataflowSimulationViewportClient::ProcessClick(FSceneView& View, HHitProxy
 			Component->PushSelectionToProxy();
 		}
 	}
-
 	SelectedComponents->EndBatchSelectOperation();
 
 	for (UPrimitiveComponent* const Component : PreviouslySelectedComponents)
 	{
 		Component->PushSelectionToProxy();
 	}
+
+	TArray<UPrimitiveComponent*> CurrentlySelectedComponents;
+	SelectedComponents->GetSelectedObjects<UPrimitiveComponent>(CurrentlySelectedComponents);
+
+	// Get all the scene selected elements 
+	TArray<FDataflowBaseElement*> DataflowElements;
+	GetSelectedElements(HitProxy, DataflowElements);
+	
+	OnSelectionChangedMulticast.Broadcast(CurrentlySelectedComponents, DataflowElements);
 }
 
-
-void FDataflowSimulationViewportClient::AddReferencedObjects(FReferenceCollector& Collector)
-{
-	Super::AddReferencedObjects(Collector);
-	Collector.AddReferencedObject(BehaviorSet);
-}
 
 void FDataflowSimulationViewportClient::Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI)
 {
-	FEditorViewportClient::Draw(View, PDI);
+	FDataflowEditorViewportClientBase::Draw(View, PDI);
 
 	using namespace UE::Dataflow;
 	const TMap<FName, TUniquePtr<IDataflowSimulationVisualization>>& Visualizations = FDataflowSimulationVisualizationRegistry::GetInstance().GetVisualizations();

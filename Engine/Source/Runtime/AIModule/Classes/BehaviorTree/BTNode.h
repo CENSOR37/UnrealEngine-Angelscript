@@ -35,6 +35,14 @@ struct FBTInstancedNodeMemory
 	int32 NodeIdx;
 };
 
+struct FBehaviorTreeNodeDebugContext
+{
+	/** Behavior Tree component of the behavior tree being debugged. */
+	UBehaviorTreeComponent& OwnerComponent;
+	/** Combined string of the values returned by DescribeRuntimeValues of the node at the current debug execution step. */
+	FString RuntimeDescription;
+};
+
 UCLASS(Abstract,config=Game, MinimalAPI)
 class UBTNode : public UObject, public IGameplayTaskOwnerInterface
 {
@@ -80,7 +88,7 @@ class UBTNode : public UObject, public IGameplayTaskOwnerInterface
 	AIMODULE_API void InitializeExecutionOrder(UBTNode* NextNode);
 
 	/** @return next node in execution order */
-	AIMODULE_API UBTNode* GetNextNode() const;
+	UBTNode* GetNextNode() const;
 #endif
 
 	template<typename T>
@@ -109,37 +117,37 @@ class UBTNode : public UObject, public IGameplayTaskOwnerInterface
 	T* GetSpecialNodeMemory(uint8* NodeMemory) const;
 
 	/** @return parent node */
-	AIMODULE_API UBTCompositeNode* GetParentNode() const;
+	UBTCompositeNode* GetParentNode() const;
 
 	/** @return name of node */
 	AIMODULE_API FString GetNodeName() const;
 
 	/** @return execution index */
-	AIMODULE_API uint16 GetExecutionIndex() const;
+	uint16 GetExecutionIndex() const;
 
 	/** @return memory offset */
-	AIMODULE_API uint16 GetMemoryOffset() const;
+	uint16 GetMemoryOffset() const;
 
 	/** @return depth in tree */
-	AIMODULE_API uint8 GetTreeDepth() const;
+	uint8 GetTreeDepth() const;
 
 	/** sets bIsInjected flag, do NOT call this function unless you really know what you are doing! */
-	AIMODULE_API void MarkInjectedNode();
+	void MarkInjectedNode();
 
 	/** @return true if node was injected by subtree */
-	AIMODULE_API bool IsInjected() const;
+	bool IsInjected() const;
 
 	/** sets bCreateNodeInstance flag, do NOT call this function on already pushed tree instance! */
-	AIMODULE_API void ForceInstancing(bool bEnable);
+	void ForceInstancing(bool bEnable);
 
 	/** @return true if node wants to be instanced */
-	AIMODULE_API bool HasInstance() const;
+	bool HasInstance() const;
 
 	/** @return true if this object is instanced node */
-	AIMODULE_API bool IsInstanced() const;
+	bool IsInstanced() const;
 
 	/** @return tree asset */
-	AIMODULE_API UBehaviorTree* GetTreeAsset() const;
+	UBehaviorTree* GetTreeAsset() const;
 
 	/** @return blackboard asset */
 	AIMODULE_API UBlackboardData* GetBlackboardAsset() const;
@@ -169,6 +177,11 @@ class UBTNode : public UObject, public IGameplayTaskOwnerInterface
 
 	/** Called after creating new node in behavior tree editor, use for versioning */
 	virtual void OnNodeCreated() {}
+
+	AIMODULE_API void PreSave(FObjectPreSaveContext SaveContext) override;
+
+	/** @return the external asset associated with this node that should be open on double click. If set, DebugContext contains the info of the node in the current debug step. */
+	AIMODULE_API virtual const UObject* GetAssociatedAsset(TOptional<FBehaviorTreeNodeDebugContext> DebugContext) const;
 #endif
 
 	/** Gets called only for instanced nodes(bCreateNodeInstance == true). In practive overridden by BP-implemented BT nodes */

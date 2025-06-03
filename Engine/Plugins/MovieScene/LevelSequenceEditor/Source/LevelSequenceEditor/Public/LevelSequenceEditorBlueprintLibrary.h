@@ -155,6 +155,14 @@ public:
 
 public:
 
+	/** Return the playback start position */
+	UFUNCTION(BlueprintCallable, Category = "Level Sequence Editor", DisplayName = "Get Playback Start Time")
+	static FMovieSceneSequencePlaybackParams GetPlaybackStartPosition(EMovieSceneTimeUnit TimeUnit = EMovieSceneTimeUnit::DisplayRate);
+
+	/** Return end of the playback range in the Sequencer UI, which accounts for the exclusive upper bound */
+	UFUNCTION(BlueprintCallable, Category = "Level Sequence Editor", DisplayName = "Get Playback End Time")
+	static FMovieSceneSequencePlaybackParams GetPlaybackEndPosition(EMovieSceneTimeUnit TimeUnit = EMovieSceneTimeUnit::DisplayRate);
+
 	/** Check whether the sequence is actively playing. */
 	UFUNCTION(BlueprintPure, Category = "Level Sequence Editor")
 	static bool IsPlaying();
@@ -341,10 +349,3 @@ public:
 	 */
 	static void SetSequencer(TSharedRef<ISequencer> InSequencer);
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Misc/QualifiedFrameTime.h"
-#include "MovieSceneBindingProxy.h"
-#include "MovieSceneObjectBindingID.h"
-#include "MovieSceneSequencePlayer.h"
-#endif

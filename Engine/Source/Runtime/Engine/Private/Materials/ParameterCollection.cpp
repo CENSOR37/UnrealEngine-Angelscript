@@ -200,7 +200,7 @@ bool UMaterialParameterCollection::SetScalarParameterDefaultValue(FName Paramete
 
 bool UMaterialParameterCollection::SetVectorParameterDefaultValueByInfo(FCollectionVectorParameter VectorParameter)
 {
-	if(GetScalarParameterByName(VectorParameter.ParameterName))
+	if(GetVectorParameterByName(VectorParameter.ParameterName))
     {
     	// if the input parameter exists, pass the name and value down to SetVectorParameterDefaultValue
     	// since we want to preserve the Guid of the parameter that's already on the asset
@@ -485,6 +485,11 @@ void UMaterialParameterCollection::GetParameterIndex(const FGuid& Id, int32& Out
 			break;
 		}
 	}
+}
+
+int32 UMaterialParameterCollection::GetTotalVectorStorage() const
+{
+	return FMath::DivideAndRoundUp(ScalarParameters.Num(), 4) + VectorParameters.Num();
 }
 
 void UMaterialParameterCollection::GetParameterNames(TArray<FName>& OutParameterNames, bool bVectorParameters) const
@@ -787,6 +792,14 @@ void UMaterialParameterCollectionInstance::DeferredUpdateRenderState(bool bRecre
 	}
 
 	bNeedsRenderStateUpdate = false;
+}
+
+void UMaterialParameterCollectionInstance::ForceReturnToDefaultValues()
+{
+	ScalarParameterValues.Empty();
+	VectorParameterValues.Empty();
+	bool bNeedsUniformBuffer = !(Resource && Resource->GetUniformBuffer() && Resource->GetUniformBuffer()->IsValid());
+	UpdateRenderState(bNeedsUniformBuffer);
 }
 
 void UMaterialParameterCollectionInstance::GetParameterData(TArray<FVector4f>& ParameterData) const

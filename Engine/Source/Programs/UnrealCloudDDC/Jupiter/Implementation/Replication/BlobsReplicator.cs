@@ -439,7 +439,8 @@ namespace Jupiter.Implementation
 				.SetAttribute("operation.name", "replicator.replicate_blob")
 				.SetAttribute("resource.name", $"{ns}.{blob}");
 
-			bool exists = await _blobService.ExistsAsync(ns, blob, storageLayers: null, cancellationToken);
+			// the point of the replicator is to transfer the blobs locally, thus we ignore if they exist in remote locations
+			bool exists = await _blobService.ExistsAsync(ns, blob, storageLayers: null, ignoreRemoteBlobs: true, cancellationToken: cancellationToken);
 			if (exists)
 			{
 				_logger.LogDebug("Not replicating blob {Blob} in {Namespace} as it already existed.", blob, ns);
@@ -503,9 +504,9 @@ namespace Jupiter.Implementation
 				throw new Exception("Expected content-length on blob response");
 			}
 
-			using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromStreamAsync(s, contentLength.Value, cancellationToken);
+			using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromStreamAsync(s, contentLength.Value, "blob-replicator", cancellationToken);
 
-			await _blobService.PutObjectAsync(ns, payload, blob, bucketHint: bucketHint, cancellationToken);
+			await _blobService.PutObjectAsync(ns, payload, blob, bucketHint: bucketHint, cancellationToken: cancellationToken);
 
 			return true;
 		}

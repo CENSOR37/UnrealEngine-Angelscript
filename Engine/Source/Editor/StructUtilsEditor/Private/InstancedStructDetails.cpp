@@ -205,7 +205,10 @@ TArray<TWeakObjectPtr<const UStruct>> FInstancedStructDataDetails::GetInstanceTy
 	return Result;
 }
 
-void FInstancedStructDataDetails::GetPropertyGroups(const TArray<TSharedPtr<IPropertyHandle>>& InProperties, IDetailChildrenBuilder& InChildBuilder, TMap<TSharedPtr<IPropertyHandle>, IDetailGroup*>& OutPropertyToGroup) const
+void FInstancedStructDataDetails::GetPropertyGroups(
+	const TArray<TSharedPtr<IPropertyHandle>>& InProperties,
+	IDetailChildrenBuilder& InChildBuilder,
+	TMap<TSharedPtr<IPropertyHandle>, IDetailGroup*>& OutPropertyToGroup) const
 {
 	static const FName CategoryName = FName(TEXT("Category"));
 	static const FName EnableCategoriesName = FName(TEXT("EnableCategories"));
@@ -241,8 +244,9 @@ void FInstancedStructDataDetails::GetPropertyGroups(const TArray<TSharedPtr<IPro
 
 		// For this property, add all of the groups needed for its category (eg, Foo, Foo|Bar, and Foo|Bar|Baz)
 		IDetailGroup* CurrentGroup = nullptr;
-		for (FString& CategoryToAdd : CategoriesToAdd)
+		for (int32 Index = 0; Index < CategoriesToAdd.Num(); ++Index)
 		{
+			FString& CategoryToAdd = CategoriesToAdd[Index];
 			CategoryToAdd.TrimStartAndEndInline();
 
 			// Cover the edge case where there's a category like "Foo|", which is invalid
@@ -266,6 +270,7 @@ void FInstancedStructDataDetails::GetPropertyGroups(const TArray<TSharedPtr<IPro
 					CurrentGroup = &InChildBuilder.AddGroup(FName(CompleteCategory), FText::FromString(CategoryToAdd));
 				}
 
+				OnGroupRowAdded(*CurrentGroup, Index, CategoryToAdd);
 				CategoryToGroup.Add(CompleteCategory, CurrentGroup);
 			}
 			else
@@ -281,17 +286,13 @@ void FInstancedStructDataDetails::GetPropertyGroups(const TArray<TSharedPtr<IPro
 
 void FInstancedStructDataDetails::OnStructLayoutChanges()
 {
-	if (StructProvider.IsValid())
-	{
-		// Reset the struct provider immediately, some update functions might get called with the old struct.
-		StructProvider->Reset();
-	}
+	bCanHandleStructValuePostChange = false;
 	OnRegenerateChildren.ExecuteIfBound();
 }
 
 void FInstancedStructDataDetails::OnStructHandlePostChange()
 {
-	if (StructProvider.IsValid())
+	if (bCanHandleStructValuePostChange)
 	{
 		TArray<TWeakObjectPtr<const UStruct>> InstanceTypes = GetInstanceTypes();
 		if (InstanceTypes != CachedInstanceTypes)
@@ -338,20 +339,15 @@ void FInstancedStructDataDetails::GenerateChildContent(IDetailChildrenBuilder& C
 
 		// If the struct has a property customization, then we'll route through AddChildStructure, as it supports
 		// IPropertyTypeCustomization. The other branch is mostly kept as-is for legacy support purposes.
-		IDetailPropertyRow* PropertyRow = ChildBuilder.AddChildStructure(
+		ChildBuilder.AddChildStructure(
 			StructProperty.ToSharedRef(), NewStructProvider, PropertyName, Label
 		);
-
-		// Expansion state is not properly persisted for these structures, so let's expanded it by default for now
-		if (PropertyRow)
-		{
-			PropertyRow->ShouldAutoExpand(true);
-		}
 	}
 	else
 	{
+		StructProperty->RemoveChildren();
 		TArray<TSharedPtr<IPropertyHandle>> ChildProperties = StructProperty->AddChildStructure(NewStructProvider);
-		
+
 		// Properties may have Category metadata. If that's the case, they should be added under groups.
 		TMap<TSharedPtr<IPropertyHandle>, IDetailGroup*> PropertyToGroup;
 		GetPropertyGroups(ChildProperties, ChildBuilder, PropertyToGroup);
@@ -373,7 +369,7 @@ void FInstancedStructDataDetails::GenerateChildContent(IDetailChildrenBuilder& C
 		}
 	}
 
-	StructProvider = NewStructProvider;
+	bCanHandleStructValuePostChange = true;
 
 	CachedInstanceTypes = GetInstanceTypes();
 }
@@ -418,7 +414,6 @@ void FInstancedStructDetails::CustomizeHeader(TSharedRef<class IPropertyHandle> 
 	OnObjectsReinstancedHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddSP(this, &FInstancedStructDetails::OnObjectsReinstanced);
 
 	HeaderRow
-		.ShouldAutoExpand(true)
 		.NameContent()
 		[
 			StructPropertyHandle->CreatePropertyNameWidget()

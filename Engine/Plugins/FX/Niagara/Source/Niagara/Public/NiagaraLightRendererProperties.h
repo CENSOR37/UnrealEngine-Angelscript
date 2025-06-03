@@ -12,7 +12,7 @@
 class FNiagaraEmitterInstance;
 class SWidget;
 
-UCLASS(editinlinenew, MinimalAPI, meta = (DisplayName = "Light Renderer"))
+UCLASS(editinlinenew, MinimalAPI, meta = (DisplayName = "Light Renderer", SupportsStateless))
 class UNiagaraLightRendererProperties : public UNiagaraRendererProperties
 {
 public:
@@ -37,7 +37,6 @@ public:
 	virtual bool IsSimTargetSupported(ENiagaraSimTarget InSimTarget) const override { return (InSimTarget == ENiagaraSimTarget::CPUSim); };
 #if WITH_EDITORONLY_DATA
 	virtual const TArray<FNiagaraVariable>& GetOptionalAttributes() override;
-	virtual void GetRendererWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const override;
 	virtual void GetRendererTooltipWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const override;
 	virtual void GetRendererFeedback(const FVersionedNiagaraEmitter& InEmitter, TArray<FText>& OutErrors, TArray<FText>& OutWarnings, TArray<FText>& OutInfo) const override;
 #endif // WITH_EDITORONLY_DATA
@@ -45,6 +44,9 @@ public:
 	virtual ENiagaraRendererSourceDataMode GetCurrentSourceMode() const override { return SourceMode; }
 	virtual bool PopulateRequiredBindings(FNiagaraParameterStore& InParameterStore) override;
 	virtual void CacheFromCompiledData(const FNiagaraDataSetCompiledData* CompiledData) override;
+#if WITH_NIAGARA_RENDERER_DEBUGDRAW
+	virtual bool SupportsDebugDraw() const { return true; }
+#endif
 	//UNiagaraRendererProperties Interface END
 
 	/** Whether or not to draw a single element for the Emitter or to draw the particles.*/

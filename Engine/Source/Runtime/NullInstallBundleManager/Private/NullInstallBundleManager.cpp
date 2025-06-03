@@ -24,7 +24,7 @@ class FNullInstallBundleManager final : public IInstallBundleManager
 	{
 	}
 
-	virtual void PopInitErrorCallback(const void* InUserObject) override
+	virtual void PopInitErrorCallback(FDelegateUserObjectConst InUserObject) override
 	{
 	}
 
@@ -84,12 +84,24 @@ class FNullInstallBundleManager final : public IInstallBundleManager
 		return EInstallBundleResult::OK;
 	}
 
-	virtual TArray<FInstallBundleCacheStats> GetCacheStats(EInstallBundleCacheDumpToLog DumpToLog = EInstallBundleCacheDumpToLog::None, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) override
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	virtual TArray<FInstallBundleCacheStats> GetCacheStats(EInstallBundleCacheDumpToLog DumpToLog, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) override
 	{
 		return TArray<FInstallBundleCacheStats>();
 	}
 
-	virtual TOptional<FInstallBundleCacheStats> GetCacheStats(FInstallBundleSourceOrCache SourceOrCache, EInstallBundleCacheDumpToLog DumpToLog = EInstallBundleCacheDumpToLog::None, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) override
+	virtual TOptional<FInstallBundleCacheStats> GetCacheStats(FInstallBundleSourceOrCache SourceOrCache, EInstallBundleCacheDumpToLog DumpToLog, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) override
+	{
+		return TOptional<FInstallBundleCacheStats>();
+	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	virtual TArray<FInstallBundleCacheStats> GetCacheStats(EInstallBundleCacheStatsFlags Flags = EInstallBundleCacheStatsFlags::None, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) override
+	{
+		return TArray<FInstallBundleCacheStats>();
+	}
+
+	virtual TOptional<FInstallBundleCacheStats> GetCacheStats(FInstallBundleSourceOrCache SourceOrCache, EInstallBundleCacheStatsFlags Flags = EInstallBundleCacheStatsFlags::None, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) override
 	{
 		return TOptional<FInstallBundleCacheStats>();
 	}
@@ -100,6 +112,11 @@ class FNullInstallBundleManager final : public IInstallBundleManager
 
 	virtual void CancelRequestRemoveContentOnNextInit(TArrayView<const FName> BundleNames) override
 	{
+	}
+
+	virtual TArray<FName> GetRequestedRemoveContentOnNextInit() const override
+	{
+		return TArray<FName>();
 	}
 
 	virtual void CancelUpdateContent(TArrayView<const FName> BundleNames) override

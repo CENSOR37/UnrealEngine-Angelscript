@@ -4,7 +4,7 @@
 
 #include "PCGContext.h"
 #include "PCGParamData.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Helpers/PCGTagHelpers.h"
 #include "Metadata/PCGMetadata.h"
 #include "Metadata/PCGMetadataAttributeTpl.h"
@@ -42,40 +42,39 @@ bool FPCGConvertToAttributeSetElement::ExecuteInternal(FPCGContext* Context) con
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGConvertToAttributeSetElement::Execute);
 	check(Context);
 
-	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputs();
+	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 
 	for (const FPCGTaggedData& Input : Inputs)
 	{
-		if (Cast<UPCGPointData>(Input.Data) == nullptr)
+		if (Cast<UPCGBasePointData>(Input.Data) == nullptr)
 		{
 			continue;
 		}
 
-		const UPCGPointData* PointData = Cast<UPCGPointData>(Input.Data);
-		const TArray<FPCGPoint>& Points = PointData->GetPoints();
+		const UPCGBasePointData* PointData = Cast<UPCGBasePointData>(Input.Data);
 		const UPCGMetadata* SourceMetadata = PointData->Metadata;
 		check(SourceMetadata);
 
 		// Note: this is very similar in idea to UPCGPointData::Flatten
-		if (SourceMetadata->GetAttributeCount() == 0 || Points.Num() == 0)
+		if (SourceMetadata->GetAttributeCount() == 0 || PointData->GetNumPoints() == 0)
 		{
 			continue;
 		}
 
 		UPCGParamData* ParamData = FPCGContext::NewObject_AnyThread<UPCGParamData>(Context);
-		check(ParamData->Metadata);
-		ParamData->Metadata->Initialize(SourceMetadata);
+		UPCGMetadata* Metadata = ParamData->MutableMetadata();
+		check(Metadata);
 
-		// Create new entry that will map (or not) to the original parent
-		TArray<PCGMetadataEntryKey> EntryKeys;
-		EntryKeys.Reserve(Points.Num());
-		for (const FPCGPoint& Point : Points)
-		{
-			EntryKeys.Add(ParamData->Metadata->AddEntry(Point.MetadataEntry));
-		}
+		FPCGMetadataInitializeParams Params(SourceMetadata);
+		FPCGMetadataDomainInitializeParams ElementsDomainParams(SourceMetadata->GetConstMetadataDomain(PCGMetadataDomainID::Elements));
 
-		ParamData->Metadata->FlattenAndCompress(EntryKeys);
+		const TConstPCGValueRange<int64> MetadataEntryRange = PointData->GetConstMetadataEntryValueRange();
+		check(PointData->GetNumPoints() == MetadataEntryRange.Num());
+		ElementsDomainParams.OptionalEntriesToCopy = MetadataEntryRange;
+
+		Params.DomainInitializeParams.Emplace(PCGMetadataDomainID::Elements, std::move(ElementsDomainParams));
+		Metadata->InitializeAsCopy(Params);
 
 		FPCGTaggedData& Output = Outputs.Emplace_GetRef(Input);
 		Output.Data = ParamData;
@@ -102,7 +101,7 @@ bool FPCGTagsToAttributeSetElement::ExecuteInternal(FPCGContext* Context) const
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGTagsToAttributeSetElement::Execute);
 	check(Context);
 
-	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputs();
+	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 
 	for (const FPCGTaggedData& Input : Inputs)
@@ -122,7 +121,7 @@ bool FPCGTagsToAttributeSetElement::ExecuteInternal(FPCGContext* Context) const
 
 		for (const FString& DataTag : Input.Tags)
 		{
-			PCG::Private::SetAttributeFromTag(DataTag, ParamData->Metadata, EntryKey, /*bCanCreateAttribute=*/true);
+			PCG::Private::SetAttributeFromTag(DataTag, ParamData->Metadata, EntryKey, PCG::Private::ESetAttributeFromTagFlags::CreateAttribute);
 		}
 	}
 

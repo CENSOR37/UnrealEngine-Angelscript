@@ -27,6 +27,8 @@
 #include "Algo/AllOf.h"
 #include "Misc/App.h"
 #include "Misc/EmbeddedCommunication.h"
+#include "Containers/Ticker.h"
+#include "UObject/GarbageCollection.h"
 #if USE_MUTE_SWITCH_DETECTION
 #include "SharkfoodMuteSwitchDetector.h"
 #include "SharkfoodMuteSwitchDetector.m"
@@ -36,6 +38,9 @@
 #include <AVFoundation/AVAudioSession.h>
 #import <AVFoundation/AVFoundation.h>
 #include "HAL/IConsoleManager.h"
+#if WITH_ENGINE
+#include "RHICommandList.h"
+#endif
 
 #if WITH_ACCESSIBILITY
 #include "IOS/Accessibility/IOSAccessibilityCache.h"
@@ -48,6 +53,9 @@
 #define GAME_THREAD_STACK_SIZE 16 * 1024 * 1024
 #endif
 
+#ifndef WITH_IOS_UNIVERSAL_LINKS
+#define WITH_IOS_UNIVERSAL_LINKS 0
+#endif
 
 
 DEFINE_LOG_CATEGORY(LogIOSAudioSession);
@@ -341,7 +349,7 @@ static IOSAppDelegate* CachedDelegate = nil;
 	[self InitIdleTimerSettings];
 #endif
 
-	bEngineInit = true;
+	self.bEngineInit = true;
 
 	// put a render thread job to turn off the splash screen after the first render flip
 	if (GShowSplashScreen)
@@ -551,24 +559,35 @@ static IOSAppDelegate* CachedDelegate = nil;
 {
 	[[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *notification)
 	{
-		// the audio context should resume immediately after interrupt, if suspended
-		FAppEntry::ResetAudioContextResumeTime();
+		NSUInteger InterruptionType = [[[notification userInfo] objectForKey:AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+		NSNumber* InterruptionOption = [[notification userInfo] objectForKey:AVAudioSessionInterruptionOptionKey];
+		UE_CLOG(InterruptionType == AVAudioSessionInterruptionTypeBegan, LogIOSAudioSession, Log, TEXT("AudioSession interruption notification: Began"));
+		UE_CLOG(InterruptionType == AVAudioSessionInterruptionTypeEnded, LogIOSAudioSession, Log, TEXT("AudioSession interruption notification: Ended"));
 
-		switch ([[[notification userInfo] objectForKey:AVAudioSessionInterruptionTypeKey] unsignedIntegerValue])
+		[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
 		{
-			case AVAudioSessionInterruptionTypeBegan:
-				// Notification that our audio was stopped by the OS. No action needed.
-				break;
-
-			case AVAudioSessionInterruptionTypeEnded:
-				NSNumber * interruptionOption = [[notification userInfo] objectForKey:AVAudioSessionInterruptionOptionKey];
-				if (interruptionOption != nil && interruptionOption.unsignedIntegerValue > 0)
-				{
-                    FAppEntry::RestartAudio();
-                }
-                [self ToggleAudioSession:true];
-				break;
-		}
+			// the audio context should resume immediately after interrupt, if suspended
+			FAppEntry::ResetAudioContextResumeTime();
+			
+			switch (InterruptionType)
+			{
+				case AVAudioSessionInterruptionTypeBegan:
+					// Notification that our audio was stopped by the OS. No action needed.
+					FCoreDelegates::AudioInterruptionDelegate.Broadcast(true);
+					break;
+					
+				case AVAudioSessionInterruptionTypeEnded:
+					FCoreDelegates::AudioInterruptionDelegate.Broadcast(false);
+					
+					if (InterruptionOption != nil && InterruptionOption.unsignedIntegerValue > 0)
+					{
+						FAppEntry::RestartAudio();
+					}
+					[self ToggleAudioSession:true];
+					break;
+			}
+			return true;
+		}];
 	}];
 
 	[[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionRouteChangeNotification object : nil queue : nil usingBlock : ^ (NSNotification *notification)
@@ -722,7 +741,11 @@ static IOSAppDelegate* CachedDelegate = nil;
 		[[AVAudioSession sharedInstance] setCategory:Category mode:Mode options:Options error:&ActiveError];
 		if (ActiveError)
 		{
-			UE_LOG(LogIOSAudioSession, Error, TEXT("Failed to set AVAudioSession category to Category:%s Mode:%s Options:%x! [Error = %s]"), *FString(Category), *FString(Mode), Options, *FString([ActiveError description]));
+			UE_LOG(LogIOSAudioSession, Error, TEXT("Failed to set AVAudioSession category to Category:%s (current %s) Mode:%s (current %s) Options:%x (current %x)! [Error = %s]."), 
+				   *FString(Category), *FString([[AVAudioSession sharedInstance] category]), 
+				   *FString(Mode), *FString([[AVAudioSession sharedInstance] mode]), 
+				   Options, [[AVAudioSession sharedInstance] categoryOptions] & ~AVAudioSessionCategoryOptionMixWithOthers, 
+				   *FString([ActiveError description]));
 		}
 	}
 	
@@ -930,6 +953,10 @@ static IOSAppDelegate* CachedDelegate = nil;
 	GOverrideThreadWaitTime = BlockTime;
 }
 
+-(NSString*)GetPendingActivationProtocol
+{
+	return self.PendingActivationProtocol;
+}
 
 
 - (NSProcessInfoThermalState)GetThermalState
@@ -991,7 +1018,7 @@ bool GIsSuspended = 0;
 - (BOOL)application:(UIApplication *)application willFinishLaunchingWithOptions:(NSDictionary *)launchOptions
 {
 	self.bDeviceInPortraitMode = false;
-	bEngineInit = false;
+	self.bEngineInit = false;
 
 	return YES;
 }
@@ -1135,6 +1162,48 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 	return YES;
 }
 
+#if WITH_IOS_UNIVERSAL_LINKS
+-(BOOL)application:(UIApplication*)application continueUserActivity:(NSUserActivity*)userActivity restorationHandler:(void(^)(NSArray<id<UIUserActivityRestoring>>* _Nullable)) restorationHandler 
+{
+	static FTSTicker::FDelegateHandle ProtocolActivationTickerHandle;
+	
+	if ([userActivity.activityType isEqualToString:NSUserActivityTypeBrowsingWeb])
+	{
+		self.PendingActivationProtocol = userActivity.webpageURL.absoluteString;
+
+		if ([self.PendingActivationProtocol length] != 0)
+		{
+			if (!ProtocolActivationTickerHandle.IsValid())
+			{
+				ProtocolActivationTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+					[self](float)
+					{
+						if (FCoreDelegates::OnActivatedByProtocol.IsBound())
+						{
+							FCoreDelegates::OnActivatedByProtocol.Broadcast(FString([[IOSAppDelegate GetDelegate] PendingActivationProtocol]), PLATFORMUSERID_NONE);
+
+							self.PendingActivationProtocol = @"";
+							ProtocolActivationTickerHandle.Reset();
+							return false; // remove from ticker
+						}
+
+						return true; // try again next tick
+					}
+				));
+			}
+		}
+		else if (ProtocolActivationTickerHandle.IsValid())
+		{
+			FTSTicker::GetCoreTicker().RemoveTicker(ProtocolActivationTickerHandle);
+			ProtocolActivationTickerHandle.Reset();
+		}
+		
+		return YES;
+	}
+	return NO;
+}
+#endif // WITH_IOS_UNIVERSAL_LINKS
+
 #if !PLATFORM_TVOS
 - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow*)window
 {
@@ -1194,6 +1263,16 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 		}
 	}
 	
+	const FIOSView *View = [[IOSAppDelegate GetDelegate] IOSView];
+	if (View != nil &&
+		(View->SupportedInterfaceOrientations != UIInterfaceOrientationMaskAll) &&
+		(View->SupportedInterfaceOrientations & Mask) != View->SupportedInterfaceOrientations)
+	{
+		// Return all possible allowed orientations, that includes all orientations from IOSRuntimeSettings plus
+		// the orientations set at runtime via Blueprint. The iOS View Controller will then restrict to the desired
+		// orientation(s) with the "supportedInterfaceOrientations" function.
+		return Mask | View->SupportedInterfaceOrientations;
+	}
 	// If no orientation constraints are set, default to MaskAll
 	return (Mask==0)?UIInterfaceOrientationMaskAll:Mask;
 }
@@ -1341,12 +1420,17 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 #if !PLATFORM_TVOS &&!PLATFORM_VISIONOS
 	// get the interface orientation
 	
+	if(GIsSuspended)
+	{
+		return;
+	}
+	
 	NSLog(@"didRotate orientation = %d", (int)[self.Window.windowScene interfaceOrientation]);
 	
     UIInterfaceOrientation Orientation = [self.Window.windowScene interfaceOrientation];
 	self.InterfaceOrientation = Orientation;
 	
-    if (bEngineInit)
+    if (self.bEngineInit)
     {
 		FFunctionGraphTask::CreateAndDispatchWhenReady([Orientation]()
 		{
@@ -1404,7 +1488,7 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 	
 	//    Save openurl infomation before engine initialize.
 	//    When engine is done ready, running like previous. ( if OnOpenUrl is bound on game source. )
-	if (bEngineInit)
+	if (self.bEngineInit)
 	{
 		FIOSCoreDelegates::OnOpenURL.Broadcast(application, url, sourceApplication, annotation);
 	}
@@ -1439,7 +1523,8 @@ FCriticalSection RenderSuspend;
 	 	down OpenGL ES frame rates. Games should use this method to pause the
 		game.
 	 */
-    if (bEngineInit)
+	UE::GC::Private::SetSkipDestroy(true);
+    if (self.bEngineInit)
     {
  		FEmbeddedCommunication::KeepAwake(TEXT("Background"), false);
         FGraphEventRef ResignTask = FFunctionGraphTask::CreateAndDispatchWhenReady([]()
@@ -1464,8 +1549,12 @@ FCriticalSection RenderSuspend;
     
 // fix for freeze on tvOS, moving to applicationDidEnterBackground. Not making the changes for iOS platforms as the bug does not happen and could bring some side effets.
 #if !PLATFORM_TVOS
+	
 	bool bSupportsBackgroundAudio = false;
-	GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsBackgroundAudio"), bSupportsBackgroundAudio, GEngineIni);
+	if (GConfig)
+	{
+		GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsBackgroundAudio"), bSupportsBackgroundAudio, GEngineIni);
+	}
     if (!bSupportsBackgroundAudio)
     {
         [self ToggleSuspend:true];
@@ -1475,10 +1564,26 @@ FCriticalSection RenderSuspend;
     [self ToggleAudioSession:false];
 #endif
     
+#if WITH_ENGINE
+	if (FTaskGraphInterface::IsRunning() && self.bEngineInit)
+	{
+		FGraphEventRef RTBlockTask = FFunctionGraphTask::CreateAndDispatchWhenReady([]()
+																					{
+			FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+			if (!RHICmdList.Bypass()) 
+			{
+				RHICmdList.SubmitAndBlockUntilGPUIdle();
+			}
+		}, TStatId(), NULL, ENamedThreads::GetRenderThread());
+		
+		RTBlockTask->Wait();
+	}
+#endif
+	
     RenderSuspend.TryLock();
     if (FTaskGraphInterface::IsRunning())
     {
-        if (bEngineInit)
+        if (self.bEngineInit)
         {
             FGraphEventRef ResignTask = FFunctionGraphTask::CreateAndDispatchWhenReady([]()
             {
@@ -1535,6 +1640,7 @@ FCriticalSection RenderSuspend;
 {
 	FBackgroundURLSessionHandler::HandleWillEnterForeground();
 	FEmbeddedCommunication::KeepAwake(TEXT("Background"), false);
+
 	/*
 	 Called as part of the transition from the background to the inactive state; here you can undo many of the changes made on entering the background.
 	 */
@@ -1554,6 +1660,8 @@ extern double GCStartTime;
 - (void)applicationDidBecomeActive:(UIApplication *)application
 {
 	FIOSCoreDelegates::OnDidBecomeActive.Broadcast();
+	
+	UE::GC::Private::SetSkipDestroy(false);
 
 	// make sure a GC will not timeout because it was started before entering background
     GCStartTime = FPlatformTime::Seconds();
@@ -1567,7 +1675,7 @@ extern double GCStartTime;
     FAppEntry::Resume(true);
 
 
-    if (bEngineInit)
+    if (self.bEngineInit)
     {
 		FEmbeddedCommunication::KeepAwake(TEXT("Background"), false);
 
@@ -1609,7 +1717,7 @@ extern double GCStartTime;
     // TODO: fix the reason why we are hanging when asked to shutdown
 /*    RequestEngineExit(TEXT("IOS applicationWillTerminate"));
     
-    if (!bEngineInit)*/
+    if (!self.bEngineInit)*/
     {
         // we haven't yet made it to the point where the engine is initialized, so just exit the app
         _Exit(0);
@@ -1658,6 +1766,12 @@ extern double GCStartTime;
 
 #if !PLATFORM_TVOS && NOTIFICATIONS_ENABLED
 
+-(void)application:(UIApplication *)application didReceiveRemoteNotification:(NSDictionary *)userInfo fetchCompletionHandler:(void (^)(UIBackgroundFetchResult))completionHandler
+{
+	UE_LOG(LogTemp, Display, TEXT("Received RemoteNotification"));
+	completionHandler(UIBackgroundFetchResultNoData);
+}
+
 - (void)application:(UIApplication *)application didRegisterForRemoteNotificationsWithDeviceToken:(NSData *)deviceToken
 {
 	if (FApp::IsUnattended())
@@ -1688,6 +1802,7 @@ extern double GCStartTime;
 {
 	FString errorDescription([error description]);
 	
+	UE_LOG(LogTemp, Warning, TEXT("FAILED to register for remote notificaiton: %s"), *errorDescription);
     FFunctionGraphTask::CreateAndDispatchWhenReady([errorDescription]()
     {
 		FCoreDelegates::ApplicationFailedToRegisterForRemoteNotificationsDelegate.Broadcast(errorDescription);

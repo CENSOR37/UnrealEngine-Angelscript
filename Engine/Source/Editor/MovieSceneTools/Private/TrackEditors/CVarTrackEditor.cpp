@@ -28,6 +28,10 @@ TSharedRef<ISequencerTrackEditor> FCVarTrackEditor::CreateTrackEditor(TSharedRef
 	return MakeShareable(new FCVarTrackEditor(InSequencer));
 }
 
+FText FCVarTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("CVarTrackEditor_DisplayName", "CVar");
+}
 
 // ISequencerTrackEditor interface
 void FCVarTrackEditor::BuildAddTrackMenu(FMenuBuilder& MenuBuilder)
@@ -103,6 +107,12 @@ void FCVarTrackEditor::HandleAddCVarTrackMenuEntryExecute()
 	ensure(NewTrack);
 
 	NewTrack->SetDisplayName(LOCTEXT("CVarTrackName", "Console Variable"));
+
+	UMovieSceneSection* NewSection = NewTrack->CreateNewSection();
+	check(NewSection);
+
+	NewTrack->Modify();
+	NewTrack->AddSection(*NewSection);
 
 	if (GetSequencer().IsValid())
 	{

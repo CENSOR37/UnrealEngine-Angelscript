@@ -7,7 +7,7 @@
 #include "PCGCustomVersion.h"
 #include "PCGParamData.h"
 #include "PCGSubsystem.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Data/PCGVolumeData.h"
 #include "Elements/PCGAddComponent.h"
@@ -15,7 +15,9 @@
 #include "Elements/PCGMergeAttributes.h"
 #include "Grid/PCGPartitionActor.h"
 #include "Helpers/PCGDynamicTrackingHelpers.h"
+#include "Helpers/PCGActorHelpers.h"
 #include "Helpers/PCGHelpers.h"
+#include "Helpers/PCGTagHelpers.h"
 #include "Utils/PCGGraphExecutionLogging.h"
 
 #include "Algo/AnyOf.h"
@@ -32,6 +34,7 @@ namespace PCGDataFromActorConstants
 	static const FName SinglePointPinLabel = TEXT("Single Point");
 	static const FString PCGComponentDataGridSizeTagPrefix = TEXT("PCG_GridSize_");
 	static const FText TagNamesSanitizedWarning = LOCTEXT("TagAttributeNamesSanitized", "One or more tag names contained invalid characters and were sanitized when creating the corresponding attributes.");
+	static const FText TagNamesReservedWarning = LOCTEXT("TagAttributeNamesReserved", "One or more tag names match to reserved tags (ActorReference, ComponentReference) and were ignored when parsing the data.");
 }
 
 namespace PCGDataFromActorHelpers
@@ -135,6 +138,13 @@ namespace PCGDataFromActorHelpers
 #if WITH_EDITOR
 void UPCGDataFromActorSettings::GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const
 {
+	// If input pin is connected, tracking is dynamic.
+	const UPCGNode* Node = Cast<const UPCGNode>(GetOuter());
+	if (Node && Node->IsInputPinConnected(PCGPinConstants::DefaultInputLabel))
+	{
+		return;
+	}
+
 	FPCGSelectionKey Key = ActorSelector.GetAssociatedKey();
 	if (Mode == EPCGGetDataFromActorMode::GetDataFromPCGComponent || Mode == EPCGGetDataFromActorMode::GetDataFromPCGComponentOrParseComponents)
 	{
@@ -221,7 +231,24 @@ void UPCGDataFromActorSettings::PostLoad()
 FString UPCGDataFromActorSettings::GetAdditionalTitleInformation() const
 {
 #if WITH_EDITOR
-	return ActorSelector.GetTaskNameSuffix().ToString();
+	bool bTaskIsOverridden = false;
+	if (ActorSelector.ActorFilter == EPCGActorFilter::AllWorldActors)
+	{
+		if (ActorSelector.ActorSelection == EPCGActorSelection::ByClass
+			&& IsPropertyOverriddenByPin({GET_MEMBER_NAME_CHECKED(UPCGDataFromActorSettings, ActorSelector), GET_MEMBER_NAME_CHECKED(FPCGActorSelectorSettings, ActorSelectionClass)}))
+		{
+			bTaskIsOverridden = true;
+		}
+		else if (ActorSelector.ActorSelection == EPCGActorSelection::ByTag
+			&& IsPropertyOverriddenByPin({GET_MEMBER_NAME_CHECKED(UPCGDataFromActorSettings, ActorSelector), GET_MEMBER_NAME_CHECKED(FPCGActorSelectorSettings, ActorSelectionTag)}))
+		{
+			bTaskIsOverridden = true;
+		}
+	}
+
+	const FText Suffix = ActorSelector.GetTaskNameSuffix();
+	const FTextFormat Format = FText::FromString(Suffix.IsEmpty() ? "{0}" : "{0}: {1}");
+	return FText::Format(Format, ActorSelector.GetTaskName(), bTaskIsOverridden ? LOCTEXT("TaskOverridden", "Overridden") : Suffix).ToString();
 #else
 	return Super::GetAdditionalTitleInformation();
 #endif
@@ -323,15 +350,22 @@ bool FPCGDataFromActorElement::ExecuteInternal(FPCGContext* InContext) const
 	check(InContext);
 	FPCGDataFromActorContext* Context = static_cast<FPCGDataFromActorContext*>(InContext);
 
+	// Done waiting
+	if (Context->bWaitingOnProcessActors)
+	{
+		return true;
+	}
+
 	const UPCGDataFromActorSettings* Settings = Context->GetInputSettings<UPCGDataFromActorSettings>();
 	check(Settings);
+
+	UPCGComponent* PCGComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
 
 	if (!Context->bPerformedQuery)
 	{
 		Context->ComponentSelector = Settings->ComponentSelector;
 
 		TFunction<bool(const AActor*)> BoundsCheck = [](const AActor*) -> bool { return true; };
-		const UPCGComponent* PCGComponent = Context->SourceComponent.IsValid() ? Context->SourceComponent.Get() : nullptr;
 		const AActor* Self = PCGComponent ? PCGComponent->GetOwner() : nullptr;
 		if (Self && Settings->ActorSelector.bMustOverlapSelf)
 		{
@@ -381,7 +415,7 @@ bool FPCGDataFromActorElement::ExecuteInternal(FPCGContext* InContext) const
 		// or just gather all registered components (which is way faster than going through all actors in the world).
 		if (Settings->Mode == EPCGGetDataFromActorMode::GetDataFromPCGComponent && Settings->ActorSelector.ActorFilter == EPCGActorFilter::AllWorldActors)
 		{
-			UPCGSubsystem* Subsystem = Context->SourceComponent.IsValid() ? Context->SourceComponent->GetSubsystem() : nullptr;
+			UPCGSubsystem* Subsystem = PCGComponent ? PCGComponent->GetSubsystem() : nullptr;
 			if (Subsystem)
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(FPCGDataFromActorElement::Execute::FindPCGComponents);
@@ -396,7 +430,7 @@ bool FPCGDataFromActorElement::ExecuteInternal(FPCGContext* InContext) const
 					{
 						if (AActor* Actor = Component->GetOwner())
 						{
-							if (Key.IsMatching(Actor, Component))
+							if (Key.IsMatching(Actor, FSoftObjectPath(Actor), Component))
 							{
 								Context->FoundActors.AddUnique(Actor);
 							}
@@ -409,7 +443,7 @@ bool FPCGDataFromActorElement::ExecuteInternal(FPCGContext* InContext) const
 					{
 						if (AActor* Actor = Component->GetOwner())
 						{
-							if (Key.IsMatching(Actor, Component))
+							if (Key.IsMatching(Actor, FSoftObjectPath(Actor), Component))
 							{
 								Context->FoundActors.AddUnique(Actor);
 							}
@@ -446,7 +480,7 @@ bool FPCGDataFromActorElement::ExecuteInternal(FPCGContext* InContext) const
 
 			Context->ComponentSelector.ComponentList = std::move(ComponentsFromInput);
 
-			Context->FoundActors = PCGActorSelector::FindActors(&Settings->ActorSelector, &Context->ComponentSelector, Context->SourceComponent.Get(), BoundsCheck, SelfIgnoreCheck, ActorsFromInput);
+			Context->FoundActors = PCGActorSelector::FindActors(&Settings->ActorSelector, &Context->ComponentSelector, PCGComponent, BoundsCheck, SelfIgnoreCheck, ActorsFromInput);
 			Context->bPerformedQuery = true;
 
 #if WITH_EDITOR
@@ -457,6 +491,12 @@ bool FPCGDataFromActorElement::ExecuteInternal(FPCGContext* InContext) const
 				DynamicTracking.EnableAndInitialize(Context, Context->PathsToObjectsAndDataIndex.Num());
 				for (const TTuple<FSoftObjectPath, int32, int32>& Path : Context->PathsToObjectsAndDataIndex)
 				{
+					// Skip dependency tracking on actors that couldn't be loaded
+					if (!Path.Get<0>().ResolveObject())
+					{
+						continue;
+					}
+
 					FPCGSelectionKey Key = FPCGSelectionKey::CreateFromPath(Path.Get<0>());
 					if (Settings->Mode == EPCGGetDataFromActorMode::GetDataFromPCGComponent || Settings->Mode == EPCGGetDataFromActorMode::GetDataFromPCGComponentOrParseComponents)
 					{
@@ -498,40 +538,33 @@ bool FPCGDataFromActorElement::ExecuteInternal(FPCGContext* InContext) const
 
 			if (!WaitOnTaskIds.IsEmpty())
 			{
-				UPCGSubsystem* Subsystem = Context->SourceComponent.IsValid() ? Context->SourceComponent->GetSubsystem() : nullptr;
-				if (Subsystem)
-				{
-					// Add a trivial task after these generations that wakes up this task
-					Context->bIsPaused = true;
+				// Add a trivial task after these generations that wakes up this task
+				Context->bIsPaused = true;
 
-					Subsystem->ScheduleGeneric(
-						[ContextHandle = Context->GetOrCreateHandle()]() // Normal execution: Wake up the current task
+				Context->ScheduleGeneric(FPCGScheduleGenericParams(
+					[ContextHandle = Context->GetOrCreateHandle()](FPCGContext*) // Normal execution: Wake up the current task
+					{
+						FPCGContext::FSharedContext<FPCGDataFromActorContext> SharedContext(ContextHandle);
+						if (FPCGDataFromActorContext* ContextPtr = SharedContext.Get())
 						{
-							if (FPCGDataFromActorContext* ContextPtr = FPCGContext::GetContextFromHandle<FPCGDataFromActorContext>(ContextHandle))
-							{
-								ContextPtr->bIsPaused = false;
-							}
-							return true;
-						}, 
-						[ContextHandle = Context->GetOrCreateHandle()]() // On Abort: Wake up on abort, clear all results and mark as cancelled
+							ContextPtr->bIsPaused = false;
+						}
+						return true;
+					}, 
+					[ContextHandle = Context->GetOrCreateHandle()](FPCGContext*) // On Abort: Wake up on abort, clear all results and mark as cancelled
+					{
+						FPCGContext::FSharedContext<FPCGDataFromActorContext> SharedContext(ContextHandle);
+						if (FPCGDataFromActorContext* ContextPtr = SharedContext.Get())
 						{
-							if (FPCGDataFromActorContext* ContextPtr = FPCGContext::GetContextFromHandle<FPCGDataFromActorContext>(ContextHandle))
-							{
-								ContextPtr->bIsPaused = false;
-								ContextPtr->FoundActors.Reset();
-								ContextPtr->OutputData.bCancelExecution = true;
-							}
-							return true;
-						},
-						Context->SourceComponent.Get(),
-						WaitOnTaskIds);
+							ContextPtr->bIsPaused = false;
+							ContextPtr->FoundActors.Reset();
+							ContextPtr->OutputData.bCancelExecution = true;
+						}
+					},
+					Context->ExecutionSource.Get(),
+					WaitOnTaskIds));
 
-					return false;
-				}
-				else
-				{
-					PCGE_LOG(Error, GraphAndLog, LOCTEXT("UnableToWaitForGenerationTasks", "Unable to wait for end of generation tasks"));
-				}
+				return false;
 			}
 		}
 	}
@@ -540,7 +573,7 @@ bool FPCGDataFromActorElement::ExecuteInternal(FPCGContext* InContext) const
 	{
 #if WITH_EDITOR
 		// Remove ignored change origins now that we've completed the wait tasks.
-		UPCGComponent* OriginalComponent = Context->SourceComponent->GetOriginalComponent();
+		UPCGComponent* OriginalComponent = PCGComponent ? PCGComponent->GetOriginalComponent() : nullptr;
 		if (ensure(OriginalComponent))
 		{
 			for (TObjectKey<UObject>& IgnoredChangeOriginKey : Context->IgnoredChangeOrigins)
@@ -553,7 +586,15 @@ bool FPCGDataFromActorElement::ExecuteInternal(FPCGContext* InContext) const
 		}
 #endif
 
-		ProcessActors(Context, Settings, Context->FoundActors);
+		TArray<FPCGTaskId> OutDynamicDependencies;
+		ProcessActors(Context, Settings, Context->FoundActors, OutDynamicDependencies);
+		if (!OutDynamicDependencies.IsEmpty())
+		{
+			Context->bWaitingOnProcessActors = true;
+			Context->bIsPaused = true;
+			Context->DynamicDependencies.Append(OutDynamicDependencies);
+			return false;
+		}
 	}
 
 	return true;
@@ -588,7 +629,7 @@ void FPCGDataFromActorElement::GatherWaitTasks(AActor* FoundActor, FPCGContext* 
 	const UPCGDataFromActorSettings* Settings = Context->GetInputSettings<UPCGDataFromActorSettings>();
 	check(Settings);
 
-	UPCGComponent* SourceComponent = Context->SourceComponent.IsValid() ? Context->SourceComponent.Get() : nullptr;
+	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
 	UPCGComponent* SourceOriginalComponent = SourceComponent ? SourceComponent->GetOriginalComponent() : nullptr;
 
 	if (!SourceOriginalComponent)
@@ -633,16 +674,21 @@ void FPCGDataFromActorElement::GatherWaitTasks(AActor* FoundActor, FPCGContext* 
 			const FPCGTaskId GenerateTask = Component->GenerateLocalGetTaskId(EPCGComponentGenerationTrigger::GenerateOnDemand, /*bForce=*/false);
 			if (GenerateTask != InvalidPCGTaskId)
 			{
-				PCGGraphExecutionLogging::LogGraphScheduleDependency(Component, Context->Stack);
+				PCGGraphExecutionLogging::LogGraphScheduleDependency(Component, Context->GetStack());
 
 				OutWaitTasks.Add(GenerateTask);
 			}
 			else
 			{
-				PCGGraphExecutionLogging::LogGraphScheduleDependencyFailed(Component, Context->Stack);
+				PCGGraphExecutionLogging::LogGraphScheduleDependencyFailed(Component, Context->GetStack());
 			}
 		}
 	}
+}
+
+void FPCGDataFromActorElement::ProcessActors(FPCGContext* Context, const UPCGDataFromActorSettings* Settings, const TArray<AActor*>& FoundActors, TArray<FPCGTaskId>& OutDynamicDependencies) const
+{
+	ProcessActors(Context, Settings, FoundActors);
 }
 
 void FPCGDataFromActorElement::ProcessActors(FPCGContext* Context, const UPCGDataFromActorSettings* Settings, const TArray<AActor*>& FoundActors) const
@@ -682,22 +728,49 @@ void FPCGDataFromActorElement::CreateReferenceData(FPCGContext* InContext, const
 	FPCGDataFromActorContext* Context = static_cast<FPCGDataFromActorContext*>(InContext);
 	check(Settings && (Settings->Mode == EPCGGetDataFromActorMode::GetActorReference || Settings->Mode == EPCGGetDataFromActorMode::GetComponentsReference));
 
-	const bool bCreateActorReferences = (Settings->Mode == EPCGGetDataFromActorMode::GetActorReference || Settings->Mode == EPCGGetDataFromActorMode::GetComponentsReference);
 	const bool bCreateComponentReferences = (Settings->Mode == EPCGGetDataFromActorMode::GetComponentsReference);
 
 	UPCGParamData* ParamData = FPCGContext::NewObject_AnyThread<UPCGParamData>(Context);
-	FPCGMetadataAttribute<FSoftObjectPath>* ActorReference = nullptr;
-	FPCGMetadataAttribute<FSoftObjectPath>* ComponentReference = nullptr;
+	UPCGMetadata* Metadata = ParamData->MutableMetadata();
 
-	if (bCreateActorReferences)
-	{
-		ActorReference = ParamData->MutableMetadata()->FindOrCreateAttribute(PCGPointDataConstants::ActorReferenceAttribute, FSoftObjectPath(), /*bAllowsInterpolation=*/false, /*bOverrideParent=*/false, /*bOverwriteIfTypeMismatch=*/true);
-	}
+	TSet<FString> AllGatheredTags;
 
-	if (bCreateComponentReferences)
+	TSet<FName> ReservedTags;
+	ReservedTags.Add(PCGPointDataConstants::ActorReferenceAttribute);
+	ReservedTags.Add(PCGAddComponentConstants::ComponentReferenceAttribute);
+
+	FPCGMetadataAttribute<FSoftObjectPath>* ActorReference = Metadata->FindOrCreateAttribute(PCGPointDataConstants::ActorReferenceAttribute, FSoftObjectPath(), /*bAllowsInterpolation=*/false, /*bOverrideParent=*/false, /*bOverwriteIfTypeMismatch=*/true);
+	FPCGMetadataAttribute<FSoftObjectPath>* ComponentReference = bCreateComponentReferences ? Metadata->FindOrCreateAttribute(PCGAddComponentConstants::ComponentReferenceAttribute, FSoftObjectPath(), /*bAllowsInterpolation=*/false, /*bOverrideParent=*/false, /*bOverwriteIfTypeMismatch=*/true) : nullptr;
+
+	bool bHasReservedTag = false;
+	bool bHasSanitizedTag = false;
+
+	auto SetAttributesFromTags = [Metadata, &ReservedTags, &bHasReservedTag, &bHasSanitizedTag](const auto& Tags, PCGMetadataEntryKey Entry)
 	{
-		ComponentReference = ParamData->MutableMetadata()->FindOrCreateAttribute(PCGAddComponentConstants::ComponentReferenceAttribute, FSoftObjectPath(), /*bAllowsInterpolation=*/false, /*bOverrideParent=*/false, /*bOverwriteIfTypeMismatch=*/true);
-	}
+		for(FName Tag : Tags)
+		{
+			PCG::Private::FParseTagResult TagData(Tag);
+			if (!ReservedTags.Contains(FName(TagData.Attribute)))
+			{
+				if (PCG::Private::SetAttributeFromTag(TagData, Metadata, Entry, PCG::Private::ESetAttributeFromTagFlags::CreateAttribute))
+				{
+					bHasSanitizedTag |= TagData.HasBeenSanitized();
+				}
+			}
+			else
+			{
+				bHasReservedTag = true;
+			}
+		}
+	};
+
+	auto AddTagsToGatheredTags = [&AllGatheredTags](const auto& Tags)
+	{
+		for (FName Tag : Tags)
+		{
+			AllGatheredTags.Add(Tag.ToString());
+		}
+	};
 
 	for (AActor* Actor : Actors)
 	{
@@ -706,12 +779,14 @@ void FPCGDataFromActorElement::CreateReferenceData(FPCGContext* InContext, const
 			continue;
 		}
 
+		FSoftObjectPath ActorPath(Actor);
+
 		if (ComponentReference)
 		{
 			TInlineComponentArray<UActorComponent*, 16> Components;
 			Actor->GetComponents(Components);
 
-			FSoftObjectPath ActorPath(Actor);
+			bool bHasAddedActorTags = false;
 
 			for (UActorComponent* Component : Components)
 			{
@@ -720,21 +795,52 @@ void FPCGDataFromActorElement::CreateReferenceData(FPCGContext* InContext, const
 					continue;
 				}
 
+				if (!bHasAddedActorTags)
+				{
+					bHasAddedActorTags = true;
+					AddTagsToGatheredTags(Actor->Tags);
+				}
+
 				PCGMetadataEntryKey Entry = ParamData->MutableMetadata()->AddEntry();
 				ActorReference->SetValue(Entry, ActorPath);
 				ComponentReference->SetValue(Entry, FSoftObjectPath(Component));
+
+				SetAttributesFromTags(Actor->Tags, Entry);
+				SetAttributesFromTags(Component->ComponentTags, Entry);
+				AddTagsToGatheredTags(Component->ComponentTags);
 			}
 		}
-		else if (ActorReference)
+		else
 		{
-			ActorReference->SetValue(ParamData->MutableMetadata()->AddEntry(), FSoftObjectPath(Actor));
+			PCGMetadataEntryKey Entry = ParamData->MutableMetadata()->AddEntry();
+			ActorReference->SetValue(Entry, ActorPath);
+
+			SetAttributesFromTags(Actor->Tags, Entry);
+			AddTagsToGatheredTags(Actor->Tags);
 		}
 	}
+
+	// Mark the actor or component reference as the last attribute in order to behave like before wrt to this.
+	FPCGAttributePropertySelector LastSelector;
+	LastSelector.SetAttributeName(bCreateComponentReferences ? PCGAddComponentConstants::ComponentReferenceAttribute : PCGPointDataConstants::ActorReferenceAttribute);
+	ParamData->SetLastSelector(LastSelector);
 
 	if (ParamData->MutableMetadata()->GetItemCountForChild() > 0)
 	{
 		FPCGTaggedData& TaggedData = Context->OutputData.TaggedData.Emplace_GetRef();
 		TaggedData.Data = ParamData;
+		TaggedData.Tags = MoveTemp(AllGatheredTags);
+	}
+
+	// Finally, log warnings when/if required
+	if (bHasReservedTag && !Settings->bSilenceReservedAttributeNameWarnings)
+	{
+		PCGE_LOG(Warning, GraphAndLog, PCGDataFromActorConstants::TagNamesReservedWarning);
+	}
+
+	if (bHasSanitizedTag && !Settings->bSilenceSanitizedAttributeNameWarnings)
+	{
+		PCGE_LOG(Warning, GraphAndLog, PCGDataFromActorConstants::TagNamesSanitizedWarning);
 	}
 }
 
@@ -745,7 +851,7 @@ void FPCGDataFromActorElement::MergeActorsIntoData(FPCGContext* Context, const U
 
 	// At this point in time, the partition actors behave slightly differently, so if we are in the case where
 	// we have one or more partition actors, we'll go through the normal process and do post-processing to merge the point data instead.
-	UPCGPointData* PointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
+	UPCGBasePointData* PointData = FPCGContext::NewPointData_AnyThread(Context);
 
 	bool bHasData = false;
 	bool bAnyAttributeNameWasSanitized = false;
@@ -780,7 +886,7 @@ void FPCGDataFromActorElement::ProcessActor(FPCGContext* InContext, const UPCGDa
 	FPCGDataFromActorContext* Context = static_cast<FPCGDataFromActorContext*>(InContext);
 	check(Settings);
 
-	UPCGComponent* SourceComponent = Context->SourceComponent.IsValid() ? Context->SourceComponent.Get() : nullptr;
+	UPCGComponent* SourceComponent = CastChecked<UPCGComponent>(Context->ExecutionSource.Get());
 	const UPCGComponent* SourceOriginalComponent = SourceComponent ? SourceComponent->GetOriginalComponent() : nullptr;
 
 	if (!FoundActor || !IsValid(FoundActor) || !SourceOriginalComponent)
@@ -881,6 +987,15 @@ void FPCGDataFromActorElement::ProcessActor(FPCGContext* InContext, const UPCGDa
 #endif
 
 					DuplicatedTaggedData.Tags.Add(PCGDataFromActorConstants::PCGComponentDataGridSizeTagPrefix + FString::FromInt(PCGHiGenGrid::GridToGridSize(Component->GetGenerationGrid())));
+
+					// Add some logging if we have un-expected output pin
+					if (DuplicatedTaggedData.Pin != PCGPinConstants::DefaultOutputLabel && !Settings->ExpectedPins.IsEmpty() && !Settings->ExpectedPins.Contains(TaggedData.Pin))
+					{
+						PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("InvalidOutputPinPCGComponentData", "Component '{0}' on actor '{1}' has data from an unexpected output pin: '{2}'.\nMaybe the data is outdated, try regenerate this component to refresh its output data"),
+							FText::FromString(Component->GetName()),
+							FText::FromString(PCGLog::GetExecutionSourceName(Component, /*bUseLabel=*/true)),
+							FText::FromName(TaggedData.Pin)), Context);
+					}
 				}
 			}
 		}
@@ -931,34 +1046,67 @@ void FPCGDataFromActorElement::ProcessActor(FPCGContext* InContext, const UPCGDa
 	}
 }
 
-void FPCGDataFromActorElement::GetDependenciesCrc(const FPCGDataCollection& InInput, const UPCGSettings* InSettings, UPCGComponent* InComponent, FPCGCrc& OutCrc) const
+bool FPCGDataFromActorElement::IsCacheable(const UPCGSettings* InSettings) const
+{
+	if (const UPCGDataFromActorSettings* Settings = Cast<UPCGDataFromActorSettings>(InSettings))
+	{
+		return !Settings->bAlwaysRequeryActors;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+void FPCGDataFromActorElement::GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const
 {
 	FPCGCrc Crc;
-	IPCGElement::GetDependenciesCrc(InInput, InSettings, InComponent, Crc);
+	IPCGElement::GetDependenciesCrc(InParams, Crc);
 
 	// If we track self or original, we are dependent on the actor data
-	if (const UPCGDataFromActorSettings* Settings = Cast<const UPCGDataFromActorSettings>(InSettings))
+	if (const UPCGDataFromActorSettings* Settings = Cast<const UPCGDataFromActorSettings>(InParams.Settings))
 	{
+		if (Settings->bAlwaysRequeryActors)
+		{
+			return;
+		}
+		
 		const bool bDependsOnSelfOrHierarchy = (Settings->ActorSelector.ActorFilter == EPCGActorFilter::Self || Settings->ActorSelector.ActorFilter == EPCGActorFilter::Original);
 		const bool bDependsOnSelfBounds = Settings->ActorSelector.bMustOverlapSelf;
 
-		if (InComponent && (bDependsOnSelfOrHierarchy || bDependsOnSelfBounds))
+		UPCGComponent* PCGComponent = Cast<UPCGComponent>(InParams.ExecutionSource);
+		if (PCGComponent && (bDependsOnSelfOrHierarchy || bDependsOnSelfBounds))
 		{
-			UPCGComponent* ComponentToCheck = (Settings->ActorSelector.ActorFilter == EPCGActorFilter::Original) ? InComponent->GetOriginalComponent() : InComponent;
+			UPCGComponent* ComponentToCheck = (Settings->ActorSelector.ActorFilter == EPCGActorFilter::Original) ? PCGComponent->GetOriginalComponent() : PCGComponent;
 			const UPCGData* ActorData = ComponentToCheck ? ComponentToCheck->GetActorPCGData() : nullptr;
 
 			if (ActorData)
 			{
 				Crc.Combine(ActorData->GetOrComputeCrc(/*bFullDataCrc=*/false));
+
+				// Also if it is depending on Self, we need to CRC the tags (as they will be passed to the output data)
+				// Same with anything that would pull the actor reference.
+				if (bDependsOnSelfOrHierarchy && ComponentToCheck)
+				{
+					if (const AActor* Owner = ComponentToCheck->GetOwner())
+					{
+						const bool bOutputActorReference = Settings->bAlsoOutputSinglePointData
+							|| Settings->Mode == EPCGGetDataFromActorMode::GetActorReference
+							|| Settings->Mode == EPCGGetDataFromActorMode::GetComponentsReference
+							|| Settings->Mode == EPCGGetDataFromActorMode::GetSinglePoint;
+						
+						Crc.Combine(UPCGActorHelpers::ComputeHashFromActorTagsAndReference(Owner, /*bIncludeTags=*/true, bOutputActorReference));
+					}
+				}
 			}
 		}
 
 		const bool bDependsOnComponentData = Settings->Mode == EPCGGetDataFromActorMode::GetDataFromPCGComponent || Settings->Mode == EPCGGetDataFromActorMode::GetDataFromPCGComponentOrParseComponents;
 		const bool bDependsOnLocalComponentBounds = Settings->bComponentsMustOverlapSelf || !Settings->bGetDataOnAllGrids;
 
-		if (InComponent && bDependsOnComponentData && bDependsOnLocalComponentBounds)
+		if (PCGComponent && bDependsOnComponentData && bDependsOnLocalComponentBounds)
 		{
-			if (const UPCGData* LocalActorData = InComponent->GetActorPCGData())
+			if (const UPCGData* LocalActorData = PCGComponent->GetActorPCGData())
 			{
 				Crc.Combine(LocalActorData->GetOrComputeCrc(/*bFullDataCrc=*/false));
 			}

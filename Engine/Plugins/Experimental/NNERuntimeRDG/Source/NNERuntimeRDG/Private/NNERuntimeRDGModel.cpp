@@ -3,7 +3,7 @@
 #include "NNERuntimeRDGModel.h"
 
 #include "NNEHlslShadersLog.h"
-#include "NNERuntimeFormat.h"
+#include "NNERuntimeRDGDataFormat.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RHIGPUReadback.h"
@@ -13,7 +13,7 @@
 namespace UE::NNERuntimeRDG::Private
 {
 
-bool FModelInstanceRDG::LoadModel(TConstArrayView<uint8> ModelData, FNNERuntimeFormat& Format, int32 GuidAndVersionSize)
+bool FModelInstanceRDG::LoadModel(TConstArrayView<uint8> ModelData, FNNERuntimeRDGDataModelFormat& Format, int32 GuidAndVersionSize)
 {
 	TConstArrayView<uint8> ModelBuffer = { &(ModelData.GetData()[GuidAndVersionSize]), ModelData.Num() - GuidAndVersionSize };
 
@@ -36,17 +36,15 @@ bool FModelInstanceRDG::LoadModel(TConstArrayView<uint8> ModelData, FNNERuntimeF
 	OperatorInputTensorIndices.Empty();
 	OperatorOutputTensorIndices.Empty();
 
-	TensorIdxSpan = Format.Tensors.Num();
-
 	// Add tensors
 	for (int32 Idx = 0; Idx < Format.Tensors.Num(); ++Idx)
 	{
-		const FNNEFormatTensorDesc& FormatTensorDesc = Format.Tensors[Idx];
+		const FNNERuntimeRDGDataTensorDesc& FormatTensorDesc = Format.Tensors[Idx];
 
 		const NNE::FSymbolicTensorShape SymbolicShape = NNE::FSymbolicTensorShape::Make(FormatTensorDesc.Shape);
 		const NNE::FTensorDesc SymbolicTensor = NNE::FTensorDesc::Make(FormatTensorDesc.Name, SymbolicShape, FormatTensorDesc.DataType);
 
-		if (FormatTensorDesc.Type != ENNEFormatTensorType::Empty && FormatTensorDesc.DataType == ENNETensorDataType::None)
+		if (FormatTensorDesc.Type != ENNERuntimeRDGDataTensorType::Empty && FormatTensorDesc.DataType == ENNETensorDataType::None)
 		{
 			UE_LOG(LogNNERuntimeRDGHlsl, Error, TEXT("Tensor %s has invalid format: Data type None is reserved for empty tensors."), *SymbolicTensor.GetName());
 			return false;
@@ -54,25 +52,25 @@ bool FModelInstanceRDG::LoadModel(TConstArrayView<uint8> ModelData, FNNERuntimeF
 
 		AllSymbolicTensorDescs.Emplace(Idx, SymbolicTensor);
 
-		if (FormatTensorDesc.Type == ENNEFormatTensorType::Empty)
+		if (FormatTensorDesc.Type == ENNERuntimeRDGDataTensorType::Empty)
 		{
 			EmptyTensorIndices.Emplace(Idx);
 		}
-		else if (FormatTensorDesc.Type == ENNEFormatTensorType::Input)
+		else if (FormatTensorDesc.Type == ENNERuntimeRDGDataTensorType::Input)
 		{
 			InputTensorIndices.Emplace(Idx);
 			InputSymbolicTensors.Emplace(SymbolicTensor);
 		}
-		else if (FormatTensorDesc.Type == ENNEFormatTensorType::Output)
+		else if (FormatTensorDesc.Type == ENNERuntimeRDGDataTensorType::Output)
 		{
 			OutputTensorIndices.Emplace(Idx);
 			OutputSymbolicTensors.Emplace(SymbolicTensor);
 		}
-		else if (FormatTensorDesc.Type == ENNEFormatTensorType::Intermediate)
+		else if (FormatTensorDesc.Type == ENNERuntimeRDGDataTensorType::Intermediate)
 		{
 			IntermediateTensorIndices.Emplace(Idx);
 		}
-		else if (FormatTensorDesc.Type == ENNEFormatTensorType::Initializer)
+		else if (FormatTensorDesc.Type == ENNERuntimeRDGDataTensorType::Initializer)
 		{
 			WeightTensorIndices.Emplace(Idx);
 			if (!SymbolicTensor.GetShape().IsConcrete())
@@ -95,7 +93,7 @@ bool FModelInstanceRDG::LoadModel(TConstArrayView<uint8> ModelData, FNNERuntimeF
 
 			WeightRDG.SetPreparedData(DataView);
 		}
-		checkf(FormatTensorDesc.Type != ENNEFormatTensorType::None, TEXT("Unsupported tensor type None"));
+		checkf(FormatTensorDesc.Type != ENNERuntimeRDGDataTensorType::None, TEXT("Unsupported tensor type None"));
 	}
 
 	// Loop over all operators in the model and store tensor indices for input/output
@@ -108,17 +106,47 @@ bool FModelInstanceRDG::LoadModel(TConstArrayView<uint8> ModelData, FNNERuntimeF
 	return true;
 }
 
+TConstArrayView<NNE::FTensorDesc> FModelInstanceRDG::GetInputTensorDescs() const
+{
+	return InputSymbolicTensors;
+}
 
+TConstArrayView<NNE::FTensorDesc> FModelInstanceRDG::GetOutputTensorDescs() const
+{
+	return OutputSymbolicTensors;
+}
+
+TConstArrayView<NNE::FTensorShape> FModelInstanceRDG::GetInputTensorShapes() const
+{
+	return InputTensorShapes;
+}
+
+TConstArrayView<NNE::FTensorShape> FModelInstanceRDG::GetOutputTensorShapes() const
+{
+	return OutputTensorShapes;
+}
 
 FModelInstanceRDG::ESetInputTensorShapesStatus FModelInstanceRDG::SetInputTensorShapes(TConstArrayView<NNE::FTensorShape> InInputShapes)
 {
 	OutputTensorShapes.Reset(OutputTensorIndices.Num());
 
 	//Verify input shape are valid for the model and set InputTensorShapes
-	if (ESetInputTensorShapesStatus Status = FModelInstanceBase<NNE::IModelInstanceRDG>::SetInputTensorShapes(InInputShapes); Status != ESetInputTensorShapesStatus::Ok)
+	InputTensorShapes.Reset(InInputShapes.Num());
+	if (InInputShapes.Num() != InputSymbolicTensors.Num())
 	{
-		return Status;
+		UE_LOG(LogNNERuntimeRDGHlsl, Error, TEXT("Number of input shapes does not match number of input tensors"));
+		return ESetInputTensorShapesStatus::Fail;
 	}
+	for (int32 i = 0; i < InInputShapes.Num(); ++i)
+	{
+		const NNE::FTensorDesc SymbolicDesc = InputSymbolicTensors[i];
+		if (!InInputShapes[i].IsCompatibleWith(SymbolicDesc.GetShape()))
+		{
+			UE_LOG(LogNNERuntimeRDGHlsl, Error, TEXT("Input shape does not match input tensor %s of index %d"), *SymbolicDesc.GetName(), i);
+			return ESetInputTensorShapesStatus::Fail;
+		}
+	}
+	InputTensorShapes = InInputShapes;
 
 	//Allocate and prime all AllTensorRDGRefs with concrete shapes defaulting variables dimension to 1 if needed
 	AllTensorRDGRefs.Reserve(AllSymbolicTensorDescs.Num());

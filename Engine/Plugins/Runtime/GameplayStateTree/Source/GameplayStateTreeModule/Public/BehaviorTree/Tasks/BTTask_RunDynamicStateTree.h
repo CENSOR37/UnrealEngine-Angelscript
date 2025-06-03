@@ -25,7 +25,7 @@ public:
 
 	GAMEPLAYSTATETREEMODULE_API static bool SetDynamicStateTree(UBehaviorTreeComponent& OwnerComp, FGameplayTag InInjectTag, const FStateTreeReference& InStateTree, const FSetContextDataDelegate& InSetContextDataDelegate, float InInterval, float InRandomDeviation, UBTCompositeNode* OptionalStartNode = nullptr);
 
-	GAMEPLAYSTATETREEMODULE_API FGameplayTag GetInjectionTag() const { return InjectionTag; }
+	FGameplayTag GetInjectionTag() const { return InjectionTag; }
 
 protected:
 	GAMEPLAYSTATETREEMODULE_API UBTTask_RunDynamicStateTree(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
@@ -38,6 +38,10 @@ protected:
 	GAMEPLAYSTATETREEMODULE_API virtual void OnTaskFinished(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, EBTNodeResult::Type TaskResult) override;
 
 	void SetStateTreeToRun(UBehaviorTreeComponent& OwnerComp, const FStateTreeReference& StateTreeToRun, const FSetContextDataDelegate& SetContextDelegate, float Interval, float RandomDeviation);
+
+#if WITH_EDITOR
+	GAMEPLAYSTATETREEMODULE_API const UObject* GetAssociatedAsset(TOptional<FBehaviorTreeNodeDebugContext> DebugContext) const override;
+#endif //WITH_EDITOR
 
 	UPROPERTY(Transient)
 	FStateTreeReference StateTreeRef;

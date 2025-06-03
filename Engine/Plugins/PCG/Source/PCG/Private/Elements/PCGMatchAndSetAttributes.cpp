@@ -5,9 +5,10 @@
 #include "PCGContext.h"
 #include "PCGParamData.h"
 #include "PCGPin.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Elements/Metadata/PCGMetadataElementCommon.h"
 #include "Helpers/PCGBlueprintHelpers.h"
+#include "Helpers/PCGHelpers.h"
 #include "Helpers/PCGPointDataPartition.h"
 #include "Metadata/PCGMetadataAttributeTpl.h"
 #include "Metadata/PCGMetadataAttributeTraits.h"
@@ -29,6 +30,22 @@ namespace PCGMatchAndSetAttributesConstants
 	const FName MaxDistanceLabel = TEXT("Max Match Distance");
 }
 
+UPCGMatchAndSetAttributesSettings::UPCGMatchAndSetAttributesSettings()
+{
+	// Weight attribute is None by default
+	WeightAttribute.SetAttributeName(NAME_None);
+	
+	// The match attribute will be @Last, but leave None for not new object as it was the previous default.
+	if (PCGHelpers::IsNewObjectAndNotDefault(this))
+	{
+		MatchAttribute.SetAttributeName(PCGMetadataAttributeConstants::LastAttributeName);
+	}
+	else
+	{
+		MatchAttribute.SetAttributeName(NAME_None);
+	}
+}
+
 #if WITH_EDITOR
 FName UPCGMatchAndSetAttributesSettings::GetDefaultNodeName() const
 {
@@ -42,7 +59,7 @@ FText UPCGMatchAndSetAttributesSettings::GetDefaultNodeTitle() const
 
 FText UPCGMatchAndSetAttributesSettings::GetNodeTooltipText() const
 {
-	return LOCTEXT("NodeTooltip", "Matches or randomly assigns values from the Attribute Set to the input data");
+	return LOCTEXT("NodeTooltip", "Matches or randomly assigns values from the Attribute Set to the input data. Supports N (input):1 (match data), or N:N configurations.");
 }
 
 void UPCGMatchAndSetAttributesSettings::ApplyDeprecationBeforeUpdatePins(UPCGNode* InOutNode, TArray<TObjectPtr<UPCGPin>>& InputPins, TArray<TObjectPtr<UPCGPin>>& OutputPins)
@@ -81,8 +98,8 @@ TArray<FPCGPinProperties> UPCGMatchAndSetAttributesSettings::InputPinProperties(
 
 	PinProperties.Emplace(PCGMatchAndSetAttributesConstants::MatchDataLabel, 
 		EPCGDataType::Param, 
-		/*bAllowMultipleConnection=*/false, 
-		/*bAllowMultipleData=*/false,
+		/*bAllowMultipleConnection=*/true,
+		/*bAllowMultipleData=*/true,
 		LOCTEXT("MatchDataTooltip", "Input containing the data to match to, then copy the accompanying attribute values")
 	);
 
@@ -90,7 +107,7 @@ TArray<FPCGPinProperties> UPCGMatchAndSetAttributesSettings::InputPinProperties(
 	{
 		PinProperties.Emplace(PCGMatchAndSetAttributesConstants::MaxDistanceLabel,
 			EPCGDataType::PointOrParam,
-			/*bAllowMultipleConnections=*/false,
+			/*bAllowMultipleConnections=*/true,
 			/*bAllowMultipleData=*/true,
 			LOCTEXT("MaxDistanceTooltip", "Input containing the maximum distance allowed for nearest search, selected by the Max Distance Attribute.")
 		);
@@ -275,7 +292,7 @@ public:
 			MatchingVK->Value.AddEntry(EntryKey, Weight);
 		}
 
-#ifdef WITH_EDITOR
+#if WITH_EDITOR
 		// Check for empty entries
 		const bool bHasEmptyEntries = Algo::AnyOf(PartitionData, [](const TPair<PCGMetadataValueKey, AttributeSetPartitionEntry>& PartitionEntry) { return PartitionEntry.Value.TotalWeight == 0; });
 		if (bHasEmptyEntries)
@@ -539,12 +556,12 @@ private:
 class FPCGMatchAndSetPartition : public FPCGDataPartitionBase<FPCGMatchAndSetPartition, PCGMetadataValueKey>
 {
 public:
-	FPCGMatchAndSetPartition(FPCGContext* InContext, const UPCGMatchAndSetAttributesSettings* InSettings, const UPCGComponent* InSourceComponent, const UPCGParamData* InParamData) 
+	FPCGMatchAndSetPartition(FPCGContext* InContext, const UPCGMatchAndSetAttributesSettings* InSettings, const IPCGGraphExecutionSource* InExecutionSource, const UPCGParamData* InParamData) 
 		: FPCGDataPartitionBase<FPCGMatchAndSetPartition, PCGMetadataValueKey>()
 		, Context(InContext)
 		, Settings(InSettings)
 		, ParamData(InParamData)
-		, SourceComponent(InSourceComponent)
+		, ExecutionSource(InExecutionSource)
 	{
 	}
 
@@ -560,9 +577,9 @@ public:
 		AttributeSetPartition.Initialize(Context,
 			ParamData,
 			Settings->bMatchAttributes,
-			Settings->MatchAttribute,
+			Settings->MatchAttribute.CopyAndFixLast(ParamData).GetName(),
 			Settings->bUseWeightAttribute,
-			Settings->WeightAttribute,
+			Settings->WeightAttribute.CopyAndFixLast(ParamData).GetName(),
 			Settings->bFindNearest,
 			Settings->MaxDistanceMode,
 			&Settings->MaxDistanceForNearestMatch);
@@ -629,6 +646,19 @@ public:
 		TArray<EPCGMetadataTypes> ParamAttributeTypes;
 		ParamData->ConstMetadata()->GetAttributes(ParamAttributeNames, ParamAttributeTypes);
 
+		const FPCGAttributePropertyInputSelector MatchAttributeSelector = Settings->MatchAttribute.CopyAndFixLast(ParamData);
+		const FPCGAttributePropertyInputSelector WeightAttributeSelector = Settings->WeightAttribute.CopyAndFixLast(ParamData);
+
+		// Validate that the selector are basic attributes
+		if (!MatchAttributeSelector.IsBasicAttribute() || !WeightAttributeSelector.IsBasicAttribute())
+		{
+			PCGLog::LogWarningOnGraph(FText::Format(LOCTEXT("NotBasicAttribute", "Match attribute {0} and/or weight attribute {1} are not basic attributes. Not yet supported, we will only use the basic attribute."),
+				MatchAttributeSelector.GetDisplayText(), WeightAttributeSelector.GetDisplayText()), Context);
+		}
+
+		const FName MatchAttribute = MatchAttributeSelector.GetName();
+		const FName WeightAttribute = WeightAttributeSelector.GetName();
+
 		UPCGMetadata* OutMetadata = OutData->MutableMetadata();
 		check(OutMetadata);
 
@@ -636,8 +666,8 @@ public:
 		{
 			const FName AttributeName = ParamAttributeNames[AttributeIndex];
 
-			if ((Settings->bMatchAttributes && AttributeName == Settings->MatchAttribute) ||
-				(Settings->bUseWeightAttribute && AttributeName == Settings->WeightAttribute))
+			if ((Settings->bMatchAttributes && AttributeName == MatchAttribute) ||
+				(Settings->bUseWeightAttribute && AttributeName == WeightAttribute))
 			{
 				continue;
 			}
@@ -647,10 +677,41 @@ public:
 			FPCGMetadataAttributeBase* PointAttribute = OutMetadata->GetMutableAttribute(AttributeName);
 			if (PointAttribute && PointAttribute->GetTypeId() != ParamAttribute->GetTypeId())
 			{
-				OutMetadata->DeleteAttribute(AttributeName);
-				PointAttribute = nullptr;
+				bool bShouldDeleteAttribute = true;
+
+				// If we're in the unmatched case, we'll have to cast the attribute if possible.
+				// Otherwise, log a warning, since we don't want data loss here.
+				if (Settings->bMatchAttributes && Settings->bKeepUnmatched)
+				{
+					if (PCG::Private::IsBroadcastableOrConstructible(PointAttribute->GetTypeId(), ParamAttribute->GetTypeId()))
+					{
+						if (OutMetadata->ChangeAttributeType(AttributeName, ParamAttribute->GetTypeId()))
+						{
+							bShouldDeleteAttribute = false;
+
+							// ChangeAttributeType will delete the attribute PointAttribute points to so we need to requery it.
+							PointAttribute = OutMetadata->GetMutableAttribute(AttributeName);
+
+							if (Settings->bWarnOnAttributeCast)
+							{
+								PCGE_LOG_C(Warning, GraphAndLog, Context, FText::Format(LOCTEXT("OperationRequiredAttributeCast", "Attribute '{0}' was cast to the match data type because of the 'Keep Unmatched' option. This warning can be turned off in the settings."), FText::FromName(AttributeName)));
+							}
+						}
+					}
+					else
+					{
+						PCGE_LOG_C(Warning, GraphAndLog, Context, FText::Format(LOCTEXT("CannotReuseDifferentTypedAttribute", "Attribute '{0}' on output data has a different type vs. the match data, and will reset the values of 'Keep Unmatched' data."), FText::FromName(AttributeName)));
+					}
+				}
+				
+				if(bShouldDeleteAttribute)
+				{
+					OutMetadata->DeleteAttribute(AttributeName);
+					PointAttribute = nullptr;
+				}
 			}
 
+			// In most cases, the attribute didn't exist or we're not keeping the unmatched entries, so just create a new attribute.
 			if (!PointAttribute)
 			{
 				PointAttribute = OutMetadata->CopyAttribute(ParamAttribute, AttributeName, /*bKeepParent=*/false, /*bCopyEntries=*/false, /*bCopyValues=*/false);
@@ -673,15 +734,15 @@ public:
 			return false;
 		}
 
-		const UPCGPointData* InPointData = Cast<const UPCGPointData>(InData);
-		SetupWeights(NumElements, InPointData ? &InPointData->GetPoints() : nullptr);
+		const UPCGBasePointData* InPointData = Cast<const UPCGBasePointData>(InData);
+		SetupWeights(NumElements, InPointData);
 
 		return Weights.Num() == NumElements;
 	}
 
-	void SetupWeights(const int32 NumElements, const TArray<FPCGPoint>* Points) 
+	void SetupWeights(const int32 NumElements, const UPCGBasePointData* PointData)
 	{
-		check(!Points || NumElements == Points->Num());
+		check(!PointData || NumElements == PointData->GetNumPoints());
 
 		Weights.Reset(NumElements);
 
@@ -690,17 +751,18 @@ public:
 			Weights.SetNumUninitialized(NumElements);
 			InputWeightAccessor->GetRange<double>(Weights, 0, *InputAttributeKeys, EPCGAttributeAccessorFlags::AllowConstructible);
 		}
-		else if (Points)
+		else if (PointData)
 		{
+			const TConstPCGValueRange<int32> SeedRange = PointData->GetConstSeedValueRange();
 			// Generate a random value from the seed
-			for (const FPCGPoint& Point : *Points)
+			for (int32 Index = 0; Index < SeedRange.Num(); ++Index)
 			{
-				Weights.Add(UPCGBlueprintHelpers::GetRandomStreamFromPoint(Point, Settings, SourceComponent).FRand());
+				Weights.Add(PCGHelpers::GetRandomStreamFromSeed(SeedRange[Index], Settings, ExecutionSource).FRand());
 			}
 		}
 		else
 		{
-			FRandomStream RandomStream = UPCGBlueprintHelpers::GetRandomStreamFromPoint(FPCGPoint(), Settings, SourceComponent);
+			FRandomStream RandomStream = PCGHelpers::GetRandomStreamFromSeed(0, Settings, ExecutionSource);
 			for (int32 i = 0; i < NumElements; ++i)
 			{
 				Weights.Add(RandomStream.FRand());
@@ -717,9 +779,9 @@ public:
 	{
 		check(InData);
 
-		if (const UPCGPointData* InPointData = Cast<const UPCGPointData>(InData))
+		if (const UPCGBasePointData* InPointData = Cast<const UPCGBasePointData>(InData))
 		{
-			return InPointData->GetPoints().Num();
+			return InPointData->GetNumPoints();
 		}
 		else if (const UPCGMetadata* Metadata = InData->ConstMetadata())
 		{
@@ -734,9 +796,9 @@ public:
 	void Finalize(const UPCGData* InData, UPCGData* OutData)
 	{
 		check(InData && OutData);
-		if (const UPCGPointData* InPointData = Cast<const UPCGPointData>(InData))
+		if (const UPCGBasePointData* InPointData = Cast<const UPCGBasePointData>(InData))
 		{
-			FinalizeInternal(InPointData, static_cast<UPCGPointData*>(OutData), InPointData->GetPoints().Num());
+			FinalizeInternal(InPointData, static_cast<UPCGBasePointData*>(OutData), InPointData->GetNumPoints());
 		}
 		else if (const UPCGMetadata* Metadata = InData->ConstMetadata())
 		{
@@ -755,6 +817,20 @@ public:
 		UPCGMetadata* OutMetadata = OutData->MutableMetadata();
 		check(InMetadata && OutMetadata);
 
+		int32 NumWritten = 0;
+
+		FConstPCGPointValueRanges InRanges;
+		FPCGPointValueRanges OutRanges;
+				
+		if constexpr (std::is_same_v<T, UPCGBasePointData>)
+		{
+			const UPCGBasePointData* InPointData = Cast<UPCGBasePointData>(InData);
+			InRanges = FConstPCGPointValueRanges(InPointData);
+
+			UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(OutData);
+			OutRanges = FPCGPointValueRanges(OutPointData, /*bAllocate=*/false);
+		}
+
 		for (int32 Index = 0; Index < NumElements; ++Index)
 		{
 			int32 PartitionDataIndex = PartitionDataIndices[Index];
@@ -770,17 +846,20 @@ public:
 				PCGMetadataEntryKey PreviousKey = PCGMetadataEntryKey(Index);
 				PCGMetadataEntryKey NewEntry;
 
-				if constexpr (std::is_same_v<T, UPCGPointData>)
+				if constexpr (std::is_same_v<T, UPCGBasePointData>)
 				{
-					FPCGPoint& OutPoint = static_cast<UPCGPointData*>(OutData)->GetMutablePoints().Add_GetRef(static_cast<const UPCGPointData*>(InData)->GetPoints()[Index]);
-					PreviousKey = OutPoint.MetadataEntry;
+					OutRanges.SetFromValueRanges(NumWritten, InRanges, Index);
+
+					PreviousKey = OutRanges.MetadataEntryRange[NumWritten];
 
 					if (AttributeSetKey != PCGInvalidEntryKey)
 					{
-						OutPoint.MetadataEntry = OutMetadata->AddEntry(OutPoint.MetadataEntry);
+						OutRanges.MetadataEntryRange[NumWritten] = OutMetadata->AddEntry(OutRanges.MetadataEntryRange[NumWritten]);
 					}
 
-					NewEntry = OutPoint.MetadataEntry;
+					NewEntry = OutRanges.MetadataEntryRange[NumWritten];
+
+					++NumWritten;
 				}
 				else
 				{
@@ -801,6 +880,12 @@ public:
 				}
 			}
 		}
+
+		if constexpr (std::is_same_v<T, UPCGBasePointData>)
+		{
+			UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(OutData);
+			OutPointData->SetNumPoints(NumWritten);
+		}
 	}
 
 private:
@@ -808,7 +893,7 @@ private:
 	const UPCGMatchAndSetAttributesSettings* Settings = nullptr;
 	const UPCGParamData* ParamData = nullptr;
 	FPCGAttributeSetPartition AttributeSetPartition;
-	const UPCGComponent* SourceComponent = nullptr;
+	const IPCGGraphExecutionSource* ExecutionSource = nullptr;
 
 	// Per point data iteration data
 	TUniquePtr<const IPCGAttributeAccessor> InputAttributeAccessor;
@@ -828,6 +913,14 @@ FPCGMatchAndSetAttributesExecutionState::~FPCGMatchAndSetAttributesExecutionStat
 	}
 }
 
+FPCGMatchAndSetAttributesIterationState::~FPCGMatchAndSetAttributesIterationState()
+{
+	if (bIsPartitionOwner)
+	{
+		delete Partition;
+	}
+}
+
 bool FPCGMatchAndSetAttributesElement::PrepareDataInternal(FPCGContext* InContext) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGMatchAndSetAttributesElement::PrepareDataInternal);
@@ -841,16 +934,16 @@ bool FPCGMatchAndSetAttributesElement::PrepareDataInternal(FPCGContext* InContex
 	TArray<FPCGTaggedData> Inputs = InContext->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 	TArray<FPCGTaggedData>& Outputs = InContext->OutputData.TaggedData;
 	TArray<FPCGTaggedData> ParamDataInputs = InContext->InputData.GetInputsByPin(PCGMatchAndSetAttributesConstants::MatchDataLabel);
+	TArray<FPCGTaggedData> MaxDistanceDataInputs = InContext->InputData.GetInputsByPin(PCGMatchAndSetAttributesConstants::MaxDistanceLabel);
 
-	EPCGTimeSliceInitResult InitResult = TimeSlicedContext->InitializePerExecutionState([Settings, &ParamDataInputs, &Inputs](FPCGMatchAndSetAttributesElement::ContextType* Context, FPCGMatchAndSetAttributesExecutionState& OutState) -> EPCGTimeSliceInitResult
+	auto CreatePartition = [Settings, Context = TimeSlicedContext, &Inputs, &MaxDistanceDataInputs](const UPCGParamData* ParamData, const TArray<FPCGTaggedData>& PartitionInputs, int PartitionInputIndexIfSingle, FPCGMatchAndSetPartition*& OutPartition) -> EPCGTimeSliceInitResult
 	{
-		const UPCGParamData* ParamData = nullptr;
-
-		if (ParamDataInputs.Num() == 1)
+		if (PartitionInputs.IsEmpty())
 		{
-			ParamData = Cast<const UPCGParamData>(ParamDataInputs[0].Data);
+			return EPCGTimeSliceInitResult::NoOperation;
 		}
 
+		// Validate that the param data is valid
 		if (!ParamData)
 		{
 			if (Settings->bWarnIfNoMatchData)
@@ -861,44 +954,91 @@ bool FPCGMatchAndSetAttributesElement::PrepareDataInternal(FPCGContext* InContex
 			return EPCGTimeSliceInitResult::NoOperation;
 		}
 
+		FPCGMatchAndSetPartition* Partition = new FPCGMatchAndSetPartition(Context, Settings, Context->ExecutionSource.Get(), ParamData);
+		check(Partition);
+
 		// If there are provided max distance entries, we should have either 1 or the same cardinality as the inputs
 		TMap<const UPCGData*, const UPCGData*> InputToMaxDistanceMapping;
 		if (Settings->MaxDistanceMode == EPCGMatchMaxDistanceMode::AttributeMaxDistance)
 		{
-			TArray<FPCGTaggedData> InputMaxDistanceData = Context->InputData.GetInputsByPin(PCGMatchAndSetAttributesConstants::MaxDistanceLabel);
+			check(PartitionInputs.Num() == 1 || MaxDistanceDataInputs.Num() == PartitionInputs.Num());
 
-			if (InputMaxDistanceData.Num() == Inputs.Num())
+			if (MaxDistanceDataInputs.Num() == 1)
 			{
-				for (int DataIndex = 0; DataIndex < Inputs.Num(); ++DataIndex)
+				for (int DataIndex = 0; DataIndex < PartitionInputs.Num(); ++DataIndex)
 				{
-					InputToMaxDistanceMapping.Add(Inputs[DataIndex].Data, InputMaxDistanceData[DataIndex].Data);
+					InputToMaxDistanceMapping.Add(PartitionInputs[DataIndex].Data, MaxDistanceDataInputs[0].Data);
 				}
 			}
-			else if (InputMaxDistanceData.Num() == 1)
+			else if (PartitionInputIndexIfSingle == INDEX_NONE && PartitionInputs.Num() == MaxDistanceDataInputs.Num())
 			{
-				for (int DataIndex = 0; DataIndex < Inputs.Num(); ++DataIndex)
+				for (int DataIndex = 0; DataIndex < PartitionInputs.Num(); ++DataIndex)
 				{
-					InputToMaxDistanceMapping.Add(Inputs[DataIndex].Data, InputMaxDistanceData[0].Data);
+					InputToMaxDistanceMapping.Add(PartitionInputs[DataIndex].Data, MaxDistanceDataInputs[DataIndex].Data);
 				}
+			}
+			else if(PartitionInputIndexIfSingle != INDEX_NONE && PartitionInputs.Num() == 1 && MaxDistanceDataInputs.IsValidIndex(PartitionInputIndexIfSingle))
+			{
+				InputToMaxDistanceMapping.Add(PartitionInputs[0].Data, MaxDistanceDataInputs[PartitionInputIndexIfSingle].Data);
 			}
 			else
 			{
-				PCGE_LOG_C(Error, GraphAndLog, Context, FText::Format(LOCTEXT("NoMatchingMaxDistanceData", "Invalid number of max distance providers for data; expected {0}, got {1}."), FText::AsNumber(Inputs.Num()), FText::AsNumber(InputMaxDistanceData.Num())));
+				delete Partition;
 				return EPCGTimeSliceInitResult::AbortExecution;
 			}
 		}
 
-		OutState.Partition = new FPCGMatchAndSetPartition(Context, Settings, Context->SourceComponent.Get(), ParamData);
-		check(OutState.Partition);
-
-		if (OutState.Partition->Initialize(InputToMaxDistanceMapping))
+		if (Partition->Initialize(InputToMaxDistanceMapping))
 		{
+			OutPartition = Partition;
 			return EPCGTimeSliceInitResult::Success;
 		}
 		else
 		{
-			PCGE_LOG_C(Warning, GraphAndLog, Context, LOCTEXT("CouldNotInitializeExecutionState", "Could not initialize per-execution timeslice state data"));
+			delete Partition;
 			return EPCGTimeSliceInitResult::AbortExecution;
+		}
+	};
+
+	EPCGTimeSliceInitResult InitResult = TimeSlicedContext->InitializePerExecutionState([Settings, &ParamDataInputs, &Inputs, &MaxDistanceDataInputs, &CreatePartition](FPCGMatchAndSetAttributesElement::ContextType* Context, FPCGMatchAndSetAttributesExecutionState& OutState) -> EPCGTimeSliceInitResult
+	{
+		if (ParamDataInputs.IsEmpty())
+		{
+			if (Settings->bWarnIfNoMatchData)
+			{
+				PCGE_LOG_C(Warning, GraphAndLog, Context, LOCTEXT("NoMatchData", "Must have exactly one Attribute Set to match against"));
+			}
+
+			return EPCGTimeSliceInitResult::NoOperation;
+		}
+
+		if(ParamDataInputs.Num() != 1 && ParamDataInputs.Num() != Inputs.Num())
+		{
+			PCGLog::InputOutput::LogInvalidCardinalityError(PCGPinConstants::DefaultInputLabel, PCGMatchAndSetAttributesConstants::MatchDataLabel, Context);
+			return EPCGTimeSliceInitResult::AbortExecution;
+		}
+
+		if (Settings->MaxDistanceMode == EPCGMatchMaxDistanceMode::AttributeMaxDistance && MaxDistanceDataInputs.Num() != Inputs.Num() && MaxDistanceDataInputs.Num() != 1)
+		{
+			PCGLog::InputOutput::LogInvalidCardinalityError(PCGPinConstants::DefaultInputLabel, PCGMatchAndSetAttributesConstants::MaxDistanceLabel, Context);
+			return EPCGTimeSliceInitResult::AbortExecution;
+		}
+
+		// We will create a partition here only in the N:1 case.
+		if (ParamDataInputs.Num() == 1)
+		{
+			EPCGTimeSliceInitResult Result = CreatePartition(Cast<const UPCGParamData>(ParamDataInputs[0].Data), Inputs, -1, OutState.Partition);
+
+			if(Result == EPCGTimeSliceInitResult::AbortExecution)
+			{
+				PCGE_LOG_C(Warning, GraphAndLog, Context, LOCTEXT("CouldNotInitializeExecutionState", "Could not initialize per-execution timeslice state data"));
+			}
+
+			return Result;
+		}
+		else
+		{
+			return EPCGTimeSliceInitResult::Success;
 		}
 	});
 
@@ -913,8 +1053,9 @@ bool FPCGMatchAndSetAttributesElement::PrepareDataInternal(FPCGContext* InContex
 		return true;
 	}
 
-	TimeSlicedContext->InitializePerIterationStates(Inputs.Num(), [&Inputs, &Outputs, InContext](FPCGMatchAndSetAttributesIterationState& OutState, const FPCGMatchAndSetAttributesExecutionState&, const uint32 IterationIndex) -> EPCGTimeSliceInitResult
+	TimeSlicedContext->InitializePerIterationStates(Inputs.Num(), [&Inputs, &ParamDataInputs, &Outputs, InContext, &CreatePartition](FPCGMatchAndSetAttributesIterationState& OutState, const FPCGMatchAndSetAttributesExecutionState& ExecutionState, const uint32 IterationIndex) -> EPCGTimeSliceInitResult
 	{
+		// Create output data
 		FPCGTaggedData& Output = Outputs.Add_GetRef(Inputs[IterationIndex]);
 
 		OutState.InData = Inputs[IterationIndex].Data;
@@ -924,11 +1065,41 @@ bool FPCGMatchAndSetAttributesElement::PrepareDataInternal(FPCGContext* InContex
 			return EPCGTimeSliceInitResult::NoOperation;
 		}
 
-		if (const UPCGPointData* InPointData = Cast<const UPCGPointData>(OutState.InData))
+		// Create or assign partition as needed
+		if (ParamDataInputs.Num() == 1)
 		{
-			UPCGPointData* OutPointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(InContext);
-			OutPointData->InitializeFromData(InPointData);
-			OutPointData->GetMutablePoints().Reserve(InPointData->GetPoints().Num());
+			OutState.Partition = ExecutionState.Partition;
+			OutState.bIsPartitionOwner = false;
+		}
+		else
+		{
+			EPCGTimeSliceInitResult Result = CreatePartition(Cast<const UPCGParamData>(ParamDataInputs[IterationIndex].Data), { Inputs[IterationIndex] }, IterationIndex, OutState.Partition);
+			if (Result == EPCGTimeSliceInitResult::Success)
+			{
+				OutState.bIsPartitionOwner = true;
+			}
+			else
+			{
+				if (Result == EPCGTimeSliceInitResult::AbortExecution)
+				{
+					PCGE_LOG_C(Warning, GraphAndLog, InContext, LOCTEXT("CouldNotInitializeStateData", "Could not initialize timeslice state data"));
+				}
+				
+				return Result;
+			}
+		}
+
+		if (const UPCGBasePointData* InPointData = Cast<const UPCGBasePointData>(OutState.InData))
+		{
+			UPCGBasePointData* OutPointData = FPCGContext::NewPointData_AnyThread(InContext);
+
+			FPCGInitializeFromDataParams InitializeFromDataParams(InPointData);
+			InitializeFromDataParams.bInheritSpatialData = false;
+			OutPointData->InitializeFromDataWithParams(InitializeFromDataParams);
+			OutPointData->SetNumPoints(InPointData->GetNumPoints());
+			OutPointData->AllocateProperties(InPointData->GetAllocatedProperties() | EPCGPointNativeProperties::MetadataEntry);
+			OutPointData->CopyUnallocatedPropertiesFrom(InPointData);
+
 			OutState.OutData = OutPointData;
 		}
 		else if (const UPCGParamData* InParamData = Cast<const UPCGParamData>(OutState.InData))
@@ -988,7 +1159,7 @@ bool FPCGMatchAndSetAttributesElement::ExecuteInternal(FPCGContext* InContext) c
 		check(InitResult == EPCGTimeSliceInitResult::Success);
 
 		// Run the execution until the time slice is finished. We actually don't care about the max index since we won't select anything.
-		return ExecState.Partition->SelectMultiple(*Context, IterState.InData, IterState.CurrentIndex, /*MaxIndex*/ 0, IterState.OutData);
+		return IterState.Partition->SelectMultiple(*Context, IterState.InData, IterState.CurrentIndex, /*MaxIndex*/ 0, IterState.OutData);
 	});
 }
 

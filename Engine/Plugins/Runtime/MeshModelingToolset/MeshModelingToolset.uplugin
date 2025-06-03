@@ -44,6 +44,11 @@
 			"Name": "ModelingOperatorsEditorOnly",
 			"Type": "Editor",
 			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "SkeletalMeshModifiers",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
 		}
 	],
 	"Plugins": [
@@ -57,7 +62,11 @@
 		},
 		{
 			"Name": "PlanarCut",
-			"Enabled":  true
+			"Enabled": true
+		},
+		{
+			"Name": "GeometryCache",
+			"Enabled": true
 		}
 	]
 }

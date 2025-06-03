@@ -14,7 +14,6 @@
 #include "Misc/EnumClassFlags.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "Stats/StatsCommon.h"
 #include "Trace/Detail/Channel.h"
 #include "Trace/Detail/Channel.inl"
@@ -26,7 +25,7 @@
 #include "UObject/UObjectBase.h"
 #include "UObject/UObjectMarks.h"
 #include "UObject/ObjectFwd.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 class UClass;
 class UObject;
@@ -183,6 +182,10 @@ public:
 		UE_AUTORTFM_ONCOMMIT(this)
 		{
 			AtomicallySetFlags(RF_MirroredGarbage);
+
+			// If we explicitly marked the object as garbage, remove the async flag so it's visible to the GC
+			AtomicallyClearInternalFlags(EInternalObjectFlags::Async);
+
 			GUObjectArray.IndexToObject(InternalIndex)->SetGarbage();
 		};
 	}
@@ -481,7 +484,7 @@ public:
 	 *
 	 * @return The VersePath of the object
 	 */
-	COREUOBJECT_API virtual UE::Core::FVersePath GetVersePath() const;
+	UE_INTERNAL COREUOBJECT_API virtual UE::Core::FVersePath GetVersePath() const;
 
 	/** 
 	 * Legacy function, has the same behavior as GetPackage
@@ -777,7 +780,7 @@ public:
 	FORCEINLINE TStatId GetStatID(bool bForDeferredUse = false) const
 	{
 		TStatId Result{};
-		AutoRTFM::Open([&]
+		UE_AUTORTFM_OPEN
 		{
 #if STATS
 			const TStatId& StatID = GUObjectArray.IndexToObject(InternalIndex)->StatID;
@@ -805,7 +808,7 @@ public:
 #else
 			Result = TStatId(); // not doing stats at the moment, or ever
 #endif // STATS
-		});
+		};
 		return Result;
 	}
 
@@ -924,6 +927,19 @@ FORCEINLINE FString GetFullNameSafe(const UObjectBaseUtility* Object)
  */
 COREUOBJECT_API UClass* GetParentNativeClass(UClass* Class);
 
+/** 
+* Returns the TopMost non-native parent class of the supplied class.
+* 
+* @param Class - The class used to find its TopMost non-native parent class.
+* @param bAllowReturnNativeClass - If supplied class is native, it will be returned.
+*
+* @return
+*	- TopMost non-native parent class found in the hierarchy.
+*	- Class if the supplied Class is already native and bAllowReturnNativeClass is true.
+*	- nullptr if the supplied class is already native and bAllowReturnNativeClass is false.
+*/
+COREUOBJECT_API UClass* GetTopMostNonNativeClass(UClass* Class, bool bAllowReturnNativeClass);
+
 #if !defined(USE_LIGHTWEIGHT_UOBJECT_STATS_FOR_HITCH_DETECTION)
 #define USE_LIGHTWEIGHT_UOBJECT_STATS_FOR_HITCH_DETECTION (1)
 #endif
@@ -943,7 +959,7 @@ public:
 	 */
 	FORCEINLINE_STATS FScopeCycleCounterUObject(const UObjectBaseUtility *Object)
 	{
-		AutoRTFM::Open([&]
+		UE_AUTORTFM_OPEN
 		{
 			if (Object)
 			{
@@ -962,7 +978,7 @@ public:
 				}
 #endif
 			}
-		});
+		};
 
 		AutoRTFM::PushOnAbortHandler(this, [this](){ this->Stop(); });
 	}
@@ -971,7 +987,7 @@ public:
 	 */
 	FORCEINLINE_STATS FScopeCycleCounterUObject(const UObjectBaseUtility *Object, TStatId OtherStat)
 	{
-		AutoRTFM::Open([&]
+		UE_AUTORTFM_OPEN
 		{
 			if (Object)
 			{
@@ -993,7 +1009,7 @@ public:
 				}
 #endif
 			}
-		});
+		};
 
 		AutoRTFM::PushOnAbortHandler(this, [this](){ this->Stop(); });
 	}
@@ -1008,10 +1024,10 @@ public:
 	FORCEINLINE_STATS ~FScopeCycleCounterUObject()
 	{
 		AutoRTFM::PopOnAbortHandler(this);
-		AutoRTFM::Open([&]
+		UE_AUTORTFM_OPEN
 		{
 			Stop();
-		});
+		};
 	}
 };
 
@@ -1019,7 +1035,7 @@ public:
 #define SCOPE_CYCLE_UOBJECT(Name, Object) \
 	FScopeCycleCounterUObject ObjCycleCount_##Name(Object);
 
-#elif ENABLE_STATNAMEDEVENTS
+#elif UE_USE_LIGHTWEIGHT_STATS
 
 class FScopeCycleCounterUObject
 {
@@ -1036,7 +1052,7 @@ public:
 #endif
 	{
 #if ENABLE_STATNAMEDEVENTS_UOBJECT && CPUPROFILERTRACE_ENABLED
-		AutoRTFM::Open([&]
+		UE_AUTORTFM_OPEN
 		{
 			if (GCycleStatsShouldEmitNamedEvents && UE_TRACE_CHANNELEXPR_IS_ENABLED(CpuChannel) && Object)
 			{
@@ -1047,7 +1063,7 @@ public:
 					FCpuProfilerTrace::OutputBeginDynamicEvent(ObjectStatId.StatString);
 				}
 			}
-		});
+		};
 
 		if(bPop)
 		{
@@ -1064,15 +1080,15 @@ public:
 	FORCEINLINE_STATS ~FScopeCycleCounterUObject()
 	{
 #if ENABLE_STATNAMEDEVENTS_UOBJECT && CPUPROFILERTRACE_ENABLED
-		AutoRTFM::PopOnAbortHandler(this);
-
-		AutoRTFM::Open([&]
+		if (bPop)
 		{
-			if (bPop)
+			AutoRTFM::PopOnAbortHandler(this);
+
+			UE_AUTORTFM_OPEN
 			{
 				FCpuProfilerTrace::OutputEndEvent();
-			}
-		});
+			};
+		}
 #endif
 	}
 };
@@ -1096,10 +1112,10 @@ public:
 	{
 		if (GHitchDetected &&  StatObject)
 		{
-			AutoRTFM::Open([&]
+			UE_AUTORTFM_OPEN
 			{
 				ReportHitch();
-			});
+			};
 		}
 	}
 
@@ -1129,8 +1145,4 @@ public:
 	#ifdef PRAGMA_ENABLE_SHADOW_VARIABLE_WARNINGS
 		PRAGMA_ENABLE_SHADOW_VARIABLE_WARNINGS
 	#endif
-#endif
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
 #endif

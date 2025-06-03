@@ -23,6 +23,7 @@
 #include "RHIImmutableSamplerState.h"
 #include "RHIStrings.h"
 #include "RHITextureReference.h"
+#include "RHIAllocators.h"
 
 static_assert(sizeof(FRayTracingGeometryInstance) <= 104,
 	"Ray tracing instance descriptor is expected to be no more than 104 bytes, as there may be a very large number of them.");
@@ -405,6 +406,14 @@ void RHIInit(bool bHasEditorToken)
 		}
 	}
 #endif
+
+	// Set CSV profiler metadata so every capture can see this
+	// GDynamicRHI is checked above
+	CSV_METADATA(TEXT("VerbatimRHIName"), GDynamicRHI->GetName());
+	// there's already an unfortunate precedent to concoct RHIName for PCD3D_ES31 and such platforms
+	CSV_METADATA(TEXT("RHIName"), GMaxRHIFeatureLevel == ERHIFeatureLevel::ES3_1 ? *(FString(GDynamicRHI->GetName()) + TEXT("_ES31")) : GDynamicRHI->GetName());
+	CSV_METADATA(TEXT("RHIFeatureLevel"), *LexToString(GMaxRHIFeatureLevel));
+	CSV_METADATA(TEXT("ShaderPlatform"), *LexToString(GetFeatureLevelShaderPlatform(GMaxRHIFeatureLevel)));
 }
 
 void RHIPostInit(const TArray<uint32>& InPixelFormatByteWidth)
@@ -797,6 +806,14 @@ void FDefaultRHIRenderQueryPool::ReleaseQuery(TRefCountPtr<FRHIRenderQuery>&& Qu
 FRenderQueryPoolRHIRef RHICreateRenderQueryPool(ERenderQueryType QueryType, uint32 /* unused NumQueries */)
 {
 	return new FDefaultRHIRenderQueryPool(QueryType);
+}
+
+FRHITransition* RHICreateTransition(const FRHITransitionCreateInfo& CreateInfo)
+{
+	// Placement create the transition on the heap.
+	FRHITransition* Transition = new (FRHICmdListBaseLinearAllocator::Malloc(FRHITransition::GetTotalAllocationSize(), (uint32)FRHITransition::GetAlignment())) FRHITransition(CreateInfo.SrcPipelines, CreateInfo.DstPipelines, CreateInfo.Flags);
+	GDynamicRHI->RHICreateTransition(Transition, CreateInfo);
+	return Transition;
 }
 
 void FDynamicRHI::RHICheckViewportHDRStatus(FRHIViewport* Viewport)

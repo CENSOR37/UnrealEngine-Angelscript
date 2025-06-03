@@ -158,3 +158,78 @@ namespace IElectraDecoderOption
 	 */
 	const TCHAR* const DecoderConfigurationRecord = TEXT("dcr");
 }
+
+
+
+/**
+ * This namespace contains constant names that describe an decoder format.
+ */
+namespace IElectraDecoderFormatInfo
+{
+	/**
+	 * FVariant(bool) : true - The format uses only keyframes.
+	 *
+	 * Indicates that this format encodes every frame as a keyframe and no delta frames.
+	 * This is used with video decoders only. Audio is assumed to be keyframe-only.
+	 * The absence of this on a video decoder or a value of 'false' implies that delta frames are used.
+	 */
+	const TCHAR* const IsEveryFrameKeyframe = TEXT("is_only_keyframes");
+
+	/**
+	 * FVariant(String)
+	 *
+	 * A human readable string of the format to be decoded.
+	 */
+	const TCHAR* const HumanReadableFormatName = TEXT("human_readable_format_name");
+}
+
+
+
+/**
+ * This namespace contains constant names that describe bitstream processor values.
+ */
+namespace IElectraDecoderBitstreamProcessorInfo
+{
+	/**
+	 * FVariant(uint8)
+	 *
+	 * Number of luminance bits.
+	 */
+	const TCHAR* const NumBitsLuma = TEXT("num_bits_luma");
+
+	/**
+	 * FVariant(FCommonColorimetry)
+	 *
+	 * Colorimetry information in standard MPEG definition.
+	 */
+	const TCHAR* const CommonColorimetry = TEXT("common_colorimetry");
+
+	/**
+	 * FVariant(FCommonPictureTiming)
+	 *
+	 * Timing from a bitstream SEI message.
+	 */
+	const TCHAR* const CommonPictureTiming = TEXT("common_pic_timing");
+
+	/**
+	 * FVariant(FSEImastering_display_colour_volume)
+	 *
+	 * Mastering display colour volume from bitstream SEI message
+	 */
+	const TCHAR* const SeiMasteringDisplayColorVolume = TEXT("sei_mdcv");
+
+	/**
+	 * FVariant(FSEIcontent_light_level_info)
+	 *
+	 * Content light level info from bitstream SEI message
+	 */
+	const TCHAR* const SeiContentLightLeveInfo = TEXT("sei_clli");
+
+	/**
+	 * FVariant(FSEIalternative_transfer_characteristics)
+	 *
+	 * Alternate transfer characterisctics from bitstream SEI message
+	 */
+	const TCHAR* const SeiAlternateTransferCharacteristics = TEXT("sei_altc");
+
+}

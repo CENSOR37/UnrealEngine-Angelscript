@@ -17,12 +17,14 @@
 #include "OptimusCoreNotify.h"
 #include "OptimusDeformer.h"
 #include "OptimusNode.h"
+#include "OptimusNode_Comment.h"
 #include "OptimusNodeGraph.h"
 #include "OptimusFunctionNodeGraph.h"
 
 #include "Animation/DebugSkelMeshComponent.h"
 #include "AnimationEditorPreviewActor.h"
 #include "Engine/StaticMeshActor.h"
+#include "FindInDeformer.h"
 #include "Framework/Commands/GenericCommands.h"
 #include "GraphEditor.h"
 #include "IAssetFamily.h"
@@ -53,7 +55,11 @@
 #include "OptimusEditorStyle.h"
 #include "Toolkits/ToolkitManager.h"
 #include "EditorViewportClient.h"
-
+#include "GraphEditorActions.h"
+#include "OptimusEditorGraphNode_Comment.h"
+#include "OptimusEditorGraphSchemaActions.h"
+#include "OptimusEditorHelpers.h"
+#include "ScopedTransaction.h"
 
 #define LOCTEXT_NAMESPACE "OptimusEditor"
 
@@ -114,6 +120,9 @@ void FOptimusEditor::Construct(
 		DeformerObject, UOptimusEditorGraph::StaticClass(), NAME_None, 
 		RF_Transient);
 	EditorGraph->Schema = UOptimusEditorGraphSchema::StaticClass();
+	
+	// Used to query the size of slate node widgets
+	EditorGraph->WeakEditor = SharedThis(this);
 
 	constexpr bool bCreateDefaultStandaloneMenu = true;
 	constexpr bool bCreateDefaultToolbar = true;
@@ -284,7 +293,7 @@ bool FOptimusEditor::SetEditGraph(UOptimusNodeGraph* InNodeGraph)
 		float Zoom;
 		if (InNodeGraph->GetViewLocationAndZoom(Location, Zoom))
 		{
-			GraphEditorWidget->SetViewLocation(Location, Zoom);
+			GraphEditorWidget->SetViewLocation(UE::Slate::FDeprecateVector2DParameter(Location), Zoom);
 		}
 		else
 		{
@@ -317,6 +326,15 @@ void FOptimusEditor::Compile()
 	}
 }
 
+void FOptimusEditor::ZoomToFitGraph()
+{
+	if(GraphEditorWidget)
+	{
+		// This will focus on the selected nodes, if any. If no nodes are selected, it will focus the whole graph.
+		constexpr bool bOnlySelection = true;	
+		GraphEditorWidget->ZoomToFit(bOnlySelection);
+	}
+}
 
 bool FOptimusEditor::CanCompile() const
 {
@@ -439,12 +457,11 @@ bool FOptimusEditor::CanSelectAllNodes() const
 void FOptimusEditor::DeleteSelectedNodes()
 {
 	TArray<UOptimusNode*> NodesToDelete;
-	for (UObject* Object : GraphEditorWidget->GetSelectedNodes())
+	for (UOptimusNode* ModelNode : GetSelectedModelNodes())
 	{
-		UOptimusEditorGraphNode* GraphNode = Cast<UOptimusEditorGraphNode>(Object);
-		if (GraphNode && GraphNode->CanUserDeleteNode())
+		if (ModelNode->CanUserDeleteNode())
 		{
-			NodesToDelete.Add(GraphNode->ModelNode);
+			NodesToDelete.Add(ModelNode);
 		}
 	}
 
@@ -548,7 +565,7 @@ void FOptimusEditor::PasteNodes() const
 
 	UOptimusNodeGraph* ModelGraph = EditorGraph->GetModelGraph();
 	ModelGraph->DuplicateNodes(
-		TransientGraph->GetAllNodes(), GraphEditorWidget->GetPasteLocation(), TEXT("Paste"));
+		TransientGraph->GetAllNodes(), GraphEditorWidget->GetPasteLocation2f(), TEXT("Paste"));
 }
 
 
@@ -568,7 +585,7 @@ void FOptimusEditor::DuplicateNodes() const
 	UOptimusNodeGraph* ModelGraph = EditorGraph->GetModelGraph();
 	const TArray<UOptimusNode*> ModelNodes = GetSelectedModelNodes();
 
-	ModelGraph->DuplicateNodes(ModelNodes, GraphEditorWidget->GetPasteLocation());
+	ModelGraph->DuplicateNodes(ModelNodes, GraphEditorWidget->GetPasteLocation2f());
 }
 
 
@@ -782,6 +799,20 @@ bool FOptimusEditor::CanConvertToSubGraph() const
 	return !ModelNodes.IsEmpty();
 }
 
+void FOptimusEditor::OnCreateComment()
+{
+	// In case there aren't any nodes selected, create a comment node at current mouse position
+	const FVector2f CurrentMouseGraphPosition = GraphEditorWidget->GetPasteLocation2f();
+	FOptimusGraphSchemaAction_NewCommentNode NewCommentNodeAction;
+	NewCommentNodeAction.PerformAction(EditorGraph, nullptr, CurrentMouseGraphPosition, true);
+}
+
+void FOptimusEditor::OnFindInDeformer()
+{
+	TabManager->TryInvokeTab(FOptimusEditorFindTabSummoner::TabId);
+	FindResults->FocusForUse();
+}
+
 void FOptimusEditor::SubscribeToGraphNotifies(UOptimusNodeGraph* Graph, const FOnGraphNotified& OnGraphNotifiedDelegate)
 {
 	if (IsValid(Graph))
@@ -814,14 +845,14 @@ void FOptimusEditor::UnsubscribeToGraphNotifies(FDelegateHandle DelegateHandle)
 void FOptimusEditor::OnSelectedNodesChanged(const TSet<UObject*>& NewSelection)
 {
 	TArray<TWeakObjectPtr<UObject>> SelectedObjects;
-	TSet<UOptimusEditorGraphNode*> SelectedNodes;
+	TSet<UEdGraphNode*> SelectedNodes;
 
 	for (UObject* Object : NewSelection)
 	{
 		UObject* ObjectToShow;
-		if (UOptimusEditorGraphNode* GraphNode = Cast<UOptimusEditorGraphNode>(Object))
+		if (UEdGraphNode* GraphNode = Cast<UEdGraphNode>(Object))
 		{
-			ObjectToShow = GraphNode->ModelNode;
+			ObjectToShow = OptimusEditor::FindModelNodeFromGraphNode(GraphNode);
 			SelectedNodes.Add(GraphNode);
 		}
 		else
@@ -870,34 +901,32 @@ void FOptimusEditor::OnSelectedNodesChanged(const TSet<UObject*>& NewSelection)
 
 void FOptimusEditor::OnNodeDoubleClicked(class UEdGraphNode* Node)
 {
-	if (UOptimusEditorGraphNode* GraphNode = Cast<UOptimusEditorGraphNode>(Node))
+	UOptimusNode* ModelNode = OptimusEditor::FindModelNodeFromGraphNode(Node);
+	if (IOptimusNodeGraphProvider* GraphProvider = Cast<IOptimusNodeGraphProvider>(ModelNode))
 	{
-		if (IOptimusNodeGraphProvider* GraphProvider = Cast<IOptimusNodeGraphProvider>(GraphNode->ModelNode))
+		UOptimusNodeGraph* GraphToShow = GraphProvider->GetNodeGraphToShow();
+		UOptimusNodeGraph* CurrentGraph = ModelNode->GetOwningGraph();
+
+		if (GraphToShow)
 		{
-			UOptimusNodeGraph* GraphToShow = GraphProvider->GetNodeGraphToShow();
-			UOptimusNodeGraph* CurrentGraph = GraphNode->ModelNode->GetOwningGraph();
-
-			if (GraphToShow)
+			if (CurrentGraph->GetCollectionRoot() == GraphToShow->GetCollectionRoot())
 			{
-				if (CurrentGraph->GetCollectionRoot() == GraphToShow->GetCollectionRoot())
-				{
-					SetEditGraph(GraphToShow);
-				}
-				else if (UOptimusDeformer* Deformer = Cast<UOptimusDeformer>(GraphToShow->GetCollectionRoot()))
-				{
-					GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Deformer);
+				SetEditGraph(GraphToShow);
+			}
+			else if (UOptimusDeformer* Deformer = Cast<UOptimusDeformer>(GraphToShow->GetCollectionRoot()))
+			{
+				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Deformer);
 
-					TSharedPtr< IToolkit > FoundAssetEditor = FToolkitManager::Get().FindEditorForAsset(Deformer);
+				TSharedPtr< IToolkit > FoundAssetEditor = FToolkitManager::Get().FindEditorForAsset(Deformer);
+				
+				if (FoundAssetEditor.IsValid())
+				{
+					FoundAssetEditor->BringToolkitToFront();
 					
-					if (FoundAssetEditor.IsValid())
-					{
-						FoundAssetEditor->BringToolkitToFront();
-						
-						TSharedPtr<FOptimusEditor> OptimusEditorForExternalGraph = StaticCastSharedPtr<FOptimusEditor>(FoundAssetEditor);
+					TSharedPtr<FOptimusEditor> OptimusEditorForExternalGraph = StaticCastSharedPtr<FOptimusEditor>(FoundAssetEditor);
 
-						OptimusEditorForExternalGraph->SetEditGraph(GraphToShow);
-					}	
-				}
+					OptimusEditorForExternalGraph->SetEditGraph(GraphToShow);
+				}	
 			}
 		}
 	}
@@ -906,17 +935,29 @@ void FOptimusEditor::OnNodeDoubleClicked(class UEdGraphNode* Node)
 
 void FOptimusEditor::OnNodeTitleCommitted(const FText& NewText, ETextCommit::Type CommitInfo, UEdGraphNode* NodeBeingChanged)
 {
-
+	if (UOptimusNode_Comment* CommentNode = Cast<UOptimusNode_Comment>(OptimusEditor::FindModelNodeFromGraphNode(NodeBeingChanged)))
+	{
+		FString NewComment = NewText.ToString();
+		if (CommentNode->GetComment() != NewComment)
+		{
+			FScopedTransaction ScopedTransaction(LOCTEXT("OptimusEditorChangeCommentNodeComment_Transaction", "Change Comment Text"));
+			CommentNode->SetComment(NewText.ToString());
+		}
+	}
 }
 
 
 bool FOptimusEditor::OnVerifyNodeTextCommit(const FText& NewText, UEdGraphNode* NodeBeingChanged, FText& OutErrorMessage)
 {
+	if (UOptimusEditorGraphNode_Comment* CommentGraphNode = Cast<UOptimusEditorGraphNode_Comment>(NodeBeingChanged))
+	{
+		return true;
+	}
 	return false;
 }
 
 
-FReply FOptimusEditor::OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2D& InPosition, UEdGraph* InGraph)
+FReply FOptimusEditor::OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2f& InPosition, UEdGraph* InGraph)
 {
 	return FReply::Handled();
 }
@@ -959,8 +1000,11 @@ void FOptimusEditor::BindCommands()
 		Commands.Compile,
 		FExecuteAction::CreateSP(this, &FOptimusEditor::Compile),
 		FCanExecuteAction::CreateSP(this, &FOptimusEditor::CanCompile));
-}
 
+	ToolkitCommands->MapAction(
+		Commands.ZoomToFitGraph,
+		FExecuteAction::CreateSP(this, &FOptimusEditor::ZoomToFitGraph));
+}
 
 void FOptimusEditor::HandlePreviewSceneCreated(const TSharedRef<IPersonaPreviewScene>& InPreviewScene)
 {
@@ -1051,7 +1095,7 @@ void FOptimusEditor::HandleMessageTokenClicked(const TSharedRef<IMessageToken>& 
 			}
 
 			// Highlight the selection in the graph.
-			UOptimusEditorGraphNode* GraphNode = EditorGraph->FindGraphNodeFromModelNode(Node);
+			UEdGraphNode* GraphNode = EditorGraph->FindGraphNodeFromModelNode(Node);
 			EditorGraph->SetSelectedNodes({GraphNode});
 			
 			InspectObject(Node);
@@ -1083,7 +1127,10 @@ void FOptimusEditor::CreateWidgets()
 {
 	// -- Graph editor
 	GraphEditorWidget = CreateGraphEditorWidget();
-	GraphEditorWidget->SetViewLocation(FVector2D::ZeroVector, 1);
+	GraphEditorWidget->SetViewLocation(FVector2f::ZeroVector, 1);
+
+	FindResults =
+		SNew(SFindInDeformer, SharedThis(this));
 }
 
 
@@ -1159,14 +1206,13 @@ TSharedRef<SGraphEditor> FOptimusEditor::CreateGraphEditorWidget()
 			FCanExecuteAction::CreateSP(this, &FOptimusEditor::CanConvertToSubGraph)
 		);
 		
-#if 0
-
 		// Graph Editor Commands
 		GraphEditorCommands->MapAction(FGraphEditorCommands::Get().CreateComment,
 			FExecuteAction::CreateSP(this, &FOptimusEditor::OnCreateComment)
 		);
-#endif
 
+		GraphEditorCommands->MapAction(FOptimusEditorGraphCommands::Get().FindInDeformer,
+			FExecuteAction::CreateSP(this, &FOptimusEditor::OnFindInDeformer));
 #if 0
 
 		// Alignment Commands
@@ -1214,8 +1260,8 @@ TSharedRef<SGraphEditor> FOptimusEditor::CreateGraphEditorWidget()
 	InEvents.OnNodeDoubleClicked = FSingleNodeEvent::CreateSP(this, &FOptimusEditor::OnNodeDoubleClicked);
 	InEvents.OnTextCommitted = FOnNodeTextCommitted::CreateSP(this, &FOptimusEditor::OnNodeTitleCommitted);
 	InEvents.OnVerifyTextCommit = FOnNodeVerifyTextCommit::CreateSP(this, &FOptimusEditor::OnVerifyNodeTextCommit);
-	InEvents.OnSpawnNodeByShortcut = 
-		SGraphEditor::FOnSpawnNodeByShortcut::CreateSP(
+	InEvents.OnSpawnNodeByShortcutAtLocation = 
+		SGraphEditor::FOnSpawnNodeByShortcutAtLocation::CreateSP(
 			this, &FOptimusEditor::OnSpawnGraphNodeByShortcut, 
 			static_cast<UEdGraph*>(EditorGraph));
 
@@ -1223,8 +1269,6 @@ TSharedRef<SGraphEditor> FOptimusEditor::CreateGraphEditorWidget()
 	TSharedPtr<SWidget> TitleBarWidget = SNew(SOptimusGraphTitleBar)
 		.OptimusEditor(SharedThis(this))
 		.OnGraphCrumbClickedEvent_Lambda([this](UOptimusNodeGraph* InNodeGraph) { SetEditGraph(InNodeGraph);});
-
-	
 
 	return SNew(SGraphEditor)
 		.AdditionalCommands(GraphEditorCommands)
@@ -1279,17 +1323,15 @@ bool FOptimusEditor::IsPropertyReadOnly(const FPropertyAndParent& InPropertyAndP
 
 TArray<UOptimusNode*> FOptimusEditor::GetSelectedModelNodes() const
 {
-	TArray<UOptimusNode*> Nodes;
+	TArray<UOptimusNode*> Nodes = EditorGraph->GetSelectedModelNodes();
 
-	for (UObject* Object: GraphEditorWidget->GetSelectedNodes())
-	{
-		UOptimusEditorGraphNode* GraphNode = Cast<UOptimusEditorGraphNode>(Object);
-		if (GraphNode)
-		{
-			Nodes.Add(GraphNode->ModelNode);
-		}
-	}
 	return Nodes;
+}
+
+bool FOptimusEditor::GetBoundsForSelectedNodes(FSlateRect& Rect)
+{
+	constexpr float BoundPadding = 50.0f;
+	return GraphEditorWidget->GetBoundsForSelectedNodes(Rect, BoundPadding);
 }
 
 
@@ -1297,11 +1339,11 @@ void FOptimusEditor::StoreCurrentViewLocation()
 {
 	if (EditorGraph->NodeGraph)
 	{
-		FVector2D Location;
+		FVector2f Location;
 		float Zoom;
 		
 		GraphEditorWidget->GetViewLocation(Location, Zoom);
-		EditorGraph->NodeGraph->SetViewLocationAndZoom(Location, Zoom);
+		EditorGraph->NodeGraph->SetViewLocationAndZoom(FDeprecateSlateVector2D(Location), Zoom);
 	}
 }
 
@@ -1405,7 +1447,7 @@ void FOptimusEditor::OnFinishedChangingProperties(const FPropertyChangedEvent& P
 
 					if (ModelPin)
 					{
-						if (UOptimusEditorGraphNode* GraphNode = EditorGraph->FindGraphNodeFromModelNode(ModelNode))
+						if (UOptimusEditorGraphNode* GraphNode = EditorGraph->FindOptimusGraphNodeFromModelNode(ModelNode))
 						{
 							GraphNode->SynchronizeGraphPinValueWithModelPin(ModelPin);
 						}

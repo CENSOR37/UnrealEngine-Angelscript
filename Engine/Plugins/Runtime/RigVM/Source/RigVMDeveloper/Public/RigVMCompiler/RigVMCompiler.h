@@ -57,9 +57,15 @@ public:
 
 	UPROPERTY()
 	bool SetupNodeInstructionIndex;
-	
+
 	UPROPERTY()
 	bool ASTErrorsAsNotifications;
+
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadWrite, Category = FRigVMCompileSettings)
+	bool bWarnAboutDeprecatedNodes;
+
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadWrite, Category = FRigVMCompileSettings)
+	bool bWarnAboutDuplicateEvents;
 
 	static FRigVMCompileSettings Fast(UScriptStruct* InExecuteContextStruct = nullptr)
 	{
@@ -83,20 +89,20 @@ public:
 	void ReportWarning(const FString& InMessage) const;
 	void ReportError(const FString& InMessage) const;
 
-	template <typename FmtType, typename... Types>
-	void ReportInfof(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+		void ReportInfof(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportInfo(FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportWarningf(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+		void ReportWarningf(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportWarning(FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportErrorf(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+		void ReportErrorf(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportError(FString::Printf(Fmt, Args...));
 	}
@@ -106,8 +112,11 @@ public:
 		ASTSettings.Report(InSeverity, InSubject, InMessage);
 	}
 
-	template <typename FmtType, typename... Types>
-	void Reportf(EMessageSeverity::Type InSeverity, UObject* InSubject, const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+		void Reportf(EMessageSeverity::Type InSeverity,
+								 UObject* InSubject,
+								 UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt,
+								 Types... Args) const
 	{
 		Report(InSeverity, InSubject, FString::Printf(Fmt, Args...));
 	}
@@ -212,7 +221,7 @@ public:
 		int32 StartInstruction;
 		int32 EndInstruction;
 		TArray<const FRigVMExprAST*> Expressions;
-		TArray<uint64> RunInstructionsToUpdate;
+		TArray<int32> RunInstructionsToUpdate;
 		bool bProcessed;
 	};
 
@@ -224,20 +233,20 @@ public:
 	void ReportWarning(const FString& InMessage) const;
 	void ReportError(const FString& InMessage) const;
 
-	template <typename FmtType, typename... Types>
-	void ReportInfof(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void ReportInfof(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportInfo(FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportWarningf(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void ReportWarningf(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportWarning(FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportErrorf(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void ReportErrorf(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportError(FString::Printf(Fmt, Args...));
 	}
@@ -338,7 +347,7 @@ private:
 	TSet<const URigVMLibraryNode*> FunctionCompilationStack;
 
 	TArray<URigVMPin*> GetLinkedPins(URigVMPin* InPin, bool bInputs = true, bool bOutputs = true, bool bRecursive = true);
-	uint16 GetElementSizeFromCPPType(const FString& InCPPType, UScriptStruct* InScriptStruct);
+	int32 GetElementSizeFromCPPType(const FString& InCPPType, UScriptStruct* InScriptStruct);
 
 	static FString GetPinHashImpl(const URigVMPin* InPin, const FRigVMVarExprAST* InVarExpr, bool bIsDebugValue = false, const URigVMLibraryNode* FunctionCompiling = nullptr, const FRigVMASTProxy& InPinProxy = FRigVMASTProxy());
 
@@ -383,20 +392,20 @@ private:
 	void ReportWarning(const FRigVMCompileSettings& InSettings, const FString& InMessage);
 	void ReportError(const FRigVMCompileSettings& InSettings, const FString& InMessage);
 
-	template <typename FmtType, typename... Types>
-	void ReportInfof(const FRigVMCompileSettings& InSettings, const FmtType& Fmt, Types... Args)
+	template <typename... Types>
+	void ReportInfof(const FRigVMCompileSettings& InSettings, UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args)
 	{
 		ReportInfo(InSettings, FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportWarningf(const FRigVMCompileSettings& InSettings, const FmtType& Fmt, Types... Args)
+	template <typename... Types>
+	void ReportWarningf(const FRigVMCompileSettings& InSettings, UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args)
 	{
 		ReportWarning(InSettings, FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportErrorf(const FRigVMCompileSettings& InSettings, const FmtType& Fmt, Types... Args)
+	template <typename... Types>
+	void ReportErrorf(const FRigVMCompileSettings& InSettings, UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args)
 	{
 		ReportError(InSettings, FString::Printf(Fmt, Args...));
 	}

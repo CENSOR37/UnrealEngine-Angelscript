@@ -10,7 +10,7 @@
 #include "TraitInterfaces/IHierarchy.h"
 #include "TraitInterfaces/IUpdate.h"
 #include "Graph/AnimNextAnimationGraph.h"
-#include "Graph/AnimNextGraphInstancePtr.h"
+#include "Graph/AnimNextGraphInstance.h"
 
 #include "SubGraphHost.generated.h"
 
@@ -20,7 +20,7 @@ struct FAnimNextSubGraphHostTraitSharedData : public FAnimNextTraitSharedData
 	GENERATED_BODY()
 
 	/** Asset to use as a sub-graph */
-	UPROPERTY(EditAnywhere, Category = "Default")
+	UPROPERTY(EditAnywhere, Category = "Default", meta=(ExportAsReference="true"))
 	TObjectPtr<const UAnimNextAnimationGraph> AnimationGraph;
 
 	/** A dummy child that we can use to output the bind pose. This property is hidden and automatically populated during compilation. */
@@ -49,7 +49,7 @@ namespace UE::AnimNext
 	 */
 	struct FSubGraphHostTrait : FBaseTrait, IUpdate, IUpdateTraversal, IHierarchy, IDiscreteBlend, IGarbageCollection
 	{
-		DECLARE_ANIM_TRAIT(FSubGraphHostTrait, 0xb1085d7b, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FSubGraphHostTrait, FBaseTrait)
 
 		enum class ESlotState : uint8
 		{
@@ -64,7 +64,7 @@ namespace UE::AnimNext
 			TObjectPtr<const UAnimNextAnimationGraph> AnimationGraph;
 
 			// The graph instance
-			FAnimNextGraphInstancePtr GraphInstance;
+			TSharedPtr<FAnimNextGraphInstance> GraphInstance;
 
 			// The entry point to use
 			FName EntryPoint;

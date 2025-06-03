@@ -12,11 +12,14 @@
 #include "GlobalShader.h"
 #include "RHIGPUReadback.h"
 #include "ShaderParameterStruct.h"
+#include "SceneView.h"
+#include "Math/MathFwd.h"
 
 #include "Async/ParallelFor.h"
 #include "HAL/IConsoleManager.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/ScopedSlowTask.h"
+#include "Clustering/KMeans.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogGroomBuilder, Log, All);
 
@@ -51,7 +54,12 @@ bool DoesHairStrandsSupportCompressedPosition();
 
 FString FGroomBuilder::GetVersion()
 {
-	return TEXT("v16e");
+	FString Out = TEXT("v20_debug4");
+	if (IsRenderCurveEnabled())
+	{
+		Out += TEXT("_Curve3e");
+	}
+	return Out;
 }
 
 namespace GroomBuilder_Voxelization
@@ -86,43 +94,46 @@ namespace FHairStrandsDecimation
 		float CurveDecimationPercentage,
 		float VertexDecimationPercentage,
 		bool bContinuousDecimationReordering,
-		FHairStrandsDatas& OutData);
+		FHairStrandsDatas& OutData,
+		const bool bBuildSourceMapping);
 
 	void Decimate(
 		const FHairStrandsDatas& InData, 
 		const uint32 NumCurves,
 		const int32 NumVertices,
-		FHairStrandsDatas& OutData);
+		FHairStrandsDatas& OutData,
+		const bool bBuildSourceMapping);
 }
 
 namespace HairStrandsBuilder
 {
-	/** Build the internal points and curves data */
-	void BuildInternalData(FHairStrandsDatas& HairStrands)
+	/** Build FHairStrandsDatas from a FHairStrandsRawDatas */
+	FHairStrandsDatas BuildInternalData(const FHairStrandsCommonDatas& In)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(HairStrandsBuilder::BuildInternalData);
+		FHairStrandsDatas Out;
 
-		FHairStrandsCurves& Curves = HairStrands.StrandsCurves;
-		FHairStrandsPoints& Points = HairStrands.StrandsPoints;
+		Out.StrandsCurves = In.StrandsCurves;
+		Out.StrandsPoints = In.StrandsPoints;
+		Out.Flags = In.Flags;
+		Out.BoundingBox.Min = {  FLT_MAX,  FLT_MAX ,  FLT_MAX };
+		Out.BoundingBox.Max = { -FLT_MAX, -FLT_MAX , -FLT_MAX };
+		Out.BoundingBox.IsValid = 0;
 
-		HairStrands.BoundingBox.Min = {  FLT_MAX,  FLT_MAX ,  FLT_MAX };
-		HairStrands.BoundingBox.Max = { -FLT_MAX, -FLT_MAX , -FLT_MAX };
-		HairStrands.BoundingBox.IsValid = 0;
-
-		if (HairStrands.GetNumCurves() > 0 && HairStrands.GetNumPoints() > 0)
+		if (Out.GetNumCurves() > 0 && Out.GetNumPoints() > 0)
 		{
-			TArray<FVector3f>::TIterator PositionIterator = Points.PointsPosition.CreateIterator();
-			TArray<float>::TIterator RadiusIterator = Points.PointsRadius.CreateIterator();
-			TArray<float>::TIterator CoordUIterator = Points.PointsCoordU.CreateIterator();
+			TArray<FVector3f>::TIterator PositionIterator = Out.StrandsPoints.PointsPosition.CreateIterator();
+			TArray<float>::TIterator RadiusIterator = Out.StrandsPoints.PointsRadius.CreateIterator();
+			TArray<float>::TIterator CoordUIterator = Out.StrandsPoints.PointsCoordU.CreateIterator();
 
-			TArray<uint16>::TIterator CountIterator = Curves.CurvesCount.CreateIterator();
-			TArray<uint32>::TIterator OffsetIterator = Curves.CurvesOffset.CreateIterator();
-			TArray<float>::TIterator LengthIterator = Curves.CurvesLength.CreateIterator();
+			TArray<uint16>::TIterator CountIterator = Out.StrandsCurves.CurvesCount.CreateIterator();
+			TArray<uint32>::TIterator OffsetIterator = Out.StrandsCurves.CurvesOffset.CreateIterator();
+			TArray<float>::TIterator LengthIterator = Out.StrandsCurves.CurvesLength.CreateIterator();
 
 			uint32 StrandOffset = 0;
 			*OffsetIterator = StrandOffset; ++OffsetIterator;
 
-			for (uint32 CurveIndex = 0; CurveIndex < HairStrands.GetNumCurves(); ++CurveIndex, ++OffsetIterator, ++LengthIterator, ++CountIterator)
+			for (uint32 CurveIndex = 0; CurveIndex < Out.GetNumCurves(); ++CurveIndex, ++OffsetIterator, ++LengthIterator, ++CountIterator)
 			{
 				const uint16& StrandCount = *CountIterator;
 
@@ -133,8 +144,8 @@ namespace HairStrandsBuilder
 				FVector3f PreviousPosition(0.0, 0.0, 0.0);
 				for (uint32 PointIndex = 0; PointIndex < StrandCount; ++PointIndex, ++PositionIterator, ++RadiusIterator, ++CoordUIterator)
 				{
-					HairStrands.BoundingBox += *PositionIterator;
-					HairStrands.BoundingBox.IsValid = 1;
+					Out.BoundingBox += *PositionIterator;
+					Out.BoundingBox.IsValid = 1;
 					if (PointIndex > 0)
 					{
 						StrandLength += (*PositionIterator - PreviousPosition).Size();
@@ -150,7 +161,7 @@ namespace HairStrandsBuilder
 			RadiusIterator.Reset();
 			CoordUIterator.Reset();
 
-			for (uint32 CurveIndex = 0; CurveIndex < HairStrands.GetNumCurves(); ++CurveIndex, ++LengthIterator, ++CountIterator)
+			for (uint32 CurveIndex = 0; CurveIndex < Out.GetNumCurves(); ++CurveIndex, ++LengthIterator, ++CountIterator)
 			{
 				const uint16& StrandCount = *CountIterator;
 
@@ -163,6 +174,7 @@ namespace HairStrandsBuilder
 				}
 			}
 		}
+		return Out;
 	}
 
 	inline void CopyVectorToPosition(const FVector3f& InVector, FHairStrandsPositionFormat::Type& OutPosition)
@@ -193,7 +205,7 @@ namespace HairStrandsBuilder
 	}
 
 	/** Build the bulk/packed datas for gpu rendering/simulation */
-	void BuildBulkData(const FHairStrandsDatas& HairStrands, const TArray<uint8>& RandomSeeds, const TArray<GroomBuilder_Voxelization::FCoverageScale>& InCoverageScales, FHairStrandsBulkData& OutBulkData, bool bAllowTranscoding, uint32 InGroupFlags)
+	void BuildBulkData(const FHairStrandsDatas& HairStrands, const TArray<uint8>& RandomSeeds, const TArray<GroomBuilder_Voxelization::FCoverageScale>& InCoverageScales, FHairStrandsBulkData& OutBulkData, bool bAllowTranscoding)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(HairStrandsBuilder::BuildBulkData);
 
@@ -249,6 +261,18 @@ namespace HairStrandsBuilder
 
 		const FHairStrandsCurves& Curves = HairStrands.StrandsCurves;
 		const FHairStrandsPoints& Points = HairStrands.StrandsPoints;
+
+		// Allocate remapping data if needed
+		TArray<FHairStrandsIndexFormat::Type> OutPointsMapping;
+		if (Points.PointsMapping.Num() > 0)
+		{
+			OutPointsMapping.SetNum(NumPoints * FHairStrandsIndexFormat::ComponentCount);
+		}
+		TArray<FHairStrandsIndexFormat::Type> OutCurvesMapping;
+		if (Curves.CurvesMapping.Num() > 0)
+		{
+			OutCurvesMapping.SetNum(NumCurves * FHairStrandsIndexFormat::ComponentCount);
+		}
 
 		const float MaxLength = GetHairStrandsMaxLength(HairStrands);
 		const float MaxRadius = GetHairStrandsMaxRadius(HairStrands);
@@ -356,6 +380,14 @@ namespace HairStrandsBuilder
 					uint8* Data = (uint8*)AttributeAO.GetData();
 					Data[PointIndex + IndexOffset] = FMath::Clamp(uint32(Points.PointsAO[PointIndex + IndexOffset] * 0xFF), 0u, 0xFFu);
 				}
+
+				// Per-Vertex Source Mapping
+				{
+					if(!Points.PointsMapping.IsEmpty())
+					{
+						OutPointsMapping[PointIndex + IndexOffset] = Points.PointsMapping[PointIndex + IndexOffset];
+					}
+				}
 			}
 
 			// Per-Curve Length
@@ -368,6 +400,14 @@ namespace HairStrandsBuilder
 			{
 				uint8* Packed = (uint8*)AttributeSeed.GetData();
 				Packed[CurveIndex] = bSeedValid ? RandomSeeds[CurveIndex] : 0;
+			}
+
+			// Per-Curve Source Mapping
+			{
+				if(!Curves.CurvesMapping.IsEmpty())
+				{
+					OutCurvesMapping[CurveIndex] = Curves.CurvesMapping[CurveIndex];
+				}
 			}
 
 			// Per-Curve Root UVs
@@ -565,6 +605,8 @@ namespace HairStrandsBuilder
 		OutBulkData.Header.BoundingBox.IsValid = 1;
 		OutBulkData.Header.CurveCount = HairStrands.GetNumCurves();
 		OutBulkData.Header.PointCount = HairStrands.GetNumPoints();
+		OutBulkData.Header.SourceCurveCount = HairStrands.StrandsCurves.SourceCurveCount;
+		OutBulkData.Header.SourcePointCount = HairStrands.StrandsPoints.SourcePointCount;
 		OutBulkData.Header.MinPointPerCurve = MinPointPerCurve;
 		OutBulkData.Header.MaxPointPerCurve = MaxPointPerCurve;
 		OutBulkData.Header.AvgPointPerCurve = FMath::DivideAndRoundDown(AccPointPerCurve, NumCurves);
@@ -578,13 +620,21 @@ namespace HairStrandsBuilder
 
 		// Transfer group trimmed pt./curve info from group to header. This allows to display this information 
 		// in the groom editor by reading the bulk data header
-		if (InGroupFlags & uint32(EHairGroupInfoFlags::HasTrimmedCurve))
+		if (HairStrands.HasFlags(EHairStrandsFlags::HasTrimmedCurve))
 		{
 			OutBulkData.Header.Flags |= FHairStrandsBulkData::DataFlags_HasTrimmedCurve;
 		}
-		if (InGroupFlags & uint32(EHairGroupInfoFlags::HasTrimmedPoint))
+		if (HairStrands.HasFlags(EHairStrandsFlags::HasTrimmedPoint))
 		{
 			OutBulkData.Header.Flags |= FHairStrandsBulkData::DataFlags_HasTrimmedPoint;
+		}
+		if (HairStrands.HasFlags(EHairStrandsFlags::HasShuffledCurve))
+		{
+			OutBulkData.Header.Flags |= FHairStrandsBulkData::DataFlags_HasShuffledCurves;
+		}
+		if (HairStrands.HasFlags(EHairStrandsFlags::HasExtraEndingPoint))
+		{
+			OutBulkData.Header.Flags |= FHairStrandsBulkData::DataFlags_HasExtraEndingPoint;
 		}
 	
 		// Transcoding
@@ -774,6 +824,19 @@ namespace HairStrandsBuilder
 		CopyToBulkData<FHairStrandsPointToCurveFormat>(OutBulkData.Data.PointToCurve, OutPointToCurve);
 		ReportSize(TEXT("PointToCurve"), OutPointToCurve);
 
+		if (!OutPointsMapping.IsEmpty())
+		{
+			OutBulkData.Header.Flags |= FHairStrandsBulkData::DataFlags_HasPointMapping;
+			CopyToBulkData<FHairStrandsIndexFormat>(OutBulkData.Data.PointMapping, OutPointsMapping);
+			ReportSize(TEXT("PointsMapping"), OutPointsMapping);
+		}
+		if (!OutCurvesMapping.IsEmpty())
+		{
+			OutBulkData.Header.Flags |= FHairStrandsBulkData::DataFlags_HasCurveMapping;
+			CopyToBulkData<FHairStrandsIndexFormat>(OutBulkData.Data.CurveMapping, OutCurvesMapping);
+			ReportSize(TEXT("CurvesMapping"), OutCurvesMapping);
+		}
+
 		// Build curve to point count mapping for runtime CLOD
 		OutBulkData.Header.CurveToPointCount.Reserve(OutPackedCurves.Num());
 		for (const FHairStrandsCurveFormat::Type& Curve : OutPackedCurves)
@@ -802,6 +865,9 @@ namespace HairStrandsBuilder
 
 		OutBulkData.Header.Strides.TranscodedPositionChunkElementCount = TranscodedPositionChunkElementCount;
 		OutBulkData.Header.Strides.TranscodedPositionChunkStride = sizeof(FTranscodedHairPositions);
+
+		OutBulkData.Header.Strides.CurveMappingStride = FHairStrandsIndexFormat::SizeInByte;
+		OutBulkData.Header.Strides.PointMappingStride = FHairStrandsIndexFormat::SizeInByte;
 	}
 } // namespace HairStrandsBuilder
 
@@ -1906,7 +1972,7 @@ bool NeedsToAddEndingControlPoint(uint32 CurveNumVertices)
 	return GetHairStrandsUsesTriangleStrips() && uint32(CurveNumVertices + 1) <= HAIR_MAX_NUM_POINT_PER_CURVE;
 }
 
-bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescription, FHairDescriptionGroups& Out, bool bAllowAddEndControlPoint)
+bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescription, FHairDescriptionGroups& Out, const bool bAllowAddEndControlPoint)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FGroomBuilder::BuildHairDescriptionGroups);
 
@@ -1973,8 +2039,6 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 	TStrandAttributesConstRef<int> StrandIDs = HairDescription.StrandAttributes().GetAttributesRef<int>(HairAttribute::Strand::ID);
 	TStrandAttributesConstRef<FName> GroupNames = HairDescription.StrandAttributes().GetAttributesRef<FName>(HairAttribute::Strand::GroupName);
 
-	bool bImportGuides = true;
-
 	// For precomputed weights, there is two variants with single or triplet IDs/weights
 	// Single
 	TStrandAttributesConstRef<int> ClosestGuide		  = HairDescription.StrandAttributes().GetAttributesRef<int>(HairAttribute::Strand::ClosestGuides);
@@ -1987,10 +2051,10 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 	// must include StrandID attribute since ClosestGuides references those IDs
 	const bool bPrecomputedWeight1 = ClosestGuide.IsValid()  && GuideWeight.IsValid();
 	const bool bPrecomputedWeight3 = ClosestGuides.IsValid() && GuideWeights.IsValid();
-	const bool bCanUseClosestGuidesAndWeights = bImportGuides && StrandIDs.IsValid() && (bPrecomputedWeight1 || bPrecomputedWeight3);
+	const bool bCanUseClosestGuidesAndWeights = StrandIDs.IsValid() && (bPrecomputedWeight1 || bPrecomputedWeight3);
 	check(bCanUseClosestGuidesAndWeights == HairDescription.HasAttribute(EHairAttribute::PrecomputedGuideWeights)); // Sanity check
 
-	auto FindOrAdd = [&Out, &GroupIDs, &GroupNames](FStrandID StrandID) -> FHairDescriptionGroup&
+	auto FindOrAdd = [&GroupIDs, &GroupNames](FStrandID StrandID, FHairDescriptionGroups& OutGroups) -> FHairDescriptionGroup&
 	{
 		const bool bValidGroupId = GroupIDs.IsValid();
 		const bool bValidGroupName = GroupNames.IsValid();
@@ -1999,14 +2063,14 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 		if (bValidGroupId)
 		{
 			const int32 GroupID = GroupIDs[StrandID];
-			for (FHairDescriptionGroup& Group : Out.HairGroups)
+			for (FHairDescriptionGroup& Group : OutGroups.HairGroups)
 			{
 				if (Group.Info.GroupID == GroupID)
 				{
 					return Group;
 				}
 			}
-			FHairDescriptionGroup& Group = Out.HairGroups.AddDefaulted_GetRef();
+			FHairDescriptionGroup& Group = OutGroups.HairGroups.AddDefaulted_GetRef();
 			Group.Info.GroupID = GroupID;
 			Group.Info.GroupName = ToGroupName(StrandID, GroupID, GroupNames);
 			return Group;
@@ -2014,16 +2078,16 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 		// 2. If no GroupID are valid, use unique GroupName to create GroupID
 		else if (bValidGroupName)
 		{
-			const uint32 GroupID = Out.HairGroups.Num();
+			const uint32 GroupID = OutGroups.HairGroups.Num();
 			const FName GroupName = ToGroupName(StrandID, GroupID, GroupNames);
-			for (FHairDescriptionGroup& Group : Out.HairGroups)
+			for (FHairDescriptionGroup& Group : OutGroups.HairGroups)
 			{
 				if (Group.Info.GroupName == GroupName)
 				{
 					return Group;
 				}
 			}
-			FHairDescriptionGroup& Group = Out.HairGroups.AddDefaulted_GetRef();
+			FHairDescriptionGroup& Group = OutGroups.HairGroups.AddDefaulted_GetRef();
 			Group.Info.GroupID = GroupID;
 			Group.Info.GroupName = GroupName;
 			return Group;
@@ -2031,14 +2095,14 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 		// 3. If there are no GroupID and no GroupName, add a default group are valid, use unique group name to create GroupID
 		else
 		{
-			if (Out.HairGroups.IsEmpty())
+			if (OutGroups.HairGroups.IsEmpty())
 			{
 				const uint32 GroupID = 0;
-				FHairDescriptionGroup& Group = Out.HairGroups.AddDefaulted_GetRef();
+				FHairDescriptionGroup& Group = OutGroups.HairGroups.AddDefaulted_GetRef();
 				Group.Info.GroupID = GroupID;
 				Group.Info.GroupName = ToGroupName(StrandID, GroupID, GroupNames);
 			}
-			return Out.HairGroups[0];
+			return OutGroups.HairGroups[0];
 		}
 	};
 
@@ -2047,6 +2111,36 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 
 	bool bCurveCountWarningIssued = false;
 	bool bPointCountWarningIssued = false;
+
+	// Initialize Curve/Point index remapping 
+	// * Per group source point offsets
+	// * Per group points source mapping
+	// * Per group curves source mapping
+	TArray<uint32> GroupSourceOffsets;
+	TArray<TArray<uint32>> GroupPointsMapping;
+	TArray<TArray<uint32>> GroupCurvesMapping;
+	{
+		FHairDescriptionGroups LocalGroups;
+		for (int32 CurveIndex = 0; CurveIndex < NumCurves; ++CurveIndex)
+		{
+			FStrandID StrandID(CurveIndex);
+			if (StrandNumVertices[StrandID] > 0)
+			{
+				FindOrAdd(StrandID, LocalGroups);
+			}			
+		}
+
+		int32 MaxGroupID = 0;
+		for(int32 GroupIndex = 0, GroupCount=LocalGroups.HairGroups.Num(); GroupIndex < GroupCount; ++GroupIndex)
+		{
+			MaxGroupID = FMath::Max(LocalGroups.HairGroups[GroupIndex].Info.GroupID, MaxGroupID);
+		}
+		
+		const uint32 NumGroupID = MaxGroupID + 1;
+		GroupSourceOffsets.Init(0, NumGroupID);
+		GroupPointsMapping.Init(TArray<uint32>(), NumGroupID);	
+		GroupCurvesMapping.Init(TArray<uint32>(), NumGroupID);
+	}
 
 	int32 GlobalVertexIndex = 0;
 	for (int32 CurveIndex = 0; CurveIndex < NumCurves; ++CurveIndex)
@@ -2062,6 +2156,22 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 
 		int32 CurveNumVertices = StrandNumVertices[StrandID];
 
+		FHairStrandsRawDatas* CurrentHairStrandsDatas = nullptr;
+		FHairDescriptionGroup& Group = FindOrAdd(StrandID, Out);
+
+		// Source curve/point count needs to be kept as vanilla as possible, so we count even invalid curve and invalid point
+		if (bIsGuide)
+		{
+			Group.Guides.StrandsCurves.SourceCurveCount += 1;
+			Group.Guides.StrandsPoints.SourcePointCount += CurveNumVertices;
+		}
+		else
+		{
+			Group.Strands.StrandsCurves.SourceCurveCount += 1;
+			Group.Strands.StrandsPoints.SourcePointCount += CurveNumVertices;
+		}
+
+		// Check if the current curve has any data
 		if (CurveNumVertices <= 0)
 		{
 			continue;
@@ -2082,14 +2192,25 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 			}
 		}
 
-		FHairStrandsDatas* CurrentHairStrandsDatas = nullptr;
-		FHairDescriptionGroup& Group = FindOrAdd(StrandID);
+		auto SetFlag = [bIsGuide, &Group](EHairStrandsFlags In)
+		{
+			if (bIsGuide)
+			{
+				Group.Guides.Flags |= uint32(In);
+			}
+			else
+			{
+				Group.Strands.Flags |= uint32(In);
+			}
+		};
+
 		bool bNumCurveValid = false;
 		if (bHasInvalidPosition)
 		{
 			// Remove curve with NaN positions
 			GlobalVertexIndex += CurveNumVertices;
 			Group.Info.Flags |= uint32(EHairGroupInfoFlags::HasInvalidPoint);
+			SetFlag(EHairStrandsFlags::HasInvalidPoint);
 			continue;
 		}
 		else if (!bIsGuide)
@@ -2101,7 +2222,7 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 				++Group.Info.NumCurves;
 			}
 		}
-		else if (bImportGuides)
+		else
 		{
 			CurrentHairStrandsDatas = &Group.Guides;
 			if (Group.Info.NumGuides < HAIR_MAX_NUM_CURVE_PER_GROUP)
@@ -2109,12 +2230,6 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 				bNumCurveValid = true;
 				++Group.Info.NumGuides;
 			}
-		}
-		else
-		{
-			// A guide but don't want to import it, so skip it
-			GlobalVertexIndex += CurveNumVertices;
-			continue;
 		}
 
 		// If the current curve has more control point than allows, issue a warning
@@ -2125,6 +2240,7 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 			// * This is visible in Groom editor
 			//UE_LOG(LogGroomBuilder, Warning, TEXT("[Groom] Groom contains strands with more than %d control points. Control points beyond that limit will be trimmed"), uint32(HAIR_MAX_NUM_POINT_PER_CURVE));
 			Group.Info.Flags |= uint32(EHairGroupInfoFlags::HasTrimmedPoint);
+			SetFlag(EHairStrandsFlags::HasTrimmedPoint);
 		}
 
 		// If the current group has reached the max number of curve, skip them
@@ -2139,7 +2255,7 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 				bCurveCountWarningIssued = true;
 			}
 			Group.Info.Flags |= uint32(EHairGroupInfoFlags::HasTrimmedCurve);
-
+			SetFlag(EHairStrandsFlags::HasTrimmedCurve);
 
 			// Skip it
 			GlobalVertexIndex += CurveNumVertices;
@@ -2151,8 +2267,12 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 			continue;
 		}
 
-		const bool bAddEndingControlPoint = NeedsToAddEndingControlPoint(CurveNumVertices) && bAllowAddEndControlPoint;
+		const bool bAddEndingControlPoint = NeedsToAddEndingControlPoint(CurveNumVertices) && bAllowAddEndControlPoint && !bIsGuide;
 		CurrentHairStrandsDatas->StrandsCurves.CurvesCount.Add(FMath::Min(uint32(CurveNumVertices + (bAddEndingControlPoint ? 1u : 0u)), HAIR_MAX_NUM_POINT_PER_CURVE));
+		if (bAddEndingControlPoint)
+		{
+			SetFlag(EHairStrandsFlags::HasExtraEndingPoint);
+		}
 
 		if (bCanUseClosestGuidesAndWeights)
 		{
@@ -2214,9 +2334,18 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 			StrandWidth = StrandWidths[StrandID];
 		}
 
+		if (!bIsGuide)
+		{
+			GroupCurvesMapping[Group.Info.GroupID].Add(CurveIndex);
+		}
+
 		for (int32 VertexIndex = 0; VertexIndex < CurveNumVertices; ++VertexIndex, ++GlobalVertexIndex)
 		{
 			FVertexID VertexID(GlobalVertexIndex);
+			if(!bIsGuide)
+			{
+				GroupPointsMapping[Group.Info.GroupID].Add(GroupSourceOffsets[Group.Info.GroupID]);
+			}
 
 			// Skip vertex beyond the supported limit. Continue to loop for incrementing GlobalVertexIndex
 			if (VertexIndex >= HAIR_MAX_NUM_POINT_PER_CURVE)
@@ -2268,7 +2397,12 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 				const int32 P1Index = CurrentIndex-2;
 				check(CurveNumVertices >= 2);
 				check(P0Index > 0);
-				check(P1Index > 0);
+				check(P1Index >= 0);
+
+				if(!bIsGuide)
+				{
+					GroupPointsMapping[Group.Info.GroupID].Add(GroupSourceOffsets[Group.Info.GroupID]);
+				}
 
 				// Add a small position offset to avoid superposed positions of the extra position
 				const FVector3f P0 = CurrentHairStrandsDatas->StrandsPoints.PointsPosition[P0Index];
@@ -2290,16 +2424,19 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 				}
 				CurrentHairStrandsDatas->StrandsPoints.PointsRadius.Add(VertexWidth * 0.5f);
 			}
+			if(!bIsGuide)
+			{
+				GroupSourceOffsets[Group.Info.GroupID]++;
+			}
 		}
 	}
 
-	// Sparse->Dense Groups
-	// Change GroupID to be contiguous
+	// Initialize group index
 	{
 		int32 GroupIndex = 0;
 		for (FHairDescriptionGroup& Group : Out.HairGroups)
 		{
-			Group.Info.GroupID = GroupIndex++;
+			Group.Info.GroupIndex = GroupIndex++;
 		}
 	}
 
@@ -2330,26 +2467,30 @@ bool FGroomBuilder::BuildHairDescriptionGroups(const FHairDescription& HairDescr
 		// Sanity check
 		check(Group.Strands.GetNumCurves() == Group.Info.NumCurves);
 		check(Group.Guides.GetNumCurves() == Group.Info.NumGuides);
-
+		
 		// Update infos
 		Group.Info.NumCurveVertices = Group.Strands.GetNumPoints();
 		Group.Info.NumGuideVertices = Group.Guides.GetNumPoints();
 
 		// Prepare/Resize all attributes based on position/curves counts
-		Group.Strands.StrandsPoints.SetNum(Group.Strands.GetNumPoints(), 0u);
-		Group.Strands.StrandsCurves.SetNum(Group.Strands.GetNumCurves(), 0u);
+		Group.Strands.StrandsPoints.SetNum(Group.Strands.GetNumPoints(), 0u, true /*bHasMapping*/);
+		Group.Strands.StrandsCurves.SetNum(Group.Strands.GetNumCurves(), 0u, true /*bHasMapping*/);
 
 		// Prepare/Resize all attributes based on position/curves counts
 		Group.Guides.StrandsPoints.SetNum(Group.Guides.GetNumPoints(), 0u);
 		Group.Guides.StrandsCurves.SetNum(Group.Guides.GetNumCurves(), 0u);
+
+		// Set the strands points mapping
+		Group.Strands.StrandsPoints.PointsMapping = GroupPointsMapping[Group.Info.GroupID];
+		Group.Strands.StrandsCurves.CurvesMapping = GroupCurvesMapping[Group.Info.GroupID];
 	}
 
 	return true;
 }
 
-void FGroomBuilder::BuildData(FHairStrandsDatas& OutStrands)
+void FGroomBuilder::BuildData(const FHairStrandsRawDatas& In, FHairStrandsDatas& Out)
 {
-	HairStrandsBuilder::BuildInternalData(OutStrands);
+	Out = HairStrandsBuilder::BuildInternalData(In);
 }
 
 void FGroomBuilder::BuildData(
@@ -2357,7 +2498,9 @@ void FGroomBuilder::BuildData(
 	const FHairGroupsInterpolation& InSettings,
 	FHairStrandsDatas& OutRen,
 	FHairStrandsDatas& OutSim,
-	bool bAllowCurveReordering)
+	const bool bAllowCurveReordering,
+	const bool bApplyDecimation,
+	const bool bBuildSourceMapping)
 {
 	FHairGroupInfo DummyGroupInfo;
 	BuildData(
@@ -2366,7 +2509,9 @@ void FGroomBuilder::BuildData(
 		DummyGroupInfo, 
 		OutRen,
 		OutSim,
-		bAllowCurveReordering);
+		bAllowCurveReordering,
+		bApplyDecimation,
+		bBuildSourceMapping);
 }
 
 void FGroomBuilder::BuildData(
@@ -2375,35 +2520,51 @@ void FGroomBuilder::BuildData(
 	FHairGroupInfo& OutGroupInfo, 
 	FHairStrandsDatas& OutRen,
 	FHairStrandsDatas& OutSim,
-	bool bAllowCurveReordering)
+	const bool bAllowCurveReordering,
+	const bool bApplyDecimation,
+	const bool bBuildSourceMapping)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FGroomBuilder::BuildData);
 
 	// Sanitize decimation values. Do not update the 'InSettings' values directly as this would change 
 	// the groom asset and thus would change the DDC key
-	const float CurveDecimation		= FMath::Clamp(InSettings.DecimationSettings.CurveDecimation, 0.f, 1.f);
-	const float VertexDecimation	= FMath::Clamp(InSettings.DecimationSettings.VertexDecimation, 0.f, 1.f);
+	const float CurveDecimation		= bApplyDecimation ? FMath::Clamp(InSettings.DecimationSettings.CurveDecimation, 0.f, 1.f) : 1.0f;
+	const float VertexDecimation	= bApplyDecimation ? FMath::Clamp(InSettings.DecimationSettings.VertexDecimation, 0.f, 1.f) : 1.0f;
 	const float HairToGuideDensity	= FMath::Clamp(InSettings.InterpolationSettings.HairToGuideDensity, 0.f, 1.f);	
 	const bool bCurveReordering 	= bAllowCurveReordering;
 
 	{
+		OutGroupInfo.GroupIndex = InHairDescriptionGroup.Info.GroupIndex;
 		OutGroupInfo.GroupID = InHairDescriptionGroup.Info.GroupID;
 		OutGroupInfo.GroupName = InHairDescriptionGroup.Info.GroupName;
 
 		// Rendering data
+		OutRen.Reset();
 		if (InHairDescriptionGroup.Strands.IsValid())
 		{
-			OutRen = InHairDescriptionGroup.Strands;
-
-			HairStrandsBuilder::BuildInternalData(OutRen);
-
+			OutRen = HairStrandsBuilder::BuildInternalData(InHairDescriptionGroup.Strands);
+			
+			if (bCurveReordering)
+			{
+				OutRen.Flags |= uint32(EHairStrandsFlags::HasShuffledCurve);
+			}
+			if (CurveDecimation < 1)
+			{
+				OutRen.Flags |= uint32(EHairStrandsFlags::HasDecimatedCurve);
+			}
+			if (VertexDecimation < 1)
+			{
+				OutRen.Flags |= uint32(EHairStrandsFlags::HasDecimatedPoint);
+			}
+			
 			// Decimate
 			if (CurveDecimation < 1 || VertexDecimation < 1 || bCurveReordering)
 			{
 				FHairStrandsDatas FullData = OutRen;
 				OutRen.Reset();
-				FHairStrandsDecimation::Decimate(FullData, CurveDecimation, VertexDecimation, bCurveReordering, OutRen);
+				FHairStrandsDecimation::Decimate(FullData, CurveDecimation, VertexDecimation, bCurveReordering, OutRen, bBuildSourceMapping);
 			}
+			
 			OutGroupInfo.NumCurves			= OutRen.GetNumCurves();
 			OutGroupInfo.NumCurveVertices	= OutRen.GetNumPoints();
 			OutGroupInfo.MaxCurveLength		= GetHairStrandsMaxLength(OutRen);
@@ -2411,38 +2572,37 @@ void FGroomBuilder::BuildData(
 			// Sanity check
 			check(OutGroupInfo.NumCurves		<= InHairDescriptionGroup.Info.NumCurves);
 			check(OutGroupInfo.NumCurveVertices <= InHairDescriptionGroup.Info.NumCurveVertices);
-
 		}
 
 		// Simulation data
+		OutSim.Reset();
 		{
-			OutSim = InHairDescriptionGroup.Guides;
 			const bool bHasImportedGuides = InHairDescriptionGroup.Info.NumGuides > 0;
 			if (bHasImportedGuides && InSettings.InterpolationSettings.GuideType == EGroomGuideType::Imported)
 			{
-				HairStrandsBuilder::BuildInternalData(OutSim);
+				OutSim = HairStrandsBuilder::BuildInternalData(InHairDescriptionGroup.Guides);
 			}
 			else
 			{
-				OutSim.Reset();
 				if(InSettings.InterpolationSettings.GuideType == EGroomGuideType::Rigged)
 				{
 					if (InHairDescriptionGroup.Info.NumGuides > 0)
 					{
 						// Pick the new guides among the imported ones
-						FHairStrandsDatas TempSim = InHairDescriptionGroup.Guides;
-						HairStrandsBuilder::BuildInternalData(TempSim);
-						FHairStrandsDecimation::Decimate(TempSim, InSettings.InterpolationSettings.RiggedGuideNumCurves, InSettings.InterpolationSettings.RiggedGuideNumPoints, OutSim);
+						FHairStrandsDatas TempSim = HairStrandsBuilder::BuildInternalData(InHairDescriptionGroup.Guides);
+						FHairStrandsDecimation::Decimate(TempSim, InSettings.InterpolationSettings.RiggedGuideNumCurves, InSettings.InterpolationSettings.RiggedGuideNumPoints, OutSim, bBuildSourceMapping);
 					}
 					else
 					{
 						// Otherwise let s pick the guides among the rendered strands
-						FHairStrandsDecimation::Decimate(OutRen, InSettings.InterpolationSettings.RiggedGuideNumCurves, InSettings.InterpolationSettings.RiggedGuideNumPoints, OutSim);
+						check(OutRen.GetNumPoints() > 0);
+						FHairStrandsDecimation::Decimate(OutRen, InSettings.InterpolationSettings.RiggedGuideNumCurves, InSettings.InterpolationSettings.RiggedGuideNumPoints, OutSim, bBuildSourceMapping);
 					}
 				}
 				else if (!bHasImportedGuides || InSettings.InterpolationSettings.GuideType == EGroomGuideType::Generated)
 				{
-					FHairStrandsDecimation::Decimate(OutRen, HairToGuideDensity, 1, false, OutSim);
+					check(OutRen.GetNumPoints() > 0);
+					FHairStrandsDecimation::Decimate(OutRen, HairToGuideDensity, 1, false, OutSim, bBuildSourceMapping);
 				}
 				else
 				{
@@ -2485,7 +2645,7 @@ void FGroomBuilder::BuildBulkData(
 	TArray<GroomBuilder_Voxelization::FCoverageScale> CoverageScales;
 	if (bIsNotGuide)
 	{
-		GroomBuilder_Voxelization::ComputeHairCoverageScale(InData, CoverageScales);
+		GroomBuilder_Voxelization::ComputeHairCoverageScale(InData, CoverageScales); // TODO This should be done during the build step, not the bulk data build step
 	}
 	else
 	{
@@ -2496,7 +2656,7 @@ void FGroomBuilder::BuildBulkData(
 	}
 
 	// 3. Build bulk data
-	HairStrandsBuilder::BuildBulkData(InData, CurveSeeds, CoverageScales, OutBulkData, bAllowTranscoding, InInfo.Flags);
+	HairStrandsBuilder::BuildBulkData(InData, CurveSeeds, CoverageScales, OutBulkData, bAllowTranscoding);
 }
 
 void FGroomBuilder::BuildInterplationData(
@@ -2600,7 +2760,8 @@ void Decimate(
 		const FHairStrandsDatas& InData, 
 		const uint32 NumCurves,
 		const int32 NumVertices,
-		FHairStrandsDatas& OutData)
+		FHairStrandsDatas& OutData,
+		const bool bBuildSourceMapping)
 {
 	const uint32 InCurveCount = InData.StrandsCurves.Num();
 	const uint32 OutCurveCount = FMath::Clamp(NumCurves, 1u, InCurveCount);
@@ -2624,8 +2785,8 @@ void Decimate(
 	const uint32 CurveCount = PointsSampler.SampleIndices.Num();
 	uint32 PointCount = CurveCount * NumVertices;
 
-	OutData.StrandsCurves.SetNum(CurveCount, InAttributes);
-	OutData.StrandsPoints.SetNum(PointCount, InAttributes);
+	OutData.StrandsCurves.SetNum(CurveCount, InAttributes, bBuildSourceMapping);
+	OutData.StrandsPoints.SetNum(PointCount, InAttributes, bBuildSourceMapping);
 	OutData.HairDensity = InData.HairDensity;
 
 	PointCount = 0;
@@ -2681,7 +2842,8 @@ void Decimate(
 	float CurveDecimationPercentage, 
 	float VertexDecimationPercentage, 
 	bool bContinuousDecimationReordering,
-	FHairStrandsDatas& OutData)
+	FHairStrandsDatas& OutData,
+	const bool bBuildSourceMapping)
 {
 	CurveDecimationPercentage = FMath::Clamp(CurveDecimationPercentage, 0.f, 1.f);
 	VertexDecimationPercentage = FMath::Clamp(VertexDecimationPercentage, 0.f, 1.f);
@@ -2730,9 +2892,11 @@ void Decimate(
 		}
 	}
 
-	OutData.StrandsCurves.SetNum(OutCurveCount, InAttributes);
-	OutData.StrandsPoints.SetNum(OutTotalPointCount, InAttributes);
+	OutData.StrandsCurves.SetNum(OutCurveCount, InAttributes, bBuildSourceMapping);
+	OutData.StrandsPoints.SetNum(OutTotalPointCount, InAttributes, bBuildSourceMapping);
 	OutData.HairDensity = InData.HairDensity;
+	OutData.StrandsCurves.SourceCurveCount = InData.StrandsCurves.SourceCurveCount;
+	OutData.StrandsPoints.SourcePointCount = InData.StrandsPoints.SourcePointCount;
 
 	uint32 OutPointOffset = 0; 
 	for (uint32 OutCurveIndex = 0; OutCurveIndex < OutCurveCount; ++OutCurveIndex)
@@ -2780,7 +2944,9 @@ void Decimate(
 		OutPointOffset += OutPointCount;
 	}
 
-	HairStrandsBuilder::BuildInternalData(OutData);
+	// Copy flags from the source (trimmed curve/point, added ending point, shuffle curve, ...)
+	OutData.Flags = InData.Flags;
+	OutData = HairStrandsBuilder::BuildInternalData(OutData);
 }
 } // namespace FHairStrandsDecimation
 
@@ -2885,13 +3051,8 @@ static void AllocateVoxels(const FBox3f& InBoundingBox, FHairGrid& Out)
 	Out.Voxels.SetNum(FMath::Max(Out.Resolution.X * Out.Resolution.Y * Out.Resolution.Z, 1));
 }
 
-static void VoxelizeCurves(const FHairStrandsDatas& InData, uint32 InGroupIndex, FHairGrid& Out)
+static void VoxelizeCurves(const FHairStrandsDatas& In, uint32 InGroupIndex, FHairGrid& Out)
 {
-	// 3. Voxelization curves
-	// Local copy of the hair strands data, and build the derived data so that curve offset are available
-	FHairStrandsDatas In = InData;
-	HairStrandsBuilder::BuildInternalData(In);
-
 	const uint32 Attributes = In.GetAttributes();
 
 	// Fill in voxel (TODO: make it parallel)
@@ -2948,7 +3109,9 @@ static void Voxelize(const FHairDescriptionGroups& InGroups, FHairGrid& Out)
 	uint32 GroupIndex = 0;
 	for (const FHairDescriptionGroup& Group : InGroups.HairGroups)
 	{
-		VoxelizeCurves(Group.Strands, GroupIndex, Out);
+		// Build the derived data so that curve offset are available
+		FHairStrandsDatas BuiltData = HairStrandsBuilder::BuildInternalData(Group.Strands);
+		VoxelizeCurves(BuiltData, GroupIndex, Out);
 		++GroupIndex;
 	}
 }
@@ -3887,29 +4050,41 @@ IMPLEMENT_GLOBAL_SHADER(FHairStrandCopyPositionCS, "/Engine/Private/HairStrands/
 static FRDGBufferRef ReadPositions(
 	FRDGBuilder& GraphBuilder,
 	FGlobalShaderMap* ShaderMap,
-	const UGroomComponent* Component,
-	uint32 GroupIt)
+	const FHairGroupInstance* Instance,
+	const bool bReadGuides, bool& bHasValidResource)
 {
-	FRDGBufferRef OutPositions = nullptr;
-	if (const FHairGroupInstance* Instance = Component->GetGroupInstance(GroupIt))
+	check(Instance);
+	const uint32 NumVertices = bReadGuides ? Instance->Guides.GetData().GetNumPoints() : Instance->HairGroupPublicData->GetActiveStrandsPointCount();
+	
+	auto ReadData = [](FRDGBuilder& GraphBuilder, FHairStrandsRestResource* InRest, FHairStrandsDeformedResource* InDeformedResource, FRDGBufferSRVRef& InPositions, FRDGBufferSRVRef& InPositionOffset)
 	{
-		const uint32 NumVertices = Instance->Strands.GetData().GetNumPoints();
-
-		FRDGBufferSRVRef InPositions = nullptr;
-		FRDGBufferSRVRef InPositionOffset = nullptr;
-		if (Instance->Strands.DeformedResource)
+		if (InDeformedResource)
 		{
-			InPositions = Register(GraphBuilder, Instance->Strands.DeformedResource->GetBuffer(FHairStrandsDeformedResource::EFrameType::Current), ERDGImportedBufferFlags::CreateSRV).SRV;
-			InPositionOffset = Register(GraphBuilder, Instance->Strands.DeformedResource->GetPositionOffsetBuffer(FHairStrandsDeformedResource::EFrameType::Current), ERDGImportedBufferFlags::CreateSRV).SRV;
+			InPositions = Register(GraphBuilder, InDeformedResource->GetBuffer(FHairStrandsDeformedResource::EFrameType::Current), ERDGImportedBufferFlags::CreateSRV).SRV;
+			InPositionOffset = Register(GraphBuilder, InDeformedResource->GetPositionOffsetBuffer(FHairStrandsDeformedResource::EFrameType::Current), ERDGImportedBufferFlags::CreateSRV).SRV;
 		}
 		else
 		{
-			InPositions = Register(GraphBuilder, Instance->Strands.RestResource->PositionBuffer, ERDGImportedBufferFlags::CreateSRV).SRV;
-			InPositionOffset = Register(GraphBuilder, Instance->Strands.RestResource->PositionOffsetBuffer, ERDGImportedBufferFlags::CreateSRV).SRV;
+			InPositions = Register(GraphBuilder, InRest->PositionBuffer, ERDGImportedBufferFlags::CreateSRV).SRV;
+			InPositionOffset = Register(GraphBuilder, InRest->PositionOffsetBuffer, ERDGImportedBufferFlags::CreateSRV).SRV;
 		}
+	};
 
-		OutPositions = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(FVector4f), NumVertices), TEXT("StrandsPositionForReadback"));
-
+	FRDGBufferSRVRef InPositions = nullptr;
+	FRDGBufferSRVRef InPositionOffset = nullptr;
+	if (bReadGuides)
+	{
+		ReadData(GraphBuilder, Instance->Guides.RestResource,  Instance->Guides.DeformedResource, InPositions, InPositionOffset);
+	}
+	else
+	{
+		ReadData(GraphBuilder, Instance->Strands.RestResource, Instance->Strands.DeformedResource, InPositions, InPositionOffset);
+	}
+	
+	FRDGBufferRef OutPositions = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(FVector4f), NumVertices), TEXT("StrandsPositionForReadback"));
+	bHasValidResource = InPositions && InPositionOffset;
+	if(bHasValidResource)
+	{
 		FHairStrandCopyPositionCS::FParameters* Parameters = GraphBuilder.AllocParameters<FHairStrandCopyPositionCS::FParameters>();
 		Parameters->MaxVertexCount = NumVertices;
 		Parameters->InPositionOffset = InPositionOffset;
@@ -3926,18 +4101,21 @@ static FRDGBufferRef ReadPositions(
 			Parameters,
 			DispatchCount);
 	}
+
 	return OutPositions;
 }
 
 struct FStrandsPositionData
 {
 	TUniquePtr<FRHIGPUBufferReadback> GPUPositions;
-	uint32 NumBytes = 0;
 	uint32 GroupIt = 0;
 	uint32 GroupCount = 0;
 	uint32 ReadbackDelay = 0;
+	uint32 CurveCount = 0;
+	uint32 PointCount = 0;
 	const UGroomComponent* Component = nullptr;
-	FStrandsPositionOutput* Output;
+	TSharedPtr<FStrandsPositionOutput> Output;
+	bool bReadGuides = false;
 };
 
 TQueue<FStrandsPositionData*>		GStrandsPositionQueries;
@@ -3948,7 +4126,7 @@ bool HasHairStrandsPositionQueries()
 	return !GStrandsPositionQueries.IsEmpty() || !GStrandsPositionReadbacks.IsEmpty();
 }
 
-void RunHairStrandsPositionQueries(FRDGBuilder& GraphBuilder, FGlobalShaderMap* ShaderMap, const struct FShaderPrintData* DebugShaderData)
+void RunHairStrandsPositionQueries(FRDGBuilder& GraphBuilder, FGlobalShaderMap* ShaderMap, const struct FShaderPrintData* DebugShaderData, const FSceneView* SceneView)
 {
 	// Operations are ordered in reverse to ensure they are processed on independent frames to avoid TDR on heavy grooms.
 
@@ -3957,42 +4135,50 @@ void RunHairStrandsPositionQueries(FRDGBuilder& GraphBuilder, FGlobalShaderMap* 
 		TArray<FStrandsPositionData*> QueryNotReady;
 		FStrandsPositionData* Q = nullptr;
 		while (GStrandsPositionReadbacks.Dequeue(Q))
-		{			
-			if (Q->GPUPositions->IsReady() || Q->ReadbackDelay == 0)
+		{
+			if(Q && Q->Component && Q->Component->GetWorld() &&
+				SceneView && SceneView->Family && (Q->Component->GetWorld()->Scene == SceneView->Family->Scene))
 			{
-				const FHairGroupInstance* Instance = Q->Component->GetGroupInstance(Q->GroupIt);
-				const uint32 CurveCount = Instance->Strands.RestResource->BulkData.GetNumCurves();
-				const uint32 PointCount = Instance->Strands.RestResource->BulkData.GetNumPoints();
-
-				check(Q->GroupIt < uint32(Q->Output->Groups.Num()));
-				FStrandsPositionOutput::FGroup& Group = Q->Output->Groups[Q->GroupIt];
-				Group.Reserve(CurveCount);
-
-				FStrandsPositionOutput::FStrand Strand;
-				const FVector4f* Positions = (const FVector4f*)Q->GPUPositions->Lock(Q->NumBytes);
-				for (uint32 PointIt=0; PointIt<PointCount; ++PointIt)
+				if (Q->GPUPositions->IsReady() || Q->ReadbackDelay == 0)
 				{
-					const FVector4f P = Positions[PointIt];
-					const bool bIsFirstPoint = P.W == 1;
-					if (bIsFirstPoint && Strand.Num() > 0)
-					{
-						Group.Add(Strand);
-						Strand.SetNum(0);
-					}
-					Strand.Add(FVector3f(P.X, P.Y, P.Z));
-				}
-				Q->GPUPositions->Unlock();
+					const FHairGroupInstance* Instance = Q->Component->GetGroupInstance(Q->GroupIt);
 
-				--Q->Output->Status;
-				check(Q->Output->Status >= 0);
+					check(Q->GroupIt < uint32(Q->Output->Groups.Num()));
+					FStrandsPositionOutput::FGroup& Group = Q->Output->Groups[Q->GroupIt];
+					Group.Reserve(Q->CurveCount);
+		
+					FStrandsPositionOutput::FStrand Strand;
+					const FVector4f* Positions = (const FVector4f*)Q->GPUPositions->Lock(sizeof(FVector4f) * Q->PointCount);
+					for (uint32 PointIt = 0; PointIt < Q->PointCount; ++PointIt)
+					{
+						const FVector4f P = Positions[PointIt];
+						check(P.W != HAIR_CONTROLPOINT_START || Strand.Num() == 0);
+						check(P.W != HAIR_CONTROLPOINT_INSIDE || Strand.Num() > 0);
+
+						Strand.Add(FVector3f(P.X, P.Y, P.Z));
+						if (P.W == HAIR_CONTROLPOINT_END)
+						{
+							Group.Add(Strand);
+							Strand.SetNum(0);
+						}
+					}
+					check(Q->CurveCount == Group.Num());
+					Q->GPUPositions->Unlock();
+
+					--Q->Output->Status;
+					check(Q->Output->Status >= 0);
+				}
+				else
+				{
+					if (Q->ReadbackDelay > 0) { --Q->ReadbackDelay; }
+					QueryNotReady.Add(Q);
+				}
 			}
 			else
 			{
-				if (Q->ReadbackDelay > 0) { --Q->ReadbackDelay; }
 				QueryNotReady.Add(Q);
 			}
 		}
-
 		for (FStrandsPositionData* N : QueryNotReady)
 		{
 			GStrandsPositionReadbacks.Enqueue(N);
@@ -4001,22 +4187,54 @@ void RunHairStrandsPositionQueries(FRDGBuilder& GraphBuilder, FGlobalShaderMap* 
 
 	// 1. Copy positions
 	{
-		FStrandsPositionData* Q;
+		TArray<FStrandsPositionData*> QueryNotReady;
+		FStrandsPositionData* Q = nullptr;
 		while (GStrandsPositionQueries.Dequeue(Q))
 		{
-			check(Q->Component);
-			
-			FRDGBufferRef Positions = ReadPositions(GraphBuilder, ShaderMap, Q->Component, Q->GroupIt);
-			FRHIGPUBufferReadback* GPUPositions = Q->GPUPositions.Get();
-			AddEnqueueCopyPass(GraphBuilder, GPUPositions, Positions, Positions->Desc.GetSize());
-			Q->NumBytes = Positions->Desc.GetSize();
-			GStrandsPositionReadbacks.Enqueue(Q);
+			if(Q && Q->Component && Q->Component->GetWorld() &&
+				SceneView && SceneView->Family && (Q->Component->GetWorld()->Scene == SceneView->Family->Scene))
+			{
+				check(Q->Component);
+				if (const FHairGroupInstance* Instance = Q->Component->GetGroupInstance(Q->GroupIt))
+				{
+					Q->CurveCount = Q->bReadGuides ? Instance->Guides.GetData().GetNumCurves() : Instance->HairGroupPublicData->GetActiveStrandsCurveCount();
+					Q->PointCount = Q->bReadGuides ? Instance->Guides.GetData().GetNumPoints() : Instance->HairGroupPublicData->GetActiveStrandsPointCount();
+
+					bool bHasValidResources = true;
+					FRDGBufferRef Positions = ReadPositions(GraphBuilder, ShaderMap, Instance, Q->bReadGuides, bHasValidResources);
+					if(bHasValidResources)
+					{
+						AddEnqueueCopyPass(GraphBuilder, Q->GPUPositions.Get(), Positions, Positions->Desc.GetSize());
+						GStrandsPositionReadbacks.Enqueue(Q);
+					}
+					else
+					{
+						--Q->Output->Status;
+						check(Q->Output->Status >= 0);
+					}
+				}
+				else
+				{
+					// If the instance is missing, Q->Output->Groups[GroupIt] remains an empty array
+					// in this case, skip the readback to prevent the query from remaining unfinished
+					--Q->Output->Status;
+					check(Q->Output->Status >= 0);
+				}
+			}
+			else
+			{
+				QueryNotReady.Add(Q);
+			}
+		}
+		for (FStrandsPositionData* N : QueryNotReady)
+		{
+			GStrandsPositionQueries.Enqueue(N);
 		}
 	}
 }
 
 #if WITH_EDITOR
-bool RequestStrandsPosition(const UGroomComponent* Component, FStrandsPositionOutput* Output)
+bool RequestStrandsPosition(const UGroomComponent* Component, TSharedPtr<FStrandsPositionOutput> Output, const bool bReadGuides)
 {
 	if (Component == nullptr || Output == nullptr)
 	{
@@ -4027,16 +4245,18 @@ bool RequestStrandsPosition(const UGroomComponent* Component, FStrandsPositionOu
 	for (uint32 GroupIt = 0; GroupIt < GroupCount; ++GroupIt)
 	{
 		FStrandsPositionData* Data = new FStrandsPositionData();
-		Data->NumBytes = 0;
 		Data->GroupIt = GroupIt;
 		Data->GroupCount = GroupCount;
 		Data->Component = Component;
 		Data->ReadbackDelay = 3;
+		Data->CurveCount = 0;
+		Data->PointCount = 0;
 		Data->GPUPositions = MakeUnique<FRHIGPUBufferReadback>(TEXT("Readback.Positions"));
 		Data->Output = Output;
+		Data->bReadGuides = bReadGuides;
 		GStrandsPositionQueries.Enqueue(Data);
 	}
-
+	
 	*Output = FStrandsPositionOutput();
 	Output->Component = Component;
 	Output->Status = GroupCount;
@@ -4044,5 +4264,410 @@ bool RequestStrandsPosition(const UGroomComponent* Component, FStrandsPositionOu
 	return true;
 }
 #endif
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+// Experimental curve rendering
+
+namespace HairStrandsBuilder
+{
+
+static uint32 PackR10G10B10F(const FVector3f& rgb)
+{
+	uint32 r = (FFloat16(rgb.X).Encoded << 15) & 0x3FF00000;	// 0011 1111 1111 0000 0000 0000 0000 0000 
+	uint32 g = (FFloat16(rgb.Y).Encoded << 5)  & 0x000FFC00;	// 0000 0000 0000 1111 1111 1100 0000 0000 
+	uint32 b = (FFloat16(rgb.Z).Encoded >> 5)  & 0x000003FF;	// 0000 0000 0000 0000 0000 0011 1111 1111
+	return r | g | b;
+}
+
+static FVector3f UnpackR10G10B10F(uint32 rgb)
+{
+	FFloat16 r, g, b;
+	r.Encoded = (rgb >> 15) & 0x7FE0;
+	g.Encoded = (rgb >> 5) & 0x7FE0;
+	b.Encoded = (rgb << 5) & 0x7FE0;
+	return FVector3f(r, g, b);
+}
+
+// Packed cluster data (=GPU data before transcoding)
+// * The numnber of curve is constant per cluster (CurveCount = 64)
+// * The number of point per curve is constant within a cluster (PointPerCurve = 2/4/8/16/32/64)
+struct FPackedCluster
+{
+	// 32bytes header
+	struct FHeader 
+	{
+		// 16b
+		FVector3f Center = FVector3f::ZeroVector;
+		uint8 CurveCount = 0;
+		uint8 PointPerCurve = 0;
+		uint8 Pad0 = 0;
+		uint8 Pad1 = 0;
+
+		// 16b 
+		FFloat16 MaxLength = 0;
+		FFloat16 MaxRadius = 0;
+		FFloat16 LocalBoundCenterX = 0;
+		FFloat16 LocalBoundCenterY = 0;
+		FFloat16 LocalBoundCenterZ = 0;
+		FFloat16 LocalBoundExtentX = 0;
+		FFloat16 LocalBoundExtentY = 0;
+		FFloat16 LocalBoundExtentZ = 0;
+
+	} Header;
+
+	// * Data  2pt x 64c x 8bppt = 1024b  = 1k
+	// * Data 64pt x 64c x 8bppt = 65536b = 64k
+	// * Stored in SOA | C0_P0 C1_P0 C2_P0 ... | C0_P1 C1_P1 C2_P1 ... | C0_P2 C1_P2 C2_P2 ... |
+	struct FData
+	{
+		TArray<FHairStrandsPositionFormat::Type> PackedPoints;
+	} Data;
+
+	uint32 GetSizeInBytes() const
+	{
+		return sizeof(FPackedCluster::FHeader) + Data.PackedPoints.GetTypeSize() * Data.PackedPoints.Num();
+	}
+};
+
+/** Build the bulk/packed datas for gpu rendering/simulation */
+void InternalBuildRenderCurveResourceBulkData(const FHairStrandsDatas& In, FRenderCurveResourceData& Out)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(HairStrandsBuilder::InternalBuildRenderCurveResourceBulkData);
+
+	const uint32 NumCurves = In.GetNumCurves();
+	const uint32 NumPoints = In.GetNumPoints();
+	if (!(NumCurves > 0 && NumPoints > 0))
+	{
+		return;
+	}
+
+	// Resample curves
+	const uint32 CurvePerCluster = 64u;
+	const uint32 PointPerCurve = 16u; // TODO: Use histogram for picking correct value? Pixel metric needs to take that into account
+	const uint32 ClusterCount = FMath::DivideAndRoundUp(In.GetNumCurves(), CurvePerCluster);
+
+	const FHairStrandsCurves& Curves = In.StrandsCurves;
+	const FHairStrandsPoints& Points = In.StrandsPoints;
+
+	uint32 MinPointPerCurve = HAIR_MAX_NUM_POINT_PER_CURVE;
+	uint32 MaxPointPerCurve = 0;
+	uint32 AccPointPerCurve = 0;
+
+	struct FCurve
+	{
+		TArray<FVector3f> Points;
+		TArray<float> UCoord;
+		TArray<float> Radius;
+		TArray<bool>  bValid;
+	};
+
+	struct FCluster
+	{
+		uint32 PointPerCurve = 0;
+		uint32 CurvePerCluster = 0;
+		float MaxRadius = 0.f;
+		float MaxLength = 0.f;
+		FVector3f BoundCenter = FVector3f::ZeroVector;
+		FVector3f BoundExtent = FVector3f::ZeroVector;
+		TArray<FCurve> Curves;
+	};
+
+	TArray<FCluster> Clusters;
+	Clusters.SetNum(ClusterCount);
+
+	// Find clusters
+	TArray<TArray<int32>> ClusterCurveIndices;
+	{
+		// Extract curves' root position
+		TArray<FVector3f> RootPoints;
+		RootPoints.Reserve(In.GetNumCurves());
+		for (uint32 CurveIt = 0; CurveIt < In.GetNumCurves(); ++CurveIt)
+		{
+			const uint32 PointOffset = In.StrandsCurves.CurvesOffset[CurveIt];
+			const FVector3f RootPosition = In.StrandsPoints.PointsPosition[PointOffset];
+			RootPoints.Add(RootPosition);
+		}
+
+		// Kmeans for extracting clusters
+		UE::Geometry::FClusterKMeans Cluster;
+		int32 NumInitialPoints = RootPoints.Num();
+		int32 NumClusters = ClusterCount;
+		
+		TArray<FVector3f> Centers;
+		Cluster.GetUniformSpacedInitialCenters<FVector3f>(RootPoints, NumClusters, Centers);
+		int32 FoundClusters = Cluster.ComputeClusters<FVector3f, true/*bParallel*/>(RootPoints, NumClusters, Centers);
+
+		// Verify cluster counts
+		check(Cluster.ClusterSizes.Num() == FoundClusters);
+		TArray<TArray<int32>> ClusterIndices;
+		Cluster.GetClusters(ClusterIndices);
+		check(ClusterIndices.Num() == FoundClusters);
+
+		// Verify that each point is assigned a cluster index
+		TArray<int32> SeenCount;
+		SeenCount.Init(0, NumInitialPoints);
+		for (int32 ClusterIdx = 0; ClusterIdx < ClusterIndices.Num(); ++ClusterIdx)
+		{
+			check(ClusterIndices[ClusterIdx].Num() == Cluster.ClusterSizes[ClusterIdx]);
+			for (int32 PointIdx : ClusterIndices[ClusterIdx])
+			{
+				SeenCount[PointIdx]++;
+			}
+		}
+		if (NumClusters > 0)
+		{
+			for (int32 PointIdx = 0; PointIdx < NumInitialPoints; ++PointIdx)
+			{
+				check(SeenCount[PointIdx] == 1);
+			}
+		}
+
+		ClusterCurveIndices = ClusterIndices;
+	}
+
+	// Build clusters' data
+	for (uint32 ClusterIndex = 0; ClusterIndex < ClusterCount; ++ClusterIndex)
+	{
+		FCluster& Cluster = Clusters[ClusterIndex];
+		Cluster.Curves.SetNum(CurvePerCluster);
+		Cluster.PointPerCurve   = PointPerCurve;
+		Cluster.CurvePerCluster = CurvePerCluster;
+		Cluster.MaxRadius       = 0.f;
+		Cluster.MaxLength       = 0.f;
+
+		FBox3f ClusterBound(ForceInit);
+		for (uint32 CurveIt = 0; CurveIt < CurvePerCluster; ++CurveIt)
+		{
+			const uint32 ClusterCurveCount = ClusterCurveIndices[ClusterIndex].Num();
+
+			// If the cluster does not have enough curves, fill with invalid curve.
+			// This can happens for the last cluster of a group as the number of curve is not a multiple of 64
+			if (CurveIt >= ClusterCurveCount)
+			{
+				FCurve& Curve = Cluster.Curves[CurveIt];
+				Curve.Points.Init(FVector3f::ZeroVector, PointPerCurve);
+				Curve.UCoord.Init(0, PointPerCurve);
+				Curve.Radius.Init(0, PointPerCurve);
+				Curve.bValid.Init(false, PointPerCurve);
+				continue;
+			}
+
+			const uint32 ClusterCurveIndex = FMath::Min(CurveIt, ClusterCurveCount-1);
+			const uint32 CurveIndex = ClusterCurveIndices[ClusterIndex][ClusterCurveIndex];
+
+			const int32 IndexOffset = Curves.CurvesOffset[CurveIndex];
+			const uint16 PointCount = Curves.CurvesCount[CurveIndex];
+
+			MinPointPerCurve = FMath::Min(MinPointPerCurve, uint32(PointCount));
+			MaxPointPerCurve = FMath::Max(MaxPointPerCurve, uint32(PointCount));
+			AccPointPerCurve += PointCount;
+
+			FCurve& Curve = Cluster.Curves[CurveIt];
+			Curve.Points.SetNum(PointPerCurve);
+			Curve.UCoord.SetNum(PointPerCurve);
+			Curve.Radius.SetNum(PointPerCurve);
+			Curve.bValid.Init(false, PointPerCurve);
+			if (PointCount <= PointPerCurve)
+			{
+				for (int32 PointIndex = 0; PointIndex < PointCount; ++PointIndex)
+				{
+					Curve.Points[PointIndex] = Points.PointsPosition[PointIndex + IndexOffset];
+					Curve.UCoord[PointIndex] = Points.PointsCoordU[PointIndex + IndexOffset];
+					Curve.Radius[PointIndex] = Points.PointsRadius[PointIndex + IndexOffset];
+					Curve.bValid[PointIndex] = true;
+					Cluster.MaxRadius = FMath::Max(Curve.Radius[PointIndex], Cluster.MaxRadius);
+
+					ClusterBound += Curve.Points[PointIndex];
+				}
+			}
+			else
+			{
+				uint32 CurrIndex = 0;
+				uint32 NextIndex = 1;
+				float InterpU = 0;
+				const float StepCoordU = 1.f / float(PointPerCurve-1);
+				for (int32 PointIndex = 0; PointIndex < PointPerCurve; ++PointIndex)
+				{
+					while (NextIndex < PointCount && !(InterpU >= Points.PointsCoordU[CurrIndex + IndexOffset] && InterpU <= Points.PointsCoordU[NextIndex + IndexOffset]))
+					{
+						CurrIndex++;
+						NextIndex++;
+					}
+
+					check(CurrIndex < PointCount);
+					check(NextIndex < PointCount);
+
+					const float CurrU = Points.PointsCoordU[CurrIndex + IndexOffset];
+					const float NextU = Points.PointsCoordU[NextIndex + IndexOffset];
+
+					check(InterpU >= CurrU);
+					check(InterpU <= NextU);
+					check(CurrU <= NextU);
+					float S = (InterpU >= CurrU && NextU > CurrU) ? (InterpU - CurrU) / (NextU - CurrU) : 0.f;
+					S = FMath::Clamp(S, 0.f, 1.f);
+					Curve.Points[PointIndex] = FMath::Lerp(Points.PointsPosition[CurrIndex + IndexOffset], Points.PointsPosition[NextIndex + IndexOffset], S);
+					Curve.UCoord[PointIndex] = FMath::Lerp(Points.PointsCoordU[CurrIndex + IndexOffset],   Points.PointsCoordU[NextIndex + IndexOffset],   S);
+					Curve.Radius[PointIndex] = FMath::Lerp(Points.PointsRadius[CurrIndex + IndexOffset],   Points.PointsRadius[NextIndex + IndexOffset],   S);
+					Curve.bValid[PointIndex] = true;
+
+					InterpU = FMath::Clamp(InterpU + StepCoordU, 0.f, 1.f);
+
+					Cluster.MaxRadius = FMath::Max(Curve.Radius[PointIndex], Cluster.MaxRadius);
+
+					ClusterBound += Curve.Points[PointIndex];
+				}
+			}
+
+			Cluster.MaxLength = FMath::Max(Curves.CurvesLength[CurveIndex], Cluster.MaxLength);
+		}
+
+		Cluster.BoundCenter = ClusterBound.GetCenter();
+		Cluster.BoundExtent = ClusterBound.GetExtent();
+	}
+
+	// Pack clusters' data 
+	// * Quantize data
+	// * Reorder data in SOA
+	uint32 MaxClusterStrideInBytes = 0;
+	TArray<FPackedCluster> PackedClusters;
+	PackedClusters.SetNum(ClusterCount);
+	for (uint32 ClusterIndex = 0; ClusterIndex < ClusterCount; ++ClusterIndex)
+	{
+		const FCluster& Cluster = Clusters[ClusterIndex];
+		FPackedCluster& PackedCluster = PackedClusters[ClusterIndex];
+		PackedCluster.Header.Center           = Cluster.Curves[0].Points[0]; // First point for now
+		PackedCluster.Header.CurveCount       = Cluster.CurvePerCluster;
+		PackedCluster.Header.PointPerCurve    = Cluster.PointPerCurve;
+		PackedCluster.Header.MaxLength        = Cluster.MaxLength;
+		PackedCluster.Header.MaxRadius        = Cluster.MaxRadius;
+
+		// Need to revist this in order to make it more compact.
+		// The issue is that the F10bits representation does not have a sign bit -> could use the 2x2bits remaining to store center sign bit. Extend needs to be round up
+		//		PackedCluster.Header.LocalBoundCenter = PackR10G10B10F(Cluster.BoundCenter - PackedCluster.Header.Center);
+		//		PackedCluster.Header.LocalBoundCenter = PackR10G10B10F(Cluster.BoundCenter);
+		//		PackedCluster.Header.LocalBoundExtent = PackR10G10B10F(Cluster.BoundExtent);
+		PackedCluster.Header.LocalBoundCenterX = FFloat16(Cluster.BoundCenter.X - PackedCluster.Header.Center.X);
+		PackedCluster.Header.LocalBoundCenterY = FFloat16(Cluster.BoundCenter.Y - PackedCluster.Header.Center.Y);
+		PackedCluster.Header.LocalBoundCenterZ = FFloat16(Cluster.BoundCenter.Z - PackedCluster.Header.Center.Z);
+
+		PackedCluster.Header.LocalBoundExtentX = FFloat16(Cluster.BoundExtent.X);
+		PackedCluster.Header.LocalBoundExtentY = FFloat16(Cluster.BoundExtent.Y);
+		PackedCluster.Header.LocalBoundExtentZ = FFloat16(Cluster.BoundExtent.Z);
+
+		PackedCluster.Data.PackedPoints.SetNum(PackedCluster.Header.CurveCount * PackedCluster.Header.PointPerCurve);
+		for (uint32 PointIt = 0; PointIt < Cluster.PointPerCurve; ++PointIt)
+		{
+			for (uint32 CurveIt = 0; CurveIt < Cluster.CurvePerCluster; ++CurveIt)
+			{
+				const uint32 WriteIndex = CurveIt + Cluster.CurvePerCluster * PointIt;  //PointIt + Cluster.PointPerCurve * CurveIt;
+
+				// Packed Position|CoordU|NormalizedRadius|Type
+				{
+					const FVector3f Position = Cluster.Curves[CurveIt].Points[PointIt];
+					const float CoordU = Cluster.Curves[CurveIt].UCoord[PointIt];
+					const float NormalizedRadius = Cluster.Curves[CurveIt].Radius[PointIt] / PackedCluster.Header.MaxRadius;
+					const bool bValid = Cluster.Curves[CurveIt].bValid[PointIt];
+
+					FHairStrandsPositionFormat::Type& PackedPosition = PackedCluster.Data.PackedPoints[WriteIndex];
+					const FVector3f RelativePosition = bValid ? (Position - PackedCluster.Header.Center) : FVector3f::ZeroVector;
+					CopyVectorToPosition(RelativePosition, PackedPosition);
+					PackedPosition.UCoord = uint8(FMath::Clamp(CoordU * 255.f, 0.f, 255.f));
+					PackedPosition.Radius = uint8(FMath::Clamp(NormalizedRadius * 63.f, 0.f, 63.f));
+					PackedPosition.Type   = bValid ? 1u : 0u;
+				}
+			}
+		}
+
+		MaxClusterStrideInBytes = FMath::Max(MaxClusterStrideInBytes, PackedCluster.GetSizeInBytes());
+	}
+	// Make sure MaxClusterStrideInBytes is 16bytes aligned
+	MaxClusterStrideInBytes = FMath::DivideAndRoundUp(MaxClusterStrideInBytes, 16u) * 16u;
+
+	// Finalize bulk data
+	{
+		static_assert(sizeof(FPackedCluster::FHeader) == 32u);
+
+		Out.Header.Id = FGuid::NewGuid();
+		Out.Header.ClusterCount = PackedClusters.Num();
+		Out.Header.MaxClusterStrideInBytes = MaxClusterStrideInBytes;
+		const uint32 DataSizeInByte = PackedClusters.Num() * MaxClusterStrideInBytes;
+
+		// The buffer is then stored into bulk data
+		Out.Data.BulkData.Lock(LOCK_READ_WRITE);
+		uint8* BulkBuffer = Out.Data.BulkData.Realloc(DataSizeInByte);
+		FMemory::Memzero(BulkBuffer, DataSizeInByte);
+
+		uint8* OriginalBulkBuffer = BulkBuffer;
+
+		// Clusters are placed with a stride of MaxClusterStrideInBytes for now. This is not optimable but allow easy access on the GPU. 
+		// Once we have transcoding in place, this can be made more compact.
+		for (uint32 ClusterIndex = 0; ClusterIndex < Out.Header.ClusterCount; ++ClusterIndex)
+		{
+			// DEBUG
+			#if 0
+			if (ClusterIndex < 10)
+			{
+				const FPackedCluster::FHeader H = PackedClusters[ClusterIndex].Header;
+				const FVector3f LocalBoundCenter = UnpackR10G10B10F(H.LocalBoundCenter);
+				const FVector3f LocalBoundExtent = UnpackR10G10B10F(H.LocalBoundExtent);
+
+				UE_LOG(LogGroomBuilder, Warning, TEXT("[Cluster] ClusterIndex:%d Center (%f %f %f) \n CurveCount:%d \n PointPerCurve:%d \n MaxLength:%f \n MaxRadius:%f \n UintLocalBoundCenter:%d UintLocalBoundExtent:%d LocalBoundCenter:(%f %f %f) LocalBoundExtent:(%f %f %f)"), \
+					   ClusterIndex,\
+					   H.Center.X, H.Center.Y, H.Center.Z, \
+					   H.CurveCount, \
+					   H.PointPerCurve, \
+					   H.MaxLength.GetFloat(), \
+					   H.MaxRadius.GetFloat(),\
+					   H.LocalBoundCenter,\
+					   H.LocalBoundExtent,\
+					   LocalBoundCenter.X,\
+					   LocalBoundCenter.Y,\
+					   LocalBoundCenter.Z,\
+					   LocalBoundExtent.X,\
+					   LocalBoundExtent.Y,\
+					   LocalBoundExtent.Z);
+			}          
+			#endif
+
+			FMemory::Memcpy(BulkBuffer,                                  &PackedClusters[ClusterIndex].Header,                      sizeof(FPackedCluster::FHeader));
+			FMemory::Memcpy(BulkBuffer + sizeof(FPackedCluster::FHeader), PackedClusters[ClusterIndex].Data.PackedPoints.GetData(), sizeof(FHairStrandsPositionFormat::Type) * PackedClusters[ClusterIndex].Data.PackedPoints.Num());
+			BulkBuffer += MaxClusterStrideInBytes;
+		}
+
+		// DEBUG
+		#if 0
+		{
+			uint32 ByteIndex = 0;
+			const FVector3f Center = *(FVector3f*)&(OriginalBulkBuffer[ByteIndex]); ByteIndex += sizeof(FVector3f);
+			const uint32 CurveCount = OriginalBulkBuffer[ByteIndex]; ByteIndex += 1;
+			const uint32 PointPerCurve0 = OriginalBulkBuffer[ByteIndex]; ByteIndex += 1;
+
+			// Pad0 Pad1
+			ByteIndex += 1;
+			ByteIndex += 1;
+
+			const FFloat16 MaxLength = *(FFloat16*)&(OriginalBulkBuffer[ByteIndex]); ByteIndex += sizeof(FFloat16);
+			const FFloat16 MaxRadius = *(FFloat16*)&(OriginalBulkBuffer[ByteIndex]); ByteIndex += sizeof(FFloat16);
+
+			UE_LOG(LogGroomBuilder, Warning, TEXT("[WRITE1] Center %f%f%f CurveCount%d PointPerCurve%d MaxLength%f MaxRadius%f."), Center.X, Center.Y, Center.Z, CurveCount, PointPerCurve0, MaxLength.GetFloat(), MaxRadius.GetFloat());
+		}
+		#endif
+
+		Out.Data.BulkData.Unlock();
+	}
+}
+
+} // namespace HairStrandsBuilder
+
+void FGroomBuilder::BuildRenderCurveResourceBulkData(const FHairStrandsDatas& In, FRenderCurveResourceData& Out)
+{
+	Out = FRenderCurveResourceData();
+	if (IsRenderCurveEnabled())
+	{
+		HairStrandsBuilder::InternalBuildRenderCurveResourceBulkData(In, Out);
+	}
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #undef LOCTEXT_NAMESPACE

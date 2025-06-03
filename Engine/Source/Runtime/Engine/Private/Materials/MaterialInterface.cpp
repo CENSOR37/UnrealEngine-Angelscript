@@ -45,10 +45,11 @@
 #include "UObject/Package.h"
 #include "ShaderCompiler.h"
 #include "Materials/MaterialInsights.h"
+#include "UnrealEngine.h"
+#include "UObject/ObjectEditorOptionalSupport.h"
 
 #if WITH_EDITOR
 #include "ObjectCacheEventSink.h"
-#include "MaterialCachedHLSLTree.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "MaterialInterface"
@@ -63,15 +64,6 @@
 //////////////////////////////////////////////////////////////////////////
 
 UEnum* UMaterialInterface::SamplerTypeEnum = nullptr;
-
-static TAutoConsoleVariable<int32> CVarMaterialEnableNewHLSLGenerator(
-	TEXT("r.MaterialEnableNewHLSLGenerator"),
-	0,
-	TEXT("Enables the new (WIP) material HLSL generator.\n")
-	TEXT("0 - Don't allow\n")
-	TEXT("1 - Allow if enabled by material\n")
-	TEXT("2 - Force all materials to use new generator\n"),
-	ECVF_RenderThreadSafe | ECVF_ReadOnly);
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -111,16 +103,35 @@ static EMaterialGetParameterValueFlags MakeParameterValueFlags(bool bOveriddenOn
 
 #if WITH_EDITORONLY_DATA
 
-/** Deletes any invalid EditorOnlyData object with specified name that isn't the one assigned to specified interface. */
-static void DisposeInvalidEditorOnlyData(UMaterialInterface* MaterialInterface, const FString& EditorOnlyDataName)
+// Deletes any invalid EditorOnlyData object with specified name that isn't the one assigned to specified interface.
+// Returns whether the MI's EditorOnlyData was renamed.
+static bool SafeRenameEditorOnlyData(UMaterialInterface* MaterialInterface, const FString& EditorOnlyDataName, bool bLogMessageIfRenamed)
 {
-	UObject* EditorOnlyExisting = StaticFindObject(/*Class=*/ nullptr, MaterialInterface, *EditorOnlyDataName, true);
-	if (EditorOnlyExisting && EditorOnlyExisting != MaterialInterface->GetEditorOnlyData())
+	UObject* EditorOnlyCurrent = MaterialInterface->GetEditorOnlyData();
+	UObject* EditorOnlyWithIncorrectName = StaticFindObject(/*Class=*/ nullptr, MaterialInterface, *EditorOnlyDataName, true);
+	if (EditorOnlyWithIncorrectName && EditorOnlyWithIncorrectName != EditorOnlyCurrent)
 	{
+		if (EditorOnlyWithIncorrectName->IsRooted())
+		{
+			UE_LOG(LogMaterial, Warning, TEXT("MaterialInterface '%s' editor only data ('%s') could not be marked for garbage bacause it was rooted. Please resave this material."), *MaterialInterface->GetName(), *EditorOnlyWithIncorrectName->GetName());
+			return false;
+		}
 		FName UniqueDummyName = MakeUniqueObjectName(GetTransientPackage(), UMaterialInterfaceEditorOnlyData::StaticClass());
-		EditorOnlyExisting->Rename(*UniqueDummyName.ToString(), GetTransientPackage(), REN_NonTransactional | REN_DontCreateRedirectors);
-		EditorOnlyExisting->MarkAsGarbage();
+		EditorOnlyWithIncorrectName->Rename(*UniqueDummyName.ToString(), GetTransientPackage(), REN_NonTransactional | REN_DontCreateRedirectors);
+		EditorOnlyWithIncorrectName->MarkAsGarbage();
 	}
+
+	if (EditorOnlyCurrent && EditorOnlyCurrent->GetName() != EditorOnlyDataName)
+	{
+		if (bLogMessageIfRenamed)
+		{
+			UE_LOG(LogMaterial, Display, TEXT("MaterialInterface %s has a incorrectly name EditorOnlyData '%s'. This may cause issues when running the editor on cooked data. Trying to rename it to the correct name '%s'."), *MaterialInterface->GetName(), *EditorOnlyCurrent->GetName(), *EditorOnlyDataName);
+		}
+
+		return EditorOnlyCurrent->Rename(*EditorOnlyDataName, nullptr, REN_NonTransactional | REN_DontCreateRedirectors);
+	}
+
+	return true;
 }
 
 #endif
@@ -150,6 +161,7 @@ namespace UE::MaterialInterface
 UMaterialInterface::UMaterialInterface() = default;
 
 UMaterialInterface::UMaterialInterface(FVTableHelper& Helper)
+	: Super(Helper)
 {
 }
 
@@ -271,39 +283,13 @@ const FMaterialCachedExpressionData& UMaterialInterface::GetCachedExpressionData
 	return LocalData ? *LocalData : FMaterialCachedExpressionData::EmptyData;
 }
 
-#if WITH_EDITOR
-const FMaterialCachedHLSLTree& UMaterialInterface::GetCachedHLSLTree(TMicRecursionGuard) const
-{
-	check(IsUsingNewHLSLGenerator());
-	const FMaterialCachedHLSLTree* LocalTree = CachedHLSLTree.Get();
-	return LocalTree ? *LocalTree : FMaterialCachedHLSLTree::EmptyTree;
-}
-#endif // WITH_EDITOR
-
-bool UMaterialInterface::IsUsingControlFlow() const
-{
-	const int CVarValue = CVarMaterialEnableNewHLSLGenerator.GetValueOnAnyThread();
-	if (CVarValue == 0)
-	{
-		return false;
-	}
-
-	const UMaterial* BaseMaterial = GetMaterial_Concurrent();
-	return BaseMaterial ? BaseMaterial->bEnableExecWire : false;
-}
-
 bool UMaterialInterface::IsUsingNewHLSLGenerator() const
 {
-	const int CVarValue = CVarMaterialEnableNewHLSLGenerator.GetValueOnAnyThread();
-	if (CVarValue == 0)
+	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("r.Material.Translator.EnableNew"));
+	if (!CVar->GetValueOnAnyThread())
 	{
 		return false;
 	}
-	else if (CVarValue == 2)
-	{
-		return true;
-	}
-
 	const UMaterial* BaseMaterial = GetMaterial_Concurrent();
 	return BaseMaterial ? BaseMaterial->bEnableNewHLSLGenerator : false;
 }
@@ -429,6 +415,23 @@ bool UMaterialInterface::GetStaticComponentMaskParameterValue(const FHashedMater
 }
 #endif // WITH_EDITORONLY_DATA
 
+bool UMaterialInterface::IsUsingWorldPositionOffset_Concurrent(ERHIFeatureLevel::Type InFeatureLevel) const
+{
+	if (const UMaterial* Material = GetMaterial_Concurrent())
+	{
+		const FMaterialResource* MaterialResource = GetMaterialResource(InFeatureLevel);
+		if (!MaterialResource || !MaterialResource->GetMaterial())
+		{
+			MaterialResource = Material->GetMaterialResource(InFeatureLevel);
+		}
+		if (MaterialResource)
+		{
+			return MaterialResource->MaterialUsesWorldPositionOffset_GameThread();
+		}
+	}
+	return false;
+}
+
 FMaterialRelevance UMaterialInterface::GetRelevance_Internal(const UMaterial* Material, ERHIFeatureLevel::Type InFeatureLevel) const
 {
 	if (!Material)
@@ -453,8 +456,6 @@ FMaterialRelevance UMaterialInterface::GetRelevance_Internal(const UMaterial* Ma
 	const bool bIsMobile = InFeatureLevel <= ERHIFeatureLevel::ES3_1;
 	const bool bUsesSingleLayerWaterMaterial = MaterialResource->GetShadingModels().HasShadingModel(MSM_SingleLayerWater);
 	const bool bIsSinglePassWaterTranslucent = bIsMobile && bUsesSingleLayerWaterMaterial;
-	const bool bIsMobilePixelProjectedTranslucent = MaterialResource->IsUsingPlanarForwardReflections() 
-													&& IsUsingMobilePixelProjectedReflection(GetFeatureLevelShaderPlatform(InFeatureLevel));
 
 	// Note that even though XX_GameThread() api is called, this function can be called on non game thread via 
 	// GetRelevance_Concurrent()
@@ -462,7 +463,7 @@ FMaterialRelevance UMaterialInterface::GetRelevance_Internal(const UMaterial* Ma
 		MaterialResource->MaterialUsesAnisotropy_GameThread();
 
 	const EBlendMode BlendMode = (EBlendMode)GetBlendMode();
-	const bool bIsTranslucent = IsTranslucentBlendMode(BlendMode) || bIsSinglePassWaterTranslucent || bIsMobilePixelProjectedTranslucent; // We want meshes with water materials to be scheduled for translucent pass on mobile. And we also have to render the meshes used for mobile pixel projection reflection in translucent pass.
+	const bool bIsTranslucent = IsTranslucentBlendMode(BlendMode) || bIsSinglePassWaterTranslucent; // We want meshes with water materials to be scheduled for translucent pass on mobile.
 
 	EMaterialDomain Domain = (EMaterialDomain)MaterialResource->GetMaterialDomain();
 	bool bDecal = (Domain == MD_DeferredDecal);
@@ -531,6 +532,7 @@ FMaterialRelevance UMaterialInterface::GetRelevance_Internal(const UMaterial* Ma
 	MaterialRelevance.SubstrateUintPerPixel = SubstrateUintPerPixel;
 	MaterialRelevance.bUsesComplexSpecialRenderPath = MaterialResource->MaterialGetSubstrateUsesComplexSpecialRenderPath_GameThread();
 	MaterialRelevance.bIsLightFunctionAtlasCompatible = MaterialResource->MaterialIsLightFunctionAtlasCompatible_GameThread();
+	MaterialRelevance.bSupportsMaterialCache = MaterialResource->SupportsMaterialCache();
 
 	return MaterialRelevance;
 }
@@ -734,7 +736,10 @@ void UMaterialInterface::AddReferencedObjects(UObject* InThis, FReferenceCollect
 void UMaterialInterface::PostInitProperties()
 {
 #if WITH_EDITORONLY_DATA
-	EditorOnlyData = CreateEditorOnlyData();
+	// use the non-templated CreateEditorOnlyData because we need to use the virtual to get the class of the EOData
+	// additionally, pass in an overridden name because we have existing EOData in the wild that must load correctly
+	UObject* EOData = UE::EditorOptional::CreateEditorOptionalObject(this, GetEditorOnlyDataClass(), *UE::MaterialInterface::GetEditorOnlyDataName(*GetName()));
+	EditorOnlyData = CastChecked<UMaterialInterfaceEditorOnlyData>(EOData);
 #endif
 	Super::PostInitProperties();
 }
@@ -746,14 +751,10 @@ void UMaterialInterface::PostDuplicate(bool bDuplicateForPIE)
 	SetLightingGuid();
 
 #if WITH_EDITORONLY_DATA
-	// Duplication will create a new editor only data but this MI already links a populated data. This makes sure that the
-	// duplicate instance EOD has the correct name (necessary for running the editor on cooked data).
+	// If this MI references its editor only data, make sure it has the correct name, or the editor
+	// won't run properly when running on cooked data.
 	FString EditorOnlyDataName = UE::MaterialInterface::GetEditorOnlyDataName(*GetName());
-	DisposeInvalidEditorOnlyData(this, EditorOnlyDataName);
-	if (GetEditorOnlyData())
-	{
-		GetEditorOnlyData()->Rename(*EditorOnlyDataName, nullptr, REN_NonTransactional | REN_DontCreateRedirectors);
-	}
+	SafeRenameEditorOnlyData(this, EditorOnlyDataName, false);
 #endif // WITH_EDITORONLY_DATA
 }
 
@@ -771,18 +772,11 @@ void UMaterialInterface::PostEditChangeProperty(FPropertyChangedEvent& PropertyC
 	{
 		if (Datum != nullptr)
 		{
-			Datum->PostEditChangeOwner();
+			Datum->PostEditChangeOwner(PropertyChangedEvent);
 		}
 	}
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);
-}
-
-void UMaterialInterface::GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::GetAssetRegistryTags(OutTags);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 }
 
 void UMaterialInterface::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
@@ -1371,6 +1365,11 @@ bool UMaterialInterface::IsTranslucencyWritingVelocity() const
 	return false;
 }
 
+bool UMaterialInterface::IsTranslucencyVelocityFromDepth() const
+{
+	return false;
+}
+
 bool UMaterialInterface::IsTranslucencyWritingFrontLayerTransparency() const
 {
 	return false;
@@ -1486,6 +1485,11 @@ USpecularProfile* UMaterialInterface::GetSpecularProfile_Internal(uint32 Index) 
 	return nullptr;
 }
 
+USpecularProfile* UMaterialInterface::GetSpecularProfileOverride_Internal() const
+{
+	return nullptr;
+}
+
 UNeuralProfile* UMaterialInterface::GetNeuralProfile_Internal() const
 {
 	return nullptr;
@@ -1507,6 +1511,16 @@ bool UMaterialInterface::CastsRayTracedShadows() const
 }
 
 bool UMaterialInterface::IsTessellationEnabled() const
+{
+	return false;
+}
+
+bool UMaterialInterface::HasSubstrateRoughnessTracking() const
+{
+	return true;
+}
+
+bool UMaterialInterface::IsCompatibleWithLumenCardSharing() const
 {
 	return false;
 }
@@ -1641,10 +1655,11 @@ void UMaterialInterface::UpdateMaterialRenderProxy(FMaterialRenderProxy& Proxy)
 				}
 			}
 
-			if (Entries.Num() > 0)
+			USpecularProfile* SpecularProfileOverride = GetSpecularProfileOverride_Internal();
+			if (Entries.Num() > 0 || SpecularProfileOverride)
 			{
 				ENQUEUE_RENDER_COMMAND(UpdateMaterialRenderProxySpecular)(
-				[InProxy, Entries](FRHICommandListImmediate& RHICmdList)
+				[InProxy, Entries, SpecularProfileOverride](FRHICommandListImmediate& RHICmdList)
 				{
 					for (const FEntry& Entry : Entries)
 					{
@@ -1655,6 +1670,20 @@ void UMaterialInterface::UpdateMaterialRenderProxy(FMaterialRenderProxy& Proxy)
 						}
 						InProxy->AddSpecularProfileRT(Entry.Profile);
 					}
+
+					if (SpecularProfileOverride)
+					{
+						const FTextureReference* SPOverrideTexture = nullptr;
+						if (!SpecularProfileOverride->Settings.IsProcedural() && SpecularProfileOverride->Settings.Texture)
+						{
+							SPOverrideTexture = &SpecularProfileOverride->Settings.Texture->TextureReference;
+						}
+
+						SpecularProfile::AddOrUpdateProfile(SpecularProfileOverride, SpecularProfileOverride->Guid, SpecularProfileOverride->Settings, SPOverrideTexture);
+					}
+
+					// Set the specular profile override using the default SpecularProfile pointer.
+					InProxy->SetSpecularProfileOverrideRT(SpecularProfileOverride);
 				});
 			}
 		}
@@ -1766,7 +1795,8 @@ void UMaterialInterface::SortTextureStreamingData(bool bForceSort, bool bFinalSo
 		}
 
 		// Sort by name to be compatible with FindTextureStreamingDataIndexRange
-		TextureStreamingData.Sort([](const FMaterialTextureInfo& Lhs, const FMaterialTextureInfo& Rhs) 
+		// Use stable sort to preserve order and avoid non-determinism from multi-platform cooks.
+		TextureStreamingData.StableSort([](const FMaterialTextureInfo& Lhs, const FMaterialTextureInfo& Rhs) 
 		{ 
 			// Sort by register indices when the name are the same, as when initially added in the streaming data.
 			if (Lhs.TextureName == Rhs.TextureName)
@@ -1824,6 +1854,25 @@ void UMaterialInterface::SetTextureStreamingData(const TArray<FMaterialTextureIn
 	SortTextureStreamingData(true, false);
 }
 
+#if !WITH_EDITOR
+float UMaterialInterface::GetTextureDensityWithCache(const FTextureSamplingInfo& TextureSamplingInfo, const FMeshUVChannelInfo& UVChannelData) const
+{
+	if (TextureSamplingInfo.bIsValid)
+	{
+		check(CachedTexturesSamplingInfo && Algo::FindByPredicate(CachedTexturesSamplingInfo->TextureSamplingInfos, [&TextureSamplingInfo](const FTextureSamplingInfo& Info) { return &Info == &TextureSamplingInfo; }));
+		float TextureDensity = 0;
+		for (int32 Index = 0; Index < MAX_TEXCOORDS; ++Index)
+		{
+			const float SamplingScale = TextureSamplingInfo.ChannelMinSamplingScale[Index];
+			TextureDensity = FMath::Max<float>(UVChannelData.LocalUVDensities[Index] / SamplingScale, TextureDensity);
+		}
+		// Here we behave like GetTextureDensity and make sure to return exactly 0 when nearly zero as the calling code can do a bool conversion with the result
+		return FMath::IsNearlyZero(TextureDensity) ? 0 : TextureDensity;
+	}
+	return 0;
+}
+#endif
+
 float UMaterialInterface::GetTextureDensity(FName TextureName, const FMeshUVChannelInfo& UVChannelData) const
 {
 	ensure(UVChannelData.bInitialized);
@@ -1867,13 +1916,6 @@ bool UMaterialInterface::UseAnyStreamingTexture() const
 	return false;
 }
 
-void UMaterialInterface::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-}
-
 void UMaterialInterface::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
 	Super::PreSave(ObjectSaveContext);
@@ -1884,18 +1926,11 @@ void UMaterialInterface::PreSave(FObjectPreSaveContext ObjectSaveContext)
 	}
 
 #if WITH_EDITORONLY_DATA
-	// Make sure the EditorOnlyData is named correctly. Some MI assets have a differently named editor only data that can cause problems in
-	// the editor running on cooked data.
-	UMaterialInterfaceEditorOnlyData* EditorOnly = GetEditorOnlyData();
+	// Make sure the EditorOnlyData is named correctly. Some MI assets have a differently named editor only data that can cause problems in the editor running on cooked data.
 	FString EditorOnlyDataName = UE::MaterialInterface::GetEditorOnlyDataName(*GetName());
-	if (!ObjectSaveContext.IsProceduralSave() && EditorOnly && EditorOnly->GetName() != EditorOnlyDataName)
+	if (!ObjectSaveContext.IsProceduralSave())
 	{
-		UE_LOG(LogMaterial, Display, TEXT("MaterialInterface %s has a incorrectly name EditorOnlyData '%s'. This may cause issues when running the editor on cooked data. Trying to rename it to the correct name '%s'."), *GetName(), *EditorOnly->GetName(), *EditorOnlyDataName);
-		DisposeInvalidEditorOnlyData(this, EditorOnlyDataName);
-		if (EditorOnly)
-		{
-			EditorOnly->Rename(*EditorOnlyDataName, nullptr, REN_NonTransactional | REN_DontCreateRedirectors);
-		}
+		SafeRenameEditorOnlyData(this, EditorOnlyDataName, true);
 	}
 #endif // WITH_EDITORONLY_DATA
 
@@ -2004,17 +2039,6 @@ const UClass* UMaterialInterface::GetEditorOnlyDataClass() const
 	return UMaterialInterfaceEditorOnlyData::StaticClass();
 }
 
-
-UMaterialInterfaceEditorOnlyData* UMaterialInterface::CreateEditorOnlyData()
-{
-	const UClass* EditorOnlyClass = GetEditorOnlyDataClass();
-	check(EditorOnlyClass);
-	check(EditorOnlyClass->HasAllClassFlags(CLASS_Optional));
-
-	const FString EditorOnlyName = UE::MaterialInterface::GetEditorOnlyDataName(*GetName());
-	const EObjectFlags EditorOnlyFlags = GetMaskedFlags(RF_PropagateToSubObjects);
-	return NewObject<UMaterialInterfaceEditorOnlyData>(this, EditorOnlyClass, *EditorOnlyName, EditorOnlyFlags);
-}
 #endif // WITH_EDITORONLY_DATA
 
 bool UMaterialInterface::Rename(const TCHAR* NewName, UObject* NewOuter, ERenameFlags Flags)
@@ -2025,20 +2049,76 @@ bool UMaterialInterface::Rename(const TCHAR* NewName, UObject* NewOuter, ERename
 	if (bRenamed && NewName && EditorOnlyData)
 	{
 		FString EditorOnlyDataName = UE::MaterialInterface::GetEditorOnlyDataName(NewName);
-		DisposeInvalidEditorOnlyData(this, EditorOnlyDataName);
-		bRenamed = EditorOnlyData->Rename(*EditorOnlyDataName, nullptr, Flags);
+		bRenamed = SafeRenameEditorOnlyData(this, EditorOnlyDataName, true);
 	}
 #endif
 	return bRenamed;
 }
+
+namespace UE::Private
+{
+	bool GEnableTexturesSamplingStreamingCache = false;
+	static FAutoConsoleVariableRef CVarEnableTexturesSamplingStreamingCache(
+		TEXT("r.Streaming.EnableTexturesSamplingStreamingCache"),
+		GEnableTexturesSamplingStreamingCache,
+		TEXT("Enables caching of material texture sampling (only used by texture streaming in a cooked build)."),
+		ECVF_Default);
+}
+
+#if !WITH_EDITOR
+
+bool UMaterialInterface::CanCacheTexturesSamplingInfo() const
+{
+	return UE::Private::GEnableTexturesSamplingStreamingCache;
+}
+
+void UMaterialInterface::CacheTexturesSamplingInfo()
+{
+	if (CanCacheTexturesSamplingInfo())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialInterface::CacheTexturesSamplingInfo);
+
+		TArray<UTexture*> Textures;
+		GetUsedTextures(Textures, GetCachedScalabilityCVars().MaterialQualityLevel, false, GMaxRHIFeatureLevel, false);
+
+		FMaterialCachedTexturesSamplingInfo Cache;
+		for (UTexture* Texture : Textures)
+		{
+			Cache.TextureSamplingInfos.Add(CalculateTexturesSamplingInfo(Texture));
+		}
+
+		check(!CachedTexturesSamplingInfo.IsSet());
+		CachedTexturesSamplingInfo = MoveTemp(Cache);
+	}
+}
+
+FTextureSamplingInfo UMaterialInterface::CalculateTexturesSamplingInfo(UTexture* Texture)
+{
+	FTextureSamplingInfo SamplingInfo(Texture);
+	int32 LowerIndex = INDEX_NONE;
+	int32 UpperIndex = INDEX_NONE;
+	if (FindTextureStreamingDataIndexRange(Texture->GetFName(), LowerIndex, UpperIndex))
+	{
+		for (int32 Index = LowerIndex; Index <= UpperIndex; ++Index)
+		{
+			const FMaterialTextureInfo& Info = TextureStreamingData[Index];
+			SamplingInfo.ChannelMinSamplingScale[Info.UVChannelIndex] = FMath::Min<float>(Info.SamplingScale, SamplingInfo.ChannelMinSamplingScale[Info.UVChannelIndex]);
+			SamplingInfo.bIsValid |= true;
+		}
+	}
+	return SamplingInfo;
+}
+
+#endif
 
 UMaterialInterfaceEditorOnlyData::UMaterialInterfaceEditorOnlyData()
 {
 }
 
 UMaterialInterfaceEditorOnlyData::UMaterialInterfaceEditorOnlyData(FVTableHelper& Helper)
+	: Super(Helper)
 {
-}
+} 
 
 UMaterialInterfaceEditorOnlyData::~UMaterialInterfaceEditorOnlyData()
 {
@@ -2075,5 +2155,18 @@ void UMaterialInterfaceEditorOnlyData::Serialize(FArchive& Ar)
 		bLoadedCachedExpressionData = true;
 	}
 }
+
+#if WITH_EDITOR
+void UMaterialInterface::SetMarkTextureAsEditorStreamingPool(bool bInMarkAsEditorStreamingPool)
+{
+	TArray<UTexture*> Textures;
+	GetUsedTextures(Textures, EMaterialQualityLevel::High, true, ERHIFeatureLevel::SM5, true);
+
+	for (UTexture* Texture : Textures)
+	{
+		Texture->bMarkAsEditorStreamingPool = bInMarkAsEditorStreamingPool;
+	}
+}
+#endif
 
 #undef LOCTEXT_NAMESPACE 

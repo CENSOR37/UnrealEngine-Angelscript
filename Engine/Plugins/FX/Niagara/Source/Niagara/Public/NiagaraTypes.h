@@ -192,10 +192,13 @@ struct FNiagaraEmitterID
 	GENERATED_BODY()
 	
 	FNiagaraEmitterID() = default;
-	FNiagaraEmitterID(int32 InID):ID(InID) {}
+	explicit FNiagaraEmitterID(int32 InID) : ID(InID) {}
 
 	UPROPERTY(EditAnywhere, Category = Emitter)
 	int32 ID = INDEX_NONE;
+
+	bool operator==(const FNiagaraEmitterID OtherID) const { return ID == OtherID.ID; }
+	bool operator!=(const FNiagaraEmitterID OtherID) const { return ID != OtherID.ID; }
 };
 
 USTRUCT()
@@ -435,15 +438,29 @@ public:
 	These cannot be properly serialized currently so must be constructed at runtime from their Niagara Simulation types.
 	*/
 	static NIAGARA_API FNiagaraTypeDefinition GetLWCType(const FNiagaraTypeDefinition& InType);
-	
-	static NIAGARA_API FNiagaraTypeDefinition GetVector2DDef();
-	static NIAGARA_API FNiagaraTypeDefinition GetVectorDef();
-	static NIAGARA_API FNiagaraTypeDefinition GetVector4Def();
-	static NIAGARA_API FNiagaraTypeDefinition GetQuatDef();
-	static NIAGARA_API FNiagaraTypeDefinition GetDoubleDef();
+
+	static const FNiagaraTypeDefinition& GetVector2DDef() { return Vector2DDef; }
+	static const FNiagaraTypeDefinition& GetVectorDef() { return VectorDef; }
+	static const FNiagaraTypeDefinition& GetVector4Def() { return Vector4Def; }
+	static const FNiagaraTypeDefinition& GetQuatDef() { return QuatDef; }
+	static const FNiagaraTypeDefinition& GetDoubleDef() { return DoubleDef; }
 
 	static NIAGARA_API void InitLWCTypes();
-	static NIAGARA_API void RegisterLWCTypes();
+
+	//Utility functions for accessing typedefs for specific C++ types.
+
+	template <typename T, std::enable_if_t<!std::is_enum_v<T>, int> = 0>
+	static FNiagaraTypeDefinition GetTypeDef();
+	template <typename T, std::enable_if_t<!std::is_enum_v<T>, int> = 0>
+	static FNiagaraTypeDefinition GetSimTypeDef();
+
+	//Special case for any enum types to access the correct TypeDefs.
+	template <typename T, std::enable_if_t<std::is_enum_v<T>, int> = 0>
+	static FNiagaraTypeDefinition GetTypeDef() ;
+	template <typename T, std::enable_if_t<std::is_enum_v<T>, int> = 0>
+	static FNiagaraTypeDefinition GetSimTypeDef() ;
+
+
 private:
 	struct FRemapEntry
 	{
@@ -467,11 +484,11 @@ private:
 	static std::atomic<bool> RemapTableDirty;
 
 	/** LWC Counterparts to Niagara's base simulation types. */
-	static FNiagaraTypeDefinition Vector2DDef;
-	static FNiagaraTypeDefinition VectorDef;
-	static FNiagaraTypeDefinition Vector4Def;
-	static FNiagaraTypeDefinition QuatDef;
-	static FNiagaraTypeDefinition DoubleDef;
+	NIAGARA_API static FNiagaraTypeDefinition Vector2DDef;
+	NIAGARA_API static FNiagaraTypeDefinition VectorDef;
+	NIAGARA_API static FNiagaraTypeDefinition Vector4Def;
+	NIAGARA_API static FNiagaraTypeDefinition QuatDef;
+	NIAGARA_API static FNiagaraTypeDefinition DoubleDef;
 
 	static FString ConvertedSWCStructSuffix;
 };
@@ -671,7 +688,7 @@ public:
 
 	// Construct blank raw type definition 
 	FORCEINLINE FNiagaraTypeDefinition(UObject* Object)
-		: ClassStructOrEnum(Object), Flags(TF_None), Size(INDEX_NONE), Alignment(INDEX_NONE)
+		: ClassStructOrEnum(Object)
 #if WITH_EDITORONLY_DATA
 		, Struct_DEPRECATED(nullptr), Enum_DEPRECATED(nullptr)
 #endif
@@ -692,35 +709,43 @@ public:
 		{
 			check(0);
 		}
+
+		GeneratePathNameHash();
 	}
 
 	FORCEINLINE FNiagaraTypeDefinition(UClass *ClassDef)
-		: ClassStructOrEnum(ClassDef), UnderlyingType(UT_Class), Flags(TF_None), Size(INDEX_NONE), Alignment(INDEX_NONE)
+		: ClassStructOrEnum(ClassDef), UnderlyingType(UT_Class)
 #if WITH_EDITORONLY_DATA
 		, Struct_DEPRECATED(nullptr), Enum_DEPRECATED(nullptr)
 #endif
 	{
 		checkSlow(ClassStructOrEnum != nullptr);
+
+		GeneratePathNameHash();
 	}
 
 	FORCEINLINE FNiagaraTypeDefinition(UEnum *EnumDef)
-		: ClassStructOrEnum(EnumDef), UnderlyingType(UT_Enum), Flags(TF_None), Size(INDEX_NONE), Alignment(INDEX_NONE)
+		: ClassStructOrEnum(EnumDef), UnderlyingType(UT_Enum)
 #if WITH_EDITORONLY_DATA
 		, Struct_DEPRECATED(nullptr), Enum_DEPRECATED(nullptr)
 #endif
 	{
 		checkSlow(ClassStructOrEnum != nullptr);
+
+		GeneratePathNameHash();
 	}
 
 	enum class EAllowUnfriendlyStruct : uint8 { Deny, Allow };
 	FORCEINLINE FNiagaraTypeDefinition(UScriptStruct* StructDef, EAllowUnfriendlyStruct AllowUnfriendlyStruct)
-		: ClassStructOrEnum(StructDef), UnderlyingType(UT_Struct), Flags(TF_None), Size(INDEX_NONE), Alignment(INDEX_NONE)
+		: ClassStructOrEnum(StructDef), UnderlyingType(UT_Struct)
 #if WITH_EDITORONLY_DATA
 		, Struct_DEPRECATED(nullptr), Enum_DEPRECATED(nullptr)
 #endif
 	{
 		checkSlow(ClassStructOrEnum != nullptr);
 		ensureAlwaysMsgf(AllowUnfriendlyStruct == EAllowUnfriendlyStruct::Allow || FNiagaraTypeHelper::IsNiagaraFriendlyTopLevelStruct(StructDef, ENiagaraStructConversion::UserFacing), TEXT("Struct(%s) is not supported."), *StructDef->GetName());
+
+		GeneratePathNameHash();
 	}
 	
 	FORCEINLINE FNiagaraTypeDefinition(UScriptStruct* StructDef) : FNiagaraTypeDefinition(StructDef, EAllowUnfriendlyStruct::Deny) {}
@@ -740,7 +765,7 @@ public:
 
 	// Construct a blank raw type definition
 	FORCEINLINE FNiagaraTypeDefinition()
-		: ClassStructOrEnum(nullptr), UnderlyingType(UT_None), Flags(TF_None), Size(INDEX_NONE), Alignment(INDEX_NONE)
+		: ClassStructOrEnum(nullptr), UnderlyingType(UT_None)
 #if WITH_EDITORONLY_DATA
 		, Struct_DEPRECATED(nullptr), Enum_DEPRECATED(nullptr)
 #endif
@@ -826,16 +851,16 @@ public:
 		{
 			return FName();
 		}
-		return ClassStructOrEnum->GetFName();
+		return ClassStructOrEnum.GetFName();
 	}
 
-	FString GetName()const
+	FString GetName() const
 	{
 		if (IsValid() == false)
 		{
 			return TEXT("Invalid");
 		}
-		return ClassStructOrEnum->GetName();
+		return ClassStructOrEnum.GetName();
 	}
 
 	UStruct* GetStruct() const
@@ -938,6 +963,11 @@ public:
 	{ 
 		return ClassStructOrEnum != nullptr;
 	}
+	void Invalidate()
+	{
+		ClassStructOrEnum = nullptr;
+		UnderlyingTypePathNameHash = 0;
+	}
 
 	NIAGARA_API bool AppendCompileHash(FNiagaraCompileHashVisitor* InVisitor) const;
 
@@ -958,13 +988,26 @@ public:
 	uint16 UnderlyingType;
 
 	NIAGARA_API bool Serialize(FArchive& Ar);
+	NIAGARA_API bool ImportTextItem(const TCHAR*& Buffer, int32 PortFlags, UObject* Parent, FOutputDevice* ErrorText);
 
 private:
-	UPROPERTY(EditAnywhere, Category = Type)
-	uint8 Flags;
+	// for allowing access to the cached RegisteredTypeDefIndex
+	friend class FNiagaraTypeRegistry;
 
-	mutable int16 Size;
-	mutable int16 Alignment;
+	UPROPERTY(EditAnywhere, Category = Type)
+	uint8 Flags = TF_None;
+
+	mutable int16 Size = INDEX_NONE;
+	mutable int16 Alignment = INDEX_NONE;
+
+	mutable int32 RegisteredTypeDefIndex = INDEX_NONE;
+
+	// the type hash of the full path name for the underlying type.  This is helpful when identifying the type
+	// especially in scenarios where plugins contain the structs/classes and we want to re-use slots in the registry
+	// even if the objects are recreated (with different pointers/object indices)
+	uint32 UnderlyingTypePathNameHash = INDEX_NONE;
+
+	void InvalidateCachedIndex(bool bInvalidate = true);
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
@@ -1145,9 +1188,11 @@ private:
 
 	static NIAGARA_API FNiagaraTypeDefinition CollisionEventDef;
 
+	void NIAGARA_API GeneratePathNameHash();
+
 	friend FORCEINLINE uint32 GetTypeHash(const FNiagaraTypeDefinition& Type)
 	{
-		return HashCombine(HashCombine(GetTypeHash(Type.ClassStructOrEnum), GetTypeHash(Type.UnderlyingType)), GetTypeHash(Type.GetFlags()));
+		return HashCombine(HashCombine(Type.UnderlyingTypePathNameHash, GetTypeHash(Type.UnderlyingType)), GetTypeHash(Type.GetFlags()));
 	}
 };
 
@@ -1157,6 +1202,7 @@ struct TStructOpsTypeTraits<FNiagaraTypeDefinition> : public TStructOpsTypeTrait
 	enum
 	{
 		WithSerializer = true,
+		WithImportTextItem = true,
 	};
 };
 
@@ -1181,333 +1227,6 @@ const FNiagaraTypeDefinition& FNiagaraTypeDefinition::Get()
 } //-V591
 
 //////////////////////////////////////////////////////////////////////////
-
-enum class ENiagaraTypeRegistryFlags : uint32
-{
-	None					= 0,
-
-	AllowUserVariable		= (1 << 0),
-	AllowSystemVariable		= (1 << 1),
-	AllowEmitterVariable	= (1 << 2),
-	AllowParticleVariable	= (1 << 3),
-	AllowAnyVariable		= (AllowUserVariable | AllowSystemVariable | AllowEmitterVariable | AllowParticleVariable),
-	AllowNotUserVariable	= (AllowSystemVariable | AllowEmitterVariable | AllowParticleVariable),
-
-	AllowParameter			= (1 << 4),
-	AllowPayload			= (1 << 5),
-
-	IsUserDefined			= (1 << 6),
-
-};
-
-ENUM_CLASS_FLAGS(ENiagaraTypeRegistryFlags)
-
-/* Contains all types currently available for use in Niagara
-* Used by UI to provide selection; new uniforms and variables
-* may be instanced using the types provided here
-*/
-class FNiagaraTypeRegistry : public FGCObject
-{
-public:
-	enum
-	{
-		MaxRegisteredTypes = 512,
-	};
-
-	using RegisteredTypesArray = TArray<FNiagaraTypeDefinition, TFixedAllocator<MaxRegisteredTypes>>;
-
-	static const RegisteredTypesArray& GetRegisteredTypes()
-	{
-		return Get().RegisteredTypes;
-	}
-
-	static const TArray<FNiagaraTypeDefinition>& GetRegisteredUserVariableTypes()
-	{
-		return Get().RegisteredUserVariableTypes;
-	}
-
-	static const TArray<FNiagaraTypeDefinition>& GetRegisteredSystemVariableTypes()
-	{
-		return Get().RegisteredSystemVariableTypes;
-	}
-
-	static const TArray<FNiagaraTypeDefinition>& GetRegisteredEmitterVariableTypes()
-	{
-		return Get().RegisteredEmitterVariableTypes;
-	}
-
-	static const TArray<FNiagaraTypeDefinition>& GetRegisteredParticleVariableTypes()
-	{
-		return Get().RegisteredParticleVariableTypes;
-	}
-
-	static const TArray<FNiagaraTypeDefinition>& GetRegisteredParameterTypes()
-	{
-		return Get().RegisteredParamTypes;
-	}
-
-	static const TArray<FNiagaraTypeDefinition>& GetRegisteredPayloadTypes()
-	{
-		return Get().RegisteredPayloadTypes;
-	}
-
-	static const TArray<FNiagaraTypeDefinition>& GetUserDefinedTypes()
-	{
-		return Get().RegisteredUserDefinedTypes;
-	}
-
-	static const TArray<FNiagaraTypeDefinition>& GetNumericTypes()
-	{ 
-		return Get().RegisteredNumericTypes;
-	}
-
-	static const TArray<FNiagaraTypeDefinition>& GetIndexTypes()
-	{
-		return Get().RegisteredIndexTypes;
-	}
-
-	static NIAGARA_API UNiagaraDataInterfaceBase* GetDefaultDataInterfaceByName(const FString& DIClassName);
-
-	static void ClearUserDefinedRegistry()
-	{
-		FNiagaraTypeRegistry& Registry = Get();
-
-		FRWScopeLock Lock(Registry.RegisteredTypesLock, SLT_Write);
-
-		for (const FNiagaraTypeDefinition& Def : Registry.RegisteredUserDefinedTypes)
-		{
-			Registry.RegisteredPayloadTypes.Remove(Def);
-			Registry.RegisteredParamTypes.Remove(Def);
-			Registry.RegisteredNumericTypes.Remove(Def);
-			Registry.RegisteredIndexTypes.Remove(Def);
-		}
-
-		Registry.RegisteredUserDefinedTypes.Empty();
-
-		// note that we don't worry about cleaning up RegisteredTypes or RegisteredTypeIndexMap because we don't
-		// want to invalidate any indexes that are already stored in FNiagaraTypeDefinitionHandle.  If re-registered
-		// they will be given the same index, and if they are orphaned we don't want to have invalid indices on the handle.
-	}
-
-	UE_DEPRECATED(4.27, "This overload is deprecated, please use the Register function that takes registration flags instead.")
-	static void Register(const FNiagaraTypeDefinition& NewType, bool bCanBeParameter, bool bCanBePayload, bool bIsUserDefined)
-	{
-		ENiagaraTypeRegistryFlags Flags =
-			ENiagaraTypeRegistryFlags::AllowUserVariable |
-			ENiagaraTypeRegistryFlags::AllowSystemVariable |
-			ENiagaraTypeRegistryFlags::AllowEmitterVariable;
-		if (bCanBeParameter)
-		{
-			Flags |= ENiagaraTypeRegistryFlags::AllowParameter;
-		}
-		if (bCanBePayload)
-		{
-			Flags |= ENiagaraTypeRegistryFlags::AllowPayload;
-		}
-		if (bIsUserDefined)
-		{
-			Flags |= ENiagaraTypeRegistryFlags::IsUserDefined;
-		}
-										
-		Register(NewType, Flags);
-	}
-
-	static void ProcessRegistryQueue()
-	{
-		FNiagaraTypeRegistry& Registry = Get();
-		{
-			FRWScopeLock Lock(Registry.RegisteredTypesLock, SLT_Write);
-			Registry.bModuleInitialized = true;
-		}
-		FQueuedRegistryEntry Entry;
-		while (Registry.RegistryQueue.Dequeue(Entry))
-		{
-			Register(Entry.NewType, Entry.Flags);
-		}
-	}
-
-	static void Register(const FNiagaraTypeDefinition &NewType, ENiagaraTypeRegistryFlags Flags)
-	{
-		FNiagaraTypeRegistry& Registry = Get();
-		{
-			FReadScopeLock Lock(Registry.RegisteredTypesLock);
-			if (!Registry.bModuleInitialized)
-			{
-				// In a packaged game it can happen that CDOs are created before the Niagara module had a chance to be initialized.
-				// This is problematic, as the swc struct builder tries to access other Niagara types, so we delay the registration until the module is properly initialized.
-				Registry.RegistryQueue.Enqueue({NewType, Flags});
-				return;
-			}
-		}
-
-		if (FNiagaraTypeHelper::IsLWCType(NewType))
-		{
-			// register the swc type as well if necessary
-			FNiagaraTypeDefinition(FNiagaraTypeHelper::GetSWCStruct(NewType.GetScriptStruct()), FNiagaraTypeDefinition::EAllowUnfriendlyStruct::Deny);
-		}
-
-		FRWScopeLock Lock(Registry.RegisteredTypesLock, SLT_Write);
-		//TODO: Make this a map of type to a more verbose set of metadata? Such as the hlsl defs, offset table for conversions etc.
-		Registry.RegisteredTypeIndexMap.Add(GetTypeHash(NewType), Registry.RegisteredTypes.AddUnique(NewType));
-
-		if (EnumHasAnyFlags(Flags, ENiagaraTypeRegistryFlags::AllowUserVariable))
-		{
-			Registry.RegisteredUserVariableTypes.AddUnique(NewType);
-		}
-
-		if (EnumHasAnyFlags(Flags, ENiagaraTypeRegistryFlags::AllowSystemVariable))
-		{
-			Registry.RegisteredSystemVariableTypes.AddUnique(NewType);
-		}
-
-		if (EnumHasAnyFlags(Flags, ENiagaraTypeRegistryFlags::AllowEmitterVariable))
-		{
-			Registry.RegisteredEmitterVariableTypes.AddUnique(NewType);
-		}
-
-		if (EnumHasAnyFlags(Flags, ENiagaraTypeRegistryFlags::AllowParticleVariable))
-		{
-			Registry.RegisteredParticleVariableTypes.AddUnique(NewType);
-		}
-
-		if (EnumHasAnyFlags(Flags, ENiagaraTypeRegistryFlags::AllowParameter))
-		{
-			Registry.RegisteredParamTypes.AddUnique(NewType);
-		}
-
-		if (EnumHasAnyFlags(Flags, ENiagaraTypeRegistryFlags::AllowPayload))
-		{
-			Registry.RegisteredPayloadTypes.AddUnique(NewType);
-		}
-
-		if (EnumHasAnyFlags(Flags, ENiagaraTypeRegistryFlags::IsUserDefined))
-		{
-			Registry.RegisteredUserDefinedTypes.AddUnique(NewType);
-		}
-
-		if (FNiagaraTypeDefinition::IsValidNumericInput(NewType))
-		{
-			Registry.RegisteredNumericTypes.AddUnique(NewType);
-		}
-
-		if(NewType.IsIndexType())
-		{
-			Registry.RegisteredIndexTypes.AddUnique(NewType);
-		}
-	}
-
-	static bool IsStaticPossible(const FNiagaraTypeDefinition& InSrc) 
-	{
-		if (InSrc.IsStatic())
-			return true;
-
-		for (const FNiagaraTypeDefinition& TypeDef : Get().RegisteredTypes)
-		{
-			if (InSrc.IsSameBaseDefinition(TypeDef) && TypeDef.IsStatic())
-				return true;
-		}
-
-		return false;
-	}
-
-	static int32 RegisterIndexed(const FNiagaraTypeDefinition& NewType)
-	{
-		FNiagaraTypeRegistry& Registry = Get();
-
-		const uint32 TypeHash = GetTypeHash(NewType);
-		{
-			FReadScopeLock Lock(Registry.RegisteredTypesLock);
-			if (const int32* ExistingIndex = Registry.RegisteredTypeIndexMap.Find(TypeHash))
-			{
-				return *ExistingIndex;
-			}
-		}
-
-		FRWScopeLock Lock(Registry.RegisteredTypesLock, SLT_Write);
-		const int32 Index = Registry.RegisteredTypes.AddUnique(NewType);
-		Registry.RegisteredTypeIndexMap.Add(TypeHash, Index);
-		return Index;
-	}
-
-	static void RegisterStructConverter(const FNiagaraTypeDefinition& SourceType, const FNiagaraLwcStructConverter& StructConverter)
-	{
-		int32 TypeIndex = RegisterIndexed(SourceType);
-		FNiagaraTypeRegistry& Registry = Get();
-		
-		FRWScopeLock Lock(Registry.RegisteredTypesLock, SLT_Write);
-		Registry.RegisteredStructConversionMap.Add(TypeIndex, StructConverter);
-	}
-
-	static FNiagaraLwcStructConverter GetStructConverter(const FNiagaraTypeDefinition& SourceType)
-	{
-		FNiagaraTypeRegistry& Registry = Get();
-		
-		FReadScopeLock Lock(Registry.RegisteredTypesLock);
-		const uint32 TypeHash = GetTypeHash(SourceType);
-		if (const int32* TypeIndex = Registry.RegisteredTypeIndexMap.Find(TypeHash))
-		{
-			if (FNiagaraLwcStructConverter* Converter = Registry.RegisteredStructConversionMap.Find(*TypeIndex))
-			{
-				return *Converter;
-			}
-		}
-		
-		return FNiagaraLwcStructConverter();
-	}
-
-	static FNiagaraTypeDefinition GetTypeForStruct(UScriptStruct* InStruct)
-	{
-		FNiagaraTypeRegistry& Registry = Get();
-		FReadScopeLock Lock(Registry.RegisteredTypesLock);
-		for (const FNiagaraTypeDefinition& Type : Registry.RegisteredTypes)
-		{
-			if (Type.GetStruct() && InStruct == Type.GetStruct())
-			{
-				return Type;
-			}
-		}
-		return FNiagaraTypeDefinition(InStruct);
-	}
-
-	/** LazySingleton interface */
-	static NIAGARA_API FNiagaraTypeRegistry& Get();
-	static NIAGARA_API void TearDown();
-
-	/** FGCObject interface */
-	NIAGARA_API virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
-	NIAGARA_API virtual FString GetReferencerName() const override;
-
-private:
-	struct FQueuedRegistryEntry
-	{
-		FNiagaraTypeDefinition NewType;
-		ENiagaraTypeRegistryFlags Flags;
-	};
-	friend class FLazySingleton;
-
-	NIAGARA_API FNiagaraTypeRegistry();
-	NIAGARA_API virtual ~FNiagaraTypeRegistry();
-
-	RegisteredTypesArray RegisteredTypes;
-
-	TArray<FNiagaraTypeDefinition> RegisteredUserVariableTypes;
-	TArray<FNiagaraTypeDefinition> RegisteredSystemVariableTypes;
-	TArray<FNiagaraTypeDefinition> RegisteredEmitterVariableTypes;
-	TArray<FNiagaraTypeDefinition> RegisteredParticleVariableTypes;
-	TArray<FNiagaraTypeDefinition> RegisteredParamTypes;
-	TArray<FNiagaraTypeDefinition> RegisteredPayloadTypes;
-	TArray<FNiagaraTypeDefinition> RegisteredUserDefinedTypes;
-	TArray<FNiagaraTypeDefinition> RegisteredNumericTypes;
-	TArray<FNiagaraTypeDefinition> RegisteredIndexTypes;
-
-	TMap<uint32, int32> RegisteredTypeIndexMap;
-	TMap<TWeakObjectPtr<UScriptStruct>, TWeakObjectPtr<UScriptStruct>> LWCRegisteredStructRemapping;
-	TMap<uint32, FNiagaraLwcStructConverter> RegisteredStructConversionMap;
-	FRWLock RegisteredTypesLock;
-
-	bool bModuleInitialized = false;
-	TQueue<FQueuedRegistryEntry, EQueueMode::Mpsc> RegistryQueue;
-};
 
 USTRUCT()
 struct FNiagaraTypeDefinitionHandle
@@ -1945,6 +1664,7 @@ struct alignas(16) FNiagaraGlobalParameters
 {
 #if WITH_EDITOR
 	NIAGARA_API static const TArray<FNiagaraVariable>& GetVariables();
+	NIAGARA_API static FSHAHash GetStructHash();
 #endif
 
 	float WorldDeltaTime = 0.0f;
@@ -1965,6 +1685,7 @@ struct alignas(16) FNiagaraSystemParameters
 {
 #if WITH_EDITOR
 	NIAGARA_API static const TArray<FNiagaraVariable>& GetVariables();
+	NIAGARA_API static FSHAHash GetStructHash();
 #endif
 
 	float EngineTimeSinceRendered = 0.0f;
@@ -1995,6 +1716,7 @@ struct alignas(16) FNiagaraOwnerParameters
 {
 #if WITH_EDITOR
 	NIAGARA_API static const TArray<FNiagaraVariable>& GetVariables();
+	NIAGARA_API static FSHAHash GetStructHash();
 #endif
 
 	FMatrix44f	EngineLocalToWorld = FMatrix44f::Identity;
@@ -2026,6 +1748,7 @@ struct alignas(16) FNiagaraEmitterParameters
 {
 #if WITH_EDITOR
 	NIAGARA_API static const TArray<FNiagaraVariable>& GetVariables();
+	NIAGARA_API static FSHAHash GetStructHash();
 #endif
 
 	int32 EmitterNumParticles = 0;
@@ -2106,4 +1829,79 @@ struct FVersionedNiagaraEmitterWeakPtr
 {
 	return GetTypeHash(Item.Emitter);
 }
+};
+
+//////////////////////////////////////////////////////////////////////////
+//Utilities for getting the correct LWC Niagara Type Def.
+
+template <typename T, std::enable_if_t<!std::is_enum_v<T>, int>>
+FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef() { return FNiagaraTypeDefinition(StaticStruct<T>()); }
+
+template <typename T, std::enable_if_t<!std::is_enum_v<T>, int>>
+FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef() { return FNiagaraTypeDefinition(StaticStruct<T>()); }
+
+//Special case for any enum types to access the correct TypeDefs.
+template <typename T, std::enable_if_t<std::is_enum_v<T>, int>>
+FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef()
+{
+	return FNiagaraTypeDefinition(StaticEnum<T>());
+}
+
+template <typename T, std::enable_if_t<std::is_enum_v<T>, int>>
+FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef()
+{
+	return FNiagaraTypeDefinition(StaticEnum<T>());
+}
+
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<FNiagaraBool>() { return FNiagaraTypeDefinition::GetBoolDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<bool>() { return FNiagaraTypeDefinition::GetBoolDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<int32>() { return FNiagaraTypeDefinition::GetIntDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<float>() { return FNiagaraTypeHelper::GetDoubleDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<double>() { return FNiagaraTypeHelper::GetDoubleDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<FVector2D>() { return FNiagaraTypeHelper::GetVector2DDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<FVector>() { return FNiagaraTypeHelper::GetVectorDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<FVector4>() { return FNiagaraTypeHelper::GetVector4Def(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<FQuat>() { return FNiagaraTypeHelper::GetQuatDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<FNiagaraPosition>() { return FNiagaraTypeDefinition::GetPositionDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<FLinearColor>() { return FNiagaraTypeDefinition::GetColorDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetTypeDef<FNiagaraID>() { return FNiagaraTypeDefinition::GetIDDef(); }
+
+//Utilities for getting the correct Niagara Sim TypeDef used internally to Niagara.
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<FNiagaraBool>() { return FNiagaraTypeDefinition::GetBoolDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<bool>() { return FNiagaraTypeDefinition::GetBoolDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<int32>() { return FNiagaraTypeDefinition::GetIntDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<float>() { return FNiagaraTypeDefinition::GetFloatDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<double>() { return FNiagaraTypeDefinition::GetFloatDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<FVector2D>() { return FNiagaraTypeDefinition::GetVec2Def(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<FVector>() { return FNiagaraTypeDefinition::GetVec3Def(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<FVector4>() { return FNiagaraTypeDefinition::GetVec4Def(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<FQuat>() { return FNiagaraTypeDefinition::GetQuatDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<FNiagaraPosition>() { return FNiagaraTypeDefinition::GetVec3Def(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<FLinearColor>() { return FNiagaraTypeDefinition::GetColorDef(); }
+template<> inline FNiagaraTypeDefinition FNiagaraTypeHelper::GetSimTypeDef<FNiagaraID>() { return FNiagaraTypeDefinition::GetIDDef(); }
+
+//Utils for converting to Niagara Sim or LWC Types inside template code.
+template<typename T, typename Enable = void> 
+struct TNiagaraTypeHelper{ typedef T TSimType; typedef T TLWCType; };
+
+template<> struct TNiagaraTypeHelper<bool> { typedef FNiagaraBool TSimType; typedef FNiagaraBool TLWCType; };
+template<> struct TNiagaraTypeHelper<float> { typedef float TSimType; typedef double TLWCType; };
+template<> struct TNiagaraTypeHelper<double> { typedef float TSimType; typedef double TLWCType; };
+template<> struct TNiagaraTypeHelper<FVector2D> { typedef FVector2f TSimType; typedef FVector2D TLWCType; };
+template<> struct TNiagaraTypeHelper<FVector> { typedef FVector3f TSimType; typedef FVector TLWCType; };
+template<> struct TNiagaraTypeHelper<FVector4> { typedef FVector4f TSimType; typedef FVector4 TLWCType; };
+template<> struct TNiagaraTypeHelper<FQuat> { typedef FQuat4f TSimType; typedef FQuat TLWCType; };
+
+template<> struct TNiagaraTypeHelper<FVector2f> { typedef FVector2f TSimType; typedef FVector2D TLWCType; };
+template<> struct TNiagaraTypeHelper<FVector3f> { typedef FVector3f TSimType; typedef FVector TLWCType; };
+template<> struct TNiagaraTypeHelper<FVector4f> { typedef FVector4f TSimType; typedef FVector4 TLWCType; };
+template<> struct TNiagaraTypeHelper<FQuat4f> { typedef FQuat4f TSimType; typedef FQuat TLWCType; };
+
+template<> struct TNiagaraTypeHelper<FNiagaraPosition> { typedef FVector3f TSimType; typedef FVector TLWCType; };
+
+//Always treat enums as int32s internally to Niagara for both Sim and Game.
+template<typename T> 
+struct TNiagaraTypeHelper<T, std::enable_if_t<std::is_enum_v<T>>> 
+{
+	typedef int32 TSimType; typedef int32 TLWCType; 
 };

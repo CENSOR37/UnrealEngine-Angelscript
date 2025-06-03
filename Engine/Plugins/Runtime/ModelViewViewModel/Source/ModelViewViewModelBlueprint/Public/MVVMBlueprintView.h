@@ -64,6 +64,13 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, Category = "View")
 	bool bInitializeEventsOnConstruct = true;
+	
+	/**
+	 * Create the view even when there are no view bindings or events.
+	 * If false, the view models will not be automatically available for use in blueprints if there are no bindings.
+	 */
+	UPROPERTY(EditAnywhere, Category = "View")
+	bool bCreateViewWithoutBindings = false;
 };
 
 /**
@@ -102,6 +109,8 @@ public:
 	FMVVMBlueprintViewBinding* FindBinding(const UWidget* Widget, const FProperty* Property);
 
 	void RemoveBinding(const FMVVMBlueprintViewBinding* Binding);
+	const FMVVMBlueprintViewBinding* DuplicateBinding(const FMVVMBlueprintViewBinding* Binding);
+
 	void RemoveBindingAt(int32 Index);
 
 	FMVVMBlueprintViewBinding& AddDefaultBinding();
@@ -127,7 +136,9 @@ public:
 	}
 
 	UMVVMBlueprintViewEvent* AddDefaultEvent();
+	void AddEvent(UMVVMBlueprintViewEvent* Event);
 	void RemoveEvent(UMVVMBlueprintViewEvent* Event);
+	UMVVMBlueprintViewEvent* DuplicateEvent(UMVVMBlueprintViewEvent* Event);
 
 	TArrayView<TObjectPtr<UMVVMBlueprintViewEvent>> GetEvents()
 	{
@@ -140,7 +151,9 @@ public:
 	}
 
 	UMVVMBlueprintViewCondition* AddDefaultCondition();
+	void AddCondition(UMVVMBlueprintViewCondition* Condition);
 	void RemoveCondition(UMVVMBlueprintViewCondition* Condition);
+	UMVVMBlueprintViewCondition* DuplicateCondition(UMVVMBlueprintViewCondition* Condition);
 
 	TArrayView<TObjectPtr<UMVVMBlueprintViewCondition>> GetConditions()
 	{
@@ -150,6 +163,11 @@ public:
 	const TArrayView<const TObjectPtr<UMVVMBlueprintViewCondition>> GetConditions() const
 	{
 		return Conditions;
+	}
+
+	bool HasAnyTypeOfBinding()
+	{
+		return !Bindings.IsEmpty() || !Events.IsEmpty() || !Conditions.IsEmpty();
 	}
 
 	TArray<FText> GetBindingMessages(FGuid Id, UE::MVVM::EBindingMessageType InMessageType) const;
@@ -167,11 +185,12 @@ public:
 	virtual void PreSave(FObjectPreSaveContext Context) override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChainEvent) override;
+	virtual void PostEditUndo() override;
 
 	void AddAssetTags(FAssetRegistryTagsContext Context) const;
 	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
 	void AddAssetTags(TArray<FAssetRegistryTag>& OutTags) const;
-	void WidgetRenamed(FName OldObjectName, FName NewObjectName);
+	void OnFieldRenamed(UClass* FieldOwnerClass, FName OldObjectName, FName NewObjectName);
 #endif
 
 	virtual void Serialize(FArchive& Ar) override;
@@ -201,6 +220,10 @@ public:
 	UPROPERTY(Transient, NonTransactional)
 	TArray<TObjectPtr<UEdGraph>> TemporaryGraph;
 
+	// Use during compilation to clean the automatically generated graph.
+	UPROPERTY(Transient)
+	TArray<FName> TemporaryGraphNames;
+
 private:
 	UPROPERTY(Instanced)
 	TObjectPtr<UMVVMBlueprintViewSettings> Settings;
@@ -224,8 +247,3 @@ private:
 
 	bool bIsContextSensitive;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "View/MVVMView.h"
-#endif

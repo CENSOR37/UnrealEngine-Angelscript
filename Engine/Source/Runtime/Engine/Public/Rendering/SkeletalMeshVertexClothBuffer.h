@@ -54,7 +54,7 @@ public:
 	* @param Ar - archive to serialize to
 	* @param B - data to serialize
 	*/
-	friend FArchive& operator<<(FArchive& Ar, FSkeletalMeshVertexClothBuffer& VertexBuffer);
+	ENGINE_API friend FArchive& operator<<(FArchive& Ar, FSkeletalMeshVertexClothBuffer& VertexBuffer);
 
 	void SerializeMetaData(FArchive& Ar);
 
@@ -130,6 +130,8 @@ public:
 	void InitRHIForStreaming(FRHIBuffer* IntermediateBuffer, FRHIResourceReplaceBatcher& Batcher);
 	void ReleaseRHIForStreaming(FRHIResourceReplaceBatcher& Batcher);
 
+	ENGINE_API void SetMetadata(const TArray<FClothBufferIndexMapping>& ClothIndexMapping, uint32 Stride, uint32 NumVertices);
+	
 private:
 	FShaderResourceViewRHIRef VertexBufferSRV;
 

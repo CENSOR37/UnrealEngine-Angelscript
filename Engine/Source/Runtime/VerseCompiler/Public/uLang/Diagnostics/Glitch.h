@@ -62,8 +62,13 @@ enum class EDiagnosticSeverity : uint8_t
     v(2016, Warning, WarnSemantic_DeprecatedNonPublicStructField,   "Support for non-public struct fields is deprecated, and will become an error in a future version of Verse.") \
     v(2017, Warning, WarnSemantic_ContainerLookupAlwaysFails,       "This container lookup is unlikely to succeed. (Did you mean to use a different key?)") \
     v(2018, Warning, WarnSemantic_DeprecatedUniqueWithoutAllocates, "") \
+    v(2019, Warning, WarnSemantic_CompatibilityRequirementNewFieldInStruct,"") \
     v(2100, Warning, WarnSystem_CannotReadPackage,                  "Error reading text file") \
     v(2200, Warning, WarnProject_EmptyProject,                      "Project contains no code.") \
+    v(2300, Warning, WarnParser_CommentsAreNotContentInStrings,     "Comments will not be considered part of a string literal's contents in a future version of Verse. To preserve this current behaviour, you can wrap your inline comment with curly braces (e.g. `\"ab {<# comment #>} cd\"`).") \
+    v(2301, Warning, WarnParser_SpaceBetweenEqualsAndUnary,         "") \
+    v(2302, Warning, WarnSemantic_UnreachableCases,                 "") \
+    v(2303, Warning, WarnSemantic_RedundantAttribute,               "") \
     /* Errors (3000+) */ \
     v(3000, Error,   ErrSystem_CannotReadText,                      "Error reading text file") \
     v(3001, Error,   ErrSystem_CannotReadVst,                       "Error reading text file") \
@@ -226,7 +231,7 @@ enum class EDiagnosticSeverity : uint8_t
     v(3632, Error,   ErrSemantic_AbstractConcreteClass,             "") \
     v(3633, Error,   ErrSemantic_ConcreteSuperclass,                "") \
     v(3634, Error,   ErrSemantic_UserPackageNotAllowedWithEpicPath, "") \
-    v(3635, Error,   ErrSemantic_ConstructorInvocationResultType,   "Constructor invocation in archetype instantiation must be the same class or a superclass of the instantiated class.") \
+    v(3635, Error,   ErrSemantic_ConstructorInvocationResultType,   "") \
     v(3636, Error,   ErrSemantic_ExtensionMethodWithoutContext,     "Calling extension method without context.") \
     v(3637, Error,   ErrSemantic_ReservedOperatorName,              "") \
     v(3638, Error,   ErrSemantic_LocalizesRhsMustBeString,          "Localized messages may only be initialized with a string literal.") \
@@ -238,7 +243,7 @@ enum class EDiagnosticSeverity : uint8_t
     v(3644, Error,   ErrSemantic_CompatibilityRequirementAmbiguous, "") \
     v(3645, Error,   ErrSemantic_CompatibilityRequirementType,      "") \
     v(3646, Error,   ErrSemantic_CompatibilityRequirementAccess,    "") \
-    v(3647, Error,   ErrSemantic_CompatibilityRequirementInitialize,"") \
+    v(3647, Error,   ErrSemantic_CompatibilityRequirementNewFieldInStruct,"") \
     v(3648, Error,   ErrSemantic_CompatibilityRequirementValue,     "") \
     v(3649, Error,   ErrSemantic_CompatibilityRequirementFinal,     "") \
     v(3650, Error,   ErrSemantic_OverrideCantChangeAccessLevel,     "An overridden field cannot change the inherited access level") \
@@ -248,7 +253,7 @@ enum class EDiagnosticSeverity : uint8_t
     v(3654, Error,   ErrSemantic_InvalidQualifierCombination,       "") \
     v(3655, Error,   ErrSemantic_TooLongIdentifier,                  "Identifier is too long") \
     v(3656, Error,   ErrSemantic_MutuallyExclusiveEffects,          "") \
-    v(3657, Error,   ErrSemantic_MismatchedPartialQualifier,        "Qualifier of partial module definition differs from qualifier of related other partial definition.") \
+  /*v(3657, Error,   ErrSemantic_Unused,        "")*/ \
     v(3658, Error,   ErrSemantic_BreakInFailureContext,             "`break` may not be used in a failure context.") \
     v(3659, Error,   ErrSemantic_UnknownIdentifier_WithUsing,       "Unknown identifier %s in '%s'. Did you forget to specify using { %s }?") \
     v(3660, Error,   ErrSemantic_LogicWithoutExpression,            "Empty logic{} is not allowed, need at least one expression.") \
@@ -256,7 +261,7 @@ enum class EDiagnosticSeverity : uint8_t
     v(3662, Error,   ErrSemantic_PersistableClassDataMemberNotPersistable, "") \
     v(3663, Error,   ErrSemantic_PersistableClassMustBeFinal,       "`persistable` class must be `final`.") \
     v(3664, Error,   ErrSemantic_PersistableClassMustNotBeUnique,   "`persistable` class must not be `unique`.") \
-    v(3665, Error,   ErrSemantic_NotPersistableSuperclass,          "") \
+    v(3665, Error,   ErrSemantic_PersistableClassMustNotInherit,    "") \
     v(3666, Error,   ErrSemantic_ScopedUsingIdentAlreadyPresent,    "") \
     v(3667, Error,   ErrSemantic_ScopedUsingSelfSubtype,            "") \
     v(3668, Error,   ErrSemantic_ScopedUsingExistingSubtype,        "") \
@@ -269,6 +274,11 @@ enum class EDiagnosticSeverity : uint8_t
     v(3675, Error,   ErrSemantic_ProfileOnlyAllowedInFunctions,     "") \
     v(3676, Error,   ErrSemantic_PackageRoleMismatch,               "") \
     v(3677, Error,   ErrSemantic_NativePackageDependencyCycle,      "") \
+    v(3678, Error,   ErrSemantic_TypeNotMarkedAsCastable,         	"") \
+    v(3679, Error,   ErrSemantic_DirectTypeLacksBaseType,         	"") \
+    v(3680, Error,   ErrSemantic_MissingAttribute,         	        "") \
+    v(3681, Error,   ErrSemantic_DuplicateAttributeNotAllowed,      "") \
+    v(3682, Error,   ErrSemantic_SetExprUsedOutsideAssignment,      "") \
     /* Assembler errors */ \
     v(9000, Error,   ErrAssembler_Internal,                         "Assembler encountered an internal error") \
     v(9001, Error,   ErrAssembler_Unsupported,                      "Assembler cannot generate code because target architecture does not allow it") \

@@ -25,6 +25,7 @@
 #include "WorldPartition/DataLayer/ExternalDataLayerAsset.h"
 #include "WorldPartition/DataLayer/ExternalDataLayerInstance.h"
 #include "WorldPartition/HLOD/HLODLayer.h"
+#include "Components/BillboardComponent.h"
 #include "Components/LineBatchComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/Level.h"
@@ -36,6 +37,7 @@
 #include "Math/TransformCalculus2D.h"
 #include "Misc/ArchiveMD5.h"
 #include "Misc/HierarchicalLogArchive.h"
+#include "Serialization/ArchiveReplaceObjectRef.h"
 #include "UObject/UnrealType.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
@@ -263,14 +265,22 @@ void FSpatialHashStreamingGrid::DumpStateLog(FHierarchicalLogArchive& Ar) const
 			{
 				for (const TObjectPtr<UWorldPartitionRuntimeCell>& Cell : LayerCell.GridCells)
 				{
-					if (!Cell->IsAlwaysLoaded())
+					if (!Cell->IsAlwaysLoaded() || !IsRunningCookCommandlet())
 					{
 						Cells.Add(Cell);
 					}
 				}
 			}
 
-			Cells.Sort([this](const UWorldPartitionRuntimeCell& A, const UWorldPartitionRuntimeCell& B) { return A.GetFName().LexicalLess(B.GetFName()); });
+			Cells.Sort([this](const UWorldPartitionRuntimeCell& A, const UWorldPartitionRuntimeCell& B)
+			{
+				if (A.IsAlwaysLoaded() ==  B.IsAlwaysLoaded())
+				{
+					return A.GetFName().LexicalLess(B.GetFName());
+				}
+
+				return A.IsAlwaysLoaded() > B.IsAlwaysLoaded();
+			});
 
 			for (UWorldPartitionRuntimeCell* Cell : Cells)
 			{
@@ -943,8 +953,7 @@ void FSpatialHashStreamingGrid::DrawStreamingSource3D(UWorld* World, const FSphe
 	}
 	else
 	{
-		ULineBatchComponent* const LineBatcher = World->LineBatcher;
-		if (LineBatcher)
+		if (ULineBatchComponent* const LineBatcher = World->GetLineBatcher(UWorld::ELineBatcherType::World))
 		{
 			FSphericalSector Shape = InShape;
 			Shape.SetAxis(InTransform.TransformVector(Shape.GetAxis()));
@@ -1151,6 +1160,22 @@ ASpatialHashRuntimeGridInfo::ASpatialHashRuntimeGridInfo(const FObjectInitialize
 #endif
 }
 
+void ASpatialHashRuntimeGridInfo::Serialize(FArchive& Ar)
+{
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
+	Super::Serialize(Ar);
+
+#if WITH_EDITORONLY_DATA
+	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::SpatialHashRuntimeGridInfoSpriteFixup)
+	{
+		// Fixes ASpatialHashRuntimeGridInfo that were saved prior to the constructor using ObjectInitializer.DoNotCreateDefaultSubobject(TEXT("Sprite"))
+		// Those Components are MarkForGarbage in their UActorComponent::PostInitProperties and so we need to clear the Component pointers
+		FArchiveReplaceObjectRef<UObject>(this, { { GetSpriteComponent(), nullptr } });
+	}
+#endif
+}
+
 UWorldPartitionRuntimeSpatialHash::UWorldPartitionRuntimeSpatialHash(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 #if WITH_EDITORONLY_DATA
@@ -1175,13 +1200,6 @@ UWorldPartitionRuntimeSpatialHash::UWorldPartitionRuntimeSpatialHash(const FObje
 		}
 	}
 #endif
-}
-
-void UWorldPartitionRuntimeSpatialHash::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 }
 
 void UWorldPartitionRuntimeSpatialHash::PreSave(FObjectPreSaveContext ObjectSaveContext)
@@ -1596,7 +1614,8 @@ bool UWorldPartitionRuntimeSpatialHash::CreateStreamingGrid(const FSpatialHashRu
 			for (const FSquare2DGridHelper::FGridLevel::FGridCellDataChunk& GridCellDataChunk : TempCell.GetDataChunks())
 			{
 				// Cell cannot be treated as always loaded if it has data layers
-				const bool bIsCellAlwaysLoaded = (&TempCell == &PartitionedActors.GetAlwaysLoadedCell()) && !GridCellDataChunk.HasDataLayers() && !GridCellDataChunk.GetContentBundleID().IsValid();
+				const bool bIsCellSpatiallyLoaded = &TempCell != &PartitionedActors.GetAlwaysLoadedCell();
+				const bool bIsCellAlwaysLoaded = !bIsCellSpatiallyLoaded && !GridCellDataChunk.HasDataLayers() && !GridCellDataChunk.GetContentBundleID().IsValid();				
 				
 				TArray<IStreamingGenerationContext::FActorInstance> FilteredActors;
 				if (PopulateCellActorInstances(GridCellDataChunk.GetActorSetInstances(), bIsMainWorldPartition, bIsCellAlwaysLoaded, FilteredActors))
@@ -1615,6 +1634,7 @@ bool UWorldPartitionRuntimeSpatialHash::CreateStreamingGrid(const FSpatialHashRu
 					const bool bIsHLOD = RuntimeGrid.HLODLayer ? true : false;
 					const bool bBlockOnSlowStreaming = ResolveBlockOnSlowStreamingForCell(CurrentStreamingGrid.bBlockOnSlowStreaming, bIsHLOD, DataLayers);
 					StreamingCell->SetIsAlwaysLoaded(bIsCellAlwaysLoaded);
+					StreamingCell->SetIsSpatiallyLoaded(bIsCellSpatiallyLoaded);
 					StreamingCell->SetDataLayers(DataLayers);
 					StreamingCell->SetContentBundleUID(GridCellDataChunk.GetContentBundleID());
 					StreamingCell->SetClientOnlyVisible(CurrentStreamingGrid.bClientOnlyVisible || bAreClientOnlyDataLayers);
@@ -1632,7 +1652,8 @@ bool UWorldPartitionRuntimeSpatialHash::CreateStreamingGrid(const FSpatialHashRu
 					CellDataSpatialHash->Extent = (float)CellExtent;
 					CellDataSpatialHash->GridName = RuntimeGrid.GridName;
 					CellDataSpatialHash->DebugName = CellName + WorldInstanceSuffix;
-					CellDataSpatialHash->Priority = RuntimeGrid.Priority;
+					const int32 DataLayersStreamingPriority = GetDataLayersStreamingPriority(DataLayers);
+					CellDataSpatialHash->Priority = RuntimeGrid.Priority + DataLayersStreamingPriority;
 
 					PopulateRuntimeCell(StreamingCell, FilteredActors, OutPackagesToGenerate);
 
@@ -1667,6 +1688,11 @@ void UWorldPartitionRuntimeSpatialHash::FlushStreamingContent()
 	Super::FlushStreamingContent();
 	bIsNameToGridMappingDirty = true;
 	StreamingGrids.Empty();
+}
+
+FName UWorldPartitionRuntimeSpatialHash::GetDefaultGrid() const
+{
+	return Grids.Num() ? Grids[0].GridName : NAME_None;
 }
 
 bool UWorldPartitionRuntimeSpatialHash::IsValidGrid(FName GridName, const UClass* ActorClass) const
@@ -1911,33 +1937,69 @@ const FSpatialHashStreamingGrid* UWorldPartitionRuntimeSpatialHash::GetStreaming
 
 EWorldPartitionStreamingPerformance UWorldPartitionRuntimeSpatialHash::GetStreamingPerformanceForCell(const UWorldPartitionRuntimeCell* Cell) const
 {
-	check(Cell->GetBlockOnSlowLoading());
-	const double BlockOnSlowStreamingWarningRatio = GBlockOnSlowStreamingRatio * GBlockOnSlowStreamingWarningFactor;
-	
+	return EWorldPartitionStreamingPerformance::Good;
+}
+
+ENGINE_API EWorldPartitionStreamingPerformance UWorldPartitionRuntimeSpatialHash::GetStreamingPerformanceForCell(const UWorldPartitionRuntimeCell* Cell, bool& bOutShouldBlock) const
+{
 	const UWorldPartitionRuntimeCellDataSpatialHash* CellDataSpatialHash = CastChecked<UWorldPartitionRuntimeCellDataSpatialHash>(Cell->RuntimeCellData);
 	const FSpatialHashStreamingGrid* StreamingGrid = GetStreamingGridByName(CellDataSpatialHash->GridName);
 
 	if (ensure(StreamingGrid))
 	{
 		const float LoadingRange = StreamingGrid->LoadingRange;
-
-		if (CellDataSpatialHash->bCachedWasRequestedByBlockingSource)
+		const double BlockOnSlowStreamingWarningRatio = GBlockOnSlowStreamingRatio * GBlockOnSlowStreamingWarningFactor;
+		const double OnSlowStreamingWarningRatio = GSlowStreamingRatio * GSlowStreamingWarningFactor;
+		EWorldPartitionStreamingPerformance BlockingPerformance = EWorldPartitionStreamingPerformance::Good;
+		EWorldPartitionStreamingPerformance NonBlockingPerformance = EWorldPartitionStreamingPerformance::Good;
+		if (Cell->GetBlockOnSlowLoading() && CellDataSpatialHash->bCachedWasRequestedByBlockingSource)
 		{
-			const double Distance = FMath::Sqrt(CellDataSpatialHash->CachedMinSquareDistanceToBlockingSource) - ((double)StreamingGrid->GetCellSize(CellDataSpatialHash->HierarchicalLevel) / 2);
+			const double Distance = FMath::Sqrt(CellDataSpatialHash->CachedMinSquareDistanceToBlockingSource) - (double((int64)StreamingGrid->CellSize << (int64)CellDataSpatialHash->HierarchicalLevel) / 2);
 
 			const double Ratio = Distance / LoadingRange;
-
-			if (Ratio < GBlockOnSlowStreamingRatio)
+			if (Ratio <= 0.0)
 			{
-				return EWorldPartitionStreamingPerformance::Critical;
+				BlockingPerformance = EWorldPartitionStreamingPerformance::Immediate;
+			}
+			else if (Ratio < GBlockOnSlowStreamingRatio)
+			{
+				BlockingPerformance = EWorldPartitionStreamingPerformance::Critical;
 			}
 			else if (Ratio < BlockOnSlowStreamingWarningRatio)
 			{
-				return EWorldPartitionStreamingPerformance::Slow;
+				BlockingPerformance = EWorldPartitionStreamingPerformance::Slow;
 			}
+		}
+
+		const double Distance = FMath::Sqrt(CellDataSpatialHash->CachedMinSquareDistanceToSource) - (double((int64)StreamingGrid->CellSize << (int64)CellDataSpatialHash->HierarchicalLevel) / 2);
+
+		const double Ratio = Distance / LoadingRange;
+		if (Ratio <= 0.0)
+		{
+			NonBlockingPerformance = EWorldPartitionStreamingPerformance::Immediate;
+		}
+		else if (Ratio < GSlowStreamingRatio)
+		{
+			NonBlockingPerformance = EWorldPartitionStreamingPerformance::Critical;
+		}
+		else if (Ratio < OnSlowStreamingWarningRatio)
+		{
+			NonBlockingPerformance = EWorldPartitionStreamingPerformance::Slow;
+		}
+
+		if (BlockingPerformance >= NonBlockingPerformance)
+		{
+			bOutShouldBlock = BlockingPerformance >= EWorldPartitionStreamingPerformance::Critical;
+			return BlockingPerformance;
+		}
+		else
+		{
+			bOutShouldBlock = false;
+			return NonBlockingPerformance;
 		}
 	}
 
+	bOutShouldBlock = false;
 	return EWorldPartitionStreamingPerformance::Good;
 }
 
@@ -1960,20 +2022,27 @@ FGuid UWorldPartitionRuntimeSpatialHash::RegisterWorldAssetStreaming(const UWorl
 		return FGuid();
 	}
 
-	const FSpatialHashStreamingGrid* TargetGrid = GetStreamingGridByName(InParams.TargetGrid);
+	const FSpatialHashStreamingGrid* TargetGrid = GetStreamingGridByName(InParams.WorldAssetDesc.TargetGrid);
 	if (!TargetGrid)
 	{
-		UE_LOG(LogWorldPartition, Error, TEXT("RegisterWorldAssetStreaming: Unable to resolve TargetGrid '%s'."), *InParams.TargetGrid.ToString());
+		UE_LOG(LogWorldPartition, Error, TEXT("RegisterWorldAssetStreaming: Unable to resolve TargetGrid '%s'."), *InParams.WorldAssetDesc.TargetGrid.ToString());
 		return FGuid();
 	}
 
-	const FSpatialHashStreamingGrid* HLODTargetGrid = nullptr;
-	if (!InParams.WorldAssetHLOD.IsNull() && !InParams.TargetGridHLOD.IsNone())
+	TArray<TPair<const FSpatialHashStreamingGrid*, const TSoftObjectPtr<UWorld>>> HLODTargetGrids;
+	for (const UWorldPartition::FRegisterWorldAssetStreamingParams::FWorldAssetDesc& HLODWorldAssetDesc : InParams.HLODWorldAssetDescs)
 	{
-		HLODTargetGrid = GetStreamingGridByName(InParams.TargetGridHLOD);
-		if (!HLODTargetGrid)
+		if (!HLODWorldAssetDesc.WorldAsset.IsNull() && !HLODWorldAssetDesc.TargetGrid.IsNone())
 		{
-			UE_LOG(LogWorldPartition, Error, TEXT("RegisterWorldAssetStreaming: Unable to resolve TargetGridHLOD '%s'."), *InParams.TargetGridHLOD.ToString());
+			const FSpatialHashStreamingGrid* HLODTargetGrid = GetStreamingGridByName(HLODWorldAssetDesc.TargetGrid);
+			if (!HLODTargetGrid)
+			{
+				UE_LOG(LogWorldPartition, Error, TEXT("RegisterWorldAssetStreaming: Unable to resolve TargetGridHLOD '%s'."), *HLODWorldAssetDesc.TargetGrid.ToString());
+			}
+			else
+			{
+				HLODTargetGrids.Add({ HLODTargetGrid, HLODWorldAssetDesc.WorldAsset });
+			}
 		}
 	}
 
@@ -1986,14 +2055,9 @@ FGuid UWorldPartitionRuntimeSpatialHash::RegisterWorldAssetStreaming(const UWorl
 
 	FGuid SourceCellGuid;
 		
-	// 2 passes : 1st for target grid, 2nd for HLOD target grid
-	for (const bool bIsHLODPass : { false, true })
+	auto CreateStreamingCell = [&InParams, &SourceCellGuid, StreamingObject, this](const FSpatialHashStreamingGrid* SourceGrid, const TSoftObjectPtr<UWorld>& WorldAsset, bool bIsHLODPass) -> bool
 	{
-		const FSpatialHashStreamingGrid* SourceGrid = bIsHLODPass ? HLODTargetGrid : TargetGrid;
-		if (!SourceGrid)
-		{
-			continue;
-		}
+		check(SourceGrid);
 
 		FSquare2DGridHelper CurrentGridHelper(SourceGrid->WorldBounds, SourceGrid->Origin, SourceGrid->CellSize, SourceGrid->Settings.bUseAlignedGridLevels);
 		FSpatialHashStreamingGrid& CurrentGrid = StreamingObject->StreamingGrids.AddDefaulted_GetRef();
@@ -2007,11 +2071,6 @@ FGuid UWorldPartitionRuntimeSpatialHash::RegisterWorldAssetStreaming(const UWorl
 		CurrentGrid.DebugColor = FColor::MakeRandomColor();
 		CurrentGrid.bClientOnlyVisible = SourceGrid->bClientOnlyVisible;
 		CurrentGrid.GridLevels.SetNum(CurrentGridHelper.Levels.Num());
-
-		if (bIsHLODPass && InParams.WorldAssetHLOD.IsNull())
-		{
-			continue;
-		}
 
 		FSquare2DGridHelper::FGridLevel::FGridCell* GridCell = nullptr;
 		if (InParams.bBoundsPlacement)
@@ -2052,7 +2111,7 @@ FGuid UWorldPartitionRuntimeSpatialHash::RegisterWorldAssetStreaming(const UWorl
 		}
 
 		// Create Cell
-		FName TargetGridName = (bIsHLODPass ? InParams.TargetGridHLOD : InParams.TargetGrid);
+		FName TargetGridName = SourceGrid->GridName;
 		FGuid InstanceGuid = InParams.Guid;
 		FArchiveMD5 ArMD5;
 		ArMD5 << TargetGridName << InstanceGuid;
@@ -2064,7 +2123,6 @@ FGuid UWorldPartitionRuntimeSpatialHash::RegisterWorldAssetStreaming(const UWorl
 		}
 
 		const FString CellName = FString::Printf(TEXT("InjectedCell_%s"), *CellGuid.ToString());
-		const TSoftObjectPtr<UWorld>& WorldAsset = bIsHLODPass ? InParams.WorldAssetHLOD : InParams.WorldAsset;
 
 		if (UWorldPartitionRuntimeLevelStreamingCell* StreamingCell = Cast<UWorldPartitionRuntimeLevelStreamingCell>(
 			CreateRuntimeCell(UWorldPartitionRuntimeLevelStreamingCell::StaticClass(), UWorldPartitionRuntimeCellDataSpatialHash::StaticClass(), CellName, InParams.CellInstanceSuffix, StreamingObject)))
@@ -2109,12 +2167,26 @@ FGuid UWorldPartitionRuntimeSpatialHash::RegisterWorldAssetStreaming(const UWorl
 			else
 			{
 				UE_LOG(LogWorldPartition, Error, TEXT("Error creating streaming cell %s for world asset %s at %s"), *StreamingCell->GetName(), *WorldAsset.ToString(), *InParams.Transform.ToString());
-				return FGuid();
+				return false;
 			}
 		}
 		else
 		{
 			UE_LOG(LogWorldPartition, Error, TEXT("Error creating streaming cell %s for world asset %s at %s"), *CellName, *WorldAsset.ToString(), *InParams.Transform.ToString());
+			return false;
+		}
+
+		return true;
+	};
+
+	if (CreateStreamingCell(TargetGrid, InParams.WorldAssetDesc.WorldAsset, false /* bisHLODPass */) == false)
+	{
+		return FGuid();
+	}
+	for (const TPair<const FSpatialHashStreamingGrid*, const TSoftObjectPtr<UWorld>>& HLODTargetGrid : HLODTargetGrids)
+	{
+		if (CreateStreamingCell(HLODTargetGrid.Key, HLODTargetGrid.Value, true /* bIsHLODPass */) == false)
+		{
 			return FGuid();
 		}
 	}

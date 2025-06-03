@@ -1,16 +1,40 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PCGComputeCommon.h"
+#include "Compute/PCGComputeCommon.h"
 
 #include "PCGComponent.h"
 #include "PCGContext.h"
 #include "PCGParamData.h"
 #include "PCGSubsystem.h"
+#include "Compute/PCGDataBinding.h"
 #include "Compute/PCGPinPropertiesGPU.h"
+#include "Compute/Data/PCGProxyForGPUData.h"
 #include "Data/PCGPointData.h"
+#include "Data/PCGTextureData.h"
+#include "Editor/IPCGEditorModule.h"
 
 #include "DynamicRHI.h"
 #include "RHIStats.h"
+#include "RenderResource.h"
+
+namespace PCGComputeConstants
+{
+	/** PCG data types supported in GPU node inputs. */
+	constexpr EPCGDataType AllowedInputTypes =
+		EPCGDataType::Point
+		| EPCGDataType::Param
+		| EPCGDataType::Landscape
+		| EPCGDataType::BaseTexture
+		| EPCGDataType::VirtualTexture
+		| EPCGDataType::Resource
+		| EPCGDataType::ProxyForGPU;
+
+	/** PCG data types supported in GPU node outputs. */
+	constexpr EPCGDataType AllowedOutputTypes = EPCGDataType::Point | EPCGDataType::Param | EPCGDataType::ProxyForGPU | EPCGDataType::BaseTexture;
+
+	/** PCG data types supported in GPU data collections. */
+	constexpr EPCGDataType AllowedDataCollectionTypes = EPCGDataType::Point | EPCGDataType::Param | EPCGDataType::ProxyForGPU;
+}
 
 namespace PCGComputeHelpers
 {
@@ -32,8 +56,22 @@ namespace PCGComputeHelpers
 				return Metadata->GetItemCountForChild();
 			}
 		}
+		else if (const UPCGProxyForGPUData* Proxy = Cast<UPCGProxyForGPUData>(InData))
+		{
+			return Proxy->GetElementCount();
+		}
 
 		return 0;
+	}
+
+	FIntPoint GetElementCount2D(const UPCGData* InData)
+	{
+		if (const UPCGBaseTextureData* TextureData = Cast<UPCGBaseTextureData>(InData))
+		{
+			return TextureData->GetTextureSize();
+		}
+
+		return FIntPoint::ZeroValue;
 	}
 
 	bool IsTypeAllowedAsInput(EPCGDataType Type)
@@ -51,18 +89,26 @@ namespace PCGComputeHelpers
 		return (Type | PCGComputeConstants::AllowedDataCollectionTypes) == PCGComputeConstants::AllowedDataCollectionTypes;
 	}
 
+	bool ShouldImportAttributesFromData(const UPCGData* InData)
+	{
+		// We only read and expose attributes to compute from the following types. Other types are supported but we don't
+		// register/upload their metadata attributes automatically.
+		return InData && (InData->IsA<UPCGParamData>() || InData->IsA<UPCGPointData>());
+	}
+
 #if PCG_KERNEL_LOGGING_ENABLED
 	void LogKernelWarning(const FPCGContext* Context, const UPCGSettings* Settings, const FText& InText)
 	{
 #if WITH_EDITOR
-		if (Context && ensure(Context->SourceComponent.IsValid() && Context->SourceComponent.Get()))
+		if (Context && Settings)
 		{
-			if (UPCGSubsystem* Subsystem = Context->SourceComponent->GetSubsystem())
+			if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
 			{
-				FPCGStack StackWithNode = Context->Stack ? *Context->Stack : FPCGStack();
+				const FPCGStack* Stack = Context->GetStack();
+				FPCGStack StackWithNode = Stack ? *Stack : FPCGStack();
 				StackWithNode.PushFrame(Settings->GetOuter());
 
-				Subsystem->GetNodeVisualLogsMutable().Log(StackWithNode, ELogVerbosity::Warning, InText);
+				PCGEditorModule->GetNodeVisualLogsMutable().Log(StackWithNode, ELogVerbosity::Warning, InText);
 			}
 		}
 #endif
@@ -72,230 +118,20 @@ namespace PCGComputeHelpers
 	void LogKernelError(const FPCGContext* Context, const UPCGSettings* Settings, const FText& InText)
 	{
 #if WITH_EDITOR
-		if (Context && ensure(Context->SourceComponent.IsValid() && Context->SourceComponent.Get()))
+		if (Context && Settings)
 		{
-			if (UPCGSubsystem* Subsystem = Context->SourceComponent->GetSubsystem())
+			if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
 			{
-				FPCGStack StackWithNode = Context->Stack ? *Context->Stack : FPCGStack();
+				FPCGStack StackWithNode = Context->GetStack() ? *Context->GetStack() : FPCGStack();
 				StackWithNode.PushFrame(Settings->GetOuter());
 
-				Subsystem->GetNodeVisualLogsMutable().Log(StackWithNode, ELogVerbosity::Error, InText);
+				PCGEditorModule->GetNodeVisualLogsMutable().Log(StackWithNode, ELogVerbosity::Error, InText);
 			}
 		}
 #endif
 		PCGE_LOG_C(Error, LogOnly, Context, InText);
 	}
 #endif
-
-	void ComputeOutputPinDataDesc(const FPCGPinPropertiesGPU& PinProperties, const UPCGSettings* Settings, const UPCGDataBinding* Binding, FPCGDataCollectionDesc& OutPinDesc)
-	{
-		check(Settings);
-		check(Binding);
-		
-		const UPCGNode* Node = CastChecked<UPCGNode>(Settings->GetOuter());
-
-		// No size set by kernel, fall back to pin settings.
-		const FPCGPinPropertiesGPUStruct& Props = PinProperties.PropertiesGPU;
-
-		if (Props.InitializationMode == EPCGPinInitMode::FromInputPins)
-		{
-			TArray<FPCGDataCollectionDesc> InputDescs;
-
-			TArray<FName> InitPins;
-
-			for (const FName PinToInitFrom : Props.PinsToInititalizeFrom)
-			{
-				if (const UPCGPin* InitPin = Node->GetInputPin(PinToInitFrom))
-				{
-					InitPins.Emplace(PinToInitFrom);
-					InputDescs.Emplace(PCGDataForGPUHelpers::ComputeInputPinDataDesc(InitPin, Binding));
-				}
-			}
-
-			const int NumInitPins = InitPins.Num();
-			check(NumInitPins == InputDescs.Num());
-
-			// Copies unique (non-reserved) attribute descriptions from 'InDataDesc' to 'OutDataDesc'.
-			auto AddAttributesFromData = [](const FPCGDataDesc& InDataDesc, FPCGDataDesc& OutDataDesc)
-			{
-				for (const FPCGKernelAttributeDesc& InAttrDesc : InDataDesc.AttributeDescs)
-				{
-					if (InAttrDesc.Index >= PCGComputeConstants::NUM_RESERVED_ATTRS
-						&& !OutDataDesc.AttributeDescs.ContainsByPredicate([InAttrDesc](const FPCGKernelAttributeDesc& OutAttrDesc)
-							{
-								// Note: We shouldn't need to check for uniqueness of attr Index, since attributes should all have unique index via
-								// the GlobalAttributeLookupTable
-								return InAttrDesc.Name == OutAttrDesc.Name;
-							}))
-					{
-						OutDataDesc.AttributeDescs.Emplace(InAttrDesc);
-					}
-				}
-			};
-
-			// Combines the data for index i of each pin into one data. Creates exactly 'MaxDataCount' datas.
-			auto AddDataPairwise = [&](int MaxDataCount)
-			{
-				for (int DataIndex = 0; DataIndex < MaxDataCount; ++DataIndex)
-				{
-					// Set element count to 0 for now, but we will overwrite it.
-					FPCGDataDesc& DataDesc = OutPinDesc.DataDescs.Emplace_GetRef(PinProperties.AllowedTypes, /*SetNumElements=*/0);
-					int TotalNumElements = 0; // Total number of elements computed for this data index.
-
-					// For each data index, loop over all the pins and create the uber-data.
-					for (int InputPinIndex = 0; InputPinIndex < NumInitPins; ++InputPinIndex)
-					{
-						const FPCGDataCollectionDesc& InputDesc = InputDescs[InputPinIndex];
-
-						int ClampedDataIndex = DataIndex;
-
-						// If this pin does not have the same number of data, clamp it to the first data.
-						if (DataIndex != InputDesc.DataDescs.Num())
-						{
-							ClampedDataIndex = 0;
-						}
-
-						const FPCGDataDesc& InputDataDesc = InputDesc.DataDescs.IsValidIndex(ClampedDataIndex) ? InputDesc.DataDescs[DataIndex] : FPCGDataDesc(EPCGDataType::Any, 0);
-
-						if (Props.ElementCountMode == EPCGElementCountMode::FromInputData)
-						{
-							if (Props.ElementMultiplicity == EPCGElementMultiplicity::Product)
-							{
-								TotalNumElements = FMath::Max(TotalNumElements, 1) * InputDataDesc.ElementCount;
-							}
-							else if (Props.ElementMultiplicity == EPCGElementMultiplicity::Sum)
-							{
-								TotalNumElements += InputDataDesc.ElementCount;
-							}
-							else
-							{
-								checkNoEntry();
-							}
-						}
-						else if (Props.ElementCountMode == EPCGElementCountMode::Fixed)
-						{
-							TotalNumElements += Props.ElementCount;
-						}
-						else
-						{
-							checkNoEntry();
-						}
-
-						if (Props.AttributeInheritanceMode == EPCGAttributeInheritanceMode::CopyAttributeSetup)
-						{
-							AddAttributesFromData(InputDataDesc, DataDesc);
-						}
-
-						DataDesc.ElementCount = TotalNumElements;
-					}
-				}
-			};
-
-			if (Props.DataCountMode == EPCGDataCountMode::FromInputData)
-			{
-				// If this is the only input pin, we can just copy it.
-				if (NumInitPins == 1)
-				{
-					for (const FPCGDataDesc& InputDataDesc : InputDescs[0].DataDescs)
-					{
-						FPCGDataDesc& DataDesc = OutPinDesc.DataDescs.Emplace_GetRef(PinProperties.AllowedTypes, InputDataDesc.ElementCount);
-
-						if (Props.AttributeInheritanceMode == EPCGAttributeInheritanceMode::CopyAttributeSetup)
-						{
-							AddAttributesFromData(InputDataDesc, DataDesc);
-						}
-					}
-				}
-				// Take pairs of datas, where the pairs are given by each data of each pin to each data of every other pin.
-				else if (Props.DataMultiplicity == EPCGDataMultiplicity::CartesianProduct)
-				{
-					for (int InputPinIndex = 0; InputPinIndex < NumInitPins; ++InputPinIndex)
-					{
-						const FPCGDataCollectionDesc& InputDesc = InputDescs[InputPinIndex];
-
-						for (int OtherInputPinIndex = InputPinIndex + 1; OtherInputPinIndex < NumInitPins; ++OtherInputPinIndex)
-						{
-							const FPCGDataCollectionDesc& OtherInputDesc = InputDescs[OtherInputPinIndex];
-
-							for (const FPCGDataDesc& InputDataDesc : InputDesc.DataDescs)
-							{
-								for (const FPCGDataDesc& OtherInputDataDesc : OtherInputDesc.DataDescs)
-								{
-									FPCGDataDesc* DataDesc = nullptr;
-
-									if (Props.ElementCountMode == EPCGElementCountMode::FromInputData)
-									{
-										if (Props.ElementMultiplicity == EPCGElementMultiplicity::Product)
-										{
-											DataDesc = &OutPinDesc.DataDescs.Emplace_GetRef(PinProperties.AllowedTypes, InputDataDesc.ElementCount * OtherInputDataDesc.ElementCount);
-										}
-										else if (Props.ElementMultiplicity == EPCGElementMultiplicity::Sum)
-										{
-											DataDesc = &OutPinDesc.DataDescs.Emplace_GetRef(PinProperties.AllowedTypes, InputDataDesc.ElementCount + OtherInputDataDesc.ElementCount);
-										}
-										else
-										{
-											checkNoEntry();
-										}
-									}
-									else if (Props.ElementCountMode == EPCGElementCountMode::Fixed)
-									{
-										DataDesc = &OutPinDesc.DataDescs.Emplace_GetRef(PinProperties.AllowedTypes, Props.ElementCount);
-									}
-									else
-									{
-										checkNoEntry();
-									}
-
-									if (ensure(DataDesc) && Props.AttributeInheritanceMode == EPCGAttributeInheritanceMode::CopyAttributeSetup)
-									{
-										AddAttributesFromData(InputDataDesc, *DataDesc);
-										AddAttributesFromData(OtherInputDataDesc, *DataDesc);
-									}
-								}
-							}
-						}
-					}
-				}
-				// Combine elements for each set of datas, where the sets are given by the Nth datas on each pin (or the first data if there is only one data).
-				else if (Props.DataMultiplicity == EPCGDataMultiplicity::Pairwise)
-				{
-					int MaxDataCount = 0;
-
-					// Find the maximum number of data among the init pins. Note, they should all be the same number of data, or only one data.
-					for (int I = 0; I < NumInitPins; ++I)
-					{
-						MaxDataCount = FMath::Max(MaxDataCount, InputDescs[I].DataDescs.Num());
-					}
-
-					AddDataPairwise(MaxDataCount);
-				}
-				else
-				{
-					checkNoEntry();
-				}
-			}
-			else if (Props.DataCountMode == EPCGDataCountMode::Fixed)
-			{
-				AddDataPairwise(Props.DataCount);
-			}
-			else
-			{
-				checkNoEntry();
-			}
-		}
-		else if (Props.InitializationMode == EPCGPinInitMode::Custom)
-		{
-			for (int I = 0; I < Props.DataCount; ++I)
-			{
-				OutPinDesc.DataDescs.Emplace(PinProperties.AllowedTypes, Props.ElementCount);
-			}
-		}
-		else
-		{
-			checkNoEntry();
-		}
-	}
 
 	bool IsBufferSizeTooLarge(uint64 InBufferSizeBytes, bool bInLogError)
 	{
@@ -322,4 +158,99 @@ namespace PCGComputeHelpers
 
 		return bBufferTooLarge;
 	}
+
+	int32 GetAttributeIdFromMetadataAttributeIndex(int32 InAttributeIndex)
+	{
+		return InAttributeIndex >= 0 ? (InAttributeIndex + PCGComputeConstants::NUM_RESERVED_ATTRS) : INDEX_NONE;
+	}
+
+	int32 GetMetadataAttributeIndexFromAttributeId(int32 InAttributeId)
+	{
+		return InAttributeId >= PCGComputeConstants::NUM_RESERVED_ATTRS ? (InAttributeId - PCGComputeConstants::NUM_RESERVED_ATTRS) : INDEX_NONE;
+	}
+
+	FString GetPrefixedDataLabel(const FString& InLabel)
+	{
+		return FString::Format(TEXT("{0}:{1}"), { PCGComputeConstants::DataLabelTagPrefix, InLabel });
+	}
+
+	FString GetDataLabelResolverName(FName InPinLabel)
+	{
+		return FString::Format(TEXT("{0}_DataResolver"), { *InPinLabel.ToString() });
+	}
+
+#if WITH_EDITOR
+	void ConvertObjectPathToShaderFilePath(FString& InOutPath)
+	{
+		// Shader compiler recognizes "/Engine/Generated/..." path as special. 
+		// It doesn't validate file suffix etc.
+		InOutPath = FString::Printf(TEXT("/Engine/Generated/UObject%s.ush"), *InOutPath);
+		// Shader compilation result parsing will break if it finds ':' where it doesn't expect.
+		InOutPath.ReplaceCharInline(TEXT(':'), TEXT('@'));
+	}
+#endif
+}
+
+namespace PCGComputeDummies
+{
+	class FPCGEmptyBufferSRV : public FRenderResource
+	{
+	public:
+		FPCGEmptyBufferSRV(EPixelFormat InPixelFormat, const FString& InDebugName)
+			: PixelFormat(InPixelFormat)
+			, DebugName(InDebugName)
+		{}
+
+		EPixelFormat PixelFormat;
+		FString DebugName;
+		FBufferRHIRef Buffer = nullptr;
+		FShaderResourceViewRHIRef BufferSRV = nullptr;
+	
+		virtual void InitRHI(FRHICommandListBase& RHICmdList) override
+		{
+			// Create a buffer with one element.
+			const uint32 NumBytes = GPixelFormats[PixelFormat].BlockBytes;
+
+			FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::CreateVertex(*DebugName, NumBytes)
+				.AddUsage(EBufferUsageFlags::ShaderResource | EBufferUsageFlags::Static)
+				.DetermineInitialState();
+
+			Buffer = RHICmdList.CreateBuffer(CreateDesc.SetInitActionZeroData());
+			BufferSRV = RHICmdList.CreateShaderResourceView(
+				Buffer,
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PixelFormat));
+		}
+	
+		virtual void ReleaseRHI() override
+		{
+			BufferSRV.SafeRelease();
+			Buffer.SafeRelease();
+		}
+	};
+	
+	FRHIShaderResourceView* GetDummyFloatBuffer()
+	{
+		static TGlobalResource<FPCGEmptyBufferSRV> DummyFloatBuffer(PF_R32_FLOAT, TEXT("PCGDummyFloat"));
+		return DummyFloatBuffer.BufferSRV;
+	}
+	
+	FRHIShaderResourceView* GetDummyFloat2Buffer()
+	{
+		static TGlobalResource<FPCGEmptyBufferSRV> DummyFloat2Buffer(PF_G32R32F, TEXT("PCGDummyFloat2"));
+		return DummyFloat2Buffer.BufferSRV;
+	}
+	
+	FRHIShaderResourceView* GetDummyFloat4Buffer()
+	{
+		static TGlobalResource<FPCGEmptyBufferSRV> DummyFloat4Buffer(PF_A32B32G32R32F, TEXT("PCGDummyFloat4"));
+		return DummyFloat4Buffer.BufferSRV;
+	}
+}
+
+uint32 GetTypeHash(const FPCGPinReference& In)
+{
+	return HashCombine(/*GetTypeHash(In.TaskId),*/ PointerHash(In.Kernel), GetTypeHash(In.Label));
 }

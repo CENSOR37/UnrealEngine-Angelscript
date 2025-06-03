@@ -112,6 +112,9 @@ protected:
 	/** Similar to above, but applies to all packages rather than just maps **/
 	//bool bShouldBuildTextureStreamingForAll;
 
+	/** Should the asset registry have been scanned before iterating packages */
+	bool bRequireAssetRegistryLoadedBeforeIteration;
+
 	bool bForceFinishAllCompilationBeforeGC;
 
 	/** only process packages containing materials **/
@@ -135,6 +138,7 @@ protected:
 	/** Ignore package version changelist **/
 	bool bIgnoreChangelist;
 
+	UE_DEPRECATED(5.6, "KeepPackageGUIDOnSave is no longer supported, because package save no longer records arbitrary guids but instead records a hash of the package's bytes - PackageSavedHash.")
 	bool bKeepPackageGUIDOnSave;
 
 	/** Filter packages based on a collection **/

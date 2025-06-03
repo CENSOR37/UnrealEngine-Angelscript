@@ -9,7 +9,6 @@
 #include "ChaosClothAsset/ClothEditorRestSpaceViewportClient.h"
 #include "ChaosClothAsset/ClothPatternToDynamicMesh.h"
 #include "ChaosClothAsset/ClothEditorPreviewScene.h"
-#include "ChaosClothAsset/ClothEditorContextObject.h"
 #include "ChaosClothAsset/ClothEditorToolBuilders.h"
 #include "ChaosClothAsset/WeightMapNode.h"
 #include "ChaosClothAsset/TransferSkinWeightsNode.h"
@@ -17,7 +16,7 @@
 #include "AssetEditorModeManager.h"
 #include "Drawing/MeshElementsVisualizer.h"
 #include "EditorViewportClient.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "EngineAnalytics.h"
 #include "Framework/Commands/UICommandList.h"
 #include "InteractiveTool.h"
@@ -59,7 +58,7 @@
 #include "BaseGizmos/TransformGizmoUtil.h"
 #include "Materials/Material.h"
 #include "MaterialDomain.h"
-#include "Dataflow/DataflowSNode.h"
+#include "Dataflow/DataflowGraphSchemaAction.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "ChaosClothAsset/ClothGeometryTools.h"
 #include "DynamicMesh/NonManifoldMappingSupport.h"
@@ -327,10 +326,6 @@ void UChaosClothAssetEditorMode::RegisterAddNodeCommand(TSharedPtr<FUICommandInf
 }
 
 
-void UChaosClothAssetEditorMode::RegisterPreviewTools()
-{
-}
-
 void UChaosClothAssetEditorMode::RegisterTools()
 {
 	using namespace UE::Chaos::ClothAsset;
@@ -360,14 +355,6 @@ bool UChaosClothAssetEditorMode::ShouldToolStartBeAllowed(const FString& ToolIde
 		return false;
 	}
 	
-	if (PreviewScene && PreviewScene->GetClothPreviewEditorModeManager() && PreviewScene->GetClothPreviewEditorModeManager()->GetInteractiveToolsContext())
-	{
-		if (PreviewScene->GetClothPreviewEditorModeManager()->GetInteractiveToolsContext()->HasActiveTool())
-		{
-			return false;
-		}
-	}
-
 	if (UE::Chaos::ClothAsset::Private::bClothEditorEnableToolsInPIE)
 	{
 		// UEdMode::ShouldToolStartBeAllowed returns (!GEditor->PlayWorld && !GIsPlayInEditorWorld) but we want to allow tools to start while in PIE
@@ -506,28 +493,7 @@ void UChaosClothAssetEditorMode::Exit()
 
 void UChaosClothAssetEditorMode::SetPreviewScene(UE::Chaos::ClothAsset::FChaosClothPreviewScene* InPreviewScene)
 {
-	using namespace UE::Chaos::ClothAsset;
-
 	PreviewScene = InPreviewScene;
-
-
-	UEditorInteractiveToolsContext* const PreviewToolsContext = PreviewScene->GetClothPreviewEditorModeManager()->GetInteractiveToolsContext();
-	UInteractiveToolManager* const PreviewToolManager = PreviewToolsContext->ToolManager;
-	PreviewToolsContext->TargetManager->AddTargetFactory(NewObject<USkeletalMeshComponentToolTargetFactory>(PreviewToolManager));
-
-	PreviewToolManager->OnToolStarted.AddUObject(this, &UChaosClothAssetEditorMode::OnToolStarted);
-	PreviewToolManager->OnToolEnded.AddUObject(this, &UChaosClothAssetEditorMode::OnToolEnded);
-
-	check(Toolkit.IsValid());
-	
-	// FBaseToolkit's OnToolStarted and OnToolEnded are protected, so we use the subclass to get at them
-	FChaosClothAssetEditorModeToolkit* const ClothModeToolkit = static_cast<FChaosClothAssetEditorModeToolkit*>(Toolkit.Get());	
-
-	PreviewToolManager->OnToolStarted.AddSP(ClothModeToolkit, &FChaosClothAssetEditorModeToolkit::OnToolStarted);
-	PreviewToolManager->OnToolEnded.AddSP(ClothModeToolkit, &FChaosClothAssetEditorModeToolkit::OnToolEnded);
-
-	// TODO: It would be nice if the PreviewScene could be specified before the UBaseCharacterFXEditorMode::Enter() function is called. Then we could register both sets of tools from there.
-	RegisterPreviewTools();
 }
 
 void UChaosClothAssetEditorMode::CreateToolTargets(const TArray<TObjectPtr<UObject>>& AssetsIn) 
@@ -895,8 +861,10 @@ void UChaosClothAssetEditorMode::ReinitializeDynamicMeshComponents()
 		UE::Geometry::FMeshNormals::InitializeMeshToPerTriangleNormals(&LodMesh);
 	}
 
-	if (bPatternColors)
+	if (bPatternColors && ConstructionViewMode != EClothPatternVertexType::Render)
 	{
+		checkf(LodMesh.TriangleCount() == ClothFacade.GetNumSimFaces(), TEXT("Expected to have the same number of faces in LodMesh and ClothCollection sim mesh"));
+
 		LodMesh.Attributes()->EnablePrimaryColors();
 		LodMesh.Attributes()->PrimaryColors()->CreateFromPredicate([&ClothFacade](int ParentVID, int TriIDA, int TriIDB)
 			{
@@ -913,10 +881,13 @@ void UChaosClothAssetEditorMode::ReinitializeDynamicMeshComponents()
 			for (int32 TriID = 0; TriID < Pattern.GetNumSimFaces(); ++TriID)
 			{
 				const int32 GlobalTriID = Pattern.GetSimFacesOffset() + TriID;
-				const FIndex3i AttrTri = LodMesh.Attributes()->PrimaryColors()->GetTriangle(GlobalTriID);
-				ColorAttributeLayer->SetElement(AttrTri[0], (FVector4f)PatternColor);
-				ColorAttributeLayer->SetElement(AttrTri[1], (FVector4f)PatternColor);
-				ColorAttributeLayer->SetElement(AttrTri[2], (FVector4f)PatternColor);
+				FIndex3i AttrTri;
+				if (LodMesh.Attributes()->PrimaryColors()->GetTriangleIfValid(GlobalTriID, AttrTri))
+				{
+					ColorAttributeLayer->SetElement(AttrTri[0], (FVector4f)PatternColor);
+					ColorAttributeLayer->SetElement(AttrTri[1], (FVector4f)PatternColor);
+					ColorAttributeLayer->SetElement(AttrTri[2], (FVector4f)PatternColor);
+				}
 			}
 		}
 	}
@@ -1345,7 +1316,7 @@ FBox UChaosClothAssetEditorMode::PreviewBoundingBox() const
 
 	if (const UChaosClothComponent* const Cloth = PreviewScene->GetClothComponent())
 	{
-		if (Cloth->GetClothAsset())
+		if (Cast<UChaosClothAsset>(Cloth->GetAsset()))
 		{
 			Bounds += Cloth->Bounds.GetBox();
 		}
@@ -1654,8 +1625,11 @@ void UChaosClothAssetEditorMode::StartToolForSelectedNode(const UObject* Selecte
 	{
 		if (const TSharedPtr<const FDataflowNode> DataflowNode = EdNode->GetDataflowNode())
 		{
-			const FName DataflowNodeType = DataflowNode->GetType();
-			NodeTypeForPendingToolStart = DataflowNodeType;
+			if (!DataflowNode->IsFrozen())
+			{
+				const FName DataflowNodeType = DataflowNode->GetType();
+				NodeTypeForPendingToolStart = DataflowNodeType;
+			}
 		}
 	}
 }
@@ -1723,7 +1697,7 @@ UEdGraphNode* UChaosClothAssetEditorMode::CreateNewNode(const FName& NewNodeType
 		FAssetSchemaAction_Dataflow_CreateNode_DataflowEdNode::CreateAction(DataflowGraph.Get(), NewNodeTypeName);
 	constexpr UEdGraphPin* FromPin = nullptr;
 	constexpr bool bSelectNewNode = true;
-	UEdGraphNode* const NewEdNode = NodeAction->PerformAction(DataflowGraph.Get(), FromPin, PinnedDataflowGraphEditor->GetPasteLocation(), bSelectNewNode);
+	UEdGraphNode* const NewEdNode = NodeAction->PerformAction(DataflowGraph.Get(), FromPin, PinnedDataflowGraphEditor->GetPasteLocation2f(), bSelectNewNode);
 
 	return NewEdNode;
 }

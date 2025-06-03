@@ -115,9 +115,11 @@ private:
 	ERetractionState RetractionState = ERetractionState::Idle;
 };
 
-FCookDirector::FCookDirector(UCookOnTheFlyServer& InCOTFS, int32 CookProcessCount)
+FCookDirector::FCookDirector(UCookOnTheFlyServer& InCOTFS, int32 CookProcessCount,
+	bool bInCookProcessCountSetByCommandLine)
 	: RunnableShunt(*this) 
 	, COTFS(InCOTFS)
+	, bCookProcessCountSetByCommandLine(bInCookProcessCountSetByCommandLine)
 {
 	check(CookProcessCount > 1);
 	WorkersStalledStartTimeSeconds = MAX_flt;
@@ -145,11 +147,7 @@ FCookDirector::FCookDirector(UCookOnTheFlyServer& InCOTFS, int32 CookProcessCoun
 	}
 	bMultiprocessAvailable = true;
 
-	UE_LOG(LogCook, Display, TEXT("CookProcessCount=%d. CookMultiprocess is enabled with 1 CookDirector and %d %s."),
-		RequestedCookWorkerCount+1, RequestedCookWorkerCount,
-		RequestedCookWorkerCount > 1 ? TEXT("CookWorkers") : TEXT("CookWorker"));
-
-	Register(new FLogMessagesMessageHandler());
+	Register(new FLogMessagesMessageHandler(*COTFS.LogHandler));
 	Register(new TMPCollectorServerMessageCallback<FRetractionResultsMessage>([this]
 	(FMPCollectorServerMessageContext& Context, bool bReadSuccessful, FRetractionResultsMessage&& Message)
 		{
@@ -244,7 +242,7 @@ FCookDirector::~FCookDirector()
 	TSet<FPackageData*> AbortedAssignments;
 	for (TPair<int32, TRefCountPtr<FCookWorkerServer>>& Pair : RemoteWorkers)
 	{
-		Pair.Value->AbortWorker(AbortedAssignments, ECookDirectorThread::SchedulerThread);
+		Pair.Value->AbortWorker(AbortedAssignments, ECookDirectorThread::SchedulerThread, HeartbeatNumber);
 	}
 	for (FPackageData* PackageData : AbortedAssignments)
 	{
@@ -319,13 +317,16 @@ void FCookDirector::FRunnableShunt::Stop()
 void FCookDirector::StartCook(const FBeginCookContext& InBeginContext)
 {
 	BeginCookContext.Set(InBeginContext);
+
+	// We launch the CookWorkers during StartCook, so that their startup time overlaps with
+	// work the Director has to do during the first tick, for PumpRequests and AssignRequests.
+	FScopeLock CommunicationScopeLock(&CommunicationLock);
+	InitializeWorkers();
 }
 
 void FCookDirector::AssignRequests(TArrayView<FPackageData*> Requests, TArray<FWorkerId>& OutAssignments,
 	TMap<FPackageData*, TArray<FPackageData*>>&& RequestGraph)
 {
-	ActivateMachineResourceReduction();
-
 	TArray<FWorkerId> WorkerIds;
 	TArray<TRefCountPtr<FCookWorkerServer>> LocalRemoteWorkers;
 	{
@@ -354,7 +355,7 @@ void FCookDirector::AssignRequests(TArrayView<FPackageData*> Requests, TArray<FW
 	{
 		if (RemoteWorker->IsShuttingDown())
 		{
-			RemoteWorker->AbortAllAssignments(PackagesToReassignSet, ECookDirectorThread::SchedulerThread);
+			RemoteWorker->AbortAllAssignments(PackagesToReassignSet, ECookDirectorThread::SchedulerThread, HeartbeatNumber);
 		}
 	}
 	if (!PackagesToReassignSet.IsEmpty())
@@ -368,8 +369,9 @@ void FCookDirector::AssignRequests(TArrayView<FPackageData*> Requests, TArray<FW
 TMap<FPackageData*, FAssignPackageExtraData> FCookDirector::GetAssignPackageExtraDatas(
 	TConstArrayView<FPackageData*> Requests) const
 {
+	TConstArrayView<const ITargetPlatform*> SessionPlatforms = COTFS.PlatformManager->GetSessionPlatforms();
 	FMPCollectorServerTickPackageContext Context;
-	Context.Platforms = COTFS.PlatformManager->GetSessionPlatforms();
+	Context.Platforms = SessionPlatforms;
 
 	TMap<FPackageData*, FAssignPackageExtraData> Results;
 	for (FPackageData* Request : Requests)
@@ -386,10 +388,16 @@ TMap<FPackageData*, FAssignPackageExtraData> FCookDirector::GetAssignPackageExtr
 		};
 
 		TRefCountPtr<FGenerationHelper> GenerationHelper = Request->GetGenerationHelper();
-		if (GenerationHelper && !GenerationHelper->GetPreviousGeneratedPackages().IsEmpty())
+		if (GenerationHelper)
 		{
 			ExtraData = GetOrAllocateExtraData(Request);
-			ExtraData->GeneratorPreviousGeneratedPackages = GenerationHelper->GetPreviousGeneratedPackages();
+			ExtraData->GeneratorPerPlatformPreviousGeneratedPackages.Reserve(SessionPlatforms.Num());
+			for (const ITargetPlatform* TargetPlatform : SessionPlatforms)
+			{
+				TMap<FName, FAssetPackageData>& PreviousGeneratedPackages
+					= ExtraData->GeneratorPerPlatformPreviousGeneratedPackages.FindOrAdd(TargetPlatform);
+				PreviousGeneratedPackages = GenerationHelper->GetPreviousGeneratedPackages(TargetPlatform);
+			}
 		}
 
 		Context.PackageName = Request->GetPackageName();
@@ -640,14 +648,20 @@ void FCookDirector::RemoveFromWorker(FPackageData& PackageData)
 		OwningWorker = *RemoteWorkerPtr;
 	}
 
-	OwningWorker->AbortAssignment(PackageData, ECookDirectorThread::SchedulerThread);
+	OwningWorker->AbortAssignment(PackageData, ECookDirectorThread::SchedulerThread, HeartbeatNumber);
+	bForceNextHeartbeat = true;
 }
 
-void FCookDirector::BroadcastGeneratorMessage(FGeneratorEventMessage&& Message)
+void FCookDirector::BroadcastMessage(const IMPCollectorMessage& Message, ECookBroadcastTiming Timing)
+{
+	BroadcastMessage(MarshalToCompactBinaryTCP(Message), Timing);
+}
+
+void FCookDirector::BroadcastMessage(UE::CompactBinaryTCP::FMarshalledMessage&& Message, ECookBroadcastTiming Timing)
 {
 	if (bReceivingMessages)
 	{
-		QueuedGeneratorBroadcasts.Add(MoveTemp(Message));
+		QueuedBroadcasts.Emplace(MoveTemp(Message), Timing);
 		return;
 	}
 
@@ -658,8 +672,62 @@ void FCookDirector::BroadcastGeneratorMessage(FGeneratorEventMessage&& Message)
 	TArray<TRefCountPtr<FCookWorkerServer>> LocalRemoteWorkers = CopyRemoteWorkers();
 	for (TRefCountPtr<FCookWorkerServer>& RemoteWorker : LocalRemoteWorkers)
 	{
-		RemoteWorker->AppendMessage(Message, ECookDirectorThread::SchedulerThread);
+		UE::CompactBinaryTCP::FMarshalledMessage CopyMessage(Message);
+		switch (Timing)
+		{
+		case ECookBroadcastTiming::Immediate:
+		{
+			if (RemoteWorker->IsConnected())
+			{
+				RemoteWorker->SendMessage(MoveTemp(CopyMessage), ECookDirectorThread::SchedulerThread);
+			}
+			else
+			{
+				RemoteWorker->AppendMessage(MoveTemp(CopyMessage), ECookDirectorThread::SchedulerThread);
+			}
+			break;
+		}
+		case ECookBroadcastTiming::AfterAssignPackages:
+		{
+			RemoteWorker->AppendMessage(MoveTemp(CopyMessage), ECookDirectorThread::SchedulerThread);
+			break;
+		}
+		default:
+			checkNoEntry();
+			break;
+		}
 	}
+}
+
+int32 FCookDirector::InsertBroadcastFence()
+{
+	int32 LocalHeartbeatNumber = HeartbeatNumber;
+
+	// We need to Tick, and have the Tick function send and update the heartbeat number, so that any preceding
+	// messages get sent before the heartbeat.
+	bForceNextHeartbeat = true;
+	TickFromSchedulerThread();
+
+	return LocalHeartbeatNumber;
+}
+
+bool FCookDirector::IsBroadcastFencePassed(int32 Fence, TArray<FWorkerId>* OutPendingWorkers)
+{
+	bool bHasPendingWorker = false;
+	FScopeLock CommunicationScopeLock(&CommunicationLock);
+	for (TPair<int32, TRefCountPtr<FCookWorkerServer>>& Pair : RemoteWorkers)
+	{
+		FCookWorkerServer* RemoteWorker = Pair.Value.GetReference();
+		if (RemoteWorker->GetLastReceivedHeartbeatNumber() < Fence)
+		{
+			bHasPendingWorker = true;
+			if (OutPendingWorkers)
+			{
+				OutPendingWorkers->Add(RemoteWorker->GetWorkerId());
+			}
+		}
+	}
+	return !bHasPendingWorker;
 }
 
 void FCookDirector::TickFromSchedulerThread()
@@ -685,7 +753,8 @@ void FCookDirector::TickFromSchedulerThread()
 	
 	bool bSendHeartbeat;
 	int32 LocalHeartbeatNumber;
-	TickHeartbeat(false /* bForceHeartbeat */, CurrentTime, bSendHeartbeat, LocalHeartbeatNumber);
+	TickHeartbeat(bForceNextHeartbeat, CurrentTime, bSendHeartbeat, LocalHeartbeatNumber);
+	bForceNextHeartbeat = false;
 
 	TArray<TRefCountPtr<FCookWorkerServer>, TInlineAllocator<16>> WorkersWithMessage;
 	bool bAllWorkersConnected = false;
@@ -753,11 +822,11 @@ void FCookDirector::TickFromSchedulerThread()
 		}
 		bReceivingMessages = false;
 	}
-	for (FGeneratorEventMessage& Message : QueuedGeneratorBroadcasts)
+	for (TPair<UE::CompactBinaryTCP::FMarshalledMessage, ECookBroadcastTiming>& Pair : QueuedBroadcasts)
 	{
-		BroadcastGeneratorMessage(MoveTemp(Message));
+		BroadcastMessage(MoveTemp(Pair.Key), Pair.Value);
 	}
-	QueuedGeneratorBroadcasts.Empty();
+	QueuedBroadcasts.Empty();
 
 	// Process any queued messages
 	WorkersWithMessage.Empty();
@@ -788,7 +857,11 @@ void FCookDirector::DisplayRemainingPackages() const
 FString FCookDirector::GetDisplayName(const FWorkerId& WorkerId, int32 PreferredWidth) const
 {
 	FString Result;
-	if (WorkerId.IsLocal())
+	if (WorkerId.IsInvalid())
+	{
+		Result = TEXTVIEW("None");
+	}
+	else if (WorkerId.IsLocal())
 	{
 		Result = TEXTVIEW("Local");
 	}
@@ -983,7 +1056,7 @@ void FCookDirector::ShutdownCookSession()
 	for (TRefCountPtr<FCookWorkerServer>& RemoteWorker : WorkersNeedingAbort)
 	{
 		TSet<FPackageData*> UnusedPendingPackages;
-		RemoteWorker->AbortWorker(UnusedPendingPackages, ECookDirectorThread::SchedulerThread);
+		RemoteWorker->AbortWorker(UnusedPendingPackages, ECookDirectorThread::SchedulerThread, HeartbeatNumber);
 	}
 
 	// Wait for all the shutdowns to complete
@@ -1182,6 +1255,7 @@ void FCookDirector::InitializeWorkers()
 	{
 		return;
 	}
+	int32 InitialRequestCount = COTFS.InitialRequestCount;
 	bWorkersInitialized = true;
 
 	check(!CommunicationThread);
@@ -1194,6 +1268,29 @@ void FCookDirector::InitializeWorkers()
 			bWorkersActive = false;
 		}
 	};
+
+	constexpr int32 MinRequestsForMPCookWithCookSinglePackage = 100;
+	UE::Cook::FCookByTheBookOptions& Options = *COTFS.CookByTheBookOptions;
+	if (!bCookProcessCountSetByCommandLine
+		&& (Options.bSkipHardReferences
+			|| (Options.bSkipSoftReferences && InitialRequestCount < MinRequestsForMPCookWithCookSinglePackage)))
+	{
+		UE_LOG(LogCook, Display,
+			TEXT("CookDirector initialization skipped: -CookSinglePackage was requested. CookMultiprocess is disabled and the cooker is running as a single process."));
+		return;
+	}
+	if (Options.bCookList)
+	{
+		UE_LOG(LogCook, Display,
+			TEXT("CookDirector initialization skipped: -CookList was requested. CookMultiprocess is disabled and the cooker is running as a single process."));
+		return;
+	}
+
+	UE_LOG(LogCook, Display, TEXT("CookProcessCount=%d. CookMultiprocess is enabled with 1 CookDirector and %d %s."),
+		RequestedCookWorkerCount + 1, RequestedCookWorkerCount,
+		RequestedCookWorkerCount > 1 ? TEXT("CookWorkers") : TEXT("CookWorker"));
+
+	ActivateMachineResourceReduction();
 
 	if (!TryCreateWorkerConnectSocket())
 	{
@@ -1271,26 +1368,17 @@ void FCookDirector::ActivateMachineResourceReduction()
 
 	// When running a multiprocess cook, we remove the Memory triggers and trigger GC based solely on PressureLevel.
 	// But keep the Soft GC settings
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	COTFS.MemoryMaxUsedPhysical = 0;
 	COTFS.MemoryMaxUsedVirtual = 0;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	COTFS.MemoryMinFreeVirtual = 0;
 	COTFS.MemoryMinFreePhysical = 0;
 	COTFS.MemoryTriggerGCAtPressureLevel = FGenericPlatformMemoryStats::EMemoryPressureStatus::Critical;
 
-	UE_LOG(LogCook, Display, TEXT("CookMultiprocess changed CookSettings for Memory:")
-		TEXT("\n\tMemoryMaxUsedVirtual %dMiB")
-		TEXT("\n\tMemoryMaxUsedPhysical %dMiB")
-		TEXT("\n\tMemoryMinFreeVirtual %dMiB")
-		TEXT("\n\tMemoryMinFreePhysical %dMiB")
-		TEXT("\n\tMemoryTriggerGCAtPressureLevel %s")
-		TEXT("\n\tUseSoftGC %s%s"),
-		COTFS.MemoryMaxUsedVirtual / 1024 / 1024, COTFS.MemoryMaxUsedPhysical / 1024 / 1024,
-		COTFS.MemoryMinFreeVirtual / 1024 / 1024, COTFS.MemoryMinFreePhysical / 1024 / 1024,
-		*LexToString(COTFS.MemoryTriggerGCAtPressureLevel),
-		COTFS.bUseSoftGC ? TEXT("true") : TEXT("false"),
-		COTFS.bUseSoftGC ? *FString::Printf(TEXT(" (%d/%d)"),
-			COTFS.SoftGCStartNumerator, COTFS.SoftGCDenominator) : TEXT("")
-	);
+	UE_LOG(LogCook, Display, TEXT("CookMultiprocess changed CookSettings for Memory:%s"),
+		*COTFS.GetCookSettingsForMemoryLogText());
 
 	// Set CoreLimit for updating workerthreads in this process and passing to the commandline for workers
 	int32 NumProcesses = RequestedCookWorkerCount + 1;
@@ -1629,10 +1717,10 @@ void FCookDirector::AbortWorker(FWorkerId WorkerId, ECookDirectorThread TickThre
 		}
 	}
 	TSet<FPackageData*> PackagesToReassignSet;
-	RemoteWorker->AbortAllAssignments(PackagesToReassignSet, TickThread);
+	RemoteWorker->AbortAllAssignments(PackagesToReassignSet, TickThread, HeartbeatNumber);
 	if (!RemoteWorker->IsShuttingDown())
 	{
-		RemoteWorker->AbortWorker(PackagesToReassignSet, TickThread);
+		RemoteWorker->AbortWorker(PackagesToReassignSet, TickThread, HeartbeatNumber);
 	}
 	TArray<FPackageData*> PackagesToReassign = PackagesToReassignSet.Array();
 
@@ -1994,7 +2082,7 @@ FCookDirector::FRetractionHandler::ERetractionState FCookDirector::FRetractionHa
 			// The worker(s) that sent the retraction message aborted all of the packages, so mark locally that they
 			// have been aborted
 			RemoteWorker->AbortAssignments(WorkerPackageDatas, ECookDirectorThread::SchedulerThread,
-				ENotifyRemote::LocalOnly);
+				Director.HeartbeatNumber, ENotifyRemote::LocalOnly);
 		}
 		PackageDatasToReassign.Append(MoveTemp(WorkerPackageDatas));
 	}
@@ -2107,7 +2195,7 @@ FCookDirector::FRetractionHandler::ReassignPackages(const FWorkerId& FromWorker,
 	if (WorkersToSplitOver.IsEmpty())
 	{
 		// Send the packages back to the Director for reassignment
-		FPackageDataSet& RestartedRequests = Director.COTFS.PackageDatas->GetRequestQueue().GetRestartedRequests();
+		TPackageDataMap<ESuppressCookReason>& RestartedRequests = Director.COTFS.PackageDatas->GetRequestQueue().GetRestartedRequests();
 		for (FPackageData* PackageData : AssignmentPackages)
 		{
 			// UnStall the package to handle the case where it was previously in the save state on the LocalWorker
@@ -2118,7 +2206,7 @@ FCookDirector::FRetractionHandler::ReassignPackages(const FWorkerId& FromWorker,
 			if (PackageData->GetState() != EPackageState::SaveActive)
 			{
 				PackageData->SendToState(EPackageState::Request, ESendFlags::QueueRemove, EStateChangeReason::Retraction);
-				RestartedRequests.Add(PackageData);
+				RestartedRequests.Add(PackageData, ESuppressCookReason::RetractedByCookDirector);
 			}
 		}
 		// MPCOOKTODO: Add a method to PumpRequests long enough to assign the packages
@@ -2280,5 +2368,27 @@ bool FRetractionResultsMessage::TryRead(FCbObjectView Object)
 }
 
 FGuid FRetractionResultsMessage::MessageType(TEXT("CBFB840A4FB94903A757C490514A4B86"));
+
+void FDirectorEventMessage::Write(FCbWriter& Writer) const
+{
+	static_assert(sizeof(EDirectorEvent) <= sizeof(uint8), "We are storing it in a uint8");
+	Writer << "T" << (uint8)Event;
+}
+bool FDirectorEventMessage::TryRead(FCbObjectView Object)
+{
+	bool bOk = true;
+	uint8 EventInt = Object["T"].AsUInt8(static_cast<uint8>(EDirectorEvent::Count));
+	if (EventInt < static_cast<uint8>(EDirectorEvent::Count))
+	{
+		Event = static_cast<EDirectorEvent>(EventInt);
+	}
+	else
+	{
+		bOk = false;
+	}
+	return bOk;
+}
+
+FGuid FDirectorEventMessage::MessageType(TEXT("58A03A38FEE045B08331BB8457AEBE35"));
 
 }

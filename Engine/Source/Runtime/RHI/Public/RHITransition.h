@@ -2,12 +2,16 @@
 
 #pragma once
 
+#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
 #include "Containers/ArrayView.h"
 #include "Misc/Optional.h"
 #include "RHIDefinitions.h"
+#include "RHIAllocators.h"
 #include "RHIAccess.h"
 #include "RHIPipeline.h"
 #include "RHIValidationCommon.h"
+
 
 // The size in bytes of the storage required by the platform RHI for each resource transition.
 extern RHI_API uint64 GRHITransitionPrivateData_SizeInBytes;
@@ -15,13 +19,13 @@ extern RHI_API uint64 GRHITransitionPrivateData_AlignInBytes;
 
 struct FRHISubresourceRange
 {
-	static const uint32 kDepthPlaneSlice = 0;
-	static const uint32 kStencilPlaneSlice = 1;
-	static const uint32 kAllSubresources = TNumericLimits<uint32>::Max();
+	static const uint16 kDepthPlaneSlice = 0;
+	static const uint16 kStencilPlaneSlice = 1;
+	static const uint16 kAllSubresources = TNumericLimits<uint16>::Max();
 
-	uint32 MipIndex = kAllSubresources;
-	uint32 ArraySlice = kAllSubresources;
-	uint32 PlaneSlice = kAllSubresources;
+	uint16 MipIndex = kAllSubresources;
+	uint16 ArraySlice = kAllSubresources;
+	uint16 PlaneSlice = kAllSubresources;
 
 	FRHISubresourceRange() = default;
 
@@ -29,6 +33,20 @@ struct FRHISubresourceRange
 		uint32 InMipIndex,
 		uint32 InArraySlice,
 		uint32 InPlaneSlice)
+	{
+		checkSlow(InMipIndex <= TNumericLimits<uint16>::Max());
+		checkSlow(InArraySlice <= TNumericLimits<uint16>::Max());
+		checkSlow(InPlaneSlice <= TNumericLimits<uint16>::Max());
+
+		MipIndex = (uint16)InMipIndex;
+		ArraySlice = (uint16)InArraySlice;
+		PlaneSlice = (uint16)InPlaneSlice;
+	}
+
+	FRHISubresourceRange(
+		uint16 InMipIndex,
+		uint16 InArraySlice,
+		uint16 InPlaneSlice)
 		: MipIndex(InMipIndex)
 		, ArraySlice(InArraySlice)
 		, PlaneSlice(InPlaneSlice)
@@ -52,6 +70,11 @@ struct FRHISubresourceRange
 	inline bool IsWholeResource() const
 	{
 		return IsAllMips() && IsAllArraySlices() && IsAllPlaneSlices();
+	}
+
+	inline bool IsZeroIndexResource() const
+	{
+		return (MipIndex == 0) && (ArraySlice == 0) && (PlaneSlice == 0);
 	}
 
 	inline bool IgnoreDepthPlane() const
@@ -89,7 +112,7 @@ struct FRHISubresourceRange
 struct FRHICommitResourceInfo
 {
 	uint64 SizeInBytes = 0;
-	FRHICommitResourceInfo(uint64 InSizeInBytes) : SizeInBytes(InSizeInBytes) {}
+	explicit FRHICommitResourceInfo(uint64 InSizeInBytes) : SizeInBytes(InSizeInBytes) {}
 };
 
 struct FRHITransitionInfo : public FRHISubresourceRange
@@ -201,7 +224,6 @@ struct FRHITransitionInfo : public FRHISubresourceRange
 		return !(*this == RHS);
 	}
 };
-
 
 struct FRHITransientAliasingOverlap
 {
@@ -378,19 +400,71 @@ struct FRHITransitionCreateInfo
 	ERHITransitionCreateFlags Flags = ERHITransitionCreateFlags::None;
 	TArrayView<const FRHITransitionInfo> TransitionInfos;
 	TArrayView<const FRHITransientAliasingInfo> AliasingInfos;
+
+	inline bool operator == (FRHITransitionCreateInfo const& RHS) const
+	{
+		if (SrcPipelines != RHS.SrcPipelines)
+			return false;
+
+		if (DstPipelines != RHS.DstPipelines)
+			return false;
+
+		if (Flags != RHS.Flags)
+			return false;
+
+		for (int32 i = 0; i < RHS.TransitionInfos.Num(); i++)
+		{
+			if (TransitionInfos[i] != RHS.TransitionInfos[i])
+				return false;
+		}
+
+		for (int32 i = 0; i < RHS.AliasingInfos.Num(); i++)
+		{
+			if (AliasingInfos[i] != RHS.AliasingInfos[i])
+				return false;
+		}
+
+		return true;
+	}
+
 };
 
-struct FRHITrackedAccessInfo
+struct FRHITrackedAccess
+{
+	FRHITrackedAccess() = default;
+
+	FRHITrackedAccess(ERHIAccess InAccess)
+		: Access(InAccess)
+	{}
+
+	FRHITrackedAccess(ERHIAccess InAccess, ERHIPipeline InPipelines)
+		: Access(InAccess)
+		, Pipelines(InPipelines)
+	{}
+
+	ERHIAccess Access = ERHIAccess::Unknown;
+	ERHIPipeline Pipelines = ERHIPipeline::None;
+};
+
+struct FRHITrackedAccessInfo : FRHITrackedAccess
 {
 	FRHITrackedAccessInfo() = default;
 
-	FRHITrackedAccessInfo(FRHIViewableResource* InResource, ERHIAccess InAccess)
-		: Resource(InResource)
-		, Access(InAccess)
+	FRHITrackedAccessInfo(FRHIViewableResource* InResource, ERHIAccess InAccess, ERHIPipeline InPipelines)
+		: FRHITrackedAccess(InAccess, InPipelines)
+		, Resource(InResource)
 	{}
 
 	FRHIViewableResource* Resource = nullptr;
-	ERHIAccess Access = ERHIAccess::Unknown;
+};
+
+struct FRHITransition;
+RHI_API FRHITransition* RHICreateTransition(const FRHITransitionCreateInfo& CreateInfo);
+
+enum class ETransitionFlag : uint8
+{
+	None = 0,
+	AllowDuringRenderPass = 1 << 0,			// Specific transition are happening during RenderPass and are reported by the validation layer, we need to allow some of them
 };
 
 // Opaque data structure used to represent a pending resource transition in the RHI.
@@ -415,25 +489,26 @@ public:
 		return const_cast<FRHITransition*>(this)->GetPrivateData<T>();
 	}
 
+	inline bool AllowInRenderingPass() const { return EnumHasAnyFlags(Flags, ERHITransitionCreateFlags::AllowDuringRenderPass); }
+
 private:
 	// Prevent copying and moving. Only pointers to these structures are allowed.
 	FRHITransition(const FRHITransition&) = delete;
 	FRHITransition(FRHITransition&&) = delete;
 
 	// Private constructor. Memory for transitions is allocated manually with extra space at the tail of the structure for RHI use.
-	FRHITransition(ERHIPipeline SrcPipelines, ERHIPipeline DstPipelines)
+	FRHITransition(ERHIPipeline SrcPipelines, ERHIPipeline DstPipelines, ERHITransitionCreateFlags InFlags)
 		: State(int8(int32(SrcPipelines) | (int32(DstPipelines) << int32(ERHIPipeline::Num))))
+		, Flags(InFlags)
 #if DO_CHECK || USING_CODE_ANALYSIS
 		, AllowedSrc(SrcPipelines)
 		, AllowedDst(DstPipelines)
 #endif
 	{}
 
-	~FRHITransition()
-	{}
-
 	// Give private access to specific functions/RHI commands that need to allocate or control transitions.
-	friend const FRHITransition* RHICreateTransition(const FRHITransitionCreateInfo&);
+	friend RHI_API FRHITransition* RHICreateTransition(const FRHITransitionCreateInfo& CreateInfo);
+	friend class FRHICommandListBase;
 	friend class FRHIComputeCommandList;
 	friend struct FRHICommandBeginTransitions;
 	friend struct FRHICommandEndTransitions;
@@ -452,7 +527,9 @@ private:
 
 	inline void MarkBegin(ERHIPipeline Pipeline) const
 	{
+#if DO_CHECK || USING_CODE_ANALYSIS
 		checkf(EnumHasAllFlags(AllowedSrc, Pipeline), TEXT("Transition is being used on a source pipeline that it wasn't created for."));
+#endif
 
 		int8 Mask = int8(Pipeline);
 		int8 PreviousValue = FPlatformAtomics::InterlockedAnd(&State, ~Mask);
@@ -466,7 +543,9 @@ private:
 
 	inline void MarkEnd(ERHIPipeline Pipeline) const
 	{
+#if DO_CHECK || USING_CODE_ANALYSIS
 		checkf(EnumHasAllFlags(AllowedDst, Pipeline), TEXT("Transition is being used on a destination pipeline that it wasn't created for."));
+#endif
 
 		int8 Mask = int8(int32(Pipeline) << int32(ERHIPipeline::Num));
 		int8 PreviousValue = FPlatformAtomics::InterlockedAnd(&State, ~Mask);
@@ -477,11 +556,12 @@ private:
 			Cleanup();
 		}
 	}
-
+	
 	RHI_API void Cleanup() const;
 
 	mutable int8 State;
 	static_assert((int32(ERHIPipeline::Num) * 2) < (sizeof(State) * 8), "Not enough bits to hold pipeline state.");
+	mutable ERHITransitionCreateFlags Flags;
 
 #if DO_CHECK || USING_CODE_ANALYSIS
 	mutable ERHIPipeline AllowedSrc;
@@ -489,7 +569,4 @@ private:
 #endif
 };
 
-
 RHI_API FRHIViewableResource* GetViewableResource(const FRHITransitionInfo& Info);
-
-

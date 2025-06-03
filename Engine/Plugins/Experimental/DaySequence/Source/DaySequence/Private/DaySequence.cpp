@@ -5,6 +5,7 @@
 #include "DaySequencePlayer.h"
 #include "DaySequenceTrack.h"
 #include "DaySequenceModule.h"
+#include "DaySequenceCameraModifier.h"
 
 #include "Animation/AnimInstance.h"
 #include "Components/ActorComponent.h"
@@ -35,6 +36,8 @@
 #include "UObject/AssetRegistryTagsContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DaySequence)
+
+#define LOCTEXT_NAMESPACE "DaySequence"
 
 #if WITH_EDITOR
 UDaySequence::FPostDuplicateEvent UDaySequence::PostDuplicateEvent;
@@ -107,6 +110,69 @@ void UDaySequence::AddDefaultBinding(const FGuid& PossessableGuid)
 	BindingReferences.AddDefaultBinding(PossessableGuid);
 }
 
+void UDaySequence::AddSpecializedBinding(EDaySequenceBindingReferenceSpecialization Specialization)
+{
+	if (Specialization == EDaySequenceBindingReferenceSpecialization::None)
+	{
+		return;
+	}
+
+	auto GetBindingName = [Specialization]() -> FString
+	{
+		static const FString RootBindingName = LOCTEXT("RootBindingName", "Root Day Sequence Actor").ToString();
+		static const FString CameraModifierBindingName = LOCTEXT("CameraModifierBindingName", "Day Sequence Camera Modifier").ToString();
+		
+		switch (Specialization)
+		{
+		case EDaySequenceBindingReferenceSpecialization::Root:
+			return RootBindingName;
+			
+		case EDaySequenceBindingReferenceSpecialization::CameraModifier:
+			return CameraModifierBindingName;
+			
+		case EDaySequenceBindingReferenceSpecialization::None:
+		default:
+			ensureMsgf(true, TEXT("Invalid specialization provided, assuming Root specialization!"));
+			return RootBindingName;
+		}
+	};
+	
+	auto GetClass = [Specialization]() -> UClass*
+	{
+		switch (Specialization)
+		{
+		case EDaySequenceBindingReferenceSpecialization::Root:
+			return ADaySequenceActor::StaticClass();
+			
+		case EDaySequenceBindingReferenceSpecialization::CameraModifier:
+			return UDaySequenceCameraModifier::StaticClass();
+			
+		case EDaySequenceBindingReferenceSpecialization::None:
+		default:
+			ensureMsgf(true, TEXT("Invalid specialization provided, assuming Root specialization!"));
+			return ADaySequenceActor::StaticClass();
+		}
+	};
+	
+	// only 1 allowed
+	if (BindingReferences.FindSpecializedBinding(Specialization).IsValid())
+	{
+		return;
+	}
+	
+	// Add a default binding
+	FMovieScenePossessable Possessable(GetBindingName(), GetClass());
+	FMovieSceneBinding     Binding(Possessable.GetGuid(), GetBindingName());
+
+	BindingReferences.AddSpecializedBinding(Possessable.GetGuid(), Specialization);
+	MovieScene->AddPossessable(Possessable, Binding);
+}
+
+FGuid UDaySequence::GetSpecializedBinding(EDaySequenceBindingReferenceSpecialization Specialization) const
+{
+	return BindingReferences.FindSpecializedBinding(Specialization);
+}
+
 UObject* UDaySequence::MakeSpawnableTemplateFromInstance(UObject& InSourceObject, FName ObjectName)
 {
 	return MovieSceneHelpers::MakeSpawnableTemplateFromInstance(InSourceObject, MovieScene, ObjectName);
@@ -138,6 +204,15 @@ ETrackSupport UDaySequence::IsTrackSupportedImpl(TSubclassOf<class UMovieSceneTr
 	}
 
 	return Super::IsTrackSupportedImpl(InTrackClass);
+}
+
+bool UDaySequence::IsFilterSupportedImpl(const FString& InFilterName) const
+{
+	static const TArray<FString> SupportedFilters = {
+		TEXT("Audio"),
+		TEXT("Folder")
+	};
+	return SupportedFilters.Contains(InFilterName);
 }
 
 void UDaySequence::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
@@ -421,6 +496,8 @@ void UDaySequence::OnDirectorRecompiled(UBlueprint* InCompiledBlueprint)
 
 FGuid UDaySequence::FindOrAddBinding(UObject* InObject)
 {
+	using namespace UE::MovieScene;
+
 	UObject* PlaybackContext = InObject ? InObject->GetWorld() : nullptr;
 	if (!InObject || !PlaybackContext)
 	{
@@ -454,21 +531,15 @@ FGuid UDaySequence::FindOrAddBinding(UObject* InObject)
 
 	// Perform a potentially slow lookup of every possessable binding in the sequence to see if we already have this
 	{
-		class FTransientPlayer : public IMovieScenePlayer
-		{
-		public:
-			FMovieSceneRootEvaluationTemplateInstance Template;
-			virtual FMovieSceneRootEvaluationTemplateInstance& GetEvaluationTemplate() override { return Template; }
-			virtual void UpdateCameraCut(UObject* CameraObject, const EMovieSceneCameraCutParams& CameraCutParams) override {}
-			virtual void SetViewportSettings(const TMap<FViewportClient*, EMovieSceneViewportParams>& ViewportParamsMap) override {}
-			virtual void GetViewportSettings(TMap<FViewportClient*, EMovieSceneViewportParams>& ViewportParamsMap) const override {}
-			virtual EMovieScenePlayerStatus::Type GetPlaybackStatus() const { return EMovieScenePlayerStatus::Stopped; }
-			virtual void SetPlaybackStatus(EMovieScenePlayerStatus::Type InPlaybackStatus) override {}
-		} Player;
+		FSharedPlaybackStateCreateParams CreateParams;
+		CreateParams.PlaybackContext = PlaybackContext;
+		TSharedRef<FSharedPlaybackState> TransientPlaybackState = MakeShared<FSharedPlaybackState>(*this, CreateParams);
 
-		Player.State.AssignSequence(MovieSceneSequenceID::Root, *this, Player);
+		FMovieSceneEvaluationState State;
+		TransientPlaybackState->AddCapabilityRaw(&State);
+		State.AssignSequence(MovieSceneSequenceID::Root, *this, TransientPlaybackState);
 
-		FGuid ExistingID = Player.FindObjectId(*InObject, MovieSceneSequenceID::Root);
+		FGuid ExistingID = State.FindObjectId(*InObject, MovieSceneSequenceID::Root, TransientPlaybackState);
 		if (ExistingID.IsValid())
 		{
 			return ExistingID;
@@ -628,3 +699,5 @@ const TArray<UAssetUserData*>* UDaySequence::GetAssetUserDataArray() const
 {
 	return &ToRawPtrTArrayUnsafe(AssetUserData);
 }
+
+#undef LOCTEXT_NAMESPACE

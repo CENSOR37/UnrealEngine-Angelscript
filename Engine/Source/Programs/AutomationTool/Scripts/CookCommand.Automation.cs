@@ -11,8 +11,10 @@ using AutomationTool;
 using UnrealBuildTool;
 using System.Collections.Concurrent;
 using EpicGames.Core;
+using EpicGames.ProjectStore;
 using UnrealBuildBase;
 using Microsoft.Extensions.Logging;
+using System.Runtime.InteropServices;
 
 namespace AutomationScripts
 {
@@ -52,6 +54,10 @@ namespace AutomationScripts
 			if (Params.FastCook)
 			{
 				CommandletParams += " -FastCook";
+			}
+			if (Params.IncrementalCook)
+			{
+				CommandletParams += " -cookincremental";
 			}
 			if (Params.IterativeCooking)
 			{
@@ -95,7 +101,7 @@ namespace AutomationScripts
 			return CommandletParams;
 		}
 
-		public static void GetCookByTheBookCommandletParams(ProjectParams Params, out string CommandletParams, out string[] Maps, out string[] DirectoriesToCook, out string InternationalizationPreset, out string[] CulturesToCook, out string PlatformsToCook)
+		private static HashSet<string> GetPlatformsToCook(ProjectParams Params)
 		{
 			var PlatformsToCookSet = new HashSet<string>();
 			if (!Params.NoClient)
@@ -119,6 +125,12 @@ namespace AutomationScripts
 				}
 			}
 
+			return PlatformsToCookSet;
+		}
+
+		public static void GetCookByTheBookCommandletParams(ProjectParams Params, out string CommandletParams, out string[] Maps, out string[] DirectoriesToCook, out string InternationalizationPreset, out string[] CulturesToCook, out string PlatformsToCook)
+		{
+			var PlatformsToCookSet = GetPlatformsToCook(Params);
 			PlatformsToCook = CombineCommandletParams(PlatformsToCookSet);
 
 			if (Params.Clean.HasValue && Params.Clean.Value && !Params.IterativeCooking)
@@ -238,6 +250,18 @@ namespace AutomationScripts
 
 		public static void Cook(ProjectParams Params)
 		{
+			if (Params.Snapshot)
+			{
+				Logger.LogInformation("********** SNAPSHOT IMPORT STARTED **********");
+
+				var ImportStartTime = DateTime.UtcNow;
+				string PlatformsToCook = CombineCommandletParams(GetPlatformsToCook(Params));
+				ImportSnapshots(Params, PlatformsToCook);
+
+				Logger.LogInformation("Snapshot import time: {0:0.00} s", (DateTime.UtcNow - ImportStartTime).TotalMilliseconds / 1000);
+				Logger.LogInformation("********** SNAPSHOT IMPORT COMPLETED **********");
+			}
+
 			if ((!Params.Cook && !(Params.CookOnTheFly && !Params.SkipServer)) || Params.SkipCook)
 			{
 				return;
@@ -323,6 +347,96 @@ namespace AutomationScripts
 
 			Logger.LogInformation("Cook command time: {0:0.00} s", (DateTime.UtcNow - StartTime).TotalMilliseconds / 1000);
 			Logger.LogInformation("********** COOK COMMAND COMPLETED **********");
+		}
+
+		private struct CloudConfiguration
+		{
+			public string Host = "";
+			public string BuildsNamespace = "";
+			public string OAuthProviderIdentifier = "";
+
+			public CloudConfiguration()
+			{
+			}
+		}
+
+		private static void ImportSnapshots(ProjectParams Params, string PlatformsToCook)
+		{
+			string Branch;
+			int Changelist;
+			if (UnrealBuildTool.BuildVersion.TryRead(UnrealBuildTool.BuildVersion.GetDefaultFileName(), out UnrealBuildTool.BuildVersion CurrentBuildVersion) && CurrentBuildVersion.Changelist != 0)
+			{
+				Branch = CurrentBuildVersion.BranchName.Replace('+','/');
+				Changelist = CurrentBuildVersion.Changelist;
+			}
+			else if (P4Enabled)
+			{
+				Branch = P4Env.Branch;
+				Changelist = P4Env.Changelist;
+			}
+			else
+			{
+				throw new AutomationException($"Cannot get current branch or changelist for snapshot import - could not read from {UnrealBuildTool.BuildVersion.GetDefaultFileName()} and -p4 was not specified on the command line");
+			}
+
+			FileReference ZenLaunchExe = new FileReference(Path.Combine(Unreal.EngineDirectory.FullName, "Binaries", HostPlatform.Current.HostEditorPlatform.ToString(), String.Format("ZenLaunch{0}", RuntimePlatform.ExeExtension)));
+
+			if (!FileReference.Exists(ZenLaunchExe))
+			{
+				CommandUtils.RunUBT(CommandUtils.CmdEnv, Unreal.UnrealBuildToolDllPath, CommandUtils.UBTCommandline(null, "ZenLaunch", HostPlatform.Current.HostEditorPlatform, UnrealTargetConfiguration.Development));
+			}
+
+			if (!FileReference.Exists(ZenLaunchExe))
+			{
+				throw new AutomationException("Failed to find ZenLaunch executable");
+			}
+
+			StringBuilder ZenLaunchCommandline = new StringBuilder();
+			ZenLaunchCommandline.AppendFormat("{0} -SponsorProcessID={1}", CommandUtils.MakePathSafeToUseWithCommandLine(Params.RawProjectPath.FullName), Environment.ProcessId);
+			CommandUtils.Run(ZenLaunchExe.FullName, ZenLaunchCommandline.ToString());
+
+			ConfigHierarchy HostPlatformConfig = Params.EngineConfigs[HostPlatform.Current.HostEditorPlatform];
+			if (!HostPlatformConfig.TryGetValueGeneric("StorageServers", "Cloud", out CloudConfiguration cloudConfig))
+			{
+				throw new AutomationException("Failed to read config values for storage servers");
+			}
+
+			UnrealCloudDDCBuildIndex BuildIndex = new UnrealCloudDDCBuildIndex(cloudConfig.Host.Split(";")[0], cloudConfig.BuildsNamespace, cloudConfig.OAuthProviderIdentifier, (string app, string commandLine) => CommandUtils.Run(app, commandLine));
+
+			DirectoryReference PlatformCookedDirectory;
+			if (String.IsNullOrEmpty(Params.CookOutputDir))
+			{
+				PlatformCookedDirectory = new DirectoryReference(Path.Combine(Params.RawProjectPath.Directory.FullName, "Saved", "Cooked", "{Platform}"));
+			}
+			else
+			{
+				PlatformCookedDirectory = new DirectoryReference(Params.CookOutputDir);
+			}
+
+			List<string> Platforms = PlatformsToCook.Split("+").ToList();
+			List<string> Runtimes = new List<string>();
+
+			if (Params.HasGameTargetDetected)
+			{
+				Runtimes.Add("game");
+			}
+			else if (Params.HasClientTargetDetected)
+			{
+				Runtimes.Add("client");
+			}
+			if (Params.DedicatedServer)
+			{
+				Runtimes.Add("server");
+			}
+
+			foreach (string Platform in Platforms)
+			{
+				foreach (string Runtime in Runtimes)
+				{
+					EpicGames.ProjectStore.Build Snapshot = BuildIndex.GetBuild(Branch, Params.ShortProjectName, Platform, Runtime, Changelist, true);
+					Snapshot.Import(Params.RawProjectPath, PlatformCookedDirectory, false, false);
+				}
+			}
 		}
 
 		public struct FileInfo

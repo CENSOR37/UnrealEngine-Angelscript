@@ -262,7 +262,9 @@ void SToolBarStackButtonBlock::BuildMultiBlockWidget(const ISlateStyle* StyleSet
 	}
 
 	// Create the content for our button
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	EMultiBlockLocation::Type BlockLocation = GetMultiBlockLocation();
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	FName BlockStyle = EMultiBlockLocation::ToName(ISlateStyle::Join(StyleName, ".Button"), BlockLocation);
 	const FComboButtonStyle* ComboButtonStyle = &FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton");
 	const FButtonStyle* ButtonStyle = BlockLocation == EMultiBlockLocation::None ? &ToolBarStyle.ButtonStyle : &StyleSet->GetWidgetStyle<FButtonStyle>(BlockStyle);
@@ -281,7 +283,8 @@ void SToolBarStackButtonBlock::BuildMultiBlockWidget(const ISlateStyle* StyleSet
 
 	TSharedRef<SWidget> ButtonContent = SNullWidget::NullWidget;
 	if (MultiBox->GetType() == EMultiBoxType::SlimHorizontalToolBar
-		|| MultiBox->GetType() == EMultiBoxType::SlimHorizontalUniformToolBar)
+		|| MultiBox->GetType() == EMultiBoxType::SlimHorizontalUniformToolBar
+		|| MultiBox->GetType() == EMultiBoxType::SlimWrappingToolBar)
 	{
 		const FVector2f IconSize = ToolBarStyle.IconSize;
 

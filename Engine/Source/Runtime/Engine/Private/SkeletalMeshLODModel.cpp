@@ -134,7 +134,9 @@ FArchive& operator<<(FArchive& Ar, FSoftSkinVertex& V)
 	return Ar;
 }
 
-bool FSoftSkinVertex::GetRigidWeightBone(FBoneIndexType& OutBoneIndex) const
+static_assert(sizeof(uint16) == sizeof(FBoneIndexType));
+
+bool FSoftSkinVertex::GetRigidWeightBone(uint16& OutBoneIndex) const
 {
 	bool bIsRigid = false;
 
@@ -1338,6 +1340,7 @@ void FSkeletalMeshLODModel::CopyStructure(FSkeletalMeshLODModel* Destination, co
 	Destination->BulkDataReadMutex = DestinationBulkDataReadMutex;
 }
 
+
 void FSkeletalMeshLODModel::GetMeshDescription(const USkeletalMesh *InSkeletalMesh, const int32 InLODIndex, FMeshDescription& OutMeshDescription) const
 {
 	using UE::AnimationCore::FBoneWeights;
@@ -1446,6 +1449,7 @@ void FSkeletalMeshLODModel::GetMeshDescription(const USkeletalMesh *InSkeletalMe
 
 	// Ensure we have enough channels to store all the defined UV coordinates.
 	VertexInstanceUVs.SetNumChannels(static_cast<int32>(NumTexCoords));
+	OutMeshDescription.SetNumUVChannels(static_cast<int32>(NumTexCoords));
 	
 	const TArray<FSkeletalMaterial>& Materials = InSkeletalMesh->GetMaterials();
 	const bool bHasVertexColors = EnumHasAllFlags(InSkeletalMesh->GetVertexBufferFlags(), ESkeletalMeshVertexFlags::HasVertexColors);
@@ -1557,19 +1561,22 @@ void FSkeletalMeshLODModel::GetMeshDescription(const USkeletalMesh *InSkeletalMe
 
 		for (const FMorphTargetDelta& Delta: MorphSource.Value->Vertices)
 		{
-			const int32 TargetVertexIndex = SourceToTargetVertexMap[Delta.SourceIdx];
-			const FVertexID VertexID = VertexIDs[TargetVertexIndex];
-
-			PositionDelta.Set(VertexID, Delta.PositionDelta);
-
-			if (bMorphTargetIncludeNormals)
+			if (SourceToTargetVertexMap.IsValidIndex(Delta.SourceIdx))
 			{
-				VertexInstanceIDs.Reset();
-				SourceVertexToVertexInstanceMap.MultiFind(Delta.SourceIdx, VertexInstanceIDs);
+				const int32 TargetVertexIndex = SourceToTargetVertexMap[Delta.SourceIdx];
+				const FVertexID VertexID = VertexIDs[TargetVertexIndex];
 
-				for (FVertexInstanceID VertexInstanceID: VertexInstanceIDs)
+				PositionDelta.Set(VertexID, Delta.PositionDelta);
+
+				if (bMorphTargetIncludeNormals)
 				{
-					NormalDelta.Set(VertexInstanceID, Delta.TangentZDelta); 
+					VertexInstanceIDs.Reset();
+					SourceVertexToVertexInstanceMap.MultiFind(Delta.SourceIdx, VertexInstanceIDs);
+
+					for (FVertexInstanceID VertexInstanceID: VertexInstanceIDs)
+					{
+						NormalDelta.Set(VertexInstanceID, Delta.TangentZDelta); 
+					}
 				}
 			}
 		}
@@ -1580,7 +1587,9 @@ void FSkeletalMeshLODModel::GetMeshDescription(const USkeletalMesh *InSkeletalMe
 		FSkinWeightsVertexAttributesRef SkinWeightAttribute = MeshAttributes.GetVertexSkinWeights(SkinWeightProfileInfo.Key);
 		const FImportedSkinWeightProfileData& SkinWeightProfileData = SkinWeightProfileInfo.Value;
 
-#if 1
+#if 0
+		// This version reads the copied import data influences. This is less precise than the ground truth version below
+		// which is what will actually be used at render time.
 		TMultiMap<int32, int32> InfluenceMap;
 		for (int32 Index = 0; Index < SkinWeightProfileData.SourceModelInfluences.Num(); Index++)
 		{
@@ -1613,15 +1622,35 @@ void FSkeletalMeshLODModel::GetMeshDescription(const USkeletalMesh *InSkeletalMe
 		}
 #else
 		check(SkinWeightProfileData.SkinWeights.Num() == NumVertices);
-		
-		for (int32 Index = 0; Index < SkinWeightProfileData.SkinWeights.Num(); Index++)
+
+		int32 Index = 0;
+		for (int32 SectionIndex = 0; SectionIndex < Sections.Num(); SectionIndex++)
 		{
-			const FRawSkinWeight& RawSkinWeights = SkinWeightProfileData.SkinWeights[Index];
-			const int32 TargetVertexIndex = SourceToTargetVertexMap[Index];
-			const FVertexID VertexID = VertexIDs[TargetVertexIndex];
+			const FSkelMeshSection& Section = Sections[SectionIndex];
+
+			// Convert positions and bone weights
+			const TArray<FBoneIndexType>& BoneMap = Section.BoneMap;
+			for (int32 VertexIndex = 0; VertexIndex < Section.SoftVertices.Num(); VertexIndex++)
+			{
+				FRawSkinWeight RawSkinWeights = SkinWeightProfileData.SkinWeights[Index];
+				const int32 TargetVertexIndex = SourceToTargetVertexMap[Index];
+				const FVertexID VertexID = VertexIDs[TargetVertexIndex];
+
+				for (int32 WeightIndex = 0; WeightIndex < MAX_TOTAL_INFLUENCES; WeightIndex++)
+				{
+					const uint16 BoneWeight = RawSkinWeights.InfluenceWeights[WeightIndex];
+					FBoneIndexType& BoneIndex = RawSkinWeights.InfluenceBones[WeightIndex];
+					if (BoneWeight != 0 && ensure(BoneMap.IsValidIndex(BoneIndex)))
+					{
+						BoneIndex = BoneMap[BoneIndex];
+					}
+				}
 			
-			FBoneWeights Weights = FBoneWeights::Create(RawSkinWeights.InfluenceBones, RawSkinWeights.InfluenceWeights);
-			SkinWeightAttribute.Set(VertexID, Weights);
+				FBoneWeights Weights = FBoneWeights::Create(RawSkinWeights.InfluenceBones, RawSkinWeights.InfluenceWeights);
+				SkinWeightAttribute.Set(VertexID, Weights);
+
+				Index++;
+			}
 		}
 #endif
 	}

@@ -35,6 +35,7 @@ namespace UE::Audio::Insights
 		virtual ::Audio::FDeviceId GetDeviceId() const override;
 
 		static FAudioInsightsModule& GetChecked();
+		static FAudioInsightsModule* GetModulePtr();
 		virtual IAudioInsightsTraceModule& GetTraceModule() override;
 
 #if !WITH_EDITOR
@@ -50,6 +51,7 @@ namespace UE::Audio::Insights
 	private:
 		TSharedPtr<FDashboardFactory> DashboardFactory;
 		TUniquePtr<FTraceModule> TraceModule;
+		TUniquePtr<FRewindDebugger> RewindDebuggerExtension;
 
 #if !WITH_EDITOR
 		TSharedPtr<FAudioInsightsComponent> AudioInsightsComponent;

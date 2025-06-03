@@ -21,6 +21,7 @@
 #include "Misc/EngineBuildSettings.h"
 #include "Misc/EngineVersion.h"
 #include "Misc/FeedbackContext.h"
+#include "Misc/FileHelper.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/OutputDeviceArchiveWrapper.h"
 #include "Misc/OutputDeviceFile.h"
@@ -73,6 +74,21 @@ THIRD_PARTY_INCLUDES_END
 #define CR_CLIENT_MAX_PATH_LEN 265
 #define CR_CLIENT_MAX_ARGS_LEN 256
 
+// MiniDumpWriteDump hangs in ASAN builds and stack walking can race with ASAN's usage of DbgHelp (which is not thread safe).
+#if PLATFORM_HAS_ASAN_INCLUDE
+#	if defined(__SANITIZE_ADDRESS__)
+#		define DISABLE_DEBUG_INFO_DUE_TO_ASAN 1
+#	elif defined(__has_feature)
+#		if __has_feature(address_sanitizer)
+#			define DISABLE_DEBUG_INFO_DUE_TO_ASAN 1
+#		endif
+#	endif
+#endif
+
+#ifndef DISABLE_DEBUG_INFO_DUE_TO_ASAN
+#	define DISABLE_DEBUG_INFO_DUE_TO_ASAN 0
+#endif
+
 #pragma comment( lib, "version.lib" )
 #pragma comment( lib, "Shlwapi.lib" )
 
@@ -107,6 +123,9 @@ namespace {
 	 // #CrashReport: 2014-10-08 Move to FWindowsPlatformCrashContext
 	bool WriteMinidump(HANDLE Process, DWORD ThreadId, FWindowsPlatformCrashContext& InContext, const TCHAR* Path, LPEXCEPTION_POINTERS ExceptionInfo)
 	{
+#if DISABLE_DEBUG_INFO_DUE_TO_ASAN
+		return false;
+#else
 		// Are we calling this in process or from an external process?
 		const BOOL bIsClientPointers = Process != GetCurrentProcess();
 
@@ -149,6 +168,7 @@ namespace {
 		CloseHandle(FileHandle);
 
 		return Result == TRUE;
+#endif
 	}
 	
 	/** Returns the crash timeout in seconds. */
@@ -181,8 +201,6 @@ struct FAssertInfo
 	}
 };
 
-static constexpr TCHAR const NvAftermathDumpExtension[] = TEXT(".nv-gpudmp");
-
 namespace UE::Core::Private
 {
 	static TAutoConsoleVariable<bool> CVarForceCrashReportDialogOff(
@@ -190,6 +208,85 @@ namespace UE::Core::Private
 		false,
 		TEXT("If true, force the crash report dialog to not be displayed in the event of a crash."),
 		ECVF_Default);
+
+	static TAutoConsoleVariable<bool> CVarScreenshotOnGPUCrash(
+		TEXT("WindowsPlatformCrashContext.ScreenshotOnGPUCrash"),
+		false,
+		TEXT("Take a screenshot of the game window to include in crash reports for GPU crashes (Windows only, cooked client only)\n"),
+		ECVF_Default
+	);
+}
+
+/** Optional attachments */
+TArray<FString> OptionalAttachmentFilepaths;
+
+CORE_API void FWindowsPlatformCrashContext::AddOptionalAttachment(const FString& OptionalAttachmentFilepath)
+{
+	OptionalAttachmentFilepaths.Add(OptionalAttachmentFilepath);
+}
+
+void FWindowsPlatformCrashContext::CopyOptionalAttachments(const TCHAR* BaseOutputDirectory) const
+{
+	// If there are any optional attachments, copy them to the appropriate subdirectory.
+	if (OptionalAttachmentFilepaths.IsEmpty())
+	{
+		return;
+	}
+
+	FString OptionalAttachmentsDirectory = FPaths::Combine(BaseOutputDirectory, CrashReportOptionalAttachmentsDirName);
+	if (!IFileManager::Get().MakeDirectory(*OptionalAttachmentsDirectory))
+	{
+		UE_LOG(LogWindows, Error, TEXT("Error creating crash report's optional attachments directory %s"), *OptionalAttachmentsDirectory);
+		return;
+	}
+
+	bool bHasOptionalAttachments = false;
+	for (const FString& OptionalAttachmentFilepath : OptionalAttachmentFilepaths)
+	{
+		FString OutputFilepath = FPaths::Combine(OptionalAttachmentsDirectory, FPaths::GetCleanFilename(OptionalAttachmentFilepath));
+		if (IFileManager::Get().Move(*OutputFilepath, *OptionalAttachmentFilepath))
+		{
+			bHasOptionalAttachments = true;
+
+		}
+		else
+		{
+			UE_LOG(LogWindows, Error, TEXT("Error moving crash report's optional attachment file %s to output directory"), *OptionalAttachmentFilepath);
+		}
+	}
+
+	if (bHasOptionalAttachments)
+	{
+		FString OptionalAttachmentsXML = FPaths::Combine(OptionalAttachmentsDirectory, FPlatformCrashContext::CrashContextRuntimeXMLNameW);
+		WriteOptionalAttachmentsXML(OptionalAttachmentsXML);
+	}
+}
+
+void FWindowsPlatformCrashContext::WriteOptionalAttachmentsXML(const FString& Filepath) const
+{
+	FString Buffer;
+
+	TCHAR CrashGUID[CrashGUIDLength];
+	GetUniqueCrashName(CrashGUID, CrashGUIDLength);
+
+	AddHeader(Buffer);
+
+	// Use the same GUID from the base crash report.
+	BeginSection(Buffer, RuntimePropertiesTag);
+	AddCrashProperty(Buffer, CrashGuidTag, (const TCHAR*)CrashGUID);
+	EndSection(Buffer, RuntimePropertiesTag);
+
+	// Mark this as an update ("patch") request.
+	BeginSection(Buffer, RequestDataTag);
+	AddCrashProperty(Buffer, TEXT("Type"), TEXT("PATCH"));
+	EndSection(Buffer, RequestDataTag);
+
+	AddFooter(Buffer);
+
+	if (!FFileHelper::SaveStringToFile(Buffer, *Filepath, FFileHelper::EEncodingOptions::AutoDetect))
+	{
+		UE_LOG(LogWindows, Error, TEXT("Error writing optional attachments XML file %s"), *Filepath);
+	}
 }
 
 /**
@@ -212,7 +309,9 @@ void FWindowsPlatformCrashContext::AddPlatformSpecificProperties() const
 {
 	AddCrashProperty(TEXT("PlatformIsRunningWindows"), 1);
 	AddCrashProperty(TEXT("PlatformIsRunningWine"), FWindowsPlatformMisc::IsWine());
+	AddCrashProperty(TEXT("PlatformSupportsWindows11"), FWindowsPlatformMisc::SupportsWindows11());
 	AddCrashProperty(TEXT("IsRunningOnBattery"), FPlatformMisc::IsRunningOnBattery());
+	AddCrashProperty(TEXT("IsUsingBatterySaver"), FWindowsPlatformMisc::IsUsingBatterySaver());
 	WIDECHAR DriveName = 0;
 	const TCHAR* BaseDir = FWindowsPlatformProcess::BaseDir();
 	if (BaseDir && *BaseDir)
@@ -282,36 +381,7 @@ void FWindowsPlatformCrashContext::CopyPlatformSpecificFiles(const TCHAR* Output
 		static_cast<void>(IFileManager::Get().Copy(*CrashVideoDstAbsolute, *CrashVideoPath));	// best effort, so don't care about result: couldn't copy -> tough, no video
 	}
 
-	// Find the newest GPU crash dump file
-	// Best effort, so don't care about result: couldn't copy -> tough, no GPU crash dump
-	TArray<FString> GPUDumpFiles;
-	IFileManager::Get().FindFiles(GPUDumpFiles, *FPaths::ProjectLogDir(), NvAftermathDumpExtension);
-	for (FString& GPUDumpFilename : GPUDumpFiles)
-	{
-		GPUDumpFilename = FPaths::Combine(*FPaths::ProjectLogDir(), *GPUDumpFilename);
-	}
-
-	if (GPUDumpFiles.Num())
-	{
-		GPUDumpFiles.Sort([](FString LHS, FString RHS)
-		{
-			double LHSAge = IFileManager::Get().GetFileAgeSeconds(*LHS);
-			double RHSAge = IFileManager::Get().GetFileAgeSeconds(*RHS);
-
-			return LHSAge < RHSAge;
-		});
-		FString SelectedGPUCrashDump = GPUDumpFiles[0];
-
-		if (IFileManager::Get().FileExists(*SelectedGPUCrashDump))
-		{
-			FString GPUMiniDumpFilename = FPaths::GetCleanFilename(SelectedGPUCrashDump);
-			const FString GPUMiniDumpDstAbsolute = FPaths::Combine(OutputDirectory, *GPUMiniDumpFilename);
-			if (!IFileManager::Get().Move(*GPUMiniDumpDstAbsolute, *SelectedGPUCrashDump))
-			{
-				UE_LOG(LogWindows, Error, TEXT("Error moving GPU crash dump file %s to output crash directory"), *GPUMiniDumpFilename);
-			}
-		}
-	}
+	CopyOptionalAttachments(OutputDirectory);
 }
 
 
@@ -350,11 +420,11 @@ bool CreateCrashReportClientPath(TCHAR* OutClientPath, int32 MaxLength)
 
 		// Find the path to crash reporter binary. Avoid creating FStrings.
 		*OutClientPath = TCHAR('\0');
-		FCString::Strncat(OutClientPath, EngineDir, MaxLength);
-		FCString::Strncat(OutClientPath, TEXT("Binaries/"), MaxLength);
-		FCString::Strncat(OutClientPath, BinariesDir, MaxLength);
-		FCString::Strncat(OutClientPath, TEXT("/"), MaxLength);
-		FCString::Strncat(OutClientPath, CrashReportClientExeName, MaxLength);
+		FCString::StrncatTruncateDest(OutClientPath, MaxLength, EngineDir);
+		FCString::StrncatTruncateDest(OutClientPath, MaxLength, TEXT("Binaries/"));
+		FCString::StrncatTruncateDest(OutClientPath, MaxLength, BinariesDir);
+		FCString::StrncatTruncateDest(OutClientPath, MaxLength, TEXT("/"));
+		FCString::StrncatTruncateDest(OutClientPath, MaxLength, CrashReportClientExeName);
 
 		const DWORD Results = GetFileAttributesW(OutClientPath);
 		return Results != INVALID_FILE_ATTRIBUTES;
@@ -427,7 +497,7 @@ FProcHandle LaunchCrashReportClient(void** OutWritePipe, void** OutReadPipe, uin
 	{
 		TCHAR PidStr[128] = { 0 };
 		FCString::Sprintf(PidStr, TEXT(" -MONITOR=%u"), FPlatformProcess::GetCurrentProcessId());
-		FCString::Strncat(CrashReporterClientArgs, PidStr, CR_CLIENT_MAX_ARGS_LEN);
+		FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, PidStr);
 	}
 
 	{
@@ -435,12 +505,12 @@ FProcHandle LaunchCrashReportClient(void** OutWritePipe, void** OutReadPipe, uin
 		// The summaries are matched together using this process group ID.
 		TCHAR AnalyticsSummaryGuid[128] = { 0 };
 		FCString::Sprintf(AnalyticsSummaryGuid, TEXT(" -ProcessGroupId=%s"), *FApp::GetInstanceId().ToString(EGuidFormats::Digits));
-		FCString::Strncat(CrashReporterClientArgs, AnalyticsSummaryGuid, CR_CLIENT_MAX_ARGS_LEN);
+		FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, AnalyticsSummaryGuid);
 	}
 
 #if DISABLE_CRC_SUBMIT_AND_RESTART_BUTTON
 	// Prevent showing the button if the application cannot be restarted.
-	FCString::Strncat(CrashReporterClientArgs, TEXT(" -HideSubmitAndRestart"), CR_CLIENT_MAX_ARGS_LEN);
+	FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, TEXT(" -HideSubmitAndRestart"));
 #endif
 
 	// Parse commandline arguments relevant to pass to the client. Note that since we run this from static initialization
@@ -456,8 +526,8 @@ FProcHandle LaunchCrashReportClient(void** OutWritePipe, void** OutReadPipe, uin
 				TCHAR Path[MAX_PATH];
 				if (FParse::Value(ArgList[It], TEXT("abscrashreportclientlog="), Path, UE_ARRAY_COUNT(Path)))
 				{
-					FCString::Strncat(CrashReporterClientArgs, TEXT(" -abslog="), CR_CLIENT_MAX_ARGS_LEN);
-					FCString::Strncat(CrashReporterClientArgs, Path, CR_CLIENT_MAX_ARGS_LEN);
+					FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, TEXT(" -abslog="));
+					FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, Path);
 				}
 				
 			#if !USE_NULL_RHI
@@ -465,13 +535,19 @@ FProcHandle LaunchCrashReportClient(void** OutWritePipe, void** OutReadPipe, uin
 				if (bHasNullRHIOnCommandline)
 			#endif
 				{
-					FCString::Strncat(CrashReporterClientArgs, TEXT(" -nullrhi"), CR_CLIENT_MAX_ARGS_LEN);
+					FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, TEXT(" -nullrhi"));
 				}
 
 				// Pass through any unattended flag
 				if (FParse::Param(ArgList[It], TEXT("unattended")))
 				{
-					FCString::Strncat(CrashReporterClientArgs, TEXT(" -unattended"), CR_CLIENT_MAX_ARGS_LEN);
+					FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, TEXT(" -unattended"));
+				}
+
+				// Whether to clean up crash reports after send
+				if (FParse::Param(ArgList[It], TEXT("CleanCrashReports")))
+				{
+					FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, TEXT(" -CleanCrashReports"));
 				}
 			}
 		}
@@ -479,7 +555,7 @@ FProcHandle LaunchCrashReportClient(void** OutWritePipe, void** OutReadPipe, uin
 		// Tell CRC if we're using low integrity paths (AppData\LocalLow instead of AppData\Local).
 		if (FWindowsPlatformProcess::ShouldExpectLowIntegrityLevel())
 		{
-			FCString::Strncat(CrashReporterClientArgs, TEXT(" -ExpectLowIntegrityLevel"), CR_CLIENT_MAX_ARGS_LEN);
+			FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, TEXT(" -ExpectLowIntegrityLevel"));
 		}
 	}
 
@@ -489,7 +565,7 @@ FProcHandle LaunchCrashReportClient(void** OutWritePipe, void** OutReadPipe, uin
 		FString DisasterRecoveryServiceCommandLine;
 		DisasterRecoveryServiceCommandLine += FString::Printf(TEXT(" -ConcertServer=\"%s\""), *RecoveryService::GetRecoveryServerName()); // Must be in-sync with disaster recovery client module.
 
-		FCString::Strncat(CrashReporterClientArgs, *DisasterRecoveryServiceCommandLine, CR_CLIENT_MAX_ARGS_LEN);
+		FCString::StrncatTruncateDest(CrashReporterClientArgs, CR_CLIENT_MAX_ARGS_LEN, *DisasterRecoveryServiceCommandLine);
 	}
 #endif
 
@@ -1539,7 +1615,7 @@ private:
 		if (bGenerateRuntimeCallstack)
 		{
 			const SIZE_T StackTraceSize = 65535;
-			ANSICHAR* StackTrace = (ANSICHAR*)GMalloc->Malloc(StackTraceSize);
+			ANSICHAR* StackTrace = (ANSICHAR*)UE::Private::GMalloc->Malloc(StackTraceSize);
 			StackTrace[0] = 0;
 			// Walk the stack and dump it to the allocated memory. This process usually allocates a lot of memory.
 			if (!ContextWrapper)
@@ -1547,18 +1623,22 @@ private:
 				ContextWrapper = FWindowsPlatformStackWalk::MakeThreadContextWrapper(ExceptionInfo->ContextRecord, CrashingThreadHandle);
 			}
 			
+#if DISABLE_DEBUG_INFO_DUE_TO_ASAN
+			FCStringAnsi::Snprintf(StackTrace, StackTraceSize, "(callstack disabled due to ASAN)");
+#else
 			FPlatformStackWalk::StackWalkAndDump(StackTrace, StackTraceSize, ErrorProgramCounter, ContextWrapper);
+#endif
 			
 			if (ExceptionInfo->ExceptionRecord->ExceptionCode != EnsureExceptionCode && ExceptionInfo->ExceptionRecord->ExceptionCode != AssertExceptionCode)
 			{
 				CreateExceptionInfoString(ExceptionInfo->ExceptionRecord, GErrorExceptionDescription, UE_ARRAY_COUNT(GErrorExceptionDescription));
-				FCString::Strncat(GErrorHist, GErrorExceptionDescription, UE_ARRAY_COUNT(GErrorHist));
-				FCString::Strncat(GErrorHist, TEXT("\r\n\r\n"), UE_ARRAY_COUNT(GErrorHist));
+				FCString::StrncatTruncateDest(GErrorHist, UE_ARRAY_COUNT(GErrorHist), GErrorExceptionDescription);
+				FCString::StrncatTruncateDest(GErrorHist, UE_ARRAY_COUNT(GErrorHist), TEXT("\r\n\r\n"));
 			}
 
-			FCString::Strncat(GErrorHist, ANSI_TO_TCHAR(StackTrace), UE_ARRAY_COUNT(GErrorHist));
+			FCString::StrncatTruncateDest(GErrorHist, UE_ARRAY_COUNT(GErrorHist), ANSI_TO_TCHAR(StackTrace));
 
-			GMalloc->Free(StackTrace);
+			UE::Private::GMalloc->Free(StackTrace);
 		}
 
 		// Make sure any thread context wrapper is released
@@ -1665,8 +1745,10 @@ LONG WINAPI EngineUnhandledExceptionFilter(LPEXCEPTION_POINTERS ExceptionInfo)
 #else
 
 	GIsCriticalError = true;
-	FPlatformMisc::RequestExit(true, TEXT("WindowsPlatformCrashContext.EngineUnhandledExceptionFilter"));
-
+	if (!IsEngineExitRequested())
+	{
+		FPlatformMisc::RequestExit(true, TEXT("WindowsPlatformCrashContext.EngineUnhandledExceptionFilter"));
+	}
 	return EXCEPTION_CONTINUE_SEARCH; // Not really important, RequestExit() terminates the process just above.
 #endif // WINDOWS_USE_WER
 }

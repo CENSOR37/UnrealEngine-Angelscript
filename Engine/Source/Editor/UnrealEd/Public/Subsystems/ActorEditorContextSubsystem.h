@@ -9,6 +9,7 @@
 
 struct IActorEditorContextClient;
 class AActor;
+class UActorEditorContextStateCollection;
 
 DECLARE_MULTICAST_DELEGATE(FOnActorEditorContextSubsystemChanged);
 
@@ -34,13 +35,15 @@ public:
 	UNREALED_API void PushContext(bool bDuplicateContext = false);
 	UNREALED_API void PopContext();
 	UNREALED_API void InitializeContextFromActor(AActor* Actor);
+	UNREALED_API void CaptureContext(UActorEditorContextStateCollection* InStateCollection);
+	UNREALED_API void RestoreContext(const UActorEditorContextStateCollection* InStateCollection) const;
 	UNREALED_API TArray<IActorEditorContextClient*> GetDisplayableClients() const;
 	FOnActorEditorContextSubsystemChanged& OnActorEditorContextSubsystemChanged() { return ActorEditorContextSubsystemChanged; }
 
 private:
 
 	UNREALED_API UWorld* GetWorld() const;
-	UNREALED_API void OnActorEditorContextClientChanged(IActorEditorContextClient* Client);
+	UNREALED_API void OnActorEditorContextClientChanged(IActorEditorContextClient* Client);	
 	UNREALED_API void ApplyContext(AActor* InActor);
 
 	void OnPasteActorsBegin();
@@ -50,4 +53,6 @@ private:
 	TArray<IActorEditorContextClient*> Clients;
 	TArray<TArray<IActorEditorContextClient*>> PushedContextsStack;
 	bool bIsApplyEnabled = true;
+
+	friend class UActorEditorContextEditorState;
 };

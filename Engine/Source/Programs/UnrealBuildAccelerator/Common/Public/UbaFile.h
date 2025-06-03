@@ -13,6 +13,7 @@ namespace uba
 	inline constexpr u32 ERROR_PATH_NOT_FOUND = ENOENT;
 	inline constexpr u32 ERROR_ALREADY_EXISTS = EEXIST;
 	inline constexpr u32 ERROR_ACCESS_DENIED = EACCES;
+	inline constexpr u32 ERROR_DIRECTORY = ENOTDIR;
 	inline constexpr u32 MOVEFILE_REPLACE_EXISTING = 0x00000001;
 	inline constexpr u32 FILE_FLAG_NO_BUFFERING = 0;
 	inline constexpr u32 FILE_FLAG_OVERLAPPED = 0;
@@ -24,6 +25,7 @@ namespace uba
 	inline constexpr u32 FILE_SHARE_WRITE = 0x00000002;
 	inline constexpr u32 FILE_SHARE_READ = 0x00000001;
 	inline constexpr u32 FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+	inline constexpr u32 FILE_FLAG_SEQUENTIAL_SCAN = 0;
 	inline constexpr u32 OPEN_EXISTING = 3;
 	inline constexpr u32 PAGE_READONLY = 0x02;
 	#endif
@@ -33,6 +35,15 @@ namespace uba
 	#if PLATFORM_WINDOWS
 	inline constexpr u64 OverlappedIoFlag = 0x0000'0001'0000'0000; // Only used by windows
 	#endif
+
+	struct FileBasicInformation
+	{
+		u32 attributes;
+		u64 lastWriteTime;
+		u64 size;
+	};
+	bool GetFileBasicInformationByHandle(FileBasicInformation& out, Logger& logger, const tchar* fileName, FileHandle hFile, bool errorOnFail = true);
+	bool GetFileBasicInformation(FileBasicInformation& out, Logger& logger, const tchar* fileName, bool errorOnFail = true);
 
 	struct FileInformation
 	{
@@ -48,10 +59,11 @@ namespace uba
 	bool ReadFile(Logger& logger, const tchar* fileName, FileHandle fileHandle, void* b, u64 bufferLen);
 	bool OpenFileSequentialRead(Logger& logger, const tchar* fileName, FileHandle& outHandle, bool fileNotFoundIsError = true, bool overlapped = false);
 	bool FileExists(Logger& logger, const tchar* fileName, u64* outSize = nullptr, u32* outAttributes = nullptr, u64* lastWriteTime = nullptr);
+	bool SetFilePointer(Logger& logger, const tchar* fileName, FileHandle handle, u64 position);
 	bool SetEndOfFile(Logger& logger, const tchar* fileName, FileHandle handle, u64 size);
 	bool GetDirectoryOfCurrentModule(Logger& logger, StringBufferBase& out);
 	bool DeleteAllFiles(Logger& logger, const tchar* dir, bool deleteDir = true, u32* count = nullptr);
-	bool SearchPathForFile(Logger& logger, StringBufferBase& out, const tchar* file, const tchar* applicationDir);
+	bool SearchPathForFile(Logger& logger, StringBufferBase& out, const tchar* file, StringView workingDir, StringView applicationDir);
 
 	//
 	FileHandle CreateFileW(const tchar* fileName, u32 desiredAccess, u32 shareMode, u32 createDisp, u32 flagsAndAttributes);
@@ -67,7 +79,6 @@ namespace uba
 	bool GetFileSizeEx(u64& outFileSize, FileHandle hFile);
 
 	u32 GetFileAttributesW(const tchar* fileName);
-	bool IsDirectory(u32 attributes);
 	bool IsReadOnly(u32 attributes);
 	u32 DefaultAttributes(bool execute = false);
 	bool CreateHardLinkW(const tchar* newFileName, const tchar* existingFileName);
@@ -78,6 +89,7 @@ namespace uba
 	u64 GetFileTimeAsTime(u64 fileTime);
 	u64 GetSecondsAsFileTime(u64 seconds);
 	bool GetCurrentDirectoryW(StringBufferBase& out);
+	bool GetAlternativeUbaPath(Logger& logger, StringBufferBase& out, StringView firstPath, bool isWindowsArm);
 
 
 	class DirectoryCache
@@ -87,8 +99,8 @@ namespace uba
 		void Clear();
 
 	private:
-		ReaderWriterLock m_createdDirsLock;
-		struct CreatedDir { ReaderWriterLock lock; bool handled = false; };
+		Futex m_createdDirsLock;
+		struct CreatedDir { Futex lock; bool handled = false; };
 		UnorderedMap<TString, CreatedDir> m_createdDirs;
 	};
 
@@ -137,4 +149,30 @@ namespace uba
 				return false;
 		return true;
 	}
+
+	struct VolumeCache
+	{
+		~VolumeCache();
+		bool Init(Logger& logger);
+		u32 GetSerialIndex(u32 volumeSerial);
+		void Write(BinaryWriter& writer);
+		void Read(BinaryReader& reader);
+
+		struct Volume
+		{
+			u32 serialNumber = 0;
+			TString drives;
+			FileHandle handle = InvalidFileHandle;
+			u64 prevQueryTime = 0;
+			u64 prevIdleTime = 0;
+			u32 prevReadCount = 0;
+			u32 prevWriteCount = 0;
+			u64 prevReadBytes = 0;
+			u64 prevWriteBytes = 0;
+
+			bool UpdateStats(u8& outBusyPercent, u32& outReadCount, u64& outReadBytes, u32& outWriteCount, u64& outWriteBytes);
+		};
+
+		Vector<Volume> volumes;
+	};
 }

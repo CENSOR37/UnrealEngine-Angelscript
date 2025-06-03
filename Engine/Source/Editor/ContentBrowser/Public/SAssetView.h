@@ -17,6 +17,7 @@
 #include "ContentBrowserDelegates.h"
 #include "ContentBrowserItem.h"
 #include "ContentBrowserTelemetry.h"
+#include "AssetViewContentSources.h"
 #include "CoreMinimal.h"
 #include "Delegates/Delegate.h"
 #include "Experimental/ContentBrowserViewExtender.h"
@@ -61,6 +62,7 @@ class FPathPermissionList;
 class FSlateRect;
 class FWeakWidgetPath;
 class FWidgetPath;
+class ICollectionContainer;
 class ITableRow;
 class SAssetColumnView;
 class SAssetListView;
@@ -106,7 +108,8 @@ enum class EAssetViewCopyType
 /**
  * A widget to display a list of filtered assets
  */
-class CONTENTBROWSER_API SAssetView : public SCompoundWidget
+class CONTENTBROWSER_API SAssetView
+	: public SCompoundWidget
 {
 public:
 	SLATE_BEGIN_ARGS( SAssetView )
@@ -206,7 +209,10 @@ public:
 		SLATE_ARGUMENT( bool, bShowPathViewFilters )
 
 		/** The initial base sources filter */
-		SLATE_ARGUMENT( FSourcesData, InitialSourcesData )
+		SLATE_ARGUMENT( FAssetViewContentSources, InitialContentSources )
+
+		/** The initial base sources filter */
+		SLATE_ARGUMENT_DEPRECATED( FSourcesData, InitialSourcesData, 5.6, "Use InitialContentSources instead." )
 
 		/** The initial backend filter */
 		SLATE_ARGUMENT( FARFilter, InitialBackendFilter )
@@ -251,7 +257,7 @@ public:
 		SLATE_ARGUMENT(bool, CanShowFavorites)
 
 		/** Indicates if the 'Dock Collections' option should be enabled or disabled */
-		SLATE_ARGUMENT(bool, CanDockCollections)
+		SLATE_ARGUMENT_DEPRECATED(bool, CanDockCollections, 5.6, "Collection docking is deprecated.")
 
 		/** The selection mode the asset view should use */
 		SLATE_ARGUMENT( ESelectionMode::Type, SelectionMode )
@@ -298,9 +304,12 @@ public:
 		/** Called to add extra asset data to the asset view, to display virtual assets. These get treated similar to Class assets */
 		SLATE_EVENT( FOnGetCustomSourceAssets, OnGetCustomSourceAssets )
 
-		/** Columns to hide by default */
+		/** Columns to hide by default for the ColumnView */
 		SLATE_ARGUMENT( TArray<FString>, HiddenColumnNames )
-			
+
+		/** Columns to hide by default for the ListView, works only in the new style */
+		SLATE_ARGUMENT( TArray<FString>, ListHiddenColumnNames )
+
 		/** Custom columns that can be use specific */
 		SLATE_ARGUMENT( TArray<FAssetViewCustomColumn>, CustomColumns )
 
@@ -315,18 +324,25 @@ public:
 	SLATE_END_ARGS()
 
 	friend FAssetContextMenu;
+	friend class UContentBrowserAssetViewContextMenuContext;
 
 	SAssetView();
-	~SAssetView();
+	virtual ~SAssetView() override;
 
 	/** Constructs this widget with InArgs */
 	void Construct( const FArguments& InArgs );
 
 	/** Changes the base sources for this view */
+	void SetContentSources(const FAssetViewContentSources& InContentSources);
+
+	UE_DEPRECATED(5.6, "Use SetContentSources() instead.")
 	void SetSourcesData(const FSourcesData& InSourcesData);
 
 	/** Returns the sources filter applied to this asset view */
-	const FSourcesData& GetSourcesData() const;
+	const FAssetViewContentSources& GetContentSources() const;
+
+	UE_DEPRECATED(5.6, "Use GetContentSources() instead.")
+	FSourcesData GetSourcesData() const;
 
 	/** Returns true if a real asset path is selected (i.e \Engine\* or \Game\*) */
 	bool IsAssetPathSelected() const;
@@ -482,13 +498,34 @@ public:
 
 	/** Change the delegate bound via the widget argument OnShouldFilterAsset after construction. */
 	void SetShouldFilterItem(FOnShouldFilterItem InCallback);
-private:
 
+	/** True if we have items pending that ProcessItemsPendingFilter still needs to process */
+	bool HasItemsPendingFilter() const;
+
+	/** True if we have thumbnails that are pending update */
+	bool HasThumbnailsPendingUpdate() const;
+
+	/** True if we have deferred item to create */
+	bool HasDeferredItemToCreate() const;
+
+	/** Get the underlying sort manager */
+	TWeakPtr<FAssetViewSortManager> GetSortManager() const;
+
+	/** Set's sorting based on the given parameters, using the current value if not specified */
+	void SetSortParameters(
+		const TOptional<const EColumnSortPriority::Type>& InSortPriority,
+		const TOptional<const FName>& InColumnId,
+		const TOptional<const EColumnSortMode::Type>& InNewSortMode);
+
+private:
 	/** Sets the pending selection to the current selection (used when changing views or refreshing the view). */
 	void SyncToSelection( const bool bFocusOnSync = true );
 
 	/** @return the thumbnail scale setting path to use when looking up the setting in an ini. */
-	FString GetThumbnailScaleSettingPath(const FString& SettingsString) const;
+	FString GetThumbnailScaleSettingPath(const FString& SettingsString, const FString& InViewTypeString) const;
+
+	/** Load the config for each AssetViewType size into their own container */
+	void LoadScaleSetting(const FString& IniFilename, const FString& IniSection, const FString& SettingsString, const FString& InViewTypeString, EThumbnailSize& OutThumbnailSize);
 
 	/** @return the view type setting path to use when looking up the setting in an ini. */
 	FString GetCurrentViewTypeSettingPath(const FString& SettingsString) const;
@@ -498,9 +535,6 @@ private:
 
 	/** Calculates the latest color and opacity for the hint on thumbnails */
 	void CalculateThumbnailHintColorAndOpacity();
-
-	/** True if we have items pending that ProcessItemsPendingFilter still needs to process */
-	bool HasItemsPendingFilter() const;
 
 	/** Handles amortizing the additional filters */
 	void ProcessItemsPendingFilter(const double TickStartTime);
@@ -532,16 +566,16 @@ private:
 	void SetMajorityAssetType(FName NewMajorityAssetType);
 
 	/** Handler for when an asset is added to a collection */
-	void OnAssetsAddedToCollection( const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> ObjectPaths );
+	void OnAssetsAddedToCollection( ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> ObjectPaths );
 
 	/** Handler for when an asset is removed from a collection */
-	void OnAssetsRemovedFromCollection( const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> ObjectPaths );
+	void OnAssetsRemovedFromCollection(ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> ObjectPaths );
 
 	/** Handler for when a collection is renamed */
-	void OnCollectionRenamed( const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection );
+	void OnCollectionRenamed(ICollectionContainer& CollectionContainer, const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection );
 
 	/** Handler for when a collection is updated */
-	void OnCollectionUpdated( const FCollectionNameType& Collection );
+	void OnCollectionUpdated(ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection );
 
 	/** Handler for when any frontend filters have been changed */
 	void OnFrontendFiltersChanged();
@@ -561,14 +595,25 @@ private:
 	/** Returns the thumbnails hint color and opacity */
 	FLinearColor GetThumbnailHintColorAndOpacity() const;
 
-	/** Register menu for when the view combo button is clicked */
-	static void RegisterGetViewButtonMenu();
-
-	/** Fill in menu content for when the view combo button is clicked */
-	void PopulateViewButtonMenu(UToolMenu* Menu);
-
 	/** Populate the given params for this AssetView */
 	void PopulateFilterAdditionalParams(FFiltersAdditionalParams& OutParams);
+
+	/** Registers the menu used by the settings button */
+	static FDelayedAutoRegisterHelper AssetViewOptionsMenuRegistration;
+
+	/** Extend the top toolbar */
+	static FDelayedAutoRegisterHelper ToolBarMenuExtensionRegistration;
+
+	/** Extend the bottom navigation bar */
+	static FDelayedAutoRegisterHelper NavigationBarMenuExtensionRegistration;
+
+	void OnSetSortParameters(const FToolMenuContext& InMenuContext,
+		const TOptional<const EColumnSortPriority::Type> InSortPriority,
+		const TOptional<const FName> InColumnId,
+		const TOptional<const EColumnSortMode::Type> InNewSortMode);
+
+	/** Fill in menu content for when the sorting combo button is clicked */
+	void PopulateSortingButtonMenu(UToolMenu* Menu);
 
 	/** Toggle whether folders should be shown or not */
 	void ToggleShowFolders();
@@ -647,15 +692,6 @@ private:
 
 	/** @return true when we are showing favorites */
 	bool IsShowingFavorites() const;
-
-	/** Toggle whether the collections view should be docked under the paths view */
-	void ToggleDockCollections();
-
-	/** Whether or not it's possible to dock the collections view */
-	bool IsToggleDockCollectionsAllowed() const;
-
-	/** @return true when the collections view is docked */
-	bool HasDockedCollections() const;
 
 	/** Whether or not it's possible to show C++ content */
 	bool IsToggleShowCppContentAllowed() const;
@@ -740,7 +776,6 @@ private:
 	/** Handler for column view widget creation */
 	TSharedRef<ITableRow> MakeColumnViewWidget(TSharedPtr<FAssetViewItem> AssetItem, const TSharedRef<STableViewBase>& OwnerTable);
 
-
 	/** Handler for when any asset item widget gets destroyed */
 	void AssetItemWidgetDestroyed(const TSharedPtr<FAssetViewItem>& Item);
 	
@@ -801,6 +836,12 @@ private:
 	/** Gets the visibility of the column view */
 	EVisibility GetColumnViewVisibility() const;
 
+	/** Toggles tooltip expanded default state */
+	void ToggleTooltipExpandedState();
+
+	/** True if the default state of tooltip is expanded */
+	bool IsTooltipExpandedByDefault();
+
 	/** Toggles thumbnail editing mode */
 	void ToggleThumbnailEditMode();
 
@@ -823,7 +864,7 @@ private:
 	void UpdateThumbnailSizeValue();
 
 	/** Gets the current thumbnail size enum */
-	EThumbnailSize GetThumbnailSize() const { return ThumbnailSize; }
+	EThumbnailSize GetThumbnailSize() const { return ThumbnailSizes.Contains(CurrentViewType) ? ThumbnailSizes[CurrentViewType] : EThumbnailSize::Medium; }
 
 	/** Gets the spacing dedicated to support type names */
 	float GetTileViewTypeNameHeight() const;
@@ -833,7 +874,10 @@ private:
 
 	/** Gets the scaled item height for the list view */
 	float GetListViewItemHeight() const;
-	
+
+	/** Gets the padding for the list view rows */
+	FMargin GetListViewItemPadding() const;
+
 	/** Gets the final scaled item height for the tile view */
 	float GetTileViewItemHeight() const;
 
@@ -969,7 +1013,7 @@ private:
 	EAssetViewType::Type CurrentViewType;
 	TSharedPtr<SAssetListView> ListView;
 	TSharedPtr<SAssetTileView> TileView;
-	TSharedPtr<SAssetColumnView> ColumnView;
+	TSharedPtr<SListView<TSharedPtr<FAssetViewItem>>> ColumnView;
 	TSharedPtr<SBox> ViewContainer;
 
 	/** The content browser that created this asset view if any */
@@ -979,7 +1023,7 @@ private:
 	TWeakPtr<SFilterList> FilterBar;
 
 	/** The current base source filter for the view */
-	FSourcesData SourcesData;
+	FAssetViewContentSources ContentSources;
 	FARFilter BackendFilter;
 	TSharedPtr<FPathPermissionList> AssetClassPermissionList;
 	TSharedPtr<FPathPermissionList> FolderPermissionList;
@@ -1012,6 +1056,15 @@ private:
 
 	/** If true, the frontend items will be refreshed next frame. Much faster. */
 	bool bQuickFrontendListRefreshRequested;
+
+	/** True when loading settings, this is needed for the HiddenColumns for example to not double update them */
+	bool bLoadingSettings = false;
+
+	/** Set to true as soon as the user change the ListView visibility of a column, after that point the Loaded Hidden Columns will be used instead of any default given */
+	bool bListViewColumnsManuallyChangedOnce = false;
+
+	/** Set to true as soon as the user change the ColumnView visibility of a column, after that point the Loaded Hidden Columns will be used instead of any default given */
+	bool bColumnViewColumnsManuallyChangedOnce = false;
 
 	/** The list of items to sync next frame */
 	FSelectionData PendingSyncItems;
@@ -1113,6 +1166,7 @@ private:
 	int32 ListViewThumbnailResolution;
 	int32 ListViewThumbnailSize;
 	int32 ListViewThumbnailPadding;
+	float ListViewItemHeight;
 	int32 TileViewThumbnailResolution;
 	int32 TileViewThumbnailSize;
 	int32 TileViewThumbnailPadding;
@@ -1129,8 +1183,14 @@ private:
 	/** Scalar applied to thumbnail sizes so that users thumbnails are scaled based on users display area size*/
 	float ThumbnailScaleRangeScalar;
 
-	/** Current thumbnail size */
-	EThumbnailSize ThumbnailSize;
+	/** Current thumbnail sizes */
+	TMap<EAssetViewType::Type, EThumbnailSize> ThumbnailSizes;
+
+	// Specifiers used for Config
+	const FString GridViewSpecifier = TEXT("Grid");
+	const FString ListViewSpecifier = TEXT("List");
+	const FString ColumnViewSpecifier = TEXT("Column");
+	const FString CustomViewSpecifier = TEXT("Custom");
 
 	/** The amount to scale each thumbnail so that the empty space is filled. */
 	float FillScale;
@@ -1139,7 +1199,7 @@ private:
 	FName MajorityAssetType;
 
 	/** The manager responsible for sorting assets in the view */
-	FAssetViewSortManager SortManager;
+	TSharedPtr<FAssetViewSortManager> SortManager;
 
 	/** Flag indicating if we will be filling the empty space in the tile view. */
 	bool bFillEmptySpaceInTileView;
@@ -1173,9 +1233,6 @@ private:
 
 	/** Indicates if the 'Show Favorites' option should be enabled or disabled */
 	bool bCanShowFavorites : 1;
-
-	/** Indicates if the 'Dock Collections' option should be enabled or disabled */
-	bool bCanDockCollections : 1;
 
 	/** If true, it will show path column in the asset view */
 	bool bShowPathInColumnView : 1;
@@ -1295,6 +1352,8 @@ private:
 	/** Column filtering state */
 	TArray<FString> DefaultHiddenColumnNames;
 	TArray<FString> HiddenColumnNames;
+	TArray<FString> ListHiddenColumnNames;
+	TArray<FString> DefaultListHiddenColumnNames;
 
 	TArray<FAssetViewCustomColumn> CustomColumns;
 

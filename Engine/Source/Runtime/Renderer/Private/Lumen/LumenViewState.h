@@ -41,11 +41,12 @@ class FScreenProbeGatherTemporalState
 public:
 	FIntRect DiffuseIndirectHistoryViewRect;
 	FVector4f DiffuseIndirectHistoryScreenPositionScaleBias;
+	FVector4f HistoryBufferSizeAndInvSize = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
 	TRefCountPtr<IPooledRenderTarget> DiffuseIndirectHistoryRT;
 	TRefCountPtr<IPooledRenderTarget> BackfaceDiffuseIndirectHistoryRT;
 	TRefCountPtr<IPooledRenderTarget> RoughSpecularIndirectHistoryRT; 
-	TRefCountPtr<IPooledRenderTarget> NumFramesAccumulatedRT;
-	TRefCountPtr<IPooledRenderTarget> FastUpdateModeHistoryRT;
+	TRefCountPtr<IPooledRenderTarget> FastUpdateMode_NumFramesAccumulatedHistoryRT;
+	TRefCountPtr<IPooledRenderTarget> ShortRangeAOHistoryRT;
 	FIntRect ProbeHistoryViewRect;
 	FVector4f ProbeHistoryScreenPositionScaleBias;
 	TRefCountPtr<IPooledRenderTarget> HistoryScreenProbeSceneDepth;
@@ -53,17 +54,15 @@ public:
 	TRefCountPtr<IPooledRenderTarget> ProbeHistoryScreenProbeRadiance;
 	TRefCountPtr<IPooledRenderTarget> ImportanceSamplingHistoryScreenProbeRadiance;
 	FLumenGatherCvarState LumenGatherCvars;
-	FIntPoint HistorySceneTexturesExtent;
 	FIntPoint HistoryEffectiveResolution;
 	uint32 HistorySubstrateMaxClosureCount;
 
 	FScreenProbeGatherTemporalState()
 	{
 		DiffuseIndirectHistoryViewRect = FIntRect(0, 0, 0, 0);
-		DiffuseIndirectHistoryScreenPositionScaleBias = FVector4f(0, 0, 0, 0);
+		DiffuseIndirectHistoryScreenPositionScaleBias = FVector4f(1, 1, 0, 0);
 		ProbeHistoryViewRect = FIntRect(0, 0, 0, 0);
-		ProbeHistoryScreenPositionScaleBias = FVector4f(0, 0, 0, 0);
-		HistorySceneTexturesExtent = FIntPoint(0,0);
+		ProbeHistoryScreenPositionScaleBias = FVector4f(1, 1, 0, 0);
 		HistoryEffectiveResolution = FIntPoint(0,0);
 		HistorySubstrateMaxClosureCount = 0;
 	}
@@ -73,8 +72,8 @@ public:
 		DiffuseIndirectHistoryRT.SafeRelease();
 		BackfaceDiffuseIndirectHistoryRT.SafeRelease();
 		RoughSpecularIndirectHistoryRT.SafeRelease();
-		NumFramesAccumulatedRT.SafeRelease();
-		FastUpdateModeHistoryRT.SafeRelease();
+		FastUpdateMode_NumFramesAccumulatedHistoryRT.SafeRelease();
+		ShortRangeAOHistoryRT.SafeRelease();
 		HistoryScreenProbeSceneDepth.SafeRelease();
 		HistoryScreenProbeTranslatedWorldPosition.SafeRelease();
 		ProbeHistoryScreenProbeRadiance.SafeRelease();
@@ -89,8 +88,8 @@ public:
 
 		TRANSFER_LUMEN_RESOURCE(DiffuseIndirectHistoryRT);
 		TRANSFER_LUMEN_RESOURCE(RoughSpecularIndirectHistoryRT);
-		TRANSFER_LUMEN_RESOURCE(NumFramesAccumulatedRT);
-		TRANSFER_LUMEN_RESOURCE(FastUpdateModeHistoryRT);
+		TRANSFER_LUMEN_RESOURCE(FastUpdateMode_NumFramesAccumulatedHistoryRT);
+		TRANSFER_LUMEN_RESOURCE(ShortRangeAOHistoryRT);
 		TRANSFER_LUMEN_RESOURCE(HistoryScreenProbeSceneDepth);
 		TRANSFER_LUMEN_RESOURCE(HistoryScreenProbeTranslatedWorldPosition);
 		TRANSFER_LUMEN_RESOURCE(ProbeHistoryScreenProbeRadiance);
@@ -122,7 +121,7 @@ public:
 	FReSTIRTemporalResamplingState()
 	{
 		HistoryViewRect = FIntRect(0, 0, 0, 0);
-		HistoryScreenPositionScaleBias = FVector4f(0, 0, 0, 0);
+		HistoryScreenPositionScaleBias = FVector4f(1, 1, 0, 0);
 		HistoryReservoirViewSize = FIntPoint(0, 0);
 		HistoryReservoirBufferSize = FIntPoint(0, 0);
 	}
@@ -154,7 +153,7 @@ public:
 	FReSTIRTemporalAccumulationState()
 	{
 		DiffuseIndirectHistoryViewRect = FIntRect(0, 0, 0, 0);
-		DiffuseIndirectHistoryScreenPositionScaleBias = FVector4f(0, 0, 0, 0);
+		DiffuseIndirectHistoryScreenPositionScaleBias = FVector4f(1, 1, 0, 0);
 	}
 
 	void SafeRelease()
@@ -192,9 +191,10 @@ public:
 
 	uint32 HistoryFrameIndex = 0;
 	FIntRect HistoryViewRect = FIntRect(0, 0, 0, 0);
-	FVector4f HistoryScreenPositionScaleBias = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
+	FVector4f HistoryScreenPositionScaleBias = FVector4f(1.0f, 1.0f, 0.0f, 0.0f);
 	FVector4f HistoryUVMinMax = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
 	FVector4f HistoryGatherUVMinMax = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
+	FVector4f HistoryBufferSizeAndInvSize = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
 
 	void SafeRelease()
 	{
@@ -231,6 +231,7 @@ public:
 	FVector Center;
 	float Extent;
 
+	FVector3d CornerWorldSpace;
 	FVector3f CornerTranslatedWorldSpace;
 
 	float ProbeTMin;
@@ -252,13 +253,16 @@ public:
 
 	float ClipmapWorldExtent = 0.0f;
 	float ClipmapDistributionBase = 0.0f;
+	float CachedLightingPreExposure = 0.0f;
 
 	/** Clipmaps of probe indexes, used to lookup the probe index for a world space position. */
 	TRefCountPtr<IPooledRenderTarget> RadianceProbeIndirectionTexture;
 
 	TRefCountPtr<IPooledRenderTarget> RadianceProbeAtlasTexture;
+	TRefCountPtr<IPooledRenderTarget> SkyVisibilityProbeAtlasTexture;
 	/** Texture containing radiance cache probes, ready for sampling with bilinear border. */
 	TRefCountPtr<IPooledRenderTarget> FinalRadianceAtlas;
+	TRefCountPtr<IPooledRenderTarget> FinalSkyVisibilityAtlas;
 	TRefCountPtr<IPooledRenderTarget> FinalIrradianceAtlas;
 	TRefCountPtr<IPooledRenderTarget> ProbeOcclusionAtlas;
 
@@ -275,7 +279,9 @@ public:
 	{
 		RadianceProbeIndirectionTexture.SafeRelease();
 		RadianceProbeAtlasTexture.SafeRelease();
+		SkyVisibilityProbeAtlasTexture.SafeRelease();
 		FinalRadianceAtlas.SafeRelease();
+		FinalSkyVisibilityAtlas.SafeRelease();
 		FinalIrradianceAtlas.SafeRelease();
 		ProbeOcclusionAtlas.SafeRelease();
 		DepthProbeAtlasTexture.SafeRelease();
@@ -295,6 +301,7 @@ public:
 
 		TRANSFER_LUMEN_RESOURCE(RadianceProbeIndirectionTexture);
 		TRANSFER_LUMEN_RESOURCE(RadianceProbeAtlasTexture);
+		TRANSFER_LUMEN_RESOURCE(SkyVisibilityProbeAtlasTexture);
 		TRANSFER_LUMEN_RESOURCE(FinalRadianceAtlas);
 		TRANSFER_LUMEN_RESOURCE(FinalIrradianceAtlas);
 		TRANSFER_LUMEN_RESOURCE(ProbeOcclusionAtlas);
@@ -321,6 +328,7 @@ public:
 	FReSTIRGatherTemporalState ReSTIRGatherState;
 	FReflectionTemporalState ReflectionState;
 	FReflectionTemporalState TranslucentReflectionState;
+	FReflectionTemporalState WaterReflectionState;
 
 	// Translucency
 	TRefCountPtr<IPooledRenderTarget> TranslucencyVolume0;
@@ -335,6 +343,7 @@ public:
 		ReSTIRGatherState.SafeRelease();
 		ReflectionState.SafeRelease();
 		TranslucentReflectionState.SafeRelease();
+		WaterReflectionState.SafeRelease();
 
 		TranslucencyVolume0.SafeRelease();
 		TranslucencyVolume1.SafeRelease();
@@ -368,4 +377,5 @@ public:
 BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLumenCardPassUniformParameters, RENDERER_API)
 	SHADER_PARAMETER_STRUCT(FSceneTextureUniformParameters, SceneTextures)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, EyeAdaptationBuffer)
+	SHADER_PARAMETER(float, CachedLightingPreExposure)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()

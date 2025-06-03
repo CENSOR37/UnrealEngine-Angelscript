@@ -35,7 +35,9 @@
 int SamplesPerPixel;
 int MaxRefractionRays;
 int HeightFog;
-int ReflectedShadowsType;
+int ForceOpaqueRays;
+int ShadowsType;
+int ShadowsTranslucencyType;
 int ShouldDoDirectLighting;
 int ShouldDoEmissiveAndIndirectLighting;
 int UpscaleFactor;
@@ -51,6 +53,7 @@ float MaxNormalBias;
 Texture2D SceneColorTexture;
 
 RaytracingAccelerationStructure TLAS;
+RaytracingAccelerationStructure FarFieldTLAS;
 
 RWTexture2D<float4> ColorOutput;
 RWTexture2D<float> RayHitDistanceOutput;
@@ -134,8 +137,8 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingPrimaryRaysRGS)
 	for (uint RefractionRayIndex = 0; RefractionRayIndex < MaxRefractionRays; ++RefractionRayIndex)
 	{
 		const bool bIsCameraRay = !bHasScattered;
-		const uint RefractionRayFlags = bIsCameraRay ? RAY_FLAG_CULL_BACK_FACING_TRIANGLES : 0;
-		const uint RefractionInstanceInclusionMask = (!bPrimaryView && bIsCameraRay) || !TranslucencyRefraction ? RAY_TRACING_MASK_TRANSLUCENT : RAY_TRACING_MASK_ALL;
+		const uint RefractionRayFlags = (bIsCameraRay ? RAY_FLAG_CULL_BACK_FACING_TRIANGLES : 0) | (ForceOpaqueRays ? RAY_FLAG_FORCE_OPAQUE : 0);
+		const uint RefractionInstanceInclusionMask = (!bPrimaryView && bIsCameraRay) || !TranslucencyRefraction ? RAY_TRACING_MASK_TRANSLUCENT : (RAY_TRACING_MASK_OPAQUE | RAY_TRACING_MASK_TRANSLUCENT | RAY_TRACING_MASK_HAIR_STRANDS);
 		const bool bRefractionRayTraceSkyLightContribution = false;
 		const bool bRefractionDecoupleSampleGeneration = true;
 #if PROJECT_SUPPORTS_LUMEN
@@ -153,13 +156,15 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingPrimaryRaysRGS)
 		FMaterialClosestHitPayload Payload = TraceRayAndAccumulateResults(
 			Ray,
 			TLAS,
+			FarFieldTLAS,
 			RefractionRayFlags,
 			RefractionInstanceInclusionMask,
 			RandSequence,
 			PixelCoord,
 			MaxNormalBias,
 			MaxTraceDistance,
-			ReflectedShadowsType,
+			ShadowsType,
+			ShadowsTranslucencyType,
 			ShouldDoDirectLighting,
 			ShouldDoEmissiveAndIndirectLighting,
 			bRefractionRayTraceSkyLightContribution,
@@ -175,7 +180,7 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingPrimaryRaysRGS)
 		float3 PayloadWorldTangent = 0;
 		float PayloadAnisotropy = 0;
 		float3 PayloadLuminanceWeight = 1.0;
-	#if SUBSTRATE_ENABLED
+	#if SUBTRATE_GBUFFER_FORMAT==1
 		
 		float3 SubstrateMaterialThroughput = 1.0;
 		FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(0, 0, 0);
@@ -194,7 +199,7 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingPrimaryRaysRGS)
 
 				PayloadRoughness = SLAB_ROUGHNESS(BSDF);
 				PayloadDiffuseColor = SubstrateGetBSDFDiffuseColor(BSDF);
-				PayloadSpecularColor = SubstrateGetBSDFSpecularColor(BSDF);
+				PayloadSpecularColor = SubstrateGetBSDFSpecularF0(BSDF);
 				PayloadWorldTangent = SubstrateBSDFContext.X;
 				PayloadAnisotropy = SLAB_ANISOTROPY(BSDF);
 
@@ -297,8 +302,8 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingPrimaryRaysRGS)
 			ReflectionRay.Direction = GenerateReflectedRayDirection(Ray.Direction, Payload.WorldNormal, PayloadRoughness, RandSample);
 			ApplyPositionBias(ReflectionRay, Payload.WorldNormal, MaxNormalBias);
 
-			const uint ReflectionRayFlags = RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
-			const uint ReflectionInstanceInclusionMask = RAY_TRACING_MASK_ALL;
+			const uint ReflectionRayFlags = RAY_FLAG_CULL_BACK_FACING_TRIANGLES | (ForceOpaqueRays ? RAY_FLAG_FORCE_OPAQUE : 0);
+			const uint ReflectionInstanceInclusionMask = (RAY_TRACING_MASK_OPAQUE | RAY_TRACING_MASK_TRANSLUCENT | RAY_TRACING_MASK_HAIR_STRANDS);
 			const bool bReflectionRayTraceSkyLightContribution = false;
 			const bool bReflectionDecoupleSampleGeneration = true;
 			const bool bReflectionEnableSkyLightContribution = bSkyLightAffectReflection;
@@ -307,13 +312,15 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingPrimaryRaysRGS)
 			FMaterialClosestHitPayload ReflectionPayload = TraceRayAndAccumulateResults(
 				ReflectionRay,
 				TLAS,
+				FarFieldTLAS,
 				ReflectionRayFlags,
 				ReflectionInstanceInclusionMask,
 				RandSequence,
 				PixelCoord,
 				MaxNormalBias,
 				MaxTraceDistance,
-				ReflectedShadowsType,
+				ShadowsType,
+				ShadowsTranslucencyType,
 				ShouldDoDirectLighting,
 				ShouldDoEmissiveAndIndirectLighting,
 				bReflectionRayTraceSkyLightContribution,
@@ -378,7 +385,7 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingPrimaryRaysRGS)
 		}
 		
 		float3 RefractedDirection = Ray.Direction;
-	#if SUBSTRATE_ENABLED
+	#if SUBTRATE_GBUFFER_FORMAT==1
 
 		bHasScattered = false;
 		PathThroughput *= SubstrateMaterialThroughput;
@@ -392,7 +399,7 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingPrimaryRaysRGS)
 			break;
 		}
 
-	#else // SUBSTRATE_ENABLED
+	#else // SUBTRATE_GBUFFER_FORMAT==1
 
 		// Update the refraction/transparency path transmittance and check stop condition
 		switch (Payload.BlendingMode)
@@ -491,7 +498,7 @@ RAY_TRACING_ENTRY_RAYGEN(RayTracingPrimaryRaysRGS)
 			NextMaxRayDistance = LocalMaxRayDistance;
 		}
 
-	#endif // SUBSTRATE_ENABLED
+	#endif // SUBTRATE_GBUFFER_FORMAT==1
 
 
 		//

@@ -135,12 +135,6 @@ void FDisplayClusterViewportManagerPreview::OnPreviewRenderTick()
 	}
 	TickPerFrameCounter = 0;
 
-
-	if (bEntireClusterRendered && RenderFrameSetting.IsPreviewFreezeRender())
-	{
-		return;
-	}
-
 	int32 ViewportsAmmount = RenderFrameSetting.PreviewSettings.ViewportsPerFrame;
 	int32 CycleDepth = 0;
 	FString FirstClusterNodeId;
@@ -187,24 +181,21 @@ void FDisplayClusterViewportManagerPreview::OnPreviewRenderTick()
 		{
 			// When rendering of all nodes in the cluster is complete, generate events for subscribers
 			OnEntireClusterPreviewGenerated.ExecuteIfBound();
-
-			// When preview rendering is freeze, we render a preview just once
-			if (RenderFrameSetting.IsPreviewFreezeRender())
-			{
-				bEntireClusterRendered = true;
-				break;
-			}
 		}
 	}
 }
 
 void FDisplayClusterViewportManagerPreview::Update()
 {
+	// This set is passed to the preview update of each viewport so that they can avoid fighting to control
+	// the same mesh component by knowing if a previous viewport is already in control of it.
+	TSet<const UMeshComponent*> MeshComponentsVisited;
+
 	for (const TSharedPtr<FDisplayClusterViewportPreview, ESPMode::ThreadSafe>& ViewportPreviewIt : GetEntireClusterPreviewViewportsImpl())
 	{
 		if (ViewportPreviewIt.IsValid())
 		{
-			ViewportPreviewIt->Update();
+			ViewportPreviewIt->Update(MeshComponentsVisited);
 		}
 	}
 }
@@ -218,6 +209,8 @@ void FDisplayClusterViewportManagerPreview::Release()
 			ViewportPreviewIt->Release();
 		}
 	}
+
+	ResetEntireClusterPreviewRendering();
 }
 
 const TArray<TSharedPtr<IDisplayClusterViewportPreview, ESPMode::ThreadSafe>> FDisplayClusterViewportManagerPreview::GetEntireClusterPreviewViewports() const
@@ -245,7 +238,7 @@ const TArray<TSharedPtr<FDisplayClusterViewportPreview, ESPMode::ThreadSafe>> FD
 	{
 		for (const TSharedPtr<FDisplayClusterViewport, ESPMode::ThreadSafe>& ViewportIt : ViewportManager->ImplGetEntireClusterViewports())
 		{
-			if (ViewportIt.IsValid() && ViewportIt->ShouldUseOutputTargetableResources())
+			if (ViewportIt.IsValid() && ViewportIt->IsResourceUsed(EDisplayClusterViewportResource::OutputPreviewTargetableResources))
 			{
 				OutViewports.Add(ViewportIt->ViewportPreview);
 			}

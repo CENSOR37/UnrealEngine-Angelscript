@@ -7,6 +7,8 @@
 
 #include "LiveLinkSettings.generated.h"
 
+#define UE_API LIVELINK_API
+
 class ULiveLinkFrameInterpolationProcessor;
 class ULiveLinkFramePreProcessor;
 class ULiveLinkRole;
@@ -20,13 +22,13 @@ class ULiveLinkPreset;
  * Settings for LiveLinkRole.
  */
 USTRUCT()
-struct LIVELINK_API FLiveLinkRoleProjectSetting
+struct FLiveLinkRoleProjectSetting
 {
 	GENERATED_BODY()
 
 public:
 	FLiveLinkRoleProjectSetting() = default;
-	FLiveLinkRoleProjectSetting(TSubclassOf<ULiveLinkSubjectSettings> DefaultSettingsClass);
+	UE_API FLiveLinkRoleProjectSetting(TSubclassOf<ULiveLinkSubjectSettings> DefaultSettingsClass);
 
 public:
 	/** The role of the current setting. */
@@ -46,8 +48,8 @@ public:
 	TArray<TSubclassOf<ULiveLinkFramePreProcessor>> FramePreProcessors;
 };
 
-UCLASS(config=EditorPerProjectUserSettings)
-class LIVELINK_API ULiveLinkUserSettings : public UObject
+UCLASS(MinimalAPI, config=EditorPerProjectUserSettings)
+class ULiveLinkUserSettings : public UObject
 {
 	GENERATED_BODY()
 
@@ -63,19 +65,19 @@ public:
 /**
  * Settings for LiveLink.
  */
-UCLASS(config=Game, defaultconfig)
-class LIVELINK_API ULiveLinkSettings : public UObject
+UCLASS(MinimalAPI, config=Game, defaultconfig)
+class ULiveLinkSettings : public UObject
 {
 	GENERATED_BODY()
 
 public:
-	ULiveLinkSettings();
+	UE_API ULiveLinkSettings();
 
 	//~ Begin UObject Interface
-	virtual void PostInitProperties() override;
+	UE_API virtual void PostInitProperties() override;
 	//~ End UObject Interface
 
-protected:
+public:
 	UPROPERTY(config, EditAnywhere, Category="LiveLink")
 	TArray<FLiveLinkRoleProjectSetting> DefaultRoleSettings;
 
@@ -83,7 +85,6 @@ protected:
 	UPROPERTY(config)
 	FSoftClassPath DefaultSettingsClass;
 
-public:
 	/** The interpolation class to use for new Subjects if no specific settings we set for the Subject's role. */
 	UPROPERTY(config)
 	TSubclassOf<ULiveLinkFrameInterpolationProcessor> FrameInterpolationProcessor;
@@ -131,6 +132,13 @@ public:
 	bool bTranslateRebroadcastFrames = false;
 
 	/**
+	 * Experimental
+	 * Enabling this will evaluate livelink data before rebroadcasting it.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "LiveLink")
+	bool bTransmitEvaluatedData = false;
+
+	/**
 	 * A source may still exist but does not send frames for a subject.
 	 * Time before considering the subject as "invalid".
 	 * The subject still exists and can still be evaluated.
@@ -140,10 +148,12 @@ public:
 	double TimeWithoutFrameToBeConsiderAsInvalid;
 
 	/** Color for active Subjects receiving data from their Source. */
+	UE_DEPRECATED(5.6, "Not used anymore in favor of using icons.")
 	UPROPERTY(config, EditAnywhere, Category = "LiveLink|UI")
 	FLinearColor ValidColor;
 
 	/** Color for Subjects that have not received data from their Source for TimeWithoutFrameToBeConsiderAsInvalid. */
+	UE_DEPRECATED(5.6, "Not used anymore in favor of using icons.")
 	UPROPERTY(config, EditAnywhere, Category = "LiveLink|UI")
 	FLinearColor InvalidColor;
 
@@ -156,14 +166,12 @@ public:
 	uint8 TextSizeSubject;
 
 public:
-	FLiveLinkRoleProjectSetting GetDefaultSettingForRole(TSubclassOf<ULiveLinkRole> Role) const;
+	UE_API FLiveLinkRoleProjectSetting GetDefaultSettingForRole(TSubclassOf<ULiveLinkRole> Role) const;
 
 	UE_DEPRECATED(5.1, "PresetSaveDir was moved into LiveLinkUserSettings. Please use ULiveLinkUserSettings::GetPresetSaveDir().")
 	const FDirectoryPath& GetPresetSaveDir() const { return GetDefault<ULiveLinkUserSettings>()->GetPresetSaveDir(); }
 
 	double GetTimeWithoutFrameToBeConsiderAsInvalid() const { return TimeWithoutFrameToBeConsiderAsInvalid; }
-	FLinearColor GetValidColor() const { return ValidColor; }
-	FLinearColor GetInvalidColor() const { return InvalidColor; }
 	float GetMessageBusPingRequestFrequency() const { return MessageBusPingRequestFrequency; }
 	float GetMessageBusHeartbeatFrequency() const { return MessageBusHeartbeatFrequency; }
 	double GetMessageBusHeartbeatTimeout() const { return MessageBusHeartbeatTimeout; }
@@ -174,4 +182,11 @@ public:
 	{
 		return GET_MEMBER_NAME_CHECKED(ULiveLinkSettings, DefaultRoleSettings);
 	}
+
+	UE_DEPRECATED(5.6, "Not used anymore in favor of using icons.")
+	FLinearColor GetValidColor() const { return FColor::Green; }
+	UE_DEPRECATED(5.6, "Not used anymore in favor of using icons.")
+	FLinearColor GetInvalidColor() const { return FColor::Red; }
 };
+
+#undef UE_API

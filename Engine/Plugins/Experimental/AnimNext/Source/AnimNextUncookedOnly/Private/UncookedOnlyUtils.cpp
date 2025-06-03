@@ -5,10 +5,9 @@
 #include "K2Node_CallFunction.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Compilation/AnimNextGetVariableCompileContext.h"
 #include "Module/AnimNextModule.h"
-#include "AnimNextController.h"
 #include "Module/AnimNextModule_EditorData.h"
-#include "Graph/RigUnit_AnimNextGraphRoot.h"
 #include "Serialization/MemoryReader.h"
 #include "RigVMCore/RigVM.h"
 #include "AnimNextRigVMAsset.h"
@@ -16,21 +15,22 @@
 #include "Entries/AnimNextRigVMAssetEntry.h"
 #include "AnimNextUncookedOnlyModule.h"
 #include "IAnimNextRigVMExportInterface.h"
-#include "GameFramework/Character.h"
-#include "Graph/AnimNextGraphEntryPoint.h"
-#include "Graph/AnimNextAnimationGraphSchema.h"
 #include "Logging/StructuredLog.h"
 #include "AnimNextAssetWorkspaceAssetUserData.h"
 #include "IWorkspaceEditor.h"
 #include "IWorkspaceEditorModule.h"
 #include "Misc/EnumerateRange.h"
 #include "Module/RigUnit_AnimNextModuleEvents.h"
+#include "Variables/AnimNextProgrammaticVariable.h"
 #include "Variables/IVariableBindingType.h"
 #include "Variables/RigUnit_CopyModuleProxyVariables.h"
 #include "WorkspaceAssetRegistryInfo.h"
 #include "Entries/AnimNextDataInterfaceEntry.h"
 #include "DataInterface/AnimNextDataInterface.h"
 #include "DataInterface/AnimNextDataInterface_EditorData.h"
+#include "Logging/MessageLog.h"
+#include "RigVMFunctions/Execution/RigVMFunction_UserDefinedEvent.h"
+#include "UObject/AssetRegistryTagsContext.h"
 
 #define LOCTEXT_NAMESPACE "AnimNextUncookedOnlyUtils"
 
@@ -53,7 +53,7 @@ void FUtils::RecreateVM(UAnimNextRigVMAsset* InAsset)
 }
 
 
-void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
+void FUtils::CompileVariables(const FRigVMCompileSettings& InSettings, UAnimNextRigVMAsset* InAsset, FAnimNextGetVariableCompileContext& OutCompileContext)
 {
 	check(InAsset);
 
@@ -68,14 +68,20 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 
 	UAnimNextDataInterface_EditorData* EditorData = GetEditorData<UAnimNextDataInterface_EditorData>(DataInterface);
 
+	// Gather programmatic variables regenerated each compile
+	EditorData->OnPreCompileGetProgrammaticVariables(InSettings, OutCompileContext);
+	const TArray<FAnimNextProgrammaticVariable>& ProgrammaticVariables = OutCompileContext.GetProgrammaticVariables();
+
 	struct FStructEntryInfo
 	{
-		const UAnimNextDataInterface* FromDataInterface;
+		const UAnimNextDataInterface* FromDataInterface = nullptr;
+		const UScriptStruct* NativeInterface = nullptr;
 		FName Name;
 		FAnimNextParamType Type;
-		EAnimNextExportAccessSpecifier AccessSpecifier;
-		bool bAutoBindDataInterfaceToHost;
+		EAnimNextExportAccessSpecifier AccessSpecifier = EAnimNextExportAccessSpecifier::Private;
+		bool bAutoBindDataInterfaceToHost = false;
 		TConstArrayView<uint8> Value;
+		EPropertyFlags PropertyFlags = CPF_Edit;
 	};
 
 	// Gather all variables in this asset.
@@ -84,7 +90,7 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 	// The topmost value for a data interface 'wins' if a value is to be supplied
 	TMap<FName, int32> EntryInfoIndexMap;
 	TArray<FStructEntryInfo> StructEntryInfos;
-	StructEntryInfos.Reserve(EditorData->Entries.Num());
+	StructEntryInfos.Reserve(EditorData->Entries.Num() + ProgrammaticVariables.Num());
 	int32 NumPublicVariables = 0;
 
 	auto AddVariable = [&Log, &NumPublicVariables, &StructEntryInfos, &EntryInfoIndexMap](const UAnimNextVariableEntry* InVariable, const UAnimNextDataInterfaceEntry* InFromInterfaceEntry, const UAnimNextDataInterface* InFromInterface, bool bInAutoBindInterface)
@@ -144,21 +150,56 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 
 		if(ExistingIndexPtr)
 		{
+			// Found a variable of the same name/type, overwrite its value
 			StructEntryInfos[*ExistingIndexPtr].Value = Value;
 		}
 		else
 		{
-			int32 Index = StructEntryInfos.Add(
-			{
-				InFromInterface,
-				Name,
-				FAnimNextParamType(Type.GetValueType(), Type.GetContainerType(), Type.GetValueTypeObject()),
-				AccessSpecifier,
-				bInAutoBindInterface,
-				Value
-			});
+			// This is a new variable, check if it belongs to a native interface
+			const UAnimNextDataInterface_EditorData* FromInterfaceEditorData = GetEditorData<const UAnimNextDataInterface_EditorData>(InFromInterface);
+			check(FromInterfaceEditorData != nullptr);
 
-			EntryInfoIndexMap.Add(Name, Index);
+			bool bFound = false;
+			for (const UScriptStruct* NativeInterfaceStruct : FromInterfaceEditorData->NativeInterfaces)
+			{
+				if (NativeInterfaceStruct != nullptr && NativeInterfaceStruct->FindPropertyByName(Name) != nullptr)
+				{
+					// Found it
+					int32 Index = StructEntryInfos.Add(
+						{
+							InFromInterface,
+							NativeInterfaceStruct,
+							Name,
+							FAnimNextParamType(Type.GetValueType(), Type.GetContainerType(), Type.GetValueTypeObject()),
+							AccessSpecifier,
+							bInAutoBindInterface,
+							Value,
+							CPF_Edit
+						});
+
+					EntryInfoIndexMap.Add(Name, Index);
+					bFound = true;
+					break;
+				}
+			}
+
+			if (!bFound)
+			{
+				// Legacy codepath
+				int32 Index = StructEntryInfos.Add(
+					{
+						InFromInterface,
+						nullptr,
+						Name,
+						FAnimNextParamType(Type.GetValueType(), Type.GetContainerType(), Type.GetValueTypeObject()),
+						AccessSpecifier,
+						bInAutoBindInterface,
+						Value,
+						CPF_Edit
+					});
+
+				EntryInfoIndexMap.Add(Name, Index);
+			}
 		}
 	};
 
@@ -198,7 +239,47 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 		}
 	};
 
-	AddDataInterface(DataInterface, nullptr, false, false, AddDataInterface);
+	AddDataInterface(DataInterface, nullptr, false, true, AddDataInterface);
+
+	auto AddProgrammaticVariable = [&Log, &StructEntryInfos, &EntryInfoIndexMap](const FAnimNextProgrammaticVariable& ProgrammaticVariable)
+	{
+		const FName Name = ProgrammaticVariable.Name;
+		const FAnimNextParamType& Type = ProgrammaticVariable.Type;
+		if(!Type.IsValid())
+		{
+			Log.Error(FText::Format(LOCTEXT("InvalidProgrammaticVariableTypeFound", "Programmatic Variable '{0}' with invalid type found"), FText::FromName(Name)));
+			return;
+		}
+
+		// Check for type conflicts
+		int32* ExistingIndexPtr = EntryInfoIndexMap.Find(Name);
+		if(ExistingIndexPtr)
+		{
+			Log.Error(FText::Format(LOCTEXT("ConflictingProgrammaticVariableFound", "Programmatic Variable '{0}' already exists, should be created new each compile with no conflicts"), FText::FromName(Name)));
+			return;
+		}
+
+		TConstArrayView<uint8> Value = TConstArrayView<uint8>(ProgrammaticVariable.GetValuePtr(), Type.GetSize());
+
+		int32 Index = StructEntryInfos.Add(
+		{
+			nullptr,
+			nullptr,
+			Name,
+			FAnimNextParamType(Type.GetValueType(), Type.GetContainerType(), Type.GetValueTypeObject()),
+			EAnimNextExportAccessSpecifier::Private,
+			false,
+			Value,
+			CPF_AdvancedDisplay
+		});
+
+		EntryInfoIndexMap.Add(Name, Index);
+	};
+
+	for (const FAnimNextProgrammaticVariable& ProgrammaticVariable : ProgrammaticVariables)
+	{
+		AddProgrammaticVariable(ProgrammaticVariable);
+	}
 
 	// Sort public entries first, then by data interface & then by size, largest first, for better packing
 	static_assert(EAnimNextExportAccessSpecifier::Private < EAnimNextExportAccessSpecifier::Public, "Private must be less than Public as parameters are sorted internally according to this assumption");
@@ -210,6 +291,12 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 		}
 		else if(InLHS.FromDataInterface != InRHS.FromDataInterface)
 		{
+			// If we have a null (Ex: programmatic variables), compare ptrs so that those without interfaces are last
+			if (!InLHS.FromDataInterface || !InRHS.FromDataInterface)
+			{
+				return InLHS.FromDataInterface > InRHS.FromDataInterface;
+			}
+
 			return InLHS.FromDataInterface->GetFName().LexicalLess(InRHS.FromDataInterface->GetFName());
 		}
 		else if(InLHS.Type.GetSize() != InRHS.Type.GetSize())
@@ -221,6 +308,8 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 			return InLHS.Name.LexicalLess(InRHS.Name);
 		}
 	});
+
+	DataInterface->DefaultInjectionSiteIndex = INDEX_NONE;
 
 	if(StructEntryInfos.Num() > 0)
 	{
@@ -234,9 +323,16 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 
 		for (TEnumerateRef<const FStructEntryInfo> StructEntryInfo : EnumerateRange(StructEntryInfos))
 		{
-			PropertyDescs.Emplace(StructEntryInfo->Name, StructEntryInfo->Type.ContainerType, StructEntryInfo->Type.ValueType, StructEntryInfo->Type.ValueTypeObject);
+			PropertyDescs.Emplace(StructEntryInfo->Name, StructEntryInfo->Type.ContainerType, StructEntryInfo->Type.ValueType, StructEntryInfo->Type.ValueTypeObject, StructEntryInfo->PropertyFlags);
 			Values.Add(StructEntryInfo->Value);
 
+			// Note: string comparison here because otherwise we would have a circular dependency
+			if( EditorData->DefaultInjectionSite == StructEntryInfo->Name &&
+				StructEntryInfo->Type.ValueTypeObject->GetPathName() == TEXT("/Script/AnimNextAnimGraph.AnimNextAnimGraph"))
+			{
+				DataInterface->DefaultInjectionSiteIndex = StructEntryInfo.GetIndex();
+			}
+			
 			if(StructEntryInfo->AccessSpecifier != EAnimNextExportAccessSpecifier::Public)
 			{
 				continue;
@@ -253,6 +349,7 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 			{
 				FAnimNextImplementedDataInterface& NewImplementedDataInterface = DataInterface->ImplementedInterfaces.AddDefaulted_GetRef();
 				NewImplementedDataInterface.DataInterface = StructEntryInfo->FromDataInterface;
+				NewImplementedDataInterface.NativeInterface = StructEntryInfo->NativeInterface;
 				NewImplementedDataInterface.VariableIndex = StructEntryInfo.GetIndex();
 				NewImplementedDataInterface.NumVariables = 1;
 				NewImplementedDataInterface.bAutoBindToHost = StructEntryInfo->bAutoBindDataInterfaceToHost; 
@@ -261,6 +358,11 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 			{
 				ExistingImplementedDataInterface->NumVariables++;
 			}
+		}
+
+		if(EditorData->DefaultInjectionSite != NAME_None && DataInterface->DefaultInjectionSiteIndex == INDEX_NONE)
+		{
+			Log.Error(FText::Format(LOCTEXT("MissingDefaultInjectionSiteWarning", "Could not find default injection site: {0}"), FText::FromName(EditorData->DefaultInjectionSite)));
 		}
 
 		// Create new property bags and migrate
@@ -288,10 +390,19 @@ void FUtils::CompileVariables(UAnimNextRigVMAsset* InAsset)
 		DataInterface->VariableDefaults.Reset();
 		DataInterface->PublicVariableDefaults.Reset();
 		DataInterface->VM->ClearExternalVariables(DataInterface->ExtendedExecuteContext);
+		DataInterface->DefaultInjectionSiteIndex = INDEX_NONE;
 	}
+
+
 }
 
 void FUtils::CompileVariableBindings(const FRigVMCompileSettings& InSettings, UAnimNextRigVMAsset* InAsset, TArray<URigVMGraph*>& OutGraphs)
+{
+	CompileVariableBindingsInternal(InSettings, InAsset, OutGraphs, true);
+	CompileVariableBindingsInternal(InSettings, InAsset,  OutGraphs, false);
+}
+
+void FUtils::CompileVariableBindingsInternal(const FRigVMCompileSettings& InSettings, UAnimNextRigVMAsset* InAsset, TArray<URigVMGraph*>& OutGraphs, bool bInThreadSafe)
 {
 	check(InAsset);
 
@@ -313,6 +424,11 @@ void FUtils::CompileVariableBindings(const FRigVMCompileSettings& InSettings, UA
 			continue;
 		}
 
+		if(Binding.Get<FAnimNextVariableBindingData>().IsThreadSafe() != bInThreadSafe)
+		{
+			continue;
+		}
+
 		TSharedPtr<IVariableBindingType> BindingType = Module.FindVariableBindingType(Binding.GetScriptStruct());
 		if(!BindingType.IsValid())
 		{
@@ -321,11 +437,11 @@ void FUtils::CompileVariableBindings(const FRigVMCompileSettings& InSettings, UA
 
 		TArray<IVariableBindingType::FBindingGraphInput>& Group = BindingGroups.FindOrAdd(BindingType.Get());
 		FRigVMTemplateArgumentType RigVMArg = Variable->GetType().ToRigVMTemplateArgument();
-		Group.Add({ Variable->GetVariableName(), RigVMArg.CPPType.ToString(), RigVMArg.CPPTypeObject, Binding });
+		Group.Add({ Variable->GetVariableName(), RigVMArg.GetBaseCPPType(), RigVMArg.CPPTypeObject, Binding});
 	}
 
 	const bool bHasBindings = BindingGroups.Num() > 0;
-	const bool bHasPublicVariablesToCopy = EditorData->IsA<UAnimNextModule_EditorData>() && EditorData->HasPublicVariables();
+	const bool bHasPublicVariablesToCopy = EditorData->IsA<UAnimNextModule_EditorData>() && EditorData->HasPublicVariables() && bInThreadSafe;
 	if(!bHasBindings && !bHasPublicVariablesToCopy)
 	{
 		// Nothing to do here
@@ -336,7 +452,8 @@ void FUtils::CompileVariableBindings(const FRigVMCompileSettings& InSettings, UA
 
 	FRigVMClient* VMClient = EditorData->GetRigVMClient();
 	URigVMController* Controller = VMClient->GetOrCreateController(BindingGraph);
-	URigVMNode* ExecuteBindingsNode = Controller->AddUnitNode(FRigUnit_AnimNextExecuteBindings::StaticStruct(), FRigUnit_AnimNextExecuteBindings::GetMethodName(), FVector2D::ZeroVector, FString(), false);
+	UScriptStruct* BindingsNodeType = bInThreadSafe ? FRigUnit_AnimNextExecuteBindings_WT::StaticStruct() : FRigUnit_AnimNextExecuteBindings_GT::StaticStruct();
+	URigVMNode* ExecuteBindingsNode = Controller->AddUnitNode(BindingsNodeType, FRigVMStruct::ExecuteName, FVector2D::ZeroVector, FString(), false);
 	if(ExecuteBindingsNode == nullptr)
 	{
 		InSettings.ReportError(TEXT("Could not spawn Execute Bindings node"));
@@ -350,9 +467,10 @@ void FUtils::CompileVariableBindings(const FRigVMCompileSettings& InSettings, UA
 	}
 	URigVMPin* ExecPin = ExecuteBindingsExecPin;
 
-	if(bHasPublicVariablesToCopy)
+	// Copy public vars in the WT event
+	if(bHasPublicVariablesToCopy && bInThreadSafe)
 	{
-		URigVMNode* CopyProxyVariablesNode = Controller->AddUnitNode(FRigUnit_CopyModuleProxyVariables::StaticStruct(), FRigUnit_CopyModuleProxyVariables::GetMethodName(), FVector2D(200, 0.0f), FString(), false);
+		URigVMNode* CopyProxyVariablesNode = Controller->AddUnitNode(FRigUnit_CopyModuleProxyVariables::StaticStruct(), FRigVMStruct::ExecuteName, FVector2D(200, 0.0f), FString(), false);
 		if(CopyProxyVariablesNode == nullptr)
 		{
 			InSettings.ReportError(TEXT("Could not spawn Copy Module Proxy Variables node"));
@@ -361,23 +479,24 @@ void FUtils::CompileVariableBindings(const FRigVMCompileSettings& InSettings, UA
 		URigVMPin* CopyProxyVariablesExecPin = CopyProxyVariablesNode->FindPin(FRigVMStruct::ExecuteContextName.ToString());
 		if(ExecPin == nullptr)
 		{
-			InSettings.ReportError(TEXT("Could not find execute pin on Execute Bindings node"));
+			InSettings.ReportError(TEXT("Could not find execute pin on Copy Module Proxy Variables node"));
 			return;
 		}
 		bool bLinkAdded = Controller->AddLink(ExecuteBindingsExecPin, CopyProxyVariablesExecPin, false);
 		if(!bLinkAdded)
 		{
-			InSettings.ReportError(TEXT("Could not link Execute Bindings node"));
+			InSettings.ReportError(TEXT("Could not link Copy Module Proxy Variables node"));
 			return;
 		}
 		ExecPin = CopyProxyVariablesExecPin;
 	}
 
 	IVariableBindingType::FBindingGraphFragmentArgs Args;
-	Args.Event = FRigUnit_AnimNextExecuteBindings::StaticStruct();
+	Args.Event = BindingsNodeType;
 	Args.Controller = Controller;
 	Args.BindingGraph = BindingGraph;
 	Args.ExecTail = ExecPin;
+	Args.bThreadSafe = bInThreadSafe;
 
 	FVector2D Location(0.0f, 0.0f);
 	for(const TPair<IVariableBindingType*, TArray<IVariableBindingType::FBindingGraphInput>>& BindingGroupPair : BindingGroups)
@@ -413,7 +532,15 @@ FAnimNextParamType FUtils::GetParamTypeFromPinType(const FEdGraphPinType& InPinT
 	}
 	else if (InPinType.PinCategory == UEdGraphSchema_K2::PC_Byte)
 	{
-		ValueType = FAnimNextParamType::EValueType::Byte;
+		if (UEnum* Enum = Cast<UEnum>(InPinType.PinSubCategoryObject.Get()))
+		{
+			ValueType = FAnimNextParamType::EValueType::Enum;
+			ValueTypeObject = Enum;
+		}
+		else
+		{
+			ValueType = FAnimNextParamType::EValueType::Byte;
+		}
 	}
 	else if (InPinType.PinCategory == UEdGraphSchema_K2::PC_Int)
 	{
@@ -461,7 +588,7 @@ FAnimNextParamType FUtils::GetParamTypeFromPinType(const FEdGraphPinType& InPinT
 	else if (InPinType.PinCategory == UEdGraphSchema_K2::PC_Enum)
 	{
 		ValueType = FAnimNextParamType::EValueType::Enum;
-		ValueTypeObject = InPinType.PinSubCategoryObject.Get();
+		ValueTypeObject = Cast<UEnum>(InPinType.PinSubCategoryObject.Get());
 		ensure(ValueTypeObject);
 	}
 	else if (InPinType.PinCategory == UEdGraphSchema_K2::PC_Struct)
@@ -663,40 +790,28 @@ FRigVMTemplateArgumentType FUtils::GetRigVMArgTypeFromParamType(const FAnimNextP
 	return ArgType;
 }
 
-void FUtils::SetupAnimGraph(const FName EntryName, URigVMController* InController)
+void FUtils::SetupEventGraph(URigVMController* InController, UScriptStruct* InEventStruct, FName InEventName, bool bPrintPythonCommand)
 {
 	// Clear the graph
 	InController->RemoveNodes(InController->GetGraph()->GetNodes());
 
-	// Add root node
-	URigVMUnitNode* MainEntryPointNode = InController->AddUnitNode(FRigUnit_AnimNextGraphRoot::StaticStruct(), FRigUnit_AnimNextGraphRoot::EventName, FVector2D(-400.0f, 0.0f), FString(), false);
-	if(MainEntryPointNode == nullptr)
+	if (InEventStruct->IsChildOf(FRigUnit_AnimNextUserEvent::StaticStruct()))
 	{
-		return;
+		FRigUnit_AnimNextUserEvent Defaults;
+		Defaults.Name = InEventName;
+		Defaults.SortOrder = InEventName.GetNumber();
+		InController->AddUnitNodeWithDefaults(InEventStruct, Defaults, FRigVMStruct::ExecuteName, FVector2D(-200.0f, 0.0f), FString(), false);
 	}
-
-	URigVMPin* BeginExecutePin = MainEntryPointNode->FindPin(GET_MEMBER_NAME_STRING_CHECKED(FRigUnit_AnimNextGraphRoot, Result));
-	if(BeginExecutePin == nullptr)
+	else if (InEventStruct == FRigVMFunction_UserDefinedEvent::StaticStruct())
 	{
-		return;
+		FRigVMFunction_UserDefinedEvent Defaults;
+		Defaults.EventName = InEventName;
+		InController->AddUnitNodeWithDefaults(InEventStruct, Defaults, FRigVMStruct::ExecuteName, FVector2D(-200.0f, 0.0f), FString(), false);
 	}
-
-	URigVMPin* EntryPointPin = MainEntryPointNode->FindPin(GET_MEMBER_NAME_STRING_CHECKED(FRigUnit_AnimNextGraphRoot, EntryPoint));
-	if(EntryPointPin == nullptr)
+	else
 	{
-		return;
+		InController->AddUnitNode(InEventStruct, FRigVMStruct::ExecuteName, FVector2D(-200.0f, 0.0f), FString(), false);
 	}
-
-	InController->SetPinDefaultValue(EntryPointPin->GetPinPath(), EntryName.ToString());
-}
-
-void FUtils::SetupEventGraph(URigVMController* InController, UScriptStruct* InEventStruct)
-{
-	// Clear the graph
-	InController->RemoveNodes(InController->GetGraph()->GetNodes());
-
-	// Add entry point
-	InController->AddUnitNode(InEventStruct, FRigVMStruct::ExecuteName, FVector2D(-200.0f, 0.0f), FString(), false);
 }
 
 FAnimNextParamType FUtils::GetParameterTypeFromName(FName InName)
@@ -742,22 +857,32 @@ bool FUtils::GetExportedVariablesFromAssetRegistry(TMap<FAssetData, FAnimNextAss
 	return OutExports.Num() > 0;
 }
 
-bool FUtils::GetExportedFunctionsForAsset(const FAssetData& InAsset, FAnimNextAssetRegistryExports& OutExports)
+void FUtils::GetAssetFunctions(const UAnimNextRigVMAssetEditorData* InEditorData, FRigVMGraphFunctionHeaderArray& OutExports)
 {
-	const FString TagValue = InAsset.GetTagValueRef<FString>(UE::AnimNext::ExportsAnimNextAssetRegistryTag);
-	
-	bool bContainsFunctions = false;
-	FAnimNextAssetRegistryExports AssetExports;
-	if (FAnimNextAssetRegistryExports::StaticStruct()->ImportText(*TagValue, &AssetExports, nullptr, PPF_None, nullptr, FAnimNextAssetRegistryExports::StaticStruct()->GetName()) != nullptr)
+	for (const FRigVMGraphFunctionData& FunctionData : InEditorData->GraphFunctionStore.PublicFunctions)
 	{
-		if (AssetExports.PublicHeaders.Num() > 0)
+		if (FunctionData.CompilationData.IsValid())
 		{
-			OutExports = MoveTemp(AssetExports);
-			bContainsFunctions = true;
+			OutExports.Headers.Add(FunctionData.Header);
 		}
 	}
+}
 
-	return bContainsFunctions;
+void FUtils::GetAssetPrivateFunctions(const UAnimNextRigVMAssetEditorData* InEditorData, FRigVMGraphFunctionHeaderArray& OutExports)
+{
+	for (const FRigVMGraphFunctionData& FunctionData : InEditorData->GraphFunctionStore.PrivateFunctions)
+	{
+		// Note: We dont check compilation data here as private functions are not compiled if they are not referenced
+		OutExports.Headers.Add(FunctionData.Header);
+	}
+}
+
+bool FUtils::GetExportedFunctionsForAsset(const FAssetData& InAsset, FName Tag, FRigVMGraphFunctionHeaderArray& OutExports)
+{
+	const FString TagValue = InAsset.GetTagValueRef<FString>(Tag);
+	const FArrayProperty* HeadersProperty = CastField<FArrayProperty>(FRigVMGraphFunctionHeaderArray::StaticStruct()->FindPropertyByName(TEXT("Headers")));
+	HeadersProperty->ImportText_Direct(*TagValue, &OutExports, nullptr, EPropertyPortFlags::PPF_None);
+	return OutExports.Headers.Num() > 0;
 }
 
 bool FUtils::GetExportedFunctionsFromAssetRegistry(FName Tag, TMap<FAssetData, FRigVMGraphFunctionHeaderArray>& OutExports)
@@ -776,7 +901,8 @@ bool FUtils::GetExportedFunctionsFromAssetRegistry(FName Tag, TMap<FAssetData, F
 		{
 			if (AssetExports.Headers.Num() > 0)
 			{
-				OutExports.Add(Asset, MoveTemp(AssetExports));
+				FRigVMGraphFunctionHeaderArray& AssetArray = OutExports.FindOrAdd(Asset);
+				AssetArray.Headers.Append(MoveTemp(AssetExports.Headers));
 			}
 		}
 	}
@@ -835,7 +961,7 @@ void FUtils::GetAssetVariables(const UAnimNextRigVMAssetEditorData* InEditorData
 	}
 }
 
-void FUtils::GetAssetOutlinerItems(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports)
+void FUtils::GetAssetOutlinerItems(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FAssetRegistryTagsContext Context)
 {
 	FWorkspaceOutlinerItemExport AssetIdentifier = FWorkspaceOutlinerItemExport(EditorData->GetOuter()->GetFName(), EditorData->GetOuter());
 	for(UAnimNextRigVMAssetEntry* Entry : EditorData->Entries)
@@ -846,7 +972,7 @@ void FUtils::GetAssetOutlinerItems(const UAnimNextRigVMAssetEditorData* EditorDa
 			{
 				if (URigVMEdGraph* RigVMEdGraph = GraphInterface->GetEdGraph())
 				{
-					CreateSubGraphsOutlinerItemsRecursive(EditorData, OutExports, AssetIdentifier, RigVMEdGraph);
+					CreateSubGraphsOutlinerItemsRecursive(EditorData, OutExports, AssetIdentifier, INDEX_NONE, RigVMEdGraph, Context);
 				}
 			}
 			else
@@ -855,25 +981,92 @@ void FUtils::GetAssetOutlinerItems(const UAnimNextRigVMAssetEditorData* EditorDa
 
 				Export.GetData().InitializeAsScriptStruct(FAnimNextGraphOutlinerData::StaticStruct());
 				FAnimNextGraphOutlinerData& GraphData = Export.GetData().GetMutable<FAnimNextGraphOutlinerData>();
-				GraphData.Entry = Entry;
-				GraphData.GraphInterface = GraphInterface->_getUObject();
+				GraphData.SoftEntryPtr = Entry;
 
 				if (URigVMEdGraph* RigVMEdGraph = GraphInterface->GetEdGraph())
 				{
-					CreateSubGraphsOutlinerItemsRecursive(EditorData, OutExports, Export, RigVMEdGraph);
+					int32 ExportIndex = OutExports.Exports.Num() - 1;
+					CreateSubGraphsOutlinerItemsRecursive(EditorData, OutExports, AssetIdentifier, ExportIndex, RigVMEdGraph, Context);
 				}
 			}
 		}
 	}
 
-	//CreateFunctionLibraryOutlinerItemsRecursive(EditorData, OutExports, AssetIdentifier, EditorData->GetRigVMGraphFunctionStore()->PublicFunctions, EditorData->GetRigVMGraphFunctionStore()->PrivateFunctions);
+	CreateFunctionLibraryOutlinerItemsRecursive(EditorData, OutExports, AssetIdentifier, INDEX_NONE, EditorData->GetRigVMGraphFunctionStore()->PublicFunctions, EditorData->GetRigVMGraphFunctionStore()->PrivateFunctions);
 }
 
-void FUtils::CreateSubGraphsOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& ParentExport, URigVMEdGraph* RigVMEdGraph)
+void ProcessPinAssetReferences(const URigVMPin* InPin, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& RootExport, int32 ParentExportIndex)
+{
+	if (InPin)
+	{
+		const UObject* TypeObject = InPin->GetCPPTypeObject();
+		if (Cast<UClass>(TypeObject))
+		{
+			const FSoftObjectPath ObjectPath(InPin->GetDefaultValue());
+			if (ObjectPath.IsValid())
+			{
+				// Only add export if object is loaded, or the path actually points to an asset
+				FAssetData ReferenceAssetData;
+				if (ObjectPath.ResolveObject() || IAssetRegistry::GetChecked().TryGetAssetByObjectPath(ObjectPath, ReferenceAssetData) == UE::AssetRegistry::EExists::Exists)
+				{
+					FWorkspaceOutlinerItemExport& ParentExport = ParentExportIndex == INDEX_NONE ? RootExport : OutExports.Exports[ParentExportIndex];
+					FWorkspaceOutlinerItemExport& ReferenceExport = OutExports.Exports.Add_GetRef(FWorkspaceOutlinerItemExport(FName(ObjectPath.ToString()), ParentExport));
+					ReferenceExport.GetData().InitializeAs<FWorkspaceOutlinerAssetReferenceItemData>();
+					ReferenceExport.GetData().GetMutable<FWorkspaceOutlinerAssetReferenceItemData>().ReferredObjectPath = ObjectPath;
+				}
+			}
+		}
+
+		for (const URigVMPin* SubPin : InPin->GetSubPins())
+		{
+			ProcessPinAssetReferences(SubPin, OutExports, RootExport, ParentExportIndex);
+		}
+	}
+	
+}
+
+void FUtils::CreateSubGraphsOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& RootExport, int32 ParentExportIndex, URigVMEdGraph* RigVMEdGraph, FAssetRegistryTagsContext Context)
 {
 	if (RigVMEdGraph == nullptr)
 	{
 		return;
+	}
+
+	// Handle pin asset references (disabled during save as GetMetaData can cause StaticFindFast calls which is prohibited during save)
+	if (!Context.IsSaving())
+	{
+		for (const TObjectPtr<class UEdGraphNode>& Node : RigVMEdGraph->Nodes)
+		{
+			if (URigVMEdGraphNode* RigVMEdNode = Cast<URigVMEdGraphNode>(Node))
+			{
+				if (URigVMTemplateNode* TemplateRigVMNode = Cast<URigVMTemplateNode>(RigVMEdNode->GetModelNode()))
+				{
+					if (TemplateRigVMNode->GetScriptStruct() && TemplateRigVMNode->GetScriptStruct()->IsChildOf(FRigUnit_AnimNextBase::StaticStruct()))
+					{
+						for (URigVMPin* ModelPin : TemplateRigVMNode->GetPins())
+						{
+							if (ModelPin->GetDirection() == ERigVMPinDirection::Input)
+							{
+								auto HandlePin = [&OutExports, &RootExport, ParentExportIndex](const URigVMPin* InPin)
+								{
+									if (InPin->GetMetaData(TEXT("ExportAsReference")) == TEXT("true"))
+									{
+										ProcessPinAssetReferences(InPin, OutExports, RootExport, ParentExportIndex);
+									}										
+								};
+								
+								HandlePin(ModelPin);
+								
+								for (URigVMPin* TraitPin : ModelPin->GetSubPins())
+								{									
+									HandlePin(TraitPin);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 
 	// ---- Collapsed graphs ---
@@ -886,13 +1079,15 @@ void FUtils::CreateSubGraphsOutlinerItemsRecursive(const UAnimNextRigVMAssetEdit
 			{
 				URigVMCollapseNode* CollapseNode = CastChecked<URigVMCollapseNode>(EditorObject->GetModel()->GetOuter());
 
+				FWorkspaceOutlinerItemExport& ParentExport = ParentExportIndex == INDEX_NONE ? RootExport : OutExports.Exports[ParentExportIndex];
 				FWorkspaceOutlinerItemExport& Export = OutExports.Exports.Add_GetRef(FWorkspaceOutlinerItemExport(CollapseNode->GetFName(), ParentExport));
 				Export.GetData().InitializeAsScriptStruct(FAnimNextCollapseGraphOutlinerData::StaticStruct());
 			
 				FAnimNextCollapseGraphOutlinerData& FnGraphData = Export.GetData().GetMutable<FAnimNextCollapseGraphOutlinerData>();
-				FnGraphData.EditorObject = EditorObject;
+				FnGraphData.SoftEditorObject = EditorObject;
 
-				CreateSubGraphsOutlinerItemsRecursive(EditorData, OutExports, Export, EditorObject);
+				int32 ExportIndex = OutExports.Exports.Num() - 1;
+				CreateSubGraphsOutlinerItemsRecursive(EditorData, OutExports, RootExport, ExportIndex, EditorObject, Context);
 			}
 		}
 	}
@@ -905,26 +1100,25 @@ void FUtils::CreateSubGraphsOutlinerItemsRecursive(const UAnimNextRigVMAssetEdit
 	{
 		if (URigVMFunctionReferenceNode* FunctionReferenceNode = Cast<URigVMFunctionReferenceNode>(EdNode->GetModelNode()))
 		{
-			if (URigVMLibraryNode* ReferencedNode = Cast<URigVMLibraryNode>(FunctionReferenceNode->GetReferencedFunctionHeader().LibraryPointer.GetNodeSoftPath().ResolveObject()))
+			// Only export referenced functions which are part of same outer
+			const FRigVMGraphFunctionIdentifier FunctionIdentifier = FunctionReferenceNode->GetFunctionIdentifier();
+			if (FunctionIdentifier.HostObject == FSoftObjectPath(EditorData))
 			{
-				if (URigVMGraph* ContainedGraph = ReferencedNode->GetContainedGraph())
+				const URigVMLibraryNode* FunctionNode = EditorData->RigVMClient.GetFunctionLibrary()->FindFunction(FunctionIdentifier.GetFunctionFName());
+				if (URigVMGraph* ContainedGraph = FunctionNode->GetContainedGraph())
 				{
-					if (EditorData->GetEditorObjectForRigVMGraph(ContainedGraph) == nullptr)
-					{
-						continue; // Do not show references to other assets functions in the outliner
-					}
-
-					FWorkspaceOutlinerItemExport& Export = OutExports.Exports.Add_GetRef(FWorkspaceOutlinerItemExport(ReferencedNode->GetFName(), ParentExport));
-
+					FWorkspaceOutlinerItemExport& ParentExport = ParentExportIndex == INDEX_NONE ? RootExport : OutExports.Exports[ParentExportIndex];
+					FWorkspaceOutlinerItemExport& Export = OutExports.Exports.Add_GetRef(FWorkspaceOutlinerItemExport(FunctionNode->GetFName(), ParentExport));
 					Export.GetData().InitializeAsScriptStruct(FAnimNextGraphFunctionOutlinerData::StaticStruct());
 					FAnimNextGraphFunctionOutlinerData& FnGraphData = Export.GetData().GetMutable<FAnimNextGraphFunctionOutlinerData>();
 
 					if (URigVMEdGraph* ContainedEdGraph = Cast<URigVMEdGraph>(EditorData->GetEditorObjectForRigVMGraph(ContainedGraph)))
 					{
-						FnGraphData.EditorObject = ContainedEdGraph;
-						FnGraphData.EdGraphNode = EdNode;
+						FnGraphData.SoftEditorObject = ContainedEdGraph;
+						FnGraphData.SoftEdGraphNode = EdNode;
 						
-						CreateSubGraphsOutlinerItemsRecursive(EditorData, OutExports, Export, ContainedEdGraph);
+						int32 ExportIndex = OutExports.Exports.Num() - 1;
+						CreateSubGraphsOutlinerItemsRecursive(EditorData, OutExports, RootExport, ExportIndex, ContainedEdGraph, Context);
 					}
 				}
 			}
@@ -932,32 +1126,32 @@ void FUtils::CreateSubGraphsOutlinerItemsRecursive(const UAnimNextRigVMAssetEdit
 	}
 }
 
-void FUtils::CreateFunctionLibraryOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& ParentExport, const TArray<FRigVMGraphFunctionData>& PublicFunctions, const TArray<FRigVMGraphFunctionData>& PrivateFunctions)
+void FUtils::CreateFunctionLibraryOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& RootExport, int32 ParentExportIndex, const TArray<FRigVMGraphFunctionData>& PublicFunctions, const TArray<FRigVMGraphFunctionData>& PrivateFunctions)
 {
 	if (PrivateFunctions.Num() > 0 || PublicFunctions.Num() > 0)
 	{
-		FWorkspaceOutlinerItemExport& Export = OutExports.Exports.Add_GetRef(FWorkspaceOutlinerItemExport(*GetFunctionLibraryDisplayName().ToString(), ParentExport));
-
-		CreateFunctionsOutlinerItemsRecursive(EditorData, OutExports, Export, PrivateFunctions, false);
-		CreateFunctionsOutlinerItemsRecursive(EditorData, OutExports, Export, PublicFunctions, true);
+		CreateFunctionsOutlinerItemsRecursive(EditorData, OutExports, RootExport, ParentExportIndex, PrivateFunctions, false);
+		CreateFunctionsOutlinerItemsRecursive(EditorData, OutExports, RootExport, ParentExportIndex, PublicFunctions, true);
 	}
 }
 
-void FUtils::CreateFunctionsOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& ParentExport, const TArray<FRigVMGraphFunctionData>& Functions, bool bPublicFunctions)
+void FUtils::CreateFunctionsOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& RootExport, int32 ParentExportIndex, const TArray<FRigVMGraphFunctionData>& Functions, bool bPublicFunctions)
 {
 	for (const FRigVMGraphFunctionData& FunctionData : Functions)
 	{
-		if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(FunctionData.Header.LibraryPointer.GetNodeSoftPath().ResolveObject()))
+		const URigVMLibraryNode* FunctionNode = EditorData->RigVMClient.GetFunctionLibrary()->FindFunction(FunctionData.Header.LibraryPointer.GetFunctionFName());
+		if (FunctionNode)
 		{
-			if (URigVMGraph* ContainedModelGraph = LibraryNode->GetContainedGraph())
+			if (URigVMGraph* ContainedModelGraph = FunctionNode->GetContainedGraph())
 			{
 				if (URigVMEdGraph* EditorObject = Cast<URigVMEdGraph>(EditorData->GetEditorObjectForRigVMGraph(ContainedModelGraph)))
 				{
+					FWorkspaceOutlinerItemExport& ParentExport = ParentExportIndex == INDEX_NONE ? RootExport : OutExports.Exports[ParentExportIndex];
 					FWorkspaceOutlinerItemExport& Export = OutExports.Exports.Add_GetRef(FWorkspaceOutlinerItemExport(FunctionData.Header.Name, ParentExport));
 
 					Export.GetData().InitializeAsScriptStruct(FAnimNextGraphFunctionOutlinerData::StaticStruct());
 					FAnimNextGraphFunctionOutlinerData& FnGraphData = Export.GetData().GetMutable<FAnimNextGraphFunctionOutlinerData>();
-					FnGraphData.EditorObject = EditorObject;
+					FnGraphData.SoftEditorObject = EditorObject;
 				}
 			}
 		}
@@ -1004,6 +1198,18 @@ void FUtils::OpenProgrammaticGraphs(UAnimNextRigVMAssetEditorData* EditorData, c
 	}
 }
 #endif // WITH_EDITOR
+
+FString FUtils::MakeFunctionWrapperVariableName(FName InFunctionName, FName InVariableName)
+{
+	// We assume the function name is enough for variable name uniqueness in this graph (We don't yet desire global uniqueness).
+	return TEXT("__InternalVar_") + InFunctionName.ToString() + "_" + InVariableName.ToString();
+}
+
+FString FUtils::MakeFunctionWrapperEventName(FName InFunctionName)
+{
+	return TEXT("__InternalCall_") + InFunctionName.ToString();
+}
+
 }
 
 #undef LOCTEXT_NAMESPACE

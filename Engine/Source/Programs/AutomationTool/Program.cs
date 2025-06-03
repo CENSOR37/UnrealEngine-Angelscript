@@ -425,12 +425,12 @@ namespace AutomationToolDriver
 			try
 			{
 				// Set the working directory to the Unreal root directory
-				Environment.CurrentDirectory = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().GetOriginalLocation()), "..", "..", "..", ".."));
+				DirectoryReference.SetCurrentDirectory(Unreal.RootDirectory);
 
 				// Ensure we can resolve any external assemblies as necessary.
-				string PathToBinariesDotNET = Path.GetDirectoryName(Assembly.GetEntryAssembly().GetOriginalLocation());
-				AssemblyUtils.InstallAssemblyResolver(PathToBinariesDotNET);
-				AssemblyUtils.InstallRecursiveAssemblyResolver(PathToBinariesDotNET);
+				DirectoryReference AutomationToolLocation = new DirectoryReference(Path.GetDirectoryName(Assembly.GetEntryAssembly().GetOriginalLocation()));
+				AssemblyUtils.InstallAssemblyResolver(AutomationToolLocation.FullName);
+				AssemblyUtils.InstallRecursiveAssemblyResolver(AutomationToolLocation.FullName);
 
 				// Log the operating environment. Since we usually compile to AnyCPU, we may be executed using different system paths under WOW64.
 				Logger.LogDebug("Running on {Platform} as a {Bitness}-bit process.", RuntimePlatform.Current.ToString(), Environment.Is64BitProcess ? 64 : 32);
@@ -458,6 +458,14 @@ namespace AutomationToolDriver
             }
             finally
             {
+				// If there was an error before a log writer was attached, do so now
+				if (!Log.HasFileWriter() && ReturnCode != ExitCode.Success)
+				{
+					FileReference errorLogFile = FileReference.Combine(Unreal.WritableEngineDirectory, "Programs/AutomationTool/Saved/Logs/ErrorLog.txt");
+					Log.AddFileWriterWithoutBackup("UnhandledFileLogListener", errorLogFile);
+					Logger.LogError("AutomationTool encountered an error before a log file was set, see '{File}' for more details", errorLogFile);
+				}
+
 				// Write the exit code
                 Logger.LogInformation("AutomationTool executed for {Time}", Timer.Elapsed.ToString("h'h 'm'm 's's'"));
                 Logger.LogInformation("AutomationTool exiting with ExitCode={ExitCode} ({ExitReason})", (int)ReturnCode, ReturnCode);
@@ -486,7 +494,7 @@ namespace AutomationToolDriver
 					Rules.RulesFileType.AutomationModule, ScriptsForProject, AdditionalScriptDirs, bForceCompile, bNoCompile, bUseBuildRecords, 
 					out bBuildSuccess, (int Count) =>
                     {
-						Logger.LogInformation("Building {Count} projects (see Log 'Engine/Programs/AutomationTool/Saved/Logs/Log.txt' for more details)", Count);
+						Logger.LogInformation("Building {Count} projects...", Count);
 					},
 					Log.Logger);
 
@@ -503,6 +511,7 @@ namespace AutomationToolDriver
 
 			// Load AutomationUtils.Automation.dll
 			FileReference AssemblyPath = ScriptModuleAssemblyPaths.FirstOrDefault(x => x.GetFileNameWithoutExtension().Contains("AutomationUtils.Automation"));
+			AssemblyUtils.InstallRecursiveAssemblyResolver(AssemblyPath.Directory.FullName);
 			Assembly AutomationUtilsAssembly = AssemblyPath != null ? Assembly.LoadFrom(AssemblyPath.FullName) : null;
 
 			if (AutomationUtilsAssembly == null)

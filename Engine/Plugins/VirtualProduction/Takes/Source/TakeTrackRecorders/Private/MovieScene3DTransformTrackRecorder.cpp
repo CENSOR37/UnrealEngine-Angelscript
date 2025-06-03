@@ -158,6 +158,10 @@ void UMovieScene3DTransformTrackRecorder::FinalizeTrackImpl()
 				}
 			}
 		}
+		else if (BufferedTransforms.Times.Num() > 0)
+		{
+			BufferedTransforms.PostMultTransform(OwningTakeRecorderSource->GetTrackRecorderSettings().TransformOrigin.Inverse());
+		}
 	}
 
  	// Try to 're-wind' rotations that look like axis flips
@@ -235,7 +239,7 @@ void UMovieScene3DTransformTrackRecorder::FinalizeTrackImpl()
  		FirstTransform.SetScale3D(FVector(BufferedTransforms.ScaleX[0], BufferedTransforms.ScaleY[0], BufferedTransforms.ScaleZ[0]));
  	}
  
- 	BufferedTransforms = FBufferedTransformKeys();
+ 	BufferedTransforms = UE::TrackRecorders::FBufferedTransformKeys();
  
  	SlowTask.EnterProgressFrame();
  
@@ -480,7 +484,7 @@ void UMovieScene3DTransformTrackRecorder::PostProcessAnimationData(UMovieSceneAn
 	if (AnimTrackRecorder->RootWasRemoved())
 	{
 		//Get All Animation Keys
-		FBufferedTransformKeys  AnimationKeys;
+		UE::TrackRecorders::FBufferedTransformKeys  AnimationKeys;
 
 		USkeletalMeshComponent* SkeletalMeshComponent = AnimTrackRecorder->GetSkeletalMeshComponent();
 		bool bLayerCurrentBuffered = false;

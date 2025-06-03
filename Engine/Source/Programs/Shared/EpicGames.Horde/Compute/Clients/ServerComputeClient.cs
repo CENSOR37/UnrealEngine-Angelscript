@@ -11,6 +11,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.Core;
+using EpicGames.Horde.Agents;
 using EpicGames.Horde.Compute.Transports;
 using Microsoft.Extensions.Logging;
 
@@ -294,7 +295,7 @@ namespace EpicGames.Horde.Compute.Clients
 
 				if (httpResponse.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.TooManyRequests)
 				{
-					_logger.LogDebug("No compute resource is available");
+					_logger.LogDebug("No compute resource is available. Reason: {Reason}", await httpResponse.Content.ReadAsStringAsync(cancellationToken));
 					yield break;
 				}
 
@@ -342,31 +343,52 @@ namespace EpicGames.Horde.Compute.Clients
 					throw new InvalidOperationException();
 				}
 			}
-
-			string agentAddress = $"{response.Ip}:{response.Port}";
-
+			
+			string nonce = response.Nonce;
+			nonce = nonce.Length <= 8 ? nonce : $"{nonce[..4]}...{nonce[^4..]}"; // Trim large nonce strings
+			
+			(string host, int port) agentAddress = (response.Ip, response.Port); // Canonical address of agent not accounting for relays
+			(string host, int port) connectionAddress = agentAddress; // De facto address of agent, accounting for relays
+			if (response.ConnectionMode == ConnectionMode.Relay && !String.IsNullOrEmpty(response.ConnectionAddress))
+			{
+				agentAddress.port = response.Ports[ConnectionMetadataPort.ComputeId].AgentPort;
+				connectionAddress = (response.ConnectionAddress, response.Ports[ConnectionMetadataPort.ComputeId].Port);
+			}
+			
 			// Connect to the remote machine
-			using Socket socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-
-			workerLogger.LogDebug("Connecting to {AgentId} at {AgentAddress} ({ConnectionType} via {ConnectionAddress}) with nonce {Nonce} and encryption {Encryption}...",
-				response.AgentId, agentAddress, response.ConnectionMode, response.ConnectionAddress ?? "None", response.Nonce, response.Encryption);
+			using Socket socket = new (SocketType.Stream, ProtocolType.Tcp);
+			
+			workerLogger.LogDebug(
+				"Connecting to {AgentId}. Agent={AgentHost}:{AgentPort} Connection={ConnectionMode}/{ConnectionHost}:{ConnectionPort} Encryption={Encryption} LeaseId={LeaseId} Requirements={Requirements} PublicIp={PublicIp} Nonce={Nonce}",
+				response.AgentId,
+				agentAddress.host,
+				agentAddress.port,
+				response.ConnectionMode,
+				connectionAddress.host,
+				connectionAddress.port,
+				response.Encryption,
+				response.LeaseId,
+				request.Requirements,
+				request.Connection?.ClientPublicIp,
+				nonce);
+			
 			try
 			{
 				switch (response.ConnectionMode)
 				{
 					case ConnectionMode.Direct:
-						await socket.ConnectAsync(IPAddress.Parse(response.Ip), response.Port, cancellationToken);
+						await socket.ConnectAsync(connectionAddress.host, connectionAddress.port, cancellationToken);
 						break;
 
 					case ConnectionMode.Tunnel when !String.IsNullOrEmpty(response.ConnectionAddress):
-						(string host, int port) = ParseHostPort(response.ConnectionAddress);
-						await socket.ConnectAsync(host, port, cancellationToken);
+						(connectionAddress.host, connectionAddress.port) = ParseHostPort(response.ConnectionAddress);
+						await socket.ConnectAsync(connectionAddress.host, connectionAddress.port, cancellationToken);
 						await TunnelHandshakeAsync(socket, response, cancellationToken);
 						break;
 
 					case ConnectionMode.Relay when !String.IsNullOrEmpty(response.ConnectionAddress):
 						response.Ip = response.ConnectionAddress;
-						await socket.ConnectAsync(IPAddress.Parse(response.ConnectionAddress), response.Ports[ConnectionMetadataPort.ComputeId].Port, cancellationToken);
+						await ConnectWithRetryAsync(socket, connectionAddress.host, connectionAddress.port, TimeSpan.FromSeconds(5), 3, cancellationToken);
 						break;
 
 					default:
@@ -375,17 +397,51 @@ namespace EpicGames.Horde.Compute.Clients
 			}
 			catch (SocketException se)
 			{
-				throw new ServerComputeClientException($"Unable to connect to {agentAddress}", se);
+				throw new ServerComputeClientException($"Unable to connect to {connectionAddress.host}:{connectionAddress.port} with mode {response.ConnectionMode}", se);
 			}
 
 			// Send the nonce
-			byte[] nonce = StringUtils.ParseHexString(response.Nonce);
-			await socket.SendMessageAsync(nonce, SocketFlags.None, cancellationToken);
+			byte[] nonceData = StringUtils.ParseHexString(response.Nonce);
+			await socket.SendMessageAsync(nonceData, SocketFlags.None, cancellationToken);
 			workerLogger.LogInformation("Connected to {AgentId} ({Ip}) under lease {LeaseId} (agent version: {AgentVersion})", response.AgentId, response.Ip, response.LeaseId, response.AgentVersion ?? "unknown");
-
+			
+			response.Properties = [..response.Properties, $"{KnownPropertyNames.LeaseId}={response.LeaseId}"];
 			await using ComputeTransport transport = await CreateTransportAsync(socket, response, cancellationToken);
 			await using RemoteComputeSocket computeSocket = new(transport, (ComputeProtocol)response.Protocol, workerLogger);
 			yield return new LeaseInfo(response.ClusterId, response.Properties, response.AssignedResources, computeSocket, response.Ip, response.ConnectionMode, response.Ports);
+		}
+		
+		private async Task ConnectWithRetryAsync(Socket socket, string host, int port, TimeSpan timeout, int maxRetries, CancellationToken cancellationToken)
+		{
+			TimeSpan retryDelay = TimeSpan.FromSeconds(1);
+			for (int attempt = 1; attempt <= maxRetries; attempt++)
+			{
+				try
+				{
+					using CancellationTokenSource timeoutCts = new (timeout);
+					using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, cancellationToken);
+					await socket.ConnectAsync(host, port, linkedCts.Token);
+					return;
+				}
+				catch (OperationCanceledException)
+				{
+					if (attempt == maxRetries)
+					{
+						throw new TimeoutException($"Failed to connect {host}:{port} after {maxRetries} attempts");
+					}
+				}
+				catch (SocketException se)
+				{
+					if (attempt == maxRetries)
+					{
+						throw;
+					}
+					_logger.LogInformation("Unable to connect to {Host}:{Port} within {Timeout} ms. Error code: {Error}. Waiting {RetryDelay} ms before retrying...",
+						host, port, (int)timeout.TotalMilliseconds, se.SocketErrorCode, (int)retryDelay.TotalMilliseconds);
+				}
+				
+				await Task.Delay(retryDelay, cancellationToken);
+			}
 		}
 
 		private static async Task<ComputeTransport> CreateTransportAsync(Socket socket, AssignComputeResponse response, CancellationToken cancellationToken)

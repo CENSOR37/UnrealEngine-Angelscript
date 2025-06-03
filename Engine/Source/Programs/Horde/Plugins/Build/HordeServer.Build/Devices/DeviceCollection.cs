@@ -159,6 +159,24 @@ namespace HordeServer.Devices
 			public DateTime? MaintenanceTimeUtc { get; set; }
 
 			/// <summary>
+			/// The time the last clean started,
+			/// </summary>
+			[BsonIgnoreIfNull]
+			public DateTime? CleanStartTimeUtc { get; set; }
+
+			/// <summary>
+			/// The time the least clean finished
+			/// </summary>
+			[BsonIgnoreIfNull]
+			public DateTime? CleanFinishTimeUtc { get; set; }
+
+			/// <summary>
+			/// Whether a clean is required
+			/// </summary>
+			[BsonIgnoreIfNull]
+			public bool? CleanRequired { get; set; }
+
+			/// <summary>
 			///  The last time this device was reserved, used to cycle devices for reservations
 			/// </summary>
 			[BsonIgnoreIfNull]
@@ -519,17 +537,20 @@ namespace HordeServer.Devices
 			{
 				updates.Add(updateBuilder.Set(x => x.CheckOutTime, DateTime.UtcNow));
 				updates.Add(updateBuilder.Set(x => x.CheckoutExpiringNotificationSent, false));
+				updates.Add(updateBuilder.Set(x => x.CleanRequired, false));
 			}
 			else
 			{
 				updates.Add(updateBuilder.Set(x => x.CheckoutExpiringNotificationSent, true));
+				// Mark device as needing cleaning
+				updates.Add(updateBuilder.Set(x => x.CleanRequired, true));
 			}
 
 			await _devices.FindOneAndUpdateAsync<DeviceDocument>(x => x.Id == deviceId, updateBuilder.Combine(updates));
 		}
 
 		/// <inheritdoc/>
-		public async Task UpdateDeviceAsync(DeviceId deviceId, DevicePoolId? newPoolId, string? newName, string? newAddress, string? newModelId, string? newNotes, bool? newEnabled, bool? newProblem, bool? newMaintenance, UserId? modifiedByUserId = null)
+		public async Task UpdateDeviceAsync(DeviceId deviceId, DevicePoolId? newPoolId, string? newName, string? newAddress, string? newModelId, string? newNotes, bool? newEnabled, bool? newProblem, bool? newMaintenance, UserId? modifiedByUserId = null, string? message = null)
 		{
 			UpdateDefinitionBuilder<DeviceDocument> updateBuilder = Builders<DeviceDocument>.Update;
 			List<UpdateDefinition<DeviceDocument>> updates = new List<UpdateDefinition<DeviceDocument>>();
@@ -679,11 +700,6 @@ namespace HordeServer.Devices
 					problemTime = utcNow;
 				}
 
-				if (log && problemTime != null && current!.ProblemTimeUtc != problemTime)
-				{
-					logger.LogInformation("Device reported a problem");
-				}
-
 				updates.Add(updateBuilder.Set(x => x.ProblemTimeUtc, problemTime));
 			}
 
@@ -734,9 +750,76 @@ namespace HordeServer.Devices
 				IDeviceReservation? reservation = await TryGetDeviceReservationAsync(deviceId);
 				if (reservation != null)
 				{
+					if (log)
+					{
+						 logger.LogInformation("Device reported a problem in step: {StepName} - job {JobId}, step {StepId})", reservation.StepName ?? "Unknown Step", reservation.JobId ?? "Unknown Job Id", reservation.StepId ?? "Unknown Step Id");
+					}
+
 					UpdateDefinition<DeviceTelemetryDocument> update = Builders<DeviceTelemetryDocument>.Update.Set(x => x.ProblemTimeUtc, utcNow);
 					await _deviceTelemetry.FindOneAndUpdateAsync(t => t.ReservationId == reservation.Id && t.DeviceId == deviceId, update);
 				}
+				else
+				{
+					if (log)
+					{
+						logger.LogInformation("Device reported a problem without reservation information");
+					}
+				}
+			}
+
+			if (message != null)
+			{
+				if (log)
+				{
+					logger.LogInformation("{Message}", message);
+				}
+			}
+		}
+
+		/// <inheritdoc/>
+		public async Task UpdateDeviceCleaningAsync(DeviceId deviceId, bool? cleaning = null, bool? cleanRequired = null)
+		{
+			UpdateDefinitionBuilder<DeviceDocument> updateBuilder = Builders<DeviceDocument>.Update;
+			List<UpdateDefinition<DeviceDocument>> updates = new List<UpdateDefinition<DeviceDocument>>();
+						
+			IDevice? current = await _devices.Find<DeviceDocument>(x => x.Id == deviceId).FirstOrDefaultAsync();
+
+			if (current == null)
+			{
+				_logger.LogInformation("Device cleaning updated for non-existant {DeviceId}", deviceId.ToString());
+				return;
+			}
+
+			DateTime utcNow = DateTime.UtcNow;
+
+			IAuditLogChannel<DeviceId> logger = GetDeviceLogger(deviceId);
+
+			if (cleaning.HasValue)
+			{
+				if (cleaning.Value)
+				{
+					logger.LogInformation("Starting Clean");
+					updates.Add(updateBuilder.Set(x => x.CleanStartTimeUtc, utcNow));
+					updates.Add(updateBuilder.Set(x => x.CleanFinishTimeUtc, null));
+					updates.Add(updateBuilder.Set(x => x.CleanRequired, false));
+				}				
+				else
+				{
+					logger.LogInformation("Finished Clean");
+					updates.Add(updateBuilder.Set(x => x.CleanFinishTimeUtc, utcNow));
+					updates.Add(updateBuilder.Set(x => x.CleanRequired, false));
+				}
+			}
+
+			if (cleanRequired.HasValue)
+			{
+				logger.LogInformation("Marking as requiring a clean: {CleanRequired}", cleanRequired.Value);
+				updates.Add(updateBuilder.Set(x => x.CleanRequired, cleanRequired.Value));
+			}
+
+			if (updates.Count > 0)
+			{
+				await _devices.FindOneAndUpdateAsync<DeviceDocument>(x => x.Id == deviceId, updateBuilder.Combine(updates));
 			}
 		}
 
@@ -1034,6 +1117,7 @@ namespace HordeServer.Devices
 				deviceUpdates.Add(deviceBuilder.Set(x => x.CheckedOutByUser, null));
 				deviceUpdates.Add(deviceBuilder.Set(x => x.CheckOutTime, null));
 				deviceUpdates.Add(deviceBuilder.Set(x => x.CheckoutExpiringNotificationSent, true));
+				deviceUpdates.Add(deviceBuilder.Set(x => x.CleanRequired, true));
 
 				UpdateResult result = await _devices.UpdateManyAsync(Builders<DeviceDocument>.Filter.In(x => x.Id, expiredDevices.Select(y => y.Id)), deviceBuilder.Combine(deviceUpdates));
 

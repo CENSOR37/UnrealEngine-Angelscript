@@ -8,7 +8,6 @@
 #include "VVMEmergentTypeCreator.h"
 #include "VVMGlobalTrivialEmergentTypePtr.h"
 #include "VVMType.h"
-#include "VVMTypeCreator.h"
 #include "VVMUniqueCreator.h"
 
 namespace Verse
@@ -16,45 +15,10 @@ namespace Verse
 
 struct VInt;
 
-// Array, fix number of elements, each with its own type
-// No type information for the parts here.
-struct VTypeArray : VType
-{
-	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VType);
-	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
-
-	uint32 Size;
-
-	static VTypeArray* New(FAllocationContext Context, uint32 S)
-	{
-		return new (Context.AllocateFastCell(sizeof(VTypeArray))) VTypeArray(Context, S);
-	}
-	static bool Equals(const VType& Type, uint32 S)
-	{
-		if (Type.IsA<VTypeArray>())
-		{
-			const VTypeArray& Other = Type.StaticCast<VTypeArray>();
-			return Other.Size == S;
-		}
-		return false;
-	}
-
-	uint32 Num() const
-	{
-		return Size;
-	}
-
-private:
-	explicit VTypeArray(FAllocationContext& Context, uint32 S)
-		: VType(Context, &GlobalTrivialEmergentType.Get(Context))
-		, Size(S)
-	{
-	}
-};
-
 struct VArray : VArrayBase
 {
 	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VArrayBase);
+	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
 	static VArray& Concat(FRunningContext Context, VArrayBase& Lhs, VArrayBase& Rhs);
 
@@ -76,23 +40,27 @@ struct VArray : VArrayBase
 
 	static VArray& New(FAllocationContext Context, FUtf8StringView String)
 	{
-		return *new (Context.AllocateFastCell(sizeof(VArray))) VArray(Context, String,
-			VEmergentTypeCreator::GetOrCreate(Context, VTypeCreator::GetOrCreate<VTypeArray>(Context, String.Len()), &StaticCppClassInfo));
+		return *new (Context.AllocateFastCell(sizeof(VArray))) VArray(Context, String, &GlobalTrivialEmergentType.Get(Context));
 	}
 
-	static void SerializeImpl(VArray*& This, FAllocationContext Context, FAbstractVisitor& Visitor) { Serialize(This, Context, Visitor); }
+	static VArray& New(FAllocationContext Context)
+	{
+		return VArray::New(Context, 0, EArrayType::None);
+	}
+
+	static void SerializeLayout(FAllocationContext Context, VArray*& This, FStructuredArchiveVisitor& Visitor) { SerializeLayoutImpl<VArray>(Context, This, Visitor); }
 
 private:
 	friend struct VMutableArray;
 	VArray(FAllocationContext Context, uint32 InNumValues, EArrayType ArrayType)
-		: VArrayBase(Context, InNumValues, ArrayType, VEmergentTypeCreator::GetOrCreate(Context, VTypeCreator::GetOrCreate<VTypeArray>(Context, InNumValues), &StaticCppClassInfo)) {}
+		: VArrayBase(Context, InNumValues, InNumValues, ArrayType, &GlobalTrivialEmergentType.Get(Context)) {}
 
 	VArray(FAllocationContext Context, std::initializer_list<VValue> InitList)
-		: VArrayBase(Context, InitList, VEmergentTypeCreator::GetOrCreate(Context, VTypeCreator::GetOrCreate<VTypeArray>(Context, static_cast<uint32>(InitList.size())), &StaticCppClassInfo)) {}
+		: VArrayBase(Context, InitList, &GlobalTrivialEmergentType.Get(Context)) {}
 
 	template <typename InitIndexFunc, typename = std::enable_if_t<std::is_same_v<VValue, std::invoke_result_t<InitIndexFunc, uint32>>>>
 	VArray(FAllocationContext Context, uint32 InNumValues, InitIndexFunc&& InitFunc)
-		: VArrayBase(Context, InNumValues, InitFunc, VEmergentTypeCreator::GetOrCreate(Context, VTypeCreator::GetOrCreate<VTypeArray>(Context, InNumValues), &StaticCppClassInfo)) {}
+		: VArrayBase(Context, InNumValues, InitFunc, &GlobalTrivialEmergentType.Get(Context)) {}
 
 protected:
 	VArray(FAllocationContext Context, FUtf8StringView String, VEmergentType* Type)

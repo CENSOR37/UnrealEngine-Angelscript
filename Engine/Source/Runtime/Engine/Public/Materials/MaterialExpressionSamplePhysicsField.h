@@ -16,7 +16,9 @@
 UCLASS()
 class UMaterialExpressionSamplePhysicsVectorField : public UMaterialExpression
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
+
+public:
 
 	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to current world position if not specified"))
 	FExpressionInput WorldPosition;
@@ -36,7 +38,6 @@ class UMaterialExpressionSamplePhysicsVectorField : public UMaterialExpression
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 };
@@ -44,7 +45,9 @@ class UMaterialExpressionSamplePhysicsVectorField : public UMaterialExpression
 UCLASS()
 class UMaterialExpressionSamplePhysicsScalarField : public UMaterialExpression
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
+
+public:
 
 	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to current world position if not specified"))
 	FExpressionInput WorldPosition;
@@ -55,7 +58,7 @@ class UMaterialExpressionSamplePhysicsScalarField : public UMaterialExpression
 
 	/** Target Type to be accessed */
 	UPROPERTY(EditAnywhere, Category = "Field Setup", meta = (DisplayName = "Target Type", ShowAsInputPin = "Advanced"))
-	TEnumAsByte<EFieldScalarType> FieldTarget;
+	TEnumAsByte<EFieldScalarType> FieldTarget = EFieldScalarType::Scalar_DynamicConstraint;
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
@@ -64,7 +67,6 @@ class UMaterialExpressionSamplePhysicsScalarField : public UMaterialExpression
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 };
@@ -72,7 +74,9 @@ class UMaterialExpressionSamplePhysicsScalarField : public UMaterialExpression
 UCLASS()
 class UMaterialExpressionSamplePhysicsIntegerField : public UMaterialExpression
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
+
+public:
 
 	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to current world position if not specified"))
 	FExpressionInput WorldPosition;
@@ -83,7 +87,7 @@ class UMaterialExpressionSamplePhysicsIntegerField : public UMaterialExpression
 
 	/** Target Type to be accessed */
 	UPROPERTY(EditAnywhere, Category = "Field Setup", meta = (DisplayName = "Target Type", ShowAsInputPin = "Advanced"))
-	TEnumAsByte<EFieldIntegerType> FieldTarget;
+	TEnumAsByte<EFieldIntegerType> FieldTarget = EFieldIntegerType::Integer_DynamicState;
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
@@ -92,7 +96,6 @@ class UMaterialExpressionSamplePhysicsIntegerField : public UMaterialExpression
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 };

@@ -20,8 +20,8 @@
 #include "Templates/ValueOrError.h"
 
 class FArchive;
-class IAsyncReadFileHandle;
 class IMappedFileHandle;
+class IAsyncReadFileHandle;
 namespace ELogVerbosity { enum Type : uint8; }
 
 /**
@@ -272,23 +272,22 @@ struct FFileJournalData
 	FFileJournalFileHandle JournalHandle = FileJournalFileHandleInvalid;
 	bool bIsValid : 1;
 	bool bIsDirectory : 1;
+	bool bIsReparsePoint : 1;
 };
 
-/** Stores custom error messages from the engine along with an optional system error code that can provider more detailed infomation */
+/** Stores custom error messages from the engine along with an optional system error code that can provider more detailed information */
 class FFileSystemError
 {
 public:
 	FFileSystemError() = delete;
-	UE_NONCOPYABLE(FFileSystemError);
+
+	FFileSystemError(const FFileSystemError&) = delete;
+	FFileSystemError(FFileSystemError&&) = default;	
+	FFileSystemError& operator=(const FFileSystemError&) = delete;
+	FFileSystemError& operator=(FFileSystemError&&) = default;
 
 	explicit FFileSystemError(FString&& InErrorMessage, int32 InSystemErrorCode = 0)
 		: ErrorMessage(MoveTemp(InErrorMessage))
-		, SystemErrorCode(InSystemErrorCode)
-	{
-	}
-
-	explicit FFileSystemError(FStringView InErrorMessage, int32 InSystemErrorCode = 0)
-		: ErrorMessage(InErrorMessage)
 		, SystemErrorCode(InSystemErrorCode)
 	{
 	}
@@ -327,6 +326,10 @@ private:
 
 /** Data structure returned by calls to IPlatformFile::OpenRead */
 using FFileOpenResult = TValueOrError<TUniquePtr<IFileHandle>, FFileSystemError>;
+using FFileOpenAsyncResult = TValueOrError<TUniquePtr<IAsyncReadFileHandle>, FFileSystemError>;
+
+/** Data structure returned by calls to IPlatformFile::OpenMapped */
+using FOpenMappedResult = TValueOrError<TUniquePtr<IMappedFileHandle>, FFileSystemError>;
 
 /**
 * File I/O Interface
@@ -640,6 +643,14 @@ public:
 		ELogVerbosity::Type* OutErrorLevel = nullptr, FString* OutError = nullptr);
 
 	/**
+	* Return the maximum size of the FileJournal for the specified VolumeName, if available, zero otherwise. Optionally returns
+	* a user-displayable string for why the journal is not available and a severity level for the reason. VolumeName 
+	* may be a VolumeName as returned by FileJournalGetVolumeName or any path to a file or directory on the Volume.
+	*/
+	CORE_API virtual uint64 FileJournalGetMaximumSize(const TCHAR* VolumeOrPath = nullptr,
+		ELogVerbosity::Type* OutErrorLevel = nullptr, FString* OutError = nullptr) const;
+
+	/**
 	 * Report the current end of the journal for the given volume, to be used as the StartingJournalEntry
 	 * in FileJournalGetModifiedDirectories. If !FileJournalIsAvaiable for the given volume, sets OutEntryHandle
 	 * to FileJournalEntryHandleInvalid. Returns EFileJournalResult::Success if successful, otherwise an error code
@@ -667,14 +678,14 @@ public:
 	 * 
 	 * @return	false if the directory did not exist or if the visitor returned false.
 	 */
-	CORE_API virtual bool FileJournalIterateDirectory(const TCHAR* Directory, FDirectoryJournalVisitorFunc Visitor);
+	CORE_API virtual bool FileJournalIterateDirectory(const TCHAR* Directory, FDirectoryJournalVisitorFunc Visitor, FString* OutError = nullptr);
 
 	/**
 	 * Return the data for the given path as with GetStatData, but report a FFileJournalData instead, which
 	 * notably includes the FFileJournalFileHandle for the file/directory.
 	 * Check the FFileJournalData::bIsValid member before using the returned data 
 	 */
-	CORE_API virtual FFileJournalData FileJournalGetFileData(const TCHAR* FilenameOrDirectory);
+	CORE_API virtual FFileJournalData FileJournalGetFileData(const TCHAR* FilenameOrDirectory, FString* OutError = nullptr);
 
 	/**
 	 * Query the FileJournal to find a list of all directories on the given volume with files that have been added,
@@ -711,11 +722,19 @@ public:
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	/** Open a file for async reading. This call does not hit the disk or block.
+	* 
+	* @param Flags		Allows specialization of the open operation, @see EReadFlags
+	* @return	The return value will either contain the valid file handle or an error message. @see FFileOpenAsyncResult
+	*/
+	CORE_API virtual FFileOpenAsyncResult OpenAsyncRead(const TCHAR* Filename, EOpenReadFlags Flags);
+
+	/** Open a file for async reading. This call does not hit the disk or block.
 	*
 	* @param Filename file to be opened
+	* @param bAllowWrite (applies to certain platforms only) whether this file is allowed to be written to by other processes. This flag is needed to open files that are currently being written to as well.
 	* @return Close the file by delete'ing the handle. A non-null return value does not mean the file exists, since that may not be determined yet.
 	*/
-	CORE_API virtual IAsyncReadFileHandle* OpenAsyncRead(const TCHAR* Filename);
+	CORE_API virtual IAsyncReadFileHandle* OpenAsyncRead(const TCHAR* Filename, bool bAllowWrite = false);
 
 	/** Controls if the pak precacher should process precache requests.
 	* Requests below this threshold will not get precached. Without this throttle, quite a lot of memory
@@ -728,16 +747,23 @@ public:
 
 	/** Open a file for async reading. This call does hit the disk; it is synchronous open. 
 	*
-	* @param Filename file to be mapped. This doesn't actually map anything, just opens the file.
-	* @return Close the file by delete'ing the handle. A non-null return value does mean the file exists. 
+	* @param Filename		File to be mapped. This doesn't actually map anything, just opens the file.
+	* @return Close the file by deleting the handle. A non-null return value does mean the file exists. 
 	* Null can be returned for many reasons even if the file exists. Perhaps this platform does not support mapped files, or this file is compressed in a pak file.
 	* Generally you attempt to open mapped, and if that fails, then use other file operations instead.
 	*/
-	virtual IMappedFileHandle* OpenMapped(const TCHAR* Filename)
-	{
-		return nullptr;
-	}
+	UE_DEPRECATED(5.6, "Please use OpenMappedEx instead")
+	CORE_API virtual IMappedFileHandle* OpenMapped(const TCHAR* Filename);
 
+	/** Open a file for async reading. This call does hit the disk; it is synchronous open.
+	*
+	* @param Filename		File to be mapped. This doesn't actually map anything, just opens the file.
+	* @param OpenOptions	Allows specifying map to be writable via AllowWrite or be ReadOnly by deafault.
+	* @return Close the file by deleting the handle. A non-null return value does mean the file exists.
+	* Null can be returned for many reasons even if the file exists. Perhaps this platform does not support mapped files, or this file is compressed in a pak file.
+	* Generally you attempt to open mapped, and if that fails, then use other file operations instead.
+	*/
+	CORE_API virtual FOpenMappedResult OpenMappedEx(const TCHAR* Filename, EOpenReadFlags OpenOptions = EOpenReadFlags::None, int64 MaximumSize = 0);
 
 	CORE_API virtual void GetTimeStampPair(const TCHAR* PathA, const TCHAR* PathB, FDateTime& OutTimeStampA, FDateTime& OutTimeStampB);
 
@@ -826,7 +852,7 @@ public:
 	 * @param From				File to copy from.
 	 * @param ReadFlags			Source file read options.
 	 * @param WriteFlags		Destination file write options.
-	 * @return			true if the file was copied sucessfully.
+	 * @return					true if the file was copied successfully.
 	**/
 	CORE_API virtual bool CopyFile(const TCHAR* To, const TCHAR* From, EPlatformFileRead ReadFlags = EPlatformFileRead::None, EPlatformFileWrite WriteFlags = EPlatformFileWrite::None);
 
@@ -954,7 +980,7 @@ public:
 	//~ End IPlatformFile Interface
 };
 
-/* Interface class for FPakFile to allow usage from modules that cannot have a compile dependency on FPakFile */
+/* Interface class for FPakFile to allow usage from modules that cannot have a compile dependency on FPakFile. See FCoreDelegates */
 class IPakFile
 {
 public:
@@ -974,6 +1000,21 @@ public:
 
 	virtual int32 GetNumFiles() const = 0;
 };
+
+/* Pak Mount Options allow usage from modules that cannot have a compile dependency on FPakFile. See FCoreDelegates. */
+struct FPakMountOptions
+{
+	enum class EMountFlags : uint32
+	{
+		None					= 0,
+		WithSoftReferences		= 1 << 0,
+		ReportDecryptionFailure = 1 << 1,
+		SkipContainerFile		= 1 << 2,
+	};
+
+	EMountFlags MountFlags = EMountFlags::None;
+};
+ENUM_CLASS_FLAGS(FPakMountOptions::EMountFlags);
 
 inline uint32 GetTypeHash(const FFileJournalFileHandle& A)
 {
@@ -1000,6 +1041,7 @@ inline bool FFileJournalFileHandle::operator!=(const FFileJournalFileHandle& Oth
 inline FFileJournalData::FFileJournalData()
 	: bIsValid(false)
 	, bIsDirectory(false)
+	, bIsReparsePoint(false)
 {
 }
 

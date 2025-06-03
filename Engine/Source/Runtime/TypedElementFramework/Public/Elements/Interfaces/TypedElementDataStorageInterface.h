@@ -8,6 +8,7 @@
 #include "Delegates/Delegate.h"
 #include "Elements/Common/TypedElementCommonTypes.h"
 #include "Elements/Common/TypedElementHandles.h"
+#include "Elements/Common/TypedElementMapKey.h"
 #include "Elements/Common/TypedElementQueryConditions.h"
 #include "Elements/Common/TypedElementQueryDescription.h"
 #include "Elements/Common/TypedElementQueryTypes.h"
@@ -26,6 +27,8 @@ class USubsystem;
 class UScriptStruct;
 class UEditorDataStorageFactory;
 
+namespace UE::Editor::DataStorage
+{
 using FTypedElementOnDataStorageCreation = FSimpleMulticastDelegate;
 using FTypedElementOnDataStorageDestruction = FSimpleMulticastDelegate;
 using FTypedElementOnDataStorageUpdate = FSimpleMulticastDelegate;
@@ -36,7 +39,7 @@ using FTypedElementOnDataStorageUpdate = FSimpleMulticastDelegate;
  * multiple column lists are used. Note that the returned array view is only available while
  * this object is constructed, so care must be taken with functions that return a const array view.
  */
-template<UE::Editor::DataStorage::TColumnType... Columns>
+template<TColumnType... Columns>
 struct TTypedElementColumnTypeList
 {
 	const UScriptStruct* ColumnTypes[sizeof...(Columns)] = { Columns::StaticStruct()... };
@@ -44,17 +47,8 @@ struct TTypedElementColumnTypeList
 	operator TConstArrayView<const UScriptStruct*>() const { return ColumnTypes; }
 };
 
-class IEditorDataStorageProvider : public IModularFeature
+class ICoreProvider : public IModularFeature
 {
-	using RowCreationCallbackRef = UE::Editor::DataStorage::RowCreationCallbackRef;
-	using ColumnCreationCallbackRef = UE::Editor::DataStorage::ColumnCreationCallbackRef;
-	using ColumnListCallbackRef = UE::Editor::DataStorage::ColumnListCallbackRef;
-	using ColumnListWithDataCallbackRef = UE::Editor::DataStorage::ColumnListWithDataCallbackRef;
-	using ColumnCopyOrMoveCallback = UE::Editor::DataStorage::ColumnCopyOrMoveCallback;
-	using RowHandle = UE::Editor::DataStorage::RowHandle;
-	using TableHandle = UE::Editor::DataStorage::TableHandle;
-	using QueryHandle = UE::Editor::DataStorage::QueryHandle;
-
 public:
 	/**
 	 * @section Factories
@@ -81,20 +75,20 @@ public:
 	 */
 
 	/** Creates a new table for with the provided columns. Optionally a name can be given which is useful for retrieval later. */
-	virtual TableHandle RegisterTable(TConstArrayView<const UScriptStruct*> ColumnList, const FName Name) = 0;
-	template<UE::Editor::DataStorage::TColumnType... Columns>
-	TableHandle RegisterTable(const FName Name);
+	virtual TableHandle RegisterTable(TConstArrayView<const UScriptStruct*> ColumnList, const FName& Name) = 0;
+	template<TColumnType... Columns>
+	TableHandle RegisterTable(const FName& Name);
 	/** 
 	 * Copies the column information from the provided table and creates a new table for with the provided columns. Optionally a 
 	 * name can be given which is useful for retrieval later.
 	 */
 	virtual TableHandle RegisterTable(TableHandle SourceTable,
-		TConstArrayView<const UScriptStruct*> ColumnList, const FName Name) = 0;
-	template<UE::Editor::DataStorage::TColumnType... Columns>
-	TableHandle RegisterTable(TableHandle SourceTable, const FName Name);
+		TConstArrayView<const UScriptStruct*> ColumnList, const FName& Name) = 0;
+	template<TColumnType... Columns>
+	TableHandle RegisterTable(TableHandle SourceTable, const FName& Name);
 
 	/** Returns a previously created table with the provided name or TypedElementInvalidTableHandle if not found. */
-	virtual TableHandle FindTable(const FName Name) = 0;
+	virtual TableHandle FindTable(const FName& Name) = 0;
 	
 	/**
 	 * @section Row management
@@ -153,28 +147,45 @@ public:
 	/** Removes a previously reserved or added row. If the row handle is invalid or already removed, nothing happens */
 	virtual void RemoveRow(RowHandle Row) = 0;
 
+	/** Removes multiple rows at one. If any of the rows are invalid or already removed, nothing happens. */
+	virtual void BatchRemoveRows(TConstArrayView<RowHandle> Rows) = 0;
+
+	/** 
+	 * Removes all rows that have at least the provided columns.
+	 * This can be used to for instance remove all rows with a specific type tag, such as removing all rows with
+	 * an entity tag to remove all entities from the data storage.
+	 */
+	virtual void RemoveAllRowsWithColumns(TConstArrayView<const UScriptStruct*> Columns) = 0;
+
+	/**
+	 * Removes all rows that have at least the provided columns as template arguments.
+	 * This can be used to for instance remove all rows with a specific type tag, such as removing all rows with
+	 * an entity tag to remove all entities from the data storage.
+	 */
+	template<TColumnType... Columns>
+	void RemoveAllRowsWith();
+
 	/** Checks whether or not a row is in use. This is true even if the row has only been reserved. */
 	virtual bool IsRowAvailable(RowHandle Row) const = 0;
 	/** Checks whether or not a row has been reserved but not yet assigned to a table. */
 	virtual bool IsRowAssigned(RowHandle Row) const = 0;
 
-	
 	/**
 	 * @section Column management
 	 */
 
 	/** Adds a column to a row or does nothing if already added. */
 	virtual void AddColumn(RowHandle Row, const UScriptStruct* ColumnType) = 0;
-	template<UE::Editor::DataStorage::TColumnType ColumnType>
+	template<TColumnType ColumnType>
 	void AddColumn(RowHandle Row);
 	/**
 	 * Adds a new data column and initializes it. The relocator will be used to copy or move the column out of
 	 * its temporary location into the final table if the addition needs to be deferred.
 	 */
 	virtual void AddColumnData(RowHandle Row, const UScriptStruct* ColumnType,
-		const ColumnCreationCallbackRef& Initializer,
+		const ColumnCreationCallbackRef Initializer,
 		ColumnCopyOrMoveCallback Relocator) = 0;
-	template<UE::Editor::DataStorage::TDataColumnType ColumnType>
+	template<TDataColumnType ColumnType>
 	void AddColumn(RowHandle Row, ColumnType&& Column);
 
 	/**
@@ -188,7 +199,7 @@ public:
 	 *       is added.  This will likely change in the future to transparently replace the tag to have consistent behaviour with other usages
 	 *       of AddColumn
 	 */
-	virtual void AddColumn(RowHandle Row, const UE::Editor::DataStorage::FValueTag& Tag, const FName& Value) = 0;
+	virtual void AddColumn(RowHandle Row, const FValueTag& Tag, const FName& Value) = 0;
 
 	template<typename T>
 	void AddColumn(RowHandle Row, const FName& Tag) = delete;
@@ -197,18 +208,18 @@ public:
 	void AddColumn(RowHandle Row, const FName& Tag, const FName& Value) = delete;
 	
 	template<>
-	void AddColumn<UE::Editor::DataStorage::FValueTag>(RowHandle Row, const FName& Tag, const FName& Value);
+	void AddColumn<FValueTag>(RowHandle Row, const FName& Tag, const FName& Value);
 
-	template<UE::Editor::DataStorage::TEnumType EnumT>
+	template<TEnumType EnumT>
 	void AddColumn(RowHandle Row, EnumT Value);
 	
-	template<auto Value, UE::Editor::DataStorage::TEnumType EnumT = decltype(Value)>
+	template<auto Value, TEnumType EnumT = decltype(Value)>
 	void AddColumn(RowHandle Row);
 
-	template<UE::Editor::DataStorage::TColumnType DynamicColumnTemplate>
+	template<TDynamicColumnTemplate DynamicColumnTemplate>
 	void AddColumn(RowHandle Row, const FName& Identifier);
 	
-	template<UE::Editor::DataStorage::TColumnType DynamicColumnTemplate>
+	template<TDynamicColumnTemplate DynamicColumnTemplate>
 	void AddColumn(RowHandle Row, const FName& Identifier, DynamicColumnTemplate&& TemplateInstance);
 
 	/**
@@ -216,38 +227,38 @@ public:
 	 * at a time.
 	 */
 	virtual void AddColumns(RowHandle Row, TConstArrayView<const UScriptStruct*> Columns) = 0;
-	template<UE::Editor::DataStorage::TColumnType... Columns>
+	template<TColumnType... Columns>
 	void AddColumns(RowHandle Row);
 
 	/** Removes a column from a row or does nothing if already removed. */
 	virtual void RemoveColumn(RowHandle Row, const UScriptStruct* ColumnType) = 0;
-	template<UE::Editor::DataStorage::TColumnType Column>
+	template<TColumnType Column>
 	void RemoveColumn(RowHandle Row);
 
-	template<UE::Editor::DataStorage::TEnumType EnumT>
+	template<TEnumType EnumT>
 	void RemoveColumn(RowHandle Row);
 
 	/**
 	 * Removes a value tag from the given row
 	 * If tag does not exist on row, operation will do nothing.
 	 */
-	virtual void RemoveColumn(RowHandle Row, const UE::Editor::DataStorage::FValueTag& Tag) = 0;
+	virtual void RemoveColumn(RowHandle Row, const FValueTag& Tag) = 0;
 
 	template<typename T>
 	void RemoveColumn(RowHandle Row, const FName& Tag) = delete;
 
-	template<UE::Editor::DataStorage::TColumnType DynamicColumnTemplateType>
+	template<TDynamicColumnTemplate DynamicColumnTemplateType>
 	void RemoveColumn(RowHandle Row, const FName& Identifier);
 	
 	template<>
-	void RemoveColumn<UE::Editor::DataStorage::FValueTag>(RowHandle Row, const FName& Tag);
+	void RemoveColumn<FValueTag>(RowHandle Row, const FName& Tag);
 
 	/**
 	 * Removes multiple columns from a row. This is typically more efficient than adding columns one
 	 * at a time.
 	 */
 	virtual void RemoveColumns(RowHandle Row, TConstArrayView<const UScriptStruct*> Columns) = 0;
-	template<UE::Editor::DataStorage::TColumnType... Columns>
+	template<TColumnType... Columns>
 	void RemoveColumns(RowHandle Row);
 
 	/** 
@@ -268,47 +279,68 @@ public:
 	virtual void* GetColumnData(RowHandle Row, const UScriptStruct* ColumnType) = 0;
 	virtual const void* GetColumnData(RowHandle Row, const UScriptStruct* ColumnType) const = 0;
 	/** Returns a pointer to the column of the given row or a nullptr if the type couldn't be found or the row doesn't exist. */
-	template<UE::Editor::DataStorage::TDataColumnType ColumnType>
+	template<TDataColumnType ColumnType>
 	ColumnType* GetColumn(RowHandle Row);
-	template<UE::Editor::DataStorage::TDataColumnType ColumnType>
+	template<TDataColumnType ColumnType>
 	const ColumnType* GetColumn(RowHandle Row) const;
 	// Gets a dynamic column identified by the ColumnTypeTemplate and Identifier
-	template<UE::Editor::DataStorage::TDataColumnType ColumnTypeTemplate>
+	template<TDynamicColumnTemplate ColumnTypeTemplate>
 	ColumnTypeTemplate* GetColumn(RowHandle Row, const FName& Identifer);
-	template<UE::Editor::DataStorage::TDataColumnType ColumnTypeTemplate>
+	template<TDynamicColumnTemplate ColumnTypeTemplate>
 	const ColumnTypeTemplate* GetColumn(RowHandle Row, const FName& Identifer) const;
 	
-	/** Determines if the provided row contains the collection of columns and tags. */
+	/** 
+	 * Determines if the provided row contains the collection of columns and tags.
+	 * Note that for rows that haven't been assigned yet it's not possible to check if a column exists as the table to check for hasn't
+	 * been assigned yet. In these cases a list of known additions will be checked as these will be added once the table is assigned.
+	 */
 	virtual bool HasColumns(RowHandle Row, TConstArrayView<const UScriptStruct*> ColumnTypes) const = 0;
 	virtual bool HasColumns(RowHandle Row, TConstArrayView<TWeakObjectPtr<const UScriptStruct>> ColumnTypes) const = 0;
-	template<UE::Editor::DataStorage::TColumnType... ColumnTypes>
+	template<TColumnType... ColumnTypes>
 	bool HasColumns(RowHandle Row) const;
 
-	/** Lists the columns on a row. This includes data and tag columns. */
+	/** 
+	 * Lists the columns on a row. This includes data and tag columns.
+	 * Note that for rows that haven't been assigned yet it's not possible to return the full list as no table has been assigned yet.
+	 * In these cases a list of known additions will be returned as these will be added once the table is assigned.
+	 */
 	virtual void ListColumns(RowHandle Row, ColumnListCallbackRef Callback) const = 0;
 
 	/** 
 	 * Lists the column type and data on a row. This includes data and tag columns. Not all columns may have data so the data pointer in 
 	 * the callback can be null.
+	 * Note that for rows that haven't been assigned yet it's not possible to return the full list as no table has been assigned yet.
+	 * In these cases a list of known additions will be returned.
 	 */
 	virtual void ListColumns(RowHandle Row, ColumnListWithDataCallbackRef Callback) = 0;
 
 	/** Determines if the columns in the row match the query conditions. */
-	virtual bool MatchesColumns(RowHandle Row, const UE::Editor::DataStorage::Queries::FConditions& Conditions) const = 0;
+	virtual bool MatchesColumns(RowHandle Row, const Queries::FConditions& Conditions) const = 0;
 
 	/**
 	 * Finds the type information for a dynamic column.
 	 * If the dynamic column has not been generated, then return nullptr
-	 * The TemplateType may be a typed derived from either UE::Editor::DataStorage::FColumn or UE::Editor::DataStorage::FTag, anything else will return nullptr
+	 * The TemplateType may be a typed derived from either FColumn or FTag, anything else will return nullptr
 	 */
-	virtual const UScriptStruct* FindDynamicColumn(const UE::Editor::DataStorage::FDynamicColumnDescription& Description) const = 0;
+	virtual const UScriptStruct* FindDynamicColumn(const FDynamicColumnDescription& Description) const = 0;
 
 	/**
 	 * Generates a new dynamic column from a Template.  A dynamic column is uniquely identified using the given template and an Identifier
 	 * This function is idempotent - multiple calls with the same parameters will result in subsequent calls returning the same type
-	 * The TemplateType may be a typed derived from either UE::Editor::DataStorage::FColumn or UE::Editor::DataStorage::FTag
+	 * The TemplateType may be a typed derived from either FColumn or FTag
 	 */
-	virtual const UScriptStruct* GenerateDynamicColumn(const UE::Editor::DataStorage::FDynamicColumnDescription& Description) = 0;
+	virtual const UScriptStruct* GenerateDynamicColumn(const FDynamicColumnDescription& Description) = 0;
+
+	/**
+	 * Executes the given callback for each known dynamic column that derives from the base template provided
+	 */
+	virtual void ForEachDynamicColumn(const UScriptStruct& Template, TFunctionRef<void(const UScriptStruct& Type)> Callback) const = 0;
+
+	/**
+	 * Executes the given callback for each known dynamic column that derives from the base template provided
+	 */
+	template<TDynamicColumnTemplate DynamicColumnTemplateType>
+	void ForEachDynamicColumn(TFunctionRef<void(const UScriptStruct& Type)> Callback) const;
 
 	/**
 	 * Outputs the registered query callbacks to the given output device for debugging purposes.
@@ -323,25 +355,6 @@ public:
 	 * can be used directly in the processor to do additional filtering. This will however impact performance and it's 
 	 * therefore recommended to try to simplify the query first before relying on extended query filtering in a processor.
 	 */
-
-	using EQueryTickPhase = UE::Editor::DataStorage::EQueryTickPhase;
-	using EQueryTickGroups = UE::Editor::DataStorage::EQueryTickGroups;
-	using EQueryCallbackType = UE::Editor::DataStorage::EQueryCallbackType;
-	using EQueryAccessType = UE::Editor::DataStorage::EQueryAccessType;
-	using EQueryDependencyFlags = UE::Editor::DataStorage::EQueryDependencyFlags;
-	using FQueryResult = UE::Editor::DataStorage::FQueryResult;
-
-	using IQueryContext = UE::Editor::DataStorage::IQueryContext;
-	using IDirectQueryContext = UE::Editor::DataStorage::IDirectQueryContext;
-	using ISubqueryContext = UE::Editor::DataStorage::ISubqueryContext;
-
-	using FQueryDescription = UE::Editor::DataStorage::FQueryDescription;
-	using QueryCallback = UE::Editor::DataStorage::QueryCallback;
-	using QueryCallbackRef = UE::Editor::DataStorage::QueryCallbackRef;
-	using DirectQueryCallback = UE::Editor::DataStorage::DirectQueryCallback;
-	using DirectQueryCallbackRef = UE::Editor::DataStorage::DirectQueryCallbackRef;
-	using SubqueryCallback = UE::Editor::DataStorage::SubqueryCallback;
-	using SubqueryCallbackRef = UE::Editor::DataStorage::SubqueryCallbackRef;
 
 	/** 
 	 * Registers a query with the data storage. The description is processed into an internal format and may be changed. If no valid
@@ -370,7 +383,7 @@ public:
 	 * Directly runs a query. The callback will be called for batches of matching rows. During a single call to RunQuery the callback
 	 * may be called multiple times. If the query handle is invalid or has been deleted nothing happens and the callback won't be called.
 	 */
-	virtual FQueryResult RunQuery(QueryHandle Query, UE::Editor::DataStorage::EDirectQueryExecutionFlags Flags,
+	virtual FQueryResult RunQuery(QueryHandle Query, EDirectQueryExecutionFlags Flags,
 		DirectQueryCallbackRef Callback) = 0;
 	/**
 	 * Triggers all queries registered under the activation name to run for one update cycle. The activatable queries will be activated at
@@ -380,32 +393,29 @@ public:
 	virtual void ActivateQueries(FName ActivationName) = 0;
 	
 	/**
-	 * @section Indexing
+	 * @section Mapping
 	 * @description
 	 * In order for rows to reference each other it's often needed to find a row based on the content of one of its columns. This can be
 	 * done by linearly searching through columns, though this comes at a performance cost. As an alternative the data storage allows
-	 * one or more indexes to be created for a row. An index is a 64-bit value and typically uses a hash value of an identifying value.
+	 * one or more key to be created for a row for fast retrieval.
 	 */
 
-	/** Retrieves the row for an indexed object. Returns an invalid row handle if the hash wasn't found. */
-	virtual RowHandle FindIndexedRow(UE::Editor::DataStorage::IndexHash Index) const = 0;
+	/** Retrieves the row for a mapped object. Returns an invalid row handle if the no row with the provided key was found. */
+	virtual RowHandle LookupMappedRow(const FMapKeyView& Key) const = 0;
 	/** 
-	 * Registers a row under the index hash. The same row can be registered multiple, but an index hash can only be associated 
-	 * with a single row.
+	 * Registers a row under a key. The same row can be registered multiple, but an key can only be associated with a single row.
 	 */
-	virtual void IndexRow(UE::Editor::DataStorage::IndexHash Index, RowHandle Row) = 0;
+	virtual void MapRow(FMapKey Key, RowHandle Row) = 0;
 	/**
-	 * Register multiple rows under their index hash. The same row can be registered multiple times,
-	 * but an index hash can only be associated with a single row.
+	 * Register multiple rows under their key. The same row can be registered multiple times, but key can only be associated with a single
+	 * row. During processing the keys will be moved out into the final location.
 	 */
-	virtual void BatchIndexRows(
-		TConstArrayView<TPair<UE::Editor::DataStorage::IndexHash, RowHandle>> IndexRowPairs) = 0;
-	/** Updates the index of a row to a new value. Effectively this is the same as removing an index and adding a new one. */
-	virtual void ReindexRow(
-		UE::Editor::DataStorage::IndexHash OriginalIndex, UE::Editor::DataStorage::IndexHash NewIndex, RowHandle Row) = 0;
-	/** Removes a previously registered index hash from the index lookup table or does nothing if the hash no longer exists. */
-	virtual void RemoveIndex(UE::Editor::DataStorage::IndexHash Index) = 0;
-
+	virtual void BatchMapRows(TArrayView<TPair<FMapKey, RowHandle>> MapRowPairs) = 0;
+	/** Updates the key of a row to a new value. Effectively this is the same as removing a key and adding a new one. */
+	virtual void RemapRow(const FMapKeyView& OriginalKey, FMapKey NewKey) = 0;
+	/** Removes a previously registered key from the mapping table or does nothing if the key no longer exists. */
+	virtual void RemoveRowMapping(const FMapKeyView& Key) = 0;
+	
 	/**
 	 * @section Miscellaneous
 	 */
@@ -437,64 +447,82 @@ public:
 	virtual bool SupportsExtension(FName Extension) const = 0;
 	/** Provides a list of all extensions that are enabled. */
 	virtual void ListExtensions(TFunctionRef<void(FName)> Callback) const = 0;
+
+
+	/**
+	 * @section Deprecated
+	 */
+	UE_DEPRECATED(5.6, "Use 'LookUpMappedRow' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions.")
+	inline RowHandle FindIndexedRow(IndexHash Index) const;
+	UE_DEPRECATED(5.6, "Use 'MapRow' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions.")
+	inline void IndexRow(IndexHash Index, RowHandle Row);
+	UE_DEPRECATED(5.6, "Use 'BatchMapRows' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions.")
+	inline void BatchIndexRows(TConstArrayView<TPair<IndexHash, RowHandle>> IndexRowPairs);
+	UE_DEPRECATED(5.6, "Use 'RemapRow' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions.")
+	inline void Reindex(IndexHash OriginalIndex, IndexHash NewIndex);
+	UE_DEPRECATED(5.6, "Use 'RemovedRowMapping' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions.")
+	inline void RemoveIndex(IndexHash Index);
+
+	UE_DEPRECATED(5.6, "Use 'RemapRow' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions. The Row argument is no longer used.")
+	inline void ReindexRow(IndexHash OriginalIndex, IndexHash NewIndex, RowHandle Row);
 };
 
 // Implementations
 
 template <typename FactoryT>
-const FactoryT* IEditorDataStorageProvider::FindFactory() const
+const FactoryT* ICoreProvider::FindFactory() const
 {
 	return static_cast<const FactoryT*>(FindFactory(FactoryT::StaticClass()));
 }
 
-template<UE::Editor::DataStorage::TColumnType... Columns>
-UE::Editor::DataStorage::TableHandle IEditorDataStorageProvider::RegisterTable(const FName Name)
+template<TColumnType... Columns>
+TableHandle ICoreProvider::RegisterTable(const FName& Name)
 {
 	return RegisterTable({ Columns::StaticStruct()... }, Name);
 }
 
-template<UE::Editor::DataStorage::TColumnType... Columns>
-UE::Editor::DataStorage::TableHandle IEditorDataStorageProvider::RegisterTable(
-	TableHandle SourceTable, const FName Name)
+template<TColumnType... Columns>
+TableHandle ICoreProvider::RegisterTable(
+	TableHandle SourceTable, const FName& Name)
 {
 	return RegisterTable(SourceTable, { Columns::StaticStruct()... }, Name);
 }
 
-template<UE::Editor::DataStorage::TColumnType Column>
-void IEditorDataStorageProvider::AddColumn(RowHandle Row)
+template<TColumnType Column>
+void ICoreProvider::AddColumn(RowHandle Row)
 {
 	AddColumn(Row, Column::StaticStruct());
 }
 
-template<UE::Editor::DataStorage::TColumnType Column>
-void IEditorDataStorageProvider::RemoveColumn(RowHandle Row)
+template<TColumnType Column>
+void ICoreProvider::RemoveColumn(RowHandle Row)
 {
 	RemoveColumn(Row, Column::StaticStruct());
 }
 
-template<UE::Editor::DataStorage::TColumnType... Columns>
-void IEditorDataStorageProvider::AddColumns(RowHandle Row)
+template<TColumnType... Columns>
+void ICoreProvider::AddColumns(RowHandle Row)
 {
 	AddColumns(Row, { Columns::StaticStruct()...});
 }
 
 template <>
-inline void IEditorDataStorageProvider::AddColumn<UE::Editor::DataStorage::FValueTag>(RowHandle Row, const FName& Tag, const FName& Value)
+inline void ICoreProvider::AddColumn<FValueTag>(RowHandle Row, const FName& Tag, const FName& Value)
 {
-	AddColumn(Row, UE::Editor::DataStorage::FValueTag(Tag), Value);
+	AddColumn(Row, FValueTag(Tag), Value);
 }
 
 template <>
-inline void IEditorDataStorageProvider::RemoveColumn<UE::Editor::DataStorage::FValueTag>(RowHandle Row, const FName& Tag)
+inline void ICoreProvider::RemoveColumn<FValueTag>(RowHandle Row, const FName& Tag)
 {
 	using namespace UE::Editor::DataStorage;
 	RemoveColumn(Row, FValueTag(Tag));
 }
 
-template<UE::Editor::DataStorage::TColumnType DynamicColumnTemplate>
-void IEditorDataStorageProvider::RemoveColumn(RowHandle Row, const FName& Identifier)
+template<TDynamicColumnTemplate DynamicColumnTemplate>
+void ICoreProvider::RemoveColumn(RowHandle Row, const FName& Identifier)
 {
-	const UE::Editor::DataStorage::FDynamicColumnDescription Description
+	const FDynamicColumnDescription Description
 	{
 		.TemplateType = DynamicColumnTemplate::StaticStruct(),
 		.Identifier = Identifier
@@ -503,29 +531,33 @@ void IEditorDataStorageProvider::RemoveColumn(RowHandle Row, const FName& Identi
 	RemoveColumn(Row, StructInfo);
 }
 
-template<UE::Editor::DataStorage::TEnumType EnumT>
-void IEditorDataStorageProvider::AddColumn(RowHandle Row, EnumT Value)
+template<TEnumType EnumT>
+void ICoreProvider::AddColumn(RowHandle Row, EnumT Value)
 {
 	const UEnum* Enum = StaticEnum<EnumT>();
 	const FName ValueAsFName = *Enum->GetNameStringByValue(static_cast<int64>(Value));
 	if (ValueAsFName != NAME_None)
 	{
-		AddColumn(Row, UE::Editor::DataStorage::FValueTag(Enum->GetFName()), ValueAsFName);
+		AddColumn(Row, FValueTag(Enum->GetFName()), ValueAsFName);
 	}
 }
 
-template<auto Value, UE::Editor::DataStorage::TEnumType EnumT>
-void IEditorDataStorageProvider::AddColumn(RowHandle Row)
+template<TColumnType... Columns>
+void ICoreProvider::RemoveAllRowsWith()
+{
+	RemoveAllRowsWithColumns({ Columns::StaticStruct()... });
+}
+
+template<auto Value, TEnumType EnumT>
+void ICoreProvider::AddColumn(RowHandle Row)
 {
 	AddColumn<EnumT>(Row, Value);
 }
 
-template <UE::Editor::DataStorage::TColumnType DynamicColumnTemplate>
-void IEditorDataStorageProvider::AddColumn(RowHandle Row, const FName& Identifier)
+template <TDynamicColumnTemplate DynamicColumnTemplate>
+void ICoreProvider::AddColumn(RowHandle Row, const FName& Identifier)
 {
-	static_assert(UE::Editor::DataStorage::TDataColumnType<DynamicColumnTemplate> || UE::Editor::DataStorage::TTagColumnType<DynamicColumnTemplate>,
-		"DynamicColumnTemplate must be derived from either a Tag or Column");
-	const UE::Editor::DataStorage::FDynamicColumnDescription Description
+	const FDynamicColumnDescription Description
 	{
 		.TemplateType = DynamicColumnTemplate::StaticStruct(),
 		.Identifier = Identifier
@@ -534,12 +566,10 @@ void IEditorDataStorageProvider::AddColumn(RowHandle Row, const FName& Identifie
 	AddColumn(Row, StructInfo);
 }
 
-template <UE::Editor::DataStorage::TColumnType DynamicColumnTemplate>
-void IEditorDataStorageProvider::AddColumn(RowHandle Row, const FName& Identifier, DynamicColumnTemplate&& TemplateInstance)
+template <TDynamicColumnTemplate DynamicColumnTemplate>
+void ICoreProvider::AddColumn(RowHandle Row, const FName& Identifier, DynamicColumnTemplate&& TemplateInstance)
 {
-	static_assert(UE::Editor::DataStorage::TDataColumnType<DynamicColumnTemplate> || UE::Editor::DataStorage::TTagColumnType<DynamicColumnTemplate>,
-		"DynamicColumnTemplate must be derived from either a Tag or Column");
-	const UE::Editor::DataStorage::FDynamicColumnDescription Description
+	const FDynamicColumnDescription Description
 	{
 		.TemplateType = DynamicColumnTemplate::StaticStruct(),
 		.Identifier = Identifier
@@ -571,21 +601,21 @@ void IEditorDataStorageProvider::AddColumn(RowHandle Row, const FName& Identifie
 	
 }
 
-template<UE::Editor::DataStorage::TEnumType EnumT>
-void IEditorDataStorageProvider::RemoveColumn(RowHandle Row)
+template<TEnumType EnumT>
+void ICoreProvider::RemoveColumn(RowHandle Row)
 {
 	const UEnum* Enum = StaticEnum<EnumT>();
-	RemoveColumn(Row, UE::Editor::DataStorage::FValueTag(Enum->GetFName()));
+	RemoveColumn(Row, FValueTag(Enum->GetFName()));
 }
 
-template<UE::Editor::DataStorage::TColumnType... Columns>
-void IEditorDataStorageProvider::RemoveColumns(RowHandle Row)
+template<TColumnType... Columns>
+void ICoreProvider::RemoveColumns(RowHandle Row)
 {
 	RemoveColumns(Row, { Columns::StaticStruct()...});
 }
 
-template<UE::Editor::DataStorage::TDataColumnType ColumnType>
-void IEditorDataStorageProvider::AddColumn(RowHandle Row, ColumnType&& Column)
+template<TDataColumnType ColumnType>
+void ICoreProvider::AddColumn(RowHandle Row, ColumnType&& Column)
 {
 	AddColumnData(Row, ColumnType::StaticStruct(),
 		[&Column](void* ColumnData, const UScriptStruct&)
@@ -612,22 +642,22 @@ void IEditorDataStorageProvider::AddColumn(RowHandle Row, ColumnType&& Column)
 		});
 }
 
-template<UE::Editor::DataStorage::TDataColumnType ColumnType>
-ColumnType* IEditorDataStorageProvider::GetColumn(RowHandle Row)
+template<TDataColumnType ColumnType>
+ColumnType* ICoreProvider::GetColumn(RowHandle Row)
 {
 	return reinterpret_cast<ColumnType*>(GetColumnData(Row, ColumnType::StaticStruct()));
 }
 
-template<UE::Editor::DataStorage::TDataColumnType ColumnType>
-const ColumnType* IEditorDataStorageProvider::GetColumn(RowHandle Row) const
+template<TDataColumnType ColumnType>
+const ColumnType* ICoreProvider::GetColumn(RowHandle Row) const
 {
 	return reinterpret_cast<const ColumnType*>(GetColumnData(Row, ColumnType::StaticStruct()));
 }
 
-template <UE::Editor::DataStorage::TDataColumnType DynamicColumnTemplate>
-DynamicColumnTemplate* IEditorDataStorageProvider::GetColumn(RowHandle Row, const FName& Identifier)
+template <TDynamicColumnTemplate DynamicColumnTemplate>
+DynamicColumnTemplate* ICoreProvider::GetColumn(RowHandle Row, const FName& Identifier)
 {
-	const UE::Editor::DataStorage::FDynamicColumnDescription Description
+	const FDynamicColumnDescription Description
 	{
 		.TemplateType = DynamicColumnTemplate::StaticStruct(),
 		.Identifier = Identifier
@@ -640,10 +670,10 @@ DynamicColumnTemplate* IEditorDataStorageProvider::GetColumn(RowHandle Row, cons
 	return nullptr;
 }
 
-template <UE::Editor::DataStorage::TDataColumnType DynamicColumnTemplate>
-const DynamicColumnTemplate* IEditorDataStorageProvider::GetColumn(RowHandle Row, const FName& Identifier) const
+template <TDynamicColumnTemplate DynamicColumnTemplate>
+const DynamicColumnTemplate* ICoreProvider::GetColumn(RowHandle Row, const FName& Identifier) const
 {
-	const UE::Editor::DataStorage::FDynamicColumnDescription Description
+	const FDynamicColumnDescription Description
 	{
 		.TemplateType = DynamicColumnTemplate::StaticStruct(),
 		.Identifier = Identifier
@@ -651,19 +681,61 @@ const DynamicColumnTemplate* IEditorDataStorageProvider::GetColumn(RowHandle Row
 	const UScriptStruct* StructInfo = FindDynamicColumn(Description);
 	if (StructInfo)
 	{
-		return static_cast<DynamicColumnTemplate*>(GetColumnData(Row, StructInfo));
+		return static_cast<const DynamicColumnTemplate*>(GetColumnData(Row, StructInfo));
 	}
 	return nullptr;
 }
 
-template<UE::Editor::DataStorage::TColumnType... ColumnType>
-bool IEditorDataStorageProvider::HasColumns(RowHandle Row) const
+template<TColumnType... ColumnType>
+bool ICoreProvider::HasColumns(RowHandle Row) const
 {
 	return HasColumns(Row, TConstArrayView<const UScriptStruct*>({ ColumnType::StaticStruct()... }));
 }
 
 template<typename SystemType>
-SystemType* IEditorDataStorageProvider::GetExternalSystem()
+SystemType* ICoreProvider::GetExternalSystem()
 {
 	return reinterpret_cast<SystemType*>(GetExternalSystemAddress(SystemType::StaticClass()));
 }
+
+void ICoreProvider::ReindexRow(
+	IndexHash OriginalIndex, IndexHash NewIndex, RowHandle Row)
+{
+	RemapRow(FMapKeyView(OriginalIndex), FMapKey(NewIndex));
+}
+
+RowHandle ICoreProvider::FindIndexedRow(IndexHash Index) const
+{
+	return LookupMappedRow(FMapKeyView(Index));
+}
+
+void ICoreProvider::IndexRow(IndexHash Index, RowHandle Row)
+{
+	MapRow(FMapKey(Index), Row);
+}
+
+void ICoreProvider::BatchIndexRows(TConstArrayView<TPair<IndexHash, RowHandle>> IndexRowPairs)
+{
+	for (const TPair<IndexHash, RowHandle>& Pair : IndexRowPairs)
+	{
+		MapRow(FMapKey(Pair.Key), Pair.Value);
+	}
+}
+
+void ICoreProvider::Reindex(IndexHash OriginalIndex, IndexHash NewIndex)
+{
+	RemapRow(FMapKeyView(OriginalIndex), FMapKey(NewIndex));
+}
+
+void ICoreProvider::RemoveIndex(IndexHash Index)
+{
+	RemoveRowMapping(FMapKeyView(Index));
+}
+
+template<TDynamicColumnTemplate DynamicColumnTemplateType>
+void ICoreProvider::ForEachDynamicColumn(TFunctionRef<void(const UScriptStruct& Type)> Callback) const
+{
+	ForEachDynamicColumn(DynamicColumnTemplateType::StaticStruct(), Callback);
+}
+
+} // namespace UE::Editor::DataStorage

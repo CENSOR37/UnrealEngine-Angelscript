@@ -7,6 +7,11 @@
 #include "Toolkits/BaseToolkit.h"
 
 class UStateTreeEditorMode;
+struct FPropertyBindingBindingCollection;
+namespace UE::StateTreeEditor
+{
+	struct FSpawnedWorkspaceTab;
+}
 
 class STATETREEEDITORMODULE_API FStateTreeEditorModeToolkit : public FModeToolkit
 {
@@ -25,7 +30,8 @@ public:
 	virtual void ExtendSecondaryModeToolbar(UToolMenu* InModeToolbarMenu) override;
 		
 	void OnStateTreeChanged();
-protected:	
+
+protected:
 	FSlateIcon GetCompileStatusImage() const;
 
 	static FSlateIcon GetNewTaskButtonImage();
@@ -40,8 +46,13 @@ protected:
 	void OnNodeBPBaseClassPicked(UClass* NodeClass) const;
 	
 	FText GetStatisticsText() const;
+	const FPropertyBindingBindingCollection* GetBindingCollection() const;
 
 	void UpdateStateTreeOutliner();
+
+	void HandleTabSpawned(UE::StateTreeEditor::FSpawnedWorkspaceTab SpawnedTab);
+	void HandleTabClosed(UE::StateTreeEditor::FSpawnedWorkspaceTab SpawnedTab);
+
 protected:
 	TWeakObjectPtr<UStateTreeEditorMode> WeakEditorMode;
 	TSharedPtr<IStateTreeEditorHost> EditorHost;
@@ -52,14 +63,9 @@ protected:
 
 #if WITH_STATETREE_TRACE_DEBUGGER
 	void UpdateDebuggerView();
-	TSharedPtr<SWidget> DebuggerView = nullptr;	
 	TWeakPtr<SDockTab> WeakDebuggerTab = nullptr;
-public:
-	static const FName DebuggerTabId;
 #endif // WITH_STATETREE_TRACE_DEBUGGER
-	
-	static const FName StateTreeOutlinerTabId;
-	static const FName StateTreeStatisticsTabId;
+
 };
 
 

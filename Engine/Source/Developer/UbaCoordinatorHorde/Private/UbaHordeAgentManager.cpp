@@ -17,6 +17,7 @@
 #include "Storage/BlobWriter.h"
 #include "UbaBase.h"
 #include "UbaHordeAgent.h"
+#include "UbaDefaultConstants.h"
 #include <filesystem>
 #include <fstream>
 
@@ -27,6 +28,12 @@ namespace UbaCoordinatorHordeModule
 		TEXT("r.UbaHorde.ForwardAgentLogs"),
 		bHordeForwardAgentLogs,
 		TEXT("Enables or disables logging of stdout on agent side to show in controller log."));
+
+#if PLATFORM_MAC
+	constexpr uint32 EstimatedCoreCountPerInstance = 16;
+#else
+	constexpr uint32 EstimatedCoreCountPerInstance = 32;
+#endif
 }
 
 FUbaHordeAgentManager::FUbaHordeAgentManager(const FString& InWorkingDir, const FString& InBinariesPath)
@@ -36,6 +43,9 @@ FUbaHordeAgentManager::FUbaHordeAgentManager(const FString& InWorkingDir, const 
 	,	TargetCoreCount(0)
 	,	EstimatedCoreCount(0)
 	,   ActiveCoreCount(0)
+	,	AgentsActive(0)
+	,	AgentsRequesting(0)
+	,	AgentsInProgress(0)
 	,	bAskForAgents(true)
 {
 }
@@ -53,7 +63,7 @@ FUbaHordeAgentManager::~FUbaHordeAgentManager()
 
 void FUbaHordeAgentManager::SetTargetCoreCount(uint32 Count)
 {
-	TargetCoreCount = FMath::Min(MaxCores, Count);
+	TargetCoreCount = FMath::Min((uint32)FUbaHordeConfig::Get().HordeMaxCores, Count);
 
 	while (EstimatedCoreCount < TargetCoreCount)
 	{
@@ -79,10 +89,16 @@ void FUbaHordeAgentManager::SetTargetCoreCount(uint32 Count)
 	}
 }
 
-void FUbaHordeAgentManager::SetAddClientCallback(AddClientCallback* callback, void* userData)
+void FUbaHordeAgentManager::SetAddClientCallback(FAddClientCallback* Callback, void* UserData)
 {
-	m_callback = callback;
-	m_userData = userData;
+	AddClientCallback = Callback;
+	AddClientUserData = UserData;
+}
+
+void FUbaHordeAgentManager::SetUpdateStatusCallback(FUpdateStatusCallback* Callback, void* UserData)
+{
+	UpdateStatusCallback = Callback;
+	UpdateStatusUserData = UserData;
 }
 
 int32 FUbaHordeAgentManager::GetAgentCount() const
@@ -145,8 +161,10 @@ static FDirectoryEntry CreateHordeBundleDirectoryEntry(const std::filesystem::pa
 	return FDirectoryEntry(DirectoryHandle, FIoHash(), FUtf8String(Path.filename().string().c_str()), Length);
 }
 
-bool CreateHordeBundleFromFile(const std::filesystem::path& InputFilename, const std::filesystem::path& OutputFilename)
+static bool CreateHordeBundleFromFile(const std::filesystem::path& InputFilename, const std::filesystem::path& OutputFilename)
 {
+	check(!InputFilename.empty());
+
 	TSharedRef<FFileStorageClient> FileStorage = MakeShared<FFileStorageClient>(OutputFilename.parent_path());
 	TSharedRef<FBundleStorageClient> Storage = MakeShared<FBundleStorageClient>(FileStorage);
 
@@ -160,17 +178,54 @@ bool CreateHordeBundleFromFile(const std::filesystem::path& InputFilename, const
 
 void FUbaHordeAgentManager::RequestAgent()
 {
-	EstimatedCoreCount += 32; // We estimate a typical agent to have 32 cores
+	EstimatedCoreCount += UbaCoordinatorHordeModule::EstimatedCoreCountPerInstance;
+
+	const int32 NextAgentIndex = Agents.Num();
 
 	FScopeLock AgentsScopeLock(&AgentsLock);
 	FHordeAgentWrapper& Wrapper = *Agents.Emplace_GetRef(MakeUnique<FHordeAgentWrapper>());
 
 	Wrapper.ShouldExit = FGenericPlatformProcess::GetSynchEventFromPool(true);
-	Wrapper.Thread = FThread(TEXT("HordeAgent"), [this, WrapperPtr = &Wrapper]() { ThreadAgent(*WrapperPtr); });
+
+	Wrapper.Thread = FThread(*FString::Printf(TEXT("HordeAgent %d"), NextAgentIndex), [this, &Wrapper]() { ThreadAgent(Wrapper); });
 }
+
+// Helper class to manage raw and auto-released strings for UBA agent command line arguments.
+class FUbaAgentArguments
+{
+	TArray<const char*> RawArguments;
+	TArray<FAnsiString> ArgumentStrings;
+public:
+	FUbaAgentArguments(int32 InitialArgumentCapapcity = 16)
+	{
+		RawArguments.Reserve(InitialArgumentCapapcity);
+	}
+	void AddRaw(const char* InArgument)
+	{
+		RawArguments.Add(InArgument);
+	}
+	void Add(const FAnsiString& InArgument)
+	{
+		ArgumentStrings.Add(InArgument);
+	}
+	void Finalize()
+	{
+		RawArguments.Reserve(RawArguments.Num() + ArgumentStrings.Num());
+		for (const FAnsiString& Argument : ArgumentStrings)
+		{
+			RawArguments.Add(Argument.GetCharArray().GetData());
+		}
+	}
+	const TArray<const char*>& Get() const
+	{
+		return RawArguments;
+	}
+};
 
 void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 {
+	const FUbaHordeConfig& Config = FUbaHordeConfig::Get();
+
 	FEvent& ShouldExit = *Wrapper.ShouldExit;
 	TUniquePtr<FUbaHordeAgent> Agent;
 	bool bSuccess = false;
@@ -181,17 +236,19 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 		{
 			Agent->CloseConnection();
 		}
-
 		ShouldExit.Trigger();
 	};
 
 	int MachineCoreCount = 0;
 
 	// If no host is specified, we need to start the agent in listen mode
-	const bool bUseListen = UbaHost.IsEmpty();
+	const bool bUseListen = Config.HordeHost.IsEmpty();
+
+	FString UbaAgentIp;
+	FHordeRemoteMachineInfo::FPortInfo UbaPort, UbaProxyPort;
 
 	{
-		ON_SCOPE_EXIT{ EstimatedCoreCount -= 32; };
+		ON_SCOPE_EXIT{ EstimatedCoreCount -= UbaCoordinatorHordeModule::EstimatedCoreCountPerInstance; };
 
 		#if PLATFORM_WINDOWS
 		const char* AppName = "UbaAgent.exe";
@@ -229,6 +286,7 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 				{
 					UE_LOG(LogUbaHorde, Error, TEXT("Failed to create Horde bundle for: %s"), *FilePath);
 					bAskForAgents = false;
+					UpdateStatus(TEXT("Failed to create bundle"));
 					return;
 				}
 				UE_LOG(LogUbaHorde, Display, TEXT("Created Horde bundle for: %s"), *FilePath);
@@ -238,20 +296,27 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 
 		if (!HordeMetaClient)
 		{
+			UpdateStatus(TEXT("Connecting..."));
 			// Create Horde meta client right before we need it to make sure the CVar for the server URL has been read by now
 			HordeMetaClient = MakeUnique<FUbaHordeMetaClient>();
 			if (!HordeMetaClient->RefreshHttpClient())
 			{
 				UE_LOG(LogUbaHorde, Error, TEXT("Failed to create HttpClient for UbaAgent"));
 				bAskForAgents = false;
+				UpdateStatus(TEXT("Failed to connect"));
 				return;
 			}
+			UpdateStatus(TEXT("Running"));
 		}
 
 		if (!bAskForAgents)
 		{
 			return;
 		}
+
+		++AgentsRequesting;
+		ON_SCOPE_EXIT{ --AgentsRequesting; UpdateStatus(nullptr); };
+		UpdateStatus(nullptr);
 
 		if (LastRequestFailTime == 0)
 		{
@@ -271,10 +336,45 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 			}
 		}
 
-		TSharedPtr<FUbaHordeMetaClient::HordeMachinePromise, ESPMode::ThreadSafe> Promise = HordeMetaClient->RequestMachine(Pool);
+		if (ActiveCoreCount >= TargetCoreCount)
+		{
+			UpdateStatus(nullptr);
+			return;
+		}
+
+		// Initialize horde request with connection mode preference and encryption.
+		// Pool ID is superseded by cluster ID, but it still has to be provided if default cluster and direct mode is used.
+		constexpr bool bExclusiveAccess = true;
+		const FString HordeRequestJsonBody = HordeMetaClient->BuildHordeRequestJsonBody(
+			Config.HordeConnectionMode == EUbaHordeConnectionMode::Direct ? Config.GetHordePool() : TEXT(""),
+			Config.HordeConnectionMode,
+			Config.HordeEncryption,
+			*Config.HordeCondition,
+			bExclusiveAccess,
+			Config.bHordeAllowWine
+		);
+
+		// Resolve cluster ID through Horde if "_auto" was specified
+		FHordeClusterInfo ClusterInfo;
+		if (Config.HordeCluster == FUbaHordeConfig::ClusterAuto)
+		{
+			TSharedPtr<FUbaHordeMetaClient::HordeClusterPromise, ESPMode::ThreadSafe> Promise = HordeMetaClient->RequestClusterId(HordeRequestJsonBody);
+			if (!Promise)
+			{
+				UE_LOG(LogUbaHorde, Log, TEXT("Failed to resolve Horde cluster ID with HTTP/Json request: %s"), *HordeRequestJsonBody);
+				return;
+			}
+			TFuture<TTuple<FHttpResponsePtr, FHordeClusterInfo>> Future = Promise->GetFuture();
+			Future.Wait();
+			ClusterInfo = Future.Get().Value;
+			UE_CLOG(!ClusterInfo.ClusterId.IsEmpty(), LogUbaHorde, Verbose, TEXT("Received resolved cluster ID from Horde: %s"), *ClusterInfo.ClusterId);
+		}
+
+		// Request Horde machine for UBA agent
+		TSharedPtr<FUbaHordeMetaClient::HordeMachinePromise, ESPMode::ThreadSafe> Promise = HordeMetaClient->RequestMachine(HordeRequestJsonBody, *ClusterInfo.ClusterId);
 		if (!Promise)
 		{
-			//UE_LOG(LogUbaHorde, Error, TEXT("Failed to create Horde bundle for UbaAgent executable: %s"), *UbaAgentFilePath);
+			UE_LOG(LogUbaHorde, Log, TEXT("Failed to request Horde machine from cluster: %s"), *ClusterInfo.ClusterId);
 			return;
 		}
 		TFuture<TTuple<FHttpResponsePtr, FHordeRemoteMachineInfo>> Future = Promise->GetFuture();
@@ -282,19 +382,24 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 		FHordeRemoteMachineInfo MachineInfo = Future.Get().Value;
 
 		// If the machine couldn't be assigned, just ignore this agent slot
-		if (MachineInfo.Ip == TEXT(""))
+		if (MachineInfo.GetConnectionAddress().IsEmpty())
 		{
-			if (!LastRequestFailTime)
-			{
-				UE_LOG(LogUbaHorde, Verbose, TEXT("No resources available in Horde. Will keep retrying until %u cores are used (Currently have %u)"), TargetCoreCount.Load(), ActiveCoreCount.Load());
-			}
+			UE_CLOG(!LastRequestFailTime, LogUbaHorde, Verbose, TEXT("No resources available in Horde. Will keep retrying until %u cores are used (Currently have %u)"), TargetCoreCount.Load(), ActiveCoreCount.Load());
 			LastRequestFailTime = FPlatformTime::Cycles64();
+			UpdateStatus(nullptr);
 			return;
 		}
 
 		LastRequestFailTime = 0;
 
+		++AgentsInProgress;
+		UpdateStatus(nullptr);
+
+		ON_SCOPE_EXIT{ --AgentsInProgress; UpdateStatus(nullptr); };
+
 		ScopeLock.Unlock();
+
+
 
 		if (ShouldExit.Wait(0))
 		{
@@ -330,26 +435,54 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 				return;
 			}
 
-			if (!Agent->UploadBinaries(BundleDirectory, reinterpret_cast<const char*>(Locator.GetData())))
+			if (!Agent->UploadBinaries(BundleDirectory, reinterpret_cast<const char*>(Locator.GetData()), &ShouldExit))
 			{
 				return;
 			}
 		}
 
+		// Get IP address and port for UbaAgent
+		UbaAgentIp = Agent->GetMachineInfo().GetConnectionAddress();
+
+		UbaPort = Agent->GetMachineInfo().Ports[TEXT("UbaPort")];
+		UbaProxyPort = Agent->GetMachineInfo().Ports[TEXT("UbaProxyPort")];
+
+		const uint32 UbaHostPort = uba::DefaultPort;
+
 		// Start the UBA Agent that will connect to us, requesting for work
+		FUbaAgentArguments UbaAgentArgs;
 
-		const FAnsiString AgentConnectionArg = bUseListen ? FAnsiString::Printf("-listen=%u", UbaPort) : FAnsiString::Printf("-Host=%s:%u", *UbaHost, UbaPort);
-
-		const char* UbaAgentArgs[] =
+		if (bUseListen)
 		{
-			*AgentConnectionArg,
-			"-nopoll",				// -nopoll recommended when running on remote Horde agents to make sure they exit after completion. Otherwise, it keeps running.
-			"-listenTimeout=5",		// Agent will wait 5 seconds for this thread to connect (Server_AddClient does the connect)
-			"-quiet",				// Skip all the agent logging that would be sent over to here
-			"-maxidle=15",			// After 15 seconds of idling agent will automatically disconnect
-			"-Dir=%UE_HORDE_SHARED_DIR%\\Uba",
-			"-Eventfile=%UE_HORDE_TERMINATION_SIGNAL_FILE%",
-		};
+			UbaAgentArgs.Add(FAnsiString::Printf("-Listen=%u", UbaPort.AgentPort));
+			UbaAgentArgs.Add(TEXT("-ListenTimeout=10"));
+		}
+		else
+		{
+			UbaAgentArgs.Add(FAnsiString::Printf("-Host=%s:%u", TCHAR_TO_ANSI(*Config.HordeHost), UbaHostPort));
+		}
+
+		if (!Config.UbaSentryUrl.IsEmpty())
+		{
+			UbaAgentArgs.Add(FAnsiString::Printf("-Sentry=%s", TCHAR_TO_ANSI(*Config.UbaSentryUrl)));
+		}
+
+		UbaAgentArgs.Add(FAnsiString::Printf("-ProxyPort=%u", UbaProxyPort.AgentPort));
+
+		// -nopoll recommended when running on remote Horde agents to make sure they exit after completion. Otherwise, it keeps running.
+		UbaAgentArgs.AddRaw("-NoPoll");
+
+		// Skip all the agent logging that would be sent over to here
+		UbaAgentArgs.AddRaw("-Quiet");
+
+		// After 15 seconds of idling agent will automatically disconnect
+		UbaAgentArgs.AddRaw("-MaxIdle=15");
+
+		UbaAgentArgs.AddRaw("-Dir=%UE_HORDE_SHARED_DIR%\\Uba");
+		UbaAgentArgs.AddRaw("-Eventfile=%UE_HORDE_TERMINATION_SIGNAL_FILE%");
+		UbaAgentArgs.Add(FAnsiString::Printf("-Description=%s", TCHAR_TO_ANSI(*Agent->GetMachineInfo().LeaseLink)));
+
+		UbaAgentArgs.Finalize();
 
 		// If the machine does not run Windows, enable the compatibility layer Wine to run UbaAgent.exe on POSIX systems
 		#if PLATFORM_WINDOWS
@@ -364,21 +497,26 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 			return;
 		}
 
-		Agent->Execute(AppName, UbaAgentArgs, UE_ARRAY_COUNT(UbaAgentArgs), nullptr, nullptr, 0, bUseWine);
+		Agent->Execute(AppName, UbaAgentArgs.Get().GetData(), (size_t)UbaAgentArgs.Get().Num(), nullptr, nullptr, 0, bUseWine);
 
 		// Log remote execution
 		FString UbaAgentCmdArgs = ANSI_TO_TCHAR(AppName);
-		for (const char* Arg : UbaAgentArgs)
+		for (const char* Arg : UbaAgentArgs.Get())
 		{
 			UbaAgentCmdArgs += TEXT(" ");
 			UbaAgentCmdArgs += ANSI_TO_TCHAR(Arg);
 		}
-		UE_LOG(LogUbaHorde, Log, TEXT("Remote execution on Horde machine [%s:%u]: %s"), *Agent->GetMachineInfo().Ip, UbaPort, *UbaAgentCmdArgs);
+		UE_LOG(LogUbaHorde, Log, TEXT("Remote execution on Horde machine [%s:%u]: %s"), *UbaAgentIp, UbaPort.Port, *UbaAgentCmdArgs);
 
 		MachineCoreCount = MachineInfo.LogicalCores;
 		EstimatedCoreCount += MachineCoreCount;
 		ActiveCoreCount += MachineCoreCount;
+		++AgentsActive;
+
+		UpdateStatus(nullptr);
 	}
+
+	ON_SCOPE_EXIT{ EstimatedCoreCount -= MachineCoreCount; ActiveCoreCount -= MachineCoreCount; --AgentsActive; UpdateStatus(nullptr); };
 
 	uint32 callCounter = 0; // TODO: This should react on the listen string instead of waiting for two text messages :)
 
@@ -393,18 +531,86 @@ void FUbaHordeAgentManager::ThreadAgent(FHordeAgentWrapper& Wrapper)
 
 		if (callCounter++ == 2)
 		{
-			// Add this machine as client to the remote agent
-			const FString& IpAddress = Agent->GetMachineInfo().Ip;
-			const bool bAddClientSuccess = 	m_callback(m_userData, StringCast<uba::tchar>(*IpAddress).Get(), static_cast<uint16>(UbaPort));
+			FString CryptoNonce16;
+			if (Agent->GetMachineInfo().Encryption != EUbaHordeEncryption::None)
+			{
+				// Generate random crypto nonce for UbaAgent
+				CryptoNonce16.Reserve(16);
+				for (int32 CharacterIndex = 0; CharacterIndex < 16; ++CharacterIndex)
+				{
+					CryptoNonce16.AppendChar(TEXT("0123456789abcdef")[FMath::Rand() % 0xF]);
+				}
+			}
+
+			// Add this machine as client to the remote agent.
+			// Use JSON field "port" when adding clients while "agentPort" is used for UbaAgent to listen to on the server side.
+			const bool bAddClientSuccess = AddClientCallback(
+				AddClientUserData,
+				StringCast<uba::tchar>(*UbaAgentIp).Get(),
+				static_cast<uint16>(UbaPort.Port),
+				Agent->GetMachineInfo().Encryption != EUbaHordeEncryption::None ? StringCast<uba::tchar>(*CryptoNonce16).Get() : nullptr
+			);
 
 			if (!bAddClientSuccess)
 			{
-				UE_LOG(LogUbaHorde, Display, TEXT("Server_AddClient(%s:%u) failed"), *IpAddress, UbaPort);
+				UE_LOG(LogUbaHorde, Display, TEXT("Server_AddClient(%s:%u) failed"), *UbaAgentIp, UbaPort.Port);
 				return;
 			}
 		}
 	}
+}
 
-	ActiveCoreCount -= MachineCoreCount;
-	EstimatedCoreCount -= MachineCoreCount;
+void FUbaHordeAgentManager::UpdateStatus(const TCHAR* Status)
+{
+	if (!UpdateStatusCallback)
+	{
+		return;
+	}
+
+	FScopeLock Lock(&UpdateStatusLock);
+	bool HasFailTime = LastRequestFailTime != 0;
+
+	if (HasFailTime == UpdateHadFailTime && AgentsRequesting == UpdateStatusAgentsRequesting &&
+		AgentsInProgress == UpdateStatusAgentsInProgress && AgentsActive == UpdateStatusAgentsActive && (!Status || UpdateStatusText == Status))
+	{
+		return;
+	}
+
+	UpdateHadFailTime = HasFailTime;
+	UpdateStatusAgentsRequesting = AgentsRequesting;
+	UpdateStatusAgentsInProgress = AgentsInProgress;
+	UpdateStatusAgentsActive = AgentsActive;
+
+	TStringBuilder<256> Temp;
+
+	if (Status)
+	{
+		UpdateStatusText = Status;
+	}
+	else
+	{
+		Temp.Appendf(TEXT("%s"), *UpdateStatusText);
+		if (UpdateStatusAgentsActive)
+		{
+			uint32 Acc = ActiveCoreCount;
+			Temp.Appendf(TEXT(". %u agents (%u cores)"), UpdateStatusAgentsActive, Acc);
+		}
+
+		if (UpdateHadFailTime)
+		{
+			Temp.Appendf(TEXT(" - No agents available."));
+		}
+		else if (UpdateStatusAgentsRequesting)
+		{
+			Temp.Appendf(TEXT(" - Requesting %u agents..."), UpdateStatusAgentsRequesting);
+		}
+
+		if (AgentsInProgress)
+		{
+			Temp.Appendf(TEXT(" (Preparing %u agents)"), (uint32)AgentsInProgress);
+		}
+		Status = *Temp;
+	}
+
+	UpdateStatusCallback(UpdateStatusUserData, Status);
 }

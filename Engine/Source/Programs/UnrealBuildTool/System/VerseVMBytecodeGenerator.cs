@@ -11,14 +11,6 @@ namespace UnrealBuildTool
 {
 	namespace VerseVMBytecode
 	{
-		internal enum CppType
-		{
-			LabelOffset,
-			ClassKind,
-			Bool,
-			Int,
-		}
-
 		internal enum Role
 		{
 			Use,
@@ -70,22 +62,6 @@ namespace UnrealBuildTool
 				}
 			}
 
-			public static string ToCpp(this CppType Type)
-			{
-				switch (Type)
-				{
-					case CppType.LabelOffset:
-						return "FLabelOffset";
-					case CppType.ClassKind:
-						return "VClass::EKind";
-					case CppType.Bool:
-						return "bool";
-					case CppType.Int:
-						return "int32";
-				}
-				return "#error";
-			}
-
 			public static string ToCpp(this bool Bool)
 			{
 				return Bool ? "true" : "false";
@@ -121,19 +97,26 @@ namespace UnrealBuildTool
 		internal class Constant
 		{
 			public string Name;
-			public CppType Type;
+			public string CppType;
 			public Arity Arity;
+			public string Default;
 
-			public Constant(string InName, CppType InType, Arity InArity)
+			public Constant(string InName, string InCppType, Arity InArity, string InDefault)
 			{
 				Name = InName;
-				Type = InType;
+				CppType = InCppType;
 				Arity = InArity;
+				Default = InDefault;
 			}
 
 			public bool IsJump()
 			{
-				return Type == CppType.LabelOffset;
+				return CppType == "FLabelOffset";
+			}
+
+			public string ToCpp()
+			{
+				return CppType;
 			}
 		}
 
@@ -172,21 +155,21 @@ namespace UnrealBuildTool
 				return Arg(InName, InRole, Arity.Fixed);
 			}
 
-			public Instruction Const(string Name, CppType Type, Arity InArity)
+			public Instruction Const(string Name, string CppType, Arity InArity, string Default = "")
 			{
-				Consts.Add(new Constant(Name, Type, InArity));
+				Consts.Add(new Constant(Name, CppType, InArity, Default));
 				return this;
 			}
 
-			public Instruction Const(string Name, CppType Type)
+			public Instruction Const(string Name, string CppType, string Default = "")
 			{
-				return Const(Name, Type, Arity.Fixed);
+				return Const(Name, CppType, Arity.Fixed, Default);
 			}
 
 			public Instruction Jump(string Name, Arity InArity)
 			{
 				_Jumps = true;
-				return Const(Name, CppType.LabelOffset, InArity);
+				return Const(Name, "FLabelOffset", InArity);
 			}
 
 			public Instruction Jump(string Name)
@@ -307,13 +290,13 @@ namespace UnrealBuildTool
 					switch (Const.Arity)
 					{
 						case Arity.Fixed:
-							S.Append($"    {Const.Type.ToCpp()} {Const.Name};\n");
+							S.Append($"    {Const.ToCpp()} {Const.Name};\n");
 							break;
 						case Arity.Optional:
-							S.Append($"    TOptional<{Const.Type.ToCpp()}> {Const.Name};\n");
+							S.Append($"    TOptional<{Const.ToCpp()}> {Const.Name};\n");
 							break;
 						case Arity.Variadic:
-							S.Append($"    TOperandRange<{Const.Type.ToCpp()}> {Const.Name};\n");
+							S.Append($"    TOperandRange<{Const.ToCpp()}> {Const.Name};\n");
 							break;
 					}
 				}
@@ -365,14 +348,15 @@ namespace UnrealBuildTool
 				});
 				IEnumerable<string> Constants = Inst.Consts.Select(Const =>
 				{
+					string Default = Const.Default.Length > 0 ? $" = {Const.Default}" : "";
 					switch (Const.Arity)
 					{
 						case Arity.Fixed:
-							return $"{Const.Type.ToCpp()} {Const.Name}";
+							return $"{Const.ToCpp()} {Const.Name} {Default}";
 						case Arity.Optional:
-							return $"TOptional<{Const.Type.ToCpp()}> {Const.Name}";
+							return $"TOptional<{Const.ToCpp()}> {Const.Name} {Default}";
 						case Arity.Variadic:
-							return $"TOperandRange<{Const.Type.ToCpp()}> {Const.Name}";
+							return $"TOperandRange<{Const.ToCpp()}> {Const.Name} {Default}";
 						default:
 							return "UnknownArity";
 					}
@@ -404,7 +388,7 @@ namespace UnrealBuildTool
 				S.Append("    }\n");
 
 				S.Append("};\n");
-				S.Append($"static_assert(alignof({Inst.CppName}) >= 8);\n\n");
+				S.Append($"static_assert(alignof({Inst.CppName}) == OpAlignment);\n\n");
 			}
 
 			// Emit captures structs.
@@ -454,13 +438,13 @@ namespace UnrealBuildTool
 					switch (Const.Arity)
 					{
 						case Arity.Fixed:
-							S.Append($"    {Const.Type.ToCpp()} {Const.Name};\n");
+							S.Append($"    {Const.ToCpp()} {Const.Name};\n");
 							break;
 						case Arity.Optional:
-							S.Append($"    TOptional<{Const.Type.ToCpp()}> {Const.Name};\n");
+							S.Append($"    TOptional<{Const.ToCpp()}> {Const.Name};\n");
 							break;
 						case Arity.Variadic:
-							S.Append($"    TOperandRange<{Const.Type.ToCpp()}> {Const.Name};\n");
+							S.Append($"    TOperandRange<{Const.ToCpp()}> {Const.Name};\n");
 							break;
 					}
 				}
@@ -514,11 +498,11 @@ namespace UnrealBuildTool
 						switch (Const.Arity)
 						{
 							case Arity.Fixed:
-								return $"{Const.Type.ToCpp()} {Const.Name}";
+								return $"{Const.ToCpp()} {Const.Name}";
 							case Arity.Optional:
-								return $"TOptional<{Const.Type.ToCpp()}> {Const.Name}";
+								return $"TOptional<{Const.ToCpp()}> {Const.Name}";
 							case Arity.Variadic:
-								return $"TOperandRange<{Const.Type.ToCpp()}> {Const.Name}";
+								return $"TOperandRange<{Const.ToCpp()}> {Const.Name}";
 							default:
 								return $"UnknownArity {Const.Name}";
 						}
@@ -652,7 +636,14 @@ namespace UnrealBuildTool
 						S.Append($"    TArray<TWriteBarrier<{Arg.DefCppType()}>> Array{Arg.Name};\n");
 						S.Append($"    for (auto& CurrentValue : GetOperands(Op.{Arg.Name}))\n");
 						S.Append($"    {{\n");
-						S.Append($"        Array{Arg.Name}.Add({{Context, *CurrentValue}});\n");
+						if (Arg.CppTypeName == "VValue")
+						{
+							S.Append($"        Array{Arg.Name}.Add({{Context, CurrentValue.Get()}});\n");
+						}
+						else
+						{
+							S.Append($"        Array{Arg.Name}.Add({{Context, *CurrentValue}});\n");
+						}
 						S.Append($"    }}\n");
 					}
 					else
@@ -677,9 +668,13 @@ namespace UnrealBuildTool
 								{
 									S.Append($", Op.{Arg.Name}.Get()");
 								}
-								else
+								else if (Arg.Arity == Arity.Fixed)
 								{
 									S.Append($", *Op.{Arg.Name}");
+								}
+								else
+								{
+									S.Append($", Op.{Arg.Name}.Get()");
 								}
 							}
 							else
@@ -723,7 +718,7 @@ namespace UnrealBuildTool
 			S.Append("template <typename TFunc>\n");
 			S.Append("void VBytecodeSuspension::CaptureSwitch(const TFunc& Func)\n");
 			S.Append("{\n");
-			S.Append("    switch (PC->Opcode)\n");
+			S.Append("    switch (Opcode)\n");
 			S.Append("    {\n");
 			foreach (Instruction Inst in Instructions.Where(I => I._Suspends))
 			{
@@ -806,6 +801,8 @@ namespace UnrealBuildTool
 			}
 
 			Inst("Err");
+			Inst("Tracepoint")
+				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString");  // Essentially a no-op but allows for inserting debug markers in the bytecode.
 
 			Inst("Move")
 				.Arg("Dest", Role.UnifyDef)
@@ -816,12 +813,18 @@ namespace UnrealBuildTool
 
 			Inst("Jump")
 				.Jump("JumpOffset");
+
 			Inst("JumpIfInitialized")
 				.Arg("Source", Role.Use)
 				.Jump("JumpOffset");
+
 			Inst("Switch")
 				.Arg("Which", Role.Use)
 				.Jump("JumpOffsets", Arity.Variadic);
+
+			Inst("JumpIfArchetype")
+				.Arg("Object", Role.Use)
+				.Jump("JumpOffset");
 
 			// These labels are needed for lenient execution.
 			// On success, EndFailureContext falls through.
@@ -829,13 +832,15 @@ namespace UnrealBuildTool
 			// When there are still unresolved suspensions in this failure context,
 			// we jump to "Done" to continue lenient execution.
 			Inst("BeginFailureContext")
-				.Jump("OnFailure");
+				.Jump("OnFailure")
+				.Const("Id", "FFailureContextId");
 			Inst("EndFailureContext")
-				.Jump("Done");
+				.Jump("Done")
+				.Const("Id", "FFailureContextId");
 
 			Inst("BeginTask")
 				.Arg("Dest", Role.UnifyDef)
-				.Const("bAttached", CppType.Bool)
+				.Const("bAttached", "bool")
 				.Jump("OnYield");
 			Inst("EndTask")
 				.Arg("Write", Role.ClobberDef, Arity.Optional)
@@ -846,22 +851,25 @@ namespace UnrealBuildTool
 				.Arg("Dest", Role.UnifyDef);
 			Inst("WaitSemaphore")
 				.Arg("Source", Role.Use)
-				.Const("Count", CppType.Int);
+				.Const("Count", "int32");
 
 			Inst("Call")
 				.Arg("Dest", Role.UnifyDef)
 				.Arg("Callee", Role.Use)
 				.Arg("Arguments", Role.Use, Arity.Variadic)
+				.Arg("NamedArguments", Role.Immediate, Arity.Variadic, "VUniqueString")
+				.Arg("NamedArgumentValues", Role.Use, Arity.Variadic)
 				.CapturesEffectToken()
 				.CreatesNewReturnEffectToken()
 				.Suspends();
 
-			Inst("CallNamed")
+			Inst("CallWithSelf")
 				.Arg("Dest", Role.UnifyDef)
 				.Arg("Callee", Role.Use)
+				.Arg("Self", Role.Use)
 				.Arg("Arguments", Role.Use, Arity.Variadic)
 				.Arg("NamedArguments", Role.Immediate, Arity.Variadic, "VUniqueString")
-				.Arg("NamedArgumentVals", Role.Use, Arity.Variadic)
+				.Arg("NamedArgumentValues", Role.Use, Arity.Variadic)
 				.CapturesEffectToken()
 				.CreatesNewReturnEffectToken()
 				.Suspends();
@@ -960,29 +968,62 @@ namespace UnrealBuildTool
 				.Suspends();
 
 			Inst("NewClass")
-				.Arg("Dest", Role.UnifyDef)
+				// This is what the newly-created class will unify to.
+				.Arg("ClassDest", Role.UnifyDef)
+				// This gets unified once the class finishes construction and clones the archetype with the new functions that are bound to new scopes.
+				.Arg("ArchetypeDest", Role.UnifyDef)
+				// This is the placeholder for the `VFunction` that contains the bytecode initializing the class fields.
+				.Arg("ConstructorDest", Role.UnifyDef)
 				.Arg("Package", Role.Immediate, Arity.Fixed, "VPackage")
-				.Arg("Name", Role.Immediate, Arity.Fixed, "VArray")
-				.Arg("UEMangledName", Role.Immediate, Arity.Fixed, "VArray")
+				.Arg("RelativePath", Role.Immediate, Arity.Fixed, "VArray")
+				.Arg("ClassName", Role.Immediate, Arity.Fixed, "VArray")
+				.Arg("AttributeIndices", Role.Immediate, Arity.Variadic, "VValue")
+				.Arg("Attributes", Role.Use, Arity.Variadic)
 				.Arg("ImportStruct", Role.Immediate, Arity.Optional, "VValue")
-				.Const("bNative", CppType.Bool)
-				.Const("ClassKind", CppType.ClassKind)
+				.Const("bNativeBound", "bool")
+				.Const("ClassKind", "VClass::EKind")
+				.Const("Flags", "VClass::EFlags")
 				.Arg("Inherited", Role.Use, Arity.Variadic)
-				.Arg("Constructor", Role.Immediate, Arity.Fixed, "VConstructor")
+				.Arg("Archetype", Role.Immediate, Arity.Fixed, "VArchetype")
+				// This is the `VProcedure` that actually contains the bytecode for creating/initializing the class fields.
+				.Arg("ConstructorBody", Role.Immediate, Arity.Optional, "VProcedure")
+				.Suspends();
+
+			Inst("BindNativeClass")
+				.Arg("Class", Role.Use)
 				.Suspends();
 
 			Inst("NewObject")
 				.Arg("Dest", Role.UnifyDef)
-				.Arg("Class", Role.Use)
-				.Arg("Fields", Role.Immediate, Arity.Fixed, "VUniqueStringSet")
-				.Arg("Values", Role.Use, Arity.Variadic)
+				.Arg("Archetype", Role.Use)
 				.Suspends();
 
-			Inst("LoadField")
+			Inst("BeginProfileBlock")
 				.Arg("Dest", Role.UnifyDef)
-				.Arg("Object", Role.Use)
-				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
 				.Suspends();
+
+			Inst("EndProfileBlock")
+				.Arg("WallTimeStart", Role.Use)
+				.Arg("UserTag", Role.Use)
+				// Locus Info
+				.Arg("SnippetPath", Role.Immediate, Arity.Fixed, "VUniqueString")
+				.Arg("BeginRow", Role.Use)
+				.Arg("BeginColumn", Role.Use)
+				.Arg("EndRow", Role.Use)
+				.Arg("EndColumn", Role.Use)
+				.Suspends();
+
+			string[] LoadFieldOps = ["LoadField", "LoadFieldICOffset", "LoadFieldICConstant", "LoadFieldICFunction", "LoadFieldICNativeFunction"];
+			foreach (string Op in LoadFieldOps)
+			{
+				Inst(Op)
+					.Arg("Dest", Role.UnifyDef)
+					.Arg("Object", Role.Use)
+					.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
+					.Const("EmergentTypeOffset", "uint32", "0")
+					.Const("ICPayload", "uint64", "0")
+					.Suspends();
+			}
 
 			Inst("LoadFieldFromSuper")
 				.Arg("Dest", Role.UnifyDef)
@@ -1003,6 +1044,19 @@ namespace UnrealBuildTool
 				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
 				.Arg("Value", Role.Use)
 				.CapturesEffectToken()
+				.Suspends();
+
+			// This creates a field on an object if it does not exist, but does nothing if it has already been initialized prior.
+			// It returns the result of whether the field was successfully added, or skipped.
+			Inst("CreateField")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("Object", Role.Use)
+				.Arg("Name", Role.Immediate, Arity.Fixed, "VUniqueString")
+				.Suspends();
+
+			Inst("UnwrapNativeConstructorWrapper")
+				.Arg("Dest", Role.UnifyDef)
+				.Arg("Object", Role.Use)
 				.Suspends();
 
 			string[] ComparisonOps =

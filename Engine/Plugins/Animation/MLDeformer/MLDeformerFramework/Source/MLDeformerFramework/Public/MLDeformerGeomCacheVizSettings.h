@@ -10,11 +10,11 @@
 #include "MLDeformerGeomCacheVizSettings.generated.h"
 
 /**
- * The vizualization settings for a model that has a geometry cache.
+ * The visualization settings for a model that has a geometry cache.
  * This can be used in combination with a UMLDeformerGeomCacheModel.
  */
-UCLASS()
-class MLDEFORMERFRAMEWORK_API UMLDeformerGeomCacheVizSettings
+UCLASS(MinimalAPI)
+class UMLDeformerGeomCacheVizSettings
 	: public UMLDeformerVizSettings
 {
 	GENERATED_BODY()

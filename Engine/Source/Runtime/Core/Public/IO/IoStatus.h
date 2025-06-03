@@ -7,6 +7,7 @@
 
 template <typename CharType> class TStringBuilderBase;
 
+
 ///////////////////////////////////////////////////////////////////////////////
 
 /**
@@ -31,15 +32,15 @@ enum class EIoErrorCode
 	CompressionError,
 	PendingFork,
 	PendingEncryptionKey,
+	Disabled,
+	NotInstalled,
+	PendingHostGroup,
+	Timeout,
+	Last
 };
 
 /** Get I/O error code description. */
-inline const TCHAR* GetIoErrorText(EIoErrorCode ErrorCode)
-{
-	extern CORE_API const TCHAR* const* GetIoErrorText_ErrorCodeText;
-
-	return GetIoErrorText_ErrorCodeText[static_cast<uint32>(ErrorCode)];
-}
+CORE_API const TCHAR* GetIoErrorText(EIoErrorCode ErrorCode);
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -69,10 +70,11 @@ public:
 	CORE_API static const FIoStatus Unknown;
 	CORE_API static const FIoStatus Invalid;
 
-private:
 	static constexpr int32 MaxErrorMessageLength = 128;
 	using FErrorMessage = TCHAR[MaxErrorMessageLength];
 
+	const FErrorMessage& GetErrorMessage() const { return ErrorMessage; }
+private:
 	EIoErrorCode	ErrorCode = EIoErrorCode::Ok;
 	FErrorMessage	ErrorMessage;
 

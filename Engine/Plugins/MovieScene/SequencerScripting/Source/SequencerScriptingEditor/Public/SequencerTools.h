@@ -171,7 +171,9 @@ public:
 	static bool ExportLevelSequenceFBX(const FSequencerExportFBXParams& InParams);
 	
 	/*
-	 * Export Passed in Binding as an Anim Seqquence.
+	 * Export Passed in Binding as an Anim Sequence. Note use this when you want to export without an open Level Sequence in Sequencer, and
+	 * know that all spawnables that may be dynamically created and destroyed will be valid. If the spawnable won't be fully created and you have
+	 * an open Sequencer use UControlRigSequencerEditorLibrary::ExportAnimSequenceFromSequencer instead.
 	 *
 	 * @InWorld World to export
 	 * @InSequence Sequence to export
@@ -232,7 +234,7 @@ public:
 	 * @InPlayer Player to bind to
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Sequencer Tools | FBX")
-	static bool ImportLevelSequenceFBX(UWorld* InWorld, ULevelSequence* InSequence, const TArray<FMovieSceneBindingProxy>& InBindings, UMovieSceneUserImportFBXSettings* InImportFBXSettings, const FString& InImportFilename);
+	static bool ImportLevelSequenceFBX(UWorld* InWorld, ULevelSequence* InSequence, const TArray<FMovieSceneBindingProxy>& InBindings, UMovieSceneUserImportFBXSettings* InImportFBXSettings, const FString& InImportFilename, ALevelSequenceActor* ActorContext = nullptr);
 
 public:
 	/**
@@ -284,10 +286,3 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Sequencer Tools | FBX")
 	static bool ExportFBXFromControlRig(ULevelSequence* Sequence, const FString& ActorWithControlRigTrack, const UMovieSceneUserExportFBXControlRigSettings* ExportFBXControlRigSettings);
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Channels/MovieSceneEvent.h"
-#include "CoreMinimal.h"
-#include "LevelSequence.h"
-#include "SequencerScriptingRange.h"
-#endif

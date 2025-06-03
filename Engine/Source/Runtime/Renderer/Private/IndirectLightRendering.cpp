@@ -6,6 +6,7 @@
 #include "AmbientCubemapParameters.h"
 #include "BasePassRendering.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "SceneTextureParameters.h"
 #include "ScreenSpaceDenoise.h"
 #include "ScreenSpaceRayTracing.h"
@@ -121,13 +122,13 @@ class FDiffuseIndirectCompositePS : public FGlobalShader
 
 	class FApplyDiffuseIndirectDim : SHADER_PERMUTATION_INT("DIM_APPLY_DIFFUSE_INDIRECT", 3);
 	class FUpscaleDiffuseIndirectDim : SHADER_PERMUTATION_BOOL("DIM_UPSCALE_DIFFUSE_INDIRECT");
-	class FScreenBentNormal : SHADER_PERMUTATION_BOOL("DIM_SCREEN_BENT_NORMAL");
+	class FScreenBentNormalMode : SHADER_PERMUTATION_RANGE_INT("DIM_SCREEN_BENT_NORMAL_MODE", 0, 3);
 	class FSubstrateTileType : SHADER_PERMUTATION_INT("SUBSTRATE_TILETYPE", 4);
 	class FEnableDualSrcBlending : SHADER_PERMUTATION_BOOL("ENABLE_DUAL_SRC_BLENDING");
 	class FHairComplexTransmittance : SHADER_PERMUTATION_BOOL("USE_HAIR_COMPLEX_TRANSMITTANCE");
 	class FScreenSpaceReflectionTiledComposition : SHADER_PERMUTATION_BOOL("SSR_TILED_COMPOSITION");
 
-	using FPermutationDomain = TShaderPermutationDomain<FApplyDiffuseIndirectDim, FUpscaleDiffuseIndirectDim, FScreenBentNormal, FSubstrateTileType, FEnableDualSrcBlending, FScreenSpaceReflectionTiledComposition, FHairComplexTransmittance>;
+	using FPermutationDomain = TShaderPermutationDomain<FApplyDiffuseIndirectDim, FUpscaleDiffuseIndirectDim, FScreenBentNormalMode, FSubstrateTileType, FEnableDualSrcBlending, FScreenSpaceReflectionTiledComposition, FHairComplexTransmittance>;
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
@@ -145,7 +146,7 @@ class FDiffuseIndirectCompositePS : public FGlobalShader
 		}
 
 		// Only support Bent Normal for ScreenProbeGather
-		if (PermutationVector.Get<FApplyDiffuseIndirectDim>() != 2 && PermutationVector.Get<FScreenBentNormal>())
+		if (PermutationVector.Get<FApplyDiffuseIndirectDim>() != 2 && PermutationVector.Get<FScreenBentNormalMode>() != 0)
 		{
 			return false;
 		}
@@ -190,7 +191,6 @@ class FDiffuseIndirectCompositePS : public FGlobalShader
 
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTexturesStruct)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
-		SHADER_PARAMETER_STRUCT_INCLUDE(Substrate::FSubstrateTilePassVS::FParameters, SubstrateTile)
 		SHADER_PARAMETER_STRUCT_INCLUDE(Denoiser::FCommonShaderParameters, DenoiserCommonParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureParameters, SceneTextures)
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
@@ -213,13 +213,18 @@ class FDiffuseIndirectCompositePS : public FGlobalShader
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
 		OutEnvironment.CompilerFlags.Add(CFLAG_ForceOptimization);
-		if (Substrate::IsSubstrateEnabled() && Substrate::IsOpaqueRoughRefractionEnabled())
+		if (Substrate::IsSubstrateEnabled() && Substrate::IsOpaqueRoughRefractionEnabled(Parameters.Platform))
 		{
 			OutEnvironment.CompilerFlags.Add(CFLAG_AllowTypedUAVLoads);
 		}
 	}
 
 };
+
+BEGIN_SHADER_PARAMETER_STRUCT(FDiffuseIndirectCompositeParameters, )
+	SHADER_PARAMETER_STRUCT(FDiffuseIndirectCompositePS::FParameters, PS)
+	SHADER_PARAMETER_STRUCT(Substrate::FSubstrateTilePassVS::FParameters, VS)
+END_SHADER_PARAMETER_STRUCT()
 
 class FAmbientCubemapCompositePS : public FGlobalShader
 {
@@ -239,7 +244,6 @@ class FAmbientCubemapCompositePS : public FGlobalShader
 		SHADER_PARAMETER_SAMPLER(SamplerState,  AmbientOcclusionSampler)
 
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
-		SHADER_PARAMETER_STRUCT_INCLUDE(Substrate::FSubstrateTilePassVS::FParameters, SubstrateTile)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FAmbientCubemapParameters, AmbientCubemap)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureParameters, SceneTextures)
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
@@ -247,6 +251,11 @@ class FAmbientCubemapCompositePS : public FGlobalShader
 		RENDER_TARGET_BINDING_SLOTS()
 	END_SHADER_PARAMETER_STRUCT()
 };
+
+BEGIN_SHADER_PARAMETER_STRUCT(FAmbientCubemapCompositeParameters, )
+	SHADER_PARAMETER_STRUCT(FAmbientCubemapCompositePS::FParameters, PS)
+	SHADER_PARAMETER_STRUCT(Substrate::FSubstrateTilePassVS::FParameters, VS)
+END_SHADER_PARAMETER_STRUCT()
 
 // Setups all shader parameters related to skylight.
 FSkyDiffuseLightingParameters GetSkyDiffuseLightingParameters(const FSkyLightSceneProxy* SkyLight, float DynamicBentNormalAO)
@@ -438,7 +447,7 @@ class FReflectionEnvironmentSkyLightingPS : public FGlobalShader
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FReflectionUniformParameters, ReflectionsParameters)
 		SHADER_PARAMETER_STRUCT_REF(FReflectionCaptureShaderData, ReflectionCaptureData)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightData, ForwardLightData)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
 
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
 		SHADER_PARAMETER_STRUCT_INCLUDE(LumenReflections::FCompositeParameters, ReflectionsCompositeParameters)
@@ -564,12 +573,12 @@ void SetupReflectionUniformParameters(FRDGBuilder& GraphBuilder, const FViewInfo
 
 	if (Scene
 		&& Scene->SkyLight
-		&& (Scene->SkyLight->ProcessedTexture || (Scene->SkyLight->bRealTimeCaptureEnabled && Scene->ConvolvedSkyRenderTargetReadyIndex >= 0))
+		&& (Scene->SkyLight->ProcessedTexture || Scene->CanSampleSkyLightRealTimeCaptureData())
 		&& bApplySkyLight)
 	{
 		const FSkyLightSceneProxy& SkyLight = *Scene->SkyLight;
 
-		if (Scene->SkyLight->bRealTimeCaptureEnabled && Scene->ConvolvedSkyRenderTargetReadyIndex >= 0)
+		if (Scene->CanSampleSkyLightRealTimeCaptureData())
 		{
 			// Cannot blend with this capture mode as of today.
 			SkyLightTextureResource = Scene->ConvolvedSkyRenderTarget[Scene->ConvolvedSkyRenderTargetReadyIndex]->GetRHI();
@@ -878,14 +887,11 @@ void FDeferredShadingSceneRenderer::DispatchAsyncLumenIndirectLightingWork(
 	FLumenSceneFrameTemporaries& LumenFrameTemporaries,
 	FDynamicShadowsTaskData* DynamicShadowsTaskData,
 	FRDGTextureRef LightingChannelsTexture,
-	bool bHasLumenLights,
 	FAsyncLumenIndirectLightingOutputs& Outputs)
 {
-	const bool bAsyncComputeDiffuseIndirect = LumenDiffuseIndirect::UseAsyncCompute(ViewFamily);
-	const bool bAsyncComputeReflections = LumenReflections::UseAsyncCompute(ViewFamily);
+	const bool bAsyncComputeDiffuseIndirect = LumenDiffuseIndirect::UseAsyncCompute(ViewFamily, GetViewPipelineState(Views[0]).DiffuseIndirectMethod);
+	const bool bAsyncComputeReflections = LumenReflections::UseAsyncCompute(ViewFamily, GetViewPipelineState(Views[0]).DiffuseIndirectMethod);
 	extern int32 GLumenVisualizeIndirectDiffuse;
-	extern int32 GLumenScreenProbeTemporalFilter;
-	extern FLumenGatherCvarState GLumenGatherCvars;
 
 	if (!Lumen::UseAsyncCompute(ViewFamily)
 		|| !bAsyncComputeDiffuseIndirect
@@ -940,7 +946,6 @@ void FDeferredShadingSceneRenderer::DispatchAsyncLumenIndirectLightingWork(
 				LightingChannelsTexture,
 				View,
 				&View.PrevViewInfo,
-				bHasLumenLights,
 				ViewOutputs.MeshSDFGridParameters,
 				ViewOutputs.RadianceCacheParameters,
 				ViewOutputs.ScreenBentNormalParameters,
@@ -948,6 +953,8 @@ void FDeferredShadingSceneRenderer::DispatchAsyncLumenIndirectLightingWork(
 
 			if (ViewPipelineState.ReflectionsMethod == EReflectionsMethod::Lumen && bAsyncComputeReflections)
 			{
+				FLumenReflectionsConfig LumenReflectionsConfig;
+
 				ViewOutputs.IndirectLightingTextures.Textures[3] = RenderLumenReflections(
 					GraphBuilder,
 					View,
@@ -956,8 +963,7 @@ void FDeferredShadingSceneRenderer::DispatchAsyncLumenIndirectLightingWork(
 					ViewOutputs.MeshSDFGridParameters,
 					ViewOutputs.RadianceCacheParameters,
 					ELumenReflectionPass::Opaque,
-					nullptr,
-					nullptr,
+					LumenReflectionsConfig,
 					ERDGPassFlags::AsyncCompute);
 			}
 
@@ -970,7 +976,6 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 	FSceneTextures& SceneTextures,
 	FLumenSceneFrameTemporaries& LumenFrameTemporaries,
 	FRDGTextureRef LightingChannelsTexture,
-	bool bHasLumenLights,
 	bool bCompositeRegularLumenOnly,
 	bool bIsVisualizePass,
 	FAsyncLumenIndirectLightingOutputs& AsyncLumenIndirectLightingOutputs)
@@ -1067,7 +1072,6 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 					LightingChannelsTexture,
 					View,
 					&View.PrevViewInfo,
-					bHasLumenLights,
 					MeshSDFGridParameters,
 					RadianceCacheParameters,
 					ScreenBentNormalParameters,
@@ -1084,6 +1088,8 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 					const auto& MeshSDFGridParams = bDoComposite ? MeshSDFGridParameters : AllViewOutputs[ViewIndex].MeshSDFGridParameters;
 					const auto& RadianceCacheParams = bDoComposite ? RadianceCacheParameters : AllViewOutputs[ViewIndex].RadianceCacheParameters;
 
+					FLumenReflectionsConfig LumenReflectionsConfig;
+
 					OutTextures.Textures[3] = RenderLumenReflections(
 						GraphBuilder,
 						View,
@@ -1092,8 +1098,7 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 						MeshSDFGridParams,
 						RadianceCacheParams,
 						ELumenReflectionPass::Opaque,
-						nullptr,
-						nullptr,
+						LumenReflectionsConfig,
 						ERDGPassFlags::Compute);
 				}
 			}
@@ -1308,11 +1313,11 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 				CopyInfo.Size = SceneColorTexture->Desc.GetSize();
 				AddCopyTexturePass(GraphBuilder, SceneColorTexture, SceneColorCopyTexture, CopyInfo);
 			}
-
-			FDiffuseIndirectCompositePS::FParameters* PassParameters = GraphBuilder.AllocParameters<FDiffuseIndirectCompositePS::FParameters>();
-			PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
-			PassParameters->SceneTexturesStruct = SceneTextures.UniformBuffer;
-			PassParameters->AmbientOcclusionStaticFraction = FMath::Clamp(View.FinalPostProcessSettings.AmbientOcclusionStaticFraction, 0.0f, 1.0f);
+			FDiffuseIndirectCompositeParameters* PassParameters = GraphBuilder.AllocParameters<FDiffuseIndirectCompositeParameters>();
+			FDiffuseIndirectCompositePS::FParameters* PSParameters = &PassParameters->PS;
+			PSParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
+			PSParameters->SceneTexturesStruct = SceneTextures.UniformBuffer;
+			PSParameters->AmbientOcclusionStaticFraction = FMath::Clamp(View.FinalPostProcessSettings.AmbientOcclusionStaticFraction, 0.0f, 1.0f);
 
 			const FIntPoint BufferExtent = SceneTextureParameters.SceneDepthTexture->Desc.Extent;
 
@@ -1325,70 +1330,70 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 					TexCreate_ShaderResource);
 				FRDGTextureRef CompressedMetadataPlaceholder = GraphBuilder.CreateTexture(Desc, TEXT("CompressedMetadataPlaceholder"));
 
-				PassParameters->CompressedMetadata[0] = CompressedMetadataPlaceholder;
-				PassParameters->CompressedMetadata[1] = CompressedMetadataPlaceholder;
+				PSParameters->CompressedMetadata[0] = CompressedMetadataPlaceholder;
+				PSParameters->CompressedMetadata[1] = CompressedMetadataPlaceholder;
 			}
 
-			PassParameters->BufferUVToOutputPixelPosition = BufferExtent;
-			PassParameters->EyeAdaptation = GraphBuilder.CreateSRV(GetEyeAdaptationBuffer(GraphBuilder, View));
-			LumenReflections::SetupCompositeParameters(View, PassParameters->ReflectionsCompositeParameters);
-			PassParameters->ScreenBentNormalParameters = ScreenBentNormalParameters;
-			PassParameters->bLumenSupportBackfaceDiffuse = ViewPipelineState.DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen && DenoiserOutputs.Textures[1] != SystemTextures.Black;
-			PassParameters->bLumenReflectionInputIsSSR = ViewPipelineState.DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen && ViewPipelineState.ReflectionsMethod == EReflectionsMethod::SSR;
+			PSParameters->BufferUVToOutputPixelPosition = BufferExtent;
+			PSParameters->EyeAdaptation = GraphBuilder.CreateSRV(GetEyeAdaptationBuffer(GraphBuilder, View));
+			LumenReflections::SetupCompositeParameters(View, PSParameters->ReflectionsCompositeParameters);
+			PSParameters->ScreenBentNormalParameters = ScreenBentNormalParameters;
+			PSParameters->bLumenSupportBackfaceDiffuse = ViewPipelineState.DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen && DenoiserOutputs.Textures[1] != SystemTextures.Black;
+			PSParameters->bLumenReflectionInputIsSSR = ViewPipelineState.DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen && ViewPipelineState.ReflectionsMethod == EReflectionsMethod::SSR;
 			extern float GLumenShortRangeAOFoliageOcclusionStrength;
-			PassParameters->LumenFoliageOcclusionStrength = GLumenShortRangeAOFoliageOcclusionStrength;
+			PSParameters->LumenFoliageOcclusionStrength = GLumenShortRangeAOFoliageOcclusionStrength;
 			extern float GLumenMaxShortRangeAOMultibounceAlbedo;
-			PassParameters->LumenMaxAOMultibounceAlbedo = GLumenMaxShortRangeAOMultibounceAlbedo;
-			PassParameters->LumenReflectionSpecularScale = GetLumenReflectionSpecularScale();
-			PassParameters->LumenReflectionContrast = GetLumenReflectionContrast();
+			PSParameters->LumenMaxAOMultibounceAlbedo = GLumenMaxShortRangeAOMultibounceAlbedo;
+			PSParameters->LumenReflectionSpecularScale = GetLumenReflectionSpecularScale();
+			PSParameters->LumenReflectionContrast = GetLumenReflectionContrast();
 
-			PassParameters->bVisualizeDiffuseIndirect = bIsVisualizePass;
+			PSParameters->bVisualizeDiffuseIndirect = bIsVisualizePass;
 
-			PassParameters->DiffuseIndirect_Lumen_0 = SetDefaultBlackIfNotTexture2DArray(DenoiserOutputs.Textures[0]);
-			PassParameters->DiffuseIndirect_Lumen_1 = SetDefaultBlackIfNotTexture2DArray(DenoiserOutputs.Textures[1]);
-			PassParameters->DiffuseIndirect_Lumen_2 = SetDefaultBlackIfNotTexture2DArray(DenoiserOutputs.Textures[2]);
-			PassParameters->DiffuseIndirect_Lumen_3 = SetDefaultBlackIfNotTexture2DArray(DenoiserOutputs.Textures[3]);
+			PSParameters->DiffuseIndirect_Lumen_0 = SetDefaultBlackIfNotTexture2DArray(DenoiserOutputs.Textures[0]);
+			PSParameters->DiffuseIndirect_Lumen_1 = SetDefaultBlackIfNotTexture2DArray(DenoiserOutputs.Textures[1]);
+			PSParameters->DiffuseIndirect_Lumen_2 = SetDefaultBlackIfNotTexture2DArray(DenoiserOutputs.Textures[2]);
+			PSParameters->DiffuseIndirect_Lumen_3 = SetDefaultBlackIfNotTexture2DArray(DenoiserOutputs.Textures[3]);
 
-			PassParameters->DiffuseIndirect = DenoiserOutputs;
+			PSParameters->DiffuseIndirect = DenoiserOutputs;
 			for (uint32 EntryIt = 0; EntryIt < kMaxDenoiserBufferProcessingCount; ++EntryIt)
 			{
-				PassParameters->DiffuseIndirect.Textures[EntryIt] = SetDefaultBlackIfNotTexture2D(PassParameters->DiffuseIndirect.Textures[EntryIt]);
+				PSParameters->DiffuseIndirect.Textures[EntryIt] = SetDefaultBlackIfNotTexture2D(PSParameters->DiffuseIndirect.Textures[EntryIt]);
 			}
 
-			PassParameters->DiffuseIndirectSampler = TStaticSamplerState<SF_Point>::GetRHI();
+			PSParameters->DiffuseIndirectSampler = TStaticSamplerState<SF_Point>::GetRHI();
 
-			PassParameters->PreIntegratedGF = GSystemTextures.PreintegratedGF->GetRHI();
-			PassParameters->PreIntegratedGFSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+			PSParameters->PreIntegratedGF = GSystemTextures.PreintegratedGF->GetRHI();
+			PSParameters->PreIntegratedGFSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 
-			PassParameters->AmbientOcclusionTexture = AmbientOcclusionMask;
-			PassParameters->AmbientOcclusionSampler = TStaticSamplerState<SF_Point>::GetRHI();
+			PSParameters->AmbientOcclusionTexture = AmbientOcclusionMask;
+			PSParameters->AmbientOcclusionSampler = TStaticSamplerState<SF_Point>::GetRHI();
 
 			if (bRunSSRTiledComposite)
 			{
-				PassParameters->SSRTiledViewRes = ScreenSpaceReflectionTileClassification.TiledViewRes;
-				PassParameters->SSRTileMaskBuffer = GraphBuilder.CreateSRV(ScreenSpaceReflectionTileClassification.TileMaskBuffer);
+				PSParameters->SSRTiledViewRes = ScreenSpaceReflectionTileClassification.TiledViewRes;
+				PSParameters->SSRTileMaskBuffer = GraphBuilder.CreateSRV(ScreenSpaceReflectionTileClassification.TileMaskBuffer);
 			}
 
 			if (bEnableCopyPass)
 			{
-				PassParameters->SceneColorTexture = SceneColorCopyTexture;
-				PassParameters->SceneColorSampler = TStaticSamplerState<SF_Point>::GetRHI();
+				PSParameters->SceneColorTexture = SceneColorCopyTexture;
+				PSParameters->SceneColorSampler = TStaticSamplerState<SF_Point>::GetRHI();
 			}
 			
-			if (!PassParameters->AmbientOcclusionTexture || bIsVisualizePass)
+			if (!PSParameters->AmbientOcclusionTexture || bIsVisualizePass)
 			{
-				PassParameters->AmbientOcclusionTexture = SystemTextures.White;
+				PSParameters->AmbientOcclusionTexture = SystemTextures.White;
 			}
 
 			Denoiser::SetupCommonShaderParameters(
 				View, SceneTextureParameters,
 				View.ViewRect,
 				1.0f / CommonDiffuseParameters.DownscaleFactor,
-				/* out */ &PassParameters->DenoiserCommonParameters);
-			PassParameters->SceneTextures = SceneTextureParameters;
-			PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
+				/* out */ &PSParameters->DenoiserCommonParameters);
+			PSParameters->SceneTextures = SceneTextureParameters;
+			PSParameters->ViewUniformBuffer = View.ViewUniformBuffer;
 
-			PassParameters->RenderTargets[0] = FRenderTargetBinding(
+			PSParameters->RenderTargets[0] = FRenderTargetBinding(
 				SceneColorTexture, ERenderTargetLoadAction::ELoad);
 
 			{
@@ -1398,7 +1403,7 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 					FClearValueBinding::None,
 					TexCreate_ShaderResource | TexCreate_UAV);
 
-				PassParameters->PassDebugOutput = GraphBuilder.CreateUAV(
+				PSParameters->PassDebugOutput = GraphBuilder.CreateUAV(
 					GraphBuilder.CreateTexture(Desc, TEXT("DebugDiffuseIndirectComposite")));
 			}
 
@@ -1414,7 +1419,8 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 				if (ViewPipelineState.DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen)
 				{
 					PermutationVector.Set<FDiffuseIndirectCompositePS::FApplyDiffuseIndirectDim>(2);
-					PermutationVector.Set<FDiffuseIndirectCompositePS::FScreenBentNormal>(ScreenBentNormalParameters.UseShortRangeAO != 0);
+					PermutationVector.Set<FDiffuseIndirectCompositePS::FScreenBentNormalMode>(ScreenBentNormalParameters.ShortRangeAOMode);
+
 					if (Substrate::IsSubstrateEnabled() && TileType != ESubstrateTileType::ECount)
 					{
 						PermutationVector.Set<FDiffuseIndirectCompositePS::FSubstrateTileType>(TileType);
@@ -1473,7 +1479,7 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 
 			if (TileType == ESubstrateTileType::ECount)
 			{
-				ClearUnusedGraphResources(PixelShader, PassParameters);
+				ClearUnusedGraphResources(PixelShader, PSParameters);
 
 				// only use depth bound optimization when diffuse indirect is disable
 				bool bUseDepthBounds = CVarDiffuseIndirectOffUseDepthBoundsAO.GetValueOnRenderThread() &&
@@ -1484,7 +1490,7 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 
 				if (bUseDepthBounds)
 				{
-					PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(SceneTextures.Depth.Target, 
+					PSParameters->RenderTargets.DepthStencil = FDepthStencilBinding(SceneTextures.Depth.Target,
 						ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilRead);
 				}
 
@@ -1495,9 +1501,9 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 						PermutationVector.Get<FDiffuseIndirectCompositePS::FUpscaleDiffuseIndirectDim>() ? TEXT(" UpscaleDiffuseIndirect") : TEXT(""),
 						AmbientOcclusionMask ? TEXT(" ApplyAOToSceneColor") : TEXT(""),
 						View.ViewRect.Width(), View.ViewRect.Height()), 
-					PassParameters,
+					PSParameters,
 					ERDGPassFlags::Raster,
-					[&View, PassParameters,PixelShader, BlendState, bUseDepthBounds](FRDGAsyncTask, FRHICommandList& RHICmdList)
+					[&View, PSParameters,PixelShader, BlendState, bUseDepthBounds](FRDGAsyncTask, FRHICommandList& RHICmdList)
 					{
 						check(PixelShader.IsValid());
 						RHICmdList.SetViewport((float)View.ViewRect.Min.X, (float)View.ViewRect.Min.Y, 0.0f, (float)View.ViewRect.Max.X, (float)View.ViewRect.Max.Y, 1.0f);
@@ -1518,7 +1524,7 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 						}
 
 						SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
-						SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), *PassParameters);
+						SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), *PSParameters);
 
 						FPixelShaderUtils::DrawFullscreenTriangle(RHICmdList);
 
@@ -1533,10 +1539,10 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 				check(Substrate::IsSubstrateEnabled());
 
 				// Rough refraction targets
-				if (Substrate::IsOpaqueRoughRefractionEnabled())
+				if (Substrate::IsOpaqueRoughRefractionEnabled(View.GetShaderPlatform()))
 				{
-					PassParameters->OutOpaqueRoughRefractionSceneColor = GraphBuilder.CreateUAV(Scene->SubstrateSceneData.SeparatedOpaqueRoughRefractionSceneColor);
-					PassParameters->OutSubSurfaceSceneColor = GraphBuilder.CreateUAV(Scene->SubstrateSceneData.SeparatedSubSurfaceSceneColor);
+					PSParameters->OutOpaqueRoughRefractionSceneColor = GraphBuilder.CreateUAV(Scene->SubstrateSceneData.SeparatedOpaqueRoughRefractionSceneColor);
+					PSParameters->OutSubSurfaceSceneColor = GraphBuilder.CreateUAV(Scene->SubstrateSceneData.SeparatedSubSurfaceSceneColor);
 				}
 
 				Substrate::FSubstrateTilePassVS::FPermutationDomain VSPermutationVector;
@@ -1544,10 +1550,11 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 				VSPermutationVector.Set< Substrate::FSubstrateTilePassVS::FEnableTexCoordScreenVector >(false);
 				TShaderMapRef<Substrate::FSubstrateTilePassVS> TileVertexShader(View.ShaderMap, VSPermutationVector);
 
-				ClearUnusedGraphResources(PixelShader, PassParameters);
+				ClearUnusedGraphResources(PixelShader, PSParameters);
 
 				EPrimitiveType PrimitiveType = PT_TriangleList;
-				PassParameters->SubstrateTile = Substrate::SetTileParameters(GraphBuilder, View, TileType, PrimitiveType);
+				PassParameters->VS = Substrate::SetTileParameters(GraphBuilder, View, TileType, PrimitiveType);
+				ClearUnusedGraphResources(TileVertexShader, &PassParameters->VS);
 
 				GraphBuilder.AddPass(
 					RDG_EVENT_NAME(
@@ -1575,9 +1582,9 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 					GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();		
 					GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
 					SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0x0);
-					SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), *PassParameters);
-					SetShaderParameters(RHICmdList, TileVertexShader, TileVertexShader.GetVertexShader(), PassParameters->SubstrateTile);
-					RHICmdList.DrawPrimitiveIndirect(PassParameters->SubstrateTile.TileIndirectBuffer->GetIndirectRHICallBuffer(), Substrate::TileTypeDrawIndirectArgOffset(TileType));
+					SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), PassParameters->PS);
+					SetShaderParameters(RHICmdList, TileVertexShader, TileVertexShader.GetVertexShader(), PassParameters->VS);
+					RHICmdList.DrawPrimitiveIndirect(PassParameters->VS.TileIndirectBuffer->GetIndirectRHICallBuffer(), Substrate::TileTypeDrawIndirectArgOffset(TileType));
 				});
 			}
 
@@ -1606,27 +1613,28 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 		{
 			auto ApplyAmbientCubemapComposite = [&](ESubstrateTileType TileType)
 			{			
-				FAmbientCubemapCompositePS::FParameters* PassParameters = GraphBuilder.AllocParameters<FAmbientCubemapCompositePS::FParameters>();
-				PassParameters->PreIntegratedGF = GSystemTextures.PreintegratedGF->GetRHI();
-				PassParameters->PreIntegratedGFSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+				FAmbientCubemapCompositeParameters* PassParameters = GraphBuilder.AllocParameters<FAmbientCubemapCompositeParameters>();
+				FAmbientCubemapCompositePS::FParameters* PSParameters = &PassParameters->PS;
+				PSParameters->PreIntegratedGF = GSystemTextures.PreintegratedGF->GetRHI();
+				PSParameters->PreIntegratedGFSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 			
-				PassParameters->AmbientOcclusionTexture = AmbientOcclusionMask;
-				PassParameters->AmbientOcclusionSampler = TStaticSamplerState<SF_Point>::GetRHI();
+				PSParameters->AmbientOcclusionTexture = AmbientOcclusionMask;
+				PSParameters->AmbientOcclusionSampler = TStaticSamplerState<SF_Point>::GetRHI();
 			
-				if (!PassParameters->AmbientOcclusionTexture)
+				if (!PSParameters->AmbientOcclusionTexture)
 				{
-					PassParameters->AmbientOcclusionTexture = SystemTextures.White;
+					PSParameters->AmbientOcclusionTexture = SystemTextures.White;
 				}
 
-				PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
-				PassParameters->SceneTextures = SceneTextureParameters;
-				PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
+				PSParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
+				PSParameters->SceneTextures = SceneTextureParameters;
+				PSParameters->ViewUniformBuffer = View.ViewUniformBuffer;
 
-				PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneColorTexture, ERenderTargetLoadAction::ELoad);
-				if (Substrate::IsOpaqueRoughRefractionEnabled())
+				PSParameters->RenderTargets[0] = FRenderTargetBinding(SceneColorTexture, ERenderTargetLoadAction::ELoad);
+				if (Substrate::IsOpaqueRoughRefractionEnabled(View.GetShaderPlatform()))
 				{
-					PassParameters->RenderTargets[1] = FRenderTargetBinding(Scene->SubstrateSceneData.SeparatedOpaqueRoughRefractionSceneColor, ERenderTargetLoadAction::ELoad);
-					PassParameters->RenderTargets[2] = FRenderTargetBinding(Scene->SubstrateSceneData.SeparatedSubSurfaceSceneColor, ERenderTargetLoadAction::ELoad);
+					PSParameters->RenderTargets[1] = FRenderTargetBinding(Scene->SubstrateSceneData.SeparatedOpaqueRoughRefractionSceneColor, ERenderTargetLoadAction::ELoad);
+					PSParameters->RenderTargets[2] = FRenderTargetBinding(Scene->SubstrateSceneData.SeparatedSubSurfaceSceneColor, ERenderTargetLoadAction::ELoad);
 				}
 
 				TShaderMapRef<FPostProcessVS> FullScreenVertexShader(View.ShaderMap);
@@ -1640,7 +1648,7 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 				EPrimitiveType PrimitiveType = PT_TriangleList;
 				if (Substrate::IsSubstrateEnabled())
 				{
-					PassParameters->SubstrateTile = Substrate::SetTileParameters(GraphBuilder, View, TileType, PrimitiveType);
+					PassParameters->VS = Substrate::SetTileParameters(GraphBuilder, View, TileType, PrimitiveType);
 				}
 
 				TShaderMapRef<FAmbientCubemapCompositePS> PixelShader(View.ShaderMap);
@@ -1670,14 +1678,14 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 					uint32 Count = View.FinalPostProcessSettings.ContributingCubemaps.Num();
 					for (const FFinalPostProcessSettings::FCubemapEntry& CubemapEntry : View.FinalPostProcessSettings.ContributingCubemaps)
 					{
-						FAmbientCubemapCompositePS::FParameters ShaderParameters = *PassParameters;
+						FAmbientCubemapCompositePS::FParameters ShaderParameters = PassParameters->PS;
 						SetupAmbientCubemapParameters(CubemapEntry, &ShaderParameters.AmbientCubemap);
 						SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), ShaderParameters);
 					
 						if (bSubstrateEnabled)
 						{
-							SetShaderParameters(RHICmdList, TileVertexShader, TileVertexShader.GetVertexShader(), PassParameters->SubstrateTile);
-							RHICmdList.DrawPrimitiveIndirect(PassParameters->SubstrateTile.TileIndirectBuffer->GetIndirectRHICallBuffer(), Substrate::TileTypeDrawIndirectArgOffset(TileType));
+							SetShaderParameters(RHICmdList, TileVertexShader, TileVertexShader.GetVertexShader(), PassParameters->VS);
+							RHICmdList.DrawPrimitiveIndirect(PassParameters->VS.TileIndirectBuffer->GetIndirectRHICallBuffer(), Substrate::TileTypeDrawIndirectArgOffset(TileType));
 						}
 						else
 						{
@@ -1820,7 +1828,7 @@ static void AddSkyReflectionPass(
 		PassParameters->PS.ViewUniformBuffer = View.ViewUniformBuffer;
 		PassParameters->PS.ReflectionCaptureData = View.ReflectionCaptureUniformBuffer;
 		PassParameters->PS.ReflectionsParameters = CreateReflectionUniformBuffer(GraphBuilder, View);
-		PassParameters->PS.ForwardLightData = View.ForwardLightingResources.ForwardLightUniformBuffer;
+		PassParameters->PS.ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 
 		PassParameters->PS.Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
 		if (Substrate::IsGlintEnabled(View.GetShaderPlatform()))
@@ -1833,14 +1841,21 @@ static void AddSkyReflectionPass(
 	}
 
 	PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneColorTexture.Target, ERenderTargetLoadAction::ELoad);
-	if (Substrate::IsOpaqueRoughRefractionEnabled())
+	if (Substrate::IsOpaqueRoughRefractionEnabled(View.GetShaderPlatform()))
 	{
 		PassParameters->RenderTargets[1] = FRenderTargetBinding(Scene->SubstrateSceneData.SeparatedOpaqueRoughRefractionSceneColor, ERenderTargetLoadAction::ELoad);
 		PassParameters->RenderTargets[2] = FRenderTargetBinding(Scene->SubstrateSceneData.SeparatedSubSurfaceSceneColor, ERenderTargetLoadAction::ELoad);
 	}
 
+	const bool bUseDepthBounds = GSupportsDepthBoundsTest;
+	if (bUseDepthBounds)
+	{
+		PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(SceneTextures.Depth.Target,
+			ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilRead);
+	}
+
 	// Bind hair data
-	const bool bCheckerboardSubsurfaceRendering = IsSubsurfaceCheckerboardFormat(SceneColorTexture.Target->Desc.Format);
+	const bool bCheckerboardSubsurfaceRendering = IsSubsurfaceCheckerboardFormat(SceneColorTexture.Target->Desc.Format, View);
 	const bool bHasHairCardsOrMeshes = View.HairCardsMeshElements.Num() > 0;
 
 	auto PermutationVector = FReflectionEnvironmentSkyLightingPS::BuildPermutationVector(
@@ -1873,7 +1888,7 @@ static void AddSkyReflectionPass(
 			bSubstrateEnabled ? ToString(SubstrateTileMaterialType) : TEXT("Off")),
 		PassParameters,
 		ERDGPassFlags::Raster,
-		[PassParameters, &View, PixelShader, bCheckerboardSubsurfaceRendering, SubstrateTileMaterialType,
+		[PassParameters, &View, PixelShader, bCheckerboardSubsurfaceRendering, SubstrateTileMaterialType, bUseDepthBounds,
 		SubstrateTilePassVertexShader, bSubstrateEnabled, SubstrateTilePrimitiveType](FRDGAsyncTask, FRHICommandList& InRHICmdList)
 	{
 		InRHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0.0f, View.ViewRect.Max.X, View.ViewRect.Max.Y, 1.0f);
@@ -1895,7 +1910,7 @@ static void AddSkyReflectionPass(
 			}
 			else
 			{
-				if (Substrate::IsOpaqueRoughRefractionEnabled())
+				if (Substrate::IsOpaqueRoughRefractionEnabled(View.GetShaderPlatform()))
 				{
 					GraphicsPSOInit.BlendState = TStaticBlendState<
 						CW_RGBA, BO_Add, BF_One, BF_One, BO_Add, BF_One, BF_One,
@@ -1909,7 +1924,7 @@ static void AddSkyReflectionPass(
 			}
 		}
 
-		if (GSupportsDepthBoundsTest)
+		if (bUseDepthBounds)
 		{
 			// We do not want to process sky pixels so we take advantage of depth bound test when available to skip launching pointless GPU wavefront/work.
 			GraphicsPSOInit.bDepthBounds = true;
@@ -1947,7 +1962,7 @@ void FDeferredShadingSceneRenderer::RenderDeferredReflectionsAndSkyLighting(
 {
 	extern int32 GLumenVisualizeIndirectDiffuse;
 	if (ViewFamily.EngineShowFlags.VisualizeLightCulling 
-		|| ViewFamily.EngineShowFlags.RayTracingDebug
+		|| HasRayTracedOverlay(ViewFamily)
 		|| ViewFamily.EngineShowFlags.PathTracing
 		|| !ViewFamily.EngineShowFlags.Lighting
 		|| GLumenVisualizeIndirectDiffuse != 0)
@@ -1983,8 +1998,8 @@ void FDeferredShadingSceneRenderer::RenderDeferredReflectionsAndSkyLighting(
 		extern int32 GDistanceFieldAOApplyToStaticIndirect;
 		if (Scene->SkyLight->bCastShadows
 			&& !GDistanceFieldAOApplyToStaticIndirect
-			&& ShouldRenderDistanceFieldAO()
-			&& ShouldRenderDistanceFieldLighting()
+			&& ShouldRenderDistanceFieldAO(Views, ViewFamily.EngineShowFlags)
+			&& ShouldRenderDistanceFieldLighting(Scene->DistanceFieldSceneData, Views)
 			&& ViewFamily.EngineShowFlags.AmbientOcclusion
 			&& !bReflectionCapture)
 		{
@@ -2027,6 +2042,7 @@ void FDeferredShadingSceneRenderer::RenderDeferredReflectionsAndSkyLighting(
 		{
 			FLumenMeshSDFGridParameters MeshSDFGridParameters;
 			LumenRadianceCache::FRadianceCacheInterpolationParameters RadianceCacheParameters;
+			FLumenReflectionsConfig LumenReflectionsConfig;
 
 			ReflectionsColor = RenderLumenReflections(
 				GraphBuilder,
@@ -2036,8 +2052,7 @@ void FDeferredShadingSceneRenderer::RenderDeferredReflectionsAndSkyLighting(
 				MeshSDFGridParameters,
 				RadianceCacheParameters,
 				ELumenReflectionPass::Opaque,
-				nullptr,
-				nullptr,
+				LumenReflectionsConfig,
 				ERDGPassFlags::Compute);
 		}
 		else if (ViewPipelineState.ReflectionsMethod == EReflectionsMethod::SSR)

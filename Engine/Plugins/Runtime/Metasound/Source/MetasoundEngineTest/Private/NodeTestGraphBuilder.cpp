@@ -12,6 +12,7 @@ namespace Metasound::Test
 
 	FNodeTestGraphBuilder::FNodeTestGraphBuilder()
 	{
+		Document.RootGraph.ID = FGuid::NewGuid();
 		Document.RootGraph.Metadata.SetClassName({ "Metasound", "TestNodes", *LexToString(FGuid::NewGuid()) });
 		Document.RootGraph.Metadata.SetType(EMetasoundFrontendClassType::Graph);
 		Document.RootGraph.InitDefaultGraphPage();
@@ -90,7 +91,7 @@ namespace Metasound::Test
 		
 		const TSet<FName> TransmittableInputNames;
 		const FString UnknownAsset = TEXT("UnknownAsset");
-		if (const TUniquePtr<FFrontendGraph> Graph = FFrontendGraphBuilder::CreateGraph(Document, UnknownAsset))
+		if (const TUniquePtr<FFrontendGraph> Graph = Frontend::FGraphBuilder::CreateGraph(Document, UnknownAsset))
 		{
 			FOperatorBuilderSettings BuilderSettings;
 			BuilderSettings.bFailOnAnyError = true;

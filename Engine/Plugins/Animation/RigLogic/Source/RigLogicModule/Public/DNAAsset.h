@@ -13,6 +13,8 @@
 
 #include "DNAAsset.generated.h"
 
+#define UE_API RIGLOGICMODULE_API
+
 DECLARE_LOG_CATEGORY_EXTERN(LogDNAAsset, Log, All);
 
 class IDNAReader;
@@ -32,23 +34,23 @@ enum class EDNADataLayer: uint8;
   * Currently, the design-time part still loads the geometry, as it is needed for the skeletal mesh update; once SkeletalMeshDNAReader is
   * fully implemented, it will be able to read the geometry directly from the SkeletalMesh and won't load it into this asset 
   **/
-UCLASS(BlueprintType, meta = (DisplayName = "MetaHuman DNA data"))
-class RIGLOGICMODULE_API UDNAAsset : public UAssetUserData
+UCLASS(MinimalAPI, BlueprintType, meta = (DisplayName = "MetaHuman DNA data"))
+class UDNAAsset : public UAssetUserData
 {
 	GENERATED_BODY()
 
 public:
-	UDNAAsset();
-	~UDNAAsset();
+	UE_API UDNAAsset();
+	UE_API ~UDNAAsset();
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(VisibleAnywhere, Instanced, Category = ImportSettings)
 	TObjectPtr<class UAssetImportData> AssetImportData;
 #endif
 
-	TSharedPtr<IDNAReader> GetBehaviorReader();
+	UE_API TSharedPtr<IDNAReader> GetBehaviorReader();
 #if WITH_EDITORONLY_DATA
-	TSharedPtr<IDNAReader> GetGeometryReader();
+	UE_API TSharedPtr<IDNAReader> GetGeometryReader();
 #endif
 
 	UPROPERTY(AssetRegistrySearchable)
@@ -69,14 +71,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RuntimeSettings)
 	TMap<FString, FString> MetaData;
 
-	bool Init(const FString& Filename);
-	void Serialize(FArchive& Ar) override;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RuntimeSettings)
+	FRigLogicConfiguration RigLogicConfiguration;
+
+#if WITH_EDITOR
+	UE_API void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
+
+	UE_API bool Init(const FString& Filename);
+	UE_API void Serialize(FArchive& Ar) override;
 
 	/** Used when importing behavior into archetype SkelMesh in the editor,
 	  * and when updating SkeletalMesh runtime with GeneSplicer
 	**/
-	void SetBehaviorReader(TSharedPtr<IDNAReader> SourceDNAReader);
-	void SetGeometryReader(TSharedPtr<IDNAReader> SourceDNAReader);
+	UE_API void SetBehaviorReader(TSharedPtr<IDNAReader> SourceDNAReader);
+	UE_API void SetGeometryReader(TSharedPtr<IDNAReader> SourceDNAReader);
 
 	/** Initialize this object for use at runtime from another instance that has already been
 	  * initialized. 
@@ -90,16 +99,36 @@ public:
 	  * modified, so the two instances are effectively independent and can safely be modified or
 	  * deleted without affecting the other.
 	 **/
-	void InitializeForRuntimeFrom(UDNAAsset* Other);
-	TSharedPtr<FSharedRigRuntimeContext> GetRigRuntimeContext();
-	TSharedPtr<FDNAIndexMapping> GetDNAIndexMapping(const USkeleton* Skeleton, const USkeletalMesh* SkeletalMesh);
+	UE_API void InitializeForRuntimeFrom(UDNAAsset* Other);
+	UE_API TSharedPtr<FSharedRigRuntimeContext> GetRigRuntimeContext();
+	UE_API TSharedPtr<FDNAIndexMapping> GetDNAIndexMapping(const USkeleton* Skeleton, const USkeletalMesh* SkeletalMesh);
 
 private:
 	friend struct FAnimNode_RigLogic;
 	friend struct FRigUnit_RigLogic;
 
-	void InvalidateRigRuntimeContext();
-	void InitializeRigRuntimeContext();
+	UE_API void InvalidateRigRuntimeContext();
+	UE_API void InitializeRigRuntimeContext();
+
+private:
+	struct FSkeletalMeshSkeletonToDNAIndexMappingKey
+	{
+		TWeakObjectPtr<const USkeletalMesh> SkeletalMesh;
+		TWeakObjectPtr<const USkeleton> Skeleton;
+
+		bool operator==(const FSkeletalMeshSkeletonToDNAIndexMappingKey& Other) const
+		{
+			return (SkeletalMesh == Other.SkeletalMesh) && (Skeleton == Other.Skeleton);
+		}
+		bool operator!=(const FSkeletalMeshSkeletonToDNAIndexMappingKey& Other) const
+		{
+			return !(*this == Other);
+		}
+		friend uint32 GetTypeHash(const FSkeletalMeshSkeletonToDNAIndexMappingKey& Instance)
+		{
+			return HashCombine(GetTypeHash(Instance.SkeletalMesh), GetTypeHash(Instance.Skeleton));
+		}
+	};
 
 private:
 	// Synchronize DNA updates
@@ -128,5 +157,8 @@ private:
 	  * The mapping object owners will be the SkeletalMeshes, and periodic cleanups will
 	  * ensure that dead objects are deleted from the map.
 	 **/
-	TMap<TWeakObjectPtr<const USkeletalMesh>, TSharedPtr<FDNAIndexMapping>> DNAIndexMappingContainer;
+	TMap<FSkeletalMeshSkeletonToDNAIndexMappingKey, TSharedPtr<FDNAIndexMapping>> DNAIndexMappingContainer;
+
 };
+
+#undef UE_API

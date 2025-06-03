@@ -43,6 +43,9 @@ namespace UnrealBuildTool
 			LinuxPlatformSDK PlatformSDK = new LinuxPlatformSDK(Logger);
 			DirectoryReference? BaseLinuxPath = PlatformSDK.GetBaseLinuxPathForArchitecture(LinuxPlatform.DefaultHostArchitecture);
 
+			SourceFileMetadataCache MetadataCache = SourceFileMetadataCache.CreateHierarchy(null, Logger);
+			CppCompileEnvironment CrossCompileEnvironment = new CppCompileEnvironment(UnrealTargetPlatform.Linux, CppConfiguration.Development, new(LinuxPlatform.DefaultHostArchitecture), MetadataCache);
+
 			CrossCompilingArguments.Add($"--sysroot=\"{NormalizeCommandLinePath(BaseLinuxPath!)}\"");
 
 			FileReference ClangPath = FileReference.Combine(BaseLinuxPath!, "bin", $"clang++{BuildHostPlatform.Current.BinarySuffix}");
@@ -51,12 +54,12 @@ namespace UnrealBuildTool
 			// starting with clang 16.x the directory naming changed to include major version only
 			string ClangVersionString = (CompilerToolChainInfo.ClangVersion.Major >= 16) ? CompilerToolChainInfo.ClangVersion.Major.ToString() : CompilerToolChainInfo.ClangVersion.ToString();
 			DirectoryReference SystemPath = DirectoryReference.Combine(BaseLinuxPath!, "lib", "clang", ClangVersionString, "include");
-			CrossCompilingArguments.Add(GetSystemIncludePathArgument(SystemPath));
+			CrossCompilingArguments.Add(GetSystemIncludePathArgument(SystemPath, CrossCompileEnvironment));
 
 			string DevPath = ""; //@"include-what-you-use-0.19\vs_projects\bin\RelWithDebInfo";
 
 			FileReference IWYUPath = FileReference.Combine(Unreal.EngineDirectory, RelativePathToIWYUDirectory, DevPath, @"include-what-you-use.exe");
-			return new ClangToolChainInfo(IWYUPath.Directory, IWYUPath, null!, Logger);
+			return new ClangToolChainInfo(IWYUPath.Directory, IWYUPath, IWYUPath, Logger);
 		}
 
 		protected override string GetFileNameFromExtension(string AbsolutePath, string Extension)
@@ -129,18 +132,20 @@ namespace UnrealBuildTool
 			return new CPPOutput() { ObjectFiles = IwyuFiles };
 		}
 
-		// Include paths must be absolute because we have code gen that can produce includes that looks like this: "../../../Source/Foo/Bar.h"
-		// IWYU combines include path and include and then try to normalize the result. This could result in a path that can't be normalized because there are more
-		// ".." than there are directories to reduce. This silently fails in odd ways
+        // Include paths must be absolute because we have code gen that can produce includes that looks like this: "../../../Source/Foo/Bar.h"
+        // IWYU combines include path and include and then try to normalize the result. This could result in a path that can't be normalized because there are more
+        // ".." than there are directories to reduce. This silently fails in odd ways
 
-		protected override string NormalizeCommandLinePath(FileSystemReference Reference)
+        /// <inheritdoc/>
+        public override string NormalizeCommandLinePath(FileSystemReference Reference, CppRootPaths RootPath)
 		{
 			return Reference.FullName.Replace('\\', '/');
 		}
 
-		protected override string NormalizeCommandLinePath(FileItem Item)
+		/// <inheritdoc/>
+		public override string NormalizeCommandLinePath(FileItem Item, CppRootPaths RootPath)
 		{
-			return Item.FullName.Replace('\\', '/');
+			return NormalizeCommandLinePath(Item.Location, RootPath);
 		}
 
 		// Code below here is mostly copy-pasted from LinuxToolChain.
@@ -167,8 +172,8 @@ namespace UnrealBuildTool
 			if (ShouldUseLibcxx(CompileEnvironment.Architecture))
 			{
 				Arguments.Add("-nostdinc++");
-				Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(Unreal.EngineSourceDirectory, "ThirdParty", "Unix", "LibCxx", "include")));
-				Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(Unreal.EngineSourceDirectory, "ThirdParty", "Unix", "LibCxx", "include", "c++", "v1")));
+				Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(Unreal.EngineSourceDirectory, "ThirdParty", "Unix", "LibCxx", "include"), CompileEnvironment));
+				Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(Unreal.EngineSourceDirectory, "ThirdParty", "Unix", "LibCxx", "include", "c++", "v1"), CompileEnvironment));
 			}
 
 			Arguments.Add("-fno-math-errno");               // do not assume that math ops have side effects
@@ -190,7 +195,7 @@ namespace UnrealBuildTool
 
 		protected override void GetCompileArguments_WarningsAndErrors(CppCompileEnvironment CompileEnvironment, List<string> Arguments)
 		{
-			CompileEnvironment.ShadowVariableWarningLevel = WarningLevel.Off;
+			CompileEnvironment.CppCompileWarnings.ShadowVariableWarningLevel = WarningLevel.Off;
 			base.GetCompileArguments_WarningsAndErrors(CompileEnvironment, Arguments);
 			Arguments.Add("-Wno-undefined-bool-conversion");
 			Arguments.Add("-Wno-deprecated-anon-enum-enum-conversion");

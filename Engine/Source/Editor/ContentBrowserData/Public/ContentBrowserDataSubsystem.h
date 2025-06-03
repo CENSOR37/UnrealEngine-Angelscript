@@ -31,6 +31,7 @@
 
 class FSubsystemCollectionBase;
 class FText;
+class IPlugin;
 class UContentBrowserDataSource;
 class UObject;
 struct FAssetData;
@@ -76,6 +77,12 @@ DECLARE_MULTICAST_DELEGATE(FOnContentBrowserItemDataDiscoveryComplete);
 
 /** Called when generating a virtual path, allows customization of how a virtual path is generated. */
 DECLARE_DELEGATE_TwoParams(FContentBrowserGenerateVirtualPathDelegate, const FStringView, FStringBuilderBase&);
+
+/** Called to check whether the plugin VersePath should be its path in the content browser, if it has one */
+DECLARE_DELEGATE_RetVal_OneParam(bool, FContentBrowserUsePluginVersePathDelegate, const TSharedRef<IPlugin>&);
+
+/** Called to create a IContentBrowserHideFolderIfEmptyFilter filter */
+DECLARE_DELEGATE_RetVal(TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>, FContentBrowserCreateHideFolderIfEmptyFilter);
 
 /** Internal - Filter data used to inject dummy items for the path down to the mount root of each data source */
 USTRUCT()
@@ -268,9 +275,16 @@ public:
 	 * Query whether the given virtual folder should be visible in the UI.
 	 * @param Path Virtual path of folder e.g. /All/GameData/Stuff
 	 * @param Flags Currently unused
-	 * @param ContentsFilter Optional filter for limiting visibility to only folders with a certain type of contents based on desired view filtering.
 	 */
-	bool IsFolderVisible(const FName Path, const EContentBrowserIsFolderVisibleFlags Flags = EContentBrowserIsFolderVisibleFlags::Default, TOptional<FContentBrowserFolderContentsFilter> ContentsFilter = {}) const;
+	bool IsFolderVisible(const FName Path, const EContentBrowserIsFolderVisibleFlags Flags = EContentBrowserIsFolderVisibleFlags::Default) const;
+
+	/**
+	 * Query whether the given virtual folder should be visible in the UI.
+	 * @param Path Virtual path of folder e.g. /All/GameData/Stuff
+	 * @param Flags Currently unused
+	 * @param ContentsFilter Filter for limiting visibility to only folders with a certain type of contents based on desired view filtering.
+	 */
+	bool IsFolderVisible(const FName Path, const EContentBrowserIsFolderVisibleFlags Flags, const FContentBrowserFolderContentsFilter& ContentsFilter) const;
 
 	/**
 	 * Query whether the given virtual folder should be visible if the UI is asking to hide empty content folders.
@@ -296,6 +310,16 @@ public:
 	 * @return The pending folder item to create (test for validity).
 	 */
 	FContentBrowserItemTemporaryContext CreateFolder(const FName InPath) const;
+
+	/*
+	 * Attempt to begin the process of asynchronously creating a folder at the given virtual path, returning a temporary item that can be finalized or canceled by the user.
+	 *
+	 * @param InPath The initial virtual path of the folder that is being created.
+	 * @param HideFolderIfEmptyFilter Current empty folder filter used to permit new folder operations on hidden folders.
+	 *
+	 * @return The pending folder item to create (test for validity).
+	 */
+	FContentBrowserItemTemporaryContext CreateFolder(const FName InPath, const TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>& HideFolderIfEmptyFilter) const;
 
 	/**
 	 * Attempt to convert the given package path to virtual paths associated with the active data sources (callback will be called for each successful conversion).
@@ -366,6 +390,34 @@ public:
 	 * Delegate called to generate a virtual path. Can be set to override default behavior.
 	 */
 	FContentBrowserGenerateVirtualPathDelegate& OnGenerateVirtualPathPrefix();
+
+	/**
+	 * Return whether the plugin VersePath should be its path in the content browser, if it has one
+	 */
+	bool UsePluginVersePath(const TSharedRef<IPlugin>& Plugin);
+
+	/**
+	 * Set delegate to check whether the plugin VersePath should be its path in the content browser, if it has one
+	 */
+	void SetUsePluginVersePathDelegate(FContentBrowserUsePluginVersePathDelegate InDelegate);
+
+	/**
+	 * Delegate to check whether the plugin VersePath should be its path in the content browser, if it has one
+	 */
+	FContentBrowserUsePluginVersePathDelegate& GetUsePluginVersePathDelegate();
+
+	/**
+	 * Creates the default IContentBrowserHideFolderIfEmptyFilter, and combines it with the results of any additional registered FContentBrowserCreateHideFolderIfEmptyFilter delegates.
+	 * @note The filter is only valid until any dependent data changes, so only keep it for a short time (typically within a function call tree).
+	 */
+	TSharedPtr<IContentBrowserHideFolderIfEmptyFilter> CreateHideFolderIfEmptyFilter() const;
+
+	/**
+	* Registers/deregisters a delegate used to create a filter used to filter out empty folders. If multiple delegates are registered they will get or'd togeather.
+	* Intended for content folders that always exist but do not generally contain assets, such as /Game/Collections
+	*/
+	FDelegateHandle RegisterCreateHideFolderIfEmptyFilter(FContentBrowserCreateHideFolderIfEmptyFilter Delegate);
+	void UnregisterCreateHideFolderIfEmptyFilter(FDelegateHandle DelegateHandle);
 
 	/**
 	 * Prefix to use when generating virtual paths and "Show All Folder" option is enabled
@@ -528,6 +580,21 @@ private:
 	 * Generates an optional virtual path prefix for a given internal path
 	 */
 	FContentBrowserGenerateVirtualPathDelegate GenerateVirtualPathPrefixDelegate;
+
+	/**
+	 * Delegate to check whether the plugin VersePath should be its path in the content browser, if it has one
+	 */
+	FContentBrowserUsePluginVersePathDelegate UsePluginVersePathDelegate;
+
+	/**
+	 * Default filter used to check whether an empty folder should always be filtered out in the Content Browser
+	 */
+	TSharedPtr<IContentBrowserHideFolderIfEmptyFilter> DefaultHideFolderIfEmptyFilter;
+
+	/**
+	 * Delegates to create filters that check whether an empty folder should always be filtered out in the Content Browser
+	 */
+	TArray<FContentBrowserCreateHideFolderIfEmptyFilter> CreateHideFolderIfEmptyFilterDelegates;
 
 	/**
 	 * Optional array of invariant paths to use when sorting

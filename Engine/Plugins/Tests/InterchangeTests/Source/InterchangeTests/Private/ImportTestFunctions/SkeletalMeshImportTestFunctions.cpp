@@ -4,13 +4,17 @@
 
 #include "Animation/Skeleton.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/SkeletalMeshSocket.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "ImportTestFunctions/ImportTestFunctionsBase.h"
-#include "Rendering/SkeletalMeshModel.h"
 #include "InterchangeTestFunction.h"
-#include "Rendering/SkeletalMeshRenderData.h"
+#include "InterchangeTestsMathUtilities.h"
 #include "Materials/MaterialInterface.h"
+#include "Rendering/SkeletalMeshModel.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 #include "Rendering/SkeletalMeshLODModel.h"
+#include "Rendering/SkeletalMeshLODImporterData.h"
+#include "SkeletalMeshAttributes.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SkeletalMeshImportTestFunctions)
 
@@ -324,8 +328,10 @@ FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckVertexInde
 			}
 			else
 			{
-				FVector VertexPosition = FVector(Mesh->GetResourceForRendering()->LODRenderData[LodIndex].StaticVertexBuffers.PositionVertexBuffer.VertexPosition(VertexIndex));
-				if (!VertexPosition.Equals(ExpectedVertexPosition, UE_DOUBLE_KINDA_SMALL_NUMBER))
+				using namespace InterchangeTestsMathUtilities;
+				const FVector VertexPosition = RoundVectorToDecimalPlaces(FVector(Mesh->GetResourceForRendering()->LODRenderData[LodIndex].StaticVertexBuffers.PositionVertexBuffer.VertexPosition(VertexIndex)));
+				const FVector ExpectedVertexPositionRounded = RoundVectorToDecimalPlaces(ExpectedVertexPosition);
+				if (!VertexPosition.Equals(ExpectedVertexPositionRounded, UE_DOUBLE_KINDA_SMALL_NUMBER))
 				{
 					Result.AddError(FString::Printf(TEXT("For LOD %d vertex index %d, expected position %s, imported %s."), LodIndex, VertexIndex, *ExpectedVertexPosition.ToString(), *VertexPosition.ToString()));
 				}
@@ -359,8 +365,10 @@ FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckVertexInde
 			}
 			else
 			{
-				FVector VertexNormal = FVector(Mesh->GetResourceForRendering()->LODRenderData[LodIndex].StaticVertexBuffers.StaticMeshVertexBuffer.VertexTangentZ(VertexIndex));
-				if (!VertexNormal.Equals(ExpectedVertexNormal, UE_DOUBLE_KINDA_SMALL_NUMBER))
+				using namespace InterchangeTestsMathUtilities;
+				const FVector VertexNormal = RoundVectorToDecimalPlaces(FVector(Mesh->GetResourceForRendering()->LODRenderData[LodIndex].StaticVertexBuffers.StaticMeshVertexBuffer.VertexTangentZ(VertexIndex)));
+				const FVector ExpectedVertexNormalRounded = RoundVectorToDecimalPlaces(ExpectedVertexNormal);
+				if (!VertexNormal.Equals(ExpectedVertexNormalRounded, UE_DOUBLE_KINDA_SMALL_NUMBER))
 				{
 					Result.AddError(FString::Printf(TEXT("For LOD %d vertex index %d, expected normal %s, imported %s."), LodIndex, VertexIndex, *ExpectedVertexNormal.ToString(), *VertexNormal.ToString()));
 				}
@@ -370,6 +378,94 @@ FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckVertexInde
 	else
 	{
 		Result.AddError(FString::Printf(TEXT("No valid render data for this skeletalmesh %s."), *Mesh->GetName()));
+	}
+
+	return Result;
+}
+
+FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckVertexIndexColor(USkeletalMesh* Mesh, int32 LodIndex, int32 VertexIndex, const FColor& ExpectedVertexColor)
+{
+	FInterchangeTestFunctionResult Result;
+
+	if (Mesh->GetResourceForRendering())
+	{
+		int32 ImportedLods = Mesh->GetResourceForRendering()->LODRenderData.Num();
+		if (LodIndex < 0 || LodIndex >= ImportedLods)
+		{
+			Result.AddError(FString::Printf(TEXT("The imported mesh doesn't contain LOD index %d (imported %d)."), LodIndex, ImportedLods));
+		}
+		else
+		{
+			const int32 VertexCount = Mesh->GetResourceForRendering()->LODRenderData[LodIndex].StaticVertexBuffers.ColorVertexBuffer.GetNumVertices();
+			if (VertexIndex >= VertexCount)
+			{
+				Result.AddError(FString::Printf(TEXT("The imported mesh doesn't contain vertex index %d (imported %d)."), VertexIndex, VertexCount));
+			}
+			else
+			{
+				const FColor& ImportedVertexColor = Mesh->GetResourceForRendering()->LODRenderData[LodIndex].StaticVertexBuffers.ColorVertexBuffer.VertexColor(VertexIndex);
+				if (ImportedVertexColor != ExpectedVertexColor)
+				{
+					Result.AddError(FString::Printf(TEXT("For LOD %d, vertex index %d, expected vertex color %s, imported %s."), LodIndex, VertexIndex, *ExpectedVertexColor.ToString(), *ImportedVertexColor.ToString()));
+				}
+			}
+		}
+	}
+	else
+	{
+		Result.AddError(FString::Printf(TEXT("No valid render data for this skeletalmesh %s."), *Mesh->GetName()));
+	}
+
+	return Result;
+}
+
+
+FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckMorphTargetCount(USkeletalMesh* Mesh, int32 ExpectedNumberOfMorphTargets)
+{
+	FInterchangeTestFunctionResult Result;
+	constexpr int32 LODIndex0 = 0;
+	FMeshDescription* LOD0MeshDescription = Mesh->GetMeshDescription(LODIndex0);
+	if (LOD0MeshDescription == nullptr)
+	{
+		Result.AddError(FString::Printf(TEXT("could not retrieve LOD 0 for skeletalmesh %s"), *Mesh->GetName()));
+	}
+	else 
+	{
+		FSkeletalMeshConstAttributes SkelMeshAttributes(*LOD0MeshDescription);
+		if (SkelMeshAttributes.GetMorphTargetNames().Num() != ExpectedNumberOfMorphTargets)
+		{
+			Result.AddError(FString::Printf(TEXT("found %d Morph Targets for this skeletalmesh %s - but expected %d Morph Targets"), SkelMeshAttributes.GetMorphTargetNames().Num(), *Mesh->GetName(), ExpectedNumberOfMorphTargets));
+		}
+	}
+
+	return Result;
+}
+
+FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckMorphTargetName(USkeletalMesh* Mesh, int32 MorphTargetIndex, const FString& ExpectedMorphTargetName)
+{
+	FInterchangeTestFunctionResult Result;
+	constexpr int32 LODIndex0 = 0;
+	FMeshDescription* LOD0MeshDescription = Mesh->GetMeshDescription(LODIndex0);
+	if (LOD0MeshDescription == nullptr)
+	{
+		Result.AddError(FString::Printf(TEXT("could not retrieve LOD 0 for skeletalmesh %s"), *Mesh->GetName()));
+	}
+	else
+	{
+		FSkeletalMeshConstAttributes SkelMeshAttributes(*LOD0MeshDescription);
+		
+		if (MorphTargetIndex < 0 || MorphTargetIndex >= SkelMeshAttributes.GetMorphTargetNames().Num())
+		{
+			Result.AddError(FString::Printf(TEXT("imported skeletalmesh %s doesn't have Morph Target at index %d"), *Mesh->GetName(), MorphTargetIndex));
+		}
+		else
+		{	
+			const FString MorphTargetNameString = SkelMeshAttributes.GetMorphTargetNames()[MorphTargetIndex].ToString();
+			if (!MorphTargetNameString.Equals(ExpectedMorphTargetName))
+			{
+				Result.AddError(FString::Printf(TEXT("morph target at index %d has name %s - but expected %s"), MorphTargetIndex, *MorphTargetNameString, *ExpectedMorphTargetName));
+			}
+		}
 	}
 
 	return Result;
@@ -418,8 +514,10 @@ FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckBonePositi
 		}
 		else
 		{
-			FVector BonePosition = Mesh->GetRefSkeleton().GetRefBonePose()[BoneIndex].GetLocation();
-			if (!BonePosition.Equals(ExpectedBonePosition, UE_DOUBLE_KINDA_SMALL_NUMBER))
+			using namespace InterchangeTestsMathUtilities;
+			const FVector BonePosition = RoundVectorToDecimalPlaces(Mesh->GetRefSkeleton().GetRefBonePose()[BoneIndex].GetLocation());
+			const FVector ExpectedBonePositionRounded = RoundVectorToDecimalPlaces(ExpectedBonePosition);
+			if (!BonePosition.Equals(ExpectedBonePositionRounded, UE_DOUBLE_KINDA_SMALL_NUMBER))
 			{
 				Result.AddError(FString::Printf(TEXT("For bone index %d, expected position %s, imported %s."), BoneIndex, *ExpectedBonePosition.ToString(), *BonePosition.ToString()));
 			}
@@ -429,6 +527,52 @@ FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckBonePositi
 	return Result;
 }
 
+FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckSocketCount(USkeletalMesh* Mesh, int32 ExpectedSocketCount)
+{
+	FInterchangeTestFunctionResult Result;
+	if (Mesh->NumSockets() != ExpectedSocketCount)
+	{
+		Result.AddError(FString::Printf(TEXT("Expected %d sockets on the skeletal mesh, found %d"), ExpectedSocketCount, Mesh->NumSockets()));
+	}
+	return Result;
+}
+
+FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckSocketName(USkeletalMesh* Mesh, int32 SocketIndex, const FString& ExpectedSocketName)
+{
+	FInterchangeTestFunctionResult Result;
+	if (USkeletalMeshSocket* Socket = Mesh->GetSocketByIndex(SocketIndex))
+	{
+		if (!ExpectedSocketName.Equals(Socket->SocketName.ToString()))
+		{
+			Result.AddError(FString::Printf(TEXT("Expected Socket with name %s at index %d for skeletal mesh, received %s"), *ExpectedSocketName, SocketIndex, *Socket->SocketName.ToString()));
+		}
+	}
+	else 
+	{
+		Result.AddError(FString::Printf(TEXT("Invalid SocketIndex(%d) for skeletal mesh"), SocketIndex));
+	}
+	return Result;
+}
+
+FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckSocketLocation(USkeletalMesh* Mesh, int32 SocketIndex, const FVector& ExpectedSocketLocation)
+{
+	FInterchangeTestFunctionResult Result;
+	if (USkeletalMeshSocket* Socket = Mesh->GetSocketByIndex(SocketIndex))
+	{
+		using namespace InterchangeTestsMathUtilities;
+		const FVector RoundedSocketLocation = RoundVectorToDecimalPlaces(Socket->RelativeLocation);
+		const FVector RoundedExpectedLocation = RoundVectorToDecimalPlaces(ExpectedSocketLocation);
+		if (!RoundedExpectedLocation.Equals(RoundedSocketLocation, UE_DOUBLE_KINDA_SMALL_NUMBER))
+		{
+			Result.AddError(FString::Printf(TEXT("Expected Socket at index %d to have location %s for skeletal mesh, received %s"), SocketIndex, *RoundedSocketLocation.ToString(), *RoundedExpectedLocation.ToString()));
+		}
+	}
+	else
+	{
+		Result.AddError(FString::Printf(TEXT("Invalid SocketIndex(%d) for skeletal mesh"), SocketIndex));
+	}
+	return Result;
+}
 
 FInterchangeTestFunctionResult USkeletalMeshImportTestFunctions::CheckSkinnedVertexCountForBone(USkeletalMesh* Mesh, const FString& BoneName, bool bTestFirstAlternateProfile, int32 ExpectedSkinnedVertexCount)
 {

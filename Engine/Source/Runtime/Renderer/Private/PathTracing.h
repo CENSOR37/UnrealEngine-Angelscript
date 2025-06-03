@@ -4,6 +4,7 @@
 
 #include "PathTracingResources.h"
 #include "ShaderParameterMacros.h"
+#include "PathTracingOutputInvalidateReason.h"
 
 // this struct holds skylight parameters
 BEGIN_SHADER_PARAMETER_STRUCT(FPathTracingSkylight, )
@@ -31,7 +32,7 @@ RENDERER_API FRHIRayTracingShader* GetGPULightmassDefaultOpaqueHitShader(const F
 RENDERER_API FRHIRayTracingShader* GetGPULightmassDefaultHiddenHitShader(const FGlobalShaderMap* ShaderMap);
 
 void PreparePathTracingRTPSO();
-void PreparePathTracingCloudMaterial(FScene* Scene, TArrayView<FViewInfo> Views);
+void PreparePathTracingCloudMaterial(FRDGBuilder& GraphBuilder, FScene* Scene, TArrayView<FViewInfo> Views);
 
 namespace PathTracing
 {
@@ -39,4 +40,6 @@ namespace PathTracing
 	bool UsesReferenceAtmosphere(const FViewInfo& View);
 	bool UsesReferenceDOF(const FViewInfo& View);
 	bool NeedsAntiAliasing(const FViewInfo& View);
+	bool NeedsTonemapping();
+	bool IsOutputInvalidateAllowed(EInvalidateReason InvalidateReason);
 }

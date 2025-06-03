@@ -33,14 +33,18 @@ class FString;
 class FText;
 class ITargetPlatform;
 class UObject;
+namespace Verse { struct VCell; }
 namespace UE::Serialization{ class FEditorBulkData; }
 struct FArchiveSerializedPropertyChain;
+struct FBulkDataSerializationParams;
+struct FCompressedChunk;
 template <typename TEnum> class TEnumAsByte;
 template <typename FuncType> class TFunction;
 template <typename T> struct TObjectPtr;
 
 typedef TFunction<bool (double RemainingTime)> FExternalReadCallback;
 class FField;
+struct FUObjectMigrationContext;
 struct FUObjectSerializeContext;
 
 enum class EFileRegionType : uint8;
@@ -185,10 +189,7 @@ public:
 	}
 
 	/** Sets a flag indicating that this archive contains data required to be gathered for localization. */
-	void ThisRequiresLocalizationGather()
-	{
-		ArRequiresLocalizationGather = true;
-	}
+	CORE_API void ThisRequiresLocalizationGather();
 
 	/**
 	 * Called to retrieve the archetype from the event driven loader. 
@@ -326,11 +327,36 @@ public:
 	 */
 	CORE_API void SetShouldSkipUpdateCustomVersion(bool bShouldSkip);
 
-	/** Returns true if this Archive is does not update the custom version data for a given key if has already been set previously in the local custom versions container*/
+	/** Returns true if this Archive does not update the custom version data for a given key if has already been set previously in the local custom versions container*/
 	FORCEINLINE bool ShouldSkipUpdateCustomVersion() const
 	{
 		return ArShouldSkipUpdateCustomVersion;
 	}
+
+	/** 
+	 * If set true, this archive is migrating remote objects
+	 * @param bMigrating Whether this archive is migrating remote objects
+	 */
+	CORE_API void SetMigratingRemoteObjects(bool bMigrating);
+
+	/** When migrating objects, we may need some context as to the intent of the migration during serialization */
+	virtual const FUObjectMigrationContext* GetMigrationContext() const
+	{
+		return nullptr;
+	}
+
+	/** Returns true if this Archive is migrating remote object */
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	FORCEINLINE bool IsMigratingRemoteObjects() const
+	{
+		return ArIsMigratingRemoteObjects;
+	}
+#else
+	FORCEINLINE constexpr bool IsMigratingRemoteObjects() const
+	{
+		return false;
+	}
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
 	/** Returns true if this archive contains errors, which means that further serialization is generally not safe. */
 	FORCEINLINE bool IsError() const
@@ -364,7 +390,9 @@ public:
 	/** Returns true if this archive contains data required to be gathered for localization. */
 	FORCEINLINE bool RequiresLocalizationGather() const
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return ArRequiresLocalizationGather;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	/** Returns true if this archive should always swap bytes, ignoring endian rules. */
@@ -535,7 +563,7 @@ public:
 	 *
 	 * @param InCustomFlags the new flags to use for custom serialization
 	 */
-	void SetDebugSerializationFlags(uint32 InCustomFlags)
+	virtual void SetDebugSerializationFlags(uint32 InCustomFlags)
 	{
 #if WITH_EDITOR
 		ArDebugSerializationFlags = InCustomFlags;
@@ -819,6 +847,11 @@ private:
 	 * Setting this to true should improve serialization performance by skipping the step entirely */
 	uint8 ArShouldSkipUpdateCustomVersion : 1;
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	/** If true this archive is migrating remote object data. */
+	uint8 ArIsMigratingRemoteObjects : 1;
+#endif
+
 public:
 	/** Quickly tell if an archive contains script code. */
 	uint8 ArContainsCode : 1;
@@ -827,6 +860,7 @@ public:
 	uint8 ArContainsMap : 1;
 
 	/** Used to determine whether FArchive contains data required to be gathered for localization. */
+	UE_DEPRECATED(5.6, "Public access to ArRequiresLocalizationGather has been deprecated - please use Ar.RequiresLocalizationGather() and Ar.ThisRequiresLocalizationGather() for getting and setting respectively.")
 	uint8 ArRequiresLocalizationGather : 1;
 
 	/** Whether we should forcefully swap bytes. */
@@ -879,6 +913,9 @@ public:
 
 	/** Set to false if OverriddenProperties should be cleared at the beginning of SerializeVersionedTaggedProperties. */
 	uint8 ArMergeOverrides : 1;
+
+	/** Set TRUE to stop arrays from being cleared  before they're loaded. Instead, array data will be merged */
+	uint8 ArPreserveArrayElements : 1;
 
 	/** Whether we are currently serializing defaults. > 0 means yes, <= 0 means no. */
 	int32 ArSerializingDefaults;
@@ -1202,6 +1239,21 @@ public:
 		return *this;
 	}
 
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	/**
+	 * Serializes a VCell reference from or into this archive.
+	 *
+	 * This operator can be implemented by sub-classes that wish to serialize VCell references.
+	 *
+	 * @param Value The value to serialize.
+	 * @return This instance.
+	 */
+	virtual FArchive& operator<<(Verse::VCell*& Value)
+	{
+		return *this;
+	}
+#endif
+
 	/**
 	 * Serializes a UObject wrapped in a TCheckedObjPtr container, using the above operator,
 	 * and verifies the serialized object is derived from the correct base class, to prevent illegal casting.
@@ -1298,7 +1350,6 @@ public:
 	 * this is triggered by CDO load, but if there's no CDO we force finalization.
 	 */
 	virtual void ForceBlueprintFinalization() {}
-public:
 
 	/**
 	 * Serializes an ANSICHAR value from or into an archive.
@@ -1324,6 +1375,23 @@ public:
 	 * @param Value The value to serialize.
 	 */
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, WIDECHAR& Value)
+	{
+#if DEVIRTUALIZE_FLinkerLoad_Serialize
+		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
+#endif
+		{
+			Ar.ByteOrderSerialize(&Value, sizeof(Value));
+		}
+		return Ar;
+	}
+
+	/**
+	 * Serializes a UTF32CHAR value from or into an archive.
+	 *
+	 * @param Ar The archive to serialize from or to.
+	 * @param Value The value to serialize.
+	 */
+	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, UTF32CHAR& Value)
 	{
 #if DEVIRTUALIZE_FLinkerLoad_Serialize
 		if (!Ar.FastPathLoad<sizeof(Value)>(&Value))
@@ -1448,7 +1516,15 @@ public:
 		else
 #endif
 		{
-			uint32 OldUBoolValue = D ? 1 : 0;
+			uint32 OldUBoolValue = 0;
+
+			if (!Ar.IsLoading())
+			{
+				// Only read from the input if we aren't loading its value.
+				// This avoids triggering UBSAN by unnecessarily coercing uninitialized memory to a bool.
+				OldUBoolValue = D ? 1 : 0;
+			}
+
 			Ar.Serialize(&OldUBoolValue, sizeof(OldUBoolValue));
 
 			if (OldUBoolValue > 1)
@@ -1456,7 +1532,13 @@ public:
 				Ar.SetError();
 			}
 
-			D = !!OldUBoolValue;
+			if (Ar.IsLoading())
+			{
+				// Only write to our input if we are loading to make sure we don't
+				// write to 'read-only' memory (e.g. FMemoryWriter) as this can cause TSAN
+				// validation races
+				D = !!OldUBoolValue;
+			}
 		}
 		return Ar;
 	}
@@ -1582,7 +1664,7 @@ public:
 #if defined(__clang_analyzer__)
 		// Suppress core.uninitialized.Assign static analysis warning
 		// Base class FArchive::Serialize() does not modify the value being serialized, so the analysis
-		// assumes any data being serialized to could be uninitalized, but practically speaking any
+		// assumes any data being serialized to could be uninitialized, but practically speaking any
 		// data being serialized will use a derived class that always modifies the value.
 		memset(V, 0, Length);
 #endif
@@ -1669,7 +1751,7 @@ public:
 	 *
 	 * @return true if the bulk data was serialized, false to fallback to default serialization (inline)
 	 */
-	virtual bool SerializeBulkData(FBulkData& BulkData, const struct FBulkDataSerializationParams& Params)
+	virtual bool SerializeBulkData(FBulkData& BulkData, const FBulkDataSerializationParams& Params)
 	{ 
 		return false;
 	}
@@ -1722,7 +1804,7 @@ public:
 	 *
 	 * @return true if archive supports translating offsets & uncompressing on read, false otherwise
 	 */
-	virtual bool SetCompressionMap(TArray<struct FCompressedChunk>* CompressedChunks, ECompressionFlags CompressionFlags)
+	virtual bool SetCompressionMap(TArray<FCompressedChunk>* CompressedChunks, ECompressionFlags CompressionFlags)
 	{
 		return false;
 	}
@@ -2082,7 +2164,9 @@ public:
 	using FArchiveState::ArIsCriticalError;
 	using FArchiveState::ArContainsCode;
 	using FArchiveState::ArContainsMap;
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	using FArchiveState::ArRequiresLocalizationGather;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	using FArchiveState::ArForceByteSwapping;
 	using FArchiveState::ArIgnoreArchetypeRef;
 	using FArchiveState::ArNoDelta;
@@ -2103,6 +2187,7 @@ public:
 	using FArchiveState::ArPortFlags;
 	using FArchiveState::ArMaxSerializeSize;
 	using FArchiveState::ArMergeOverrides;
+	using FArchiveState::ArPreserveArrayElements;
 
 public:
 	using FArchiveState::SetIsLoading;
@@ -2122,6 +2207,10 @@ public:
 	using FArchiveState::ShouldSkipCompilingAssets;
 	using FArchiveState::SetShouldSkipUpdateCustomVersion;
 	using FArchiveState::ShouldSkipUpdateCustomVersion;
+	using FArchiveState::SetMigratingRemoteObjects;
+	using FArchiveState::IsMigratingRemoteObjects;
+	using FArchiveState::GetMigrationContext;
+
 	
 private:
 	using FArchiveState::ArUEVer;
@@ -2297,6 +2386,3 @@ FORCEINLINE FArchive& operator<<(FArchive& Ar, EnumType& Value)
 	return Ar << (__underlying_type(EnumType)&)Value;
 }
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "Templates/Function.h"
-#endif

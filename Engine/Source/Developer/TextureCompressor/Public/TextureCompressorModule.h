@@ -226,6 +226,10 @@ struct FTextureBuildSettings
 	// which version of Oodle Texture to encode with
 	FName OodleTextureSdkVersion;
 
+	// If NAME_None, this encodes with the first non-versioned astcenc (4.2.0).
+	// This must not include "." since it's mixed in to the ddc key
+	FName AstcEncVersion;
+
 	/** If set to true, then Oodle encoder preserves 0 and 255 (0.0 and 1.0) values exactly in alpha channel for BC3/BC7 and in all channels for BC4/BC5. */
 	bool bOodlePreserveExtremes;
 
@@ -313,7 +317,7 @@ struct FTextureBuildSettings
 		, GreenChromaticityCoordinate(0, 0)
 		, BlueChromaticityCoordinate(0, 0)
 		, WhiteChromaticityCoordinate(0, 0)
-		, ChromaticAdaptationMethod(1 /*UE::Color::EChromaticAdaptationMethod::Bradford*/)
+		, ChromaticAdaptationMethod(1 /*UE::Color::DEFAULT_CHROMATIC_ADAPTATION_METHOD*/)
 		, bUseLegacyGamma(false)
 		, bPreserveBorder(false)
 		, bForceNoAlphaChannel(false)
@@ -381,7 +385,7 @@ struct FTextureBuildSettings
 
 	// If there is a choice to be had between two formats: one with alpha and one without, this returns which
 	// one the texture expects.
-	bool GetTextureExpectsAlphaInPixelFormat(bool bInSourceMipsAlphaDetected) const
+	bool GetTextureExpectsAlphaInPixelFormat(bool bTopMipAlphaDetected) const
 	{
 		// note the order of operations! ( ForceNo takes precedence )
 		if (bForceNoAlphaChannel)
@@ -392,7 +396,7 @@ struct FTextureBuildSettings
 		{
 			return true;
 		}
-		return bInSourceMipsAlphaDetected;
+		return bTopMipAlphaDetected;
 	}
 
 	// bUnknownSourceAlphaFallback is whether we should treat the source as having alpha, in cases where the source alpha is unknown

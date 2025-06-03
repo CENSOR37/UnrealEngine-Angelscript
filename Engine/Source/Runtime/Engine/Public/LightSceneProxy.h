@@ -117,12 +117,12 @@ public:
 	/** Whether this light should create CSM for dynamic objects only (forward renderer) */
 	ENGINE_API virtual bool UseCSMForDynamicObjects() const;
 
-	ENGINE_API float GetVSMTexelDitherScale() const
+	float GetVSMTexelDitherScale() const
 	{
 		return VSMTexelDitherScale;
 	}
 
-	ENGINE_API float GetVSMResolutionLodBias() const
+	float GetVSMResolutionLodBias() const
 	{
 		return VSMResolutionLodBias;
 	}
@@ -230,6 +230,7 @@ public:
 	inline float GetRayStartOffsetDepthScale() const { return RayStartOffsetDepthScale; }
 	inline uint8 GetLightType() const { return LightType; }
 	inline uint8 GetLightingChannelMask() const { return LightingChannelMask; }
+	inline uint8 GetViewLightingChannelMask() const { return ViewLightingChannelMask; }
 	inline FName GetComponentFName() const { return ComponentName; }
 
 	inline bool IsSelected() const { return bSelected; }
@@ -482,6 +483,7 @@ protected:
 	const uint8 LightType;
 
 	uint8 LightingChannelMask;
+	uint8 ViewLightingChannelMask;
 
 	/** Used for dynamic stats */
 	TStatId StatId;

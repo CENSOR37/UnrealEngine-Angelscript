@@ -6,6 +6,7 @@
 
 #include "CompositionLighting/CompositionLighting.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "PostProcess/PostProcessing.h"
 #include "CompositionLighting/PostProcessAmbientOcclusion.h"
 #include "CompositionLighting/PostProcessDeferredDecals.h"
@@ -44,14 +45,6 @@ static TAutoConsoleVariable<int32> CVarGTAOTemporalFilter(
 
 static TAutoConsoleVariable<int32> CVarGTAOSpatialFilter(
 	TEXT("r.GTAO.SpatialFilter"),
-	1,
-	TEXT("Enable Spatial Filter for GTAO \n ")
-	TEXT("0: Off \n ")
-	TEXT("1: On (default)\n "),
-	ECVF_RenderThreadSafe | ECVF_Scalability);
-
-static TAutoConsoleVariable<int32> CVarGTAOCombined(
-	TEXT("r.GTAO.Combined"),
 	1,
 	TEXT("Enable Spatial Filter for GTAO \n ")
 	TEXT("0: Off \n ")
@@ -132,7 +125,6 @@ static FSSAOCommonParameters GetSSAOCommonParameters(
 	CommonParameters.SceneTexturesUniformBuffer = SceneTexturesUniformBuffer;
 	CommonParameters.SceneTexturesViewport = FScreenPassTextureViewport(SceneTextureParameters.SceneDepthTexture, View.ViewRect);
 
-	CommonParameters.HZBInput = FScreenPassTexture(View.HZB);
 	CommonParameters.GBufferA = bAllowGBufferRead ? FScreenPassTexture(SceneTextureParameters.GBufferATexture, View.ViewRect) : FScreenPassTexture();
 	CommonParameters.SceneDepth = FScreenPassTexture(SceneTextureParameters.SceneDepthTexture, View.ViewRect);
 
@@ -161,7 +153,6 @@ FGTAOCommonParameters GetGTAOCommonParameters(
 	CommonParameters.SceneTexturesUniformBuffer = SceneTexturesUniformBuffer;
 	CommonParameters.SceneTexturesViewport = FScreenPassTextureViewport(SceneTextureParameters.SceneDepthTexture, View.ViewRect);
 
-	CommonParameters.HZBInput = FScreenPassTexture(View.HZB);
 	CommonParameters.SceneDepth = FScreenPassTexture(SceneTextureParameters.SceneDepthTexture, View.ViewRect);
 	CommonParameters.SceneVelocity = FScreenPassTexture(SceneTextureParameters.GBufferVelocityTexture, View.ViewRect);
 
@@ -198,7 +189,6 @@ static FGTAOHorizonSearchOutputs AddPostProcessingGTAOAsyncPasses(
 				View,
 				CommonParameters,
 				CommonParameters.SceneDepth,
-				CommonParameters.HZBInput,
 				GTAOHorizons);
 	}
 	else
@@ -208,8 +198,7 @@ static FGTAOHorizonSearchOutputs AddPostProcessingGTAOAsyncPasses(
 				GraphBuilder,
 				View,
 				CommonParameters,
-				CommonParameters.SceneDepth,
-				CommonParameters.HZBInput);
+				CommonParameters.SceneDepth);
 
 		if (bSpatialPass)
 		{
@@ -245,8 +234,7 @@ static FScreenPassTexture AddPostProcessingGTAOAllPasses(
 				GraphBuilder,
 				View,
 				CommonParameters,
-				CommonParameters.SceneDepth,
-				CommonParameters.HZBInput);
+				CommonParameters.SceneDepth);
 
 		FScreenPassTexture CurrentOutput = HorizonSearchOutputs.Color;
 		if (bSpatialPass)
@@ -455,8 +443,7 @@ static FScreenPassTexture AddPostProcessingAmbientOcclusion(
 					CommonParameters,
 					AmbientOcclusionInMip2,
 					AmbientOcclusionInMip2,
-					FScreenPassTexture(),
-					CommonParameters.HZBInput);
+					FScreenPassTexture());
 		}
 
 		AmbientOcclusionPassMip1 =
@@ -466,8 +453,7 @@ static FScreenPassTexture AddPostProcessingAmbientOcclusion(
 				CommonParameters,
 				AmbientOcclusionInMip1,
 				AmbientOcclusionInMip1,
-				AmbientOcclusionPassMip2,
-				CommonParameters.HZBInput);
+				AmbientOcclusionPassMip2);
 	}
 
 	FScreenPassTexture SetupTexture = CommonParameters.GBufferA;
@@ -487,38 +473,30 @@ static FScreenPassTexture AddPostProcessingAmbientOcclusion(
 			SetupTexture,
 			AmbientOcclusionInMip1,
 			AmbientOcclusionPassMip1,
-			CommonParameters.HZBInput,
 			FinalTarget);
 
 	return FinalOutput;
 }
 
-FCompositionLighting::FCompositionLighting(TArrayView<FViewInfo> InViews, const FSceneTextures& InSceneTextures, TUniqueFunction<bool(int32)> RequestSSAOFunction)
+FCompositionLighting::FCompositionLighting(FDecalVisibilityTaskData* InDecalVisibility, TArrayView<FViewInfo> InViews, const FSceneTextures& InSceneTextures, TUniqueFunction<bool(int32)> RequestSSAOFunction)
 	: Views(InViews)
 	, ViewFamily(*InViews[0].Family)
 	, SceneTextures(InSceneTextures)
-	, bEnableDBuffer(IsDBufferEnabled(ViewFamily, SceneTextures.Config.ShaderPlatform))
-	, bEnableDecals(AreDecalsEnabled(ViewFamily))
+	, DecalVisibility(InDecalVisibility)
 {
-	checkf(bEnableDecals || !bEnableDBuffer, TEXT("DBuffer should only be enabled when Decals are enabled."));
-
-	const FScene& Scene = *(FScene*)ViewFamily.Scene;
-
 	ViewAOConfigs.SetNum(Views.Num());
-
-	if (bEnableDecals)
-	{
-		VisibleDecals.SetNum(Views.Num());
-	}
 
 	for (int32 Index = 0; Index < Views.Num(); ++Index)
 	{
 		ViewAOConfigs[Index].bRequested = RequestSSAOFunction(Index);
+	}
+}
 
-		if (bEnableDecals)
-		{
-			VisibleDecals[Index] = DecalRendering::BuildVisibleDecalList(Scene.Decals, Views[Index]);
-		}
+FCompositionLighting::~FCompositionLighting()
+{
+	if (DecalVisibility)
+	{
+		DecalVisibility->Finish();
 	}
 }
 
@@ -553,7 +531,7 @@ void FCompositionLighting::TryInit()
 		{
 			ViewConfig.bSSAOAsync = FSSAOHelper::IsAmbientOcclusionAsyncCompute(View, ViewConfig.Levels);
 
-			ViewConfig.SSAOLocation = View.HZB != nullptr && (ViewConfig.bSSAOAsync || bForwardShading)
+			ViewConfig.SSAOLocation = IsHZBValid(View, EHZBType::FurthestHZB) && (ViewConfig.bSSAOAsync || bForwardShading)
 				? ESSAOLocation::BeforeBasePass
 				: ESSAOLocation::AfterBasePass;
 		}
@@ -580,8 +558,9 @@ void FCompositionLighting::ProcessBeforeBasePass(FRDGBuilder& GraphBuilder, FDBu
 		const FAOConfig& ViewConfig = ViewAOConfigs[ViewIndex];
 
 		const bool bEnableSSAO = ViewConfig.SSAOLocation == ESSAOLocation::BeforeBasePass;
+		const bool bEnableDecals = DecalVisibility && DecalVisibility->HasStage(ViewIndex, EDecalRenderStage::BeforeBasePass);
 
-		if (!bEnableDBuffer && !bEnableSSAO)
+		if (!bEnableDecals && !bEnableSSAO)
 		{
 			continue;
 		}
@@ -592,10 +571,11 @@ void FCompositionLighting::ProcessBeforeBasePass(FRDGBuilder& GraphBuilder, FDBu
 		View.BeginRenderView();
 
 		// decals are before AmbientOcclusion so the decal can output a normal that AO is affected by
-		if (bEnableDBuffer)
+		if (bEnableDecals)
 		{
 			FDeferredDecalPassTextures DecalPassTextures = GetDeferredDecalPassTextures(GraphBuilder, View, SubstrateSceneData, SceneTextures, &DBufferTextures, EDecalRenderStage::BeforeBasePass);
-			AddDeferredDecalPass(GraphBuilder, View, VisibleDecals[ViewIndex], DecalPassTextures, InstanceCullingManager, EDecalRenderStage::BeforeBasePass);
+			TConstArrayView<const FVisibleDecal*> SortedDecals = DecalVisibility->FinishRelevantDecals(ViewIndex, EDecalRenderStage::BeforeBasePass);
+			AddDeferredDecalPass(GraphBuilder, View, SortedDecals, DecalPassTextures, InstanceCullingManager, EDecalRenderStage::BeforeBasePass);
 		}
 
 		if (bEnableSSAO)
@@ -634,20 +614,27 @@ void FCompositionLighting::ProcessAfterBasePass(FRDGBuilder& GraphBuilder, FInst
 
 		View.BeginRenderView();
 
-
-		if (bEnableDecals && !bEnableDBuffer && IsUsingGBuffers(SceneTextures.Config.ShaderPlatform) && Mode != EProcessAfterBasePassMode::SkipBeforeLightingDecals)
+		const auto AddDeferredDecalPassLambda = [&] (const FDeferredDecalPassTextures& DecalPassTextures, EDecalRenderStage Stage)
 		{
-			// We can disable this pass if using DBuffer decals
-			// Decals are before AmbientOcclusion so the decal can output a normal that AO is affected by
-			FDeferredDecalPassTextures DecalPassTextures = GetDeferredDecalPassTextures(GraphBuilder, View, SubstrateSceneData, SceneTextures, nullptr, EDecalRenderStage::BeforeLighting);
-			AddDeferredDecalPass(GraphBuilder, View, VisibleDecals[ViewIndex], DecalPassTextures, InstanceCullingManager, EDecalRenderStage::BeforeLighting);
-		}
+			AddDeferredDecalPass(GraphBuilder, View, DecalVisibility->FinishRelevantDecals(ViewIndex, Stage), DecalPassTextures, InstanceCullingManager, Stage);
+		};
 
-		if (bEnableDecals && Mode != EProcessAfterBasePassMode::OnlyBeforeLightingDecals)
+		if (DecalVisibility)
 		{
-			// DBuffer decals with emissive component
-			FDeferredDecalPassTextures DecalPassTextures = GetDeferredDecalPassTextures(GraphBuilder, View, SubstrateSceneData, SceneTextures, nullptr, EDecalRenderStage::Emissive);
-			AddDeferredDecalPass(GraphBuilder, View, VisibleDecals[ViewIndex], DecalPassTextures, InstanceCullingManager, EDecalRenderStage::Emissive);
+			if (DecalVisibility->HasStage(ViewIndex, EDecalRenderStage::BeforeLighting) && Mode != EProcessAfterBasePassMode::SkipBeforeLightingDecals)
+			{
+				// We can disable this pass if using DBuffer decals
+				// Decals are before AmbientOcclusion so the decal can output a normal that AO is affected by
+				FDeferredDecalPassTextures DecalPassTextures = GetDeferredDecalPassTextures(GraphBuilder, View, SubstrateSceneData, SceneTextures, nullptr, EDecalRenderStage::BeforeLighting);
+				AddDeferredDecalPassLambda(DecalPassTextures, EDecalRenderStage::BeforeLighting);
+			}
+
+			if (DecalVisibility->HasStage(ViewIndex, EDecalRenderStage::Emissive) && Mode != EProcessAfterBasePassMode::OnlyBeforeLightingDecals)
+			{
+				// DBuffer decals with emissive component
+				FDeferredDecalPassTextures DecalPassTextures = GetDeferredDecalPassTextures(GraphBuilder, View, SubstrateSceneData, SceneTextures, nullptr, EDecalRenderStage::Emissive);
+				AddDeferredDecalPassLambda(DecalPassTextures, EDecalRenderStage::Emissive);
+			}
 		}
 
 		// Forward shading SSAO is applied before the base pass using only the depth buffer.
@@ -671,7 +658,7 @@ void FCompositionLighting::ProcessAfterBasePass(FRDGBuilder& GraphBuilder, FInst
 					AmbientOcclusion = AddPostProcessingGTAOPostAsync(GraphBuilder, View, Parameters, GTAOHorizons, FinalTarget);
 
 					ensureMsgf(
-						DecalRendering::BuildRelevantDecalList(VisibleDecals[ViewIndex], EDecalRenderStage::AmbientOcclusion, nullptr) == false,
+						!DecalVisibility || !DecalVisibility->HasStage(ViewIndex, EDecalRenderStage::AmbientOcclusion),
 						TEXT("Ambient occlusion decals are not supported with Async compute SSAO."));
 				}
 				else
@@ -687,11 +674,11 @@ void FCompositionLighting::ProcessAfterBasePass(FRDGBuilder& GraphBuilder, FInst
 						AmbientOcclusion = AddPostProcessingAmbientOcclusion(GraphBuilder, View, Parameters, FinalTarget);
 					}
 
-					if (bEnableDecals)
+					if (DecalVisibility)
 					{
 						FDeferredDecalPassTextures DecalPassTextures = GetDeferredDecalPassTextures(GraphBuilder, View, SubstrateSceneData, SceneTextures, nullptr, EDecalRenderStage::AmbientOcclusion);
 						DecalPassTextures.ScreenSpaceAO = AmbientOcclusion.Texture;
-						AddDeferredDecalPass(GraphBuilder, View, VisibleDecals[ViewIndex], DecalPassTextures, InstanceCullingManager, EDecalRenderStage::AmbientOcclusion);
+						AddDeferredDecalPassLambda(DecalPassTextures, EDecalRenderStage::AmbientOcclusion);
 					}
 				}
 			}

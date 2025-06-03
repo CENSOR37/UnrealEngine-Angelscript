@@ -6,15 +6,17 @@
 #include "Containers/ArrayView.h"
 #include "EngineDefines.h"
 #include "Engine/EngineTypes.h"
-#include "GPUSceneWriter.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+// previously included by GPUSceneWriter.h
+#include "ShaderParameterMacros.h"
+#include "ShaderParameters.h"
+#endif
 #include "HitProxies.h"
 #include "RHIDefinitions.h"
 #include "SceneDefinitions.h"
 #include "VT/RuntimeVirtualTextureEnum.h"
+#include "RHIResources.h"
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "InstanceUniformShaderParameters.h"
-#endif
 
 #define USE_MESH_BATCH_VALIDATION !UE_BUILD_SHIPPING
 
@@ -30,6 +32,41 @@ struct FInstanceSceneData;
 struct FMaterialShaderParameters;
 struct FRenderBounds;
 template<typename TBufferStruct> class TUniformBuffer;
+class FShaderParametersMetadata;
+class FGPUSceneWriteDelegate;
+
+/**
+ * Abstract reference to a GPUSceneWriteDelegate, such that implementation details can be left to the renderer.
+ * Only contains a raw pointer and performs no life-time management, instead it relies on being constructed by FGPUSceneWriteDelegate
+ * which will use AllocateOneFrameResource to ensure a lifetime compatible with mesh batches.
+ */
+class FGPUSceneWriteDelegateRef
+{
+public:
+	FORCEINLINE bool IsBound() const { return GPUSceneWriteDelegate != nullptr; }
+
+	FORCEINLINE FGPUSceneWriteDelegate* operator->() const
+	{
+		check( IsBound() );
+		return GPUSceneWriteDelegate;
+	}
+
+private:
+	friend class FGPUSceneWriteDelegate;
+	FGPUSceneWriteDelegate* GPUSceneWriteDelegate = nullptr;
+};
+
+/** Specifies the point during scene rendering that GPU Scene can be written to */
+enum class EGPUSceneGPUWritePass : int8
+{
+	/** Invalid GPU write pass. Also used to signify writes that occur during upload. */
+	None = -1,
+
+	/** Writes to the GPU Scene will happen after rendering opaques (as well has after FXSystem post-opaque updates). */
+	PostOpaqueRendering,
+
+	Num
+};
 
 enum EPrimitiveIdMode
 {
@@ -56,7 +93,7 @@ enum EPrimitiveIdMode
 };
 
 // Flag used to mark a primtive ID as dynamic, and thus needing translation (by adding the offset from the dynamic primitive collector).
-static constexpr int32 GPrimIDDynamicFlag = 1 << 31;
+inline constexpr int32 GPrimIDDynamicFlag = 1 << 31;
 
 struct FMeshBatchElementDynamicIndexBuffer
 {
@@ -89,7 +126,7 @@ struct FMeshBatchDynamicPrimitiveData
 	TConstArrayView<FInstanceDynamicData> InstanceDynamicData;
 	TConstArrayView<FRenderBounds> InstanceLocalBounds;
 	TConstArrayView<float> InstanceCustomData;
-	FGPUSceneWriteDelegate DataWriterGPU;		
+	FGPUSceneWriteDelegateRef DataWriterGPU;		
 	EGPUSceneGPUWritePass DataWriterGPUPass = EGPUSceneGPUWritePass::None;
 	uint16 PayloadDataFlags = 0;
 	uint32 NumInstanceCustomDataFloats = 0;

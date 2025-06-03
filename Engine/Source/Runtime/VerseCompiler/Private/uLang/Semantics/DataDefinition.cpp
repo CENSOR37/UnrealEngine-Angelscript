@@ -77,7 +77,23 @@ bool CDataDefinition::IsPersistenceCompatConstraint() const
 bool CDataDefinition::CanHaveCustomAccessors() const
 {
     return IsVar()
-        && _EnclosingScope.GetLogicalScope().GetKind() == uLang::CScope::EKind::Class
+        && _EnclosingScope.GetLogicalScope().GetKind() == Cases<uLang::CScope::EKind::Class, uLang::CScope::EKind::Interface>
         && GetType()->GetNormalType().AsChecked<uLang::CPointerType>().NegativeValueType()->CanBeCustomAccessorDataType();
+}
+
+bool CDataDefinition::HasCustomAccessors() const
+{
+	const uLang::CDataDefinition* OverriddenDefinition = GetOverriddenDefinition();
+	return !!(OverriddenDefinition ? OverriddenDefinition : this)->_OptionalAccessors;
+}
+
+bool CDataDefinition::HasPredictsAttribute() const
+{
+    return HasAttributeClass(_EnclosingScope.GetProgram()._predictsClass, _EnclosingScope.GetProgram());
+}
+
+bool CDataDefinition::CanBeAccessedFromPredicts() const
+{
+    return HasPredictsAttribute();
 }
 }    // namespace uLang

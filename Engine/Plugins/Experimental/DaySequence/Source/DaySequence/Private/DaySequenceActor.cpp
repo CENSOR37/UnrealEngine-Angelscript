@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "DaySequenceActor.h"
+#include "DaySequenceCameraModifier.h"
 #include "DaySequenceCollectionAsset.h"
 #include "DaySequence.h"
 #include "DaySequenceModule.h"
@@ -21,6 +22,7 @@
 #include "Sections/MovieSceneSubSection.h"
 #include "Tracks/MovieSceneSubTrack.h"
 #include "UObject/ConstructorHelpers.h"
+#include "UObject/Package.h"
 #include "UObject/UObjectThreadContext.h" // For FUObjectThreadContext
 #include "ProfilingDebugging/CsvProfiler.h"
 
@@ -65,6 +67,13 @@ namespace UE::DaySequence
 		TEXT("TimeOfDay.FrameBudget"),
 		GFrameBudgetMicroseconds,
 		TEXT("(Default: 30us) Approximate max per-frame budget for time-of-day actors in microseconds.")
+	);
+
+	static TAutoConsoleVariable<bool> CVarDumpStackTraceOnSetTimeOfDay(
+		TEXT("DaySequence.DumpStackTraceOnSetTimeOfDay"),
+		false,
+		TEXT("When true, calls to SetTimeOfDay will dump the stack trace."),
+		ECVF_Default
 	);
 } // namespace UE::DaySequence
 
@@ -116,6 +125,7 @@ ADaySequenceActor::ADaySequenceActor(const FObjectInitializer& Init)
 	// SequencePlayer must be a default sub object for it to be replicated correctly
 	SequencePlayer = Init.CreateDefaultSubobject<UDaySequencePlayer>(this, "AnimationPlayer", true);
 	BindingOverrides = Init.CreateDefaultSubobject<UMovieSceneBindingOverrides>(this, "BindingOverrides");
+	CameraModifierManager = Init.CreateDefaultSubobject<UDaySequenceCameraModifierManager>(this, "CameraModifierManager");
 
 	bAlwaysRelevant = true;
 	bReplicates = true;
@@ -162,7 +172,7 @@ void ADaySequenceActor::OnConstruction(const FTransform& Transform)
 {
 	// It is unsafe to update the root sequence (incl. its delegates)
 	// during actor construction. Defer to the next tick.
-	bUpdateRootSequenceOnTick = true;
+	UpdateRootSequenceOnTickState.bUpdate = true;
 }
 #endif
 
@@ -172,10 +182,10 @@ void ADaySequenceActor::Tick(float DeltaTime)
 	Super::Tick(DeltaTime);
 	
 #if WITH_EDITOR
-	if (bUpdateRootSequenceOnTick && GetWorld() != nullptr && GetWorld()->WorldType == EWorldType::Editor)
+	if (UpdateRootSequenceOnTickState.bUpdate && GetWorld() != nullptr && GetWorld()->WorldType == EWorldType::Editor)
 	{
-		UpdateRootSequence();
-		bUpdateRootSequenceOnTick = false;
+		UpdateRootSequence(UpdateRootSequenceOnTickState.Mode);
+		UpdateRootSequenceOnTickState = FUpdateRootSequenceState();
 	}
 #endif
 
@@ -192,6 +202,13 @@ void ADaySequenceActor::Tick(float DeltaTime)
 	{
 		Player->Tick(DeltaTime);
 	}
+
+#if WITH_EDITOR
+	if (CameraModifierManager)
+	{
+		CameraModifierManager->UpdateEditorPreview();
+	}
+#endif
 }
 
 bool ADaySequenceActor::ShouldTickIfViewportsOnly() const
@@ -206,13 +223,21 @@ UDaySequencePlayer* ADaySequenceActor::GetSequencePlayerInternal() const
 
 bool ADaySequenceActor::ContainsDaySequence(const UDaySequence* InDaySequence)
 {
-	if (InDaySequence && DaySequenceCollection)
+	if (InDaySequence)
 	{
-		for (const FDaySequenceCollectionEntry& SequenceAsset : DaySequenceCollection->DaySequences)
+		for (UDaySequenceCollectionAsset* Collection : DaySequenceCollections)
 		{
-			if (SequenceAsset.Sequence == InDaySequence)
+			if (!Collection)
 			{
-				return true;
+				continue;
+			}
+			
+			for (const FDaySequenceCollectionEntry& SequenceAsset : Collection->DaySequences)
+			{
+				if (SequenceAsset.Sequence == InDaySequence)
+				{
+					return true;
+				}
 			}
 		}
 	}
@@ -234,19 +259,6 @@ void ADaySequenceActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME(ADaySequenceActor, bUseInterpCurve);
 }
 
-void ADaySequenceActor::PostInitProperties()
-{
-	Super::PostInitProperties();
-
-	// This is only checking that the UObject is valid, not that the player has been initialized yet.
-	if (IsValid(SequencePlayer))
-	{
-		// Have to initialize this here as any properties set on default subobjects inside the constructor
-		// get stomped by the CDO's properties when the constructor exits.
-		SequencePlayer->SetPlaybackClient(this);
-	}
-}
-
 void ADaySequenceActor::PostLoad()
 {
 	Super::PostLoad();
@@ -266,7 +278,7 @@ void ADaySequenceActor::PostLoad()
 
 	SubSections.Empty();
 
-	bUpdateRootSequenceOnTick = true;
+	UpdateRootSequenceOnTickState.bUpdate = true;
 #endif
 
 #if WITH_EDITORONLY_DATA
@@ -277,6 +289,23 @@ void ADaySequenceActor::PostLoad()
 		LocalSpriteComponent->SetupAttachment(RootComponent);
 	}
 #endif
+	
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// Transfer DaySequenceCollection (deprecated) to DaySequenceCollections
+	if (DaySequenceCollection)
+	{
+		// When transferring to DaySequenceCollections, clear the array to preserve
+		// child class override behavior of DaySequenceCollection.
+		DaySequenceCollections.Reset();
+		DaySequenceCollections.Add(DaySequenceCollection);
+		DaySequenceCollection = nullptr;
+	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+void ADaySequenceActor::BeginDestroy()
+{
+	Super::BeginDestroy();
 }
 
 void ADaySequenceActor::BeginPlay()
@@ -361,7 +390,21 @@ void ADaySequenceActor::Destroyed()
 
 bool ADaySequenceActor::RetrieveBindingOverrides(const FGuid& InBindingId, FMovieSceneSequenceID InSequenceID, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const
 {
-	return BindingOverrides->LocateBoundObjects(InBindingId, InSequenceID, OutObjects);
+	if (const TMap<FGuid, TFunction<bool(TArray<UObject*, TInlineAllocator<1>>&)>>* Entry = BindingResolveFunctions.Find(InSequenceID))
+	{
+		if (const TFunction<bool(TArray<UObject*, TInlineAllocator<1>>&)>* ResolveFunc = Entry->Find(InBindingId))
+		{
+			return (*ResolveFunc)(OutObjects);
+		}
+	}
+	
+	// todo: make this an ensureMsgf? This is null when duping a DSA BP.
+	if (BindingOverrides)
+	{
+		return BindingOverrides->LocateBoundObjects(InBindingId, InSequenceID, OutObjects);
+	}
+
+	return true;
 }
 
 UObject* ADaySequenceActor::GetInstanceData() const
@@ -395,9 +438,12 @@ UMovieSceneSequence* ADaySequenceActor::RetrieveOwnedSequence() const
 
 bool ADaySequenceActor::GetReferencedContentObjects(TArray<UObject*>& Objects) const
 {
-	if (DaySequenceCollection)
+	for (UDaySequenceCollectionAsset* Collection : DaySequenceCollections)
 	{
-		Objects.Add(DaySequenceCollection);
+		if (Collection)
+		{
+			Objects.Add(Collection);
+		}
 	}
 	Super::GetReferencedContentObjects(Objects);
 	return true;
@@ -407,7 +453,7 @@ void ADaySequenceActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 {
 	auto ReinitializeActor = [this]()
 	{
-		bUpdateRootSequenceOnTick = true;
+		UpdateRootSequenceOnTickState.bUpdate = true;
 		SubSections.Empty();
 	};
 	
@@ -420,6 +466,10 @@ void ADaySequenceActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(ADaySequenceActor, DayLength))
 	{
 		SetDayLength(GetDayLength());
+
+		// RootSequence playback range is computed using DayLength, so lets reconstruct RootSequence to reflect this change.
+		RootSequence = nullptr;
+		ReinitializeActor();
 	}
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(ADaySequenceActor, TimePerCycle))
 	{
@@ -433,7 +483,11 @@ void ADaySequenceActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 	{
 		SetInitialTimeOfDay(GetInitialTimeOfDay());
 	}
-	else if (PropertyName == GET_MEMBER_NAME_CHECKED(ADaySequenceActor, DaySequenceCollection))
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(ADaySequenceActor, DaySequenceCollections))
+	{
+		ReinitializeActor();
+	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(ADaySequenceActor, StaticTimeMode))
 	{
 		ReinitializeActor();
 	}
@@ -443,6 +497,11 @@ void ADaySequenceActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 		ReinitializeActor();
 	}
 
+	if (CameraModifierManager)
+	{
+		CameraModifierManager->ResetEditorPreview();
+	}
+	
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
 
@@ -492,6 +551,7 @@ void ADaySequenceActor::InitializePlayer()
 	{
 		if (SequencePlayer)
 		{
+			SequencePlayer->SetPlaybackClient(this);
 			SequencePlayer->Initialize(RootSequence, this, GetPlaybackSettings(RootSequence));
 		}
 
@@ -505,6 +565,8 @@ void ADaySequenceActor::InitializePlayer()
 
 void ADaySequenceActor::InitializeRootSequence()
 {
+	using namespace UE::DaySequence;
+	
 	CSV_SCOPED_TIMING_STAT(DaySequence, InitializeRootSequence);
 
 	if (IsTemplate())
@@ -535,13 +597,7 @@ void ADaySequenceActor::InitializeRootSequence()
 		RootSequence->Initialize(RF_Transient);
 		RootSequence->SetSequenceFlags(EMovieSceneSequenceFlags::Volatile);
 
-		UMovieScene* RootMovieScene = RootSequence->GetMovieScene();
-		const float DaySeconds = TimePerCycle.ToSeconds();
-		const int32 RootDuration = RootMovieScene->GetTickResolution().AsFrameNumber(DaySeconds).Value;
-		RootMovieScene->SetPlaybackRange(0, RootDuration);
-#if WITH_EDITOR
-		RootMovieScene->SetPlaybackRangeLocked(true);
-#endif
+		SetRootSequencePlaybackRange();
 #if ROOT_SEQUENCE_RECONSTRUCTION_ENABLED
 	}
 #endif
@@ -580,15 +636,20 @@ void ADaySequenceActor::InitializeRootSequence()
 		if (MarkDaySequences(&SectionsToPreserve))
 		{
 			InitializeDaySequences();
+			OnPostInitializeDaySequences.Broadcast(nullptr);
 		}
-
-		OnPostInitializeDaySequences.Broadcast(&SectionsToPreserve);
+		else
+		{
+			OnPostInitializeDaySequences.Broadcast(&SectionsToPreserve);
+		}
 
 		// Remove all unmarked sections
 		for (const TPair<UMovieSceneSubSection*, bool>& Section : SectionsToPreserve)
 		{
 			if (!Section.Value)
 			{
+				BindingResolveFunctions.Remove(Section.Key->GetSequenceID());
+				
 #if WITH_EDITOR
 				OnSubSectionRemovedEvent.Broadcast(Section.Key);
 #endif
@@ -605,10 +666,12 @@ void ADaySequenceActor::InitializeRootSequence()
 	}
 	else
 	{
+		BindingResolveFunctions.Empty();
 		InitializeDaySequences();
 		OnPostInitializeDaySequences.Broadcast(nullptr);
 	}
 #else
+	BindingResolveFunctions.Empty();
 	InitializeDaySequences();
 	OnPostInitializeDaySequences.Broadcast(nullptr);
 #endif
@@ -626,6 +689,50 @@ void ADaySequenceActor::InitializeRootSequence()
 #endif
 	
 	OnPostRootSequenceChanged.Broadcast();
+}
+
+void ADaySequenceActor::SetRootSequencePlaybackRange()
+{
+	if (UMovieScene* RootMovieScene = RootSequence->GetMovieScene())
+	{
+		// Compute RootDuration so that the frame range as viewed by the user is [0, 100 * DayLengthHours].
+		// For example, if DayLength is 24:00:00, frame range is [0, 2400].
+		
+		const FFrameRate TickDisplayRatio = RootMovieScene->GetTickResolution() / RootMovieScene->GetDisplayRate();
+		const int32 HoursToFrames = 100 * TickDisplayRatio.Numerator / TickDisplayRatio.Denominator;
+		const int32 RootDuration = FMath::Min(HoursToFrames * DayLength.ToHours(), 100000000);
+		
+		RootMovieScene->SetPlaybackRange(0, RootDuration);
+#if WITH_EDITOR
+		RootMovieScene->SetPlaybackRangeLocked(true);
+#endif
+		
+		RootMovieScene->MarkAsChanged();
+	}
+}
+
+float ADaySequenceActor::GetBasePlayRate() const
+{
+	if (!RootSequence)
+	{
+		return 1.f;
+	}
+	
+	const float PlayerDurationSeconds = GetBaseDuration() * FDaySequenceTime::SecondsPerHour;
+	return PlayerDurationSeconds / TimePerCycle.ToSeconds();
+}
+
+float ADaySequenceActor::GetBaseDuration() const
+{
+	if (!RootSequence)
+	{
+		return TimePerCycle.ToHours();
+	}
+
+	const UMovieScene* MovieScene = RootSequence->GetMovieScene();
+	const float BaseDurationSeconds = MovieScene->GetTickResolution().AsSeconds(MovieScene->GetPlaybackRange().GetUpperBoundValue());
+
+	return BaseDurationSeconds / FDaySequenceTime::SecondsPerHour;
 }
 
 #if ROOT_SEQUENCE_RECONSTRUCTION_ENABLED
@@ -682,21 +789,34 @@ void ADaySequenceActor::InitializeDaySequences()
 {
 	SubSections.Empty();
 	
-	if (DaySequenceCollection)
+	for (UDaySequenceCollectionAsset* Collection : DaySequenceCollections)
 	{
-		for (const FDaySequenceCollectionEntry& Entry : DaySequenceCollection->DaySequences)
+		if (!Collection)
+		{
+			continue;
+		}
+		
+		for (const FDaySequenceCollectionEntry& Entry : Collection->DaySequences)
 		{
 			InitializeDaySequence(Entry);
 		}
 
-		for (TInstancedStruct<FProceduralDaySequence>& ProceduralDaySequence : DaySequenceCollection->ProceduralDaySequences)
+		for (TInstancedStruct<FProceduralDaySequence>& ProceduralDaySequence : Collection->ProceduralDaySequences)
 		{
 			if (!ProceduralDaySequence.IsValid())
 			{
 				continue;
 			}
 			
-			InitializeDaySequence(ProceduralDaySequence.GetMutable<FProceduralDaySequence>().GetSequence(this));
+			FProceduralDaySequence& ProceduralSequence = ProceduralDaySequence.GetMutable<FProceduralDaySequence>();
+ 
+			if (UDaySequence* Sequence = ProceduralSequence.GetSequence(this))
+			{
+				FDaySequenceCollectionEntry TempEntry(Sequence);
+				TempEntry.Conditions = ProceduralSequence.Conditions;
+  
+				InitializeDaySequence(TempEntry);
+			}
 		}
 	}
 }
@@ -737,7 +857,7 @@ UMovieSceneSubSection* ADaySequenceActor::InitializeDaySequence(const FDaySequen
 
 			const TFunction<void(void)> SetSubTrackMuteStateConditional = [this, SubSection, Conditions = SequenceAsset.Conditions.Conditions]()
 			{
-				if (!IsValid(this) || !IsValid(SubSection))
+				if (!IsValidChecked(this) || !IsValid(SubSection))
 				{
 					return;
 				}
@@ -757,7 +877,7 @@ UMovieSceneSubSection* ADaySequenceActor::InitializeDaySequence(const FDaySequen
 
 			const TFunction<void(void)> SetSubTrackMuteStateUnconditional = [this, SubSection]()
 			{
-				if (!IsValid(this) || !IsValid(SubSection))
+				if (!IsValidChecked(this) || !IsValid(SubSection))
 				{
 					return;
 				}
@@ -861,10 +981,11 @@ void ADaySequenceActor::OnSequencePlayerUpdate(const UDaySequencePlayer& Player,
 	
 	auto FrameTimeToDayHours = [this](const FFrameTime& Time)
 	{
-		const FFrameRate FrameRate = RootSequence->GetMovieScene()->GetDisplayRate();
+		const UMovieScene* MovieScene = RootSequence->GetMovieScene();
+		const FFrameRate FrameRate = MovieScene->GetDisplayRate();
 		const double CurrentTimeSeconds = FQualifiedFrameTime(Time, FrameRate).AsSeconds();
-		const float DayCycleSeconds = TimePerCycle.ToSeconds();
-		const float SequenceRatio = CurrentTimeSeconds / DayCycleSeconds;
+		const float PlayerDurationSeconds = GetBaseDuration() * FDaySequenceTime::SecondsPerHour;
+		const float SequenceRatio = CurrentTimeSeconds / PlayerDurationSeconds;
 		return DayLength.ToHours() * SequenceRatio;
 	};
 	const float CurrentHours = FrameTimeToDayHours(CurrentTime);
@@ -883,7 +1004,7 @@ void ADaySequenceActor::SequencePlayerUpdated(float CurrentTime, float PreviousT
 
 void ADaySequenceActor::StartDaySequenceUpdateTimer()
 {
-	if (HasAuthority())
+	if (GetNetMode() == NM_DedicatedServer)
 	{
 		return;
 	}
@@ -897,13 +1018,13 @@ void ADaySequenceActor::StartDaySequenceUpdateTimer()
 		World->GetTimerManager().SetTimer(DaySequenceUpdateTimerHandle, FTimerDelegate::CreateWeakLambda(this, [this]()
 		{
 			OnDaySequenceUpdate.Broadcast();
-		}), SequenceUpdateInterval, TimerParameters);
+		}), FMath::Max(SequenceUpdateInterval, UE_SMALL_NUMBER), TimerParameters);
 	}
 }
 
 void ADaySequenceActor::StopDaySequenceUpdateTimer()
 {
-	if (HasAuthority())
+	if (GetNetMode() == NM_DedicatedServer)
 	{
 		return;
 	}
@@ -997,15 +1118,16 @@ void ADaySequenceActor::WarpEvaluationRange(FMovieSceneEvaluationRange& InOutRan
 	{
 		return;
 	}
-
+	
 	const FFrameRate TickRate   = InOutRange.GetFrameRate();
-	const float DayCycleSeconds = TimePerCycle.ToSeconds();
+	const UMovieScene* MovieScene = RootSequence->GetMovieScene();
+	const float DayCycleSeconds = MovieScene->GetTickResolution().AsSeconds(MovieScene->GetPlaybackRange().GetUpperBoundValue());
 	const float DayLengthHours  = DayLength.ToHours();
 
 	TRange<FFrameTime> Range = InOutRange.GetRange();
 
 	// Auto bounds checking
-	auto TrySetBounds = [&Range](FFrameTime LowerBound, FFrameTime UpperBound)
+	auto TrySetBounds = [&Range, MovieScene](FFrameTime LowerBound, FFrameTime UpperBound)
 	{
 		// Warp the lower bound if possible
 		if (Range.GetLowerBound().IsClosed())
@@ -1017,18 +1139,23 @@ void ADaySequenceActor::WarpEvaluationRange(FMovieSceneEvaluationRange& InOutRan
 		// Warp the upper bound if possible
 		if (Range.GetUpperBound().IsClosed())
 		{
-			// Set the upper bound value while retaining the inclusivity
-			Range.SetUpperBoundValue(UpperBound);
+			// Set the upper bound value while retaining the inclusivity.
+			// We are clamping to [0, PlaybackRangeUpperBound - 1] because our playback range has an exclusive upper bound.
+			Range.SetUpperBoundValue(FMath::Clamp(UpperBound, FFrameTime(0), FFrameTime(MovieScene->GetPlaybackRange().GetUpperBoundValue() - 1)));
 		}
 	};
 
 	// Warp with static time if necessary
-	if (HasStaticTimeOfDay())
+	if (HasStaticTimeOfDay() && StaticTimeMode == EDaySequenceStaticTimeMode::RootTimeWarp)
 	{
 		const float StaticTimeInGameHours = GetStaticTimeOfDay();
-		
-		const FFrameTime LowerBound = (StaticTimeInGameHours * DayCycleSeconds / DayLengthHours) * TickRate;
 
+		// The approach here:
+		// 1) converts static time to normalized time (StaticTimeInGameHours / DayLengthHours)
+		// 2) converts normalized time to sequencer time (X * DayCycleSeconds)
+		// 3) converts sequencer time to a frame time (X * TickRate)
+
+		const FFrameTime LowerBound = (StaticTimeInGameHours * DayCycleSeconds / DayLengthHours) * TickRate;
 		const FFrameTime UpperBound = (StaticTimeInGameHours * DayCycleSeconds / DayLengthHours) * TickRate;
 
 		TrySetBounds(LowerBound, UpperBound);
@@ -1051,6 +1178,16 @@ void ADaySequenceActor::WarpEvaluationRange(FMovieSceneEvaluationRange& InOutRan
 	}
 	
 	InOutRange.ResetRange(Range);
+}
+
+bool ADaySequenceActor::GetRunDayCycle() const
+{
+	return bRunDayCycle;
+}
+
+void ADaySequenceActor::SetRunDayCycle(bool bNewRunDayCycle)
+{
+	bRunDayCycle = bNewRunDayCycle;
 }
 
 float ADaySequenceActor::GetDayLength() const
@@ -1077,76 +1214,36 @@ void ADaySequenceActor::SetTimePerCycle(float InHours)
 	TimePerCycle = FDaySequenceTime::FromHours(InHours);
 }
 
+void ADaySequenceActor::SetPlayRate_Implementation(float NewRate)
+{
+	if (UDaySequencePlayer* Player = GetSequencePlayerInternal())
+	{
+		// we are given a rate w.r.t. DSA time, not player time.
+		Player->SetPlayRate(NewRate * GetBasePlayRate());
+	}
+}
+	
+float ADaySequenceActor::GetPlayRate() const
+{
+	// Game world
+	if (const UDaySequencePlayer* Player = GetSequencePlayerInternal())
+	{
+		return Player->GetPlayRate() / GetBasePlayRate();
+	}
+
+	// Fallback
+	return 1.f;
+}
+
 void ADaySequenceActor::Multicast_SetTimePerCycle_Implementation(float InHours)
 {
-	const TOptional<FFrameRate> FrameRate = RootSequence ? RootSequence->GetMovieScene()->GetDisplayRate() : TOptional<FFrameRate>();
+	using namespace UE::DaySequence;
 
-	const bool bIsGameWorld = GetWorld()->IsGameWorld();
-	const float CurrentTimeOfDay = bIsGameWorld ? GetTimeOfDay() : 0.f;
+	const ADaySequenceActor* CDO = GetClass()->GetDefaultObject<ADaySequenceActor>();
+	const float DesiredPlayRate = CDO->TimePerCycle.ToHours() / InHours;
 
-	// Set min cycle length to 1 second.
-	InHours = FMath::Max(InHours, FDaySequenceTime::FromSeconds(1.f).ToHours());
-	const FDaySequenceTime NewTimePerCycle = FDaySequenceTime::FromHours(InHours);
-	if (NewTimePerCycle != TimePerCycle)
-	{
-		// Validate the new TimePerCycle to avoid overflowing the playback range.
-		UMovieScene* RootMovieScene = RootSequence->GetMovieScene();
-		const FFrameRate DisplayRate = RootMovieScene->GetDisplayRate();
-		const FFrameRate TickResolution = RootMovieScene->GetTickResolution();
-		const auto IsTimePerCycleOverflow = [&DisplayRate, &TickResolution](const FDaySequenceTime& InTimePerCycle)
-		{
-			const float TimePerCycleSeconds = InTimePerCycle.ToSeconds();
-			const int32 CycleSeconds = static_cast<int32>(TimePerCycleSeconds) + 1;
-			const int32 DisplayFactor = DisplayRate.Numerator / DisplayRate.Denominator;
-			const int32 TickFactor = TickResolution.Numerator / TickResolution.Denominator;
-			const int32 NewCycleSeconds = CycleSeconds * DisplayFactor * TickFactor;
-			const int32 CheckCycleSeconds = NewCycleSeconds / (DisplayFactor * TickFactor);
-			return (CheckCycleSeconds != CycleSeconds);
-		};
-		if (IsTimePerCycleOverflow(NewTimePerCycle))
-		{
-			UE_LOG(LogDaySequence, Warning, TEXT("Skipping SetTimePerCycle( %f hours ) to avoid overflowing playback range"), InHours);
-			return;
-		}
-		
-		TimePerCycle = NewTimePerCycle;
-		
-		if (bIsGameWorld)
-		{
-			// Update playback range for the root sequence.
-			const float DaySeconds = TimePerCycle.ToSeconds();
-			const int32 RootDuration = RootMovieScene->GetTickResolution().AsFrameNumber(DaySeconds).Value;
-			RootMovieScene->MarkAsChanged();
-			RootMovieScene->SetPlaybackRange(0, RootDuration);
-
-			// Iterate over subsequences and update their time scales.
-			for (UMovieSceneSection* Section : RootMovieScene->GetAllSections())
-			{
-				if (UMovieSceneSubSection* SubSection = Cast<UMovieSceneSubSection>(Section))
-				{
-					UpdateSubSectionTimeScale(SubSection);
-				}
-			}
-
-			// Update the sequence player frame range from the root sequence play range
-			const TRange<FFrameNumber> PlaybackRange = RootMovieScene->GetPlaybackRange();
-			const FFrameNumber SrcStartFrame = UE::MovieScene::DiscreteInclusiveLower(PlaybackRange);
-			const FFrameNumber SrcEndFrame   = UE::MovieScene::DiscreteExclusiveUpper(PlaybackRange);
-
-			const FFrameTime EndingTime = ConvertFrameTime(SrcEndFrame, TickResolution, DisplayRate);
-
-			const FFrameNumber StartingFrame = ConvertFrameTime(SrcStartFrame, TickResolution, DisplayRate).FloorToFrame();
-			const FFrameNumber EndingFrame   = EndingTime.FloorToFrame();
-
-			if (UDaySequencePlayer* Player = GetSequencePlayerInternal())
-			{
-				Player->SetFrameRange(StartingFrame.Value, (EndingFrame - StartingFrame).Value, EndingTime.GetSubFrame());
-			}
-
-			// Finally update the play position to match the current time of day
-			SetTimeOfDay(CurrentTimeOfDay);
-		}
-	}
+	// We are explicitly calling the implementation because this function itself is already NetMulticast.
+	SetPlayRate_Implementation(DesiredPlayRate);
 }
 
 float ADaySequenceActor::GetInitialTimeOfDay() const
@@ -1169,8 +1266,8 @@ float ADaySequenceActor::GetTimeOfDay() const
 	{
 		const FQualifiedFrameTime CurrentFrameTime = Player->GetCurrentTime();
 		const double CurrentTimeSeconds = CurrentFrameTime.AsSeconds();
-		const float DayCycleSeconds = TimePerCycle.ToSeconds();
-		const float SequenceRatio = CurrentTimeSeconds / DayCycleSeconds;
+		const float PlayerDurationSeconds = GetBaseDuration() * FDaySequenceTime::SecondsPerHour;
+		const float SequenceRatio = CurrentTimeSeconds / PlayerDurationSeconds;
 		Result = DayLength.ToHours() * SequenceRatio;
 	}
 	else
@@ -1184,18 +1281,35 @@ float ADaySequenceActor::GetTimeOfDay() const
 	return Result;
 }
 
+float ADaySequenceActor::GetApparentTimeOfDay() const
+{
+	float Time = HasStaticTimeOfDay() ? GetStaticTimeOfDay() : GetTimeOfDay();
+	const bool bUseCurve = bUseInterpCurve && DayInterpCurve && !bForceDisableDayInterpCurve;
+	Time = bUseCurve ? DayInterpCurve->FloatCurve.Eval(Time, Time) : Time;
+	return Time;
+}
+
 bool ADaySequenceActor::SetTimeOfDay(float InHours)
 {
+#if !UE_BUILD_SHIPPING
+	if (UE::DaySequence::CVarDumpStackTraceOnSetTimeOfDay.GetValueOnAnyThread())
+	{
+		FDebug::DumpStackTraceToLog(ELogVerbosity::Display);
+	}
+#endif
+	
 	// Only set time of day if we have a valid playing day sequence.
 	UWorld* World = GetWorld();
 	UDaySequencePlayer* Player = GetSequencePlayerInternal();
 	if (HasValidRootSequence() && Player && World && World->IsGameWorld())
 	{
+		const UMovieScene* MovieScene = RootSequence->GetMovieScene();
+		const FFrameRate FrameRate = MovieScene->GetDisplayRate();
+		
 		// Convert the day time to sequence time
-		const FFrameRate FrameRate = RootSequence->GetMovieScene()->GetDisplayRate();
-		const float DayLengthHours = GetDayLength();
-		const float DayLengthRatio = FMath::Frac(InHours / DayLengthHours);
-		const float DayCycleSeconds = TimePerCycle.ToSeconds() * DayLengthRatio;
+		const float PlayerDurationSeconds = GetBaseDuration() * FDaySequenceTime::SecondsPerHour;
+		const float DayLengthRatio = FMath::Frac(InHours / GetDayLength());
+		const float DayCycleSeconds = PlayerDurationSeconds * DayLengthRatio;
 
 		// Update the playback position of the sequence.
 		FDaySequencePlaybackParams PlaybackParams;
@@ -1216,10 +1330,20 @@ float ADaySequenceActor::GetStaticTimeOfDay() const
 {
 	if (StaticTimeManager && HasStaticTimeOfDay())
 	{
-		return StaticTimeManager->GetStaticTime(GetTimeOfDay());
+		return StaticTimeManager->GetStaticTime(GetTimeOfDay(), DayLength.ToHours());
 	}
 	
 	return std::numeric_limits<float>::lowest();
+}
+
+void ADaySequenceActor::SetStaticTimeMode(EDaySequenceStaticTimeMode Mode)
+{
+	StaticTimeMode = Mode;
+}
+
+EDaySequenceStaticTimeMode ADaySequenceActor::GetStaticTimeMode() const
+{
+	return StaticTimeMode;
 }
 
 void ADaySequenceActor::RegisterStaticTimeContributor(const UE::DaySequence::FStaticTimeContributor& NewContributor) const
@@ -1242,8 +1366,39 @@ void ADaySequenceActor::UnregisterStaticTimeContributor(const UObject* InUserObj
 	StaticTimeManager->RemoveStaticTimeContributor(InUserObject);
 }
 
+void ADaySequenceActor::RegisterBindingResolveFunction(FMovieSceneSequenceID SequenceID, FGuid Guid, TFunction<bool(TArray<UObject*, TInlineAllocator<1>>&)> InFunction)
+{
+	UnregisterBindingResolveFunction(SequenceID, Guid);
+
+	BindingResolveFunctions.FindOrAdd(SequenceID).FindOrAdd(Guid) = InFunction;
+}
+
+void ADaySequenceActor::UnregisterBindingResolveFunction(FMovieSceneSequenceID SequenceID, FGuid Guid)
+{
+	if (auto* SubsequenceResolveFunctions = BindingResolveFunctions.Find(SequenceID))
+	{
+		if (Guid.IsValid())
+		{
+			SubsequenceResolveFunctions->Remove(Guid);
+		}
+
+		// If no more functions associated with this sequence ID or no binding guid was specified, just remove the entry for this sequence.
+		if (SubsequenceResolveFunctions->Num() == 0 || !Guid.IsValid())
+		{
+			SubsequenceResolveFunctions = nullptr;	// we are invalidating this ptr
+			BindingResolveFunctions.Remove(SequenceID);
+		}
+	}
+}
+
 void ADaySequenceActor::Play()
 {
+	if (!bRunDayCycle)
+	{
+		UE_LOG(LogDaySequence, Warning, TEXT("Cannot begin/resume playback while bRunDayCycle is false."));
+		return;
+	}
+
 	UDaySequencePlayer* Player = GetSequencePlayerInternal();
 	UWorld* World = GetWorld();
 	if (HasValidRootSequence() && Player && World && World->IsGameWorld())
@@ -1288,7 +1443,7 @@ UDaySequence* ADaySequenceActor::GetRootSequence() const
 	return RootSequence;
 }
 
-void ADaySequenceActor::UpdateRootSequence()
+void ADaySequenceActor::UpdateRootSequence(EUpdateRootSequenceMode Mode)
 {
 #if WITH_EDITOR
 	FCoreUObjectDelegates::OnObjectModified.RemoveAll(this);
@@ -1296,26 +1451,29 @@ void ADaySequenceActor::UpdateRootSequence()
 	// Set up a callback for when UObjects are modified so we can catch changes to our 
 	FCoreUObjectDelegates::OnObjectModified.AddWeakLambda(this, [this](UObject* InObject)
 	{
-		if (IsValid(InObject) && DaySequenceCollection == InObject)
+		if (IsValid(InObject) && InObject->IsA(UDaySequenceCollectionAsset::StaticClass()) && DaySequenceCollections.Contains(InObject))
 		{
 			// We update on next tick because calling UpdateScalabilitySequence here
 			// is too early (our collection doesn't have the changes that triggered this invocation).
-			bUpdateRootSequenceOnTick = true;
-
-			// Must be empty for a full reinit to take place (on next tick)
-			SubSections.Empty();
+			UpdateRootSequenceOnTick(EUpdateRootSequenceMode::Reinitialize);
 		}
 	});
 #endif
-	
-	// For now, just rebuild the root sequence and GC the old one.
+
+	if (EnumHasAnyFlags(Mode, EUpdateRootSequenceMode::Reinitialize))
+	{
+		// Force rebuild the root sequence.
+		SubSections.Empty();
+		RootSequence = nullptr;
+	}
 	InitializeRootSequence();
 }
 
 #if WITH_EDITOR
-void ADaySequenceActor::UpdateRootSequenceOnTick()
+void ADaySequenceActor::UpdateRootSequenceOnTick(EUpdateRootSequenceMode Mode)
 {
-	bUpdateRootSequenceOnTick = true;
+	UpdateRootSequenceOnTickState.bUpdate = true;
+	UpdateRootSequenceOnTickState.Mode |= Mode;
 }
 #endif
 
@@ -1346,8 +1504,7 @@ FMovieSceneSequencePlaybackSettings ADaySequenceActor::GetPlaybackSettings(const
 
 	if (Sequence && Sequence->GetMovieScene())
 	{
-		// Convert the initial day time to sequence time
-		const UMovieScene* MovieScene = Sequence->GetMovieScene();
+		Settings.PlayRate = GetBasePlayRate();
 
 #if WITH_EDITORONLY_DATA
 		const float InitialHours = bOverrideInitialTimeOfDay ? GetTimeOfDayPreview() : GetInitialTimeOfDay();
@@ -1355,9 +1512,9 @@ FMovieSceneSequencePlaybackSettings ADaySequenceActor::GetPlaybackSettings(const
 		const float InitialHours = GetInitialTimeOfDay();
 #endif
 		
-		const float DayLengthHours = GetDayLength();
-		const float StartRatio = FMath::Frac(InitialHours / DayLengthHours);
-		const float DayCycleSeconds = TimePerCycle.ToSeconds() * StartRatio;
+		const float StartRatio = FMath::Frac(InitialHours / GetDayLength());
+		const float PlayerDurationSeconds = GetBaseDuration() * FDaySequenceTime::SecondsPerHour;
+		const float DayCycleSeconds = PlayerDurationSeconds * StartRatio;
 		Settings.StartTime = DayCycleSeconds;
 	}
 	return Settings;
@@ -1603,8 +1760,35 @@ TObjectPtr<UDaySequenceConditionTag> ADaySequenceActor::GetOrInstantiateConditio
 	{
 		TrackConditionMap.Remove(*ConditionClass);
 		TrackConditionMap.Add(*ConditionClass, NewObject<UDaySequenceConditionTag>(this, ConditionClass));
+		UDaySequenceConditionTag* ConditionTag = TrackConditionMap[*ConditionClass];
+		
+		UWorld* World = GetWorld();
 
-		TrackConditionMap[*ConditionClass]->Initialize();
+		switch (TrackConditionMap[*ConditionClass]->GetInitializationPhase())
+		{
+		case EDaySequenceConditionTagInitializationPhase::Immediate:
+			ConditionTag->Initialize();
+			break;
+
+		case EDaySequenceConditionTagInitializationPhase::GameStateReady:
+			if (World)
+			{
+				World->GameStateSetEvent.AddWeakLambda(ConditionTag, [this, ConditionTag](AGameStateBase*)
+				{
+					ConditionTag->Initialize();
+					InvalidateMuteStates();
+				});
+
+				if (World->GetGameState())
+				{
+					ConditionTag->Initialize();
+				}
+			}
+			break;
+			
+		default:
+			break;
+		}
 	}
 
 	return TrackConditionMap[*ConditionClass];

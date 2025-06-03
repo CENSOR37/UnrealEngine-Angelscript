@@ -139,7 +139,7 @@ class TScriptInterface : public FScriptInterface
 {
 public:
 	using InterfaceType = InInterfaceType;
-	using UObjectType = typename TCopyQualifiersFromTo<InterfaceType, UObject>::Type;
+	using UObjectType = TCopyQualifiersFromTo_T<InterfaceType, UObject>;
 
 	/**
 	 * Default constructor
@@ -389,7 +389,3 @@ struct TCallTraits<TScriptInterface<InterfaceType>> : public TCallTraitsBase<TSc
 {
 	using ConstPointerType = TScriptInterface<const InterfaceType>;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

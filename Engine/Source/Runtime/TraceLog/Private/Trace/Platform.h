@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Trace/Config.h"
+#include "Trace/Trace.h"
 
 #if TRACE_PRIVATE_MINIMAL_ENABLED
 
@@ -18,7 +19,17 @@ void	ThreadDestroy(UPTRINT Handle);
 
 ////////////////////////////////////////////////////////////////////////////////
 uint64				TimeGetFrequency();
+/**
+ * Gets the absolute timestamp of the system.
+ * @return Absolute timestamp
+ */
 TRACELOG_API uint64	TimeGetTimestamp();
+/**
+ * Gets the timestamp (relative to base). If called
+ * before Trace initialization value will be zero.
+ * @return Timestamp relative base time stamp
+ */
+TRACELOG_API uint64 TimeGetRelativeTimestamp();
 
 ////////////////////////////////////////////////////////////////////////////////
 UPTRINT	TcpSocketConnect(const ANSICHAR* Host, uint16 Port);
@@ -57,6 +68,20 @@ THROTTLE_INL void	ThreadUnthrottle(int32)	THROTTLE_IMPL()
 #undef THROTTLE_INL
 #undef THROTTLE_IMPL
 
+////////////////////////////////////////////////////////////////////////////////
+struct FProfilerScope
+{
+	static OnScopeBeginFunc* OnScopeBegin;
+	static OnScopeEndFunc* OnScopeEnd;
+
+#if TRACE_PRIVATE_FULL_ENABLED
+	FProfilerScope(const ANSICHAR* Label) { if (OnScopeBegin) { OnScopeBegin(Label); }}
+	~FProfilerScope() { if(OnScopeEnd) { OnScopeEnd(); }}
+#else
+	FProfilerScope(const ANSICHAR* Label) {}
+#endif
+};
+	
 } // namespace Private
 } // namespace Trace
 } // namespace UE

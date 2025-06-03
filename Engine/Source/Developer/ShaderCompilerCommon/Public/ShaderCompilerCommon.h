@@ -10,6 +10,8 @@
 #include "Templates/Function.h"
 #include "Interfaces/IShaderFormat.h"
 
+#define UE_API SHADERCOMPILERCOMMON_API
+
 class FShaderParameterParser;
 class FShaderSource;
 
@@ -61,9 +63,13 @@ namespace UE::ShaderCompilerCommon
 		FShaderPreprocessOutput& PreprocessOutput,
 		const FShaderCompilerInput& Input,
 		const FShaderCompilerEnvironment& Environment,
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
-		const FShaderCompilerDefinitions& AdditionalDefines = FShaderCompilerDefinitions()
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		const FShaderCompilerDefinitions& AdditionalDefines
+		);
+
+	extern SHADERCOMPILERCOMMON_API bool ExecuteShaderPreprocessingSteps(
+		FShaderPreprocessOutput& PreprocessOutput,
+		const FShaderCompilerInput& Input,
+		const FShaderCompilerEnvironment& Environment
 		);
 
 	extern SHADERCOMPILERCOMMON_API FStringView          RemoveConstantBufferPrefix(FStringView InName);
@@ -95,13 +101,6 @@ namespace UE::ShaderCompilerCommon
 	extern SHADERCOMPILERCOMMON_API bool RemoveDeadCode(FShaderSource& InOutPreprocessedShaderSource, const FString& EntryPoint, TConstArrayView<FStringView> RequiredSymbols, TArray<FShaderCompilerError>& OutErrors);
 	extern SHADERCOMPILERCOMMON_API bool RemoveDeadCode(FShaderSource& InOutPreprocessedShaderSource, TConstArrayView<FStringView> RequiredSymbols, TArray<FShaderCompilerError>& OutErrors);
 	
-	UE_DEPRECATED(5.4, "Use overload of RemoveDeadCode accepting FShaderSource")
-	inline bool RemoveDeadCode(FString& InOutPreprocessedShaderSource, const FString& EntryPoint, TArray<FShaderCompilerError>& OutErrors) { return false; }
-	UE_DEPRECATED(5.4, "Use overload of RemoveDeadCode accepting FShaderSource")
-	inline bool RemoveDeadCode(FString& InOutPreprocessedShaderSource, const FString& EntryPoint, TConstArrayView<FStringView> RequiredSymbols, TArray<FShaderCompilerError>& OutErrors) { return false; }
-	UE_DEPRECATED(5.4, "Use overload of RemoveDeadCode accepting FShaderSource")
-	inline bool RemoveDeadCode(FString& InOutPreprocessedShaderSource, TConstArrayView<FStringView> RequiredSymbols, TArray<FShaderCompilerError>& OutErrors) { return false; }
-
 	struct FDebugShaderDataOptions
 	{
 		struct FAdditionalOutput
@@ -109,17 +108,7 @@ namespace UE::ShaderCompilerCommon
 			const TCHAR* BaseFileName;
 			const TCHAR* Data;
 		};
-		
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		// Explicitly-defaulted ctors are needed temporarily due to deprecation of the HlslCCFlags field.
-		// These can be removed once the deprecation window for said field ends.
-		FDebugShaderDataOptions() = default;
-		FDebugShaderDataOptions(FDebugShaderDataOptions&&) = default;
-		FDebugShaderDataOptions(const FDebugShaderDataOptions&) = default;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		
-		UE_DEPRECATED(5.4, "HlslCCFlags field is no longer used in debug output; please remove any usage.")
-		uint32 HlslCCFlags = 0;
+
 		const TCHAR* OverrideBaseFilename = nullptr;
 		const TCHAR* FilenamePrefix = nullptr;
 		TFunction<FString()> AppendPreSource{};
@@ -138,6 +127,7 @@ namespace UE::ShaderCompilerCommon
 	 * @param	PreprocessedSource The unmodified preprocessed source (used as input to the compilation)
 	 * @param	Options Options which can change behaviour of the debug dump; see above.
 	 */
+	UE_DEPRECATED(5.6, "This function should only be used internally and will be removed from API")
 	extern SHADERCOMPILERCOMMON_API void DumpDebugShaderData(const FShaderCompilerInput& Input, const FString& PreprocessedSource, const FDebugShaderDataOptions& Options = FDebugShaderDataOptions());
 
 	/*
@@ -171,11 +161,10 @@ namespace UE::ShaderCompilerCommon
 	 */
 	extern SHADERCOMPILERCOMMON_API FString GetDebugShaderContents(const FShaderCompilerInput& Input, FStringView PreprocessedSource, const FDebugShaderDataOptions& Options = FDebugShaderDataOptions(), const TCHAR* Suffix = nullptr);
 	
-	UE_DEPRECATED(5.4, "Use overload of GetDebugShaderContents accepting an FStringView")
-	inline FString GetDebugShaderContents(const FShaderCompilerInput& Input, const FString& PreprocessedSource, const FDebugShaderDataOptions& Options = FDebugShaderDataOptions())
-	{
-		return FString();
-	}
+	/*
+	 * Runs a few validation steps and reports any known issues such as parameter names that might cause problems on certain backend compilers, especially the old FXC compiler.
+	 */
+	extern SHADERCOMPILERCOMMON_API bool ValidateShaderAgainstKnownIssues(const FString& InSourceCode, TArray<FString>& OutErrors, const TCHAR* InSourceCodeFilename = nullptr);
 
 	class FBaseShaderFormat : public IShaderFormat
 	{
@@ -189,6 +178,8 @@ namespace UE::ShaderCompilerCommon
 			const FShaderCompilerInput& Input,
 			const FShaderPreprocessOutput& PreprocessOutput,
 			const FShaderCompilerOutput& Output) const override;
+
+		virtual SHADERCOMPILERCOMMON_API void OutputDebugDataMinimal(const FShaderCompilerInput& Input) const override;
 	};
 }
 
@@ -347,9 +338,6 @@ extern SHADERCOMPILERCOMMON_API void AddUnboundShaderParameterError(
 // Convert generated UniformBuffer code and references into something the shader compilers can use.
 extern SHADERCOMPILERCOMMON_API void CleanupUniformBufferCode(const FShaderCompilerEnvironment& Environment, FShaderSource& PreprocessedShaderSource);
 
-UE_DEPRECATED(5.4, "RemoveUniformBuffersFromSource was renamed CleanupUniformBufferCode")
-inline void RemoveUniformBuffersFromSource(const FShaderCompilerEnvironment& Environment, FString& PreprocessedShaderSource) {}
-
 template <typename CharType>
 const CharType* FindMatchingBlock(const CharType* OpeningCharPtr, char OpenChar, char CloseChar)
 {
@@ -383,9 +371,6 @@ const CharType* FindMatchingClosingBrace(const CharType* OpeningCharPtr) { retur
 extern SHADERCOMPILERCOMMON_API const TCHAR* ParseHLSLSymbolName(const TCHAR* SearchString, FString& SymboName);
 extern SHADERCOMPILERCOMMON_API void ParseHLSLTypeName(const TCHAR* SearchString, const TCHAR*& TypeNameStartPtr, const TCHAR*& TypeNameEndPtr);
 extern SHADERCOMPILERCOMMON_API FStringView FindNextHLSLDefinitionOfType(FStringView Typename, FStringView StartPos);
-
-UE_DEPRECATED(5.4, "TEXT macro processing is now handled in PreprocessShader --  TransformStringIntoCharacterArray is a no-op")
-inline void TransformStringIntoCharacterArray(FString& PreprocessedShaderSource, TArray<FShaderDiagnosticData>* OutDiagnosticDatas = nullptr) {}
 
 // Structure to hold forward declarations for a specific scope/namespace chain for the HlslParser
 struct FScopedDeclarations
@@ -432,11 +417,19 @@ extern SHADERCOMPILERCOMMON_API bool FindEntryPointParameters(
 	const FString& InSourceCode,
 	const FString& InEntryPoint,
 	EShaderParameterStorageClass ParameterStorageClass,
+	TConstArrayView<FScopedDeclarations> InScopedDeclarations,
 	TArray<FString>& OutParameterSemantics,
 	TArray<FString>& OutErrors
 );
 
 extern SHADERCOMPILERCOMMON_API bool ConvertFromFP32ToFP16(FString& InOutSourceCode, TArray<FString>& OutErrors);
+
+// EXPERIMENTAL: Adds a new function to the shader where calls to `FunctionToInline` from `EntryPoint` are inlined using AST manipulation
+// Current limitations:
+// - Inlining from nested compound statement scopes is not supported (currently only trivial call statements in the body are processed)
+// - Functions with return statements cannot be inlined
+// - Multiple levels of inlining are not supported
+extern SHADERCOMPILERCOMMON_API bool InlineFunction(FString& InOutSourceCode, FString& InOutEntryPoint, const FStringView FunctionToInline, TArray<FString>& OutErrors);
 
 enum class EShaderConductorTarget
 {
@@ -467,19 +460,14 @@ extern SHADERCOMPILERCOMMON_API void CompileShaderOffline(const FShaderCompilerI
 // Cross compiler support/common functionality
 namespace CrossCompiler
 {
-	UE_DEPRECATED(5.4, "CreateResourceTableFromEnvironment is no longer used; serializing environment for SCW directcompile mode now uses a base64-encoded string containing all environment compilation dependencies.")
-	extern SHADERCOMPILERCOMMON_API FString CreateResourceTableFromEnvironment(const FShaderCompilerEnvironment& Environment);
-	UE_DEPRECATED(5.4, "CreateEnvironmentFromResourceTable is no longer used; serializing environment for SCW directcompile mode now uses a base64-encoded string containing all environment compilation dependencies.")
-	extern SHADERCOMPILERCOMMON_API void CreateEnvironmentFromResourceTable(const FString& String, FShaderCompilerEnvironment& OutEnvironment);
-
 	extern SHADERCOMPILERCOMMON_API void ParseHlslccError(TArray<FShaderCompilerError>& OutErrors, const FString& InLine, bool bUseAbsolutePaths = false);
 
-	struct SHADERCOMPILERCOMMON_API FHlslccHeader
+	struct FHlslccHeader
 	{
-		FHlslccHeader();
+		UE_API FHlslccHeader();
 		virtual ~FHlslccHeader() { }
 
-		bool Read(const ANSICHAR*& ShaderSource, int32 SourceLen);
+		UE_API bool Read(const ANSICHAR*& ShaderSource, int32 SourceLen);
 
 		// After the standard header, different backends can output their own info
 		virtual bool ParseCustomHeaderEntries(const ANSICHAR*& ShaderSource)
@@ -571,8 +559,8 @@ namespace CrossCompiler
 		TArray<FAccelerationStructure> AccelerationStructures;
 		uint32 NumThreads[3];
 
-		static bool ReadInOut(const ANSICHAR*& ShaderSource, TArray<FInOut>& OutAttributes);
-		static bool ReadCopies(const ANSICHAR*& ShaderSource, bool bGlobals, TArray<FPackedUBCopy>& OutCopies);
+		static UE_API bool ReadInOut(const ANSICHAR*& ShaderSource, TArray<FInOut>& OutAttributes);
+		static UE_API bool ReadCopies(const ANSICHAR*& ShaderSource, bool bGlobals, TArray<FPackedUBCopy>& OutCopies);
 	};
 
 	extern SHADERCOMPILERCOMMON_API const TCHAR* GetFrequencyName(EShaderFrequency Frequency);
@@ -734,3 +722,5 @@ namespace CrossCompiler
 	}
 
 }
+
+#undef UE_API

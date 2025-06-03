@@ -6,6 +6,7 @@
 #if WITH_GAMEPLAY_DEBUGGER_MENU
 
 #include "GameFramework/PlayerController.h"
+#include "GlobalRenderResources.h"
 #include "CanvasItem.h"
 #include "Engine/Canvas.h"
 #include "EnvironmentQuery/EnvQueryManager.h"
@@ -76,7 +77,7 @@ void FGameplayDebuggerCategory_EQS::CollectData(APlayerController* OwnerPC, AAct
 	{
 		bool operator()(const FEQSDebugger::FEnvQueryInfo& A, const FEQSDebugger::FEnvQueryInfo& B) const
 		{
-			return (A.Timestamp < B.Timestamp);
+			return (A.Timestamp > B.Timestamp);
 		}
 	};
 

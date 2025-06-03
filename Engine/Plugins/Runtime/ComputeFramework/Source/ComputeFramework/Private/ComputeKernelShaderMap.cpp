@@ -14,6 +14,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "ShaderCompiler.h"
+#include "ShaderSerialization.h"
 #include "Stats/StatsMisc.h"
 #include "UObject/UObjectGlobals.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -117,6 +118,9 @@ void FComputeKernelShaderMapId::AppendKeyString(FString& OutKeyString) const
 		LayoutHash.AppendString(OutKeyString);
 		OutKeyString.AppendChar('_');
 	}
+
+	// Include the LayoutParams to differentiate between the frozen memory layout differences between platforms
+	LayoutParams.AppendKeyString(OutKeyString);
 
 	// Add the inputs for any shaders that are stored inline in the shader map
 	AppendKeyStringShaderDependencies(MakeArrayView(ShaderTypeDependencies), LayoutParams, OutKeyString);
@@ -432,7 +436,7 @@ FShader* FComputeKernelShaderMap::ProcessCompilationResultsForSingleJob(FShaderC
 {
 	check(CurrentJob.Id == CompilingId);
 
-	GetResourceCode()->AddShaderCompilerOutput(CurrentJob.Output, CurrentJob.Key.ToString(), CurrentJob.Input.GenerateDebugInfo());
+	GetResourceCode()->AddShaderCompilerOutput(CurrentJob.Output, CurrentJob.Key, CurrentJob.Input.GenerateDebugInfo());
 
 	FShader* Shader = nullptr;
 

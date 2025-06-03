@@ -4,6 +4,7 @@
 
 #include "PCGComponent.h"
 #include "PCGSubsystem.h"
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
 #include "Data/PCGSurfaceData.h"
 #include "Data/PCGVolumeData.h"
@@ -13,6 +14,7 @@
 #include "Helpers/PCGBlueprintHelpers.h"
 #include "Helpers/PCGHelpers.h"
 #include "Helpers/PCGWorldQueryHelpers.h"
+#include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 
 #include "LandscapeProxy.h"
 #include "Components/BrushComponent.h"
@@ -22,9 +24,56 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGWorldData)
 
+#define LOCTEXT_NAMESPACE "PCGWorldData"
+
+namespace PCGWorldCommonQueryParams
+{
+	template<class T, class Container, typename Func>
+	bool ExtractActorFiltersIfNeeded(const FPCGWorldCommonQueryParams& InParams, const UPCGData* InData, Container& OutContainer, FPCGContext* InContext, Func TransformLambda)
+	{
+		if (InParams.ActorFilterFromInput != EPCGWorldQueryFilter::None)
+		{
+			TArray<FSoftObjectPath> FilterActors;
+
+			if (!PCGAttributeAccessorHelpers::ExtractAllValues(InData, InParams.ActorFilterInputSource, FilterActors, InContext))
+			{
+				return false;
+			}
+
+			OutContainer.Empty(FilterActors.Num());
+			Algo::Transform(FilterActors, OutContainer, TransformLambda);
+		}
+
+		return true;
+	}
+}
+
+void FPCGWorldCommonQueryParams::AddFilterPinIfNeeded(TArray<FPCGPinProperties>& PinProperties) const
+{
+	if (ActorFilterFromInput != EPCGWorldQueryFilter::None)
+	{
+		FPCGPinProperties& FilterActors = PinProperties.Emplace_GetRef(PCGWorldRayHitConstants::FilterActorPinLabel, EPCGDataType::PointOrParam);
+#if WITH_EDITOR
+		FilterActors.Tooltip = LOCTEXT("ActorFilterFromInputTooltip", "All hit actors will be filtered against this list. Can be 1 list or N lists, N being the number of data in Origins pin.");
+#endif // WITH_EDITOR
+	}
+}
+
+bool FPCGWorldCommonQueryParams::ExtractActorFiltersIfNeeded(const UPCGData* InData, TArray<TSoftObjectPtr<AActor>>& OutArray, FPCGContext* InContext) const
+{
+	return PCGWorldCommonQueryParams::ExtractActorFiltersIfNeeded<TSoftObjectPtr<AActor>>(*this, InData, OutArray, InContext,
+		[](const FSoftObjectPath& ActorPath) -> TSoftObjectPtr<AActor> { return TSoftObjectPtr<AActor>(ActorPath); });
+}
+
+bool FPCGWorldCommonQueryParams::ExtractLoadedActorFiltersIfNeeded(const UPCGData* InData, TSet<TObjectKey<AActor>>& OutSet, FPCGContext* InContext) const
+{
+	return PCGWorldCommonQueryParams::ExtractActorFiltersIfNeeded<TObjectKey<AActor>>(*this, InData, OutSet, InContext,
+	[](const FSoftObjectPath& ActorPath) -> TObjectKey<AActor> { return TObjectKey<AActor>(Cast<AActor>(ActorPath.ResolveObject())); });
+}
+
 void FPCGWorldCommonQueryParams::Initialize()
 {
-	if (ActorTagFilter == EPCGWorldQueryFilterByTag::NoTagFilter)
+	if (ActorTagFilter == EPCGWorldQueryFilter::None)
 	{
 		ParsedActorTagsList.Reset();
 	}
@@ -95,6 +144,22 @@ void FPCGWorldRayHitQueryParams::PostSerialize(const FArchive& Ar)
 #endif
 }
 
+const TSet<TObjectKey<AActor>>& FPCGWorldQueryActorFilterCache::GetCachedFilterActors() const
+{
+	if (!FilterActors.IsEmpty() && CachedFilterActorsDirty)
+	{
+		FScopeLock Lock(&CachedFilterActorsLock);
+		if (CachedFilterActorsDirty)
+		{
+			CachedFilterActors.Empty(FilterActors.Num());
+			Algo::Transform(FilterActors, CachedFilterActors, [](const TSoftObjectPtr<AActor>& SoftPtr) { return TObjectKey<AActor>(SoftPtr.Get()); });
+			CachedFilterActorsDirty = false;
+		}
+	}
+
+	return CachedFilterActors;
+}
+
 void UPCGWorldVolumetricData::Initialize(UWorld* InWorld, const FBox& InBounds)
 {
 	Super::Initialize(InBounds);
@@ -108,7 +173,7 @@ bool UPCGWorldVolumetricData::SamplePoint(const FTransform& InTransform, const F
 
 	check(World.IsValid());
 
-	FPCGMetadataAttribute<FSoftObjectPath>* ActorOverlappedAttribute = ((OutMetadata && QueryParams.bGetReferenceToActorHit) ? OutMetadata->GetMutableTypedAttribute<FSoftObjectPath>(PCGPointDataConstants::ActorReferenceAttribute) : nullptr);
+	FPCGMetadataAttribute<FSoftObjectPath>* ActorOverlappedAttribute = ((OutMetadata && QueryParams.bGetReferenceToActorHit) ? OutMetadata->FindOrCreateAttribute<FSoftObjectPath>(PCGPointDataConstants::ActorReferenceAttribute) : nullptr);
 
 	FCollisionObjectQueryParams ObjectQueryParams(QueryParams.CollisionChannel);
 	FCollisionShape CollisionShape = FCollisionShape::MakeBox(InBounds.GetExtent() * InTransform.GetScale3D());
@@ -118,7 +183,7 @@ bool UPCGWorldVolumetricData::SamplePoint(const FTransform& InTransform, const F
 	TArray<FOverlapResult> Overlaps;
 	/*bool bOverlaps =*/ World->OverlapMultiByObjectType(Overlaps, InTransform.TransformPosition(InBounds.GetCenter()), InTransform.GetRotation(), ObjectQueryParams, CollisionShape, Params);
 
-	TOptional<FOverlapResult> Overlap = PCGWorldQueryHelpers::FilterOverlapResults(&QueryParams, OriginatingComponent, Overlaps);
+	TOptional<FOverlapResult> Overlap = PCGWorldQueryHelpers::FilterOverlapResults(&QueryParams, OriginatingComponent, Overlaps, ActorFilter.GetCachedFilterActors());
 
 	// If searched for overlap and found one, or didn't search and didn't find one, set the point and return true. Otherwise, return false.
 	if (Overlap.IsSet() == QueryParams.bSearchForOverlap)
@@ -143,11 +208,17 @@ bool UPCGWorldVolumetricData::SamplePoint(const FTransform& InTransform, const F
 const UPCGPointData* UPCGWorldVolumetricData::CreatePointData(FPCGContext* Context, const FBox& InBounds) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGWorldVolumetricData::CreatePointData);
+	return CastChecked<UPCGPointData>(CreateBasePointData(Context, InBounds, UPCGPointData::StaticClass()), ECastCheckedType::NullAllowed);
+}
 
-	UPCGPointData* Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-	Data->InitializeFromData(this);
-	TArray<FPCGPoint>& Points = Data->GetMutablePoints();
+const UPCGPointArrayData* UPCGWorldVolumetricData::CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGWorldVolumetricData::CreatePointArrayData);
+	return CastChecked<UPCGPointArrayData>(CreateBasePointData(Context, InBounds, UPCGPointArrayData::StaticClass()), ECastCheckedType::NullAllowed);
+}
 
+const UPCGBasePointData* UPCGWorldVolumetricData::CreateBasePointData(FPCGContext* Context, const FBox& InBounds, TSubclassOf<UPCGBasePointData> PointDataClass) const
+{		
 	FBox EffectiveBounds = Bounds;
 	if (InBounds.IsValid)
 	{
@@ -168,6 +239,12 @@ const UPCGPointData* UPCGWorldVolumetricData::CreatePointData(FPCGContext* Conte
 		{
 			UE_LOG(LogPCG, Error, TEXT("PCG World Volumetric Data cannot generate without sampling bounds. Consider using a Volume Sampler with the Unbounded option disabled."));
 		}
+
+		UPCGBasePointData* Data = FPCGContext::NewObject_AnyThread<UPCGBasePointData>(Context, GetTransientPackage(), PointDataClass);
+		
+		FPCGInitializeFromDataParams InitializeFromDataParams(this);
+		InitializeFromDataParams.bInheritSpatialData = false;
+		Data->InitializeFromDataWithParams(InitializeFromDataParams);
 		
 		return Data;
 	}
@@ -176,8 +253,8 @@ const UPCGPointData* UPCGWorldVolumetricData::CreatePointData(FPCGContext* Conte
 	SamplerParams.VoxelSize = VoxelSize;
 	SamplerParams.Bounds = EffectiveBounds;
 
-	Data = PCGVolumeSampler::SampleVolume(Context, SamplerParams, this);
-	UE_LOG(LogPCG, Verbose, TEXT("Volumetric world extracted %d points"), Data->GetPoints().Num());
+	UPCGBasePointData* Data = PCGVolumeSampler::SampleVolume(Context, PointDataClass, SamplerParams, this);
+	UE_LOG(LogPCG, Verbose, TEXT("Volumetric world extracted %d points"), Data->GetNumPoints());
 
 	return Data;
 }
@@ -192,6 +269,7 @@ UPCGSpatialData* UPCGWorldVolumetricData::CopyInternal(FPCGContext* Context) con
 	NewVolumetricData->OriginatingComponent = OriginatingComponent;
 	NewVolumetricData->QueryParams = QueryParams;
 	NewVolumetricData->QueryParams.Initialize();
+	NewVolumetricData->ActorFilter.GetFilterActorsMutable() = ActorFilter.GetFilterActorsConst();
 
 	return NewVolumetricData;
 }
@@ -203,7 +281,6 @@ void UPCGWorldRayHitData::Initialize(UWorld* InWorld, const FTransform& InTransf
 	Transform = InTransform;
 	Bounds = InBounds;
 	LocalBounds = InLocalBounds;
-	PCGWorldQueryHelpers::CreateRayHitAttributes(QueryParams, Metadata);
 }
 
 void UPCGWorldRayHitData::AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const
@@ -220,25 +297,29 @@ bool UPCGWorldRayHitData::SamplePoint(const FTransform& InTransform, const FBox&
 	check(World.IsValid());
 
 	// Todo: consider prebuilding this
-	FCollisionObjectQueryParams ObjectQueryParams(QueryParams.CollisionChannel);
-	FCollisionQueryParams Params; // TODO: apply properties from the settings when/if they exist
-	Params.bTraceComplex = QueryParams.bTraceComplex;
-	Params.bReturnPhysicalMaterial = QueryParams.bGetReferenceToPhysicalMaterial;
-	Params.bReturnFaceIndex = QueryParams.bGetFaceIndex || QueryParams.bGetUVCoords;
+	const FCollisionObjectQueryParams ObjectQueryParams(QueryParams.CollisionChannel);
+	const FCollisionQueryParams CollisionQueryParams = QueryParams.ToCollisionQuery(); // TODO: apply properties from the settings when/if they exist
 
 	FVector RayOrigin = InTransform.GetLocation() - ((InTransform.GetLocation() - QueryParams.RayOrigin) | QueryParams.RayDirection) * QueryParams.RayDirection;
 	FVector RayEnd = RayOrigin + QueryParams.RayDirection * QueryParams.RayLength;
 
 	TArray<FHitResult> Hits;
-	if (World->LineTraceMultiByObjectType(Hits, RayOrigin, RayEnd, ObjectQueryParams, Params))
+	if (World->SweepMultiByObjectType(
+				Hits,
+				RayOrigin,
+				RayEnd,
+				FQuat(CollisionShape.ShapeRotation),
+				ObjectQueryParams,
+				CollisionShape.ToCollisionShape(),
+				CollisionQueryParams))
 	{
-		TOptional<FHitResult> HitResult = PCGWorldQueryHelpers::FilterRayHitResults(&QueryParams, OriginatingComponent, Hits);
+		TOptional<FHitResult> HitResult = PCGWorldQueryHelpers::FilterRayHitResults(&QueryParams, OriginatingComponent, Hits, ActorFilter.GetCachedFilterActors());
 
 		if (HitResult.IsSet())
 		{
 			const FHitResult& Hit = HitResult.GetValue();
 			OutPoint = FPCGPoint(PCGWorldQueryHelpers::GetOrthonormalImpactTransform(Hit), 1.0f, UPCGBlueprintHelpers::ComputeSeedFromPosition(Hit.Location));
-			PCGWorldQueryHelpers::ApplyRayHitMetadata(Hit, QueryParams, QueryParams.RayDirection, OutPoint, OutMetadata, World);
+			PCGWorldQueryHelpers::ApplyRayHitMetadata(Hit, QueryParams, QueryParams.RayDirection, OutPoint.Transform, OutPoint.MetadataEntry, OutMetadata, World);
 			return true;
 		}
 	}
@@ -248,10 +329,16 @@ bool UPCGWorldRayHitData::SamplePoint(const FTransform& InTransform, const FBox&
 
 const UPCGPointData* UPCGWorldRayHitData::CreatePointData(FPCGContext* Context, const FBox& InBounds) const
 {
-	UPCGPointData* Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-	Data->InitializeFromData(this);
-	PCGWorldQueryHelpers::CreateRayHitAttributes(QueryParams, Metadata);
+	return CastChecked<UPCGPointData>(CreateBasePointData(Context, InBounds, UPCGPointData::StaticClass()), ECastCheckedType::NullAllowed);
+}
 
+const UPCGPointArrayData* UPCGWorldRayHitData::CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	return CastChecked<UPCGPointArrayData>(CreateBasePointData(Context, InBounds, UPCGPointArrayData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGBasePointData* UPCGWorldRayHitData::CreateBasePointData(FPCGContext* Context, const FBox& InBounds, TSubclassOf<UPCGBasePointData> PointDataClass) const
+{
 	FBox EffectiveBounds = Bounds;
 	if (InBounds.IsValid)
 	{
@@ -273,14 +360,38 @@ const UPCGPointData* UPCGWorldRayHitData::CreatePointData(FPCGContext* Context, 
 			UE_LOG(LogPCG, Error, TEXT("PCG World Ray Hit Data cannot generate without sampling bounds. Consider using a Surface Sampler with the Unbounded option disabled."));
 		}
 
+		UPCGBasePointData* Data = FPCGContext::NewObject_AnyThread<UPCGBasePointData>(Context, GetTransientPackage(), PointDataClass);
+		Data->InitializeFromData(this);
 		return Data;
 	}
 
 	// The default params will be fine in this case
 	const PCGSurfaceSampler::FSurfaceSamplerParams Params;
-	Data = PCGSurfaceSampler::SampleSurface(Context, /*InSurface=*/this, /*InBoundingShape=*/nullptr, EffectiveBounds, Params);
+	return PCGSurfaceSampler::SampleSurface(Context, Params, /*InSurface=*/this, /*InBoundingShape=*/nullptr, EffectiveBounds, PointDataClass);
+}
 
-	return Data;
+void UPCGWorldRayHitData::InitializeTargetMetadata(const FPCGInitializeFromDataParams& InParams, UPCGMetadata* MetadataToInitialize) const
+{
+	check(MetadataToInitialize);
+
+	// Initialize the new metadata normally
+	Super::InitializeTargetMetadata(InParams, MetadataToInitialize);
+	
+	// Only add those special attributes if the metadata to initialize support elements domain
+	FPCGMetadataDomain* MetadataDomain = MetadataToInitialize->GetMetadataDomain(PCGMetadataDomainID::Elements);
+	if (!MetadataDomain)
+	{
+		return;
+	}
+	
+	// Add all landscape layers
+	for (const FName LayerName : CachedLandscapeLayerNames)
+	{
+		MetadataDomain->FindOrCreateAttribute<float>(LayerName, 0.0f, /*bAllowInterpolation=*/true);
+	}
+
+	// Then all the other attributes
+	PCGWorldQueryHelpers::CreateRayHitAttributes(QueryParams, MetadataDomain);
 }
 
 UPCGSpatialData* UPCGWorldRayHitData::CopyInternal(FPCGContext* Context) const
@@ -294,6 +405,10 @@ UPCGSpatialData* UPCGWorldRayHitData::CopyInternal(FPCGContext* Context) const
 	NewData->Bounds = Bounds;
 	NewData->QueryParams = QueryParams;
 	NewData->QueryParams.Initialize();
+	NewData->ActorFilter.GetFilterActorsMutable() = ActorFilter.GetFilterActorsConst();
+	NewData->CachedLandscapeLayerNames = CachedLandscapeLayerNames;
 
 	return NewData;
 }
+
+#undef LOCTEXT_NAMESPACE

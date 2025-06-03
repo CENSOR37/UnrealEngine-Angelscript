@@ -5,7 +5,7 @@
 #include "ITransportControl.h"
 #include "Input/Reply.h"
 #include "Internationalization/Text.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/SharedPointer.h"
 #include "TickableEditorObject.h"
 #include "Types/SlateEnums.h"
@@ -56,7 +56,7 @@ private:
 	FReply OnToggleLooping();
 
 	/** Make default transport control widgets */
-	TSharedPtr<SWidget> MakeTransportControlWidget(ETransportControlWidgetType WidgetType, bool bAreButtonsFocusable, const FOnMakeTransportWidget& MakeCustomWidgetDelegate = FOnMakeTransportWidget());
+	TSharedPtr<SWidget> MakeTransportControlWidget(ETransportControlWidgetType WidgetType, const FOnMakeTransportWidget& MakeCustomWidgetDelegate = FOnMakeTransportWidget());
 
 private:
 	/** The handle to the active timer */

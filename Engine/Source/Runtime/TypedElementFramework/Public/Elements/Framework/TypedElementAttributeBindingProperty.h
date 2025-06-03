@@ -16,22 +16,29 @@ namespace UE::Editor::DataStorage
 		template <typename FunctionType, typename ArgumentType>
 		concept AttributeBinderInvocable = std::is_invocable_v<std::decay_t<FunctionType>, const ArgumentType&>;
 		
-		template <TDataColumnType ColumnType>
-		ColumnType* GetColumn(IEditorDataStorageProvider* DataStorage, RowHandle Row, const FName& InIdentifier)
+		// Concept for a conversion function used by the attribute binder to bind a lambda to a TFunction accepting column arguments
+		template <typename FunctionType, typename ColumnType>
+		concept AttributeBinderColumnInvocable = std::is_invocable_v<std::decay_t<FunctionType>, const ColumnType&>;
+
+		// Concept for a conversion function used by the attribute binder to bind a lambda to a TFunction accepting column data arguments
+		template <typename FunctionType>
+		concept AttributeBinderColumnDataInvocable = std::is_invocable_v<std::decay_t<FunctionType>, const TWeakObjectPtr<const UScriptStruct>&, const void*>;
+
+		template <TColumnType ColumnType>
+		ColumnType* GetColumn(ICoreProvider* DataStorage, RowHandle Row)
 		{
-			if(InIdentifier != NAME_None)
-			{
-				if(ColumnType* DynamicColumn = DataStorage->GetColumn<ColumnType>(Row, InIdentifier))
-				{
-					return DynamicColumn;
-				}
-
-				// The dynamic column wasn't found on this row
-				return nullptr;
-			}
-
-			// If we weren't provided a dynamic column identifier, we are looking for the regular non-dynamic column
 			return DataStorage->GetColumn<ColumnType>(Row);
+		}
+		
+		template <TDynamicColumnTemplate ColumnType>
+		ColumnType* GetColumn(ICoreProvider* DataStorage, RowHandle Row, const FName& InIdentifier)
+		{
+			if(ensureMsgf(InIdentifier != NAME_None, TEXT("None identifier passed to dynamic column version of GetColumn. Will always return nullptr")))
+			{
+				return DataStorage->GetColumn<ColumnType>(Row, InIdentifier);
+			}
+			
+			return nullptr;
 		}
 
 		template <typename PropertyType>
@@ -65,24 +72,30 @@ namespace UE::Editor::DataStorage
 			const PropertyType* Get(const void* Object) const;
 		};
 
+		template<typename T>
+		concept TDataColumnOrDynamicDataColumnTemplate = requires(T t)
+		{
+			TDataColumnType<T> || THasDynamicColumnTemplateSpecifier<T>;
+		};
+
 		template <typename PropertyType>
 		class TProperty
 		{
 		public:
 			// Bind this property directly
-			template <TDataColumnType ObjectType>
+			template <TDataColumnOrDynamicDataColumnTemplate ObjectType>
 			void Bind(PropertyType ObjectType::* Variable);
 
 			// Bind this property using a conversion function
-			template <typename InputType, TDataColumnType ObjectType>
+			template <typename InputType, TDataColumnOrDynamicDataColumnTemplate ObjectType>
 			void Bind(InputType ObjectType::* Variable, TFunction<PropertyType(const InputType&)> Converter);
 
 			// Get the bound property for the specified object
-			template <TDataColumnType ObjectType>
+			template <TDataColumnOrDynamicDataColumnTemplate ObjectType>
 			PropertyType& Get(ObjectType& Object) const;
 
 			// Get the bound property for the specified object
-			template <TDataColumnType ObjectType>
+			template <TDataColumnOrDynamicDataColumnTemplate ObjectType>
 			const PropertyType& Get(const ObjectType& Object) const;
 
 			// Get the bound property for this specified object ptr by providing type information about the object
@@ -170,7 +183,7 @@ namespace UE::Editor::DataStorage
 		//
 
 		template <typename PropertyType>
-		template <TDataColumnType ObjectType>
+		template <TDataColumnOrDynamicDataColumnTemplate ObjectType>
 		void TProperty<PropertyType>::Bind(PropertyType ObjectType::* Variable)
 		{
 			TDirectProperty<PropertyType> Result;
@@ -181,7 +194,7 @@ namespace UE::Editor::DataStorage
 		}
 
 		template <typename PropertyType>
-		template <typename InputType, TDataColumnType ObjectType>
+		template <typename InputType, TDataColumnOrDynamicDataColumnTemplate ObjectType>
 		void TProperty<PropertyType>::Bind(InputType ObjectType::* Variable, TFunction<PropertyType(const InputType&)> Converter)
 		{
 			TConvertibleProperty<PropertyType> Result;
@@ -195,14 +208,14 @@ namespace UE::Editor::DataStorage
 		}
 
 		template <typename PropertyType>
-		template <TDataColumnType ObjectType>
+		template <TDataColumnOrDynamicDataColumnTemplate ObjectType>
 		PropertyType& TProperty<PropertyType>::Get(ObjectType& Object) const
 		{
 			return Get(&Object, ObjectType::StaticStruct());
 		}
 
 		template <typename PropertyType>
-		template <TDataColumnType ObjectType>
+		template <TDataColumnOrDynamicDataColumnTemplate ObjectType>
 		const PropertyType& TProperty<PropertyType>::Get(const ObjectType& Object) const
 		{
 			return Get(&Object, ObjectType::StaticStruct());

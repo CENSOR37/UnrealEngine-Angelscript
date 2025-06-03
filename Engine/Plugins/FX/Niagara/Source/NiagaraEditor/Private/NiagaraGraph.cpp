@@ -37,7 +37,8 @@
 #include "Modules/ModuleManager.h"
 #include "String/ParseTokens.h"
 #include "ViewModels/NiagaraScriptViewModel.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyScriptParametersViewModel.h"
+#include "DataHierarchyViewModelBase.h"
+#include "ViewModels/HierarchyEditor/NiagaraScriptParametersHierarchyViewModel.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraGraph)
 
@@ -440,7 +441,7 @@ UNiagaraGraph::UNiagaraGraph()
 	Schema = UEdGraphSchema_Niagara::StaticClass();
 	ChangeId = FGuid::NewGuid();
 	
-	ParameterHierarchyRoot = CreateDefaultSubobject<UNiagaraHierarchyRoot>("ParameterHierarchyRoot");
+	ParameterHierarchyRoot = CreateDefaultSubobject<UHierarchyRoot>("ParameterHierarchyRoot");
 }
 
 void UNiagaraGraph::PostLoad()
@@ -1008,7 +1009,7 @@ void UNiagaraGraph::ChangeParameterType(const TArray<FNiagaraVariable>& Paramete
 	}
 	
 	InvalidateCachedParameterData();
-	OnParametersChangedDelegate.Broadcast(TOptional<FParametersChangedData>());
+	OnParametersChangedDelegate.Broadcast(TInstancedStruct<FNiagaraParametersChangedData>::Make());
 }
 
 void UNiagaraGraph::ReplaceScriptReferences(UNiagaraScript* OldScript, UNiagaraScript* NewScript)
@@ -1848,7 +1849,7 @@ UNiagaraGraph* UNiagaraGraph::CreateCompilationCopy(const TArray<ENiagaraScriptU
 					UEdGraphNode* NodeB = Pin->LinkedTo[j]->GetOwningNode();
 					if (Node && NodeB && Node->GetGraph() != NodeB->GetGraph())
 					{
-						UE_LOG(LogNiagaraEditor, Error, TEXT(""), *NodeB->GetPathName());
+						UE_LOG(LogNiagaraEditor, Error, TEXT("%s"), *NodeB->GetPathName());
 						const FText WarningTemplate = LOCTEXT("DuplicationErrorToast", "Duplication Error! {0} was touched when cloning for compilation. Please report this issue to the Niagara team! ");
 						FText MismatchWarning = FText::Format(
 							WarningTemplate,
@@ -2375,8 +2376,8 @@ TArray<FGuid> UNiagaraGraph::GetChildScriptVariableGuidsForInput(FGuid VariableG
 
 			if(MetaData.IsSet())
 			{
-				FNiagaraHierarchyIdentity Identity({MetaData.GetValue().GetVariableGuid()}, {});
-				if(UNiagaraHierarchyItemBase* FoundHierarchyParameter = ParameterHierarchyRoot->FindChildWithIdentity(Identity, true))
+				FHierarchyElementIdentity Identity({MetaData.GetValue().GetVariableGuid()}, {});
+				if(UHierarchyElement* FoundHierarchyParameter = ParameterHierarchyRoot->FindChildWithIdentity(Identity, true))
 				{
 					TArray<UNiagaraHierarchyScriptParameter*> ChildrenScriptParameters;
 					FoundHierarchyParameter->GetChildrenOfType(ChildrenScriptParameters, false);
@@ -2386,7 +2387,6 @@ TArray<FGuid> UNiagaraGraph::GetChildScriptVariableGuidsForInput(FGuid VariableG
 						ChildrenVariableGuids.Add(ChildrenScriptParameter->GetScriptVariable()->Metadata.GetVariableGuid());
 					}
 				}
-			
 			}
 			else
 			{
@@ -2456,7 +2456,8 @@ UNiagaraScriptVariable* UNiagaraGraph::AddParameter(const UNiagaraScriptVariable
 		}
  		ParameterToReferencesMap.Emplace(NewScriptVariable->Variable, {true /*bInCreated*/});
 		VariableToScriptVariable.Add(NewScriptVariable->Variable, NewScriptVariable);
-		OnParametersChangedDelegate.Broadcast(FParametersChangedData{NewScriptVariable});
+		TInstancedStruct<FNiagaraParametersChangedData> ChangeData = TInstancedStruct<FNiagaraParameterCreatedData>::Make(NewScriptVariable);
+		OnParametersChangedDelegate.Broadcast(ChangeData);
 		NotifyGraphChanged();
 		return NewScriptVariable;
 	}
@@ -2483,7 +2484,8 @@ UNiagaraScriptVariable* UNiagaraGraph::CreateScriptVariableInternal(const FNiaga
 	}
 
 	VariableToScriptVariable.Add(Parameter, NewScriptVariable);
-	OnParametersChangedDelegate.Broadcast(FParametersChangedData{NewScriptVariable});
+	TInstancedStruct<FNiagaraParametersChangedData> ChangeData = TInstancedStruct<FNiagaraParameterCreatedData>::Make(NewScriptVariable);
+	OnParametersChangedDelegate.Broadcast(ChangeData);
 
 	return NewScriptVariable;
 }
@@ -2568,7 +2570,7 @@ void UNiagaraGraph::RemoveParameter(const FNiagaraVariable& Parameter, bool bAll
 	for (FNiagaraVariable& Var : VarsToRemove)
 	{
 		VariableToScriptVariable.Remove(Var);
-		OnParametersChangedDelegate.Broadcast(TOptional<FParametersChangedData>());
+		OnParametersChangedDelegate.Broadcast(TOptional<TInstancedStruct<FNiagaraParametersChangedData>>());
 	}
 }
 
@@ -2757,6 +2759,7 @@ bool UNiagaraGraph::RenameParameter(const FNiagaraVariable& Parameter, FName New
 
 	bool bParameterMerged = false;
 
+	Modify();
 	// Create the new parameter
 	FNiagaraVariable NewParameter = Parameter;
 	NewParameter.SetName(NewName);
@@ -2843,7 +2846,11 @@ bool UNiagaraGraph::RenameParameter(const FNiagaraVariable& Parameter, FName New
 		*bOutMerged = bParameterMerged;
 	}
 
-	OnParametersChangedDelegate.Broadcast(TOptional<FParametersChangedData>());
+	TInstancedStruct<FNiagaraParametersChangedData> RenameData = TInstancedStruct<FNiagaraParameterRenamedData>::Make();
+	FNiagaraParameterRenamedData& Data = RenameData.GetMutable<FNiagaraParameterRenamedData>();
+	Data.OldScriptVariable = OldScriptVariable;
+	Data.NewScriptVariable = VariableToScriptVariable[NewParameter];
+	OnParametersChangedDelegate.Broadcast(RenameData);
 
 	return true;
 }
@@ -2855,6 +2862,7 @@ bool UNiagaraGraph::RenameStaticSwitch(UNiagaraNodeStaticSwitch* SwitchNode, FNa
 		return false;
 	}
 
+	Modify();
 	bIsRenamingParameter = true;
 	ON_SCOPE_EXIT{ bIsRenamingParameter = false; };
 
@@ -2896,6 +2904,12 @@ bool UNiagaraGraph::RenameStaticSwitch(UNiagaraNodeStaticSwitch* SwitchNode, FNa
 		CreatedParameter->Variable = DestVariable;
 	}
 
+	TInstancedStruct<FNiagaraParametersChangedData> RenameData = TInstancedStruct<FNiagaraParameterRenamedData>::Make();
+	FNiagaraParameterRenamedData& Data = RenameData.GetMutable<FNiagaraParameterRenamedData>();
+	Data.OldScriptVariable = OrigScriptVariable;
+	Data.NewScriptVariable = VariableToScriptVariable[DestVariable];
+	OnParametersChangedDelegate.Broadcast(RenameData);
+	
 	// now see if we need to remove any script variables that are now obsolete because they have been renamed
 	if (OrigScriptVariable)
 	{
@@ -2909,7 +2923,7 @@ bool UNiagaraGraph::RenameStaticSwitch(UNiagaraNodeStaticSwitch* SwitchNode, FNa
 
 	// Fixup reference collection and pin names
 	FixupReferenceCollectionsPostRename(OrigVariable, DestVariable, DestScriptVariable != nullptr /* bIsMerging */, false /* bSuppressEvents */);
-
+	
 	NotifyGraphChanged();
 
 	// force the graph to refresh the metadata
@@ -4342,20 +4356,20 @@ bool UNiagaraGraph::ReferencesStaticVariable(FNiagaraStaticVariableSearchContext
 /** Migrates the deprecated data from the provided OwnerData and populates the ParameterHierarchyRoot */
 void UNiagaraGraph::MigrateParameterScriptDataToHierarchyRoot(FVersionedNiagaraScriptData& OwnerData)
 {
-	UNiagaraHierarchyRoot* ParameterRoot = GetScriptParameterHierarchyRoot();
+	UHierarchyRoot* ParameterRoot = GetScriptParameterHierarchyRoot();
 
-	TMap<FName, UNiagaraHierarchySection*> HierarchySections;
-	TMap<FName, UNiagaraHierarchyCategory*> IdentityCategoryMap;
+	TMap<FName, UHierarchySection*> HierarchySections;
+	TMap<FName, UHierarchyCategory*> IdentityCategoryMap;
 	TMap<FName, FName> SectionCategoryMapping;
 		
 	// First we transfer all sections and create contained categories
 	for(const FNiagaraStackSection& StackSection : OwnerData.InputSections_DEPRECATED)
 	{
 		FText SectionDisplayName = StackSection.SectionDisplayName.IsEmptyOrWhitespace() ? FText::FromName(StackSection.SectionIdentifier) : StackSection.SectionDisplayName;
-		UNiagaraHierarchySection* HierarchySection = ParameterRoot->AddSection(SectionDisplayName);
+		UHierarchySection* HierarchySection = ParameterRoot->AddSection(SectionDisplayName);
 		HierarchySection->SetTooltip(StackSection.Tooltip);
 
-		FNiagaraHierarchyIdentity SectionIdentity;
+		FHierarchyElementIdentity SectionIdentity;
 		SectionIdentity.Names.Add(StackSection.SectionIdentifier);
 		HierarchySection->SetIdentity(SectionIdentity);
 			
@@ -4405,7 +4419,7 @@ void UNiagaraGraph::MigrateParameterScriptDataToHierarchyRoot(FVersionedNiagaraS
 	for(const auto& ParentChildPair : ParentChildInputMap)
 	{
 		// By default, we add to the root directly, unless a category was specified
-		UNiagaraHierarchyItemBase* Owner = ParameterRoot;
+		UHierarchyElement* Owner = ParameterRoot;
 			
 		FText SpecifiedCategoryName = ParentChildPair.Key->Metadata.GetCategoryName_DEPRECATED();
 		if(SpecifiedCategoryName.IsEmptyOrWhitespace() == false)
@@ -4439,23 +4453,31 @@ void UNiagaraGraph::MigrateParameterScriptDataToHierarchyRoot(FVersionedNiagaraS
 	}
 
 	// now that we have created all inputs, categories and sections, we fix up the order
-	TArray<UNiagaraHierarchyCategory*> TopLevelCategories;
+	TArray<UHierarchyCategory*> TopLevelCategories;
 	ParameterRoot->GetChildrenOfType(TopLevelCategories, false);
 		
 	// inputs are generally sorted by editor sort priority, but within a given context (within a category etc.)
 	// child inputs also already are sorted when constructed
-	auto SortInputsPredicate = ([&](UNiagaraHierarchyItemBase& ItemA, UNiagaraHierarchyItemBase& ItemB)
+	auto SortInputsPredicate = ([&](UHierarchyElement& ItemA, UHierarchyElement& ItemB)
 	{
 		UNiagaraHierarchyScriptParameter* ScriptParameterA = Cast<UNiagaraHierarchyScriptParameter>(&ItemA);
 		UNiagaraHierarchyScriptParameter* ScriptParameterB = Cast<UNiagaraHierarchyScriptParameter>(&ItemB);
-
+		
 		if(ScriptParameterA == nullptr || ScriptParameterB == nullptr)
 		{
 			return false;
 		}
+		
+		UNiagaraScriptVariable* ScriptVariableA = ScriptParameterA->GetScriptVariable();
+		UNiagaraScriptVariable* ScriptVariableB = ScriptParameterB->GetScriptVariable();
 
-		const FNiagaraVariableMetaData& MetaDataA = ScriptParameterA->GetScriptVariable()->Metadata;
-		const FNiagaraVariableMetaData& MetaDataB = ScriptParameterB->GetScriptVariable()->Metadata;
+		if(ScriptVariableA == nullptr || ScriptVariableB == nullptr)
+		{
+			return false;
+		}
+
+		const FNiagaraVariableMetaData& MetaDataA = ScriptVariableA->Metadata;
+		const FNiagaraVariableMetaData& MetaDataB = ScriptVariableB->Metadata;
 
 		if(MetaDataA.bAdvancedDisplay && !MetaDataB.bAdvancedDisplay)
 		{
@@ -4476,8 +4498,8 @@ void UNiagaraGraph::MigrateParameterScriptDataToHierarchyRoot(FVersionedNiagaraS
 
 	// We now sort inputs, and keep track of the minimum sort order per category
 	// This is because the stack determined category order by input sort priority (the category with the parameter of the lowest priority value would come first)
-	TMap<UNiagaraHierarchyItemBase*, int32> CategoryMinimumInputSortOrderMap;
-	for(UNiagaraHierarchyCategory* Category : TopLevelCategories)
+	TMap<UHierarchyElement*, int32> CategoryMinimumInputSortOrderMap;
+	for(UHierarchyCategory* Category : TopLevelCategories)
 	{
 		Category->SortChildren(SortInputsPredicate, false);
 		if(Category->GetChildren().Num() > 0)
@@ -4494,9 +4516,9 @@ void UNiagaraGraph::MigrateParameterScriptDataToHierarchyRoot(FVersionedNiagaraS
 		}
 	}
 
-	auto SortRootChildrenPredicate = ([&](UNiagaraHierarchyItemBase& ItemA, UNiagaraHierarchyItemBase& ItemB)
+	auto SortRootChildrenPredicate = ([&](UHierarchyElement& ItemA, UHierarchyElement& ItemB)
 	{
-		if(ItemA.IsA<UNiagaraHierarchyCategory>() && ItemB.IsA<UNiagaraHierarchyCategory>())
+		if(ItemA.IsA<UHierarchyCategory>() && ItemB.IsA<UHierarchyCategory>())
 		{
 			if(CategoryMinimumInputSortOrderMap[&ItemA] != CategoryMinimumInputSortOrderMap[&ItemB])
 			{
@@ -4507,12 +4529,12 @@ void UNiagaraGraph::MigrateParameterScriptDataToHierarchyRoot(FVersionedNiagaraS
 		}
 
 		// Categories always come after items to ensure consistency with old behavior
-		if(ItemA.IsA<UNiagaraHierarchyCategory>() && ItemB.IsA<UNiagaraHierarchyItem>())
+		if(ItemA.IsA<UHierarchyCategory>() && ItemB.IsA<UHierarchyItem>())
 		{
 			return false;
 		}
 			
-		if(ItemB.IsA<UNiagaraHierarchyCategory>() && ItemA.IsA<UNiagaraHierarchyItem>())
+		if(ItemB.IsA<UHierarchyCategory>() && ItemA.IsA<UHierarchyItem>())
 		{
 			return true;
 		}
@@ -4521,9 +4543,22 @@ void UNiagaraGraph::MigrateParameterScriptDataToHierarchyRoot(FVersionedNiagaraS
 		{
 			UNiagaraHierarchyScriptParameter* ScriptParameterA = Cast<UNiagaraHierarchyScriptParameter>(&ItemA);
 			UNiagaraHierarchyScriptParameter* ScriptParameterB = Cast<UNiagaraHierarchyScriptParameter>(&ItemB);
+			
+			if(ScriptParameterA == nullptr || ScriptParameterB == nullptr)
+			{
+				return false;
+			}
+			
+			UNiagaraScriptVariable* ScriptVariableA = ScriptParameterA->GetScriptVariable();
+			UNiagaraScriptVariable* ScriptVariableB = ScriptParameterB->GetScriptVariable();
 
-			const FNiagaraVariableMetaData& MetaDataA = ScriptParameterA->GetScriptVariable()->Metadata;
-			const FNiagaraVariableMetaData& MetaDataB = ScriptParameterB->GetScriptVariable()->Metadata;
+			if(ScriptVariableA == nullptr || ScriptVariableB == nullptr)
+			{
+				return false;
+			}
+			
+			const FNiagaraVariableMetaData& MetaDataA = ScriptVariableA->Metadata;
+			const FNiagaraVariableMetaData& MetaDataB = ScriptVariableB->Metadata;
 
 			if(MetaDataA.bAdvancedDisplay && !MetaDataB.bAdvancedDisplay)
 			{

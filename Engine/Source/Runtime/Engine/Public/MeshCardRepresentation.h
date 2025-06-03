@@ -11,15 +11,21 @@
 #include "Math/Matrix.h"
 #include "Math/Vector.h"
 
+class FMeshCardsBuildData;
+
 namespace MeshCardRepresentation
 {
 	// Generation config
-	extern ENGINE_API float GetMinDensity();
-	extern ENGINE_API float GetNormalTreshold();
+	ENGINE_API float GetMinDensity();
+	ENGINE_API float GetNormalTreshold();
 
 	// Debugging
-	extern ENGINE_API bool IsDebugMode();
-	extern ENGINE_API int32 GetDebugSurfelDirection();
+	ENGINE_API bool IsDebugMode();
+	ENGINE_API int32 GetDebugSurfelDirection();
+
+	// Util
+	ENGINE_API FVector3f GetAxisAlignedDirection(uint32 AxisAlignedDirectionIndex);
+	ENGINE_API void SetCardsFromBounds(FMeshCardsBuildData& CardData, bool bCardCoversHalfBounds = false);
 };
 
 template<typename T>
@@ -105,7 +111,7 @@ public:
 		return ::ComputeSquaredDistanceFromBoxToPoint(-Extent, Extent, CardPositon);
 	}
 
-	TLumenCardOBB<T> Transform(UE::Math::TMatrix<T> LocalToWorld) const
+	TLumenCardOBB<T> Transform(UE::Math::TMatrix<T> LocalToWorld, bool* bAxisXFlippedPtr = nullptr) const
 	{
 		TLumenCardOBB<T> WorldOBB;
 		WorldOBB.Origin = LocalToWorld.TransformPosition(Origin);
@@ -122,6 +128,11 @@ public:
 		WorldOBB.AxisZ = ScaledZAxis / FMath::Max(ZAxisLength, UE_DELTA);
 		WorldOBB.AxisX = UE::Math::TVector<T>::CrossProduct(WorldOBB.AxisZ, WorldOBB.AxisY);
 		UE::Math::TVector<T>::CreateOrthonormalBasis(WorldOBB.AxisX, WorldOBB.AxisY, WorldOBB.AxisZ);
+
+		if (bAxisXFlippedPtr)
+		{
+			*bAxisXFlippedPtr = UE::Math::TVector<T>::DotProduct(ScaledXAxis, WorldOBB.AxisX) < T(0);
+		}
 
 		WorldOBB.Extent = Extent * UE::Math::TVector<T>(XAxisLength, YAxisLength, ZAxisLength);
 		WorldOBB.Extent.Z = FMath::Max(WorldOBB.Extent.Z, 1.0f);

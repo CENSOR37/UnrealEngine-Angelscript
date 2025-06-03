@@ -12,11 +12,18 @@
 #include "GroomBindingBuilder.h"
 #include "ToolMenus.h"
 
+#include "ThumbnailRendering/SceneThumbnailInfo.h"
+
 #define LOCTEXT_NAMESPACE "AssetTypeActions"
 
 FLinearColor UAssetDefinition_GroomBindingAsset::GetAssetColor() const
 {
 	return FColor::White;
+}
+
+UThumbnailInfo* UAssetDefinition_GroomBindingAsset::LoadThumbnailInfo(const FAssetData& InAssetData) const
+{
+	return UE::Editor::FindOrCreateThumbnailInfo(InAssetData.GetAsset(), USceneThumbnailInfo::StaticClass());
 }
 
 namespace MenuExtension_GroomBindingAsset
@@ -47,7 +54,7 @@ void ExecuteRebuildBindingAsset(const FToolMenuContext& InContext)
 						BindingAsset->GetSourceGeometryCache()->ConditionalPostLoad();
 					}
 				}
-				BindingAsset->CacheDerivedDatas();
+				BindingAsset->BeginCacheDerivedDatas();
 				BindingAsset->GetOutermost()->MarkPackageDirty();
 			}
 		}

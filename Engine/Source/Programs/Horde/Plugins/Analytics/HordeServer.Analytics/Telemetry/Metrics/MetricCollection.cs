@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System.Diagnostics;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using EpicGames.Core;
 using EpicGames.Horde.Telemetry;
 using EpicGames.Horde.Telemetry.Metrics;
@@ -17,6 +19,34 @@ using TDigestNet;
 
 namespace HordeServer.Telemetry.Metrics
 {
+	class MetricMeta : IMetricMeta
+	{
+		/// <summary>
+		/// Unique identifier for this event
+		/// </summary>
+		public MetricId MetricId { get; set; }
+
+		/// <summary>
+		/// Metric GroupBy
+		/// </summary>
+		public string GroupBy { get; set; } = String.Empty;
+
+		/// <summary>
+		/// Unique groups
+		/// </summary>
+		public List<string> Groups { get; set; } = new List<string>();
+
+		/// <summary>
+		/// TopN aggregation
+		/// </summary>
+		public int TopN { get; set; } = 0;
+
+		/// <summary>
+		/// BottomN aggregation
+		/// </summary>
+		public int BottomN { get; set; } = 0;
+	}
+
 	class MetricCollection : IMetricCollection, IHostedService, IAsyncDisposable
 	{
 		class MetricDocument : IMetric
@@ -47,15 +77,25 @@ namespace HordeServer.Telemetry.Metrics
 
 		record class SampleKey(TelemetryStoreId Store, MetricId Metric, string Group, DateTime Time);
 
+		record struct QualifiedMetricId(TelemetryStoreId StoreId, MetricId MetricId)
+		{
+			public override string ToString()
+				=> $"{StoreId}:{MetricId}";
+		}
+
 		readonly object _lockObject = new object();
 		readonly IMongoCollection<MetricDocument> _metrics;
 		readonly AsyncEvent _newDataEvent = new AsyncEvent();
 		readonly AsyncEvent _flushEvent = new AsyncEvent();
+		readonly BackgroundTask _processTask;
 		readonly BackgroundTask _flushTask;
 		readonly IClock _clock;
 		readonly IOptionsMonitor<AnalyticsConfig> _analyticsConfig;
 		readonly ILogger _logger;
 
+		int _numDroppedItems;
+		readonly Channel<(TelemetryStoreId, JsonNode)> _events;
+		readonly Dictionary<QualifiedMetricId, TimeSpan> _slowMetrics = new Dictionary<QualifiedMetricId, TimeSpan>();
 		Dictionary<SampleKey, List<double>> _queuedSamples = new Dictionary<SampleKey, List<double>>();
 
 		public MetricCollection(IMongoService mongoService, IClock clock, IOptionsMonitor<AnalyticsConfig> analyticsConfig, ILogger<MetricCollection> logger)
@@ -64,7 +104,10 @@ namespace HordeServer.Telemetry.Metrics
 			indexes.Add(MongoIndex.Create<MetricDocument>(keys => keys.Ascending(x => x.TelemetryStoreId).Descending(x => x.Time).Ascending(x => x.MetricId).Ascending(x => x.Group)));
 			_metrics = mongoService.GetCollection<MetricDocument>("Metrics", indexes);
 
-			_flushTask = new BackgroundTask(BackgroundTickAsync);
+			_events = Channel.CreateBounded<(TelemetryStoreId, JsonNode)>(new BoundedChannelOptions(10000));
+
+			_processTask = new BackgroundTask(BackgroundProcessAsync);
+			_flushTask = new BackgroundTask(BackgroundFlushAsync);
 			_clock = clock;
 			_analyticsConfig = analyticsConfig;
 			_logger = logger;
@@ -73,6 +116,7 @@ namespace HordeServer.Telemetry.Metrics
 		/// <inheritdoc/>
 		public Task StartAsync(CancellationToken cancellationToken)
 		{
+			_processTask.Start();
 			_flushTask.Start();
 			return Task.CompletedTask;
 		}
@@ -81,32 +125,67 @@ namespace HordeServer.Telemetry.Metrics
 		public async Task StopAsync(CancellationToken cancellationToken)
 		{
 			await _flushTask.StopAsync(cancellationToken);
+			await _processTask.StopAsync(cancellationToken);
 		}
 
 		/// <inheritdoc/>
 		public async ValueTask DisposeAsync()
 		{
 			await _flushTask.DisposeAsync();
+			await _processTask.DisposeAsync();
 		}
 
 		/// <inheritdoc/>
 		public void AddEvent(TelemetryStoreId storeId, JsonNode node)
 		{
-			JsonArray array = new JsonArray { node };
+			if (!_events.Writer.TryWrite((storeId, node)))
+			{
+				Interlocked.Increment(ref _numDroppedItems);
+			}
+		}
 
+		async Task BackgroundProcessAsync(CancellationToken cancellationToken)
+		{
+			await foreach ((TelemetryStoreId storeId, JsonNode node) in _events.Reader.ReadAllAsync(cancellationToken))
+			{
+				ProcessEvent(storeId, node);
+			}
+		}
+
+		void ProcessEvent(TelemetryStoreId storeId, JsonNode node)
+		{
 			TelemetryStoreConfig? telemetryStoreConfig;
 			if (_analyticsConfig.CurrentValue.TryGetTelemetryStore(storeId, out telemetryStoreConfig))
 			{
+				JsonArray array = new JsonArray { node };
+
+				Stopwatch timer = Stopwatch.StartNew();
+				TimeSpan slowEventTime = TimeSpan.FromMilliseconds(10);
+
 				foreach (MetricConfig metric in telemetryStoreConfig.Metrics)
 				{
-					AddEvent(storeId, metric, node, array);
-				}
-			}
+					TimeSpan startTime = timer.Elapsed;
+					ProcessEventInternal(storeId, metric, node, array);
 
-			array.Remove(node);
+					TimeSpan elapsedTime = timer.Elapsed - startTime;
+					if (elapsedTime > slowEventTime)
+					{
+						lock (_lockObject)
+						{
+							QualifiedMetricId qualifiedMetricId = new QualifiedMetricId(storeId, metric.Id);
+
+							TimeSpan currentTime;
+							_slowMetrics.TryGetValue(qualifiedMetricId, out currentTime);
+							_slowMetrics[qualifiedMetricId] = currentTime + elapsedTime;
+						}
+					}
+				}
+
+				array.Remove(node);
+			}
 		}
 
-		void AddEvent(TelemetryStoreId telemetryStoreId, MetricConfig metric, JsonNode node, JsonArray array)
+		void ProcessEventInternal(TelemetryStoreId telemetryStoreId, MetricConfig metric, JsonNode node, JsonArray array)
 		{
 			if (metric.Filter != null)
 			{
@@ -135,13 +214,27 @@ namespace HordeServer.Telemetry.Metrics
 
 				if (result.Matches != null && result.Matches.Count > 0)
 				{
-
 					foreach (Json.Path.Node match in result.Matches)
 					{
 						JsonValue? value = match.Value as JsonValue;
 						if (value != null && value.TryGetValue(out double doubleValue))
 						{
 							values.Add(doubleValue);
+						}
+						else if (value != null && value.TryGetValue(out string? stringValue))
+						{
+							if (Double.TryParse(stringValue!, out double numericValue))
+							{
+								values.Add(numericValue);
+							}
+							else
+							{
+								_logger.LogWarning("Unabled to parse string to double for metric {MetricId}", metric.Id);
+							}
+						}
+						else
+						{
+							_logger.LogWarning("Value for property is not a string or number for metric {MetricId}", metric.Id);
 						}
 					}
 				}
@@ -183,6 +276,7 @@ namespace HordeServer.Telemetry.Metrics
 				DateTime sampleTime = new DateTime(utcNow.Ticks - (utcNow.Ticks % metric.Interval.Ticks), DateTimeKind.Utc);
 
 				SampleKey key = new SampleKey(telemetryStoreId, metric.Id, group.ToString(), sampleTime);
+
 				lock (_lockObject)
 				{
 					QueueSampleValues(key, values);
@@ -220,10 +314,26 @@ namespace HordeServer.Telemetry.Metrics
 			queuedValues.AddRange(values);
 		}
 
-		async Task BackgroundTickAsync(CancellationToken cancellationToken)
+		/// <inheritdoc/>
+		public async Task FlushAsync(CancellationToken cancellationToken)
+		{
+			// Handle all the events currently buffered for processing
+			int count = _events.Reader.Count;
+			while (count-- > 0 && _events.Reader.TryRead(out (TelemetryStoreId StoreId, JsonNode Node) item))
+			{
+				ProcessEvent(item.StoreId, item.Node);
+			}
+
+			// Write all the buffered samples
+			await WriteQueuedSamplesAsync(cancellationToken);
+		}
+
+		async Task BackgroundFlushAsync(CancellationToken cancellationToken)
 		{
 			Task newDataTask = _newDataEvent.Task;
 			Task flushTask = _flushEvent.Task;
+
+			Stopwatch timer = Stopwatch.StartNew();
 
 			while (!cancellationToken.IsCancellationRequested)
 			{
@@ -233,11 +343,37 @@ namespace HordeServer.Telemetry.Metrics
 				newDataTask = _newDataEvent.Task;
 				flushTask = _flushEvent.Task;
 
-				await FlushAsync(cancellationToken);
+				try
+				{
+					await WriteQueuedSamplesAsync(cancellationToken);
+				}
+				catch (Exception ex)
+				{
+					_logger.LogError(ex, "Error flushing telemetry data: {Message}", ex.Message);
+				}
+
+				TimeSpan slowMetricReportTime = TimeSpan.FromMinutes(1.0);
+				if (timer.Elapsed > slowMetricReportTime)
+				{
+					int numDroppedItems = Interlocked.Exchange(ref _numDroppedItems, 0);
+					if (numDroppedItems > 0)
+					{
+						lock (_lockObject)
+						{
+							_logger.LogWarning("{NumEvents} telemetry events were dropped due to queue being full.", numDroppedItems);
+							foreach ((QualifiedMetricId qualifiedMetricId, TimeSpan time) in _slowMetrics)
+							{
+								_logger.LogWarning("Metric {StoreId}:{MetricId} took {TimeSecs:n1}s ({Pct:n1}%) of analysis time in the last minute", qualifiedMetricId.StoreId, qualifiedMetricId.MetricId, time.TotalSeconds, time.TotalSeconds / slowMetricReportTime.TotalSeconds); 
+							}
+							_slowMetrics.Clear();
+						}
+					}
+					timer.Restart();
+				}
 			}
 		}
 
-		public async Task FlushAsync(CancellationToken cancellationToken)
+		async Task WriteQueuedSamplesAsync(CancellationToken cancellationToken)
 		{
 			// Copy the current sample buffer
 			Dictionary<SampleKey, List<double>> samples;
@@ -247,80 +383,15 @@ namespace HordeServer.Telemetry.Metrics
 				_queuedSamples = new Dictionary<SampleKey, List<double>>();
 			}
 
-			Dictionary<SampleKey, MetricConfig> tbConstraint = new Dictionary<SampleKey, MetricConfig>();
-
 			// Add the samples to the database
-			try
+			foreach ((SampleKey sampleKey, List<double> sampleValues) in samples)
 			{
-				foreach ((SampleKey sampleKey, List<double> sampleValues) in samples)
+				MetricConfig? metricConfig;
+				if (_analyticsConfig.CurrentValue.TryGetTelemetryStore(sampleKey.Store, out TelemetryStoreConfig? telemetryStoreConfig) && telemetryStoreConfig.TryGetMetric(sampleKey.Metric, out metricConfig))
 				{
-					MetricConfig? metricConfig;
-					if (_analyticsConfig.CurrentValue.TryGetTelemetryStore(sampleKey.Store, out TelemetryStoreConfig? telemetryStoreConfig) && telemetryStoreConfig.TryGetMetric(sampleKey.Metric, out metricConfig))
-					{
-						await CombineValuesAsync(sampleKey.Store, metricConfig, sampleKey.Group, sampleKey.Time, sampleValues, cancellationToken);
-
-						if (metricConfig.TopN > 0 || metricConfig.BottomN > 0)
-						{
-							tbConstraint.Add(sampleKey, metricConfig);
-						}
-					}
+					await CombineValuesAsync(sampleKey.Store, metricConfig, sampleKey.Group, sampleKey.Time, sampleValues, cancellationToken);
 				}
 			}
-			catch
-			{
-				lock (_lockObject)
-				{
-					foreach ((SampleKey key, List<double> values) in samples)
-					{
-						QueueSampleValues(key, values);
-					}
-				}
-				throw;
-			}
-
-			// Constrain to TopN or BottomN
-			/*
-			HashSet<ObjectId> removeIds = new HashSet<ObjectId>();			
-			if (tbConstraint.Count > 0)
-			{
-				foreach ((SampleKey sampleKey, MetricConfig metricConfig) in tbConstraint)
-				{
-					FilterDefinition < MetricDocument > filter = FilterDefinition<MetricDocument>.Empty;
-					filter &= Builders<MetricDocument>.Filter.Eq(x => x.TelemetryStoreId, sampleKey.Store);
-					filter &= Builders<MetricDocument>.Filter.Eq(x => x.Time, sampleKey.Time);
-					filter &= Builders<MetricDocument>.Filter.Eq(x => x.MetricId, sampleKey.Metric);
-
-					List<MetricDocument> results = await _metrics.Find(filter).SortByDescending(x => x.Value).ToListAsync(cancellationToken);
-
-					if (results.Count <= metricConfig.TopN && results.Count <= metricConfig.BottomN)
-					{
-						continue;
-					}
-
-					if (metricConfig.TopN > 0)
-					{
-						for (int i = metricConfig.TopN; i < results.Count; i++)
-						{
-							removeIds.Add(results[i].Id);
-						}
-					}
-					else
-					{
-						for (int i = 0; i < results.Count - metricConfig.BottomN; i++)
-						{
-							removeIds.Add(results[i].Id);
-						}
-					}
-				}			
-			}
-
-			if (removeIds.Count > 0)
-			{
-				FilterDefinition<MetricDocument> filter = FilterDefinition<MetricDocument>.Empty;
-				filter &= Builders<MetricDocument>.Filter.In(x => x.Id, removeIds);
-				await _metrics.DeleteManyAsync(filter, cancellationToken);
-			}
-			*/
 		}
 
 		async Task CombineValuesAsync(TelemetryStoreId telemetryStoreId, MetricConfig metricConfig, string group, DateTime time, List<double> values, CancellationToken cancellationToken)
@@ -371,7 +442,7 @@ namespace HordeServer.Telemetry.Metrics
 				}
 
 				// Update the document
-				ReplaceOneResult result = await _metrics.ReplaceOneAsync(x => x.TelemetryStoreId == telemetryStoreId && x.Id == metric.Id && x.Count == prevCount, metric, cancellationToken: cancellationToken);
+				ReplaceOneResult result = await _metrics.ReplaceOneAsync(x => x.TelemetryStoreId == telemetryStoreId && x.Id == metric.Id && x.Group == group && x.Count == prevCount, metric, cancellationToken: cancellationToken);
 				if (result.MatchedCount > 0)
 				{
 					break;
@@ -379,9 +450,25 @@ namespace HordeServer.Telemetry.Metrics
 			}
 		}
 
-		/// <inheritdoc/>
-		public async Task<List<IMetric>> FindAsync(TelemetryStoreId telemetryStoreId, MetricId[] metricIds, DateTime? minTime = null, DateTime? maxTime = null, string? group = null, int maxResults = 50, CancellationToken cancellationToken = default)
+		/*
+		class MetricProjection
 		{
+			public string _group = String.Empty;
+			public IEnumerable<ObjectId>? _ids;
+			public double _total;
+		}
+		*/
+
+		/// <inheritdoc/>
+		public async Task<List<IMetricMeta>> FindMetaAsync(TelemetryStoreId telemetryStoreId, MetricId[] metricIds, DateTime? minTime = null, DateTime? maxTime = null, int maxResults = 50, CancellationToken cancellationToken = default)
+		{
+			List<IMetricMeta> result = new List<IMetricMeta>();
+
+			if (!_analyticsConfig.CurrentValue.TryGetTelemetryStore(telemetryStoreId, out TelemetryStoreConfig? telemetryStoreConfig))
+			{
+				return result;
+			}
+
 			FilterDefinition<MetricDocument> filter = FilterDefinition<MetricDocument>.Empty;
 			filter &= Builders<MetricDocument>.Filter.Eq(x => x.TelemetryStoreId, telemetryStoreId);
 
@@ -394,14 +481,102 @@ namespace HordeServer.Telemetry.Metrics
 				filter &= Builders<MetricDocument>.Filter.Lte(x => x.Time, maxTime.Value);
 			}
 
-			filter &= Builders<MetricDocument>.Filter.In(x => x.MetricId, metricIds);
-
-			if (group != null)
+			for (int i = 0; i < metricIds.Length; i++)
 			{
-				filter &= Builders<MetricDocument>.Filter.Eq(x => x.Group, group);
+				MetricId metricId = metricIds[i];
+				MetricConfig? metricConfig = null;
+
+				if (!telemetryStoreConfig.TryGetMetric(metricId, out metricConfig))
+				{
+					continue;
+				}
+
+				FilterDefinition<MetricDocument> metricFilter = filter & Builders<MetricDocument>.Filter.Eq(x => x.MetricId, metricIds[i]);
+
+				List<string> groups = await (await _metrics.DistinctAsync(x => x.Group, metricFilter, cancellationToken: cancellationToken)).ToListAsync(cancellationToken);
+
+				result.Add(new MetricMeta() { MetricId = metricId, GroupBy = metricConfig!.GroupBy, Groups = groups, TopN = metricConfig.TopN, BottomN = metricConfig.BottomN });
 			}
 
-			List<MetricDocument> results = await _metrics.Find(filter).SortByDescending(x => x.Time).Limit(maxResults).ToListAsync(cancellationToken);
+			return result;
+		}
+
+		/// <inheritdoc/>
+		public async Task<List<IMetric>> FindAsync(TelemetryStoreId telemetryStoreId, MetricId[] metricIds, DateTime? minTime = null, DateTime? maxTime = null, string[]? groups = null, int maxResults = 50, CancellationToken cancellationToken = default)
+		{
+			if (!_analyticsConfig.CurrentValue.TryGetTelemetryStore(telemetryStoreId, out TelemetryStoreConfig? telemetryStoreConfig))
+			{
+				return new List<IMetric>();
+			}
+
+			List<MetricConfig> metricConfigs = new List<MetricConfig>();
+			for (int i = 0; i < metricIds.Length; i++)
+			{
+				MetricId metricId = metricIds[i];
+				MetricConfig? metricConfig = null;
+
+				if (!telemetryStoreConfig.TryGetMetric(metricId, out metricConfig))
+				{
+					continue;
+				}
+
+				metricConfigs.Add(metricConfig);
+			}
+
+			FilterDefinition<MetricDocument> filter = FilterDefinition<MetricDocument>.Empty;
+			filter &= Builders<MetricDocument>.Filter.Eq(x => x.TelemetryStoreId, telemetryStoreId);
+
+			if (minTime != null)
+			{
+				filter &= Builders<MetricDocument>.Filter.Gte(x => x.Time, minTime.Value);
+			}
+			if (maxTime != null)
+			{
+				filter &= Builders<MetricDocument>.Filter.Lte(x => x.Time, maxTime.Value);
+			}
+			if (groups != null && groups.Length > 0)
+			{
+				filter &= Builders<MetricDocument>.Filter.In(x => x.Group, groups);
+			}
+
+			/*
+			List<MetricDocument> results = new List<MetricDocument>();
+			List<MetricConfig> configs = metricConfigs.Where(x => x.TopN == 0 && x.BottomN == 0).ToList();
+
+			// batch into a single query where possible
+			if (configs.Count > 0)
+			{
+				FilterDefinition<MetricDocument> metricFilter = filter & Builders<MetricDocument>.Filter.In(x => x.MetricId, configs.Select(x => x.Id));
+				results = await _metrics.Find(metricFilter).SortByDescending(x => x.Time).Limit(maxResults).ToListAsync(cancellationToken);				
+			}
+
+			configs = metricConfigs.Where(x => x.TopN > 0 || x.BottomN > 0).ToList();
+			foreach (MetricConfig config in configs)
+			{
+				FilterDefinition<MetricDocument> metricFilter = filter & Builders<MetricDocument>.Filter.Eq(x => x.MetricId, config.Id);
+
+				List<MetricProjection> values;
+				if (config.TopN > 0)
+				{
+					values = await _metrics.Aggregate().Match(metricFilter).Group(x => x.Group, group => new MetricProjection { _group = group.Key, _ids = group.Select(x => x.Id), _total = group.Sum(y => y.Value) }).SortByDescending(x => x._total).Limit(config.TopN).ToListAsync(cancellationToken);
+				}
+				else
+				{
+					values = await _metrics.Aggregate().Match(metricFilter).Group(x => x.Group, group => new MetricProjection { _group = group.Key, _ids = group.Select(x => x.Id), _total = group.Sum(y => y.Value) }).SortBy(x => x._total).Limit(config.BottomN).ToListAsync(cancellationToken);
+				}
+
+				if (values.Count > 0)
+				{
+					FilterDefinition<MetricDocument> tfilter = FilterDefinition<MetricDocument>.Empty;
+					tfilter &= Builders<MetricDocument>.Filter.In(x => x.Id, values.SelectMany(x => x._ids!));
+					results.AddRange(await _metrics.Find(tfilter).SortByDescending(x => x.Time).Limit(maxResults).ToListAsync(cancellationToken));
+				}
+			}
+			*/
+
+			List<MetricDocument> results = new List<MetricDocument>();
+			FilterDefinition<MetricDocument> metricFilter = filter & Builders<MetricDocument>.Filter.In(x => x.MetricId, metricIds);
+			results = await _metrics.Find(metricFilter).SortByDescending(x => x.Time).Limit(maxResults).ToListAsync(cancellationToken);
 			return results.ConvertAll<MetricDocument, IMetric>(x => x);
 		}
 	}

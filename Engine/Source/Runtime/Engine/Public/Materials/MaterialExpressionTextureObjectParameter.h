@@ -26,11 +26,11 @@ class UMaterialExpressionTextureObjectParameter : public UMaterialExpressionText
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
+	virtual void Build(MIR::FEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;	
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual uint32 GetOutputType(int32 InputIndex) override {return MCT_Texture;}
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
+	virtual EMaterialValueType GetOutputValueType(int32 InputIndex) override {return MCT_Texture;}
 #endif
 	//~ End UMaterialExpression Interface
 };

@@ -106,7 +106,10 @@ namespace HordeServer.Issues.External
 		/// </summary>
 		readonly IssueService _issueService;
 
+		readonly IUserCollection _userCollection;
+
 		readonly ITicker _ticker;
+		readonly ITicker _updateTicker;
 
 		readonly Uri _jiraUrl;
 
@@ -119,15 +122,18 @@ namespace HordeServer.Issues.External
 		/// </summary>
 		/// <param name="settings"></param>
 		/// <param name="issueService"></param>
+		/// <param name="userCollection"></param>
 		/// <param name="clock"></param>
 		/// <param name="buildConfig"></param>
 		/// <param name="logger"></param>
-		public JiraService(IOptions<BuildServerConfig> settings, IssueService issueService, IClock clock, IOptionsMonitor<BuildConfig> buildConfig, ILogger<JiraService> logger)
+		public JiraService(IOptions<BuildServerConfig> settings, IssueService issueService, IUserCollection userCollection, IClock clock, IOptionsMonitor<BuildConfig> buildConfig, ILogger<JiraService> logger)
 		{
 			_settings = settings.Value;
 			_logger = logger;
 			_issueService = issueService;
+			_userCollection = userCollection;
 			_ticker = clock.AddTicker<JiraService>(TimeSpan.FromMinutes(2.0), TickAsync, logger);
+			_updateTicker = clock.AddSharedTicker("JiraService.Update", TimeSpan.FromMinutes(1.0), TickUpdateAsync, logger);
 			_jiraUrl = _settings.JiraUrl!;
 			_buildConfig = buildConfig;
 
@@ -135,20 +141,29 @@ namespace HordeServer.Issues.External
 			_client = new HttpClient();
 			byte[] authBytes = Encoding.ASCII.GetBytes($"{_settings.JiraUsername}:{_settings.JiraApiToken}");
 			_client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(authBytes));
-			_client.Timeout = TimeSpan.FromSeconds(30.0);
+			_client.Timeout = TimeSpan.FromSeconds(20.0);
 			_retryPolicy = HttpPolicyExtensions.HandleTransientHttpError().WaitAndRetryAsync(3, attempt => TimeSpan.FromSeconds(Math.Pow(2.0, attempt)));
 		}
 
 		/// <inheritdoc/>
-		public Task StartAsync(CancellationToken cancellationToken) => _ticker.StartAsync();
+		public async Task StartAsync(CancellationToken cancellationToken)
+		{
+			await _ticker.StartAsync();
+			await _updateTicker.StartAsync();
+		}
 
 		/// <inheritdoc/>
-		public Task StopAsync(CancellationToken cancellationToken) => _ticker.StopAsync();
+		public async Task StopAsync(CancellationToken cancellationToken)
+		{
+			await _ticker.StopAsync();
+			await _updateTicker.StopAsync();
+		}
 
 		/// <inheritdoc/>
 		public async ValueTask DisposeAsync()
 		{
 			await _ticker.DisposeAsync();
+			await _updateTicker.DisposeAsync();
 			_client.Dispose();
 		}
 
@@ -285,6 +300,58 @@ namespace HordeServer.Issues.External
 			}
 		}
 
+		/// <summary>
+		/// Ticks service
+		/// </summary>
+		async ValueTask TickUpdateAsync(CancellationToken stoppingToken)
+		{
+			if (!stoppingToken.IsCancellationRequested)
+			{
+				// Refresh issues
+				IReadOnlyList<IIssue> openIssues = await _issueService.Collection.FindIssuesAsync(resolved: false, cancellationToken: stoppingToken);
+			
+				// Auto assign any issues where possible
+				List<JiraCacheValue> externalIssues = _issueCache.Values.ToList(); 
+				const int RateLimit = 4;
+				int assigned = 0;
+
+				foreach (IIssue issue in openIssues)
+				{
+					if (String.IsNullOrEmpty(issue.ExternalIssueKey) || issue.OwnerId != null)
+					{
+						continue;
+					}
+
+					JiraCacheValue? externalIssue = externalIssues.Where(x => (issue.ExternalIssueKey != null) && (x._issue.Key == issue.ExternalIssueKey)).FirstOrDefault();
+
+					if (externalIssue.HasValue)
+					{
+						JiraIssue jiraIssue = externalIssue.Value._issue;
+
+						if (jiraIssue != null && !String.IsNullOrEmpty(jiraIssue.AssigneeEmailAddress))
+						{
+
+							IUser? user = await _userCollection.FindUserByEmailAsync(jiraIssue.AssigneeEmailAddress, cancellationToken: stoppingToken);
+
+							if (user != null)
+							{
+								await _issueService.UpdateIssueAsync(issue.Id, ownerId: user.Id, cancellationToken: stoppingToken);
+
+								_logger.LogInformation("Assigning issue {IssueId} to user {UserId} by matching {EmailAddress}", issue.Id, user.Id, jiraIssue.AssigneeEmailAddress);
+
+								assigned++;
+
+								if (assigned == RateLimit)
+								{
+									break;
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
 		async ValueTask TickAsync(CancellationToken cancellationToken)
 		{
 
@@ -320,9 +387,8 @@ namespace HordeServer.Issues.External
 					jiraKeys.Add(openIssue.ExternalIssueKey);
 				}
 			}
-
+			
 			await GetIssuesAsync(jiraKeys.ToArray(), cancellationToken);
-
 		}
 
 		public async Task<(string? key, string? url)> CreateIssueAsync(IUser user, string? externalIssueUser, int issueId, string summary, string projectId, string componentId, string issueType, string? description, string? hordeIssueLink, CancellationToken cancellationToken)
@@ -440,7 +506,7 @@ namespace HordeServer.Issues.External
 			{
 				Uri uri = new Uri(_jiraUrl, $"/rest/api/2/search?jql=issueKey%20in%20({String.Join(",", queryJiras)})&fields=assignee,status,resolution,priority&maxResults={queryJiras.Count}");
 
-				HttpResponseMessage response = await _retryPolicy.ExecuteAsync(ctx => _client.GetAsync(uri, ctx), cancellationToken);
+				HttpResponseMessage response = await _client.GetAsync(uri, cancellationToken);
 				if (!response.IsSuccessStatusCode)
 				{
 					_logger.LogWarning("GET to {Uri} returned {Code} ({Response})", uri, response.StatusCode, await response.Content.ReadAsStringAsync(cancellationToken));

@@ -18,7 +18,8 @@
 
 namespace unsync {
 
-static constexpr uint32 MAX_BLOCK_SIZE = uint32(1_MB);
+static constexpr uint32	   MAX_BLOCK_SIZE		 = uint32(1_MB);
+static constexpr EHashType MACRO_BLOCK_HASH_TYPE = EHashType::Blake3_160;  // Blake3 160bit (IoHash) is required for macro blocks due to back-end storage implementation
 
 enum class EChunkingAlgorithmID : uint64
 {
@@ -79,12 +80,14 @@ void FormatJsonBlock(std::string& Output, const FGenericBlock& Block);
 void FormatJsonBlockArray(std::wstring& Output, const FGenericBlockArray& Blocks);
 void FormatJsonBlockArray(std::string& Output, const FGenericBlockArray& Blocks);
 
+// These are just random 64 bit numbers, not based on anything in particular
 static constexpr uint64 SERIALIZED_SECTION_ID_TERMINATOR			= 0;
 static constexpr uint64 SERIALIZED_SECTION_ID_METADATA_STRING		= 0xC6BD6CDCEEF79533ull;
 static constexpr uint64 SERIALIZED_SECTION_ID_MACRO_BLOCK			= 0x8390AEBB745E08BCull;
 static constexpr uint64 SERIALIZED_SECTION_ID_FILE_READ_ONLY_MASK	= 0x851F32ED3615F0ADull;
 static constexpr uint64 SERIALIZED_SECTION_ID_FILE_REVISION_CONTROL = 0x2C1C72E6B78B1B50ull;
 static constexpr uint64 SERIALIZED_SECTION_ID_PACK_REFERENCE		= 0x634EA57F1E48DFBDull;
+static constexpr uint64 SERIALIZED_SECTION_ID_FILE_EXECUTABLE_BIT	= 0x2F4212FDAEF5C1ADull;
 
 struct FSerializedSectionHeader
 {
@@ -112,6 +115,12 @@ struct FMacroBlockSection
 struct FFileReadOnlyMaskSection
 {
 	static constexpr uint64 MAGIC	= SERIALIZED_SECTION_ID_FILE_READ_ONLY_MASK;
+	static constexpr uint64 VERSION = 1;
+};
+
+struct FFileExecutableBitSection
+{
+	static constexpr uint64 MAGIC	= SERIALIZED_SECTION_ID_FILE_EXECUTABLE_BIT;
 	static constexpr uint64 VERSION = 1;
 };
 
@@ -299,5 +308,17 @@ struct FHordeUnsyncBlobHeaderV1
 	uint64 DecompressedSize = 0;
 	FHash160 DecompressedHash = {};
 };
+
+struct FHordeUnsyncBlobErrorHeaderV1
+{
+	static constexpr uint64 MAGIC = 0x4C5C2AABA992DEADull;
+
+	uint64	 Magic			  = 0;
+	uint32	 PayloadSize	  = 0;
+};
+
+// Block stream response is always terminated using a packet with this hash.
+// The packet payload may optionally contain a Json with diagnostics.
+inline const FHash128 TERMINATOR_BLOCK_HASH = FHash128{};
 
 }  // namespace unsync

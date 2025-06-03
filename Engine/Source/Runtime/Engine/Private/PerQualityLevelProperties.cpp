@@ -9,6 +9,7 @@
 #include "PlatformInfo.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "UObject/ObjectSaveContext.h"
 #endif
 
 
@@ -97,7 +98,7 @@ namespace QualityLevelProperty
 		return EnginePlatforms;
 	}
 
-	FSupportedQualityLevelArray PerPlatformOverrideMapping(FString& InPlatformName)
+	FSupportedQualityLevelArray PerPlatformOverrideMapping(FString& InPlatformName, UObject* RequestingAsset)
 	{
 		FSupportedQualityLevelArray* CachedMappingQualitLevelInfo = nullptr;
 		{
@@ -151,14 +152,19 @@ namespace QualityLevelProperty
 				int32 Value = FNameToQualityLevel(FName(*MappingStr));
 				if (Value == INDEX_NONE)
 				{
-					UE_LOG(LogCore, Warning, TEXT("Bad QualityLevelMapping input value. Need to be either [low,medium,high,epic,cinematic]"));
+					UE_LOG(LogCore, Warning, TEXT("Bad QualityLevelMapping input value in %sEngine.ini. ")
+						TEXT("Needs to be one of [low,medium,high,epic,cinematic]."),
+						*EnginePlatformName.ToString());
 					continue;
-				}		
+				}
 				QualityLevels.Add(Value);
 			}
 			else
 			{
-				UE_LOG(LogCore, Warning, TEXT("Didnt found QualityLevelMapping in the %sEngine.ini. Need to define QualityLevelMapping under the [SystemSettings] section. All perplatform MinLOD will not be converted to PerQuality"), *EnginePlatformName.ToString());
+				UE_LOG(LogCore, Warning, TEXT("Didn't find QualityLevelMapping in %sEngine.ini, for platform %s that was requested by %s. ")
+					TEXT("Need to define QualityLevelMapping under the [SystemSettings] section. All perplatform MinLOD will not be converted to PerQuality."),
+					*EnginePlatformName.ToString(), *EnginePlatformName.ToString(),
+					(RequestingAsset ? *RequestingAsset->GetPathName() : TEXT("<Unknown>")));
 			}
 		}
 
@@ -168,6 +174,20 @@ namespace QualityLevelProperty
 			CachedMappingQualitLevelInfo = &CachedPerPlatformToQualityLevels.Add(InPlatformName, QualityLevels);
 			return *CachedMappingQualitLevelInfo;
 		}
+	}
+
+	template<typename StructType, typename ValueType>
+	void SaveQualityLevel(const StructType& Property, FSavedData<ValueType>& OutSavedData)
+	{
+		OutSavedData.Default = Property.Default;
+		OutSavedData.PerQuality = Property.PerQuality;
+	}
+
+	template<typename StructType, typename ValueType>
+	void RestoreQualityLevel(const FSavedData<ValueType>& SavedProperty, StructType& OutProperty)
+	{
+		OutProperty.Default = SavedProperty.Default;
+		OutProperty.PerQuality = SavedProperty.PerQuality;
 	}
 #endif
 }
@@ -340,7 +360,7 @@ void FPerQualityLevelProperty<StructType, ValueType, _BasePropertyName>::StripQu
 
 		if (This->PerQuality.Num() > 0)
 		{
-			int32 PreviousQualityLevel = This->Default;
+			ValueType PreviousQualityLevel = This->Default;
 
 			for (TSet<int32>::TIterator It(CookQualityLevelInfo); It; ++It)
 			{
@@ -415,16 +435,37 @@ void FPerQualityLevelProperty<StructType, ValueType, _BasePropertyName>::Convert
 
 /** Serializer to cook out the most appropriate platform override */
 template<typename StructType, typename ValueType, EName _BasePropertyName>
-ENGINE_API FArchive& operator<<(FArchive& Ar, FPerQualityLevelProperty<StructType, ValueType, _BasePropertyName>& Property)
+void FPerQualityLevelProperty<StructType, ValueType, _BasePropertyName>::StreamArchive(FArchive& Ar)
 {
 	bool bCooked = false;
-	StructType* This = StaticCast<StructType*>(&Property);
+	StructType* This = StaticCast<StructType*>(this);
 #if WITH_EDITOR
 	if (Ar.IsCooking())
 	{
 		bCooked = true;
-		const FDataDrivenPlatformInfo& PlatformInfo = Ar.CookingTarget()->GetPlatformInfo();
-		This->StripQualityLevelForCooking(*(PlatformInfo.IniPlatformName.ToString()));
+
+		FObjectSavePackageSerializeContext& ObjectSavePackageSerializeContext = Ar.GetSavePackageData()->SavePackageContext;
+		EObjectSaveContextPhase CurrentSavePhase = ObjectSavePackageSerializeContext.GetPhase();
+		if (CurrentSavePhase == EObjectSaveContextPhase::Harvest)
+		{
+			// Save data so they can be restored in the PostSave phase.
+			This->SavedValue = MakePimpl<QualityLevelProperty::FSavedData<ValueType>, EPimplPtrMode::DeepCopy>();
+			QualityLevelProperty::SaveQualityLevel(*This, *This->SavedValue);
+
+			const FDataDrivenPlatformInfo& PlatformInfo = Ar.CookingTarget()->GetPlatformInfo();
+			This->StripQualityLevelForCooking(*(PlatformInfo.IniPlatformName.ToString()));
+
+			// Request post save serialization on this object so its state can be restored.
+			ObjectSavePackageSerializeContext.RequestPostSaveSerialization();
+		}
+		else if (CurrentSavePhase == EObjectSaveContextPhase::PostSave)
+		{
+			if (This->SavedValue)
+			{
+				QualityLevelProperty::RestoreQualityLevel(*This->SavedValue, *This);
+				This->SavedValue.Reset();
+			}
+		}
 	}
 #endif
 	{
@@ -432,18 +473,17 @@ ENGINE_API FArchive& operator<<(FArchive& Ar, FPerQualityLevelProperty<StructTyp
 		Ar << This->Default;
 		Ar << This->PerQuality;
 	}
-	return Ar;
 }
 
 /** Serializer to cook out the most appropriate platform override */
 template<typename StructType, typename ValueType, EName _BasePropertyName>
-ENGINE_API void operator<<(FStructuredArchive::FSlot Slot, FPerQualityLevelProperty<StructType, ValueType, _BasePropertyName>& Property)
+void FPerQualityLevelProperty<StructType, ValueType, _BasePropertyName>::StreamStructuredArchive(FStructuredArchive::FSlot Slot)
 {
 	FArchive& UnderlyingArchive = Slot.GetUnderlyingArchive();
 	FStructuredArchive::FRecord Record = Slot.EnterRecord();
 
 	bool bCooked = false;
-	StructType* This = StaticCast<StructType*>(&Property);
+	StructType* This = StaticCast<StructType*>(this);
 
 #if WITH_EDITOR
 	if (UnderlyingArchive.IsCooking())
@@ -459,8 +499,8 @@ ENGINE_API void operator<<(FStructuredArchive::FSlot Slot, FPerQualityLevelPrope
 	}
 }
 // 
-template ENGINE_API FArchive& operator<<(FArchive&, FPerQualityLevelProperty<FPerQualityLevelInt, int32, NAME_IntProperty>&);
-template ENGINE_API void operator<<(FStructuredArchive::FSlot Slot, FPerQualityLevelProperty<FPerQualityLevelInt, int32, NAME_IntProperty>&);
+template ENGINE_API void FPerQualityLevelProperty<FPerQualityLevelInt, int32, NAME_IntProperty>::StreamArchive(FArchive& Ar);
+template ENGINE_API void FPerQualityLevelProperty<FPerQualityLevelInt, int32, NAME_IntProperty>::StreamStructuredArchive(FStructuredArchive::FSlot Slot);
 
 #if WITH_EDITOR
 template ENGINE_API int32 FPerQualityLevelProperty<FPerQualityLevelInt, int32, NAME_IntProperty>::GetValueForPlatform(const ITargetPlatform* TargetPlatform) const;
@@ -493,8 +533,8 @@ FString FPerQualityLevelInt::ToString() const
 	return Result;
 }
 
-template ENGINE_API FArchive& operator<<(FArchive&, FPerQualityLevelProperty<FPerQualityLevelFloat, float, NAME_FloatProperty>&);
-template ENGINE_API void operator<<(FStructuredArchive::FSlot Slot, FPerQualityLevelProperty<FPerQualityLevelFloat, float, NAME_FloatProperty>&);
+template ENGINE_API void FPerQualityLevelProperty<FPerQualityLevelFloat, float, NAME_FloatProperty>::StreamArchive(FArchive& Ar);
+template ENGINE_API void FPerQualityLevelProperty<FPerQualityLevelFloat, float, NAME_FloatProperty>::StreamStructuredArchive(FStructuredArchive::FSlot Slot);
 
 #if WITH_EDITOR
 template int32 FPerQualityLevelProperty<FPerQualityLevelFloat, float, NAME_FloatProperty>::GetValueForPlatform(const ITargetPlatform* TargetPlatform) const;
@@ -511,7 +551,7 @@ template ENGINE_API float FPerQualityLevelProperty<FPerQualityLevelFloat, float,
 
 FString FPerQualityLevelFloat::ToString() const
 {
-	FString Result = FString::FromInt(Default);
+	FString Result = FString::Printf(TEXT("%f"), Default);
 
 #if WITH_EDITORONLY_DATA
 	TArray<int32> QualityLevels;

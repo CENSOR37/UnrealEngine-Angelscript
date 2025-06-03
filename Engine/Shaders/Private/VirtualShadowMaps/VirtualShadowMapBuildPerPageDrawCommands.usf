@@ -4,12 +4,19 @@
 	VirtualShadowMapBuildPerPageDrawCommands.usf: 
 =============================================================================*/
 
+// Do not use shared samplers as it requires the View uniform buffer, which is not bound for this shader.
+#define USE_HZB_SHARED_SAMPLERS 0
+
 #include "../Common.ush"
+#include "../ViewData.ush"
 #include "VirtualShadowMapPageOverlap.ush"
 #include "VirtualShadowMapProjectionCommon.ush"
 
 // Turn on the logic for culling based on min screen radius (used in NaniteCullingCommon.ush)
 #define NANITE_CULLING_ENABLE_MIN_RADIUS_CULL 1
+
+// Turn on various VSM-related logic in NaniteCullingCommon
+#define VIRTUAL_TEXTURE_TARGET 1
 
 #include "../Nanite/NaniteCullingCommon.ush"
 #include "../Nanite/NaniteDataDecode.ush"
@@ -37,12 +44,6 @@ uint DynamicInstanceIdMax;
 StructuredBuffer<uint> DrawCommandDescs;
 
 RWBuffer<uint> DrawIndirectArgsBufferOut;
-
-#if USE_HZB_OCCLUSION
-// Mode 1 == previous frame HZB, 
-// Mode 2 == this frame HZB (Nanite only).
-uint HZBMode;
-#endif
 
 // TODO: Move to common header
 // Get the area of an "inclusive" rect (which means that the max is inside the rect), also guards against negative area (where min > max)
@@ -88,10 +89,8 @@ struct FSharedMarkingJob
 	uint4 RectPages;
 	uint VirtualShadowMapId;
 	uint MipLevel;
-	bool bMaterialInvalidates;
-	bool bShouldCacheAsStatic;
-	bool bIsViewUncached;
-	bool bAllowWPO;
+	uint FlagMask;
+	uint MarkPageDirtyFlags;
 };
 
 groupshared uint NumSharedMarkingJobs;
@@ -100,31 +99,28 @@ groupshared uint2 SharedMarkingJobs[MARKING_JOB_QUEUE_SIZE];
 uint2 PackJob(FSharedMarkingJob Job)
 {
 	uint2 Packed;
-	Packed.x = (Job.RectPages.x << 24U) | (Job.RectPages.y << 16U) | (Job.RectPages.z << 8U) | Job.RectPages.w;
+	Packed.x = (Job.RectPages.x << 25U) 
+		| (Job.RectPages.y << 18U) 
+		| (Job.RectPages.z << 11U) 
+		| (Job.RectPages.w << 4u)
+		| Job.FlagMask;
 	Packed.y = (Job.VirtualShadowMapId << 8U) 
 		| (Job.MipLevel << 4U) 
-		| (Job.bAllowWPO ?            (1U << 3) : 0U)
-		| (Job.bIsViewUncached ?      (1U << 2) : 0U)
-		| (Job.bMaterialInvalidates ? (1U << 1) : 0U) 
-		| (Job.bShouldCacheAsStatic ?  1U : 0U);
+		| (Job.MarkPageDirtyFlags & 0xF);
 	return Packed;
 }
 
 FSharedMarkingJob UnpackJob(uint2 Packed)
 {
 	FSharedMarkingJob Job;
-	Job.RectPages.x = Packed.x >> 24U;
-	Job.RectPages.y = (Packed.x >> 16U) & 0xFF;
-	Job.RectPages.z = (Packed.x >> 8U) & 0xFF;
-	Job.RectPages.w = Packed.x & 0xFF;
-
+	Job.RectPages.x = Packed.x >> 25u;
+	Job.RectPages.y = (Packed.x >> 18u) & 0x7Fu;
+	Job.RectPages.z = (Packed.x >> 11u) & 0x7Fu;
+	Job.RectPages.w = (Packed.x >> 4u) &  0x7Fu;
+	Job.FlagMask = Packed.x & 0xFu;
 	Job.VirtualShadowMapId = Packed.y >> 8U;
 	Job.MipLevel = (Packed.y >> 4) & 0x7;
-	Job.bAllowWPO = (Packed.y & (1U << 3)) != 0U;
-	Job.bIsViewUncached = (Packed.y & (1U << 2)) != 0U;
-	Job.bMaterialInvalidates = (Packed.y & (1U << 1)) != 0U;
-	Job.bShouldCacheAsStatic = (Packed.y & 0x1) != 0U;
-
+	Job.MarkPageDirtyFlags = (Packed.y & 0xF);
 	return Job;
 }
 
@@ -132,18 +128,15 @@ bool MarkPageDirty(
 	FVirtualSMLevelOffset PageTableLevelOffset,
 	uint2 vPage,
 	uint MipLevel,
-	bool bMaterialInvalidates,
-	bool bCacheAsStatic,
-	bool bIsViewUncached,
-	bool bAllowWPO,
-	uint PageFlagMask)
+	uint PageFlagMask,
+	uint MarkPageDirtyFlags)
 {
 	// TODO: Do we actually even need this check?
-	uint PageFlagOffset = CalcPageOffset(PageTableLevelOffset, MipLevel, vPage);
-	uint PageFlag = VirtualShadowMap.PageFlags[PageFlagOffset];
+	FVSMPageOffset PageFlagOffset = CalcPageOffset(PageTableLevelOffset, MipLevel, vPage);
+	uint PageFlag = VirtualShadowMapGetPageFlag(PageFlagOffset);
 	if ((PageFlag & PageFlagMask) != 0)
 	{
-		return VirtualShadowMapMarkPageDirty(PageFlagOffset, bMaterialInvalidates, bCacheAsStatic, bIsViewUncached, bAllowWPO);
+		return VirtualShadowMapMarkPageDirty(PageFlagOffset, MarkPageDirtyFlags);
 	}
 	return false;
 }
@@ -206,7 +199,7 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 		FDrawCommandDesc DrawCommandDesc = UnpackDrawCommandDesc(DrawCommandDescs[Payload.IndirectArgIndex]);
 
 		// Load relevant instance data
-		FInstanceSceneData InstanceData = GetInstanceSceneData(InstanceId, Scene.GPUScene.InstanceDataSOAStride);
+		FInstanceSceneData InstanceData = GetInstanceSceneData(InstanceId);
 		FPrimitiveSceneData PrimitiveData = GetPrimitiveData(InstanceData.PrimitiveId);
 
 		uint ThreadTotalForAllViews = 0;
@@ -224,7 +217,7 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 
 			uint CullingFlags = INSTANCE_CULLING_FLAGS_DEFAULT;
 			bool bEnableWPO = DrawCommandDesc.bMaterialUsesWorldPositionOffset;
-			
+		
 			FInstanceDynamicData DynamicData = CalculateInstanceDynamicData(NaniteView, InstanceData);
 
 			FBoxCull Cull;
@@ -244,11 +237,18 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 			// NOTE: Doing this for just the primary view (not mip views) is fine for current logic
 			const bool bAllowWPO = VirtualShadowMapIsWPOAllowed(PrimitiveData, NaniteView.TargetLayerIndex);
 			bEnableWPO = bEnableWPO && bAllowWPO;
-			bool bCacheAsStatic = ShouldCacheInstanceAsStatic(InstanceId, (NaniteView.Flags & NANITE_VIEW_FLAG_UNCACHED), bAllowWPO);
-			// Not safe to use the dynamic occlusion for modes other than 2 (because that is approximate occlusion only due to lack of two-pass rendering).
+			bool bCacheAsStatic = ShouldCacheInstanceAsStatic(InstanceId, (NaniteView.Flags & NANITE_VIEW_FLAG_UNCACHED), bAllowWPO, NaniteView.SceneRendererPrimaryViewId);
+
+			// TODO: Set Cull.bIsStaticGeometry and dynamic depth range culling?
+
 #if USE_HZB_OCCLUSION
-			bool bUseStaticOcclusion = bCacheAsStatic || HZBMode != 2;
+			bool bUseStaticOcclusion = bCacheAsStatic;
 #endif
+
+			// TODO: there seems to be some code sharing that could be enabled by switching on VIRTUAL_TEXTURE_TARGET for FBoxCull
+			// If we're rendering into the static cache, it's not safe to use the receiver mask as we may cache that (full) page
+			Cull.bUseReceiverMask = Cull.bUseReceiverMask && !bCacheAsStatic;
+			Cull.bIsStaticGeometry = bCacheAsStatic;
 
 			if (!bEnableWPO)
 			{
@@ -260,7 +260,8 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 
 			Cull.GlobalClipPlane();
 
-			bool bMaterialInvalidates = ShouldMaterialInvalidateShadowCache(PrimitiveData, bEnableWPO);
+			bool bInvalidatePages = ShouldMaterialInvalidateShadowCache(PrimitiveData, bEnableWPO)
+					|| GetInstanceViewData(InstanceId, NaniteView.SceneRendererPrimaryViewId).bIsDeforming;
 			
 			FFrustumCullData FrustumCull = (FFrustumCullData)0;
 			BRANCH
@@ -277,7 +278,7 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 				// Compute estimated footprint in the VSM base level - note that we don't use the actual footprint because it changes under rotation and also with edge clipping which makes it unstable when used for culling.
 				float PixelEstRadius = CalcClipSpaceRadiusEstimate(Cull.bIsOrtho, InstanceData, Cull.LocalToTranslatedWorld, NaniteView.ViewToClip) * float(VSM_VIRTUAL_MAX_RESOLUTION_XY);
 
-				uint FlagMask = GetPageFlagMaskForRendering(bCacheAsStatic);
+				uint FlagMask = GetPageFlagMaskForRendering(bCacheAsStatic, InstanceData.InstanceId, NaniteView.SceneRendererPrimaryViewId);
 
 				// Loop over mip levels and count number of output visible instances
 				for (uint MipLevel = 0U; MipLevel < uint(NaniteView.TargetNumMipLevels); ++MipLevel)
@@ -292,9 +293,10 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 					// Update for next clip level
 					PixelEstRadius *= 0.5f;
 
-					uint4 RectPages = VirtualShadowMapGetUncachedPageRect(Rect, VirtualShadowMapId, MipLevel);
+					Rect = VirtualShadowMapGetUncachedScreenRect( Rect, VirtualShadowMapId, MipLevel );
+					uint4 RectPages = VirtualShadowMapGetPageRect( Rect );
 
-					if (OverlapsAnyValidPage(VirtualShadowMapId, MipLevel, RectPages, FlagMask, bDetailGeometry))
+					if (OverlapsAnyValidPage(VirtualShadowMapId, MipLevel, Rect, FlagMask, bDetailGeometry, Cull.bUseReceiverMask))
 					{
 #if VSM_GENERATE_STATS
 						TotalPageArea += float(GetInclusiveRectArea(RectPages));
@@ -303,20 +305,9 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 #if USE_HZB_OCCLUSION
 						if (Cull.bViewHZB)
 						{
-							// Assume:
-							//  1. Virtual address space has not changed (if so it'd have been invalidated)
-							//  2. Physical pages that are chached have not changed (guaranteed by persistent caching)
-							//  OR (mode 2): Using this frame's HZB from Nanite shadow passes.
-							// Then we can:
-							//  1. Iterate the clipped page rect
-							//  2. Test against only valid pages which enables
-							//  3. rejecting any that don't pass HZB at least once (or touches an uncached page)
-
-							// In Mode 2 we are using the current-frame HZB and can use any page whether it is cached or not.
+							// We are using the current-frame HZB and can use any page whether it is cached or not
 							// TODO: Figure out which flag(s) we actually want here. Also need to check the non-nanite one?
-							// TODO: for mode 1, we need to use the previous view transform and rect.
-							uint VisiblePageMask = HZBMode == 1 ? VSM_FLAG_ANY_UNCACHED : 0U;
-							if (!IsVisibleMaskedHZB(HZBMode == 1 ? MipView.TargetPrevLayerIndex : VirtualShadowMapId, MipLevel, Rect, true, HZBMode == 2, VisiblePageMask, 0xFFFFFFFF, bUseStaticOcclusion))
+							if (!IsVisibleMaskedHZB(VirtualShadowMapId, MipLevel, Rect, true, true, 0U, 0xFFFFFFFF, bUseStaticOcclusion))
 							{
 								StatsBufferInterlockedInc(VSM_STAT_NON_NANITE_INSTANCES_HZB_CULLED);
 								continue;
@@ -326,17 +317,21 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 
 						uint NumMappedPages = 0U;
 						{
+							const uint MarkPageDirtyFlags = VirtualShadowMapGetMarkPageDirtyFlags(bInvalidatePages, bCacheAsStatic, Cull.bIsViewUncached, bAllowWPO);
+
 							uint2 RectPagesSize = (RectPages.zw + 1u) - RectPages.xy;
 							bool bIsSmallJob = RectPagesSize.x * RectPagesSize.y <= MAX_SINGLE_THREAD_MARKING_AREA;
 
+							// NOTE: Large job only necessary if we actually have flags to write
+							bool bDoLargeJob = !bIsSmallJob && (MarkPageDirtyFlags != 0);
+
 							uint LargeJobIndex = 0U;
-							if (!bIsSmallJob)
+							if (bDoLargeJob)
 							{
 								// allocate slot to defer the work and use all threads in group
 								InterlockedAdd(NumSharedMarkingJobs, 1U, LargeJobIndex);
+								bMarkingJobQueueOverflow = bMarkingJobQueueOverflow || LargeJobIndex >= MARKING_JOB_QUEUE_SIZE;
 							}
-
-							bMarkingJobQueueOverflow = bMarkingJobQueueOverflow || LargeJobIndex >= MARKING_JOB_QUEUE_SIZE;
 
 							if (bIsSmallJob || bMarkingJobQueueOverflow)
 							{
@@ -346,7 +341,7 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 								{
 									for (uint X = RectPages.x; X <= RectPages.z; ++X)
 									{
-										if (MarkPageDirty(PageTableLevelOffset, uint2(X, Y), MipLevel, bMaterialInvalidates, bCacheAsStatic, Cull.bIsViewUncached, bAllowWPO, FlagMask))
+										if (MarkPageDirty(PageTableLevelOffset, uint2(X, Y), MipLevel, FlagMask, MarkPageDirtyFlags))
 										{
 											// Count pages if we're touching all of them anyway
 											++NumMappedPages;
@@ -356,16 +351,17 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 							}
 							else
 							{
-								// defer the work and use all threads in group
-								FSharedMarkingJob Job;
-								Job.RectPages = RectPages;
-								Job.VirtualShadowMapId = VirtualShadowMapId;
-								Job.MipLevel = MipLevel;
-								Job.bAllowWPO = bAllowWPO;
-								Job.bMaterialInvalidates = bMaterialInvalidates;
-								Job.bShouldCacheAsStatic = bCacheAsStatic;
-								Job.bIsViewUncached = Cull.bIsViewUncached;
-								SharedMarkingJobs[LargeJobIndex] = PackJob(Job);
+								if (bDoLargeJob)
+								{
+									// defer the work and use all threads in group
+									FSharedMarkingJob Job;
+									Job.RectPages = RectPages;
+									Job.VirtualShadowMapId = VirtualShadowMapId;
+									Job.MipLevel = MipLevel;
+									Job.FlagMask = FlagMask;
+									Job.MarkPageDirtyFlags = MarkPageDirtyFlags;
+									SharedMarkingJobs[LargeJobIndex] = PackJob(Job);
+								}
 								// Must assume we have mapped pages (or defer the cmd write also...)
 								NumMappedPages = 1U;
 							}
@@ -426,10 +422,9 @@ void CullPerPageDrawCommandsCs(uint3 GroupId : SV_GroupID, int GroupThreadIndex 
 		{
 			uint LocalPageY = uint(floor((float(Index) + 0.5f) * rcp(RectPagesSize.x)));
 			uint2 vPage = Job.RectPages.xy + uint2(Index - RectPagesSize.x * LocalPageY, LocalPageY);
-			uint FlagMask = GetPageFlagMaskForRendering(Job.bShouldCacheAsStatic);
 
 			// We don't need to add the correct flag mask here, as we don't look at the VSM_FLAG_DETAIL_GEOMETRY for invalidaiton processing
-			MarkPageDirty(PageTableLevelOffset, vPage, Job.MipLevel, Job.bMaterialInvalidates, Job.bShouldCacheAsStatic, Job.bIsViewUncached, Job.bAllowWPO, FlagMask);
+			MarkPageDirty(PageTableLevelOffset, vPage, Job.MipLevel, Job.FlagMask, Job.MarkPageDirtyFlags);
 		}
 	}
 }

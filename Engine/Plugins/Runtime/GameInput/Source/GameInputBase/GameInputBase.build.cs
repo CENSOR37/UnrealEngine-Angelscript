@@ -56,7 +56,8 @@ namespace UnrealBuildTool.Rules
 			}
 			
 			string GRDKLatestPath = Environment.GetEnvironmentVariable("GRDKLatest");
-			
+			ExtraRootPath = ("GRDKLatest", GRDKLatestPath);
+
 			// GameInput.h is from    <GRDKLatest>\GameKit\Include\GameInput.h
 			
 			string IncludePath = Path.Combine(GRDKLatestPath, "GameKit", "Include");
@@ -67,7 +68,7 @@ namespace UnrealBuildTool.Rules
 		public GameInputBase(ReadOnlyTargetRules Target) : base(Target)
 		{
 			// Enable truncation warnings in this plugin
-			UnsafeTypeCastWarningLevel = WarningLevel.Error;
+			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 
 			// Uncomment this line to make for easier debugging
 			//OptimizeCode = CodeOptimization.Never;
@@ -77,6 +78,7 @@ namespace UnrealBuildTool.Rules
 				{
 					"Core",
 					"ApplicationCore",
+					"SlateCore",
 					"Slate",
 					"Engine",
 					"InputCore",
@@ -107,13 +109,7 @@ namespace UnrealBuildTool.Rules
 		 */
 		private string GetGameInputVersionString(in string GRDKPath)
 		{
-			string GRDKVersionString = GetGameInputVersionStringFromIni(GRDKPath);
-			if (GRDKVersionString == "-1")
-			{
-				GRDKVersionString = GetGameInputVersionStringFromPath(GRDKPath);
-			}
-
-			return GRDKVersionString;
+			return GetGameInputVersionStringFromIni(GRDKPath);
 		}
 		
 		/**
@@ -152,30 +148,6 @@ namespace UnrealBuildTool.Rules
 			}
 
 			return "-1";
-		}
-
-		/**
-		 * Returns the 6 digit version number based on the installation path of the SDK.
-		 * -1 if the path is invalid or a valid version couldn't be found.
-		 */
-		private string GetGameInputVersionStringFromPath(in string GRDKPath)
-		{
-			if (GRDKPath is null)
-			{
-				return "-1";
-			}
-
-			// regex for finding a 6 digit number before "GRDK", which should always give us the version number of the GRDK that is installed
-			string Pattern = "(\\d{6})(\\\\GRDK)";
-			Regex Rg = new Regex(Pattern);
-
-			MatchCollection Matched = Rg.Matches(GRDKPath);
-
-			// The result we care about will be in the first match, second group
-			return
-				Matched.Count > 0 && Matched[0].Groups.Count > 1 ?
-					Matched[0].Groups[1].ToString()
-					: "-1";
 		}
 	}
 }

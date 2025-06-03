@@ -4,137 +4,118 @@
 
 #include "ActorTreeItem.h"
 #include "ChaosVDModule.h"
-#include "ChaosVDParticleActor.h"
+#include "ChaosVDSceneParticle.h"
 #include "ChaosVDPlaybackController.h"
 #include "ChaosVDScene.h"
+#include "ChaosVDSettingsManager.h"
+#include "TedsOutlinerItem.h"
+#include "Elements/Actor/ActorElementData.h"
+#include "Elements/Columns/TypedElementCompatibilityColumns.h"
+#include "Elements/Columns/TypedElementTypeInfoColumns.h"
+#include "Elements/Common/EditorDataStorageFeatures.h"
+#include "Elements/Framework/EngineElementsLibrary.h"
 #include "Elements/Framework/TypedElementSelectionSet.h"
+#include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
+#include "Settings/ChaosVDGeneralSettings.h"
+#include "TEDS/ChaosVDParticleEditorDataFactory.h"
+#include "TEDS/ChaosVDSelectionInterface.h"
+#include "TEDS/ChaosVDStructTypedElementData.h"
+#include "TEDS/ChaosVDTedsUtils.h"
 
-namespace Chaos::VisualDebugger::Cvars
+struct FTypedElementScriptStructTypeInfoColumn;
+
+namespace Chaos::VD::SceneOutlinerUtils::Private
 {
-static bool bQueueAndCombineSceneOutlinerEvent = true;
-static FAutoConsoleVariableRef CVarChaosVDQueueAndCombineSceneOutlinerEvents(
-	TEXT("p.Chaos.VD.Tool.QueueAndCombineSceneOutlinerEvents"),
-	bQueueAndCombineSceneOutlinerEvent,
-	TEXT("If set to true, scene outliner events will be queued and sent once per frame. If there was a unprocessed event for an item, the las queued event will replace it"));
+	FChaosVDSceneParticle* GetParticleInstanceFromOutlinerItem(const TSharedRef<ISceneOutlinerTreeItem>& TreeItemRef)
+	{
+		using namespace UE::Editor::Outliner;
+		using namespace UE::Editor::DataStorage;
+		if (FTedsOutlinerTreeItem* TEDSItem = TreeItemRef->CastTo<FTedsOutlinerTreeItem>())
+		{
+			ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+			if (TEDSItem->IsValid() && Storage)
+			{
+				const FTypedElementExternalObjectColumn* RawObjectColumn = Storage->GetColumn<FTypedElementExternalObjectColumn>(TEDSItem->GetRowHandle());
+				const FTypedElementScriptStructTypeInfoColumn* TypeInfoColumn = Storage->GetColumn<FTypedElementScriptStructTypeInfoColumn>(TEDSItem->GetRowHandle());
+				if (RawObjectColumn && TypeInfoColumn)
+				{
+					if (RawObjectColumn->Object && TypeInfoColumn->TypeInfo == FChaosVDSceneParticle::StaticStruct())
+					{
+						return static_cast<FChaosVDSceneParticle*>(RawObjectColumn->Object);
+					}
+				}
+			}
+		}
+	
+		return nullptr;
+	}
 
-static bool bPurgeInvalidOutlinerItemsBeforeBroadcast = true;
-static FAutoConsoleVariableRef CVarChaosVDPurgeInvalidOutlinerItemsBeforeBroadcast(
-	TEXT("p.Chaos.VD.Tool.PurgeInvalidOutlinerItemsBeforeBroadcast"),
-	bPurgeInvalidOutlinerItemsBeforeBroadcast,
-	TEXT("If set to true, scene outliner events will evaluated and any invalid outliner event in them will be removed before broadcasting the hierarchy change."));
+	AActor* GetActorFromOutlinerItem(const TSharedRef<ISceneOutlinerTreeItem>& TreeItemRef)
+	{
+		using namespace UE::Editor::Outliner;
+		using namespace UE::Editor::DataStorage;
+
+		if (FTedsOutlinerTreeItem* TEDSItem = TreeItemRef->CastTo<FTedsOutlinerTreeItem>())
+		{
+			ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+			if (TEDSItem->IsValid() && Storage)
+			{
+				const FTypedElementUObjectColumn* RawObjectColumn = Storage->GetColumn<FTypedElementUObjectColumn>(TEDSItem->GetRowHandle());
+				return RawObjectColumn ? Cast<AActor>(RawObjectColumn->Object) : nullptr;
+			}
+		}
+	
+		return nullptr;
+	}
+
+	AActor* GetActorFromOutlinerItem(const TWeakPtr<ISceneOutlinerTreeItem>& WeakTreeItem)
+	{
+		if (const TSharedPtr<ISceneOutlinerTreeItem> TreeItem = WeakTreeItem.Pin())
+		{
+			return GetActorFromOutlinerItem(TreeItem.ToSharedRef());
+		}
+	
+		return nullptr;
+	}
+
+	FChaosVDSceneParticle* GetParticleInstanceFromOutlinerItem(const TWeakPtr<ISceneOutlinerTreeItem>& WeakTreeItem)
+	{
+		if (const TSharedPtr<ISceneOutlinerTreeItem> TreeItem = WeakTreeItem.Pin())
+		{
+			return GetParticleInstanceFromOutlinerItem(TreeItem.ToSharedRef());
+		}
+		return nullptr;
+	}
 }
-
-const FSceneOutlinerTreeItemType FChaosVDActorTreeItem::Type(&FActorTreeItem::Type);
 
 #define LOCTEXT_NAMESPACE "ChaosVisualDebugger"
 
-const TSharedRef<SWidget> FChaosVDSceneOutlinerGutter::ConstructRowWidget(FSceneOutlinerTreeItemRef TreeItem, const STableRow<FSceneOutlinerTreeItemPtr>& Row)
+bool FChaosVDParticleOutlinerSelector::operator()(const TWeakPtr<ISceneOutlinerTreeItem>& Item, FChaosVDSceneParticle*& ParticlePtrOut) const
 {
-	if (TreeItem->ShouldShowVisibilityState())
+	if (FChaosVDSceneParticle* ParticleInstance = Chaos::VD::SceneOutlinerUtils::Private::GetParticleInstanceFromOutlinerItem(Item))
 	{
-		return SNew(SHorizontalBox)
-			+SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			[
-				SNew(SVisibilityWidget, SharedThis(this), WeakOutliner, TreeItem, &Row)
-				.IsEnabled_Raw(this, &FChaosVDSceneOutlinerGutter::IsEnabled, TreeItem->AsWeak())
-				.ToolTipText_Raw(this, &FChaosVDSceneOutlinerGutter::GetVisibilityTooltip, TreeItem->AsWeak())
-			];
-	}
-	return SNullWidget::NullWidget;
-}
-
-FText FChaosVDSceneOutlinerGutter::GetVisibilityTooltip(TWeakPtr<ISceneOutlinerTreeItem> WeakTreeItem) const
-{
-
-	return IsEnabled(WeakTreeItem) ? LOCTEXT("SceneOutlinerVisibilityToggleTooltip", "Toggles the visibility of this object in the level editor.") :
-										LOCTEXT("SceneOutlinerVisibilityToggleDisabkedTooltip", "Visibility of this object is being controlled by another visibility setting");
-}
-
-bool FChaosVDSceneOutlinerGutter::IsEnabled(TWeakPtr<ISceneOutlinerTreeItem> WeakTreeItem) const
-{
-	bool bIsEnabled = true;
-	if (const TSharedPtr<ISceneOutlinerTreeItem> TreeItem = WeakTreeItem.Pin())
-	{
-		if (const FActorTreeItem* ActorItem = TreeItem->CastTo<FActorTreeItem>())
-		{
-			if (const AChaosVDParticleActor* CVDActor = Cast<AChaosVDParticleActor>(ActorItem->Actor.Get()))
-			{
-				bIsEnabled = CVDActor->GetHideFlags() == EChaosVDHideParticleFlags::HiddenBySceneOutliner || CVDActor->GetHideFlags() == EChaosVDHideParticleFlags::None;
-			}
-		}
+		ParticlePtrOut = ParticleInstance;
+		return true;
 	}
 
-	return bIsEnabled;
+	return false;
 }
 
-bool FChaosVDActorTreeItem::GetVisibility() const
+bool FChaosVDActorOutlinerSelector::operator()(const TWeakPtr<ISceneOutlinerTreeItem>& Item, AActor*& ActorPtrOut) const
 {
-	if (const AChaosVDParticleActor* CVDActor = Cast<AChaosVDParticleActor>(Actor.Get()))
+	if (AActor* Actor = Chaos::VD::SceneOutlinerUtils::Private::GetActorFromOutlinerItem(Item))
 	{
-		return CVDActor->IsVisible();
+		ActorPtrOut = Actor;
+		return true;
 	}
-	else
-	{
-		return FActorTreeItem::GetVisibility();
-	}
+
+	return false;
 }
 
-void FChaosVDActorTreeItem::OnVisibilityChanged(const bool bNewVisibility)
-{
-	if (AChaosVDParticleActor* CVDActor = Cast<AChaosVDParticleActor>(Actor.Get()))
-	{
-		if (bNewVisibility)
-		{
-			CVDActor->RemoveHiddenFlag(EChaosVDHideParticleFlags::HiddenBySceneOutliner);
-		}
-		else
-		{
-			CVDActor->AddHiddenFlag(EChaosVDHideParticleFlags::HiddenBySceneOutliner);
-		}
-	}
-	else
-	{
-		FActorTreeItem::OnVisibilityChanged(bNewVisibility);
-	}
-}
-
-void FChaosVDActorTreeItem::UpdateDisplayString()
-{
-	if (AChaosVDParticleActor* CVDActor = Cast<AChaosVDParticleActor>(Actor.Get()))
-	{
-		if (TSharedPtr<const FChaosVDParticleDataWrapper> ParticleData = CVDActor->GetParticleData())
-		{
-			const bool bHasDebugName = !ParticleData->DebugName.IsEmpty();
-			DisplayString = bHasDebugName ? ParticleData->DebugName : TEXT("Unnamed Particle - ID : ") + FString::FromInt(ParticleData->ParticleIndex);
-		}
-	}
-	else
-	{
-		FActorTreeItem::UpdateDisplayString();
-	}
-}
-
-TUniquePtr<FChaosVDOutlinerHierarchy> FChaosVDOutlinerHierarchy::Create(ISceneOutlinerMode* Mode, const TWeakObjectPtr<UWorld>& World)
-{
-	FChaosVDOutlinerHierarchy* Hierarchy = new FChaosVDOutlinerHierarchy(Mode, World);
-
-	Create_Internal(Hierarchy, World);
-
-	return TUniquePtr<FChaosVDOutlinerHierarchy>(Hierarchy);
-}
-
-
-FSceneOutlinerTreeItemPtr FChaosVDOutlinerHierarchy::CreateItemForActor(AActor* InActor, bool bForce) const
-{
-	return Mode->CreateItemFor<FChaosVDActorTreeItem>(InActor, bForce);
-}
-
-FChaosVDWorldOutlinerMode::FChaosVDWorldOutlinerMode(const FActorModeParams& InModeParams, TWeakPtr<FChaosVDScene> InScene, TWeakPtr<FChaosVDPlaybackController> InPlaybackController)
-	: FActorMode(InModeParams),
-	CVDScene(InScene),
-	PlaybackController(InPlaybackController)
+FChaosVDWorldOutlinerMode::FChaosVDWorldOutlinerMode(const UE::Editor::Outliner::FTedsOutlinerParams& InModeParams, TWeakPtr<FChaosVDScene> InScene, TWeakPtr<FChaosVDPlaybackController> InPlaybackController)
+	: FTedsOutlinerMode(InModeParams)
+	, CVDScene(InScene)
+	, PlaybackController(InPlaybackController)
 {
 	TSharedPtr<FChaosVDScene> ScenePtr = CVDScene.Pin();
 	if (!ensure(ScenePtr.IsValid()))
@@ -142,18 +123,69 @@ FChaosVDWorldOutlinerMode::FChaosVDWorldOutlinerMode(const FActorModeParams& InM
 		return;
 	}
 
-	ScenePtr->OnActorActiveStateChanged().AddRaw(this, &FChaosVDWorldOutlinerMode::HandleActorActiveStateChanged);
-	ScenePtr->OnActorLabelChanged().AddRaw(this, &FChaosVDWorldOutlinerMode::HandleActorLabelChanged);
+	if (SceneOutliner)
+	{
+		TAttribute<bool> ConditionalEnabledAttribute;
+		ConditionalEnabledAttribute.BindRaw(this, &FChaosVDWorldOutlinerMode::CanPopulate);
 
+		SceneOutliner->SetEnabled(ConditionalEnabledAttribute);
+	}
+	
 	RegisterSelectionSetObject(ScenePtr->GetElementSelectionSet());
+
+	if (UE::Editor::DataStorage::ICoreProvider* DataStorage = TedsOutlinerImpl ? TedsOutlinerImpl->GetStorage() : nullptr)
+	{
+		using namespace UE::Editor::DataStorage;
+		using namespace UE::Editor::DataStorage::Queries;
+		using namespace UE::Editor::Outliner;
+
+		FQueryDescription RowAdditionQueryDescription =
+			Select(
+				TEXT("Add CVD Row to Outliner"),
+				FObserver::OnAdd<FChaosVDActiveObjectTag>().SetExecutionMode(EExecutionMode::GameThread),
+				[this](IQueryContext& Context, RowHandle Row)
+				{
+					RowsPendingAddition.Emplace(Row);
+					RowsPendingRemoval.Remove(Row);
+				})
+			.Compile();
+
+		CustomRowAdditionQueryHandle = DataStorage->RegisterQuery(MoveTemp(RowAdditionQueryDescription));
+	
+		// Row to track removal of rows from the Outliner
+		FQueryDescription RowRemovalQueryDescription =
+			Select(
+					TEXT("Remove CVD Row from Outliner"),
+					FObserver::OnRemove<FChaosVDActiveObjectTag>().SetExecutionMode(EExecutionMode::GameThread),
+					[this](IQueryContext& Context, RowHandle Row)
+					{
+						RowsPendingAddition.Remove(Row);
+						RowsPendingRemoval.Emplace(Row);
+					})
+				.Compile();
+
+		CustomRowRemovalQueryHandle = DataStorage->RegisterQuery(MoveTemp(RowRemovalQueryDescription));
+
+		// Use TEDS' update instead of a regular tick to make sure all processors have run and the data is correct
+		DataStorage->OnUpdateCompleted().AddRaw(this, &FChaosVDWorldOutlinerMode::OnDataStorageUpdateCompleted);
+	}
+
 }
 
 FChaosVDWorldOutlinerMode::~FChaosVDWorldOutlinerMode()
 {
-	if (TSharedPtr<FChaosVDScene> ScenePtr = CVDScene.Pin())
+	if (SceneOutliner)
 	{
-		ScenePtr->OnActorActiveStateChanged().RemoveAll(this);
-		ScenePtr->OnActorLabelChanged().RemoveAll(this);
+		TAttribute<bool> EmptyConditionalEnabledAttribute;
+		SceneOutliner->SetEnabled(EmptyConditionalEnabledAttribute);
+	}
+
+	if (UE::Editor::DataStorage::ICoreProvider* DataStorage = TedsOutlinerImpl ? TedsOutlinerImpl->GetStorage() : nullptr)
+	{
+		DataStorage->UnregisterQuery(CustomRowAdditionQueryHandle);
+		DataStorage->UnregisterQuery(CustomRowRemovalQueryHandle);
+		
+		DataStorage->OnUpdateCompleted().RemoveAll(this);
 	}
 }
 
@@ -170,18 +202,24 @@ void FChaosVDWorldOutlinerMode::OnItemSelectionChanged(FSceneOutlinerTreeItemPtr
 		return;
 	}
 
-	TArray<AActor*> OutlinerSelectedActors = Selection.GetData<AActor*>(SceneOutliner::FActorSelector());
+	using namespace Chaos::VD::TypedElementDataUtil;
 
-	if (const UTypedElementSelectionSet* SelectionSet = GetSelectionSetObject())
+	TArray<FChaosVDSceneParticle*> OutlinerSelectedParticles = Selection.GetData<FChaosVDSceneParticle*>(FChaosVDParticleOutlinerSelector());
+	if (!OutlinerSelectedParticles.IsEmpty())
 	{
-		TArray<AActor*> SceneSelectedActors = SelectionSet->GetSelectedObjects<AActor>();
-		ensureMsgf(SceneSelectedActors.Num() < 2, TEXT("Multi Selection is not supported, but [%d] Actors are selected... Choosing the first one"), SceneSelectedActors.Num());
-
-		AActor* SelectedActor = OutlinerSelectedActors.IsEmpty() ? nullptr : OutlinerSelectedActors[0];
-
-		// If the actor ptr is null, the selection will be cleared
-		ScenePtr->SetSelectedObject(SelectedActor);
+		ScenePtr->SetSelected(AcquireTypedElementHandleForStruct(OutlinerSelectedParticles[0], true));
+		return;
 	}
+
+	TArray<AActor*> OutlinerSelectedActors = Selection.GetData<AActor*>(FChaosVDActorOutlinerSelector());
+	
+	if (!OutlinerSelectedActors.IsEmpty())
+	{
+		ScenePtr->SetSelected(UEngineElementsLibrary::AcquireEditorActorElementHandle(OutlinerSelectedActors[0]));
+		return;
+	}
+
+	ScenePtr->SetSelected(FTypedElementHandle());
 }
 
 void FChaosVDWorldOutlinerMode::OnItemDoubleClick(FSceneOutlinerTreeItemPtr Item)
@@ -192,75 +230,20 @@ void FChaosVDWorldOutlinerMode::OnItemDoubleClick(FSceneOutlinerTreeItemPtr Item
 		return;
 	}
 
-	if (const FActorTreeItem* ActorItem = Item->CastTo<FActorTreeItem>())
+	if (FChaosVDSceneParticle* ParticleInstance = Chaos::VD::SceneOutlinerUtils::Private::GetParticleInstanceFromOutlinerItem(Item))
 	{
-		if (AActor* Actor = ActorItem->Actor.Get())
-		{
-			ScenePtr->OnFocusRequest().Broadcast(Actor->GetComponentsBoundingBox(false));
-		}
+		ScenePtr->OnFocusRequest().Broadcast(ParticleInstance->GetBoundingBox());
 	}
-}
-
-void FChaosVDWorldOutlinerMode::ProcessPendingHierarchyEvents()
-{
-	const double StartTimeSeconds = FPlatformTime::Seconds();
-	double CurrentTimeSpentSeconds = 0.0;
-	int32 CurrentEventProcessedNum = 0;
-
-	constexpr double MaxUpdateBudgetSeconds = 0.002;
-
-	for (TMap<FSceneOutlinerTreeItemID, FSceneOutlinerHierarchyChangedData>::TIterator RemoveIterator = PendingOutlinerEventsMap.CreateIterator(); RemoveIterator; ++RemoveIterator)
+	else if (AActor* ActorItem = Chaos::VD::SceneOutlinerUtils::Private::GetActorFromOutlinerItem(Item))
 	{
-		if (CurrentTimeSpentSeconds > MaxUpdateBudgetSeconds)
-		{
-			return;
-		}
-
-		// Only check the budget every 5 tasks as Getting the current time is a syscall and it is not free
-		if (CurrentEventProcessedNum % 5 == 0)
-		{
-			CurrentTimeSpentSeconds += FPlatformTime::Seconds() - StartTimeSeconds;
-		}
-
-		FSceneOutlinerHierarchyChangedData& HierarchyChangedData = RemoveIterator->Value;
-
-		if (Chaos::VisualDebugger::Cvars::bPurgeInvalidOutlinerItemsBeforeBroadcast && HierarchyChangedData.Type == FSceneOutlinerHierarchyChangedData::Added)
-		{ 
-			HierarchyChangedData.Items.RemoveAllSwap([](const FSceneOutlinerTreeItemPtr& SceneOutlinerItemPtr)
-			{
-				return !SceneOutlinerItemPtr || !SceneOutlinerItemPtr->IsValid();
-			});
-		}
-
-		Hierarchy->OnHierarchyChanged().Broadcast(HierarchyChangedData);
-		RemoveIterator.RemoveCurrent();
-		CurrentEventProcessedNum++;
+		ScenePtr->OnFocusRequest().Broadcast(ActorItem->GetComponentsBoundingBox(false));
 	}
-}
-
-bool FChaosVDWorldOutlinerMode::Tick(float DeltaTime)
-{
-	ProcessPendingHierarchyEvents();
-	return true;
-}
-
-TUniquePtr<ISceneOutlinerHierarchy> FChaosVDWorldOutlinerMode::CreateHierarchy()
-{
-	TUniquePtr<FChaosVDOutlinerHierarchy> ActorHierarchy = FChaosVDOutlinerHierarchy::Create(this, RepresentingWorld);
-
-	ActorHierarchy->SetShowingComponents(!bHideComponents);
-	ActorHierarchy->SetShowingOnlyActorWithValidComponents(!bHideComponents && bHideActorWithNoComponent);
-	ActorHierarchy->SetShowingLevelInstances(!bHideLevelInstanceHierarchy);
-	ActorHierarchy->SetShowingUnloadedActors(!bHideUnloadedActors);
-	ActorHierarchy->SetShowingEmptyFolders(!bHideEmptyFolders);
-	
-	return ActorHierarchy;
 }
 
 bool FChaosVDWorldOutlinerMode::CanInteract(const ISceneOutlinerTreeItem& Item) const
 {
 	// This option is not supported in CVD yet
-	ensure(!bCanInteractWithSelectableActorsOnly);
+	//ensure(!bCanInteractWithSelectableActorsOnly);
 
 	return true;
 }
@@ -269,97 +252,114 @@ bool FChaosVDWorldOutlinerMode::CanPopulate() const
 {
 	if (TSharedPtr<FChaosVDPlaybackController> PlaybackControllerPtr = PlaybackController.Pin())
 	{
+		const bool bIsContinuousPlayback = PlaybackControllerPtr->IsScrubbingTimeline() || PlaybackControllerPtr->IsPlaying();
+
+		if (!bIsContinuousPlayback)
+		{
+			return true;
+		}
+
 		// Updating the scene outliner during playback it is very expensive and can tank framerate,
 		// as it need to re-build the hierarchy when things are added in ad removed. So if we are playing we want to pause any updates to the outliner
-		return !PlaybackControllerPtr->IsPlaying();
+		if (const UChaosVDGeneralSettings* GeneralSettings = FChaosVDSettingsManager::Get().GetSettingsObject<UChaosVDGeneralSettings>())
+		{
+			return GeneralSettings->bUpdateSceneOutlinerDuringPlayback && !PlaybackControllerPtr->IsScrubbingTimeline();
+		}
+
+		return false;	
 	}
+
 	return true;
-}
-
-void FChaosVDWorldOutlinerMode::EnqueueAndCombineHierarchyEvent(const FSceneOutlinerTreeItemID& ItemID, const FSceneOutlinerHierarchyChangedData& EnventToProcess)
-{
-	if (FSceneOutlinerHierarchyChangedData* EventData = PendingOutlinerEventsMap.Find(ItemID))
-	{
-		*EventData = EnventToProcess;
-	}
-	else
-	{
-		PendingOutlinerEventsMap.Add(ItemID, EnventToProcess);
-	}	
-}
-void FChaosVDWorldOutlinerMode::HandleActorLabelChanged(AChaosVDParticleActor* ChangedActor)
-{
-	if (!ensure(ChangedActor))
-	{
-		return;
-	}
-
-	if (IsActorDisplayable(ChangedActor) && RepresentingWorld.Get() == ChangedActor->GetWorld())
-	{
-		// Force create the item otherwise the outliner may not be notified of a change to the item if it is filtered out
-		if (FSceneOutlinerTreeItemPtr Item = CreateItemFor<FChaosVDActorTreeItem>(ChangedActor, true))
-		{
-			SceneOutliner->OnItemLabelChanged(Item);
-		}
-	}
-}
-
-void FChaosVDWorldOutlinerMode::HandleActorActiveStateChanged(AChaosVDParticleActor* ChangedActor)
-{
-	if (!ChangedActor)
-	{
-		return;
-	}
-
-	if (Hierarchy.IsValid())
-	{
-		FSceneOutlinerHierarchyChangedData EventData;
-
-		if (ChangedActor->IsActive())
-		{
-			EventData.Type = FSceneOutlinerHierarchyChangedData::Added;
-			EventData.Items.Emplace(CreateItemFor<FChaosVDActorTreeItem>(ChangedActor));
-		}
-		else
-		{
-			EventData.ItemIDs.Emplace(ChangedActor);
-			EventData.Type = FSceneOutlinerHierarchyChangedData::Removed;
-		}
-
-		// There is currently a bug in the Scene Outliner where if opposite events happen multiple times within the same tick, the last ones get dropped
-		// (UE-193877). As our current use case is fairly simple, as a workaround we can just queue the events and process them once per frame
-		// Only taking into account only the last requested event for each item.
-		// Keeping this behind a cvar enabled by default so when the Scene Outliner bug is fixed, we can test it easily.
-		if (Chaos::VisualDebugger::Cvars::bQueueAndCombineSceneOutlinerEvent)
-		{
-			EnqueueAndCombineHierarchyEvent(ChangedActor, EventData);
-		}
-		else
-		{
-			Hierarchy->OnHierarchyChanged().Broadcast(EventData);
-		}
-	}
 }
 
 void FChaosVDWorldOutlinerMode::HandlePostSelectionChange(const UTypedElementSelectionSet* ChangesSelectionSet)
 {
-	TArray<AActor*> SelectedActors = ChangesSelectionSet->GetSelectedObjects<AActor>();
+	TArray<FTypedElementHandle> SelectedParticlesHandles = ChangesSelectionSet->GetSelectedElementHandles(UChaosVDSelectionInterface::StaticClass());
 
-	if (SelectedActors.Num() > 0)
+	if (SelectedParticlesHandles.Num() > 0)
 	{
 		// We don't support multi selection yet
-		ensure(SelectedActors.Num() == 1);
-		AActor* SelectedActor = SelectedActors[0];
+		ensure(SelectedParticlesHandles.Num() == 1);
 		
-		if (FSceneOutlinerTreeItemPtr TreeItem = SceneOutliner->GetTreeItem(SelectedActor, false))
+		using namespace UE::Editor::DataStorage;
+		using namespace Chaos::VD::TypedElementDataUtil;
+		
+		RowHandle RowHandle = InvalidRowHandle;
+	
+		if (const FChaosVDSceneParticle* Particle = GetStructDataFromTypedElementHandle<FChaosVDSceneParticle>(SelectedParticlesHandles[0]))
+		{
+			RowHandle = Particle->GetTedsRowHandle();
+		}
+		else if (const ICompatibilityProvider* Compatibility = GetDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
+		{
+			RowHandle = Compatibility->FindRowWithCompatibleObject(ActorElementDataUtil::GetActorFromHandle(SelectedParticlesHandles[0]));
+		}
+
+		// Add a selection column in TEDS
+		TedsOutlinerImpl->SetSelection({ RowHandle });
+
+		if (FSceneOutlinerTreeItemPtr TreeItem = SceneOutliner->GetTreeItem(RowHandle, true))
 		{
 			SceneOutliner->ScrollItemIntoView(TreeItem);
-			SceneOutliner->SetItemSelection(TreeItem, true, ESelectInfo::Direct);
+		}
+	}
+}
+
+void FChaosVDWorldOutlinerMode::ProcessPendingActionsList(double TimeBudgetInSeconds, TSet<UE::Editor::DataStorage::RowHandle>& PendingItemsToProcess, EPendingOperationType Type)
+{
+	if (!TedsOutlinerImpl)
+	{
+		return;
+	}
+
+	const double StartTimeSeconds = FPlatformTime::Seconds();
+	double CurrentTimeSpentSeconds = 0.0;
+	int32 CurrentTasksProcessedNum = 0;
+
+	FSceneOutlinerHierarchyChangedData EventData;
+	EventData.Type = Type == EPendingOperationType::Add ? FSceneOutlinerHierarchyChangedData::Added : FSceneOutlinerHierarchyChangedData::Removed;
+
+	for (TSet<UE::Editor::DataStorage::RowHandle>::TIterator PendingItemsIDIterator(PendingItemsToProcess); PendingItemsIDIterator; ++PendingItemsIDIterator)
+	{
+		// Only check the budget every 5 tasks as Getting the current time is a syscall and it is not free
+		if (CurrentTasksProcessedNum % 5 == 0)
+		{
+			CurrentTimeSpentSeconds += FPlatformTime::Seconds() - StartTimeSeconds;
+
+			if (CurrentTimeSpentSeconds > TimeBudgetInSeconds)
+			{
+				break;
+			}
+		}
+
+		if (Type == EPendingOperationType::Add)
+		{
+			EventData.Items.Add(CreateItemFor<UE::Editor::Outliner::FTedsOutlinerTreeItem>(UE::Editor::Outliner::FTedsOutlinerTreeItem(*PendingItemsIDIterator, TedsOutlinerImpl.ToSharedRef())));
+			
 		}
 		else
 		{
-			UE_LOG(LogChaosVDEditor, Verbose, TEXT("Selected actor is not in the outliner. It might be filtered out"))	
+			EventData.ItemIDs.Add(*PendingItemsIDIterator);
 		}
+
+		PendingItemsIDIterator.RemoveCurrent();
+		CurrentTasksProcessedNum++;
+	}
+
+	GetHierarchy()->OnHierarchyChanged().Broadcast(MoveTemp(EventData));
+}
+
+void FChaosVDWorldOutlinerMode::OnDataStorageUpdateCompleted()
+{
+	if (!CanPopulate())
+	{
+		SceneOutliner->SetNextUIRefreshDelay(1.0f);
+	}
+	else
+	{
+		constexpr double TimeBudgetInSeconds = 0.002;
+		ProcessPendingActionsList(TimeBudgetInSeconds, RowsPendingAddition, EPendingOperationType::Add);
+		ProcessPendingActionsList(TimeBudgetInSeconds, RowsPendingRemoval, EPendingOperationType::Remove);
 	}
 }
 

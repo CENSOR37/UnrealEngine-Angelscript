@@ -159,6 +159,7 @@ public:
 	 * \p InCacheSyncFunc callback invoked from \c PullFromPhysicsState().
 	 * \p InFinalSyncFunc callback invoked from \c SyncBeforeDestory().
 	 */
+	UE_DEPRECATED(5.6, "Use the constructor that use a shared ref  for the game thread collection")
 	CHAOS_API FGeometryCollectionPhysicsProxy(
 		UObject* InOwner, 
 		FGeometryDynamicCollection& GameThreadCollection,
@@ -167,6 +168,16 @@ public:
 		FCollisionFilterData InQueryFilter,
 		FGuid InCollectorGuid = FGuid::NewGuid(),
 		const Chaos::EMultiBufferMode BufferMode=Chaos::EMultiBufferMode::TripleGuarded);
+
+	CHAOS_API FGeometryCollectionPhysicsProxy(
+		UObject* InOwner,
+		TSharedRef<FGeometryDynamicCollection> GameThreadCollection,
+		const FSimulationParameters& SimulationParameters,
+		FCollisionFilterData InSimFilter,
+		FCollisionFilterData InQueryFilter,
+		FGuid InCollectorGuid = FGuid::NewGuid(),
+		const Chaos::EMultiBufferMode BufferMode = Chaos::EMultiBufferMode::TripleGuarded);
+
 	CHAOS_API virtual ~FGeometryCollectionPhysicsProxy();
 
 	/**
@@ -285,8 +296,8 @@ public:
 
 	// set the world transform ( this needs to be called on the game thread ) 
 	CHAOS_API void SetWorldTransform_External(const FTransform& WorldTransform);
-	CHAOS_API const FTransform& GetPreviousWorldTransform_External() const { return PreviousWorldTransform_External; }
-	CHAOS_API const FTransform& GetWorldTransform_External() { return WorldTransform_External; }
+	const FTransform& GetPreviousWorldTransform_External() const { return PreviousWorldTransform_External; }
+	const FTransform& GetWorldTransform_External() { return WorldTransform_External; }
 
 	// todo(chaos): Remove this and move to a cook time approach of the SM data based on the GC property
 	// Set whether the GC should be using collision from the Static Mesh or the GC itself for game thread traces ( this needs to be called on the game thread )
@@ -560,8 +571,8 @@ public:
 
 	int32 GetFromParticleToTransformIndex(int32 Index) const { check(FromParticleToTransformIndex.IsValidIndex(Index));  return FromParticleToTransformIndex[Index]; }
 
-	CHAOS_API bool GetSkipChildToParentUpdateWhenInClusterUnion() const { return bSkipChildToParentUpdateWhenInClusterUnion; };
-	CHAOS_API void SetSkipChildToParentUpdateWhenInClusterUnion(bool bValue) { bSkipChildToParentUpdateWhenInClusterUnion = bValue; };
+	bool GetSkipChildToParentUpdateWhenInClusterUnion() const { return bSkipChildToParentUpdateWhenInClusterUnion; };
+	void SetSkipChildToParentUpdateWhenInClusterUnion(bool bValue) { bSkipChildToParentUpdateWhenInClusterUnion = bValue; };
 
 protected:
 
@@ -747,7 +758,8 @@ private:
 	// uses the data, but at the start of the simulation the PhysicsThreadCollection
 	// is a deep copy from the GameThreadCollection. 
 	FGeometryDynamicCollection PhysicsThreadCollection;
-	FGeometryDynamicCollection& GameThreadCollection;
+	FGeometryDynamicCollection& GameThreadCollection; // now initialize from the SharedRef passed in the constructor 
+	const TSharedPtr<FGeometryDynamicCollection> GameThreadCollectionSharedPtr; // shoul dnever be null
 
 	// Currently this is using triple buffers for game-physics and 
 	// physics-game thread communication, but not for any reason other than this 
@@ -762,7 +774,8 @@ private:
 
 	TUniquePtr<FProxyInterpolationBase> InterpolationData;
 
-	/** Get or create a derived FProxyInterpolationBase that handles error corrections */
+public:
+	/** Get or create a derived FProxyInterpolationBase that handles render interpolation error corrections */
 	template<typename ErrorDataType>
 	ErrorDataType* GetOrCreateErrorInterpolationData()
 	{
@@ -778,6 +791,7 @@ private:
 		return static_cast<ErrorDataType*>(InterpolationData.Get());
 	}
 
+private:
 #if WITH_EDITORONLY_DATA
 	// this is used as a unique ID when collecting data from runtime
 	FGuid CollectorGuid;

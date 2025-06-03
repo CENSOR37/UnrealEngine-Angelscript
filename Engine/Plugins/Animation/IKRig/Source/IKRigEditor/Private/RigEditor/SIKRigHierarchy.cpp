@@ -3,7 +3,7 @@
 #include "RigEditor/SIKRigHierarchy.h"
 
 #include "Rig/IKRigProcessor.h"
-#include "Rig/Solvers/IKRigSolver.h"
+#include "Rig/Solvers/IKRigSolverBase.h"
 #include "Engine/SkeletalMesh.h"
 #include "IPersonaToolkit.h"
 #include "SKismetInspector.h"
@@ -39,19 +39,20 @@ void FIKRigTreeElement::RequestRename()
 	OnRenameRequested.ExecuteIfBound();
 }
 
-TWeakObjectPtr< UObject > FIKRigTreeElement::GetObject() const
+void FIKRigTreeElement::GetStruct(const UScriptStruct*& OutType, uint8*& OutMemory) const
 {
 	const TSharedPtr<FIKRigEditorController>& Controller = EditorController.Pin();
 	if (!Controller.IsValid())
 	{
-		return nullptr; 
+		return; 
 	}
 
 	if (Controller->AssetController == nullptr)
 	{
-		return nullptr;
+		return;
 	}
 
+	/* TODO
 	switch(ElementType)
 	{
 	case IKRigTreeElementType::BONE:
@@ -65,13 +66,13 @@ TWeakObjectPtr< UObject > FIKRigTreeElement::GetObject() const
 	case IKRigTreeElementType::GOAL:
 		return Controller->AssetController->GetGoal(GoalName);
 	case IKRigTreeElementType::SOLVERGOAL:
-		if (const UIKRigSolver* SolverWithEffector = Controller->AssetController->GetSolverAtIndex(EffectorIndex))
+		if (const FIKRigSolverBase* SolverWithEffector = Controller->AssetController->GetSolverAtIndex(EffectorIndex))
 		{
-			return SolverWithEffector->GetGoalSettings(EffectorGoalName);
+			return nullptr; // TODO SolverWithEffector->GetGoalSettings(EffectorGoalName);
 		}
 	default:
 		return nullptr;
-	}
+	}*/
 }
 
 FName FIKRigTreeElement::GetChainName() const
@@ -272,7 +273,7 @@ TSharedRef<SWidget> SIKRigSkeletonRow::GenerateWidgetForColumn(const FName& Colu
 	{
 		const FName ChainName = WeakTreeElement.Pin()->GetChainName();
 		const FText ChainText = (ChainName == NAME_None) ? FText::FromString("") : FText::FromName(ChainName);
-		const FSlateFontInfo Font = ChainName != "(Retarget Root)" ? FAppStyle::Get().GetFontStyle("NormalFont") : FAppStyle::Get().GetFontStyle("BoldFont");
+		const FSlateFontInfo Font = ChainName != "(Pelvis)" ? FAppStyle::Get().GetFontStyle("NormalFont") : FAppStyle::Get().GetFontStyle("BoldFont");
 		
 		TSharedPtr< SHorizontalBox > RowBox;
 		SAssignNew(RowBox, SHorizontalBox)
@@ -395,6 +396,8 @@ void SIKRigHierarchy::Construct(const FArguments& InArgs, TSharedRef<FIKRigEdito
 		.AutoHeight()
 		[
 			SNew(SHorizontalBox)
+			.Visibility_Lambda([this](){return IsSkeletonLoaded() ? EVisibility::Visible : EVisibility::Collapsed; })
+			
 			+SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
@@ -434,11 +437,33 @@ void SIKRigHierarchy::Construct(const FArguments& InArgs, TSharedRef<FIKRigEdito
 				]
 			]
 		]
+
+    	+ SVerticalBox::Slot()
+		.AutoHeight()
+		.VAlign(VAlign_Top)
+		[
+			SNew(SHorizontalBox)
+			.Visibility_Lambda([this](){return IsSkeletonLoaded() ? EVisibility::Collapsed : EVisibility::Visible; })
+
+			+ SHorizontalBox::Slot()
+			.VAlign(VAlign_Center)
+			.MaxWidth(180.0f)
+			.Padding(3.0f, 1.0f)
+			[
+				SNew(SButton)
+				.ButtonStyle(FAppStyle::Get(), "FlatButton.Success")
+				.ForegroundColor(FLinearColor::White)
+				.OnClicked(FOnClicked::CreateSP(this, &SIKRigHierarchy::OnImportSkeletonClicked))
+				.Text(LOCTEXT("ImportSkeletonLabel", "Import Hierarchy"))
+				.IsEnabled_Lambda([this](){ return !IsSkeletonLoaded(); })
+			]
+		]
 		
         +SVerticalBox::Slot()
         .Padding(0.0f, 0.0f)
         [
             SNew(SBorder)
+        	.Visibility_Lambda([this](){return IsSkeletonLoaded() ? EVisibility::Visible : EVisibility::Collapsed; })
             .Padding(2.0f)
             .BorderImage(FAppStyle::GetBrush("SCSEditor.TreePanel"))
             [
@@ -635,13 +660,13 @@ bool SIKRigHierarchy::IsElementConnectedToSolver(TWeakPtr<FIKRigTreeElement> InT
 {
 	const UIKRigController* AssetController = EditorController.Pin()->AssetController;
 	const TSharedPtr<FIKRigTreeElement> TreeElement = InTreeElement.Pin();
+	const FIKRigSolverBase* Solver = AssetController->GetSolverAtIndex(SolverIndex);
 	
-	if (!AssetController->GetSolverArray().IsValidIndex(SolverIndex))
+	if (!Solver)
 	{
 		return false; // not a valid solver index
 	}
-
-	const UIKRigSolver* Solver = AssetController->GetSolverAtIndex(SolverIndex);
+	
 	if (TreeElement->ElementType == IKRigTreeElementType::BONE)
 	{
 		// is this bone affected by this solver?
@@ -651,7 +676,7 @@ bool SIKRigHierarchy::IsElementConnectedToSolver(TWeakPtr<FIKRigTreeElement> InT
 	if (TreeElement->ElementType == IKRigTreeElementType::BONE_SETTINGS)
 	{
 		// is this bone setting belonging to the solver?
-		return (Solver->GetBoneSetting(TreeElement->BoneSettingBoneName) != nullptr);
+		return Solver->HasSettingsOnBone(TreeElement->BoneSettingBoneName);
 	}
 
 	if (TreeElement->ElementType == IKRigTreeElementType::GOAL)
@@ -699,6 +724,42 @@ bool SIKRigHierarchy::IsElementExcludedBone(TWeakPtr<FIKRigTreeElement> TreeElem
 	return AssetController->GetBoneExcluded(TreeElement.Pin()->BoneName);
 }
 
+bool SIKRigHierarchy::IsSkeletonLoaded() const
+{
+	const UIKRigController* AssetController = EditorController.Pin()->AssetController;
+	return AssetController->GetAsset()->GetPreviewMesh() != nullptr;
+}
+
+FReply SIKRigHierarchy::OnImportSkeletonClicked() const
+{
+	TSharedPtr<FStructOnScope> StructToDisplay = MakeShareable(new FStructOnScope(FIKRigHierarchyImportSettings::StaticStruct(), (uint8*)&ImportSettings));
+
+	TSharedRef<SKismetInspector> KismetInspector = SNew(SKismetInspector);
+	KismetInspector->ShowSingleStruct(StructToDisplay);
+
+	SGenericDialogWidget::FArguments DialogArguments;
+	DialogArguments.OnOkPressed_Lambda([this] ()
+	{
+		if (ImportSettings.Mesh == nullptr)
+		{
+			return;
+		}
+
+		FIKRigEditorController* Controller = EditorController.Pin().Get();
+		if (!Controller)
+		{
+			return;
+		}
+
+		Controller->AssetController->SetSkeletalMesh(ImportSettings.Mesh);
+	});
+
+	constexpr bool bAsModalDialog = false;
+	SGenericDialogWidget::OpenDialog(LOCTEXT("IKRigHierarchyImport", "Import Hierarchy"), KismetInspector, DialogArguments, bAsModalDialog);
+
+	return FReply::Handled();
+}
+
 void SIKRigHierarchy::BindCommands()
 {
 	const FIKRigSkeletonCommands& Commands = FIKRigSkeletonCommands::Get();
@@ -719,7 +780,7 @@ void SIKRigHierarchy::BindCommands()
         FExecuteAction::CreateSP(this, &SIKRigHierarchy::HandleDisconnectGoalFromSolver),
         FCanExecuteAction::CreateSP(this, &SIKRigHierarchy::CanDisconnectGoalFromSolvers));
 
-	CommandList->MapAction(Commands.SetRootBoneOnSolver,
+	CommandList->MapAction(Commands.SetStartBoneOnSolver,
         FExecuteAction::CreateSP(this, &SIKRigHierarchy::HandleSetRootBoneOnSolvers),
         FCanExecuteAction::CreateSP(this, &SIKRigHierarchy::CanSetRootBoneOnSolvers));
 
@@ -749,13 +810,13 @@ void SIKRigHierarchy::BindCommands()
 		FExecuteAction::CreateSP(this, &SIKRigHierarchy::HandleNewRetargetChain),
 		FCanExecuteAction::CreateSP(this, &SIKRigHierarchy::CanAddNewRetargetChain));
 
-	CommandList->MapAction(Commands.SetRetargetRoot,
+	CommandList->MapAction(Commands.SetPelvis,
 		FExecuteAction::CreateSP(this, &SIKRigHierarchy::HandleSetRetargetRoot),
-		FCanExecuteAction::CreateSP(this, &SIKRigHierarchy::CanSetRetargetRoot));
+		FCanExecuteAction::CreateSP(this, &SIKRigHierarchy::CanSetPelvis));
 
-	CommandList->MapAction(Commands.ClearRetargetRoot,
-		FExecuteAction::CreateSP(this, &SIKRigHierarchy::HandleClearRetargetRoot),
-		FCanExecuteAction::CreateSP(this, &SIKRigHierarchy::CanClearRetargetRoot));
+	CommandList->MapAction(Commands.ClearPelvis,
+		FExecuteAction::CreateSP(this, &SIKRigHierarchy::HandleClearPelvis),
+		FCanExecuteAction::CreateSP(this, &SIKRigHierarchy::CanClearPelvis));
 
 	CommandList->MapAction(Commands.RenameGoal,
 	FExecuteAction::CreateSP(this, &SIKRigHierarchy::HandleRenameGoal),
@@ -787,7 +848,7 @@ void SIKRigHierarchy::FillContextMenu(FMenuBuilder& MenuBuilder)
 	MenuBuilder.EndSection();
 
 	MenuBuilder.BeginSection("BoneSettings", LOCTEXT("BoneSettingsOperations", "Bone Settings"));
-	MenuBuilder.AddMenuEntry(Actions.SetRootBoneOnSolver);
+	MenuBuilder.AddMenuEntry(Actions.SetStartBoneOnSolver);
 	MenuBuilder.AddMenuEntry(Actions.SetEndBoneOnSolver);
 	MenuBuilder.AddMenuEntry(Actions.AddBoneSettings);
 	MenuBuilder.AddMenuEntry(Actions.RemoveBoneSettings);
@@ -799,8 +860,8 @@ void SIKRigHierarchy::FillContextMenu(FMenuBuilder& MenuBuilder)
 	MenuBuilder.EndSection();
 
 	MenuBuilder.BeginSection("Retargeting", LOCTEXT("RetargetingOperations", "Retargeting"));
-	MenuBuilder.AddMenuEntry(Actions.SetRetargetRoot);
-	MenuBuilder.AddMenuEntry(Actions.ClearRetargetRoot);
+	MenuBuilder.AddMenuEntry(Actions.SetPelvis);
+	MenuBuilder.AddMenuEntry(Actions.ClearPelvis);
 	MenuBuilder.AddMenuEntry(Actions.NewRetargetChain);
 	MenuBuilder.EndSection();
 }
@@ -999,7 +1060,7 @@ void SIKRigHierarchy::HandleSetRootBoneOnSolvers()
 	int32 SolverToShow = 0;
 	for (const TSharedPtr<FSolverStackElement>& Solver : SelectedSolvers)
 	{
-		AssetController->SetRootBone(RootBoneName, Solver->IndexInStack);
+		AssetController->SetStartBone(RootBoneName, Solver->IndexInStack);
 		SolverToShow = Solver->IndexInStack;
 	}
 
@@ -1032,7 +1093,7 @@ bool SIKRigHierarchy::CanSetRootBoneOnSolvers()
 	Controller->GetSelectedSolvers(SelectedSolvers);
 	for (const TSharedPtr<FSolverStackElement>& Solver : SelectedSolvers)
 	{
-		if (AssetController->GetSolverAtIndex(Solver->IndexInStack)->RequiresRootBone())
+		if (AssetController->GetSolverAtIndex(Solver->IndexInStack)->UsesStartBone())
 		{
 			return true;
 		}
@@ -1094,7 +1155,7 @@ bool SIKRigHierarchy::CanSetEndBoneOnSolvers() const
 	Controller->GetSelectedSolvers(SelectedSolvers);
 	for (const TSharedPtr<FSolverStackElement>& Solver : SelectedSolvers)
 	{
-		if (AssetController->GetSolverAtIndex(Solver->IndexInStack)->RequiresEndBone())
+		if (AssetController->GetSolverAtIndex(Solver->IndexInStack)->UsesEndBone())
 		{
 			return true;
 		}
@@ -1361,18 +1422,18 @@ void SIKRigHierarchy::HandleSetRetargetRoot()
 		return;
 	}
 
-	// set the first selected bone as the retarget root
+	// set the first selected bone as the pelvis
 	Controller->AssetController->SetRetargetRoot(SelectedBones[0]->BoneName);
 }
 
-bool SIKRigHierarchy::CanSetRetargetRoot()
+bool SIKRigHierarchy::CanSetPelvis()
 {
 	TArray<TSharedPtr<FIKRigTreeElement>> SelectedBones;
 	GetSelectedBones(SelectedBones);
 	return !SelectedBones.IsEmpty();
 }
 
-void SIKRigHierarchy::HandleClearRetargetRoot()
+void SIKRigHierarchy::HandleClearPelvis()
 {
 	const TSharedPtr<FIKRigEditorController> Controller = EditorController.Pin();
 	if (!Controller.IsValid())
@@ -1383,7 +1444,7 @@ void SIKRigHierarchy::HandleClearRetargetRoot()
 	Controller->AssetController->SetRetargetRoot(NAME_None);
 }
 
-bool SIKRigHierarchy::CanClearRetargetRoot()
+bool SIKRigHierarchy::CanClearPelvis()
 {
 	const TSharedPtr<FIKRigEditorController> Controller = EditorController.Pin();
 	if (!Controller.IsValid())
@@ -1659,7 +1720,7 @@ void SIKRigHierarchy::RefreshTreeView(bool IsInitialSetup /*=false*/)
 	const TArray<UIKRigEffectorGoal*>& Goals = AssetController->GetAllGoals();
 	
 	// get all solvers
-	const TArray<UIKRigSolver*>& Solvers = AssetController->GetSolverArray();
+	const TArray<FIKRigSolverBase*> Solvers = AssetController->GetSolverArray();
 	// record bone element indices
 	TMap<FName, int32> BoneTreeElementIndices;
 
@@ -1710,7 +1771,7 @@ void SIKRigHierarchy::RefreshTreeView(bool IsInitialSetup /*=false*/)
 		// create all "Bone Setting" tree elements for this bone
 		for (int32 SolverIndex=0; SolverIndex<Solvers.Num(); ++SolverIndex)
 		{
-			if (!Solvers[SolverIndex]->GetBoneSetting(BoneName))
+			if (!Solvers[SolverIndex]->HasSettingsOnBone(BoneName))
 			{
 				continue;
 			}
@@ -1772,8 +1833,7 @@ void SIKRigHierarchy::RefreshTreeView(bool IsInitialSetup /*=false*/)
 			// add all solver settings connected to this goal
 			for (int32 SolverIndex=0; SolverIndex<Solvers.Num(); ++SolverIndex)
 			{
-				UObject* GoalSettings = AssetController->GetGoalSettingsForSolver(Goal->GoalName, SolverIndex);
-				if (!GoalSettings)
+				if (!AssetController->DoesSolverHaveCustomGoalSettings(Goal->GoalName, SolverIndex))
 				{
 					continue;
 				}

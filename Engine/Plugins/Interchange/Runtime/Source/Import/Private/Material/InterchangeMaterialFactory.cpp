@@ -1,37 +1,45 @@
-// Copyright Epic Games, Inc. All Rights Reserved. 
+// Copyright Epic Games, Inc. All Rights Reserved.
 #include "Material/InterchangeMaterialFactory.h"
 
+#include "Engine/RendererSettings.h"
+#include "Engine/SpecularProfile.h"
 #include "InterchangeAssetImportData.h"
+#include "InterchangeDecalMaterialFactoryNode.h"
 #include "InterchangeImportCommon.h"
 #include "InterchangeImportLog.h"
 #include "InterchangeMaterialFactoryNode.h"
-#include "InterchangeDecalMaterialFactoryNode.h"
 #include "InterchangeShaderGraphNode.h"
 #include "InterchangeSourceData.h"
-#include "InterchangeTextureNode.h"
+#include "InterchangeSparseVolumeTextureFactoryNode.h"
+#include "InterchangeSpecularProfileFactoryNode.h"
 #include "InterchangeTextureFactoryNode.h"
+#include "InterchangeTextureNode.h"
 #include "InterchangeTranslatorBase.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionClearCoatNormalCustomOutput.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionSubstrate.h"
+#include "Materials/MaterialExpressionSwitch.h"
+#include "Materials/MaterialExpressionSwitch.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
-#include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/PackageName.h"
 #include "Nodes/InterchangeBaseNode.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
 #include "Nodes/InterchangeUserDefinedAttribute.h"
+#include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "UObject/ObjectRedirector.h"
-#include "Misc/PackageName.h"
-#include "Engine/RendererSettings.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeMaterialFactory)
 
@@ -48,6 +56,7 @@
 
 namespace UE::Interchange::MaterialFactory::Internal
 {
+	void SetupSpecularProfile(const UInterchangeFactoryBase::FImportAssetObjectParams& Arguments, const UInterchangeFactoryBaseNode* FactoryNode, UObject* MaterialInstanceOrSlabBSDFExpression);
 
 #if WITH_EDITOR
 	/**
@@ -85,7 +94,10 @@ namespace UE::Interchange::MaterialFactory::Internal
 		{
 			// MaterialFuncCall appends the type to the input name when calling GetInputName
 			// and the InputName in FExpressionInput is optional so we'll check both here to be safe
-			if (MaterialExpression.GetInputName(It.Index) == *InputName || It->InputName == *InputName)
+			// Sometimes we have to retrieve the input name as is because some Expressions override it based on different factors and we have no mechanism to keep tracks of it
+			if (MaterialExpression.GetInputName(It.Index) == *InputName ||
+				It->InputName == *InputName ||
+				MaterialExpression.UMaterialExpression::GetInputName(It.Index) == *InputName)
 			{
 				return It.Index;
 			}
@@ -202,7 +214,7 @@ namespace UE::Interchange::MaterialFactory::Internal
 		{
 			check((Material || MaterialFunction) && !(Material && MaterialFunction));
 
-			//We need to put in place a better mechanism for the reimport, for the moment let's delete all material expressions to avoid duplicates	
+			//We need to put in place a better mechanism for the reimport, for the moment let's delete all material expressions to avoid duplicates
 			DeleteAllMaterialExpressions();
 		}
 		UMaterialExpression* CreateExpressionsForNode(const UInterchangeMaterialExpressionFactoryNode& ExpressionNode)
@@ -219,6 +231,29 @@ namespace UE::Interchange::MaterialFactory::Internal
 			{
 				return nullptr;
 			}
+
+			// Special Case for MaterialExpressionSwitch, since the inputs are in an array
+			if (MaterialExpression->IsA<UMaterialExpressionSwitch>())
+			{
+				using namespace UE::Interchange::Materials::Standard::Nodes;
+				if (int32 InputCount; ExpressionNode.GetInt32Attribute(Switch::Attributes::InputCount.ToString(), InputCount))
+				{
+					UMaterialExpressionSwitch* MaterialExpressionSwitch = Cast<UMaterialExpressionSwitch>(MaterialExpression);
+					MaterialExpressionSwitch->Inputs.Empty();
+					MaterialExpressionSwitch->Inputs.Reserve(InputCount);
+					for (int32 Index = 0; Index < InputCount; ++Index)
+					{
+						if (FString InputName; ExpressionNode.GetStringAttribute(Switch::Inputs::InputName.ToString() + FString::FromInt(Index), InputName))
+						{
+							MaterialExpressionSwitch->Inputs.Emplace(FSwitchCustomInput{ FName{InputName} });
+						}
+					}
+				}
+			}
+
+			// We store the path of the Material Expression, in order for Pipelines to retrieve them later in the ExecutePostFactoryImport
+			using namespace UE::Interchange::Materials;
+			const_cast<UInterchangeMaterialExpressionFactoryNode*>(&ExpressionNode)->AddStringAttribute(Factory::Expression::Path.ToString(), MaterialExpression->GetPathName());
 
 			Expressions.Add(ExpressionNode.GetUniqueID()) = MaterialExpression;
 
@@ -332,6 +367,10 @@ namespace UE::Interchange::MaterialFactory::Internal
 			{
 				SetupFunctionCallExpression(Arguments, ExpressionNode, FunctionCallExpression);
 			}
+			else if (UMaterialExpressionSubstrateSlabBSDF* SlabBSDFExpression = Cast<UMaterialExpressionSubstrateSlabBSDF>(MaterialExpression))
+			{
+				SetupSpecularProfile(Arguments, &ExpressionNode, SlabBSDFExpression);
+			}
 
 			return MaterialExpression;
 		}
@@ -384,7 +423,7 @@ namespace UE::Interchange::MaterialFactory::Internal
 	 * @type AssetFactoryType asset factory to use to get the referenced object
 	 * @param NodeContainer container that stores all the nodes
 	 * @param PathString path or UID of a node
-	 * 
+	 *
 	 * @returns the loaded asset if there is any
 	 */
 	template<typename AssetType, typename AssetFactoryType>
@@ -490,21 +529,23 @@ namespace UE::Interchange::MaterialFactory::Internal
 	void UpdateParameterTexture(UMaterialInstance& MaterialInstance, const FString& InputName, const UInterchangeMaterialInstanceFactoryNode& FactoryNode, const UInterchangeBaseNodeContainer& NodeContainer, bool bIsAParameter)
 	{
 		const FName ParameterName = *InputName;
-		UTexture* InstanceValue;
+		UTexture * TextureInstanceValue;
+		USparseVolumeTexture* SparseInstanceValue;
 
-		if (MaterialInstance.GetTextureParameterValue(ParameterName, InstanceValue))
+		if (MaterialInstance.GetTextureParameterValue(ParameterName, TextureInstanceValue))
 		{
 			FString InputValue;
-			const FString InputKey = bIsAParameter ? UInterchangeShaderPortsAPI::MakeInputParameterKey(InputName) : UInterchangeShaderPortsAPI::MakeInputValueKey(InputName);
+			const FString InputKey = bIsAParameter ? UInterchangeShaderPortsAPI::MakeInputParameterKey(InputName)
+												   : UInterchangeShaderPortsAPI::MakeInputValueKey(InputName);
 			if (FactoryNode.GetStringAttribute(InputKey, InputValue))
 			{
-				if (const UInterchangeTextureFactoryNode* TextureFactoryNode = Cast<UInterchangeTextureFactoryNode>(NodeContainer.GetNode(InputValue)))
+				if (const UInterchangeTextureFactoryNode* TextureFactoryNode = Cast<UInterchangeTextureFactoryNode>(NodeContainer.GetFactoryNode(InputValue)))
 				{
 					FSoftObjectPath ReferenceObject;
 					TextureFactoryNode->GetCustomReferenceObject(ReferenceObject);
 					if (UTexture* InputTexture = Cast<UTexture>(ReferenceObject.TryLoad()))
 					{
-						if (InputTexture != InstanceValue)
+						if (InputTexture != TextureInstanceValue)
 						{
 #if WITH_EDITOR
 							if (UMaterialInstanceConstant* MaterialInstanceConstant = Cast<UMaterialInstanceConstant>(&MaterialInstance))
@@ -512,10 +553,41 @@ namespace UE::Interchange::MaterialFactory::Internal
 								MaterialInstanceConstant->SetTextureParameterValueEditorOnly(ParameterName, InputTexture);
 							}
 							else
-#endif // #if WITH_EDITOR
+#endif	  // #if WITH_EDITOR
 							if (UMaterialInstanceDynamic* MaterialInstanceDynamic = Cast<UMaterialInstanceDynamic>(&MaterialInstance))
 							{
 								MaterialInstanceDynamic->SetTextureParameterValue(ParameterName, InputTexture);
+							}
+						}
+					}
+				}
+			}
+		}
+		else if (MaterialInstance.GetSparseVolumeTextureParameterValue(ParameterName, SparseInstanceValue))
+		{
+			FString InputValue;
+			const FString InputKey = bIsAParameter ? UInterchangeShaderPortsAPI::MakeInputParameterKey(InputName)
+												   : UInterchangeShaderPortsAPI::MakeInputValueKey(InputName);
+			if (FactoryNode.GetStringAttribute(InputKey, InputValue))
+			{
+				if (const UInterchangeSparseVolumeTextureFactoryNode* SparseTextureNode = Cast<UInterchangeSparseVolumeTextureFactoryNode>(NodeContainer.GetFactoryNode(InputValue)))
+				{
+					FSoftObjectPath ReferenceObject;
+					SparseTextureNode->GetCustomReferenceObject(ReferenceObject);
+					if (USparseVolumeTexture* InputTexture = Cast<USparseVolumeTexture>(ReferenceObject.TryLoad()))
+					{
+						if (InputTexture != SparseInstanceValue)
+						{
+#if WITH_EDITOR
+							if (UMaterialInstanceConstant* MaterialInstanceConstant = Cast<UMaterialInstanceConstant>(&MaterialInstance))
+							{
+								MaterialInstanceConstant->SetSparseVolumeTextureParameterValueEditorOnly(ParameterName, InputTexture);
+							}
+							else
+#endif	  // #if WITH_EDITOR
+							if (UMaterialInstanceDynamic* MaterialInstanceDynamic = Cast<UMaterialInstanceDynamic>(&MaterialInstance))
+							{
+								MaterialInstanceDynamic->SetSparseVolumeTextureParameterValue(ParameterName, InputTexture);
 							}
 						}
 					}
@@ -697,8 +769,37 @@ namespace UE::Interchange::MaterialFactory::Internal
 
 		return ToBeConvertedTexture;
 	}
+
+	void SetupSpecularProfile(const UInterchangeFactoryBase::FImportAssetObjectParams& Arguments, const UInterchangeFactoryBaseNode* FactoryNode, UObject* MaterialInstanceOrSlabBSDFExpression)
+	{
+		using namespace UE::Interchange::Materials;
+
+		if (FString SpecularProfileUid; FactoryNode->GetStringAttribute(SubstrateMaterial::SpecularProfile.ToString(), SpecularProfileUid))
+		{
+			FString SpecularProfileFactoryNodeUid = UInterchangeFactoryBaseNode::BuildFactoryNodeUid(SpecularProfileUid);
+			if (const UInterchangeSpecularProfileFactoryNode* SpecularProfileFactoryNode = Cast<UInterchangeSpecularProfileFactoryNode>(Arguments.NodeContainer->GetNode(SpecularProfileFactoryNodeUid)))
+			{
+				if (FSoftObjectPath ReferenceObject; SpecularProfileFactoryNode->GetCustomReferenceObject(ReferenceObject))
+				{
+					if (USpecularProfile* SpecularProfile = Cast<USpecularProfile>(ReferenceObject.TryLoad()))
+					{
+						if (UMaterialExpressionSubstrateSlabBSDF* SlabBSDFExpression = Cast<UMaterialExpressionSubstrateSlabBSDF>(MaterialInstanceOrSlabBSDFExpression))
+						{
+							SlabBSDFExpression->SpecularProfile = SpecularProfile;
+						}
+						else if (UMaterialInstance* MaterialInstance = Cast<UMaterialInstance>(MaterialInstanceOrSlabBSDFExpression))
+						{
+							MaterialInstance->SpecularProfileOverride = SpecularProfile;
+							MaterialInstance->bOverrideSpecularProfile = true;
+						}
+
+					}
+				}
+			}
+		}
+	}
 }
-		
+
 namespace UE::Interchange::Materials::HashUtils
 {
 
@@ -784,11 +885,11 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeMaterialFactory::BeginIm
 		Message->SourceAssetName = Arguments.SourceData->GetFilename();
 		Message->DestinationAssetName = Arguments.AssetName;
 		Message->AssetType = GetFactoryClass();
-		Message->Text = FText::Format(LOCTEXT("MatFactory_CouldNotCreateMat", "Could not create Material asset %s. Reason: %s"), FText::FromString(Arguments.AssetName), Info);
+		Message->Text = FText::Format(LOCTEXT("MatFactory_CouldNotCreateMat", "Could not create Material asset {0}. Reason: {1}"), FText::FromString(Arguments.AssetName), Info);
 		bSkipImport = true;
 		ImportAssetResult.bIsFactorySkipAsset = true;
 	};
-	
+
 	const FText MissMatchClassText = LOCTEXT("MatFactory_CouldNotCreateMat_MissMatchClass", "Mismatch between Interchange material factory node class and factory class.");
 
 	if (!Arguments.AssetNode || !Arguments.AssetNode->GetObjectClass()->IsChildOf(GetFactoryClass()))
@@ -874,6 +975,12 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeMaterialFactory::BeginIm
 	}
 #endif //WITH_EDITOR
 
+	if (bSkipImport)
+	{
+		// Don't assign to ImportAssetResult.ImportedObject here or else Interchange will dirty the object
+		return ImportAssetResult;
+	}
+
 	// Setup material instance based on reimport policy if applicable
 	if (const UInterchangeMaterialInstanceFactoryNode* MaterialInstanceFactoryNode = Cast<UInterchangeMaterialInstanceFactoryNode>(MaterialFactoryNode))
 	{
@@ -881,6 +988,8 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeMaterialFactory::BeginIm
 		{
 			EReimportStrategyFlags ReimportStrategyFlags = MaterialFactoryNode->GetReimportStrategyFlags();
 			bool bApplyPipelineProperties = !Arguments.ReimportObject || ReimportStrategyFlags != EReimportStrategyFlags::ApplyNoProperties;
+
+			UE::Interchange::MaterialFactory::Internal::SetupSpecularProfile(Arguments, MaterialFactoryNode, MaterialInstance);
 
 #if WITH_EDITORONLY_DATA
 			// For the time being, reimport policies are only enforced on UMaterialInstanceConstant
@@ -972,7 +1081,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeMaterialFactory::BeginIm
 		}
 #endif // #if WITH_EDITOR
 	}
-	
+
 	ImportAssetResult.ImportedObject = Material;
 	return ImportAssetResult;
 }
@@ -1037,7 +1146,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeMaterialFactory::ImportA
 #if WITH_EDITORONLY_DATA
 	else if(UMaterialInstance* MaterialInstance = Cast<UMaterialInstance>(MaterialObject))
 	{
-		//Apply the re import strategy 
+		//Apply the re import strategy
 		UInterchangeAssetImportData* InterchangeAssetImportData = Cast<UInterchangeAssetImportData>(MaterialInstance->AssetImportData);
 		UInterchangeFactoryBaseNode* PreviousNode = nullptr;
 		if(InterchangeAssetImportData)
@@ -1211,7 +1320,7 @@ void UInterchangeMaterialFactory::SetupMaterial(UMaterial* Material, const FImpo
 		}
 	}
 
-	FMaterialExpressionBuilder Builder(Material, nullptr, Arguments, *Results.Get());
+	FMaterialExpressionBuilder Builder(Material, nullptr, Arguments, Results.Get());
 
 	// Substrate
 	if(UInterchangeShaderPortsAPI::HasInput(MaterialFactoryNode, SubstrateMaterial::Parameters::FrontMaterial))
@@ -1277,6 +1386,11 @@ void UInterchangeMaterialFactory::SetupMaterial(UMaterial* Material, const FImpo
 					{
 						DisplacementExpression->ConnectExpression(DisplacementInput, GetOutputIndex(*DisplacementExpression, OutputName));
 						Material->bEnableTessellation = true;
+
+						if (float DisplacementCenter; MaterialFactoryNode->GetCustomDisplacementCenter(DisplacementCenter))
+						{
+							Material->DisplacementScaling.Center = DisplacementCenter;
+						}
 					}
 				}
 			}
@@ -1356,7 +1470,7 @@ void UInterchangeMaterialFactory::SetupMaterial(UMaterial* Material, const FImpo
 			}
 		}
 	}
-	
+
 	// Metallic
 	{
 		FString MetallicUid;
@@ -1383,7 +1497,7 @@ void UInterchangeMaterialFactory::SetupMaterial(UMaterial* Material, const FImpo
 	{
 		FString SpecularUid;
 		FString OutputName;
-		
+
 		if (MaterialFactoryNode->GetSpecularConnection(SpecularUid, OutputName))
 		{
 			const UInterchangeMaterialExpressionFactoryNode* SpecularNode = Cast<UInterchangeMaterialExpressionFactoryNode>(Arguments.NodeContainer->GetNode(SpecularUid));
@@ -1449,7 +1563,7 @@ void UInterchangeMaterialFactory::SetupMaterial(UMaterial* Material, const FImpo
 	{
 		FString EmissiveColorUid;
 		FString OutputName;
-		
+
 		if (MaterialFactoryNode->GetEmissiveColorConnection(EmissiveColorUid, OutputName))
 		{
 			const UInterchangeMaterialExpressionFactoryNode* EmissiveColor = Cast<UInterchangeMaterialExpressionFactoryNode>(Arguments.NodeContainer->GetNode(EmissiveColorUid));
@@ -1466,12 +1580,12 @@ void UInterchangeMaterialFactory::SetupMaterial(UMaterial* Material, const FImpo
 			}
 		}
 	}
-	
+
 	// Normal
 	{
 		FString NormalUid;
 		FString OutputName;
-		
+
 		if (MaterialFactoryNode->GetNormalConnection(NormalUid, OutputName))
 		{
 			const UInterchangeMaterialExpressionFactoryNode* NormalNode = Cast<UInterchangeMaterialExpressionFactoryNode>(Arguments.NodeContainer->GetNode(NormalUid));
@@ -1556,7 +1670,7 @@ void UInterchangeMaterialFactory::SetupMaterial(UMaterial* Material, const FImpo
 							OpacityInput = Material->GetExpressionInputForProperty(MP_OpacityMask);
 						}
 					}
-					
+
 					if (OpacityInput)
 					{
 						OpacityExpression->ConnectExpression(OpacityInput, GetOutputIndex(*OpacityExpression, OutputName));
@@ -1668,7 +1782,7 @@ void UInterchangeMaterialFactory::SetupMaterial(UMaterial* Material, const FImpo
 				if (UMaterialExpression* ClearCoatNormalExpression = Builder.CreateExpressionsForNode(*ClearCoatNormalNode))
 				{
 					UMaterialExpression* ClearCoatNormalCustomOutput = CreateMaterialExpression(Material, nullptr, UMaterialExpressionClearCoatNormalCustomOutput::StaticClass());
-					
+
 					ClearCoatNormalExpression->ConnectExpression(ClearCoatNormalCustomOutput->GetInput(0), GetOutputIndex(*ClearCoatNormalExpression, OutputName));
 				}
 			}
@@ -1775,6 +1889,11 @@ void UInterchangeMaterialFactory::SetupMaterial(UMaterial* Material, const FImpo
 					{
 						DisplacementExpression->ConnectExpression(DisplacementInput, GetOutputIndex(*DisplacementExpression, OutputName));
 						Material->bEnableTessellation = true;
+
+						if (float DisplacementCenter; MaterialFactoryNode->GetCustomDisplacementCenter(DisplacementCenter))
+						{
+							Material->DisplacementScaling.Center = DisplacementCenter;
+						}
 					}
 				}
 			}
@@ -1987,7 +2106,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeMaterialFunctionFactory:
 		Message->SourceAssetName = Arguments.SourceData->GetFilename();
 		Message->DestinationAssetName = Arguments.AssetName;
 		Message->AssetType = GetFactoryClass();
-		Message->Text = FText::Format(LOCTEXT("MatFunc_CouldNotCreateMat", "Could not create Material asset %s. Reason: %s"), FText::FromString(Arguments.AssetName), Info);
+		Message->Text = FText::Format(LOCTEXT("MatFunc_CouldNotCreateMat", "Could not create Material asset {0}. Reason: {1}"), FText::FromString(Arguments.AssetName), Info);
 		bSkipImport = true;
 		ImportAssetResult.bIsFactorySkipAsset = true;
 	};
@@ -2154,7 +2273,7 @@ void UInterchangeMaterialFunctionFactory::SetupMaterial(UMaterialFunction* Mater
 	using namespace UE::Interchange::MaterialFactory::Internal;
 	using namespace UE::Interchange::Materials;
 
-	FMaterialExpressionBuilder Builder(nullptr, MaterialFunction, Arguments, *Results.Get());
+	FMaterialExpressionBuilder Builder(nullptr, MaterialFunction, Arguments, Results.Get());
 
 	UMaterialExpressionFunctionOutput* Output = CreateMaterialExpression<UMaterialExpressionFunctionOutput>(nullptr, MaterialFunction);
 

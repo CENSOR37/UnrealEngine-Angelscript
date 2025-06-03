@@ -5,6 +5,7 @@
 #include "ConcertVersion.h"
 
 #include "Misc/PackageName.h"
+#include "Serialization/ArchiveSerializedPropertyChain.h"
 #include "Serialization/ObjectReader.h"
 #include "Serialization/ObjectWriter.h"
 #include "UObject/Package.h"
@@ -47,47 +48,117 @@ bool CanExportProperty(const FProperty* Property, const bool InIncludeEditorOnly
 		&& (!PropertyTypeIsInList(SyncConfig->ExcludedPropertyTypes));
 }
 
-void GatherDefaultSubobjectPaths(const UObject* Obj, TSet<FSoftObjectPath>& OutSubobjects)
+void GatherDefaultSubobjectPaths(const UObject* Obj, TSet<FSoftObjectPath>& OutSubobjects, const bool bOuterIsDSO = false)
 {
-	ForEachObjectWithOuter(Obj, [&OutSubobjects](UObject* InnerObj)
+	ForEachObjectWithOuter(Obj, [bOuterIsDSO, &OutSubobjects](UObject* InnerObj)
 	{
-		if (InnerObj->HasAnyFlags(RF_DefaultSubObject) || InnerObj->IsDefaultSubobject())
+		if (bOuterIsDSO || InnerObj->HasAnyFlags(RF_DefaultSubObject) || InnerObj->IsDefaultSubobject())
 		{
 			OutSubobjects.Emplace(InnerObj);
+			GatherDefaultSubobjectPaths(InnerObj, OutSubobjects, /*bOuterIsDSO*/true);
 		}
-	});
+	}, /*bIncludeNestedObjects*/false);
+}
+
+bool ShouldSkipPropertyDuringReset(const FArchive& Ar, const FProperty* Property, const EPropertyFlags PropertySkipFlags, const FResetValueOptions& Options)
+{
+	if (Property->HasAnyPropertyFlags(PropertySkipFlags))
+	{
+		return true;
+	}
+
+	// Skip properties that Concert can't edit, as resetting them may destroy bookkeeping data
+	{
+		// Note: We do this using the root property being serialized (rather than the given property), 
+		//       as Concert filters currently only include top-level properties
+		const FProperty* RootProperty = Property;
+		if (const FArchiveSerializedPropertyChain* PropertyChain = Ar.GetSerializedPropertyChain();
+			PropertyChain && PropertyChain->GetNumProperties() > 0)
+		{
+			RootProperty = PropertyChain->GetPropertyFromRoot(0);
+		}
+		if (!CanExportProperty(RootProperty, Options.bIncludeEditorOnlyData))
+		{
+			return true;
+		}
+	}
+
+	if (Options.ShouldSkipProperty && Options.ShouldSkipProperty(Ar, Property))
+	{
+		return true;
+	}
+
+	return false;
 }
 
 void ResetObjectPropertiesToArchetypeValues(UObject* Object, const bool InIncludeEditorOnlyData)
 {
-	class FArchetypePropertyWriter : public FObjectWriter
+	if (const UObject* ObjectArchetype = Object->GetArchetype())
+	{
+		FResetValueOptions Options;
+		Options.bIncludeEditorOnlyData = InIncludeEditorOnlyData;
+		Options.bIsDuplicate = false;
+		Options.ObjectsToSkip.Add(Object);
+		Options.ObjectsToSkip.Add(ObjectArchetype);
+		GatherDefaultSubobjectPaths(Object, Options.ObjectsToSkip);
+		GatherDefaultSubobjectPaths(ObjectArchetype, Options.ObjectsToSkip);
+
+		ResetObjectPropertiesToTemplateValues(Object, ObjectArchetype, Options);
+	}
+}
+
+void ResetObjectPropertiesToTemplateValues(UObject* Object, const UObject* Template, const FResetValueOptions& Options)
+{
+	static constexpr EPropertyFlags InstancedObjectPropertyFlags = CPF_InstancedReference | CPF_PersistentInstance;
+
+	class FTemplatePropertyWriter final : public FObjectWriter
 	{
 	public:
-		FArchetypePropertyWriter(const UObject* Obj, TArray<uint8>& OutBytes, TSet<FSoftObjectPath>& OutObjectsToSkip, const bool InIncludeEditorOnlyData)
+		FTemplatePropertyWriter(const UObject* Obj, TArray<uint8>& OutBytes, const FResetValueOptions& InOptions)
 			: FObjectWriter(OutBytes)
 		{
+			Options = &InOptions;
+
 			ArIgnoreClassRef = true;
 			ArIgnoreArchetypeRef = true;
 			ArNoDelta = true;
+			ArIsSaveGame = Options->bSaveGameOnly;
+			ArPortFlags |= (Options->bIsDuplicate ? PPF_Duplicate : PPF_None);
+			ArPropertySkipFlags |= (Options->bIsDuplicate ? CPF_DuplicateTransient : CPF_None);
+			ArPropertySkipFlags |= InstancedObjectPropertyFlags; // We can't handle resetting instanced objects
 
-			SetFilterEditorOnly(!InIncludeEditorOnlyData);
-
-			GatherDefaultSubobjectPaths(Obj, OutObjectsToSkip);
+			SetFilterEditorOnly(!Options->bIncludeEditorOnlyData);
 
 			Obj->SerializeScriptProperties(*this);
 		}
+
+		virtual bool ShouldSkipProperty(const FProperty* InProperty) const override
+		{
+			return FObjectWriter::ShouldSkipProperty(InProperty)
+				|| ShouldSkipPropertyDuringReset(*this, InProperty, ArPropertySkipFlags, *Options);
+		}
+
+	private:
+		const FResetValueOptions* Options = nullptr;
+		EPropertyFlags ArPropertySkipFlags = CPF_None;
 	};
 
-	class FArchetypePropertyReader : public FObjectReader
+	class FTemplatePropertyReader final : public FObjectReader
 	{
 	public:
-		FArchetypePropertyReader(UObject* Obj, const TArray<uint8>& InBytes, const TSet<FSoftObjectPath>& InObjectsToSkip, const bool InIncludeEditorOnlyData)
+		FTemplatePropertyReader(UObject* Obj, const TArray<uint8>& InBytes, const FResetValueOptions& InOptions)
 			: FObjectReader(InBytes)
 		{
+			Options = &InOptions;
+
 			ArIgnoreClassRef = true;
 			ArIgnoreArchetypeRef = true;
+			ArIsSaveGame = Options->bSaveGameOnly;
+			ArPortFlags |= (Options->bIsDuplicate ? PPF_Duplicate : PPF_None);
+			ArPropertySkipFlags |= (Options->bIsDuplicate ? CPF_DuplicateTransient : CPF_None);
+			ArPropertySkipFlags |= InstancedObjectPropertyFlags; // We can't handle resetting instanced objects
 
-			SetFilterEditorOnly(!InIncludeEditorOnlyData);
+			SetFilterEditorOnly(!Options->bIncludeEditorOnlyData);
 
 #if USE_STABLE_LOCALIZATION_KEYS
 			if (GIsEditor && !(ArPortFlags & (PPF_DuplicateVerbatim | PPF_DuplicateForPIE)))
@@ -96,10 +167,13 @@ void ResetObjectPropertiesToArchetypeValues(UObject* Object, const bool InInclud
 			}
 #endif // USE_STABLE_LOCALIZATION_KEYS
 
-			ObjectsToSkip = InObjectsToSkip;
-			GatherDefaultSubobjectPaths(Obj, ObjectsToSkip);
-
 			Obj->SerializeScriptProperties(*this);
+		}
+
+		virtual bool ShouldSkipProperty(const FProperty* InProperty) const override
+		{
+			return FObjectReader::ShouldSkipProperty(InProperty)
+				|| ShouldSkipPropertyDuringReset(*this, InProperty, ArPropertySkipFlags, *Options);
 		}
 
 		virtual FArchive& operator<<(UObject*& Value) override
@@ -107,7 +181,7 @@ void ResetObjectPropertiesToArchetypeValues(UObject* Object, const bool InInclud
 			UObject* Tmp = nullptr;
 			FObjectReader::operator<<(Tmp);
 
-			if (CanOverwriteObject(Value, Tmp))
+			if (Value != Tmp && CanOverwriteObject(Value, Tmp))
 			{
 				Value = Tmp;
 			}
@@ -120,7 +194,7 @@ void ResetObjectPropertiesToArchetypeValues(UObject* Object, const bool InInclud
 			FObjectPtr Tmp = nullptr;
 			FObjectReader::operator<<(Tmp);
 
-			if (CanOverwriteObject(Value.Get(), Tmp.Get()))
+			if (Value != Tmp && CanOverwriteObject(Value.Get(), Tmp.Get()))
 			{
 				Value = Tmp;
 			}
@@ -133,7 +207,7 @@ void ResetObjectPropertiesToArchetypeValues(UObject* Object, const bool InInclud
 			FLazyObjectPtr Tmp;
 			FObjectReader::operator<<(Tmp);
 
-			if (CanOverwriteObject(Value.Get(), Tmp.Get()))
+			if (Value != Tmp && CanOverwriteObject(Value.Get(), Tmp.Get()))
 			{
 				Value = Tmp;
 			}
@@ -146,7 +220,7 @@ void ResetObjectPropertiesToArchetypeValues(UObject* Object, const bool InInclud
 			FSoftObjectPtr Tmp;
 			FObjectReader::operator<<(Tmp);
 
-			if (CanOverwriteObject(Value.ToSoftObjectPath(), Tmp.ToSoftObjectPath()))
+			if (Value != Tmp && CanOverwriteObject(Value.ToSoftObjectPath(), Tmp.ToSoftObjectPath()))
 			{
 				Value = Tmp;
 			}
@@ -159,7 +233,7 @@ void ResetObjectPropertiesToArchetypeValues(UObject* Object, const bool InInclud
 			FSoftObjectPath Tmp;
 			FObjectReader::operator<<(Tmp);
 
-			if (CanOverwriteObject(Value, Tmp))
+			if (Value != Tmp && CanOverwriteObject(Value, Tmp))
 			{
 				Value = Tmp;
 			}
@@ -172,7 +246,7 @@ void ResetObjectPropertiesToArchetypeValues(UObject* Object, const bool InInclud
 			FWeakObjectPtr Tmp;
 			FObjectReader::operator<<(Tmp);
 
-			if (CanOverwriteObject(Value.Get(), Tmp.Get()))
+			if (Value != Tmp && CanOverwriteObject(Value.Get(), Tmp.Get()))
 			{
 				Value = Tmp;
 			}
@@ -183,19 +257,24 @@ void ResetObjectPropertiesToArchetypeValues(UObject* Object, const bool InInclud
 	private:
 		bool CanOverwriteObject(const FSoftObjectPath& CurObj, const FSoftObjectPath& NewObj) const
 		{
-			return !ObjectsToSkip.Contains(CurObj) && !ObjectsToSkip.Contains(NewObj);
+			// Archive serialization doesn't catch all CPF_InstancedReference or CPF_PersistentInstance properties via ShouldSkipProperty, 
+			// as it's not called in some cases, eg, a TArray<UObject*> will have the FArrayProperty marked as CPF_ContainsInstancedReference 
+			// but won't also test the inner FObjectProperty before serializing its value; instead we query the head of the property 
+			// serialization stack and verify it isn't an instanced object property before allowing an object replacement to happen
+			const FProperty* Prop = GetSerializedProperty();
+			return !(Prop && Prop->HasAnyPropertyFlags(InstancedObjectPropertyFlags))
+				&& !Options->ObjectsToSkip.Contains(CurObj) 
+				&& !Options->ObjectsToSkip.Contains(NewObj)
+				&& !(Options->ShouldSkipObjectReference && Options->ShouldSkipObjectReference(*this, CurObj, NewObj));
 		}
 
-		TSet<FSoftObjectPath> ObjectsToSkip;
+		const FResetValueOptions* Options = nullptr;
+		EPropertyFlags ArPropertySkipFlags = CPF_None;
 	};
 
-	if (const UObject* ObjectArchetype = Object->GetArchetype())
-	{
-		TArray<uint8> ArchetypeData;
-		TSet<FSoftObjectPath> ArchetypeObjectsToSkip;
-		FArchetypePropertyWriter(ObjectArchetype, ArchetypeData, ArchetypeObjectsToSkip, InIncludeEditorOnlyData);
-		FArchetypePropertyReader(Object, ArchetypeData, ArchetypeObjectsToSkip, InIncludeEditorOnlyData);
-	}
+	TArray<uint8> TemplateData;
+	FTemplatePropertyWriter Writer(Template, TemplateData, Options);
+	FTemplatePropertyReader Reader(Object, TemplateData, Options);
 }
 
 } // namespace ConcertSyncUtil

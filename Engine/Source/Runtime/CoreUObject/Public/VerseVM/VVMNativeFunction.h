@@ -5,16 +5,19 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
 #include "Containers/ArrayView.h"
+#include "Containers/StringFwd.h"
 #include "VVMFalse.h"
 #include "VVMGlobalTrivialEmergentTypePtr.h"
 #include "VVMScope.h"
 #include "VVMType.h"
+#include "VerseVM/VVMNames.h"
 
 namespace Verse
 {
 struct FOpResult;
 struct VPackage;
 struct VTask;
+struct VUniqueString;
 
 using FNativeCallResult = FOpResult;
 
@@ -24,31 +27,29 @@ struct VNativeFunction : VHeapValue
 	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VHeapValue);
 	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
-	const uint32 NumParameters;
+	static constexpr char DecoratorString[] = "Native";
 
 	// Interface between VerseVM and C++
 	using Args = TArrayView<VValue>;
 	using FThunkFn = FNativeCallResult (*)(FRunningContext, VValue Scope, Args Arguments);
 
+	uint32 NumPositionalParameters;
+
 	// The C++ function to call
 	FThunkFn Thunk;
 
+	TWriteBarrier<VUniqueString> Name;
 	TWriteBarrier<VValue> Self;
 
-	static VNativeFunction& New(FAllocationContext Context, uint32 NumParameters, FThunkFn Thunk, VValue InSelf)
+	static VNativeFunction& New(FAllocationContext Context, uint32 NumPositionalParameters, FThunkFn Thunk, VUniqueString& InName, VValue InSelf)
 	{
-		return *new (Context.AllocateFastCell(sizeof(VNativeFunction))) VNativeFunction(Context, NumParameters, Thunk, InSelf);
-	}
-
-	static VNativeFunction& NewUnbound(FAllocationContext Context, uint32 NumParameters, FThunkFn Thunk)
-	{
-		return *new (Context.AllocateFastCell(sizeof(VNativeFunction))) VNativeFunction(Context, NumParameters, Thunk, VValue());
+		return *new (Context.AllocateFastCell(sizeof(VNativeFunction))) VNativeFunction(Context, NumPositionalParameters, Thunk, &InName, InSelf);
 	}
 
 	VNativeFunction& Bind(FAllocationContext Context, VValue InSelf)
 	{
 		checkf(!HasSelf(), TEXT("Attempting to bind `Self` to a `VNativeFunction` that already has it set; this is probably a mistake in the code generation."));
-		return *new (Context.AllocateFastCell(sizeof(VNativeFunction))) VNativeFunction(Context, NumParameters, Thunk, InSelf);
+		return VNativeFunction::New(Context, NumPositionalParameters, Thunk, *Name, InSelf);
 	}
 
 	// Lookup a native function and set it's thunk to a C++ function
@@ -56,11 +57,16 @@ struct VNativeFunction : VHeapValue
 
 	COREUOBJECT_API bool HasSelf() const;
 
+	void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+	static void SerializeLayout(FAllocationContext Context, VNativeFunction*& This, FStructuredArchiveVisitor& Visitor);
+	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
+
 private:
-	VNativeFunction(FAllocationContext Context, uint32 InNumParameters, FThunkFn InThunk, VValue InSelf)
+	VNativeFunction(FAllocationContext Context, uint32 InNumPositionalParameters, FThunkFn InThunk, VUniqueString* InName, VValue InSelf)
 		: VHeapValue(Context, &GlobalTrivialEmergentType.Get(Context))
-		, NumParameters(InNumParameters)
+		, NumPositionalParameters(InNumPositionalParameters)
 		, Thunk(InThunk)
+		, Name(Context, InName)
 		, Self(Context, InSelf)
 	{
 	}

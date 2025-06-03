@@ -2,9 +2,9 @@
 
 #define BINKRHIFUNCTIONS
 #define BINKTEXTURESCLEANUP
-#include "../../BinkMediaPlayerSDK/include/egttypes.h"
-#include "../../BinkMediaPlayerSDK/include/binktiny.h"
-#include "../../BinkMediaPlayerSDK/include/binktextures.h"
+#include "egttypes.h"
+#include "binktiny.h"
+#include "binktextures.h"
 
 #include "BinkShaders.h"
 #include "PipelineStateCache.h"
@@ -146,9 +146,9 @@ static BINKTEXTURES * Create_textures(BINKSHADERS * pshaders, HBINK bink, void *
 	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
 	EPixelFormat format = PF_R8;
 #if PLATFORM_HAS_DIRECT_TEXTURE_MEMORY_ACCESS 
-	ETextureCreateFlags TexCreateFlags = TexCreate_Dynamic | TexCreate_CPUReadback | TexCreate_CPUWritable | TexCreate_OfflineProcessed | TexCreate_NoTiling;
+	ETextureCreateFlags TexCreateFlags = TexCreate_CPUReadback | TexCreate_CPUWritable | TexCreate_OfflineProcessed | TexCreate_NoTiling;
 #else
-	ETextureCreateFlags TexCreateFlags = TexCreate_Dynamic | TexCreate_NoTiling;
+	ETextureCreateFlags TexCreateFlags = TexCreate_NoTiling;
 #endif
 
 	const FRHITextureCreateDesc YADesc =
@@ -293,7 +293,7 @@ static void Finish_texture_update( BINKTEXTURES * ptextures )
 static void update_plane_texture_rect(FRHICommandListImmediate& RHI, FRHITexture* RHITexture, BINKPLANE const* plane, unsigned w, unsigned h)
 {
 	uint32 Stride = 0;
-	unsigned char* TextureMemory = (unsigned char*)GDynamicRHI->LockTexture2D_RenderThread(RHI, RHITexture, 0, RLM_WriteOnly, Stride, false);
+	unsigned char* TextureMemory = (unsigned char*)RHI.LockTexture2D(RHITexture, 0, RLM_WriteOnly, Stride, false);
 
 	if (TextureMemory)
 	{
@@ -309,7 +309,7 @@ static void update_plane_texture_rect(FRHICommandListImmediate& RHI, FRHITexture
 				FMemory::Memcpy(TextureMemory + i * Stride, (char*)plane->Buffer + i * w, w);
 			}
 		}
-		GDynamicRHI->UnlockTexture2D_RenderThread(RHI, RHITexture, 0, false);
+		RHI.UnlockTexture2D(RHITexture, 0, false);
 	}
 }
 

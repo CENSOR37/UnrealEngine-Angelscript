@@ -7,9 +7,9 @@ goto:eof
 ::------------------------------------------------------------------------------
 :main
 
-set _pyver=3.12.4
-set _pysha=15fea3c9367653a85086fe37216b4d1a1c78688fa5e1587e1db0b0f658856564
-set _pytag=312
+set _pyver=3.13.1
+set _pysha=7b7923ff0183a8b8fca90f6047184b419b108cb437f75fc1c002f9d2f8bcec16
+set _pytag=313
 set _pymark=%_pyver%.version
 
 :: temp folder for detritus that's rmdir'd at the end
@@ -23,6 +23,7 @@ if exist "%~f1\current\%_pymark%" 1>nul 2>nul (
 call:check_bin tar.exe _tar_path
 call:check_bin curl.exe _curl_path
 call:check_bin certutil.exe _certutil_path
+call:check_bin robocopy.exe _robocopy_path
 
 1>nul 2>nul (
     mkdir "%_tempdir%"
@@ -77,7 +78,7 @@ for /f "delims=, tokens=2" %%d in ('tasklist.exe /fo csv /fi "imagename eq cmd.e
     echo off
 )
 
-move "%_workdir%" "%~1" 1>nul 2>nul
+%_robocopy_path% "%_workdir%" "%~1" /MIR /MOVE 1>nul 2>nul
 if not exist "%~1" (
     call:on_error "Failed finalising Python provision"
 )

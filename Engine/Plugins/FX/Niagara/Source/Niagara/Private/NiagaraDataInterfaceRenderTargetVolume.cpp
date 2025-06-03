@@ -8,7 +8,7 @@
 #include "Engine/TextureRenderTargetVolume.h"
 #include "HAL/PlatformFileManager.h"
 
-#include "NDIRenderTargetVolumeSimCacheData.h"
+#include "DataInterface/NDIRenderTargetSimCacheData.h"
 #include "NiagaraDataInterfaceRenderTargetCommon.h"
 #include "NiagaraGpuComputeDispatchInterface.h"
 #include "NiagaraSettings.h"
@@ -600,17 +600,15 @@ UObject* UNiagaraDataInterfaceRenderTargetVolume::SimCacheBeginWrite(UObject* In
 
 		return CurrCache;
 	}	
-	else
+	else if (NDIRenderTargetVolumeLocal::GSimCacheEnabled)
 	{
-		UNDIRenderTargetVolumeSimCacheData* SimCacheData = nullptr;
-		if (NDIRenderTargetVolumeLocal::GSimCacheEnabled)
-		{
-			SimCacheData = NewObject<UNDIRenderTargetVolumeSimCacheData>(InSimCache);
-			SimCacheData->CompressionType = NDIRenderTargetVolumeLocal::GetSimCacheCompressionType();
-		}
+		UNDIRenderTargetSimCacheData* SimCacheData = NewObject<UNDIRenderTargetSimCacheData>(InSimCache);
+		SimCacheData->CompressionType = NDIRenderTargetVolumeLocal::GetSimCacheCompressionType();
 
 		return SimCacheData;
 	}
+
+	return nullptr;
 }
 
 bool UNiagaraDataInterfaceRenderTargetVolume::SimCacheWriteFrame(UObject* StorageObject, int FrameIndex, FNiagaraSystemInstance* SystemInstance, const void* OptionalPerInstanceData, FNiagaraSimCacheFeedbackContext& FeedbackContext) const
@@ -702,45 +700,13 @@ bool UNiagaraDataInterfaceRenderTargetVolume::SimCacheWriteFrame(UObject* Storag
 			}
 			else
 			{
-				UNDIRenderTargetVolumeSimCacheData* SimCacheData = CastChecked<UNDIRenderTargetVolumeSimCacheData>(StorageObject);
-				SimCacheData->Frames.SetNum(FMath::Max(SimCacheData->Frames.Num(), FrameIndex + 1));
-
-				FNDIRenderTargetVolumeSimCacheFrame* CacheFrame = &SimCacheData->Frames[FrameIndex];
-				
-				CacheFrame->Size = InstanceData_GT->Size;
-				CacheFrame->Format = InstanceData_GT->Format;
-
-				const FName CompressionType = SimCacheData->CompressionType;
-				const bool bUseCompression = CompressionType.IsNone() == false;
-				const int TextureSizeBytes = TextureData.Num() * TextureData.GetTypeSize();
-				int CompressedSize = bUseCompression ? FCompression::CompressMemoryBound(CompressionType, TextureSizeBytes) : TextureSizeBytes;
-
-				CacheFrame->UncompressedSize = TextureSizeBytes;
-				CacheFrame->CompressedSize = 0;
-				uint8* FinalPixelData = reinterpret_cast<uint8*>(FMemory::Malloc(CompressedSize));
-				if (bUseCompression)
-				{
-					if (FCompression::CompressMemory(CompressionType, FinalPixelData, CompressedSize, TextureData.GetData(), TextureSizeBytes, COMPRESS_BiasMemory))
-					{
-						CacheFrame->CompressedSize = CompressedSize;
-					}
-				}
-
-				if (CacheFrame->CompressedSize == 0)
-				{
-					FMemory::Memcpy(FinalPixelData, TextureData.GetData(), TextureSizeBytes);
-				}
-
-				// Update bulk data
-				CacheFrame->BulkData.Lock(LOCK_READ_WRITE);
-				{
-					const int32 FinalByteSize = CacheFrame->CompressedSize > 0 ? CacheFrame->CompressedSize : CacheFrame->UncompressedSize;
-					uint8* BulkDataPtr = reinterpret_cast<uint8*>(CacheFrame->BulkData.Realloc(FinalByteSize));
-					FMemory::Memcpy(BulkDataPtr, FinalPixelData, FinalByteSize);
-				}
-				CacheFrame->BulkData.Unlock();
-
-				FMemory::Free(FinalPixelData);
+				UNDIRenderTargetSimCacheData* SimCacheData = CastChecked<UNDIRenderTargetSimCacheData>(StorageObject);
+				SimCacheData->SetPixelData(
+					FrameIndex,
+					InstanceData_GT->Size,
+					InstanceData_GT->Format,
+					TextureData
+				);
 			}
 		}
 	}
@@ -760,32 +726,31 @@ bool UNiagaraDataInterfaceRenderTargetVolume::SimCacheEndWrite(UObject* StorageO
 	return true;
 }
 
-bool UNiagaraDataInterfaceRenderTargetVolume::SimCacheReadFrame(UObject* StorageObject, int FrameA, int FrameB, float Interp, FNiagaraSystemInstance* SystemInstance, void* OptionalPerInstanceData)
+bool UNiagaraDataInterfaceRenderTargetVolume::SimCacheReadFrame(const FNiagaraSimCacheDataInterfaceReadContext& ReadContext)
 {
-	FRenderTargetVolumeRWInstanceData_GameThread* InstanceData_GT = reinterpret_cast<FRenderTargetVolumeRWInstanceData_GameThread*>(OptionalPerInstanceData);
+	FRenderTargetVolumeRWInstanceData_GameThread* InstanceData_GT = ReadContext.GetPerInstanceData<FRenderTargetVolumeRWInstanceData_GameThread>();
 
-	if (Cast<UVolumeCache>(StorageObject))
+	if (ReadContext.GetOptionalStorageObject<UVolumeCache>())
 	{
 		UE_LOG(LogNiagara, Error, TEXT("vdb caches are no longer supported.  Regenerate your Sim Cache, which will use SVT to store volume data."));
 
 	}
-	else if (Cast<UAnimatedSparseVolumeTexture>(StorageObject))
+	else if (UAnimatedSparseVolumeTexture* SVT = ReadContext.GetOptionalStorageObject<UAnimatedSparseVolumeTexture>())
 	{			
-		UAnimatedSparseVolumeTexture* SVT = Cast<UAnimatedSparseVolumeTexture>(StorageObject);
-		
 		const int32 MipLevel = 0;
 		const float FrameRate = 0.0f;
 		const bool bBlocking = true;
 		const bool bHasFrameRate = false;
-		USparseVolumeTextureFrame *SVTFrame = USparseVolumeTextureFrame::GetFrameAndIssueStreamingRequest(SVT, GetTypeHash(this), MipLevel, FMath::RoundToInt(FrameA + Interp), MipLevel, bBlocking, bHasFrameRate);
+		const float SVYFrameIndex = FMath::RoundToFloat(float(ReadContext.GetFrameIndexA()) + ReadContext.GetFrameInterp());
+		USparseVolumeTextureFrame *SVTFrame = USparseVolumeTextureFrame::GetFrameAndIssueStreamingRequest(SVT, GetTypeHash(this), FrameRate, SVYFrameIndex, MipLevel, bBlocking, bHasFrameRate);
 		
 		// The streaming manager normally ticks in FDeferredShadingSceneRenderer::Render(), but the SVT->DenseTexture conversion compute shader happens in a render command before that.
 		// At execution time of that command, the streamer hasn't had the chance to do any streaming yet, so we force another tick here.
 		// Assuming blocking requests are used, this guarantees that the requested frame is fully streamed in (if there is memory available).
 		UE::SVT::GetStreamingManager().Update_GameThread();
 
-		FIntVector VolumeResolution = SVT->GetVolumeResolution();						
-
+		FNiagaraSystemInstance* SystemInstance = ReadContext.GetSystemInstance();
+		const FIntVector VolumeResolution = SVT->GetVolumeResolution();						
 		InstanceData_GT->Size = VolumeResolution;
 		InstanceData_GT->Format = SVT->GetFormat(0);
 		InstanceData_GT->Filter = TextureFilter::TF_Default;
@@ -794,7 +759,6 @@ bool UNiagaraDataInterfaceRenderTargetVolume::SimCacheReadFrame(UObject* Storage
 		PerInstanceTickPostSimulate(InstanceData_GT, SystemInstance, 0.0f);
 
 		FNiagaraDataInterfaceProxyRenderTargetVolumeProxy* RT_Proxy = GetProxyAs<FNiagaraDataInterfaceProxyRenderTargetVolumeProxy>();
-
 
 		// Execute compute shader
 		ENQUEUE_RENDER_COMMAND(NDIRenderTargetVolumeUpdate)
@@ -886,75 +850,36 @@ bool UNiagaraDataInterfaceRenderTargetVolume::SimCacheReadFrame(UObject* Storage
 					}					
 				});	
 	}
-	else
+	else if (UNDIRenderTargetSimCacheData* SimCacheData = ReadContext.GetOptionalStorageObject<UNDIRenderTargetSimCacheData>())
 	{
-		UNDIRenderTargetVolumeSimCacheData* SimCacheData = CastChecked<UNDIRenderTargetVolumeSimCacheData>(StorageObject);
-
-		const int FrameIndex = Interp >= 0.5f ? FrameB : FrameA;
-		if (!SimCacheData->Frames.IsValidIndex(FrameIndex))
+		const int FrameIndex = ReadContext.GetFrameInterp() >= 0.5f ? ReadContext.GetFrameIndexB() : ReadContext.GetFrameIndexA();
+		if (!SimCacheData->IsValidFrame(FrameIndex))
 		{
 			return false;
 		}
 
-		FNDIRenderTargetVolumeSimCacheFrame* CacheFrame = &SimCacheData->Frames[FrameIndex];
+		FNiagaraSystemInstance* SystemInstance = ReadContext.GetSystemInstance();
 
-		InstanceData_GT->Size = CacheFrame->Size;
-		InstanceData_GT->Format = CacheFrame->Format;
+		InstanceData_GT->Size   = SimCacheData->GetTextureSize(FrameIndex);
+		InstanceData_GT->Format = SimCacheData->GetTextureFormat(FrameIndex);
 		InstanceData_GT->Filter = TextureFilter::TF_Default;
 
 		PerInstanceTick(InstanceData_GT, SystemInstance, 0.0f);
 		PerInstanceTickPostSimulate(InstanceData_GT, SystemInstance, 0.0f);
 
-		if (InstanceData_GT->TargetTexture && CacheFrame->GetPixelData() != nullptr)
+		if (InstanceData_GT->TargetTexture && SimCacheData->HasPixelData(FrameIndex))
 		{
 			FNiagaraDataInterfaceProxyRenderTargetVolumeProxy* RT_Proxy = GetProxyAs<FNiagaraDataInterfaceProxyRenderTargetVolumeProxy>();
 			FTextureRenderTargetResource* RT_TargetTexture = InstanceData_GT->TargetTexture->GameThread_GetRenderTargetResource();
 			ENQUEUE_RENDER_COMMAND(NDIRenderTargetVolumeUpdate)
 			(
-				[RT_Proxy, RT_InstanceID=SystemInstance->GetId(), RT_TargetTexture, RT_CacheFrame=CacheFrame, RT_CompressionType=SimCacheData->CompressionType, RT_Format = InstanceData_GT->Format](FRHICommandListImmediate& RHICmdList)
+				[RT_Proxy, RT_InstanceID=SystemInstance->GetId(), RT_TargetTexture, RT_SimCacheData=SimCacheData, RT_FrameIndex=FrameIndex](FRHICommandListImmediate& RHICmdList)
 				{
 					if (FRenderTargetVolumeRWInstanceData_RenderThread* InstanceData_RT = RT_Proxy->SystemInstancesToProxyData_RT.Find(RT_InstanceID))
 					{
 						FUpdateTextureRegion3D UpdateRegion(FIntVector::ZeroValue, FIntVector::ZeroValue, InstanceData_RT->Size);
-
 						FUpdateTexture3DData UpdateTexture = RHICmdList.BeginUpdateTexture3D(InstanceData_RT->RenderTarget->GetRHI(), 0, UpdateRegion);
-
-						uint32 BlockBytes = GPixelFormats[RT_Format].BlockBytes;
-
-						const int32 SrcRowPitch = InstanceData_RT->Size.X * BlockBytes;
-						const int32 SrcDepthPitch = InstanceData_RT->Size.Y * SrcRowPitch;
-						if (UpdateTexture.RowPitch == SrcRowPitch && UpdateTexture.DepthPitch == SrcDepthPitch)
-						{
-							if (RT_CacheFrame->CompressedSize > 0)
-							{
-								FCompression::UncompressMemory(RT_CompressionType, UpdateTexture.Data, UpdateTexture.DataSizeBytes, RT_CacheFrame->GetPixelData(), RT_CacheFrame->CompressedSize);
-							}
-							else
-							{
-								FMemory::Memcpy(UpdateTexture.Data, RT_CacheFrame->GetPixelData(), InstanceData_RT->Size.X * InstanceData_RT->Size.Y * sizeof(FFloat16Color));
-							}
-						}
-						else
-						{
-							TArray<uint8> Decompressed;
-							if (RT_CacheFrame->CompressedSize > 0)
-							{
-								Decompressed.AddUninitialized(BlockBytes * InstanceData_RT->Size.X * InstanceData_RT->Size.Y * InstanceData_RT->Size.Z);
-								FCompression::UncompressMemory(RT_CompressionType, Decompressed.GetData(), Decompressed.Num(), RT_CacheFrame->GetPixelData(), RT_CacheFrame->CompressedSize);
-							}
-
-							const uint8* SrcData = Decompressed.Num() > 0 ? Decompressed.GetData() : RT_CacheFrame->GetPixelData();
-							for (int32 z = 0; z < InstanceData_RT->Size.Z; ++z)
-							{
-								uint8* DstData = UpdateTexture.Data + (z * UpdateTexture.DepthPitch);
-								for (int32 y = 0; y < InstanceData_RT->Size.Y; ++y)
-								{
-									FMemory::Memcpy(DstData, SrcData, SrcRowPitch);
-									SrcData += SrcRowPitch;
-									DstData += UpdateTexture.RowPitch;
-								}
-							}
-						}
+						RT_SimCacheData->GetPixelData(RT_FrameIndex, UpdateTexture.Data, UpdateTexture.RowPitch, UpdateTexture.DepthPitch);
 						RHICmdList.EndUpdateTexture3D(UpdateTexture);
 					}
 				}
@@ -1086,7 +1011,7 @@ bool UNiagaraDataInterfaceRenderTargetVolume::PerInstanceTick(void* PerInstanceD
 			//{
 			//	InstanceData->MipMapGeneration = ENiagaraMipMapGeneration::Disabled;
 			//}
-			InstanceData->Format = InstanceData->TargetTexture->OverrideFormat;
+			InstanceData->Format = InstanceData->TargetTexture->GetFormat();
 			InstanceData->Filter = InstanceData->TargetTexture->Filter;
 		}
 		else
@@ -1137,7 +1062,7 @@ bool UNiagaraDataInterfaceRenderTargetVolume::PerInstanceTickPostSimulate(void* 
 	{
 		//const bool bAutoGenerateMips = InstanceData->MipMapGeneration != ENiagaraMipMapGeneration::Disabled;
 		if ((InstanceData->TargetTexture->SizeX != InstanceData->Size.X) || (InstanceData->TargetTexture->SizeY != InstanceData->Size.Y) || (InstanceData->TargetTexture->SizeZ != InstanceData->Size.Z) ||
-			(InstanceData->TargetTexture->OverrideFormat != InstanceData->Format) ||
+			(InstanceData->TargetTexture->GetFormat() != InstanceData->Format) ||
 			(InstanceData->TargetTexture->Filter != InstanceData->Filter) ||
 			!InstanceData->TargetTexture->bCanCreateUAV ||
 			//(InstanceData->TargetTexture->bAutoGenerateMips != bAutoGenerateMips) ||

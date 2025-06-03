@@ -13,6 +13,8 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnListItemSelectionChangedDynamic,
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnItemIsHoveredChangedDynamic, UObject*, Item, bool, bIsHovered);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnListItemScrolledIntoViewDynamic, UObject*, Item, UUserWidget*, Widget);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnListViewScrolledDynamic, float, ItemOffset, float, DistanceRemaining);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnListViewFinishedScrollingDynamic);
+DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(bool, FOnIsItemSelectableOrNavigableDynamic, UObject*, Item);
 
 /**
  * A virtualized list that allows up to thousands of items to be displayed.
@@ -158,6 +160,8 @@ protected:
 	UMG_API virtual void OnSelectionChangedInternal(UObject* FirstSelectedItem) override;
 	UMG_API virtual void OnItemScrolledIntoViewInternal(UObject* Item, UUserWidget& EntryWidget) override;
 	UMG_API virtual void OnListViewScrolledInternal(float ItemOffset, float DistanceRemaining) override;
+	UMG_API virtual void OnListViewFinishedScrollingInternal() override;
+	UMG_API virtual bool OnIsSelectableOrNavigableInternal(UObject* FirstSelectedItem) override;
 
 	UMG_API void HandleOnEntryInitializedInternal(UObject* Item, const TSharedRef<ITableRow>& TableRow);
 
@@ -171,6 +175,7 @@ protected:
 		Args.bClearSelectionOnClick = bClearSelectionOnClick;
 		Args.ConsumeMouseWheel = ConsumeMouseWheel;
 		Args.bReturnFocusToSelection = bReturnFocusToSelection;
+		Args.bClearScrollVelocityOnSelection = bClearScrollVelocityOnSelection;
 		Args.Orientation = Orientation;
 		Args.ListViewStyle = &WidgetStyle;
 		Args.ScrollBarStyle = &ScrollBarStyle;
@@ -209,6 +214,9 @@ protected:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = ListView)
 	bool bIsFocusable = true;
+	
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = ListView)
+	bool bClearScrollVelocityOnSelection = true;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = ListView)
 	bool bReturnFocusToSelection = false;
@@ -232,10 +240,10 @@ protected:
 #endif  // WITH_EDITOR
 
 private:
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Getter, Category = ListView, meta = (ClampMin = 0, AllowPrivateAccess = "true"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter, Setter, Category = ListView, meta = (ClampMin = 0, AllowPrivateAccess = "true"))
 	float HorizontalEntrySpacing = 0.f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Getter, Category = ListView, meta = (ClampMin = 0, AllowPrivateAccess = "true"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter, Setter, Category = ListView, meta = (ClampMin = 0, AllowPrivateAccess = "true"))
 	float VerticalEntrySpacing = 0.f;
 	
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter, Setter, Category = ListView, meta = (AllowPrivateAccess = "true", DisplayAfter="ScrollBarStyle"))
@@ -254,8 +262,17 @@ public:
 	UFUNCTION(Category = ListView)
 	FMargin GetScrollBarPadding() const { return ScrollBarPadding; }
 
+	/** Set the vertical spacing between entries. */
+	UMG_API void SetVerticalEntrySpacing(float InVerticalEntrySpacing);
+
+	/** Set the horizontal spacing between entries. */
+	UMG_API void SetHorizontalEntrySpacing(float InHorizontalEntrySpacing);
+
 protected:
+	UE_DEPRECATED(5.6, "InitHorizontalEntrySpacing is deprecated, please use SetHorizontalEntrySpacing instead.")
 	UMG_API void InitHorizontalEntrySpacing(float InHorizontalEntrySpacing);
+
+	UE_DEPRECATED(5.6, "InitVerticalEntrySpacing is deprecated, please use SetVerticalEntrySpacing instead.")
 	UMG_API void InitVerticalEntrySpacing(float InVerticalEntrySpacing);
 
 private:
@@ -327,4 +344,10 @@ private:
 	
 	UPROPERTY(BlueprintAssignable, Category = Events, meta = (DisplayName = "On List View Scrolled"))
 	FOnListViewScrolledDynamic BP_OnListViewScrolled;	
+	
+	UPROPERTY(BlueprintAssignable, Category = Events, meta = (DisplayName = "On List View Finished Scrolling"))
+	FOnListViewFinishedScrollingDynamic BP_OnListViewFinishedScrolling;	
+
+	UPROPERTY(BlueprintReadWrite, Category = Events, meta = (AllowPrivateAccess, DisplayName = "On Is Item Selectable Or Navigable"))
+	FOnIsItemSelectableOrNavigableDynamic BP_OnIsItemSelectableOrNavigable;
 };

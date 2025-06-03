@@ -204,7 +204,8 @@ USoundControlBus* UAudioModulationStatics::CreateBus(UObject* WorldContextObject
 		return nullptr;
 	}
 
-	USoundControlBus* NewBus = NewObject<USoundControlBus>(WorldContextObject, Name);
+	FName UniqueName = MakeUniqueObjectName(WorldContextObject, USoundControlBus::StaticClass(), Name);
+	USoundControlBus* NewBus = NewObject<USoundControlBus>(WorldContextObject, UniqueName);
 	NewBus->Parameter = Parameter;
 	NewBus->Address = Name.ToString();
 
@@ -229,7 +230,7 @@ FSoundControlBusMixStage UAudioModulationStatics::CreateBusMixStage(const UObjec
 	return MixStage;
 }
 
-USoundControlBusMix* UAudioModulationStatics::CreateBusMix(UObject* WorldContextObject, FName Name, TArray<FSoundControlBusMixStage> Stages, bool Activate)
+USoundControlBusMix* UAudioModulationStatics::CreateBusMix(UObject* WorldContextObject, FName Name, TArray<FSoundControlBusMixStage> Stages, bool Activate, double Duration, bool bRetriggerOnActivation)
 {
 	UWorld* World = GetAudioWorld(WorldContextObject);
 	if (!World)
@@ -237,7 +238,8 @@ USoundControlBusMix* UAudioModulationStatics::CreateBusMix(UObject* WorldContext
 		return nullptr;
 	}
 
-	USoundControlBusMix* NewBusMix = NewObject<USoundControlBusMix>(WorldContextObject, Name);
+	FName UniqueName = MakeUniqueObjectName(WorldContextObject, USoundControlBusMix::StaticClass(), Name);
+	USoundControlBusMix* NewBusMix = NewObject<USoundControlBusMix>(WorldContextObject, UniqueName);
 	for (FSoundControlBusMixStage& Stage : Stages)
 	{
 		if (Stage.Bus)
@@ -251,6 +253,9 @@ USoundControlBusMix* UAudioModulationStatics::CreateBusMix(UObject* WorldContext
 				*Name.ToString());
 		}
 	}
+	
+	NewBusMix->Duration = Duration;
+	NewBusMix->bRetriggerOnActivation = bRetriggerOnActivation;
 
 	if (Activate)
 	{
@@ -271,7 +276,8 @@ USoundModulationParameter* UAudioModulationStatics::CreateModulationParameter(UO
 		return nullptr;
 	}
 
-	USoundModulationParameter* NewParam = NewObject<USoundModulationParameter>(WorldContextObject, ParamClass, Name);
+	FName UniqueName = MakeUniqueObjectName(WorldContextObject, USoundModulationParameter::StaticClass(), Name);
+	USoundModulationParameter* NewParam = NewObject<USoundModulationParameter>(WorldContextObject, ParamClass, UniqueName);
 
 	if (NewParam)
 	{
@@ -288,8 +294,9 @@ USoundModulationGeneratorEnvelopeFollower* UAudioModulationStatics::CreateEnvelo
 	{
 		return nullptr;
 	}
-	
-	USoundModulationGeneratorEnvelopeFollower* NewGenerator = NewObject<USoundModulationGeneratorEnvelopeFollower>(WorldContextObject, USoundModulationGeneratorEnvelopeFollower::StaticClass(), Name);
+
+	FName UniqueName = MakeUniqueObjectName(WorldContextObject, USoundModulationGeneratorEnvelopeFollower::StaticClass(), Name);
+	USoundModulationGeneratorEnvelopeFollower* NewGenerator = NewObject<USoundModulationGeneratorEnvelopeFollower>(WorldContextObject, USoundModulationGeneratorEnvelopeFollower::StaticClass(), UniqueName);
 
 	if (NewGenerator)
 	{
@@ -307,7 +314,8 @@ USoundModulationGeneratorLFO* UAudioModulationStatics::CreateLFOGenerator(UObjec
 		return nullptr;
 	}
 
-	USoundModulationGeneratorLFO* NewGenerator = NewObject<USoundModulationGeneratorLFO>(WorldContextObject, USoundModulationGeneratorLFO::StaticClass(), Name);
+	FName UniqueName = MakeUniqueObjectName(WorldContextObject, USoundModulationGeneratorLFO::StaticClass(), Name);
+	USoundModulationGeneratorLFO* NewGenerator = NewObject<USoundModulationGeneratorLFO>(WorldContextObject, USoundModulationGeneratorLFO::StaticClass(), UniqueName);
 
 	if (NewGenerator)
 	{
@@ -325,7 +333,8 @@ USoundModulationGeneratorADEnvelope* UAudioModulationStatics::CreateADEnvelopeGe
 		return nullptr;
 	}
 
-	USoundModulationGeneratorADEnvelope* NewGenerator = NewObject<USoundModulationGeneratorADEnvelope>(WorldContextObject, USoundModulationGeneratorADEnvelope::StaticClass(), Name);
+	FName UniqueName = MakeUniqueObjectName(WorldContextObject, USoundModulationGeneratorADEnvelope::StaticClass(), Name);
+	USoundModulationGeneratorADEnvelope* NewGenerator = NewObject<USoundModulationGeneratorADEnvelope>(WorldContextObject, USoundModulationGeneratorADEnvelope::StaticClass(), UniqueName);
 
 	if (NewGenerator)
 	{
@@ -343,7 +352,9 @@ UAudioModulationDestination* UAudioModulationStatics::CreateModulationDestinatio
 		return nullptr;
 	}
 
-	if (UAudioModulationDestination* NewDestination = NewObject<UAudioModulationDestination>(WorldContextObject, Name))
+	FName UniqueName = MakeUniqueObjectName(WorldContextObject, UAudioModulationDestination::StaticClass(), Name);
+	UAudioModulationDestination* NewDestination = NewObject<UAudioModulationDestination>(WorldContextObject, UAudioModulationDestination::StaticClass(), UniqueName);
+	if (NewDestination)
 	{
 		NewDestination->SetModulator(Modulator);
 		return NewDestination;
@@ -435,7 +446,7 @@ TArray<FSoundControlBusMixStage> UAudioModulationStatics::LoadMixFromProfile(con
 	return TArray<FSoundControlBusMixStage>();
 }
 
-void UAudioModulationStatics::UpdateMix(const UObject* WorldContextObject, USoundControlBusMix* Mix, TArray<FSoundControlBusMixStage> Stages, float InFadeTime)
+void UAudioModulationStatics::UpdateMix(const UObject* WorldContextObject, USoundControlBusMix* Mix, TArray<FSoundControlBusMixStage> Stages, float InFadeTime, double Duration, bool bRetriggerOnActivation)
 {
 	if (Mix)
 	{
@@ -444,7 +455,7 @@ void UAudioModulationStatics::UpdateMix(const UObject* WorldContextObject, USoun
 		{
 			// UObject representation is not updated in this form of the call as doing so from
 			// PIE can result in an unstable state where UObject is modified but not properly dirtied.
-			ModSystem->UpdateMix(Stages, *Mix, false /* bUpdateObject */, InFadeTime);
+			ModSystem->UpdateMix(Stages, *Mix, false /* bUpdateObject */, InFadeTime, Duration, bRetriggerOnActivation);
 		}
 	}
 }

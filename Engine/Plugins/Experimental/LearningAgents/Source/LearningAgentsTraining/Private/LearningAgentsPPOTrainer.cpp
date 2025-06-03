@@ -16,6 +16,7 @@
 #include "LearningExternalTrainer.h"
 
 #include "Dom/JsonObject.h"
+#include "HAL/PlatformMisc.h"
 
 ULearningAgentsPPOTrainer::ULearningAgentsPPOTrainer() : Super(FObjectInitializer::Get()) {}
 ULearningAgentsPPOTrainer::ULearningAgentsPPOTrainer(FVTableHelper& Helper) : Super(Helper) {}
@@ -53,6 +54,8 @@ TSharedRef<FJsonObject> FLearningAgentsPPOTrainingSettings::AsJsonConfig() const
 	ConfigObject->SetStringField(TEXT("Device"), UE::Learning::Trainer::GetDeviceString(UE::Learning::Agents::GetTrainingDevice(Device)));
 	ConfigObject->SetBoolField(TEXT("UseTensorBoard"), bUseTensorboard);
 	ConfigObject->SetBoolField(TEXT("SaveSnapshots"), bSaveSnapshots);
+	ConfigObject->SetBoolField(TEXT("UseMLflow"), bUseMLflow);
+	ConfigObject->SetStringField(TEXT("MLflowTrackingUri"), MLflowTrackingUri);
 
 	return ConfigObject;
 }
@@ -169,7 +172,7 @@ void ULearningAgentsPPOTrainer::SetupPPOTrainer(
 		return;
 	}
 
-	if (!Communicator.Trainer)
+	if (!Communicator.Trainer || !Communicator.Trainer->IsValid())
 	{
 		UE_LOG(LogLearning, Error, TEXT("%s: Communicator's Trainer is nullptr."), *GetName());
 		return;
@@ -196,6 +199,10 @@ void ULearningAgentsPPOTrainer::SetupPPOTrainer(
 		TEXT("Actions"),
 		ActionSchemaId,
 		Interactor->GetActionVectorSize());
+	ActionModifierId = EpisodeBuffer->AddActionModifiers(
+		TEXT("ActionModifiers"),
+		ActionSchemaId,
+		Interactor->GetActionModifierVectorSize());
 	MemoryStateId = EpisodeBuffer->AddMemoryStates(
 		TEXT("MemoryStates"),
 		Policy->GetMemoryStateSize());
@@ -279,10 +286,11 @@ void ULearningAgentsPPOTrainer::BeginTraining(
 	DecoderNetworkId = Trainer->AddNetwork(*Policy->GetDecoderNetworkAsset()->NeuralNetworkData);
 	ReplayBufferId = Trainer->AddReplayBuffer(*ReplayBuffer);
 	
-	TSharedRef<FJsonObject> ConfigObject = CreateConfig(TrainingSettings);
+	TSharedRef<FJsonObject> DataConfigObject = CreateDataConfig();
+	TSharedRef<FJsonObject> TrainerConfigObject = CreateTrainerConfig(TrainingSettings);
 
-	UE_LOG(LogLearning, Display, TEXT("%s: Sending config..."), *GetName());
-	SendConfig(ConfigObject);
+	UE_LOG(LogLearning, Display, TEXT("%s: Sending configs..."), *GetName());
+	SendConfigs(DataConfigObject, TrainerConfigObject);
 
 	UE_LOG(LogLearning, Display, TEXT("%s: Sending initial policy..."), *GetName());
 	UE::Learning::ETrainerResponse Response = UE::Learning::ETrainerResponse::Success;
@@ -333,14 +341,9 @@ void ULearningAgentsPPOTrainer::BeginTraining(
 	bIsTraining = true;
 }
 
-TSharedRef<FJsonObject> ULearningAgentsPPOTrainer::CreateConfig(const FLearningAgentsPPOTrainingSettings& TrainingSettings) const
+TSharedRef<FJsonObject> ULearningAgentsPPOTrainer::CreateDataConfig() const
 {
 	TSharedRef<FJsonObject> ConfigObject = MakeShared<FJsonObject>();
-
-	// Add Training Config Entries
-	ConfigObject->SetStringField(TEXT("TaskName"), TEXT("Training"));
-	ConfigObject->SetStringField(TEXT("TrainerMethod"), TEXT("PPO"));
-	ConfigObject->SetStringField(TEXT("TimeStamp"), *FDateTime::Now().ToFormattedString(TEXT("%Y-%m-%d_%H-%M-%S")));
 
 	const int32 ObservationSchemaId = 0;
 	const int32 ActionSchemaId = 0;
@@ -440,16 +443,27 @@ TSharedRef<FJsonObject> ULearningAgentsPPOTrainer::CreateConfig(const FLearningA
 
 	ConfigObject->SetObjectField(TEXT("Schemas"), SchemasObject);
 
-	// Add PPO Specific Config Entries
+	return ConfigObject;
+}
+
+TSharedRef<FJsonObject> ULearningAgentsPPOTrainer::CreateTrainerConfig(const FLearningAgentsPPOTrainingSettings& TrainingSettings) const
+{
+	TSharedRef<FJsonObject> ConfigObject = MakeShared<FJsonObject>();
+
+	// Add Training Task-specific Config Entries
+	ConfigObject->SetStringField(TEXT("TrainerMethod"), TEXT("PPO"));
+	ConfigObject->SetStringField(TEXT("TimeStamp"), *FDateTime::Now().ToFormattedString(TEXT("%Y-%m-%d_%H-%M-%S")));
+
+	// Add PPO-specific Config Entries
 	ConfigObject->SetObjectField(TEXT("PPOSettings"), TrainingSettings.AsJsonConfig());
 
 	return ConfigObject;
 }
 
-void ULearningAgentsPPOTrainer::SendConfig(const TSharedRef<FJsonObject>& ConfigObject)
+void ULearningAgentsPPOTrainer::SendConfigs(const TSharedRef<FJsonObject>& DataConfigObject, const TSharedRef<FJsonObject>& TrainerConfigObject)
 {
 	UE::Learning::ETrainerResponse Response = UE::Learning::ETrainerResponse::Success;
-	Response = Trainer->SendConfig(ConfigObject, UE::Learning::ELogSetting::Normal);
+	Response = Trainer->SendConfigs(DataConfigObject, TrainerConfigObject);
 	
 	if (Response != UE::Learning::ETrainerResponse::Success)
 	{
@@ -487,7 +501,7 @@ void ULearningAgentsPPOTrainer::EndTraining()
 
 void ULearningAgentsPPOTrainer::ProcessExperience(const bool bResetAgentsOnUpdate)
 {
-	UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPPOTrainer::ProcessExperience);
+	TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPPOTrainer::ProcessExperience);
 
 	if (!IsSetup())
 	{
@@ -506,7 +520,7 @@ void ULearningAgentsPPOTrainer::ProcessExperience(const bool bResetAgentsOnUpdat
 		UE_LOG(LogLearning, Warning, TEXT("%s: No agents added to Manager."), *GetName());
 	}
 
-	// Check Observations, Actions, Rewards, and Completions have been completed and have matching iteration number
+	// Check Observations, Actions, ActionModifiers, Rewards, and Completions have been completed and have matching iteration number
 
 	TArray<int32> ValidAgentIds;
 	ValidAgentIds.Empty(Manager->GetMaxAgentNum());
@@ -515,20 +529,23 @@ void ULearningAgentsPPOTrainer::ProcessExperience(const bool bResetAgentsOnUpdat
 	{
 		if (Interactor->GetObservationIteration(AgentId) == 0 ||
 			Interactor->GetActionIteration(AgentId) == 0 ||
+			Interactor->GetActionModifierIteration(AgentId) == 0 ||
 			TrainingEnvironment->GetRewardIteration(AgentId) == 0 ||
 			TrainingEnvironment->GetCompletionIteration(AgentId) == 0)
 		{
-			UE_LOG(LogLearning, Display, TEXT("%s: Agent with id %i has not completed a full step of observations, actions, rewards, completions and so experience will not be processed for it."), *GetName(), AgentId);
+			UE_LOG(LogLearning, Display, TEXT("%s: Agent with id %i has not completed a full step of observations, action modifiers, actions, rewards, completions and so experience will not be processed for it."), *GetName(), AgentId);
 			continue;
 		}
 
 		if (Interactor->GetObservationIteration(AgentId) != Interactor->GetActionIteration(AgentId) ||
+			Interactor->GetObservationIteration(AgentId) != Interactor->GetActionModifierIteration(AgentId) ||
 			Interactor->GetObservationIteration(AgentId) != TrainingEnvironment->GetRewardIteration(AgentId) ||
 			Interactor->GetObservationIteration(AgentId) != TrainingEnvironment->GetCompletionIteration(AgentId))
 		{
-			UE_LOG(LogLearning, Warning, TEXT("%s: Agent with id %i has non-matching iteration numbers (observation: %i, action: %i, reward: %i, completion: %i). Experience will not be processed for it."), *GetName(), AgentId,
+			UE_LOG(LogLearning, Warning, TEXT("%s: Agent with id %i has non-matching iteration numbers (observation: %i, action: %i, action modifiers: %i, reward: %i, completion: %i). Experience will not be processed for it."), *GetName(), AgentId,
 				Interactor->GetObservationIteration(AgentId),
 				Interactor->GetActionIteration(AgentId),
+				Interactor->GetActionModifierIteration(AgentId),
 				TrainingEnvironment->GetRewardIteration(AgentId),
 				TrainingEnvironment->GetCompletionIteration(AgentId));
 			continue;
@@ -551,8 +568,9 @@ void ULearningAgentsPPOTrainer::ProcessExperience(const bool bResetAgentsOnUpdat
 	}
 
 	// Add Experience to Episode Buffer
-	EpisodeBuffer->PushObservations(ObservationId, Interactor->GetObservationVectorArrayView(), ValidAgentSet);
-	EpisodeBuffer->PushActions(ActionId, Interactor->GetActionVectorArrayView(), ValidAgentSet);
+	EpisodeBuffer->PushObservations(ObservationId, Interactor->GetObservationVectorsArrayView(), ValidAgentSet);
+	EpisodeBuffer->PushActions(ActionId, Interactor->GetActionVectorsArrayView(), ValidAgentSet);
+	EpisodeBuffer->PushActionModifiers(ActionId, Interactor->GetActionModifierVectorsArrayView(), ValidAgentSet);
 	EpisodeBuffer->PushMemoryStates(MemoryStateId, Policy->GetPreEvaluationMemoryState(), ValidAgentSet);
 	EpisodeBuffer->PushRewards(RewardId, TrainingEnvironment->GetRewardArrayView(), ValidAgentSet);
 	EpisodeBuffer->IncrementEpisodeStepNums(ValidAgentSet);
@@ -580,7 +598,7 @@ void ULearningAgentsPPOTrainer::ProcessExperience(const bool bResetAgentsOnUpdat
 	// And push those episodes to the Replay Buffer
 	const bool bReplayBufferFull = ReplayBuffer->AddEpisodes(
 		TrainingEnvironment->GetAllCompletions(),
-		{ Interactor->GetObservationVectorArrayView() },
+		{ Interactor->GetObservationVectorsArrayView() },
 		{ Policy->GetMemoryState() },
 		*EpisodeBuffer,
 		TrainingEnvironment->GetResetBuffer().GetResetInstances());
@@ -599,58 +617,31 @@ void ULearningAgentsPPOTrainer::ProcessExperience(const bool bResetAgentsOnUpdat
 
 		ReplayBuffer->Reset();
 
-		// Get Updated Policy
-		Response = Trainer->ReceiveNetwork(PolicyNetworkId, *Policy->GetPolicyNetworkAsset()->NeuralNetworkData);
-		Policy->GetPolicyNetworkAsset()->ForceMarkDirty();
-
-		if (Response == UE::Learning::ETrainerResponse::Completed)
+		const TArray<int32> NetworkIds = {PolicyNetworkId, CriticNetworkId, EncoderNetworkId, DecoderNetworkId};
+		const TArray<TObjectPtr<ULearningNeuralNetworkData>> Networks = {Policy->GetPolicyNetworkAsset()->NeuralNetworkData, Critic->GetCriticNetworkAsset()->NeuralNetworkData, Policy->GetEncoderNetworkAsset()->NeuralNetworkData, Policy->GetDecoderNetworkAsset()->NeuralNetworkData};
+		TArray<UE::Learning::ETrainerResponse> NetworkResponses = Trainer->ReceiveNetworks(NetworkIds, Networks);
+	
+		TArray<ULearningAgentsNeuralNetwork*> NetworkAssets = { Policy->GetPolicyNetworkAsset(), Critic->GetCriticNetworkAsset(), Policy->GetEncoderNetworkAsset(), Policy->GetDecoderNetworkAsset() };
+		for (ULearningAgentsNeuralNetwork* NetworkAsset : NetworkAssets)
 		{
-			UE_LOG(LogLearning, Display, TEXT("%s: Trainer completed training."), *GetName());
-			DoneTraining();
-			return;
-		}
-		else if (Response != UE::Learning::ETrainerResponse::Success)
-		{
-			UE_LOG(LogLearning, Error, TEXT("%s: Error waiting for policy from trainer: %s. Check log for additional errors."), *GetName(), UE::Learning::Trainer::GetResponseString(Response));
-			bHasTrainingFailed = true;
-			EndTraining();
-			return;
+			NetworkAsset->ForceMarkDirty();	
 		}
 
-		// Get Updated Critic
-		Response = Trainer->ReceiveNetwork(CriticNetworkId, *Critic->GetCriticNetworkAsset()->NeuralNetworkData);
-		Critic->GetCriticNetworkAsset()->ForceMarkDirty();
-
-		if (Response != UE::Learning::ETrainerResponse::Success)
+		for (int32 i = 0; i < NetworkIds.Num(); i++)
 		{
-			UE_LOG(LogLearning, Error, TEXT("%s: Error waiting for critic from trainer: %s. Check log for additional errors."), *GetName(), UE::Learning::Trainer::GetResponseString(Response));
-			bHasTrainingFailed = true;
-			EndTraining();
-			return;
-		}
-
-		// Get Updated Encoder
-		Response = Trainer->ReceiveNetwork(EncoderNetworkId, *Policy->GetEncoderNetworkAsset()->NeuralNetworkData);
-		Policy->GetEncoderNetworkAsset()->ForceMarkDirty();
-
-		if (Response != UE::Learning::ETrainerResponse::Success)
-		{
-			UE_LOG(LogLearning, Error, TEXT("%s: Error waiting for encoder from trainer: %s. Check log for additional errors."), *GetName(), UE::Learning::Trainer::GetResponseString(Response));
-			bHasTrainingFailed = true;
-			EndTraining();
-			return;
-		}
-
-		// Get Updated Decoder
-		Response = Trainer->ReceiveNetwork(DecoderNetworkId, *Policy->GetDecoderNetworkAsset()->NeuralNetworkData);
-		Policy->GetDecoderNetworkAsset()->ForceMarkDirty();
-
-		if (Response != UE::Learning::ETrainerResponse::Success)
-		{
-			UE_LOG(LogLearning, Error, TEXT("%s: Error waiting for decoder from trainer: %s. Check log for additional errors."), *GetName(), UE::Learning::Trainer::GetResponseString(Response));
-			bHasTrainingFailed = true;
-			EndTraining();
-			return;
+			if (NetworkResponses[i] == UE::Learning::ETrainerResponse::Completed)
+			{
+				UE_LOG(LogLearning, Display, TEXT("%s: Trainer completed training."), *GetName());
+				DoneTraining();
+				return;
+			}
+			else if (NetworkResponses[i] != UE::Learning::ETrainerResponse::Success)
+			{
+				UE_LOG(LogLearning, Error, TEXT("Error receiving network (id=%d) from trainer: %s. Check log for errors."), NetworkIds[i], UE::Learning::Trainer::GetResponseString(NetworkResponses[i]));
+				bHasTrainingFailed = true;
+				EndTraining();
+				return;
+			}
 		}
 
 		if (bResetAgentsOnUpdate)
@@ -690,6 +681,11 @@ void ULearningAgentsPPOTrainer::RunTraining(
 	if (bHasTrainingFailed)
 	{
 		UE_LOG(LogLearning, Error, TEXT("%s: Training has failed. Check log for errors."), *GetName());
+
+#if !WITH_EDITOR
+		FGenericPlatformMisc::RequestExitWithStatus(false, 99);
+#endif
+
 		return;
 	}
 

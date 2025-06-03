@@ -585,11 +585,7 @@ namespace UE::Editor::DataStorage::Queries
 				}
 				else
 				{
-					const uint32 RowCount = Context.GetRowCount();
-					for (uint32 Index = 0; Index < RowCount; ++Index)
-					{
-						Caller(this->ContextWrapper);
-					}
+					Caller(this->ContextWrapper);
 				}
 			}
 		};
@@ -779,7 +775,10 @@ namespace UE::Editor::DataStorage::Queries
 		template<SourceQueryContext SourceContext, bool ValidateColumns, typename Functor>
 		void BindQueryFunction(QueryCallback& Function, Functor&& Callback)
 		{
-			BindQueryFunction_Expand<SourceContext, ValidateColumns>(Function, std::forward<Functor>(Callback), &Functor::operator());
+			BindQueryFunction_Expand<SourceContext, ValidateColumns>(
+				Function,
+				std::forward<Functor>(Callback),
+				&std::remove_cv_t<std::remove_reference_t<Functor>>::operator());
 		}
 
 		
@@ -1046,6 +1045,8 @@ namespace UE::Editor::DataStorage::Queries
 				Query.Callback.AfterGroups.Add(Processor.AfterGroup);
 			}
 			Query.Callback.ExecutionMode = Processor.ExecutionMode;
+
+			Query.bShouldBatchModifications = Processor.bBatchModifications;
 		}
 
 		inline void PrepareForQueryBinding(FQueryDescription& Query, const FObserver& Observer)
@@ -1138,7 +1139,7 @@ e.g. void(FCachedQueryContext<Subsystem1, const Subsystem2>& Context, RowHandle 
 		return *this;
 	}
 
-	template<TDataColumnType Target>
+	template<TDynamicColumnTemplate Target>
 	Select& Select::ReadOnly(const FName& Identifier)
 	{
 		ReadOnly(FDynamicColumnDescription
@@ -1156,7 +1157,7 @@ e.g. void(FCachedQueryContext<Subsystem1, const Subsystem2>& Context, RowHandle 
 		return *this;
 	}
 
-	template<TDataColumnType Target>
+	template<TDynamicColumnTemplate Target>
 	Select& Select::ReadWrite(const FName& Identifier)
 	{
 		ReadWrite(FDynamicColumnDescription
@@ -1166,7 +1167,6 @@ e.g. void(FCachedQueryContext<Subsystem1, const Subsystem2>& Context, RowHandle 
 			});
 		return *this;
 	}
-
 
 	//
 	// FSimpleQuery
@@ -1186,7 +1186,7 @@ e.g. void(FCachedQueryContext<Subsystem1, const Subsystem2>& Context, RowHandle 
 		return *this;
 	}
 
-	template <TColumnType DynamicColumnTemplate>
+	template <TDynamicColumnTemplate DynamicColumnTemplate>
 	FSimpleQuery& FSimpleQuery::Any(const FName& Identifier)
 	{
 		return Any(FDynamicColumnDescription
@@ -1215,7 +1215,7 @@ e.g. void(FCachedQueryContext<Subsystem1, const Subsystem2>& Context, RowHandle 
 		return All(FValueTag(Tag), Value);
 	}
 	
-	template <TColumnType DynamicColumnTemplate>
+	template <TDynamicColumnTemplate DynamicColumnTemplate>
 	FSimpleQuery& FSimpleQuery::None(const FName& Identifier)
 	{
 		return None(FDynamicColumnDescription
@@ -1225,7 +1225,7 @@ e.g. void(FCachedQueryContext<Subsystem1, const Subsystem2>& Context, RowHandle 
 			});
 	}
 
-	template <TColumnType DynamicColumnTemplate>
+	template <TDynamicColumnTemplate DynamicColumnTemplate>
 	FSimpleQuery& FSimpleQuery::All(const FName& Identifier)
 	{
 		return All(FDynamicColumnDescription

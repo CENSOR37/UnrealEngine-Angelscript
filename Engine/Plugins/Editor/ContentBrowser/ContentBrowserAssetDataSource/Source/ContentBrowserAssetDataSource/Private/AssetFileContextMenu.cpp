@@ -41,6 +41,7 @@
 #include "ReferencedAssetsUtils.h"
 #include "Internationalization/PackageLocalizationUtil.h"
 #include "Internationalization/TextLocalizationResource.h"
+#include "Serialization/PropertyLocalizationDataGathering.h"
 
 #include "Kismet2/KismetEditorUtilities.h"
 #include "ComponentAssetBroker.h"
@@ -155,7 +156,7 @@ bool FAssetFileContextMenu::AddImportedAssetMenuOptions(UToolMenu* Menu)
 								NAME_None,
 								ReimportLabel,
 								ReimportLabelTooltip,
-								FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Import"),
+								FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Reimport"),
 								FUIAction(
 									FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteReimportWithNewFile, SourceFileIndex),
 									FCanExecuteAction()
@@ -168,7 +169,7 @@ bool FAssetFileContextMenu::AddImportedAssetMenuOptions(UToolMenu* Menu)
 								NAME_None,
 								ReimportLabel,
 								ReimportLabelTooltip,
-								FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Import"),
+								FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Reimport"),
 								FUIAction(
 									FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteReimport, SourceFileIndex),
 									FCanExecuteAction()
@@ -194,7 +195,7 @@ bool FAssetFileContextMenu::AddImportedAssetMenuOptions(UToolMenu* Menu)
 					FText(),
 					FNewToolMenuDelegate::CreateLambda(CreateSubMenu, false),
 					false,
-					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Import"));
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Reimport"));
 				//With new file
 				Section.AddSubMenu(
 					"ReimportWithNewFile",
@@ -202,7 +203,7 @@ bool FAssetFileContextMenu::AddImportedAssetMenuOptions(UToolMenu* Menu)
 					FText(),
 					FNewToolMenuDelegate::CreateLambda(CreateSubMenu, true),
 					false,
-					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Import"));
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Reimport"));
 			}
 			else
 			{
@@ -210,7 +211,7 @@ bool FAssetFileContextMenu::AddImportedAssetMenuOptions(UToolMenu* Menu)
 					"Reimport",
 					LOCTEXT("Reimport", "Reimport"),
 					LOCTEXT("ReimportTooltip", "Reimport the selected asset(s) from the source file on disk."),
-					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Import"),
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Reimport"),
 					FUIAction(
 						FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteReimport, (int32)INDEX_NONE),
 						FCanExecuteAction::CreateSP(this, &FAssetFileContextMenu::CanExecuteReimportAssetActions, ResolvedFilePaths)
@@ -223,7 +224,7 @@ bool FAssetFileContextMenu::AddImportedAssetMenuOptions(UToolMenu* Menu)
 						"ReimportWithNewFile",
 						LOCTEXT("ReimportWithNewFile", "Reimport With New File"),
 						LOCTEXT("ReimportWithNewFileTooltip", "Reimport the selected asset from a new source file on disk."),
-						FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Import"),
+						FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Reimport"),
 						FUIAction(
 							FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteReimportWithNewFile, (int32)INDEX_NONE),
 							FCanExecuteAction::CreateSP(this, &FAssetFileContextMenu::CanExecuteReimportAssetActions, ResolvedFilePaths)
@@ -268,7 +269,6 @@ bool FAssetFileContextMenu::AddCommonMenuOptions(UToolMenu* Menu)
 	UContentBrowserDataMenuContext_FileMenu* Context = Menu->FindContext<UContentBrowserDataMenuContext_FileMenu>();
 	const bool bCanBeModified = !Context || Context->bCanBeModified;
 
-	if (bCanBeModified)
 	{
 		FToolMenuSection& Section = Menu->AddSection("CommonAssetActions", LOCTEXT("CommonAssetActionsMenuHeading", "Common"));
 
@@ -287,17 +287,20 @@ bool FAssetFileContextMenu::AddCommonMenuOptions(UToolMenu* Menu)
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Adjust")
 			);
 
-		// Asset Localization sub-menu
-		Section.AddSubMenu(
-			"LocalizationSubMenu",
-			LOCTEXT("LocalizationSubMenuLabel", "Asset Localization"),
-			LOCTEXT("LocalizationSubMenuToolTip", "Manage the localization of this asset"),
-			FNewToolMenuDelegate::CreateSP(this, &FAssetFileContextMenu::MakeAssetLocalizationSubMenu),
-			FUIAction(),
-			EUserInterfaceActionType::Button,
-			false,
-			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Localization")
+		if (bCanBeModified)
+		{
+			// Asset Localization sub-menu
+			Section.AddSubMenu(
+				"LocalizationSubMenu",
+				LOCTEXT("LocalizationSubMenuLabel", "Asset Localization"),
+				LOCTEXT("LocalizationSubMenuToolTip", "Manage the localization of this asset"),
+				FNewToolMenuDelegate::CreateSP(this, &FAssetFileContextMenu::MakeAssetLocalizationSubMenu),
+				FUIAction(),
+				EUserInterfaceActionType::Button,
+				false,
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Localization")
 			);
+		}
 	}
 
 	return true;
@@ -414,7 +417,6 @@ void FAssetFileContextMenu::MakeAssetActionsSubMenu(UToolMenu* Menu)
 	}
 
 	// ADVANCED ACTIONS
-	if (bCanBeModified)
 	{
 		FToolMenuSection& Section = Menu->AddSection("AssetContextAdvancedActions", LOCTEXT("AssetContextAdvancedActionsMenuHeading", "Advanced"));
 
@@ -443,25 +445,31 @@ void FAssetFileContextMenu::MakeAssetActionsSubMenu(UToolMenu* Menu)
 		);
 
 		// Replace References
-		Section.AddMenuEntry(
-			"ReplaceReferences",
-			LOCTEXT("ReplaceReferences", "Replace References"),
-			LOCTEXT("ConsolidateTooltip", "Replace references to the selected assets."),
-			FSlateIcon(),
-			FUIAction(
-			FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteConsolidate)
-			)
-		);
+		if (bCanBeModified)
+		{
+			Section.AddMenuEntry(
+				"ReplaceReferences",
+				LOCTEXT("ReplaceReferences", "Replace References"),
+				LOCTEXT("ConsolidateTooltip", "Replace references to the selected assets."),
+				FSlateIcon(),
+				FUIAction(
+				FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteConsolidate)
+				)
+			);
+		}
 
 		// Property Matrix
-		bool bCanUsePropertyMatrix = FModuleManager::LoadModuleChecked<FPropertyEditorModule>( "PropertyEditor" ).GetCanUsePropertyMatrix();
-		// Materials can't be bulk edited currently as they require very special handling because of their dependencies with the rendering thread, and we'd have to hack the property matrix too much.
-		for (auto& Asset : SelectedAssets)
+		bool bCanUsePropertyMatrix = bCanBeModified && FModuleManager::LoadModuleChecked<FPropertyEditorModule>( "PropertyEditor" ).GetCanUsePropertyMatrix();
+		if (bCanUsePropertyMatrix)
 		{
-			if (Asset.AssetClassPath == UMaterial::StaticClass()->GetClassPathName() || Asset.AssetClassPath == UMaterialInstanceConstant::StaticClass()->GetClassPathName() || Asset.AssetClassPath == UMaterialFunction::StaticClass()->GetClassPathName() || Asset.AssetClassPath == UMaterialFunctionInstance::StaticClass()->GetClassPathName())
+			// Materials can't be bulk edited currently as they require very special handling because of their dependencies with the rendering thread, and we'd have to hack the property matrix too much.
+			for (const FAssetData& Asset : SelectedAssets)
 			{
-				bCanUsePropertyMatrix = false;
-				break;
+				if (Asset.AssetClassPath == UMaterial::StaticClass()->GetClassPathName() || Asset.AssetClassPath == UMaterialInstanceConstant::StaticClass()->GetClassPathName() || Asset.AssetClassPath == UMaterialFunction::StaticClass()->GetClassPathName() || Asset.AssetClassPath == UMaterialFunctionInstance::StaticClass()->GetClassPathName())
+				{
+					bCanUsePropertyMatrix = false;
+					break;
+				}
 			}
 		}
 
@@ -483,17 +491,20 @@ void FAssetFileContextMenu::MakeAssetActionsSubMenu(UToolMenu* Menu)
 				);
 		}
 
-		// Create Metadata menu
-		Section.AddMenuEntry(
-			"ShowAssetMetaData",
-			LOCTEXT("ShowAssetMetaData", "Show Metadata"),
-			LOCTEXT("ShowAssetMetaDataTooltip", "Show the asset metadata dialog."),
-			FSlateIcon(),
-			FUIAction( FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteShowAssetMetaData) )
-		);
+		if (bCanBeModified)
+		{
+			// Create Metadata menu
+			Section.AddMenuEntry(
+				"ShowAssetMetaData",
+				LOCTEXT("ShowAssetMetaData", "Show Metadata"),
+				LOCTEXT("ShowAssetMetaDataTooltip", "Show the asset metadata dialog."),
+				FSlateIcon(),
+				FUIAction( FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteShowAssetMetaData) )
+			);
+		}
 
 		// Chunk actions
-		if (GetDefault<UEditorExperimentalSettings>()->bContextMenuChunkAssignments)
+		if (bCanBeModified && GetDefault<UEditorExperimentalSettings>()->bContextMenuChunkAssignments)
 		{
 			Section.AddMenuEntry(
 				"AssignAssetChunk",
@@ -810,7 +821,7 @@ void FAssetFileContextMenu::MakeAssetLocalizationSubMenu(UToolMenu* Menu)
 					LOCTEXT("ShowLocalizationCache", "Show Localization Cache"),
 					LOCTEXT("ShowLocalizationCacheTooltip", "Show the cached list of localized texts stored in the package header."),
 					FSlateIcon(),
-					FUIAction(FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteShowLocalizationCache, PackageFilename))
+					FUIAction(FExecuteAction::CreateSP(this, &FAssetFileContextMenu::ExecuteShowLocalizationCache, SelectedAssets[0], PackageFilename))
 					);
 			}
 		}
@@ -1527,7 +1538,7 @@ void FAssetFileContextMenu::ExecuteShowAssetMetaData()
 		UObject* Asset = AssetData.GetAsset();
 		if (Asset)
 		{
-			TMap<FName, FString>* TagValues = UMetaData::GetMapForObject(Asset);
+			TMap<FName, FString>* TagValues = FMetaData::GetMapForObject(Asset);
 			if (TagValues)
 			{
 				// Create and display a resizable window to display the MetaDataView for each asset with metadata
@@ -1773,13 +1784,50 @@ void FAssetFileContextMenu::ExecuteResetLocalizationId()
 #endif // USE_STABLE_LOCALIZATION_KEYS
 }
 
-void FAssetFileContextMenu::ExecuteShowLocalizationCache(const FString InPackageFilename)
+void FAssetFileContextMenu::ExecuteShowLocalizationCache(const FAssetData InAsset, const FString InPackageFilename)
 {
-	FString CachedLocalizationId;
-	TArray<FGatherableTextData> GatherableTextDataArray;
+	TStringBuilder<2048> LocalizationCacheStr;
+	auto AppendLocalizationCache = [&LocalizationCacheStr](const FString& CachedLocalizationId, const TArray<FGatherableTextData>& GatherableTextDataArray)
+	{
+		// Convert the gathered text array into a readable format
+		LocalizationCacheStr.Appendf(TEXT("Package: %s"), *CachedLocalizationId);
+		for (const FGatherableTextData& GatherableTextData : GatherableTextDataArray)
+		{
+			if (LocalizationCacheStr.Len() > 0)
+			{
+				LocalizationCacheStr += TEXTVIEW("\n\n");
+			}
+
+			TStringBuilder<512> KeysStr;
+			TStringBuilder<512> EditorOnlyKeysStr;
+			for (const FTextSourceSiteContext& TextSourceSiteContext : GatherableTextData.SourceSiteContexts)
+			{
+				TStringBuilder<512>* KeysStrPtr = TextSourceSiteContext.IsEditorOnly ? &EditorOnlyKeysStr : &KeysStr;
+				if (KeysStrPtr->Len() > 0)
+				{
+					*KeysStrPtr += TEXTVIEW(", ");
+				}
+				*KeysStrPtr += TextSourceSiteContext.KeyName;
+			}
+
+			LocalizationCacheStr.Appendf(TEXT("Namespace: %s\n"), *GatherableTextData.NamespaceName);
+			if (KeysStr.Len() > 0)
+			{
+				LocalizationCacheStr.Appendf(TEXT("Keys: %s\n"), *KeysStr);
+			}
+			if (EditorOnlyKeysStr.Len() > 0)
+			{
+				LocalizationCacheStr.Appendf(TEXT("Keys (Editor-Only): %s\n"), *EditorOnlyKeysStr);
+			}
+			LocalizationCacheStr.Appendf(TEXT("Source: %s"), *GatherableTextData.SourceData.SourceString);
+		}
+	};
 
 	// Read the localization data from the cache in the package header
 	{
+		FString CachedLocalizationId;
+		TArray<FGatherableTextData> GatherableTextDataArray;
+
 		TUniquePtr<FArchive> FileReader(IFileManager::Get().CreateFileReader(*InPackageFilename));
 		if (FileReader)
 		{
@@ -1800,39 +1848,29 @@ void FAssetFileContextMenu::ExecuteShowLocalizationCache(const FString InPackage
 				}
 			}
 		}
+
+		LocalizationCacheStr += TEXTVIEW("== On-Disk Cache ==\n\n");
+		AppendLocalizationCache(CachedLocalizationId, GatherableTextDataArray);
 	}
 
-	// Convert the gathered text array into a readable format
-	FString LocalizationCacheStr = FString::Printf(TEXT("Package: %s"), *CachedLocalizationId);
-	for (const FGatherableTextData& GatherableTextData : GatherableTextDataArray)
+	// If the asset is loaded, also show the "live" version of the cache (for debugging cache invalidation issues)
 	{
-		if (LocalizationCacheStr.Len() > 0)
-		{
-			LocalizationCacheStr += TEXT("\n\n");
-		}
+		LocalizationCacheStr += TEXTVIEW("\n\n\n\n== In-Memory Cache ==\n\n");
 
-		FString KeysStr;
-		FString EditorOnlyKeysStr;
-		for (const FTextSourceSiteContext& TextSourceSiteContext : GatherableTextData.SourceSiteContexts)
+		if (UObject* Asset = InAsset.FastGetAsset())
 		{
-			FString* KeysStrPtr = TextSourceSiteContext.IsEditorOnly ? &EditorOnlyKeysStr : &KeysStr;
-			if (KeysStrPtr->Len() > 0)
-			{
-				*KeysStrPtr += TEXT(", ");
-			}
-			*KeysStrPtr += TextSourceSiteContext.KeyName;
-		}
+			const FString CachedLocalizationId = TextNamespaceUtil::GetPackageNamespace(Asset);
+			TArray<FGatherableTextData> GatherableTextDataArray;
 
-		LocalizationCacheStr += FString::Printf(TEXT("Namespace: %s\n"), *GatherableTextData.NamespaceName);
-		if (KeysStr.Len() > 0)
-		{
-			LocalizationCacheStr += FString::Printf(TEXT("Keys: %s\n"), *KeysStr);
+			EPropertyLocalizationGathererResultFlags GatherableTextResultFlags = EPropertyLocalizationGathererResultFlags::Empty;
+			FPropertyLocalizationDataGatherer _(GatherableTextDataArray, Asset->GetPackage(), GatherableTextResultFlags);
+
+			AppendLocalizationCache(CachedLocalizationId, GatherableTextDataArray);
 		}
-		if (EditorOnlyKeysStr.Len() > 0)
+		else
 		{
-			LocalizationCacheStr += FString::Printf(TEXT("Keys (Editor-Only): %s\n"), *EditorOnlyKeysStr);
+			LocalizationCacheStr += TEXTVIEW("<Asset Not Loaded>");
 		}
-		LocalizationCacheStr += FString::Printf(TEXT("Source: %s"), *GatherableTextData.SourceData.SourceString);
 	}
 
 	// Generate a message box for the result

@@ -989,7 +989,7 @@ class FTabManager : public TSharedFromThis<FTabManager>
 
 		SLATE_API void SetReadOnly(bool bInReadOnly);
 	
-		SLATE_API FOnReadOnlyModeChanged& GetOnReadOnlyModeChangedDelegate() { return OnReadOnlyModeChanged; }
+		FOnReadOnlyModeChanged& GetOnReadOnlyModeChangedDelegate() { return OnReadOnlyModeChanged; }
 
 		/* Prevent or allow all tabs to be drag */
 		void SetCanDoDragOperation(bool CanDoDragOperation) { bCanDoDragOperation = CanDoDragOperation; }
@@ -1372,7 +1372,19 @@ public:
 	/** Returns the highest number of parent windows that were open simultaneously during this session */
 	int32 GetMaximumWindowCount() const { return AllAreasWindowMaxCount; }
 
+	/** Sets whether or not any layouts ( across all tab managers ) can be saved at this time. */
+	SLATE_API void SetCanSavePersistentLayouts(bool bInCanSavePersistentLayouts);
+
+	/** Returns true if any layouts ( across all tab managers ) can be saved at this time. */
+	SLATE_API bool CanSavePersistentLayouts() const;
+
 	SLATE_API void SetProxyTabManager(TSharedPtr<FProxyTabmanager> InProxyTabManager);
+
+	/** Get if the DockTab label should use the MiddleEllipsis overflow policy */
+	SLATE_API bool GetShouldUseMiddleEllipsisForDockTabLabel() const;
+
+	/** Set whether the DockTab label should use the MiddleEllipsis overflow policy */
+	SLATE_API void SetShouldUseMiddleEllipsisForDockTabLabel(const bool bInShouldUseMiddleEllipsis);
 
 	DECLARE_DELEGATE(FOnOverrideDockableAreaRestore);
 	/** Used to override dockable area restoration behavior */
@@ -1406,7 +1418,9 @@ public:
 	SLATE_API TSharedPtr<FTabManager::FLayout> GetInitialLayoutSP();
 	
 private:
-	
+	/** Whether tabs label should use MiddleEllipsis OverflowPolicy*/
+	bool bShouldUseMiddleEllipsisForDockTabLabel = false;
+
 	/** Pairs of Major Tab and the TabManager that manages tabs within it. */
 	struct FSubTabManager
 	{
@@ -1454,6 +1468,7 @@ private:
 	: FTabManager( TSharedPtr<SDockTab>(), MakeShareable( new FTabSpawner() ) )
 		, AllTabsMaxCount(0)
 		, AllAreasWindowMaxCount(0)
+		, bCanSavePersistentLayouts(true)
 	{
 	}
 
@@ -1479,6 +1494,9 @@ private:
 
 	/** Keeps track of the running-maximum number of unique parent windows in all dock areas and sub-managers during this session */
 	int32 AllAreasWindowMaxCount;
+
+	/** true if any layouts ( across all tab managers ) can be saved at this time. */
+	bool bCanSavePersistentLayouts;
 
 	/**  */
 	TSharedPtr<FProxyTabmanager> ProxyTabManager;

@@ -14,8 +14,16 @@ class UEdGraphPin;
 class UObject;
 class USkeletalMesh;
 class UStaticMesh;
+class UStreamableRenderAsset;
 struct FMutableGraphGenerationContext;
 struct FMutableGraphMeshGenerationData;
+struct FMutableCompilationContext;
+struct FMutableSourceMeshData;
+
+namespace mu
+{
+	class FMeshBufferSet;
+}
 
 
 /** Returns the corrected LOD and Section Index when using Automatic LOD From Mesh strategy.
@@ -39,50 +47,51 @@ void GetLODAndSectionForAutomaticLODs(const FMutableGraphGenerationContext& Cont
 
 /** Converts an Unreal Skeletal Mesh to Mutable Mesh.
  *
- * @param InSkeletalMesh Unreal Skeletal Mesh.
- * @param AnimBp 
+ * @param Source. Mesh data required to generate the mutable mesh
  * @param LODIndexConnected LOD which the pin is connected to.
  * @param SectionIndexConnected Section which the pin is connected to.
  * @param LODIndex LOD we are generating. Will be different from LODIndexConnected only when using Automatic LOD From Mesh. 
  * @param SectionIndex Section we are generating. Will be different from SectionIndexConnected only when using Automatic LOD From Mesh.
  * @param GenerationContext 
  * @param CurrentNode The node being compiled, can be a skeletal mesh or a table node.
- * @param TableReferenceSkeletalMesh Only set if compiling a table node. It refers to the reference mesh of the skeletal mesh column being compiled.
  * @return Mutable Mesh. Nullptr if there has been an error. Empty mesh if the Skeletal Mesh does not contain the requested LOD + Section. */
-mu::Ptr<mu::Mesh> ConvertSkeletalMeshToMutable(const USkeletalMesh* InSkeletalMesh, const TSoftClassPtr<UAnimInstance>& AnimBp,
-                                         int32 LODIndexConnected,  int32 SectionIndexConnected,
-                                         int32 LODIndex, int32 SectionIndex, uint32 SurfaceMetadataId,
+TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(FMutableSourceMeshData& Source,
+                                         bool bMeshMustExist,
+                                         int32 LODIndex, int32 SectionIndex,
                                          FMutableGraphGenerationContext& GenerationContext,
                                          const UCustomizableObjectNode* CurrentNode, 
-										 USkeletalMesh* TableReferenceSkeletalMesh);
+										 bool bForceImmediateConversion = false );
 
 
-mu::Ptr<mu::Mesh> ConvertStaticMeshToMutable(const UStaticMesh* StaticMesh, int32 LODIndex, int32 SectionIndex,
+TSharedPtr<mu::FMesh> ConvertStaticMeshToMutable(const UStaticMesh* StaticMesh, int32 LODIndex, int32 SectionIndex,
 	FMutableGraphGenerationContext& GenerationContext, const UCustomizableObjectNode* CurrentNode);
 
 
-/** Compiler recursive function. Mutable Mesh.
- *
- * @param Mesh Unreal Mesh.
- * @param AnimBp 
+/** 
+ * @param Source. Mesh data required to generate the mutable mesh
  * @param LODIndexConnected LOD which the pin is connected to.
  * @param SectionIndexConnected Section which the pin is connected to.
  * @param LODIndex LOD we are generating. Will be different from LODIndexConnected only when using Automatic LOD From Mesh. 
  * @param SectionIndex Section we are generating. Will be different from SectionIndexConnected only when using Automatic LOD From Mesh.
- * @param MeshUniqueTags 
- * @param GenerationContext 
+ * @param MeshUniqueTags
+ * @param GenerationContext
  * @param CurrentNode The node being compiled, can be a skeletal mesh or a table node.
- * @param TableReferenceSkeletalMesh Only set if compiling a table node. It refers to the reference mesh of the skeletal mesh column being compiled.
  * @return Mutable Mesh. Nullptr if there has been an error. Empty mesh if the Skeletal Mesh does not contain the requested LOD + Section. */
-mu::Ptr<mu::Mesh> GenerateMutableMesh(UObject* Mesh, const TSoftClassPtr<UAnimInstance>& AnimBp,
+TSharedPtr<mu::FMesh> GenerateMutableSkeletalMesh(FMutableSourceMeshData& Source,
                                 int32 LODIndexConnected, int32 SectionIndexConnected,
-                                int32 LODIndex, int32 SectionIndex, const FString& MeshUniqueTags, uint32 SurfaceMetadataId, 
+                                int32 LODIndex, int32 SectionIndex, const FString& MeshUniqueTags, 
                                 FMutableGraphGenerationContext& GenerationContext, 
-								const UCustomizableObjectNode* CurrentNode, USkeletalMesh* TableReferenceSkeletalMesh,
-								bool bIsReference);
+								const UCustomizableObjectNode* CurrentNode);
+
+/** */
+TSharedPtr<mu::FMesh> GenerateMutableStaticMesh(TSoftObjectPtr<UStreamableRenderAsset> Mesh, const TSoftClassPtr<UAnimInstance>& AnimBp,
+	int32 LODIndex, int32 SectionIndex, const FString& MeshUniqueTags,
+	FMutableGraphGenerationContext& GenerationContext,
+	const UCustomizableObjectNode* CurrentNode, USkeletalMesh* TableReferenceSkeletalMesh,
+	bool bIsPassthrough);
 
 
-mu::Ptr<mu::Mesh> BuildMorphedMutableMesh(const UEdGraphPin* BaseSourcePin, const FString& MorphTargetName,
+TSharedPtr<mu::FMesh> BuildMorphedMutableMesh(const UEdGraphPin* BaseSourcePin, const FString& MorphTargetName,
 	FMutableGraphGenerationContext& GenerationContext, bool bOnlyConnectedLOD, const FName& RowName = "");
 
 
@@ -90,9 +99,15 @@ mu::Ptr<mu::Mesh> BuildMorphedMutableMesh(const UEdGraphPin* BaseSourcePin, cons
  *
  * @param Pin 
  * @param GenerationContext 
- * @param MeshData 
- * @param SurfaceMetadataId
+ * @param BaseMeshData 
  * @param bLinkedToExtendMaterial 
  * @param bOnlyConnectedLOD Corrected LOD and Section will unconditionally always be the connected ones.
  * @return  Mutable Mesh Node. */
-mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin, FMutableGraphGenerationContext& GenerationContext, FMutableGraphMeshGenerationData& MeshData, uint32 SurfaceMetadataId, bool bLinkedToExtendMaterial, bool bOnlyConnectedLOD);
+mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin, FMutableGraphGenerationContext& GenerationContext, const FMutableSourceMeshData& BaseMeshData, bool bLinkedToExtendMaterial, bool bOnlyConnectedLOD);
+
+
+/** */
+extern void SetSurfaceFormat(FMutableCompilationContext&,
+	mu::FMeshBufferSet& OutVertexBufferFormat, 
+	mu::FMeshBufferSet& OutIndexBufferFormat, 
+	const FMutableGraphMeshGenerationData& MeshData);

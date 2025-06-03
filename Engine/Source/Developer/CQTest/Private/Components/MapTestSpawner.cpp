@@ -4,6 +4,7 @@
 
 #if WITH_AUTOMATION_TESTS
 #include "Commands/TestCommands.h"
+#include "CQTestSettings.h"
 #include "Tests/AutomationCommon.h"
 #include "GameDelegates.h"
 #include "GameFramework/PlayerController.h"
@@ -26,7 +27,11 @@ DEFINE_LOG_CATEGORY_STATIC(LogMapTest, Log, All);
 
 namespace {
 
-static const FString TempMapDirectory = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("CQTestMapTemp"));
+const FString& GetTempMapDirectory()
+{
+	static const FString TempMapDirectory = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("CQTestMapTemp"));
+	return TempMapDirectory;
+}
 
 /**
  * Generates a unique random 8 character map name.
@@ -46,7 +51,7 @@ void CleanupTempResources()
 {
 	const bool bDirectoryMustExist = true;
 	const bool bRemoveRecursively = true;
-	const bool bWasDeleted = IFileManager::Get().DeleteDirectory(*TempMapDirectory, bDirectoryMustExist, bRemoveRecursively);
+	const bool bWasDeleted = IFileManager::Get().DeleteDirectory(*GetTempMapDirectory(), bDirectoryMustExist, bRemoveRecursively);
 	check(bWasDeleted);
 }
 
@@ -74,14 +79,14 @@ TUniquePtr<FMapTestSpawner> FMapTestSpawner::CreateFromTempLevel(FTestCommandBui
 	}
 
 	FString MapName = GenerateUniqueMapName();
-	FString MapPath = FPaths::Combine(TempMapDirectory, MapName);
+	FString MapPath = FPaths::Combine(GetTempMapDirectory(), MapName);
 	FString NewLevelPackage = FPackageName::FilenameToLongPackageName(MapPath);
 
 	ULevelEditorSubsystem* LevelEditorSubsystem = GEditor->GetEditorSubsystem<ULevelEditorSubsystem>();
 	bool bWasTempLevelCreated = LevelEditorSubsystem->NewLevel(NewLevelPackage);
 	check(bWasTempLevelCreated);
 
-	TUniquePtr<FMapTestSpawner> Spawner = MakeUnique<FMapTestSpawner>(TempMapDirectory, MapName);
+	TUniquePtr<FMapTestSpawner> Spawner = MakeUnique<FMapTestSpawner>(GetTempMapDirectory(), MapName);
 	InCommandBuilder.OnTearDown([]() {
 		// Create a new map to free up the reference to the map used during testing before cleaning up all temporary resources
 		FAutomationEditorCommonUtils::CreateNewMap();
@@ -94,7 +99,7 @@ TUniquePtr<FMapTestSpawner> FMapTestSpawner::CreateFromTempLevel(FTestCommandBui
 #endif // WITH_EDITOR
 }
 
-void FMapTestSpawner::AddWaitUntilLoadedCommand(FAutomationTestBase* TestRunner)
+void FMapTestSpawner::AddWaitUntilLoadedCommand(FAutomationTestBase* TestRunner, TOptional<FTimespan> Timeout)
 {
 	check(PieWorld == nullptr);
 
@@ -110,6 +115,21 @@ void FMapTestSpawner::AddWaitUntilLoadedCommand(FAutomationTestBase* TestRunner)
 
 	bool bOpened = AutomationOpenMap(LongPackageName, true);
 	check(bOpened);
+
+	FTimespan TimeoutValue;
+	if (Timeout.IsSet())
+	{
+		TimeoutValue = Timeout.GetValue();
+	}
+	else if (IConsoleVariable* ConsoleVariable = IConsoleManager::Get().FindConsoleVariable(CQTestConsoleVariables::MapTestTimeoutName))
+	{
+		TimeoutValue = FTimespan::FromSeconds(ConsoleVariable->GetFloat());
+	}
+	else
+	{
+		UE_LOG(LogMapTest, Warning, TEXT("CVar '%s' was not found. Defaulting to %f seconds."), CQTestConsoleVariables::MapTestTimeoutName, CQTestConsoleVariables::MapTestTimeout);
+		TimeoutValue = FTimespan::FromSeconds(CQTestConsoleVariables::MapTestTimeout);
+	}
 
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitUntil(*TestRunner, [this]() -> bool {
 		for (const FWorldContext& Context : GEngine->GetWorldContexts())
@@ -133,7 +153,7 @@ void FMapTestSpawner::AddWaitUntilLoadedCommand(FAutomationTestBase* TestRunner)
 		}
 
 		return false;
-	}));
+	}, TimeoutValue));
 }
 
 UWorld* FMapTestSpawner::CreateWorld()

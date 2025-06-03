@@ -115,6 +115,8 @@ public:
 	// Call to cancel the removal of any content scheduled for removal the next time the source is initialized
 	// Returns true if all bundles were canceled
 	virtual bool CancelRequestRemoveContentOnNextInit(TArrayView<const FName> BundleNames) { return false; }
+	// Returns the bundle names of any content that is currently removal the next time the source is initialized
+	virtual TArray<FName> GetRequestedRemoveContentOnNextInit() const { return {}; }
 
 	// Cancel the install for the specified bundles
 	virtual void CancelBundles(TArrayView<const FName> BundleNames) {}
@@ -132,6 +134,9 @@ public:
 
 	// Derived classes should implement this if their content install will take a significant amount of time
 	virtual TOptional<FInstallBundleSourceProgress> GetBundleProgress(FName BundleName) const { return TOptional<FInstallBundleSourceProgress>(); }
+	
+	// Override to return information about a bundle installer
+	virtual TArray<FBuildInstallerStat>& GetBundleUpdateStats(FName BundleName) { return EmptyStats; }
 
 	virtual void CheckForContentPatch(FInstallBundleSourceContentPatchResultDelegate Callback) { Callback.Execute(AsShared(), false); }
 
@@ -141,4 +146,7 @@ public:
 #if !UE_BUILD_SHIPPING
 	virtual void GetDebugText(TArray<FString>& Output) {}
 #endif
+
+private:
+	TArray<FBuildInstallerStat> EmptyStats;
 };

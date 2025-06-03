@@ -21,7 +21,7 @@ namespace UE::Editor::DataStorage::Legacy
 	void* FCommandBuffer::GetQueuedDataColumn(
 		RowHandle Row, const UScriptStruct* ColumnType)
 	{
-		checkf(ColumnType->IsChildOf(FMassFragment::StaticStruct()),
+		checkf(UE::Mass::IsA<FMassFragment>(ColumnType),
 			TEXT("Trying to get the column '%s' which isn't a data column."), *ColumnType->GetName());
 
 		void* const* StoredData = PendingColumns.Find(PendingColumnMappingKey(Row, ColumnType));
@@ -53,6 +53,34 @@ namespace UE::Editor::DataStorage::Legacy
 	bool FCommandBuffer::HasColumn(RowHandle Row, const UScriptStruct* ColumnType) const
 	{
 		return PendingColumns.Contains(PendingColumnMappingKey(Row, ColumnType));
+	}
+
+	void FCommandBuffer::ListColumns(RowHandle Row, ColumnListCallbackRef Callback) const
+	{
+		for (const TPair<PendingColumnMappingKey, void*>& Column : PendingColumns)
+		{
+			if (Column.Key.Key == Row)
+			{
+				if (const UScriptStruct* ColumnType = Column.Key.Value.Get())
+				{
+					Callback(*ColumnType);
+				}
+			}
+		}
+	}
+
+	void FCommandBuffer::ListColumns(RowHandle Row, ColumnListWithDataCallbackRef Callback)
+	{
+		for (const TPair<PendingColumnMappingKey, void*>& Column : PendingColumns)
+		{
+			if (Column.Key.Key == Row)
+			{
+				if (const UScriptStruct* ColumnType = Column.Key.Value.Get())
+				{
+					Callback(Column.Value, *ColumnType);
+				}
+			}
+		}
 	}
 
 	void FCommandBuffer::Clear(RowHandle Row)
@@ -98,15 +126,14 @@ namespace UE::Editor::DataStorage::Legacy
 	void* FCommandBuffer::Queue_AddDataColumnCommandUnitialized(
 		RowHandle Row, const UScriptStruct* ColumnType, ColumnCopyOrMoveCallback Relocator)
 	{
-		checkf(ColumnType->IsChildOf(FMassFragment::StaticStruct()),
+		checkf(UE::Mass::IsA<FMassFragment>(ColumnType),
 			TEXT("Trying to queue a data column creation for '%s' which isn't a data column."), *ColumnType->GetName());
 
 		PendingColumnMappingKey Key(Row, ColumnType);
 		if (void** StoredData = PendingColumns.Find(Key); StoredData == nullptr || *StoredData == nullptr)
 		{
-			void* Data = Environment.GetScratchBuffer().Allocate(ColumnType->GetStructureSize(), ColumnType->GetMinAlignment());
 			// Initialize to zero to replicate the default from Mass.
-			FMemory::Memzero(Data, ColumnType->GetStructureSize());
+			void* Data = Environment.GetScratchBuffer().AllocateZeroInitialized(ColumnType->GetStructureSize(), ColumnType->GetMinAlignment());
 			PendingColumns.Add(PendingColumnMappingKey(Row, ColumnType), Data);
 			AddCommand(Row, FAddDataColumnCommand
 				{
@@ -173,19 +200,11 @@ namespace UE::Editor::DataStorage::Legacy
 
 	bool FCommandBuffer::Execute_IsRowAvailable(const FMassEntityManager& MassEntityManager, RowHandle Row)
 	{
-		if (Row == InvalidRowHandle)
-		{
-			return false;
-		}
 		return MassEntityManager.IsEntityValid(FMassEntityHandle::FromNumber(Row));
 	}
 
 	bool FCommandBuffer::Execute_IsRowAssigned(const FMassEntityManager& MassEntityManager, RowHandle Row)
 	{
-		if (Row == InvalidRowHandle)
-		{
-			return false;
-		}
 		return MassEntityManager.IsEntityActive(FMassEntityHandle::FromNumber(Row));
 	}
 
@@ -197,11 +216,11 @@ namespace UE::Editor::DataStorage::Legacy
 		if (ColumnType)
 		{
 			FMassEntityHandle Entity = FMassEntityHandle::FromNumber(Row);
-			if (ColumnType->IsChildOf(FMassTag::StaticStruct()))
+			if (UE::Mass::IsA<FMassTag>(ColumnType))
 			{
 				MassEntityManager.AddTagToEntity(Entity, ColumnType);
 			}
-			else if (ColumnType->IsChildOf(FMassFragment::StaticStruct()))
+			else if (UE::Mass::IsA<FMassFragment>(ColumnType))
 			{
 				FStructView Column = MassEntityManager.GetFragmentDataStruct(Entity, ColumnType);
 				// Only add if not already added to avoid asserts from Mass.
@@ -219,7 +238,7 @@ namespace UE::Editor::DataStorage::Legacy
 	{
 		if (ColumnType)
 		{
-			checkf(ColumnType->IsChildOf(FMassFragment::StaticStruct()),
+			checkf(UE::Mass::IsA<FMassFragment>(ColumnType),
 				TEXT("Trying to create a data column for '%s' from a deferred command that isn't a data column."), *ColumnType->GetName());
 
 			FMassEntityHandle Entity = FMassEntityHandle::FromNumber(Row);
@@ -277,11 +296,11 @@ namespace UE::Editor::DataStorage::Legacy
 		if (ColumnType)
 		{
 			FMassEntityHandle Entity = FMassEntityHandle::FromNumber(Row);
-			if (ColumnType->IsChildOf(FMassTag::StaticStruct()))
+			if (UE::Mass::IsA<FMassTag>(ColumnType))
 			{
 				MassEntityManager.RemoveTagFromEntity(Entity, ColumnType);
 			}
-			else if (ColumnType->IsChildOf(FMassFragment::StaticStruct()))
+			else if (UE::Mass::IsA<FMassFragment>(ColumnType))
 			{
 				MassEntityManager.RemoveFragmentFromEntity(Entity, ColumnType);
 			}

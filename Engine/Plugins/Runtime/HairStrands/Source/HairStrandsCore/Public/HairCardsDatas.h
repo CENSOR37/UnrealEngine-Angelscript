@@ -8,6 +8,8 @@
 #include "PackedNormal.h"
 #include "HairStrandsVertexFactory.h"
 
+#define UE_API HAIRSTRANDSCORE_API
+
 ////////////////////////////////////////////////////////////////////////////////////////////////
 // Formats
 
@@ -90,6 +92,7 @@ struct FHairCardsGeometry
 	TArray<uint32>   Indices;
 	TArray<float>    CoordU;  // Transient data storing [0..1] parametric value along main axis. This is used for generating guides & interpolation data
 	TArray<FVector2f>LocalUVs;// Transient data storing [0..1, 0..1] local UV of the cards. U is aligned with the card's main direction, and V is aligned perpendicularity
+	TArray<FLinearColor> VertexColors;
 
 	// Vertex offset and vertex count of each cards geometry
 	// No longer used, kept only for backward compatibility
@@ -110,6 +113,7 @@ struct FHairCardsGeometry
 		Positions.Reset();
 		Indices.Reset();
 		CoordU.Reset();
+		VertexColors.Reset();
 
 		IndexOffsets.Reset();
 		IndexCounts.Reset();
@@ -126,6 +130,7 @@ struct FHairCardsGeometry
 		Positions.Empty();
 		Indices.Empty();
 		CoordU.Reset();
+		VertexColors.Empty();
 
 		// Cards' indices offset & count
 		IndexOffsets.SetNum(Count);
@@ -169,12 +174,14 @@ struct FHairCardsBulkData
 		Normals.Empty();
 		UVs.Empty();
 		Materials.Empty();
+		VertexColors.Empty();
 		Indices.Empty();
+		Header = FHeader();
 	}
 
 	uint32 GetNumTriangles() const { return Indices.Num() / 3; }
 	uint32 GetNumVertices() const { return Positions.Num(); }
-	const FBox& GetBounds() const { return BoundingBox; }
+	const FBox& GetBounds() const { return Header.BoundingBox; }
 
 	UTexture2D* DepthTexture = nullptr;
 	UTexture2D* TangentTexture = nullptr;
@@ -185,8 +192,14 @@ struct FHairCardsBulkData
 	TArray<FHairCardsNormalFormat::Type> Normals;
 	TArray<FHairCardsUVFormat::Type> UVs;
 	TArray<FHairCardsMaterialFormat::Type> Materials;
+	TArray<FHairCardsMaterialFormat::Type> VertexColors;
 	TArray<FHairCardsIndexFormat::Type> Indices;
-	FBox BoundingBox = FBox(EForceInit::ForceInit);
+
+	struct FHeader
+	{
+		FBox BoundingBox = FBox(EForceInit::ForceInit);
+		bool bVertexColor = false;
+	} Header;
 
 	void Serialize(FArchive& Ar);
 };
@@ -195,13 +208,13 @@ struct FHairCardsBulkData
 // Hair Card interpolation Data/Bulk
 
 /** Hair cards points interpolation attributes */
-struct HAIRSTRANDSCORE_API FHairCardsInterpolationDatas
+struct FHairCardsInterpolationDatas
 {
 	/** Set the number of interpolated points */
-	void SetNum(const uint32 NumPoints);
+	UE_API void SetNum(const uint32 NumPoints);
 
 	/** Reset the interpolated points to 0 */
-	void Reset();
+	UE_API void Reset();
 
 	/** Get the number of interpolated points */
 	uint32 Num() const { return PointsSimCurvesVertexIndex.Num(); }
@@ -216,11 +229,11 @@ struct HAIRSTRANDSCORE_API FHairCardsInterpolationDatas
 	TArray<float> PointsSimCurvesVertexLerp;
 };
 
-struct HAIRSTRANDSCORE_API FHairCardsInterpolationBulkData
+struct FHairCardsInterpolationBulkData
 {
 	TArray<FHairCardsInterpolationFormat::Type> Interpolation;
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
@@ -230,6 +243,7 @@ struct FHairMeshes
 {
 	// Geometry
 	TArray<FVector2f> UVs;
+	TArray<FColor>    VertexColors;
 	TArray<FVector3f> Normals;
 	TArray<FVector3f> Tangents;
 	TArray<FVector3f> Positions;
@@ -241,6 +255,7 @@ struct FHairMeshes
 	{
 		// Geometry
 		UVs.Empty();
+		VertexColors.Empty();
 		Normals.Empty();
 		Tangents.Empty();
 		Positions.Empty();
@@ -266,14 +281,21 @@ struct FHairMeshesBulkData
 
 	uint32 GetNumTriangles() const { return Indices.Num() / 3; }
 	uint32 GetNumVertices() const { return Positions.Num(); }
-	const FBox& GetBounds() const { return BoundingBox; }
+	const FBox& GetBounds() const { return Header.BoundingBox; }
 
 	TArray<FHairCardsPositionFormat::Type> Positions;
 	TArray<FHairCardsNormalFormat::Type> Normals;
 	TArray<FHairCardsUVFormat::Type> UVs;
+	TArray<FHairCardsMaterialFormat::Type> VertexColors;
 	TArray<FHairCardsIndexFormat::Type> Indices;
-	FBox BoundingBox = FBox(EForceInit::ForceInit);
+
+	struct FHeader
+	{
+		FBox BoundingBox = FBox(EForceInit::ForceInit);
+		bool bVertexColor = false;
+	} Header;
 
 	void Serialize(FArchive& Ar);
 };
 
+#undef UE_API

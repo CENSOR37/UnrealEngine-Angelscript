@@ -25,6 +25,7 @@
 #include "Iris/Core/IrisProfiler.h"
 #include "Containers/ArrayView.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "UObject/CoreNetContext.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogIrisRpc, Log, All);
 
@@ -468,17 +469,39 @@ void FNetRPC::CallFunction(FNetRPCCallContext& CallContext)
 	{
 		if (!TargetObjectReference.IsValid())
 		{
-			UE_LOG(LogIrisRpc, Error, TEXT("Rejected RPC %s due to missing object or function for object: %s."),
-				*(Function?Function->GetName():NetRPC_GetDebugFunctionName(ReplicationSystem, NetObjectReference, FunctionLocator)),
+			UE_LOG(LogIrisRpc, Error, TEXT("Rejected RPC (%u:%u) %s due to missing object or function for object: %s."),
+				FunctionLocator.DescriptorIndex, FunctionLocator.FunctionIndex,
+				(Function ? ToCStr(Function->GetName()) : TEXT("\'unknown\'")),
 				*NetRPC_GetDebugObjectRefName(Context, NetObjectReference, Object));
 		}
 		else
 		{
-			UE_LOG(LogIrisRpc, Error, TEXT("Rejected RPC %s due to missing object or function for subobject: %s of rootobject: %s"),
-				*(Function ? Function->GetName() : NetRPC_GetDebugFunctionName(ReplicationSystem, NetObjectReference, FunctionLocator)),
+			UE_LOG(LogIrisRpc, Error, TEXT("Rejected RPC (%u:%u) %s due to missing object or function for subobject: %s of rootobject: %s"),
+				FunctionLocator.DescriptorIndex, FunctionLocator.FunctionIndex,
+				(Function ? ToCStr(Function->GetName()) : TEXT("\'unknown\'")),
 				*NetRPC_GetDebugObjectRefName(Context, TargetObjectReference, Object), *NetRPC_GetDebugObjectRefName(Context, NetObjectReference));
 		}
 		return;
+	}
+
+	// Make sure the root object has an instance protocol
+	{
+		const FNetRefHandleManager& NetRefHandleManager = ReplicationSystem->GetReplicationSystemInternal()->GetNetRefHandleManager();
+		const FNetRefHandle RootObjectNetRefHandle = NetObjectReference.GetRefHandle();
+		const FInternalNetRefIndex InternalIndex = NetRefHandleManager.GetInternalIndex(RootObjectNetRefHandle);
+
+		ensureMsgf(InternalIndex != FNetRefHandleManager::InvalidInternalIndex, TEXT("Processing NetRPC for an object before it's internal index was assigned. NetRefHandle: %s | Instance: %s"),
+			*RootObjectNetRefHandle.ToString(), *GetNameSafe(Object));
+
+		// If the object stopped replicating locally, discard all received RPCs so they don't get executed.
+		if (!NetRefHandleManager.HasInstanceProtocol(InternalIndex))
+		{
+			UE_LOG(LogIrisRpc, Warning, TEXT("Rejected RPC: %s due to object: %s having stopped replication"),
+				*(Function ? Function->GetName() : NetRPC_GetDebugFunctionName(ReplicationSystem, NetObjectReference, FunctionLocator)),
+				*NetRPC_GetDebugObjectRefName(Context, NetObjectReference, Object));
+
+			return;
+		}
 	}
 
 	if ((Function->FunctionFlags & FUNC_Net) == 0)
@@ -500,8 +523,7 @@ void FNetRPC::CallFunction(FNetRPCCallContext& CallContext)
 
 		if (!IsServerAllowedToExecuteRPC(Context))
 		{
-			// Cause error?
-			UE_LOG(LogIrisRpc, Error, TEXT("Rejected %s RPC function %s due to server not allowed to execute access rights. %s : %s"), (Function->FunctionFlags & FUNC_NetReliable ? TEXT("reliable") : TEXT("unreliable")), ToCStr(Function->GetName()), *NetObjectReference.ToString(), *Object->GetFullName()); 
+			UE_LOG(LogIrisRpc, Verbose, TEXT("Rejected %s RPC function %s due to target not being owned by the connection. %s : %s"), (Function->FunctionFlags & FUNC_NetReliable ? TEXT("reliable") : TEXT("unreliable")), ToCStr(Function->GetName()), *NetObjectReference.ToString(), *Object->GetFullName()); 
 			return;
 		}
 
@@ -519,7 +541,7 @@ void FNetRPC::CallFunction(FNetRPCCallContext& CallContext)
 	{
 		bool bLogRpc = true;
 
-		// Suppress spammy engine RPCs. This could be made a configable list in the future.
+		// Suppress spammy engine RPCs. This could be made a configurable list in the future.
 		const FString& FunctionName = Function->GetName();
 		if (   FunctionName.Contains(TEXT("ServerUpdateCamera"))
 			|| FunctionName.Contains(TEXT("ClientAckGoodMove"))
@@ -589,6 +611,7 @@ void FNetRPC::CallFunction(FNetRPCCallContext& CallContext)
 #endif
 
 		UE::Net::FScopedNetContextRPC CallingRPC;
+		UE::Net::Private::FScopedRemoteRPCMode ReceivingRemoteRPC(ActualFunction, UE::Net::Private::ERemoteFunctionMode::Receiving);
 		Object->ProcessEvent(const_cast<UFunction*>(ActualFunction), FunctionParameters);
 	}
 
@@ -746,7 +769,7 @@ static FString NetRPC_GetDebugFunctionName(const UReplicationSystem* Replication
 		return TEXT("InvalidFunctionIndex");
 	}
 
-	return Descriptor->MemberFunctionDescriptors[FunctionLocator.FunctionIndex].Function->GetName();
+	return GetNameSafe(Descriptor->MemberFunctionDescriptors[FunctionLocator.FunctionIndex].Function);
 }
 
 static FString NetRPC_GetDebugObjectRefName(FNetSerializationContext& Context, const FNetObjectReference& ObjectReference, UObject* ObjectPtr)

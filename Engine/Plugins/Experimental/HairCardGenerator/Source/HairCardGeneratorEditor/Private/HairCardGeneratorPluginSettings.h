@@ -106,7 +106,7 @@ enum class EHairCardGenerationSettingsCategories : uint8
  * hair card generation extension module (see IHairCardGenerator API).
 */
 UCLASS(BlueprintType, config=Editor)
-class UHairCardGeneratorPluginSettings : public UHairCardGenerationSettings
+class HAIRCARDGENERATOREDITOR_API UHairCardGeneratorPluginSettings : public UHairCardGenerationSettings
 {
 	GENERATED_BODY()
 
@@ -191,6 +191,12 @@ public:
 	void AddNewSettingsFilterGroup();
 	void RemoveSettingsFilterGroup(TObjectPtr<UHairCardGeneratorGroupSettings> SettingsGroup);
 
+	/** Make filter settings for each groups */
+	void MakeSingleFilterGroupSettings();
+
+	/** Build the filter group settings according to a list of valid card groups and names */
+	void BuildFilterGroupSettings(const TArray<TArray<FName>>& FilterCardGroups, const TArray<FName>& FilterGroupNames);
+
 	// Output settings to json file
 	void WriteGenerationSettings();
 
@@ -234,6 +240,7 @@ public:
 	
 	FString GetGroomName() const;
 
+	UGroomAsset* GetGroomAsset() const {return GroomAsset;}
 	int32 GetLODIndex() const { return LODIndex; }
 	int32 GetGenerateForGroomGroup() const { return GenerateForGroomGroup; }
 	void SetGenerateForGroomGroup(int GroupIndex) { GenerateForGroomGroup = GroupIndex; }
@@ -361,6 +368,10 @@ private:
 
 	bool StrandFilterChecksDirty = false;
 	TUniquePtr<FComposableStrandFilterOp> StrandsFilter;
+
+	UPROPERTY(EditAnywhere, Category="Cards")
+	FName FilterName;
+	
 public:
 	// Specify which strands (card group ids) this settings group applies to
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Cards")
@@ -424,6 +435,12 @@ public:
 	void BuildDDCSubKey(FArchive& Ar);
 
 	int32 GetStrandCount() {return StrandCount;}
+
+	/** Get the filter name */
+	const FName& GetFilterName() const {return FilterName;}
+
+	/** Set the filter name with a given identifier */
+	void SetFilterName(const FName& InFilterName) {FilterName = InFilterName;}
 
 private:
 	void SetSource(TObjectPtr<const UGroomAsset> SourceGroom, int32 GenLODIndex = 0);

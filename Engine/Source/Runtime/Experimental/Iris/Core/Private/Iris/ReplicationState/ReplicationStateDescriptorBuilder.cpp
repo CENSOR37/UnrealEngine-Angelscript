@@ -2,11 +2,13 @@
 
 #include "Iris/ReplicationState/ReplicationStateDescriptorBuilder.h"
 #include "CoreTypes.h"
+#include "Containers/Set.h"
 #include "Iris/Core/BitTwiddling.h"
 #include "Iris/Core/IrisLog.h"
 #include "Iris/Core/IrisProfiler.h"
 #include "Iris/Core/MemoryLayoutUtil.h"
 #include "Net/Core/NetBitArray.h"
+#include "Net/Core/Misc/NetCVars.h"
 #include "Net/Core/Trace/NetDebugName.h"
 #include "Iris/ReplicationState/PropertyNetSerializerInfoRegistry.h"
 #include "Iris/ReplicationState/InternalPropertyReplicationState.h"
@@ -104,7 +106,6 @@ enum class EMemberPropertyTraits : uint32
 	HasConnectionSpecificSerialization	= IsInvalidFastArray << 1U,
 	HasPushBasedDirtiness				= HasConnectionSpecificSerialization << 1U,
 	UseSerializerIsEqual				= HasPushBasedDirtiness << 1U,
-	IsBaseStruct						= UseSerializerIsEqual << 1U,
 };
 ENUM_CLASS_FLAGS(EMemberPropertyTraits);
 
@@ -193,9 +194,12 @@ public:
 	static EMemberPropertyTraits GetHasObjectReferenceTraits(const FNetSerializer* NetSerializer);
 	static void GetIrisPropertyTraits(FMemberProperty& OutMemberProperty, const FProperty* Property, const TArray<FLifetimeProperty>* LifeTimeProperties, UClass* ObjectClass);
 
+	static bool ShouldValidateIsFullyPushModel(const UClass* Class);
+
 public:
 	enum class EDescriptorType : unsigned
 	{
+		Invalid,
 		Class,
 		Struct,
 		Function,
@@ -210,16 +214,30 @@ public:
 		const uint8* DefaultStateSourceData = nullptr;
 		// When building default state we need the ReplicationSystem in order to capture exports.
 		UReplicationSystem* ReplicationSystem = nullptr;
-		EDescriptorType DescriptorType;
-		uint32 bIsInitState : 1;
-		uint32 bAllMembersAreReplicated : 1;
+		EDescriptorType DescriptorType = EDescriptorType::Invalid;
+		bool bIsInitState = false;
+		bool bAllMembersAreReplicated = false;
+		bool bShouldValidateIsFullyPushModel = false;
 	};
 
 	void AddMemberProperty(const FMemberProperty& Info) { Members.Add(Info); }
 	void AddMemberFunction(const FMemberFunction& Info) { Functions.Add(Info); }
 
-	void SetStructSizeAndAlignment(SIZE_T Size, SIZE_T Alignment) { StructInfo.SizeAndAlignment.Size = Size; StructInfo.SizeAndAlignment.Alignment = Alignment; }
-	void SetStruct(const UStruct* Struct) { StructInfo.Struct = Struct; }
+	void SetStructSizeAndAlignment(SIZE_T Size, SIZE_T Alignment)
+	{
+		StructInfo.SizeAndAlignment.Size = Size;
+		StructInfo.SizeAndAlignment.Alignment = Alignment;
+	}
+
+	void SetStruct(const UStruct* Struct)
+	{
+		StructInfo.Struct = Struct;
+	}
+
+	void SetStructSerializerType(EStructNetSerializerType SerializerType)
+	{
+		StructInfo.SerializerType = SerializerType;
+	}
 
 	bool HasDataToBuild() const { return (Members.Num() > 0) || (Functions.Num() > 0U); }
 	TRefCountPtr<const FReplicationStateDescriptor> Build(const FString& StateName, FReplicationStateDescriptorRegistry* DescriptorRegistry, const FBuildParameters& BuildParams);
@@ -323,6 +341,7 @@ private:
 	{
 		FSizeAndAlignment SizeAndAlignment = {};
 		const UStruct* Struct = nullptr;
+		EStructNetSerializerType SerializerType = EStructNetSerializerType::Struct;
 	};
 
 	void AddSerializerConfigMemoryBlockToLayout(FMemoryLayoutUtil::FLayout& Layout, FOffsetAndSize& OutOffsetAndSize, const FMemberCache& MemberCache) const;
@@ -355,7 +374,7 @@ private:
 	EReplicationStateTraits BuildReplicationStateTraits(const FBuilderContext& Context) const;
 
 	static FRepTag GetRepTagFromProperty(const FMemberCacheEntry& MemberCacheEntry, const FMemberProperty& Property);
-
+	static uint32 GetRepIndexCount(const TConstArrayView<FMemberProperty>& Members);
 	void FinalizeDescriptor(FReplicationStateDescriptor* Descriptor, FBuilderContext& Context) const;
 
 	TRefCountPtr<const FReplicationStateDescriptor> GetDescriptorForStructProperty(const FMemberProperty& MemberProperty, FReplicationStateDescriptorRegistry* DescriptorRegistry) const;
@@ -364,6 +383,7 @@ private:
 	TRefCountPtr<const FReplicationStateDescriptor> CreateDescriptorForProperty(const FString& DescriptorName, const FProperty* Property, const FReplicationStateDescriptorBuilder::FParameters& Parameters) const;
 
 	static bool ValidateStructPropertyDescriptor(const FMemberProperty& MemberProperty, const FReplicationStateDescriptor* Descriptor);
+	void ValidateIsFullyPushModelClassDescriptor(const FBuilderContext& Context, const FReplicationStateDescriptor* Descriptor);
 
 	// Helpers
 	static void GetPropertyPathName(const FProperty* Property, FString& PathName);
@@ -372,7 +392,11 @@ private:
 	TArray<FMemberProperty> Members;
 	TArray<FMemberFunction> Functions;
 	FStructInfo StructInfo;
+
+	static TSet<FName> UniqueClassNames;
 };
+
+TSet<FName> FPropertyReplicationStateDescriptorBuilder::UniqueClassNames;
 
 TRefCountPtr<const FReplicationStateDescriptor> FPropertyReplicationStateDescriptorBuilder::GetDescriptorForStructProperty(const FMemberProperty& MemberProperty, FReplicationStateDescriptorRegistry* DescriptorRegistry) const
 {
@@ -444,11 +468,83 @@ bool FPropertyReplicationStateDescriptorBuilder::ValidateStructPropertyDescripto
 
 	if (Struct->GetPropertiesSize() != CurrentExpectedOffset)
 	{
-		UE_LOG_DESCRIPTORBUILDER_WARNING(TEXT("Found replicated struct %s that might contain members not covered by replication, Struct GetPropertiesSize(),%d accumulated size %d"), *(Struct->GetName()), Struct->GetPropertiesSize(), CurrentExpectedOffset);
+		UE_LOG_DESCRIPTORBUILDER_WARNING(TEXT("Found replicated struct %s that might contain members not covered by replication, Struct GetPropertiesSize(),%d accumulated size %" SIZE_T_FMT), *(Struct->GetName()), Struct->GetPropertiesSize(), CurrentExpectedOffset);
 		return false;
 	}
 
 	return true;
+}
+
+bool FPropertyReplicationStateDescriptorBuilder::ShouldValidateIsFullyPushModel(const UClass* Class)
+{
+#if UE_BUILD_SHIPPING
+	return false;
+#else
+	// If we have processed this class before there's no need to verify it's push basedness again.
+	bool bAlreadyInSet = false;
+	UniqueClassNames.Emplace(Class->GetFName(), &bAlreadyInSet);
+	if (bAlreadyInSet)
+	{
+		return false;
+	}
+
+	const UReplicationStateDescriptorConfig* ReplicationStateDescriptorConfig = GetDefault<UReplicationStateDescriptorConfig>();
+	if (ReplicationStateDescriptorConfig->EnsureAllClassesAreFullyPushModel())
+	{
+		return true;
+	}
+
+	if (const FReplicationStateDescriptorClassPushModelConfig* ClassConfig = ReplicationStateDescriptorConfig->GetEnsureFullyPushModelClassNames().FindByPredicate([ClassName = Class->GetFName()](const FReplicationStateDescriptorClassPushModelConfig& ClassConfig) { return ClassConfig.ClassName == ClassName; }))
+	{
+		return true;
+	}
+
+ 	return false;
+#endif
+}
+
+void FPropertyReplicationStateDescriptorBuilder::ValidateIsFullyPushModelClassDescriptor(const FBuilderContext& Context, const FReplicationStateDescriptor* Descriptor)
+{
+	if (EnumHasAnyFlags(Descriptor->Traits, EReplicationStateTraits::HasPushBasedDirtiness))
+	{
+		return;
+	}
+
+	// A class and its descriptors is expected to be validated at most once. We want to report all of the failing descriptors because the user has explicitly requested us to.
+	ensureAlwaysMsgf(false, TEXT("ReplicationStateDescriptor %s for class %s does not have the HasPushBasedDirtiness trait. This prevents the class from being fully push based. See log for additional details."),
+		ToCStr(Descriptor->DebugName), *WriteToString<128>(Context.BuildParams.PathName ? Context.BuildParams.PathName->ToView() : TEXTVIEW("UNKNOWN")));
+
+	// Try to figure out the cause of the lack of push based trait
+	if (!Members.IsEmpty())
+	{
+		TStringBuilder<2048> Message;
+		Message.Appendf(TEXT("Members of ReplicationStateDescriptor %s lacking HasPushBasedDirtiness trait:\n"), ToCStr(Descriptor->DebugName));
+		for (const FMemberProperty& Member : Members)
+		{
+			if (!EnumHasAnyFlags(Member.Traits, EMemberPropertyTraits::HasPushBasedDirtiness))
+			{
+				if (Member.Property)
+				{
+					Message.Appendf(TEXT("Member property name: %s\n"), ToCStr(Member.Property->GetName()));
+				}
+				else if (const FReplicationStateMemberDebugDescriptor* DebugDescriptor = Descriptor->MemberDebugDescriptors)
+				{
+					const SIZE_T MemberIndex = &Member - Members.GetData();
+					Message.Appendf(TEXT("Member debug name: %s\n"), ToCStr(DebugDescriptor[MemberIndex].DebugName));
+				}
+				else
+				{
+					Message.Appendf(TEXT("Member index: %u\n"), unsigned(&Member - Members.GetData()));
+				}
+			}
+		}
+		UE_LOG_DESCRIPTORBUILDER_WARNING(TEXT("%s"), Message.ToString());
+	}
+	else
+	{
+		UE_LOG_DESCRIPTORBUILDER_WARNING(TEXT("ReplicationStateDescriptor %s for class %s does not have the HasPushBasedDirtiness trait. No additional info."),
+			ToCStr(Descriptor->DebugName), *WriteToString<128>(Context.BuildParams.PathName ? Context.BuildParams.PathName->ToView() : TEXTVIEW("")));
+	}
 }
 
 
@@ -481,7 +577,7 @@ TRefCountPtr<const FReplicationStateDescriptor> FPropertyReplicationStateDescrip
 	// Check registry if we already have created descriptors for this class
 	if (Parameters.DescriptorRegistry)
 	{	
-		if (auto Result = Parameters.DescriptorRegistry->Find(Property))
+		if (const FReplicationStateDescriptorRegistry::FDescriptors* Result = Parameters.DescriptorRegistry->Find(Property))
 		{
 			// For structs we do only expect a single entry
 			ensure(Result->Num() == 1);
@@ -505,7 +601,7 @@ TRefCountPtr<const FReplicationStateDescriptor> FPropertyReplicationStateDescrip
 	BuildParameters.DescriptorType = FPropertyReplicationStateDescriptorBuilder::EDescriptorType::SingleProperty;
 	BuildParameters.bIsInitState = false;
 	BuildParameters.bAllMembersAreReplicated = true;
-	auto Descriptor = Builder.Build(DescriptorName, Parameters.DescriptorRegistry, BuildParameters);
+	TRefCountPtr<const FReplicationStateDescriptor> Descriptor = Builder.Build(DescriptorName, Parameters.DescriptorRegistry, BuildParameters);
 
 	if (Parameters.DescriptorRegistry && Descriptor.IsValid())
 	{
@@ -519,6 +615,7 @@ void FPropertyReplicationStateDescriptorBuilder::BuildMemberCache(FBuilderContex
 {
 	EMemberPropertyTraits PropertyTraits = EMemberPropertyTraits::None;
 	EMemberPropertyTraits SharedPropertyTraits = (Members.Num() > 0 ? ~EMemberPropertyTraits(EMemberPropertyTraits::None) : EMemberPropertyTraits::None);
+	bool bAllMembersAreReplicated = Context.BuildParams.bAllMembersAreReplicated;
 
 	FMemberCache& MemberCache = Context.MemberCache;
 	MemberCache.SetNum(Members.Num());
@@ -529,6 +626,12 @@ void FPropertyReplicationStateDescriptorBuilder::BuildMemberCache(FBuilderContex
 	{
 		const FNetSerializer* Serializer = Member.SerializerInfo->GetNetSerializer(Member.Property);
 		CurrentCacheEntry->Serializer = Serializer;
+
+		// Disqualify any member having a serializer with an Apply from being considered as AllMembersAreReplicated as we need to be sure Apply is called as expected.
+		if (EnumHasAnyFlags(Serializer->Traits, ENetSerializerTraits::HasApply))
+		{
+			bAllMembersAreReplicated = false;
+		}
 
 		// This is a property based struct, make sure we have a descriptor for it.
 		if (IsStructNetSerializer(Serializer))
@@ -569,7 +672,7 @@ void FPropertyReplicationStateDescriptorBuilder::BuildMemberCache(FBuilderContex
 			if (!EnumHasAnyFlags(Descriptor->Traits, EReplicationStateTraits::AllMembersAreReplicated))
 			{
 				// If we are building a struct containing a struct that isn't fully replicated then this struct isn't fully replicated either.
-				Context.BuildParams.bAllMembersAreReplicated = false;
+				bAllMembersAreReplicated = false;
 			}
 
 			/**
@@ -606,7 +709,7 @@ void FPropertyReplicationStateDescriptorBuilder::BuildMemberCache(FBuilderContex
 			if (!EnumHasAnyFlags(Descriptor->Traits, EReplicationStateTraits::AllMembersAreReplicated))
 			{
 				// If we are building a struct containing a struct that isn't fully replicated then this struct isn't fully replicated either.
-				Context.BuildParams.bAllMembersAreReplicated = false;
+				bAllMembersAreReplicated = false;
 			}
 
 			CurrentCacheEntry->ExternalSizeAndAlignment = { (SIZE_T)Member.Property->GetElementSize(), (SIZE_T)Member.Property->GetMinAlignment() };
@@ -642,6 +745,9 @@ void FPropertyReplicationStateDescriptorBuilder::BuildMemberCache(FBuilderContex
 
 	// If some members are property based we generate the property descriptor.
 	Context.bGeneratePropertyDescriptors = bSomeMembersAreProperties;
+
+	// 
+	Context.BuildParams.bAllMembersAreReplicated = bAllMembersAreReplicated;
 }
 
 void FPropertyReplicationStateDescriptorBuilder::BuildMemberTagCache(FMemberTagCache& MemberTagCache, const FMemberCache& MemberCache) const
@@ -1252,12 +1358,7 @@ void FPropertyReplicationStateDescriptorBuilder::BuildMemberLifetimeConditionDes
 
 void FPropertyReplicationStateDescriptorBuilder::BuildMemberRepIndexToMemberDescriptors(FReplicationStateMemberRepIndexToMemberIndexDescriptor* MemberRepIndexToMemberIndexDescriptors, FReplicationStateDescriptor* Descriptor) const
 {
-	uint16 MaxRepIndex = 0;
-	for (const FMemberProperty& Member : Members)
-	{
-		MaxRepIndex = FPlatformMath::Max(MaxRepIndex, Member.Property->RepIndex);
-	}
-	const uint32 RepIndexCount = static_cast<uint32>(MaxRepIndex) + 1U;
+	const uint32 RepIndexCount = GetRepIndexCount(MakeConstArrayView(Members));
 
 	// Faster way of setting all the MemberIndex values to InvalidEntry
 	{
@@ -1265,11 +1366,16 @@ void FPropertyReplicationStateDescriptorBuilder::BuildMemberRepIndexToMemberDesc
 		FPlatformMemory::Memset(MemberRepIndexToMemberIndexDescriptors, 0xFF, RepIndexCount*sizeof(FReplicationStateMemberRepIndexToMemberIndexDescriptor));
 	}
 
+	const FProperty* LastProperty = nullptr;
+	uint16 ArrayIndex = 0;
 	for (const FMemberProperty& Info : Members)
 	{
+		ArrayIndex = (LastProperty && Info.Property == LastProperty ? uint16(ArrayIndex + 1) : uint16(0));
+		LastProperty = Info.Property;
+		CA_ASSUME(Info.Property != nullptr);
 
 		const SIZE_T MemberIndex = &Info - Members.GetData();
-		const uint16 RepIndex = Info.Property->RepIndex;
+		const uint16 RepIndex = Info.Property->RepIndex + ArrayIndex;
 		checkSlow(RepIndex < RepIndexCount);
 		MemberRepIndexToMemberIndexDescriptors[RepIndex].MemberIndex = static_cast<uint16>(MemberIndex);
 	}
@@ -1282,13 +1388,13 @@ void FPropertyReplicationStateDescriptorBuilder::BuildMemberDebugDescriptors(FRe
 {
 	FReplicationStateMemberDebugDescriptor* CurrentMemberDebugDescriptor = MemberDebugDescriptors;
 
-	TCHAR StringBuffer[1024];
+	TCHAR StringBuffer[FName::StringBufferSize];
 	// Structs derived from a struct with a custom NetSerializer can contain some replicated properties.
 	for (const FMemberProperty& Info : Members)
 	{
 		if (const FProperty* Property = Info.Property)
 		{
-			Property->GetFName().ToString(StringBuffer, 1024);
+			Property->GetFName().ToString(StringBuffer);
 			CurrentMemberDebugDescriptor->DebugName = CreatePersistentNetDebugName(StringBuffer);
 		}
 		else
@@ -1481,16 +1587,23 @@ EReplicationStateTraits FPropertyReplicationStateDescriptorBuilder::BuildReplica
 		Traits |= EReplicationStateTraits::UseSerializerIsEqual;
 	}
 
-	// If one of the members have the IsBaseStruct trait we're building a descriptor for a derived struct.
-	if (EnumHasAnyFlags(PropertyTraits, EMemberPropertyTraits::IsBaseStruct))
-	{
-		Traits |= EReplicationStateTraits::IsDerivedStruct;
-	}
-
 	// Only set the PushBasedDirtiness trait if all properties are push based. An alternative could be to split into multiple states.
 	if (EnumHasAnyFlags(SharedPropertyTraits, EMemberPropertyTraits::HasPushBasedDirtiness))
 	{
 		Traits |= EReplicationStateTraits::HasPushBasedDirtiness;
+	}
+
+	// Struct traits
+	if (Context.BuildParams.DescriptorType == EDescriptorType::Struct)
+	{
+		if (StructInfo.SerializerType == EStructNetSerializerType::DerivedFromCustom)
+		{
+			Traits |= EReplicationStateTraits::IsDerivedFromStructWithCustomSerializer;
+		}
+		else if (StructInfo.SerializerType == EStructNetSerializerType::Custom)
+		{
+			Traits |= EReplicationStateTraits::IsStructWithCustomSerializer;
+		}
 	}
 
 	// Special traits when all members are replicated
@@ -1532,6 +1645,12 @@ EReplicationStateTraits FPropertyReplicationStateDescriptorBuilder::BuildReplica
 	if (!bIsInitState && Context.BuildParams.DescriptorType != EDescriptorType::Function && Members.Num() > 0)
 	{
 		Traits |= EReplicationStateTraits::SupportsDeltaCompression;
+	}
+
+	// For the main replication state for functions we do EReplicationStateTraits::HasPushBasedDirtiness even though it does not have any members.
+	if (Context.MemberFunctionCache.Num() && Members.Num() == 0)
+	{
+		Traits |= EReplicationStateTraits::HasPushBasedDirtiness;
 	}
 
 	Traits |= EReplicationStateTraits::NeedsRefCount;
@@ -1646,12 +1765,7 @@ FPropertyReplicationStateDescriptorBuilder::Build(const FString& StateName, FRep
 	{
 		if (Members.Num() > 0)
 		{
-			uint16 MaxRepIndex = 0;
-			for (const FMemberProperty& Member : Members)
-			{
-				MaxRepIndex = FPlatformMath::Max(MaxRepIndex, Member.Property->RepIndex);
-			}
-			const uint32 RepIndexCount = static_cast<uint32>(MaxRepIndex) + 1U;
+			const uint32 RepIndexCount = GetRepIndexCount(MakeConstArrayView(Members));
 			FMemoryLayoutUtil::AddToLayout<FReplicationStateMemberRepIndexToMemberIndexDescriptor>(Layout, LayoutData.MemberRepIndexToMemberIndexDescriptorsSizeAndOffset, RepIndexCount);
 		}
 	}
@@ -1765,11 +1879,19 @@ FPropertyReplicationStateDescriptorBuilder::Build(const FString& StateName, FRep
 		}
 
 		// BaseStruct
-		if (EnumHasAnyFlags(Traits, EReplicationStateTraits::IsDerivedStruct))
+		if (BuildParams.DescriptorType == EDescriptorType::Struct)
 		{
-			const UScriptStruct* BaseStruct = Cast<const UScriptStruct>(FPropertyReplicationStateDescriptorBuilder::FindSuperStructWithCustomSerializer(StructInfo.Struct));
-			ensure(BaseStruct != nullptr);
-			Descriptor->BaseStruct = BaseStruct;
+			if (StructInfo.SerializerType == EStructNetSerializerType::DerivedFromCustom)
+			{
+				const UScriptStruct* BaseStruct = Cast<const UScriptStruct>(FPropertyReplicationStateDescriptorBuilder::FindSuperStructWithCustomSerializer(StructInfo.Struct));
+				ensure(BaseStruct != nullptr);
+				Descriptor->BaseStruct = BaseStruct;
+			}
+			else
+			{
+				Descriptor->BaseStruct = Cast<const UScriptStruct>(StructInfo.Struct);
+				ensure(Descriptor->BaseStruct);
+			}
 		}
 
 		if (LayoutData.MemberDebugDescriptorsSizeAndOffset.Size > 0)
@@ -1812,10 +1934,12 @@ FPropertyReplicationStateDescriptorBuilder::Build(const FString& StateName, FRep
 			Seed = CityHash64((const char*)BuildParams.PathName->GetData(), PathLen * sizeof(FStringBuilderBase::ElementType));
 		}
 		FString UpperCaseNameForHash(StateName);
+		// Append MemberCount, FunctionCount and ChangeMaskBitcount to get some validation of the descriptor.
+		UpperCaseNameForHash.Appendf(TEXT("%u%u%u"), Descriptor->MemberCount, Descriptor->FunctionCount, Descriptor->ChangeMaskBitCount);
 		UpperCaseNameForHash.ToUpperInline();
 		Descriptor->DescriptorIdentifier.Value = CityHash64WithSeed((const char*)UpperCaseNameForHash.GetCharArray().GetData(), sizeof(TCHAR) * UpperCaseNameForHash.GetCharArray().Num(), Seed);
 
-		UE_LOG_DESCRIPTORBUILDER(Verbose, TEXT("Generated identifier(0x%" UINT64_x_FMT ") From %s:%s"), Descriptor->DescriptorIdentifier.Value, PathLen ? BuildParams.PathName->ToString() : TEXT(""), *StateName);
+		UE_LOG_DESCRIPTORBUILDER(Verbose, TEXT("Generated identifier(0x%" UINT64_x_FMT ") From %s:%s"), Descriptor->DescriptorIdentifier.Value, *WriteToString<128>(PathLen ? BuildParams.PathName->ToView() : TEXTVIEW("")), *StateName);
 
 		if (Descriptor->InternalSize && BuildParams.DefaultStateSourceData)
 		{
@@ -1827,7 +1951,13 @@ FPropertyReplicationStateDescriptorBuilder::Build(const FString& StateName, FRep
 			{
 				// Store the default state checksum for later use when verifying protocol
 				Descriptor->DescriptorIdentifier.DefaultStateHash = DefaultStateHash;
+				UE_LOG_DESCRIPTORBUILDER(Verbose, TEXT("DefaultStateHash for identifier (0x%" UINT64_x_FMT ") is 0x%" UINT64_x_FMT), Descriptor->DescriptorIdentifier.Value, Descriptor->DescriptorIdentifier.DefaultStateHash);
 			}
+		}
+
+		if (Context.BuildParams.bShouldValidateIsFullyPushModel)
+		{
+			ValidateIsFullyPushModelClassDescriptor(Context, Descriptor);
 		}
 
 		return TRefCountPtr<const FReplicationStateDescriptor>(Descriptor);
@@ -1992,7 +2122,7 @@ bool FPropertyReplicationStateDescriptorBuilder::IsSupportedProperty(FMemberProp
 	OutMemberProperty.ExternalSizeAndAlignment = { 0, 0 };
 
 	// Init traits
-	GetIrisPropertyTraits(OutMemberProperty, Property, Parameters. LifeTimeProperties, Parameters.InObjectClass);
+	GetIrisPropertyTraits(OutMemberProperty, Property, Parameters.LifeTimeProperties, Parameters.InObjectClass);
 	GetSerializerTraits(OutMemberProperty, Property, NetSerializerInfo, Parameters.bAllowFastArrayWithExtraReplicatedProperties);
 
 	// $IRIS: $TODO: Add property attribute to control how many changemask bits we want to use per property
@@ -2068,10 +2198,6 @@ EStructNetSerializerType FPropertyReplicationStateDescriptorBuilder::IsSupported
 	
 	// Init traits
 	OutMemberProperty.Traits = EMemberPropertyTraits::None;
-	if (SerializerType == EStructNetSerializerType::DerivedFromCustom)
-	{
-		OutMemberProperty.Traits |= EMemberPropertyTraits::IsBaseStruct;
-	}
 	GetSerializerTraits(OutMemberProperty, nullptr, NetSerializerInfo);
 
 	return SerializerType;
@@ -2149,6 +2275,25 @@ FRepTag FPropertyReplicationStateDescriptorBuilder::GetRepTagFromProperty(const 
 #endif
 
 	return GetInvalidRepTag();
+}
+
+uint32 FPropertyReplicationStateDescriptorBuilder::GetRepIndexCount(const TConstArrayView<FMemberProperty>& Members)
+{
+	uint16 MaxRepIndex = 0;
+	{
+		const FProperty* LastProperty = nullptr;
+		uint16 ArrayIndex = 0;
+		for (const FMemberProperty& Member : Members)
+		{
+			ArrayIndex = (LastProperty && Member.Property == LastProperty ? uint16(ArrayIndex + 1) : uint16(0));
+			LastProperty = Member.Property;
+			CA_ASSUME(Member.Property != nullptr);
+			MaxRepIndex = FPlatformMath::Max(MaxRepIndex, static_cast<uint16>(Member.Property->RepIndex + ArrayIndex));
+		}
+	}
+	
+	const uint32 RepIndexCount = static_cast<uint32>(MaxRepIndex) + 1U;
+	return RepIndexCount;
 }
 
 void FPropertyReplicationStateDescriptorBuilder::GetPropertyPathName(const FProperty* Property, FString& PathName)
@@ -2321,8 +2466,6 @@ EMemberPropertyTraits FPropertyReplicationStateDescriptorBuilder::GetFastArrayPr
 namespace UE::Net
 {
 
-const IConsoleVariable* FReplicationStateDescriptorBuilder::CVarReplicateCustomDeltaPropertiesInRepIndexOrder = nullptr;
-
 FReplicationStateDescriptorBuilder::FParameters::FParameters()
 : DescriptorRegistry(nullptr),
   ReplicationSystem(nullptr),
@@ -2350,7 +2493,7 @@ TRefCountPtr<const FReplicationStateDescriptor> FReplicationStateDescriptorBuild
 	// Check registry if we already have created descriptors for this class
 	if (Parameters.DescriptorRegistry)
 	{	
-		if (auto Result = Parameters.DescriptorRegistry->Find(InStruct))
+		if (const FReplicationStateDescriptorRegistry::FDescriptors* Result = Parameters.DescriptorRegistry->Find(InStruct))
 		{
 			// For structs we do only expect a single entry
 			ensure(Result->Num() == 1);
@@ -2493,6 +2636,7 @@ TRefCountPtr<const FReplicationStateDescriptor> FReplicationStateDescriptorBuild
 
 	Builder.SetStructSizeAndAlignment(InStruct->GetStructureSize(), InStruct->GetMinAlignment());
 	Builder.SetStruct(InStruct);
+	Builder.SetStructSerializerType(SerializerType);
 
 	FLazyGetPathNameHelper LazyPathHelper;
 	FPropertyReplicationStateDescriptorBuilder::FBuildParameters BuildParameters = {};
@@ -2520,7 +2664,7 @@ TRefCountPtr<const FReplicationStateDescriptor> FReplicationStateDescriptorBuild
 	// Check registry if we already have created descriptors for this function
 	if (Parameters.DescriptorRegistry)
 	{	
-		if (auto Result = Parameters.DescriptorRegistry->Find(Function))
+		if (const FReplicationStateDescriptorRegistry::FDescriptors* Result = Parameters.DescriptorRegistry->Find(Function))
 		{
 			// For function we expect a single entry
 			ensure(Result->Num() == 1);
@@ -2559,7 +2703,7 @@ TRefCountPtr<const FReplicationStateDescriptor> FReplicationStateDescriptorBuild
 	BuildParameters.bIsInitState = false;
 	// For this use case we don't care about function parameters that aren't replicated.
 	BuildParameters.bAllMembersAreReplicated = true;
-	auto Descriptor = Builder.Build(Function->GetName(), Parameters.DescriptorRegistry, BuildParameters);
+	TRefCountPtr<const FReplicationStateDescriptor> Descriptor = Builder.Build(Function->GetName(), Parameters.DescriptorRegistry, BuildParameters);
 
 	if (Parameters.DescriptorRegistry && Descriptor.IsValid())
 	{
@@ -2593,6 +2737,12 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 
 	IRIS_PROFILER_SCOPE(FReplicationStateDescriptorBuilder_CreateDescriptorForClass);
 
+	if (!IsValid(InObjectClass))
+	{
+		UE_LOG(LogIris, Error, TEXT("Trying to create descriptor for invalid class %s"), *GetNameSafe(InObjectClass));
+		return 0U;
+	}
+
 	// Just to make sure we don't mess up the parameters when building descriptor for single property
 	//check(Parameters.SinglePropertyIndex == -1 || Parameters.DescriptorRegistry == nullptr)
 
@@ -2603,6 +2753,7 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 	{
 		if (const FReplicationStateDescriptorRegistry::FDescriptors* Result = Parameters.DescriptorRegistry->Find(ObjectClassOrArchetypeUsedAsKey, InObjectClass))
 		{
+			UE_LOG_DESCRIPTORBUILDER(VeryVerbose, TEXT("Found existing descriptors for Class %s : ArcheTypeOrKey: %s ptr: 0x%p"), *InObjectClass->GetName(), *ObjectClassOrArchetypeUsedAsKey->GetPathName(), ObjectClassOrArchetypeUsedAsKey);
 			CreatedDescriptors.Insert(*Result, 0);
 			return CreatedDescriptors.Num();
 		}
@@ -2626,18 +2777,38 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 	{
 		IRIS_PROFILER_SCOPE(FReplicationStateDescriptorBuilder_GetLifeTimeProperties);
 
+		// Keep track of non user registered properties
+		FNetBitArray RegisteredProperty(InObjectClass->ClassReps.Num());
+
 		LifeTimePropertiesOriginalOrder.Reserve(InObjectClass->ClassReps.Num());
 		UObject* Object = InObjectClass->GetDefaultObject();
 		Object->GetLifetimeReplicatedProps(LifeTimePropertiesOriginalOrder);
 
 		// Lifetime properties aren't sorted and searching for a property with a specific RepIndex in the array is linear.
 		// Let's put them where we want them.
-		static_assert(TIsZeroConstructType<FLifetimeProperty>::Value, "Need to use SetNum() instead of SetNumZeroed()");
-		LifeTimeProperties.SetNumZeroed(InObjectClass->ClassReps.Num());
+		LifeTimeProperties.SetNum(InObjectClass->ClassReps.Num());
 		for (const FLifetimeProperty& LifetimeProperty : LifeTimePropertiesOriginalOrder)
 		{
 			LifeTimeProperties[LifetimeProperty.RepIndex] = LifetimeProperty;
+			RegisteredProperty.SetBit(LifetimeProperty.RepIndex);
 		}
+
+		RegisteredProperty.ForAllUnsetBits([&LifeTimeProperties, InObjectClass](uint32 Index)
+		{
+			LifeTimeProperties[Index].RepIndex = static_cast<uint16>(Index);
+
+			if (UE::Net::bAutoRegisterReplicatedProperties == false)
+			{
+				// Never replicate this property when auto-registration is disabled
+				LifeTimeProperties[Index].Condition = COND_Never;
+
+				if (UE::Net::bEnsureForMissingProperties)
+				{
+					ensureMsgf(false, TEXT("Property %s::%s (SourceClass: %s) was not registered in GetLifetimeReplicatedProps. This property will not be replicated. Use DISABLE_REPLICATED_PROPERTY if not replicating was intentional."), 
+							   *GetNameSafe(InObjectClass), *GetNameSafe(InObjectClass->ClassReps[Index].Property), *GetNameSafe(InObjectClass->ClassReps[Index].Property->GetOwnerClass()));
+				}
+			}
+		});
 	}
 
 	// For a UClass we split up our state into separate replication states based on common traits (Conditionals)
@@ -2657,9 +2828,11 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 	{
 		FPropertyReplicationStateDescriptorBuilder::FMemberProperty MemberProperty;
 		const FProperty* Property = RepRecord.Property;
+
+		const int32 RepIndex = static_cast<int32>(Property->RepIndex);
 	
 		// If we are building a class descriptor for a single property we only include the property matching the index
-		if (bSingleProperty && ((int32)Property->RepIndex != Parameters.SinglePropertyIndex))
+		if (bSingleProperty && (RepIndex != Parameters.SinglePropertyIndex))
 		{
 			continue;
 		}
@@ -2749,6 +2922,11 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 
 				Builders[LifetimeConditionalsReplicationStateBuilderIndex].AddMemberProperty(NetCullDistanceSqrMemberProperty);
 			}
+			else
+			{
+				UE_LOG(LogIris, Error, TEXT("FPropertyReplicationStateDescriptorBuilder: Failed to find expected property %s.%s"), ToCStr(InObjectClass->GetName()), *FName(ReplicationStateDescriptorBuilder_NAME_NetCullDistanceSquared).ToString());
+				ensure(false);
+			}
 		}
 	}
 
@@ -2764,7 +2942,7 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 		// NetFields only contain the class specific networked fields, excluding super class fields.
 		for (const UClass* CurrentClass = InObjectClass; CurrentClass != nullptr; CurrentClass = CurrentClass->GetSuperClass())
 		{
-			if (!ensureMsgf(ClassIndex > 0, TEXT("Class hieararchy depth exceeds %u"), MaxClassHierarchyDepth))
+			if (!ensureMsgf(ClassIndex > 0, TEXT("Class hieararchy depth exceeds %" SIZE_T_FMT), MaxClassHierarchyDepth))
 			{
 				break;
 			}
@@ -2787,6 +2965,8 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 	// For-loop with CurrentClass initialized to InObjectClass causes static analysis warnings.
 	CA_ASSUME(InObjectClass != nullptr);
 
+	const bool bShouldValidateIsFullyPushModel = FPropertyReplicationStateDescriptorBuilder::ShouldValidateIsFullyPushModel(InObjectClass);
+
 	// Build state descriptors
 	FLazyGetPathNameHelper LazyPathName;
 
@@ -2803,6 +2983,8 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 			BuildParameters.bIsInitState = (BuilderTypeIndex == InitPropertyReplicationStateBuilderIndex);
 			// We set this to false for the time being for all replication states
 			BuildParameters.bAllMembersAreReplicated = false;
+			BuildParameters.bShouldValidateIsFullyPushModel = bShouldValidateIsFullyPushModel;
+
 			TRefCountPtr<const FReplicationStateDescriptor> Descriptor = Builders[BuilderTypeIndex].Build(InObjectClass->GetName() + InternalPropertyReplicationStateTypes[BuilderTypeIndex].NamePostFix, Parameters.DescriptorRegistry, BuildParameters);
 			CreatedDescriptors.Add(Descriptor);
 		}
@@ -2812,10 +2994,8 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 	// We may have to re-order custom properties if there are more than one.
 	if (CustomProperties.Num() > 1)
 	{
-		InitCVarReplicateCustomDeltaPropertiesInRepIndexOrder();
-
-		// If CVarReplicateCustomDeltaPropertiesInRepIndexOrder is false then we use the GetLifetimeReplicatedPropsOrder instead, which is the RepLayout legacy behavior.
-		if (CVarReplicateCustomDeltaPropertiesInRepIndexOrder != nullptr && !CVarReplicateCustomDeltaPropertiesInRepIndexOrder->GetBool())
+		// If bReplicateCustomDeltaPropertiesInRepIndexOrder is false then we use the GetLifetimeReplicatedPropsOrder instead, which is the RepLayout legacy behavior.
+		if (!UE::Net::bReplicateCustomDeltaPropertiesInRepIndexOrder)
 		{
 			TArray<FPropertyReplicationStateDescriptorBuilder::FMemberProperty, TInlineAllocator<8>> NewCustomProperties;
 			NewCustomProperties.Reserve(CustomProperties.Num());
@@ -2862,20 +3042,11 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 	// If we have a registry, register the created descriptors
 	if (bRegisterCreatedDescriptors && CreatedDescriptors.Num())
 	{
-		UE_LOG_DESCRIPTORBUILDER(Verbose, TEXT("Registering descriptors for  Class %s : ArcheTypeOrKey: %s"), *InObjectClass->GetName(), *ObjectClassOrArchetypeUsedAsKey->GetPathName());
+		UE_LOG_DESCRIPTORBUILDER(VeryVerbose, TEXT("Registering descriptors for  Class %s : ArcheTypeOrKey: %s ptr: 0x%p"), *InObjectClass->GetName(), *ObjectClassOrArchetypeUsedAsKey->GetPathName(), ObjectClassOrArchetypeUsedAsKey);
 		Parameters.DescriptorRegistry->Register(ObjectClassOrArchetypeUsedAsKey, InObjectClass, CreatedDescriptors);
 	}
 	
 	return CreatedDescriptors.Num();
-}
-
-void FReplicationStateDescriptorBuilder::InitCVarReplicateCustomDeltaPropertiesInRepIndexOrder()
-{
-	if (CVarReplicateCustomDeltaPropertiesInRepIndexOrder == nullptr)
-	{
-		CVarReplicateCustomDeltaPropertiesInRepIndexOrder = IConsoleManager::Get().FindConsoleVariable(TEXT("net.ReplicateCustomDeltaPropertiesInRepIndexOrder"));
-		ensureMsgf(CVarReplicateCustomDeltaPropertiesInRepIndexOrder != nullptr, TEXT("Unable to find cvar net.ReplicateCustomDeltaPropertiesInRepIndexOrder"));
-	}
 }
 
 }

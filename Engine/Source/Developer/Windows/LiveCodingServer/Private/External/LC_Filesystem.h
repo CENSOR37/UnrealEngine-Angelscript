@@ -2,10 +2,12 @@
 
 #pragma once
 
+#if LC_VERSION == 1
+
 // BEGIN EPIC MOD
 #include "CoreTypes.h"
 // END EPIC MOD
-#include "LC_FilesystemTypes.h"
+#include "LC_Vfs.h"
 // BEGIN EPIC MOD
 #include "LC_Types.h"
 // END EPIC MOD
@@ -79,3 +81,6 @@ namespace Filesystem
 	// Returns an array of filenames relative to the given directory, e.g. file1.txt, file2.txt, dir\file.txt, dir\subDir\file.txt.
 	types::vector<Path> EnumerateFiles(const wchar_t* directory);
 }
+
+
+#endif

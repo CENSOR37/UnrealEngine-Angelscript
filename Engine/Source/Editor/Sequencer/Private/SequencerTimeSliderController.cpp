@@ -5,6 +5,7 @@
 #include "MVVM/Selection/Selection.h"
 #include "MVVM/SharedViewModelData.h"
 #include "MVVM/Views/SOutlinerView.h"
+#include "MVVM/Extensions/IClockExtension.h"
 #include "TrackEditors/TimeWarpTrackEditor.h"
 #include "Channels/MovieSceneTimeWarpChannel.h"
 #include "SequencerTimeDomainOverride.h"
@@ -30,6 +31,7 @@
 #include "CommonFrameRates.h"
 #include "Sequencer.h"
 #include "Modules/ModuleManager.h"
+#include "Decorations/MovieSceneScalingAnchors.h"
 #include "MovieSceneSequence.h"
 #include "MovieScene.h"
 #include "Compilation/MovieSceneCompiledDataManager.h"
@@ -107,6 +109,41 @@ FSequencerTimeSliderController::~FSequencerTimeSliderController()
 	}
 }
 
+FFrameTime FSequencerTimeSliderController::SnapSequencerTime(FFrameTime InTime) const
+{
+	using namespace UE::Sequencer;
+	
+	TSharedPtr<FSequencer> Sequencer = WeakSequencer.Pin();
+	if (!Sequencer.IsValid())
+	{
+		return InTime;
+	}
+
+	if (Sequencer->GetSequencerSettings()->GetForceWholeFrames())
+	{
+		if (Sequencer->GetScrubStyle() == ESequencerScrubberStyle::FrameBlock)
+		{
+			// Floor to the display frame
+			InTime = ConvertFrameTime(ConvertFrameTime(InTime, GetTickResolution(), GetDisplayRate()).FloorToFrame(), GetDisplayRate(), GetTickResolution());
+		}
+		else
+		{
+			// Snap (round) to display rate
+			InTime = FFrameRate::Snap(InTime, GetTickResolution(), GetDisplayRate());
+		}
+	}
+	if (Sequencer->GetSequencerSettings()->GetIsSnapEnabled())
+	{
+		TViewModelPtr<IClockExtension> Clock = Sequencer->GetViewModel()->GetRootSequenceModel().ImplicitCast();
+		if (Clock.IsValid() && Clock->SupportsSnapping() && Clock->ShouldSnapFrameTime())
+		{
+			InTime = Clock->SnapFrameTime(InTime);
+		}
+	}
+
+	return InTime;
+}
+
 FFrameTime FSequencerTimeSliderController::ComputeScrubTimeFromMouse(const FGeometry& Geometry, const FPointerEvent& MouseEvent, FScrubRangeToScreen RangeToScreen) const
 {
 	FVector2D           ScreenSpacePosition = MouseEvent.GetScreenSpacePosition();
@@ -120,23 +157,10 @@ FFrameTime FSequencerTimeSliderController::ComputeScrubTimeFromMouse(const FGeom
 		return ScrubTime;
 	}
 	
-	if ( Sequencer->GetSequencerSettings()->GetIsSnapEnabled() || MouseEvent.IsShiftDown() )
-	{
-		if (Sequencer->GetSequencerSettings()->GetSnapPlayTimeToInterval())
-		{
-			// Set the style of the scrub handle
-			if (Sequencer->GetScrubStyle() == ESequencerScrubberStyle::FrameBlock)
-			{
-				// Floor to the display frame
-				ScrubTime = ConvertFrameTime(ConvertFrameTime(ScrubTime, GetTickResolution(), GetDisplayRate()).FloorToFrame(), GetDisplayRate(), GetTickResolution());
-			}
-			else
-			{
-				// Snap (round) to display rate
-				ScrubTime = FFrameRate::Snap(ScrubTime, GetTickResolution(), GetDisplayRate());
-			}
-		}
+	ScrubTime = SnapSequencerTime(ScrubTime);
 
+	if (Sequencer->GetSequencerSettings()->GetIsSnapEnabled() || MouseEvent.IsShiftDown())
+	{
 		// SnapTimeToNearestKey will return ScrubTime unmodified if there is no key within range.
 		ScrubTime = SnapTimeToNearestKey(MouseEvent, RangeToScreen, CursorPos.X, ScrubTime);
 	}
@@ -155,7 +179,7 @@ FFrameTime FSequencerTimeSliderController::ComputeFrameTimeFromMouse(const FGeom
 		return MouseValue * GetTickResolution();
 	}
 
-	if (CheckSnapping && Sequencer->GetSequencerSettings()->GetIsSnapEnabled())
+	if (CheckSnapping && Sequencer->GetSequencerSettings()->GetForceWholeFrames())
 	{
 		FFrameNumber        SnappedFrameNumber = (MouseValue * GetDisplayRate()).FloorToFrame();
 		FQualifiedFrameTime RoundedPlayFrame   = FQualifiedFrameTime(SnappedFrameNumber, GetDisplayRate());
@@ -220,30 +244,27 @@ FSequencerTimeSliderController::FScrubberMetrics FSequencerTimeSliderController:
 	return Metrics;
 }
 
-struct FSequencerTimeSliderController::FDrawTickArgs
-{
-	/** Geometry of the area */
-	FGeometry AllottedGeometry;
-	/** Culling rect of the area */
-	FSlateRect CullingRect;
-	/** Color of each tick */
-	FLinearColor TickColor;
-	/** Offset in Y where to start the tick */
-	float TickOffset;
-	/** Height in of major ticks */
-	float MajorTickHeight;
-	/** Start layer for elements */
-	int32 StartLayer;
-	/** Draw effects to apply */
-	ESlateDrawEffect DrawEffects;
-	/** Whether or not to only draw major ticks */
-	bool bOnlyDrawMajorTicks;
-	/** Whether or not to mirror labels */
-	bool bMirrorLabels;
-	
-};
-
 void FSequencerTimeSliderController::DrawTicks( FSlateWindowElementList& OutDrawElements, const TRange<double>& ViewRange, const FScrubRangeToScreen& RangeToScreen, FDrawTickArgs& InArgs ) const
+{
+	using namespace UE::Sequencer;
+
+	TSharedPtr<FSequencer> Sequencer = WeakSequencer.Pin();
+	if (!Sequencer.IsValid())
+	{
+		return;
+	}
+
+	TViewModelPtr<IClockExtension> Clock = Sequencer->GetViewModel()->GetRootSequenceModel().ImplicitCast();
+
+	if (Clock && Clock->DrawTicks(Sequencer, OutDrawElements, ViewRange, RangeToScreen, InArgs))
+	{
+		return;
+	}
+
+	DrawLinearTicks(OutDrawElements, ViewRange, RangeToScreen, InArgs);
+}
+
+void FSequencerTimeSliderController::DrawLinearTicks(FSlateWindowElementList& OutDrawElements, const TRange<double>& ViewRange, const FScrubRangeToScreen& RangeToScreen, FDrawTickArgs& InArgs) const
 {
 	TSharedPtr<FSequencer> Sequencer = WeakSequencer.Pin();
 	if (!Sequencer.IsValid())
@@ -278,6 +299,8 @@ void FSequencerTimeSliderController::DrawTicks( FSlateWindowElementList& OutDraw
 
 	const float  FlooredScrubPx  = RangeToScreen.InputToLocalX(ConvertFrameTime(TimeSliderArgs.ScrubPosition.Get(), TickResolution, GetDisplayRate()).FloorToFrame() / DisplayRate);
 
+	TSharedPtr<INumericTypeInterface<double>> NumericTypeInterface = Sequencer->GetNumericTypeInterface();
+
 	for (double CurrentMajorLine = FirstMajorLine; CurrentMajorLine < LastMajorLine; CurrentMajorLine += MajorGridStep)
 	{
 		float MajorLinePx = RangeToScreen.InputToLocalX( CurrentMajorLine );
@@ -298,7 +321,7 @@ void FSequencerTimeSliderController::DrawTicks( FSlateWindowElementList& OutDraw
 
 		if (!InArgs.bOnlyDrawMajorTicks && !FMath::IsNearlyEqual(MajorLinePx, FlooredScrubPx, 3.f))
 		{
-			FString FrameString = TimeSliderArgs.NumericTypeInterface->ToString((CurrentMajorLine * TickResolution).RoundToFrame().Value);
+			FString FrameString = NumericTypeInterface->ToString((CurrentMajorLine * TickResolution).RoundToFrame().Value);
 
 			// Space the text between the tick mark but slightly above
 			FVector2D TextOffset( MajorLinePx + 5.f, InArgs.bMirrorLabels ? 1.f : FMath::Abs( InArgs.AllottedGeometry.Size.Y - (InArgs.MajorTickHeight+3.f) ) );
@@ -334,6 +357,56 @@ void FSequencerTimeSliderController::DrawTicks( FSlateWindowElementList& OutDraw
 			);
 		}
 	}
+}
+
+int32 FSequencerTimeSliderController::DrawScalingAnchors(const FGeometry& AllottedGeometry, const FScrubRangeToScreen& RangeToScreen, FSlateWindowElementList& OutDrawElements, int32 LayerId, const ESlateDrawEffect& DrawEffects) const
+{
+	UMovieSceneScalingAnchors* Anchors = WeakSequencer.Pin()->GetFocusedMovieSceneSequence()->GetMovieScene()->FindDecoration<UMovieSceneScalingAnchors>();
+	if (!Anchors || !WeakSequencer.Pin()->GetSequencerSettings()->GetShowScalingAnchors())
+	{
+		return LayerId;
+	}
+
+	TArray<FVector2f> LinePoints;
+	for (const TPair<FGuid, FMovieSceneScalingAnchor>& Pair : Anchors->GetCurrentAnchors())
+	{
+		const double StartSeconds = Pair.Value.Position / GetTickResolution();
+		const float  StartLinePos = RangeToScreen.InputToLocalX(StartSeconds);
+
+		LinePoints.Reset(2);
+		LinePoints.Emplace(FVector2f(StartLinePos, 0.0f));
+		LinePoints.Emplace(FVector2f(StartLinePos, FMath::FloorToFloat(AllottedGeometry.Size.Y)));
+
+		FSlateDrawElement::MakeDashedLines(
+			OutDrawElements,
+			LayerId,
+			AllottedGeometry.ToPaintGeometry(),
+			MoveTemp(LinePoints),
+			DrawEffects,
+			FLinearColor::Yellow.CopyWithNewOpacity(0.25f)
+		);
+
+		if (Pair.Value.Duration > 0)
+		{
+			const double EndSeconds = (Pair.Value.Position + Pair.Value.Duration) / GetTickResolution();
+			const float  EndLinePos = RangeToScreen.InputToLocalX(EndSeconds);
+
+			LinePoints.Reset(2);
+			LinePoints.Emplace(FVector2f(EndLinePos, 0.0f));
+			LinePoints.Emplace(FVector2f(EndLinePos, FMath::FloorToFloat(AllottedGeometry.Size.Y)));
+
+			FSlateDrawElement::MakeDashedLines(
+				OutDrawElements,
+				LayerId,
+				AllottedGeometry.ToPaintGeometry(),
+				MoveTemp(LinePoints),
+				DrawEffects,
+				FLinearColor::Yellow.CopyWithNewOpacity(0.25f)
+			);
+		}
+	}
+
+	return LayerId + 1;
 }
 
 int32 FSequencerTimeSliderController::DrawMarkedFrames( const FGeometry& AllottedGeometry, const FScrubRangeToScreen& RangeToScreen, FSlateWindowElementList& OutDrawElements, int32 LayerId, const ESlateDrawEffect& DrawEffects, const FWidgetStyle& InWidgetStyle, bool bDrawLabels ) const
@@ -499,8 +572,14 @@ int32 FSequencerTimeSliderController::OnPaintTimeSlider( bool bMirrorLabels, con
 		FScrubRangeToScreen RangeToScreen( LocalViewRange, AllottedGeometry.Size );
 
 		// draw tick marks
-		const float MajorTickHeight = 9.0f;
-	
+		float MajorTickHeight = 9.0f;
+
+		TViewModelPtr<IClockExtension> Clock = Sequencer->GetViewModel()->GetRootSequenceModel().ImplicitCast();
+		if (Clock)
+		{
+			MajorTickHeight = Clock->GetCustomMajorTickSize(Sequencer);
+		}
+
 		FDrawTickArgs Args;
 		{
 			Args.AllottedGeometry = AllottedGeometry;
@@ -588,7 +667,7 @@ int32 FSequencerTimeSliderController::OnPaintTimeSlider( bool bMirrorLabels, con
 			}
 			else
 			{
-				FrameString = TimeSliderArgs.NumericTypeInterface->ToString(ScrubPosition.Time.GetFrame().Value);
+				FrameString = Sequencer->GetNumericTypeInterface()->ToString(ScrubPosition.Time.GetFrame().Value);
 			}
 
 			if (TimeSliderArgs.ScrubPositionParent.Get() != MovieSceneSequenceID::Invalid)
@@ -1034,17 +1113,33 @@ FReply FSequencerTimeSliderController::OnMouseButtonUp( SWidget& WidgetOwner, co
 	return FReply::Unhandled();
 }
 
-FReply FSequencerTimeSliderController::OnMouseButtonDoubleClick(TSharedRef<const SWidget> WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+FReply FSequencerTimeSliderController::OnMouseButtonDoubleClick(SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	if (HoverMarkIndex != INDEX_NONE)
 	{
 		// Teleport the playhead to the double-clicked marker.
-		bool bHandleMiddleMouseButton = MouseEvent.GetEffectingButton() == EKeys::MiddleMouseButton && WidgetOwner->HasMouseCapture();
+		bool bHandleMiddleMouseButton = MouseEvent.GetEffectingButton() == EKeys::MiddleMouseButton && WidgetOwner.HasMouseCapture();
 		const TArray<FMovieSceneMarkedFrame>& MarkedFrames = TimeSliderArgs.MarkedFrames.Get();
 		const FFrameNumber MarkTime = MarkedFrames[HoverMarkIndex].FrameNumber;
 		CommitScrubPosition(MarkTime, /*bIsScrubbing=*/ false , /*bEvaluate*/ !bHandleMiddleMouseButton);
 	}
 	return FReply::Unhandled();
+}
+
+double FSequencerTimeSliderController::ComputeHeight() const
+{
+	using namespace UE::Sequencer;
+
+	TSharedPtr<FSequencer> Sequencer = WeakSequencer.Pin();
+	if (Sequencer.IsValid())
+	{
+		TViewModelPtr<IClockExtension> Clock = Sequencer->GetViewModel()->GetRootSequenceModel().ImplicitCast();
+		if (Clock)
+		{
+			return Clock->GetDesiredTimeSliderHeight(Sequencer);
+		}
+	}
+	return 22.0;
 }
 
 FReply FSequencerTimeSliderController::OnMouseMove( SWidget& WidgetOwner, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )
@@ -1317,7 +1412,7 @@ void FSequencerTimeSliderController::CommitScrubPosition( FFrameTime NewValue, b
 		FFrameTime LowerBound = (ViewRange.GetLowerBoundValue() * TickResolution).CeilToFrame();
 		FFrameTime UpperBound = (ViewRange.GetUpperBoundValue() * TickResolution).FloorToFrame();
 
-		if (Sequencer->GetSequencerSettings()->GetIsSnapEnabled() && Sequencer->GetSequencerSettings()->GetSnapPlayTimeToInterval())
+		if (Sequencer->GetSequencerSettings()->GetForceWholeFrames())
 		{
 			LowerBound = FFrameRate::Snap(LowerBound, TickResolution, DisplayRate);
 			UpperBound = FFrameRate::Snap(UpperBound, TickResolution, DisplayRate);
@@ -1471,6 +1566,8 @@ int32 FSequencerTimeSliderController::OnPaintViewArea( const FGeometry& Allotted
 	{
 		LayerId = DrawMarkedFrames(AllottedGeometry, RangeToScreen, OutDrawElements, LayerId, DrawEffects, FWidgetStyle(), false);
 	}
+
+	LayerId = DrawScalingAnchors(AllottedGeometry, RangeToScreen, OutDrawElements, LayerId, DrawEffects);
 
 	LayerId = DrawVerticalFrames(AllottedGeometry, RangeToScreen, OutDrawElements, LayerId, DrawEffects);
 
@@ -1754,7 +1851,7 @@ TSharedRef<SWidget> FSequencerTimeSliderController::OpenSetPlaybackRangeMenu(con
 	FMenuBuilder MenuBuilder(bShouldCloseWindowAfterMenuSelection, nullptr);
 
 	FText CurrentTimeText;
-	CurrentTimeText = FText::FromString(TimeSliderArgs.NumericTypeInterface->ToString(FrameNumber.Value));
+	CurrentTimeText = FText::FromString(Sequencer->GetNumericTypeInterface()->ToString(FrameNumber.Value));
 	
 	TRange<FFrameNumber> PlaybackRange = TimeSliderArgs.PlaybackRange.Get();
 	TOptional<TRange<FFrameNumber>> SubSequenceRange = TimeSliderArgs.SubSequenceRange.Get();
@@ -1927,8 +2024,8 @@ TSharedRef<SWidget> FSequencerTimeSliderController::OpenSetPlaybackRangeMenu(con
 					TSharedPtr<FStructOnScope> StructOnScope = MakeShared<FStructOnScope>(FMovieSceneMarkedFrame::StaticStruct(), (uint8 *)&InMovieScene->GetMarkedFrames()[InMarkedFrameIndex]);
 
 					DetailsView = PropertyEditorModule.CreateStructureDetailView(DetailsViewArgs, StructureDetailsViewArgs, nullptr);
-					DetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("FrameNumber", FOnGetPropertyTypeCustomizationInstance::CreateLambda([this]() {
-						return MakeShared<FFrameNumberDetailsCustomization>(WeakSequencer.Pin()->GetNumericTypeInterface()); }));
+					DetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("FrameNumber", 
+						FOnGetPropertyTypeCustomizationInstance::CreateSP(WeakSequencer.Pin().ToSharedRef(), &FSequencer::MakeFrameNumberDetailsCustomization));
 					DetailsView->SetStructureData(StructOnScope);
 
 					ChildSlot
@@ -2281,6 +2378,8 @@ void FSequencerTimeSliderController::SetPlaybackRangeStart(FFrameNumber NewStart
 {
 	TRange<FFrameNumber> PlaybackRange = TimeSliderArgs.PlaybackRange.Get();
 
+	NewStart = SnapSequencerTime(NewStart).FrameNumber;
+
 	if (NewStart <= UE::MovieScene::DiscreteExclusiveUpper(PlaybackRange))
 	{
 		TimeSliderArgs.OnPlaybackRangeChanged.ExecuteIfBound(TRange<FFrameNumber>(NewStart, PlaybackRange.GetUpperBound()));
@@ -2291,6 +2390,8 @@ void FSequencerTimeSliderController::SetPlaybackRangeEnd(FFrameNumber NewEnd)
 {
 	TRange<FFrameNumber> PlaybackRange = TimeSliderArgs.PlaybackRange.Get();
 
+	NewEnd = SnapSequencerTime(NewEnd).FrameNumber;
+
 	if (NewEnd >= UE::MovieScene::DiscreteInclusiveLower(PlaybackRange))
 	{
 		TimeSliderArgs.OnPlaybackRangeChanged.ExecuteIfBound(TRange<FFrameNumber>(PlaybackRange.GetLowerBound(), TRangeBound<FFrameNumber>::Exclusive(NewEnd)));
@@ -2300,6 +2401,8 @@ void FSequencerTimeSliderController::SetPlaybackRangeEnd(FFrameNumber NewEnd)
 void FSequencerTimeSliderController::SetSelectionRangeStart(FFrameNumber NewStart)
 {
 	TRange<FFrameNumber> SelectionRange = TimeSliderArgs.SelectionRange.Get();
+
+	NewStart = SnapSequencerTime(NewStart).FrameNumber;
 
 	if (SelectionRange.IsEmpty())
 	{
@@ -2314,6 +2417,8 @@ void FSequencerTimeSliderController::SetSelectionRangeStart(FFrameNumber NewStar
 void FSequencerTimeSliderController::SetSelectionRangeEnd(FFrameNumber NewEnd)
 {
 	TRange<FFrameNumber> SelectionRange = TimeSliderArgs.SelectionRange.Get();
+
+	NewEnd = SnapSequencerTime(NewEnd).FrameNumber;
 
 	if (SelectionRange.IsEmpty())
 	{
@@ -2364,7 +2469,7 @@ void FSequencerTimeSliderController::SetMark(FFrameNumber DiffFrame)
 	for (TMap<int32, FFrameNumber>::TConstIterator It = DragMarkMap.CreateConstIterator(); It; ++It)
 	{
 		int32 MarkIndex = It.Key();
-		FFrameNumber FrameNumber = It.Value() + DiffFrame;
+		FFrameNumber FrameNumber = SnapSequencerTime(It.Value() + DiffFrame).FrameNumber;
 		TimeSliderArgs.OnSetMarkedFrame.ExecuteIfBound(MarkIndex, FrameNumber);
 	}
 }

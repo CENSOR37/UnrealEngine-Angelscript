@@ -560,9 +560,30 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-bool STimingView::IsGpuTrackVisible() const
+bool STimingView::IsOldGpu1TrackVisible() const
 {
-	return ThreadTimingSharedState && ThreadTimingSharedState->IsGpuTrackVisible();
+	return ThreadTimingSharedState && ThreadTimingSharedState->IsOldGpu1TrackVisible();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool STimingView::IsOldGpu2TrackVisible() const
+{
+	return ThreadTimingSharedState && ThreadTimingSharedState->IsOldGpu2TrackVisible();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool STimingView::IsAnyGpuTrackVisible() const
+{
+	return ThreadTimingSharedState && ThreadTimingSharedState->IsAnyGpuTrackVisible();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool STimingView::IsGpuTrackVisible(uint32 InQueueId) const
+{
+	return ThreadTimingSharedState && ThreadTimingSharedState->IsGpuTrackVisible(InQueueId);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -835,7 +856,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	float TopOffset = 0.0f;
 	for (TSharedPtr<FBaseTimingTrack>& TrackPtr : TopDockedTracks)
 	{
-		SetTrackPosY(TrackPtr, Viewport.GetPosY() + TopOffset);
+		SetTrackPosY(*TrackPtr, Viewport.GetPosY() + TopOffset);
 		if (TrackPtr->IsVisible())
 		{
 			TopOffset += TrackPtr->GetHeight();
@@ -877,7 +898,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		float BottomDockedTrackPosY = Viewport.GetPosY() + Viewport.GetHeight() - BottomOffset + 2.0f;
 		for (TSharedPtr<FBaseTimingTrack>& TrackPtr : BottomDockedTracks)
 		{
-			SetTrackPosY(TrackPtr, BottomDockedTrackPosY);
+			SetTrackPosY(*TrackPtr, BottomDockedTrackPosY);
 			if (TrackPtr->IsVisible())
 			{
 				BottomDockedTrackPosY += TrackPtr->GetHeight();
@@ -1169,7 +1190,7 @@ void STimingView::UpdatePositionForScrollableTracks()
 	float ScrollableTrackPosY = Viewport.GetPosY() + Viewport.GetTopOffset() - Viewport.GetScrollPosY();
 	for (TSharedPtr<FBaseTimingTrack>& TrackPtr : ScrollableTracks)
 	{
-		SetTrackPosY(TrackPtr, ScrollableTrackPosY);
+		SetTrackPosY(*TrackPtr, ScrollableTrackPosY);
 		if (TrackPtr->IsVisible())
 		{
 			ScrollableTrackPosY += TrackPtr->GetHeight();
@@ -1179,13 +1200,10 @@ void STimingView::UpdatePositionForScrollableTracks()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void STimingView::SetTrackPosY(TSharedPtr<FBaseTimingTrack>& TrackPtr, float TrackPosY) const
+void STimingView::SetTrackPosY(FBaseTimingTrack& Track, float TrackPosY) const
 {
-	TrackPtr->SetPosY(TrackPosY);
-	if (TrackPtr->GetChildTrack().IsValid())
-	{
-		TrackPtr->GetChildTrack()->SetPosY(TrackPosY + this->GetViewport().GetLayout().TimelineDY + 1.0f);
-	}
+	Track.SetPosY(TrackPosY);
+	Track.UpdateChildTracksPosY(Viewport.GetLayout());
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3844,6 +3862,26 @@ const TSharedPtr<FBaseTimingTrack> STimingView::GetTrackAt(float InPosX, float I
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+static bool EventBelongsToTrack(const ITimingEvent& Event, const FBaseTimingTrack* Track)
+{
+	if (Track == nullptr)
+	{
+		return false;
+	}
+
+	for (const TSharedRef<FBaseTimingTrack>& ChildTrack : Track->GetChildTracks())
+	{
+		if (EventBelongsToTrack(Event, &*ChildTrack))
+		{
+			return true;
+		}
+	}
+
+	return &Event.GetTrack().Get() == Track;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void STimingView::UpdateHoveredTimingEvent(float InMousePosX, float InMousePosY)
 {
 	TSharedPtr<FBaseTimingTrack> NewHoveredTrack = GetTrackAt(InMousePosX, InMousePosY);
@@ -3877,7 +3915,7 @@ void STimingView::UpdateHoveredTimingEvent(float InMousePosX, float InMousePosY)
 			Stopwatch.Start();
 
 			HoveredEvent = NewHoveredEvent;
-			ensure(HoveredTrack == HoveredEvent->GetTrack() || HoveredTrack->GetChildTrack() == HoveredEvent->GetTrack());
+			ensure(EventBelongsToTrack(*HoveredEvent, HoveredTrack.Get()));
 			HoveredTrack->UpdateEventStats(const_cast<ITimingEvent&>(*HoveredEvent));
 
 			Stopwatch.Update();
@@ -4393,6 +4431,7 @@ TSharedRef<SWidget> STimingView::MakeCompactAutoScrollOptionsMenu()
 TSharedRef<SWidget> STimingView::MakeAutoScrollOptionsMenu()
 {
 	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection=*/true, CommandList);
+	MenuBuilder.SetSearchable(false);
 
 	MenuBuilder.BeginSection("Alignment", LOCTEXT("AutoScrollOptionsMenu_Section_Alignment", "Alignment"));
 	{
@@ -4583,6 +4622,7 @@ TSharedRef<SWidget> STimingView::MakeAutoScrollOptionsMenu()
 TSharedRef<SWidget> STimingView::MakeAllTracksMenu()
 {
 	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection=*/true, CommandList);
+	MenuBuilder.SetSearchable(false);
 
 	CreateAllTracksMenu(MenuBuilder);
 
@@ -5187,9 +5227,12 @@ TSharedRef<SDockTab> STimingView::SpawnQuickFindTab(const FSpawnTabArgs& Args)
 	if (OwnerWindow.IsValid() && OwnerWindow != FSlateApplication::Get().FindWidgetWindow(SharedThis(this)))
 	{
 		TSharedPtr<SWindow> TopmostAncestor = OwnerWindow->GetTopmostAncestor();
-		const FVector2D DPIProbePoint = TopmostAncestor->GetPositionInScreen() + FVector2D(10.0, 10.0);
-		const float LocalDPIScaleFactor = FPlatformApplicationMisc::GetDPIScaleFactorAtPoint(static_cast<float>(DPIProbePoint.X), static_cast<float>(DPIProbePoint.Y));
-		OwnerWindow->Resize(FVector2D(600 * LocalDPIScaleFactor, 400 * LocalDPIScaleFactor));
+		if (TopmostAncestor != OwnerWindow)
+		{
+			const FVector2D DPIProbePoint = TopmostAncestor->GetPositionInScreen() + FVector2D(10.0, 10.0);
+			const float LocalDPIScaleFactor = FPlatformApplicationMisc::GetDPIScaleFactorAtPoint(static_cast<float>(DPIProbePoint.X), static_cast<float>(DPIProbePoint.Y));
+			OwnerWindow->Resize(FVector2D(600 * LocalDPIScaleFactor, 400 * LocalDPIScaleFactor));
+		}
 	}
 
 	if (!QuickFindWidgetSharedPtr.IsValid())
@@ -5262,6 +5305,16 @@ TSharedPtr<FBaseTimingTrack> STimingView::FindTrack(uint64 InTrackId)
 {
 	TSharedPtr<FBaseTimingTrack>* TrackPtrPtr = AllTracks.Find(InTrackId);
 	return TrackPtrPtr ? *TrackPtrPtr : nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimingView::EnumerateTracks(TFunctionRef<void(TSharedPtr<FBaseTimingTrack> Track)> Callback)
+{
+	for (auto& Entry : AllTracks)
+	{
+		Callback(Entry.Value);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

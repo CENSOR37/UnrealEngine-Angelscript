@@ -24,6 +24,8 @@ void SColorSpectrum::Construct( const FArguments& InArgs )
 	OnMouseCaptureBegin = InArgs._OnMouseCaptureBegin;
 	OnMouseCaptureEnd = InArgs._OnMouseCaptureEnd;
 	OnValueChanged = InArgs._OnValueChanged;
+
+	CtrlMultiplier = InArgs._CtrlMultiplier;
 }
 
 
@@ -49,7 +51,7 @@ FReply SColorSpectrum::OnMouseButtonDown( const FGeometry& MyGeometry, const FPo
 		ProcessMouseAction(MyGeometry, MouseEvent);
 		OnMouseCaptureBegin.ExecuteIfBound();
 
-		return FReply::Handled().CaptureMouse(SharedThis(this));
+		return FReply::Handled().CaptureMouse(SharedThis(this)).UseHighPrecisionMouseMovement(SharedThis(this)).SetUserFocus(SharedThis(this), EFocusCause::Mouse);
 	}
 
 	return FReply::Unhandled();
@@ -60,9 +62,14 @@ FReply SColorSpectrum::OnMouseButtonUp( const FGeometry& MyGeometry, const FPoin
 {
 	if ((MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton) && HasMouseCapture())
 	{
+		bDragging = false;
+
 		OnMouseCaptureEnd.ExecuteIfBound();
 
-		return FReply::Handled().ReleaseMouseCapture();
+		// Before showing the mouse position again, reset its position to the final location of the selector on the color spectrum
+		const FVector2D FinalMousePosition = CalcRelativeSelectedPosition() * MyGeometry.Size;
+
+		return FReply::Handled().ReleaseMouseCapture().SetMousePos(MyGeometry.LocalToAbsolute(FinalMousePosition).IntPoint());
 	}
 
 	return FReply::Unhandled();
@@ -74,6 +81,12 @@ FReply SColorSpectrum::OnMouseMove( const FGeometry& MyGeometry, const FPointerE
 	if (!HasMouseCapture())
 	{
 		return FReply::Unhandled();
+	}
+
+	if (!bDragging)
+	{
+		bDragging = true;
+		LastSpectrumPosition = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
 	}
 
 	ProcessMouseAction(MyGeometry, MouseEvent);
@@ -135,7 +148,31 @@ FVector2D SColorSpectrum::CalcRelativeSelectedPosition( ) const
 
 void SColorSpectrum::ProcessMouseAction(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
-	FVector2D NormalizedMousePosition = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()) / MyGeometry.GetLocalSize();
+	FVector2f LocalMouseCoordinate;
+	if (bDragging)
+	{
+		constexpr float SpectrumSensitivity = 0.4f;
+		FVector2f Delta = MouseEvent.GetCursorDelta() * SpectrumSensitivity;
+		if (MouseEvent.IsControlDown())
+		{
+			Delta *= CtrlMultiplier.Get();
+		}
+
+		LocalMouseCoordinate = LastSpectrumPosition + Delta;
+
+		// Clamp mouse position to spectrum geometry
+		const FVector2f SpectrumSize = MyGeometry.GetLocalSize();
+		LocalMouseCoordinate.X = FMath::Clamp(LocalMouseCoordinate.X, 0.0f, SpectrumSize.X);
+		LocalMouseCoordinate.Y = FMath::Clamp(LocalMouseCoordinate.Y, 0.0f, SpectrumSize.Y);
+
+		LastSpectrumPosition = LocalMouseCoordinate;
+	}
+	else
+	{
+		LocalMouseCoordinate = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
+	}
+
+	FVector2D NormalizedMousePosition = LocalMouseCoordinate / MyGeometry.GetLocalSize();
 	NormalizedMousePosition = NormalizedMousePosition.ClampAxes(0.0f, 1.0f);
 
 	SelectedColor.UpdateNow(*this);
@@ -154,4 +191,11 @@ void SColorSpectrum::ProcessMouseAction(const FGeometry& MyGeometry, const FPoin
 	}
 
 	OnValueChanged.ExecuteIfBound(NewColor);
+}
+
+FCursorReply SColorSpectrum::OnCursorQuery(const FGeometry& MyGeometry, const FPointerEvent& CursorEvent) const
+{
+	return bDragging ?
+		FCursorReply::Cursor(EMouseCursor::None) :
+		FCursorReply::Cursor(EMouseCursor::Default);
 }

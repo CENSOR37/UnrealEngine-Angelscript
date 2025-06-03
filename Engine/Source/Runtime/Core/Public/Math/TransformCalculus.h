@@ -259,7 +259,7 @@ struct TransformConverter
  * Return type uses decltype to support classes that can return by const-ref more efficiently than returning a new value.
  */
 template<typename ResultType, typename TransformType>
-inline auto TransformCast(const TransformType& Transform) -> decltype(TransformConverter<ResultType>::Convert(Transform))
+[[nodiscard]] inline decltype(auto) TransformCast(const TransformType& Transform)
 {
 	return TransformConverter<ResultType>::Convert(Transform);
 }
@@ -290,7 +290,7 @@ struct ConcatenateRules<TransformType, TransformType>
  * @return a new transform representing the transformation from the input space of LHS to the output space of RHS.
  */
 template<typename TransformTypeA, typename TransformTypeB>
-inline typename ConcatenateRules<TransformTypeA, TransformTypeB>::ResultType Concatenate(const TransformTypeA& LHS, const TransformTypeB& RHS)
+[[nodiscard]] inline typename ConcatenateRules<TransformTypeA, TransformTypeB>::ResultType Concatenate(const TransformTypeA& LHS, const TransformTypeB& RHS)
 {
 	typedef typename ConcatenateRules<TransformTypeA, TransformTypeB>::ResultType ReturnType;
 	// If you get a compiler error here about "no member function Concatenate found for TransformType" you know
@@ -302,7 +302,7 @@ inline typename ConcatenateRules<TransformTypeA, TransformTypeB>::ResultType Con
 
 /** Special overload that allows one to explicitly define the result type, which applies TransformCast on each argument first. */
 template<typename ReturnType, typename LHSType, typename RHSType>
-inline ReturnType Concatenate(const LHSType& LHS, const RHSType& RHS)
+[[nodiscard]] inline ReturnType Concatenate(const LHSType& LHS, const RHSType& RHS)
 {
 	return Concatenate(TransformCast<ReturnType>(LHS), TransformCast<ReturnType>(RHS));
 }
@@ -316,7 +316,7 @@ inline ReturnType Concatenate(const LHSType& LHS, const RHSType& RHS)
  * @return a new transform representing the transformation from the input space of LHS to the output space of RHS.
  */
 template<typename TransformType>
-inline auto Concatenate(const TransformType& LHS, const TransformType& RHS) -> decltype(LHS.Concatenate(RHS))
+[[nodiscard]] inline auto Concatenate(const TransformType& LHS, const TransformType& RHS) -> decltype(LHS.Concatenate(RHS))
 {
 	// If you get a compiler error here about "no member function Concatenate found for TransformType" you know
 	// your transform type doesn't support a Concatenate method. Either add one or provide an overload of Concatenate that does this.
@@ -324,51 +324,18 @@ inline auto Concatenate(const TransformType& LHS, const TransformType& RHS) -> d
 }
 
 /**
- * Concatenates three transforms. Uses two-argument Concatenate to do its work,
+ * Concatenates three or more transforms. Uses two-argument Concatenate to do its work,
  * and infers the return type using decltype.
  * 
  * @param TransformAToB Transformation that goes from space A to space B
  * @param TransformBToC Transformation that goes from space B to space C.
- * @param TransformCToD Transformation that goes from space C to space D.
- * @return a new Transform representing the transformation from space A to space D.
+ * @param TransformCToRest Transformation that goes from space C onwards.
+ * @return a new Transform representing the complete transformation.
  */
-template<typename TransformType1, typename TransformType2, typename TransformType3>
-inline auto Concatenate(const TransformType1& TransformAToB, const TransformType2& TransformBToC, const TransformType3& TransformCToD) -> decltype(Concatenate(Concatenate(TransformAToB, TransformBToC), TransformCToD)) 
+template<typename TransformType1, typename TransformType2, typename... TransformTypeRest>
+[[nodiscard]] inline decltype(auto) Concatenate(const TransformType1& TransformAToB, const TransformType2& TransformBToC, TransformTypeRest&&... TransformCToRest)
 {
-	return Concatenate(Concatenate(TransformAToB, TransformBToC), TransformCToD);
-}
-
-/**
- * Concatenates four transforms. Uses two-argument Concatenate to do its work,
- * and infers the return type using decltype.
- * 
- * @param TransformAToB Transformation that goes from space A to space B
- * @param TransformBToC Transformation that goes from space B to space C.
- * @param TransformCToD Transformation that goes from space C to space D.
- * @param TransformDToE Transformation that goes from space D to space E.
- * @return a new Transform representing the transformation from space A to space E.
- */
-template<typename TransformType1, typename TransformType2, typename TransformType3, typename TransformType4>
-inline auto Concatenate(const TransformType1& TransformAToB, const TransformType2& TransformBToC, const TransformType3& TransformCToD, const TransformType4& TransformDToE) -> decltype(Concatenate(Concatenate(TransformAToB, TransformBToC, TransformCToD), TransformDToE)) 
-{
-	return Concatenate(Concatenate(TransformAToB, TransformBToC, TransformCToD), TransformDToE);
-}
-
-/**
- * Concatenates five transforms. Uses two-argument Concatenate to do its work,
- * and infers the return type using decltype.
- * 
- * @param TransformAToB Transformation that goes from space A to space B
- * @param TransformBToC Transformation that goes from space B to space C.
- * @param TransformCToD Transformation that goes from space C to space D.
- * @param TransformDToE Transformation that goes from space D to space E.
- * @param TransformEToF Transformation that goes from space E to space F.
- * @return a new Transform representing the transformation from space A to space F.
- */
-template<typename TransformType1, typename TransformType2, typename TransformType3, typename TransformType4, typename TransformType5>
-inline auto Concatenate(const TransformType1& TransformAToB, const TransformType2& TransformBToC, const TransformType3& TransformCToD, const TransformType4& TransformDToE, const TransformType5& TransformEToF) -> decltype(Concatenate(Concatenate(TransformAToB, TransformBToC, TransformCToD, TransformDToE), TransformEToF)) 
-{
-	return Concatenate(Concatenate(TransformAToB, TransformBToC, TransformCToD, TransformDToE), TransformEToF);
+	return Concatenate(Concatenate(TransformAToB, TransformBToC), Forward<TransformTypeRest>(TransformCToRest)...);
 }
 
 /**
@@ -379,7 +346,7 @@ inline auto Concatenate(const TransformType1& TransformAToB, const TransformType
  * @return Inverted transform from space B to space A.
  */
 template<typename TransformType>
-inline auto Inverse(const TransformType& Transform) -> decltype(Transform.Inverse())
+[[nodiscard]] inline auto Inverse(const TransformType& Transform) -> decltype(Transform.Inverse())
 {
 	return Transform.Inverse();
 }
@@ -388,7 +355,7 @@ inline auto Inverse(const TransformType& Transform) -> decltype(Transform.Invers
  * Generic implementation of TransformPoint. Attempts to use a member function of the TransformType.
  */
 template <typename TransformType, typename PositionType>
-inline PositionType TransformPoint(const TransformType& Transform, const PositionType& Point)
+[[nodiscard]] inline PositionType TransformPoint(const TransformType& Transform, const PositionType& Point)
 {
 	return Transform.TransformPoint(Point);
 } 
@@ -397,7 +364,7 @@ inline PositionType TransformPoint(const TransformType& Transform, const Positio
  * Generic implementation of TransformVector. Attempts to use a member function of the TransformType.
  */
 template <typename TransformType, typename VectorType>
-inline VectorType TransformVector(const TransformType& Transform, const VectorType& Vector)
+[[nodiscard]] inline VectorType TransformVector(const TransformType& Transform, const VectorType& Vector)
 {
 	return Transform.TransformVector(Vector);
 }
@@ -418,7 +385,7 @@ inline VectorType TransformVector(const TransformType& Transform, const VectorTy
  * @return a new Scale representing the transformation from the input space of LHS to the output space of RHS.
  */
 template<typename FloatType UE_REQUIRES(std::is_floating_point_v<FloatType>)>
-inline FloatType Concatenate(FloatType LHS, FloatType RHS)
+[[nodiscard]] inline FloatType Concatenate(FloatType LHS, FloatType RHS)
 {
 	return LHS * RHS;
 }
@@ -431,7 +398,7 @@ inline FloatType Concatenate(FloatType LHS, FloatType RHS)
  * @return Inverted transform from space B to space A.
  */
 template<typename FloatType UE_REQUIRES(std::is_floating_point_v<FloatType>)>
-inline FloatType Inverse(FloatType Scale)
+[[nodiscard]] inline FloatType Inverse(FloatType Scale)
 {
 	return 1.0f / Scale;
 }
@@ -440,13 +407,13 @@ inline FloatType Inverse(FloatType Scale)
  * Specialization for uniform Scale.
  */
 template<typename PositionType>
-inline UE::Math::TVector<PositionType> TransformPoint(float Transform, const UE::Math::TVector<PositionType>& Point)
+[[nodiscard]] inline UE::Math::TVector<PositionType> TransformPoint(float Transform, const UE::Math::TVector<PositionType>& Point)
 {
 	return Transform * Point;
 }
 
 template<typename PositionType>
-inline UE::Math::TVector<PositionType> TransformPoint(double Transform, const UE::Math::TVector<PositionType>& Point)
+[[nodiscard]] inline UE::Math::TVector<PositionType> TransformPoint(double Transform, const UE::Math::TVector<PositionType>& Point)
 {
 	return Transform * Point;
 }
@@ -455,13 +422,13 @@ inline UE::Math::TVector<PositionType> TransformPoint(double Transform, const UE
  * Specialization for uniform Scale.
  */
 template<typename VectorType>
-inline UE::Math::TVector<VectorType> TransformVector(float Transform, const UE::Math::TVector<VectorType>& Vector)
+[[nodiscard]] inline UE::Math::TVector<VectorType> TransformVector(float Transform, const UE::Math::TVector<VectorType>& Vector)
 {
 	return Transform * Vector;
 }
 
 template<typename VectorType>
-inline UE::Math::TVector<VectorType> TransformVector(double Transform, const UE::Math::TVector<VectorType>& Vector)
+[[nodiscard]] inline UE::Math::TVector<VectorType> TransformVector(double Transform, const UE::Math::TVector<VectorType>& Vector)
 {
 	return Transform * Vector;
 }

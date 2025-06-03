@@ -10,8 +10,19 @@
 #include "MaterialXBase.h"
 #include "MaterialXManager.h"
 
+enum EVectorNoiseFunction : int;
+
 class FMaterialXSurfaceShaderAbstract : public FMaterialXBase
 {
+public:
+
+	/**
+	 * Get the normal input of a surfaceshader, used to plug it in the displacementshader
+	 * @param SurfaceShaderNode - The surfaceshader that we return the input from
+	 * @return the input of the normal
+	 */
+	virtual MaterialX::InputPtr GetInputNormal(MaterialX::NodePtr Node, const char*& InputNormal) const;
+
 protected:
 
 	static FString EmptyString;
@@ -87,6 +98,18 @@ protected:
 	bool AddFloatAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, float DefaultValue = std::numeric_limits<float>::max());
 
 	/**
+	 * Add an integer attribute to a shader node only if its value taken from the input is not equal to its default value. Return false if the attribute does not exist or if we cannot add it
+	 *
+	 * @param Input - The MaterialX input to retrieve and add the value from. Must be of type float.
+	 * @param InputChannelName - The name of the shader node's input to add the attribute.
+	 * @param ShaderNode - The shader node to which we want to add the attribute.
+	 * @param DefaultValue - the default value to test the input against.
+	 *
+	 * @return true if the attribute was successfully added.
+	 */
+	bool AddIntegerAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, int DefaultValue = std::numeric_limits<int>::max());
+
+	/**
 	 * Add an FLinearColor attribute to a shader node only if its value taken from the input is not equal to its default value. Return false if the attribute does not exist or if we cannot add it.
 	 *
 	 * @param Input - The MaterialX input to retrieve and add the value from. Must be of type color.
@@ -109,7 +132,7 @@ protected:
 	 * @return true if the attribute was successfully added.
 	 */
 	bool AddVectorAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, const FVector4f& DefaultValue = FVector4f{ std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() }, int32 OutputIndex = 0);
-
+	bool AddVector2Attribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, const FVector2f& DefaultValue = FVector2f{ std::numeric_limits<float>::max(), std::numeric_limits<float>::max()}, int32 OutputIndex = 0);
 	/**
 	 * Connect an output either from a node name or a node graph from a MaterialX input to the shader node.
 	 * 
@@ -259,6 +282,15 @@ protected:
 	/** <time> */
 	void ConnectTimeInputToOutput(const FConnectNode& Connect);
 
+	/** <noise2d> */
+	void ConnectNoise2DInputToOutput(const FConnectNode& Connect);
+
+	/** <cellnoise2d> */
+	void ConnectCellNoise2DInputToOutput(const FConnectNode& Connect);
+
+	/** <worleynoise2d> */
+	void ConnectWorleyNoise2DInputToOutput(const FConnectNode& Connect);
+
 	/** <noise3d> */
 	void ConnectNoise3DInputToOutput(const FConnectNode& Connect);
 
@@ -280,11 +312,20 @@ protected:
 	/** <separate2/3/4> */
 	void ConnectSeparateInputToOutput(const FConnectNode& Connect);
 
+	/** <switch> */
+	void ConnectSwitchInputToOutput(const FConnectNode& Connect);
+
 	/** <swizzle> */
 	void ConnectSwizzleInputToOutput(const FConnectNode& Connect);
 
 	/** <normalmap> */
 	void ConnectNormalMapInputToOutput(const FConnectNode& Connect);
+
+	/** <refract> */
+	void ConnectRefractInputToOutput(const FConnectNode& Connect);
+
+	/** <viewdirection> */
+	void ConnectViewDirectionInputToOutput(const FConnectNode& Connect);
 
 	/** End Connect MaterialX nodes*/
 
@@ -321,7 +362,7 @@ protected:
 	 * @return The shader node that was created.
 	 */
 	UInterchangeFunctionCallShaderNode* CreateFunctionCallShaderNode(MaterialX::ElementPtr Element, const FString& NodeName, const FString& FunctionPath, const FString& OutputName = TEXT("out"));
-	UInterchangeFunctionCallShaderNode* CreateFunctionCallShaderNode(const FString& NodeName, uint8 EnumType, uint8 EnumValue, const FString& OutputName = TEXT("out"));
+	UInterchangeFunctionCallShaderNode* CreateFunctionCallShaderNode(MaterialX::ElementPtr Element, const FString& NodeName, uint8 EnumType, uint8 EnumValue, const FString& OutputName = TEXT("out"));
 
 	/**
 	 * Helper function to create an InterchangeTextureNode.
@@ -341,19 +382,43 @@ protected:
 		{
 			if(MaterialX::InputPtr InputFile = Node->getInput("file"); InputFile && (InputFile->hasValue() || InputFile->hasInterfaceName()))
 			{
-				FString Filepath{ InputFile->hasValue() ? InputFile->getValueString().c_str() : InputFile->getInterfaceInput()->getValueString().c_str()};
-				const FString FilePrefix = GetFilePrefix(InputFile);
-				Filepath = FPaths::Combine(FilePrefix, Filepath);
+				FString Filepath;
+				// a <geompropvalue> converted as an <image> as no filepath by default, since the texture will be created later, we just put a placeholder, in order for the factory to not complain
+				// the texture will be overridden later in the ExecutePostFactoryImport
+				const bool bGeomPropImage = Node->getTypedAttribute<bool>(MaterialX::Attributes::GeomPropImage);
+				if (bGeomPropImage)
+				{
+					Filepath = FPaths::Combine(FPaths::EnginePluginsDir(), TEXT("Interchange"), TEXT("Editor"), TEXT("Content"), TEXT("Resources"), TEXT("Interchange_PixelPowerOfTwo.png"));
+					Filepath = FPaths::ConvertRelativePathToFull(Filepath);
+				}
+				else
+				{
+					Filepath = InputFile->hasValue() ? InputFile->getValueString().c_str() : InputFile->getInterfaceInput()->getValueString().c_str();
+					const FString FilePrefix = GetFilePrefix(InputFile);
+					Filepath = FPaths::Combine(FilePrefix, Filepath);
+				}
+
 				const FString Filename = FPaths::GetCleanFilename(Filepath);
-				const FString TextureNodeUID = TEXT("\\Texture\\") + Filename;
+				
+				FString TextureNodeUID = FMaterialXManager::GetInstance().FindOrAddTextureNodeUid(Filepath);				
+				
+				// We need to duplicate the texture for a geomprop, at the end the texture will be the baking texture
+				if (bGeomPropImage)
+				{
+					TextureNodeUID = FPaths::GetPath(TextureNodeUID) + TEXT("\\") + SurfaceMaterialName + TEXT("_") + Node->getName().c_str();
+				}
 
 				//Only add the TextureNode once
 				TextureNode = const_cast<UInterchangeTexture2DNode*>(Cast<UInterchangeTexture2DNode>(NodeContainer.GetNode(TextureNodeUID)));
 				if(TextureNode == nullptr)
 				{
 					TextureNode = NewObject<TextureTypeNode>(&NodeContainer);
-					TextureNode->InitializeNode(TextureNodeUID, Filename, EInterchangeNodeContainerType::TranslatedAsset);
-					NodeContainer.AddNode(TextureNode);
+					NodeContainer.SetupNode(TextureNode, TextureNodeUID, Filename, EInterchangeNodeContainerType::TranslatedAsset);
+
+					if (bGeomPropImage)
+					{
+						TextureNode->SetDisplayLabel(Node->getName().c_str());
+					}
 
 					if(FPaths::IsRelative(Filepath))
 					{
@@ -396,7 +461,7 @@ protected:
 					TextureNode->SetCustomWrapV(WrapModeV);
 
 					// Encode the compression in the payloadKey
-					if(bTangentSpaceInput)
+					if(bTangentSpaceInput && Node->getType() == "vector3")
 					{
 						TextureNode->SetPayLoadKey(TextureNode->GetPayLoadKey().GetValue() + FMaterialXManager::TexturePayloadSeparator + FString::FromInt(TextureCompressionSettings::TC_Normalmap));
 					}
@@ -448,9 +513,10 @@ protected:
 	 * Retrieve the Interchange parent name of a MaterialX node. Useful when a node is a combination of several nodes connected to different inputs, such as Noise3D.
 	 *
 	 * @param Node - The node whose parent name is retrieved.
+	 * @param ConnectedInput - The connected input to the Node, may be null, may happen at the top of a graph when there's upstream/downstream connection
 	 * @return The node of the parent.
 	 */
-	FString GetAttributeParentName(MaterialX::NodePtr Node) const;
+	FString GetAttributeParentName(MaterialX::NodePtr Node, MaterialX::InputPtr ConnectedInput) const;
 
 	/**
 	 * Ensure that we put in the node container the unique name, 2 nodes in a same file may have the same name as long as their parent's name is different, we just traverse the whole hierarchy to have a unique name
@@ -485,12 +551,20 @@ protected:
 	 */
 	UInterchangeShaderNode* Translate(EInterchangeMaterialXShaders ShaderType);
 
-	virtual void Translate(MaterialX::NodePtr ShaderNode) override = 0;
+	/**
+	 * This function should be called first by the Translate method of derived class, SurfaceShaderNode should initialized first by the derived class
+	 *
+	 * @param ShaderNode - the shader node that was created, can be either a shader node or a function call shader node
+	 * @return The shader node created with all inputs connected to it
+	 */
+	UInterchangeShaderNode* Translate(UInterchangeShaderNode* ShaderNode);
+
+	virtual UInterchangeBaseNode* Translate(MaterialX::NodePtr ShaderNode) override = 0;
 
 private:
 	
 	UInterchangeShaderNode* ConnectGeometryInputToOutput(const FConnectNode& Connect, const FString& ShaderType, const FString& TransformShaderType, const FString& TransformInput, const FString& TransformSourceType, int32 TransformSource, const FString& TransformType, int32 TransformSDestination, bool bIsVector = true);
-
+	UInterchangeShaderNode* ConnectNoise2DInputToOutput(const FConnectNode& Connect, const FString& ShaderType, EVectorNoiseFunction NoiseFunction, uint8 Mask);
 protected:
 
 	/** 
@@ -510,6 +584,9 @@ protected:
 
 	/** Initialized by the material shader (e.g: surfacematerial), the derived class should only set the ShaderType */
 	UInterchangeShaderGraphNode* ShaderGraphNode;
+
+	/** Here for log purpose, it makes the logs easier to read especially when several materials are imported at once*/
+	FString SurfaceMaterialName;
 
 	/** Used for texture compression and transform to tangent space nodes coming from inputs such as coat_normal  */
 	bool bTangentSpaceInput;

@@ -21,18 +21,6 @@ namespace PCGPropertyHelpers
 	static constexpr uint64 ExcludePropertyFlags = CPF_DisableEditOnInstance;
 	static constexpr uint64 IncludePropertyFlags = CPF_BlueprintVisible;
 
-	void LogError(const FText& ErrorMessage, FPCGContext* InOptionalContext)
-	{
-		if (InOptionalContext)
-		{
-			PCGE_LOG_C(Error, GraphAndLog, InOptionalContext, ErrorMessage);
-		}
-		else
-		{
-			UE_LOG(LogPCG, Error, TEXT("%s"), *ErrorMessage.ToString());
-		}
-	}
-
 	/**
 	* Expands container locations to their contents when the property passed in is an array or a set.
 	* This is useful to allow extraction downstream of properties inside of arrays/sets and also to generate the list of addresses/values to look at
@@ -78,18 +66,12 @@ namespace PCGPropertyHelpers
 		check(CurrentClass);
 
 		const FProperty* Property = nullptr;
-		// Try to get the property. If it is coming from a user struct, we need to iterate on all properties because the property name is mangled
+		// Try to get the property. If it is coming from a user struct, we need to iterate on all properties because the property name is mangled.
+		// There is also a difference between runtime and editor name, as property name in editor can contain invalid characters (like spaces).
+		// So if the current name is invalid, also try with sanitized name.
 		if (const UUserDefinedStruct* UserDefinedStruct = Cast<UUserDefinedStruct>(CurrentClass))
 		{
-			for (TFieldIterator<const FProperty> PropIt(UserDefinedStruct, EFieldIterationFlags::IncludeSuper); PropIt; ++PropIt)
-			{
-				const FName PropertyName = *UserDefinedStruct->GetAuthoredNameForField(*PropIt);
-				if (PropertyName == CurrentName)
-				{
-					Property = *PropIt;
-					break;
-				}
-			}
+			Property = FindPropertyInUserDefinedStruct(UserDefinedStruct, CurrentName);
 		}
 		else
 		{
@@ -100,7 +82,7 @@ namespace PCGPropertyHelpers
 		{
 			if (!bQuiet)
 			{
-				LogError(FText::Format(LOCTEXT("PropertyDoesNotExist", "Property '{0}' does not exist in {1}."), FText::FromName(CurrentName), FText::FromName(CurrentClass->GetFName())), OptionalContext);
+				PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("PropertyDoesNotExist", "Property '{0}' does not exist in {1}."), FText::FromName(CurrentName), FText::FromName(CurrentClass->GetFName())), OptionalContext);
 			}
 
 			return nullptr;
@@ -111,7 +93,7 @@ namespace PCGPropertyHelpers
 		{
 			if (!bQuiet)
 			{
-				LogError(FText::Format(LOCTEXT("PropertyExistsButNotVisible", "Property '{0}' does exist in {1}, but is not visible."), FText::FromName(CurrentName), FText::FromName(CurrentClass->GetFName())), OptionalContext);
+				PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("PropertyExistsButNotVisible", "Property '{0}' does exist in {1}, but is not visible."), FText::FromName(CurrentName), FText::FromName(CurrentClass->GetFName())), OptionalContext);
 			}
 
 			return nullptr;
@@ -120,12 +102,13 @@ namespace PCGPropertyHelpers
 		auto ExtractContainers = [&OutContainers](UStruct*& NextClass, const auto* ContainerProperty, const FProperty* InnerProperty) -> bool
 		{
 			bool bPropertyNotExtractable = false;
+			const FObjectProperty* InnerObjectProperty = nullptr;
 			
 			if (const FStructProperty* InnerStructProperty = CastField<FStructProperty>(InnerProperty))
 			{
 				NextClass = InnerStructProperty->Struct;
 			}
-			else if (const FObjectProperty* InnerObjectProperty = CastField<FObjectProperty>(InnerProperty))
+			else if ((InnerObjectProperty = CastField<FObjectProperty>(InnerProperty)) != nullptr)
 			{
 				NextClass = InnerObjectProperty->PropertyClass;
 			}
@@ -139,6 +122,16 @@ namespace PCGPropertyHelpers
 			{
 				TArray<const void*> Subcontainers;
 				PCGPropertyHelpers::ExpandContainers(ContainerProperty, OutContainers, Subcontainers);
+
+				// If we have an object, we also need to apply the object indirection on the Subcontainers
+				if (InnerObjectProperty)
+				{
+					for (const void*& OutContainer : Subcontainers)
+					{
+						OutContainer = OutContainer ? InnerObjectProperty->GetObjectPropertyValue_InContainer(OutContainer) : nullptr;
+					}
+				}
+
 				OutContainers = MoveTemp(Subcontainers);
 			}
 			
@@ -155,7 +148,7 @@ namespace PCGPropertyHelpers
 				NextClass = StructProperty->Struct;
 				for (const void*& OutContainer : OutContainers)
 				{
-					OutContainer = StructProperty->ContainerPtrToValuePtr<void>(OutContainer);
+					OutContainer = OutContainer ? StructProperty->ContainerPtrToValuePtr<void>(OutContainer) : nullptr;
 				}
 			}
 			else if (const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property))
@@ -163,7 +156,7 @@ namespace PCGPropertyHelpers
 				NextClass = ObjectProperty->PropertyClass;
 				for (const void*& OutContainer : OutContainers)
 				{
-					OutContainer = ObjectProperty->GetObjectPropertyValue_InContainer(OutContainer);
+					OutContainer = OutContainer ? ObjectProperty->GetObjectPropertyValue_InContainer(OutContainer) : nullptr;
 				}
 			}
 			else if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
@@ -183,7 +176,7 @@ namespace PCGPropertyHelpers
 			{
 				if (!bQuiet)
 				{
-					LogError(FText::Format(LOCTEXT("PropertyIsNotExtractable", "Property '{0}' does exist in {1}, but is not extractable."), FText::FromName(CurrentName), FText::FromName(CurrentClass->GetFName())), OptionalContext);
+					PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("PropertyIsNotExtractable", "Property '{0}' does exist in {1}, but is not extractable."), FText::FromName(CurrentName), FText::FromName(CurrentClass->GetFName())), OptionalContext);
 				}
 
 				return nullptr;
@@ -227,15 +220,72 @@ EPCGMetadataTypes PCGPropertyHelpers::GetMetadataTypeFromProperty(const FPropert
 		return EPCGMetadataTypes::Unknown;
 	}
 
-	// Object are not yet supported as accessors
-	if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(InProperty))
-	{
-		return EPCGMetadataTypes::String;
-	}
-
 	TUniquePtr<IPCGAttributeAccessor> PropertyAccessor = PCGAttributeAccessorHelpers::CreatePropertyAccessor(InProperty);
 
 	return PropertyAccessor.IsValid() ? EPCGMetadataTypes(PropertyAccessor->GetUnderlyingType()) : EPCGMetadataTypes::Unknown;
+}
+
+FPropertyBagPropertyDesc PCGPropertyHelpers::CreatePropertyBagDescWithMetadataType(const FName InPropertyName, const EPCGMetadataTypes Type)
+{
+	EPropertyBagPropertyType ValueType = EPropertyBagPropertyType::Struct;
+	const UObject* ValueTypeObject = nullptr;
+
+	switch (Type)
+	{
+		// Simple Types
+		case EPCGMetadataTypes::Float:
+			ValueType = EPropertyBagPropertyType::Float;
+			break;
+		case EPCGMetadataTypes::Double:
+			ValueType = EPropertyBagPropertyType::Double;
+			break;
+		case EPCGMetadataTypes::Integer32:
+			ValueType = EPropertyBagPropertyType::Int32;
+			break;
+		case EPCGMetadataTypes::Integer64:
+			ValueType = EPropertyBagPropertyType::Int64;
+			break;
+		case EPCGMetadataTypes::String:
+			ValueType = EPropertyBagPropertyType::String;
+			break;
+		case EPCGMetadataTypes::Boolean:
+			ValueType = EPropertyBagPropertyType::Bool;
+			break;
+		case EPCGMetadataTypes::Name:
+			ValueType = EPropertyBagPropertyType::Name;
+			break;
+
+		// Value Type Objects - PropertyType is Struct by default.
+		case EPCGMetadataTypes::SoftObjectPath:
+			ValueTypeObject = TBaseStructure<FSoftObjectPath>::Get();
+			break;
+		case EPCGMetadataTypes::SoftClassPath:
+			ValueTypeObject = TBaseStructure<FSoftClassPath>::Get();
+			break;
+		case EPCGMetadataTypes::Vector:
+			ValueTypeObject = TBaseStructure<FVector>::Get();
+			break;
+		case EPCGMetadataTypes::Vector2:
+			ValueTypeObject = TBaseStructure<FVector2d>::Get();
+			break;
+		case EPCGMetadataTypes::Vector4:
+			ValueTypeObject = TBaseStructure<FVector4>::Get();
+			break;
+		case EPCGMetadataTypes::Transform:
+			ValueTypeObject = TBaseStructure<FTransform>::Get();
+			break;
+		case EPCGMetadataTypes::Quaternion:
+			ValueTypeObject = TBaseStructure<FQuat>::Get();
+			break;
+		case EPCGMetadataTypes::Rotator:
+			ValueTypeObject = TBaseStructure<FRotator>::Get();
+			break;
+
+		default:
+			return {};
+	}
+
+	return FPropertyBagPropertyDesc(InPropertyName, ValueType, ValueTypeObject);
 }
 
 UPCGParamData* PCGPropertyHelpers::ExtractPropertyAsAttributeSet(const PCGPropertyHelpers::FExtractorParameters& Parameters, FPCGContext* OptionalContext, TSet<FSoftObjectPath>* OptionalObjectTraversed, bool bQuiet)
@@ -278,6 +328,8 @@ UPCGParamData* PCGPropertyHelpers::ExtractPropertyAsAttributeSet(const PCGProper
 			}
 		}
 
+		const FProperty* OriginalProperty = Property;
+
 		// If the property is an array/set, we will work on the underlying property, and extract each element as an entry in the param data
 		const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property);
 		const FSetProperty* SetProperty = CastField<FSetProperty>(Property);
@@ -316,12 +368,12 @@ UPCGParamData* PCGPropertyHelpers::ExtractPropertyAsAttributeSet(const PCGProper
 			else if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
 			{
 				UnderlyingClass = StructProperty->Struct;
-				AddressFunc = [StructProperty](const void* InAddress) { return StructProperty->ContainerPtrToValuePtr<void>(InAddress); };
+				AddressFunc = [StructProperty](const void* InAddress) { return InAddress ? StructProperty->ContainerPtrToValuePtr<void>(InAddress) : nullptr; };
 			}
 			else if (ObjectProperty)
 			{
 				UnderlyingClass = ObjectProperty->PropertyClass;
-				AddressFunc = [ObjectProperty](const void* InAddress) { return ObjectProperty->GetObjectPropertyValue_InContainer(InAddress); };
+				AddressFunc = [ObjectProperty](const void* InAddress) { return InAddress ? ObjectProperty->GetObjectPropertyValue_InContainer(InAddress) : nullptr; };
 			}
 
 			check(UnderlyingClass);
@@ -359,8 +411,28 @@ UPCGParamData* PCGPropertyHelpers::ExtractPropertyAsAttributeSet(const PCGProper
 		else
 		{
 			// For non struct/object, there is just a single property to extract with no shenanigans for address indirection.
-			const FName AttributeName = (bIgnoreOutputAttributeName || Parameters.OutputAttributeName == PCGMetadataAttributeConstants::SourceNameAttributeName) ? Property->GetFName() : Parameters.OutputAttributeName;
-			ExtractableProperties.Emplace(AttributeName.ToString(), Property);
+			const bool bIsSourceName = Parameters.OutputAttributeName == PCGMetadataAttributeConstants::SourceNameAttributeName || Parameters.OutputAttributeName == PCGMetadataAttributeConstants::SourceAttributeName;
+			FString AttributeName;
+			if (bIgnoreOutputAttributeName || bIsSourceName)
+			{
+				// Make sure that the name is the authored name
+				if (const UStruct* StructOwner = Property->GetOwnerStruct())
+				{
+					AttributeName = StructOwner->GetAuthoredNameForField(OriginalProperty);
+				}
+
+				if (AttributeName.IsEmpty())
+				{
+					AttributeName = Property->GetName();
+				}
+			}
+			else
+			{
+				AttributeName = Parameters.OutputAttributeName.ToString();
+			}
+
+			ExtractableProperties.Emplace(std::move(AttributeName), Property);
+
 			// Identity
 			AddressFunc = [](const void* InAddress) { return InAddress; };
 		}
@@ -369,7 +441,7 @@ UPCGParamData* PCGPropertyHelpers::ExtractPropertyAsAttributeSet(const PCGProper
 		{
 			if (!bQuiet)
 			{
-				LogError(LOCTEXT("NoPropertiesFound", "No properties found to extract"), OptionalContext);
+				PCGLog::LogErrorOnGraph(LOCTEXT("NoPropertiesFound", "No properties found to extract"), OptionalContext);
 			}
 
 			return nullptr;
@@ -412,12 +484,14 @@ UPCGParamData* PCGPropertyHelpers::ExtractPropertyAsAttributeSet(const PCGProper
 			{
 				if (!bQuiet)
 				{
-					LogError(LOCTEXT("InvalidCardinality", "Unable to extract because some properties are of mismatched sizes"), OptionalContext);
+					PCGLog::LogErrorOnGraph(LOCTEXT("InvalidCardinality", "Unable to extract because some properties are of mismatched sizes"), OptionalContext);
 				}
 
 				return nullptr;
 			}
 		}
+
+		bool bHasWarnNullContainerPtr = false;
 
 		for(int32 ElementAddressIndex = 0; ElementAddressIndex < ElementAddresses.Num(); ++ElementAddressIndex)
 		{
@@ -427,19 +501,39 @@ UPCGParamData* PCGPropertyHelpers::ExtractPropertyAsAttributeSet(const PCGProper
 			// Offset the address if needed
 			const void* ContainerPtr = AddressFunc(ElementAddress);
 
+			if (!ContainerPtr)
+			{
+				if (!bHasWarnNullContainerPtr)
+				{
+					bHasWarnNullContainerPtr = true;
+					PCGLog::LogErrorOnGraph(LOCTEXT("NullPtrContainer", "Some resolved objects were not assigned (null pointers), some results are discarded"), OptionalContext);
+				}
+				
+				continue;
+			}
+
 			for (ExtractablePropertyTuple& ExtractableProperty : ExtractableProperties)
 			{
-				FString AttributeName = ExtractableProperty.Get<0>();
+				FString AttributeNameStr = ExtractableProperty.Get<0>();
+				FName AttributeName = NAME_None;
 				const FProperty* FinalProperty = ExtractableProperty.Get<1>();
 
 				// Make sure the Attribute name is sanitized, to prevent cases where property names have unsupported characters.
-				FPCGMetadataAttributeBase::SanitizeName(AttributeName);
+				if (Parameters.bStrictSanitizeOutputAttributeNames)
+				{
+					AttributeName = MakeObjectNameFromDisplayLabel(AttributeNameStr, NAME_None);
+				}
+				else
+				{
+					FPCGMetadataAttributeBase::SanitizeName(AttributeNameStr);
+					AttributeName = *AttributeNameStr;
+				}
 
-				if (!Metadata->SetAttributeFromDataProperty(FName(AttributeName), EntryKey, ContainerPtr, FinalProperty, /*bCreate=*/ true))
+				if (!Metadata->SetAttributeFromDataProperty(AttributeName, EntryKey, ContainerPtr, FinalProperty, /*bCreate=*/ true))
 				{
 					if (!bQuiet)
 					{
-						LogError(FText::Format(LOCTEXT("ErrorCreatingAttribute", "Error while creating an attribute for property '{0}'. Either the property type is not supported by PCG or attribute creation failed."), FText::FromString(FinalProperty->GetName())), OptionalContext);
+						PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("ErrorCreatingAttribute", "Error while creating an attribute for property '{0}'. Either the property type is not supported by PCG or attribute creation failed."), FText::FromString(FinalProperty->GetName())), OptionalContext);
 					}
 
 					bValidOperation = false;
@@ -464,6 +558,34 @@ UPCGParamData* PCGPropertyHelpers::ExtractPropertyAsAttributeSet(const PCGProper
 	}
 
 	return bValidOperation ? ParamData : nullptr;
+}
+
+const FProperty* PCGPropertyHelpers::FindPropertyInUserDefinedStruct(const UUserDefinedStruct* InStruct, const FName InName)
+{
+	if (!InStruct)
+	{
+		return nullptr;
+	}
+
+	TArray<FName, TInlineAllocator<2>> NamesToLookFor = { InName };
+
+	if (!InName.IsValidXName())
+	{
+		NamesToLookFor.Add(MakeObjectNameFromDisplayLabel(InName.ToString(), NAME_None));
+	}
+
+	for (TFieldIterator<const FProperty> PropIt(InStruct, EFieldIterationFlags::IncludeSuper); PropIt; ++PropIt)
+	{
+		const FString PropertyNameStr = InStruct->GetAuthoredNameForField(*PropIt);
+		const FName PropertyName = *PropertyNameStr;
+		if (NamesToLookFor.Contains(PropertyName)
+			|| (!PropertyName.IsValidXName() && NamesToLookFor.Contains(MakeObjectNameFromDisplayLabel(PropertyNameStr, NAME_None))))
+		{
+			return *PropIt;
+		}
+	}
+
+	return nullptr;
 }
 
 #undef LOCTEXT_NAMESPACE

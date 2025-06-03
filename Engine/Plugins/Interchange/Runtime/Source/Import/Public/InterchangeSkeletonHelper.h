@@ -12,6 +12,7 @@ struct FReferenceSkeleton;
 class UInterchangeBaseNode;
 class UInterchangeBaseNodeContainer;
 class UInterchangeResultsContainer;
+class UInterchangeSceneNode;
 class USkeleton;
 struct FMeshBoneInfo;
 
@@ -25,31 +26,41 @@ namespace UE::Interchange::Private
 		FTransform	LocalTransform; // local transform
 	};
 	
-	struct INTERCHANGEIMPORT_API FSkeletonHelper
+	struct FSkeletonHelper
 	{
 	public:
-		static bool ProcessImportMeshSkeleton(TObjectPtr<UInterchangeResultsContainer> Results
+		static INTERCHANGEIMPORT_API bool IsValidSocket(const UInterchangeBaseNodeContainer* NodeContainer, const UInterchangeSceneNode* Node);
+
+		static INTERCHANGEIMPORT_API bool ProcessImportMeshSkeleton(TObjectPtr<UInterchangeResultsContainer> Results
 			, const USkeleton* SkeletonAsset
 			, FReferenceSkeleton& RefSkeleton
 			, const UInterchangeBaseNodeContainer* NodeContainer
 			, const FString& RootJointNodeId
 			, TArray<SkeletalMeshImportData::FBone>& RefBonesBinary
 			, const bool bUseTimeZeroAsBindPose
-			, bool& bOutDiffPose);
+			, bool& bOutDiffPose
+			, bool bImportSockets);
 
-		static bool IsCompatibleSkeleton(const USkeleton* Skeleton, const FString RootJoinUid, const UInterchangeBaseNodeContainer* BaseNodeContainer, bool bConvertStaticToSkeletalActive, bool bCheckForIdenticalSkeleton = false);
-		static void RecursiveAddSkeletonMetaDataValues(UInterchangeBaseNodeContainer* NodeContainer, UInterchangeBaseNode* DestinationNode, const FString& JointUid);
+		static INTERCHANGEIMPORT_API bool IsCompatibleSkeleton(const USkeleton* Skeleton
+			, const FString RootJoinUid
+			, const UInterchangeBaseNodeContainer* BaseNodeContainer
+			, bool bConvertStaticToSkeletalActive
+			, bool bCheckForIdenticalSkeleton
+			, bool bImportSockets);
+		static INTERCHANGEIMPORT_API void RecursiveAddSkeletonMetaDataValues(UInterchangeBaseNodeContainer* NodeContainer, UInterchangeBaseNode* DestinationNode, const FString& JointUid);
 
-		static void RecursiveBoneHasBindPose(const UInterchangeBaseNodeContainer* NodeContainer, const FString& JointNodeId, bool& bHasBoneWithoutBindPose);
+		static INTERCHANGEIMPORT_API void RecursiveBoneHasBindPose(const UInterchangeBaseNodeContainer* NodeContainer, const FString& JointNodeId, bool& bHasBoneWithoutBindPose);
 
-		static void RecursiveAddBones(const UInterchangeBaseNodeContainer* NodeContainer
+		static INTERCHANGEIMPORT_API void RecursiveAddBones(const UInterchangeBaseNodeContainer* NodeContainer
 			, const FString& JointNodeId
 			, TArray <FJointInfo>& JointInfos
 			, int32 ParentIndex
 			, TArray<SkeletalMeshImportData::FBone>& RefBonesBinary
 			, const bool bUseTimeZeroAsBindPose
 			, bool& bOutDiffPose
-			, TArray<FString>& OutBoneNotBindNames);
+			, TArray<FString>& OutBoneNotBindNames
+			, bool bImportSockets
+			, bool bAllowNonJoints = true /*It will be set on based on Root node's details */);
 
 	private:
 		static FName SkeletalLodGetBoneName(const TArray<FMeshBoneInfo>& SkeletalLodRawInfos, int32 BoneIndex);
@@ -61,7 +72,8 @@ namespace UE::Interchange::Private
 			, const int32 ParentIndex
 			, const UInterchangeBaseNodeContainer* BaseNodeContainer
 			, TArray<FMeshBoneInfo>& SkeletalLodRawInfos
-			, bool bConvertStaticToSkeletalActive = false);
+			, bool bConvertStaticToSkeletalActive
+			, bool bImportSockets);
 	};
 } //namespace UE::Interchange::Private
 

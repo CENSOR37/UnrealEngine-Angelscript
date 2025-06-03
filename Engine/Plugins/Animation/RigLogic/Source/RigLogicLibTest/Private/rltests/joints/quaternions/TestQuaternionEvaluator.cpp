@@ -48,6 +48,8 @@ class QuaternionEvaluatorTest : public ::testing::Test {
                 jointGroup.inputIndices = rltests::qs::optimized::inputIndices[jgi];
                 jointGroup.outputIndices = rltests::qs::optimized::outputIndices[rotationSelectorIndex][jgi];
                 jointGroup.lods = rltests::qs::optimized::lodRegions[jgi];
+                jointGroup.colCount = rltests::qs::optimized::subMatrices[jgi].cols;
+                jointGroup.rowCount = rltests::qs::optimized::subMatrices[jgi].rows;
             }
             auto factory = rl4::UniqueInstance<QJEvaluator, rl4::JointsEvaluator>::with(&memRes);
             auto strategy = rl4::UniqueInstance<CalculationStrategy, rl4::JointGroupQuaternionCalculationStrategy<T> >::with(
@@ -73,7 +75,7 @@ class QuaternionEvaluatorTest : public ::testing::Test {
 
 #if defined(RL_BUILD_WITH_AVX) && defined(RL_BUILD_WITH_SSE)
     using QuaternionEvaluatorTypeList = ::testing::Types<
-    #ifdef RL_USE_HALF_FLOATS
+    #ifdef RL_BUILD_WITH_HALF_FLOATS
             std::tuple<StorageValueType, trimd::avx::F256, trimd::sse::F128, rl4::QuaternionsToEulerAngles<tdm::frad,
                                                                                                            tdm::rot_seq::xyz> >,
             std::tuple<StorageValueType, trimd::avx::F256, trimd::sse::F128, rl4::PassthroughAdapter>,
@@ -90,11 +92,11 @@ class QuaternionEvaluatorTest : public ::testing::Test {
             std::tuple<StorageValueType, trimd::scalar::F256, trimd::scalar::F128, rl4::QuaternionsToEulerAngles<tdm::frad,
                                                                                                                  tdm::rot_seq::xyz> >,
             std::tuple<StorageValueType, trimd::scalar::F256, trimd::scalar::F128, rl4::PassthroughAdapter>
-    #endif  // RL_USE_HALF_FLOATS
+    #endif  // RL_BUILD_WITH_HALF_FLOATS
         >;
 #elif defined(RL_BUILD_WITH_AVX)
     using QuaternionEvaluatorTypeList = ::testing::Types<
-    #ifdef RL_USE_HALF_FLOATS
+    #ifdef RL_BUILD_WITH_HALF_FLOATS
             std::tuple<StorageValueType, trimd::avx::F256, trimd::sse::F128, rl4::QuaternionsToEulerAngles<tdm::frad,
                                                                                                            tdm::rot_seq::xyz> >,
             std::tuple<StorageValueType, trimd::avx::F256, trimd::sse::F128, rl4::PassthroughAdapter>
@@ -105,11 +107,11 @@ class QuaternionEvaluatorTest : public ::testing::Test {
             std::tuple<StorageValueType, trimd::scalar::F256, trimd::scalar::F128, rl4::QuaternionsToEulerAngles<tdm::frad,
                                                                                                                  tdm::rot_seq::xyz> >,
             std::tuple<StorageValueType, trimd::scalar::F256, trimd::scalar::F128, rl4::PassthroughAdapter>
-    #endif  // RL_USE_HALF_FLOATS
+    #endif  // RL_BUILD_WITH_HALF_FLOATS
         >;
 #elif defined(RL_BUILD_WITH_SSE)
     using QuaternionEvaluatorTypeList = ::testing::Types<
-    #ifdef RL_USE_HALF_FLOATS
+    #ifdef RL_BUILD_WITH_HALF_FLOATS
             std::tuple<StorageValueType, trimd::sse::F256, trimd::sse::F128, rl4::QuaternionsToEulerAngles<tdm::frad,
                                                                                                            tdm::rot_seq::xyz> >,
             std::tuple<StorageValueType, trimd::sse::F256, trimd::sse::F128, rl4::PassthroughAdapter>
@@ -120,10 +122,10 @@ class QuaternionEvaluatorTest : public ::testing::Test {
             std::tuple<StorageValueType, trimd::scalar::F256, trimd::scalar::F128, rl4::QuaternionsToEulerAngles<tdm::frad,
                                                                                                                  tdm::rot_seq::xyz> >,
             std::tuple<StorageValueType, trimd::scalar::F256, trimd::scalar::F128, rl4::PassthroughAdapter>
-    #endif  // RL_USE_HALF_FLOATS
+    #endif  // RL_BUILD_WITH_HALF_FLOATS
         >;
 #else
-    #ifndef RL_USE_HALF_FLOATS
+    #ifndef RL_BUILD_WITH_HALF_FLOATS
         using QuaternionEvaluatorTypeList = ::testing::Types<
             std::tuple<StorageValueType, trimd::scalar::F256, trimd::scalar::F128, rl4::QuaternionsToEulerAngles<tdm::frad,
                                                                                                                  tdm::rot_seq::xyz> >,
@@ -131,7 +133,7 @@ class QuaternionEvaluatorTest : public ::testing::Test {
             >;
     #else
         using QuaternionEvaluatorTypeList = ::testing::Types<std::tuple<> >;
-    #endif  // RL_USE_HALF_FLOATS
+    #endif  // RL_BUILD_WITH_HALF_FLOATS
 #endif
 
 TYPED_TEST_SUITE(QuaternionEvaluatorTest, QuaternionEvaluatorTypeList, );
@@ -150,7 +152,8 @@ TYPED_TEST(QuaternionEvaluatorTest, EvaluatePerLOD) {
                                                                     0,
                                                                     0,
                                                                     0);
-    auto inputInstance = inputInstanceFactory(&this->memRes);
+    rl4::Vector<rl4::ControlInitializer> initialValues;
+    auto inputInstance = inputInstanceFactory(initialValues, &this->memRes);
     auto inputBuffer = inputInstance->getInputBuffer();
     std::copy(rltests::qs::input::values.begin(), rltests::qs::input::values.end(), inputBuffer.begin());
 
@@ -158,11 +161,11 @@ TYPED_TEST(QuaternionEvaluatorTest, EvaluatePerLOD) {
         std::fill(outputBuffer.begin(), outputBuffer.end(), 0.0f);
         this->evaluator->calculate(inputInstance.get(), &outputInstance, lod);
         const auto& expected = rltests::qs::output::valuesPerLODPerConfig[this->rotationSelectorIndex][lod];
-        #ifdef RL_USE_HALF_FLOATS
+        #ifdef RL_BUILD_WITH_HALF_FLOATS
             static constexpr float threshold = 0.05f;
         #else
             static constexpr float threshold = 0.002f;
-        #endif  // RL_USE_HALF_FLOATS
+        #endif  // RL_BUILD_WITH_HALF_FLOATS
         ASSERT_ELEMENTS_NEAR(outputBuffer, expected, expected.size(), threshold);
     }
 }

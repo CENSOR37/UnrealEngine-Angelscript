@@ -16,12 +16,14 @@
 #include "SceneInterface.h"
 #include "SceneUtils.h"
 #include "UnrealEngine.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 #include "VT/RuntimeVirtualTexture.h"
 #include "VT/VirtualTexture.h"
 #include "VT/VirtualTextureBuilder.h"
 #include "VT/VirtualTextureBuiltData.h"
+#include "VisualLogger/VisualLogger.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RuntimeVirtualTextureComponent)
 
@@ -53,6 +55,12 @@ static TAutoConsoleVariable<bool> CVarVTStreamingMipsUseAlways(
 	false,
 	TEXT("Whenever streaming low mips are in use, only show the streaming mips and never show runtime generated pages.\n"),
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* InVariable) { FGlobalComponentRecreateRenderStateContext Context; }),
+	ECVF_Default);
+
+static TAutoConsoleVariable<bool> CVarVTVisLogManualInvalidations(
+	TEXT("r.VT.RVT.VisLogManualInvalidations"),
+	false,
+	TEXT("Outputs the RVT component invalidations and their bounds in the Visual Logger"),
 	ECVF_Default);
 
 
@@ -87,6 +95,20 @@ bool URuntimeVirtualTextureComponent::IsActiveInWorld() const
 		&& ((World->WorldType == EWorldType::Game) 
 			|| (World->WorldType == EWorldType::Editor) 
 			|| (World->WorldType == EWorldType::PIE)));
+}
+
+void URuntimeVirtualTextureComponent::Serialize(FArchive& Ar)
+{
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
+	Super::Serialize(Ar);
+
+	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::AddedRuntimeVirtualTextureUseStreamingMipsInEditorMode)
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		UseStreamingMipsInEditorMode = bUseStreamingMipsInEditor_DEPRECATED ? ERuntimeVirtualTextureUseStreamingMipsInEditorMode::Always : ERuntimeVirtualTextureUseStreamingMipsInEditorMode::Never;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 }
 
 #if WITH_EDITOR
@@ -219,11 +241,22 @@ bool URuntimeVirtualTextureComponent::IsEnabledInScene() const
 	return true;
 }
 
-void URuntimeVirtualTextureComponent::Invalidate(FBoxSphereBounds const& InWorldBounds)
+void URuntimeVirtualTextureComponent::Invalidate(FBoxSphereBounds const& InWorldBounds, EVTInvalidatePriority InvalidatePriority)
 {
 	if (GetScene() != nullptr)
 	{
-		GetScene()->InvalidateRuntimeVirtualTexture(this, InWorldBounds);
+		GetScene()->InvalidateRuntimeVirtualTexture(this, InWorldBounds, InvalidatePriority);
+
+		UE_CVLOG_BOX(CVarVTVisLogManualInvalidations.GetValueOnGameThread(), this, LogVirtualTexturing, Log, InWorldBounds.GetBox(), (InvalidatePriority == EVTInvalidatePriority::High) ? FColor::Red : FColor::Green,
+			TEXT("Invalidate RVT for %s(%s) %s"), *GetOwner()->GetActorNameOrLabel(), VirtualTexture ? *VirtualTexture->GetName() : TEXT_EMPTY, (InvalidatePriority == EVTInvalidatePriority::High) ? TEXT("(prioritized)"): TEXT_EMPTY);
+	}
+}
+
+void URuntimeVirtualTextureComponent::RequestPreload(FBoxSphereBounds const& InWorldBounds, int32 InLevel)
+{
+	if (GetScene() != nullptr)
+	{
+		GetScene()->RequestPreloadRuntimeVirtualTexture(this, InWorldBounds, InLevel);
 	}
 }
 
@@ -250,31 +283,41 @@ FTransform URuntimeVirtualTextureComponent::GetTexelSnapTransform() const
 	return FTransform(Offset);
 }
 
+// If a setting change can cause the streaming texture to no longer be valid then it should be included in this hash.
+union FPackedStreamingMipsSettings
+{
+	uint64 PackedValue;
+	struct
+	{
+		uint32 PackedSettingsVersion : 4;
+		uint32 MaterialType : 4;
+		uint32 TileSize : 12;
+		uint32 TileBorderSize : 4;
+		uint32 LODGroup : 8;
+		uint32 CompressTextures : 1;
+		uint32 SinglePhysicalSpace : 1;
+		uint32 ContinuousUpdate_Deprecated : 1;
+		uint32 bUseLowQualityCompression : 1;
+		uint32 LossyCompressionAmount : 4;
+	};
+
+	static uint64 RemoveDeprecated(uint64 InHash)
+	{
+		// Remove deprecated parts of the the packed build hash.
+		// Need to do this at runtime to handle old data.
+		FPackedStreamingMipsSettings Settings;
+		Settings.PackedValue = InHash;
+		Settings.ContinuousUpdate_Deprecated = 0;
+		return Settings.PackedValue;
+	}
+};
+
 uint64 URuntimeVirtualTextureComponent::CalculateStreamingTextureSettingsHash() const
 {
 	// Shouldn't need to call this when there is VirtualTexture == nullptr
 	check(VirtualTexture != nullptr);
 
-	// If a setting change can cause the streaming texture to no longer be valid then it should be included in this hash.
-	union FPackedSettings
-	{
-		uint64 PackedValue;
-		struct
-		{
-			uint32 PackedSettingsVersion : 4;
-			uint32 MaterialType : 4;
-			uint32 TileSize : 12;
-			uint32 TileBorderSize : 4;
-			uint32 LODGroup : 8;
-			uint32 CompressTextures : 1;
-			uint32 SinglePhysicalSpace : 1;
-			uint32 ContinuousUpdate : 1;
-			uint32 bUseLowQualityCompression : 1;
-			uint32 LossyCompressionAmount : 4;
-		};
-	};
-
-	FPackedSettings Settings;
+	FPackedStreamingMipsSettings Settings;
 	Settings.PackedValue = 0;
 	Settings.PackedSettingsVersion = 2;
 	Settings.MaterialType = (uint32)VirtualTexture->GetMaterialType();
@@ -282,7 +325,6 @@ uint64 URuntimeVirtualTextureComponent::CalculateStreamingTextureSettingsHash() 
 	Settings.TileBorderSize = (uint32)VirtualTexture->GetTileBorderSize();
 	Settings.LODGroup = (uint32)VirtualTexture->GetLODGroup();
 	Settings.CompressTextures = (uint32)VirtualTexture->GetCompressTextures();
-	Settings.ContinuousUpdate = (uint32)VirtualTexture->GetContinuousUpdate();
 	Settings.SinglePhysicalSpace = (uint32)VirtualTexture->GetSinglePhysicalSpace();
 	Settings.bUseLowQualityCompression = (uint32)VirtualTexture->GetLQCompression();
 	Settings.LossyCompressionAmount = (uint32)GetLossyCompressionAmount();
@@ -296,9 +338,18 @@ bool URuntimeVirtualTextureComponent::IsStreamingLowMips(EShadingPath ShadingPat
 	if (GIsEditor)
 	{
 		const int32 ShowStreamingMipsInEditor = CVarVTStreamingMipsShowInEditor.GetValueOnAnyThread();
-		if (ShowStreamingMipsInEditor == 0 || (ShowStreamingMipsInEditor == 1 && !bUseStreamingMipsInEditor))
+		if (ShowStreamingMipsInEditor == 0)
 		{
 			return false;
+		}
+		else if (ShowStreamingMipsInEditor == 1)
+		{
+			UWorld* World = GetWorld();
+			if ((UseStreamingMipsInEditorMode == ERuntimeVirtualTextureUseStreamingMipsInEditorMode::Never)
+				|| ((UseStreamingMipsInEditorMode == ERuntimeVirtualTextureUseStreamingMipsInEditorMode::PIEOnly) && ((World == nullptr) || !World->IsPlayInEditor())))
+			{
+				return false;
+			}
 		}
 	}
 #endif
@@ -335,11 +386,50 @@ static bool IsCompatibleFormat(URuntimeVirtualTexture const& RuntimeVirtualTextu
 
 bool URuntimeVirtualTextureComponent::IsStreamingTextureInvalid(EShadingPath ShadingPath) const
 {
-	return 
-		VirtualTexture != nullptr && 
-		StreamingTexture != nullptr && 
-		StreamingTexture->GetVirtualTexture(ShadingPath) != nullptr && 
-		(StreamingTexture->BuildHash != CalculateStreamingTextureSettingsHash() || !IsCompatibleFormat(*VirtualTexture, *StreamingTexture->GetVirtualTexture(ShadingPath)));
+	EStreamingTextureStatusFlags Status = GetStreamingTextureStatus(ShadingPath);
+	return EnumHasAllFlags(Status, EStreamingTextureStatusFlags::HasVirtualTexture | EStreamingTextureStatusFlags::HasStreamingTexture)
+		&& EnumHasAnyFlags(Status, EStreamingTextureStatusFlags::InvalidStreamingTexture | EStreamingTextureStatusFlags::NonMatchingStreamingTextureSettings);
+}
+
+URuntimeVirtualTextureComponent::EStreamingTextureStatusFlags URuntimeVirtualTextureComponent::GetStreamingTextureStatus(EShadingPath ShadingPath) const
+{
+	EStreamingTextureStatusFlags Status = EStreamingTextureStatusFlags::None;
+	if (VirtualTexture != nullptr)
+	{
+		Status |= EStreamingTextureStatusFlags::HasVirtualTexture;
+	}
+	if (StreamingTexture != nullptr)
+	{
+		Status |= EStreamingTextureStatusFlags::HasStreamingTexture;
+	}
+
+	if (EnumHasAllFlags(Status, EStreamingTextureStatusFlags::HasVirtualTexture | EStreamingTextureStatusFlags::HasStreamingTexture))
+	{
+		UVirtualTexture2D* BuiltTexture = ((ShadingPath == EShadingPath::Mobile) && StreamingTexture->bSeparateTextureForMobile) ? StreamingTexture->TextureMobile : StreamingTexture->Texture;
+		if (BuiltTexture == nullptr)
+		{
+			Status |= EStreamingTextureStatusFlags::InvalidStreamingTexture;
+		}
+		else
+		{
+			const uint64 StreamingMipsBuildHash = FPackedStreamingMipsSettings::RemoveDeprecated(StreamingTexture->BuildHash);
+			if (StreamingMipsBuildHash != CalculateStreamingTextureSettingsHash() || !IsCompatibleFormat(*VirtualTexture, *BuiltTexture))
+			{
+				Status |= EStreamingTextureStatusFlags::NonMatchingStreamingTextureSettings;
+			}
+		}
+	}
+	return Status;
+}
+
+EVTProducerPriority URuntimeVirtualTextureComponent::GetPriority() const
+{
+	return (VirtualTexture != nullptr) ? VirtualTexture->GetPriority() : EVTProducerPriority::Normal;
+}
+
+FVector4f URuntimeVirtualTextureComponent::GetCustomMaterialData() const
+{
+	return (VirtualTexture != nullptr) ? VirtualTexture->GetCustomMaterialData() : FVector4f::Zero();
 }
 
 #if WITH_EDITOR
@@ -347,6 +437,11 @@ bool URuntimeVirtualTextureComponent::IsStreamingTextureInvalid(EShadingPath Sha
 bool URuntimeVirtualTextureComponent::IsStreamingTextureInvalid() const
 {
 	return IsStreamingTextureInvalid(EShadingPath::Mobile) || IsStreamingTextureInvalid(EShadingPath::Deferred);
+}
+
+URuntimeVirtualTextureComponent::EStreamingTextureStatusFlags URuntimeVirtualTextureComponent::GetStreamingTextureStatus() const
+{
+	return GetStreamingTextureStatus(EShadingPath::Deferred) | GetStreamingTextureStatus(EShadingPath::Mobile);
 }
 
 FLinearColor URuntimeVirtualTextureComponent::GetStreamingMipsFixedColor() const 
@@ -424,7 +519,6 @@ void URuntimeVirtualTextureComponent::InitializeStreamingTexture(EShadingPath Sh
 		FScopedRuntimeVirtualTextureRecreate ProducerRecreate(StreamingTexture);
 
 		FVirtualTextureBuildDesc BuildDesc;
-		BuildDesc.bContinuousUpdate = VirtualTexture->GetContinuousUpdate();
 		BuildDesc.bSinglePhysicalSpace = VirtualTexture->GetSinglePhysicalSpace();
 
 		BuildDesc.TileSize = VirtualTexture->GetTileSize();
@@ -464,7 +558,7 @@ void URuntimeVirtualTextureComponent::InitializeStreamingTexture(EShadingPath Sh
 bool URuntimeVirtualTextureComponent::CanEditChange(const FProperty* InProperty) const
 {
 	bool bCanEdit = Super::CanEditChange(InProperty);
-	if (InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(URuntimeVirtualTextureComponent, bUseStreamingMipsInEditor) || 
+	if (InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(URuntimeVirtualTextureComponent, UseStreamingMipsInEditorMode) ||
 		InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(URuntimeVirtualTextureComponent, bUseStreamingMipsOnly))
 	{
 		bCanEdit &= GetVirtualTexture() != nullptr && GetStreamingTexture() != nullptr;

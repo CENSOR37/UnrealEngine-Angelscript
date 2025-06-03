@@ -4,34 +4,34 @@ using System;
 using System.Linq;
 using System.Runtime.InteropServices;
 
-namespace EpicGames.UBA
+namespace EpicGames.UBA.Impl
 {
 	internal class StorageServerImpl : IStorageServer
 	{
-		IntPtr _handle = IntPtr.Zero;
+		nint _handle = IntPtr.Zero;
 		readonly IServer _server;
 		readonly ILogger _logger;
 
 		#region DllImport
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr StorageServer_Create(IntPtr server, string rootDir, ulong casCapacityBytes, bool storeCompressed, IntPtr logger, string zone);
+		static extern nint StorageServer_Create(nint server, string rootDir, ulong casCapacityBytes, byte storeCompressed, nint logger, string zone);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void StorageServer_Destroy(IntPtr server);
+		static extern void StorageServer_Destroy(nint server);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void StorageServer_SaveCasTable(IntPtr server);
+		static extern void StorageServer_SaveCasTable(nint server);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void StorageServer_RegisterDisallowedPath(IntPtr server, string path);
+		static extern void StorageServer_RegisterDisallowedPath(nint server, string path);
 		#endregion
 
 		public StorageServerImpl(IServer server, ILogger logger, StorageServerCreateInfo info)
 		{
 			_server = server;
 			_logger = logger;
-			_handle = StorageServer_Create(_server.GetHandle(), info.RootDirectory, info.CapacityBytes, info.StoreCompressed, _logger.GetHandle(), info.Zone);
-			Utils.DisallowedPaths().ToList().ForEach(x => RegisterDisallowedPath(x));
+			_handle = StorageServer_Create(_server.GetHandle(), info.RootDirectory, info.CapacityBytes, (byte)(info.StoreCompressed?1:0), _logger.GetHandle(), info.Zone);
+			Utils.DisallowedPaths.ToList().ForEach(RegisterDisallowedPath);
 		}
 
 		#region IDisposable
@@ -58,7 +58,7 @@ namespace EpicGames.UBA
 		#endregion
 
 		#region IStorageServer
-		public IntPtr GetHandle() => _handle;
+		public nint GetHandle() => _handle;
 
 		public void SaveCasTable() => StorageServer_SaveCasTable(_handle);
 

@@ -14,6 +14,11 @@
 #include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
 
+#if UE_BUILD_DEVELOPMENT
+#include "Animation/AnimSingleNodeInstance.h"
+#include "Animation/AnimNode_RelevantAssetPlayerBase.h"
+#endif // #if UE_BUILD_DEVELOPMENT
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AnimationSharingManager)
 
 #if WITH_EDITOR
@@ -41,7 +46,23 @@ static FAutoConsoleVariableRef CVarAnimSharing_DebugStates(
 	TEXT("Controls whether and which animation sharing debug features are enabled.\n")
 	TEXT("0: Turned off.\n")
 	TEXT("1: Turns on active leader-components and blend with material coloring, and printing state information for each actor above their capsule.\n")
-	TEXT("2: Turns printing state information about currently active animation states, blend etc. Also enables line drawing from follower-components to currently assigned leader components."),
+	TEXT("2: Turns printing state information about currently active animation states, blend etc. Also enables line drawing from follower-components to currently assigned leader components.\n")
+	TEXT("3: Enable printing of extra state info, including currently playing animations (for anim blueprints this will only be the first relevant anim player on graph 'AnimGraph')."),
+	ECVF_Cheat);
+
+static int32 GAnimationSharingDisableDebugMaterials = 0;
+static FAutoConsoleVariableRef CVarAnimSharing_DisableDebugMaterials(
+	TEXT("a.Sharing.DisableDebugMaterials"),
+	GAnimationSharingDisableDebugMaterials,
+	TEXT("Values: 0/1\n")
+	TEXT("Controls whether material coloring should be disabled when anim sharing debug is enabled.\n"),
+	ECVF_Cheat);
+
+static float GAnimationSharingDebugFontScale = 1.0f;
+static FAutoConsoleVariableRef CVarAnimSharing_FontScale(
+	TEXT("a.Sharing.DebugFontScale"),
+	GAnimationSharingDebugFontScale,
+	TEXT("Scale of font used for anim sharing debug.\n"),
 	ECVF_Cheat);
 
 static int32 GAnimationSharingEnabled = 1;
@@ -211,6 +232,11 @@ const FAnimationSharingScalability& UAnimationSharingManager::GetScalabilitySett
 	return ScalabilitySettings;
 }
 
+UAnimSharingInstance* UAnimationSharingManager::CreateAnimSharingInstance()
+{
+	return NewObject<UAnimSharingInstance>(this);
+}
+
 void UAnimationSharingManager::SetupPerSkeletonData(const FPerSkeletonAnimationSharingSetup& SkeletonSetup)
 {
 	const USkeleton* Skeleton = SkeletonSetup.Skeleton;
@@ -218,7 +244,8 @@ void UAnimationSharingManager::SetupPerSkeletonData(const FPerSkeletonAnimationS
 	UEnum* StateEnum = Processor ? Processor->GetAnimationStateEnum() : nullptr;
 	if (Skeleton && StateEnum && Processor)
 	{
-		UAnimSharingInstance* Data = NewObject<UAnimSharingInstance>(this);
+		UAnimSharingInstance* Data = CreateAnimSharingInstance();
+		
 		// Try and setup up instance using provided setup data
 		if (Data->Setup(this, SkeletonSetup, &ScalabilitySettings, Skeletons.Num()))
 		{
@@ -422,7 +449,7 @@ void UAnimationSharingManager::RegisterActorWithSkeleton(AActor* InActor, const 
 			{
 				FPerComponentData& ComponentData = Data->PerComponentData.AddZeroed_GetRef();
 				ComponentData.ActorIndex = ActorIndex;
-				ComponentData.Component = Component;
+				ComponentData.WeakComponent = Component;
 
 				Component->SetComponentTickEnabled(false);
 				Component->PrimaryComponentTick.bCanEverTick = false;
@@ -475,9 +502,12 @@ void UAnimationSharingManager::UnregisterActor(AActor* InActor)
 
 			for (int32 ComponentIndex : ActorData.ComponentIndices)
 			{
-				SkeletonData->PerComponentData[ComponentIndex].Component->SetLeaderPoseComponent(nullptr, true);
-				SkeletonData->PerComponentData[ComponentIndex].Component->PrimaryComponentTick.bCanEverTick = true;
-				SkeletonData->PerComponentData[ComponentIndex].Component->SetComponentTickEnabled(true);
+				if (USkeletalMeshComponent* Component = SkeletonData->GetComponent(SkeletonData->PerComponentData[ComponentIndex]))
+				{
+					Component->SetLeaderPoseComponent(nullptr, true);
+					Component->PrimaryComponentTick.bCanEverTick = true;
+					Component->SetComponentTickEnabled(true);
+				}
 				SkeletonData->RemoveComponent(ComponentIndex);
 			}
 
@@ -588,10 +618,13 @@ void UAnimationSharingManager::UnregisterAllActors()
 				FPerActorData& ActorData = Data->PerActorData[ActorIndex];
 				for (int32 ComponentIndex : ActorData.ComponentIndices)
 				{
-					Data->PerComponentData[ComponentIndex].Component->SetLeaderPoseComponent(nullptr, true);
-					Data->PerComponentData[ComponentIndex].Component->PrimaryComponentTick.bCanEverTick = true;
-					Data->PerComponentData[ComponentIndex].Component->SetComponentTickEnabled(true);
-					Data->PerComponentData[ComponentIndex].Component->bRecentlyRendered = false;
+					if (USkeletalMeshComponent* Component = Data->GetComponent(Data->PerComponentData[ComponentIndex]))
+					{
+						Component->SetLeaderPoseComponent(nullptr, true);
+						Component->PrimaryComponentTick.bCanEverTick = true;
+						Component->SetComponentTickEnabled(true);
+						Component->bRecentlyRendered = false;
+					}
 				}
 				ActorData.ComponentIndices.Empty();
 			}
@@ -651,7 +684,7 @@ bool UAnimationSharingManager::CreateAnimationSharingManager(UObject* WorldConte
 void UAnimationSharingManager::SetDebugMaterial(USkeletalMeshComponent* Component, uint8 State)
 {
 #if DEBUG_MATERIALS 
-	if (GAnimationSharingDebugging >= 1 && DebugMaterials.IsValidIndex(State))
+	if (GAnimationSharingDebugging >= 1 && GAnimationSharingDisableDebugMaterials == 0 && DebugMaterials.IsValidIndex(State))
 	{
 		const int32 NumMaterials = Component->GetNumMaterials();
 		for (int32 Index = 0; Index < NumMaterials; ++Index)
@@ -667,7 +700,10 @@ void UAnimationSharingManager::SetDebugMaterialForActor(UAnimSharingInstance* Da
 #if DEBUG_MATERIALS 
 	for (uint32 ComponentIndex : Data->PerActorData[ActorIndex].ComponentIndices)
 	{
-		SetDebugMaterial(Data->PerComponentData[ComponentIndex].Component, State);
+		if (USkeletalMeshComponent* Component = Data->GetComponent(Data->PerComponentData[ComponentIndex]))
+		{
+			SetDebugMaterial(Component, State);
+		}
 	}
 #endif
 }
@@ -686,6 +722,18 @@ FName UAnimationSharingManager::GetPlatformName()
 }
 #endif
 
+USkeletalMeshComponent* UAnimSharingInstance::GetComponent(const FPerComponentData& Component)
+{
+	if (Component.WeakComponent.IsValid())
+	{
+		return Component.WeakComponent.Get();
+	}
+	
+	UE_LOG(LogAnimationSharing, Warning, TEXT("Stale SkeletalMeshComponent\n\tActor Index: %i\n\tActor: %s"), Component.ActorIndex, RegisteredActors[Component.ActorIndex].Get() ? *RegisteredActors[Component.ActorIndex]->GetName() : TEXT("None"));
+
+	return nullptr;
+}
+
 void UAnimSharingInstance::BeginDestroy()
 {
 	Super::BeginDestroy();
@@ -693,7 +741,10 @@ void UAnimSharingInstance::BeginDestroy()
 	{
 		for (uint32 ComponentIndex : ActorData.ComponentIndices)
 		{
-			PerComponentData[ComponentIndex].Component->SetLeaderPoseComponent(nullptr, true);
+			if (USkeletalMeshComponent* Component = GetComponent(PerComponentData[ComponentIndex]))
+			{
+				Component->SetLeaderPoseComponent(nullptr, true);
+			}
 		}
 	}
 
@@ -796,6 +847,7 @@ bool UAnimSharingInstance::Setup(UAnimationSharingManager* AnimationSharingManag
 				BlendComponent->SetRelativeLocation(SpawnLocation);
 				BlendComponent->SetSkeletalMesh(SkeletalMesh);
 				BlendComponent->SetVisibility(GLeaderComponentsVisible == 1);
+				BlendComponent->bEnableMaterialParameterCaching = SkeletonSetup.bEnableMaterialParameterCaching;
 
 				BlendComponent->PrimaryComponentTick.AddPrerequisite(AnimSharingManager, AnimSharingManager->GetTickFunction());
 
@@ -902,6 +954,7 @@ void UAnimSharingInstance::SetupState(FPerStateData& StateData, const FAnimation
 					Component->SetForcedLOD(1);
 					Component->SetVisibility(GLeaderComponentsVisible == 1);
 					Component->bPropagateCurvesToFollowers = StateEntry.bRequiresCurves;
+					Component->bEnableMaterialParameterCaching = SkeletonSetup.bEnableMaterialParameterCaching;
 
 					if (AnimBPClass != nullptr && AnimSequence != nullptr && !StateEntry.bOnDemand)
 					{
@@ -964,6 +1017,7 @@ void UAnimSharingInstance::SetupState(FPerStateData& StateData, const FAnimation
 					AdditiveComponent->SetRelativeLocation(SpawnLocation);
 					AdditiveComponent->SetSkeletalMesh(SkeletalMesh);
 					AdditiveComponent->SetVisibility(GLeaderComponentsVisible == 1);
+					AdditiveComponent->bEnableMaterialParameterCaching = SkeletonSetup.bEnableMaterialParameterCaching;
 
 					AdditiveComponent->PrimaryComponentTick.AddPrerequisite(AnimSharingManager, AnimSharingManager->GetTickFunction());
 
@@ -1011,6 +1065,83 @@ void UAnimSharingInstance::SetupState(FPerStateData& StateData, const FAnimation
 	StateData.FollowerTickRequiredFrameBits.Init(false, Components.Num());
 }
 
+#if UE_BUILD_DEVELOPMENT
+void UAnimSharingInstance::GetAnimAssetNameAndData(const uint32 StateIdx, const uint32 CompIdx, FString& AnimAssetName, float& AnimTime, float& AnimLength) const
+{
+	if (PerStateData[StateIdx].Components.IsValidIndex(CompIdx))
+	{
+		USkeletalMeshComponent* Comp = PerStateData[StateIdx].Components[CompIdx];
+		const EAnimationMode::Type AnimMode = Comp->GetAnimationMode();
+		switch (AnimMode)
+		{
+			case EAnimationMode::AnimationSingleNode:
+			{
+				if (UAnimSingleNodeInstance* SingleNodeAnimInstance = Comp->GetSingleNodeInstance())
+				{
+					if (UAnimationAsset* AnimAsset = SingleNodeAnimInstance->GetAnimationAsset())
+					{
+						AnimAssetName = AnimAsset->GetName();
+					}
+					AnimTime = SingleNodeAnimInstance->GetCurrentTime();
+					AnimLength = SingleNodeAnimInstance->GetLength();
+				}
+			}
+			break;
+			
+			case EAnimationMode::AnimationBlueprint:
+			{
+				if (UAnimInstance* AnimInstance = Comp->GetAnimInstance())
+				{
+					AnimAssetName = AnimInstance->GetName();
+
+					static FName AnimGraphName(TEXT("AnimGraph"));
+					TArray<const FAnimNode_AssetPlayerRelevancyBase*> PlayerArray = AnimInstance->GetInstanceRelevantAssetPlayers(AnimGraphName);
+					if (PlayerArray.Num() > 0)
+					{
+						if (UAnimationAsset* AnimAsset = PlayerArray[0]->GetAnimAsset())
+						{
+							AnimAssetName = AnimAsset->GetName();
+						}
+						AnimTime = PlayerArray[0]->GetCurrentAssetTime();
+						AnimLength = PlayerArray[0]->GetCurrentAssetLength();
+					}
+				}
+			}
+			break;
+
+			default:
+				break;
+		}
+	}
+}
+
+FString UAnimSharingInstance::GetDebugStateString(uint8 State, const uint32 CompIdx, uint32 OnDemandInstanceIndex) const
+{
+	if (OnDemandInstanceIndex != INDEX_NONE && OnDemandInstances.IsValidIndex(OnDemandInstanceIndex))
+	{
+		const FOnDemandInstance& OnDemandInstance = OnDemandInstances[OnDemandInstanceIndex];
+		const uint32 OnDemandStateIdx = OnDemandInstance.State;
+		const uint32 OnDemandCompIdx = OnDemandInstance.UsedPerStateComponentIndex;
+
+		FString OnDemandAnimName;
+		float OnDemandAnimTime = 0.0f;
+		float OnDemandAnimLength = 0.0f;
+		GetAnimAssetNameAndData(OnDemandStateIdx, OnDemandCompIdx, OnDemandAnimName, OnDemandAnimTime, OnDemandAnimLength);
+
+		return FString::Printf(TEXT("On Demand [%i] Anim %s [%.2f / %.2f] {%d}"), OnDemandInstanceIndex, *OnDemandAnimName, OnDemandAnimTime, OnDemandAnimLength, OnDemandCompIdx);
+	}
+	else
+	{
+		FString AnimName;
+		float AnimTime = 0.0f;
+		float AnimLength = 0.0f;
+		GetAnimAssetNameAndData(State, CompIdx, AnimName, AnimTime, AnimLength);
+
+		return FString::Printf(TEXT("%s [%.2f / %.2f] {%d}"), *AnimName, AnimTime, AnimLength, CompIdx);
+	}
+}
+#endif // #if UE_BUILD_DEVELOPMENT
+
 void UAnimSharingInstance::TickDebugInformation()
 {
 #if !UE_BUILD_SHIPPING
@@ -1028,7 +1159,6 @@ void UAnimSharingInstance::TickDebugInformation()
 	}
 #endif // UE_BUILD_DEVELOPMENT
 	
-
 	for (int32 ActorIndex = 0; ActorIndex < RegisteredActors.Num(); ++ActorIndex)
 	{
 		// Non-const for DrawDebugString
@@ -1036,7 +1166,27 @@ void UAnimSharingInstance::TickDebugInformation()
 		if (Actor)
 		{
 			const FPerActorData& ActorData = PerActorData[ActorIndex];
+
+#if UE_BUILD_DEVELOPMENT
 			const uint8 State = ActorData.CurrentState;
+
+			const FColor DebugColor = [&ActorData]()
+			{
+				const uint32 BlendInstanceIndex = ActorData.BlendInstanceIndex;
+				const uint32 DemandInstanceIndex = ActorData.OnDemandInstanceIndex;
+
+				/** Colors match debug material colors */
+				if (ActorData.bBlending && BlendInstanceIndex != INDEX_NONE)
+				{
+					return FColor::Blue;
+				}
+				else if (ActorData.bRunningOnDemand && DemandInstanceIndex != INDEX_NONE)
+				{
+					return FColor::Red;
+				}
+
+				return FColor::Green;
+			}();
 
 			const FString StateString = [this, &ActorData, State]() -> FString
 			{
@@ -1059,27 +1209,36 @@ void UAnimSharingInstance::TickDebugInformation()
 				return FString::Printf(TEXT("State - %s %1.2f"), *StateEnum->GetDisplayNameTextByValue(State).ToString(), ActorData.SignificanceValue);
 			}();
 
-			const FColor DebugColor = [&ActorData]()
+			const FString FullStateString = [this, &ActorData, State]()
 			{
+				/** Check whether or not we are currently blending */
 				const uint32 BlendInstanceIndex = ActorData.BlendInstanceIndex;
-				const uint32 DemandInstanceIndex = ActorData.OnDemandInstanceIndex;
-
-				/** Colors match debug material colors */				
-				if (ActorData.bBlending && BlendInstanceIndex != INDEX_NONE)
+				if (BlendInstanceIndex != INDEX_NONE && BlendInstances.IsValidIndex(BlendInstanceIndex))
 				{
-					return FColor::Blue;
-				}
-				else if (ActorData.bRunningOnDemand && DemandInstanceIndex != INDEX_NONE)
-				{
-					return FColor::Red;
-				}
+					const FBlendInstance& BlendInstance = BlendInstances[BlendInstanceIndex];
+					uint8 StateFrom = BlendInstance.StateFrom;
+					uint8 StateTo = BlendInstance.StateTo;
+					const float TimeLeft = BlendInstances[BlendInstanceIndex].EndTime - static_cast<float>(GetWorld()->GetTimeSeconds());
 
-				return FColor::Green;
+					return FString::Printf(TEXT("Blending states - %s to %s [%1.3f] (%i)\n  From: %s\n  To: %s"),
+						*StateEnum->GetDisplayNameTextByValue(StateFrom).ToString(),
+						*StateEnum->GetDisplayNameTextByValue(StateTo).ToString(),
+						TimeLeft, ActorData.BlendInstanceIndex, 
+						*GetDebugStateString(StateFrom, BlendInstance.FromPermutationIndex, BlendInstance.FromOnDemandInstanceIndex),
+						*GetDebugStateString(StateTo, BlendInstance.ToPermutationIndex, BlendInstance.ToOnDemandInstanceIndex)
+					);
+				}
+				else
+				{
+					/** Otherwise we should just be part of a state */
+					return FString::Printf(TEXT("State - %s Sig %1.2f\n  %s"), *StateEnum->GetDisplayNameTextByValue(State).ToString(),
+							ActorData.SignificanceValue, *GetDebugStateString(State, ActorData.PermutationIndex, ActorData.OnDemandInstanceIndex));
+				}
 			}();
 
-#if UE_BUILD_DEVELOPMENT
 			/** Draw text above AI pawn's head */
-			DrawDebugString(GetWorld(), FVector(0.f, 0.f, 100.f), StateString, Actor, DebugColor, 0.016f, false);
+			DrawDebugString(GetWorld(), FVector(0.f, 0.f, 100.f), (GAnimationSharingDebugging >= 3) ? FullStateString : StateString, 
+				Actor, GAnimationSharingDisableDebugMaterials ? FColor::Green : DebugColor, 0.016f, false, GAnimationSharingDebugFontScale);
 #endif
 			if (GAnimationSharingDebugging >= 2)
 			{
@@ -1087,11 +1246,15 @@ void UAnimSharingInstance::TickDebugInformation()
 
 				GEngine->AddOnScreenDebugMessage(1337, 1, FColor::White, OnScreenString);
 
-				const USkinnedMeshComponent* Component = PerComponentData[ActorData.ComponentIndices[0]].Component->LeaderPoseComponent.Get();
-#if UE_BUILD_DEVELOPMENT
-				if (Component != nullptr)
+				USkinnedMeshComponent* LeaderComponent = nullptr;
+				if (USkeletalMeshComponent* Component = GetComponent(PerComponentData[ActorData.ComponentIndices[0]]))
 				{
-					DrawDebugLine(GetWorld(), Actor->GetActorLocation(), Component->GetComponentLocation(), FColor::Magenta);
+					LeaderComponent = Component->LeaderPoseComponent.Get();
+				}
+#if UE_BUILD_DEVELOPMENT
+				if (LeaderComponent != nullptr)
+				{
+					DrawDebugLine(GetWorld(), Actor->GetActorLocation(), LeaderComponent->GetComponentLocation(), FColor::Magenta);
 				}
 #endif
 			}
@@ -1342,10 +1505,13 @@ void UAnimSharingInstance::TickActorStates()
 			ActorData.bRequiresTick = ActorData.SignificanceValue >= ScalabilitySettings->TickSignificanceValue.Default;
 			for (int32 ComponentIndex : ActorData.ComponentIndices)
 			{
-				if (PerComponentData[ComponentIndex].Component->GetLastRenderTime() > (WorldTime - 1.f))
+				if (USkeletalMeshComponent* Component = GetComponent(PerComponentData[ComponentIndex]))
 				{
-					PerComponentData[ComponentIndex].Component->bRecentlyRendered = true;
-					ActorData.bRequiresTick = true;
+					if (Component->GetLastRenderTime() > (WorldTime - 1.f))
+					{
+						Component->bRecentlyRendered = true;
+						ActorData.bRequiresTick = true;
+					}
 				}
 			}
 
@@ -1546,7 +1712,10 @@ void UAnimSharingInstance::TickBlendInstances()
 
 					for (uint32 ComponentIndex : PerActorData[ActorIndex].ComponentIndices)
 					{
-						UAnimationSharingManager::SetDebugMaterial(PerComponentData[ComponentIndex].Component, 0);
+						if (USkeletalMeshComponent* Component = GetComponent(PerComponentData[ComponentIndex]))
+						{
+							UAnimationSharingManager::SetDebugMaterial(Component, 0);
+						}
 					}
 				}
 			}
@@ -1565,7 +1734,10 @@ void UAnimSharingInstance::TickBlendInstances()
 #if !UE_BUILD_SHIPPING
 						for (uint32 ComponentIndex : PerActorData[ActorIndex].ComponentIndices)
 						{
-							UAnimationSharingManager::SetDebugMaterial(PerComponentData[ComponentIndex].Component, 1);
+							if (USkeletalMeshComponent* Component = GetComponent(PerComponentData[ComponentIndex]))
+							{
+								UAnimationSharingManager::SetDebugMaterial(Component, 1);
+							}
 						}
 #endif
 					}
@@ -1598,7 +1770,10 @@ void UAnimSharingInstance::TickBlendInstances()
 
 					for (uint32 ComponentIndex : PerActorData[ActorIndex].ComponentIndices)
 					{
-						UAnimationSharingManager::SetDebugMaterial(PerComponentData[ComponentIndex].Component, 2);
+						if (USkeletalMeshComponent* Component = GetComponent(PerComponentData[ComponentIndex]))
+						{
+							UAnimationSharingManager::SetDebugMaterial(Component, 2);
+						}
 					}
 				}
 
@@ -1732,7 +1907,10 @@ void UAnimSharingInstance::SetLeaderComponentForActor(uint32 ActorIndex, USkelet
 	
 	for (uint32 ComponentIndex : ActorData.ComponentIndices)
 	{
-		PerComponentData[ComponentIndex].Component->SetLeaderPoseComponent(Component, true);
+		if (USkeletalMeshComponent* ActorComponent = GetComponent(PerComponentData[ComponentIndex]))
+		{
+			ActorComponent->SetLeaderPoseComponent(Component, true);
+		}
 	}
 }
 
@@ -2181,4 +2359,95 @@ void UAnimSharingInstance::RemoveAdditiveInstance(int32 InstanceIndex)
 	}
 
 	AdditiveInstances.RemoveAtSwap(InstanceIndex, EAllowShrinking::No);
+}
+
+bool UAnimationSharingManager::CheckDataForActor(AActor* InActor) const
+{
+	int32 PerSkeletonDataIdx = INDEX_NONE;
+	int32 RegisteredActorsIdx = INDEX_NONE;
+
+	for (int32 SkeletonIndex = 0; SkeletonIndex < PerSkeletonData.Num(); ++SkeletonIndex)
+	{
+		const UAnimSharingInstance* SkeletonData = PerSkeletonData[SkeletonIndex];
+		const int32 ActorIndex = SkeletonData->RegisteredActors.IndexOfByKey(InActor);
+
+		if (ActorIndex != INDEX_NONE)
+		{
+			PerSkeletonDataIdx = SkeletonIndex;
+			RegisteredActorsIdx = ActorIndex;
+			break;
+		}
+	}
+
+	if (PerSkeletonDataIdx == INDEX_NONE)
+	{
+		UE_LOG(LogAnimationSharing, Warning, TEXT("CheckActorData Failed! Reason: Actor %s is not registered. PerSkeletonData Num: %d"),
+			*GetNameSafe(InActor), PerSkeletonData.Num());
+		return false;
+	}
+
+	const UAnimSharingInstance* SkeletonData = PerSkeletonData[PerSkeletonDataIdx];
+	if (!SkeletonData->PerActorData.IsValidIndex(RegisteredActorsIdx))
+	{
+		UE_LOG(LogAnimationSharing, Warning, TEXT("CheckActorData Failed! Reason: ActorIndex '%d' for '%s' is not a valid index in PerActorData. SkeletonDataIdx: %d"),
+			RegisteredActorsIdx, *GetNameSafe(InActor), PerSkeletonDataIdx);
+		return false;
+	}
+
+	const FPerActorData& ActorData = SkeletonData->PerActorData[RegisteredActorsIdx];
+	if (ActorData.ComponentIndices.Num() == 0)
+	{
+		UE_LOG(LogAnimationSharing, Warning, TEXT("CheckActorData Failed! Reason: ComponentIndices for '%s' is empty. SkeletonDataIdx: %d ActorDataIdx: %d"),
+			*GetNameSafe(InActor), PerSkeletonDataIdx, RegisteredActorsIdx);
+		return false;
+	}
+
+	for (int32 ComponentIndex : ActorData.ComponentIndices)
+	{
+		if (!SkeletonData->PerComponentData.IsValidIndex(ComponentIndex))
+		{
+			UE_LOG(LogAnimationSharing, Warning, TEXT("CheckActorData Failed! Reason: ComponentIndex '%d' for '%s' is not a valid index in PerComponentData. PerComponentData.Num: %d"),
+				ComponentIndex, *GetNameSafe(InActor), SkeletonData->PerComponentData.Num());
+
+			return false;
+		}
+	}
+
+	return true;
+}
+
+void UAnimationSharingManager::LogData() const
+{
+	UE_LOG(LogAnimationSharing, Log, TEXT("PerSkeletonData Num: %d"), PerSkeletonData.Num());
+	for (int32 SkeletonIndex = 0; SkeletonIndex < PerSkeletonData.Num(); ++SkeletonIndex)
+	{
+		if (const UAnimSharingInstance* SkeletonData = PerSkeletonData[SkeletonIndex])
+		{
+			UE_LOG(LogAnimationSharing, Log, TEXT("\t RegisteredActors Num: %d"), SkeletonData->RegisteredActors.Num());
+			for (int32 Idx = 0; Idx < SkeletonData->RegisteredActors.Num(); Idx++)
+			{
+				UE_LOG(LogAnimationSharing, Log, TEXT("\t\t Idx: %d Actor: %s"), Idx, *GetNameSafe(SkeletonData->RegisteredActors[Idx]));
+			}
+
+			UE_LOG(LogAnimationSharing, Log, TEXT("\t PerActorData Num: %d"), SkeletonData->PerActorData.Num());
+			for (int32 Idx = 0; Idx < SkeletonData->PerActorData.Num(); Idx++)
+			{
+				const FPerActorData& ActorData = SkeletonData->PerActorData[Idx];
+				const FString ComponentIndicesStr = FString::JoinBy(ActorData.ComponentIndices, TEXT(", "), [](uint32 Item) { return FString::FromInt(Item); });
+
+				UE_LOG(LogAnimationSharing, Log, TEXT("\t\t Idx: %d CurrState: %d PrevState: %d PermutationIdx: %d ComponentIndices: %s"),
+					Idx, ActorData.CurrentState, ActorData.PreviousState, ActorData.PermutationIndex, *ComponentIndicesStr);
+			}
+
+			UE_LOG(LogAnimationSharing, Log, TEXT("\t PerComponentData Num: %d"), SkeletonData->PerComponentData.Num());
+			for (int32 Idx = 0; Idx < SkeletonData->PerComponentData.Num(); Idx++)
+			{
+				const FPerComponentData& PerComponentData = SkeletonData->PerComponentData[Idx];
+				const USkeletalMeshComponent* SkelMeshComp = PerComponentData.WeakComponent.Get();
+
+				UE_LOG(LogAnimationSharing, Log, TEXT("\t\t Idx: %d Comp: %s CompOwner: %s ActorIndex: %d"),
+					Idx, *GetNameSafe(SkelMeshComp), *GetNameSafe(SkelMeshComp ? SkelMeshComp->GetOwner() : nullptr), PerComponentData.ActorIndex);
+			}
+		}
+	}
 }

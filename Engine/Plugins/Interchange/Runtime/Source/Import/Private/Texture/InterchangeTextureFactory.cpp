@@ -37,6 +37,7 @@
 #include "Misc/CoreStats.h"
 #include "Misc/Paths.h"
 #include "Nodes/InterchangeBaseNode.h"
+#include "Nodes/InterchangeSourceNode.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Serialization/EditorBulkData.h"
 #include "Texture/InterchangeBlockedTexturePayloadInterface.h"
@@ -852,7 +853,7 @@ namespace UE::Interchange::Private::InterchangeTextureFactory
 			{
 				// just truncate the large mips off the front of the buffer
 				
-				UE_LOG(LogInterchangeImport, Display, TEXT("Image %s larger than GetAutoLimitPixelCount.  Dropping existing mips: %d x %d -> %d x %d (%d slices)"),
+				UE_LOG(LogInterchangeImport, Display, TEXT("Image %s larger than GetAutoLimitPixelCount.  Dropping existing mips: %d x %d -> %" INT64_FMT " x %" INT64_FMT " (%" INT64_FMT " slices)"),
 					*Texture->GetName(),
 					Image.SizeX,Image.SizeY,
 					NewSizeX,NewSizeY,
@@ -1656,6 +1657,48 @@ namespace UE::Interchange::Private::InterchangeTextureFactory
 		ErrorMessage->Text = LOCTEXT("InvalidPayload", "Unable to retrieve the payload from the source file.");
 	}
 
+	bool IsTextureOptionalPayloadSet(const FTexturePayloadVariant& TexturePayloadVarient)
+	{
+		if (TexturePayloadVarient.IsType<FEmptyVariantState>())
+		{
+			return false;
+		}
+
+		if (TexturePayloadVarient.IsType<TOptional<FImportImage>>())
+		{
+			if (const TOptional<FImportImage>* Payload = TexturePayloadVarient.TryGet<TOptional<FImportImage>>())
+			{
+				return Payload->IsSet();
+			}
+		}
+
+		if (TexturePayloadVarient.IsType<TOptional<FImportBlockedImage>>())
+		{
+			if (const TOptional<FImportBlockedImage>* Payload = TexturePayloadVarient.TryGet<TOptional<FImportBlockedImage>>())
+			{
+				return Payload->IsSet();
+			}
+		}
+
+		if (TexturePayloadVarient.IsType<TOptional<FImportSlicedImage>>())
+		{
+			if (const TOptional<FImportSlicedImage>* Payload = TexturePayloadVarient.TryGet<TOptional<FImportSlicedImage>>())
+			{
+				return Payload->IsSet();
+			}
+		}
+
+		if (TexturePayloadVarient.IsType<TOptional<FImportLightProfile>>())
+		{
+			if (const TOptional<FImportLightProfile>* Payload = TexturePayloadVarient.TryGet<TOptional<FImportLightProfile>>())
+			{
+				return Payload->IsSet();
+			}
+		}
+
+		return false;
+	}
+
 	bool CanSetupTexture2DSourceData(FTexturePayloadVariant& TexturePayload)
 	{
 		static_assert(TVariantSize_V<FTexturePayloadVariant> == 5, "Please update the code below and this assert to reflect the change to the variant type.");
@@ -1697,7 +1740,7 @@ namespace UE::Interchange::Private::InterchangeTextureFactory
 #endif
 	}
 
-	void SetupTexture2DSourceDataFromPayload(UTexture2D* Texture2D, FProcessedPayload& ProcessedPayload, bool bIsReimport)
+	void SetupTexture2DSourceDataFromPayload(UInterchangeFactoryBaseNode* FactorBaseNode, UTexture2D* Texture2D, FProcessedPayload& ProcessedPayload, bool bIsReimport)
 	{
 #if WITH_EDITOR
 		if (TOptional<FImportBlockedImage>* BlockedImage = ProcessedPayload.SettingsFromPayload.TryGet<TOptional<FImportBlockedImage>>())
@@ -1726,16 +1769,15 @@ namespace UE::Interchange::Private::InterchangeTextureFactory
 				{
 					SetupTextureSourceDataFromBulkData(TextureLightProfile, LightProfile, MoveTemp(ProcessedPayload.PayloadAndId), bIsReimport);
 
-					if (const TOptional<FImportLightProfile>* ImportLightProfilePtr = ProcessedPayload.SettingsFromPayload.TryGet<TOptional<FImportLightProfile>>())
-					{
-						if (ImportLightProfilePtr->IsSet())
-						{
-							const UE::Interchange::FImportLightProfile& ImportLightProfile = ImportLightProfilePtr->GetValue();
+					const UE::Interchange::FImportLightProfile& ImportLightProfile = OptionalLightProfile->GetValue();
 
-							// The legacy factory updated these setting on each reimport (leave it as it is for 5.1 but we should look into moving that decision into the pipelines)
-							TextureLightProfile->Brightness = ImportLightProfile.Brightness;
-							TextureLightProfile->TextureMultiplier = ImportLightProfile.TextureMultiplier;
-						}
+					// The legacy factory updated these setting on each reimport (leave it as it is for 5.1 but we should look into moving that decision into the pipelines)
+					TextureLightProfile->Brightness = ImportLightProfile.Brightness;
+					TextureLightProfile->TextureMultiplier = ImportLightProfile.TextureMultiplier;
+
+					if (UInterchangeTextureLightProfileFactoryNode* TextureProfileFactoryNode = Cast<UInterchangeTextureLightProfileFactoryNode>(FactorBaseNode))
+					{
+						TextureProfileFactoryNode->StoreIESSourceFileContents(ImportLightProfile.SourceDataBuffer);
 					}
 				}
 				else
@@ -1761,11 +1803,11 @@ namespace UE::Interchange::Private::InterchangeTextureFactory
 #endif // WITH_EDITORONLY_DATA
 	}
 
-	void SetupTextureSourceDataFromPayload(UTexture* Texture, FProcessedPayload& ProcessedPayload, bool bIsReimport)
+	void SetupTextureSourceDataFromPayload(UInterchangeFactoryBaseNode* FactorBaseNode, UTexture* Texture, FProcessedPayload& ProcessedPayload, bool bIsReimport)
 	{
 		if (UTexture2D* Texture2D = Cast<UTexture2D>(Texture))
 		{
-			SetupTexture2DSourceDataFromPayload(Texture2D, ProcessedPayload, bIsReimport);
+			SetupTexture2DSourceDataFromPayload(FactorBaseNode, Texture2D, ProcessedPayload, bIsReimport);
 		}
 #if WITH_EDITOR
 		else if (UTextureCube* TextureCube = Cast<UTextureCube>(Texture))
@@ -1826,6 +1868,50 @@ namespace UE::Interchange::Private::InterchangeTextureFactory
 		// at this point the texture is mostly set up
 		// NormalMapIdentification is not run yet
 	}
+
+	void ExtractCreatorApplicationMetadata(const FTexturePayloadVariant& TexturePayloadVarient, FTextureCreatorApplicationMetadata& OutTextureCreatorApplicationMetadata)
+	{
+		if (TexturePayloadVarient.IsType<FEmptyVariantState>())
+		{
+			return;
+		}
+
+		if (TexturePayloadVarient.IsType<TOptional<FImportImage>>())
+		{
+			if (const TOptional<FImportImage>* Payload = TexturePayloadVarient.TryGet<TOptional<FImportImage>>(); Payload->IsSet())
+			{
+				const FImportImage& ImagePayload = Payload->GetValue();
+				if (ImagePayload.TextureCreatorApplicationMetadata.IsSet())
+				{
+					OutTextureCreatorApplicationMetadata = ImagePayload.TextureCreatorApplicationMetadata.GetValue();
+				}
+			}
+		}
+
+		if (TexturePayloadVarient.IsType<TOptional<FImportBlockedImage>>())
+		{
+			if (const TOptional<FImportBlockedImage>* Payload = TexturePayloadVarient.TryGet<TOptional<FImportBlockedImage>>(); Payload->IsSet())
+			{
+				const FImportBlockedImage& ImagePayload = Payload->GetValue();
+				if (ImagePayload.TextureCreatorApplicationMetadata.IsSet())
+				{
+					OutTextureCreatorApplicationMetadata = ImagePayload.TextureCreatorApplicationMetadata.GetValue();
+				}
+			}
+		}
+
+		if (TexturePayloadVarient.IsType<TOptional<FImportSlicedImage>>())
+		{
+			if (const TOptional<FImportSlicedImage>* Payload = TexturePayloadVarient.TryGet<TOptional<FImportSlicedImage>>(); Payload->IsSet())
+			{
+				const FImportSlicedImage& ImagePayload = Payload->GetValue();
+				if (ImagePayload.TextureCreatorApplicationMetadata.IsSet())
+				{
+					OutTextureCreatorApplicationMetadata = ImagePayload.TextureCreatorApplicationMetadata.GetValue();
+				}
+			}
+		}
+	}
  }
 
 UClass* UInterchangeTextureFactory::GetFactoryClass() const
@@ -1846,7 +1932,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeTextureFactory::BeginImp
 		Message->SourceAssetName = Arguments.SourceData->GetFilename();
 		Message->DestinationAssetName = Arguments.AssetName;
 		Message->AssetType = GetFactoryClass();
-		Message->Text = FText::Format(LOCTEXT("TexFact_CouldNotCreateMat", "UInterchangeTextureFactory: Could not create texture asset %s. Reason: %s"), FText::FromString(Arguments.AssetName), Info);
+		Message->Text = FText::Format(LOCTEXT("TexFact_CouldNotCreateMat", "UInterchangeTextureFactory: Could not create texture asset {0}. Reason: {1}"), FText::FromString(Arguments.AssetName), Info);
 		bSkipImport = true;
 		ImportAssetResult.bIsFactorySkipAsset = true;
 	};
@@ -1875,7 +1961,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeTextureFactory::BeginImp
 	FTextureNodeVariant TextureNodeVariant = GetTextureNodeVariantFromFactoryVariant(GetAsTextureFactoryNodeVariant(Arguments.AssetNode, SupportedFactoryNodeClass), Arguments.NodeContainer);
 	if (TextureNodeVariant.IsType<FEmptyVariantState>())
 	{
-		FText Info = FText::Format(LOCTEXT("TextureFactory_InvalidTextureTranslated", "Asset factory node (%s) doesn't reference a valid texture translated node.")
+		FText Info = FText::Format(LOCTEXT("TextureFactory_InvalidTextureTranslated", "Asset factory node ({0}) doesn't reference a valid texture translated node.")
 			, FText::FromString(SupportedFactoryNodeClass->GetAuthoredName()));
 		CouldNotCreateTextureLog(Info);
 		return ImportAssetResult;
@@ -1992,7 +2078,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeTextureFactory::ImportAs
 	FTextureNodeVariant TextureNodeVariant = GetTextureNodeVariantFromFactoryVariant(TextureFactoryNodeVariant, Arguments.NodeContainer);
 	if (TextureNodeVariant.IsType<FEmptyVariantState>())
 	{
-		FText Info = FText::Format(LOCTEXT("TextureFactory_Async_InvalidTextureTranslated", "UInterchangeTextureFactory: Asset factory node (%s) doesn't reference a valid texture translated node.")
+		FText Info = FText::Format(LOCTEXT("TextureFactory_Async_InvalidTextureTranslated", "UInterchangeTextureFactory: Asset factory node ({0}) doesn't reference a valid texture translated node.")
 			, FText::FromString(SupportedFactoryNodeClass->GetAuthoredName()));
 		ImportTextureErrorLog(Info);
 		return ImportAssetResult;
@@ -2008,10 +2094,31 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeTextureFactory::ImportAs
 	AlternateTexturePath.Reset();
 	FTexturePayloadVariant TexturePayload = GetTexturePayload(Arguments.SourceData, PayLoadKey.GetValue(), TextureNodeVariant, TextureFactoryNodeVariant, Arguments.Translator, AlternateTexturePath);
 
-	if(TexturePayload.IsType<FEmptyVariantState>())
+	if (!IsTextureOptionalPayloadSet(TexturePayload))
 	{
 		ImportTextureErrorLog(LOCTEXT("TextureFactory_Async_CannotRetrievePayload", "UInterchangeTextureFactory: Invalid translator couldn't retrieve a payload."));
 		return ImportAssetResult;
+	}
+
+	UE::Interchange::FTextureCreatorApplicationMetadata OutTextureCreatorApplicationMetadata;
+	ExtractCreatorApplicationMetadata(TexturePayload, OutTextureCreatorApplicationMetadata);
+	if (UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::FindOrCreateUniqueInstance(const_cast<UInterchangeBaseNodeContainer*>(Arguments.NodeContainer)))
+	{
+		using namespace UE::Interchange;
+		if (!OutTextureCreatorApplicationMetadata.ApplicationVendor.IsEmpty())
+		{
+			SourceNode->SetExtraInformation(FSourceNodeExtraInfoStaticData::GetApplicationVendorExtraInfoKey(), OutTextureCreatorApplicationMetadata.ApplicationVendor);
+		}
+
+		if (!OutTextureCreatorApplicationMetadata.ApplicationName.IsEmpty())
+		{
+			SourceNode->SetExtraInformation(FSourceNodeExtraInfoStaticData::GetApplicationNameExtraInfoKey(), OutTextureCreatorApplicationMetadata.ApplicationName);
+		}
+
+		if (!OutTextureCreatorApplicationMetadata.ApplicationVersion.IsEmpty())
+		{
+			SourceNode->SetExtraInformation(FSourceNodeExtraInfoStaticData::GetApplicationVersionExtraInfoKey(), OutTextureCreatorApplicationMetadata.ApplicationVersion);
+		}
 	}
 
 	UTexture* Texture = nullptr;
@@ -2063,7 +2170,9 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeTextureFactory::ImportAs
 	if (!bCanSetup)
 	{
 		LogErrorInvalidPayload(*this, Texture->GetClass(), Arguments.SourceData->GetFilename(), Texture->GetName());
-		ImportAssetResult.ImportedObject = Texture;
+		ImportAssetResult.ImportedObject = Arguments.ReimportObject ? Texture : nullptr;
+		ImportAssetResult.bIsFactorySkipAsset = true;
+		Arguments.AssetNode->SetEnabled(false);
 		return ImportAssetResult;
 	}
 
@@ -2084,6 +2193,58 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeTextureFactory::ImportAs
 
 	//The interchange completion task (call in the GameThread after the factories pass), will call PostEditChange which will trig another asynchronous system that will build all texture in parallel
 	ImportAssetResult.ImportedObject = Texture;
+	return ImportAssetResult;
+}
+
+//If the texture has a bad payload and its not a reimport we want to mark for garbage collect the newly created texture
+UInterchangeFactoryBase::FImportAssetResult UInterchangeTextureFactory::EndImportAsset_GameThread(const FImportAssetObjectParams& Arguments)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UInterchangeTextureFactory::ImportAsset_Async);
+
+	using namespace UE::Interchange::Private::InterchangeTextureFactory;
+	FImportAssetResult ImportAssetResult;
+	ImportAssetResult.bIsFactorySkipAsset = bSkipImport;
+
+	//We need a valid node
+	if (!Arguments.AssetNode)
+	{
+		return ImportAssetResult;
+	}
+
+	UObject* ExistingAsset = nullptr;
+	FSoftObjectPath ReferenceObject;
+	if (Arguments.AssetNode->GetCustomReferenceObject(ReferenceObject))
+	{
+		ExistingAsset = ReferenceObject.TryLoad();
+	}
+
+	//We need a valid imported object
+	if (!ExistingAsset)
+	{
+		return ImportAssetResult;
+	}
+
+	if (UTexture* Texture = Cast<UTexture>(ExistingAsset))
+	{
+		ImportAssetResult.ImportedObject = Texture;
+		if (!ProcessedPayload.IsValid())
+		{
+			// The texture is not supported
+			if (!Arguments.ReimportObject)
+			{
+				ImportAssetResult.ImportedObject = nullptr;
+				// Not thread safe. So those should stay on the game thread.
+				Texture->RemoveFromRoot();
+				Texture->MarkAsGarbage();
+
+				Arguments.AssetNode->SetCustomReferenceObject(nullptr);
+			}
+			Arguments.AssetNode->SetEnabled(false);
+			bSkipImport = true;
+			ImportAssetResult.bIsFactorySkipAsset = bSkipImport;
+		}
+	}
+	
 	return ImportAssetResult;
 }
 
@@ -2110,10 +2271,10 @@ void UInterchangeTextureFactory::SetupObject_GameThread(const FSetupObjectParams
 		using namespace UE::Interchange::Private::InterchangeTextureFactory;
 
 		// Setup source data
-		SetupTextureSourceDataFromPayload(Texture, ProcessedPayload, Arguments.bIsReimport);
+		UInterchangeFactoryBaseNode* TextureFactoryNode = Arguments.FactoryNode;
+		SetupTextureSourceDataFromPayload(TextureFactoryNode, Texture, ProcessedPayload, Arguments.bIsReimport);
 
 #if WITH_EDITOR
-		UInterchangeFactoryBaseNode* TextureFactoryNode = Arguments.FactoryNode;
 		if (!Arguments.bIsReimport)
 		{
 			// Finalize texture properties, before ApplyAllCustomAttributeToObject :
@@ -2161,7 +2322,7 @@ void UInterchangeTextureFactory::SetupObject_GameThread(const FSetupObjectParams
 
 	//TODO make sure this work at runtime
 #if WITH_EDITORONLY_DATA
-	if (ensure(Texture && Arguments.SourceData) && ProcessedPayload.IsValid())
+	if (Texture && Arguments.SourceData && ProcessedPayload.IsValid())
 	{
 		//We must call the Update of the asset source file in the main thread because UAssetImportData::Update execute some delegate we do not control
 		UE::Interchange::FFactoryCommon::FSetImportAssetDataParameters SetImportAssetDataParameters(Texture

@@ -16,7 +16,7 @@
 #include "Async/Fundamental/Scheduler.h"
 #include "Tasks/Pipe.h"
 #include "Experimental/Coroutine/Coroutine.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 #if PLATFORM_WINDOWS
 #include "Windows/WindowsHWrapper.h"
@@ -78,13 +78,17 @@ void FTaskTagScope::SetTagStaticInit()
 	ActiveTaskTag = ETaskTag::EStaticInit;
 }
 
-FTaskTagScope::FTaskTagScope(bool InTagOnlyIfNone, ETaskTag InTag) : Tag(InTag), TagOnlyIfNone(InTagOnlyIfNone)
+FTaskTagScope::FTaskTagScope(ETaskTag InTag) : Tag(InTag)
 {
 	checkf(Tag != ETaskTag::ENone, TEXT("None cannot be used as a Tag"));
 	checkf(Tag != ETaskTag::EParallelThread, TEXT("Parallel cannot be used on it's own"));
 
+	TagOnlyIfNone = true; // Now defaults to always optional
 	if (ActiveTaskTag == ETaskTag::EStaticInit)
 	{
+		// Allow overwrite only from EStaticInit -> EGameThread
+		TagOnlyIfNone = Tag != ETaskTag::EGameThread;
+
 		checkf(Tag == ETaskTag::EGameThread, TEXT("The Gamethread can only be tagged on the inital thread of the application"));
 #if !IS_RUNNING_GAMETHREAD_ON_EXTERNAL_THREAD
 #	if PLATFORM_WINDOWS && DO_CHECK
@@ -115,7 +119,7 @@ FTaskTagScope::FTaskTagScope(bool InTagOnlyIfNone, ETaskTag InTag) : Tag(InTag),
 			//Try to catch other Threads that already opened a non parallel scope
 			ActiveNamedThreads.store(int32(ETaskTag::ENone));
 		}
-		checkf(IsOK || IsEngineExitRequested(), TEXT("Only Scopes tagged with ETaskTag::EParallelThread can be tagged multiple times. ActiveNamedThreads(%x) cannot be tagged multiple times in the same callstack you can use FOptionalTaskTagScope to avoid retagging check the ActiveNamedThreads(%x) with the current Tag(%x)"), OldTag, FTaskTagScope::GetCurrentTag(), Tag);
+		checkf(IsOK || IsEngineExitRequested(), TEXT("Only Scopes tagged with ETaskTag::EParallelThread can be tagged multiple times. ActiveNamedThreads(%x) cannot be tagged multiple times in the same callstack with the current Tag(%x)"), OldTag, Tag);
 	}
 	
 	ParentTag = ActiveTaskTag;
@@ -282,12 +286,20 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	{
 		const uint32 CurrentThreadId = FPlatformTLS::GetCurrentThreadId();
 		bool oldValue = (GRenderThreadId == 0) ? (CurrentThreadId == GGameThreadId) || FTaskTagScope::IsRunningDuringStaticInit() : (CurrentThreadId == GRenderThreadId);
-		ensureMsgf(oldValue == newValue, TEXT("oldValue(%i) newValue(%i) If this check fails make sure that there is a FTaskTagScope(ETaskTag::ERenderingThread) as deep as possible on the current callstack, you can see the current value in ActiveNamedThreads(%x), GRenderingThread(%x)"), oldValue, newValue, FTaskTagScope::GetCurrentTag(), GRenderingThread);
+		ensureMsgf(oldValue == newValue, TEXT("oldValue(%i) newValue(%i) If this check fails make sure that there is a FTaskTagScope(ETaskTag::ERenderingThread) as deep as possible on the current callstack, you can see the current value in ActiveNamedThreads(%x), GRenderingThread(%p)"), oldValue, newValue, FTaskTagScope::GetCurrentTag(), GRenderingThread);
 		newValue = oldValue;
 	}
 #endif
 	return newValue;
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+CORE_API bool IsInAnyRenderingThread()
+{
+	return FTaskTagScope::IsCurrentTag(ETaskTag::EParallelRenderingThread)
+		|| FTaskTagScope::IsCurrentTag(ETaskTag::ERenderingThread)
+		|| FTaskTagScope::IsCurrentTag(ETaskTag::EParallelRhiThread)
+		|| FTaskTagScope::IsCurrentTag(ETaskTag::ERhiThread);
 }
 
 CORE_API bool IsInParallelRenderingThread()
@@ -315,7 +327,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	{
 		const uint32 CurrentThreadId = FPlatformTLS::GetCurrentThreadId();
 		bool oldValue = (GRenderThreadId == 0) ?  true : CurrentThreadId != GGameThreadId;
-		ensureMsgf(oldValue == newValue, TEXT("oldValue(%i) newValue(%i) If this check fails make sure that there is a FTaskTagScope(ETaskTag::EParallelRenderingThread) as deep as possible on the current callstack, you can see the current value in ActiveNamedThreads(%x), GRenderingThread(%x)"), oldValue, newValue, FTaskTagScope::GetCurrentTag(), GRenderingThread);
+		ensureMsgf(oldValue == newValue, TEXT("oldValue(%i) newValue(%i) If this check fails make sure that there is a FTaskTagScope(ETaskTag::EParallelRenderingThread) as deep as possible on the current callstack, you can see the current value in ActiveNamedThreads(%x), GRenderingThread(%p)"), oldValue, newValue, FTaskTagScope::GetCurrentTag(), GRenderingThread);
 		newValue = oldValue;
 	}
 #endif
@@ -1457,6 +1469,7 @@ FQueuedThread::Run()
 FTlsAutoCleanup* FThreadSingletonInitializer::Get( TFunctionRef<FTlsAutoCleanup*()> CreateInstance, uint32& InOutTlsSlot )
 {
 	uint32 TlsSlot;
+	FTlsAutoCleanup* ThreadSingleton = nullptr;
 	UE_AUTORTFM_OPEN
 	{
 		TlsSlot = (uint32)FPlatformAtomics::AtomicRead_Relaxed((int32*)&InOutTlsSlot);
@@ -1475,11 +1488,7 @@ FTlsAutoCleanup* FThreadSingletonInitializer::Get( TFunctionRef<FTlsAutoCleanup*
 				TlsSlot = ThisTlsSlot;
 			}
 		}
-	};
 
-	FTlsAutoCleanup* ThreadSingleton = nullptr;
-	UE_AUTORTFM_OPEN
-	{
 		ThreadSingleton = (FTlsAutoCleanup*)FPlatformTLS::GetTlsValue( TlsSlot );
 		if( !ThreadSingleton )
 		{

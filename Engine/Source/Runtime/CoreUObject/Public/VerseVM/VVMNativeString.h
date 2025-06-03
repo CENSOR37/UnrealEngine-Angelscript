@@ -130,9 +130,21 @@ public:
 		return MoveTemp(Lhs.String) + Rhs;
 	}
 
-	template <typename FmtType, typename... Types>
-	[[nodiscard]] FORCEINLINE static FNativeString Printf(const FmtType& Fmt, Types... Args) { return FUtf8String::Printf(Fmt, Args...); }
+	template <typename... Types>
+	[[nodiscard]] FORCEINLINE static FNativeString Printf(UE::Core::TCheckedFormatString<FUtf8String::FmtCharType, Types...> Fmt, Types... Args)
+	{
+		return FUtf8String::Printf(Fmt, Args...);
+	}
 
 	friend FORCEINLINE FArchive& operator<<(FArchive& Ar, FNativeString& S) { return Ar << S.String; }
+
+	static void AutoRTFMAssignFromOpenToClosed(FNativeString& Closed, const FNativeString& Open)
+	{
+		const AutoRTFM::EContextStatus Status = AutoRTFM::Close([&] { Closed = Open; });
+		ensure(AutoRTFM::EContextStatus::OnTrack == Status);
+	}
 };
 } // namespace Verse
+
+// A more UHT friendly name for a verse native string
+using FVerseString = Verse::FNativeString;

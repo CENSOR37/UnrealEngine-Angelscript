@@ -8,7 +8,7 @@
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectIterator.h"
 #include "Widgets/Layout/SSeparator.h"
-#include "Widgets/Input/SButton.h"
+#include "Developer/ToolWidgets/Public/SPositiveActionButton.h"
 #include "Widgets/Views/SListView.h"
 #include "Styling/AppStyle.h"
 #include "Components/StaticMeshComponent.h"
@@ -124,8 +124,6 @@ public:
 				.Image(this, &SSocketDisplayItem::GetImportBrush)
 				];
 		}
-
-		return SNullWidget::NullWidget;
 	}
 
 private:
@@ -316,19 +314,13 @@ void SSocketManager::Construct(const FArguments& InArgs)
 						.AutoWidth()
 						.VAlign(VAlign_Center)
 						[
-							SNew(SButton)
-							.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+							SNew(SPositiveActionButton)
 							.ToolTipText(LOCTEXT("CreateSocket", "Create Socket"))
+							.Icon(FAppStyle::Get().GetBrush("Icons.Plus"))
 							.OnClicked(this, &SSocketManager::CreateSocket_Execute)
 							.Visibility(this, &SSocketManager::CreateSocket_IsVisible )
-							.VAlign(VAlign_Center)
-							[
-								SNew(SImage)
-								.ColorAndOpacity(FSlateColor::UseForeground())
-								.Image(FAppStyle::Get().GetBrush("Icons.Plus"))
-								]
-							]
 						]
+					]
 
 					+ SVerticalBox::Slot()
 					.AutoHeight()
@@ -341,7 +333,7 @@ void SSocketManager::Construct(const FArguments& InArgs)
 					[
 						SAssignNew(SocketListView, SListView<TSharedPtr< SocketListItem > >)
 
-						.SelectionMode(ESelectionMode::Single)
+						.SelectionMode(ESelectionMode::Multi)
 
 						.ListItemsSource(&SocketList)
 
@@ -431,6 +423,24 @@ UStaticMeshSocket* SSocketManager::GetSelectedSocket() const
 	return nullptr;
 }
 
+TArray<UStaticMeshSocket*> SSocketManager::GetSelectedSockets() const
+{
+	TArray<UStaticMeshSocket*> Sockets;
+	Sockets.Reserve(SocketListView->GetNumItemsSelected());
+
+	for (TSharedPtr<SocketListItem>& Socket : SocketListView->GetSelectedItems())
+	{
+		Sockets.Add(Socket->Socket);
+	}
+
+	return Sockets;
+}
+
+bool SSocketManager::HasSelectedSockets() const
+{
+	return SocketListView->GetNumItemsSelected() > 0;
+}
+
 EVisibility SSocketManager::GetSelectSocketMessageVisibility() const
 {
 	return SocketListView->GetSelectedItems().Num() > 0 ? EVisibility::Hidden : EVisibility::Visible;
@@ -462,6 +472,38 @@ void SSocketManager::SetSelectedSocket(UStaticMeshSocket* InSelectedSocket)
 
 		SocketSelectionChanged(NULL);
 	}
+}
+
+
+void SSocketManager::AddSelectedSocket(UStaticMeshSocket* InSelectedSocket)
+{
+	TArray<UStaticMeshSocket*> SelectedSockets = GetSelectedSockets();
+	SelectedSockets.AddUnique(InSelectedSocket);
+	SetSelectedSockets(SelectedSockets);
+}
+
+void SSocketManager::RemoveSelectedSocket(const UStaticMeshSocket* InSelectedSocket)
+{
+	TSharedPtr<SocketListItem> SocketItem = nullptr;
+
+	for (int32 i = 0; i < SocketListView->GetItems().Num(); ++i)
+	{
+		if (SocketListView->GetItems()[i]->Socket == InSelectedSocket)
+		{
+			SocketItem = SocketListView->GetItems()[i];
+			break;
+		}
+	}
+
+	if (SocketItem == nullptr)
+	{
+		return;
+	}
+
+	SocketListView->SetItemSelection(SocketItem, false);
+
+	SocketListView->RequestListRefresh();
+	SocketSelectionChanged(GetSelectedSockets());
 }
 
 TSharedRef< ITableRow > SSocketManager::MakeWidgetFromOption( TSharedPtr<SocketListItem> InItem, const TSharedRef< STableViewBase >& OwnerTable )
@@ -549,10 +591,82 @@ void SSocketManager::DuplicateSelectedSocket()
 	}
 }
 
+void SSocketManager::DuplicateSelectedSockets()
+{
+	TSharedPtr<IStaticMeshEditor> StaticMeshEditorPinned = StaticMeshEditorPtr.Pin();
+
+	TArray<UStaticMeshSocket*> SelectedSockets = GetSelectedSockets();
+
+	if (!StaticMeshEditorPinned.IsValid() || SelectedSockets.Num() == 0)
+	{
+		return;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("SocketManager_DuplicateSocket", "Duplicate Socket"));
+
+	UStaticMesh* CurrentStaticMesh = StaticMeshEditorPinned->GetStaticMesh();
+
+	CurrentStaticMesh->PreEditChange(NULL);
+
+	TArray<UStaticMeshSocket*> NewSockets;
+	NewSockets.Reserve(SelectedSockets.Num());
+	for (UStaticMeshSocket* SelectedSocket : SelectedSockets)
+	{
+		UStaticMeshSocket* NewSocket = DuplicateObject(SelectedSocket, CurrentStaticMesh);
+		NewSockets.Add(NewSocket);
+
+		// Create a unique name for this socket
+		NewSocket->SocketName = MakeUniqueObjectName(CurrentStaticMesh, UStaticMeshSocket::StaticClass(), NewSocket->SocketName);
+
+		// Add the new socket to the static mesh
+		CurrentStaticMesh->AddSocket(NewSocket);
+	}
+
+	CurrentStaticMesh->PostEditChange();
+	CurrentStaticMesh->MarkPackageDirty();
+
+	RefreshSocketList();
+
+	// Select the duplicated sockets
+	SetSelectedSockets(NewSockets);
+}
 
 void SSocketManager::UpdateStaticMesh()
 {
 	RefreshSocketList();
+}
+
+void SSocketManager::SetSelectedSockets(TArray<UStaticMeshSocket*>& InSelectedSockets)
+{
+	if (InSelectedSockets.Num())
+	{
+		TArray<TSharedPtr<SocketListItem>> SocketItems;
+
+		for (const UStaticMeshSocket* Socket : InSelectedSockets)
+		{
+			for (int32 i = 0; i < SocketListView->GetItems().Num(); ++i)
+			{
+				if (SocketListView->GetItems()[i]->Socket == Socket)
+				{
+					SocketItems.Add(SocketListView->GetItems()[i]);
+				}
+			}
+		}
+
+		SocketListView->ClearSelection();
+		SocketListView->SetItemSelection(SocketItems, true);
+
+		SocketListView->RequestListRefresh();
+		SocketSelectionChanged(InSelectedSockets);
+	}
+	else
+	{
+		SocketListView->ClearSelection();
+
+		SocketListView->RequestListRefresh();
+
+		SocketSelectionChanged(NULL);
+	}
 }
 
 void SSocketManager::RequestRenameSelectedSocket()
@@ -579,6 +693,31 @@ void SSocketManager::DeleteSelectedSocket()
 			UStaticMeshSocket* SelectedSocket = SocketListView->GetSelectedItems()[ 0 ]->Socket;
 			SelectedSocket->OnPropertyChanged().RemoveAll( this );
 			CurrentStaticMesh->Sockets.Remove(SelectedSocket);
+			CurrentStaticMesh->PostEditChange();
+
+			RefreshSocketList();
+		}
+	}
+}
+
+void SSocketManager::DeleteSelectedSockets()
+{
+	if(SocketListView->GetSelectedItems().Num())
+	{
+		const FScopedTransaction Transaction(LOCTEXT("DeleteSockets", "Delete Sockets"));
+
+		TSharedPtr<IStaticMeshEditor> StaticMeshEditorPinned = StaticMeshEditorPtr.Pin();
+		if (StaticMeshEditorPinned.IsValid())
+		{
+			UStaticMesh* CurrentStaticMesh = StaticMeshEditorPinned->GetStaticMesh();
+			CurrentStaticMesh->PreEditChange(NULL);
+			for (int32 i = 0; i < SocketListView->GetSelectedItems().Num(); ++i)
+			{
+				UStaticMeshSocket* SelectedSocket = SocketListView->GetSelectedItems()[i]->Socket;
+				SelectedSocket->OnPropertyChanged().RemoveAll(this);
+				CurrentStaticMesh->Sockets.Remove(SelectedSocket);
+			}
+
 			CurrentStaticMesh->PostEditChange();
 
 			RefreshSocketList();
@@ -664,20 +803,42 @@ bool SSocketManager::CheckForDuplicateSocket(const FString& InSocketName)
 
 void SSocketManager::SocketSelectionChanged(UStaticMeshSocket* InSocket)
 {
-	TArray<UObject*> SelectedObject;
-
-	if(InSocket)
+	TArray<UStaticMeshSocket*> SelectedSockets = GetSelectedSockets();
+	
+	TArray<UObject*> SelectedObjects;
+	SelectedObjects.Reserve(SelectedSockets.Num());
+	
+	for (UStaticMeshSocket* Socket : SelectedSockets)
 	{
-		SelectedObject.Add(InSocket);
+		SelectedObjects.Add(Socket);
 	}
 
-	SocketDetailsView->SetObjects(SelectedObject);
+	SocketDetailsView->SetObjects(SelectedObjects);
 
 	// Notify listeners
 	OnSocketSelectionChanged.ExecuteIfBound();
 }
 
-void SSocketManager::SocketSelectionChanged_Execute( TSharedPtr<SocketListItem> InItem, ESelectInfo::Type /*SelectInfo*/ )
+void SSocketManager::SocketSelectionChanged(TArray<UStaticMeshSocket*> InSockets)
+{
+	TArray<UObject*> SelectedObjects;
+	SelectedObjects.Reserve(InSockets.Num());
+
+	for (UStaticMeshSocket* Socket : InSockets)
+	{
+		if (Socket)
+		{
+			SelectedObjects.Add(Socket);
+		}
+	}
+
+	SocketDetailsView->SetObjects(SelectedObjects);
+
+	// Notify listeners
+	OnSocketSelectionChanged.ExecuteIfBound();
+}
+
+void SSocketManager::SocketSelectionChanged_Execute(TSharedPtr<SocketListItem> InItem, ESelectInfo::Type /*SelectInfo*/)
 {
 	if(InItem.IsValid())
 	{
@@ -795,11 +956,13 @@ void SSocketManager::OnSocketPropertyChanged( const UStaticMeshSocket* Socket, c
 
 	if ( ChangedPropertyName == RelativeRotationName )
 	{
-		const UStaticMeshSocket* SelectedSocket = GetSelectedSocket();
-
-		if( Socket == SelectedSocket )
+		TArray<UStaticMeshSocket*> SelectedSockets = GetSelectedSockets();
+		for (const UStaticMeshSocket* SelectedSocket : SelectedSockets)
 		{
-			WorldSpaceRotation.Set( Socket->RelativeRotation.Pitch, Socket->RelativeRotation.Yaw, Socket->RelativeRotation.Roll );
+			if (Socket == SelectedSocket)
+			{
+				WorldSpaceRotation.Set(Socket->RelativeRotation.Pitch, Socket->RelativeRotation.Yaw, Socket->RelativeRotation.Roll);
+			}
 		}
 	}
 

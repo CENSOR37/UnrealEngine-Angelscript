@@ -531,7 +531,7 @@ FText UEdGraphNode::GetVisualWarningTooltipText() const
 class UEdGraph* UEdGraphNode::GetGraph() const
 {
 	UEdGraph* Graph = Cast<UEdGraph>(GetOuter());
-	if (Graph == nullptr && IsValid(this))
+	if (Graph == nullptr && IsValidChecked(this))
 	{
 		if(GetOuter() != GetTransientPackage())
 		{
@@ -579,6 +579,16 @@ FLinearColor UEdGraphNode::GetNodeTitleColor() const
 	return FLinearColor(0.4f, 0.62f, 1.0f);
 }
 
+FLinearColor UEdGraphNode::GetNodeTitleTextColor() const
+{
+	FLinearColor ReturnTextColor = FLinearColor::White;
+	if (!IsNodeEnabled() || IsDisplayAsDisabledForced() || IsNodeUnrelated())
+	{
+		ReturnTextColor *= FLinearColor(1.0f, 1.0f, 1.0f, 0.3f);
+	}
+	return ReturnTextColor;
+}
+
 FLinearColor UEdGraphNode::GetNodeCommentColor() const
 {
 	return FLinearColor::White;
@@ -611,6 +621,13 @@ FSlateIcon UEdGraphNode::GetIconAndTint(FLinearColor& OutColor) const
 FString UEdGraphNode::GetDescriptiveCompiledName() const
 {
 	return GetFName().GetPlainNameString();
+}
+
+void UEdGraphNode::ResizeNode(const FVector2f& NewSize)
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	ResizeNode(FVector2D(NewSize));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 bool UEdGraphNode::IsDeprecated() const
@@ -648,13 +665,6 @@ void UEdGraphNode::AddReferencedObjects(UObject* InThis, FReferenceCollector& Co
 			Pin->AddStructReferencedObjects(Collector);
 		}
 	}
-}
-
-void UEdGraphNode::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 }
 
 void UEdGraphNode::PreSave(FObjectPreSaveContext ObjectSaveContext)
@@ -776,6 +786,13 @@ void UEdGraphNode::CreateNewGuid()
 {
 	NodeGuid = FGuid::NewGuid();
 }
+
+#if WITH_EDITORONLY_DATA
+void UEdGraphNode::CreateDeterministicGuid()
+{
+	NodeGuid = FGuid::NewDeterministicGuid(GetPathName());
+}
+#endif//WITH_EDITORONLY_DATA
 
 void UEdGraphNode::FindDiffs(UEdGraphNode* OtherNode, struct FDiffResults& Results)
 {

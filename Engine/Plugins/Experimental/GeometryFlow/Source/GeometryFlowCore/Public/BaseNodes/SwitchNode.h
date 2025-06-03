@@ -3,10 +3,7 @@
 #pragma once
 
 #include "GeometryFlowNode.h"
-
-namespace UE::GeometryFlow { template <typename T, int32 DataTypeIdentifier> class TMovableData; }
-namespace UE::GeometryFlow { template <typename T, int32 StorageTypeIdentifier> class TBasicNodeInput; }
-namespace UE::GeometryFlow { template <typename T, int32 StorageTypeIdentifier> class TBasicNodeOutput; }
+#include "GeometryFlowMovableData.h"
 
 
 namespace UE
@@ -29,6 +26,19 @@ namespace GeometryFlow
 template<typename T, int NumInputs, int StorageTypeIdentifier>
 class TSwitchNode : public FNode
 {
+
+	static constexpr int NodeVersion = 1;
+public:
+	typedef FNode Super;
+	static FName StaticType() 
+	{ 
+		FString NodeTypeName = FString::Printf(TEXT("FSwitchNode%02dInputs%02dType"), NumInputs, StorageTypeIdentifier);
+		return FName(*NodeTypeName); 
+	}
+	virtual FName GetType() const override { return StaticType(); }
+	virtual bool  IsA(FName InType) const override { return InType.ToString().Equals(StaticType().ToString()) || Super::IsA(InType); }
+	virtual int32 GetVersionID() const override { return NodeVersion; }
+
 protected:
 	using DataContainerType = TMovableData<T, StorageTypeIdentifier>;
 
@@ -159,14 +169,5 @@ public:
 	}
 };
 
-
-
-
 }	// end namespace GeometryFlow
 }	// end namespace UE
-
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "GeometryFlowMovableData.h"
-#endif

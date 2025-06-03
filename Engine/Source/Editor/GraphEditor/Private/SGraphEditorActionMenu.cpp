@@ -8,12 +8,9 @@
 #include "HAL/PlatformMath.h"
 #include "Layout/Margin.h"
 #include "Misc/Attribute.h"
-#include "SGraphActionMenu.h"
 #include "Styling/AppStyle.h"
 #include "Types/SlateStructs.h"
 #include "Widgets/Layout/SBox.h"
-
-class SEditableTextBox;
 
 SGraphEditorActionMenu::~SGraphEditorActionMenu()
 {
@@ -29,16 +26,17 @@ void SGraphEditorActionMenu::Construct( const FArguments& InArgs )
 	this->NewNodePosition = InArgs._NewNodePosition;
 	this->OnClosedCallback = InArgs._OnClosedCallback;
 	this->AutoExpandActionMenu = InArgs._AutoExpandActionMenu;
+	this->OnCreateWidgetForAction = InArgs._OnCreateWidgetForAction;
 
 	// Build the widget layout
 	SBorder::Construct( SBorder::FArguments()
 		.BorderImage( FAppStyle::GetBrush("Menu.Background") )
-		.Padding(5)
+		.Padding(5.0f)
 		[
 			// Achieving fixed width by nesting items within a fixed width box.
 			SNew(SBox)
-			.WidthOverride(400)
-			.HeightOverride(400)
+			.WidthOverride(400.0f)
+			.HeightOverride(400.0f)
 			[
 				SAssignNew(GraphActionMenu, SGraphActionMenu)
 				.OnActionSelected(this, &SGraphEditorActionMenu::OnActionSelected)
@@ -46,9 +44,20 @@ void SGraphEditorActionMenu::Construct( const FArguments& InArgs )
 				.AutoExpandActionMenu(AutoExpandActionMenu)
 				.DraggedFromPins(DraggedFromPins)
 				.GraphObj(GraphObj)
+				.OnCreateWidgetForAction(OnCreateWidgetForAction)
 			]
 		]
 	);
+}
+
+void SGraphEditorActionMenu::RefreshAllActions()
+{
+	if (GraphActionMenu)
+	{
+		constexpr bool bPreserveExpansion = true;
+		constexpr bool bHandleOnSelectionEvent = false;
+		GraphActionMenu->RefreshAllActions(bPreserveExpansion, bHandleOnSelectionEvent);
+	}
 }
 
 void SGraphEditorActionMenu::CollectAllActions(FGraphActionListBuilderBase& OutAllActions)

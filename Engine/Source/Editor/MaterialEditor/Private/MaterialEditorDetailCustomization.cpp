@@ -4,6 +4,7 @@
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Input/SEditableText.h"
 #include "Widgets/Input/SComboButton.h"
+#include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Views/SListView.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialParameterCollection.h"
@@ -14,6 +15,7 @@
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionComposite.h"
+#include "Materials/MaterialExpressionColorRamp.h"
 #include "Materials/MaterialExpressionPinBase.h"
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "MaterialLayersFunctionsCustomization.h"
@@ -40,11 +42,14 @@
 #include "PropertyCustomizationHelpers.h"
 #include "Curves/CurveLinearColor.h"
 #include "IPropertyUtilities.h"
+#include "MaterialDomain.h"
 #include "Engine/Texture.h"
 #include "Materials/MaterialExpressionCurveAtlasRowParameter.h"
 #include "Curves/CurveLinearColorAtlas.h"
 #include "RenderUtils.h"
 #include "MaterialShared.h"
+#include "SColorGradientEditor.h"
+
 
 #define LOCTEXT_NAMESPACE "MaterialEditor"
 
@@ -281,167 +286,160 @@ void FMaterialExpressionParameterDetails::CustomizeDetails( IDetailLayoutBuilder
 		{
 			TSharedPtr<IPropertyHandle> ChannelHandle = DetailLayout.GetProperty("ChannelNames", UMaterialExpressionTextureSampleParameter::StaticClass());
 			TSharedPtr<IPropertyHandle> ValueHandle = DetailLayout.GetProperty("Texture", UMaterialExpressionTextureBase::StaticClass());
-			if (TextureParameter->GetOutputType(0) != MCT_Texture)
+			
+			if (ChannelHandle.IsValid() && ChannelHandle->IsValidHandle())
 			{
-				if (ChannelHandle.IsValid() && ChannelHandle->IsValidHandle())
+				static const FName Red("R");
+				static const FName Green("G");
+				static const FName Blue("B");
+				static const FName Alpha("A");
+				// Rebuild the layout when the ChannelNames property changes
+				ChannelHandle->GetChildHandle(Red)->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([&DetailLayout]()
 				{
-					static const FName Red("R");
-					static const FName Green("G");
-					static const FName Blue("B");
-					static const FName Alpha("A");
-					// Rebuild the layout when the ChannelNames property changes
-					ChannelHandle->GetChildHandle(Red)->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([&DetailLayout]()
-					{
-						DetailLayout.ForceRefreshDetails();
-					}));
-					ChannelHandle->GetChildHandle(Green)->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([&DetailLayout]()
-					{
-						DetailLayout.ForceRefreshDetails();
-					}));
-					ChannelHandle->GetChildHandle(Blue)->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([&DetailLayout]()
-					{
-						DetailLayout.ForceRefreshDetails();
-					}));
-					ChannelHandle->GetChildHandle(Alpha)->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([&DetailLayout]()
-					{
-						DetailLayout.ForceRefreshDetails();
-					}));
-				}
-
-				if (ValueHandle.IsValid() && ValueHandle->IsValidHandle())
+					DetailLayout.ForceRefreshDetails();
+				}));
+				ChannelHandle->GetChildHandle(Green)->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([&DetailLayout]()
 				{
-					IDetailPropertyRow& PropertyRow = *DetailLayout.EditDefaultProperty(ValueHandle);
-					TSharedPtr<SWidget> NameWidget;
-					TSharedPtr<SWidget> ValueWidget;
-					FDetailWidgetRow DefaultRow;
-					PropertyRow.GetDefaultWidgets(NameWidget, ValueWidget, DefaultRow);
-
-					FDetailWidgetRow &DetailWidgetRow = PropertyRow.CustomWidget();
-					TSharedPtr<SVerticalBox> NameVerticalBox;
-					DetailWidgetRow.NameContent()
-						[
-							SAssignNew(NameVerticalBox, SVerticalBox)
-							+ SVerticalBox::Slot()
-							.AutoHeight()
-							[
-								SNew(STextBlock)
-								.Text(FText::FromName(TextureParameter->ParameterName))
-								.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-							]
-						];
-
-					DetailWidgetRow.ValueContent()
-						.MinDesiredWidth(DefaultRow.ValueWidget.MinWidth)
-						.MaxDesiredWidth(DefaultRow.ValueWidget.MaxWidth)
-						[
-							ValueWidget.ToSharedRef()
-						];
-
-					static const FName Red("R");
-					static const FName Green("G");
-					static const FName Blue("B");
-					static const FName Alpha("A");
-
-					if (!TextureParameter->ChannelNames.R.IsEmpty())
-					{
-						NameVerticalBox->AddSlot()
-							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-								.AutoWidth()
-								.Padding(20.0, 2.0, 4.0, 2.0)
-								[
-									SNew(STextBlock)
-									.Text(FText::FromName(Red))
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
-								]
-								+ SHorizontalBox::Slot()
-								.HAlign(HAlign_Left)
-								.Padding(4.0, 2.0)
-								[
-									SNew(STextBlock)
-									.Text(TextureParameter->ChannelNames.R)
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-								]
-							];
-					}
-					if (!TextureParameter->ChannelNames.G.IsEmpty())
-					{
-						NameVerticalBox->AddSlot()
-							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-								.Padding(20.0, 2.0, 4.0, 2.0)
-								.AutoWidth()
-								[
-									SNew(STextBlock)
-									.Text(FText::FromName(Green))
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
-								]
-								+ SHorizontalBox::Slot()
-								.HAlign(HAlign_Left)
-								.Padding(4.0, 2.0)
-								[
-									SNew(STextBlock)
-									.Text(TextureParameter->ChannelNames.G)
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-								]
-							];
-					}
-					if (!TextureParameter->ChannelNames.B.IsEmpty())
-					{
-							NameVerticalBox->AddSlot()
-							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-								.Padding(20.0, 2.0, 4.0, 2.0)
-								.AutoWidth()
-								[
-									SNew(STextBlock)
-									.Text(FText::FromName(Blue))
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
-								]
-								+ SHorizontalBox::Slot()
-								.HAlign(HAlign_Left)
-								.Padding(4.0, 2.0)
-								[
-									SNew(STextBlock)
-									.Text(TextureParameter->ChannelNames.B)
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-								]
-							];
-					}
-					if (!TextureParameter->ChannelNames.A.IsEmpty())
-					{
-						NameVerticalBox->AddSlot()
-							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot()
-								.Padding(20.0, 2.0, 4.0, 2.0)
-								.AutoWidth()
-								[
-									SNew(STextBlock)
-									.Text(FText::FromName(Alpha))
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
-								]
-								+ SHorizontalBox::Slot()
-								.HAlign(HAlign_Left)
-								.Padding(4.0, 2.0)
-								[
-									SNew(STextBlock)
-									.Text(TextureParameter->ChannelNames.A)
-									.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-								]
-							];
-					}
-				}
+					DetailLayout.ForceRefreshDetails();
+				}));
+				ChannelHandle->GetChildHandle(Blue)->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([&DetailLayout]()
+				{
+					DetailLayout.ForceRefreshDetails();
+				}));
+				ChannelHandle->GetChildHandle(Alpha)->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([&DetailLayout]()
+				{
+					DetailLayout.ForceRefreshDetails();
+				}));
 			}
-			else
+
+			if (ValueHandle.IsValid() && ValueHandle->IsValidHandle())
 			{
-				DetailLayout.HideProperty(ChannelHandle);
+				IDetailPropertyRow& PropertyRow = *DetailLayout.EditDefaultProperty(ValueHandle);
+				TSharedPtr<SWidget> NameWidget;
+				TSharedPtr<SWidget> ValueWidget;
+				FDetailWidgetRow DefaultRow;
+				PropertyRow.GetDefaultWidgets(NameWidget, ValueWidget, DefaultRow);
+
+				FDetailWidgetRow &DetailWidgetRow = PropertyRow.CustomWidget();
+				TSharedPtr<SVerticalBox> NameVerticalBox;
+				DetailWidgetRow.NameContent()
+					[
+						SAssignNew(NameVerticalBox, SVerticalBox)
+						+ SVerticalBox::Slot()
+						.AutoHeight()
+						[
+							SNew(STextBlock)
+							.Text(FText::FromName(TextureParameter->ParameterName))
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+						]
+					];
+
+				DetailWidgetRow.ValueContent()
+					.MinDesiredWidth(DefaultRow.ValueWidget.MinWidth)
+					.MaxDesiredWidth(DefaultRow.ValueWidget.MaxWidth)
+					[
+						ValueWidget.ToSharedRef()
+					];
+
+				static const FName Red("R");
+				static const FName Green("G");
+				static const FName Blue("B");
+				static const FName Alpha("A");
+
+				if (!TextureParameter->ChannelNames.R.IsEmpty())
+				{
+					NameVerticalBox->AddSlot()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(20.0, 2.0, 4.0, 2.0)
+						[
+							SNew(STextBlock)
+							.Text(FText::FromName(Red))
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
+						]
+						+ SHorizontalBox::Slot()
+						.HAlign(HAlign_Left)
+						.Padding(4.0, 2.0)
+						[
+							SNew(STextBlock)
+							.Text(TextureParameter->ChannelNames.R)
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+						]
+					];
+				}
+				if (!TextureParameter->ChannelNames.G.IsEmpty())
+				{
+					NameVerticalBox->AddSlot()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.Padding(20.0, 2.0, 4.0, 2.0)
+						.AutoWidth()
+						[
+							SNew(STextBlock)
+							.Text(FText::FromName(Green))
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
+						]
+						+ SHorizontalBox::Slot()
+						.HAlign(HAlign_Left)
+						.Padding(4.0, 2.0)
+						[
+							SNew(STextBlock)
+							.Text(TextureParameter->ChannelNames.G)
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+						]
+					];
+				}
+				if (!TextureParameter->ChannelNames.B.IsEmpty())
+				{
+					NameVerticalBox->AddSlot()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.Padding(20.0, 2.0, 4.0, 2.0)
+						.AutoWidth()
+						[
+							SNew(STextBlock)
+							.Text(FText::FromName(Blue))
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
+						]
+						+ SHorizontalBox::Slot()
+						.HAlign(HAlign_Left)
+						.Padding(4.0, 2.0)
+						[
+							SNew(STextBlock)
+							.Text(TextureParameter->ChannelNames.B)
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+						]
+					];
+				}
+				if (!TextureParameter->ChannelNames.A.IsEmpty())
+				{
+					NameVerticalBox->AddSlot()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.Padding(20.0, 2.0, 4.0, 2.0)
+						.AutoWidth()
+						[
+							SNew(STextBlock)
+							.Text(FText::FromName(Alpha))
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.BoldFont")))
+						]
+						+ SHorizontalBox::Slot()
+						.HAlign(HAlign_Left)
+						.Padding(4.0, 2.0)
+						[
+							SNew(STextBlock)
+							.Text(TextureParameter->ChannelNames.A)
+							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+						]
+					];
+				}
 			}
 		}
-
 	}
 
 	check(ScalarParameterObjects.Num() == DefaultValueHandles.Num());
@@ -583,12 +581,13 @@ void FMaterialExpressionParameterDetails::OnSliderMinMaxEdited()
 	}
 }
 
-TSharedRef<IDetailCustomization> FMaterialExpressionCollectionParameterDetails::MakeInstance()
+TSharedRef<IDetailCustomization> FMaterialExpressionCollectionParameterDetails::MakeInstance(bool bInIncludeScalars)
 {
-	return MakeShareable( new FMaterialExpressionCollectionParameterDetails() );
+	return MakeShareable( new FMaterialExpressionCollectionParameterDetails(bInIncludeScalars) );
 }
 
-FMaterialExpressionCollectionParameterDetails::FMaterialExpressionCollectionParameterDetails()
+FMaterialExpressionCollectionParameterDetails::FMaterialExpressionCollectionParameterDetails(bool bInIncludeScalars)
+	: bIncludeScalars(bInIncludeScalars)
 {
 }
 
@@ -641,7 +640,7 @@ bool FMaterialExpressionCollectionParameterDetails::IsParameterNameComboEnabled(
 
 void FMaterialExpressionCollectionParameterDetails::OnCollectionChanged()
 {
-	PopulateParameters();
+	PopulateParameters(TEXT(""));
 }
 
 void FMaterialExpressionCollectionParameterDetails::CustomizeDetails( IDetailLayoutBuilder& DetailLayout )
@@ -663,7 +662,7 @@ void FMaterialExpressionCollectionParameterDetails::CustomizeDetails( IDetailLay
 	ParameterNamePropertyHandle->MarkHiddenByCustomization();
 	CollectionPropertyHandle->MarkHiddenByCustomization();
 
-	PopulateParameters();
+	PopulateParameters(TEXT(""));
 
 	TSharedPtr<SComboButton> NewComboButton;
 	TSharedPtr<SListView<TSharedPtr<FString>>> NewListView;
@@ -693,6 +692,13 @@ void FMaterialExpressionCollectionParameterDetails::CustomizeDetails( IDetailLay
 		[
 			SNew(SVerticalBox)
 			+SVerticalBox::Slot()
+			.Padding(FMargin(4.0f))
+			.AutoHeight()
+			[
+				SAssignNew(ParameterSearchBox, SSearchBox)
+				.OnTextChanged(this, &FMaterialExpressionCollectionParameterDetails::OnFilterTextChanged)
+			]
+			+SVerticalBox::Slot()
 			.AutoHeight()
 			.MaxHeight(400.0f)
 			[
@@ -710,7 +716,7 @@ void FMaterialExpressionCollectionParameterDetails::CustomizeDetails( IDetailLay
 	NewComboButton->SetToolTipText(GetToolTipText());
 }
 
-void FMaterialExpressionCollectionParameterDetails::PopulateParameters()
+void FMaterialExpressionCollectionParameterDetails::PopulateParameters(const FString& TextFilter)
 {
 	UMaterialParameterCollection* Collection = nullptr;
 	
@@ -734,8 +740,11 @@ void FMaterialExpressionCollectionParameterDetails::PopulateParameters()
 	if (Collection)
 	{
 		TArray<FName> NameList;
-		Collection->GetParameterNames(NameList, false);
-		Collection->GetParameterNames(NameList, true);
+		if (bIncludeScalars)
+		{
+			Collection->GetParameterNames(NameList, /*bVectorParameters=*/ false);
+		}
+		Collection->GetParameterNames(NameList, /*bVectorParameters=*/ true);
 
 		NameList.Sort([](const FName& A, const FName& B) 
 		{
@@ -744,7 +753,11 @@ void FMaterialExpressionCollectionParameterDetails::PopulateParameters()
 
 		for (const FName& Name : NameList)
 		{
-			ParametersSource.Add(MakeShareable(new FString(Name.ToString())));
+			TSharedPtr<FString> ParamNameString = MakeShareable(new FString(Name.ToString()));
+			if (TextFilter.Len() == 0 || ParamNameString->Contains(TextFilter))
+			{
+				ParametersSource.Add(ParamNameString);
+			}
 		}
 	}
 
@@ -772,6 +785,12 @@ void FMaterialExpressionCollectionParameterDetails::OnSelectionChanged( TSharedP
 	}
 }
 
+void FMaterialExpressionCollectionParameterDetails::OnFilterTextChanged(const FText& InFilterText)
+{
+	PopulateParameters(InFilterText.ToString());
+	ParameterListView.Pin()->RequestListRefresh();
+}
+
 TSharedRef<class IDetailCustomization> FMaterialDetailCustomization::MakeInstance()
 {
 	return MakeShareable( new FMaterialDetailCustomization );
@@ -779,7 +798,7 @@ TSharedRef<class IDetailCustomization> FMaterialDetailCustomization::MakeInstanc
 
 void FMaterialDetailCustomization::CustomizeDetails( IDetailLayoutBuilder& DetailLayout )
 {
-	static const auto CVarMaterialEnableNewHLSLGenerator = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.MaterialEnableNewHLSLGenerator"));
+	static const auto CVarMaterialTranslatorEnableNew = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("r.Material.Translator.EnableNew"));
 
 	TArray<TWeakObjectPtr<UObject> > Objects;
 	DetailLayout.GetObjectsBeingCustomized( Objects );
@@ -851,12 +870,7 @@ void FMaterialDetailCustomization::CustomizeDetails( IDetailLayoutBuilder& Detai
 					}));
 			}
 
-			if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterial, bEnableExecWire) && !AllowMaterialControlFlow())
-			{
-				DetailLayout.HideProperty(PropertyHandle);
-			}
-
-			if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterial, bEnableNewHLSLGenerator) && !CVarMaterialEnableNewHLSLGenerator->GetValueOnAnyThread())
+			if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterial, bEnableNewHLSLGenerator) && !CVarMaterialTranslatorEnableNew->GetValueOnAnyThread())
 			{
 				DetailLayout.HideProperty(PropertyHandle);
 			}
@@ -911,7 +925,26 @@ void FMaterialDetailCustomization::CustomizeDetails( IDetailLayoutBuilder& Detai
 		DetailLayout.HideCategory( TEXT("Thumbnail") );
 		DetailLayout.HideCategory( TEXT("MaterialInterface") );
 		DetailLayout.HideCategory( TEXT("PhysicalMaterial") );
-		DetailLayout.HideCategory( TEXT("Usage") );
+
+		// Usage Category
+		{
+			IDetailCategoryBuilder& UsageCategory = DetailLayout.EditCategory(TEXT("Usage"));
+
+			TArray<TSharedRef<IPropertyHandle>> AllProperties;
+			UsageCategory.GetDefaultProperties(AllProperties);
+
+			// Hide all Usage except bUsedWithStaticMesh on UI
+			for (TSharedRef<IPropertyHandle>& PropertyHandle : AllProperties)
+			{
+				FProperty* Property = PropertyHandle->GetProperty();
+				FName PropertyName = Property->GetFName();
+
+				if (PropertyName != GET_MEMBER_NAME_CHECKED(UMaterial, bUsedWithStaticMesh))
+				{
+					DetailLayout.HideProperty(PropertyHandle);
+				}
+			}
+		}
 
 		// Mobile category
 		{
@@ -941,7 +974,7 @@ TSharedRef<class IDetailCustomization> FMaterialFunctionDetailCustomization::Mak
 
 void FMaterialFunctionDetailCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailLayout)
 {
-	static const auto CVarMaterialEnableNewHLSLGenerator = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.MaterialEnableNewHLSLGenerator"));
+	static const auto CVarMaterialTranslatorEnableNew = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("r.Material.Translator.EnableNew"));
 
 	// MaterialFunction category
 	{
@@ -955,15 +988,36 @@ void FMaterialFunctionDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 			FProperty* Property = PropertyHandle->GetProperty();
 			FName PropertyName = Property->GetFName();
 
-			if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialFunction, bEnableExecWire) && !AllowMaterialControlFlow())
+			if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialFunction, bEnableNewHLSLGenerator) && !CVarMaterialTranslatorEnableNew->GetValueOnAnyThread())
 			{
 				DetailLayout.HideProperty(PropertyHandle);
 			}
+		}
+	}
 
-			if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialFunction, bEnableNewHLSLGenerator) && !CVarMaterialEnableNewHLSLGenerator->GetValueOnAnyThread())
+	// Hide Thumbnail category if material function preview domain is set to UserInterface
+	{
+		TArray<TWeakObjectPtr<UObject> > Objects;
+		DetailLayout.GetObjectsBeingCustomized(Objects);
+		bool bUIMaterial = true;
+		for (TWeakObjectPtr<UObject>& Object : Objects)
+		{
+			UMaterialFunction* MaterialFunction = Cast<UMaterialFunction>(Object.Get());
+			if (MaterialFunction)
 			{
-				DetailLayout.HideProperty(PropertyHandle);
+				bUIMaterial &= MaterialFunction->PreviewMaterialDomain == MD_UI;
 			}
+			else
+			{
+				// this shouldn't happen but just in case, let all properties through
+				bUIMaterial = false;
+				break;
+			}
+		}
+
+		if (bUIMaterial)
+		{
+			DetailLayout.HideCategory(TEXT("Thumbnail"));
 		}
 	}
 }
@@ -984,9 +1038,11 @@ void FMaterialExpressionLayersParameterDetails::CustomizeDetails(IDetailLayoutBu
 	// for expression parameters all their properties are in one category based on their class name.
 
 	FName LayerCategory = FName("Layers");
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-	DetailLayout.HideCategory(LayerCategory);
-#endif
+	if(Substrate::IsMaterialLayeringSupportEnabled())
+	{
+		DetailLayout.HideCategory(LayerCategory);
+	}
+
 	IDetailCategoryBuilder& Category = DetailLayout.EditCategory(LayerCategory);
 	// Get a handle to the property we are about to edit
 	GroupPropertyHandle = DetailLayout.GetProperty("DefaultLayers");
@@ -1032,6 +1088,51 @@ void FMaterialExpressionCompositeDetails::CustomizeDetails(IDetailLayoutBuilder&
 				PinBaseRow->DisplayName(LOCTEXT("OutPinsComposite", "Output Pins"));
 				PinBaseRow->Visibility(EVisibility::Visible);
 			}
+		}
+	}
+}
+
+TSharedRef<class IDetailCustomization> FMaterialExpressionColorRampCustomization::MakeInstance()
+{
+	return MakeShareable(new FMaterialExpressionColorRampCustomization);
+}
+
+void FMaterialExpressionColorRampCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
+{
+	IDetailCategoryBuilder& Category = DetailBuilder.EditCategory("MaterialExpressionColorRamp");
+
+	// Hide default ColorCurve details
+	TSharedPtr<IPropertyHandle> GradientProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UMaterialExpressionColorRamp, ColorCurve));
+	DetailBuilder.HideProperty(GradientProperty);
+
+	TArray<TWeakObjectPtr<UObject>> CustomizedObjects;
+	DetailBuilder.GetObjectsBeingCustomized(CustomizedObjects);
+	if (CustomizedObjects.Num() > 0)
+	{
+		UMaterialExpressionColorRamp* ColorRamp = Cast<UMaterialExpressionColorRamp>(CustomizedObjects[0].Get());
+		if (ColorRamp)
+		{
+			TSharedPtr<SColorGradientEditor> GradientEditor = SNew(SColorGradientEditor)
+				.ViewMinInput(0.0f)
+				.ViewMaxInput(1.0f)
+				.ClampStopsToViewRange(true);
+			GradientEditor->SetCurveOwner(ColorRamp->ColorCurve);
+
+			// Recompile shader when the curve is modified
+			ColorRamp->ColorCurve->OnUpdateCurve.AddUObject(ColorRamp, &UMaterialExpressionColorRamp::HandleCurvePropertyChanged);
+			
+			Category.AddCustomRow(FText::FromString("Color Gradient"))
+				.NameContent()
+				[
+					SNew(STextBlock)
+						.Text(FText::FromString("Color Gradient"))
+						.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
+				]
+				.ValueContent()
+				.MinDesiredWidth(300.f)
+				[
+					GradientEditor.ToSharedRef()
+				];
 		}
 	}
 }

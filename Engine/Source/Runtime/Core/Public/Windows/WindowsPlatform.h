@@ -6,10 +6,10 @@
 
 #include <sal.h>
 
-#if defined(__clang__)
-	#include "Clang/ClangPlatform.h"
-#elif defined(__INTEL_LLVM_COMPILER)
+#if defined(__INTEL_LLVM_COMPILER)
 	#include "IntelICX/IntelICXPlatform.h"
+#elif defined(__clang__)
+	#include "Clang/ClangPlatform.h"
 #else
 	#include "MSVC/MSVCPlatform.h"
 #endif
@@ -93,6 +93,8 @@ typedef FWindowsPlatformTypes FPlatformTypes;
 #define PLATFORM_HAS_BSD_SOCKET_FEATURE_WINSOCKETS			1
 #define PLATFORM_USES_MICROSOFT_LIBC_FUNCTIONS				1
 #define PLATFORM_IS_ANSI_MALLOC_THREADSAFE					1
+#define PLATFORM_SUPPORTS_ASYMMETRIC_FENCES					1
+
 #if PLATFORM_CPU_ARM_FAMILY
 #define PLATFORM_SUPPORTS_TBB								0
 #else
@@ -103,9 +105,9 @@ typedef FWindowsPlatformTypes FPlatformTypes;
 #define PLATFORM_COMPILER_HAS_TCHAR_WMAIN					1
 #define PLATFORM_SUPPORTS_EARLY_MOVIE_PLAYBACK				(!WITH_EDITOR) // movies will start before engine is initalized
 #define PLATFORM_USE_GENERIC_STRING_IMPLEMENTATION			0 // Can set this to 1 if you need to debug FGenericWidePlatformString::GetVarArgs on Windows
-#define PLATFORM_SUPPORTS_VIRTUAL_TEXTURE_STREAMING			1
 #define PLATFORM_SUPPORTS_VARIABLE_RATE_SHADING				1
 #define PLATFORM_SUPPORTS_MESH_SHADERS						1
+#define PLATFORM_SUPPORTS_WORKGRAPH_SHADERS					1
 #define PLATFORM_SUPPORTS_BINDLESS_RENDERING				1
 #define PLATFORM_USES__ALIGNED_MALLOC						1
 
@@ -119,8 +121,13 @@ typedef FWindowsPlatformTypes FPlatformTypes;
 
 #define PLATFORM_SUPPORTS_BORDERLESS_WINDOW					1
 
+#if defined(__clang__)
+#define PLATFORM_RETURN_ADDRESS_FOR_CALLSTACKTRACING		PLATFORM_RETURN_ADDRESS
+#define PLATFORM_USE_CALLSTACK_ADDRESS_POINTER				0
+#else
 #define PLATFORM_RETURN_ADDRESS_FOR_CALLSTACKTRACING		PLATFORM_RETURN_ADDRESS_POINTER
 #define PLATFORM_USE_CALLSTACK_ADDRESS_POINTER				1
+#endif
 
 #define WINDOWS_USE_FEATURE_APPLICATIONMISC_CLASS			1
 #define WINDOWS_USE_FEATURE_PLATFORMMISC_CLASS				1

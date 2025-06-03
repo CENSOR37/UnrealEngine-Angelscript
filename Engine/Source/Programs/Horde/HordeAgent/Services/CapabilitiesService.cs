@@ -13,10 +13,10 @@ using Amazon.Util;
 using EpicGames.Core;
 using EpicGames.Horde.Agents;
 using EpicGames.Horde.Compute;
+using HordeAgent.Utility;
 using HordeCommon.Rpc.Messages;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Microsoft.Management.Infrastructure;
 using OpenTelemetry.Trace;
 using AddressFamily = System.Net.Sockets.AddressFamily;
 
@@ -31,6 +31,11 @@ namespace HordeAgent.Services
 		/// <returns>Worker object for advertising to the server</returns>
 		Task<RpcAgentCapabilities> GetCapabilitiesAsync(DirectoryReference? workingDir);
 	}
+	
+	/// <summary>
+	/// Marker interface to separate system-specific capability services during dependency-injection
+	/// </summary>
+	internal interface ISystemCapabilities : ICapabilitiesService;
 	
 	/// <summary>
 	/// Implements the message handling loop for an agent. Runs asynchronously until disposed.
@@ -53,13 +58,41 @@ namespace HordeAgent.Services
 			_tracer = tracer;
 			_logger = logger;
 		}
-
+		
+		/// <inheritdoc/>
+		public async Task<RpcAgentCapabilities> GetCapabilitiesAsync(DirectoryReference? workingDir)
+		{
+			const int MaxAttempts = 5;
+			const int RetryDelayMs = 5000;
+			
+			for (int attempt = 0; attempt <= MaxAttempts; attempt++)
+			{
+				try
+				{
+					return await GetCapabilitiesWithTimeoutMonitoringAsync(workingDir);
+				}
+				catch (Exception ex)
+				{
+					if (attempt >= MaxAttempts)
+					{
+						_logger.LogError("GetCapabilities failed {Attempts} of {MaxAttempts} attempts. Giving up.", attempt, MaxAttempts);
+						throw;
+					}
+					
+					_logger.LogWarning("GetCapabilities failed: {Message}. Waiting {DelayMs} ms before trying again...", ex.Message, RetryDelayMs);
+					await Task.Delay(RetryDelayMs);
+				}
+			}
+			
+			throw new InvalidOperationException("Unexpected code path");
+		}
+		
 		/// <summary>
 		/// Gets the hardware capabilities of this worker
 		/// </summary>
 		/// <param name="workingDir">Working directory for the agent</param>
 		/// <returns>Worker object for advertising to the server</returns>
-		public async Task<RpcAgentCapabilities> GetCapabilitiesAsync(DirectoryReference? workingDir)
+		public async Task<RpcAgentCapabilities> GetCapabilitiesWithTimeoutMonitoringAsync(DirectoryReference? workingDir)
 		{
 			try
 			{
@@ -70,7 +103,7 @@ namespace HordeAgent.Services
 				while (!task.IsCompleted)
 				{
 					Task delayTask = Task.Delay(TimeSpan.FromSeconds(30.0));
-					if (Task.WhenAny(task, delayTask) == delayTask)
+					if (await Task.WhenAny(task, delayTask) == delayTask)
 					{
 						_logger.LogWarning("GetCapabilitiesInternalAsync() has been running for {Time}", timer.Elapsed);
 					}
@@ -98,135 +131,15 @@ namespace HordeAgent.Services
 
 			if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
 			{
-				using TelemetrySpan winSpan = _tracer.StartActiveSpan("GetWindowsCapabilities");
-				capabilities.Properties.Add($"{KnownPropertyNames.Platform}=Win64");
-				capabilities.Properties.Add($"{KnownPropertyNames.PlatformGroup}=Windows");
-				capabilities.Properties.Add($"{KnownPropertyNames.PlatformGroup}=Microsoft");
-				capabilities.Properties.Add($"{KnownPropertyNames.PlatformGroup}=Desktop");
-
-				capabilities.Properties.Add($"{KnownPropertyNames.OsFamily}=Windows");
-				capabilities.Properties.Add($"{KnownPropertyNames.OsFamilyCompatibility}=Windows");
-
-				// WMI doesn't work currently on ARM64, due to reliance on a NET Framework assembly.
-				using (CimSession session = CimSession.Create(null))
+				// This should be injected as ISystemCapabilities but as failing WMI/CIM lookups must be addressed,
+				// WindowsCapabilities is manually initialized for now.
+				WindowsCapabilities winSystemCaps = new (_settings, _logger, _tracer);
+				RpcAgentCapabilities winCaps = await winSystemCaps.GetCapabilitiesAsync(workingDir);
+				capabilities.Properties.AddRange(winCaps.Properties);
+				foreach (KeyValuePair<string, int> entry in winCaps.Resources)
 				{
-					const string QueryNamespace = @"root\cimv2";
-					const string QueryDialect = "WQL";
-					
-					{
-						// Add OS info
-						using TelemetrySpan _ = _tracer.StartActiveSpan("GetOsInfo");
-						foreach (CimInstance instance in session.QueryInstances(QueryNamespace, QueryDialect, "select * from Win32_OperatingSystem"))
-						{
-							foreach (CimProperty property in instance.CimInstanceProperties)
-							{
-								string name = property.Name;
-								if (name.Equals("Caption", StringComparison.OrdinalIgnoreCase))
-								{
-									capabilities.Properties.Add($"OSDistribution={property.Value}");
-								}
-								else if (name.Equals("Version", StringComparison.OrdinalIgnoreCase))
-								{
-									capabilities.Properties.Add($"OSKernelVersion={property.Value}");
-								}
-							}
-						}
-					}
-					
-					{
-						// Add CPU info
-						using TelemetrySpan _ = _tracer.StartActiveSpan("GetCpuInfo");
-						Dictionary<string, int> cpuNameToCount = new ();
-						int totalPhysicalCores = 0;
-						int totalEnabledPhysicalCores = 0;
-						int totalLogicalCores = 0;
-						
-						foreach (CimInstance instance in session.QueryInstances(QueryNamespace, QueryDialect, "select * from Win32_Processor"))
-						{
-							foreach (CimProperty property in instance.CimInstanceProperties)
-							{
-								switch (property.Name.ToUpperInvariant())
-								{
-									case "NAME":
-										{
-											string cpuName = property.Value.ToString() ?? String.Empty;
-											cpuNameToCount.TryGetValue(cpuName, out int count);
-											cpuNameToCount[cpuName] = count + 1;
-											break;
-										}
-									case "NUMBEROFCORES" when property.Value is uint c: totalPhysicalCores += (int)c; break;
-									case "NUMBEROFENABLEDCORE" when property.Value is uint c: totalEnabledPhysicalCores += (int)c; break;
-								}
-							}
-						}
-						
-						AddCpuInfo(capabilities, cpuNameToCount, totalLogicalCores, Math.Min(totalEnabledPhysicalCores, totalPhysicalCores));
-					}
-					
-					{
-						// Add RAM info
-						using TelemetrySpan _ = _tracer.StartActiveSpan("GetRamInfo");
-						ulong totalCapacity = 0;
-						foreach (CimInstance instance in session.QueryInstances(QueryNamespace, QueryDialect, "select Capacity from Win32_PhysicalMemory"))
-						{
-							foreach (CimProperty property in instance.CimInstanceProperties)
-							{
-								if (property.Name.Equals("Capacity", StringComparison.OrdinalIgnoreCase) && property.Value is ulong capacity)
-								{
-									totalCapacity += capacity;
-								}
-							}
-						}
-
-						capabilities.Resources.Add(KnownResourceNames.Ram, (int)(totalCapacity / (1024 * 1024 * 1024)));
-					}
-					
-					{
-						// Add GPU info
-						using TelemetrySpan _ = _tracer.StartActiveSpan("GetGpuInfo");
-						int index = 0;
-						foreach (CimInstance instance in session.QueryInstances(QueryNamespace, QueryDialect, "select Name, DriverVersion, AdapterRAM from Win32_VideoController"))
-						{
-							string? name = null;
-							string? driverVersion = null;
-							
-							foreach (CimProperty property in instance.CimInstanceProperties)
-							{
-								if (property.Name.Equals("Name", StringComparison.OrdinalIgnoreCase))
-								{
-									name = property.Value.ToString();
-								}
-								else if (property.Name.Equals("DriverVersion", StringComparison.OrdinalIgnoreCase))
-								{
-									driverVersion = property.Value.ToString();
-								}
-							}
-							
-							if (name != null)
-							{
-								string prefix = $"GPU-{++index}";
-								capabilities.Properties.Add($"{prefix}-Name={name}");
-								
-								if (driverVersion != null)
-								{
-									capabilities.Properties.Add($"{prefix}-DriverVersion={driverVersion}");
-								}
-							}
-						}
-					}
+					capabilities.Resources[entry.Key] = entry.Value;
 				}
-
-				// Add EC2 properties if needed
-				if (_settings.CurrentValue.EnableAwsEc2Support)
-				{
-					await AddAwsPropertiesAsync(capabilities.Properties, logger);
-				}
-
-				// Add session information
-				capabilities.Properties.Add($"User={Environment.UserName}");
-				capabilities.Properties.Add($"Domain={Environment.UserDomainName}");
-				capabilities.Properties.Add($"Interactive={Environment.UserInteractive}");
-				capabilities.Properties.Add($"Elevated={IsUserAdministrator()}");
 			}
 			else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
 			{
@@ -238,12 +151,6 @@ namespace HordeAgent.Services
 
 				capabilities.Properties.Add($"{KnownPropertyNames.OsFamily}=Linux");
 				capabilities.Properties.Add($"{KnownPropertyNames.OsFamilyCompatibility}=Linux");
-
-				// Add EC2 properties if needed
-				if (_settings.CurrentValue.EnableAwsEc2Support)
-				{
-					await AddAwsPropertiesAsync(capabilities.Properties, logger);
-				}
 				
 				if (_settings.CurrentValue.WineExecutablePath != null)
 				{
@@ -265,10 +172,10 @@ namespace HordeAgent.Services
 					}
 
 					Dictionary<string, int> nameToCount = new Dictionary<string, int>(StringComparer.Ordinal);
-					foreach (string cpuName in cpuNames.Values)
+					foreach (string cpuNameTemp in cpuNames.Values)
 					{
-						nameToCount.TryGetValue(cpuName, out int count);
-						nameToCount[cpuName] = count + 1;
+						nameToCount.TryGetValue(cpuNameTemp, out int count);
+						nameToCount[cpuNameTemp] = count + 1;
 					}
 
 					HashSet<string> logicalCores = new HashSet<string>();
@@ -284,8 +191,9 @@ namespace HordeAgent.Services
 							physicalCores.Add(physicalCoreId);
 						}
 					}
-
-					AddCpuInfo(capabilities, nameToCount, logicalCores.Count, physicalCores.Count);
+					
+					string cpuName = cpuNames.Values.FirstOrDefault() ?? "Unknown CPU";
+					AddCpuInfo(_settings.CurrentValue, capabilities, cpuName, logicalCores.Count, physicalCores.Count);
 				}
 
 				// Parse the RAM info
@@ -296,7 +204,9 @@ namespace HordeAgent.Services
 					if (match.Success)
 					{
 						long totalCapacity = Int64.Parse(match.Groups[1].Value) * 1024;
-						capabilities.Resources.Add(KnownResourceNames.Ram, (int)(totalCapacity / (1024 * 1024 * 1024)));
+						int ramGb = (int)(totalCapacity / (1024 * 1024 * 1024));
+						capabilities.Resources.Add(KnownResourceNames.Ram, ramGb);
+						capabilities.Properties.Add($"{KnownResourceNames.Ram}={ramGb}");
 					}
 				}
 
@@ -350,12 +260,37 @@ namespace HordeAgent.Services
 						capabilities.Properties.Add((cpuPackagesNode.InnerText != "1") ? $"CPU={cpuPackagesNode.InnerText} x {cpuTypeNode.InnerText} @ {cpuSpeedNode.InnerText}" : $"CPU={cpuTypeNode.InnerText} @ {cpuSpeedNode.InnerText}");
 					}
 
-					capabilities.Resources.Add(KnownResourceNames.LogicalCores, Environment.ProcessorCount);
-
-					XmlNode? cpuCountNode = hardwareNode.SelectSingleNode("key[. = 'number_processors']/following-sibling::integer");
-					if (cpuCountNode != null)
+					int numLogicalCores = Environment.ProcessorCount;
+					if (_settings.CurrentValue.CpuCount is > 0)
 					{
-						capabilities.Properties.Add($"PhysicalCores={cpuCountNode.InnerText}");
+						numLogicalCores = Math.Min(numLogicalCores, _settings.CurrentValue.CpuCount.Value);
+					}
+					numLogicalCores = (int)(numLogicalCores * _settings.CurrentValue.CpuMultiplier);
+					capabilities.Resources.Add(KnownResourceNames.LogicalCores, numLogicalCores);
+
+					if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
+					{
+						XmlNode? cpuCountNode = hardwareNode.SelectSingleNode("key[. = 'number_processors']/following-sibling::string");
+						if (cpuCountNode != null)
+						{
+							string[] parts = cpuCountNode.InnerText.Split([':'], StringSplitOptions.RemoveEmptyEntries);
+							if (parts.Length == 3)
+							{
+								if (Int32.TryParse(parts[1], out int performanceCores) && Int32.TryParse(parts[2], out int efficiencyCores))
+								{
+									capabilities.Properties.Add($"PhysicalCores={performanceCores}");
+									capabilities.Properties.Add($"EfficiencyCores={efficiencyCores}");
+								}
+							}
+						}
+					}
+					else
+					{
+						XmlNode? cpuCountNode = hardwareNode.SelectSingleNode("key[. = 'number_processors']/following-sibling::integer");
+						if (cpuCountNode != null)
+						{
+							capabilities.Properties.Add($"PhysicalCores={cpuCountNode.InnerText}");
+						}
 					}
 
 					XmlNode? memoryNode = hardwareNode.SelectSingleNode("key[. = 'physical_memory']/following-sibling::string");
@@ -365,6 +300,7 @@ namespace HordeAgent.Services
 						if (parts.Length == 2 && parts[1] == "GB" && Int32.TryParse(parts[0], out int ramGb))
 						{
 							capabilities.Resources.Add(KnownResourceNames.Ram, ramGb);
+							capabilities.Properties.Add($"{KnownResourceNames.Ram}={ramGb}");
 						}
 					}
 				}
@@ -384,6 +320,12 @@ namespace HordeAgent.Services
 						capabilities.Properties.Add($"OSKernelVersion={kernelVersionNode.InnerText}");
 					}
 				}
+			}
+			
+			// Add EC2 properties if needed
+			if (_settings.CurrentValue.EnableAwsEc2Support)
+			{
+				await AddAwsPropertiesAsync(capabilities.Properties, logger);
 			}
 
 			// Get the IP addresses
@@ -483,12 +425,17 @@ namespace HordeAgent.Services
 			capabilities.Properties.Add($"ProcessArch={RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}");
 			capabilities.Properties.Add($"OsArch={RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}");
 #pragma warning restore CA1308
+			
+			if (VersionInfo.ToolId != null)
+			{
+				capabilities.Properties.Add($"{KnownPropertyNames.ToolId}={VersionInfo.ToolId}");
+			}
 
 			// Add any additional properties from the config file
 			capabilities.Properties.AddRange(_settings.CurrentValue.Properties.Select(kvp => $"{kvp.Key}={kvp.Value}"));
 			return capabilities;
 		}
-
+		
 		/// <summary>
 		/// Determine if the current user is a running with elevated permissions on Windows (UAC)
 		/// </summary>
@@ -501,11 +448,9 @@ namespace HordeAgent.Services
 
 			try
 			{
-				using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-				{
-					WindowsPrincipal principal = new WindowsPrincipal(identity);
-					return principal.IsInRole(WindowsBuiltInRole.Administrator);
-				}
+				using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+				WindowsPrincipal principal = new (identity);
+				return principal.IsInRole(WindowsBuiltInRole.Administrator);
 			}
 			catch
 			{
@@ -543,22 +488,26 @@ namespace HordeAgent.Services
 			}
 		}
 
-		static void AddCpuInfo(RpcAgentCapabilities capabilities, Dictionary<string, int> nameToCount, int numLogicalCores, int numPhysicalCores)
+		public static void AddCpuInfo(AgentSettings settings, RpcAgentCapabilities capabilities, string cpuName, int numLogicalCores, int numPhysicalCores)
 		{
-			if (nameToCount.Count > 0)
+			capabilities.Properties.Add($"CPU={cpuName}");
+
+			// Agent settings can artificially limit number of available cores
+			if (settings.CpuCount is > 0)
 			{
-				capabilities.Properties.Add("CPU=" + String.Join(", ", nameToCount.Select(x => (x.Value > 1) ? $"{x.Key} x {x.Value}" : x.Key)));
+				numLogicalCores = Math.Min(numLogicalCores, settings.CpuCount.Value);
 			}
+			numLogicalCores = (int)(numLogicalCores * settings.CpuMultiplier);
 
 			if (numLogicalCores > 0)
 			{
-				capabilities.Resources.Add("LogicalCores", numLogicalCores);
-				capabilities.Properties.Add($"LogicalCores={numLogicalCores}");
+				capabilities.Resources.Add(KnownResourceNames.LogicalCores, numLogicalCores);
+				capabilities.Properties.Add($"{KnownResourceNames.LogicalCores}={numLogicalCores}");
 			}
 
 			if (numPhysicalCores > 0)
 			{
-				capabilities.Properties.Add($"PhysicalCores={numPhysicalCores}");
+				capabilities.Properties.Add($"{KnownResourceNames.PhysicalCores}={numPhysicalCores}");
 			}
 		}
 

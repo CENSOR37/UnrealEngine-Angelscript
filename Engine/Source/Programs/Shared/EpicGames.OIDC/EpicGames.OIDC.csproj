@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
+  <Import Project="..\UnrealEngine.csproj.props" />
+  
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <RootNamespace>EpicGames.OIDC</RootNamespace>
@@ -12,6 +13,7 @@
     <Configurations>Debug;Release;Development;Analyze</Configurations>
     <Deterministic>true</Deterministic>
     <RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">

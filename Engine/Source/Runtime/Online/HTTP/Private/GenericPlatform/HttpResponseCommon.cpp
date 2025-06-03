@@ -4,7 +4,6 @@
 #include "GenericPlatform/HttpRequestCommon.h"
 #include "GenericPlatform/GenericPlatformHttp.h"
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FHttpResponseCommon::FHttpResponseCommon(const FHttpRequestCommon& HttpRequest)
 	: URL(HttpRequest.GetURL())
 	, EffectiveURL(HttpRequest.GetEffectiveURL())
@@ -23,7 +22,7 @@ FString FHttpResponseCommon::GetURLParameter(const FString& ParameterName) const
 	return ReturnValue;
 }
 
-FString FHttpResponseCommon::GetURL() const
+const FString& FHttpResponseCommon::GetURL() const
 {
 	return URL;
 }
@@ -68,4 +67,8 @@ void FHttpResponseCommon::SetResponseCode(int32 InResponseCode)
 	ResponseCode = InResponseCode;
 }
 
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+FUtf8StringView FHttpResponseCommon::GetContentAsUtf8StringView() const
+{
+	const TArray<uint8>& Payload = GetContent();
+	return FUtf8StringView(reinterpret_cast<const UTF8CHAR*>(Payload.GetData()), Payload.Num());
+}

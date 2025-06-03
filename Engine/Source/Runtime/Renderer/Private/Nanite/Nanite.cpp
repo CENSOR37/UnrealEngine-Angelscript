@@ -12,7 +12,7 @@
 #include "NaniteShading.h"
 #include "VirtualShadowMaps/VirtualShadowMapCacheManager.h"
 
-#define NUM_PRINT_STATS_PASSES 5
+#define NUM_PRINT_STATS_PASSES 6
 
 int32 GNaniteShowStats = 0;
 FAutoConsoleVariableRef CVarNaniteShowStats(
@@ -134,7 +134,14 @@ class FEmitCubemapShadowVS : public FNaniteGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return DoesPlatformSupportNanite(Parameters.Platform);
+		if (DoesPlatformSupportNanite(Parameters.Platform))
+		{
+			FPermutationDomain PermutationVector(Parameters.PermutationId);
+
+			const bool bSupportsVertexShaderLayer = FDataDrivenShaderPlatformInfo::GetSupportsVertexShaderLayer(Parameters.Platform);
+			return (PermutationVector.Get<FUseGeometryShader>() || bSupportsVertexShaderLayer);
+		}
+		return false;
 	}
 
 	static void ModifyCompilationEnvironment( const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment )
@@ -315,9 +322,6 @@ void ListStatFilters(FSceneRenderer* SceneRenderer)
 		// Virtual shadow maps
 		if (bListShadows)
 		{
-			const auto& VirtualShadowMaps = SceneRenderer->SortedShadowsForShadowDepthPass.VirtualShadowMapShadows;
-			const auto& VirtualShadowClipmaps = SceneRenderer->SortedShadowsForShadowDepthPass.VirtualShadowMapClipmaps;
-
 			if (SceneRenderer->VirtualShadowMapArray.GetNumShadowMaps() > 0)
 			{
 				UE_LOG(LogNanite, Warning, TEXT("VirtualShadowMaps"));

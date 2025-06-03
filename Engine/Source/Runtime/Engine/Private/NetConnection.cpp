@@ -94,9 +94,9 @@ static TAutoConsoleVariable<int32> CVarNetPacketOrderMaxMissingPackets(TEXT("net
 static TAutoConsoleVariable<int32> CVarNetPacketOrderMaxCachedPackets(TEXT("net.PacketOrderMaxCachedPackets"), 32,
 	TEXT("(NOTE: Must be power of 2!) The maximum number of packets to cache while waiting for missing packet sequences, before treating missing packets as lost."));
 
-#if !UE_BUILD_SHIPPING
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 static TAutoConsoleVariable<int32> CVarDisableBandwithThrottling(TEXT("net.DisableBandwithThrottling"), 0,
-	TEXT("Forces IsNetReady to always return true. Not available in shipping builds."));
+	TEXT("Forces IsNetReady to always return true. Not available in shipping or test builds."));
 #endif
 
 TAutoConsoleVariable<int32> CVarNetEnableCongestionControl(TEXT("net.EnableCongestionControl"), 0,
@@ -122,6 +122,16 @@ DECLARE_CYCLE_STAT(TEXT("NetConnection SendAcks"), Stat_NetConnectionSendAck, ST
 DECLARE_CYCLE_STAT(TEXT("NetConnection Tick"), Stat_NetConnectionTick, STATGROUP_Net);
 DECLARE_CYCLE_STAT(TEXT("NetConnection ReceivedNak"), Stat_NetConnectionReceivedNak, STATGROUP_Net);
 DECLARE_CYCLE_STAT(TEXT("NetConnection NetConnectionReceivedAcks"), Stat_NetConnectionReceivedAcks, STATGROUP_Net);
+
+namespace NetConnectionHelper
+{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+	bool HasDisabledBandwidthThrottling()
+	{
+		return CVarDisableBandwithThrottling.GetValueOnAnyThread() > 0;
+	}
+#endif
+}
 
 namespace UE::Net::Connection::Private
 {
@@ -255,7 +265,7 @@ namespace UE::Net::Connection::Private
 					UActorChannel::CanSubObjectReplicateToClient(Connection->PlayerController, SubObjectInfo.NetCondition, SubObjectInfo.Key, ConditionMap, *NetConditionGroupManager))
 				{
 					Connection->FlushDormancyForObject(Actor, SubObject);
-					TrackFlushedSubObject(InOutFlushedGuids, SubObject, Connection->Driver->GuidCache);
+					TrackFlushedSubObject(InOutFlushedGuids, SubObject, Connection->Driver->GetNetGuidCache());
 				}
 			}
 		}
@@ -570,7 +580,10 @@ void UNetConnection::InitBase(UNetDriver* InDriver,class FSocket* InSocket, cons
 
 	if (ensure(PackageMapClient != nullptr))
 	{
+		// We access GuidCache directly here to not trigger ensure when running iris.
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		PackageMapClient->Initialize(this, Driver->GuidCache);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		PackageMap = PackageMapClient;
 	}
 
@@ -670,7 +683,7 @@ void UNetConnection::InitConnection(UNetDriver* InDriver, EConnectionState InSta
 
 	// Create package map.
 	auto PackageMapClient = NewObject<UPackageMapClient>(this);
-	PackageMapClient->Initialize(this, Driver->GuidCache);
+	PackageMapClient->Initialize(this, Driver->GetNetGuidCache());
 	PackageMap = PackageMapClient;
 
 	UE_NET_TRACE_CONNECTION_CREATED(NetTraceId, GetConnectionHandle().GetParentConnectionId());
@@ -1012,6 +1025,16 @@ void UNetConnection::Serialize( FArchive& Ar )
 	}
 }
 
+uint32 UNetConnection::GetClientHandshakeId() const
+{
+	return ClientHandshakeId;
+}
+
+void UNetConnection::SetClientHandshakeId(uint32 InClientHandshakeId)
+{
+	ClientHandshakeId = InClientHandshakeId;
+}
+
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 EConnectionState const UNetConnection::GetConnectionState() const
 {
@@ -1031,17 +1054,13 @@ const TCHAR* LexToString(const EConnectionState Value)
 	{
 	case EConnectionState::USOCK_Closed:
 		return TEXT("Closed");
-		break;
 	case EConnectionState::USOCK_Open:
 		return TEXT("Open");
-		break;
 	case EConnectionState::USOCK_Pending:
 		return TEXT("Pending");
-		break;
 	case EConnectionState::USOCK_Invalid:
 	default:
 		return TEXT("Invalid");
-		break;
 	}
 }
 
@@ -1951,7 +1970,7 @@ void UNetConnection::ValidateSendBuffer()
 {
 	if ( SendBuffer.IsError() )
 	{
-		UE_LOG( LogNetTraffic, Fatal, TEXT( "UNetConnection::ValidateSendBuffer: Out.IsError() == true. NumBits: %i, NumBytes: %i, MaxBits: %i" ), SendBuffer.GetNumBits(), SendBuffer.GetNumBytes(), SendBuffer.GetMaxBits() );
+		UE_LOG( LogNetTraffic, Fatal, TEXT( "UNetConnection::ValidateSendBuffer: Out.IsError() == true. NumBits: %" INT64_FMT ", NumBytes: %" INT64_FMT ", MaxBits: %" INT64_FMT ), SendBuffer.GetNumBits(), SendBuffer.GetNumBytes(), SendBuffer.GetMaxBits() );
 	}
 }
 
@@ -2540,23 +2559,30 @@ bool UNetConnection::ShouldDropOutgoingPacketForLossSimulation(int64 NumBits) co
 }
 #endif
 
-int32 UNetConnection::IsNetReady(bool Saturate)
+int32 UNetConnection::IsNetReady(bool bSaturate)
 {
-	if (IsReplay())
+	if (!IsReplay() && bSaturate)
 	{
-		return 1;
-	}
-
-	// Return whether we can send more data without saturation the connection.
-	if (Saturate)
-	{
+		// Note that this doesn't immediately saturate, but instead forces the buffer to be on the threshold of being saturated.
+		// So IsNetReady will be true but the next serialized bit will make it go over the limit and then IsNetReady will return false
+		// Due to this confusion between name and effect it was removed as an option.
 		QueuedBits = -SendBuffer.GetNumBits();
 	}
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	if (CVarDisableBandwithThrottling.GetValueOnAnyThread() > 0)
+	return (int32)IsNetReady();
+}
+
+bool UNetConnection::IsNetReady() const
+{
+	if (IsReplay())
 	{
-		return 1;
+		return true;
+	}
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+	if (NetConnectionHelper::HasDisabledBandwidthThrottling())
+	{
+		return true;
 	}
 #endif
 
@@ -2687,7 +2713,7 @@ void UNetConnection::WritePacketHeader(FBitWriter& Writer)
 	bool bWroteHeader = PacketNotify.WriteHeader(Writer, bIsHeaderUpdate);
 
 #if !UE_BUILD_SHIPPING
-	checkf(Writer.GetNumBits() <= MAX_PACKET_RELIABLE_SEQUENCE_HEADER_BITS, TEXT("WritePacketHeader exceeded the max allowed bits. Wrote %d. Max %d"), Writer.GetNumBits(), MAX_PACKET_RELIABLE_SEQUENCE_HEADER_BITS);
+	checkf(Writer.GetNumBits() <= MAX_PACKET_RELIABLE_SEQUENCE_HEADER_BITS, TEXT("WritePacketHeader exceeded the max allowed bits. Wrote %" INT64_FMT ". Max %d"), Writer.GetNumBits(), MAX_PACKET_RELIABLE_SEQUENCE_HEADER_BITS);
 #endif
 
 	// Jump back to where we came from.
@@ -2721,7 +2747,7 @@ void UNetConnection::WriteDummyPacketInfo(FBitWriter& Writer)
 		Writer.SerializeBits(&DummyJitterClockTime, NetConnectionHelper::NumBitsForJitterClockTimeInHeader);
 
 #if !UE_BUILD_SHIPPING
-		checkf(Writer.GetNumBits() - BitsWrittenPrePacketInfo == (1 + NetConnectionHelper::NumBitsForJitterClockTimeInHeader), TEXT("WriteDummyPacketInfo did not write the expected nb of bits: Wrote %d, Expected %d"),
+		checkf(Writer.GetNumBits() - BitsWrittenPrePacketInfo == (1 + NetConnectionHelper::NumBitsForJitterClockTimeInHeader), TEXT("WriteDummyPacketInfo did not write the expected nb of bits: Wrote %" INT64_FMT ", Expected %d"),
 			   Writer.GetNumBits() - BitsWrittenPrePacketInfo, (1 + NetConnectionHelper::NumBitsForJitterClockTimeInHeader));
 #endif
 
@@ -2738,7 +2764,7 @@ void UNetConnection::WriteDummyPacketInfo(FBitWriter& Writer)
 	bSendBufferHasDummyPacketInfo = bHasPacketInfoPayload;
 
 #if !UE_BUILD_SHIPPING
-	checkf(Writer.GetNumBits() - BitsWrittenPrePacketInfo <= MAX_PACKET_INFO_HEADER_BITS, TEXT("WriteDummyPacketInfo exceeded the max allowed bits. Wrote %d. Max %d"), Writer.GetNumBits() - BitsWrittenPrePacketInfo, MAX_PACKET_INFO_HEADER_BITS);
+	checkf(Writer.GetNumBits() - BitsWrittenPrePacketInfo <= MAX_PACKET_INFO_HEADER_BITS, TEXT("WriteDummyPacketInfo exceeded the max allowed bits. Wrote %" INT64_FMT ". Max %d"), Writer.GetNumBits() - BitsWrittenPrePacketInfo, MAX_PACKET_INFO_HEADER_BITS);
 #endif
 }
 
@@ -2784,7 +2810,7 @@ void UNetConnection::WriteFinalPacketInfo(FBitWriter& Writer, const double Packe
 		Writer.SerializeInt(ClockTimeMilliseconds, UE::Net::Connection::Private::MaxJitterClockTimeValue + 1);
 
 #if !UE_BUILD_SHIPPING
-		checkf(Writer.GetNumBits() - BitsWrittenPreJitterClock == NetConnectionHelper::NumBitsForJitterClockTimeInHeader, TEXT("WriteFinalPacketInfo did not write the expected nb of bits: Wrote %d, Expected %d"),
+		checkf(Writer.GetNumBits() - BitsWrittenPreJitterClock == NetConnectionHelper::NumBitsForJitterClockTimeInHeader, TEXT("WriteFinalPacketInfo did not write the expected nb of bits: Wrote %" INT64_FMT ", Expected %d"),
 			   Writer.GetNumBits() - BitsWrittenPreJitterClock, NetConnectionHelper::NumBitsForJitterClockTimeInHeader);
 #endif
 
@@ -2896,7 +2922,12 @@ bool UNetConnection::ReadPacketInfo(FBitReader& Reader, bool bHasPacketInfoPaylo
 
 		if (PlayerController)
 		{
-			PlayerController->UpdatePing(NewLag);
+			// PlayerController is valid and local (as opposed to currently loaned out)
+			UE_CLOG(PlayerController.IsRemote(), LogNet, Warning, TEXT("%hs: PlayerController is unexpectedly a RemoteObject"), __func__);
+			if (!PlayerController.IsRemote())
+			{
+				PlayerController->UpdatePing(NewLag);
+			}
 		}
 
 		if (NetPing.IsValid())
@@ -3060,7 +3091,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 				if (((Reader.GetPosBits() - BitsReadPreJitterClock) != NetConnectionHelper::NumBitsForJitterClockTimeInHeader) &&
 					((CurrentReceiveTimeInS - LastJitterLogTime) > 5.0))
 				{
-					UE_LOG(LogNet, Warning, TEXT("JitterClockTime did not read the expected nb of bits. Read %d, Expected %d"),
+					UE_LOG(LogNet, Warning, TEXT("JitterClockTime did not read the expected nb of bits. Read %" INT64_FMT ", Expected %d"),
 							Reader.GetPosBits() - BitsReadPreJitterClock, NetConnectionHelper::NumBitsForJitterClockTimeInHeader);
 
 					LastJitterLogTime = CurrentReceiveTimeInS;
@@ -3500,7 +3531,6 @@ void UNetConnection::DispatchPacket( FBitReader& Reader, int32 PacketId, bool& b
 					case CHTYPE_Actor:
 						Bunch.ChName = NAME_Actor;
 						break;
-					break;
 				}
 			}
 			else
@@ -3570,7 +3600,7 @@ void UNetConnection::DispatchPacket( FBitReader& Reader, int32 PacketId, bool& b
 			if (Reader.IsError())
 			{
 				// Bunch claims it's larger than the enclosing packet.
-				UE_LOG(LogNet, Warning, TEXT("Bunch data overflowed (%i %i+%i/%i)"), IncomingStartPos, HeaderPos, BunchDataBits,
+				UE_LOG(LogNet, Warning, TEXT("Bunch data overflowed (%i %i+%i/%" INT64_FMT ")"), IncomingStartPos, HeaderPos, BunchDataBits,
 						Reader.GetNumBits());
 
 				HandleNetResultOrClose(ENetCloseResult::BunchDataOverflow);
@@ -3698,7 +3728,7 @@ void UNetConnection::DispatchPacket( FBitReader& Reader, int32 PacketId, bool& b
 								FNetworkGUID ActorGUID = IgnoringChannels.FindAndRemoveChecked(Bunch.ChIndex);
 								if (ActorGUID.IsStatic())
 								{
-									UObject* FoundObject = Driver->GuidCache->GetObjectFromNetGUID(ActorGUID, false);
+									UObject* FoundObject = Driver->GetNetGuidCache()->GetObjectFromNetGUID(ActorGUID, false);
 									if (AActor* StaticActor = Cast<AActor>(FoundObject))
 									{
 										DestroyIgnoredActor(StaticActor);
@@ -4327,7 +4357,7 @@ int32 UNetConnection::SendRawBunch(FOutBunch& Bunch, bool InAllowMerge, const FN
 	// Track channels that wrote data to this packet.
 	FChannelRecordImpl::PushChannelRecord(ChannelRecord, Bunch.PacketId, Bunch.ChIndex);
 
-	UE_LOG(LogNetTraffic, Verbose, TEXT("UNetConnection::SendRawBunch. ChIndex: %d. Bits: %d. PacketId: %d"), Bunch.ChIndex, Bunch.GetNumBits(), Bunch.PacketId);
+	UE_LOG(LogNetTraffic, Verbose, TEXT("UNetConnection::SendRawBunch. ChIndex: %d. Bits: %" INT64_FMT ". PacketId: %d"), Bunch.ChIndex, Bunch.GetNumBits(), Bunch.PacketId);
 
 	if (PackageMap && (Bunch.bHasPackageMapExports || Bunch.bPartialCustomExportsFinal))
 	{
@@ -4802,7 +4832,7 @@ void UNetConnection::Tick(float DeltaSeconds)
 	// Update queued byte count.
 	// this should be at the end so that the cap is applied *after* sending (and adjusting QueuedBytes for) any remaining data for this tick
 
-	SaturationAnalytics.TrackFrame(!IsNetReady(false));
+	SaturationAnalytics.TrackFrame(!IsNetReady());
 
 	if (!IsReplay())
 	{
@@ -4911,10 +4941,17 @@ void UNetConnection::HandleClientPlayer( APlayerController *PC, UNetConnection* 
 
 	// Hook up the Viewport to the new player actor.
 	ULocalPlayer*	LocalPlayer = NULL;
-	if (FLocalPlayerIterator It(GEngine, Driver->GetWorld()); It)
+	if (GetLocalPlayerFunction())
 	{
-		LocalPlayer = *It;
-	} 
+		LocalPlayer = GetLocalPlayerFunction()(NetConnection, PC);
+	}
+	else
+	{
+		if (FLocalPlayerIterator It(GEngine, Driver->GetWorld()); It)
+		{
+			LocalPlayer = *It;
+		}
+	}
 
 	// Detach old player if it's in the same level.
 	check(LocalPlayer);
@@ -4947,6 +4984,7 @@ void UNetConnection::HandleClientPlayer( APlayerController *PC, UNetConnection* 
 	UE_LOG(LogNet, Verbose, TEXT("%s setplayer %s"),*PC->GetName(),*LocalPlayer->GetName());
 	LastReceiveTime = Driver->GetElapsedTime();
 	SetConnectionState(EConnectionState::USOCK_Open);
+	SetClientHandshakeId(PC->GetClientHandshakeId());
 	PlayerController = PC;
 	OwningActor = PC;
 
@@ -4994,20 +5032,29 @@ void UNetConnection::HandleClientPlayer( APlayerController *PC, UNetConnection* 
 		}
 	}
 
+	NetConnection->GetOnConnectionOpened().Broadcast(this, PC, NetConnection);
+	
 	NotifyConnectionUpdated();
 }
 
 void UChildConnection::HandleClientPlayer(APlayerController* PC, UNetConnection* NetConnection)
 {
-	// find the first player that doesn't already have a connection
 	ULocalPlayer* NewPlayer = NULL;
-	uint8 CurrentIndex = 0;
-	for (FLocalPlayerIterator It(GEngine, Driver->GetWorld()); It; ++It, CurrentIndex++)
+	if (NetConnection->GetLocalPlayerFunction())
 	{
-		if (CurrentIndex == PC->NetPlayerIndex)
+		NewPlayer = NetConnection->GetLocalPlayerFunction()(NetConnection, PC);
+	}
+	else
+	{
+		// find the first player that doesn't already have a connection
+		uint8 CurrentIndex = 0;
+		for (FLocalPlayerIterator It(GEngine, Driver->GetWorld()); It; ++It, CurrentIndex++)
 		{
-			NewPlayer = *It;
-			break;
+			if (CurrentIndex == PC->NetPlayerIndex)
+			{
+				NewPlayer = *It;
+				break;
+			}
 		}
 	}
 
@@ -5063,6 +5110,9 @@ void UChildConnection::HandleClientPlayer(APlayerController* PC, UNetConnection*
 	UE_LOG(LogNet, Verbose, TEXT("%s setplayer %s"), *PC->GetName(), *NewPlayer->GetName());
 	PlayerController = PC;
 	OwningActor = PC;
+	SetClientHandshakeId(PC->GetClientHandshakeId());
+
+	NetConnection->GetOnConnectionOpened().Broadcast(this, PC, NetConnection);
 
 	NotifyConnectionUpdated();
 }
@@ -5074,6 +5124,16 @@ void UNetConnection::UpdatePacketSimulationSettings(void)
 	PacketSimulationSettings = Driver->PacketSimulationSettings;
 }
 #endif
+
+void UNetConnection::SetLocalPlayerFunction(TFunction<ULocalPlayer*(UNetConnection*, APlayerController*)> InPlayerConnectionFunction)
+{
+	PlayerConnectionFunction = InPlayerConnectionFunction;
+}
+
+TFunction<ULocalPlayer*(UNetConnection*, APlayerController*)> UNetConnection::GetLocalPlayerFunction()
+{
+	return PlayerConnectionFunction;
+}
 
 /**
  * Called to determine if a voice packet should be replicated to this
@@ -5243,7 +5303,7 @@ void UNetConnection::FlushDormancy(AActor* Actor)
 					UActorChannel::CanSubObjectReplicateToClient(PlayerController, RepComponentInfo.NetCondition, RepComponentInfo.Key, ConditionMap, *NetConditionGroupManager))
 				{
 					FlushDormancyForObject(Actor, ActorComp);
-					TrackFlushedSubObject(FlushedGuids, ActorComp, Driver->GuidCache);
+					TrackFlushedSubObject(FlushedGuids, ActorComp, Driver->GetNetGuidCache());
 
 					if (bEnableFlushDormantSubObjects)
 					{

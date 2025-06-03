@@ -155,6 +155,41 @@ namespace Interchange
 					}
 				}
 
+				namespace RotateAboutAxis
+				{
+					const FName Name = TEXT("RotateAboutAxis");
+
+					namespace Attributes
+					{
+						const FName Period = TEXT("Period");
+					}
+
+					namespace Inputs
+					{
+						const FName NormalizedRotationAxis = TEXT("NormalizedRotationAxis");
+						const FName RotationAngle = TEXT("RotationAngle");
+						const FName PivotPoint = TEXT("PivotPoint");
+						const FName Position = TEXT("Position");
+					}
+				}
+
+				namespace Switch
+				{
+					const FName Name = TEXT("Switch");
+
+					namespace Inputs
+					{
+						const FName Value = TEXT("SwitchValue");
+						const FName Default = TEXT("SwitchDefault");
+						const FName InputName = TEXT("SwitchInputName"); // The caller should concatenate this input with an index to get the InputName in the array of the MaterialExpressionSwitch
+					}
+
+					namespace Attributes
+					{
+						const FName InputCount = TEXT("SwitchInputCount"); // Used to know the number of inputs in the Switch
+					}
+				}
+
 				namespace Swizzle
 				{
 					const FName Name = TEXT("MaterialXSwizzle");
@@ -274,6 +309,37 @@ namespace Interchange
 					}
 				}
 
+				namespace Trigonometry
+				{
+					namespace Inputs
+					{
+						const FName Input = TEXT("Input");
+					}
+
+					namespace Attributes
+					{
+						const FName Period = TEXT("Period");
+					}
+				}
+
+				namespace Cosine
+				{
+					const FName Name = TEXT("Cosine");
+					using namespace Trigonometry;
+				}
+
+				namespace Sine
+				{
+					const FName Name = TEXT("Sine");
+					using namespace Trigonometry;
+				}
+
+				namespace Tangent
+				{
+					const FName Name = TEXT("Tangent");
+					using namespace Trigonometry;
+				}
+
 				namespace VectorNoise
 				{
 
@@ -322,6 +388,38 @@ namespace Interchange
 					namespace Attributes
 					{
 						const FName DefaultValue = TEXT("DefaultValue");
+					}
+				}
+
+				namespace SlabBSDF
+				{
+					const FName Name = TEXT("SubstrateSlabBSDF");
+
+					namespace Attributes
+					{
+						const FName SpecularProfile = TEXT("SpecularProfile");
+					}
+
+					namespace Inputs
+					{
+						const FName DiffuseAlbedo = TEXT("DiffuseAlbedo");
+						const FName F0 = TEXT("F0");
+						const FName F90 = TEXT("F90");
+						const FName Roughness = TEXT("Roughness");
+						const FName Anisotropy = TEXT("Anisotropy");
+						const FName Normal = TEXT("Normal");
+						const FName Tangent = TEXT("Tangent");
+						const FName SSSMFP = TEXT("SSSMFP");
+						const FName SSSMFPScale = TEXT("SSSMFPScale");
+						const FName SSSPhaseAnisotropy = TEXT("SSSPhaseAnisotropy");
+						const FName EmissiveColor = TEXT("EmissiveColor");
+						const FName SecondRoughness = TEXT("SecondRoughness");
+						const FName SecondRoughnessWeight = TEXT("SecondRoughnessWeight");
+						const FName FuzzRoughness = TEXT("FuzzRoughness");
+						const FName FuzzAmount = TEXT("FuzzAmount");
+						const FName FuzzColor = TEXT("FuzzColor");
+						const FName GlintValue = TEXT("GlintValue");
+						const FName GlintUV = TEXT("GlintUV");
 					}
 				}
 			}
@@ -649,6 +747,8 @@ namespace Interchange
 
 		namespace SubstrateMaterial
 		{
+			const FName SpecularProfile = TEXT("SpecularProfile"); // Used by MaterialInstances otherwise look at SubstrateSlabBSDF
+
 			namespace Parameters
 			{
 				const FName FrontMaterial = TEXT("Front Material");
@@ -656,6 +756,14 @@ namespace Interchange
 				const FName Displacement = TEXT("Displacement");
 				const FName Occlusion = TEXT("Occlusion");
 			}			
+		}
+
+		namespace Factory
+		{
+			namespace Expression
+			{
+				const FName Path = TEXT("MaterialExpressionPath"); // Attribute used by the factory to store the path of a UMaterialExpression
+			}
 		}
 	}
 }

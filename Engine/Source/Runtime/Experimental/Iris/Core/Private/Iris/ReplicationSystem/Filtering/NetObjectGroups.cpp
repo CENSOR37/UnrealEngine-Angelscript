@@ -109,7 +109,7 @@ FNetObjectGroupHandle FNetObjectGroups::CreateGroup(FName InGroupName)
 	
 	const uint32 Index = (uint32)Groups.Emplace(FNetObjectGroup{.GroupName = InGroupName, .GroupId = NewGroupId});
 
-	UE_LOG(LogIrisGroup, Log, TEXT("Created GroupHandle named: %s Index: %u Id: %u"), *InGroupName.ToString(), Index, NewGroupId);
+	UE_LOG(LogIrisGroup, Verbose, TEXT("Created GroupHandle named: %s Index: %u Id: %u"), *InGroupName.ToString(), Index, NewGroupId);
 
 	FNetObjectGroupHandle GroupHandle;
 	GroupHandle.Index = static_cast<FNetObjectGroupHandle::FGroupIndexType>(Index);
@@ -127,7 +127,7 @@ void FNetObjectGroups::DestroyGroup(FNetObjectGroupHandle GroupHandle)
 	{
 		FNetObjectGroup& Group = Groups[GroupHandle.GetGroupIndex()];
 
-		UE_LOG(LogIrisGroup, Log, TEXT("Destroyed GroupHandle named: %s Index: %u Id: %u"), *Group.GroupName.ToString(), GroupHandle.Index, Group.GroupId);
+		UE_LOG(LogIrisGroup, Verbose, TEXT("Destroyed GroupHandle named: %s Index: %u Id: %u"), *Group.GroupName.ToString(), GroupHandle.Index, Group.GroupId);
 
 		ClearGroup(GroupHandle);		
 		Groups.RemoveAt(GroupHandle.GetGroupIndex());

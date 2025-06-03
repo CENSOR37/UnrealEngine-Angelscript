@@ -3,7 +3,9 @@
 #include "MediaPlateComponent.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
+#include "HAL/FileManager.h"
 #include "IMediaAssetsModule.h"
 #include "IMediaClock.h"
 #include "IMediaClockSink.h"
@@ -12,6 +14,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MediaPlate.h"
 #include "MediaPlateModule.h"
+#include "MediaPlateOpenLatentAction.h"
 #include "MediaPlayer.h"
 #include "MediaPlaylist.h"
 #include "MediaSoundComponent.h"
@@ -43,10 +46,9 @@ namespace UE::MediaPlateComponent
 		for (TObjectPtr<UMediaTexture> MediaTexture : MediaTextures)
 		{
 			if (MediaTexture != nullptr
-				&& (MediaTexture->EnableGenMips != MediaTextureSettings.bEnableGenMips || MediaTexture->NumMips != MediaTextureSettings.CurrentNumMips))
+				&& (MediaTexture->EnableGenMips != MediaTextureSettings.bEnableGenMips))
 			{
 				MediaTexture->EnableGenMips = MediaTextureSettings.bEnableGenMips;
-				MediaTexture->NumMips = MediaTextureSettings.CurrentNumMips;
 				MediaTexture->UpdateResource();
 			}
 		}
@@ -59,13 +61,89 @@ namespace UE::MediaPlateComponent
 		{
 			if (MediaTexture != nullptr)
 			{
-				bool bMediaTextureMipGenPropertiesInSync = MediaTexture->EnableGenMips == MediaTextureSettings.bEnableGenMips && MediaTexture->NumMips == MediaTextureSettings.CurrentNumMips;
+				const bool bMediaTextureMipGenPropertiesInSync = MediaTexture->EnableGenMips == MediaTextureSettings.bEnableGenMips;
 				ensureMsgf(bMediaTextureMipGenPropertiesInSync, TEXT("Mip Generation properties set on Media Plate are different from the properties set on Media Texture. \n\
 					Media Texture mip generation properites are not meant to be modified directly."));
 			}
 		}
 #endif
 	}
+
+	UMediaSource* GetMediaSource(UMediaPlaylist* InPlaylist, int32 InPlaylistIndex)
+	{
+		return InPlaylist ? InPlaylist->Get(InPlaylistIndex) : nullptr;
+	}
+
+#if WITH_EDITOR
+	/**
+	 * Legacy support code to extract a media path compatible with SpawnMediaSourceForString from the
+	 * existing MediaSource.
+	 * 
+	 * @param InExternalMediaSource Existing media source we want to extract a path from.
+	 * @param InOuter Outer object for the temporary creation of a media source to validate.
+	 * @return Extracted path.
+	 */
+	FString ExtractExternalMediaPath(const UMediaSource* InExternalMediaSource, UObject* InOuter)
+	{
+		FString MediaPath = InExternalMediaSource->GetUrl();
+
+		const FString FilePrefix(TEXT("file://"));
+		const FString ImgPrefix(TEXT("img://"));
+		if (MediaPath.StartsWith(FilePrefix))
+		{
+			MediaPath = MediaPath.RightChop(FilePrefix.Len());
+		}
+		else if (MediaPath.StartsWith(ImgPrefix))
+		{
+			// Special case of img sequence.
+			// We need to extract a path that is compatible with SpawnMediaSourceForString.
+			// As it currently stands, this requires a valid file path with extension.
+			
+			MediaPath = MediaPath.RightChop(ImgPrefix.Len());
+
+			// This is going to be a directory name
+			if (FPaths::DirectoryExists(MediaPath))
+			{
+				// Get the first compatible file.
+				TArray<FString> FoundFiles;
+				IFileManager::Get().FindFiles(FoundFiles, *MediaPath, TEXT("*"));
+				for (const FString& File : FoundFiles)
+				{
+					const FString Fullpath = FPaths::Combine(MediaPath, File);
+					if (UMediaSource::SpawnMediaSourceForString(Fullpath, InOuter))
+					{
+						MediaPath = Fullpath;
+						break;
+					}
+				}
+			}
+		}
+
+		// Try to make relative under content or project, if not leave absolute.
+		FString ConvertedPath = FPaths::ConvertRelativePathToFull(MediaPath);
+
+		const TArray<FString> PossibleBasePaths =
+		{
+			FPaths::ProjectContentDir(),
+			FPaths::ProjectDir()
+		};
+
+		for (const FString& BasePath : PossibleBasePaths)
+		{
+			const FString FullBasePath = FPaths::ConvertRelativePathToFull(BasePath);
+			if (FPaths::IsUnderDirectory(ConvertedPath, FullBasePath) && FPaths::MakePathRelativeTo(ConvertedPath, *FullBasePath))
+			{
+				// Relative path expected to start with "./"
+				if (!ConvertedPath.StartsWith(TEXT("./")))
+				{
+					ConvertedPath = FPaths::Combine(TEXT("."), ConvertedPath);
+				}
+				break;
+			}
+		}
+		return ConvertedPath;
+	}
+#endif
 };
 
 /**
@@ -124,7 +202,6 @@ UMediaPlateComponent::UMediaPlateComponent(const FObjectInitializer& ObjectIniti
 	VisibleMipsTilesCalculations = EMediaTextureVisibleMipsTiles::Plane;
 
 	MediaTextureSettings.bEnableGenMips = false;
-	MediaTextureSettings.CurrentNumMips = 1;
 }
 
 #if WITH_EDITOR
@@ -149,7 +226,29 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	{
 		InitializeMediaPlateResource();
 	}
+
+	if(MediaPlateResource.ExternalMedia_DEPRECATED)
+	{
+		// Move the existing media source.
+		ExternalMediaSource = MediaPlateResource.ExternalMedia_DEPRECATED;
+		MediaPlateResource.ExternalMedia_DEPRECATED = nullptr;
+		
+		// Update external media path to match (as best we can).
+		MediaPlateResource.LoadExternalMedia(UE::MediaPlateComponent::ExtractExternalMediaPath(ExternalMediaSource, this));
+	}
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	
+	// Ensure the external media source is loaded.
+	if (MediaPlateResource.Type == EMediaPlateResourceType::External && !ExternalMediaSource)
+	{
+		RefreshExternalMediaSource();
+	}
+
+	// Ensure active playlist is refreshed.
+	if (!ActivePlaylist)
+	{
+		RefreshActivePlaylist();
+	}
 }
 #endif // WITH_EDITOR
 
@@ -175,7 +274,7 @@ void UMediaPlateComponent::OnRegister()
 	MediaPlayer->OnPlaybackResumed.AddUniqueDynamic(this, &UMediaPlateComponent::OnMediaResumed);
 	MediaPlayer->OnPlaybackSuspended.AddUniqueDynamic(this, &UMediaPlateComponent::OnMediaSuspended);
 
-	// Set up media texture.
+	// Set up media texture. Note: will not set player to proxied textures.
 	SetUpTextures(UE::MediaPlateComponent::ESetUpTexturesFlags::AllowSetPlayer);
 
 	// Set up sound component if we have one.
@@ -201,6 +300,14 @@ void UMediaPlateComponent::BeginPlay()
 	}
 }
 
+void UMediaPlateComponent::EndPlay(const EEndPlayReason::Type InEndPlayReason)
+{
+	// Ensure media resources are properly released.
+	Close();
+
+	Super::EndPlay(InEndPlayReason);
+}
+
 void UMediaPlateComponent::BeginDestroy()
 {
 	if (ClockSink.IsValid())
@@ -217,6 +324,9 @@ void UMediaPlateComponent::BeginDestroy()
 		ClockSink.Reset();
 	}
 
+	// Ensure media resources are properly released.
+	Close();
+	
 	Super::BeginDestroy();
 }
 
@@ -282,8 +392,15 @@ void UMediaPlateComponent::OnUnregister()
 	Super::OnUnregister();
 
 	UnregisterWithMediaTextureTracker();
+}
 
+void UMediaPlateComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
+{
+	// Free the resources as soon as the component is destroyed (sooner than GC).
+	// If waiting for GC, it looks like resources are leaking.
 	Close();
+
+	Super::OnComponentDestroyed(bDestroyingHierarchy);
 }
 
 UMediaPlayer* UMediaPlateComponent::GetMediaPlayer()
@@ -307,6 +424,19 @@ UMediaTexture* UMediaPlateComponent::GetMediaTexture(int32 Index)
 	return MediaTexture;
 }
 
+bool UMediaPlateComponent::IsEventStateChangeAllowed(EMediaPlateEventState InEventState) const
+{
+	// Note: centralizing the state change restriction here to make it easier to maintain.
+	switch(InEventState)
+	{
+	case EMediaPlateEventState::Open:
+	case EMediaPlateEventState::Play:
+		return !IsAnyMediaTextureProxied();
+	default:
+		return true;
+	}
+}
+
 void UMediaPlateComponent::Open()
 {
 	bIsMediaPlatePlaying = true;
@@ -324,11 +454,7 @@ void UMediaPlateComponent::Open()
 		bool bIsPlaying = false;
 		if (MediaPlayer != nullptr)
 		{
-			UMediaSource* MediaSource = nullptr;
-			if (UMediaPlaylist* Playlist = GetMediaPlaylist())
-			{
-				MediaSource = Playlist->Get(PlaylistIndex);
-			}
+			UMediaSource* MediaSource = UE::MediaPlateComponent::GetMediaSource(GetMediaPlaylist(), PlaylistIndex);
 			bIsPlaying = PlayMediaSource(MediaSource, bPlayOnOpen);
 		}
 
@@ -345,6 +471,21 @@ void UMediaPlateComponent::Open()
 	}
 
 	UpdateTicking();
+}
+
+void UMediaPlateComponent::OpenLatent(const UObject* InWorldContextObject, struct FLatentActionInfo InLatentInfo, float InTimeout, bool bInWaitForTexture, bool& bOutSuccess)
+{
+	bOutSuccess = false;
+
+	if (UWorld* World = GEngine->GetWorldFromContextObject(InWorldContextObject, EGetWorldErrorMode::LogAndReturnNull))
+	{
+		FLatentActionManager& LatentManager = World->GetLatentActionManager();
+		if (LatentManager.FindExistingAction<FMediaPlateOpenLatentAction>(InLatentInfo.CallbackTarget, InLatentInfo.UUID) == nullptr)
+		{
+			FMediaPlateOpenLatentAction* NewAction = new FMediaPlateOpenLatentAction(InLatentInfo, this, InTimeout, bInWaitForTexture, bOutSuccess);
+			LatentManager.AddNewAction(InLatentInfo.CallbackTarget, InLatentInfo.UUID, NewAction);
+		}
+	}
 }
 
 bool UMediaPlateComponent::Next()
@@ -462,7 +603,25 @@ void UMediaPlateComponent::SetLoop(bool bInLoop)
 
 UMediaPlaylist* UMediaPlateComponent::GetMediaPlaylist() const
 {
-	return MediaPlateResource.GetActivePlaylist();
+	return ActivePlaylist;
+}
+
+void UMediaPlateComponent::SelectExternalMedia(const FString& InFilePath)
+{
+	MediaPlateResource.LoadExternalMedia(InFilePath);
+	RefreshMediaPlateResource();
+}
+
+void UMediaPlateComponent::SelectMediaSourceAsset(const UMediaSource* InMediaSource)
+{
+	MediaPlateResource.SelectAsset(InMediaSource);
+	RefreshMediaPlateResource();
+}
+
+void UMediaPlateComponent::SelectMediaPlaylistAsset(const UMediaPlaylist* InMediaPlaylist)
+{
+	MediaPlateResource.SelectPlaylist(InMediaPlaylist);
+	RefreshMediaPlateResource();
 }
 
 void UMediaPlateComponent::SetMediaPlateResource(const FMediaPlateResource& InMediaPlayerResource)
@@ -470,17 +629,23 @@ void UMediaPlateComponent::SetMediaPlateResource(const FMediaPlateResource& InMe
 #if WITH_EDITOR
 	const FScopedTransaction Transaction(LOCTEXT("SetMediaPlateResource", "Set media plate resource"));
 	this->Modify();
-	MediaPlateResource.Modify();
+	if (GetMediaPlaylist())
+	{
+		GetMediaPlaylist()->Modify();
+	}
 #endif
 
 	MediaPlateResource.Init(InMediaPlayerResource);
-
-	if (MediaPlateResource.GetResourceType() == EMediaPlateResourceType::External)
-	{
-		MediaPlateResource.LoadExternalMedia(FString(InMediaPlayerResource.GetExternalMediaPath()), this);
-	}
-
 	RefreshMediaPlateResource();
+}
+
+void UMediaPlateComponent::SetEnableAudio(bool bInEnableAudio)
+{
+	if (bEnableAudio != bInEnableAudio)
+	{
+		bEnableAudio = bInEnableAudio;
+		RefreshMediaSoundComponent();
+	}
 }
 
 void UMediaPlateComponent::SetMeshRange(FVector2D InMeshRange)
@@ -675,9 +840,13 @@ void UMediaPlateComponent::SetAspectRatio(float AspectRatio)
 		{
 			Height = 1.0f / AspectRatio;
 		}
-		FVector Scale(1.0f, 1.0f, Height);
+		const FVector Scale(1.0f, 1.0f, Height);
 #if WITH_EDITOR
-		StaticMeshComponent->Modify();
+		// Avoid dirtying the package if scale is not modified.
+		if (Scale != StaticMeshComponent->GetRelativeScale3D())
+		{
+			StaticMeshComponent->Modify();
+		}
 #endif // WITH_EDITOR
 		StaticMeshComponent->SetRelativeScale3D(Scale);
 
@@ -764,13 +933,35 @@ const FMediaSourceCacheSettings& UMediaPlateComponent::GetCacheSettings() const
 
 UMediaSource* UMediaPlateComponent::ProxyGetMediaSourceFromIndex(int32 Index) const
 {
-	UMediaSource* MediaSource = nullptr;
+	return UE::MediaPlateComponent::GetMediaSource(GetMediaPlaylist(), Index);
+}
 
-	if (UMediaPlaylist* Playlist = GetMediaPlaylist())
+void UMediaPlateComponent::IncreaseMediaTextureProxyCount(int32 InTextureIndex)
+{
+	int32& ProxyCount = MediaTextureProxyCount.FindOrAdd(InTextureIndex, 0);
+	++ProxyCount;
+}
+
+void UMediaPlateComponent::DecreaseMediaTextureProxyCount(int32 InTextureIndex)
+{
+	if (int32* ProxyCount = MediaTextureProxyCount.Find(InTextureIndex))
 	{
-		MediaSource = Playlist->Get(Index);
+		--(*ProxyCount);
+
+		if (*ProxyCount <= 0)
+		{
+			MediaTextureProxyCount.Remove(InTextureIndex);
+		}
 	}
-	return MediaSource;
+}
+
+bool UMediaPlateComponent::IsMediaTextureProxied(int32 InTextureIndex) const
+{
+	if (const int32* RefCount = MediaTextureProxyCount.Find(InTextureIndex))
+	{
+		return *RefCount > 0;
+	}
+	return false;
 }
 
 UMediaTexture* UMediaPlateComponent::ProxyGetMediaTexture(int32 LayerIndex, int32 TextureIndex)
@@ -778,6 +969,15 @@ UMediaTexture* UMediaPlateComponent::ProxyGetMediaTexture(int32 LayerIndex, int3
 	UMediaTexture* MediaTexture = GetMediaTexture(TextureIndex);
 	if (MediaTexture != nullptr)
 	{
+		IncreaseMediaTextureProxyCount(TextureIndex);
+		
+		// Ensure internal media player is closed to not interfere with external one (audio in particular).
+		// todo: revisit this when audio proxying is supported. It might be possible to be more permissive.
+		if (IsMediaPlatePlaying())
+		{
+			Close();
+		}
+		
 		SetNormalMode(false);
 		if (TextureLayers.Num() < LayerIndex + 1)
 		{
@@ -808,6 +1008,8 @@ UMediaTexture* UMediaPlateComponent::ProxyGetMediaTexture(int32 LayerIndex, int3
 
 void UMediaPlateComponent::ProxyReleaseMediaTexture(int32 LayerIndex, int32 TextureIndex)
 {
+	DecreaseMediaTextureProxyCount(TextureIndex);
+	
 	ProxySetTextureBlend(LayerIndex, TextureIndex, 0.0f);
 
 	if (LayerIndex < TextureLayers.Num())
@@ -919,7 +1121,7 @@ bool UMediaPlateComponent::RestartPlayer()
 {
 	if (MediaPlayer != nullptr)
 	{
-		if (IntendedPlaybackState == EPlaybackState::Playing)
+		if (bIsMediaPlatePlaying && IntendedPlaybackState == EPlaybackState::Playing)
 		{
 			MediaPlayer->Close();
 			Open();
@@ -1144,17 +1346,15 @@ void UMediaPlateComponent::SetUpTextures(UE::MediaPlateComponent::ESetUpTextures
 {
 	// Prevent media texture blackouts by only updating resource and material uniforms on relevant changes.
 	bool bApplyMaterialUpdate = false;
-	for (UMediaTexture* MediaTexture : MediaTextures)
+	for (int32 MediaTextureIndex = 0; MediaTextureIndex < MediaTextures.Num(); ++MediaTextureIndex)
 	{
-		if (MediaTexture != nullptr)
+		if (UMediaTexture* MediaTexture = MediaTextures[MediaTextureIndex])
 		{
 			bool bApplyTextureUpdate = false;
 
-			if (MediaTexture->EnableGenMips != MediaTextureSettings.bEnableGenMips
-				|| MediaTexture->NumMips != MediaTextureSettings.CurrentNumMips)
+			if (MediaTexture->EnableGenMips != MediaTextureSettings.bEnableGenMips)
 			{
 				MediaTexture->EnableGenMips = MediaTextureSettings.bEnableGenMips;
-				MediaTexture->NumMips = MediaTextureSettings.CurrentNumMips;
 				bApplyTextureUpdate = true;
 			}
 
@@ -1165,8 +1365,10 @@ void UMediaPlateComponent::SetUpTextures(UE::MediaPlateComponent::ESetUpTextures
 				bApplyMaterialUpdate = true;
 			}
 
-			if ((EnumHasAllFlags(Flags, UE::MediaPlateComponent::ESetUpTexturesFlags::AllowSetPlayer)) &&
-				(MediaTexture->GetMediaPlayer() != MediaPlayer.Get()))
+			// Even if setting the player is allowed, we don't set the player if the texture is currently being proxied.
+			if (EnumHasAllFlags(Flags, UE::MediaPlateComponent::ESetUpTexturesFlags::AllowSetPlayer)
+				&& MediaTexture->GetMediaPlayer() != MediaPlayer.Get()
+				&& !IsMediaTextureProxied(MediaTextureIndex))
 			{
 				MediaTexture->SetMediaPlayer(MediaPlayer);
 				bApplyTextureUpdate = true;
@@ -1224,6 +1426,27 @@ void UMediaPlateComponent::SetNormalMode(bool bInIsNormalMode)
 		}
 	}
 #endif // WITH_EDITOR
+}
+
+bool UMediaPlateComponent::IsNormalMode() const
+{
+#if WITH_EDITOR
+	return bIsNormalMode;
+#else
+	return true;
+#endif
+}
+
+bool UMediaPlateComponent::IsAnyMediaTextureProxied() const
+{
+	for (const TPair<int32, int32>& TextureProxyCount : MediaTextureProxyCount)
+	{
+		if (TextureProxyCount.Value > 0)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 void UMediaPlateComponent::UpdateTextureLayers()
@@ -1315,7 +1538,7 @@ void UMediaPlateComponent::InitializeMediaPlateResource()
 	if (PlaylistElementsNum > 1)
 	{
 		// Playlist has more than one element, source type will be set to playlist
-		MediaPlateResource.SelectPlaylist(Playlist);
+		SelectMediaPlaylistAsset(Playlist);
 	}
 	else
 	{
@@ -1324,27 +1547,13 @@ void UMediaPlateComponent::InitializeMediaPlateResource()
 			// If outer is this, source has been created from external file
 			if (MediaSource->GetOuter() == this)
 			{
-				FString MediaPath = MediaSource->GetUrl();
-
-				const FString FilePrefix(TEXT("file://"));
-				const FString ImgPrefix(TEXT("img://"));
-				if (MediaPath.StartsWith(FilePrefix))
-				{
-					MediaPath = MediaPath.RightChop(FilePrefix.Len());
-				}
-				else if (MediaPath.StartsWith(ImgPrefix))
-				{
-					MediaPath = MediaPath.RightChop(ImgPrefix.Len());
-				}
-
-				MediaPlateResource.ExternalMediaPath = MediaPath;
-				MediaPlateResource.ExternalMedia = MediaSource;
-				MediaPlateResource.SetResourceType(EMediaPlateResourceType::External);
-				MediaPlateResource.RefreshActivePlaylist(this);
+				ExternalMediaSource = MediaSource;
+				// Update external media path to match (as best we can).
+				MediaPlateResource.LoadExternalMedia(UE::MediaPlateComponent::ExtractExternalMediaPath(ExternalMediaSource, this));
 			}
 			else
 			{
-				MediaPlateResource.SelectAsset(MediaSource, this);
+				SelectMediaSourceAsset(MediaSource);
 			}
 		}
 	}
@@ -1356,7 +1565,21 @@ void UMediaPlateComponent::InitializeMediaPlateResource()
 
 void UMediaPlateComponent::RefreshMediaPlateResource()
 {
-	MediaPlateResource.RefreshActivePlaylist(this);
+	RefreshExternalMediaSource();
+	RefreshActivePlaylist();
+
+	// Remote Control may call PostEditChangeProperty more than once from various paths
+	// with some delays causing Media Plate to close when it shouldn't. We mitigate that by
+	// skipping the closing/restarting logic if the media source didn't change.
+	if (MediaPlayer)
+	{
+		const UMediaSource* MediaSource = UE::MediaPlateComponent::GetMediaSource(GetMediaPlaylist(), PlaylistIndex);
+		const UMediaSource* PlayerMediaSource = UE::MediaPlateComponent::GetMediaSource(MediaPlayer->GetPlaylist(), MediaPlayer->GetPlaylistIndex());
+		if (MediaSource == PlayerMediaSource)
+		{
+			return;
+		}
+	}
 
 	if (RestartPlayer())
 	{
@@ -1369,6 +1592,114 @@ void UMediaPlateComponent::RefreshMediaPlateResource()
 	if (IMediaAssetsModule* MediaAssets = FModuleManager::LoadModulePtr<IMediaAssetsModule>("MediaAssets"))
 	{
 		MediaAssets->BroadcastOnMediaStateChangedEvent({GetOwner()->GetPathName()}, static_cast<uint8>(State));
+	}
+}
+
+void UMediaPlateComponent::RefreshExternalMediaSource()
+{
+	if (MediaPlateResource.GetResourceType() == EMediaPlateResourceType::External)
+	{
+		ExternalMediaSource = UMediaSource::SpawnMediaSourceForString(MediaPlateResource.ExternalMediaPath, this);
+	}
+}
+
+void UMediaPlateComponent::RefreshActivePlaylist()
+{
+	UMediaSource* SelectedMediaSource = nullptr;
+	
+	switch (MediaPlateResource.GetResourceType())
+	{
+	case EMediaPlateResourceType::Playlist:
+		ActivePlaylist = MediaPlateResource.GetSourcePlaylist();
+		return;
+
+	case EMediaPlateResourceType::External:
+		if (!ExternalMediaSource)
+		{
+			RefreshExternalMediaSource();
+		}
+		SelectedMediaSource = ExternalMediaSource;
+		break;
+
+	case EMediaPlateResourceType::Asset:
+		SelectedMediaSource = MediaPlateResource.GetMediaAsset();
+		break;
+
+	default:
+		break;
+	}
+
+	if (SelectedMediaSource)
+	{
+		ActivePlaylist = NewObject<UMediaPlaylist>(this, NAME_None, RF_Transactional);
+		ActivePlaylist->Add(SelectedMediaSource);
+	}
+}
+
+void UMediaPlateComponent::RefreshMediaSoundComponent()
+{
+	// Are we turning on audio?
+	if (bEnableAudio)
+	{
+		// Create the component if missing.
+		if (!SoundComponent)
+		{
+			SoundComponent = CreateMediaSoundComponent();
+		}
+
+		if (SoundComponent)
+		{
+			SoundComponent->SetMediaPlayer(MediaPlayer);
+
+			if (!SoundComponent->IsRegistered())
+			{
+				// If called post undo: the component is marked as garbage and will not register again
+				// unless we clear the garbage flag.
+				SoundComponent->ClearGarbage();
+				SoundComponent->bAutoRegister = true;	// Restore auto-register (if the component is restored from undo)
+				SoundComponent->Initialize();
+				SoundComponent->RegisterComponent();
+			}
+		}
+	}
+	else
+	{
+		// Note that removing the component loses all settings that where done to it.
+		// This is why in the undo, we try to salvage the restored component rather than creating a new one.
+		RemoveMediaSoundComponent();
+	}
+}
+
+UMediaSoundComponent* UMediaPlateComponent::CreateMediaSoundComponent()
+{
+	// Media player must be valid.
+	if (!MediaPlayer)
+	{
+		UE_LOG(LogMediaPlate, Error, TEXT("Failed to create MediaSoundComponent: Missing Media Player."));
+		return nullptr;
+	}
+	
+	// Create a sound component.
+	if (UMediaSoundComponent* NewSoundComponent = NewObject<UMediaSoundComponent>(this, NAME_None))
+	{
+		NewSoundComponent->bIsUISound = true;
+		return NewSoundComponent;
+	}
+			
+	UE_LOG(LogMediaPlate, Error, TEXT("Failed to create MediaSoundComponent."));
+	return nullptr;
+}
+
+void UMediaPlateComponent::RemoveMediaSoundComponent()
+{
+	if (SoundComponent != nullptr)
+	{
+		SoundComponent->UnregisterComponent();
+		SoundComponent->SetMediaPlayer(nullptr);
+		SoundComponent->UpdatePlayer();
+		SoundComponent->DestroyComponent();
+		SoundComponent->bAutoRegister = false;	// Don't let the component register again.
+		SoundComponent = nullptr;
 	}
 }
 
@@ -1393,35 +1724,7 @@ void UMediaPlateComponent::PostEditChangeProperty(FPropertyChangedEvent& Propert
 	// Has bEnableAudio changed?
 	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(ThisClass, bEnableAudio))
 	{
-		// Are we turning on audio?
-		if (bEnableAudio)
-		{
-			// Get the media player.
-			if (MediaPlayer != nullptr)
-			{
-				// Create a sound component.
-				SoundComponent = NewObject<UMediaSoundComponent>(this, NAME_None);
-				if (SoundComponent != nullptr)
-				{
-					SoundComponent->bIsUISound = true;
-					SoundComponent->SetMediaPlayer(MediaPlayer);
-					SoundComponent->Initialize();
-					SoundComponent->RegisterComponent();
-				}
-			}
-		}
-		else
-		{
-			// Remove this sound component.
-			if (SoundComponent != nullptr)
-			{
-				SoundComponent->UnregisterComponent();
-				SoundComponent->SetMediaPlayer(nullptr);
-				SoundComponent->UpdatePlayer();
-				SoundComponent->DestroyComponent();
-				SoundComponent = nullptr;
-			}
-		}
+		RefreshMediaSoundComponent();
 	}
 	else if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(ThisClass, bPlayOnlyWhenVisible))
 	{
@@ -1457,16 +1760,44 @@ void UMediaPlateComponent::PostEditChangeProperty(FPropertyChangedEvent& Propert
 			MediaTextureTrackerObject->MipLevelToUpscale = bEnableMipMapUpscaling ? MipLevelToUpscale : -1;
 		}
 	}
-	else if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(FMediaTextureResourceSettings, bEnableGenMips)
-		|| PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(FMediaTextureResourceSettings, CurrentNumMips))
+	else if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(FMediaTextureResourceSettings, bEnableGenMips))
 	{
 		UE::MediaPlateComponent::ApplyMediaTextureMipGenProperties(MediaTextureSettings, MediaTextures);
-		RestartPlayer();
 	}
 	else if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(ThisClass, MediaPlateResource))
 	{
 		RefreshMediaPlateResource();
 	}
+}
+
+void UMediaPlateComponent::PostEditChangeChainProperty(FPropertyChangedChainEvent& InPropertyChangedEvent)
+{
+	Super::PostEditChangeChainProperty(InPropertyChangedEvent);
+
+	static const FName TypePropertyName = GET_MEMBER_NAME_CHECKED(FMediaPlateResource, Type);
+	static const FName MediaAssetPropertyName = GET_MEMBER_NAME_CHECKED(FMediaPlateResource, MediaAsset);
+	static const FName ExternalMediaPathPropertyName = GET_MEMBER_NAME_CHECKED(FMediaPlateResource, ExternalMediaPath);
+	static const FName SourcePlaylistPropertyName = GET_MEMBER_NAME_CHECKED(FMediaPlateResource, SourcePlaylist);
+
+	const FName MemberName = InPropertyChangedEvent.GetMemberPropertyName();
+	
+	if (MemberName == TypePropertyName
+		|| MemberName == MediaAssetPropertyName
+		|| MemberName == ExternalMediaPathPropertyName
+		|| MemberName == SourcePlaylistPropertyName)
+	{
+		RefreshMediaPlateResource();
+	}
+}
+
+void UMediaPlateComponent::PostEditUndo()
+{
+	Super::PostEditUndo();
+	
+	// Try to salvage the restored component. 
+	RefreshMediaSoundComponent();
+
+	RefreshMediaPlateResource();
 }
 #endif // WITH_EDITOR
 

@@ -23,7 +23,7 @@
 #include "Misc/EnumClassFlags.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "SlateFwd.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/Atomic.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
@@ -705,6 +705,9 @@ public:
 
 	/** Dumps the full index cache to the given stream (for debugging purposes) */
 	void DumpCache(FArchive& Ar);
+
+	/** Randomly initiates a partial rebuild of the index cache (for debugging purposes) */
+	void DoRandomIndexCacheRebuild();
 
 public:
 	/** Converts a string of hex characters, previously converted by ConvertFTextToHexString, to an FText. */

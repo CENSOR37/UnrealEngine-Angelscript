@@ -94,6 +94,8 @@ const FString FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_TI
 const FString FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_TEXT_KEY = TEXT("NotificationContentText");
 const FString FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_CANCEL_DOWNLOAD_TEXT_KEY = TEXT("NotificationContentCancelDownloadText");
 const FString FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_NO_INTERNET_TEXT_KEY = TEXT("NotificationContentNoInternetDownloadText");
+const FString FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_AIRPLANE_MODE_TEXT_KEY = TEXT("NotificationContentAirmodeModeText");
+const FString FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_DATA_SAVER_ENABLED_TEXT_KEY = TEXT("NotificationContentDataSaverEnabledText");
 const FString FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_COMPLETE_TEXT_KEY = TEXT("NotificationContentCompleteText");
 const FString FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_WAITING_FOR_CELLULAR_TEXT_KEY = TEXT("NotificationContentWaitingForCellularText");
 const FString FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_APPROVE_TEXT_KEY = TEXT("NotificationContentApproveText");
@@ -176,6 +178,9 @@ void FAndroidPlatformBackgroundHttpManager::Initialize()
 	//and now that we are foregrounded we should wait to do that work until requested again.
 	FUEWorkManagerNativeWrapper::CancelBackgroundWork(BackgroundHTTPWorkID);
 
+	//Update cellular preference in case if download was allowed to go over cellular from notification.
+	CellularPreference = FPlatformMisc::GetCellularPreference();
+
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnWorkerStart.BindSP(this, &FAndroidPlatformBackgroundHttpManager::Java_OnWorkerStart);
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnWorkerStop.BindSP(this, &FAndroidPlatformBackgroundHttpManager::Java_OnWorkerStop);
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnProgress.BindSP(this, &FAndroidPlatformBackgroundHttpManager::Java_OnDownloadProgress);
@@ -183,7 +188,7 @@ void FAndroidPlatformBackgroundHttpManager::Initialize()
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnMetrics.BindSP(this, &FAndroidPlatformBackgroundHttpManager::Java_OnDownloadMetrics);
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnAllComplete.BindSP(this, &FAndroidPlatformBackgroundHttpManager::Java_OnAllDownloadsComplete);
 	FAndroidBackgroundDownloadDelegates::AndroidBackgroundDownload_OnTickWorkerThread.BindSP(this, &FAndroidPlatformBackgroundHttpManager::Java_OnTick);
-
+ 
 	AndroidBackgroundHTTPManagerDefaultLocalizedText.InitFromIniSettings("AndroidFetchBackgroundDownload");
 	FBackgroundHttpManagerImpl::Initialize();
 }
@@ -207,6 +212,12 @@ bool FAndroidPlatformBackgroundHttpManager::Tick(float DeltaTime)
 	UpdateRequestProgress();
 
 	return true;
+}
+
+void FAndroidPlatformBackgroundHttpManager::SetCellularPreference(int32 Value)
+{
+	CellularPreference = Value;
+	FPlatformMisc::SetCellularPreference(Value);
 }
 
 void FAndroidPlatformBackgroundHttpManager::ActivatePendingRequests()
@@ -239,6 +250,9 @@ void FAndroidPlatformBackgroundHttpManager::ActivatePendingRequests()
 	{
 		UE_CLOG(bHasPendingRequests, LogBackgroundHttpManager, Display, TEXT("Found PendingRequests to activate"));
 		UE_CLOG(bForceActiveRequestsToRequeue, LogBackgroundHttpManager, Display, TEXT("Forcing Found ActiveRequests to requeue"));
+
+		// UEDownloadWorker.java actively reads and _removes_ this setting, so setting it every time we schedule a request.
+		FPlatformMisc::SetCellularPreference(CellularPreference);
 
 		const bool bIsOptional = false;
 
@@ -361,6 +375,8 @@ void FAndroidPlatformBackgroundHttpManager::ActivatePendingRequests()
 				WorkParams.AddDataToWorkerParameters(FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_COMPLETE_TEXT_KEY, AndroidBackgroundHTTPManagerDefaultLocalizedText.DefaultNotificationText_Complete.GetText());
 				WorkParams.AddDataToWorkerParameters(FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_CANCEL_DOWNLOAD_TEXT_KEY, AndroidBackgroundHTTPManagerDefaultLocalizedText.DefaultNotificationText_Cancel.GetText());
 				WorkParams.AddDataToWorkerParameters(FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_NO_INTERNET_TEXT_KEY, AndroidBackgroundHTTPManagerDefaultLocalizedText.DefaultNotificationText_NoInternet.GetText());
+				WorkParams.AddDataToWorkerParameters(FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_AIRPLANE_MODE_TEXT_KEY, AndroidBackgroundHTTPManagerDefaultLocalizedText.DefaultNotificationText_AirplaneMode.GetText());
+				WorkParams.AddDataToWorkerParameters(FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_DATA_SAVER_ENABLED_TEXT_KEY, AndroidBackgroundHTTPManagerDefaultLocalizedText.DefaultNotificationText_DataSaverEnabled.GetText());
 				WorkParams.AddDataToWorkerParameters(FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_WAITING_FOR_CELLULAR_TEXT_KEY, AndroidBackgroundHTTPManagerDefaultLocalizedText.DefaultNotificationText_WaitingForCellular.GetText());
 				WorkParams.AddDataToWorkerParameters(FAndroidNativeDownloadWorkerParameterKeys::NOTIFICATION_CONTENT_APPROVE_TEXT_KEY, AndroidBackgroundHTTPManagerDefaultLocalizedText.DefaultNotificationText_Approve.GetText());
 
@@ -491,8 +507,6 @@ FAndroidBackgroundHttpRequestPtr FAndroidPlatformBackgroundHttpManager::FindRequ
 			break;
 		}
 	}
-
-	ensureAlwaysMsgf(ReturnedPtr.IsValid(), TEXT("No matching valid request found for %s"), *RequestID);
 
 	return ReturnedPtr;
 }
@@ -645,39 +659,13 @@ void FAndroidPlatformBackgroundHttpManager::HandleRequestsWaitingOnJavaThreadsaf
 
 const FString FAndroidPlatformBackgroundHttpManager::GetFullFileNameForDownloadDescriptionList() const
 {
-	//We should never really hit this bundle, but worth inserting a cap on how many we check to sanity deletion behavior
-	static const int MAX_NUM_DOWNLOAD_DESC_FILES = 10;
-	
-	//Find the next available filename
-	int AppendedFileNameInt = 0;
-	for (AppendedFileNameInt = 0; AppendedFileNameInt < MAX_NUM_DOWNLOAD_DESC_FILES; ++AppendedFileNameInt)
-	{
-		const FString FileToCheck = GetBaseFileNameForDownloadDescriptionListWithAppendedInt(AppendedFileNameInt);
-		if (!FPaths::FileExists(FileToCheck))
-		{
-			break;
-		}
-	}
-
-	if (!ensureAlwaysMsgf((AppendedFileNameInt < MAX_NUM_DOWNLOAD_DESC_FILES), TEXT("DownloadDescriptionList folder full of files! May lead to cases where we stomp expected .ini files for other workers!")))
-	{
-		static int StompNum = 0;
-		AppendedFileNameInt = (StompNum++ % MAX_NUM_DOWNLOAD_DESC_FILES);
-	}
-	
-	return GetBaseFileNameForDownloadDescriptionListWithAppendedInt(AppendedFileNameInt);;
-}
-
-const FString FAndroidPlatformBackgroundHttpManager::GetBaseFileNameForDownloadDescriptionListWithAppendedInt(int IntToAppend) const
-{
 	static const FString BASE_FILE_NAME = TEXT("DownloadDescriptionListJSON");
 	static const FString FILE_EXTENSION = TEXT(".ini");
 
 	static const FString RootBGTempDir = GetFileHashHelper()->GetTemporaryRootPath();
 	static const FString BGDownloadDescriptionFolder = FPaths::Combine(RootBGTempDir, TEXT("DownloadDescriptionJSONs"));
 
-	FString FileName = FString::Printf(TEXT("%s%d%s"), *BASE_FILE_NAME, IntToAppend, *FILE_EXTENSION);
-	
+	FString FileName = FString::Printf(TEXT("%s%s%s"), *BASE_FILE_NAME, *FGuid::NewGuid().ToString(), *FILE_EXTENSION);
 	return FPaths::Combine(BGDownloadDescriptionFolder, FileName);
 }
 
@@ -996,7 +984,7 @@ void FAndroidPlatformBackgroundHttpManager::FJavaClassInfo::Initialize()
 
 FAndroidPlatformBackgroundHttpManager::EAndroidBackgroundDownloadConfigRulesSetting FAndroidPlatformBackgroundHttpManager::GetAndroidBackgroundDownloadConfigRulesSetting()
 {
-	FString* SettingStringValue = FAndroidMisc::GetConfigRulesVariable(AndroidBackgroundDownloadConfigRulesSettingKey);
+	const FString* SettingStringValue = FPlatformMisc::GetConfigRulesVariable(AndroidBackgroundDownloadConfigRulesSettingKey);
 	if (nullptr == SettingStringValue)
 	{
 		return EAndroidBackgroundDownloadConfigRulesSetting::Unknown;
@@ -1056,6 +1044,8 @@ FAndroidPlatformBackgroundHttpManager::FAndroidBackgroundHTTPManagerDefaultLocal
 	, DefaultNotificationText_Complete()
 	, DefaultNotificationText_Cancel()
 	, DefaultNotificationText_NoInternet()
+	, DefaultNotificationText_AirplaneMode()
+	, DefaultNotificationText_DataSaverEnabled()
 	, DefaultNotificationText_WaitingForCellular()
 	, DefaultNotificationText_Approve()
 {
@@ -1103,6 +1093,20 @@ void FAndroidPlatformBackgroundHttpManager::FAndroidBackgroundHTTPManagerDefault
 				TArray<FString> NoInternetTextStrings;
 				Config->GetArray(*TextConfigSection, TEXT("DefaultNotificationText_NoInternet"), NoInternetTextStrings);
 				ParsePolyglotTextItem(DefaultNotificationText_NoInternet, TEXT("Notification.NoInternetText"), NoInternetTextStrings);
+			}
+
+			//DefaultNotificationText_AirplaneMode
+			{
+				TArray<FString> AirplaneModeTextStrings;
+				Config->GetArray(*TextConfigSection, TEXT("DefaultNotificationText_AirplaneMode"), AirplaneModeTextStrings);
+				ParsePolyglotTextItem(DefaultNotificationText_AirplaneMode, TEXT("Notification.AirplaneModeText"), AirplaneModeTextStrings);
+			}
+
+			//DefaultNotificationText_DataSaverEnabled
+			{
+				TArray<FString> DataSaverEnabledTextStrings;
+				Config->GetArray(*TextConfigSection, TEXT("DefaultNotificationText_DataSaverEnabled"), DataSaverEnabledTextStrings);
+				ParsePolyglotTextItem(DefaultNotificationText_DataSaverEnabled, TEXT("Notification.DataSaverEnabledText"), DataSaverEnabledTextStrings);
 			}
 
 			//DefaultNotificationText_WaitingForCellular

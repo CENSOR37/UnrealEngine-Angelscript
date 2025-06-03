@@ -5,7 +5,7 @@
 #include "EOSShared.h"
 #include "Online/AuthEOSGS.h"
 #include "Online/LobbiesEOSGSTypes.h"
-#include "Online/OnlineErrorEOSGS.h"
+#include "Online/OnlineErrorEpicCommon.h"
 #include "Online/OnlineIdEOSGS.h"
 #include "Online/OnlineServicesEOSGS.h"
 
@@ -24,7 +24,7 @@ namespace UE::Online {
 
 static const int32 MaxAttributeSize = 1000;
 
-FLobbiesEOSGS::FLobbiesEOSGS(FOnlineServicesEOSGS& InServices)
+FLobbiesEOSGS::FLobbiesEOSGS(FOnlineServicesEpicCommon& InServices)
 	: FLobbiesCommon(InServices)
 {
 }
@@ -36,7 +36,7 @@ void FLobbiesEOSGS::Initialize()
 	IEOSSDKManager* SDKManager = IEOSSDKManager::Get();
 	check(SDKManager);
 
-	EOS_HLobby LobbyInterfaceHandle = EOS_Platform_GetLobbyInterface(*static_cast<FOnlineServicesEOSGS&>(GetServices()).GetEOSPlatformHandle());
+	EOS_HLobby LobbyInterfaceHandle = EOS_Platform_GetLobbyInterface(*GetServices<FOnlineServicesEpicCommon>().GetEOSPlatformHandle());
 	check(LobbyInterfaceHandle != nullptr);
 
 	LobbyPrerequisites = MakeShared<FLobbyPrerequisitesEOS>(FLobbyPrerequisitesEOS{
@@ -52,6 +52,8 @@ void FLobbiesEOSGS::Initialize()
 
 void FLobbiesEOSGS::PreShutdown()
 {
+	Super::PreShutdown();
+
 	UnregisterHandlers();
 
 	LobbyDataRegistry = nullptr;
@@ -144,8 +146,8 @@ TOnlineAsyncOpHandle<FCreateLobby> FLobbiesEOSGS::CreateLobby(FCreateLobby::Para
 		// Once all local members are joined and the lobby attributes have been set the privacy setting will be moved to the user setting.
 
 		EOS_Lobby_CreateLobbyOptions CreateLobbyOptions = {};
-		CreateLobbyOptions.ApiVersion = 9;
-		UE_EOS_CHECK_API_MISMATCH(EOS_LOBBY_CREATELOBBY_API_LATEST, 9);
+		CreateLobbyOptions.ApiVersion = 10;
+		UE_EOS_CHECK_API_MISMATCH(EOS_LOBBY_CREATELOBBY_API_LATEST, 10);
 		CreateLobbyOptions.LocalUserId = GetProductUserIdChecked(Params.LocalAccountId);
 		CreateLobbyOptions.MaxLobbyMembers = Params.MaxMembers;
 		// Prevent lobby from appearing in search results until fully created with all user attributes.
@@ -155,6 +157,10 @@ TOnlineAsyncOpHandle<FCreateLobby> FLobbiesEOSGS::CreateLobby(FCreateLobby::Para
 		CreateLobbyOptions.BucketId = BucketTanslator.GetBucketIdEOS();
 		CreateLobbyOptions.bDisableHostMigration = false; // todo: handle
 		CreateLobbyOptions.bEnableRTCRoom = false; // todo: handle
+		CreateLobbyOptions.bEnableJoinById = false; // todo: handle
+		CreateLobbyOptions.bRejoinAfterKickRequiresInvite = false; // todo: handle
+		CreateLobbyOptions.bCrossplayOptOut = false;
+		CreateLobbyOptions.RTCRoomJoinActionType = EOS_ELobbyRTCRoomJoinActionType::EOS_LRRJAT_AutomaticJoin;
 
 		const auto LobbyIdOverrideConverter = StringCast<UTF8CHAR>(*LobbyIdOverrideStr);
 		CreateLobbyOptions.LobbyId = LobbyIdOverrideConverter.Length() ? (const char*)LobbyIdOverrideConverter.Get() : nullptr;
@@ -454,12 +460,14 @@ TOnlineAsyncOpHandle<FJoinLobby> FLobbiesEOSGS::JoinLobby(FJoinLobby::Params&& I
 		const TSharedRef<FLobbyDetailsEOS>& LobbyDetails = GetOpDataChecked<TSharedRef<FLobbyDetailsEOS>>(InAsyncOp, UE_ONLINE_LOBBY_EOS_KEY_NAME_LOBBY_DETAILS);
 
 		EOS_Lobby_JoinLobbyOptions JoinLobbyOptions = {};
-		JoinLobbyOptions.ApiVersion = 4;
-		UE_EOS_CHECK_API_MISMATCH(EOS_LOBBY_JOINLOBBY_API_LATEST, 4);
+		JoinLobbyOptions.ApiVersion = 5;
+		UE_EOS_CHECK_API_MISMATCH(EOS_LOBBY_JOINLOBBY_API_LATEST, 5);
 		JoinLobbyOptions.LobbyDetailsHandle = LobbyDetails->GetEOSHandle();
 		JoinLobbyOptions.LocalUserId = GetProductUserIdChecked(Params.LocalAccountId);
 		JoinLobbyOptions.bPresenceEnabled = Params.bPresenceEnabled;
 		JoinLobbyOptions.LocalRTCOptions = nullptr;
+		JoinLobbyOptions.bCrossplayOptOut = false;
+		JoinLobbyOptions.RTCRoomJoinActionType = EOS_ELobbyRTCRoomJoinActionType::EOS_LRRJAT_AutomaticJoin;
 
 		EOS_Async(EOS_Lobby_JoinLobby, LobbyPrerequisites->LobbyInterfaceHandle, JoinLobbyOptions, MoveTemp(Promise));
 	})
@@ -2045,7 +2053,7 @@ TOnlineAsyncOpHandle<FLobbiesProcessLobbyNotificationImpl> FLobbiesEOSGS::Proces
 		InAsyncOp.Data.Set<TSharedRef<FLobbyDetailsEOS>>(UE_ONLINE_LOBBY_EOS_KEY_NAME_LOBBY_DETAILS, LobbyDetails.ToSharedRef());
 
 		// Fetch lobby snapshot. Fetching the snapshot resolves the account ids of all lobby members in the snapshot.
-		return LobbyDetails->GetLobbySnapshot();
+		return LobbyDetails->GetLobbySnapshot(true);
 	})
 	.Then([this](TOnlineAsyncOp<FLobbiesProcessLobbyNotificationImpl>& InAsyncOp, TDefaultErrorResultInternal<FLobbyServiceSnapshot>&& LobbySnapshotResult)
 	{
@@ -2123,6 +2131,11 @@ TOnlineAsyncOpHandle<FLobbiesProcessLobbyNotificationImpl> FLobbiesEOSGS::Proces
 	.Enqueue(GetSerialQueue());
 
 	return Op->GetHandle();
+}
+
+FAccountId FLobbiesEOSGS::FindAccountId(const EOS_ProductUserId ProductUserId)
+{
+	return UE::Online::FindAccountId(Services.GetServicesProvider(), ProductUserId);
 }
 
 /* UE::Online */ }

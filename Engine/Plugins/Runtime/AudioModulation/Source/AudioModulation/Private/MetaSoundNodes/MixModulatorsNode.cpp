@@ -71,9 +71,9 @@ namespace AudioModulation
 				
 			if (InParams.Environment.Contains<Audio::FDeviceId>(Metasound::Frontend::SourceInterface::Environment::DeviceID))
 			{
-				FSoundModulatorAssetReadRef Modulator1ReadRef = InputData.GetOrConstructDataReadReference<FSoundModulatorAsset>("In1");
-				FSoundModulatorAssetReadRef Modulator2ReadRef = InputData.GetOrConstructDataReadReference<FSoundModulatorAsset>("In2");
-				FSoundModulationParameterAssetReadRef ParameterReadRef = InputData.GetOrConstructDataReadReference<FSoundModulationParameterAsset>("MixParameter");
+				FSoundModulatorAssetReadRef Modulator1ReadRef = InputData.GetOrCreateDefaultDataReadReference<FSoundModulatorAsset>("In1", InParams.OperatorSettings);
+				FSoundModulatorAssetReadRef Modulator2ReadRef = InputData.GetOrCreateDefaultDataReadReference<FSoundModulatorAsset>("In2", InParams.OperatorSettings);
+				FSoundModulationParameterAssetReadRef ParameterReadRef = InputData.GetOrCreateDefaultDataReadReference<FSoundModulationParameterAsset>("MixParameter", InParams.OperatorSettings);
 				FBoolReadRef NormalizedReadRef = InputData.GetOrCreateDefaultDataReadReference<bool>("Normalized", InParams.OperatorSettings);
 
 				return MakeUnique<FMixModulatorsNodeOperator>(InParams, Modulator1ReadRef, Modulator2ReadRef, ParameterReadRef, NormalizedReadRef);
@@ -118,22 +118,6 @@ namespace AudioModulation
 			using namespace Metasound;
 			
 			InOutVertexData.BindReadVertex("Out", OutValue);
-		}
-
-		virtual Metasound::FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual Metasound::FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
 		}
 
 		void Execute()
@@ -220,17 +204,7 @@ namespace AudioModulation
 		Metasound::TDataWriteReference<float> OutValue;
 	};
 
-	class FMixModulatorsNode : public Metasound::FNodeFacade
-	{
-	public:
-		FMixModulatorsNode(const Metasound::FNodeInitData& InInitData)
-			: Metasound::FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, Metasound::TFacadeOperatorClass<FMixModulatorsNodeOperator>())
-		{
-		}
-
-		virtual ~FMixModulatorsNode() = default;
-	};
-
+	using FMixModulatorsNode = Metasound::TNodeFacade<FMixModulatorsNodeOperator>;
 	METASOUND_REGISTER_NODE(FMixModulatorsNode)
 } // namespace AudioModulation
 

@@ -3,11 +3,15 @@
 #pragma once
 
 #include "MeshUtilities.h"
-#include "kDOP.h"
 
 #if USE_EMBREE
+#if USE_EMBREE_MAJOR_VERSION >= 4
+	#include <embree4/rtcore.h>
+	#include <embree4/rtcore_ray.h>
+#else
 	#include <embree3/rtcore.h>
 	#include <embree3/rtcore_ray.h>
+#endif
 #else
 	typedef void* RTCDevice;
 	typedef void* RTCScene;
@@ -15,48 +19,6 @@
 #endif
 
 class FSourceMeshDataForDerivedDataTask;
-
-class FMeshBuildDataProvider
-{
-public:
-
-	/** Initialization constructor. */
-	FMeshBuildDataProvider(
-		const TkDOPTree<const FMeshBuildDataProvider, uint32>& InkDopTree) :
-		kDopTree(InkDopTree)
-	{}
-
-	// kDOP data provider interface.
-
-	FORCEINLINE const TkDOPTree<const FMeshBuildDataProvider, uint32>& GetkDOPTree(void) const
-	{
-		return kDopTree;
-	}
-
-	FORCEINLINE const FMatrix& GetLocalToWorld(void) const
-	{
-		return FMatrix::Identity;
-	}
-
-	FORCEINLINE const FMatrix& GetWorldToLocal(void) const
-	{
-		return FMatrix::Identity;
-	}
-
-	FORCEINLINE FMatrix GetLocalToWorldTransposeAdjoint(void) const
-	{
-		return FMatrix::Identity;
-	}
-
-	FORCEINLINE float GetDeterminant(void) const
-	{
-		return 1.0f;
-	}
-
-private:
-
-	const TkDOPTree<const FMeshBuildDataProvider, uint32>& kDopTree;
-};
 
 struct FEmbreeTriangleDesc
 {
@@ -69,29 +31,55 @@ struct FEmbreeTriangleDesc
 	}
 };
 
-// Mapping between Embree Geometry Id and engine Mesh/LOD Id
-struct FEmbreeGeometry
+struct FEmbreeGeometryAsset
 {
 	TArray<uint32> IndexArray;
 	TArray<FVector3f> VertexArray;
 	TArray<FEmbreeTriangleDesc> TriangleDescs; // The material ID of each triangle.
-	RTCGeometry InternalGeometry;
+
+	uint32 NumVertices;
+	uint32 NumTriangles;
+
+	uint32 SectionNumTwoSidedTriangles;
+	uint32 SectionNumTriangles;
+
+	RTCScene Scene = nullptr;
+};
+
+struct FEmbreeGeometry
+{
+	const FEmbreeGeometryAsset* Asset;
+	uint32 GeometryId = RTC_INVALID_GEOMETRY_ID;
 };
 
 class FEmbreeScene
 {
 public:
-	bool bUseEmbree = false;
-	int32 NumIndices = 0;
+
+	const FEmbreeGeometryAsset* AddGeometryAsset(
+		const FSourceMeshDataForDerivedDataTask* SourceMeshData,
+		const FStaticMeshLODResources* LODModel,
+		TConstArrayView<FSignedDistanceFieldBuildSectionData> SectionData,
+		bool bIncludeTranslucentTriangles,
+		bool bInstantiable);
+
+	const FEmbreeGeometry* AddGeometry(const FEmbreeGeometryAsset* GeometryAsset);
+
+	const FEmbreeGeometry* AddGeometryInstance(const FEmbreeGeometryAsset* GeometryAsset, const FMatrix44f& Transform);
+
+	void Commit();
+
+	FString MeshName;
+	bool bGenerateAsIfTwoSided = false;
+
+	RTCDevice Device = nullptr;
+	RTCScene Scene = nullptr;
+
+	TIndirectArray<FEmbreeGeometryAsset> GeometryAssets;
+	TIndirectArray<FEmbreeGeometry> Geometries;
+
+	int32 NumTrianglesTotal = 0;
 	bool bMostlyTwoSided = false;
-
-	// Embree
-	RTCDevice EmbreeDevice = nullptr;
-	RTCScene EmbreeScene = nullptr;
-	FEmbreeGeometry Geometry;
-
-	// DOP tree fallback
-	TkDOPTree<const FMeshBuildDataProvider, uint32> kDopTree;
 };
 
 #if USE_EMBREE
@@ -123,11 +111,19 @@ struct FEmbreeRay : public RTCRayHit
 	int32 ElementIndex; // Material Index
 };
 
+#if USE_EMBREE_MAJOR_VERSION >= 4
+struct FEmbreeRayQueryContext : public RTCRayQueryContext
+{
+	FEmbreeRayQueryContext() :
+		ElementIndex(-1)
+	{}
+#else
 struct FEmbreeIntersectionContext : public RTCIntersectContext
 {
 	FEmbreeIntersectionContext() :
 		ElementIndex(-1)
 	{}
+#endif
 
 	bool IsHitTwoSided() const
 	{
@@ -156,13 +152,12 @@ namespace MeshRepresentation
 	 */
 	FMatrix44f GetTangentBasisFrisvad(FVector3f TangentZ);
 
-	void SetupEmbreeScene(FString MeshName,
-		const FSourceMeshDataForDerivedDataTask& SourceMeshData,
-		const FStaticMeshLODResources& LODModel,
-		const TArray<FSignedDistanceFieldBuildSectionData>& SectionData,
-		bool bGenerateAsIfTwoSided,
-		bool bIncludeTranslucentTriangles,
-		FEmbreeScene& EmbreeScene);
+	void SetupEmbreeScene(FString MeshName, bool bGenerateAsIfTwoSided, FEmbreeScene& OutEmbreeScene);
 
 	void DeleteEmbreeScene(FEmbreeScene& EmbreeScene);
+
+	int64_t MemoryEstimateForEmbreeScene(uint64_t IndexCount);
+
+	bool AddMeshDataToEmbreeScene(FEmbreeScene& EmbreeScene, const FMeshDataForDerivedDataTask& MeshData, bool bIncludeTranslucentTriangles);
+
 };

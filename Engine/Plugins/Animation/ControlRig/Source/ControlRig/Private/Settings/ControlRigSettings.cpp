@@ -32,6 +32,10 @@ UControlRigEditorSettings::UControlRigEditorSettings(const FObjectInitializer& O
 	bShowStackedHierarchy = false;
 	MaxStackSize = 16;
 	bLeftMouseDragDoesMarquee = true;
+	bArrangeByModules = true;
+	bFlattenModules = false;
+	bFocusOnSelection = true;
+	ElementNameDisplayMode = EElementNameDisplayMode::AssetDefault;
 #endif
 }
 

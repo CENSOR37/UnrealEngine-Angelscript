@@ -80,6 +80,7 @@
 #include "ToolMenus.h"
 #include "Styling/ToolBarStyle.h"
 #include "UMGEditorProjectSettings.h"
+#include "Types/InvisibleToWidgetReflectorMetaData.h"
 
 #define LOCTEXT_NAMESPACE "UMG"
 
@@ -338,6 +339,7 @@ void SDesignerView::Construct(const FArguments& InArgs, TSharedPtr<FWidgetBluepr
 				[
 					SAssignNew(EffectsLayer, SPaintSurface)
 					.OnPaintHandler(this, &SDesignerView::HandleEffectsPainting)
+					.AddMetaData<FInvisibleToWidgetReflectorMetaData>(FInvisibleToWidgetReflectorMetaData())
 				]
 
 				// 
@@ -1003,10 +1005,8 @@ FWidgetReference SDesignerView::GetSelectedWidget() const
 	// Only return a selected widget when we have only a single item selected.
 	if ( SelectedWidgets.Num() == 1 )
 	{
-		for ( TSet<FWidgetReference>::TConstIterator SetIt(SelectedWidgets); SetIt; ++SetIt )
-		{
-			return *SetIt;
-		}
+		TSet<FWidgetReference>::TConstIterator SetIt(SelectedWidgets);
+		return *SetIt;
 	}
 
 	return FWidgetReference();
@@ -2295,6 +2295,12 @@ void SDesignerView::UpdatePreviewWidget(bool bForceUpdate)
 		PreviewWidget = LatestPreviewWidget;
 		if ( PreviewWidget )
 		{
+			// Notify all designer extensions that a new preview was created
+			for (const TSharedRef<FDesignerExtension>& Ext : DesignerExtensions)
+			{
+				Ext->PreviewContentCreated(PreviewWidget);
+			}
+		
 			TSharedRef<SWidget> NewPreviewSlateWidget = PreviewWidget->TakeWidget();
 			NewPreviewSlateWidget->SlatePrepass(PreviewSizeConstraint->GetCachedGeometry().Scale);
 
@@ -2796,6 +2802,12 @@ void SDesignerView::ProcessDropAndAddWidget(const FGeometry& MyGeometry, const F
 				DropPreview.DragOperation = DragOperation;
 				DropPreviews.Add(DropPreview);
 			}
+			
+			if (!bIsPreview && BP->WidgetTree->RootWidget)
+			{
+				// We've added a new widget to the BP, notify the BP so it can create a GUID to track it
+				BP->OnVariableAdded(BP->WidgetTree->RootWidget->GetFName());
+			}
 		}
 		// If there's already a root widget we need to try and place our widget into a parent widget that we've picked against
 		else if ( Target && Target->IsA(UPanelWidget::StaticClass()) )
@@ -2828,6 +2840,12 @@ void SDesignerView::ProcessDropAndAddWidget(const FGeometry& MyGeometry, const F
 					DropPreview.Parent = Parent;
 					DropPreview.DragOperation = DragOperation;
 					DropPreviews.Add(DropPreview);
+					
+					if (!bIsPreview && Widget)
+					{
+						// We've added a new widget to the BP, notify the BP so it can create a GUID to track it
+						BP->OnVariableAdded(Widget->GetFName());
+					}
 				}
 				else
 				{

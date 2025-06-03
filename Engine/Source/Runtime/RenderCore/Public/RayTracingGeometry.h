@@ -5,15 +5,16 @@
 #include "CoreMinimal.h"
 #include "Containers/DynamicRHIResourceArray.h"
 #include "RenderResource.h"
-#if RHI_RAYTRACING
 #include "RHI.h"
-#endif
 
 class FRHICommandListBase;
 
 namespace RayTracing
 {
-	using GeometryGroupHandle = int32;
+	using FGeometryGroupHandle = int32;
+	using GeometryGroupHandle UE_DEPRECATED(5.6, "Use FGeometryGroupHandle instead.") = FGeometryGroupHandle;
+
+	RENDERCORE_API bool ShouldForceRuntimeBLAS();
 }
 
 enum class ERTAccelerationStructureBuildPriority : uint8
@@ -29,12 +30,13 @@ enum class ERTAccelerationStructureBuildPriority : uint8
 class FRayTracingGeometry : public FRenderResource
 {
 public:
+	FRayTracingGeometryOfflineDataHeader RawDataHeader;
 	TResourceArray<uint8> RawData;
 
 	//disable deprecation warnings for default constructors
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	RENDERCORE_API FRayTracingGeometry() = default;
-	RENDERCORE_API virtual ~FRayTracingGeometry() = default;
+	FRayTracingGeometry() = default;
+	virtual ~FRayTracingGeometry() = default;
 
 	FRayTracingGeometry(const FRayTracingGeometry&) = delete;
 	FRayTracingGeometry& operator=(const FRayTracingGeometry&) = delete;
@@ -54,8 +56,11 @@ public:
 	*/
 	int64 DynamicGeometrySharedBufferGenerationID = NonSharedVertexBuffers;
 
-	// Last frame when geometry was updated (only skinned geometry)
-	uint64 LastUpdatedFrame = 0;	
+	// Last frame when geometry was updated (only dynamic geometry)
+	uint64 LastUpdatedFrame = 0;
+
+	// How many updates since the last build (only dynamic geometry)
+	uint32 NumUpdatesSinceLastBuild = 0;
 
 	FRayTracingGeometryInitializer Initializer;
 
@@ -69,7 +74,7 @@ public:
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
-	RayTracing::GeometryGroupHandle GroupHandle = INDEX_NONE;
+	RayTracing::FGeometryGroupHandle GroupHandle = INDEX_NONE;
 
 	/** LOD of the mesh associated with this ray tracing geometry object (-1 if unknown) */
 	int8 LODIndex = -1;
@@ -91,15 +96,16 @@ public:
 		StreamedIn = 1 << 2,
 
 		// If the geometry is initialized but was evicted
-		Evicted = 1 << 3
+		Evicted = 1 << 3,
+
+		// If geometry requires an update (dynamic geometry only)
+		RequiresUpdate = 1 << 4
 	};
 	FRIEND_ENUM_CLASS_FLAGS(EGeometryStateFlags);
 
-	void SetInitializer(FRayTracingGeometryInitializer InInitializer)
-	{
-		Initializer = MoveTemp(InInitializer);
-	}
+	RENDERCORE_API void SetInitializer(FRayTracingGeometryInitializer InInitializer);
 
+	RENDERCORE_API bool HasValidInitializer() const;
 	RENDERCORE_API bool IsValid() const;
 	RENDERCORE_API bool IsEvicted() const;
 
@@ -122,6 +128,23 @@ public:
 		else
 		{
 			EnumRemoveFlags(GeometryState, EGeometryStateFlags::RequiresBuild);
+		}
+	}
+
+	bool GetRequiresUpdate() const
+	{
+		return EnumHasAnyFlags(GeometryState, EGeometryStateFlags::RequiresUpdate);
+	}
+
+	void SetRequiresUpdate(bool bUpdate)
+	{
+		if (bUpdate)
+		{
+			EnumAddFlags(GeometryState, EGeometryStateFlags::RequiresUpdate);
+		}
+		else
+		{
+			EnumRemoveFlags(GeometryState, EGeometryStateFlags::RequiresUpdate);
 		}
 	}
 
@@ -153,6 +176,8 @@ public:
 
 	RENDERCORE_API virtual void InitResource(FRHICommandListBase& RHICmdList) override;
 	RENDERCORE_API virtual void ReleaseResource() override;
+
+	int32 GetGeometryHandle() const { return RayTracingGeometryHandle; }
 protected:
 	RENDERCORE_API void RemoveBuildRequest();
 

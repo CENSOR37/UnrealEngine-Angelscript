@@ -30,9 +30,18 @@
 #include "UObject/ObjectSaveContext.h"
 #include "GameplayTagStyle.h"
 #include "SGameplayTagPicker.h"
+#include "Framework/Docking/TabManager.h"
+#include "WorkspaceMenuStructure.h"
+#include "WorkspaceMenuStructureModule.h"
+#include "Widgets/Docking/SDockTab.h"
 
 #define LOCTEXT_NAMESPACE "GameplayTagEditor"
 
+
+namespace GameplayTagEditorModule
+{
+	static const FName GameplayTagManagerApp = FName("GameplayTagManagerApp");
+}
 
 class FGameplayTagsEditorModule
 	: public IGameplayTagsEditorModule
@@ -43,6 +52,25 @@ public:
 
 	virtual void StartupModule() override
 	{
+
+		auto OnCreateLambda = [](const FSpawnTabArgs& Args)
+			{
+				TSharedRef<SDockTab> DockTab = SNew(SDockTab)
+					.Clipping(EWidgetClipping::ClipToBounds)
+					.Label(LOCTEXT("GameplayTagPicker_ManagerTitle", "Gameplay Tag Manager"));
+
+				FGameplayTagManagerWindowArgs TagManagerWindowArgs;
+				TagManagerWindowArgs.bRestrictedTags = false;
+				DockTab->SetContent( UE::GameplayTags::Editor::Create(TagManagerWindowArgs) );
+				return DockTab;
+			};
+		
+		FGlobalTabmanager::Get()->RegisterNomadTabSpawner(GameplayTagEditorModule::GameplayTagManagerApp, FOnSpawnTab::CreateLambda(OnCreateLambda))
+			.SetDisplayName(LOCTEXT("GameplayTagPicker_ManagerTitle", "Gameplay Tag Manager"))
+			.SetTooltipText(LOCTEXT("GameplayTagPicker_ManagerTitle", "Gameplay Tag Manager"))
+			.SetGroup(WorkspaceMenu::GetMenuStructure().GetToolsCategory())
+			.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.UserDefinedStruct"));
+
 		FCoreDelegates::OnPostEngineInit.AddRaw(this, &FGameplayTagsEditorModule::OnPostEngineInit);
 		FGameplayTagStyle::Initialize();
 	}
@@ -831,7 +859,6 @@ public:
 		FName NewTagName = FName(*TagToRenameTo);
 
 		UGameplayTagsManager& Manager = UGameplayTagsManager::Get();
-		UGameplayTagsSettings* Settings = GetMutableDefault<UGameplayTagsSettings>();
 
 		FString OldComment, NewComment;
 		FName OldTagSourceName, NewTagSourceName;
@@ -843,6 +870,7 @@ public:
 		DeleteTagRedirector(NewTagName);
 		DeleteTagRedirector(OldTagName);
 
+		const FGameplayTagSource* OldTagSource = nullptr;
 		if (Manager.GetTagEditorData(OldTagName, OldComment, OldTagSourceName, bTagIsExplicit, bTagIsRestricted, bTagAllowsNonRestrictedChildren))
 		{
 			// Add new tag if needed
@@ -856,7 +884,7 @@ public:
 			}
 
 			// Delete old tag if possible, still make redirector if this fails
-			const FGameplayTagSource* OldTagSource = Manager.FindTagSource(OldTagSourceName);
+			OldTagSource = Manager.FindTagSource(OldTagSourceName);
 
 			if (OldTagSource && OldTagSource->SourceTagList)
 			{
@@ -887,11 +915,14 @@ public:
 		Redirect.OldTagName = OldTagName;
 		Redirect.NewTagName = NewTagName;
 
-		Settings->GameplayTagRedirects.AddUnique(Redirect);
+		UGameplayTagsList* ListToUpdate = (OldTagSource && OldTagSource->SourceTagList) ? OldTagSource->SourceTagList : GetMutableDefault<UGameplayTagsSettings>();
+		check(ListToUpdate);
 
-		GameplayTagsUpdateSourceControl(Settings->GetDefaultConfigFilename());
-		Settings->TryUpdateDefaultConfigFile();
-		GConfig->LoadFile(Settings->GetDefaultConfigFilename());
+		ListToUpdate->GameplayTagRedirects.AddUnique(Redirect);
+
+		GameplayTagsUpdateSourceControl(ListToUpdate->ConfigFileName);
+		ListToUpdate->TryUpdateDefaultConfigFile(ListToUpdate->ConfigFileName);
+		GConfig->LoadFile(ListToUpdate->ConfigFileName);
 
 		ShowNotification(FText::Format(LOCTEXT("AddTagRedirect", "Renamed tag {0} to {1}"), FText::FromString(TagToRename), FText::FromString(TagToRenameTo)), 3.0f);
 

@@ -624,8 +624,8 @@ TSharedPtr<FExistingStaticMeshData> StaticMeshImportUtils::SaveExistingStaticMes
 	bool bSaveMaterials = !ImportOptions->bImportMaterials;
 	TSharedPtr<FExistingStaticMeshData> ExistingMeshDataPtr = MakeShared<FExistingStaticMeshData>();
 
-	//Save the package UMetaData
-	TMap<FName, FString>* ExistingUMetaDataTagValues = UMetaData::GetMapForObject(ExistingMesh);
+	//Save the package FMetaData
+	TMap<FName, FString>* ExistingUMetaDataTagValues = FMetaData::GetMapForObject(ExistingMesh);
 	if(ExistingUMetaDataTagValues && ExistingUMetaDataTagValues->Num() > 0)
 	{
 		ExistingMeshDataPtr->ExistingUMetaDataTagValues = *ExistingUMetaDataTagValues;
@@ -850,16 +850,13 @@ bool IsReductionActive(const FExistingLODMeshData& ExisitingLodMeshData)
 	{
 	case EStaticMeshReductionTerimationCriterion::Triangles:
 		return (ReductionSettings.PercentTriangles < 1.0f) || ReductionSettings.MaxNumOfTriangles < ExisitingLodMeshData.ExisitingMeshTrianglesCount;
-		break;
 	case EStaticMeshReductionTerimationCriterion::Vertices:
 		return (ReductionSettings.PercentVertices < 1.0f) || ReductionSettings.MaxNumOfVerts < ExisitingLodMeshData.ExisitingMeshVerticesCount;
-		break;
 	case EStaticMeshReductionTerimationCriterion::Any:
 		return (ReductionSettings.PercentTriangles < 1.0f)
 			|| ReductionSettings.MaxNumOfTriangles < ExisitingLodMeshData.ExisitingMeshTrianglesCount
 			|| (ReductionSettings.PercentVertices < 1.0f)
 			|| ReductionSettings.MaxNumOfVerts < ExisitingLodMeshData.ExisitingMeshVerticesCount;
-		break;
 	}
 	return false;
 }

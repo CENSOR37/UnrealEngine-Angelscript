@@ -54,12 +54,24 @@ bool FTextureShareObject::BeginFrame()
 
 bool FTextureShareObject::EndFrame()
 {
+	bool bEndFrameResult = true;
+
 	if (TextureShareSDKObject->IsFrameSyncActive_RenderThread())
 	{
-		return TextureShareSDKObject->EndFrameSync_RenderThread();
+		// Flush deffered sync steps
+		if (!DefferedResourceSync_RenderThread(ETextureShareSyncStep::FrameProxyFlush))
+		{
+			bEndFrameResult = false;
+		}
 	}
 
-	return false;
+	// Always call EndFrameSync_RenderThread().
+	if (!TextureShareSDKObject->EndFrameSync_RenderThread())
+	{
+		bEndFrameResult = false;
+	}
+
+	return bEndFrameResult;
 }
 
 bool FTextureShareObject::FrameSync(const ETextureShareSyncStep InSyncStep)
@@ -81,14 +93,8 @@ bool FTextureShareObject::FrameSync(const ETextureShareSyncStep InSyncStep)
 	return false;
 }
 
-bool FTextureShareObject::ResourceSync_RenderThread(const FTextureShareCoreResourceDesc& InResourceDesc)
+bool FTextureShareObject::DefferedResourceSync_RenderThread(const ETextureShareSyncStep InSyncStep)
 {
-	const ETextureShareSyncStep InSyncStep = InResourceDesc.SyncStep;
-	if (InSyncStep == ETextureShareSyncStep::Undefined)
-	{
-		return true;
-	}
-
 	if (DefferedProxySyncStep != ETextureShareSyncStep::Undefined)
 	{
 		if (DefferedProxySyncStep < InSyncStep)
@@ -101,6 +107,22 @@ bool FTextureShareObject::ResourceSync_RenderThread(const FTextureShareCoreResou
 				return false;
 			}
 		}
+	}
+
+	return true;
+}
+
+bool FTextureShareObject::ResourceSync_RenderThread(const FTextureShareCoreResourceDesc& InResourceDesc)
+{
+	const ETextureShareSyncStep InSyncStep = InResourceDesc.SyncStep;
+	if (InSyncStep == ETextureShareSyncStep::Undefined)
+	{
+		return true;
+	}
+
+	if (!DefferedResourceSync_RenderThread(InSyncStep))
+	{
+		return false;
 	}
 
 	switch (InResourceDesc.OperationType)

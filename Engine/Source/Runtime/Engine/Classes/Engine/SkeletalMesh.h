@@ -29,6 +29,8 @@
 
 #include "SkeletalMesh.generated.h"
 
+#define UE_API ENGINE_API
+
 class UAnimInstance;
 class UAnimSequence;
 class UAssetUserData;
@@ -131,6 +133,7 @@ enum class ESkeletalMeshAsyncProperties : uint64
 	DefaultMeshDeformer = 1llu << 56,
 	OverlayMaterial = 1llu << 57,
 	OverlayMaterialMaxDrawDistance = 1llu << 58,
+	TargetMeshDeformers = 1llu << 59,
 	All = MAX_uint64
 };
 
@@ -361,42 +364,42 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnPostMeshCache, class USkeletalMesh*);
 #if WITH_EDITORONLY_DATA
 namespace NSSkeletalMeshSourceFileLabels
 {
-	static FText GeoAndSkinningText()
+	inline FText GeoAndSkinningText()
 	{
 		static FText GeoAndSkinningText = (NSLOCTEXT("FBXReimport", "ImportContentTypeAll", "Geometry and Skinning Weights"));
 		return GeoAndSkinningText;
 	}
 
-	static FText GeometryText()
+	inline FText GeometryText()
 	{
 		static FText GeometryText = (NSLOCTEXT("FBXReimport", "ImportContentTypeGeometry", "Geometry"));
 		return GeometryText;
 	}
-	static FText SkinningText()
+	inline FText SkinningText()
 	{
 		static FText SkinningText = (NSLOCTEXT("FBXReimport", "ImportContentTypeSkinning", "Skinning Weights"));
 		return SkinningText;
 	}
 
-	static const FString& GeoAndSkinningMetaDataValue()
+	inline const FString& GeoAndSkinningMetaDataValue()
 	{
 		static FString GeoAndSkinningName(TEXT("All"));
 		return GeoAndSkinningName;
 	}
 
-	static const FString& GeometryMetaDataValue()
+	inline const FString& GeometryMetaDataValue()
 	{
 		static FString GeometryName(TEXT("Geometry"));
 		return GeometryName;
 	}
 
-	static const FString& SkinningMetaDataValue()
+	inline const FString& SkinningMetaDataValue()
 	{
 		static FString SkinningName(TEXT("SkinningWeights"));
 		return SkinningName;
 	}
 
-	static FName GetSkeletalMeshLastImportContentTypeMetadataKey()
+	inline FName GetSkeletalMeshLastImportContentTypeMetadataKey()
 	{
 		static FName SkeletalMeshLastImportContentTypeMetadataKey("SkeletalMeshLastImportContentTypeMetadataKey");
 		return SkeletalMeshLastImportContentTypeMetadataKey;
@@ -407,16 +410,16 @@ namespace NSSkeletalMeshSourceFileLabels
 /* Scoped SkeletalMeshRenderData
  * All to get access to SkeletalMeshRenderData for a given platform an ensuring the data are thread-safe during the entire scope
  */
-struct ENGINE_API FScopedSkeletalMeshRenderData
+struct FScopedSkeletalMeshRenderData
 {
 public:
 	UE_DEPRECATED(5.4, "This class is deprecated, there is no replacement because this is not a safe async design.")
-	FScopedSkeletalMeshRenderData(USkeletalMesh* Mesh);
+	UE_API FScopedSkeletalMeshRenderData(USkeletalMesh* Mesh);
 	
-	~FScopedSkeletalMeshRenderData();
+	UE_API ~FScopedSkeletalMeshRenderData();
 
 	UE_DEPRECATED(5.4, "This class is deprecated, there is no replacement because this is not a safe async design.")
-	const FSkeletalMeshRenderData* GetData() const;
+	UE_API const FSkeletalMeshRenderData* GetData() const;
 private:
 	FEvent* Lock = nullptr;
 	USkeletalMesh* Mesh = nullptr;
@@ -603,6 +606,9 @@ public:
 		 *  but not on the committed mesh, then the attribute is removed from the LOD. 
 		 */
 		bool bUpdateVertexAttributes = true;
+		
+		/** Update the vertex color enabled state/GUID if the mesh description contains non-default vertex colors */
+		bool bUpdateVertexColors = true;
 		
 		/** Mark the package as dirty. If calling CommitMeshDescription from a non-game thread,
 		 *  this value should be set to \c false.
@@ -1266,8 +1272,8 @@ public:
 	/** Get the maximum number of optional LODs. Do not use MaxNumOptionalLODs directly. Call this method instead. USkinnedAsset Interface. */
 	ENGINE_API virtual int32 GetMaxNumOptionalLODs(const class ITargetPlatform* TargetPlatform) const override;
 
-	/* Build a LOD model before creating its render data. USkinnedAsset Interface. */
-	ENGINE_API virtual void BuildLODModel(const ITargetPlatform* TargetPlatform, int32 LODIndex) override;
+	/* Build a LOD model for the given render data. USkinnedAsset Interface. */
+	ENGINE_API virtual void BuildLODModel(FSkeletalMeshRenderData& RenderData, const ITargetPlatform* TargetPlatform, int32 LODIndex) override;
 #endif
 
 	UFUNCTION(BlueprintSetter)
@@ -2120,22 +2126,29 @@ public:
 	 *  anim instance for any skeletal mesh component using this mesh.
 	 */
 	UE_DEPRECATED(4.27, "Please do not access this member directly; use USkeletalMesh::GetPostProcessAnimBlueprint() or USkeletalMesh::SetPostProcessAnimBlueprint().")
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = SkeletalMesh)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Animation)
 	TSubclassOf<UAnimInstance> PostProcessAnimBlueprint;
 
 private:
 	/*
-	 * Max LOD level that post-process AnimBPs are evaluated.
-	 * For example if you have the threshold set to 2, it will evaluate until including LOD 2 (based on 0 index). In case the LOD level gets set to 3, it will stop evaluating the post-process AnimBP.
+	 * Max LOD level that post-process anim graphs are evaluated.
+	 * For example if you have the threshold set to 2, it will evaluate until including LOD 2 (based on 0 index). In case the LOD level gets set to 3, it will stop evaluating the post-process anim graph.
 	 * Setting it to -1 will always evaluate it and disable LODing.
 	 */
-	UPROPERTY(EditAnywhere, Category = SkeletalMesh, meta = (DisplayName = "Post-Process AnimBP LOD Threshold"))
+	UPROPERTY(EditAnywhere, Category = Animation, meta = (DisplayName = "Post-Process LOD Threshold"))
 	int32 PostProcessAnimBPLODThreshold = INDEX_NONE;
 
 public:
-	ENGINE_API int32 GetPostProcessAnimBPLODThreshold() const;
-	ENGINE_API void SetPostProcessAnimBPLODThreshold(int32 InPostProcessAnimBPLODThreshold);
-	ENGINE_API bool ShouldEvaluatePostProcessAnimBP(int32 LODLevel) const;
+	UE_DEPRECATED(5.6, "Use GetPostProcessAnimGraphLODThreshold() instead.")
+	int32 GetPostProcessAnimBPLODThreshold() const { return GetPostProcessAnimGraphLODThreshold(); }
+	UE_DEPRECATED(5.6, "Use SetPostProcessAnimGraphLODThreshold() instead.")
+	void SetPostProcessAnimBPLODThreshold(int32 InPostProcessAnimBPLODThreshold) { SetPostProcessAnimGraphLODThreshold(InPostProcessAnimBPLODThreshold); }
+	UE_DEPRECATED(5.6, "Use ShouldEvaluatePostProcessAnimGraph() instead.")
+	bool ShouldEvaluatePostProcessAnimBP(int32 LODLevel) const { return ShouldEvaluatePostProcessAnimGraph(LODLevel); }
+
+	ENGINE_API int32 GetPostProcessAnimGraphLODThreshold() const;
+	ENGINE_API void SetPostProcessAnimGraphLODThreshold(int32 LODThreshold);
+	ENGINE_API bool ShouldEvaluatePostProcessAnimGraph(int32 LODLevel) const;
 
 	static FName GetPostProcessAnimBlueprintMemberName()
 	{
@@ -2476,11 +2489,7 @@ public:
 #endif // WITH_EDITOR
 	ENGINE_API virtual void BeginDestroy() override;
 	ENGINE_API virtual bool IsReadyForFinishDestroy() override;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	ENGINE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 #if WITH_EDITORONLY_DATA
 	static ENGINE_API void DeclareCustomVersions(FArchive& Ar, const UClass* SpecificSubclass);
@@ -2984,6 +2993,10 @@ protected:
 	UE_DEPRECATED(5.1, "This must be protected for async build, always use the accessors even internally.")
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Deformer", BlueprintGetter=GetDefaultMeshDeformer)
 	TObjectPtr<UMeshDeformer> DefaultMeshDeformer;
+	
+	/** Skeletal Mesh needs this collection of deformers to make sure it cooks any extra data required by these deformers */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Deformer", BlueprintGetter=GetTargetMeshDeformers)
+	TObjectPtr<UMeshDeformerCollection> TargetMeshDeformers;
 
 	/** Default translucent material to blend on top of this mesh. Mesh will be rendered twice - once with a base material and once with overlay material */
 	UE_DEPRECATED(5.3, "This must be protected for async build, always use the accessors even internally.")
@@ -2994,6 +3007,14 @@ protected:
 	UE_DEPRECATED(5.3, "This must be protected for async build, always use the accessors even internally.")
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Rendering)
 	float OverlayMaterialMaxDrawDistance;
+
+	/**
+	 * Axis that the skeletal mesh is facing. Default is the Y axis.
+	 * The facing axis represents the MeshDescription's orientation and is set on import.
+	 * Therefore, if this property is modified elsewhere, the associated MeshDescription should be appropriately modified to reflect the new orientation.
+	 */
+	UPROPERTY(VisibleAnywhere, Category = Mesh, BlueprintGetter = GetForwardAxis)
+	TEnumAsByte<EAxis::Type> ForwardAxis = EAxis::Y;
 
 public:
 	/** Set the default mesh deformer used by this mesh. A mesh deformer is used to deform the skeletal mesh at runtime.
@@ -3015,7 +3036,24 @@ public:
 		return DefaultMeshDeformer;
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
+	
+	/** Set the collection of mesh deformers that may be applied to this mesh. Skeletal Mesh use these deformers to determined if any extra data needs to be cooked */
+	void SetTargetMeshDeformers(UMeshDeformerCollection* InMeshDeformerCollection)
+	{
+		WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::TargetMeshDeformers, ESkinnedAssetAsyncPropertyLockType::WriteOnly);
+		TargetMeshDeformers = InMeshDeformerCollection;
+	}
+	
+	/** Set the collection of mesh deformers that may be applied to this mesh. Skeletal Mesh use these deformers to determined if any extra data needs to be cooked*/
+	UFUNCTION(BlueprintCallable, Category="Rendering|Deformer")
+	virtual UMeshDeformerCollection* GetTargetMeshDeformers() const override
+	{
+		WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::TargetMeshDeformers, ESkinnedAssetAsyncPropertyLockType::ReadOnly);
+		return TargetMeshDeformers;
+	}
 
+	/** True if this mesh LOD builds the half edge buffer. USkinnedAsset interface.	*/
+	ENGINE_API virtual bool HasHalfEdgeBuffer(int32 LODIndex)const override;
 	
 	/** Get the default overlay material used by this mesh */
 	UFUNCTION(BlueprintCallable, Category="Rendering|Material")
@@ -3055,6 +3093,19 @@ public:
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		OverlayMaterialMaxDrawDistance = InMaxDrawDistance;
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	/** Get the forward axis used by this mesh */
+	UFUNCTION(BlueprintCallable, Category = Mesh)
+	TEnumAsByte<EAxis::Type> GetForwardAxis() const
+	{
+		return ForwardAxis;
+	}
+
+	/** Set the forward axis used by this mesh */
+	void SetForwardAxis(TEnumAsByte<EAxis::Type> InForwardAxis)
+	{
+		ForwardAxis = InForwardAxis;
 	}
 
 private:
@@ -3101,3 +3152,5 @@ ENGINE_API void RefreshSkelMeshOnPhysicsAssetChange(const USkeletalMesh* InSkele
 
 ENGINE_API FVector GetSkeletalMeshRefVertLocation(const USkeletalMesh* Mesh, const FSkeletalMeshLODRenderData& LODData, const FSkinWeightVertexBuffer& SkinWeightVertexBuffer, const int32 VertIndex);
 ENGINE_API void GetSkeletalMeshRefTangentBasis(const USkeletalMesh* Mesh, const FSkeletalMeshLODRenderData& LODData, const FSkinWeightVertexBuffer& SkinWeightVertexBuffer, const int32 VertIndex, FVector3f& OutTangentX, FVector3f& OutTangentY, FVector3f& OutTangentZ);
+
+#undef UE_API

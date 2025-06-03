@@ -214,11 +214,6 @@ void FRenderResource::ReleaseResource()
 	}
 }
 
-void FRenderResource::UpdateRHI()
-{
-	UpdateRHI(FRHICommandListImmediate::Get());
-}
-
 void FRenderResource::UpdateRHI(FRHICommandListBase& RHICmdList)
 {
 	if (IsInitialized() && GIsRHIInitialized)
@@ -251,7 +246,7 @@ FRenderResource::~FRenderResource()
 	if (IsInitialized() && !GIsCriticalError)
 	{
 		// Deleting an initialized FRenderResource will result in a crash later since it is still linked
-		UE_LOG(LogRendererCore, Fatal,TEXT("A FRenderResource was deleted without being released first!"));
+		UE_LOG(LogRendererCore, Fatal, TEXT("A FRenderResource was deleted without being released first! [Resource=%s, Owner=%s]"), *GetResourceName().ToString(), *GetOwnerName().ToString());
 	}
 }
 
@@ -270,31 +265,21 @@ FBufferRHIRef FRenderResource::CreateRHIBufferInternal(
 	bool bWithoutNativeResource)
 {
 	const uint32 SizeInBytes = ResourceArray ? ResourceArray->GetResourceDataSize() : 0;
-	FRHIResourceCreateInfo CreateInfo(InDebugName, ResourceArray);
-	CreateInfo.ClassName = FName(InDebugName);
-	CreateInfo.OwnerName = InOwnerName;
-	CreateInfo.bWithoutNativeResource = bWithoutNativeResource;
 
-	FBufferRHIRef Buffer = RHICmdList.CreateBuffer(SizeInBytes, InBufferUsageFlags | EBufferUsageFlags::VertexBuffer, 0, ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+	FRHIBufferCreateDesc CreateDesc = bWithoutNativeResource
+		? FRHIBufferCreateDesc::CreateNull(InDebugName)
+		: (FRHIBufferCreateDesc::CreateVertex(InDebugName, SizeInBytes).AddUsage(InBufferUsageFlags));
 
-	Buffer->SetOwnerName(InOwnerName);
-	return Buffer;
-}
+	CreateDesc.SetClassName(FName(InDebugName))
+		.SetOwnerName(InOwnerName)
+		.SetInitialState(ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask);
 
-void FRenderResource::SetOwnerName(const FName& InOwnerName)
-{
-#if RHI_ENABLE_RESOURCE_INFO
-	OwnerName = InOwnerName;
-#endif
-}
+	if (ResourceArray)
+	{
+		CreateDesc.SetInitActionResourceArray(ResourceArray);
+	}
 
-FName FRenderResource::GetOwnerName() const
-{
-#if RHI_ENABLE_RESOURCE_INFO
-	return OwnerName;
-#else
-	return NAME_None;
-#endif
+	return RHICmdList.CreateBuffer(CreateDesc);
 }
 
 void BeginInitResource(FRenderResource* Resource, FRenderCommandPipe* RenderCommandPipe)

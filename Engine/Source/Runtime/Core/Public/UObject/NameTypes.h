@@ -48,6 +48,9 @@ struct FScriptName;
 struct FNumberedEntry;
 class FName;
 
+// Generic constructor/initializer struct to make Clang keep type debug info needed for debug visualizers
+struct FClangKeepDebugInfo {};
+
 /** Opaque id to a deduplicated name */
 struct FNameEntryId
 {
@@ -176,6 +179,9 @@ typedef FNameEntryId NAME_INDEX;
 /** These characters can be used in relative directory names (lowercase versions as well) */
 #define VALID_SAVEDDIRSUFFIX_CHARACTERS	TEXT("_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 
+/** Delimiter used to distinguish when a named pak chunk starts and ends. When using named pak chunk this will be the character wrapping the name. */
+#define NAMED_PAK_CHUNK_DELIMITER_CHAR	TEXT('-')
+
 enum class ENameCase : uint8
 {
 	CaseSensitive,
@@ -242,11 +248,12 @@ private:
 	{
 		ANSICHAR			AnsiName[NAME_SIZE];
 		WIDECHAR			WideName[NAME_SIZE];
+		uint8				NameData[0];
 		FNumberedData		NumberedName;
 	};
 
 
-	FNameEntry(struct FClangKeepDebugInfo);
+	FNameEntry(FClangKeepDebugInfo);
 	FNameEntry(const FNameEntry&) = delete;
 	FNameEntry(FNameEntry&&) = delete;
 	FNameEntry& operator=(const FNameEntry&) = delete;
@@ -256,17 +263,14 @@ public:
 	/** Returns whether this name entry is represented via WIDECHAR or ANSICHAR. */
 	FORCEINLINE bool IsWide() const								{ return Header.bIsWide; }
 	FORCEINLINE int32 GetNameLength() const 					{ return Header.Len; }
+	CORE_API int32 GetNameLengthUtf8() const;
 #if UE_FNAME_OUTLINE_NUMBER
 	FORCEINLINE bool IsNumbered() const 						{ return Header.Len == 0; }
 #else
 	FORCEINLINE bool IsNumbered() const 						{ return false; }
 #endif
 
-	/**
-	 * Copy unterminated name to TCHAR buffer without allocating.
-	 *
-	 * @param OutSize must be at least GetNameLength()
-	 */
+	/** Copy unterminated name to TCHAR buffer without allocating. */
 	CORE_API void GetUnterminatedName(TCHAR* OutName, uint32 OutSize) const;
 
 	/** Copy null-terminated name to TCHAR buffer without allocating. */
@@ -281,8 +285,12 @@ public:
 	/** Copy name to a dynamically allocated FString. */
 	CORE_API FString GetPlainNameString() const;
 
+	/** Copy name to a dynamically allocated FString. */
+	CORE_API FUtf8String GetPlainNameUtf8String() const;
+
 	/** Appends name to string. May allocate. */
-	CORE_API void AppendNameToString(FString& OutString) const;
+	CORE_API void AppendNameToString(FWideString& OutString) const;
+	CORE_API void AppendNameToString(FUtf8String& OutString) const;
 
 	/** Appends name to string builder. */
 	CORE_API void AppendNameToString(FWideStringBuilderBase& OutString) const;
@@ -296,21 +304,11 @@ public:
 
 	CORE_API void DebugDump(FOutputDevice& Out) const;
 
-	/**
-	 * Returns the size in bytes for FNameEntry structure. This is != sizeof(FNameEntry) as we only allocated as needed.
-	 *
-	 * @param	Length			Length of name
-	 * @param	bIsPureAnsi		Whether name is pure ANSI or not
-	 * @return	required size of FNameEntry structure to hold this string (might be wide or ansi)
-	 */
-	static int32 GetSize( int32 Length, bool bIsPureAnsi );
-	static CORE_API int32 GetSize(const TCHAR* Name);
-
 	CORE_API int32 GetSizeInBytes() const;
 
 	CORE_API void Write(FArchive& Ar) const;
 
-	static CORE_API int32 GetDataOffset();
+	static constexpr int32 GetDataOffset() { return offsetof(FNameEntry, NameData); }
 	struct CORE_API FNameStringView MakeView(union FNameBuffer& OptionalDecodeBuffer) const;
 private:
 	friend class FName;
@@ -318,17 +316,9 @@ private:
 	friend class FNameEntryAllocator;
 	friend class FNamePoolShardBase;
 	friend class FNamePool;
-
-	static void Encode(ANSICHAR* Name, uint32 Len);
-	static void Encode(WIDECHAR* Name, uint32 Len);
-	static void Decode(ANSICHAR* Name, uint32 Len);
-	static void Decode(WIDECHAR* Name, uint32 Len);
-
-	void StoreName(const ANSICHAR* InName, uint32 Len);
-	void StoreName(const WIDECHAR* InName, uint32 Len);
-	void CopyUnterminatedName(ANSICHAR* OutName) const;
-	void CopyUnterminatedName(WIDECHAR* OutName) const;
-	void CopyAndConvertUnterminatedName(TCHAR* OutName) const;
+	void CopyUnterminatedName(ANSICHAR* OutName, uint32 Len) const;
+	void CopyUnterminatedName(WIDECHAR* OutName, uint32 Len) const;
+	void CopyAndConvertUnterminatedName(TCHAR* OutName, uint32 Len) const;
 	const ANSICHAR* GetUnterminatedName(ANSICHAR(&OptionalDecodeBuffer)[NAME_SIZE]) const;
 	const WIDECHAR* GetUnterminatedName(WIDECHAR(&OptionalDecodeBuffer)[NAME_SIZE]) const;
 
@@ -466,6 +456,7 @@ struct FScriptName
 	inline bool operator==(EName Name) { return *this == FScriptName(Name); }
 
 	CORE_API FString ToString() const;
+	CORE_API FUtf8String ToUtf8String() const;
 
 	// The internal structure of FScriptName is private in order to handle UE_FNAME_OUTLINE_NUMBER
 private: 
@@ -588,16 +579,16 @@ public:
 	using IntrusiveUnsetOptionalStateType = FName;
 
 #if UE_FNAME_OUTLINE_NUMBER
-	CORE_API FNameEntryId GetComparisonIndex() const;
-	CORE_API FNameEntryId GetDisplayIndex() const;
+	[[nodiscard]] CORE_API FNameEntryId GetComparisonIndex() const;
+	[[nodiscard]] CORE_API FNameEntryId GetDisplayIndex() const;
 #else // UE_FNAME_OUTLINE_NUMBER
-	FORCEINLINE FNameEntryId GetComparisonIndex() const
+	[[nodiscard]] FORCEINLINE FNameEntryId GetComparisonIndex() const
 	{
 		checkName(IsWithinBounds(ComparisonIndex));
 		return ComparisonIndex;
 	}
 
-	FORCEINLINE FNameEntryId GetDisplayIndex() const
+	[[nodiscard]] FORCEINLINE FNameEntryId GetDisplayIndex() const
 	{
 		const FNameEntryId Index = GetDisplayIndexFast();
 		checkName(IsWithinBounds(Index));
@@ -606,10 +597,10 @@ public:
 #endif //UE_FNAME_OUTLINE_NUMBER
 
 #if UE_FNAME_OUTLINE_NUMBER
-	CORE_API int32 GetNumber() const;
+	[[nodiscard]] CORE_API int32 GetNumber() const;
 	CORE_API void SetNumber(const int32 NewNumber);
 #else //UE_FNAME_OUTLINE_NUMBER
-	FORCEINLINE int32 GetNumber() const
+	[[nodiscard]] FORCEINLINE int32 GetNumber() const
 	{
 		return Number;
 	}
@@ -621,7 +612,7 @@ public:
 #endif //UE_FNAME_OUTLINE_NUMBER
 	
 	/** Get name without number part as a dynamically allocated string */
-	CORE_API FString GetPlainNameString() const;
+	[[nodiscard]] CORE_API FString GetPlainNameString() const;
 
 	/** Convert name without number part into TCHAR buffer and returns string length. Doesn't allocate. */
 	CORE_API uint32 GetPlainNameString(TCHAR(&OutName)[NAME_SIZE]) const;
@@ -632,22 +623,30 @@ public:
 	/** Copy wide name without number part. Must *only* be used for wide FNames. Doesn't allocate. */
 	CORE_API void GetPlainWIDEString(WIDECHAR(&WideName)[NAME_SIZE]) const;
 
-	CORE_API const FNameEntry* GetComparisonNameEntry() const;
-	CORE_API const FNameEntry* GetDisplayNameEntry() const;
+	[[nodiscard]] CORE_API const FNameEntry* GetComparisonNameEntry() const;
+	[[nodiscard]] CORE_API const FNameEntry* GetDisplayNameEntry() const;
 
 	/**
 	 * Converts an FName to a readable format
 	 *
 	 * @return String representation of the name
 	 */
-	CORE_API FString ToString() const;
+	[[nodiscard]] CORE_API FString ToString() const;
+
+	/**
+	 * Converts an FName to a readable format
+	 *
+	 * @return String representation of the name
+	 */
+	[[nodiscard]] CORE_API FUtf8String ToUtf8String() const;
 
 	/**
 	 * Converts an FName to a readable format, in place
 	 * 
 	 * @param Out String to fill with the string representation of the name
 	 */
-	CORE_API void ToString(FString& Out) const;
+	CORE_API void ToString(FWideString& Out) const;
+	CORE_API void ToString(FUtf8String& Out) const;
 
 	/**
 	 * Converts an FName to a readable format, in place
@@ -660,13 +659,22 @@ public:
 	/**
 	 * Get the number of characters, excluding null-terminator, that ToString() would yield
 	 */
-	CORE_API uint32 GetStringLength() const;
+	[[nodiscard]] CORE_API uint32 GetStringLength() const;
 
 	/**
 	 * Buffer size required for any null-terminated FName string, i.e. [name] '_' [digits] '\0'
 	 */
 	static constexpr inline uint32 StringBufferSize = NAME_SIZE + 1 + 10; // NAME_SIZE includes null-terminator
 
+private:
+	/**
+	 * Internal implementation of non-allocating ToString().
+	 * OutSize is the number of valid elements in the buffer, including the null terminator. Must be > 0.
+	 * Returns the length of the string, excluding the null terminator.
+	 */
+	CORE_API uint32 ToStringInternal(TCHAR* Out, uint32 OutSize) const;
+
+public:
 	/**
 	 * Convert to string buffer to avoid dynamic allocations and returns string length
 	 *
@@ -674,12 +682,51 @@ public:
 	 *
 	 * Note that a default constructed FName returns "None" instead of ""
 	 */
-	CORE_API uint32 ToString(TCHAR* Out, uint32 OutSize) const;
+	UE_DEPRECATED(5.6, 
+		"FName::ToString(TCHAR* Out, uint32 OutSize) is dangerous and can lead to buffer overflow if the provided "
+		"buffer is smaller than FName::StringBufferSize, even if the OutSize parameter indicates the buffer is "
+		"smaller than this value. Use the templated ToString() or ToStringTruncate() functions to format the name "
+		"string into a pre-allocated array, or use the allocating ToString() functions that return an FString.")
+	uint32 ToString(TCHAR* Out, uint32 OutSize) const
+	{
+		return ToStringInternal(Out, StringBufferSize);
+	}
 
-	template<int N>
+	/**
+	 * Converts the FName to a string buffer, avoiding dynamic allocations.
+	 *
+	 * Returns the length of the string, excluding the null terminator.
+	 *
+	 * Note that a default constructed FName returns "None" instead of ""
+	 */
+	template <uint32 N>
 	uint32 ToString(TCHAR (&Out)[N]) const
 	{
-		return ToString(Out, N);
+		UE_STATIC_DEPRECATE(5.6, N < StringBufferSize,
+			"FName::ToString(TCHAR (&Out)[N]) requires a buffer of size of at least FName::StringBufferSize. "
+			"Use ToStringTruncate() if a smaller buffer is required and it is safe for the returned string to be truncated.");
+
+		return ToStringInternal(Out, N);
+	}
+
+	/**
+	 * Converts the FName to a string buffer, avoiding dynamic allocations. Truncates the name if it does not fit in the specified output buffer.
+	 * Use a buffer size of at least FName::StringBufferSize to avoid truncation.
+	 *
+	 * Returns the length of the (possibly truncated) string, excluding the null terminator. 
+	 *
+	 * Note that a default constructed FName returns "None" instead of ""
+	 */
+	uint32 ToStringTruncate(TCHAR* Out, uint32 OutSize) const
+	{
+		return ToStringInternal(Out, OutSize);
+	}
+
+	template <uint32 N>
+	uint32 ToStringTruncate(TCHAR (&Out)[N]) const
+	{
+		static_assert(N > 0, "Out buffer must have at least one element.");
+		return ToStringTruncate(Out, N);
 	}
 
 	/**
@@ -687,7 +734,8 @@ public:
 	 * 
 	 * @param Out String to append with the string representation of the name
 	 */
-	CORE_API void AppendString(FString& Out) const;
+	CORE_API void AppendString(FWideString& Out) const;
+	CORE_API void AppendString(FUtf8String& Out) const;
 
 	/**
 	 * Converts an FName to a readable format, in place, appending to an existing string (ala GetFullName)
@@ -709,38 +757,38 @@ public:
 	/**
 	 * Check to see if this FName matches the other FName, potentially also checking for any case variations
 	 */
-	FORCEINLINE bool IsEqual(const FName& Other, const ENameCase CompareMethod = ENameCase::IgnoreCase, const bool bCompareNumber = true) const;
+	[[nodiscard]] FORCEINLINE bool IsEqual(const FName& Other, const ENameCase CompareMethod = ENameCase::IgnoreCase, const bool bCompareNumber = true) const;
 
-	FORCEINLINE bool operator==(FName Other) const
+	[[nodiscard]] FORCEINLINE bool operator==(FName Other) const
 	{
 		return ToUnstableInt() == Other.ToUnstableInt();
 	}
 
-	FORCEINLINE bool operator!=(FName Other) const
+	[[nodiscard]] FORCEINLINE bool operator!=(FName Other) const
 	{
 		return !(*this == Other);
 	}
 
 	/** Special comparison operator for TOptional<FName>::IsSet */
-	inline bool operator==(FIntrusiveUnsetOptionalState I) const
+	[[nodiscard]] inline bool operator==(FIntrusiveUnsetOptionalState I) const
 	{
 		return ComparisonIndex == I;
 	}
 
 	/** Fast non-alphabetical order that is only stable during this process' lifetime. */
-	FORCEINLINE bool FastLess(const FName& Other) const
+	[[nodiscard]] FORCEINLINE bool FastLess(const FName& Other) const
 	{
 		return CompareIndexes(Other) < 0;
 	}
 
 	/** Slow alphabetical order that is stable / deterministic over process runs. */
-	FORCEINLINE bool LexicalLess(const FName& Other) const
+	[[nodiscard]] FORCEINLINE bool LexicalLess(const FName& Other) const
 	{
 		return Compare(Other) < 0;
 	}
 
 	/** True for FName(), FName(NAME_None) and FName("None") */
-	FORCEINLINE bool IsNone() const
+	[[nodiscard]] FORCEINLINE bool IsNone() const
 	{
 #if PLATFORM_64BITS && !WITH_CASE_PRESERVING_NAME
 		return ToUnstableInt() == 0;
@@ -755,10 +803,10 @@ public:
 	 * All FNames are valid except for stomped memory, dangling pointers, etc.
 	 * Should only be used to investigate such bugs and not in production code.
 	 */
-	bool IsValid() const { return IsWithinBounds(ComparisonIndex); }
+	[[nodiscard]] bool IsValid() const { return IsWithinBounds(ComparisonIndex); }
 
 	/** Paranoid sanity check, same as IsValid() */
-	bool IsValidIndexFast() const { return IsValid(); }
+	[[nodiscard]] bool IsValidIndexFast() const { return IsValid(); }
 
 
 	/**
@@ -832,7 +880,7 @@ public:
 	* @return the new FName based upon the calling FName, but with any Whitespace characters potentially problematic for
 	 * showing in a log or on screen omitted.
 	 */
-	CORE_API static FString SanitizeWhitespace(const FString& FNameString);
+	[[nodiscard]] CORE_API static FString SanitizeWhitespace(const FString& FNameString);
 	
 	/**
 	 * Compares name to passed in one. Sort is alphabetical ascending.
@@ -840,7 +888,7 @@ public:
 	 * @param	Other	Name to compare this against
 	 * @return	< 0 is this < Other, 0 if this == Other, > 0 if this > Other
 	 */
-	CORE_API int32 Compare( const FName& Other ) const;
+	[[nodiscard]] CORE_API int32 Compare( const FName& Other ) const;
 
 	/**
 	 * Fast non-alphabetical order that is only stable during this process' lifetime.
@@ -848,7 +896,7 @@ public:
 	 * @param	Other	Name to compare this against
 	 * @return	< 0 is this < Other, 0 if this == Other, > 0 if this > Other
 	 */
-	FORCEINLINE int32 CompareIndexes(const FName& Other) const
+	[[nodiscard]] FORCEINLINE int32 CompareIndexes(const FName& Other) const
 	{
 		if (int32 ComparisonDiff = ComparisonIndex.CompareFast(Other.ComparisonIndex))
 		{
@@ -902,15 +950,15 @@ public:
 	}
 
 #if WITH_CASE_PRESERVING_NAME
-	CORE_API static FNameEntryId GetComparisonIdFromDisplayId(FNameEntryId DisplayId);
+	[[nodiscard]] CORE_API static FNameEntryId GetComparisonIdFromDisplayId(FNameEntryId DisplayId);
 #else
-	static FNameEntryId GetComparisonIdFromDisplayId(FNameEntryId DisplayId) { return DisplayId; }
+	[[nodiscard]] static FNameEntryId GetComparisonIdFromDisplayId(FNameEntryId DisplayId) { return DisplayId; }
 #endif
 
 	/**
 	 * Only call this if you *really* know what you're doing
 	 */
-	static FName CreateFromDisplayId(FNameEntryId DisplayId, int32 Number)
+	[[nodiscard]] static FName CreateFromDisplayId(FNameEntryId DisplayId, int32 Number)
 	{
 #if UE_FNAME_OUTLINE_NUMBER
 		checkSlow(ResolveEntry(DisplayId)->IsNumbered() == false); // This id should be unnumbered i.e. returned from GetDisplayIndex on an FName.
@@ -1043,49 +1091,49 @@ public:
 	CORE_API FName(const FNameEntrySerialized& LoadedEntry);
 
 	CORE_API static void DisplayHash( class FOutputDevice& Ar );
-	CORE_API static FString SafeString(FNameEntryId InDisplayIndex, int32 InstanceNumber = NAME_NO_NUMBER_INTERNAL);
+	[[nodiscard]] CORE_API static FString SafeString(FNameEntryId InDisplayIndex, int32 InstanceNumber = NAME_NO_NUMBER_INTERNAL);
 
 	CORE_API static void Reserve(uint32 NumBytes, uint32 NumNames);
 
 	/**
 	 * @return Size of all name entries.
 	 */
-	CORE_API static int32 GetNameEntryMemorySize();
+	[[nodiscard]] CORE_API static int32 GetNameEntryMemorySize();
 
 	/**
 	 * @return Estimated remaining size the name entry table is willing to allocate.
 	 */
-	CORE_API static int32 GetNameEntryMemoryEstimatedAvailable();
+	[[nodiscard]] CORE_API static int32 GetNameEntryMemoryEstimatedAvailable();
 
 	/**
 	* @return Size of Name Table object as a whole
 	*/
-	CORE_API static int32 GetNameTableMemorySize();
+	[[nodiscard]] CORE_API static int32 GetNameTableMemorySize();
 
 	/**
 	 * @return number of ansi names in name table
 	 */
-	CORE_API static int32 GetNumAnsiNames();
+	[[nodiscard]] CORE_API static int32 GetNumAnsiNames();
 
 	/**
 	 * @return number of wide names in name table
 	 */
-	CORE_API static int32 GetNumWideNames();
+	[[nodiscard]] CORE_API static int32 GetNumWideNames();
 
 #if UE_FNAME_OUTLINE_NUMBER
 	/**
 	 * @return number of numbered names in name table
 	 */
-	CORE_API static int32 GetNumNumberedNames();
+	[[nodiscard]] CORE_API static int32 GetNumNumberedNames();
 #endif
 
-	CORE_API static TArray<const FNameEntry*> DebugDump();
+	[[nodiscard]] CORE_API static TArray<const FNameEntry*> DebugDump();
 
-	CORE_API static FNameEntry const* GetEntry(EName Ename);
-	CORE_API static FNameEntry const* GetEntry(FNameEntryId Id);
+	[[nodiscard]] CORE_API static FNameEntry const* GetEntry(EName Ename);
+	[[nodiscard]] CORE_API static FNameEntry const* GetEntry(FNameEntryId Id);
 
 #if UE_TRACE_ENABLED
-	CORE_API static UE::Trace::FEventRef32 TraceName(const FName& Name);
+	[[nodiscard]] CORE_API static UE::Trace::FEventRef32 TraceName(const FName& Name);
 	CORE_API static void TraceNamesOnConnection();
 #endif
 
@@ -1103,7 +1151,7 @@ public:
 	 *
 	 * @return	the sanitized version of the display name
 	 */
-	CORE_API static FString NameToDisplayString( const FString& InDisplayName, const bool bIsBool );
+	[[nodiscard]] CORE_API static FString NameToDisplayString( const FString& InDisplayName, const bool bIsBool );
 
 	/**
 	 * Add/remove an exemption to the formatting applied by NameToDisplayString.
@@ -1114,7 +1162,7 @@ public:
 	CORE_API static void RemoveNameToDisplayStringExemption(const FString& InExemption);
 
 	/** Get the EName that this FName represents or nullptr */
-	CORE_API const EName* ToEName() const;
+	[[nodiscard]] CORE_API const EName* ToEName() const;
 
 	/** 
 		Tear down system and free all allocated memory 
@@ -1125,12 +1173,12 @@ public:
 
 	/** Returns an integer that compares equal in the same way FNames do, only usable within the current process */
 #if UE_FNAME_OUTLINE_NUMBER
-	FORCEINLINE uint64 ToUnstableInt() const
+	[[nodiscard]] FORCEINLINE uint64 ToUnstableInt() const
 	{
 		return ComparisonIndex.ToUnstableInt();
 	}
 #else
-	FORCEINLINE uint64 ToUnstableInt() const
+	[[nodiscard]] FORCEINLINE uint64 ToUnstableInt() const
 	{
 		static_assert(STRUCT_OFFSET(FName, ComparisonIndex) == 0);
 		static_assert(STRUCT_OFFSET(FName, Number) == 4);
@@ -1178,13 +1226,13 @@ private:
 	}
 
 	// Accessor for unmodified comparison index when UE_FNAME_OUTLINE_NUMBER is set
-	FORCEINLINE FNameEntryId GetComparisonIndexInternal() const
+	[[nodiscard]] FORCEINLINE FNameEntryId GetComparisonIndexInternal() const
 	{
 		return ComparisonIndex;
 	}
 
 	// Accessor for unmodified display index when UE_FNAME_OUTLINE_NUMBER is set
-	FORCEINLINE FNameEntryId GetDisplayIndexInternal() const
+	[[nodiscard]] FORCEINLINE FNameEntryId GetDisplayIndexInternal() const
 	{
 #if WITH_CASE_PRESERVING_NAME
 		return DisplayIndex;
@@ -1194,18 +1242,18 @@ private:
 	}
 
 	// Resolve the entry directly referred to by LookupId
-	CORE_API static const FNameEntry* ResolveEntry(FNameEntryId LookupId);
+	[[nodiscard]] CORE_API static const FNameEntry* ResolveEntry(FNameEntryId LookupId);
 	// Recursively resolve through the entry referred to by LookupId to reach the allocated string entry, in the case of UE_FNAME_OUTLINE_NUMBER=1
-	static const FNameEntry* ResolveEntryRecursive(FNameEntryId LookupId);
+	[[nodiscard]] static const FNameEntry* ResolveEntryRecursive(FNameEntryId LookupId);
 
-	CORE_API static bool IsWithinBounds(FNameEntryId Id);
+	[[nodiscard]] CORE_API static bool IsWithinBounds(FNameEntryId Id);
 
 	// These FNameEntryIds are passed in from user code so they must be non-numbered if Number != NAME_NO_NUMBER_INTERNAL
 #if UE_FNAME_OUTLINE_NUMBER
-	CORE_API static FName CreateNumberedName(FNameEntryId ComparisonId, FNameEntryId DisplayId, int32 Number);
+	[[nodiscard]] CORE_API static FName CreateNumberedName(FNameEntryId ComparisonId, FNameEntryId DisplayId, int32 Number);
 #endif
 
-	FORCEINLINE static FName CreateNumberedNameIfNecessary(FNameEntryId ComparisonId, FNameEntryId DisplayId, int32 Number)
+	[[nodiscard]] FORCEINLINE static FName CreateNumberedNameIfNecessary(FNameEntryId ComparisonId, FNameEntryId DisplayId, int32 Number)
 	{
 #if UE_FNAME_OUTLINE_NUMBER
 		if (Number != NAME_NO_NUMBER_INTERNAL)
@@ -1226,19 +1274,19 @@ private:
 		return Out;
 	}
 
-	FORCEINLINE static FName CreateNumberedNameIfNecessary(FNameEntryId ComparisonId, int32 Number)
+	[[nodiscard]] FORCEINLINE static FName CreateNumberedNameIfNecessary(FNameEntryId ComparisonId, int32 Number)
 	{
 		return CreateNumberedNameIfNecessary(ComparisonId, ComparisonId, Number);
 	}
 	
 	
-	static bool Equals(FName A, FName B) = delete;
-	CORE_API static bool Equals(FName A, FAnsiStringView B);
-	CORE_API static bool Equals(FName A, FWideStringView B);
-	CORE_API static bool Equals(FName A, const ANSICHAR* B);
-	CORE_API static bool Equals(FName A, const WIDECHAR* B);
+	[[nodiscard]] static bool Equals(FName A, FName B) = delete;
+	[[nodiscard]] CORE_API static bool Equals(FName A, FAnsiStringView B);
+	[[nodiscard]] CORE_API static bool Equals(FName A, FWideStringView B);
+	[[nodiscard]] CORE_API static bool Equals(FName A, const ANSICHAR* B);
+	[[nodiscard]] CORE_API static bool Equals(FName A, const WIDECHAR* B);
 
-	FORCEINLINE static bool Equals(FName A, EName B)
+	[[nodiscard]] FORCEINLINE static bool Equals(FName A, EName B)
 	{
 		// With UE_FNAME_OUTLINE_NUMBER 1, FName == FName(EName) is
 		// faster than extracting index and number for direct EName comparison.
@@ -1247,62 +1295,62 @@ private:
 	}
 
 #if UE_FNAME_OUTLINE_NUMBER
-	FORCEINLINE static bool Equals(FName A, FMinimalName B)
+	[[nodiscard]] FORCEINLINE static bool Equals(FName A, FMinimalName B)
 	{
 		return A.GetComparisonIndexInternal() == B.Index;
 	}
-	FORCEINLINE static bool Equals(FName A, FScriptName B)
+	[[nodiscard]] FORCEINLINE static bool Equals(FName A, FScriptName B)
 	{
 		return A.GetComparisonIndexInternal() == B.ComparisonIndex;
 	}
-	FORCEINLINE static bool Equals(FName A, FMemoryImageName B)
+	[[nodiscard]] FORCEINLINE static bool Equals(FName A, FMemoryImageName B)
 	{
 		return A.GetComparisonIndexInternal() == B.ComparisonIndex;
 	}
-	friend FORCEINLINE uint32 GetTypeHash(FName Name)
+	[[nodiscard]] friend FORCEINLINE uint32 GetTypeHash(FName Name)
 	{
 		return GetTypeHash(Name.GetComparisonIndexInternal());
 	}
 #else
-	FORCEINLINE static bool Equals(FName A, FMinimalName B)
+	[[nodiscard]] FORCEINLINE static bool Equals(FName A, FMinimalName B)
 	{
 		return A.GetComparisonIndex() == B.Index && A.GetNumber() == B.Number;
 	}
-	FORCEINLINE static bool Equals(FName A, FScriptName B)
+	[[nodiscard]] FORCEINLINE static bool Equals(FName A, FScriptName B)
 	{
 		return A.GetComparisonIndex() == B.ComparisonIndex && A.GetNumber() == B.Number;
 	}
-	FORCEINLINE static bool Equals(FName A, FMemoryImageName B)
+	[[nodiscard]] FORCEINLINE static bool Equals(FName A, FMemoryImageName B)
 	{
 		return A.GetComparisonIndex() == B.ComparisonIndex && A.GetNumber() == B.Number;
 	}
-	friend FORCEINLINE uint32 GetTypeHash(FName Name)
+	[[nodiscard]] friend FORCEINLINE uint32 GetTypeHash(FName Name)
 	{
 		return GetTypeHash(Name.GetComparisonIndex()) + Name.GetNumber();
 	}
 #endif
 
     template <typename T>
-    friend FORCEINLINE auto operator==(FName N, T O) -> decltype(FName::Equals(N, O))
+    [[nodiscard]] friend FORCEINLINE auto operator==(FName N, T O) -> decltype(FName::Equals(N, O))
     {
     	return FName::Equals(N, O);
     }
 
     template <typename T>
-    friend FORCEINLINE auto operator==(T O, FName N) -> decltype(FName::Equals(N, O))
+    [[nodiscard]] friend FORCEINLINE auto operator==(T O, FName N) -> decltype(FName::Equals(N, O))
     {
     	return FName::Equals(N, O);
     }
 
 #if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
     template <typename T>
-    friend FORCEINLINE auto operator!=(FName N, T O) -> decltype(FName::Equals(N, O))
+    [[nodiscard]] friend FORCEINLINE auto operator!=(FName N, T O) -> decltype(FName::Equals(N, O))
     {
     	return !FName::Equals(N, O);
     }
 
     template <typename T>
-    friend FORCEINLINE auto operator!=(T O, FName N) -> decltype(FName::Equals(N, O))
+    [[nodiscard]] friend FORCEINLINE auto operator!=(T O, FName N) -> decltype(FName::Equals(N, O))
     {
     	return !FName::Equals(N, O);
     }
@@ -1593,16 +1641,10 @@ struct FNameLexicalLess
 	}
 };
 
-#ifndef WITH_CUSTOM_NAME_ENCODING
-inline void FNameEntry::Encode(ANSICHAR*, uint32) {}
-inline void FNameEntry::Encode(WIDECHAR*, uint32) {}
-inline void FNameEntry::Decode(ANSICHAR*, uint32) {}
-inline void FNameEntry::Decode(WIDECHAR*, uint32) {}
-#endif
-
 struct FNameDebugVisualizer
 {
-	CORE_API static uint8** GetBlocks();
+	CORE_API FNameDebugVisualizer(FClangKeepDebugInfo);
+	CORE_API uint8** GetBlocks();
 private:
 	static constexpr uint32 EntryStride = alignof(FNameEntry);
 	static constexpr uint32 OffsetBits = 16;
@@ -1648,10 +1690,8 @@ public:
 
 	CORE_API FName Resolve() const;
 
-	CORE_API FString ToString() const
-	{
-		return Resolve().ToString();
-	}
+	CORE_API FString ToString() const;
+	CORE_API FUtf8String ToUtf8String() const;
 
 private:
 	struct FLiteralOrName

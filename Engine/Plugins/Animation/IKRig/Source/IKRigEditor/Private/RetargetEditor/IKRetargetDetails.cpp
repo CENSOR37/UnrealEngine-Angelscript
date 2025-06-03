@@ -8,7 +8,6 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/DebugSkelMeshComponent.h"
 #include "Framework/MultiBox/SToolBarButtonBlock.h"
-#include "RetargetEditor/IKRetargetEditor.h"
 #include "RetargetEditor/IKRetargetEditorController.h"
 #include "RetargetEditor/IKRetargeterController.h"
 #include "Retargeter/IKRetargeter.h"
@@ -16,10 +15,7 @@
 #include "ScopedTransaction.h"
 #include "AnimationRuntime.h"
 #include "SPositiveActionButton.h"
-#include "SSearchableComboBox.h"
-#include "RetargetEditor/SRetargetOpStack.h"
-#include "Retargeter/IKRetargetOps.h"
-#include "UObject/UnrealTypePrivate.h"
+#include "Editor.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IKRetargetDetails)
 
@@ -27,17 +23,20 @@
 #include "HAL/PlatformApplicationMisc.h"
 #endif
 
+
 #define LOCTEXT_NAMESPACE "IKRetargeterDetails"
 
 
 FEulerTransform UIKRetargetBoneDetails::GetTransform(EIKRetargetTransformType TransformType, const bool bLocalSpace) const
 {
 	// editor setup?
-	const FIKRetargetEditorController* Controller = EditorController.Pin().Get();
-	if (!Controller)
+	if (!EditorController.IsValid())
 	{
 		return FEulerTransform::Identity;
 	}
+	
+	// get controller
+	const FIKRetargetEditorController* Controller = EditorController.Pin().Get();
 
 	// ensure we have a valid skeletal mesh
 	const bool bEditingSource = Controller->GetSourceOrTarget() == ERetargetSourceOrTarget::Source;
@@ -338,7 +337,7 @@ void UIKRetargetBoneDetails::OnPasteFromClipboard(
 	};
 
 	FIKRigLogger* Log = nullptr;
-	if (UIKRetargetProcessor* Processor = Controller->GetRetargetProcessor())
+	if (FIKRetargetProcessor* Processor = Controller->GetRetargetProcessor())
 	{
 		Log = &Processor->Log;
 	}
@@ -368,6 +367,7 @@ void UIKRetargetBoneDetails::OnPasteFromClipboard(
 			break;
 		}
 	case ESlateTransformComponent::Rotation:
+	case ESlateTransformComponent::Max:
 		{
 			FRotator Data = Transform.Rotator();
 			const TCHAR* Result = TBaseStructure<FRotator>::Get()->ImportText(*Content, &Data, nullptr, PPF_None, &ErrorPipe, TBaseStructure<FRotator>::Get()->GetName(), true);
@@ -378,8 +378,10 @@ void UIKRetargetBoneDetails::OnPasteFromClipboard(
 			}
 			break;
 		}
+	
 	default:
-		checkNoEntry();
+		// scale not supported / ignored if pasted
+		break;
 	}
 }
 
@@ -557,7 +559,7 @@ void UIKRetargetBoneDetails::CommitValueAsRelativeOffset(
 			}
 			
 			// store the new transform in the retarget pose
-			FScopedTransaction Transaction(LOCTEXT("EditRootTranslation", "Edit Retarget Root Pose Translation"), bShouldTransact);
+			FScopedTransaction Transaction(LOCTEXT("EditPelvisTranslation", "Edit Pelvis Pose Translation"), bShouldTransact);
 			Controller->AssetController->GetAsset()->Modify();
 			Controller->AssetController->GetCurrentRetargetPose(SourceOrTarget).SetRootTranslationDelta(CurrentGlobalOffset.GetTranslation());
 			
@@ -667,7 +669,7 @@ void UIKRetargetBoneDetails::CommitValueAsBoneSpace(
 			}
 			
 			// store the new transform in the retarget pose
-			FScopedTransaction Transaction(LOCTEXT("EditRootTranslation", "Edit Retarget Root Pose Translation"), bShouldTransact);
+			FScopedTransaction Transaction(LOCTEXT("EditPelvisTranslation", "Edit Pelvis Pose Translation"), bShouldTransact);
 			Controller->AssetController->GetAsset()->Modify();
 			Controller->AssetController->GetCurrentRetargetPose(SourceOrTarget).SetRootTranslationDelta(CurrentGlobalOffset.GetTranslation());
 			
@@ -707,7 +709,7 @@ bool UIKRetargetBoneDetails::IsRootBone() const
 		return false;
 	}
 
-	const FName RootBone = Controller->AssetController->GetRetargetRootBone(Controller->GetSourceOrTarget());
+	const FName RootBone = Controller->AssetController->GetPelvisBone(Controller->GetSourceOrTarget());
 	return SelectedBone == RootBone;
 }
 
@@ -773,7 +775,7 @@ void FIKRetargetBoneDetailCustomization::CustomizeDetails(IDetailLayoutBuilder& 
 	
 	const bool bIsEditingPose = Controller.IsEditingPose();
 
-	const FName CurrentRootName = AssetController->GetRetargetRootBone(Controller.GetSourceOrTarget());
+	const FName CurrentRootName = AssetController->GetPelvisBone(Controller.GetSourceOrTarget());
 	const bool bIsRootSelected =  Bones[0]->SelectedBone == CurrentRootName;
 
 	FIKRetargetTransformUIData UIData;
@@ -884,6 +886,11 @@ void FIKRetargetBoneDetailCustomization::CustomizeDetails(IDetailLayoutBuilder& 
 		ESlateRotationRepresentation::Type Representation,
 		ESlateTransformSubComponent::Type SubComponent) -> TOptional<FVector::FReal>
 		{
+			if (BonesView.IsEmpty() || !BonesView[0]->IsValidLowLevel())
+			{
+				return TOptional<FVector::FReal>();
+			}
+			
 			TOptional<FVector::FReal> FirstValue = BonesView[0]->GetNumericValue(TransformType, Component, Representation, SubComponent);
 			
 			if (FirstValue)
@@ -1006,576 +1013,6 @@ void FIKRetargetBoneDetailCustomization::GetTransformUIData(
 			DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UIKRetargetBoneDetails, ReferenceTransform))
 			});
 	}
-}
-
-void FRetargetChainSettingsCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
-{
-	TArray<TWeakObjectPtr<UObject>> ObjectsBeingCustomized = DetailBuilder.GetSelectedObjects();
-	ChainSettingsObjects.Reset();
-	for (const TWeakObjectPtr<UObject>& Object : ObjectsBeingCustomized)
-	{
-		if (URetargetChainSettings* ChainSettings = Cast<URetargetChainSettings>(Object.Get()))
-		{
-			ChainSettingsObjects.Add(ChainSettings);
-		}
-	}
-	
-	if (ChainSettingsObjects.IsEmpty())
-	{
-		return;
-	}
-
-	FIKRetargetEditorController* Controller = ChainSettingsObjects[0]->EditorController.Pin().Get();
-	if (!Controller)
-	{
-		return;
-	}
-
-	// hide the settings category and build our own
-	DetailBuilder.HideCategory("Settings");
-	DetailBuilder.HideCategory("Chain Mapping");
-
-	// determine the current setup state of the chain (is it ready for FK and/or IK?)
-	// FK: it can only run FK retarget if it's mapped to a source chain
-	// IK: can only run IK if FK is setup AND it's mapped to a goal that is connected to a solver (in the target IK rig)
-	auto CheckChainSetupForIKAndFK([this](
-		FIKRetargetEditorController* Controller,
-		const TObjectPtr<URetargetChainSettings> ChainSettings,
-		bool& OutFKSetup,
-		bool& OutIKSetup,
-		bool& OutIKConnected)
-	{
-		OutFKSetup = true;
-		OutIKSetup = true;
-		OutIKConnected = true;
-		
-		if (ChainSettings->SourceChain == NAME_None || ChainSettings->TargetChain == NAME_None)
-		{
-			OutFKSetup = false;
-			OutIKSetup = false;
-			OutIKConnected = false;
-			return;
-		}
-
-		const FName ChainGoal = Controller->AssetController->GetChainGoal(ChainSettings.Get());
-		if (ChainGoal == NAME_None)
-		{
-			OutIKSetup = false;
-		}
-
-		if (!Controller->AssetController->IsChainGoalConnectedToASolver(ChainGoal))
-		{
-			OutIKConnected = false;
-		}
-	});
-
-	// get the FK and IK status of the first selected chain
-	bool bFirstChainFKSetup;
-	bool bFirstChainIKSetup;
-	bool bFirstChainIKConnected;
-	CheckChainSetupForIKAndFK(Controller, ChainSettingsObjects[0].Get(), bFirstChainFKSetup, bFirstChainIKSetup, bFirstChainIKConnected);
-
-	// check to see if there is a mix of chains with valid FK or IK setups
-	bool bIsFKSetupMultipleValues = false;
-	bool bIsIKSetupMultipleValues = false;
-	bool bIsIKConnectedMultipleValues = false;
-	for (const TWeakObjectPtr<URetargetChainSettings> ChainSettings : ChainSettingsObjects)
-	{
-		bool bIsFKSetup;
-		bool bIsIKSetup;
-		bool bIsIKConnected;
-		CheckChainSetupForIKAndFK(Controller, ChainSettings.Get(), bIsFKSetup, bIsIKSetup, bIsIKConnected);
-		bIsFKSetupMultipleValues = bIsFKSetup != bFirstChainFKSetup ? true : bIsFKSetupMultipleValues;
-		bIsIKSetupMultipleValues = bIsIKSetup != bFirstChainIKSetup ? true : bIsIKSetupMultipleValues;
-		bIsIKConnectedMultipleValues = bIsIKConnected != bFirstChainIKConnected ? true : bIsIKConnectedMultipleValues;
-	}
-
-	// are we editing multiple chains?
-	const bool bEditingMultipleChains = ChainSettingsObjects.Num() > 1;
-	TObjectPtr<URetargetChainSettings> PrimaryChainSettingsObject = ChainSettingsObjects[0].Get();
-
-	// get source chain options for combobox
-	SourceChainOptions.Reset();
-	SourceChainOptions.Add(MakeShareable(new FString(TEXT("None"))));
-	if (const UIKRigDefinition* SourceIKRig = Controller->AssetController->GetIKRig(ERetargetSourceOrTarget::Source))
-	{
-		const TArray<FBoneChain>& Chains = SourceIKRig->GetRetargetChains();
-		for (const FBoneChain& BoneChain : Chains)
-		{
-			SourceChainOptions.Add(MakeShareable(new FString(BoneChain.ChainName.ToString())));
-		}
-	}
-	
-	// replace the "Settings" struct property
-	const FText ChainTitleName = bEditingMultipleChains ?  LOCTEXT("MultipleChains_Label", "Multiple Chain") : FText::FromName(PrimaryChainSettingsObject->TargetChain);
-	const FText ChainCategoryTitle = FText::Format( LOCTEXT("ChainSettingsHeaderLabel", "{0} Settings"), ChainTitleName);
-	IDetailCategoryBuilder& SettingsCategory = DetailBuilder.EditCategory("Chain Settings", ChainCategoryTitle);
-	
-	// add row to select source chain to map to
-	SettingsCategory.AddCustomRow(LOCTEXT("ChainStatus_Label", "Status"))
-	.NameContent()
-	[
-		SNew(SBox)
-		.Content()
-		[
-			SNew(STextBlock)
-			.Text(LOCTEXT( "SoureChain_Label", "Source Chain" ))
-			.Font(IDetailLayoutBuilder::GetDetailFont())
-		]
-	]
-	.ValueContent()
-	.MinDesiredWidth(166.0f)
-	[
-		SNew(SSearchableComboBox)
-		.ToolTipText(LOCTEXT("SourceChainOptionsToolTip", "Select source chain to map to this target chain."))
-		.OptionsSource(&SourceChainOptions)
-		.OnGenerateWidget_Lambda([](TSharedPtr<FString> InItem)
-		{
-			return SNew(STextBlock).Text(FText::FromString(*InItem.Get()));
-		})
-		.OnSelectionChanged_Lambda([this, Controller]( TSharedPtr<FString> InString, ESelectInfo::Type SelectInfo)
-		{
-			const FName SourceChainName = FName(*InString.Get());
-			for (TWeakObjectPtr<URetargetChainSettings> ChainMapSettings : ChainSettingsObjects)
-			{
-				Controller->AssetController->SetSourceChain(SourceChainName, ChainMapSettings->TargetChain);
-			}
-		})
-		[
-			SNew(STextBlock)
-			.Font(IPropertyTypeCustomizationUtils::GetRegularFont())
-			.Text_Lambda([PrimaryChainSettingsObject]()
-			{
-				return FText::FromName(PrimaryChainSettingsObject->SourceChain);
-			})
-		]
-	];
-
-	// FK settings
-	const FText FKNotMappedWarning = LOCTEXT( "FKDisabled_Label", "Disabled: No source chain specified." );
-	const bool bFKEditingEnabled = bFirstChainFKSetup && !bIsFKSetupMultipleValues;
-	AddSettingsSection(
-		DetailBuilder,
-		Controller,
-		SettingsCategory,
-		GET_MEMBER_NAME_STRING_CHECKED(FTargetChainSettings, FK),
-		FName("FK"),
-		LOCTEXT("FKGroup_Label", "FK"),
-		FTargetChainFKSettings::StaticStruct(),
-		GET_MEMBER_NAME_STRING_CHECKED(FTargetChainFKSettings, EnableFK),
-		bFKEditingEnabled,
-		FKNotMappedWarning);
-
-	// IK settings
-	const FText NoIKGoalWarning = LOCTEXT( "IKDisabled_Label", "Disabled: No IK Goal specified." );
-	const FText IKNotConnectedWarning = LOCTEXT( "IKDisconnected_Label", "Disabled: IK Goal is not connected to any solvers." );
-	const FText IKEnabledMultipleValuesWarning = LOCTEXT( "IKDisabledMultipleValues_Label", "Some selected chain(s) do not have an IK Goal." );
-	const bool bIKIsConnected = bFirstChainIKConnected && !bIsIKConnectedMultipleValues;
-	const bool bIKEditingEnabled = bFirstChainIKSetup && !bIsIKSetupMultipleValues;
-	FText IKWarningToUse = FText();
-	if (!bFKEditingEnabled)
-	{
-		IKWarningToUse = FKNotMappedWarning;
-	}
-	else if (!bIKEditingEnabled)
-	{
-		IKWarningToUse = NoIKGoalWarning;
-	}
-	else if (!bIKIsConnected)
-	{
-		IKWarningToUse = IKNotConnectedWarning;
-	}
-	
-	AddSettingsSection(
-		DetailBuilder,
-		Controller,
-		SettingsCategory,
-		GET_MEMBER_NAME_STRING_CHECKED(FTargetChainSettings, IK),
-		FName("IK"),
-		LOCTEXT("IKGroup_Label", "IK"),
-		FTargetChainIKSettings::StaticStruct(),
-		GET_MEMBER_NAME_STRING_CHECKED(FTargetChainIKSettings, EnableIK),
-		bIKEditingEnabled && bIKIsConnected,
-		IKWarningToUse);
-
-	// Plant settings
-	AddSettingsSection(
-		DetailBuilder,
-		Controller,
-		SettingsCategory,
-		GET_MEMBER_NAME_STRING_CHECKED(FTargetChainSettings, SpeedPlanting),
-		FName("Speed Planting"),
-		LOCTEXT("PlantingGroup_Label", "Speed Planting"),
-		FTargetChainSpeedPlantSettings::StaticStruct(),
-		GET_MEMBER_NAME_STRING_CHECKED(FTargetChainSpeedPlantSettings, EnableSpeedPlanting),
-		bIKEditingEnabled,
-		IKWarningToUse);
-}
-
-void FRetargetChainSettingsCustomization::AddSettingsSection(
-	const IDetailLayoutBuilder& DetailBuilder,
-	const FIKRetargetEditorController* Controller,
-	IDetailCategoryBuilder& SettingsCategory,
-	const FString& StructPropertyName,
-	const FName& GroupName,
-	const FText& LocalizedGroupName,
-	const UScriptStruct* SettingsClass,
-	const FString& EnabledPropertyName,
-	const bool& bIsSectionEnabled,
-	const FText& DisabledMessage) const
-{
-	// create a group of all the properties in a settings struct,
-	// with a single "Enable X" property in the header of the details row
-	
-	const FString SettingsPropertyPath = GET_MEMBER_NAME_STRING_CHECKED(URetargetChainSettings, Settings);
-	const FString SettingsStructPropertyPath = FString::Printf(TEXT("%s.%s"), *SettingsPropertyPath, *StructPropertyName);
-	const FString EnablePropertyPath = FString::Printf(TEXT("%s.%s"), *SettingsStructPropertyPath, *EnabledPropertyName);
-	const TSharedRef<IPropertyHandle> IsEnabledProperty = DetailBuilder.GetProperty(*EnablePropertyPath);
-
-	IDetailGroup& Group = SettingsCategory.AddGroup(GroupName, LocalizedGroupName, false, true);
-
-	if (bIsSectionEnabled)
-	{
-		Group.HeaderProperty(IsEnabledProperty).CustomWidget()
-			.NameContent()
-			.VAlign(VAlign_Center)
-			[
-				SNew( STextBlock )
-				.Text( FText::FromName(GroupName) )
-				.Font( FAppStyle::GetFontStyle( TEXT( "PropertyWindow.NormalFont" ) ) )
-				.ToolTipText( IsEnabledProperty->GetToolTipText() )
-			]
-			.ValueContent()
-			[
-				SNew(SCheckBox)
-				.ToolTipText(IsEnabledProperty->GetToolTipText())
-				.IsChecked_Lambda([IsEnabledProperty]() -> ECheckBoxState
-				{
-					bool IsChecked;
-					IsEnabledProperty.Get().GetValue(IsChecked);
-					return IsChecked ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-				})
-				.OnCheckStateChanged_Lambda([this, IsEnabledProperty, Controller](ECheckBoxState State)
-				{
-					IsEnabledProperty->SetValue(State == ECheckBoxState::Checked);
-					// clear the output log and trigger a reinitialization
-					Controller->ReinitializeRetargeterNoUIRefresh();
-				})
-			];
-	}
-	else
-	{
-		Group.HeaderRow()
-		.NameContent()
-		[
-			SNew(STextBlock)
-			.Font(IDetailLayoutBuilder::GetDetailFont())
-			.Text(LocalizedGroupName)
-		]
-		.ValueContent()
-		[
-			SNew(STextBlock)
-			.Font(IDetailLayoutBuilder::GetDetailFont())
-			.Text(DisabledMessage)
-		];
-	}
-	
-	const TAttribute<bool> EditCondition = TAttribute<bool>::Create([IsEnabledProperty, bIsSectionEnabled]()
-	{
-		bool bIsEnabledPropertyTrue = true;
-		IsEnabledProperty->GetValue(bIsEnabledPropertyTrue);
-		return bIsSectionEnabled && bIsEnabledPropertyTrue;
-	});
-	
-	for (TFieldIterator<FProperty> It(SettingsClass); It; ++It)
-	{
-		if (It->GetName() == EnabledPropertyName)
-		{
-			continue;
-		}
-		const FString PropertyPath = FString::Printf(TEXT("%s.%s"), *SettingsStructPropertyPath, *It->GetName());
-		Group.AddPropertyRow(DetailBuilder.GetProperty(*PropertyPath)).EditCondition(EditCondition, nullptr);
-	}
-}
-
-void FRetargetRootSettingsCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
-{
-	TArray<TWeakObjectPtr<UObject>> ObjectsBeingCustomized = DetailBuilder.GetSelectedObjects();
-	if (ObjectsBeingCustomized.Num() < 0)
-	{
-		return;
-	}
-	
-	RootSettingsObject = Cast<URetargetRootSettings>(ObjectsBeingCustomized[0].Get());
-	if (!RootSettingsObject.IsValid())
-	{
-		return;
-	}
-
-	Controller = RootSettingsObject->EditorController;
-	if (!Controller.IsValid())
-	{
-		return;
-	}
-
-	const FString StructPropertyPath = GET_MEMBER_NAME_STRING_CHECKED(URetargetRootSettings, Settings);
-
-	auto AddPropertyRowToGroup = [&StructPropertyPath, &DetailBuilder](IDetailGroup& Group, const FString& PropertyName)
-	{
-		const FString PropertyPath = FString::Printf(TEXT("%s.%s"), *StructPropertyPath, *PropertyName);
-		Group.AddPropertyRow(DetailBuilder.GetProperty(*PropertyPath));
-	};
-
-	DetailBuilder.HideCategory("Settings");
-
-	// replace the "Settings" struct property
-	IDetailCategoryBuilder& SettingsCategory = DetailBuilder.EditCategory(FName("Root Settings"));
-
-	// alpha group
-	IDetailGroup& AlphaGroup = SettingsCategory.AddGroup("Alpha", LOCTEXT("Alpha_Label", "Alpha"), false, true);
-	AddPropertyRowToGroup(AlphaGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, RotationAlpha));
-	AddPropertyRowToGroup(AlphaGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, TranslationAlpha));
-
-	// blend to source group
-	IDetailGroup& BlendToSourceGroup = SettingsCategory.AddGroup("Blend To Source", LOCTEXT("BlendToSource_Label", "Blend to Source"), false, true);
-	AddPropertyRowToGroup(BlendToSourceGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, BlendToSource));
-	AddPropertyRowToGroup(BlendToSourceGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, BlendToSourceWeights));
-
-	// scale group
-	IDetailGroup& ScaleGroup = SettingsCategory.AddGroup("Scale Translation", LOCTEXT("ScaleRoot_Label", "Scale Translation"), false, true);
-	AddPropertyRowToGroup(ScaleGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, ScaleHorizontal));
-	AddPropertyRowToGroup(ScaleGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, ScaleVertical));
-
-	// offset group
-	IDetailGroup& OffsetGroup = SettingsCategory.AddGroup("Offsets", LOCTEXT("OffsetRoot_Label", "Offsets"), false, true);
-	AddPropertyRowToGroup(OffsetGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, TranslationOffset));
-	AddPropertyRowToGroup(OffsetGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, RotationOffset));
-
-	// affect IK directionally
-	IDetailGroup& AffectIKGroup = SettingsCategory.AddGroup("Affect IK", LOCTEXT("AffectIK_Label", "Affect IK"), false, true);
-	AddPropertyRowToGroup(AffectIKGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, AffectIKHorizontal));
-	AddPropertyRowToGroup(AffectIKGroup,GET_MEMBER_NAME_STRING_CHECKED(FTargetRootSettings, AffectIKVertical));
-}
-
-void FRetargetGlobalSettingsCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
-{
-	TArray<TWeakObjectPtr<UObject>> ObjectsBeingCustomized = DetailBuilder.GetSelectedObjects();
-	if (ObjectsBeingCustomized.Num() < 0)
-	{
-		return;
-	}
-	
-	GlobalSettingsObject = Cast<UIKRetargetGlobalSettings>(ObjectsBeingCustomized[0].Get());
-	if (!GlobalSettingsObject.IsValid())
-	{
-		return;
-	}
-
-	Controller = GlobalSettingsObject->EditorController;
-	if (!Controller.IsValid())
-	{
-		return;
-	}
-
-	const FString StructPropertyPath = GET_MEMBER_NAME_STRING_CHECKED(URetargetRootSettings, Settings);
-
-	auto GetPropertyHandle = [&DetailBuilder, &StructPropertyPath](const FString& PropertyName)
-	{
-		const FString EnableWarpingPropertyName = GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, bWarping);
-		const FString PropertyPath = FString::Printf(TEXT("%s.%s"), *StructPropertyPath, *PropertyName);
-		return DetailBuilder.GetProperty(*PropertyPath);
-	};
-
-	DetailBuilder.HideCategory("Settings");
-
-	// replace the "Settings" struct property
-	IDetailCategoryBuilder& SettingsCategory = DetailBuilder.EditCategory(FName("Global Settings"));
-
-	// phases group
-	IDetailGroup& AlphaGroup = SettingsCategory.AddGroup("Phases", LOCTEXT("Phases_Label", "Global Retarget Phases"), false, true);
-	AlphaGroup.AddPropertyRow(GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, bEnableRoot)));
-	AlphaGroup.AddPropertyRow(GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, bEnableFK)));
-	AlphaGroup.AddPropertyRow(GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, bEnableIK)));
-	AlphaGroup.AddPropertyRow(GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, bEnablePost)));
-	
-	// stride warping group
-	const FText WarpingTitleLabel = LOCTEXT("Warping_Label", "Stride Warping");
-	IDetailGroup& WarpingGroup = SettingsCategory.AddGroup("Warping", WarpingTitleLabel, false, true);
-
-	// header with "enable" checkbox that disables whole group
-	const TSharedRef<IPropertyHandle> EnableWarpingPropertyHandle = GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, bWarping));
-	WarpingGroup.HeaderProperty(EnableWarpingPropertyHandle).DisplayName(WarpingTitleLabel);
-	
-	const TAttribute<bool> EditCondition = TAttribute<bool>::Create([EnableWarpingPropertyHandle]()
-	{
-		bool bIsEnabledPropertyTrue = true;
-		EnableWarpingPropertyHandle->GetValue(bIsEnabledPropertyTrue);
-		return bIsEnabledPropertyTrue;
-	});
-	
-	// add all the warping parameters
-	WarpingGroup.AddPropertyRow(GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, ForwardDirection))).EditCondition(EditCondition,nullptr);
-	WarpingGroup.AddPropertyRow(GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, DirectionSource))).EditCondition(EditCondition,nullptr);
-
-	// get target chain options for combobox
-	TargetChainOptions.Reset();
-	TargetChainOptions.Add(MakeShareable(new FString(TEXT("None"))));
-	if (const UIKRigDefinition* TargetIKRig = Controller.Pin().Get()->AssetController->GetIKRig(ERetargetSourceOrTarget::Target))
-	{
-		const TArray<FBoneChain>& Chains = TargetIKRig->GetRetargetChains();
-		for (const FBoneChain& BoneChain : Chains)
-		{
-			TargetChainOptions.Add(MakeShareable(new FString(BoneChain.ChainName.ToString())));
-		}
-	}
-	
-	// add row to target chain to use for body direction
-	const TSharedRef<IPropertyHandle> DirectionChainPropertyHandle = GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, DirectionChain));
-	WarpingGroup.AddPropertyRow(DirectionChainPropertyHandle).CustomWidget()
-	.IsEnabled(GlobalSettingsObject->Settings.DirectionSource == EWarpingDirectionSource::Chain)
-	.NameContent()
-	[
-		SNew(SBox)
-		.Content()
-		[
-			SNew(STextBlock)
-			.Text(LOCTEXT( "DirectionChainName_Label", "Direction Chain" ))
-			.Font(IDetailLayoutBuilder::GetDetailFont())
-		]
-	]
-	.ValueContent()
-	.MinDesiredWidth(166.0f)
-	[
-		SNew(SSearchableComboBox)
-		.ToolTipText(LOCTEXT("DirectionChainOptionsToolTip", "Select target chain (usually the Spine) to help define the forward direction of the character. This is especially useful for creatures with a horizontal body, like quadrupeds."))
-		.OptionsSource(&TargetChainOptions)
-		.OnGenerateWidget_Lambda([](TSharedPtr<FString> InItem)
-		{
-			return SNew(STextBlock).Text(FText::FromString(*InItem.Get()));
-		})
-		.OnSelectionChanged_Lambda([this](TSharedPtr<FString> InString, ESelectInfo::Type SelectInfo)
-		{
-			const FName TargetChainName = FName(*InString.Get());
-			GlobalSettingsObject->Settings.DirectionChain = TargetChainName;
-		})
-		[
-			SNew(STextBlock)
-			.Font(IPropertyTypeCustomizationUtils::GetRegularFont())
-			.Text_Lambda([this]()
-			{
-				return FText::FromName(GlobalSettingsObject->Settings.DirectionChain);
-			})
-		]
-	];
-	
-	WarpingGroup.AddPropertyRow(GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, WarpForwards))).EditCondition(EditCondition,nullptr);
-	WarpingGroup.AddPropertyRow(GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, WarpSplay))).EditCondition(EditCondition,nullptr);
-	WarpingGroup.AddPropertyRow(GetPropertyHandle(GET_MEMBER_NAME_STRING_CHECKED(FRetargetGlobalSettings, SidewaysOffset))).EditCondition(EditCondition,nullptr);
-}
-
-void FRetargetOpStackCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
-{
-	TArray<TWeakObjectPtr<UObject>> ObjectsBeingCustomized = DetailBuilder.GetSelectedObjects();
-	if (ObjectsBeingCustomized.Num() < 0)
-	{
-		return;
-	}
-	
-	RetargetOpStackObject = Cast<URetargetOpStack>(ObjectsBeingCustomized[0].Get());
-	if (!RetargetOpStackObject.IsValid())
-	{
-		return;
-	}
-
-	Controller = RetargetOpStackObject->EditorController;
-	if (!Controller.IsValid())
-	{
-		return;
-	}
-
-	IDetailCategoryBuilder& OpStackCategory = DetailBuilder.EditCategory(TEXT("Retarget Ops Stack"));
-	
-	// add row to select source chain to map to
-	OpStackCategory.AddCustomRow(LOCTEXT("RetargetOps_Label", "Retarget Ops"))
-	.WholeRowWidget
-	[
-		SNew(SRetargetOpStack, Controller)
-	];
-
-	// add custom category with all op settings, filter visibility based on selection
-	IDetailCategoryBuilder& OpSettingCategory = DetailBuilder.EditCategory(TEXT("Op Settings"));
-	for (TObjectPtr<URetargetOpBase> Op : RetargetOpStackObject->RetargetOps)
-	{
-		for (TFieldIterator<FProperty> PropIt(Op->GetClass()); PropIt; ++PropIt)
-		{
-			const FProperty* Prop = *PropIt;
-			if (!Prop->HasAllPropertyFlags(CPF_Edit))
-			{
-				continue;
-			}
-			
-			const TSharedPtr<IPropertyHandle> PropertyHandle = DetailBuilder.AddObjectPropertyData({Op}, Prop->GetFName());
-			if (PropertyHandle && PropertyHandle->IsValidHandle())
-			{
-				PropertyHandle->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([this]()
-				{
-					Controller.Pin().Get()->ReinitializeRetargeterNoUIRefresh();
-				}));
-				
-				PropertyHandle->SetOnChildPropertyValueChanged(FSimpleDelegate::CreateLambda([this]()
-				{
-					Controller.Pin().Get()->ReinitializeRetargeterNoUIRefresh();
-				}));
-				
-				OpSettingCategory.AddProperty(PropertyHandle)
-				.Visibility(MakeAttributeLambda([this, Op]()
-				{
-					return Controller.Pin().Get()->GetSelectedOp() == Op ? EVisibility::Visible : EVisibility::Hidden;
-				}));
-			}
-		}
-	}
-}
-
-TSharedRef<SWidget> FRetargetOpStackCustomization::CreateAddNewMenuWidget()
-{
-	constexpr bool bCloseMenuAfterSelection = true;
-	FMenuBuilder MenuBuilder(bCloseMenuAfterSelection, nullptr);
-
-	MenuBuilder.BeginSection("AddNewRetargetOp", LOCTEXT("AddOperations", "Add New Retarget Op"));
-
-	// add menu option to create each retarget op type
-	for(TObjectIterator<UClass> ClassIt; ClassIt; ++ClassIt)
-	{
-		UClass* Class = *ClassIt;
-		if(Class->IsChildOf(URetargetOpBase::StaticClass()) && !Class->HasAnyClassFlags(CLASS_Abstract))
-		{
-			const URetargetOpBase* OpCDO = Cast<URetargetOpBase>(Class->GetDefaultObject());
-			FUIAction Action = FUIAction( FExecuteAction::CreateSP(this, &FRetargetOpStackCustomization::AddNewRetargetOp, Class));
-			MenuBuilder.AddMenuEntry(FText::FromString(OpCDO->GetNiceName().ToString()), FText::GetEmpty(), FSlateIcon(), Action);
-		}
-	}
-
-	MenuBuilder.EndSection();
-
-	return MenuBuilder.MakeWidget();
-}
-
-void FRetargetOpStackCustomization::AddNewRetargetOp(UClass* Class)
-{
-	if (!Controller.IsValid())
-	{
-		return; 
-	}
-
-	const UIKRetargeterController* AssetController = Controller.Pin().Get()->AssetController;
-	if (!AssetController)
-	{
-		return;
-	}
-	
-	// add the op todo refresh UI
-	const int32 NewOpIndex = AssetController->AddRetargetOp(Class);
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -5,6 +5,7 @@
 #include "Misc/CoreDelegates.h"
 #include "HAL/IConsoleManager.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "ProfilingDebugging/MetadataTrace.h"
 #include "RHIDefinitions.h"
 #include "RHIResources.h"
 
@@ -139,6 +140,7 @@ FTextureProfiler::FTextureDetails& FTextureProfiler::FTextureDetails::operator-=
 
 void FTextureProfiler::Init()
 {
+	LLM_SCOPE_BYNAME("Debug/TextureProfiler");
 	FCoreDelegates::OnEndFrameRT.AddRaw(this, &FTextureProfiler::Update);
 
 #if CSVPROFILERTRACE_ENABLED
@@ -165,6 +167,12 @@ FTextureProfiler* FTextureProfiler::Get()
 
 void FTextureProfiler::AddTextureAllocation(FRHITexture* UniqueTexturePtr, size_t Size, uint32 Alignment, size_t AllocationWaste)
 {
+	LLM_SCOPE_BYNAME("Debug/TextureProfiler");
+#if LLM_ALLOW_ASSETS_TAGS
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
+	UE_TRACE_METADATA_CLEAR_SCOPE();
 	FScopeLock Lock(&TextureMapCS);
 
 	FTextureDetails AddedDetails(
@@ -207,6 +215,12 @@ void FTextureProfiler::AddTextureAllocation(FRHITexture* UniqueTexturePtr, size_
 
 void FTextureProfiler::UpdateTextureAllocation(FRHITexture* UniqueTexturePtr, size_t Size, uint32 Alignment, size_t AllocationWaste)
 {
+	LLM_SCOPE_BYNAME("Debug/TextureProfiler");
+#if LLM_ALLOW_ASSETS_TAGS
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
+	UE_TRACE_METADATA_CLEAR_SCOPE();
 	FScopeLock Lock(&TextureMapCS);
 
 	FTextureDetails UpdatedDetails(
@@ -232,6 +246,12 @@ void FTextureProfiler::UpdateTextureAllocation(FRHITexture* UniqueTexturePtr, si
 
 void FTextureProfiler::RemoveTextureAllocation(FRHITexture* UniqueTexturePtr)
 {
+	LLM_SCOPE_BYNAME("Debug/TextureProfiler");
+#if LLM_ALLOW_ASSETS_TAGS
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
+	UE_TRACE_METADATA_CLEAR_SCOPE();
 	FScopeLock Lock(&TextureMapCS);
 	FTextureDetails Details = TexturesMap.FindAndRemoveChecked(UniqueTexturePtr);
 	
@@ -244,6 +264,12 @@ void FTextureProfiler::RemoveTextureAllocation(FRHITexture* UniqueTexturePtr)
 
 void FTextureProfiler::UpdateTextureName(FRHITexture* UniqueTexturePtr)
 {
+	LLM_SCOPE_BYNAME("Debug/TextureProfiler");
+#if LLM_ALLOW_ASSETS_TAGS
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
+	UE_TRACE_METADATA_CLEAR_SCOPE();
 	FScopeLock Lock(&TextureMapCS);
 
 	FTextureDetails* DetailsPtr = TexturesMap.Find(UniqueTexturePtr);
@@ -281,7 +307,7 @@ const char* FTextureProfiler::GetTextureNameString(FName TextureName)
 			const auto ConvertedTextureNameString = StringCast<ANSICHAR>(NewTextureNameString);
 			int Length = ConvertedTextureNameString.Length();
 			TextureNameString = new char[Length + 1];
-			FCStringAnsi::Strcpy(const_cast<char*>(TextureNameString), Length + 1, ConvertedTextureNameString.Get());
+			FCStringAnsi::Strncpy(const_cast<char*>(TextureNameString), ConvertedTextureNameString.Get(), Length + 1);
 		}
 		else
 		{
@@ -289,7 +315,7 @@ const char* FTextureProfiler::GetTextureNameString(FName TextureName)
 			TextureName.GetPlainANSIString(NewTextureNameString);
 			int Length = FCStringAnsi::Strlen(NewTextureNameString);
 			TextureNameString = new char[Length + 1];
-			FCStringAnsi::Strcpy(const_cast<char*>(TextureNameString), Length + 1, NewTextureNameString);
+			FCStringAnsi::Strncpy(const_cast<char*>(TextureNameString), NewTextureNameString, Length + 1);
 		}
 	}
 

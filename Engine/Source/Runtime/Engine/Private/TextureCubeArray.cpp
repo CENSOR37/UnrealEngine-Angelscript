@@ -330,6 +330,7 @@ UTextureCubeArray* UTextureCubeArray::CreateTransient(int32 InSizeX, int32 InSiz
 		NewTexture->GetPlatformData()->SetIsCubemap(true);
 		NewTexture->GetPlatformData()->SetNumSlices(InArraySize * 6);
 		NewTexture->GetPlatformData()->PixelFormat = InFormat;
+		NewTexture->bNotOfflineProcessed = true;
 
 		// Allocate first mipmap.
 		int32 NumBlocksX = InSizeX / GPixelFormats[InFormat].BlockSizeX;
@@ -459,25 +460,25 @@ FTextureResource* UTextureCubeArray::CreateResource()
 	return nullptr;
 }
 
-void UTextureCubeArray::UpdateResource()
+void UTextureCubeArray::UpdateResourceWithParams(EUpdateResourceFlags InFlags)
 {
 #if WITH_EDITOR
-	// Re-cache platform data if the source has changed.
-	if (FTextureCompilingManager::Get().IsAsyncCompilationAllowed(this))
+	bool bAsyncFlags = false;
+	// Recache platform data if the source has changed.
+	if (!EnumHasAnyFlags(InFlags, EUpdateResourceFlags::Synchronous) &&
+		FTextureCompilingManager::Get().IsAsyncCompilationAllowed(this))
 	{
-		BeginCachePlatformData();
+		bAsyncFlags = true;
 	}
-	else
-	{
-		CachePlatformData();
-	}
+
+	CachePlatformData(bAsyncFlags, bAsyncFlags, bAsyncFlags, nullptr, EnumHasAnyFlags(InFlags, EUpdateResourceFlags::ForceRebuild));
 #endif // #if WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
 	bSourceGeneratedFromSourceTexturesArray = !Source.GetNumSlices() || SourceTextures.Num();
 #endif
 
-	Super::UpdateResource();
+	Super::UpdateResourceWithParams(InFlags);
 }
 
 uint32 UTextureCubeArray::CalcTextureMemorySize(int32 MipCount) const

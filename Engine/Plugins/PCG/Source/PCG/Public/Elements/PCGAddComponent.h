@@ -64,7 +64,7 @@ public:
 
 private:
 #if WITH_EDITOR
-	void OnBlueprintChanged(UBlueprint* Blueprint);
+	void OnObjectsReplaced(const TMap<UObject*, UObject*>& InOldToNewInstances);
 	void SetupOnBlueprintChangedEvent();
 	void TeardownOnBlueprintChangedEvent();
 	void RefreshTemplateComponent();
@@ -118,6 +118,7 @@ public:
 
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 
 private:
 	void AddComponents(FPCGAddComponentContext* Context,

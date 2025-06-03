@@ -209,7 +209,7 @@ void FUnixPlatformMisc::PlatformInit()
 		UE_LOG(LogInit, Log, TEXT(" - GPU Brand Info: %s"), *GPUBrandInfo);
 	}
 
-	UE_LOG(LogInit, Log, TEXT(" - Memory allocator used: %s"), GMalloc->GetDescriptiveName());
+	UE_LOG(LogInit, Log, TEXT(" - Memory allocator used: %s"), UE::Private::GMalloc->GetDescriptiveName());
 	UE_LOG(LogInit, Log, TEXT(" - This is %s build."), BuildSettings::IsLicenseeVersion() ? TEXT("a licensee") : TEXT("an internal"));
 
 	FPlatformTime::PrintCalibrationLog();
@@ -551,6 +551,7 @@ void FUnixPlatformMisc::GetOSVersions(FString& out_OSVersionLabel, FString& out_
 	}
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 FString FUnixPlatformMisc::GetOSVersion()
 {
 	TMap<FString, FString> OsInfo = ReadConfigurationFile(TEXT("/etc/os-release"));
@@ -1667,71 +1668,48 @@ namespace
 	}
 
 #endif // !SYS_getrandom
+
+	void CreateGuidImpl(FGuid& Result)
+	{
+		int BytesRead = SysGetRandom(&Result, sizeof(Result));
+
+		if (BytesRead == sizeof(Result))
+		{
+			// https://tools.ietf.org/html/rfc4122#section-4.4
+			// https://en.wikipedia.org/wiki/Universally_unique_identifier
+			//
+			// The 4 bits of digit M indicate the UUID version, and the 1–3
+			//   most significant bits of digit N indicate the UUID variant.
+			// xxxxxxxx-xxxx-Mxxx-Nxxx-xxxxxxxxxxxx
+			Result[1] = (Result[1] & 0xffff0fff) | 0x00004000; // version 4
+			Result[2] = (Result[2] & 0x3fffffff) | 0x80000000; // variant 1
+		}
+		else
+		{
+			// Fall back to generic CreateGuid
+			FGenericPlatformMisc::CreateGuid(Result);
+		}
+	}
 }
 
 // If we fail to create a Guid with urandom fallback to the generic platform.
 // This maybe need to be tweaked for Servers and hard fail here
-UE_AUTORTFM_ALWAYS_OPEN void FUnixPlatformMisc::CreateGuid(FGuid& Result)
+void FUnixPlatformMisc::CreateGuid(FGuid& Result)
 {
-	int BytesRead = SysGetRandom(&Result, sizeof(Result));
-
-	if (BytesRead == sizeof(Result))
+	if (AutoRTFM::IsTransactional())
 	{
-		// https://tools.ietf.org/html/rfc4122#section-4.4
-		// https://en.wikipedia.org/wiki/Universally_unique_identifier
-		//
-		// The 4 bits of digit M indicate the UUID version, and the 1–3
-		//   most significant bits of digit N indicate the UUID variant.
-		// xxxxxxxx-xxxx-Mxxx-Nxxx-xxxxxxxxxxxx
-		Result[1] = (Result[1] & 0xffff0fff) | 0x00004000; // version 4
-		Result[2] = (Result[2] & 0x3fffffff) | 0x80000000; // variant 1
+		Result = AutoRTFM::Open([]
+		{
+			FGuid Guid;
+			CreateGuidImpl(Guid);
+			return Guid;
+		});
 	}
 	else
 	{
-		// Fall back to generic CreateGuid
-		FGenericPlatformMisc::CreateGuid(Result);
+		CreateGuidImpl(Result);
 	}
 }
-
-#if STATS || ENABLE_STATNAMEDEVENTS
-void FUnixPlatformMisc::BeginNamedEventFrame()
-{
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::FrameStart();
-#endif // FRAMEPRO_ENABLED
-}
-
-void FUnixPlatformMisc::BeginNamedEvent(const struct FColor& Color, const TCHAR* Text)
-{
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PushEvent(Text);
-#endif
-}
-
-void FUnixPlatformMisc::BeginNamedEvent(const struct FColor& Color, const ANSICHAR* Text)
-{
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PushEvent(Text);
-#endif
-}
-
-void FUnixPlatformMisc::EndNamedEvent()
-{
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PopEvent();
-#endif
-}
-
-void FUnixPlatformMisc::CustomNamedStat(const TCHAR* Text, float Value, const TCHAR* Graph, const TCHAR* Unit)
-{
-	FRAMEPRO_DYNAMIC_CUSTOM_STAT(TCHAR_TO_WCHAR(Text), Value, TCHAR_TO_WCHAR(Graph), TCHAR_TO_WCHAR(Unit), FRAMEPRO_COLOUR(255,255,255));
-}
-
-void FUnixPlatformMisc::CustomNamedStat(const ANSICHAR* Text, float Value, const ANSICHAR* Graph, const ANSICHAR* Unit)
-{
-	FRAMEPRO_DYNAMIC_CUSTOM_STAT(Text, Value, Graph, Unit, FRAMEPRO_COLOUR(255,255,255));
-}
-#endif
 
 CORE_API TFunction<void()> UngrabAllInputCallback;
 

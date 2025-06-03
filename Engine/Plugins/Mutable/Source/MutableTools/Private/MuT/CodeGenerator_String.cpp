@@ -16,15 +16,11 @@
 #include "MuT/NodeRange.h"
 #include "MuT/NodeString.h"
 #include "MuT/NodeStringConstant.h"
-#include "MuT/NodeStringConstantPrivate.h"
 #include "MuT/NodeStringParameter.h"
-#include "MuT/NodeStringParameterPrivate.h"
 
 namespace mu
 {
 
-
-	//-------------------------------------------------------------------------------------------------
 	void CodeGenerator::GenerateString(FStringGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeString>& Untyped)
 	{
 		if (!Untyped)
@@ -37,11 +33,14 @@ namespace mu
 		FGeneratedCacheKey Key;
 		Key.Node = Untyped;
 		Key.Options = Options;
-		FGeneratedStringsMap::ValueType* it = GeneratedStrings.Find(Key);
-		if (it)
 		{
-			result = *it;
-			return;
+			UE::TUniqueLock Lock(GeneratedStrings.Mutex);
+			FGeneratedStringsMap::ValueType* it = GeneratedStrings.Map.Find(Key);
+			if (it)
+			{
+				result = *it;
+				return;
+			}
 		}
 
 		// Generate for each different type of node
@@ -59,56 +58,60 @@ namespace mu
 		}
 
 		// Cache the result
-		GeneratedStrings.Add(Key, result);
+		{
+			UE::TUniqueLock Lock(GeneratedStrings.Mutex);
+			GeneratedStrings.Map.Add(Key, result);
+		}
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	void CodeGenerator::GenerateString_Constant(FStringGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeStringConstant>& Typed)
+	void CodeGenerator::GenerateString_Constant(FStringGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeStringConstant>& Node)
 	{
-		const NodeStringConstant::Private& node = *Typed->GetPrivate();
-
 		Ptr<ASTOpConstantString> op = new ASTOpConstantString();
-		op->value = node.m_value;
+		op->value = Node->Value;
 
 		result.op = op;
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	void CodeGenerator::GenerateString_Parameter(FStringGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeStringParameter>& Typed)
+	void CodeGenerator::GenerateString_Parameter(FStringGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeStringParameter>& Node)
 	{
-		const NodeStringParameter::Private& node = *Typed->GetPrivate();
-
 		Ptr<ASTOpParameter> op;
 
-		Ptr<ASTOpParameter>* it = FirstPass.ParameterNodes.Find(node.m_pNode);
-		if (!it)
+		Ptr<ASTOpParameter>* Found = nullptr;
 		{
-			FParameterDesc param;
-			param.m_name = node.m_name;
-			const TCHAR* CStr = ToCStr(node.m_uid);
-			param.m_uid.ImportTextItem(CStr, 0, nullptr, nullptr);
-			param.m_type = PARAMETER_TYPE::T_FLOAT;
-			param.m_defaultValue.Set<ParamStringType>(node.m_defaultValue);
+			UE::TUniqueLock Lock(FirstPass.ParameterNodes.Mutex);
+			Found = FirstPass.ParameterNodes.GenericParametersCache.Find(Node);
+			if (!Found)
+			{
+				FParameterDesc param;
+				param.Name = Node->Name;
+				bool bParseOk = FGuid::Parse(Node->UID, param.UID);
+				check(bParseOk);
+				param.Type = EParameterType::Float;
+				param.DefaultValue.Set<FParamStringType>(Node->DefaultValue);
 
-			op = new ASTOpParameter();
-			op->type = OP_TYPE::ST_PARAMETER;
-			op->parameter = param;
+				op = new ASTOpParameter();
+				op->Type = EOpType::ST_PARAMETER;
+				op->Parameter = param;
 
+				FirstPass.ParameterNodes.GenericParametersCache.Add(Node, op);
+			}
+			else
+			{
+				op = *Found;
+			}
+		}
+
+		if (!Found)
+		{
 			// Generate the code for the ranges
-			for (int32 a = 0; a < node.m_ranges.Num(); ++a)
+			for (int32 a = 0; a < Node->Ranges.Num(); ++a)
 			{
 				FRangeGenerationResult rangeResult;
-				GenerateRange(rangeResult, Options, node.m_ranges[a]);
-				op->ranges.Emplace(op.get(), rangeResult.sizeOp, rangeResult.rangeName, rangeResult.rangeUID);
+				GenerateRange(rangeResult, Options, Node->Ranges[a]);
+				op->Ranges.Emplace(op.get(), rangeResult.sizeOp, rangeResult.rangeName, rangeResult.rangeUID);
 			}
-
-			FirstPass.ParameterNodes.Add(node.m_pNode, op);
-		}
-		else
-		{
-			op = *it;
 		}
 
 		result.op = op;

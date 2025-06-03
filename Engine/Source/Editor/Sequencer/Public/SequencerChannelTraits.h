@@ -10,6 +10,7 @@
 #include "CoreTypes.h"
 #include "Curves/KeyHandle.h"
 #include "Evaluation/MovieSceneRootOverridePath.h"
+#include "Evaluation/MovieSceneTimeTransform.h"
 #include "ISequencer.h"
 #include "ISequencerChannelInterface.h"
 #include "Math/Range.h"
@@ -335,6 +336,37 @@ namespace Sequencer
 	SEQUENCER_API int32 DrawExtra(FMovieSceneChannel* InChannel, const UMovieSceneSection* InOwner, const FSequencerChannelPaintArgs& PaintArgs, int32 LayerId);
 
 	/**
+	 * Delete the specified keys. If all keys are removed, the current value at that time will be set as the default value for the channel
+	 *
+	 * @param Channel               The channel to remove the keys from
+	 * @param InHandles             The key handles to delete
+	 * @param InTime                The time at which to evaluate for the default value if there are no keys remaining
+	 */
+	template<typename ChannelType>
+	typename TEnableIf<TMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type DeleteKeys(ChannelType* InChannel, TArrayView<const FKeyHandle> InHandles, FFrameNumber InTime)
+	{
+		using namespace UE::MovieScene;
+
+		using CurveValueType = typename ChannelType::CurveValueType;
+		CurveValueType Value;
+
+		EvaluateChannel(InChannel, InTime, Value);
+
+		InChannel->DeleteKeys(InHandles);
+
+		if (InChannel->GetNumKeys() == 0)
+		{
+			InChannel->SetDefault(Value);
+		}
+	}
+
+	template<typename ChannelType>
+	typename TEnableIf<!TMovieSceneChannelTraits<ChannelType>::SupportsDefaults>::Type DeleteKeys(ChannelType* InChannel, TArrayView<const FKeyHandle> InHandles, FFrameNumber InTime)
+	{
+		InChannel->DeleteKeys(InHandles);
+	}
+
+	/**
 	 * Copy the specified keys from a channel
 	 *
 	 * @param InChannel          The channel to duplicate keys in
@@ -397,7 +429,13 @@ namespace Sequencer
 
 		auto ForEachKey = [Section, PasteAt, &NewRange, &ChannelData, &OutPastedKeys, &SrcEnvironment, &DstEnvironment](const FMovieSceneClipboardKey& Key)
 		{
-			FFrameNumber Time = (PasteAt + FFrameRate::TransformTime(Key.GetTime(), SrcEnvironment.TickResolution, DstEnvironment.TickResolution)).FloorToFrame();
+			FFrameTime SrcTime = Key.GetTime();
+			SrcTime = SrcTime * SrcEnvironment.TimeTransform.Inverse();
+
+			FFrameTime DstTime = FFrameRate::TransformTime(SrcTime, SrcEnvironment.TickResolution, DstEnvironment.TickResolution);
+			DstTime = DstTime * DstEnvironment.TimeTransform;
+
+			FFrameNumber Time = (PasteAt + DstTime).FloorToFrame();
 
 			NewRange = TRange<FFrameNumber>::Hull(NewRange, TRange<FFrameNumber>(Time));
 

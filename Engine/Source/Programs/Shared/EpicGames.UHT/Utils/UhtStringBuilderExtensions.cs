@@ -259,6 +259,25 @@ namespace EpicGames.UHT.Utils
 		/// Append the given text as a UTF8 encoded string
 		/// </summary>
 		/// <param name="builder">Destination builder</param>
+		/// <param name="text">Text to include or an empty string if null.</param>
+		/// <returns>Destination builder</returns>
+		public static StringBuilder AppendUTF8LiteralString(this StringBuilder builder, string? text)
+		{
+			if (text == null)
+			{
+				builder.Append("");
+			}
+			else
+			{
+				builder.AppendUTF8LiteralString(new StringView(text));
+			}
+			return builder;
+		}
+
+		/// <summary>
+		/// Append the given text as a UTF8 encoded string
+		/// </summary>
+		/// <param name="builder">Destination builder</param>
 		/// <param name="text">Text to be encoded</param>
 		/// <returns>Destination builder</returns>
 		public static StringBuilder AppendUTF8LiteralString(this StringBuilder builder, StringView text)
@@ -327,7 +346,6 @@ namespace EpicGames.UHT.Utils
 							if (c < 31)
 							{
 								trailingHex = true;
-								//Builder.Append($"\\x{(uint)c:x2}");
 								builder.Append("\\x").AppendFormat(CultureInfo.InvariantCulture, "{0:x2}", (uint)c);
 							}
 							else
@@ -424,7 +442,29 @@ namespace EpicGames.UHT.Utils
 				case UhtClassType.NativeInterface:
 					return builder.Append(classObj.SourceName);
 				case UhtClassType.Interface:
-					return builder.Append('I').Append(classObj.EngineName);
+					return builder.Append('I').Append(classObj.SourceName[1..]);
+				default:
+					throw new NotImplementedException();
+			}
+		}
+
+		/// <summary>
+		/// Append the given name of the class but always encode interfaces as the native interface proxy name (i.e. "I...")
+		/// </summary>
+		/// <param name="builder">Destination builder</param>
+		/// <param name="classObj">Class to append name</param>
+		/// <returns>Destination builder</returns>
+		/// <exception cref="NotImplementedException">Class has an unexpected class type</exception>
+		public static StringBuilder AppendClassSourceNameOrInterfaceProxyName(this StringBuilder builder, UhtClass classObj)
+		{
+			switch (classObj.ClassType)
+			{
+				case UhtClassType.Class:
+					return builder.Append(classObj.SourceName);
+				case UhtClassType.NativeInterface:
+					return builder.Append(classObj.SourceName).Append(UhtNames.VerseProxySuffix);
+				case UhtClassType.Interface:
+					return builder.Append('I').Append(classObj.SourceName[1..]).Append(UhtNames.VerseProxySuffix);
 				default:
 					throw new NotImplementedException();
 			}

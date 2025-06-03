@@ -5,6 +5,7 @@
 #include "UbaObjectFile.h"
 
 #if PLATFORM_WINDOWS
+#define WINDOWS_LEAN_AND_MEAN
 #include <windows.h>
 #include <algorithm>
 #endif
@@ -63,21 +64,6 @@ namespace uba
 			u8 isData;
 		};
 
-		enum CallingConvention
-		{
-			CallingConvention_Cdecl,
-			CallingConvention_StdCall,
-			CallingConvention_FastCall,
-			CallingConvention_VectorCall
-		};
-
-		enum ImportType
-		{
-			ImportType_Ordinal,
-			ImportType_SpecifiedName,
-			ImportType_DecoratedName 
-		};
-
 		MemoryBlock m_memory;
 		u32 m_memoryOffset;
 
@@ -99,12 +85,12 @@ namespace uba
 				func(*s);
 		}
 
-		void AddSymbol(const char* name, const char* extra, u32 value, u32 ArgListSizeInBytes, CallingConvention CallingConvention, ImportType importType)
+		void AddSymbol(const char* name, bool isData, u32 value)
 		{
 			u32 offsetIndex = u32(m_symbols.size()) - m_extraSymbolCount;
 			SymbolInfo& s0 = *m_symbols.emplace_back(new SymbolInfo());
 
-			s0.isData = strstr(extra, "DATA") != 0;
+			s0.isData = isData;
 			s0.tempOrder = u32(m_symbols.size()-1) - m_extraSymbolCount - 3;
 			s0.offsetIndex = offsetIndex;
 
@@ -116,33 +102,9 @@ namespace uba
 				return;
 			}
 
-
-			char buf[256];
-			if (CallingConvention == CallingConvention_VectorCall)
-			{
-				sprintf_s(buf, sizeof(buf), "%s@@%d", name, ArgListSizeInBytes);
-				name = buf;
-			}
 			s0.name = name;
-
-			switch (importType)
-			{
-			case ImportType_Ordinal:
-				s0.ordinal = value;
-				s0.type = 0;
-				break;
-			case ImportType_SpecifiedName:
-				s0.hint = value;
-				if (CallingConvention == CallingConvention_VectorCall)
-					s0.type = 0xC;
-				else
-					s0.type = 4;
-				break;
-			case ImportType_DecoratedName:
-				s0.hint = value;
-				s0.type = 4;
-				break;
-			}
+			s0.hint = value;
+			s0.type = 4;
 
 			auto& s1 = *m_symbols.emplace_back(new SymbolInfo());
 			s1.name = "__imp_" + s0.name;
@@ -181,7 +143,7 @@ namespace uba
 		{
 			u32 newOffset = m_memoryOffset + u32(bytes);
 			if (m_memory.writtenSize < newOffset)
-				m_memory.AllocateNoLock(newOffset - m_memory.writtenSize, 1, TC(""));
+				m_memory.AllocateNoLock(newOffset - m_memory.writtenSize, 1, TC("ImportLibWriter"));
 			memcpy(m_memory.memory + m_memoryOffset, data, bytes);
 			m_memoryOffset = newOffset;
 		}
@@ -214,10 +176,14 @@ namespace uba
 				FileHeader.Name[stringLength] = '/';
 			}
 
-			sprintf_s((char*)FileHeader.Date, 13, "%-12I64d", m_date);
+			#pragma warning(push)
+			#pragma warning(disable : 6386)
+			sprintf_s((char*)FileHeader.Date, 13, "%-12I64d", s64(m_date));
 			FileHeader.UserID[0] = ' '; // Remove 0 termination from Date
 			sprintf_s((char*)FileHeader.Mode, 9, "%-8ho", a);
-			sprintf_s((char*)FileHeader.Size, 11, "%-10d", size);
+			sprintf_s((char*)FileHeader.Size, 11, "%-10d", int(size));
+			#pragma warning(pop)
+
 			FileHeader.EndHeader[0] = 0x60;
 			FileHeader.EndHeader[1] = 0xA;
 			Write(&FileHeader, IMAGE_SIZEOF_ARCHIVE_MEMBER_HDR);
@@ -559,7 +525,7 @@ namespace uba
 					header.SizeOfData = sizeOfData;
 					header.Ordinal = u16(i);
 					header.Type = symbol.type & 3;
-					header.NameType = symbol.type >> 2;
+					header.NameType = WORD(symbol.type >> 2);
 					header.Reserved = 0;
 
 					Write(&header, sizeof(header));
@@ -590,7 +556,7 @@ namespace uba
 
 	public:
 
-		ImportLib() : m_memory(128*1024*1024) // 128mb should be more than enough reserved memory for the biggest import libs
+		ImportLib() : m_memory(512*1024*1024) // 512mb should be more than enough reserved memory for the biggest import libs
 		{
 		}
 
@@ -616,7 +582,7 @@ namespace uba
 
 			InitSymbolList(libName);
 
-			UnorderedSymbols handled;
+			UnorderedSet<StringKey> handled;
 			for (auto objFile : objFiles)
 			{
 				if (!objFile)
@@ -627,7 +593,7 @@ namespace uba
 					if (handled.insert(kv.first).second)
 						sortedSymbols.try_emplace(kv.second.index, &kv);
 				for (auto& outerKv : sortedSymbols)
-					AddSymbol(outerKv.second->first.c_str(), outerKv.second->second.extra.c_str(), 0, 4, CallingConvention_StdCall, ImportType_SpecifiedName);
+					AddSymbol(outerKv.second->second.symbol.c_str(), outerKv.second->second.isData, 0);
 			}
 
 			m_moduleName = std::string(libName) + libExt;
@@ -668,7 +634,7 @@ namespace uba
 			StringBuffer<> expFile;
 			expFile.Append(libFile);
 			if (const tchar* dot = expFile.Last('.'))
-				expFile.Resize(dot - expFile.data).Append(TC(".exp"));
+				expFile.Resize(dot - expFile.data).Append(TCV(".exp"));
 			FileAccessor faExp(logger, expFile.data);
 			if (!faExp.CreateWrite())
 				return false;

@@ -5,9 +5,11 @@
 #include "PaperSprite.h"
 #include "SpriteDrawCall.generated.h"
 
+#define UE_API PAPER2D_API
+
 //
 USTRUCT()
-struct PAPER2D_API FSpriteDrawCallRecord
+struct FSpriteDrawCallRecord
 {
 public:
 	GENERATED_USTRUCT_BODY()
@@ -27,7 +29,7 @@ public:
 	// Render triangle list (stored as loose vertices)
 	TArray< FVector4, TInlineAllocator<6> > RenderVerts;
 
-	void BuildFromSprite(const class UPaperSprite* Sprite);
+	UE_API void BuildFromSprite(const class UPaperSprite* Sprite);
 
 	FSpriteDrawCallRecord()
 		: Destination(ForceInitToZero)
@@ -42,7 +44,4 @@ public:
 	}
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "UObject/ObjectMacros.h"
-#endif
+#undef UE_API

@@ -13,6 +13,7 @@ namespace UnrealBuildTool.Rules
 			PublicDependencyModuleNames.AddRange(
 				new string[] {
 					"AudioExtensions",
+					"AudioWidgets",
 					"ContentBrowser",
 					"Core",
 					"CoreUObject",
@@ -26,6 +27,7 @@ namespace UnrealBuildTool.Rules
 					"SlateCore", 
 					"ToolMenus", 
 					"UnrealEd",
+					"UMG",
 					"WaveformTransformations",
 				}
 			);

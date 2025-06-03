@@ -2,8 +2,10 @@
 
 #pragma once
 
+#include "EditorUndoClient.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
+#include "SLevelSequenceTakeEditor.h"
 #include "UObject/GCObject.h"
 #include "Recorder/TakeRecorderParameters.h"
 
@@ -24,11 +26,12 @@ class ULevelSequence;
 class UTakeRecorderSource;
 class STakeRecorderCockpit;
 class SLevelSequenceTakeEditor;
+class UTakeRecorderSubsystem;
 
 /**
  * Outermost widget that is used for setting up a new take recording. Operates on a transient UTakePreset that is internally owned and maintained 
  */
-class STakeRecorderPanel : public SCompoundWidget, public FGCObject
+class STakeRecorderPanel : public SCompoundWidget
 {
 public:
 
@@ -76,21 +79,6 @@ public:
 
 private:
 
-	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
-	virtual FString GetReferencerName() const override
-	{
-		return TEXT("STakeRecorderPanel");
-	}
-
-private:
-
-	/**
-	 * Allocate the preset required for interacting with this widget. Re-uses an existing preset if the panel has been previously opened.
-	 */
-	static UTakePreset* AllocateTransientPreset();
-
-private:
-
 	/**
 	 * Refresh this panel after a change to its preset or levelsequence
 	 */
@@ -117,6 +105,11 @@ private:
 
 	FReply OnReviewLastRecording();
 
+	/** Handles the UTakePresetSettings::RecordTargetClass changing. Recreates the object if recording a transaction or refreshes sequencer if undo / redoing. */
+	void OnTakePresetSettingsChanged();
+	/** If the transaction changes the UTakePresetSettings::RecordTargetClass, temporarily closes the sequencer in order to refresh it. */
+	void OnBeforeRedoUndo(const FTransactionContext& TransactionContext) const;
+
 	TSharedRef<SWidget> OnOpenSequenceToRecordIntoMenu();
 
 	void OnOpenSequenceToRecordInto(const FAssetData& InAsset);
@@ -125,6 +118,10 @@ private:
 	void ToggleSettings(ECheckBoxState CheckState);
 
 	void OnLevelSequenceChanged();
+	/** When properties in a level sequence details have been changed. */
+	void OnLevelSequenceDetailsChanged(const FPropertyChangedEvent& InPropertyChangedEvent);
+	/** When a level sequence has a details view added. */
+	void OnLevelSequenceDetailsViewAdded(const TWeakPtr<IDetailsView>& InDetailsView);
 
 	ECheckBoxState GetTakeBrowserCheckState() const;
 	void ToggleTakeBrowserCheckState(ECheckBoxState CheckState);
@@ -140,23 +137,11 @@ private:
 
 	TSharedRef<SWidget> MakeToolBar();
 
-	void SetRecordIntoLevelSequence(ULevelSequence* LevelSequence);
-
 private:
 	bool CanReviewLastLevelSequence() const;
 
-	void SetLastLevelSequence(ULevelSequence* InLastLevelSequence);
-
-	/** The transient preset that we use to - kept alive by AddReferencedObjects */
-	TObjectPtr<UTakePreset> TransientPreset;
-
-	TObjectPtr<ULevelSequence> SuppliedLevelSequence;
-
-	TObjectPtr<ULevelSequence> RecordIntoLevelSequence;
-
-	TObjectPtr<ULevelSequence> RecordingLevelSequence;
-
-	TObjectPtr<ULevelSequence> LastRecordedLevelSequence;
+	/** Weak ptr to subsystem. */
+	TWeakObjectPtr<UTakeRecorderSubsystem> TakeRecorderSubsystem;
 
 	/** The main level sequence take editor widget */
 	TSharedPtr<SLevelSequenceTakeEditor> LevelSequenceTakeWidget;

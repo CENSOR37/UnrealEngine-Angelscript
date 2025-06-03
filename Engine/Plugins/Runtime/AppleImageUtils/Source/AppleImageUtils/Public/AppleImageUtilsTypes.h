@@ -33,8 +33,8 @@ enum class EAppleTextureType : uint8
 };
 
 /** Dummy class needed to support Cast<IAppleImageInterface>(Object). */
-UINTERFACE()
-class APPLEIMAGEUTILS_API UAppleImageInterface : public UInterface
+UINTERFACE(MinimalAPI)
+class UAppleImageInterface : public UInterface
 {
 	GENERATED_UINTERFACE_BODY()
 };
@@ -42,7 +42,7 @@ class APPLEIMAGEUTILS_API UAppleImageInterface : public UInterface
 /**
  * Base class for accessing the raw Apple image data
  */
-class APPLEIMAGEUTILS_API IAppleImageInterface
+class IAppleImageInterface
 {
 	GENERATED_IINTERFACE_BODY()
 
@@ -62,7 +62,3 @@ public:
 	virtual id<MTLTexture> GetMetalTexture() const { return nullptr; }
 #endif
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

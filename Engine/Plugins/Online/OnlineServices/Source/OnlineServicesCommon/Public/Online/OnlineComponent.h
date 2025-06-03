@@ -52,19 +52,25 @@ public:
 	template <typename OpType>
 	TOnlineAsyncOpRef<OpType> GetOp(typename OpType::Params&& Params)
 	{
-		return Services.template GetOp<OpType>(MoveTemp(Params), GetConfigSectionHeiarchy(OpType::Name));
+		TOnlineAsyncOpRef<OpType> Op = Services.template GetOp<OpType>(MoveTemp(Params), GetConfigSectionHeirarchy(OpType::Name));
+		Op->SetInterfaceName(InterfaceName);
+		return Op;
 	}
 
 	template <typename OpType, typename ParamsFuncsType = TJoinableOpParamsFuncs<OpType>>
 	TOnlineAsyncOpRef<OpType> GetJoinableOp(typename OpType::Params&& Params)
 	{
-		return Services.template GetJoinableOp<OpType, ParamsFuncsType>(MoveTemp(Params), GetConfigSectionHeiarchy(OpType::Name));
+		TOnlineAsyncOpRef<OpType> Op = Services.template GetJoinableOp<OpType, ParamsFuncsType>(MoveTemp(Params), GetConfigSectionHeirarchy(OpType::Name));
+		Op->SetInterfaceName(InterfaceName);
+		return Op;
 	}
 
 	template <typename OpType, typename ParamsFuncsType = TMergeableOpParamsFuncs<OpType>>
 	TOnlineAsyncOpRef<OpType> GetMergeableOp(typename OpType::Params&& Params)
 	{
-		return Services.template GetMergeableOp<OpType, ParamsFuncsType>(MoveTemp(Params), GetConfigSectionHeiarchy(OpType::Name));
+		TOnlineAsyncOpRef<OpType> Op = Services.template GetMergeableOp<OpType, ParamsFuncsType>(MoveTemp(Params), GetConfigSectionHeirarchy(OpType::Name));
+		Op->SetInterfaceName(InterfaceName);
+		return Op;
 	}
 
 	template <typename ServicesType = FOnlineServicesCommon>
@@ -97,21 +103,27 @@ public:
 		return **Queue;
 	}
 
+	UE_DEPRECATED(5.6, "GetConfigSectionHeiarchy has been renamed GetConfigSectionHeirarchy")
 	TArray<FString> GetConfigSectionHeiarchy(const FString& OperationName = FString())
 	{
-		TArray<FString> SectionHeiarchy;
+		return GetConfigSectionHeirarchy(OperationName);
+	}
+
+	TArray<FString> GetConfigSectionHeirarchy(const FString& OperationName = FString())
+	{
+		TArray<FString> SectionHeirarchy;
 		FString SectionName = TEXT("OnlineServices");
-		SectionHeiarchy.Add(SectionName);
+		SectionHeirarchy.Add(SectionName);
 		SectionName += TEXT(".") + GetServices().GetServiceConfigName();
-		SectionHeiarchy.Add(SectionName);
+		SectionHeirarchy.Add(SectionName);
 		SectionName += TEXT(".") + GetConfigName();
-		SectionHeiarchy.Add(SectionName);
+		SectionHeirarchy.Add(SectionName);
 		if (!OperationName.IsEmpty())
 		{
 			SectionName += TEXT(".") + OperationName;
-			SectionHeiarchy.Add(SectionName);
+			SectionHeirarchy.Add(SectionName);
 		}
-		return SectionHeiarchy;
+		return SectionHeirarchy;
 	}
 
 	virtual void RegisterCommands() {}
@@ -123,7 +135,14 @@ public:
 		using InterfaceType = typename Private::TOnlineInterfaceOperationMemberFunctionPtrTraits<T>::InterfaceType;
 		static_assert(std::is_base_of_v<ComponentType, InterfaceType> || std::is_same_v<ComponentType, InterfaceType>);
 		
-		TOnlineInterfaceOperationExecHandler<T>* Handler = new TOnlineInterfaceOperationExecHandler<T>(static_cast<InterfaceType*>(this), MemberFunction);
+		RegisterCommand(static_cast<InterfaceType*>(this), MemberFunction);
+	}
+
+	// Default handler: generic parsing of Params, log Result
+	template <typename InterfaceType, typename T>
+	void RegisterCommand(InterfaceType* Interface, T MemberFunction)
+	{
+		TOnlineInterfaceOperationExecHandler<InterfaceType, T>* Handler = new TOnlineInterfaceOperationExecHandler<InterfaceType, T>(Interface, MemberFunction);
 
 		const TCHAR* Name = Private::TOnlineInterfaceOperationMemberFunctionPtrTraits<T>::OpType::Name;
 		ExecCommands.Emplace(Name, Handler);

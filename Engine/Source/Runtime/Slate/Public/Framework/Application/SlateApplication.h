@@ -119,6 +119,9 @@ class FPopupSupport
 class ISlateInputManager
 {
 public:
+
+	virtual ~ISlateInputManager() = default;
+	
 	virtual int32 GetUserIndexForMouse() const = 0;
 	virtual int32 GetUserIndexForKeyboard() const = 0;
 
@@ -202,6 +205,17 @@ enum class EInputPreProcessorType : uint8
 
 	/** Current total number of types. Not to be used by processors, only for storage purposes */
 	Count
+};
+
+/** Determines how popup windows are laid out by CalculatePopupWindowPosition
+  * when there is no space on the screen for the popup window to fit in its preferred orientation. */
+UENUM()
+enum class EPopupLayoutMode : uint8
+{
+	/** The popup window is allowed to flip to the other side of the anchor that opens it. */
+	Menu = 0,
+	/** The popup window does not flip. Tooltips have their own logic to handle placement for this case. */
+	ToolTip
 };
 
 USTRUCT()
@@ -444,8 +458,9 @@ public:
 	 * @param SummonLocationSize	An optional rect which describes an area in which the menu may not appear
 	 * @param Method				An optional popup method override. If not set, the widgets in the InOwnerPath will be queried for this.
 	 * @param bIsCollapsedByParent	Is this menu collapsed when a parent menu receives focus/activation? If false, only focus/activation outside the entire stack will auto collapse it.
+	 * @param FocusUserIndex		The index of the user that should focus the menu. INDEX_NONE for all users.
 	 */
-	SLATE_API TSharedPtr<IMenu> PushMenu(const TSharedRef<SWidget>& InParentWidget, const FWidgetPath& InOwnerPath, const TSharedRef<SWidget>& InContent, const UE::Slate::FDeprecateVector2DParameter& SummonLocation, const FPopupTransitionEffect& TransitionEffect, const bool bFocusImmediately = true, const UE::Slate::FDeprecateVector2DParameter& SummonLocationSize = FVector2f::ZeroVector, TOptional<EPopupMethod> Method = TOptional<EPopupMethod>(), const bool bIsCollapsedByParent = true);
+	SLATE_API TSharedPtr<IMenu> PushMenu(const TSharedRef<SWidget>& InParentWidget, const FWidgetPath& InOwnerPath, const TSharedRef<SWidget>& InContent, const UE::Slate::FDeprecateVector2DParameter& SummonLocation, const FPopupTransitionEffect& TransitionEffect, const bool bFocusImmediately = true, const UE::Slate::FDeprecateVector2DParameter& SummonLocationSize = FVector2f::ZeroVector, TOptional<EPopupMethod> Method = TOptional<EPopupMethod>(), const bool bIsCollapsedByParent = true, const int32 FocusUserIndex = INDEX_NONE);
 
 	/**
 	 * Creates a new Menu and adds it to the menu stack under the specified parent menu.
@@ -458,8 +473,9 @@ public:
 	 * @param bFocusImmediately		Should the popup steal focus when shown?
 	 * @param SummonLocationSize	An optional rect which describes an area in which the menu may not appear
 	 * @param bIsCollapsedByParent	Is this menu collapsed when a parent menu receives focus/activation? If false, only focus/activation outside the entire stack will auto collapse it.
+	 * @param FocusUserIndex		The index of the user that should focus the menu. INDEX_NONE for all users.
 	 */
-	SLATE_API TSharedPtr<IMenu> PushMenu(const TSharedPtr<IMenu>& InParentMenu, const TSharedRef<SWidget>& InContent, const UE::Slate::FDeprecateVector2DParameter& SummonLocation, const FPopupTransitionEffect& TransitionEffect, const bool bFocusImmediately = true, const UE::Slate::FDeprecateVector2DParameter& SummonLocationSize = FVector2f::ZeroVector, const bool bIsCollapsedByParent = true);
+	SLATE_API TSharedPtr<IMenu> PushMenu(const TSharedPtr<IMenu>& InParentMenu, const TSharedRef<SWidget>& InContent, const UE::Slate::FDeprecateVector2DParameter& SummonLocation, const FPopupTransitionEffect& TransitionEffect, const bool bFocusImmediately = true, const UE::Slate::FDeprecateVector2DParameter& SummonLocationSize = FVector2f::ZeroVector, const bool bIsCollapsedByParent = true, const int32 FocusUserIndex = INDEX_NONE);
 
 	/**
 	 * Creates a new hosted Menu and adds it to the menu stack.
@@ -810,7 +826,7 @@ public:
 	 * @return True if the application is currently routing high precision mouse movement events (OS specific)
 	 * If this value is true, the mouse is captured and hidden by the widget that originally made the request.
 	 */
-	SLATE_API bool IsUsingHighPrecisionMouseMovment() const { return PlatformApplication.IsValid() ? PlatformApplication->IsUsingHighPrecisionMouseMode() : false; }
+	bool IsUsingHighPrecisionMouseMovment() const { return PlatformApplication.IsValid() ? PlatformApplication->IsUsingHighPrecisionMouseMode() : false; }
 	
 	/**
 	 * @return True if the last mouse event was from a trackpad.
@@ -899,10 +915,10 @@ public:
 	SLATE_API void LeaveDebuggingMode( bool bLeavingDebugForSingleStep = false );
 
 #if WITH_EDITOR
-	struct SLATE_API FScopedPreventDebuggingMode
+	struct FScopedPreventDebuggingMode
 	{
-		UE_NODISCARD_CTOR FScopedPreventDebuggingMode(FText Reason);
-		~FScopedPreventDebuggingMode();
+		UE_NODISCARD_CTOR SLATE_API FScopedPreventDebuggingMode(FText Reason);
+		SLATE_API ~FScopedPreventDebuggingMode();
 	private:
 		int32 Id;
 	};
@@ -912,24 +928,28 @@ public:
 	 * Calculates the popup window position from the passed in window position and size. 
 	 * Adjusts position for popup windows which are outside of the work area of the monitor where they reside
 	 *
-	 * @param InAnchor				The current(suggested) window position and size of an area which may not be covered by the popup.
-	 * @param InSize				The size of the window
-	 * @param InProposedPlacement	The location on screen where the popup should go if allowed. If zero this will be determined from Orientation and Anchor
-	 * @param Orientation			The direction of the popup.
-	 *								If vertical it will attempt to open below the anchor but will open above if there is no room.
-	 *								If horizontal it will attempt to open below the anchor but will open above if there is no room.
+	 * @param InAnchor				 The current(suggested) window position and size of an area which may not be covered by the popup.
+	 * @param InSize				 The size of the window
+	 * @param bAutoAdjustForDPIScale Whether the method should attempt to correct for the DPI scale of the monitor.
+	 * @param InProposedPlacement	 The location on screen where the popup should go if allowed. If zero this will be determined from Orientation and Anchor
+	 * @param Orientation			 The direction of the popup.
+	 *								 If vertical it will attempt to open below the anchor but will open above if there is no room.
+	 *								 If horizontal it will attempt to open below the anchor but will open above if there is no room.
+	 * @param LayoutMode			 Determines whether the popup is allowed to flip to the other side of the anchor when there is no room on the screen.
 	 * @return The adjusted position
 	 */
-	SLATE_API virtual UE::Slate::FDeprecateVector2DResult CalculatePopupWindowPosition( const FSlateRect& InAnchor, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale = true, const UE::Slate::FDeprecateVector2DParameter& InProposedPlacement = FVector2f::ZeroVector, const EOrientation Orientation = Orient_Vertical) const;
+	SLATE_API virtual UE::Slate::FDeprecateVector2DResult CalculatePopupWindowPosition( const FSlateRect& InAnchor, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale = true, const UE::Slate::FDeprecateVector2DParameter& InProposedPlacement = FVector2f::ZeroVector, const EOrientation Orientation = Orient_Vertical, const EPopupLayoutMode = EPopupLayoutMode::Menu) const;
 
 	/**
 	 * Calculates the tooltip window position.
-	 * 
+	 *
 	 * @param InAnchorRect The current(suggested) window position and size of an area which may not be covered by the popup.
 	 * @param InSize The size of the tooltip window.
+	 * @param bAutoAdjustForDPIScale Whether the method should attempt to correct for the DPI scale of the monitor.
+	 * @param CursorOverlapMode Whether the tooltip window should be permitted to open under the position of the cursor.
 	 * @return The suggested position.
 	 */
-	SLATE_API virtual UE::Slate::FDeprecateVector2DResult CalculateTooltipWindowPosition( const FSlateRect& InAnchorRect, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale) const;
+	SLATE_API virtual UE::Slate::FDeprecateVector2DResult CalculateTooltipWindowPosition( const FSlateRect& InAnchorRect, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale, EPopupCursorOverlapMode CursorOverlapMode = EPopupCursorOverlapMode::PreventOverlap) const;
 
 	/**
 	 * Is the window in the app's destroy queue? If so it will be destroyed next tick.
@@ -1614,6 +1634,7 @@ public:
 	SLATE_API virtual void RequestDestroyWindow( TSharedRef<SWindow> WindowToDestroy ) override;
 	SLATE_API virtual bool SetKeyboardFocus( const FWidgetPath& InFocusPath, const EFocusCause InCause ) override;
 	SLATE_API virtual bool SetUserFocus(const uint32 InUserIndex, const FWidgetPath& InFocusPath, const EFocusCause InCause) override;
+	SLATE_API virtual bool SetUserFocusAllowingDescendantFocus(const uint32 InUserIndex, const FWidgetPath& InFocusPath, const EFocusCause InCause) override;
 	SLATE_API virtual void SetAllUserFocus(const FWidgetPath& InFocusPath, const EFocusCause InCause) override;
 	SLATE_API virtual void SetAllUserFocusAllowingDescendantFocus(const FWidgetPath& InFocusPath, const EFocusCause InCause) override;
 	SLATE_API virtual TSharedPtr<SWidget> GetUserFocusedWidget(uint32 UserIndex) const override;
@@ -1803,6 +1824,17 @@ public:
 	 * @param InWindow The window to do the navigation within
 	 */
 	SLATE_API void NavigateFromWidgetUnderCursor(const uint32 InUserIndex, EUINavigation InNavigationType, TSharedRef<SWindow> InWindow);
+
+	/**
+	 * Attempts to navigate to a neighboring widget by searching the given directions
+	 *
+	 * @param InUserIndex The user that is doing the navigation
+	 * @param InNavigationSource The source widget to navigate from. If null, will use current user focus
+	 * @param InNavigationTypes The navigation requests to attempt, in order
+
+	 * @return If succesful, returns the direction navigated. Otherwise return EUINavigation::Invalid
+	 */
+	SLATE_API EUINavigation NavigateFromWidget(const uint32 InUserIndex, TSharedPtr<SWidget> InNavigationSource, const TArray<EUINavigation>& InNavigationTypes);
 
 	/**
 	* Given an optional widget, try and get the most suitable parent window to use with dialogs (such as file and directory pickers).
@@ -2131,6 +2163,9 @@ private:
 
 	/** Platform mouse movement event count. */
 	uint64 PlatformMouseMovementEvents = 0;
+
+	/** The location of the cursor the last time OnMouseMove was called */
+	FVector2f LastPlatformCursorPosition = FVector2f::ZeroVector;
 
 	/** Constant delta time used on every Slate widget Tick if CVarSlateUseFixedDeltaTime is enabled. */
 	static SLATE_API double FixedDeltaTime;

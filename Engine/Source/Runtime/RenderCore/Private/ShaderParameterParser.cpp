@@ -85,14 +85,14 @@ static void IterateShaderParameterMembersInternal(
 					const FString RealBindingName = FString::Printf(TEXT("%s_%d"), Member.GetName(), Index);
 
 					ShaderBindingNameBuilder.Append(RealBindingName);
-					Lambda(ParametersMetadata, Member, ShaderBindingNameBuilder.ToString(), MemberOffset + Index * ElementSize);
+					Lambda(ParametersMetadata, Member, *ShaderBindingNameBuilder, MemberOffset + Index * ElementSize);
 					ShaderBindingNameBuilder.RemoveSuffix(RealBindingName.Len());
 				}
 			}
 			else
 			{
 				ShaderBindingNameBuilder.Append(Member.GetName());
-				Lambda(ParametersMetadata, Member, ShaderBindingNameBuilder.ToString(), MemberOffset);
+				Lambda(ParametersMetadata, Member, *ShaderBindingNameBuilder, MemberOffset);
 				ShaderBindingNameBuilder.RemoveSuffix(MemberNameLength);
 			}
 		}
@@ -338,6 +338,7 @@ bool FShaderParameterParser::ParseParameters(
 		EState State = EState::Scanning;
 		bool bGoToNextLine = false;
 		bool bGoToCommentClose = false;
+		bool bGoToNextCloseParen = false;
 
 		auto ResetState = [&]()
 		{
@@ -517,6 +518,15 @@ bool FShaderParameterParser::ParseParameters(
 				}
 				continue;
 			}
+			else if (bGoToNextCloseParen)
+			{
+				if (Char == ')')
+				{
+					Cursor++;
+					bGoToNextCloseParen = false;
+				}
+				continue;
+			}
 			else if (Char == '#')
 			{
 				if (RemainingSize > 6 && FCString::Strncmp(UpComing, TEXT("#line "), 6) == 0)
@@ -526,6 +536,11 @@ bool FShaderParameterParser::ParseParameters(
 				}
 
 				bGoToNextLine = true;
+				continue;
+			}
+			else if (Char == '_' && RemainingSize > 7 && FCString::Strncmp(UpComing, TEXT("_Pragma"), 7) == 0)
+			{
+				bGoToNextCloseParen = true;
 				continue;
 			}
 
@@ -971,7 +986,7 @@ FString FShaderParameterParser::GenerateBindlessParameterDeclaration(const FPars
 	Result << FullType << TEXT(" ") << FunctionPrefix << Name << TEXT("() { return ") << BindlessAccess << TEXT("; } ");
 	Result << TEXT("static const ") << FullType << TEXT(" ") << Name << TEXT(" = ") << FunctionPrefix << Name << TEXT("();");
 
-	return Result.ToString();
+	return FString(Result);
 }
 
 void FShaderParameterParser::ApplyBindlessModifications(FString& PreprocessedShaderSource)

@@ -88,15 +88,14 @@ FString LexToString(EShaderPlatform Platform, bool bError)
 	case SP_PCD3D_ES3_1: return TEXT("PCD3D_ES3_1");
 	case SP_OPENGL_PCES3_1: return TEXT("OPENGL_PCES3_1");
 	case SP_OPENGL_ES3_1_ANDROID: return TEXT("OPENGL_ES3_1_ANDROID");
-	case SP_METAL: return TEXT("METAL");
-	case SP_METAL_MRT: return TEXT("METAL_MRT");
-	case SP_METAL_TVOS: return TEXT("METAL_TVOS");
-	case SP_METAL_MRT_TVOS: return TEXT("METAL_MRT_TVOS");
-	case SP_METAL_MRT_MAC: return TEXT("METAL_MRT_MAC");
+	case SP_METAL_ES3_1_IOS: return TEXT("METAL_ES3_1_IOS");
+	case SP_METAL_SM5_IOS: return TEXT("METAL_SM5_IOS");
+	case SP_METAL_ES3_1_TVOS: return TEXT("METAL_ES3_1_TVOS");
+	case SP_METAL_SM5_TVOS: return TEXT("METAL_SM5_TVOS");
 	case SP_METAL_SM5: return TEXT("METAL_SM5");
     case SP_METAL_SM6: return TEXT("METAL_SM6");
     case SP_METAL_SIM: return TEXT("METAL_SIM");
-	case SP_METAL_MACES3_1: return TEXT("METAL_MACES3_1");
+	case SP_METAL_ES3_1: return TEXT("METAL_ES3_1");
 	case SP_VULKAN_ES3_1_ANDROID: return TEXT("VULKAN_ES3_1_ANDROID");
 	case SP_VULKAN_PCES3_1: return TEXT("VULKAN_PCES3_1");
 	case SP_VULKAN_SM5: return TEXT("VULKAN_SM5");
@@ -211,17 +210,16 @@ FName ShaderPlatformToPlatformName(EShaderPlatform Platform)
 	case SP_VULKAN_SM5_ANDROID:
 	case SP_OPENGL_ES3_1_ANDROID:
 		return NAME_PLATFORM_ANDROID;
-	case SP_METAL:
-	case SP_METAL_MRT:
+	case SP_METAL_ES3_1_IOS:
+	case SP_METAL_SM5_IOS:
 	case SP_METAL_SIM:
 		return NAME_PLATFORM_IOS;
 	case SP_METAL_SM5:
     case SP_METAL_SM6:
-	case SP_METAL_MACES3_1:
-	case SP_METAL_MRT_MAC:
+	case SP_METAL_ES3_1:
 		return NAME_PLATFORM_MAC;
-	case SP_METAL_TVOS:
-	case SP_METAL_MRT_TVOS:
+	case SP_METAL_ES3_1_TVOS:
+	case SP_METAL_SM5_TVOS:
 		return NAME_PLATFORM_TVOS;
 
 	default:
@@ -325,6 +323,7 @@ FString GetBufferUsageFlagsName(EBufferUsageFlags BufferUsage)
 		case BUF_ShaderResource:		return TEXT("BUF_ShaderResource");
 		case BUF_KeepCPUAccessible:		return TEXT("BUF_KeepCPUAccessible");
 		case BUF_FastVRAM:				return TEXT("BUF_FastVRAM");
+		case EBufferUsageFlags::NNE:	return TEXT("BUF_NNE");
 		case BUF_Shared:				return TEXT("BUF_Shared");
 		case BUF_AccelerationStructure:	return TEXT("BUF_AccelerationStructure");
 		case BUF_VertexBuffer:			return TEXT("BUF_VertexBuffer");
@@ -335,6 +334,7 @@ FString GetBufferUsageFlagsName(EBufferUsageFlags BufferUsage)
 		case BUF_RayTracingScratch:		return TEXT("BUF_RayTracingScratch");
 		case BUF_NullResource:			return TEXT("BUF_NullResource");
 		case BUF_UniformBuffer:			return TEXT("BUF_UniformBuffer");
+		case BUF_ReservedResource:		return TEXT("BUF_ReservedResource");
 		}
 	});
 }
@@ -383,7 +383,7 @@ FString GetTextureCreateFlagsName(ETextureCreateFlags TextureCreateFlags)
 		case ETextureCreateFlags::ReservedResource:					return TEXT("ReservedResource");
 		case ETextureCreateFlags::ImmediateCommit:					return TEXT("ImmediateCommit");
 		}
-		ensureMsgf(false, TEXT("Unexpected texture creation flag bit: %x"), TextureCreateFlags);
+		ensureMsgf(false, TEXT("Unexpected texture creation flag bit: %" UINT64_x_FMT), TextureCreateFlags);
 		return TEXT("Unknown");
 	});
 }
@@ -503,8 +503,7 @@ FString GetResourceTransitionFlagsName(EResourceTransitionFlags Flags)
 		default: checkNoEntry(); // fall through
 		case EResourceTransitionFlags::None:                return TEXT("None");
 		case EResourceTransitionFlags::MaintainCompression: return TEXT("MaintainCompression");
-		case EResourceTransitionFlags::Discard:				return TEXT("Discard");
-		case EResourceTransitionFlags::Clear:				return TEXT("Clear");
+		case EResourceTransitionFlags::IgnoreAfterState:	return TEXT("IgnoreAfterState");
 		}
 	});
 }

@@ -9,7 +9,7 @@
 #include "UObject/UObjectThreadContext.h"
 
 #if WITH_EDITORONLY_DATA
-#include "UObject/PropertyBagRepository.h"
+#include "UObject/PropertyStateTracking.h"
 #endif
 
 // Implemented in EnumProperty.cpp
@@ -77,7 +77,7 @@ void FByteProperty::SerializeItem( FStructuredArchive::FSlot Slot, void* Value, 
 			FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
 			if (UNLIKELY(SerializeContext->bTrackUnknownEnumNames))
 			{
-				UE::FPropertyBagRepository::Get().AddUnknownEnumName(SerializeContext->SerializedObject, Enum, UE::FindOriginalType(this), EnumValueName);
+				UE::FUnknownEnumNames(SerializeContext->SerializedObject).Add(Enum, UE::FindOriginalType(this), EnumValueName);
 			}
 		#endif
 		}
@@ -210,15 +210,30 @@ struct TConvertIntToEnumProperty
 		uint8 NewValue = (uint8)OldValue;
 		if (OldValue > (OldIntType)TNumericLimits<uint8>::Max() || !Enum->IsValidEnumValue(NewValue))
 		{
-			UE_LOG(
-				LogClass,
-				Warning,
-				TEXT("Failed to find valid enum value '%d' for enum type '%s' when converting property '%s' during property loading - setting to '%s'"),
-				OldValue,
-				*Enum->GetName(),
-				*Property->GetName(),
-				*Enum->GetNameByValue(Enum->GetMaxEnumValue()).ToString()
+			if constexpr (std::is_unsigned_v<OldIntType>)
+			{
+				UE_LOG(
+					LogClass,
+					Warning,
+					TEXT("Failed to find valid enum value '%" UINT64_FMT "' for enum type '%s' when converting property '%s' during property loading - setting to '%s'"),
+					(uint64)OldValue,
+					*Enum->GetName(),
+					*Property->GetName(),
+					*Enum->GetNameByValue(Enum->GetMaxEnumValue()).ToString()
 				);
+			}
+			else
+			{
+				UE_LOG(
+					LogClass,
+					Warning,
+					TEXT("Failed to find valid enum value '%" INT64_FMT "' for enum type '%s' when converting property '%s' during property loading - setting to '%s'"),
+					(int64)OldValue,
+					*Enum->GetName(),
+					*Property->GetName(),
+					*Enum->GetNameByValue(Enum->GetMaxEnumValue()).ToString()
+				);
+			}
 
 			NewValue = IntCastChecked<uint8>(Enum->GetMaxEnumValue());
 		}
@@ -483,21 +498,20 @@ bool FByteProperty::LoadTypeName(UE::FPropertyTypeName Type, const FPropertyTag*
 		return false;
 	}
 
-	const FName EnumName = Type.GetParameterName(0);
-	if (EnumName.IsNone())
+	const UE::FPropertyTypeName TypePath = Type.GetParameter(0);
+	if (TypePath.IsEmpty())
 	{
 		return true;
 	}
 
-	if (UEnum* LocalEnum = FindFirstObject<UEnum>(*WriteToString<256>(EnumName), EFindFirstObjectOptions::NativeFirst))
+	if ((Enum = UE::FindObjectByTypePath<UEnum>(TypePath)))
 	{
-		Enum = LocalEnum;
 		return true;
 	}
 
 #if WITH_EDITORONLY_DATA
 	Enum = StaticEnum<EFallbackEnum>();
-	SetMetaData(UE::NAME_OriginalType, *WriteToString<256>(Type.GetParameter(0)));
+	SetMetaData(UE::NAME_OriginalType, *WriteToString<256>(TypePath));
 	return true;
 #else
 	return false;

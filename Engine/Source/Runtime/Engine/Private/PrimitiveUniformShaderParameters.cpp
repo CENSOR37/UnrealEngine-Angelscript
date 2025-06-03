@@ -12,8 +12,7 @@
 
 FPrimitiveUniformShaderParametersBuilder& FPrimitiveUniformShaderParametersBuilder::InstanceDrawDistance(FVector2f DistanceMinMax)
 {
-	// Only scale the far distance by scalability parameters
-	DistanceMinMax.Y *= GetCachedScalabilityCVars().ViewDistanceScale;
+	DistanceMinMax *= GetCachedScalabilityCVars().ViewDistanceScale;
 	Parameters.InstanceDrawDistanceMinMaxSquared = FMath::Square(DistanceMinMax);
 	bHasInstanceDrawDistanceCull = true;
 	return *this;
@@ -48,12 +47,17 @@ void FSinglePrimitiveStructured::InitRHI(FRHICommandListBase& RHICmdList)
 			.SetClassName(ClassName);
 
 		PrimitiveSceneDataTextureRHI = RHICreateTexture(Desc);
-		PrimitiveSceneDataTextureSRV = RHICmdList.CreateShaderResourceView(PrimitiveSceneDataTextureRHI, 0);
+		PrimitiveSceneDataTextureSRV = RHICmdList.CreateShaderResourceView(PrimitiveSceneDataTextureRHI, FRHIViewDesc::CreateTextureSRV().SetDimensionFromTexture(PrimitiveSceneDataTextureRHI));
 	}
 
-	FRHIResourceCreateInfo CreateInfo(TEXT("SkyIrradianceEnvironmentMap"));
-	SkyIrradianceEnvironmentMapRHI = RHICmdList.CreateStructuredBuffer(sizeof(FVector4f), sizeof(FVector4f) * 8, BUF_Static | BUF_ShaderResource, CreateInfo);
-	SkyIrradianceEnvironmentMapSRV = RHICmdList.CreateShaderResourceView(SkyIrradianceEnvironmentMapRHI);
+	{
+		const FRHIBufferCreateDesc Desc =
+			FRHIBufferCreateDesc::CreateStructured<FVector4f>(TEXT("SkyIrradianceEnvironmentMap"), 8)
+			.AddUsage(BUF_Static | BUF_ShaderResource)
+			.DetermineInitialState();
+		SkyIrradianceEnvironmentMapRHI = RHICmdList.CreateBuffer(Desc);
+		SkyIrradianceEnvironmentMapSRV = RHICmdList.CreateShaderResourceView(SkyIrradianceEnvironmentMapRHI, FRHIViewDesc::CreateBufferSRV().SetTypeFromBuffer(SkyIrradianceEnvironmentMapRHI));
+	}
 
 	UploadToGPU(RHICmdList);
 }
@@ -172,10 +176,17 @@ void FPrimitiveSceneShaderData::Setup(const FPrimitiveUniformShaderParameters& P
 	Store4(OutData, 33,
 		PrimitiveUniformShaderParameters.MeshPaintTextureDescriptor.X,
 		PrimitiveUniformShaderParameters.MeshPaintTextureDescriptor.Y,
-		0u, 0u);
+		PrimitiveUniformShaderParameters.NaniteAssemblyTransformOffset,
+		0u);
+
+	Store4(OutData, 34,
+		PrimitiveUniformShaderParameters.MaterialCacheTextureDescriptor.X,
+		PrimitiveUniformShaderParameters.MaterialCacheTextureDescriptor.Y,
+		0u,
+		0u);
 
 	// Set all the custom primitive data float4. This matches the loop in SceneData.ush
-	const int32 CustomPrimitiveDataStartIndex = 34;
+	const int32 CustomPrimitiveDataStartIndex = 35;
 	for (int32 DataIndex = 0; DataIndex < FCustomPrimitiveData::NumCustomPrimitiveDataFloat4s; ++DataIndex)
 	{
 		OutData[CustomPrimitiveDataStartIndex + DataIndex] = PrimitiveUniformShaderParameters.CustomPrimitiveData[DataIndex];

@@ -7,6 +7,7 @@
 #include "UObject/Object.h"
 #include "Misc/Guid.h"
 #include "UObject/WeakObjectPtr.h"
+#include "Types/SlateVector2.h"
 #include "EdGraphNode.generated.h"
 
 class INameValidatorInterface;
@@ -108,6 +109,7 @@ inline const TCHAR* const LexToString(const EEdGraphPinDirection State)
 		return TEXT("Input");
 	case EEdGraphPinDirection::EGPD_Output:
 		return TEXT("Output");
+	case EEdGraphPinDirection::EGPD_MAX:
 	default:
 		break;
 	}
@@ -365,10 +367,8 @@ public:
 	UPROPERTY()
 	uint8 bHasCompilerMessage:1;
 
-	/** Comment bubble pinned state */
-
-
 #if WITH_EDITORONLY_DATA
+	/** Comment bubble pinned state */
 	UPROPERTY()
 	uint8 bCommentBubblePinned : 1;
 
@@ -483,11 +483,7 @@ private:
 public:
 	// UObject interface
 	static ENGINE_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	ENGINE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	ENGINE_API virtual void PostLoad() override;
 	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	ENGINE_API virtual void PostEditUndo() override;
@@ -495,6 +491,20 @@ public:
 	ENGINE_API virtual void ImportCustomProperties(const TCHAR* SourceText, FFeedbackContext* Warn) override;
 	ENGINE_API virtual void BeginDestroy() override;
 	// End of UObject interface
+
+	// Helper conversions for the editor which typically expects the Node positions and sizes in floats instead of int32
+	float GetWidth() const { return static_cast<float>(NodeWidth); }
+	void SetWidth(float InWidth) { NodeWidth = UE::LWC::FloatToIntCastChecked<int32>(InWidth); }
+	float GetHeight() const { return static_cast<float>(NodeHeight); }
+	void SetHeight(float InHeight) { NodeHeight = UE::LWC::FloatToIntCastChecked<int32>(InHeight); }
+	float GetNodePosX() const { return static_cast<float>(NodePosX); }
+	void SetNodePosX(float InX) { NodePosX = UE::LWC::FloatToIntCastChecked<int32>(InX); }
+	float GetNodePosY() const { return static_cast<float>(NodePosY); }
+	void SetNodePosY(float InY) { NodePosY = UE::LWC::FloatToIntCastChecked<int32>(InY); }
+	FVector2f GetSize() const { return FVector2f(GetWidth(), GetHeight()); }
+	void SetSize(const FVector2f& InSize) { SetWidth(InSize.X); SetHeight(InSize.Y); }
+	FVector2f GetPosition() const { return FVector2f(GetNodePosX(), GetNodePosY()); }
+	void SetPosition(const FVector2f& InPosition) { SetNodePosX(InPosition.X); SetNodePosY(InPosition.Y); }
 
 	/** widget representing this node if it exists; Note: This is not safe to use in general and will be removed in the future, as there is no guarantee that only one graph editor/panel is viewing a given graph */
 	TWeakPtr<SGraphNode> DEPRECATED_NodeWidget;
@@ -764,6 +774,11 @@ public:
 	ENGINE_API virtual FLinearColor GetNodeCommentColor() const;
 
 	/**
+	 * Gets the  color of a node's title text
+	 */
+	ENGINE_API virtual FLinearColor GetNodeTitleTextColor() const;
+
+	/**
 	 * Gets the draw color of a node's body tine
 	 */
 	ENGINE_API virtual FLinearColor GetNodeBodyTintColor() const;
@@ -841,7 +856,9 @@ public:
 	ENGINE_API virtual FString GetDescriptiveCompiledName() const;
 
 	/** Update node size to new value */
-	virtual void ResizeNode(const FVector2D& NewSize) {}
+	UE_DEPRECATED(5.6, "Use the version of the function accepting FVector2f")
+	ENGINE_API virtual void ResizeNode(const FVector2D& NewSize) UE_SLATE_DEPRECATED_VECTOR_VIRTUAL_FUNCTION {}
+	ENGINE_API virtual void ResizeNode(const FVector2f& NewSize);
 
 	/**
 	 * Returns whether or not this node has dependencies on an external structure
@@ -870,6 +887,10 @@ public:
 
 	/** Create a new unique Guid for this node */
 	ENGINE_API void CreateNewGuid();
+#if WITH_EDITORONLY_DATA
+	/** Create a new unique Guid for this node deterministically, provided the node's pathname is deterministic */
+	ENGINE_API void CreateDeterministicGuid();
+#endif
 
 	/** Gets a list of actions that can be done to this particular node */
 	virtual void GetNodeContextMenuActions(class UToolMenu* Menu, class UGraphNodeContextMenuContext* Context) const {}

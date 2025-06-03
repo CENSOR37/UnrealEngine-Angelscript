@@ -12,6 +12,7 @@
 #include "MoviePipelineBlueprintLibrary.h"
 #include "MoviePipelineUtils.h"
 #include "CineCameraActor.h"
+#include "MovieRenderPipelineCoreModule.h"
 
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
@@ -48,6 +49,13 @@ FString UMovieGraphBlueprintLibrary::ResolveFilenameFormatArguments(const FStrin
 		FString FrameNumberShot = UE::MoviePipeline::GetPaddingFormatString(InParams.ZeroPadFrameNumberCount, InParams.ShotFrameNumber + FrameNumberOffset); // Shot Frame #
 		FString FrameNumberRel = UE::MoviePipeline::GetPaddingFormatString(InParams.ZeroPadFrameNumberCount, InParams.RootFrameNumberRel + FrameNumberOffset); // Relative to 0
 		FString FrameNumberShotRel = UE::MoviePipeline::GetPaddingFormatString(InParams.ZeroPadFrameNumberCount, InParams.ShotFrameNumberRel + FrameNumberOffset); // Relative to 0 within the shot.
+
+		// If time dilation is in effect, RootFrameNumber and ShotFrameNumber will contain duplicates and the files will overwrite each other, 
+		// so we force them into relative mode and then warn users we did that (as their numbers will be out of sync with what they see in the level sequence now).
+		if (InFormatString.Contains(TEXT("{frame")) && InParams.bForceRelativeFrameNumbers && !InFormatString.Contains(TEXT("_rel}")))
+		{
+			UE_LOG(LogMovieRenderPipeline, Warning, TEXT("Time Dilation was used but output format does not use relative time, forcing relative numbers. Change {frame_number} to {frame_number_rel} (or the shot version) to remove this message."));
+		}
 
 		// Ensure they used relative frame numbers in the output so they get the right number of output frames.
 		if (InParams.bForceRelativeFrameNumbers)
@@ -185,8 +193,22 @@ FString UMovieGraphBlueprintLibrary::ResolveFilenameFormatArguments(const FStrin
 	}
 
 	// Fix-up slashes
-	FPaths::NormalizeFilename(BaseFilename);
-	FPaths::RemoveDuplicateSlashes(BaseFilename);
+	{
+		FPaths::NormalizeFilename(BaseFilename);
+
+		// Remove duplicate slashes. Recognize a double-slash at the beginning to ensure network paths remain intact. Note that this also works on
+		// network paths that start with "\\" because NormalizeFilename() will convert "\\" to "//".
+		if (BaseFilename.StartsWith(TEXT("//")))
+		{
+			BaseFilename.RightChopInline(1, EAllowShrinking::No);
+			FPaths::RemoveDuplicateSlashes(BaseFilename);
+			BaseFilename = TEXT("/") + MoveTemp(BaseFilename);
+		}
+		else
+		{
+			FPaths::RemoveDuplicateSlashes(BaseFilename);
+		}
+	}
 
 	// In the event of multiple dots in the filename, we need to replace them with a single dot to ensure a valid file name
 	while (BaseFilename.Contains(".."))
@@ -201,8 +223,9 @@ FString UMovieGraphBlueprintLibrary::ResolveFilenameFormatArguments(const FStrin
 	
 	// If the extension is not resolved, ThisTry will be a path
 	const FString ExtToken = TEXT(".{ext}");
-	FString Extension = FString::Format(*ExtToken, NamedArgs);
-	FString ThisTry = Extension == ExtToken ? BaseFilename : BaseFilename + Extension;
+	const FString Extension = FString::Format(*ExtToken, NamedArgs);
+	const FString ResolvedExtension = (Extension == ExtToken) ? FString() : Extension;
+	FString ThisTry = BaseFilename + Extension;
 	
 	// Check that it's a valid path that we can write to.
 	if (UE::MoviePipeline::CanWriteToFile(*ThisTry, bOverwriteExisting))
@@ -213,14 +236,14 @@ FString UMovieGraphBlueprintLibrary::ResolveFilenameFormatArguments(const FStrin
 	// If we got here it means that there was already a file there with that name and bOverwriteExisting was false.
 	// So we start by swapping in _(2) where the file_dup token is, and try again. If that fails, _(3), etc. We start
 	// at _(2) because the file they're trying to write (foo.png) is technically "_(1)", so we start the rename process
-	// at _(2) so it accurately reflects that this is the second verison of that file.
+	// at _(2) so it accurately reflects that this is the second version of that file.
 	int32 DuplicateIndex = 2;
 	while (true)
 	{
 		NamedArgs.Add(TEXT("file_dup"), FString::Printf(TEXT("_(%d)"), DuplicateIndex));
 
 		// Re-resolve the format string now that we've reassigned frame_dup to a number.
-		ThisTry = FString::Format(*InFormatString, NamedArgs);
+		ThisTry = FString::Format(*InFormatString, NamedArgs) + ResolvedExtension;
 
 		// If the file doesn't exist, we can use that, else, increment the index and try again
 		if (UE::MoviePipeline::CanWriteToFile(*ThisTry, bOverwriteExisting))
@@ -367,6 +390,11 @@ int32 UMovieGraphBlueprintLibrary::GetCurrentVersionNumber(const UMovieGraphPipe
 
 FIntPoint UMovieGraphBlueprintLibrary::GetEffectiveOutputResolution(UMovieGraphEvaluatedConfig* InEvaluatedGraph, float DefaultOverscan)
 {
+	return GetOverscannedResolution(InEvaluatedGraph, DefaultOverscan);
+}
+
+FIntPoint UMovieGraphBlueprintLibrary::GetDesiredOutputResolution(UMovieGraphEvaluatedConfig* InEvaluatedGraph, float CameraAspectRatio)
+{
 	if (!InEvaluatedGraph)
 	{
 		FFrame::KismetExecutionMessage(TEXT("InEvaluatedGraph cannot be null."), ELogVerbosity::Error);
@@ -378,16 +406,6 @@ FIntPoint UMovieGraphBlueprintLibrary::GetEffectiveOutputResolution(UMovieGraphE
 	if (!ensure(OutputSetting))
 	{
 		return FIntPoint();
-	}
-
-	float RescaledOverscan = DefaultOverscan;
-	if (UMovieGraphCameraSettingNode* CameraSetting = InEvaluatedGraph->GetSettingForBranch<UMovieGraphCameraSettingNode>(UMovieGraphNode::GlobalsPinName, bIncludeCDOs))
-	{
-		if (CameraSetting->bOverride_OverscanPercentage)
-		{
-			// The old system used [0-1] range for floats, the new system will use [0-100], so we rescale down before calling through.
-			RescaledOverscan = FMath::Clamp(CameraSetting->OverscanPercentage / 100.f, 0.f, 1.f);
-		}
 	}
 
 	// We need to look at the Project Settings for the latest value for a given profile
@@ -402,7 +420,113 @@ FIntPoint UMovieGraphBlueprintLibrary::GetEffectiveOutputResolution(UMovieGraphE
 		NamedResolution = OutputSetting->OutputResolution;
 	}
 
-	return UMoviePipelineBlueprintLibrary::Utility_GetEffectiveOutputResolution(RescaledOverscan, NamedResolution.Resolution);
+	EMovieGraphAspectRatioAdaptBehavior ResizeBehavior = OutputSetting->AdaptResolution;
+	if (ResizeBehavior == EMovieGraphAspectRatioAdaptBehavior::Disabled)
+	{
+		return NamedResolution.Resolution;
+	}
+
+	float TargetAspectRatio = NamedResolution.Resolution.X / (float)NamedResolution.Resolution.Y;
+
+	// For backwards compatibility reasons, if they did not specify an aspect ratio, then we use the aspect ratio of the
+	// output image. This should result in no change for previous callers that do not specify the camera aspect ratio.
+	if (FMath::IsNearlyZero(CameraAspectRatio))
+	{
+		CameraAspectRatio = TargetAspectRatio;
+	}
+
+	// Automatic works by inspecting the aspect ratio and picking the 'correct' behavior that matches
+	// what you would see in the viewport, but without the letterboxing.
+	if (ResizeBehavior == EMovieGraphAspectRatioAdaptBehavior::Automatic)
+	{
+		if (CameraAspectRatio > TargetAspectRatio)
+		{
+			ResizeBehavior = EMovieGraphAspectRatioAdaptBehavior::ScaleToWidth;
+		}
+		else
+		{
+			ResizeBehavior = EMovieGraphAspectRatioAdaptBehavior::ScaleToHeight;
+		}
+	}
+
+	FIntPoint OutputResolution = NamedResolution.Resolution;
+	switch (ResizeBehavior)
+	{
+		case EMovieGraphAspectRatioAdaptBehavior::ScaleToWidth:
+		{
+			OutputResolution.Y = FMath::RoundToInt(OutputResolution.X / CameraAspectRatio);
+			break;
+
+		}
+		case EMovieGraphAspectRatioAdaptBehavior::ScaleToHeight:
+		{
+			OutputResolution.X = FMath::RoundToInt(OutputResolution.Y * CameraAspectRatio);
+			break;
+		}
+
+	default:
+		check(0); // Unsupported
+	}
+
+	return OutputResolution;
+}
+
+FIntPoint UMovieGraphBlueprintLibrary::GetOverscannedResolution(UMovieGraphEvaluatedConfig* InEvaluatedGraph, float DefaultOverscan, float CameraAspectRatio)
+{
+	if (!InEvaluatedGraph)
+    {
+    	FFrame::KismetExecutionMessage(TEXT("InEvaluatedGraph cannot be null."), ELogVerbosity::Error);
+    	return FIntPoint();
+    }
+
+	FIntPoint DesiredOutputResolution = GetDesiredOutputResolution(InEvaluatedGraph, CameraAspectRatio);
+	
+    constexpr bool bIncludeCDOs = false;
+    float RescaledOverscan = DefaultOverscan;
+    if (UMovieGraphCameraSettingNode* CameraSetting = InEvaluatedGraph->GetSettingForBranch<UMovieGraphCameraSettingNode>(UMovieGraphNode::GlobalsPinName, bIncludeCDOs))
+    {
+    	if (CameraSetting->bOverride_OverscanPercentage)
+    	{
+    		// The old system used [0-1] range for floats, the new system will use [0-100], so we rescale down before calling through.
+    		RescaledOverscan = FMath::Clamp(CameraSetting->OverscanPercentage / 100.f, 0.f, 1.f);
+    	}
+    }
+    
+	return UE::MoviePipeline::ScaleResolutionByOverscan(RescaledOverscan, DesiredOutputResolution);
+}
+
+FIntPoint UMovieGraphBlueprintLibrary::GetBackbufferResolution(UMovieGraphEvaluatedConfig* InEvaluatedGraph, float DefaultOverscan, float CameraAspectRatio)
+{
+	if (!InEvaluatedGraph)
+	{
+		FFrame::KismetExecutionMessage(TEXT("InEvaluatedGraph cannot be null."), ELogVerbosity::Error);
+		return FIntPoint();
+	}
+
+	FIntPoint OverscannedResolution = GetOverscannedResolution(InEvaluatedGraph, DefaultOverscan, CameraAspectRatio);
+
+	// TODO: When tiling support is added, compute the appropriate backbuffer resolution from OverscannedResolution using tile count and return it
+	return OverscannedResolution;
+}
+
+FIntRect UMovieGraphBlueprintLibrary::GetOverscanCropRectangle(UMovieGraphEvaluatedConfig* InEvaluatedGraph, float DefaultOverscan, float CameraAspectRatio)
+{
+	if (!InEvaluatedGraph)
+	{
+		FFrame::KismetExecutionMessage(TEXT("InEvaluatedGraph cannot be null."), ELogVerbosity::Error);
+		return FIntRect();
+	}
+
+	const FIntPoint DesiredOutputResolution = GetDesiredOutputResolution(InEvaluatedGraph, CameraAspectRatio);
+	const FIntPoint OverscannedResolution = GetOverscannedResolution(InEvaluatedGraph, DefaultOverscan, CameraAspectRatio);
+
+	FIntRect CropRect;
+
+	// Overscan is symmetrical, so this difference is always evenly divisible by 2.
+	CropRect.Min = (OverscannedResolution - DesiredOutputResolution) / 2;
+	CropRect.Max = CropRect.Min + DesiredOutputResolution;
+
+	return CropRect;
 }
 
 FText UMovieGraphBlueprintLibrary::GetJobName(const UMovieGraphPipeline* InMovieGraphPipeline)

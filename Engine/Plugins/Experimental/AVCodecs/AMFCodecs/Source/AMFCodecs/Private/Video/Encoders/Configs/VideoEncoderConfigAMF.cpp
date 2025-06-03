@@ -87,7 +87,10 @@ DLLEXPORT FAVResult FAVExtension::TransformConfig(FVideoEncoderConfigAMF& OutCon
 
 	OutConfig.SetProperty(AMF_VIDEO_ENCODER_QUERY_TIMEOUT, 16);
 
-	OutConfig.SetProperty(AMF_VIDEO_ENCODER_IDR_PERIOD, InConfig.KeyframeInterval);
+	// Pixel streaming uses Nvidia convention of using 0xffffffff for infinite p-frames.
+	// AMD uses 0. See AMF_VIDEO_ENCODER_IDR_PERIOD in https://github.com/GPUOpen-LibrariesAndSDKs/AMF/blob/master/amf/doc/AMF_Video_Encode_API.md
+	uint32 KeyframeInterval = InConfig.KeyframeInterval == 0xffffffff ? 0 : InConfig.KeyframeInterval;
+	OutConfig.SetProperty(AMF_VIDEO_ENCODER_IDR_PERIOD, KeyframeInterval);
 
 	return EAVResult::Success;
 }
@@ -136,7 +139,10 @@ DLLEXPORT FAVResult FAVExtension::TransformConfig(FVideoEncoderConfig& OutConfig
 	InConfig.GetProperty(AMF_VIDEO_ENCODER_MAX_QP, &OutMaxQpValue);
 	OutConfig.MinQuality = (1.0f - (OutMaxQpValue / 51.0f)) * 100.0f;
 
+	// Pixel streaming uses Nvidia convention of using 0xffffffff for infinite p-frames.
+	// AMD uses 0. See AMF_VIDEO_ENCODER_IDR_PERIOD in https://github.com/GPUOpen-LibrariesAndSDKs/AMF/blob/master/amf/doc/AMF_Video_Encode_API.md
 	InConfig.GetProperty(AMF_VIDEO_ENCODER_IDR_PERIOD, &OutConfig.KeyframeInterval);
+	OutConfig.KeyframeInterval = OutConfig.KeyframeInterval > 0 ? OutConfig.KeyframeInterval : 0xffffffff;
 
 	return EAVResult::Success;
 }
@@ -184,33 +190,34 @@ DLLEXPORT FAVResult FAVExtension::TransformConfig(FVideoEncoderConfigAMF& OutCon
 	return FAVExtension::TransformConfig<FVideoEncoderConfigAMF, FVideoEncoderConfig>(OutConfig, InConfig);
 }
 
-template <>
-DLLEXPORT FAVResult FAVExtension::TransformConfig(FVideoEncoderConfigAMF& OutConfig, FVideoEncoderConfigH265 const& InConfig)
-{
-	OutConfig.CodecType = FVideoEncoderConfigAMF::CodecTypeH265;
+// TODO (Eden.Harris) H265/HEVC disabled because of intermittent build failure. See UE-239424
+// template <>
+// DLLEXPORT FAVResult FAVExtension::TransformConfig(FVideoEncoderConfigAMF& OutConfig, FVideoEncoderConfigH265 const& InConfig)
+// {
+// 	OutConfig.CodecType = FVideoEncoderConfigAMF::CodecTypeH265;
 
-	static auto const ConvertProfile = [](EH265Profile Profile) -> TAVResult<AMF_VIDEO_ENCODER_PROFILE_ENUM>
-		{
-			switch (Profile)
-			{
-			case EH265Profile::Main:
-				return AMF_VIDEO_ENCODER_PROFILE_ENUM::AMF_VIDEO_ENCODER_PROFILE_MAIN;
-			default:
-				return FAVResult(EAVResult::ErrorUnsupported, FString::Printf(TEXT("H265 profile %d is not supported"), Profile), TEXT("AMF"));
-			}
-		};
+// 	static auto const ConvertProfile = [](EH265Profile Profile) -> TAVResult<AMF_VIDEO_ENCODER_PROFILE_ENUM>
+// 		{
+// 			switch (Profile)
+// 			{
+// 			case EH265Profile::Main:
+// 				return AMF_VIDEO_ENCODER_PROFILE_ENUM::AMF_VIDEO_ENCODER_PROFILE_MAIN;
+// 			default:
+// 				return FAVResult(EAVResult::ErrorUnsupported, FString::Printf(TEXT("H265 profile %d is not supported"), Profile), TEXT("AMF"));
+// 			}
+// 		};
 
-	OutConfig.CodecType = FVideoEncoderConfigAMF::CodecTypeH265;
-	OutConfig.RepeatSPSPPS = InConfig.RepeatSPSPPS;
+// 	OutConfig.CodecType = FVideoEncoderConfigAMF::CodecTypeH265;
+// 	OutConfig.RepeatSPSPPS = InConfig.RepeatSPSPPS;
 
-	TAVResult<AMF_VIDEO_ENCODER_PROFILE_ENUM> const ConvertedProfile = ConvertProfile(InConfig.Profile);
-	if (ConvertedProfile.IsNotSuccess())
-	{
-		return ConvertedProfile;
-	}
+// 	TAVResult<AMF_VIDEO_ENCODER_PROFILE_ENUM> const ConvertedProfile = ConvertProfile(InConfig.Profile);
+// 	if (ConvertedProfile.IsNotSuccess())
+// 	{
+// 		return ConvertedProfile;
+// 	}
 
-	OutConfig.SetProperty(AMF_VIDEO_ENCODER_PROFILE, ConvertedProfile.ReturnValue);
-	OutConfig.SetProperty(AMF_VIDEO_ENCODER_PROFILE_LEVEL, 51);
+// 	OutConfig.SetProperty(AMF_VIDEO_ENCODER_PROFILE, ConvertedProfile.ReturnValue);
+// 	OutConfig.SetProperty(AMF_VIDEO_ENCODER_PROFILE_LEVEL, 51);
 
-	return FAVExtension::TransformConfig<FVideoEncoderConfigAMF, FVideoEncoderConfig>(OutConfig, InConfig);
-}
+// 	return FAVExtension::TransformConfig<FVideoEncoderConfigAMF, FVideoEncoderConfig>(OutConfig, InConfig);
+// }

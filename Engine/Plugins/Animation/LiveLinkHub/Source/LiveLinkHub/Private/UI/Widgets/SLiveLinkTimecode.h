@@ -4,10 +4,6 @@
 #include "Widgets/SCompoundWidget.h"
 #include "UObject/NameTypes.h"
 
-class FName;
-class FLiveLinkClient;
-struct FLiveLinkHubTimecodeSettings;
-
 /**
  * Utility class to display timecode status on the menu bar. Provides user with
  * a drop down of supported time code values including subjects that are in the
@@ -27,35 +23,15 @@ public:
 	void Construct(const FArguments& InArgs);
 
 private:
+	/** Returns the color of the icon depending on whether timecode and genlock is set up correctly. */
+	FSlateColor GetIconColor() const;
+
 	/** Indicate the status of the time code send status */
-	FSlateColor GetTimecodeStatusColor() const;
+	FSlateColor GetStatusColor() const;
 
 	/** Gets the tooltip text for the time code widget */
 	FText GetTimecodeTooltip() const;
 
-	/** Makes the combo button menu for Timecode source */
-	TSharedRef<SWidget> MakeMenu();
-
-	/** Invoked by slate when the time code setting is enabled. */
-	void OnEnableTimecodeToggled();
-
-	/** Specifies the source for timecode */
-	void SetTimecodeSource(const FName SourceId);
-
-	/** Sends the current timecode settings to the connected editor(s). */
-	void SendUpdatedTimecodeToEditor(const FLiveLinkHubTimecodeSettings& TimecodeSettings);
-
-	FLiveLinkHubTimecodeSettings MakeTimecodeSettings() const;
-
-	/** Update the local timecode properties from the timecode settings. */
-	void UpdateTimecodeSettingsFromSession(const TSharedRef<class ILiveLinkHubSession>& InSession);
-	
-	/** Do we have timecode source enabled */
-	bool bCachedIsTimecodeSource = false;
-
-	/** Name of the active timecode source. */
-	FName ActiveTimecodeSource;
-
-	/** Cached value for the FLiveLinkClient */
-	FLiveLinkClient* WorkingClient = nullptr;
+	/** Open project settings to the Time & Sync section. */
+	FReply OnClickOpenSettings() const;
 };

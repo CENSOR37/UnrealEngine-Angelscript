@@ -19,7 +19,9 @@ TArray<FNiagaraSharedObject*> FNiagaraSharedObject::DeferredDeletionList;
 void FNiagaraSharedObject::Destroy()
 {
 	FScopeLock Lock(&CritSec);
-	check(this != nullptr);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	check(IsThisNotNull(this, "FNiagaraSharedObject::Destroy"));
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	check(DeferredDeletionList.Contains(this) == false);
 	DeferredDeletionList.Add(this);
 }
@@ -390,11 +392,6 @@ void FNiagaraDataSet::Allocate(int32 NumInstances, bool bMaintainExisting)
 			//Drop in required size not great enough so just allocate same size.
 			RequiredIDs = ExistingNumIDs;
 		}
-
-#if VECTORVM_SUPPORTS_LEGACY //the new VM doesn't use the SpawnedIDsTable, so remove it.
-		// We know that we can't spawn more than NumFreeIDs particles, so we can pre-allocate SpawnedIDsTable here, to avoid allocations during execution.
-		SpawnedIDsTable.Reserve(NumFreeIDs);
-#endif
 
 		// We need to clear the ID to index table to -1 so we don't have stale entries for particles which died in the previous
 		// frame (when the results were written to another buffer). All the entries which are in use will be filled in by the script.

@@ -1545,7 +1545,8 @@ bool UUnrealEdEngine::Exec_Edit( UWorld* InWorld, const TCHAR* Str, FOutputDevic
 		{
 			const FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "Cut", "Cut"));
 			FEditorDelegates::OnEditCutActorsBegin.Broadcast();
-			CopySelectedActorsToClipboard(InWorld, true);
+			const bool bCheckRef = GetDefault<ULevelEditorMiscSettings>()->bCheckReferencesOnDelete;
+			CopySelectedActorsToClipboard(InWorld, true, false /*bIsMove*/, bCheckRef);
 			FEditorDelegates::OnEditCutActorsEnd.Broadcast();
 		}
 	}
@@ -3067,7 +3068,7 @@ bool UUnrealEdEngine::Exec_Mode( const TCHAR* Str, FOutputDevice& Ar )
 	if( FParse::Value(Str, TEXT("SHOWBRUSHMARKERPOLYS="), DWord1) )
 	{
 		FinishAllSnaps();
-		bShowBrushMarkerPolys = DWord1;
+		GetMutableDefault<ULevelEditorViewportSettings>()->bShowBrushMarkerPolys = DWord1;
 	}
 
 	if( FParse::Value(Str, TEXT("SELECTIONLOCK="), DWord1) )

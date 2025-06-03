@@ -122,20 +122,6 @@ static TAutoConsoleVariable<float> CVarLumenSurfaceCacheHeightfieldCaptureMargin
 	ECVF_RenderThreadSafe
 );
 
-namespace LumenMeshCards
-{
-	FVector3f GetAxisAlignedDirection(uint32 AxisAlignedDirectionIndex);
-};
-
-FVector3f LumenMeshCards::GetAxisAlignedDirection(uint32 AxisAlignedDirectionIndex)
-{
-	const uint32 AxisIndex = AxisAlignedDirectionIndex / 2;
-
-	FVector3f Direction(0.0f, 0.0f, 0.0f);
-	Direction[AxisIndex] = AxisAlignedDirectionIndex & 1 ? 1.0f : -1.0f;
-	return Direction;
-}
-
 float LumenMeshCards::GetCardMinSurfaceArea(bool bEmissiveLightSource)
 {
 	const float MeshCardsMinSize = CVarLumenMeshCardsMinSize.GetValueOnRenderThread();
@@ -267,15 +253,23 @@ struct FLumenPrimitiveGroupGPUData
 	enum { DataStrideInFloat4s = 2 };
 	enum { DataStrideInBytes = DataStrideInFloat4s * 16 };
 
-	static void FillData(const class FLumenPrimitiveGroup& RESTRICT PrimitiveGroup, FVector4f* RESTRICT OutData);
+	static void FillData(const class FLumenPrimitiveGroup& RESTRICT PrimitiveGroup, const FLumenPrimitiveGroupCullingInfo* RESTRICT CullingInfo, FVector4f* RESTRICT OutData);
 };
 
-void FLumenPrimitiveGroupGPUData::FillData(const FLumenPrimitiveGroup& RESTRICT PrimitiveGroup, FVector4f* RESTRICT OutData)
+void FLumenPrimitiveGroupGPUData::FillData(const FLumenPrimitiveGroup& RESTRICT PrimitiveGroup, const FLumenPrimitiveGroupCullingInfo* RESTRICT CullingInfo, FVector4f* RESTRICT OutData)
 {
 	// Note: layout must match GetLumenPrimitiveGroupData in usf
 
-	OutData[0] = PrimitiveGroup.WorldSpaceBoundingBox.GetCenter();
-	OutData[1] = PrimitiveGroup.WorldSpaceBoundingBox.GetExtent();
+	if (CullingInfo)
+	{
+		OutData[0] = CullingInfo->WorldSpaceBoundingBox.GetCenter();
+		OutData[1] = CullingInfo->WorldSpaceBoundingBox.GetExtent();
+	}
+	else
+	{
+		OutData[0] = FVector4f::Zero();
+		OutData[1] = FVector4f::Zero();
+	}
 
 	uint32 MeshCardsIndex = PrimitiveGroup.MeshCardsIndex >= 0 ? PrimitiveGroup.MeshCardsIndex : UINT32_MAX;
 	OutData[0].W = *((float*) &MeshCardsIndex);
@@ -290,7 +284,7 @@ void FLumenPrimitiveGroupGPUData::FillData(const FLumenPrimitiveGroup& RESTRICT 
 	static_assert(DataStrideInFloat4s == 2, "Data stride doesn't match");
 }
 
-void UpdateLumenMeshCards(FRDGBuilder& GraphBuilder, const FScene& Scene, const FDistanceFieldSceneData& DistanceFieldSceneData, FLumenSceneFrameTemporaries& FrameTemporaries, FLumenSceneData& LumenSceneData)
+void UpdateLumenMeshCards(FRDGBuilder& GraphBuilder, FRDGScatterUploadBuilder& UploadBuilder, const FScene& Scene, const FDistanceFieldSceneData& DistanceFieldSceneData, FLumenSceneFrameTemporaries& FrameTemporaries, FLumenSceneData& LumenSceneData)
 {
 	LLM_SCOPE_BYTAG(Lumen);
 	QUICK_SCOPE_CYCLE_COUNTER(UpdateLumenMeshCards);
@@ -330,24 +324,35 @@ void UpdateLumenMeshCards(FRDGBuilder& GraphBuilder, const FScene& Scene, const 
 
 		if (NumPrimitiveGroupUploads > 0)
 		{
-			FLumenPrimitiveGroup NullPrimitiveGroup;
-			NullPrimitiveGroup.WorldSpaceBoundingBox.Min = FVector3f(0.0f, 0.0f, 0.0f);
-			NullPrimitiveGroup.WorldSpaceBoundingBox.Max = FVector3f(0.0f, 0.0f, 0.0f);
-
-			LumenSceneData.PrimitiveGroupUploadBuffer.Init(GraphBuilder, NumPrimitiveGroupUploads, FLumenPrimitiveGroupGPUData::DataStrideInBytes, true, TEXT("Lumen.PrimitiveGroupUpload"));
-
-			for (int32 Index : LumenSceneData.PrimitiveGroupIndicesToUpdateInBuffer)
+			UploadBuilder.AddPass(
+				GraphBuilder,
+				LumenSceneData.PrimitiveGroupUploadBuffer,
+				PrimitiveGroupBuffer,
+				NumPrimitiveGroupUploads,
+				FLumenPrimitiveGroupGPUData::DataStrideInBytes,
+				TEXT("Lumen.PrimitiveGroupUpload"),
+				[&LumenSceneData] (FRDGScatterUploader& Uploader)
 			{
-				if (Index < LumenSceneData.PrimitiveGroups.Num())
+				FLumenPrimitiveGroup NullPrimitiveGroup;
+
+				for (int32 Index : LumenSceneData.PrimitiveGroupIndicesToUpdateInBuffer)
 				{
-					const FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData.PrimitiveGroups.IsAllocated(Index) ? LumenSceneData.PrimitiveGroups[Index] : NullPrimitiveGroup;
+					if (Index < LumenSceneData.PrimitiveGroups.Num())
+					{
+						const FLumenPrimitiveGroup* PrimitiveGroup = &NullPrimitiveGroup;
+						const FLumenPrimitiveGroupCullingInfo* CullingInfo = nullptr;
 
-					FVector4f* Data = (FVector4f*)LumenSceneData.PrimitiveGroupUploadBuffer.Add_GetRef(Index);
-					FLumenPrimitiveGroupGPUData::FillData(PrimitiveGroup, Data);
+						if (LumenSceneData.PrimitiveGroups.IsAllocated(Index))
+						{
+							PrimitiveGroup = &LumenSceneData.PrimitiveGroups[Index];
+							CullingInfo = &LumenSceneData.GetPrimitiveGroupCullingInfo(*PrimitiveGroup);
+						}
+
+						FVector4f* Data = (FVector4f*)Uploader.Add_GetRef(Index);
+						FLumenPrimitiveGroupGPUData::FillData(*PrimitiveGroup, CullingInfo, Data);
+					}
 				}
-			}
-
-			LumenSceneData.PrimitiveGroupUploadBuffer.ResourceUploadTo(GraphBuilder, PrimitiveGroupBuffer);
+			});
 		}
 	}
 
@@ -365,21 +370,28 @@ void UpdateLumenMeshCards(FRDGBuilder& GraphBuilder, const FScene& Scene, const 
 
 		if (NumMeshCardsUploads > 0)
 		{
-			FLumenMeshCards NullMeshCards;
-			LumenSceneData.MeshCardsUploadBuffer.Init(GraphBuilder, NumMeshCardsUploads, FLumenMeshCardsGPUData::DataStrideInBytes, true, TEXT("Lumen.MeshCardsUpload"));
-
-			for (int32 Index : LumenSceneData.MeshCardsIndicesToUpdateInBuffer)
+			UploadBuilder.AddPass(
+				GraphBuilder,
+				LumenSceneData.MeshCardsUploadBuffer,
+				MeshCardsBuffer,
+				NumMeshCardsUploads,
+				FLumenMeshCardsGPUData::DataStrideInBytes,
+				TEXT("Lumen.MeshCardsUpload"),
+				[&LumenSceneData] (FRDGScatterUploader& Uploader)
 			{
-				if (Index < LumenSceneData.MeshCards.Num())
+				FLumenMeshCards NullMeshCards;
+
+				for (int32 Index : LumenSceneData.MeshCardsIndicesToUpdateInBuffer)
 				{
-					const FLumenMeshCards& MeshCards = LumenSceneData.MeshCards.IsAllocated(Index) ? LumenSceneData.MeshCards[Index] : NullMeshCards;
+					if (Index < LumenSceneData.MeshCards.Num())
+					{
+						const FLumenMeshCards& MeshCards = LumenSceneData.MeshCards.IsAllocated(Index) ? LumenSceneData.MeshCards[Index] : NullMeshCards;
 
-					FVector4f* Data = (FVector4f*)LumenSceneData.MeshCardsUploadBuffer.Add_GetRef(Index);
-					FLumenMeshCardsGPUData::FillData(MeshCards, Data);
+						FVector4f* Data = (FVector4f*)Uploader.Add_GetRef(Index);
+						FLumenMeshCardsGPUData::FillData(MeshCards, Data);
+					}
 				}
-			}
-
-			LumenSceneData.MeshCardsUploadBuffer.ResourceUploadTo(GraphBuilder, MeshCardsBuffer);
+			});
 		}
 	}
 
@@ -397,22 +409,28 @@ void UpdateLumenMeshCards(FRDGBuilder& GraphBuilder, const FScene& Scene, const 
 
 		if (NumHeightfieldsUploads > 0)
 		{
-			FLumenHeightfield NullHeightfield;
-
-			LumenSceneData.HeightfieldUploadBuffer.Init(GraphBuilder, NumHeightfieldsUploads, FLumenHeightfieldGPUData::DataStrideInBytes, true, TEXT("Lumen.HeightfieldUpload"));
-
-			for (int32 Index : LumenSceneData.HeightfieldIndicesToUpdateInBuffer)
+			UploadBuilder.AddPass(
+				GraphBuilder,
+				LumenSceneData.HeightfieldUploadBuffer,
+				HeightfieldBuffer,
+				NumHeightfieldsUploads,
+				FLumenHeightfieldGPUData::DataStrideInBytes,
+				TEXT("Lumen.HeightfieldUpload"),
+				[&LumenSceneData] (FRDGScatterUploader& Uploader)
 			{
-				if (Index < LumenSceneData.Heightfields.Num())
+				FLumenHeightfield NullHeightfield;
+
+				for (int32 Index : LumenSceneData.HeightfieldIndicesToUpdateInBuffer)
 				{
-					const FLumenHeightfield& Heightfield = LumenSceneData.Heightfields.IsAllocated(Index) ? LumenSceneData.Heightfields[Index] : NullHeightfield;
+					if (Index < LumenSceneData.Heightfields.Num())
+					{
+						const FLumenHeightfield& Heightfield = LumenSceneData.Heightfields.IsAllocated(Index) ? LumenSceneData.Heightfields[Index] : NullHeightfield;
 
-					FVector4f* Data = (FVector4f*)LumenSceneData.HeightfieldUploadBuffer.Add_GetRef(Index);
-					FLumenHeightfieldGPUData::FillData(Heightfield, LumenSceneData.MeshCards, Data);
+						FVector4f* Data = (FVector4f*)Uploader.Add_GetRef(Index);
+						FLumenHeightfieldGPUData::FillData(Heightfield, LumenSceneData.MeshCards, Data);
+					}
 				}
-			}
-
-			LumenSceneData.HeightfieldUploadBuffer.ResourceUploadTo(GraphBuilder, HeightfieldBuffer);
+			});
 		}
 	}
 
@@ -449,35 +467,41 @@ void UpdateLumenMeshCards(FRDGBuilder& GraphBuilder, const FScene& Scene, const 
 
 		if (NumIndexUploads > 0)
 		{
-			LumenSceneData.SceneInstanceIndexToMeshCardsIndexUploadBuffer.Init(GraphBuilder, NumIndexUploads, IndexSizeInBytes, false, TEXT("Lumen.SceneInstanceIndexToMeshCardsIndexUploadBuffer"));
-
-			for (int32 PrimitiveIndex : LumenSceneData.PrimitivesToUpdateMeshCards)
+			UploadBuilder.AddPass(
+				GraphBuilder,
+				LumenSceneData.SceneInstanceIndexToMeshCardsIndexUploadBuffer,
+				SceneInstanceIndexToMeshCardsIndexBuffer,
+				NumIndexUploads,
+				IndexSizeInBytes,
+				TEXT("Lumen.SceneInstanceIndexToMeshCardsIndexUploadBuffer"),
+				[&LumenSceneData, &Scene, NumIndices] (FRDGScatterUploader& Uploader)
 			{
-				if (PrimitiveIndex < Scene.Primitives.Num())
+				for (int32 PrimitiveIndex : LumenSceneData.PrimitivesToUpdateMeshCards)
 				{
-					const FPrimitiveSceneInfo* PrimitiveSceneInfo = Scene.Primitives[PrimitiveIndex];
-					const int32 NumInstances = PrimitiveSceneInfo->GetNumInstanceSceneDataEntries();
-					const int32 InstanceDataOffset = PrimitiveSceneInfo->GetInstanceSceneDataOffset();
-
-					for (int32 InstanceIndex = 0; InstanceIndex < NumInstances; ++InstanceIndex)
+					if (PrimitiveIndex < Scene.Primitives.Num())
 					{
-						const int32 MeshCardsIndex = LumenSceneData.GetMeshCardsIndex(PrimitiveSceneInfo, InstanceIndex);
+						const FPrimitiveSceneInfo* PrimitiveSceneInfo = Scene.Primitives[PrimitiveIndex];
+						const int32 NumInstances = PrimitiveSceneInfo->GetNumInstanceSceneDataEntries();
+						const int32 InstanceDataOffset = PrimitiveSceneInfo->GetInstanceSceneDataOffset();
 
-						int32 DestIndex = InstanceDataOffset + InstanceIndex;
-						if (DestIndex < NumIndices)
+						for (int32 InstanceIndex = 0; InstanceIndex < NumInstances; ++InstanceIndex)
 						{
-							LumenSceneData.SceneInstanceIndexToMeshCardsIndexUploadBuffer.Add(DestIndex, &MeshCardsIndex);
+							const int32 MeshCardsIndex = LumenSceneData.GetMeshCardsIndex(PrimitiveSceneInfo, InstanceIndex);
+
+							int32 DestIndex = InstanceDataOffset + InstanceIndex;
+							if (DestIndex < NumIndices)
+							{
+								Uploader.Add(DestIndex, &MeshCardsIndex);
+							}
 						}
 					}
 				}
-			}
-
-			LumenSceneData.SceneInstanceIndexToMeshCardsIndexUploadBuffer.ResourceUploadTo(GraphBuilder, SceneInstanceIndexToMeshCardsIndexBuffer);
+			});
 		}
 	}
 }
 
-void Lumen::UpdateCardSceneBuffer(FRDGBuilder& GraphBuilder, FLumenSceneFrameTemporaries& FrameTemporaries, const FSceneViewFamily& ViewFamily, FScene* Scene)
+void Lumen::UpdateCardSceneBuffer(FRDGBuilder& GraphBuilder, FRDGScatterUploadBuilder& UploadBuilder, FLumenSceneFrameTemporaries& FrameTemporaries, const FSceneViewFamily& ViewFamily, FScene* Scene)
 {
 	LLM_SCOPE_BYTAG(Lumen);
 
@@ -514,38 +538,44 @@ void Lumen::UpdateCardSceneBuffer(FRDGBuilder& GraphBuilder, FLumenSceneFrameTem
 
 		if (NumCardDataUploads > 0)
 		{
-			FLumenCard NullCard;
-
-			LumenSceneData.CardUploadBuffer.Init(GraphBuilder, NumCardDataUploads, FLumenCardGPUData::DataStrideInBytes, true, TEXT("Lumen.CardUploadBuffer"));
-
-			for (int32 Index : LumenSceneData.CardIndicesToUpdateInBuffer)
+			UploadBuilder.AddPass(
+				GraphBuilder,
+				LumenSceneData.CardUploadBuffer,
+				CardBuffer,
+				NumCardDataUploads,
+				FLumenCardGPUData::DataStrideInBytes,
+				TEXT("Lumen.CardUploadBuffer"),
+				[&LumenSceneData] (FRDGScatterUploader& Uploader)
 			{
-				if (Index < LumenSceneData.Cards.Num())
+				FLumenCard NullCard;
+
+				for (int32 Index : LumenSceneData.CardIndicesToUpdateInBuffer)
 				{
-					const FLumenCard& Card = LumenSceneData.Cards.IsAllocated(Index) ? LumenSceneData.Cards[Index] : NullCard;
-
-					FLumenPrimitiveGroup* PrimitiveGroup = nullptr;
-					if (Card.MeshCardsIndex >= 0)
+					if (Index < LumenSceneData.Cards.Num())
 					{
-						const FLumenMeshCards& MeshCardsInstance = LumenSceneData.MeshCards[Card.MeshCardsIndex];
-						if (MeshCardsInstance.PrimitiveGroupIndex >= 0)
+						const FLumenCard& Card = LumenSceneData.Cards.IsAllocated(Index) ? LumenSceneData.Cards[Index] : NullCard;
+
+						FLumenPrimitiveGroup* PrimitiveGroup = nullptr;
+						if (Card.MeshCardsIndex >= 0)
 						{
-							PrimitiveGroup = &LumenSceneData.PrimitiveGroups[MeshCardsInstance.PrimitiveGroupIndex];
+							const FLumenMeshCards& MeshCardsInstance = LumenSceneData.MeshCards[Card.MeshCardsIndex];
+							if (MeshCardsInstance.PrimitiveGroupIndex >= 0)
+							{
+								PrimitiveGroup = &LumenSceneData.PrimitiveGroups[MeshCardsInstance.PrimitiveGroupIndex];
+							}
 						}
+
+						FVector4f* Data = (FVector4f*)Uploader.Add_GetRef(Index);
+						FLumenCardGPUData::FillData(Card, PrimitiveGroup, Data);
 					}
-
-					FVector4f* Data = (FVector4f*)LumenSceneData.CardUploadBuffer.Add_GetRef(Index);
-					FLumenCardGPUData::FillData(Card, PrimitiveGroup, Data);
 				}
-			}
 
-			LumenSceneData.CardUploadBuffer.ResourceUploadTo(GraphBuilder, CardBuffer);
+				LumenSceneData.CardIndicesToUpdateInBuffer.Reset();
+			});
 		}
-
-		LumenSceneData.CardIndicesToUpdateInBuffer.Reset();
 	}
 
-	UpdateLumenMeshCards(GraphBuilder, *Scene, Scene->DistanceFieldSceneData, FrameTemporaries, LumenSceneData);
+	UpdateLumenMeshCards(GraphBuilder, UploadBuilder, *Scene, Scene->DistanceFieldSceneData, FrameTemporaries, LumenSceneData);
 	LumenSceneData.bReuploadSceneRequest = false;
 }
 
@@ -561,6 +591,68 @@ int32 FLumenSceneData::GetMeshCardsIndex(const FPrimitiveSceneInfo* PrimitiveSce
 	}
 
 	return -1;
+}
+
+FLumenPrimitiveGroupCullingInfo& FLumenSceneData::GetPrimitiveGroupCullingInfo(const FLumenPrimitiveGroup& PrimitiveGroup, bool bForcePrimitiveLevel)
+{
+	if (!bForcePrimitiveLevel && PrimitiveGroup.InstanceCullingInfoIndex >= 0)
+	{
+		check(PrimitiveGroup.PrimitiveInstanceIndex >= 0);
+		return InstanceCullingInfos[PrimitiveGroup.InstanceCullingInfoIndex];
+	}
+	else
+	{
+		return PrimitiveCullingInfos[PrimitiveGroup.PrimitiveCullingInfoIndex];
+	}
+}
+
+const FLumenPrimitiveGroupCullingInfo& FLumenSceneData::GetPrimitiveGroupCullingInfo(const FLumenPrimitiveGroup& PrimitiveGroup, bool bForcePrimitiveLevel) const
+{
+	return const_cast<FLumenSceneData*>(this)->GetPrimitiveGroupCullingInfo(PrimitiveGroup, bForcePrimitiveLevel);
+}
+
+void FLumenSceneData::RemovePrimitiveGroupCullingInfo(FLumenPrimitiveGroup& PrimitiveGroup)
+{
+	if (PrimitiveGroup.PrimitiveCullingInfoIndex >= 0)
+	{
+		if (PrimitiveCullingInfos.IsAllocated(PrimitiveGroup.PrimitiveCullingInfoIndex))
+		{
+			const FLumenPrimitiveGroupCullingInfo& PrimitiveCullingInfo = PrimitiveCullingInfos[PrimitiveGroup.PrimitiveCullingInfoIndex];
+
+			if (PrimitiveCullingInfo.NumInstances > 0)
+			{
+				check(PrimitiveGroup.PrimitiveInstanceIndex >= 0);
+				check(PrimitiveGroup.InstanceCullingInfoIndex == PrimitiveCullingInfo.InstanceCullingInfoOffset + PrimitiveGroup.PrimitiveInstanceIndex);
+				InstanceCullingInfos.RemoveSpan(PrimitiveCullingInfo.InstanceCullingInfoOffset, PrimitiveCullingInfo.NumInstances);
+			}
+
+			PrimitiveCullingInfos.RemoveAt(PrimitiveGroup.PrimitiveCullingInfoIndex);
+		}
+
+		PrimitiveGroup.PrimitiveCullingInfoIndex = INDEX_NONE;
+
+		if (PrimitiveGroup.InstanceCullingInfoIndex >= 0)
+		{
+			check(!InstanceCullingInfos.IsAllocated(PrimitiveGroup.InstanceCullingInfoIndex));
+			PrimitiveGroup.InstanceCullingInfoIndex = INDEX_NONE;
+		}
+	}
+	else
+	{
+		check(PrimitiveGroup.InstanceCullingInfoIndex == INDEX_NONE);
+	}
+}
+
+void FLumenSceneData::UpdatePrimitiveGroupCullingInfo(const FLumenPrimitiveGroup& PrimitiveGroup, const FRenderBounds& NewWorldBounds, bool bForcePrimitiveLevel)
+{
+	check(!bForcePrimitiveLevel || PrimitiveGroup.InstanceCullingInfoIndex >= 0);
+	FLumenPrimitiveGroupCullingInfo& CullingInfo = GetPrimitiveGroupCullingInfo(PrimitiveGroup, bForcePrimitiveLevel);
+	CullingInfo.WorldSpaceBoundingBox = NewWorldBounds;
+	if (!bForcePrimitiveLevel)
+	{
+		CullingInfo.bVisible = PrimitiveGroup.MeshCardsIndex >= 0;
+		CullingInfo.bValidMeshCards = PrimitiveGroup.bValidMeshCards;
+	}
 }
 
 class FLumenMergedMeshCards
@@ -592,7 +684,7 @@ public:
 
 			for (int32 AxisAlignedDirectionIndex = 0; AxisAlignedDirectionIndex < Lumen::NumAxisAlignedDirections; ++AxisAlignedDirectionIndex)
 			{
-				const FVector3f AxisDirection = LumenMeshCards::GetAxisAlignedDirection(AxisAlignedDirectionIndex);
+				const FVector3f AxisDirection = MeshCardRepresentation::GetAxisAlignedDirection(AxisAlignedDirectionIndex);
 				const float AxisProjection = CardDirection.Dot(AxisDirection);
 
 				if (AxisProjection > 0.0f)
@@ -625,7 +717,7 @@ void BuildMeshCardsDataForHeightfield(const FLumenPrimitiveGroup& PrimitiveGroup
 
 		// Set rotation
 		uint32 AxisAlignedDirectionIndex = 5;
-		CardBuildData.OBB.AxisZ = LumenMeshCards::GetAxisAlignedDirection(AxisAlignedDirectionIndex);
+		CardBuildData.OBB.AxisZ = MeshCardRepresentation::GetAxisAlignedDirection(AxisAlignedDirectionIndex);
 		CardBuildData.OBB.AxisZ.FindBestAxisVectors(CardBuildData.OBB.AxisX, CardBuildData.OBB.AxisY);
 		CardBuildData.OBB.AxisX = FVector3f::CrossProduct(CardBuildData.OBB.AxisZ, CardBuildData.OBB.AxisY);
 		CardBuildData.OBB.AxisX.Normalize();
@@ -740,7 +832,7 @@ void BuildMeshCardsDataForMergedInstances(const FLumenPrimitiveGroup& PrimitiveG
 			++CardBuildDataIndex;
 
 			// Set rotation
-			CardBuildData.OBB.AxisZ = LumenMeshCards::GetAxisAlignedDirection(AxisAlignedDirectionIndex);
+			CardBuildData.OBB.AxisZ = MeshCardRepresentation::GetAxisAlignedDirection(AxisAlignedDirectionIndex);
 			CardBuildData.OBB.AxisZ.FindBestAxisVectors(CardBuildData.OBB.AxisX, CardBuildData.OBB.AxisY);
 			CardBuildData.OBB.AxisX = FVector3f::CrossProduct(CardBuildData.OBB.AxisZ, CardBuildData.OBB.AxisY);
 			CardBuildData.OBB.AxisX.Normalize();
@@ -801,6 +893,9 @@ void FLumenSceneData::AddMeshCards(int32 PrimitiveGroupIndex)
 			}
 		}
 
+		FLumenPrimitiveGroupCullingInfo& CullingInfo = GetPrimitiveGroupCullingInfo(PrimitiveGroup);
+		check(!CullingInfo.bVisible && CullingInfo.bValidMeshCards);
+
 		if (PrimitiveGroup.MeshCardsIndex >= 0)
 		{
 			// Copy ScenePrimitive->GetIndex() in order to prevent from deferencing possibly deleted ScenePrimitive*
@@ -817,12 +912,15 @@ void FLumenSceneData::AddMeshCards(int32 PrimitiveGroupIndex)
 					PrimitivesToUpdateMeshCards.Add(ScenePrimitive->GetIndex());
 				}
 			}
+
+			CullingInfo.bVisible = true;
 		}
 		else
 		{
 			// Can't spawn mesh cards, mark this primitive as invalid
 			PrimitiveGroup.bValidMeshCards = false;
 			PrimitiveGroupIndicesToUpdateInBuffer.Add(PrimitiveGroupIndex);
+			CullingInfo.bValidMeshCards = false;
 		}
 	}
 }
@@ -925,9 +1023,11 @@ void FLumenSceneData::AddMeshCardsFromBuildData(int32 PrimitiveGroupIndex, const
 				if (MeshCardCullTest(CardBuildData, LocalToWorldScale, MinFaceSurfaceArea, CardIndexInBuildData))
 				{
 					const int32 CardInsertIndex = FirstCardIndex + LocalCardIndex;
+					FLumenCard& Card = Cards[CardInsertIndex];
 
-					Cards[CardInsertIndex].Initialize(
+					Card.Initialize(
 						PrimitiveGroup.CardResolutionScale,
+						PrimitiveGroup.CustomId,
 						LocalToWorld,
 						MeshCardsInstance,
 						CardBuildData,
@@ -948,7 +1048,7 @@ void FLumenSceneData::AddMeshCardsFromBuildData(int32 PrimitiveGroupIndex, const
 	}
 }
 
-void FLumenSceneData::RemoveMeshCards(int32 PrimitiveGroupIndex)
+void FLumenSceneData::RemoveMeshCards(int32 PrimitiveGroupIndex, bool bUpdateCullingInfo)
 {
 	FLumenPrimitiveGroup& PrimitiveGroup = PrimitiveGroups[PrimitiveGroupIndex];
 
@@ -983,6 +1083,13 @@ void FLumenSceneData::RemoveMeshCards(int32 PrimitiveGroupIndex)
 		PrimitiveGroup.HeightfieldIndex = -1;
 
 		PrimitiveGroupIndicesToUpdateInBuffer.Add(PrimitiveGroupIndex);
+
+		if (bUpdateCullingInfo)
+		{
+			FLumenPrimitiveGroupCullingInfo& CullingInfo = GetPrimitiveGroupCullingInfo(PrimitiveGroup);
+			check(CullingInfo.bVisible && CullingInfo.bValidMeshCards);
+			CullingInfo.bVisible = false;
+		}
 	}
 }
 
@@ -1070,6 +1177,7 @@ FLumenCard::~FLumenCard()
 
 void FLumenCard::Initialize(
 	float InResolutionScale,
+	uint32 CustomId,
 	const FMatrix& LocalToWorld,
 	const FLumenMeshCards& InMeshCardsInstance,
 	const FLumenCardBuildData& CardBuildData,
@@ -1090,11 +1198,17 @@ void FLumenCard::Initialize(
 	SetTransform(LocalToWorld, InMeshCardsInstance);
 
 	CardAspect = WorldOBB.Extent.X / WorldOBB.Extent.Y;
+
+	if (CustomId != UINT32_MAX)
+	{
+		const FIntPoint& ResLevelXYBias = ResLevelToResLevelXYBias();
+		CardSharingId = FLumenCardId(CustomId, AxisAlignedDirectionIndex, ResLevelXYBias.X, ResLevelXYBias.Y);
+	}
 }
 
 void FLumenCard::SetTransform(const FMatrix& LocalToWorld, const FLumenMeshCards& MeshCards)
 {
-	WorldOBB = FLumenCardOBBd(LocalOBB).Transform(LocalToWorld);
+	WorldOBB = FLumenCardOBBd(LocalOBB).Transform(LocalToWorld, &bAxisXFlipped);
 
 	MeshCardsOBB.AxisX = FVector4f(MeshCards.WorldToLocalRotation.TransformVector(FVector(WorldOBB.AxisX)));
 	MeshCardsOBB.AxisY = FVector4f(MeshCards.WorldToLocalRotation.TransformVector(FVector(WorldOBB.AxisY)));

@@ -37,7 +37,8 @@ TEST_P(BlendShapesTest, Calculate) {
                                                                     0,
                                                                     0,
                                                                     0);
-    auto inputInstance = inputInstanceFactory(&amr);
+    rl4::Vector<rl4::ControlInitializer> initialValues;
+    auto inputInstance = inputInstanceFactory(initialValues, &amr);
     auto inputBuffer = inputInstance->getInputBuffer();
     std::copy(blendShapeInputs.begin(), blendShapeInputs.end(), inputBuffer.begin());
 

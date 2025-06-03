@@ -52,18 +52,18 @@ static FAutoConsoleVariableRef CVarMetalBufferScribble(
 	GMetalBufferScribble,
 	TEXT("Debug option: when enabled will scribble over the buffer contents with a single value when releasing buffer objects, or regions thereof. (Default: 0, Off)"));
 
-int32 GMetalResourcePurgeOnDelete = 0;
-static FAutoConsoleVariableRef CVarMetalResourcePurgeOnDelete(
-	TEXT("rhi.Metal.ResourcePurgeOnDelete"),
-	GMetalResourcePurgeOnDelete,
-	TEXT("Debug option: when enabled all MTLResource objects will have their backing stores purged on release - any subsequent access will be invalid and cause a command-buffer failure. Useful for making intermittent resource lifetime errors more common and easier to track. (Default: 0, Off)"));
-
 static int32 GMetalResourceDeferDeleteNumFrames = 0;
 static FAutoConsoleVariableRef CVarMetalResourceDeferDeleteNumFrames(
 	TEXT("rhi.Metal.ResourceDeferDeleteNumFrames"),
 	GMetalResourceDeferDeleteNumFrames,
 	TEXT("Debug option: set to the number of frames that must have passed before resource free-lists are processed and resources disposed of. (Default: 0, Off)"));
 #endif
+
+int32 GMetalResourcePurgeOnDelete = 1;
+static FAutoConsoleVariableRef CVarMetalResourcePurgeOnDelete(
+	TEXT("rhi.Metal.ResourcePurgeOnDelete"),
+	GMetalResourcePurgeOnDelete,
+	TEXT("When enabled all MTLResource objects will have their backing stores purged on release - any subsequent access will be invalid and cause a command-buffer failure. Useful for making intermittent resource lifetime errors more common and easier to track. (Default: 0, Off)"));
 
 #if UE_BUILD_SHIPPING
 int32 GMetalRuntimeDebugLevel = 0;
@@ -350,12 +350,15 @@ FMetalDevice::FMetalDevice(MTL::Device* MetalDevice, uint32 InDeviceIndex)
 		
 	EnumerateFeatureSupport();
 	
-	CommandQueue = new FMetalCommandQueue(*this, GMetalCommandQueueSize);
-	check(CommandQueue);
+	for(uint32_t Idx = 0; Idx < (uint32_t)EMetalQueueType::Count; ++Idx)
+	{
+		CommandQueues.Add(new FMetalCommandQueue(*this, GMetalCommandQueueSize));
+		check(CommandQueues[Idx]);
+	}
 		
 	RuntimeDebuggingLevel = GMetalRuntimeDebugLevel;
 	
-	CaptureManager = new FMetalCaptureManager(MetalDevice, *CommandQueue);
+	CaptureManager = new FMetalCaptureManager(MetalDevice, *CommandQueues[(uint32_t)EMetalQueueType::Direct]);
 	
 	// If the separate present thread is enabled then an intermediate backbuffer is required
 	check(!GMetalSeparatePresentThread || GMetalSupportsIntermediateBackBuffer);
@@ -402,7 +405,8 @@ FMetalDevice::FMetalDevice(MTL::Device* MetalDevice, uint32 InDeviceIndex)
     BindlessDescriptorManager = new FMetalBindlessDescriptorManager(*this);
 #endif
 	
-	Heap.Init(GetCommandQueue());
+	CounterSampler = new FMetalCounterSampler(this, 4096);
+	Heap.Init(GetCommandQueue(EMetalQueueType::Direct));
 	
 	FrameSemaphore = dispatch_semaphore_create(FParse::Param(FCommandLine::Get(),TEXT("gpulockstep")) ? 1 : 3);
 }
@@ -412,11 +416,16 @@ FMetalDevice::~FMetalDevice()
 	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
 	RHICmdList.SubmitAndBlockUntilGPUIdle();
 	
-	delete &(GetCommandQueue());
+	for(uint32_t Idx = 0; Idx < (uint32_t)EMetalQueueType::Count; ++Idx)
+	{
+		delete CommandQueues[Idx];
+	}
+
 	delete PSOManager;
     delete UniformBufferAllocator;
 	delete CaptureManager;
-	
+	delete CounterSampler;
+
     ShutdownPipelineCache();
     
 #if METAL_RHI_RAYTRACING
@@ -613,12 +622,21 @@ void FMetalDevice::EnumerateFeatureSupport()
 		Features |= EMetalFeaturesValidation;
 	}
 #endif
-
-	static const auto CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shaders.Optimize"));
-	if (CVar->GetInt() == 0 || FParse::Param(FCommandLine::Get(),TEXT("metalshaderdebug")))
+	
+#if WITH_PROFILEGPU
+	// Counter Sampling Features
+	if(Device->supportsCounterSampling(MTL::CounterSamplingPointAtStageBoundary))
 	{
-		Features |= EMetalFeaturesGPUTrace;
+		Features |= EMetalFeaturesStageCounterSampling;
 	}
+		
+	if(Device->supportsCounterSampling(MTL::CounterSamplingPointAtDrawBoundary) &&
+	   Device->supportsCounterSampling(MTL::CounterSamplingPointAtDispatchBoundary) &&
+	   Device->supportsCounterSampling(MTL::CounterSamplingPointAtBlitBoundary))
+	{
+		Features |= EMetalFeaturesBoundaryCounterSampling;
+	}
+#endif
 }
 
 void FMetalDevice::EndDrawingViewport(bool bPresent)
@@ -652,12 +670,10 @@ void FMetalDevice::GarbageCollect()
 MTLTexturePtr FMetalDevice::CreateTexture(FMetalSurface* Surface, MTL::TextureDescriptor* Descriptor)
 {
 	MTLTexturePtr Tex = Heap.CreateTexture(Descriptor, Surface);
-#if METAL_DEBUG_OPTIONS
 	if (GMetalResourcePurgeOnDelete && !Tex->heap())
 	{
 		Tex->setPurgeableState(MTL::PurgeableStateNonVolatile);
 	}
-#endif
 	
 	return Tex;
 }
@@ -685,13 +701,12 @@ FMetalBufferPtr FMetalDevice::CreatePooledBuffer(FMetalPooledBufferArgs const& A
     FMetalBufferPtr Buffer = Heap.CreateBuffer(Args.Size, RequestedBufferOffsetAlignment, Args.Flags, FMetalCommandQueue::GetCompatibleResourceOptions((MTL::ResourceOptions)(CpuResourceOption | HazardTrackingMode | ((NS::UInteger)Args.Storage << MTL::ResourceStorageModeShift))));
 	
     check(Buffer);
-#if METAL_DEBUG_OPTIONS
+
     MTL::Buffer* MTLBuffer = Buffer->GetMTLBuffer();
 	if (GMetalResourcePurgeOnDelete && !MTLBuffer->heap())
 	{
         MTLBuffer->setPurgeableState(MTL::PurgeableStateNonVolatile);
 	}
-#endif
 	
 	return Buffer;
 }

@@ -6,7 +6,7 @@ namespace UnrealBuildTool.Rules
 	{
 		public StateTreeEditorModule(ReadOnlyTargetRules Target) : base(Target)
 		{
-			UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
 
 			PublicIncludePaths.AddRange(
 			new string[] {
@@ -30,6 +30,8 @@ namespace UnrealBuildTool.Rules
 				"SourceControl",
 				"Projects",
 				"BlueprintGraph",
+				"PropertyBindingUtils",
+				"PropertyBindingUtilsEditor",
 				"PropertyAccessEditor",
 				"StructUtilsEditor",
 				"GameplayTags",
@@ -47,14 +49,19 @@ namespace UnrealBuildTool.Rules
 				"SourceCodeAccess",
 				"ToolMenus",
 				"ToolWidgets",
+				"TraceLog",
+				"TraceServices",
 				"ApplicationCore",
 				"DeveloperSettings",
+				"GameplayInsights",
 				"RewindDebuggerInterface",
+				"RewindDebuggerRuntimeInterface",
 				"DetailCustomizations",
 				"AppFramework",
 				"Kismet",
 				"KismetCompiler",
 				"EditorInteractiveToolsFramework",
+				"EditorWidgets",
 				"InteractiveToolsFramework",
 			}
 			);

@@ -2,10 +2,12 @@
 
 
 #include "FileHelpers.h"
+#include "FileHelpersInternal.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/MessageDialog.h"
 #include "HAL/FileManager.h"
 #include "Algo/Copy.h"
+#include "Algo/Transform.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "Misc/ConfigCacheIni.h"
@@ -606,13 +608,7 @@ static bool SaveExternalPackages(UPackage* InPackage, TArray<UPackage*>& InOutPa
 
 	if (!bInAutosaving && (!FEditorFileUtils::ShouldSkipExternalObjectSave() || bInNewlyCreated))
 	{
-		for (UPackage* ExternalPackage : InPackage->GetExternalPackages())
-		{
-			if (!FPackageName::IsTempPackage(ExternalPackage->GetName()))
-			{
-				InOutPackagesToSave.Add(ExternalPackage);
-			}
-		}
+		InOutPackagesToSave.Append(InPackage->GetExternalPackages());
 
 		if (InOutPackagesToSave.Num())
 		{
@@ -1642,7 +1638,7 @@ static bool IsCheckOutSelectedDisabled()
 	return !(ISourceControlModule::Get().IsEnabled() && ISourceControlModule::Get().GetProvider().IsAvailable()) || !ISourceControlModule::Get().GetProvider().UsesCheckout();
 }
 
-bool FEditorFileUtils::AddCheckoutPackageItems(bool bCheckDirty, TArray<UPackage*> PackagesToCheckOut, TArray<UPackage*>* OutPackagesNotNeedingCheckout, bool* bOutHavePackageToCheckOut)
+bool FEditorFileUtils::AddCheckoutPackageItems(bool bCheckDirty, const TArray<UPackage*>& PackagesToCheckOut, const TSet<FName>& ReadOnlyPackages, TArray<UPackage*>* OutPackagesNotNeedingCheckout, bool* bOutHavePackageToCheckOut)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FEditorFileUtils_AddCheckoutPackageItems);
 
@@ -1721,13 +1717,14 @@ bool FEditorFileUtils::AddCheckoutPackageItems(bool bCheckDirty, TArray<UPackage
 		if (bFoundFile)
 		{
 			// determine if the package file is read only
-			bPkgReadOnly = IFileManager::Get().IsReadOnly(*Filename);
+			bPkgReadOnly = ReadOnlyPackages.Contains(CurPackage->GetFName()) || IFileManager::Get().IsReadOnly(*Filename);
 		}
 
 		FSourceControlStatePtr SourceControlState = SourceControlProvider.GetState(CurPackage, EStateCacheUsage::Use);
 
 		// Package does not need to be checked out if its already checked out or we are ignoring it for source control
-		bool bSCCCanEdit = !SourceControlState.IsValid() || SourceControlState->CanCheckIn() || SourceControlState->IsIgnored() || SourceControlState->IsUnknown() || (bCareAboutReadOnly && !bPkgReadOnly);
+		bool bNeedsRevert = SourceControlState.IsValid() && SourceControlState->IsDeleted() && !UPackage::IsEmptyPackage(CurPackage); // Need to revert the delete and then checkout
+		bool bSCCCanEdit = !SourceControlState.IsValid() || (SourceControlState->CanCheckIn() && !bNeedsRevert) || SourceControlState->IsIgnored() || SourceControlState->IsUnknown() || (bCareAboutReadOnly && !bPkgReadOnly);
 		bool bIsSourceControlled = SourceControlState.IsValid() && SourceControlState->IsSourceControlled();
 
 		if (!bSCCCanEdit && (bIsSourceControlled && (!bCheckDirty || (bCheckDirty && CurPackage->IsDirty()))) && !SourceControlState->IsCheckedOut())
@@ -1839,9 +1836,9 @@ bool FEditorFileUtils::AddCheckoutPackageItems(bool bCheckDirty, TArray<UPackage
 	return bPackagesAdded;
 }
 
-void FEditorFileUtils::UpdateCheckoutPackageItems(bool bCheckDirty, TArray<UPackage*> PackagesToCheckOut, TArray<UPackage*>* OutPackagesNotNeedingCheckout)
+void FEditorFileUtils::UpdateCheckoutPackageItems(bool bCheckDirty, TArray<UPackage*> PackagesToCheckOut, TSet<FName> ReadOnlyPackages, TArray<UPackage*>* OutPackagesNotNeedingCheckout)
 {
-	AddCheckoutPackageItems(bCheckDirty, PackagesToCheckOut, OutPackagesNotNeedingCheckout, nullptr);
+	AddCheckoutPackageItems(bCheckDirty, PackagesToCheckOut, ReadOnlyPackages, OutPackagesNotNeedingCheckout, nullptr);
 }
 
 bool FEditorFileUtils::PromptToCheckoutPackages(bool bCheckDirty, const TArray<UPackage*>& PackagesToCheckOut, TArray<UPackage*>* OutPackagesCheckedOutOrMadeWritable, TArray<UPackage*>* OutPackagesNotNeedingCheckout, const bool bPromptingAfterModify, const bool bAllowSkip)
@@ -1867,11 +1864,13 @@ bool FEditorFileUtils::PromptToCheckoutPackages(bool bCheckDirty, const TArray<U
 
 bool FEditorFileUtils::PromptToCheckoutPackagesInternal(bool bCheckDirty, const TArray<UPackage*>& PackagesToCheckOut, TArray<UPackage*>* OutPackagesCheckedOutOrMadeWritable, TArray<UPackage*>* OutPackagesNotNeedingCheckout, const bool bPromptingAfterModify, const bool bAllowSkip )
 {
-	bool bResult = true;
+	bool bUserResponse = true;
 
 	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-	FUncontrolledChangelistsModule& UncontrolledChangelistModule = FUncontrolledChangelistsModule::Get();
 	
+	TSet<FName> ReadOnlyPackages;
+	UE::FileHelpers::Internal::OnPreInteractiveCheckoutPackages.Broadcast(PackagesToCheckOut, ReadOnlyPackages);
+
 	// The checkout dialog to show users if any packages need to be checked out
 	const FText DialogTitle = NSLOCTEXT("PackagesDialogModule", "CheckoutPackagesDialogTitle", "Check Out Assets");
 	const FText DialogHeading = NSLOCTEXT("PackagesDialogModule", "CheckoutPackagesDialogMessage", "Select assets to check out.");
@@ -1892,7 +1891,7 @@ bool FEditorFileUtils::PromptToCheckoutPackagesInternal(bool bCheckDirty, const 
 		DialogHeading,
 		bReadOnly,
 		bAllowSourceControlConnection,
-		FSimpleDelegate::CreateStatic(&UpdateCheckoutPackageItems, bCheckDirty, PackagesToCheckOut, OutPackagesNotNeedingCheckout)
+		FSimpleDelegate::CreateStatic(&UpdateCheckoutPackageItems, bCheckDirty, PackagesToCheckOut, ReadOnlyPackages, OutPackagesNotNeedingCheckout)
 		);
 
 	// If we got here and we have one package, it's because someone explicitly saved the asset, therefore remove the package from the ignore list.
@@ -1902,7 +1901,7 @@ bool FEditorFileUtils::PromptToCheckoutPackagesInternal(bool bCheckDirty, const 
 		PackagesNotSavedDuringSaveAll.Remove(PackageName);
 	}
 
-	bPackagesAdded = AddCheckoutPackageItems(bCheckDirty, PackagesToCheckOut, OutPackagesNotNeedingCheckout, &bHavePackageToCheckOut);
+	bPackagesAdded = AddCheckoutPackageItems(bCheckDirty, PackagesToCheckOut, ReadOnlyPackages, OutPackagesNotNeedingCheckout, &bHavePackageToCheckOut);
 
 	// If any packages were added to the dialog, show the dialog to the user and allow them to select which files to check out
 	if ( bPackagesAdded )
@@ -1958,6 +1957,8 @@ bool FEditorFileUtils::PromptToCheckoutPackagesInternal(bool bCheckDirty, const 
 				}
 				else
 				{
+					UE::FileHelpers::Internal::OnPackagesInteractivelyCheckedOut.Broadcast(PkgsToCheckOut);
+
 					bPerformedOperation = true;
 				}
 			}
@@ -1971,21 +1972,24 @@ bool FEditorFileUtils::PromptToCheckoutPackagesInternal(bool bCheckDirty, const 
 
 				MakePackagesWritable(PkgsToMakeWritable, OutPackagesCheckedOutOrMadeWritable, nullptr);
 
+				UE::FileHelpers::Internal::OnPackagesInteractivelyMadeWritable.Broadcast(PkgsToMakeWritable);
+
 				bPerformedOperation = true;
 			}
 			else if (UserResponse == DRT_Save || UserResponse == DRT_Skip)
 			{
-				bResult = true;
 				bPerformedOperation = true;
 			}
 			else if (UserResponse == DRT_Cancel || UserResponse == DRT_None)
 			{
 				// Handle the case of the user canceling out of the dialog
-				bResult = false;
+				bUserResponse = false;
 				bPerformedOperation = true;
 			}
 		}
 	}
+
+	UE::FileHelpers::Internal::OnPostInteractiveCheckoutPackages.Broadcast(PackagesToCheckOut, bUserResponse);
 
 	// Update again to catch potentially new SCC states
 	ISourceControlModule::Get().QueueStatusUpdate(PackagesToCheckOut);
@@ -2004,7 +2008,7 @@ bool FEditorFileUtils::PromptToCheckoutPackagesInternal(bool bCheckDirty, const 
 		ISourceControlModule::Get().QueueStatusUpdate(*OutPackagesNotNeedingCheckout);
 	}
 
-	return bResult;
+	return bUserResponse;
 }
 
 void FEditorFileUtils::MakePackagesWritable(const TArray<UPackage*>& PackagesToMakeWritable, TArray<UPackage*>* OutPackagesMadeWritable, TArray<UPackage*>* OutPackagesMadeWritableFailed)
@@ -2013,6 +2017,27 @@ void FEditorFileUtils::MakePackagesWritable(const TArray<UPackage*>& PackagesToM
 	TArray<UPackage*> PackagesMadeWritableFailure;
 	PackagesMadeWritableSuccess.Reserve(PackagesToMakeWritable.Num());
 	PackagesMadeWritableFailure.Reserve(PackagesToMakeWritable.Num());
+
+	// Packages that are deleted in source control may need to be reverted before we can make them writable
+	if (ISourceControlModule::Get().IsEnabled())
+	{
+		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+
+		TArray<UPackage*> PackagesToRevert;
+		for (UPackage* PackageToMakeWritable : PackagesToMakeWritable)
+		{
+			if (FSourceControlStatePtr SourceControlState = SourceControlProvider.GetState(PackageToMakeWritable, EStateCacheUsage::Use);
+				SourceControlState && SourceControlState->IsDeleted() && !UPackage::IsEmptyPackage(PackageToMakeWritable))
+			{
+				PackagesToRevert.Add(PackageToMakeWritable);
+			}
+		}
+
+		if (PackagesToRevert.Num() > 0)
+		{
+			SourceControlProvider.Execute(ISourceControlOperation::Create<FRevert>(), PackagesToRevert);
+		}
+	}
 
 	// Attempt to make writable each package the user checked
 	FUncontrolledChangelistsModule& UncontrolledChangelistModule = FUncontrolledChangelistsModule::Get();
@@ -2091,6 +2116,7 @@ ECommandResult::Type FEditorFileUtils::CheckoutPackages(const TArray<UPackage*>&
 
 	TArray<UPackage*> FinalPackageCheckoutList;
 	TArray<UPackage*> FinalPackageMarkForAddList;
+	TArray<UPackage*> FinalPackageDeleteList;
 
 	// Source control may have been enabled in the package checkout dialog.
 	// Ensure the status is up to date
@@ -2129,7 +2155,7 @@ ECommandResult::Type FEditorFileUtils::CheckoutPackages(const TArray<UPackage*>&
 			for (int Index = 0; Index < SourceControlStates.Num(); ++Index)
 			{
 				const FSourceControlStateRef& SourceControlState = SourceControlStates[Index];
-				if (SourceControlState->IsDeleted())
+				if (SourceControlState->IsDeleted() && !UPackage::IsEmptyPackage(PkgsToCheckOut[Index]))
 				{
 					PkgsToRevert.Add(PkgsToCheckOut[Index]);
 				}
@@ -2154,9 +2180,25 @@ ECommandResult::Type FEditorFileUtils::CheckoutPackages(const TArray<UPackage*>&
 					UPackage* PackageToCheckOut = PkgsToCheckOut[Index];
 					const FSourceControlStateRef& SourceControlState = SourceControlStates[Index];
 
+					FString Filename;
+					const bool bPackageExists = FPackageName::DoesPackageExist(PackageToCheckOut->GetName(), &Filename);
+
 					// Mark the package for check out if possible
 					bool bShowCheckoutError = true;
-					if (SourceControlState->CanCheckout())
+					if (!bPackageExists && UPackage::IsEmptyPackage(PackageToCheckOut))
+					{
+						// This package has already been deleted on disk, so update source control to match
+						if (SourceControlState->CanDelete())
+						{
+							bShowCheckoutError = false;
+							FinalPackageDeleteList.Add(PackageToCheckOut);
+						}
+						else if (SourceControlState->IsDeleted() && !bErrorIfAlreadyCheckedOut)
+						{
+							bShowCheckoutError = false;
+						}
+					}
+					else if (SourceControlState->CanCheckout())
 					{
 						bShowCheckoutError = false;
 						FinalPackageCheckoutList.Add(PackageToCheckOut);
@@ -2164,8 +2206,7 @@ ECommandResult::Type FEditorFileUtils::CheckoutPackages(const TArray<UPackage*>&
 					else if (SourceControlState->CanAdd())
 					{
 						// Cannot add unsaved packages to source control
-						FString Filename;
-						if (FPackageName::DoesPackageExist(PackageToCheckOut->GetName(), &Filename))
+						if (bPackageExists)
 						{
 							bShowCheckoutError = false;
 							FinalPackageMarkForAddList.Add(PackageToCheckOut);
@@ -2206,60 +2247,78 @@ ECommandResult::Type FEditorFileUtils::CheckoutPackages(const TArray<UPackage*>&
 		}
 	}
 
-	// Attempt to check out each package the user specified to be checked out that is not read only
-	if(FinalPackageCheckoutList.Num() > 0)
+	const int32 CombinedPackageCount = FinalPackageCheckoutList.Num() + FinalPackageMarkForAddList.Num() + FinalPackageDeleteList.Num();
+	if (CombinedPackageCount > 0)
 	{
-		FScopedSlowTask SlowTask(static_cast<float>(FinalPackageCheckoutList.Num()), LOCTEXT("CheckingOutPackages", "Checking out packages..."));
+		FScopedSlowTask SlowTask(static_cast<float>(CombinedPackageCount), LOCTEXT("CheckingOutPackages", "Checking out packages..."));
 		SlowTask.MakeDialog();
-		CheckOutResult = SourceControlProvider.Execute(ISourceControlOperation::Create<FCheckOut>(), FinalPackageCheckoutList);
-		SlowTask.EnterProgressFrame(static_cast<float>(FinalPackageCheckoutList.Num()));
-	}
 
-	// Attempt to mark for add each package the user specified that is not already tracked by source control
-	ECommandResult::Type MarkForAddResult = ECommandResult::Cancelled;
-	if (FinalPackageMarkForAddList.Num() > 0)
-	{
-		MarkForAddResult = SourceControlProvider.Execute(ISourceControlOperation::Create<FMarkForAdd>(), FinalPackageMarkForAddList);
-	}
-
-	TArray<UPackage*> CombinedPackageList = FinalPackageCheckoutList;
-	CombinedPackageList.Append(FinalPackageMarkForAddList);
-
-	if (CombinedPackageList.Num() > 0)
-	{
+		// Attempt to check out each package the user specified to be checked out that is not read only
+		if (FinalPackageCheckoutList.Num() > 0)
 		{
-			// Checked out some or all files successfully, so check their state
-			for (int32 i=0; i < CombinedPackageList.Num(); ++i)
+			CheckOutResult = SourceControlProvider.Execute(ISourceControlOperation::Create<FCheckOut>(), FinalPackageCheckoutList);
+			SlowTask.EnterProgressFrame(static_cast<float>(FinalPackageCheckoutList.Num()));
+		}
+
+		// Attempt to mark for add each package the user specified that is not already tracked by source control
+		ECommandResult::Type MarkForAddResult = ECommandResult::Cancelled;
+		if (FinalPackageMarkForAddList.Num() > 0)
+		{
+			MarkForAddResult = SourceControlProvider.Execute(ISourceControlOperation::Create<FMarkForAdd>(), FinalPackageMarkForAddList);
+			SlowTask.EnterProgressFrame(static_cast<float>(FinalPackageMarkForAddList.Num()));
+		}
+
+		// Attempt to delete each package the user specified that is empty and missing from disk
+		ECommandResult::Type DeleteResult = ECommandResult::Cancelled;
+		if (FinalPackageDeleteList.Num() > 0)
+		{
+			DeleteResult = SourceControlProvider.Execute(ISourceControlOperation::Create<FDelete>(), FinalPackageDeleteList);
+			SlowTask.EnterProgressFrame(static_cast<float>(FinalPackageDeleteList.Num()));
+		}
+
+		// Checked out some or all files successfully, so check their state
+		auto VerifySourceControlState = [&SourceControlProvider, &OutPackagesCheckedOut, &PkgsWhichFailedCheckout, &CheckOutResult](const TArray<UPackage*>& PackagesToVerify, const ECommandResult::Type CommandResult, TFunctionRef<bool(const FSourceControlStateRef&)> IsValidState)
+		{
+			if (CommandResult != ECommandResult::Cancelled)
 			{
-				const bool bCheckedOut = (i < FinalPackageCheckoutList.Num()) && (CheckOutResult != ECommandResult::Cancelled);
-				const bool bMarkedForAdd = (i >= FinalPackageMarkForAddList.Num()) && (MarkForAddResult != ECommandResult::Cancelled);
-				if (!(bCheckedOut || bMarkedForAdd))
+				for (UPackage* CurPackage : PackagesToVerify)
 				{
-					continue;
-				}
+					// If we're ignoring the package due to the user ignoring it for saving, remove it from the ignore list
+					// as getting here means we've explicitly decided to save the asset.
+					const FString CurPackageName = CurPackage->GetName();
+					PackagesNotSavedDuringSaveAll.Remove(CurPackageName);
 
-				UPackage* CurPackage = CombinedPackageList[i];
-
-				// If we're ignoring the package due to the user ignoring it for saving, remove it from the ignore list
-				// as getting here means we've explicitly decided to save the asset.
-				const FString CurPackageName = CurPackage->GetName();
-				PackagesNotSavedDuringSaveAll.Remove(CurPackageName);
-
-				FSourceControlStatePtr SourceControlState = SourceControlProvider.GetState(CurPackage, EStateCacheUsage::Use);
-				if (SourceControlState.IsValid() && (SourceControlState->IsCheckedOut() || SourceControlState->IsAdded()))
-				{
-					if ( OutPackagesCheckedOut )
+					FSourceControlStatePtr SourceControlState = SourceControlProvider.GetState(CurPackage, EStateCacheUsage::Use);
+					if (SourceControlState && IsValidState(SourceControlState.ToSharedRef()))
 					{
-						OutPackagesCheckedOut->Add(CurPackage);
+						if (OutPackagesCheckedOut)
+						{
+							OutPackagesCheckedOut->Add(CurPackage);
+						}
+					}
+					else
+					{
+						PkgsWhichFailedCheckout += FString::Printf(TEXT("\n%s"), *CurPackageName);
+						CheckOutResult = ECommandResult::Failed;
 					}
 				}
-				else
-				{
-					PkgsWhichFailedCheckout += FString::Printf( TEXT("\n%s"), *CurPackageName );
-					CheckOutResult = ECommandResult::Failed;
-				}
 			}
-		}
+		};
+
+		VerifySourceControlState(FinalPackageCheckoutList, CheckOutResult, [](const FSourceControlStateRef& SourceControlState)
+		{
+			return SourceControlState->IsCheckedOut();
+		});
+
+		VerifySourceControlState(FinalPackageMarkForAddList, MarkForAddResult, [](const FSourceControlStateRef& SourceControlState)
+		{
+			return SourceControlState->IsAdded();
+		});
+
+		VerifySourceControlState(FinalPackageDeleteList, DeleteResult, [](const FSourceControlStateRef& SourceControlState)
+		{
+			return SourceControlState->IsDeleted();
+		});
 	}
 
 	// If any packages failed the check out process, report them to the user so they know
@@ -2347,6 +2406,10 @@ ECommandResult::Type FEditorFileUtils::CheckoutPackages(const TArray<FString>& P
 					FinalPackageMarkForAddList.Add(PackageToCheckOutName);
 				}
 				else if( !bErrorIfAlreadyCheckedOut && SourceControlState->IsCheckedOut() && !SourceControlState->IsCheckedOutOther() )
+				{
+					bShowCheckoutError = false;
+				}
+				else if (!bErrorIfAlreadyCheckedOut && SourceControlState->IsAdded())
 				{
 					bShowCheckoutError = false;
 				}
@@ -2978,14 +3041,17 @@ bool FEditorFileUtils::LoadMap(const FString& InFilename, bool LoadAsTemplate, b
 		FEditorDirectories::Get().SetLastDirectory(ELastDirectory::UNR, FPaths::GetPath(Filename)); // Save path as default for next time.
 	}
 
-	//ensure the name wasn't mangled during load before adding to the Recent File list
-	if (World->GetOutermost()->GetName() == LongMapPackageName)
+	if (FPackageName::IsValidLongPackageName(LongMapPackageName))
 	{
-		IMainFrameModule& MainFrameModule = FModuleManager::LoadModuleChecked<IMainFrameModule>( "MainFrame" );
-		FMainMRUFavoritesList* MRUFavoritesList = MainFrameModule.GetMRUFavoritesList();
-		if(MRUFavoritesList)
+		//ensure the name wasn't mangled during load before adding to the Recent File list
+		if (World->GetOutermost()->GetName() == LongMapPackageName)
 		{
-			MRUFavoritesList->AddMRUItem(LongMapPackageName);
+			IMainFrameModule& MainFrameModule = FModuleManager::LoadModuleChecked<IMainFrameModule>( "MainFrame" );
+			FMainMRUFavoritesList* MRUFavoritesList = MainFrameModule.GetMRUFavoritesList();
+			if(MRUFavoritesList)
+			{
+				MRUFavoritesList->AddMRUItem(LongMapPackageName);
+			}
 		}
 	}
 
@@ -3153,7 +3219,7 @@ EAutosaveContentPackagesResult::Type FEditorFileUtils::AutosaveMapEx(const FStri
 					for (UPackage* ExternalPackage : ExternalPackagesToSave)
 					{
 						const FString AutosaveFilename = GetAutoSaveFilename(ExternalPackage, AbsoluteAutosaveDir, AutosaveIndex, FPackageName::GetAssetPackageExtension());
-						if (!GEditor->Exec(nullptr, *FString::Printf(TEXT("OBJ SAVEPACKAGE PACKAGE=\"%s\" FILE=\"%s\" SILENT=false AUTOSAVING=true"), *ExternalPackage->GetName(), *AutosaveFilename)))
+						if (!GEditor->Exec(nullptr, *FString::Printf(TEXT("OBJ SAVEPACKAGE PACKAGE=\"%s\" FILE=\"%s\" SILENT=false AUTOSAVING=true KEEPDIRTY=true"), *ExternalPackage->GetName(), *AutosaveFilename)))
 						{
 							return EAutosaveContentPackagesResult::Failure;
 						}
@@ -3161,8 +3227,8 @@ EAutosaveContentPackagesResult::Type FEditorFileUtils::AutosaveMapEx(const FStri
 						// We saved an actor
 						bResult = true;
 
-						// Re-mark the package as dirty, because autosaving it will have cleared the dirty flag
-						ExternalPackage->MarkPackageDirty();
+						// Verify that the package is still dirty after the save
+						check(ExternalPackage->IsDirty());
 					}
 
 					FEditorDelegates::PostSaveExternalActors.Broadcast(World);
@@ -3388,7 +3454,7 @@ static InternalSavePackageResult InternalSavePackage(UPackage* PackageToSave, bo
 	bool bAttemptSave = false;
 
 	// If the package already has a valid path to a non read-only location, use it to determine where the file should be saved
-	const bool bIncludeReadOnlyRoots = false;
+	const bool bIncludeReadOnlyRoots = GIsAutomationTesting;
 	const bool bIsValidPath = FPackageName::IsValidLongPackageName(PackageName, bIncludeReadOnlyRoots);
 	if( bIsValidPath )
 	{
@@ -3569,34 +3635,37 @@ static InternalSavePackageResult InternalSavePackage(UPackage* PackageToSave, bo
 			bWasSuccessful = SaveAsset(PackageToSave, PackageName, FinalPackageSavePath, SaveOutput);
 		}
 
-		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-		FUncontrolledChangelistsModule& UncontrolledChangelistsModule = FUncontrolledChangelistsModule::Get();
-
-		if (ISourceControlModule::Get().IsEnabled())
+		if (!FPackageName::IsTempPackage(PackageName))
 		{
-			// Assume the package was correctly checked out from SCC
-			bOutPackageLocallyWritable = false;
+			ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+			FUncontrolledChangelistsModule& UncontrolledChangelistsModule = FUncontrolledChangelistsModule::Get();
 
-			// Trusting the SCC status in the package file cache to minimize network activity during save.
-			const FSourceControlStatePtr SourceControlState = SourceControlProvider.GetState(PackageToSave, EStateCacheUsage::Use);
-			// If the package is in the depot, and not recognized as editable by source control, and not read-only, then we know the user has made the package locally writable!
-			const bool bSCCCanEdit = !SourceControlState.IsValid() || SourceControlState->CanCheckIn() || SourceControlState->IsIgnored() || SourceControlState->IsUnknown();
-			const bool bSCCIsCheckedOut = SourceControlState.IsValid() && SourceControlState->IsCheckedOut();
-			const bool bInDepot = SourceControlState.IsValid() && SourceControlState->IsSourceControlled();
-			if ( !bSCCCanEdit && bInDepot && !IFileManager::Get().IsReadOnly( *FinalPackageSavePath ) && SourceControlProvider.UsesLocalReadOnlyState() && !bSCCIsCheckedOut )
+			if (ISourceControlModule::Get().IsEnabled())
 			{
-				bOutPackageLocallyWritable = true;
-			}
-		}
-		else
-		{
-			// If we are in offline mode, automatically add the modified package to an Uncontrolled Changelist
-			bOutPackageLocallyWritable = UncontrolledChangelistsModule.IsEnabled() && (!IFileManager::Get().IsReadOnly(*FinalPackageSavePath));
-		}
+				// Assume the package was correctly checked out from SCC
+				bOutPackageLocallyWritable = false;
 
-		if (bWasSuccessful && bOutPackageLocallyWritable)
-		{
-			UncontrolledChangelistsModule.OnSaveWritable({ FinalPackageSavePath });
+				// Trusting the SCC status in the package file cache to minimize network activity during save.
+				const FSourceControlStatePtr SourceControlState = SourceControlProvider.GetState(PackageToSave, EStateCacheUsage::Use);
+				// If the package is in the depot, and not recognized as editable by source control, and not read-only, then we know the user has made the package locally writable!
+				const bool bSCCCanEdit = !SourceControlState.IsValid() || SourceControlState->CanCheckIn() || SourceControlState->IsIgnored() || SourceControlState->IsUnknown();
+				const bool bSCCIsCheckedOut = SourceControlState.IsValid() && SourceControlState->IsCheckedOut();
+				const bool bInDepot = SourceControlState.IsValid() && SourceControlState->IsSourceControlled();
+				if ( !bSCCCanEdit && bInDepot && !IFileManager::Get().IsReadOnly( *FinalPackageSavePath ) && SourceControlProvider.UsesLocalReadOnlyState() && !bSCCIsCheckedOut )
+				{
+					bOutPackageLocallyWritable = true;
+				}
+			}
+			else
+			{
+				// If we are in offline mode, automatically add the modified package to an Uncontrolled Changelist
+				bOutPackageLocallyWritable = UncontrolledChangelistsModule.IsEnabled() && (!IFileManager::Get().IsReadOnly(*FinalPackageSavePath));
+			}
+
+			if (bWasSuccessful && bOutPackageLocallyWritable)
+			{
+				UncontrolledChangelistsModule.OnSaveWritable({ FinalPackageSavePath });
+			}
 		}
 
 		// Handle all failures the same way.
@@ -4087,15 +4156,12 @@ bool FEditorFileUtils::SaveCurrentLevel()
 	ULevel* Level = GWorld->GetCurrentLevel();
 	if (Level)
 	{
-		// Check dirtiness if the level is using external objects, no need to save it needlessly
-		bool bCheckDirty = Level->IsUsingExternalObjects();
-
 		TArray<UPackage*> PackagesToSave;
 		
 		UPackage* LevelPackage = Level->GetPackage();
 
 		// Get Packages to save
-		if (!bCheckDirty || LevelPackage->IsDirty() || LevelPackage->HasAnyPackageFlags(PKG_NewlyCreated))
+		if (LevelPackage->IsDirty() || LevelPackage->HasAnyPackageFlags(PKG_NewlyCreated))
 		{
 			PackagesToSave.Add(LevelPackage);
 		}
@@ -4106,7 +4172,7 @@ bool FEditorFileUtils::SaveCurrentLevel()
 		{
 			if (FPackageName::IsValidLongPackageName(ExternalPackage->GetName()))
 			{
-				if (!bCheckDirty || ExternalPackage->IsDirty() || UPackage::IsEmptyPackage(ExternalPackage))
+				if (ExternalPackage->IsDirty() || ExternalPackage->HasAnyPackageFlags(PKG_NewlyCreated) || UPackage::IsEmptyPackage(ExternalPackage))
 				{
 					PackagesToSave.Add(ExternalPackage);
 				}
@@ -4123,7 +4189,7 @@ bool FEditorFileUtils::SaveCurrentLevel()
 			const bool bPromptUserToSave = false;
 			const bool bFastSave = false;
 			const bool bCanBeDeclined = false;
-			bCheckDirty = false; // force the flag back to false because we already checked conditions to add to PackagesToSave. Some Packages like newly created packages might not be dirty and we still want to save them.
+			const bool bCheckDirty = false; // force the flag back to false because we already checked conditions to add to PackagesToSave. Some Packages like newly created packages might not be dirty and we still want to save them.
 			bReturnCode &= InternalSavePackages(PackagesToSave, bPromptUserToSave, bFastSave, bCanBeDeclined, bCheckDirty);
 		}
 	}
@@ -4150,7 +4216,13 @@ FEditorFileUtils::EPromptReturnCode InternalPromptForCheckoutAndSave(const TArra
 	PackagesToSave.Reserve(FinalSaveList.Num());
 
 	{
-		FScopedSlowTask SlowTask(static_cast<float>(FinalSaveList.Num() * 2), NSLOCTEXT("UnrealEd", "SavingPackages", "Saving packages..."));
+		auto SaveOperation = ISourceControlOperation::Create<FSave>();
+		bool bCanSaveToRevisionControl = 
+			ISourceControlModule::Get().IsEnabled() &&
+			ISourceControlModule::Get().GetProvider().IsAvailable() &&
+			ISourceControlModule::Get().GetProvider().CanExecuteOperation(SaveOperation);
+
+		FScopedSlowTask SlowTask(static_cast<float>(FinalSaveList.Num() * (bCanSaveToRevisionControl ? 3 : 2)), NSLOCTEXT("UnrealEd", "SavingPackages", "Saving packages..."));
 		SlowTask.MakeDialog();
 
 		UWorld* ActorsWorld = nullptr;
@@ -4239,6 +4311,13 @@ FEditorFileUtils::EPromptReturnCode InternalPromptForCheckoutAndSave(const TArra
 		if (ActorsWorld)
 		{
 			FEditorDelegates::PostSaveExternalActors.Broadcast(ActorsWorld);
+		}
+
+		if (bCanSaveToRevisionControl)
+		{
+			SlowTask.EnterProgressFrame(PackagesToSave.Num() + PackagesToClean.Num());
+
+			ISourceControlModule::Get().GetProvider().Execute(SaveOperation, USourceControlHelpers::PackageFilenames(PackagesToSave), EConcurrency::Synchronous);
 		}
 	}
 
@@ -4493,6 +4572,8 @@ FEditorFileUtils::EPromptReturnCode FEditorFileUtils::PromptForCheckoutAndSave(c
 			// If the user has responded they don't wish to save, set the response type accordingly
 			else if ( UserResponse == DRT_DontSave )
 			{
+				UE::FileHelpers::Internal::OnPackagesInteractivelyDiscarded.Broadcast(PackagesToSave);
+
 				ReturnResponse = PR_Declined;
 			}
 			// If the user has cancelled from the dialog, set the response type accordingly
@@ -4730,7 +4811,7 @@ bool FEditorFileUtils::AutomaticCheckoutOrPromptToRevertPackages(const TArray<UP
 			// No need to check it out.
 			PackagesCheckedOutAlready.Add(PackageMap[PackageFilename]);
 		}
-		else if (State->IsCheckedOutOther() || !State->IsCurrent())
+		else if (!State->CanCheckout())
 		{
 			// Can't check it out.
 			PackagesCheckOutImpossible.Add(PackageMap[PackageFilename]);
@@ -4953,7 +5034,12 @@ void FEditorFileUtils::LoadDefaultMapAtStartup()
 	if ( FPackageName::IsValidLongPackageName(EditorStartupMap, bIncludeReadOnlyRoots) )
 	{
 		FString MapFilenameToLoad = FPackageName::LongPackageNameToFilename( EditorStartupMap );
-
+		
+		FScopedSlowTask SlowTask(1.f /* Number of steps */,
+			FText::Format(
+				LOCTEXT("LoadDefaultMapAtStartup", "Loading Startup Map: {0}"),
+				FText::FromString(EditorStartupMap)));
+		SlowTask.Visibility = ESlowTaskVisibility::Important; // this function can be very slow, users will benefit from our messages
 		bIsLoadingDefaultStartupMap = true;
 		FEditorFileUtils::LoadMap( MapFilenameToLoad + FPackageName::GetMapPackageExtension(), GUnrealEd && GUnrealEd->IsTemplateMap(EditorStartupMap), true );
 		bIsLoadingDefaultStartupMap = false;
@@ -5191,6 +5277,7 @@ void FEditorFileUtils::GetDirtyWorldPackages(TArray<UPackage*>& OutDirtyPackages
 	const TSharedRef<FPathPermissionList>& WritableFolderFilter = AssetToolsModule.Get().GetWritableFolderPermissionList();
 	const bool bHasWritableFolderFilter = WritableFolderFilter->HasFiltering();
 
+	TOptional<TSet<UPackage*>> AdditionalSaveCandidates; // Lazily queried if needed by the loop below
 	for (TObjectIterator<UWorld> WorldIt; WorldIt; ++WorldIt)
 	{
 		// Filter out pending-delete worlds that may have leaked, e.g. from PIE sessions which were not cleaned up which cleared the PKG_PlayInEditor flag
@@ -5273,10 +5360,15 @@ void FEditorFileUtils::GetDirtyWorldPackages(TArray<UPackage*>& OutDirtyPackages
 						{
 							bool bActorPackageNeedsToSave = true;
 
-							// Skip unsaved packages containing only pending kill actors
-							if (ExternalPackage->HasAnyPackageFlags(PKG_NewlyCreated))
+							// Skip unsaved empty actor packages, unless we've been asked to include them
+							if (ExternalPackage->HasAnyPackageFlags(PKG_NewlyCreated) && UPackage::IsEmptyPackage(ExternalPackage))
 							{
-								bActorPackageNeedsToSave = IsValid(ExternalPackage->FindAssetInPackage());
+								if (!AdditionalSaveCandidates)
+								{
+									AdditionalSaveCandidates.Emplace();
+									UE::FileHelpers::Internal::GetAdditionalInteractiveSavePackageCandidates.Broadcast(AdditionalSaveCandidates.GetValue());
+								}
+								bActorPackageNeedsToSave &= AdditionalSaveCandidates->Contains(ExternalPackage);
 							}
 
 							// Filter out Actors that might be unsaved (/Temp folder)
@@ -5321,8 +5413,8 @@ void FEditorFileUtils::GetDirtyContentPackages(TArray<UPackage*>& OutDirtyPackag
 		bShouldIgnorePackage |= Package == GetTransientPackage();
 		// Don't try to save packages with the RF_Transient flag
 		bShouldIgnorePackage |= Package->HasAnyFlags(RF_Transient);
-		// Ignore PIE packages, or packages containing map data
-		bShouldIgnorePackage |= Package->HasAnyPackageFlags(PKG_PlayInEditor | PKG_ContainsMapData);
+		// Ignore UHT/Verse generated packages, PIE packages, or packages containing map data
+		bShouldIgnorePackage |= Package->HasAnyPackageFlags(PKG_CompiledIn | PKG_PlayInEditor | PKG_ContainsMapData);
 		// Ignore packages that haven't been modified.
 		bShouldIgnorePackage |= !Package->IsDirty();
 
@@ -5487,14 +5579,19 @@ static bool InternalCheckoutAndSavePackages(const TArray<UPackage*>& PackagesToS
 			const bool bErrorIfAlreadyCheckedOut = false;
 			const bool bConfirmPackageBranchCheckOutStatus = false;
 
-			FEditorFileUtils::CheckoutPackages(PackagesToSave, &PackagesCheckedOut, bErrorIfAlreadyCheckedOut, bConfirmPackageBranchCheckOutStatus);
+			if (ISourceControlModule::Get().IsEnabled())
+			{
+				TArray<UPackage*> PackagesToCheckout;
+				Algo::CopyIf(PackagesToSave, PackagesToCheckout, [](UPackage* Package) { return !FPackageName::IsTempPackage(Package->GetName()); });
+				FEditorFileUtils::CheckoutPackages(PackagesToCheckout, &PackagesCheckedOut, bErrorIfAlreadyCheckedOut, bConfirmPackageBranchCheckOutStatus);
+			}
 
 			// Cannot mark files for add until after packages saved
 			TArray<UPackage*> PackagesToMarkForAdd;
 			for (UPackage* Package : PackagesToSave)
 			{
 				// List unsaved packages that were not checked out and are not going to be deleted
-				if (!PackagesCheckedOut.Contains(Package) && !UPackage::IsEmptyPackage(Package))
+				if (!PackagesCheckedOut.Contains(Package) && !UPackage::IsEmptyPackage(Package) && !FPackageName::IsTempPackage(Package->GetName()))
 				{
 					PackagesToMarkForAdd.Add(Package);
 				}
@@ -5505,7 +5602,7 @@ static bool InternalCheckoutAndSavePackages(const TArray<UPackage*>& PackagesToS
 
 			// Mark files for add now that packages have saved
 			PackagesToMarkForAdd.RemoveAll([&FailedPackages](UPackage* Package) { return FailedPackages.Contains(Package); });
-			if (PackagesToMarkForAdd.Num() > 0)
+			if (PackagesToMarkForAdd.Num() > 0 && ISourceControlModule::Get().IsEnabled())
 			{
 				FEditorFileUtils::CheckoutPackages(PackagesToMarkForAdd, nullptr, bErrorIfAlreadyCheckedOut, bConfirmPackageBranchCheckOutStatus);
 			}

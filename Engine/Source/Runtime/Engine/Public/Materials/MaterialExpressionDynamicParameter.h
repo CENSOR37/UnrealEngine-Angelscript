@@ -30,11 +30,11 @@ class UMaterialExpressionDynamicParameter : public UMaterialExpression
 	TArray<FString> ParamNames;
 
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionDynamicParameter, Meta = (ShowAsInputPin = "Primary"))
-	FLinearColor DefaultValue;
+	FLinearColor DefaultValue = FLinearColor::White;
 
 	/** The index of the dynamic parameter for use in tools that allow > 1 */
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionDynamicParameter, meta = (UIMin = 0, ClampMin = 0, UIMax = 3, ClampMax = 3, ShowAsInputPin = "Primary"))
-	uint32 ParameterIndex;
+	uint32 ParameterIndex = 0;
 
 	//~ Begin UObject Interface
 #if WITH_EDITOR
@@ -54,7 +54,6 @@ class UMaterialExpressionDynamicParameter : public UMaterialExpression
 	virtual int32 GetLabelPadding() override { return 8; }
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("dynamic")); }
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 

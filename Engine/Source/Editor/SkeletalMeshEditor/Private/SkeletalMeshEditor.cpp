@@ -62,6 +62,7 @@
 #include "AssetToolsModule.h"
 #include "DetailLayoutBuilder.h"
 #include "IAssetTools.h"
+#include "IMorphTargetViewer.h"
 #include "SkeletalMeshEditorContextMenuContext.h"
 #include "Styling/AppStyle.h"
 #include "InterchangeAssetImportData.h"
@@ -248,6 +249,8 @@ void FSkeletalMeshEditor::InitSkeletalMeshEditor(const EToolkitMode::Type Mode, 
 	ISkeletonEditorModule& SkeletonEditorModule = FModuleManager::GetModuleChecked<ISkeletonEditorModule>("SkeletonEditor");
 	SkeletonTree = SkeletonEditorModule.CreateSkeletonTree(PersonaToolkit->GetSkeleton(), SkeletonTreeArgs);
 
+	MorphTargetViewer = PersonaModule.CreateDefaultMorphTargetViewerWidget(PreviewScene.ToSharedRef(), OnPostUndo);
+	
 	const bool bCreateDefaultStandaloneMenu = true;
 	const bool bCreateDefaultToolbar = true;
 	FAssetEditorToolkit::InitAssetEditor(Mode, InitToolkitHost, SkeletalMeshEditorAppIdentifier, FTabManager::FLayout::NullLayout, bCreateDefaultStandaloneMenu, bCreateDefaultToolbar, InSkeletalMesh);
@@ -256,7 +259,7 @@ void FSkeletalMeshEditor::InitSkeletalMeshEditor(const EToolkitMode::Type Mode, 
 
 	AddApplicationMode(
 		SkeletalMeshEditorModes::SkeletalMeshEditorMode,
-		MakeShareable(new FSkeletalMeshEditorMode(SharedThis(this), SkeletonTree.ToSharedRef())));
+		MakeShareable(new FSkeletalMeshEditorMode(SharedThis(this), SkeletonTree.ToSharedRef(), MorphTargetViewer.ToSharedRef())));
 
 	SetCurrentMode(SkeletalMeshEditorModes::SkeletalMeshEditorMode);
 
@@ -310,22 +313,31 @@ void FSkeletalMeshEditor::BindCommands()
 	constexpr bool bWithDialogFalse = false;
 	constexpr bool bWithDialogTrue = true;
 
-	ToolkitCommands->MapAction(FSkeletalMeshEditorCommands::Get().ReimportMesh,
+	const FSkeletalMeshEditorCommands Commands = FSkeletalMeshEditorCommands::Get();
+	ToolkitCommands->MapAction(Commands.ReimportMesh,
 		FExecuteAction::CreateSP(this, &FSkeletalMeshEditor::HandleReimportMesh, FReimportParameters((int32)INDEX_NONE, bWithNewFileFalse, bWithDialogFalse)));
 
-	ToolkitCommands->MapAction(FSkeletalMeshEditorCommands::Get().ReimportAllMesh,
+	ToolkitCommands->MapAction(Commands.ReimportAllMesh,
 		FExecuteAction::CreateSP(this, &FSkeletalMeshEditor::HandleReimportAllMesh, FReimportParameters((int32)INDEX_NONE, bWithNewFileFalse, bWithDialogFalse)));
 
-	ToolkitCommands->MapAction(FSkeletalMeshEditorCommands::Get().ReimportWithDialog,
+	ToolkitCommands->MapAction(Commands.ReimportWithDialog,
 		FExecuteAction::CreateSP(this, &FSkeletalMeshEditor::HandleReimportMesh, FReimportParameters((int32)INDEX_NONE, bWithNewFileFalse, bWithDialogTrue)));
 
 	ToolkitCommands->MapAction(FPersonaCommonCommands::Get().TogglePlay,
 		FExecuteAction::CreateRaw(&GetPersonaToolkit()->GetPreviewScene().Get(), &IPersonaPreviewScene::TogglePlayback));
 
 	// Bake Materials
-	ToolkitCommands->MapAction(FSkeletalMeshEditorCommands::Get().BakeMaterials,
+	ToolkitCommands->MapAction(Commands.BakeMaterials,
 		FExecuteAction::CreateSP(this, &FSkeletalMeshEditor::BakeMaterials),
 		FCanExecuteAction());
+
+	// Reset transforms
+	static constexpr bool bSelectedOnly = true;
+	ToolkitCommands->MapAction(Commands.ResetBoneTransforms,
+		FExecuteAction::CreateSP(GetSkeletonTree(), &ISkeletonTree::ResetBoneTransforms, bSelectedOnly));
+	
+	ToolkitCommands->MapAction(Commands.ResetAllBonesTransforms,
+		FExecuteAction::CreateSP(GetSkeletonTree(), &ISkeletonTree::ResetBoneTransforms, !bSelectedOnly));
 }
 
 TSharedPtr<FSkeletalMeshEditor> FSkeletalMeshEditor::GetSkeletalMeshEditor(const FToolMenuContext& InMenuContext)
@@ -1565,6 +1577,18 @@ TArray<FName> FSkeletalMeshEditorBinding::GetSelectedBones() const
 	[](const TSharedPtr<ISkeletonTreeItem>& InItem) { return InItem->GetRowItemName(); });
 	
 	return Selection;
+}
+
+TArray<FName> FSkeletalMeshEditorBinding::GetSelectedMorphTargets() const
+{
+	TArray<FName> Selection;
+
+	if (!Editor.IsValid())
+	{
+		return Selection;
+	}
+
+	return Editor.Pin()->GetMorphTargetViewer()->GetSelectedMorphTargetNames();
 }
 
 FSkeletalMeshEditorNotifier::FSkeletalMeshEditorNotifier(TSharedRef<FSkeletalMeshEditor> InEditor)

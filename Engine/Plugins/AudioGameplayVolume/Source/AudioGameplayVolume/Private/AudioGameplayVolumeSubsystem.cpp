@@ -10,6 +10,7 @@
 #include "AudioDevice.h"
 #include "Engine/World.h"
 #include "Misc/App.h"
+#include "Stats/Stats.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AudioGameplayVolumeSubsystem)
 
@@ -442,7 +443,14 @@ bool UAudioGameplayVolumeSubsystem::AddProxy(uint32 AudioGameplayVolumeID, uint3
 {
 	check(IsInAudioThread());
 
-	if (!AGVComponents.Contains(AudioGameplayVolumeID) || AGVComponents[AudioGameplayVolumeID]->GetProxy() == nullptr)
+	// Make sure the component is in the map and non-null
+	if (!AGVComponents.Contains(AudioGameplayVolumeID) || AGVComponents[AudioGameplayVolumeID] == nullptr)
+	{
+		return false;
+	}
+
+	// Make sure our proxy is valid
+	if (AGVComponents[AudioGameplayVolumeID]->GetProxy() == nullptr)
 	{
 		return false;
 	}
@@ -622,13 +630,17 @@ void UAudioGameplayVolumeSubsystem::UpdateFromListeners()
 	for (TPair<uint32, FAudioGameplayVolumeProxyInfo>& WorldProxyInfo : WorldProxyLists)
 	{
 		WorldProxyInfo.Value.Update(AGVListeners, ProxyUpdateResult);
-		FAudioThread::RunCommandOnGameThread([WeakThis, ProxyUpdateResult]
+		if (!ProxyUpdateResult.EnteredProxies.IsEmpty() || !ProxyUpdateResult.ExitedProxies.IsEmpty())
 		{
-			if (WeakThis.IsValid())
+			FAudioThread::RunCommandOnGameThread([WeakThis, ProxyUpdateResult]
 			{
-				WeakThis->UpdateComponentsFromProxyInfo(ProxyUpdateResult);
-			}
-		});
+				QUICK_SCOPE_CYCLE_COUNTER(STAT_AudioCommand_UpdateComponentsFromProxyInfo);
+				if (WeakThis.IsValid())
+				{
+					WeakThis->UpdateComponentsFromProxyInfo(ProxyUpdateResult);
+				}
+			});
+		}
 	}
 }
 

@@ -4,9 +4,12 @@
 
 #include "PCGComponent.h"
 #include "PCGModule.h"
+#include "Helpers/PCGActorHelpers.h"
 #include "Helpers/PCGHelpers.h"
 
+#include "Algo/AnyOf.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/SplineMeshComponent.h"
 #include "Engine/Level.h"
 #include "UObject/Package.h"
@@ -21,7 +24,9 @@ static TAutoConsoleVariable<bool> CVarForceReleaseResourcesOnGenerate(
 
 void UPCGManagedResource::PostApplyToComponent()
 {
-	PostEditImport();
+	// Nothing - apply to component should already properly remap most of everything we need to do
+	// In the case of actors, this means we'll keep the references to the actors as-is
+	// In the cas of components, the remapping will not be needed either since they won't be affected this way.
 }
 
 // By default, if it is not a hard release, we mark the resource unused.
@@ -57,36 +62,50 @@ bool UPCGManagedResource::DebugForcePurgeAllResourcesOnGenerate()
 }
 
 #if WITH_EDITOR
-void UPCGManagedResource::ChangeTransientState(EPCGEditorDirtyMode /*NewEditingMode*/)
+void UPCGManagedResource::ChangeTransientState(EPCGEditorDirtyMode NewEditingMode)
 {
 	// Any change in the transient state resets the transient state that was set on load, regardless of the bNowTransient flag
 	bMarkedTransientOnLoad = false;
+
+	bIsPreview = (NewEditingMode == EPCGEditorDirtyMode::Preview);
 }
 #endif // WITH_EDITOR
 
 void UPCGManagedActors::PostEditImport()
 {
 	// In this case, the managed actors won't be copied along the actor/component,
-	// So we just have to "forget" the actors.
+	// So we just have to "forget" the actors, leaving the ownership to the original actor only.
 	Super::PostEditImport();
-	GeneratedActors.Reset();
+	GeneratedActorsArray.Reset();
 }
 
-void UPCGManagedActors::PostApplyToComponent()
+void UPCGManagedActors::PostLoad()
 {
-	// In this case, we want to preserve the data, so we need to do nothing
+	Super::PostLoad();
+
+#if WITH_EDITOR
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (!GeneratedActors.IsEmpty())
+	{
+		GeneratedActorsArray = GeneratedActors.Array();
+		GeneratedActors.Reset();
+	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif // WITH_EDITOR
 }
 
 bool UPCGManagedActors::Release(bool bHardRelease, TSet<TSoftObjectPtr<AActor>>& OutActorsToDelete)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGManagedActors::Release);
 
-	if (!Super::Release(bHardRelease, OutActorsToDelete))
+	const bool bShouldDeleteActors = bHardRelease || !bSupportsReset;
+
+	if (!Super::Release(bShouldDeleteActors, OutActorsToDelete))
 	{
-		PCGGeneratedResourcesLogging::LogManagedActorsRelease(this, GeneratedActors, bHardRelease, /*bOnlyMarkedForCleanup=*/true);
+		PCGGeneratedResourcesLogging::LogManagedActorsRelease(this, GeneratedActorsArray, bHardRelease, /*bOnlyMarkedForCleanup=*/true);
 
 		// Mark actors as potentially-to-be-cleaned-up
-		for (TSoftObjectPtr<AActor> GeneratedActor : GeneratedActors)
+		for (TSoftObjectPtr<AActor> GeneratedActor : GeneratedActorsArray)
 		{
 			if (GeneratedActor.IsValid())
 			{
@@ -101,29 +120,30 @@ bool UPCGManagedActors::Release(bool bHardRelease, TSet<TSoftObjectPtr<AActor>>&
 	if (bMarkedTransientOnLoad)
 	{
 		// Here, instead of adding the actors to be deleted (which has the side effect of potentially emptying the package, which leads to its deletion, we will hide the actors instead
-		for (TSoftObjectPtr<AActor> GeneratedActor : GeneratedActors)
+		for (TSoftObjectPtr<AActor> GeneratedActor : GeneratedActorsArray)
 		{
-			// In rare cases where the actor wouldn't be currently loaded (in WP) we must make sure it is done here
-			if (AActor* Actor = GeneratedActor.LoadSynchronous())
+			// Hide actor if it is loaded
+			if (AActor* Actor = GeneratedActor.Get())
 			{
 				Actor->SetIsTemporarilyHiddenInEditor(true);
 				Actor->SetHidden(true);
 				Actor->SetActorEnableCollision(false);
+				Actor->bIgnoreInPIE = true;
 			}
 		}
 	}
 	else
 #endif // WITH_EDITOR
 	{
-		OutActorsToDelete.Append(GeneratedActors);
+		OutActorsToDelete.Append(GeneratedActorsArray);
 	}
 
-	PCGGeneratedResourcesLogging::LogManagedActorsRelease(this, GeneratedActors, bHardRelease, /*bOnlyMarkedForCleanup=*/false);
+	PCGGeneratedResourcesLogging::LogManagedActorsRelease(this, GeneratedActorsArray, bHardRelease, /*bOnlyMarkedForCleanup=*/false);
 
 	// Cleanup recursively
 	TInlineComponentArray<UPCGComponent*, 1> ComponentsToCleanup;
 
-	for (TSoftObjectPtr<AActor> GeneratedActor : GeneratedActors)
+	for (TSoftObjectPtr<AActor> GeneratedActor : GeneratedActorsArray)
 	{
 		if (GeneratedActor.IsValid())
 		{
@@ -144,7 +164,7 @@ bool UPCGManagedActors::Release(bool bHardRelease, TSet<TSoftObjectPtr<AActor>>&
 	if (!bMarkedTransientOnLoad)
 #endif
 	{
-		GeneratedActors.Reset();
+		GeneratedActorsArray.Reset();
 	}
 	
 	return true;
@@ -152,14 +172,14 @@ bool UPCGManagedActors::Release(bool bHardRelease, TSet<TSoftObjectPtr<AActor>>&
 
 bool UPCGManagedActors::ReleaseIfUnused(TSet<TSoftObjectPtr<AActor>>& OutActorsToDelete)
 {
-	return Super::ReleaseIfUnused(OutActorsToDelete) || GeneratedActors.IsEmpty();
+	return Super::ReleaseIfUnused(OutActorsToDelete) || GeneratedActorsArray.IsEmpty();
 }
 
 bool UPCGManagedActors::MoveResourceToNewActor(AActor* NewActor)
 {
 	check(NewActor);
 
-	for (TSoftObjectPtr<AActor>& Actor : GeneratedActors)
+	for (TSoftObjectPtr<AActor>& Actor : GeneratedActorsArray)
 	{
 		if (!Actor.IsValid())
 		{
@@ -176,7 +196,7 @@ bool UPCGManagedActors::MoveResourceToNewActor(AActor* NewActor)
 		}
 	}
 
-	GeneratedActors.Empty();
+	GeneratedActorsArray.Empty();
 
 	return true;
 }
@@ -192,7 +212,7 @@ void UPCGManagedActors::MarkAsReused()
 {
 	Super::MarkAsReused();
 
-	for (TSoftObjectPtr<AActor> GeneratedActor : GeneratedActors)
+	for (TSoftObjectPtr<AActor> GeneratedActor : GeneratedActorsArray)
 	{
 		if (GeneratedActor.IsValid())
 		{
@@ -201,27 +221,65 @@ void UPCGManagedActors::MarkAsReused()
 	}
 }
 
+bool UPCGManagedActors::IsManaging(const UObject* InObject) const
+{
+	if (!InObject || !InObject->IsA<AActor>())
+	{
+		return false;
+	}
+
+	return Algo::AnyOf(GeneratedActorsArray, [InObject](const TSoftObjectPtr<AActor>& SoftGeneratedActor)
+		{
+			const AActor* GeneratedActor = SoftGeneratedActor.Get();
+			return GeneratedActor && GeneratedActor == InObject;
+		});
+}
+
 #if WITH_EDITOR
 void UPCGManagedActors::ChangeTransientState(EPCGEditorDirtyMode NewEditingMode)
 {
 	const bool bNowTransient = (NewEditingMode == EPCGEditorDirtyMode::Preview);
 
-	for (TSoftObjectPtr<AActor> GeneratedActor : GeneratedActors)
+	for (TSoftObjectPtr<AActor> GeneratedActorPtr : GeneratedActorsArray)
 	{
 		// Make sure to load if needed because we need to affect the actors regardless of the current WP state
-		if (GeneratedActor.LoadSynchronous() != nullptr)
+		if (AActor* GeneratedActor = GeneratedActorPtr.Get())
 		{
 			const bool bWasTransient = GeneratedActor->HasAnyFlags(RF_Transient);
 
 			if (bNowTransient != bWasTransient)
 			{
+				UPackage* CurrentPackage = GeneratedActor->GetExternalPackage();
 				if (bNowTransient)
 				{
 					GeneratedActor->SetFlags(RF_Transient);
+					if (CurrentPackage)
+					{
+						CurrentPackage->SetDirtyFlag(true);
+
+						// Disable external packaging first because AActor::SetPackageExternal will early out if package is already external.
+						// In this case we want to change the external package so we remove the previous one first.
+						GeneratedActor->SetPackageExternal(/*bExternal=*/false, /*bShouldDirty=*/false);
+
+						UPackage* PreviewPackage = UPCGActorHelpers::CreatePreviewPackage(GeneratedActor->GetLevel(), GeneratedActor->GetName());
+						ensure(PreviewPackage);
+
+						// Use the preview package.
+						GeneratedActor->SetPackageExternal(/*bExternal=*/true, /*bShouldDirty=*/false, PreviewPackage);
+					}
 				}
 				else
 				{
 					GeneratedActor->ClearFlags(RF_Transient);
+					if (CurrentPackage)
+					{
+						// Disable external packaging first because AActor::SetPackageExternal will early out if package is already external.
+						// In this case we want to change the external package so we remove the previous one first.
+						GeneratedActor->SetPackageExternal(/*bExternal=*/false, /*bShouldDirty=*/false);
+
+						// Use the default external package for this actor.
+						GeneratedActor->SetPackageExternal(/*bExternal=*/true, /*bShouldDirty=*/false);
+					}
 				}
 			}
 
@@ -239,26 +297,9 @@ void UPCGManagedActors::ChangeTransientState(EPCGEditorDirtyMode NewEditingMode)
 
 			if (bNowTransient != bWasTransient)
 			{
-				if (GeneratedActor->GetLevel() && GeneratedActor->GetLevel()->IsUsingExternalActors())
+				if (!bNowTransient)
 				{
-					UPackage* PreviousExternalPackage = bNowTransient ? GeneratedActor->GetExternalPackage() : nullptr;
-
-					GeneratedActor->SetPackageExternal(/*bExternal=*/!bNowTransient, /*bShouldDirty=*/false);
-
-					if (PreviousExternalPackage)
-					{
-						PreviousExternalPackage->MarkPackageDirty();
-					}
-				
-					if (!bNowTransient && GeneratedActor->GetExternalPackage())
-					{
-						MarkPackageDirty();
-					}
-				}
-
-				if (!bNowTransient || GeneratedActor->IsPackageExternal())
-				{
-					ForEachObjectWithOuter(GeneratedActor.Get(), [bNowTransient](UObject* Object)
+					ForEachObjectWithOuter(GeneratedActor, [bNowTransient](UObject* Object)
 					{
 						if (bNowTransient)
 						{
@@ -301,26 +342,20 @@ void UPCGManagedComponentBase::PostEditImport()
 		{
 			TSoftObjectPtr<UActorComponent> GeneratedComponent = GeneratedComponents[ComponentIndex];
 
-			UActorComponent* MatchingComponent = nullptr;
-
-			if (GeneratedComponent.IsValid())
+			// Do not erase if we haven't yet imported the properties (value is explicitely null)
+			if (GeneratedComponent.IsNull())
 			{
-				if (UActorComponent** FoundMatchingComponent = ActorComponents.FindByPredicate([&GeneratedComponent](UActorComponent* ActorComponent) { return ActorComponent && ActorComponent->GetFName() == GeneratedComponent->GetFName(); }))
-				{
-					MatchingComponent = *FoundMatchingComponent;
-				}
+				continue;
 			}
 
-			if (MatchingComponent)
+			// If Generated component is part of the current actor components, we keep it
+			if (UActorComponent* GeneratedComponentPtr = GeneratedComponent.Get(); GeneratedComponentPtr && ActorComponents.Contains(GeneratedComponentPtr))
 			{
-				GeneratedComponents[ComponentIndex] = MatchingComponent;
+				continue;
 			}
-			else
-			{
-				// Not quite clear what to do when we have a component that cannot be remapped.
-				// Maybe we should check against guids instead?
-				ForgetComponent(ComponentIndex);
-			}
+
+			// Forget components that are not owned by this actor
+			ForgetComponent(ComponentIndex);
 		}
 	}
 }
@@ -583,6 +618,21 @@ bool UPCGManagedComponentBase::MoveResourceToNewActor(AActor* NewActor, const AA
 	return bMovedResources;
 }
 
+bool UPCGManagedComponentBase::IsManaging(const UObject* InObject) const
+{
+	if (!InObject || !InObject->IsA<UActorComponent>())
+	{
+		return false;
+	}
+
+	// Const-cast because GetComponentsArray is not const.
+	return Algo::AnyOf(const_cast<UPCGManagedComponentBase*>(this)->GetComponentsArray(), [InObject](const TSoftObjectPtr<UActorComponent>& SoftActorComponent)
+		{
+			const UActorComponent* ActorComponent = SoftActorComponent.Get();
+			return ActorComponent && ActorComponent == InObject;
+		});
+}
+
 void UPCGManagedComponentBase::MarkAsUsed()
 {
 	if (!bIsMarkedUnused)
@@ -716,25 +766,8 @@ void UPCGManagedISMComponent::PostLoad()
 {
 	Super::PostLoad();
 
-	if (!bHasDescriptor)
-	{
-		if (UInstancedStaticMeshComponent* ISMC = GetComponent())
-		{
-			FISMComponentDescriptor NewDescriptor;
-			NewDescriptor.InitFrom(ISMC);
-
-			SetDescriptor(NewDescriptor);
-		}
-	}
-
 	// Cache raw ptr
 	GetComponent();
-}
-
-void UPCGManagedISMComponent::ForgetComponent()
-{
-	Super::ForgetComponent();
-	CachedRawComponentPtr = nullptr;
 }
 
 void UPCGManagedISMComponent::SetDescriptor(const FISMComponentDescriptor& InDescriptor)
@@ -763,6 +796,8 @@ bool UPCGManagedISMComponent::ReleaseIfUnused(TSet<TSoftObjectPtr<AActor>>& OutA
 
 void UPCGManagedISMComponent::ResetComponent()
 {
+	DataCrc = FPCGCrc();
+
 	if (UInstancedStaticMeshComponent* ISMC = GetComponent())
 	{
 		ISMC->ClearInstances();
@@ -842,56 +877,155 @@ void UPCGManagedISMComponent::SetRootLocation(const FVector& InRootLocation)
 
 UInstancedStaticMeshComponent* UPCGManagedISMComponent::GetComponent() const
 {
-	if (!CachedRawComponentPtr)
-	{
-		UInstancedStaticMeshComponent* GeneratedComponentPtr = Cast<UInstancedStaticMeshComponent>(GeneratedComponent.Get());
-
-		// Implementation note:
-		// There is no surefire way to make sure that we can use the raw pointer UNLESS it is from the same owner
-		if (GeneratedComponentPtr && Cast<UPCGComponent>(GetOuter()) && GeneratedComponentPtr->GetOwner() == Cast<UPCGComponent>(GetOuter())->GetOwner())
-		{
-			CachedRawComponentPtr = GeneratedComponentPtr;
-		}
-
-		return GeneratedComponentPtr;
-	}
-
-	return CachedRawComponentPtr;
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGManagedISMComponent::GetComponent);
+	return Cast<UInstancedStaticMeshComponent>(GeneratedComponent.Get());
 }
 
 void UPCGManagedISMComponent::SetComponent(UInstancedStaticMeshComponent* InComponent)
 {
 	GeneratedComponent = InComponent;
-	CachedRawComponentPtr = InComponent;
 }
 
-void UPCGManagedSplineMeshComponent::ForgetComponent()
+void UPCGManagedISKMComponent::PostLoad()
 {
-	Super::ForgetComponent();
-	CachedRawComponentPtr = nullptr;
+	Super::PostLoad();
+
+	if (!bHasDescriptor)
+	{
+		if (UInstancedSkinnedMeshComponent* ISKMC = GetComponent())
+		{
+			FSkinnedMeshComponentDescriptor NewDescriptor;
+			NewDescriptor.InitFrom(ISKMC);
+
+			SetDescriptor(NewDescriptor);
+		}
+	}
+
+	// Cache raw ptr
+	GetComponent();
+}
+
+void UPCGManagedISKMComponent::SetDescriptor(const FSkinnedMeshComponentDescriptor& InDescriptor)
+{
+	bHasDescriptor = true;
+	Descriptor = InDescriptor;
+}
+
+bool UPCGManagedISKMComponent::ReleaseIfUnused(TSet<TSoftObjectPtr<AActor>>& OutActorsToDelete)
+{
+	if (Super::ReleaseIfUnused(OutActorsToDelete) || !GetComponent())
+	{
+		return true;
+	}
+	else if (GetComponent()->GetInstanceCount() == 0)
+	{
+		GeneratedComponent->DestroyComponent();
+		ForgetComponent();
+		return true;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+void UPCGManagedISKMComponent::ResetComponent()
+{
+	if (UInstancedSkinnedMeshComponent* ISKMC = GetComponent())
+	{
+		ISKMC->ClearInstances();
+		ISKMC->UpdateBounds();
+	}
+}
+
+void UPCGManagedISKMComponent::MarkAsUsed()
+{
+	const bool bWasMarkedUnused = bIsMarkedUnused;
+	Super::MarkAsUsed();
+
+	if (!bWasMarkedUnused)
+	{
+		return;
+	}
+
+	if (UInstancedSkinnedMeshComponent* ISKMC = GetComponent())
+	{
+		const bool bHasPreviousRootLocation = bHasRootLocation;
+
+		// Keep track of the current root location so if we reuse this later we are able to update this appropriately
+		if (USceneComponent* RootComponent = ISKMC->GetAttachmentRoot())
+		{
+			bHasRootLocation = true;
+			RootLocation = RootComponent->GetComponentLocation();
+		}
+		else
+		{
+			bHasRootLocation = false;
+			RootLocation = FVector::ZeroVector;
+		}
+
+		if (bHasPreviousRootLocation != bHasRootLocation || (ISKMC->GetComponentLocation() - RootLocation).SquaredLength() > UE_DOUBLE_SMALL_NUMBER)
+		{
+			// Reset the rotation/scale to be identity otherwise if the root component transform has changed, the final transform will be wrong
+			// Since this is technically 'moving' the ABM, we need to unregister it before moving otherwise we could get a warning that we're moving a component with static mobility
+			ISKMC->UnregisterComponent();
+			ISKMC->SetWorldTransform(FTransform(FQuat::Identity, RootLocation, FVector::OneVector));
+			ISKMC->RegisterComponent();
+		}
+	}
+}
+
+void UPCGManagedISKMComponent::MarkAsReused()
+{
+	Super::MarkAsReused();
+
+	if (UInstancedSkinnedMeshComponent* ISKMC = GetComponent())
+	{
+		// Reset the rotation/scale to be identity otherwise if the root component transform has changed, the final transform will be wrong
+		FVector TentativeRootLocation = RootLocation;
+
+		if (!bHasRootLocation)
+		{
+			if (USceneComponent* RootComponent = ISKMC->GetAttachmentRoot())
+			{
+				TentativeRootLocation = RootComponent->GetComponentLocation();
+			}
+		}
+
+		if ((ISKMC->GetComponentLocation() - TentativeRootLocation).SquaredLength() > UE_DOUBLE_SMALL_NUMBER)
+		{
+			// Since this is technically 'moving' the ABM, we need to unregister it before moving otherwise we could get a warning that we're moving a component with static mobility
+			ISKMC->UnregisterComponent();
+			ISKMC->SetWorldTransform(FTransform(FQuat::Identity, TentativeRootLocation, FVector::OneVector));
+			ISKMC->RegisterComponent();
+		}
+	}
+}
+
+void UPCGManagedISKMComponent::SetRootLocation(const FVector& InRootLocation)
+{
+	bHasRootLocation = true;
+	RootLocation = InRootLocation;
+}
+
+UInstancedSkinnedMeshComponent* UPCGManagedISKMComponent::GetComponent() const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGManagedISKMComponent::GetComponent);
+	return Cast<UInstancedSkinnedMeshComponent>(GeneratedComponent.Get());
+}
+
+void UPCGManagedISKMComponent::SetComponent(UInstancedSkinnedMeshComponent* InComponent)
+{
+	GeneratedComponent = InComponent;
 }
 
 USplineMeshComponent* UPCGManagedSplineMeshComponent::GetComponent() const
 {
-	if (!CachedRawComponentPtr)
-	{
-		USplineMeshComponent* GeneratedComponentPtr = Cast<USplineMeshComponent>(GeneratedComponent.Get());
-
-		// Implementation note:
-		// There is no surefire way to make sure that we can use the raw pointer UNLESS it is from the same owner
-		if (GeneratedComponentPtr && Cast<UPCGComponent>(GetOuter()) && GeneratedComponentPtr->GetOwner() == Cast<UPCGComponent>(GetOuter())->GetOwner())
-		{
-			CachedRawComponentPtr = GeneratedComponentPtr;
-		}
-
-		return GeneratedComponentPtr;
-	}
-
-	return CachedRawComponentPtr;
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGManagedSplineMeshComponent::GetComponent);
+	return Cast<USplineMeshComponent>(GeneratedComponent.Get());
 }
 
 void UPCGManagedSplineMeshComponent::SetComponent(USplineMeshComponent* InComponent)
 {
 	GeneratedComponent = InComponent;
-	CachedRawComponentPtr = InComponent;
 }

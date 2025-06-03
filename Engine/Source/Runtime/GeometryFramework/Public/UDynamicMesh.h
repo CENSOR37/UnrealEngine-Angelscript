@@ -79,6 +79,25 @@ struct FDynamicMeshChangeInfo
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = "DynamicMeshChangeInfo")
 	bool bIsRevertChange = false;
 
+	// return the single valid FChange, or null
+	const FMeshRegionChangeBase* GetChange() const
+	{
+		if (MeshChange)
+		{
+			ensure(!ReplaceChange && !VertexChange); // not valid to have multiple non-null FChanges
+			return MeshChange;
+		}
+		else if (ReplaceChange)
+		{
+			ensure(!VertexChange); // not valid to have multiple non-null FChanges
+			return ReplaceChange;
+		}
+		else
+		{
+			return VertexChange;
+		}
+	}
+
 	//
 	// internals
 	//
@@ -109,7 +128,7 @@ public:
 	 * Clear the internal mesh to an empty mesh.
 	 * This *does not* allocate a new mesh, so any existing mesh pointers/refs are still valid
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Dynamic Mesh")
+	UFUNCTION(BlueprintCallable, Category = "Dynamic Mesh", meta = (Keywords = "Clear Empty Delete"))
 	GEOMETRYFRAMEWORK_API UPARAM(DisplayName = "Target") UDynamicMesh* Reset();
 
 	/**

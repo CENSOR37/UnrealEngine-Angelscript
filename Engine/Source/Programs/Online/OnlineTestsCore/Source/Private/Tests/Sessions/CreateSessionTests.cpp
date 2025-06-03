@@ -111,7 +111,7 @@ SESSIONS_TEST_CASE("If I call CreateSession with session override id less than 1
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogOnlineServices, ELogVerbosity::NoLogging);
 
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId AccountId;
 
 	FCreateSession::Params OpFirstCreateParams;
@@ -134,7 +134,7 @@ SESSIONS_TEST_CASE("If I call CreateSession with session override id less than 1
 	SecondCreateSessionHelperParams.OpParams->SessionSettings.NumMaxConnections = 2;
 	SecondCreateSessionHelperParams.ExpectedError = TOnlineResult<FCreateSession>(Errors::InvalidParams());
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { AccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { AccountId });
 
 	FirstCreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
 	SecondCreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
@@ -148,9 +148,7 @@ SESSIONS_TEST_CASE("If I call CreateSession with session override id less than 1
 
 SESSIONS_TEST_CASE("If I call CreateSession with an name already in use, I get an error", EG_SESSIONS_CREATESESSION_TAG)
 {
-	DestroyCurrentServiceModule();
-	
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId AccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -172,7 +170,7 @@ SESSIONS_TEST_CASE("If I call CreateSession with an name already in use, I get a
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("SessionNameInUse");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { AccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { AccountId });
 
 	FirstCreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
 	SecondCreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
@@ -191,9 +189,7 @@ SESSIONS_TEST_CASE("If I call CreateSession with the presence flag set after the
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogOnlineServices, ELogVerbosity::NoLogging);
 
-	DestroyCurrentServiceModule();
-	
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId AccountId;
 
 	FCreateSession::Params OpFirstCreateParams;
@@ -219,7 +215,7 @@ SESSIONS_TEST_CASE("If I call CreateSession with the presence flag set after the
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("SessionNamePresenceEnabled1");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { AccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { AccountId });
 
 	FirstCreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
 	SecondCreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
@@ -235,8 +231,6 @@ SESSIONS_TEST_CASE("If I call CreateSession with the presence flag set after the
 
 SESSIONS_TEST_CASE("If I call CreateSession with valid data, the operation completes successfully", EG_SESSIONS_CREATESESSION_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -267,8 +261,6 @@ SESSIONS_TEST_CASE("If I call CreateSession with valid data, the operation compl
 
 SESSIONS_TEST_CASE("If I call CreateSession twice for NULL, I get an error", EG_SESSIONS_CREATESESSIONNULL_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpFirstCreateParams;

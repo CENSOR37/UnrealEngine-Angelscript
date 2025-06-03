@@ -452,6 +452,11 @@ void FJsonStringifyStructuredArchive::Serialize(bool& Value)
 	WriteValue(LexToString(Value));
 }
 
+void FJsonStringifyStructuredArchive::Serialize(UTF32CHAR& Value)
+{
+	WriteValue(LexToString(*(uint32*)&Value));
+}
+
 void FJsonStringifyStructuredArchive::Serialize(FString& Value)
 {
 	// Insert a "String:" prefix to prevent incorrect interpretation as another explicit type
@@ -479,6 +484,13 @@ void FJsonStringifyStructuredArchive::Serialize(UObject*& Value)
 
 	RootImpl->WriteObjectAsJsonToArchive(Object, Value, &Inner, IndentLevel);
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void FJsonStringifyStructuredArchive::Serialize(Verse::VCell*& Value)
+{
+	WriteValue(TEXT("null"));
+}
+#endif
 
 void FJsonStringifyStructuredArchive::Serialize(FText& Value)
 {

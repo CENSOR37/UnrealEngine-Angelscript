@@ -9,6 +9,7 @@
 #include "NiagaraValidationRuleSet.h"
 #include "Engine/DeveloperSettings.h"
 #include "NiagaraSpawnShortcut.h"
+#include "SNodePanel.h"
 #include "Editor/UnrealEdTypes.h"
 #include "Viewports.h"
 #include "NiagaraEditorSettings.generated.h"
@@ -33,24 +34,6 @@ namespace FNiagaraEditorGuids
 	const extern FGuid DataInstanceNamespaceMetaDataGuid;
 	const extern FGuid StaticSwitchNamespaceMetaDataGuid;
 }
-
-USTRUCT()
-struct FNiagaraNewAssetDialogConfig
-{
-	GENERATED_BODY()
-
-	UPROPERTY()
-	int32 SelectedOptionIndex;
-
-	UPROPERTY()
-	FVector2D WindowSize;
-
-	FNiagaraNewAssetDialogConfig()
-	{
-		SelectedOptionIndex = 0;
-		WindowSize = FVector2D(450, 600);
-	}
-};
 
 UENUM()
 enum class ENiagaraCategoryExpandState : uint8
@@ -366,6 +349,22 @@ public:
 	UPROPERTY(config, EditAnywhere, DisplayName="Minimal Emitter", Category = Niagara, meta=(AllowedClasses="/Script/Niagara.NiagaraEmitter"))
 	FSoftObjectPath DefaultEmptyEmitter;
 
+	/** Default material to use with new decal renderers. */
+	UPROPERTY(config, EditAnywhere, Category = "Niagara Renderer", meta = (AllowedClasses = "/Script/Engine.MaterialInterface"))
+	FSoftObjectPath DefaultDecalRendererMaterial;
+
+	/** Default mesh to use with new mesh renderers. */
+	UPROPERTY(config, EditAnywhere, Category = "Niagara Renderer", meta = (AllowedClasses = "/Script/Engine.StaticMesh"))
+	FSoftObjectPath DefaultMeshRendererMesh;
+
+	/** Default material to use with new ribbon renderers. */
+	UPROPERTY(config, EditAnywhere, Category = "Niagara Renderer", meta = (AllowedClasses = "/Script/Engine.MaterialInterface"))
+	FSoftObjectPath DefaultRibbonRendererMaterial;
+
+	/** Default material to use with new sprite renderers. */
+	UPROPERTY(config, EditAnywhere, Category = "Niagara Renderer", meta = (AllowedClasses = "/Script/Engine.MaterialInterface"))
+	FSoftObjectPath DefaultSpriteRendererMaterial;
+
 	/** Niagara script which is required in the system update script to control system state. */
 	UPROPERTY(config, EditAnywhere, Category = Niagara)
 	FSoftObjectPath RequiredSystemUpdateScript;
@@ -395,6 +394,9 @@ public:
 	
 	UPROPERTY(config, EditAnywhere, Category = Niagara)
 	ENiagaraAddDefaultsTrackMode DefaultsSequencerSubtracks = ENiagaraAddDefaultsTrackMode::NoSubtracks;
+
+	UPROPERTY(config, EditAnywhere, Category = "Niagara Graph")
+	EGraphZoomLimitHandling ScriptGraphZoomLimitHandling = EGraphZoomLimitHandling::Default;
 
 	NIAGARAEDITOR_API TArray<float> GetPlaybackSpeeds() const;
 
@@ -475,6 +477,8 @@ public:
 
 	NIAGARAEDITOR_API FLinearColor GetSourceColor(EScriptSource Source) const;
 
+	NIAGARAEDITOR_API FLinearColor GetDefaultNoteColor() const;
+
 	NIAGARAEDITOR_API FNiagaraParameterPanelSectionStorage& FindOrAddParameterPanelSectionStorage(FGuid PanelSectionId, bool& bOutAdded);
 
 	DECLARE_DELEGATE_RetVal_OneParam(bool, FOnIsClassAllowed, const UClass* /*InClass*/);
@@ -519,7 +523,8 @@ public:
 	NIAGARAEDITOR_API void SetAutoExposureValue(bool bInUseAutoExposure);
 
 	NIAGARAEDITOR_API bool GetForceSilentLoadingOfCachedAssets() const { return bForceSilentLoadingOfCachedAssets; }
-	
+
+	NIAGARAEDITOR_API EGraphZoomLimitHandling GetScriptEditorZoomLimitHandling() const;
 private:
 	NIAGARAEDITOR_API bool IsAllowedObjectByClassUsageInternal(const UObject& InObject, TSet<const UObject*>& CheckedObjects) const;
 	NIAGARAEDITOR_API bool IsAllowedAssetObjectByClassUsageInternal(const UObject& InAssetObject, TSet<const UObject*>& CheckedAssetObjects) const;
@@ -573,6 +578,9 @@ private:
 	UPROPERTY(config, EditAnywhere, Category = "Niagara Colors")
 	FNiagaraActionColors ActionColors;
 
+	UPROPERTY(Config, EditAnywhere, Category ="Niagara Colors")
+	FLinearColor DefaultNoteColor = FLinearColor(FColor(56, 111, 75));
+
 	/** This is built using PlaybackSpeeds, populated whenever it is accessed using GetPlaybackSpeeds() */
 	mutable TOptional<TArray<float>> CachedPlaybackSpeeds;
 
@@ -622,4 +630,5 @@ public:
 	NIAGARAEDITOR_API void SetShowMemoryInfo(bool bInShowInfo);
 	NIAGARAEDITOR_API bool IsShowStatelessInfo() const;
 	NIAGARAEDITOR_API void SetShowStatelessInfo(bool bInShowInfo);
+
 };

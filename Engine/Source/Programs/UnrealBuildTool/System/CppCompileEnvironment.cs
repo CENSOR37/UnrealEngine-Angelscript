@@ -5,6 +5,8 @@ using System.Linq;
 using System.IO.Enumeration;
 using EpicGames.Core;
 using UnrealBuildBase;
+using System;
+using System.Diagnostics.CodeAnalysis;
 
 namespace UnrealBuildTool
 {
@@ -26,17 +28,18 @@ namespace UnrealBuildTool
 	public enum CppStandardVersion
 	{
 		/// <summary>
-		/// Supports C++14. No longer supported, code may not compile with this version.
+		/// Obsolete C++14 standard. No longer allowed, code will not compile with this version.
 		/// </summary>
+		[Obsolete("C++14 is no longer allowed, code will not compile with this version")]
 		Cpp14,
 
 		/// <summary>
-		/// Supports C++17. No longer supported, code may not compile with this version.
+		/// C++17 standard. No longer supported, code may not compile with this version.
 		/// </summary>
 		Cpp17,
 
 		/// <summary>
-		/// Supports C++20
+		/// C++20 standard
 		/// </summary>
 		Cpp20,
 
@@ -54,6 +57,11 @@ namespace UnrealBuildTool
 		/// Use the default standard version for engine modules
 		/// </summary>
 		EngineDefault = Cpp20,
+
+		/// <summary>
+		/// The minimum allowed C++ standard version. Lower values than this will cause a build error.
+		/// </summary>
+		Minimum = Cpp17,
 	}
 
 	/// <summary>
@@ -125,9 +133,30 @@ namespace UnrealBuildTool
 		AVX512,
 
 		/// <summary>
-		/// Use the default minimum architecure
+		/// Use the default minimum architecture
 		/// </summary>
 		Default = None,
+	}
+
+	/// <summary>
+	/// Target ARM64 CPU for codegen. This defines different ARM ISA and extension targets
+	/// </summary>
+	public enum Arm64TargetCpuType
+	{
+		/// <summary>
+		/// Default ARMv8.0-A ISA target CPU, supported by every 64 bit ARM CPU
+		/// </summary>
+		Default,
+
+		/// <summary>
+		/// AWS Graviton2 CPU - ARM Neoverse N1 uArch with ARMv8.2-A ISA + FP16 + rcpc + dotprod + crypto extensions
+		/// </summary>
+		Graviton2,
+
+		/// <summary>
+		/// AWS Graviton3 CPU - ARM Neoverse V1 uArch with AMRv8.4-A ISA + SVE + bf16 + rng + crypto extensions
+		/// </summary>
+		Graviton3,
 	}
 
 	/// <summary>
@@ -217,6 +246,11 @@ namespace UnrealBuildTool
 		public readonly SourceFileMetadataCache MetadataCache;
 
 		/// <summary>
+		/// Root paths for this environment. Used for Clang VFS and UBA
+		/// </summary>
+		public readonly CppRootPaths RootPaths;
+
+		/// <summary>
 		/// Templates for shared precompiled headers
 		/// </summary>
 		public readonly List<PrecompiledHeaderTemplate> SharedPCHs;
@@ -298,6 +332,16 @@ namespace UnrealBuildTool
 		public bool bEnableAutoRTFMVerification = false;
 
 		/// <summary>
+		/// Whether we should run an extra LLVM verification pass after the AutoRTFM compiler pass.
+		/// </summary>
+		public bool bAutoRTFMVerify = false;
+
+		/// <summary>
+		/// Whether we should link closed function declarations statically.
+		/// </summary>
+		public bool bAutoRTFMClosedStaticLinkage = false;
+
+		/// <summary>
 		/// If unity builds are enabled this can be used to override if this specific module will build using Unity.
 		/// This is set using the per module configurations in BuildConfiguration.
 		/// </summary>
@@ -347,24 +391,9 @@ namespace UnrealBuildTool
 		public WarningLevel DefaultWarningLevel = WarningLevel.Warning;
 
 		/// <summary>
-		/// Whether to warn about deprecated variables
+		/// The compiler warnings associacted with the compile environment.
 		/// </summary>
-		public WarningLevel DeprecationWarningLevel = WarningLevel.Warning;
-
-		/// <summary>
-		/// Whether to warn about the use of shadow variables
-		/// </summary>
-		public WarningLevel ShadowVariableWarningLevel = WarningLevel.Warning;
-
-		/// <summary>
-		/// How to treat unsafe implicit type cast warnings (e.g., double->float or int64->int32)
-		/// </summary>
-		public WarningLevel UnsafeTypeCastWarningLevel = WarningLevel.Off;
-
-		/// <summary>
-		/// Indicates what warning/error level to treat undefined identifiers in conditional expressions.
-		/// </summary>
-		public WarningLevel UndefinedIdentifierWarningLevel = WarningLevel.Off;
+		public CppCompileWarnings CppCompileWarnings;
 
 		/// <summary>
 		/// Whether to treat all warnings as errors
@@ -684,6 +713,13 @@ namespace UnrealBuildTool
 		public MinimumCpuArchitectureX64 MinCpuArchX64 = MinimumCpuArchitectureX64.Default;
 
 		/// <summary>
+		/// Select a minimum ARM64 target CPU. This will change what ARMv8(9)-A ISA + extension code will be compiled for.
+		/// Changing it from default will guarantee not to work on all ARM64 CPUs.
+		/// Currently supported by clang compiler only
+		/// </summary>
+		public Arm64TargetCpuType MinArm64CpuTarget = Arm64TargetCpuType.Default;
+
+		/// <summary>
 		/// The amount of the stack usage to report static analysis warnings.
 		/// </summary>
 		public int AnalyzeStackSizeWarning = 300000;
@@ -708,7 +744,11 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Set flags for determinstic compile warnings.
 		/// </summary>
-		public WarningLevel DeterministicWarningLevel = WarningLevel.Off;
+		public WarningLevel DeterministicWarningLevel
+		{
+			get => CppCompileWarnings.DeterministicWarningLevel;
+			set => CppCompileWarnings.DeterministicWarningLevel = value;
+		}
 
 		/// <summary>
 		/// Emits compilation errors for incorrect UE_LOG format strings.
@@ -721,9 +761,20 @@ namespace UnrealBuildTool
 		public bool bValidateInternalApi = false;
 
 		/// <summary>
+		/// Emits deprecated warnings\errors for experimental API usage for non-engine modules.
+		/// </summary>
+		public bool bValidateExperimentalApi = false;
+
+		/// <summary>
 		/// Directory where to put crash report files for platforms that support it
 		/// </summary>
 		public string? CrashDiagnosticDirectory;
+
+		/// <summary>
+		/// File to use as an LLVM FPass Plugin:
+		///    'clang -fpass-plugin=[FPassPlugin]' 
+		/// </summary>
+		public List<string> FPassPlugins = new();
 
 		/// <summary>
 		/// Default constructor.
@@ -734,12 +785,14 @@ namespace UnrealBuildTool
 			this.Configuration = Configuration;
 			this.Architectures = Architectures;
 			this.MetadataCache = MetadataCache;
+			RootPaths = new();
 			SharedPCHs = new List<PrecompiledHeaderTemplate>();
 			UserIncludePaths = new HashSet<DirectoryReference>();
 			SystemIncludePaths = new HashSet<DirectoryReference>();
 			SharedUserIncludePaths = new HashSet<DirectoryReference>();
 			SharedSystemIncludePaths = new HashSet<DirectoryReference>();
 			ModuleInterfacePaths = new HashSet<DirectoryReference>();
+			CppCompileWarnings = new CppCompileWarnings();
 		}
 
 		/// <summary>
@@ -752,6 +805,7 @@ namespace UnrealBuildTool
 			Configuration = Other.Configuration;
 			Architectures = new(Other.Architectures);
 			MetadataCache = Other.MetadataCache;
+			RootPaths = new(Other.RootPaths);
 			SharedPCHs = Other.SharedPCHs;
 			PrecompiledHeaderIncludeFilename = Other.PrecompiledHeaderIncludeFilename;
 			PrecompiledHeaderAction = Other.PrecompiledHeaderAction;
@@ -771,10 +825,7 @@ namespace UnrealBuildTool
 			bEnableObjCExceptions = Other.bEnableObjCExceptions;
 			bEnableObjCAutomaticReferenceCounting = Other.bEnableObjCAutomaticReferenceCounting;
 			DefaultWarningLevel = Other.DefaultWarningLevel;
-			DeprecationWarningLevel = Other.DeprecationWarningLevel;
-			ShadowVariableWarningLevel = Other.ShadowVariableWarningLevel;
-			UnsafeTypeCastWarningLevel = Other.UnsafeTypeCastWarningLevel;
-			UndefinedIdentifierWarningLevel = Other.UndefinedIdentifierWarningLevel;
+			CppCompileWarnings = CppCompileWarnings.CreateShallowCopy(Other.CppCompileWarnings);
 			bWarningsAsErrors = Other.bWarningsAsErrors;
 			bDisableStaticAnalysis = Other.bDisableStaticAnalysis;
 			StaticAnalyzerCheckers = new HashSet<string>(Other.StaticAnalyzerCheckers);
@@ -787,6 +838,8 @@ namespace UnrealBuildTool
 			bUseAutoRTFMCompiler = Other.bUseAutoRTFMCompiler;
 			bDisableAutoRTFMInstrumentation = Other.bDisableAutoRTFMInstrumentation;
 			bEnableAutoRTFMVerification = Other.bEnableAutoRTFMVerification;
+			bAutoRTFMVerify = Other.bAutoRTFMVerify;
+			bAutoRTFMClosedStaticLinkage = Other.bAutoRTFMClosedStaticLinkage;
 			bCodeCoverage = Other.bCodeCoverage;
 			OptimizationLevel = Other.OptimizationLevel;
 			FPSemantics = Other.FPSemantics;
@@ -835,13 +888,15 @@ namespace UnrealBuildTool
 			CppStandard = Other.CppStandard;
 			CStandard = Other.CStandard;
 			MinCpuArchX64 = Other.MinCpuArchX64;
+			MinArm64CpuTarget = Other.MinArm64CpuTarget;
 			bEnableCoroutines = Other.bEnableCoroutines;
 			IncludeOrderVersion = Other.IncludeOrderVersion;
 			bDeterministic = Other.bDeterministic;
-			DeterministicWarningLevel = Other.DeterministicWarningLevel;
 			CrashDiagnosticDirectory = Other.CrashDiagnosticDirectory;
 			bValidateFormatStrings = Other.bValidateFormatStrings;
 			bValidateInternalApi = Other.bValidateInternalApi;
+			bValidateExperimentalApi = Other.bValidateExperimentalApi;
+			FPassPlugins = Other.FPassPlugins;
 		}
 
 		public CppCompileEnvironment(CppCompileEnvironment Other, UnrealArch OverrideArchitecture)

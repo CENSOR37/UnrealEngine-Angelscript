@@ -41,7 +41,7 @@ void FMulticastDelegateProperty::PostDuplicate(const FField& InField)
 /*-----------------------------------------------------------------------------
 	FMulticastDelegateProperty.
 -----------------------------------------------------------------------------*/
-void FMulticastDelegateProperty::InstanceSubobjects(void* Data, void const* DefaultData, UObject* InOwner, FObjectInstancingGraph* InstanceGraph )
+void FMulticastDelegateProperty::InstanceSubobjects(void* Data, void const* DefaultData, TNotNull<UObject*> InOwner, FObjectInstancingGraph* InstanceGraph )
 {
 	check(Data);
 	if (DefaultData)
@@ -147,6 +147,17 @@ bool FMulticastDelegateProperty::Identical( const void* A, const void* B, uint32
 		const FMulticastScriptDelegate::UnicastDelegateType& BindingA = DelegateA.InvocationList[CurInvocationIndex];
 		const FMulticastScriptDelegate::UnicastDelegateType& BindingB = DelegateB.InvocationList[CurInvocationIndex];
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		if ((PortFlags & PPF_AvoidRemoteObjectMigration) != 0)
+		{
+			// Before comparing the actual object pointers, compare their remote ids to prevent dereferencing objects that may be remote
+			if (BindingA.GetUObjectRef().GetRemoteId() != BindingB.GetUObjectRef().GetRemoteId())
+			{
+				return false;
+			}
+		}
+		else
+#endif
 		if (BindingA.GetUObject() != BindingB.GetUObject())
 		{
 			return false;
@@ -210,12 +221,6 @@ FString FMulticastDelegateProperty::GetCPPType( FString* ExtendedTypeText/*=NULL
 		}
 	}
 	return FString(TEXT("F")) + UnmangledFunctionName;
-}
-
-
-FString FMulticastDelegateProperty::GetCPPTypeForwardDeclaration() const
-{
-	return FString();
 }
 
 
@@ -610,12 +615,14 @@ void FMulticastSparseDelegateProperty::SerializeItemInternal(FArchive& Ar, void*
 			}
 			else
 			{
-				Ar << EmptyDelegate;
+				FMulticastScriptDelegate DummyDelegate;
+				Ar << DummyDelegate;
 			}
 		}
 		else
 		{
-			Ar << EmptyDelegate;
+			FMulticastScriptDelegate DummyDelegate;
+			Ar << DummyDelegate;
 		}
 	}
 }

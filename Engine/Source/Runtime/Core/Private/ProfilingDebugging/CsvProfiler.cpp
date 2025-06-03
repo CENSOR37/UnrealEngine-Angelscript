@@ -29,7 +29,7 @@
 #include "Misc/EngineVersion.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
+#include "Stats/ThreadIdleStats.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "Misc/Compression.h"
 #include "Misc/ConfigCacheIni.h"
@@ -47,6 +47,11 @@
 #ifndef CSV_PROFILER_SUPPORT_NAMED_EVENTS
 // This doesn't actually enable named events. Use -csvNamedEvents or -csvNamedEventsTiming to enable for exclusive or normal timing stats respectively
 #define CSV_PROFILER_SUPPORT_NAMED_EVENTS ENABLE_NAMED_EVENTS
+#endif
+
+#ifndef CSV_PROFILER_ALLOW_SENSITIVE_BUILTIN_METADATA
+// Disable sensitive metadata like LoginId and Commandline outside of shipping builds
+#define CSV_PROFILER_ALLOW_SENSITIVE_BUILTIN_METADATA !UE_BUILD_SHIPPING
 #endif
 
 #define REPAIR_MARKER_STACKS 1
@@ -69,6 +74,7 @@ CSV_DEFINE_CATEGORY_MODULE(CORE_API, FileIO, true);
 
 // Other categories
 CSV_DEFINE_CATEGORY(CsvProfiler, true);
+CSV_DEFINE_CATEGORY(CsvBench, true);
 
 #if CSV_PROFILER_ALLOW_DEBUG_FEATURES
 	CSV_DEFINE_CATEGORY(CsvTest, true);
@@ -113,6 +119,25 @@ TAutoConsoleVariable<int32> CVarCsvForceExit(
 	TEXT("If 1, do a forced exit when if exitOnCompletion is enabled"),
 	ECVF_Default
 );
+
+TAutoConsoleVariable<bool> CVarCsvBenchmark(
+	TEXT("csv.Benchmark"),
+#if UE_BUILD_SHIPPING
+	false,
+#else
+	true,
+#endif
+	TEXT("If emabled, do a quick benchmark test on the frame before the CSV profiler starts"),
+	ECVF_Default
+);
+
+TAutoConsoleVariable<int32> CVarCsvBenchmarkIterationCount(
+	TEXT("csv.Benchmark.IterationCount"),
+	10000,
+	TEXT("Number of iterations of each CsvBenchmark test"),
+	ECVF_Default
+);
+
 
 TAutoConsoleVariable<int32> CVarCsvTargetFrameRateOverride(
 	TEXT("csv.TargetFrameRateOverride"),
@@ -169,11 +194,52 @@ TAutoConsoleVariable<int32> CVarCsvPauseProcessingThread(
 	ECVF_Default
 );
 
+TAutoConsoleVariable<float> CVarCsvProcessingThreadTimeBetweenUpdates(
+	TEXT("csv.ProcessingThread.TimeBetweenUpdates"),
+	50.0f,
+	TEXT("Specifies the minimum time between CSV processing thread updates.\r\n")
+	TEXT("Note: This is the time between the start of updates. If processing takes longer than this, the next update will commence immediately."),
+	ECVF_Default
+);
+
+TAutoConsoleVariable<float> CVarCsvProcessingThreadGtStallUpdateTimeThresholdMs(
+	TEXT("csv.ProcessingThread.GtStallUpdateTimeThresholdMs"),
+	1000.0f,
+	TEXT("Specifies the max time a processing thread update can take before we consider stalling the game thread.\n")
+	TEXT("Set to 0 to disable stalling"),
+	ECVF_Default
+);
+
+TAutoConsoleVariable<int32> CVarCsvProcessingThreadGtStallUpdateEscalationThreshold(
+	TEXT("csv.ProcessingThread.GtStallUpdateEscalationThreshold"),
+	3,
+	TEXT("Number of progressively slower updates before we stall the GT. Updates faster than UpdateTimeThresholdMs are ignored"),
+	ECVF_Default
+);
+
+
 TAutoConsoleVariable<int32> CVarMaxPerThreadStatDataSlackKB(
 	TEXT("csv.MaxPerThreadStatDataSlackKB"),
 	64,
 	TEXT("Max amount of per thread slack data to allow during a capture.\r\n")
 	TEXT("Higher values result in better performance due to fewer allocations but higher memory overhead"),
+	ECVF_Default
+);
+
+TAutoConsoleVariable<bool> CVarNumberedFNamesStatsAreFatal(
+	TEXT("csv.NumberedFNamesStatsAreFatal"),
+	false,
+	TEXT("Fatal error if numbered fname stats are encountered (ignored in shipping)"),
+	ECVF_Default
+);
+
+TAutoConsoleVariable<int32> CVarCsvStatNameValidation(
+	TEXT("csv.StatNameValidation"),
+	2,
+	TEXT("If 0, does nothing\r\n")
+	TEXT("If 1, warns if there are invalid characters\r\n")
+	TEXT("If 2, warns and sanitizes stat names with invalid characters\r\n")
+	TEXT("If 3, warns and removes stats with invalid characters"),
 	ECVF_Default
 );
 
@@ -381,6 +447,14 @@ void CsvEndNamedEvent()
 
 static TMap<uint32, TArray<FString>>* GCsvFrameExecCmds = NULL;
 
+struct FEventExecCmds
+{
+	alignas(PLATFORM_CACHE_LINE_SIZE) volatile int32 bIsActive;
+	FString EventWildcard;
+	TArray<FString> Cmds;
+};
+static TArray<FEventExecCmds>* GCsvEventExecCmds = NULL;
+
 bool IsContinuousWriteEnabled(bool bGameThread)
 {
 	int CVarValue = -1;
@@ -392,6 +466,18 @@ bool IsContinuousWriteEnabled(bool bGameThread)
 		CVarValue = bGameThread ? CVarCsvContinuousWrites.GetValueOnGameThread() : CVarCsvContinuousWrites.GetValueOnAnyThread();
 	}
 	return CVarValue > 0;
+} 
+
+
+static CSV_PROFILER_INLINE void ValidateFName(const FName& StatName)
+{
+	ensureMsgf(StatName.GetNumber() == 0, TEXT("Numbered FName stats (suffixed _<number>) are not supported. Stat name: '%s'"), *StatName.ToString());
+#if UE_FNAME_OUTLINE_NUMBER && !UE_BUILD_SHIPPING
+	if (StatName.GetNumber() > 0 && CVarNumberedFNamesStatsAreFatal.GetValueOnAnyThread())
+	{
+		UE_LOG(LogCsvProfiler, Fatal, TEXT("Numbered FName stats (suffixed _<number>) are not supported. Stat name: '%s'. Disable csv.NumberedFNamesStatsAreFatal to make this non-fatal"), *StatName.ToString());
+	}
+#endif
 }
 
 #if CSV_PROFILER_ALLOW_DEBUG_FEATURES
@@ -595,6 +681,77 @@ static FCsvABTest GCsvABTest;
 
 #endif // CSV_PROFILER_ALLOW_DEBUG_FEATURES
 
+struct FCsvBenchmarkResult
+{
+	double TimingStatTimeNs = 0.0;
+	double CustomStatTimeNs = 0.0;
+};
+
+class FCsvBenchmark
+{
+	struct FTimer
+	{
+		FTimer()
+		{
+			StartCycles = FPlatformTime::Cycles64();
+		}
+		double GetTimeElapsed()
+		{
+			uint64 CyclesElapsed = FPlatformTime::Cycles64() - StartCycles;
+			return FPlatformTime::ToSeconds64(CyclesElapsed);
+		}
+		uint64 StartCycles = 0;
+	};
+	bool bIsRunning = false;
+
+public:
+	FCsvBenchmarkResult Run(int32 IterationCount)
+	{
+		CSV_SCOPED_TIMING_STAT_EXCLUSIVE(CsvBench);
+		bIsRunning = true;
+		FCsvBenchmarkResult Result;
+		FTimer MainTimer;
+
+		FTimer TimingStatTimer;
+		for (int i=0; i<IterationCount; i++)
+		{
+			CSV_SCOPED_TIMING_STAT(CsvBench, TimingStat1);
+			CSV_SCOPED_TIMING_STAT(CsvBench, TimingStat2);
+			CSV_SCOPED_TIMING_STAT(CsvBench, TimingStat3);
+			CSV_SCOPED_TIMING_STAT(CsvBench, TimingStat4);
+		}
+		Result.TimingStatTimeNs = TimingStatTimer.GetTimeElapsed() * 1000000000.0 / double(IterationCount * 4);
+
+		FTimer CustomStatTimer;
+		for (int i = 0; i < IterationCount; i++)
+		{
+			CSV_CUSTOM_STAT(CsvBench, CustomStat, 1.0f, ECsvCustomStatOp::Accumulate);
+			CSV_CUSTOM_STAT(CsvBench, CustomStat, 1.0f, ECsvCustomStatOp::Accumulate);
+			CSV_CUSTOM_STAT(CsvBench, CustomStat, 1.0f, ECsvCustomStatOp::Accumulate);
+			CSV_CUSTOM_STAT(CsvBench, CustomStat, 1.0f, ECsvCustomStatOp::Accumulate);
+		}
+		Result.CustomStatTimeNs = CustomStatTimer.GetTimeElapsed() * 1000000000.0 / double(IterationCount * 4);
+
+		double BenchTotalTimeMs = MainTimer.GetTimeElapsed() * 1000.0;
+		UE_LOG(LogCsvProfiler, Log, TEXT("Csv profiler benchmark completed (%d iterations). Time taken: %.2fms"), IterationCount, BenchTotalTimeMs );
+		UE_LOG(LogCsvProfiler, Log, TEXT("Timing stat ns: %.2fns"), Result.TimingStatTimeNs);
+		UE_LOG(LogCsvProfiler, Log, TEXT("Custom stat ns: %.2fns"), Result.CustomStatTimeNs);
+
+		CSV_METADATA(TEXT("CsvBench_TimingStat_ns"), *LexToString(Result.TimingStatTimeNs));
+		CSV_METADATA(TEXT("CsvBench_CustomStat_ns"), *LexToString(Result.CustomStatTimeNs));
+		CSV_METADATA(TEXT("CsvBench_Duration_ms"), *LexToString(BenchTotalTimeMs));
+		bIsRunning = false;
+		return Result;
+	}
+
+	bool IsRunning() const
+	{
+		return bIsRunning;
+	}
+};
+static FCsvBenchmark GCsvBenchmark;
+
+
 class FCsvCategoryData
 {
 public:
@@ -746,7 +903,7 @@ int32 FCsvProfiler::RegisterCategory(const FString& CategoryName, bool bEnableBy
 	return FCsvCategoryData::Get()->RegisterCategory(CategoryName, bEnableByDefault, bIsGlobal);
 }
 
-void FCsvProfiler::GetFrameExecCommands(TArray<FString>& OutFrameCommands) const
+void FCsvProfiler::GetFrameExecCommands(TArray<FString>& OutFrameCommands)
 {
 	check(IsInGameThread());
 	OutFrameCommands.Empty();
@@ -758,8 +915,17 @@ void FCsvProfiler::GetFrameExecCommands(TArray<FString>& OutFrameCommands) const
 			OutFrameCommands = *FrameCommands;
 		}
 	}
+	if (GCsvProfilerIsCapturing && GCsvEventExecCmds)
+	{
+		for (FEventExecCmds& EventPair : *GCsvEventExecCmds)
+		{
+			if (FPlatformAtomics::InterlockedExchange(&EventPair.bIsActive, (int32)0) > 0)
+			{
+				OutFrameCommands.Append(EventPair.Cmds);
+			}
+		}
+	}
 }
-
 
 
 bool IsInCsvProcessingThread()
@@ -1093,6 +1259,7 @@ namespace ECsvTimeline
 	{
 		Gamethread,
 		Renderthread,
+		EndOfPipe,
 		Count
 	};
 }
@@ -1117,6 +1284,7 @@ public:
 			FrameBoundaryTimestamps[i].Empty();
 		}
 		CurrentReadFrameIndex = 0;
+		EOPCounter = 0;
 	}
 
 	int32 GetFrameNumberForTimestamp(ECsvTimeline::Type Timeline, uint64 Timestamp) const
@@ -1194,6 +1362,26 @@ public:
 			}
 		}
 #endif
+		//
+		// The EndOfPipe frame boundary happens more frequently than the game or render thread frame boundaries.
+		// This is because EndOfPipe happens on each RHICmdList.EndFrame() call, which includes the loading screen / video player when the game thread is not ticking.
+		// Use a counter to ignore any EndOfPipe boundaries if we haven't had a prior render thread boundary. Not doing this means the timelines get out of sync.
+		//
+		if (Timeline == ECsvTimeline::Renderthread)
+		{
+			EOPCounter++;
+		}
+		else if (Timeline == ECsvTimeline::EndOfPipe)
+		{
+			int32 Counter = EOPCounter--;
+			if (Counter == 0)
+			{
+				// Skip this frame boundary.
+				EOPCounter++;
+				return;
+			}
+		}
+
 		uint64* Element = FrameBoundaryTimestampsWriteBuffer[Timeline].ReserveElement();
 		*Element = FPlatformTime::Cycles64();
 		FrameBoundaryTimestampsWriteBuffer[Timeline].CommitElement();
@@ -1219,6 +1407,8 @@ private:
 	TSingleProducerSingleConsumerList<uint64, 16> FrameBoundaryTimestampsWriteBuffer[ECsvTimeline::Count];
 	TArray<uint64> FrameBoundaryTimestamps[ECsvTimeline::Count];
 	mutable int32 CurrentReadFrameIndex;
+
+	std::atomic<int32> EOPCounter { 0 };
 };
 static FFrameBoundaries GFrameBoundaries;
 
@@ -1582,7 +1772,7 @@ public:
 
 		if (FMath::Frac((float)Value) == 0.0f)
 		{
-			StrLen = FCStringAnsi::Snprintf(StringBuffer, 256, "%d", int(Value));
+			StrLen = FCStringAnsi::Snprintf(StringBuffer, 256, "%.0f", Value);
 		}
 		else if (FMath::Abs(Value) < 0.1)
 		{
@@ -1723,6 +1913,53 @@ struct FCsvProcessedEvent
 	uint32 FrameNumber;
 	uint32 CategoryIndex;
 };
+
+
+class FCsvStatNameValidator
+{
+public:
+	FCsvStatNameValidator()
+	{
+		ValidCharacters = TEXT("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ /_-[]()#.:");
+		for (TCHAR Character : ValidCharacters)
+		{
+			ValidCharactersSet.Add(Character);
+		}
+	}
+	bool IsNameValid(const FString& StatName) const
+	{
+		for (TCHAR Character : StatName)
+		{
+			if (!ValidCharactersSet.Contains(Character))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	FString SanitizeName(const FString& StatName) const
+	{
+		FString NameOut;
+		for (TCHAR Character : StatName)
+		{
+			if (ValidCharactersSet.Contains(Character))
+			{
+				NameOut += Character;
+			}
+		}
+		return NameOut;
+	}
+
+	const FString& GetValidCharacters() const
+	{
+		return ValidCharacters;
+	}
+private:
+	TSet<TCHAR> ValidCharactersSet;
+	FString ValidCharacters;
+};
+static FCsvStatNameValidator* GCsvStatNameValidator = nullptr;
 
 typedef int32 FCsvStatID;
 
@@ -2040,6 +2277,27 @@ FCsvStatSeries::FCsvStatSeries(EType InSeriesType, const FCsvStatID& InStatID, F
 
 	// If we have a linked stat series, don't write directly to the CSV
 	bool bVisible = LinkedAggregateStatSeries == nullptr || (CSV_DEBUG_EMIT_SEPARATE_THREAD_STATS_WHEN_TASK_AGGREGATION_ENABLED==1);
+
+	// Name validation
+	if (CVarCsvStatNameValidation.GetValueOnAnyThread() > 0 && GCsvStatNameValidator != nullptr && !GCsvStatNameValidator->IsNameValid(Name))
+	{
+		UE_LOG(LogCsvProfiler, Warning, TEXT("Stat name '%s' contains invalid characters. Valid characters are: '%s'"), *Name, *GCsvStatNameValidator->GetValidCharacters());
+		if (CVarCsvStatNameValidation.GetValueOnAnyThread() == 2)
+		{
+			Name = GCsvStatNameValidator->SanitizeName(Name);
+		}
+		else if (CVarCsvStatNameValidation.GetValueOnAnyThread() == 3)
+		{
+			bVisible = false;
+		}
+	}
+
+	// Internal CsvBench stats should be hidden
+	if (StatCategoryIndex == CSV_CATEGORY_INDEX(CsvBench))
+	{
+		bVisible = false;
+	}
+
 	Writer->AddSeries(this, bVisible);
 }
 
@@ -2065,9 +2323,8 @@ void FCsvStatSeries::FlushIfDirty()
 		{
 			LinkedAggregateStatSeries->AccumulateLinkedSeriesValue(CurrentWriteFrameNumber, Value);
 		}
-#if !CSV_DEBUG_EMIT_SEPARATE_THREAD_STATS_WHEN_TASK_AGGREGATION_ENABLED
-		else
-#endif
+		// If this series is hidden then don't write
+		if (ColumnIndex != -1)
 		{
 			Writer->PushValue(this, CurrentWriteFrameNumber, Value);
 		}
@@ -2121,35 +2378,39 @@ private:
 	static CSV_PROFILER_INLINE uint64 GetStatID(const char* StatName) { return uint64(StatName); }
 	static CSV_PROFILER_INLINE uint64 GetStatID(const FName& StatId) { return StatId.ToUnstableInt(); }
 
-	static FCriticalSection TlsCS;
-	static TArray<FWeakPtr> TlsInstances;
-	static uint32 TlsSlot;
+	// Group these objects together to enforce correct global-scope object destruction order.
+	struct FSingleton
+	{
+		FCriticalSection TlsCS;
+		TArray<FWeakPtr> TlsInstances;
+		uint32 TlsSlot = FPlatformTLS::InvalidTlsSlot;
+	} static Singleton;
 
 public:
 	static void InitTls()
 	{
-		if (!FPlatformTLS::IsValidTlsSlot(TlsSlot))
+		if (!FPlatformTLS::IsValidTlsSlot(Singleton.TlsSlot))
 		{
-			TlsSlot = FPlatformTLS::AllocTlsSlot();
+			Singleton.TlsSlot = FPlatformTLS::AllocTlsSlot();
 			FPlatformMisc::MemoryBarrier();
 		}
 	}
 
 	static bool IsTlsSlotInitialized()
 	{
-		return FPlatformTLS::IsValidTlsSlot(TlsSlot);
+		return FPlatformTLS::IsValidTlsSlot(Singleton.TlsSlot);
 	}
 
 	static FORCENOINLINE FCsvProfilerThreadData* CreateTLSData()
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(CSVProfiler_ThreadData_CreateTLSData);
-		FScopeLock Lock(&TlsCS);
+		FScopeLock Lock(&Singleton.TlsCS);
 
 		FSharedPtr ProfilerThreadPtr = MakeShareable(new FCsvProfilerThreadData());
-		FPlatformTLS::SetTlsValue(TlsSlot, ProfilerThreadPtr.Get());
+		FPlatformTLS::SetTlsValue(Singleton.TlsSlot, ProfilerThreadPtr.Get());
 
 		// Keep a weak reference to this thread data in the global array.
-		TlsInstances.Emplace(ProfilerThreadPtr);
+		Singleton.TlsInstances.Emplace(ProfilerThreadPtr);
 
 		// Register the shared ptr in the thread's TLS auto-cleanup list.
 		// When the thread exits, it will delete the shared ptr, releasing its reference.
@@ -2160,7 +2421,7 @@ public:
 
 	static CSV_PROFILER_INLINE FCsvProfilerThreadData& Get()
 	{
-		FCsvProfilerThreadData* ProfilerThread = (FCsvProfilerThreadData*)FPlatformTLS::GetTlsValue(TlsSlot);
+		FCsvProfilerThreadData* ProfilerThread = (FCsvProfilerThreadData*)FPlatformTLS::GetTlsValue(Singleton.TlsSlot);
 		if (UNLIKELY(!ProfilerThread))
 		{
 			ProfilerThread = CreateTLSData();
@@ -2168,27 +2429,37 @@ public:
 		return *ProfilerThread;
 	}
 
+	static CSV_PROFILER_INLINE FSharedPtr GetEndOfPipe()
+	{
+		static FSharedPtr EndOfPipeData = MakeShared<FCsvProfilerThreadData>(ECsvTimeline::EndOfPipe);
+		return EndOfPipeData;
+	}
+
 	static inline void GetTlsInstances(TArray<FSharedPtr>& OutTlsInstances)
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(CSVProfiler_ThreadData_GetTlsInstances);
-		FScopeLock Lock(&TlsCS);
-		OutTlsInstances.Empty(TlsInstances.Num());
+		FScopeLock Lock(&Singleton.TlsCS);
+		OutTlsInstances.Empty(Singleton.TlsInstances.Num() + 1);
 
-		for (int32 Index = TlsInstances.Num() - 1; Index >= 0; --Index)
+		for (int32 Index = Singleton.TlsInstances.Num() - 1; Index >= 0; --Index)
 		{
-			FSharedPtr SharedPtr = TlsInstances[Index].Pin();
+			FSharedPtr SharedPtr = Singleton.TlsInstances[Index].Pin();
 			if (SharedPtr.IsValid())
 			{
 				// Thread is still alive.
 				OutTlsInstances.Emplace(MoveTemp(SharedPtr));
 			}
 		}
+
+		// Always add the end-of-pipe data
+		OutTlsInstances.Add(FCsvProfilerThreadData::GetEndOfPipe());
 	}
 
-	FCsvProfilerThreadData()
+	FCsvProfilerThreadData(TOptional<ECsvTimeline::Type> InCsvTimeline = NullOpt)
 		: ThreadId(FPlatformTLS::GetCurrentThreadId())
 		, ThreadName(FThreadManager::GetThreadName(ThreadId))
 		, bIsTaskWorkerThread(LowLevelTasks::FScheduler::Get().IsWorkerThread())
+		, CsvTimeline(InCsvTimeline)
 		, DataProcessor(nullptr)
 	{
 	}
@@ -2208,8 +2479,8 @@ public:
 
 		// Clean up dead entries in the thread data array.
 		// This will remove both the current instance, and any others that have expired.
-		FScopeLock Lock(&TlsCS);
-		for (auto Iter = TlsInstances.CreateIterator(); Iter; ++Iter)
+		FScopeLock Lock(&Singleton.TlsCS);
+		for (auto Iter = Singleton.TlsInstances.CreateIterator(); Iter; ++Iter)
 		{
 			if (!Iter->IsValid())
 			{
@@ -2376,14 +2647,13 @@ public:
 	const uint32 ThreadId;
 	const FString ThreadName;
 	const bool bIsTaskWorkerThread;
+	TOptional<ECsvTimeline::Type> CsvTimeline;
 
 	class FCsvProfilerThreadDataProcessor* DataProcessor;
 	TArray<FCsvWaitStatName> WaitStatNameStack;
 };
 
-uint32 FCsvProfilerThreadData::TlsSlot = FPlatformTLS::InvalidTlsSlot;
-FCriticalSection FCsvProfilerThreadData::TlsCS;
-TArray<FCsvProfilerThreadData::FWeakPtr> FCsvProfilerThreadData::TlsInstances;
+FCsvProfilerThreadData::FSingleton FCsvProfilerThreadData::Singleton;
 
 // Responsible to collating and accumulating stats for a thread, or group of threads
 class FCsvThreadGroupStatProcessor
@@ -2769,22 +3039,22 @@ uint64 FCsvStreamWriter::GetAllocatedSize() const
 class FCsvProfilerProcessingThread : public FRunnable
 {
 	FThreadSafeCounter StopCounter;
+	EThreadPriority Priority;
 
 public:
 	FCsvProfilerProcessingThread(FCsvProfiler& InCsvProfiler)
 		: CsvProfiler(InCsvProfiler)
 	{
+		Priority = TPri_Lowest;
+		uint64 AffinityMask = FPlatformAffinity::GetTaskGraphBackgroundTaskMask(); 
 #if CSV_PROFILER_ALLOW_DEBUG_FEATURES
 		if (FParse::Param(FCommandLine::Get(), TEXT("csvProfilerHighPriority")))
 		{
-			Thread = FForkProcessHelper::CreateForkableThread(this, TEXT("CSVProfiler"), 0, TPri_Highest, FPlatformAffinity::GetTaskGraphThreadMask());
+			Priority = TPri_Highest;
+			AffinityMask = FPlatformAffinity::GetTaskGraphThreadMask();
 		}
-		else
 #endif
-		{
-			Thread = FForkProcessHelper::CreateForkableThread(this, TEXT("CSVProfiler"), 0, TPri_Lowest, FPlatformAffinity::GetTaskGraphBackgroundTaskMask());
-		}
-	
+		Thread = FForkProcessHelper::CreateForkableThread(this, TEXT("CSVProfiler"), 0, Priority, AffinityMask);
 	}
 
 	virtual ~FCsvProfilerProcessingThread()
@@ -2810,7 +3080,6 @@ public:
 
 	virtual uint32 Run() override
 	{
-		const float TimeBetweenUpdatesMS = 50.0f;
 		GCsvProcessingThreadId = FPlatformTLS::GetCurrentThreadId();
 		GGameThreadIsCsvProcessingThread = false;
 
@@ -2818,14 +3087,28 @@ public:
 
 		LLM_SCOPE(ELLMTag::CsvProfiler);
 
+		double TotalProcessingTime = 0.0;
+		uint64 TotalStatEntriesProcessed = 0;
+		float PrevElapsedMs = 0.0f;
+		uint32 PrevNumStatEntriesProcessed = 0;
+		uint32 StallCounter = 0;
+		int32 SlowUpdateEscalationCount = 0;
+
 		while (StopCounter.GetValue() == 0)
 		{
-			if (CVarCsvPauseProcessingThread.GetValueOnAnyThread())
+			const float TimeBetweenUpdatesMS = CVarCsvProcessingThreadTimeBetweenUpdates.GetValueOnAnyThread();
+
+			// Pause the processing thread if requested by cvar or if the benchmark is running (since it can interfere with timings under extreme load)
+			if (CVarCsvPauseProcessingThread.GetValueOnAnyThread() || GCsvBenchmark.IsRunning())
 			{
-				FPlatformProcess::Sleep(TimeBetweenUpdatesMS / 1000.0f);
+				FPlatformProcess::Sleep(5.0f / 1000.0f);
 				continue;
 			}
-			float ElapsedMS = CsvProfiler.ProcessStatData();
+			uint32 NumStatEntriesProcessed = 0;
+			float ElapsedMS = CsvProfiler.ProcessStatData(&NumStatEntriesProcessed);
+
+			TotalStatEntriesProcessed += (uint64)NumStatEntriesProcessed;
+			TotalProcessingTime += (double)ElapsedMS/1000.0;
 
 			if (GCsvProfilerIsWritingFile)
 			{
@@ -2833,8 +3116,56 @@ public:
 				CsvProfiler.FileWriteBlockingEvent->Trigger();
 			}
 
+			// If we've stalled the GT then check if we can resume
+			if (StallCounter > 0)
+			{
+				StallCounter--;
+				if (StallCounter == 0 || ElapsedMS < TimeBetweenUpdatesMS)
+				{
+					FPlatformProcess::SetThreadPriority(Priority);
+					StallGameThreadCs.Unlock();
+					StallCounter = 0;
+				}
+			}
+			else
+			{
+				// Detect well-of-despair (stats coming in faster than they can be processed)
+				const float StallThresholdMs = CVarCsvProcessingThreadGtStallUpdateTimeThresholdMs.GetValueOnAnyThread();
+
+				// If this thread is slower than the last and processed more stats, increase SlowUpdateEscalationCount
+				if (StallThresholdMs > 0.0f && PrevElapsedMs > StallThresholdMs && ElapsedMS > PrevElapsedMs && NumStatEntriesProcessed > PrevNumStatEntriesProcessed)
+				{
+					SlowUpdateEscalationCount++;
+					if (SlowUpdateEscalationCount >= CVarCsvProcessingThreadGtStallUpdateEscalationThreshold.GetValueOnAnyThread())
+					{
+						// Stall the GT for up to 2 updates to allow us to catch up
+						StallGameThreadCs.Lock();
+						StallCounter = 2;
+						double StatEntriesProcessedPerSecond = (double)TotalStatEntriesProcessed / TotalProcessingTime;
+						UE_LOG(LogCsvProfiler, Warning, TEXT("Stats coming in faster than we can process them! GT stalled until we can catch up!"));
+						UE_LOG(LogCsvProfiler, Warning, TEXT("Avg processing rate: %.0f stat entries per second (timestamps+custom stats)"), StatEntriesProcessedPerSecond);
+						UE_LOG(LogCsvProfiler, Warning, TEXT("Check CsvProfiler/* stats to see current rates. Run with -csvStatCounts to report per-stat counts"));
+						// Temporarily boost thread priority since the GT is waiting
+						FPlatformProcess::SetThreadPriority(TPri_AboveNormal);
+						SlowUpdateEscalationCount = 0;
+					}
+				}
+				else
+				{
+					SlowUpdateEscalationCount = 0;
+				}
+			}
+			
+			PrevNumStatEntriesProcessed = NumStatEntriesProcessed;
+			PrevElapsedMs = ElapsedMS;
+
 			float SleepTimeSeconds = FMath::Max(TimeBetweenUpdatesMS - ElapsedMS, 0.0f) / 1000.0f;
 			FPlatformProcess::Sleep(SleepTimeSeconds);
+		}
+		
+		if (StallCounter>0)
+		{
+			StallGameThreadCs.Unlock();
 		}
 
 		FMemory::ClearAndDisableTLSCachesOnCurrentThread();
@@ -2849,9 +3180,22 @@ public:
 
 	virtual void Exit() override { }
 
+	void StallGameThreadIfNeeded()
+	{
+		check(IsInGameThread());
+		if (StallGameThreadCs.TryLock())
+		{
+			StallGameThreadCs.Unlock();
+			return;
+		}
+		CSV_SCOPED_TIMING_STAT_EXCLUSIVE(CsvProfiler_Stall);
+		FScopeLock Lock(&StallGameThreadCs);
+	}
+
 private:
 	FRunnableThread* Thread;
 	FCsvProfiler& CsvProfiler;
+	FCriticalSection StallGameThreadCs;
 };
 
 void FCsvProfilerThreadDataProcessor::Process(FCsvProcessThreadDataStats& OutStats, int32& OutMinFrameNumberProcessed, TSharedPtr<FCsvThreadGroupStatProcessor> TaskWorkerThreadGroupStatProcessor)
@@ -2884,7 +3228,7 @@ void FCsvProfilerThreadDataProcessor::Process(FCsvProcessThreadDataStats& OutSta
 	// Flush the frame boundaries after the stat data. This way, we ensure the frame boundary data is up to date
 	// (we do not want to encounter markers from a frame which hasn't been registered yet)
 	FPlatformMisc::MemoryBarrier();
-	ECsvTimeline::Type Timeline = (ThreadData->ThreadId == RenderThreadId || ThreadData->ThreadId == RHIThreadId) ? ECsvTimeline::Renderthread : ECsvTimeline::Gamethread;
+	ECsvTimeline::Type Timeline = ThreadData->CsvTimeline.IsSet() ? *ThreadData->CsvTimeline : ((ThreadData->ThreadId == RenderThreadId || ThreadData->ThreadId == RHIThreadId) ? ECsvTimeline::Renderthread : ECsvTimeline::Gamethread);
 
 	if (ThreadMarkers.Num() > 0)
 	{
@@ -3123,6 +3467,8 @@ FCsvProfiler::FCsvProfiler()
 	OSMinor.TrimStartAndEndInline();
 	FString OSString = FString::Printf(TEXT("%s %s"), *OSMajor, *OSMinor);
 
+	GCsvStatNameValidator = new FCsvStatNameValidator();
+
 	SetMetadataInternal(TEXT("Platform"), *PlatformStr);
 	SetMetadataInternal(TEXT("Config"), *BuildConfigurationStr);
 	SetMetadataInternal(TEXT("BuildVersion"), *BuildVersionString);
@@ -3134,7 +3480,14 @@ FCsvProfiler::FCsvProfiler()
 	SetMetadataInternal(TEXT("LTOEnabled"), PLATFORM_COMPILER_OPTIMIZATION_LTCG ? TEXT("1") : TEXT("0"));//True if Link Time Optimisation is enabled 
 	SetMetadataInternal(TEXT("ASan"), USING_ADDRESS_SANITISER ? TEXT("1") : TEXT("0"));
 
-#if !UE_BUILD_SHIPPING
+	FCoreDelegates::OnSystemResolutionChanged.AddLambda([](uint32 ResX, uint32 ResY)
+		{
+			SetMetadata(TEXT("SystemResolution.ResX"), *LexToString(ResX));
+			SetMetadata(TEXT("SystemResolution.ResY"), *LexToString(ResY));
+		}
+	);
+
+#if CSV_PROFILER_ALLOW_SENSITIVE_BUILTIN_METADATA
 	// for privacy, personal and free text fields are not allowed in shipping
 	SetMetadataInternal(TEXT("Commandline"), *CommandlineStr, false);
 	SetMetadataInternal(TEXT("LoginID"), *FPlatformMisc::GetLoginId());
@@ -3150,7 +3503,7 @@ FCsvProfiler::FCsvProfiler()
 	{
 		SetMetadataInternal(TEXT("DeviceID"), *DeviceID);
 	}
-#endif
+#endif //CSV_PROFILER_ALLOW_SENSITIVE_BUILTIN_METADATA
 }
 
 FCsvProfiler::~FCsvProfiler()
@@ -3353,6 +3706,16 @@ void FCsvProfiler::BeginCaptureInternal(const FCsvCaptureCommand& CurrentCommand
 		}
 	}
 
+	// Reset the state of csv event triggers, because there could be some stale state from previous CSVProfile session
+	// and event were triggered at the last frame but didn't have a chance to be consumed
+	if (GCsvEventExecCmds)
+	{
+		for (FEventExecCmds& EventPair : *GCsvEventExecCmds)
+		{
+			FPlatformAtomics::AtomicStore(&EventPair.bIsActive, (int32)0);
+		}
+	}
+
 	SetMetadataInternal(TEXT("TargetFramerate"), *FString::FromInt(TargetFPS));
 	SetMetadataInternal(TEXT("StartTimestamp"), *FString::Printf(TEXT("%lld"), FDateTime::UtcNow().ToUnixTimestamp()));
 	SetMetadataInternal(TEXT("NamedEvents"), (GCycleStatsShouldEmitNamedEvents > 0) ? TEXT("1") : TEXT("0"));
@@ -3372,9 +3735,14 @@ void FCsvProfiler::BeginCaptureInternal(const FCsvCaptureCommand& CurrentCommand
 	TRACE_CSV_PROFILER_BEGIN_CAPTURE(*Filename, RenderThreadId, RHIThreadId, GDefaultWaitStatName.StatName, GCsvStatCounts);
 	GCsvProfilerIsCapturing = true;
 	CaptureStartTime = FPlatformTime::Seconds();
+
+	// Run the Csv benchmark if enabled
+	if (CVarCsvBenchmark.GetValueOnGameThread() || FParse::Param(FCommandLine::Get(), TEXT("csvBench")))
+	{
+		// This runs on the frame before the CSV kicks off, so doesn't affect timings
+		GCsvBenchmark.Run(CVarCsvBenchmarkIterationCount.GetValueOnGameThread());
+	}
 }
-
-
 
 
 void FCsvProfiler::EndFrame()
@@ -3386,6 +3754,12 @@ void FCsvProfiler::EndFrame()
 	check(IsInGameThread());
 	if (GCsvProfilerIsCapturing)
 	{
+		// If the GT is stalled, wait
+		if (ProcessingThread)
+		{
+			ProcessingThread->StallGameThreadIfNeeded();
+		}		
+
 		OnCSVProfileEndFrameDelegate.Broadcast();
 
 		GCsvPersistentCustomStats.RecordStats();
@@ -3594,6 +3968,14 @@ void FCsvProfiler::EndFrameRT()
 	}
 }
 
+void FCsvProfiler::BeginFrameEOP()
+{
+	if (GCsvProfilerIsCapturing)
+	{
+		GFrameBoundaries.AddBeginFrameTimestamp(ECsvTimeline::EndOfPipe);
+	}
+}
+
 void FCsvProfiler::BeginCapture(int InNumFramesToCapture, 
 	const FString& InDestinationFolder, 
 	const FString& InFilename,
@@ -3745,6 +4127,7 @@ void FCsvProfiler::BeginStat(const FName& StatName, uint32 CategoryIndex)
 #if !CSV_PROFILER_MINIMAL
 	if (GCsvProfilerIsCapturing && GCsvCategoriesEnabled[CategoryIndex])
 	{
+		ValidateFName(StatName);
 #if CSV_PROFILER_SUPPORT_NAMED_EVENTS
 		if (UNLIKELY(GCsvProfilerNamedEventsTiming))
 		{
@@ -3777,6 +4160,7 @@ void FCsvProfiler::EndStat(const FName& StatName, uint32 CategoryIndex)
 #if !CSV_PROFILER_MINIMAL
 	if (GCsvProfilerIsCapturing && GCsvCategoriesEnabled[CategoryIndex])
 	{
+		ValidateFName(StatName);
 		FCsvProfilerThreadData::Get().AddTimestampEnd(StatName, CategoryIndex);
 #if CSV_PROFILER_SUPPORT_NAMED_EVENTS
 		if (UNLIKELY(GCsvProfilerNamedEventsTiming))
@@ -3872,7 +4256,7 @@ void FCsvProfiler::BeginWait()
 #if CSV_PROFILER_SUPPORT_NAMED_EVENTS
 			if (UNLIKELY(GCsvProfilerNamedEventsExclusive))
 			{
-				if ( FThreadIdleStats::Get().IsCriticalPath() )
+				if ( UE::Stats::FThreadIdleStats::Get().IsCriticalPath() )
 				{
 					CsvBeginNamedEvent(FColor(192, 96, 96), "CsvEventWait");
 
@@ -3959,8 +4343,31 @@ void FCsvProfiler::RecordEvent(int32 CategoryIndex, const FString& EventText)
 	if (GCsvProfilerIsCapturing && GCsvCategoriesEnabled[CategoryIndex])
 	{
 		LLM_SCOPE(ELLMTag::CsvProfiler);
-		UE_LOG(LogCsvProfiler, Display, TEXT("CSVEvent \"%s\" [Frame %d]"), *EventText, FCsvProfiler::Get()->GetCaptureFrameNumber());
+
 		FCsvProfilerThreadData::Get().AddEvent(EventText, CategoryIndex);
+
+		// Log the event and broadcast to delegates
+		FString CategoryName;
+		FString FullEventText = EventText;
+		if (CategoryIndex != CSV_CATEGORY_INDEX_GLOBAL)
+		{
+			CategoryName = FCsvCategoryData::Get()->GetCategoryNameByIndex(CategoryIndex);
+			FullEventText = FString::Printf(TEXT("%s/%s"), *CategoryName, *EventText);
+		}
+		UE_LOG(LogCsvProfiler, Display, TEXT("CSVEvent \"%s\" [Frame %d]"), *FullEventText, FCsvProfiler::Get()->GetCaptureFrameNumber());
+		FCsvProfiler::Get()->OnCSVProfileEvent().Broadcast(CategoryName, EventText);
+
+		if (GCsvEventExecCmds)
+		{
+			FStringView Match(FullEventText);
+			for (FEventExecCmds& EventWildcard : *GCsvEventExecCmds)
+			{
+				if (FWildcardString::IsMatchSubstring(*EventWildcard.EventWildcard, Match.begin(), Match.end(), ESearchCase::IgnoreCase))
+				{
+					FPlatformAtomics::AtomicStore(&EventWildcard.bIsActive, 1);
+				}
+			}
+		}
 	}
 }
 
@@ -4073,7 +4480,10 @@ void FCsvProfiler::RecordCustomStat(const char * StatName, uint32 CategoryIndex,
 #if !CSV_PROFILER_MINIMAL
 	if (GCsvProfilerIsCapturing && GCsvCategoriesEnabled[CategoryIndex])
 	{
-		FCsvProfilerThreadData::Get().AddCustomStat(StatName, CategoryIndex, Value, CustomStatOp);
+		UE_AUTORTFM_OPEN
+		{
+			FCsvProfilerThreadData::Get().AddCustomStat(StatName, CategoryIndex, Value, CustomStatOp);
+		};
 	}
 #endif
 }
@@ -4091,7 +4501,11 @@ void FCsvProfiler::RecordCustomStat(const FName& StatName, uint32 CategoryIndex,
 #if !CSV_PROFILER_MINIMAL
 	if (GCsvProfilerIsCapturing && GCsvCategoriesEnabled[CategoryIndex])
 	{
-		FCsvProfilerThreadData::Get().AddCustomStat(StatName, CategoryIndex, Value, CustomStatOp);
+		UE_AUTORTFM_OPEN
+		{
+			ValidateFName(StatName);
+			FCsvProfilerThreadData::Get().AddCustomStat(StatName, CategoryIndex, Value, CustomStatOp);
+		};
 	}
 #endif
 }
@@ -4110,7 +4524,10 @@ void FCsvProfiler::RecordCustomStat(const char * StatName, uint32 CategoryIndex,
 #if !CSV_PROFILER_MINIMAL
 	if (GCsvProfilerIsCapturing && GCsvCategoriesEnabled[CategoryIndex])
 	{
-		FCsvProfilerThreadData::Get().AddCustomStat(StatName, CategoryIndex, Value, CustomStatOp);
+		UE_AUTORTFM_OPEN
+		{
+			FCsvProfilerThreadData::Get().AddCustomStat(StatName, CategoryIndex, Value, CustomStatOp);
+		};
 	}
 #endif
 }
@@ -4120,7 +4537,22 @@ void FCsvProfiler::RecordCustomStat(const FName& StatName, uint32 CategoryIndex,
 #if !CSV_PROFILER_MINIMAL
 	if (GCsvProfilerIsCapturing && GCsvCategoriesEnabled[CategoryIndex])
 	{
-		FCsvProfilerThreadData::Get().AddCustomStat(StatName, CategoryIndex, Value, CustomStatOp);
+		UE_AUTORTFM_OPEN
+		{
+			ValidateFName(StatName);
+			FCsvProfilerThreadData::Get().AddCustomStat(StatName, CategoryIndex, Value, CustomStatOp);
+		};
+	}
+#endif
+}
+
+void FCsvProfiler::RecordEndOfPipeCustomStat(const FName& StatName, uint32 CategoryIndex, double Value, const ECsvCustomStatOp CustomStatOp)
+{
+#if !CSV_PROFILER_MINIMAL
+	if (GCsvProfilerIsCapturing && GCsvCategoriesEnabled[CategoryIndex])
+	{
+		ValidateFName(StatName);
+		FCsvProfilerThreadData::GetEndOfPipe()->AddCustomStat(StatName, CategoryIndex, (float)Value, CustomStatOp);
 	}
 #endif
 }
@@ -4278,6 +4710,45 @@ void FCsvProfiler::Init()
 		}
 	}
 
+	if (FParse::Value(FCommandLine::Get(), TEXT("-csvEventExecCmds="), CsvExecCommandsStr, false))
+	{
+		GCsvEventExecCmds = new TArray<FEventExecCmds>();
+		
+		TArray<FString> CsvExecCommandsList;
+		if (CsvExecCommandsStr.ParseIntoArray(CsvExecCommandsList, TEXT(","), true) > 0)
+		{
+			for (FString FrameAndCommand : CsvExecCommandsList)
+			{
+				int32 ColonIndex = FrameAndCommand.Find(TEXT("::"));
+				if (ColonIndex != INDEX_NONE)
+				{
+					FString EventStr = FrameAndCommand.Mid(0,ColonIndex);
+					FString CommandStr = FrameAndCommand.Mid(ColonIndex+2);
+					if (EventStr.IsEmpty())
+					{
+						EventStr = TEXT("*");
+					}
+					bool bAlreadyExists = false;
+					for (FEventExecCmds& EventDesc : *GCsvEventExecCmds)
+					{
+						if (EventDesc.EventWildcard == EventStr)
+						{
+							bAlreadyExists = true;
+							EventDesc.Cmds.Add(CommandStr);
+						}
+					}
+					if (!bAlreadyExists)
+					{
+						FEventExecCmds& EventDesc = GCsvEventExecCmds->Emplace_GetRef();
+						EventDesc.EventWildcard = EventStr;
+						EventDesc.Cmds.Add(CommandStr);
+					}
+					UE_LOG(LogCsvProfiler, Display, TEXT("Added CsvEventExecCommand - event \"%s\" : %s"), *EventStr, *CommandStr);
+				}
+			}
+		}
+	}
+
 #endif // CSV_PROFILER_ALLOW_DEBUG_FEATURES
 
 	if (GAllCategoriesStartDisabled)
@@ -4383,7 +4854,7 @@ bool FCsvProfiler::IsCapturing_Renderthread() const
 	return GCsvProfilerIsCapturingRT;
 }
 
-float FCsvProfiler::ProcessStatData()
+float FCsvProfiler::ProcessStatData(uint32* OutNumStatEntriesProcessed)
 {
 	check(IsInCsvProcessingThread());
 
@@ -4404,6 +4875,11 @@ float FCsvProfiler::ProcessStatData()
 		CSV_CUSTOM_STAT(CsvProfiler, NumCustomStatsProcessed, (int32)Stats.CustomStatCount, ECsvCustomStatOp::Accumulate);
 		CSV_CUSTOM_STAT(CsvProfiler, NumEventsProcessed, (int32)Stats.EventCount, ECsvCustomStatOp::Accumulate);
 		CSV_CUSTOM_STAT(CsvProfiler, ProcessCSVStats, ElapsedMS, ECsvCustomStatOp::Accumulate);
+
+		if (OutNumStatEntriesProcessed)
+		{
+			*OutNumStatEntriesProcessed = Stats.CustomStatCount + Stats.TimestampCount;
+		}		
 	}
 	return ElapsedMS;
 }

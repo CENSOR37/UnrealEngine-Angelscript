@@ -32,6 +32,8 @@ public:
 	// SAssetEditorViewport
 	virtual void BindCommands() override;
 	virtual TSharedPtr<SWidget> MakeViewportToolbar() override;
+	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
+	virtual void PopulateViewportOverlays(TSharedRef<SOverlay> Overlay) override;
 	virtual bool IsVisible() const override;
 
 	virtual void OnFocusViewportToSelection() override;
@@ -49,6 +51,10 @@ private:
 
 	TWeakPtr<UE::Chaos::ClothAsset::FChaosClothPreviewScene> GetPreviewScene();
 	TWeakPtr<const UE::Chaos::ClothAsset::FChaosClothPreviewScene> GetPreviewScene() const;
+
+	virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() override;
+	
+	FText GetViewportDisplayString() const;
 
 	float GetViewMinInput() const;
 	float GetViewMaxInput() const;

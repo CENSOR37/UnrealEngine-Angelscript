@@ -21,33 +21,37 @@ public:
 	 * Creates a new element locator that exposes the collection of SWidgets returned from the FLocateSlateWidgetElementDelegate
 	 * as discovered elements
 	 * @param Value - The delegate to use
+	 * @param DebugName - The string to display for errors when no elements can be located
 	 * @return a locator which uses the specified delegate to discover appropriate elements
 	 */
-	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Delegate(const FLocateSlateWidgetElementDelegate& Value);
+	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Delegate(const FLocateSlateWidgetElementDelegate& Value, FStringView DebugName = { });
 
 	/**
 	 * Creates a new element locator that exposes the collection of FWidgetPaths returned from the FLocateSlateWidgetElementDelegate
 	 * as discovered elements
 	 * @param Value - The delegate to use
+	 * @param DebugName - The string to display for errors when no elements can be located
 	 * @return a locator which uses the specified delegate to discover appropriate elements
 	 */
-	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Delegate(const FLocateSlateWidgetPathElementDelegate& Value);
+	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Delegate(const FLocateSlateWidgetPathElementDelegate& Value, FStringView DebugName = { });
 
 	/**
 	 * Creates a new element locator that exposes the collection of SWidgets returned from the lambda
 	 * as discovered elements
 	 * @param Value - The lambda to use
+	 * @param DebugName - The string to display for errors when no elements can be located
 	 * @return a locator which uses the specified lambda to discover appropriate elements
 	 */
-	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> WidgetLambda(const TFunction<void(TArray<TSharedRef<SWidget>>&)>& Value);
+	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> WidgetLambda(const TFunction<void(TArray<TSharedRef<SWidget>>&)>& Value, FStringView DebugName = { });
 
 	/**
 	 * Creates a new element locator that exposes the collection of FWidgetPaths returned from the lambda
 	 * as discovered elements
 	 * @param Value - The lambda to use
+	 * @param DebugName - The string to display for errors when no elements can be located
 	 * @return a locator which uses the specified lambda to discover appropriate elements
 	 */
-	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> WidgetPathLambda(const TFunction<void(TArray<FWidgetPath>&)>& Value);
+	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> WidgetPathLambda(const TFunction<void(TArray<FWidgetPath>&)>& Value, FStringView DebugName = { });
 
 	/**
 	 * Creates a new element locator that limits its discovered elements to ones with the specified Id
@@ -313,4 +317,53 @@ public:
 	 * @return a locator which uses the cursor position to discover appropriate elements
 	 */
 	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Cursor();
+	
+	/**
+	 * Creates a new element locator that limits its discovered element to the one that's currently in keyboard focus
+	 * @return a locator which uses the keyboard focus to discover the appropriate element
+	 */
+	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> KeyboardFocus();
+
+	/**
+	 * Creates a new element locator that limits its discovered element to the one that's currently in user focus
+	 * @return a locator which uses the user focus to discover the appropriate element
+	 */
+	static TSharedRef<IElementLocator, ESPMode::ThreadSafe> UserFocus(uint32 UserIndex = 0);
+
+	class AUTOMATIONDRIVER_API TextFilter
+	{
+	public:
+
+		/**
+		 * Creates a new element locator that limits the elements discovered by the root locator provided to the function
+		 * to those containing the specified text substring.
+		 *
+		 * @param RootLocator - The reference to the element locator where the search will be started from
+		 * @param Value - The text of the element to find
+		 * @param SearchCase - Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+		 * @param SearchDir - Indicates whether the search starts at the beginning or at the end ( defaults to ESearchDir::FromStart )
+		 * @return a locator which uses the specified root locator and a text string to discover appropriate elements
+		 */
+		static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Contains(
+			const FElementLocatorRef& RootLocator,
+			const FString& Value,
+			ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
+			ESearchDir::Type SearchDir = ESearchDir::FromStart
+		);
+
+		/**
+		 * Creates a new element locator that limits the elements discovered by the root locator provided to the function
+		 * to those containing the specified text.
+		 *
+		 * @param RootLocator - The reference to the element locator where the search will be started from
+		 * @param Value - The text of the element to find
+		 * @param SearchCase - Indicates whether the search is case sensitive or not ( defaults to ESearchCase::CaseSensitive )
+		 * @return a locator which uses the specified root locator and a text string to discover appropriate elements
+		 */
+		static TSharedRef<IElementLocator, ESPMode::ThreadSafe> Equals(
+			const FElementLocatorRef& RootLocator,
+			const FString& Value,
+			ESearchCase::Type SearchCase = ESearchCase::CaseSensitive
+		);
+	};
 };

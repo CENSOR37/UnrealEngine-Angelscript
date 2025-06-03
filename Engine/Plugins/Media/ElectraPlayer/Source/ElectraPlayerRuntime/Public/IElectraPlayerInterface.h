@@ -12,6 +12,8 @@
 #include "IElectraPlayerDataCache.h"
 #include "MediaStreamMetadata.h"
 
+#define UE_API ELECTRAPLAYERRUNTIME_API
+
 class FVideoDecoderOutput;
 using FVideoDecoderOutputPtr = TSharedPtr<FVideoDecoderOutput, ESPMode::ThreadSafe>;
 class IAudioDecoderOutput;
@@ -42,9 +44,7 @@ public:
 		PlayListData,
 		LicenseKeyData,
 		PlaystartPosFromSeekPositions,
-		MediaMetadataUpdate,
-		CustomAnalyticsMetric,
-		Android_VideoSurface,
+		CustomAnalyticsMetric
 	};
 	virtual Electra::FVariantValue QueryOptions(EOptionType Type, const Electra::FVariantValue& Param = Electra::FVariantValue()) = 0;
 
@@ -59,6 +59,7 @@ public:
 	enum class EPlayerEvent
 	{
 		MediaBuffering = 0,
+		MediaBufferingComplete,
 		MediaClosed,
 		MediaConnecting,
 		MediaOpened,
@@ -72,9 +73,6 @@ public:
 
 		Internal_Start,
 		Internal_PurgeVideoSamplesHint = Internal_Start,
-		Internal_ResetForDiscontinuity,
-		Internal_RenderClockStart,
-		Internal_RenderClockStop,
 		Internal_VideoSamplesAvailable,
 		Internal_VideoSamplesUnavailable,
 		Internal_AudioSamplesAvailable,
@@ -90,7 +88,6 @@ public:
 	virtual void PresentMetadataSample(const IMetaDataDecoderOutputPtr& InMetadataSample) = 0;
 	virtual bool CanReceiveVideoSamples(int32 NumFrames) = 0;
 	virtual bool CanReceiveAudioSamples(int32 NumFrames) = 0;
-	virtual void PrepareForDecoderShutdown() = 0;
 
 	virtual FString GetVideoAdapterName() const = 0;
 
@@ -161,13 +158,14 @@ public:
 	struct FStreamSelectionAttributes
 	{
 		TOptional<FString> Kind;
-		TOptional<FString> Language_ISO639;
+		TOptional<FString> Language_RFC4647;
 		TOptional<FString> Codec;
 		TOptional<int32> TrackIndexOverride;
 		void Reset()
 		{
 			Kind.Reset();
-			Language_ISO639.Reset();
+			Language_RFC4647.Reset();
+			Codec.Reset();
 			TrackIndexOverride.Reset();
 		}
 	};
@@ -265,14 +263,10 @@ public:
 	{
 		TOptional<int32> SequenceIndex;
 		TOptional<int32> StartingBitrate;
-		TOptional<bool> bOptimizeForScrubbing;
 	};
 
-	virtual bool Seek(const FTimespan& Time) = 0;
 	virtual bool Seek(const FTimespan& Time, const FSeekParam& Param) = 0;
 	virtual void SetFrameAccurateSeekMode(bool bEnableFrameAccuracy) = 0;
-
-	virtual void ModifyOptions(const Electra::FParamDict& InOptionsToSetOrChange, const Electra::FParamDict& InOptionsToClear) = 0;
 
 	struct FAudioTrackFormat
 	{
@@ -323,8 +317,6 @@ public:
 	virtual Electra::FVariantValue GetMediaInfo(FName InInfoName) const = 0;
 	virtual TSharedPtr<TMap<FString, TArray<TSharedPtr<Electra::IMediaStreamMetadata::IItem, ESPMode::ThreadSafe>>>, ESPMode::ThreadSafe> GetMediaMetadata() const = 0;
 
-	virtual void NotifyOfOptionChange() = 0;
-
 	struct FStreamBufferInfo
 	{
 		struct FTimeValue
@@ -364,18 +356,20 @@ public:
 	virtual void SetAsyncResourceReleaseNotification(IAsyncResourceReleaseNotifyContainer* AsyncResourceReleaseNotification) = 0;
 };
 
-class ELECTRAPLAYERRUNTIME_API FElectraPlayerRuntimeFactory
+class FElectraPlayerRuntimeFactory
 {
 public:
-	static IElectraPlayerInterface* CreatePlayer(const TSharedPtr<IElectraPlayerAdapterDelegate, ESPMode::ThreadSafe>& AdapterDelegate,
+	static UE_API IElectraPlayerInterface* CreatePlayer(const TSharedPtr<IElectraPlayerAdapterDelegate, ESPMode::ThreadSafe>& AdapterDelegate,
 												FElectraPlayerSendAnalyticMetricsDelegate& InSendAnalyticMetricsDelegate,
 												FElectraPlayerSendAnalyticMetricsPerMinuteDelegate& InSendAnalyticMetricsPerMinuteDelegate,
 												FElectraPlayerReportVideoStreamingErrorDelegate& InReportVideoStreamingErrorDelegate,
 												FElectraPlayerReportSubtitlesMetricsDelegate& InReportSubtitlesFileMetricsDelegate);
 };
 
-class ELECTRAPLAYERRUNTIME_API FElectraPlayerPlatform
+class FElectraPlayerPlatform
 {
 public:
-	static bool StartupPlatformResources(const Electra::FParamDict & Params = Electra::FParamDict());
+	static UE_API bool StartupPlatformResources(const Electra::FParamDict & Params = Electra::FParamDict());
 };
+
+#undef UE_API

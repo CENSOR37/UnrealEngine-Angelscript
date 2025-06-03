@@ -3,7 +3,7 @@
 #include "Hash/CityHash.h"
 #include "Containers/Map.h"
 #include "Net/Core/Trace/NetTrace.h"
-#include "HAL/CriticalSection.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/MemStack.h"
 #include "Misc/ScopeLock.h"
@@ -21,10 +21,11 @@ public:
 	bool CreatePersistentNetDebugName(const TCHAR* Name, uint32 Length, const FNetDebugName*& OutDebugName);
 
 	static FPersistentNetDebugNames& Get();
+	static void ResetNameIds();
 	static void TearDown();
 private:
 
-	FCriticalSection CriticalSection;
+	FTransactionallySafeCriticalSection CriticalSection;
 	TMap<uint64, const FNetDebugName*> PersistentNames;
 	FMemStackBase Allocator;
 	bool bIsInitialized;
@@ -50,6 +51,19 @@ FPersistentNetDebugNames& FPersistentNetDebugNames::Get()
 	return Singleton;
 }
 
+void FPersistentNetDebugNames::ResetNameIds()
+{
+	FPersistentNetDebugNames& Singleton = Get();
+	{
+		UE::TScopeLock Lock(Singleton.CriticalSection);
+
+		for (const auto& Iter : Singleton.PersistentNames)
+		{
+			Iter.Value->DebugNameId = 0;
+		}
+	}
+}
+
 void FPersistentNetDebugNames::TearDown()
 {
 	FPersistentNetDebugNames& Singleton = Get();	
@@ -66,7 +80,7 @@ bool FPersistentNetDebugNames::CreatePersistentNetDebugName(const TCHAR* Name, u
 	
 	FNetDebugName* PersistentName = nullptr;
 
-	FScopeLock Lock(&CriticalSection);
+	UE::TScopeLock Lock(CriticalSection);
 	const FNetDebugName** Entry = PersistentNames.Find(HashedName);
 	if (Entry)
 	{
@@ -99,6 +113,11 @@ const FNetDebugName* CreatePersistentNetDebugName(const TCHAR* Name, uint32 Name
 	FPersistentNetDebugNames::Get().CreatePersistentNetDebugName(Name, NameLen, DebugName);
 
 	return DebugName;
+}
+
+void ResetPersistentNetDebugNameIds()
+{
+	FPersistentNetDebugNames::Get().ResetNameIds();
 }
 
 }

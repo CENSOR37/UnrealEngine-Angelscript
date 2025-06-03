@@ -1,13 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Serialization/UnversionedPropertySerialization.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "Serialization/UnversionedPropertySerializationTest.h"
 #include "Hash/Blake3.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Misc/ScopeRWLock.h"
 #include "UObject/OverridableManager.h"
 #include "UObject/PropertyOptional.h"
+#include "UObject/RemoteObjectSerialization.h"
 #include "UObject/UnrealType.h"
 
 #if WITH_EDITORONLY_DATA
@@ -16,7 +17,10 @@
 #include "UObject/MetaData.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
+#include "UObject/PropertyStateTracking.h"
 #endif
+
+#include <atomic>
 
 // Caches a property array per UStruct to avoid link-walking and touching FProperty data.
 //
@@ -56,6 +60,9 @@ public:
 		, Offset(Property->GetOffset_ForInternal() + Property->GetElementSize() * InArrayIndex)
 		, bSerializeAsInteger(CanSerializeAsInteger(Property))
 		, bIsOptional(IsOptional(Property->GetClass()->GetCastFlags()))
+#if WITH_EDITORONLY_DATA
+		, bHasRequiredParam(Property->HasAnyPropertyFlags(CPF_RequiredParm))
+#endif
 		, IntType(GetIntType(Property->GetMinAlignment()))
 #else
 		, ArrayIndex(InArrayIndex)
@@ -171,6 +178,16 @@ public:
 	bool IsDefault(const uint8* Data, FDefaultStruct Defaults, uint32 PortFlags) const
 	{
 		return Property->Identical(GetValue(Data), GetDefaultValue(Defaults), PortFlags);
+	}
+
+
+	bool HasRequiredParam() const
+	{
+#if WITH_EDITORONLY_DATA && CACHE_UNVERSIONED_PROPERTY_SCHEMA
+		return bHasRequiredParam;
+#else
+		return Property->HasAnyPropertyFlags(CPF_RequiredParm);
+#endif
 	}
 
 private:
@@ -307,7 +324,10 @@ private:
 #if CACHE_UNVERSIONED_PROPERTY_SCHEMA
 	uint32 Offset;
 	bool bSerializeAsInteger;
-	bool bIsOptional;
+	bool bIsOptional : 1;
+#if WITH_EDITORONLY_DATA
+	bool bHasRequiredParam : 1;
+#endif
 	EIntegerType IntType;
 	uint8 FastZeroIntNum;
 #else
@@ -389,21 +409,14 @@ struct FUnversionedStructSchema
 			Outermost = Outer;
 		}
 		// Append metadata properties of the struct since they influence builds.
-		// Skip this for the structs UPackage and UMetaData to avoid infinite recursion.
 		const TMap<FName, FString>* MetaData = nullptr;
-		if (Struct != UPackage::StaticClass() && Struct != UMetaData::StaticClass())
+		if (Struct != UPackage::StaticClass())
 		{
 			if (const UPackage* Package = Cast<UPackage>(Outermost))
 			{
 				// Package is const, but there is no const accessor for GetMetaData, so we const-cast it.
-				// Avoid calling GetMetaData if the metadata does not already exist, so that we do not
-				// create the metadata on the const object. 
-				if (Package->HasMetaData())
-				{
-					const UMetaData* MetaDataObject = const_cast<UPackage*>(Package)->GetMetaData();
-					check(MetaDataObject);
-					MetaData = MetaDataObject->GetMapForObject(Struct);
-				}
+				FMetaData& MetaDataObject = const_cast<UPackage*>(Package)->GetMetaData();
+				MetaData = MetaDataObject.GetMapForObject(Struct);
 			}
 		}
 		if (MetaData)
@@ -435,7 +448,7 @@ struct FUnversionedStructSchema
 #endif
 };
 
-static const FUnversionedStructSchema*& GetUnversionedSchema(const UStruct* Struct, bool bSkipEditorOnly)
+static std::atomic<const FUnversionedStructSchema*>& GetUnversionedSchema(const UStruct* Struct, bool bSkipEditorOnly)
 {
 #if WITH_EDITORONLY_DATA
 	return bSkipEditorOnly ? Struct->UnversionedGameSchema : Struct->UnversionedEditorSchema;
@@ -446,25 +459,43 @@ static const FUnversionedStructSchema*& GetUnversionedSchema(const UStruct* Stru
 
 const FUnversionedStructSchema& GetOrCreateUnversionedSchema(const UStruct* Struct, bool bSkipEditorOnly)
 {
-	if (const FUnversionedStructSchema* ExistingSchema = GetUnversionedSchema(Struct, bSkipEditorOnly))
+	std::atomic<const FUnversionedStructSchema*>* ExistingSchemaPtr = &GetUnversionedSchema(Struct, bSkipEditorOnly);
+	if (const FUnversionedStructSchema* ExistingSchema = ExistingSchemaPtr->load(std::memory_order_acquire))
 	{
 		return *ExistingSchema;
 	}
 
 	FUnversionedStructSchema* CreatedSchema = FUnversionedStructSchema::Create(Struct, bSkipEditorOnly);
 
-	// AutoRTFM cannot undo atomic swaps, so skip the caching if called from a transaction.
-	if (!AutoRTFM::IsClosed())
+	auto DedupSchema = [ExistingSchemaPtr, CreatedSchema]() -> const FUnversionedStructSchema*
 	{
-		void** CachedSchemaPtr = reinterpret_cast<void**>(const_cast<FUnversionedStructSchema**>(&GetUnversionedSchema(Struct, bSkipEditorOnly)));
-		if (const FUnversionedStructSchema* ExistingSchema = reinterpret_cast<const FUnversionedStructSchema*>(FPlatformAtomics::InterlockedCompareExchangePointer(CachedSchemaPtr, CreatedSchema, nullptr)))
+		const FUnversionedStructSchema* ExistingSchema = nullptr;
+		if (!ExistingSchemaPtr->compare_exchange_strong(ExistingSchema, CreatedSchema, std::memory_order_acq_rel, std::memory_order_acquire))
 		{
 			FUnversionedStructSchema::Delete(CreatedSchema);
-			return *ExistingSchema;
+			check(ExistingSchema);
+			return ExistingSchema;
 		}
+		return CreatedSchema;
+	};
+
+	if (AutoRTFM::IsClosed())
+	{
+		// AutoRTFM cannot undo atomic swaps, so skip the caching if called from a transaction.
+		// and get back to try to do the CAS on commit. 
+		// This implies that we might destroy the CreatedSchema that got used during the transaction
+		// but as long as nothing holds a pointer to it, all should be fine. If not, ASAN will catch it.
+		// OnCommit -> Dedup created schema using CAS.
+		// OnAbort  -> Created schema should get deleted.
+		// So we should not have any leaks remaining in any scenarios.
+		// We also assume that GC doesn't run during transactions and that the UStruct will remain valid until the commit.
+		AutoRTFM::OnCommit([DedupSchema]() { DedupSchema(); });
+
+		// For now return our created schema and we'll dedup it on commit.
+		return *CreatedSchema;
 	}
 
-	return *CreatedSchema;
+	return *DedupSchema();
 }
 
 using FUnversionedSchemaIterator = const FUnversionedPropertySerializer*;
@@ -756,7 +787,9 @@ public:
 
 		FUnversionedPropertySerializer GetSerializer() const
 		{
+#if DO_CHECK || USING_CODE_ANALYSIS
 			check(SchemaIt != SchemaEnd);
+#endif
 			return *SchemaIt;
 		}
 
@@ -911,10 +944,10 @@ bool CanUseUnversionedPropertySerialization(const ITargetPlatform* Target)
 void DestroyUnversionedSchema(const UStruct* Struct)
 {
 #if CACHE_UNVERSIONED_PROPERTY_SCHEMA
-	FUnversionedStructSchema::Delete(const_cast<FUnversionedStructSchema*>(Struct->UnversionedGameSchema));
+	FUnversionedStructSchema::Delete(const_cast<FUnversionedStructSchema*>(Struct->UnversionedGameSchema.load(std::memory_order_acquire)));
 	Struct->UnversionedGameSchema = nullptr;
 #if WITH_EDITORONLY_DATA
-	FUnversionedStructSchema::Delete(const_cast<FUnversionedStructSchema*>(Struct->UnversionedEditorSchema));
+	FUnversionedStructSchema::Delete(const_cast<FUnversionedStructSchema*>(Struct->UnversionedEditorSchema.load(std::memory_order_acquire)));
 	Struct->UnversionedEditorSchema = nullptr;
 #endif
 #endif
@@ -946,14 +979,32 @@ void SerializeUnversionedProperties(const UStruct* Struct, FStructuredArchive::F
 			{
 				FDefaultStruct Defaults(DefaultsData, DefaultsStruct);
 
+#if WITH_EDITORONLY_DATA
+				bool bTrackInitializedProperties = false;
+
+				// We cannot mark all properties as initialized when loading 'dense' property values.
+				if (UnderlyingArchive.DoDelta() && !UnderlyingArchive.IsTransacting())
+				{
+					bTrackInitializedProperties = UE::FInitializedPropertyValueState(Struct, Data).IsTracking();
+				}
+#endif
+
 				FStructuredArchive::FStream ValueStream = StructRecord.EnterStream(TEXT("Values"));
 				for (FUnversionedHeader::FIterator It(Header, Schema); It; It.Next())
 				{
 					if (It.IsNonZero())
 					{
-#if WITH_EDITOR // Skip this scope to save time in the runtime; it is only needed for reference collection in editor
+#if WITH_EDITOR || UE_WITH_REMOTEOBJECTARCHIVE_DEBUGGING// Skip this scope to save time in the runtime; it is only needed for reference collection in editor
 						FSerializedPropertyScope SerializedProperty(UnderlyingArchive, It.GetSerializer().GetProperty());
 #endif
+
+#if WITH_EDITORONLY_DATA
+						if (bTrackInitializedProperties && It.GetSerializer().HasRequiredParam())
+						{
+							UE::FInitializedPropertyValueState(Struct, Data).Set(It.GetSerializer().GetProperty());
+						}
+#endif
+
 						It.GetSerializer().Serialize(ValueStream.EnterElement(), Data, Defaults);
 					}
 					else

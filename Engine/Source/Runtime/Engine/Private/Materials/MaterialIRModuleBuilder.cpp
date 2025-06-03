@@ -4,6 +4,7 @@
 
 #if WITH_EDITOR
 
+#include "Materials/MaterialIRValueAnalyzer.h"
 #include "Materials/MaterialIRModule.h"
 #include "Materials/MaterialIRDebug.h"
 #include "Materials/MaterialIR.h"
@@ -15,21 +16,30 @@
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/Material.h"
+#include "MaterialDomain.h"
 #include "MaterialExpressionIO.h"
 #include "MaterialShared.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialInsights.h"
-#include "Async/ParallelFor.h"
 #include "Engine/Texture.h"
-namespace MIR = UE::MIR;
+#include "Misc/FileHelper.h"
+
+static TAutoConsoleVariable<int32> CVarMaterialIRDebugDumpLevel(
+	TEXT("r.Material.Translator.DebugDump"),
+	0,
+	TEXT("Whether the material translator should dump debug information about the translated module IR.\n")
+	TEXT("0 (Default): No debug dump generated.\n")
+	TEXT("1: Dump the material IR instructions to readable a human readable textual representation (to '{SavedDir}/Materials/IRDump.txt').\n")
+	TEXT("2: Everything above, plus dump the 'Uses' graph in Graphviz Dot syntax (to '{SavedDir}/Materials/IRDumpUseGraph.dot').\n"),
+	ECVF_RenderThreadSafe);
 
 struct FAnalysisContext
 {
 	UMaterialExpressionMaterialFunctionCall* Call{};
 	TSet<UMaterialExpression*> BuiltExpressions{};
 	TArray<UMaterialExpression*> ExpressionStack{};
-	TMap<const FExpressionInput*, UE::MIR::FValue*> InputValues;
-	TMap<const FExpressionOutput*, UE::MIR::FValue*> OutputValues;
+	TMap<const FExpressionInput*, MIR::FValue*> InputValues;
+	TMap<const FExpressionOutput*, MIR::FValue*> OutputValues;
 
 	MIR::FValue* GetInputValue(const FExpressionInput* Input)
 	{
@@ -60,7 +70,7 @@ struct FMaterialIRModuleBuilderImpl
 	FMaterialIRModule* Module;
 	MIR::FEmitter* Emitter;
 	TArray<FAnalysisContext> AnalysisContextStack;
-	TArray<MIR::FInstruction*> InstructionStack{};
+	FMaterialIRValueAnalyzer ValueAnalyzer;
 
 	void Step_Initialize()
 	{
@@ -73,26 +83,39 @@ struct FMaterialIRModuleBuilderImpl
 
 	void Step_GenerateOutputInstructions()
 	{
-		// Prepare the array of FSetMaterialOutputInstr outputs from the material attributes inputs.
-		FMaterialInputDescription Input;
-		for (int32 Index = 0; UE::MIR::Internal::NextMaterialAttributeInput(Builder->Material, Index, Input); ++Index)
+		// The normal input is read back from the value set in the material attribute.
+		// For this reason, the normal attribute is evaluated and set first, ensuring that
+		// other inputs can read its value.
+		PrepareSingleMaterialAttribute(MP_Normal);
+
+		// Then prepare all the other material attributes.
+		for (int32 Index = 0; MIR::Internal::NextMaterialAttributeInput(Builder->Material, Index); ++Index)
 		{
-			EMaterialProperty Property = (EMaterialProperty)Index;
+			if (Index != MP_Normal)
+			{
+				PrepareSingleMaterialAttribute((EMaterialProperty)Index);
+			}
+		}
+	}
 
-			MIR::FSetMaterialOutput* Output = Emitter->EmitSetMaterialOutput(Property, nullptr);
+	void PrepareSingleMaterialAttribute(EMaterialProperty Property)
+	{
+		FMaterialInputDescription Input;
+		Builder->Material->GetExpressionInputDescription(Property, Input);
 
-			if (Input.bUseConstant)
-			{
-				Output->Arg = Emitter->EmitConstantFromShaderValue(Input.ConstantValue);
-			}
-			else if (!Input.Input->IsConnected())
-			{
-				Output->Arg = UE::MIR::Internal::CreateMaterialAttributeDefaultValue(*Emitter, Builder->Material, Property);
-			}
-			else
-			{
-				AnalysisContextStack.Last().ExpressionStack.Add(Input.Input->Expression);
-			}
+		MIR::FSetMaterialOutput* Output = Emitter->SetMaterialOutput(Property, nullptr);
+
+		if (Input.bUseConstant)
+		{
+			Output->Arg = Emitter->ConstantFromShaderValue(Input.ConstantValue);
+		}
+		else if (!Input.Input->IsConnected())
+		{
+			Output->Arg = MIR::Internal::CreateMaterialAttributeDefaultValue(*Emitter, Builder->Material, Property);
+		}
+		else
+		{
+			AnalysisContextStack.Last().ExpressionStack.Add(Input.Input->Expression);
 		}
 	}
 
@@ -150,7 +173,8 @@ struct FMaterialIRModuleBuilderImpl
 		}
 
 		// If on top of the stack there's a different expression, we have a dependency to analyze first.
-		if (CurrContext.ExpressionStack.Last() != Emitter->Expression) {
+		if (CurrContext.ExpressionStack.Last() != Emitter->Expression)
+		{
 			return;
 		}
 
@@ -161,17 +185,16 @@ struct FMaterialIRModuleBuilderImpl
 		// Flow the value into this expression's inputs from their connected outputs.
 		for (FExpressionInputIterator It{ Emitter->Expression}; It; ++It)
 		{
-			FExpressionOutput* ConnectedOutput = It->GetConnectedOutput();
-			if (!ConnectedOutput)
-			{
-				break;
-			}
-
 			// Fetch the value flowing through connected output.
-			if (MIR::FValue** ValuePtr = CurrContext.OutputValues.Find(ConnectedOutput))
+			FExpressionOutput* ConnectedOutput = It->GetConnectedOutput();
+			if (ConnectedOutput)
 			{
-				// ...and flow it into this input.
-				CurrContext.InputValues.Add(It.Input, *ValuePtr);
+				MIR::FValue** ValuePtr = CurrContext.OutputValues.Find(ConnectedOutput);
+				if (ValuePtr)
+				{
+					// ...and flow it into this input.
+					CurrContext.InputValues.Add(It.Input, *ValuePtr);
+				}
 			}
 		}
 
@@ -180,10 +203,8 @@ struct FMaterialIRModuleBuilderImpl
 			// Function calls are handled internally as they manipulate the analysis context stack.
 			PushFunctionCall(Call);
 		}
-		else if (!Cast<UMaterialExpressionFunctionOutput>(Emitter->Expression))
+		else
 		{
-			// Ignore UMaterialExpressionFunctionOutputs as they're handled by PopFunctionCall().
-
 			// Invoke the expression build function. This will perform semantic analysis, error reporting and
 			// emit IR values for its outputs (which will flow into connected expressions inputs).
 			Emitter->Expression->Build(*Emitter);
@@ -203,16 +224,16 @@ struct FMaterialIRModuleBuilderImpl
 		for (int i = 0; i < Call->FunctionInputs.Num(); ++i)
 		{
 			FFunctionExpressionInput& FunctionInput = Call->FunctionInputs[i];
-			MIR::FValue* Value = Emitter->Get(Call->GetInput(i));
+			MIR::FValue* Value = Emitter->Input(Call->GetInput(i));
 			if (Value)
 			{
-				MIR::FTypePtr Type = MIR::FType::FromMaterialValueType((EMaterialValueType)FunctionInput.ExpressionInput->GetInputType(0));
-				CallInputValues[i] = Emitter->EmitConstruct(Type, Value);
+				const MIR::FType* Type = MIR::FType::FromMaterialValueType(FunctionInput.ExpressionInput->GetInputValueType(0));
+				CallInputValues[i] = Emitter->Cast(Value, Type);
 			}
 		}
 
 		// If some error occurred (e.g. some function input wasn't linked in) early out.
-		if (Emitter->IsInvalid())
+		if (Emitter->CurrentExpressionHasErrors())
 		{
 			return;
 		}
@@ -260,13 +281,13 @@ struct FMaterialIRModuleBuilderImpl
 			FFunctionExpressionOutput& FunctionOutput = Call->FunctionOutputs[i];
 
 			// Get the value flowing into the function output inside the function in the current context.
-			MIR::FValue* Value = Emitter->Get(FunctionOutput.ExpressionOutput->GetInput(0));
+			MIR::FValue* Value = Emitter->Input(FunctionOutput.ExpressionOutput->GetInput(0));
 
 			// Get the function output type.
-			MIR::FTypePtr OutputType = MIR::FType::FromMaterialValueType((EMaterialValueType)FunctionOutput.ExpressionOutput->GetOutputType(0));
+			const MIR::FType* OutputType = MIR::FType::FromMaterialValueType(FunctionOutput.ExpressionOutput->GetOutputValueType(0));
 
-			// Cast the value to the expected output type. This may fail (value will be null). 
-			Value = Emitter->EmitConstruct(OutputType, Value);
+			// Cast the value to the expected output type. This may fail (value will be poison). 
+			Value = Emitter->Cast(Value, OutputType);
 
 			// And flow it to the relative function *call* output in the parent context.
 			ParentContext.SetOutputValue(Call->GetOutput(i), Value);
@@ -283,24 +304,25 @@ struct FMaterialIRModuleBuilderImpl
 	{
 		FAnalysisContext& Context = AnalysisContextStack.Last();
 
-		for (MIR::FSetMaterialOutput* Output : Module->Outputs)
+		for (uint32 StageIndex = 0; StageIndex < MIR::NumStages; ++StageIndex)
 		{
-			FMaterialInputDescription Input;
-			ensure(Builder->Material->GetExpressionInputDescription(Output->Property, Input));
-
-			if (!Output->Arg)
+			for (MIR::FSetMaterialOutput* Output : Module->Outputs[StageIndex])
 			{
-				MIR::FValue** ValuePtr = Context.OutputValues.Find(Input.Input->GetConnectedOutput());
-				check(ValuePtr && *ValuePtr);
+				FMaterialInputDescription Input;
+				ensure(Builder->Material->GetExpressionInputDescription(Output->Property, Input));
 
-				MIR::Internal::SetInputValue(this, Input.Input, *ValuePtr);
+				if (!Output->Arg)
+				{
+					MIR::FValue** ValuePtr = Context.OutputValues.Find(Input.Input->GetConnectedOutput());
+					check(ValuePtr && *ValuePtr);
 
-				MIR::FTypePtr OutputArgType = MIR::FType::FromShaderType(Input.Type);
-				Output->Arg = Emitter->EmitConstruct(OutputArgType, *ValuePtr);
-			}
+					MIR::Internal::BindValueToExpressionInput(this, Input.Input, *ValuePtr);
 
-			if (Builder->TargetInsight)
-			{
+					const MIR::FType* OutputArgType = MIR::FType::FromShaderType(Input.Type);
+					Output->Arg = Emitter->Cast(*ValuePtr, OutputArgType);
+				}
+
+				// Push this connection insight
 				check(Output->Arg);
 				PushConnectionInsight(Builder->Material, (int)Output->Property, Input.Input->Expression, Input.Input->OutputIndex, Output->Arg->Type);
 			}
@@ -309,124 +331,181 @@ struct FMaterialIRModuleBuilderImpl
 
 	void Step_AnalyzeIRGraph()
 	{
-		InstructionStack.Reserve(64);
+		TArray<MIR::FValue*> ValueStack{};
 
-		for (MIR::FSetMaterialOutput* Output : Module->Outputs)
+		for (uint32 StageIndex = 0; StageIndex < MIR::NumStages; ++StageIndex)
 		{
-			InstructionStack.Push(Output);
-		}
+			MIR::EStage CurrentStage = (MIR::EStage)StageIndex;
 
-		while (!InstructionStack.IsEmpty())
-		{
-			MIR::FValue* Instr = InstructionStack.Pop();
-			for (MIR::FValue* UseValue : Instr->GetUses())
+			// Clear the value stack but preserve its allocated memory.
+			ValueStack.Empty(ValueStack.Max());
+
+			// Push each output in the current stage to the value stack.
+			for (MIR::FSetMaterialOutput* Output : Module->Outputs[StageIndex])
 			{
-				if (UseValue && !(UseValue->Flags & MIR::VF_ValueAnalyzed))
+				ValueStack.Push(Output);
+			}
+
+			// Process until the value stack is empty.
+			while (!ValueStack.IsEmpty())
+			{
+				MIR::FValue* Value = ValueStack.Last();
+				
+				// Module building should have interrupted before if poison values were generated.
+				check(!Value->IsPoison());
+
+				// If this instruction has already been analyzed for this stage, nothing else is left to do for it. Continue.
+				if (Value->IsAnalyzed(CurrentStage))
 				{
-					UseValue->SetFlags(MIR::VF_ValueAnalyzed);
-					AnalyzeValue(UseValue);
+					ValueStack.Pop();
+					continue;
 				}
 
-				MIR::FInstruction* Use = UseValue->AsInstruction();
-				if (!Use)
+				// Before analyzing this value, make sure all used values are analyzed first.
+				for (MIR::FValue* Use : Value->GetUsesForStage(CurrentStage))
+				{
+					if (Use && !Use->IsAnalyzed(CurrentStage))
+					{
+						ValueStack.Push(Use);
+					}
+				}
+
+				// If any other value has been pushed to the stack, it means we have a dependency to analyze first.
+				if (ValueStack.Last() != Value)
 				{
 					continue;
 				}
 
-				Use->NumUsers += 1;
+				// All dependencies of this value has been analyzed, we can proceed analyzing this value now.
+				ValueStack.Pop();
 
-				if (!(Use->Flags & MIR::VF_InstructionAnalyzed))
+				// Go through each use instruction and increment its counter of users (this instruction).
+				for (MIR::FValue* Use : Value->GetUsesForStage(CurrentStage))
 				{
-					Use->SetFlags(MIR::VF_InstructionAnalyzed);
-					InstructionStack.Push(Use);
+					// If this used value is an instruction, update its counter of users (in current stage).
+					if (MIR::FInstruction* UseInstr = MIR::AsInstruction(Use))
+					{
+						UseInstr->NumUsers[StageIndex] += 1;
+					}
 				}
+
+				// If this is the first time this value is analyzed, let the analyzer process it.
+				// Note that individual value processing is independent from the stage it runs on so we can perform it only once.
+				if ((Value->Flags & MIR::EValueFlags::AnalyzedInAnyStageMask) == MIR::EValueFlags::None)
+				{
+					ValueAnalyzer.Analyze(Value);
+				}
+
+				ValueAnalyzer.PropagateStateInStage(Value, CurrentStage);
+
+				// Mark the used instruction as analyzed for this stage.
+				Value->Flags |= MIR::EValueFlags(1 << StageIndex);
 			}
 		}
 	}
 
-	void AnalyzeValue(MIR::FValue* Value)
+	void Step_ConsolidateEnvironmentDefines()
 	{
-		if (auto ExternalInput = Value->As<MIR::FExternalInput>())
+		// Keep defines if a combined condition is met. Otherwise, remove them from the environemnt defines set.
+		auto KeepDefineConditionally = [this](FName Name, bool bConditionToKeepDefine) -> void
+			{
+				if (!bConditionToKeepDefine)
+				{
+					ValueAnalyzer.EnvironmentDefines.Remove(Name);
+				}
+			};
+
+		KeepDefineConditionally(TEXT("USES_PER_INSTANCE_CUSTOM_DATA"), ValueAnalyzer.Material->bUsedWithInstancedStaticMeshes);
+		KeepDefineConditionally(TEXT("NEEDS_PER_INSTANCE_RANDOM_PS"), ValueAnalyzer.Material->bUsedWithInstancedStaticMeshes);
+		KeepDefineConditionally(TEXT("USES_PER_INSTANCE_FADE_AMOUNT"), ValueAnalyzer.Material->bUsedWithInstancedStaticMeshes);
+
+		// Move final environemnt defines from analyzer into output module
+		Module->EnvironmentDefines = MoveTemp(ValueAnalyzer.EnvironmentDefines);
+	}
+
+	void Step_AnalyzeBuiltinDefines()
+	{
+		// Match various defines against the material configuration
+		if (Module->EnvironmentDefines.Contains(TEXT("MIR.SceneDepth")))
 		{
-			Module->Statistics.ExternalInputUsedMask[SF_Vertex][(int)ExternalInput->Id] = true;
-			Module->Statistics.ExternalInputUsedMask[SF_Pixel][(int)ExternalInput->Id] = true;
+			if (ValueAnalyzer.Material->MaterialDomain != MD_PostProcess && !IsTranslucentBlendMode(ValueAnalyzer.Material->BlendMode))
+			{
+				Module->AddError(nullptr, TEXT("Only transparent or postprocess materials can read from scene depth."));
+			}
 		}
-		else if (auto TextureSample = Value->As<MIR::FTextureSample>())
+
+		// Remove all environment defines that have the "MIR." prefix as they are not meant to propagate into the set of compiler environment defines.
+		TCHAR DefineMIRPrefix[5] = {};
+		for (auto Iter = Module->EnvironmentDefines.CreateIterator(); Iter; ++Iter)
 		{
-			EMaterialTextureParameterType ParamType = MIR::Internal::TextureMaterialValueTypeToParameterType(TextureSample->Texture->GetMaterialType());
-
-			FMaterialTextureParameterInfo ParamInfo{};
-			ParamInfo.ParameterInfo = { "", EMaterialParameterAssociation::GlobalParameter, INDEX_NONE };
-			ParamInfo.SamplerSource = SSM_FromTextureAsset; // TODO - Is this needed?
-
-			ParamInfo.TextureIndex = Builder->Material->GetReferencedTextures().Find(TextureSample->Texture);
-			check(ParamInfo.TextureIndex != INDEX_NONE);
-
-			TextureSample->TextureParameterIndex = Module->CompilationOutput.UniformExpressionSet.FindOrAddTextureParameter(ParamType, ParamInfo);
+			Iter->ToStringTruncate(DefineMIRPrefix, UE_ARRAY_COUNT(DefineMIRPrefix));
+			if (FCString::Strncmp(DefineMIRPrefix, TEXT("MIR."), UE_ARRAY_COUNT(DefineMIRPrefix)) == 0)
+			{
+				Iter.RemoveCurrent();
+			}
 		}
 	}
 
-	void Step_PopulateBlocks()
+	void Step_LinkInstructions()
 	{
-		// This function walks the instruction graph and puts each instruction into the inner most possible block.
-		InstructionStack.Empty(InstructionStack.Max());
+		TArray<MIR::FInstruction*> InstructionStack{};
 
-		for (MIR::FSetMaterialOutput* Output : Module->Outputs)
+		for (uint32 StageIndex = 0; StageIndex < MIR::NumStages; ++StageIndex)
 		{
-			Output->Block = Module->RootBlock;
-			InstructionStack.Add(Output);
-		}
+			// This function walks the instruction graph and puts each instruction into the inner most possible block.
+			InstructionStack.Empty(InstructionStack.Max());
 
-		while (!InstructionStack.IsEmpty())
-		{
-			MIR::FInstruction* Instr = InstructionStack.Pop();
-			if (MIR::FSetMaterialOutput* Output = Instr->As<MIR::FSetMaterialOutput>())
+			// Initialize each output's block in this stage and add it to the instruction stack.
+			for (MIR::FSetMaterialOutput* Output : Module->Outputs[StageIndex])
 			{
-				if (Output->Property == EMaterialProperty::MP_BaseColor)
-				{
-					static int l = 0;
-					++l;
-				}
+				Output->Block[StageIndex] = Module->RootBlock[StageIndex];
+
+				InstructionStack.Add(Output);
 			}
 
-			// Push the instruction to its block in reverse order (push front)
-			Instr->Next = Instr->Block->Instructions;
-			Instr->Block->Instructions = Instr;
-
-			TArrayView<MIR::FValue*> Uses = Instr->GetUses();
-			for (int32 UseIndex = 0; UseIndex < Uses.Num(); ++UseIndex)
+			while (!InstructionStack.IsEmpty())
 			{
-				MIR::FValue* Use = Uses[UseIndex];
-				MIR::FInstruction* UseInstr = Use->AsInstruction();
-				if (!UseInstr)
+				MIR::FInstruction* Instr = InstructionStack.Pop();
+
+				// Push the instruction to its block in reverse order (push front)
+				Instr->Next[StageIndex] = Instr->Block[StageIndex] ->Instructions;
+				Instr->Block[StageIndex]->Instructions = Instr;
+
+				TConstArrayView<MIR::FValue*> Uses = Instr->GetUsesForStage((MIR::EStage)StageIndex);
+				for (int32 UseIndex = 0; UseIndex < Uses.Num(); ++UseIndex)
 				{
-					continue;
-				}
+					MIR::FValue* Use = Uses[UseIndex];
+					MIR::FInstruction* UseInstr = MIR::AsInstruction(Use);
+					if (!UseInstr)
+					{
+						continue;
+					}
 
-				// Get the block into which the dependency instruction should go.
-				MIR::FBlock* TargetBlock = Instr->GetDesiredBlockForUse(UseIndex);
+					// Get the block into which the dependency instruction should go.
+					MIR::FBlock* TargetBlock = Instr->GetDesiredBlockForUse((MIR::EStage)StageIndex, UseIndex);
 
-				// Update dependency's block to be a child of current instruction's block.
-				if (TargetBlock != Instr->Block)
-				{
-					TargetBlock->Parent = Instr->Block;
-					TargetBlock->Level = Instr->Block->Level + 1;
-				}
+					// Update dependency's block to be a child of current instruction's block.
+					if (TargetBlock != Instr->Block[StageIndex])
+					{
+						TargetBlock->Parent = Instr->Block[StageIndex];
+						TargetBlock->Level = Instr->Block[StageIndex]->Level + 1;
+					}
 
-				// Set the dependency's block to the common block betwen its current block and this one.
-				UseInstr->Block = UseInstr->Block
-					? UseInstr->Block->FindCommonParentWith(TargetBlock)
-					: TargetBlock;
+					// Set the dependency's block to the common block betwen its current block and this one.
+					UseInstr->Block[StageIndex] = UseInstr->Block[StageIndex]
+						? UseInstr->Block[StageIndex]->FindCommonParentWith(TargetBlock)
+						: TargetBlock;
 
-				// Increase the number of times this dependency instruction has been considered.
-				// When all of its users have processed, we can carry on visiting this instruction.
-				++UseInstr->NumProcessedUsers;
-				check(UseInstr->NumProcessedUsers <= UseInstr->NumUsers);
+					// Increase the number of times this dependency instruction has been considered.
+					// When all of its users have processed, we can carry on visiting this instruction.
+					++UseInstr->NumProcessedUsers[StageIndex];
+					check(UseInstr->NumProcessedUsers[StageIndex] <= UseInstr->NumUsers[StageIndex]);
 
-				// If all dependants have been processed, we can carry the processing from this dependency.
-				if (UseInstr->NumProcessedUsers == UseInstr->NumUsers)
-				{
-					InstructionStack.Push(UseInstr);
+					// If all dependants have been processed, we can carry the processing from this dependency.
+					if (UseInstr->NumProcessedUsers[StageIndex] == UseInstr->NumUsers[StageIndex])
+					{
+						InstructionStack.Push(UseInstr);
+					}
 				}
 			}
 		}
@@ -434,28 +513,16 @@ struct FMaterialIRModuleBuilderImpl
 
 	void Step_Finalize()
 	{
-		/* Produce the module statistics */
-		for (int TexCoordIndex = 0; TexCoordIndex < MIR::TexCoordMaxNum; ++TexCoordIndex)
-		{
-			MIR::EExternalInput TexCoordInput = MIR::TexCoordIndexToExternalInput(TexCoordIndex);
-			if (Module->Statistics.ExternalInputUsedMask[SF_Vertex][(int)TexCoordInput])
-			{
-				Module->Statistics.NumVertexTexCoords = TexCoordIndex + 1;
-			}
-			if (Module->Statistics.ExternalInputUsedMask[SF_Pixel][(int)TexCoordInput])
-			{
-				Module->Statistics.NumPixelTexCoords = TexCoordIndex + 1;
-			}
-		}
-
-		/* Configure the compilation output */
 		FMaterialCompilationOutput& CompilationOutput = Module->CompilationOutput;
 		CompilationOutput.NumUsedUVScalars = Module->Statistics.NumPixelTexCoords * 2;
 	}
+	
+	/* Other functions */
 
+	//
 	void AddExpressionConnectionInsights(UMaterialExpression* Expression)
 	{
-		if (!Builder->TargetInsight)
+		if (!Builder->TargetInsights)
 		{
 			return;
 		}
@@ -463,72 +530,100 @@ struct FMaterialIRModuleBuilderImpl
 		// Update expression inputs insight.
 		for (FExpressionInputIterator It{ Expression }; It; ++It)
 		{
-			if (!It->IsConnected())
+			if (MIR::FValue* Value = MIR::Internal::FetchValueFromExpressionInput(this, It.Input))
 			{
-				continue;
+				PushConnectionInsight(Expression, It.Index, It->Expression, It->OutputIndex, Value->Type);
 			}
-
-			MIR::FValue* Value = MIR::Internal::GetInputValue(this, It.Input);
-			PushConnectionInsight(Expression, It.Index, It->Expression, It->OutputIndex, Value ? Value->Type : nullptr);
 		}
 	}
 	
-	void PushConnectionInsight(const UObject* InputObject, int InputIndex, const UMaterialExpression* OutputExpression, int OutputIndex, MIR::FTypePtr Type)
+	//
+	void PushConnectionInsight(const UObject* InputObject, int InputIndex, const UMaterialExpression* OutputExpression, int OutputIndex, const MIR::FType* Type)
 	{
-		FMaterialInsights::FConnectionInsight Insight;
-		Insight.InputObject = InputObject,
-		Insight.OutputExpression = OutputExpression,
-		Insight.InputIndex = InputIndex,
-		Insight.OutputIndex = OutputIndex,
-		Insight.ValueType = Type ? Type->ToValueType() : UE::Shader::EValueType::Any,
+		if (!Builder->TargetInsights || !Type || Type->IsPoison())
+		{
+			return;
+		}
+
+		FMaterialInsights::FConnectionInsight Insight {
+			.InputObject = InputObject,
+			.OutputExpression = OutputExpression,
+			.InputIndex = InputIndex,
+			.OutputIndex = OutputIndex,
+			.ValueType = Type->ToValueType(),
+		};
 		
-		Builder->TargetInsight->ConnectionInsights.Push(Insight);
+		Builder->TargetInsights->ConnectionInsights.Push(Insight);
 	}
 };
 
 bool FMaterialIRModuleBuilder::Build(FMaterialIRModule* TargetModule)
 {
 	FMaterialIRModuleBuilderImpl Impl{ this, TargetModule };
-	
-	MIR::FEmitter Emitter{ &Impl, Material, TargetModule };
-	Impl.Emitter = &Emitter;
 
+	// Setup the emitter
+	MIR::FEmitter Emitter;
+	Emitter.BuilderImpl = &Impl;
+	Emitter.Material = Material;
+	Emitter.Module = TargetModule;
+	Emitter.StaticParameterSet = &StaticParameters;
+
+	// Setup the Builder implementation
+	Impl.Emitter = &Emitter;
+	Impl.ValueAnalyzer.Setup(Material, TargetModule, &TargetModule->CompilationOutput, TargetInsights);
+	
 	Impl.Step_Initialize();
 	Impl.Step_GenerateOutputInstructions();
 	Impl.Step_BuildMaterialExpressionsToIRGraph();
 
-	if (Impl.Emitter->IsInvalid())
+	if (!TargetModule->IsValid())
 	{
 		return false;
 	}
 
 	Impl.Step_FlowValuesIntoMaterialOutputs();
 	Impl.Step_AnalyzeIRGraph();
-	Impl.Step_PopulateBlocks();
+	Impl.Step_ConsolidateEnvironmentDefines();
+	Impl.Step_AnalyzeBuiltinDefines();
+	Impl.Step_LinkInstructions();
 	Impl.Step_Finalize();
 
-	UE::MIR::DebugDumpIRUseGraph(*TargetModule);
+	check(Material->MaterialInsight.IsValid());
+	Material->MaterialInsight.Get()->IRString = MIR::DebugDumpIR(Material->GetFullName(), *TargetModule);
 
-	return true;
+	// Dump debugging information if requested 
+	switch (CVarMaterialIRDebugDumpLevel.GetValueOnGameThread())
+	{
+		case 2: MIR::DebugDumpIRUseGraph(*TargetModule); // fallthrough
+		case 1:
+		{
+			// Save the dump to file
+			FString FilePath = FPaths::Combine(FPaths::ProjectSavedDir(), "Materials", TEXT("IRDump.txt"));
+			FFileHelper::SaveStringToFile(Material->MaterialInsight.Get()->IRString, *FilePath);
+			// fallthrough
+		}
+	}
+
+	return TargetModule->IsValid();
 }
 
-namespace UE::MIR::Internal {
+namespace MIR::Internal {
 
-FValue* GetInputValue(FMaterialIRModuleBuilderImpl* Builder, const FExpressionInput* Input)
+FValue* FetchValueFromExpressionInput(FMaterialIRModuleBuilderImpl* Builder, const FExpressionInput* Input)
 {
 	return Builder->AnalysisContextStack.Last().GetInputValue(Input);
 }
 
-void SetInputValue(FMaterialIRModuleBuilderImpl* Builder, const FExpressionInput* Input, FValue* Value)
+void BindValueToExpressionInput(FMaterialIRModuleBuilderImpl* Builder, const FExpressionInput* Input, FValue* Value)
 {
 	Builder->AnalysisContextStack.Last().SetInputValue(Input, Value);
 }
 
-void SetOutputValue(FMaterialIRModuleBuilderImpl* Builder, const FExpressionOutput* Output, FValue* Value)
+void BindValueToExpressionOutput(FMaterialIRModuleBuilderImpl* Builder, const FExpressionOutput* Output, FValue* Value)
 {
 	Builder->AnalysisContextStack.Last().SetOutputValue(Output, Value);
 }
 
-} // namespace UE::MIR::Internal
+} // namespace MIR::Internal
 
 #endif // #if WITH_EDITOR

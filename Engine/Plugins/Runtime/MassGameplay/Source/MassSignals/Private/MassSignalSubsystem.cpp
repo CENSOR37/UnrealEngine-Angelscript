@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MassSignalSubsystem.h"
+#include "MassEntityManager.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
 #include "MassSignalTypes.h"
@@ -15,6 +16,8 @@ void UMassSignalSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Super::Initialize(Collection);
 	CachedWorld = &GetWorldRef();
 	checkf(CachedWorld, TEXT("UMassSignalSubsystem instances are expected to always be tied to a valid UWorld instance"));
+
+	OverrideSubsystemTraits<UMassSignalSubsystem>(Collection);
 }
 
 void UMassSignalSubsystem::Deinitialize()
@@ -27,6 +30,8 @@ void UMassSignalSubsystem::Tick(float DeltaTime)
 {
 	CA_ASSUME(CachedWorld);
 	const double CurrentTime = CachedWorld->GetTimeSeconds();
+
+	UE_MT_SCOPED_WRITE_ACCESS(DelayedSignalsAccessDetector);
 
 	for (int i = 0; i < DelayedSignals.Num();)
 	{
@@ -76,6 +81,13 @@ void UMassSignalSubsystem::DelaySignalEntity(FName SignalName, const FMassEntity
 
 void UMassSignalSubsystem::DelaySignalEntities(FName SignalName, TConstArrayView<FMassEntityHandle> Entities, const float DelayInSeconds)
 {
+	// If you hit this ensure
+	// - With another thread trying to delay signal then you can use DelaySignalEntityDeferred/DelaySignalEntitiesDeferred
+	//   if you have access to a FMassExecutionContext.
+	// - With the game thread executing UMassSignalSubsystem::Tick then you need to reorganize your tasks to prevent senders from executing
+	//   at the same time as the subsystem tick.
+	UE_MT_SCOPED_WRITE_ACCESS(DelayedSignalsAccessDetector);
+
 	FDelayedSignal& DelayedSignal = DelayedSignals.Emplace_GetRef();
 	DelayedSignal.SignalName = SignalName;
 	DelayedSignal.Entities = Entities;
@@ -96,9 +108,9 @@ void UMassSignalSubsystem::SignalEntityDeferred(FMassExecutionContext& Context, 
 void UMassSignalSubsystem::SignalEntitiesDeferred(FMassExecutionContext& Context, FName SignalName, TConstArrayView<FMassEntityHandle> Entities)
 {
 	checkf(Entities.Num() > 0, TEXT("Expecting entities to signal"));
-	Context.Defer().PushCommand<FMassDeferredSetCommand>([SignalName, InEntities = TArray<FMassEntityHandle>(Entities)](const FMassEntityManager& System)
+	Context.Defer().PushCommand<FMassDeferredSetCommand>([SignalName, InEntities = TArray<FMassEntityHandle>(Entities)](const FMassEntityManager& InOutEntityManager)
 	{
-		UMassSignalSubsystem* SignalSubsystem = UWorld::GetSubsystem<UMassSignalSubsystem>(System.GetWorld());
+		UMassSignalSubsystem* SignalSubsystem = UWorld::GetSubsystem<UMassSignalSubsystem>(InOutEntityManager.GetWorld());
 		SignalSubsystem->SignalEntities(SignalName, InEntities);
 	});
 
@@ -115,9 +127,9 @@ void UMassSignalSubsystem::DelaySignalEntityDeferred(FMassExecutionContext& Cont
 void UMassSignalSubsystem::DelaySignalEntitiesDeferred(FMassExecutionContext& Context, FName SignalName, TConstArrayView<FMassEntityHandle> Entities, const float DelayInSeconds)
 {
 	checkf(Entities.Num() > 0, TEXT("Expecting entities to signal"));
-	Context.Defer().PushCommand<FMassDeferredSetCommand>([SignalName, InEntities = TArray<FMassEntityHandle>(Entities), DelayInSeconds](const FMassEntityManager& System)
+	Context.Defer().PushCommand<FMassDeferredSetCommand>([SignalName, InEntities = TArray<FMassEntityHandle>(Entities), DelayInSeconds](const FMassEntityManager& InOutEntityManager)
 	{
-		UMassSignalSubsystem* SignalSubsystem = UWorld::GetSubsystem<UMassSignalSubsystem>(System.GetWorld());
+		UMassSignalSubsystem* SignalSubsystem = UWorld::GetSubsystem<UMassSignalSubsystem>(InOutEntityManager.GetWorld());
 		SignalSubsystem->DelaySignalEntities(SignalName, InEntities, DelayInSeconds);
 	});
 

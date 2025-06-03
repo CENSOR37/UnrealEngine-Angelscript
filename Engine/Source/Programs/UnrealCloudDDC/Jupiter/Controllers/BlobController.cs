@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using EpicGames.AspNet;
 using EpicGames.Horde.Storage;
 using EpicGames.Serialization;
+using Jupiter.Common;
 using Jupiter.Common.Implementation;
 using Jupiter.Implementation;
 using Microsoft.AspNetCore.Authorization;
@@ -34,14 +35,16 @@ namespace Jupiter.Controllers
 		private readonly IRequestHelper _requestHelper;
 		private readonly BufferedPayloadFactory _bufferedPayloadFactory;
 		private readonly NginxRedirectHelper _nginxRedirectHelper;
+		private readonly INamespacePolicyResolver _namespacePolicyResolver;
 
-		public BlobsController(IBlobService storage, IDiagnosticContext diagnosticContext, IRequestHelper requestHelper, BufferedPayloadFactory bufferedPayloadFactory, NginxRedirectHelper nginxRedirectHelper)
+		public BlobsController(IBlobService storage, IDiagnosticContext diagnosticContext, IRequestHelper requestHelper, BufferedPayloadFactory bufferedPayloadFactory, NginxRedirectHelper nginxRedirectHelper, INamespacePolicyResolver namespacePolicyResolver)
 		{
 			_storage = storage;
 			_diagnosticContext = diagnosticContext;
 			_requestHelper = requestHelper;
 			_bufferedPayloadFactory = bufferedPayloadFactory;
 			_nginxRedirectHelper = nginxRedirectHelper;
+			_namespacePolicyResolver = namespacePolicyResolver;
 		}
 
 		[HttpGet("{ns}/{id}")]
@@ -50,6 +53,7 @@ namespace Jupiter.Controllers
 			[Required] NamespaceId ns,
 			[Required] BlobId id,
 			[FromQuery] List<string>? storageLayers = null,
+			[FromQuery] bool supportsRedirect = false,
 			[FromQuery] bool allowOndemandReplication = true)
 		{
 			ActionResult? result = await _requestHelper.HasAccessToNamespaceAsync(User, Request, ns, new[] { JupiterAclAction.ReadObject });
@@ -60,7 +64,7 @@ namespace Jupiter.Controllers
 
 			try
 			{
-				BlobContents blobContents = await GetImplAsync(ns, id, storageLayers, supportsRedirectUri: true, allowOndemandReplication: allowOndemandReplication);
+				BlobContents blobContents = await GetImplAsync(ns, id, storageLayers, supportsRedirectUri: supportsRedirect, allowOndemandReplication: allowOndemandReplication);
 
 				if (blobContents.RedirectUri != null)
 				{
@@ -160,7 +164,7 @@ namespace Jupiter.Controllers
 		{
 			try
 			{
-				return await _storage.GetObjectAsync(ns, blob, storageLayers, supportsRedirectUri, allowOndemandReplication, bucketHint: null);
+				return await _storage.GetObjectAsync(ns, blob, storageLayers, supportsRedirectUri: supportsRedirectUri, allowOndemandReplication: allowOndemandReplication, bucketHint: null);
 			}
 			catch (BlobNotFoundException)
 			{
@@ -190,15 +194,17 @@ namespace Jupiter.Controllers
 
 			try
 			{
-				Uri? uri = await _storage.MaybePutObjectWithRedirectAsync(ns, id, bucketHint: null, HttpContext.RequestAborted);
+				bool? bypassCache = _namespacePolicyResolver.GetPoliciesForNs(ns).BypassCacheOnWrite;
+
+				Uri? uri = await _storage.MaybePutObjectWithRedirectAsync(ns, id, bucketHint: null, cancellationToken: HttpContext.RequestAborted);
 				if (uri != null)
 				{
-					return Ok(new BlobUploadResponse(id.ToString(), uri));
+					return Ok(new BlobUploadUriResponse(id, uri));
 				}
-				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, HttpContext.RequestAborted);
+				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, "blob-put", HttpContext.RequestAborted);
 
-				BlobId identifier = await _storage.PutObjectAsync(ns, payload, id, bucketHint: null, HttpContext.RequestAborted);
-				return Ok(new BlobUploadResponse(identifier.ToString()));
+				BlobId identifier = await _storage.PutObjectAsync(ns, payload, id, bucketHint: null, bypassCache: bypassCache, cancellationToken: HttpContext.RequestAborted);
+				return Ok(new BlobUploadResponse(identifier));
 			}
 			catch (ResourceHasToManyRequestsException)
 			{
@@ -225,17 +231,15 @@ namespace Jupiter.Controllers
 			_diagnosticContext.Set("Content-Length", Request.ContentLength ?? -1);
 			try
 			{
-				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, HttpContext.RequestAborted);
+				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, "blob-post", HttpContext.RequestAborted);
+				bool? bypassCache = _namespacePolicyResolver.GetPoliciesForNs(ns).BypassCacheOnWrite;
 
 				await using Stream stream = payload.GetStream();
 
 				BlobId id = await BlobId.FromStreamAsync(stream, HttpContext.RequestAborted);
-				await _storage.PutObjectKnownHashAsync(ns, payload, id, bucketHint:null, HttpContext.RequestAborted);
+				await _storage.PutObjectKnownHashAsync(ns, payload, id, bucketHint: null, bypassCache: bypassCache, cancellationToken: HttpContext.RequestAborted);
 
-				return Ok(new
-				{
-					Identifier = id.ToString()
-				});
+				return Ok(new BlobUploadResponse(id));
 			}
 			catch (ClientSendSlowException e)
 			{
@@ -394,7 +398,7 @@ namespace Jupiter.Controllers
 							}
 
 							using MemoryBufferedPayload payload = new MemoryBufferedPayload(op.Content);
-							tasks[index] = _storage.PutObjectAsync(op.Namespace.Value, payload, op.Id, bucketHint: null, HttpContext.RequestAborted).ContinueWith((t, _) => (object?)t.Result, null, TaskScheduler.Current);
+							tasks[index] = _storage.PutObjectAsync(op.Namespace.Value, payload, op.Id, bucketHint: null, cancellationToken: HttpContext.RequestAborted).ContinueWith((t, _) => (object?)t.Result, null, TaskScheduler.Current);
 							break;
 						}
 					case BatchOp.Operation.DELETE:
@@ -420,19 +424,38 @@ namespace Jupiter.Controllers
 
 	public class BlobUploadResponse
 	{
-		public BlobUploadResponse(string identifier)
+		public BlobUploadResponse()
+		{
+			Identifier = null!;
+		}
+
+		public BlobUploadResponse(BlobId identifier)
 		{
 			Identifier = identifier;
 		}
 
-		public BlobUploadResponse(string identifier, Uri redirectUri)
+		[CbField("identifier")]
+		public BlobId Identifier { get; set; }
+	}
+
+	public class BlobUploadUriResponse
+	{
+		public BlobUploadUriResponse()
+		{
+			Identifier = null!;
+		}
+
+		public BlobUploadUriResponse(BlobId identifier, Uri redirectUri)
 		{
 			Identifier = identifier;
 			RedirectUri = redirectUri;
 		}
 
-		public string Identifier { get; set; }
-		public Uri? RedirectUri { get; set; }
+		[CbField("identifier")]
+		public BlobId Identifier { get; set; }
+
+		[CbField("redirectUri")]
+		public Uri? RedirectUri { get; set; } = null;
 	}
 
 	public class HeadMultipleResponse

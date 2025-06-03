@@ -11,6 +11,7 @@
 #include "Animation/AnimInstance.h"
 #include "RenderingThread.h"
 #include "RenderGraphBuilder.h"
+#include "DrawDebugHelpers.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MLDeformerModelInstance)
 
@@ -19,6 +20,149 @@ CSV_DEFINE_CATEGORY_MODULE(MLDEFORMERFRAMEWORK_API, MLDeformer, false);
 #if STATS
 DEFINE_STAT(STAT_MLDeformerInference);
 #endif
+
+namespace UE::MLDeformer
+{
+	static TAutoConsoleVariable<bool> CVarMLDeformerDebugDrawInputPoses(
+		TEXT("MLDeformer.DebugDrawInputPoses"),
+		false,
+		TEXT("Draw the input pose for each active ML Deformer.")
+	);
+}
+
+namespace
+{
+	void CalculateBoneSpaceTransforms(const FReferenceSkeleton& RefSkel, const TArray<FTransform>& ComponentSpaceTransforms, TArray<FTransform>& OutBoneSpaceTransforms)
+	{
+		for (int32 Index = 0; Index < RefSkel.GetNum(); ++Index)
+		{
+			const int32 ParentIndex = RefSkel.GetParentIndex(Index);
+			if (ParentIndex != INDEX_NONE)
+			{
+				OutBoneSpaceTransforms[Index] = ComponentSpaceTransforms[Index].GetRelativeTransform(ComponentSpaceTransforms[ParentIndex]);
+				OutBoneSpaceTransforms[Index].NormalizeRotation();
+			}
+			else
+			{
+				OutBoneSpaceTransforms[Index] = ComponentSpaceTransforms[Index];
+			}
+		}
+	}
+}	// Anonymous namespace
+
+
+void UMLDeformerModelInstance::DrawDebugInputPoses()
+{
+	// If we use a leader component, we have to get the transforms from that component.
+	USkeletalMeshComponent* FinalSkelMeshComponent = GetFinalSkeletalMeshComponent();
+	const UWorld* World = GetWorld();
+	const USkinnedMeshComponent* LeaderPoseComponent = FinalSkelMeshComponent->LeaderPoseComponent.Get();
+	if (LeaderPoseComponent)
+	{
+		const FTransform& ComponentTransform = FinalSkelMeshComponent->GetComponentTransform();
+		const TArray<FTransform>& LeaderComponentSpaceTransforms = LeaderPoseComponent->GetComponentSpaceTransforms();
+		if (!LeaderComponentSpaceTransforms.IsEmpty())
+		{
+			const USkinnedAsset* SkinnedAsset = LeaderPoseComponent->GetSkinnedAsset();
+			const FReferenceSkeleton& RefSkel = SkinnedAsset->GetRefSkeleton();
+			const int32 NumTrainingBones = AssetBonesToSkelMeshMappings.Num();
+			for (int32 Index = 0; Index < NumTrainingBones; ++Index)
+			{
+				const int32 ComponentBoneIndex = AssetBonesToSkelMeshMappings[Index];
+				if (LeaderComponentSpaceTransforms.IsValidIndex(ComponentBoneIndex))
+				{
+					const FTransform& ComponentSpaceBoneTransform = LeaderComponentSpaceTransforms[ComponentBoneIndex];
+					const int32 ParentIndex = RefSkel.GetParentIndex(ComponentBoneIndex);
+					const FTransform WorldTransform = ComponentSpaceBoneTransform * ComponentTransform;
+					if (LeaderComponentSpaceTransforms.IsValidIndex(ParentIndex))
+					{
+						const FTransform WorldParentTransform = LeaderComponentSpaceTransforms[ParentIndex] * ComponentTransform;
+						DrawDebugLine(World, WorldTransform.GetTranslation(), WorldParentTransform.GetTranslation(), FColor::Yellow, false, -1.0f, 255, 0.0f);
+						DrawDebugPoint(World, WorldTransform.GetTranslation(), 4.0f, FColor::Yellow, false, -1.0f, 255);
+						DrawDebugCoordinateSystem(World, WorldTransform.GetTranslation(), WorldTransform.GetRotation().Rotator(), 7.5f, false, -1.0f, 255, 0.5f);						
+					}
+					else
+					{
+						DrawDebugPoint(World, WorldTransform.GetTranslation(), 4.0f, FColor::Yellow, false, -1.0f, 255);
+						DrawDebugCoordinateSystem(World, WorldTransform.GetTranslation(), WorldTransform.GetRotation().Rotator(), 7.5f, false, -1.0f, 255, 0.5f);						
+					}
+				}
+			}
+		}
+	}
+	else // No leader pose is used.
+	{
+		if (FinalSkelMeshComponent == SkeletalMeshComponent)
+		{
+			const FTransform& ComponentTransform = FinalSkelMeshComponent->GetComponentTransform();
+			const TArray<FTransform>& ComponentSpaceTransforms = FinalSkelMeshComponent->GetComponentSpaceTransforms();
+			if (!ComponentSpaceTransforms.IsEmpty())
+			{
+				const USkinnedAsset* SkinnedAsset = FinalSkelMeshComponent->GetSkinnedAsset();
+				const FReferenceSkeleton& RefSkel = SkinnedAsset->GetRefSkeleton();
+				const int32 NumTrainingBones = AssetBonesToSkelMeshMappings.Num();
+				for (int32 Index = 0; Index < NumTrainingBones; ++Index)
+				{
+					const int32 ComponentBoneIndex = AssetBonesToSkelMeshMappings[Index];
+					if (ComponentSpaceTransforms.IsValidIndex(ComponentBoneIndex))
+					{
+						const FTransform& ComponentSpaceBoneTransform = ComponentSpaceTransforms[ComponentBoneIndex];
+						const FTransform WorldTransform = ComponentSpaceBoneTransform * ComponentTransform;
+						const int32 ParentIndex = RefSkel.GetParentIndex(ComponentBoneIndex);
+						if (ComponentSpaceTransforms.IsValidIndex(ParentIndex))
+						{
+							const FTransform WorldParentTransform = ComponentSpaceTransforms[ParentIndex] * ComponentTransform;
+							DrawDebugLine(World, WorldTransform.GetTranslation(), WorldParentTransform.GetTranslation(), FColor::Yellow, false, -1.0f, 255, 0.0f);
+							DrawDebugPoint(World, WorldTransform.GetTranslation(), 4.0f, FColor::Yellow, false, -1.0f, 255);
+							DrawDebugCoordinateSystem(World, WorldTransform.GetTranslation(), WorldTransform.GetRotation().Rotator(), 7.5f, false, -1.0f, 255, 0.5f);
+						}
+						else
+						{
+							DrawDebugPoint(World, WorldTransform.GetTranslation(), 4.0f, FColor::Yellow, false, -1.0f, 255);
+							DrawDebugCoordinateSystem(World, WorldTransform.GetTranslation(), WorldTransform.GetRotation().Rotator(), 7.5f, false, -1.0f, 255, 1.0f);						
+						}
+					}
+				}
+			}
+		}
+		else // We are debugging and grabbing transforms from another component.
+		{
+			USkeletalMesh* SkelMeshAsset = FinalSkelMeshComponent->GetSkeletalMeshAsset();
+			check(SkelMeshAsset);
+
+			const FTransform& ComponentTransform = SkeletalMeshComponent->GetComponentTransform();
+			
+			const FReferenceSkeleton& RefSkel = SkelMeshAsset->GetRefSkeleton();
+			const TArray<FTransform>& ComponentSpaceTransforms = FinalSkelMeshComponent->GetComponentSpaceTransforms();
+			if (!ComponentSpaceTransforms.IsEmpty())
+			{
+				const int32 NumTrainingBones = AssetBonesToSkelMeshMappings.Num();
+				for (int32 Index = 0; Index < NumTrainingBones; ++Index)
+				{
+					const int32 ComponentBoneIndex = AssetBonesToSkelMeshMappings[Index];
+					if (ComponentSpaceTransforms.IsValidIndex(ComponentBoneIndex))
+					{
+						const FTransform& ComponentSpaceBoneTransform = ComponentSpaceTransforms[ComponentBoneIndex];
+						const FTransform WorldTransform = ComponentSpaceBoneTransform * ComponentTransform;
+						const int32 ParentIndex = RefSkel.GetParentIndex(ComponentBoneIndex);
+						if (ComponentSpaceTransforms.IsValidIndex(ParentIndex))
+						{
+							const FTransform WorldParentTransform = ComponentSpaceTransforms[ParentIndex] * ComponentTransform;
+							DrawDebugLine(World, WorldTransform.GetTranslation(), WorldParentTransform.GetTranslation(), FColor::Yellow, false, -1.0f, 255, 0.0f);
+							DrawDebugPoint(World, WorldTransform.GetTranslation(), 4.0f, FColor::Yellow, false, -1.0f, 255);
+							DrawDebugCoordinateSystem(World, WorldTransform.GetTranslation(), WorldTransform.GetRotation().Rotator(), 7.5f, false, -1.0f, 255, 0.5f);
+						}
+						else
+						{
+							DrawDebugPoint(World, WorldTransform.GetTranslation(), 4.0f, FColor::Yellow, false, -1.0f, 255);
+							DrawDebugCoordinateSystem(World, WorldTransform.GetTranslation(), WorldTransform.GetRotation().Rotator(), 7.5f, false, -1.0f, 255, 1.0f);						
+						}
+					}
+				}
+			}
+		}
+	}
+}
 
 void UMLDeformerModelInstance::BeginDestroy()
 {
@@ -35,7 +179,7 @@ bool UMLDeformerModelInstance::IsReadyForFinishDestroy()
 
 USkeletalMeshComponent* UMLDeformerModelInstance::GetSkeletalMeshComponent() const
 { 
-	return SkeletalMeshComponent;
+	return SkeletalMeshComponent.Get();
 }
 
 UMLDeformerModel* UMLDeformerModelInstance::GetModel() const
@@ -128,7 +272,7 @@ void UMLDeformerModelInstance::Init(USkeletalMeshComponent* SkelMeshComponent)
 
 void UMLDeformerModelInstance::UpdateCompatibilityStatus()
 {
-	bIsCompatible = SkeletalMeshComponent && SkeletalMeshComponent->GetSkeletalMeshAsset() && CheckCompatibility(SkeletalMeshComponent, true).IsEmpty();
+	bIsCompatible = SkeletalMeshComponent && SkeletalMeshComponent->GetSkeletalMeshAsset() && CheckCompatibility(SkeletalMeshComponent.Get(), true).IsEmpty();
 }
 
 FString UMLDeformerModelInstance::CheckCompatibility(USkeletalMeshComponent* InSkelMeshComponent, bool bLogIssues)
@@ -138,7 +282,7 @@ FString UMLDeformerModelInstance::CheckCompatibility(USkeletalMeshComponent* InS
 	// If we're not compatible, generate a compatibility string.
 	USkeletalMesh* SkelMesh = InSkelMeshComponent ? InSkelMeshComponent->GetSkeletalMeshAsset() : nullptr;
 	UMLDeformerInputInfo* InputInfo = Model->GetInputInfo();
-	if (SkelMesh && !InputInfo->IsCompatible(SkelMesh) && Model->GetDeformerAsset())
+	if (SkelMesh && !InputInfo->IsCompatible(SkelMesh) && Model->GetDeformerAsset() && Model->IsTrained())
 	{
 		ErrorText += InputInfo->GenerateCompatibilityErrorString(SkelMesh);
 		if (bLogIssues)
@@ -177,30 +321,8 @@ USkeletalMeshComponent* UMLDeformerModelInstance::GetFinalSkeletalMeshComponent(
 		}
 	#endif
 
-	return SkeletalMeshComponent;
+	return SkeletalMeshComponent.Get();
 }
-
-
-namespace
-{
-	void CalculateBoneSpaceTransforms(const FReferenceSkeleton& RefSkel, const TArray<FTransform>& ComponentSpaceTransforms, TArray<FTransform>& OutBoneSpaceTransforms)
-	{
-		for (int32 Index = 0; Index < RefSkel.GetNum(); ++Index)
-		{
-			const int32 ParentIndex = RefSkel.GetParentIndex(Index);
-			if (ParentIndex != INDEX_NONE)
-			{
-				OutBoneSpaceTransforms[Index] = ComponentSpaceTransforms[Index].GetRelativeTransform(ComponentSpaceTransforms[ParentIndex]);
-				OutBoneSpaceTransforms[Index].NormalizeRotation();
-			}
-			else
-			{
-				OutBoneSpaceTransforms[Index] = ComponentSpaceTransforms[Index];
-			}
-		}
-	}
-}	// Anonymous namespace
-
 
 void UMLDeformerModelInstance::UpdateBoneTransforms()
 {
@@ -239,18 +361,28 @@ void UMLDeformerModelInstance::UpdateBoneTransforms()
 	{
 		if (FinalSkelMeshComponent == SkeletalMeshComponent)
 		{
-			// Grab the transforms from our own skeletal mesh component.
-			// These are local space transforms, relative to the parent bone.
-			const TArrayView<const FTransform> Transforms = FinalSkelMeshComponent->GetBoneSpaceTransformsView();
-			if (!Transforms.IsEmpty())
+			const TArray<FTransform>& ComponentTransforms = FinalSkelMeshComponent->GetComponentSpaceTransforms();
+			if (!ComponentTransforms.IsEmpty())
 			{
+				const USkinnedAsset* SkinnedAsset = FinalSkelMeshComponent->GetSkinnedAsset();
+				const FReferenceSkeleton& RefSkel = SkinnedAsset->GetRefSkeleton();
 				const int32 NumTrainingBones = AssetBonesToSkelMeshMappings.Num();
 				for (int32 Index = 0; Index < NumTrainingBones; ++Index)
 				{
 					const int32 ComponentBoneIndex = AssetBonesToSkelMeshMappings[Index];
-					if (Transforms.IsValidIndex(ComponentBoneIndex))
+					if (ComponentTransforms.IsValidIndex(ComponentBoneIndex))
 					{
-						TrainingBoneTransforms[Index] = Transforms[ComponentBoneIndex];
+						const FTransform& ComponentSpaceTransform = ComponentTransforms[ComponentBoneIndex];
+						const int32 ParentIndex = RefSkel.GetParentIndex(ComponentBoneIndex);
+						if (ComponentTransforms.IsValidIndex(ParentIndex))
+						{
+							TrainingBoneTransforms[Index] = ComponentSpaceTransform.GetRelativeTransform(ComponentTransforms[ParentIndex]);
+							TrainingBoneTransforms[Index].NormalizeRotation();
+						}
+						else
+						{
+							TrainingBoneTransforms[Index] = ComponentSpaceTransform;
+						}
 					}
 				}
 			}
@@ -408,6 +540,12 @@ void UMLDeformerModelInstance::Tick(float DeltaTime, float ModelWeight)
 		// For models using neural networks this will perform the inference, 
 		// calculate the network outputs and possibly use them, depending on how the model works.
 		Execute(ModelWeight);
+		const bool bDrawDebugInputPoses = UE::MLDeformer::CVarMLDeformerDebugDrawInputPoses->GetBool();
+		if (bDrawDebugInputPoses)
+		{
+			DrawDebugInputPoses();
+		}
+
 		bExecuteCalled = true;
 	}
 	else

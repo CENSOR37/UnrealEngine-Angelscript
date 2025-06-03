@@ -16,6 +16,7 @@
 
 #include "ContentBrowserMenuContexts.generated.h"
 
+class FAssetViewSortManager;
 class FAssetContextMenu;
 class IAssetTypeActions;
 class SAssetView;
@@ -23,6 +24,7 @@ class SContentBrowser;
 class SFilterList;
 class UClass;
 class UAssetDefinition;
+struct FContentBrowserConfig;
 struct FFrame;
 struct FToolMenuSection;
 struct FToolMenuContext;
@@ -239,7 +241,7 @@ public:
 	template<typename MenuOrSectionType>
 	static int32 GetNumAssetsSelected(const MenuOrSectionType& MenuOrSection)
 	{
-		if (const UContentBrowserAssetContextMenuContext* Context = UContentBrowserAssetContextMenuContext::template FindContextWithAssets(MenuOrSection))
+		if (const UContentBrowserAssetContextMenuContext* Context = UContentBrowserAssetContextMenuContext::FindContextWithAssets(MenuOrSection))
 		{
 			return Context->SelectedAssets.Num();
 		}
@@ -249,7 +251,7 @@ public:
 	template<typename ExpectedType, typename MenuOrSectionType>
 	static ExpectedType* LoadSingleSelectedAsset(const MenuOrSectionType& MenuOrSection)
 	{
-		if (const UContentBrowserAssetContextMenuContext* Context = UContentBrowserAssetContextMenuContext::template FindContextWithAssets(MenuOrSection))
+		if (const UContentBrowserAssetContextMenuContext* Context = UContentBrowserAssetContextMenuContext::FindContextWithAssets(MenuOrSection))
 		{
 			if (ensure(Context->SelectedAssets.Num() == 1))
 			{
@@ -268,6 +270,17 @@ class CONTENTBROWSER_API UContentBrowserAssetViewContextMenuContext : public UOb
 public:
 	TWeakPtr<SContentBrowser> OwningContentBrowser;
 	TWeakPtr<SAssetView> AssetView;
+};
+
+UCLASS()
+class CONTENTBROWSER_API UContentBrowserAssetSortingContextMenuContext : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	TWeakPtr<SContentBrowser> OwningContentBrowser;
+	TWeakPtr<SAssetView> AssetView;
+	TWeakPtr<FAssetViewSortManager> AssetViewSortManager;
 };
 
 UCLASS()
@@ -328,6 +341,8 @@ public:
 	bool CanWriteToCurrentPath() const;
 
 	TWeakPtr<SContentBrowser> ContentBrowser;
+	TWeakPtr<SAssetView> AssetView;
+	const FContentBrowserConfig* ContentBrowserConfig = nullptr;
 };
 
 class UToolMenu;

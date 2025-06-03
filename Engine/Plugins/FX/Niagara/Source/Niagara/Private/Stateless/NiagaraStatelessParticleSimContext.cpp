@@ -8,18 +8,6 @@
 
 namespace NiagaraStateless
 {
-	constexpr uint32 ParticleComponentOffsets[int32(EParticleComponent::Num)] =
-	{
-		0,	// uint32		- Alive
-		1,	// float		- Lifetime
-		2,	// float		- Age
-		3,	// float		- NormalizedAge
-		4,	// float		- PreviousAge
-		5,	// float		- PreviousNormalizedAge
-		6,	// int32		- UniqueIndex
-	};
-	constexpr uint32 ParticleComponentTotalSize = 7;
-
 	FUintVector4 Rand4DPCG32(FUintVector4 v)
 	{
 		// Linear congruential step.
@@ -57,6 +45,22 @@ namespace NiagaraStateless
 		, DynamicBufferData(InDynamicBufferData)
 	{
 		check(EmitterData->ParticleSimExecData);
+	}
+
+	TConstArrayView<FNiagaraVariableBase> FParticleSimulationContext::GetRequiredComponents()
+	{
+		static const FNiagaraVariableBase RequireComponents[int(EParticleComponent::Num)] =
+		{
+			{},														// uint32		- Alive
+			{},														// float		- Lifetime
+			{},														// float		- Age
+			{},														// float		- NormalizedAge
+			{},														// float		- PreviousAge
+			{},														// float		- PreviousNormalizedAge
+			FNiagaraStatelessGlobals::Get().UniqueIDVariable,		// int32		- UniqueIndex
+			FNiagaraStatelessGlobals::Get().MaterialRandomVariable,	// float		- MaterialRandom
+		};
+		return MakeArrayView(RequireComponents);
 	}
 
 	void FParticleSimulationContext::Simulate(int32 InEmitterRandomSeed, float EmitterAge, float InDeltaTime, TConstArrayView<FNiagaraStatelessRuntimeSpawnInfo> SpawnInfos, FNiagaraDataBuffer* DestinationData)
@@ -126,22 +130,6 @@ namespace NiagaraStateless
 		EmitterRandomSeed = InEmitterRandomSeed;
 		ModuleRandomSeed = 0;
 
-		// Setup Required Components
-		{
-			static TArray<uint8>		RequiredStorage;
-			static uint32				RequiredStorageStride;
-			if (RequiredStorageStride < int32(BufferStride))
-			{
-				RequiredStorageStride = BufferStride;
-				RequiredStorage.SetNumUninitialized(ParticleComponentTotalSize * BufferStride);
-			}
-
-			for (int32 i = 0; i < int32(EParticleComponent::Num); ++i)
-			{
-				RequiredComponents[i] = RequiredStorage.GetData() + (ParticleComponentOffsets[i] * BufferStride);
-			}
-		}
-
 		// Setup optional components
 		const FParticleSimulationExecData* ExecData = EmitterData->ParticleSimExecData;
 		VariableComponents.AddDefaulted(ExecData->VariableComponentOffsets.Num());
@@ -158,10 +146,21 @@ namespace NiagaraStateless
 			}
 		}
 
-		// Redirect Unique ID (if required)
-		if (ExecData->UniqueIDIndex != INDEX_NONE)
+		// Setup required components and temporary memory
+		const uint32 TransientStorageSize = ExecData->RequiredComponentByteSize * BufferStride;
+		uint8* TransientStorage = static_cast<uint8*>(FMemory::Malloc(TransientStorageSize));
+		ON_SCOPE_EXIT { FMemory::Free(TransientStorage); };
+
+		for (int32 i = 0; i < int32(EParticleComponent::Num); ++i)
 		{
-			RequiredComponents[int(EParticleComponent::UniqueIndex)] = VariableComponents[ExecData->UniqueIDIndex];
+			if (ExecData->RequiredComponentOffsets[i].IsTransient())
+			{
+				RequiredComponents[i] = TransientStorage + (ExecData->RequiredComponentOffsets[i].GetOffset() * BufferStride);
+			}
+			else
+			{					
+				RequiredComponents[i] = VariableComponents[ExecData->RequiredComponentOffsets[i].GetOffset()];
+			}
 		}
 
 		// Setup particles
@@ -169,20 +168,28 @@ namespace NiagaraStateless
 		{
 			uint32 Particle_UniqueIndex = 0;
 			float Particle_Age = -1.0f;
+			float Particle_Lifetime = 0.0f;
 			{
 				uint32 SpawnInfoIndex = iParticle;
 				for (int32 GpuSpawnIndex = 0; GpuSpawnIndex < NiagaraStateless::MaxGpuSpawnInfos; ++GpuSpawnIndex)
 				{
-					const uint32 SpawnInfoNumActive = GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_NumActive, GpuSpawnIndex);
-					const uint32 SpawnInfoParticleOffset = GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_ParticleOffset, GpuSpawnIndex);
-					const uint32 SpawnInfoUniqueOffset = GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_UniqueOffset, GpuSpawnIndex);
-					const float  SpawnInfoTime = GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_Time, GpuSpawnIndex);
-					const float  SpawnInfoRate = GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_Rate, GpuSpawnIndex);
+					const uint32 SpawnInfoNumActive			= GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_NumActive, GpuSpawnIndex);
+					const uint32 SpawnInfoParticleOffset	= GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_ParticleOffset, GpuSpawnIndex);
+					const uint32 SpawnInfoUniqueOffset		= GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_UniqueOffset, GpuSpawnIndex);
+					const float  SpawnInfoTime				= GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_Time, GpuSpawnIndex);
+					const float  SpawnInfoRate				= GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_Rate, GpuSpawnIndex);
+					const float  SpawnInfoLifetimeScale		= GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_LifetimeScale, GpuSpawnIndex);
+					const float  SpawnInfoLifetimeBias		= GET_SCALAR_ARRAY_ELEMENT(SpawnParameters.SpawnInfo_LifetimeBias, GpuSpawnIndex);
 					if (SpawnInfoIndex < SpawnInfoNumActive)
 					{
 						const uint32 SpawnParticleIndex = SpawnInfoIndex + SpawnInfoParticleOffset;
-						Particle_UniqueIndex = SpawnInfoIndex + SpawnInfoUniqueOffset + SpawnInfoParticleOffset;
-						Particle_Age = EmitterAge - (SpawnInfoTime + float(SpawnParticleIndex) * SpawnInfoRate);
+						Particle_UniqueIndex	= SpawnInfoIndex + SpawnInfoUniqueOffset + SpawnInfoParticleOffset;
+						Particle_Age			= EmitterAge - (SpawnInfoTime + float(SpawnParticleIndex) * SpawnInfoRate);
+
+						// Write unique index as it's needed for the random operation
+						GetParticleUniqueIndex()[NumInstances] = Particle_UniqueIndex;
+
+						Particle_Lifetime		= RandomScaleBiasFloat(NumInstances, 0, SpawnInfoLifetimeScale, SpawnInfoLifetimeBias);
 						break;
 					}
 
@@ -194,10 +201,6 @@ namespace NiagaraStateless
 				}
 			}
 
-			// Write unique index as it's needed for the random operation
-			GetParticleUniqueIndex()[NumInstances] = Particle_UniqueIndex;
-
-			float Particle_Lifetime = RandomScaleBiasFloat(NumInstances, 0, EmitterData->LifetimeRange.GetScale(), EmitterData->LifetimeRange.Min);
 			if (Particle_Lifetime <= 0.0f || Particle_Age >= Particle_Lifetime)
 			{
 				continue;
@@ -212,6 +215,7 @@ namespace NiagaraStateless
 			GetParticleNormalizedAge()[NumInstances] = Particle_Age / Particle_Lifetime;
 			GetParticlePreviousAge()[NumInstances] = PreviousAge;
 			GetParticlePreviousNormalizedAge()[NumInstances] = PreviousAge / Particle_Lifetime;
+			GetParticleMaterialRandom()[NumInstances] = RandomFloat(NumInstances, 1);
 
 			++NumInstances;
 		}
@@ -229,6 +233,13 @@ namespace NiagaraStateless
 			ModuleRandomSeed = Callback.RandomSeedOffset;
 			Callback.Function(*this);
 		}
+	}
+
+	const FQuat4f& FParticleSimulationContext::GetToSimulationRotation(ENiagaraCoordinateSpace SourceSpace) const
+	{
+		using namespace NiagaraStateless;
+		const FCommonShaderParameters* CommonShaderParameters = reinterpret_cast<const FCommonShaderParameters*>(ShaderParametersData);
+		return CommonShaderParameters->Common_ToSimulationRotations[int(SourceSpace)];
 	}
 
 	uint32 FParticleSimulationContext::RandomUInt(uint32 iInstance, uint32 RandomSeedOffset) const

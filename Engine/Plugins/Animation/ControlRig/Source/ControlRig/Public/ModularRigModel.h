@@ -3,9 +3,17 @@
 #pragma once
 
 #include "ControlRig.h"
+#include "ControlRigOverride.h"
 #include "ModularRigModel.generated.h"
 
+#define UE_API CONTROLRIG_API
+
 class UModularRigController;
+struct FModularRigModel;
+
+#if WITH_EDITOR
+class FPropertyPath;
+#endif
 
 UENUM()
 enum class EModularRigNotification : uint8
@@ -41,37 +49,48 @@ enum class EModularRigNotification : uint8
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigModuleReference
+struct FRigModuleReference
 {
 	GENERATED_BODY()
 
+public:
+
 	FRigModuleReference()
 		: Name(NAME_None)
-		, ShortName()
-		, bShortNameBasedOnPath(true)
-		, ParentPath(FString())
+		, bShortNameBasedOnPath_DEPRECATED(true)
 		, Class(nullptr)
-	{}
+		, PreviousName(NAME_None)
+		, PreviousParentName(NAME_None)
+	{
+		ConfigOverrides.SetUsesKeyForSubject(false);
+	}
 	
-	FRigModuleReference(const FName& InName, TSubclassOf<UControlRig> InClass, const FString& InParentPath)
+	FRigModuleReference(const FName& InName, TSubclassOf<UControlRig> InClass, const FName& InParentModuleName, const FModularRigModel* InModel)
 		: Name(InName)
-		, ShortName()
-		, bShortNameBasedOnPath(true)
-		, ParentPath(InParentPath)
+		, bShortNameBasedOnPath_DEPRECATED(true)
+		, ParentModuleName(InParentModuleName)
 		, Class(InClass)
-	{}
+		, PreviousName(NAME_None)
+		, PreviousParentName(NAME_None)
+		, Model(InModel)
+	{
+		ConfigOverrides.SetUsesKeyForSubject(false);
+	}
 
 	UPROPERTY()
 	FName Name;
 
 	UPROPERTY()
-	FString ShortName;
+	FString ShortName_DEPRECATED;
 
 	UPROPERTY()
-	bool bShortNameBasedOnPath;
+	bool bShortNameBasedOnPath_DEPRECATED;
 
 	UPROPERTY()
-	FString ParentPath;
+	FString ParentPath_DEPRECATED;
+
+	UPROPERTY()
+	FName ParentModuleName;
 
 	UPROPERTY()
 	TSoftClassPtr<UControlRig> Class;
@@ -80,7 +99,10 @@ struct CONTROLRIG_API FRigModuleReference
 	TMap<FRigElementKey, FRigElementKey> Connections_DEPRECATED; // Connectors to Connection element
 
 	UPROPERTY()
-	TMap<FName, FString> ConfigValues;
+	TMap<FName, FString> ConfigValues_DEPRECATED;
+
+	UPROPERTY()
+	FControlRigOverrideContainer ConfigOverrides;
 
 	UPROPERTY()
 	TMap<FName, FString> Bindings; // ExternalVariableName (current module) -> SourceExternalVariableNamespacedPath (root rig or other module)
@@ -89,35 +111,52 @@ struct CONTROLRIG_API FRigModuleReference
 	FName PreviousName;
 
 	UPROPERTY(transient)
-	FString PreviousParentPath;
+	FName PreviousParentName;
 
 	TArray<FRigModuleReference*> CachedChildren;
 
-	FString GetShortName() const;
-
-	FString GetLongName() const
+	FName GetFName() const
 	{
-		return GetPath();
+		return Name;
 	}
 
-	FString GetPath() const;
+	FString GetName() const
+	{
+		return Name.ToString();
+	}
 
-	FString GetNamespace() const;
+	FName GetElementPrefixFName() const
+	{
+		return *GetElementPrefix();
+	}
 
-	bool HasParentModule() const { return !ParentPath.IsEmpty(); }
+	UE_API FString GetElementPrefix() const;
+
+	UE_API FRigHierarchyModulePath GetModulePath() const;
+
+	bool HasParentModule() const { return !ParentModuleName.IsNone() || !ParentPath_DEPRECATED.IsEmpty(); }
 
 	bool IsRootModule() const { return !HasParentModule(); }
-	
+
+	UE_API const FRigModuleReference* GetParentModule() const;
+	UE_API const FRigModuleReference* GetRootModule() const;
+
 	friend bool operator==(const FRigModuleReference& A, const FRigModuleReference& B)
 	{
-		return A.ParentPath == B.ParentPath &&
+		return A.ParentModuleName == B.ParentModuleName &&
 			A.Name == B.Name;
 	}
 
-	const FRigConnectorElement* FindPrimaryConnector(const URigHierarchy* InHierarchy) const;
-	TArray<const FRigConnectorElement*> FindConnectors(const URigHierarchy* InHierarchy) const;
+	UE_API const FRigConnectorElement* FindPrimaryConnector(const URigHierarchy* InHierarchy) const;
+	UE_API TArray<const FRigConnectorElement*> FindConnectors(const URigHierarchy* InHierarchy) const;
+
+	UE_API void PatchModelsOnLoad();
+
+private:
+	const FModularRigModel* Model = nullptr;
 
 	friend class UModularRigController;
+	friend struct FModularRigModel;
 };
 
 USTRUCT(BlueprintType)
@@ -126,20 +165,28 @@ struct FModularRigSingleConnection
 	GENERATED_BODY()
 
 	FModularRigSingleConnection()
-		: Connector(FRigElementKey()), Target(FRigElementKey()) {}
+		: Connector(FRigElementKey()), Targets({FRigElementKey()}) {}
 	
 	FModularRigSingleConnection(const FRigElementKey& InConnector, const FRigElementKey& InTarget)
-		: Connector(InConnector), Target(InTarget) {}
+		: Connector(InConnector), Targets({InTarget}) {}
+
+	FModularRigSingleConnection(const FRigElementKey& InConnector, const FRigElementKeyRedirector::FKeyArray& InTargets)
+		: Connector(InConnector), Targets(InTargets) {}
 
 	UPROPERTY()
 	FRigElementKey Connector;
 
 	UPROPERTY()
-	FRigElementKey Target;
+	FRigElementKey Target_DEPRECATED;
+
+	UPROPERTY()
+	TArray<FRigElementKey> Targets;
+
+	FRigElementKeyRedirector::FKeyArray GetTargetArray() const;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FModularRigConnections
+struct FModularRigConnections
 {
 public:
 	
@@ -172,18 +219,24 @@ public:
 		ReverseConnectionMap.Reset();
 		for (const FModularRigSingleConnection& Connection : ConnectionList)
 		{
-			TArray<FRigElementKey>& Connectors = ReverseConnectionMap.FindOrAdd(Connection.Target);
-			Connectors.AddUnique(Connection.Connector);
+			for(const FRigElementKey& Target : Connection.Targets)
+			{
+				TArray<FRigElementKey>& Connectors = ReverseConnectionMap.FindOrAdd(Target);
+				Connectors.AddUnique(Connection.Connector);
+			}
 		}
 	}
 
-	void AddConnection(const FRigElementKey& Connector, const FRigElementKey& Target)
+	void AddConnection(const FRigElementKey& Connector, const FRigElementKeyRedirector::FKeyArray& Targets)
 	{
 		// Remove any existing connection
 		RemoveConnection(Connector);
 
-		ConnectionList.Add(FModularRigSingleConnection(Connector, Target));
-		ReverseConnectionMap.FindOrAdd(Target).AddUnique(Connector);
+		ConnectionList.Add(FModularRigSingleConnection(Connector, Targets));
+		for(const FRigElementKey& Target : Targets)
+		{
+			ReverseConnectionMap.FindOrAdd(Target).AddUnique(Connector);
+		}
 	}
 
 	void RemoveConnection(const FRigElementKey& Connector)
@@ -191,15 +244,19 @@ public:
 		int32 ExistingIndex = FindConnectionIndex(Connector);
 		if (ConnectionList.IsValidIndex(ExistingIndex))
 		{
-			if (TArray<FRigElementKey>* Connectors = ReverseConnectionMap.Find(ConnectionList[ExistingIndex].Target))
+			const TArray<FRigElementKey>& Targets = ConnectionList[ExistingIndex].Targets;
+			for(const FRigElementKey& Target : Targets)
 			{
-				*Connectors = Connectors->FilterByPredicate([Connector](const FRigElementKey& TargetConnector)
+				if (TArray<FRigElementKey>* Connectors = ReverseConnectionMap.Find(Target))
 				{
-					return TargetConnector != Connector;
-				});
-				if (Connectors->IsEmpty())
-				{
-					ReverseConnectionMap.Remove(ConnectionList[ExistingIndex].Target);
+					*Connectors = Connectors->FilterByPredicate([Connector](const FRigElementKey& TargetConnector)
+					{
+						return TargetConnector != Connector;
+					});
+					if (Connectors->IsEmpty())
+					{
+						ReverseConnectionMap.Remove(Target);
+					}
 				}
 			}
 			ConnectionList.RemoveAt(ExistingIndex);
@@ -219,10 +276,23 @@ public:
 		int32 Index = FindConnectionIndex(InConnectorKey);
 		if (ConnectionList.IsValidIndex(Index))
 		{
-			return ConnectionList[Index].Target;
+			check(ConnectionList[Index].Targets.Num() >= 1);
+			return ConnectionList[Index].Targets[0];
 		}
 		static const FRigElementKey EmptyKey;
 		return EmptyKey;
+	}
+
+	TArray<FRigElementKey> FindTargetsFromConnector(const FRigElementKey& InConnectorKey) const
+	{
+		int32 Index = FindConnectionIndex(InConnectorKey);
+		if (ConnectionList.IsValidIndex(Index))
+		{
+			check(!ConnectionList[Index].Targets.IsEmpty());
+			return ConnectionList[Index].Targets;
+		}
+		static const TArray<FRigElementKey> EmptyKeys;
+		return EmptyKeys;
 	}
 
 	const TArray<FRigElementKey>& FindConnectorsFromTarget(const FRigElementKey& InTargetKey) const
@@ -251,21 +321,26 @@ public:
 	}
 
 	/** Gets the connection map for a single module, where the connectors are identified without its namespace*/
-	TMap<FRigElementKey, FRigElementKey> GetModuleConnectionMap(const FString& InModulePath) const;
+	UE_API FRigElementKeyRedirector::FKeyMap GetModuleConnectionMap(const FName& InModuleName) const;
+
+	UE_API void PatchOnLoad(const TMap<FRigHierarchyModulePath, FName>* InModulePathToModuleName = nullptr);
 };
 
 // A management struct containing all modules in the rig
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FModularRigModel
+struct FModularRigModel
 {
 public:
 
 	GENERATED_BODY()
 
-	FModularRigModel(){}
+	FModularRigModel()
+	{}
+	
 	FModularRigModel(const FModularRigModel& Other)
 	{
 		Modules = Other.Modules;
+		PreviousModulePaths = Other.PreviousModulePaths;
 		Connections = Other.Connections;
 		UpdateCachedChildren();
 		Connections.UpdateFromConnectionList();
@@ -274,6 +349,7 @@ public:
 	FModularRigModel& operator=(const FModularRigModel& Other)
 	{
 		Modules = Other.Modules;
+		PreviousModulePaths = Other.PreviousModulePaths;
 		Connections = Other.Connections;
 		UpdateCachedChildren();
 		Connections.UpdateFromConnectionList();
@@ -293,43 +369,81 @@ public:
 	UPROPERTY(transient)
 	TObjectPtr<UObject> Controller;
 
-	void PatchModelsOnLoad();
+	// remember what modules were called so we can recover.
+	UPROPERTY()
+	TMap<FRigHierarchyModulePath, FName> PreviousModulePaths;
 
-	UModularRigController* GetController(bool bCreateIfNeeded = true);
+	UE_API void PatchModelsOnLoad();
+
+	UE_API UModularRigController* GetController(bool bCreateIfNeeded = true);
 
 	UObject* GetOuter() const { return OuterClientHost.IsValid() ? OuterClientHost.Get() : nullptr; }
 
-	void SetOuterClientHost(UObject* InOuterClientHost);
+	UE_API void SetOuterClientHost(UObject* InOuterClientHost);
 
-	void UpdateCachedChildren();
+	UE_API void UpdateCachedChildren();
 
-	FRigModuleReference* FindModule(const FString& InPath);
-	const FRigModuleReference* FindModule(const FString& InPath) const;
+	UE_API FRigModuleReference* FindModule(const FName& InModuleName);
+	UE_API const FRigModuleReference* FindModule(const FName& InModuleName) const;
+	UE_API const FRigModuleReference* FindModuleByPath(const FString& InModulePath) const;
 
-	FRigModuleReference* GetParentModule(const FString& InPath);
-	const FRigModuleReference* GetParentModule(const FString& InPath) const;
+	UE_API FRigModuleReference* GetParentModule(const FName& InModuleName);
+	UE_API const FRigModuleReference* GetParentModule(const FName& InModuleName) const;
 
-	FRigModuleReference* GetParentModule(const FRigModuleReference* InChildModule);
-	const FRigModuleReference* GetParentModule(const FRigModuleReference* InChildModule) const;
+	UE_API FRigModuleReference* GetParentModule(const FRigModuleReference* InChildModule);
+	UE_API const FRigModuleReference* GetParentModule(const FRigModuleReference* InChildModule) const;
 
-	FString GetParentPath(const FString& InPath) const;
+	UE_API void ForEachModule(TFunction<bool(const FRigModuleReference*)> PerModule) const;
 
-	void ForEachModule(TFunction<bool(const FRigModuleReference*)> PerModule) const;
+	UE_API TArray<FName> SortModuleNames(const TArray<FName>& InModuleNames) const;
 
-	TArray<FString> SortPaths(const TArray<FString>& InPaths) const;
-
-	bool IsModuleParentedTo(const FString& InChildModulePath, const FString& InParentModulePath) const;
+	UE_API bool IsModuleParentedTo(const FName& InChildModuleName, const FName& InParentModuleName) const;
 	
-	bool IsModuleParentedTo(const FRigModuleReference* InChildModule, const FRigModuleReference* InParentModule) const;
+	UE_API bool IsModuleParentedTo(const FRigModuleReference* InChildModule, const FRigModuleReference* InParentModule) const;
 
-	TArray<const FRigModuleReference*> FindModuleInstancesOfClass(const FString& InModuleClassPath) const;
-	TArray<const FRigModuleReference*> FindModuleInstancesOfClass(const FAssetData& InModuleAsset) const;
-	TArray<const FRigModuleReference*> FindModuleInstancesOfClass(TSoftClassPtr<UControlRig> InClass) const;
+	UE_API TArray<const FRigModuleReference*> FindModuleInstancesOfClass(const FString& InModuleClassPath) const;
+	UE_API TArray<const FRigModuleReference*> FindModuleInstancesOfClass(const FAssetData& InModuleAsset) const;
+	UE_API TArray<const FRigModuleReference*> FindModuleInstancesOfClass(TSoftClassPtr<UControlRig> InClass) const;
 
 private:
 	TWeakObjectPtr<UObject> OuterClientHost;
-	TArray<FString> SelectedModulePaths;
+	TArray<FName> SelectedModuleNames;
+
+#if WITH_EDITOR
+	mutable TArray<FName> ReceivedOldModulePaths;
+#endif
 
 	friend class UModularRigController;
 	friend struct FRigModuleReference;
 };
+
+// A transient struct used for copy & paste of module settings
+USTRUCT(BlueprintType)
+struct FModularRigModuleSettingsForClipboard
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Module")
+	FSoftObjectPath ModuleClass;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Module")
+   	TMap<FString, FString> Defaults;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Module")
+	TMap<FString, FString> Overrides;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Module")
+	TMap<FName, FString> Bindings;
+};
+
+// A transient struct used for copy & paste of module settings
+USTRUCT(BlueprintType)
+struct FModularRigModuleSettingsSetForClipboard
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Module")
+	TMap<FName, FModularRigModuleSettingsForClipboard> Settings;
+};
+
+#undef UE_API

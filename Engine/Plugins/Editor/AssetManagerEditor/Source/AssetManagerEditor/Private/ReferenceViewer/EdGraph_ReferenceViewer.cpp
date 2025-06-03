@@ -10,6 +10,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetThumbnail.h"
 #include "SReferenceViewer.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "CollectionManagerModule.h"
 #include "AssetManagerEditorModule.h"
@@ -55,6 +56,7 @@ int32 FReferenceNodeInfo::ProvisionSize(const FAssetIdentifier& InParentId) cons
 
 UEdGraph_ReferenceViewer::UEdGraph_ReferenceViewer(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
+	, bShowingContentVersePath(false)
 {
 	if (!IsTemplate())
 	{
@@ -94,6 +96,11 @@ void UEdGraph_ReferenceViewer::SetGraphRoot(const TArray<FAssetIdentifier>& Grap
 const TArray<FAssetIdentifier>& UEdGraph_ReferenceViewer::GetCurrentGraphRootIdentifiers() const
 {
 	return CurrentGraphRootIdentifiers;
+}
+
+TWeakPtr<SReferenceViewer> UEdGraph_ReferenceViewer::GetReferenceViewer() const
+{
+	return ReferenceViewer;
 }
 
 void UEdGraph_ReferenceViewer::SetReferenceViewer(TSharedPtr<SReferenceViewer> InViewer)
@@ -145,14 +152,62 @@ UEdGraphNode_Reference* UEdGraph_ReferenceViewer::RebuildGraph()
 	return NewRootNode;
 }
 
+void UEdGraph_ReferenceViewer::SetShowingContentVersePath(bool bInShowingContentVersePath)
+{
+	if (bShowingContentVersePath != bInShowingContentVersePath)
+	{
+		bShowingContentVersePath = bInShowingContentVersePath;
+
+		UpdatePaths();
+	}
+}
+
+void UEdGraph_ReferenceViewer::UpdatePaths()
+{
+	for (const TObjectPtr<UEdGraphNode>& Node : Nodes)
+	{
+		if (UEdGraphNode_Reference* ReferenceNode = Cast<UEdGraphNode_Reference>(Node))
+		{
+			ReferenceNode->UpdatePath();
+		}
+	}
+}
+
+void UEdGraph_ReferenceViewer::SetIsAssetIdentifierPassingSearchFilterCallback(const TOptional<FIsAssetIdentifierPassingSearchFilterCallback>& InIsAssetIdentifierPassingSearchFilterCallback)
+{
+	if (InIsAssetIdentifierPassingSearchFilterCallback.IsSet())
+	{
+		DoesAssetPassSearchFilterCallback = [IsAssetIdentifierPassingSearchFilterCallback = InIsAssetIdentifierPassingSearchFilterCallback.GetValue()](const FAssetIdentifier& InAssetIdentifier, const FAssetData& InAssetData)
+		{
+			return IsAssetIdentifierPassingSearchFilterCallback(InAssetIdentifier);
+		};
+	}
+	else
+	{
+		DoesAssetPassSearchFilterCallback.Reset();
+	}
+}
+
 FName UEdGraph_ReferenceViewer::GetCurrentCollectionFilter() const
 {
-	return CurrentCollectionFilter;
+	return CurrentCollectionFilterName;
+}
+
+void UEdGraph_ReferenceViewer::GetCurrentCollectionFilter(ICollectionContainer*& OutCollectionContainer, FName& OutCollectionName) const
+{
+	OutCollectionContainer = CurrentCollectionFilterContainer.Get();
+	OutCollectionName = CurrentCollectionFilterName;
 }
 
 void UEdGraph_ReferenceViewer::SetCurrentCollectionFilter(FName NewFilter)
 {
-	CurrentCollectionFilter = NewFilter;
+	SetCurrentCollectionFilter(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(), NewFilter);
+}
+
+void UEdGraph_ReferenceViewer::SetCurrentCollectionFilter(const TSharedPtr<ICollectionContainer>& CollectionContainer, FName CollectionName)
+{
+	CurrentCollectionFilterContainer = CollectionContainer;
+	CurrentCollectionFilterName = CollectionName;
 }
 
 TArray<FName> UEdGraph_ReferenceViewer::GetCurrentPluginFilter() const
@@ -221,11 +276,11 @@ UEdGraphNode_Reference* UEdGraph_ReferenceViewer::ConstructNodes(const TArray<FA
 		CurrentCollectionPackages.Empty();
 		if (ShouldFilterByCollection())
 		{
-			FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
 			TArray<FSoftObjectPath> AssetPaths;
-			CollectionManagerModule.Get().GetAssetsInCollection(CurrentCollectionFilter, ECollectionShareType::CST_All, AssetPaths);
+			CurrentCollectionFilterContainer->GetAssetsInCollection(CurrentCollectionFilterName, ECollectionShareType::CST_All, AssetPaths);
+
 			CurrentCollectionPackages.Reserve(AssetPaths.Num());
-			for (const FSoftObjectPath& AssetPath  : AssetPaths)
+			for (const FSoftObjectPath& AssetPath : AssetPaths)
 			{
 				CurrentCollectionPackages.Add(AssetPath.GetLongPackageFName());
 			}
@@ -270,32 +325,6 @@ UEdGraphNode_Reference* UEdGraph_ReferenceViewer::ConstructNodes(const TArray<FA
 		if (!Settings->GetFindPathEnabled())
 		{
 			RecursivelyPopulateNodeInfos(false, GraphRootIdentifiers, NewDependencyNodeInfos, 0, Settings->GetSearchDependencyDepthLimit());
-		}
-
-		TSet<FName> AllPackageNames;
-		auto AddPackage = [](const FAssetIdentifier& AssetId, TSet<FName>& PackageNames)
-		{ 
-			// Only look for asset data if this is a package
-			if (!AssetId.IsValue() && !AssetId.PackageName.IsNone())
-			{
-				PackageNames.Add(AssetId.PackageName);
-			}
-		};
-
-		if (Settings->IsShowReferencers())
-		{
-			for (TPair<FAssetIdentifier, FReferenceNodeInfo>&  InfoPair : NewReferenceNodeInfos)
-			{
-				AddPackage(InfoPair.Key, AllPackageNames);
-			}
-		}
-
-		if (Settings->IsShowDependencies())
-		{
-			for (TPair<FAssetIdentifier, FReferenceNodeInfo>&  InfoPair : NewDependencyNodeInfos)
-			{
-				AddPackage(InfoPair.Key, AllPackageNames);
-			}
 		}
 
 		// Store the AssetData in the NodeInfos if needed, and collect Asset Type UClasses to populate the filters
@@ -369,6 +398,21 @@ void UEdGraph_ReferenceViewer::RefreshReferencedPropertiesNode(const UEdGraphNod
 		RetrieveReferencingProperties(ReferencingObject, ReferencedObject);
 
 	CreateReferencedPropertiesNode(ReferencingPropertiesArray, ReferencingNode, ReferencedNode);
+}
+
+void UEdGraph_ReferenceViewer::CloseReferencedPropertiesNode(UEdGraphNode_ReferencedProperties* InNode)
+{
+	if (InNode)
+	{
+		uint32 NodesPairHash = GetTypeHash(InNode->GetReferencingNode()) ^ GetTypeHash(InNode->GetReferencedNode());
+
+		if (ReferencedPropertiesNodes.Find(NodesPairHash))
+		{
+			ReferencedPropertiesNodes.Remove(NodesPairHash);
+		}
+
+		RemoveNode(InNode);
+	}
 }
 
 void UEdGraph_ReferenceViewer::RefreshReferencedPropertiesNodes()
@@ -880,7 +924,7 @@ void UEdGraph_ReferenceViewer::RecursivelyFilterNodeInfos(const FAssetIdentifier
 	}
 
 	bool PassedAssetTypeFilter = FilterCollection && Settings->GetFiltersEnabled() ? FilterCollection->PassesAllFilters(NodeInfo) : true;
-	bool PassedSearchTextFilter = IsAssetPassingSearchTextFilter(InAssetId);
+	bool PassedSearchTextFilter = DoesAssetPassSearchTextFilter(InAssetId, NodeInfo.AssetData);
 
 	// Don't apply filters in Find Path Mode. Otherwise, check the type and search filters, and also don't include any assets in the central selection (where InCurrentDepth == 0)
 	bool PassedAllFilters = Settings->GetFindPathEnabled() || (PassedAssetTypeFilter && PassedSearchTextFilter && (CurrentDepth == 0 || !CurrentGraphRootIdentifiers.Contains(InAssetId)));
@@ -1088,9 +1132,9 @@ bool UEdGraph_ReferenceViewer::IsPackageIdentifierPassingPluginFilter(const FAss
 	return false;
 }
 
-bool UEdGraph_ReferenceViewer::IsAssetPassingSearchTextFilter(const FAssetIdentifier& InAssetIdentifier) const
+bool UEdGraph_ReferenceViewer::DoesAssetPassSearchTextFilter(const FAssetIdentifier& InAssetIdentifier, const FAssetData& InAssetData) const
 {
-	if (Settings->IsShowFilteredPackagesOnly() && IsAssetIdentifierPassingSearchFilterCallback.IsSet() && !(*IsAssetIdentifierPassingSearchFilterCallback)(InAssetIdentifier))
+	if (Settings->IsShowFilteredPackagesOnly() && DoesAssetPassSearchFilterCallback.IsSet() && !DoesAssetPassSearchFilterCallback(InAssetIdentifier, InAssetData))
 	{
 		return false;
 	}
@@ -1409,6 +1453,19 @@ UEdGraphNode_Reference* UEdGraph_ReferenceViewer::RecursivelyCreateNodes(bool bI
 
 					const FAssetIdentifier& OverflowNodeAssetId = OverflowNodePair.Key;
 					OverflowNode = RecursivelyCreateNodes(bInReferencers, OverflowNodeAssetId, ChildLoc, NodeInfo.AssetId, NewNode, InNodeInfos, CurrentDepth + 1, CurrentMaxDepth);
+
+					// Make sure to keep track of pin category (e.g. soft vs hard ref)
+					const TPair<FAssetIdentifier, EDependencyPinCategory>& Pair = InNodeInfos[InAssetId].Children[Breadth];
+					FName PinCategory = ::GetName(Pair.Value);
+
+					if (bInReferencers)
+					{
+						OverflowNode->GetDependencyPin()->PinType.PinCategory = PinCategory;
+					}
+					else
+					{
+						OverflowNode->GetReferencerPin()->PinType.PinCategory = PinCategory;
+					}
 				}
 			}
 
@@ -1554,7 +1611,7 @@ void UEdGraph_ReferenceViewer::RemoveAllNodes()
 
 bool UEdGraph_ReferenceViewer::ShouldFilterByCollection() const
 {
-	return Settings->GetEnableCollectionFilter() && CurrentCollectionFilter != NAME_None;
+	return Settings->GetEnableCollectionFilter() && CurrentCollectionFilterContainer.IsValid() && CurrentCollectionFilterName != NAME_None;
 }
 
 bool UEdGraph_ReferenceViewer::ShouldFilterByPlugin() const

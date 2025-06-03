@@ -32,8 +32,10 @@ public:
 	virtual FTransform LandscapeActorToWorld() const override;
 	virtual ULandscapeInfo* GetLandscapeInfo() const override;
 	virtual void UpdateSharedProperties(ULandscapeInfo* InLandscapeInfo) override;
+	virtual bool IsSplineOwnerValid() const override;
 		
 #if WITH_EDITOR
+	LANDSCAPE_API bool ShouldPartitionSpline() const;
 	LANDSCAPE_API bool HasGeneratedLandscapeSplineMeshesActors() const;
 	void SetLandscapeGuid(const FGuid& InGuid);
 	virtual void GetActorDescProperties(FPropertyPairsMap& PropertyPairsMap) const override;

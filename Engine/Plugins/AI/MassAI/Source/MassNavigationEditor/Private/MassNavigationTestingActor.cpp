@@ -7,11 +7,13 @@
 #include "ZoneGraphDelegates.h"
 #include "ZoneGraphRenderingUtilities.h"
 #include "ZoneGraphData.h"
+#include "Engine/World.h"
 
 #if UE_ENABLE_DEBUG_DRAWING
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // FMassNavigationTestingSceneProxy
+//-----------------------------------------------------------------------------
 FMassNavigationTestingSceneProxy::FMassNavigationTestingSceneProxy(const UPrimitiveComponent& InComponent)
 	: FDebugRenderSceneProxy(&InComponent)
 {
@@ -41,9 +43,9 @@ uint32 FMassNavigationTestingSceneProxy::GetMemoryFootprint(void) const
 
 #endif // UE_ENABLE_DEBUG_DRAWING
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // UMassNavigationTestingComponent
-
+//-----------------------------------------------------------------------------
 UMassNavigationTestingComponent::UMassNavigationTestingComponent(const FObjectInitializer& ObjectInitialize)
 	: Super(ObjectInitialize)
 {
@@ -288,9 +290,9 @@ FDebugRenderSceneProxy* UMassNavigationTestingComponent::CreateDebugSceneProxy()
 }
 #endif // UE_ENABLE_DEBUG_DRAWING
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // UMassNavigationTestingComponent
-
+//-----------------------------------------------------------------------------
 AMassNavigationTestingActor::AMassNavigationTestingActor(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {

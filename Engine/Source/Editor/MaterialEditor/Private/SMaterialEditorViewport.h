@@ -16,7 +16,6 @@
 #include "MaterialEditorSettings.h"
 #include "Animation/CurveSequence.h"
 
-class FPreviewProfileController;
 class FMaterialEditorViewportClient;
 class IMaterialEditor;
 class SMaterialEditorUIPreviewZoomer;
@@ -84,8 +83,6 @@ public:
 	bool IsPreviewMeshFromSelectionChecked() const;
 	void TogglePreviewBackground();
 	bool IsTogglePreviewBackgroundChecked() const;
-	/** Call back for when the user changes preview scene settings in the UI */
-	void OnAssetViewerSettingsChanged(const FName& InPropertyName);
 
 	// ICommonEditorViewportToolbarInfoProvider interface
 	virtual TSharedRef<class SEditorViewport> GetViewportWidget() override;
@@ -97,6 +94,7 @@ protected:
 	/** SEditorViewport interface */
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
 	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
+	virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() override;
 	virtual void PopulateViewportOverlays(TSharedRef<class SOverlay> Overlay) override;
 	virtual EVisibility OnGetViewportContentVisibility() const override;
 	virtual void BindCommands() override;
@@ -108,6 +106,9 @@ private:
 	/** The parent tab where this viewport resides */
 	TWeakPtr<SDockTab> ParentTab;
 
+	/** The Substrate control tab */
+	TSharedPtr<class SMaterialEditorTopologyWidget> SubstrateWidget;
+
 	bool IsVisible() const override;
 
 	/** Pointer back to the material editor tool that owns us */
@@ -118,9 +119,6 @@ private:
 
 	/** Preview Scene - uses advanced preview settings */
 	TSharedPtr<class FAdvancedPreviewScene> AdvancedPreviewScene;
-
-	/** Handles Preview Profiles */
-	TSharedPtr<FPreviewProfileController> PreviewProfileController;
 
 	/** Post process volume actor. */
 	TObjectPtr<class APostProcessVolume> PostProcessVolumeActor;

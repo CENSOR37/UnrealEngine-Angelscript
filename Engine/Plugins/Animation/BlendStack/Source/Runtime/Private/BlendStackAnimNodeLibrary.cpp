@@ -34,6 +34,42 @@ float UBlendStackAnimNodeLibrary::GetCurrentBlendStackAnimAssetTime(const FAnimN
 	return 0.f;
 }
 
+bool UBlendStackAnimNodeLibrary::GetCurrentBlendStackAnimIsActive(const FAnimNodeReference& Node)
+{
+	if (FAnimNode_BlendStackInput* BlendStackInput = Node.GetAnimNodePtr<FAnimNode_BlendStackInput>())
+	{
+		if (BlendStackInput->Player && *BlendStackInput->Player)
+		{
+			return (*BlendStackInput->Player)->IsActive();
+		}
+	}
+	return false;
+}
+
+bool UBlendStackAnimNodeLibrary::GetCurrentBlendStackAnimAssetMirrored(const FAnimNodeReference& Node)
+{
+	if (FAnimNode_BlendStackInput* BlendStackInput = Node.GetAnimNodePtr<FAnimNode_BlendStackInput>())
+	{
+		if (BlendStackInput->Player && *BlendStackInput->Player)
+		{
+			return (*BlendStackInput->Player)->GetMirror();
+		}
+	}
+	return false;
+}
+
+UMirrorDataTable* UBlendStackAnimNodeLibrary::GetCurrentBlendStackAnimAssetMirrorTable(const FAnimNodeReference& Node)
+{
+	if (FAnimNode_BlendStackInput* BlendStackInput = Node.GetAnimNodePtr<FAnimNode_BlendStackInput>())
+	{
+		if (BlendStackInput->Player && *BlendStackInput->Player)
+		{
+			return (*BlendStackInput->Player)->GetMirrorNode().GetMirrorDataTable();
+		}
+	}
+	return nullptr;
+}
+
 void UBlendStackAnimNodeLibrary::BlendTo(const FAnimUpdateContext& Context, 
 										const FBlendStackAnimNodeReference& BlendStackNode, 
 										UAnimationAsset* AnimationAsset,
@@ -62,6 +98,7 @@ void UBlendStackAnimNodeLibrary::BlendTo(const FAnimUpdateContext& Context,
 					BlendStackNodePtr->BlendProfile,
 					BlendStackNodePtr->BlendOption,
 					BlendStackNodePtr->bUseInertialBlend,
+					BlendStackNodePtr->InertialBlendNodeTag,
 					BlendParameters,
 					WantedPlayRate,
 					ActivationDelay,
@@ -110,6 +147,7 @@ void UBlendStackAnimNodeLibrary::BlendToWithSettings(const FAnimUpdateContext& C
 					BlendProfile,
 					BlendOption,
 					bInertialBlend,
+					BlendStackNodePtr->InertialBlendNodeTag,
 					BlendParameters,
 					WantedPlayRate,
 					ActivationDelay,

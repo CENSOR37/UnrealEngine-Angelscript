@@ -3,6 +3,7 @@
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -11,12 +12,15 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using EpicGames.Core;
+using ThreadState = System.Threading.ThreadState;
 
 namespace Gauntlet
 {
 	/// <summary>
 	/// Contains all relevant information for a registered RPC route on a target
 	/// </summary>
+	[DebuggerDisplay("{Name}")]
 	public class RpcDefinition
 	{
 		public string Name;
@@ -38,6 +42,7 @@ namespace Gauntlet
 	/// <summary>
 	/// Definition of an individual argument expected by an RPC. 
 	/// </summary>
+	[DebuggerDisplay("{Name}")]
 	public class RpcArgumentDesc
 	{
 		public string Name;
@@ -89,7 +94,7 @@ namespace Gauntlet
 		}
 		public override string ToString()
 		{
-			return string.Format("{0}|{1}", Path.ToLower(), Verb.ToLower()); ;
+			return string.Format("{0}|{1}", Path.ToLower(), Verb.ToLower());
 		}
 
 	}
@@ -97,7 +102,7 @@ namespace Gauntlet
 	/// <summary>
 	/// Singleton responsible for all of the communication from Gauntlet to the targets.
 	/// </summary>
-	public class RpcExecutor
+	public partial class RpcExecutor
 	{
 		private static RpcExecutor ExecutorInstance = null;
 		private static readonly object ThreadLock = new object();
@@ -117,8 +122,8 @@ namespace Gauntlet
 					if (ExecutorInstance == null)
 					{
 						ExecutorInstance = new RpcExecutor();
-						int RpcHttpTimeoutInMilliseconds = Globals.Params.ParseValue("RPCHttpTimeoutInMilliseconds", 100 * 1000);
-						ExecutorClient.Timeout = new TimeSpan(0, 0, 0, 0, RpcHttpTimeoutInMilliseconds);
+						ExecutorClient.Timeout = Globals.Params.ParseParam("NoRPCHttpTimeout") ? Timeout.InfiniteTimeSpan 
+							: TimeSpan.FromMilliseconds(Globals.Params.ParseValue("RPCHttpTimeoutInMilliseconds", 100 * 1000));
 					}
 					return ExecutorInstance;
 				}
@@ -153,10 +158,29 @@ namespace Gauntlet
 		}
 
 		public Queue<GauntletIncomingRpcMessage> IncomingMessageQueue = new Queue<GauntletIncomingRpcMessage>();
-		protected Dictionary<GauntletRpcDelegateRegistryFilter, Delegate> MessageDelegates = new Dictionary<GauntletRpcDelegateRegistryFilter, Delegate>();
-		protected Dictionary<RouteMapping, Delegate> HttpRoutes = new Dictionary<RouteMapping, Delegate>();
+		protected Dictionary<GauntletRpcDelegateRegistryFilter, GauntletIncomingRpcMessageDelegate> MessageDelegates = new Dictionary<GauntletRpcDelegateRegistryFilter, GauntletIncomingRpcMessageDelegate>();
+		protected Dictionary<RouteMapping, GauntletHttpRouteDelegate> HttpRoutes = new Dictionary<RouteMapping, GauntletHttpRouteDelegate>();
 		protected object MessageQueueLock = new object();
-		bool bHasReceivedTerminationCall = false;
+
+		protected object ReceivedTerminationCallLock = new object();
+		private bool _bHasReceivedTerminationCall = false;
+		public bool bHasReceivedTerminationCall
+		{
+			get
+			{
+				lock(ReceivedTerminationCallLock)
+				{
+					return _bHasReceivedTerminationCall;
+				}
+			}
+			private set
+			{
+				lock (ReceivedTerminationCallLock)
+				{
+					_bHasReceivedTerminationCall = value;
+				}
+			}
+		}
 		public void ListenLoopThread()
 		{
 
@@ -166,7 +190,7 @@ namespace Gauntlet
 			{
 				RequestListener.Prefixes.Add(String.Format("http://{0}/", GetListenAddressAndPort()));
 				Log.Info("Base URL is: " + String.Format("http://{0}/", GetListenAddressAndPort()));
-				RegisterHttpRoute(new RouteMapping("/sendmessage"), HandleIncomingMessage);
+				RegisterHttpRoute(new RouteMapping("/sendmessage"), HandleIncomingMessage, true);
 				RequestListener.Start();
 			}
 			catch (Exception ex)
@@ -224,7 +248,7 @@ namespace Gauntlet
 			ResponseData CallResponse = new ResponseData();
 			CallResponse.ResponseBody = "This endpoint is not handled";
 
-			foreach (KeyValuePair<RouteMapping, Delegate> RouteEntry in HttpRoutes)
+			foreach (KeyValuePair<RouteMapping, GauntletHttpRouteDelegate> RouteEntry in HttpRoutes)
 			{
 				if (CallPath.Equals(RouteEntry.Key))
 				{
@@ -246,7 +270,7 @@ namespace Gauntlet
 								}
 								StreamReader RequestReader = new StreamReader(ListenerRequest.InputStream, ListenerRequest.ContentEncoding);
 								string RequestBody = RequestReader.ReadToEnd();
-								RouteEntry.Value.DynamicInvoke(RequestBody, CallResponse);
+								RouteEntry.Value.Invoke(RequestBody, CallResponse);
 								ListenerContext.Response.StatusCode = CallResponse.ResponseCode;
 								byte[] ResponseBuffer = Encoding.UTF8.GetBytes(CallResponse.ResponseBody);
 								if (ResponseBuffer == null)
@@ -268,7 +292,9 @@ namespace Gauntlet
 						}
 						else
 						{
-							throw new(Error.Message);
+							Log.SuspendECErrorParsing();
+							Log.Warning("Call to {CallPath} failed. Error: {ErrorMessage}", CallPath.Path, Error.Message);
+							Log.ResumeECErrorParsing();
 						}
 					}
 					return;
@@ -300,7 +326,9 @@ namespace Gauntlet
 				}
 				else
 				{
-					throw new(Error.Message);
+					Log.SuspendECErrorParsing();
+					Log.Warning("Call to {CallPath} failed. Error: {ErrorMessage}", CallPath.Path, Error.Message);
+					Log.ResumeECErrorParsing();
 				}
 			}
 		}
@@ -311,9 +339,14 @@ namespace Gauntlet
 			{
 				return NewMessages;
 			}
-			foreach (GauntletIncomingRpcMessage NewMessage in IncomingMessageQueue)
+
+			// We need to lock the original IncomingMessageQueue to prevent modifications to the collection that would throw an exception during iteration in the foreach loop
+			lock (MessageQueueLock)
 			{
-				NewMessages.Add(new GauntletIncomingRpcMessage(NewMessage));
+				foreach (GauntletIncomingRpcMessage NewMessage in IncomingMessageQueue)
+				{
+					NewMessages.Add(new GauntletIncomingRpcMessage(NewMessage));
+				}
 			}
 
 			if (bClearMessageQueue)
@@ -330,6 +363,11 @@ namespace Gauntlet
 			{
 				IncomingMessageQueue.Clear();
 			}
+		}
+
+		public void ClearMessageDelegates()
+		{
+			MessageDelegates.Clear();
 		}
 
 		/// <summary>
@@ -576,6 +614,11 @@ namespace Gauntlet
 		} 
 
 		/// <summary>
+		/// Delegate type for incoming messages from Unreal processes.
+		/// </summary>
+		public delegate void GauntletIncomingRpcMessageDelegate(GauntletIncomingRpcMessage Message);
+
+		/// <summary>
 		///  Delegate registry function. Set any fields that don't matter to the filter to "" or String.Empty, and your delegate
 		///  will fire off any time a message comes in that matches all criteria of your filter. It does not fuzzy match.
 		/// </summary>
@@ -583,7 +626,7 @@ namespace Gauntlet
 		/// <param name="SenderFilter">If you care about what process the message is sent from, put it here.</param>
 		/// <param name="CategoryFilter">Message category you care about filtering on.</param>
 		/// <param name="PayloadFilter">Exact message payload you'd likte to trigger on.</param>
-		public virtual void RegisterMessageDelegate(Delegate FunctionToRun, string SenderFilter = "", string CategoryFilter = "", string PayloadFilter = "", bool bDeregisterAfterTrigger = false)
+		public virtual void RegisterMessageDelegate(GauntletIncomingRpcMessageDelegate FunctionToRun, string SenderFilter = "", string CategoryFilter = "", string PayloadFilter = "", bool bDeregisterAfterTrigger = false)
 		{
 			if (string.IsNullOrEmpty(SenderFilter) && string.IsNullOrEmpty(CategoryFilter) && string.IsNullOrEmpty(PayloadFilter))
 			{
@@ -602,7 +645,7 @@ namespace Gauntlet
 		/// <param name="CategoryFilter">Category filter for the delegate trigger.</param>
 		/// <param name="PayloadFilter">Payload filter for the delegate trigger.</param>
 		/// <returns></returns>
-		public virtual bool DeregisterMessageDelegate(Delegate FunctionToRun, string SenderFilter = "", string CategoryFilter = "", string PayloadFilter = "")
+		public virtual bool DeregisterMessageDelegate(GauntletIncomingRpcMessageDelegate FunctionToRun, string SenderFilter = "", string CategoryFilter = "", string PayloadFilter = "")
 		{
 			bool bDeregisteredDelegate = false;
 			foreach (GauntletRpcDelegateRegistryFilter MessageFilter in MessageDelegates.Keys)
@@ -624,9 +667,13 @@ namespace Gauntlet
 
 		protected virtual void FireRelevantMessageDelegates(GauntletIncomingRpcMessage NewMessage)
 		{
-			foreach (GauntletRpcDelegateRegistryFilter MessageFilter in MessageDelegates.Keys.Where(key => NewMessage.MatchesMessageFilter(key)).Select(MessageFilter => MessageFilter))
+			var MatchedFilters = MessageDelegates.Keys
+				.Where(key => NewMessage.MatchesMessageFilter(key))
+				.ToList();
+
+			foreach (GauntletRpcDelegateRegistryFilter MessageFilter in MatchedFilters)
 			{
-				MessageDelegates[MessageFilter].DynamicInvoke(NewMessage);
+				MessageDelegates[MessageFilter].Invoke(NewMessage);
 				if (MessageFilter.bDeregisterAfterFirstTrigger)
 				{
 					MessageDelegates.Remove(MessageFilter);
@@ -641,10 +688,22 @@ namespace Gauntlet
 				HttpListenThread = new Thread(ListenLoopThread);
 				HttpListenThread.Start();
 			}
+			else
+			{
+				Gauntlet.Log.Warning(KnownLogEvents.Gauntlet, "RPC Executor tried to start a new listening thread but there's already an active one in the \"{RPCListeningThreadState}\" state", HttpListenThread.ThreadState);
+				if (HttpListenThread.ThreadState != ThreadState.Running && !RequestListener.IsListening)
+				{
+					Gauntlet.Log.Info("Trying to force start RPC listen thread");
+					bHasReceivedTerminationCall = false;
+					HttpListenThread = new Thread(ListenLoopThread);
+					HttpListenThread.Start();
+				}
+			}
 		}
 
 		public void ShutdownListenThread()
 		{
+			Gauntlet.Log.Verbose("RPC Executor shutting down Listen Thread");
 			if (HttpListenThread != null)
 			{
 				bHasReceivedTerminationCall = true;
@@ -652,7 +711,12 @@ namespace Gauntlet
 			}
 		}
 
-		public void RegisterHttpRoute(RouteMapping Path, Delegate RouteDelegate, bool bOverrideIfExists = false)
+		/// <summary>
+		/// Delegate type for handling messages on a http route.
+		/// </summary>
+		public delegate void GauntletHttpRouteDelegate(string MessageBody, ResponseData CallResponse);
+
+		public void RegisterHttpRoute(RouteMapping Path, GauntletHttpRouteDelegate RouteDelegate, bool bOverrideIfExists = false)
 		{
 			if (HttpRoutes.ContainsKey(Path))
 			{
@@ -709,20 +773,25 @@ namespace Gauntlet
 			{
 				foreach (RpcArgumentDesc ArgDesc in RpcEntry.Args)
 				{
-					if (!InArgs.ContainsKey(ArgDesc.Name) && !ArgDesc.Optional)
+					object ArgValue;
+
+					if (!InArgs.TryGetValue(ArgDesc.Name, out ArgValue))
 					{
-						Log.Warning(string.Format("RPC {0} lists mandatory argument {1} of type {2} which was not provided. Please either repair argument list or update RPC Definition.",
-							RpcName, ArgDesc.Name, ArgDesc.Type));
+						if ( !ArgDesc.Optional )
+						{
+							Log.Warning(string.Format("RPC {0} lists mandatory argument {1} of type {2} which was not provided. Please either repair argument list or update RPC Definition.",
+								RpcName, ArgDesc.Name, ArgDesc.Type));
+						}
 						continue;
 					}
-					object ArgValue = InArgs[ArgDesc.Name];
+					
 					if (ArgValue == null)
 					{
 						Log.Warning(string.Format("RPC {0} argument {1} of expected type {2} is null. If null is a possible value please make value optional in RPC instead.",
 								RpcName, ArgDesc.Name, ArgDesc.Type));
 						continue;
 					}
-					bool CastSucceeded = true;
+					bool CastSucceeded = false;
 					switch (ArgDesc.Type.ToLower())
 					{
 						case "bool":
@@ -745,10 +814,15 @@ namespace Gauntlet
 								CastSucceeded = ArgValue is double;
 								break;
 							}
+						case "string":
+							{
+								CastSucceeded = ArgValue is string;
+								break;
+							}
 						default:
 							{
 								// If listed object type is something not handled in this switch, either add a new handler or we basically just
-								// accept that it is a var type that is not going to be automatically linted. Or it's a string which serializing will automatically handle.
+								// accept that it is a var type that is not going to be automatically linted.
 								break;
 							}
 					}
@@ -772,10 +846,19 @@ namespace Gauntlet
 				HttpResponseMessage RpcResponse = ExecutorClient.Send(RpcRequest);
 				return RpcResponse;
 			}
-			catch (Exception e)
+			catch (Exception Error)
 			{
+				string Message = $"CallRpc for: {RpcName} failed with following exception: {Error}";
+
 				Log.SuspendECErrorParsing();
-				Log.Info($"CallRpc failed with the following exception: {e}");
+				if (InTarget.IsInvalidated())
+				{
+					Log.Verbose(Message);
+				}
+				else
+				{
+					Log.Info(Message);
+				}
 				Log.ResumeECErrorParsing();
 				return null;
 			}
@@ -827,11 +910,20 @@ namespace Gauntlet
 				HttpResponseMessage RpcResponse = ExecutorClient.Send(RpcRequest);
         		return RpcResponse;
         	}
-        	catch (Exception e)
+        	catch (Exception Error)
         	{
-        		Log.SuspendECErrorParsing();
-        		Log.Info(String.Format("CallRpc failed with following exception: {0}", e.Message));
-        		Log.ResumeECErrorParsing();
+				string Message = $"CallRpc for: {RpcName} failed with following exception: {Error}";
+
+				Log.SuspendECErrorParsing();
+				if (InTarget.IsInvalidated())
+				{
+					Log.Verbose(Message);
+				}
+				else
+				{
+					Log.Info(Message);
+				}
+				Log.ResumeECErrorParsing();
         		return null;
         	}
         }

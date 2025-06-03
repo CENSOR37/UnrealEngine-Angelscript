@@ -33,6 +33,7 @@
 #include "Views/Details/Media/DisplayClusterConfiguratorMediaTileCustomization.h"
 #include "Views/Details/Components/DisplayClusterCameraComponentDetailsCustomization.h"
 #include "Views/Details/Policies/DisplayClusterConfiguratorPolicyDetailCustomization.h"
+#include "Views/Details/Upscaler/DisplayClusterConfigurationUpscalerSettingsDetailCustomization.h"
 
 #include "Blueprints/DisplayClusterBlueprint.h"
 #include "Components/DisplayClusterScreenComponent.h"
@@ -47,13 +48,18 @@
 #include "ISettingsModule.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetTypeCategories.h"
+
 #include "DisplayClusterConfiguratorBlueprintEditor.h"
+#include "DisplayClusterConfiguratorToolbarExtensions.h"
 #include "HAL/IConsoleManager.h"
 #include "Modules/ModuleManager.h"
 #include "ActorFactories/ActorFactoryBlueprint.h"
 #include "ScopedTransaction.h"
 #include "SEditorViewportToolBarButton.h"
 #include "Subsystems/PanelExtensionSubsystem.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
+#include "Views/Details/Cluster/DCConfiguratorColorGradingSettingsCustomization.h"
+#include "Views/Details/Cluster/DCConfiguratorWhiteBalanceCustomization.h"
 
 #define REGISTER_PROPERTY_LAYOUT(PropertyType, CustomizationType) { \
 	const FName LayoutName = PropertyType::StaticStruct()->GetFName(); \
@@ -114,6 +120,7 @@ void FDisplayClusterConfiguratorModule::StartupModule()
 	FDisplayClusterConfiguratorCommands::Register();
 	FDisplayClusterConfiguratorOutputMappingCommands::Register();
 
+	ToolbarExtensions = MakeShared<FDisplayClusterConfiguratorToolbarExtensions>();
 	MenuExtensibilityManager = MakeShareable(new FExtensibilityManager);
 	ToolBarExtensibilityManager = MakeShareable(new FExtensibilityManager);
 
@@ -148,6 +155,9 @@ void FDisplayClusterConfiguratorModule::ShutdownModule()
 	UnregisterCustomLayouts();
 	UnregisterSectionMappings();
 
+	ToolbarExtensions->UnregisterToolbarExtensions();
+	ToolbarExtensions.Reset();
+	
 	MenuExtensibilityManager.Reset();
 	ToolBarExtensibilityManager.Reset();
 
@@ -166,6 +176,7 @@ void FDisplayClusterConfiguratorModule::ShutdownModule()
 void FDisplayClusterConfiguratorModule::OnPostEngineInit()
 {
 	RegisterPanelExtensions();
+	ToolbarExtensions->RegisterToolbarExtensions();
 }
 
 const FDisplayClusterConfiguratorCommands& FDisplayClusterConfiguratorModule::GetCommands() const
@@ -241,6 +252,9 @@ void FDisplayClusterConfiguratorModule::RegisterCustomLayouts()
 	REGISTER_PROPERTY_LAYOUT(FDisplayClusterConfigurationMediaOutput, FDisplayClusterConfiguratorMediaFullFrameOutputCustomization);
 	REGISTER_PROPERTY_LAYOUT(FDisplayClusterConfigurationMediaInputGroup,  FDisplayClusterConfiguratorMediaFullFrameInputCustomization);
 	REGISTER_PROPERTY_LAYOUT(FDisplayClusterConfigurationMediaOutputGroup, FDisplayClusterConfiguratorMediaFullFrameOutputCustomization);
+	REGISTER_PROPERTY_LAYOUT(FDisplayClusterConfigurationViewport_ColorGradingSettings, FDCConfiguratorColorGradingSettingsCustomization);
+	REGISTER_PROPERTY_LAYOUT(FDisplayClusterConfigurationViewport_ColorGradingWhiteBalanceSettings, FDCConfiguratorWhiteBalanceCustomization);
+	REGISTER_PROPERTY_LAYOUT(FDisplayClusterConfigurationUpscalerSettings, FDisplayClusterConfigurationUpscalerSettingsDetailCustomization);
 }
 
 void FDisplayClusterConfiguratorModule::UnregisterCustomLayouts()
@@ -338,7 +352,7 @@ void FDisplayClusterConfiguratorModule::RegisterSectionMappings()
 	}
 	{
 		const TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection(UDisplayClusterCameraComponent::StaticClass()->GetFName(),
-			DisplayClusterConfigurationStrings::categories::ViewPointCameraPostProcessCategory, LOCTEXT("ViewPointCameraPostProcessSectionLabel", "Camera Post Process"));
+			DisplayClusterConfigurationStrings::categories::ViewPointCameraPostProcessCategory, LOCTEXT("ViewPointCameraPostProcessSectionLabel", "Camera Settings"));
 		Section->AddCategory(DisplayClusterConfigurationStrings::categories::ViewPointCameraPostProcessCategory);
 	}
 
@@ -506,6 +520,11 @@ EVisibility FDisplayClusterConfiguratorModule::GetViewportsFrozenWarningVisibili
 {
 	if (GEditor)
 	{
+		if (UE::UnrealEd::ShowNewViewportToolbars())
+		{
+			return EVisibility::Collapsed;
+		}
+
 		if (const UWorld* World = GEditor->GetEditorWorldContext().World())
 		{
 			for (TActorIterator<ADisplayClusterRootActor> It(World); It; ++It)

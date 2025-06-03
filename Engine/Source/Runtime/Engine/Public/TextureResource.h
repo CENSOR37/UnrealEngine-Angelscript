@@ -34,6 +34,7 @@ class FTexture3DResource;
 class FTexture2DArrayResource;
 class FVirtualTexture2DResource;
 struct IPooledRenderTarget;
+enum class EVTProducerPriority : uint8;
 
 /** Maximum number of slices in texture source art. */
 #define MAX_TEXTURE_SOURCE_SLICES 6
@@ -229,9 +230,10 @@ protected:
 	TEnumAsByte<ESamplerAddressMode> AddressV = AM_Wrap;
 	/** Cached flags for texture creation. */
 	ETextureCreateFlags TexCreateFlags = ETextureCreateFlags::None;
-	/** Cached runtime virtual texture settings */
-	bool bContinuousUpdate = false;
+	/** Cached owner settings */
 	bool bSinglePhysicalSpace = false;
+	bool bRequiresSinglePhysicalPool = false;
+	EVTProducerPriority VirtualTextureStreamingPriority;
 	/** Mip offset */
 	int32 FirstMipToUse = 0;
 	/** Built data owned by texture asset */
@@ -249,10 +251,10 @@ public:
 	ENGINE_API FTexture2DDynamicResource(class UTexture2DDynamic* InOwner);
 
 	/** Returns the width of the texture in pixels. */
-	virtual uint32 GetSizeX() const override;
+	ENGINE_API virtual uint32 GetSizeX() const override;
 
 	/** Returns the height of the texture in pixels. */
-	virtual uint32 GetSizeY() const override;
+	ENGINE_API virtual uint32 GetSizeY() const override;
 
 	/** Called when the resource is initialized. This is only called by the rendering thread. */
 	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;

@@ -95,6 +95,9 @@ public:
 	virtual FText GetDisplayName() const override { return DisplayName; }
 	virtual FText GetDescription() const override { return FText(); }
 	virtual FText GetKeywords() const override { return FText(); }
+	virtual TOptional<FNiagaraFavoritesActionData> GetFavoritesData() const override { return TOptional<FNiagaraFavoritesActionData>(); }
+	virtual bool IsInLibrary() const override { return true; }
+	virtual FNiagaraActionSourceData GetSourceData() const override { return FNiagaraActionSourceData(); }
 
 private:
 	TWeakObjectPtr<UNiagaraStatelessModule> StatelessModuleWeak;
@@ -163,6 +166,8 @@ void UNiagaraStackStatelessEmitterSimulateGroup::Initialize(FRequiredEntryData I
 		LOCTEXT("EmitterStatelessSimulateGroupToolTip", "Data related to the simulation of the particles"),
 		AddUtilities.Get());
 	StatelessEmitterWeak = InStatelessEmitter;
+
+	InStatelessEmitter->GetOnTemplateChanged().AddUObject(this, &UNiagaraStackStatelessEmitterSimulateGroup::OnTemplateChanged);
 }
 
 const FSlateBrush* UNiagaraStackStatelessEmitterSimulateGroup::GetIconBrush() const
@@ -188,6 +193,11 @@ void UNiagaraStackStatelessEmitterSimulateGroup::Paste(const UNiagaraClipboardCo
 		OnDataObjectModified().Broadcast(ModifiedObjects, ENiagaraDataObjectChange::Changed);
 		RefreshChildren();
 	}
+}
+
+void UNiagaraStackStatelessEmitterSimulateGroup::OnTemplateChanged()
+{
+	RefreshChildren();
 }
 
 void UNiagaraStackStatelessEmitterSimulateGroup::RefreshChildrenInternal(const TArray<UNiagaraStackEntry*>& CurrentChildren, TArray<UNiagaraStackEntry*>& NewChildren, TArray<FStackIssue>& NewIssues)
@@ -327,6 +337,7 @@ void UNiagaraStackStatelessModuleItem::Delete()
 	if (StatelessModule != nullptr && StatelessModule->CanDisableModule())
 	{
 		StatelessModule->Modify();
+		UEngine::CopyPropertiesForUnrelatedObjects(StatelessModule->GetClass()->GetDefaultObject(), StatelessModule);
 		StatelessModule->SetIsModuleEnabled(false);
 		StatelessModule->PostEditChange();
 		OnDataObjectModified().Broadcast({ StatelessModule }, ENiagaraDataObjectChange::Changed);
@@ -379,6 +390,8 @@ void UNiagaraStackStatelessModuleItem::RefreshChildrenInternal(const TArray<UNia
 			ModuleObject->RegisterInstancedCustomPropertyTypeLayout(FNiagaraDistributionRangeVector3::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDistributionPropertyCustomization::MakeVector3Instance));
 			ModuleObject->RegisterInstancedCustomPropertyTypeLayout(FNiagaraDistributionRangeColor::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDistributionPropertyCustomization::MakeColorInstance));
 			ModuleObject->RegisterInstancedCustomPropertyTypeLayout(FNiagaraDistributionRangeInt::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDistributionIntPropertyCustomization::MakeIntInstance));
+			ModuleObject->RegisterInstancedCustomPropertyTypeLayout(FNiagaraDistributionCurveFloat::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDistributionPropertyCustomization::MakeFloatInstance));
+			ModuleObject->RegisterInstancedCustomPropertyTypeLayout(FNiagaraDistributionCurveVector3::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDistributionPropertyCustomization::MakeVector3Instance));
 			ModuleObjectWeak = ModuleObject;
 		}
 		NewChildren.Add(ModuleObject);

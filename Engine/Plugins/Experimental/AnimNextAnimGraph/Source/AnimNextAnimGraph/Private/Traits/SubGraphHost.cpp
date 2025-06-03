@@ -57,7 +57,7 @@ namespace UE::AnimNext
 			else
 			{
 				// Even if the slot is inactive, we queue an empty handle
-				Children.Add(SubGraphEntry.GraphInstance.GetGraphRootPtr());
+				Children.Add(SubGraphEntry.GraphInstance.IsValid() ? SubGraphEntry.GraphInstance->GetGraphRootPtr() : FTraitPtr());
 			}
 		}
 	}
@@ -150,14 +150,25 @@ namespace UE::AnimNext
 		for (int32 SubGraphIndex = 0; SubGraphIndex < NumSubGraphs; ++SubGraphIndex)
 		{
 			const FSubGraphSlot& SubGraphSlot = InstanceData->SubGraphSlots[SubGraphIndex];
+			if(SubGraphSlot.AnimationGraph == nullptr || !SubGraphSlot.GraphInstance.IsValid())
+			{
+				continue;
+			}
+
 			const float BlendWeight = DiscreteBlendTrait.GetBlendWeight(Context, SubGraphIndex);
+			const bool bGraphHasNeverUpdated = SubGraphSlot.GraphInstance.IsValid() && !SubGraphSlot.GraphInstance->HasUpdated();
 
 			FTraitUpdateState SubGraphTraitState = TraitState
 				.WithWeight(BlendWeight)
 				.AsBlendingOut(SubGraphIndex != InstanceData->CurrentlyActiveSubGraphIndex)
-				.AsNewlyRelevant(!SubGraphSlot.bWasRelevant);
+				.AsNewlyRelevant(!SubGraphSlot.bWasRelevant || bGraphHasNeverUpdated);
 
-			TraversalQueue.Push(SubGraphSlot.GraphInstance.GetGraphRootPtr(), SubGraphTraitState);
+			if (SubGraphSlot.GraphInstance.IsValid())
+			{
+				SubGraphSlot.GraphInstance->MarkAsUpdated();
+			}
+
+			TraversalQueue.Push(SubGraphSlot.GraphInstance->GetGraphRootPtr(), SubGraphTraitState);
 		}
 	}
 
@@ -210,7 +221,8 @@ namespace UE::AnimNext
 
 			if (SubGraphEntry.State == ESlotState::ActiveWithGraph)
 			{
-				SubGraphEntry.AnimationGraph->AllocateInstance(Binding.GetTraitPtr().GetNodeInstance()->GetOwner(), SubGraphEntry.GraphInstance, SubGraphEntry.EntryPoint);
+				FAnimNextGraphInstance& Owner = Binding.GetTraitPtr().GetNodeInstance()->GetOwner();
+				SubGraphEntry.GraphInstance = SubGraphEntry.AnimationGraph->AllocateInstance(Owner.GetModuleInstance(), &Context, &Binding.GetTraitPtr().GetNodeInstance()->GetOwner(), SubGraphEntry.EntryPoint);
 			}
 		}
 	}
@@ -226,7 +238,7 @@ namespace UE::AnimNext
 
 			if (SubGraphEntry.State == ESlotState::ActiveWithGraph)
 			{
-				SubGraphEntry.GraphInstance.Release();
+				SubGraphEntry.GraphInstance.Reset();
 			}
 
 			SubGraphEntry.State = ESlotState::Inactive;
@@ -242,7 +254,11 @@ namespace UE::AnimNext
 
 		for (FSubGraphSlot& SubGraphEntry : InstanceData->SubGraphSlots)
 		{
-			Collector.AddPropertyReferencesWithStructARO(FAnimNextGraphInstancePtr::StaticStruct(), &SubGraphEntry.GraphInstance);
+			Collector.AddReferencedObject(SubGraphEntry.AnimationGraph);
+			if(FAnimNextGraphInstance* ImplPtr = SubGraphEntry.GraphInstance.Get())
+			{
+				Collector.AddPropertyReferencesWithStructARO(FAnimNextGraphInstance::StaticStruct(), ImplPtr);
+			}
 		}
 	}
 }

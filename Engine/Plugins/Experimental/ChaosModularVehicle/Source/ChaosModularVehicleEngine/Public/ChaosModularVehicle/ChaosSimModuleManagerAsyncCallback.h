@@ -7,16 +7,21 @@
 #include "Chaos/SimCallbackInput.h"
 #include "Chaos/SimCallbackObject.h"
 #include "Chaos/GeometryParticlesfwd.h"
-#include "TransmissionSystem.h"
+#include "Iris/ReplicationSystem/NetTokenStructDefines.h"
+#include "Iris/ReplicationSystem/StructNetTokenDataStore.h"
+#include "Net/Iris/ReplicationSystem/StructNetTokenDataStoreHelper.h"
 #include "Physics/NetworkPhysicsComponent.h"
 #include "SimModule/SimulationModuleBase.h"
 #include "SimModule/ModuleInput.h"
 
 #include "ChaosSimModuleManagerAsyncCallback.generated.h"
 
+#define UE_API CHAOSMODULARVEHICLEENGINE_API
+
 class UModularVehicleComponent;
 class UModularVehicleBaseComponent;
 class FGeometryCollectionPhysicsProxy;
+class UPackageMap;
 
 DECLARE_STATS_GROUP(TEXT("ChaosSimModuleManager"), STATGROUP_ChaosSimModuleManager, STATGROUP_Advanced);
 
@@ -42,7 +47,7 @@ struct FModuleTransform
 
 /** Vehicle inputs from the player controller */
 USTRUCT()
-struct CHAOSMODULARVEHICLEENGINE_API FModularVehicleInputs
+struct FModularVehicleInputs
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -65,10 +70,9 @@ struct CHAOSMODULARVEHICLEENGINE_API FModularVehicleInputs
 
 };
 
-
 /** Vehicle input data that will be used in the input history to be applied while simulating */
 USTRUCT()
-struct CHAOSMODULARVEHICLEENGINE_API FNetworkModularVehicleInputs : public FNetworkPhysicsData
+struct FNetworkModularVehicleInputs : public FNetworkPhysicsData
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -77,20 +81,22 @@ struct CHAOSMODULARVEHICLEENGINE_API FNetworkModularVehicleInputs : public FNetw
 	FModularVehicleInputs VehicleInputs;
 
 	/**  Apply the data onto the network physics component */
-	virtual void ApplyData(UActorComponent* NetworkComponent) const override;
+	UE_API virtual void ApplyData(UActorComponent* NetworkComponent) const override;
 
 	/**  Build the data from the network physics component */
-	virtual void BuildData(const UActorComponent* NetworkComponent) override;
+	UE_API virtual void BuildData(const UActorComponent* NetworkComponent) override;
 
 	/**  Serialize data function that will be used to transfer the struct across the network */
-	bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess);
+	UE_API bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
 
 	/** Interpolate the data in between two inputs */
-	virtual void InterpolateData(const FNetworkPhysicsData& MinData, const FNetworkPhysicsData& MaxData) override;
+	UE_API virtual void InterpolateData(const FNetworkPhysicsData& MinData, const FNetworkPhysicsData& MaxData) override;
 
 	/** Merge data when multiple inputs happen an same simulation tick*/
-	virtual void MergeData(const FNetworkPhysicsData& FromData) override;
+	UE_API virtual void MergeData(const FNetworkPhysicsData& FromData) override;
 
+	/**  Decay data during resimulation by DecayAmount which increases over resimulation frames from 0.0 -> 1.0 when the input is being reused */
+	UE_API virtual void DecayData(float DecayAmount) override;
 };
 
 template<>
@@ -102,25 +108,61 @@ struct TStructOpsTypeTraits<FNetworkModularVehicleInputs> : public TStructOpsTyp
 	};
 };
 
+USTRUCT()
+struct FNetworkModularVehicleStateNetTokenData
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	TArray<uint32> Hashes;
+	UPROPERTY()
+	TArray<int32> Indexes;
+	UPROPERTY()
+	TArray<bool> ModuleShouldSerialize;
+	
+	UE_NET_NETTOKEN_GENERATED_BODY(NetworkModularVehicleStateNetTokenData, CHAOSMODULARVEHICLEENGINE_API);
+
+	uint64 GetUniqueKey() const
+	{
+		uint64 HashOfHashes = CityHash64((const char*)Hashes.GetData(),sizeof(uint32)*Hashes.Num());
+		uint64 HashOfIndexes = CityHash64((const char*)Indexes.GetData(),sizeof(int32)*Indexes.Num());
+		uint64 HashOfShouldSerialize = CityHash64((const char*)ModuleShouldSerialize.GetData(),sizeof(bool)*ModuleShouldSerialize.Num());
+		return HashOfHashes ^ HashOfIndexes ^ HashOfShouldSerialize;
+	}
+
+	void Init(const Chaos::FModuleNetDataArray& ModuleData)
+	{
+		for (int32 Idx = 0; Idx < ModuleData.Num(); Idx++)
+		{
+			uint32 Hash = Chaos::FModuleFactoryRegister::GetModuleHash(ModuleData[Idx]->GetSimType());
+			Hashes.Add(Hash);
+			Indexes.Add(ModuleData[Idx]->SimArrayIndex);
+			ModuleShouldSerialize.Add(!ModuleData[Idx]->IsDefaultState());
+		}
+	}
+};
+
+UE_NET_DECLARE_NAMED_NETTOKEN_STRUCT_SERIALIZERS(NetworkModularVehicleStateNetTokenData, CHAOSMODULARVEHICLEENGINE_API);
+
 /** Vehicle state data that will be used in the state history to rewind the simulation */
 USTRUCT()
-struct CHAOSMODULARVEHICLEENGINE_API FNetworkModularVehicleStates : public FNetworkPhysicsData
+struct FNetworkModularVehicleStates : public FNetworkPhysicsData
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
+	inline static FName StashServerFrameKey = FName("ServerFrame");
 	Chaos::FModuleNetDataArray ModuleData;
-
 	/**  Apply the data onto the network physics component */
-	virtual void ApplyData(UActorComponent* NetworkComponent) const override;
+	UE_API virtual void ApplyData(UActorComponent* NetworkComponent) const override;
 
 	/**  Build the data from the network physics component */
-	virtual void BuildData(const UActorComponent* NetworkComponent) override;
+	UE_API virtual void BuildData(const UActorComponent* NetworkComponent) override;
 
 	/**  Serialize data function that will be used to transfer the struct across the network */
-	bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess);
+	UE_API bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
+	UE_API bool DeltaNetSerialize(FArchive& Ar,  UPackageMap* Map, bool& bOutSuccess);
 
 	/** Interpolate the data in between two states */
-	virtual void InterpolateData(const FNetworkPhysicsData& MinData, const FNetworkPhysicsData& MaxData) override;
+	UE_API virtual void InterpolateData(const FNetworkPhysicsData& MinData, const FNetworkPhysicsData& MaxData) override;
 };
 
 template<>
@@ -135,7 +177,7 @@ struct TStructOpsTypeTraits<FNetworkModularVehicleStates> : public TStructOpsTyp
 /**
  * Per Vehicle Output State from Physics Thread to Game Thread
  */
-struct CHAOSMODULARVEHICLEENGINE_API FPhysicsVehicleOutput
+struct FPhysicsVehicleOutput
 {
 	FPhysicsVehicleOutput()
 	{
@@ -161,7 +203,7 @@ struct CHAOSMODULARVEHICLEENGINE_API FPhysicsVehicleOutput
 	TArray<Chaos::FSimOutputData*> SimTreeOutputData;
 };
 
-struct CHAOSMODULARVEHICLEENGINE_API FPhysicsModularVehicleTraits
+struct FPhysicsModularVehicleTraits
 {
 	using InputsType = FNetworkModularVehicleInputs;
 	using StatesType = FNetworkModularVehicleStates;
@@ -170,8 +212,7 @@ struct CHAOSMODULARVEHICLEENGINE_API FPhysicsModularVehicleTraits
 // #TBD
 struct FGameStateInputs
 {
-	//bool IsInWater;
-	//bool IsInAir
+	FModuleInputContainer StateInputContainer;
 };
 
 UENUM()
@@ -187,15 +228,17 @@ enum class ETraceType : uint8
 /**
  * Per Vehicle input State from Game Thread to Physics Thread
  */
-struct CHAOSMODULARVEHICLEENGINE_API FPhysicsModularVehicleInputs
+struct FPhysicsModularVehicleInputs
 {
 	FPhysicsModularVehicleInputs()
-		: TraceParams()
+		: CollisionChannel(ECollisionChannel::ECC_WorldDynamic)
+		, TraceParams()
 		, TraceCollisionResponse()
 		, TraceType(ETraceType::Raycast)
 	{
 	}
 	mutable FNetworkModularVehicleInputs NetworkInputs;
+	mutable ECollisionChannel CollisionChannel;
 	mutable FCollisionQueryParams TraceParams;
 	mutable FCollisionResponseContainer TraceCollisionResponse;
 	mutable ETraceType TraceType;
@@ -205,7 +248,7 @@ struct CHAOSMODULARVEHICLEENGINE_API FPhysicsModularVehicleInputs
 /**
  * Per Vehicle Input State from Game Thread to Physics Thread
  */
-struct CHAOSMODULARVEHICLEENGINE_API FModularVehicleAsyncInput
+struct FModularVehicleAsyncInput
 {
 	FModularVehicleAsyncInput(EChaosAsyncVehicleDataType InType = EChaosAsyncVehicleDataType::AsyncInvalid)
 		: Type(InType)
@@ -219,11 +262,11 @@ struct CHAOSMODULARVEHICLEENGINE_API FModularVehicleAsyncInput
 	/**
 	* Vehicle simulation running on the Physics Thread
 	*/
-	virtual TUniquePtr<struct FModularVehicleAsyncOutput> Simulate(UWorld* World, const float DeltaSeconds, const float TotalSeconds, bool& bWakeOut) const;
+	UE_API virtual TUniquePtr<struct FModularVehicleAsyncOutput> Simulate(UWorld* World, const float DeltaSeconds, const float TotalSeconds, bool& bWakeOut) const;
 
-	virtual void OnContactModification(Chaos::FCollisionContactModifier& Modifier) const;
-	virtual void ApplyDeferredForces() const;
-	virtual void ProcessInputs();
+	UE_API virtual void OnContactModification(Chaos::FCollisionContactModifier& Modifier) const;
+	UE_API virtual void ApplyDeferredForces() const;
+	UE_API virtual void ProcessInputs();
 
 	void SetVehicle(UModularVehicleBaseComponent* VehicleIn) { Vehicle = VehicleIn; }
 	UModularVehicleBaseComponent* GetVehicle() { return Vehicle; }
@@ -256,7 +299,7 @@ struct FChaosSimModuleManagerAsyncInput : public Chaos::FSimCallbackInput
 /**
  * Async Output Data
  */
-struct CHAOSMODULARVEHICLEENGINE_API FModularVehicleAsyncOutput
+struct FModularVehicleAsyncOutput
 {
 	const EChaosAsyncVehicleDataType Type;
 	bool bValid;	// indicates no work was done
@@ -291,13 +334,15 @@ struct FChaosSimModuleManagerAsyncOutput : public Chaos::FSimCallbackOutput
 /**
  * Async callback from the Physics Engine where we can perform our vehicle simulation
  */
-class CHAOSMODULARVEHICLEENGINE_API FChaosSimModuleManagerAsyncCallback : public Chaos::TSimCallbackObject<FChaosSimModuleManagerAsyncInput, FChaosSimModuleManagerAsyncOutput
+class FChaosSimModuleManagerAsyncCallback : public Chaos::TSimCallbackObject<FChaosSimModuleManagerAsyncInput, FChaosSimModuleManagerAsyncOutput
 	, Chaos::ESimCallbackOptions::Presimulate | Chaos::ESimCallbackOptions::Rewind | Chaos::ESimCallbackOptions::ContactModification>
 {
 public:
-	virtual FName GetFNameForStatId() const override;
+	UE_API virtual FName GetFNameForStatId() const override;
 private:
-	virtual void ProcessInputs_Internal(int32 PhysicsStep) override;
-	virtual void OnPreSimulate_Internal() override;
-	virtual void OnContactModification_Internal(Chaos::FCollisionContactModifier& Modifications) override;
+	UE_API virtual void ProcessInputs_Internal(int32 PhysicsStep) override;
+	UE_API virtual void OnPreSimulate_Internal() override;
+	UE_API virtual void OnContactModification_Internal(Chaos::FCollisionContactModifier& Modifications) override;
 };
+
+#undef UE_API

@@ -57,9 +57,9 @@ namespace Chaos
 		{
 			return const_cast<FCapsule*>(Implicit0->template GetObject<TImplicitObjectInstanced<FCapsule>>()->GetInstancedObject());
 		}
-		else if (Implicit0OuterType == TImplicitObjectInstanced<TSphere<FReal, 3>>::StaticType())
+		else if (Implicit0OuterType == TImplicitObjectInstanced<FSphere>::StaticType())
 		{
-			return const_cast<TSphere<FReal, 3>*>(Implicit0->template GetObject<TImplicitObjectInstanced<TSphere<FReal, 3>>>()->GetInstancedObject());
+			return const_cast<FSphere*>(Implicit0->template GetObject<TImplicitObjectInstanced<FSphere>>()->GetInstancedObject());
 		}
 		else if (Implicit0OuterType == TImplicitObjectInstanced<FTriangleMeshImplicitObject>::StaticType())
 		{
@@ -117,6 +117,18 @@ namespace Chaos
 				SetGeometry(GeometryParticles->GetGeometry(ParticleIdx));
 
 				CVD_TRACE_INVALIDATE_CACHED_GEOMETRY(CurrentGeometry);
+			}
+		}
+	}
+
+	template <typename T, int d, bool bPersistent>
+	void Chaos::TGeometryParticleHandleImp<T, d, bPersistent>::LockGeometry()
+	{
+		if (FImplicitObjectRef CurrentGeometry = GetGeometry())
+		{
+			if (FImplicitObjectUnion* Union = CurrentGeometry->AsA<FImplicitObjectUnion>())
+			{
+				Union->SetLockedRecursive(true);
 			}
 		}
 	}
@@ -209,10 +221,28 @@ namespace Chaos
 	{
 		if (MNonFrequentData.IsDirty(MDirtyFlags))
 		{
-			if (const FImplicitObjectUnion* Union = MNonFrequentData.Read().GetGeometry()->template GetObject<FImplicitObjectUnion>())
+			if (FImplicitObjectRef Implicit = MNonFrequentData.Read().GetGeometry())
 			{
-				// This will rebuild the BVH if the geometry is new, otherwise do nothing
-				const_cast<FImplicitObjectUnion*>(Union)->SetAllowBVH(true);
+				if (const FImplicitObjectUnion* Union = Implicit->AsA<FImplicitObjectUnion>())
+				{
+					// This will rebuild the BVH if the geometry is new, otherwise do nothing
+					const_cast<FImplicitObjectUnion*>(Union)->SetAllowBVH(true);
+				}
+			}
+		}
+	}
+
+	template <typename T, int d>
+	void Chaos::TGeometryParticle<T, d>::LockGeometry()
+	{
+		if (MNonFrequentData.IsDirty(MDirtyFlags))
+		{
+			if (FImplicitObjectRef Implicit = MNonFrequentData.Read().GetGeometry())
+			{
+				if (FImplicitObjectUnion* Union = Implicit->AsA<FImplicitObjectUnion>())
+				{
+					Union->SetLockedRecursive(true);
+				}
 			}
 		}
 	}

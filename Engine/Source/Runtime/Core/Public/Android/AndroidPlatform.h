@@ -51,6 +51,7 @@ typedef FAndroidTypes FPlatformTypes;
 #define PLATFORM_HAS_BSD_SOCKET_FEATURE_IOCTL		1
 #define PLATFORM_HAS_BSD_SOCKET_FEATURE_MSG_DONTWAIT	1
 #define PLATFORM_HAS_TOUCH_MAIN_SCREEN				1
+#define PLATFORM_HAS_MULTITHREADED_PREMAIN			1
 #define PLATFORM_SUPPORTS_STACK_SYMBOLS				1
 #define PLATFORM_NUM_AUDIODECOMPRESSION_PRECACHE_BUFFERS 2
 #define PLATFORM_USES_ANSI_STRING_FOR_EXTERNAL_PROFILING 1
@@ -59,7 +60,6 @@ typedef FAndroidTypes FPlatformTypes;
 #define PLATFORM_UI_NEEDS_FOCUS_OUTLINES			0
 #define PLATFORM_SUPPORTS_EARLY_MOVIE_PLAYBACK		1 // movies will start before engine is initialized
 #define PLATFORM_SUPPORTS_GEOMETRY_SHADERS			(RHI_RAYTRACING) // Currently required due to the way we offset ShaderStage::EStage
-#define PLATFORM_SUPPORTS_VIRTUAL_TEXTURE_STREAMING	1
 #define PLATFORM_USE_ANSI_POSIX_MALLOC				1
 #define PLATFORM_USE_MINIMAL_HANG_DETECTION			1
 #define PLATFORM_CODE_SECTION(Name)					__attribute__((section(Name)))
@@ -118,7 +118,7 @@ typedef FAndroidTypes FPlatformTypes;
 #define ANDROID_GAMEACTIVITY_BASE_CLASSPATH			"com/epicgames/unreal/GameActivity"
 
 #if USE_ANDROID_STANDALONE
-#	define ANDROID_GAMEACTIVITY_CLASSPATH	"com/epicgames/makeaar/GameActivityForMakeAAR"
+#	define ANDROID_GAMEACTIVITY_CLASSPATH	"com/epicgames/asis/AsisGameActivity"
 #else
 #	define ANDROID_GAMEACTIVITY_CLASSPATH	"com/epicgames/unreal/GameActivity"
 #endif

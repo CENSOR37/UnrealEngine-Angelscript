@@ -8,6 +8,7 @@
 #include "D3D12Stats.h"
 #include "HAL/ConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "Hash/xxhash.h"
 
 // Whether to compare the full descriptor table on cache lookup or only use FXxHash64 digest.
@@ -31,6 +32,12 @@ static FAutoConsoleVariableRef CVarD3D12ExplicitViewDescriptorHeapSize(
 	TEXT("Typical measured descriptor heap usage in large scenes is ~50k. An error is reported when this limit is reached and shader bindings for subsequent objects are skipped.\n"),
 	ECVF_ReadOnly
 );
+
+FD3D12ExplicitDescriptorHeap::FD3D12ExplicitDescriptorHeap(FD3D12Device* Device)
+	: FD3D12DeviceChild(Device)
+	, D3DDevice(Device->GetDevice())
+{
+}
 
 FD3D12ExplicitDescriptorHeapCache::~FD3D12ExplicitDescriptorHeapCache()
 {
@@ -80,6 +87,8 @@ void FD3D12ExplicitDescriptorHeapCache::ReleaseHeap(FD3D12ExplicitDescriptorHeap
 
 FD3D12ExplicitDescriptorHeapCache::FEntry FD3D12ExplicitDescriptorHeapCache::AllocateHeap(D3D12_DESCRIPTOR_HEAP_TYPE Type, uint32 NumDescriptors)
 {
+	LLM_SCOPE_BYNAME(TEXT("RHIMisc/ExplicitDescriptorHeap"));
+
 	FScopeLock Lock(&CriticalSection);
 
 	// Align request to enable greater reusue in the cache.
@@ -266,7 +275,8 @@ int32 FD3D12ExplicitDescriptorHeap::Allocate(uint32 InNumDescriptors)
 void FD3D12ExplicitDescriptorHeap::CopyDescriptors(int32 BaseIndex, const D3D12_CPU_DESCRIPTOR_HANDLE* InDescriptors, uint32 InNumDescriptors)
 {
 	D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor = GetDescriptorCPU(BaseIndex);
-	GetParentDevice()->GetDevice()->CopyDescriptors(1, &DestDescriptor, &InNumDescriptors, InNumDescriptors, InDescriptors, nullptr, Type);
+	FD3D12Device::CopyDescriptors(D3DDevice, DestDescriptor, InDescriptors, InNumDescriptors, Type);
+
 #if EXPLICIT_DESCRIPTOR_CACHE_FULL_COMPARE
 	for (uint32 i = 0; i < InNumDescriptors; ++i)
 	{
@@ -391,7 +401,20 @@ int32 FD3D12ExplicitDescriptorCache::Allocate(const D3D12_CPU_DESCRIPTOR_HANDLE*
 
 	FD3D12ExplicitDescriptorHeap& Heap = (Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) ? ViewHeap : SamplerHeap;
 
-	int32 DescriptorTableBaseIndex = Heap.Allocate(NumDescriptors);
+	int32 DescriptorTableBaseIndex = INDEX_NONE; 
+	
+	if (Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+	{
+		DescriptorTableBaseIndex = WorkerData[WorkerIndex].ReservedViewDescriptors.Allocate(NumDescriptors);
+		if (DescriptorTableBaseIndex == INDEX_NONE)
+		{
+			DescriptorTableBaseIndex = Heap.Allocate(NumDescriptors);
+		}
+	}
+	else
+	{
+		DescriptorTableBaseIndex = Heap.Allocate(NumDescriptors);
+	}
 
 	if (DescriptorTableBaseIndex == INDEX_NONE)
 	{

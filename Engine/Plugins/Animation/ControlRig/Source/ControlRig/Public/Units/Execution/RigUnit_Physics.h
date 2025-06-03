@@ -2,15 +2,14 @@
 
 #pragma once
 
+#include "Rigs/RigPhysics.h"
 #include "RigUnit_DynamicHierarchy.h"
 #include "RigUnit_Physics.generated.h"
 
-/**
- * Adds a new physics solver to the hierarchy
- * Note: This node only runs as part of the construction event.
- */
-USTRUCT(meta=(DisplayName="Spawn Physics Solver", Keywords="Construction,Create,New,Simulation", Varying))
-struct CONTROLRIG_API FRigUnit_HierarchyAddPhysicsSolver : public FRigUnit_DynamicHierarchyBaseMutable
+#define UE_API CONTROLRIG_API
+
+USTRUCT(meta=(DisplayName="Spawn Physics Solver", Keywords="Construction,Create,New,Simulation", Varying, Deprecated = "5.6"))
+struct FRigUnit_HierarchyAddPhysicsSolver : public FRigUnit_DynamicHierarchyBaseMutable
 {
 	GENERATED_BODY()
 
@@ -20,28 +19,21 @@ struct CONTROLRIG_API FRigUnit_HierarchyAddPhysicsSolver : public FRigUnit_Dynam
 		Solver = FRigPhysicsSolverID();
 	}
 
-	/*
-	 * The name of the new solver to add
-	 */
 	UPROPERTY(meta = (Input))
 	FName Name;
 
-	/*
-	 * The identifier of the solver
-	 */
 	UPROPERTY(meta = (Output))
 	FRigPhysicsSolverID Solver;
 
 	RIGVM_METHOD()
-	virtual void Execute() override;
+	UE_API virtual void Execute() override;
+
+	RIGVM_METHOD()
+	UE_API virtual FRigVMStructUpgradeInfo GetUpgradeInfo() const override;
 };
 
-/**
- * Adds a new physics joint to the hierarchy
- * Note: This node only runs as part of the construction event.
- */
-USTRUCT(meta=(DisplayName="Spawn Physics Joint", Keywords="Construction,Create,New,Joint,Skeleton", Varying))
-struct CONTROLRIG_API FRigUnit_HierarchyAddPhysicsJoint : public FRigUnit_HierarchyAddElement
+USTRUCT(meta=(DisplayName="Spawn Physics Joint", Keywords="Construction,Create,New,Joint,Skeleton", Varying, Deprecated = "5.6"))
+struct FRigUnit_HierarchyAddPhysicsJoint : public FRigUnit_HierarchyAddElement
 {
 	GENERATED_BODY()
 
@@ -57,24 +49,16 @@ struct CONTROLRIG_API FRigUnit_HierarchyAddPhysicsJoint : public FRigUnit_Hierar
 
 
 	RIGVM_METHOD()
-	virtual void Execute() override;
+	UE_API virtual void Execute() override;
 
-	/*
-	 * The initial global transform of the spawned element
-	 */
 	UPROPERTY(meta = (Input))
 	FTransform Transform;
 
-	/*
-	 * The solver to relate this new physics element to
-	 */
 	UPROPERTY(meta = (Input))
 	FRigPhysicsSolverID Solver;
 
-	/*
-	 * The settings of the new physics element
-	 */
-	UPROPERTY(meta = (Input))
-	FRigPhysicsSettings Settings;
+	RIGVM_METHOD()
+	UE_API virtual FRigVMStructUpgradeInfo GetUpgradeInfo() const override;
 };
 
+#undef UE_API

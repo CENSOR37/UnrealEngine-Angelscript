@@ -70,7 +70,6 @@ public:
 	virtual void TickInput(FTimespan DeltaTime, FTimespan Timecode) override;
 	virtual bool FlushOnSeekStarted() const;
 	virtual bool FlushOnSeekCompleted() const;
-	virtual void ProcessVideoSamples() override;
 	virtual bool GetPlayerFeatureFlag(EFeatureFlag flag) const override;
 
 protected:
@@ -100,7 +99,9 @@ protected:
 	virtual TRangeSet<float> GetSupportedRates(EMediaRateThinning Thinning) const override;
 	virtual FTimespan GetTime() const override;
 	virtual bool IsLooping() const override;
-	virtual bool Seek(const FTimespan& Time) override;
+	virtual bool Seek(const FTimespan& Time) override
+	{ check(!"You have to call the override with additional options!"); return false; }
+	virtual bool Seek(const FTimespan& InNewTime, const FMediaSeekParams& InAdditionalParams) override;
 	virtual bool SetLooping(bool Looping) override;
 	virtual bool SetRate(float Rate) override;
 	virtual void SetBlockingPlaybackHint(bool bFacadeWillUseBlockingPlayback) override;
@@ -112,6 +113,7 @@ protected:
 	virtual bool FetchVideo(TRange<FTimespan> TimeRange, TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& OutSample) override;
 	virtual void FlushSamples() override;
 
+	virtual void SetMinExpectedNextSequenceIndex(TOptional<int32> InNextSequenceIndex) override;
 	virtual EFetchBestSampleResult FetchBestVideoSampleForTimeRange(const TRange<FMediaTimeStamp>& TimeRange, TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& OutSample, bool bReverse, bool bConsistentResult) override;
 	virtual bool PeekVideoSampleTime(FMediaTimeStamp & TimeStamp) override;
 	virtual bool DiscardVideoSamples(const TRange<FMediaTimeStamp>& TimeRange, bool bReverse) override;

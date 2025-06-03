@@ -94,12 +94,18 @@ struct FPluginDescriptor
 	/** The Verse path to the root of this plugin's content directory */
 	FString VersePath;
 
+	/** Set when a plugin is loaded that has the DeprecatedEngineVersion set. */
+	FString DeprecatedEngineVersion; 
+
 	/** Origin/visibility of Verse code in this plugin's Content/Verse folder */
 	EVerseScope::Type VerseScope = EVerseScope::PublicUser;
 
 	/** The version of the Verse language that this plugin targets.
 		If no value is specified, the latest stable version is used. */
 	TOptional<uint32> VerseVersion;
+
+	/** Whether this plugin has SceneGraph enabled, which impacts the generated Verse Asset Digest. */
+	bool bEnableSceneGraph = false;
 
 	/** If to generate Verse source code definitions from assets contained in this plugin */
 	bool bEnableVerseAssetReflection = false;

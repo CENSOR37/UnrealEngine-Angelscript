@@ -21,6 +21,7 @@ const FGamepadKeyNames::Type FGamepadKeyNames::RightThumb("Gamepad_RightThumbsti
 const FGamepadKeyNames::Type FGamepadKeyNames::SpecialLeft("Gamepad_Special_Left");
 const FGamepadKeyNames::Type FGamepadKeyNames::SpecialLeft_X("Gamepad_Special_Left_X");
 const FGamepadKeyNames::Type FGamepadKeyNames::SpecialLeft_Y("Gamepad_Special_Left_Y");
+const FGamepadKeyNames::Type FGamepadKeyNames::SpecialLeft_Touched("Gamepad_Special_Left_Touched");
 const FGamepadKeyNames::Type FGamepadKeyNames::SpecialRight("Gamepad_Special_Right");
 const FGamepadKeyNames::Type FGamepadKeyNames::FaceButtonBottom("Gamepad_FaceButton_Bottom");
 const FGamepadKeyNames::Type FGamepadKeyNames::FaceButtonRight("Gamepad_FaceButton_Right");
@@ -47,9 +48,10 @@ const FGamepadKeyNames::Type FGamepadKeyNames::RightStickLeft("Gamepad_RightStic
 
 namespace UE::InputDeviceScope::Private
 {
-TArray<FInputDeviceScope*>& GetScopeStack()
+using TArrayInputDeviceScope = TArray<FInputDeviceScope*, TInlineAllocator<16>>; 
+TArrayInputDeviceScope& GetScopeStack()
 {
-	static thread_local TArray<FInputDeviceScope*> ScopeStack;
+	static thread_local TArrayInputDeviceScope ScopeStack;
 	return ScopeStack;
 }
 }
@@ -66,7 +68,7 @@ FInputDeviceScope::FInputDeviceScope(IInputDevice* InInputDevice, FName InInputD
 
 FInputDeviceScope::~FInputDeviceScope()
 {
-	TArray<FInputDeviceScope*>& ScopeStack = UE::InputDeviceScope::Private::GetScopeStack();
+	UE::InputDeviceScope::Private::TArrayInputDeviceScope& ScopeStack = UE::InputDeviceScope::Private::GetScopeStack();
 
 	// This should always be the top of the stack
 	ensureMsgf((ScopeStack.Num() > 0 && ScopeStack.Last() == this), TEXT("FInputDeviceScope was not destroyed in correct order!"));
@@ -75,7 +77,7 @@ FInputDeviceScope::~FInputDeviceScope()
 
 const FInputDeviceScope* FInputDeviceScope::GetCurrent()
 {
-	TArray<FInputDeviceScope*>& ScopeStack = UE::InputDeviceScope::Private::GetScopeStack();
+	UE::InputDeviceScope::Private::TArrayInputDeviceScope& ScopeStack = UE::InputDeviceScope::Private::GetScopeStack();
 	if (ScopeStack.Num() > 0)
 	{
 		return ScopeStack.Last();
@@ -85,6 +87,12 @@ const FInputDeviceScope* FInputDeviceScope::GetCurrent()
 
 float GDebugSafeZoneRatio = 1.0f;
 float GDebugActionZoneRatio = 1.0f;
+
+static TAutoConsoleVariable<bool> CVarEnableSafeZoneOverrides(TEXT("SafeZone.EnableOverrides"), false, TEXT("Enables usage of individual SafeZone.Ratio CVars"));
+static TAutoConsoleVariable<float> CVarSafeZoneRatioLeft(TEXT("SafeZone.Ratio.Left"), 1.0f, TEXT("Safe Zone Ratio - Left"));
+static TAutoConsoleVariable<float> CVarSafeZoneRatioTop(TEXT("SafeZone.Ratio.Top"), 1.0f, TEXT("Safe Zone Ratio - Top"));
+static TAutoConsoleVariable<float> CVarSafeZoneRatioRight(TEXT("SafeZone.Ratio.Right"), 1.0f, TEXT("Safe Zone Ratio - Right"));
+static TAutoConsoleVariable<float> CVarSafeZoneRatioBottom(TEXT("SafeZone.Ratio.Bottom"), 1.0f, TEXT("Safe Zone Ratio - Bottom"));
 
 struct FSafeZoneConsoleVariables
 {
@@ -134,6 +142,25 @@ float FDisplayMetrics::GetDebugTitleSafeZoneRatio()
 	return GDebugSafeZoneRatio;
 }
 
+bool FDisplayMetrics::TryGetTitleSafeZoneOverwrite(FVector4& InOutTitleSafePaddingSize)
+{
+#if PLATFORM_MAC
+	if (CVarEnableSafeZoneOverrides.GetValueOnAnyThread())
+#else
+	if (CVarEnableSafeZoneOverrides.GetValueOnGameThread())
+#endif
+	{
+		InOutTitleSafePaddingSize.X = (float)PrimaryDisplayWidth * (1.0f - CVarSafeZoneRatioLeft.GetValueOnGameThread()) * 0.5f;
+		InOutTitleSafePaddingSize.Y = (float)PrimaryDisplayHeight * (1.0f - CVarSafeZoneRatioTop.GetValueOnGameThread()) * 0.5f;
+		InOutTitleSafePaddingSize.Z = (float)PrimaryDisplayWidth * (1.0f - CVarSafeZoneRatioRight.GetValueOnGameThread()) * 0.5f;
+		InOutTitleSafePaddingSize.W = (float)PrimaryDisplayHeight * (1.0f - CVarSafeZoneRatioBottom.GetValueOnGameThread()) * 0.5f;
+
+		return true;
+	}
+
+	return false;
+}
+
 float FDisplayMetrics::GetDebugActionSafeZoneRatio()
 {
 	return GDebugActionZoneRatio;
@@ -141,15 +168,9 @@ float FDisplayMetrics::GetDebugActionSafeZoneRatio()
 
 void FDisplayMetrics::ApplyDefaultSafeZones()
 {
-	// Allow safe zones to be overridden by the command line. Used by mobile PIE.
+	// Allow safe zones to be overridden by CVars. Used by streaming and mobile PIE.
 	TitleSafePaddingSize = FVector4(0.0f, 0.0f, 0.0f, 0.0f);
-	bool bSetByCommandLine;
-	bSetByCommandLine = FParse::Value(FCommandLine::Get(), TEXT("SafeZonePaddingLeft="),   TitleSafePaddingSize.X);
-	bSetByCommandLine = FParse::Value(FCommandLine::Get(), TEXT("SafeZonePaddingTop="),  TitleSafePaddingSize.Y) || bSetByCommandLine;
-	bSetByCommandLine = FParse::Value(FCommandLine::Get(), TEXT("SafeZonePaddingRight="),    TitleSafePaddingSize.Z) || bSetByCommandLine;
-	bSetByCommandLine = FParse::Value(FCommandLine::Get(), TEXT("SafeZonePaddingBottom="), TitleSafePaddingSize.W) || bSetByCommandLine;
-
-	if (!bSetByCommandLine)
+	if (!TryGetTitleSafeZoneOverwrite(TitleSafePaddingSize))
 	{
 		const float SafeZoneRatio = GetDebugTitleSafeZoneRatio();
 		if (SafeZoneRatio < 1.0f)
@@ -158,7 +179,7 @@ void FDisplayMetrics::ApplyDefaultSafeZones()
 			TitleSafePaddingSize = FVector4((float)PrimaryDisplayWidth * HalfUnsafeRatio, (float)PrimaryDisplayHeight * HalfUnsafeRatio, (float)PrimaryDisplayWidth * HalfUnsafeRatio, (float)PrimaryDisplayHeight * HalfUnsafeRatio);
 		}
 	}
-
+	
 	const float ActionSafeZoneRatio = GetDebugActionSafeZoneRatio();
 	if (ActionSafeZoneRatio < 1.0f)
 	{

@@ -27,9 +27,9 @@
 #include "SceneTexturesConfig.h"
 #include "Serialization/ShaderKeyGenerator.h"
 #include "ShaderCodeLibrary.h"
+#include "ShaderSerialization.h"
 #include "UObject/UE5ReleaseStreamObjectVersion.h"
 #include "Materials/Material.h"
-#include "MaterialHLSLGenerator.h"
 #include "HLSLMaterialTranslator.h"
 #include "PSOPrecache.h"
 #include "PSOPrecacheMaterial.h"
@@ -44,6 +44,7 @@
 #include "Algo/Sort.h"
 #include "Containers/AnsiString.h"
 #include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "MaterialCachedData.h"
 #include "MaterialKeyGeneratorContext.h"
@@ -52,7 +53,6 @@
 #include "Serialization/CompactBinarySerialization.h"
 #include "Serialization/CompactBinaryWriter.h"
 #include "Serialization/MemoryReader.h"
-#include "ShaderSerialization.h"
 #endif
 
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(RENDERCORE_API, Shaders);
@@ -248,7 +248,10 @@ void RecordOrEmitMaterialShaderMapKey(FMaterialKeyGeneratorContext& Context,
 		Context.RecordObjectStart("ShaderMapId");
 		ShaderMapId.RecordAndEmit(Context);
 		Context.RecordObjectEnd();
-		Context.Record("ShaderParameters", ShaderParameters);
+
+		Context.RecordObjectStart("ShaderParameters");
+		ShaderParameters.Record(Context);
+		Context.RecordObjectEnd();
 	}
 	else
 	{
@@ -408,6 +411,9 @@ bool LoadFromCompactBinary(FCbFieldView Field,
 namespace UE::MaterialInterface::Private
 {
 
+// DDC Key for Material struct updates, bump when changing related classes which can be loaded/saved to CompactBinary
+#define MATERIAL_CLASS_DERIVEDDATA_VER TEXT("6623D4F4-1CB7-45E7-A809-4D4660884D49")
+
 void HashMaterialStaticClassDependenciesForCook(FAppendToClassSchemaContext& Context)
 {
 	Context.Update(&GetMaterialShaderMapDDCGuid(), sizeof(GetMaterialShaderMapDDCGuid()));
@@ -440,6 +446,9 @@ void HashMaterialStaticClassDependenciesForCook(FAppendToClassSchemaContext& Con
 		TStringBuilder<32> FeatureLevelNameStr(InPlace, FeatureLevelName);
 		Context.Update(*FeatureLevelNameStr, FeatureLevelNameStr.Len() * sizeof((*FeatureLevelNameStr)[0]));
 	}
+
+	FStringView VersionString(MATERIAL_CLASS_DERIVEDDATA_VER);
+	Context.Update(VersionString.GetData(), VersionString.Len() * sizeof(VersionString[0]));
 }
 
 constexpr int32 HashMaterialDependenciesForCookArgsVersion = 1;
@@ -484,10 +493,10 @@ void HashMaterialDependenciesForCook(FCbFieldViewIterator Args, UE::Cook::FCookD
 
 UE_COOK_DEPENDENCY_FUNCTION(HashMaterialDependenciesForCook, UE::MaterialInterface::Private::HashMaterialDependenciesForCook);
 
-void RecordMaterialDependenciesForCook(FObjectPreSaveContext ObjectSaveContext,
+void RecordMaterialDependenciesForCook(UE::Cook::FCookEventContext CookContext,
 	TConstArrayView<FMaterialResourceForCooking> Resources)
 {
-	const ITargetPlatform* TargetPlatform = ObjectSaveContext.GetTargetPlatform();
+	const ITargetPlatform* TargetPlatform = CookContext.GetTargetPlatform();
 	check(TargetPlatform); // Caller should call only when cooking
 
 	TArray<FRecordedMaterialResourceForCooking> RecordedResources;
@@ -521,12 +530,12 @@ void RecordMaterialDependenciesForCook(FObjectPreSaveContext ObjectSaveContext,
 	}
 
 	// Store the FRecordedMaterialResourceForCooking in compact binary and pass them to the cooker to save in 
-	// ObjectSaveContext's list of dependencies for our package.
+	// CookContext's list of dependencies for our package.
 	FCbWriter Writer;
 	Writer << HashMaterialDependenciesForCookArgsVersion;
 	Writer << RecordedResources;
 
-	ObjectSaveContext.AddCookBuildDependency(
+	CookContext.AddLoadBuildDependency(
 		UE::Cook::FCookDependency::Function(
 			UE_COOK_DEPENDENCY_FUNCTION_CALL(HashMaterialDependenciesForCook), Writer.Save()));
 }
@@ -1098,10 +1107,12 @@ void FMaterialShaderMapId::Serialize(FArchive& Ar, bool bLoadingCooked)
 		if (!bIsLegacyPackage)
 		{
 			Ar << bUsingNewHLSLGenerator;
+			Ar << ExternalCodeReferencesHash;
 		}
 		else
 		{
 			bUsingNewHLSLGenerator = false;
+			ExternalCodeReferencesHash = FSHAHash();
 		}
 
 		// SUBSTRATE_TODO We do not need to serialize FSubstrateCompilationConfig for now since this is only used when debugging in the editor.
@@ -1204,6 +1215,8 @@ void FMaterialShaderMapId::GetMaterialHash(FSHAHash& OutHash, bool bWithStaticPa
 	HashState.Update((const uint8*)&BasePropertyOverridesHash, sizeof(BasePropertyOverridesHash));
 
 	HashState.Update((const uint8*)&bUsingNewHLSLGenerator, sizeof(bUsingNewHLSLGenerator));
+
+	HashState.Update((const uint8*)&ExternalCodeReferencesHash, sizeof(ExternalCodeReferencesHash));
 
 	SubstrateCompilationConfig.UpdateHash(HashState);
 
@@ -1582,14 +1595,10 @@ void FMaterialShaderMapId::RecordAndEmit(FMaterialKeyGeneratorContext& Context)
 		Context.RecordAndEmit("TextureReferencesHash", TextureReferencesHash);
 		Context.RecordAndEmit("ExpressionIncludesHash", ExpressionIncludesHash);
 		Context.RecordAndEmit("BasePropertyOverridesHash", BasePropertyOverridesHash);
+		Context.RecordAndEmit("ExternalCodeReferencesHash", ExternalCodeReferencesHash);
 	}
 
 	Context.Record("bUsingNewHLSLGenerator", bUsingNewHLSLGenerator);
-	if (bUsingNewHLSLGenerator)
-	{
-		Context.EmitDebugText(TEXTVIEW("_NewHLSL"));
-		Context.Emit(FMaterialHLSLGenerator::Version);
-	}
 
 	// Recording of some fields necessary for IncludeUObjectData is not yet implemented; we only support emitting them
 	check(!Context.HasAllFlags(EMaterialKeyInclude::UObjectData) || !Context.IsRecording());
@@ -2231,6 +2240,12 @@ void FMaterialShaderMap::ReleaseCompilingId()
 		FWriteScopeLock Locker(GCompilingShaderMapLock);
 		check(CompilingMaterialDependencies.Num() == 0);
 		check(CompilingMaterialNumExternalDependencies == 0);
+#if ALLOW_SHADERMAP_DEBUG_DATA
+		if (IsRunningCookCommandlet())
+		{
+			InFlightJobs.Empty();
+		}
+#endif
 		verify(GetCompilingShaderMapLookup().Remove(CompilingId) == 1);
 		CompilingId = 0;
 	}
@@ -2501,6 +2516,18 @@ int32 FMaterialShaderMap::SubmitCompileJobs(uint32 CompilingShaderMapId,
 
 	UE_LOG(LogShaders, Verbose, TEXT("		%u Shaders among %u VertexFactories"), NumShaders, NumVertexFactories);
 
+#if ALLOW_SHADERMAP_DEBUG_DATA
+	if (IsRunningCookCommandlet())
+	{
+		for (const FShaderCommonCompileJobPtr& Job : CompileJobs)
+		{
+			TStringBuilder<2048> JobName;
+			Job->AppendDebugName(JobName);
+			InFlightJobs.Add(Job->Hash, { JobName.ToString(), Job->JobStatusPtr });
+		}
+	}
+#endif
+
 	GShaderCompilingManager->SubmitJobs(CompileJobs, Material->GetBaseMaterialPathName(), GetDebugDescription());
 
 	return CompileJobs.Num();
@@ -2719,7 +2746,7 @@ FShader* FMaterialShaderMap::ProcessCompilationResultsForSingleJob(FShaderCompil
 		*LexToString(CurrentJob.Input.Target.GetPlatform()),
 		*LexToString(GetShaderPlatform()));
 
-	GetResourceCode()->AddShaderCompilerOutput(CurrentJob.Output, CurrentJob.Key.ToString(), SingleJob->Input.GenerateDebugInfo());
+	GetResourceCode()->AddShaderCompilerOutput(CurrentJob.Output, CurrentJob.Key, SingleJob->Input.GenerateDebugInfo());
 
 #if ALLOW_SHADERMAP_DEBUG_DATA
 	CompileTime += SingleJob->Output.CompileTime;
@@ -2771,6 +2798,23 @@ FShader* FMaterialShaderMap::ProcessCompilationResultsForSingleJob(FShaderCompil
 	return Shader;
 }
 
+void FMaterialShaderMap::AppendCompileStateDebugInfo(FStringBuilderBase& OutDebugInfo) const
+{
+#if ALLOW_SHADERMAP_DEBUG_DATA
+	check(IsRunningCookCommandlet()); 
+	for (const TPair<uint32, TPair<FString, TSharedPtr<FShaderCompileJobStatus>>>& StatusPair : InFlightJobs)
+	{
+		TSharedPtr<FShaderCompileJobStatus> Status = StatusPair.Value.Value;
+		OutDebugInfo << "Waiting on job [" << StatusPair.Value.Key << "]";
+		if (!Status->GetInputHash().IsZero())
+		{
+			OutDebugInfo << " (input hash " << LexToString(Status->GetInputHash()) << ")";
+		}
+		OutDebugInfo << "; current status is " << LexToString(Status->GetStatus()) << (Status->GetIsDuplicate() ? " (duplicate)" : "") << "\n";
+	}
+#endif
+}
+
 void FMaterialShaderMap::ProcessCompilationResults(const TArray<FShaderCommonCompileJobPtr>& InCompilationResults, int32& InOutJobIndex, float& TimeBudget)
 {
 	check(!bCompilationFinalized);
@@ -2783,6 +2827,13 @@ void FMaterialShaderMap::ProcessCompilationResults(const TArray<FShaderCommonCom
 	do
 	{
 		auto& BaseJob = InCompilationResults[InOutJobIndex++];
+#if ALLOW_SHADERMAP_DEBUG_DATA
+		if (IsRunningCookCommandlet())
+		{
+			InFlightJobs.Remove(BaseJob->Hash);
+		}
+#endif
+
 		FShaderCompileJob* SingleJob = BaseJob->GetSingleShaderJob();
 		if (SingleJob)
 		{
@@ -2849,6 +2900,19 @@ void FMaterialShaderMap::ProcessCompilationResults(const TArray<FShaderCommonCom
 
 #endif // WITH_EDITOR
 
+// TODO - Move to header before submit
+uint64 GetMaterialShaderParametersHash(const FMaterialShaderParameters& MaterialParameters, uint64 Seed)
+{
+	if (MaterialParameters.MaterialShaderTags.Num())
+	{
+		uint32 ShaderTagsHash = GetArrayHash<FName>(MaterialParameters.MaterialShaderTags.GetData(), MaterialParameters.MaterialShaderTags.Num());
+		Seed = Seed ^ (uint64)ShaderTagsHash;
+	}
+
+	return CityHash64WithSeed((char*)&static_cast<const FMaterialShaderParametersBase&>(MaterialParameters), sizeof(FMaterialShaderParametersBase), Seed);
+}
+
+
 class FMaterialShaderMapLayoutCache
 {
 public:
@@ -2860,7 +2924,8 @@ public:
 
 	const FMaterialShaderMapLayout& AcquireLayout(EShaderPlatform Platform, EShaderPermutationFlags Flags, const FMaterialShaderParameters& MaterialParameters)
 	{
-		const uint64 ParameterHash = CityHash64WithSeed((char*)&MaterialParameters, sizeof(MaterialParameters), (uint64)Platform | ((uint64)Flags << 32));
+		
+		const uint64 ParameterHash = GetMaterialShaderParametersHash(MaterialParameters, (uint64)Platform | ((uint64)Flags << 32));
 
 		FMaterialShaderMapLayout* Layout = nullptr;
 		{
@@ -3030,7 +3095,9 @@ bool FMaterialShaderMap::IsComplete(const FMaterial* Material, bool bSilent)
 	const EShaderPlatform Platform = LocalContent->GetShaderPlatform();
 	const FMaterialShaderParameters MaterialParameters(Material);
 
-	const FMaterialShaderMapLayout& Layout = AcquireMaterialShaderMapLayout(Platform, ShaderMapId.GetPermutationFlags(), MaterialParameters);
+	// IsODSCOnly shaders aren't in shader map so don't include when gathering for IsComplete().
+	EShaderPermutationFlags Flags = ShaderMapId.GetPermutationFlags() & ~EShaderPermutationFlags::IsODSCOnly;
+	const FMaterialShaderMapLayout& Layout = AcquireMaterialShaderMapLayout(Platform, Flags, MaterialParameters);
 	if (Layout.ShaderMapHash == LocalContent->ShaderContentHash)
 	{
 		return true;
@@ -3299,6 +3366,21 @@ const FMemoryImageString* FMaterialShaderMap::GetShaderSource(const FVertexFacto
 
 #endif // WITH_EDITOR
 
+#if !UE_BUILD_SHIPPING
+void FMaterialShaderMap::DumpShaderList(FShaderListReport& Out) const
+{
+	Super::DumpShaderList(Out);
+	
+	for (FMeshMaterialShaderMap* MeshShaderMap : GetContent()->OrderedMeshShaderMaps)
+	{
+		if (MeshShaderMap)
+		{
+			MeshShaderMap->DumpShaderList(*this, Out);
+		}
+	}
+}
+#endif // !UE_BUILD_SHIPPING
+
 void FMaterialShaderMap::GetShaderList(TMap<FShaderId, TShaderRef<FShader>>& OutShaders) const
 {
 	FSHAHash MaterialShaderMapHash;
@@ -3360,8 +3442,7 @@ void FMaterialShaderMap::Register(EShaderPlatform InShaderPlatform)
 		}
 	} MaterialShaderMapInnerLazyInitializer;
 
-	extern int32 GCreateShadersOnLoad;
-	if (GCreateShadersOnLoad && GMaxRHIShaderPlatform == InShaderPlatform)
+	if (CreateShadersOnLoad() && GMaxRHIShaderPlatform == InShaderPlatform)
 	{
 		FShaderMapResource* ShaderResource = GetResource();
 		if (ShaderResource)
@@ -3598,6 +3679,14 @@ FMaterialShaderMap* FMaterialShaderMap::GetFinalizedClone() const
 }
 #endif // WITH_EDITOR
 
+bool FMaterialShaderMap::Serialize(FArchive& Ar, bool bInlineShaderResources, bool bLoadingCooked, bool bInlineShaderCode, const FName& SerializingAsset)
+{
+	FShaderSerializeContext Ctx(Ar);
+	Ctx.bLoadingCooked = bLoadingCooked;
+	Ctx.SerializingAsset = SerializingAsset;
+	return Serialize(Ctx);
+}
+
 bool FMaterialShaderMap::Serialize(FShaderSerializeContext& Ctx)
 {
 	SCOPED_LOADTIMER(FMaterialShaderMap_Serialize);
@@ -3737,7 +3826,7 @@ void FMaterialShaderMap::GetEstimatedLWCFuncUsageComplexity(uint32& LWCComplexit
 void FMaterialShaderMap::DumpDebugInfo(FOutputDevice& OutputDevice) const
 {
 	// Turn off as it makes diffing hard
-	TGuardValue<ELogTimes::Type> DisableLogTimes(GPrintLogTimes, ELogTimes::None);
+	TGuardValue DisableLogTimes(GPrintLogTimes, ELogTimes::None);
 
 	OutputDevice.Logf(TEXT("Frequency, Target, VFType, ShaderType, SourceHash, VFSourceHash, OutputHash, IsShaderPipeline"));
 

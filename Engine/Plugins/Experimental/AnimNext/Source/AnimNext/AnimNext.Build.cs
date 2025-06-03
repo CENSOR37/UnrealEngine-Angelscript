@@ -12,8 +12,10 @@ namespace UnrealBuildTool.Rules
 					"Core",
 					"CoreUObject",
 					"RigVM",
-					"ControlRig",
-					"Engine"
+					"Engine",
+					"RenderCore",
+					"HierarchyTableRuntime",
+					"RewindDebuggerRuntimeInterface"
 				}
 			);
 
@@ -22,6 +24,7 @@ namespace UnrealBuildTool.Rules
 				{
 					"AssetRegistry",
 					"UniversalObjectLocator",
+					"TraceLog",
 				}
 			);
 
@@ -30,7 +33,11 @@ namespace UnrealBuildTool.Rules
 				PrivateDependencyModuleNames.AddRange(
 					new string[]
 					{
-						"RigVMDeveloper"
+						"RigVMDeveloper",
+						"ToolMenus",
+						"Slate",
+						"SlateCore",
+						"UnrealEd"
 					}
 				);
 			}

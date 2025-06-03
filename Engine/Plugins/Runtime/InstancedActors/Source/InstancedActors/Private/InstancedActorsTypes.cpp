@@ -68,11 +68,18 @@ FInstancedActorsTagSet::FInstancedActorsTagSet(const FGameplayTagContainer& InTa
 
 	Tags = FGameplayTagContainer::CreateFromArray(SortedTags);
 
-	Hash = 0;
-	for (const FGameplayTag& Tag : SortedTags)
+	CalcHash();
+}
+
+void FInstancedActorsTagSet::CalcHash()
+{
+	uint32 NewHash = 0;
+	for (const FGameplayTag& Tag : Tags.GetGameplayTagArray())
 	{
-		Hash = HashCombine(Hash, GetTypeHash(Tag));
+		NewHash = HashCombine(NewHash, GetTypeHash(Tag));
 	}
+	
+	Hash = NewHash;
 }
 
 //-----------------------------------------------------------------------------
@@ -88,24 +95,49 @@ FInstancedActorsVisualizationDesc::FInstancedActorsVisualizationDesc(const FInst
 }
 
 FInstancedActorsVisualizationDesc FInstancedActorsVisualizationDesc::FromActor(const AActor& ExemplarActor
-	, const FInstancedActorsVisualizationDesc::FAdditionalSetupStepsFunction& AdditionalSetupSteps)
+	, const FAdditionalSetupStepsFunction& AdditionalSetupSteps)
+{
+	return FromActor(ExemplarActor, [&AdditionalSetupSteps](const AActor& ExemplarActor, FInstancedActorsVisualizationDesc& OutVisualization)
+	{
+		if (OutVisualization.ISMComponentDescriptors.Num() > 0)
+		{
+			AdditionalSetupSteps(ExemplarActor, OutVisualization.ISMComponentDescriptors[0], OutVisualization);
+		}
+	});
+}
+
+FInstancedActorsVisualizationDesc FInstancedActorsVisualizationDesc::FromActor(const AActor& ExemplarActor,
+	const FVisualizationDescSetupFunction& AdditionalSetupSteps)
 {
 	FInstancedActorsVisualizationDesc Visualization;
-
-	if (const UStaticMeshComponent* SourceStaticMeshComponent = ExemplarActor.GetComponentByClass<UStaticMeshComponent>())
+	USceneComponent* RootComponent = ExemplarActor.GetRootComponent();
+	
+	ExemplarActor.ForEachComponent<UStaticMeshComponent>(/*bIncludeFromChildActors=*/false, [&Visualization, RootComponent](UStaticMeshComponent* SourceStaticMeshComponent)
 	{
+		if (!SourceStaticMeshComponent->IsVisible())
+		{
+			return;
+		}
+
 		const UStaticMesh* StaticMesh = SourceStaticMeshComponent->GetStaticMesh();
 		if (!IsValid(StaticMesh))
 		{
 			// No mesh = no visualization
-			return MoveTemp(Visualization);
+			return;
 		}
 
 		FISMComponentDescriptor& ISMComponentDescriptor = Visualization.ISMComponentDescriptors.AddDefaulted_GetRef();
 		ISMComponentDescriptor.InitFrom(SourceStaticMeshComponent);
 
-		AdditionalSetupSteps(ExemplarActor, ISMComponentDescriptor, Visualization);
-	}
+		// LocalTransform means local to the Actor/Entity, so we need to compute based on the UStaticMeshComponent's relative transform accordingly
+		// (in case this UStaticMeshComponent was a child of another UStaticMeshComponent within the Actor hierarchy)
+		if (SourceStaticMeshComponent != RootComponent)
+		{
+			ISMComponentDescriptor.LocalTransform = SourceStaticMeshComponent->GetComponentToWorld();
+		}
+	});
+
+	AdditionalSetupSteps(ExemplarActor, Visualization);
 
 	return MoveTemp(Visualization);
 }
@@ -123,11 +155,14 @@ FStaticMeshInstanceVisualizationDesc FInstancedActorsVisualizationDesc::ToMassVi
 
 		FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc = OutMassVisualizationDesc.Meshes.AddDefaulted_GetRef();
 		MeshDesc.Mesh = ISMComponentDescriptor.StaticMesh;
+		MeshDesc.LocalTransform = ISMComponentDescriptor.LocalTransform;
 		MeshDesc.bCastShadows = ISMComponentDescriptor.bCastShadow;
 		MeshDesc.Mobility = EComponentMobility::Stationary;
 		MeshDesc.MaterialOverrides = ISMComponentDescriptor.OverrideMaterials;
 		MeshDesc.ISMComponentClass = UInstancedStaticMeshComponent::StaticClass();
 	}
+
+	OutMassVisualizationDesc.CustomDataFloats = CustomDataFloats;
 
 	return MoveTemp(OutMassVisualizationDesc);
 }

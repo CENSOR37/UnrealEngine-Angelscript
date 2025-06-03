@@ -19,7 +19,7 @@
 #include "DisplayClusterRootActor.h"
 #include "DisplayClusterRootActorContainers.h"
 #include "IDisplayClusterScenePreview.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "Settings/DisplayClusterLightCardEditorSettings.h"
 
 #include "IDisplayClusterLightCardExtenderModule.h"
@@ -357,15 +357,8 @@ void FDisplayClusterLightCardEditorViewportClient::Draw(FViewport* InViewport, F
 
 	// Remove temporary debug lines.
 	// Possibly a hack. Lines may get added without the scene being rendered etc.
-	if (World->LineBatcher != NULL && (World->LineBatcher->BatchedLines.Num() || World->LineBatcher->BatchedPoints.Num() || World->LineBatcher->BatchedMeshes.Num() ) )
-	{
-		World->LineBatcher->Flush();
-	}
-
-	if (World->ForegroundLineBatcher != NULL && (World->ForegroundLineBatcher->BatchedLines.Num() || World->ForegroundLineBatcher->BatchedPoints.Num() || World->ForegroundLineBatcher->BatchedMeshes.Num() ) )
-	{
-		World->ForegroundLineBatcher->Flush();
-	}
+	constexpr const UWorld::ELineBatcherType LineBatchersToFlush[] = { UWorld::ELineBatcherType::World, UWorld::ELineBatcherType::Foreground };
+	World->FlushLineBatchers(LineBatchersToFlush);
 
 	// Draw the widget.
 	/*if (Widget && bShowWidget)
@@ -1330,7 +1323,7 @@ void FDisplayClusterLightCardEditorViewportClient::BeginCameraMovement(bool bHas
 		// control up/down instead of forward/back. If the up/down keys are pressed, reroute the forward/back impulses to the up/down impulse data
 		if (bIsForwardBackKeyPressed)
 		{
-			CameraUserImpulseData->MoveUpDownImpulse = CameraUserImpulseData->MoveForwardBackwardImpulse;
+			CameraUserImpulseData->MoveWorldUpDownImpulse = CameraUserImpulseData->MoveForwardBackwardImpulse;
 			CameraUserImpulseData->MoveForwardBackwardImpulse = 0.0f;
 		}
 		else if (!bIsForwardBackKeyPressed && !bIsLeftRightKeyPressed)
@@ -1338,7 +1331,8 @@ void FDisplayClusterLightCardEditorViewportClient::BeginCameraMovement(bool bHas
 			// Zero out all camera movement if WASD or arrow keys are not pressed, to keep the control scheme cleaner
 			CameraUserImpulseData->MoveForwardBackwardImpulse = 0.0f;
 			CameraUserImpulseData->MoveRightLeftImpulse = 0.0f;
-			CameraUserImpulseData->MoveUpDownImpulse = 0.0f;
+			CameraUserImpulseData->MoveWorldUpDownImpulse = 0.0f;
+			CameraUserImpulseData->MoveLocalUpDownImpulse = 0.0f;
 		}
 	}
 	else
@@ -1346,7 +1340,8 @@ void FDisplayClusterLightCardEditorViewportClient::BeginCameraMovement(bool bHas
 		// Always zero out the camera's movement impulses so that the user cannot move the view using any keyboard chords
 		CameraUserImpulseData->MoveForwardBackwardImpulse = 0.0f;
 		CameraUserImpulseData->MoveRightLeftImpulse = 0.0f;
-		CameraUserImpulseData->MoveUpDownImpulse = 0.0f;
+		CameraUserImpulseData->MoveWorldUpDownImpulse = 0.0f;
+		CameraUserImpulseData->MoveLocalUpDownImpulse = 0.0f;
 	}
 }
 
@@ -1680,6 +1675,9 @@ void FDisplayClusterLightCardEditorViewportClient::UpdatePreviewActor(ADisplayCl
 
 				PropertyOverrides.bPreviewEnablePostProcess = true;
 				PropertyOverrides.bPreviewEnable = true;
+
+				// Can render a DCRA preview without the HoldoutComposite plugin.
+				PropertyOverrides.bPreviewEnableHoldoutComposite = false;
 
 				PropertyOverrides.PreviewSetttingsSource = EDisplayClusterConfigurationRootActorPreviewSettingsSource::RootActor;
 			}

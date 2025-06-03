@@ -139,14 +139,14 @@ static bool IsHairStrandsAdaptiveVoxelAllocationEnable()
 	return GHairVirtualVoxelAdaptive_Enable > 0;
 }
 
-bool IsHairStrandsVoxelizationEnable()
+bool IsHairStrandsVoxelizationEnable(EShaderPlatform ShaderPlatform)
 {
-	return GHairVoxelizationEnable > 0;
+	return RHISupportsVolumeTextureAtomics(ShaderPlatform) && GHairVoxelizationEnable > 0;
 }
 
-bool IsHairStrandsForVoxelTransmittanceAndShadowEnable()
+bool IsHairStrandsForVoxelTransmittanceAndShadowEnable(EShaderPlatform ShaderPlatform)
 {
-	return IsHairStrandsVoxelizationEnable() && GHairForVoxelTransmittanceAndShadow > 0;
+	return IsHairStrandsVoxelizationEnable(ShaderPlatform) && GHairForVoxelTransmittanceAndShadow > 0;
 }
 
 bool IsHairStrandsGPUDrivenVoxelizationEnabled()
@@ -288,6 +288,7 @@ class FVoxelMarkValidPageIndex_PrepareCS : public FGlobalShader
 		SHADER_PARAMETER(uint32, bUseMacroGroupBoundCPU)
 		SHADER_PARAMETER(FVector3f, MacroGroupBoundCPU_TranslatedWorldMinAABB)
 		SHADER_PARAMETER(FVector3f, MacroGroupBoundCPU_TranslatedWorldMaxAABB)
+		SHADER_PARAMETER(FVector3f, TranslatedWorldOffsetCorrection)
 
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer, GroupAABBsBuffer)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer, ClusterAABBsBuffer)
@@ -656,6 +657,7 @@ static void AddAllocateVoxelPagesPass(
 				Parameters->bUseMacroGroupBoundCPU = bIsGPUDriven ? 0 : 1;
 				Parameters->MacroGroupBoundCPU_TranslatedWorldMinAABB = (FVector3f)CPUAllocationDesc.TranslatedMinAABB;
 				Parameters->MacroGroupBoundCPU_TranslatedWorldMaxAABB = (FVector3f)CPUAllocationDesc.TranslatedMaxAABB;
+				Parameters->TranslatedWorldOffsetCorrection = TransientResources.GetTranslatedWorldOffsetCorrection(View);
 				Parameters->OutValidPageIndexBuffer = PageIndexBufferUAVSkipBarrier;
 
 				FIntVector DispatchCount = bUseClusterAABB ?
@@ -924,7 +926,7 @@ static FHairStrandsVoxelResources AllocateVirtualVoxelResources(
 			Out.Parameters.Common.PageTextureResolution,
 			PF_R32_UINT, 
 			FClearValueBinding::Black, 
-			TexCreate_UAV | TexCreate_ShaderResource | TexCreate_NoFastClear | TexCreate_3DTiling,
+			TexCreate_UAV | TexCreate_ShaderResource | TexCreate_NoFastClear | TexCreate_3DTiling | TexCreate_AtomicCompatible,
 			MipCount);
 		Out.PageTexture = GraphBuilder.CreateTexture(Desc, TEXT("Hair.VoxelPageTexture"));
 	}
@@ -1297,7 +1299,7 @@ void VoxelizeHairStrands(
 	FHairTransientResources* TransientResources = Scene->HairStrandsSceneData.TransientResources;
 
 	// Simple early out to check if voxelization is needed
-	if (!IsHairStrandsVoxelizationEnable() || MacroGroupDatas.Num() == 0)
+	if (!IsHairStrandsVoxelizationEnable(View.GetShaderPlatform()) || MacroGroupDatas.Num() == 0)
 	{
 		VirtualVoxelResources = AllocateDummyVirtualVoxelResources(GraphBuilder, View, MacroGroupDatas);
 		return;

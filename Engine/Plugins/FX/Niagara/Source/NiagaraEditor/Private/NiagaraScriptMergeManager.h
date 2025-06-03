@@ -34,12 +34,12 @@ class FNiagaraStackFunctionMergeAdapter;
 
 struct FNiagaraStackLinkedValueData
 {
-	FNiagaraParameterHandle LinkedValueHandle;
+	FNiagaraVariableBase LinkedParameterValue;
 	FGuid LinkedFunctionNodeId;
 
 	bool operator==(const FNiagaraStackLinkedValueData& Other) const
 	{
-		return LinkedValueHandle == Other.LinkedValueHandle && LinkedFunctionNodeId == Other.LinkedFunctionNodeId;
+		return LinkedParameterValue == Other.LinkedParameterValue && LinkedFunctionNodeId == Other.LinkedFunctionNodeId;
 	}
 };
 
@@ -404,8 +404,8 @@ struct FNiagaraEmitterDiffResults
 	TArray<TSharedRef<FNiagaraRendererMergeAdapter>> ModifiedBaseRenderers;
 	TArray<TSharedRef<FNiagaraRendererMergeAdapter>> ModifiedOtherRenderers;
 
-	TArray<UNiagaraHierarchyItemBase*> AddedSummaryEntriesInOther;	
-	TArray<UNiagaraHierarchySection*> AddedSummarySectionsInOther;
+	TArray<UHierarchyElement*> AddedSummaryEntriesInOther;	
+	TArray<UHierarchySection*> AddedSummarySectionsInOther;
 
 	TOptional<bool> NewShouldShowSummaryViewValue;
 	
@@ -455,7 +455,7 @@ public:
 	bool IsModuleInputDifferentFromBase(const FVersionedNiagaraEmitter& Emitter, const FVersionedNiagaraEmitter& BaseEmitter, ENiagaraScriptUsage ScriptUsage, FGuid ScriptUsageId, FGuid ModuleId, FNiagaraVariableBase Variable);
 
 	/** Check whether a given summary item identity exists in the parent of a given emitter. */
-	bool DoesSummaryItemExistInBase(const FVersionedNiagaraEmitter& Emitter, FNiagaraHierarchyIdentity Identity);
+	bool DoesSummaryItemExistInBase(const FVersionedNiagaraEmitter& Emitter, FHierarchyElementIdentity Identity);
 	
 	FApplyDiffResults ResetModuleInputToBase(const FVersionedNiagaraEmitter& VersionedEmitter, const FVersionedNiagaraEmitter& VersionedBaseEmitter, ENiagaraScriptUsage ScriptUsage, FGuid ScriptUsageId, FGuid ModuleId, FString InputName);
 

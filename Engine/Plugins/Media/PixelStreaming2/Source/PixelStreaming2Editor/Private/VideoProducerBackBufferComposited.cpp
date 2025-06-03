@@ -31,7 +31,7 @@ namespace UE::EditorPixelStreaming2
 		{
 			TexCreateFlags |= ETextureCreateFlags::Shared;
 		}
-
+		
 		return TexCreateFlags;
 	}
 
@@ -124,6 +124,10 @@ namespace UE::EditorPixelStreaming2
 		 */
 		UE_LOG(LogPixelStreaming2BackBufferComposited, Verbose, TEXT("Type: %s"), *SlateWindow.GetTitle().ToString());
 
+		TSharedPtr<FVideoProducerUserData> UserData = MakeShared<FVideoProducerUserData>();
+		UserData->ProducerName = TEXT("FVideoProducerBackBufferComposited");
+		UserData->ProductionBeginCycles = FPlatformTime::Cycles64();
+
 		{
 			FScopeLock Lock(&TopLevelWindowsCriticalSection);
 			if (TopLevelWindows.IsEmpty())
@@ -163,13 +167,13 @@ namespace UE::EditorPixelStreaming2
 				if (!bSkipComposite)
 				{
 					// All windows have a texture so we can composite
-					CompositeWindows();
+					CompositeWindows(UserData);
 				}
 			}
 		}
 	}
 
-	void FVideoProducerBackBufferComposited::CompositeWindows()
+	void FVideoProducerBackBufferComposited::CompositeWindows(TSharedPtr<FVideoProducerUserData> UserData)
 	{
 		// Process all of the windows we will need to render. This processing step finds the extents of the
 		// composited texture as well as the top-left point
@@ -251,15 +255,24 @@ namespace UE::EditorPixelStreaming2
 				// Add screen pass to convert whatever format the editor produces to BGRA8
 				AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("VideoProducerBackBufferCompositedSwizzle"), View, OutputViewport, InputViewport, VertexShader, PixelShader, PixelShaderParameters);
 			}
-
+			
 			// Final pass to extract the composited frames underlying RHI resource for passing to the rest of the pixel streaming pipeline
 			// GraphBuilder.SetTextureAccessFinal(CompositedTexture, ERHIAccess::CopySrc);
-			GraphBuilder.QueueTextureExtraction(CompositedTexture, &OutTexture);
+#if PLATFORM_MAC
+			// On Mac specifically, we need to add one more pass to render to a cpu readable texture for AVCodecs
+			FRDGTextureRef StagingTexture = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(CompositedTexture->Desc.Extent, EPixelFormat::PF_B8G8R8A8, FClearValueBinding::None, ETextureCreateFlags::CPUReadback), TEXT("VideoProducerBackBufferComposited MAC Staging"));
+			
+			AddDrawTexturePass(GraphBuilder, GetGlobalShaderMap(GMaxRHIFeatureLevel), CompositedTexture, StagingTexture, FRDGDrawTextureInfo());
 
+			GraphBuilder.QueueTextureExtraction(StagingTexture, &OutTexture);
+#else
+			GraphBuilder.QueueTextureExtraction(CompositedTexture, &OutTexture);
+#endif
 			GraphBuilder.Execute();
 		}
 
-		PushFrame(FPixelCaptureInputFrameRHI(OutTexture->GetRHI()));
+		UserData->ProductionEndCycles = FPlatformTime::Cycles64();
+		PushFrame(FPixelCaptureInputFrameRHI(OutTexture->GetRHI(), UserData));
 
 		// Update any subscribed streamers to let them know our composited frame size and position. This way it can correctly scale input from the browser
 		*SharedFrameRect.Get() = FIntRect(TopLeft, BottomRight);

@@ -21,8 +21,8 @@ AControlRigShapeActor::AControlRigShapeActor(const FObjectInitializer& ObjectIni
 	, bSelected(false)
 	, bHovered(false)
 	, bSelectable(true)
+	, CurrentColor(FLinearColor::Red)
 {
-
 	ActorRootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("SceneComponent0"));
 	StaticMeshComponent = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("StaticMeshComponent0"));
 	StaticMeshComponent->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
@@ -100,13 +100,17 @@ bool AControlRigShapeActor::IsHovered() const
 }
 
 
-void AControlRigShapeActor::SetShapeColor(const FLinearColor& InColor)
+void AControlRigShapeActor::SetShapeColor(const FLinearColor& InColor, const bool bForce)
 {
 	if (StaticMeshComponent && !ColorParameterName.IsNone())
 	{
-		if (UMaterialInstanceDynamic* MaterialInstance = Cast<UMaterialInstanceDynamic>(StaticMeshComponent->GetMaterial(0)))
+		if (bForce || InColor != CurrentColor)
 		{
-			MaterialInstance->SetVectorParameterValue(ColorParameterName, FVector(InColor));
+			if (UMaterialInstanceDynamic* MaterialInstance = Cast<UMaterialInstanceDynamic>(StaticMeshComponent->GetMaterial(0)))
+			{
+				MaterialInstance->SetVectorParameterValue(ColorParameterName, FVector(InColor));
+			}
+			CurrentColor = InColor;
 		}
 	}
 }
@@ -190,9 +194,9 @@ bool AControlRigShapeActor::UpdateControlSettings(
 
 namespace FControlRigShapeHelper
 {
-	FActorSpawnParameters GetDefaultSpawnParameter()
+	const FActorSpawnParameters& GetDefaultSpawnParameter()
 	{
-		FActorSpawnParameters ActorSpawnParameters;
+		static FActorSpawnParameters ActorSpawnParameters;
 #if WITH_EDITOR
 		ActorSpawnParameters.bTemporaryEditorActor = true;
 		ActorSpawnParameters.bHideFromSceneOutliner = true;
@@ -238,7 +242,7 @@ namespace FControlRigShapeHelper
 
 	AControlRigShapeActor* CreateDefaultShapeActor(UWorld* InWorld, const FControlShapeActorCreationParam& CreationParam)
 	{
-		AControlRigShapeActor* ShapeActor = InWorld->SpawnActor<AControlRigShapeActor>(AControlRigShapeActor::StaticClass(), GetDefaultSpawnParameter());
+		AControlRigShapeActor* ShapeActor = InWorld->SpawnActor<AControlRigShapeActor>(AControlRigShapeActor::StaticClass(), CreationParam.SpawnTransform, GetDefaultSpawnParameter());
 		if (ShapeActor)
 		{
 			ShapeActor->ControlRigIndex = CreationParam.ControlRigIndex;
@@ -246,7 +250,7 @@ namespace FControlRigShapeHelper
 			ShapeActor->ControlName = CreationParam.ControlName;
 			ShapeActor->ShapeName = CreationParam.ShapeName;
 			ShapeActor->SetSelectable(CreationParam.bSelectable);
-			ShapeActor->SetActorTransform(CreationParam.SpawnTransform);
+
 #if WITH_EDITOR
 			ShapeActor->SetActorLabel(CreationParam.ControlName.ToString(), false);
 #endif // WITH_EDITOR
@@ -257,9 +261,11 @@ namespace FControlRigShapeHelper
 			{
 				CreationParam.StaticMesh.LoadSynchronous();
 			}
+
 			if (CreationParam.StaticMesh.IsValid())
 			{
 				MeshComponent->SetStaticMesh(CreationParam.StaticMesh.Get());
+				MeshComponent->DestroyPhysicsState();
 				MeshComponent->SetRelativeTransform(CreationParam.MeshTransform * CreationParam.ShapeTransform);
 			}
 

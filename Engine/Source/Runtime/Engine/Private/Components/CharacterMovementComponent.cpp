@@ -369,6 +369,27 @@ namespace CharacterMovementCVars
 		TEXT("Enable a client-authoritative network flow for adding forces to pushed physics objects, requires physics prediction to be enabled in the project settings. NOTE: This is not recommended for networked physics and can produce inconsistency bugs where the client adds multiple forces for a single physics tick on the server, especially if async physics is not enabled."),
 		ECVF_Default);
 
+	static bool bApplyCharacterCollisionForceAsImpulse = false;
+	FAutoConsoleVariableRef CVarApplyCharacterCollisionForceAsImpulse(
+		TEXT("p.ApplyCharacterCollisionForceAsImpulse"),
+		bApplyCharacterCollisionForceAsImpulse,
+		TEXT("Whether to apply character impact physics force as impulse when the object hit is not moving."),
+		ECVF_Default);
+
+	static bool bResetJumpStateDuringResimIfNotFalling = true;
+	FAutoConsoleVariableRef CVarResetJumpStateDuringResimIfNotFalling(
+		TEXT("p.ResetJumpStateDuringResimIfNotFalling"),
+		bResetJumpStateDuringResimIfNotFalling,
+		TEXT("If true, we'll reset jump state during a correction & resimulation if not falling (e.g. walking). This fixes a bug that locks jump input, which could occur under poor net conditions."),
+		ECVF_Default);
+
+	static bool bRestoreFloorWhenMissingBaseComponent = true;
+	FAutoConsoleVariableRef CVarRestoreFloorWhenMissingBaseComponent(
+		TEXT("p.RestoreFloorWhenMissingBaseComponent"),
+		bRestoreFloorWhenMissingBaseComponent,
+		TEXT("If true, when we have a valid floor result, but no PrimitiveComponent, try to keep the CurrentFloorValid if possible."),
+		ECVF_Default);
+
 #if CSV_PROFILER_STATS
 	bool bClientRecordMovePackedRpcStatsToCsv = false;
 	FAutoConsoleVariableRef CVarClientRecordMovePackedRpcStatsToCsv(
@@ -630,6 +651,7 @@ UCharacterMovementComponent::UCharacterMovementComponent(const FObjectInitialize
 	PostPhysicsTickFunction.bStartWithTickEnabled = false;
 	PostPhysicsTickFunction.SetTickFunctionEnable(false);
 	PostPhysicsTickFunction.TickGroup = TG_PostPhysics;
+	PostPhysicsTickFunction.bRunTransactionally = true;
 	
 	if (CharacterMovementCVars::AsyncCharacterMovement == 1)
 	{
@@ -1675,8 +1697,8 @@ void UCharacterMovementComponent::TickComponent(float DeltaTime, enum ELevelTick
 		// Perform input-driven move for any locally-controlled character, and also
 		// allow animation root motion or physics to move characters even if they have no controller
 		const bool bShouldPerformControlledCharMove = CharacterOwner->IsLocallyControlled() 
-													  || (!CharacterOwner->Controller && bRunPhysicsWithNoController)		
-													  || (!CharacterOwner->Controller && CharacterOwner->IsPlayingRootMotion());
+													  || (!CharacterOwner->GetController() && bRunPhysicsWithNoController)		
+													  || (!CharacterOwner->GetController() && CharacterOwner->IsPlayingRootMotion());
 
 		if (bShouldPerformControlledCharMove)
 		{
@@ -1988,8 +2010,13 @@ void UCharacterMovementComponent::SimulatedTick(float DeltaSeconds)
 				const FQuat NewCapsuleRotation = UpdatedComponent->GetComponentQuat();
 				if (Mesh == CharacterOwner->GetMesh() && !NewCapsuleRotation.Equals(SavedCapsuleRotation, 1e-6f) && ClientPredictionData)
 				{
-					// Smoothing should lerp toward this new rotation target, otherwise it will just try to go back toward the old rotation.
-					ClientPredictionData->MeshRotationTarget = NewCapsuleRotation;
+					// Add delta rotation to the target rotation and original offset. Otherwise this object will move back toward the old rotation.
+					const FQuat RotationDelta = NewCapsuleRotation - SavedCapsuleRotation;
+					ClientPredictionData->MeshRotationTarget += RotationDelta;
+					ClientPredictionData->OriginalMeshRotationOffset += RotationDelta;
+
+					// Update the MeshRotationOffset to match the capsule rotation.
+					ClientPredictionData->MeshRotationOffset = NewCapsuleRotation;
 					Mesh->SetRelativeLocationAndRotation(SavedMeshRelativeLocation, CharacterOwner->GetBaseRotationOffset());
 				}
 			}
@@ -2259,7 +2286,7 @@ void UCharacterMovementComponent::SimulateMovement(float DeltaSeconds)
 					if (IsMovingOnGround())
 					{
 						AdjustFloorHeight();
-						SetBase(CurrentFloor.HitResult.Component.Get(), CurrentFloor.HitResult.BoneName);
+						SetBaseFromFloor(CurrentFloor);
 					}
 					else if (MovementMode == MOVE_Falling)
 					{
@@ -2342,7 +2369,19 @@ void UCharacterMovementComponent::SetBaseFromFloor(const FFindFloorResult& Floor
 {
 	if (FloorResult.IsWalkableFloor())
 	{
+		const FFindFloorResult InitialFloor = FloorResult;
 		SetBase(FloorResult.HitResult.GetComponent(), FloorResult.HitResult.BoneName);
+
+		// Support valid hit results that don't return a PrimitiveComponent.
+		// SetBase will clear the floor in those cases, but we should keep the valid floor.
+		// SetBase also never keeps the base when bIsNavWalkingOnServer, so don't bother keeping the floor there.
+		if (CharacterMovementCVars::bRestoreFloorWhenMissingBaseComponent)
+		{
+			if (GetMovementBase() == nullptr && !bIsNavWalkingOnServer)
+			{
+				CurrentFloor = InitialFloor;
+			}
+		}
 	}
 	else
 	{
@@ -2466,7 +2505,7 @@ void UCharacterMovementComponent::UpdateBasedMovement(float DeltaSeconds)
 			{
 				// Nothing changed. This means we probably are using another rotation mechanism (bOrientToMovement etc). We should still follow the base object.
 				// @todo: This assumes only Yaw is used, currently a valid assumption. This is the only reason FaceRotation() is used above really, aside from being a virtual hook.
-				if (bOrientRotationToMovement || (bUseControllerDesiredRotation && CharacterOwner->Controller))
+				if (bOrientRotationToMovement || (bUseControllerDesiredRotation && CharacterOwner->GetController()))
 				{
 					// Custom gravity automatically aligns the character to the gravity direction, so we shouldn't zero out pitch and roll.
 					if (!HasCustomGravity())
@@ -2480,7 +2519,7 @@ void UCharacterMovementComponent::UpdateBasedMovement(float DeltaSeconds)
 			}
 
 			// Pipe through ControlRotation, to affect camera.
-			if (CharacterOwner->Controller)
+			if (CharacterOwner->GetController())
 			{
 				const FQuat PawnDeltaRotation = FinalQuat * PawnOldQuat.Inverse();
 				FRotator FinalRotation = FinalQuat.Rotator();
@@ -2587,7 +2626,7 @@ void UCharacterMovementComponent::OnUnableToFollowBaseMove(const FVector& DeltaP
 
 void UCharacterMovementComponent::UpdateBasedRotation(FRotator& FinalRotation, const FRotator& ReducedRotation)
 {
-	AController* Controller = CharacterOwner ? CharacterOwner->Controller : nullptr;
+	AController* Controller = CharacterOwner ? CharacterOwner->GetController() : nullptr;
 	float ControllerRoll = 0.f;
 
 	if ((Controller != nullptr) && !bIgnoreBaseRotation)
@@ -3133,7 +3172,7 @@ void UCharacterMovementComponent::Crouch(bool bClientSimulation)
 	{
 		if (!bClientSimulation)
 		{
-			CharacterOwner->bIsCrouched = true;
+			CharacterOwner->SetIsCrouched(true);
 		}
 		CharacterOwner->OnStartCrouch( 0.f, 0.f );
 		return;
@@ -3182,7 +3221,7 @@ void UCharacterMovementComponent::Crouch(bool bClientSimulation)
 			UpdatedComponent->MoveComponent(ScaledHalfHeightAdjust * GetGravityDirection(), UpdatedComponent->GetComponentQuat(), true, nullptr, EMoveComponentFlags::MOVECOMP_NoFlags, ETeleportType::TeleportPhysics);
 		}
 
-		CharacterOwner->bIsCrouched = true;
+		CharacterOwner->SetIsCrouched(true);
 	}
 
 	bForceNextFloorCheck = true;
@@ -3223,7 +3262,7 @@ void UCharacterMovementComponent::UnCrouch(bool bClientSimulation)
 	{
 		if (!bClientSimulation)
 		{
-			CharacterOwner->bIsCrouched = false;
+			CharacterOwner->SetIsCrouched(false);
 		}
 		CharacterOwner->OnEndCrouch( 0.f, 0.f );
 		return;
@@ -3328,7 +3367,7 @@ void UCharacterMovementComponent::UnCrouch(bool bClientSimulation)
 			return;
 		}
 
-		CharacterOwner->bIsCrouched = false;
+		CharacterOwner->SetIsCrouched(false);
 	}	
 	else
 	{
@@ -3714,7 +3753,7 @@ bool UCharacterMovementComponent::IsSwimming() const
 
 bool UCharacterMovementComponent::IsCrouching() const
 {
-	return CharacterOwner && CharacterOwner->bIsCrouched;
+	return CharacterOwner && CharacterOwner->IsCrouched();
 }
 
 void UCharacterMovementComponent::CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration)
@@ -5307,8 +5346,8 @@ void UCharacterMovementComponent::RevertMove(const FVector& OldLocation, UPrimit
 		)
 	   )
 	{
-		CurrentFloor = OldFloor;
 		SetBase(OldBase, OldFloor.HitResult.BoneName);
+		CurrentFloor = OldFloor;
 	}
 	else
 	{
@@ -5494,7 +5533,7 @@ void UCharacterMovementComponent::PhysWalking(float deltaTime, int32 Iterations)
 		return;
 	}
 
-	if (!CharacterOwner || (!CharacterOwner->Controller && !bRunPhysicsWithNoController && !HasAnimRootMotion() && !CurrentRootMotion.HasOverrideVelocity() && (CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)))
+	if (!CharacterOwner || (!CharacterOwner->GetController() && !bRunPhysicsWithNoController && !HasAnimRootMotion() && !CurrentRootMotion.HasOverrideVelocity() && (CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)))
 	{
 		Acceleration = FVector::ZeroVector;
 		Velocity = FVector::ZeroVector;
@@ -5518,7 +5557,7 @@ void UCharacterMovementComponent::PhysWalking(float deltaTime, int32 Iterations)
 	const uint8 StartingCustomMovementMode = CustomMovementMode;
 
 	// Perform the move
-	while ( (remainingTime >= MIN_TICK_TIME) && (Iterations < MaxSimulationIterations) && CharacterOwner && (CharacterOwner->Controller || bRunPhysicsWithNoController || HasAnimRootMotion() || CurrentRootMotion.HasOverrideVelocity() || (CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy)) )
+	while ( (remainingTime >= MIN_TICK_TIME) && (Iterations < MaxSimulationIterations) && CharacterOwner && (CharacterOwner->GetController() || bRunPhysicsWithNoController || HasAnimRootMotion() || CurrentRootMotion.HasOverrideVelocity() || (CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy)) )
 	{
 		Iterations++;
 		bJustTeleported = false;
@@ -5657,7 +5696,7 @@ void UCharacterMovementComponent::PhysWalking(float deltaTime, int32 Iterations)
 				}
 
 				AdjustFloorHeight();
-				SetBase(CurrentFloor.HitResult.Component.Get(), CurrentFloor.HitResult.BoneName);
+				SetBaseFromFloor(CurrentFloor);
 			}
 			else if (CurrentFloor.HitResult.bStartPenetrating && remainingTime <= 0.f)
 			{
@@ -5725,7 +5764,7 @@ void UCharacterMovementComponent::PhysNavWalking(float deltaTime, int32 Iteratio
 		return;
 	}
 
-	if ((!CharacterOwner || !CharacterOwner->Controller) && !bRunPhysicsWithNoController && !HasAnimRootMotion() && !CurrentRootMotion.HasOverrideVelocity())
+	if ((!CharacterOwner || !CharacterOwner->GetController()) && !bRunPhysicsWithNoController && !HasAnimRootMotion() && !CurrentRootMotion.HasOverrideVelocity())
 	{
 		Acceleration = FVector::ZeroVector;
 		Velocity = FVector::ZeroVector;
@@ -6333,11 +6372,13 @@ void UCharacterMovementComponent::OnTeleported()
 	// Validate it. We don't want to pop down to walking mode from very high off the ground, but we'd like to keep walking if possible.
 	UPrimitiveComponent* OldBase = CharacterOwner->GetMovementBase();
 	UPrimitiveComponent* NewBase = NULL;
+	bool bUseNewBase = false;
 	
-	if (OldBase && CurrentFloor.IsWalkableFloor() && CurrentFloor.FloorDist <= MAX_FLOOR_DIST && GetGravitySpaceZ(Velocity) <= 0.f)
+	if ((OldBase || CharacterMovementCVars::bRestoreFloorWhenMissingBaseComponent) && CurrentFloor.IsWalkableFloor() && CurrentFloor.FloorDist <= MAX_FLOOR_DIST && GetGravitySpaceZ(Velocity) <= 0.f)
 	{
 		// Close enough to land or just keep walking.
 		NewBase = CurrentFloor.HitResult.Component.Get();
+		bUseNewBase = (NewBase != nullptr) || CharacterMovementCVars::bRestoreFloorWhenMissingBaseComponent;
 	}
 	else
 	{
@@ -6354,14 +6395,14 @@ void UCharacterMovementComponent::OnTeleported()
 			SetMovementMode(DefaultWaterMovementMode);
 		}
 	}
-	else if (!CurrentFloor.IsWalkableFloor() || (OldBase && !NewBase))
+	else if (!CurrentFloor.IsWalkableFloor() || (OldBase && !bUseNewBase))
 	{
 		if (!bWasFalling && MovementMode != MOVE_Flying && MovementMode != MOVE_Custom)
 		{
 			SetMovementMode(MOVE_Falling);
 		}
 	}
-	else if (NewBase)
+	else if (bUseNewBase)
 	{
 		if (bWasSwimming)
 		{
@@ -6418,7 +6459,7 @@ void UCharacterMovementComponent::PhysicsRotation(float DeltaTime)
 		return;
 	}
 
-	if (!HasValidData() || (!CharacterOwner->Controller && !bRunPhysicsWithNoController))
+	if (!HasValidData() || (!CharacterOwner->GetController() && !bRunPhysicsWithNoController))
 	{
 		return;
 	}
@@ -6434,11 +6475,11 @@ void UCharacterMovementComponent::PhysicsRotation(float DeltaTime)
 	{
 		DesiredRotation = ComputeOrientToMovementRotation(CurrentRotation, DeltaTime, DeltaRot);
 	}
-	else if (CharacterOwner->Controller && bUseControllerDesiredRotation)
+	else if (CharacterOwner->GetController() && bUseControllerDesiredRotation)
 	{
-		DesiredRotation = CharacterOwner->Controller->GetDesiredRotation();
+		DesiredRotation = CharacterOwner->GetController()->GetDesiredRotation();
 	}
-	else if (!CharacterOwner->Controller && bRunPhysicsWithNoController && bUseControllerDesiredRotation)
+	else if (!CharacterOwner->GetController() && bRunPhysicsWithNoController && bUseControllerDesiredRotation)
 	{
 		if (AController* ControllerOwner = Cast<AController>(CharacterOwner->GetOwner()))
 		{
@@ -7656,13 +7697,32 @@ void UCharacterMovementComponent::ApplyImpactPhysicsForces(const FHitResult& Imp
 				if (ComponentVelocity.IsNearlyZero(ZeroVelocityTolerance))
 				{
 					Force *= InitialPushForceFactor;
-					if (!bClientAuthScheduledPushForces)
+
+					if (CharacterMovementCVars::bApplyCharacterCollisionForceAsImpulse)
 					{
-						ImpactComponent->AddImpulseAtLocation(Force, ForcePoint, Impact.BoneName);
+						if (!bClientAuthScheduledPushForces)
+						{
+							ImpactComponent->AddImpulseAtLocation(Force, ForcePoint, Impact.BoneName);
+						}
+						else
+						{
+							ApplyAsyncPhysicsStateAction(ImpactComponent, Impact.BoneName, EPhysicsStateAction::AddImpulseAtPosition, Force, ForcePoint);
+						}
 					}
 					else
 					{
-						ApplyAsyncPhysicsStateAction(ImpactComponent, Impact.BoneName, EPhysicsStateAction::AddImpulseAtPosition, Force, ForcePoint);
+						//Originally the force is applied as impulse, which was inaccurate. The extra scaling is applied so that the force is calibrated to match the old behavior at 30fps. 
+						const float ExtraForceFactor = 30.f;
+						Force *= ExtraForceFactor;
+
+						if (!bClientAuthScheduledPushForces)
+						{
+							ImpactComponent->AddForceAtLocation(Force, ForcePoint, Impact.BoneName);
+						}
+						else
+						{
+							ApplyAsyncPhysicsStateAction(ImpactComponent, Impact.BoneName, EPhysicsStateAction::AddForceAtPosition, Force, ForcePoint);
+						}
 					}
 				}
 				else
@@ -7695,13 +7755,13 @@ FString UCharacterMovementComponent::GetMovementName() const
 	// Using character movement
 	switch( MovementMode )
 	{
-		case MOVE_None:				return TEXT("NULL"); break;
-		case MOVE_Walking:			return TEXT("Walking"); break;
-		case MOVE_NavWalking:		return TEXT("NavWalking"); break;
-		case MOVE_Falling:			return TEXT("Falling"); break;
-		case MOVE_Swimming:			return TEXT("Swimming"); break;
-		case MOVE_Flying:			return TEXT("Flying"); break;
-		case MOVE_Custom:			return TEXT("Custom"); break;
+		case MOVE_None:				return TEXT("NULL");
+		case MOVE_Walking:			return TEXT("Walking");
+		case MOVE_NavWalking:		return TEXT("NavWalking");
+		case MOVE_Falling:			return TEXT("Falling");
+		case MOVE_Swimming:			return TEXT("Swimming");
+		case MOVE_Flying:			return TEXT("Flying");
+		case MOVE_Custom:			return TEXT("Custom");
 		default:					break;
 	}
 	return TEXT("Unknown");
@@ -8108,22 +8168,6 @@ void UCharacterMovementComponent::SmoothCorrection(const FVector& OldLocation, c
 		}
 #endif
 	}
-}
-
-FArchive& operator<<( FArchive& Ar, FCharacterReplaySample& V )
-{
-	SerializePackedVector<10, 24>( V.Location, Ar );
-	SerializePackedVector<10, 24>( V.Velocity, Ar );
-	SerializePackedVector<10, 24>( V.Acceleration, Ar );
-	V.Rotation.SerializeCompressed( Ar );
-	Ar << V.RemoteViewPitch;
-
-	if (Ar.IsSaving() || (!Ar.AtEnd() && !Ar.IsError()))
-	{
-		Ar << V.Time;
-	}
-
-	return Ar;
 }
 
 void UCharacterMovementComponent::SmoothClientPosition(float DeltaSeconds)
@@ -10426,13 +10470,18 @@ void UCharacterMovementComponent::MoveAutonomous
 		
 		if (CharacterMovementCVars::EnableQueuedAnimEventsOnServer)
 		{
-			if (const UAnimInstance* AnimInstance = OwnerMesh->GetAnimInstance())
+			if (UAnimInstance* AnimInstance = OwnerMesh->GetAnimInstance())
 			{
 				if (OwnerMesh->VisibilityBasedAnimTickOption <= EVisibilityBasedAnimTickOption::AlwaysTickPose && AnimInstance->NeedsUpdate())
 				{
 					// If we are doing a full graph update on the server but its doing a parallel update,
-					// trigger events right away since these are notifies queued from the montage update and we could be receiving multiple ServerMoves per frame.
+					// trigger events right away since these are notifies queued from the montage update, and we could be receiving multiple ServerMoves per frame.
 					OwnerMesh->ConditionallyDispatchQueuedAnimEvents();
+
+					// We need to manually clear the anim notify queue (since normally its only is cleared in PreUpdateAnimation()) otherwise if animation ticks, the notifies queued from the ServerMove would fire twice.
+					AnimInstance->ClearQueuedAnimEvents(false);
+
+					// When animation ticks, we want its queued events to be triggered.
 					OwnerMesh->AllowQueuedAnimEventsNextDispatch();
 				}
 			}
@@ -10469,7 +10518,9 @@ void UCharacterMovementComponent::UpdateFloorFromAdjustment()
 
 	// If walking, try to update the cached floor so it is current. This is necessary for UpdateBasedMovement() and MoveAlongFloor() to work properly.
 	// If base is now NULL, presumably we are no longer walking. If we had a valid floor but don't find one now, we'll likely start falling.
-	if (CharacterOwner->GetMovementBase())
+	// Try to keep the floor valid if we are walking without a movement base (but not NavWalking, see SetBase).
+	const bool bFindFloorIfOnGround = (CharacterMovementCVars::bRestoreFloorWhenMissingBaseComponent && IsMovingOnGround() && !bIsNavWalkingOnServer);
+	if (CharacterOwner->GetMovementBase() || bFindFloorIfOnGround)
 	{
 		FindFloor(UpdatedComponent->GetComponentLocation(), CurrentFloor, false);
 	}
@@ -11682,11 +11733,6 @@ void UCharacterMovementComponent::ApplyWorldOffset(const FVector& InOffset, bool
 				PendingMove->StartLocation += InOffset;
 				PendingMove->SavedLocation += InOffset;
 			}
-
-			for (int32 i = 0; i < ClientData->ReplaySamples.Num(); i++)
-			{
-				ClientData->ReplaySamples[i].Location += InOffset;
-			}
 		}
 	}
 }
@@ -11989,7 +12035,7 @@ void UCharacterMovementComponent::ConvertRootMotionServerIDsToLocalIDs(const FRo
 		{
 			if (LocalRootMotionSource.IsValid())
 			{
-				UE_LOG(LogRootMotion, Warning, TEXT("- LocalRootMotionSource(%d)"), *LocalRootMotionSource->ToSimpleString());
+				UE_LOG(LogRootMotion, Warning, TEXT("- LocalRootMotionSource(%s)"), *LocalRootMotionSource->ToSimpleString());
 			}
 		}
 
@@ -11998,7 +12044,7 @@ void UCharacterMovementComponent::ConvertRootMotionServerIDsToLocalIDs(const FRo
 		{
 			if (ServerRootMotionSource.IsValid())
 			{
-				UE_LOG(LogRootMotion, Warning, TEXT("- ServerRootMotionSource(%d)"), *ServerRootMotionSource->ToSimpleString());
+				UE_LOG(LogRootMotion, Warning, TEXT("- ServerRootMotionSource(%s)"), *ServerRootMotionSource->ToSimpleString());
 			}
 		}
 	}
@@ -12945,13 +12991,21 @@ void FSavedMove_Character::PrepMoveFor(ACharacter* Character)
 	}
 
 	Character->GetCharacterMovement()->bForceMaxAccel = bForceMaxAccel;
-	Character->bWasJumping = bWasJumping;
-	Character->JumpKeyHoldTime = JumpKeyHoldTime;
-	Character->JumpForceTimeRemaining = JumpForceTimeRemaining;
-	Character->JumpMaxCount = JumpMaxCount;
-	Character->JumpCurrentCount = JumpCurrentCount;
-	Character->JumpCurrentCountPreJump = JumpCurrentCount;
 
+	if (CharacterMovementCVars::bResetJumpStateDuringResimIfNotFalling && !Character->GetCharacterMovement()->IsFalling())
+	{
+		Character->ResetJumpState();
+	}
+	else
+	{
+		Character->bWasJumping = bWasJumping;
+		Character->JumpKeyHoldTime = JumpKeyHoldTime;
+		Character->JumpForceTimeRemaining = JumpForceTimeRemaining;
+		Character->JumpMaxCount = JumpMaxCount;
+		Character->JumpCurrentCount = JumpCurrentCount;
+		Character->JumpCurrentCountPreJump = JumpCurrentCount;
+	}
+	
 	StartPackedMovementMode = Character->GetCharacterMovement()->PackNetworkMovementMode();
 }
 
@@ -13205,7 +13259,7 @@ void UCharacterMovementComponent::AccumulateRootMotionForAsync(float DeltaSecond
 
 void UCharacterMovementComponent::FillAsyncInput(const FVector& InputVector, FCharacterMovementComponentAsyncInput& AsyncInput)
 {
-	if (!CharacterOwner || !CharacterOwner->Controller)
+	if (!CharacterOwner || !CharacterOwner->GetController())
 	{
 		return;
 	}
@@ -13337,7 +13391,7 @@ void UCharacterMovementComponent::FillAsyncInput(const FVector& InputVector, FCh
 			UpdatedComponentInput->bForceGatherOverlaps = !FUpdatedComponentAsyncInput::ShouldCheckOverlapFlagToQueueOverlaps(*PrimitiveComponent);
 			UpdatedComponentInput->bGatherOverlaps = PrimitiveComponent->GetGenerateOverlapEvents() || UpdatedComponentInput->bForceGatherOverlaps;
 			UpdatedComponentInput->UpdatedComponent = PrimitiveComponent;
-			UpdatedComponentInput->PhysicsHandle = PrimitiveComponent->BodyInstance.ActorHandle;
+			UpdatedComponentInput->PhysicsHandle = PrimitiveComponent->BodyInstance.GetPhysicsActor();
 			ensure(UpdatedComponentInput->PhysicsHandle);
 
 			// TODO Double check we initialize all these SQ params correctly and use them in the right spots.
@@ -13408,7 +13462,7 @@ void UCharacterMovementComponent::FillAsyncInput(const FVector& InputVector, FCh
 		AsyncSimState->bCrouchMaintainsBaseLocation = bCrouchMaintainsBaseLocation;
 		AsyncSimState->bJustTeleported = bJustTeleported;
 		CharacterOwner->GetCapsuleComponent()->GetScaledCapsuleSize(AsyncSimState->ScaledCapsuleRadius, AsyncSimState->ScaledCapsuleHalfHeight);
-		AsyncSimState->bIsCrouched = CharacterOwner->bIsCrouched;
+		AsyncSimState->bIsCrouched = CharacterOwner->IsCrouched();
 		AsyncSimState->bWantsToCrouch = bWantsToCrouch;
 		AsyncSimState->bMovementInProgress = bMovementInProgress;
 		AsyncSimState->CurrentFloor = CurrentFloor;

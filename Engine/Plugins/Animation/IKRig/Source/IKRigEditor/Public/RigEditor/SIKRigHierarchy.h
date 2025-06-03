@@ -9,8 +9,9 @@
 #include "DragAndDrop/DecoratedDragDropOp.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Views/STreeView.h"
-
 #include "SIKRigSolverStack.h"
+
+#include "SIKRigHierarchy.generated.h"
 
 class FIKRigEditorController;
 class SIKRigHierarchy;
@@ -59,7 +60,7 @@ public:
 	FOnRenameRequested OnRenameRequested;
 
 	/** get the underlying object */
-	TWeakObjectPtr< UObject > GetObject() const;
+	void GetStruct(const UScriptStruct*& OutType, uint8*& OutMemory) const;
 
 	/** get the name of the retarget chain this element belongs to (or NAME_None if not in a chain) */
 	FName GetChainName() const;
@@ -164,6 +165,15 @@ struct FIKRigHierarchyFilterOptions
 	}
 };
 
+USTRUCT()
+struct FIKRigHierarchyImportSettings
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = "Hierachy Import")
+	TObjectPtr<USkeletalMesh> Mesh = nullptr;
+};
+
 typedef SBaseHierarchyTreeView<FIKRigTreeElement> SIKRigSkeletonTreeView;
 
 class SIKRigHierarchy : public SCompoundWidget, public FEditorUndoClient
@@ -199,6 +209,11 @@ public:
 	bool IsElementConnectedToAnySolver(TWeakPtr<FIKRigTreeElement> TreeElement);
 	/** determine if the element is an excluded bone*/
 	bool IsElementExcludedBone(TWeakPtr<FIKRigTreeElement> TreeElement);
+
+	/** return true if a skeleton hierarchy has been loaded from an asset*/
+	bool IsSkeletonLoaded() const;
+	/** import skeletal mesh into the asset */
+	FReply OnImportSkeletonClicked() const;
 
 private:
 	/** SWidget interface */
@@ -262,9 +277,9 @@ private:
 	void HandleNewRetargetChain();
 	bool CanAddNewRetargetChain();
 	void HandleSetRetargetRoot();
-	bool CanSetRetargetRoot();
-	void HandleClearRetargetRoot();
-	bool CanClearRetargetRoot();
+	bool CanSetPelvis();
+	void HandleClearPelvis();
+	bool CanClearPelvis();
 	/** END retarget chains */
 
 	/** centralized editor controls (facilitate cross-communication between multiple UI elements)*/
@@ -296,6 +311,8 @@ private:
 	void SetExpansionRecursive(TSharedPtr<FIKRigTreeElement> InElement, bool bTowardsParent, bool bShouldBeExpanded);
 	void FillContextMenu(FMenuBuilder& MenuBuilder);
 	/** END tree view callbacks */
+
+	FIKRigHierarchyImportSettings ImportSettings;
 
 	friend SIKRigHierarchyItem;
 	friend FIKRigEditorController;

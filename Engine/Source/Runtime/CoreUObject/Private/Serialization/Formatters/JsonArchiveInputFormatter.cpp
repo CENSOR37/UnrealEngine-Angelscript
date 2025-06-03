@@ -54,6 +54,9 @@ FArchive& FJsonArchiveInputFormatter::GetUnderlyingArchive()
 FStructuredArchiveFormatter* FJsonArchiveInputFormatter::CreateSubtreeReader()
 {
 	FJsonArchiveInputFormatter* Cloned = new FJsonArchiveInputFormatter(this->Inner, CopyTemp(this->ResolveObject), CopyTemp(ValueStack.Top()));
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	Cloned->SetResolveCell(CopyTemp(this->ResolveCell));
+#endif
 	return Cloned;
 }
 
@@ -415,6 +418,11 @@ void FJsonArchiveInputFormatter::Serialize(bool& Value)
 	Value = ValueStack.Top()->AsBool();
 }
 
+void FJsonArchiveInputFormatter::Serialize(UTF32CHAR& Value)
+{
+	verify(ValueStack.Top()->TryGetNumber(*(uint32*)&Value));
+}
+
 void FJsonArchiveInputFormatter::Serialize(FString& Value)
 {
 	// If the string we serialized was empty, this value will be a null object rather than a string, so we have to
@@ -422,7 +430,9 @@ void FJsonArchiveInputFormatter::Serialize(FString& Value)
 	bool bSuccess =
 #endif
 		ValueStack.Top()->TryGetString(Value);
+#if DO_CHECK
 	check(bSuccess || ValueStack.Top()->IsNull());
+#endif
 	Value.RemoveFromStart(TEXT("String:"));
 }
 
@@ -446,6 +456,23 @@ void FJsonArchiveInputFormatter::Serialize(UObject*& Value)
 		Value = nullptr;
 	}
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void FJsonArchiveInputFormatter::Serialize(Verse::VCell*& Value)
+{
+	FString StringValue;
+	if (ValueStack.Top()->TryGetString(StringValue))
+	{
+		FPackageIndex CellIndex;
+		LexFromString(CellIndex, *StringValue);
+		Value = ResolveCell(CellIndex);
+	}
+	else
+	{
+		Value = nullptr;
+	}
+}
+#endif
 
 void FJsonArchiveInputFormatter::Serialize(FText& Value)
 {
@@ -569,7 +596,10 @@ void FJsonArchiveInputFormatter::Serialize(void* Data, uint64 DataSize)
 	TArray<uint8> Buffer;
 	Serialize(Buffer);
 	check(Buffer.Num() == DataSize);
-	memcpy(Data, Buffer.GetData(), DataSize);
+	if (DataSize)
+	{
+		memcpy(Data, Buffer.GetData(), DataSize);
+	}
 }
 
 FString FJsonArchiveInputFormatter::EscapeFieldName(const TCHAR* Name)
@@ -674,5 +704,12 @@ EArchiveValueType FJsonArchiveInputFormatter::GetValueType(const FJsonValue& Val
 		return EArchiveValueType::None;
 	}
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void FJsonArchiveInputFormatter::SetResolveCell(TFunction<Verse::VCell* (const FPackageIndex)>&& InResolveCell)
+{
+	ResolveCell = MoveTemp(InResolveCell);
+}
+#endif
 
 #endif

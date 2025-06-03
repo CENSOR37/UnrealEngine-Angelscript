@@ -72,7 +72,7 @@ namespace SceneOutliner
 	/** Set of actions to apply to new tree items */
 	namespace ENewItemAction
 	{
-		enum Type
+		enum Type : uint8
 		{
 			/** Do nothing when it is created */
 			None = 0,
@@ -359,9 +359,9 @@ public:
 	 * Add or replace a column of the scene outliner
 	 * Note: The column id must match the id of the column returned by the factory
 	 * @param ColumnId The id of the column to add
-	 * @param ColumInfo The struct that contains the information on how to present and retrieve the column
+	 * @param ColumnInfo The struct that contains the information on how to present and retrieve the column
 	 */
-	virtual void AddColumn(FName ColumnId, const FSceneOutlinerColumnInfo& ColumInfo) override;
+	virtual void AddColumn(FName ColumnId, const FSceneOutlinerColumnInfo& ColumnInfo) override;
 
 	/**
 	 * Remove a column of the scene outliner
@@ -440,7 +440,10 @@ public:
 	void AddToSelection(const TArray<FSceneOutlinerTreeItemPtr>& InItems, ESelectInfo::Type SelectInfo = ESelectInfo::Direct);
 
 	/** Remove a set of items from the current selection */
-	void RemoveFromSelection(const TArray<FSceneOutlinerTreeItemPtr>& InItems, ESelectInfo::Type SelectInfo = ESelectInfo::Direct);
+	void RemoveFromSelection(const TArray<FSceneOutlinerTreeItemPtr>& InItems, ESelectInfo::Type SelectInfo = ESelectInfo::Direct);\
+
+	/** Adds a single item to the current selection */
+	void AddToSelection(const FSceneOutlinerTreeItemPtr& InItem, ESelectInfo::Type SelectInfo = ESelectInfo::Direct);
 
 	/**
 		* Returns the list of currently selected tree items
@@ -673,7 +676,7 @@ private:
 	}
 
 	/** Handler for when a property changes on any item. Called by the mode */
-	void OnItemLabelChanged(FSceneOutlinerTreeItemPtr ChangedItem);
+	void OnItemLabelChanged(FSceneOutlinerTreeItemPtr ChangedItem, bool bFlashHighlight = true);
 private:
 
 	/** BindCommands for this Outliner */
@@ -1021,7 +1024,7 @@ private:
 	FName OutlinerIdentifier;
 
 	/** true if the hierarchy of items is pinned at the top of the outliner */
-	bool bShouldStackHierarchyHeaders;
+	bool bShouldStackHierarchyHeaders = true;
 
 	void ToggleStackHierarchyHeaders();
 

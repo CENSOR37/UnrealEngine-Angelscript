@@ -1,13 +1,17 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "AutoRTFM.h"
+#include "AutoRTFMTesting.h"
 #include "Catch2Includes.h"
-#include <AutoRTFM/AutoRTFM.h>
-#include <thread>
-#include <atomic>
-#include <vector>
-#include <cstring>
-#include <cmath>
 #include "Logging/LogMacros.h"
+
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <stdio.h>
+#include <thread>
+#include <vector>
 
 #if PLATFORM_CPU_X86_FAMILY
 #include <immintrin.h>
@@ -343,6 +347,18 @@ TEST_CASE("Tests.RetryNonNested")
 	REQUIRE(2 == Count);
 }
 
+TEST_CASE("Tests.fflush")
+{
+	auto Result = AutoRTFM::Transact([&]()
+	{
+		// There isn't a simple way to verify that fflush has actually done anything,
+		// but we want to at least verify that it can be called safely.
+		fflush(stdout);
+		std::fflush(stdout);
+	});
+	REQUIRE(Result == AutoRTFM::ETransactionResult::Committed);
+}
+
 #if PLATFORM_CPU_X86_FAMILY
 template<int WhichMaskOff>
 void AVXDoMaskedStore(double* Vector)
@@ -359,7 +375,7 @@ TEST_CASE("Tests.AVXMaskedStore")
 	{
 		AutoRTFM::Open([&]()
 		{
-			__m256d Lhs = _mm256_load_pd(VectorPtr);
+			__m256d Lhs = _mm256_loadu_pd(VectorPtr);
 			__m256 CmpResult = _mm256_castpd_ps(_mm256_cmp_pd(Lhs, Rhs, 0));
 			int Result = _mm256_movemask_ps(CmpResult);
 			REQUIRE(Result == 0xFF);
@@ -477,3 +493,55 @@ TEST_CASE("Tests.__local_stdio_scanf_options")
 }
 
 #endif // PLATFORM_WINDOWS
+
+TEST_CASE("Tests.thread_local")
+{
+	auto TLSInt = []() -> int&
+	{
+		UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR(int, MyInt);
+		return MyInt;
+	};
+	auto TLSString = []() -> FString&
+	{
+		UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR(FString, MyString);
+		return MyString;
+	};
+
+	SECTION("Abort on Initial Access")
+	{
+		AutoRTFM::Testing::Abort([&]
+		{
+			TLSInt() = 42;
+			TLSString() = "Cat";
+			AutoRTFM::AbortTransaction();
+		});
+
+		REQUIRE(TLSInt() == 0);
+		REQUIRE(TLSString() == "");
+	}
+
+	SECTION("Abort")
+	{
+		TLSInt() = 123;
+		TLSString() = "Pickle";
+		AutoRTFM::Testing::Abort([&]
+		{
+			TLSInt() = 456;
+			TLSString() = "Peanut";
+			AutoRTFM::AbortTransaction();
+		});
+		REQUIRE(TLSInt() == 123);
+		REQUIRE(TLSString() == "Pickle");
+	}
+
+	SECTION("Commit")
+	{
+		AutoRTFM::Testing::Commit([&]
+		{
+			TLSInt() = 42;
+			TLSString() = "Cat";
+		});
+		REQUIRE(TLSInt() == 42);
+		REQUIRE(TLSString() == "Cat");
+	}
+}

@@ -8,6 +8,7 @@
 #include "LumenRadianceCacheInterpolation.h"
 #include "LumenFrontLayerTranslucency.h"
 #include "BlueNoise.h"
+#include "HZB.h"
 
 DECLARE_UNIFORM_BUFFER_STRUCT(FSceneTextureUniformParameters, ENGINE_API);
 
@@ -63,11 +64,10 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLumenTranslucencyLightingVolumeParameters, )
 	SHADER_PARAMETER(FVector3f, FrameJitterOffset)
 	SHADER_PARAMETER(FMatrix44f, UnjitteredClipToTranslatedWorld)
 	SHADER_PARAMETER(uint32, TranslucencyVolumeTracingOctahedronResolution)
-	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FurthestHZBTexture)
 	SHADER_PARAMETER(float, HZBMipLevel)
 	SHADER_PARAMETER(float, GridCenterOffsetFromDepthBuffer)
 	SHADER_PARAMETER(float, GridCenterOffsetThresholdToAcceptDepthBufferOffset)
-	SHADER_PARAMETER(FVector2f, ViewportUVToHZBBufferUV)
+	SHADER_PARAMETER_STRUCT_INCLUDE(FHZBParameters, HZBParameters)
 END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FLumenTranslucencyLightingVolumeTraceSetupParameters, )
@@ -80,7 +80,7 @@ END_SHADER_PARAMETER_STRUCT()
 namespace Lumen
 {
 	extern bool UseHardwareRayTracedTranslucencyVolume(const FSceneViewFamily& ViewFamily);
-	extern bool UseLumenTranslucencyRadianceCacheReflections(const FViewInfo& View);
+	extern bool UseLumenTranslucencyRadianceCacheReflections(const FSceneViewFamily& ViewFamily);
 }
 
 extern void HardwareRayTraceTranslucencyVolume(

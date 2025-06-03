@@ -13,43 +13,64 @@
 
 #include "ToolMenu.generated.h"
 
+#define UE_API TOOLMENUS_API
+
 /**
  * Represents a menu in the ToolMenus system.
  *
  * An instance of this class is returned by basic APIs such as UToolMenus::RegisterMenu and UToolMenus::ExtendMenu.
  **/
-UCLASS(BlueprintType)
-class TOOLMENUS_API UToolMenu : public UToolMenuBase
+UCLASS(MinimalAPI, BlueprintType)
+class UToolMenu : public UToolMenuBase
 {
 	GENERATED_BODY()
 
 public:
 
-	UToolMenu();
+	UE_API UToolMenu();
 
 	UFUNCTION(BlueprintCallable, Category = "Tool Menus")
-	void InitMenu(const FToolMenuOwner Owner, FName Name, FName Parent = NAME_None, EMultiBoxType Type = EMultiBoxType::Menu);
+	UE_API void InitMenu(const FToolMenuOwner Owner, FName Name, FName Parent = NAME_None, EMultiBoxType Type = EMultiBoxType::Menu);
 
 	UFUNCTION(BlueprintCallable, Category = "Tool Menus", meta = ( ScriptName = "AddSection", DisplayName = "Add Section", AutoCreateRefTerm = "Label", AdvancedDisplay = "InsertName,InsertType" ))
-	void AddSectionScript(const FName SectionName, const FText& Label = FText(), const FName InsertName = NAME_None, const EToolMenuInsertType InsertType = EToolMenuInsertType::Default);
+	UE_API void AddSectionScript(
+		const FName SectionName,
+		const FText& Label = FText(),
+		const FName InsertName = NAME_None,
+		const EToolMenuInsertType InsertType = EToolMenuInsertType::Default,
+		const EToolMenuSectionAlign Alignment = EToolMenuSectionAlign::Default
+	);
 
 	UFUNCTION(BlueprintCallable, Category = "Tool Menus", meta = ( ScriptName = "AddDynamicSection", DisplayName = "Add Dynamic Section" ))
-	void AddDynamicSectionScript(const FName SectionName, UToolMenuSectionDynamic* Object);
+	UE_API void AddDynamicSectionScript(const FName SectionName, UToolMenuSectionDynamic* Object);
 
 	UFUNCTION(BlueprintCallable, Category = "Tool Menus")
-	void AddMenuEntry(const FName SectionName, const FToolMenuEntry& Args);
+	UE_API void AddMenuEntry(const FName SectionName, const FToolMenuEntry& Args);
 
 	UFUNCTION(BlueprintCallable, Category = "Tool Menus")
-	void AddMenuEntryObject(UToolMenuEntryScript* InObject);
+	UE_API void AddMenuEntryObject(UToolMenuEntryScript* InObject);
+
+	UFUNCTION(BlueprintCallable, Category = "Tool Menus")
+	UE_API void RemoveMenuEntryObject(UToolMenuEntryScript* InObject);
 
 	UFUNCTION(BlueprintCallable, Category = "Tool Menus", meta = ( ScriptName = "AddSubMenu", AutoCreateRefTerm = "Label,ToolTip" ))
-	UToolMenu* AddSubMenuScript(const FName Owner, const FName SectionName, const FName Name, const FText& Label, const FText& ToolTip = FText());
+	UE_API UToolMenu* AddSubMenuScript(const FName Owner, const FName SectionName, const FName Name, const FText& Label, const FText& ToolTip = FText());
 
-	UToolMenu* AddSubMenu(const FToolMenuOwner Owner, const FName SectionName, const FName Name, const FText& Label, const FText& ToolTip = FText());
+	UE_API UToolMenu* AddSubMenu(const FToolMenuOwner Owner, const FName SectionName, const FName Name, const FText& Label, const FText& ToolTip = FText());
 
-	void RemoveSection(const FName SectionName);
+	UE_API void RemoveSection(const FName SectionName);
 
-	FToolMenuSection& AddSection(const FName SectionName, const TAttribute< FText >& InLabel = TAttribute<FText>(), const FToolMenuInsert InPosition = FToolMenuInsert());
+	/**
+	 * Add a section to the menu.
+	 * When adding sections while registering a menu with UToolMenus::Get()->RegisterMenu(), always use this function.
+	 * This will ensure that sections have the right label and are presented in the intended order
+	 * regardless of when menu extensions are performed. 
+	 * @param SectionName The name of the section.
+	 * @param InLabel The label to set on the section.
+	 * @param InPosition The position of the section within its parent menu.
+	 * @return A reference to the created section.
+	 */
+	UE_API FToolMenuSection& AddSection(const FName SectionName, const TAttribute< FText >& InLabel = TAttribute<FText>(), const FToolMenuInsert InPosition = FToolMenuInsert());
 
 	/**
 	 * Build a section in a callback.
@@ -61,7 +82,7 @@ public:
 	 * @param InPosition The position of the section within its parent menu.
 	 * @return A reference to the created section.
 	 */
-	FToolMenuSection& AddDynamicSection(const FName SectionName, const FNewSectionConstructChoice& InConstruct, const FToolMenuInsert InPosition = FToolMenuInsert());
+	UE_API FToolMenuSection& AddDynamicSection(const FName SectionName, const FNewSectionConstructChoice& InConstruct, const FToolMenuInsert InPosition = FToolMenuInsert());
 
 	/**
 	 * Finds an existing section using the provided FName.
@@ -69,7 +90,7 @@ public:
 	 * @param SectionName The section name to find. Provide NAME_None to access the unnamed section of this menu.
 	 * @return A pointer to the found section or nullptr if none was found.
 	 */
-	FToolMenuSection* FindSection(const FName SectionName);
+	UE_API FToolMenuSection* FindSection(const FName SectionName);
 
 	/**
 	 * Finds an existing section using the provided FName or, if not found, creates a new one and assigns it that FName.
@@ -77,7 +98,7 @@ public:
 	 * @param SectionName The section name to find or add. Provide NAME_None to access the unnamed section of this menu.
 	 * @return A reference to the found or newly created section.
 	 */
-	FToolMenuSection& FindOrAddSection(const FName SectionName);
+	UE_API FToolMenuSection& FindOrAddSection(const FName SectionName);
 
 	/**
 	 * Finds an existing section using the provided FName or, if not found, creates a new one and assigns it that FName.
@@ -90,37 +111,37 @@ public:
 	 * @param InPosition The position to set on the section if a new one is created. If an existing section is returned this position is ignored.
 	 * @return A reference to the found or newly created section.
 	 */
-	FToolMenuSection& FindOrAddSection(const FName SectionName, const TAttribute< FText >& InLabel, const FToolMenuInsert InPosition = FToolMenuInsert());
+	UE_API FToolMenuSection& FindOrAddSection(const FName SectionName, const TAttribute< FText >& InLabel, const FToolMenuInsert InPosition = FToolMenuInsert());
 
 	FName GetMenuName() const { return MenuName; }
 
 	bool IsRegistered() const { return bRegistered; }
 
 	/** returns array [Menu, Menu.SubMenuA, Menu.SubMenuB] for Menu.SubMenuB.SubMenuB */
-	TArray<const UToolMenu*> GetSubMenuChain() const;
+	UE_API TArray<const UToolMenu*> GetSubMenuChain() const;
 
 	/** returns "SubMenuC.SubMenuD" for menu "ModuleA.MenuB.SubMenuC.SubMenuD" */
-	FString GetSubMenuNamePath() const;
+	UE_API FString GetSubMenuNamePath() const;
 
 	/* Set support for extenders */
-	void SetExtendersEnabled(bool bEnabled);
+	UE_API void SetExtendersEnabled(bool bEnabled);
 
 	//~ Begin UToolMenuBase Interface
-	virtual bool IsEditing() const override;
-	virtual FName GetSectionName(const FName InEntryName) const override;
-	virtual bool ContainsSection(const FName InName) const override;
-	virtual bool ContainsEntry(const FName InName) const override;
-	virtual FCustomizedToolMenu* FindMenuCustomization() const override;
-	virtual FCustomizedToolMenu* AddMenuCustomization() const override;
-	virtual FCustomizedToolMenuHierarchy GetMenuCustomizationHierarchy() const override;
-	virtual FToolMenuProfile* FindMenuProfile(const FName& ProfileName) const override;
-	virtual FToolMenuProfile* AddMenuProfile(const FName& ProfileName) const override;
-	virtual FToolMenuProfileHierarchy GetMenuProfileHierarchy(const FName& ProfileName) const override;
-	virtual void UpdateMenuCustomizationFromMultibox(const TSharedRef<const FMultiBox>& InMultiBox) override;
-	virtual void OnMenuDestroyed() override;
+	UE_API virtual bool IsEditing() const override;
+	UE_API virtual FName GetSectionName(const FName InEntryName) const override;
+	UE_API virtual bool ContainsSection(const FName InName) const override;
+	UE_API virtual bool ContainsEntry(const FName InName) const override;
+	UE_API virtual FCustomizedToolMenu* FindMenuCustomization() const override;
+	UE_API virtual FCustomizedToolMenu* AddMenuCustomization() const override;
+	UE_API virtual FCustomizedToolMenuHierarchy GetMenuCustomizationHierarchy() const override;
+	UE_API virtual FToolMenuProfile* FindMenuProfile(const FName& ProfileName) const override;
+	UE_API virtual FToolMenuProfile* AddMenuProfile(const FName& ProfileName) const override;
+	UE_API virtual FToolMenuProfileHierarchy GetMenuProfileHierarchy(const FName& ProfileName) const override;
+	UE_API virtual void UpdateMenuCustomizationFromMultibox(const TSharedRef<const FMultiBox>& InMultiBox) override;
+	UE_API virtual void OnMenuDestroyed() override;
 	//~ End UToolMenuBase Interface
 
-	TArray<FName> GetMenuHierarchyNames(bool bIncludeSubMenuRoot) const;
+	UE_API TArray<FName> GetMenuHierarchyNames(bool bIncludeSubMenuRoot) const;
 	void SetMaxHeight(uint32 InMaxHeight)
 	{
 		MaxHeight = InMaxHeight;
@@ -133,30 +154,30 @@ public:
 	}
 
 
-	FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent);
+	UE_API FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent);
 
-	const ISlateStyle* GetStyleSet() const;
-	void SetStyleSet(const ISlateStyle* InStyleSet);
+	UE_API const ISlateStyle* GetStyleSet() const;
+	UE_API void SetStyleSet(const ISlateStyle* InStyleSet);
 
 	friend class UToolMenus;
 
 private:
 
-	void InitGeneratedCopy(const UToolMenu* Source, const FName InMenuName, const FToolMenuContext* InContext = nullptr);
+	UE_API void InitGeneratedCopy(const UToolMenu* Source, const FName InMenuName, const FToolMenuContext* InContext = nullptr);
 
-	bool FindEntry(const FName EntryName, int32& SectionIndex, int32& EntryIndex) const;
+	UE_API bool FindEntry(const FName EntryName, int32& SectionIndex, int32& EntryIndex) const;
 
-	FToolMenuEntry* FindEntry(const FName EntryName);
+	UE_API FToolMenuEntry* FindEntry(const FName EntryName);
 
-	const FToolMenuEntry* FindEntry(const FName EntryName) const;
+	UE_API const FToolMenuEntry* FindEntry(const FName EntryName) const;
 
-	int32 IndexOfSection(const FName SectionName) const;
+	UE_API int32 IndexOfSection(const FName SectionName) const;
 
-	int32 FindInsertIndex(const FToolMenuSection& InSection) const;
+	UE_API int32 FindInsertIndex(const FToolMenuSection& InSection) const;
 
-	bool IsRegistering() const;
+	UE_API bool IsRegistering() const;
 
-	void Empty();
+	UE_API void Empty();
 
 public:
 
@@ -189,6 +210,14 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ToolBar")
 	bool bToolBarIsFocusable;
+	
+	/** Whether different sections should have separators automatically added between them. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ToolBar")
+	bool bSeparateSections = true;
+
+	/** Whether to (ever) allow the wrap button/overflow menu. Defauls to the style. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ToolBar")
+	TOptional<bool> bAllowToolBarWrapButton;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ToolBar")
 	bool bToolBarForceSmallIcons;
@@ -220,7 +249,9 @@ private:
 	bool bIsRegistering;
 	bool bExtendersEnabled;
 
-	const ISlateStyle* StyleSet;
+	FName StyleSetName;
 
 	uint32 MaxHeight;
 };
+
+#undef UE_API

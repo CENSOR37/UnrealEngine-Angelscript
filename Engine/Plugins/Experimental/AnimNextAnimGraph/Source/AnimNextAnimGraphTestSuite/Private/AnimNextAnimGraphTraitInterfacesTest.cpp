@@ -45,7 +45,7 @@ namespace UE::AnimNext
 
 	struct FTraitWithNoChildren : FBaseTrait, IUpdate, IEvaluate
 	{
-		DECLARE_ANIM_TRAIT(FTraitWithNoChildren, 0x79080a53, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FTraitWithNoChildren, FBaseTrait)
 
 		// IUpdate impl
 		virtual void PreUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const override
@@ -101,7 +101,7 @@ namespace UE::AnimNext
 	// This trait does not update or evaluate
 	struct FTraitWithOneChild : FBaseTrait, IHierarchy
 	{
-		DECLARE_ANIM_TRAIT(FTraitWithOneChild, 0xab680b35, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FTraitWithOneChild, FBaseTrait)
 
 		using FSharedData = FTraitWithOneChildSharedData;
 
@@ -138,7 +138,7 @@ namespace UE::AnimNext
 
 	struct FTraitWithChildren : FBaseTrait, IHierarchy, IUpdate, IUpdateTraversal, IEvaluate
 	{
-		DECLARE_ANIM_TRAIT(FTraitWithChildren, 0x4b296948, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FTraitWithChildren, FBaseTrait)
 
 		using FSharedData = FTraitWithChildrenSharedData;
 
@@ -231,7 +231,7 @@ namespace UE::AnimNext
 
 	struct IScopedTagInterface : IScopedTraitInterface
 	{
-		DECLARE_ANIM_TRAIT_INTERFACE(IScopedTagInterface, 0xb8f4b397)
+		DECLARE_ANIM_TRAIT_INTERFACE(IScopedTagInterface)
 
 		virtual FName GetTag(const FExecutionContext& Context, const TTraitBinding<IScopedTagInterface>& Binding) const;
 
@@ -284,7 +284,7 @@ namespace UE::AnimNext
 	// Adds a scoped tag
 	struct FScopedTagTrait : FAdditiveTrait, IScopedTagInterface, IUpdate
 	{
-		DECLARE_ANIM_TRAIT(FScopedTagTrait, 0x4b296948, FAdditiveTrait)
+		DECLARE_ANIM_TRAIT(FScopedTagTrait, FAdditiveTrait)
 
 		// IScopedTagInterface impl
 		virtual FName GetTag(const FExecutionContext& Context, const TTraitBinding<IScopedTagInterface>& Binding) const override
@@ -322,7 +322,7 @@ namespace UE::AnimNext
 	// Tests if we have a scoped tag
 	struct FTestScopedTagTrait : FAdditiveTrait, IUpdate
 	{
-		DECLARE_ANIM_TRAIT(FTestScopedTagTrait, 0x922bd23d, FAdditiveTrait)
+		DECLARE_ANIM_TRAIT(FTestScopedTagTrait, FAdditiveTrait)
 
 		// IUpdate impl
 		virtual void PreUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const override
@@ -359,7 +359,7 @@ namespace UE::AnimNext
 
 	struct ITraitInterfaceTestA : ITraitInterface
 	{
-		DECLARE_ANIM_TRAIT_INTERFACE(ITraitInterfaceTestA, 0xc6d4bde9)
+		DECLARE_ANIM_TRAIT_INTERFACE(ITraitInterfaceTestA)
 
 	#if WITH_EDITOR
 		virtual const FText& GetDisplayName() const override
@@ -379,7 +379,7 @@ namespace UE::AnimNext
 
 	struct ITraitInterfaceTestB : ITraitInterface
 	{
-		DECLARE_ANIM_TRAIT_INTERFACE(ITraitInterfaceTestB, 0xc0eadb31)
+		DECLARE_ANIM_TRAIT_INTERFACE(ITraitInterfaceTestB)
 
 	#if WITH_EDITOR
 		virtual const FText& GetDisplayName() const override
@@ -520,6 +520,7 @@ bool FAnimationAnimNextRuntimeTest_IHierarchy::RunTest(const FString& InParamete
 		// Write our graph
 		TArray<uint8> GraphSharedDataArchiveBuffer;
 		TArray<TObjectPtr<UObject>> GraphReferencedObjects;
+		TArray<FSoftObjectPath> GraphReferencedSoftObjects;
 		{
 			FTraitWriter TraitWriter;
 
@@ -588,22 +589,22 @@ bool FAnimationAnimNextRuntimeTest_IHierarchy::RunTest(const FString& InParamete
 			AddErrorIfFalse(TraitWriter.GetErrorState() == FTraitWriter::EErrorState::None, "FAnimationAnimNextRuntimeTest_IHierarchy -> Failed to write traits");
 			GraphSharedDataArchiveBuffer = TraitWriter.GetGraphSharedData();
 			GraphReferencedObjects = TraitWriter.GetGraphReferencedObjects();
+			GraphReferencedSoftObjects = TraitWriter.GetGraphReferencedSoftObjects();
 		}
 
 		// Read our graph
 		FTestUtils::LoadFromArchiveBuffer(*AnimationGraph, NodeHandles, GraphSharedDataArchiveBuffer);
 
-		FAnimNextGraphInstancePtr GraphInstance;
-		AnimationGraph->AllocateInstance(GraphInstance);
+		TSharedPtr<FAnimNextGraphInstance> GraphInstance = AnimationGraph->AllocateInstance();
 
-		FExecutionContext Context(GraphInstance);
+		FExecutionContext Context(*GraphInstance.Get());
 
 		{
 			FMemMark Mark(FMemStack::Get());
 
 			FAnimNextTraitHandle RootHandle(NodeHandles[3]);	// Point to NodeD, first base trait
 
-			FTraitPtr NodeDPtr = Context.AllocateNodeInstance(*GraphInstance.GetImpl(), RootHandle);
+			FTraitPtr NodeDPtr = Context.AllocateNodeInstance(*GraphInstance.Get(), RootHandle);
 			AddErrorIfFalse(NodeDPtr.IsValid(), "FAnimationAnimNextRuntimeTest_IHierarchy -> Failed to allocate root node instance");
 
 			FTraitStackBinding StackNodeD;
@@ -734,6 +735,7 @@ bool FAnimationAnimNextRuntimeTest_IUpdate::RunTest(const FString& InParameters)
 		// Write our graph
 		TArray<uint8> GraphSharedDataArchiveBuffer;
 		TArray<TObjectPtr<UObject>> GraphReferencedObjects;
+		TArray<FSoftObjectPath> GraphReferencedSoftObjects;
 		{
 			FTraitWriter TraitWriter;
 
@@ -787,24 +789,23 @@ bool FAnimationAnimNextRuntimeTest_IUpdate::RunTest(const FString& InParameters)
 			AddErrorIfFalse(TraitWriter.GetErrorState() == FTraitWriter::EErrorState::None, "FAnimationAnimNextRuntimeTest_IUpdate -> Failed to write traits");
 			GraphSharedDataArchiveBuffer = TraitWriter.GetGraphSharedData();
 			GraphReferencedObjects = TraitWriter.GetGraphReferencedObjects();
+			GraphReferencedSoftObjects = TraitWriter.GetGraphReferencedSoftObjects();
 		}
 
 		// Read our graph
 		FTestUtils::LoadFromArchiveBuffer(*AnimationGraph, NodeHandles, GraphSharedDataArchiveBuffer);
 
-		FAnimNextGraphInstancePtr GraphInstance;
-		AnimationGraph->AllocateInstance(GraphInstance);
+		TSharedPtr<FAnimNextGraphInstance> GraphInstance = AnimationGraph->AllocateInstance();
 
-		FExecutionContext Context(GraphInstance);
+		FExecutionContext Context(*GraphInstance.Get());
 
 		{
 			TArray<FTraitUID> UpdatedTraits;
 			Private::UpdatedTraits = &UpdatedTraits;
 
 			// Call pre/post update on our graph
-			FTraitEventList InputEventList;
-			FTraitEventList OutputEventList;
-			UpdateGraph(GraphInstance, 0.0333f, InputEventList, OutputEventList);
+			FUpdateGraphContext UpdateGraphContext(*GraphInstance.Get(), 0.0333f);
+			UpdateGraph(UpdateGraphContext);
 
 			AddErrorIfFalse(UpdatedTraits.Num() == 6, "FAnimationAnimNextRuntimeTest_IUpdate -> Expected 6 nodes to have been visited during the update traversal");
 			AddErrorIfFalse(UpdatedTraits[0] == FTraitWithChildren::TraitUID, "FAnimationAnimNextRuntimeTest_IUpdate -> Unexpected update order");		// NodeC
@@ -876,6 +877,7 @@ bool FAnimationAnimNextRuntimeTest_IEvaluate::RunTest(const FString& InParameter
 		// Write our graph
 		TArray<uint8> GraphSharedDataArchiveBuffer;
 		TArray<TObjectPtr<UObject>> GraphReferencedObjects;
+		TArray<FSoftObjectPath> GraphReferencedSoftObjects;
 		{
 			FTraitWriter TraitWriter;
 
@@ -930,20 +932,21 @@ bool FAnimationAnimNextRuntimeTest_IEvaluate::RunTest(const FString& InParameter
 			AddErrorIfFalse(TraitWriter.GetErrorState() == FTraitWriter::EErrorState::None, "FAnimationAnimNextRuntimeTest_IEvaluate -> Failed to write traits");
 			GraphSharedDataArchiveBuffer = TraitWriter.GetGraphSharedData();
 			GraphReferencedObjects = TraitWriter.GetGraphReferencedObjects();
+			GraphReferencedSoftObjects = TraitWriter.GetGraphReferencedSoftObjects();
 		}
 
 		// Read our graph
 		FTestUtils::LoadFromArchiveBuffer(*AnimationGraph, NodeHandles, GraphSharedDataArchiveBuffer);
 
-		FAnimNextGraphInstancePtr GraphInstance;
-		AnimationGraph->AllocateInstance(GraphInstance);
+		TSharedPtr<FAnimNextGraphInstance> GraphInstance = AnimationGraph->AllocateInstance();
 
 		{
 			TArray<FTraitUID> EvaluatedTraits;
 			Private::EvaluatedTraits = &EvaluatedTraits;
 
 			// Call pre/post evaluate on our graph
-			(void)EvaluateGraph(GraphInstance);
+			UE::AnimNext::FEvaluateGraphContext EvaluateGraphContext(*GraphInstance.Get(), UE::AnimNext::FReferencePose(), 0);
+			(void)EvaluateGraph(EvaluateGraphContext);
 
 			AddErrorIfFalse(EvaluatedTraits.Num() == 6, "FAnimationAnimNextRuntimeTest_IEvaluate -> Expected 6 nodes to have been visited during the evaluate traversal");
 			AddErrorIfFalse(EvaluatedTraits[0] == FTraitWithChildren::TraitUID, "FAnimationAnimNextRuntimeTest_IEvaluate -> Unexpected evaluate order");		// NodeC
@@ -1014,6 +1017,7 @@ bool FAnimationAnimNextRuntimeTest_IScopedInterface::RunTest(const FString& InPa
 		// Write our graph
 		TArray<uint8> GraphSharedDataArchiveBuffer;
 		TArray<TObjectPtr<UObject>> GraphReferencedObjects;
+		TArray<FSoftObjectPath> GraphReferencedSoftObjects;
 		{
 			FTraitWriter TraitWriter;
 
@@ -1067,15 +1071,15 @@ bool FAnimationAnimNextRuntimeTest_IScopedInterface::RunTest(const FString& InPa
 			AddErrorIfFalse(TraitWriter.GetErrorState() == FTraitWriter::EErrorState::None, "FAnimationAnimNextRuntimeTest_IScopedInterface -> Failed to write traits");
 			GraphSharedDataArchiveBuffer = TraitWriter.GetGraphSharedData();
 			GraphReferencedObjects = TraitWriter.GetGraphReferencedObjects();
+			GraphReferencedSoftObjects = TraitWriter.GetGraphReferencedSoftObjects();
 		}
 
 		// Read our graph
 		FTestUtils::LoadFromArchiveBuffer(*AnimationGraph, NodeHandles, GraphSharedDataArchiveBuffer);
 
-		FAnimNextGraphInstancePtr GraphInstance;
-		AnimationGraph->AllocateInstance(GraphInstance);
+		TSharedPtr<FAnimNextGraphInstance> GraphInstance = AnimationGraph->AllocateInstance();
 
-		FExecutionContext Context(GraphInstance);
+		FExecutionContext Context(*GraphInstance.Get());
 
 		{
 			TArray<bool> IsTagInScope;
@@ -1083,9 +1087,8 @@ bool FAnimationAnimNextRuntimeTest_IScopedInterface::RunTest(const FString& InPa
 
 			// Call pre/post update on our graph
 			Private::AutoPopTag = true;
-			FTraitEventList InputEventList;
-			FTraitEventList OutputEventList;
-			UpdateGraph(GraphInstance, 0.0333f, InputEventList, OutputEventList);
+			FUpdateGraphContext UpdateGraphContext(*GraphInstance.Get(), 0.0333f);
+			UpdateGraph(UpdateGraphContext);
 
 			AddErrorIfFalse(IsTagInScope.Num() == 8, "FAnimationAnimNextRuntimeTest_IScopedInterface -> Unexpected number of entries");
 			AddErrorIfFalse(IsTagInScope[0] == false, "FAnimationAnimNextRuntimeTest_IScopedInterface -> Unexpected scoped tag state");		// NodeC::PreUpdate (template 0)
@@ -1101,7 +1104,7 @@ bool FAnimationAnimNextRuntimeTest_IScopedInterface::RunTest(const FString& InPa
 			Private::AutoPopTag = false;
 
 			// Call pre/post update on our graph
-			UpdateGraph(GraphInstance, 0.0333f, InputEventList, OutputEventList);
+			UpdateGraph(UpdateGraphContext);
 
 			AddErrorIfFalse(IsTagInScope.Num() == 8, "FAnimationAnimNextRuntimeTest_IScopedInterface -> Unexpected number of entries");
 			AddErrorIfFalse(IsTagInScope[0] == false, "FAnimationAnimNextRuntimeTest_IScopedInterface -> Unexpected scoped tag state");		// NodeC::PreUpdate (template 0)

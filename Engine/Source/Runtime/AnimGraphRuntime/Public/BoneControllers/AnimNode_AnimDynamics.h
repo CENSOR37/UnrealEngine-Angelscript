@@ -15,6 +15,7 @@
 
 class UAnimInstance;
 class USkeletalMeshComponent;
+template <class T> class TAutoConsoleVariable;
 
 extern TAutoConsoleVariable<int32> CVarEnableDynamics;
 extern ANIMGRAPHRUNTIME_API TAutoConsoleVariable<int32> CVarLODThreshold;
@@ -245,6 +246,18 @@ struct FAnimPhysBodyDefinition
 	, CollisionType(AnimPhysCollisionType::CoM)
 	, SphereCollisionRadius(10.0f)
 	{}
+
+	FAnimPhysBodyDefinition& operator=(const FAnimPhysBodyDefinition& Other)
+	{
+		this->BoundBone = Other.BoundBone;
+		this->BoxExtents = Other.BoxExtents;
+		this->LocalJointOffset = Other.LocalJointOffset;
+		this->ConstraintSetup = Other.ConstraintSetup;
+		this->CollisionType = Other.CollisionType;
+		this->SphereCollisionRadius = Other.SphereCollisionRadius;
+
+		return *this;
+	}
 
 	UPROPERTY(VisibleAnywhere, Category = PhysicsBodyDefinition, meta = (EditCondition = "false"))
 	FBoneReference BoundBone;

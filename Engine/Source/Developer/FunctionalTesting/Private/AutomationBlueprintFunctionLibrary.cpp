@@ -227,10 +227,6 @@ public:
 		}
 	}
 
-	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) {}
-	virtual void PreRenderViewFamily_RenderThread(FRDGBuilder& GraphBuilder, FSceneViewFamily& InViewFamily) {}
-	virtual void PreRenderView_RenderThread(FRDGBuilder& GraphBuilder, FSceneView& InView) {}
-
 	/** We always want to go last. */
 	virtual int32 GetPriority() const override { return MIN_int32; }
 
@@ -1483,6 +1479,64 @@ void UAutomationBlueprintFunctionLibrary::SetEditorViewportViewMode(EViewModeInd
 		}
 	}
 #endif
+}
+
+void UAutomationBlueprintFunctionLibrary::SetEditorActiveViewportViewMode(EViewModeIndex Index)
+{
+#if WITH_EDITOR
+	FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
+	if (SLevelViewport* LevelViewport = LevelEditorModule.GetFirstActiveLevelViewport().Get())
+	{
+		if (TSharedPtr<FEditorViewportClient> Viewport = LevelViewport->GetViewportClient())
+		{
+			Viewport->SetViewMode(Index);
+		}
+	}
+#endif
+}
+
+EViewModeIndex UAutomationBlueprintFunctionLibrary::GetEditorActiveViewportViewMode()
+{
+#if WITH_EDITOR
+	FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
+	if (SLevelViewport* LevelViewport = LevelEditorModule.GetFirstActiveLevelViewport().Get())
+	{
+		if (TSharedPtr<FEditorViewportClient> Viewport = LevelViewport->GetViewportClient())
+		{
+			return Viewport->GetViewMode();
+		}
+	}
+#endif
+	return EViewModeIndex::VMI_Unknown;
+}
+
+void UAutomationBlueprintFunctionLibrary::SetEditorActiveViewportWireframeOpacity(float Opacity)
+{
+#if WITH_EDITOR
+	FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
+	if (SLevelViewport* LevelViewport = LevelEditorModule.GetFirstActiveLevelViewport().Get())
+	{
+		if (TSharedPtr<FEditorViewportClient> Viewport = LevelViewport->GetViewportClient())
+		{
+			Viewport->WireframeOpacity = Opacity;
+		}
+	}
+#endif
+}
+
+float UAutomationBlueprintFunctionLibrary::GetEditorActiveViewportWireframeOpacity()
+{
+#if WITH_EDITOR
+	FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
+	if (SLevelViewport* LevelViewport = LevelEditorModule.GetFirstActiveLevelViewport().Get())
+	{
+		if (TSharedPtr<FEditorViewportClient> Viewport = LevelViewport->GetViewportClient())
+		{
+			return Viewport->WireframeOpacity;
+		}
+	}
+#endif
+	return 0.0f;
 }
 
 void UAutomationBlueprintFunctionLibrary::SetEditorViewportVisualizeBuffer( FName BufferName )

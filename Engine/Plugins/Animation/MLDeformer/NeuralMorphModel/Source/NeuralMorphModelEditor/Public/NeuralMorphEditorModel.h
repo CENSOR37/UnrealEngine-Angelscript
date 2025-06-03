@@ -21,7 +21,7 @@ namespace UE::NeuralMorphModel
 	 * The editor model related to the neural morph model's runtime class (UNeuralMorphModel).
 	 */
 	class NEURALMORPHMODELEDITOR_API FNeuralMorphEditorModel
-		: public UE::MLDeformer::FMLDeformerMorphModelEditorModel
+		: public FMLDeformerMorphModelEditorModel
 	{
 	public:
 		// We need to implement this static MakeInstance method.
@@ -29,8 +29,6 @@ namespace UE::NeuralMorphModel
 
 		// FGCObject overrides.
 		virtual FString GetReferencerName() const override		{ return TEXT("FNeuralMorphEditorModel"); }
-		virtual bool LoadTrainedNetwork() const override;
-		virtual void UpdateIsReadyForTrainingState() override;
 		// ~END FGCObject overrides.
 	
 		// FMLDeformerEditorModel overrides.
@@ -44,6 +42,9 @@ namespace UE::NeuralMorphModel
 		virtual void Render(const FSceneView* View, FViewport* Viewport, FPrimitiveDrawInterface* PDI) override;
 		virtual bool GetSupportsPerTrainingInputAnimVertexMask() const override	{ return true; }
 		virtual void UpdateTrainingDeviceList() override;
+		virtual UMeshDeformer* GetActiveHeatMapDeformer() const override;
+		virtual void UpdateIsReadyForTrainingState() override;
+		virtual bool LoadTrainedNetwork() const override;
 		// ~END FMLDeformerEditorModel overrides.
 
 		// FMLDeformerMorphModelEditorModel overrides.

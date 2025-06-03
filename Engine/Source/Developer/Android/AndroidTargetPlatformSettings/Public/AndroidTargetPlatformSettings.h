@@ -64,6 +64,7 @@ namespace AndroidTexFormat
 	};
 
 	static const FName NameASTC_RGB_HDR(TEXT("ASTC_RGB_HDR"));
+	static const FName NameASTC_RGB_LDR(TEXT("ASTC_RGB"));
 
 	const static FName ASTCRemap[][2] =
 	{
@@ -92,10 +93,10 @@ namespace AndroidTexFormat
 	};
 }
 
-class ANDROIDTARGETPLATFORMSETTINGS_API FAndroidTargetPlatformSettings : public TTargetPlatformSettingsBase<FAndroidPlatformProperties>
+class FAndroidTargetPlatformSettings : public TTargetPlatformSettingsBase<FAndroidPlatformProperties>
 {
 public:
-	FAndroidTargetPlatformSettings(const TCHAR* CookFlavor = nullptr, const TCHAR* OverrideIniPlatformName = nullptr);
+	ANDROIDTARGETPLATFORMSETTINGS_API FAndroidTargetPlatformSettings(const TCHAR* CookFlavor = nullptr, const TCHAR* OverrideIniPlatformName = nullptr);
 
 	/**
 	 * Destructor
@@ -107,9 +108,9 @@ public:
 		return true;
 	}
 
-	virtual bool SupportsFeature(ETargetPlatformFeatures Feature) const override;
-	virtual void GetAllPossibleShaderFormats(TArray<FName>& OutFormats) const override;
-	virtual void GetAllTargetedShaderFormats(TArray<FName>& OutFormats) const override;
+	ANDROIDTARGETPLATFORMSETTINGS_API virtual bool SupportsFeature(ETargetPlatformFeatures Feature) const override;
+	ANDROIDTARGETPLATFORMSETTINGS_API virtual void GetAllPossibleShaderFormats(TArray<FName>& OutFormats) const override;
+	ANDROIDTARGETPLATFORMSETTINGS_API virtual void GetAllTargetedShaderFormats(TArray<FName>& OutFormats) const override;
 
 	virtual bool UsesRayTracing() const override
 	{
@@ -120,18 +121,18 @@ public:
 	}
 
 #if WITH_ENGINE
-	virtual void GetReflectionCaptureFormats(TArray<FName>& OutFormats) const override;
-	virtual const UTextureLODSettings& GetTextureLODSettings() const override;
+	ANDROIDTARGETPLATFORMSETTINGS_API virtual void GetReflectionCaptureFormats(TArray<FName>& OutFormats) const override;
+	ANDROIDTARGETPLATFORMSETTINGS_API virtual const UTextureLODSettings& GetTextureLODSettings() const override;
 	virtual void RegisterTextureLODSettings(const UTextureLODSettings* InTextureLODSettings) override
 	{
 		TextureLODSettings = InTextureLODSettings;
 	}
-	virtual const class FStaticMeshLODSettings& GetStaticMeshLODSettings() const override;
+	ANDROIDTARGETPLATFORMSETTINGS_API virtual const class FStaticMeshLODSettings& GetStaticMeshLODSettings() const override;
 #endif
 	// query for rendering mode support
-	bool SupportsES31() const;
-	bool SupportsVulkan() const;
-	bool SupportsVulkanSM5() const;
+	ANDROIDTARGETPLATFORMSETTINGS_API bool SupportsES31() const;
+	ANDROIDTARGETPLATFORMSETTINGS_API bool SupportsVulkan() const;
+	ANDROIDTARGETPLATFORMSETTINGS_API bool SupportsVulkanSM5() const;
 protected:
 
 	
@@ -145,8 +146,6 @@ protected:
 	// r.Mobile.Forward.EnableClusteredReflections value
 	bool bMobileForwardEnableClusteredReflections;
 
-	// r.Mobile.VirtualTextures value
-	bool bMobileVirtualTextures;
 #if WITH_ENGINE
 	// Holds a cache of the target LOD settings.
 	const UTextureLODSettings* TextureLODSettings;
@@ -172,7 +171,7 @@ public:
 class FAndroid_ASTCTargetPlatformSettings : public FAndroidTargetPlatformSettings
 {
 public:
-	FAndroid_ASTCTargetPlatformSettings() : FAndroidTargetPlatformSettings(TEXT("ASTC"))
+	FAndroid_ASTCTargetPlatformSettings(const TCHAR* Name=TEXT("ASTC")) : FAndroidTargetPlatformSettings(Name)
 	{
 	}
 
@@ -214,5 +213,14 @@ public:
 			return false;
 		}
 		return FAndroidTargetPlatformSettings::SupportsFeature(Feature);
+	}
+};
+
+class FAndroid_OpenXRTargetPlatformSettings : public FAndroid_ASTCTargetPlatformSettings
+{
+
+public:
+	FAndroid_OpenXRTargetPlatformSettings() : FAndroid_ASTCTargetPlatformSettings(TEXT("OpenXR"))
+	{
 	}
 };

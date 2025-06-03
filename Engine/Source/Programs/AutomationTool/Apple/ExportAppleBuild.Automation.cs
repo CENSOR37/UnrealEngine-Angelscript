@@ -22,6 +22,8 @@ using System.Xml.Linq;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Net.Http.Json;
 
 class ExportAppleBuild : BuildCommand
 {
@@ -142,10 +144,17 @@ class ExportAppleBuild : BuildCommand
 		if (!string.IsNullOrEmpty(WhatsNew))
 		{
 			// get some info from the .xcarchive that we just uploaded
-			string BundleId, AppVersion, BundleVersion;
-			GetInfoFromXcArchive(XcArchive, out BundleId, out AppVersion, out BundleVersion);
+			string BundleId, AppVersion, BundleVersion, CommandLine;
+			GetInfoFromXcArchive(XcArchive, out BundleId, out AppVersion, out BundleVersion, out CommandLine);
 
-			Logger.LogInformation("Setting What's New for {BundleId}, app version{Version}, build version {BundleVersion}", BundleId, AppVersion, BundleVersion);
+			Logger.LogInformation("Setting What's New for {BundleId}, app version {Version}, build version {BundleVersion}, commandline {CommandLine}, final whatsnew = {WhatsNew}", BundleId, AppVersion, BundleVersion, CommandLine, WhatsNew);
+
+			// replace some variables
+			WhatsNew = WhatsNew.Replace("@appversion", AppVersion);
+			WhatsNew = WhatsNew.Replace("@buildversion", BundleVersion);
+			WhatsNew = WhatsNew.Replace("@bundleid", BundleId);
+			WhatsNew = WhatsNew.Replace("@uecommandline", CommandLine);
+			WhatsNew = WhatsNew.Replace("@commandline", CommandLine);
 
 			UpdateWhatsNew(JWTToken, BundleId, AppVersion, BundleVersion, WhatsNew);
 		}
@@ -198,17 +207,20 @@ class ExportAppleBuild : BuildCommand
 	record LocalizationCreateRequest(LocalizationCreateInfo data);
 
 
-
-
-
 	static CancellationToken CancellationToken = new();
 
 	// shared client object
 	HttpClient HttpClient = null;
 
+	private async Task<TResponse> GetAsync<TResponse>(string RelativePath, CancellationToken CancellationToken = default)
+	{
+		TResponse Response = await HttpClient.GetFromJsonAsync<TResponse>(RelativePath, CancellationToken);
+		return Response ?? throw new InvalidCastException($"Expected non-null response from GET to {RelativePath}");
+	}
+
 	string GetAppId(string BundleId)
 	{
-		AppResponse Response = HttpClient.GetAsync<AppResponse>($"apps?filter[bundleId]={BundleId}&fields[apps]=name", CancellationToken).Result;
+		AppResponse Response = GetAsync<AppResponse>($"apps?filter[bundleId]={BundleId}&fields[apps]=name", CancellationToken).Result;
 		return Response.data[0].id;
 	}
 
@@ -220,12 +232,12 @@ class ExportAppleBuild : BuildCommand
 		bool bHasProcessedAll = false;
 		while (!bHasProcessedAll)
 		{
-			PagedBuildsResponse Response = HttpClient.GetAsync<PagedBuildsResponse>(SubURL, CancellationToken).Result;			
+			PagedBuildsResponse Response = GetAsync<PagedBuildsResponse>(SubURL, CancellationToken).Result;			
 			foreach (BuildInfo Build in Response.data)
 			{
 				// follow link to preReleaseVersion
 				SubURL = Build.relationships.preReleaseVersion.links.related.Replace(HttpClient.BaseAddress.ToString(), "");
-				VersionResponse VersionResponse = HttpClient.GetAsync<VersionResponse>(SubURL, CancellationToken).Result;
+				VersionResponse VersionResponse = GetAsync<VersionResponse>(SubURL, CancellationToken).Result;
 
 				// if it matches, return this Build!
 				if (VersionResponse.data.attributes.version == PreReleaseVersion)
@@ -253,7 +265,7 @@ class ExportAppleBuild : BuildCommand
 	string GetLocalizationId(string BuildId)
 	{
 		string SubURL = $"builds/{BuildId}/betaBuildLocalizations";
-		LocalizationResponse Response = HttpClient.GetAsync<LocalizationResponse>(SubURL, CancellationToken).Result;
+		LocalizationResponse Response = GetAsync<LocalizationResponse>(SubURL, CancellationToken).Result;
 
 		if (Response.data.Count == 0)
 		{
@@ -270,128 +282,156 @@ class ExportAppleBuild : BuildCommand
 	{
 		// get some info from the .xcarchive
 		string BundleId, AppVersion, BundleVersion;
-		GetInfoFromXcArchive(XcArchive, out BundleId, out AppVersion, out BundleVersion);
+		GetInfoFromXcArchive(XcArchive, out BundleId, out AppVersion, out BundleVersion, out _);
 
 
-Console.WriteLine("Checking for version >= {0}", BundleVersion);
+		Logger.LogInformation("Checking for version >= {Version}", BundleVersion);
 		Version BundleVersionNumber = new Version(BundleVersion);
 		using (HttpClient = CreateClient(JWTToken))
 		{
-			string AppId = GetAppId(BundleId);
-
-			// get prerelease version id
-			string SubURL = $"preReleaseVersions?filter[app]={AppId}&filter[version]={AppVersion}&fields[preReleaseVersions]=version";
-//Console.WriteLine("request: {0}", SubURL);
-			VersionsResponse VersionResponse = HttpClient.GetAsync<VersionsResponse>(SubURL, CancellationToken).Result;
-			// if the app version doesn't even exist, then the bundle verrsion can't exist in it!
-			if (VersionResponse.data.Count == 0)
+			int Attempts = 0;
+			while (Attempts < 5)
 			{
-				return true;
+				if (Attempts > 0)
+				{
+					Thread.Sleep(30 * 1000);
+				}
+				Attempts++;
+
+				try
+				{
+					string AppId = GetAppId(BundleId);
+
+					// get prerelease version id
+					string SubURL = $"preReleaseVersions?filter[app]={AppId}&filter[version]={AppVersion}&fields[preReleaseVersions]=version";
+					VersionsResponse VersionResponse = GetAsync<VersionsResponse>(SubURL, CancellationToken).Result;
+					// if the app version doesn't even exist, then the bundle verrsion can't exist in it!
+					if (VersionResponse.data.Count == 0)
+					{
+						return true;
+					}
+
+					Version MaxVersion = new Version(0, 0);
+
+					// now walk over all builds until we find one >= the bundle version
+					string VersionId = VersionResponse.data[0].id;
+					SubURL = $"preReleaseVersions/{VersionId}/builds?limit=5&fields[builds]=version";
+					bool bHasProcessedAll = false;
+					while (!bHasProcessedAll)
+					{
+						PagedBuildsResponse Response = GetAsync<PagedBuildsResponse>(SubURL, CancellationToken).Result;
+
+						foreach (BuildInfo Build in Response.data)
+						{
+							string VersionString = Build.attributes.version;
+							// append .0.0 if needed
+							if (!VersionString.Contains("."))
+							{
+								VersionString += ".0.0";
+							}
+
+							Version Version = new Version(VersionString);
+							if (Version > MaxVersion)
+							{
+								MaxVersion = Version;
+							}
+						}
+
+						if (Response.links.next == null)
+						{
+							bHasProcessedAll = true;
+						}
+						else
+						{
+							// get suburl for next page
+							SubURL = Response.links.next.Replace(HttpClient.BaseAddress.ToString(), "");
+						}
+					}
+
+					if (MaxVersion >= BundleVersionNumber)
+					{
+						if (SigningIdentity != null && Increment != null)
+						{
+							Version IncrementVersion = new Version(Increment);
+							if (IncrementVersion == new Version(0, 0, 0))
+							{
+								throw new Exception($"Invalid version increment {Increment}");
+							}
+
+							string TempDir = Path.GetTempFileName();
+							File.Delete(TempDir);
+							Directory.CreateDirectory(TempDir);
+
+							FileReference Script = FileReference.Combine(Unreal.EngineDirectory, "Build/BatchFiles/Mac/ResignApp.sh");
+							string FixedXcArchive = TempDir + "/FixedVersion.xcarchive";
+							Version FixedVersion = new Version(MaxVersion.Major + IncrementVersion.Major, MaxVersion.Minor + IncrementVersion.Minor, MaxVersion.Build + IncrementVersion.Build);
+							string Options = $"{Script} -s \"{XcArchive}\" -d \"{FixedXcArchive}\" -i \"{SigningIdentity}\" -bv {FixedVersion}";
+
+							if (MaxVersion == BundleVersionNumber)
+							{
+								Logger.LogInformation("A build exists with same version that is in the .xcarchive ({BundleVersion}). Making a new\n" +
+									".xcarchive ({FixedXcArchive}) with a version using the supplied increment. The new version is {FixedVersion}.",
+									BundleVersion, FixedXcArchive, FixedVersion);
+							}
+							else
+							{
+								Logger.LogInformation("A build exists with LARGER version ({MaxVersion}) that is in the .xcarchive ({BundleVersion})\n" +
+									"which would cause the uploaded build to be auto-incremented. Making a new .xcarchive ({FixedXcArchive})\n" +
+									"with a incremented FROM THE LARGER VERSION (not the version in your .xcarchive!). The new version is {FixedVersion}.",
+									MaxVersion, BundleVersion, FixedXcArchive, FixedVersion);
+							}
+
+							Logger.LogInformation("Running: {Script} {Options}...", "/usr/bin/env", Options);
+							int ExitCode;
+							string Output = Utils.RunLocalProcessAndReturnStdOut("/usr/bin/env", Options, out ExitCode);
+							if (ExitCode != 0)
+							{
+								Logger.LogError("{Output}", Output);
+								return false;
+							}
+
+							Logger.LogInformation("{Output}", Output);
+
+							// update the XcArchive location to the resigned one
+							XcArchive = new DirectoryReference(FixedXcArchive);
+
+							// we know that this xcarchive has a version that is not in the appstore, so return true 
+						}
+						else
+						{
+							Version PossibleVersion = new Version(MaxVersion.Major, MaxVersion.Minor + 1, MaxVersion.Build);
+
+							Logger.LogError("A build exists with same or larger version ({MaxVersion}) than is in the .xcarchive ({BundleVersion}). Either make a new build,\n" +
+								"or modify the build version in the .xcarchive with a command like:\n" +
+								"   Engine/Build/BatchFiles/Mac/ResignApp.sh -s {XcArchive} -d UpdatedVersion.xcarchive -i <signing identity> -bv {NewVersion}\n" +
+								"and then upload that .xcarchive",
+								MaxVersion, BundleVersion, XcArchive, PossibleVersion);
+
+							return false;
+						}
+
+					}
+
+					// if we get here, there is either no newer version, or we have successfully re-versioned the .app
+					return true;
+				}
+				catch (AggregateException Ex)
+				{
+					Ex.Handle(x => 
+						{
+							if (x is HttpRequestException)
+							{
+								Logger.LogWarning("Got an exception while checking for existing version numbers: '{Msg}'. Will try again...", x.Message);
+								return true;
+							}
+							return false;
+						}
+					);
+
+				}
 			}
 
-			Version MaxVersion = new Version(0, 0);
-
-			// now walk over all builds until we find one >= the bundle version
-			string VersionId = VersionResponse.data[0].id;
-			SubURL = $"preReleaseVersions/{VersionId}/builds?limit=5&fields[builds]=version";
-//Console.WriteLine("request: {0}", SubURL);
-			bool bHasProcessedAll = false;
-			while (!bHasProcessedAll)
-			{
-				PagedBuildsResponse Response = HttpClient.GetAsync<PagedBuildsResponse>(SubURL, CancellationToken).Result;
-
-				foreach (BuildInfo Build in Response.data)
-				{
-					string VersionString = Build.attributes.version;
-					// append .0.0 if needed
-					if (!VersionString.Contains("."))
-					{
-						VersionString += ".0.0";
-					}
-
-					Version Version = new Version(VersionString);
-					if (Version > MaxVersion)
-					{
-						MaxVersion = Version;
-					}
-				}
-
-				if (Response.links.next == null)
-				{
-					bHasProcessedAll = true;
-				}
-				else
-				{
-					// get suburl for next page
-					SubURL = Response.links.next.Replace(HttpClient.BaseAddress.ToString(), "");
-				}
-			}
-
-			if (MaxVersion >= BundleVersionNumber)
-			{
-				if (SigningIdentity != null && Increment != null)
-				{
-					Version IncrementVersion = new Version(Increment);
-					if (IncrementVersion == new Version(0,0,0))
-					{
-						throw new Exception($"Invalid version increment {Increment}");
-					}
-
-					string TempDir = Path.GetTempFileName();
-					File.Delete(TempDir);
-					Directory.CreateDirectory(TempDir);
-
-					FileReference Script = FileReference.Combine(Unreal.EngineDirectory, "Build/BatchFiles/Mac/ResignApp.sh");
-					string FixedXcArchive = TempDir + "/FixedVersion.xcarchive";
-					Version FixedVersion = new Version(MaxVersion.Major + IncrementVersion.Major, MaxVersion.Minor + IncrementVersion.Minor, MaxVersion.Build + IncrementVersion.Build);
-					string Options = $"{Script} -s \"{XcArchive}\" -d \"{FixedXcArchive}\" -i \"{SigningIdentity}\" -bv {FixedVersion}";
-
-					if (MaxVersion == BundleVersionNumber)
-					{
-						Logger.LogInformation("A build exists with same version that is in the .xcarchive ({BundleVersion}). Making a new\n" +
-							".xcarchive ({FixedXcArchive}) with a version using the supplied increment. The new version is {FixedVersion}.",
-							BundleVersion, FixedXcArchive, FixedVersion);
-					}
-					else
-					{
-						Logger.LogInformation("A build exists with LARGER version ({MaxVersion}) that is in the .xcarchive ({BundleVersion})\n" + 
-							"which would cause the uploaded build to be auto-incremented. Making a new .xcarchive ({FixedXcArchive})\n" + 
-							"with a incremented FROM THE LARGER VERSION (not the version in your .xcarchive!). The new version is {FixedVersion}.",
-							MaxVersion, BundleVersion, FixedXcArchive, FixedVersion);
-					}
-
-					Logger.LogInformation("Running: {Script} {Options}...", "/usr/bin/env", Options);
-					int ExitCode;
-					string Output = Utils.RunLocalProcessAndReturnStdOut("/usr/bin/env", Options, out ExitCode);
-					if (ExitCode != 0)
-					{
-						Logger.LogError("{Output}", Output);
-						return false;
-					}
-
-					Logger.LogInformation("{Output}", Output);
-
-					// update the XcArchive location to the resigned one
-					XcArchive = new DirectoryReference(FixedXcArchive);
-
-					// we know that this xcarchive has a version that is not in the appstore, so return true 
-				}
-				else
-				{
-					Version PossibleVersion = new Version(MaxVersion.Major, MaxVersion.Minor + 1, MaxVersion.Build);
-
-					Logger.LogError("A build exists with same or larger version ({MaxVersion}) than is in the .xcarchive ({BundleVersion}). Either make a new build,\n" + 
-						"or modify the build version in the .xcarchive with a command like:\n" + 
-						"   Engine/Build/BatchFiles/Mac/ResignApp.sh -s {XcArchive} -d UpdatedVersion.xcarchive -i <signing identity> -bv {NewVersion}\n" + 
-						"and then upload that .xcarchive",
-						MaxVersion, BundleVersion, XcArchive, PossibleVersion);
-
-					return false;
-				}
-
-			}
-
-			return true;
+			return false;
 		}
 	}
 
@@ -443,17 +483,33 @@ Console.WriteLine("Checking for version >= {0}", BundleVersion);
 	{
 		using (HttpClient = CreateClient(Token))
 		{
-			// wait 15 second between queries for the version
-
-			string AppId = GetAppId(BundleId);
-
-			int Delay = 15;
-			int Tries = 10 * 60 / Delay;
+			// wait 30 second between queries for the version
+			int Delay = 30;
+			int Tries = 15 * 60 / Delay;
 
 			string BuildId = null;
 			while (BuildId == null && Tries-- > 0)
 			{
-				BuildId = GetBuildId(AppId, PreReleaseVersion, BundleVersion);
+				try
+				{
+					string AppId = GetAppId(BundleId);
+
+					BuildId = GetBuildId(AppId, PreReleaseVersion, BundleVersion);
+				}
+				catch (AggregateException Ex)
+				{
+					Ex.Handle(x => 
+						{
+							if (x is HttpRequestException)
+							{
+								Logger.LogWarning("Got an exception while checking for looking for uploaded version: '{Msg}'. Will try again...", Ex.Message);
+								return true;
+							}
+							return false;
+						}
+					);
+				}
+
 				if (BuildId == null)
 				{
 					Logger.LogInformation("Build not found yet, waiting and will try again...");
@@ -483,28 +539,52 @@ Console.WriteLine("Checking for version >= {0}", BundleVersion);
 
 			Logger.LogInformation("Found a build with version: {BuildVersion} [id is {Id}]", BuildVersion, BuildId);
 
-			string LocId = GetLocalizationId(BuildId);	
+			int Attempts = 0;
+			while (Attempts < 5)
+			{
+				if (Attempts > 0)
+				{
+					Thread.Sleep(30 * 1000);
+				}
+				Attempts++;
 
-			bool bUpdateSucceeded;
-			if (LocId == null)
-			{
-				bUpdateSucceeded = CreateWhatsNew(BuildId, Text);
-			}
-			else 
-			{
-				bUpdateSucceeded = SetWhatsNew(LocId, Text);
-			}
-			if (bUpdateSucceeded)
-			{
-				GetLocalizationId(BuildId);
-				return true;
+				try
+				{
+					string LocId = GetLocalizationId(BuildId);	
+
+					bool bUpdateSucceeded;
+					if (LocId == null)
+					{
+						bUpdateSucceeded = CreateWhatsNew(BuildId, Text);
+					}
+					else 
+					{
+						bUpdateSucceeded = SetWhatsNew(LocId, Text);
+					}
+					if (bUpdateSucceeded)
+					{
+						GetLocalizationId(BuildId);
+						return true;
+					}
+					return false;
+				}
+				catch (AggregateException Ex)
+				{
+					Ex.Handle(x => 
+						{
+							Logger.LogWarning("Got an unknown exception ('{Exception}') while updating the WhatsNew of the build. Will try again...", Ex.Message);
+							return true;
+						}
+					);
+					return false;
+				}
 			}
 			
 			return false;
 		}
 	}
 
-	static void GetInfoFromXcArchive(DirectoryReference XcArchive, out string BundleId, out string AppVersion, out string BundleVersion)
+	static void GetInfoFromXcArchive(DirectoryReference XcArchive, out string BundleId, out string AppVersion, out string BundleVersion, out string CommandLine)
 	{
 		BundleId = null;
 		AppVersion = null;
@@ -554,6 +634,22 @@ Console.WriteLine("Checking for version >= {0}", BundleVersion);
 		if (BundleId == null || AppVersion == null || BundleVersion == null)
 		{
 			throw new Exception($"Failed to get bundle ID and versions from {Plist}");
+		}
+
+		CommandLine = "";
+		// now find the uecommandline.txt - we don't know the name of the .app inside the .xcarchive, but there should only be one
+		DirectoryReference ProductsDir = DirectoryReference.Combine(XcArchive, "Products", "Applications");
+		foreach (DirectoryReference AppDir in DirectoryReference.EnumerateDirectories(ProductsDir, "*.app"))
+		{
+			FileReference CmdLineFile = FileReference.Combine(AppDir, "uecommandline.txt");
+			if (FileReference.Exists(CmdLineFile))
+			{
+				if (CommandLine != "")
+				{
+					throw new Exception("Multiple .app's in the .xcarchive. This is unexpected");
+				}
+				CommandLine = File.ReadAllText(CmdLineFile.FullName).Trim();
+			}
 		}
 	}
 

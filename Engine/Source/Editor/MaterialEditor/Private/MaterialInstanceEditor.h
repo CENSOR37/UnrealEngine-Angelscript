@@ -95,11 +95,11 @@ public:
 	virtual void DrawMessages( FViewport* Viewport, FCanvas* Canvas ) override;
 
 	/**
-	 * Draws sampler/texture mismatch warning strings.
+	 * Draws generic on screen messages.
 	 * @param Canvas - The canvas on which to draw.
 	 * @param DrawPositionY - The Y position at which to draw. Upon return contains the Y value following the last line of text drawn.
 	 */
-	void DrawSamplerWarningStrings(FCanvas* Canvas, int32& DrawPositionY);
+	void DrawOnScreenMessages(FCanvas* Canvas, int32& DrawPositionY);
 
 	/** Passes instructions to the preview viewport */
 	bool SetPreviewAsset(UObject* InAsset);
@@ -197,6 +197,10 @@ private:
 	
 	/** Spawns the asset browser tab */
 	TSharedRef<SDockTab> SpawnTab_AssetBrowser(const FSpawnTabArgs& Args);
+
+	/** Spawns the substrate details tab */
+	TSharedRef<SDockTab> SpawnTab_Substrate(const FSpawnTabArgs& Args);
+	
 	void OnAssetDoubleClicked(const FAssetData& AssetData);
 	TSharedPtr<SWidget> OnGetAssetContextMenu(const TArray<FAssetData>& SelectedAssets) const;
 	
@@ -271,6 +275,9 @@ private:
 	/** Set to true when editor is being destructed */
 	bool bDestructing = false;
 
+	/** The Substrate control tab */
+	TSharedPtr<class SMaterialEditorSubstrateWidget> SubstrateWidget;
+	
 	TSharedPtr<FExtensibilityManager> MenuExtensibilityManager;
 	TSharedPtr<FExtensibilityManager> ToolBarExtensibilityManager;
 
@@ -279,13 +286,6 @@ private:
 	UMaterialFunctionInstance*	MaterialFunctionInstance;
 	UMaterial*					FunctionMaterialProxy; 
 	UMaterialInstanceConstant*	FunctionInstanceProxy; 
-
-	/**	The ids for the tabs spawned by this toolkit */
-	static const FName PreviewTabId;		
-	static const FName PropertiesTabId;	
-	static const FName LayerPropertiesTabId;
-	static const FName PreviewSettingsTabId;
-	static const FName AssetBrowserTabId;
 
 	/** Object used as material statistics manager */
 	TSharedPtr<class FMaterialStats> MaterialStatsManager;

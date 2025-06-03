@@ -15,10 +15,8 @@
 
 SESSIONS_TEST_CASE("If I call IsPresenceSession with an invalid account id, I get an error", EG_SESSIONS_PRESENCESESSION_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	GetPipeline()
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FIsPresenceSession::Params OpIsPresenceParams;
 				OpIsPresenceParams.LocalAccountId = FAccountId();
@@ -37,7 +35,7 @@ SESSIONS_TEST_CASE("If I call IsPresenceSession with an invalid session id, I ge
 	FAccountId AccountId;
 
 	GetLoginPipeline({ AccountId })
-		.EmplaceLambda([&AccountId](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&AccountId](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FIsPresenceSession::Params OpIsPresenceParams;
 				OpIsPresenceParams.LocalAccountId = AccountId;
@@ -56,9 +54,7 @@ SESSIONS_TEST_CASE("If I call IsPresenceSession with an unregistered account id,
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogOnlineServices, ELogVerbosity::NoLogging);
 
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId AccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -80,7 +76,7 @@ SESSIONS_TEST_CASE("If I call IsPresenceSession with an unregistered account id,
 	FGetSessionByName::Params OpGetByNameParams;
 	OpGetByNameParams.LocalName = TEXT("IsPresenceUnregisteredSessionName");
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { AccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { AccountId });
 
 	CreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
 	LeaveSessionHelperParams.OpParams->LocalAccountId = AccountId;
@@ -88,7 +84,7 @@ SESSIONS_TEST_CASE("If I call IsPresenceSession with an unregistered account id,
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&OpIsPresenceParams, &OpGetByNameParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpIsPresenceParams, &OpGetByNameParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{			
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName(MoveTemp(OpGetByNameParams));
@@ -97,7 +93,7 @@ SESSIONS_TEST_CASE("If I call IsPresenceSession with an unregistered account id,
 				OpIsPresenceParams.SessionId = Result.GetOkValue().Session->GetSessionId();
 			})
 		.EmplaceStep<FLeaveSessionHelper>(MoveTemp(LeaveSessionHelperParams))
-		.EmplaceLambda([&OpIsPresenceParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpIsPresenceParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FIsPresenceSession> Result = SessionsInterface->IsPresenceSession(MoveTemp(OpIsPresenceParams));
@@ -161,7 +157,7 @@ SESSIONS_TEST_CASE("If I call IsPresenceSession with valid information, it retur
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(FirstCreateSessionHelperParams))
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(SecondCreateSessionHelperParams))
 		.EmplaceStep<FTickForTime>(FTimespan::FromMilliseconds(6000))
-		.EmplaceLambda([&OpFirstIsPresenceParams, &OpSecondIsPresenceParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpFirstIsPresenceParams, &OpSecondIsPresenceParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("IsPresenceEnableSessionName") });
@@ -174,7 +170,7 @@ SESSIONS_TEST_CASE("If I call IsPresenceSession with valid information, it retur
 
 				OpSecondIsPresenceParams.SessionId = Result.GetOkValue().Session->GetSessionId();
 			})
-		.EmplaceLambda([&OpFirstIsPresenceParams, &OpSecondIsPresenceParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpFirstIsPresenceParams, &OpSecondIsPresenceParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FIsPresenceSession> Result = SessionsInterface->IsPresenceSession(MoveTemp(OpFirstIsPresenceParams));
@@ -194,7 +190,7 @@ SESSIONS_TEST_CASE("If I call IsPresenceSession with valid information, it retur
 SESSIONS_TEST_CASE("If I call SetPresenceSession for EOS, I get an error", EG_SESSIONS_PRESENCESESSIONEOS_TAG)
 {
 	GetPipeline()
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FSetPresenceSession::Params OpSetPresenceParams;
 				
@@ -210,7 +206,7 @@ SESSIONS_TEST_CASE("If I call SetPresenceSession for EOS, I get an error", EG_SE
 SESSIONS_TEST_CASE("If I call SetPresenceSession with an invalid account id, I get an error", EG_SESSIONS_PRESENCESESSIONNULL_TAG)
 {
 	GetPipeline()
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FSetPresenceSession::Params OpSetPresenceParams;
 				OpSetPresenceParams.LocalAccountId = FAccountId();
@@ -228,7 +224,7 @@ SESSIONS_TEST_CASE("If I call SetPresenceSession with an invalid session id, I g
 {
 	FAccountId AccountId;
 	GetLoginPipeline({ AccountId })
-		.EmplaceLambda([&AccountId](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&AccountId](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FSetPresenceSession::Params OpSetPresenceParams;
 				OpSetPresenceParams.LocalAccountId = AccountId;
@@ -271,7 +267,7 @@ SESSIONS_TEST_CASE("If I call SetPresenceSession with valid data, the operation 
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&OpSetPresenceParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpSetPresenceParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("SetPresenceValidName") });
@@ -279,7 +275,7 @@ SESSIONS_TEST_CASE("If I call SetPresenceSession with valid data, the operation 
 
 				OpSetPresenceParams.SessionId = Result.GetOkValue().Session->GetSessionId();
 			})
-		.EmplaceLambda([&OpSetPresenceParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpSetPresenceParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FSetPresenceSession> Result = SessionsInterface->SetPresenceSession(MoveTemp(OpSetPresenceParams));
@@ -294,7 +290,7 @@ SESSIONS_TEST_CASE("If I call SetPresenceSession with valid data, the operation 
 SESSIONS_TEST_CASE("If I call ClearPresenceSession for EOS, I get an error", EG_SESSIONS_PRESENCESESSIONEOS_TAG)
 {
 	GetPipeline()
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FClearPresenceSession::Params OpClearPresenceParams;
 
@@ -310,7 +306,7 @@ SESSIONS_TEST_CASE("If I call ClearPresenceSession for EOS, I get an error", EG_
 SESSIONS_TEST_CASE("If I call ClearPresenceSession with an invalid account id, I get an error", EG_SESSIONS_PRESENCESESSIONNULL_TAG)
 {
 	GetPipeline()
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FClearPresenceSession::Params OpClearPresenceParams;
 				OpClearPresenceParams.LocalAccountId = FAccountId();
@@ -349,7 +345,7 @@ SESSIONS_TEST_CASE("If I call ClearPresenceSession with valid data, the operatio
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&AccountId](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&AccountId](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FClearPresenceSession::Params OpClearPresenceParams;
 				OpClearPresenceParams.LocalAccountId = AccountId;

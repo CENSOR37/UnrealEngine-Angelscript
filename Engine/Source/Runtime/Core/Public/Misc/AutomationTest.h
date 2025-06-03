@@ -40,6 +40,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Optional.h"
 #include "Misc/OutputDevice.h"
+#include "Misc/SourceLocation.h"
 #include "Misc/TextFilterExpressionEvaluator.h"
 #include "Misc/Timespan.h"
 #include "Templates/Function.h"
@@ -54,6 +55,7 @@ CORE_API DECLARE_LOG_CATEGORY_EXTERN(LogAutomationTestFramework, Log, All);
 
 class FAutomationTestBase;
 class FAutomationTestTags;
+class FTextFilterExpressionEvaluator;
 
 #ifndef WITH_AUTOMATION_TESTS
 	#define WITH_AUTOMATION_TESTS (WITH_DEV_AUTOMATION_TESTS || WITH_PERF_AUTOMATION_TESTS)
@@ -66,7 +68,7 @@ class FAutomationTestTags;
 	{																										\
 		/* This is a rare failure that can occur in some circumstances */									\
 		FProgramCounterSymbolInfo& Info = VariableName.Emplace_GetRef();									\
-		TCString<ANSICHAR>::Strcpy(Info.Filename, FProgramCounterSymbolInfo::MAX_NAME_LENGTH, "Unknown");	\
+		TCString<ANSICHAR>::Strncpy(Info.Filename, "Unknown", FProgramCounterSymbolInfo::MAX_NAME_LENGTH);	\
 		Info.LineNumber = 1;																				\
 	}
 
@@ -628,7 +630,8 @@ struct FAutomationExpectedMessage
 	EAutomationExpectedMessageFlags::MatchType CompareType;
 	/** 
 	 * Number of occurrences expected for message. If set greater than 0, it will cause the test to fail if the
-	 * exact number of occurrences expected is not matched. If set to 0, it will suppress all matching messages. 
+	 * exact number of occurrences expected is not matched. If set to 0, it will cause the test to fail if
+	 * there were no occurrences at all. If negative, it will suppress all matching messages.
 	 */
 	int32 ExpectedNumberOfOccurrences;
 	int32 ActualNumberOfOccurrences;
@@ -1737,6 +1740,7 @@ public:
 	* @param CompareType - How to match this string with an encountered message, should it match exactly or simply just contain the string.
 	* @param Occurrences - How many times to expect this message string to be seen. If > 0, the message must be seen the exact number of times
 	* specified or the test will fail. If == 0, the message must be seen one or more times (with no upper limit) or the test will fail.
+	* If < 0, occurrences of this message will be silently ignored.
 	* @param IsRegex - If the pattern is to be used as regex or plain string. Default is true.
 	*/
 	CORE_API void AddExpectedMessage(FString ExpectedPatternString, ELogVerbosity::Type ExpectedVerbosity, EAutomationExpectedMessageFlags::MatchType CompareType = EAutomationExpectedMessageFlags::Contains, int32 Occurrences = 1, bool IsRegex = true);
@@ -1751,6 +1755,7 @@ public:
 	* @param CompareType - How to match this string with an encountered message, should it match exactly or simply just contain the string.
 	* @param Occurrences - How many times to expect this message string to be seen. If > 0, the message must be seen the exact number of times
 	* specified or the test will fail. If == 0, the message must be seen one or more times (with no upper limit) or the test will fail.
+	* If < 0, occurrences of this message will be silently ignored.
 	*/
 	CORE_API void AddExpectedMessagePlain(FString ExpectedString, ELogVerbosity::Type ExpectedVerbosity, EAutomationExpectedMessageFlags::MatchType CompareType = EAutomationExpectedMessageFlags::Contains, int32 Occurrences = 1);
 
@@ -1762,6 +1767,7 @@ public:
 	* @param CompareType - How to match this string with an encountered message, should it match exactly or simply just contain the string.
 	* @param Occurrences - How many times to expect this message string to be seen. If > 0, the message must be seen the exact number of times
 	* specified or the test will fail. If == 0, the message must be seen one or more times (with no upper limit) or the test will fail.
+	* If < 0, occurrences of this message will be silently ignored.
 	* @param IsRegex - If the pattern is to be used as regex or plain string. Default is true.
 	*/
 	CORE_API void AddExpectedMessage(FString ExpectedPatternString, EAutomationExpectedMessageFlags::MatchType CompareType = EAutomationExpectedMessageFlags::Contains, int32 Occurrences = 1, bool IsRegex = true);
@@ -1774,6 +1780,7 @@ public:
 	* @param CompareType - How to match this string with an encountered message, should it match exactly or simply just contain the string.
 	* @param Occurrences - How many times to expect this message string to be seen. If > 0, the message must be seen the exact number of times
 	* specified or the test will fail. If == 0, the message must be seen one or more times (with no upper limit) or the test will fail.
+	* If < 0, occurrences of this message will be silently ignored.
 	*/
 	CORE_API void AddExpectedMessagePlain(FString ExpectedString, EAutomationExpectedMessageFlags::MatchType CompareType = EAutomationExpectedMessageFlags::Contains, int32 Occurrences = 1);
 
@@ -1781,10 +1788,21 @@ public:
 	/**
 	* Populate the provided expected log messages object with the expected messages contained within the test. Not particularly efficient,
 	* but providing direct access to the test's private execution messages list could result in errors.
-	* @param Verbosity - Optionally filter the returned messages by verbosity. This is inclusive, so Warning will return Warnings, Errors, etc.
 	* @param OutInfo - Array of Expected Messages to be populated with the same data contained within this test's expected messages list
+	* @param Verbosity - Optionally filter the returned messages by verbosity. This is inclusive, so Warning will return Warnings, Errors, etc.
+	* 
+	* @note This will not include any messages that are supposed to be suppressed
 	*/
 	CORE_API void GetExpectedMessages(TArray<FAutomationExpectedMessage>& OutInfo, ELogVerbosity::Type Verbosity = ELogVerbosity::All) const;
+
+	/**
+	* Populate the provided expected log messages object with the expected messages contained within the test. Not particularly efficient,
+	* but providing direct access to the test's private execution messages list could result in errors.
+	* @param OutInfo - Array of Expected Messages to be populated with the same data contained within this test's expected messages list
+	* @param IncludeSuppressed - Include the expected errors that have been marked as being suppressed.
+	* @param Verbosity - Optionally filter the returned messages by verbosity. This is inclusive, so Warning will return Warnings, Errors, etc.
+	*/
+	CORE_API void GetExpectedMessages(TArray<FAutomationExpectedMessage>& OutInfo, bool IncludeSuppressed, ELogVerbosity::Type Verbosity = ELogVerbosity::All) const;
 
 	/**
 	* Adds a regex pattern to an internal list that this test will expect to encounter in error or warning logs during its execution. If an expected pattern
@@ -1794,6 +1812,7 @@ public:
 	* @param CompareType - How to match this string with an encountered error, should it match exactly or simply just contain the string.
 	* @param Occurrences - How many times to expect this error string to be seen. If > 0, the error must be seen the exact number of times
 	* specified or the test will fail. If == 0, the error must be seen one or more times (with no upper limit) or the test will fail.
+	* If < 0, occurrences of this message will be silently ignored.
 	* @param IsRegex - If the pattern is to be used as regex or plain string. Default is true.
 	*/
 	CORE_API void AddExpectedError(FString ExpectedPatternString, EAutomationExpectedErrorFlags::MatchType CompareType = EAutomationExpectedErrorFlags::Contains, int32 Occurrences = 1, bool IsRegex = true);
@@ -1806,6 +1825,7 @@ public:
 	* @param CompareType - How to match this string with an encountered error, should it match exactly or simply just contain the string.
 	* @param Occurrences - How many times to expect this error string to be seen. If > 0, the error must be seen the exact number of times
 	* specified or the test will fail. If == 0, the error must be seen one or more times (with no upper limit) or the test will fail.
+	* If < 0, occurrences of this message will be silently ignored.
 	*/
 	CORE_API void AddExpectedErrorPlain(FString ExpectedString, EAutomationExpectedErrorFlags::MatchType CompareType = EAutomationExpectedErrorFlags::Contains, int32 Occurrences = 1);
 
@@ -1940,10 +1960,22 @@ public:
 	CORE_API bool TestEqual(const TCHAR* What, const FLinearColor Actual, const FLinearColor Expected);
 	CORE_API bool TestEqual(const TCHAR* What, const TCHAR* Actual, const TCHAR* Expected);
 	CORE_API bool TestEqual(const TCHAR* What, FStringView Actual, FStringView Expected);
+	bool TestEqual(const TCHAR* What, const FString& Actual, const FString& Expected)
+	{
+		return TestEqual(What, *Actual, *Expected);
+	}
 	CORE_API bool TestEqual(const TCHAR* What, FUtf8StringView Actual, FUtf8StringView Expected);
+	CORE_API bool TestEqual(const TCHAR* What, const FText Actual, const FText Expected);
+	CORE_API bool TestEqual(const TCHAR* What, const FName Actual, const FName Expected);
 	CORE_API bool TestNotEqual(const TCHAR* What, const TCHAR* Actual, const TCHAR* Expected);
 	CORE_API bool TestNotEqual(const TCHAR* What, FStringView Actual, FStringView Expected);
+	bool TestNotEqual(const TCHAR* What, const FString& Actual, const FString& Expected)
+	{
+		return TestNotEqual(What, *Actual, *Expected);
+	}
 	CORE_API bool TestNotEqual(const TCHAR* What, FUtf8StringView Actual, FUtf8StringView Expected);
+	CORE_API bool TestNotEqual(const TCHAR* What, const FText Actual, const FText Expected);
+	CORE_API bool TestNotEqual(const TCHAR* What, const FName Actual, const FName Expected);
 
 	UE_DEPRECATED(5.5, "Use TestEqual instead (string tests are case insensitive by default)")
 	CORE_API bool TestEqualInsensitive(const TCHAR* What, const TCHAR* Actual, const TCHAR* Expected);
@@ -1960,9 +1992,17 @@ public:
 
 	CORE_API bool TestEqualSensitive(const TCHAR* What, const TCHAR* Actual, const TCHAR* Expected);
 	CORE_API bool TestEqualSensitive(const TCHAR* What, FStringView Actual, FStringView Expected);
+	bool TestEqualSensitive(const TCHAR* What, const FString& Actual, const FString& Expected)
+	{
+		return TestEqualSensitive(What, *Actual, *Expected);
+	}
 	CORE_API bool TestEqualSensitive(const TCHAR* What, FUtf8StringView Actual, FUtf8StringView Expected);
 	CORE_API bool TestNotEqualSensitive(const TCHAR* What, const TCHAR* Actual, const TCHAR* Expected);
 	CORE_API bool TestNotEqualSensitive(const TCHAR* What, FStringView Actual, FStringView Expected);
+	bool TestNotEqualSensitive(const TCHAR* What, const FString& Actual, const FString& Expected)
+	{
+		return TestNotEqualSensitive(What, *Actual, *Expected);
+	}
 	CORE_API bool TestNotEqualSensitive(const TCHAR* What, FUtf8StringView Actual, FUtf8StringView Expected);
 
 	bool TestEqual(const FString& What, const int32 Actual, const int32 Expected)
@@ -2262,6 +2302,9 @@ public:
 		return TestFalse(*What, Value);
 	}
 
+	/** Macro version of above, uses the passed in expression as the description as well */
+	#define TestFalseExpr(Expression) TestFalse(TEXT(#Expression), Expression)
+
 	/**
 	 * Logs an error if the given object tests true when calling its IsValid member.
 	 *
@@ -2496,7 +2539,7 @@ public:
 	}
 
 	/** Macro version of above, uses the passed in expression as the description as well */
-	#define TestTrueExpr(Expression) TestTrue(TEXT(#Expression), Expression)
+	#define TestTrueExpr(...) TestTrue(TEXT(#__VA_ARGS__), __VA_ARGS__)
 
 	/**
 	 * Logs an error if the given object returns false when calling its IsValid member.
@@ -3107,7 +3150,8 @@ public:
 		: FAutomationTestBase(InName, bInComplexTask)
 		, DefaultTimeout(FTimespan::FromSeconds(30))
 		, bEnableSkipIfError(true)
-		, RootDefinitionScope(MakeShareable(new FSpecDefinitionScope()))		
+		, RootDefinitionScope(MakeShareable(new FSpecDefinitionScope()))
+		, bHasBeenDefined(false)
 	{
 		DefinitionScopeStack.Push(RootDefinitionScope.ToSharedRef());
 	}
@@ -3207,24 +3251,33 @@ public:
 		//disabled
 	}
 
-	void Describe(const FString& InDescription, TFunction<void()> DoWork)
+	void Describe(const TArray<FString> InDescriptions, TFunction<void(int32 /*Iteration*/)> DoWork)
 	{
 		LLM_SCOPE_BYNAME(TEXT("AutomationTest/Framework"));
-		const TSharedRef<FSpecDefinitionScope> ParentScope = DefinitionScopeStack.Last();
-		const TSharedRef<FSpecDefinitionScope> NewScope = MakeShareable(new FSpecDefinitionScope());
-		NewScope->Description = InDescription;
-		ParentScope->Children.Push(NewScope);
 
-		DefinitionScopeStack.Push(NewScope);
-		PushDescription(InDescription);
-		DoWork();
-		PopDescription(InDescription);
-		DefinitionScopeStack.Pop();
-
-		if (NewScope->It.Num() == 0 && NewScope->Children.Num() == 0)
+		for (int32 It = 0; It < InDescriptions.Num(); ++It)
 		{
-			ParentScope->Children.Remove(NewScope);
+			const TSharedRef<FSpecDefinitionScope> ParentScope = DefinitionScopeStack.Last();
+			const TSharedRef<FSpecDefinitionScope> NewScope = MakeShareable(new FSpecDefinitionScope());
+			NewScope->Description = InDescriptions[It];
+			ParentScope->Children.Push(NewScope);
+
+			DefinitionScopeStack.Push(NewScope);
+			PushDescription(InDescriptions[It]);
+			DoWork(It);
+			PopDescription(InDescriptions[It]);
+			DefinitionScopeStack.Pop();
+
+			if (NewScope->It.Num() == 0 && NewScope->Children.Num() == 0)
+			{
+				ParentScope->Children.Remove(NewScope);
+			}
 		}
+	}
+
+	void Describe(const FString& InDescription, TFunction<void()> DoWork)
+	{
+		Describe({InDescription}, [DoWork](int32){DoWork();});
 	}
 
 	void xIt(const FString& InDescription, TFunction<void()> DoWork)
@@ -3262,73 +3315,66 @@ public:
 		//disabled
 	}
 
-	void It(const FString& InDescription, TFunction<void()> DoWork)
+	void It(const FString& InDescription, TFunction<void()> DoWork, UE::FSourceLocation Location = UE::FSourceLocation::Current())
 	{
 		const TSharedRef<FSpecDefinitionScope> CurrentScope = DefinitionScopeStack.Last();
-		const auto Stack = GetStack();
 
 		PushDescription(InDescription);
-		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Stack.Get()[0].Filename, Stack.Get()[0].LineNumber, MakeShareable(new FSingleExecuteLatentCommand(this, DoWork, bEnableSkipIfError)))));
+		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Location.GetFileName(), Location.GetLine(), MakeShareable(new FSingleExecuteLatentCommand(this, DoWork, bEnableSkipIfError)))));
 		PopDescription(InDescription);
 	}
 
-	void It(const FString& InDescription, EAsyncExecution Execution, TFunction<void()> DoWork)
+	void It(const FString& InDescription, EAsyncExecution Execution, TFunction<void()> DoWork, UE::FSourceLocation Location = UE::FSourceLocation::Current())
 	{
 		const TSharedRef<FSpecDefinitionScope> CurrentScope = DefinitionScopeStack.Last();
-		const auto Stack = GetStack();
 
 		PushDescription(InDescription);
-		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Stack.Get()[0].Filename, Stack.Get()[0].LineNumber, MakeShareable(new FAsyncLatentCommand(this, Execution, DoWork, DefaultTimeout, bEnableSkipIfError)))));
+		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Location.GetFileName(), Location.GetLine(), MakeShareable(new FAsyncLatentCommand(this, Execution, DoWork, DefaultTimeout, bEnableSkipIfError)))));
 		PopDescription(InDescription);
 	}
 
-	void It(const FString& InDescription, EAsyncExecution Execution, const FTimespan& Timeout, TFunction<void()> DoWork)
+	void It(const FString& InDescription, EAsyncExecution Execution, const FTimespan& Timeout, TFunction<void()> DoWork, UE::FSourceLocation Location = UE::FSourceLocation::Current())
 	{
 		const TSharedRef<FSpecDefinitionScope> CurrentScope = DefinitionScopeStack.Last();
-		const auto Stack = GetStack();
 
 		PushDescription(InDescription);
-		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Stack.Get()[0].Filename, Stack.Get()[0].LineNumber, MakeShareable(new FAsyncLatentCommand(this, Execution, DoWork, Timeout, bEnableSkipIfError)))));
+		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Location.GetFileName(), Location.GetLine(), MakeShareable(new FAsyncLatentCommand(this, Execution, DoWork, Timeout, bEnableSkipIfError)))));
 		PopDescription(InDescription);
 	}
 
-	void LatentIt(const FString& InDescription, TFunction<void(const FDoneDelegate&)> DoWork)
+	void LatentIt(const FString& InDescription, TFunction<void(const FDoneDelegate&)> DoWork, UE::FSourceLocation Location = UE::FSourceLocation::Current())
 	{
 		const TSharedRef<FSpecDefinitionScope> CurrentScope = DefinitionScopeStack.Last();
-		const auto Stack = GetStack();
 
 		PushDescription(InDescription);
-		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Stack.Get()[0].Filename, Stack.Get()[0].LineNumber, MakeShareable(new FUntilDoneLatentCommand(this, DoWork, DefaultTimeout, bEnableSkipIfError)))));
+		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Location.GetFileName(), Location.GetLine(), MakeShareable(new FUntilDoneLatentCommand(this, DoWork, DefaultTimeout, bEnableSkipIfError)))));
 		PopDescription(InDescription);
 	}
 
-	void LatentIt(const FString& InDescription, const FTimespan& Timeout, TFunction<void(const FDoneDelegate&)> DoWork)
+	void LatentIt(const FString& InDescription, const FTimespan& Timeout, TFunction<void(const FDoneDelegate&)> DoWork, UE::FSourceLocation Location = UE::FSourceLocation::Current())
 	{
 		const TSharedRef<FSpecDefinitionScope> CurrentScope = DefinitionScopeStack.Last();
-		const auto Stack = GetStack();
 
 		PushDescription(InDescription);
-		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Stack.Get()[0].Filename, Stack.Get()[0].LineNumber, MakeShareable(new FUntilDoneLatentCommand(this, DoWork, Timeout, bEnableSkipIfError)))));
+		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Location.GetFileName(), Location.GetLine(), MakeShareable(new FUntilDoneLatentCommand(this, DoWork, Timeout, bEnableSkipIfError)))));
 		PopDescription(InDescription);
 	}
 
-	void LatentIt(const FString& InDescription, EAsyncExecution Execution, TFunction<void(const FDoneDelegate&)> DoWork)
+	void LatentIt(const FString& InDescription, EAsyncExecution Execution, TFunction<void(const FDoneDelegate&)> DoWork, UE::FSourceLocation Location = UE::FSourceLocation::Current())
 	{
 		const TSharedRef<FSpecDefinitionScope> CurrentScope = DefinitionScopeStack.Last();
-		const auto Stack = GetStack();
 
 		PushDescription(InDescription);
-		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Stack.Get()[0].Filename, Stack.Get()[0].LineNumber, MakeShareable(new FAsyncUntilDoneLatentCommand(this, Execution, DoWork, DefaultTimeout, bEnableSkipIfError)))));
+		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Location.GetFileName(), Location.GetLine(), MakeShareable(new FAsyncUntilDoneLatentCommand(this, Execution, DoWork, DefaultTimeout, bEnableSkipIfError)))));
 		PopDescription(InDescription);
 	}
 
-	void LatentIt(const FString& InDescription, EAsyncExecution Execution, const FTimespan& Timeout, TFunction<void(const FDoneDelegate&)> DoWork)
+	void LatentIt(const FString& InDescription, EAsyncExecution Execution, const FTimespan& Timeout, TFunction<void(const FDoneDelegate&)> DoWork, UE::FSourceLocation Location = UE::FSourceLocation::Current())
 	{
 		const TSharedRef<FSpecDefinitionScope> CurrentScope = DefinitionScopeStack.Last();
-		const auto Stack = GetStack();
 
 		PushDescription(InDescription);
-		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Stack.Get()[0].Filename, Stack.Get()[0].LineNumber, MakeShareable(new FAsyncUntilDoneLatentCommand(this, Execution, DoWork, Timeout, bEnableSkipIfError)))));
+		CurrentScope->It.Push(MakeShareable(new FSpecIt(GetDescription(), GetId(), Location.GetFileName(), Location.GetLine(), MakeShareable(new FAsyncUntilDoneLatentCommand(this, Execution, DoWork, Timeout, bEnableSkipIfError)))));
 		PopDescription(InDescription);
 	}
 
@@ -3663,45 +3709,7 @@ private:
 		return CompleteId;
 	}
 
-	static TArray<FProgramCounterSymbolInfo> StackWalk(int32 IgnoreCount, int32 MaxDepth)
-	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_FAutomationSpecBase_StackWalk);
-
-		LLM_SCOPE_BYNAME(TEXT("AutomationTest/Framework"));
-		SAFE_GETSTACK(Stack, IgnoreCount, MaxDepth);
-		return Stack;
-	}
-
-	static TArray<FProgramCounterSymbolInfo> SkipStackWalk()
-	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_FAutomationSpecBase_SkipStackWalk);
-
-		LLM_SCOPE_BYNAME(TEXT("AutomationTest/Framework"));
-		TArray<FProgramCounterSymbolInfo> Stack;
-		FProgramCounterSymbolInfo First;
-		TCString<ANSICHAR>::Strcpy(First.Filename, FProgramCounterSymbolInfo::MAX_NAME_LENGTH, "Unknown");
-		First.LineNumber = 0;
-		Stack.Add(First);
-
-		return Stack;
-	}
-
-	static TSharedRef<TArray<FProgramCounterSymbolInfo>> GetStack()
-	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_FAutomationSpecBase_GetStack);
-
-		const bool NeedSkipStackWalk(FAutomationTestFramework::NeedSkipStackWalk());
-		constexpr int32 IgnoreCount(3);
-		constexpr int32 MaxDepth(1);
-		
-		TSharedRef<TArray<FProgramCounterSymbolInfo>> Stack = MakeShared<TArray<FProgramCounterSymbolInfo>>(
-			NeedSkipStackWalk ? SkipStackWalk() : StackWalk(IgnoreCount, MaxDepth));
-
-		return Stack;
-	}
-
 private:
-
 	TArray<FString> Description;
 	TMap<FString, TSharedRef<FSpec>> IdToSpecMap;
 	TSharedPtr<FSpecDefinitionScope> RootDefinitionScope;
@@ -3813,16 +3821,16 @@ class CommandName : public IAutomationLatentCommand \
 }
 
 #define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND(EXPORT_API, CommandName)	\
-class EXPORT_API CommandName : public IAutomationLatentCommand \
+class CommandName : public IAutomationLatentCommand \
 	{ \
 	public: \
 	virtual ~CommandName() \
 		{} \
-		virtual bool Update() override; \
+		EXPORT_API virtual bool Update() override; \
 }
 
 #define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(EXPORT_API, CommandName,ParamType,ParamName)	\
-class EXPORT_API CommandName : public IAutomationLatentCommand \
+class CommandName : public IAutomationLatentCommand \
 	{ \
 	public: \
 	CommandName(ParamType InputParam) \
@@ -3830,13 +3838,13 @@ class EXPORT_API CommandName : public IAutomationLatentCommand \
 		{} \
 		virtual ~CommandName() \
 		{} \
-		virtual bool Update() override; \
+		EXPORT_API virtual bool Update() override; \
 	private: \
 	ParamType ParamName; \
 }
 
 #define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(EXPORT_API, CommandName,ParamType0,ParamName0,ParamType1,ParamName1)	\
-class EXPORT_API CommandName : public IAutomationLatentCommand \
+class CommandName : public IAutomationLatentCommand \
 	{ \
 	public: \
 	CommandName(ParamType0 InputParam0, ParamType1 InputParam1) \
@@ -3845,7 +3853,7 @@ class EXPORT_API CommandName : public IAutomationLatentCommand \
 		{} \
 		virtual ~CommandName() \
 		{} \
-		virtual bool Update() override; \
+		EXPORT_API virtual bool Update() override; \
 	private: \
 	ParamType0 ParamName0; \
 	ParamType1 ParamName1; \
@@ -3858,7 +3866,7 @@ class EXPORT_API CommandName : public IAutomationLatentCommand \
 	DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(ENGINE_API, CommandName, ParamType, ParamName)
 
 #define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_WITH_RETRIES(EXPORT_API,CommandName,RetryCount,WaitTimeBetweenRuns)	\
-class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
+class CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
 	{ \
 	public: \
 	CommandName(int32 InRetryCount, double InWaitTimeBetweenRuns) \
@@ -3866,12 +3874,12 @@ class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDela
 		{} \
 		virtual ~CommandName() \
 		{} \
-		virtual bool Execute() override; \
+		EXPORT_API virtual bool Execute() override; \
 	private: \
 }
 
 #define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_WITH_RETRIES_ONE_PARAMETER(EXPORT_API,CommandName,RetryCount,WaitTimeBetweenRuns,ParamType,ParamName)	\
-class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
+class CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
 	{ \
 	public: \
 	CommandName(int32 InRetryCount, double InWaitTimeBetweenRuns, ParamType ParamName) \
@@ -3880,13 +3888,13 @@ class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDela
 		{} \
 		virtual ~CommandName() \
 		{} \
-		virtual bool Execute() override; \
+		EXPORT_API virtual bool Execute() override; \
 	private: \
 	ParamType ParamName; \
 }
 
 #define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_WITH_RETRIES_TWO_PARAMETERS(EXPORT_API,CommandName,RetryCount,WaitTimeBetweenRuns,ParamType0,ParamName0,ParamType1,ParamName1)	\
-class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
+class CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
 	{ \
 	public: \
 	CommandName(int32 InRetryCount, double InWaitTimeBetweenRuns, ParamType0 ParamName0, ParamType1 ParamName1) \
@@ -3896,14 +3904,14 @@ class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDela
 		{} \
 		virtual ~CommandName() \
 		{} \
-		virtual bool Execute() override; \
+		EXPORT_API virtual bool Execute() override; \
 	private: \
 	ParamType0 ParamName0; \
 	ParamType1 ParamName1; \
 }
 
 #define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_WITH_RETRIES_THREE_PARAMETERS(EXPORT_API,CommandName,RetryCount,WaitTimeBetweenRuns,ParamType0,ParamName0,ParamType1,ParamName1,ParamType2,ParamName2)	\
-class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
+class CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
 	{ \
 	public: \
 	CommandName(int32 InRetryCount, double InWaitTimeBetweenRuns, ParamType0 ParamName0, ParamType1 ParamName1, ParamType2 ParamName2) \
@@ -3914,7 +3922,7 @@ class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDela
 		{} \
 		virtual ~CommandName() \
 		{} \
-		virtual bool Execute() override; \
+		EXPORT_API virtual bool Execute() override; \
 	private: \
 	ParamType0 ParamName0; \
 	ParamType1 ParamName1; \
@@ -3922,7 +3930,7 @@ class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDela
 }
 
 #define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_WITH_RETRIES_FOUR_PARAMETERS(EXPORT_API,CommandName,RetryCount,WaitTimeBetweenRuns,ParamType0,ParamName0,ParamType1,ParamName1,ParamType2,ParamName2,ParamType3,ParamName3)	\
-class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
+class CommandName : public IAutomationLatentCommandWithRetriesAndDelays \
 	{ \
 	public: \
 	CommandName(int32 InRetryCount, double InWaitTimeBetweenRuns, ParamType0 ParamName0, ParamType1 ParamName1, ParamType2 ParamName2, ParamType3 ParamName3) \
@@ -3934,7 +3942,7 @@ class EXPORT_API CommandName : public IAutomationLatentCommandWithRetriesAndDela
 		{} \
 		virtual ~CommandName() \
 		{} \
-		virtual bool Execute() override; \
+		EXPORT_API virtual bool Execute() override; \
 	private: \
 	ParamType0 ParamName0; \
 	ParamType1 ParamName1; \
@@ -4700,9 +4708,11 @@ public:
 			if (HasExceededMaxTotalRunTime())
 			{
 				// Command run time has exceeded max total run time.
-				FString ErrorMessageText = FString::Printf(TEXT("%s has failed due to exceeding the max allowed run time of %f seconds. \
-This may be due to an error, or having a single command attempt to do too many things. If this is not due to an error, consider breaking \
-up this command into multiple, smaller commands."), *GetTestAndCommandName(), MaxTotalRunTimeInSeconds);
+				FString ErrorMessageText = FString::Printf(
+					TEXT("%s has failed due to exceeding the max allowed run time of %f seconds. ")
+					TEXT("This may be due to an error, or having a single command attempt to do ")
+					TEXT("too many things. If this is not due to an error, consider breaking ")
+					TEXT("up this command into multiple, smaller commands."), *GetTestAndCommandName(), MaxTotalRunTimeInSeconds);
 				CommandFailedDueToError(ErrorMessageText);
 				return true;
 			}
@@ -4775,8 +4785,10 @@ protected:
 		if (bHasUnlimitedRetries)
 		{
 			// Must log here so that Gauntlet can also pick up the error for its report. Otherwise, it will only show up in the Automation log.
-			UE_LOG(LogLatentCommands, Warning, TEXT("%s has been set to Unlimited retries. Will be using MaxTotalRunTime to prevent \
-running forever. Default time is set at 300 seconds. If this is not enough time, make sure to override this in your Execute() loop."), *GetTestAndCommandName());
+			UE_LOG(LogLatentCommands, Warning,
+				TEXT("%s has been set to Unlimited retries. Will be using MaxTotalRunTime to prevent ")
+				TEXT("running forever. Default time is set at 300 seconds. If this is not enough time, ")
+				TEXT("make sure to override this in your Execute() loop."), *GetTestAndCommandName());
 		}
 	}
 
@@ -4847,3 +4859,7 @@ private:
 	double MaxTotalRunTimeInSeconds = 300.0;
 	
 };
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+# include "TextFilterExpressionEvaluator.h"
+#endif

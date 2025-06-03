@@ -292,6 +292,18 @@ int32 FChaosClothAssetSimulationBaseConfigNode::FPropertyHelper::SetPropertyWeig
 
 int32 FChaosClothAssetSimulationBaseConfigNode::FPropertyHelper::SetPropertyWeighted(
 	const FName& PropertyName,
+	const FVector2f& PropertyValue,
+	const TArray<FName>& SimilarPropertyNames,
+	ECollectionPropertyFlags PropertyFlags)
+{
+	EnumAddFlags(PropertyFlags, ECollectionPropertyFlags::Interpolable);  // Interpolable
+	const int32 PropertyKeyIndex = ConfigNode.AddPropertyHelper(Properties, PropertyName, SimilarPropertyNames, PropertyFlags);
+	Properties.SetWeightedValue(PropertyKeyIndex, PropertyValue[0], PropertyValue[1]);
+	return PropertyKeyIndex;
+}
+
+int32 FChaosClothAssetSimulationBaseConfigNode::FPropertyHelper::SetPropertyWeighted(
+	const FName& PropertyName,
 	const FChaosClothAssetWeightedValue& PropertyValue,
 	const TArray<FName>& SimilarPropertyNames,
 	ECollectionPropertyFlags PropertyFlags)
@@ -397,7 +409,7 @@ void FChaosClothAssetSimulationBaseConfigNode::FPropertyHelper::SetSolverPropert
 	const TArray<FName>& SimilarPropertyNames, ECollectionPropertyFlags PropertyFlags)
 {
 	UE::Chaos::ClothAsset::FCollectionClothFacade ClothFacade(GetClothCollection());
-	if(PropertyValue.bUseImportedValue && ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionOptionalSchemas::Solvers) && ClothFacade.HasSolverElement())
+	if(PropertyValue.bUseImportedValue && ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionExtendedSchemas::Solvers) && ClothFacade.HasSolverElement())
 	{
 		PropertyValue.ImportedValue = SolverValueFunction(ClothFacade);
 	}
@@ -410,7 +422,7 @@ void FChaosClothAssetSimulationBaseConfigNode::FPropertyHelper::SetFabricPropert
 	const TArray<FName>& SimilarPropertyNames, ECollectionPropertyFlags PropertyFlags)
 {
 	UE::Chaos::ClothAsset::FCollectionClothFacade ClothFacade(GetClothCollection());
-	if(PropertyValue.bUseImportedValue && ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionOptionalSchemas::Fabrics) && ClothFacade.GetNumFabrics() > 0)
+	if(PropertyValue.bUseImportedValue && ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionExtendedSchemas::Fabrics) && ClothFacade.GetNumFabrics() > 0)
 	{
 		const int32 NumFabrics = ClothFacade.GetNumFabrics();
 		
@@ -433,7 +445,7 @@ void FChaosClothAssetSimulationBaseConfigNode::FPropertyHelper::SetFabricPropert
 	const TArray<FName>& SimilarPropertyNames, ECollectionPropertyFlags PropertyFlags)
 {
 	UE::Chaos::ClothAsset::FCollectionClothFacade ClothFacade(GetClothCollection());
-	if(PropertyValue.bCouldUseFabrics && ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionOptionalSchemas::Fabrics) && (ClothFacade.GetNumFabrics() > 0) &&
+	if(PropertyValue.bCouldUseFabrics && ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionExtendedSchemas::Fabrics) && (ClothFacade.GetNumFabrics() > 0) &&
 			(PropertyValue.bImportFabricBounds || PropertyValue.bBuildFabricMaps))
 	{
 		UE::Chaos::ClothAsset::FWeightedValueBounds WeightedValueBounds;
@@ -465,7 +477,7 @@ void FChaosClothAssetSimulationBaseConfigNode::FPropertyHelper::SetFabricPropert
 	const TArray<FName>& SimilarPropertyNames, ECollectionPropertyFlags PropertyFlags, const FName& GroupName)
 {
 	UE::Chaos::ClothAsset::FCollectionClothFacade ClothFacade(GetClothCollection());
-	if(PropertyValue.bCouldUseFabrics && ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionOptionalSchemas::Fabrics) && (ClothFacade.GetNumFabrics() > 0) && PropertyValue.bBuildFabricMaps)
+	if(PropertyValue.bCouldUseFabrics && ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionExtendedSchemas::Fabrics) && (ClothFacade.GetNumFabrics() > 0) && PropertyValue.bBuildFabricMaps)
 	{
 		const int32 NumPatterns = ClothFacade.GetNumSimPatterns();
 
@@ -519,7 +531,7 @@ void FChaosClothAssetSimulationBaseConfigNode::FPropertyHelper::SetSolverPropert
 	const TArray<FName>& SimilarPropertyNames, ECollectionPropertyFlags PropertyFlags)
 {
 	UE::Chaos::ClothAsset::FCollectionClothFacade ClothFacade(GetClothCollection());
-	if(PropertyValue.bCouldUseFabrics && (ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionOptionalSchemas::Solvers) && ClothFacade.HasSolverElement()) && PropertyValue.bImportFabricBounds)
+	if(PropertyValue.bCouldUseFabrics && (ClothFacade.IsValid(UE::Chaos::ClothAsset::EClothCollectionExtendedSchemas::Solvers) && ClothFacade.HasSolverElement()) && PropertyValue.bImportFabricBounds)
 	{
 		const float SolverValue = SolverValueFunction(ClothFacade);
 	

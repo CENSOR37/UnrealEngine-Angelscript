@@ -10,6 +10,7 @@
 #include "MetasoundOutputNode.h"
 #include "MetasoundParameterTransmitter.h"
 #include "MetasoundRouter.h"
+#include "MetasoundThreadLocalDebug.h"
 #include "MetasoundTrace.h"
 #include "MetasoundTrigger.h"
 #include "MetasoundVertexData.h"
@@ -17,9 +18,12 @@
 #include "Analysis/MetasoundFrontendAnalyzerRegistry.h"
 #include "Analysis/MetasoundFrontendVertexAnalyzer.h"
 #include "Interfaces/MetasoundFrontendSourceInterface.h"
+#include "ProfilingDebugging/AssetMetadataTrace.h"
 
 namespace Metasound
 {
+	LLM_DEFINE_TAG(Audio_MetaSound_Generator_Build);
+	
 	FAsyncMetaSoundBuilderBase::FAsyncMetaSoundBuilderBase(FMetasoundGenerator* InGenerator, bool bInTriggerGenerator)
 	: Generator(InGenerator)
 	, bTriggerGenerator(bInTriggerGenerator)
@@ -230,7 +234,7 @@ namespace Metasound
 			}
 
 			// Set any remaining inputs to their default values.
-			for (const MetasoundVertexDataPrivate::FInputBinding& Binding : InputData)
+			for (const VertexDataPrivate::FInputBinding& Binding : InputData)
 			{
 				// Only create data reference if something does not already exist. 
 				if (!Binding.IsBound())
@@ -268,6 +272,17 @@ namespace Metasound
 			// Create an instance of the new graph operator
 			FBuildGraphOperatorParams BuildParams { *InInitParams.Graph, InOperatorSettings, OpAndInputs.Inputs, InInitParams.Environment, InInitParams.GraphRenderCost.Get()};
 			FOperatorBuilder Builder(InInitParams.BuilderSettings);
+			
+			LLM_SCOPE_BYTAG(Audio_MetaSound_Generator_Build);
+
+			// asset-level trace asset path
+			METASOUND_DEBUG_DECLARE_SCOPE;
+			METASOUND_DEBUG_SET_ACTIVE_ASSET_SCOPE(
+				  FName(InInitParams.MetaSoundName)
+				, InInitParams.ClassName
+				, InInitParams.AssetPath
+			);
+			
 			OpAndInputs.Operator = Builder.BuildGraphOperator(BuildParams, OutBuildResults);
 
 			return OpAndInputs;
@@ -284,7 +299,7 @@ namespace Metasound
 			FBuildDynamicGraphOperatorParams BuildParams 
 			{ 
 				{ 
-					*InInitParams.Graph, 
+					*InInitParams.Graph,
 					InOperatorSettings, 
 					OpAndInputs.Inputs, 
 					InInitParams.Environment,
@@ -319,15 +334,16 @@ namespace Metasound
 			VertexData.GetInputs() = InGraphOperatorAndInputs.Inputs;
 
 			// Get inputs
-			FTriggerWriteRef PlayTrigger = VertexData.GetInputs().GetOrConstructDataWriteReference<FTrigger>(SourceInterface::Inputs::OnPlay, InOperatorSettings, false);
+			FTriggerWriteRef PlayTrigger = VertexData.GetInputs().GetOrCreateDefaultDataWriteReference<FTrigger>(SourceInterface::Inputs::OnPlay, InOperatorSettings);
 
 			// Get outputs
 			TArray<FAudioBufferReadRef> OutputBuffers = FindOutputAudioBuffers(InInitParams.AudioOutputNames, VertexData, InOperatorSettings, InInitParams.MetaSoundName);
 			FTriggerReadRef FinishTrigger = TDataReadReferenceFactory<FTrigger>::CreateExplicitArgs(InOperatorSettings, false);
 
-			if (InInitParams.Graph->GetVertexInterface().GetOutputInterface().Contains(SourceOneShotInterface::Outputs::OnFinished))
+			if (const FAnyDataReference* FinishTriggerRef = VertexData.GetOutputs().FindDataReference(SourceOneShotInterface::Outputs::OnFinished))
 			{
-				FinishTrigger = VertexData.GetOutputs().GetOrConstructDataReadReference<FTrigger>(SourceOneShotInterface::Outputs::OnFinished, InOperatorSettings, false);
+ 
+				FinishTrigger = FinishTriggerRef->GetDataReadReference<FTrigger>();
 			}
 
 			
@@ -357,7 +373,7 @@ namespace Metasound
 
 			Frontend::IDataTypeRegistry& DataTypeRegistry = Frontend::IDataTypeRegistry::Get();
 
-			for (MetasoundVertexDataPrivate::FInputBinding& Binding : InOutInterface)
+			for (VertexDataPrivate::FInputBinding& Binding : InOutInterface)
 			{
 				if (const FAnyDataReference* Ref = Binding.GetDataReference())
 				{
@@ -394,7 +410,7 @@ namespace Metasound
 			// can be assigned appropriately
 			const IDataTypeRegistry& DataTypeRegistry = IDataTypeRegistry::Get();
 
-			for (const MetasoundVertexDataPrivate::FInputBinding& Binding : InputData)
+			for (const VertexDataPrivate::FInputBinding& Binding : InputData)
 			{
 				// Only assign inputs that are writable. 
 				if (EDataReferenceAccessType::Write == Binding.GetAccessType())

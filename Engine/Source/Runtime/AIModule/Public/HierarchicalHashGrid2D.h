@@ -2,8 +2,11 @@
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "CoreMinimal.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "Containers/StaticArray.h"
+#include "Math/Box.h"
 
 /**
  * Hierarchical Hash Grid in 2D.
@@ -312,10 +315,10 @@ public:
 		return Move(ID, OldLocation, NewBounds);
 	}
 
-	/** Moves item based on previous bounding box and new bounding box.
+	/** Moves item based on previous cell location and new bounding box.
 	  * @param ID - External ID used to identify the item.
 	  * @param OldLocation - The same cell location the item was previously added or moved with.
-	  * @param NewBounds - New  bounds of the item
+	  * @param NewBounds - New bounds of the item
 	  * @return The cell location where the item was added to.
 	  */
 	FCellLocation Move(const ItemIDType ID, const FCellLocation& OldLocation, const FBox& NewBounds)
@@ -334,7 +337,8 @@ public:
 	  * @param Bounds - Query bounding box.
 	  * @param OutResults - Result of the query, IDs of potentially overlapping items.
 	  */
-	void QuerySmall(const FBox& Bounds, TArray<ItemIDType>& OutResults) const
+	template <typename OutT>
+	void QuerySmall(const FBox& Bounds, OutT& OutResults) const
 	{
 		// Return items from buckets on all levels
 		for (int32 Level = 0; Level < NumLevels; Level++)
@@ -374,7 +378,8 @@ public:
 	  * @param Bounds - Query bounding box.
 	  * @param OutResults - Result of the query, IDs of potentially overlapping items.
 	  */
-	void Query(const FBox& Bounds, TArray<ItemIDType>& OutResults) const
+	template <typename OutT>
+	void Query(const FBox& Bounds, OutT& OutResults) const
 	{
 		FCellRect Rects[NumLevels];
 		FCellRectIterator Iters[NumLevels];

@@ -40,6 +40,11 @@ TSharedRef<ISequencerTrackEditor> FTemplateSequenceTrackEditor::CreateTrackEdito
 	return MakeShareable(new FTemplateSequenceTrackEditor(InSequencer));
 }
 
+FText FTemplateSequenceTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("TemplateSequenceTrackEditor_DisplayName", "Template Sequence");
+}
+
 bool FTemplateSequenceTrackEditor::SupportsType(TSubclassOf<UMovieSceneTrack> Type) const
 {
 	return Type == UTemplateSequenceTrack::StaticClass();
@@ -133,6 +138,7 @@ public:
 			AssetPickerConfig.RefreshAssetViewDelegates.Add(&RefreshAssetViewDelegate);
 			AssetPickerConfig.bAllowNullSelection = false;
 			AssetPickerConfig.bAddFilterUI = true;
+			AssetPickerConfig.bShowTypeInColumnView = false;
 			AssetPickerConfig.InitialAssetViewType = EAssetViewType::List;
 			AssetPickerConfig.Filter.bRecursiveClasses = true;
 			AssetPickerConfig.Filter.ClassPaths.Add(UTemplateSequence::StaticClass()->GetClassPathName());

@@ -6,11 +6,13 @@
 #include "Components/CapsuleComponent.h"
 #include "MotionWarpingComponent.h"
 #include "MotionWarpingAdapter.h"
+#include "SceneView.h"
+
 #if WITH_EDITOR
 #include "Animation/AnimInstance.h"
 #include "Animation/DebugSkelMeshComponent.h"
 #include "AnimPreviewInstance.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "BonePose.h"
 #include "Engine/Font.h"
 #include "CanvasTypes.h"
@@ -158,9 +160,20 @@ FTransform URootMotionModifier_SkewWarp::ProcessRootMotion(const FTransform& InR
 
 	if (bWarpTranslation)
 	{
+		if (bRootMotionPaused)
+		{
+			 FinalRootMotion.SetTranslation(FVector::ZeroVector);
+		}
+		else if (!bWarpingPaused)
+		{
 		const FVector CurrentLocation       = OwnerAdapter->GetVisualRootLocation();
 		const FQuat CurrentRotation         = OwnerAdapter->GetActor()->GetActorQuat();
-		const FVector MeshTranslationOffset = OwnerAdapter->GetBaseVisualTranslationOffset();
+		FVector MeshTranslationOffset       = OwnerAdapter->GetBaseVisualTranslationOffset();
+		if (!bWarpToFeetLocation)
+		{
+			MeshTranslationOffset.Z = 0.f;
+		}
+
 		const FQuat MeshRotationOffset      = OwnerAdapter->GetBaseVisualRotationOffset();
 
 		const FVector DeltaTranslation = RootMotionDelta.GetLocation();
@@ -178,9 +191,22 @@ FTransform URootMotionModifier_SkewWarp::ProcessRootMotion(const FTransform& InR
 			if (!DeltaTranslation.IsNearlyZero())
 			{
 				const FTransform MeshTransform = FTransform(MeshRotationOffset, MeshTranslationOffset) * OwnerAsActor->GetActorTransform();
-				TargetLocation = MeshTransform.InverseTransformPositionNoScale(TargetLocation);
+				TargetLocation = MeshTransform.InverseTransformPositionNoScale(TargetLocation) - RootMotionRemainingAfterNotify.GetTranslation();
 
-				const FVector WarpedTranslation = WarpTranslation(FTransform::Identity, DeltaTranslation, TotalTranslation, TargetLocation) + ExtraRootMotion.GetLocation();
+				FVector WarpedTranslation = WarpTranslation(FTransform::Identity, DeltaTranslation, TotalTranslation, TargetLocation) + ExtraRootMotion.GetLocation();
+				if (MaxSpeedClampRatio > 0.0f)
+				{
+					if (bIgnoreZAxis)
+					{
+						const float AnimationSpeed = DeltaTranslation.Size2D();
+						WarpedTranslation = WarpedTranslation.GetClampedToMaxSize2D(AnimationSpeed * MaxSpeedClampRatio);
+					}
+					else
+					{
+						const float AnimationSpeed = DeltaTranslation.Size();
+						WarpedTranslation = WarpedTranslation.GetClampedToMaxSize(AnimationSpeed * MaxSpeedClampRatio);
+					}
+				}
 				FinalRootMotion.SetTranslation(WarpedTranslation);
 			}
 		}
@@ -197,7 +223,12 @@ FTransform URootMotionModifier_SkewWarp::ProcessRootMotion(const FTransform& InR
 				float Alpha = FMath::Clamp((CurrentPosition - ActualStartTime) / (EndTime - ActualStartTime), 0.f, 1.f);
 				Alpha = FAlphaBlend::AlphaToBlendOption(Alpha, AddTranslationEasingFunc, AddTranslationEasingCurve);
 
-				const FVector NextLocation = FMath::Lerp<FVector, float>(StartTransform.GetLocation(), TargetLocation, Alpha);
+				FVector NextLocation = FMath::Lerp<FVector, float>(StartTransform.GetLocation(), TargetLocation, Alpha);
+				if (bIgnoreZAxis)
+				{
+					NextLocation.Z = CurrentLocation.Z;
+				}
+
 				FVector FinalDeltaTranslation = (NextLocation - CurrentLocation);
 				FinalDeltaTranslation = (CurrentRotation.Inverse() * DeltaToTarget.ToOrientationQuat()).GetForwardVector() * FinalDeltaTranslation.Size();
 				FinalDeltaTranslation = MeshRotationOffset.UnrotateVector(FinalDeltaTranslation);
@@ -205,6 +236,7 @@ FTransform URootMotionModifier_SkewWarp::ProcessRootMotion(const FTransform& InR
 				FinalRootMotion.SetTranslation(FinalDeltaTranslation + ExtraRootMotion.GetLocation());
 			}
 		}
+	}
 	}
 
 	if(bWarpRotation)

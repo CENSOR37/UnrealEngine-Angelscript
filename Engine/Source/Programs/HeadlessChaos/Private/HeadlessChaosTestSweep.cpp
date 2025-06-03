@@ -7,6 +7,7 @@
 #include "Chaos/Convex.h"
 #include "Chaos/TriangleMeshImplicitObject.h"
 #include "Chaos/ImplicitObjectScaled.h"
+#include "Chaos/GeometryQueries.h"
 
 namespace ChaosTest
 {
@@ -882,5 +883,613 @@ namespace ChaosTest
 		EXPECT_NEAR(WorldPosition.X, 763.85413, KINDA_SMALL_NUMBER);
 		EXPECT_NEAR(WorldPosition.Y, 728.80212, KINDA_SMALL_NUMBER);
 		EXPECT_NEAR(WorldPosition.Z, 303.77856, KINDA_SMALL_NUMBER);
+	}
+
+	struct FSphereSweepFixture : public testing::Test
+	{
+		struct FSweepResultData
+		{
+			bool bResult;
+			FReal TOI;
+			FVec3 Position, Normal, FaceNormal;
+			int32 FaceId;
+		};
+
+		FSweepResultData SweepQuerySphere(const FImplicitObject& TestObject, const FRigidTransform3& TestObjectTransform, const FVec3& SweepStart, const FVec3& SweepDirection, const FReal SweepLength = 100)
+		{
+			const Chaos::FSphere Sphere(FVec3::ZeroVector, SphereRadius);
+			const FRigidTransform3 StartTM(SweepStart, TRotation<FReal, 3>::Identity);
+			const FVec3 NormalizedSweepDirection = SweepDirection.GetSafeNormal();
+
+			FSweepResultData Result;
+			Result.bResult = SweepQuery(TestObject, TestObjectTransform, Sphere, StartTM, NormalizedSweepDirection, SweepLength, Result.TOI, Result.Position, Result.Normal, Result.FaceId, Result.FaceNormal, 0.0, bComputeMTD);
+			return Result;
+		}
+
+		FSweepResultData SweepQuerySphere(const FImplicitObject& TestObject, const FVec3& SweepStart, const FVec3& SweepDirection, const FReal SweepLength = 100)
+		{
+			return SweepQuerySphere(TestObject, FRigidTransform3(), SweepStart, SweepDirection, SweepLength);
+		}
+
+		FReal SphereRadius = 25;
+		bool bComputeMTD = true;
+	};
+
+	struct FTriangleMeshSweepFixture : public FSphereSweepFixture
+	{
+		struct FMeshInitData
+		{
+			FTriangleMeshImplicitObject::ParticlesType TrimeshParticles;
+			TArray<TVec3<int32>> Indices;
+			TArray<uint16> Materials;
+
+			void AutoBuildMaterials()
+			{
+				Materials.Empty();
+				for (int32 i = 0; i < Indices.Num(); ++i)
+				{
+					Materials.Emplace(0);
+				}
+			}
+		};
+
+		static FMeshInitData CreateSimpleTriInitData()
+		{
+			FMeshInitData Result;
+			Result.TrimeshParticles = FTriangleMeshImplicitObject::ParticlesType(
+			{
+				{0, 0, 0},
+				{100, 0, 0},
+				{100, 100, 0},
+			});
+			Result.Indices =
+			{
+				{0, 1, 2},
+			};
+			Result.AutoBuildMaterials();
+			return Result;
+		}
+
+		static FMeshInitData CreateSimpleQuadInitData()
+		{
+			FMeshInitData Result;
+			Result.TrimeshParticles = FTriangleMeshImplicitObject::ParticlesType(
+			{
+			   {0, 0, 0},
+			   {100, 0, 0},
+			   {100, 100, 0},
+			   {0, 100, 0},
+			});
+			Result.Indices =
+			{
+				{0, 1, 2},
+				{0, 2, 3},
+			};
+			Result.AutoBuildMaterials();
+			return Result;
+		}
+
+		FSweepResultData SweepSphere(const FTriangleMeshImplicitObject& TriangleMesh, const FVec3& SweepStart, const FVec3& SweepDirection, const FReal SweepLength = 100)
+		{
+			const Chaos::FSphere Sphere(FVec3::ZeroVector, SphereRadius);
+			const FRigidTransform3 StartTM(SweepStart, TRotation<FReal, 3>::Identity);
+			const FVec3 NormalizedSweepDirection = SweepDirection.GetSafeNormal();
+
+			FSweepResultData Result;
+			Result.bResult = TriangleMesh.SweepGeom(Sphere, StartTM, NormalizedSweepDirection, SweepLength, Result.TOI, Result.Position, Result.Normal, Result.FaceId, Result.FaceNormal, 0.0, bComputeMTD);
+			return Result;
+		}
+
+		FSweepResultData SweepSphere(FMeshInitData& InitData, const FVec3& SweepStart, const FVec3& SweepDirection, const FReal SweepLength = 100)
+		{
+			FTriangleMeshImplicitObject TriangleMesh(MoveTemp(InitData.TrimeshParticles), MoveTemp(InitData.Indices), MoveTemp(InitData.Materials), nullptr, nullptr, true);
+			return SweepSphere(TriangleMesh, SweepStart, SweepDirection, SweepLength);
+		}
+	};
+
+	TEST_F(FTriangleMeshSweepFixture, SphereWithInitialIntersectionOfTwoTriangles_SweepAgainstTriMesh_CorrectTriangleIsHit)
+	{
+		// Test a straight down sweep where the sphere has an initial intersection with both triangles.
+		FMeshInitData InitData = CreateSimpleQuadInitData();
+		FTriangleMeshImplicitObject TriangleMesh(MoveTemp(InitData.TrimeshParticles), MoveTemp(InitData.Indices), MoveTemp(InitData.Materials), nullptr, nullptr, true);
+
+		// Test where tri0 has the first TOI.
+		FSweepResultData Result = SweepSphere(TriangleMesh, FVec3(60, 50, 10), FVec3(0, 0, -1));
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, -15, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(60, 50, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, 1), KINDA_SMALL_NUMBER);
+		EXPECT_EQ(Result.FaceId, 0);
+
+		// Test where tri1 has the first TOI.
+		Result = SweepSphere(TriangleMesh, FVec3(40, 50, 10), FVec3(0, 0, -1));
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, -15, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(40, 50, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, 1), KINDA_SMALL_NUMBER);
+		EXPECT_EQ(Result.FaceId, 1);
+	}
+
+	TEST_F(FTriangleMeshSweepFixture, SphereWithInitialIntersectionOfOneTriangle_SweepAgainstTriMesh_CorrectTriangleIsHit)
+	{
+		// Test a diagonal sweep where one triangle has an initial intersection and the other has a positive TOI.
+		FMeshInitData InitData = CreateSimpleQuadInitData();
+		FTriangleMeshImplicitObject TriangleMesh(MoveTemp(InitData.TrimeshParticles), MoveTemp(InitData.Indices), MoveTemp(InitData.Materials), nullptr, nullptr, true);
+
+		// Test where tri0 has the initial intersection.
+		FSweepResultData Result = SweepSphere(TriangleMesh, FVec3(90, 50, 10), FVec3(0, 0, -1));
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, -15, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(90, 50, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, 1), KINDA_SMALL_NUMBER);
+		EXPECT_EQ(Result.FaceId, 0);
+
+		// Test where tri1 has the initial intersection.
+		Result = SweepSphere(TriangleMesh, FVec3(10, 50, 10), FVec3(0, 0, -1));
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, -15, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(10, 50, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, 1), KINDA_SMALL_NUMBER);
+		EXPECT_EQ(Result.FaceId, 1);
+	}
+
+	TEST_F(FTriangleMeshSweepFixture, SphereWithZeroLengthSweep_TestAllAxes_HitIsExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FTriangleMeshImplicitObject TriangleMesh(MoveTemp(InitData.TrimeshParticles), MoveTemp(InitData.Indices), MoveTemp(InitData.Materials), nullptr, nullptr, true);
+
+		// Test each cardinal axis
+		FSweepResultData Result = SweepSphere(TriangleMesh, FVec3(20, 20, 0), FVec3(-1, 0, 0), 0);
+		EXPECT_EQ(Result.bResult, true);
+
+		Result = SweepSphere(TriangleMesh, FVec3(20, 20, 0), FVec3(1, 0, 0), 0);
+		EXPECT_EQ(Result.bResult, true);
+
+		Result = SweepSphere(TriangleMesh, FVec3(20, 20, 0), FVec3(0, -1, 0), 0);
+		EXPECT_EQ(Result.bResult, true);
+
+		Result = SweepSphere(TriangleMesh, FVec3(20, 20, 0), FVec3(0, 1, 0), 0);
+		EXPECT_EQ(Result.bResult, true);
+
+		Result = SweepSphere(TriangleMesh, FVec3(20, 20, 0), FVec3(0, 0, -1), 0);
+		EXPECT_EQ(Result.bResult, true);
+
+		Result = SweepSphere(TriangleMesh, FVec3(20, 20, 0), FVec3(0, 0, 1), 0);
+		EXPECT_EQ(Result.bResult, true);
+
+		// Test the zero vector direction
+		Result = SweepSphere(TriangleMesh, FVec3(20, 20, 0), FVec3(0, 0, 0), 0);
+		EXPECT_EQ(Result.bResult, true);
+
+		Result = SweepSphere(TriangleMesh, FVec3(20, 20, 0), FVec3(0, 0, 0), 1);
+		EXPECT_EQ(Result.bResult, true);
+	}
+
+	// All front-face hits (sweeping opposed to the normal) should generate valid hits.
+	TEST_F(FTriangleMeshSweepFixture, SphereInFront_SweepOpposedToNormal_HitIsExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		const FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, 50), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 25, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, 1), KINDA_SMALL_NUMBER);
+		EXPECT_EQ(Result.FaceId, 0);
+	}
+
+	TEST_F(FTriangleMeshSweepFixture, SphereInFrontWithInitialOverlap_SweepOpposedToNormal_HitIsExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, 10), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, -15, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, 1), KINDA_SMALL_NUMBER);
+		EXPECT_EQ(Result.FaceId, 0);
+	}
+
+	TEST_F(FTriangleMeshSweepFixture, SphereBehindWithInitialOverlap_SweepOpposedToNormal_HitIsExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, -10), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, -15, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, -1), KINDA_SMALL_NUMBER);
+		EXPECT_EQ(Result.FaceId, 0);
+	}
+
+	struct FTriangleMeshBackfaceSweepFixture : public FTriangleMeshSweepFixture
+	{
+		static constexpr FReal ValueWithinParallelEpsilon = UE_SMALL_NUMBER;
+		static constexpr FReal ValueOutsideParallelEpsilon = 4 * UE_KINDA_SMALL_NUMBER;
+	};
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereBehind_SweepOpposedToNormal_HitIsNotExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, -50), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	// All back-face hits (sweeping along the normal) should not generate a valid hit.
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereBehind_SweepAlongNormal_HitIsNotExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, -50), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereBehindWithInitialOverlap_SweepAlongNormal_HitIsNotExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, -10), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereInFrontWithInitialOverlap_SweepAlongNormal_HitIsNotExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, 10), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereInFront_SweepAlongNormal_HitIsNotExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, 50), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	// Parallel checks are more interesting. If there is an initial overlap then no hit should be generated. 
+	// This parallel checks uses an epsilon to determine the boundaries.
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereWithInitialOverlap_SweepExactlyParallel_HitIsExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, 10), FVec3(1, 0, 0));
+
+		EXPECT_EQ(Result.bResult, true);
+	}
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereWithInitialOverlap_SweepOpposedToNormalWithinParallelEpsilon_HitIsExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, 10), FVec3(1, 0, ValueWithinParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, true);
+	}
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereWithInitialOverlap_SweepOpposedToNormalOutsideParallelEpsilon_HitIsNotExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, 10), FVec3(1, 0, ValueOutsideParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereWithInitialOverlap_SweepAlongNormalWithinParallelEpsilon_HitIsExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, 10), FVec3(1, 0, -ValueWithinParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, true);
+	}
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereWithInitialOverlap_SweepAlongNormalOutsideParallelEpsilon_HitIsExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(20, 20, 10), FVec3(1, 0, 4 * -ValueOutsideParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, true);
+	}
+
+	// Need a few extra tests for parallel to validate that no initial overlap always returns false.
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereInAabbWithNoInitialOverlap_SweepExactlyParallel_HitIsNotExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(0, 100, 0), FVec3(1, -1, 0));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereInAabbWithNoInitialOverlap_AlongNormalWithinPositiveEpsilon_HitIsNotExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(0, 100, 0), FVec3(1, -1, ValueWithinParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FTriangleMeshBackfaceSweepFixture, SphereInAabbWithNoInitialOverlap_AlongNormalWithinNegativeEpsilon_HitIsNotExpected)
+	{
+		FMeshInitData InitData = CreateSimpleTriInitData();
+		FSweepResultData Result = SweepSphere(InitData, FVec3(0, 100, 0), FVec3(1, -1, -ValueWithinParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	// Some extra tests for negative scales
+	struct FScaledTriMeshSweepFixture : public FTriangleMeshBackfaceSweepFixture
+	{
+		static FMeshInitData CreateSimpleTriInitData()
+		{
+			FMeshInitData Result;
+			// Use a slightly different triangle mesh than above. This allows easy negation of the mesh without having to move the sweep's location.
+			Result.TrimeshParticles = FTriangleMeshImplicitObject::ParticlesType(
+				{
+					{-100, -100, 0},
+					{100, -100, 0},
+					{0, 100, 0},
+				});
+			Result.Indices =
+			{
+				{0, 1, 2},
+			};
+			Result.AutoBuildMaterials();
+			return Result;
+		}
+
+		FSweepResultData SweepSphere(const TImplicitObjectScaled<FTriangleMeshImplicitObject>& TriangleMesh, const FVec3& SweepStart, const FVec3& SweepDirection, const FReal SweepLength = 100)
+		{
+			const Chaos::FSphere Sphere(FVec3::ZeroVector, SphereRadius);
+			const FRigidTransform3 StartTM(SweepStart, TRotation<FReal, 3>::Identity);
+			const FVec3 NormalizedSweepDirection = SweepDirection.GetSafeNormal();
+
+			FSweepResultData Result;
+			Result.bResult = SweepQuery(TriangleMesh, FRigidTransform3(), Sphere, StartTM, NormalizedSweepDirection, SweepLength, Result.TOI, Result.Position, Result.Normal, Result.FaceId, Result.FaceNormal, 0.0, true);
+			return Result;
+		}
+
+		FSweepResultData SweepSphere(FMeshInitData& InitData, const FVec3& SweepStart, const FVec3& SweepDirection, const FReal SweepLength = 100)
+		{
+			FTriangleMeshImplicitObject TriangleMesh(MoveTemp(InitData.TrimeshParticles), MoveTemp(InitData.Indices), MoveTemp(InitData.Materials), nullptr, nullptr, true);
+			FTriangleMeshBackfaceSweepFixture::SweepSphere(TriangleMesh, SweepStart, SweepDirection, SweepLength);
+			// Unfortunately, it is not possible to currently call FTriangleMeshImplicitObject::SweepGeom directly. 
+			// There's code inside of TImplicitObjectScaled that negates some inputs values (the direction) that is necessary for the tests to work (follows the editor path).
+			TImplicitObjectScaled<FTriangleMeshImplicitObject> ScaledMesh(&TriangleMesh, TriMeshScale);
+			return SweepSphere(ScaledMesh, SweepStart, SweepDirection, SweepLength);
+		}
+
+		FSweepResultData SweepSphereVsSimpleTri(const FVec3& SweepStart, const FVec3& SweepDirection, const FReal SweepLength = 100)
+		{
+			FMeshInitData InitData = CreateSimpleTriInitData();
+			return SweepSphere(InitData, SweepStart, SweepDirection, SweepLength);
+		}
+
+		FVec3 TriMeshScale = FVec3(1, 1, 1);
+	};
+
+	// Test sweeps along the original front face
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXAxis_SweepInFrontOpposedToNormal_HitIsExpected)
+	{
+		// Negating the x axis should flip the winding order, but up is still the front face
+		TriMeshScale = FVec3(-1, 1, 1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, 50), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 25, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, 1), KINDA_SMALL_NUMBER);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeYAxis_SweepInFrontOpposedToNormal_HitIsExpected)
+	{
+		// Negating the y axis should flip the winding order, but up is still the front face
+		TriMeshScale = FVec3(1, -1, 1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, 50), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 25, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, 1), KINDA_SMALL_NUMBER);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeZAxis_SweepInBackAlongToNormal_HitIsNotExpected)
+	{
+		// Negating the z axis should cause down to be the front face
+		TriMeshScale = FVec3(1, 1, -1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, 50), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXYAxis_SweepInFrontOpposedToNormal_HitIsExpected)
+	{
+		TriMeshScale = FVec3(-1, -1, 1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, 50), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 25, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, 1), KINDA_SMALL_NUMBER);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXZAxis_SweepInFrontOpposedToNormal_HitIsNotExpected)
+	{
+		TriMeshScale = FVec3(-1, 1, -1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, 50), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeYZAxis_SweepInFrontOpposedToNormal_HitIsNotExpected)
+	{
+		TriMeshScale = FVec3(1, -1, -1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, 50), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXYZAxis_SweepInFrontOpposedToNormal_HitIsNotExpected)
+	{
+		TriMeshScale = FVec3(-1, -1, -1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, 50), FVec3(0, 0, -1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	// Test sweeps along the original back face
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXAxis_SweepOnBackAlongNormal_HitIsNotExpected)
+	{
+		// Negating the x axis should flip the winding order, but up is still the front face
+		TriMeshScale = FVec3(-1, 1, 1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, -50), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeYAxis_SweepOnBackAlongNormal_HitIsNotExpected)
+	{
+		// Negating the y axis should flip the winding order, but up is still the front face
+		TriMeshScale = FVec3(1, -1, 1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, -50), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeZAxis_SweepOnBackAlongNormal_HitIsExpected)
+	{
+		// Negating the z axis should cause down to be the front face
+		TriMeshScale = FVec3(1, 1, -1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, -50), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 25, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, -1), KINDA_SMALL_NUMBER);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXYAxis_SweepOnBackAlongNormal_HitIsNotExpected)
+	{
+		TriMeshScale = FVec3(-1, -1, 1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, -50), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, false);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXZAxis_SweepOnBackAlongNormal_HitIsExpected)
+	{
+		TriMeshScale = FVec3(-1, 1, -1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, -50), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 25, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, -1), KINDA_SMALL_NUMBER);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeYZAxis_SweepOnBackAlongNormal_HitIsExpected)
+	{
+		TriMeshScale = FVec3(1, -1, -1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, -50), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 25, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, -1), KINDA_SMALL_NUMBER);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXYZAxis_SweepOnBackAlongNormal_HitIsExpected)
+	{
+		TriMeshScale = FVec3(-1, -1, -1);
+		const FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(20, 20, -50), FVec3(0, 0, 1));
+
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 25, KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Position, FVec3(20, 20, 0), KINDA_SMALL_NUMBER);
+		EXPECT_VECTOR_NEAR(Result.Normal, FVec3(0, 0, -1), KINDA_SMALL_NUMBER);
+	}
+
+	// Test parallel sweeps
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXAxis_SphereWithInitialOverlap_SweepOpposedToNormalWithinParallelEpsilon_HitIsExpected)
+	{
+		TriMeshScale = FVec3(-1, 1, 1);
+		FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(0, 0, 10), FVec3(1, 0, ValueWithinParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, true);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeZAxis_SphereWithInitialOverlap_SweepOpposedToNormalWithinParallelEpsilon_HitIsExpected)
+	{
+		TriMeshScale = FVec3(1, 1, -1);
+		FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(0, 0, 10), FVec3(1, 0, ValueWithinParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, true);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeXAxis_SphereWithInitialOverlap_SweepAlongNormalWithinParallelEpsilon_HitIsExpected)
+	{
+		TriMeshScale = FVec3(-1, 1, 1);
+		FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(0, 0, 10), FVec3(1, 0, -ValueWithinParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, true);
+	}
+
+	TEST_F(FScaledTriMeshSweepFixture, TriMeshWithNegativeZAxis_SphereWithInitialOverlap_SweepAlongNormalWithinParallelEpsilon_HitIsExpected)
+	{
+		TriMeshScale = FVec3(1, 1, -1);
+		FSweepResultData Result = SweepSphereVsSimpleTri(FVec3(0, 0, 10), FVec3(1, 0, -ValueWithinParallelEpsilon));
+
+		EXPECT_EQ(Result.bResult, true);
+	}
+
+	TEST_F(FSphereSweepFixture, TransformedUnionContainingNonUniformScaledObject_SweepSphere_ResultsAreExpected)
+	{
+		// This test is to catch a bug where a Transformed union with a scaled object would 
+		// ensure because it attempted to go down the sweep as raycast path when there was a non-uniform scale.
+		bComputeMTD = false;
+		SphereRadius = 1;
+
+		
+		// Create a union that has a scaled and non-scaled object
+		FImplicitObjectPtr SphereObjPtr = new FImplicitSphere3(FVec3(0, 0, 5), 1);
+		FImplicitObjectPtr ScaledBoxObjPtr = new TImplicitObjectScaled<FImplicitBox3>(new FImplicitBox3(FVec3(-1), FVec3(1)), FVec3(2, 1, 1));
+		TArray<FImplicitObjectPtr> Objects{ ScaledBoxObjPtr, SphereObjPtr };
+		FImplicitObjectPtr UnionObjectPtr = new FImplicitObjectUnion(MoveTemp(Objects));
+		// Build a transform around the union (this is necessary to produce the bug)
+		FRigidTransform3 ObjTransform(FVec3::Zero(), FRotation3::Identity, FVec3(1));
+		TImplicitObjectTransformed<FReal, 3> TestObject(UnionObjectPtr, ObjTransform);
+
+		// Test a few configurations to make sure we hit and don't hit where expected
+		FSweepResultData Result;
+
+		// To the left of the box
+		Result = SweepQuerySphere(TestObject, FVec3(-3.1, 20, 0), FVec3(0, -1, 0));
+		EXPECT_EQ(Result.bResult, false);
+
+		// Should hit left edge of the box
+		Result = SweepQuerySphere(TestObject, FVec3(-2, 20, 0), FVec3(0, -1, 0));
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 18, KINDA_SMALL_NUMBER);
+
+		// Should hit right edge of the box
+		Result = SweepQuerySphere(TestObject, FVec3(2, 20, 0), FVec3(0, -1, 0));
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 18, KINDA_SMALL_NUMBER);
+
+		// To the right of the box
+		Result = SweepQuerySphere(TestObject, FVec3(3.1, 20, 0), FVec3(0, -1, 0));
+		EXPECT_EQ(Result.bResult, false);
+
+		// Center of the sphere
+		Result = SweepQuerySphere(TestObject, FVec3(0, 20, 5), FVec3(0, -1, 0));
+		EXPECT_EQ(Result.bResult, true);
+		EXPECT_NEAR(Result.TOI, 18, KINDA_SMALL_NUMBER);
+
+		// To the left of the sphere
+		Result = SweepQuerySphere(TestObject, FVec3(-2.1, 20, 5), FVec3(0, -1, 0));
+		EXPECT_EQ(Result.bResult, false);
+
+		// To the right of the sphere
+		Result = SweepQuerySphere(TestObject, FVec3(2.1, 20, 5), FVec3(0, -1, 0));
+		EXPECT_EQ(Result.bResult, false);
 	}
 }

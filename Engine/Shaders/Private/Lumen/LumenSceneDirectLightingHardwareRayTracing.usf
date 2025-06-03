@@ -7,7 +7,7 @@
 #include "../SceneTextureParameters.ush"
 #if USE_STOCHASTIC
 #include "../BlueNoise.ush"
-#include "../MegaLights/MegaLights.ush"
+#include "LumenSceneDirectLightingStochastic.ush"
 #include "../MegaLights/MegaLightsRayTracing.ush"
 #endif
 #include "LumenCardCommon.ush"
@@ -56,10 +56,12 @@ void LumenDirectLightingHardwareRayTracingIndirectArgsCS()
 #if LUMEN_HARDWARE_RAYTRACING || LUMEN_HARDWARE_INLINE_RAYTRACING
 
 RaytracingAccelerationStructure TLAS;
+RaytracingAccelerationStructure FarFieldTLAS;
 
 #if LUMEN_HARDWARE_INLINE_RAYTRACING
 	StructuredBuffer<FHitGroupRootConstants> HitGroupData;
 	StructuredBuffer<FRayTracingSceneMetadataRecord> RayTracingSceneMetadata;
+	RWStructuredBuffer<uint> RWInstanceHitCountBuffer;
 #endif // LUMEN_HARDWARE_INLINE_RAYTRACING
 
 Buffer<uint2> ShadowTraceTileData;
@@ -72,8 +74,8 @@ uint ViewIndex;
 uint LumenLightType;
 float MaxTraceDistance;
 float FarFieldMaxTraceDistance;
-float3 FarFieldReferencePos;
 
+float HardwareRayTracingEndBias;
 float HardwareRayTracingShadowRayBias;
 float HeightfieldShadowReceiverBias;
 float HeightfieldProjectionBiasSearchRadius;
@@ -130,6 +132,7 @@ FLightSampleTrace GetLightSampleTrace(float3 TranslatedWorldPosition, uint Local
 			LightParameters,
 			LightData.bSpotLight,
 			LightData.bRectLight,
+			!LightData.bRadialLight,
 			TranslatedWorldPosition,
 			float3(0, 0, 0),
 			LightSampleRandom,
@@ -167,7 +170,7 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenSceneDirectLightingHardwareRayTracing)
 			if (LumenLight.Type != LIGHT_TYPE_DIRECTIONAL)
 			{
 				ToLight = LumenLight.DeferredLightData.TranslatedWorldPosition - SceneData.TranslatedWorldPosition;
-				float LengthToLight = length(ToLight);
+				float LengthToLight = max(length(ToLight) - HardwareRayTracingEndBias, 0.0f);
 				NearFieldTMax = min(NearFieldTMax, LengthToLight);
 				FarFieldTMax = min(FarFieldTMax, LengthToLight);
 				L = normalize(ToLight);
@@ -195,7 +198,7 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenSceneDirectLightingHardwareRayTracing)
 				RayCone,
 				0, //TODO - CoordInCardTile,
 				0, //TODO - CoordInCardTile.x, // dummy coordinate
-				/*CullingMode*/ RAY_FLAG_CULL_FRONT_FACING_TRIANGLES,
+				/*CullingMode*/ FORCE_TWO_SIDED ? RAY_FLAG_NONE : RAY_FLAG_CULL_FRONT_FACING_TRIANGLES,
 				MaxTraversalIterations,
 				MeshSectionVisibilityTest != 0);
 
@@ -206,6 +209,7 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenSceneDirectLightingHardwareRayTracing)
 			{
 				Context.HitGroupData = HitGroupData;
 				Context.RayTracingSceneMetadata = RayTracingSceneMetadata;
+				Context.RWInstanceHitCountBuffer = RWInstanceHitCountBuffer;
 			}
 			#endif
 
@@ -213,10 +217,10 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenSceneDirectLightingHardwareRayTracing)
 
 			#if ENABLE_FAR_FIELD_TRACING
 			{
-				Context.FarFieldReferencePos = FarFieldReferencePos;
-				Context.FarFieldMaxTraceDistance = FarFieldTMax;
+				FRayDesc FarFieldRay = Ray;
+				FarFieldRay.TMax = FarFieldTMax;
 						
-				FRayTracedLightingResult RayResult = TraceSurfaceCacheFarFieldRay(TLAS, Ray, Context);
+				FRayTracedLightingResult RayResult = TraceSurfaceCacheFarFieldRay(FarFieldTLAS, FarFieldRay, Context);
 				bRayOccluded = IsRayOccluded(RayResult);
 			}
 			#endif
@@ -278,7 +282,7 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenSceneDirectLightingHardwareRayTracing)
 					if (LumenLight.Type != LIGHT_TYPE_DIRECTIONAL)
 					{
 						ToLight = LumenLight.DeferredLightData.TranslatedWorldPosition - TranslatedWorldPosition;
-						float LengthToLight = length(ToLight);
+						float LengthToLight = max(length(ToLight) - HardwareRayTracingEndBias, 0.0f);
 						NearFieldTMax = min(NearFieldTMax, LengthToLight);
 						FarFieldTMax = min(FarFieldTMax, LengthToLight);
 						L = normalize(ToLight);
@@ -306,7 +310,7 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenSceneDirectLightingHardwareRayTracing)
 						RayCone,
 						CoordInCardTile,
 						CoordInCardTile.x, // dummy coordinate
-						/*CullingMode*/ RAY_FLAG_CULL_FRONT_FACING_TRIANGLES,
+						/*CullingMode*/ FORCE_TWO_SIDED ? RAY_FLAG_NONE : RAY_FLAG_CULL_FRONT_FACING_TRIANGLES,
 						MaxTraversalIterations,
 						MeshSectionVisibilityTest != 0);
 
@@ -317,6 +321,7 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenSceneDirectLightingHardwareRayTracing)
 					{
 						Context.HitGroupData = HitGroupData;
 						Context.RayTracingSceneMetadata = RayTracingSceneMetadata;
+						Context.RWInstanceHitCountBuffer = RWInstanceHitCountBuffer;
 					}
 					#endif
 
@@ -324,10 +329,10 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenSceneDirectLightingHardwareRayTracing)
 
 					#if ENABLE_FAR_FIELD_TRACING
 					{
-						Context.FarFieldReferencePos = FarFieldReferencePos;
-						Context.FarFieldMaxTraceDistance = FarFieldTMax;
+						FRayDesc FarFieldRay = Ray;
+						FarFieldRay.TMax = FarFieldTMax;
 						
-						FRayTracedLightingResult RayResult = TraceSurfaceCacheFarFieldRay(TLAS, Ray, Context);
+						FRayTracedLightingResult RayResult = TraceSurfaceCacheFarFieldRay(FarFieldTLAS, FarFieldRay, Context);
 						bRayOccluded = IsRayOccluded(RayResult);
 					}
 					#endif

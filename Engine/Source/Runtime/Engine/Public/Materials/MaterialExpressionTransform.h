@@ -66,7 +66,9 @@ enum EMaterialVectorCoordTransform : int
 UCLASS(MinimalAPI, collapsecategories, hidecategories=Object)
 class UMaterialExpressionTransform : public UMaterialExpression
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
+
+public:
 
 	/** input expression for this transform */
 	UPROPERTY()
@@ -74,15 +76,14 @@ class UMaterialExpressionTransform : public UMaterialExpression
 
 	/** Source coordinate space of the FVector */
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionTransform, meta=(DisplayName = "Source", ShowAsInputPin = "Advanced"))
-	TEnumAsByte<enum EMaterialVectorCoordTransformSource> TransformSourceType;
+	TEnumAsByte<enum EMaterialVectorCoordTransformSource> TransformSourceType = TRANSFORMSOURCE_Tangent;
 
 	/** Destination coordinate space of the FVector */
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionTransform, meta=(DisplayName = "Destination", ShowAsInputPin = "Advanced"))
-	TEnumAsByte<enum EMaterialVectorCoordTransform> TransformType;
+	TEnumAsByte<enum EMaterialVectorCoordTransform> TransformType = TRANSFORM_World;
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 #endif

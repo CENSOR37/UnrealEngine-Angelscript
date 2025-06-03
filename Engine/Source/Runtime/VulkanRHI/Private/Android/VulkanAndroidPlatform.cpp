@@ -12,6 +12,7 @@
 #include "Android/AndroidPlatformMisc.h"
 #include "Android/AndroidJavaEnv.h"
 #include "Android/AndroidJNI.h"
+#include "Android/AndroidPlatformMisc.h"
 #include "Misc/ConfigCacheIni.h"
 #include "GenericPlatform/GenericPlatformCrashContext.h"
 #include "../VulkanExtensions.h"
@@ -20,6 +21,7 @@
 #include "ProfilingDebugging/ScopedTimers.h"
 #include "Android/AndroidDynamicRHI.h"
 #include "PSOMetrics.h"
+#include "../VulkanContext.h"
 
 #if USE_ANDROID_VULKAN_SWAPPY
 #undef VK_NO_PROTOTYPES
@@ -32,9 +34,7 @@ namespace AndroidVulkan
 {
 	void VKSwappyPostWaitCallback(void*, int64_t cpu_time_ns, int64_t gpu_time_ns)
 	{
-		const double GPUTimeInSeconds = (double)gpu_time_ns / 1000000000.0;
-
-		GGPUFrameTime = GPUTimeInSeconds / FPlatformTime::GetSecondsPerCycle64();
+		GRHIGPUFrameTimeHistory.PushFrameCycles(1'000'000'000.0, gpu_time_ns);
 	}
 
 	void SetSwappyPostWaitCallback()
@@ -71,6 +71,17 @@ static TAutoConsoleVariable<int32> CVarVulkanSupportsBCTextureFormats(
 	TEXT("  1 = supported."),
 	ECVF_SetByDeviceProfile
 );
+#if PLATFORM_ANDROID_X64 	
+
+static TAutoConsoleVariable<int32> CVarVulkanHasUnifiedMemory(
+	TEXT("android.Vulkan.HasUnifiedMemory"),
+	1,
+	TEXT("Whether or not device has unified memory\n")
+	TEXT("  0 = doesn't have\n")
+	TEXT("  1 = has."),
+	ECVF_SetByDeviceProfile
+);
+#endif
 
 // Vulkan function pointers
 #define DEFINE_VK_ENTRYPOINTS(Type,Func) Type VulkanDynamicAPI::Func = NULL;
@@ -101,6 +112,7 @@ TArray<TArray<ANSICHAR>> FVulkanAndroidPlatform::DebugVulkanInstanceLayers;
 TArray<TArray<ANSICHAR>> FVulkanAndroidPlatform::SwappyRequiredExtensions;
 int32 FVulkanAndroidPlatform::AFBCWorkaroundOption = 0;
 int32 FVulkanAndroidPlatform::ASTCWorkaroundOption = 0;
+bool FVulkanAndroidPlatform::bRequiresDepthStencilFullWrite = false;
 
 #define CHECK_VK_ENTRYPOINTS(Type,Func) if (VulkanDynamicAPI::Func == NULL) { bFoundAllEntryPoints = false; UE_LOG(LogRHI, Warning, TEXT("Failed to find entry point for %s"), TEXT(#Func)); }
 
@@ -415,15 +427,14 @@ bool FVulkanAndroidPlatform::SupportsBCTextureFormats()
 	return (CVarVulkanSupportsBCTextureFormats.GetValueOnAnyThread() == 1);
 }
 
-void FVulkanAndroidPlatform::CreateSurface(void* WindowHandle, VkInstance Instance, VkSurfaceKHR* OutSurface)
+void FVulkanAndroidPlatform::CreateSurface(FVulkanPlatformWindowContext& WindowContext, VkInstance Instance, VkSurfaceKHR* OutSurface)
 {
-	// don't use cached window handle coming from VulkanViewport, as it could be gone by now
-	WindowHandle = GetHardwareWindowHandle();
+	ANativeWindow* Handle = FAndroidMisc::UseNewWindowBehavior() ? WindowContext.GetANativeWindow() : (ANativeWindow*)GetHardwareWindowHandle();
+	check(Handle);
 
 	VkAndroidSurfaceCreateInfoKHR SurfaceCreateInfo;
 	ZeroVulkanStruct(SurfaceCreateInfo, VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR);
-	SurfaceCreateInfo.window = (ANativeWindow*)WindowHandle;
-
+	SurfaceCreateInfo.window = Handle;
 	VERIFYVULKANRESULT(VulkanDynamicAPI::vkCreateAndroidSurfaceKHR(Instance, &SurfaceCreateInfo, VULKAN_CPU_ALLOCATOR, OutSurface));
 }
 
@@ -433,7 +444,11 @@ void FVulkanAndroidPlatform::GetInstanceExtensions(FVulkanInstanceExtensionArray
 	OutExtensions.Add(MakeUnique<FVulkanInstanceExtension>(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VULKAN_EXTENSION_NOT_PROMOTED));
 
 	// VK_GOOGLE_display_timing (as instance extension?)
-	OutExtensions.Add(MakeUnique<FVulkanInstanceExtension>(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VULKAN_EXTENSION_NOT_PROMOTED));
+	if (FAndroidPlatformRHIFramePacer::CVarAllowFrameTimestamps.GetValueOnAnyThread() != 0)
+	{
+		OutExtensions.Add(
+			MakeUnique<FVulkanInstanceExtension>(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VULKAN_EXTENSION_NOT_PROMOTED));
+	}
 }
 
 void FVulkanAndroidPlatform::GetInstanceLayers(TArray<const ANSICHAR*>& OutLayers)
@@ -473,7 +488,11 @@ static FAutoConsoleVariableRef CVarVulkanUseASTCDecodeMode(
 void FVulkanAndroidPlatform::GetDeviceExtensions(FVulkanDevice* Device, FVulkanDeviceExtensionArray& OutExtensions)
 {
 	OutExtensions.Add(MakeUnique<FVulkanDeviceExtension>(Device, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VULKAN_EXTENSION_NOT_PROMOTED));
-	OutExtensions.Add(MakeUnique<FVulkanDeviceExtension>(Device, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VULKAN_EXTENSION_NOT_PROMOTED));
+	if (FAndroidPlatformRHIFramePacer::CVarAllowFrameTimestamps.GetValueOnAnyThread() != 0)
+	{
+		OutExtensions.Add(MakeUnique<FVulkanDeviceExtension>(
+			Device, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED, VULKAN_EXTENSION_NOT_PROMOTED));
+	}
 	if (GVulkanUseASTCDecodeMode)
 	{
 		OutExtensions.Add(MakeUnique<FVulkanDeviceExtension>(Device, VK_EXT_ASTC_DECODE_MODE_EXTENSION_NAME, VULKAN_SUPPORTS_ASTC_DECODE_MODE, VULKAN_EXTENSION_NOT_PROMOTED, DEVICE_EXT_FLAG_SETTER(HasEXTASTCDecodeMode)));
@@ -625,19 +644,228 @@ bool FVulkanAndroidPlatform::SupportsDynamicResolution()
 #endif
 }
 
+extern bool IsInAndroidEventThread();
+
+namespace AndroidVulkan
+{
+	static void OnLostWindow(TOptional<FAndroidWindow::FNativeAccessor> WindowContainer)
+	{
+		check(IsInAndroidEventThread());
+		check(FAndroidMisc::UseNewWindowBehavior());
+		UE_LOG(LogVulkanRHI, Log, TEXT("OnLostWindow: Event thread"));
+		FVulkanPlatformWindowContext WindowContext(MoveTemp(WindowContainer));
+		FGraphEventRef OnComplete = FGraphEvent::CreateGraphEvent();
+
+		ENQUEUE_RENDER_COMMAND(OnAndroidLostWindow)([OnComplete, &WindowContext](FRHICommandListImmediate& RHICmdList) mutable
+		{
+				UE_LOG(LogVulkanRHI, Log, TEXT("OnLostWindow: RT"));
+				RHICmdList.EnqueueLambda([&WindowContext](FRHICommandListImmediate& ExecutingCmdList) mutable
+					{
+						check(IsInRHIThread() || IsRunningRHIInSeparateThread());
+						UE_LOG(LogVulkanRHI, Log, TEXT("OnLostWindow: RHI"));
+
+						// cannot just throw out this command buffer (needs to be submitted or other checks fail)
+						FVulkanCommandListContext& Context = FVulkanCommandListContext::Get(ExecutingCmdList);
+						Context.FlushCommands(EVulkanFlushFlags::WaitForSubmission);
+
+						bool bFound = false;
+						TArray<FVulkanViewport*> Viewports = GVulkanRHI->GetViewports();
+						for (FVulkanViewport* Viewport : Viewports)
+						{
+							if (Viewport->GetWindowHandle() == WindowContext.GetWindowHandle())
+							{
+								UE_LOG(LogVulkanRHI, Log, TEXT("OnLostWindow: Destroying viewport swapchain (window %p -> null)"), WindowContext.GetANativeWindow() );
+								Viewport->DestroySwapchain(nullptr);
+								UE_LOG(LogVulkanRHI, Log, TEXT("OnLostWindow: Destroying viewport swapchain done."));
+								bFound = true;
+								break;
+							}
+						}
+						check(bFound);
+						UE_LOG(LogVulkanRHI, Log, TEXT("OnLostWindow: RHI done"));
+					});
+
+				// Swapchain creation pushes some commands - flush the command buffers now to begin with a fresh state
+				RHICmdList.RHIThreadFence(true);
+				RHICmdList.SubmitAndBlockUntilGPUIdle();
+
+				UE_LOG(LogVulkanRHI, Log, TEXT("OnLostWindow:RT done"));
+				OnComplete->DispatchSubsequents();
+			});
+
+		UE_LOG(LogVulkanRHI, Log, TEXT("OnLostWindow: wait RT"));
+		OnComplete->Wait();
+		UE_LOG(LogVulkanRHI, Log, TEXT("OnLostWindow: done"));
+	}
+
+	static void OnFoundWindow(TOptional<FAndroidWindow::FNativeAccessor> WindowContainer)
+	{
+		check(IsInAndroidEventThread());
+		check(FAndroidMisc::UseNewWindowBehavior());
+
+		FVulkanPlatformWindowContext WindowContext(MoveTemp(WindowContainer));
+
+		UE_LOG(LogVulkanRHI, Log, TEXT("OnFoundWindow:"));
+		FGraphEventRef OnComplete = FGraphEvent::CreateGraphEvent();
+		ENQUEUE_RENDER_COMMAND(OnAndroidFoundWindow)([OnComplete, &WindowContext](FRHICommandListImmediate& RHICmdList) mutable
+			{
+				UE_LOG(LogVulkanRHI, Log, TEXT("OnFoundWindow: RT"));
+				RHICmdList.EnqueueLambda([&WindowContext](FRHICommandListImmediate& ExecutingCmdList) mutable
+					{
+						check(IsInRHIThread() || IsRunningRHIInSeparateThread());
+						UE_LOG(LogVulkanRHI, Log, TEXT("OnFoundWindow: RHI"));
+
+						FVulkanDevice* Device = FVulkanDynamicRHI::Get().GetDevice();
+
+						// cannot just throw out this command buffer (needs to be submitted or other checks fail)
+						FVulkanCommandListContext& Context = FVulkanCommandListContext::Get(ExecutingCmdList);
+						Context.FlushCommands(EVulkanFlushFlags::WaitForSubmission);
+
+						bool bFound = false;
+						TArray<FVulkanViewport*> Viewports = GVulkanRHI->GetViewports();
+						for (FVulkanViewport* Viewport : Viewports)
+						{
+							if (Viewport->GetWindowHandle() == WindowContext.GetWindowHandle())
+							{
+								UE_LOG(LogVulkanRHI, Log, TEXT("OnFoundWindow: RHI RecreateSwapchain (window %p)"), WindowContext.GetANativeWindow());
+								Viewport->RecreateSwapchain(Context, WindowContext);
+								UE_LOG(LogVulkanRHI, Log, TEXT("OnFoundWindow: RHI RecreateSwapchain done (window %p)"), WindowContext.GetANativeWindow());
+								bFound = true;
+								break;
+							}
+						}
+						check(bFound);
+						UE_LOG(LogVulkanRHI, Log, TEXT("OnFoundWindow: RHI done"));
+					});
+				// Swapchain creation pushes some commands - flush the command buffers now to begin with a fresh state
+				RHICmdList.RHIThreadFence(true);
+				RHICmdList.SubmitAndBlockUntilGPUIdle();
+				UE_LOG(LogVulkanRHI, Log, TEXT("OnFoundWindow: RT done"));
+				OnComplete->DispatchSubsequents();
+			});
+		UE_LOG(LogVulkanRHI, Log, TEXT("OnFoundWindow: wait RT"));
+		OnComplete->Wait();
+		UE_LOG(LogVulkanRHI, Log, TEXT("OnFoundWindow: done"));
+	}
+}
+
+
+// Old window behavior window recreate function.
+// Moved to platform specific code from VulkanRHI.cpp.
+void FVulkanAndroidPlatform::RecreateSwapChain(void* NewNativeWindow)
+{
+	check(!FAndroidMisc::UseNewWindowBehavior());
+
+	if (NewNativeWindow)
+	{
+		if (IsInGameThread())
+		{
+			FlushRenderingCommands();
+		}
+
+		TArray<FVulkanViewport*> Viewports = FVulkanDynamicRHI::Get().GetViewports();
+		ENQUEUE_RENDER_COMMAND(VulkanRecreateSwapChain)(
+			[Viewports = MoveTemp(Viewports), NewNativeWindow](FRHICommandListImmediate& RHICmdList) mutable
+		{
+			UE_LOG(LogVulkanRHI, Log, TEXT("Recreate swapchain ... "));
+			RHICmdList.EnqueueLambda(TEXT("RecreateSwapchain"), [Viewports = MoveTemp(Viewports), NewNativeWindow](FRHICommandListImmediate& ExecutingCmdList)
+			{
+				for (FVulkanViewport* Viewport : Viewports)
+				{
+					FVulkanPlatformWindowContext WindowContext(NewNativeWindow);
+					Viewport->RecreateSwapchain(FVulkanCommandListContext::Get(ExecutingCmdList), WindowContext);
+				}
+			});
+
+			RHICmdList.SubmitAndBlockUntilGPUIdle();
+		});
+
+		if (IsInGameThread())
+		{
+			FlushRenderingCommands();
+		}
+	}
+}
+
+// Old window behavior window destroy function.
+// Moved to platform specific code from VulkanRHI.cpp.
+void FVulkanAndroidPlatform::DestroySwapChain()
+{
+	check(!FAndroidMisc::UseNewWindowBehavior());
+
+	if (IsInGameThread())
+	{
+		FlushRenderingCommands();
+	}
+
+	TArray<FVulkanViewport*> Viewports = FVulkanDynamicRHI::Get().GetViewports();
+	ENQUEUE_RENDER_COMMAND(VulkanDestroySwapChain)(
+		[Viewports = MoveTemp(Viewports)](FRHICommandListImmediate& RHICmdList) mutable
+		{
+			UE_LOG(LogVulkanRHI, Log, TEXT("Destroy swapchain ... "));
+
+			RHICmdList.EnqueueLambda(TEXT("FVulkanDynamicRHI::DestroySwapChain"), [Viewports = MoveTemp(Viewports)](FRHICommandListBase& ExecutingCmdList)
+				{
+					for (FVulkanViewport* Viewport : Viewports)
+					{
+						Viewport->DestroySwapchain(nullptr);
+					}
+				});
+			RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+		});
+
+	if (IsInGameThread())
+	{
+		FlushRenderingCommands();
+	}
+}
+
+
 void FVulkanAndroidPlatform::OverridePlatformHandlers(bool bInit)
 {
 	if (bInit)
 	{
-		FPlatformMisc::SetOnReInitWindowCallback(FVulkanDynamicRHI::RecreateSwapChain);
-		FPlatformMisc::SetOnReleaseWindowCallback(FVulkanDynamicRHI::DestroySwapChain);
+		if (FAndroidMisc::UseNewWindowBehavior())
+		{
+			UE::FAndroidPlatformDynamicRHI::SetRHIOnReleaseWindowCallback(AndroidVulkan::OnLostWindow);
+			UE::FAndroidPlatformDynamicRHI::SetRHIOnReInitWindowCallback(AndroidVulkan::OnFoundWindow);
+		}
+		else
+		{
+			FPlatformMisc::SetOnReInitWindowCallback(FVulkanAndroidPlatform::RecreateSwapChain);
+			FPlatformMisc::SetOnReleaseWindowCallback(FVulkanAndroidPlatform::DestroySwapChain);
+		}
 		FPlatformMisc::SetOnPauseCallback(FVulkanDynamicRHI::SavePipelineCache);
 	}
 	else
 	{
 		FPlatformMisc::SetOnReInitWindowCallback(nullptr);
 		FPlatformMisc::SetOnReleaseWindowCallback(nullptr);
+		UE::FAndroidPlatformDynamicRHI::SetRHIOnReleaseWindowCallback(nullptr);
+		UE::FAndroidPlatformDynamicRHI::SetRHIOnReInitWindowCallback(nullptr);
+
 		FPlatformMisc::SetOnPauseCallback(nullptr);
+	}
+}
+#if PLATFORM_ANDROID_X64
+
+bool FVulkanAndroidPlatform::HasUnifiedMemory()
+{
+	return CVarVulkanHasUnifiedMemory.GetValueOnAnyThread();
+}
+#endif
+
+void FVulkanAndroidPlatform::SetupRequiresDepthStencilFullWriteWorkaround(const FVulkanDevice& Device)
+{
+	bRequiresDepthStencilFullWrite = false;
+	if (Device.GetVendorId() == EGpuVendorId::Arm)
+	{
+		const uint32_t DriverVersion = Device.GetDeviceProperties().driverVersion;
+		if (DriverVersion >= VK_MAKE_API_VERSION(0, 16, 0, 0) && DriverVersion < VK_MAKE_API_VERSION(0, 24, 0, 0))
+		{
+			bRequiresDepthStencilFullWrite = true;
+			UE_LOG(LogRHI, Display, TEXT("Enabling workaround that changes partial depth/stencil attachment stores into full depth/stencil stores."));
+		}
 	}
 }
 
@@ -704,7 +932,7 @@ VkResult FVulkanAndroidPlatform::Present(VkQueue Queue, VkPresentInfoKHR& Presen
 	}
 }
 
-VkResult FVulkanAndroidPlatform::CreateSwapchainKHR(void* WindowHandle, VkPhysicalDevice PhysicalDevice, VkDevice Device, const VkSwapchainCreateInfoKHR* CreateInfo, const VkAllocationCallbacks* Allocator, VkSwapchainKHR* Swapchain)
+VkResult FVulkanAndroidPlatform::CreateSwapchainKHR(FVulkanPlatformWindowContext& WindowContext, VkPhysicalDevice PhysicalDevice, VkDevice Device, const VkSwapchainCreateInfoKHR* CreateInfo, const VkAllocationCallbacks* Allocator, VkSwapchainKHR* Swapchain)
 {
 	VkResult Result = VulkanRHI::vkCreateSwapchainKHR(Device, CreateInfo, Allocator, Swapchain);
 
@@ -716,13 +944,12 @@ VkResult FVulkanAndroidPlatform::CreateSwapchainKHR(void* WindowHandle, VkPhysic
 			JNIEnv* Env = FAndroidApplication::GetJavaEnv();
 			if (ensure(Env))
 			{
-				// don't use cached window handle coming from VulkanViewport, as it could be gone by now
-				WindowHandle = GetHardwareWindowHandle();
+				ANativeWindow* WindowHandle = FAndroidMisc::UseNewWindowBehavior() ? WindowContext.GetANativeWindow() : (ANativeWindow*)GetHardwareWindowHandle();
 				check(WindowHandle);
 								
 				uint64_t RefreshDuration; // in nanoseconds
 				SwappyVk_initAndGetRefreshCycleDuration(Env, FJavaWrapper::GameActivityThis, PhysicalDevice, Device, *Swapchain, &RefreshDuration);
-				SwappyVk_setWindow(Device, *Swapchain, (ANativeWindow*)WindowHandle);	
+				SwappyVk_setWindow(Device, *Swapchain, WindowHandle);	
 				SwappyVk_setAutoSwapInterval(false);
 				AndroidVulkan::SetSwappyPostWaitCallback();
 				UE_LOG(LogVulkanRHI, Log, TEXT("SwappyVk_initAndGetRefreshCycleDuration: %ull"), RefreshDuration);
@@ -1732,6 +1959,7 @@ bool FAndroidVulkanFramePacer::SupportsFramePace(int32 QueryFramePace)
 void FVulkanAndroidPlatform::PostInitGPU(const FVulkanDevice& InDevice)
 {
 	SetupImageMemoryRequirementWorkaround(InDevice);
+	SetupRequiresDepthStencilFullWriteWorkaround(InDevice);
 
 	// start external compilers if precaching is specified.	
 	static const auto CVarChunkedPSOCache = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Vulkan.UseChunkedPSOCache"));
@@ -1899,7 +2127,7 @@ FString FVulkanAndroidPlatform::GetVulkanProfileNameForFeatureLevel(ERHIFeatureL
 	return ProfileName;
 } 
 
-void FVulkanAndroidPlatform::WriteCrashMarker(const FOptionalVulkanDeviceExtensions& OptionalExtensions, FVulkanCmdBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding)
+void FVulkanAndroidPlatform::WriteCrashMarker(const FOptionalVulkanDeviceExtensions& OptionalExtensions, FVulkanCommandBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding)
 {
 	ensure(Entries.Num() <= GMaxCrashBufferEntries);
 

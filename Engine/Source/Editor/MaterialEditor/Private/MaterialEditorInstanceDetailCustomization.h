@@ -32,7 +32,6 @@ public:
 	/** Constructor */
 	FMaterialInstanceParameterDetails(UMaterialEditorInstanceConstant* MaterialInstance, SMaterialLayersFunctionsInstanceWrapper* MaterialLayersFunctionsInstance, FGetShowHiddenParameters InShowHiddenDelegate);
 
-	void CollectStackItemsRecursively(TSharedPtr<FSortedParamData> Item, TArray<TSharedPtr<FSortedParamData>>& OutGroupsContainer);
 	/** IDetailCustomization interface */
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailLayout) override;
 
@@ -78,6 +77,9 @@ private:
 
 	/** Returns true if the Subsurface Profile options should be displayed */
 	EVisibility ShouldShowSubsurfaceProfile() const;
+
+	/** Returns true if the Specular Profile options should be displayed */
+	EVisibility ShouldShowSpecularProfile() const;
 
 	//Functions supporting copy/paste of entire parameter groups.
 
@@ -135,6 +137,7 @@ private:
 	DECLARE_OVERRIDE_MEMBER_FUNCS(DisplacementFadeRange)
 	DECLARE_OVERRIDE_MEMBER_FUNCS(MaxWorldPositionOffsetDisplacement)
 	DECLARE_OVERRIDE_MEMBER_FUNCS(CastDynamicShadowAsMasked)
+	DECLARE_OVERRIDE_MEMBER_FUNCS(CompatibleWithLumenCardSharing)
 	
 #undef DECLARE_OVERRIDE_MEMBER_FUNCS
 

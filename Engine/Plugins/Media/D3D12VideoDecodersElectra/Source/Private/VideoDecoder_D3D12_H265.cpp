@@ -2,6 +2,7 @@
 
 #include "VideoDecoder_D3D12_H265.h"
 #include "D3D12VideoDecodersElectraModule.h"
+#include "Utils/MPEG/ElectraBitstreamProcessor_H265.h"
 
 
 namespace ElectraVideoDecodersD3D12Video
@@ -69,6 +70,13 @@ IElectraDecoder::ECSDCompatibility FD3D12VideoDecoder_H265::IsCompatibleWith(con
 TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> FD3D12VideoDecoder_H265::GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions)
 {
 	return nullptr;
+}
+
+TSharedPtr<IElectraDecoderBitstreamProcessor, ESPMode::ThreadSafe> FD3D12VideoDecoder_H265::CreateBitstreamProcessor()
+{
+	TMap<FString, FVariant> DecoderFeatures;
+	GetFeatures(DecoderFeatures);
+	return FElectraDecoderBitstreamProcessorH265::Create(DecoderFeatures, InitialCreationOptions);
 }
 
 
@@ -770,6 +778,9 @@ IElectraDecoder::EDecoderError FD3D12VideoDecoder_H265::DecodeSlicesH265(const F
 
 	InDec->Width = Align(InSequenceParameterSet.GetWidth(), GetFrameAlignment());
 	InDec->Height = Align(InSequenceParameterSet.GetHeight(), GetFrameAlignment());
+	// Adjust the cropping values to the right and bottom to include the required alignment we had to add.
+	InDec->Crop.Right += InDec->Width - InSequenceParameterSet.GetWidth();
+	InDec->Crop.Bottom += InDec->Height - InSequenceParameterSet.GetHeight();
 	InDec->ImageWidth = InDec->Width - InDec->Crop.Left - InDec->Crop.Right;
 	InDec->ImageHeight = InDec->Height - InDec->Crop.Top - InDec->Crop.Bottom;
 	//InDec->Pitch = InDec->ImageWidth;

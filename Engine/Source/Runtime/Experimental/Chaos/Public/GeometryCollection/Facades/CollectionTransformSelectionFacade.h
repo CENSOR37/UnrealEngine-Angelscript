@@ -93,11 +93,11 @@ namespace GeometryCollection::Facades
 		CHAOS_API TArray<int32> SelectRandom(bool bDeterministic, float RandomSeed, float RandomThresholdVal) const;
 
 		/**  */
-		bool CanSelectLeaf() const { return ParentAttribute.IsValid() && LevelAttribute.IsValid() && SimulationTypeAttribute.IsValid(); }
+		bool CanSelectLeaf() const { return SimulationTypeAttribute.IsValid(); }
 		CHAOS_API TArray<int32> SelectLeaf() const;
 
 		/**  */
-		bool CanSelectCluster() const { return ParentAttribute.IsValid() && LevelAttribute.IsValid() && SimulationTypeAttribute.IsValid(); }
+		bool CanSelectCluster() const { return SimulationTypeAttribute.IsValid(); }
 		CHAOS_API TArray<int32> SelectCluster() const;
 
 		/**  */
@@ -212,6 +212,36 @@ namespace GeometryCollection::Facades
 		* Convert a TransformSelection to a VertexSelection 
 		*/
 		CHAOS_API TArray<int32> ConvertTransformSelectionToVertexSelection(const TArray<int32>& InTransformSelection) const;
+
+		/**
+		* Convert a TransformSelection to a GeometrySelection
+		*/
+		CHAOS_API TArray<int32> ConvertTransformSelectionToGeometrySelection(const TArray<int32>& InTransformSelection) const;
+
+		/**
+		* Convert a GeometrySelection to a TransformSelection
+		*/
+		CHAOS_API TArray<int32> ConvertGeometrySelectionToTransformSelection(const TArray<int32>& InGeometrySelection) const;
+
+		/**
+		* Convert a GeometrySelection to a FaceSelection
+		*/
+		CHAOS_API TArray<int32> ConvertGeometrySelectionToFaceSelection(const TArray<int32>& InGeometrySelection) const;
+
+		/**
+		* Convert a GeometrySelection to a VartexSelection
+		*/
+		CHAOS_API TArray<int32> ConvertGeometrySelectionToVertexSelection(const TArray<int32>& InGeometrySelection) const;
+
+		/**
+		* Convert a FaceSelection to a GeometrySelection
+		*/
+		CHAOS_API TArray<int32> ConvertFaceSelectionToGeometrySelection(const TArray<int32>& InFaceSelection, bool bAllElementsMustBeSelected) const;
+
+		/**
+		* Convert a VertexSelection to a GeometrySelection
+		*/
+		CHAOS_API TArray<int32> ConvertVertexSelectionToGeometrySelection(const TArray<int32>& InVertexSelection, bool bAllElementsMustBeSelected) const;
 
 
 	private:

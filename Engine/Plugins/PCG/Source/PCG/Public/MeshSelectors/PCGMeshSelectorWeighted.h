@@ -7,6 +7,8 @@
 
 #include "PCGMeshSelectorWeighted.generated.h"
 
+#define UE_API PCG_API
+
 namespace PCGMeshSelectorWeighted
 {
 	// Returns variation matching the overrides & the reverse culling flag
@@ -15,19 +17,19 @@ namespace PCGMeshSelectorWeighted
 		bool bUseMaterialOverrides,
 		const TArray<TSoftObjectPtr<UMaterialInterface>>& InMaterialOverrides,
 		bool bInIsLocalToWorldDeterminantNegative,
-		const UPCGPointData* InPointData);
+		const UPCGBasePointData* InPointData);
 }
 
 USTRUCT(BlueprintType)
-struct PCG_API FPCGMeshSelectorWeightedEntry
+struct FPCGMeshSelectorWeightedEntry
 {
 	GENERATED_BODY()
 
 	FPCGMeshSelectorWeightedEntry() = default;
-	FPCGMeshSelectorWeightedEntry(TSoftObjectPtr<UStaticMesh> InMesh, int InWeight);
+	UE_API FPCGMeshSelectorWeightedEntry(TSoftObjectPtr<UStaticMesh> InMesh, int InWeight);
 
 #if WITH_EDITOR
-	void ApplyDeprecation();
+	UE_API void ApplyDeprecation();
 #endif // WITH_EDITOR
 
 	UPROPERTY(EditAnywhere, Category = Settings)
@@ -74,12 +76,12 @@ class UPCGMeshSelectorWeighted : public UPCGMeshSelectorBase
 	GENERATED_BODY()
 
 public:
-	virtual bool SelectInstances(
+	virtual bool SelectMeshInstances(
 		FPCGStaticMeshSpawnerContext& Context,
 		const UPCGStaticMeshSpawnerSettings* Settings, 
-		const UPCGPointData* InPointData,
+		const UPCGBasePointData* InPointData,
 		TArray<FPCGMeshInstanceList>& OutMeshInstances,
-		UPCGPointData* OutPointData) const override;
+		UPCGBasePointData* OutPointData) const override;
 
 	// ~Begin UObject interface
 	virtual void PostLoad() override;
@@ -103,3 +105,5 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, DisplayName = "By Attribute Material Overrides", Category = MeshSelector, meta = (EditCondition = "bUseAttributeMaterialOverrides"))
 	TArray<FName> MaterialOverrideAttributes;
 };
+
+#undef UE_API

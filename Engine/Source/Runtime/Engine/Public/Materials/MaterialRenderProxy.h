@@ -116,16 +116,10 @@ public:
 	 */
 	ENGINE_API void EvaluateUniformExpressions(FRHICommandListBase& RHICmdList, FUniformExpressionCache& OutUniformExpressionCache, const FMaterialRenderContext& Context, FUniformExpressionCacheAsyncUpdater* Updater = nullptr) const;
 
-	UE_DEPRECATED(5.4, "EvaluateUniformExpressions requires an RHI command list.")
-	ENGINE_API void EvaluateUniformExpressions(FUniformExpressionCache& OutUniformExpressionCache, const FMaterialRenderContext& Context, FUniformExpressionCacheAsyncUpdater* Updater = nullptr) const;
-
 	/**
 	 * Caches uniform expressions for efficient runtime evaluation.
 	 */
 	ENGINE_API void CacheUniformExpressions(FRHICommandListBase& RHICmdList, bool bRecreateUniformBuffer);
-
-	UE_DEPRECATED(5.4, "CacheUniformExpressions now requires a command list.")
-	ENGINE_API void CacheUniformExpressions(bool bRecreateUniformBuffer);
 
 	/** Cancels an in-flight cache operation. */
 	ENGINE_API void CancelCacheUniformExpressions();
@@ -195,6 +189,11 @@ public:
 		return MarkedForGarbageCollection != 0;
 	}
 
+	void MarkTransient()
+	{
+		bMarkedTransient = 1;
+	}
+
 	// FRenderResource interface.
 	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 	ENGINE_API virtual void ReleaseRHI() override;
@@ -213,7 +212,7 @@ public:
 	}
 #endif
 
-	// Subsurface profile.
+	// Subsurface profile
 	// When Substrate is enabled, this is ONLY used as an override for Subsurface Profile on material instance (override all Subsurface Profiles at once for now)
 	void SetSubsurfaceProfileRT(const USubsurfaceProfile* Ptr) { SubsurfaceProfileRT = Ptr; }
 	const USubsurfaceProfile* GetSubsurfaceProfileRT() const { return SubsurfaceProfileRT; }
@@ -227,6 +226,9 @@ public:
 	void AddSpecularProfileRT(const USpecularProfile* Ptr) { SpecularProfilesRT.Add(Ptr); }
 	const USpecularProfile* GetSpecularProfileRT(uint32 Index) const { check(Index<uint32(SpecularProfilesRT.Num())); return SpecularProfilesRT[Index]; }
 	const uint32 NumSpecularProfileRT() const { return SpecularProfilesRT.Num(); }
+	// Specular profiles override
+	void SetSpecularProfileOverrideRT(const USpecularProfile* Ptr) { SpecularProfileOverrideRT = Ptr; }
+	const USpecularProfile* GetSpecularProfileOverrideRT() const { return SpecularProfileOverrideRT; }
 
 	// Neural profiles
 	void SetNeuralProfileRT(const UNeuralProfile* Ptr) { NeuralProfileRT = Ptr; }
@@ -252,6 +254,7 @@ private:
 	const USubsurfaceProfile* SubsurfaceProfileRT;	// Overrides all SubsurfaceProfilesRT when set, used when set from material instance to respect the legacy workflow
 	TArray<const USubsurfaceProfile*> SubsurfaceProfilesRT;
 	TArray<const USpecularProfile*> SpecularProfilesRT;
+	const USpecularProfile* SpecularProfileOverrideRT = nullptr;
 	const UNeuralProfile* NeuralProfileRT;
 	FString MaterialName;
 
@@ -262,8 +265,10 @@ private:
 	mutable uint8 MarkedForGarbageCollection : 1;
 	mutable uint8 DeletedFlag : 1;
 	mutable uint8 ReleaseResourceFlag : 1;
+	/** Set true if this is a transient, one frame object. */
+	uint8 bMarkedTransient : 1;
 	/** If any VT producer destroyed callbacks have been registered */
-	mutable uint8 HasVirtualTextureCallbacks : 1;
+	mutable uint8 bHasVirtualTextureCallbacks : 1;
 
 	/** Mutex for locking uniform expression invalidation / evaluation for this material. */
 	mutable UE::FMutex Mutex;

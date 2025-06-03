@@ -86,6 +86,10 @@ private:
 
 		// new location of the viewing target in the world space.
 		TOptional<FVector> NewWorldViewTarget;
+
+		// Store the best symmetric projection, which is used when the iterative method has not found a projection within the expected precision.
+		TOptional<TPair<double, FDisplayClusterWarpProjection>> BestSymmetricWarpProjection;
+		TOptional<FVector> BestWorldViewTarget;
 	};
 
 private:
@@ -118,8 +122,4 @@ private:
 	// This value is used to obtain the direction of view and to build the "projection plane".
 	// (The world space is used because each viewport can use its own origin.)
 	TOptional<FVector> OptOverrideWorldViewTarget;
-
-	// true if the geometry cache inside the WarpBlend api has been updated.
-	// This is used to optimize performance to avoid multiple updates when we call the WarpBlend api multiple times per frame.
-	bool bGeometryContextsUpdated = false;
 };

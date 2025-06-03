@@ -181,8 +181,8 @@ static TAutoConsoleVariable<float> CVarLumenTranslucencyVolumeRadianceCacheClipm
 
 static TAutoConsoleVariable<int32> CVarTranslucencyVolumeRadianceCacheNumProbesToTraceBudget(
 	TEXT("r.Lumen.TranslucencyVolume.RadianceCache.NumProbesToTraceBudget"),
-	200,
-	TEXT(""),
+	100,
+	TEXT("Number of radiance cache probes that can be updated per frame."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
@@ -363,6 +363,7 @@ FLumenTranslucencyLightingParameters GetLumenTranslucencyLightingParameters(
 
 	Parameters.RadianceCacheInterpolationParameters.RadianceProbeIndirectionTexture = OrDefault3dUintTextureIfNull(GraphBuilder, Parameters.RadianceCacheInterpolationParameters.RadianceProbeIndirectionTexture);
 	Parameters.RadianceCacheInterpolationParameters.RadianceCacheFinalRadianceAtlas = OrDefault2dTextureIfNull(GraphBuilder, Parameters.RadianceCacheInterpolationParameters.RadianceCacheFinalRadianceAtlas);
+	Parameters.RadianceCacheInterpolationParameters.RadianceCacheFinalSkyVisibilityAtlas = OrDefault2dTextureIfNull(GraphBuilder, Parameters.RadianceCacheInterpolationParameters.RadianceCacheFinalSkyVisibilityAtlas);
 	Parameters.RadianceCacheInterpolationParameters.RadianceCacheFinalIrradianceAtlas = OrDefault2dTextureIfNull(GraphBuilder, Parameters.RadianceCacheInterpolationParameters.RadianceCacheFinalIrradianceAtlas);
 	Parameters.RadianceCacheInterpolationParameters.RadianceCacheProbeOcclusionAtlas = OrDefault2dTextureIfNull(GraphBuilder, Parameters.RadianceCacheInterpolationParameters.RadianceCacheProbeOcclusionAtlas);
 	Parameters.RadianceCacheInterpolationParameters.RadianceCacheDepthAtlas = OrDefault2dTextureIfNull(GraphBuilder, Parameters.RadianceCacheInterpolationParameters.RadianceCacheDepthAtlas);
@@ -580,7 +581,7 @@ class FTranslucencyVolumeIntegrateCS : public FGlobalShader
 
 IMPLEMENT_GLOBAL_SHADER(FTranslucencyVolumeIntegrateCS, "/Engine/Private/Lumen/LumenTranslucencyVolumeLighting.usf", "TranslucencyVolumeIntegrateCS", SF_Compute);
 
-FLumenTranslucencyLightingVolumeParameters GetTranslucencyLightingVolumeParameters(const FViewInfo& View)
+static FLumenTranslucencyLightingVolumeParameters GetTranslucencyLightingVolumeParameters(FRDGBuilder& GraphBuilder, const FViewInfo& View)
 {
 	const int32 TranslucencyFroxelGridPixelSize = FMath::Max(1, CVarTranslucencyFroxelGridPixelSize.GetValueOnRenderThread());
 	const FIntPoint GridSizeXY = FIntPoint::DivideAndRoundUp(View.ViewRect.Size(), TranslucencyFroxelGridPixelSize);
@@ -608,11 +609,8 @@ FLumenTranslucencyLightingVolumeParameters GetTranslucencyLightingVolumeParamete
 		
 	Parameters.TranslucencyVolumeTracingOctahedronResolution = CVarTranslucencyVolumeTracingOctahedronResolution.GetValueOnRenderThread();
 	
-	Parameters.FurthestHZBTexture = View.HZB;
 	Parameters.HZBMipLevel = FMath::Max<float>((int32)FMath::FloorLog2(TranslucencyFroxelGridPixelSize) - 1, 0.0f);
-	Parameters.ViewportUVToHZBBufferUV = FVector2f(
-		float(View.ViewRect.Width()) / float(2 * View.HZBMipmap0Size.X),
-		float(View.ViewRect.Height()) / float(2 * View.HZBMipmap0Size.Y));
+	Parameters.HZBParameters = GetHZBParameters(GraphBuilder, View, EHZBType::FurthestHZB);
 
 	return Parameters;
 }
@@ -694,7 +692,7 @@ LumenRadianceCache::FUpdateInputs FDeferredShadingSceneRenderer::GetLumenTranslu
 	const FLumenSceneFrameTemporaries& FrameTemporaries,
 	ERDGPassFlags ComputePassFlags)
 {
-	const FLumenTranslucencyLightingVolumeParameters VolumeParameters = GetTranslucencyLightingVolumeParameters(View);
+	const FLumenTranslucencyLightingVolumeParameters VolumeParameters = GetTranslucencyLightingVolumeParameters(GraphBuilder, View);
 	const LumenRadianceCache::FRadianceCacheInputs RadianceCacheInputs = LumenTranslucencyVolumeRadianceCache::SetupRadianceCacheInputs(View);
 
 	FRadianceCacheConfiguration Configuration;
@@ -778,7 +776,7 @@ void FDeferredShadingSceneRenderer::ComputeLumenTranslucencyGIVolume(
 			FLumenCardTracingParameters TracingParameters;
 			GetLumenCardTracingParameters(GraphBuilder, View, *Scene->GetLumenSceneData(View), FrameTemporaries, /*bSurfaceCacheFeedback*/ false, TracingParameters);
 
-			const FLumenTranslucencyLightingVolumeParameters VolumeParameters = GetTranslucencyLightingVolumeParameters(View);
+			const FLumenTranslucencyLightingVolumeParameters VolumeParameters = GetTranslucencyLightingVolumeParameters(GraphBuilder, View);
 			const FIntVector TranslucencyGridSize = VolumeParameters.TranslucencyGIGridSize;
 
 			FLumenTranslucencyLightingVolumeTraceSetupParameters TraceSetupParameters;

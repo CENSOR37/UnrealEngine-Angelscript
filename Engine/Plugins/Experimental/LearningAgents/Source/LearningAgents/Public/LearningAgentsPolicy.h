@@ -49,6 +49,10 @@ public:
 	/** Activation function to use on hidden layers of the policy network */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
 	ELearningAgentsActivationFunction ActivationFunction = ELearningAgentsActivationFunction::ELU;
+
+	/** If true, policy can be evaluated on multiple threads to speed up large agent counts. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents")
+	bool bUseParallelEvaluation = true;
 };
 
 /** A policy that maps from observations to actions. */
@@ -160,7 +164,8 @@ public:
 	void EvaluatePolicy();
 
 	/**
-	 * Decodes and samples action vectors using the Decoder network. This should be called after EvaluatePolicy and before PerformActions.
+	 * Decodes and samples action vectors using the Decoder network. This should be called after both MakeActionModifiers and EvaluatePolicy, but 
+	 * before PerformActions.
 	 * 
 	 * @param ActionNoiseScale		Scale of the action noise to use during sampling. Set this to zero to always sample the mean (expected) action.
 	 */

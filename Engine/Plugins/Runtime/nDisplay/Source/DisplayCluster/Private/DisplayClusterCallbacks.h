@@ -87,6 +87,11 @@ public:
 		return DisplayClusterFailoverNodeDownEvent;
 	}
 
+	virtual FDisplayClusterFailoverPrimaryNodeChanged& OnDisplayClusterFailoverPrimaryNodeChanged() override
+	{
+		return DisplayClusterFailoverPrimaryNodeChangedEvent;
+	}
+
 	virtual FDisplayClusterPostTonemapPass_RenderThread& OnDisplayClusterPostTonemapPass_RenderThread() override
 	{
 		return DisplayClusterPostTonemapPassEvent;
@@ -120,6 +125,16 @@ public:
 	virtual FDisplayClusterPostCrossGpuTransfer_RenderThread& OnDisplayClusterPostCrossGpuTransfer_RenderThread() override
 	{
 		return DisplayClusterPostCrossGpuTransferEvent;
+	}
+
+	virtual FDisplayClusterPassthroughMediaCapture_RenderThread& OnDisplayClusterPassthroughMediaCapture_RenderThread() override
+	{
+		return DisplayClusterPassthroughMediaCaptureEvent;
+	}
+
+	virtual FDisplayClusterPassthroughMediaInput_RenderThread& OnDisplayClusterPassthroughMediaInput_RenderThread() override
+	{
+		return DisplayClusterPassthroughMediaInputEvent;
 	}
 
 	virtual FDisplayClusterProcessLatency_RenderThread& OnDisplayClusterProcessLatency_RenderThread() override
@@ -166,6 +181,7 @@ private:
 	FDisplayClusterCustomPresentSetEvent     DisplayClusterCustomPresentSetEvent;
 	FDisplayClusterUpdateViewportMediaState  DisplayClusterUpdateViewportMediaStateEvent;
 	FDisplayClusterFailoverNodeDown          DisplayClusterFailoverNodeDownEvent;
+	FDisplayClusterFailoverPrimaryNodeChanged DisplayClusterFailoverPrimaryNodeChangedEvent;
 
 	FDisplayClusterPresentationPreSynchronization_RHIThread  DisplayClusterPresentationPreSynchronizationEvent;
 	FDisplayClusterPresentationPostSynchronization_RHIThread DisplayClusterPresentationPostSynchronizationEvent;
@@ -178,6 +194,8 @@ private:
 	FDisplayClusterPostWarp_RenderThread             DisplayClusterPostWarpEvent;
 	FDisplayClusterPostWarpViewport_RenderThread     DisplayClusterPostWarpViewportEvent;
 	FDisplayClusterPostCrossGpuTransfer_RenderThread DisplayClusterPostCrossGpuTransferEvent;
+	FDisplayClusterPassthroughMediaCapture_RenderThread DisplayClusterPassthroughMediaCaptureEvent;
+	FDisplayClusterPassthroughMediaInput_RenderThread   DisplayClusterPassthroughMediaInputEvent;
 	FDisplayClusterProcessLatency_RenderThread       FDisplayClusterProcessLatencyEvent;
 	FDisplayClusterPostFrameRender_RenderThread      DisplayClusterPostFrameRenderEvent;
 	FDisplayClusterPostBackbufferUpdate_RenderThread DisplayClusterPostBackbufferUpdateEvent;

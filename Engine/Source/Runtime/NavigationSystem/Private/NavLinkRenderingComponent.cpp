@@ -9,12 +9,14 @@
 #include "MaterialShared.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialRenderProxy.h"
+#include "MeshElementCollector.h"
 #include "Engine/CollisionProfile.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "AI/Navigation/NavLinkDefinition.h"
 #include "NavLinkRenderingProxy.h"
 #include "NavLinkHostInterface.h"
 #include "NavMesh/RecastNavMesh.h"
+#include "SceneView.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NavLinkRenderingComponent)
 

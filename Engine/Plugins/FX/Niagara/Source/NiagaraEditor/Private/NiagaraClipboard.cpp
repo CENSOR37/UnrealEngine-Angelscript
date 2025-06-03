@@ -66,7 +66,7 @@ const UNiagaraClipboardFunctionInput* UNiagaraClipboardFunctionInput::CreateLoca
 	return NewInput;
 }
 
-const UNiagaraClipboardFunctionInput* UNiagaraClipboardFunctionInput::CreateLinkedValue(UObject* InOuter, FName InInputName, FNiagaraTypeDefinition InInputType, TOptional<bool> bInEditConditionValue, FName InLinkedValue)
+const UNiagaraClipboardFunctionInput* UNiagaraClipboardFunctionInput::CreateLinkedValue(UObject* InOuter, FName InInputName, FNiagaraTypeDefinition InInputType, TOptional<bool> bInEditConditionValue, const FNiagaraVariableBase& InLinkedValue)
 {
 	UNiagaraClipboardFunctionInput* NewInput = MakeNewInput(InOuter, InInputName, InInputType, bInEditConditionValue, ENiagaraClipboardFunctionInputValueMode::Linked);
 	NewInput->Linked = InLinkedValue;
@@ -366,6 +366,16 @@ const UNiagaraClipboardContent* FNiagaraClipboard::GetClipboardContent() const
 		return ClipboardContentFactory.ClipboardContent;
 	}
 
+	if (ClipboardText.IsEmpty() == false)
+	{
+		// If the clipboard text wasn't a niagara clipboard object, it's likely been copied from elsewhere in the editor and may be 
+		// a valid portable value so we consturct an empty clipboard object and set the portable data.
+		UNiagaraClipboardContent* ClipboardContent = UNiagaraClipboardContent::Create();
+		FNiagaraClipboardPortableValue& PortableValue = ClipboardContent->PortableValues.AddDefaulted_GetRef();
+		PortableValue.ValueString = ClipboardText;
+		return ClipboardContent;
+	}
+
 	return nullptr;
 }
 
@@ -445,14 +455,7 @@ const UNiagaraClipboardFunctionInput* CreateLocalValue(UObject* InOuter, FName I
 
 FNiagaraTypeDefinition UNiagaraClipboardEditorScriptingUtilities::GetRegisteredTypeDefinitionByName(FName InTypeName)
 {
-	for (const FNiagaraTypeDefinition& RegisteredType : FNiagaraTypeRegistry::GetRegisteredTypes())
-	{
-		if (RegisteredType.GetFName() == InTypeName)
-		{
-			return RegisteredType;
-		}
-	}
-	return FNiagaraTypeDefinition();
+	return FNiagaraTypeRegistry::GetRegisteredTypeByName(InTypeName).Get(FNiagaraTypeDefinition());
 }
 
 UNiagaraClipboardFunctionInput* UNiagaraClipboardEditorScriptingUtilities::CreateFloatLocalValueInput(UObject* InOuter, FName InInputName, bool bInHasEditCondition, bool bInEditConditionValue, float InFloatValue)
@@ -547,12 +550,13 @@ UNiagaraClipboardFunctionInput* UNiagaraClipboardEditorScriptingUtilities::Creat
 	FNiagaraTypeDefinition InputType = GetRegisteredTypeDefinitionByName(InInputTypeName);
 	if (InputType.IsValid())
 	{
+		FNiagaraVariableBase LinkedParameter = FNiagaraVariableBase(InputType, InLinkedValue);
 		return const_cast<UNiagaraClipboardFunctionInput*>(UNiagaraClipboardFunctionInput::CreateLinkedValue(
 			InOuter != nullptr ? InOuter : GetTransientPackage(),
 			InInputName,
 			InputType,
 			bInHasEditCondition ? TOptional<bool>(bInEditConditionValue) : TOptional<bool>(),
-			InLinkedValue));
+			LinkedParameter));
 	}
 	return nullptr;
 }

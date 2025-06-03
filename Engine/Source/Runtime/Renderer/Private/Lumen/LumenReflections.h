@@ -35,7 +35,7 @@ namespace LumenReflections
 	END_SHADER_PARAMETER_STRUCT()
 
 	void SetupCompositeParameters(const FViewInfo& View, LumenReflections::FCompositeParameters& OutParameters);
-	bool UseAsyncCompute(const FViewFamilyInfo& ViewFamily);
+	bool UseAsyncCompute(const FViewFamilyInfo& ViewFamily, EDiffuseIndirectMethod DiffuseIndirectMethod);
 }
 
 BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionsVisualizeTracesParameters, )
@@ -45,7 +45,8 @@ END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionTracingParameters, )
 	SHADER_PARAMETER_STRUCT_INCLUDE(FLumenReflectionsVisualizeTracesParameters, VisualizeTracesParameters)
-	SHADER_PARAMETER(uint32, ReflectionDownsampleFactor)
+	SHADER_PARAMETER(FIntPoint, ReflectionDownsampleFactorXY)
+	SHADER_PARAMETER(FIntPoint, ReflectionTracingViewMin)
 	SHADER_PARAMETER(FIntPoint, ReflectionTracingViewSize)
 	SHADER_PARAMETER(FIntPoint, ReflectionTracingBufferSize)
 	SHADER_PARAMETER(FVector2f, ReflectionTracingBufferInvSize)
@@ -72,6 +73,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionTracingParameters, )
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float4>, RayBuffer)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, RayTraceDistance)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DownsampledDepth)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DownsampledClosureIndex)
 
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, TraceHit)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, TraceRadiance)
@@ -79,6 +81,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionTracingParameters, )
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, TraceBookmark)
 
 	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWTraceRadiance)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float3>, RWTraceBackgroundVisibility)
 	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float>, RWTraceHit)
 	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<uint>, RWTraceMaterialId)
 	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<uint2>, RWTraceBookmark)
@@ -87,6 +90,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionTracingParameters, )
 END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionTileParameters, )
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<uint>, ResolveTileUsed)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ReflectionClearTileData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ReflectionResolveTileData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ReflectionTracingTileData)
@@ -111,7 +115,16 @@ namespace LumenReflections
 	bool UseSurfaceCacheFeedback();
 	bool UseScreenTraces(const FViewInfo& View);
 	bool UseDistantScreenTraces(const FViewInfo& View);
+	float GetDistantScreenTraceStepOffsetBias();
+	bool UseRadianceCache();
+	bool UseRadianceCacheSkyVisibility();
+	bool UseRadianceCacheStochasticInterpolation();
+
+	float GetSampleSceneColorDepthTreshold();
 	float GetSampleSceneColorNormalTreshold();
+	float GetFarFieldSampleSceneColorDepthTreshold();
+	float GetFarFieldSampleSceneColorNormalTreshold();
+
 	uint32 GetMaxReflectionBounces(const FViewInfo& View);
 	uint32 GetMaxRefractionBounces(const FViewInfo& View);
 
@@ -151,6 +164,7 @@ extern void TraceReflections(
 	bool bUseRadianceCache,
 	EDiffuseIndirectMethod DiffuseIndirectMethod,
 	const LumenRadianceCache::FRadianceCacheInterpolationParameters& RadianceCacheParameters,
+	const FBoxSphereBounds& FirstPersonWorldSpaceRepresentationViewBounds,
 	ERDGPassFlags ComputePassFlags);
 
 class FLumenReflectionTracingParameters;

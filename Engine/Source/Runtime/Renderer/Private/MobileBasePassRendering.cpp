@@ -7,6 +7,7 @@
 #include "MobileBasePassRendering.h"
 #include "DynamicPrimitiveDrawing.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "SceneTextureParameters.h"
 #include "ShaderPlatformQualitySettings.h"
 #include "MaterialShaderQualitySettings.h"
@@ -16,12 +17,12 @@
 #include "EditorPrimitivesRendering.h"
 
 #include "FramePro/FrameProProfiler.h"
-#include "PostProcess/PostProcessPixelProjectedReflectionMobile.h"
 #include "Engine/SubsurfaceProfile.h"
 #include "Engine/SpecularProfile.h"
 #include "LocalLightSceneProxy.h"
 #include "ReflectionEnvironment.h"
 #include "RenderCore.h"
+#include "LocalFogVolumeRendering.h"
 
 // Changing this causes a full shader recompile
 static TAutoConsoleVariable<int32> CVarMobileDisableVertexFog(
@@ -224,7 +225,8 @@ void MobileBasePassModifyCompilationEnvironment(const FMaterialShaderPermutation
 	}
 
 	const bool bMobileForceDepthRead = MobileUsesFullDepthPrepass(Parameters.Platform);
-	OutEnvironment.SetDefine(TEXT("IS_MOBILE_DEPTHREAD_SUBPASS"), bTranslucentMaterial && !bMobileForceDepthRead ? 1u : 0u);
+	// separate translucency must sample depth texture, instead of using FBF
+	OutEnvironment.SetDefine(TEXT("IS_MOBILE_DEPTHREAD_SUBPASS"), bTranslucentMaterial && !bMobileForceDepthRead && !Parameters.MaterialParameters.bIsMobileSeparateTranslucencyEnabled ? 1u : 0u);
 	// translucency is in the same subpass with deferred shading shaders, so it has access to GBuffer
 	const bool bDeferredShadingSubpass = (bDeferredShadingEnabled && bTranslucentMaterial && !Parameters.MaterialParameters.bIsMobileSeparateTranslucencyEnabled);
 	OutEnvironment.SetDefine(TEXT("IS_MOBILE_DEFERREDSHADING_SUBPASS"), bDeferredShadingSubpass ? 1u : 0u);
@@ -255,7 +257,7 @@ bool TMobileBasePassPSPolicyParamType<LightMapPolicyType>::ModifyCompilationEnvi
 	return true;
 }
 
-extern void SetupDummyForwardLightUniformParameters(FRDGBuilder& GraphBuilder, FForwardLightData& ForwardLightData, EShaderPlatform ShaderPlatform);
+extern void SetupDummyForwardLightUniformParameters(FRDGBuilder& GraphBuilder, FForwardLightUniformParameters& ForwardLightUniformParameters, EShaderPlatform ShaderPlatform);
 
 void SetupMobileBasePassUniformParameters(
 	FRDGBuilder& GraphBuilder,
@@ -263,49 +265,34 @@ void SetupMobileBasePassUniformParameters(
 	EMobileBasePass BasePass,
 	EMobileSceneTextureSetupMode SetupMode,
 	const FMobileBasePassTextures& MobileBasePassTextures,
-	FMobileBasePassUniformParameters& BasePassParameters)
+	FMobileBasePassUniformParameters& BasePassParameters,
+	bool bForRealtimeSkyCapture)
 {
 	const FViewInfo* InstancedView = View.GetInstancedView();
 
-	SetupFogUniformParameters(GraphBuilder, View, BasePassParameters.Fog);
+	SetupFogUniformParameters(GraphBuilder, View, BasePassParameters.Fog, bForRealtimeSkyCapture);
 	if (InstancedView && (View.bIsMobileMultiViewEnabled || View.Aspects.IsMobileMultiViewEnabled()))
 	{
-		SetupFogUniformParameters(GraphBuilder, *InstancedView, BasePassParameters.FogMMV);
+		SetupFogUniformParameters(GraphBuilder, *InstancedView, BasePassParameters.FogMMV, bForRealtimeSkyCapture);
 	}
 	else
 	{
 		BasePassParameters.FogMMV = BasePassParameters.Fog;
 	}
 
-	if (View.ForwardLightingResources.ForwardLightData)
+	if (View.ForwardLightingResources.ForwardLightUniformParameters)
 	{
-		BasePassParameters.Forward = *View.ForwardLightingResources.ForwardLightData;
+		BasePassParameters.Forward = *View.ForwardLightingResources.ForwardLightUniformParameters;
 	}
 	else
 	{
 		SetupDummyForwardLightUniformParameters(GraphBuilder, BasePassParameters.Forward, View.GetShaderPlatform());
 	}
 
-	// Setup forward light data for mobile multi-view secondary view if enabled and available
-	const FForwardLightData* InstancedForwardLightData = InstancedView ? InstancedView->ForwardLightingResources.ForwardLightData : nullptr;
-	if (View.bIsMobileMultiViewEnabled && InstancedForwardLightData)
-	{
-		BasePassParameters.ForwardMMV = *InstancedForwardLightData;
-	}
-	else
-	{
-		BasePassParameters.ForwardMMV = BasePassParameters.Forward; // Duplicate primary data if not
-	}
-
 	const FScene* Scene = View.Family->Scene ? View.Family->Scene->GetRenderScene() : nullptr;
 	const FPlanarReflectionSceneProxy* ReflectionSceneProxy = Scene ? Scene->GetForwardPassGlobalPlanarReflection() : nullptr;
 	SetupPlanarReflectionUniformParameters(View, ReflectionSceneProxy, BasePassParameters.PlanarReflection);
-	if (View.PrevViewInfo.MobilePixelProjectedReflection.IsValid())
-	{
-		BasePassParameters.PlanarReflection.PlanarReflectionTexture = View.PrevViewInfo.MobilePixelProjectedReflection->GetRHI();
-		BasePassParameters.PlanarReflection.PlanarReflectionSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-	}
-	else if (BasePassParameters.PlanarReflection.PlanarReflectionTexture == nullptr)
+	if (BasePassParameters.PlanarReflection.PlanarReflectionTexture == nullptr)
 	{
 		BasePassParameters.PlanarReflection.PlanarReflectionTexture = GBlackTexture->TextureRHI;
 		BasePassParameters.PlanarReflection.PlanarReflectionSampler = GBlackTexture->SamplerStateRHI;
@@ -361,10 +348,18 @@ void SetupMobileBasePassUniformParameters(
 	// Substrate
 	Substrate::BindSubstrateMobileForwardPasslUniformParameters(GraphBuilder, View, BasePassParameters.Substrate);
 
-	BasePassParameters.LFV = View.LocalFogVolumeViewData.UniformParametersStruct;
+	if (bForRealtimeSkyCapture)
+	{
+		// LFV are not allowed in real time capture since they are local effects.
+		SetDummyLocalFogVolumeUniformParametersStruct(GraphBuilder, BasePassParameters.LFV);
+	}
+	else
+	{
+		BasePassParameters.LFV = View.LocalFogVolumeViewData.UniformParametersStruct;
+	}
 
 	// We need to compose the half resolution LFV texture when rendering mesh with Sky materials. So that the Fog passes remains cheap and we can keep the stencil test on the fog pass.
-	if (BasePass > EMobileBasePass::DepthPrePass)
+	if (BasePass > EMobileBasePass::DepthPrePass && !bForRealtimeSkyCapture)
 	{
 		// HalfResLocalFogVolumeView is rendered after the depth pre pass so we only bind it after the depth pre pass
 		BasePassParameters.bApplyHalfResLocalFogToSkyMeshes = View.LocalFogVolumeViewData.bUseHalfResLocalFogVolume ? 1 : 0;
@@ -387,10 +382,11 @@ TRDGUniformBufferRef<FMobileBasePassUniformParameters> CreateMobileBasePassUnifo
 	const FViewInfo& View,
 	EMobileBasePass BasePass,
 	EMobileSceneTextureSetupMode SetupMode,
-	const FMobileBasePassTextures& MobileBasePassTextures)
+	const FMobileBasePassTextures& MobileBasePassTextures,
+	bool bForRealtimeSkyCapture)
 {
 	FMobileBasePassUniformParameters* BasePassParameters = GraphBuilder.AllocParameters<FMobileBasePassUniformParameters>();
-	SetupMobileBasePassUniformParameters(GraphBuilder, View, BasePass, SetupMode, MobileBasePassTextures, *BasePassParameters);
+	SetupMobileBasePassUniformParameters(GraphBuilder, View, BasePass, SetupMode, MobileBasePassTextures, *BasePassParameters, bForRealtimeSkyCapture);
 #if WITH_DEBUG_VIEW_MODES
 	if (View.Family->UseDebugViewPS())
 	{
@@ -440,7 +436,9 @@ void SetupMobileDirectionalLightUniformParameters(
 			(ShadowMapChannel == 1 ? 2 : 0) |
 			(ShadowMapChannel == 2 ? 4 : 0) |
 			(ShadowMapChannel == 3 ? 8 : 0) |
-			(DynamicShadowMapChannel == 0 ? 16 : 0) |
+			// The dynamic shadow map channel needs to be set to 16 even when not present
+			// or the light's contribution will be zeroed out in the shader.
+			(DynamicShadowMapChannel <= 0 ? 16 : 0) |
 			(DynamicShadowMapChannel == 1 ? 32 : 0) |
 			(DynamicShadowMapChannel == 2 ? 64 : 0) |
 			(DynamicShadowMapChannel == 3 ? 128 : 0);
@@ -477,39 +475,50 @@ void SetupMobileDirectionalLightUniformParameters(
 	}
 }
 
-void SetupMobileSkyReflectionUniformParameters(FSkyLightSceneProxy* SkyLight, FMobileReflectionCaptureShaderParameters& Parameters)
+void SetupMobileSkyReflectionUniformParameters(const FScene* Scene, FSkyLightSceneProxy* SkyLight, FMobileReflectionCaptureShaderParameters& Parameters)
 {
-	float Brightness = 0.f;
-	float SkyMaxMipIndex = 0.f;
-	FTexture* CaptureTexture = GBlackTextureCube;
-	FTexture* CaptureTextureBlend = GBlackTextureCube;
-	float BlendFraction = 0.f;
-
+	Parameters.Texture				= GBlackTextureCube->TextureRHI;
+	Parameters.TextureSampler		= GBlackTextureCube->SamplerStateRHI;
+	Parameters.TextureBlend			= GBlackTextureCube->TextureRHI;
+	Parameters.TextureBlendSampler	= GBlackTextureCube->SamplerStateRHI;
+ 
 	bool bSkyLightIsDynamic = false;
-	if (SkyLight && SkyLight->ProcessedTexture)
-	{
-		check(SkyLight->ProcessedTexture->IsInitialized());
-		CaptureTexture = SkyLight->ProcessedTexture;
-		SkyMaxMipIndex = FMath::Log2(static_cast<float>(CaptureTexture->GetSizeX()));
-		Brightness = SkyLight->AverageBrightness;
-		bSkyLightIsDynamic = !SkyLight->bHasStaticLighting && !SkyLight->bWantsStaticShadowing;
+	float Brightness = 0.f;
+	float BlendFraction = 0.f;
+	bool bIsRealTimeCapture = Scene && Scene->CanSampleSkyLightRealTimeCaptureData();
 
-		BlendFraction = SkyLight->BlendFraction;
-		if (BlendFraction > 0.0 && SkyLight->BlendDestinationProcessedTexture)
+	if (bIsRealTimeCapture)
+	{
+		bSkyLightIsDynamic			= SkyLight && !SkyLight->bHasStaticLighting && !SkyLight->bWantsStaticShadowing;
+		Parameters.Texture			= Scene->ConvolvedSkyRenderTarget[Scene->ConvolvedSkyRenderTargetReadyIndex]->GetRHI();
+		Parameters.TextureSampler	= TStaticSamplerState<SF_Trilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+	}
+	else
+	{
+		if (SkyLight && SkyLight->ProcessedTexture)
 		{
-			CaptureTextureBlend = SkyLight->BlendDestinationProcessedTexture;
+			check(SkyLight->ProcessedTexture->IsInitialized());
+			Parameters.Texture			= SkyLight->ProcessedTexture->TextureRHI;
+			Parameters.TextureSampler	= SkyLight->ProcessedTexture->SamplerStateRHI;
+			Brightness					= SkyLight->AverageBrightness;
+			bSkyLightIsDynamic			= SkyLight && !SkyLight->bHasStaticLighting && !SkyLight->bWantsStaticShadowing;
+
+			BlendFraction = SkyLight->BlendFraction;
+			if (BlendFraction > 0.0 && SkyLight->BlendDestinationProcessedTexture)
+			{
+				Parameters.TextureBlend			= SkyLight->BlendDestinationProcessedTexture->TextureRHI;
+				Parameters.TextureBlendSampler	= SkyLight->BlendDestinationProcessedTexture->SamplerStateRHI;
+			}
 		}
 	}
-	
+
+	float SkyMaxMipIndex = FMath::Log2(static_cast<float>(Parameters.Texture->GetDesc().Extent.X));
+
 	//To keep ImageBasedReflectionLighting coherence with PC, use AverageBrightness instead of InvAverageBrightness to calculate the IBL contribution
-	Parameters.Params = FVector4f(Brightness, SkyMaxMipIndex, bSkyLightIsDynamic ? 1.0f : 0.0f, BlendFraction);
-	Parameters.Texture = CaptureTexture->TextureRHI;
-	Parameters.TextureSampler = CaptureTexture->SamplerStateRHI;
-	Parameters.TextureBlend = CaptureTextureBlend->TextureRHI;
-	Parameters.TextureBlendSampler = CaptureTextureBlend->SamplerStateRHI;
+	Parameters.Params = FVector4f(Brightness, SkyMaxMipIndex, bIsRealTimeCapture ? 2.0 : (bSkyLightIsDynamic ? 1.0f : 0.0f), BlendFraction);
 }
 
-void FMobileSceneRenderer::RenderMobileBasePass(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* InstanceCullingDrawParams)
+void FMobileSceneRenderer::RenderMobileBasePass(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* InstanceCullingDrawParams, const FInstanceCullingDrawParams* SkyPassInstanceCullingDrawParams)
 {
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(RenderBasePass);
 	SCOPE_CYCLE_COUNTER(STAT_BasePassDrawTime);
@@ -518,11 +527,15 @@ void FMobileSceneRenderer::RenderMobileBasePass(FRHICommandList& RHICmdList, con
 	SCOPED_GPU_STAT(RHICmdList, Basepass);
 
 	RHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0, View.ViewRect.Max.X, View.ViewRect.Max.Y, 1);
-	View.ParallelMeshDrawCommandPasses[EMeshPass::BasePass].Draw(RHICmdList, InstanceCullingDrawParams);
-		
-	if (View.Family->EngineShowFlags.Atmosphere)
+
+	if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::BasePass])
 	{
-		View.ParallelMeshDrawCommandPasses[EMeshPass::SkyPass].Draw(RHICmdList, &SkyPassInstanceCullingDrawParams);
+		Pass->Draw(RHICmdList, InstanceCullingDrawParams);
+	}
+
+	if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::SkyPass]; Pass && View.Family->EngineShowFlags.Atmosphere)
+	{
+		Pass->Draw(RHICmdList, SkyPassInstanceCullingDrawParams);
 	}
 
 	// editor primitives
@@ -586,13 +599,22 @@ void FMobileSceneRenderer::RenderMobileEditorPrimitives(FRHICommandList& RHICmdL
 			}
 		});
 		
-		// DrawDynamicMeshPass may change BatchedPrimitive binding, so we need to restore it
-		FUniformBufferStaticSlot BatchedPrimitiveSlot = FInstanceCullingContext::GetUniformBufferViewStaticSlot(View.GetShaderPlatform());
-		if (IsUniformBufferStaticSlotValid(BatchedPrimitiveSlot) && InstanceCullingDrawParams->BatchedPrimitive)
+		// DrawDynamicMeshPass may change global InstanceCulling binding, so we need to restore it
+		if (UseGPUScene(View.GetShaderPlatform(), FeatureLevel))
 		{
-			FRHIUniformBuffer* BatchedPrimitiveBufferRHI = InstanceCullingDrawParams->BatchedPrimitive.GetUniformBuffer()->GetRHI();
-			check(BatchedPrimitiveBufferRHI);
-			RHICmdList.SetStaticUniformBuffer(BatchedPrimitiveSlot, BatchedPrimitiveBufferRHI);
+			FRHIUniformBuffer* InstanceCullingBufferRHI = nullptr;
+			if (PlatformGPUSceneUsesUniformBufferView(View.GetShaderPlatform()))
+			{
+				InstanceCullingBufferRHI = InstanceCullingDrawParams->BatchedPrimitive.GetUniformBuffer()->GetRHI();
+			}
+			else
+			{
+				InstanceCullingBufferRHI = InstanceCullingDrawParams->InstanceCulling.GetUniformBuffer()->GetRHI();
+			}
+			check(InstanceCullingBufferRHI);
+			
+			FUniformBufferStaticSlot InstanceCullingStaticSlot = FInstanceCullingContext::GetStaticUniformBufferSlot(View.GetShaderPlatform());
+			RHICmdList.SetStaticUniformBuffer(InstanceCullingStaticSlot, InstanceCullingBufferRHI);
 		}
 
 		// Draw the view's batched simple elements(lines, sprites, etc).

@@ -553,7 +553,7 @@ void FPImplRecastNavMesh::Serialize( FArchive& Ar, int32 NavMeshVersion )
 		}
 		
 		NumTiles = TilesToSave.Num();
-		UE_LOG(LogNavigation, VeryVerbose, TEXT("%s Ar.IsSaving() %i tiles in %s."), ANSI_TO_TCHAR(__FUNCTION__), NumTiles, *NavMeshOwner->GetFullName());
+		UE_LOG(LogNavigation, VeryVerbose, TEXT("%hs Ar.IsSaving() %i tiles in %s."), __FUNCTION__, NumTiles, *NavMeshOwner->GetFullName());
 	}
 
 	Ar << NumTiles;
@@ -664,6 +664,13 @@ void FPImplRecastNavMesh::Serialize( FArchive& Ar, int32 NavMeshVersion )
 			
 			NavMeshOwner->bHasNoTileData = (NumTiles == 0);	
 
+#if WITH_NAVMESH_SEGMENT_LINKS			
+			// Store the tileRefs when iterating over the tile list.
+			// These will be processed again to add the segment link connections.
+			TArray<dtTileRef> AddedTiles;
+			AddedTiles.Reserve(NumTiles);
+#endif // WITH_NAVMESH_SEGMENT_LINKS			
+
 			for (int i = 0; i < NumTiles; ++i)
 			{
 				dtTileRef TileRef = MAX_uint64;
@@ -681,12 +688,16 @@ void FPImplRecastNavMesh::Serialize( FArchive& Ar, int32 NavMeshVersion )
 
 				if (TileData != NULL)
 				{
+#if WITH_NAVMESH_SEGMENT_LINKS					
+					AddedTiles.Add(TileRef);
+#endif
+
 					dtMeshHeader* const TileHeader = (dtMeshHeader*)TileData;
 					Status = DetourNavMesh->addTile(TileData, TileDataSize, DT_TILE_FREE_DATA, TileRef, NULL);
 					if (dtStatusDetail(Status, DT_OUT_OF_MEMORY))
 					{
-						UE_LOG(LogNavigation, Warning, TEXT("%s Failed to add tile (%d,%d:%d), %d tile limit reached in %s. If using FixedTilePoolSize, try increasing the TilePoolSize or using bigger tiles."),
-							ANSI_TO_TCHAR(__FUNCTION__), TileHeader->x, TileHeader->y, TileHeader->layer, DetourNavMesh->getMaxTiles(), *NavMeshOwner->GetFullName());
+						UE_LOG(LogNavigation, Warning, TEXT("%hs Failed to add tile (%d,%d:%d), %d tile limit reached in %s. If using FixedTilePoolSize, try increasing the TilePoolSize or using bigger tiles."),
+							__FUNCTION__, TileHeader->x, TileHeader->y, TileHeader->layer, DetourNavMesh->getMaxTiles(), *NavMeshOwner->GetFullName());
 					}
 
 					// Serialize compressed tile cache layer
@@ -701,6 +712,14 @@ void FPImplRecastNavMesh::Serialize( FArchive& Ar, int32 NavMeshVersion )
 					}
 				}
 			}
+
+#if WITH_NAVMESH_SEGMENT_LINKS
+			// Create segment link connections now that all the tiles have been loaded.
+			for (int i = 0; i < AddedTiles.Num(); ++i)
+			{
+				ProcessSegmentLinksForTile(FNavTileRef(AddedTiles[i]));
+			}
+#endif // WITH_NAVMESH_SEGMENT_LINKS
 		}
 	}
 	else if (Ar.IsSaving())
@@ -1182,7 +1201,7 @@ ENavigationQueryResult::Type FPImplRecastNavMesh::FindPath(const FVector& StartL
 
 	FVector RecastStartPos, RecastEndPos;
 	NavNodeRef StartPolyID, EndPolyID;
-	const bool bCanSearch = InitPathfinding(StartLoc, EndLoc, NavQuery, QueryFilter, RecastStartPos, StartPolyID, RecastEndPos, EndPolyID);
+	const bool bCanSearch = InitPathfinding(StartLoc, EndLoc, NavQuery, QueryFilter, RecastStartPos, StartPolyID, RecastEndPos, EndPolyID, &Path);
 	if (!bCanSearch)
 	{
 		return ENavigationQueryResult::Error;
@@ -1236,11 +1255,10 @@ ENavigationQueryResult::Type FPImplRecastNavMesh::PostProcessPathInternal(dtStat
 	if (dtStatusDetail(FindPathStatus, DT_INVALID_CYCLE_PATH))
 	{
 		UE_VLOG(NavMeshOwner, LogNavigation, Error, TEXT("FPImplRecastNavMesh::FindPath resulted in a cyclic path!"));
-		FVisualLogEntry* Entry = FVisualLogger::Get().GetLastEntryForObject(NavMeshOwner);
-		if (Entry)
+		FVisualLogger::Get().ExecuteOnLastEntryForObject(NavMeshOwner, [&Path](FVisualLogEntry& LogEntry)
 		{
-			Path.DescribeSelfToVisLog(Entry);
-		}
+			Path.DescribeSelfToVisLog(&LogEntry);
+		});
 	}
 #endif // ENABLE_VISUAL_LOG
 
@@ -1320,7 +1338,7 @@ ENavigationQueryResult::Type FPImplRecastNavMesh::TestClusterPath(const FVector&
 bool FPImplRecastNavMesh::InitPathfinding(const FVector& UnrealStart, const FVector& UnrealEnd,
 	const dtNavMeshQuery& Query, const dtQueryFilter* Filter,
 	FVector& RecastStart, dtPolyRef& StartPoly,
-	FVector& RecastEnd, dtPolyRef& EndPoly) const
+	FVector& RecastEnd, dtPolyRef& EndPoly, FNavMeshPath* OutPath) const
 {
 	const FVector NavExtent = NavMeshOwner->GetModifiedQueryExtent(NavMeshOwner->GetDefaultQueryExtent());
 	const FVector::FReal Extent[3] = { NavExtent.X, NavExtent.Z, NavExtent.Y };
@@ -1337,6 +1355,10 @@ bool FPImplRecastNavMesh::InitPathfinding(const FVector& UnrealStart, const FVec
 		UE_VLOG_LOCATION(NavMeshOwner, LogNavigation, Warning, UnrealStart, 15, FColor::Red, TEXT("Start failed"));
 		UE_VLOG_BOX(NavMeshOwner, LogNavigation, Warning, FBox(UnrealStart - NavExtent, UnrealStart + NavExtent), FColor::Red, TEXT_EMPTY);
 
+		if (OutPath)
+		{
+			OutPath->SetErrorStartLocationNonNavigable(true);
+		}
 		return false;
 	}
 
@@ -1351,6 +1373,10 @@ bool FPImplRecastNavMesh::InitPathfinding(const FVector& UnrealStart, const FVec
 			UE_VLOG_LOCATION(NavMeshOwner, LogNavigation, Warning, UnrealEnd, 15, FColor::Red, TEXT("End failed"));
 			UE_VLOG_BOX(NavMeshOwner, LogNavigation, Warning, FBox(UnrealEnd - NavExtent, UnrealEnd + NavExtent), FColor::Red, TEXT_EMPTY);
 
+			if (OutPath)
+			{
+				OutPath->SetErrorEndLocationNonNavigable(true);
+			}
 			return false;
 		}
 
@@ -2100,6 +2126,20 @@ void FPImplRecastNavMesh::UpdateSegmentLinkArea(int32 UserId, uint8 AreaType, ui
 		DetourNavMesh->updateOffMeshSegmentConnectionByUserId(UserId, AreaType, PolyFlags);
 	}
 }
+
+void FPImplRecastNavMesh::ProcessSegmentLinksForTile(FNavTileRef TileRef) const
+{
+	uint32 NumSkippedNeighborTiles;
+	ProcessSegmentLinksForTile(TileRef, 0 /*MaxSkippedNeigborTiles*/, nullptr /*OutSkippedNeigborTiles*/, NumSkippedNeighborTiles);
+}
+
+void FPImplRecastNavMesh::ProcessSegmentLinksForTile(FNavTileRef TileRef, uint32 MaxSkippedNeigborTiles, dtTileRef* OutSkippedNeigborTiles, uint32& OutNumSkippedNeigborTiles) const
+{
+	if (DetourNavMesh)
+	{
+		DetourNavMesh->processSegmentLinksForTile(static_cast<dtTileRef>(TileRef), MaxSkippedNeigborTiles, OutSkippedNeigborTiles, OutNumSkippedNeigborTiles);
+	}
+}
 #endif // WITH_NAVMESH_SEGMENT_LINKS
 
 bool FPImplRecastNavMesh::GetPolyCenter(NavNodeRef PolyID, FVector& OutCenter) const
@@ -2156,6 +2196,16 @@ bool FPImplRecastNavMesh::GetPolyVerts(NavNodeRef PolyID, TArray<FVector>& OutVe
 				const FVector::FReal* V = &Tile->verts[Poly->verts[VertIdx]*3];
 				OutVerts.Add( Recast2UnrVector(V) );
 			}
+
+#if WITH_NAVMESH_SEGMENT_LINKS
+			// Segment polys store each segment edge from left to right.
+			// Therefore, swap the edge stored at indices 2 and 3 to ensure the poly verts
+			// are in proper clockwise order for drawing to avoid twisted segment link polys.
+			if (Poly->getType() == DT_POLYTYPE_OFFMESH_SEGMENT)
+			{
+				OutVerts.SwapMemory(2, 3);
+			}
+#endif // WITH_NAVMESH_SEGMENT_LINKS
 
 			return true;
 		}
@@ -2641,6 +2691,101 @@ void FPImplRecastNavMesh::GetDebugPolyEdges(const dtMeshTile& Tile, bool bIntern
 	GetTilePolyEdges(Tile, bInternalEdges, bNavMeshEdges, InternalEdgeVerts, NavMeshEdgeVerts);
 }
 
+void FPImplRecastNavMesh::GetTilePolyEdgesForFilter(const dtMeshTile& Tile, const FNavigationQueryFilter& InQueryFilter, TArray<FNavigationWallEdge>& OutEdges) const
+{
+	const FRecastQueryFilter* FilterImplementation = (const FRecastQueryFilter*)(InQueryFilter.GetImplementation());
+	if (!FilterImplementation)
+	{
+		return;
+	}
+
+	const dtQueryFilter* QueryFilter = FilterImplementation->GetAsDetourQueryFilter();
+	for (int i = 0; i < Tile.header->polyCount; ++i)
+	{
+		const dtPoly* Poly = &Tile.polys[i];
+
+		if (Poly->getType() != DT_POLYTYPE_GROUND)
+		{
+			continue;
+		}
+
+		const dtPolyRef Base = DetourNavMesh->getPolyRefBase(&Tile);
+		auto IsPolyExterior = [QueryFilter](const dtPoly& Poly, const dtMeshTile& Tile, const dtPolyRef PolyIndex, const dtPolyRef Base) -> bool
+			{
+				if (!QueryFilter)
+				{
+					return Poly.getArea() == RECAST_NULL_AREA;
+				}
+
+				return !QueryFilter->passFilter(Base | (dtPolyRef)PolyIndex, &Tile, &Poly);
+			};
+
+		const bool bIsPolyiExterior = IsPolyExterior(*Poly, Tile, (dtPolyRef)i, Base);
+		for (int j = 0, nj = (int)Poly->vertCount; j < nj; ++j)
+		{
+			if (bIsPolyiExterior)
+			{
+				const bool bIsPolyjLink = (Poly->neis[j] & DT_EXT_LINK) != 0;
+				if (bIsPolyjLink)
+				{
+					// Recover poly j from the neighbor tile and test the filter
+					unsigned int k = Poly->firstLink;
+					while (k != DT_NULL_LINK)
+					{
+						const dtLink& Link = DetourNavMesh->getLink(&Tile, k);
+						if (Link.edge == j)
+						{
+							const dtMeshTile* PolyjTile;
+							const dtPoly* Polyj;
+							const dtStatus Status = DetourNavMesh->getTileAndPolyByRef(Link.ref, &PolyjTile, &Polyj);
+							if (dtStatusSucceed(Status) && Polyj && PolyjTile)
+							{
+								if (!IsPolyExterior(*Polyj, *PolyjTile, Link.ref, DetourNavMesh->getPolyRefBase(PolyjTile)))
+								{
+									// Poly i is interior and neighbor j is exterior
+									const FVector::FReal* V0 = &Tile.verts[Poly->verts[Link.edge] * 3];
+									const FVector::FReal* V1 = &Tile.verts[Poly->verts[(Link.edge + 1) % nj] * 3];
+									OutEdges.Emplace(Recast2UnrVector(V0), Recast2UnrVector(V1));
+								}
+							}
+
+							break;
+						}
+						k = Link.next;
+					}
+				}
+				else
+				{
+					// Check if j is interior to mark that edge
+					const bool bIsPolyjExterior = Poly->neis[j] == 0 || IsPolyExterior(Tile.polys[Poly->neis[j] - 1], Tile, Poly->neis[j] - 1, Base);
+					if (!bIsPolyjExterior)
+					{
+						// Poly i is interior and neighbor j is exterior
+						const FVector::FReal* V0 = &Tile.verts[Poly->verts[j] * 3];
+						const FVector::FReal* V1 = &Tile.verts[Poly->verts[(j + 1) % nj] * 3];
+						OutEdges.Emplace(Recast2UnrVector(V0), Recast2UnrVector(V1));
+					}
+				}
+			}
+			else
+			{
+				// Here we only need to check for no poly since the case where i is Interior and j is Exterior through filter is handled above
+				// with the polygons interchanged and we don't want to duplicate the edges. The inverted case doesn't happen if j is not a poly since 
+				// the for loop won't iterate on it
+				const bool bIsPolyjOutsideNavmesh = Poly->neis[j] == 0;
+				if (bIsPolyjOutsideNavmesh)
+				{
+					// Poly i is interior and neighbor j is exterior
+					// Swap the vertices to keep the same edges orientations
+					const FVector::FReal* V0 = &Tile.verts[Poly->verts[(j + 1) % nj] * 3];
+					const FVector::FReal* V1 = &Tile.verts[Poly->verts[j] * 3];
+					OutEdges.Emplace(Recast2UnrVector(V0), Recast2UnrVector(V1));
+				}
+			}
+		}
+	}
+}
+
 void FPImplRecastNavMesh::GetTilePolyEdges(const dtMeshTile& Tile, bool bGatherInteriorPolyEdges, bool bGatherExteriorNavMeshEdges, TArray<FVector>& OutInteriorPolyEdgeVerts, TArray<FVector>& OutExteriorNavMeshEdgeVerts) const
 {
 	static const FVector::FReal thr = FMath::Square(0.01f);
@@ -2929,8 +3074,8 @@ int32 FPImplRecastNavMesh::GetTilesDebugGeometry(const FRecastNavMeshGenerator* 
 		if (bIsBeingBuilt)
 		{
 			const dtTileRef TileRef = DetourNavMesh->getTileRef(&Tile);
-			UE_LOG(LogNavigation, VeryVerbose, TEXT("%s TileId: %d Salt: %d TileRef: 0x%llx bIsBeingBuilt"),
-				ANSI_TO_TCHAR(__FUNCTION__), DetourNavMesh->decodePolyIdTile(TileRef), DetourNavMesh->decodePolyIdSalt(TileRef), TileRef);	
+			UE_LOG(LogNavigation, VeryVerbose, TEXT("%hs TileId: %d Salt: %d TileRef: 0x%llx bIsBeingBuilt"),
+				__FUNCTION__, DetourNavMesh->decodePolyIdTile(TileRef), DetourNavMesh->decodePolyIdSalt(TileRef), TileRef);	
 		}
 	});
 

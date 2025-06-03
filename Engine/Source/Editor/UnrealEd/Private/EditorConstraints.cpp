@@ -10,6 +10,7 @@
 #include "Editor/EditorEngine.h"
 #include "Editor.h"
 #include "EditorSupportDelegates.h"
+#include "LevelEditorActions.h"
 
 float UEditorEngine::GetGridSize() const
 {
@@ -36,6 +37,13 @@ void UEditorEngine::SetGridSize( int32 InIndex )
 
 	ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>();
 	ViewportSettings->CurrentPosGridSize = FMath::Clamp<int32>( InIndex, 0, GetCurrentPositionGridArray().Num() - 1 );
+
+	// If user is editing snapping values, we assume they also want snapping turned on
+	if (!FLevelEditorActionCallbacks::LocationGridSnap_IsChecked())
+	{
+		FLevelEditorActionCallbacks::LocationGridSnap_Clicked();
+	}
+
 	ViewportSettings->PostEditChange();
 
 	FEditorDelegates::OnGridSnappingChanged.Broadcast(GetDefault<ULevelEditorViewportSettings>()->GridEnabled, GetGridSize());
@@ -54,6 +62,17 @@ void UEditorEngine::GridSizeDecrement( )
 {
 	const ULevelEditorViewportSettings* ViewportSettings = GetDefault<ULevelEditorViewportSettings>();
 	SetGridSize(ViewportSettings->CurrentPosGridSize - 1);
+}
+
+void UEditorEngine::ToggleAllowConstrainedAspectRatioInPreview()
+{
+	bAllowConstrainedAspectRatioInPreview ^= true;
+	FEditorSupportDelegates::RedrawAllViewports.Broadcast();
+}
+
+bool UEditorEngine::GetAllowConstrainedAspectRatioInPreview()
+{
+	return bAllowConstrainedAspectRatioInPreview;
 }
 
 const TArray<float>& UEditorEngine::GetCurrentPositionGridArray() const
@@ -95,6 +114,13 @@ void UEditorEngine::SetRotGridSize( int32 InIndex, ERotationGridMode InGridMode 
 	ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>();
 	ViewportSettings->CurrentRotGridMode = InGridMode;
 	ViewportSettings->CurrentRotGridSize = FMath::Clamp<int32>( InIndex, 0, RotGridSizes.Num() - 1 );
+
+	// If user is editing snapping values, we assume they also want snapping turned on
+	if (!FLevelEditorActionCallbacks::RotationGridSnap_IsChecked())
+	{
+		FLevelEditorActionCallbacks::RotationGridSnap_Clicked();
+	}
+
 	ViewportSettings->PostEditChange();
 	
 	RedrawLevelEditingViewports();
@@ -139,6 +165,13 @@ void UEditorEngine::SetScaleGridSize( int32 InIndex )
 
 	ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>();
 	ViewportSettings->CurrentScalingGridSize = FMath::Clamp<int32>( InIndex, 0, ViewportSettings->ScalingGridSizes.Num() - 1 );
+
+	// If user is editing snapping values, we assume they also want snapping turned on
+	if (!FLevelEditorActionCallbacks::ScaleGridSnap_IsChecked())
+	{
+		FLevelEditorActionCallbacks::ScaleGridSnap_Clicked();
+	}
+
 	ViewportSettings->PostEditChange();
 
 	RedrawLevelEditingViewports();

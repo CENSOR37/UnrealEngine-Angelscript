@@ -6,8 +6,10 @@
 #include "Curves/CurveLinearColor.h"
 #include "Curves/CurveVector.h"
 #include "MuCOE/CustomizableObjectCompiler.h"
+#include "MuCOE/CustomizableObjectGraph.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceImage.h"
+#include "MuCOE/GenerateMutableSource/GenerateMutableSourceMacro.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceTable.h"
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeCurve.h"
@@ -17,7 +19,9 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatSwitch.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatVariation.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatArithmeticOp.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeTunnel.h"
 #include "MuT/NodeScalarConstant.h"
 #include "MuT/NodeScalarCurve.h"
 #include "MuT/NodeScalarSwitch.h"
@@ -28,8 +32,7 @@
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
 
-
-mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGraphGenerationContext& GenerationContext)
+mu::Ptr<mu::NodeScalar> GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGraphGenerationContext& GenerationContext)
 {
 	check(Pin)
 	RETURN_ON_CYCLE(*Pin, GenerationContext)
@@ -51,51 +54,54 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 		Node->SetRefreshNodeWarning();
 	}
 
-	bool bDoNotAddToGeneratedCache = false;
+	// Bool that determines if a node can be added to the cache of nodes.
+	// Most nodes need to be added to the cache but there are some that don't. For exampel, MacroInstanceNodes
+	bool bCacheNode = true;
 
-	mu::NodeScalarPtr Result;
+	mu::Ptr<mu::NodeScalar> Result;
 	
 	if (const UCustomizableObjectNodeFloatConstant* FloatConstantNode = Cast<UCustomizableObjectNodeFloatConstant>(Node))
 	{
-		mu::NodeScalarConstantPtr ScalarNode = new mu::NodeScalarConstant();
+		mu::Ptr<mu::NodeScalarConstant> ScalarNode = new mu::NodeScalarConstant();
 		Result = ScalarNode;
 
-		ScalarNode->SetValue(FloatConstantNode->Value);
+		ScalarNode->Value = FloatConstantNode->Value;
 	}
 
 	else if (const UCustomizableObjectNodeFloatParameter* FloatParameterNode = Cast<UCustomizableObjectNodeFloatParameter>(Node))
 	{
-		mu::NodeScalarParameterPtr ScalarNode = new mu::NodeScalarParameter();
+		mu::Ptr<mu::NodeScalarParameter> ScalarNode = new mu::NodeScalarParameter();
 		Result = ScalarNode;
 
-		ScalarNode->SetName(FloatParameterNode->ParameterName);
-		ScalarNode->SetUid(GenerationContext.GetNodeIdUnique(Node).ToString());
-		ScalarNode->SetDefaultValue(FloatParameterNode->DefaultValue);
+		ScalarNode->Name = FloatParameterNode->GetParameterName(&GenerationContext.MacroNodesStack);
+		ScalarNode->UID = GenerationContext.GetNodeIdUnique(Node).ToString();
+		ScalarNode->DefaultValue = FloatParameterNode->DefaultValue;
 
-		GenerationContext.ParameterUIDataMap.Add(FloatParameterNode->ParameterName, FMutableParameterData(
+		GenerationContext.ParameterUIDataMap.Add(FloatParameterNode->GetParameterName(&GenerationContext.MacroNodesStack), FMutableParameterData(
 			FloatParameterNode->ParamUIMetadata,
 			EMutableParameterType::Float));
 	}
 
 	else if (const UCustomizableObjectNodeEnumParameter* EnumParamNode = Cast<UCustomizableObjectNodeEnumParameter>(Node))
 	{
-		mu::NodeScalarEnumParameterPtr EnumParameterNode = new mu::NodeScalarEnumParameter;
+		mu::Ptr<mu::NodeScalarEnumParameter> EnumParameterNode = new mu::NodeScalarEnumParameter;
 
 		const int32 NumSelectors = EnumParamNode->Values.Num();
 
 		int32 DefaultValue = FMath::Clamp(EnumParamNode->DefaultIndex, 0, NumSelectors - 1);
 
-		EnumParameterNode->SetName(EnumParamNode->ParameterName);
-		EnumParameterNode->SetUid(GenerationContext.GetNodeIdUnique(Node).ToString());
-		EnumParameterNode->SetValueCount(NumSelectors);
-		EnumParameterNode->SetDefaultValueIndex(DefaultValue);
+		EnumParameterNode->Name = EnumParamNode->GetParameterName(&GenerationContext.MacroNodesStack);
+		EnumParameterNode->UID = GenerationContext.GetNodeIdUnique(Node).ToString();
+		EnumParameterNode->Options.SetNum(NumSelectors);
+		EnumParameterNode->DefaultValue = DefaultValue;
 
 		FMutableParameterData ParameterUIData(EnumParamNode->ParamUIMetadata, EMutableParameterType::Int);
 		ParameterUIData.IntegerParameterGroupType = ECustomizableObjectGroupType::COGT_ONE;
 
 		for (int SelectorIndex = 0; SelectorIndex < NumSelectors; ++SelectorIndex)
 		{
-			EnumParameterNode->SetValue(SelectorIndex, (float)SelectorIndex, EnumParamNode->Values[SelectorIndex].Name);
+			EnumParameterNode->Options[SelectorIndex].Name = EnumParamNode->Values[SelectorIndex].Name;
+			EnumParameterNode->Options[SelectorIndex].Value = (float)SelectorIndex;
 
 			ParameterUIData.ArrayIntegerParameterOption.Add(
 				EnumParamNode->Values[SelectorIndex].Name,
@@ -104,7 +110,7 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 
 		Result = EnumParameterNode;
 
-		GenerationContext.ParameterUIDataMap.Add(EnumParamNode->ParameterName, ParameterUIData);
+		GenerationContext.ParameterUIDataMap.Add(EnumParamNode->GetParameterName(&GenerationContext.MacroNodesStack), ParameterUIData);
 	}
 
 	else if (const UCustomizableObjectNodeFloatSwitch* TypedNodeFloatSwitch = Cast<UCustomizableObjectNodeFloatSwitch>(Node))
@@ -127,7 +133,7 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 			}
 
 			const UEdGraphPin* EnumPin = FollowInputPin(*SwitchParameter);
-			mu::NodeScalarPtr SwitchParam = GenerateMutableSourceFloat(EnumPin, GenerationContext);
+			mu::Ptr<mu::NodeScalar> SwitchParam = GenerateMutableSourceFloat(EnumPin, GenerationContext);
 
 			// Switch Param not generated
 			if (!SwitchParam)
@@ -153,7 +159,7 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 			const int32 NumSwitchOptions = TypedNodeFloatSwitch->GetNumElements();
 
 			mu::NodeScalarEnumParameter* EnumParameter = static_cast<mu::NodeScalarEnumParameter*>(SwitchParam.get());
-			if (NumSwitchOptions != EnumParameter->GetValueCount())
+			if (NumSwitchOptions != EnumParameter->Options.Num())
 			{
 				const FText Message = LOCTEXT("MismatchedSwitch", "Switch enum and switch node have different number of options. Please refresh the switch node to make sure the outcomes are labeled properly.");
 				GenerationContext.Log(Message, Node);
@@ -227,15 +233,15 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 
 	else if (const UCustomizableObjectNodeFloatVariation* TypedNodeFloatVar = Cast<const UCustomizableObjectNodeFloatVariation>(Node))
 	{
-		mu::NodeScalarVariationPtr FloatNode = new mu::NodeScalarVariation();
+		mu::Ptr<mu::NodeScalarVariation> FloatNode = new mu::NodeScalarVariation();
 		Result = FloatNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeFloatVar->DefaultPin()))
 		{
-			mu::NodeScalarPtr ChildNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			mu::Ptr<mu::NodeScalar> ChildNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 			if (ChildNode)
 			{
-				FloatNode->SetDefaultScalar(ChildNode.get());
+				FloatNode->DefaultScalar = ChildNode;
 			}
 			else
 			{
@@ -244,54 +250,55 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 		}
 
 		const int32 NumVariations = TypedNodeFloatVar->GetNumVariations();
-		FloatNode->SetVariationCount(NumVariations);
+		FloatNode->Variations.SetNum(NumVariations);
 		for (int VariationIndex = 0; VariationIndex < NumVariations; ++VariationIndex)
 		{
 			UEdGraphPin* VariationPin = TypedNodeFloatVar->VariationPin(VariationIndex);
 			if (!VariationPin) continue;
 
-			FloatNode->SetVariationTag(VariationIndex, TypedNodeFloatVar->GetVariation(VariationIndex).Tag);
+			FloatNode->Variations[VariationIndex].Tag = TypedNodeFloatVar->GetVariationTag(VariationIndex, &GenerationContext.MacroNodesStack);
+
 			if (const UEdGraphPin* ConnectedPin = FollowInputPin(*VariationPin))
 			{
-				mu::NodeScalarPtr ChildNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
-				FloatNode->SetVariationScalar(VariationIndex, ChildNode.get());
+				mu::Ptr<mu::NodeScalar> ChildNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+				FloatNode->Variations[VariationIndex].Scalar = ChildNode;
 			}
 		}
 	}
 
 	else if (const UCustomizableObjectNodeFloatArithmeticOp* TypedNodeFloatArith = Cast<UCustomizableObjectNodeFloatArithmeticOp>(Node))
 	{
-		mu::NodeScalarArithmeticOperationPtr OpNode = new mu::NodeScalarArithmeticOperation();
+		mu::Ptr<mu::NodeScalarArithmeticOperation> OpNode = new mu::NodeScalarArithmeticOperation();
 		Result = OpNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeFloatArith->XPin()))
 		{
-			mu::NodeScalarPtr XNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
-			OpNode->SetA(XNode);
+			mu::Ptr<mu::NodeScalar> XNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			OpNode->A = XNode;
 		}
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeFloatArith->YPin()))
 		{
-			mu::NodeScalarPtr YNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
-			OpNode->SetB(YNode);
+			mu::Ptr<mu::NodeScalar> YNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			OpNode->B = YNode;
 		}
 
 		switch (TypedNodeFloatArith->Operation)
 		{
 		case EFloatArithmeticOperation::E_Add:
-			OpNode->SetOperation(mu::NodeScalarArithmeticOperation::OPERATION::AO_ADD);
+			OpNode->Operation = mu::NodeScalarArithmeticOperation::EOperation::AO_ADD;
 			break;
 
 		case EFloatArithmeticOperation::E_Sub:
-			OpNode->SetOperation(mu::NodeScalarArithmeticOperation::OPERATION::AO_SUBTRACT);
+			OpNode->Operation = mu::NodeScalarArithmeticOperation::EOperation::AO_SUBTRACT;
 			break;
 
 		case EFloatArithmeticOperation::E_Mul:
-			OpNode->SetOperation(mu::NodeScalarArithmeticOperation::OPERATION::AO_MULTIPLY);
+			OpNode->Operation = mu::NodeScalarArithmeticOperation::EOperation::AO_MULTIPLY;
 			break;
 
 		case EFloatArithmeticOperation::E_Div:
-			OpNode->SetOperation(mu::NodeScalarArithmeticOperation::OPERATION::AO_DIVIDE);
+			OpNode->Operation = mu::NodeScalarArithmeticOperation::EOperation::AO_DIVIDE;
 			break;
 
 		default:
@@ -302,15 +309,15 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 	else if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast<UCustomizableObjectNodeTable>(Node))
 	{
 		//This node will add a default value in case of error
-		mu::NodeScalarConstantPtr ConstantValue = new mu::NodeScalarConstant();
-		ConstantValue->SetValue(1.0f);
+		mu::Ptr<mu::NodeScalarConstant> ConstantValue = new mu::NodeScalarConstant();
+		ConstantValue->Value = 1.0f;
 
 		Result = ConstantValue;
 
 		if (Pin->PinType.PinCategory == Schema->PC_MaterialAsset)
 		{
 			// Material pins have to skip the cache of nodes or they will return always the same column node
-			bDoNotAddToGeneratedCache = true;
+			bCacheNode = false;
 		}
 
 		bool bSuccess = true;
@@ -318,8 +325,8 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 
 		if (DataTable)
 		{
-			FString ColumnName = Pin->PinFriendlyName.ToString();
-			FProperty* Property = DataTable->FindTableProperty(FName(*ColumnName));
+			FString ColumnName = TypedNodeTable->GetPinColumnName(Pin);
+			FProperty* Property = TypedNodeTable->FindPinProperty(*Pin);
 
 			if (!Property)
 			{
@@ -332,12 +339,12 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 			if (bSuccess)
 			{
 				// Generating a new data table if not exists
-				mu::TablePtr Table;
+				mu::Ptr<mu::FTable> Table;
 				Table = GenerateMutableSourceTable(DataTable, TypedNodeTable, GenerationContext);
 
 				if (Table)
 				{
-					mu::NodeScalarTablePtr ScalarTableNode = new mu::NodeScalarTable();
+					mu::Ptr<mu::NodeScalarTable> ScalarTableNode = new mu::NodeScalarTable();
 
 					if (Pin->PinType.PinCategory == Schema->PC_MaterialAsset)
 					{
@@ -350,7 +357,7 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 					{
 						int32 Dummy = -1; // TODO MTBL-1512
 						bool Dummy2 = false;
-						bSuccess = GenerateTableColumn(TypedNodeTable, Pin, Table, ColumnName, Property, Dummy, Dummy, GenerationContext.CurrentLOD, Dummy, 0, Dummy2, GenerationContext);
+						bSuccess = GenerateTableColumn(TypedNodeTable, Pin, Table, ColumnName, Property, FMutableSourceMeshData(), Dummy, Dummy, GenerationContext.CurrentLOD, Dummy, Dummy2, GenerationContext);
 
 						if (!bSuccess)
 						{
@@ -364,10 +371,10 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 						Result = ScalarTableNode;
 
 						ScalarTableNode->Table = Table;
-						ScalarTableNode->SetColumn(ColumnName);
-						ScalarTableNode->SetParameterName(TypedNodeTable->ParameterName);
-						ScalarTableNode->SetNoneOption(TypedNodeTable->bAddNoneOption);
-						ScalarTableNode->SetDefaultRowName(TypedNodeTable->DefaultRowName.ToString());
+						ScalarTableNode->ColumnName = ColumnName;
+						ScalarTableNode->ParameterName = TypedNodeTable->ParameterName;
+						ScalarTableNode->bNoneOption = TypedNodeTable->bAddNoneOption;
+						ScalarTableNode->DefaultRowName = TypedNodeTable->DefaultRowName.ToString();
 					}
 				}
 				else
@@ -383,12 +390,24 @@ mu::NodeScalarPtr GenerateMutableSourceFloat(const UEdGraphPin* Pin, FMutableGra
 		}
 	}
 
+	else if (const UCustomizableObjectNodeMacroInstance* TypedNodeMacro = Cast<UCustomizableObjectNodeMacroInstance>(Node))
+	{
+		bCacheNode = false;
+		Result = GenerateMutableSourceMacro<mu::NodeScalar>(*Pin, GenerationContext, GenerateMutableSourceFloat);
+	}
+
+	else if (const UCustomizableObjectNodeTunnel* TypedNodeTunnel = Cast<UCustomizableObjectNodeTunnel>(Node))
+	{
+		bCacheNode = false;
+		Result = GenerateMutableSourceMacro<mu::NodeScalar>(*Pin, GenerationContext, GenerateMutableSourceFloat);
+	}
+
 	else
 	{
 		GenerationContext.Log(LOCTEXT("UnimplementedNode", "Node type not implemented yet."), Node);
 	}
 
-	if (!bDoNotAddToGeneratedCache)
+	if (bCacheNode)
 	{
 		GenerationContext.Generated.Add(Key, FGeneratedData(Node, Result));
 		GenerationContext.GeneratedNodes.Add(Node);

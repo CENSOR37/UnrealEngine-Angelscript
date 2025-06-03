@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Data/PCGVolumeData.h"
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Elements/PCGVolumeSampler.h"
@@ -69,7 +70,7 @@ void UPCGVolumeData::SetupVolumeBodyInstance()
 
 			// In some instances, non-collidable bodies will not be initialized, but it's not an issue for PCG so we can continue regardless.
 			// Otherwise, require that the body is not dynamic.
-			if (BodyInstance && BodySetup && (!FPhysicsInterface::IsValid(BodyInstance->ActorHandle) || !BodyInstance->IsDynamic()))
+			if (BodyInstance && BodySetup && (!FPhysicsInterface::IsValid(BodyInstance->GetPhysicsActor()) || !BodyInstance->IsDynamic()))
 			{
 				ReleaseInternalBodyInstance();
 
@@ -96,8 +97,8 @@ void UPCGVolumeData::AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const
 	{
 		// Implementation note: no metadata in this data at this point.
 
-		uint32 UniqueTypeID = StaticClass()->GetDefaultObject()->GetUniqueID();
-		Ar << UniqueTypeID;
+		FString ClassName = StaticClass()->GetPathName();
+		Ar << ClassName;
 
 		// Weird implementation to fix ambiguous call between the FBodyInstance friend function (which isn't exposed) and the one in the FArchiveCrc32 code.
 		FBodyInstance::StaticStruct()->SerializeItem(Ar, const_cast<FBodyInstance*>(VolumeBodyInstance), nullptr);
@@ -142,15 +143,27 @@ const UPCGPointData* UPCGVolumeData::CreatePointData(FPCGContext* Context) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGVolumeData::CreatePointData);
 
+	return CastChecked<UPCGPointData>(CreateBasePointData(Context, UPCGPointData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGPointArrayData* UPCGVolumeData::CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGVolumeData::CreatePointArrayData);
+
+	return CastChecked<UPCGPointArrayData>(CreateBasePointData(Context, UPCGPointArrayData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGBasePointData* UPCGVolumeData::CreateBasePointData(FPCGContext* Context, TSubclassOf<UPCGBasePointData> PointDataClass) const
+{
 	PCGVolumeSampler::FVolumeSamplerParams SamplerParams;
 	SamplerParams.VoxelSize = VoxelSize;
 	SamplerParams.Bounds = GetBounds();
 
-	const UPCGPointData* Data = PCGVolumeSampler::SampleVolume(Context, SamplerParams, this);
+	const UPCGBasePointData* Data = PCGVolumeSampler::SampleVolume(Context, PointDataClass, SamplerParams, this);
 
 	if (Data)
 	{
-		UE_LOG(LogPCG, Verbose, TEXT("Volume extracted %d points"), Data->GetPoints().Num());
+		UE_LOG(LogPCG, Verbose, TEXT("Volume extracted %d points"), Data->GetNumPoints());
 	}
 
 	return Data;

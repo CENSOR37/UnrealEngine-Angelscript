@@ -26,23 +26,9 @@
 #include "ElectraHTTPStream.h"
 
 
-#define ERRCODE_OK								0
-#define ERRCODE_HTTP_CONNECTION_TIMEOUT			1
-#define ERRCODE_HTTP_RETURNED_ERROR		 		2
-#define ERRCODE_WRITE_ERROR						3
-#define ERRCODE_OPERATION_TIMEDOUT				4
-#define ERRCODE_HTTP_RANGE_ERROR				5
-#define ERRCODE_HTTP_FILE_COULDNT_READ_FILE		6
-#define ERRCODE_HTTPMODULE_FAILURE				100
-
 DECLARE_CYCLE_STAT(TEXT("FElectraHttpManager::WorkerThread"), STAT_ElectraPlayer_FElectraHttpManager_Worker, STATGROUP_ElectraPlayer);
 
 DEFINE_LOG_CATEGORY(LogElectraHTTPManager);
-
-
-#define ELECTRA_HTTPMANAGER_USER_AGENT					TEXT("X-UnrealEngine-Agent")
-//#define ELECTRA_HTTPMANAGER_DEBUG_PROXY_ADDRESS			TEXT("10.29.4.42:8888")
-//#define ELECTRA_HTTPMANAGER_ALLOW_UNSAFE_CONNECTIONS	1
 
 namespace Electra
 {
@@ -354,7 +340,7 @@ namespace Electra
 			void Clear()
 			{
 				Message.Empty();
-				ErrorCode = ERRCODE_OK;
+				ErrorCode = HTTP::EStatusErrorCode::ERRCODE_OK;
 			}
 			void Set(int32 InCode, const char* InMessage)
 			{
@@ -439,7 +425,7 @@ namespace Electra
 
 	FString IElectraHttpManager::GetDefaultUserAgent()
 	{
-		return FString(ELECTRA_HTTPMANAGER_USER_AGENT);
+		return FString(TEXT("X-UnrealEngine-Agent"));
 	}
 
 
@@ -491,11 +477,11 @@ namespace Electra
 		if (!HTTPStreamHandler.IsValid())
 		{
 			Request->ConnectionInfo.EffectiveURL = Request->Parameters.URL;
-			Request->ConnectionInfo.StatusInfo.ErrorCode = ERRCODE_HTTPMODULE_FAILURE;
+			Request->ConnectionInfo.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_HTTPMODULE_FAILURE;
 			Request->ConnectionInfo.StatusInfo.ErrorDetail.
 				SetError(UEMEDIA_ERROR_NOT_SUPPORTED).
 				SetFacility(Facility::EFacility::HTTPReader).
-				SetCode(ERRCODE_HTTPMODULE_FAILURE).
+				SetCode(HTTP::EStatusErrorCode::ERRCODE_HTTPMODULE_FAILURE).
 				SetMessage(FString::Printf(TEXT("FElectraHttpManager did not initialize")));
 			Request->ConnectionInfo.RequestEndTime = MEDIAutcTime::Current();
 			Request->ConnectionInfo.bHasFinished = true;
@@ -566,7 +552,7 @@ namespace Electra
 			Handle->LocalByteStream = MakeShareable<FLocalByteStream>(DataUrl);
 			if (!DataUrl->SetData(Request->Parameters.URL))
 			{
-				OutError.Set(ERRCODE_HTTP_FILE_COULDNT_READ_FILE, FString::Printf(TEXT("Failed to use data URL \"%s\""), *Request->Parameters.URL));
+				OutError.Set(HTTP::EStatusErrorCode::ERRCODE_HTTP_FILE_COULDNT_READ_FILE, FString::Printf(TEXT("Failed to use data URL \"%s\""), *Request->Parameters.URL));
 				return nullptr;
 			}
 		}
@@ -583,7 +569,7 @@ namespace Electra
 			}
 			else
 			{
-				OutError.Set(ERRCODE_HTTP_FILE_COULDNT_READ_FILE, FString::Printf(TEXT("Failed to parse file name \"%s\""), *Request->Parameters.URL));
+				OutError.Set(HTTP::EStatusErrorCode::ERRCODE_HTTP_FILE_COULDNT_READ_FILE, FString::Printf(TEXT("Failed to parse file name \"%s\""), *Request->Parameters.URL));
 				return nullptr;
 			}
 		}
@@ -605,7 +591,7 @@ namespace Electra
 		}
 		else
 		{
-			OutError.Set(ERRCODE_HTTP_FILE_COULDNT_READ_FILE, FString::Printf(TEXT("External data reader is not valid to read from \"%s\""), *Request->Parameters.URL));
+			OutError.Set(HTTP::EStatusErrorCode::ERRCODE_HTTP_FILE_COULDNT_READ_FILE, FString::Printf(TEXT("External data reader is not valid to read from \"%s\""), *Request->Parameters.URL));
 			return nullptr;
 		}
 	}
@@ -726,9 +712,6 @@ namespace Electra
 				Handle->HttpRequest->SetUserAgent(GetDefaultUserAgent());
 			}
 			Handle->HttpRequest->AllowCompression(!Request->Parameters.AcceptEncoding.GetWithDefault(TEXT("")).Equals(TEXT("identity")));
-			#if defined(ELECTRA_HTTPMANAGER_ALLOW_UNSAFE_CONNECTIONS) && ELECTRA_HTTPMANAGER_ALLOW_UNSAFE_CONNECTIONS
-				Handle->HttpRequest->AllowUnsafeRequestsForDebugging();
-			#endif
 			if (Handle->ActiveResponse.Range.IsSet())
 			{
 				Handle->HttpRequest->SetRange(Handle->ActiveResponse.Range.GetString());
@@ -966,11 +949,11 @@ namespace Electra
 				if (!Handle->bIsConnected || !Handle->bHaveResponseHeaders)
 				{
 					Request->ConnectionInfo.StatusInfo.ConnectionTimeoutAfterMilliseconds = (Now - Handle->RequestStartTime).GetAsMilliseconds();
-					Request->ConnectionInfo.StatusInfo.ErrorCode = ERRCODE_OPERATION_TIMEDOUT;
+					Request->ConnectionInfo.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_HTTP_CONNECTION_TIMEOUT;
 					Request->ConnectionInfo.StatusInfo.ErrorDetail.
 						SetError(UEMEDIA_ERROR_READ_ERROR).
 						SetFacility(Facility::EFacility::HTTPReader).
-						SetCode(ERRCODE_HTTP_CONNECTION_TIMEOUT).
+						SetCode(HTTP::EStatusErrorCode::ERRCODE_HTTP_CONNECTION_TIMEOUT).
 						SetMessage(FString::Printf(TEXT("Connection timeout after %d milliseconds, limit was %d"), Request->ConnectionInfo.StatusInfo.ConnectionTimeoutAfterMilliseconds, (int32)Request->Parameters.ConnectTimeout.GetAsMilliseconds()));
 					Request->ConnectionInfo.RequestEndTime = Now;
 					if (Handle->HttpsRequestCallbackWrapper.IsValid())
@@ -989,11 +972,11 @@ namespace Electra
 				if (DeltaTime >= Request->Parameters.NoDataTimeout)
 				{
 					Request->ConnectionInfo.StatusInfo.NoDataTimeoutAfterMilliseconds = DeltaTime.GetAsMilliseconds();
-					Request->ConnectionInfo.StatusInfo.ErrorCode = ERRCODE_OPERATION_TIMEDOUT;
+					Request->ConnectionInfo.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_HTTP_CONNECTION_TIMEOUT;
 					Request->ConnectionInfo.StatusInfo.ErrorDetail.
 						SetError(UEMEDIA_ERROR_READ_ERROR).
 						SetFacility(Facility::EFacility::HTTPReader).
-						SetCode(ERRCODE_HTTP_CONNECTION_TIMEOUT).
+						SetCode(HTTP::EStatusErrorCode::ERRCODE_HTTP_CONNECTION_TIMEOUT).
 						SetMessage(FString::Printf(TEXT("No data timeout after %d milliseconds, limit was %d. Received %lld of %lld bytes"), Request->ConnectionInfo.StatusInfo.NoDataTimeoutAfterMilliseconds, (int32)Request->Parameters.NoDataTimeout.GetAsMilliseconds()
 							, (long long int)Request->ConnectionInfo.BytesReadSoFar, (long long int)Request->ConnectionInfo.ContentLength));
 					Request->ConnectionInfo.RequestEndTime = Now;
@@ -1035,9 +1018,6 @@ namespace Electra
 		LLM_SCOPE(ELLMTag::ElectraPlayer);
 
 		FParamDict HttpOptions;
-		#ifdef ELECTRA_HTTPMANAGER_DEBUG_PROXY_ADDRESS
-			HttpOptions.Set(FName(TEXT("proxy")), FVariantValue(FString(ELECTRA_HTTPMANAGER_DEBUG_PROXY_ADDRESS)));
-		#endif
 		HTTPStreamHandler = IElectraHTTPStream::Create(HttpOptions);
 		if (HTTPStreamHandler.IsValid())
 		{
@@ -1341,29 +1321,29 @@ namespace Electra
 						bool bFailed = false;
 						if (!bHTTPResponseOk || ci.bResponseNotRanged)
 						{
-							ci.StatusInfo.ErrorDetail.SetError(UEMEDIA_ERROR_READ_ERROR).SetFacility(Facility::EFacility::HTTPReader).SetCode(ERRCODE_HTTPMODULE_FAILURE);
+							ci.StatusInfo.ErrorDetail.SetError(UEMEDIA_ERROR_READ_ERROR).SetFacility(Facility::EFacility::HTTPReader).SetCode(HTTP::EStatusErrorCode::ERRCODE_HTTPMODULE_FAILURE);
 							if (ci.StatusInfo.HTTPStatus >= 400)
 							{
 								ci.StatusInfo.ErrorDetail.SetMessage(FString::Printf(TEXT("HTTP returned status %d"), ci.StatusInfo.HTTPStatus));
-								ci.StatusInfo.ErrorCode = ERRCODE_HTTP_RETURNED_ERROR;
+								ci.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_HTTP_RETURNED_ERROR;
 								bFailed = true;
 							}
 							else if (ci.StatusInfo.HTTPStatus >= 300)
 							{
 								ci.StatusInfo.ErrorDetail.SetMessage(FString::Printf(TEXT("Reached HTTP redirection limit with returned status %d"), ci.StatusInfo.HTTPStatus));
-								ci.StatusInfo.ErrorCode = ERRCODE_HTTP_RETURNED_ERROR;
+								ci.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_HTTP_RETURNED_ERROR;
 								bFailed = true;
 							}
 							else if (ci.StatusInfo.HTTPStatus == 0)
 							{
 								ci.StatusInfo.ErrorDetail.SetMessage(FString::Printf(TEXT("Failed to get response from server")));
-								ci.StatusInfo.ErrorCode = ERRCODE_HTTP_RETURNED_ERROR;
+								ci.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_HTTP_RETURNED_ERROR;
 								bFailed = true;
 							}
 							else if (ci.bResponseNotRanged)
 							{
 								ci.StatusInfo.ErrorDetail.SetMessage(FString::Printf(TEXT("Did not receive HTTP 206 for range request")));
-								ci.StatusInfo.ErrorCode = ERRCODE_HTTP_RANGE_ERROR;
+								ci.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_HTTP_RANGE_ERROR;
 								bFailed = true;
 							}
 						}
@@ -1425,7 +1405,7 @@ namespace Electra
 					// Has it failed?
 					if (Handle->HttpRequest->HasFailed() ) //|| bCompletedWithInsufficientData)
 					{
-						ci.StatusInfo.ErrorCode = ERRCODE_WRITE_ERROR;
+						ci.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_WRITE_ERROR;
 						ci.StatusInfo.bReadError = true;
 						ci.StatusInfo.ErrorDetail.SetMessage(FString::Printf(TEXT("Read error after receiving %lld of %lld bytes"), (long long int)ci.BytesReadSoFar, (long long int)ci.ContentLength));
 						ci.bHasFinished = true;
@@ -1555,7 +1535,7 @@ namespace Electra
 								else
 								{
 									//
-									ci.StatusInfo.ErrorCode = ERRCODE_WRITE_ERROR;
+									ci.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_WRITE_ERROR;
 									ci.StatusInfo.bReadError = true;
 									ci.StatusInfo.ErrorDetail.SetMessage(FString::Printf(TEXT("Error setting up the next sub range request")));
 								}
@@ -1657,7 +1637,7 @@ namespace Electra
 			{
 				Request->ConnectionInfo.StatusInfo.HTTPStatus = 404;	// File not found
 				Request->ConnectionInfo.StatusInfo.ErrorDetail.SetMessage(FString::Printf(TEXT("HTTP returned status 404")));
-				Request->ConnectionInfo.StatusInfo.ErrorCode = ERRCODE_HTTP_RETURNED_ERROR;
+				Request->ConnectionInfo.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_HTTP_RETURNED_ERROR;
 			}
 		}
 	}
@@ -1749,9 +1729,9 @@ namespace Electra
 			{
 				HTTP::FConnectionInfo& ci = Request->ConnectionInfo;
 				ci.StatusInfo.HTTPStatus = 404;
-				ci.StatusInfo.ErrorDetail.SetError(UEMEDIA_ERROR_READ_ERROR).SetFacility(Facility::EFacility::HTTPReader).SetCode(ERRCODE_HTTPMODULE_FAILURE);
+				ci.StatusInfo.ErrorDetail.SetError(UEMEDIA_ERROR_READ_ERROR).SetFacility(Facility::EFacility::HTTPReader).SetCode(HTTP::EStatusErrorCode::ERRCODE_HTTPMODULE_FAILURE);
 				ci.StatusInfo.ErrorDetail.SetMessage(FString::Printf(TEXT("External reader returned -1 for resource size, indicating file not found (HTTP status %d)"), ci.StatusInfo.HTTPStatus));
-				ci.StatusInfo.ErrorCode = ERRCODE_HTTP_RETURNED_ERROR;
+				ci.StatusInfo.ErrorCode = HTTP::EStatusErrorCode::ERRCODE_HTTP_RETURNED_ERROR;
 			}
 		}
 		return -1;
@@ -1761,32 +1741,41 @@ namespace Electra
 	bool FElectraHttpManager::FDataUrl::SetData(const FString& InUrl)
 	{
 		// See https://en.wikipedia.org/wiki/Data_URI_scheme
-		int32 CommaPos = INDEX_NONE;
-		if (InUrl.FindChar(TCHAR(','), CommaPos))
+		FURL_RFC3986 du;
+		TArray<FString> dp;
+		if (du.Parse(InUrl) && du.GetPathComponents(dp) && dp.Num() > 0)
 		{
-			FString MediaType = InUrl.Mid(5, CommaPos-5);
-			// Base64 encoded?
-			bool bIsBase64Encoded = MediaType.EndsWith(TEXT(";base64"), ESearchCase::CaseSensitive);
-			MimeType = bIsBase64Encoded ? MediaType.LeftChop(7) : MediaType;
-			if (MimeType.IsEmpty())
+			// The last component, even if empty, is the data.
+			// The second to last may be `base64` to indicate the encoding
+			// The first, unless it is the `base64`, tends to be the mime type
+			// Anything in between we do not care about, not even the charset.
+			int32 base64Pos = INDEX_NONE;
+			if (dp.Find(TEXT("base64"), base64Pos))
 			{
-				MimeType = TEXT("text/plain;charset=US-ASCII");
-			}
-			if (bIsBase64Encoded)
-			{
-				if (FBase64::Decode(InUrl.Mid(CommaPos + 1), Data))
+				if (!FBase64::Decode(dp.Last(), Data))
 				{
-					return true;
+					return false;
 				}
 			}
 			else
 			{
-				// The data is 8 bit plain text. We need to convert it back.
-				FTCHARToUTF8 cnv(*InUrl + CommaPos + 1);
-				Data.AddUninitialized(cnv.Length());
-				FMemory::Memcpy(Data.GetData(), cnv.Get(), cnv.Length());
-				return true;
+				FString unesc;
+				if (!FURL_RFC3986::UrlDecode(unesc, dp.Last()))
+				{
+					return false;
+				}
+				StringHelpers::StringToArray(Data, unesc);
 			}
+			// If `base64` is not the first then we assume the first to be the mime type
+			if (base64Pos > 0)
+			{
+				MimeType = dp[0];
+			}
+			else
+			{
+				MimeType = TEXT("text/plain;charset=US-ASCII");
+			}
+			return true;
 		}
 		return false;
 	}

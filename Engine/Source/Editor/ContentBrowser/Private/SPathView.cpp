@@ -55,7 +55,6 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Settings/ContentBrowserSettings.h"
 #include "SlotBase.h"
-#include "SourcesData.h"
 #include "SourcesSearch.h"
 #include "SourcesViewWidgets.h"
 #include "Styling/AppStyle.h"
@@ -365,7 +364,7 @@ protected:
 
 	struct FEmptyFolderFilter
 	{
-		TOptional<FContentBrowserFolderContentsFilter> FolderFilter;
+		FContentBrowserFolderContentsFilter FolderFilter;
 		EContentBrowserIsFolderVisibleFlags FolderFlags;
 	};
 	FEmptyFolderFilter GetEmptyFolderFilter(const FContentBrowserDataCompiledFilter& CompiledDataFilter) const;
@@ -402,15 +401,18 @@ FPathViewData::FEmptyFolderFilter FPathViewData::GetEmptyFolderFilter(const FCon
 		bDisplayEmpty = EditorConfig->bShowEmptyFolders;
 	}
 
-	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
-	TOptional<FContentBrowserFolderContentsFilter> FolderFilter;
-	if (!bDisplayEmpty)
+	FContentBrowserFolderContentsFilter FolderFilter;
+	if (bDisplayEmpty)
 	{
-		FolderFilter = FContentBrowserFolderContentsFilter{};
-		FolderFilter->ItemCategoryFilter = CompiledDataFilter.ItemCategoryFilter;
+		UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+		FolderFilter.HideFolderIfEmptyFilter = ContentBrowserData->CreateHideFolderIfEmptyFilter();
+	}
+	else
+	{
+		FolderFilter.ItemCategoryFilter = CompiledDataFilter.ItemCategoryFilter;
 	}
 	EContentBrowserIsFolderVisibleFlags FolderFlags = ContentBrowserUtils::GetIsFolderVisibleFlags(bDisplayEmpty);
-	return { FolderFilter, FolderFlags };
+	return { MoveTemp(FolderFilter), FolderFlags };
 }
 
 void FPathViewData::PopulateFullFolderTree(const FContentBrowserDataCompiledFilter& CompiledDataFilter)
@@ -1212,6 +1214,11 @@ void SPathView::Tick(const FGeometry& AllottedGeometry, const double InCurrentTi
 		bLastShowRedirectors = bNewShowRedirectors;
 		HandleSettingChanged("ShowRedirectors");
 	}
+
+	if (bLastExpandedPathsDirty)
+	{
+		UpdateLastExpandedPathsIfDirty();
+	}
 }
 
 FReply SPathView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
@@ -1221,6 +1228,11 @@ FReply SPathView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyE
 		return FReply::Handled();
 	}
 	return FReply::Unhandled();
+}
+
+bool SPathView::IsEmpty() const
+{
+	return TreeViewPtr->GetRootItems().IsEmpty();
 }
 
 void SPathView::PopulatePathViewFiltersMenu(UToolMenu* Menu)
@@ -1649,6 +1661,31 @@ EContentBrowserItemAttributeFilter SPathView::GetContentBrowserItemAttributeFilt
 			| (bDisplayL10NContent ? EContentBrowserItemAttributeFilter::IncludeLocalized : EContentBrowserItemAttributeFilter::IncludeNone);
 }
 
+FVector2D SPathView::GetScrollDistance()
+{
+	if (!TreeViewPtr.IsValid())
+	{
+		return FVector2D::ZeroVector;
+	}
+
+	return TreeViewPtr->GetScrollDistance();
+}
+
+FVector2D SPathView::GetScrollDistanceRemaining()
+{
+	if (!TreeViewPtr.IsValid())
+	{
+		return FVector2D::ZeroVector;
+	}
+
+	return TreeViewPtr->GetScrollDistanceRemaining();
+}
+
+TSharedRef<SWidget> SPathView::GetScrollWidget()
+{
+	return SharedThis(this);
+}
+
 bool SPathView::InternalPathPassesBlockLists(const FStringView InInternalPath, const int32 InAlreadyCheckedDepth) const
 {
 	TArray<const FPathPermissionList*, TInlineAllocator<2>> BlockLists;
@@ -1807,7 +1844,7 @@ void SPathView::ApplyHistoryData( const FHistoryData& History )
 
 	// Update paths
 	TArray<FString> SelectedPaths;
-	for (const FName& HistoryPath : History.SourcesData.VirtualPaths)
+	for (const FName& HistoryPath : History.ContentSources.GetVirtualPaths())
 	{
 		SelectedPaths.Add(HistoryPath.ToString());
 	}
@@ -2168,18 +2205,29 @@ void SPathView::FilterUpdated()
 	{
 		TreeData->ClearItemFilterState();
 		TreeViewPtr->ClearExpandedItems();
-		TArray<TSharedPtr<FTreeItem>> SelectedItems = TreeViewPtr->GetSelectedItems();
-		for (const TSharedPtr<FTreeItem>& SelectedItem : SelectedItems)
+
+		// First expand the default expanded paths
+		for (const FName PathToExpand : GetDefaultPathsToExpand())
 		{
-			for (TSharedPtr<FTreeItem> Parent = SelectedItem->GetParent(); Parent.IsValid();
-				 Parent = Parent->GetParent())
+			if (TSharedPtr<FTreeItem> FoundItem = TreeData->FindTreeItem(PathToExpand))
 			{
-				TreeViewPtr->SetItemExpansion(Parent, true);
+				RecursiveExpandParents(FoundItem);
+				TreeViewPtr->SetItemExpansion(FoundItem, true);
 			}
 		}
 
-		if (SelectedItems.Num())
+		TArray<TSharedPtr<FTreeItem>> SelectedItems = TreeViewPtr->GetSelectedItems();
+		if (!SelectedItems.IsEmpty())
 		{
+			for (const TSharedPtr<FTreeItem>& SelectedItem : SelectedItems)
+			{
+				for (TSharedPtr<FTreeItem> Parent = SelectedItem->GetParent(); Parent.IsValid();
+					 Parent = Parent->GetParent())
+				{
+					TreeViewPtr->SetItemExpansion(Parent, true);
+				}
+			}
+
 			TreeViewPtr->RequestScrollIntoView(SelectedItems[0]);
 		}
 	}
@@ -2264,7 +2312,9 @@ bool SPathView::VerifyFolderNameChanged(const TSharedPtr< FTreeItem >& TreeItem,
 	}
 	else if (!TreeItem->GetItem().GetItemName().ToString().Equals(ProposedName))
 	{
-		return TreeItem->GetItem().CanRename(&ProposedName, &OutErrorMessage);
+		UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+
+		return TreeItem->GetItem().CanRename(&ProposedName, ContentBrowserData->CreateHideFolderIfEmptyFilter().Get(), &OutErrorMessage);
 	}
 
 	return true;
@@ -2328,8 +2378,8 @@ void SPathView::FolderNameChanged(const TSharedPtr<FTreeItem>& TreeItem,
 	{
 		UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 		FScopedSuppressContentBrowserDataTick TickSuppression(ContentBrowserData);
-
-		if (TreeItem->GetItem().CanRename(&ProposedName, &ErrorMessage) && TreeItem->GetItem().Rename(ProposedName, &NewItem))
+		
+		if (TreeItem->GetItem().CanRename(&ProposedName, ContentBrowserData->CreateHideFolderIfEmptyFilter().Get(), &ErrorMessage) && TreeItem->GetItem().Rename(ProposedName, &NewItem))
 		{
 			bSuccess = true;
 		}
@@ -2356,7 +2406,7 @@ void SPathView::FolderNameChanged(const TSharedPtr<FTreeItem>& TreeItem,
 	{
 		// Display the reason why the folder was invalid
 		FSlateRect MessageAnchor(MessageLocation.X, MessageLocation.Y, MessageLocation.X, MessageLocation.Y);
-		ContentBrowserUtils::DisplayMessage(ErrorMessage, MessageAnchor, SharedThis(this));
+		ContentBrowserUtils::DisplayMessage(ErrorMessage, MessageAnchor, SharedThis(this), ContentBrowserUtils::EDisplayMessageType::Error);
 	}
 }
 

@@ -8,6 +8,8 @@
 #include "TrackRecorders/IMovieSceneTrackRecorderHost.h"
 #include "TakeRecorderParameters.generated.h"
 
+class UTakePreset;
+
 USTRUCT(BlueprintType)
 struct FTakeRecorderUserParameters
 {
@@ -67,7 +69,7 @@ struct FTakeRecorderProjectParameters
 	TAKERECORDER_API FString GetTakeAssetPath() const;
 
 	/** The root of the directory in which to save recorded takes. */
-	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Take Recorder", meta = (ContentDir))
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Take Recorder", meta = (ContentDir, NamingTokens))
 	FDirectoryPath RootTakeSaveDir;
 
 	/**
@@ -81,9 +83,15 @@ struct FTakeRecorderProjectParameters
 	 * {take}      - The take number.
 	 * {slate}     - The slate string.
 	 */
-	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Take Recorder")
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Take Recorder", meta = (NamingTokens))
 	FString TakeSaveDir;
 
+	/**
+	 * The directory to record subscenes into.
+	 */
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Take Recorder", meta = (NamingTokens))
+	FString SubSequenceDirectory;
+	
 	/**
 	 * The default name to use for the Slate information
 	 */
@@ -170,4 +178,39 @@ struct FTakeRecorderParameters
 	 */
 	UPROPERTY(Transient)
 	bool bDisableRecordingAndSave = false;
+
+	/** If sequencer should open when starting a recording. */
+	UPROPERTY(BlueprintReadWrite, Category = "Take Recorder")
+	bool bOpenSequencer = true;
+};
+
+/**
+ * Parameters for initializing a new sequence.
+ */
+USTRUCT(Blueprintable)
+struct TAKERECORDER_API FTakeRecorderSequenceParameters
+{
+	GENERATED_BODY()
+	
+	/** A preset asset to base the recording off */
+	UPROPERTY(BlueprintReadWrite, Category = TakeRecorder)
+	TObjectPtr<UTakePreset> BasePreset;
+
+	/** A level sequence asset to base the recording off */
+	UPROPERTY(BlueprintReadWrite, Category = TakeRecorder)
+	TObjectPtr<ULevelSequence> BaseSequence;
+
+	/** A level sequence asset to record into */
+	UPROPERTY(BlueprintReadWrite, Category = TakeRecorder)
+	TObjectPtr<ULevelSequence> RecordIntoSequence;
+
+	/** A sequence that should be shown directly on the take recorder UI */
+	UPROPERTY(BlueprintReadWrite, Category = TakeRecorder)
+	TObjectPtr<ULevelSequence> SequenceToView;
+
+	/** Checks whether we have any valid data present. */
+	bool IsValid() const;
+	
+	bool operator==(const FTakeRecorderSequenceParameters& Other) const;
+	bool operator!=(const FTakeRecorderSequenceParameters& Other) const;
 };

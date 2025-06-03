@@ -18,16 +18,15 @@ namespace ResetPointCenterCommonTests
 
 		FPCGTaggedData& Inputs = TestData.InputData.TaggedData.Emplace_GetRef();
 		Inputs.Pin = PCGPinConstants::DefaultInputLabel;
-		UPCGPointData* InData = PCGTestsCommon::CreatePointData();
+		UPCGBasePointData* InData = PCGTestsCommon::CreateBasePointData();
 		Inputs.Data = InData;
 
 		// Setting the scale and rotation explicitly
-		UPCGPointData* InputPointData = Cast<UPCGPointData>(InData);
-		TArray<FPCGPoint>& InPoints = InputPointData->GetMutablePoints();
-		for (FPCGPoint& InPoint : InPoints)
+		TPCGValueRange<FTransform> TransformRange = InData->GetTransformValueRange();
+		for (FTransform& PointTransform : TransformRange)
 		{
-			InPoint.Transform.SetRotation(PointRotation.Quaternion());
-			InPoint.Transform.SetScale3D(PointScale);
+			PointTransform.SetRotation(PointRotation.Quaternion());
+			PointTransform.SetScale3D(PointScale);
 		}
 		
 		FPCGElementPtr TestElement = TestData.Settings->GetElement();
@@ -51,17 +50,18 @@ bool FPCGResetPointCenterTest_Center::RunTest(const FString& Parameters)
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output point data", OutPointData);
+	UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 1);
 
-	const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
+	const TConstPCGValueRange<FTransform> TransformRange = OutPointData->GetConstTransformValueRange();
+	const TConstPCGValueRange<FVector> BoundsMinRange = OutPointData->GetConstBoundsMinValueRange();
+	const TConstPCGValueRange<FVector> BoundsMaxRange = OutPointData->GetConstBoundsMaxValueRange();
 
-	UTEST_EQUAL("Output point count", OutPoints.Num(), 1);
-
-	UTEST_EQUAL("Output has the correct transform,", OutPoints[0].Transform, FTransform(FRotator::ZeroRotator, FVector(0.0), FVector::One()));
-	UTEST_EQUAL("Output has the correct minimum bounds,", OutPoints[0].BoundsMin, FVector(-1.0));
-	UTEST_EQUAL("Output has the correct maximum bounds,", OutPoints[0].BoundsMax, FVector(1.0));
+	UTEST_EQUAL("Output has the correct transform,", TransformRange[0], FTransform(FRotator::ZeroRotator, FVector(0.0), FVector::One()));
+	UTEST_EQUAL("Output has the correct minimum bounds,", BoundsMinRange[0], FVector(-1.0));
+	UTEST_EQUAL("Output has the correct maximum bounds,", BoundsMaxRange[0], FVector(1.0));
 
 	return true;
 }
@@ -77,17 +77,18 @@ bool FPCGResetPointCenterTest_Zero::RunTest(const FString& Parameters)
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output point data", OutPointData);
+	UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 1);
 
-	const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
+	const TConstPCGValueRange<FTransform> TransformRange = OutPointData->GetConstTransformValueRange();
+	const TConstPCGValueRange<FVector> BoundsMinRange = OutPointData->GetConstBoundsMinValueRange();
+	const TConstPCGValueRange<FVector> BoundsMaxRange = OutPointData->GetConstBoundsMaxValueRange();
 
-	UTEST_EQUAL("Output point count", OutPoints.Num(), 1);
-
-	UTEST_EQUAL("Output has the correct transform,", OutPoints[0].Transform, FTransform(FRotator::ZeroRotator, FVector(-1.0), FVector::One()));
-	UTEST_EQUAL("Output has the correct minimum bounds,", OutPoints[0].BoundsMin, FVector(0.0));
-	UTEST_EQUAL("Output has the correct maximum bounds,", OutPoints[0].BoundsMax, FVector(2.0));
+	UTEST_EQUAL("Output has the correct transform,", TransformRange[0], FTransform(FRotator::ZeroRotator, FVector(-1.0), FVector::One()));
+	UTEST_EQUAL("Output has the correct minimum bounds,", BoundsMinRange[0], FVector(0.0));
+	UTEST_EQUAL("Output has the correct maximum bounds,", BoundsMaxRange[0], FVector(2.0));
 
 	return true;
 }
@@ -101,19 +102,18 @@ bool FPCGResetPointCenterTest_One::RunTest(const FString& Parameters)
 	// Point center should be in the top right corner
 	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 
-	UTEST_EQUAL("Output count", Outputs.Num(), 1);
-
-	const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output point data", OutPointData);
+	UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 1);
 
-	const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
+	const TConstPCGValueRange<FTransform> TransformRange = OutPointData->GetConstTransformValueRange();
+	const TConstPCGValueRange<FVector> BoundsMinRange = OutPointData->GetConstBoundsMinValueRange();
+	const TConstPCGValueRange<FVector> BoundsMaxRange = OutPointData->GetConstBoundsMaxValueRange();
 
-	UTEST_EQUAL("Output point count", OutPoints.Num(), 1);
-
-	UTEST_EQUAL("Output has the correct transform,", OutPoints[0].Transform, FTransform(FRotator::ZeroRotator, FVector(1.0), FVector::One()));
-	UTEST_EQUAL("Output has the correct minimum bounds,", OutPoints[0].BoundsMin, FVector(-2.0));
-	UTEST_EQUAL("Output has the correct maximum bounds,", OutPoints[0].BoundsMax, FVector(0.0));
+	UTEST_EQUAL("Output has the correct transform,", TransformRange[0], FTransform(FRotator::ZeroRotator, FVector(1.0), FVector::One()));
+	UTEST_EQUAL("Output has the correct minimum bounds,", BoundsMinRange[0], FVector(-2.0));
+	UTEST_EQUAL("Output has the correct maximum bounds,", BoundsMaxRange[0], FVector(0.0));
 
 	return true;
 }
@@ -129,17 +129,18 @@ bool FPCGResetPointCenterTest_NegativeOutside::RunTest(const FString& Parameters
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output point data", OutPointData);
+	UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 1);
 
-	const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
+	const TConstPCGValueRange<FTransform> TransformRange = OutPointData->GetConstTransformValueRange();
+	const TConstPCGValueRange<FVector> BoundsMinRange = OutPointData->GetConstBoundsMinValueRange();
+	const TConstPCGValueRange<FVector> BoundsMaxRange = OutPointData->GetConstBoundsMaxValueRange();
 
-	UTEST_EQUAL("Output point count", OutPoints.Num(), 1);
-
-	UTEST_EQUAL("Output has the correct transform,", OutPoints[0].Transform, FTransform(FRotator::ZeroRotator, FVector(-7.0), FVector::One()));
-	UTEST_EQUAL("Output has the correct minimum bounds,", OutPoints[0].BoundsMin, FVector(6.0));
-	UTEST_EQUAL("Output has the correct maximum bounds,", OutPoints[0].BoundsMax, FVector(8.0));
+	UTEST_EQUAL("Output has the correct transform,", TransformRange[0], FTransform(FRotator::ZeroRotator, FVector(-7.0), FVector::One()));
+	UTEST_EQUAL("Output has the correct minimum bounds,", BoundsMinRange[0], FVector(6.0));
+	UTEST_EQUAL("Output has the correct maximum bounds,", BoundsMaxRange[0], FVector(8.0));
 
 	return true;
 }
@@ -155,17 +156,18 @@ bool FPCGResetPointCenterTest_PositiveOutside::RunTest(const FString& Parameters
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output point data", OutPointData);
+	UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 1);
 
-	const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
+	const TConstPCGValueRange<FTransform> TransformRange = OutPointData->GetConstTransformValueRange();
+	const TConstPCGValueRange<FVector> BoundsMinRange = OutPointData->GetConstBoundsMinValueRange();
+	const TConstPCGValueRange<FVector> BoundsMaxRange = OutPointData->GetConstBoundsMaxValueRange();
 
-	UTEST_EQUAL("Output point count", OutPoints.Num(), 1);
-
-	UTEST_EQUAL("Output has the correct transform,", OutPoints[0].Transform, FTransform(FRotator::ZeroRotator, FVector(7.0), FVector::One()));
-	UTEST_EQUAL("Output has the correct minimum bounds,", OutPoints[0].BoundsMin, FVector(-8.0));
-	UTEST_EQUAL("Output has the correct maximum bounds,", OutPoints[0].BoundsMax, FVector(-6.0));
+	UTEST_EQUAL("Output has the correct transform,", TransformRange[0], FTransform(FRotator::ZeroRotator, FVector(7.0), FVector::One()));
+	UTEST_EQUAL("Output has the correct minimum bounds,", BoundsMinRange[0], FVector(-8.0));
+	UTEST_EQUAL("Output has the correct maximum bounds,", BoundsMaxRange[0], FVector(-6.0));
 
 	return true;
 }
@@ -180,17 +182,18 @@ bool FPCGResetPointCenterTest_NonUniform::RunTest(const FString& Parameters)
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output point data", OutPointData);
+	UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 1);
 
-	const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
+	const TConstPCGValueRange<FTransform> TransformRange = OutPointData->GetConstTransformValueRange();
+	const TConstPCGValueRange<FVector> BoundsMinRange = OutPointData->GetConstBoundsMinValueRange();
+	const TConstPCGValueRange<FVector> BoundsMaxRange = OutPointData->GetConstBoundsMaxValueRange();
 
-	UTEST_EQUAL("Output point count", OutPoints.Num(), 1);
-
-	UTEST_EQUAL("Output has the correct transform,", OutPoints[0].Transform, FTransform(FRotator::ZeroRotator, FVector(-3.0, 0.0, 3.0), FVector::One()));
-	UTEST_EQUAL("Output has the correct minimum bounds,", OutPoints[0].BoundsMin, FVector(2.0, -1.0, -4.0));
-	UTEST_EQUAL("Output has the correct maximum bounds,", OutPoints[0].BoundsMax, FVector(4.0, 1.0, -2.0));
+	UTEST_EQUAL("Output has the correct transform,", TransformRange[0], FTransform(FRotator::ZeroRotator, FVector(-3.0, 0.0, 3.0), FVector::One()));
+	UTEST_EQUAL("Output has the correct minimum bounds,", BoundsMinRange[0], FVector(2.0, -1.0, -4.0));
+	UTEST_EQUAL("Output has the correct maximum bounds,", BoundsMaxRange[0], FVector(4.0, 1.0, -2.0));
 
 	return true;
 }
@@ -206,17 +209,18 @@ bool FPCGResetPointCenterTest_CenterRotation::RunTest(const FString& Parameters)
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output point data", OutPointData);
+	UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 1);
 
-	const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
+	const TConstPCGValueRange<FTransform> TransformRange = OutPointData->GetConstTransformValueRange();
+	const TConstPCGValueRange<FVector> BoundsMinRange = OutPointData->GetConstBoundsMinValueRange();
+	const TConstPCGValueRange<FVector> BoundsMaxRange = OutPointData->GetConstBoundsMaxValueRange();
 
-	UTEST_EQUAL("Output point count", OutPoints.Num(), 1);
-
-	UTEST_EQUAL("Output has the correct transform,", OutPoints[0].Transform, FTransform(FRotator(20.0), FVector(0.0), FVector::One()));
-	UTEST_EQUAL("Output has the correct minimum bounds,", OutPoints[0].BoundsMin, FVector(-1.0));
-	UTEST_EQUAL("Output has the correct maximum bounds,", OutPoints[0].BoundsMax, FVector(1.0));
+	UTEST_EQUAL("Output has the correct transform,", TransformRange[0], FTransform(FRotator(20.0), FVector(0.0), FVector::One()));
+	UTEST_EQUAL("Output has the correct minimum bounds,", BoundsMinRange[0], FVector(-1.0));
+	UTEST_EQUAL("Output has the correct maximum bounds,", BoundsMaxRange[0], FVector(1.0));
 
 	return true;
 }
@@ -232,17 +236,18 @@ bool FPCGResetPointCenterTest_CenterScale::RunTest(const FString& Parameters)
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output point data", OutPointData);
+	UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 1);
 
-	const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
+	const TConstPCGValueRange<FTransform> TransformRange = OutPointData->GetConstTransformValueRange();
+	const TConstPCGValueRange<FVector> BoundsMinRange = OutPointData->GetConstBoundsMinValueRange();
+	const TConstPCGValueRange<FVector> BoundsMaxRange = OutPointData->GetConstBoundsMaxValueRange();
 
-	UTEST_EQUAL("Output point count", OutPoints.Num(), 1);
-
-	UTEST_EQUAL("Output has the correct transform,", OutPoints[0].Transform, FTransform(FRotator::ZeroRotator, FVector(0.0), FVector(3.0)));
-	UTEST_EQUAL("Output has the correct minimum bounds,", OutPoints[0].BoundsMin, FVector(-1.0));
-	UTEST_EQUAL("Output has the correct maximum bounds,", OutPoints[0].BoundsMax, FVector(1.0));
+	UTEST_EQUAL("Output has the correct transform,", TransformRange[0], FTransform(FRotator::ZeroRotator, FVector(0.0), FVector(3.0)));
+	UTEST_EQUAL("Output has the correct minimum bounds,", BoundsMinRange[0], FVector(-1.0));
+	UTEST_EQUAL("Output has the correct maximum bounds,", BoundsMaxRange[0], FVector(1.0));
 
 	return true;
 }

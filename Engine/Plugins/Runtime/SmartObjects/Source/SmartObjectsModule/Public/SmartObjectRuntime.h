@@ -6,16 +6,14 @@
 #include "SmartObjectDefinition.h"
 #include "SmartObjectRuntime.generated.h"
 
+#define UE_API SMARTOBJECTSMODULE_API
+
 class USmartObjectComponent;
 
 namespace UE::SmartObject
 {
 uint16 GetMaskForEnabledReasonTag(const FGameplayTag Tag);
 }
-
-/** Delegate fired when a given tag is added or removed. Tags on smart object are not using reference counting so count will be 0 or 1 */
-UE_DEPRECATED(5.2, "Tag changes are now broadcasted using FOnSmartObjectEvent.")
-DECLARE_DELEGATE_TwoParams(FOnSmartObjectTagChanged, const FGameplayTag, int32);
 
 /**
  * Enumeration to represent the runtime state of a slot
@@ -49,7 +47,7 @@ enum class ETrySpawnActorIfDehydrated : uint8
  * Struct describing a reservation between a user and a smart object slot.
  */
 USTRUCT(BlueprintType)
-struct SMARTOBJECTSMODULE_API FSmartObjectClaimHandle
+struct FSmartObjectClaimHandle
 {
 	GENERATED_BODY()
 
@@ -91,7 +89,7 @@ struct SMARTOBJECTSMODULE_API FSmartObjectClaimHandle
 			&& UserHandle.IsValid();
 	}
 
-	static const FSmartObjectClaimHandle InvalidHandle;
+	static UE_API const FSmartObjectClaimHandle InvalidHandle;
 
 	/** Handle to the Smart Object where the claimed slot belongs to.  */
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Transient, Category="Default")
@@ -159,12 +157,6 @@ public:
 	/** @return Current claim state of the slot. */
 	ESmartObjectSlotState GetState() const { return State; }
 
-	UE_DEPRECATED(5.4, "Use CanBeClaimed() with priority instead.")
-	bool CanBeClaimed() const
-	{
-		return CanBeClaimed(ESmartObjectClaimPriority::Normal);
-	}
-
 	/**
 	 * Sets the slot claimed.
 	 * @param ClaimPriority Claim priority, a slot claimed at lower priority can be claimed by higher priority (unless already in use).
@@ -200,14 +192,8 @@ protected:
 	friend class USmartObjectSubsystem;
 	friend struct FSmartObjectRuntime;
 
-	UE_DEPRECATED(5.4, "Use Claim() with priority instead.")
-	bool Claim(const FSmartObjectUserHandle& InUser)
-	{
-		return Claim(InUser, ESmartObjectClaimPriority::Normal);
-	}
-
-	bool Claim(const FSmartObjectUserHandle& InUser, ESmartObjectClaimPriority ClaimPriority);
-	bool Release(const FSmartObjectClaimHandle& ClaimHandle, const bool bAborted);
+	UE_API bool Claim(const FSmartObjectUserHandle& InUser, ESmartObjectClaimPriority ClaimPriority);
+	UE_API bool Release(const FSmartObjectClaimHandle& ClaimHandle, const bool bAborted);
 
 	friend FString LexToString(const FSmartObjectRuntimeSlot& Slot)
 	{
@@ -259,8 +245,6 @@ protected:
 	uint8 bObjectEnabled : 1;
 };
 
-using FSmartObjectSlotClaimState UE_DEPRECATED(5.2, "Deprecated struct. Please use FSmartObjectRuntimeSlot instead.") = FSmartObjectRuntimeSlot;
-
 /**
  * Struct to store and manage state of a runtime instance associated to a given smart object definition
  */
@@ -272,26 +256,87 @@ struct FSmartObjectRuntime
 public:
 	/* Provide default constructor to be able to compile template instantiation 'UScriptStruct::TCppStructOps<FSmartObjectRuntime>' */
 	/* Also public to pass void 'UScriptStruct::TCppStructOps<FSmartObjectRuntime>::ConstructForTests(void *)' */
-	FSmartObjectRuntime() {}
+	FSmartObjectRuntime()
+	{
+	}
 
-	FSmartObjectHandle GetRegisteredHandle() const { return RegisteredHandle; }
-	const FTransform& GetTransform() const { return Transform; }
-	const USmartObjectDefinition& GetDefinition() const { checkf(Definition != nullptr, TEXT("Initialized from a valid reference from the constructor")); return *Definition; }
+	FSmartObjectRuntime(const FSmartObjectRuntime& Other) = default;
+	FSmartObjectRuntime& operator=(const FSmartObjectRuntime& Other) = default;
+
+	FSmartObjectRuntime(FSmartObjectRuntime&& Other)
+		: PreconditionState(MoveTemp(Other.PreconditionState))
+		, Slots(MoveTemp(Other.Slots))
+		, Definition(MoveTemp(Other.Definition))
+		, OwnerComponent(MoveTemp(Other.OwnerComponent))
+		, OwnerData(MoveTemp(Other.OwnerData))
+		, Transform(MoveTemp(Other.Transform))
+		, Tags(MoveTemp(Other.Tags))
+		, OnEvent(MoveTemp(Other.OnEvent))
+		, RegisteredHandle(MoveTemp(Other.RegisteredHandle))
+		, SpatialEntryData(MoveTemp(Other.SpatialEntryData))
+	#if UE_ENABLE_DEBUG_DRAWING
+		, Bounds(MoveTemp(Other.Bounds))
+	#endif // UE_ENABLE_DEBUG_DRAWING
+		, DisableFlags(Other.DisableFlags)
+	{
+	}
+
+	FSmartObjectRuntime& operator=(FSmartObjectRuntime&& Other)
+	{
+		if (this == &Other)
+		{
+			return *this;
+		}
+		PreconditionState = MoveTemp(Other.PreconditionState);
+		Slots = MoveTemp(Other.Slots);
+		Definition = MoveTemp(Other.Definition);
+		OwnerComponent = MoveTemp(Other.OwnerComponent);
+		OwnerData = MoveTemp(Other.OwnerData);
+		Transform = MoveTemp(Other.Transform);
+		Tags = MoveTemp(Other.Tags);
+		OnEvent = MoveTemp(Other.OnEvent);
+		RegisteredHandle = MoveTemp(Other.RegisteredHandle);
+		SpatialEntryData = MoveTemp(Other.SpatialEntryData);
+#if UE_ENABLE_DEBUG_DRAWING
+		Bounds = MoveTemp(Other.Bounds);
+#endif // UE_ENABLE_DEBUG_DRAWING
+		DisableFlags = Other.DisableFlags;
+		return *this;
+	}
+
+	FSmartObjectHandle GetRegisteredHandle() const
+	{
+		return RegisteredHandle;
+	}
+
+	const FTransform& GetTransform() const
+	{
+		return Transform;
+	}
+
+	const USmartObjectDefinition& GetDefinition() const
+	{
+		checkf(Definition != nullptr, TEXT("Initialized from a valid reference from the constructor"));
+		return *Definition;
+	}
 	
 	/** Returns all tags assigned to the smart object instance */
-	const FGameplayTagContainer& GetTags() const { return Tags; }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	/** Returns delegate that is invoked whenever a tag is added or removed */
-	UE_DEPRECATED(5.2, "Tag changes are now broadcasted using FOnSmartObjectEvent. Please use GetEventDelegate().")
-	FOnSmartObjectTagChanged& GetTagChangedDelegate() { return OnTagChangedDelegate; }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	const FGameplayTagContainer& GetTags() const
+	{
+		return Tags;
+	}
 
 	/** @return reference to the Smart Object event delegate. */
-	const FOnSmartObjectEvent& GetEventDelegate() const { return OnEvent; }
+	const FOnSmartObjectEvent& GetEventDelegate() const
+	{
+		return OnEvent;
+	}
 
 	/** @return mutable reference to the Smart Object event delegate. */
-	FOnSmartObjectEvent& GetMutableEventDelegate() { return OnEvent; }
+	FOnSmartObjectEvent& GetMutableEventDelegate()
+	{
+		return OnEvent;
+	}
 
 	/**
 	 * Indicates if the Smart Object is enabled regardless of the reason.
@@ -307,14 +352,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param ReasonTag Valid Tag to specify the reason for changing the enabled state of the object. Method will ensure if not valid (i.e. None).
 	 * @return True of the Smart Object is enabled.
 	 */
-	bool IsEnabledForReason(FGameplayTag ReasonTag) const;
+	UE_API bool IsEnabledForReason(FGameplayTag ReasonTag) const;
 
 	/**
 	 * Enables or disables the entire smart object.
 	 * @param ReasonTag Valid Tag to specify the reason for changing the enabled state of the object. Method will ensure if not valid (i.e. None).
-	 * @param bEnabled Flag indicating if the object should be enable or not.
+	 * @param bEnabled Flag indicating if the object should be enabled or not.
 	 */
-	void SetEnabled(FGameplayTag ReasonTag, bool bEnabled);
+	UE_API void SetEnabled(FGameplayTag ReasonTag, bool bEnabled);
 
 	/**
 	 * Returns the actor associated to the smart object instance.
@@ -322,7 +367,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *        associated to the smartobject if it is currently owned by an instanced actor.
 	 * @return Pointer to owner actor if present.
 	 */
-	AActor* GetOwnerActor(ETrySpawnActorIfDehydrated TrySpawnActorIfDehydrated = ETrySpawnActorIfDehydrated::No) const;
+	UE_API AActor* GetOwnerActor(ETrySpawnActorIfDehydrated TrySpawnActorIfDehydrated = ETrySpawnActorIfDehydrated::No) const;
 
 	/**
 	 * Returns the actor associated to the smart object instance.
@@ -330,7 +375,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *        associated to the smartobject if it is currently owned by an instanced actor.
 	 * @return Pointer to owning component if present.
 	 */
-	USmartObjectComponent* GetOwnerComponent(ETrySpawnActorIfDehydrated TrySpawnActorIfDehydrated = ETrySpawnActorIfDehydrated::No) const;
+	UE_API USmartObjectComponent* GetOwnerComponent(ETrySpawnActorIfDehydrated TrySpawnActorIfDehydrated = ETrySpawnActorIfDehydrated::No) const;
 
 	/** @return handle of the specified slot. */
 	const FSmartObjectRuntimeSlot& GetSlot(const int32 Index) const
@@ -348,12 +393,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return Slots;
 	}
 
-	UE_DEPRECATED(5.3, "You can access the slots directly via GetSlots().")
-	FSmartObjectSlotHandle GetSlotHandle(const int32 Index) const
-	{
-		return {};
-	}
-
 	/** Indicates if preconditions were successfully initialized. */
 	bool ArePreconditionsInitialized() const
 	{
@@ -361,31 +400,37 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 #if WITH_SMARTOBJECT_DEBUG
-	FString DebugGetDisableFlagsString() const;
+	UE_API FString DebugGetDisableFlagsString() const;
 #endif // WITH_SMARTOBJECT_DEBUG
 
 private:
 	/** Struct could have been nested inside the subsystem but not possible with USTRUCT */
 	friend class USmartObjectSubsystem;
 
-	explicit FSmartObjectRuntime(const USmartObjectDefinition& Definition);
+	UE_API explicit FSmartObjectRuntime(const USmartObjectDefinition& Definition);
 
-	void SetTransform(const FTransform& Value) { Transform = Value; }
+	void SetTransform(const FTransform& Value)
+	{
+		Transform = Value;
+	}
 
-	void SetRegisteredHandle(const FSmartObjectHandle Value) { RegisteredHandle = Value; }
+	void SetRegisteredHandle(const FSmartObjectHandle Value)
+	{
+		RegisteredHandle = Value;
+	}
 
 	/**
 	 * Enables or disables the entire smart object using the bit mask from a reason tag.
-	 * @param bEnabled Flag indicating if the object should be enable or not. 
+	 * @param bEnabled Flag indicating if the object should be enabled or not.
 	 * @param ReasonMask Bit mask associated to the reason for disabling the object.
 	 */
-	void SetEnabled(bool bEnabled, uint16 ReasonMask);
+	UE_API void SetEnabled(bool bEnabled, uint16 ReasonMask);
 
 	/**
 	 * Creates full actor from instanced actor owner, if any.
 	 * That actor will register its SmartObjectComponents that will then update OwnerComponent.
 	 */
-	bool ResolveOwnerActor() const;
+	UE_API bool ResolveOwnerActor() const;
 
 	/** World condition runtime state. */
 	UPROPERTY(Transient)
@@ -414,11 +459,6 @@ private:
 	UPROPERTY(Transient, VisibleAnywhere, Category=SmartObjects)
 	FGameplayTagContainer Tags;
 
-	/** Delegate fired whenever a new tag is added or an existing one gets removed */
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FOnSmartObjectTagChanged OnTagChangedDelegate;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 	/** Delegate that is fired when the Smart Object changes. */
 	FOnSmartObjectEvent OnEvent;
 
@@ -446,33 +486,39 @@ public:
 };
 
 USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectSlotView
+struct FConstSmartObjectSlotView
 {
 	GENERATED_BODY()
 
 public:
-	FSmartObjectSlotView() = default;
+	FConstSmartObjectSlotView() = default;
 
-	bool IsValid() const { return SlotHandle.IsValid() && Runtime && Slot; }
+	bool IsValid() const
+	{
+		return SlotHandle.IsValid() && Runtime && Slot;
+	}
 
-	FSmartObjectSlotHandle GetSlotHandle() const { return SlotHandle; }
+	FSmartObjectSlotHandle GetSlotHandle() const
+	{
+		return SlotHandle;
+	}
 
 	/**
 	 * Returns a reference to the slot state data of the specified type.
 	 * Method will fail a check if the slot doesn't have the given type.
 	 */
 	template<typename T>
-	T& GetStateData() const
+	const T& GetStateData() const
 	{
 		static_assert(TIsDerivedFrom<T, FSmartObjectSlotStateData>::IsDerived,
 			"Given struct doesn't represent a valid runtime data type. Make sure to inherit from FSmartObjectSlotStateData or one of its child-types.");
 
 		checkf(Slot, TEXT("StateData can only be accessed through a valid SlotView"));
 
-		T* Item = nullptr;
-		for (FStructView Data : Slot->GetMutableStateData())
+		const T* Item = nullptr;
+		for (FConstStructView Data : Slot->GetStateData())
 		{
-			Item = Data.template GetPtr<T>();
+			Item = Data.GetPtr<const T>();
 			if (Item != nullptr)
 			{
 				break;
@@ -487,16 +533,16 @@ public:
 	 * Method will return null if the slot doesn't have the given type.
 	 */
 	template<typename T>
-	T* GetStateDataPtr() const
+	const T* GetStateDataPtr() const
 	{
 		static_assert(TIsDerivedFrom<T, FSmartObjectSlotStateData>::IsDerived,
-					"Given struct doesn't represent a valid runtime data type. Make sure to inherit from FSmartObjectSlotStateData or one of its child-types.");
+			"Given struct doesn't represent a valid runtime data type. Make sure to inherit from FSmartObjectSlotStateData or one of its child-types.");
 
 		checkf(Slot, TEXT("StateData can only be accessed through a valid SlotView"));
 
-		for (FStructView Data : Slot->GetMutableStateData())
+		for (FConstStructView Data : Slot->GetStateData())
 		{
-			if (T* Item = Data.template GetPtr<T>())
+			if (const T* Item = Data.GetPtr<const T>())
 			{
 				return Item;
 			}
@@ -544,7 +590,7 @@ public:
 	const T& GetDefinitionData() const
 	{
 		const FSmartObjectSlotDefinition& SlotDefinition = GetDefinition();
-		return SlotDefinition.template GetDefinitionData<T>();
+		return SlotDefinition.GetDefinitionData<T>();
 	}
 
 	/**
@@ -555,7 +601,7 @@ public:
 	const T* GetDefinitionDataPtr() const
 	{
 		const FSmartObjectSlotDefinition& SlotDefinition = GetDefinition();
-		return SlotDefinition.template GetDefinitionDataPtr<T>();
+		return SlotDefinition.GetDefinitionDataPtr<T>();
 	}
 
 	/** @return the claim state of the slot. */
@@ -563,12 +609,6 @@ public:
 	{
 		checkf(Slot, TEXT("State can only be accessed through a valid SlotView"));
 		return Slot->GetState();
-	}
-
-	UE_DEPRECATED(5.4, "Use CanBeClaimed() with priority instead.")
-	bool CanBeClaimed() const
-	{
-		return CanBeClaimed(ESmartObjectClaimPriority::Normal);
 	}
 
 	/** @return true of the slot can be claimed. */
@@ -598,16 +638,73 @@ public:
 		return SlotHandle.GetSmartObjectHandle();
 	}
 
-private:
+protected:
 	friend class USmartObjectSubsystem;
 
-	FSmartObjectSlotView(const FSmartObjectSlotHandle InSlotHandle, FSmartObjectRuntime& InRuntime, FSmartObjectRuntimeSlot& InSlot) 
+	FConstSmartObjectSlotView(const FSmartObjectSlotHandle InSlotHandle, const FSmartObjectRuntime& InRuntime, const FSmartObjectRuntimeSlot& InSlot)
 		: SlotHandle(InSlotHandle)
 		, Runtime(&InRuntime)
 		, Slot(&InSlot)
 	{}
 
 	FSmartObjectSlotHandle SlotHandle;
-	FSmartObjectRuntime* Runtime;
-	FSmartObjectRuntimeSlot* Slot;
+	const FSmartObjectRuntime* Runtime;
+	const FSmartObjectRuntimeSlot* Slot;
 };
+
+USTRUCT()
+struct FSmartObjectSlotView : public FConstSmartObjectSlotView
+{
+	GENERATED_BODY()
+
+	using FConstSmartObjectSlotView::FConstSmartObjectSlotView;
+
+	/**
+	 * Returns a reference to the mutable slot state data of the specified type.
+	 * Method will fail a check if the slot doesn't have the given type.
+	 */
+	template<typename T>
+	T& GetMutableStateData() const
+	{
+		static_assert(TIsDerivedFrom<T, FSmartObjectSlotStateData>::IsDerived,
+			"Given struct doesn't represent a valid runtime data type. Make sure to inherit from FSmartObjectSlotStateData or one of its child-types.");
+
+		checkf(Slot, TEXT("StateData can only be accessed through a valid SlotView"));
+
+		T* Item = nullptr;
+		for (FStructView Data : const_cast<FSmartObjectRuntimeSlot*>(Slot)->GetMutableStateData())
+		{
+			Item = Data.GetPtr<T>();
+			if (Item != nullptr)
+			{
+				break;
+			}
+		}
+		check(Item);
+		return *Item;
+	}
+
+	/**
+	 * Returns a pointer to the mutable slot state data of the specified type.
+	 * Method will return null if the slot doesn't have the given type.
+	 */
+	template<typename T>
+	T* GetMutableStateDataPtr() const
+	{
+		static_assert(TIsDerivedFrom<T, FSmartObjectSlotStateData>::IsDerived,
+			"Given struct doesn't represent a valid runtime data type. Make sure to inherit from FSmartObjectSlotStateData or one of its child-types.");
+
+		checkf(Slot, TEXT("StateData can only be accessed through a valid SlotView"));
+
+		for (FStructView Data : const_cast<FSmartObjectRuntimeSlot*>(Slot)->GetMutableStateData())
+		{
+			if (T* Item = Data.GetPtr<T>())
+			{
+				return Item;
+			}
+		}
+		return nullptr;
+	}
+};
+
+#undef UE_API

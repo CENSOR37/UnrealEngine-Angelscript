@@ -5,6 +5,7 @@
 =============================================================================*/
 
 #include "CoreTypes.h"
+#include "Async/EventCount.h"
 #include "HAL/UnrealMemory.h"
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
@@ -19,7 +20,6 @@
 #include "Misc/Paths.h"
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
-#include "HAL/ThreadSafeCounter.h"
 #include "Misc/ScopeLock.h"
 #include "Modules/ModuleManager.h"
 #include "Interfaces/IAndroidDeviceDetection.h"
@@ -44,6 +44,154 @@
 #endif
 #include "String/ParseLines.h"
 
+// FIX in 5.7 by removing this and calling FPlatformProcess::CreateProc directly once this code is moved there
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+static FProcHandle CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild)
+{
+	auto HandleError = [&URL, &Parms, &OutProcessID]
+	{
+		DWORD ErrorCode = GetLastError();
+
+		TCHAR ErrorMessage[512];
+		FWindowsPlatformMisc::GetSystemErrorMessage(ErrorMessage, 512, ErrorCode);
+
+		UE_LOG(LogWindows, Warning, TEXT("CreateProc failed: %s (0x%08x)"), ErrorMessage, ErrorCode);
+		if (ErrorCode == ERROR_NOT_ENOUGH_MEMORY || ErrorCode == ERROR_OUTOFMEMORY)
+		{
+			// These errors are common enough that we want some available memory information
+			FPlatformMemoryStats Stats = FPlatformMemory::GetStats();
+			UE_LOG(LogWindows, Warning, TEXT("Mem used: %.2f MB, OS Free %.2f MB"), Stats.UsedPhysical / 1048576.0f, Stats.AvailablePhysical / 1048576.0f);
+		}
+		UE_LOG(LogWindows, Warning, TEXT("URL: %s %s"), URL, Parms);
+		if (OutProcessID != nullptr)
+		{
+			*OutProcessID = 0;
+		}
+	};
+	
+	//UE_LOG(LogWindows, Log,  TEXT("CreateProc %s %s"), URL, Parms );
+
+	// initialize process creation flags
+	uint32 CreateFlags = NORMAL_PRIORITY_CLASS;
+	if (PriorityModifier < 0)
+	{
+		CreateFlags = (PriorityModifier == -1) ? BELOW_NORMAL_PRIORITY_CLASS : IDLE_PRIORITY_CLASS;
+	}
+	else if (PriorityModifier > 0)
+	{
+		CreateFlags = (PriorityModifier == 1) ? ABOVE_NORMAL_PRIORITY_CLASS : HIGH_PRIORITY_CLASS;
+	}
+
+	if (bLaunchDetached)
+	{
+		CreateFlags |= DETACHED_PROCESS;
+	}
+
+	// initialize window flags
+	uint32 dwFlags = 0;
+	uint16 ShowWindowFlags = SW_HIDE;
+	if (bLaunchReallyHidden)
+	{
+		dwFlags = STARTF_USESHOWWINDOW;
+	}
+	else if (bLaunchHidden)
+	{
+		dwFlags = STARTF_USESHOWWINDOW;
+		ShowWindowFlags = SW_SHOWMINNOACTIVE;
+	}
+
+	TArray<uint8> AttributeList;
+	{
+		HANDLE Handles[1];
+		uint32 HandleCount = 0;
+		
+		if (PipeWriteChild)
+		{
+			Handles[HandleCount++] = HANDLE(PipeWriteChild);
+		}
+		
+		if (HandleCount)
+		{
+			SIZE_T BufferSize = 0;
+			verify(!InitializeProcThreadAttributeList(nullptr, 1, 0, &BufferSize));
+			check(GetLastError() == ERROR_INSUFFICIENT_BUFFER);
+			AttributeList.SetNum(BufferSize);
+
+			if (!InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST(AttributeList.GetData()), 1, 0, &BufferSize))
+			{
+				HandleError();
+				return {};
+			}
+			if (!UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST(AttributeList.GetData()), 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, Handles, HandleCount * sizeof(HANDLE), nullptr, nullptr))
+			{
+				HandleError();
+				DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST(AttributeList.GetData()));
+				return {};
+			}
+
+			CreateFlags |= EXTENDED_STARTUPINFO_PRESENT;
+			dwFlags |= STARTF_USESTDHANDLES;
+		}
+	}
+
+	// initialize startup info
+	STARTUPINFOEX StartupInfoEx
+	{
+		{
+			sizeof(STARTUPINFOEX),
+			NULL, NULL, NULL,
+			(DWORD)CW_USEDEFAULT,
+			(DWORD)CW_USEDEFAULT,
+			(DWORD)CW_USEDEFAULT,
+			(DWORD)CW_USEDEFAULT,
+			(DWORD)0, (DWORD)0, (DWORD)0,
+			(DWORD)dwFlags,
+			ShowWindowFlags,
+			0, NULL,
+			NULL,
+			HANDLE(PipeWriteChild),
+			HANDLE(PipeWriteChild)
+		},
+		LPPROC_THREAD_ATTRIBUTE_LIST(AttributeList.GetData())
+	};
+
+	// create the child process
+	FString CommandLine = FString::Printf(TEXT("\"%s\" %s"), URL, Parms);
+	PROCESS_INFORMATION ProcInfo;
+
+	if (!CreateProcess(NULL, CommandLine.GetCharArray().GetData(), nullptr, nullptr, !AttributeList.IsEmpty(), (DWORD)CreateFlags, NULL, OptionalWorkingDirectory, &StartupInfoEx.StartupInfo, &ProcInfo))
+	{
+		HandleError();
+		if (!AttributeList.IsEmpty())
+		{
+			DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST(AttributeList.GetData()));
+		}
+		return {};
+	}
+
+	if (!AttributeList.IsEmpty())
+	{
+		DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST(AttributeList.GetData()));
+	}
+	
+	if (OutProcessID != nullptr)
+	{
+		*OutProcessID = ProcInfo.dwProcessId;
+	}
+
+	::CloseHandle(ProcInfo.hThread);
+
+	return FProcHandle(ProcInfo.hProcess);
+}
+#include "Windows/HideWindowsPlatformTypes.h"
+#else
+static FProcHandle CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild)
+{
+	return FPlatformProcess::CreateProc(URL, Parms, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, OutProcessID, PriorityModifier, OptionalWorkingDirectory, PipeWriteChild);
+}
+#endif
+
 #define LOCTEXT_NAMESPACE "FAndroidDeviceDetectionModule" 
 
 DEFINE_LOG_CATEGORY_STATIC(AndroidDeviceDetectionLog, Log, All);
@@ -61,7 +209,6 @@ class FAndroidDeviceDetectionRunnable : public FRunnable
 {
 public:
 	FAndroidDeviceDetectionRunnable(TMap<FString,FAndroidDeviceInfo>& InDeviceMap, FCriticalSection* InDeviceMapLock, FCriticalSection* InADBPathCheckLock) :
-		StopTaskCounter(0),
 		DeviceMap(InDeviceMap),
 		DeviceMapLock(InDeviceMapLock),
 		ADBPathCheckLock(InADBPathCheckLock),
@@ -83,16 +230,20 @@ public:
 	{
 	}
 
-	virtual void Stop(void)
+	virtual void Stop()
 	{
-		StopTaskCounter.Increment();
+		bStopRequested.store(true, std::memory_order_seq_cst);
+		StopEvent.Notify();
 	}
 
-	virtual uint32 Run(void)
+	virtual uint32 Run()
 	{
-		int LoopCount = 10;
+		if (bStopRequested.load(std::memory_order_relaxed))
+		{
+			return 0;
+		}
 
-		while (StopTaskCounter.GetValue() == 0)
+		for (int32 LoopCount = 10;;)
 		{
 			// query when we have waited 'GAndroidDeviceDetectionPollInterval' seconds.
 			if (LoopCount++ >= GAndroidDeviceDetectionPollInterval || ForceCheck)
@@ -100,22 +251,31 @@ public:
 				// Make sure we have an ADB path before checking
 				FScopeLock PathLock(ADBPathCheckLock);
 				if (HasADBPath)
+				{
 					QueryConnectedDevices();
+				}
 
 				LoopCount = 0;
 				ForceCheck = false;
 			}
 
-			FPlatformProcess::Sleep(1.0f);
+			{
+				UE::FEventCountToken Token = StopEvent.PrepareWait();
+				if (bStopRequested.load(std::memory_order_relaxed) || StopEvent.WaitFor(Token, UE::FMonotonicTimeSpan::FromSeconds(1.0)))
+				{
+					break;
+				}
+			}
 		}
 
 		return 0;
 	}
 
-	void UpdateADBPath(FString &InADBPath, FString& InGetPropCommand, bool InbGetExtensionsViaSurfaceFlinger)
+	void UpdatePaths(FString InADBPath, FString InAvdHomePath, FString InGetPropCommand, bool InbGetExtensionsViaSurfaceFlinger)
 	{
-		ADBPath = InADBPath;
-		GetPropCommand = InGetPropCommand;
+		ADBPath = MoveTemp(InADBPath);
+		AvdHomePath = MoveTemp(InAvdHomePath);
+		GetPropCommand = MoveTemp(InGetPropCommand);
 		bGetExtensionsViaSurfaceFlinger = InbGetExtensionsViaSurfaceFlinger;
 
 		HasADBPath = !ADBPath.IsEmpty();
@@ -130,29 +290,60 @@ public:
 	}
 
 private:
-
-	bool ExecuteAdbCommand( const FString& CommandLine, FString* OutStdOut, FString* OutStdErr ) const
+	bool ExecuteAdbCommand(const FString& CommandLine, FString* OutStdOut) const
 	{
-		// execute the command
-		int32 ReturnCode;
-		FString DefaultError;
-
-		// make sure there's a place for error output to go if the caller specified nullptr
-		if (!OutStdErr)
+		if (bStopRequested.load(std::memory_order_relaxed) || !FPaths::FileExists(ADBPath))
 		{
-			OutStdErr = &DefaultError;
+			return false;
 		}
 
-		if (FPaths::FileExists(ADBPath))
+		void* ReadPipe;
+		void* WritePipe;
+		if (!FPlatformProcess::CreatePipe(ReadPipe, WritePipe))
 		{
-			FPlatformProcess::ExecProcess(*ADBPath, *CommandLine, &ReturnCode, OutStdOut, OutStdErr);
+			return false;
+		}
 
-			if (ReturnCode != 0)
+		int32 ReturnCode = -1;
+		
+		{
+			FProcHandle Process = CreateProc(*ADBPath, *CommandLine, true, true, false, nullptr, 0, nullptr, WritePipe);
+			if (Process.IsValid())
 			{
-				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("The Android SDK command '%s' failed to run. Return code: %d, Error: %s\n"), *CommandLine, ReturnCode, **OutStdErr);
+				for (UE::FMonotonicTimePoint MaxTime = UE::FMonotonicTimePoint::Now() + UE::FMonotonicTimeSpan::FromSeconds(10.0);;)
+				{
+					bool bIsRunning = FPlatformProcess::IsProcRunning(Process);
+					
+					if (OutStdOut)
+					{
+						*OutStdOut += FPlatformProcess::ReadPipe(ReadPipe);
+					}
 
-				return false;
+					if (!bIsRunning)
+					{
+						verify(FPlatformProcess::GetProcReturnCode(Process, &ReturnCode));
+						break;
+					}
+
+					FPlatformProcess::Sleep(0.0);
+
+					if (bStopRequested.load(std::memory_order_relaxed) || UE::FMonotonicTimePoint::Now() >= MaxTime)
+					{
+						FPlatformProcess::TerminateProc(Process);
+						break;
+					}
+				}
+
+				FPlatformProcess::CloseProc(Process);
 			}
+		}
+		
+		FPlatformProcess::ClosePipe(ReadPipe, WritePipe);
+		
+		if (ReturnCode != 0)
+		{
+			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("The Android SDK command '%s' failed to run. Return code: %d\n"), *CommandLine, ReturnCode);
+			return false;
 		}
 
 		return true;
@@ -255,434 +446,578 @@ private:
 	{
 		// grab the list of devices via adb
 		FString StdOut;
-		if (!ExecuteAdbCommand(TEXT("devices -l"), &StdOut, nullptr))
+		if (!ExecuteAdbCommand(TEXT("devices -l"), &StdOut))
 		{
 			return;
 		}
+
+		auto AbiToArchitecture = [](FStringView Abi) -> FStringView
+		{
+			if (Abi == TEXTVIEW("arm64-v8a"))
+			{
+				return TEXTVIEW("arm64");
+			}
+			else if (Abi == TEXTVIEW("armeabi-v7a"))
+			{
+				return TEXTVIEW("arm32");
+			}
+			else if (Abi == TEXTVIEW("x86_64"))
+			{
+				return TEXTVIEW("x64");
+			}
+			else if (Abi == TEXTVIEW("x86"))
+			{
+				return TEXTVIEW("x86");
+			}
+			else
+			{
+				return {};
+			}
+		};
 
 		// separate out each line
 		TArray<FString> DeviceStrings;
 		StdOut = StdOut.Replace(TEXT("\r"), TEXT("\n"));
 		StdOut.ParseIntoArray(DeviceStrings, TEXT("\n"), true);
 
+		TArray<FString> AvdNames;
+		IFileManager::Get().FindFiles(AvdNames, *AvdHomePath, TEXT("ini"));
+
+		for (FString& AvdName : AvdNames)
+		{
+			AvdName.LeftChopInline(4);
+		}
+
 		// list of any existing port forwardings, filled in when we find a device we need to add.
 		TArray<FString> PortForwardings;
 
 		// a list containing all devices found this time, so we can remove anything not in this list
-		TArray<FString> CurrentlyConnectedDevices;
+		TSet<FStringView> CurrentlyConnectedDevices;
 
-		for (int32 StringIndex = 0; StringIndex < DeviceStrings.Num(); ++StringIndex)
+		for (const FString& DeviceString : DeviceStrings)
 		{
-			const FString& DeviceString = DeviceStrings[StringIndex];
-
+			if (bStopRequested.load(std::memory_order_relaxed))
+			{
+				return;
+			}
+			
 			// skip over non-device lines
 			if (DeviceString.StartsWith("* ") || DeviceString.StartsWith("List "))
 			{
 				continue;
 			}
 
-			// grab the device serial number
 			int32 TabIndex;
 
-			// use either tab or space as separator
-			if (!DeviceString.FindChar(TCHAR('\t'), TabIndex))
-			{
-				if (!DeviceString.FindChar(TCHAR(' '), TabIndex))
-				{
-					continue;
-				}
-			}
-
-			FAndroidDeviceInfo NewDeviceInfo;
-
-			NewDeviceInfo.SerialNumber = DeviceString.Left(TabIndex);
-			const FString DeviceState = DeviceString.Mid(TabIndex + 1).TrimStart();
-
-			NewDeviceInfo.bAuthorizedDevice = DeviceState != TEXT("unauthorized");
-
-			// add it to our list of currently connected devices
-			CurrentlyConnectedDevices.Add(NewDeviceInfo.SerialNumber);
-
-			// move on to next device if this one is already a known device that has either already been authorized or the authorization
-			// status has not changed
-			if (DeviceMap.Contains(NewDeviceInfo.SerialNumber) && 
-				(DeviceMap[NewDeviceInfo.SerialNumber].bAuthorizedDevice == NewDeviceInfo.bAuthorizedDevice))
+			if (!DeviceString.FindChar(TCHAR(' '), TabIndex) && !DeviceString.FindChar(TCHAR('\t'), TabIndex))
 			{
 				continue;
 			}
 
-			if (!NewDeviceInfo.bAuthorizedDevice)
+			FStringView Status = FStringView{DeviceString}.Mid(TabIndex + 1).TrimStart();
+
+			if (int32 TabIndex2; Status.FindChar(TCHAR(' '), TabIndex2) || Status.FindChar(TCHAR('\t'), TabIndex2))
 			{
-				//note: AndroidTargetDevice::GetName() does not fetch this value, do not rely on this
-				NewDeviceInfo.DeviceName = TEXT("Unauthorized - enable USB debugging");
+				Status.LeftInline(TabIndex2);
+			}
+
+			bool bAuthorized = Status != TEXT("unauthorized");
+
+			if (bAuthorized && Status != TEXT("device"))
+			{
+				continue;
+			}
+
+			FString SerialNumber = DeviceString.Left(TabIndex), DeviceId, AvdName;
+
+			// Find the AVD name
+			if (FString AvdNameOutput; SerialNumber.StartsWith("emulator-") && ExecuteAdbCommand(*(TEXT("-s ") + SerialNumber + TEXT(" emu avd name")), &AvdNameOutput))
+			{
+				const TCHAR* Ptr = *AvdNameOutput;
+				FParse::Line(&Ptr, AvdName);
+				DeviceId = TEXT("avd-") + AvdName;
+				
+				AvdNames.RemoveSingle(AvdName);
 			}
 			else
 			{
-				// grab the Android version
-				const FString AndroidVersionCommand = FString::Printf(TEXT("-s %s %s ro.build.version.release"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-				if (!ExecuteAdbCommand(*AndroidVersionCommand, &NewDeviceInfo.HumanAndroidVersion, nullptr))
-				{
-					continue;
-				}
-				NewDeviceInfo.HumanAndroidVersion = NewDeviceInfo.HumanAndroidVersion.Replace(TEXT("\r"), TEXT("")).Replace(TEXT("\n"), TEXT(""));
-				NewDeviceInfo.HumanAndroidVersion.TrimStartAndEndInline();
+				DeviceId = SerialNumber;
+			}
+			
+			FAndroidDeviceInfo* Device = DeviceMap.Find(DeviceId);
+			
+			if (!Device || Device->bAuthorizedDevice != bAuthorized || Device->SerialNumber != SerialNumber)
+			{
+				FAndroidDeviceInfo NewDeviceInfo;
 
-				// grab the Android SDK version
-				const FString SDKVersionCommand = FString::Printf(TEXT("-s %s %s ro.build.version.sdk"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-				FString SDKVersionString;
-				if (!ExecuteAdbCommand(*SDKVersionCommand, &SDKVersionString, nullptr))
+				if (!bAuthorized)
 				{
-					continue;
+					//note: AndroidTargetDevice::GetName() does not fetch this value, do not rely on this
+					NewDeviceInfo.DeviceName = TEXT("Unauthorized - enable USB debugging");
 				}
-				NewDeviceInfo.SDKVersion = FCString::Atoi(*SDKVersionString);
-				if (NewDeviceInfo.SDKVersion <= 0)
+				else
 				{
-					NewDeviceInfo.SDKVersion = INDEX_NONE;
-				}
-
-				if (bGetExtensionsViaSurfaceFlinger)
-				{
-					// get the GL extensions string (and a bunch of other stuff)
-					const FString ExtensionsCommand = FString::Printf(TEXT("-s %s shell dumpsys SurfaceFlinger"), *NewDeviceInfo.SerialNumber);
-					if (!ExecuteAdbCommand(*ExtensionsCommand, &NewDeviceInfo.GLESExtensions, nullptr))
+					// grab the Android version
+					const FString AndroidVersionCommand = FString::Printf(TEXT("-s %s %s ro.build.version.release"), *SerialNumber, *GetPropCommand);
+					if (!ExecuteAdbCommand(*AndroidVersionCommand, &NewDeviceInfo.HumanAndroidVersion))
 					{
 						continue;
 					}
+					NewDeviceInfo.HumanAndroidVersion = NewDeviceInfo.HumanAndroidVersion.Replace(TEXT("\r"), TEXT("")).Replace(TEXT("\n"), TEXT(""));
+					NewDeviceInfo.HumanAndroidVersion.TrimStartAndEndInline();
 
-					// extract DPI information
-					int32 XDpi = ExtractDPI(NewDeviceInfo.GLESExtensions, TEXT("x-dpi"));
-					int32 YDpi = ExtractDPI(NewDeviceInfo.GLESExtensions, TEXT("y-dpi"));
-
-					if (XDpi != INDEX_NONE && YDpi != INDEX_NONE)
+					// grab the Android SDK version
+					const FString SDKVersionCommand = FString::Printf(TEXT("-s %s %s ro.build.version.sdk"), *SerialNumber, *GetPropCommand);
+					FString SDKVersionString;
+					if (!ExecuteAdbCommand(*SDKVersionCommand, &SDKVersionString))
 					{
-						NewDeviceInfo.DeviceDPI = (XDpi + YDpi) / 2;
+						continue;
+					}
+					NewDeviceInfo.SDKVersion = FCString::Atoi(*SDKVersionString);
+					if (NewDeviceInfo.SDKVersion <= 0)
+					{
+						NewDeviceInfo.SDKVersion = INDEX_NONE;
 					}
 
-					// extract OpenGL version and GPU family name
-					ExtractGPUInfo(NewDeviceInfo.OpenGLVersionString, NewDeviceInfo.GPUFamilyString, NewDeviceInfo.GLESExtensions);
-				}
-
-				// grab device brand
-				{
-					FString ExecCommand = FString::Printf(TEXT("-s %s %s ro.product.brand"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-
-					FString RoProductBrand;
-					ExecuteAdbCommand(*ExecCommand, &RoProductBrand, nullptr);
-					const TCHAR* Ptr = *RoProductBrand;
-					FParse::Line(&Ptr, NewDeviceInfo.DeviceBrand);
-				}
-
-				// grab screen resolution
-				{
-					FString ResolutionString;
-					const FString ExecCommand = FString::Printf(TEXT("-s %s shell wm size"), *NewDeviceInfo.SerialNumber);
-					if (ExecuteAdbCommand(*ExecCommand, &ResolutionString, nullptr))
+					if (FString AbiOutput; !ExecuteAdbCommand(*FString::Printf(TEXT("-s %s shell getprop ro.product.cpu.abi"), *SerialNumber), &AbiOutput))
 					{
-						bool bFoundResX = false;
-						int32 StartIndex = INDEX_NONE;
-						for (int32 Index = 0; Index < ResolutionString.Len(); ++Index)
-						{
-							if (StartIndex == INDEX_NONE && FChar::IsDigit(ResolutionString[Index]))
-							{
-								StartIndex = Index;
-							}
-							else if (StartIndex != INDEX_NONE && !FChar::IsDigit(ResolutionString[Index]))
-							{
-								FString str = ResolutionString.Mid(StartIndex, Index - StartIndex);
+						continue;
+					}
+					else
+					{
+						NewDeviceInfo.Architecture = AbiToArchitecture(FStringView{AbiOutput}.TrimStartAndEnd());
+					}
 
-								if (bFoundResX)
+					if (bGetExtensionsViaSurfaceFlinger)
+					{
+						// get the GL extensions string (and a bunch of other stuff)
+						const FString ExtensionsCommand = FString::Printf(TEXT("-s %s shell dumpsys SurfaceFlinger"), *SerialNumber);
+						if (!ExecuteAdbCommand(*ExtensionsCommand, &NewDeviceInfo.GLESExtensions))
+						{
+							continue;
+						}
+
+						// extract DPI information
+						int32 XDpi = ExtractDPI(NewDeviceInfo.GLESExtensions, TEXT("x-dpi"));
+						int32 YDpi = ExtractDPI(NewDeviceInfo.GLESExtensions, TEXT("y-dpi"));
+
+						if (XDpi != INDEX_NONE && YDpi != INDEX_NONE)
+						{
+							NewDeviceInfo.DeviceDPI = (XDpi + YDpi) / 2;
+						}
+
+						// extract OpenGL version and GPU family name
+						ExtractGPUInfo(NewDeviceInfo.OpenGLVersionString, NewDeviceInfo.GPUFamilyString, NewDeviceInfo.GLESExtensions);
+					}
+
+					// grab device brand
+					{
+						FString ExecCommand = FString::Printf(TEXT("-s %s %s ro.product.brand"), *SerialNumber, *GetPropCommand);
+
+						FString RoProductBrand;
+						ExecuteAdbCommand(*ExecCommand, &RoProductBrand);
+						const TCHAR* Ptr = *RoProductBrand;
+						FParse::Line(&Ptr, NewDeviceInfo.DeviceBrand);
+					}
+
+					// grab screen resolution
+					{
+						FString ResolutionString;
+						const FString ExecCommand = FString::Printf(TEXT("-s %s shell wm size"), *SerialNumber);
+						if (ExecuteAdbCommand(*ExecCommand, &ResolutionString))
+						{
+							bool bFoundResX = false;
+							int32 StartIndex = INDEX_NONE;
+							for (int32 Index = 0; Index < ResolutionString.Len(); ++Index)
+							{
+								if (StartIndex == INDEX_NONE && FChar::IsDigit(ResolutionString[Index]))
 								{
-									NewDeviceInfo.ResolutionY = FCString::Atoi(*str);
-									break;
+									StartIndex = Index;
 								}
-								else
+								else if (StartIndex != INDEX_NONE && !FChar::IsDigit(ResolutionString[Index]))
 								{
-									NewDeviceInfo.ResolutionX = FCString::Atoi(*str);
-									bFoundResX = true;
-									StartIndex = INDEX_NONE;
+									FString str = ResolutionString.Mid(StartIndex, Index - StartIndex);
+
+									if (bFoundResX)
+									{
+										NewDeviceInfo.ResolutionY = FCString::Atoi(*str);
+										break;
+									}
+									else
+									{
+										NewDeviceInfo.ResolutionX = FCString::Atoi(*str);
+										bFoundResX = true;
+										StartIndex = INDEX_NONE;
+									}
 								}
 							}
 						}
 					}
-				}
 
-				// grab the GL ES version
-				FString GLESVersionString;
-				const FString GLVersionCommand = FString::Printf(TEXT("-s %s %s ro.opengles.version"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-				if (!ExecuteAdbCommand(*GLVersionCommand, &GLESVersionString, nullptr))
-				{
-					continue;
-				}
-				NewDeviceInfo.GLESVersion = FCString::Atoi(*GLESVersionString);
-
-				// Find the device model
-				FParse::Value(*DeviceString, TEXT("model:"), NewDeviceInfo.Model);
-				// find the product model (this must match java's android.os.build.model)
-				FString ModelCommand = FString::Printf(TEXT("-s %s %s ro.product.model"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-				FString RoProductModel;
-				if( ExecuteAdbCommand(*ModelCommand, &RoProductModel, nullptr) )
-				{
-					if(!RoProductModel.IsEmpty())
+					// grab the GL ES version
+					FString GLESVersionString;
+					const FString GLVersionCommand = FString::Printf(TEXT("-s %s %s ro.opengles.version"), *SerialNumber, *GetPropCommand);
+					if (!ExecuteAdbCommand(*GLVersionCommand, &GLESVersionString))
 					{
-						NewDeviceInfo.Model = RoProductModel.TrimStartAndEnd();
+						continue;
 					}
-				}
-				
-				// Find the build ID
-				FString BuildNumberString;
-				const FString BuildNumberCommand = FString::Printf(TEXT("-s %s %s ro.build.display.id"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-				if (ExecuteAdbCommand(*BuildNumberCommand, &BuildNumberString, nullptr))
-				{
-					NewDeviceInfo.BuildNumber = BuildNumberString.TrimStartAndEnd();
-				}
+					NewDeviceInfo.GLESVersion = FCString::Atoi(*GLESVersionString);
 
-				// Scan lines looking for ContainsTerm
-				auto FindLineContaining = [](const FString& SourceString, const FString& ContainsTerm)
-				{
-					FString result;
-					UE::String::ParseLines(SourceString,
-						[&result, &ContainsTerm](const FStringView& Line)
+					// Find the device model
+					FParse::Value(*DeviceString, TEXT("model:"), NewDeviceInfo.Model);
+					// find the product model (this must match java's android.os.build.model)
+					FString ModelCommand = FString::Printf(TEXT("-s %s %s ro.product.model"), *SerialNumber, *GetPropCommand);
+					FString RoProductModel;
+					if (ExecuteAdbCommand(*ModelCommand, &RoProductModel) )
+					{
+						if(!RoProductModel.IsEmpty())
 						{
-							if (result.IsEmpty() && Line.Contains(ContainsTerm))
+							NewDeviceInfo.Model = RoProductModel.TrimStartAndEnd();
+						}
+					}
+					
+					// Find the build ID
+					FString BuildNumberString;
+					const FString BuildNumberCommand = FString::Printf(TEXT("-s %s %s ro.build.display.id"), *SerialNumber, *GetPropCommand);
+					if (ExecuteAdbCommand(*BuildNumberCommand, &BuildNumberString))
+					{
+						NewDeviceInfo.BuildNumber = BuildNumberString.TrimStartAndEnd();
+					}
+
+					// Scan lines looking for ContainsTerm
+					auto FindLineContaining = [](const FString& SourceString, const FString& ContainsTerm)
+					{
+						FString result;
+						UE::String::ParseLines(SourceString,
+							[&result, &ContainsTerm](const FStringView& Line)
 							{
-								result = Line;
-							}
-						});
+								if (result.IsEmpty() && Line.Contains(ContainsTerm))
+								{
+									result = Line;
+								}
+							});
 
-					return result;
-				};
+						return result;
+					};
 
-				// Parse vulkan version:
-				auto MajorVK = [](uint32 Version) { return (((uint32_t)(Version) >> 22) & 0x7FU); };
-				auto MinorVK = [](uint32 Version) { return (((uint32_t)(Version) >> 12) & 0x3FFU); };
-				auto PatchVK = [](uint32 Version) { return ((uint32_t)(Version) & 0xFFFU); };
-				FString FeaturesString;
-				const FString FeaturesStringCommand = FString::Printf(TEXT("-s %s shell pm list features"), *NewDeviceInfo.SerialNumber);
-				if (ExecuteAdbCommand(*FeaturesStringCommand, &FeaturesString, nullptr))
-				{
-					FString VulkanVersionLine = FindLineContaining(FeaturesString, TEXT("android.hardware.vulkan.version"));
-					const FRegexPattern RegexPattern(TEXT("android\\.hardware\\.vulkan\\.version=(\\d*)"));
-					FRegexMatcher RegexMatcher(RegexPattern, *VulkanVersionLine);
-					if (RegexMatcher.FindNext())
+					// Parse vulkan version:
+					auto MajorVK = [](uint32 Version) { return (((uint32_t)(Version) >> 22) & 0x7FU); };
+					auto MinorVK = [](uint32 Version) { return (((uint32_t)(Version) >> 12) & 0x3FFU); };
+					auto PatchVK = [](uint32 Version) { return ((uint32_t)(Version) & 0xFFFU); };
+					FString FeaturesString;
+					const FString FeaturesStringCommand = FString::Printf(TEXT("-s %s shell pm list features"), *SerialNumber);
+					if (ExecuteAdbCommand(*FeaturesStringCommand, &FeaturesString))
 					{
-						uint32 PackedVersion = (uint32)FCString::Atoi64(*RegexMatcher.GetCaptureGroup(1));
-						NewDeviceInfo.VulkanVersion = FString::Printf(TEXT("%d.%d.%d"), MajorVK(PackedVersion), MinorVK(PackedVersion), PatchVK(PackedVersion));
-					}
-				}
-
-				// try vkjson:
-				FString VKJsonString;
-				const FString VKJsonStringCommand = FString::Printf(TEXT("-s %s shell cmd gpu vkjson"), *NewDeviceInfo.SerialNumber);
-				if (ExecuteAdbCommand(*VKJsonStringCommand, &VKJsonString, nullptr))
-				{
-					FString VulkanVersionLine = FindLineContaining(VKJsonString, TEXT("apiVersion"));
-
-					const FRegexPattern RegexPattern(TEXT("\"apiVersion\"\\s*:\\s*(\\d*)"));
- 					FRegexMatcher RegexMatcher(RegexPattern, *VulkanVersionLine);
- 					if (RegexMatcher.FindNext())
-					{
-						FString VulkanVersion = RegexMatcher.GetCaptureGroup(1);
-						uint32 PackedVersion = (uint32)FCString::Atoi64(*VulkanVersion);
-						if(PackedVersion>0)
+						FString VulkanVersionLine = FindLineContaining(FeaturesString, TEXT("android.hardware.vulkan.version"));
+						const FRegexPattern RegexPattern(TEXT("android\\.hardware\\.vulkan\\.version=(\\d*)"));
+						FRegexMatcher RegexMatcher(RegexPattern, *VulkanVersionLine);
+						if (RegexMatcher.FindNext())
 						{
+							uint32 PackedVersion = (uint32)FCString::Atoi64(*RegexMatcher.GetCaptureGroup(1));
 							NewDeviceInfo.VulkanVersion = FString::Printf(TEXT("%d.%d.%d"), MajorVK(PackedVersion), MinorVK(PackedVersion), PatchVK(PackedVersion));
 						}
 					}
-				}
-				
-				if(NewDeviceInfo.VulkanVersion.IsEmpty())
-				{
-					NewDeviceInfo.VulkanVersion = TEXT("0.0.0");
-				}
 
-				// create the hardware field
-				FString HardwareCommand = FString::Printf(TEXT("-s %s %s ro.hardware"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-				FString RoHardware;
-				{
-					ExecuteAdbCommand(*HardwareCommand, &RoHardware, nullptr);
-					const TCHAR* Ptr = *RoHardware;
-					FParse::Line(&Ptr, NewDeviceInfo.Hardware);
-				}
-				if (RoHardware.Contains(TEXT("qcom")))
-				{
-					HardwareCommand = FString::Printf(TEXT("-s %s %s ro.hardware.chipname"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-					ExecuteAdbCommand(*HardwareCommand, &RoHardware, nullptr);
-					const TCHAR* Ptr = *RoHardware;
-					FParse::Line(&Ptr, NewDeviceInfo.Hardware);
-				}
-				{
-					HardwareCommand = FString::Printf(TEXT("-s %s %s ro.soc.model"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-					FString RoSOCModelIn;
-					FString RoSOCModelOut;
-					ExecuteAdbCommand(*HardwareCommand, &RoSOCModelIn, nullptr);
-					const TCHAR* Ptr = *RoSOCModelIn;
-					FParse::Line(&Ptr, RoSOCModelOut);
-					if (!RoSOCModelOut.IsEmpty())
+					// try vkjson:
+					FString VKJsonString;
+					const FString VKJsonStringCommand = FString::Printf(TEXT("-s %s shell cmd gpu vkjson"), *SerialNumber);
+					if (ExecuteAdbCommand(*VKJsonStringCommand, &VKJsonString))
 					{
-						NewDeviceInfo.Hardware = RoSOCModelOut;
-					}
-				}
+						FString VulkanVersionLine = FindLineContaining(VKJsonString, TEXT("apiVersion"));
 
-				// Read hardware from cpuinfo:
-				FString CPUInfoString;
-				const FString CPUInfoCommand = FString::Printf(TEXT("-s %s shell cat /proc/cpuinfo"), *NewDeviceInfo.SerialNumber);
-				if (ExecuteAdbCommand(*CPUInfoCommand, &CPUInfoString, nullptr))
-				{
-					FString HardwareLine = FindLineContaining(CPUInfoString, TEXT("Hardware"));
-
-					const FRegexPattern RegexPattern(TEXT("Hardware\\s*:\\s*(.*)"));
-					FRegexMatcher RegexMatcher(RegexPattern, *HardwareLine);
-					if (RegexMatcher.FindNext())
-					{
-						NewDeviceInfo.Hardware = RegexMatcher.GetCaptureGroup(1);
-					}
-				}
-
-				// Total physical mem:
-				FString MemTotalString;
-				const FString MemTotalCommand = FString::Printf(TEXT("-s %s shell cat /proc/meminfo"), *NewDeviceInfo.SerialNumber);
-				if (ExecuteAdbCommand(*MemTotalCommand, &MemTotalString, nullptr))
-				{
-					FString MemTotalLine = FindLineContaining(MemTotalString, TEXT("MemTotal"));
-
-					const FRegexPattern RegexPattern(TEXT("MemTotal:\\s*(\\d*)"));
-					FRegexMatcher RegexMatcher(RegexPattern, *MemTotalLine);
-					if (RegexMatcher.FindNext())
-					{
-						NewDeviceInfo.TotalPhysicalKB = (uint32)FCString::Atoi64(*RegexMatcher.GetCaptureGroup(1));
-					}
-				}
-
-				// parse the device name
-				FParse::Value(*DeviceString, TEXT("device:"), NewDeviceInfo.DeviceName);
-				if (NewDeviceInfo.DeviceName.IsEmpty())
-				{
-					FString DeviceCommand = FString::Printf(TEXT("-s %s %s ro.product.device"), *NewDeviceInfo.SerialNumber, *GetPropCommand);
-					FString RoProductDevice;
-					ExecuteAdbCommand(*DeviceCommand, &RoProductDevice, nullptr);
-					const TCHAR* Ptr = *RoProductDevice;
-					FParse::Line(&Ptr, NewDeviceInfo.DeviceName);
-				}
-
-				// establish port forwarding if we're doing messaging
-				if (TcpMessagingModule != nullptr)
-				{
-					// fill in the port forwarding array if needed
-					if (PortForwardings.Num() == 0)
-					{
-						FString ForwardList;
-						if (ExecuteAdbCommand(TEXT("forward --list"), &ForwardList, nullptr))
+						const FRegexPattern RegexPattern(TEXT("\"apiVersion\"\\s*:\\s*(\\d*)"));
+ 						FRegexMatcher RegexMatcher(RegexPattern, *VulkanVersionLine);
+ 						if (RegexMatcher.FindNext())
 						{
-							ForwardList = ForwardList.Replace(TEXT("\r"), TEXT("\n"));
-							ForwardList.ParseIntoArray(PortForwardings, TEXT("\n"), true);
-						}
-					}
-
-					// check if this device already has port forwarding enabled for message bus, eg from another editor session
-					for (FString& FwdString : PortForwardings)
-					{
-						const TCHAR* Ptr = *FwdString;
-						FString FwdSerialNumber, FwdHostPortString, FwdDevicePortString;
-						uint16 FwdHostPort, FwdDevicePort;
-						if (FParse::Token(Ptr, FwdSerialNumber, false) && FwdSerialNumber == NewDeviceInfo.SerialNumber &&
-							FParse::Token(Ptr, FwdHostPortString, false) && FParse::Value(*FwdHostPortString, TEXT("tcp:"), FwdHostPort) &&
-							FParse::Token(Ptr, FwdDevicePortString, false) && FParse::Value(*FwdDevicePortString, TEXT("tcp:"), FwdDevicePort) && FwdDevicePort == 6666)
-						{
-							NewDeviceInfo.HostMessageBusPort = FwdHostPort;
-							break;
-						}
-					}
-
-					// if not, setup TCP port forwarding for message bus on first available TCP port above 6666
-					if (NewDeviceInfo.HostMessageBusPort == 0)
-					{
-						uint16 HostMessageBusPort = 6666;
-						bool bFoundPort;
-						do
-						{
-							bFoundPort = true;
-							for (auto It = DeviceMap.CreateConstIterator(); It; ++It)
+							FString VulkanVersion = RegexMatcher.GetCaptureGroup(1);
+							uint32 PackedVersion = (uint32)FCString::Atoi64(*VulkanVersion);
+							if(PackedVersion>0)
 							{
-								if (HostMessageBusPort == It.Value().HostMessageBusPort)
-								{
-									bFoundPort = false;
-									HostMessageBusPort++;
-									break;
-								}
+								NewDeviceInfo.VulkanVersion = FString::Printf(TEXT("%d.%d.%d"), MajorVK(PackedVersion), MinorVK(PackedVersion), PatchVK(PackedVersion));
 							}
-						} while (!bFoundPort);
-
-						FString DeviceCommand = FString::Printf(TEXT("-s %s forward tcp:%d tcp:6666"), *NewDeviceInfo.SerialNumber, HostMessageBusPort);
-						ExecuteAdbCommand(*DeviceCommand, nullptr, nullptr);
-						NewDeviceInfo.HostMessageBusPort = HostMessageBusPort;
+						}
+					}
+					
+					if (NewDeviceInfo.VulkanVersion.IsEmpty())
+					{
+						NewDeviceInfo.VulkanVersion = TEXT("0.0.0");
 					}
 
-					TcpMessagingModule->AddOutgoingConnection(FString::Printf(TEXT("127.0.0.1:%d"), NewDeviceInfo.HostMessageBusPort));
-				}
+					// create the hardware field
+					FString HardwareCommand = FString::Printf(TEXT("-s %s %s ro.hardware"), *SerialNumber, *GetPropCommand);
+					FString RoHardware;
+					{
+						ExecuteAdbCommand(*HardwareCommand, &RoHardware);
+						const TCHAR* Ptr = *RoHardware;
+						FParse::Line(&Ptr, NewDeviceInfo.Hardware);
+					}
+					if (RoHardware.Contains(TEXT("qcom")))
+					{
+						HardwareCommand = FString::Printf(TEXT("-s %s %s ro.hardware.chipname"), *SerialNumber, *GetPropCommand);
+						ExecuteAdbCommand(*HardwareCommand, &RoHardware);
+						const TCHAR* Ptr = *RoHardware;
+						FParse::Line(&Ptr, NewDeviceInfo.Hardware);
+					}
+					{
+						HardwareCommand = FString::Printf(TEXT("-s %s %s ro.soc.model"), *SerialNumber, *GetPropCommand);
+						FString RoSOCModelIn;
+						FString RoSOCModelOut;
+						ExecuteAdbCommand(*HardwareCommand, &RoSOCModelIn);
+						const TCHAR* Ptr = *RoSOCModelIn;
+						FParse::Line(&Ptr, RoSOCModelOut);
+						if (!RoSOCModelOut.IsEmpty())
+						{
+							NewDeviceInfo.Hardware = RoSOCModelOut;
+						}
+					}
 
-				// Add reverse port forwarding
-				uint16 ReversePortMappings[] = {
-					41899,	// Network file server, DEFAULT_TCP_FILE_SERVING_PORT in NetworkMessage.h
-					1981,	// Unreal Insights data collection, TraceInsightsModule.cpp
+					// Read hardware from cpuinfo:
+					FString CPUInfoString;
+					const FString CPUInfoCommand = FString::Printf(TEXT("-s %s shell cat /proc/cpuinfo"), *SerialNumber);
+					if (ExecuteAdbCommand(*CPUInfoCommand, &CPUInfoString))
+					{
+						FString HardwareLine = FindLineContaining(CPUInfoString, TEXT("Hardware"));
+
+						const FRegexPattern RegexPattern(TEXT("Hardware\\s*:\\s*(.*)"));
+						FRegexMatcher RegexMatcher(RegexPattern, *HardwareLine);
+						if (RegexMatcher.FindNext())
+						{
+							NewDeviceInfo.Hardware = RegexMatcher.GetCaptureGroup(1);
+						}
+					}
+
+					// Total physical mem:
+					FString MemTotalString;
+					const FString MemTotalCommand = FString::Printf(TEXT("-s %s shell cat /proc/meminfo"), *SerialNumber);
+					if (ExecuteAdbCommand(*MemTotalCommand, &MemTotalString))
+					{
+						FString MemTotalLine = FindLineContaining(MemTotalString, TEXT("MemTotal"));
+
+						const FRegexPattern RegexPattern(TEXT("MemTotal:\\s*(\\d*)"));
+						FRegexMatcher RegexMatcher(RegexPattern, *MemTotalLine);
+						if (RegexMatcher.FindNext())
+						{
+							NewDeviceInfo.TotalPhysicalKB = (uint32)FCString::Atoi64(*RegexMatcher.GetCaptureGroup(1));
+						}
+					}
+
+					// parse the device name
+					FParse::Value(*DeviceString, TEXT("device:"), NewDeviceInfo.DeviceName);
+					if (NewDeviceInfo.DeviceName.IsEmpty())
+					{
+						FString DeviceCommand = FString::Printf(TEXT("-s %s %s ro.product.device"), *SerialNumber, *GetPropCommand);
+						FString RoProductDevice;
+						ExecuteAdbCommand(*DeviceCommand, &RoProductDevice);
+						const TCHAR* Ptr = *RoProductDevice;
+						FParse::Line(&Ptr, NewDeviceInfo.DeviceName);
+					}
+
+					// establish port forwarding if we're doing messaging
+					if (TcpMessagingModule != nullptr)
+					{
+						// fill in the port forwarding array if needed
+						if (PortForwardings.Num() == 0)
+						{
+							FString ForwardList;
+							if (ExecuteAdbCommand(TEXT("forward --list"), &ForwardList))
+							{
+								ForwardList = ForwardList.Replace(TEXT("\r"), TEXT("\n"));
+								ForwardList.ParseIntoArray(PortForwardings, TEXT("\n"), true);
+							}
+						}
+
+						// check if this device already has port forwarding enabled for message bus, eg from another editor session
+						for (FString& FwdString : PortForwardings)
+						{
+							const TCHAR* Ptr = *FwdString;
+							FString FwdSerialNumber, FwdHostPortString, FwdDevicePortString;
+							uint16 FwdHostPort, FwdDevicePort;
+							if (FParse::Token(Ptr, FwdSerialNumber, false) && FwdSerialNumber == SerialNumber &&
+								FParse::Token(Ptr, FwdHostPortString, false) && FParse::Value(*FwdHostPortString, TEXT("tcp:"), FwdHostPort) &&
+								FParse::Token(Ptr, FwdDevicePortString, false) && FParse::Value(*FwdDevicePortString, TEXT("tcp:"), FwdDevicePort) && FwdDevicePort == 6666)
+							{
+								NewDeviceInfo.HostMessageBusPort = FwdHostPort;
+								break;
+							}
+						}
+
+						// if not, setup TCP port forwarding for message bus on first available TCP port above 6666
+						if (NewDeviceInfo.HostMessageBusPort == 0)
+						{
+							uint16 HostMessageBusPort = 6666;
+							bool bFoundPort;
+							do
+							{
+								bFoundPort = true;
+								for (auto It = DeviceMap.CreateConstIterator(); It; ++It)
+								{
+									if (HostMessageBusPort == It.Value().HostMessageBusPort)
+									{
+										bFoundPort = false;
+										HostMessageBusPort++;
+										break;
+									}
+								}
+							} while (!bFoundPort);
+
+							FString DeviceCommand = FString::Printf(TEXT("-s %s forward tcp:%d tcp:6666"), *SerialNumber, HostMessageBusPort);
+							ExecuteAdbCommand(*DeviceCommand, nullptr);
+							NewDeviceInfo.HostMessageBusPort = HostMessageBusPort;
+						}
+
+						TcpMessagingModule->AddOutgoingConnection(FString::Printf(TEXT("127.0.0.1:%d"), NewDeviceInfo.HostMessageBusPort));
+					}
+
+					// Add reverse port forwarding
+					uint16 ReversePortMappings[]
+					{
+						41899,	// Network file server, DEFAULT_TCP_FILE_SERVING_PORT in NetworkMessage.h
+						1981,	// Unreal Insights data collection, TraceInsightsModule.cpp
 #if UE_WITH_ZEN
-					UE::Zen::IsDefaultServicePresent() ? UE::Zen::GetDefaultServiceInstance().GetPort() : 0, // Zen Store, usually defaults to 8558
+						UE::Zen::IsDefaultServicePresent() ? UE::Zen::GetDefaultServiceInstance().GetPort() : uint16(0), // Zen Store, usually defaults to 8558
 #endif
-					0 // end of list
-				};
+						0 // end of list
+					};
 
-				for (int32 Idx=0; ReversePortMappings[Idx] > 0; Idx++)
+					for (int32 Idx=0; ReversePortMappings[Idx] > 0; Idx++)
+					{
+						FString DeviceCommand = FString::Printf(TEXT("-s %s reverse tcp:%d tcp:%d"), *SerialNumber, ReversePortMappings[Idx], ReversePortMappings[Idx]);
+						// It doesn't really matter if a mapping already exists. There is no listening local port so no contention between multiple editor instances
+						ExecuteAdbCommand(*DeviceCommand, nullptr);
+					}
+
+					FString WindowDisplaysOutput;
+					const FString ExtensionsCommand = FString::Printf(TEXT("-s %s shell dumpsys window displays"), *SerialNumber);
+					if (!ExecuteAdbCommand(*ExtensionsCommand, &WindowDisplaysOutput))
+					{
+						continue;
+					}
+					else
+					{
+						WindowDisplaysOutput = WindowDisplaysOutput.ToLower();
+						const FRegexPattern RegexPattern(TEXT(".*initcutout.*insets=rect\\((\\d+)\\W*,\\s*(\\d+)\\W*-\\s*(\\d+)\\W*,\\s*(\\d+)\\W*\\)"));
+						FRegexMatcher RegexMatcher(RegexPattern, *WindowDisplaysOutput);
+						if (RegexMatcher.FindNext())
+						{
+							// store the insets independently from the resolution.
+							NewDeviceInfo.InsetsLeft = FCString::Atof(*RegexMatcher.GetCaptureGroup(1)) / NewDeviceInfo.ResolutionX;
+							NewDeviceInfo.InsetsTop = FCString::Atof(*RegexMatcher.GetCaptureGroup(2)) / NewDeviceInfo.ResolutionY;
+							NewDeviceInfo.InsetsRight = FCString::Atof(*RegexMatcher.GetCaptureGroup(3)) / NewDeviceInfo.ResolutionX;
+							NewDeviceInfo.InsetsBottom = FCString::Atof(*RegexMatcher.GetCaptureGroup(4)) / NewDeviceInfo.ResolutionY;
+						}
+					}
+				}
+
+				NewDeviceInfo.DeviceId = MoveTemp(DeviceId);
+				NewDeviceInfo.AvdName = MoveTemp(AvdName);
+				NewDeviceInfo.bAuthorizedDevice = bAuthorized;
+				NewDeviceInfo.SerialNumber = MoveTemp(SerialNumber);
+
+				// add the device to the map
 				{
-					FString DeviceCommand = FString::Printf(TEXT("-s %s reverse tcp:%d tcp:%d"), *NewDeviceInfo.SerialNumber, ReversePortMappings[Idx], ReversePortMappings[Idx]);
-					// It doesn't really matter if a mapping already exists. There is no listening local port so no contention between multiple editor instances
-					ExecuteAdbCommand(*DeviceCommand, nullptr, nullptr);
+					FScopeLock ScopeLock(DeviceMapLock);
+
+					if (!Device)
+					{
+						Device = &DeviceMap.Add(NewDeviceInfo.DeviceId);
+					}
+
+					*Device = MoveTemp(NewDeviceInfo);
 				}
 			}
+			
+			CurrentlyConnectedDevices.Add(Device->DeviceId);
+		}
 
-			// add the device to the map
+		for (FString& AvdName : AvdNames)
+		{
+			if (bStopRequested.load(std::memory_order_relaxed))
 			{
-				FScopeLock ScopeLock(DeviceMapLock);
-
-				FAndroidDeviceInfo& SavedDeviceInfo = DeviceMap.Add(NewDeviceInfo.SerialNumber);
-				SavedDeviceInfo = NewDeviceInfo;
+				return;
 			}
+
+			FString DeviceId = TEXT("avd-") + AvdName;
+			FAndroidDeviceInfo* Device = DeviceMap.Find(DeviceId);
+			
+			if (!Device || !Device->SerialNumber.IsEmpty())
+			{
+				FString Architecture;
+				
+				if (!FFileHelper::LoadFileToStringWithLineVisitor(*FPaths::Combine(AvdHomePath, AvdName + TEXT(".avd"), TEXT("config.ini")), [&](FStringView Line)
+				{
+					if (int32 Separator; Line.FindChar('=', Separator))
+					{
+						if (FStringView Key = Line.Left(Separator).TrimStartAndEnd(); Key == TEXT("hw.cpu.arch"))
+						{
+							Architecture = AbiToArchitecture(Line.RightChop(Separator + 1).TrimStartAndEnd());
+						}
+					}
+				}))
+				{
+					continue;
+				}
+
+				FAndroidDeviceInfo NewDeviceInfo
+				{
+					.DeviceId = MoveTemp(DeviceId),
+					.AvdName = MoveTemp(AvdName),
+					.Architecture = MoveTemp(Architecture),
+					.GLESExtensions = TEXT("GL_KHR_texture_compression_astc_ldr"),
+					.GLESVersion = 0x30001,
+					.bAuthorizedDevice = true,
+					.VulkanVersion = TEXT("1.1.0")
+				};
+				
+				{
+					FScopeLock ScopeLock(DeviceMapLock);
+
+					if (!Device)
+					{
+						Device = &DeviceMap.Add(NewDeviceInfo.DeviceId);
+					}
+
+					*Device = MoveTemp(NewDeviceInfo);
+				}
+			}
+			
+			CurrentlyConnectedDevices.Add(Device->DeviceId);
 		}
 
 		// loop through the previously connected devices list and remove any that aren't still connected from the updated DeviceMap
 		TArray<FString> DevicesToRemove;
 
-		for (auto It = DeviceMap.CreateConstIterator(); It; ++It)
+		for (const auto& Pair : DeviceMap)
 		{
-			if (!CurrentlyConnectedDevices.Contains(It.Key()))
+			if (!CurrentlyConnectedDevices.Contains(Pair.Key))
 			{
-				if (TcpMessagingModule && It.Value().HostMessageBusPort != 0)
+				if (TcpMessagingModule && Pair.Value.HostMessageBusPort != 0)
 				{
-					TcpMessagingModule->RemoveOutgoingConnection(FString::Printf(TEXT("127.0.0.1:%d"), It.Value().HostMessageBusPort));
+					TcpMessagingModule->RemoveOutgoingConnection(FString::Printf(TEXT("127.0.0.1:%d"), Pair.Value.HostMessageBusPort));
 				}
 
-				DevicesToRemove.Add(It.Key());
+				DevicesToRemove.Add(Pair.Key);
 			}
 		}
 
 		{
-			// enter the critical section and remove the devices from the map
 			FScopeLock ScopeLock(DeviceMapLock);
 
-			for (auto It = DevicesToRemove.CreateConstIterator(); It; ++It)
+			for (const FString& Device : DevicesToRemove)
 			{
-				DeviceMap.Remove(*It);
+				DeviceMap.Remove(Device);
 			}
 		}
 	}
 
 private:
+	mutable UE::FEventCount StopEvent;
+	std::atomic_bool bStopRequested = false;
 
 	// path to the adb command
 	FString ADBPath;
+	FString AvdHomePath;
 	FString GetPropCommand;
 	bool bGetExtensionsViaSurfaceFlinger;
-
-	// > 0 if we've been asked to abort work in progress at the next opportunity
-	FThreadSafeCounter StopTaskCounter;
 
 	TMap<FString,FAndroidDeviceInfo>& DeviceMap;
 	FCriticalSection* DeviceMapLock;
@@ -764,12 +1099,14 @@ public:
 	virtual void UpdateADBPath() override
 	{
 		FScopeLock PathUpdateLock(&ADBPathCheckLock);
-		FString AndroidDirectory = FPlatformMisc::GetEnvironmentVariable(*SDKDirEnvVar);
 
-		ADBPath.Empty();
-		
+		FString AndroidHomeDirectory = FPlatformMisc::GetEnvironmentVariable(*SDKDirEnvVar);
+		FString AndroidUserHomeDirectory = FPlatformMisc::GetEnvironmentVariable(TEXT("ANDROID_USER_HOME"));
+		FString AndroidEmulatorHomeDirectory = FPlatformMisc::GetEnvironmentVariable(TEXT("ANDROID_EMULATOR_HOME"));
+		FString AndroidAvdHomeDirectory = FPlatformMisc::GetEnvironmentVariable(TEXT("ANDROID_AVD_HOME"));
+
 #if PLATFORM_MAC || PLATFORM_LINUX
-		if (AndroidDirectory.Len() == 0)
+		if (AndroidHomeDirectory.IsEmpty() || AndroidUserHomeDirectory.IsEmpty() || AndroidEmulatorHomeDirectory.IsEmpty() || AndroidAvdHomeDirectory.IsEmpty())
 		{
 #if PLATFORM_LINUX
 			// didn't find ANDROID_HOME, so parse the .bashrc file on Linux
@@ -791,24 +1128,47 @@ public:
 				FString(ANSI_TO_TCHAR(AnsiContents)).ParseIntoArrayLines(Lines);
 				FMemory::Free(AnsiContents);
 
-				for (int32 Index = Lines.Num()-1; Index >=0; Index--)
+				auto UpdateEnvironmentVariable = [](const FString& Line, const TCHAR* Key, FString& Value)
 				{
-					if (AndroidDirectory.Len() == 0 && Lines[Index].StartsWith(FString::Printf(TEXT("export %s="), *SDKDirEnvVar)))
+					if (Value.IsEmpty() && Line.StartsWith(FString::Printf(TEXT("export %s="), Key)))
 					{
 						FString Directory;
-						Lines[Index].Split(TEXT("="), NULL, &Directory);
-						Directory = Directory.Replace(TEXT("\""), TEXT(""));
-						AndroidDirectory = Directory;
-						setenv(TCHAR_TO_ANSI(*SDKDirEnvVar), TCHAR_TO_ANSI(*AndroidDirectory), 1);
+						Line.Split(TEXT("="), NULL, &Directory);
+						Directory.ReplaceInline(TEXT("\""), TEXT(""));
+						Value = MoveTemp(Directory);
+						setenv(TCHAR_TO_ANSI(Key), TCHAR_TO_ANSI(*Value), 1);
+						return true;
+					}
+
+					return false;
+				};
+
+				for (int32 Index = Lines.Num()-1; Index >=0; Index--)
+				{
+					if (UpdateEnvironmentVariable(Lines[Index], *SDKDirEnvVar, AndroidHomeDirectory))
+					{
+						continue;
+					}
+					else if (UpdateEnvironmentVariable(Lines[Index], TEXT("ANDROID_USER_HOME"), AndroidUserHomeDirectory))
+					{
+						continue;
+					}
+					else if (UpdateEnvironmentVariable(Lines[Index], TEXT("ANDROID_EMULATOR_HOME"), AndroidEmulatorHomeDirectory))
+					{
+						continue;
+					}
+					else if (UpdateEnvironmentVariable(Lines[Index], TEXT("ANDROID_AVD_HOME"), AndroidAvdHomeDirectory))
+					{
+						continue;
 					}
 				}
 			}
 		}
 #endif
 
-		if (AndroidDirectory.Len() > 0)
+		if (!AndroidHomeDirectory.IsEmpty())
 		{
-			ADBPath = FPaths::Combine(*AndroidDirectory, SDKRelativeExePath);
+			ADBPath = FPaths::Combine(*AndroidHomeDirectory, SDKRelativeExePath);
 
 			// if it doesn't exist then just clear the path as we might set it later
 			if (!FPaths::FileExists(ADBPath))
@@ -816,7 +1176,29 @@ public:
 				ADBPath.Empty();
 			}
 		}
-		DetectionThreadRunnable->UpdateADBPath(ADBPath, GetPropCommand, bGetExtensionsViaSurfaceFlinger);
+		else
+		{
+			ADBPath.Empty();
+		}
+
+		if (AndroidAvdHomeDirectory.IsEmpty())
+		{
+			if (AndroidEmulatorHomeDirectory.IsEmpty())
+			{
+				if (AndroidUserHomeDirectory.IsEmpty())
+				{
+					AndroidUserHomeDirectory = FPaths::Combine(FPlatformProcess::UserHomeDir(), TEXT(".android"));
+				}
+				
+				AndroidEmulatorHomeDirectory = MoveTemp(AndroidUserHomeDirectory);
+			}
+			
+			AndroidAvdHomeDirectory = FPaths::Combine(AndroidEmulatorHomeDirectory, TEXT("avd"));
+		}
+
+		AvdHomePath = MoveTemp(AndroidAvdHomeDirectory);
+		
+		DetectionThreadRunnable->UpdatePaths(ADBPath, AvdHomePath, GetPropCommand, bGetExtensionsViaSurfaceFlinger);
 	}
 
 	virtual void ExportDeviceProfile(const FString& OutPath, const FString& DeviceName) override
@@ -839,6 +1221,10 @@ public:
 			DeviceSpecs.DevicePlatform = EPIEPreviewDeviceType::Android;
 			DeviceSpecs.ResolutionX = DeviceInfo->ResolutionX;
 			DeviceSpecs.ResolutionY = DeviceInfo->ResolutionY;
+			DeviceSpecs.InsetsLeft = DeviceInfo->InsetsLeft;
+			DeviceSpecs.InsetsTop = DeviceInfo->InsetsTop;
+			DeviceSpecs.InsetsRight = DeviceInfo->InsetsRight;
+			DeviceSpecs.InsetsBottom = DeviceInfo->InsetsBottom;
 			DeviceSpecs.ResolutionYImmersiveMode = 0;
 			DeviceSpecs.PPI = DeviceInfo->DeviceDPI;
 			DeviceSpecs.ScaleFactors = { 0.25f, 0.5f, 0.75f, 1.0f };
@@ -903,6 +1289,7 @@ private:
 
 	FString SDKDirEnvVar;
 	FString SDKRelativeExePath;
+	FString AvdHomePath;
 	FString GetPropCommand;
 	bool bGetExtensionsViaSurfaceFlinger;
 

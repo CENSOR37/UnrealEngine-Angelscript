@@ -6,28 +6,6 @@
 #include "GlobalShader.h"
 #include "ShaderParameterStruct.h"
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Math/Color.h"
-#include "Math/Matrix.h"
-#include "Math/UnrealMathSSE.h"
-#include "Math/Vector.h"
-#include "Math/Vector2D.h"
-#include "Math/Vector4.h"
-#include "PipelineStateCache.h"
-#include "RHI.h"
-#include "RHICommandList.h"
-#include "RHIDefinitions.h"
-#include "RenderGraphDefinitions.h"
-#include "RenderResource.h"
-#include "Serialization/MemoryLayout.h"
-#include "Shader.h"
-#include "ShaderParameterMacros.h"
-#include "ShaderPermutation.h"
-#include "ShaderPermutation.h"
-#include "Templates/RefCounting.h"
-#include "Templates/UnrealTemplate.h"
-#endif
-
 class FPointerTableBase;
 class FRDGBuilder;
 class FRDGTexture;
@@ -125,15 +103,16 @@ struct FMediaElementVertex
 	{ }
 };
 
-inline FBufferRHIRef CreateTempMediaVertexBuffer(float ULeft = 0.0f, float URight = 1.0f, float VTop = 0.0f, float VBottom = 1.0f)
+inline FBufferRHIRef CreateTempMediaVertexBuffer(FRHICommandListBase& RHICmdList, float ULeft = 0.0f, float URight = 1.0f, float VTop = 0.0f, float VBottom = 1.0f)
 {
-	FRHICommandListBase& RHICmdList = FRHICommandListImmediate::Get();
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateVertex<FMediaElementVertex>(TEXT("TempMediaVertexBuffer"), 4)
+		.AddUsage(EBufferUsageFlags::Volatile)
+		.DetermineInitialState()
+		.SetInitActionInitializer();
 
-	FRHIResourceCreateInfo CreateInfo(TEXT("TempMediaVertexBuffer"));
-	FBufferRHIRef VertexBufferRHI = RHICmdList.CreateVertexBuffer(sizeof(FMediaElementVertex) * 4, BUF_Volatile, CreateInfo);
-	void* VoidPtr = RHICmdList.LockBuffer(VertexBufferRHI, 0, sizeof(FMediaElementVertex) * 4, RLM_WriteOnly);
+	TRHIBufferInitializer<FMediaElementVertex> Vertices = RHICmdList.CreateBufferInitializer(CreateDesc);
 
-	FMediaElementVertex* Vertices = (FMediaElementVertex*)VoidPtr;
 	Vertices[0].Position.Set(-1.0f, 1.0f, 1.0f, 1.0f); // Top Left
 	Vertices[1].Position.Set(1.0f, 1.0f, 1.0f, 1.0f); // Top Right
 	Vertices[2].Position.Set(-1.0f, -1.0f, 1.0f, 1.0f); // Bottom Left
@@ -143,9 +122,14 @@ inline FBufferRHIRef CreateTempMediaVertexBuffer(float ULeft = 0.0f, float URigh
 	Vertices[1].TextureCoordinate.Set(URight, VTop);
 	Vertices[2].TextureCoordinate.Set(ULeft, VBottom);
 	Vertices[3].TextureCoordinate.Set(URight, VBottom);
-	RHICmdList.UnlockBuffer(VertexBufferRHI);
 
-	return VertexBufferRHI;
+	return Vertices.Finalize();
+}
+
+UE_DEPRECATED(5.6, "CreateTempMediaVertexBuffer requires a Command List argument")
+inline FBufferRHIRef CreateTempMediaVertexBuffer(float ULeft = 0.0f, float URight = 1.0f, float VTop = 0.0f, float VBottom = 1.0f)
+{
+	return CreateTempMediaVertexBuffer(FRHICommandListImmediate::Get(), ULeft, URight, VTop, VBottom);
 }
 
 /**

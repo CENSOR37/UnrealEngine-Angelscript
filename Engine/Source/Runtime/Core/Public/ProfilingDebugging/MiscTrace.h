@@ -6,6 +6,7 @@
 #include "CoreTypes.h"
 #include "HAL/PreprocessorHelpers.h"
 #include "Misc/Build.h"
+#include "ProfilingDebugging/CallstackTrace.h"
 #include "ProfilingDebugging/FormatArgsTrace.h"
 #include "Trace/Config.h"
 
@@ -16,6 +17,8 @@
 #define MISCTRACE_ENABLED 0
 #endif
 #endif
+
+UE_TRACE_CHANNEL_EXTERN(BookmarkChannel, CORE_API)
 
 enum ETraceFrameType
 {
@@ -51,30 +54,31 @@ class FName;
 struct FMiscTrace
 {
 	CORE_API static void OutputBookmarkSpec(const void* BookmarkPoint, const ANSICHAR* File, int32 Line, const TCHAR* Format);
+
 	template <typename... Types>
-	static void OutputBookmark(const void* BookmarkPoint, Types... FormatArgs)
+	static void OutputBookmark(uint32 CallstackId, const void* BookmarkPoint, Types... FormatArgs)
 	{
 		uint8 FormatArgsBuffer[4096];
 		uint16 FormatArgsSize = FFormatArgsTrace::EncodeArguments(FormatArgsBuffer, FormatArgs...);
 		if (FormatArgsSize)
 		{
-			OutputBookmarkInternal(BookmarkPoint, FormatArgsSize, FormatArgsBuffer);
+			OutputBookmarkInternal(BookmarkPoint, CallstackId, FormatArgsSize, FormatArgsBuffer);
 		}
 	}
 
 	template <typename... Types>
-	static void OutputBookmarkCycles(uint64 Cycles, const void* BookmarkPoint, Types... FormatArgs)
+	static void OutputBookmarkCycles(uint32 CallstackId, uint64 Cycles, const void* BookmarkPoint, Types... FormatArgs)
 	{
 		uint8 FormatArgsBuffer[4096];
 		uint16 FormatArgsSize = FFormatArgsTrace::EncodeArguments(FormatArgsBuffer, FormatArgs...);
 		if (FormatArgsSize)
 		{
-			OutputBookmarkInternalCycles(Cycles, BookmarkPoint, FormatArgsSize, FormatArgsBuffer);
+			OutputBookmarkInternalCycles(Cycles, BookmarkPoint, CallstackId, FormatArgsSize, FormatArgsBuffer);
 		}
 	}
 
-	CORE_API static void OutputBeginRegion(const TCHAR* RegionName);
-	[[nodiscard]] CORE_API static uint64 OutputBeginRegionWithId(const TCHAR* RegionName);
+	CORE_API static void OutputBeginRegion(const TCHAR* RegionName, const TCHAR* Category = nullptr);
+	[[nodiscard]] CORE_API static uint64 OutputBeginRegionWithId(const TCHAR* RegionName, const TCHAR* Category = nullptr);
 	CORE_API static void OutputEndRegion(const TCHAR* RegionName);
 	CORE_API static void OutputEndRegionWithId(uint64 RegionId);
 
@@ -86,12 +90,28 @@ struct FMiscTrace
 	CORE_API static bool ShouldTraceBookmark();
 	CORE_API static bool ShouldTraceRegion();
 
+	template <typename... Types>
+	UE_DEPRECATED(5.6, "Use OutputBookmark that has CallstackId parameter")
+	static void OutputBookmark(const void* BookmarkPoint, Types... FormatArgs)
+	{
+		OutputBookmark(CallstackTrace_GetCurrentId(), BookmarkPoint, Forward<Types>(FormatArgs)...);
+	}
+
+	template <typename... Types>
+	UE_DEPRECATED(5.6, "Use OutputBookmarkCycles that has CallstackId parameter")
+	static void OutputBookmarkCycles(uint64 Cycles, const void* BookmarkPoint, Types... FormatArgs)
+	{
+		OutputBookmarkCycles(CallstackTrace_GetCurrentId(), Cycles, BookmarkPoint, Forward<Types>(FormatArgs)...);
+	}
+
 private:
-	CORE_API static void OutputBookmarkInternal(const void* BookmarkPoint, uint16 EncodedFormatArgsSize, uint8* EncodedFormatArgs);
-	CORE_API static void OutputBookmarkInternalCycles(uint64 Cycles, const void* BookmarkPoint, uint16 EncodedFormatArgsSize, uint8* EncodedFormatArgs);
+	CORE_API static void OutputBookmarkInternal(const void* BookmarkPoint, uint32 CallstackId, uint16 EncodedFormatArgsSize, uint8* EncodedFormatArgs);
+	CORE_API static void OutputBookmarkInternalCycles(uint64 Cycles, const void* BookmarkPoint, uint32 CallstackId, uint16 EncodedFormatArgsSize, uint8* EncodedFormatArgs);
 };
 
 #define TRACE_BOOKMARK(Format, ...) \
+if (UE_TRACE_CHANNELEXPR_IS_ENABLED(BookmarkChannel)) \
+{ \
 	static bool PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__); \
 	if (!PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__)) \
 	{ \
@@ -101,9 +121,12 @@ private:
 		FMiscTrace::OutputBookmarkSpec(&PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__), __FILE__, __LINE__, Format); \
 		PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__) = true; \
 	} \
-	FMiscTrace::OutputBookmark(&PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__), ##__VA_ARGS__);
+	FMiscTrace::OutputBookmark(CallstackTrace_GetCurrentId(), &PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__), ##__VA_ARGS__); \
+}
 
 #define TRACE_BOOKMARK_CYCLES(Cycles, Format, ...) \
+if (UE_TRACE_CHANNELEXPR_IS_ENABLED(BookmarkChannel)) \
+{ \
 	static bool PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__); \
 	if (!PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__)) \
 	{ \
@@ -113,13 +136,35 @@ private:
 		FMiscTrace::OutputBookmarkSpec(&PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__), __FILE__, __LINE__, Format); \
 		PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__) = true; \
 	} \
-	FMiscTrace::OutputBookmarkCycles(Cycles, &PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__), ##__VA_ARGS__);
+	FMiscTrace::OutputBookmarkCycles(CallstackTrace_GetCurrentId(), Cycles, &PREPROCESSOR_JOIN(__BookmarkPoint, __LINE__), ##__VA_ARGS__); \
+}
 
-#define TRACE_BEGIN_REGION(RegionName) \
-	FMiscTrace::OutputBeginRegion(RegionName);
+/**
+ * Start a Timing Region, identified by its name.
+ * Prefer the _WITH_ID variant of this macro since overlapping Regions with the same name cannot be uniquely identified
+ * Example Usage:
+ * @code
+ * TRACE_BEGIN_REGION(TEXT("MyRegion"))
+ * [...]
+ * TRACE_END_REGION(TEXT("MyRegion"))
+ * @endcode 
+ * 
+ */
+#define TRACE_BEGIN_REGION(RegionName, ...) \
+FMiscTrace::OutputBeginRegion(RegionName __VA_OPT__(,) __VA_ARGS__);
 
-#define TRACE_BEGIN_REGION_WITH_ID(RegionName) \
-	FMiscTrace::OutputBeginRegionWithId(RegionName);
+/**
+ * Start a Timing Region, identified by an Id
+ * Example Usage:
+ * @code
+ * uint64 OpenRegionId = TRACE_BEGIN_REGION_WITH_ID(TEXT("MyRegion"), TEXT("MyCategory"))
+ * [...]
+ * TRACE_END_REGION_WITH_ID(OpenRegionId)
+ * @endcode 
+ * 
+ */
+#define TRACE_BEGIN_REGION_WITH_ID(RegionName, ...) \
+FMiscTrace::OutputBeginRegionWithId(RegionName __VA_OPT__(,) __VA_ARGS__);
 
 #define TRACE_END_REGION(RegionName) \
 	FMiscTrace::OutputEndRegion(RegionName);

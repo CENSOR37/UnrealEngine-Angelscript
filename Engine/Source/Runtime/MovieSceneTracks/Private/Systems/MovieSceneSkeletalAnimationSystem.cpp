@@ -2,6 +2,7 @@
 
 #include "Systems/MovieSceneSkeletalAnimationSystem.h"
 
+#include "Decorations/MovieSceneScalingAnchors.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "EntitySystem/BuiltInComponentTypes.h"
 #include "EntitySystem/Interrogation/MovieSceneInterrogationLinker.h"
@@ -10,6 +11,7 @@
 #include "EntitySystem/MovieSceneEntitySystemRunner.h"
 #include "EntitySystem/MovieSceneEntitySystemTask.h"
 #include "IMovieScenePlayer.h"
+#include "MovieScene.h"
 #include "MovieSceneExecutionToken.h"
 #include "MovieSceneTracksComponentTypes.h"
 #include "Sections/MovieSceneSkeletalAnimationSection.h"
@@ -44,6 +46,12 @@
 
 #include "SequencerAnimationOverride.h"
 
+#if WITH_EDITOR
+#include "Editor.h"
+#include "Editor/UnrealEdEngine.h"
+#include "UnrealEdGlobals.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneSkeletalAnimationSystem)
 
 DECLARE_CYCLE_STAT(TEXT("Gather skeletal animations"), MovieSceneEval_GatherSkeletalAnimations, STATGROUP_MovieSceneECS);
@@ -52,7 +60,13 @@ DECLARE_CYCLE_STAT(TEXT("Evaluate skeletal animations"), MovieSceneEval_Evaluate
 namespace UE::MovieScene
 {
 
+MOVIESCENETRACKS_API bool (*ShouldUseLegacyControlRigTemplate)() = nullptr;
+
 bool GAnimationUIFlickerFix = false;
+bool AnimationUIFlickerFixActive()
+{
+	 return GAnimationUIFlickerFix == true || (ShouldUseLegacyControlRigTemplate && !ShouldUseLegacyControlRigTemplate());
+}
 FAutoConsoleVariableRef CVarAnimationUIFlickerFix(
 	TEXT("Sequencer.Animation.UIFlickerFix"),
 	GAnimationUIFlickerFix,
@@ -118,7 +132,7 @@ struct FPreAnimatedSkeletalAnimationTraits : FBoundObjectPreAnimatedStateTraits
 		FAnimCustomInstanceHelper::UnbindFromSkeletalMeshComponent<UAnimSequencerInstance>(Component);
 
 		// Restore LOD before reinitializing anim instance
-		InOutCachedValue.SkeletalMeshRestoreState.RestoreLOD(Component);
+		InOutCachedValue.SkeletalMeshRestoreState.RestoreLOD();
 
 		if (Component->GetAnimationMode() != InOutCachedValue.AnimationMode)
 		{
@@ -126,9 +140,11 @@ struct FPreAnimatedSkeletalAnimationTraits : FBoundObjectPreAnimatedStateTraits
 			// if we're using same anim blueprint, we don't want to keep reinitializing it. 
 			Component->SetAnimationMode(InOutCachedValue.AnimationMode);
 		}
-		if (InOutCachedValue.CachedAnimInstance.Get())
+
+		UAnimInstance* PreviousAnimInstance = InOutCachedValue.CachedAnimInstance.Get();
+		if (PreviousAnimInstance && PreviousAnimInstance->GetSkelMeshComponent() == Component)
 		{
-			Component->AnimScriptInstance = InOutCachedValue.CachedAnimInstance.Get();
+			Component->AnimScriptInstance = PreviousAnimInstance;
 			InOutCachedValue.CachedAnimInstance.Reset();
 			if (Component->AnimScriptInstance && Component->GetSkeletalMeshAsset() && Component->AnimScriptInstance->CurrentSkeleton != Component->GetSkeletalMeshAsset()->GetSkeleton())
 			{
@@ -154,7 +170,7 @@ struct FPreAnimatedSkeletalAnimationTraits : FBoundObjectPreAnimatedStateTraits
 		}
 
 		// Reset the mesh component update flag and animation mode to what they were before we animated the object
-		InOutCachedValue.SkeletalMeshRestoreState.RestoreState(Component);
+		InOutCachedValue.SkeletalMeshRestoreState.RestoreState();
 
 		// if not game world, don't clean this up
 		if (Component->GetWorld() != nullptr && Component->GetWorld()->IsGameWorld() == false)
@@ -258,20 +274,44 @@ FBoneTransformFinalizeData::FBoneTransformFinalizeData() : SkeletalMeshComponent
 {
 }
 
-void FBoneTransformFinalizeData::Register(USkeletalMeshComponent* InSkeleletalMeshCompononent, ESwapRootBone InSwapRootBone, FTransform& InCurrentTransform,TOptional<FTransform> InInitialTransform)
+void FBoneTransformFinalizeData::Register(USkeletalMeshComponent* InSkeleletalMeshCompononent, ESwapRootBone InSwapRootBone, FTransform& InMeshRelativeRootMotionTransform,TOptional<FTransform> InInitialActorTransform)
 {
 	if (OnBoneTransformsFinalizedHandle.IsValid() == false)
 	{
 		SkeletalMeshComponent = InSkeleletalMeshCompononent;
 		SwapRootBone = InSwapRootBone;
-		CurrentTransform = InCurrentTransform;
-		InitialTransform = InInitialTransform;
+		MeshRelativeRootMotionTransform = InMeshRelativeRootMotionTransform;
+		InitialActorTransform = InInitialActorTransform;
+		// Also store the inverse relative rotation between SkeletalMeshComponent and the Actor if it's not the root component
+		if (SkeletalMeshComponent && SkeletalMeshComponent != SkeletalMeshComponent->GetOwner()->GetRootComponent())
+		{
+			InverseMeshToActorRotation = SkeletalMeshComponent->GetOwner()->GetRootComponent()->GetComponentTransform().GetRelativeTransformReverse(SkeletalMeshComponent->GetComponentTransform()).GetRotation();
+		}
+
 		OnBoneTransformsFinalizedHandle = SkeletalMeshComponent->RegisterOnBoneTransformsFinalizedDelegate(
 			FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateLambda([this]()
 				{
 					BoneTransformFinalized();
 				}));
 	}
+
+#if WITH_EDITOR
+	if (OnBeginActorMovementHandle.IsValid() == false)
+	{
+		OnBeginActorMovementHandle = GEditor->OnBeginObjectMovement().Add(UEditorEngine::FOnBeginTransformObject::FDelegate::CreateLambda([this](UObject&)
+				{
+					bActorBeingMoved = true;
+				}));
+	}
+
+	if (OnEndActorMovementHandle.IsValid() == false)
+	{
+		OnEndActorMovementHandle = GEditor->OnEndObjectMovement().Add(UEditorEngine::FOnEndTransformObject::FDelegate::CreateLambda([this](UObject&)
+			{
+				bActorBeingMoved = false;
+			}));
+	}
+#endif
 }
 
 void FBoneTransformFinalizeData::Unregister()
@@ -281,17 +321,33 @@ void FBoneTransformFinalizeData::Unregister()
 		SkeletalMeshComponent->UnregisterOnBoneTransformsFinalizedDelegate(OnBoneTransformsFinalizedHandle);
 	}
 	OnBoneTransformsFinalizedHandle.Reset();
+	InitialActorTransform.Reset();
+	InverseMeshToActorRotation.Reset();
+
+#if WITH_EDITOR
+	GEditor->OnBeginObjectMovement().Remove(OnBeginActorMovementHandle);
+	OnBeginActorMovementHandle.Reset();
+	GEditor->OnEndObjectMovement().Remove(OnEndActorMovementHandle);
+	OnEndActorMovementHandle.Reset();
+#endif
 }
 
 void FBoneTransformFinalizeData::BoneTransformFinalized()
 {
+#if WITH_EDITOR
+	if (bActorBeingMoved)
+	{
+		return;
+	}
+#endif
+
 	if (SkeletalMeshComponent && SwapRootBone != ESwapRootBone::SwapRootBone_None)
 	{
-		FTransform RelativeTransform = CurrentTransform;
-		
-		if (InitialTransform.IsSet())
+		FTransform RelativeTransform = MeshRelativeRootMotionTransform;
+
+		if (InitialActorTransform.IsSet())
 		{
-			RelativeTransform = RelativeTransform * InitialTransform.GetValue();
+			RelativeTransform = RelativeTransform * InitialActorTransform.GetValue();
 		}
 
 		if (SwapRootBone == ESwapRootBone::SwapRootBone_Component)
@@ -303,6 +359,14 @@ void FBoneTransformFinalizeData::BoneTransformFinalized()
 			AActor* Actor = SkeletalMeshComponent->GetOwner();
 			if (Actor && Actor->GetRootComponent())
 			{
+				// Compensate for any mesh component rotation
+				if (InitialActorTransform.IsSet() && InverseMeshToActorRotation.IsSet())
+				{
+					RelativeTransform = MeshRelativeRootMotionTransform;
+					RelativeTransform.SetTranslation(InverseMeshToActorRotation.GetValue() * RelativeTransform.GetTranslation());
+					RelativeTransform = RelativeTransform * InitialActorTransform.GetValue();
+				}
+
 				Actor->GetRootComponent()->SetRelativeLocationAndRotation(RelativeTransform.GetLocation(), RelativeTransform.GetRotation().Rotator());
 			}
 		}
@@ -369,20 +433,55 @@ struct FGatherSkeletalAnimations
 			const FSequenceInstance& SequenceInstance = InstanceRegistry->GetInstance(InstanceHandle);
 			const FMovieSceneContext& Context = SequenceInstance.GetContext();
 
-			const FFrameTime EvalFrameTime = OptionalEvalTimes ? OptionalEvalTimes[Index] : Context.GetTime();
-
 			// Calculate the time at which to evaluate the animation
 			const UMovieSceneSkeletalAnimationSection* AnimSection = SkeletalAnimation.Section;
 			const FMovieSceneSkeletalAnimationParams& AnimParams = AnimSection->Params;
 
 			// Get the bound skeletal mesh component.
 			USkeletalMeshComponent* SkeletalMeshComponent = CastChecked<USkeletalMeshComponent>(BoundObject);
-			if (!SkeletalMeshComponent || AnimParams.Animation == nullptr)
+			UAnimSequenceBase* AnimSequence = AnimSection->GetPlaybackAnimation();
+			if (!SkeletalMeshComponent || AnimSequence == nullptr)
 			{
 				continue;
 			}
-			const float EvalTime = AnimParams.MapTimeToAnimation(AnimSection, EvalFrameTime, Context.GetFrameRate());
-			const float PreviousEvalTime = AnimParams.MapTimeToAnimation(AnimSection, Context.GetPreviousTime(), Context.GetFrameRate());
+
+			FFrameTime EvalFrameTime = OptionalEvalTimes ? OptionalEvalTimes[Index] : Context.GetTime();
+			FFrameTime PreviousEvalFrameTime = Context.GetPreviousTime();
+
+			FFrameNumber SectionStartTime = AnimSection->GetInclusiveStartFrame();
+			FFrameNumber SectionEndTime   = AnimSection->GetExclusiveEndFrame();
+
+			if (AnimParams.bLinearPlaybackWhenScaled)
+			{
+				UMovieSceneScalingAnchors* ScalingAnchors = AnimSection->GetTypedOuter<UMovieScene>()->FindDecoration<UMovieSceneScalingAnchors>();
+
+				if (ScalingAnchors)
+				{
+					TOptional<FFrameTime> UnwarpedTime = ScalingAnchors->InverseRemapTimeCycled(EvalFrameTime, EvalFrameTime, FInverseTransformTimeParams());
+					if (UnwarpedTime.IsSet())
+					{
+						EvalFrameTime = UnwarpedTime.GetValue();
+					}
+					TOptional<FFrameTime> PreviousUnwarpedTime = ScalingAnchors->InverseRemapTimeCycled(PreviousEvalFrameTime, PreviousEvalFrameTime, FInverseTransformTimeParams());
+					if (PreviousUnwarpedTime.IsSet())
+					{
+						PreviousEvalFrameTime = PreviousUnwarpedTime.GetValue();
+					}
+					TOptional<FFrameTime> UnwarpedStartTime = ScalingAnchors->InverseRemapTimeCycled(SectionStartTime, SectionStartTime, FInverseTransformTimeParams());
+					if (UnwarpedStartTime.IsSet())
+					{
+						SectionStartTime = UnwarpedStartTime.GetValue().RoundToFrame();
+					}
+					TOptional<FFrameTime> UnwarpedEndTime = ScalingAnchors->InverseRemapTimeCycled(SectionEndTime, SectionEndTime, FInverseTransformTimeParams());
+					if (UnwarpedEndTime.IsSet())
+					{
+						SectionEndTime = UnwarpedEndTime.GetValue().RoundToFrame();
+					}
+				}
+			}
+
+			const float EvalTime = AnimParams.MapTimeToAnimation(SectionStartTime, SectionEndTime, EvalFrameTime, Context.GetFrameRate(), AnimSequence);
+			const float PreviousEvalTime = AnimParams.MapTimeToAnimation(SectionStartTime, SectionEndTime, PreviousEvalFrameTime, Context.GetFrameRate(), AnimSequence);
 
 			const FSequenceInstance& RootInstance = InstanceRegistry->GetInstance(RootInstanceHandle);
 			const FMovieSceneContext& RootContext = RootInstance.GetContext();
@@ -501,7 +600,7 @@ private:
 			return;
 		}
 
-		if (GAnimationUIFlickerFix == false)
+		if (!AnimationUIFlickerFixActive())
 		{
 			// Cache pre-animated state for this bound object before doing anything.
 			// We don't yet track what entities have already started animated vs. entities that just started this frame,
@@ -572,6 +671,7 @@ private:
 			(SkeletalMeshComponent->PoseTickedThisFrame() || (SequencerInstance && SequencerInstance->GetSourceAnimInstance() != ExistingAnimInstance))
 			)
 		{
+			SkeletalMeshComponent->HandleExistingParallelEvaluationTask(true, true);
 			SkeletalMeshComponent->TickAnimation(0.f, false);
 
 			SkeletalMeshComponent->RefreshBoneTransforms();
@@ -659,10 +759,10 @@ private:
 			if (AnimSection->Params.SwapRootBone != ESwapRootBone::SwapRootBone_None)
 			{
 				FTransform Transform = RootMotionParams.Transform.IsSet() ? RootMotionParams.Transform.GetValue() : FTransform::Identity;
-				TOptional<FTransform> InitialTransform = GetCurrentTransform(AnimSection->Params.SwapRootBone, SkeletalMeshComponent);
+				TOptional<FTransform> InitialActorTransform = GetCurrentTransform(AnimSection->Params.SwapRootBone, SkeletalMeshComponent);
 				if (FBoundObjectActiveSkeletalAnimations* BoundObjectAnimations = SystemData->SkeletalAnimations.Find(SkeletalMeshComponent))
 				{
-					BoundObjectAnimations->BoneTransformFinalizeData.Register(SkeletalMeshComponent, AnimSection->Params.SwapRootBone,Transform, InitialTransform);
+					BoundObjectAnimations->BoneTransformFinalizeData.Register(SkeletalMeshComponent, AnimSection->Params.SwapRootBone,Transform, InitialActorTransform);
 				}
 			}
 
@@ -767,7 +867,8 @@ private:
 		static const bool bLooping = false;
 
 		const FMovieSceneSkeletalAnimationParams& AnimParams = Params.Section->Params;
-		if (!CanPlayAnimation(Params.SkeletalMeshComponent, AnimParams.Animation))
+		UAnimSequenceBase* Animation = Params.Section->GetPlaybackAnimation();
+		if (!CanPlayAnimation(Params.SkeletalMeshComponent, Animation))
 		{
 			return;
 		}
@@ -803,7 +904,7 @@ private:
 			TOptional<FTransform> CurrentTransform = GetCurrentTransform(Params.Section->Params.SwapRootBone, Params.SkeletalMeshComponent);
 
 			FAnimSequencerData AnimSequencerData(
-					AnimParams.Animation,
+					Animation,
 					AnimSequenceID,
 					RootMotion, 
 					Params.FromPosition,
@@ -822,12 +923,12 @@ private:
 			int32 InstanceId = (SectionData) ? SectionData->MontageInstanceId : INDEX_NONE;
 
 
-			const float AssetPlayRate = FMath::IsNearlyZero(AnimParams.Animation->RateScale) ? 1.0f : AnimParams.Animation->RateScale;
+			const float AssetPlayRate = FMath::IsNearlyZero(Animation->RateScale) ? 1.0f : Animation->RateScale;
 			TWeakObjectPtr<UAnimMontage> WeakMontage = FAnimMontageInstance::SetSequencerMontagePosition(
 					AnimParams.SlotName,
 					AnimInst, 
 					InstanceId, 
-					AnimParams.Animation, 
+					Animation, 
 					Params.FromPosition / AssetPlayRate, 
 					Params.ToPosition / AssetPlayRate, 
 					Params.Weight, 
@@ -863,7 +964,8 @@ private:
 		static const bool bLooping = false;
 
 		const FMovieSceneSkeletalAnimationParams& AnimParams = Params.Section->Params;
-		if (!CanPlayAnimation(Params.SkeletalMeshComponent, AnimParams.Animation))
+		UAnimSequenceBase* Animation = Params.Section->GetPlaybackAnimation();
+		if (!CanPlayAnimation(Params.SkeletalMeshComponent, Animation))
 		{
 			return;
 		}
@@ -897,7 +999,7 @@ private:
 			TOptional<FTransform> CurrentTransform = GetCurrentTransform(Params.Section->Params.SwapRootBone, Params.SkeletalMeshComponent);
 
 			FAnimSequencerData AnimSequencerData(
-					AnimParams.Animation,
+					Animation,
 					AnimSequenceID,
 					RootMotion,
 					Params.FromPosition,
@@ -915,13 +1017,13 @@ private:
 
 			int32 InstanceId = SectionData ? SectionData->MontageInstanceId : INDEX_NONE;
 		
-			const float AssetPlayRate = FMath::IsNearlyZero(AnimParams.Animation->RateScale) ? 1.0f : AnimParams.Animation->RateScale;
+			const float AssetPlayRate = FMath::IsNearlyZero(Animation->RateScale) ? 1.0f : Animation->RateScale;
 			TWeakObjectPtr<UAnimMontage> WeakMontage = FAnimMontageInstance::PreviewSequencerMontagePosition(
 					AnimParams.SlotName,
 					Params.SkeletalMeshComponent,
 					AnimInst,
 					InstanceId,
-					AnimParams.Animation,
+					Animation,
 					Params.FromPosition / AssetPlayRate,
 					Params.ToPosition / AssetPlayRate,
 					Params.Weight,
@@ -1006,6 +1108,93 @@ UObject* UMovieSceneSkeletalAnimationSystem::ResolveSkeletalMeshComponentBinding
 	return nullptr;
 }
 
+FTransform UMovieSceneSkeletalAnimationSystem::GetRootMotionOffset(UObject* InObject) const
+{
+	using namespace UE::MovieScene;
+	
+	FTransform RootMotionOffset;
+	if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(ResolveSkeletalMeshComponentBinding(InObject)))
+	{
+		if (const FBoundObjectActiveSkeletalAnimations* BoundObjectAnimations = SystemData.SkeletalAnimations.Find(SkeletalMeshComponent))
+		{
+			RootMotionOffset = BoundObjectAnimations->BoneTransformFinalizeData.MeshRelativeRootMotionTransform;
+			if (BoundObjectAnimations->BoneTransformFinalizeData.SwapRootBone == ESwapRootBone::SwapRootBone_Actor
+				&& BoundObjectAnimations->BoneTransformFinalizeData.InverseMeshToActorRotation.IsSet())
+			{
+				RootMotionOffset.SetTranslation(BoundObjectAnimations->BoneTransformFinalizeData.InverseMeshToActorRotation.GetValue() * RootMotionOffset.GetTranslation());
+			}
+		}
+	}
+
+	return RootMotionOffset;
+}
+
+void UMovieSceneSkeletalAnimationSystem::UpdateRootMotionOffset(UObject* InObject)
+{
+	using namespace UE::MovieScene;
+
+	if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(ResolveSkeletalMeshComponentBinding(InObject)))
+	{
+		if (FBoundObjectActiveSkeletalAnimations* BoundObjectAnimations = SystemData.SkeletalAnimations.Find(SkeletalMeshComponent))
+		{
+			if (BoundObjectAnimations->BoneTransformFinalizeData.InitialActorTransform.IsSet())
+			{
+				FTransform RootMotionOffset = GetRootMotionOffset(InObject);
+				FTransform CurrentTransform;
+				if (BoundObjectAnimations->BoneTransformFinalizeData.SwapRootBone == ESwapRootBone::SwapRootBone_Component)
+				{
+					CurrentTransform = SkeletalMeshComponent->GetRelativeTransform();
+				}
+				else if (BoundObjectAnimations->BoneTransformFinalizeData.SwapRootBone == ESwapRootBone::SwapRootBone_Actor)
+				{
+					if (AActor* Actor = SkeletalMeshComponent->GetOwner())
+					{
+						if (USceneComponent* RootComponent = Actor->GetRootComponent())
+						{
+							CurrentTransform = RootComponent->GetRelativeTransform();
+						}
+					}
+				}
+				// Subtract root motion off of this
+				CurrentTransform = RootMotionOffset.Inverse() * CurrentTransform;
+				
+				// Reset the initial transform based on this.
+				BoundObjectAnimations->BoneTransformFinalizeData.InitialActorTransform = CurrentTransform;
+			}
+		}
+	}
+}
+
+TOptional<FTransform> UMovieSceneSkeletalAnimationSystem::GetInitialActorTransform(UObject* InObject) const
+{
+	using namespace UE::MovieScene;
+
+	TOptional<FTransform> InitialActorTransform;
+	if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(ResolveSkeletalMeshComponentBinding(InObject)))
+	{
+		if (const FBoundObjectActiveSkeletalAnimations* BoundObjectAnimations = SystemData.SkeletalAnimations.Find(SkeletalMeshComponent))
+		{
+			InitialActorTransform = BoundObjectAnimations->BoneTransformFinalizeData.InitialActorTransform;
+		}
+	}
+	return InitialActorTransform;
+}
+
+TOptional<FQuat> UMovieSceneSkeletalAnimationSystem::GetInverseMeshToActorRotation(UObject* InObject) const
+{
+	using namespace UE::MovieScene;
+
+	TOptional<FQuat> InverseMeshToActorRotation;
+	if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(ResolveSkeletalMeshComponentBinding(InObject)))
+	{
+		if (const FBoundObjectActiveSkeletalAnimations* BoundObjectAnimations = SystemData.SkeletalAnimations.Find(SkeletalMeshComponent))
+		{
+			InverseMeshToActorRotation = BoundObjectAnimations->BoneTransformFinalizeData.InverseMeshToActorRotation;
+		}
+	}
+	return InverseMeshToActorRotation;
+}
+
 void UMovieSceneSkeletalAnimationSystem::OnSchedulePersistentTasks(UE::MovieScene::IEntitySystemScheduler* TaskScheduler)
 {
 	using namespace UE::MovieScene;
@@ -1061,7 +1250,7 @@ void UMovieSceneSkeletalAnimationSystem::OnSchedulePersistentTasks(UE::MovieScen
 	.FilterAll({ TrackComponents->ComponentTransform.PropertyTag })
 	.Schedule_PerAllocation<FTransformDependencyTask>(&Linker->EntityManager, TaskScheduler);
 
-
+	// Skip gathering any anims that are tagged as anim mixer pose producer- these will be handled by the version in the anim mixer plugin
 	FTaskID GatherTask = FEntityTaskBuilder()
 	.ReadEntityIDs()
 	.Read(BuiltInComponents->RootInstanceHandle)
@@ -1070,7 +1259,7 @@ void UMovieSceneSkeletalAnimationSystem::OnSchedulePersistentTasks(UE::MovieScen
 	.Read(TrackComponents->SkeletalAnimation)
 	.ReadOptional(BuiltInComponents->EvalTime)
 	.ReadOptional(BuiltInComponents->WeightAndEasingResult)
-	.FilterNone({ BuiltInComponents->Tags.Ignored })
+	.FilterNone({ BuiltInComponents->Tags.Ignored, TrackComponents->Tags.AnimMixerPoseProducer })
 	.SetStat(GET_STATID(MovieSceneEval_GatherSkeletalAnimations))
 	.Schedule_PerAllocation<FGatherSkeletalAnimations>(&Linker->EntityManager, TaskScheduler, 
 			Linker->GetInstanceRegistry(), &SystemData);
@@ -1098,7 +1287,7 @@ void UMovieSceneSkeletalAnimationSystem::OnRun(FSystemTaskPrerequisites& InPrere
 	TSharedRef<FMovieSceneEntitySystemRunner> Runner = Linker->GetRunner();
 	if (Runner->GetCurrentPhase() == ESystemPhase::Instantiation)
 	{
-		if (GAnimationUIFlickerFix == true)
+		if (AnimationUIFlickerFixActive())
 		{
 			// Begin tracking pre-animated state for all bound skel animation components
 			TSharedPtr<FPreAnimatedSkeletalAnimationStorage> PreAnimatedStorage = Linker->PreAnimatedState.GetOrCreateStorage<FPreAnimatedSkeletalAnimationStorage>();
@@ -1115,6 +1304,7 @@ void UMovieSceneSkeletalAnimationSystem::OnRun(FSystemTaskPrerequisites& InPrere
 		return;
 	}
 
+	// Skip gathering any anims that are tagged as anim mixer pose producer- these will be handled by the version in the anim mixer plugin
 	FGraphEventRef GatherTask = FEntityTaskBuilder()
 	.ReadEntityIDs()
 	.Read(BuiltInComponents->RootInstanceHandle)
@@ -1123,7 +1313,7 @@ void UMovieSceneSkeletalAnimationSystem::OnRun(FSystemTaskPrerequisites& InPrere
 	.Read(TrackComponents->SkeletalAnimation)
 	.ReadOptional(BuiltInComponents->EvalTime)
 	.ReadOptional(BuiltInComponents->WeightAndEasingResult)
-	.FilterNone({ BuiltInComponents->Tags.Ignored })
+	.FilterNone({ BuiltInComponents->Tags.Ignored, TrackComponents->Tags.AnimMixerPoseProducer })
 	.SetStat(GatherStatId)
 	.Dispatch_PerAllocation<FGatherSkeletalAnimations>(&Linker->EntityManager, InPrerequisites, nullptr, 
 			Linker->GetInstanceRegistry(), &SystemData);
@@ -1141,6 +1331,18 @@ void UMovieSceneSkeletalAnimationSystem::OnRun(FSystemTaskPrerequisites& InPrere
 	.SetDesiredThread(Linker->EntityManager.GetGatherThread())
 	.Dispatch<FEvaluateSkeletalAnimations>(&Linker->EntityManager, EvalPrereqs, &Subsequents, Linker, &SystemData);
 }
+
+bool UMovieSceneSkeletalAnimationSystem::IsRelevantImpl(UMovieSceneEntitySystemLinker* InLinker) const
+{
+	using namespace UE::MovieScene;
+	FMovieSceneTracksComponentTypes* TrackComponents = FMovieSceneTracksComponentTypes::Get();
+
+	FEntityComponentFilter Filter;
+	Filter.All({TrackComponents->SkeletalAnimation});
+	Filter.None({TrackComponents->Tags.AnimMixerPoseProducer});
+	return InLinker->EntityManager.Contains(Filter);
+}
+
 
 void UMovieSceneSkeletalAnimationSystem::CleanSystemData()
 {

@@ -1,19 +1,21 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 #include "Dataflow/DataflowSimulationInterface.h"
 #include "Dataflow/DataflowSimulationProxy.h"
 #include "DataflowPhysicsSolver.generated.h"
 
+#define UE_API DATAFLOWSIMULATION_API
+
 /**
  * Dataflow simulation physics solver proxy (PT)
  */
 USTRUCT()
-struct DATAFLOWSIMULATION_API FDataflowPhysicsSolverProxy : public FDataflowSimulationProxy
+struct FDataflowPhysicsSolverProxy : public FDataflowSimulationProxy
 {
 	GENERATED_BODY()
 
-	FDataflowPhysicsSolverProxy();
+	UE_API FDataflowPhysicsSolverProxy();
 	virtual ~FDataflowPhysicsSolverProxy() override = default;
 
 	/** Get the proxy script struct */
@@ -21,7 +23,10 @@ struct DATAFLOWSIMULATION_API FDataflowPhysicsSolverProxy : public FDataflowSimu
 	{
 		return StaticStruct();
 	}
-	
+
+	/** Advance the solver datas in time */
+	virtual void ReadRestartData() {};
+
 	/** Advance the solver datas in time */
 	virtual void AdvanceSolverDatas(const float DeltaTime) {}
 
@@ -29,8 +34,8 @@ struct DATAFLOWSIMULATION_API FDataflowPhysicsSolverProxy : public FDataflowSimu
 	virtual float GetTimeStep() { return 0.033f;}
 };
 
-UINTERFACE()
-class DATAFLOWSIMULATION_API UDataflowPhysicsSolverInterface : public UDataflowSimulationInterface
+UINTERFACE(MinimalAPI)
+class UDataflowPhysicsSolverInterface : public UDataflowSimulationInterface
 {
 	GENERATED_BODY()
 };
@@ -38,12 +43,12 @@ class DATAFLOWSIMULATION_API UDataflowPhysicsSolverInterface : public UDataflowS
 /**
  * Dataflow physics solver interface to send/receive (GT)
  */
-class DATAFLOWSIMULATION_API IDataflowPhysicsSolverInterface : public IDataflowSimulationInterface
+class IDataflowPhysicsSolverInterface : public IDataflowSimulationInterface
 {
 	GENERATED_BODY()
 	
 public:
-	IDataflowPhysicsSolverInterface();
+	UE_API IDataflowPhysicsSolverInterface();
 	
 	/** Get the simulation type */
 	virtual FString GetSimulationType() const override
@@ -55,3 +60,4 @@ public:
 
 
 
+#undef UE_API

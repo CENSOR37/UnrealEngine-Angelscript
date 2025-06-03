@@ -69,6 +69,40 @@ static FAutoConsoleVariableRef AnonymousCVars[] = {
 
 } // UE::Mass::Tweakables
 
+namespace UE::InstancedActors
+{
+	bool EnablePhysicForVisualization(uint8 /*VisualizationIndex*/, const FInstancedActorsVisualizationInfo& Visualization)
+	{
+		for (const TObjectPtr<UInstancedStaticMeshComponent>& ISMComponent : Visualization.ISMComponents)
+		{
+			if (ISMComponent)
+			{
+				if (ISMComponent->IsRegistered())
+				{
+					ISMComponent->CreatePhysicsState(/*bAllowDeferral=*/true);
+				}
+				else
+				{
+					UE_LOG(LogInstancedActors, Error, TEXT("Failed to call CreatePhysicsState() on component '%s', because component is not registered."), *GetFullNameSafe(ISMComponent));
+				}
+			}
+		}
+		return true;
+	}
+
+	bool DisablePhysicForVisualization(uint8 /*VisualizationIndex*/, const FInstancedActorsVisualizationInfo& Visualization)
+	{
+		for (const TObjectPtr<UInstancedStaticMeshComponent>& ISMComponent : Visualization.ISMComponents)
+		{
+			if (ISMComponent)
+			{
+				ISMComponent->DestroyPhysicsState();
+			}
+		}
+		return true;
+	}
+}
+
 //-----------------------------------------------------------------------------
 // UInstancedActorsStationaryLODBatchProcessor
 //-----------------------------------------------------------------------------
@@ -90,14 +124,14 @@ UInstancedActorsStationaryLODBatchProcessor::UInstancedActorsStationaryLODBatchP
 	DelayPerBulkLOD[(int)EInstancedActorsBulkLOD::Off] = 10.0;
 }
 
-void UInstancedActorsStationaryLODBatchProcessor::ConfigureQueries()
+void UInstancedActorsStationaryLODBatchProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	ProcessorRequirements.AddSubsystemRequirement<UMassLODSubsystem>(EMassFragmentAccess::ReadOnly);
 	if (HasAnyFlags(RF_ClassDefaultObject) == false)
 	{
 		if (TSubclassOf<UInstancedActorsSubsystem> InstancedActorsSubsystemClass = GET_INSTANCEDACTORS_CONFIG_VALUE(GetInstancedActorsSubsystemClass()))
 		{
-			ProcessorRequirements.AddSubsystemRequirement(InstancedActorsSubsystemClass, EMassFragmentAccess::ReadWrite);
+			ProcessorRequirements.AddSubsystemRequirement(InstancedActorsSubsystemClass, EMassFragmentAccess::ReadWrite, EntityManager);
 		}
 	}
 	LODChangingEntityQuery.AddRequirement<FMassRepresentationLODFragment>(EMassFragmentAccess::ReadWrite);
@@ -143,7 +177,9 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 	{
 		return;
 	}
-	UInstancedActorsSubsystem* InstancedActorSubsystem = Context.GetMutableSubsystem<UInstancedActorsSubsystem>(InstancedActorsSubsystemClass);
+	//@todo: revisit this temporary fix. This was done because UGameFeatureAction_ConfigureInstancedActors::OnGameFeatureActivating() may happen after UInstancedActorsStationaryLODBatchProcessor::ConfigureQueries()
+	//UInstancedActorsSubsystem* InstancedActorSubsystem = Context.GetMutableSubsystem<UInstancedActorsSubsystem>(InstancedActorsSubsystemClass);
+	UInstancedActorsSubsystem* InstancedActorSubsystem = UE::InstancedActors::Utils::GetInstancedActorsSubsystem(*Context.GetWorld());
 	if (!ensureMsgf(InstancedActorSubsystem, TEXT("UInstancedActorsSubsystem is missing, this is unexpected")))
 	{
 		return;
@@ -167,9 +203,7 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 			// 2. the player hasn't really started yet so there's no pawn and the camera is in its inital location
 			// We need to filter out the latter. 
 			// Note that we rely on UMassSubsystem::bUsePlayerPawnLocationInsteadOfCamera being true here. Without it there's no 
-			// reliable way to differentiate the cases.
-			UE_CLOG(LODSubsystem.IsUsingPlayerPawnLocationInsteadOfCamera() == false
-				, LogInstancedActors, Warning, TEXT("Using Player's camera location for instanced actors LOD calculations - this can skew the LOD calculations in non-FPP games."));
+			// reliable way to differentiate the cases - this property is checked in UInstancedActorsSubsystem::Initialize
 			if (APlayerController* ViewerAsPlayerController = Viewers[ViewerIndex].GetPlayerController())
 			{
 				if (ViewerAsPlayerController->GetPawn() == nullptr)
@@ -246,12 +280,6 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 						NewBulkLOD = EInstancedActorsBulkLOD::Low;
 					}
 
-					static EInstancedActorsBulkLOD BulkLODOverride = EInstancedActorsBulkLOD::MAX;
-					if (BulkLODOverride != EInstancedActorsBulkLOD::MAX)
-					{
-						NewBulkLOD = BulkLODOverride;
-					}
-
 					check(NewBulkLOD != EInstancedActorsBulkLOD::MAX);
 					// Updates the time at which the FInstancedActorsDataSharedFragment will tick depending on its bulk LOD value
 					NextTickTime = CurrentTime + (DelayPerBulkLOD[(int)NewBulkLOD] * 0.95 + FMath::FRand() * 0.1);
@@ -264,48 +292,19 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 							ManagerSharedFragment.BulkLOD = NewBulkLOD;
 							AInstancedActorsManager::UpdateInstanceStats(InstanceData->NumInstances, ManagerSharedFragment.BulkLOD, true);
 						}
-
 						// Toggles physics state for the IA's ISM depending on the new bulk LOD value.
 						// If enabled = physics on, else = physics off.				
 						if (UE::Mass::Tweakables::bControlPhysicsState && Settings.bControlPhysicsState)
 						{
 							if (NewBulkLOD == EInstancedActorsBulkLOD::Detailed)
 							{
-								InstanceData->ForEachVisualization([](uint8 VisualizationIndex, const FInstancedActorsVisualizationInfo& Visualization)
-								{
-									for (const TObjectPtr<UInstancedStaticMeshComponent>& ISMComponent : Visualization.ISMComponents)
-									{
-										if (ISMComponent)
-										{
-											if (ISMComponent->IsRegistered())
-											{
-												ISMComponent->CreatePhysicsState(/*bAllowDeferral=*/true);
-											}
-											else
-											{
-												UE_LOG(LogInstancedActors, Error, TEXT("Failed to call CreatePhysicsState() on component '%s', because component is not registered."), *GetFullNameSafe(ISMComponent));
-											}
-										}
-									}
-									return true;
-								});
+								InstanceData->ForEachVisualization(&UE::InstancedActors::EnablePhysicForVisualization);
 							}
 							else
 							{
-								InstanceData->ForEachVisualization([](uint8 VisualizationIndex, const FInstancedActorsVisualizationInfo& Visualization)
-								{
-									for (const TObjectPtr<UInstancedStaticMeshComponent>& ISMComponent : Visualization.ISMComponents)
-									{
-										if (ISMComponent)
-										{
-											ISMComponent->DestroyPhysicsState();
-										}
-									}
-									return true;
-								});
+								InstanceData->ForEachVisualization(UE::InstancedActors::DisablePhysicForVisualization);
 							}
 						}
-
 						{
 							// Toggles visibility for the IA's ISM depending on the new bulk LOD value.
 							// If enabled = use default visibility (probably on), else = physics off.
@@ -340,7 +339,7 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 						}
 						// Toggles MassProcessors on/off depending on the bulk LOD, by pushing or removing tags that are used by those processor's queries.
 						// NOTE: Forcibly updates the mass LOD to off or low when bulk LOD is smaller than Detailed
-						if (ManagerSharedFragment.BulkLOD == EInstancedActorsBulkLOD::Detailed)
+						if (ManagerSharedFragment.BulkLOD == EInstancedActorsBulkLOD::Detailed && InstanceData->CanHydrate())
 						{
 							EntityManager.Defer().PushCommand<UE::InstancedActors::FEnableDetailedLODCommand>(InstanceData->Entities);
 						}
@@ -350,6 +349,10 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 							EMassLOD::Type NewLOD = EMassLOD::Off;
 							switch (ManagerSharedFragment.BulkLOD)
 							{
+							case EInstancedActorsBulkLOD::Detailed:
+								ensureMsgf(InstanceData->CanHydrate() == false, TEXT("This case is only valid for non-hydrating instance, broken for %s"), *GetNameSafe(InstanceData->ActorClass));
+								NewLOD = EMassLOD::Low;
+								break;
 							case EInstancedActorsBulkLOD::Medium: // right now falling through since we don't have a medium-level visualization
 							case EInstancedActorsBulkLOD::Low:
 								NewLOD = EMassLOD::Low;
@@ -363,7 +366,7 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 							TArray<FMassArchetypeEntityCollection> EntityCollections;
 							UE::Mass::Utils::CreateEntityCollections(EntityManager, InstanceData->Entities, FMassArchetypeEntityCollection::NoDuplicates, EntityCollections);
 
-							LODChangingEntityQuery->ForEachEntityChunkInCollections(EntityCollections, EntityManager, Context, [NewLOD](FMassExecutionContext& Context)
+							LODChangingEntityQuery->ForEachEntityChunkInCollections(EntityCollections, Context, [NewLOD](FMassExecutionContext& Context)
 								{
 									const TArrayView<FMassRepresentationLODFragment> RepresentationLODFragments = Context.GetMutableFragmentView<FMassRepresentationLODFragment>();
 									for (FMassRepresentationLODFragment& LODFragment : RepresentationLODFragments)
@@ -408,7 +411,7 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 
 		if (DirtyRepresentationInstances.Num())
 		{
-			const bool bIsClient = (InstancedActorSubsystem->GetWorld() && InstancedActorSubsystem->GetWorld()->GetNetMode() == NM_Client);
+			const bool bInvalidInstancedAllowed = (InstancedActorSubsystem->GetWorld() == nullptr) || (InstancedActorSubsystem->GetWorld()->GetNetMode() == NM_Client);
 
 			// Collect mass entities from instance handles into entity collections for processing
 			// UE::Mass::Utils::CreateEntityCollections but from TArray<FInstancedActorsInstanceHandle>, retrieving instance entities as we go
@@ -416,8 +419,9 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 			for (const FInstancedActorsInstanceHandle& DirtyRepresentationInstance : DirtyRepresentationInstances)
 			{
 				// Note that it's possible for DirtyRepresentationInstances to contain indices to entities that just have 
-				// been destroyed (however, we only expect it to happen only on clients). 
-				ensureMsgf(DirtyRepresentationInstance.IsValid() || bIsClient, TEXT("We only expect invalid instance handles on Client."));
+				// been destroyed (however, we only expect it to happen only on clients, of if we're somewhere in the process of destroying the world). 
+				UE_CLOG(!(DirtyRepresentationInstance.IsValid() || bInvalidInstancedAllowed), LogInstancedActors, Warning
+					, TEXT("We only expect invalid instance handles on Client or when the InstancedActorSubsystem no longer has a valid outer UWorld."));
 
 				if (DirtyRepresentationInstance.IsValid() 
 					// only the entities that are not "Detailed" require update, so we're filtering out accordingly
@@ -443,7 +447,7 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 				}
 
 				// Ensure that detailed representation update occurs for explicitly dirtied instanced actor entities with non-detailed BulkLOD 
-				DirtyVisualizationEntityQuery.ForEachEntityChunkInCollections(DirtyEntityCollections, EntityManager, Context, [](FMassExecutionContext& Context)
+				DirtyVisualizationEntityQuery.ForEachEntityChunkInCollections(DirtyEntityCollections, Context, [](FMassExecutionContext& Context)
 					{
 						// It's possible that we've only just switched to Non-Detailed this frame, the tag removal to prevent regular processing wouldn't have
 						// occurred yet and we would have performed a representation update this frame already.

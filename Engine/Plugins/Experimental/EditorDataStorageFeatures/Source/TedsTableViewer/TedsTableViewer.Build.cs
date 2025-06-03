@@ -6,6 +6,8 @@ public class TedsTableViewer : ModuleRules
 {
 	public TedsTableViewer(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Enable truncation warnings in this module
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
 
 		if (Target.bBuildEditor)
 		{
@@ -15,7 +17,8 @@ public class TedsTableViewer : ModuleRules
 			PublicDependencyModuleNames.AddRange(
 				new string[]
 				{
-					"TypedElementFramework"
+					"TypedElementFramework",
+					"TedsQueryStack"
 				});
 
 			PrivateDependencyModuleNames.AddRange(

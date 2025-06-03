@@ -22,10 +22,15 @@
 #include "Rigs/FKControlRig.h"
 #include "UObject/UObjectAnnotation.h"
 #include "Rigs/RigHierarchy.h"
-#include "TransformConstraint.h"
-#include "TransformableHandle.h"
+#include "Transform/TransformConstraint.h"
+#include "Transform/TransformableHandle.h"
 #include "AnimationCoreLibrary.h"
 #include "Constraints/ControlRigTransformableHandle.h"
+#include "Misc/ScopeLock.h"
+
+#if WITH_EDITOR
+#include "Editor.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneControlRigParameterTemplate)
 
@@ -587,11 +592,11 @@ static void SelectControls(UControlRig* ControlRig, TArray<FName>& SelectedNames
 	}
 }
 
-void FControlRigBindingHelper::BindToSequencerInstance(UControlRig* ControlRig)
+bool FControlRigBindingHelper::BindToSequencerInstance(UControlRig* ControlRig)
 {
 	if (!ControlRig)
 	{
-		return;
+		return false;
 	}
 	if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(ControlRig->GetObjectBinding()->GetBoundObject()))
 	{
@@ -617,6 +622,7 @@ void FControlRigBindingHelper::BindToSequencerInstance(UControlRig* ControlRig)
 					}
 				}
 			}
+			return bWasCreated;
 		}
 	}
 	else if (UControlRigComponent* ControlRigComponent = Cast<UControlRigComponent>(ControlRig->GetObjectBinding()->GetBoundObject()))
@@ -640,6 +646,7 @@ void FControlRigBindingHelper::BindToSequencerInstance(UControlRig* ControlRig)
 			}
 		}
 	}
+	return false;
 }
 
 void FControlRigBindingHelper::UnBindFromSequencerInstance(UControlRig* ControlRig)
@@ -782,7 +789,7 @@ struct FControlRigParameterPreAnimatedTokenProducer : IMovieScenePreAnimatedToke
 							// at the same time, which can lead to various issues like double-freeing some random array when doing SetControlValue
 							// note: the critical section accepts recursive locking so it is ok that we
 							// are calling evaluate_anythread later within the same scope
-							FScopeLock EvaluateLock(&ControlRig->GetEvaluateMutex());
+							UE::TScopeLock EvaluateLock(ControlRig->GetEvaluateMutex());
 						
 							//Restore control rig first
 							const bool bSetupUndo = false;
@@ -925,7 +932,7 @@ struct FControlRigParameterPreAnimatedTokenProducer : IMovieScenePreAnimatedToke
 									SkeletalMeshComponent->MarkRenderTransformDirty();
 									SkeletalMeshComponent->MarkRenderDynamicDataDirty();
 								}
-								SkeletalMeshRestoreState.RestoreState(SkeletalMeshComponent);
+								SkeletalMeshRestoreState.RestoreState();
 
 								if (SkeletalMeshComponent->GetAnimationMode() != AnimationMode)
 								{
@@ -1220,8 +1227,9 @@ static UTickableConstraint* CreateConstraintIfNeeded(UWorld* InWorld, const FCon
 struct FControlRigParameterExecutionToken : IMovieSceneExecutionToken
 {
 	FControlRigParameterExecutionToken(const UMovieSceneControlRigParameterSection* InSection,
-		const FEvaluatedControlRigParameterSectionValues& Values)
-	:	Section(InSection)
+		const FEvaluatedControlRigParameterSectionValues& Values, FMovieSceneControlRigParameterTemplate* InTemplate)
+	:	Section(InSection),
+		Template(InTemplate)
 	{
 		BoolValues = Values.BoolValues;
 		IntegerValues = Values.IntegerValues;
@@ -1241,7 +1249,7 @@ struct FControlRigParameterExecutionToken : IMovieSceneExecutionToken
 		
 		FMovieSceneSequenceID SequenceID = Operand.SequenceID;
 		TArrayView<TWeakObjectPtr<>> BoundObjects = Player.FindBoundObjects(Operand);
-		const UMovieSceneSequence* Sequence = Player.State.FindSequence(Operand.SequenceID);
+		const UMovieSceneSequence* Sequence = Player.GetEvaluationState()->FindSequence(Operand.SequenceID);
 		UControlRig* ControlRig = nullptr;
 		UObject* BoundObject = BoundObjects.Num() > 0 ? BoundObjects[0].Get() : nullptr;
 		if (Sequence && BoundObject)
@@ -1299,7 +1307,19 @@ struct FControlRigParameterExecutionToken : IMovieSceneExecutionToken
 				Player.SavePreAnimatedState(*SkeletalMeshComponent, FControlRigSkeletalMeshComponentBindingTokenProducer::GetAnimTypeID(), FControlRigSkeletalMeshComponentBindingTokenProducer(Operand.SequenceID, ControlRig));
 			}
 
-			FControlRigBindingHelper::BindToSequencerInstance(ControlRig);
+#if WITH_EDITOR
+			TWeakObjectPtr<UAnimInstance> PreviousAnimInstanceWeakPtr = nullptr;
+			
+			if (ControlRig->GetObjectBinding())
+			{
+				if (const USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(ControlRig->GetObjectBinding()->GetBoundObject()))
+				{
+					PreviousAnimInstanceWeakPtr = SkeletalMeshComponent->GetAnimInstance();
+				}
+			}
+#endif
+
+			bool bWasCreated = FControlRigBindingHelper::BindToSequencerInstance(ControlRig);
 
 			if (ControlRig->GetObjectBinding())
 			{
@@ -1307,6 +1327,37 @@ struct FControlRigParameterExecutionToken : IMovieSceneExecutionToken
 				{
 					if (UControlRigLayerInstance* AnimInstance = Cast<UControlRigLayerInstance>(SkeletalMeshComponent->GetAnimInstance()))
 					{
+#if WITH_EDITOR
+						if (GEditor && bWasCreated)
+						{
+							TWeakObjectPtr<USkeletalMeshComponent> WeakSkeletalMeshComponentPtr = SkeletalMeshComponent;
+							FDelegateHandle PreCompileHandle = GEditor->OnBlueprintPreCompile().AddLambda([PreviousAnimInstanceWeakPtr, WeakSkeletalMeshComponentPtr](const UBlueprint* InBlueprint)
+							{
+								const TStrongObjectPtr<UAnimInstance> PinnedAnimInstance = PreviousAnimInstanceWeakPtr.Pin();
+								const TStrongObjectPtr<USkeletalMeshComponent> PinnedSkeletalMeshComponent = WeakSkeletalMeshComponentPtr.Pin();
+								if (PinnedAnimInstance && PinnedSkeletalMeshComponent && InBlueprint && PinnedAnimInstance->GetClass() == InBlueprint->GeneratedClass)
+								{
+									FAnimCustomInstanceHelper::UnbindFromSkeletalMeshComponent<UControlRigLayerInstance>(PinnedSkeletalMeshComponent.Get());
+								}
+							});
+							
+							auto UnregisteredLambda = USkeletalMeshComponent::FOnSkeletalMeshUnregisteredDelegate::CreateLambda([WeakSkeletalMeshComponentPtr](const USkeletalMeshComponent* InMeshComponent)
+							{
+								const TStrongObjectPtr<USkeletalMeshComponent> PinnedSkeletalMeshComponent = WeakSkeletalMeshComponentPtr.Pin();
+								if (PinnedSkeletalMeshComponent && InMeshComponent == PinnedSkeletalMeshComponent.Get())
+								{
+									FAnimCustomInstanceHelper::UnbindFromSkeletalMeshComponent<UControlRigLayerInstance>(PinnedSkeletalMeshComponent.Get());
+								}
+							});
+
+							FDelegateHandle SkeletalMeshUnregisteredHandle = SkeletalMeshComponent->RegisterOnSkeletalMeshUnregistered(UnregisteredLambda);
+
+							Template->PreCompileHandles.Add(PreCompileHandle);
+							Template->MeshUnregisteredHandles.Add({SkeletalMeshUnregisteredHandle, SkeletalMeshComponent});
+						}
+						
+#endif
+
 						float Weight = Section->EvaluateEasing(Context.GetTime());
 						if (EnumHasAllFlags(Section->TransformMask.GetChannels(), EMovieSceneTransformChannel::Weight))
 						{
@@ -1536,6 +1587,8 @@ struct FControlRigParameterExecutionToken : IMovieSceneExecutionToken
 	TArray<FControlSpaceAndValue, TInlineAllocator<2>> SpaceValues;
 	/** Array of evaluated bool values */
 	TArray<FConstraintAndActiveValue, TInlineAllocator<2>> ConstraintsValues;
+
+	FMovieSceneControlRigParameterTemplate* Template;
 };
 
 
@@ -1754,9 +1807,16 @@ struct TControlRigParameterActuatorVector : TMovieSceneBlendingActuator<FControl
 				{
 					if (ControlElement && ControlElement->Settings.ControlType == ERigControlType::Rotator)
 					{
-						ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(ControlElement, InFinalValue.Value);
+						URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+						const FRotator Rotator(Hierarchy->GetControlQuaternion(ControlElement, InFinalValue.Value));
+						
+						Hierarchy->SetControlSpecifiedEulerAngle(ControlElement, InFinalValue.Value);
+						ControlRig->SetControlValue<FRotator>(ParameterName, Rotator, true, EControlRigSetKey::Never, bSetupUndo);
 					}
-					ControlRig->SetControlValue<FVector3f>(ParameterName, (FVector3f)InFinalValue.Value, true, EControlRigSetKey::Never, bSetupUndo);
+					else
+					{
+						ControlRig->SetControlValue<FVector3f>(ParameterName, (FVector3f)InFinalValue.Value, true, EControlRigSetKey::Never, bSetupUndo);
+					}
 				}
 			}
 
@@ -1900,6 +1960,11 @@ struct TControlRigParameterActuatorTransform : TMovieSceneBlendingActuator<FCont
 
 void FMovieSceneControlRigParameterTemplate::Evaluate(const FMovieSceneEvaluationOperand& Operand, const FMovieSceneContext& Context, const FPersistentEvaluationData& PersistentData, FMovieSceneExecutionTokens& ExecutionTokens) const
 {
+	if (!UMovieSceneControlRigParameterTrack::ShouldUseLegacyTemplate())
+	{
+		return;
+	}
+
 	const FFrameTime Time = Context.GetTime();
 
 	const UMovieSceneControlRigParameterSection* Section = Cast<UMovieSceneControlRigParameterSection>(GetSourceSection());
@@ -1948,7 +2013,7 @@ void FMovieSceneControlRigParameterTemplate::Evaluate(const FMovieSceneEvaluatio
 		}
 
 		//Do basic token
-		FControlRigParameterExecutionToken ExecutionToken(Section,Values);
+		FControlRigParameterExecutionToken ExecutionToken(Section,Values, const_cast<FMovieSceneControlRigParameterTemplate*>(this));
 		ExecutionTokens.Add(MoveTemp(ExecutionToken));
 
 		EMovieSceneBlendType BlendType = Section->GetBlendType().IsValid() ? Section->GetBlendType().Get() : EMovieSceneBlendType::Absolute;
@@ -2435,10 +2500,35 @@ FMovieSceneAnimTypeID FMovieSceneControlRigParameterTemplate::GetAnimTypeID()
 	return TMovieSceneAnimTypeID<FMovieSceneControlRigParameterTemplate>();
 }
 
+#if WITH_EDITOR
+FMovieSceneControlRigParameterTemplate::~FMovieSceneControlRigParameterTemplate()
+{
+	if (GEditor)
+	{
+		for (FDelegateHandle& Handle : PreCompileHandles)
+		{
+			GEditor->OnBlueprintPreCompile().Remove(Handle);
+		}
+
+		for (TTuple<FDelegateHandle, TWeakObjectPtr<USkeletalMeshComponent>>& HandlePair : MeshUnregisteredHandles)
+		{
+			if (TStrongObjectPtr<USkeletalMeshComponent> SkeletalMeshComponent = HandlePair.Value.Pin())
+			{
+				SkeletalMeshComponent->UnregisterOnSkeletalMeshUnregistered(HandlePair.Key);
+			}
+		}
+	}
+}
+#endif
 
 void FMovieSceneControlRigParameterTemplate::Interrogate(const FMovieSceneContext& Context, FMovieSceneInterrogationData& Container, UObject* BindingOverride) const
 {
 	MOVIESCENE_DETAILED_SCOPE_CYCLE_COUNTER(MovieSceneEval_ControlRigTemplateParameter_Evaluate)
+
+	if (!UMovieSceneControlRigParameterTrack::ShouldUseLegacyTemplate())
+	{
+		return;
+	}
 
 	const FFrameTime Time = Context.GetTime();
 

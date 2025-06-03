@@ -87,6 +87,11 @@ namespace UE::MLDeformer
 		virtual TStatId GetStatId() const override;
 		// ~END FTickableEditorObject overrides.
 
+		// FEditorUndoClient overrides.
+		void PostUndo(bool bSuccess) override;
+		void PostRedo(bool bSuccess) override;
+		// ~END FEditorUndoClient overrides.
+
 		// IHasPersonaToolkit overrides.
 		virtual TSharedRef<IPersonaToolkit> GetPersonaToolkit() const override;
 		IPersonaToolkit* GetPersonaToolkitPointer() const							{ return PersonaToolkit.Get(); }
@@ -181,6 +186,7 @@ namespace UE::MLDeformer
 		FText GetVizModeName(EMLDeformerVizMode Mode) const;
 		void ShowNoModelsWarningIfNeeded();
 		EVisibility GetDebuggingVisibility() const;
+		FSlateIcon GetTrainingStatusIcon() const;
 
 		TSharedRef<SWidget> GenerateModelButtonContents(TSharedRef<FUICommandList> InCommandList);
 		TSharedRef<SWidget> GenerateVizModeButtonContents(TSharedRef<FUICommandList> InCommandList);

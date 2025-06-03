@@ -27,7 +27,13 @@
 	#include "Windows/HideWindowsPlatformTypes.h"
 
 	#define XGE_CONTROL_WORKER_NAME		TEXT("XGEControlWorker")
+#ifdef _M_ARM64EC
+	#define XGE_CONTROL_WORKER_FILENAME	TEXT("XGEControlWorkerarm64ec.exe")
+#elif PLATFORM_CPU_ARM_FAMILY
+	#define XGE_CONTROL_WORKER_FILENAME	TEXT("XGEControlWorkerarm64.exe")
+#else
 	#define XGE_CONTROL_WORKER_FILENAME	TEXT("XGEControlWorker.exe")
+#endif
 
 FString GetControlWorkerBinariesPath()
 {
@@ -36,7 +42,7 @@ FString GetControlWorkerBinariesPath()
 
 FString GetControlWorkerExePath()
 {
-	return FPaths::EngineDir() / TEXT("Binaries/Win64/XGEControlWorker.exe");
+	return FPaths::EngineDir() / TEXT("Binaries/Win64/") / XGE_CONTROL_WORKER_FILENAME;
 }
 
 #else
@@ -71,6 +77,16 @@ namespace XGEControllerVariables
 		TEXT("0: Do not avoid. Distributed tasks will be spawned on all available XGE agents. Can cause oversubscription on the initiator machine. \n")
 		TEXT("1: Avoid spawning tasks on the local (initiator) machine except when running a commandlet or -buildmachine is passed (default).\n")
 		TEXT("2: Avoid spawning tasks on the local (initiator) machine."),
+		FConsoleVariableDelegate::CreateLambda(
+			[](IConsoleVariable* /*CVar*/) -> void
+			{
+				// If XGE has changed its support for local workers, notify shader compiling manager in case local shader compiling thread must be spun up.
+				if (GShaderCompilingManager)
+				{
+					GShaderCompilingManager->OnDistributedShaderCompilingChanged();
+				}
+			}
+		),
 		ECVF_Default); // This can be flipped any time XGEControlWorker is restarted
 
 }
@@ -313,22 +329,15 @@ void FXGEControllerModule::ShutdownModule()
 		// Cancel any remaining tasks
 		for (auto Iter = DispatchedTasks.CreateIterator(); Iter; ++Iter)
 		{
-			FDistributedBuildTaskResult Result;
-			Result.ReturnCode = 0;
-			Result.bCompleted = false;
-
-			FTask* Task = Iter.Value();
-			Task->Promise.SetValue(Result);
+			FDistributedBuildTask* Task = Iter.Value();
+			Task->Cancel();
 			delete Task;
 		}
 
-		FTask* Task;
+		FDistributedBuildTask* Task;
 		while (PendingTasks.Dequeue(Task))
 		{
-			FDistributedBuildTaskResult Result;
-			Result.ReturnCode = 0;
-			Result.bCompleted = false;
-			Task->Promise.SetValue(Result);
+			Task->Cancel();
 			delete Task;
 		}
 
@@ -359,6 +368,13 @@ void FXGEControllerModule::InitializeController()
 
 		}
 	}
+}
+
+bool FXGEControllerModule::SupportsLocalWorkers()
+{
+	// XGE supports local workers if it's not explicitly disabled
+	const bool bAvoidLocalWorkers = XGEController::AvoidUsingLocalMachine();
+	return !bAvoidLocalWorkers;
 }
 
 void FXGEControllerModule::WriteOutThreadProc()
@@ -461,7 +477,7 @@ void FXGEControllerModule::WriteOutThreadProc()
 				break;
 
 			// Take one task from the pending queue.
-			FTask* Task = nullptr;
+			FDistributedBuildTask* Task = nullptr;
 			{
 				FScopeLock Lock(TasksCS);
 				PendingTasks.Dequeue(Task);
@@ -553,17 +569,13 @@ void FXGEControllerModule::ReadBackThreadProc()
 
 			// We've read a completed task response from the controller.
 			// Find the task in the map and complete the promise.
-			FTask* Task;
+			FDistributedBuildTask* Task;
 			{
 				FScopeLock Lock(TasksCS);
 				Task = DispatchedTasks.FindAndRemoveChecked(CompletedTaskResponse.ID);
 			}
 
-			FDistributedBuildTaskResult Result;
-			Result.ReturnCode = CompletedTaskResponse.ReturnCode;
-			Result.bCompleted = true;
-
-			Task->Promise.SetValue(Result);
+			Task->Finalize(CompletedTaskResponse.ReturnCode);
 			delete Task;
 		}
 
@@ -587,7 +599,7 @@ TFuture<FDistributedBuildTaskResult> FXGEControllerModule::EnqueueTask(const FTa
 	TFuture<FDistributedBuildTaskResult> Future = Promise.GetFuture();
 
 	// Enqueue the new task
-	FTask* Task = new FTask(NextTaskID.Increment(), CommandData, MoveTemp(Promise));
+	FDistributedBuildTask* Task = new FDistributedBuildTask(NextTaskID.Increment(), CommandData, MoveTemp(Promise));
 	{
 		FScopeLock Lock(TasksCS);
 		PendingTasks.Enqueue(Task);

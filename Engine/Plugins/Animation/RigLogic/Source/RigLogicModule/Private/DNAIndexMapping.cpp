@@ -49,6 +49,10 @@ void FDNAIndexMapping::MapControlCurves(const IDNAReader* DNAReader, const USkel
 		}
 		ControlAttributeCurves.Add(*AnimatedControlName, ControlIndex);
 	}
+
+	// This has the side-effect of sorting the NamedValueArray, which is necessary to avoid it happening at
+	// runtime, which would cause concurrent mutation of the data structure, not guarded by any locking mechanism
+	UE::Anim::FNamedValueArrayUtils::RemoveByPredicate(ControlAttributeCurves, FCachedIndexedCurve{}, [](const UE::Anim::FCurveElementIndexed&, const UE::Anim::FCurveElementIndexed&) { return true; });
 }
 
 void FDNAIndexMapping::MapNeuralNetworkMaskCurves(const IDNAReader* DNAReader, const USkeleton* Skeleton)
@@ -75,6 +79,10 @@ void FDNAIndexMapping::MapNeuralNetworkMaskCurves(const IDNAReader* DNAReader, c
 			}
 		}
 	}
+
+	// This has the side-effect of sorting the NamedValueArray, which is necessary to avoid it happening at
+	// runtime, which would cause concurrent mutation of the data structure, not guarded by any locking mechanism
+	UE::Anim::FNamedValueArrayUtils::RemoveByPredicate(NeuralNetworkMaskCurves, FCachedIndexedCurve{}, [](const UE::Anim::FCurveElementIndexed&, const UE::Anim::FCurveElementIndexed&) { return true; });
 }
 
 void FDNAIndexMapping::MapDriverJoints(const IDNAReader* DNAReader, const USkeletalMesh* SkeletalMesh)
@@ -96,7 +104,9 @@ void FDNAIndexMapping::MapDriverJoints(const IDNAReader* DNAReader, const USkele
 		{
 			continue;
 		}
-		const FString DriverJointName = DriverJointAttrName.Mid(0, DriverJointAttrName.Len() - 2);
+		int32 IndexOfLastDot;
+		DriverJointAttrName.FindLastChar('.', IndexOfLastDot);
+		const FString DriverJointName = DriverJointAttrName.Mid(0, IndexOfLastDot);
 		const FName BoneName = FName(*DriverJointName);
 		const int32 BoneIndex = RefSkeleton.FindBoneIndex(BoneName);
 		if (BoneIndex == INDEX_NONE)
@@ -120,19 +130,19 @@ void FDNAIndexMapping::MapDriverJoints(const IDNAReader* DNAReader, const USkele
 		FMeshPoseBoneControlAttributeMapping& Mapping = DriverJointsToControlAttributesMap[MappingIndex];
 		Mapping.DNAJointIndex = JointsMapDNAIndicesToMeshPoseBoneIndices.Find(Mapping.MeshPoseBoneIndex);
 
-		if (DriverJointAttrName.EndsWith(TEXT(".x")))
+		if (DriverJointAttrName.EndsWith(TEXT(".x")) || DriverJointAttrName.EndsWith(TEXT(".qx")))
 		{
 			Mapping.RotationX = ControlIndex;
 		}
-		else if (DriverJointAttrName.EndsWith(TEXT(".y")))
+		else if (DriverJointAttrName.EndsWith(TEXT(".y")) || DriverJointAttrName.EndsWith(TEXT(".qy")))
 		{
 			Mapping.RotationY = ControlIndex;
 		}
-		else if (DriverJointAttrName.EndsWith(TEXT(".z")))
+		else if (DriverJointAttrName.EndsWith(TEXT(".z")) || DriverJointAttrName.EndsWith(TEXT(".qz")))
 		{
 			Mapping.RotationZ = ControlIndex;
 		}
-		else if (DriverJointAttrName.EndsWith(TEXT(".w")))
+		else if (DriverJointAttrName.EndsWith(TEXT(".w")) || DriverJointAttrName.EndsWith(TEXT(".qw")))
 		{
 			Mapping.RotationW = ControlIndex;
 		}
@@ -189,6 +199,10 @@ void FDNAIndexMapping::MapMorphTargets(const IDNAReader* DNAReader, const USkele
 				MorphTargetCurvesPerLOD[LODIndex].Add(MorphTarget->GetFName(), Mapping.BlendShapeChannelIndex);
 			}
 		}
+
+		// This has the side-effect of sorting the NamedValueArray, which is necessary to avoid it happening at
+		// runtime, which would cause concurrent mutation of the data structure, not guarded by any locking mechanism
+		UE::Anim::FNamedValueArrayUtils::RemoveByPredicate(MorphTargetCurvesPerLOD[LODIndex], FCachedIndexedCurve{}, [](const UE::Anim::FCurveElementIndexed&, const UE::Anim::FCurveElementIndexed&) { return true; });
 	}
 }
 
@@ -218,5 +232,20 @@ void FDNAIndexMapping::MapMaskMultipliers(const IDNAReader* DNAReader, const USk
 
 			MaskMultiplierCurvesPerLOD[LODIndex].Add(*MaskMultiplierNameStr, AnimMapIndex);
 		}
+
+		// This has the side-effect of sorting the NamedValueArray, which is necessary to avoid it happening at
+		// runtime, which would cause concurrent mutation of the data structure, not guarded by any locking mechanism
+		UE::Anim::FNamedValueArrayUtils::RemoveByPredicate(MaskMultiplierCurvesPerLOD[LODIndex], FCachedIndexedCurve{}, [](const UE::Anim::FCurveElementIndexed&, const UE::Anim::FCurveElementIndexed&) { return true; });
 	}
+}
+
+void FDNAIndexMapping::Init(const IDNAReader* DNAReader, const USkeleton* Skeleton, const USkeletalMesh* SkeletalMesh)
+{
+	SkeletonGuid = Skeleton->GetGuid();
+	MapControlCurves(DNAReader, Skeleton);
+	MapNeuralNetworkMaskCurves(DNAReader, Skeleton);
+	MapJoints(DNAReader, SkeletalMesh);
+	MapDriverJoints(DNAReader, SkeletalMesh);
+	MapMorphTargets(DNAReader, Skeleton, SkeletalMesh);
+	MapMaskMultipliers(DNAReader, Skeleton);
 }

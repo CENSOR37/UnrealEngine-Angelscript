@@ -7,38 +7,46 @@
 #include "OptimusComputeDataInterface.h"
 #include "OptimusConstant.h"
 #include "OptimusDataType.h"
+#include "OptimusExpressionEvaluator.h"
 #include "ComputeFramework/ComputeDataProvider.h"
 
 #include "OptimusDataInterfaceCustomComputeKernel.generated.h"
 
+#define UE_API OPTIMUSCORE_API
+
 class UOptimusNode_CustomComputeKernel;
 class UOptimusComponentSource;
 class UOptimusComponentSourceBinding;
+class FCustomComputeKernelDataInterfaceParameters;
 
-UCLASS(Category = ComputeFramework)
-class OPTIMUSCORE_API UOptimusCustomComputeKernelDataInterface :
+UCLASS(MinimalAPI, Category = ComputeFramework)
+class UOptimusCustomComputeKernelDataInterface :
 	public UComputeDataInterface,
 	public IOptimusComputeKernelDataInterface
 {
 	GENERATED_BODY()
 
-public:
-	static const FString NumThreadsReservedName;
-	
+public:	
 	//~ Begin UComputeDataInterface Interface
 	TCHAR const* GetClassName() const override { return TEXT("CustomComputeKernelData"); }
 	bool IsExecutionInterface() const override { return true; }
 	bool CanSupportUnifiedDispatch() const override { return true; }
-	void GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const override;
-	void GetShaderParameters(TCHAR const* UID, FShaderParametersMetadataBuilder& InOutBuilder, FShaderParametersMetadataAllocations& InOutAllocations) const override;
-	void GetShaderHash(FString& InOutKey) const override;
-	void GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const override;
-	UComputeDataProvider* CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const override;
+
+	UE_API void GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const override;
+	UE_API void GetShaderParameters(TCHAR const* UID, FShaderParametersMetadataBuilder& InOutBuilder, FShaderParametersMetadataAllocations& InOutAllocations) const override;
+	UE_API const TCHAR* GetShaderVirtualPath() const override;
+	UE_API void GetShaderHash(FString& InOutKey) const override;
+	UE_API void GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const override;
+	UE_API UComputeDataProvider* CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const override;
 	//~ End UComputeDataInterface Interface
 
 	//~ Begin IOptimusComputeKernelDataInterface Interface
-	void SetExecutionDomain(const FString& InExecutionDomain) override;
-	void SetComponentBinding(const UOptimusComponentSourceBinding* InBinding) override;
+	UE_API void SetExecutionDomain(const FString& InExecutionDomain) override;
+	UE_API void SetComponentBinding(const UOptimusComponentSourceBinding* InBinding) override;
+	UE_API const FString& GetExecutionDomain() const override;
+	UE_API const TCHAR* GetReadNumThreadsFunctionName() const override;
+	UE_API const TCHAR* GetReadNumThreadsPerInvocationFunctionName() const override;
+	UE_API const TCHAR* GetReadThreadIndexOffsetFunctionName() const override;
 	//~ End IOptimusComputeKernelDataInterface Interface
 	
 	UPROPERTY()
@@ -49,6 +57,13 @@ public:
 
 	UPROPERTY()
 	FOptimusConstantIdentifier ExecutionDomainConstantIdentifier_DEPRECATED;
+	
+protected:	
+	static UE_API const TCHAR* TemplateFilePath;
+	
+	static UE_API const TCHAR* ReadNumThreadsFunctionName;
+	static UE_API const TCHAR* ReadNumThreadsPerInvocationFunctionName;
+	static UE_API const TCHAR* ReadThreadIndexOffsetFunctionName;
 };
 
 /** Compute Framework Data Provider for each custom compute kernel. */
@@ -65,23 +80,17 @@ public:
 	FComputeDataProviderRenderProxy* GetRenderProxy() override;
 	//~ End UComputeDataProvider Interface
 
-	TWeakObjectPtr<const UActorComponent> WeakComponent = nullptr;
-
-	TWeakObjectPtr<const UOptimusCustomComputeKernelDataInterface> WeakDataInterface = nullptr;
-
 protected:
-	bool GetInvocationThreadCounts(
-		TArray<int32>& OutInvocationThreadCount,
-		int32& OutTotalThreadCount
-		) const;
+	TWeakObjectPtr<const UActorComponent> WeakComponent = nullptr;
+	TWeakObjectPtr<const UOptimusComponentSource> WeakComponentSource = nullptr;
+	TVariant<Optimus::Expression::FExpressionObject, Optimus::Expression::FParseError> ParseResult;
 };
 
 class FOptimusCustomComputeKernelDataProviderProxy : public FComputeDataProviderRenderProxy
 {
 public:
 	FOptimusCustomComputeKernelDataProviderProxy(
-		TArray<int32>&& InInvocationThreadCounts,
-		int32 InTotalThreadCount
+		TArray<int32>&& InInvocationThreadCounts
 		);
 
 	//~ Begin FComputeDataProviderRenderProxy Interface
@@ -89,9 +98,12 @@ public:
 	int32 GetDispatchThreadCount(TArray<FIntVector>& InOutThreadCounts) const override;
 	void GatherDispatchData(FDispatchData const& InDispatchData) override;
 	//~ End FComputeDataProviderRenderProxy Interface
-
+	
+private:
 	TArray<int32> InvocationThreadCounts;
-	int32 TotalThreadCount;
+	int32 TotalThreadCount = 0; 
+	using FParameters = FCustomComputeKernelDataInterfaceParameters;
 };
 
 
+#undef UE_API

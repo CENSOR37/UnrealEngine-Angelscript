@@ -13,32 +13,22 @@ FExtensionDataCompilerInterface::FExtensionDataCompilerInterface(FMutableGraphGe
 {
 }
 
-mu::ExtensionDataPtrConst FExtensionDataCompilerInterface::MakeStreamedExtensionData(UCustomizableObjectResourceDataContainer*& OutContainer)
+TSharedPtr<const mu::FExtensionData> FExtensionDataCompilerInterface::MakeStreamedExtensionData(FInstancedStruct&& Data)
 {
-	mu::ExtensionDataPtr Result = new mu::ExtensionData;
-	Result->Origin = mu::ExtensionData::EOrigin::ConstantStreamed;
+	TSharedPtr<mu::FExtensionData> Result = MakeShared<mu::FExtensionData>();
+	Result->Origin = mu::FExtensionData::EOrigin::ConstantStreamed;
 	Result->Index = GenerationContext.StreamedExtensionData.Num();
 	
-	if (!GenerationContext.bParticipatingObjectsPass)
-	{
-		// Generate a deterministic name to help with deterministic cooking
-		const FString ContainerName = FString::Printf(TEXT("Streamed_%d"), Result->Index);
+	FCustomizableObjectResourceData* CompileTimeExtensionData = &GenerationContext.StreamedExtensionData.AddDefaulted_GetRef();
+	CompileTimeExtensionData->Data = MoveTemp(Data);
 
-		OutContainer = NewObject<UCustomizableObjectResourceDataContainer>(
-			GetTransientPackage(),
-			FName(*ContainerName),
-			RF_Public);
-
-		GenerationContext.StreamedExtensionData.Emplace(ContainerName, OutContainer);
-	}
-	
 	return Result;
 }
 
-mu::ExtensionDataPtrConst FExtensionDataCompilerInterface::MakeAlwaysLoadedExtensionData(FInstancedStruct&& Data)
+TSharedPtr<const mu::FExtensionData> FExtensionDataCompilerInterface::MakeAlwaysLoadedExtensionData(FInstancedStruct&& Data)
 {
-	mu::ExtensionDataPtr Result = new mu::ExtensionData;
-	Result->Origin = mu::ExtensionData::EOrigin::ConstantAlwaysLoaded;
+	TSharedPtr<mu::FExtensionData> Result = MakeShared<mu::FExtensionData>();
+	Result->Origin = mu::FExtensionData::EOrigin::ConstantAlwaysLoaded;
 	Result->Index = GenerationContext.AlwaysLoadedExtensionData.Num();
 
 	FCustomizableObjectResourceData* CompileTimeExtensionData = &GenerationContext.AlwaysLoadedExtensionData.AddDefaulted_GetRef();
@@ -49,8 +39,8 @@ mu::ExtensionDataPtrConst FExtensionDataCompilerInterface::MakeAlwaysLoadedExten
 
 const UObject* FExtensionDataCompilerInterface::GetOuterForAlwaysLoadedObjects()
 {
-	check(GenerationContext.Object);
-	return GenerationContext.Object;
+	check(GenerationContext.CompilationContext.Object);
+	return GenerationContext.CompilationContext.Object.Get();
 }
 
 void FExtensionDataCompilerInterface::AddGeneratedNode(const UCustomizableObjectNode* InNode)
@@ -67,10 +57,5 @@ void FExtensionDataCompilerInterface::AddGeneratedNode(const UCustomizableObject
 void FExtensionDataCompilerInterface::CompilerLog(const FText& InLogText, const UCustomizableObjectNode* InNode)
 {
 	GenerationContext.Log(InLogText, InNode);
-}
-
-void FExtensionDataCompilerInterface::AddParticipatingObject(const UObject& Object)
-{
-	GenerationContext.AddParticipatingObject(Object);
 }
 

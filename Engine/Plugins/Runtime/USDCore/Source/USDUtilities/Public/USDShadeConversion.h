@@ -20,6 +20,10 @@
 #include "pxr/usd/usdShade/tokens.h"
 #include "USDIncludesEnd.h"
 
+#if WITH_EDITOR && PLATFORM_WINDOWS
+#include "MaterialXCore/Document.h"
+#endif
+
 PXR_NAMESPACE_OPEN_SCOPE
 	class UsdAttribute;
 	class UsdGeomMesh;
@@ -271,6 +275,9 @@ namespace UsdUtils
 	 */
 	UE_DEPRECATED(5.2, "No longer used as UE material assignments are only visible in the 'unreal' render context anyway")
 	USDUTILITIES_API bool RemoveUnrealSurfaceOutput(pxr::UsdPrim& MaterialPrim, const UE::FSdfLayer& LayerToAuthorIn = UE::FSdfLayer{});
+
+	// Returns whether MaterialPrim is an actual Material, and has a surface output authored for the provided render context
+	USDUTILITIES_API bool HasSurfaceOutput(const pxr::UsdPrim& MaterialPrim, const FName& RenderContext);
 
 	/**
 	 * Returns whether the material needs to be rendered with the Translucent rendering mode.

@@ -10,20 +10,20 @@ namespace UE::CADKernel
 struct FCurvePoint2D
 {
 	int32 DerivativeOrder = -1;
-	FPoint2D Point = FPoint2D::ZeroPoint;
-	FPoint2D Gradient = FPoint2D::ZeroPoint;
-	FPoint2D Laplacian = FPoint2D::ZeroPoint;
+	FVector2d Point = FVector2d::ZeroVector;
+	FVector2d Gradient = FVector2d::ZeroVector;
+	FVector2d Laplacian = FVector2d::ZeroVector;
 };
 
 struct FSurfacicPoint
 {
 	int32 DerivativeOrder = -1;
-	FPoint Point = FPoint::ZeroPoint;
-	FPoint GradientU = FPoint::ZeroPoint;
-	FPoint GradientV = FPoint::ZeroPoint;
-	FPoint LaplacianU = FPoint::ZeroPoint;
-	FPoint LaplacianV = FPoint::ZeroPoint;
-	FPoint LaplacianUV = FPoint::ZeroPoint;
+	FVector Point = FVector::ZeroVector;
+	FVector GradientU = FVector::ZeroVector;
+	FVector GradientV = FVector::ZeroVector;
+	FVector LaplacianU = FVector::ZeroVector;
+	FVector LaplacianV = FVector::ZeroVector;
+	FVector LaplacianUV = FVector::ZeroVector;
 };
 
 struct FSurfacicCurvePoint
@@ -31,17 +31,17 @@ struct FSurfacicCurvePoint
 	bool bWithNormals;
 	bool bWithTangent;
 
-	FPoint2D Point2D = FPoint2D::ZeroPoint;
-	FPoint Point = FPoint::ZeroPoint;
-	FPoint Normal = FPoint::ZeroPoint;
-	FPoint Tangent = FPoint::ZeroPoint;
+	FVector2d Point2D = FVector2d::ZeroVector;
+	FVector Point = FVector::ZeroVector;
+	FVector Normal = FVector::ZeroVector;
+	FVector Tangent = FVector::ZeroVector;
 };
 
 struct FSurfacicCurvePointWithTolerance
 {
-	FPoint2D Point2D = FPoint2D::ZeroPoint;
-	FPoint Point = FPoint::ZeroPoint;
-	FSurfacicTolerance Tolerance = FPoint2D::FarawayPoint;
+	FVector2d Point2D = FVector2d::ZeroVector;
+	FVector Point = FVector::ZeroVector;
+	FSurfacicTolerance Tolerance = FVectorUtil::FarawayPoint2D;
 };
 
 typedef FSurfacicCurvePointWithTolerance FSurfacicCurveExtremities[2];
@@ -49,24 +49,24 @@ typedef FSurfacicCurvePointWithTolerance FSurfacicCurveExtremities[2];
 struct FCurvePoint
 {
 	int32 DerivativeOrder = -1;
-	FPoint Point = FPoint::ZeroPoint;
-	FPoint Gradient = FPoint::ZeroPoint;
-	FPoint Laplacian = FPoint::ZeroPoint;
+	FVector Point = FVector::ZeroVector;
+	FVector Gradient = FVector::ZeroVector;
+	FVector Laplacian = FVector::ZeroVector;
 
 	FCurvePoint() = default;
 
-	FCurvePoint(FPoint InPoint)
+	FCurvePoint(FVector InPoint)
 		: Point(InPoint)
 	{
-		Gradient = FPoint::ZeroPoint;
-		Laplacian = FPoint::ZeroPoint;
+		Gradient = FVector::ZeroVector;
+		Laplacian = FVector::ZeroVector;
 	}
 
 	void Init()
 	{
-		Point = FPoint::ZeroPoint;
-		Gradient = FPoint::ZeroPoint;
-		Laplacian = FPoint::ZeroPoint;
+		Point = FVector::ZeroVector;
+		Gradient = FVector::ZeroVector;
+		Laplacian = FVector::ZeroVector;
 	}
 
 	/**
@@ -85,16 +85,16 @@ struct FCurvePoint
 
 		if (DerivativeOrder > 0)
 		{
-			Gradient = SurfacicPoint.GradientU * Point2D.Gradient.U + SurfacicPoint.GradientV * Point2D.Gradient.V;
+			Gradient = SurfacicPoint.GradientU * Point2D.Gradient.X + SurfacicPoint.GradientV * Point2D.Gradient.Y;
 		}
 
 		if (DerivativeOrder > 1)
 		{
-			Laplacian = SurfacicPoint.LaplacianU * FMath::Square(Point2D.Gradient.U)
-				+ 2.0 * SurfacicPoint.LaplacianUV * Point2D.Gradient.U * Point2D.Gradient.V
-				+ SurfacicPoint.LaplacianV * FMath::Square(Point2D.Gradient.V)
-				+ SurfacicPoint.GradientU * Point2D.Laplacian.U
-				+ SurfacicPoint.GradientV * Point2D.Laplacian.V;
+			Laplacian = SurfacicPoint.LaplacianU * FMath::Square(Point2D.Gradient.X)
+				+ 2.0 * SurfacicPoint.LaplacianUV * Point2D.Gradient.X * Point2D.Gradient.Y
+				+ SurfacicPoint.LaplacianV * FMath::Square(Point2D.Gradient.Y)
+				+ SurfacicPoint.GradientU * Point2D.Laplacian.X
+				+ SurfacicPoint.GradientV * Point2D.Laplacian.Y;
 		}
 	}
 };

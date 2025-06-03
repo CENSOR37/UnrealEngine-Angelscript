@@ -14,6 +14,7 @@ class FViewFamilyInfo;
 class FViewInfo;
 struct FEngineShowFlags;
 enum class EDiffuseIndirectMethod;
+struct FScreenMessageWriter;
 enum EPixelFormat : uint8;
 
 extern bool ShouldRenderLumenDiffuseGI(const FScene* Scene, const FSceneView& View, bool bSkipTracingDataCheck = false, bool bSkipProjectCheck = false);
@@ -77,6 +78,7 @@ namespace Lumen
 	bool UseThreadGroupSize32();
 	EPixelFormat GetLightingDataFormat();
 	FVector3f GetLightingQuantizationError();
+	float GetCachedLightingPreExposure();
 
 	// Surface cache
 	bool IsSurfaceCacheFrozen();
@@ -92,6 +94,7 @@ namespace Lumen
 	bool UseHeightfieldTracingForVoxelLighting(const FLumenSceneData& LumenSceneData);
 	int32 GetHeightfieldMaxTracingSteps();
 	bool IsUsingGlobalSDF(const FSceneViewFamily& ViewFamily);
+	bool IsUsingDistanceFieldRepresentationBit(const FViewInfo& View);
 
 	// Hardware ray tracing
 	bool AnyLumenHardwareRayTracingPassEnabled(const FScene* Scene, const FViewInfo& View);
@@ -125,15 +128,20 @@ namespace Lumen
 	float GetHardwareRayTracingPullbackBias();
 
 	bool UseFarField(const FSceneViewFamily& ViewFamily);
+	bool UseFarFieldOcclusionOnly();
 	float GetFarFieldMaxTraceDistance();
 	float GetNearFieldMaxTraceDistanceDitherScale(bool bUseFarField);
 	float GetNearFieldSceneRadius(const FViewInfo& View, bool bUseFarField);
-	FVector GetFarFieldReferencePos();
 
 	uint32 GetMeshCardDistanceBin(float Distance);
 
 	float GetHeightfieldReceiverBias();
 	void Shutdown();
+
+	bool WriteWarnings(const FScene* Scene, const FEngineShowFlags& ShowFlags, const TArray<FViewInfo>& Views, FScreenMessageWriter* Writer);
+
+	bool SupportsMultipleClosureEvaluation(EShaderPlatform ShaderPlatform);
+	bool SupportsMultipleClosureEvaluation(const FViewInfo& View);
 };
 
 extern int32 GLumenFastCameraMode;

@@ -124,7 +124,7 @@ namespace EpicGames.Core.Telemetry
 		public List<object> Events
 		{
 			get;
-		} = new List<object>();
+		} = [];
 	}
 
 	/// <summary>
@@ -138,7 +138,7 @@ namespace EpicGames.Core.Telemetry
 		public List<string> EventsSerialized
 		{
 			get;
-		} = new List<string>();
+		} = [];
 
 	}
 
@@ -291,7 +291,6 @@ namespace EpicGames.Core.Telemetry
 	/// </summary>
 	public class DataRouterTelemetryService : ITelemetryService<DataRouterEvent>
 	{
-#if DEBUG
 		/// <summary>
 		/// Denotes if this is a dry run
 		/// </summary>
@@ -300,7 +299,6 @@ namespace EpicGames.Core.Telemetry
 			get;
 			set;
 		} = false;
-#endif
 
 		/// <summary>
 		/// Logging interface
@@ -411,6 +409,7 @@ namespace EpicGames.Core.Telemetry
 			HttpClient = inHttpClient;
 			BaseAddress = inBaseAddress;
 			SetHttpClientHeaders();
+			Task<HttpResponseMessage> initializeConnectionFireAndForget = HeadRequestAsync();
 
 			_autoFlushTimer.Interval = AutoFlushIntervalMilliseconds;
 			_autoFlushTimer.Elapsed += AutoFlushEventsAsync;
@@ -458,7 +457,7 @@ namespace EpicGames.Core.Telemetry
 		/// <param name="outPostsList"></param>
 		private void CreateBatchedSerializedDataRouterPosts(DataRouterPost inPost, string postURI, out List<SerializedDataRouterPost> outPostsList)
 		{
-			outPostsList = new List<SerializedDataRouterPost>();
+			outPostsList = [];
 
 			SerializedDataRouterPost currentBatch = new SerializedDataRouterPost();
 
@@ -513,13 +512,24 @@ namespace EpicGames.Core.Telemetry
 		}
 
 		/// <summary>
+		/// Async function to issue a single async head request
+		/// </summary>
+		/// <returns>Http responce</returns>
+		private async Task<HttpResponseMessage> HeadRequestAsync()
+		{
+			using HttpRequestMessage headRequest = new HttpRequestMessage(HttpMethod.Head, $"{BaseAddress}");
+			return await Task.Run(async () => await HttpClient.SendAsync(headRequest));
+		}
+
+		/// <summary>
 		/// Async function to flush events
 		/// </summary>
 		/// <returns></returns>
 		public virtual async Task FlushEventsAsync()
 		{
 			ConcurrentDictionary<string, DataRouterPost> posts = new ConcurrentDictionary<string, DataRouterPost>();
-			foreach (DataRouterEvent eventData in EventsQueue)
+			DataRouterEvent? eventData;
+			while (EventsQueue.TryDequeue(out eventData))
 			{
 				string requestUri = eventData.GetUrlParameters();
 				if (!posts.ContainsKey(requestUri))
@@ -530,12 +540,9 @@ namespace EpicGames.Core.Telemetry
 					}
 				}
 
-				posts[requestUri].Events.Add(eventData);
+				posts[requestUri].Events.Add((DataRouterEvent)eventData);
 			}
 
-			EventsQueue.Clear();
-
-#if DEBUG
 			if (IsDryRun)
 			{
 				foreach (KeyValuePair<string, DataRouterPost> postData in posts)
@@ -545,7 +552,7 @@ namespace EpicGames.Core.Telemetry
 
 				return;
 			}
-#endif
+
 			JsonSerializerOptions serializeOptions = new JsonSerializerOptions
 			{
 				WriteIndented = false,
@@ -555,7 +562,7 @@ namespace EpicGames.Core.Telemetry
 				}
 			};
 
-			List<Task<HttpResponseMessage>> postRequests = new List<Task<HttpResponseMessage>>();
+			List<Task<HttpResponseMessage>> postRequests = [];
 			foreach (KeyValuePair<string, DataRouterPost> postData in posts)
 			{
 				// Break our post into multiple if the DataRouterPost serialized would go over our max event size
@@ -580,6 +587,9 @@ namespace EpicGames.Core.Telemetry
 			catch (HttpRequestException ex)
 			{
 				Logger.LogError("{Exception}", ex.Message);
+			}
+			catch (TaskCanceledException /*ex*/)
+			{
 			}
 			catch (Exception ex)
 			{

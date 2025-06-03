@@ -20,23 +20,22 @@ public:
 	void Deinitialize();
 
 	// FSceneViewExtensionBase implementation : 
-	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override {}
-
 	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override;
 	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) override;
+	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override;
 	virtual void PreRenderViewFamily_RenderThread(FRDGBuilder& GraphBuilder, FSceneViewFamily& InViewFamily) override;
 	virtual void PreRenderView_RenderThread(FRDGBuilder& GraphBuilder, FSceneView& InView) override;
 	virtual void PreRenderBasePass_RenderThread(FRDGBuilder& GraphBuilder, bool bDepthBufferIsPopulated) override;
 	// End FSceneViewExtensionBase implementation
 
-	void MarkWaterInfoTextureForRebuild(const UE::WaterInfo::FRenderingContext& RenderContext);
+	WATER_API void MarkWaterInfoTextureForRebuild(const UE::WaterInfo::FRenderingContext& RenderContext);
 
-	void MarkGPUDataDirty();
+	WATER_API void MarkGPUDataDirty();
 
-	void AddWaterZone(AWaterZone* InWaterZone);
-	void RemoveWaterZone(AWaterZone* InWaterZone);
+	WATER_API void AddWaterZone(AWaterZone* InWaterZone);
+	WATER_API void RemoveWaterZone(AWaterZone* InWaterZone);
 
-	FVector GetZoneLocation(const AWaterZone* InWaterZone, int32 PlayerIndex) const;
+	WATER_API bool GetZoneLocation(const AWaterZone* InWaterZone, int32 PlayerIndex, FVector& OutLocation) const;
 
 	void CreateSceneProxyQuadtrees(FWaterMeshSceneProxy* SceneProxy);
 
@@ -53,14 +52,21 @@ public:
 			TOptional<FBox2D> UpdateBounds = FBox2D(ForceInit);
 			FVector Center = FVector(ForceInit);
 			FWaterMeshSceneProxy* OldSceneProxy = nullptr;
+			// bIsDirty is used to force water info texture update for this WaterZone
 			bool bIsDirty = true;
+			// bShouldUpdateQuadtree is set to true when the water info texture is update, 
+			// to make sure the quadtree for this WaterZone is also updated
+			bool bShouldUpdateQuadtree = false;
 		};
 		TArray<FWaterZoneViewInfo, TInlineAllocator<4>> ViewInfos;
 	};
-	TWeakObjectPtrKeyMap<AWaterZone, FWaterZoneInfo> WaterZoneInfos;
+
+	const TWeakObjectPtrKeyMap<AWaterZone, FWaterZoneInfo>& GetWaterZoneInfos() const  { return WaterZoneInfos; };
 
 private:
 	int32 CurrentNumViews = 0;
+
+	TWeakObjectPtrKeyMap<AWaterZone, FWaterZoneInfo> WaterZoneInfos;
 
 	struct FWaterGPUResources
 	{
@@ -75,29 +81,24 @@ private:
 
 	TArray<int32, TInlineAllocator<4>> ViewPlayerIndices;
 
-	struct FQuadtreeUpdateInfo
-	{
-		AWaterZone* WaterZone;
-		FVector2D Location;
-		int32 Key;
-	};
-
-	TArray<FQuadtreeUpdateInfo, TInlineAllocator<4>> QuadtreeUpdates;
-
-	FCriticalSection QuadtreeUpdateLock;
-
 	TMap<FSceneViewStateInterface*, int32> NonDataViewsQuadtreeKeys;
 
 	bool bWaterInfoTextureRebuildPending = true;
 
 	bool bRebuildGPUData = true;
 
+	bool bRequestForcedBoundsUpdate = false;
+	bool bForceBoundsUpdate = false;
+
+	// this flag lets us know if we can skip looping through water zones for quadtrees updates, as an optimization
+	bool bAnyQuadTreeUpdateRequired = false;
+
 	// store the locations of every active water mesh scene proxy quad tree based on the key
 	TMap<int32, FVector2D> QuadTreeKeyLocationMap;
 
 	void UpdateGPUBuffers();
 
-	void UpdateViewInfo(AWaterZone* WaterZone, FSceneView& InView);
+	void UpdateViewInfo(AWaterZone* WaterZone, const FSceneView& InView);
 	
 	void RenderWaterInfoTexture(FSceneViewFamily& InViewFamily, FSceneView& InView, const FWaterZoneInfo* WaterZoneInfo, FSceneInterface* Scene, const FVector& ZoneCenter);
 
@@ -107,7 +108,11 @@ private:
 	int32 GetViewIndex(int32 PlayerIndex) const;
 	int32 GetViewIndex(const FSceneView& InView) const;
 
-	void DrawDebugInfo(FSceneView& InView, AWaterZone* WaterZone);
+	bool ShouldHaveWaterZoneViewData(const FSceneView& InView) const;
+
+	void DrawDebugInfo(const FSceneView& InView, AWaterZone* WaterZone);
+
+	void OnWorldDestroyed(UWorld* InWorld);
 };
 
 struct FWaterMeshGPUWork
@@ -121,7 +126,3 @@ struct FWaterMeshGPUWork
 };
 
 extern FWaterMeshGPUWork GWaterMeshGPUWork;
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

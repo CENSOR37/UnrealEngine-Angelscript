@@ -12,6 +12,7 @@
 #include "EntitySystem/MovieSceneEntitySystemLinker.h"
 #include "EntitySystem/MovieScenePropertyBinding.h"
 #include "EntitySystem/MovieScenePropertyRegistry.h"
+#include "EntitySystem/MovieSceneInitialValueSystem.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "Systems/MovieScenePiecewiseDoubleBlenderSystem.h"
 
@@ -76,6 +77,8 @@ UMovieScenePropertyInstantiatorSystem::UMovieScenePropertyInstantiatorSystem(con
 
 		DefineComponentProducer(GetClass(), BuiltInComponents->BlendChannelInput);
 		DefineComponentProducer(GetClass(), BuiltInComponents->SymbolicTags.CreatesEntities);
+
+		DefineImplicitPrerequisite(GetClass(), UMovieSceneInitialValueSystem::StaticClass());
 	}
 }
 
@@ -421,7 +424,8 @@ void UMovieScenePropertyInstantiatorSystem::UpgradeFloatToDoubleProperties(const
 				continue;
 			}
 
-			FProperty* BoundProperty = FTrackInstancePropertyBindings::FindProperty(PropertyInfo.BoundObject, PropertyInfo.PropertyBinding.PropertyPath.ToString());
+			FTrackInstancePropertyBindings Bindings(PropertyInfo.PropertyBinding.PropertyName, PropertyInfo.PropertyBinding.PropertyPath.ToString());
+			FProperty* BoundProperty = Bindings.GetProperty(*PropertyInfo.BoundObject);
 			if (!BoundProperty)
 			{
 				continue;
@@ -813,8 +817,6 @@ UMovieScenePropertyInstantiatorSystem::FSetupBlenderSystemResult UMovieSceneProp
 {
 	using namespace UE::MovieScene;
 
-	FSetupBlenderSystemResult Result;
-
 	UClass* NewBlenderClass = nullptr;
 	int32 BlenderClassPriority = TNumericLimits<int32>::Lowest();
 
@@ -860,9 +862,7 @@ UMovieScenePropertyInstantiatorSystem::FSetupBlenderSystemResult UMovieSceneProp
 
 	if (!NewBlenderClass)
 	{
-		UE_LOG(LogMovieScene, Warning, TEXT("No default blender class specified on property, and no custom blender specified on entities. Falling back to double blender."));
-
-		NewBlenderClass = UMovieScenePiecewiseDoubleBlenderSystem::StaticClass();
+		return FSetupBlenderSystemResult();
 	}
 
 	FComponentTypeID BlenderTypeTag = GetDefault<UMovieSceneBlenderSystem>(NewBlenderClass)->GetBlenderTypeTag();
@@ -898,6 +898,16 @@ void UMovieScenePropertyInstantiatorSystem::InitializeBlendPath(const FPropertyP
 	TArrayView<const FPropertyCompositeDefinition> Composites = BuiltInComponents->PropertyRegistry.GetComposites(*Params.PropertyDefinition);
 
 	FSetupBlenderSystemResult SetupResult = SetupBlenderSystem(Params);
+
+	// -----------------------------------------------------------------------------------------------------
+	// Situation 0: there is no blender system for this type of property. Normally, this means we can't
+	// end up trying to blend it, but it may happen if that property is inside a sub-sequence with hierarchical
+	// easing.
+	if (!SetupResult.CurrentInfo.BlenderSystemClass)
+	{
+		InitializeFastPath(Params);
+		return;
+	}
 
 	// -----------------------------------------------------------------------------------------------------
 	// Situation 1: New or modified contributors (inputs) but we're already set up for blending using the same system

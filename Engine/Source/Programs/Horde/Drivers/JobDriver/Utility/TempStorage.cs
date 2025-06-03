@@ -667,7 +667,7 @@ namespace JobDriver.Utility
 			using ChunkedDataWriter fileNodeWriter = new ChunkedDataWriter(writer, new ChunkingOptions());
 			ChunkedData fileNodeData = await fileNodeWriter.CreateAsync(localFileListLocation.ToFileInfo(), cancellationToken);
 
-			return new FileEntry(localFileListLocation.GetFileName(), FileEntryFlags.None, fileNodeWriter.Length, fileNodeData);
+			return new FileEntry(localFileListLocation.GetFileName(), FileEntryFlags.None, fileNodeData);
 		}
 
 		/// <summary>
@@ -815,7 +815,7 @@ namespace JobDriver.Utility
 					}
 					catch (FileNotFoundException ex) when (attempt == 0)
 					{
-						logger.LogError(ex, "File not found: {Message}", ex.Message);
+						logger.LogWarning(ex, "File not found: {Message}", ex.Message);
 						logger.LogInformation("Running extract again with verbose logging.");
 					}
 				}
@@ -868,15 +868,7 @@ namespace JobDriver.Utility
 			{
 				return true;
 			}
-			if (fileName.Equals("embree.2.14.0.dll", StringComparison.OrdinalIgnoreCase) || fileName.Equals("libembree.2.14.0.dylib", StringComparison.OrdinalIgnoreCase))
-			{
-				return true;
-			}
-			if (fileName.Equals("tbb.dll", StringComparison.OrdinalIgnoreCase) || fileName.Equals("tbb.pdb", StringComparison.OrdinalIgnoreCase) || fileName.Equals("libtbb.dylib", StringComparison.OrdinalIgnoreCase) || fileName.Equals("tbb.psym", StringComparison.OrdinalIgnoreCase))
-			{
-				return true;
-			}
-			if (fileName.Equals("tbbmalloc.dll", StringComparison.OrdinalIgnoreCase) || fileName.Equals("tbbmalloc.pdb", StringComparison.OrdinalIgnoreCase) || fileName.Equals("libtbbmalloc.dylib", StringComparison.OrdinalIgnoreCase))
+			if (fileName.StartsWith("tbb", StringComparison.OrdinalIgnoreCase) && fileName.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
 			{
 				return true;
 			}

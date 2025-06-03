@@ -4,6 +4,7 @@
 
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
+#include "Misc/NotNull.h"
 #include "Templates/LosesQualifiersFromTo.h"
 #include "Templates/UnrealTemplate.h"
 #include "UObject/Class.h"
@@ -91,7 +92,7 @@ struct UE_DEPRECATED(5.5, "TCastFlags has been deprecated - use Cast instead.") 
 
 // Dynamically cast an object type-safely.
 template <typename To, typename From>
-FORCEINLINE To* Cast(From* Src)
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* Cast(From* Src)
 {
 	static_assert(sizeof(From) > 0 && sizeof(To) > 0, "Attempting to cast between incomplete types");
 
@@ -169,10 +170,10 @@ FORCEINLINE To* Cast(From* Src)
 	return nullptr;
 }
 
-template< class T >
-FORCEINLINE T* ExactCast( UObject* Src )
+template <typename To, typename From>
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* ExactCast(From* Src)
 {
-	return Src && (Src->GetClass() == T::StaticClass()) ? (T*)Src : nullptr;
+	return Src && (Src->GetClass() == To::StaticClass()) ? (To*)Src : nullptr;
 }
 
 #if DO_CHECK
@@ -187,9 +188,9 @@ FORCEINLINE T* ExactCast( UObject* Src )
 			return GetFullNameSafe(InObjectOrInterface);
 		}
 		else if constexpr (std::is_base_of_v<UObject, T>)
-    	{
-    		return InObjectOrInterface->GetFullName();;
-    	}
+		{
+			return InObjectOrInterface->GetFullName();;
+		}
 		else
 		{
 			return Cast<UObject>(InObjectOrInterface)->GetFullName();
@@ -198,7 +199,7 @@ FORCEINLINE T* ExactCast( UObject* Src )
 
 	template <typename To, typename From>
 	FUNCTION_NON_NULL_RETURN_START
-		To* CastChecked(From* Src)
+		TCopyQualifiersFromTo_T<From, To>* CastChecked(From* Src)
 	FUNCTION_NON_NULL_RETURN_END
 	{
 		static_assert(sizeof(From) > 0 && sizeof(To) > 0, "Attempting to cast between incomplete types");
@@ -208,7 +209,7 @@ FORCEINLINE T* ExactCast( UObject* Src )
 			CastLogError(TEXT("nullptr"), *GetTypeName<To>());
 		}
 
-		To* Result = Cast<To>(Src);
+		TCopyQualifiersFromTo_T<From, To>* Result = Cast<To>(Src);
 		if (!Result)
 		{
 			CastLogError(*GetFullNameForCastLogError(Src), *GetTypeName<To>());
@@ -218,13 +219,13 @@ FORCEINLINE T* ExactCast( UObject* Src )
 	}
 
 	template <typename To, typename From>
-	To* CastChecked(From* Src, ECastCheckedType::Type CheckType)
+	TCopyQualifiersFromTo_T<From, To>* CastChecked(From* Src, ECastCheckedType::Type CheckType)
 	{
 		static_assert(sizeof(From) > 0 && sizeof(To) > 0, "Attempting to cast between incomplete types");
 
 		if (Src)
 		{
-			To* Result = Cast<To>(Src);
+			TCopyQualifiersFromTo_T<From, To>* Result = Cast<To>(Src);
 			if (!Result)
 			{
 				CastLogError(*GetFullNameForCastLogError(Src), *GetTypeName<To>());
@@ -245,7 +246,7 @@ FORCEINLINE T* ExactCast( UObject* Src )
 
 	template <typename To, typename From>
 	FUNCTION_NON_NULL_RETURN_START
-		FORCEINLINE To* CastChecked(From* Src)
+		FORCEINLINE TCopyQualifiersFromTo_T<From, To>* CastChecked(From* Src)
 	FUNCTION_NON_NULL_RETURN_END
 	{
 		static_assert(sizeof(From) > 0 && sizeof(To) > 0, "Attempting to cast between incomplete types");
@@ -278,7 +279,7 @@ FORCEINLINE T* ExactCast( UObject* Src )
 	}
 
 	template <typename To, typename From>
-	FORCEINLINE To* CastChecked(From* Src, ECastCheckedType::Type CheckType)
+	FORCEINLINE TCopyQualifiersFromTo_T<From, To>* CastChecked(From* Src, ECastCheckedType::Type CheckType)
 	{
 		return CastChecked<To>(Src);
 	}
@@ -286,13 +287,30 @@ FORCEINLINE T* ExactCast( UObject* Src )
 #endif
 
 // auto weak versions
-template< class T, class U > FORCEINLINE T* Cast       ( const TWeakObjectPtr<U>& Src                                                                   ) { return Cast       <T>(Src.Get()); }
-template< class T, class U > FORCEINLINE T* ExactCast  ( const TWeakObjectPtr<U>& Src                                                                   ) { return ExactCast  <T>(Src.Get()); }
-template< class T, class U > FORCEINLINE T* CastChecked( const TWeakObjectPtr<U>& Src, ECastCheckedType::Type CheckType = ECastCheckedType::NullChecked ) { return CastChecked<T>(Src.Get(), CheckType); }
+template <typename To, typename From>
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* Cast(const TWeakObjectPtr<From>& Src)
+{
+	return Cast<To>(Src.Get());
+}
+template <typename To, typename From>
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* ExactCast(const TWeakObjectPtr<From>& Src)
+{
+	return ExactCast  <To>(Src.Get());
+}
+template <typename To, typename From>
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* CastChecked(const TWeakObjectPtr<From>& Src)
+{
+	return CastChecked<To>(Src.Get());
+}
+template <typename To, typename From>
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* CastChecked(const TWeakObjectPtr<From>& Src, ECastCheckedType::Type CheckType)
+{
+	return CastChecked<To>(Src.Get(), CheckType);
+}
 
 // object ptr versions
 template <typename To, typename From>
-FORCEINLINE typename TCopyQualifiersFromTo<From, To>::Type* Cast(const TObjectPtr<From>& InSrc)
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* Cast(const TObjectPtr<From>& InSrc)
 {
 	static_assert(sizeof(To) > 0 && sizeof(From) > 0, "Attempting to cast between incomplete types");
 
@@ -349,7 +367,7 @@ FORCEINLINE typename TCopyQualifiersFromTo<From, To>::Type* Cast(const TObjectPt
 }
 
 template <typename To, typename From>
-FORCEINLINE typename TCopyQualifiersFromTo<From, To>::Type* ExactCast(const TObjectPtr<From>& Src)
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* ExactCast(const TObjectPtr<From>& Src)
 {
 	static_assert(sizeof(To) > 0, "Attempting to cast to an incomplete type");
 
@@ -363,21 +381,21 @@ FORCEINLINE typename TCopyQualifiersFromTo<From, To>::Type* ExactCast(const TObj
 }
 
 template <typename To, typename From>
-FORCEINLINE typename TCopyQualifiersFromTo<From, To>::Type* CastChecked(const TObjectPtr<From>& Src, ECastCheckedType::Type CheckType = ECastCheckedType::NullChecked)
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* CastChecked(const TObjectPtr<From>& Src, ECastCheckedType::Type CheckType = ECastCheckedType::NullChecked)
 {
 	static_assert(sizeof(From) > 0 && sizeof(To) > 0, "Attempting to cast between incomplete types");
 
 #if DO_CHECK
 	if (Src)
 	{
-		auto* Result = Cast<To>(Src);
-		if (!Result)
-		{
+	auto* Result = Cast<To>(Src);
+	if (!Result)
+	{
 			CastLogError(*GetFullNameForCastLogError(Src.Get()), *GetTypeName<To>());
-		}
-
-		return Result;
 	}
+
+	return Result;
+}
 
 	if (CheckType == ECastCheckedType::NullChecked)
 	{
@@ -404,13 +422,45 @@ FORCEINLINE typename TCopyQualifiersFromTo<From, To>::Type* CastChecked(const TO
 }
 
 // TSubclassOf versions
-template< class T, class U > FORCEINLINE T* Cast       ( const TSubclassOf<U>& Src                                                                   ) { return Cast       <T>(*Src); }
-template< class T, class U > FORCEINLINE T* CastChecked( const TSubclassOf<U>& Src, ECastCheckedType::Type CheckType = ECastCheckedType::NullChecked ) { return CastChecked<T>(*Src, CheckType); }
+template <typename To, typename From>
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* Cast(const TSubclassOf<From>& Src)
+{
+	return Cast<To>(*Src);
+}
+template <typename To, typename From>
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* CastChecked(const TSubclassOf<From>& Src)
+{
+	return CastChecked<To>(*Src);
+}
+template <typename To, typename From>
+FORCEINLINE TCopyQualifiersFromTo_T<From, To>* CastChecked(const TSubclassOf<From>& Src, ECastCheckedType::Type CheckType)
+{
+	return CastChecked<To>(*Src, CheckType);
+}
 
-// Const versions of the casts
-template< class T, class U > FORCEINLINE const T* Cast       ( const U      * Src                                                                   ) { return Cast       <T>(const_cast<U      *>(Src)); }
-template< class T          > FORCEINLINE const T* ExactCast  ( const UObject* Src                                                                   ) { return ExactCast  <T>(const_cast<UObject*>(Src)); }
-template< class T, class U > FORCEINLINE const T* CastChecked( const U      * Src, ECastCheckedType::Type CheckType = ECastCheckedType::NullChecked ) { return CastChecked<T>(const_cast<U      *>(Src), CheckType); }
+// TNotNull versions of the casts
+#if UE_ENABLE_NOTNULL_WRAPPER
+	template <typename T, typename U>
+	FORCEINLINE auto Cast(TNotNull<U> Ptr) -> decltype(Cast<T>((U)Ptr))
+	{
+		return Cast<T>((U)Ptr);
+	}
+	template <typename T, typename U>
+	FORCEINLINE auto ExactCast(TNotNull<U> Ptr) -> decltype(ExactCast<T>((U)Ptr))
+	{
+		return ExactCast<T>((U)Ptr);
+	}
+	template <typename T, typename U>
+	FORCEINLINE auto CastChecked(TNotNull<U> Ptr) -> decltype(CastChecked<T>((U)Ptr))
+	{
+		return CastChecked<T>((U)Ptr);
+	}
+	template <typename T, typename U>
+	FORCEINLINE auto CastChecked(TNotNull<U> Ptr, ECastCheckedType::Type CheckType) -> decltype(CastChecked<T>((U)Ptr, CheckType))
+	{
+		return CastChecked<T>((U)Ptr, CheckType);
+	}
+#endif
 
 #define DECLARE_CAST_BY_FLAG(ClassName) \
 	class ClassName; \
@@ -472,6 +522,7 @@ DECLARE_CAST_BY_FLAG(USparseDelegateFunction)
 DECLARE_CAST_BY_FLAG(FMulticastInlineDelegateProperty)
 DECLARE_CAST_BY_FLAG(FMulticastSparseDelegateProperty)
 DECLARE_CAST_BY_FLAG(FOptionalProperty)
+DECLARE_CAST_BY_FLAG(FVCellProperty)
 DECLARE_CAST_BY_FLAG(FVValueProperty)
 DECLARE_CAST_BY_FLAG(FVRestValueProperty)
 
@@ -498,7 +549,7 @@ namespace UE::CoreUObject::Private
 		else
 		{
 			// Casting away const/volatile
-			static_assert(!TLosesQualifiersFromTo<From, ToValueType>::Value, "Conversion loses qualifiers");
+			static_assert(!TLosesQualifiersFromTo_V<From, ToValueType>, "Conversion loses qualifiers");
 
 			if constexpr (std::is_void_v<ToValueType>)
 			{
@@ -526,7 +577,7 @@ namespace UE::CoreUObject::Private
 		else
 		{
 			// Casting away const/volatile
-			static_assert(!TLosesQualifiersFromTo<FromValueType, ToValueType>::Value, "Conversion loses qualifiers");
+			static_assert(!TLosesQualifiersFromTo_V<FromValueType, ToValueType>, "Conversion loses qualifiers");
 
 			// T&& can only be cast to U&&
 			// http://en.cppreference.com/w/cpp/language/dynamic_cast
@@ -538,7 +589,3 @@ namespace UE::CoreUObject::Private
 }
 
 #define dynamic_cast UE::CoreUObject::Private::DynamicCast
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

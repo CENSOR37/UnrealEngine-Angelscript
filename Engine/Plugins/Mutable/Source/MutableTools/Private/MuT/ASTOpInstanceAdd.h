@@ -21,7 +21,7 @@ struct FProgram;
 	public:
 
 		//! Type of switch
-		OP_TYPE type = OP_TYPE::NONE;
+		EOpType type = EOpType::NONE;
 
 		ASTChild instance;
 		ASTChild value;
@@ -36,14 +36,15 @@ struct FProgram;
 		ASTOpInstanceAdd(const ASTOpInstanceAdd&) = delete;
 		~ASTOpInstanceAdd();
 
-		OP_TYPE GetOpType() const override { return type; }
+		virtual EOpType GetOpType() const override { return type; }
 
-		void ForEachChild(const TFunctionRef<void(ASTChild&)>) override;
-		bool IsEqual(const ASTOp& otherUntyped) const override;
-		Ptr<ASTOp> Clone(MapChildFuncRef mapChild) const override;
-		uint64 Hash() const override;
-		void Assert() override;
-		void Link(FProgram& program, FLinkerOptions* Options) override;
+		virtual void ForEachChild(const TFunctionRef<void(ASTChild&)>) override;
+		virtual bool IsEqual(const ASTOp& otherUntyped) const override;
+		virtual Ptr<ASTOp> Clone(MapChildFuncRef mapChild) const override;
+		virtual uint64 Hash() const override;
+		virtual void Assert() override;
+		virtual void Link(FProgram& program, FLinkerOptions* Options) override;
+		virtual Ptr<ASTOp> OptimiseSink(const FModelOptimizationOptions&, FOptimizeSinkContext&) const override;
 	};
 
 

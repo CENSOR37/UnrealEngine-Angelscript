@@ -7,8 +7,9 @@
 #include "DerivedDataRequestOwner.h"
 #include "NiagaraCompiler.h"
 #include "NiagaraCompilationPrivate.h"
+#include "Templates/SharedPointer.h"
 
-struct FNiagaraSystemCompilationTask
+struct FNiagaraSystemCompilationTask : public TSharedFromThis<FNiagaraSystemCompilationTask, ESPMode::ThreadSafe>
 {
 	// helper for script DDC get requests
 	struct FDispatchAndProcessDataCacheGetRequests
@@ -19,7 +20,7 @@ struct FNiagaraSystemCompilationTask
 		std::atomic<int32> PendingGetRequestCount = 0;
 	};
 
-	// helepr for script DDC put requests
+	// helper for script DDC put requests
 	struct FDispatchDataCachePutRequests
 	{
 		void Launch(FNiagaraSystemCompilationTask* SystemCompileTask);
@@ -34,7 +35,7 @@ struct FNiagaraSystemCompilationTask
 		EShaderPlatform ShaderPlatform;
 	};
 
-	FNiagaraSystemCompilationTask(FNiagaraCompilationTaskHandle InTaskHandle, UNiagaraSystem* InSystem);
+	FNiagaraSystemCompilationTask(FNiagaraCompilationTaskHandle InTaskHandle, UNiagaraSystem* InSystem, ENiagaraCompileRIParamMode InRIParamMode);
 
 	void Abort();
 
@@ -241,6 +242,8 @@ struct FNiagaraSystemCompilationTask
 	int32 TasksAwaitingDDCGetResults = 0;
 	bool bCompileForEdit = false;
 
+	const ENiagaraCompileRIParamMode RIParamMode;
+
 	void Tick();
 	bool Poll(FNiagaraSystemAsyncCompileResults& Results) const;
 	bool CanRemove() const;
@@ -251,6 +254,9 @@ struct FNiagaraSystemCompilationTask
 	void Precompile();
 
 	void GetAvailableCollections(TArray<FNiagaraCompilationNPCHandle>& OutCollections) const;
+
+	bool GenerateCompileMetaData() const;
+	const FGuid& GetCompilationTaskId() const;
 
 	UE::DerivedData::FRequestOwner DDCRequestOwner;
 
@@ -274,4 +280,10 @@ private:
 	UE::Tasks::FTaskEvent CompileCompletionEvent = UE::Tasks::FTaskEvent(UE_SOURCE_LOCATION);
 
 	bool bAborting = false;
+
+	bool bGenerateCompileMetaData = false;
+
+	// Guid just to track this specific compilation task.  Used in the DDC metadata to help see if in the case of a problem whether
+	// the data pulled from DDC all came from the same job.
+	FGuid CompilationTaskId;
 };

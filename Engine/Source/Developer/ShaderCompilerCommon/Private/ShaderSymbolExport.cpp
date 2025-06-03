@@ -9,6 +9,7 @@
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
+#include "Hash/CityHash.h"
 #include "Logging/LogMacros.h"
 #include "Misc/CommandLine.h"
 #include "Misc/PathViews.h"
@@ -93,8 +94,10 @@ void FShaderSymbolExport::Initialize()
 			uint32 MultiprocessId = UE::GetMultiprocessId();
 			bMultiprocessOwner = MultiprocessId == 0;
 
-			// Check if the export mode is to an uncompressed archive or loose files.
-			const bool bExportAsZip = ShouldWriteShaderSymbolsAsZip(ShaderFormat);
+			// Check if the export mode is to an uncompressed/compressed archive or loose files.
+			const EWriteShaderSymbols WriteShaderSymbolsOptions = GetWriteShaderSymbolsOptions(ShaderFormat);
+			const bool bExportAsZip = WriteShaderSymbolsOptions != EWriteShaderSymbols::Disable;
+
 			if (bSymbolsEnabled && (bExportAsZip || FParse::Param(FCommandLine::Get(), TEXT("ShaderSymbolsExportZip"))))
 			{
 				FString LeafName = CreateNameAndDeleteOld(MultiprocessId, PlatformFile, ExportPath, ZipFileBaseLeafName, ZipFileExtension);
@@ -108,7 +111,10 @@ void FShaderSymbolExport::Initialize()
 				}
 				else
 				{
-					ZipWriter = MakeUnique<FZipArchiveWriter>(OutputZipFile);
+					// only compress the first zip file. Other ones are going to be compress in the merging
+					EZipArchiveOptions ZipOptions = (WriteShaderSymbolsOptions == EWriteShaderSymbols::Compress && bMultiprocessOwner) ? EZipArchiveOptions::Deflate : EZipArchiveOptions::None;
+					ZipOptions |= EZipArchiveOptions::RemoveDuplicate;
+					ZipWriter = MakeUnique<FZipArchiveWriter>(OutputZipFile, ZipOptions);
 				}
 			}
 			
@@ -139,13 +145,47 @@ void FShaderSymbolExport::WriteSymbolData(const FString& Filename, const FString
 		return;
 	}
 
-	// Skip this symbol data if we've already exported it before.
+	// If writing to a zipfile (for simplicity's sake, since zipwriter doesn't allow removing/replacing files), or when exporting
+	// symbols info instead of/in addition to full symbols, we just always write the first copy of symbols encountered.
+	// Note this means the actual symbols written in these cases may be non-deterministic, but this won't cause any real problems.
+	// Otherwise, we add an additional condition based on the hash of the symbols, if the new hash is less than the one previously
+	// written we re-write (so we always export a deterministic copy of the symbols in this case).
+
 	bool bAlreadyInSet = false;
 	ExportedShaders.Add(Filename, &bAlreadyInSet);
+	bool bDeterministicSymbols = ZipWriter == nullptr && !ShouldGenerateShaderSymbolsInfo(ShaderFormat);
+
+	// calculate the hash of the new symbols only if we're not exporting deterministically
+	// (we don't need it in that case as described in the comments above)
+	uint64 NewSymbolHash = bDeterministicSymbols ? CityHash64(reinterpret_cast<const char*>(Contents.GetData()), Contents.Num()) : 0u;
 	if (bAlreadyInSet)
 	{
-		// We've already exported this shader hash
-		return;
+		// We've already exported a copy of symbols for this shader hash and are not ensuring exports are deterministic
+		DuplicateSymbols++;
+		if (!bDeterministicSymbols)
+		{
+			return;
+		}
+		
+		// when ensuring determinism, we further store the hash of the symbols we wrote out, and if the new hash is less than
+		// the previously written one we write it again, so we always choose the same copy of symbols to write during i.e. a cook
+		FSymbolFileInfo* PrevExportedSymbolInfo = ExportedSymbolInfo.Find(Filename);
+		
+		check(PrevExportedSymbolInfo);
+		check(NewSymbolHash != 0u);
+		if (NewSymbolHash >= PrevExportedSymbolInfo->Hash)
+		{
+			return;
+		}
+
+		// new hash is less; adjust stats to account for file we will replace below
+		TotalSymbolDataBytes -= PrevExportedSymbolInfo->Size;
+		TotalSymbolData--;
+	}
+
+	if (bDeterministicSymbols)
+	{
+		ExportedSymbolInfo.Add(Filename, { NewSymbolHash, Contents.Num() });
 	}
 
 	// Emit periodic log messages detailing the size of the shader symbols output file/directory.
@@ -163,7 +203,8 @@ void FShaderSymbolExport::WriteSymbolData(const FString& Filename, const FString
 	if (ShouldGenerateShaderSymbolsInfo(ShaderFormat) && !DebugData.IsEmpty())
 	{
 		// Collect the simple shader symbol information
-		ShaderInfos.Add({ Filename, DebugData });
+		FString FilenameNoExt = FPaths::GetBaseFilename(Filename);
+		ShaderInfos.Add({ FilenameNoExt, DebugData });
 	}
 
 	if (ShouldWriteShaderSymbols(ShaderFormat) && Contents.Num())
@@ -205,6 +246,7 @@ void FShaderSymbolExport::WriteSymbolData(const FString& Filename, const FString
 
 void FShaderSymbolExport::NotifyShaderCompilersShutdown()
 {
+	FScopeLock Lock(&Cs);
 	if (ShaderInfos.Num())
 	{
 		if (InfoFilePath.Len())
@@ -242,7 +284,12 @@ void FShaderSymbolExport::NotifyShaderCompilersShutdown()
 								// if this symbol is new to the multiproc owner, store it
 								bool bAlreadyInSet = false;
 								ExportedShaders.Add(Filename, &bAlreadyInSet);
-								if (!bAlreadyInSet)
+								if (bAlreadyInSet)
+								{
+									// The multiproc owner has already seen this hash
+									DuplicateSymbols++;
+								}
+								else
 								{
 									FString DebugData = Line.Right(Line.Len() - Space - 1);
 									ShaderInfos.Add({ Filename, DebugData });
@@ -255,13 +302,13 @@ void FShaderSymbolExport::NotifyShaderCompilersShutdown()
 			}
 
 			// sort and combine the data for output
-			ShaderInfos.Sort([](const FShaderInfo& A, const FShaderInfo& B) { return A.Hash < B.Hash; });
+			ShaderInfos.KeySort([](const FString& A, const FString& B) { return A < B; });
 
 			TArray<uint8> Output;
-			for (FShaderInfo Info : ShaderInfos)
+			for (TPair<FString, FString> Info : ShaderInfos)
 			{
-				auto TmpHash = StringCast<ANSICHAR>(*Info.Hash);
-				auto TmpData = StringCast<ANSICHAR>(*Info.Data);
+				auto TmpHash = StringCast<ANSICHAR>(*Info.Key);
+				auto TmpData = StringCast<ANSICHAR>(*Info.Value);
 				Output.Append((const uint8*)TmpHash.Get(), TmpHash.Length());
 				Output.Add(' ');
 				Output.Append((const uint8*)TmpData.Get(), TmpData.Length());
@@ -274,6 +321,9 @@ void FShaderSymbolExport::NotifyShaderCompilersShutdown()
 				Writer->Serialize(Output.GetData(), Output.Num());
 				Writer->Close();
 				UE_LOG(LogShaderSymbolExport, Display, TEXT("Wrote %d records into shader symbols info output file \"%s\"."), ShaderInfos.Num(), *InfoFilePath);
+				const uint32 TotalShaders = ShaderInfos.Num() + DuplicateSymbols;
+				UE_LOG(LogShaderSymbolExport, Display, TEXT("%d total shaders, %d shaders after platform deduplication. %d duplicates (%4.1f%%)."),
+					TotalShaders, TotalShaders-DuplicateSymbols, DuplicateSymbols, (float)DuplicateSymbols / TotalShaders * 100.0f);
 			}
 			else
 			{

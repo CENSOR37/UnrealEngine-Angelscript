@@ -14,9 +14,11 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "RendererOnScreenNotification.h"
 #include "ScenePrivate.h"
+#include "SceneRenderBuilder.h"
 #include "SceneUtils.h"
 #include "Stats/Stats.h"
 #include "VirtualTexturing.h"
+#include "VirtualTextureEnum.h"
 #include "VT/AdaptiveVirtualTexture.h"
 #include "VT/TexturePagePool.h"
 #include "VT/UniquePageList.h"
@@ -85,6 +87,12 @@ static TAutoConsoleVariable<int32> CVarVTEnableFeedback(
 	TEXT("Enable processing of the GPU generated feedback buffer."),
 	ECVF_RenderThreadSafe
 );
+static TAutoConsoleVariable<int32> CVarVTEnableFeedbackProduce(
+	TEXT("r.VT.EnableFeedback.Produce"),
+	1,
+	TEXT("Enable page loading triggered by GPU virtual texture feedback."),
+	ECVF_RenderThreadSafe
+);
 static TAutoConsoleVariable<int32> CVarVTParallelFeedbackTasks(
 	TEXT("r.VT.ParallelFeedbackTasks"),
 	0,
@@ -129,7 +137,7 @@ static TAutoConsoleVariable<int32> CVarVTForceContinuousUpdate(
 );
 static TAutoConsoleVariable<int32> CVarVTSyncProduceLockedTiles(
 	TEXT("r.VT.SyncProduceLockedTiles"),
-	1,
+	0,
 	TEXT("Should we sync loading when producing locked tiles"),
 	ECVF_RenderThreadSafe
 );
@@ -164,10 +172,24 @@ static TAutoConsoleVariable<int32> CVarVTAsyncPageRequestTask(
 	TEXT("Performs VT page requests on an async task."),
 	ECVF_RenderThreadSafe
 );
+static TAutoConsoleVariable<int32> CVarVTWaitBeforeUpdate(
+	TEXT("r.VT.WaitBeforeUpdate"),
+	0,
+	TEXT("Wait on the SceneRenderBuilder before kicking VT async update."),
+	ECVF_RenderThreadSafe
+);
+
+TAutoConsoleVariable<int32> CVarVTSortTileRequestsByPriority(
+	TEXT("r.VT.SortTileRequestsByPriority"),
+	1,
+	TEXT("Sorts the list of tile requests by priority before submitting. This allows priority requests to get processed before others in case of throttling"),
+	ECVF_RenderThreadSafe
+);
 
 FVirtualTextureUpdateSettings::FVirtualTextureUpdateSettings()
 {
 	bEnableFeedback = CVarVTEnableFeedback.GetValueOnRenderThread() != 0;
+	bEnableFeedbackProduce = CVarVTEnableFeedbackProduce.GetValueOnRenderThread() != 0;
 	bEnablePlayback = CVarVTEnablePlayback.GetValueOnRenderThread() != 0;
 	bForceContinuousUpdate = CVarVTForceContinuousUpdate.GetValueOnRenderThread() != 0;
 	bParallelFeedbackTasks = CVarVTParallelFeedbackTasks.GetValueOnRenderThread() != 0;
@@ -222,7 +244,7 @@ struct FPageUpdateBuffer
 struct FFeedbackAnalysisParameters
 {
 	FVirtualTextureSystem* System = nullptr;
-	const uint32* FeedbackBuffer = nullptr;
+	const FUintPoint* FeedbackBuffer = nullptr;
 	FUniquePageList* UniquePageList = nullptr;
 	uint32 FeedbackSize = 0u;
 };
@@ -296,6 +318,7 @@ struct FGatherRequestsParameters
 	uint32 NumPages = 0u;
 	uint32 FrameRequested;
 	bool bForceContinuousUpdate = false;
+	bool bEnableLoadRequests = false;
 };
 
 class FGatherRequestsTask
@@ -410,7 +433,7 @@ void FVirtualTextureSystem::FlushCache()
 	bFlushCaches = true;
 }
 
-void FVirtualTextureSystem::FlushCache(FVirtualTextureProducerHandle const& ProducerHandle, int32 SpaceID, FIntRect const& TextureRegion, uint32 MaxLevelToEvict, uint32 MaxAgeToKeepMapped)
+void FVirtualTextureSystem::FlushCache(FVirtualTextureProducerHandle const& ProducerHandle, int32 SpaceID, FIntRect const& TextureRegion, uint32 MaxLevelToEvict, uint32 MaxAgeToKeepMapped, EVTInvalidatePriority InvalidatePriority)
 {
 	check(!bUpdating);
 	UE::TScopeLock Lock(Mutex);
@@ -429,7 +452,7 @@ void FVirtualTextureSystem::FlushCache(FVirtualTextureProducerHandle const& Prod
 			PhysicalSpacesForProducer.AddUnique(Producer->GetPhysicalSpaceForPhysicalGroup(i));
 		}
 
-		check(TransientCollectedPages.Num() == 0);
+		check(TransientCollectedTilesToProduce.Num() == 0);
 
 		const uint32 MinFrameToKeepMapped = Frame > MaxAgeToKeepMapped ? Frame - MaxAgeToKeepMapped : 0;
 
@@ -449,23 +472,23 @@ void FVirtualTextureSystem::FlushCache(FVirtualTextureProducerHandle const& Prod
 				// Adaptive VT flushes.
 				for (FAdaptiveVirtualTexture::FProducerInfo& Info : ProducerInfos)
 				{
-					Pool.EvictPages(this, Info.ProducerHandle, ProducerDescription, Info.RemappedTextureRegion, Info.RemappedMaxLevel, MinFrameToKeepMapped, TransientCollectedPages);
+					Pool.EvictPages(this, Info.ProducerHandle, ProducerDescription, Info.RemappedTextureRegion, Info.RemappedMaxLevel, MinFrameToKeepMapped, InvalidatePriority, TransientCollectedTilesToProduce);
 				}
 			}
 			else
 			{
 				// Regular flush.
-				Pool.EvictPages(this, ProducerHandle, ProducerDescription, TextureRegion, MaxLevelToEvict, MinFrameToKeepMapped, TransientCollectedPages);
+				Pool.EvictPages(this, ProducerHandle, ProducerDescription, TextureRegion, MaxLevelToEvict, MinFrameToKeepMapped, InvalidatePriority, TransientCollectedTilesToProduce);
 			}
 		}
 
-		for (auto& Page : TransientCollectedPages)
+		for (const FVirtualTextureLocalTileRequest& TileRequest : TransientCollectedTilesToProduce)
 		{
-			MappedTilesToProduce.Add(Page);
+			AddOrMergeTileRequest(TileRequest, MappedTilesToProduce);
 		}
 
 		// Don't resize to allow this container to grow as needed (avoid allocations when collecting)
-		TransientCollectedPages.Reset();
+		TransientCollectedTilesToProduce.Reset();
 	}
 }
 
@@ -485,6 +508,7 @@ void FVirtualTextureSystem::DumpFromConsole()
 void FVirtualTextureSystem::ListPhysicalPoolsFromConsole()
 {
 	uint64 TotalPhysicalMemory = 0u;
+	uint64 TotalLockedMemory = 0u;
 	for(int32 i = 0; i < PhysicalSpaces.Num(); ++i)
 	{
 		if (PhysicalSpaces[i] && PhysicalSpaces[i]->IsInitialized())
@@ -493,25 +517,27 @@ void FVirtualTextureSystem::ListPhysicalPoolsFromConsole()
 			const FVTPhysicalSpaceDescription& Desc = PhysicalSpace.GetDescription();
 			const FTexturePagePool& PagePool = PhysicalSpace.GetPagePool();
 			const uint32 TotalSizeInBytes = PhysicalSpace.GetSizeInBytes();
+			const uint32 NumTiles = PhysicalSpace.GetNumTiles();
 
 			UE_LOG(LogConsoleResponse, Display, TEXT("PhysicalPool: [%i] %s (%ix%i):"), i, *PhysicalSpace.GetFormatString(), Desc.TileSize, Desc.TileSize);
 			
-			const int32 AllocatedTiles = PagePool.GetNumAllocatedPages();
-			const float AllocatedLoad = (float)AllocatedTiles / (float)PhysicalSpace.GetNumTiles();
-			const float AllocatedMemory = AllocatedLoad * TotalSizeInBytes / 1024.0f / 1024.0f;
+			const uint32 AllocatedTiles = PagePool.GetNumAllocatedPages();
+			const uint32 AllocatedMemoryInBytes = AllocatedTiles * (TotalSizeInBytes / NumTiles);
+			const float AllocatedMemory = (float)AllocatedMemoryInBytes / 1024.0f / 1024.0f;
 
-			const int32 LockedTiles = PagePool.GetNumLockedPages();
-			const float LockedLoad = (float)LockedTiles / (float)PhysicalSpace.GetNumTiles();
-			const float LockedMemory = LockedLoad * TotalSizeInBytes / 1024.0f / 1024.0f;
+			const uint32 LockedTiles = PagePool.GetNumLockedPages();
+			const uint32 LockedMemoryInBytes = LockedTiles * (TotalSizeInBytes / NumTiles);
+			const float LockedMemory = (float)LockedMemoryInBytes / 1024.0f / 1024.0f;
 
 			UE_LOG(LogConsoleResponse, Display, TEXT("  SizeInMegabyte= %f"), (float)TotalSizeInBytes / 1024.0f / 1024.0f);
 			UE_LOG(LogConsoleResponse, Display, TEXT("  Dimensions= %ix%i"), PhysicalSpace.GetTextureSize(), PhysicalSpace.GetTextureSize());
-			UE_LOG(LogConsoleResponse, Display, TEXT("  Tiles= %i"), PhysicalSpace.GetNumTiles());
+			UE_LOG(LogConsoleResponse, Display, TEXT("  Tiles= %i"), NumTiles);
 			UE_LOG(LogConsoleResponse, Display, TEXT("  Tiles Allocated= %i (%fMB)"), AllocatedTiles, AllocatedMemory);
 			UE_LOG(LogConsoleResponse, Display, TEXT("  Tiles Locked= %i (%fMB)"), LockedTiles, LockedMemory);
 			UE_LOG(LogConsoleResponse, Display, TEXT("  Tiles Mapped= %i"), PagePool.GetNumMappedPages());
 
 			TotalPhysicalMemory += TotalSizeInBytes;
+			TotalLockedMemory += LockedMemoryInBytes;
 		}
 	}
 
@@ -554,6 +580,7 @@ void FVirtualTextureSystem::ListPhysicalPoolsFromConsole()
 
 	UE_LOG(LogConsoleResponse, Display, TEXT("TotalPageTableMemory: %fMB"), (double)TotalPageTableMemory / 1024.0 / 1024.0);
 	UE_LOG(LogConsoleResponse, Display, TEXT("TotalPhysicalMemory: %fMB"), (double)TotalPhysicalMemory / 1024.0 / 1024.0);
+	UE_LOG(LogConsoleResponse, Display, TEXT("TotalLockedMemory: %fMB"), (double)TotalLockedMemory / 1024.0 / 1024.0);
 }
 
 void FVirtualTextureSystem::DumpPoolUsageFromConsole()
@@ -568,31 +595,32 @@ void FVirtualTextureSystem::DumpPoolUsageFromConsole()
 
 			UE_LOG(LogConsoleResponse, Display, TEXT("PhysicalPool: [%i] %s (%ix%i):"), i, *PhysicalSpace.GetFormatString(), Desc.TileSize, Desc.TileSize);
 
-			TMap<uint32, uint32> ProducerCountMap;
+			TMap<uint32, FUintVector2> ProducerCountMap;
 			PagePool.CollectProducerCounts(ProducerCountMap);
 
-			TSet< TPair<uint32, uint32> > SortedProducerCounts;
-			for (TPair<uint32, uint32> ProducerCount : ProducerCountMap)
+			TSet<TPair<uint32, FUintVector2>> SortedProducerCounts;
+			for (TPair<uint32, FUintVector2> ProducerCount : ProducerCountMap)
 			{
-				// Filter out producers that only have locked page mapped.
+				// Filter out producers that only have locked pages mapped.
 				// Keep all producers for non compressed formats (assuming that we want to avoid these as much as possible).
 				// In future we can add other filters here (count, age etc), or we can dump more info and process off line.
-				if (ProducerCount.Value > 1 || GPixelFormats[PhysicalSpace.GetFormat(0)].BlockSizeX == 1)
+				if (ProducerCount.Value.X > 1 || GPixelFormats[PhysicalSpace.GetFormat(0)].BlockSizeX == 1)
 				{
 					SortedProducerCounts.Add(ProducerCount);
 				}
 			}
-			SortedProducerCounts.Sort([](TPair<uint32, uint32> const& LHS, TPair<uint32, uint32> const& RHS) { return LHS.Value > RHS.Value; });
+			SortedProducerCounts.Sort([](TPair<uint32, FUintVector2> const& LHS, TPair<uint32, FUintVector2> const& RHS) { return LHS.Value.X > RHS.Value.X; });
 
-			for (TPair<uint32, uint32> ProducerCount : SortedProducerCounts)
+			for (TPair<uint32, FUintVector2> ProducerCount : SortedProducerCounts)
 			{
 				const uint32 PackedProducerHandle = ProducerCount.Key;
-				const uint32 Count = ProducerCount.Value;
+				const uint32 Count = ProducerCount.Value.X;
+				const uint32 LockedCount = ProducerCount.Value.Y;
 
 				FVirtualTextureProducer* Producer = Producers.FindProducer(FVirtualTextureProducerHandle(PackedProducerHandle));
 				if (Producer != nullptr)
 				{
-					UE_LOG(LogConsoleResponse, Display, TEXT("   %s %d"), *Producer->GetName().ToString(), Count);
+					UE_LOG(LogConsoleResponse, Display, TEXT("   %s %d (%d)"), *Producer->GetName().ToString(), Count, LockedCount);
 				}
 			}
 		}
@@ -969,7 +997,7 @@ void GetPhysicalSpaceExtraDescription(FVTPhysicalSpaceDescription const& InDesc,
 
 		// If we allow splitting one pool confing into multiple physical pools by size then keep incrementing pool count until we fit.
 		const int32 SplitPhysicalPoolSize = VirtualTexturePool::GetSplitPhysicalPoolSize();
-		if (SplitPhysicalPoolSize <= 0 || TileWidthHeight <= SplitPhysicalPoolSize)
+		if (!InDesc.bCanSplit || SplitPhysicalPoolSize <= 0 || TileWidthHeight <= SplitPhysicalPoolSize)
 		{
 			break;
 		}
@@ -994,6 +1022,7 @@ void GetPhysicalSpaceExtraDescription(FVTPhysicalSpaceDescription const& InDesc,
 	OutDescExt.TileWidthHeight = TileWidthHeight;
 	OutDescExt.PoolCount = PoolCount;
 	OutDescExt.bEnableResidencyMipMapBias = Config.bEnableResidencyMipMapBias;
+	OutDescExt.ResidencyMipMapBiasGroup = FMath::Clamp(Config.ResidencyMipMapBiasGroup, 0, 3);
 }
 
 /** Cached version of GetPhysicalSpaceExtraDescription() to avoid regularly repeating the heavy work in that function. */
@@ -1269,7 +1298,7 @@ void FVirtualTextureSystem::LoadPendingTiles(FRDGBuilder& GraphBuilder, ERHIFeat
 		// No need to sort requests, since we're submitting all of them here (no throttling)
 		AllocateResources(GraphBuilder);
 		SubmitRequests(GraphBuilder.RHICmdList, FeatureLevel, Allocator, Settings, RequestList, false);
-		FinalizeRequests(GraphBuilder);
+		FinalizeRequests(GraphBuilder, nullptr);
 
 		// Swap any failed tile locks to be picked up by next BeginUpdate()
 		TilesToLock = MoveTemp(TilesToLockForNextFrame);
@@ -1291,6 +1320,50 @@ void FVirtualTextureSystem::RequestTilesInternal(const IAllocatedVirtualTexture*
 			const uint32 vGlobalTileX = vBaseTileX + TilePositionX;
 			const uint32 EncodedTile = EncodePage(AllocatedVT->GetSpaceID(), InMipLevel, vGlobalTileX, vGlobalTileY);
 			RequestedPackedTiles.Add(EncodedTile);
+		}
+	}
+}
+
+void FVirtualTextureSystem::SetMipLevelToLock(FVirtualTextureProducerHandle ProducerHandle, int32 InMipLevel)
+{
+	check(!bUpdating);
+	UE::TScopeLock Lock(Mutex);
+
+	FVirtualTextureProducer& Producer = Producers.GetProducer(ProducerHandle);
+	const uint32 TileCountX = Producer.GetWidthInTiles();
+	const uint32 TileCountY = Producer.GetHeightInTiles();
+	const uint32 NumLevels = Producer.GetMaxLevel() + 1;
+	const uint32 NumNonStreamingLevels = FMath::FloorLog2(Producer.GetDescription().TileSize);
+	const uint32 NumLockMips = NumLevels - FMath::Min(NumLevels, InMipLevel + NumNonStreamingLevels);
+
+	// Compare with current setting on the producer and Lock or Unlock tiles to reach the new setting.
+	const uint32 NumLockMipsPrevious = Producer.GetLockedMipCount();
+	Producer.SetLockedMipCount(NumLockMips);
+
+	const bool bLock = NumLockMips > NumLockMipsPrevious;
+	const uint32 FirstMip = NumNonStreamingLevels + (bLock ? NumLockMipsPrevious : NumLockMips);
+	const uint32 LastMip = NumNonStreamingLevels + (bLock ? NumLockMips : NumLockMipsPrevious);
+
+	for (uint32 MipIndex = FirstMip; MipIndex < LastMip; ++MipIndex)
+	{
+		const uint32 vLevel = NumLevels - MipIndex - 1;
+		const uint32 MipWidthInTiles = FMath::DivideAndRoundUp(TileCountX, 1u << vLevel);
+		const uint32 MipHeightInTiles = FMath::DivideAndRoundUp(TileCountY, 1u << vLevel);
+		for (uint32 PosY = 0; PosY < MipHeightInTiles; PosY++)
+		{
+			for (uint32 PosX = 0; PosX < MipWidthInTiles; PosX++)
+			{
+				const uint32 Address = FMath::MortonCode2(PosX) | (FMath::MortonCode2(PosY) << 1);
+				const FVirtualTextureLocalTile Tile(ProducerHandle, Address, vLevel);
+				if (bLock)
+				{
+					LockTile(Tile);
+				}
+				else
+				{
+					UnlockTile(Tile, &Producer);
+				}
+			}
 		}
 	}
 }
@@ -1355,7 +1428,7 @@ void FVirtualTextureSystem::RequestTilesForRegionInternal(const IAllocatedVirtua
 void FVirtualTextureSystem::FeedbackAnalysisTask(const FFeedbackAnalysisParameters& Parameters)
 {
 	FUniquePageList* RESTRICT RequestedPageList = Parameters.UniquePageList;
-	const uint32* RESTRICT Buffer = Parameters.FeedbackBuffer;
+	const FUintPoint* RESTRICT Buffer = Parameters.FeedbackBuffer;
 	const uint32 BufferSize = Parameters.FeedbackSize;
 
 	// Combine simple runs of identical requests
@@ -1364,10 +1437,11 @@ void FVirtualTextureSystem::FeedbackAnalysisTask(const FFeedbackAnalysisParamete
 
 	for (uint32 Index = 0; Index < BufferSize; Index++)
 	{
-		const uint32 Pixel = Buffer[Index];
+		const uint32 Pixel = Buffer[Index].X;
+		const uint32 Count = Buffer[Index].Y;
 		if (Pixel == LastPixel)
 		{
-			LastCount++;
+			LastCount += Count;
 			continue;
 		}
 
@@ -1377,7 +1451,7 @@ void FVirtualTextureSystem::FeedbackAnalysisTask(const FFeedbackAnalysisParamete
 		}
 
 		LastPixel = Pixel;
-		LastCount = 1;
+		LastCount = Count;
 	}
 
 	if (LastPixel != 0xffffffff)
@@ -1408,6 +1482,7 @@ void FVirtualTextureSystem::GatherRequests(FUniqueRequestList* MergedRequestList
 				Params.System = this;
 				Params.FrameRequested = FrameRequested;
 				Params.bForceContinuousUpdate = Settings.bForceContinuousUpdate;
+				Params.bEnableLoadRequests = Settings.bEnableFeedbackProduce;
 				Params.UniquePageList = UniquePageList;
 				Params.PageUpdateFlushCount = PageUpdateFlushCount;
 				Params.PageUpdateBuffers = Allocator.CreateArray<FPageUpdateBuffer>(PhysicalSpaces.Num());
@@ -1557,10 +1632,11 @@ void FVirtualTextureSystem::GatherRequestsTask(const FGatherRequestsParameters& 
 		if (AdaptiveVT != nullptr && vLevelPlusOne <= 1)
 		{
 			uint32 AdaptiveAllocationRequest = AdaptiveVT->GetPackedAllocationRequest(vAddress, vLevelPlusOne, Frame);
-			if (AdaptiveAllocationRequest != 0)
+			if (AdaptiveAllocationRequest == 0)
 			{
-				RequestList->AddAdaptiveAllocationRequest(AdaptiveAllocationRequest);
+				continue;
 			}
+			RequestList->AddAdaptiveAllocationRequest(AdaptiveAllocationRequest);
 		}
 
 		uint32 PageTableLayersToLoad[VIRTUALTEXTURE_SPACE_MAXLAYERS] = { 0 };
@@ -1585,12 +1661,13 @@ void FVirtualTextureSystem::GatherRequestsTask(const FGatherRequestsParameters& 
 					AddPageUpdate(PageUpdateBuffers, PageUpdateFlushCount, PhysicalSpaceIDAndAddress.PhysicalSpaceID, PhysicalSpaceIDAndAddress.pAddress);
 
 					// If continuous update flag is set then add this to pages which can be potentially updated if we have spare upload bandwidth
-					//todo[vt]: Would be better to test continuous update flag *per producer*, but this would require extra indirection so need to profile first
-					if (bForceContinuousUpdate || GetPhysicalSpace(PhysicalSpaceIDAndAddress.PhysicalSpaceID)->GetDescription().bContinuousUpdate)
+					if (bForceContinuousUpdate || Space->GetDescription().bContinuousUpdate)
 					{
 						FTexturePagePool& RESTRICT PagePool = GetPhysicalSpace(PhysicalSpaceIDAndAddress.PhysicalSpaceID)->GetPagePool();
 						const FVirtualTextureLocalTile LocalTile = PagePool.GetLocalTileFromPhysicalAddress(PhysicalSpaceIDAndAddress.pAddress);
-						RequestList->AddContinuousUpdateRequest(LocalTile);
+						//todo[vt]: the FVirtualTextureLocalTileRequest produced here doesn't have a ProducerPriority set. Technically it would be possible to retrieve it from the producer 
+						// for correctness, but this would require extra indirection so need to profile first
+						RequestList->AddContinuousUpdateRequest(FVirtualTextureLocalTileRequest(LocalTile, EVTProducerPriority::Normal, EVTInvalidatePriority::Normal));
 					}
 
 					++PageUpdateBuffers[PhysicalSpaceIDAndAddress.PhysicalSpaceID].WorkingSetSize;
@@ -1697,6 +1774,7 @@ void FVirtualTextureSystem::GatherRequestsTask(const FGatherRequestsParameters& 
 
 			const uint32 ProducerMipBias = AllocatedVT->GetUniqueProducerMipBias(ProducerIndex);
 			const uint32 ProducerMaxLevel = Producer->GetMaxLevel();
+			const EVTProducerPriority ProducerPriority = Producer->GetDescription().Priority;
 
 			// here vLevel is clamped against ProducerMipBias, as ProducerMipBias represents the most detailed level of this producer, relative to the allocated VT
 			// used to rescale vAddress to the correct tile within the given mip level
@@ -1835,22 +1913,28 @@ void FVirtualTextureSystem::GatherRequestsTask(const FGatherRequestsParameters& 
 						}
 					}
 
-					const bool bStreamingRequest = Producer->GetVirtualTexture()->IsPageStreamed(PrefetchLocal_vLevel, PrefetchLocal_vAddress);
-					const uint16 LoadRequestIndex = RequestList->AddLoadRequest(FVirtualTextureLocalTile(ProducerHandle, PrefetchLocal_vAddress, PrefetchLocal_vLevel), ProducerPhysicalGroupMaskToPrefetch, PageCount, bStreamingRequest);
-					if (LoadRequestIndex != 0xffff)
+					if (Parameters.bEnableLoadRequests)
 					{
-						const uint32 PrefetchMapping_vLevel = PrefetchLocal_vLevel + ProducerMipBias;
-						ensure(PrefetchMapping_vLevel <= MaxLevel);
-						const uint32 Prefetch_vAddress = vAddress & (0xffffffff << (PrefetchMapping_vLevel * vDimensions));
-						for (uint32 LoadLayerIndex = 0u; LoadLayerIndex < NumPageTableLayersToLoad; ++LoadLayerIndex)
+						const bool bStreamingRequest = Producer->GetVirtualTexture()->IsPageStreamed(PrefetchLocal_vLevel, PrefetchLocal_vAddress);
+						const FVirtualTextureLocalTile Tile(ProducerHandle, PrefetchLocal_vAddress, PrefetchLocal_vLevel);
+						const uint16 LoadRequestIndex = RequestList->AddLoadRequest(
+							FVirtualTextureLocalTileRequest(Tile, ProducerPriority, EVTInvalidatePriority::Normal),
+							ProducerPhysicalGroupMaskToPrefetch, PageCount, bStreamingRequest);
+						if (LoadRequestIndex != 0xffff)
 						{
-							const uint32 LayerIndex = PageTableLayersToLoad[LoadLayerIndex];
-							if (AllocatedVT->GetProducerIndexForPageTableLayer(LayerIndex) == ProducerIndex)
+							const uint32 PrefetchMapping_vLevel = PrefetchLocal_vLevel + ProducerMipBias;
+							ensure(PrefetchMapping_vLevel <= MaxLevel);
+							const uint32 Prefetch_vAddress = vAddress & (0xffffffff << (PrefetchMapping_vLevel * vDimensions));
+							for (uint32 LoadLayerIndex = 0u; LoadLayerIndex < NumPageTableLayersToLoad; ++LoadLayerIndex)
 							{
-								const uint32 ProducerPhysicalGroupIndex = AllocatedVT->GetProducerPhysicalGroupIndexForPageTableLayer(LayerIndex);
-								if (ProducerPhysicalGroupMaskToPrefetch & (1u << ProducerPhysicalGroupIndex))
+								const uint32 LayerIndex = PageTableLayersToLoad[LoadLayerIndex];
+								if (AllocatedVT->GetProducerIndexForPageTableLayer(LayerIndex) == ProducerIndex)
 								{
-									RequestList->AddMappingRequest(LoadRequestIndex, ProducerPhysicalGroupIndex, ID, LayerIndex, MaxLevel, Prefetch_vAddress, PrefetchMapping_vLevel, PrefetchMapping_vLevel);
+									const uint32 ProducerPhysicalGroupIndex = AllocatedVT->GetProducerPhysicalGroupIndexForPageTableLayer(LayerIndex);
+									if (ProducerPhysicalGroupMaskToPrefetch & (1u << ProducerPhysicalGroupIndex))
+									{
+										RequestList->AddMappingRequest(LoadRequestIndex, ProducerPhysicalGroupIndex, ID, LayerIndex, MaxLevel, Prefetch_vAddress, PrefetchMapping_vLevel, PrefetchMapping_vLevel);
+									}
 								}
 							}
 						}
@@ -1858,10 +1942,13 @@ void FVirtualTextureSystem::GatherRequestsTask(const FGatherRequestsParameters& 
 				}
 			}
 
-			if (GroupMaskToLoad != 0u)
+			if (GroupMaskToLoad != 0u && Parameters.bEnableLoadRequests)
 			{
 				const bool bStreamingRequest = Producer->GetVirtualTexture()->IsPageStreamed(Local_vLevel, Local_vAddress);
-				const uint16 LoadRequestIndex = RequestList->AddLoadRequest(FVirtualTextureLocalTile(ProducerHandle, Local_vAddress, Local_vLevel), GroupMaskToLoad, PageCount, bStreamingRequest);
+				const FVirtualTextureLocalTile Tile(ProducerHandle, Local_vAddress, Local_vLevel);
+				const uint16 LoadRequestIndex = RequestList->AddLoadRequest(
+					FVirtualTextureLocalTileRequest(Tile, ProducerPriority, EVTInvalidatePriority::Normal),
+					GroupMaskToLoad, PageCount, bStreamingRequest);
 				if (LoadRequestIndex != 0xffff)
 				{
 					for (uint32 LoadLayerIndex = 0u; LoadLayerIndex < NumPageTableLayersToLoad; ++LoadLayerIndex)
@@ -1921,7 +2008,7 @@ void FVirtualTextureSystem::GetContinuousUpdatesToProduce(FUniqueRequestList con
 	{
 		for (int32 i = 0; i < NumContinuousUpdateRequests; ++i)
 		{
-			ContinuousUpdateTilesToProduce.Add(RequestList->GetContinuousUpdateRequest(i));
+			AddOrMergeTileRequest(RequestList->GetContinuousUpdateRequest(i), ContinuousUpdateTilesToProduce);
 		}
 	}
 	else
@@ -1934,7 +2021,7 @@ void FVirtualTextureSystem::GetContinuousUpdatesToProduce(FUniqueRequestList con
 			// Note it's possible that we add a duplicate value to the TSet here, and so MappedTilesToProduce doesn't grow.
 			// But ending up with fewer continuous updates then the maximum is OK.
 			int32 RandomIndex = FMath::Rand() % NumContinuousUpdateRequests;
-			ContinuousUpdateTilesToProduce.Add(RequestList->GetContinuousUpdateRequest(RandomIndex));
+			AddOrMergeTileRequest(RequestList->GetContinuousUpdateRequest(RandomIndex), ContinuousUpdateTilesToProduce);
 			NumContinuousUpdates++;
 		}
 	}
@@ -1976,8 +2063,9 @@ void FVirtualTextureSystem::GrowPhysicalPools() const
 			// Increase pool by 1 tile or 4MB, whichever is greater.
 			const int32 TileCount = PhysicalSpace->GetSizeInTiles();
 			const int32 TileSizeInBytes = PhysicalSpace->GetTileSizeInBytes();
-			const int32 CurrentSizeInBytes = TileCount * TileCount * TileSizeInBytes;
-			const int32 NextSizeInBytes = (TileCount + 1) * (TileCount + 1) * TileSizeInBytes;
+			const int32 PhysicalPoolCount = PhysicalSpace->GetDescriptionExt().PoolCount;
+			const int32 CurrentSizeInBytes = TileCount * TileCount * TileSizeInBytes * PhysicalPoolCount;
+			const int32 NextSizeInBytes = (TileCount + 1) * (TileCount + 1) * TileSizeInBytes * PhysicalPoolCount;
 			const int32 MinIncreaseInBytes = 4 * 1024 * 1024;
 			const int32 ClampedNextSizeInBytes = FMath::Max(NextSizeInBytes, CurrentSizeInBytes + MinIncreaseInBytes);
 			Config.SizeInMegabyte = FMath::DivideAndRoundUp(ClampedNextSizeInBytes, 1024 * 1024);
@@ -1990,20 +2078,76 @@ void FVirtualTextureSystem::GrowPhysicalPools() const
 	}
 }
 
-int32 FVirtualTextureSystem::SubmitRequestsFromLocalTileList(FRHICommandList& RHICmdList, TArray<FVirtualTextureLocalTile>& OutDeferredTiles, const TSet<FVirtualTextureLocalTile>& LocalTileList, EVTProducePageFlags Flags, ERHIFeatureLevel::Type FeatureLevel, uint32 MaxRequestsToProduce)
+TArrayView<FVTLocalTilePriorityAndIndex> FVirtualTextureSystem::SortLocalTileRequests(FConcurrentLinearBulkObjectAllocator& Allocator, const TConstArrayView<FVirtualTextureLocalTileRequest>& InLocalTileRequests)
 {
+	TArrayView<FVTLocalTilePriorityAndIndex> Result;
+	if (InLocalTileRequests.IsEmpty())
+	{
+		return Result;
+	}
+
+	const bool bSortByPriority = CVarVTSortTileRequestsByPriority.GetValueOnRenderThread() != 0;
+	FVTLocalTilePriorityAndIndex* SortedKeys = Allocator.CreateArray<FVTLocalTilePriorityAndIndex>(InLocalTileRequests.Num());
+	const uint16 NumTiles = IntCastChecked<uint16>(InLocalTileRequests.Num());
+	FVirtualTextureProducerHandle CurrentProducerHandle;
+	FVirtualTextureProducer const* CurrentProducer = nullptr;
+	int32 CurrentKeyIndex = 0;
+	for (uint16 TileIndex = 0; TileIndex < NumTiles; ++TileIndex)
+	{
+		const FVirtualTextureLocalTileRequest& TileRequest = InLocalTileRequests[TileIndex];
+		const FVirtualTextureLocalTile Tile = TileRequest.GetTile();
+		const FVirtualTextureProducerHandle ProducerHandle = Tile.GetProducerHandle();
+		// No need to fetch the producer if we share the same handle as the last tile (which is very likely to happen because we sort by producer): 
+		if (CurrentProducerHandle.IsNull() || (ProducerHandle != CurrentProducerHandle))
+		{
+			CurrentProducerHandle = ProducerHandle;
+			CurrentProducer = Producers.FindProducer(ProducerHandle);
+		}
+
+		// If we didn't process the tile last frame and deferred processing and if the producer got removed in the meantime we end up with a nullptr producer (just throw away all the requests from this one)
+		if (CurrentProducer != nullptr)
+		{
+			SortedKeys[CurrentKeyIndex++] = FVTLocalTilePriorityAndIndex(
+				TileIndex, 
+				bSortByPriority ? TileRequest.GetProducerPriority() : static_cast<EVTProducerPriority>(0),
+				bSortByPriority ? TileRequest.GetInvalidatePriority() : static_cast<EVTInvalidatePriority>(0),
+				/*InMipLevel = */Tile.Local_vLevel);
+		}
+	}
+
+	if (CurrentKeyIndex > 0)
+	{
+		Result = MakeArrayView(SortedKeys, CurrentKeyIndex);
+
+		if (bSortByPriority)
+		{
+			// Sort by decreasing priority : 
+			Algo::Sort(Result);
+		}
+	}
+	return Result;
+}
+
+int32 FVirtualTextureSystem::SubmitRequestsFromLocalTileRequests(FConcurrentLinearBulkObjectAllocator& Allocator, FRHICommandList& RHICmdList, TSet<FVirtualTextureLocalTileRequest>& OutDeferredTileRequests, const TSet<FVirtualTextureLocalTileRequest>& LocalTileRequests, EVTProducePageFlags Flags, ERHIFeatureLevel::Type FeatureLevel, uint32 MaxRequestsToProduce)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::SubmitRequestsFromLocalTileList);
 	LLM_SCOPE(ELLMTag::VirtualTextureSystem);
 
 	uint32 NumPagesProduced = 0;
-	for (const FVirtualTextureLocalTile& Tile : LocalTileList)
+
+	const TArray<FVirtualTextureLocalTileRequest> LocalTileRequestsArray = LocalTileRequests.Array();
+	TArrayView<FVTLocalTilePriorityAndIndex> SortedKeys = SortLocalTileRequests(Allocator, LocalTileRequestsArray);
+	FVirtualTextureProducerHandle CurrentProducerHandle;
+	FVirtualTextureProducer const* CurrentProducer = nullptr;
+	for (const FVTLocalTilePriorityAndIndex& SortedTileKeyIndex : SortedKeys)
 	{
+		const FVirtualTextureLocalTileRequest& TileRequest = LocalTileRequestsArray[SortedTileKeyIndex.Index];
+		const FVirtualTextureLocalTile Tile = TileRequest.GetTile();
 		const FVirtualTextureProducerHandle ProducerHandle = Tile.GetProducerHandle();
-		FVirtualTextureProducer const* Producer = Producers.FindProducer(ProducerHandle);
-		if (Producer == nullptr)
+		// No need to fetch the producer if we share the same handle as the last tile (which is very likely to happen because we sort by producer): 
+		if (CurrentProducerHandle.IsNull() || (ProducerHandle != CurrentProducerHandle))
 		{
-			// If we didn't process the tile last frame and deferred processing and if the producer got removed in the meantime we end up here.
-			// Just throw away the request.
-			continue;
+			CurrentProducer = Producers.FindProducer(ProducerHandle);
 		}
 
 		// Fill targets for each layer
@@ -2011,20 +2155,19 @@ int32 FVirtualTextureSystem::SubmitRequestsFromLocalTileList(FRHICommandList& RH
 		// If the phys layer is mapped then we get the textures it owns and map them into the producer local slots and set the flags
 		uint32 LayerMask = 0;
 		FVTProduceTargetLayer ProduceTarget[VIRTUALTEXTURE_SPACE_MAXLAYERS];
-		for (uint32 ProducerPhysicalGroupIndex = 0u; ProducerPhysicalGroupIndex < Producer->GetNumPhysicalGroups(); ++ProducerPhysicalGroupIndex)
+		for (uint32 ProducerPhysicalGroupIndex = 0u; ProducerPhysicalGroupIndex < CurrentProducer->GetNumPhysicalGroups(); ++ProducerPhysicalGroupIndex)
 		{
-			FVirtualTexturePhysicalSpace* RESTRICT PhysicalSpace = Producer->GetPhysicalSpaceForPhysicalGroup(ProducerPhysicalGroupIndex);
+			FVirtualTexturePhysicalSpace* RESTRICT PhysicalSpace = CurrentProducer->GetPhysicalSpaceForPhysicalGroup(ProducerPhysicalGroupIndex);
 			FTexturePagePool& RESTRICT PagePool = PhysicalSpace->GetPagePool();
 			const uint32 pAddress = PagePool.FindPageAddress(ProducerHandle, ProducerPhysicalGroupIndex, Tile.Local_vAddress, Tile.Local_vLevel);
 			if (pAddress != ~0u)
 			{
 				int32 PhysicalLocalTextureIndex = 0;
-				for (uint32 ProducerLayerIndex = 0u; ProducerLayerIndex < Producer->GetNumTextureLayers(); ++ProducerLayerIndex)
+				for (uint32 ProducerLayerIndex = 0u; ProducerLayerIndex < CurrentProducer->GetNumTextureLayers(); ++ProducerLayerIndex)
 				{
-					if (Producer->GetPhysicalGroupIndexForTextureLayer(ProducerLayerIndex) == ProducerPhysicalGroupIndex)
+					if (CurrentProducer->GetPhysicalGroupIndexForTextureLayer(ProducerLayerIndex) == ProducerPhysicalGroupIndex)
 					{
-						ProduceTarget[ProducerLayerIndex].TextureRHI = PhysicalSpace->GetPhysicalTexture(PhysicalLocalTextureIndex);
-						ProduceTarget[ProducerLayerIndex].PooledRenderTarget = PhysicalSpace->GetPhysicalTexturePooledRenderTarget(PhysicalLocalTextureIndex);
+						ProduceTarget[ProducerLayerIndex].PooledRenderTarget = PhysicalSpace->GetPhysicalTexture(PhysicalLocalTextureIndex);
 						ProduceTarget[ProducerLayerIndex].pPageLocation = PhysicalSpace->GetPhysicalLocation(pAddress);
 						LayerMask |= 1 << ProducerLayerIndex;
 						PhysicalLocalTextureIndex++;
@@ -2042,21 +2185,21 @@ int32 FVirtualTextureSystem::SubmitRequestsFromLocalTileList(FRHICommandList& RH
 		if (MaxRequestsToProduce > 0 && NumPagesProduced >= MaxRequestsToProduce)
 		{
 			// Keep the request for the next frame?
-			OutDeferredTiles.Add(Tile);
+			AddOrMergeTileRequest(TileRequest, OutDeferredTileRequests);
 			continue;
 		}
 
-		FVTRequestPageResult RequestPageResult = Producer->GetVirtualTexture()->RequestPageData(
+		FVTRequestPageResult RequestPageResult = CurrentProducer->GetVirtualTexture()->RequestPageData(
 			RHICmdList, ProducerHandle, LayerMask, Tile.Local_vLevel, Tile.Local_vAddress, EVTRequestPagePriority::High);
 
 		if (RequestPageResult.Status != EVTRequestPageStatus::Available)
 		{
 			// Keep the request for the next frame?
-			OutDeferredTiles.Add(Tile);
+			AddOrMergeTileRequest(TileRequest, OutDeferredTileRequests);
 			continue;
 		}
 
-		IVirtualTextureFinalizer* VTFinalizer = Producer->GetVirtualTexture()->ProducePageData(
+		IVirtualTextureFinalizer* VTFinalizer = CurrentProducer->GetVirtualTexture()->ProducePageData(
 			RHICmdList, FeatureLevel,
 			Flags,
 			ProducerHandle, LayerMask, Tile.Local_vLevel, Tile.Local_vAddress,
@@ -2081,6 +2224,7 @@ void FVirtualTextureSystem::SubmitThrottledRequests(FRHICommandList& RHICmdList,
 	const ERHIFeatureLevel::Type  FeatureLevel      = Updater->FeatureLevel;
 	FConcurrentLinearBulkObjectAllocator& Allocator = Updater->Allocator;
 	FUniqueRequestList* MergedRequestList           = Updater->MergedRequestList;
+	const bool bSortByPriority = CVarVTSortTileRequestsByPriority.GetValueOnRenderThread() != 0;
 
 	if (MergedRequestList->GetNumAdaptiveAllocationRequests() > 0)
 	{
@@ -2092,13 +2236,13 @@ void FVirtualTextureSystem::SubmitThrottledRequests(FRHICommandList& RHICmdList,
 	if (UpdatePhase == EUpdatePhase::Begin)
 	{
 		// Only take runtime generated page budget into account since we expect that only runtime generated pages should have been dirtied.
-		const int32 NumPagesProduced = SubmitRequestsFromLocalTileList(RHICmdList, TransientCollectedPages, MappedTilesToProduce, EVTProducePageFlags::None, FeatureLevel, Updater->PageUploadBudgetRVT);
+		int32 NumPagesProduced = SubmitRequestsFromLocalTileRequests(Allocator, RHICmdList, TransientCollectedTilesToProduce, MappedTilesToProduce, EVTProducePageFlags::None, FeatureLevel, Updater->PageUploadBudgetRVT);
 		Updater->PageUploadBudgetRVT = FMath::Max(Updater->PageUploadBudgetRVT - NumPagesProduced, 0);
 
 		INC_DWORD_STAT_BY(STAT_NumMappedPageUpdate, MappedTilesToProduce.Num());
 		MappedTilesToProduce.Reset();
-		MappedTilesToProduce.Append(TransientCollectedPages);
-		TransientCollectedPages.Reset();
+		MappedTilesToProduce.Append(TransientCollectedTilesToProduce);
+		TransientCollectedTilesToProduce.Reset();
 	}
 
 	{
@@ -2111,7 +2255,7 @@ void FVirtualTextureSystem::SubmitThrottledRequests(FRHICommandList& RHICmdList,
 		// SVT budget of 0 is a special value that enables the old behavior where all pages are limited by a single budget.
 		const bool bUseCombinedLimit = Settings.MaxSVTPageUploads == 0;
 		
-		MergedRequestList->SortRequests(Producers, Allocator, Updater->PageUploadBudgetRVT, Updater->PageUploadBudgetSVT, bUseCombinedLimit);
+		MergedRequestList->SortRequests(Producers, Allocator, Updater->PageUploadBudgetRVT, Updater->PageUploadBudgetSVT, bUseCombinedLimit, bSortByPriority);
 		
 		// Subtract sorted request count from the remaining budgets.
 		const int32 NumRequestsRVT = (int32)MergedRequestList->GetNumNonStreamingLoadRequests();
@@ -2127,12 +2271,12 @@ void FVirtualTextureSystem::SubmitThrottledRequests(FRHICommandList& RHICmdList,
 		// Don't take streaming page budget into account since they async load and likely won't be produced this frame.
 		// Also we expect only runtime generated pages to need continous updates (since continuous updates are there to handle stale pages coming from rendering before ready etc).
 		GetContinuousUpdatesToProduce(MergedRequestList, Updater->PageUploadBudgetRVT, Settings.MaxContinuousUpdates);
-		const int32 NumPagesProduced = SubmitRequestsFromLocalTileList(RHICmdList, TransientCollectedPages, ContinuousUpdateTilesToProduce, EVTProducePageFlags::ContinuousUpdate, FeatureLevel, 0);
+		int32 NumPagesProduced = SubmitRequestsFromLocalTileRequests(Allocator, RHICmdList, TransientCollectedTilesToProduce, ContinuousUpdateTilesToProduce, EVTProducePageFlags::ContinuousUpdate, FeatureLevel, 0);
 		Updater->PageUploadBudgetRVT = FMath::Max(Updater->PageUploadBudgetRVT - NumPagesProduced, 0);
 
 		INC_DWORD_STAT_BY(STAT_NumContinuousPageUpdate, ContinuousUpdateTilesToProduce.Num());
 		ContinuousUpdateTilesToProduce.Reset();
-		TransientCollectedPages.Reset();
+		TransientCollectedTilesToProduce.Reset();
 	}
 
 	// Submit the merged, sorted and throttled page load requests.
@@ -2178,7 +2322,7 @@ void FVirtualTextureSystem::SubmitRequests(FRHICommandList& RHICmdList, ERHIFeat
 		{
 			const bool bLockTile = RequestList->IsLocked(RequestIndex);
 			const bool bForceProduceTile = !bAsync || (bLockTile && bSyncProduceLockedTiles);
-			const FVirtualTextureLocalTile TileToLoad = RequestList->GetLoadRequest(RequestIndex);
+			const FVirtualTextureLocalTile TileToLoad = RequestList->GetLoadRequest(RequestIndex).GetTile();
 			const FVirtualTextureProducerHandle ProducerHandle = TileToLoad.GetProducerHandle();
 			const FVirtualTextureProducer& Producer = Producers.GetProducer(ProducerHandle);
 
@@ -2244,10 +2388,8 @@ void FVirtualTextureSystem::SubmitRequests(FRHICommandList& RHICmdList, ERHIFeat
 							{
 								if (Producer.GetPhysicalGroupIndexForTextureLayer(ProducerLayerIndex) == ProducerPhysicalGroupIndex)
 								{
-									ProduceTarget[ProducerLayerIndex].TextureRHI = PhysicalSpace->GetPhysicalTexture(PhysicalLocalTextureIndex);
-									ProduceTarget[ProducerLayerIndex].PooledRenderTarget = PhysicalSpace->GetPhysicalTexturePooledRenderTarget(PhysicalLocalTextureIndex);
+									ProduceTarget[ProducerLayerIndex].PooledRenderTarget = PhysicalSpace->GetPhysicalTexture(PhysicalLocalTextureIndex);
 									ProduceTarget[ProducerLayerIndex].pPageLocation = PhysicalSpace->GetPhysicalLocation(pAddress);
-									
 									PhysicalLocalTextureIndex++;
 
 									Allocate_pAddress[ProducerPhysicalGroupIndex] = pAddress;
@@ -2292,8 +2434,7 @@ void FVirtualTextureSystem::SubmitRequests(FRHICommandList& RHICmdList, ERHIFeat
 							{
 								if (Producer.GetPhysicalGroupIndexForTextureLayer(ProducerLayerIndex) == ProducerPhysicalGroupIndex)
 								{
-									ProduceTarget[ProducerLayerIndex].TextureRHI = PhysicalSpace->GetPhysicalTexture(PhysicalLocalTextureIndex);
-									ProduceTarget[ProducerLayerIndex].PooledRenderTarget = PhysicalSpace->GetPhysicalTexturePooledRenderTarget(PhysicalLocalTextureIndex);
+									ProduceTarget[ProducerLayerIndex].PooledRenderTarget = PhysicalSpace->GetPhysicalTexture(PhysicalLocalTextureIndex);
 									ProduceTarget[ProducerLayerIndex].pPageLocation = PhysicalSpace->GetPhysicalLocation(pAddress);
 									PhysicalLocalTextureIndex++;
 								}
@@ -2403,7 +2544,7 @@ void FVirtualTextureSystem::SubmitRequests(FRHICommandList& RHICmdList, ERHIFeat
 			const uint32 pAddress = RequestPhysicalAddress[MappingRequest.LoadRequestIndex * VIRTUALTEXTURE_SPACE_MAXLAYERS + MappingRequest.ProducerPhysicalGroupIndex];
 			if (pAddress != ~0u)
 			{
-				const FVirtualTextureLocalTile& TileToLoad = RequestList->GetLoadRequest(MappingRequest.LoadRequestIndex);
+				const FVirtualTextureLocalTile TileToLoad = RequestList->GetLoadRequest(MappingRequest.LoadRequestIndex).GetTile();
 				const FVirtualTextureProducerHandle ProducerHandle = TileToLoad.GetProducerHandle();
 				FVirtualTextureProducer& Producer = Producers.GetProducer(ProducerHandle);
 				FVirtualTexturePhysicalSpace* PhysicalSpace = Producer.GetPhysicalSpaceForPhysicalGroup(MappingRequest.ProducerPhysicalGroupIndex);
@@ -2439,29 +2580,48 @@ void FVirtualTextureSystem::SubmitRequests(FRHICommandList& RHICmdList, ERHIFeat
 	}
 }
 
-void FVirtualTextureSystem::FinalizeRequests(FRDGBuilder& GraphBuilder)
+void FVirtualTextureSystem::FinalizeRequests(FRDGBuilder& GraphBuilder, ISceneRenderer* SceneRenderer)
 {
+	RDG_CSV_STAT_EXCLUSIVE_SCOPE(GraphBuilder, VirtualTextureSystem_Update);
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::FinalizeRequests);
 
+	FRDGExternalAccessQueue ExternalAccessQueue;
+
 	// Finalize requests
+	if (Finalizers.Num())
 	{
 		SCOPE_CYCLE_COUNTER(STAT_ProcessRequests_Finalize);
-		RDG_EVENT_SCOPE(GraphBuilder, "VirtualTextureFinalizeRequests");
+		RDG_EVENT_SCOPE_STAT(GraphBuilder, VirtualTexture, "VirtualTextureFinalizeRequests");
+		RDG_GPU_STAT_SCOPE(GraphBuilder, VirtualTexture);
 		TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::Finalize);
-		
+
+		for (IVirtualTextureFinalizer* VTFinalizer : Finalizers)
+		{
+			VTFinalizer->RenderFinalize(GraphBuilder, SceneRenderer);
+		}
+
 		for (IVirtualTextureFinalizer* VTFinalizer : Finalizers)
 		{
 			VTFinalizer->Finalize(GraphBuilder);
 		}
+		
 		Finalizers.Reset();
-	}
 
-	FRDGExternalAccessQueue ExternalAccessQueue;
+		// Transition any touched physical textures
+		for (FVirtualTexturePhysicalSpace* PhysicalSpace : PhysicalSpaces)
+		{
+			if (PhysicalSpace != nullptr)
+			{
+				PhysicalSpace->FinalizeTextures(GraphBuilder, ExternalAccessQueue);
+			}
+		}
+	}
 
 	// Update page tables
 	{
 		SCOPE_CYCLE_COUNTER(STAT_PageTableUpdates);
-		RDG_EVENT_SCOPE(GraphBuilder, "VirtualTexturePageTableUpdates");
+		RDG_EVENT_SCOPE_STAT(GraphBuilder, VirtualTexture, "VirtualTexturePageTableUpdates");
+		RDG_GPU_STAT_SCOPE(GraphBuilder, VirtualTexture);
 		TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::ApplyUpdates);
 
 		for (uint32 ID = 0; ID < MaxSpaces; ID++)
@@ -2473,15 +2633,9 @@ void FVirtualTextureSystem::FinalizeRequests(FRDGBuilder& GraphBuilder)
 		}
 	}
 
-	for (FVirtualTexturePhysicalSpace* PhysicalSpace : PhysicalSpaces)
-	{
-		if (PhysicalSpace != nullptr)
-		{
-			PhysicalSpace->FinalizeTextures(GraphBuilder, ExternalAccessQueue);
-		}
-	}
-
 	ExternalAccessQueue.Submit(GraphBuilder);
+
+	Producers.NotifyRequestsCompleted();
 
 	Frame++;
 }
@@ -2595,7 +2749,7 @@ void FVirtualTextureSystem::GatherFeedbackRequests(FConcurrentLinearBulkObjectAl
 			// todo: We can split this into concurrent tasks. 
 			FAddRequestedTilesParameters Parameters;
 			Parameters.System = this;
-			Parameters.LevelBias = FMath::FloorToInt(CVarVTPlaybackMipBias.GetValueOnRenderThread() + GetGlobalMipBias() + 0.5f);
+			Parameters.LevelBias = FMath::FloorToInt(CVarVTPlaybackMipBias.GetValueOnRenderThread() + UTexture2D::GetGlobalMipMapLODBias() + 0.5f);
 			Parameters.RequestBuffer = PageRequestPlaybackBuffer.GetData();
 			Parameters.NumRequests = PageRequestPlaybackBuffer.Num();
 			Parameters.UniquePageList = Allocator.Create<FUniquePageList>();
@@ -2644,7 +2798,9 @@ void FVirtualTextureSystem::GatherLockedTileRequests(FUniqueRequestList* MergedR
 			if (ProducerLayerMaskToLoad != 0u)
 			{
 				const bool bStreamingRequest = Producer->GetVirtualTexture()->IsPageStreamed(Tile.Local_vLevel, Tile.Local_vAddress);
-				const uint16 LoadRequestIndex = MergedRequestList->LockLoadRequest(FVirtualTextureLocalTile(Tile.GetProducerHandle(), Tile.Local_vAddress, Tile.Local_vLevel), ProducerLayerMaskToLoad, bStreamingRequest);
+				EVTProducerPriority ProducerPriority = Producer->GetDescription().Priority;
+				FVirtualTextureLocalTileRequest TileRequest(Tile, ProducerPriority, EVTInvalidatePriority::Normal);
+				const uint16 LoadRequestIndex = MergedRequestList->LockLoadRequest(TileRequest, ProducerLayerMaskToLoad, bStreamingRequest);
 				if (LoadRequestIndex == 0xffff)
 				{
 					// Overflowed the request list...try to lock the tile again next frame
@@ -2681,6 +2837,15 @@ void FVirtualTextureSystem::GatherPackedTileRequests(FConcurrentLinearBulkObject
 
 void FVirtualTextureSystem::BeginUpdate(FRDGBuilder& GraphBuilder, FVirtualTextureUpdater* Updater)
 {
+	if (CVarVTWaitBeforeUpdate.GetValueOnRenderThread())
+	{
+		// Wait for SceneRenderBuilder deferred deletion.
+		// Otherwise scene renderer deletion may happen during virtual texture update.
+		// This can trigger material proxy deletion and calls to RemoveAllProducerDestroyedCallbacks().
+		// RemoveAllProducerDestroyedCallbacks() can't be called during a virtual texture update.
+		FSceneRenderBuilder::WaitForAsyncDeleteTask();
+	}
+
 	// Mark updating to true now that we are potentially launching async tasks.
 	bUpdating = true;
 
@@ -2693,6 +2858,10 @@ void FVirtualTextureSystem::BeginUpdate(FRDGBuilder& GraphBuilder, FVirtualTextu
 	Updater->AsyncTask = GraphBuilder.AddCommandListSetupTask([this, Updater, &Allocator = Updater->Allocator, Settings = Updater->Settings, FeedbackResult = Updater->FeedbackMapResult](FRHICommandList& RHICmdList)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::GatherAndSubmitRequests);
+
+		// This doesn't need to be synced with requests and can be updated at any point in the frame.
+		// Do it here so that it is off the render thread.
+		UpdateResidencyTracking();
 
 		Updater->MergedRequestList = Allocator.Create<FUniqueRequestList>(Allocator);
 		Updater->MergedRequestList->Initialize();
@@ -2717,14 +2886,19 @@ void FVirtualTextureSystem::CallPendingCallbacks()
 	Producers.CallPendingCallbacks();
 }
 
-TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, FScene* Scene, const FVirtualTextureUpdateSettings& Settings)
+TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, ISceneRenderer* SceneRenderer, const FVirtualTextureUpdateSettings& Settings)
 {
 	check(IsInRenderingThread());
 	check(!bUpdating);
-
 	checkf(Producers.HasPendingCallbacks() == false, TEXT("FVirtualTextureSystem::CallPendingCallbacks(), called in UpdateAllPrimitiveSceneInfos(), must run before FVirtualTextureSystem::BeginUpdate()"));
 
 	AllocateResources(GraphBuilder);
+
+	// Optional early out after AllocateResources().
+	if (!Settings.bEnablePageRequests)
+	{
+		return {};
+	}
 
 	RDG_CSV_STAT_EXCLUSIVE_SCOPE(GraphBuilder, VirtualTextureSystem_Update);
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureSystem::BeginUpdate);
@@ -2732,22 +2906,6 @@ TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilde
 
 	RDG_EVENT_SCOPE_STAT(GraphBuilder, VirtualTexture, "VirtualTextureBeginUpdate");
 	RDG_GPU_STAT_SCOPE(GraphBuilder, VirtualTexture);
-
-	if (!Settings.bEnablePageRequests)
-	{
-		FRDGExternalAccessQueue ExternalAccessQueue;
-
-		for (uint32 ID = 0; ID < MaxSpaces; ID++)
-		{
-			if (Spaces[ID])
-			{
-				Spaces[ID]->FinalizeTextures(GraphBuilder, ExternalAccessQueue);
-			}
-		}
-
-		ExternalAccessQueue.Submit(GraphBuilder);
-		return {};
-	}
 
 	// Update Adaptive VTs. This can trigger allocation/destruction of VTs and must happen before the flush below.
 	{
@@ -2774,7 +2932,14 @@ TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilde
 				if (CVarVTProduceLockedTilesOnFlush.GetValueOnRenderThread())
 				{
 					// Collect locked pages to be produced again
-					PhysicalSpace->GetPagePool().GetAllLockedPages(this, MappedTilesToProduce);
+					TSet<FVirtualTextureLocalTile> LockedTiles;
+					PhysicalSpace->GetPagePool().GetAllLockedPages(this, LockedTiles);
+					for (FVirtualTextureLocalTile LockedTile : LockedTiles)
+					{
+						// This is not really runtime-relevant (debug cache flush) so it's fine to re-produce the tile with normal priority again : 
+						AddOrMergeTileRequest(FVirtualTextureLocalTileRequest(LockedTile, EVTProducerPriority::Normal, EVTInvalidatePriority::Normal), MappedTilesToProduce);
+					}
+					
 				}
 				// Flush unlocked pages
 				PhysicalSpace->GetPagePool().EvictAllPages(this);
@@ -2790,10 +2955,12 @@ TUniquePtr<FVirtualTextureUpdater> FVirtualTextureSystem::BeginUpdate(FRDGBuilde
 	if (AllocatedVTs.Num() == 0)
 	{
 		MappedTilesToProduce.Reset();
+		ReleasePendingSpaces();
 		return {};
 	}
 
 	// Flush any dirty runtime virtual textures for the current scene
+	FScene* Scene = SceneRenderer != nullptr ? SceneRenderer->GetScene() : nullptr;
 	if (Scene != nullptr)
 	{
 		// Only flush if we know that there is GPU feedback available to refill the visible data this frame
@@ -2877,13 +3044,7 @@ void FVirtualTextureSystem::EndUpdate(FRDGBuilder& GraphBuilder, TUniquePtr<FVir
 		SubmitThrottledRequests(GraphBuilder.RHICmdList, Updater.Get(), EUpdatePhase::End);
 	}
 
-	FinalizeRequests(GraphBuilder);
-
-	Producers.NotifyRequestsCompleted();
-
-	UpdateResidencyTracking();
 	GrowPhysicalPools();
-
 
 #if !UE_BUILD_SHIPPING
 	UpdateCsvStats();
@@ -2894,15 +3055,17 @@ void FVirtualTextureSystem::EndUpdate(FRDGBuilder& GraphBuilder, TUniquePtr<FVir
 	TilesToLock = MoveTemp(TilesToLockForNextFrame);
 }
 
-void FVirtualTextureSystem::Update(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, FScene* Scene, const FVirtualTextureUpdateSettings& InSettings)
+void FVirtualTextureSystem::Update(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, ISceneRenderer* SceneRenderer, const FVirtualTextureUpdateSettings& InSettings)
 {
 	CallPendingCallbacks();
 
 	FVirtualTextureUpdateSettings Settings = InSettings;
 	Settings.EnableAsyncTasks(false);
 
-	TUniquePtr<FVirtualTextureUpdater> Updater = BeginUpdate(GraphBuilder, FeatureLevel, Scene, Settings);
+	TUniquePtr<FVirtualTextureUpdater> Updater = BeginUpdate(GraphBuilder, FeatureLevel, SceneRenderer, Settings);
 	EndUpdate(GraphBuilder, MoveTemp(Updater), FeatureLevel);
+
+	FinalizeRequests(GraphBuilder, SceneRenderer);
 }
 
 void FVirtualTextureSystem::ReleasePendingResources()
@@ -2913,17 +3076,21 @@ void FVirtualTextureSystem::ReleasePendingResources()
 	ReleasePendingSpaces();
 }
 
-float FVirtualTextureSystem::GetGlobalMipBias() const
+FVector4f FVirtualTextureSystem::GetGlobalMipBias() const
 {
-	float MaxResidencyMipMapBias = 0.f;
+	FVector4f MaxResidencyMipMapBias(EForceInit::ForceInitToZero);
 	for (int32 SpaceIndex = 0; SpaceIndex < PhysicalSpaces.Num(); ++SpaceIndex)
 	{
-		FVirtualTexturePhysicalSpace const* PhysicalSpace = PhysicalSpaces[SpaceIndex];
-		const float ResidencyMipMapBias = PhysicalSpace != nullptr ? PhysicalSpace->GetResidencyMipMapBias() : 0.f;
-		MaxResidencyMipMapBias = FMath::Max(MaxResidencyMipMapBias, ResidencyMipMapBias);
+		if (FVirtualTexturePhysicalSpace const* PhysicalSpace = PhysicalSpaces[SpaceIndex])
+		{
+			const float ResidencyMipMapBias = PhysicalSpace->GetResidencyMipMapBias();
+			const int32 GroupIndex = PhysicalSpace->GetDescriptionExt().ResidencyMipMapBiasGroup;
+			MaxResidencyMipMapBias[GroupIndex] = FMath::Max(MaxResidencyMipMapBias[GroupIndex], ResidencyMipMapBias);
+		}
 	}
 
-	return UTexture2D::GetGlobalMipMapLODBias() + MaxResidencyMipMapBias;
+	const float GlobalBias = UTexture2D::GetGlobalMipMapLODBias();
+	return MaxResidencyMipMapBias + FVector4f(GlobalBias, GlobalBias, GlobalBias, GlobalBias);
 }
 
 bool FVirtualTextureSystem::IsPendingRootPageMap(IAllocatedVirtualTexture* AllocatedVT) const
@@ -2948,10 +3115,11 @@ void FVirtualTextureSystem::GetOnScreenMessages(FCoreDelegates::FSeverityMessage
 		{
 			FString const& FormatString = PhysicalSpace->GetFormatString();
 			const float MipBias = PhysicalSpace->GetResidencyMipMapBias();
+			const int32 GroupIndex = PhysicalSpace->GetDescriptionExt().ResidencyMipMapBiasGroup;
 
 			OutMessages.Add(
 				FCoreDelegates::EOnScreenMessageSeverity::Warning,
-				FText::Format(LOCTEXT("VTOversubscribed", "VT Pool [{0}] is oversubscribed. Setting MipBias {1}"), FText::FromString(FormatString), FText::AsNumber(MipBias)));
+				FText::Format(LOCTEXT("VTOversubscribed", "VT Pool [{0}] is oversubscribed. Setting MipBias {1} on Group {2}"), FText::FromString(FormatString), FText::AsNumber(MipBias), FText::AsNumber(GroupIndex)));
 		}
 	}
 }

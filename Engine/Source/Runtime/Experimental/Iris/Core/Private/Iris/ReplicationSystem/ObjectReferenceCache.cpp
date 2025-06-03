@@ -51,6 +51,9 @@ namespace UE::Net::Private
 static bool bIrisAllowAsyncLoading = true;
 FAutoConsoleVariableRef CVarIrisAllowAsyncLoading(TEXT("net.iris.AllowAsyncLoading"), bIrisAllowAsyncLoading, TEXT("Flag to allow or disallow async loading when using iris replication. Note: net.allowAsyncLoading must also be enabled."), ECVF_Default);
 
+static bool bIrisEnableRemoveReferenceFallbackPath = true;
+FAutoConsoleVariableRef CVarIrisEnableRemoveReferenceFallbackPath(TEXT("net.iris.ObjectReferenceCache.EnableRemoveReferenceFallbackPath"), bIrisEnableRemoveReferenceFallbackPath, TEXT("Whether to enable the slow fallback path or not when ObjectReferenceCache::RemoveReference is passed a null pointer object."), ECVF_Default);
+
 FObjectReferenceCache::FPendingAsyncLoadRequest::FPendingAsyncLoadRequest(FNetRefHandle InNetRefHandle, double InRequestStartTime)
 : RequestStartTime(InRequestStartTime)
 {
@@ -222,6 +225,29 @@ FNetRefHandle FObjectReferenceCache::CreateObjectReferenceHandle(const UObject* 
 	return Ref.GetRefHandle();
 }
 
+FNetRefHandle FObjectReferenceCache::PreRegisterObjectReferenceHandle(const UObject* Object)
+{
+	if (IsAuthority())
+	{
+		FNetObjectReference Ref;
+		CreateObjectReferenceInternal(Object, Ref);
+		FCachedNetObjectReference* CachedRef = ReferenceHandleToCachedReference.Find(Ref.GetRefHandle());
+		if (CachedRef)
+		{
+			CachedRef->bIsPreRegistered = true;
+		}
+
+		return Ref.GetRefHandle();
+	}
+	else
+	{
+		UE_LOG_REFERENCECACHE(Error, TEXT("FObjectReferenceCache::PreRegisterObjectReferenceHandle attempted to create new handle for object %s but this is not the reference authority (it's a client)."), *GetFullNameSafe(Object));
+		ensureMsgf(false, TEXT("FObjectReferenceCache::PreRegisterObjectReferenceHandle attempted to create new handle without having reference authority."));
+	}
+
+	return FNetRefHandle::GetInvalid();
+}
+
 bool FObjectReferenceCache::CreateObjectReferenceInternal(const UObject* Object, FNetObjectReference& OutReference)
 {
 	if (!IsValid(Object))
@@ -293,7 +319,7 @@ bool FObjectReferenceCache::CreateObjectReferenceInternal(const UObject* Object,
 		const int32 ReplicationSystemPIEInstanceID = ReplicationSystem->GetPIEInstanceID();
 		const int32 ObjectPIEInstanceID = ObjectPackage->GetPIEInstanceID();
 
-		if (!ensureAlwaysMsgf(ReplicationSystemPIEInstanceID == ObjectPIEInstanceID, TEXT("FObjectRefereceCache::CreateObjectReferenceInternal: Object %s is not supported since its PIE InstanceID: %d differs from the one of the NetDriver's world PIE InstanceID: %d, it will replicate as an invalid reference."), *GetPathNameSafe(Object), ObjectPIEInstanceID, ReplicationSystemPIEInstanceID))
+		if (!ensureMsgf(ReplicationSystemPIEInstanceID == ObjectPIEInstanceID, TEXT("FObjectRefereceCache::CreateObjectReferenceInternal: Object %s is not supported since its PIE InstanceID: %d differs from the one of the NetDriver's world PIE InstanceID: %d, it will replicate as an invalid reference."), *GetPathNameSafe(Object), ObjectPIEInstanceID, ReplicationSystemPIEInstanceID))
 		{
 			// Don't replicate references to objects owned by other PIE instances.
 			return false;
@@ -519,6 +545,27 @@ void FObjectReferenceCache::AddRemoteReference(FNetRefHandle RefHandle, const UO
 	}
 }
 
+void FObjectReferenceCache::AddPreRegisteredReference(FNetRefHandle RefHandle, const UObject* Object)
+{
+	if (!IsAuthority())
+	{
+		// Promote to full handle
+		FNetRefHandle CompleteRefHandle = FNetRefHandleManager::MakeNetRefHandle(RefHandle.GetId(), ReplicationSystem->GetId());
+
+		AddRemoteReference(CompleteRefHandle, Object);
+
+		if (FCachedNetObjectReference* CacheObjectPtr = ReferenceHandleToCachedReference.Find(CompleteRefHandle))
+		{
+			CacheObjectPtr->bIsPreRegistered = true;
+		}
+	}
+	else
+	{
+		UE_LOG_REFERENCECACHE(Error, TEXT("FObjectReferenceCache::AddPreRegisteredReference attempted to associate handle %s with object %s on the reference authority (server)."), *RefHandle.ToString(), *GetFullNameSafe(Object));
+		ensureMsgf(false, TEXT("FObjectReferenceCache::AddPreRegisteredReference attempted to associate a handle with an object on the reference authority."));
+	}
+}
+
 void FObjectReferenceCache::RemoveReference(FNetRefHandle RefHandle, const UObject* Object)
 {
 	// Cleanup cached data for dynamic instance
@@ -538,7 +585,8 @@ void FObjectReferenceCache::RemoveReference(FNetRefHandle RefHandle, const UObje
 			}
 			else
 			{
-				ensureAlwaysMsgf(Object == CachedItemToRemove.ObjectKey, TEXT("ObjectReferenceCache::RemoveReference: %s, Object 0x%p doesn't match cached reference 0x%p."), *RefHandle.ToString(), Object, CachedItemToRemove.ObjectKey);
+				// RemoveReference can be called multiple times for the same NetRefHandle. The first call will clear out the object references.
+				ensureMsgf(CachedItemToRemove.ObjectKey == nullptr || Object == CachedItemToRemove.ObjectKey, TEXT("ObjectReferenceCache::RemoveReference: %s, Object 0x%p doesn't match cached reference 0x%p."), *RefHandle.ToString(), Object, CachedItemToRemove.ObjectKey);
 			}
 
 #if UE_NET_CLEANUP_REFERENCES_WITH_DYNAMIC_OUTER
@@ -566,14 +614,14 @@ void FObjectReferenceCache::RemoveReference(FNetRefHandle RefHandle, const UObje
 			// Remove if RelativePath is invalid
 			if (!CachedItemToRemove.RelativePath.IsValid())
 			{
-				UE_LOG_REFERENCECACHE(Verbose, TEXT("ObjectReferenceCache::RemoveReference: %s, Object: %s (0x%p). Destroying cache since Path is invalid (%s)"),
-					*RefHandle.ToString(), *GetNameSafe(Object), Object, *CachedItemToRemove.RelativePath.ToString());
+				UE_LOG_REFERENCECACHE(Verbose, TEXT("ObjectReferenceCache::RemoveReference: %s, Object: (0x%p). Destroying cache since Path is invalid (%s)"),
+					*RefHandle.ToString(), Object, *CachedItemToRemove.RelativePath.ToString());
 				It.RemoveCurrent();
 			}
 			else
 			{
-				// Clear out object reference since it will be invalid
-				UE_LOG_REFERENCECACHE(Verbose, TEXT("ObjectReferenceCache::RemoveReference: %s, Object: %s (0x%p). Clearing cache reference to (0x%p)"), *RefHandle.ToString(), *GetNameSafe(Object), Object, CachedItemToRemove.ObjectKey);
+				UE_LOG_REFERENCECACHE(Verbose, TEXT("ObjectReferenceCache::RemoveReference: %s, Object: (0x%p). Clearing cache reference to (0x%p)"),
+					*RefHandle.ToString(), Object, CachedItemToRemove.ObjectKey);
 				CachedItemToRemove.ObjectKey = nullptr;
 				CachedItemToRemove.Object.Reset();
 			}
@@ -588,8 +636,8 @@ void FObjectReferenceCache::RemoveReference(FNetRefHandle RefHandle, const UObje
 				const FNetRefHandle ExistingRefHandle = ObjectIt.Value();
 				if (ExistingRefHandle == RefHandle)
 				{
-					UE_LOG_REFERENCECACHE(Verbose, TEXT("ObjectReferenceCache::RemoveReference: %s removed from ObjectToNetReferenceHandle Object: %s (0x%p)."), 
-						*RefHandle.ToString(), *GetNameSafe(Object), Object);
+					UE_LOG_REFERENCECACHE(Verbose, TEXT("ObjectReferenceCache::RemoveReference: %s removed from ObjectToNetReferenceHandle Object: (0x%p)."), 
+						*RefHandle.ToString(), Object);
 					ObjectIt.RemoveCurrent();
 				}
 				else
@@ -606,7 +654,7 @@ void FObjectReferenceCache::RemoveReference(FNetRefHandle RefHandle, const UObje
 					*RefHandle.ToString(), *GetNameSafe(Object), Object);
 			}
 		}
-		else
+		else if (bIrisEnableRemoveReferenceFallbackPath)
 		{
 			bool bSuccesfullyRemoved = false;
 			for (auto RefHandleIt = ObjectToNetReferenceHandle.CreateIterator(); RefHandleIt; ++RefHandleIt)
@@ -615,7 +663,9 @@ void FObjectReferenceCache::RemoveReference(FNetRefHandle RefHandle, const UObje
 				{
 					RefHandleIt.RemoveCurrent();
 					bSuccesfullyRemoved = true;
-					UE_LOG_REFERENCECACHE(Verbose, TEXT("ObjectReferenceCache::RemoveReference: %s. Successfully removed RefHandle from ObjectToNetReferenceHandle."), *RefHandle.ToString());
+					// It's actually bad if we succesfully remove a reference in this horribly slow fallback path. It means it's still need it and we need to figure out how to get rid of it.
+					UE_LOG_REFERENCECACHE(Error, TEXT("ObjectReferenceCache::RemoveReference: %s. Removed RefHandle from ObjectToNetReferenceHandle."), *RefHandle.ToString());
+					ensureMsgf(false, TEXT("FObjectReferenceCache::RemoveReference %s: Slow fallback path for null instance is still needed. It needs further investigation."), *RefHandle.ToString());
 					break;
 				}
 			}
@@ -633,10 +683,25 @@ UObject* FObjectReferenceCache::GetObjectFromReferenceHandle(FNetRefHandle RefHa
 	return ResolvedObject;
 }
 
+UObject* FObjectReferenceCache::GetPreRegisteredObjectFromReferenceHandle(FNetRefHandle RefHandle)
+{
+	FCachedNetObjectReference* CachedObject = ReferenceHandleToCachedReference.Find(RefHandle);
+
+	UObject* ResolvedObject = (CachedObject && CachedObject->bIsPreRegistered) ? CachedObject->Object.Get() : nullptr;
+
+	return ResolvedObject;
+}
+
 bool FObjectReferenceCache::IsNetRefHandleBroken(FNetRefHandle RefHandle, bool bMustBeRegistered) const
 {
 	const FCachedNetObjectReference* CacheObjectPtr = ReferenceHandleToCachedReference.Find(RefHandle);	
 	return CacheObjectPtr ? CacheObjectPtr->bIsBroken : bMustBeRegistered;
+}
+
+bool FObjectReferenceCache::IsNetRefHandlePreRegistered(FNetRefHandle RefHandle) const
+{
+	const FCachedNetObjectReference* CacheObjectPtr = ReferenceHandleToCachedReference.Find(RefHandle);
+	return CacheObjectPtr ? CacheObjectPtr->bIsPreRegistered : false;
 }
 
 bool FObjectReferenceCache::IsNetRefHandlePending(FNetRefHandle NetRefHandle, const FPendingBatches& PendingBatches) const
@@ -1523,7 +1588,7 @@ void FObjectReferenceCache::ReadReference(FNetSerializationContext& Context, FNe
 	UE_NET_TRACE_SET_SCOPE_OBJECTID(ReferenceScope, NetRefHandle);
 
 	// The handle must exist in the cache or it must be a dynamic handle that will be explicitly registered
-	if (ensureAlwaysMsgf(NetRefHandle.IsDynamic() || ReferenceHandleToCachedReference.Find(NetRefHandle), TEXT("FObjectReferenceCache::ReadReference: Handle %s must already be known or be dynamic"), *NetRefHandle.ToString()))
+	if (ensureMsgf(NetRefHandle.IsDynamic() || ReferenceHandleToCachedReference.Find(NetRefHandle), TEXT("FObjectReferenceCache::ReadReference: Handle %s must already be known or be dynamic"), *NetRefHandle.ToString()))
 	{
 		UE_LOG_REFERENCECACHE(VeryVerbose, TEXT("ObjectReferenceCache::ReadReference Auth: %u %s"), IsAuthority() ? 1U : 0U, *NetRefHandle.ToString());
 		OutRef = FNetObjectReference(NetRefHandle);
@@ -1806,7 +1871,7 @@ void FObjectReferenceCache::GenerateFullPath_r(FNetRefHandle RefHandle, const FN
 	{
 		// Doh, this shouldn't be possible, but if this happens, we can't continue
 		// So warn, and return
-		FullPath += FString::Printf(TEXT("[%s]NOT_IN_CACHE" ), *RefHandle.ToString());
+		FullPath += FString::Printf(TEXT("[%s](NOT_IN_CACHE)" ), *RefHandle.ToString());
 		return;
 	}
 
@@ -1828,19 +1893,19 @@ void FObjectReferenceCache::GenerateFullPath_r(FNetRefHandle RefHandle, const FN
 		//	UE_LOG_REFERENCECACHE_WARNING(TEXT( "GenerateFullPath_r: Name mismatch! %s != %s" ), *CacheObject->PathName.ToString(), *CacheObject->Object->GetName() );
 		//}
 
-		FullPath += FString::Printf(TEXT("[%s]%s"), *RefHandle.ToString(), *CacheObject->Object->GetName());
+		FullPath += FString::Printf(TEXT("[%s](%s)"), *RefHandle.ToString(), *CacheObject->Object->GetName());
 	}
 	else
 	{
 		if (!CacheObject->RelativePath.IsValid())
 		{
 			// This can happen when a non stably named object is nullptr
-			FullPath += FString::Printf(TEXT("[%s]EMPTY" ), *RefHandle.ToString());
+			FullPath += FString::Printf(TEXT("[%s](EMPTY)" ), *RefHandle.ToString());
 		}
 		else
 		{
 			const TCHAR* ResolvedPath = StringTokenStore->ResolveRemoteToken(CacheObject->RelativePath, *ResolveContext.RemoteNetTokenStoreState);
-			FullPath += FString::Printf(TEXT("[%s]%s"), *RefHandle.ToString(), ResolvedPath);
+			FullPath += FString::Printf(TEXT("[%s](%s)"), *RefHandle.ToString(), ResolvedPath);
 		}
 	}
 }
@@ -1964,7 +2029,7 @@ void FObjectReferenceCache::AsyncPackageCallback(const FName& PackageName, UPack
 
 		// This won't be the exact amount of time that we spent loading the package, but should
 		// give us a close enough estimate (within a frame time).
-		const double LoadTime = (ReplicationSystem->GetElapsedTime() - PendingLoadRequest->RequestStartTime);
+		//const double LoadTime = (ReplicationSystem->GetElapsedTime() - PendingLoadRequest->RequestStartTime);
 		//if (GGuidCacheTrackAsyncLoadingGUIDThreshold > 0.f &&
 		//	LoadTime >= GGuidCacheTrackAsyncLoadingGUIDThreshold)
 		//{
@@ -2060,5 +2125,16 @@ void FObjectReferenceCache::RemoveTrackedQueuedBatchObjectReference(const FNetRe
 	}
 }
 
+const TCHAR* FObjectReferenceCache::GetObjectRelativePath(FNetRefHandle NetRefHandle) const
+{
+	if (const FCachedNetObjectReference* CacheObject = ReferenceHandleToCachedReference.Find(NetRefHandle))
+	{
+		const TCHAR* ResolvedToken = StringTokenStore->ResolveToken(CacheObject->RelativePath);
+		return ResolvedToken;
+	}
 
+	return nullptr;
 }
+
+
+} // end namespace UE::Net::Private

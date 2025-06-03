@@ -9,7 +9,12 @@
 
 #include "CounterWidget.generated.h"
 
-class IEditorDataStorageProvider;
+namespace UE::Editor::DataStorage
+{
+	class ICoreProvider;
+	class IUiProvider;
+} // namespace UE::Editor::DataStorage
+
 class SWindow;
 class UScriptStruct;
 
@@ -19,15 +24,15 @@ class TEDSUI_API UCounterWidgetFactory : public UEditorDataStorageFactory
 	GENERATED_BODY()
 
 public:
-	static FName WigetPurpose;
+	static UE::Editor::DataStorage::IUiProvider::FPurposeID LevelEditorWidgetPurpose;
 
 	UCounterWidgetFactory();
 	~UCounterWidgetFactory() override = default;
 
-	void RegisterQueries(IEditorDataStorageProvider& DataStorage) override;
-	void RegisterWidgetPurposes(IEditorDataStorageUiProvider& DataStorageUi) const override;
-	void RegisterWidgetConstructors(IEditorDataStorageProvider& DataStorage,
-		IEditorDataStorageUiProvider& DataStorageUi) const override;
+	void RegisterQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage) override;
+	void RegisterWidgetPurposes(UE::Editor::DataStorage::IUiProvider& DataStorageUi) const override;
+	void RegisterWidgetConstructors(UE::Editor::DataStorage::ICoreProvider& DataStorage,
+		UE::Editor::DataStorage::IUiProvider& DataStorageUi) const override;
 
 	static void EnableCounterWidgets();
 
@@ -61,7 +66,7 @@ public:
 
 protected:
 	TSharedPtr<SWidget> CreateWidget(const UE::Editor::DataStorage::FMetaDataView& Arguments) override;
-	bool SetColumns(IEditorDataStorageProvider* DataStorage, UE::Editor::DataStorage::RowHandle Row) override;
+	bool SetColumns(UE::Editor::DataStorage::ICoreProvider* DataStorage, UE::Editor::DataStorage::RowHandle Row) override;
 };
 
 USTRUCT(meta = (DisplayName = "Counter widget"))

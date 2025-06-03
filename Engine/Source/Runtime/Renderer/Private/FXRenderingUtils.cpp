@@ -7,6 +7,7 @@
 #include "Lumen/LumenScreenProbeGather.h"
 #include "MaterialShared.h"
 #include "PrimitiveSceneProxy.h"
+#include "RHIResourceUtils.h"
 #include "SceneInterface.h"
 #include "ScenePrivate.h"
 #include "SystemTextures.h"
@@ -169,15 +170,14 @@ public:
 		FRDGBufferDesc BufferDesc = FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), 1);
 		BufferDesc.Usage = BUF_Static | BUF_ShaderResource | BUF_ByteAddressBuffer;
 
-		FRHIResourceCreateInfo CreateInfo(TEXT("FDFDummyByteAddress"));
-		FBufferRHIRef RHIBuffer = RHICmdList.CreateStructuredBuffer(BufferDesc.BytesPerElement, BufferDesc.GetSize(), BufferDesc.Usage, CreateInfo);
-		{
-			void* Data = RHICmdList.LockBuffer(RHIBuffer, 0, BufferDesc.GetSize(), RLM_WriteOnly);
-			FMemory::Memset(Data, 0, BufferDesc.GetSize());
-			RHICmdList.UnlockBuffer(RHIBuffer);
-		}
+		const FRHIBufferCreateDesc BufferCreateDesc =
+			FRHIBufferCreateDesc::CreateStructured(TEXT("FDFDummyByteAddress"), BufferDesc.GetSize(), BufferDesc.BytesPerElement)
+			.AddUsage(BufferDesc.Usage)
+			.DetermineInitialState();
 
-		PooledBuffer = new FRDGPooledBuffer(RHICmdList, RHIBuffer, BufferDesc, BufferDesc.NumElements, CreateInfo.DebugName);
+		FBufferRHIRef RHIBuffer = UE::RHIResourceUtils::CreateBufferZeroed(RHICmdList, BufferCreateDesc);
+
+		PooledBuffer = new FRDGPooledBuffer(RHICmdList, RHIBuffer, BufferDesc, BufferDesc.NumElements, BufferCreateDesc.DebugName);
 	}
 
 	virtual void ReleaseRHI() override
@@ -280,16 +280,15 @@ FShaderBindingTableRHIRef UE::FXRenderingUtils::RayTracing::CreateShaderBindingT
 {
 	if (const FScene* Scene = InScene->GetRenderScene())
 	{
-		const FRayTracingScene& RayTracingScene = Scene->RayTracingScene;
-		return Scene->RayTracingSBT.AllocateRHI(RHICmdList, ERayTracingShaderBindingMode::RTPSO, ERayTracingHitGroupIndexingMode::Allow, RayTracingScene.NumMissShaderSlots, RayTracingScene.NumCallableShaderSlots, LocalBindingDataSize);
+		return Scene->RayTracingSBT.AllocateTransientRHI(RHICmdList, ERayTracingShaderBindingMode::RTPSO, ERayTracingHitGroupIndexingMode::Allow, LocalBindingDataSize);
 	}
 
 	return nullptr;
 }
 
-TConstArrayView<FRayTracingShaderBindingData> UE::FXRenderingUtils::RayTracing::GetDirtyRayTracingShaderBindings(const FSceneView& View)
+TConstArrayView<FRayTracingShaderBindingData> UE::FXRenderingUtils::RayTracing::GetVisibleRayTracingShaderBindings(const FSceneView& View)
 {
-	return static_cast<const FViewInfo&>(View).DirtyRayTracingShaderBindings;
+	return static_cast<const FViewInfo&>(View).VisibleRayTracingShaderBindings;
 }
 
 #endif // RHI_RAYTRACING

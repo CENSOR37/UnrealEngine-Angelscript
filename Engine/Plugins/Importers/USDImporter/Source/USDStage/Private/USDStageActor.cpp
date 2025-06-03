@@ -2,11 +2,15 @@
 
 #include "USDStageActor.h"
 
+#include "Objects/USDInfoCache.h"
+#include "Objects/USDPrimLinkCache.h"
+#include "Objects/USDSchemaTranslator.h"
 #include "UnrealUSDWrapper.h"
 #include "UObject/Package.h"
 #include "USDAssetCache2.h"
 #include "USDAssetCache3.h"
 #include "USDAssetUserData.h"
+#include "USDAttributeUtils.h"
 #include "USDClassesModule.h"
 #include "USDConversionUtils.h"
 #include "USDDrawModeComponent.h"
@@ -14,20 +18,16 @@
 #include "USDErrorUtils.h"
 #include "USDGeomMeshConversion.h"
 #include "USDGeomXformableTranslator.h"
-#include "USDInfoCache.h"
 #include "USDIntegrationUtils.h"
 #include "USDLayerUtils.h"
 #include "USDLightConversion.h"
 #include "USDListener.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDPrimConversion.h"
-#include "USDPrimLinkCache.h"
 #include "USDPrimTwin.h"
 #include "USDProjectSettings.h"
 #include "USDSchemasModule.h"
-#include "USDSchemaTranslator.h"
 #include "USDSkelSkeletonTranslator.h"
 #include "USDStageModule.h"
 #include "USDTransactor.h"
@@ -164,6 +164,7 @@ struct FUsdStageActorImpl
 		TranslationContext->RenderContext = StageActor->RenderContext;
 		TranslationContext->MaterialPurpose = StageActor->MaterialPurpose;
 		TranslationContext->RootMotionHandling = StageActor->RootMotionHandling;
+		TranslationContext->FallbackCollisionType = StageActor->FallbackCollisionType;
 		TranslationContext->GeometryCacheImport = StageActor->GeometryCacheImport;
 		TranslationContext->SubdivisionLevel = StageActor->SubdivisionLevel;
 		TranslationContext->MetadataOptions = StageActor->MetadataOptions;
@@ -565,7 +566,13 @@ struct FUsdStageActorImpl
 		PrimSceneComponent->SetHiddenInGame(bNewHidden, bPropagateToChildren);
 	}
 
-	static void SendAnalytics(AUsdStageActor* StageActor, double ElapsedSeconds, double NumberOfFrames, const FString& Extension)
+	static void SendAnalytics(
+		AUsdStageActor* StageActor,
+		double ElapsedSeconds,
+		double NumberOfFrames,
+		const FString& Extension,
+		const TSet<FSoftObjectPath>& ActiveAssetPaths
+	)
 	{
 		if (!StageActor)
 		{
@@ -587,10 +594,20 @@ struct FUsdStageActorImpl
 			EventAttributes.Emplace(TEXT("RenderContext"), StageActor->RenderContext.ToString());
 			EventAttributes.Emplace(TEXT("MaterialPurpose"), StageActor->MaterialPurpose.ToString());
 			EventAttributes.Emplace(TEXT("RootMotionHandling"), LexToString((uint8)StageActor->RootMotionHandling));
+			EventAttributes.Emplace(TEXT("FallbackCollisionType"), (uint8)StageActor->FallbackCollisionType);
 			EventAttributes.Emplace(TEXT("GeometryCacheImport"), LexToString((uint8)StageActor->GeometryCacheImport));
 			EventAttributes.Emplace(TEXT("SubdivisionLevel"), LexToString(StageActor->SubdivisionLevel));
 
 			UsdUtils::AddAnalyticsAttributes(StageActor->MetadataOptions, EventAttributes);
+
+			TSet<UObject*> ActiveAssets;
+			ActiveAssets.Reserve(ActiveAssetPaths.Num());
+			for (const FSoftObjectPath& ActivePath : ActiveAssetPaths)
+			{
+				ActiveAssets.Add(ActivePath.TryLoad());
+			}
+			ActiveAssets.Remove(nullptr);
+			IUsdClassesModule::AddAssetCountAttributes(ActiveAssets, EventAttributes);
 
 			const bool bAutomated = false;
 			IUsdClassesModule::SendAnalytics(MoveTemp(EventAttributes), TEXT("Open"), bAutomated, ElapsedSeconds, NumberOfFrames, Extension);
@@ -678,7 +695,7 @@ struct FUsdStageActorImpl
 			FText::FromString(Component->GetName())
 		);
 
-		UE_LOG(LogUsd, Warning, TEXT("%s"), *SubText.ToString().Replace(TEXT("\n\n"), TEXT(" ")));
+		USD_LOG_USERWARNING(FText::FromString(SubText.ToString().Replace(TEXT("\n\n"), TEXT(" "))));
 
 		const UUsdProjectSettings* Settings = GetDefault<UUsdProjectSettings>();
 		if (Settings && Settings->bShowTransformOnCameraComponentWarning)
@@ -928,6 +945,7 @@ AUsdStageActor::AUsdStageActor()
 	, RenderContext(UnrealIdentifiers::UnrealRenderContext)
 	, MaterialPurpose(*UnrealIdentifiers::MaterialPreviewPurpose)
 	, RootMotionHandling(EUsdRootMotionHandling::NoAdditionalRootMotion)
+	, FallbackCollisionType(EUsdCollisionType::ConvexHull)
 	, SubdivisionLevel(0)
 	, MetadataOptions(FUsdMetadataImportOptions{
 		  false, /* bCollectMetadata */
@@ -946,17 +964,16 @@ AUsdStageActor::AUsdStageActor()
 
 	RootComponent = SceneComponent;
 
-	// Note: We can't construct our RootUsdTwin as a default subobject here, it needs to be built on-demand.
-	// Even if we NewObject'd one it will work as a subobject in some contexts (maybe because the CDO will have a dedicated root twin?).
-	// As far as the engine is concerned, our prim twins are static assets like meshes or textures. However, they live on the transient
-	// package and we are the only strong reference to them, so the lifetime works out about the same, except we get to keep them during
-	// some transitions like reinstantiation.
-	// c.f. doc comment on FRecompilationTracker for more info.
+	const FName RootTwinName = MakeUniqueObjectName(this, UUsdPrimTwin::StaticClass(), TEXT("RootUsdTwin"));
+	const FName InfoCacheName = MakeUniqueObjectName(this, UUsdInfoCache::StaticClass(), TEXT("InfoCache"));
+	const FName PrimLinkCacheName = MakeUniqueObjectName(this, UUsdPrimLinkCache::StaticClass(), TEXT("LinkCache"));
+	const FName TransactorName = MakeUniqueObjectName(this, UUsdTransactor::StaticClass(), TEXT("Transactor"));
+	const bool bTransient = true;
 
-	// This is marked as a subobject now or else instances of blueprints that derive the AUsdStageActor don't get new transactors created
-	// for them
-	const FName UniqueName = MakeUniqueObjectName(this, UUsdTransactor::StaticClass(), TEXT("Transactor"));
-	Transactor = CreateDefaultSubobject<UUsdTransactor>(UniqueName);
+	RootUsdTwin = CreateDefaultSubobject<UUsdPrimTwin>(RootTwinName, bTransient);
+	UsdInfoCache = CreateDefaultSubobject<UUsdInfoCache>(InfoCacheName, bTransient);
+	PrimLinkCache = CreateDefaultSubobject<UUsdPrimLinkCache>(PrimLinkCacheName, bTransient);
+	Transactor = CreateDefaultSubobject<UUsdTransactor>(TransactorName, bTransient);
 	Transactor->Initialize(this);
 
 	// We never want to be without a valid BBoxCache or else we'll silently fail to compute bounds for all
@@ -1013,7 +1030,7 @@ AUsdStageActor::AUsdStageActor()
 						&& !RootLayer.FilePath.IsEmpty())
 					{
 						// Other user deleted us
-						if (!IsValid(this))
+						if (!IsValidChecked(this))
 						{
 							Reset();
 						}
@@ -1168,7 +1185,10 @@ void AUsdStageActor::SetIsolatedRootLayer(const FString& IsolatedStageRootLayer)
 		}
 		else
 		{
-			UE_LOG(LogUsd, Warning, TEXT("Failed to isolate layer '%s': File does not exist or is not a valid USD layer"), *IsolatedStageRootLayer);
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT("FailIsolateMissingFile", "Failed to isolate layer '{0}': File does not exist or is not a valid USD layer"),
+				FText::FromString(IsolatedStageRootLayer)
+			));
 		}
 	}
 }
@@ -1178,7 +1198,7 @@ FString AUsdStageActor::GetIsolatedRootLayer() const
 	return IsolatedStage ? IsolatedStage.GetRootLayer().GetIdentifier() : FString{};
 }
 
-void AUsdStageActor::IsolateLayer(const UE::FSdfLayer& Layer)
+void AUsdStageActor::IsolateLayer(const UE::FSdfLayer& Layer, bool bLoadUsdStage)
 {
 	if (IsolatedStage && IsolatedStage.GetRootLayer() == Layer)
 	{
@@ -1198,18 +1218,17 @@ void AUsdStageActor::IsolateLayer(const UE::FSdfLayer& Layer)
 
 	OnPreStageChanged.Broadcast();
 
+	UE::FUsdStage NewIsolatedStage;
+	UE::FUsdStage StageToListenTo;
+
 	// Stop isolating
 	if (!Layer || Layer == UsdStage.GetRootLayer())
 	{
-		IsolatedStage = UE::FUsdStage{};
+		NewIsolatedStage = UE::FUsdStage{};
 
-		UsdListener.Register(UsdStage);
-
-		LoadUsdStage();
-		return;
+		StageToListenTo = UsdStage;
 	}
-
-	if (UsdStage)
+	else if (UsdStage)
 	{
 		// We should only be allowed to isolate a layer belonging to UsdStage's local layer stack, but checking for that
 		// is not trivial given that layers can be muted.
@@ -1235,31 +1254,58 @@ void AUsdStageActor::IsolateLayer(const UE::FSdfLayer& Layer)
 
 		if (!ValidLayers.Contains(Layer))
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
-				TEXT("Failed to isolate layer '%s' as it is not part of the currently opened USD Stage's local layer stack"),
-				*Layer.GetIdentifier(),
-				*UsdStage.GetRootLayer().GetIdentifier()
-			);
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT(
+					"FailIsolateNonLocal",
+					"Failed to isolate layer '{0}' as it is not part of the currently opened USD Stage's local layer stack"
+				),
+				FText::FromString(Layer.GetIdentifier())
+			));
 			return;
 		}
 
 		// We really want our own stage for this and not something from the stage cache.
 		// Plus, this means its easier to cleanup: Just drop our IsolatedStage
 		const bool bUseStageCache = false;
-		IsolatedStage = UnrealUSDWrapper::OpenStage(Layer, {}, EUsdInitialLoadSet::LoadAll, bUseStageCache);
-		IsolatedStage.SetEditTarget(IsolatedStage.GetRootLayer());
-		IsolatedStage.SetInterpolationType(InterpolationType);
+		NewIsolatedStage = UnrealUSDWrapper::OpenStage(Layer, {}, EUsdInitialLoadSet::LoadAll, bUseStageCache);
+		NewIsolatedStage.SetEditTarget(NewIsolatedStage.GetRootLayer());
+		NewIsolatedStage.SetInterpolationType(InterpolationType);
 
-		UsdListener.Register(IsolatedStage);
-
-		LoadUsdStage();
-
-		// Fire this so that the USD Stage Editor knows to refresh.
-		// Plus we kind of changed the active stage too
-		OnStageChanged.Broadcast();
+		StageToListenTo = NewIsolatedStage;
 	}
+
+	// For now we're kind of using a small hack where we record our isolated layer before and after we change it.
+	// When undo/redoing through the accumulated edits for this transaction, the transactor will play them out in the
+	// correct direction (forwards when redoing, backwards when undoing), and switch the isolated layer when needed and
+	// do nothing when the isolated layer is already correct, so we lose nothing by calling this twice per transaction
+	// and get the benefit of the change application "direction" code automatically working.
+	//
+	// Later on we should hopefully get a command pattern undo/redo system, and we can get something cleaner than this
+	auto RecordIsolatedLayer = [this]()
+	{
+		if (Transactor)
+		{
+			const static UsdUtils::FObjectChangesByPath Empty;
+			Transactor->Update(Empty, Empty);
+		}
+	};
+
+	RecordIsolatedLayer();
+	{
+		IsolatedStage = NewIsolatedStage;
+	}
+	RecordIsolatedLayer();
+
+	UsdListener.Register(StageToListenTo);
+
+	if (bLoadUsdStage)
+	{
+		LoadUsdStage();
+	}
+
+	// Fire this so that the USD Stage Editor knows to refresh.
+	// Plus we kind of changed the active stage too
+	OnStageChanged.Broadcast();
 }
 
 void AUsdStageActor::OnUsdObjectsChanged(const UsdUtils::FObjectChangesByPath& InfoChanges, const UsdUtils::FObjectChangesByPath& ResyncChanges)
@@ -1409,10 +1455,57 @@ void AUsdStageActor::HandleAccumulatedNotices()
 
 		for (const TPair<FString, TArray<UsdUtils::FSdfChangeListEntry>>& InfoChange : AccumulatedInfoChanges)
 		{
-			UE::FSdfPath PrimPath = UE::FSdfPath(*InfoChange.Key).StripAllVariantSelections();
+			UE::FSdfPath ObjectPath{*InfoChange.Key};
+
+			UE::FSdfPath PrimPath = ObjectPath.GetAbsoluteRootOrPrimPath().StripAllVariantSelections();
+
+			FString PropertyName;
+			if (ObjectPath.IsPropertyPath())
+			{
+				PropertyName = ObjectPath.GetName();
+			}
+
+			// Upgrade these to resync so that the prim twins are regenerated, which clears all the existing
+			// animation tracks and adds new ones, automatically re-baking to control rig
+			bool bIsResync = false;
+			static const TSet<FString> PrimResyncProperties = {
+				*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealControlRigPath),
+				*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealUseFKControlRig),
+				*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealControlRigReduceKeys),
+				*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealControlRigReductionTolerance),
+				// For now we need to do this as we need to refresh the material slot info on the info cache if these
+				// update... this is of course way too aggressive, although it's unlikely people will be manually editing these.
+				// TODO: More nuanced info cache updates
+				UnrealIdentifiers::PrimvarsDisplayColor,
+				UnrealIdentifiers::PrimvarsDisplayOpacity,
+				UnrealIdentifiers::DoubleSided,
+				// When we change these UsdGeomModelAPI attributes we may need to create a new component type
+				// for the prim (as it may now need/stop needing an alternate draw mode component)
+				UnrealIdentifiers::ModelDrawMode,
+				UnrealIdentifiers::ModelApplyDrawMode,
+				// Collapsing changes need to resync to build the new collapsed/uncollapsed meshes
+				*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealCollapsingAttr),
+				// Physics collision attribute change needs to rebuild the collision shape
+				*UsdToUnreal::ConvertToken(pxr::UsdPhysicsTokens->physicsCollisionEnabled),
+				*UsdToUnreal::ConvertToken(pxr::UsdPhysicsTokens->physicsApproximation),
+				// We put all of the audio info directly on the section, so if any of these change then we need to re-add the prim
+				// to the sequencer, and potentially generate a new audio asset
+				*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->filePath),
+				*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->auralMode),
+				*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->playbackMode),
+				*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->startTime),
+				*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->endTime),
+				*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->mediaOffset),
+				*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->gain)
+			};
+			if (PrimPath.IsAbsoluteRootOrPrimPath() && PrimResyncProperties.Contains(PropertyName))
+			{
+				bIsResync = true;
+				bHasResync = true;
+				bNeedsAnimationReload = true;
+			}
 
 			// Upgrade some info changes into resync changes
-			bool bIsResync = false;
 			for (const UsdUtils::FSdfChangeListEntry& ObjectChange : InfoChange.Value)
 			{
 				// This is in charge of resyncing components (and so calling CreateComponents instead of just
@@ -1440,66 +1533,26 @@ void AUsdStageActor::HandleAccumulatedNotices()
 					continue;
 				}
 
-				for (const UsdUtils::FAttributeChange& AttributeChange : ObjectChange.AttributeChanges)
+				// Some stage info should trigger some resyncs because they should trigger reparsing of geometry
+				if (PrimPath.IsAbsoluteRootPath())
 				{
-					static const TSet<FString> StageResyncProperties = {TEXT("metersPerUnit"), TEXT("upAxis")};
-
-					// Upgrade these to resync so that the prim twins are regenerated, which clears all the existing
-					// animation tracks and adds new ones, automatically re-baking to control rig
-					static const TSet<FString> PrimResyncProperties = {
-						*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealControlRigPath),
-						*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealUseFKControlRig),
-						*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealControlRigReduceKeys),
-						*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealControlRigReductionTolerance),
-						// For now we need to do this as we need to refresh the material slot info on the info cache if these
-						// update... this is of course way too aggressive, although it's unlikely people will be manually editing these.
-						// TODO: More nuanced info cache updates
-						UnrealIdentifiers::PrimvarsDisplayColor,
-						UnrealIdentifiers::PrimvarsDisplayOpacity,
-						UnrealIdentifiers::DoubleSided,
-						// When we change these UsdGeomModelAPI attributes we may need to create a new component type
-						// for the prim (as it may now need/stop needing an alternate draw mode component)
-						UnrealIdentifiers::ModelDrawMode,
-						UnrealIdentifiers::ModelApplyDrawMode,
-						// Collapsing changes need to resync to build the new collapsed/uncollapsed meshes
-						*UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealCollapsingAttr),
-						// Physics collision attribute change needs to rebuild the collision shape
-						*UsdToUnreal::ConvertToken(pxr::UsdPhysicsTokens->physicsCollisionEnabled),
-						*UsdToUnreal::ConvertToken(pxr::UsdPhysicsTokens->physicsApproximation)};
-
-					// Some stage info should trigger some resyncs because they should trigger reparsing of geometry
-					if ((PrimPath.IsAbsoluteRootPath() && StageResyncProperties.Contains(AttributeChange.PropertyName))
-						|| PrimResyncProperties.Contains(AttributeChange.PropertyName))
+					for (const UsdUtils::FAttributeChange& FieldChange : ObjectChange.FieldChanges)
 					{
-						bIsResync = true;
-						bHasResync = true;
-						break;
+						static const TSet<FString> StageResyncProperties = {TEXT("metersPerUnit"), TEXT("upAxis")};
+						if (StageResyncProperties.Contains(FieldChange.Field))
+						{
+							bIsResync = true;
+							bHasResync = true;
+							break;
+						}
 					}
 
-					// We put all of the audio info directly on the section, so if any of these change then we need to re-add the prim
-					// to the sequencer, and potentially generate a new audio asset
-					static const TSet<FString> AudioSectionProperties = {
-						*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->filePath),
-						*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->auralMode),
-						*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->playbackMode),
-						*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->startTime),
-						*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->endTime),
-						*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->mediaOffset),
-						*UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->gain)};
-					if (AudioSectionProperties.Contains(AttributeChange.PropertyName))
+					// Any sublayer change (even offsets) means we need to regenerate our LevelSequence to add (or shift)
+					// the corresponding subsequences
+					if (ObjectChange.SubLayerChanges.Num() > 0)
 					{
-						bIsResync = true;
-						bHasResync = true;
-						break;
+						bNeedsAnimationReload = true;
 					}
-				}
-
-				// Any sublayer change (even offsets) means we need to regenerate our LevelSequence to add (or shift)
-				// the corresponding subsequences
-				if (PrimPath.IsAbsoluteRootPath() && ObjectChange.SubLayerChanges.Num() > 0)
-				{
-					bNeedsAnimationReload = true;
-					break;
 				}
 			}
 
@@ -1508,14 +1561,14 @@ void AUsdStageActor::HandleAccumulatedNotices()
 			// GetPrimAtPath("/Root/Child")), and USD sometimes emits changes with the variant selection path (like during renames).
 			SortedPrimsChangedList.Add(PrimPath, bIsResync);
 		}
-		// Do Resyncs after so that they overwrite pure info changes if we have any
-		for (const TPair<FString, TArray<UsdUtils::FSdfChangeListEntry>>& ResyncChange : AccumulatedResyncChanges)
-		{
-			UE::FSdfPath PrimPath = UE::FSdfPath(*ResyncChange.Key).StripAllVariantSelections();
+	}
+	// Do Resyncs after so that they overwrite pure info changes if we have any
+	for (const TPair<FString, TArray<UsdUtils::FSdfChangeListEntry>>& ResyncChange : AccumulatedResyncChanges)
+	{
+		UE::FSdfPath PrimPath = UE::FSdfPath(*ResyncChange.Key).GetAbsoluteRootOrPrimPath().StripAllVariantSelections();
 
-			const bool bIsResync = true;
-			SortedPrimsChangedList.Add(PrimPath, bIsResync);
-		}
+		const bool bIsResync = true;
+		SortedPrimsChangedList.Add(PrimPath, bIsResync);
 	}
 
 	// During PIE, the PIE and the editor world will respond to notices. We have to prevent any PIE
@@ -1775,14 +1828,6 @@ void AUsdStageActor::HandleAccumulatedNotices()
 			const UE::FSdfPath& PrimPath = PrimChangedInfo.Key;
 			const bool bIsResync = PrimChangedInfo.Value == EPrimUpdateType::Resync;
 
-			// If it's a new prim, we may not have old info about it
-			if (!UsdInfoCache->GetInner().ContainsInfoAboutPrim(PrimPath))
-			{
-				continue;
-			}
-
-			UE_LOG(LogUsd, Verbose, TEXT("Cleaning up assets for prim path '%s'"), *PrimPath.GetString());
-
 			const bool bForEntireSubtree = bIsResync;
 			bHasLoadedOrAbandonedAssets |= UnloadAssets(PrimPath, bForEntireSubtree);
 		}
@@ -1800,14 +1845,6 @@ void AUsdStageActor::HandleAccumulatedNotices()
 			const UE::FSdfPath PrimPath = PrimChangedInfo.Key;
 			const bool bIsResync = PrimChangedInfo.Value == EPrimUpdateType::Resync;
 
-			// If it's a new prim, we may not have old info about it
-			if (!UsdInfoCache->GetInner().ContainsInfoAboutPrim(PrimPath))
-			{
-				continue;
-			}
-
-			UE_LOG(LogUsd, Verbose, TEXT("Cleaning up actors and components for prim path '%s'"), *PrimPath.GetString());
-
 			if (bIsResync && PrimPath.IsAbsoluteRootOrPrimPath())
 			{
 				if (UUsdPrimTwin* UsdPrimTwin = GetRootPrimTwin()->Find(PrimPath.GetString()))
@@ -1820,9 +1857,10 @@ void AUsdStageActor::HandleAccumulatedNotices()
 
 	// Recreate our LevelSequences before we regenerate components and want to add bindings/tracks
 	// back onto it
+	bool bSequenceWasOpened = false;
 	if (bNeedsAnimationReload)
 	{
-		RegenerateLevelSequence();
+		bSequenceWasOpened = RegenerateLevelSequence();
 	}
 
 	// Reset our translated prototypes only here, and reuse them for all individual changes. This because some types of operations
@@ -1856,8 +1894,6 @@ void AUsdStageActor::HandleAccumulatedNotices()
 				continue;
 			}
 			ensure(PrimToUpdate);
-
-			UE_LOG(LogUsd, Verbose, TEXT("Regenerating assets for prim path '%s'"), *PrimPath.GetString());
 
 			TSharedRef<FUsdSchemaTranslationContext> TranslationContext = FUsdStageActorImpl::CreateUsdSchemaTranslationContext(
 				this,
@@ -1894,8 +1930,6 @@ void AUsdStageActor::HandleAccumulatedNotices()
 				continue;
 			}
 
-			UE_LOG(LogUsd, Verbose, TEXT("Regenerating components for prim path '%s'"), *PrimPath.GetString());
-
 			TSharedRef<FUsdSchemaTranslationContext> TranslationContext = FUsdStageActorImpl::CreateUsdSchemaTranslationContext(
 				this,
 				PrimPath.GetString()
@@ -1921,6 +1955,11 @@ void AUsdStageActor::HandleAccumulatedNotices()
 	if (bHasResync)
 	{
 		FUsdStageActorImpl::RepairExternalSequencerBindings();
+	}
+
+	if (bSequenceWasOpened)
+	{
+		OpenLevelSequence();
 	}
 
 #if WITH_EDITOR
@@ -2065,8 +2104,7 @@ UUsdPrimTwin* AUsdStageActor::ExpandPrim(
 	}
 	else if (!TranslationContext.bIsJustRepopulatingLevelSequence)
 	{
-		IUsdSchemasModule& UsdSchemasModule = FModuleManager::Get().LoadModuleChecked<IUsdSchemasModule>(TEXT("USDSchemas"));
-		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = UsdSchemasModule.GetTranslatorRegistry()
+		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = FUsdSchemaTranslatorRegistry::Get()
 																	.CreateTranslatorForSchema(TranslationContext.AsShared(), UE::FUsdTyped(Prim)))
 		{
 			if (bResync && !UsdPrimTwin->SceneComponent.IsValid())
@@ -2091,8 +2129,8 @@ UUsdPrimTwin* AUsdStageActor::ExpandPrim(
 
 					for (const TObjectPtr<USceneComponent>& Child : TwinSceneComponent->GetAttachChildren())
 					{
-						UHierarchicalInstancedStaticMeshComponent* HISMComponent = Cast<UHierarchicalInstancedStaticMeshComponent>(Child.Get());
-						ObjectsToWatch.Remove(HISMComponent);
+						UInstancedStaticMeshComponent* ISMComponent = Cast<UInstancedStaticMeshComponent>(Child.Get());
+						ObjectsToWatch.Remove(ISMComponent);
 					}
 				}
 				SchemaTranslator->UpdateComponents(TwinSceneComponent);
@@ -2187,19 +2225,19 @@ UUsdPrimTwin* AUsdStageActor::ExpandPrim(
 			const TArray<TObjectPtr<USceneComponent>>& ChildComponents = TwinSceneComponent->GetAttachChildren();
 			for (const TObjectPtr<USceneComponent>& Child : ChildComponents)
 			{
-				UHierarchicalInstancedStaticMeshComponent* HISMComponent = Cast<UHierarchicalInstancedStaticMeshComponent>(Child.Get());
-				if (!HISMComponent)
+				UInstancedStaticMeshComponent* ISMComponent = Cast<UInstancedStaticMeshComponent>(Child.Get());
+				if (!ISMComponent)
 				{
 					continue;
 				}
 
-				UStaticMesh* HISMMesh = HISMComponent->GetStaticMesh();
-				if (!HISMMesh)
+				UStaticMesh* ISMMesh = ISMComponent->GetStaticMesh();
+				if (!ISMMesh)
 				{
 					continue;
 				}
 
-				UUsdAssetUserData* UserData = UsdUnreal::ObjectUtils::GetAssetUserData(HISMMesh);
+				UUsdAssetUserData* UserData = UsdUnreal::ObjectUtils::GetAssetUserData(ISMMesh);
 				if (!UserData)
 				{
 					continue;
@@ -2209,7 +2247,7 @@ UUsdPrimTwin* AUsdStageActor::ExpandPrim(
 				{
 					if (PrototypePaths.Contains(Path))
 					{
-						ObjectsToWatch.Add(HISMComponent, Path);
+						ObjectsToWatch.Add(ISMComponent, Path);
 					}
 				}
 			}
@@ -2287,14 +2325,13 @@ UUsdPrimTwin* AUsdStageActor::ExpandPrim(
 			{
 				// Commenting the usual deprecation macro so that we can find this with search and replace later
 				// UE_DEPRECATED(5.4, "schemas")
-				UE_LOG(
-					LogUsd,
-					Warning,
-					TEXT("Placing integration schemas (Live Link, Control Rig, Groom Binding) on SkelRoot prims (like '%s') has been deprecated on "
-						 "version 5.4 and will be unsupported in a future release. Please place your integration schemas directly on the Skeleton "
-						 "prims instead!"),
-					*Prim.GetPrimPath().GetString()
-				);
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"DeprecatedSchemas",
+						"Placing integration schemas (Live Link, Control Rig, Groom Binding) on SkelRoot prims (like '{0}') has been deprecated on version 5.4 and will be unsupported in a future release. Please place your integration schemas directly on the Skeleton prims instead!"
+					),
+					FText::FromString(Prim.GetPrimPath().GetString())
+				));
 				PrimWithSchema = ParentSkelRoot;
 			}
 		}
@@ -2560,32 +2597,6 @@ void AUsdStageActor::SetUsdAssetCache(UUsdAssetCache3* NewCache)
 	}
 
 	AssetCache = NewCache;
-
-	// We can't have no cache while we have a stage loaded, so fetch a new one from the IUsdClassesModule
-	// instead, as the intent may have been to just have the actor not point at the previous cache anymore.
-	if (!AssetCache && UsdStage)
-	{
-		FNotificationInfo Toast(LOCTEXT("MustHaveCache", "Must have an Asset Cache"));
-		Toast.SubText = LOCTEXT(
-			"MustHaveCache_Subtext",
-			"The Stage Actor must always have an Asset Cache while a stage is loaded, so a temporary cache will be created.\n\nClose the stage "
-			"before clearing the cache if you wish to clear this property."
-		);
-		Toast.Image = FCoreStyle::Get().GetBrush(TEXT("MessageLog.Warning"));
-		Toast.bUseLargeFont = false;
-		Toast.bFireAndForget = true;
-		Toast.FadeOutDuration = 1.0f;
-		Toast.ExpireDuration = 12.0f;
-		Toast.bUseThrobber = false;
-		Toast.bUseSuccessFailIcons = false;
-		FSlateNotificationManager::Get().AddNotification(Toast);
-
-		SetupAssetCacheIfNeeded();
-	}
-
-	// We used to trigger a reload here, forcing new assets to cached into the new cache.
-	// There's no longer any real need for it? If the assets are used by components the object
-	// references will be enough to prevent the old assets from being deleted anyway
 }
 
 void AUsdStageActor::SetInitialLoadSet(EUsdInitialLoadSet NewLoadSet)
@@ -2795,6 +2806,20 @@ void AUsdStageActor::SetRootMotionHandling(EUsdRootMotionHandling NewHandlingStr
 	LoadUsdStage();
 }
 
+void AUsdStageActor::SetFallbackCollisionType(EUsdCollisionType NewCollisionType)
+{
+	if (NewCollisionType == FallbackCollisionType)
+	{
+		return;
+	}
+
+	const bool bMarkDirty = false;
+	Modify(bMarkDirty);
+
+	FallbackCollisionType = NewCollisionType;
+	LoadUsdStage();
+}
+
 void AUsdStageActor::SetSubdivisionLevel(int32 NewSubdivisionLevel)
 {
 	if (NewSubdivisionLevel == SubdivisionLevel)
@@ -2903,7 +2928,7 @@ void AUsdStageActor::SetTime(float InTime)
 	Refresh();
 }
 
-ULevelSequence* AUsdStageActor::GetLevelSequence()
+ULevelSequence* AUsdStageActor::GetLevelSequence() const
 {
 	return LevelSequence;
 }
@@ -3025,7 +3050,7 @@ void AUsdStageActor::OpenUsdStage()
 		RequestDelayedTransactorReset();
 	}
 
-	UsdUtils::StartMonitoringErrors();
+	FScopedUsdMessageLog ScopedLog;
 
 	FString AbsPath;
 	if (!RootLayer.FilePath.StartsWith(UnrealIdentifiers::IdentifierPrefix) && FPaths::IsRelative(RootLayer.FilePath))
@@ -3069,11 +3094,6 @@ void AUsdStageActor::OpenUsdStage()
 	}
 
 	OnStageChanged.Broadcast();
-
-	UsdUtils::ShowErrorsAndStopMonitoring(FText::Format(
-		LOCTEXT("USDOpenError", "Encountered some errors opening USD file at path '{0}!\nCheck the Output Log for details."),
-		FText::FromString(RootLayer.FilePath)
-	));
 }
 
 void AUsdStageActor::CloseUsdStage(bool bUnloadIfNeeded)
@@ -3115,22 +3135,6 @@ void AUsdStageActor::OnBeginPIE(bool bIsSimulating)
 	UpdateSpawnedObjectsTransientFlag(bTransient);
 
 	bIsTransitioningIntoPIE = true;
-
-	// Take ownership of our RootTwin and pretend our entire prim tree is a subobject so that it's duplicated over with us into PIE
-	if (UUsdPrimTwin* RootTwin = GetRootPrimTwin())
-	{
-		RootTwin->Rename(nullptr, this);
-
-		if (FProperty* Prop = GetClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(AUsdStageActor, RootUsdTwin)))
-		{
-			Prop->ClearPropertyFlags(CPF_Transient);
-		}
-
-		if (FProperty* Prop = UUsdPrimTwin::StaticClass()->FindPropertyByName(UUsdPrimTwin::GetChildrenPropertyName()))
-		{
-			Prop->ClearPropertyFlags(CPF_Transient);
-		}
-	}
 }
 
 void AUsdStageActor::OnPostPIEStarted(bool bIsSimulating)
@@ -3140,22 +3144,6 @@ void AUsdStageActor::OnPostPIEStarted(bool bIsSimulating)
 	UpdateSpawnedObjectsTransientFlag(bTransient);
 
 	bIsTransitioningIntoPIE = false;
-
-	// Put our RootTwin back on the transient package so that if our blueprint is compiled it doesn't get reconstructed with us
-	if (UUsdPrimTwin* RootTwin = GetRootPrimTwin())
-	{
-		RootTwin->Rename(nullptr, GetTransientPackage());
-
-		if (FProperty* Prop = GetClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(AUsdStageActor, RootUsdTwin)))
-		{
-			Prop->SetPropertyFlags(CPF_Transient);
-		}
-
-		if (FProperty* Prop = UUsdPrimTwin::StaticClass()->FindPropertyByName(UUsdPrimTwin::GetChildrenPropertyName()))
-		{
-			Prop->SetPropertyFlags(CPF_Transient);
-		}
-	}
 
 	// Setup for the very first frame when we duplicate into PIE, or else we will display skeletal mesh components on their
 	// StartTimeCode state. We have to do this here (after duplicating) as we need the calls to FUsdSkelSkeletonTranslator::UpdateComponents
@@ -3182,17 +3170,6 @@ void AUsdStageActor::OnObjectsReplaced(const TMap<UObject*, UObject*>& ObjectRep
 	// and the spawned actors and components are still alive. We just need to move over any remaining non-property data
 	if (AUsdStageActor* NewActor = Cast<AUsdStageActor>(ObjectReplacementMap.FindRef(this)))
 	{
-		// If our BP has changes and we're going into PIE, we'll get automatically recompiled. Sadly OnBeginPIE will trigger
-		// before we're duplicated for the reinstantiation process, which is a problem because our prim twins will then be
-		// owned by us by the time we're duplicated, which will clear them. This handles that case, and just duplicates the prim
-		// twins from the old actor, which is what the reinstantiation process should have done instead anyway. Note that only
-		// later will the components and actors being pointed to by this duplicated prim twin be moved to the PIE world, so those
-		// references would be updated correctly.
-		if (RootUsdTwin && RootUsdTwin->GetOuter() == this)
-		{
-			NewActor->RootUsdTwin = DuplicateObject(RootUsdTwin, NewActor);
-		}
-
 		if (FRecompilationTracker::IsBeingCompiled(BP))
 		{
 			// Can't just move out of this one as TUsdStore expects its TOptional to always contain a value, and we may
@@ -3215,32 +3192,23 @@ void AUsdStageActor::OnObjectsReplaced(const TMap<UObject*, UObject*>& ObjectRep
 
 			NewActor->AssetCache = AssetCache;
 
-			// Move the built info cache over to the new actor
-			const TCHAR* NewName = nullptr;
-			if (UsdInfoCache)
-			{
-				if (NewActor->UsdInfoCache)
-				{
-					NewActor->UsdInfoCache->Rename(NewName, GetTransientPackage());
-				}
+			// We used to just move our subobjects to the new actor here, but from the outside that doesn't look very good:
+			// We'd have the new instance of the actor pointing at the subobjects of the old instance...
+			// Even though we used to rename/reparent the subobjects properly, the code that calls this function
+			// (UEngine::CopyPropertiesForUnrelatedObjects) builds a map from remapped old objects to new objects before it calls us.
+			// Later on, the engine will use stuff like FindAndReplaceReferences to always remap from old subobjects to new subobjects,
+			// undoing any UObject swapping we did here.
+			//
+			// Even if it were possible to influence/prepare for CopyPropertiesForUnrelatedObjects, it's probably a bad idea anyway:
+			// We just want to be a "well behaved UObject" here and not go against the grain. So instead we will now
+			// duplicate/stomp the new objects using the old objects. It seems slightly more aggressive, but from the outside
+			// looking in it should seem better behaved as we're just keeping our new subobject. It should be slower of course,
+			// but recompiling a blueprint deriving from the stage actor is not exactly a hot path
+			NewActor->RootUsdTwin = DuplicateObject(RootUsdTwin, NewActor, NewActor->RootUsdTwin.GetFName());
+			NewActor->UsdInfoCache = DuplicateObject(UsdInfoCache, NewActor, NewActor->UsdInfoCache.GetFName());
+			NewActor->PrimLinkCache = DuplicateObject(PrimLinkCache, NewActor, NewActor->PrimLinkCache.GetFName());
 
-				NewActor->UsdInfoCache = UsdInfoCache;
-				UsdInfoCache->Rename(NewName, NewActor);
-				UsdInfoCache = nullptr;
-			}
-
-			// Move the built prim link cache over to the new actor
-			if (PrimLinkCache)
-			{
-				if (NewActor->PrimLinkCache)
-				{
-					NewActor->PrimLinkCache->Rename(NewName, GetTransientPackage());
-				}
-
-				NewActor->PrimLinkCache = PrimLinkCache;
-				PrimLinkCache->Rename(NewName, NewActor);
-				PrimLinkCache = nullptr;
-			}
+			// We can just keep NewActor's transactor though
 
 			NewActor->BBoxCache = BBoxCache;
 			BBoxCache = nullptr;
@@ -3344,29 +3312,16 @@ void AUsdStageActor::LoadUsdStage(bool bOpenIfNeeded)
 	FScopedUsdMessageLog ScopedMessageLog;
 
 	UUsdAssetCache3::FUsdScopedReferencer ScopedReferencer{AssetCache, this};
+	AssetCache->MarkAssetsAsStale();
 
 	UE::FUsdStage StageToLoad = GetUsdStage();
-
-	// Create Info and BBoxCache before calling ReloadAnimations as that is when the LevelSequenceHelper will also take
-	// a reference to them
-	if (!UsdInfoCache)
-	{
-		UObject* Outer = this;
-		UsdInfoCache = NewObject<UUsdInfoCache>(Outer, NAME_None, EObjectFlags::RF_Transient);
-	}
-
-	if (!PrimLinkCache)
-	{
-		UObject* Outer = this;
-		PrimLinkCache = NewObject<UUsdPrimLinkCache>(Outer, NAME_None, EObjectFlags::RF_Transient | EObjectFlags::RF_Transactional);
-	}
 
 	if (UsdInfoCache)
 	{
 		UsdInfoCache->GetInner().ResetTranslatedPrototypes();
 	}
 
-	RegenerateLevelSequence();
+	const bool bSequenceWasOpened = RegenerateLevelSequence();
 
 	TSharedRef<FUsdSchemaTranslationContext> TranslationContext = FUsdStageActorImpl::CreateUsdSchemaTranslationContext(this, RootTwin->PrimPath);
 
@@ -3422,24 +3377,28 @@ void AUsdStageActor::LoadUsdStage(bool bOpenIfNeeded)
 
 	OnStageLoaded.Broadcast();
 
+	if (bSequenceWasOpened)
+	{
+		OpenLevelSequence();
+	}
+
 	// Log time spent to load the stage
 	double ElapsedSeconds = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
 
 	int ElapsedMin = int(ElapsedSeconds / 60.0);
 	ElapsedSeconds -= 60.0 * (double)ElapsedMin;
 
-	UE_LOG(
-		LogUsd,
-		Log,
-		TEXT("%s %s in [%d min %.3f s]"),
-		TEXT("Stage loaded"),
-		*FPaths::GetBaseFilename(RootLayer.FilePath),
-		ElapsedMin,
-		ElapsedSeconds
-	);
+	USD_LOG_INFO(TEXT("%s %s in [%d min %.3f s]"), TEXT("Stage loaded"), *FPaths::GetBaseFilename(RootLayer.FilePath), ElapsedMin, ElapsedSeconds);
 
 #if USE_USD_SDK
-	FUsdStageActorImpl::SendAnalytics(this, ElapsedSeconds, UsdUtils::GetUsdStageNumFrames(StageToLoad), FPaths::GetExtension(RootLayer.FilePath));
+	TSet<FSoftObjectPath> ActiveAssetPaths = AssetCache->GetActiveAssets();
+	FUsdStageActorImpl::SendAnalytics(
+		this,
+		ElapsedSeconds,
+		UsdUtils::GetUsdStageNumFrames(StageToLoad),
+		FPaths::GetExtension(RootLayer.FilePath),
+		ActiveAssetPaths
+	);
 #endif	  // #if USE_USD_SDK
 }
 
@@ -3479,19 +3438,22 @@ void AUsdStageActor::UnloadUsdStage()
 			// close from the callstack of its LevelSequence being evaluated (for example, imagine we had a track to
 			// set StateState to Closed: Sequencer evaluates the track -> Calls SetStageState -> Ends up here -> We try
 			// destroying the Sequencer -> Crash).
-			// Note that an AsyncTask has it run on the same tick and so within the same frame, while FTSTicker would end
-			// up on the next tick, showing a frame of the broken sequence bindings on the UI, which doesn't look great...
+			//
+			// Originally we did this in an AsyncTask so that it would hopefully run later in the same frame and avoid
+			// drawing the Sequencer with broken bindings. Unfortunately the task graph system can fast-forward and run these
+			// async tasks at any time, which may be e.g. before other Sequencer callbacks intended to run on this same frame.
+			// That could lead to a crash, as the LevelSequence would have been closed/destroyed at that point
 			TWeakObjectPtr<ULevelSequence> LevelSequencePtr = LevelSequence;
-			AsyncTask(
-				ENamedThreads::GameThread,
-				[LevelSequencePtr]()
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+				[LevelSequencePtr](float DelayTime)
 				{
 					if (ULevelSequence* ValidSequence = LevelSequencePtr.Get())
 					{
 						GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->CloseAllEditorsForAsset(ValidSequence);
 					}
+					return false;
 				}
-			);
+			));
 		}
 #endif	  // WITH_EDITOR
 
@@ -3552,6 +3514,20 @@ void AUsdStageActor::SetupAssetCacheIfNeeded()
 {
 	if (!AssetCache)
 	{
+		FNotificationInfo Toast(LOCTEXT("MustHaveCache3", "Must have an Asset Cache"));
+		Toast.SubText = LOCTEXT(
+			"MustHaveCache3_Subtext",
+			"The Stage Actor must always have an Asset Cache while a stage is loaded, so a new cache will be created."
+		);
+		Toast.Image = FCoreStyle::Get().GetBrush(TEXT("MessageLog.Warning"));
+		Toast.bUseLargeFont = false;
+		Toast.bFireAndForget = true;
+		Toast.FadeOutDuration = 1.0f;
+		Toast.ExpireDuration = 8.0f;
+		Toast.bUseThrobber = false;
+		Toast.bUseSuccessFailIcons = false;
+		FSlateNotificationManager::Get().AddNotification(Toast);
+
 		TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 		AssetCache = IUsdClassesModule::GetAssetCacheForProject();
 	}
@@ -3582,16 +3558,6 @@ void AUsdStageActor::RebuildInfoCacheFromStoredChanges()
 
 UUsdPrimTwin* AUsdStageActor::GetRootPrimTwin()
 {
-	if (!RootUsdTwin)
-	{
-		FScopedUnrealAllocs Allocs;
-
-		// Be careful not to give it a name, as there could be multiple of these on the transient package.
-		// It needs to be public or else FArchiveReplaceOrClearExternalReferences will reset our property
-		// whenever it is used from UEngine::CopyPropertiesForUnrelatedObjects for blueprint recompilation (if we're a blueprint class)
-		RootUsdTwin = NewObject<UUsdPrimTwin>(GetTransientPackage(), NAME_None, (DefaultObjFlag | RF_Public) & ~RF_Standalone);
-	}
-
 	return RootUsdTwin;
 }
 
@@ -3612,9 +3578,16 @@ void AUsdStageActor::ReloadAnimations()
 }
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-void AUsdStageActor::RegenerateLevelSequence()
+bool AUsdStageActor::RegenerateLevelSequence()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(AUsdStageActor::RegenerateLevelSequence);
+
+	// Don't check for full authority here because even if we can't write back to the stage (i.e. during PIE) we still
+	// want to listen to it and have valid level sequences
+	if (IsTemplate())
+	{
+		return false;
+	}
 
 	// If we're using some property editor that can trigger a stage reload (like the Nanite threshold spinbox),
 	// applying a value may trigger RegenerateLevelSequence -> Can trigger asset editors to open/close/change focus ->
@@ -3627,41 +3600,40 @@ void AUsdStageActor::RegenerateLevelSequence()
 	static bool bIsReentrant = false;
 	if (bIsReentrant)
 	{
-		return;
+		return false;
 	}
 	TGuardValue<bool> ReentrantGuard(bIsReentrant, true);
 
 	const UE::FUsdStage& CurrentStage = GetOrOpenUsdStage();
 	if (!CurrentStage)
 	{
-		return;
+		return false;
 	}
+
+	// We will update our levelsequence objects (tracks, moviescene, sections, etc.) due to these changes.
+	// We definitely don't want to write anything back to USD when these objects change though.
+	FScopedBlockMonitoringChangesForTransaction BlockMonitoring{LevelSequenceHelper};
 
 	// Don't check for full authority here because even if we can't write back to the stage (i.e. during PIE) we still
 	// want to listen to it and have valid level sequences
-	if (!IsTemplate())
+	bool bSequencerWasOpened = false;
+#if WITH_EDITOR
+	UAssetEditorSubsystem* AssetEditorSubsystem = GEditor ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
+	bSequencerWasOpened = AssetEditorSubsystem && AssetEditorSubsystem->FindEditorsForAssetAndSubObjects(LevelSequence).Num() > 0;
+	if (LevelSequence && AssetEditorSubsystem)
 	{
-#if WITH_EDITOR
-		UAssetEditorSubsystem* AssetEditorSubsystem = GEditor ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
-		const bool bSequencerWasOpened = AssetEditorSubsystem && AssetEditorSubsystem->FindEditorsForAssetAndSubObjects(LevelSequence).Num() > 0;
-#endif	  // WITH_EDITOR
-
-		// We need to guarantee we'll record our change of LevelSequence into the transaction, as Init() will create a new one
-		const bool bMarkDirty = false;
-		Modify(bMarkDirty);
-
-		LevelSequence = LevelSequenceHelper.Init(CurrentStage);
-		LevelSequenceHelper.BindToUsdStageActor(this);
-
-#if WITH_EDITOR
-		if (bSequencerWasOpened && LevelSequence && AssetEditorSubsystem)
-		{
-			// Open the LevelSequence editor via the UAssetEditorSubsystem, otherwise calls to CloseAllEditorsForAsset
-			// won't be able to close it
-			AssetEditorSubsystem->OpenEditorForAsset(LevelSequence);
-		}
-#endif	  // WITH_EDITOR
+		AssetEditorSubsystem->CloseAllEditorsForAsset(LevelSequence);
 	}
+#endif	  // WITH_EDITOR
+
+	// We need to guarantee we'll record our change of LevelSequence into the transaction, as Init() will create a new one
+	const bool bMarkDirty = false;
+	Modify(bMarkDirty);
+
+	LevelSequence = LevelSequenceHelper.Init(CurrentStage);
+	LevelSequenceHelper.BindToUsdStageActor(this);
+
+	return bSequencerWasOpened;
 }
 
 void AUsdStageActor::RepopulateLevelSequence()
@@ -3674,8 +3646,28 @@ void AUsdStageActor::RepopulateLevelSequence()
 	);
 	TranslationContext->bIsJustRepopulatingLevelSequence = true;
 
+	// We will update our levelsequence objects (tracks, moviescene, sections, etc.) due to these changes.
+	// We definitely don't want to write anything back to USD when these objects change though.
+	FScopedBlockMonitoringChangesForTransaction BlockMonitoring{LevelSequenceHelper};
+
 	const bool bIsResync = false;
 	UpdatePrim(UE::FSdfPath::AbsoluteRootPath(), bIsResync, *TranslationContext);
+}
+
+void AUsdStageActor::OpenLevelSequence()
+{
+#if WITH_EDITOR
+	if (!LevelSequence)
+	{
+		return;
+	}
+
+	UAssetEditorSubsystem* AssetEditorSubsystem = GEditor ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
+	if (AssetEditorSubsystem)
+	{
+		AssetEditorSubsystem->OpenEditorForAsset(LevelSequence);
+	}
+#endif	  // WITH_EDITOR
 }
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -3791,8 +3783,12 @@ void AUsdStageActor::PostTransacted(const FTransactionObjectEvent& TransactionEv
 				UsdInfoCache->GetInner().RebuildCacheForSubtrees({UE::FSdfPath::AbsoluteRootPath()}, TranslationContext.Get());
 			}
 
-			RegenerateLevelSequence();
+			const bool bSequenceWasOpened = RegenerateLevelSequence();
 			RepopulateLevelSequence();
+			if (bSequenceWasOpened)
+			{
+				OpenLevelSequence();
+			}
 		}
 		else if (ChangedProperties.Contains(GET_MEMBER_NAME_CHECKED(AUsdStageActor, StageState)))
 		{
@@ -4015,11 +4011,19 @@ void AUsdStageActor::PostDuplicate(bool bDuplicateForPIE)
 		// We always want our own LevelSequence though, otherwise we could end up with some strange behavior, like:
 		// PIE -> Change LevelSequence -> PIE actor is inside of a FScopedBlockNoticeListening from HandleTrackChange,
 		// but the actor back in the editor is not -> Editor actor writes changes back to the stage anyway
-		RegenerateLevelSequence();
+		const bool bSequenceWasOpened = RegenerateLevelSequence();
 		RepopulateLevelSequence();
+		if (bSequenceWasOpened)
+		{
+			OpenLevelSequence();
+		}
 	}
 	else
 	{
+		// When duplicating for PIE the engine will duplicate all our spawned actors and components too.
+		// When duplicating directly (e.g. via Ctrl+D), it will not. This means we need to reload the stage in order
+		// to generate our own duplicate actors and components. It's probably possible to just traverse the attach
+		// hiearachy here and call DuplicateObject() on our spawns instead, but this should be more well-behaved
 		LoadUsdStage();
 	}
 }
@@ -4038,19 +4042,7 @@ void AUsdStageActor::Serialize(FArchive& Ar)
 		Ar << BlendShapesByPath;
 		Ar << MaterialToPrimvarToUVIndex;
 		Ar << bIsTransitioningIntoPIE;
-
-		if (!UsdInfoCache)
-		{
-			UObject* Outer = this;
-			UsdInfoCache = NewObject<UUsdInfoCache>(Outer, NAME_None, EObjectFlags::RF_Transient);
-		}
 		Ar << UsdInfoCache;
-
-		if (!PrimLinkCache)
-		{
-			UObject* Outer = this;
-			PrimLinkCache = NewObject<UUsdPrimLinkCache>(Outer, NAME_None, EObjectFlags::RF_Transient | EObjectFlags::RF_Transactional);
-		}
 		Ar << PrimLinkCache;
 	}
 
@@ -4135,22 +4127,6 @@ void AUsdStageActor::BeginDestroy()
 void AUsdStageActor::PostInitProperties()
 {
 	Super::PostInitProperties();
-
-	// Make sure we never keep a prim twin that was provided by our post-constructor initialization, as RootUsdTwin
-	// is not meant to be shared across actors.
-	//
-	// During OnBeginPIE/OnPostPIEStarted we will temporarily make our prim twins into fake subobjects,
-	// so that the PIE process duplicates all our spawns automatically. The annoying part is that if the stage actor
-	// is a spawnable, this actor with prim twin subobjects will be recorded as the "object archetype" for the
-	// spawnable in PIE, meaning that its RootUsdTwin property pointing at that one same prim twin will be copied over
-	// for every subsequent spawn of that spawnable within FObjectInitializer::InitProperties...
-	// The final outcome is that all the stage actor spawns will share the root prim twin, and when one of them clears it,
-	// all other stage actors lose their actors/components.
-	//
-	// Obviously we don't want any of this, so here we make sure that we always ignore those RootUsdTwin values.
-	// Ideally we'd make our RootUsdTwin into a default subobject so all this naturally goes away, but that will
-	// break the blueprint recompilation tricks so it's probably best left alone for now
-	RootUsdTwin = nullptr;
 }
 
 void AUsdStageActor::PostRegisterAllComponents()
@@ -4461,7 +4437,8 @@ void AUsdStageActor::OnObjectPropertyChanged(UObject* ObjectBeingModified, FProp
 	const static TSet<FName> TransformProperties = {
 		USceneComponent::GetRelativeLocationPropertyName(),
 		USceneComponent::GetRelativeRotationPropertyName(),
-		USceneComponent::GetRelativeScale3DPropertyName()};
+		USceneComponent::GetRelativeScale3DPropertyName()
+	};
 	const bool bIsTransformChange = TransformProperties.Contains(PropertyChangedEvent.GetPropertyName());
 
 	// When we change an actor property that is just a mirror of a component property (e.g. light intensity, or camera aperture)
@@ -4566,7 +4543,7 @@ void AUsdStageActor::OnObjectPropertyChanged(UObject* ObjectBeingModified, FProp
 
 	FString PrimPath = ObjectsToWatch[ComponentBeingModified];
 
-	// Not all of our spawned components will have prim twins (e.g. HISM components for PointInstancers)
+	// Not all of our spawned components will have prim twins (e.g. ISM components for PointInstancers)
 	USceneComponent* PrimSceneComponent = Cast<USceneComponent>(ComponentBeingModified);
 	UUsdPrimTwin* UsdPrimTwin = GetRootPrimTwin()->Find(PrimPath);
 	if (UsdPrimTwin)
@@ -4604,88 +4581,100 @@ void AUsdStageActor::OnObjectPropertyChanged(UObject* ObjectBeingModified, FProp
 
 #if USE_USD_SDK
 
-		UnrealToUsd::ConvertLiveLinkProperties(Controller ? Cast<UActorComponent>(Controller) : PrimSceneComponent, UsdPrim);
-
-		UnrealToUsd::ConvertSceneComponent(CurrentStage, PrimSceneComponent, UsdPrim);
-
-		// When we parse a Gprim like a Cube or a Cylinder, we'll always generate some "default" meshes (e.g. Cylinder with
-		// height always equal 1), and combine the Xform and the effect of the prim's attributes (e.g. height/width) into
-		// a SINGLE transform, and put that on the component (this approach allows attribute animation purely with Sequencer tracks).
-		// When we modify any property and want to write back out to USD however, we'll write that combined transform as the prim's
-		// transform. This means we must also "reset" the (e.g. height/width) attributes, so that the combined transform stays
-		// consistent
-		const bool bDefaultValues = true;
-		const bool bTimeSampleValues = false;
-		UsdUtils::AuthorIdentityTransformGprimAttributes(UsdPrim, bDefaultValues, bTimeSampleValues);
-
+		// We can author material overrides even in instance proxies now, so we should always be able to do this
 		if (UMeshComponent* MeshComponent = Cast<UMeshComponent>(PrimSceneComponent))
 		{
 			UnrealToUsd::ConvertMeshComponent(CurrentStage, MeshComponent, UsdPrim);
 		}
-		else if (UUsdDrawModeComponent* DrawModeComponent = Cast<UUsdDrawModeComponent>(PrimSceneComponent))
-		{
-			const static TSet<FName> BoundsProperties = {
-				GET_MEMBER_NAME_CHECKED(UUsdDrawModeComponent, BoundsMin),
-				GET_MEMBER_NAME_CHECKED(UUsdDrawModeComponent, BoundsMax),
-			};
 
-			// If we just manually tweaked the extents, also author those back out to USD as extents opinions
-			const bool bWriteExtents = BoundsProperties.Contains(PropertyChangedEvent.GetMemberPropertyName());
-			const double UsdTimeCode = UsdUtils::GetDefaultTimeCode();
-			UnrealToUsd::ConvertDrawModeComponent(*DrawModeComponent, UsdPrim, bWriteExtents, UsdTimeCode);
-		}
-		else if (UsdPrim && UsdPrim.IsA(TEXT("Camera")))
+		if (UsdPrim.IsInstanceProxy())
 		{
-			// Our component may be pointing directly at a camera component in case we recreated an exported
-			// ACineCameraActor (see UE-120826)
-			if (UCineCameraComponent* RecreatedCameraComponent = Cast<UCineCameraComponent>(PrimSceneComponent))
+			if (PropertyChangedEvent.GetPropertyName() != GET_MEMBER_NAME_CHECKED(UMeshComponent, OverrideMaterials))
 			{
-				UnrealToUsd::ConvertCameraComponent(*RecreatedCameraComponent, UsdPrim);
-			}
-			// Or it could have been just a generic Camera prim, at which case we'll have spawned an entire new
-			// ACineCameraActor for it. In this scenario our prim twin is pointing at the root component, so we need
-			// to dig to the actual UCineCameraComponent to write out the camera data.
-			// We should only do this when the Prim actually corresponds to the Camera though, or else we'll also catch
-			// the prim/component pair that corresponds to the root scene component in case we recreated an exported
-			// ACineCameraActor.
-			else if (ACineCameraActor* CameraActor = Cast<ACineCameraActor>(PrimSceneComponent->GetOwner()))
-			{
-				if (UCineCameraComponent* CameraComponent = CameraActor->GetCineCameraComponent())
-				{
-					UnrealToUsd::ConvertCameraComponent(*CameraComponent, UsdPrim);
-				}
+				UsdUtils::NotifyIfInstanceProxy(UsdPrim);
 			}
 		}
-		else if (ALight* LightActor = Cast<ALight>(PrimSceneComponent->GetOwner()))
+		else
 		{
-			if (ULightComponent* LightComponent = LightActor->GetLightComponent())
+			UnrealToUsd::ConvertLiveLinkProperties(Controller ? Cast<UActorComponent>(Controller) : PrimSceneComponent, UsdPrim);
+
+			UnrealToUsd::ConvertSceneComponent(CurrentStage, PrimSceneComponent, UsdPrim);
+
+			// When we parse a Gprim like a Cube or a Cylinder, we'll always generate some "default" meshes (e.g. Cylinder with
+			// height always equal 1), and combine the Xform and the effect of the prim's attributes (e.g. height/width) into
+			// a SINGLE transform, and put that on the component (this approach allows attribute animation purely with Sequencer tracks).
+			// When we modify any property and want to write back out to USD however, we'll write that combined transform as the prim's
+			// transform. This means we must also "reset" the (e.g. height/width) attributes, so that the combined transform stays
+			// consistent
+			const bool bDefaultValues = true;
+			const bool bTimeSampleValues = false;
+			UsdUtils::AuthorIdentityTransformGprimAttributes(UsdPrim, bDefaultValues, bTimeSampleValues);
+
+			if (UUsdDrawModeComponent* DrawModeComponent = Cast<UUsdDrawModeComponent>(PrimSceneComponent))
 			{
-				UnrealToUsd::ConvertLightComponent(*LightComponent, UsdPrim, UsdUtils::GetDefaultTimeCode());
+				const static TSet<FName> BoundsProperties = {
+					GET_MEMBER_NAME_CHECKED(UUsdDrawModeComponent, BoundsMin),
+					GET_MEMBER_NAME_CHECKED(UUsdDrawModeComponent, BoundsMax),
+				};
 
-				if (UDirectionalLightComponent* DirectionalLight = Cast<UDirectionalLightComponent>(LightComponent))
+				// If we just manually tweaked the extents, also author those back out to USD as extents opinions
+				const bool bWriteExtents = BoundsProperties.Contains(PropertyChangedEvent.GetMemberPropertyName());
+				const double UsdTimeCode = UsdUtils::GetDefaultTimeCode();
+				UnrealToUsd::ConvertDrawModeComponent(*DrawModeComponent, UsdPrim, bWriteExtents, UsdTimeCode);
+			}
+			else if (UsdPrim && UsdPrim.IsA(TEXT("Camera")))
+			{
+				// Our component may be pointing directly at a camera component in case we recreated an exported
+				// ACineCameraActor (see UE-120826)
+				if (UCineCameraComponent* RecreatedCameraComponent = Cast<UCineCameraComponent>(PrimSceneComponent))
 				{
-					UnrealToUsd::ConvertDirectionalLightComponent(*DirectionalLight, UsdPrim, UsdUtils::GetDefaultTimeCode());
+					UnrealToUsd::ConvertCameraComponent(*RecreatedCameraComponent, UsdPrim);
 				}
-				else if (URectLightComponent* RectLight = Cast<URectLightComponent>(LightComponent))
+				// Or it could have been just a generic Camera prim, at which case we'll have spawned an entire new
+				// ACineCameraActor for it. In this scenario our prim twin is pointing at the root component, so we need
+				// to dig to the actual UCineCameraComponent to write out the camera data.
+				// We should only do this when the Prim actually corresponds to the Camera though, or else we'll also catch
+				// the prim/component pair that corresponds to the root scene component in case we recreated an exported
+				// ACineCameraActor.
+				else if (ACineCameraActor* CameraActor = Cast<ACineCameraActor>(PrimSceneComponent->GetOwner()))
 				{
-					UnrealToUsd::ConvertRectLightComponent(*RectLight, UsdPrim, UsdUtils::GetDefaultTimeCode());
-				}
-				else if (UPointLightComponent* PointLight = Cast<UPointLightComponent>(LightComponent))
-				{
-					UnrealToUsd::ConvertPointLightComponent(*PointLight, UsdPrim, UsdUtils::GetDefaultTimeCode());
-
-					if (USpotLightComponent* SpotLight = Cast<USpotLightComponent>(LightComponent))
+					if (UCineCameraComponent* CameraComponent = CameraActor->GetCineCameraComponent())
 					{
-						UnrealToUsd::ConvertSpotLightComponent(*SpotLight, UsdPrim, UsdUtils::GetDefaultTimeCode());
+						UnrealToUsd::ConvertCameraComponent(*CameraComponent, UsdPrim);
 					}
 				}
 			}
-		}
-		// In contrast to the other light types, the USkyLightComponent is the root component of the ASkyLight
-		else if (USkyLightComponent* SkyLightComponent = Cast<USkyLightComponent>(PrimSceneComponent))
-		{
-			UnrealToUsd::ConvertLightComponent(*SkyLightComponent, UsdPrim, UsdUtils::GetDefaultTimeCode());
-			UnrealToUsd::ConvertSkyLightComponent(*SkyLightComponent, UsdPrim, UsdUtils::GetDefaultTimeCode());
+			else if (ALight* LightActor = Cast<ALight>(PrimSceneComponent->GetOwner()))
+			{
+				if (ULightComponent* LightComponent = LightActor->GetLightComponent())
+				{
+					UnrealToUsd::ConvertLightComponent(*LightComponent, UsdPrim, UsdUtils::GetDefaultTimeCode());
+
+					if (UDirectionalLightComponent* DirectionalLight = Cast<UDirectionalLightComponent>(LightComponent))
+					{
+						UnrealToUsd::ConvertDirectionalLightComponent(*DirectionalLight, UsdPrim, UsdUtils::GetDefaultTimeCode());
+					}
+					else if (URectLightComponent* RectLight = Cast<URectLightComponent>(LightComponent))
+					{
+						UnrealToUsd::ConvertRectLightComponent(*RectLight, UsdPrim, UsdUtils::GetDefaultTimeCode());
+					}
+					else if (UPointLightComponent* PointLight = Cast<UPointLightComponent>(LightComponent))
+					{
+						UnrealToUsd::ConvertPointLightComponent(*PointLight, UsdPrim, UsdUtils::GetDefaultTimeCode());
+
+						if (USpotLightComponent* SpotLight = Cast<USpotLightComponent>(LightComponent))
+						{
+							UnrealToUsd::ConvertSpotLightComponent(*SpotLight, UsdPrim, UsdUtils::GetDefaultTimeCode());
+						}
+					}
+				}
+			}
+			// In contrast to the other light types, the USkyLightComponent is the root component of the ASkyLight
+			else if (USkyLightComponent* SkyLightComponent = Cast<USkyLightComponent>(PrimSceneComponent))
+			{
+				UnrealToUsd::ConvertLightComponent(*SkyLightComponent, UsdPrim, UsdUtils::GetDefaultTimeCode());
+				UnrealToUsd::ConvertSkyLightComponent(*SkyLightComponent, UsdPrim, UsdUtils::GetDefaultTimeCode());
+			}
 		}
 #endif	  // #if USE_USD_SDK
 
@@ -4829,6 +4818,12 @@ void AUsdStageActor::HandlePropertyChangedEvent(FPropertyChangedEvent& PropertyC
 		RootMotionHandling = (EUsdRootMotionHandling) !((uint8)RootMotionHandling);
 		SetRootMotionHandling(CorrectHandling);
 	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(AUsdStageActor, FallbackCollisionType))
+	{
+		const EUsdCollisionType CorrectCollisionType = FallbackCollisionType;
+		FallbackCollisionType = (EUsdCollisionType) !((uint8)FallbackCollisionType);
+		SetFallbackCollisionType(CorrectCollisionType);
+	}
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(AUsdStageActor, SubdivisionLevel))
 	{
 		int32 CorrectSubdivisionLevel = SubdivisionLevel;
@@ -4937,8 +4932,7 @@ void AUsdStageActor::OnSkelAnimationBaked(const FString& SkeletonPrimPath)
 		UsdInfoCache->GetInner().ResetTranslatedPrototypes();
 	}
 
-	IUsdSchemasModule& UsdSchemasModule = FModuleManager::Get().LoadModuleChecked<IUsdSchemasModule>(TEXT("USDSchemas"));
-	if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = UsdSchemasModule.GetTranslatorRegistry()
+	if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = FUsdSchemaTranslatorRegistry::Get()
 																.CreateTranslatorForSchema(TranslationContext, UE::FUsdTyped(SkeletonPrim)))
 	{
 		if (TSharedPtr<FUsdSkelSkeletonTranslator> SkelRootTranslator = StaticCastSharedPtr<FUsdSkelSkeletonTranslator>(SchemaTranslator))
@@ -5041,8 +5035,7 @@ bool AUsdStageActor::LoadAsset(FUsdSchemaTranslationContext& TranslationContext,
 		// c.f. the big comment on the analogous position within AUsdStageActor::LoadAssets
 		TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 
-		IUsdSchemasModule& UsdSchemasModule = FModuleManager::Get().LoadModuleChecked<IUsdSchemasModule>(TEXT("USDSchemas"));
-		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = UsdSchemasModule.GetTranslatorRegistry().CreateTranslatorForSchema(	   //
+		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = FUsdSchemaTranslatorRegistry::Get().CreateTranslatorForSchema(	  //
 				TranslationContext.AsShared(),
 				UE::FUsdTyped(Prim)
 			))
@@ -5068,9 +5061,7 @@ bool AUsdStageActor::LoadAssets(FUsdSchemaTranslationContext& TranslationContext
 
 	int32 StartNumAssets = AssetCache->GetNumAssets();
 
-	IUsdSchemasModule& UsdSchemasModule = FModuleManager::Get().LoadModuleChecked<IUsdSchemasModule>(TEXT("USDSchemas"));
-
-	auto CreateAssetsForPrims = [&UsdSchemasModule, &TranslationContext](const TArray<UE::FUsdPrim>& AllPrimAssets, FSlowTask& Progress)
+	auto CreateAssetsForPrims = [&TranslationContext](const TArray<UE::FUsdPrim>& AllPrimAssets, FSlowTask& Progress)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(AUsdStageActor::CreateAssetsForPrims);
 
@@ -5078,7 +5069,7 @@ bool AUsdStageActor::LoadAssets(FUsdSchemaTranslationContext& TranslationContext
 		{
 			Progress.EnterProgressFrame(1.f);
 
-			if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = UsdSchemasModule.GetTranslatorRegistry().CreateTranslatorForSchema(
+			if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = FUsdSchemaTranslatorRegistry::Get().CreateTranslatorForSchema(
 					TranslationContext.AsShared(),
 					UE::FUsdTyped(UsdPrim)
 				))
@@ -5091,9 +5082,9 @@ bool AUsdStageActor::LoadAssets(FUsdSchemaTranslationContext& TranslationContext
 		TranslationContext.CompleteTasks();	   // Finish the assets tasks before moving on
 	};
 
-	auto PruneChildren = [&UsdSchemasModule, &TranslationContext](const UE::FUsdPrim& UsdPrim) -> bool
+	auto PruneChildren = [&TranslationContext](const UE::FUsdPrim& UsdPrim) -> bool
 	{
-		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = UsdSchemasModule.GetTranslatorRegistry()
+		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = FUsdSchemaTranslatorRegistry::Get()
 																	.CreateTranslatorForSchema(TranslationContext.AsShared(), UE::FUsdTyped(UsdPrim)))
 		{
 			return SchemaTranslator->CollapsesChildren(ECollapsingType::Assets);
@@ -5177,8 +5168,7 @@ void AUsdStageActor::AnimatePrims()
 	{
 		UE::FSdfPath PrimPath(*PrimToAnimate);
 
-		IUsdSchemasModule& SchemasModule = FModuleManager::Get().LoadModuleChecked<IUsdSchemasModule>("USDSchemas");
-		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = SchemasModule.GetTranslatorRegistry().CreateTranslatorForSchema(
+		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = FUsdSchemaTranslatorRegistry::Get().CreateTranslatorForSchema(
 				TranslationContext,
 				UE::FUsdTyped(CurrentStage.GetPrimAtPath(PrimPath))
 			))

@@ -4,15 +4,19 @@
 #include "ChaosClothAsset/ClothCollectionGroup.h"
 #include "ChaosClothAsset/CollectionClothFacade.h"
 #include "ChaosClothAsset/CollectionClothSelectionFacade.h"
+#include "Chaos/CollectionEmbeddedSpringConstraintFacade.h"
 #include "Containers/Queue.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "DynamicMesh/DynamicVertexSkinWeightsAttribute.h"
 #include "DynamicMesh/NonManifoldMappingSupport.h"
+#include "Math/OrientedBox.h"
 #include "Math/Vector.h"
 #include "Util/IndexUtil.h"
 #include "Utils/ClothingMeshUtils.h"
 #include "Algo/RemoveIf.h"
+#include "MeshDescriptionToDynamicMesh.h"
+#include "RenderMath.h"
 
 namespace UE::Chaos::ClothAsset
 {
@@ -380,7 +384,7 @@ namespace UE::Chaos::ClothAsset
 		};
 
 		// Stitch together any vertices that were split, either via DynamicMesh NonManifoldMapping or UV Unwrap
-		static void BuildSeams(const TArray<FIsland>& Islands, const UE::Geometry::FDynamicMesh3& DynamicMesh, TArray<FSeam>& OutSeams)
+		static void BuildSeams(const TArray<FIsland>& Islands, const UE::Geometry::FDynamicMesh3& DynamicMesh, int32 PatternIndexOffset, TArray<FSeam>& OutSeams)
 		{
 			OutSeams.Reset();
 
@@ -404,7 +408,7 @@ namespace UE::Chaos::ClothAsset
 
 				// Find all internal seams
 				FSeam InternalSeam;
-				InternalSeam.Patterns = FIntVector2(IslandIndex);
+				InternalSeam.Patterns = FIntVector2(IslandIndex + PatternIndexOffset);
 				for (const TPair<int32, TArray<int32>>& Source : SourceIndexToPositions)
 				{
 					for (int32 FirstSourceArrayIdx = 0; FirstSourceArrayIdx < Source.Value.Num() - 1; ++FirstSourceArrayIdx)
@@ -426,7 +430,7 @@ namespace UE::Chaos::ClothAsset
 					const TMap<int32, TArray<int32>>& OtherSourceIndexToPositions = IslandSourceIndexToPositions[OtherIslandIndex];
 
 					FSeam Seam;
-					Seam.Patterns = FIntVector2(OtherIslandIndex, IslandIndex);
+					Seam.Patterns = FIntVector2(OtherIslandIndex + PatternIndexOffset, IslandIndex + PatternIndexOffset);
 					for (const TPair<int32, TArray<int32>>& FirstSource : SourceIndexToPositions)
 					{
 						if (const TArray<int32>* OtherSource = OtherSourceIndexToPositions.Find(FirstSource.Key))
@@ -504,6 +508,20 @@ namespace UE::Chaos::ClothAsset
 		}
 	}
 
+	void FClothGeometryTools::DeleteSelections(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FName Group)
+	{
+		FCollectionClothSelectionFacade ClothSelectionFacade(ClothCollection);
+		const TArray<FName> Names = ClothSelectionFacade.GetNames();
+
+		for (const FName Name : Names)
+		{
+			if (Group == NAME_None || ClothSelectionFacade.GetSelectionGroup(Name) == Group)
+			{
+				ClothSelectionFacade.RemoveSelectionSet(Name);
+			}
+		}
+	}
+
 	void FClothGeometryTools::CopySimMeshToRenderMesh(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FString& RenderMaterialPathName, bool bSingleRenderPattern)
 	{
 		FCollectionClothFacade ClothFacade(ClothCollection);
@@ -561,7 +579,7 @@ namespace UE::Chaos::ClothAsset
 			const FVector2f UV02 = SimPosition2D[Face[2]] - SimPosition2D[Face[0]];
 
 			const float Denom = UV01.X * UV02.Y - UV01.Y * UV02.X;
-			const float InvDenom = (Denom < SMALL_NUMBER) ? 0.f : 1.f / Denom;
+			const float InvDenom = (FMath::Abs(Denom) < SMALL_NUMBER) ? 0.f : 1.f / Denom;
 			const FVector3f TangentU = (Pos01 * UV02.Y - Pos02 * UV01.Y) * InvDenom;
 			const FVector3f TangentV = (Pos02 * UV01.X - Pos01 * UV02.X) * InvDenom;
 
@@ -598,6 +616,11 @@ namespace UE::Chaos::ClothAsset
 			RenderBoneIndices[VertexIndex] = SimBoneIndices[VertexIndex3D];
 			RenderBoneWeights[VertexIndex] = SimBoneWeights[VertexIndex3D];
 		}
+
+		// Bind to root bone
+		constexpr bool bBindSimMesh = false;
+		constexpr bool bBindRenderMesh = true;
+		BindMeshToRootBone(ClothCollection, bBindSimMesh, bBindRenderMesh);
 	}
 
 	void FClothGeometryTools::ReverseMesh(
@@ -714,6 +737,72 @@ namespace UE::Chaos::ClothAsset
 				}
 			}
 		}
+	}
+
+	void FClothGeometryTools::RecalculateRenderMeshNormals(const TSharedRef<FManagedArrayCollection>& ClothCollection)
+	{
+		FCollectionClothFacade ClothFacade(ClothCollection);
+
+		const TConstArrayView<FIntVector3> FaceIndices = ClothFacade.GetRenderIndices();
+		const TConstArrayView<FVector3f> Positions = ClothFacade.GetRenderPosition();
+		const TConstArrayView<TArray<FVector2f>> UVs = ClothFacade.GetRenderUVs();
+		const TArrayView<FVector3f> Normals = ClothFacade.GetRenderNormal();
+		const TArrayView<FVector3f> TangentUs = ClothFacade.GetRenderTangentU();
+		const TArrayView<FVector3f> TangentVs = ClothFacade.GetRenderTangentV();
+
+		check(Positions.Num() == UVs.Num());
+		check(Positions.Num() == Normals.Num());
+		check(Positions.Num() == TangentUs.Num());
+		check(Positions.Num() == TangentVs.Num());
+
+		FMemory::Memzero(Normals.GetData(), Normals.NumBytes());
+		FMemory::Memzero(TangentUs.GetData(), TangentUs.NumBytes());
+
+		for (int32 FaceIndex = 0; FaceIndex < FaceIndices.Num(); ++FaceIndex)
+		{
+			const FIntVector3& Face = FaceIndices[FaceIndex];
+
+			const FVector3f& Pos0 = Positions[Face[0]];
+			const FVector3f& Pos1 = Positions[Face[1]];
+			const FVector3f& Pos2 = Positions[Face[2]];
+			const FVector3f Pos01 = Pos1 - Pos0;
+			const FVector3f Pos02 = Pos2 - Pos0;
+			const FVector3f Normal = FVector3f::CrossProduct(Pos02, Pos01);
+
+			FVector3f TangentU;
+			if (UVs[Face[0]].Num() && UVs[Face[1]].Num() && UVs[Face[2]].Num())
+			{
+				const FVector2f UV01 = UVs[Face[1]][0] - UVs[Face[0]][0];
+				const FVector2f UV02 = UVs[Face[2]][0] - UVs[Face[0]][0];
+				const float Denom = UV01.X * UV02.Y - UV01.Y * UV02.X;
+				const float InvDenom = (FMath::Abs(Denom) < SMALL_NUMBER) ? 0.f : 1.f / Denom;
+				TangentU = (Pos01 * UV02.Y - Pos02 * UV01.Y) * InvDenom;
+			}
+			else
+			{
+				TangentU = (Pos1 + Pos2) * 0.5f - Pos0;
+			}
+
+			for (const int32 PointIndex : { 0, 1, 2 })
+			{
+				Normals[Face[PointIndex]] += Normal;
+				TangentUs[Face[PointIndex]] += TangentU;
+			}
+		}
+
+		const int32 NumVertices = Positions.Num();
+		ParallelFor(NumVertices, [&Normals, &TangentUs, &TangentVs](const int32 VertexIndex)
+			{
+				FVector3f& Normal = Normals[VertexIndex];
+				FVector3f& TangentU = TangentUs[VertexIndex];
+				FVector3f& TangentV = TangentVs[VertexIndex];
+
+				Normal= Normal.GetSafeNormal();
+				TangentU = TangentU.GetSafeNormal();
+				TangentU = TangentU - FVector3f::DotProduct(TangentU, Normal) * Normal;
+				TangentV = FVector3f::CrossProduct(TangentU, Normal);
+				TangentV = TangentV.GetSafeNormal();
+			}, NumVertices < 2000);
 	}
 
 	void FClothGeometryTools::BindMeshToRootBone(
@@ -887,18 +976,25 @@ namespace UE::Chaos::ClothAsset
 
 	void FClothGeometryTools::BuildSimMeshFromDynamicMesh(
 		const TSharedRef<FManagedArrayCollection>& ClothCollection,
-		const UE::Geometry::FDynamicMesh3& DynamicMesh, int32 UVChannelIndex, const FVector2f& UVScale, bool bAppend, bool bImportNormals)
+		const UE::Geometry::FDynamicMesh3& DynamicMesh, int32 UVChannelIndex, const FVector2f& UVScale, bool bAppend, bool bImportNormals,
+		TArray<int32>* OutSim2DToSourceIndex)
 	{
 		using namespace Private::SimMeshBuilder;
 
 		if (!bAppend)
 		{
 			DeleteSimMesh(ClothCollection);
+
+			if (OutSim2DToSourceIndex)
+			{
+				OutSim2DToSourceIndex->Reset();
+			}
 		}
 
 		const UE::Geometry::FDynamicMeshAttributeSet* const AttributeSet = DynamicMesh.Attributes();
 		const UE::Geometry::FDynamicMeshUVOverlay* const UVOverlay = AttributeSet ? AttributeSet->GetUVLayer(UVChannelIndex) : nullptr;
-		const UE::Geometry::FDynamicMeshVertexSkinWeightsAttribute* SkinWeights = AttributeSet ? AttributeSet->GetSkinWeightsAttribute(FName("Default")) : nullptr; 
+		const UE::Geometry::FDynamicMeshVertexSkinWeightsAttribute* SkinWeights = AttributeSet ? AttributeSet->GetSkinWeightsAttribute(FName("Default")) : nullptr;
+		const UE::Geometry::FNonManifoldMappingSupport NonManifoldMapping(DynamicMesh);
 
 		TArray<FIsland> Islands;
 		if (UVOverlay)
@@ -911,6 +1007,7 @@ namespace UE::Chaos::ClothAsset
 		}
 
 		FCollectionClothFacade Cloth(ClothCollection);
+		const int32 PatternIndexOffset = bAppend ? Cloth.GetNumSimPatterns() : 0;
 		for (FIsland& Island : Islands)
 		{
 			if (Island.Indices.Num() && Island.Positions2D.Num() && Island.Positions3D.Num())
@@ -952,11 +1049,20 @@ namespace UE::Chaos::ClothAsset
 					}
 				}
 
+				// Update OutSim2DToSourceIndex
+				if (OutSim2DToSourceIndex)
+				{
+					OutSim2DToSourceIndex->Reserve(OutSim2DToSourceIndex->Num() + Island.PositionToSourceIndex.Num());
+					for (int32 VertexIndex = 0; VertexIndex < Island.PositionToSourceIndex.Num(); ++VertexIndex)
+					{
+						OutSim2DToSourceIndex->Add(NonManifoldMapping.GetOriginalNonManifoldVertexID(Island.PositionToSourceIndex[VertexIndex]));
+					}
+				}
 			}
 		}
 
 		TArray<FSeam> Seams;
-		BuildSeams(Islands, DynamicMesh, Seams);  // Build the seam information as to be able to re-weld the mesh for simulation
+		BuildSeams(Islands, DynamicMesh, PatternIndexOffset, Seams);  // Build the seam information as to be able to re-weld the mesh for simulation
 		for (const FSeam& Seam : Seams)
 		{
 			AddSeam(Cloth, Seam);
@@ -1170,6 +1276,10 @@ namespace UE::Chaos::ClothAsset
 			Cloth.GetSeam(SeamIndex).ValidateSeam();
 		}
 #endif
+		::Chaos::Softs::FEmbeddedSpringFacade SpringFacade(ClothCollection.Get(), ClothCollectionGroup::SimVertices3D);
+		SpringFacade.CleanupAndCompactInvalidSprings();
+
+		Cloth.CompactSimMorphTargets();
 	}
 
 
@@ -1299,6 +1409,7 @@ namespace UE::Chaos::ClothAsset
 	{
 		FCollectionClothSelectionConstFacade SelectionFacade(ClothCollection);
 		FCollectionClothConstFacade ClothFacade(ClothCollection);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		if (!SelectionFacade.IsValid() || !ClothFacade.IsValid() || (bSecondarySelection ? !SelectionFacade.HasSelectionSecondarySet(SelectionName) : !SelectionFacade.HasSelection(SelectionName)))
 		{
 			return false;
@@ -1306,6 +1417,7 @@ namespace UE::Chaos::ClothAsset
 
 		const TSet<int32>& OrigSelectionSet = bSecondarySelection ? SelectionFacade.GetSelectionSecondarySet(SelectionName) : SelectionFacade.GetSelectionSet(SelectionName);
 		const FName OrigSelectionGroup = bSecondarySelection ? SelectionFacade.GetSelectionSecondaryGroup(SelectionName) : SelectionFacade.GetSelectionGroup(SelectionName);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		if (OrigSelectionGroup == GroupName)
 		{
@@ -1344,6 +1456,15 @@ namespace UE::Chaos::ClothAsset
 				}
 			}
 		};	
+
+		auto AppendElementRange = [&OutSelectionSet](const int32 StartIndex, const int32 NumElements)
+		{
+			OutSelectionSet.Reserve(OutSelectionSet.Num() + NumElements);
+			for (int32 ElemIndex = StartIndex; ElemIndex < StartIndex + NumElements; ++ElemIndex)
+			{
+				OutSelectionSet.Add(ElemIndex);
+			}
+		};
 
 		if (OrigSelectionGroup == ClothCollectionGroup::SimVertices2D)
 		{
@@ -1405,6 +1526,57 @@ namespace UE::Chaos::ClothAsset
 				return true;
 			}
 		}
+		else if (OrigSelectionGroup == ClothCollectionGroup::SimPatterns)
+		{
+			const int32 NumSimPatterns = ClothFacade.GetNumSimPatterns();
+			if (GroupName == ClothCollectionGroup::SimFaces)
+			{
+				OutSelectionSet.Reset();
+				for (const int32 PatternIndex : OrigSelectionSet)
+				{
+					if (PatternIndex >= 0 && PatternIndex < NumSimPatterns)
+					{
+						const FCollectionClothSimPatternConstFacade PatternFacade = ClothFacade.GetSimPattern(PatternIndex);
+						AppendElementRange(PatternFacade.GetSimFacesOffset(), PatternFacade.GetNumSimFaces());
+					}
+				}
+				return true;
+			}
+			else if (GroupName == ClothCollectionGroup::SimVertices2D)
+			{
+				OutSelectionSet.Reset();
+				for (const int32 PatternIndex : OrigSelectionSet)
+				{
+					if (PatternIndex >= 0 && PatternIndex < NumSimPatterns)
+					{
+						const FCollectionClothSimPatternConstFacade PatternFacade = ClothFacade.GetSimPattern(PatternIndex);
+						AppendElementRange(PatternFacade.GetSimVertices2DOffset(), PatternFacade.GetNumSimVertices2D());
+					}
+				}
+				return true;
+			}
+			else if (GroupName == ClothCollectionGroup::SimVertices3D)
+			{
+				OutSelectionSet.Reset();
+				for (const int32 PatternIndex : OrigSelectionSet)
+				{
+					if (PatternIndex >= 0 && PatternIndex < NumSimPatterns)
+					{
+						const FCollectionClothSimPatternConstFacade PatternFacade = ClothFacade.GetSimPattern(PatternIndex);
+						OutSelectionSet.Reserve(OutSelectionSet.Num() + PatternFacade.GetNumSimVertices2D());
+
+						const TConstArrayView<FIntVector> SimIndices3D = PatternFacade.GetSimIndices3D();
+						for (const FIntVector& Indices : SimIndices3D)
+						{
+							OutSelectionSet.Add(Indices[0]);
+							OutSelectionSet.Add(Indices[1]);
+							OutSelectionSet.Add(Indices[2]);
+						}
+					}
+				}
+				return true;
+			}
+		}
 		else if (OrigSelectionGroup == ClothCollectionGroup::RenderVertices)
 		{
 			if (GroupName == ClothCollectionGroup::RenderFaces)
@@ -1421,6 +1593,36 @@ namespace UE::Chaos::ClothAsset
 				return true;
 			}
 		}
+		else if (OrigSelectionGroup == ClothCollectionGroup::RenderPatterns)
+		{
+			const int32 NumRenderPatterns = ClothFacade.GetNumRenderPatterns();
+			if (GroupName == ClothCollectionGroup::RenderFaces)
+			{
+				OutSelectionSet.Reset();
+				for (const int32 PatternIndex : OrigSelectionSet)
+				{
+					if (PatternIndex >= 0 && PatternIndex < NumRenderPatterns)
+					{
+						const FCollectionClothRenderPatternConstFacade PatternFacade = ClothFacade.GetRenderPattern(PatternIndex);
+						AppendElementRange(PatternFacade.GetRenderFacesOffset(), PatternFacade.GetNumRenderFaces());
+					}
+				}
+				return true;
+			}
+			else if (GroupName == ClothCollectionGroup::RenderVertices)
+			{
+				OutSelectionSet.Reset();
+				for (const int32 PatternIndex : OrigSelectionSet)
+				{
+					if (PatternIndex >= 0 && PatternIndex < NumRenderPatterns)
+					{
+						const FCollectionClothRenderPatternConstFacade PatternFacade = ClothFacade.GetRenderPattern(PatternIndex);
+						AppendElementRange(PatternFacade.GetRenderVerticesOffset(), PatternFacade.GetNumRenderVertices());
+					}
+				}
+				return true;
+			}
+		}
 
 		return false;
 	}
@@ -1433,6 +1635,21 @@ namespace UE::Chaos::ClothAsset
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
+	void FClothGeometryTools::SelectAllInGroupType(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FName& SelectionName, const FName& GroupName)
+	{
+		FCollectionClothSelectionFacade SelectionFacade(ClothCollection);
+		SelectionFacade.DefineSchema();
+		if (ClothCollection->HasGroup(GroupName))
+		{
+			const int32 GroupSize = ClothCollection->NumElements(GroupName);
+			TSet<int32>& NewSelectionSet = SelectionFacade.FindOrAddSelectionSet(SelectionName, GroupName);
+			NewSelectionSet.Reserve(GroupSize);
+			for (int32 Index = 0; Index < GroupSize; ++Index)
+			{
+				NewSelectionSet.Add(Index);
+			}
+		}
+	}
 
 	void FClothGeometryTools::TransferWeightMap(
 		const TConstArrayView<FVector3f>& SourcePositions,
@@ -1536,5 +1753,131 @@ namespace UE::Chaos::ClothAsset
 			}
 		}
 		return KinematicVertices;
+	}
+
+	void FClothGeometryTools::ApplyProxyDeformer(const TSharedRef<FManagedArrayCollection>& ClothCollection, bool bIgnoreSkinningBlend)
+	{
+		FCollectionClothFacade ClothFacade(ClothCollection);
+		if (ClothFacade.IsValid(EClothCollectionExtendedSchemas::RenderDeformer))
+		{
+			return ApplyProxyDeformer(ClothFacade, bIgnoreSkinningBlend, ClothFacade.GetSimPosition3D(), ClothFacade.GetSimNormal());
+		}
+	}
+
+	void FClothGeometryTools::ApplyProxyDeformer(FCollectionClothFacade& ClothFacade, bool bIgnoreSkinningBlend, const TConstArrayView<FVector3f>& SimPositions, const TConstArrayView<FVector3f>& SimNormals)
+	{
+		if (ClothFacade.IsValid(EClothCollectionExtendedSchemas::RenderDeformer))
+		{
+			// This follows GpuSkinVertexFactor.ush
+			for (int32 SectionIndex = 0; SectionIndex < ClothFacade.GetNumRenderPatterns(); ++SectionIndex)
+			{
+				FCollectionClothRenderPatternFacade RenderPatternFacade = ClothFacade.GetRenderPattern(SectionIndex);
+				const int32 RenderDeformerNumInfluences = RenderPatternFacade.GetRenderDeformerNumInfluences();
+				if (RenderDeformerNumInfluences > 0)
+				{
+					TArrayView<FVector3f> RenderPositions = RenderPatternFacade.GetRenderPosition();
+					TArrayView<FVector3f> RenderNormal = RenderPatternFacade.GetRenderNormal();
+					TArrayView<FVector3f> RenderTangentU = RenderPatternFacade.GetRenderTangentU();
+					TArrayView<FVector3f> RenderTangentV = RenderPatternFacade.GetRenderTangentV();
+
+					TConstArrayView<TArray<FVector4f>> PositionBaryCoordsAndDist = RenderPatternFacade.GetRenderDeformerPositionBaryCoordsAndDist();
+					TConstArrayView<TArray<FVector4f>> NormalBaryCoordsAndDist = RenderPatternFacade.GetRenderDeformerNormalBaryCoordsAndDist();
+					TConstArrayView<TArray<FVector4f>> TangentBaryCoordsAndDist = RenderPatternFacade.GetRenderDeformerTangentBaryCoordsAndDist();
+					TConstArrayView<TArray<FIntVector3>> SimIndices3D = RenderPatternFacade.GetRenderDeformerSimIndices3D();
+					TConstArrayView<TArray<float>> DeformerWeight = RenderPatternFacade.GetRenderDeformerWeight();
+					TConstArrayView<float> SkinningBlend = RenderPatternFacade.GetRenderDeformerSkinningBlend();
+
+					for (int32 Index = 0; Index < RenderPatternFacade.GetNumRenderVertices(); ++Index)
+					{
+						const float SkinningBlendValue = bIgnoreSkinningBlend ? 0.f : SkinningBlend[Index];
+						if (SkinningBlendValue < 1)
+						{
+							FVector3f AveragedSimPosition(0.f);
+							FVector3f NormalPosition(0.f);
+							FVector3f TangentPosition(0.f);
+
+							float SumWeights = 0.f;
+							float SimulWeight = 0.f;
+							for (int32 Influence = 0; Influence < RenderDeformerNumInfluences; ++Influence)
+							{
+								const FVector3f& SimPosA = SimPositions[SimIndices3D[Index][Influence].X];
+								const FVector3f& SimPosB = SimPositions[SimIndices3D[Index][Influence].Y];
+								const FVector3f& SimPosC = SimPositions[SimIndices3D[Index][Influence].Z];
+
+								const FVector3f& SimNormalA = SimNormals[SimIndices3D[Index][Influence].X];
+								const FVector3f& SimNormalB = SimNormals[SimIndices3D[Index][Influence].Y];
+								const FVector3f& SimNormalC = SimNormals[SimIndices3D[Index][Influence].Z];
+
+								SimulWeight += 1.f - SkinningBlendValue;
+
+								float Weight = 1.f;
+								if (RenderDeformerNumInfluences > 1)
+								{
+									Weight = DeformerWeight[Index][Influence];
+									SumWeights += Weight;
+								}
+								else
+								{
+									Weight = 1.f;
+									SumWeights = 1.f;
+								}
+
+								auto InterpolatePosition = [Weight, &SimPosA, &SimPosB, &SimPosC, &SimNormalA, &SimNormalB, &SimNormalC](const FVector4f& BaryCoord)->FVector3f
+									{
+										// Note: coordinates are calculated with inverted normals, so subtract them here.
+										return Weight * (
+											BaryCoord.X * (SimPosA - SimNormalA * BaryCoord.W) +
+											BaryCoord.Y * (SimPosB - SimNormalB * BaryCoord.W) +
+											BaryCoord.Z * (SimPosC - SimNormalC * BaryCoord.W));
+									};
+
+								const FVector4f& BaryCoordPos = PositionBaryCoordsAndDist[Index][Influence];
+								AveragedSimPosition += InterpolatePosition(BaryCoordPos);
+
+								const FVector4f& BaryCoordNormal = NormalBaryCoordsAndDist[Index][Influence];
+								NormalPosition += InterpolatePosition(BaryCoordNormal);
+
+								const FVector4f& BaryCoordTangent = TangentBaryCoordsAndDist[Index][Influence];
+								TangentPosition += InterpolatePosition(BaryCoordTangent);
+							}
+
+
+							FVector3f Normal(0.f);
+							FVector3f TangentU(0.f);
+							FVector3f TangentV(0.f);
+							if (SumWeights > UE_KINDA_SMALL_NUMBER)
+							{
+								float InvWeight = 1.f / SumWeights;
+								AveragedSimPosition *= InvWeight;
+								TangentPosition *= InvWeight;
+								NormalPosition *= InvWeight;
+
+								TangentU = (TangentPosition - AveragedSimPosition).GetSafeNormal();
+								Normal = (NormalPosition - AveragedSimPosition).GetSafeNormal();
+
+								TangentV = FVector3f::CrossProduct(Normal, TangentU).GetSafeNormal();
+
+								// GetBasisDeterminantSign to determine if we need to flip TangentV.
+								TangentV *= GetBasisDeterminantSign(FVector(RenderTangentU[Index]), FVector(RenderTangentV[Index]), FVector(RenderNormal[Index]));
+							}
+							else
+							{
+								SimulWeight = 0.f; // Fallback to skinned pos
+							}
+
+							if (RenderDeformerNumInfluences > 1)
+							{
+								SimulWeight /= RenderDeformerNumInfluences;
+							}
+
+							RenderPositions[Index] = FMath::Lerp(RenderPositions[Index], AveragedSimPosition, SimulWeight);
+							RenderNormal[Index] = FMath::Lerp(RenderNormal[Index], Normal, SimulWeight).GetSafeNormal();
+							RenderTangentU[Index] = FMath::Lerp(RenderTangentU[Index], TangentU, SimulWeight).GetSafeNormal();
+							RenderTangentV[Index] = FMath::Lerp(RenderTangentV[Index], TangentV, SimulWeight).GetSafeNormal();
+						}
+					}
+				}
+			}
+		}
 	}
 }  // End namespace UE::Chaos::ClothAsset

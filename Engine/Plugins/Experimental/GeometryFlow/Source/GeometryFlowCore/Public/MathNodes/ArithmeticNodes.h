@@ -3,6 +3,8 @@
 #pragma once
 
 #include "BaseNodes/BinaryOpLambdaNode.h"
+#include "GeometryFlowTypes.h"
+#include "GeometryFlowNode.h"
 
 
 namespace UE
@@ -18,13 +20,12 @@ namespace GeometryFlow
 		{}
 	};
 
-	typedef TBinaryOpAddNode<float, (int)EDataTypes::Float> FAddFloatNode;
-
+	class FAddFloatNode : public TBinaryOpAddNode<float, (int)EDataTypes::Float>
+	{
+		static constexpr int NodeVersion = 1;
+		GEOMETRYFLOW_NODE_INTERNAL(FAddFloatNode, NodeVersion, FNode)
+	};
 
 
 }	// end namespace GeometryFlow
 }	// end namespace UE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "GeometryFlowCoreNodes.h"
-#endif

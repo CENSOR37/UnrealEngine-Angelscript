@@ -7,11 +7,13 @@
 #include "Config/LiveLinkHubFileUtilities.h"
 #include "Containers/Map.h"
 #include "ContentBrowserModule.h"
+#include "Engine/Engine.h"
 #include "Features/IModularFeatures.h"
 #include "FileHelpers.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "HAL/PlatformFileManager.h"
 #include "IContentBrowserSingleton.h"
+#include "ILiveLinkRecordingSessionInfo.h"
 #include "LiveLinkHub.h"
 #include "LiveLinkHubClient.h"
 #include "LiveLinkHubLog.h"
@@ -20,6 +22,8 @@
 #include "LiveLinkTypes.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
+#include "NamingTokensEngineSubsystem.h"
 #include "Recording/Implementations/LiveLinkUAssetRecording.h"
 #include "Recording/LiveLinkHubPlaybackController.h"
 #include "Recording/LiveLinkRecording.h"
@@ -34,7 +38,7 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SWidget.h"
 
-#define LOCTEXT_NAMESPACE "LiveLinkHub.RecordingController"
+#define LOCTEXT_NAMESPACE "LiveLinkHub.AssetRecorder"
 
 
 namespace UAssetRecorderUtils
@@ -89,6 +93,53 @@ void FLiveLinkUAssetRecorder::StopRecording()
 bool FLiveLinkUAssetRecorder::IsRecording() const
 {
 	return bIsRecording;
+}
+
+bool FLiveLinkUAssetRecorder::CanRecord(FText* OutErrorMessage) const
+{
+	FText ErrorText;
+	
+	ON_SCOPE_EXIT
+	{
+		if (OutErrorMessage)
+		{
+			*OutErrorMessage = MoveTemp(ErrorText);
+		}
+	};
+	
+	const FLiveLinkHubModule& LiveLinkHubModule = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
+	if (LiveLinkHubModule.GetPlaybackController()->IsInPlayback())
+	{
+		return false;
+	}
+	
+	const ILiveLinkRecordingSessionInfo& SessionInfo = ILiveLinkRecordingSessionInfo::Get();
+	if (SessionInfo.GetSessionName().IsEmpty())
+	{
+		ErrorText = LOCTEXT("SessionEmptyTooltip", "Session cannot be empty");
+		return false;
+	}
+
+	if (!FPaths::ValidatePath(SessionInfo.GetSessionName(), &ErrorText))
+	{
+		ErrorText = FText::Format(LOCTEXT("SessionErrorTooltip", "Session error: {0}"), ErrorText);
+		return false;
+	}
+
+	if (SessionInfo.GetSlateName().IsEmpty())
+	{
+		ErrorText = LOCTEXT("SlateEmptyTooltip", "Slate cannot be empty");
+		return false;
+	}
+
+	if (!FPaths::ValidatePath(SessionInfo.GetSlateName(), &ErrorText))
+	{
+		ErrorText = FText::Format(LOCTEXT("SlateErrorTooltip", "Slate error: {0}"), ErrorText);
+		return false;
+	}
+	
+	// TODO: Check for recording destination asset naming conflict.
+	return true;
 }
 
 void FLiveLinkUAssetRecorder::RecordBaseData(FLiveLinkRecordingBaseDataContainer& StaticDataContainer, TSharedPtr<FInstancedStruct>&& DataToRecord)
@@ -151,21 +202,42 @@ bool FLiveLinkUAssetRecorder::OpenSaveDialog(const FString& InDefaultPath, const
 
 bool FLiveLinkUAssetRecorder::GetSavePresetPackageName(FString& OutName)
 {
-	using namespace UE::LiveLinkHub::FileUtilities::Private;
 	const FDateTime Today = FDateTime::Now();
 
 	TMap<FString, FStringFormatArg> FormatArgs;
 	FormatArgs.Add(TEXT("date"), Today.ToString());
-	
-	FFilenameTemplateData TemplateData;
-	ParseFilenameTemplate(GetDefault<ULiveLinkHubSettings>()->FilenameTemplate, TemplateData);
 
-	const FString DefaultName = TemplateData.FileName;
-	const FString DefaultFolder = TemplateData.FolderPath;
+	const TObjectPtr<ULiveLinkHubNamingTokens> Tokens = GetDefault<ULiveLinkHubSettings>()->GetNamingTokens();
+	FNamingTokenFilterArgs Filter;
+	Filter.AdditionalNamespacesToInclude.Add(Tokens->GetNamespace());
+	check(GEditor);
+	FNamingTokenResultData TemplateData = GEngine->GetEngineSubsystem<UNamingTokensEngineSubsystem>()->EvaluateTokenString(GetDefault<ULiveLinkHubSettings>()->FilenameTemplate,
+		Filter);
+
+	FString DefaultName;
+	FString DefaultFolder;
+	// Split folder path and file name.
+	{
+		FString FormattedString = TemplateData.EvaluatedText.ToString();
+		int32 LastSlashIndex;
+		if (FormattedString.FindLastChar('/', LastSlashIndex))
+		{
+			DefaultFolder = FormattedString.Left(LastSlashIndex);
+			if (DefaultFolder.StartsWith("/"))
+			{
+				DefaultFolder.RemoveFromStart("/");
+			}
+			DefaultName = FormattedString.Mid(LastSlashIndex + 1);
+		}
+		else
+		{
+			DefaultName = FormattedString;
+		}
+	}
 	
 	const FString ContentDir = FPaths::ProjectContentDir();
-	const FString DialogStartPath = FPaths::Combine(TEXT("/Game"), TemplateData.FolderPath);
-	const FString AbsoluteFolderPath = FPaths::Combine(ContentDir, TemplateData.FolderPath);
+	const FString DialogStartPath = FPaths::Combine(TEXT("/Game"), DefaultFolder);
+	const FString AbsoluteFolderPath = FPaths::Combine(ContentDir, DefaultFolder);
 
 	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
 
@@ -192,25 +264,34 @@ bool FLiveLinkUAssetRecorder::GetSavePresetPackageName(FString& OutName)
 	FString UserPackageName;
 	FString NewPackageName;
 
-	// Get destination for asset
-	bool bFilenameValid = false;
-	while (!bFilenameValid)
+	bool bPromptSaveAs = GetDefault<ULiveLinkHubSettings>()->bPromptSaveAsOnRecord;
+	// this isnt valid, check if file valid with the asset registry
+	if (bPromptSaveAs || FPaths::FileExists(AbsoluteFolderPath / UniqueAssetName + TEXT(".uasset")))
 	{
-		if (!OpenSaveDialog(DialogStartPath, DialogStartName, UserPackageName))
+		// Get destination for asset
+		bool bFilenameValid = false;
+		while (!bFilenameValid)
 		{
-			return false;
-		}
+			if (!OpenSaveDialog(DialogStartPath, DialogStartName, UserPackageName))
+			{
+				return false;
+			}
 
-		NewPackageName = FString::Format(*UserPackageName, FormatArgs);
+			NewPackageName = FString::Format(*UserPackageName, FormatArgs);
 
-		{
-			// Ensure we aren't saving over an existing recording as this isn't supported yet... the package isn't saved properly.
-			// todo: We should support saving over/deleting existing recordings. This is simply a low risk fix to a playback crash for 5.5.0.
-			AssetToolsModule.Get().CreateUniqueAssetName(NewPackageName, TEXT(""), NewPackageName, UniqueAssetName);
+			{
+				// Ensure we aren't saving over an existing recording as this isn't supported yet... the package isn't saved properly.
+				// todo: We should support saving over/deleting existing recordings. This is simply a low risk fix to a playback crash for 5.5.0.
+				AssetToolsModule.Get().CreateUniqueAssetName(NewPackageName, TEXT(""), NewPackageName, UniqueAssetName);
+			}
+
+			FText OutError;
+			bFilenameValid = FFileHelper::IsFilenameValidForSaving(NewPackageName, OutError);
 		}
-		
-		FText OutError;
-		bFilenameValid = FFileHelper::IsFilenameValidForSaving(NewPackageName, OutError);
+	}
+	else
+	{
+		NewPackageName = TEXT("/Game") / UniqueAssetName;
 	}
 
 	OutName = MoveTemp(NewPackageName);
@@ -246,6 +327,10 @@ void FLiveLinkUAssetRecorder::SaveRecording()
 			MakeUnique<FAsyncTask<FLiveLinkSaveRecordingAsyncTask>>(NewRecording, this));
 		AsyncTask.StartBackgroundTask();
 	}
+
+	// Increment take on successful recording.
+	ILiveLinkRecordingSessionInfo& SessionInfo = ILiveLinkRecordingSessionInfo::Get();
+	SessionInfo.SetTakeNumber(SessionInfo.GetTakeNumber() + 1);
 }
 
 void FLiveLinkUAssetRecorder::RecordInitialStaticData()

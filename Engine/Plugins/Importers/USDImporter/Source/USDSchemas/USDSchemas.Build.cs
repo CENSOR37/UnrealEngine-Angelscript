@@ -21,6 +21,7 @@ namespace UnrealBuildTool.Rules
 					"Engine",
 					"GeometryCache",
 					"GeometryCore", // for FitKDOP
+					"HairStrandsCore",
 					"InterchangeCore",
 					"InterchangeEngine",
 					"InterchangeFactoryNodes",
@@ -37,14 +38,13 @@ namespace UnrealBuildTool.Rules
 					"StaticMeshDescription",
 					"UnrealUSDWrapper",
 					"USDClasses",
-					"USDUtilities",
 				}
 			);
 
 			PublicDependencyModuleNames.AddRange(
 				new string[]
 				{
-					"HairStrandsCore",
+					"USDUtilities", // Public because we moved some headers here so that we can use them from Interchange
 				}
 			);
 
@@ -60,7 +60,6 @@ namespace UnrealBuildTool.Rules
 						"Kismet",
 						"LiveLinkGraphNode",
 						"MaterialEditor",
-						"MDLImporter",
 						"MeshUtilities",
 						"PhysicsUtilities", // For generating UPhysicsAssets for SkeletalMeshes and ConvexDecompTool
 						"PropertyEditor",

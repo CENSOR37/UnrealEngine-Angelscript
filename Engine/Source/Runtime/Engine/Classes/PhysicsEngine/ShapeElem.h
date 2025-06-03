@@ -10,6 +10,7 @@
 #include "Engine/EngineTypes.h"
 #include "ShapeElem.generated.h"
 
+UENUM()
 namespace EAggCollisionShape
 {
 	enum Type : int
@@ -21,6 +22,8 @@ namespace EAggCollisionShape
 		TaperedCapsule,
 		LevelSet,
 		SkinnedLevelSet,
+		MLLevelSet,
+		SkinnedTriangleMesh,
 
 		Unknown
 	};
@@ -106,6 +109,11 @@ struct FKShapeElem
 
 	/** Get whether this shape should be considered for query or sim collision */
 	ECollisionEnabled::Type GetCollisionEnabled() const { return CollisionEnabled; }
+
+	virtual FTransform GetTransform() const 
+	{
+		return FTransform();
+	}
 
 	virtual void DrawElemWire(class FPrimitiveDrawInterface* PDI, const FTransform& ElemTM, const float Scale, const FColor Color) const {}
 	virtual void DrawElemSolid(class FPrimitiveDrawInterface* PDI, const FTransform& ElemTM, const float Scale, const class FMaterialRenderProxy* MaterialRenderProxy) const {}

@@ -13,17 +13,22 @@ class UInterchangeEditorUtilitiesBase : public UObject
 	GENERATED_BODY()
 
 public:
-	INTERCHANGEENGINE_API virtual bool SaveAsset(UObject* Asset)
+	virtual bool SaveAsset(UObject* Asset) const
 	{
 		return false;
 	}
 
-	INTERCHANGEENGINE_API virtual bool IsRuntimeOrPIE()
+	virtual bool IsRuntimeOrPIE() const
 	{
 #if WITH_EDITOR
 		return false;
 #else
 		return true;
 #endif
+	}
+
+	virtual bool ClearEditorSelection() const
+	{
+		return false;
 	}
 };

@@ -19,15 +19,16 @@ FCustomizableObjectStreamedResourceData::FCustomizableObjectStreamedResourceData
 	ContainerPath = InContainer;
 }
 
-void FCustomizableObjectStreamedResourceData::ConvertToSoftReferenceForCooking(
-	const TSoftObjectPtr<UCustomizableObjectResourceDataContainer>& NewContainerPath)
+void FCustomizableObjectStreamedResourceData::ConvertToSoftReferenceForCooking()
 {
 	check(IsInGameThread());
+	check(Container);
 
+	// Update ContainerPath;
+	ContainerPath = TSoftObjectPtr<UCustomizableObjectResourceDataContainer>(const_cast<UCustomizableObjectResourceDataContainer*>(Container.Get()));
+	
 	// Remove the hard reference to the container, so that it can be unloaded
 	Container = nullptr;
-
-	ContainerPath = NewContainerPath;
 }
 #endif // WITH_EDITOR
 
@@ -41,40 +42,24 @@ bool FCustomizableObjectStreamedResourceData::IsLoaded() const
 const FCustomizableObjectResourceData& FCustomizableObjectStreamedResourceData::GetLoadedData() const
 {
 	check(IsInGameThread());
-
 	check(Container);
+	
 	return Container->Data;
 }
 
-void FCustomizableObjectStreamedResourceData::Unload()
+void FCustomizableObjectStreamedResourceData::Release()
 {
 	check(IsInGameThread());
 
-	if (!Container)
+	if (FPlatformProperties::RequiresCookedData()) // TODO GMT Remove once UE-232022. Editor will no longer use StreamedResources.
 	{
-		// Already unloaded
-		return;
-	}
-
-	if (FPlatformProperties::RequiresCookedData())
-	{
-		// The container should have been cooked out to its own package
-		check(Container->GetOuter()->IsA<UPackage>());
-
 		Container = nullptr;
-	}
-	else
-	{
-		// In an uncooked build the container is stored in the CO package and the CO needs to
-		// maintain a hard reference to it to ensure that it isn't discarded on save.
-		check(Container->GetOuter()->IsA<UCustomizableObject>());
 	}
 }
 
-void FCustomizableObjectStreamedResourceData::NotifyLoaded(const UCustomizableObjectResourceDataContainer* LoadedContainer)
+void FCustomizableObjectStreamedResourceData::Hold()
 {
 	check(IsInGameThread());
-	check(ContainerPath.Get() == LoadedContainer);
 
-	Container = LoadedContainer;
+	Container = GetPath().Get();
 }

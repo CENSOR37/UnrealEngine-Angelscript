@@ -27,7 +27,7 @@
 #include "Subsystems/BrushEditingSubsystem.h"
 #include "Tools/UEdMode.h"
 #include "InputRouter.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "Tools/LegacyEdModeInterfaces.h"
 #include "CanvasTypes.h"
 #include "CanvasItem.h"
@@ -46,6 +46,7 @@
 #include "TextureResource.h"
 #include "EditorGizmos/EditorGizmoStateTarget.h"
 #include "EditorGizmos/EditorTransformGizmoUtil.h"
+#include "EditorGizmos/GizmoRotationUtil.h"
 #include "Toolkits/ToolkitManager.h"
 
 /*------------------------------------------------------------------------------
@@ -125,7 +126,8 @@ FEditorModeTools::~FEditorModeTools()
 		InteractiveToolsContext->Deactivate();
 		InteractiveToolsContext->ShutdownContext();
 		InteractiveToolsContext = nullptr;
-		GizmoStateTarget = nullptr;
+		WeakGizmoStateTarget = nullptr;
+		WeakGizmoContext = nullptr;
 	}
 }
 
@@ -139,7 +141,8 @@ void FEditorModeTools::LoadConfig(void)
 	GConfig->GetInt(TEXT("FEditorModeTools"),TEXT("CoordSystem"), CoordSystemAsInt,
 		GEditorPerProjectIni);
 
-	if (static_cast<ECoordSystem>(CoordSystemAsInt) == COORD_Parent)
+	const ECoordSystem CoordinateSystem = static_cast<ECoordSystem>(CoordSystemAsInt);
+	if (CoordinateSystem == COORD_Parent || CoordinateSystem == COORD_Explicit)
 	{
 		// parent mode is only supported with new trs gizmos for now
 		const bool bUseNewGizmo = UEditorInteractiveGizmoManager::UsesNewTRSGizmos();
@@ -270,6 +273,18 @@ bool FEditorModeTools::SelectionHasSceneComponent() const
 void FEditorModeTools::SetSelectionHasSceneComponent(bool bHasSceneComponent)
 {
 	bSelectionHasSceneComponent = bHasSceneComponent;
+}
+
+bool FEditorModeTools::IsEditingDisallowed(AActor* InActor) const
+{
+	for (const UEdMode* Mode : ActiveScriptableModes)
+	{
+		if (Mode->IsEditingDisallowed(InActor))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 bool FEditorModeTools::IsSelectionAllowed(AActor* InActor, const bool bInSelected) const
@@ -513,6 +528,15 @@ void FEditorModeTools::ActorSelectionChangeNotify()
 	ForEachEdMode([](UEdMode* Mode)
 	{
 		Mode->ActorSelectionChangeNotify();
+		return true;
+	});
+}
+
+void FEditorModeTools::ElementSelectionChangeNotify()
+{
+	ForEachEdMode([](UEdMode* Mode)
+	{
+		Mode->ElementSelectionChangeNotify();
 		return true;
 	});
 }
@@ -807,15 +831,22 @@ void FEditorModeTools::DeactivateMode( FEditorModeID InID )
 			DeactivateModeAtIndex(Index);
 			break;
 		}
-	};
+	}
 }
 
 void FEditorModeTools::DeactivateAllModes()
 {
+	TArray<FEditorModeID> EditorModesToRemove;
 	for (int32 Index = ActiveScriptableModes.Num() - 1; Index >= 0; --Index)
 	{
-		DeactivateModeAtIndex(Index);
-	};
+		UEdMode* Mode = ActiveScriptableModes[Index];
+		EditorModesToRemove.Add(Mode->GetID());
+	}
+
+	for (FEditorModeID EditorModeToRemove : EditorModesToRemove)
+	{
+		DeactivateMode(EditorModeToRemove);
+	}
 }
 
 void FEditorModeTools::DestroyMode( FEditorModeID InID )
@@ -1003,6 +1034,15 @@ FMatrix FEditorModeTools::GetCustomDrawingCoordinateSystem() const
 
 	switch (GetCoordSystem())
 	{
+		case COORD_World:
+		{
+			if (UEditorTransformGizmoContextObject* GizmoContextObject = WeakGizmoContext.Get())
+			{
+				GizmoContextObject->RotationContext = FRotationContext();
+			}
+		}
+		break;
+		
 		case COORD_Local:
 			Matrix = GetLocalCoordinateSystem();
 		break;
@@ -1011,8 +1051,9 @@ FMatrix FEditorModeTools::GetCustomDrawingCoordinateSystem() const
 			Matrix = GetParentSpaceCoordinateSystem();
 		break;
 
-		case COORD_World:
-			break;
+		case COORD_Explicit:
+			Matrix = GetExplicitCoordinateSystem();
+		break;
 
 		default:
 			break;
@@ -1052,6 +1093,26 @@ FMatrix FEditorModeTools::GetParentSpaceCoordinateSystem() const
 	});
 }
 
+FMatrix FEditorModeTools::GetExplicitCoordinateSystem() const
+{
+	return GetCustomCoordinateSystem([this](const TTypedElement<ITypedElementWorldInterface>& InElement, FTransform& OutTransform)
+	{
+		if (UEditorTransformGizmoContextObject* GizmoContext = GetGizmoContext())
+		{
+			FRotationContext& RotationContext = GizmoContext->RotationContext;
+			
+			RotationContext = FRotationContext();
+			RotationContext.bUseExplicitRotator = GetWidgetMode() == UE::Widget::EWidgetMode::WM_Rotate;
+
+			if (UE::GizmoRotationUtil::GetRelativeTransform(InElement, OutTransform, RotationContext))
+			{
+				return true;
+			}
+		}
+		return false;
+	});
+}
+
 FMatrix FEditorModeTools::GetCustomCoordinateSystem(TUniqueFunction<void(const TTypedElement<ITypedElementWorldInterface>&, FTransform&)>&& InGetTransformFunc) const
 {
 	FMatrix Matrix = FMatrix::Identity;
@@ -1067,6 +1128,11 @@ FMatrix FEditorModeTools::GetCustomCoordinateSystem(TUniqueFunction<void(const T
 	// If there isn't an active mode overriding the local coordinate system, create it by looking at the current selection.
 	if (!CustomCoordinateSystemProvided)
 	{
+		if (UEditorTransformGizmoContextObject* GizmoContextObject = WeakGizmoContext.Get())
+		{
+			GizmoContextObject->RotationContext = FRotationContext();
+		}
+		
 		TTypedElement<ITypedElementWorldInterface> LastSelected;
 		if ((this == &GLevelEditorModeTools()) && GCurrentLevelEditingViewportClient)
 		{
@@ -1539,7 +1605,8 @@ bool FEditorModeTools::LostFocus( FEditorViewportClient* InViewportClient, FView
 	// TODO: Conceptually, we should probably clear FocusedViewportClient here, but also have a
 	// LastFocusedViewportClient property that we don't clear, to use in ticking.
 
-	bool bHandled = false;
+	bool bHandled = InteractiveToolsContext->LostFocus(InViewportClient, Viewport);
+
 	ForEachEdMode<ILegacyEdModeViewportInterface>([&bHandled, InViewportClient, Viewport](ILegacyEdModeViewportInterface* Mode)
 		{
 			bHandled |= Mode->LostFocus(InViewportClient, Viewport);
@@ -1999,14 +2066,31 @@ UModeManagerInteractiveToolsContext* FEditorModeTools::GetInteractiveToolsContex
 
 IGizmoStateTarget* FEditorModeTools::GetGizmoStateTarget()
 {
-	if (!GizmoStateTarget.IsValid())
+	if (!WeakGizmoStateTarget.IsValid())
 	{
-		GizmoStateTarget = UEditorGizmoStateTarget::Construct(
+		WeakGizmoStateTarget = UEditorGizmoStateTarget::Construct(
 			this,
 			NSLOCTEXT("UTransformGizmo", "UTransformGizmoTransaction", "Transform"),
 			InteractiveToolsContext->GizmoManager);
 	}
-	return GizmoStateTarget.Get();
+	return WeakGizmoStateTarget.Get();
+}
+
+UEditorTransformGizmoContextObject* FEditorModeTools::GetGizmoContext() const
+{
+	if (!WeakGizmoContext.IsValid())
+	{
+		const UModeManagerInteractiveToolsContext* ToolsContext = GetInteractiveToolsContext();
+		const UContextObjectStore* ContextStore = ToolsContext ? ToolsContext->ToolManager->GetContextObjectStore() : nullptr;
+		WeakGizmoContext = ContextStore ? ContextStore->FindContext<UEditorTransformGizmoContextObject>() : nullptr;
+	}
+	return WeakGizmoContext.Get();
+}
+
+const FRotationContext& FEditorModeTools::GetRotationContext() const
+{
+	static const FRotationContext DefaultContext;
+	return WeakGizmoContext.IsValid() ? WeakGizmoContext->RotationContext : DefaultContext;
 }
 
 bool FEditorModeTools::BeginTransform(const FGizmoState& InState)

@@ -6,7 +6,10 @@
 #include "Misc/ScopeExit.h"
 #include "UObject/UnrealType.h"
 #include "Templates/UniquePtr.h"
-#include "GenericPlatform/GenericPlatformCriticalSection.h"
+#include "HAL/CriticalSection.h"
+#include "Dataflow/DataflowContextCache.h"
+#include "Dataflow/DataflowContextAssetStore.h"
+#include "Dataflow/DataflowContextEvaluator.h"
 #include "Serialization/Archive.h"
 
 class  UDataflow;
@@ -18,242 +21,129 @@ struct FDataflowConnection;
 
 namespace UE::Dataflow
 {
-	class FContext;
-
-	typedef uint32 FContextCacheKey;
-
-	/** Trait used to select the UObject* or TObjectPtr cache element path code. */
-	template <typename T>
-	struct TIsUObjectPtrElement
+	struct FRenderingParameter 
 	{
-		typedef typename TDecay<T>::Type Type;
-		static constexpr bool Value = (std::is_pointer_v<Type> && std::is_convertible_v<Type, const UObjectBase*>) || TIsTObjectPtr_V<Type>;
-	};
-
-	struct FTimestamp
-	{
-		typedef uint64 Type;
-		Type Value = Type(0);
-
-		FTimestamp(Type InValue) : Value(InValue) {}
-		bool operator>=(const FTimestamp& InTimestamp) const { return Value >= InTimestamp.Value; }
-		bool operator<(const FTimestamp& InTimestamp) const { return Value < InTimestamp.Value; }
-		bool operator==(const FTimestamp& InTimestamp) const { return Value == InTimestamp.Value; }
-		bool IsInvalid() { return Value == Invalid; }
-
-		static DATAFLOWCORE_API Type Current();
-		static DATAFLOWCORE_API Type Invalid; // 0
-	};
-
-	struct FRenderingParameter {
 		FRenderingParameter() {}
-		FRenderingParameter(FString InRenderName, FName InTypeName, const TArray<FName>& InOutputs)
-			: Name(InRenderName), Type(InTypeName), Outputs(InOutputs) {}
-		FRenderingParameter(FString InRenderName, FName InTypeName, TArray<FName>&& InOutputs)
-			: Name(InRenderName), Type(InTypeName), Outputs(InOutputs) {}
+		FRenderingParameter(FString InRenderName, FName InTypeName, const TArray<FName>& InOutputs, const FName& InViewMode = FName("3DView"))
+			: Name(InRenderName), Type(InTypeName), Outputs(InOutputs), ViewMode(InViewMode) {}
+		FRenderingParameter(FString InRenderName, FName InTypeName, TArray<FName>&& InOutputs, const FName& InViewMode = FName("3DView"))
+			: Name(InRenderName), Type(InTypeName), Outputs(InOutputs), ViewMode(InViewMode) {}
 		
 		bool operator==(const FRenderingParameter& Other) const = default;
 
 		FString Name = FString("");
 		FName Type = FName("");
 		TArray<FName> Outputs;
+		FName ViewMode = FName("");
 	};
 
-	//--------------------------------------------------------------------
-	// base class for all context cache entries 
-	//--------------------------------------------------------------------
-	struct FContextCacheElementBase 
+	//////////////////////////////////////////////////////////////////////////////////
+
+	/*
+	* Performance data per connection 
+	*/
+	struct FContextPerfData
 	{
-		enum EType
+		void Reset();
+		void Accumulate(const FDataflowConnection* Connection, uint64 TotalTime, uint64 ExternalTime);
+
+		struct FData
 		{
-			CacheElementTyped,
-			CacheElementReference,
-			CacheElementNull,
-			CacheElementUObject
+			float InclusiveTimeMs = 0;
+			float ExclusiveTimeMs = 0;
+			FTimestamp LastTimestamp = FTimestamp(0); // timestamp of the owner node when data was last collected
 		};
-
-		FContextCacheElementBase(EType CacheElementType, FGuid InNodeGuid = FGuid(), const FProperty* InProperty = nullptr, uint32 InNodeHash = 0, FTimestamp InTimestamp = FTimestamp::Invalid)
-			: Type(CacheElementType)
-			, NodeGuid(InNodeGuid)
-			, Property(InProperty)
-			, NodeHash(InNodeHash)
-			, Timestamp(InTimestamp)
-		{}
-		virtual ~FContextCacheElementBase() {}
-
-		// InReferenceDataKey is the key of the cache element this function is called on 
-		virtual TUniquePtr<FContextCacheElementBase> CreateReference(FContextCacheKey InReferenceDataKey) const = 0;
-
-		template<typename T>
-		inline const T& GetTypedData(FContext& Context, const FProperty* PropertyIn, const T& Default) const;
-		
-		EType GetType() const {	return Type; }
-
-		const FProperty* GetProperty() const { return Property; }
-		const FTimestamp& GetTimestamp() const { return Timestamp; }
-		void SetTimestamp(const FTimestamp& InTimestamp) { Timestamp = InTimestamp; }
-
-		const FGuid& GetNodeGuid() const { return NodeGuid; }
-		const uint32 GetNodeHash() const { return NodeHash; }
-
-		// use this with caution: setting the property of a wrong type may cause problems
-		void SetProperty(const FProperty* NewProperty) { Property = NewProperty; }
-
-	private:
-		friend struct FContextCache;
-
-		EType Type;
-		FGuid NodeGuid;
-		const FProperty* Property = nullptr;
-		uint32 NodeHash = 0;
-		FTimestamp Timestamp = FTimestamp::Invalid;
+		TMap<FGuid, FData> DataPerOutput;
+		bool bEnabled = false;
 	};
 
-	//--------------------------------------------------------------------
-	// Value storing context cache entry - strongly typed
-	//--------------------------------------------------------------------
-	template<class T>
-	struct TContextCacheElement : public FContextCacheElementBase 
+	//////////////////////////////////////////////////////////////////////////////////
+
+	/*
+	* Connection context callstack
+	* Used to detected loops and use for error handling
+	*/
+	struct FContextCallstack
 	{
-		TContextCacheElement(FGuid InNodeGuid, const FProperty* InProperty, T&& InData, uint32 InNodeHash, FTimestamp Timestamp)
-			: FContextCacheElementBase(EType::CacheElementTyped, InNodeGuid, InProperty, InNodeHash, Timestamp)
-			, Data(Forward<T>(InData))
-		{}
-		
-		inline const T& GetData(FContext& Context, const FProperty* PropertyIn, const T& Default) const;
+		void Push(const FDataflowConnection* Connection);
+		void Pop(const FDataflowConnection* Connection, uint64& OutTotalTime, uint64& OutExternalTime);
+		const FDataflowConnection* Top() const;
 
-		const T& GetDataDirect() const { return Data; }
+		int32 Num() const;
+		const FDataflowConnection* operator[](int32 Index);
+		bool Contains(const FDataflowConnection* Connection) const;
 
-		inline virtual TUniquePtr<FContextCacheElementBase> CreateReference(FContextCacheKey InReferenceDataKey) const override;
-
-	private:
-		typedef typename TDecay<T>::Type FDataType;  // Using universal references here means T could be either const& or an rvalue reference
-		const FDataType Data;                        // Decaying T removes any reference and gets the correct underlying storage data type
-	};
-
-	//--------------------------------------------------------------------
-	// Reference to another context cache entry 
-	//--------------------------------------------------------------------
-	template<class T>
-	struct TContextCacheElementReference : public FContextCacheElementBase
-	{
-		TContextCacheElementReference(FGuid InNodeGuid, const FProperty* InProperty, FContextCacheKey InDataKey, uint32 InNodeHash, FTimestamp Timestamp)
-			: FContextCacheElementBase(EType::CacheElementReference, InNodeGuid, InProperty, InNodeHash, Timestamp)
-			, DataKey(InDataKey)
-		{}
-
-		inline const T& GetData(FContext& Context, const FProperty* PropertyIn, const T& Default) const;
-
-		inline virtual TUniquePtr<FContextCacheElementBase> CreateReference(FContextCacheKey InReferenceDataKey) const override;
-
-	private:
-		const FContextCacheKey DataKey; // this is a key to another cache element
-	};
-
-	//--------------------------------------------------------------------
-	// Null entry, this will always return a default value 
-	//--------------------------------------------------------------------
-	struct FContextCacheElementNull : public FContextCacheElementBase
-	{
-		FContextCacheElementNull(FGuid InNodeGuid, const FProperty* InProperty, FContextCacheKey InDataKey, uint32 InNodeHash, FTimestamp Timestamp)
-			: FContextCacheElementBase(EType::CacheElementNull, InNodeGuid, InProperty, InNodeHash, Timestamp)
-		{}
-
-		inline virtual TUniquePtr<FContextCacheElementBase> CreateReference(FContextCacheKey InReferenceDataKey) const override;
-	};
-
-	//--------------------------------------------------------------------
-	// UObject cache element, prevents the object from being garbage collected while in the cache
-	//--------------------------------------------------------------------
-	template<class T>
-	struct TContextCacheElementUObject : public FContextCacheElementBase, public FGCObject
-	{
-		TContextCacheElementUObject(FGuid InNodeGuid, const FProperty* InProperty, T&& InObject, uint32 InNodeHash, FTimestamp Timestamp)
-			: FContextCacheElementBase(EType::CacheElementUObject, InNodeGuid, InProperty, InNodeHash, Timestamp)
-			, Object(InObject)
-		{}
-
-		const T& GetData(FContext& /*Context*/, const FProperty* /*PropertyIn*/, const T& /*Default*/) const { return Object; }
-
-		inline virtual TUniquePtr<FContextCacheElementBase> CreateReference(FContextCacheKey InReferenceDataKey) const override;
-
-		//~ Begin FGCObject interface
-		virtual void AddReferencedObjects(FReferenceCollector& Collector) override { Collector.AddReferencedObject(Object); }
-		virtual FString GetReferencerName() const override { return TEXT("TContextCacheElementUObject"); }
-		//~ End FGCObject interface
-
-	private:
-		typedef typename TDecay<T>::Type FDataType;  // Using universal references here means T could be either const& or an rvalue reference
-		FDataType Object;                            // Decaying T removes any reference and gets the correct underlying storage data type
-	};
-
-	// cache element method implementation 
-	template<class T>
-	const T& FContextCacheElementBase::GetTypedData(FContext& Context, const FProperty* PropertyIn, const T& Default) const
-	{
-		// check(PropertyIn->IsA<T>()); // @todo(dataflow) compile error for non-class T; find alternatives
-		if (Type == EType::CacheElementTyped)
+		struct FEntry
 		{
-			if constexpr (!TIsUObjectPtrElement<T>::Value)
+			const FDataflowConnection* Connection;
+			uint64 StartTime = 0;
+			uint64 ExternalTime = 0;
+
+			bool operator==(const FDataflowConnection* OtherConnection) const
 			{
-				return static_cast<const TContextCacheElement<T>&>(*this).GetData(Context, PropertyIn, Default);
+				return (OtherConnection == Connection);
+			}
+		};
+		TArray<FEntry> Callstack;
+	};
+
+	//////////////////////////////////////////////////////////////////////////////////
+	class FScopedOptionalLock final
+	{
+	public:
+		UE_NODISCARD_CTOR explicit FScopedOptionalLock(FCriticalSection* InCriticalSection)
+			: CriticalSection(InCriticalSection)
+		{
+			if (CriticalSection)
+			{
+				CriticalSection->Lock();
 			}
 		}
-		if (Type == EType::CacheElementReference)
+
+		~FScopedOptionalLock()
 		{
-			return static_cast<const TContextCacheElementReference<T>&>(*this).GetData(Context, PropertyIn, Default);
+			Unlock();
 		}
-		if (Type == EType::CacheElementNull)
+
+		void Unlock()
 		{
-			return Default; 
-		}
-		if (Type == EType::CacheElementUObject)
-		{
-			if constexpr (TIsUObjectPtrElement<T>::Value)
+			if (CriticalSection)
 			{
-				return static_cast<const TContextCacheElementUObject<T>&>(*this).GetData(Context, PropertyIn, Default);
+				CriticalSection->Unlock();
+				CriticalSection = nullptr;
 			}
 		}
-		check(false); // should never happen
-		return Default;
-	}
 
-	struct FContextCache : public TMap<FContextCacheKey, TUniquePtr<FContextCacheElementBase>>
-	{
-		DATAFLOWCORE_API void Serialize(FArchive& Ar);
+	private:
+		FScopedOptionalLock() = delete;
+		FScopedOptionalLock(const FScopedOptionalLock& InScopeLock) = delete;
+		FScopedOptionalLock& operator=(const FScopedOptionalLock& InScopeLock) = delete;
+
+	private:
+		FCriticalSection* CriticalSection;
 	};
-};
 
-inline FArchive& operator<<(FArchive& Ar, UE::Dataflow::FTimestamp& ValueIn)
-{
-	Ar << ValueIn.Value;
-	Ar << ValueIn.Invalid;
-	return Ar;
-}
+	//////////////////////////////////////////////////////////////////////////////////
 
-inline FArchive& operator<<(FArchive& Ar, UE::Dataflow::FContextCache& ValueIn)
-{
-	ValueIn.Serialize(Ar);
-	return Ar;
-}
-
-
-namespace UE::Dataflow
-{
-
-	class FContext
+	/*
+	* Dataflow context base class
+	*/
+	class FContext: public IContextCacheStore, public IContextAssetStoreInterface
 	{
 	protected:
-		FContext(FContext&&) = default;
-		FContext& operator=(FContext&&) = default;
+		FContext(FContext&&) = delete;
+		FContext& operator=(FContext&&) = delete;
 		
 		FContext(const FContext&) = delete;
 		FContext& operator=(const FContext&) = delete;
 
 		FContextCache DataStore;
+		TUniquePtr<FCriticalSection> DataLock;
+
+		FContextEvaluator AsyncEvaluator;
 
 	public:
-		FContext() = default;
+		FContext() : AsyncEvaluator(*this) {}
 		virtual ~FContext() = default;
 
 		static FName StaticType() { return FName("FContext"); }
@@ -262,42 +152,103 @@ namespace UE::Dataflow
 
 		virtual FName GetType() const { return FContext::StaticType(); }
 
-		virtual int32 GetKeys(TSet<FContextCacheKey>& InKeys) const { return DataStore.GetKeys(InKeys); }
-
 		template<class T>
 		const T* AsType() const
 		{
 			if (IsA(T::StaticType()))
 			{
-				return (T*)this;
+				return static_cast<const T*>(this);
 			}
 			return nullptr;
 		}
 
-		virtual void SetDataImpl(FContextCacheKey Key, TUniquePtr<FContextCacheElementBase>&& DataStoreEntry) = 0;
-		
+		template<class T>
+		T* AsType()
+		{
+			if (IsA(T::StaticType()))
+			{
+				return static_cast<T*>(this);
+			}
+			return nullptr;
+		}
+
+		bool IsThreaded() const { return DataLock.IsValid(); }
+		DATAFLOWCORE_API void SetThreaded(bool bValue);
+
+		DATAFLOWCORE_API bool IsAsyncEvaluating() const;
+		DATAFLOWCORE_API void CancelAsyncEvaluation();
+		DATAFLOWCORE_API void GetAsyncEvaluationStats(int32& OutNumPendingTasks, int32& OutNumRunningTasks, int32& OutNumCompletedTasks) const;
+
+		DATAFLOWCORE_API virtual void SetDataImpl(FContextCacheKey Key, TUniquePtr<FContextCacheElementBase>&& DataStoreEntry);
+		DATAFLOWCORE_API virtual const TUniquePtr<FContextCacheElementBase>* GetDataImpl(FContextCacheKey Key) const;
+		DATAFLOWCORE_API virtual bool HasDataImpl(FContextCacheKey Key, FTimestamp InTimestamp = FTimestamp::Invalid) const;
+		DATAFLOWCORE_API virtual bool IsEmptyImpl() const;
+		DATAFLOWCORE_API virtual int32 GetKeys(TSet<FContextCacheKey>& InKeys) const;
+
+		DATAFLOWCORE_API void Evaluate(const FDataflowNode* Node, const FDataflowOutput* Output, FOnPostEvaluationFunction PostEvaluationFunction);
+
+		DATAFLOWCORE_API virtual void Evaluate(const FDataflowNode* Node, const FDataflowOutput* Output );
+		DATAFLOWCORE_API virtual bool Evaluate(const FDataflowOutput& Connection );
+
+		DATAFLOWCORE_API void ClearAllData();
+
 		template<typename T>
 		void SetData(FContextCacheKey InKey, const FProperty* InProperty, T&& InValue, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
 		{
 			TUniquePtr<FContextCacheElementBase> DataStoreEntry;
-			if constexpr (TIsUObjectPtrElement<T>::Value)
+			bool bMadeEntry = false;
+			if constexpr (TIsTArray<typename TDecay<T>::Type>::Value)
 			{
-				DataStoreEntry = MakeUnique<TContextCacheElementUObject<T>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+				typedef typename TDecay<T>::Type ArrayType;
+				if constexpr (TIsUObjectPtrElement<typename ArrayType::ElementType>::Value)
+				{
+					bMadeEntry = true;
+					DataStoreEntry = MakeUnique<TContextCacheElementUObjectArray<typename ArrayType::ElementType>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+				}
+				else if constexpr (TIsReflectedStruct<ArrayType>::Value)
+				{
+					DataStoreEntry = MakeUnique<FContextCacheElementUStructArray>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+				}
 			}
-			else
+			if (!bMadeEntry)
 			{
-				DataStoreEntry = MakeUnique<TContextCacheElement<T>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+				if constexpr (TIsUObjectPtrElement<T>::Value)
+				{
+					DataStoreEntry = MakeUnique<TContextCacheElementUObject<T>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+				}
+				else if constexpr (TIsReflectedStruct<T>::Value)
+				{
+					DataStoreEntry = MakeUnique<FContextCacheElementUStruct>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+				}
+				else
+				{
+					DataStoreEntry = MakeUnique<TContextCacheElement<T>>(InNodeGuid, InProperty, Forward<T>(InValue), InNodeHash, InTimestamp);
+				}
 			}
 
 			SetDataImpl(InKey, MoveTemp(DataStoreEntry));
 		}
 
-		void SetDataReference(FContextCacheKey Key, const FProperty* Property, FContextCacheKey ReferenceKey)
+		void SetDataFromStructView(FContextCacheKey InKey, const FProperty* InProperty, const FConstStructView& StructView, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
+		{
+			TUniquePtr<FContextCacheElementBase> DataStoreEntry = MakeUnique<FContextCacheElementUStruct>(InNodeGuid, InProperty, StructView, InNodeHash, InTimestamp);
+			SetDataImpl(InKey, MoveTemp(DataStoreEntry));
+		}
+
+		void SetDataFromStructArrayView(FContextCacheKey InKey, const FProperty* InProperty, const FConstStructArrayView& StructArrayView, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
+		{
+			TUniquePtr<FContextCacheElementBase> DataStoreEntry = MakeUnique<FContextCacheElementUStructArray>(InNodeGuid, InProperty, StructArrayView, InNodeHash, InTimestamp);
+			SetDataImpl(InKey, MoveTemp(DataStoreEntry));
+		}
+
+		void SetDataReference(FContextCacheKey Key, const FProperty* Property, FContextCacheKey ReferenceKey, const FTimestamp& InTimestamp)
 		{
 			// find the reference key to get 
-			if (TUniquePtr<FContextCacheElementBase>* CacheElement = GetDataImpl(ReferenceKey))
+			if (const TUniquePtr<FContextCacheElementBase>* CacheElement = GetDataImpl(ReferenceKey))
 			{
 				TUniquePtr<FContextCacheElementBase> CacheReferenceElement = (*CacheElement)->CreateReference(ReferenceKey);
+				CacheReferenceElement->SetTimestamp(InTimestamp);
+
 				SetDataImpl(Key, MoveTemp(CacheReferenceElement));
 			}
 			else
@@ -311,31 +262,40 @@ namespace UE::Dataflow
 		// in that case posting an invalid reference, will allow the evaluatino to go through and the node reading it will get a default value instead
 		void SetNullData(FContextCacheKey InKey, const FProperty* InProperty, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp)
 		{
-			TUniquePtr<FContextCacheElementNull> CacheNullElement = MakeUnique<FContextCacheElementNull>(InNodeGuid, InProperty, InKey, InNodeHash, InTimestamp);
+			TUniquePtr<FContextCacheElementNull> CacheNullElement = MakeUnique<FContextCacheElementNull>(InNodeGuid, InProperty, InNodeHash, InTimestamp);
 			SetDataImpl(InKey, MoveTemp(CacheNullElement));
 		}
 
-		virtual TUniquePtr<FContextCacheElementBase>* GetDataImpl(FContextCacheKey Key) = 0;
+		DATAFLOWCORE_API int32 GetArraySizeFromData(const FContextCacheKey InKey) const;
+
+		DATAFLOWCORE_API void SetArrayElementFromData(const FContextCacheKey InArrayKey, int32 Index, const FContextCacheKey InElementKey, const FProperty* InProperty, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp);
+
+		DATAFLOWCORE_API bool CopyDataToAnotherContext(const FContextCacheKey InSourceKey, FContext& TargetContext, const FContextCacheKey InTargetKey, const FProperty* InProperty, const FGuid& InNodeGuid, uint32 InNodeHash, const FTimestamp& InTimestamp) const;
 
 		template<class T>
-		const T& GetData(FContextCacheKey Key, const FProperty* InProperty, const T& Default = T())
+		const T& GetData(FContextCacheKey Key, const FProperty* InProperty, const T& Default = T()) const
 		{
-			if (TUniquePtr<FContextCacheElementBase>* Cache = GetDataImpl(Key))
+			if (const TUniquePtr<FContextCacheElementBase>* Cache = GetDataImpl(Key))
 			{
 				return (*Cache)->GetTypedData<T>(*this, InProperty, Default);
 			}
 			return Default;
 		}
 
-		virtual bool HasDataImpl(FContextCacheKey Key, FTimestamp InTimestamp = FTimestamp::Invalid) = 0;
-		
-		bool HasData(FContextCacheKey Key, FTimestamp InTimestamp = FTimestamp::Invalid)
+		const void* GetUntypedData(FContextCacheKey Key, const FProperty* InProperty) const
+		{
+			if (const TUniquePtr<FContextCacheElementBase>* Cache = GetDataImpl(Key))
+			{
+				return (*Cache)->GetUntypedData(*this, InProperty);
+			}
+			return nullptr;
+		}
+
+		bool HasData(FContextCacheKey Key, FTimestamp InTimestamp = FTimestamp::Invalid) const
 		{
 			FContextCacheKey IntKey = (FContextCacheKey)Key;
 			return HasDataImpl(Key, InTimestamp);
 		}
-
-		virtual bool IsEmptyImpl() const = 0;
 
 		bool IsEmpty() const
 		{
@@ -349,21 +309,83 @@ namespace UE::Dataflow
 			Ar << DataStore;
 		}
 
-		DATAFLOWCORE_API FTimestamp GetTimestamp(FContextCacheKey Key) const;
+		// Begin - IContextCacheStore
+		virtual const TUniquePtr<FContextCacheElementBase>* FindCacheElement(FContextCacheKey InKey) const override
+		{
+			return GetDataImpl(InKey);
+		}
+		virtual bool HasCacheElement(FContextCacheKey InKey, FTimestamp InTimestamp = FTimestamp::Invalid) const override
+		{
+			return HasDataImpl(InKey, InTimestamp);
+		}
+		// End - IContextCacheStore
 
-		virtual void Evaluate(const FDataflowNode* Node, const FDataflowOutput* Output) = 0;
-		virtual bool Evaluate(const FDataflowOutput& Connection) = 0;
+		// Begin - IContextAssetStoreInterface
+		DATAFLOWCORE_API virtual UObject* AddAsset(const FString& AssetPath, const UClass* AssetClass) override;
+		DATAFLOWCORE_API virtual UObject* CommitAsset(const FString& AssetPath) override;
+		DATAFLOWCORE_API virtual void ClearAssets() override;
+		// End - IContextAssetStoreInterface
+
+		DATAFLOWCORE_API FTimestamp GetTimestamp(FContextCacheKey Key) const;
 
 		DATAFLOWCORE_API void PushToCallstack(const FDataflowConnection* Connection);
 		DATAFLOWCORE_API void PopFromCallstack(const FDataflowConnection* Connection);
 		DATAFLOWCORE_API bool IsInCallstack(const FDataflowConnection* Connection) const;
 
-		DATAFLOWCORE_API bool IsCacheEntryAfterTimestamp(FContextCacheKey InKey, const FTimestamp InTimestamp);
+		DATAFLOWCORE_API FContextPerfData::FData GetPerfDataForNode(const FDataflowNode& Node) const;
+		DATAFLOWCORE_API void ResetPerfDataForNode(const FDataflowNode& Node);
+		DATAFLOWCORE_API void EnablePerfData(bool bEnable);
+		DATAFLOWCORE_API bool IsPerfDataEnabled() const;
+
+		DATAFLOWCORE_API bool IsCacheEntryAfterTimestamp(FContextCacheKey InKey, const FTimestamp InTimestamp) const;
+
+		DATAFLOWCORE_API void Info(const FString& InInfo, const FDataflowNode* InNode = nullptr, const FDataflowOutput* InOutput = nullptr);
+		DATAFLOWCORE_API int32 GetNumInfo() const;
+		DATAFLOWCORE_API void Warning(const FString& InWarning, const FDataflowNode* InNode = nullptr, const FDataflowOutput* InOutput = nullptr);
+		DATAFLOWCORE_API int32 GetNumWarnings() const;
+		DATAFLOWCORE_API void Error(const FString& InError, const FDataflowNode* InNode = nullptr, const FDataflowOutput* InOutput = nullptr);
+		DATAFLOWCORE_API int32 GetNumErrors() const;
+
+		bool NodeHasWarning(const FDataflowNode* InNode) { return NodesWithWarning.Contains(InNode); };
+		bool NodeHasError(const FDataflowNode* InNode) { return NodesWithError.Contains(InNode); };
+		bool NodeFailed(const FDataflowNode* InNode) { return NodesFailed.Contains(InNode); };
+
+		DATAFLOWCORE_API void ClearNodesData();
+		DATAFLOWCORE_API void ClearNodeData(const FDataflowNode* InNode);
+
+		DECLARE_MULTICAST_DELEGATE_TwoParams(FOnNodeBeginEvaluateMulticast, const FDataflowNode* Node, const FDataflowOutput* Output);
+		FOnNodeBeginEvaluateMulticast OnNodeBeginEvaluateMulticast;
+
+		DECLARE_MULTICAST_DELEGATE_TwoParams(FOnNodeFinishEvaluateMulticast, const FDataflowNode* Node, const FDataflowOutput* Output);
+		FOnNodeFinishEvaluateMulticast OnNodeFinishEvaluateMulticast;
+
+		DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnContextHasInfoMulticast, const FDataflowNode* Node, const FDataflowOutput* Output, const FString& Info);
+		FOnContextHasInfoMulticast OnContextHasInfo;
+
+		DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnContextHasWarningMulticast, const FDataflowNode* Node, const FDataflowOutput* Output, const FString& Info);
+		FOnContextHasWarningMulticast OnContextHasWarning;
+
+		DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnContextHasErrorMulticast, const FDataflowNode* Node, const FDataflowOutput* Output, const FString& Info);
+		FOnContextHasErrorMulticast OnContextHasError;
+
+	protected:
+		DATAFLOWCORE_API void BeginContextEvaluation(const FDataflowNode* Node, const FDataflowOutput* Output);
 
 	private:
+
+		void CheckIntrinsicInputs(const FDataflowOutput& Connection);
+
 #if DATAFLOW_EDITOR_EVALUATION
-		TArray<const FDataflowConnection*> Callstack;
+		FContextCallstack Callstack;
+		FContextPerfData PerfData;
 #endif
+		TSet<const FDataflowNode*> NodesWithInfo;
+		TSet<const FDataflowNode*> NodesWithWarning;
+		TSet<const FDataflowNode*> NodesWithError;
+		TSet<const FDataflowNode*> NodesFailed;
+
+		/** used to store the dependent asset created during the evaluation of the graph */
+		FContextAssetStore AssetStore;
 	};
 
 	struct FContextScopedCallstack
@@ -388,127 +410,21 @@ namespace UE::Dataflow
 
 	class FContextSingle : public FContext
 	{
-
 	public:
 		DATAFLOW_CONTEXT_INTERNAL(FContext, FContextSingle);
-
-		FContextSingle() = default;
-
-		virtual void SetDataImpl(FContextCacheKey Key, TUniquePtr<FContextCacheElementBase>&& DataStoreEntry) override
-		{
-			DataStore.Emplace(Key, MoveTemp(DataStoreEntry));
-		}
-
-		virtual TUniquePtr<FContextCacheElementBase>* GetDataImpl(FContextCacheKey Key) override
-		{
-			return DataStore.Find(Key);
-		}
-
-		virtual bool HasDataImpl(FContextCacheKey Key, FTimestamp InTimestamp = FTimestamp::Invalid) override
-		{
-			return DataStore.Contains(Key) && DataStore[Key]->GetTimestamp() >= InTimestamp;
-		}
-
-		virtual bool IsEmptyImpl() const override
-		{
-			return DataStore.IsEmpty();
-		}
-
-		DATAFLOWCORE_API virtual void Evaluate(const FDataflowNode* Node, const FDataflowOutput* Output) override;
-		DATAFLOWCORE_API virtual bool Evaluate(const FDataflowOutput& Connection) override;
-
 	};
 	
 	class FContextThreaded : public FContext
 	{
-		TSharedPtr<FCriticalSection> CacheLock;
-
 	public:
 		DATAFLOW_CONTEXT_INTERNAL(FContext, FContextThreaded);
-
 
 		FContextThreaded()
 			: FContext()
 		{
-			CacheLock = MakeShared<FCriticalSection>();
+			SetThreaded(true);
 		}
-
-		virtual void SetDataImpl(FContextCacheKey Key, TUniquePtr<FContextCacheElementBase>&& DataStoreEntry) override
-		{
-			CacheLock->Lock(); ON_SCOPE_EXIT { CacheLock->Unlock(); };
-			
-
-			// Threaded evaluation can only set an output once per context evaluation. Otherwise
-			// downstream nodes that are extracting the data will get currupted store entries. 
-			TUniquePtr<FContextCacheElementBase>* CurrentData = DataStore.Find(Key);
-			if (!CurrentData || !(*CurrentData) || (*CurrentData)->GetTimestamp() < DataStoreEntry->GetTimestamp())
-			{
-				DataStore.Emplace(Key, MoveTemp(DataStoreEntry));
-			}
-		}
-
-		virtual TUniquePtr<FContextCacheElementBase>* GetDataImpl(FContextCacheKey Key) override
-		{
-			CacheLock->Lock(); ON_SCOPE_EXIT { CacheLock->Unlock(); };
-			
-			return DataStore.Find(Key);
-		}
-
-		virtual bool HasDataImpl(FContextCacheKey Key, FTimestamp InTimestamp = FTimestamp::Invalid) override
-		{
-			CacheLock->Lock(); ON_SCOPE_EXIT { CacheLock->Unlock(); };
-			
-			return DataStore.Contains(Key) && DataStore[Key]->GetTimestamp() >= InTimestamp;
-		}
-
-		virtual bool IsEmptyImpl() const override
-		{
-			return DataStore.IsEmpty();
-		}
-
-		DATAFLOWCORE_API virtual void Evaluate(const FDataflowNode* Node, const FDataflowOutput* Output) override;
-		DATAFLOWCORE_API virtual bool Evaluate(const FDataflowOutput& Connection) override;
-
 	};
-
-	// cache classes implemetation 
-	// this needs to be after the FContext definition because they access its methods
-
-	template<class T>
-	const T& TContextCacheElement<T>::GetData(FContext& Context, const FProperty* PropertyIn, const T& Default) const
-	{
-		return Data;
-	}
-
-	template<class T>
-	TUniquePtr<FContextCacheElementBase> TContextCacheElement<T>::CreateReference(FContextCacheKey InReferenceDataKey) const
-	{
-		return MakeUnique<TContextCacheElementReference<T>>(GetNodeGuid(), GetProperty(), InReferenceDataKey, GetNodeHash(), GetTimestamp());
-	}
-
-	template<class T>
-	const T& TContextCacheElementReference<T>::GetData(FContext& Context, const FProperty* PropertyIn, const T& Default) const
-	{
-		return Context.GetData(DataKey, PropertyIn, Default);
-	}
-
-	template<class T>
-	TUniquePtr<FContextCacheElementBase> TContextCacheElementReference<T>::CreateReference(FContextCacheKey InReferenceDataKey) const
-	{
-		return MakeUnique<TContextCacheElementReference<T>>(GetNodeGuid(), GetProperty(), InReferenceDataKey, GetNodeHash(), GetTimestamp());
-	}
-
-	inline TUniquePtr<FContextCacheElementBase> FContextCacheElementNull::CreateReference(FContextCacheKey InReferenceDataKey) const
-	{
-		// a null entry will always return a null entry as a reference
-		return MakeUnique<FContextCacheElementNull>(GetNodeGuid(), GetProperty(), InReferenceDataKey, GetNodeHash(), GetTimestamp());
-	}
-
-	template<class T>
-	TUniquePtr<FContextCacheElementBase> TContextCacheElementUObject<T>::CreateReference(FContextCacheKey InReferenceDataKey) const
-	{
-		return MakeUnique<TContextCacheElementReference<T>>(GetNodeGuid(), GetProperty(), InReferenceDataKey, GetNodeHash(), GetTimestamp());
-	}
 }
 
 

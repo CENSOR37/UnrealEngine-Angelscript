@@ -8,6 +8,7 @@
 #include "Chaos/ImplicitObjectTransformed.h"
 #include "Chaos/ImplicitObjectUnion.h"
 #include "Chaos/MassConditioning.h"
+#include "Chaos/MidPhaseModification.h"
 #include "Chaos/PBDCollisionConstraints.h"
 #include "Chaos/PerParticleEtherDrag.h"
 #include "Chaos/PerParticleEulerStepVelocity.h"
@@ -195,7 +196,7 @@ namespace Chaos
 
 		// Enable improved midphase distribution among worker threads. Without this the midphase and narrowphase run on whatever thread the
 		// broadphas eoverlap was detected on which tends to give poor distribution.
-		bool bChaosMidPhaseRedistributionEnabled = true;
+		bool bChaosMidPhaseRedistributionEnabled = false;
 		FAutoConsoleVariableRef CVarChaosSolverMidPhaseRedistributionEnabled(TEXT("p.Chaos.BroadPhase.MidPhaseRedistributionEnabled"), bChaosMidPhaseRedistributionEnabled, TEXT(""));
 	}
 	using namespace CVars;
@@ -580,7 +581,7 @@ void FPBDRigidsEvolutionGBF::AdvanceOneTimeStepImpl(const FReal Dt, const FSubSt
 		if (MidPhaseModifiers)
 		{
 			SCOPE_CYCLE_COUNTER(STAT_Evolution_MidPhaseModifierCallback);
-			CollisionConstraints.ApplyMidPhaseModifier(*MidPhaseModifiers, Dt);
+			ApplyMidPhaseModifier(Dt);
 		}
 
 		{
@@ -620,7 +621,7 @@ void FPBDRigidsEvolutionGBF::AdvanceOneTimeStepImpl(const FReal Dt, const FSubSt
 	{
 		SCOPE_CYCLE_COUNTER(STAT_Evolution_CCD);
 		CSV_SCOPED_TIMING_STAT(PhysicsVerbose, CCD);
-		CCDManager.ApplyConstraintsPhaseCCD(Dt, &CollisionConstraints.GetConstraintAllocator(), Particles.GetActiveParticlesView().Num());
+		CCDManager.ApplyCCD(Dt, CollisionConstraints.GetConstraintAllocator().GetCCDConstraints(), Particles.GetActiveParticlesView().Num());
 	}
 
 	if (CollisionModifiers && !CVars::bChaosCollisionModiferBeforeCCD)
@@ -695,7 +696,7 @@ void FPBDRigidsEvolutionGBF::AdvanceOneTimeStepImpl(const FReal Dt, const FSubSt
 		{
 			SCOPE_CYCLE_COUNTER(STAT_Evolution_CCDCorrection);
 			CSV_SCOPED_TIMING_STAT(PhysicsVerbose, StepSolver_CCDCorrection);
-			CCDManager.ApplyCorrections(Dt);
+			CCDManager.ProjectCCD(Dt, CollisionConstraints.GetConstraintAllocator().GetCCDConstraints());
 		}
 	}
 
@@ -783,7 +784,8 @@ void FPBDRigidsEvolutionGBF::AdvanceOneTimeStepImpl(const FReal Dt, const FSubSt
 			CVD_TRACE_STEP_MID_PHASES_FROM_COLLISION_CONSTRAINTS(CVDDC_EndOfEvolutionCollisionConstraints, GetCollisionConstraints());
 		}
 
-		CVD_TRACE_JOINT_CONSTRAINTS(CVDDC_JointConstraints, JointConstraints);
+		CVD_TRACE_JOINT_CONSTRAINTS(CVDDC_JointLinearConstraints, JointConstraints.LinearConstraints);
+		CVD_TRACE_JOINT_CONSTRAINTS(CVDDC_JointNonLinearConstraints, JointConstraints.NonLinearConstraints);
 		CVD_TRACE_CHARACTER_GROUND_CONSTRAINTS(CVDDC_CharacterGroundConstraints, CharacterGroundConstraints);
 
 		CVD_TRACE_PARTICLES_SOA(Particles, &Clustering);
@@ -853,6 +855,14 @@ void FPBDRigidsEvolutionGBF::Integrate(FReal Dt)
 				const FReal AngularDrag = AngularEtherDragOverride >= 0 ? AngularEtherDragOverride : Particle.AngularEtherDrag() * Dt;
 				const FReal AngularMultiplier = FMath::Max(FReal(0), FReal(1) - AngularDrag);
 				W *= AngularMultiplier;
+
+				// Apply gyroscopic as a velocity change. This could be applied before the clamps, or after,
+				// but the user might be surprised to see an angular velocity that exceeds the clamp
+				// so do it before.
+				if (Particle.GyroscopicTorqueEnabled())
+				{
+					W = Utilities::GetAngularVelocityAdjustedForGyroscopicTorques(Particle.RCom(), Particle.I(), W, Dt);
+				}
 
 				FReal LinearSpeedSq = V.SizeSquared();
 				if (LinearSpeedSq > Particle.MaxLinearSpeedSq())
@@ -1082,6 +1092,18 @@ void FPBDRigidsEvolutionGBF::ApplyKinematicTargets(const FReal Dt, const FReal S
 	Particles.UpdateDirtyViews();
 }
 
+void FPBDRigidsEvolutionGBF::ApplyMidPhaseModifier(FReal Dt)
+{
+	if (MidPhaseModifiers != nullptr)
+	{
+		FMidPhaseModifierAccessor MidPhaseModifier(*this);
+		for (ISimCallbackObject* ModifierCallback : *MidPhaseModifiers)
+		{
+			ModifierCallback->MidPhaseModification_Internal(MidPhaseModifier);
+		}
+	}
+}
+
 void FPBDRigidsEvolutionGBF::SetIsDeterministic(const bool bInIsDeterministic)
 {
 	// We detect collisions in parallel, so order is non-deterministic without additional processing
@@ -1153,7 +1175,7 @@ FPBDRigidsEvolutionGBF::FPBDRigidsEvolutionGBF(
 
 	CollisionConstraints.SetCullDistance(DefaultCollisionCullDistance);
 
-	JointConstraints.SetUseSimd(bChaosRigids_UseSimdForJointsSolver);
+	JointConstraints.LinearConstraints.SetUseSimd(bChaosRigids_UseSimdForJointsSolver); //NonLinear Joints don't have simd code so it's skipped. 
 
 	GetIslandManager().SetMaterialContainers(&PhysicsMaterials, &PerParticlePhysicsMaterials, &SolverPhysicsMaterials);
 	GetIslandManager().SetGravityForces(&GravityForces);
@@ -1178,7 +1200,8 @@ FPBDRigidsEvolutionGBF::FPBDRigidsEvolutionGBF(
 
 	AddConstraintContainer(SuspensionConstraints, ChaosSolverSuspensionPriority);
 	AddConstraintContainer(CollisionConstraints, ChaosSolverCollisionPriority);
-	AddConstraintContainer(JointConstraints, ChaosSolverJointPriority);
+	AddConstraintContainer(JointConstraints.LinearConstraints, ChaosSolverJointPriority);
+	AddConstraintContainer(JointConstraints.NonLinearConstraints, ChaosSolverJointPriority);
 	AddConstraintContainer(CharacterGroundConstraints, ChaosSolverCharacterGroundConstraintPriority);
 
 	SetInternalParticleInitilizationFunction([](const FGeometryParticleHandle*, const FGeometryParticleHandle*) {});
@@ -1407,14 +1430,14 @@ void FPBDRigidsEvolutionGBF::DestroyTransientConstraints()
 	}
 }
 
-void FPBDRigidsEvolutionGBF::SetParticleTransform(FGeometryParticleHandle* InParticle, const FVec3& InPos, const FRotation3& InRot, const bool bIsTeleport)
+void FPBDRigidsEvolutionGBF::SetParticleTransform(FGeometryParticleHandle* InParticle, const FVec3& InPos, const FRotation3& InRot, const bool bIsTeleport, const bool bWakeUp)
 {
 	const FVec3 PrevX = InParticle->GetX();
 	const FRotation3 PrevR = InParticle->GetR();
 
 	FGenericParticleHandle(InParticle)->SetTransform(InPos, InRot);
 
-	OnParticleMoved(InParticle, PrevX, PrevR, bIsTeleport);
+	OnParticleMoved(InParticle, PrevX, PrevR, bIsTeleport, bWakeUp);
 
 	// This is a bit overkill, if this becomes an issue we will need to look into adding support
 	// to record partial updates of particles, only the transform in this case
@@ -1453,7 +1476,7 @@ void FPBDRigidsEvolutionGBF::SetParticleTransformSwept(FGeometryParticleHandle* 
 	if (TOI > 0)
 	{
 		const FVec3 NewPos = FMath::Lerp(SweepStart, InPos, TOI);
-		SetParticleTransform(InParticle, NewPos, InRot, bIsTeleport);
+		SetParticleTransform(InParticle, NewPos, InRot, bIsTeleport, true);
 	}
 }
 
@@ -1484,7 +1507,7 @@ void FPBDRigidsEvolutionGBF::SetParticleKinematicTarget(FGeometryParticleHandle*
 	}
 }
 
-void FPBDRigidsEvolutionGBF::OnParticleMoved(FGeometryParticleHandle* InParticle, const FVec3& PrevX, const FRotation3& PrevR, const bool bIsTeleport)
+void FPBDRigidsEvolutionGBF::OnParticleMoved(FGeometryParticleHandle* InParticle, const FVec3& PrevX, const FRotation3& PrevR, const bool bIsTeleport, const bool bWakeUp)
 {
 	// When a particle is moved, we need to 
 	// - tell the collisions because they cache friction state and would attempt to undo small translations within the friction cone
@@ -1495,7 +1518,10 @@ void FPBDRigidsEvolutionGBF::OnParticleMoved(FGeometryParticleHandle* InParticle
 	const FReal CollisionRotationTolerance = FReal(1.e-6);
 	if (!FVec3::IsNearlyEqual(PrevX, InParticle->GetX(), CollisionPositionTolerance) || !FRotation3::IsNearlyEqual(PrevR, InParticle->GetR(), CollisionRotationTolerance))
 	{
-		GetIslandManager().WakeParticleIslands(InParticle);
+		if (bWakeUp)
+		{
+			GetIslandManager().WakeParticleIslands(InParticle);
+		}
 
 		InParticle->ParticleCollisions().VisitCollisions([this, InParticle](FPBDCollisionConstraint& Collision)
 			{
@@ -1610,7 +1636,7 @@ TArray<FGeometryParticleHandle*> FPBDRigidsEvolutionGBF::GetConnectedParticles(F
 	struct FHashMapTraits
 	{
 		static uint32 GetIDHash(const FGeometryParticleHandle* Particle) { return MurmurFinalize32(uint32(Particle->UniqueIdx().Idx)); }
-		static bool ElementHasID(const FGeometryParticleHandle* A, const FGeometryParticleHandle* B) { return A == B; }
+		static const FGeometryParticleHandle* GetElementID(const FGeometryParticleHandle* Element) { return Element; }
 	};
 	Private::THashMappedArray<FGeometryParticleHandle*, FGeometryParticleHandle*, FHashMapTraits> ConnectedParticles(256);
 

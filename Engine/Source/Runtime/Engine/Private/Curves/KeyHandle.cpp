@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Curves/KeyHandle.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(KeyHandle)
 
@@ -37,6 +37,11 @@ FKeyHandle::FKeyHandle(uint32 SpecificIndex)
 FKeyHandle FKeyHandle::Invalid()
 {
 	return FKeyHandle(0);
+}
+
+bool FKeyHandle::IsValid() const
+{
+	return Index != 0;
 }
 
 void FKeyHandleMap::Initialize(TArrayView<const FKeyHandle> InKeyHandles)

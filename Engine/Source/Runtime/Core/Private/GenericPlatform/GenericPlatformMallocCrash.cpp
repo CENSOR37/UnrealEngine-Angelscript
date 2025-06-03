@@ -2,6 +2,7 @@
 
 #include "GenericPlatform/GenericPlatformMallocCrash.h"
 #include "Containers/ArrayView.h"
+#include "HAL/ConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTLS.h"
 #include "Templates/AlignmentTemplates.h"
@@ -9,6 +10,28 @@
 #include "ProfilingDebugging/MemoryTrace.h"
 #include "Algo/BinarySearch.h"
 
+// Keep a separate value to avoid TLS initialization order issues from calling Get() too early
+static bool GIsMallocCrashActive = false;
+
+// Suspending other threads on the first allocator call following a crash may help with debugging by freezing
+// the program state and avoiding further manipulation of a bad program state. However, crash handling on some
+// platforms requires threads to be able to tear down TLS, which in many cases involves deallocating memory.
+// These modes allow threads that are not the one that signaled the crash to skip frees or proceed as normal.
+enum EMallocCrashNonCrashedThreadsMode
+{
+	SuspendAllRequests = 0, // Non-crashed threads suspend on allocation or free
+	SuspendAllocationsAndSkipFrees = 1 // Non-crashed threads suspend on allocation and do nothing on free
+};
+
+// NOTE: Crashes prior to loading config/hotfixes will abide by the default mode, but this CVar may help recover crashes beyond that point
+static int32 GMallocCrashNonCrashedThreadsMode = SuspendAllocationsAndSkipFrees;
+static FAutoConsoleVariableRef CVarMallocCrashNonCrashedThreadsMode(
+	TEXT("MallocCrash.NonCrashedThreadsMode"),
+	GMallocCrashNonCrashedThreadsMode,
+	TEXT("How to process requests during a crash from threads other than the original crashed thread. ")
+	TEXT("0 = Non-crashed threads suspend on allocation or free. ")
+	TEXT("1 = Non-crashed threads suspend on allocation and do nothing on free. "),
+	ECVF_Default);
 
 /** Describes a pool. */
 struct FPoolDesc
@@ -288,17 +311,18 @@ FGenericPlatformMallocCrash& FGenericPlatformMallocCrash::Get( FMalloc* MainMall
 void FGenericPlatformMallocCrash::SetAsGMalloc()
 {
 	InternalLock.Lock();
-	GMalloc = this;
+	UE::Private::GMalloc = this;
 	if (PLATFORM_USES_FIXED_GMalloc_CLASS && GFixedMallocLocationPtr)
 	{
 		*GFixedMallocLocationPtr = nullptr; // this disables any fast-path inline allocators
 	}
 	CrashedThreadId = FPlatformTLS::GetCurrentThreadId();
+	GIsMallocCrashActive = true;
 }
 
-bool FGenericPlatformMallocCrash::IsActive() const
+bool FGenericPlatformMallocCrash::IsActive()
 {
-	return GMalloc == this;
+	return GIsMallocCrashActive;
 }
 
 void* FGenericPlatformMallocCrash::Malloc( SIZE_T Size, uint32 Alignment )
@@ -310,7 +334,7 @@ void* FGenericPlatformMallocCrash::Malloc( SIZE_T Size, uint32 Alignment )
 		FPlatformMisc::LowLevelOutputDebugString( TEXT( "Alignment > 16 is not supported\n" ) );
 	}
 
-	if( IsOnCrashedThread() )
+	if( CheckThreadForAllocation() )
 	{
 		FMallocCrashPool* Pool = ChoosePoolForSize( Size32 );
 		if( Pool )
@@ -349,7 +373,7 @@ void* FGenericPlatformMallocCrash::Malloc( SIZE_T Size, uint32 Alignment )
 
 void* FGenericPlatformMallocCrash::Realloc( void* Ptr, SIZE_T NewSize, uint32 Alignment )
 {
-	if( IsOnCrashedThread() )
+	if( CheckThreadForAllocation() )
 	{
 		void* Result = nullptr;
 		if( Ptr && NewSize )
@@ -360,9 +384,10 @@ void* FGenericPlatformMallocCrash::Realloc( void* Ptr, SIZE_T NewSize, uint32 Al
 			if( bPreviousMalloc )
 			{
 				// We can safely get allocation size only from a few mallocs, this may change in future.
-				if( FCStringWide::Strcmp( PreviousMalloc->GetDescriptiveName(), TEXT("binned") ) == 0 ||
-					FCStringWide::Strcmp( PreviousMalloc->GetDescriptiveName(), TEXT("binned2")) == 0 ||
-					FCStringWide::Strcmp( PreviousMalloc->GetDescriptiveName(), TEXT("jemalloc") ) == 0 )
+				if( FCStringWide::Stricmp( PreviousMalloc->GetDescriptiveName(), TEXT("binned") ) == 0 ||
+					FCStringWide::Stricmp( PreviousMalloc->GetDescriptiveName(), TEXT("binned2")) == 0 ||
+					FCStringWide::Stricmp( PreviousMalloc->GetDescriptiveName(), TEXT("binned3")) == 0 ||
+					FCStringWide::Stricmp( PreviousMalloc->GetDescriptiveName(), TEXT("jemalloc") ) == 0 )
 				{
 					// Realloc from the previous allocator.
 					if (!PreviousMalloc->GetAllocationSize(Ptr, PtrSize) || PtrSize == 0)
@@ -409,7 +434,7 @@ void* FGenericPlatformMallocCrash::Realloc( void* Ptr, SIZE_T NewSize, uint32 Al
 
 void FGenericPlatformMallocCrash::Free( void* Ptr )
 {
-	if( IsOnCrashedThread() )
+	if( CheckThreadForFree() )
 	{
 		if( IsPtrInSmallPool(Ptr) )
 		{
@@ -455,22 +480,50 @@ void FGenericPlatformMallocCrash::PrintPoolsUsage()
 }
 
 PRAGMA_DISABLE_UNREACHABLE_CODE_WARNINGS
-bool FGenericPlatformMallocCrash::IsOnCrashedThread() const
+bool FGenericPlatformMallocCrash::CheckThreadForAllocation() const
 {
-	// Suspend threads other than the crashed one to prevent serious memory errors.
-	// Only the crashed thread can do anything meaningful from here anyway.
-	if( CrashedThreadId == FPlatformTLS::GetCurrentThreadId() )
+	// Crashing thread always processes allocations as normal, other threads abide by the current mode
+	if (CrashedThreadId == FPlatformTLS::GetCurrentThreadId())
 	{
 		return true;
 	}
 	else
 	{
-		FPlatformProcess::SleepInfinite();
-		return false;
+		switch (GMallocCrashNonCrashedThreadsMode)
+		{
+			case EMallocCrashNonCrashedThreadsMode::SuspendAllocationsAndSkipFrees:
+			case EMallocCrashNonCrashedThreadsMode::SuspendAllRequests:
+				FPlatformProcess::SleepInfinite();
+				return false;
+
+			default:
+				return false;
+		}
+	}
+}
+
+bool FGenericPlatformMallocCrash::CheckThreadForFree() const
+{
+	// Crashing thread always processes frees as normal, other threads abide by the current mode
+	if (CrashedThreadId == FPlatformTLS::GetCurrentThreadId())
+	{
+		return true;
+	}
+	else
+	{
+		switch (GMallocCrashNonCrashedThreadsMode)
+		{
+			case EMallocCrashNonCrashedThreadsMode::SuspendAllRequests:
+				FPlatformProcess::SleepInfinite();
+				return false;
+
+			case EMallocCrashNonCrashedThreadsMode::SuspendAllocationsAndSkipFrees:
+			default:
+				return false;
+		}
 	}
 }
 PRAGMA_RESTORE_UNREACHABLE_CODE_WARNINGS
-
 
 bool FGenericPlatformMallocCrash::IsPtrInLargePool( void* Ptr ) const
 {
@@ -646,12 +699,13 @@ void FGenericStackBasedMallocCrash::SetAsGMalloc()
 	{
 		*GFixedMallocLocationPtr = nullptr; // this disables any fast-path inline allocators
 	}
-	GMalloc = this;
+	UE::Private::GMalloc = this;
+	GIsMallocCrashActive = true;
 }
 
-bool FGenericStackBasedMallocCrash::IsActive() const
+bool FGenericStackBasedMallocCrash::IsActive()
 {
-	return GMalloc == this;
+	return GIsMallocCrashActive;
 }
 
 void* FGenericStackBasedMallocCrash::Malloc(SIZE_T Size, uint32 Alignment)

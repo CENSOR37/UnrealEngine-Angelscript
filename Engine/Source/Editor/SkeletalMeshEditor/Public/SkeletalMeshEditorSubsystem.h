@@ -11,6 +11,24 @@
 
 DECLARE_LOG_CATEGORY_EXTERN(LogSkeletalMeshEditorSubsystem, Log, All);
 
+class USkeletalMesh;
+class USkeleton;
+class UMaterialInterface;
+
+/**
+ * Blueprint enum to query skeleton curves
+ */
+UENUM(BlueprintType)
+enum class ESkelSubSysQueryCurvesMetatdataNamesFilter : uint8
+{
+	/** Query all metadata curves */
+	All,
+	/** Query only morph target metadata curves */
+	MorphTargetOnly,
+	/** Query only material metadata curves */
+	MaterialOnly
+};
+
 /**
 * USkeletalMeshEditorSubsystem
 * Subsystem for exposing skeletal mesh functionality to scripts
@@ -142,6 +160,42 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Skeletal Mesh Utilities")
 	bool SetSectionVisibleInRayTracing(USkeletalMesh* SkeletalMesh, const int32 LODIndex, const int32 SectionIndex, const bool bVisibleInRayTracing);
 
+	/** Get the overlay material for a material slot in a Skeletal Mesh.
+	 *
+	 * @param SkeletalMesh			Mesh to get material overlay from.
+	 * @param SlotIndex				Index of the skeletal mesh material slot.
+	 * @return the material interface or null if there is no overlay material.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Skeletal Mesh Utilities")
+	UMaterialInterface* GetMaterialSlotOverlayMaterial(const USkeletalMesh* SkeletalMesh, const int32 SlotIndex);
+
+	/** Set the overlay material for a material slot in a Skeletal Mesh.
+	 *
+	 * @param SkeletalMesh			Mesh to set material overlay to.
+	 * @param SlotIndex				Index of the skeletal mesh material slot.
+	 * @param NewSectionOverlayMaterial	The function will set the OverlayMaterial used by the slot
+	 * @return false if invalid mesh or material slot index is invalid.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Skeletal Mesh Utilities")
+	bool SetMaterialSlotOverlayMaterial(USkeletalMesh* SkeletalMesh, const int32 SlotIndex, UMaterialInterface* NewSectionOverlayMaterial);
+
+	/** Get the overlay material for a Skeletal Mesh.
+	 *
+	 * @param SkeletalMesh			Mesh to get the material overlay from.
+	 * @return the material interface or null if there is no material.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Skeletal Mesh Utilities")
+	UMaterialInterface* GetSkeletalMeshOverlayMaterial(const USkeletalMesh* SkeletalMesh);
+
+	/** Set the overlay material for a Skeletal Mesh.
+	 *
+	 * @param SkeletalMesh					Mesh to set material overlay to.
+	 * @param NewOverlayMaterial		the OverlayMaterial we set for the skeletal mesh
+	 * @return false if invalid mesh.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Skeletal Mesh Utilities")
+	bool SetSkeletalMeshOverlayMaterial(USkeletalMesh* SkeletalMesh, UMaterialInterface* NewOverlayMaterial);
+
 	/**
 	 * Gets the material slot used for a specific LOD section.
 	 * @param	SkeletalMesh		SkeletalMesh to get the material index from.
@@ -183,6 +237,29 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | SkeletalMesh")
 	static int32 ImportLOD(USkeletalMesh* BaseMesh, const int32 LODIndex, const FString& SourceFilename);
 
+	/** Remove all the specified LODs. This function will remove all the valid LODs in the list.
+	 * Valid LOD is any LOD greater then 0 that exist in the skeletalmesh. We cannot remove the base LOD 0.
+	 *
+	 * @param SkeletalMesh	The mesh inside which we are renaming a socket
+	 * @param ToRemoveLODs	The LODs we need to remove
+	 * @return true if the successfully remove all the LODs. False otherwise, but evedn if it return false it
+	 * will have removed all valid LODs.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | SkeletalMesh", meta=(ScriptName="RemoveLods;RemoveLODs"))
+	static bool RemoveLODs(USkeletalMesh* BaseMesh, const TArray<int32> ToRemoveLODs);
+
+	/**
+	 * This function will strip all triangle in the specified LOD that don't have any UV area pointing on a black pixel in the TextureMask.
+	 * We use the UVChannel 0 to find the pixels in the texture.
+	 *
+	 * @Param SkeletalMesh: The skeletalmesh we want to optimize
+	 * @Param LODIndex: The LOD we want to optimize
+	 * @Param TextureMask: The texture containing the stripping mask. non black pixel strip triangle, black pixel keep them.
+	 * @Param Threshold: The threshold we want when comparing the texture value with zero.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | SkeletalMesh")
+	static bool StripLODGeometry(USkeletalMesh* SkeletalMesh, const int32 LODIndex, UTexture2D* TextureMask, const float Threshold);
+	
 	/**
 	 * Re-import the specified skeletal mesh and all the custom LODs.
 	 *
@@ -190,7 +267,7 @@ public:
 	 *
 	 * @return true if re-import works, false otherwise see log for explanation.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | SkeletalMesh")
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | SkeletalMesh", meta=(ScriptName="ReimportAllCustomLods;ReimportAllCustomLODs"))
 	static bool ReimportAllCustomLODs(USkeletalMesh* SkeletalMesh);
 
 	/**
@@ -242,4 +319,32 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | SkeletalMesh")
 	static bool AssignPhysicsAsset(USkeletalMesh* TargetMesh, UPhysicsAsset* PhysicsAsset);
+
+	/**
+	 * Set morph targets has generated by engine.
+	 * 
+	 * @param TargetMesh The mesh to convert morph targets to generated by engine.
+	 * @param OptionalNames The names of morph targets to convert. If the array is empty all morph will be converted.
+	 * @return Return true if the target mesh was modified, false otherwise.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | SkeletalMesh")
+	static bool SetMorphTargetsToGeneratedByEngine(USkeletalMesh* TargetMesh, const TArray<FString>& OptionalNames);
+
+	/**
+	 * Set morph targets has generated by engine for all skeletalmesh in the content.
+	 *
+	 * @param OptionalNames The names of morph targets to convert. If the array is empty all morph will be converted.
+	 * @param OptionalPaths The paths list use to filter the research of the skeletal meshes. If the array is empty we will find all skeletal meshes.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | SkeletalMesh")
+	static void SetMorphTargetsToGeneratedByEngineForAllSkeletalMesh(const TArray<FString>& OptionalNames, const TArray<FName>& OptionalPaths);
+
+	/**
+	 * Retrieve all curve metadata name from the skeleton.
+	 * 
+	 * @param TargetSkeleton The skeleton we query the data from.
+	 * @param OutNames - Receive all the name of the curves that has metadata in the skeleton.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Skeleton")
+	static void GetSkeletonCurveMetaDataNames(const USkeleton* TargetSkeleton, TArray<FName>& OutNames, ESkelSubSysQueryCurvesMetatdataNamesFilter Filter);
 };

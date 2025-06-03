@@ -68,6 +68,7 @@ class Platform(object):
         return getattr(type(self), "config_name", None) or self.get_name()
 
     def get_autosdk_name(self):
+        self.get_version() # we're cheating; see SDK.json loading path
         return type(self).autosdk_name if hasattr(self, "autosdk_name") else self.get_name()
 
     def get_unreal_context(self):
@@ -79,8 +80,8 @@ class Platform(object):
             # and C-style comments. So we'll try and conform it
             ret = ""
             for line in inp:
-                try: line = line[:line.index("//")]
-                except ValueError: pass
+                if m := re.match(r'^(.*[^"])//', line):
+                    line = m.group(1)
                 line = line.strip()
                 if not line:
                     continue
@@ -104,12 +105,18 @@ class Platform(object):
                 except:
                     return
 
+            # patch the AutoSDK name while we're here...
+            if autosdk_name := sdk_info.get("AutoSDKPlatform", None):
+                type(self).autosdk_name = autosdk_name
+
+            # fetch the version value
             if version := sdk_info.get("AutoSDKDirectory", None):
                 return version
 
             if version := sdk_info.get("MainVersion", None):
                 return version
 
+            # ...or traverse up the platform forest
             if next_path := sdk_info.get("ParentSDKFile", None):
                 return read_sdk_json(path.parent / next_path)
 
@@ -145,6 +152,11 @@ class Platform(object):
         for key, value in self._read_env():
             if value: value = os.path.join(sdks_dir, value)
             yield Value(key, value)
+
+    def get_stage_name(self, target):
+        if hasattr(self, "_get_stage_name"):
+            return self._get_stage_name(target)
+        return self.get_cook_form(target)
 
     @_optional_api
     def get_cook_form(self, target):

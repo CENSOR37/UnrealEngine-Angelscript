@@ -25,7 +25,6 @@ public:
 	FTimeRange GetTotalTimeRange() const override;
 	FTimeRange GetSeekableTimeRange() const override;
 	FTimeRange GetPlaybackRange(EPlaybackRangeType InRangeType) const override;
-	void GetSeekablePositions(TArray<FTimespan>& OutPositions) const override;
 	FTimeValue GetDuration() const override;
 	FTimeValue GetDefaultStartTime() const override;
 	void ClearDefaultStartTime() override;
@@ -41,6 +40,7 @@ public:
 	void UpdateDynamicRefetchCounter() override;
 	void TriggerClockSync(IManifest::EClockSyncType InClockSyncType) override;
 	void TriggerPlaylistRefresh() override;
+	void ReachedStableBuffer() override;
 	IStreamReader* CreateStreamReaderHandler() override;
 
 	FResult FindPlayPeriod(TSharedPtrTS<IPlayPeriod>& OutPlayPeriod, const FPlayStartPosition& StartPosition, ESearchType SearchType) override;

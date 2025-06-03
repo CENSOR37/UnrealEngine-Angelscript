@@ -56,7 +56,7 @@ public:
 	}
 };
 
-class RENDERER_API FLocalFogVolumeSortKey
+class FLocalFogVolumeSortKey
 {
 public:
 	union
@@ -132,6 +132,7 @@ bool ProjectSupportsLocalFogVolumes();
 bool ShouldRenderLocalFogVolume(const FScene* Scene, const FSceneViewFamily& SceneViewFamily);
 bool ShouldRenderLocalFogVolumeDuringHeightFogPass(const FScene* Scene, const FSceneViewFamily& SceneViewFamily);
 bool ShouldRenderLocalFogVolumeInVolumetricFog(const FScene* Scene, const FSceneViewFamily& SceneViewFamily, bool bShouldRenderVolumetricFog);
+bool ShouldRenderLocalFogVolumeVisualizationPass(const FScene* Scene, const FSceneViewFamily& SceneViewFamily);
 float GetLocalFogVolumeGlobalStartDistance();
 bool IsLocalFogVolumeHalfResolution();
 
@@ -140,6 +141,7 @@ void GetLocalFogVolumeViewSortingData(const FScene* Scene, const FViewInfo& View
 void SetDummyLocalFogVolumeForViews(FRDGBuilder& GraphBuilder, TArray<FViewInfo>& Views);
 void SetDummyLocalFogVolumeForViews(FRDGBuilder& GraphBuilder, TArray<FViewInfo*>& Views);
 void SetDummyLocalFogVolumeForView(FRDGBuilder& GraphBuilder, FViewInfo& View);
+void SetDummyLocalFogVolumeUniformParametersStruct(FRDGBuilder& GraphBuilder, FLocalFogVolumeUniformParameters& UniformParametersStruct);
 
 void InitLocalFogVolumesForViews(
 	const FScene* Scene,
@@ -155,7 +157,8 @@ void RenderLocalFogVolume(
 	const FSceneViewFamily& SceneViewFamily,
 	FRDGBuilder& GraphBuilder,
 	const FMinimalSceneTextures& SceneTextures,
-	FRDGTextureRef LightShaftOcclusionTexture);
+	FRDGTextureRef LightShaftOcclusionTexture,
+	bool bVisualizationPass = false);
 
 void RenderLocalFogVolumeMobile(
 	FRHICommandList& RHICmdList, 
@@ -163,4 +166,11 @@ void RenderLocalFogVolumeMobile(
 void RenderLocalFogVolumeHalfResMobile(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View);
+
+void RenderLocalFogVolumeVisualization(
+	const FScene* Scene,
+	TArray<FViewInfo>& Views,
+	const FSceneViewFamily& SceneViewFamily,
+	FRDGBuilder& GraphBuilder,
+	const FMinimalSceneTextures& SceneTextures);
 

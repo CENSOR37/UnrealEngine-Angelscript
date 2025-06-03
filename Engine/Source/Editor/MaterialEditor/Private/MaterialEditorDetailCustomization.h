@@ -86,21 +86,22 @@ class FMaterialExpressionCollectionParameterDetails : public IDetailCustomizatio
 public:
 
 	/** Makes a new instance of this detail layout class for a specific detail view requesting it */
-	static TSharedRef<class IDetailCustomization> MakeInstance();
+	static TSharedRef<class IDetailCustomization> MakeInstance(bool bInIncludeScalars);
 
 	/** Constructor requires a delegate to populate group names with */
-	FMaterialExpressionCollectionParameterDetails();
+	FMaterialExpressionCollectionParameterDetails(bool bInIncludeScalars);
 
 	/** IDetailCustomization interface */
 	virtual void CustomizeDetails( IDetailLayoutBuilder& DetailLayout ) override;
 
 private:
 	/** Populates the group name that this parameter details uses */
-	void PopulateParameters();
+	void PopulateParameters(const FString& FilterText);
 
 	/** Functions used to make the custom combo button with editable text */
 	TSharedRef< ITableRow > MakeDetailsGroupViewWidget( TSharedPtr<FString> Item, const TSharedRef< STableViewBase >& OwnerTable );
 	void OnSelectionChanged( TSharedPtr<FString> ProposedSelection, ESelectInfo::Type SelectInfo );
+	void OnFilterTextChanged(const FText& InFilterText);
 
 	FText GetToolTipText() const;
 	FText GetParameterNameString() const;
@@ -116,9 +117,14 @@ private:
 
 	TWeakPtr<SComboButton> ParameterComboButton;
 	TWeakPtr<SListView<TSharedPtr<FString>>> ParameterListView;
+	/** Text entry to filter parameters */
+	TSharedPtr<class SSearchBox> ParameterSearchBox;
 
 	/** A list of all parameter names to choose from */
 	TArray<TSharedPtr<FString>> ParametersSource;
+
+	/** Whether to include scalars in this detail customization */
+	bool bIncludeScalars;
 };
 
 
@@ -127,6 +133,20 @@ private:
  * specifically exposing pinbases.
  */
 class FMaterialExpressionCompositeDetails : public IDetailCustomization
+{
+public:
+
+	/** Makes a new instance of this detail layout class for a specific detail view requesting it */
+	static TSharedRef<class IDetailCustomization> MakeInstance();
+
+	/** IDetailCustomization interface */
+	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailLayout) override;
+};
+
+/**
+ * Customizes the details of a Color Ramp node, adding a gradient slider to the panel
+ */
+class FMaterialExpressionColorRampCustomization : public IDetailCustomization
 {
 public:
 

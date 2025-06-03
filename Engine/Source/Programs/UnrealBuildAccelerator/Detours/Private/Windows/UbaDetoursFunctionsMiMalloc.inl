@@ -175,6 +175,7 @@ void* Detoured__recalloc_base(void* memblock, size_t num, size_t size)
 
 size_t Detoured__aligned_msize(void* p, size_t alignment, size_t offset)
 {
+	UBA_ASSERTF(false, L"_aligned_msize called but is only detoured in debug");
 	DETOURED_CALL(_aligned_msize);
 	return mi_usable_size(p);
 }

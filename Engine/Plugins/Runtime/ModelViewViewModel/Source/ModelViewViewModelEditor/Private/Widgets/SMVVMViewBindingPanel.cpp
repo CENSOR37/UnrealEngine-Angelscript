@@ -8,13 +8,17 @@
 #include "MVVMBlueprintView.h"
 #include "MVVMDeveloperProjectSettings.h"
 #include "MVVMEditorSubsystem.h"
+#include "MVVMViewBindingMenuContext.h"
 #include "MVVMWidgetBlueprintExtension_View.h"
 #include "WidgetBlueprintEditor.h"
 #include "MVVMBlueprintViewCondition.h"
+#include "MVVMBlueprintViewEvent.h"
 #include "WidgetBlueprintToolMenuContext.h"
 
 #include "Customizations/MVVMConversionPathCustomization.h"
 #include "Customizations/MVVMPropertyPathCustomization.h"
+#include "Details/WidgetPropertyDragDropOp.h"
+#include "Framework/MVVMBindingEditorHelper.h"
 #include "Hierarchy/HierarchyWidgetDragDropOp.h"
 #include "IStructureDetailsView.h"
 #include "PropertyEditorModule.h"
@@ -36,6 +40,8 @@
 #include "Widgets/Layout/SSplitter.h"
 #include "Widgets/SMVVMViewModelPanel.h"
 #include "Widgets/SMVVMViewBindingListView.h"
+#include "Widgets/ViewModelFieldDragDropOp.h"
+
 #include "SPositiveActionButton.h"
 
 #define LOCTEXT_NAMESPACE "BindingPanel"
@@ -45,6 +51,7 @@ namespace UE::MVVM
 
 namespace Private
 {
+
 struct FStructDetailNotifyHook : FNotifyHook
 {
 	virtual ~FStructDetailNotifyHook() = default;
@@ -208,23 +215,95 @@ void SBindingsPanel::HandleBlueprintViewChangedDelegate()
 	];
 }
 
-void SBindingsPanel::OnBindingListSelectionChanged(TConstArrayView<FMVVMBlueprintViewBinding*> Selection)
+void SBindingsPanel::OnBindingListSelectionChanged(TConstArrayView<FBindingsSelectionVariantType> Selection)
 {
 	NotifyHook->Binding = FMVVMBlueprintViewBinding();
-	if (FMVVMBlueprintViewBinding* Binding = Selection.Num() > 0 ? Selection.Last() : nullptr)
+
+	const int SelectionCount = Selection.Num();
+
+	if (Selection.Num() == 1)
 	{
-		NotifyHook->Binding = *Binding;
-		TSharedRef<FStructOnScope> StructScope = MakeShared<FStructOnScope>(FMVVMBlueprintViewBinding::StaticStruct(), reinterpret_cast<uint8*>(Binding));
-		StructDetailsView->SetStructureData(StructScope);
-		DetailContainer->SetContent(StructDetailsView->GetWidget().ToSharedRef());
+		TUnion<UObject*, TSharedPtr<FStructOnScope>> ObjectOrStruct;
+		FBindingsSelectionVariantType SelectionVariant = Selection.Last();
+
+		if (FMVVMBlueprintViewBinding* Binding = SelectionVariant.Get<FMVVMBlueprintViewBinding*>(nullptr))
+		{
+			NotifyHook->Binding = *Binding;
+
+			TSharedRef<FStructOnScope> StructScope = MakeShared<FStructOnScope>(FMVVMBlueprintViewBinding::StaticStruct(), reinterpret_cast<uint8*>(Binding));
+			ObjectOrStruct.SetSubtype<TSharedPtr<FStructOnScope>>(StructScope);
+		}
+
+		if (UMVVMBlueprintViewCondition* Condition = SelectionVariant.Get<UMVVMBlueprintViewCondition*>(nullptr))
+		{
+			ObjectOrStruct.SetSubtype<UObject*>(Condition);
+		}
+
+		if (UMVVMBlueprintViewEvent* Event = SelectionVariant.Get<UMVVMBlueprintViewEvent*>(nullptr))
+		{
+			ObjectOrStruct.SetSubtype<UObject*>(Event);
+		}
+
+		SetDetailsView(ObjectOrStruct);
+
+	}
+	else if(Selection.Num() > 1)
+	{
+		TUnion<UObject*, TSharedPtr<FStructOnScope>> EmptyObjectOrStruct;
+		SetDetailsView(EmptyObjectOrStruct, LOCTEXT("DetailsNotAvailable", "Details are not available when multiple bindings are selected.\nSelect only one binding to view details"));
 	}
 	else
 	{
-		// show empty details view
+		TUnion<UObject*, TSharedPtr<FStructOnScope>> EmptyObjectOrStruct;
+		SetDetailsView(EmptyObjectOrStruct);
+	}
+}
+
+void SBindingsPanel::SetDetailsView(TUnion<UObject*, TSharedPtr<FStructOnScope>> ObjectOrStruct, const FText& ErrorMessage)
+{
+	if (!ErrorMessage.IsEmpty())
+	{
 		DetailsView->SetObject(nullptr);
 		StructDetailsView->SetStructureData(nullptr);
-		DetailContainer->SetContent(DetailsView.ToSharedRef());
+		DetailContainer->SetContent(
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.VAlign(VAlign_Center)
+			.HAlign(HAlign_Center)
+			.AutoWidth()
+			[
+				SNew(STextBlock)
+					.Text(ErrorMessage)
+			]
+		);
+
+		return;
 	}
+
+	if (ObjectOrStruct.HasSubtype<UObject*>())
+	{
+		UObject* Object = ObjectOrStruct.GetSubtype<UObject*>();
+		DetailsView->SetObject(Object);
+		StructDetailsView->SetStructureData(nullptr);
+		DetailContainer->SetContent(DetailsView.ToSharedRef());
+
+		return;
+	}
+
+	if (ObjectOrStruct.HasSubtype<TSharedPtr<FStructOnScope>>())
+	{
+		TSharedPtr<FStructOnScope> SctructScope = ObjectOrStruct.GetSubtype<TSharedPtr<FStructOnScope>>();
+		DetailsView->SetObject(nullptr);
+		StructDetailsView->SetStructureData(SctructScope);
+		DetailContainer->SetContent(StructDetailsView->GetWidget().ToSharedRef());
+
+		return;
+	}
+
+	// Show empty details
+	DetailsView->SetObject(nullptr);
+	StructDetailsView->SetStructureData(nullptr);
+	DetailContainer->SetContent(DetailsView.ToSharedRef());
 }
 
 void SBindingsPanel::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
@@ -263,25 +342,11 @@ void SBindingsPanel::AddBindingToWidgetList(const TSet<FWidgetReference>& Widget
 
 			if (AddBindingMode == EAddBindingMode::Selected)
 			{
-				for (const FWidgetReference& WidgetReference : WidgetsToAddBinding)
+				TArray<FGuid> BindingIds;
+				if (FMVVMBindingEditorHelper::CreateWidgetBindings(MVVMExtensionPtr->GetWidgetBlueprint(), WidgetsToAddBinding, BindingIds))
 				{
-					if (WidgetReference.IsValid() && WidgetReference.GetTemplate())
-					{
-						FMVVMBlueprintViewBinding& Binding = EditorSubsystem->AddBinding(MVVMExtensionPtr->GetWidgetBlueprint());
-						FMVVMBlueprintPropertyPath Path;
-						if (WidgetReference.GetTemplate()->GetFName() == MVVMExtensionPtr->GetWidgetBlueprint()->GetFName())
-						{
-							Path.SetSelfContext();
-						}
-						else
-						{
-							Path.SetWidgetName(WidgetReference.GetTemplate()->GetFName());
-						}
-						EditorSubsystem->SetDestinationPathForBinding(MVVMExtensionPtr->GetWidgetBlueprint(), Binding, Path, false);
-						AddedBindingId = Binding.BindingId;
-
-						bBindingAdded = true;
-					}
+					bBindingAdded = true;
+					AddedBindingId = BindingIds.Last();
 				}
 			}
 
@@ -540,10 +605,11 @@ void SBindingsPanel::HandleExtensionAdded(UBlueprintExtension* NewExtension)
 
 TSharedRef<SWidget> SBindingsPanel::GenerateSettingsMenu()
 {
-	UWidgetBlueprintToolMenuContext* WidgetBlueprintMenuContext = NewObject<UWidgetBlueprintToolMenuContext>();
-	WidgetBlueprintMenuContext->WidgetBlueprintEditor = WeakBlueprintEditor;
+	UMVVMViewBindingMenuContext* BindingMenuContext = NewObject<UMVVMViewBindingMenuContext>();
+	BindingMenuContext->WidgetBlueprintEditor = WeakBlueprintEditor;
+	BindingMenuContext->BindingsPanel = SharedThis(this);
 
-	FToolMenuContext MenuContext(WidgetBlueprintMenuContext);
+	FToolMenuContext MenuContext(BindingMenuContext);
 	return UToolMenus::Get()->GenerateWidget("MVVM.ViewBindings.Toolbar", MenuContext);
 }
 
@@ -554,7 +620,7 @@ void SBindingsPanel::RegisterSettingsMenu()
 	FToolMenuSection& Section = Menu->FindOrAddSection("Settings");
 	Section.AddDynamicEntry("Settings", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
 		{
-			if (const UWidgetBlueprintToolMenuContext* Context = InSection.FindContext<UWidgetBlueprintToolMenuContext>())
+			if (const UMVVMViewBindingMenuContext* Context = InSection.FindContext<UMVVMViewBindingMenuContext>())
 			{
 				if (GetDefault<UMVVMDeveloperProjectSettings>()->bShowViewSettings)
 				{
@@ -564,6 +630,52 @@ void SBindingsPanel::RegisterSettingsMenu()
 						, LOCTEXT("ViewSettingsTooltip", "View Settings")
 						, FSlateIcon(FMVVMEditorStyle::Get().GetStyleSetName(), "BlueprintView.TabIcon")
 						, FUIAction(FExecuteAction::CreateStatic(UE::MVVM::Private::SetSelectObjectsToViewSettings, Context->WidgetBlueprintEditor))
+						, EUserInterfaceActionType::Button
+					);
+				}
+
+				if (TSharedPtr<SBindingsPanel> BindingsPanel = Context->BindingsPanel.Pin())
+				{
+					if (!BindingsPanel->BindingsList.IsValid())
+					{
+						return;
+					}
+
+					TSharedRef<SBindingsList> BindingsListRef = BindingsPanel->BindingsList.ToSharedRef();
+
+					InSection.AddMenuEntry(
+						"ExpandAllCategories"
+						, LOCTEXT("ExpandAllCategories", "Expand All Categories")
+						, LOCTEXT("ExpandAllCategoriesTooltip", "Expands all root categories")
+						, FSlateIcon()
+						, FUIAction(FExecuteAction::CreateSP(BindingsListRef, &SBindingsList::SetRootGroupsExpansion, true))
+						, EUserInterfaceActionType::Button
+					);
+
+					InSection.AddMenuEntry(
+						"CollapseAllCategories"
+						, LOCTEXT("CollapseAllCategories", "Collapse All Categories")
+						, LOCTEXT("CollapseAllCategoriesTooltip", "Collapses all root categories")
+						, FSlateIcon()
+						, FUIAction(FExecuteAction::CreateSP(BindingsListRef, &SBindingsList::SetRootGroupsExpansion, false))
+						, EUserInterfaceActionType::Button
+					);
+
+					InSection.AddMenuEntry(
+						"ExpandAllBindings"
+						, LOCTEXT("ExpandAllBindings", "Expand All Bindings")
+						, LOCTEXT("ExpandAllBindingsTooltip", "Expands all bindings in every category")
+						, FSlateIcon()
+						, FUIAction(FExecuteAction::CreateSP(BindingsListRef, &SBindingsList::SetBindingsExpansion, true))
+						, EUserInterfaceActionType::Button
+					);
+
+					InSection.AddMenuEntry(
+						"CollapseAllBindings"
+						, LOCTEXT("CollapseAllBindings", "Collapse All Bindings")
+						, LOCTEXT("CollapseAllBindingsTooltip", "Collapses all bindings in every category")
+						, FSlateIcon()
+						, FUIAction(FExecuteAction::CreateSP(BindingsListRef, &SBindingsList::SetBindingsExpansion, false))
 						, EUserInterfaceActionType::Button
 					);
 				}
@@ -586,6 +698,30 @@ FReply SBindingsPanel::OnDragOver(const FGeometry& MyGeometry, const FDragDropEv
 				}
 			}
 			HierarchyDragDropOp->CurrentIconBrush = FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.Error"));
+		}
+		else if (TSharedPtr<FViewModelFieldDragDropOp> ViewModelFieldDragDropOp = DragDropEvent.GetOperationAs<FViewModelFieldDragDropOp>())
+		{
+			UWidgetBlueprint* DragWidgetBlueprint = ViewModelFieldDragDropOp->WidgetBP.Get();
+			UWidgetBlueprint* CurrentWidgetBlueprint = WeakBlueprintEditor.Pin()->GetWidgetBlueprintObj();
+			if (CurrentWidgetBlueprint == DragWidgetBlueprint && ViewModelFieldDragDropOp->ViewModelId.IsValid())
+			{
+				ViewModelFieldDragDropOp->CurrentIconBrush = FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.OK"));	
+				return FReply::Handled();
+			}
+
+			ViewModelFieldDragDropOp->CurrentIconBrush = FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.Error"));
+		}
+		else if (TSharedPtr<FWidgetPropertyDragDropOp> WidgetPropertyDragDropOp = DragDropEvent.GetOperationAs<FWidgetPropertyDragDropOp>())
+		{
+			UWidgetBlueprint* DragWidgetBlueprint = WidgetPropertyDragDropOp->WidgetBP.Get();
+			UWidgetBlueprint* CurrentWidgetBlueprint = WeakBlueprintEditor.Pin()->GetWidgetBlueprintObj();
+			if (CurrentWidgetBlueprint == DragWidgetBlueprint)
+			{
+				WidgetPropertyDragDropOp->CurrentIconBrush = FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.OK"));
+				return FReply::Handled();
+			}
+
+			WidgetPropertyDragDropOp->CurrentIconBrush = FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.Error"));
 		}
 		else
 		{
@@ -628,6 +764,76 @@ FReply SBindingsPanel::OnDrop(const FGeometry& MyGeometry, const FDragDropEvent&
 			}
 		}
 	}
+	else if (TSharedPtr<FViewModelFieldDragDropOp> ViewModelFieldDragDropOp = DragDropEvent.GetOperationAs<FViewModelFieldDragDropOp>())
+	{
+		UWidgetBlueprint* DragWidgetBlueprint = ViewModelFieldDragDropOp->WidgetBP.Get();
+		UWidgetBlueprint* CurrentWidgetBlueprint = WeakBlueprintEditor.Pin()->GetWidgetBlueprintObj();
+		if (CurrentWidgetBlueprint == DragWidgetBlueprint && ViewModelFieldDragDropOp->ViewModelId.IsValid())
+		{
+			FMVVMBlueprintPropertyPath PropertyPath;
+			for (const FFieldVariant& Field : ViewModelFieldDragDropOp->DraggedField)
+			{
+				PropertyPath.AppendPropertyPath(DragWidgetBlueprint, FMVVMConstFieldVariant(Field));
+			}
+
+			PropertyPath.SetViewModelId(ViewModelFieldDragDropOp->ViewModelId);
+
+			if (PropertyPath.IsValid())
+			{
+				UMVVMEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
+				FMVVMBlueprintViewBinding& ViewBinding = Subsystem->AddBinding(DragWidgetBlueprint);
+
+				Subsystem->SetSourcePathForBinding(DragWidgetBlueprint, ViewBinding, PropertyPath);
+
+				if (BindingsList)
+				{
+					BindingsList->RequestNavigateToBinding(ViewBinding.BindingId);
+				}
+				return FReply::Handled();
+			}
+		}
+	}
+	else if (TSharedPtr<FWidgetPropertyDragDropOp> WidgetPropertyDragDropOp = DragDropEvent.GetOperationAs<FWidgetPropertyDragDropOp>())
+	{
+		UWidgetBlueprint* DragWidgetBlueprint = WidgetPropertyDragDropOp->WidgetBP.Get();
+		UWidgetBlueprint* CurrentWidgetBlueprint = WeakBlueprintEditor.Pin()->GetWidgetBlueprintObj();
+		if (CurrentWidgetBlueprint == DragWidgetBlueprint)
+		{
+			FMVVMBlueprintPropertyPath PropertyPath;
+			for (const FFieldVariant& Field : WidgetPropertyDragDropOp->DraggedPropertyPath)
+			{
+				PropertyPath.AppendPropertyPath(DragWidgetBlueprint, FMVVMConstFieldVariant(Field));
+			}
+
+			if (UWidget* OwnerWidgetPtr = WidgetPropertyDragDropOp->OwnerWidget.Get())
+			{
+				if (WeakBlueprintEditor.Pin()->GetPreview() == OwnerWidgetPtr)
+				{
+					PropertyPath.SetSelfContext();
+				}
+				else
+				{
+					PropertyPath.SetWidgetName(OwnerWidgetPtr->GetFName());
+				}
+			}
+
+			if (PropertyPath.IsValid())
+			{
+				UMVVMEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
+				FMVVMBlueprintViewBinding& ViewBinding = Subsystem->AddBinding(DragWidgetBlueprint);
+
+				Subsystem->SetDestinationPathForBinding(DragWidgetBlueprint, ViewBinding, PropertyPath, false);
+
+				if (BindingsList)
+				{
+					BindingsList->RequestNavigateToBinding(ViewBinding.BindingId);
+				}
+				return FReply::Handled();
+			}
+		}
+	}
+
+
 	return FReply::Unhandled();
 }
 
@@ -921,8 +1127,7 @@ EVisibility SBindingsPanel::GetVisibility(bool bVisibleWithBindings) const
 {
 	if (UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr = MVVMExtension.Get())
 	{
-		if (MVVMExtensionPtr->GetBlueprintView() != nullptr &&
-			(MVVMExtensionPtr->GetBlueprintView()->GetNumBindings() > 0 || MVVMExtensionPtr->GetBlueprintView()->GetEvents().Num() > 0))
+		if (MVVMExtensionPtr->GetBlueprintView() != nullptr && MVVMExtensionPtr->GetBlueprintView()->HasAnyTypeOfBinding())
 		{
 			return bVisibleWithBindings ? EVisibility::Visible : EVisibility::Collapsed;
 		}
@@ -965,7 +1170,7 @@ EVisibility SBindingsPanel::GetBindingMessageVisibility() const
 	{
 		if (MVVMExtensionPtr->GetBlueprintView() != nullptr &&
 			MVVMExtensionPtr->GetBlueprintView()->GetViewModels().Num() > 0 &&
-			MVVMExtensionPtr->GetBlueprintView()->GetBindings().Num() == 0)
+			!MVVMExtensionPtr->GetBlueprintView()->HasAnyTypeOfBinding())
 		{
 			return EVisibility::Visible;
 		}

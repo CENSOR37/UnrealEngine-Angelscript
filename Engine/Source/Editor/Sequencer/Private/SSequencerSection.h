@@ -30,7 +30,7 @@ class FSectionModel;
 class FTrackAreaViewModel;
 struct ITrackAreaHotspot;
 
-class SSequencerSection : public SCompoundWidget, public ITrackLaneWidget, public UE::Sequencer::ISectionView, public UE::MovieScene::ISignedObjectEventHandler
+class SSequencerSection : public SCompoundWidget, public ITrackLaneWidget, public UE::Sequencer::ISectionView, public UE::Sequencer::ITrackLaneWidgetSpace, public UE::MovieScene::ISignedObjectEventHandler
 {
 public:
 	SLATE_BEGIN_ARGS( SSequencerSection )
@@ -90,7 +90,7 @@ private:
 	virtual void OnMouseLeave( const FPointerEvent& MouseEvent ) override;
 
 	/*~ ITrackLaneWidget interface */
-	virtual FTrackLaneScreenAlignment GetAlignment(const FTimeToPixel& TimeToPixel, const FGeometry& InParentGeometry) const override;
+	virtual FTrackLaneScreenAlignment GetAlignment(const ITrackLaneWidgetSpace& ScreenSpace, const FGeometry& InParentGeometry) const override;
 	virtual int32 GetOverlapPriority() const override;
 	virtual void ReportParentGeometry(const FGeometry& InParentGeometry) override;
 	virtual TSharedRef<const SWidget> AsWidget() const override { return AsShared(); }
@@ -102,6 +102,9 @@ private:
 
 	/*~ ISectionView interface */
 	virtual TSharedRef<FTimeToPixel> GetTimeToPixel() const override;
+
+	/*~ ITrackLaneWidgetSpace interface */
+	virtual FTimeToPixel GetScreenSpace(const FGuid& ViewSpaceID = FGuid()) const override;
 
 	/**
 	 * Paint the easing handles for this section
@@ -156,6 +159,11 @@ private:
 	 * Creates geometry for a section without space for the handles
 	 */
 	FGeometry MakeSectionGeometryWithoutHandles(const FGeometry& AllottedGeometry) const;
+
+	/** 
+	 * Creates geometry for the section handles
+	 */
+	FGeometry MakeHandlesGeometry(const FGeometry& AllottedGeometry) const;
 
 public:
 

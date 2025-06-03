@@ -16,17 +16,96 @@ DEFINE_TYPEBITSET(FMassConstSharedFragmentBitSet);
 DEFINE_TYPEBITSET(FMassExternalSubsystemBitSet);
 
 //-----------------------------------------------------------------------------
+// FMassArchetypeCompositionDescriptor
+//-----------------------------------------------------------------------------
+uint32 FMassArchetypeCompositionDescriptor::CalculateHash(const FMassFragmentBitSet& InFragments, const FMassTagBitSet& InTags
+	, const FMassChunkFragmentBitSet& InChunkFragments, const FMassSharedFragmentBitSet& InSharedFragmentBitSet
+	, const FMassConstSharedFragmentBitSet& InConstSharedFragmentBitSet)
+{
+	const uint32 FragmentsHash = GetTypeHash(InFragments);
+	const uint32 TagsHash = GetTypeHash(InTags);
+	const uint32 ChunkFragmentsHash = GetTypeHash(InChunkFragments);
+	const uint32 SharedFragmentsHash = GetTypeHash(InSharedFragmentBitSet);
+	const uint32 ConstSharedFragmentsHash = GetTypeHash(InConstSharedFragmentBitSet);
+
+	return HashCombine(
+			HashCombine(FragmentsHash, TagsHash)
+			, HashCombine(
+				HashCombine(ChunkFragmentsHash, SharedFragmentsHash)
+				, ConstSharedFragmentsHash));
+}
+
+int32 FMassArchetypeCompositionDescriptor::CountStoredTypes() const
+{
+	return Fragments.CountStoredTypes()
+		+ Tags.CountStoredTypes()
+		+ ChunkFragments.CountStoredTypes()
+		+ SharedFragments.CountStoredTypes()
+		+ ConstSharedFragments.CountStoredTypes();
+}
+
+void FMassArchetypeCompositionDescriptor::DebugOutputDescription(FOutputDevice& Ar) const
+{
+#if WITH_MASSENTITY_DEBUG 
+	if (Fragments.IsEmpty()
+		&& Tags.IsEmpty()
+		&& ChunkFragments.IsEmpty())
+	{
+		Ar.Logf(TEXT("Empty"));
+		return;
+	}
+
+	const bool bAutoLineEnd = Ar.GetAutoEmitLineTerminator();
+	Ar.SetAutoEmitLineTerminator(false);
+
+	if (!Fragments.IsEmpty())
+	{
+		Ar.Logf(TEXT("Fragments:\n"));
+		Fragments.DebugGetStringDesc(Ar);
+	}
+
+	if (!Tags.IsEmpty())
+	{
+		Ar.Logf(TEXT("Tags:\n"));
+		Tags.DebugGetStringDesc(Ar);
+	}
+
+	if (!ChunkFragments.IsEmpty())
+	{
+		Ar.Logf(TEXT("ChunkFragments:\n"));
+		ChunkFragments.DebugGetStringDesc(Ar);
+	}
+
+	if (!SharedFragments.IsEmpty())
+	{
+		Ar.Logf(TEXT("SharedFragments:\n"));
+		SharedFragments.DebugGetStringDesc(Ar);
+	}
+
+	if (!ConstSharedFragments.IsEmpty())
+	{
+		Ar.Logf(TEXT("ConstSharedFragments:\n"));
+		ConstSharedFragments.DebugGetStringDesc(Ar);
+	}
+
+	Ar.SetAutoEmitLineTerminator(bAutoLineEnd);
+#endif // WITH_MASSENTITY_DEBUG
+}
+
+//-----------------------------------------------------------------------------
 // FMassArchetypeSharedFragmentValues
 //-----------------------------------------------------------------------------
-FConstSharedStruct FMassArchetypeSharedFragmentValues::AddConstSharedFragment(const FConstSharedStruct& Fragment)
+FConstSharedStruct FMassArchetypeSharedFragmentValues::Add_GetRef(const FConstSharedStruct& Fragment)
 {
 	check(Fragment.IsValid());
 	const UScriptStruct* StructType = Fragment.GetScriptStruct();
-	if (!ensureMsgf(ContainsType(StructType) == false, TEXT("Shared Fragment of type %s already added to FMassArchetypeSharedFragmentValues"), *GetNameSafe(StructType)))
+	if (ContainsType(StructType))
 	{
-		FConstSharedStruct ExistingSharedStruct = GetConstSharedFragmentStruct(StructType);
-		ensureMsgf(ExistingSharedStruct.IsValid(), TEXT("Shared Fragment of type %s already added as NON-CONST shared struct"), *GetNameSafe(StructType));
-		return ExistingSharedStruct;
+		FConstSharedStruct ExistingConstSharedStruct = GetConstSharedFragmentStruct(StructType);
+		ensureMsgf(false, TEXT("Shared Fragment of type %s already added to FMassArchetypeSharedFragmentValues%s")
+			, *GetNameSafe(StructType)
+			, ExistingConstSharedStruct.IsValid() ? TEXT("") : TEXT(" as NON-CONST shared struct"));
+		return ExistingConstSharedStruct;
 	}
 
 	check(StructType);
@@ -36,14 +115,16 @@ FConstSharedStruct FMassArchetypeSharedFragmentValues::AddConstSharedFragment(co
 	return StructInstance;
 }
 
-FSharedStruct FMassArchetypeSharedFragmentValues::AddSharedFragment(const FSharedStruct& Fragment)
+FSharedStruct FMassArchetypeSharedFragmentValues::Add_GetRef(const FSharedStruct& Fragment)
 {
 	check(Fragment.IsValid());
 	const UScriptStruct* StructType = Fragment.GetScriptStruct();
-	if (!ensureMsgf(ContainsType(StructType) == false, TEXT("Shared Fragment of type %s already added to FMassArchetypeSharedFragmentValues"), *GetNameSafe(StructType)))
+	if (ContainsType(StructType))
 	{
 		FSharedStruct ExistingSharedStruct = GetSharedFragmentStruct(StructType);
-		ensureMsgf(ExistingSharedStruct.IsValid(), TEXT("Shared Fragment of type %s already added as CONST shared struct"), *GetNameSafe(StructType));
+		ensureMsgf(false, TEXT("Shared Fragment of type %s already added to FMassArchetypeSharedFragmentValues%s")
+			, *GetNameSafe(StructType)
+			, ExistingSharedStruct.IsValid() ? TEXT("") : TEXT(" as CONST shared struct"));
 		return ExistingSharedStruct;
 	}
 
@@ -178,12 +259,9 @@ int32 FMassArchetypeSharedFragmentValues::Append(const FMassArchetypeSharedFragm
 		if (SharedFragmentBitSet.Contains(*StructType))
 		{
 			const int32 FragmentIndex = SharedFragments.IndexOfByPredicate(FStructTypeEqualOperator(StructType));
-			if (testableEnsureMsgf(FragmentIndex != INDEX_NONE, TEXT("%hs trying to switch const fragment to non-const, type %s")
-				, __FUNCTION__, *StructType->GetName()))
-			{
-				SharedFragments[FragmentIndex] = SharedStruct;
-				++AddedOrModifiedCount;
-			}
+			checkf(FragmentIndex != INDEX_NONE, TEXT("Mismatch between shared fragment bitset and stored values"));
+			SharedFragments[FragmentIndex] = SharedStruct;
+			++AddedOrModifiedCount;
 		}
 		else
 		{
@@ -199,12 +277,9 @@ int32 FMassArchetypeSharedFragmentValues::Append(const FMassArchetypeSharedFragm
 		if (ConstSharedFragmentBitSet.Contains(*StructType))
 		{
 			const int32 FragmentIndex = ConstSharedFragments.IndexOfByPredicate(FStructTypeEqualOperator(StructType));
-			if (testableEnsureMsgf(FragmentIndex != INDEX_NONE, TEXT("%hs trying to switch non-const fragment to const, type %s")
-				, __FUNCTION__, *StructType->GetName()))
-			{
-				ConstSharedFragments[FragmentIndex] = SharedStruct;
-				++AddedOrModifiedCount;
-			}
+			checkf(FragmentIndex != INDEX_NONE, TEXT("Mismatch between const shared fragment bitset and stored values"));
+			ConstSharedFragments[FragmentIndex] = SharedStruct;
+			++AddedOrModifiedCount;
 		}
 		else
 		{

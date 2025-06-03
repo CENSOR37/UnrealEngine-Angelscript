@@ -8,6 +8,7 @@
 #include "Logging/LogMacros.h"
 #include "Misc/Paths.h"
 #include "Async/MappedFileHandle.h"
+#include "AutoRTFM.h"
 #include <sys/file.h>
 #include <sys/mman.h>
 
@@ -16,7 +17,9 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogUnixPlatformFile, Log, All);
 
-#define UNIX_PLATFORM_FILE_SPEEDUP_FILE_OPERATIONS	((!WITH_EDITOR && !IS_PROGRAM) || !PLATFORM_LINUX) 
+#ifndef UNIX_PLATFORM_FILE_SPEEDUP_FILE_OPERATIONS
+#define UNIX_PLATFORM_FILE_SPEEDUP_FILE_OPERATIONS ((!WITH_EDITOR && !IS_PROGRAM) || !PLATFORM_LINUX) 
+#endif
 
 // make an FTimeSpan object that represents the "epoch" for time_t (from a stat struct)
 const FDateTime UnixEpoch(1970, 1, 1);
@@ -651,16 +654,19 @@ public:
 			return false;
 		}
 
-		// try the filename as given first
-		struct stat StatInfo;
-		bool bFound = stat(TCHAR_TO_UTF8(*PossiblyWrongFilename), &StatInfo) == 0;
+		bool bFound = false;
+		ExistingFilename = AutoRTFM::Open([this, &PossiblyWrongFilename, &bFound]
+		{
+			// Try the filename as given first.
+			struct stat StatInfo;
+			bFound = stat(TCHAR_TO_UTF8(*PossiblyWrongFilename), &StatInfo) == 0;
 
-		if (bFound)
-		{
-			ExistingFilename = PossiblyWrongFilename;
-		}
-		else
-		{
+			if (bFound)
+			{
+				return PossiblyWrongFilename;
+			}
+
+			// Next, check in the cache.
 			FileMapCache& Cache = GetFileMapCache();
 			UE::TScopeLock Lock(Cache);
 			const FileEntry* Entry = Cache.Find(PossiblyWrongFilename);
@@ -670,35 +676,37 @@ public:
 				if (Entry->IsInvalid())
 				{
 					bFound = false;
+					return FString();
 				}
 				else
 				{
-					ExistingFilename = Entry->File;
 					bFound = true;
+					return Entry->File;
 				}
+			}
+
+			// We haven't seen this path before. Perform a case-insensitive search from /
+			int MaxPathComponents = CountPathComponents(PossiblyWrongFilename);
+			if (MaxPathComponents == 0)
+			{
+				// Non-empty paths should always have at least one component; we don't expect this to happen.
+				return FString();
+			}
+
+			FString FoundFilename(TEXT("/"));	// Start from the root.
+			bFound = MapFileRecursively(PossiblyWrongFilename, 0, MaxPathComponents, FoundFilename);
+			if (bFound)
+			{
+				Cache.AddEntry(PossiblyWrongFilename, FoundFilename);
+				return FoundFilename;
 			}
 			else
 			{
-				// perform a case-insensitive search from /
-
-				int MaxPathComponents = CountPathComponents(PossiblyWrongFilename);
-				if (MaxPathComponents > 0)
-				{
-					FString FoundFilename(TEXT("/"));	// start with root
-					bFound = MapFileRecursively(PossiblyWrongFilename, 0, MaxPathComponents, FoundFilename);
-					if (bFound)
-					{
-						ExistingFilename = FoundFilename;
-						Cache.AddEntry(PossiblyWrongFilename, ExistingFilename);
-					}
-					else
-					{
-						// Cache a failed to find entry, we'll look again if the call in is greater then MaxInvalidCacheTime from this cache point
-						Cache.AddEntry(PossiblyWrongFilename, "");
-					}
-				}
+				// Cache a failed to find entry. We'll look again if the call in is greater then MaxInvalidCacheTime from this cache point.
+				Cache.AddEntry(PossiblyWrongFilename, "");
+				return FString();
 			}
-		}
+		});
 
 		return bFound;
 	}
@@ -804,11 +812,21 @@ public:
 
 	virtual ~FUnixMappedFileHandle() override
 	{
-		check(!NumOutstandingRegions); // can't delete the file before you delete all outstanding regions
+		// can't delete the file before you delete all outstanding regions
+		UE_CLOG(
+				NumOutstandingRegions.load(std::memory_order_relaxed),
+				LogHAL,
+#if UE_BUILD_SHIPPING
+				Error,
+#else
+				Fatal,
+#endif
+				TEXT("Cleaning mapped file with alive mapped regions: %s"),
+				*Filename);
 		close(FileHandle);
 	}
 
-	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, bool bPreloadHint = false) override
+	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, FFileMappingFlags Flags = EMappedFileFlags::ENone) override
 	{
 		LLM_PLATFORM_SCOPE(ELLMTag::PlatformMMIO);
 		check(Offset < GetFileSize()); // don't map zero bytes and don't map off the end of the file
@@ -819,13 +837,19 @@ public:
 		//File mapping can extend beyond file size. It's OK, kernel will just fill any leftover page data with zeros
 		const int64 AlignedSize = Align(BytesToMap + Offset - AlignedOffset, FileMappingAlignment);
 
-		int Flags = MAP_PRIVATE;
-		if (bPreloadHint)
+		int Protection = PROT_READ;
+		int InternalFlags = (EnumHasAnyFlags(Flags.Flags, EMappedFileFlags::EPreloadHint)) ? MAP_POPULATE : 0;		
+		if (EnumHasAnyFlags(Flags.Flags, EMappedFileFlags::EFileWritable))
 		{
-			Flags |= MAP_POPULATE;
+			Protection |= PROT_WRITE;
+			InternalFlags |= MAP_SHARED;
+		}
+		else
+		{
+			InternalFlags |= MAP_PRIVATE;
 		}
 
-		const uint8* AlignedMapPtr = static_cast<const uint8*>(mmap(nullptr, AlignedSize, PROT_READ, Flags, FileHandle, AlignedOffset));
+		const uint8* AlignedMapPtr = static_cast<const uint8*>(mmap(nullptr, AlignedSize, Protection, InternalFlags, FileHandle, AlignedOffset));
 		if (AlignedMapPtr == MAP_FAILED || AlignedMapPtr == nullptr)
 		{
 			UE_LOG(LogUnixPlatformFile, Warning, TEXT("Failed to map memory %s, error is %d"), *Filename, errno);
@@ -836,15 +860,15 @@ public:
 		// create a mapping for this range
 		const uint8* MapPtr = AlignedMapPtr + Offset - AlignedOffset;
 		FUnixMappedFileRegion* Result = new FUnixMappedFileRegion(MapPtr, AlignedMapPtr, BytesToMap, AlignedSize, Filename, Offset, this);
-		NumOutstandingRegions++;
+		NumOutstandingRegions.fetch_add(1, std::memory_order_relaxed);
 		return Result;
 	}
 
 	void UnMap(const FUnixMappedFileRegion* Region)
 	{
 		LLM_PLATFORM_SCOPE(ELLMTag::PlatformMMIO);
-		check(NumOutstandingRegions > 0);
-		NumOutstandingRegions--;
+		int32 OldNumOutstandingRegions = NumOutstandingRegions.fetch_sub(1, std::memory_order_relaxed);
+		check(OldNumOutstandingRegions > 0);
 
 		LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Platform, Region->AlignedPtr));
 		const int Res = munmap(const_cast<uint8*>(Region->AlignedPtr), Region->AlignedSize);
@@ -854,7 +878,7 @@ public:
 private:
 	const uint8* MappedPtr;
 	FString Filename;
-	int32 NumOutstandingRegions;
+	std::atomic<int32> NumOutstandingRegions;
 	int FileHandle;
 };
 
@@ -1220,18 +1244,19 @@ IFileHandle* FUnixPlatformFile::OpenWrite(const TCHAR* Filename, bool bAppend, b
 	return nullptr;
 }
 
-IMappedFileHandle* FUnixPlatformFile::OpenMapped(const TCHAR* Filename)
+FOpenMappedResult FUnixPlatformFile::OpenMappedEx(const TCHAR* Filename, EOpenReadFlags OpenOptions, int64 MaximumSize)
 {
 	const FString NormalizedFilename = NormalizeFilename(Filename, false);
 
-	constexpr int Flags = O_RDONLY;
+	const int Flags = EnumHasAnyFlags(OpenOptions, EOpenReadFlags::AllowWrite) ? O_RDWR : O_RDONLY;
 	const int32 Handle = open(TCHAR_TO_UTF8(*NormalizedFilename), Flags);
 	if (Handle == -1)
 	{
 		const int ErrNo = errno;
-		UE_LOG_UNIX_FILE(Warning, TEXT("open('%s', Flags=0x%08X) failed: errno=%d (%s)"), *NormalizedFilename, Flags, ErrNo, UTF8_TO_TCHAR(strerror(ErrNo)));
+		FString ErrorStr = FString::Printf(TEXT("open('%s', Flags=0x%08X) failed: errno=%d (%s)"), *NormalizedFilename, Flags, ErrNo, UTF8_TO_TCHAR(strerror(ErrNo)));
+		UE_LOG_UNIX_FILE(Warning, TEXT("%s"), *ErrorStr);
 
-		return nullptr;
+		return MakeError(MoveTemp(ErrorStr));
 	}
 	
 	struct stat FileInfo;
@@ -1240,12 +1265,13 @@ IMappedFileHandle* FUnixPlatformFile::OpenMapped(const TCHAR* Filename)
 	if (StatResult == -1)
 	{
 		const int ErrNo = errno;
-		UE_LOG_UNIX_FILE(Warning, TEXT("stat('%s', Flags=0x%08X) failed: errno=%d (%s)"), *NormalizedFilename, Flags, ErrNo, UTF8_TO_TCHAR(strerror(ErrNo)));
+		FString ErrorStr = FString::Printf(TEXT("stat('%s', Flags=0x%08X) failed: errno=%d (%s)"), *NormalizedFilename, Flags, ErrNo, UTF8_TO_TCHAR(strerror(ErrNo)));
+		UE_LOG_UNIX_FILE(Warning, TEXT("%s"), *ErrorStr);
 
-		return nullptr;
+		return MakeError(MoveTemp(ErrorStr));
 	}
 	
-	return new FUnixMappedFileHandle(Handle, FileInfo.st_size, NormalizedFilename); 
+	return MakeValue(new FUnixMappedFileHandle(Handle, FileInfo.st_size, NormalizedFilename));
 }
 
 bool FUnixPlatformFile::DirectoryExists(const TCHAR* Directory)

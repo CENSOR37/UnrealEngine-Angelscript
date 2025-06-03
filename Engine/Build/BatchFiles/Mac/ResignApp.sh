@@ -41,7 +41,7 @@ DoWork()
 	fi
 
 	if [[ ! -z "$MOBILEPROV" ]]; then
-		echo "Prep: Copying $SOURCEAPP into app..."
+		echo "Prep: Copying $MOBILEPROV profile into app..."
 		cp "$MOBILEPROV" "$TARGET/embedded.mobileprovision"
 	fi
 
@@ -79,33 +79,55 @@ DoWork()
 
 	echo "------------------------------------------------------------------------------"
 
-	EXTRAOPTIONS=""
-	while IFS='' read -r line || [[ -n "$line" ]]; do
+	if [[ ! -z "$DEVELOPER" ]]; then
+		EXTRAOPTIONS=""
+		EXTAPPBUNDLEID=""
+		while IFS='' read -r line || [[ -n "$line" ]]; do
+	
+			if [[ ! -z "$BUNDLE" ]] && [[ "$line" == *".appex"* ]]; then
+			   extbundleid=$(/usr/libexec/PlistBuddy -c "Print:CFBundleIdentifier" "$line/Info.plist")
+			   EXTAPPBUNDLEID=${extbundleid/$oldbundleid/$BUNDLE}
+			   echo "Changing .appex BundleID $extbundleid with : $EXTAPPBUNDLEID"
+			   /usr/libexec/PlistBuddy -c "Set:CFBundleIdentifier $EXTAPPBUNDLEID" "$line/Info.plist"
+			fi    
+	
+			if [[ -f "$line/embedded.mobileprovision" ]]; then
+				if [[ ! -z "$BUNDLE" ]] && [[ "$line" == *".appex"* ]] && [[ ! -z "$MOBILEAPPEXPROV" ]]; then
+					echo "Copying appex $MOBILEAPPEXPROV profile into $line.."
+					cp "$MOBILEAPPEXPROV" "$line/embedded.mobileprovision"
+				fi
 
-		if [[ ! -z "$BUNDLE" ]] && [[ "$line" == *".appex"* ]]; then
-		   extbundleid=$(/usr/libexec/PlistBuddy -c "Print:CFBundleIdentifier" "$line/Info.plist")
-		   echo "Changing .appex BundleID $extbundleid with : ${extbundleid/$oldbundleid/$BUNDLE}"
-		   /usr/libexec/PlistBuddy -c "Set:CFBundleIdentifier ${extbundleid/$oldbundleid/$BUNDLE}" "$line/Info.plist"
-		fi    
+				security cms -D -i "$line/embedded.mobileprovision" > t_entitlements_full.plist
+				/usr/libexec/PlistBuddy -x -c 'Print:Entitlements' t_entitlements_full.plist > t_entitlements.plist
+				TEAMID=$(/usr/libexec/PlistBuddy -c 'Print:com.apple.developer.team-identifier' t_entitlements.plist)
 
-		if [[ -f "$line/embedded.mobileprovision" ]]; then
-			security cms -D -i "$line/embedded.mobileprovision" > t_entitlements_full.plist
-			/usr/libexec/PlistBuddy -x -c 'Print:Entitlements' t_entitlements_full.plist > t_entitlements.plist
-			TEAMID=$(/usr/libexec/PlistBuddy -c 'Print:com.apple.developer.team-identifier' t_entitlements.plist)
-			/usr/libexec/PlistBuddy -c "Set:application-identifier $TEAMID.$BUNDLE" t_entitlements.plist
-			
-			if [[ ! -z "$BUNDLE" ]]; then
-				EXTRAOPTIONS="--entitlements t_entitlements.plist"
-			else
-				EXTRAOPTIONS="--preserve-metadata=entitlements,flags,identifier"
+				if [[ ! -z "$BUNDLE" ]] && [[ "$line" == *".appex"* ]]; then
+					echo "Updating .appex embedded.mobileprovision bundleID with : $TEAMID.$EXTAPPBUNDLEID"
+					/usr/libexec/PlistBuddy -c "Set:application-identifier $TEAMID.$EXTAPPBUNDLEID" t_entitlements.plist
+				else
+					echo "Updating app embedded.mobileprovision bundleID with : $TEAMID.$BUNDLE"
+					/usr/libexec/PlistBuddy -c "Set:application-identifier $TEAMID.$BUNDLE" t_entitlements.plist
+				fi    
+				
+				if [[ ! -z "$BUNDLE" ]]; then
+					EXTRAOPTIONS="--entitlements t_entitlements.plist"
+				else
+					EXTRAOPTIONS="--preserve-metadata=entitlements,flags,identifier"
+				fi
 			fi
-		fi
-		
-		echo ""
-		echo Codesigning $line [/usr/bin/codesign  --continue -f -s "$DEVELOPER" $EXTRAOPTIONS "$line"]
-		/usr/bin/codesign --continue -f -s "$DEVELOPER" $EXTRAOPTIONS "$line"
+			
+			echo ""
+			echo Codesigning $line [/usr/bin/codesign  --continue -f -s "$DEVELOPER" $EXTRAOPTIONS "$line"]
+			/usr/bin/codesign --continue -f -s "$DEVELOPER" $EXTRAOPTIONS "$line"
 
-	done < directories.txt
+			# reset for next loop
+			EXTRAOPTIONS=""
+			EXTAPPBUNDLEID=""
+			rm -f t_entitlements_full.plist
+			rm -f t_entitlements.plist
+	
+		done < directories.txt
+	fi
 
 	if [[ "$TARGETAPP" == *.ipa ]]; then
 		echo ""
@@ -153,19 +175,25 @@ DoWork()
 Help()
 {
 	echo ""
-	echo "Usage: ResignApp <options>"
+	echo "Purpose: This tool can open an app, (optionally) resign it, and save it out as the same or dofferent format."
+	echo "Formats: .app, .ipa, .xcarchive"
+	echo "Note: Only IOS apps have been tested, Mac apps may not work. TVOS and VisionOS "
 	echo ""
 	echo "REQUIRED OPTIONS:"
 	echo "  -s | --sourceapp <path to input>"
 	echo "     Path to the .app or .ipa you want to resign"
 	echo "  -d | --destapp <path to output>"
 	echo "     Path to the output .app or .ipa (note that input type and output type do not need to match)"
+	echo ""
+	echo "OPTIONS REQUIRED FOR THE SIGNING OPTIONS:"
 	echo "  -i | --identity <signing identitiy> "
 	echo "     Name of the identity to sign with (this is the full name or prefix of a certificate in your login keychain - 'Apple Development' will often work)"
 	echo ""
 	echo "OPTIONAL OPTIONS:"
 	echo "  -p | --provision <path to .mobileprovision>"
 	echo "     Path to the .mobileprovision file to sign with"
+	echo "  -pe | --provisionappex <path to .mobileprovision>"
+	echo "     Path to the .mobileprovision file for the app extension to sign with"
 	echo "  -b | --bundleid"
 	echo "     Bundle ID to use in the app, repleacing existing bundle ID"
 	echo "  -mv | --marketingversion"
@@ -201,6 +229,11 @@ while [[ $# -gt 0 ]]; do
 	  ;;
 	-p|--provision)
 	  MOBILEPROV="$2"
+	  shift # past argument
+	  shift # past value
+	  ;;
+	-pe|--provisionappex)
+	  MOBILEAPPEXPROV="$2"
 	  shift # past argument
 	  shift # past value
 	  ;;

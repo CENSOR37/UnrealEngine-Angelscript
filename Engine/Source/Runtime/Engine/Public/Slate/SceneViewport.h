@@ -262,7 +262,7 @@ public:
 	virtual FIntPoint GetRenderTargetTextureSizeXY() const { return (RTTSize.X != 0) ? RTTSize : GetSizeXY(); }
 
 	/** Returns format for the scene of this viewport. */
-	ENGINE_API EPixelFormat GetSceneTargetFormat() const override { return SceneTargetFormat; }
+	EPixelFormat GetSceneTargetFormat() const override { return SceneTargetFormat; }
 
 	/** Get the cached viewport geometry. */
 	const FGeometry& GetCachedGeometry() const { return CachedGeometry; }
@@ -335,7 +335,7 @@ private:
 	 *
 	 * @param InKeysState	The key state containing the states of the modifier keys
 	 */
-	ENGINE_API void ApplyModifierKeys( const FModifierKeysState& InKeysState );
+	ENGINE_API void ApplyModifierKeys(const FModifierKeysState& InKeysState, const uint64 Timestamp);
 
 	/** Utility function to create an FReply that properly gets Focus and capture based on the settings*/
 	ENGINE_API FReply AcquireFocusAndCapture(FIntPoint MousePosition, EFocusCause FocusCause = EFocusCause::SetDirectly);

@@ -1,10 +1,9 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "SequencerTrackFilter_Keyed.h"
+#include "Filters/Filters/SequencerTrackFilter_Keyed.h"
 #include "Filters/SequencerFilterBar.h"
 #include "Filters/SequencerTrackFilterCommands.h"
 #include "Framework/Commands/Commands.h"
-#include "MVVM/Extensions/IOutlinerExtension.h"
 #include "MVVM/ViewModelPtr.h"
 #include "MVVM/ViewModels/CategoryModel.h"
 #include "Sequencer.h"
@@ -33,11 +32,6 @@ TSharedPtr<FUICommandInfo> FSequencerTrackFilter_Keyed::GetToggleCommand() const
 	return FSequencerTrackFilterCommands::Get().ToggleFilter_Keyed;
 }
 
-bool FSequencerTrackFilter_Keyed::SupportsSequence(UMovieSceneSequence* const InSequence) const
-{
-	return FSequencerTrackFilter::SupportsSequence(InSequence) || SupportsUMGSequence(InSequence);
-}
-
 bool FSequencerTrackFilter_Keyed::PassesFilter(FSequencerTrackFilterType InItem) const
 {
 	if (const TViewModelPtr<FCategoryGroupModel> CategoryGroupModel = InItem.ImplicitCast())
@@ -55,7 +49,7 @@ bool FSequencerTrackFilter_Keyed::PassesFilter(FSequencerTrackFilterType InItem)
 		return ChannelGroupOutlinerModel->IsAnimated();
 	}
 
-	const TWeakViewModelPtr<ITrackExtension> WeakTrack = FilterInterface.GetFilterData().ResolveTrack(InItem);
+	const TWeakViewModelPtr<ITrackExtension> WeakTrack = GetFilterInterface().GetFilterData().ResolveTrack(InItem);
 	return DoesTrackExtensionHaveKeys(WeakTrack);
 }
 
@@ -71,7 +65,7 @@ FSlateIcon FSequencerTrackFilter_Keyed::GetIcon() const
 
 FString FSequencerTrackFilter_Keyed::GetName() const
 {
-	return TEXT("Keyed");
+	return StaticName();
 }
 
 bool FSequencerTrackFilter_Keyed::DoesTrackExtensionHaveKeys(const TWeakViewModelPtr<ITrackExtension>& InTrack)
@@ -83,7 +77,7 @@ bool FSequencerTrackFilter_Keyed::DoesTrackExtensionHaveKeys(const TWeakViewMode
 	}
 
 	UMovieSceneTrack* const TrackObject = Track->GetTrack();
-	if (!IsValid(TrackObject))
+	if (!TrackObject)
 	{
 		return false;
 	}

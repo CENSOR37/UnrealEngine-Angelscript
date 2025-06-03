@@ -24,6 +24,11 @@ class FMaterialRenderProxy;
 class UPhysicsAsset;
 struct FReferenceSkeleton;
 
+namespace Chaos
+{
+	struct FSerializedDataBuffer;
+}
+
 UENUM()
 enum class EConstraintTransformComponentFlags : uint8
 {
@@ -147,6 +152,10 @@ struct FConstraintProfileProperties
 	*/
 	UPROPERTY(EditAnywhere, Category = Projection)
 	uint8 bEnableMassConditioning : 1;
+
+	/** World Solver: Whether to use linear solver for this joint. Linear solver is faster and less accurate. The nonlinear solver is slower and more convergent.  */
+	UPROPERTY(EditAnywhere, Category = Projection)
+	uint8 bUseLinearJointSolver : 1;
 
 	/** Whether it is possible to break the joint with angular force. */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = Angular)
@@ -321,6 +330,12 @@ public:
 
 	/** Get underlying physics engine constraint */
 	ENGINE_API const FPhysicsConstraintHandle& GetPhysicsConstraintRef() const;
+
+	/** Serialized out the physics thread state of this constraint as an array of bytes */
+	UE_INTERNAL void SerializeState(Chaos::FSerializedDataBuffer& OutSerializedState, Chaos::ESerializedDataContext DataContext);
+
+	/** Deserializes the provided array of bytes representing a saved physics thread state and applies it to this constraint */
+	UE_INTERNAL void ApplySerializedState(Chaos::FSerializedDataBufferPtr&& InSerializedState, Chaos::ESerializedDataContext DataContext);
 
 	FChaosUserData UserData;
 

@@ -12,6 +12,10 @@
 #include "Compilation/MovieSceneEvaluationTreePopulationRules.h"
 #include "Compilation/IMovieSceneTemplateGenerator.h"
 
+#include "Decorations/IMovieSceneTrackDecoration.h"
+#include "Decorations/IMovieSceneSectionDecoration.h"
+#include "Decorations/IMovieSceneLifetimeDecoration.h"
+
 #include "Evaluation/MovieSceneEvaluationTrack.h"
 #include "Evaluation/MovieSceneEvaluationTemplate.h"
 
@@ -88,6 +92,103 @@ void UMovieSceneTrack::PostLoad()
 		{
 			++SectionIndex;
 		}
+	}
+}
+
+void UMovieSceneTrack::AddSection(FSectionParameter Section)
+{
+	CallAddSection(*Section.Section);
+	Section.Section->OnAddedToTrack(this);
+	OnSectionAddedImpl(Section.Section);
+}
+
+void UMovieSceneTrack::RemoveSection(FSectionParameter Section)
+{
+	CallRemoveSection(*Section.Section);
+	Section.Section->OnRemovedFromTrack();
+	OnSectionRemovedImpl(Section.Section);
+}
+
+void UMovieSceneTrack::RemoveSectionAt(FSectionIndexParameter SectionIndex)
+{
+	const TArray<UMovieSceneSection*>& Sections = GetAllSections();
+	if (Sections.IsValidIndex(SectionIndex.SectionIndex))
+	{
+		UMovieSceneSection* Section = Sections[SectionIndex.SectionIndex];
+		CallRemoveSectionAt(SectionIndex.SectionIndex);
+		if (Section)
+		{
+			Section->OnRemovedFromTrack();
+		}
+	}
+}
+
+void UMovieSceneTrack::OnAddedToMovieScene(UMovieScene* MovieScene)
+{
+	OnAddedToMovieSceneImpl(MovieScene);
+
+	// If this is being renamed into a movie scene structure, simulate re-addition of the
+	//    decorations to ensure any external references within the MovieScene are updated.
+	for (UObject* Decoration : GetDecorations())
+	{
+		if (IMovieSceneLifetimeDecoration* Lifetime = Cast<IMovieSceneLifetimeDecoration>(Decoration))
+		{
+			Lifetime->OnReconstruct(MovieScene);
+		}
+	}
+
+	for (UMovieSceneSection* Section : GetAllSections())
+	{
+		for (UObject* Decoration : Section->GetDecorations())
+		{
+			if (IMovieSceneLifetimeDecoration* Lifetime = Cast<IMovieSceneLifetimeDecoration>(Decoration))
+			{
+				Lifetime->OnReconstruct(MovieScene);
+			}
+		}
+	}
+}
+
+void UMovieSceneTrack::OnRemovedFromMovieScene()
+{
+	OnRemovedFromMovieSceneImpl();
+
+	if (UMovieScene* MovieScene = GetTypedOuter<UMovieScene>())
+	{
+		for (UObject* Decoration : GetDecorations())
+		{
+			if (IMovieSceneLifetimeDecoration* Lifetime = Cast<IMovieSceneLifetimeDecoration>(Decoration))
+			{
+				Lifetime->OnDestroy(MovieScene);
+			}
+		}
+
+		for (UMovieSceneSection* Section : GetAllSections())
+		{
+			for (UObject* Decoration : Section->GetDecorations())
+			{
+				if (IMovieSceneLifetimeDecoration* Lifetime = Cast<IMovieSceneLifetimeDecoration>(Decoration))
+				{
+					Lifetime->OnDestroy(MovieScene);
+				}
+			}
+		}
+	}
+}
+
+void UMovieSceneTrack::OnDecorationAdded(UObject* NewDecoration)
+{
+	if (IMovieSceneTrackDecoration* DecorationInterface = Cast<IMovieSceneTrackDecoration>(NewDecoration))
+	{
+		DecorationInterface->OnDecorationAdded(this);
+	}
+}
+
+void UMovieSceneTrack::OnDecorationRemoved(UObject* Decoration)
+{
+	if (IMovieSceneTrackDecoration* DecorationInterface = Cast<IMovieSceneTrackDecoration>(Decoration))
+	{
+		DecorationInterface->OnDecorationRemoved();
 	}
 }
 
@@ -336,8 +437,6 @@ ECookOptimizationFlags UMovieSceneTrack::GetCookOptimizationFlags() const
 
 void UMovieSceneTrack::RemoveForCook()
 {
-	Modify();
-
 	for (UMovieSceneSection* Section : GetAllSections())
 	{
 		if (Section)
@@ -381,22 +480,56 @@ TArray<UMovieSceneCondition*> UMovieSceneTrack::GetAllConditions()
 
 #endif
 
-bool UMovieSceneTrack::IsRowEvalDisabled(int32 RowIndex) const
+bool UMovieSceneTrack::IsEvalDisabled(const bool bInCheckLocal) const
 {
-	return RowsDisabled.Contains(RowIndex);
+	return bIsEvalDisabled
+#if WITH_EDITORONLY_DATA
+		|| (bInCheckLocal && bIsLocalEvalDisabled)
+#endif
+	;
 }
 
-void UMovieSceneTrack::SetRowEvalDisabled(bool bEvalDisabled, int32 RowIndex)
+bool UMovieSceneTrack::IsRowEvalDisabled(const int32 InRowIndex, const bool bInCheckLocal) const
 {
-	if (bEvalDisabled)
+	return RowsDisabled.Contains(InRowIndex)
+#if WITH_EDITORONLY_DATA
+		|| (bInCheckLocal && LocalRowsDisabled.Contains(InRowIndex))
+#endif
+		;
+}
+
+void UMovieSceneTrack::SetRowEvalDisabled(const bool bInEvalDisabled, const int32 InRowIndex)
+{
+	if (bInEvalDisabled)
 	{
-		RowsDisabled.AddUnique(RowIndex);
+		RowsDisabled.AddUnique(InRowIndex);
 	}
 	else
 	{
-		RowsDisabled.Remove(RowIndex);
+		RowsDisabled.Remove(InRowIndex);
 	}
 }
+
+#if WITH_EDITOR
+
+bool UMovieSceneTrack::IsLocalRowEvalDisabled(const int32 InRowIndex) const
+{
+	return LocalRowsDisabled.Contains(InRowIndex);
+}
+
+void UMovieSceneTrack::SetLocalRowEvalDisabled(const bool bInEvalDisabled, const int32 InRowIndex)
+{
+	if (bInEvalDisabled)
+	{
+		LocalRowsDisabled.AddUnique(InRowIndex);
+	}
+	else
+	{
+		LocalRowsDisabled.Remove(InRowIndex);
+	}
+}
+
+#endif
 
 const FMovieSceneTrackRowMetadata* UMovieSceneTrack::FindTrackRowMetadata(int32 RowIndex) const
 {

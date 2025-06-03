@@ -176,7 +176,7 @@ namespace Jupiter.Implementation
 			// Do not call into other instances to determine metadata as we lack a endpoint for it
 			throw new BlobNotFoundException(ns, blobId);
 		}
-
+		
 		public Task<Uri?> PutObjectWithRedirectAsync(NamespaceId ns, BlobId identifier)
 		{
 			// not supported
@@ -292,11 +292,18 @@ namespace Jupiter.Implementation
 
 		private async IAsyncEnumerable<string> EnumeratePodsAsync()
 		{
+			string currentPodName = _leaderSettings.CurrentValue.PodName;
 			V1PodList podList = await _client.ListNamespacedPodAsync(_leaderSettings.CurrentValue.Namespace, labelSelector: _leaderSettings.CurrentValue.PeerPodLabelSelector);
 
 			foreach (V1Pod pod in podList.Items)
 			{
 				if (pod.Status.Phase != "Running")
+				{
+					continue;
+				}
+
+				// skip the current pod
+				if (pod.Name() == currentPodName)
 				{
 					continue;
 				}

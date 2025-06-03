@@ -358,6 +358,21 @@ namespace EpicGames.Horde.Devices
 		public string? ModifiedByUser { get; set; }
 
 		/// <summary>
+		/// When the clean pass started
+		/// </summary>
+		public DateTime? CleanStartTime { get; set; }
+
+		/// <summary>
+		/// When the clean pass finished
+		/// </summary>
+		public DateTime? CleanFinishTime { get; set; }
+
+		/// <summary>
+		/// Whether the device requires a cleaning
+		/// </summary>
+		public bool? CleanRequired { get; set; }
+
+		/// <summary>
 		///  Device Utilization data
 		/// </summary>
 		public List<GetDeviceUtilizationResponse>? Utilization { get; set; }
@@ -365,7 +380,7 @@ namespace EpicGames.Horde.Devices
 		/// <summary>
 		/// Device response constructor
 		/// </summary>
-		public GetDeviceResponse(string id, string platformId, string poolId, string name, bool enabled, string? address, string? modelId, string? modifiedByUser, string? notes, DateTime? problemTime, DateTime? maintenanceTime, List<GetDeviceUtilizationResponse>? utilization, string? checkedOutByUser = null, DateTime? checkOutTime = null, DateTime? checkOutExpirationTime = null)
+		public GetDeviceResponse(string id, string platformId, string poolId, string name, bool enabled, string? address, string? modelId, string? modifiedByUser, string? notes, DateTime? problemTime, DateTime? maintenanceTime, List<GetDeviceUtilizationResponse>? utilization, string? checkedOutByUser = null, DateTime? checkOutTime = null, DateTime? checkOutExpirationTime = null, bool? cleanRequired = null, DateTime? cleanStartTime = null, DateTime? cleanFinishTime = null)
 		{
 			Id = id;
 			Name = name;
@@ -382,6 +397,9 @@ namespace EpicGames.Horde.Devices
 			CheckedOutByUserId = checkedOutByUser;
 			CheckOutTime = checkOutTime;
 			CheckOutExpirationTime = checkOutExpirationTime;
+			CleanRequired = cleanRequired;
+			CleanStartTime = cleanStartTime;
+			CleanFinishTime = cleanFinishTime;
 		}
 	}
 
@@ -429,6 +447,22 @@ namespace EpicGames.Horde.Devices
 		/// Whether to set or clear any device problem state
 		/// </summary>
 		public bool? Problem { get; set; }
+
+		/// <summary>
+		/// Additional message to attach to this request
+		/// </summary>
+		public string? Message { get; set; }
+	}
+
+	/// <summary>
+	/// Device error report request object
+	/// </summary>
+	public class DeviceErrorRequest
+	{
+		/// <summary>
+		/// Additional message to attach to this request
+		/// </summary>
+		public string? Message { get; set; }
 	}
 
 	/// <summary>
@@ -440,6 +474,17 @@ namespace EpicGames.Horde.Devices
 		/// Whether to checkout or in the device
 		/// </summary>
 		public bool Checkout { get; set; }
+	}
+
+	/// <summary>
+	/// Device clean request object
+	/// </summary>
+	public class CleanDeviceRequest
+	{
+		/// <summary>
+		/// Whether to set the device as being cleaned, or not
+		/// </summary>
+		public bool Clean { get; set; }
 	}
 
 	/// <summary>

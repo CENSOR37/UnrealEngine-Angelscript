@@ -15,33 +15,35 @@ enum class EPCGMetadataMathsOperation : uint16
 	Frac,
 	Truncate,
 	Round,
-	Sqrt,
-	Abs,
+	Sqrt UMETA(SearchHints = "square root"),
+	Abs UMETA(SearchHints = "|"),
 	Floor,
 	Ceil,
-	OneMinus UMETA(Tooltip = "1 - X operation"),
-	Inc UMETA(Tooltip = "X + 1 operation"),
-	Dec UMETA(Tooltip = "X - 1 operation"),
-	Negate UMETA(Tooltip = "-X operation"),
+	OneMinus UMETA(Tooltip = "1 - X operation", SearchHints = "1-"),
+	Inc UMETA(Tooltip = "X + 1 operation", SearchHints = "++"),
+	Dec UMETA(Tooltip = "X - 1 operation", SearchHints = "--"),
+	Negate UMETA(Tooltip = "-X operation", SearchHints = "-"),
 
 	// Binary op
 	BinaryOp = 1 << 11 UMETA(Hidden),
-	Add,
-	Subtract,
-	Multiply,
-	Divide,
+	Add UMETA(SearchHints = "+"),
+	Subtract UMETA(SearchHints = "-"),
+	Multiply UMETA(SearchHints = "*"),
+	Divide UMETA(SearchHints = "/"),
 	Max,
 	Min,
-	Pow,
-	ClampMin,
-	ClampMax,
-	Modulo,
-	Set,
+	Pow UMETA(SearchHints = "**"),
+	// ClampMin is just Max and ClampMax is just Min, so hide them.
+	ClampMin UMETA(Hidden),
+	ClampMax UMETA(Hidden),
+	Modulo UMETA(SearchHints = "%"),
+	Set UMETA(SearchHints = "="),
 
 	// Ternary op
 	TernaryOp = 1 << 12 UMETA(Hidden),
 	Clamp,
 	Lerp,
+	MulAdd UMETA(Tooltip = "Multiply Add (A + B * C)", SearchHints = "*+")
 };
 ENUM_CLASS_FLAGS(EPCGMetadataMathsOperation);
 
@@ -75,6 +77,11 @@ public:
 
 	virtual bool IsSupportedInputType(uint16 TypeId, uint32 InputIndex, bool& bHasSpecialRequirement) const override;
 	//~End UPCGMetadataSettingsBase interface
+
+	//~Begin IPCGSettingsDefaultValueProvider interface
+	virtual EPCGMetadataTypes GetPinInitialDefaultValueType(FName PinLabel) const override { return EPCGMetadataTypes::Double; }
+	virtual bool IsPinDefaultValueMetadataTypeValid(FName PinLabel, EPCGMetadataTypes DataType) const override;
+	//~End IPCGSettingsDefaultValueProvider interface
 
 protected:
 	//~Begin UPCGSettings interface

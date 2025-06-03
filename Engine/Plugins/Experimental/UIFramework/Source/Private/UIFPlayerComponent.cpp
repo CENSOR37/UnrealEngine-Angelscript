@@ -129,6 +129,7 @@ void UUIFrameworkPlayerComponent::UninitializeComponent()
 				ChildWidget->LocalDestroyUMGWidget();
 			}
 		}
+		FTSTicker::GetCoreTicker().RemoveTicker(PendingWidgetConstructedTickerHandle);
 	}
 
 	Super::UninitializeComponent();
@@ -142,6 +143,7 @@ void UUIFrameworkPlayerComponent::GetLifetimeReplicatedProps(TArray< FLifetimePr
 	Params.bIsPushBased = true;
 	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, RootList, Params);
 	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, WidgetTree, Params);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, WidgetToFocus, Params);
 }
 
 bool UUIFrameworkPlayerComponent::ReplicateSubobjects(UActorChannel* Channel, class FOutBunch* Bunch, FReplicationFlags* RepFlags)
@@ -157,7 +159,7 @@ bool UUIFrameworkPlayerComponent::ReplicateSubobjects(UActorChannel* Channel, cl
 void UUIFrameworkPlayerComponent::AddWidget(FUIFrameworkGameLayerSlot InEntry)
 {
 	APlayerController* LocalOwner = GetPlayerController();
-	check(LocalOwner->HasAuthority());
+	check(!LocalOwner || LocalOwner->HasAuthority());
 
 	if (InEntry.AuthorityGetWidget() == nullptr)
 	{
@@ -174,7 +176,7 @@ void UUIFrameworkPlayerComponent::AddWidget(FUIFrameworkGameLayerSlot InEntry)
 void UUIFrameworkPlayerComponent::RemoveWidget(UUIFrameworkWidget* Widget)
 {
 	APlayerController* LocalOwner = GetPlayerController();
-	check(LocalOwner->HasAuthority());
+	check(!LocalOwner || LocalOwner->HasAuthority());
 
 	if (Widget == nullptr)
 	{
@@ -219,46 +221,64 @@ FUIFrameworkWidgetOwner UUIFrameworkPlayerComponent::GetWidgetOwner() const
 	return Owner;
 }
 
+void UUIFrameworkPlayerComponent::HandleAddPending()
+{
+	ensureMsgf(AddPending.Num() != 0, TEXT("we shouldn't call HandleAddPending when nothing needs to be added"));
+	// Create and add all the pending widgets
+	TGuardValue<bool> TmpGuard = { bAddingWidget, true };
+	for (int32 ReplicationId : AddPending)
+	{
+		if (FUIFrameworkWidgetTreeEntry* Entry = WidgetTree.LocalGetEntryByReplicationId(ReplicationId))
+		{
+			if (ensure(Entry->IsParentValid() && Entry->IsChildValid()))
+			{
+				if (Entry->ParentId.IsRoot())
+				{
+					LocalAddChild(Entry->ChildId);
+				}
+				else
+				{
+					Entry->Parent->LocalAddChild(Entry->ChildId);
+				}
+			}
+		}
+		else
+		{
+			UE_LOG(LogUIFramework, Verbose, TEXT("A widget would have been added but couldn't be found anymore."));
+		}
+	}
+
+	ensureMsgf(NetReplicationPending.Num() == 0, TEXT("we shouldn't be in HandleAddPending if we're waiting on net replication for some of the objects"));
+	ensureMsgf(ClassesToLoad.Num() == 0, TEXT("we shouldn't be in HandleAddPending if our classes haven't been loaded yet"));
+	AddPending.Empty();
+
+	OnPendingReplicationProcessed.Broadcast();
+
+	PrimaryComponentTick.SetTickFunctionEnable(false);
+
+	if (WidgetToFocus.IsValid())
+	{
+		if (UUIFrameworkWidget* Widget = GetWidgetTree().FindWidgetById(WidgetToFocus))
+		{
+			if (UWidget* UMGWidget = Widget->LocalGetUMGWidget())
+			{
+				if (!PendingWidgetConstructedTickerHandle.IsValid())
+				{
+					PendingWidgetConstructedTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UUIFrameworkPlayerComponent::TrySetFocus, WidgetToFocus));
+					WidgetToFocus = FUIFrameworkWidgetId();
+				}
+			}
+		}
+	}
+
+}
+
 void UUIFrameworkPlayerComponent::TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	APlayerController* LocalOwner = GetPlayerController();
-	check(!LocalOwner->HasAuthority());
+	check(!LocalOwner || !LocalOwner->HasAuthority());
 
-	if (ClassesToLoad.Num() == 0 && NetReplicationPending.Num() == 0)
-	{
-		// Create and add all the pending widgets
-		TGuardValue<bool> TmpGuard = {bAddingWidget, true};
-		for (int32 ReplicationId : AddPending)
-		{
-			if (FUIFrameworkWidgetTreeEntry* Entry = WidgetTree.LocalGetEntryByReplicationId(ReplicationId))
-			{
-				if (ensure(Entry->IsParentValid() && Entry->IsChildValid()))
-				{
-					if (Entry->ParentId.IsRoot())
-					{
-						LocalAddChild(Entry->ChildId);
-					}
-					else
-					{
-						Entry->Parent->LocalAddChild(Entry->ChildId);
-					}
-				}
-			}
-			else
-			{
-				UE_LOG(LogUIFramework, Verbose, TEXT("A widget would was added but couldn't be found anymore."));
-			}
-		}
-
-		NetReplicationPending.Empty();
-		AddPending.Empty();
-		ClassesToLoad.Empty();
-
-		OnPendingReplicationProcessed.Broadcast();
-
-		PrimaryComponentTick.SetTickFunctionEnable(false);
-	}
-	else
+	if (ClassesToLoad.Num() != 0 || NetReplicationPending.Num() != 0)
 	{
 		FMemMark Mark(FMemStack::Get());
 		TArray<int32, TMemStackAllocator<>> TempNetReplicationPending;
@@ -277,12 +297,18 @@ void UUIFrameworkPlayerComponent::TickComponent(float DeltaTime, enum ELevelTick
 			}
 		}
 	}
+
+	if (AddPending.Num() > 0 && ClassesToLoad.Num() == 0 && NetReplicationPending.Num() == 0)
+	{
+		HandleAddPending();
+	}
+
 }
 
 void UUIFrameworkPlayerComponent::LocalWidgetWasAddedToTree(const FUIFrameworkWidgetTreeEntry& Entry)
 {
 	APlayerController* LocalOwner = GetPlayerController();
-	check(!LocalOwner->HasAuthority());
+	check(!LocalOwner || !LocalOwner->HasAuthority());
 
 	if (Entry.Child && Entry.Child->LocalIsReplicationReady())
 	{
@@ -291,8 +317,12 @@ void UUIFrameworkPlayerComponent::LocalWidgetWasAddedToTree(const FUIFrameworkWi
 		{
 			if (Entry.IsParentValid() && Entry.IsChildValid())
 			{
-				Entry.Child->LocalCreateUMGWidget(this);
-				AddPending.Add(Entry.ReplicationID);
+				bool bDidCreateWidget = false;
+				Entry.Child->LocalCreateUMGWidget(this, &bDidCreateWidget);
+				if (bDidCreateWidget)
+				{
+					AddPending.Add(Entry.ReplicationID);
+				}
 				NetReplicationPending.Remove(Entry.ReplicationID);
 			}
 			else
@@ -343,7 +373,7 @@ void UUIFrameworkPlayerComponent::LocalWidgetWasAddedToTree(const FUIFrameworkWi
 void UUIFrameworkPlayerComponent::LocalWidgetRemovedFromTree(const FUIFrameworkWidgetTreeEntry& Entry)
 {
 	APlayerController* LocalOwner = GetPlayerController();
-	check(!LocalOwner->HasAuthority());
+	check(!LocalOwner || !LocalOwner->HasAuthority());
 	check(!bAddingWidget);
 
 	NetReplicationPending.Remove(Entry.ReplicationID);
@@ -366,6 +396,12 @@ void UUIFrameworkPlayerComponent::ServerRemoveWidgetRootFromTree_Implementation(
 	}
 }
 
+void UUIFrameworkPlayerComponent::SetWidgetToFocus(FUIFrameworkWidgetId WidgetId)
+{
+	WidgetToFocus = WidgetId;
+	MARK_PROPERTY_DIRTY_FROM_NAME(ThisClass, WidgetToFocus, this);
+}
+
 void UUIFrameworkPlayerComponent::LocalOnClassLoaded(TSoftClassPtr<UWidget> WidgetClass)
 {
 	FWidgetClassToLoad FoundWidgetClassToLoad;
@@ -379,8 +415,12 @@ void UUIFrameworkPlayerComponent::LocalOnClassLoaded(TSoftClassPtr<UWidget> Widg
 				{
 					if (Entry->IsParentValid() && Entry->IsChildValid())
 					{
-						Entry->Child->LocalCreateUMGWidget(this);
-						AddPending.Add(ReplicationId);
+						bool bDidCreateWidget = false;
+						Entry->Child->LocalCreateUMGWidget(this, &bDidCreateWidget);
+						if (bDidCreateWidget)
+						{
+							AddPending.Add(ReplicationId);
+						}
 						NetReplicationPending.Remove(ReplicationId);
 					}
 					else
@@ -436,5 +476,56 @@ void UUIFrameworkPlayerComponent::LocalAddChild(FUIFrameworkWidgetId WidgetId)
 			Widget->LocalGetUMGWidget()->RemoveFromParent();
 		}
 		UE_LOG(LogUIFramework, Verbose, TEXT("The widget '%" INT64_FMT "' was not found in the RootList."), WidgetId.GetKey());
+	}
+}
+
+bool UUIFrameworkPlayerComponent::TrySetFocus(float DeltaTime, FUIFrameworkWidgetId CurrentWidgetToFocus)
+{
+	if (UUIFrameworkWidget* Widget = GetWidgetTree().FindWidgetById(CurrentWidgetToFocus))
+	{
+		if (UWidget* UMGWidget = Widget->LocalGetUMGWidget())
+		{
+			if (UMGWidget->IsConstructed())
+			{
+				const FUIFrameworkWidgetTreeEntry* RootEntry = GetWidgetTree().FindRootEntryById(CurrentWidgetToFocus);
+				if (RootEntry)
+				{
+					if (FUIFrameworkGameLayerSlot* Slot = RootList.FindEntry(RootEntry->ChildId))
+					{
+						if (Slot->InputMode == EUIFrameworkInputMode::UI)
+						{
+							UMGWidget->SetFocus();
+						}
+					}
+				}
+				FTSTicker::GetCoreTicker().RemoveTicker(PendingWidgetConstructedTickerHandle);
+			}
+		}
+	}
+	return true;
+}
+
+void UUIFrameworkPlayerComponent::OnRep_WidgetToFocus()
+{
+	if (WidgetToFocus.IsValid())
+	{
+		if (UUIFrameworkWidget* Widget = GetWidgetTree().FindWidgetById(WidgetToFocus))
+		{
+			if (UWidget* UMGWidget = Widget->LocalGetUMGWidget())
+			{
+				if (UMGWidget->IsConstructed())
+				{
+					TrySetFocus(0, WidgetToFocus);
+					WidgetToFocus = FUIFrameworkWidgetId();
+					return;
+				}
+			}
+			if (PendingWidgetConstructedTickerHandle.IsValid())
+			{
+				FTSTicker::GetCoreTicker().RemoveTicker(PendingWidgetConstructedTickerHandle);
+			}
+			PendingWidgetConstructedTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UUIFrameworkPlayerComponent::TrySetFocus, WidgetToFocus));
+			WidgetToFocus = FUIFrameworkWidgetId();
+		}
 	}
 }

@@ -426,6 +426,17 @@ namespace EpicGames.UHT.Parsers
 			context.PropertySettings.PropertyFlags |= EPropertyFlags.ExperimentalNeverOverriden;
 		}
 
+		[UhtSpecifier(Extends = UhtTableNames.PropertyMember, ValueType = UhtSpecifierValueType.Legacy)]
+		private static void ExperimentalExternalObjectsSpecifier(UhtSpecifierContext specifierContext)
+		{
+			UhtPropertySpecifierContext context = (UhtPropertySpecifierContext)specifierContext;
+			if ((context.PropertySettings.PropertyFlags & EPropertyFlags.ExperimentalOverridableLogic) == 0)
+			{
+				context.MessageSite.LogError("ExperimentalExternalObjects can only be used with ExperimentalOverridableLogic");
+			}
+			context.PropertySettings.PropertyFlags |= EPropertyFlags.ExperimentalExternalObjects;
+		}
+
 		[UhtSpecifier(Extends = UhtTableNames.PropertyMember, ValueType = UhtSpecifierValueType.OptionalString)]
 		private static void GetterSpecifier(UhtSpecifierContext specifierContext, StringView? value)
 		{
@@ -493,11 +504,11 @@ namespace EpicGames.UHT.Parsers
 			context.PropertySettings.PropertyExportFlags |= UhtPropertyExportFlags.FieldNotify;
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.PropertyMember, ValueType = UhtSpecifierValueType.String)]
-		private static void VerseNameSpecifier(UhtSpecifierContext specifierContext, StringView value)
-		{
-			UhtPropertySpecifierContext context = (UhtPropertySpecifierContext)specifierContext;
-			context.PropertySettings.VerseName = value.ToString();
-		}
+		//[UhtSpecifier(Extends = UhtTableNames.PropertyMember, ValueType = UhtSpecifierValueType.String)]
+		//private static void VerseNameSpecifier(UhtSpecifierContext specifierContext, StringView value)
+		//{
+		//	UhtPropertySpecifierContext context = (UhtPropertySpecifierContext)specifierContext;
+		//	context.PropertySettings.VerseName = value.ToString();
+		//}
 	}
 }

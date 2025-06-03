@@ -68,7 +68,7 @@ class UVolumetricCloudComponent : public USceneComponent
 
 	/** The material describing the cloud volume. It must be a Volume domain material. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cloud Material")
-	TObjectPtr<UMaterialInterface> Material;
+	TSoftObjectPtr<UMaterialInterface> Material;
 
 	/** Whether to apply atmosphere transmittance per sample, instead of using the light global transmittance. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cloud Tracing")
@@ -147,6 +147,10 @@ class UVolumetricCloudComponent : public USceneComponent
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Rendering)
 	uint8 bRenderInMainPass : 1;
 
+	/** If true, this component will be visible in real-time sky light reflection captures. */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Rendering)
+	uint8 bVisibleInRealTimeSkyCaptures : 1;
+
 
 	UFUNCTION(BlueprintCallable, Category = "Rendering")
 	ENGINE_API void SetLayerBottomAltitude(float NewValue);
@@ -181,7 +185,7 @@ class UVolumetricCloudComponent : public USceneComponent
 	UFUNCTION(BlueprintCallable, Category = "Rendering")
 	ENGINE_API void SetMaterial(UMaterialInterface* NewValue);
 
-	ENGINE_API UMaterialInterface* GetMaterial() const { return Material; }
+	UMaterialInterface* GetMaterial() const { return MaterialLifetimePtr.Get(); }
 
 	// Deprecated functions but still valid because they forward data correctly.
 	UE_DEPRECATED(5.0, "This function has been replaced by SetReflectionViewSampleCountScale.")
@@ -197,11 +201,15 @@ class UVolumetricCloudComponent : public USceneComponent
 	UFUNCTION(BlueprintCallable, Category = "Rendering")
 	ENGINE_API void SetRenderInMainPass(bool bValue);
 
+	UFUNCTION(BlueprintCallable, Category = "Rendering")
+	ENGINE_API void SetVisibleInRealTimeSkyCaptures(bool bValue);
+
 
 protected:
 	//~ Begin UActorComponent Interface.
 	virtual void CreateRenderState_Concurrent(FRegisterComponentContext* Context) override;
 	virtual void DestroyRenderState_Concurrent() override;
+	virtual void OnRegister() override;
 	//~ End UActorComponent Interface.
 
 public:
@@ -210,6 +218,7 @@ public:
 	virtual void Serialize(FArchive& Ar) override;
 #if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
 #endif // WITH_EDITOR
 	//~ End UObject Interface
 
@@ -230,6 +239,10 @@ public:
 private:
 
 	FVolumetricCloudSceneProxy* VolumetricCloudSceneProxy;
+
+	// The material is assigned to a regular pointer so that the garbage collector to not get ride of it.
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> MaterialLifetimePtr;
 
 };
 

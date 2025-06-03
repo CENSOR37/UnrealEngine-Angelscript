@@ -16,6 +16,7 @@
 #include "RayTracing/RaytracingOptions.h"
 #include "RayTracing/RayTracingLighting.h"
 #include "RayTracing/RayTracing.h"
+#include "Nanite/NaniteRayTracing.h"
 
 DECLARE_GPU_STAT(RayTracingPrimaryRays);
 
@@ -32,8 +33,10 @@ class FRayTracingPrimaryRaysRGS : public FGlobalShader
 		SHADER_PARAMETER(int32, SamplesPerPixel)
 		SHADER_PARAMETER(int32, MaxRefractionRays)
 		SHADER_PARAMETER(int32, HeightFog)
+		SHADER_PARAMETER(int32, ForceOpaqueRays)
 		SHADER_PARAMETER(int32, ShouldDoDirectLighting)
-		SHADER_PARAMETER(int32, ReflectedShadowsType)
+		SHADER_PARAMETER(int32, ShadowsType)
+		SHADER_PARAMETER(int32, ShadowsTranslucencyType)
 		SHADER_PARAMETER(int32, ShouldDoEmissiveAndIndirectLighting)
 		SHADER_PARAMETER(int32, UpscaleFactor)
 		SHADER_PARAMETER(int32, ShouldUsePreExposure)
@@ -50,6 +53,8 @@ class FRayTracingPrimaryRaysRGS : public FGlobalShader
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FRayTracingLightGrid, LightGridPacked)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FReflectionUniformParameters, ReflectionStruct)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FFogUniformParameters, FogUniformParameters)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FNaniteRayTracingUniformParameters, NaniteRayTracing)
 
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FLumenTranslucencyLightingUniforms, LumenGIVolumeStruct)
 
@@ -100,9 +105,10 @@ void FDeferredShadingSceneRenderer::PrepareRayTracingTranslucency(const FViewInf
 	}
 }
 
-void FDeferredShadingSceneRenderer::RenderRayTracingPrimaryRaysView(
+void RenderRayTracingPrimaryRaysView(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
+	const FSceneTextures& SceneTextures,
 	FRDGTextureRef* InOutColorTexture,
 	FRDGTextureRef* InOutRayHitDistanceTexture,
 	int32 SamplePerPixel,
@@ -110,7 +116,6 @@ void FDeferredShadingSceneRenderer::RenderRayTracingPrimaryRaysView(
 	float ResolutionFraction,
 	ERayTracingPrimaryRaysFlag Flags)
 {
-	const FSceneTextures& SceneTextures = GetActiveSceneTextures();
 	const FSceneTextureParameters SceneTextureParameters = GetSceneTextureParameters(GraphBuilder, SceneTextures);
 
 	int32 UpscaleFactor = int32(1.0f / ResolutionFraction);
@@ -128,7 +133,6 @@ void FDeferredShadingSceneRenderer::RenderRayTracingPrimaryRaysView(
 		if(*InOutColorTexture == nullptr) 
 		{
 			*InOutColorTexture = GraphBuilder.CreateTexture(Desc, TEXT("RayTracingPrimaryRays"));
-			
 		}
 
 		Desc.Format = PF_R16F;
@@ -145,7 +149,9 @@ void FDeferredShadingSceneRenderer::RenderRayTracingPrimaryRaysView(
 	PassParameters->MaxRefractionRays = TranslucencyOptions.MaxRefractionRays > -1 ? TranslucencyOptions.MaxRefractionRays : View.FinalPostProcessSettings.RayTracingTranslucencyRefractionRays;
 	PassParameters->HeightFog = HeightFog;
 	PassParameters->ShouldDoDirectLighting = TranslucencyOptions.EnableDirectLighting;
-	PassParameters->ReflectedShadowsType = TranslucencyOptions.EnableShadows > -1 ? TranslucencyOptions.EnableShadows : (int32)View.FinalPostProcessSettings.RayTracingTranslucencyShadows;
+	PassParameters->ForceOpaqueRays = TranslucencyOptions.bForceOpaque;
+	PassParameters->ShadowsType = TranslucencyOptions.EnableShadows > -1 ? TranslucencyOptions.EnableShadows : (int32)View.FinalPostProcessSettings.RayTracingTranslucencyShadows;
+	PassParameters->ShadowsTranslucencyType = TranslucencyOptions.ShadowsTranslucencyType;
 	PassParameters->ShouldDoEmissiveAndIndirectLighting = TranslucencyOptions.EnableEmmissiveAndIndirectLighting;
 	PassParameters->UpscaleFactor = UpscaleFactor;
 	PassParameters->TranslucencyMinRayDistance = FMath::Min(TranslucencyOptions.MinRayDistance, TranslucencyOptions.MaxRayDistance);
@@ -165,6 +171,8 @@ void FDeferredShadingSceneRenderer::RenderRayTracingPrimaryRaysView(
 	PassParameters->LumenGIVolumeStruct = GraphBuilder.CreateUniformBuffer(LumenUniforms);
 
 	PassParameters->SceneTextures = SceneTextureParameters;
+	PassParameters->Scene = GetSceneUniformBufferRef(GraphBuilder, View);
+	PassParameters->NaniteRayTracing = Nanite::GRayTracingManager.GetUniformBuffer();
 
 	PassParameters->SceneColorTexture = GetIfProduced(SceneTextures.Color.Resolve, FRDGSystemTextures::Get(GraphBuilder).Black);
 
@@ -181,8 +189,6 @@ void FDeferredShadingSceneRenderer::RenderRayTracingPrimaryRaysView(
 
 	ClearUnusedGraphResources(RayGenShader, PassParameters);
 
-	FRHIUniformBuffer* SceneUniformBuffer = View.GetSceneUniforms().GetBufferRHI(GraphBuilder);
-
 	RDG_EVENT_SCOPE_STAT(GraphBuilder, RayTracingPrimaryRays, "RayTracingPrimaryRays");
 	RDG_GPU_STAT_SCOPE(GraphBuilder, RayTracingPrimaryRays);
 
@@ -190,14 +196,17 @@ void FDeferredShadingSceneRenderer::RenderRayTracingPrimaryRaysView(
 		RDG_EVENT_NAME("RayTracingPrimaryRays %dx%d", RayTracingResolution.X, RayTracingResolution.Y),
 		PassParameters,
 		ERDGPassFlags::Compute,
-		[PassParameters, this, &View, SceneUniformBuffer, RayGenShader, RayTracingResolution](FRDGAsyncTask, FRHICommandList& RHICmdList)
+		[PassParameters, &View, RayGenShader, RayTracingResolution](FRDGAsyncTask, FRHICommandList& RHICmdList)
 	{
-		FRHIShaderBindingTable* SBT = View.RayTracingSBT;
-		FRayTracingPipelineState* Pipeline = View.RayTracingMaterialPipeline;
+		FRHIShaderBindingTable* SBT = View.MaterialRayTracingData.ShaderBindingTable;
+		FRayTracingPipelineState* Pipeline = View.MaterialRayTracingData.PipelineState;
 
 		FRHIBatchedShaderParameters& GlobalResources = RHICmdList.GetScratchShaderParameters();
 		SetShaderParameters(GlobalResources, RayGenShader, *PassParameters);
-		TOptional<FScopedUniformBufferStaticBindings> StaticUniformBufferScope = RayTracing::BindStaticUniformBufferBindings(View, SceneUniformBuffer, RHICmdList);
+
+		FRHIUniformBuffer* SceneUniformBuffer = PassParameters->Scene->GetRHI();
+		FRHIUniformBuffer* NaniteRayTracingUniformBuffer = PassParameters->NaniteRayTracing->GetRHI();
+		TOptional<FScopedUniformBufferStaticBindings> StaticUniformBufferScope = RayTracing::BindStaticUniformBufferBindings(View, SceneUniformBuffer, NaniteRayTracingUniformBuffer, RHICmdList);
 
 		RHICmdList.RayTraceDispatch(Pipeline, RayGenShader.GetRayTracingShader(), SBT, GlobalResources, RayTracingResolution.X, RayTracingResolution.Y);
 	});

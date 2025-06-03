@@ -11,6 +11,7 @@
 #include "NiagaraEmitterInstance.h"
 #include "NiagaraGpuComputeDispatchInterface.h"
 #include "NiagaraGPUSortInfo.h"
+#include "NiagaraRendererReadback.h"
 #include "NiagaraSceneProxy.h"
 #include "NiagaraSettings.h"
 #include "NiagaraSortingGPU.h"
@@ -22,11 +23,11 @@
 
 DECLARE_DWORD_COUNTER_STAT(TEXT("NumSprites"), STAT_NiagaraNumSprites, STATGROUP_Niagara);
 
-static int32 GbEnableNiagaraSpriteRendering = 1;
+static bool GbEnableNiagaraSpriteRendering = true;
 static FAutoConsoleVariableRef CVarEnableNiagaraSpriteRendering(
 	TEXT("fx.EnableNiagaraSpriteRendering"),
 	GbEnableNiagaraSpriteRendering,
-	TEXT("If == 0, Niagara Sprite Renderers are disabled. \n"),
+	TEXT("If false Niagara Sprite Renderers are disabled."),
 	ECVF_Default
 );
 
@@ -103,6 +104,9 @@ FNiagaraRendererSprites::FNiagaraRendererSprites(ERHIFeatureLevel::Type FeatureL
 	RendererVisibility = Properties->RendererVisibility;
 	bAccurateMotionVectors = Properties->NeedsPreciseMotionVectors();
 	bCastShadows = Properties->bCastShadows;
+#if WITH_EDITORONLY_DATA
+	bIncludeInHitProxy = Properties->bIncludeInHitProxy;
+#endif
 
 	PixelCoverageMode = Properties->PixelCoverageMode;
 	if (PixelCoverageMode == ENiagaraRendererPixelCoverageMode::Automatic)
@@ -235,7 +239,7 @@ void FNiagaraRendererSprites::PrepareParticleSpriteRenderData(FRHICommandListBas
 
 	// Early out if we have no data or instances, this must be done before we read the material
 	FNiagaraDataBuffer* CurrentParticleData = ParticleSpriteRenderData.DynamicDataSprites->GetParticleDataToRender(RHICmdList, bGpuLowLatencyTranslucency);
-	if (!CurrentParticleData || (SourceMode == ENiagaraRendererSourceDataMode::Particles && CurrentParticleData->GetNumInstances() == 0) || (GbEnableNiagaraSpriteRendering == 0))
+	if (!CurrentParticleData || (SourceMode == ENiagaraRendererSourceDataMode::Particles && CurrentParticleData->GetNumInstances() == 0) || (GbEnableNiagaraSpriteRendering == false))
 	{
 		return;
 	}
@@ -261,7 +265,6 @@ void FNiagaraRendererSprites::PrepareParticleSpriteRenderData(FRHICommandListBas
 	{
 		bLowLatencyTranslucencyEnabled &= !Material.IsTranslucencyWritingCustomDepth();
 	}
-
 
 	ParticleSpriteRenderData.SourceParticleData = ParticleSpriteRenderData.DynamicDataSprites->GetParticleDataToRender(RHICmdList, bLowLatencyTranslucencyEnabled);
 	if ( !ParticleSpriteRenderData.SourceParticleData || (SourceMode == ENiagaraRendererSourceDataMode::Particles && ParticleSpriteRenderData.SourceParticleData->GetNumInstances() == 0) )
@@ -306,7 +309,7 @@ void FNiagaraRendererSprites::PrepareParticleSpriteRenderData(FRHICommandListBas
 		// Validate what we setup
 		if (SimTarget == ENiagaraSimTarget::GPUComputeSim)
 		{
-			if (!ensureMsgf(!ParticleSpriteRenderData.bNeedsCull || ParticleSpriteRenderData.bSortCullOnGpu, TEXT("Culling is requested on GPU but we don't support sorting, this will result in incorrect rendering.")))
+			if (!ensureMsgf(!ParticleSpriteRenderData.bNeedsCull || ParticleSpriteRenderData.bSortCullOnGpu, TEXT("Culling is requested on GPU but sorting is disabled, this will result in incorrect rendering. Asset(%s)."), *SceneProxy->GetResourceName().ToString()))
 			{
 				ParticleSpriteRenderData.bNeedsCull = false;
 			}
@@ -512,12 +515,11 @@ void FNiagaraRendererSprites::SetupVertexFactory(FRHICommandListBase& RHICmdList
 	const bool bUseCutout = CutoutVertexBuffer.VertexBufferRHI.IsValid();
 	if (bUseCutout)
 	{
-		if (bUseSubImage)
+		VertexFactory.SetCutoutParameters(bUseSubImage, NumCutoutVertexPerSubImage);
+		VertexFactory.SetCutoutGeometry(CutoutVertexBuffer.VertexBufferSRV);
+		if (bUseSubImage == false)
 		{
-			VertexFactory.SetCutoutParameters(NumCutoutVertexPerSubImage, CutoutVertexBuffer.VertexBufferSRV);
-		}
-		else // Otherwise simply replace the input stream with the single cutout geometry
-		{
+			// Replace the vertex buffer used for cutouts which do not use sub image animation, this is more optimal in the shader
 			VertexFactory.SetVertexBufferOverride(&CutoutVertexBuffer);
 		}
 	}
@@ -865,7 +867,7 @@ void FNiagaraRendererSprites::CreateMeshBatchForView(
 	FMaterialRenderProxy* MaterialRenderProxy = ParticleSpriteRenderData.DynamicDataSprites->Material;
 	check(MaterialRenderProxy);
 
-	VFLooseParams.NumCutoutVerticesPerFrame = VertexFactory.GetNumCutoutVerticesPerFrame();
+	VFLooseParams.CutoutParameters = VertexFactory.GetCutoutParameters();
 	VFLooseParams.CutoutGeometry = VertexFactory.GetCutoutGeometrySRV() ? VertexFactory.GetCutoutGeometrySRV() : GFNiagaraNullCutoutVertexBuffer.VertexBufferSRV.GetReference();
 	VFLooseParams.ParticleAlignmentMode = VertexFactory.GetAlignmentMode();
 	VFLooseParams.ParticleFacingMode = VertexFactory.GetFacingMode();
@@ -900,7 +902,7 @@ void FNiagaraRendererSprites::CreateMeshBatchForView(
 		VFLooseParams.IndirectArgsOffset = 0;
 	}
 
-	VertexFactory.LooseParameterUniformBuffer = FNiagaraSpriteVFLooseParametersRef::CreateUniformBufferImmediate(VFLooseParams, UniformBuffer_SingleFrame);
+	VertexFactory.SetLooseParameterUniformBuffer(FNiagaraSpriteVFLooseParametersRef::CreateUniformBufferImmediate(VFLooseParams, UniformBuffer_SingleFrame));
 
 	MeshBatch.VertexFactory = &VertexFactory;
 	MeshBatch.CastShadow = SceneProxy.CastsDynamicShadow() && bCastShadows;
@@ -914,6 +916,13 @@ void FNiagaraRendererSprites::CreateMeshBatchForView(
 	MeshBatch.bCanApplyViewModeOverrides = true;
 	MeshBatch.bUseWireframeSelectionColoring = SceneProxy.IsSelected();
 	MeshBatch.SegmentIndex = 0;
+
+#if WITH_EDITORONLY_DATA
+	if (bIncludeInHitProxy == false)
+	{
+		MeshBatch.BatchHitProxyId = FHitProxyId::InvisibleHitProxyId;
+	}
+#endif
 
 	const bool bIsWireframe = View.Family->EngineShowFlags.Wireframe;
 	if (bIsWireframe)
@@ -1064,6 +1073,13 @@ void FNiagaraRendererSprites::GetDynamicMeshElements(const TArray<const FSceneVi
 				FMeshBatch& MeshBatch = Collector.AllocateMesh();
 				CreateMeshBatchForView(RHICmdList, ParticleSpriteRenderData, MeshBatch, *View, *SceneProxy, VertexFactory, NumInstances, GPUCountBufferOffset, ParticleSpriteRenderData.bNeedsCull);
 				Collector.AddMesh(ViewIndex, MeshBatch);
+
+			#if WITH_NIAGARA_RENDERER_READBACK
+				if (NiagaraRendererReadback::IsCapturing())
+				{
+					NiagaraRendererReadback::CaptureMeshBatch(View, SceneProxy, MeshBatch, NumInstances, NumIndicesPerInstance);
+				}
+			#endif //WITH_NIAGARA_RENDERER_READBACK
 			}
 		}
 	}

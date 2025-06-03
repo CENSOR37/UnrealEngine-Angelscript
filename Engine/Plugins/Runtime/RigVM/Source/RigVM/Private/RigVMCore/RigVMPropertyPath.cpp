@@ -69,8 +69,6 @@ FRigVMPropertyPath::FRigVMPropertyPath(const FProperty* InProperty, const FStrin
 		}
 		else if(const FMapProperty* MapProperty = CastField<FMapProperty>(Property))
 		{
-			check(MapProperty->KeyProp->IsA<FNameProperty>());
-			
 			Segment.Type = ERigVMPropertyPathSegmentType::MapValue;
 			const FProperty* ValueProperty = MapProperty->ValueProp;
 			Segment.Name = *PathSegment;
@@ -80,7 +78,8 @@ FRigVMPropertyPath::FRigVMPropertyPath(const FProperty* InProperty, const FStrin
 		}
 		else if(CastField<FSetProperty>(Property))
 		{
-			checkNoEntry();
+			Segments.Empty();
+			return;
 		}
 		else
 		{
@@ -139,18 +138,15 @@ const FProperty* FRigVMPropertyPath::GetTailProperty() const
 		{
 			const FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(LastSegment.Property);
 			return ArrayProperty->Inner;
-			break;
 		}
 		case ERigVMPropertyPathSegmentType::MapValue:
 		{
 			const FMapProperty* MapProperty = CastFieldChecked<FMapProperty>(LastSegment.Property);
 			return MapProperty->ValueProp;
-			break;
 		}
 		case ERigVMPropertyPathSegmentType::StructMember:
 		{
 			return LastSegment.Property;
-			break;
 		}
 		default:
 		{

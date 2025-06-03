@@ -5,6 +5,7 @@
 #include "Logging/LogMacros.h"
 #include "Templates/TypeHash.h"
 #include "UObject/ObjectSaveContext.h"
+#include "VerseVM/VVMClass.h"
 #include "VerseVM/VVMEngineEnvironment.h"
 #include "VerseVM/VVMExecutionContext.h"
 #include "VerseVM/VVMVerse.h"
@@ -13,6 +14,54 @@
 #if WITH_EDITOR
 #include "UObject/CookedMetaData.h"
 #endif
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#include "UObject/GarbageCollectionSchema.h"
+#endif
+
+UVerseStruct::UVerseStruct(
+	const FObjectInitializer& ObjectInitializer,
+	UScriptStruct* InSuperStruct,
+	ICppStructOps* InCppStructOps /*= nullptr*/,
+	EStructFlags InStructFlags /*= STRUCT_NoFlags*/,
+	SIZE_T ExplicitSize /*= 0*/,
+	SIZE_T ExplicitAlignment /*= 0*/)
+	: Super(
+		ObjectInitializer,
+		InSuperStruct,
+		InCppStructOps,
+		InStructFlags,
+		ExplicitSize,
+		ExplicitAlignment)
+{
+	// Mark this instance in such a way to prevent the loader from loading this UHT generated VNI object
+	SetFlags(RF_WasLoaded | RF_LoadCompleted);
+}
+
+UVerseStruct::UVerseStruct(const FObjectInitializer& ObjectInitializer)
+	: UScriptStruct(ObjectInitializer)
+{
+}
+
+void UVerseStruct::Serialize(FArchive& Ar)
+{
+	// If this is a UHT VNI objects, we want to track the cooking state and don't perform any serialization.
+	//
+	// In the long term, we want UHT generated VNI types excluded from cooked builds.
+	bool bIsNativeCooked = IsUHTNative() && Ar.IsCooking();
+	Ar << bIsNativeCooked;
+	if (!bIsNativeCooked)
+	{
+		Super::Serialize(Ar);
+	}
+	else
+	{
+		// This check is used to ensure that we aren't loading native classes from a cook.
+		// It has been verified that that it isn't triggering during a cook from a cooked UEFN
+		// build.  Leaving commented out just in case there are some unexpected edge cases.
+		// check(!Ar.IsLoading());
+	}
+}
 
 void UVerseStruct::Link(FArchive& Ar, bool bRelinkExistingProperties)
 {
@@ -29,7 +78,12 @@ void UVerseStruct::Link(FArchive& Ar, bool bRelinkExistingProperties)
 		{
 			Verse::IEngineEnvironment* Environment = Verse::VerseVM::GetEngineEnvironment();
 			ensure(Environment);
-			Environment->TryBindVniStruct(this);
+#if WITH_VERSE_BPVM
+			Environment->TryBindVniType(this);
+#endif
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+			Environment->TryBindVniType(&Class->GetPackage(), this);
+#endif
 		}
 	}
 }
@@ -119,6 +173,30 @@ void UVerseStruct::AddReferencedObjects(UObject* InThis, FReferenceCollector& Co
 {
 	Super::AddReferencedObjects(InThis, Collector);
 	UVerseStruct* This = static_cast<UVerseStruct*>(InThis);
-	Collector.AddReferencedVerseValue(This->EmergentType);
+	Collector.AddReferencedVerseValue(This->Shape);
+}
+
+void UVerseStruct::AssembleReferenceTokenStream(bool bForce /*= false*/)
+{
+	if (!ReferenceSchema.Get().IsEmpty() && !bForce)
+	{
+		return;
+	}
+
+	if (MinAlignment < sizeof(UObject*))
+	{
+		return;
+	}
+
+	UE::GC::FSchemaBuilder Schema(GetStructureSize());
+	UE::GC::FPropertyStack DebugPath;
+	FStructProperty DummyStructProperty(nullptr, NAME_None, RF_Public);
+	DummyStructProperty.Struct = this;
+	TArray<const FStructProperty*> EncounteredStructProps;
+	// By going through FStructProperty::EmitReferenceInfo, we get proper handling of native ARO (ICppStructOps::AddStructReferencedObjects)
+	DummyStructProperty.EmitReferenceInfo(Schema, 0, EncounteredStructProps, DebugPath);
+
+	UE::GC::FSchemaView View(Schema.Build(), UE::GC::EOrigin::Other);
+	ReferenceSchema.Set(View);
 }
 #endif

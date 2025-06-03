@@ -14,15 +14,17 @@
 #include "Tracks/IMovieSceneSectionsToKey.h"
 #include "MovieSceneControlRigParameterTrack.generated.h"
 
+#define UE_API CONTROLRIG_API
+
 struct FEndLoadPackageContext;
 struct FRigControlElement;
 
 USTRUCT()
-struct CONTROLRIG_API FControlRotationOrder
+struct FControlRotationOrder
 {
 	GENERATED_BODY()
 
-	FControlRotationOrder();
+	UE_API FControlRotationOrder();
 
 	/* Rotation Order*/
 	UPROPERTY()
@@ -48,6 +50,9 @@ class UMovieSceneControlRigParameterTrack
 	GENERATED_UCLASS_BODY()
 
 public:
+
+	CONTROLRIG_API static bool ShouldUseLegacyTemplate();
+
 	// UMovieSceneTrack interface
 	virtual FMovieSceneEvalTemplatePtr CreateTemplateForSection(const UMovieSceneSection& InSection) const override;
 	virtual bool SupportsType(TSubclassOf<UMovieSceneSection> SectionClass) const override;
@@ -60,6 +65,7 @@ public:
 	virtual bool IsEmpty() const override;
 	virtual const TArray<UMovieSceneSection*>& GetAllSections() const override;
 	virtual FName GetTrackName() const override { return TrackName; }
+
 	// UObject
 	virtual void PostLoad() override;
 	virtual void BeginDestroy() override;
@@ -97,7 +103,7 @@ public:
 	CONTROLRIG_API void RenameParameterName(const FName& OldParameterName, const FName& NewParameterName);
 
 public:
-	CONTROLRIG_API UControlRig* GetControlRig() const { return ControlRig; }
+	UControlRig* GetControlRig() const { return ControlRig; }
 
 	/**
 	* Find all sections at the current time.
@@ -159,11 +165,14 @@ public:
 	CONTROLRIG_API UMovieSceneSection* GetSectionToKey(const FName& InControlName) const;
 	CONTROLRIG_API void SetSectionToKey(UMovieSceneSection* InSection, const FName& inControlName);
 
-	CONTROLRIG_API void SetTrackName(FName InName) { TrackName = InName; }
+	void SetTrackName(FName InName) { TrackName = InName; }
 
 	UMovieSceneControlRigParameterSection::FSpaceChannelAddedEvent& SpaceChannelAdded() { return OnSpaceChannelAdded; }
 	IMovieSceneConstrainedSection::FConstraintChannelAddedEvent& ConstraintChannelAdded() { return OnConstraintChannelAdded; }
 
+	CONTROLRIG_API void UpdateAndApplyControlRigSettingsOverrides(const FInstancedPropertyBag& InNewOverrides);
+	CONTROLRIG_API void ApplyControlRigSettingsOverrides();
+	
 public:
 	CONTROLRIG_API TArray<FName> GetControlsWithDifferentRotationOrders() const;
 	CONTROLRIG_API void ResetControlsToSettingsRotationOrder(const TArray<FName>& Names,
@@ -187,8 +196,7 @@ private:
 
 	//we register this with sections.
 	void HandleOnSpaceAdded(UMovieSceneControlRigParameterSection* Section, const FName& InControlName, FMovieSceneControlRigSpaceChannel* Channel);
-	//we'll register this against all space channels
-	void HandleOnSpaceNoLongerUsed(FMovieSceneControlRigSpaceChannel* InChannel, const TArray<FRigElementKey>& InSpaces, FName InControlName);
+	
 	//then send this event out to the track editor.
 	UMovieSceneControlRigParameterSection::FSpaceChannelAddedEvent OnSpaceChannelAdded;
 
@@ -224,6 +232,11 @@ private:
 	UPROPERTY()
 	int32 PriorityOrder;
 
+	// Stores control rig public variable overrides, will switch to the same override system that rig module
+	// uses in the future
+	UPROPERTY()
+	FInstancedPropertyBag ControlRigSettingsOverrides;
+
 public:
 	static CONTROLRIG_API FColor AbsoluteRigTrackColor;
 	static CONTROLRIG_API FColor LayeredRigTrackColor;
@@ -236,7 +249,40 @@ private:
 	/** copy of the controlled control rig that we use in the game world so editor control rig doesn't conflict*/
 	UPROPERTY(transient)
 	TMap<TWeakObjectPtr<UWorld>,TObjectPtr<UControlRig>> GameWorldControlRigs;
+
+
+	friend struct FControlRigParameterTrackSectionToKeyRestore;
 };
 
+//override the section to key, section to key per control, temporarilly
+struct FControlRigParameterTrackSectionToKeyRestore
+{
+	FControlRigParameterTrackSectionToKeyRestore(UMovieSceneControlRigParameterTrack* InTrack, UMovieSceneSection* NewSectionToKey, TMap<FName, TWeakObjectPtr<UMovieSceneSection>>& NewSectionToKeyPerControl)
+		: Track(InTrack)
+	{
+		if (Track)
+		{
+			OldSectionToKey = Track->SectionToKey;
+			OldSectionToKeyPerControl = Track->SectionToKeyPerControl;
+			Track->SectionToKey = NewSectionToKey;
+			Track->SectionToKeyPerControl = NewSectionToKeyPerControl;
+		}
+	}
 
+	~FControlRigParameterTrackSectionToKeyRestore()
+	{
+		if (Track)
+		{
+			Track->SectionToKey = OldSectionToKey;
+			Track->SectionToKeyPerControl = OldSectionToKeyPerControl;
+		}
+	}
 
+	FControlRigParameterTrackSectionToKeyRestore() = delete;
+	
+	UMovieSceneControlRigParameterTrack* Track;
+	UMovieSceneSection* OldSectionToKey;
+	TMap<FName, TWeakObjectPtr<UMovieSceneSection>> OldSectionToKeyPerControl;
+};
+
+#undef UE_API

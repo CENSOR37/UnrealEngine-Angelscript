@@ -4,7 +4,7 @@
 
 #include "PCGContext.h"
 #include "Data/PCGSpatialData.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Helpers/PCGAsync.h"
 #include "Helpers/PCGHelpers.h"
 
@@ -33,8 +33,7 @@ bool FPCGSelectPointsElement::ExecuteInternal(FPCGContext* Context) const
 	const UPCGSelectPointsSettings* Settings = Context->GetInputSettings<UPCGSelectPointsSettings>();
 	check(Settings);
 
-	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputs();
-
+	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 
 	const float Ratio = Settings->Ratio;
@@ -74,21 +73,23 @@ bool FPCGSelectPointsElement::ExecuteInternal(FPCGContext* Context) const
 			continue;
 		}
 
-		const UPCGPointData* OriginalData = Cast<UPCGSpatialData>(Input.Data)->ToPointData(Context);
+		const UPCGBasePointData* OriginalData = Cast<UPCGSpatialData>(Input.Data)->ToBasePointData(Context);
 
 		if (!OriginalData)
 		{
 			PCGE_LOG(Error, GraphAndLog, LOCTEXT("NoPointDataInInput", "Unable to get point data from input"));
 			continue;
 		}
+				
+		const int OriginalPointCount = OriginalData->GetNumPoints();
 
-		const TArray<FPCGPoint>& Points = OriginalData->GetPoints();
-		const int OriginalPointCount = Points.Num();
-
-		UPCGPointData* SampledData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-		SampledData->InitializeFromData(OriginalData);
-		TArray<FPCGPoint>& SampledPoints = SampledData->GetMutablePoints();
-
+		UPCGBasePointData* SampledData = FPCGContext::NewPointData_AnyThread(Context);
+		
+		FPCGInitializeFromDataParams InitializeFromDataParams(OriginalData);
+		InitializeFromDataParams.bInheritSpatialData = false;
+		
+		SampledData->InitializeFromDataWithParams(InitializeFromDataParams);
+		
 		Output.Data = SampledData;
 
 		// TODO: randomize on the fractional number of points
@@ -108,34 +109,70 @@ bool FPCGSelectPointsElement::ExecuteInternal(FPCGContext* Context) const
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(FPCGSelectPointsElement::Execute::SelectPoints);
 
-			FPCGAsync::AsyncPointProcessing(Context, OriginalPointCount, SampledPoints, [&Points, Seed, Ratio, bKeepZeroDensityPoints](int32 Index, FPCGPoint& OutPoint)
+			auto InitializeFunc = [SampledData, OriginalData]()
 			{
-				const FPCGPoint& Point = Points[Index];
+				SampledData->SetNumPoints(OriginalData->GetNumPoints(), /*bInitializeValues=*/false);
+				SampledData->AllocateProperties(OriginalData->GetAllocatedProperties() | EPCGPointNativeProperties::Density);
+				SampledData->CopyUnallocatedPropertiesFrom(OriginalData);
+			};
 
-				// Apply a high-pass filter based on selected ratio
-				FRandomStream RandomSource(PCGHelpers::ComputeSeed(Seed, Point.Seed));
-				float Chance = RandomSource.FRand();
+			auto AsyncProcessRangeFunc = [SampledData, OriginalData, Seed, Ratio, bKeepZeroDensityPoints](int32 StartReadIndex, int32 StartWriteIndex, int32 Count)
+			{
+				int32 NumWritten = 0;
 
-				if (Chance < Ratio)
+				// @todo_pcg: could probably build a list of indices and then use CopyPoints instead of writing this boiler plate code
+				FPCGPointValueRanges SampledRanges(SampledData, /*bAllocate=*/false);
+				const FConstPCGPointValueRanges OriginalRanges(OriginalData);
+								
+				for (int32 ReadIndex = StartReadIndex; ReadIndex < StartReadIndex + Count; ++ReadIndex)
 				{
-					OutPoint = Point;
-					return true;
-				}
+					const int32 WriteIndex = StartWriteIndex + NumWritten;
+					const int32 OriginalSeed = OriginalRanges.SeedRange[ReadIndex];
+
+					// Apply a high-pass filter based on selected ratio
+					FRandomStream RandomSource(PCGHelpers::ComputeSeed(Seed, OriginalSeed));
+					float Chance = RandomSource.FRand();
+
+					if (Chance < Ratio)
+					{
+						SampledRanges.SetFromValueRanges(WriteIndex, OriginalRanges, ReadIndex);
+						SampledRanges.DensityRange[WriteIndex] = OriginalRanges.DensityRange[ReadIndex];
+						++NumWritten;
+					}
 #if WITH_EDITOR
-				else if (bKeepZeroDensityPoints)
-				{
-					OutPoint = Point;
-					OutPoint.Density = 0;
-					return true;
-				}
+					else if (bKeepZeroDensityPoints)
+					{
+						SampledRanges.SetFromValueRanges(WriteIndex, OriginalRanges, ReadIndex);
+						SampledRanges.DensityRange[WriteIndex] = 0.f;
+						++NumWritten;
+					}
 #endif
-				else
-				{
-					return false;
 				}
-			});
+							
+				return NumWritten;
+			};
 
-			PCGE_LOG(Verbose, LogOnly, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points from {1} source points"), SampledPoints.Num(), OriginalPointCount));
+			auto MoveDataRangeFunc = [SampledData](int32 RangeStartIndex, int32 MoveToIndex, int32 NumElements)
+			{
+				SampledData->MoveRange(RangeStartIndex, MoveToIndex, NumElements);
+			};
+
+			auto FinishedFunc = [SampledData](int32 NumWritten)
+			{
+				SampledData->SetNumPoints(NumWritten);
+			};
+
+			FPCGAsyncState* AsyncState = Context ? &Context->AsyncState : nullptr;
+			const bool bDone = FPCGAsync::AsyncProcessingRangeEx(
+				AsyncState,
+				OriginalPointCount,
+				InitializeFunc,
+				AsyncProcessRangeFunc,
+				MoveDataRangeFunc,
+				FinishedFunc,
+				/*bEnableTimeSlicing=*/false);
+
+			PCGE_LOG(Verbose, LogOnly, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points from {1} source points"), SampledData->GetNumPoints(), OriginalPointCount));
 		}
 	}
 

@@ -92,6 +92,8 @@ static D3D12_RESOURCE_STATES GetValidResourceStates(ED3D12QueueType CommandListT
 	return ~DisallowedDirectStates;
 }
 
+D3D12_RESOURCE_STATES FD3D12CommandContext::SkipFastClearEliminateState = D3D12_RESOURCE_STATES(0);
+
 FD3D12CommandContext::FD3D12CommandContext(FD3D12Device* InParent, ED3D12QueueType QueueType, bool InIsDefaultContext)
 	: FD3D12ContextCommon(InParent, QueueType, InIsDefaultContext)
 	, FD3D12CommandContextBase(InParent->GetParentAdapter(), InParent->GetGPUMask())
@@ -108,6 +110,7 @@ FD3D12CommandContext::FD3D12CommandContext(FD3D12Device* InParent, ED3D12QueueTy
 		FD3D12ConstantBuffer(InParent, ConstantsAllocator),
 	}
 {
+	SkipFastClearEliminateState = D3D12_RESOURCE_STATES(0);
 	StaticUniformBuffers.AddZeroed(FUniformBufferStaticSlotRegistry::Get().GetSlotCount());
 	ClearState();
 }
@@ -159,11 +162,14 @@ void FD3D12ContextCommon::BindDiagnosticBuffer(FD3D12RootSignature const* RootSi
 		if (DiagBuffer && UE::RHI::UseGPUCrashBreadcrumbs())
 		{
 			D3D12_GPU_VIRTUAL_ADDRESS Marker = DiagBuffer->GetGPUQueueMarkerIn();
-			WriteMarker(Marker, Breadcrumb->Name.ID, EMarkerType::In);
+			WriteMarker(Marker, Breadcrumb->ID, EMarkerType::In);
 		}
 
 	#if NV_AFTERMATH
 		UE::RHICore::Nvidia::Aftermath::D3D12::BeginBreadcrumb(AftermathHandle(), Breadcrumb);
+	#endif
+	#if INTEL_GPU_CRASH_DUMPS
+		UE::RHICore::Intel::GPUCrashDumps::D3D12::BeginBreadcrumb(GraphicsCommandList().Get(), Breadcrumb);
 	#endif
 	
 		const TCHAR* NameStr = nullptr;
@@ -172,7 +178,7 @@ void FD3D12ContextCommon::BindDiagnosticBuffer(FD3D12RootSignature const* RootSi
 		{
 			if (!NameStr)
 			{
-				NameStr = Breadcrumb->Name.GetTCHAR(Buffer);
+				NameStr = Breadcrumb->GetTCHAR(Buffer);
 			}
 			return NameStr;
 		};
@@ -263,12 +269,15 @@ void FD3D12ContextCommon::BindDiagnosticBuffer(FD3D12RootSignature const* RootSi
 	#if NV_AFTERMATH
 		UE::RHICore::Nvidia::Aftermath::D3D12::EndBreadcrumb(AftermathHandle(), Breadcrumb);
 	#endif
+	#if INTEL_GPU_CRASH_DUMPS
+		UE::RHICore::Intel::GPUCrashDumps::D3D12::EndBreadcrumb(GraphicsCommandList().Get(), Breadcrumb);
+	#endif
 
 		FD3D12DiagnosticBuffer* DiagBuffer = Device->GetQueue(QueueType).DiagnosticBuffer.Get();
 		if (DiagBuffer && UE::RHI::UseGPUCrashBreadcrumbs())
 		{
 			D3D12_GPU_VIRTUAL_ADDRESS Marker = DiagBuffer->GetGPUQueueMarkerOut();
-			WriteMarker(Marker, Breadcrumb->Name.ID, EMarkerType::Out);
+			WriteMarker(Marker, Breadcrumb->ID, EMarkerType::Out);
 		}
 	}
 #endif // WITH_RHI_BREADCRUMBS
@@ -285,7 +294,7 @@ FD3D12ContextCommon::FD3D12ContextCommon(FD3D12Device* Device, ED3D12QueueType Q
 
 void FD3D12ContextCommon::WaitSyncPoint(FD3D12SyncPoint* SyncPoint)
 {
-	if (IsOpen())
+	if (IsPendingCommands())
 	{
 		CloseCommandList();
 	}
@@ -295,7 +304,7 @@ void FD3D12ContextCommon::WaitSyncPoint(FD3D12SyncPoint* SyncPoint)
 
 void FD3D12ContextCommon::SignalSyncPoint(FD3D12SyncPoint* SyncPoint)
 {
-	if (IsOpen())
+	if (IsPendingCommands())
 	{
 		CloseCommandList();
 	}
@@ -305,7 +314,7 @@ void FD3D12ContextCommon::SignalSyncPoint(FD3D12SyncPoint* SyncPoint)
 
 void FD3D12ContextCommon::SignalManualFence(ID3D12Fence* Fence, uint64 Value)
 {
-	if (IsOpen())
+	if (IsPendingCommands())
 	{
 		CloseCommandList();
 	}
@@ -315,7 +324,7 @@ void FD3D12ContextCommon::SignalManualFence(ID3D12Fence* Fence, uint64 Value)
 
 void FD3D12ContextCommon::WaitManualFence(ID3D12Fence* Fence, uint64 Value)
 {
-	if (IsOpen())
+	if (IsPendingCommands())
 	{
 		CloseCommandList();
 	}
@@ -368,7 +377,7 @@ FD3D12QueryLocation FD3D12ContextCommon::InsertTimestamp(ED3D12Units Units, uint
 
 void FD3D12ContextCommon::SetReservedBufferCommitSize(FD3D12Buffer* Buffer, uint64 CommitSizeInBytes)
 {
-	if (IsOpen())
+	if (IsPendingCommands())
 	{
 		CloseCommandList();
 	}
@@ -376,6 +385,8 @@ void FD3D12ContextCommon::SetReservedBufferCommitSize(FD3D12Buffer* Buffer, uint
 	FD3D12CommitReservedResourceDesc CommitDesc;
 	CommitDesc.Resource = Buffer->GetResource();
 	CommitDesc.CommitSizeInBytes = CommitSizeInBytes;
+
+	checkf(CommitDesc.Resource, TEXT("FD3D12CommitReservedResourceDesc::Resource must be set"));
 
 	GetPayload(EPhase::UpdateReservedResources)->ReservedResourcesToCommit.Add(CommitDesc);
 }
@@ -409,15 +420,17 @@ void FD3D12CommandContext::OpenCommandList()
 
 void FD3D12ContextCommon::CloseCommandList()
 {
+	checkf(IsPendingCommands(), TEXT("The command list is empty."));
+	// Do this before we insert the final timestamp to ensure we're timing all the work on the command list.
+	// If the command list only has barrier work to do, this will open the command list for the first time
+	FlushResourceBarriers();
+
 	checkf(IsOpen(), TEXT("Command list is not open."));
 	checkf(Payloads.Num() && CurrentPhase == EPhase::Execute, TEXT("Expected the current payload to be in the execute phase."));
 	
 	checkf(ActiveQueries == 0, TEXT("All queries must be completed before the command list is closed."));
 
 	FD3D12Payload* Payload = GetPayload(EPhase::Execute);
-
-	// Do this before we insert the final timestamp to ensure we're timing all the work on the command list.
-	FlushResourceBarriers();
 
 	CommandList->Close();
 	CommandList = nullptr;
@@ -431,6 +444,12 @@ void FD3D12CommandContext::CloseCommandList()
 {
 	StateCache.GetDescriptorCache()->CloseCommandList();
 	FD3D12ContextCommon::CloseCommandList();
+
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	// Always call the Bindless Manager CloseCommandList, it will determine when it needs to do anything.
+	GetParentDevice()->GetBindlessDescriptorManager().CloseCommandList(*this);
+#endif
+
 	// Mark state as dirty now, because ApplyState may be called before OpenCommandList(), and it needs to know that the state has
 	// become invalid, so it can set it up again (which opens a new command list if necessary).
 	StateCache.DirtyStateForNewCommandList();
@@ -442,7 +461,7 @@ void FD3D12CommandContext::CloseCommandList()
 
 void FD3D12ContextCommon::Finalize(TArray<FD3D12Payload*>& OutPayloads)
 {
-	if (IsOpen())
+	if (IsPendingCommands())
 	{
 		CloseCommandList();
 	}
@@ -480,6 +499,11 @@ void FD3D12ContextCommon::Finalize(TArray<FD3D12Payload*>& OutPayloads)
 
 	// Move the list of payloads out of this context
 	OutPayloads.Append(MoveTemp(Payloads));
+}
+
+uint32 FD3D12CommandContext::GetFrameFenceCounter() const
+{
+	return GetParentDevice()->GetParentAdapter()->GetFrameFence().GetNextFenceToSignal();
 }
 
 void FD3D12CommandContext::Finalize(TArray<FD3D12Payload*>& OutPayloads)
@@ -574,7 +598,9 @@ FD3D12CopyScope::FD3D12CopyScope(FD3D12Device* Device, ED3D12SyncPointType SyncP
 
 FD3D12CopyScope::~FD3D12CopyScope()
 {
+#if DO_CHECK
 	checkf(bSyncPointRetrieved, TEXT("The copy sync point must be retrieved before the end of the scope."));
+#endif
 
 	Context.SignalSyncPoint(SyncPoint);
 
@@ -606,7 +632,7 @@ void FD3D12ContextCommon::FlushCommands(ED3D12FlushFlags FlushFlags)
 	// We should only be flushing the default context
 	check(IsDefaultContext());
 
-	if (IsOpen())
+	if (IsPendingCommands())
 	{
 		CloseCommandList();
 	}
@@ -785,7 +811,27 @@ void FD3D12DynamicRHI::RHICreateTransition(FRHITransition* Transition, const FRH
 	Data->CreateFlags = CreateInfo.Flags;
 
 	const bool bCrossPipeline = (CreateInfo.SrcPipelines != CreateInfo.DstPipelines) && (!EnumHasAnyFlags(Data->CreateFlags, ERHITransitionCreateFlags::NoFence));
-	if (bCrossPipeline)
+	const bool bAsyncToAllPipelines = ((CreateInfo.SrcPipelines == ERHIPipeline::AsyncCompute) && (CreateInfo.DstPipelines == ERHIPipeline::All));
+
+	Data->bCrossPipeline = bCrossPipeline;
+
+	// In DX12 we cannot perform resource barrier with graphics state on the AsyncCompute pipe
+	// This check is here to be able to force a crosspipe transition coming from AsyncCompute with graphics states to be split and processed in the both the Async and Graphics pipe
+	// This case can be removed when using EB on DX12 
+	if (bAsyncToAllPipelines)
+	{
+		for (const FRHITransitionInfo& TransitionInfo : CreateInfo.TransitionInfos)
+		{
+			if (EnumHasAnyFlags(TransitionInfo.AccessAfter, ERHIAccess::SRVGraphics))
+			{
+				Data->bAsyncToAllPipelines = true;
+				Data->bCrossPipeline = false;
+				break;
+			}
+		}
+	}
+
+	if ((Data->bCrossPipeline) || (Data->bAsyncToAllPipelines))
 	{
 		// Create one sync point per device, per source pipe
 		for (uint32 Index : FRHIGPUMask::All())
@@ -798,7 +844,6 @@ void FD3D12DynamicRHI::RHICreateTransition(FRHITransition* Transition, const FRH
 		}
 	}
 
-	Data->bCrossPipeline = bCrossPipeline;
 	Data->TransitionInfos = CreateInfo.TransitionInfos;
 	Data->AliasingInfos = CreateInfo.AliasingInfos;
 
@@ -938,9 +983,6 @@ void FD3D12CommandContextRedirector::RHITransferResources(TConstArrayView<FTrans
 				SrcResource = FD3D12DynamicRHI::ResourceCast(Param.Buffer.GetReference(), Param.SrcGPUIndex )->GetResource();
 				DstResource = FD3D12DynamicRHI::ResourceCast(Param.Buffer.GetReference(), Param.DestGPUIndex)->GetResource();
 			}
-
-			SrcContext->TransitionResource(SrcResource, D3D12_RESOURCE_STATE_TBD, D3D12_RESOURCE_STATE_COPY_SOURCE, 0);
-			DstContext->TransitionResource(DstResource, D3D12_RESOURCE_STATE_TBD, D3D12_RESOURCE_STATE_COPY_DEST  , 0);
 		}
 	}
 
@@ -1012,14 +1054,14 @@ void FD3D12CommandContextRedirector::RHITransferResources(TConstArrayView<FTrans
 				ensureMsgf(
 					Param.Min.X >= 0 && Param.Min.Y >= 0 && Param.Min.Z >= 0 &&
 					Param.Max.X >= 0 && Param.Max.Y >= 0 && Param.Max.Z >= 0,
-					TEXT("Invalid rect for texture transfer: %i, %i, %i, %i"), Param.Min.X, Param.Min.Y, Param.Min.Z, Param.Max.X, Param.Max.Y, Param.Max.Z);
+					TEXT("Invalid rect for texture transfer: %i, %i, %i, %i, %i, %i"), Param.Min.X, Param.Min.Y, Param.Min.Z, Param.Max.X, Param.Max.Y, Param.Max.Z);
 
 				D3D12_BOX Box = { (UINT)Param.Min.X, (UINT)Param.Min.Y, (UINT)Param.Min.Z, (UINT)Param.Max.X, (UINT)Param.Max.Y, (UINT)Param.Max.Z };
 
 				CD3DX12_TEXTURE_COPY_LOCATION SrcLocation(SrcTexture->GetResource()->GetResource(), 0);
 				CD3DX12_TEXTURE_COPY_LOCATION DstLocation(DstTexture->GetResource()->GetResource(), 0);
 
-				CopyContext->GraphicsCommandList()->CopyTextureRegion(&DstLocation, Box.left, Box.top, Box.front, &SrcLocation, &Box);
+				CopyContext->CopyTextureRegionChecked(&DstLocation, Box.left, Box.top, Box.front, DstTexture->GetFormat(), &SrcLocation, &Box, SrcTexture->GetFormat(), DstTexture->GetName());
 			}
 		}
 		else
@@ -1131,31 +1173,6 @@ void FD3D12CommandContextRedirector::RHICrossGPUTransfer(TConstArrayView<FTransf
 	if (Params.Num() == 0)
 		return;
 
-	for (const FTransferResourceParams& Param : Params)
-	{
-		FD3D12CommandContext* SrcContext = PhysicalContexts[Param.SrcGPUIndex];
-		check(SrcContext);
-
-		FD3D12Resource* SrcResource;
-
-		if (Param.Texture)
-		{
-			check(Param.Buffer == nullptr);
-
-			SrcResource = FD3D12CommandContext::RetrieveTexture(Param.Texture, Param.SrcGPUIndex )->GetResource();
-		}
-		else
-		{
-			check(Param.Buffer != nullptr);
-
-			SrcResource = FD3D12DynamicRHI::ResourceCast(Param.Buffer.GetReference(), Param.SrcGPUIndex )->GetResource();
-		}
-
-		// Destination GPU resources are transitioned in RHICrossGPUTransferSignal, potentially allowing them to be transitioned earlier
-		// in the timeline, reducing the likelihood of the source GPU needing to wait to start the transfer.
-		SrcContext->TransitionResource(SrcResource, D3D12_RESOURCE_STATE_TBD, D3D12_RESOURCE_STATE_COPY_SOURCE, 0);
-	}
-
 	// Wait on any pre-transfer fences first
 	for (FCrossGPUTransferFence* PreTransferSyncPoint : PreTransfer)
 	{
@@ -1191,14 +1208,14 @@ void FD3D12CommandContextRedirector::RHICrossGPUTransfer(TConstArrayView<FTransf
 				ensureMsgf(
 					Param.Min.X >= 0 && Param.Min.Y >= 0 && Param.Min.Z >= 0 &&
 					Param.Max.X >= 0 && Param.Max.Y >= 0 && Param.Max.Z >= 0,
-					TEXT("Invalid rect for texture transfer: %i, %i, %i, %i"), Param.Min.X, Param.Min.Y, Param.Min.Z, Param.Max.X, Param.Max.Y, Param.Max.Z);
+					TEXT("Invalid rect for texture transfer: %i, %i, %i, %i, %i, %i"), Param.Min.X, Param.Min.Y, Param.Min.Z, Param.Max.X, Param.Max.Y, Param.Max.Z);
 
 				D3D12_BOX Box = { (UINT)Param.Min.X, (UINT)Param.Min.Y, (UINT)Param.Min.Z, (UINT)Param.Max.X, (UINT)Param.Max.Y, (UINT)Param.Max.Z };
 
 				CD3DX12_TEXTURE_COPY_LOCATION SrcLocation(SrcTexture->GetResource()->GetResource(), 0);
 				CD3DX12_TEXTURE_COPY_LOCATION DstLocation(DstTexture->GetResource()->GetResource(), 0);
 
-				SrcContext->GraphicsCommandList()->CopyTextureRegion(&DstLocation, Box.left, Box.top, Box.front, &SrcLocation, &Box);
+				SrcContext->CopyTextureRegionChecked(&DstLocation, Box.left, Box.top, Box.front, DstTexture->GetFormat(), &SrcLocation, &Box, SrcTexture->GetFormat(), DstTexture->GetName());
 			}
 		}
 		else
@@ -1224,29 +1241,6 @@ void FD3D12CommandContextRedirector::RHICrossGPUTransfer(TConstArrayView<FTransf
 
 void FD3D12CommandContextRedirector::RHICrossGPUTransferSignal(TConstArrayView<FTransferResourceParams> Params, TConstArrayView<FCrossGPUTransferFence*> PreTransfer)
 {
-	for (const FTransferResourceParams& Param : Params)
-	{
-		FD3D12CommandContext* DstContext = PhysicalContexts[Param.DestGPUIndex];
-		check(DstContext);
-
-		FD3D12Resource* DstResource;
-
-		if (Param.Texture)
-		{
-			check(Param.Buffer == nullptr);
-
-			DstResource = FD3D12CommandContext::RetrieveTexture(Param.Texture, Param.DestGPUIndex)->GetResource();
-		}
-		else
-		{
-			check(Param.Buffer != nullptr);
-
-			DstResource = FD3D12DynamicRHI::ResourceCast(Param.Buffer.GetReference(), Param.DestGPUIndex)->GetResource();
-		}
-
-		DstContext->TransitionResource(DstResource, D3D12_RESOURCE_STATE_TBD, D3D12_RESOURCE_STATE_COPY_DEST, 0);
-	}
-
 	for (FCrossGPUTransferFence* TransferSyncPoint : PreTransfer)
 	{
 		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUOnly);

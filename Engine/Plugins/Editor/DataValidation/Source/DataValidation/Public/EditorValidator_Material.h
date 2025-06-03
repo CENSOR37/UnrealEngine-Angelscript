@@ -30,6 +30,7 @@ protected:
 private:
 	struct FShaderValidationPlatform
 	{
+		FName ShaderPlatformName;
 		EShaderPlatform ShaderPlatform;
 		ERHIFeatureLevel::Type FeatureLevel;
 		EMaterialQualityLevel::Type MaterialQualityLevel;
@@ -37,6 +38,7 @@ private:
 
 	TArray<FShaderValidationPlatform> ValidationPlatforms;
 
+	// Creates a duplicate asset in transient package, will return nullptr if nullptr is passed.
 	static UMaterial* DuplicateMaterial(UMaterial* OriginalMaterial);
 	static UMaterialInstance* DuplicateMaterialInstance(UMaterialInstance* OriginalMaterialInstance);
 };

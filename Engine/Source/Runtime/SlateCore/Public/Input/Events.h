@@ -166,6 +166,7 @@ public:
 		, UserIndex(0)
 		, InputDeviceId(INPUTDEVICEID_NONE)
 		, EventPath(nullptr)
+		, EventTimestamp(FPlatformTime::Cycles64())	/* Initalize the timestamp of event input event to the current CPU cycle */
 	{ }
 
 	/**
@@ -180,6 +181,7 @@ public:
 		, UserIndex(InUserIndex)
 		, InputDeviceId(FInputDeviceId::CreateFromInternalId(InUserIndex))
 		, EventPath(nullptr)
+		, EventTimestamp(FPlatformTime::Cycles64())	/* Initalize the timestamp of event input event to the current CPU cycle */
 	{ }
 
 	FInputEvent(const FModifierKeysState& InModifierKeys, const FInputDeviceId InDeviceId, const bool bInIsRepeat)
@@ -187,6 +189,7 @@ public:
 		, bIsRepeat(bInIsRepeat)
 		, InputDeviceId(InDeviceId)
 		, EventPath(nullptr)
+		, EventTimestamp(FPlatformTime::Cycles64())	/* Initalize the timestamp of event input event to the current CPU cycle */
 	{
 		// Set the User Index to the PlatformUser ID by default for backwards compatibility
 		UserIndex = GetPlatformUserId().GetInternalId();
@@ -195,7 +198,7 @@ public:
 	/**
 	 * Virtual destructor.
 	 */
-	virtual ~FInputEvent( ) { }
+	SLATECORE_API virtual ~FInputEvent();
 
 public:
 
@@ -347,6 +350,22 @@ public:
 		return IPlatformInputDeviceMapper::Get().GetUserForInputDevice(InputDeviceId);
 	}
 
+	/**
+	 * @return The CPU cycle timestamp of when this input event was created.  
+	 */
+	uint64 GetEventTimestamp() const
+	{
+		return EventTimestamp;
+	}
+
+	/**
+	 * @return The amount of time in milliseconds which have passes since this input event was constructed
+	 */
+	double GetMillisecondsSinceEvent() const
+	{
+		return FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - EventTimestamp);
+	}
+
 	/** The event path provides additional context for handling */
 	SLATECORE_API FGeometry FindGeometry(const TSharedRef<SWidget>& WidgetToFind) const;
 
@@ -387,6 +406,11 @@ protected:
 
 	// Events are sent along paths. See (GetEventPath).
 	const FWidgetPath* EventPath;
+
+	// The timestamp of when this input event was recorded. This is the
+	// cycle at which this event was recorded, populated by FPlatformTime::Cycles64()
+	// at the time of construction.
+	uint64 EventTimestamp;
 };
 
 template<>
@@ -411,13 +435,7 @@ public:
 	/**
 	 * UStruct Constructor.  Not meant for normal usage.
 	 */
-	FKeyEvent()
-		: FInputEvent(FModifierKeysState(), 0, false)
-		, Key()
-		, CharacterCode(0)
-		, KeyCode(0)
-	{
-	}
+	SLATECORE_API FKeyEvent();
 
 	/**
 	 * Constructor.  Events are immutable once constructed.
@@ -426,37 +444,24 @@ public:
 	 * @param  InModifierKeys  Modifier key state for this event
 	 * @param  bInIsRepeat  True if this key is an auto-repeated keystroke
 	 */
-	FKeyEvent(	const FKey InKey,
-				const FModifierKeysState& InModifierKeys, 
-				const uint32 InUserIndex,
-				const bool bInIsRepeat,
-				const uint32 InCharacterCode,
-				const uint32 InKeyCode
-	)
-		: FInputEvent(InModifierKeys, InUserIndex, bInIsRepeat)
-		, Key(InKey)
-		, CharacterCode(InCharacterCode)
-		, KeyCode(InKeyCode)
-	{ }
+	SLATECORE_API FKeyEvent(const FKey InKey,
+		const FModifierKeysState& InModifierKeys,
+		const uint32 InUserIndex,
+		const bool bInIsRepeat,
+		const uint32 InCharacterCode,
+		const uint32 InKeyCode
+	);
 	
-	FKeyEvent(const FKey InKey,
-			const FModifierKeysState& InModifierKeys, 
-			const FInputDeviceId InDeviceId,
-			const bool bInIsRepeat,
-			const uint32 InCharacterCode,
-			const uint32 InKeyCode,
-			const TOptional<int32> InOptionalSlateUserIndex = TOptional<int32>()
-	)
-		: FInputEvent(InModifierKeys, InDeviceId, bInIsRepeat)
-		, Key(InKey)
-		, CharacterCode(InCharacterCode)
-		, KeyCode(InKeyCode)
-	{
-		if (InOptionalSlateUserIndex.IsSet())
-		{
-			UserIndex = InOptionalSlateUserIndex.GetValue();
-		}
-	}
+	SLATECORE_API FKeyEvent(const FKey InKey,
+		const FModifierKeysState& InModifierKeys,
+		const FInputDeviceId InDeviceId,
+		const bool bInIsRepeat,
+		const uint32 InCharacterCode,
+		const uint32 InKeyCode,
+		const TOptional<int32> InOptionalSlateUserIndex = TOptional<int32>()
+	);
+
+	SLATECORE_API virtual ~FKeyEvent();
 
 	/**
 	 * Returns the name of the key for this event
@@ -565,6 +570,8 @@ public:
 		, AnalogValue(InAnalogValue)
 	{ }
 
+	SLATECORE_API virtual ~FAnalogInputEvent();
+
 	/**
 	 * Returns the analog value between 0 and 1.
 	 * 0 being not pressed at all, 1 being fully pressed.
@@ -618,6 +625,8 @@ public:
 		: FInputEvent(InModifierKeys, InDeviceId, bInIsRepeat)
 		, Character(InCharacter)
 	{ }
+
+	SLATECORE_API virtual ~FCharacterEvent();
 
 	/**
 	 * Returns the character for this event
@@ -926,7 +935,7 @@ public:
 		, PointerIndex(0)
 		, TouchpadIndex(0)
 		, Force(1.0f)
-		, bIsTouchEvent(false)
+		, bIsTouchEvent(InGestureType != EGestureEvent::None)
 		, GestureType(InGestureType)
 		, WheelOrGestureDelta(InGestureDelta)
 		, bIsDirectionInvertedFromDevice(bInIsDirectionInvertedFromDevice)
@@ -944,7 +953,9 @@ public:
 		ScreenSpacePosition = InScreenSpacePosition;
 		LastScreenSpacePosition = InLastScreenSpacePosition;
 	}
-	
+
+	SLATECORE_API virtual ~FPointerEvent();
+
 public:
 
 	/** Returns The position of the cursor in screen space */
@@ -964,9 +975,6 @@ public:
 	
 	/** How much did the mouse wheel turn since the last mouse event */
 	float GetWheelDelta() const { return UE_REAL_TO_FLOAT(WheelOrGestureDelta.Y); }
-
-	/** Returns the index of the user that caused the event */
-	int32 GetUserIndex() const { return UserIndex; }
 
 	/** Returns the unique identifier of the pointer (e.g., finger index) */
 	uint32 GetPointerIndex() const { return PointerIndex; }
@@ -1092,9 +1100,6 @@ public:
 	{ }
 
 public:
-
-	/** Returns the index of the user that caused the event */
-	uint32 GetUserIndex() const { return UserIndex; }
 
 	/** Returns the current tilt of the device/controller */
 	const FVector& GetTilt() const { return Tilt; }

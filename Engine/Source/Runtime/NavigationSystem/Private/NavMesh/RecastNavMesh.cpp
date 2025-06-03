@@ -24,7 +24,7 @@
 #include "Math/Color.h"
 #include "NavigationDataHandler.h"
 #include "BaseGeneratedNavLinksProxy.h"
-#include "Misc/TransactionallySafeScopeLock.h"
+#include "Misc/ScopeLock.h"
 
 #if WITH_EDITOR
 #include "EditorSupportDelegates.h"
@@ -175,6 +175,17 @@ FNavMeshTileData::FNavData::~FNavData()
 #endif // WITH_RECAST
 }
 
+bool FRecastNavMeshTileGenerationDebug::IsWithinTileCoordinates(const int32 TileX, const int32 TileY) const
+{
+	if (bUseMaxTileCoordinate)
+	{
+		return FMath::IsWithinInclusive(TileX, TileCoordinate.X, MaxTileCoordinate.X)
+			&& FMath::IsWithinInclusive(TileY, TileCoordinate.Y, MaxTileCoordinate.Y);
+	}
+
+	return TileX == TileCoordinate.X && TileY == TileCoordinate.Y;
+}
+
 // Temporary test to narrow a crash.
 void FNavMeshTileData::FNavData::TestPtr() const
 {
@@ -289,7 +300,7 @@ ARecastNavMesh::~ARecastNavMesh()
 }
 
 #if WITH_EDITOR
-bool ARecastNavMesh::CanEditChange(const FProperty* InPropery) const
+bool ARecastNavMesh::CanEditChange(const FProperty* InProperty) const
 {
 	return false;
 }
@@ -428,6 +439,7 @@ FRecastNavMeshTileGenerationDebug::FRecastNavMeshTileGenerationDebug()
 {
 	bEnabled = false;
 	TileCoordinate = FIntVector::ZeroValue;
+	MaxTileCoordinate = FIntVector::ZeroValue;
 	bGenerateDebugTileOnly = false;
 	bCollisionGeometry = false;
 	HeightFieldRenderMode = EHeightFieldRenderMode::Solid;
@@ -446,6 +458,7 @@ FRecastNavMeshTileGenerationDebug::FRecastNavMeshTileGenerationDebug()
 	bTileCacheContours = false;
 	bTileCachePolyMesh = false;
 	bTileCacheDetailMesh = false;
+	bUseMaxTileCoordinate = false;
 	LinkGenerationDebugFlags = 0;
 	LinkGenerationSelectedEdge = -1;
 }
@@ -497,6 +510,7 @@ ARecastNavMesh::ARecastNavMesh(const FObjectInitializer& ObjectInitializer)
 	MaxSimultaneousTileGenerationJobsCount = 1024;
 	bDoFullyAsyncNavDataGathering = false;
 	TileNumberHardLimit = 1 << 20;
+	ExpectedMaxLayersPerTile = 12;
 
 #if RECAST_ASYNC_REBUILDING
 	BatchQueryCounter = 0;
@@ -2205,6 +2219,18 @@ bool ARecastNavMesh::FindEdges(const NavNodeRef CenterNodeRef, const FVector Cen
 	return false;
 }
 
+void ARecastNavMesh::GetTilePolyEdgesForFilter(FNavTileRef TileRef, FSharedConstNavQueryFilter Filter, TArray<FNavigationWallEdge>& OutEdges) const
+{
+	const dtNavMesh* const DetourNavMesh = GetRecastMesh();
+	if (DetourNavMesh)
+	{
+		if (const dtMeshTile* const Tile = DetourNavMesh->getTileByRef(static_cast<dtTileRef>(TileRef)))
+		{
+			RecastNavMeshImpl->GetTilePolyEdgesForFilter(*Tile, GetRightFilterRef(Filter), OutEdges);
+		}
+	}
+}
+
 bool ARecastNavMesh::GetEdgesInTile(FNavTileRef TileRef, TArray<FNavigationWallEdge>& OutEdges) const
 {
 	if (HasValidNavmesh())
@@ -2766,6 +2792,86 @@ void ARecastNavMesh::OnNavMeshTilesUpdated(const TArray<FNavTileRef>& ChangedTil
 	InvalidateAffectedPaths(ChangedTiles);
 }
 
+#if WITH_NAVMESH_SEGMENT_LINKS
+void ARecastNavMesh::CreateSegmentLinkConnections(TSet<FNavTileRef>& TilesPendingSegmentLinks)
+{
+	if(!RecastNavMeshImpl || !RecastNavMeshImpl->DetourNavMesh)
+	{
+		return;
+	}
+	
+	TSet<FNavTileRef> ProcessedTiles;
+	ProcessedTiles.Reserve(TilesPendingSegmentLinks.Num());
+
+	// Segment link connections are created after all the navmesh tiles have been generated.
+	// This means care needs to be taken to ensure links don't get created twice. For example,
+	// linking together TileA and TileB but also TileB and TileA in the opposite order.
+	// Therefore, sort the list of tiles needing link connections.
+	// Tiles can only link to other tiles with a greater TileIndex to ensure the segment link connections are not duplicated.
+	TArray<FNavTileRef> TilesPendingSegmentLinksArray = TilesPendingSegmentLinks.Array();
+
+	auto TileSorter = [this](const FNavTileRef A, const FNavTileRef B)
+	{
+		const dtMeshTile* TileA = RecastNavMeshImpl->DetourNavMesh->getTileByRef(static_cast<dtTileRef>(A));
+		const dtMeshTile* TileB = RecastNavMeshImpl->DetourNavMesh->getTileByRef(static_cast<dtTileRef>(B));
+		return	TileA && TileA->header &&
+				TileB && TileB->header &&
+				(TileA->header->x < TileB->header->x ||
+				TileA->header->y < TileB->header->y ||
+				TileA->header->layer < TileB->header->layer);	
+	};
+	TilesPendingSegmentLinksArray.Sort(TileSorter);
+
+	for (FNavTileRef TileRef : TilesPendingSegmentLinksArray)
+	{
+		if (ProcessedTiles.Contains(TileRef))
+		{
+			continue;
+		}
+
+		// We need to know what tiles were skipped due to those tiles having a lower index than the tile
+		// being processed. These tiles may need to be processed if they were not in the original list
+		// of tiles pending segment links.
+		// 
+		// All 8 tile neighbors could potentially have a lower tile index than the source tile and will be skipped.
+		// The skipped neighbors array is pre-allocated for use with the Detour library.
+		constexpr uint32 MaxNeighborsToBeSkipped = 8;
+		const uint32 MaxSkippedNeighborTiles = MaxNeighborsToBeSkipped * ExpectedMaxLayersPerTile;
+
+		TArray<dtTileRef> SkippedNeighborTiles;
+		SkippedNeighborTiles.AddUninitialized(MaxSkippedNeighborTiles);
+
+		// Process the tile and store the neighbor tiles that were skipped. They will need to be processed if they haven't been already.
+		uint32 NumSkippedNeighborTiles = 0;
+		UE_LOG(LogSegmentLink, Log, TEXT("1) %hs and store skipped tiles"), __FUNCTION__);
+		RecastNavMeshImpl->ProcessSegmentLinksForTile(TileRef, MaxSkippedNeighborTiles, SkippedNeighborTiles.GetData(), NumSkippedNeighborTiles);
+		ProcessedTiles.Add(TileRef);
+
+		if (NumSkippedNeighborTiles > MaxSkippedNeighborTiles)
+		{
+			UE_LOG(LogNavigation, Warning, TEXT("The number of neighbor tiles skipped (%d) while connecting segment links exceeds the max allowed (%d). Consider increasing ExpectedMaxLayersPerTile in the NavMesh settings."), NumSkippedNeighborTiles, MaxSkippedNeighborTiles);
+
+			NumSkippedNeighborTiles = MaxSkippedNeighborTiles;
+		}
+
+		// Process skipped tiles if they have not been already to get full link coverage.
+		for (uint32 Index = 0; Index < NumSkippedNeighborTiles; ++Index)
+		{
+			const FNavTileRef NeighborTileRef = FNavTileRef(SkippedNeighborTiles[Index]);
+			if (!ProcessedTiles.Contains(NeighborTileRef))
+			{
+				// No need to worry about skipped neighbors here. This tile was not in the original update
+				// list and only needs to be processed to connect the links in the previously processed tile.
+				UE_LOG(LogSegmentLink, Log, TEXT("2) %hs process skipped tileRef %llu"), __FUNCTION__, uint64(NeighborTileRef));
+				RecastNavMeshImpl->ProcessSegmentLinksForTile(NeighborTileRef);
+
+				ProcessedTiles.Add(NeighborTileRef);
+			}
+		}
+	}
+}
+#endif // WITH_NAVMESH_SEGMENT_LINKS
+
 void ARecastNavMesh::InvalidateAffectedPaths(const TArray<FNavTileRef>& ChangedTiles)
 {
 	const int32 PathsCount = ActivePaths.Num();
@@ -2787,7 +2893,7 @@ void ARecastNavMesh::InvalidateAffectedPaths(const TArray<FNavTileRef>& ChangedT
 	// before starting async queries task but protecting ActivePaths will make
 	// the system safer in case of future timing changes.
 	{
-		FTransactionallySafeScopeLock PathLock(&ActivePathsLock);
+		UE::TScopeLock PathLock(ActivePathsLock);
 
 		for (int32 PathIndex = PathsCount - 1; PathIndex >= 0; --PathIndex)
 		{

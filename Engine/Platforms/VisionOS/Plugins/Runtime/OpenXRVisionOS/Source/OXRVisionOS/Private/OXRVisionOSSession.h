@@ -122,7 +122,7 @@ public:
 
 	void OnBeginRendering_GameThread();
 
-	void OnBeginRendering_RenderThread();
+	void OnBeginRendering_RenderThread_PreDeviceLocationUpdate();
 
 	void OnBeginFrame_RHIThread(FRHICommandListImmediate* InRHICommandList);
 
@@ -215,6 +215,7 @@ private:
 	TArray<TSharedPtr<FOXRVisionOSSpace, ESPMode::ThreadSafe>> Spaces;
 	FQuat GripPoseAdjustment;
 	FQuat AimPoseAdjustment;
+	FQuat GripSurfacePoseAdjustment;
 
 	FPlatformMemory::FPlatformVirtualMemoryBlock m_reprojectionData;
 	FPlatformMemory::FPlatformVirtualMemoryBlock m_displayData;

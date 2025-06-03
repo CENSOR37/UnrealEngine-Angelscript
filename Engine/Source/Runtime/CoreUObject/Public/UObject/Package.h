@@ -9,6 +9,7 @@
 #include "CoreMinimal.h"
 #include "Delegates/Delegate.h"
 #include "HAL/PlatformMath.h"
+#include "IO/IoHash.h"
 #include "IO/PackageId.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/DateTime.h"
@@ -28,8 +29,16 @@
 #include "UObject/ObjectVersion.h"
 #include "UObject/UObjectGlobals.h"
 
+#if WITH_METADATA
+#include "UObject/MetaData.h"
+#endif
+
 #if WITH_EDITORONLY_DATA
 #include "IO/IoHash.h"
+#endif
+
+#if WITH_EDITOR
+#include "Cooker/BuildResultDependenciesMap.h"
 #endif
 
 class Error;
@@ -46,7 +55,7 @@ class FSavePackageContext;
 class FString;
 class ITargetPlatform;
 class UFunction;
-class UMetaData;
+class UDEPRECATED_MetaData;
 struct FAssetData;
 struct FMD5Hash;
 struct FPackageSaveInfo;
@@ -69,8 +78,7 @@ enum class ESavePackageResult
 	Canceled,
 	/** [When cooking] Package was not saved because it contained editor-only data */
 	ContainsEditorOnlyData,
-	/** [When cooking] Package was not saved because it was referenced by editor-only properties */
-	ReferencedOnlyByEditorOnlyData,
+	ReferencedOnlyByEditorOnlyData UE_DEPRECATED(5.6, "The cooker now uses SkipOnlyEditorOnly to detect ReferencedOnlyByEditorOnlyData instead of detecting it during SavePackage"),
 	/** [When cooking] Package was not saved because it contains assets that were converted into native code */
 	ReplaceCompletely,
 	/** [When cooking] Package was saved, but we should generate a stub so that other converted packages can interface with it*/
@@ -88,6 +96,31 @@ enum class ESavePackageResult
 	Timeout,
 };
 
+inline bool IsSuccessful(ESavePackageResult Result)
+{
+	return
+		Result == ESavePackageResult::Success ||
+		Result == ESavePackageResult::GenerateStub ||
+		Result == ESavePackageResult::ReplaceCompletely;
+}
+
+namespace UE::SavePackageUtilities
+{
+
+/**
+ * A dependency in a runtime cook package from the load phase (create or serialize) of one object to the load phase of
+ * another object.
+ * Experimental, may be changed without deprecation.
+ */
+struct FPreloadDependency
+{
+	UObject* SourceObject;
+	UObject* TargetObject;
+	bool bSourceIsSerialize;
+	bool bTargetIsSerialize;
+};
+
+}
 /**
 * Struct returned from save package, contains the enum as well as extra data about what was written
 */
@@ -105,16 +138,33 @@ struct FSavePackageResultStruct
 	/** Serialized package flags */
 	uint32 SerializedPackageFlags;
 
-	/** Linker for linker comparison after save. */
+	UE_DEPRECATED(5.6, "Returning the LinkerSave for comparison is no longer used. Contact Epic if you need this functionality.")
 	TPimplPtr<FLinkerSave> LinkerSave;
 
 	TArray<FAssetData> SavedAssets;
 
 	TArray<FName> ImportPackages;
 	TArray<FName> SoftPackageReferences;
+	TArray<FName> UntrackedSoftPackageReferences;
 
 #if WITH_EDITOR
+	UE_DEPRECATED(5.6, "Use BuildResultDependencies instead..")
 	TArray<UE::Cook::FCookDependency> CookDependencies;
+	UE::Cook::FBuildResultDependenciesMap BuildResultDependencies;
+
+	/** Only populated during cook saves. */
+	TArray<UObject*> Imports;
+	/** Only populated during cook saves. */
+	TArray<UObject*> Exports;
+	/**
+	 * Only populated during cook saves. The list of object dependencies from exports in this package to
+	 * other objects, either imports or exports, and also specifying which stage of the source object and which stage
+	 * of the target object have the dependency. These dependencies are also recorded in the save package and are used
+	 * for runtime loading of cooked packages. This output variable allows the cooker to run validation on that graph
+	 * of dependencies.
+	 * Experimental, may be changed without deprecation.
+	 */
+	UE_INTERNAL TArray<UE::SavePackageUtilities::FPreloadDependency> PreloadDependencies;
 #endif
 
 	/** Constructors, it will implicitly construct from the result enum */
@@ -122,7 +172,10 @@ struct FSavePackageResultStruct
 	COREUOBJECT_API FSavePackageResultStruct(ESavePackageResult InResult);
 	COREUOBJECT_API FSavePackageResultStruct(ESavePackageResult InResult, int64 InTotalFileSize);
 	COREUOBJECT_API FSavePackageResultStruct(ESavePackageResult InResult, int64 InTotalFileSize,
-		uint32 InSerializedPackageFlags, TPimplPtr<FLinkerSave> Linker = nullptr);
+		uint32 InSerializedPackageFlags);
+	UE_DEPRECATED(5.6, "Returning the LinkerSave for comparison is no longer used. Contact Epic if you need this functionality.")
+	COREUOBJECT_API FSavePackageResultStruct(ESavePackageResult InResult, int64 InTotalFileSize,
+		uint32 InSerializedPackageFlags, TPimplPtr<FLinkerSave> Linker);
 	COREUOBJECT_API FSavePackageResultStruct(FSavePackageResultStruct&& Other);
 	COREUOBJECT_API FSavePackageResultStruct& operator=(FSavePackageResultStruct&& Other);
 	COREUOBJECT_API ~FSavePackageResultStruct();
@@ -140,11 +193,16 @@ struct FSavePackageResultStruct
 	/** Returns whether the package save was successful */
 	bool IsSuccessful() const
 	{
-		return
-			Result == ESavePackageResult::Success ||
-			Result == ESavePackageResult::GenerateStub ||
-			Result == ESavePackageResult::ReplaceCompletely;
+		return ::IsSuccessful(Result);
 	}
+};
+
+/** Controls how package is externally referenced by other plugins and mount points */
+enum class EAssetAccessSpecifier : uint8
+{
+	Private,
+	Public,
+	EpicInternal,
 };
 
 /**
@@ -159,6 +217,8 @@ class UPackage : public UObject
 		: Super(Helper)
 	{
 	};
+
+	friend UDEPRECATED_MetaData;
 
 public:
 
@@ -234,11 +294,12 @@ private:
 	*/
 	std::atomic<bool> bLoadedByEditorPropertiesOnly{ false };
 
-	/** Set to true after serialization and postload and before returning from LoadPackage or calling load completion delegate, for loaded packages.			
-	*   Note: This flag is manipulated on different threads, do not mix with other bitfields above as they might get corrupted.
-	*/
+	/** This flag is manipulated on different threads, do not mix with other bitfields above as they might get corrupted. */
 	std::atomic<bool> bHasBeenEndLoaded{ false };
 public:
+	/** This flag becomes true for loaded packages after serialization and postload and before returning from LoadPackage or calling load completion delegate.
+	  *  For newly created packages in editor, it becomes true once the package is saved. 
+	*/
 	bool GetHasBeenEndLoaded() const
 	{
 		return bHasBeenEndLoaded.load(std::memory_order_acquire) != 0;
@@ -257,11 +318,7 @@ private:
 	/** Chunk IDs for the streaming install chunks this package will be placed in.  Empty for no chunk. Used during cooking. */
 	TArray<int32> ChunkIDs;
 
-#if !UE_STRIP_DEPRECATED_PROPERTIES
-	/** GUID of package if it was loaded from disk. Changes at every save. */
-	UE_DEPRECATED(5.4, "Use GetSavedHash/SetSavedHash instead.")
-	FGuid Guid;
-#endif
+	FIoHash SavedHash;
 #endif // WITH_EDITORONLY_DATA
 
 	/** Package Flags */
@@ -308,8 +365,12 @@ private:
 	TUniquePtr<FAdditionalInfo> AdditionalInfo;
 
 #if WITH_METADATA
-	// MetaData for the editor, or NULL in the game
-	class UMetaData* MetaData;
+	// MetaData for the editor
+	FMetaData MetaData;
+
+	// Deprecated UMetaData member when loading older packages
+	UE_DEPRECATED(5.6, "UMetaData was replaced by FMetaData, this member is only used for migrating t he existing data, do not use.")
+	UDEPRECATED_MetaData* DeprecatedMetaData = nullptr;
 #endif // WITH_METADATA
 
 #if WITH_EDITORONLY_DATA
@@ -333,7 +394,8 @@ public:
 	// UPackage static class isn't excluded
 	virtual bool NeedsLoadForClient() const override { return true; }
 	virtual bool NeedsLoadForServer() const override { return true; }
-	virtual bool IsPostLoadThreadSafe() const override;
+	COREUOBJECT_API virtual bool IsPostLoadThreadSafe() const override;
+	COREUOBJECT_API virtual bool Rename(const TCHAR* NewName = nullptr, UObject* NewOuter = nullptr, ERenameFlags Flags = REN_None) override;
 
 #if WITH_EDITORONLY_DATA
 	UE_DEPRECATED(5.5, "No longer used; skiponlyeditoronly is used instead and tracks editoronly references via savepackage results.")
@@ -454,13 +516,6 @@ private:
 			AdditionalInfo = MakeUnique<FAdditionalInfo>();
 			AdditionalInfo->FileSize = MoveTemp(InFileSize);
 		}
-	}
-
-	void SetMetaData(UMetaData* InMetaData)
-	{
-#if WITH_METADATA
-		MetaData = InMetaData;
-#endif // WITH_METADATA
 	}
 
 public:
@@ -635,10 +690,6 @@ public:
 	{
 		return bCanBeImported;
 	}
-	/**
-	* Tags the Package's metadata
-	*/
-	COREUOBJECT_API virtual void TagSubobjects(EObjectFlags NewFlags) override;
 
 	/**
 	* Called to indicate that this package contains a ULevel or UWorld object.
@@ -682,6 +733,21 @@ public:
 	{
 		return HasAnyPackageFlags(PKG_RequiresLocalizationGather);
 	}
+
+	/**
+	* Call this to indicate that this package should load uncooked when possible (ie hybrid cooked editor).
+	* It requires an FArchive param to validate that we only set this flag on cooked packages. Eventually,
+	* this flag shouldn't be needed anymore, but we don't want to save this flag in source/checked in packages, 
+	* in case the particular PKG flag bit is reused, as that could confuse whatever code uses that bit in the future
+	*/
+	void ThisShouldLoadUncooked(const FArchive& Ar)
+	{
+		if (Ar.IsSaving() && Ar.IsCooking())
+		{
+			SetPackageFlags(PKG_LoadUncooked);
+		}
+	}
+
 
 	/**
 	* Sets all package flags to the specified values.
@@ -748,28 +814,67 @@ public:
 	}
 
 	/**
-	* @return true if the package is marked as ExternallyReferenceable
+	* @return true if the package is marked as ExternallyReferenceable by all plugins and mount points
 	*/
 	FORCEINLINE bool IsExternallyReferenceable() const
 	{
-		return (PackageFlagsPrivate & PKG_NotExternallyReferenceable) == 0;
+		return GetAssetAccessSpecifier() == EAssetAccessSpecifier::Public;
 	}
 
 	/**
-	* Sets whether or not the package is ExternallyReferenceable
+	* Sets whether or not the package is ExternallyReferenceable by all plugins and mount points
 	* 
-	* @param bValue Sets the package to be ExternallyReferenceable if true or NotExternallyReferenceable if false
+	* @param bValue Sets the package to be ExternallyReferenceable if true
 	*/
 	FORCEINLINE void SetIsExternallyReferenceable(bool bValue)
 	{
-		if (bValue)
+		SetAssetAccessSpecifier(bValue ? EAssetAccessSpecifier::Public : EAssetAccessSpecifier::Private);
+	}
+
+	/** Gets how package can be referenced from other plugins and mount points */
+	FORCEINLINE EAssetAccessSpecifier GetAssetAccessSpecifier() const
+	{
+		if (PackageFlagsPrivate & PKG_NotExternallyReferenceable)
 		{
-			ClearPackageFlags(PKG_NotExternallyReferenceable);
+			return EAssetAccessSpecifier::Private;
 		}
-		else
+		else if (PackageFlagsPrivate & PKG_AccessSpecifierEpicInternal)
+		{
+			return EAssetAccessSpecifier::EpicInternal;
+		}
+
+		return EAssetAccessSpecifier::Public;
+	}
+
+	/**
+	* Sets how the package can be referenced from other plugins and mount points
+	* 
+	* @param InAccessSpecifier	How package can be referenced
+	* @return true if changed
+	*/
+	FORCEINLINE bool SetAssetAccessSpecifier(const EAssetAccessSpecifier InAccessSpecifier)
+	{
+		if (GetAssetAccessSpecifier() == InAccessSpecifier)
+		{
+			return false;
+		}
+
+#if WITH_EDITOR
+		Modify();
+#endif
+
+		ClearPackageFlags(PKG_NotExternallyReferenceable | PKG_AccessSpecifierEpicInternal);
+
+		if (EAssetAccessSpecifier::Private == InAccessSpecifier)
 		{
 			SetPackageFlags(PKG_NotExternallyReferenceable);
 		}
+		else if (EAssetAccessSpecifier::EpicInternal == InAccessSpecifier)
+		{
+			SetPackageFlags(PKG_AccessSpecifierEpicInternal);
+		}
+
+		return true;
 	}
 
 #if WITH_EDITORONLY_DATA
@@ -811,7 +916,7 @@ public:
 	}
 
 	/** Hash of the package's .uasset/.umap file when it was last saved by the editor. */
-	COREUOBJECT_API FIoHash GetSavedHash();
+	COREUOBJECT_API FIoHash GetSavedHash() const;
 	COREUOBJECT_API void SetSavedHash(const FIoHash& InSavedHash);
 #endif
 
@@ -847,38 +952,6 @@ public:
 			AdditionalInfo->WorldTileInfo = MoveTemp(InWorldTileInfo);
 		}
 	}
-
-#if WITH_EDITORONLY_DATA
-	UE_DEPRECATED(5.4, "Use GetSavedHash/SetSavedHash instead.")
-	FORCEINLINE FGuid GetGuid() const
-	{
-#if !UE_STRIP_DEPRECATED_PROPERTIES
-		return Guid;
-#else
-		return FGuid();
-#endif
-	
-	}
-	/** makes our a new fresh Guid */
-	UE_DEPRECATED(5.4, "Use GetSavedHash/SetSavedHash instead.")
-	FORCEINLINE FGuid MakeNewGuid()
-	{
-#if !UE_STRIP_DEPRECATED_PROPERTIES
-		Guid = FGuid::NewGuid();
-		return Guid;
-#else
-		return FGuid();
-#endif
-	}
-	/** sets a specific Guid */
-	UE_DEPRECATED(5.4, "Use GetSavedHash/SetSavedHash instead.")
-	FORCEINLINE void SetGuid(FGuid NewGuid)
-	{
-#if !UE_STRIP_DEPRECATED_PROPERTIES
-		Guid = NewGuid;
-#endif
-	}
-#endif // WITH_EDITORONLY_DATA
 
 	/** returns our FileSize */
 	FORCEINLINE int64 GetFileSize() const
@@ -938,27 +1011,16 @@ public:
 	////////////////////////////////////////////////////////
 	// MetaData 
 
-	/** 
-	 * Return if the package currently has an assigned metadata object
-	 * @returns true if there's an assigned metadata
-	 */
-	bool HasMetaData() const
-	{
 #if WITH_METADATA
-		return MetaData != nullptr;
-#else
-		return false;
-#endif // WITH_METADATA
-	}
-
 	/**
 	* Gets (after possibly creating) a metadata object for this package
 	*
-	* @param	bAllowLoadObject				Can load an object to find it's UMetaData if not currently loaded.
+	* @param	bAllowLoadObject				Can load an object to find it's FMetaData if not currently loaded.
 	*
-	* @return A valid UMetaData pointer for all objects in this package
+	* @return A valid FMetaData pointer for all objects in this package
 	*/
-	COREUOBJECT_API class UMetaData* GetMetaData();
+	COREUOBJECT_API FMetaData& GetMetaData();
+#endif
 
 	/**
 	* Save one specific object (along with any objects it references contained within the same Outer) into an Unreal package.
@@ -995,13 +1057,6 @@ public:
 	COREUOBJECT_API static bool SavePackage(UPackage* InOuter, UObject* InAsset, const TCHAR* Filename,
 		const FSavePackageArgs& SaveArgs);
 
-	UE_DEPRECATED(5.0, "Pack the arguments into FSavePackageArgs and call the function overload that takes FSavePackageArgs. Note that Conform is no longer implemented.")
-	COREUOBJECT_API static bool SavePackage(UPackage* InOuter, UObject* Base, EObjectFlags TopLevelFlags,
-		const TCHAR* Filename, FOutputDevice* Error = GError, FLinkerNull* Conform = nullptr,
-		bool bForceByteSwapping = false, bool bWarnOfLongFilename = true, uint32 SaveFlags = SAVE_None,
-		const ITargetPlatform* TargetPlatform = nullptr, const FDateTime& FinalTimeStamp = FDateTime::MinValue(),
-		bool bSlowTask = true);
-
 	/** Wait for any SAVE_Async file writes to complete **/
 	COREUOBJECT_API static void WaitForAsyncFileWrites();
 
@@ -1018,7 +1073,6 @@ public:
 	COREUOBJECT_API static bool IsEmptyPackage(UPackage* Package, const UObject* LastReferencer = NULL);
 
 private:
-	friend void DeclareIntrinsicUPackageMembers();
 	static FSavePackageResultStruct Save2(UPackage* InPackage, UObject* InAsset, const TCHAR* InFilename, const FSavePackageArgs& SaveArgs);
 };
 PRAGMA_ENABLE_DEPRECATION_WARNINGS

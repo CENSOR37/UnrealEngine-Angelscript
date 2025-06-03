@@ -4,14 +4,25 @@
 
 #include "ChaosVDCommands.h"
 #include "ChaosVDEditorMode.h"
+#include "ChaosVDEngine.h"
 #include "ChaosVDPlaybackController.h"
 #include "ChaosVDPlaybackViewportClient.h"
 #include "ChaosVDScene.h"
+#include "ChaosVDSceneParticle.h"
 #include "EditorModeManager.h"
+#include "EditorViewportCommands.h"
 #include "SChaosVDGameFramesPlaybackControls.h"
+#include "Actors/ChaosVDSolverInfoActor.h"
+#include "ChaosVisualDebugger/ChaosVDDataWrapperUtils.h"
+#include "Elements/Actor/ActorElementData.h"
+#include "Widgets/SChaosVDMainTab.h"
 #include "Framework/Application/SlateApplication.h"
+#include "TEDS/ChaosVDSelectionInterface.h"
+#include "TEDS/ChaosVDStructTypedElementData.h"
 #include "Widgets/SChaosVDTimelineWidget.h"
 #include "Widgets/SChaosVDViewportToolbar.h"
+#include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Layout/SSeparator.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "ChaosVisualDebugger"
@@ -61,6 +72,30 @@ void SChaosVDPlaybackViewport::Construct(const FArguments& InArgs, TWeakPtr<FCha
 	check(PlaybackViewportClient.IsValid());
 
 	PlaybackViewportClient->SetScene(InScene);
+
+	TAttribute<EVisibility> KeyShortcutVisibilityAttribute;
+	KeyShortcutVisibilityAttribute.BindLambda([WeakThis = AsWeak()]()
+	{
+		if (TSharedPtr<SChaosVDPlaybackViewport> PlaybackViewportWidget = StaticCastSharedPtr<SChaosVDPlaybackViewport>(WeakThis.Pin()))
+		{
+			return PlaybackViewportWidget->GetTrackSelectorKeyVisibility();
+		}
+
+		return EVisibility::Collapsed;
+	});
+
+	TAttribute<ECheckBoxState> GameTrackIsActiveAttribute;
+	GameTrackIsActiveAttribute.BindLambda([WeakThis = AsWeak(), WeakPlaybackController = InPlaybackController]()
+	{
+		TSharedPtr<SChaosVDPlaybackViewport> PlaybackViewportWidget = StaticCastSharedPtr<SChaosVDPlaybackViewport>(WeakThis.Pin());
+		TSharedPtr<FChaosVDPlaybackController> PlaybackController = StaticCastSharedPtr<FChaosVDPlaybackController>(WeakPlaybackController.Pin());
+		if (!PlaybackViewportWidget || !PlaybackController)
+		{
+			return ECheckBoxState::Undetermined;
+		}
+		
+		return PlaybackController->GetActiveTrackInfo()->TrackType == EChaosVDTrackType::Game ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+	});
 	
 	if (UChaosVDEditorMode* CVDEdMode = Cast<UChaosVDEditorMode>(EditorModeTools->GetActiveScriptableMode(UChaosVDEditorMode::EM_ChaosVisualDebugger)))
 	{
@@ -89,11 +124,50 @@ void SChaosVDPlaybackViewport::Construct(const FArguments& InArgs, TWeakPtr<FCha
 			SNew(SVerticalBox)
 			+SVerticalBox::Slot()
 			.AutoHeight()
+			.HAlign(HAlign_Center)
 			.Padding(0.0f, 0.0f, 0.0f, 2.0f)
 			[
-				SNew(STextBlock)
-				.Justification(ETextJustify::Center)
-				.Text(LOCTEXT("PlaybackViewportWidgetGameFramesLabel", "Game Frames" ))
+				SNew(SHorizontalBox)
+				+SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(2.0f, 0.0f, 8.0f, 0.0f)
+				[
+					SNew(SCheckBox)
+					.IsEnabled(false)
+					.Style(FAppStyle::Get(), "Menu.RadioButton")
+					.IsChecked(GameTrackIsActiveAttribute)
+				]
+				+SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(0.f, 0.f, 0.f, 0.f)
+				[
+					SNew(STextBlock)
+					.Justification(ETextJustify::Center)
+					.Text(LOCTEXT("PlaybackViewportWidgetGameFramesLabel", "Game Frames" ))
+				]
+				+SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(2.0f, 0.0f, 2.0f, 0.0f)
+				[
+					SNew(SSeparator)
+					.Visibility(KeyShortcutVisibilityAttribute)
+					.Orientation(Orient_Vertical)
+					.Thickness(1.f)
+				]
+				+SHorizontalBox::Slot()
+				.HAlign(HAlign_Right)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(0.f, 0.f, 0.f, 0.f)
+				[
+					SNew(STextBlock)
+					.Visibility(KeyShortcutVisibilityAttribute)
+					.Text(FText::AsCultureInvariant(TEXT("CTRL + 0")))
+				]
 			]
 			+SVerticalBox::Slot()
 			[
@@ -117,9 +191,107 @@ TSharedPtr<FExtender> SChaosVDPlaybackViewport::GetExtenders() const
 	return Extender;
 }
 
+void SChaosVDPlaybackViewport::BindGlobalUICommands()
+{
+	const FChaosVDCommands& Commands = FChaosVDCommands::Get();
+
+	TSharedPtr<SChaosVDMainTab> CVDToolkitHost = StaticCastSharedPtr<SChaosVDMainTab>(EditorModeTools->GetToolkitHost());
+	TSharedPtr<FUICommandList> GlobalUICommandsList = CVDToolkitHost ? CVDToolkitHost->GetGlobalUICommandList() : nullptr;
+
+	if (!GlobalUICommandsList)
+	{
+		return;
+	}
+
+	FUIAction PlayPausePlaybackAction;
+	PlayPausePlaybackAction.ExecuteAction.BindSPLambda(SharedThis(this), [WeakThis = AsWeak()]()
+	{
+		if (TSharedPtr<SChaosVDPlaybackViewport> PlaybackViewportWidget = StaticCastSharedPtr<SChaosVDPlaybackViewport>(WeakThis.Pin()))
+		{
+			if (TSharedPtr<FChaosVDPlaybackController> PlaybackControllerPtr = PlaybackViewportWidget->PlaybackController.Pin())
+			{
+				if (PlaybackControllerPtr->GetActiveTrackInfo()->bIsPlaying)
+				{
+					PlaybackViewportWidget->HandleFramePlaybackControlInput(EChaosVDPlaybackButtonsID::Pause);
+				}
+				else
+				{
+					PlaybackViewportWidget->HandleFramePlaybackControlInput(EChaosVDPlaybackButtonsID::Play);
+				}
+			}
+		}
+	});
+
+	GlobalUICommandsList->MapAction(Commands.PlayPauseTrack, PlayPausePlaybackAction);
+
+	FUIAction StopPlaybackAction;
+	StopPlaybackAction.ExecuteAction.BindSP(SharedThis(this), &SChaosVDPlaybackViewport::HandleFramePlaybackControlInput, EChaosVDPlaybackButtonsID::Stop);
+	GlobalUICommandsList->MapAction(Commands.StopTrack, StopPlaybackAction);
+
+	FUIAction NextFramePlaybackAction;
+	NextFramePlaybackAction.ExecuteAction.BindSP(SharedThis(this), &SChaosVDPlaybackViewport::HandleFramePlaybackControlInput, EChaosVDPlaybackButtonsID::Prev);
+	GlobalUICommandsList->MapAction(Commands.PrevFrame, NextFramePlaybackAction);
+
+	FUIAction PrevFramePlaybackAction;
+	PrevFramePlaybackAction.ExecuteAction.BindSP(SharedThis(this), &SChaosVDPlaybackViewport::HandleFramePlaybackControlInput, EChaosVDPlaybackButtonsID::Next);
+	GlobalUICommandsList->MapAction(Commands.NextFrame, PrevFramePlaybackAction);
+
+	FUIAction NexStagePlaybackAction;
+	NexStagePlaybackAction.ExecuteAction.BindSP(SharedThis(this), &SChaosVDPlaybackViewport::HandleFrameStagePlaybackControlInput, EChaosVDPlaybackButtonsID::Prev);
+	GlobalUICommandsList->MapAction(Commands.PrevStage, NexStagePlaybackAction);
+
+	FUIAction PrevStagePlaybackAction;
+	PrevStagePlaybackAction.ExecuteAction.BindSP(SharedThis(this), &SChaosVDPlaybackViewport::HandleFrameStagePlaybackControlInput, EChaosVDPlaybackButtonsID::Next);
+	GlobalUICommandsList->MapAction(Commands.NextStage, PrevStagePlaybackAction);
+
+	FUIAction DeselectAllAction;
+	DeselectAllAction.ExecuteAction.BindSP(SharedThis(this), &SChaosVDPlaybackViewport::DeselectAll);
+	GlobalUICommandsList->MapAction(Commands.DeselectAll, DeselectAllAction);
+
+	FUIAction HideSelectedAction;
+	HideSelectedAction.ExecuteAction.BindSP(SharedThis(this), &SChaosVDPlaybackViewport::HideSelected);
+	GlobalUICommandsList->MapAction(Commands.HideSelected, HideSelectedAction);
+
+	FUIAction ShowAllAction;
+	ShowAllAction.ExecuteAction.BindSP(SharedThis(this), &SChaosVDPlaybackViewport::ShowAll);
+	GlobalUICommandsList->MapAction(Commands.ShowAll, ShowAllAction);
+}
+
+void SChaosVDPlaybackViewport::UnBindEditorViewportUnsupportedCommands()
+{
+	const FEditorViewportCommands& DefaultViewportCommands = FEditorViewportCommands::Get();
+
+	if (!CommandList)
+	{
+		return;
+	}
+
+	CommandList->UnmapAction(DefaultViewportCommands.ToggleRealTime);
+	CommandList->UnmapAction(DefaultViewportCommands.ToggleStats);
+	CommandList->UnmapAction(DefaultViewportCommands.ToggleFPS);
+	CommandList->UnmapAction(DefaultViewportCommands.ScreenCaptureForProjectThumbnail);
+	CommandList->UnmapAction(DefaultViewportCommands.RelativeCoordinateSystem_World);
+	CommandList->UnmapAction(DefaultViewportCommands.RelativeCoordinateSystem_Local);
+	CommandList->UnmapAction(DefaultViewportCommands.CycleTransformGizmoCoordSystem);
+	CommandList->UnmapAction(DefaultViewportCommands.ToggleInGameExposure);
+	CommandList->UnmapAction(DefaultViewportCommands.ToggleAutoExposure);
+	CommandList->UnmapAction(DefaultViewportCommands.ToggleInViewportContextMenu);
+	CommandList->UnmapAction(DefaultViewportCommands.ToggleOverrideViewportScreenPercentage);
+	CommandList->UnmapAction(DefaultViewportCommands.OpenEditorPerformanceProjectSettings);
+	CommandList->UnmapAction(DefaultViewportCommands.OpenEditorPerformanceEditorPreferences);
+	CommandList->UnmapAction(DefaultViewportCommands.DetailLightingMode);
+	CommandList->UnmapAction(DefaultViewportCommands.LightingOnlyMode);
+	CommandList->UnmapAction(DefaultViewportCommands.LightComplexityMode);
+	CommandList->UnmapAction(DefaultViewportCommands.ShaderComplexityMode);
+	CommandList->UnmapAction(DefaultViewportCommands.QuadOverdrawMode);
+	CommandList->UnmapAction(DefaultViewportCommands.LightmapDensityMode);
+}
+
 void SChaosVDPlaybackViewport::BindCommands()
 {
 	SEditorViewport::BindCommands();
+
+	UnBindEditorViewportUnsupportedCommands();
 
 	const FChaosVDCommands& Commands = FChaosVDCommands::Get();
 
@@ -153,6 +325,8 @@ void SChaosVDPlaybackViewport::BindCommands()
 		});
 		CommandList->MapAction(Commands.AllowTranslucentSelection, ToggleTranslucentGeometrySelectionAction);
 	}
+
+	BindGlobalUICommands();
 }
 
 EVisibility SChaosVDPlaybackViewport::GetTransformToolbarVisibility() const
@@ -198,7 +372,7 @@ void SChaosVDPlaybackViewport::SetCurrentTargetFrameRateOverride(int32 NewTarget
 {
 	if (TSharedPtr<FChaosVDPlaybackController> PlaybackControllerPtr = PlaybackController.Pin())
 	{
-		PlaybackControllerPtr->SetFrameRateOverride(NewTarget);
+		PlaybackControllerPtr->SetFrameRateOverride(static_cast<float>(NewTarget));
 	}
 }
 
@@ -210,6 +384,67 @@ void SChaosVDPlaybackViewport::ExecuteExternalViewportInvalidateRequest()
 void SChaosVDPlaybackViewport::OnFocusViewportToSelection()
 {
 	PlaybackViewportClient->FocusOnSelectedObject();
+}
+
+FReply SChaosVDPlaybackViewport::OnDragOver(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	TSharedPtr<SChaosVDMainTab> AsCVDToolkitHost = StaticCastSharedPtr<SChaosVDMainTab>(EditorModeTools->GetToolkitHost());
+	if (!AsCVDToolkitHost)
+	{
+		return SEditorViewport::OnDragOver(MyGeometry, DragDropEvent);
+	}
+	
+	TSharedPtr<FDragDropOperation> Operation = DragDropEvent.GetOperation();
+	if (const bool bValidOperation = Operation.IsValid() && Operation->IsOfType<FExternalDragOperation>())
+	{
+		const TSharedPtr<FExternalDragOperation> AsExternalDragOperation = StaticCastSharedPtr<FExternalDragOperation>(Operation);
+		if (AsExternalDragOperation->HasFiles())
+		{
+			for (const FString& DraggedFile : AsExternalDragOperation->GetFiles())
+			{
+				if (!AsCVDToolkitHost->IsSupportedFile(DraggedFile))
+				{
+					return SEditorViewport::OnDragOver(MyGeometry, DragDropEvent);
+				}
+			}
+
+			return FReply::Handled();
+		}
+	}
+
+	return SEditorViewport::OnDragOver(MyGeometry, DragDropEvent);
+}
+
+FReply SChaosVDPlaybackViewport::OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	TSharedPtr<SChaosVDMainTab> AsCVDToolkitHost = StaticCastSharedPtr<SChaosVDMainTab>(EditorModeTools->GetToolkitHost());
+	if (!AsCVDToolkitHost)
+	{
+		return SEditorViewport::OnDrop(MyGeometry, DragDropEvent);
+	}
+
+	TSharedPtr<FDragDropOperation> Operation = DragDropEvent.GetOperation();
+	if (const bool bValidOperation = Operation.IsValid() && Operation->IsOfType<FExternalDragOperation>())
+	{
+		const TSharedPtr<FExternalDragOperation> AsExternalDragOperation = StaticCastSharedPtr<FExternalDragOperation>(Operation);
+		if (AsExternalDragOperation->HasFiles())
+		{
+			AsCVDToolkitHost->LoadCVDFiles(AsExternalDragOperation->GetFiles(), EChaosVDLoadRecordedDataMode::SingleSource);
+			return FReply::Handled();
+		}
+	}
+
+	return SEditorViewport::OnDrop(MyGeometry, DragDropEvent);
+}
+
+EVisibility SChaosVDPlaybackViewport::GetTrackSelectorKeyVisibility() const
+{
+	if (TSharedPtr<SChaosVDMainTab> CVDToolkitHost = StaticCastSharedPtr<SChaosVDMainTab>(EditorModeTools->GetToolkitHost()))
+	{
+		return CVDToolkitHost->ShouldShowTracksKeyShortcuts() ? EVisibility::Visible : EVisibility::Collapsed;
+	}
+
+	return EVisibility::Collapsed;
 }
 
 TSharedRef<FEditorViewportClient> SChaosVDPlaybackViewport::MakeEditorViewportClient()
@@ -264,6 +499,94 @@ void SChaosVDPlaybackViewport::HandlePlaybackControllerDataUpdated(TWeakPtr<FCha
 void SChaosVDPlaybackViewport::HandlePostSelectionChange(const UTypedElementSelectionSet* ChangesSelectionSet)
 {
 	PlaybackViewportClient->bNeedsRedraw = true;
+}
+
+void SChaosVDPlaybackViewport::HandleFramePlaybackControlInput(EChaosVDPlaybackButtonsID ButtonID)
+{
+	if (const TSharedPtr<FChaosVDPlaybackController> PlaybackControllerPtr = PlaybackController.Pin())
+	{
+		PlaybackControllerPtr->HandleFramePlaybackControlInput(ButtonID, PlaybackControllerPtr->GetActiveTrackInfo(), GetInstigatorID());
+	}
+}
+
+void SChaosVDPlaybackViewport::HandleFrameStagePlaybackControlInput(EChaosVDPlaybackButtonsID ButtonID)
+{
+	if (const TSharedPtr<FChaosVDPlaybackController> PlaybackControllerPtr = PlaybackController.Pin())
+	{
+		if (PlaybackControllerPtr->GetActiveTrackInfo()->TrackType == EChaosVDTrackType::Solver)
+		{
+			PlaybackControllerPtr->HandleFrameStagePlaybackControlInput(ButtonID, PlaybackControllerPtr->GetActiveTrackInfo(), GetInstigatorID());
+		}	
+	}
+}
+
+void SChaosVDPlaybackViewport::DeselectAll() const
+{
+	const TSharedPtr<FChaosVDPlaybackController> PlaybackControllerPtr = PlaybackController.Pin();
+	const TSharedPtr<FChaosVDScene> ScenePtr = PlaybackControllerPtr ? PlaybackControllerPtr->GetControllerScene().Pin() : nullptr;
+	if (!ScenePtr)
+	{
+		return;
+	}
+
+	if (UTypedElementSelectionSet* SelectionSet = ScenePtr->GetElementSelectionSet())
+	{
+		SelectionSet->ClearSelection(FTypedElementSelectionOptions());
+	}
+	
+	if (const TSharedPtr<FChaosVDSolverDataSelection> SolverDataSelection = ScenePtr->GetSolverDataSelectionObject().Pin())
+	{
+		SolverDataSelection->SelectData(nullptr);
+	}
+}
+
+void SChaosVDPlaybackViewport::HideSelected() const
+{
+	if (UTypedElementSelectionSet* SelectionSet = EditorModeTools->GetEditorSelectionSet())
+	{
+		//TODO: Update this if we add multi selection support
+		constexpr int32 MaxElements = 1;
+		TArray<FTypedElementHandle, TInlineAllocator<MaxElements>> TypedElementHandles;
+		SelectionSet->GetSelectedElementHandles(TypedElementHandles, UChaosVDSelectionInterface::StaticClass());
+
+		if (TypedElementHandles.Num() > 0)
+		{
+			FTypedElementHandle& SelectionHandle = TypedElementHandles[0];
+			using namespace Chaos::VD::TypedElementDataUtil;
+			if (FChaosVDSceneParticle* Particle = GetStructDataFromTypedElementHandle<FChaosVDSceneParticle>(SelectionHandle))
+			{
+				Particle->HideImmediate(EChaosVDHideParticleFlags::HiddenBySceneOutliner);
+			}
+			else if (AChaosVDSolverInfoActor* SolverInfoActor = Cast<AChaosVDSolverInfoActor>(ActorElementDataUtil::GetActorFromHandle(SelectionHandle)))
+			{
+				SolverInfoActor->SetIsTemporarilyHiddenInEditor(true);
+			}
+		}
+	}
+}
+
+void SChaosVDPlaybackViewport::ShowAll() const
+{
+	const TSharedPtr<FChaosVDPlaybackController> PlaybackControllerPtr = PlaybackController.Pin();
+	const TSharedPtr<FChaosVDScene> ScenePtr = PlaybackControllerPtr ? PlaybackControllerPtr->GetControllerScene().Pin() : nullptr;
+	if (!ScenePtr)
+	{
+		return;
+	}
+
+	const FChaosVDSolverInfoByIDMap& SolverInfoActorsByID = ScenePtr->GetSolverInfoActorsMap();
+	for (const TPair<int32, AChaosVDSolverInfoActor*>& SolverInfoWithID : SolverInfoActorsByID)
+	{
+		if (SolverInfoWithID.Value)
+		{
+			// Note : Depending on the scene, this will be slow. If that is the case, we should expose the Batch Visibility update for particles
+			// in a way other systems can use it.
+			// Currently, we process the data changes and apply them to the mesh components at the end of the frame, and de-duplicate any operations
+			// that nullify themselves and the final visibility state doesn't actually change, therefore the perf hit of doing this is mostly mitigated
+			SolverInfoWithID.Value->SetIsTemporarilyHiddenInEditor(true);
+			SolverInfoWithID.Value->SetIsTemporarilyHiddenInEditor(false);
+		}
+	}
 }
 
 void SChaosVDPlaybackViewport::OnPlaybackSceneUpdated()

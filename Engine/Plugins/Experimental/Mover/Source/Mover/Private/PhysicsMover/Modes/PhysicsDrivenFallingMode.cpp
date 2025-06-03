@@ -16,6 +16,8 @@
 #include "Misc/DataValidation.h"
 #endif // WITH_EDITOR
 
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Character.h"
 #include "MoveLibrary/MovementUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsDrivenFallingMode)
@@ -39,18 +41,46 @@ void UPhysicsDrivenFallingMode::UpdateConstraintSettings(Chaos::FCharacterGround
 EDataValidationResult UPhysicsDrivenFallingMode::IsDataValid(FDataValidationContext& Context) const
 {
 	EDataValidationResult Result = Super::IsDataValid(Context);
-	const UClass* BackendClass = GetMoverComponent()->BackendClass;
-	if (BackendClass && !BackendClass->IsChildOf<UMoverNetworkPhysicsLiaisonComponent>())
-	{
-		Context.AddError(LOCTEXT("PhysicsMovementModeHasValidPhysicsLiaison", "Physics movement modes need to have a backend class that supports physics (UMoverNetworkPhysicsLiaisonComponent)."));
-		Result = EDataValidationResult::Invalid;
-	}
-		
+	PhysicsMovementModeUtils::ValidateBackendClass(GetMoverComponent(), Context, Result);
 	return Result;
 }
 #endif // WITH_EDITOR
 
-void UPhysicsDrivenFallingMode::OnSimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
+void UPhysicsDrivenFallingMode::SetTargetHeightOverride(float InTargetHeight)
+{
+	TargetHeightOverride = InTargetHeight;
+	TargetHeight = InTargetHeight;
+}
+
+void UPhysicsDrivenFallingMode::ClearTargetHeightOverride()
+{
+	TargetHeightOverride.Reset();
+	 
+	if (const ACharacter* CharacterOwner = GetTypedOuter<ACharacter>())
+	{
+		TargetHeight = -CharacterOwner->GetMesh()->GetRelativeLocation().Z;
+	}
+	else
+	{
+		TargetHeight = GetDefault<UPhysicsDrivenFallingMode>(GetClass())->TargetHeight;
+	}
+}
+
+void UPhysicsDrivenFallingMode::OnRegistered(const FName ModeName)
+{
+	Super::OnRegistered(ModeName);
+
+	if (TargetHeightOverride.IsSet())
+	{
+		TargetHeight = TargetHeightOverride.GetValue();
+	}
+	else if (const ACharacter* CharacterOwner = GetTypedOuter<ACharacter>())
+	{
+		TargetHeight = -CharacterOwner->GetMesh()->GetRelativeLocation().Z;
+	}
+}
+
+void UPhysicsDrivenFallingMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
 	const FMoverTickStartData& StartState = Params.StartState;
 	USceneComponent* UpdatedComponent = Params.MovingComps.UpdatedComponent.Get();
@@ -84,13 +114,7 @@ void UPhysicsDrivenFallingMode::OnSimulationTick(const FSimulationTickParams& Pa
 	FFloorCheckResult FloorResult;
 	FWaterCheckResult WaterResult;
 
-	float PawnHalfHeight;
-	float PawnRadius;
-	UpdatedPrimitive->CalcBoundingCylinder(PawnRadius, PawnHalfHeight);
-
 	const float QueryDistance = 1.1f * FMath::Max(TargetHeight, TargetHeight - UpDir.Dot(ProposedMove.LinearVelocity) * DeltaSeconds);
-	const float ShrinkRadius = 1.0f; // TODO - Make this a user setting
-	const float QueryRadius = FMath::Max(PawnRadius - ShrinkRadius, 0.0f);
 
 	UPhysicsMovementUtils::FloorSweep_Internal(StartingSyncState->GetLocation_WorldSpace(), StartingSyncState->GetVelocity_WorldSpace() * DeltaSeconds,
 		UpdatedPrimitive, UpDir, QueryRadius, QueryDistance, CommonLegacySettings->MaxWalkSlopeCosine, TargetHeight, FloorResult, WaterResult);
@@ -98,7 +122,8 @@ void UPhysicsDrivenFallingMode::OnSimulationTick(const FSimulationTickParams& Pa
 	SimBlackboard->Set(CommonBlackboard::LastFloorResult, FloorResult);
 	SimBlackboard->Set(CommonBlackboard::LastWaterResult, WaterResult);
 
-	const bool bIsMovingUp = CharacterInputs->bIsJumpJustPressed || (UpDir.Dot(ProposedMove.LinearVelocity) > 0.0f);
+	const bool bJumping = CharacterInputs && CharacterInputs->bIsJumpPressed;
+	const bool bIsMovingUp = bJumping || (UpDir.Dot(ProposedMove.LinearVelocity) > 0.0f);
 	const float ProjectedImmersionDepth = WaterResult.WaterSplineData.ImmersionDepth - (UpDir.Dot(ProposedMove.LinearVelocity) * DeltaSeconds);
 	const bool bStartSwimming = ProjectedImmersionDepth > CommonLegacySettings->SwimmingStartImmersionDepth;
 
@@ -124,22 +149,23 @@ void UPhysicsDrivenFallingMode::OnSimulationTick(const FSimulationTickParams& Pa
 		TargetVel -= (CurPhysVolume->GetGravityZ() * FVector::UpVector * DeltaSeconds);
 	}
 
-	FVector TargetPos = StartingSyncState->GetLocation_WorldSpace() + TargetVel * DeltaSeconds;
-
 	constexpr float FloorDistanceTolerance = 2.0f;
+	const float FloorDistanceWithFloorNormal = FloorResult.HitResult.ImpactNormal.Dot(StartingSyncState->GetLocation_WorldSpace() - FloorResult.HitResult.ImpactPoint);
 	const FVector ProjectedGroundVelocity = UPhysicsMovementUtils::ComputeIntegratedGroundVelocityFromHitResult(StartingSyncState->GetLocation_WorldSpace(), FloorResult.HitResult, DeltaSeconds);
-	const float ProjectedRelativeVerticalVelocity = UpDir.Dot(ProposedMove.LinearVelocity - ProjectedGroundVelocity);
-	const float ProjectedFloorDistance = FloorResult.FloorDist + ProjectedRelativeVerticalVelocity * DeltaSeconds;
+	const float ProjectedRelativeVerticalVelocity = FloorResult.HitResult.ImpactNormal.Dot(ProposedMove.LinearVelocity - ProjectedGroundVelocity);
+	const float ProjectedFloorDistance = FloorDistanceWithFloorNormal + ProjectedRelativeVerticalVelocity * DeltaSeconds;
 	const bool bIsFloorWithinReach = ProjectedFloorDistance < TargetHeight + FloorDistanceTolerance;
 	const bool bIsMovingUpRelativeToFloor = ProjectedRelativeVerticalVelocity > UE_KINDA_SMALL_NUMBER;
 
+	FVector TargetPos = StartingSyncState->GetLocation_WorldSpace();
 	if (FloorResult.IsWalkableFloor() && bIsFloorWithinReach && !bIsMovingUpRelativeToFloor)
 	{
 		OutputState.MovementEndState.NextModeName = CommonLegacySettings->GroundMovementModeName;
-		//TargetVel = FVector::VectorPlaneProject(TargetVel, FloorResult.HitResult.Normal);
-		const FPlane MovementPlane(FVector::ZeroVector, UpDir);
-		TargetVel = UMovementUtils::ConstrainToPlane(TargetVel, MovementPlane, false);
-		TargetPos -= (UpDir.Dot(TargetVel * DeltaSeconds) + (FloorResult.FloorDist - TargetHeight)) * UpDir;
+		TargetPos += UpDir * (TargetHeight - FloorResult.FloorDist) + (TargetVel - TargetVel.Dot(UpDir) * UpDir) * DeltaSeconds;
+	}
+	else
+	{
+		TargetPos += TargetVel * DeltaSeconds;
 	}
 
 	OutputState.MovementEndState.RemainingMs = 0.0f;

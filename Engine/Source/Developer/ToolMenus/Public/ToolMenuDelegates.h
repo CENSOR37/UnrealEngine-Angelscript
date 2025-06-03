@@ -13,7 +13,10 @@
 
 #include "ToolMenuDelegates.generated.h"
 
+#define UE_API TOOLMENUS_API
+
 class UToolMenu;
+struct FToolMenuEntry;
 struct FToolMenuSection;
 struct FToolMenuCustomWidgetContext;
 
@@ -30,6 +33,8 @@ DECLARE_DELEGATE_RetVal_OneParam(bool, FToolMenuIsActionChecked, const FToolMenu
 DECLARE_DELEGATE_RetVal_OneParam(ECheckBoxState, FToolMenuGetActionCheckState, const FToolMenuContext&);
 DECLARE_DELEGATE_RetVal_OneParam(bool, FToolMenuIsActionButtonVisible, const FToolMenuContext&);
 
+DECLARE_DELEGATE_RetVal_ThreeParams(bool, FToolMenuSectionSorter, const FToolMenuEntry&, const FToolMenuEntry&, const FToolMenuContext&);
+
 DECLARE_DELEGATE_TwoParams(FToolMenuExecuteString, const FString&, const FToolMenuContext&);
 
 DECLARE_DYNAMIC_DELEGATE_OneParam(FToolMenuDynamicExecuteAction, const FToolMenuContext&, Context);
@@ -38,10 +43,20 @@ DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(bool, FToolMenuDynamicIsActionChecked, 
 DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(ECheckBoxState, FToolMenuDynamicGetActionCheckState, const FToolMenuContext&, Context);
 DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(bool, FToolMenuDynamicIsActionButtonVisible, const FToolMenuContext&, Context);
 
-struct TOOLMENUS_API FToolUIAction
+struct FToolUIAction
 {
 	FToolUIAction() {}
 	FToolUIAction(const FToolMenuExecuteAction& InExecuteAction) : ExecuteAction(InExecuteAction) {}
+	FToolUIAction(const FToolMenuExecuteAction& InExecuteAction, const FToolMenuCanExecuteAction& InCanExecuteAction, const FToolMenuGetActionCheckState& InGetActionCheckState)
+		: ExecuteAction(InExecuteAction)
+		, CanExecuteAction(InCanExecuteAction)
+		, GetActionCheckState(InGetActionCheckState)
+	{}
+	
+	FToolUIAction(const FToolMenuExecuteAction& InExecuteAction, const FToolMenuGetActionCheckState& InGetActionCheckState)
+		: ExecuteAction(InExecuteAction)
+		, GetActionCheckState(InGetActionCheckState)
+	{}
 
 	FToolMenuExecuteAction ExecuteAction;
 	FToolMenuCanExecuteAction CanExecuteAction;
@@ -50,7 +65,7 @@ struct TOOLMENUS_API FToolUIAction
 };
 
 USTRUCT(BlueprintType)
-struct TOOLMENUS_API FToolDynamicUIAction
+struct FToolDynamicUIAction
 {
 	GENERATED_BODY()
 
@@ -69,7 +84,7 @@ struct TOOLMENUS_API FToolDynamicUIAction
 	FToolMenuDynamicIsActionButtonVisible IsActionVisibleDelegate;
 };
 
-struct TOOLMENUS_API FNewToolMenuChoice
+struct FNewToolMenuChoice
 {
 	FNewToolMenuChoice() {}
 	FNewToolMenuChoice(const FOnGetContent& InOnGetContent) : OnGetContent(InOnGetContent) {}
@@ -83,7 +98,7 @@ struct TOOLMENUS_API FNewToolMenuChoice
 	FNewMenuDelegate NewMenuLegacy;
 };
 
-struct TOOLMENUS_API FToolUIActionChoice
+struct FToolUIActionChoice
 {
 public:
 	FToolUIActionChoice() {}
@@ -92,7 +107,7 @@ public:
 	FToolUIActionChoice(const FToolUIAction& InAction) : ToolAction(InAction) {}
 	FToolUIActionChoice(const FToolDynamicUIAction& InAction) : DynamicToolAction(InAction) {}
 	FToolUIActionChoice(const FToolMenuExecuteAction& InExecuteAction) : ToolAction(InExecuteAction) {}
-	FToolUIActionChoice(const TSharedPtr< const FUICommandInfo >& InCommand, const FUICommandList& InCommandList);
+	UE_API FToolUIActionChoice(const TSharedPtr< const FUICommandInfo >& InCommand, const FUICommandList& InCommandList);
 
 	const FUIAction* GetUIAction() const
 	{
@@ -115,7 +130,7 @@ private:
 	TOptional<FToolDynamicUIAction> DynamicToolAction;
 };
 
-struct TOOLMENUS_API FNewSectionConstructChoice
+struct FNewSectionConstructChoice
 {
 	FNewSectionConstructChoice() {};
 	FNewSectionConstructChoice(const FNewToolMenuDelegate& InNewToolMenuDelegate) : NewToolMenuDelegate(InNewToolMenuDelegate) {}
@@ -128,3 +143,5 @@ struct TOOLMENUS_API FNewSectionConstructChoice
 
 	bool IsBound() const { return NewToolMenuDelegate.IsBound() || NewToolMenuDelegateLegacy.IsBound() || NewToolBarDelegateLegacy.IsBound(); }
 };
+
+#undef UE_API

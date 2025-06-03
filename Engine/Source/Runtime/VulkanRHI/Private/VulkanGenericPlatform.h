@@ -13,7 +13,7 @@ class FVulkanDevice;
 class FVulkanRenderTargetLayout;
 struct FGfxPipelineDesc;
 class FVulkanPhysicalDeviceFeatures;
-class FVulkanCmdBuffer;
+class FVulkanCommandBuffer;
 
 enum EShaderPlatform : uint16;
 enum class EGpuVendorId : uint32;
@@ -23,6 +23,19 @@ using FVulkanDeviceExtensionArray = TArray<TUniquePtr<class FVulkanDeviceExtensi
 using FVulkanInstanceExtensionArray = TArray<TUniquePtr<class FVulkanInstanceExtension>>;
 
 // the platform interface, and empty implementations for platforms that don't need em
+
+class FVulkanGenericPlatformWindowContext
+{
+public:
+	FVulkanGenericPlatformWindowContext(void* WindowHandleIn) : WindowHandle(WindowHandleIn) { }
+	void* GetWindowHandle() const { return WindowHandle; }
+	// whether the platform can attempt to create a swapchains during present
+	static bool CanCreateSwapchainOnDemand() { return true; }
+	bool IsValid() const { return true; }
+protected:
+	void* WindowHandle = nullptr;
+};
+
 class FVulkanGenericPlatform
 {
 public:
@@ -80,9 +93,9 @@ public:
 
 	static bool RegisterGPUWork() { return true; }
 
-	static void WriteCrashMarker(const FOptionalVulkanDeviceExtensions& OptionalExtensions, FVulkanCmdBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding) {}
+	static void WriteCrashMarker(const FOptionalVulkanDeviceExtensions& OptionalExtensions, FVulkanCommandBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding) {}
 
-	static void WriteCrashMarkerWithoutExtensions(FVulkanCmdBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding);
+	static void WriteCrashMarkerWithoutExtensions(FVulkanCommandBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding);
 
 	// Allow the platform code to restrict the device features
 	static void RestrictEnabledPhysicalDeviceFeatures(FVulkanPhysicalDeviceFeatures* InOutFeaturesToEnable);
@@ -103,7 +116,7 @@ public:
 	static VkResult Present(VkQueue Queue, VkPresentInfoKHR& PresentInfo);
 
 	// Allow platforms to track swapchain creation
-	static VkResult CreateSwapchainKHR(void* WindowHandle, VkPhysicalDevice PhysicalDevice, VkDevice Device, const VkSwapchainCreateInfoKHR* CreateInfo, const VkAllocationCallbacks* Allocator, VkSwapchainKHR* Swapchain);
+	static VkResult CreateSwapchainKHR(FVulkanGenericPlatformWindowContext& WindowContext, VkPhysicalDevice PhysicalDevice, VkDevice Device, const VkSwapchainCreateInfoKHR* CreateInfo, const VkAllocationCallbacks* Allocator, VkSwapchainKHR* Swapchain);
 	
 	// Allow platforms to track swapchain destruction
 	static void DestroySwapchainKHR(VkDevice Device, VkSwapchainKHR Swapchain, const VkAllocationCallbacks* Allocator);
@@ -118,7 +131,7 @@ public:
 	static bool SupportsNullPixelShader() { return true; }
 
 	// Does the platform require depth to be written on stencil clear
-	static bool RequiresDepthWriteOnStencilClear() { return false; }
+	static bool RequiresDepthStencilFullWrite() { return false; }
 
 	// Checks if the PSO cache matches the expected vulkan device properties
 	static bool PSOBinaryCacheMatches(FVulkanDevice* Device, const TArray<uint8>& DeviceCache);
@@ -144,4 +157,6 @@ public:
 
 	// Returns the shader stages for which we need support for subgroup ops.
 	static VkShaderStageFlags RequiredWaveOpsShaderStageFlags(VkShaderStageFlags VulkanDeviceShaderStageFlags) { return VulkanDeviceShaderStageFlags; }
+
+	static VkTimeDomainKHR GetTimeDomain() { return VK_TIME_DOMAIN_DEVICE_KHR; }
 };

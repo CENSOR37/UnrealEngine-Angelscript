@@ -1,6 +1,6 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "SequencerTrackFilter_Group.h"
+#include "Filters/Filters/SequencerTrackFilter_Group.h"
 #include "Filters/SequencerTrackFilterCommands.h"
 #include "MovieScene.h"
 #include "MVVM/Extensions/IOutlinerExtension.h"
@@ -17,8 +17,7 @@ FSequencerTrackFilter_Group::FSequencerTrackFilter_Group(ISequencerTrackFilters&
 
 FSequencerTrackFilter_Group::~FSequencerTrackFilter_Group()
 {
-	UMovieScene* const MovieScene = MovieSceneWeak.Get();
-	if (IsValid(MovieScene))
+	if (UMovieScene* const MovieScene = MovieSceneWeak.Get())
 	{
 		MovieScene->GetNodeGroups().OnNodeGroupCollectionChanged().RemoveAll(this);
 		MovieSceneWeak.Reset();
@@ -47,19 +46,19 @@ FSlateIcon FSequencerTrackFilter_Group::GetIcon() const
 
 FString FSequencerTrackFilter_Group::GetName() const
 {
-	return TEXT("Group");
+	return StaticName();
 }
 
 bool FSequencerTrackFilter_Group::PassesFilter(FSequencerTrackFilterType InItem) const
 {
 	const UMovieSceneSequence* const FocusedSequence = GetFocusedMovieSceneSequence();
-	if (!IsValid(FocusedSequence))
+	if (!FocusedSequence)
 	{
 		return true;
 	}
 
 	UMovieScene* const FocusedMovieScene = FocusedSequence->GetMovieScene();
-	if (!IsValid(FocusedMovieScene))
+	if (!FocusedMovieScene)
 	{
 		return true;
 	}
@@ -96,16 +95,16 @@ void FSequencerTrackFilter_Group::UpdateMovieScene(UMovieScene* const InMovieSce
 {
 	UMovieScene* const OldMovieScene = MovieSceneWeak.Get();
 
-	if (!IsValid(OldMovieScene) || OldMovieScene != InMovieScene)
+	if (!OldMovieScene || OldMovieScene != InMovieScene)
 	{
-		if (IsValid(OldMovieScene))
+		if (OldMovieScene)
 		{
 			OldMovieScene->GetNodeGroups().OnNodeGroupCollectionChanged().RemoveAll(this);
 		}
 
 		MovieSceneWeak.Reset();
 
-		if (IsValid(InMovieScene))
+		if (InMovieScene)
 		{
 			MovieSceneWeak = InMovieScene;
 			InMovieScene->GetNodeGroups().OnNodeGroupCollectionChanged().AddRaw(this, &FSequencerTrackFilter_Group::HandleGroupsChanged);
@@ -137,7 +136,7 @@ void FSequencerTrackFilter_Group::ForEachMovieSceneNodeGroup(UMovieScene* const 
 	, FSequencerTrackFilterType InItem
 	, const TFunctionRef<bool(const TViewModelPtr<IOutlinerExtension>& InParent, UMovieSceneNodeGroup*)>& InFunction)
 {
-	if (!IsValid(InMovieScene))
+	if (!InMovieScene)
 	{
 		return;
 	}

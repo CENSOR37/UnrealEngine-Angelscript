@@ -12,8 +12,8 @@
 #include "USDAttributeUtils.h"
 #include "USDConversionUtils.h"
 #include "USDErrorUtils.h"
+#include "USDExportUtils.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDTypesConversion.h"
@@ -62,6 +62,12 @@
 #include "pxr/usd/usdShade/nodeDefAPI.h"
 
 #include "USDIncludesEnd.h"
+
+#if WITH_EDITOR && PLATFORM_WINDOWS
+#include "MaterialXFormat/Util.h"
+
+namespace mx = MaterialX;
+#endif
 
 // Required for packaging
 class UTextureFactory;
@@ -137,8 +143,8 @@ namespace UE::UsdShadeConversion::Private
 		FScopedUsdAllocs UsdAllocs;
 
 		FString PathToResolve = LayerHandle ? UsdToUnreal::ConvertString(
-									pxr::SdfComputeAssetPathRelativeToLayer(LayerHandle, UnrealToUsd::ConvertString(*AssetPath).Get())
-								)
+												  pxr::SdfComputeAssetPathRelativeToLayer(LayerHandle, UnrealToUsd::ConvertString(*AssetPath).Get())
+											  )
 											: AssetPath;
 
 		// We need to provide absolute paths to the resolver later: It has no idea what to do with a relative
@@ -191,31 +197,17 @@ namespace UE::UsdShadeConversion::Private
 	// return true
 	bool IsInsideUsdzArchive(const FString& ResolvedTexturePath, FString& OutExtensionNoDot)
 	{
-		// We need at least an opening and closing bracket
-		if (ResolvedTexturePath.Len() < 3)
+		FString USDZFilePath;
+		FString InnerAssetPath;
+		const bool bSplit = UsdUtils::SplitUSDZAssetPath(ResolvedTexturePath, USDZFilePath, InnerAssetPath);
+		if (!bSplit)
 		{
 			return false;
 		}
 
-		int32 OpenBracketPos = ResolvedTexturePath.Find(TEXT("["), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
-		int32 CloseBracketPos = ResolvedTexturePath.Find(TEXT("]"), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
-		if (OpenBracketPos != INDEX_NONE && CloseBracketPos != INDEX_NONE && CloseBracketPos > OpenBracketPos - 1)
-		{
-			// Should be like "C:/MyFiles/scene.usdz"
-			FString UsdzFilePath = ResolvedTexturePath.Left(OpenBracketPos);
-
-			// Should be like "0/texture.png"
-			FString TextureInUsdzPath = ResolvedTexturePath.Mid(OpenBracketPos + 1, CloseBracketPos - OpenBracketPos - 1);
-
-			if (FPaths::GetExtension(UsdzFilePath).ToLower() == TEXT("usdz"))
-			{
-				// Should be something like "png"
-				OutExtensionNoDot = FPaths::GetExtension(TextureInUsdzPath);
-				return true;
-			}
-		}
-
-		return false;
+		// Should be something like "png"
+		OutExtensionNoDot = FPaths::GetExtension(InnerAssetPath);
+		return true;
 	}
 
 	TUsdStore<std::shared_ptr<const char>> ReadTextureBufferFromUsdzArchive(const FString& ResolvedTexturePath, uint64& OutBufferSize)
@@ -244,6 +236,7 @@ namespace UE::UsdShadeConversion::Private
 		const FString& TextureExtension,
 		UTextureFactory* TextureFactory,
 		UObject* Outer,
+		FName TextureName,
 		EObjectFlags ObjectFlags
 	)
 	{
@@ -259,12 +252,6 @@ namespace UE::UsdShadeConversion::Private
 
 		FScopedUnrealAllocs UEAllocs;
 
-		FName TextureName = MakeUniqueObjectName(
-			Outer,
-			UTexture::StaticClass(),
-			*UsdUnreal::ObjectUtils::SanitizeObjectName(FPaths::GetBaseFilename(ResolvedTexturePath))
-		);
-
 		UObject* Context = nullptr;
 		FFeedbackContext* FeedbackContext = GWarn;
 		return Cast<UTexture>(TextureFactory->FactoryCreateBinary(
@@ -278,8 +265,9 @@ namespace UE::UsdShadeConversion::Private
 			BufferStart + BufferSize,
 			FeedbackContext
 		));
-#endif	  // WITH_EDITOR
+#else
 		return nullptr;
+#endif	  // WITH_EDITOR
 	}
 
 	UTexture* ReadTextureFromUsdzArchiveRuntime(const FString& ResolvedTexturePath)
@@ -333,7 +321,7 @@ namespace UE::UsdShadeConversion::Private
 				}
 				else
 				{
-					UE_LOG(LogUsd, Warning, TEXT("Error creating texture. Bit depth is unsupported. (%d)"), BitDepth);
+					USD_LOG_WARNING(TEXT("Error creating texture. Bit depth is unsupported. (%d)"), BitDepth);
 					return nullptr;
 				}
 
@@ -357,7 +345,7 @@ namespace UE::UsdShadeConversion::Private
 		}
 		else
 		{
-			UE_LOG(LogUsd, Warning, TEXT("Error creating texture. Couldn't determine the file format"));
+			USD_LOG_WARNING(TEXT("Error creating texture. Couldn't determine the file format"));
 		}
 
 		return NewTexture;
@@ -493,9 +481,7 @@ namespace UE::UsdShadeConversion::Private
 			}
 			else
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Unexpected shader node id '%s' when traversing texture node '%s' for primvars!"),
 					*UsdToUnreal::ConvertToken(ConnectedNodeId),
 					*UsdToUnreal::ConvertPath(UsdUVTexture.GetPrim().GetPrimPath())
@@ -887,9 +873,7 @@ namespace UE::UsdShadeConversion::Private
 					{
 						if (!FMath::IsNearlyEqual(UsdFallbackVec4[3], 1.0f))
 						{
-							UE_LOG(
-								LogUsd,
-								Warning,
+							USD_LOG_WARNING(
 								TEXT("Ignoring alpha value from fallback GfVec4f [%f, %f, %f, %f] used for Shader '%s'"),
 								UsdFallbackVec4[0],
 								UsdFallbackVec4[1],
@@ -1121,7 +1105,8 @@ namespace UE::UsdShadeConversion::Private
 				TextureValue.UVScale.GetVector()[0],
 				TextureValue.UVScale.GetVector()[1],
 				TextureValue.UVTranslation[0],
-				TextureValue.UVTranslation[1]};
+				TextureValue.UVTranslation[1]
+			};
 			UsdUtils::SetVectorParameterValue(Material, *FString::Printf(TEXT("%sScaleTranslation"), ParameterName), ScaleAndTranslation);
 
 			UsdUtils::SetScalarParameterValue(Material, *FString::Printf(TEXT("%sRotation"), ParameterName), TextureValue.UVRotation);
@@ -1132,19 +1117,21 @@ namespace UE::UsdShadeConversion::Private
 			}
 			else
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
-					TEXT("Failed to find primvar '%s' when setting material parameter '%s' on material '%s'. Available primvars and UV "
-						 "indices: %s.%s"),
-					*TextureValue.Primvar,
-					ParameterName,
-					*Material.GetPathName(),
-					*UsdUtils::StringifyMap(PrimvarToUVIndex),
-					TextureValue.Primvar.IsEmpty() ? TEXT(" Is your UsdUVTexture Shader missing the 'inputs:st' attribute? (It specifies "
-														  "which UV set to sample the texture with)")
-												   : TEXT("")
-				);
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"MissingPrimvar",
+						"Failed to find primvar '{0}' when setting material parameter '{1}' on material '{2}'. Available primvars and UV indices: {3}.{4}"
+					),
+					FText::FromString(TextureValue.Primvar),
+					FText::FromString(ParameterName),
+					FText::FromString(Material.GetPathName()),
+					FText::FromString(UsdUtils::StringifyMap(PrimvarToUVIndex)),
+					FText::FromString(
+						TextureValue.Primvar.IsEmpty() ? TEXT(" Is your UsdUVTexture Shader missing the 'inputs:st' attribute? (It specifies "
+															  "which UV set to sample the texture with)")
+													   : TEXT("")
+					)
+				));
 			}
 
 			FLinearColor ComponentMask = FLinearColor::Black;
@@ -1250,7 +1237,7 @@ namespace UE::UsdShadeConversion::Private
 			if (IsInsideUsdzArchive(ResolvedTexturePath, TextureExtension))
 			{
 				// Always prefer using the TextureFactory if we can, as it may provide compression, which the runtime version never will
-				Texture = ReadTextureFromUsdzArchiveEditor(ResolvedTexturePath, TextureExtension, TextureFactory, Outer, ObjectFlags);
+				Texture = ReadTextureFromUsdzArchiveEditor(ResolvedTexturePath, TextureExtension, TextureFactory, Outer, SanitizedName, ObjectFlags);
 			}
 			// Not inside an USDZ archive, just a regular texture
 			else
@@ -1379,7 +1366,6 @@ namespace UE::UsdShadeConversion::Private
 					break;
 				case MP_MAX:
 					continue;
-					break;
 				default:
 					if (!Material.IsPropertyActive(Entry.Property))
 					{
@@ -1417,7 +1403,7 @@ namespace UE::UsdShadeConversion::Private
 	// each channel
 	TMap<EMaterialProperty, FString> WriteTextures(
 		FBakedMaterialView& BakedSamples,
-		const FString& TextureNamePrefix,
+		const FString& MaterialName,
 		const FDirectoryPath& TexturesFolder
 	)
 	{
@@ -1426,6 +1412,14 @@ namespace UE::UsdShadeConversion::Private
 		TSharedPtr<IImageWrapper> PNGImageWrapper = ImageWrapperModule.CreateImageWrapper(EImageFormat::PNG);
 
 		TMap<EMaterialProperty, FString> WrittenTexturesPerChannel;
+
+		TSet<FString> UsedFilePaths;
+		auto MakeUniqueTexturePath = [&UsedFilePaths, &MaterialName, &TexturesFolder](const FString& PropertyName, const FString& ExtensionWithDot)
+		{
+			const FString TextureFileName = UsdUnreal::ObjectUtils::SanitizeObjectName(MaterialName + TEXT("_") + PropertyName);
+			const FString TextureFilePathPrefix = FPaths::Combine(TexturesFolder.Path, TextureFileName);
+			return UsdUnreal::ExportUtils::GetUniqueFilePathForExport(TextureFilePathPrefix + ExtensionWithDot);
+		};
 
 		// Write textures for HDR baked properties larger than 1x1
 		for (TPair<EMaterialProperty, TArray<FFloat16Color>*>& BakedDataPair : BakedSamples.HDRPropertyData)
@@ -1449,14 +1443,8 @@ namespace UE::UsdShadeConversion::Private
 			FString TrimmedPropertyName = PropertyName.ToString();
 			TrimmedPropertyName.RemoveFromStart(TEXT("MP_"));
 
-			// Final FilePath will be something like "C:/TexturesFolder/Game_ContentFolder_Materials_Red_BaseColor.png", which automatically
-			// guarantees it won't overwrite another texture from the same export, but will overwrite old textures from previous exports
-			FString TextureFileName = UsdUnreal::ObjectUtils::SanitizeObjectName(FPaths::ChangeExtension(TextureNamePrefix, TEXT("")));
-			TextureFileName.RemoveFromStart(TEXT("_"));
-			FString TextureFilePath = FPaths::Combine(
-				TexturesFolder.Path,
-				FString::Printf(TEXT("%s_%s.exr"), *UsdUnreal::ObjectUtils::SanitizeObjectName(TextureFileName), *TrimmedPropertyName)
-			);
+			const FString ExtensionWithDot = TEXT(".exr");
+			const FString TextureFilePath = MakeUniqueTexturePath(TrimmedPropertyName, ExtensionWithDot);
 
 			// For some reason the baked samples always have zero alpha and there is nothing we can do about it... It seems like the material
 			// baking module is made with the intent that the data ends up in UTexture2Ds, where they can be set to be compressed without
@@ -1478,7 +1466,7 @@ namespace UE::UsdShadeConversion::Private
 			}
 			else
 			{
-				UE_LOG(LogUsd, Warning, TEXT("Failed to write texture '%s', baked channel will be ignored."), *TextureFilePath);
+				USD_LOG_WARNING(TEXT("Failed to write texture '%s', baked channel will be ignored."), *TextureFilePath);
 			}
 		}
 
@@ -1511,14 +1499,8 @@ namespace UE::UsdShadeConversion::Private
 			FString TrimmedPropertyName = PropertyName.ToString();
 			TrimmedPropertyName.RemoveFromStart(TEXT("MP_"));
 
-			// Final FilePath will be something like "C:/TexturesFolder/Game_ContentFolder_Materials_Red_BaseColor.png", which automatically
-			// guarantees it won't overwrite another texture from the same export, but will overwrite old textures from previous exports
-			FString TextureFileName = UsdUnreal::ObjectUtils::SanitizeObjectName(FPaths::ChangeExtension(TextureNamePrefix, TEXT("")));
-			TextureFileName.RemoveFromStart(TEXT("_"));
-			FString TextureFilePath = FPaths::Combine(
-				TexturesFolder.Path,
-				FString::Printf(TEXT("%s_%s.png"), *UsdUnreal::ObjectUtils::SanitizeObjectName(TextureFileName), *TrimmedPropertyName)
-			);
+			const FString ExtensionWithDot = TEXT(".png");
+			const FString TextureFilePath = MakeUniqueTexturePath(TrimmedPropertyName, ExtensionWithDot);
 
 			// For some reason the baked samples always have zero alpha and there is nothing we can do about it... It seems like the material
 			// baking module is made with the intent that the data ends up in UTexture2Ds, where they can be set to be compressed without
@@ -1540,7 +1522,7 @@ namespace UE::UsdShadeConversion::Private
 			}
 			else
 			{
-				UE_LOG(LogUsd, Warning, TEXT("Failed to write texture '%s', baked channel will be ignored."), *TextureFilePath);
+				USD_LOG_WARNING(TEXT("Failed to write texture '%s', baked channel will be ignored."), *TextureFilePath);
 			}
 		}
 
@@ -1691,7 +1673,7 @@ namespace UE::UsdShadeConversion::Private
 
 			if ((NumSamples == 0 || !SampleSize) && !UserConstantValue)
 			{
-				UE_LOG(LogUsd, Log, TEXT("Skipping material property %d as we have no valid data to use."), Property);
+				USD_LOG_INFO(TEXT("Skipping material property %d as we have no valid data to use."), Property);
 				continue;
 			}
 
@@ -1699,9 +1681,7 @@ namespace UE::UsdShadeConversion::Private
 			{
 				if (NumSamples != SampleSize->X * SampleSize->Y)
 				{
-					UE_LOG(
-						LogUsd,
-						Warning,
+					USD_LOG_WARNING(
 						TEXT("Skipping material property %d as it has an unexpected number of samples (%d instead of %d)."),
 						Property,
 						NumSamples,
@@ -1713,9 +1693,7 @@ namespace UE::UsdShadeConversion::Private
 
 			if (!bPropertyValueIsConstant && (TextureFilePath == nullptr || !FPaths::FileExists(*TextureFilePath)))
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Skipping material property %d as target texture '%s' was not found."),
 					Property,
 					TextureFilePath ? **TextureFilePath : TEXT("")
@@ -1855,7 +1833,6 @@ namespace UE::UsdShadeConversion::Private
 					break;
 				default:
 					continue;
-					break;
 			}
 
 			pxr::UsdShadeInput ShadeInput = ShadeShader.CreateInput(InputToken, InputType);
@@ -2114,13 +2091,10 @@ namespace UE::UsdShadeConversion::Private
 			}
 			else
 			{
-				FUsdLogManager::LogMessage(
-					EMessageSeverity::Warning,
-					FText::Format(
-						LOCTEXT("FailedToParseTexture", "Failed to parse texture at path '{0}'"),
-						FText::FromString(TextureParameter->TextureFilePath)
-					)
-				);
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT("FailedToParseTexture", "Failed to parse texture at path '{0}'"),
+					FText::FromString(TextureParameter->TextureFilePath)
+				));
 			}
 		}
 	}
@@ -2162,6 +2136,7 @@ bool UsdToUnreal::ConvertMaterial(
 	}
 
 	pxr::UsdShadeShader SurfaceShader = UsdShadeMaterial.ComputeSurfaceSource(RenderContextToken);
+
 	if (!SurfaceShader)
 	{
 		return false;
@@ -2369,9 +2344,7 @@ bool UsdToUnreal::ConvertMaterial(
 				}
 				else
 				{
-					UE_LOG(
-						LogUsd,
-						Warning,
+					USD_LOG_WARNING(
 						TEXT("Failed to find primvar '%s' when setting material parameter. Available primvars and UV indices: %s.%s"),
 						*TextureParameterValue->Primvar,
 						*UsdUtils::StringifyMap(MaterialData.PrimvarToUVIndex),
@@ -2505,9 +2478,8 @@ bool UsdToUnreal::ConvertShadeInputsToParameters(
 				bHasMaterialInfo = true;
 			}
 		}
-		else if ( ShadeInput.GetTypeName() == pxr::SdfValueTypeNames->Float ||
-			ShadeInput.GetTypeName() == pxr::SdfValueTypeNames->Double ||
-			ShadeInput.GetTypeName() == pxr::SdfValueTypeNames->Half )
+		else if (ShadeInput.GetTypeName() == pxr::SdfValueTypeNames->Float || ShadeInput.GetTypeName() == pxr::SdfValueTypeNames->Double
+				 || ShadeInput.GetTypeName() == pxr::SdfValueTypeNames->Half)
 		{
 			if (GetFloatParameterValue(Connectable, ShadeInput.GetBaseName(), 1.f, ParameterValue))
 			{
@@ -2586,7 +2558,7 @@ bool UnrealToUsd::ConvertMaterialToBakedSurface(
 	}
 
 	UsdShadeConversionImpl::FBakedMaterialView View{BakedData};
-	TMap<EMaterialProperty, FString> WrittenTextures = UsdShadeConversionImpl::WriteTextures(View, InMaterial.GetPathName(), InTexturesDir);
+	TMap<EMaterialProperty, FString> WrittenTextures = UsdShadeConversionImpl::WriteTextures(View, InMaterial.GetName(), InTexturesDir);
 
 	// Manually add user supplied constant values. Can't place these in InMaterial as they're floats, and baked data is just quantized FColors
 	TMap<EMaterialProperty, float> UserConstantValues;
@@ -2723,7 +2695,7 @@ FString UsdUtils::GetTextureHash(
 	}
 	else
 	{
-		UE_LOG(LogUsd, Warning, TEXT("Failed to find texture at path '%s' when trying to generate a hash for it"), *ResolvedTexturePath);
+		USD_LOG_WARNING(TEXT("Failed to find texture at path '%s' when trying to generate a hash for it"), *ResolvedTexturePath);
 	}
 
 	// Hash the additional data
@@ -2792,17 +2764,14 @@ void UsdUtils::NotifyIfVirtualTexturesNeeded(UTexture* Texture)
 
 	if (!UseVirtualTexturing(GMaxRHIShaderPlatform))
 	{
-		FUsdLogManager::LogMessage(
-			EMessageSeverity::Warning,
-			FText::Format(
-				LOCTEXT(
-					"DisabledVirtualTexturing",
-					"Texture '{0}' (from prim '{1}') requires Virtual Textures, but the feature is disabled for this project"
-				),
-				FText::FromString(Texture->GetName()),
-				FText::FromString(TexturePath)
-			)
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"DisabledVirtualTexturing",
+				"Texture '{0}' (from prim '{1}') requires Virtual Textures, but the feature is disabled for this project"
+			),
+			FText::FromString(Texture->GetName()),
+			FText::FromString(TexturePath)
+		));
 	}
 }
 
@@ -2888,11 +2857,6 @@ bool UsdUtils::MarkMaterialPrimWithWorldSpaceNormals(const UE::FUsdPrim& Materia
 		return false;
 	}
 
-	if (UsdUtils::NotifyIfInstanceProxy(MaterialPrim))
-	{
-		return false;
-	}
-
 	const bool bCustom = true;
 	pxr::UsdAttribute Attr = UsdPrim.CreateAttribute(UnrealIdentifiers::WorldSpaceNormals, pxr::SdfValueTypeNames->Bool, bCustom);
 	if (!Attr)
@@ -2907,15 +2871,6 @@ bool UsdUtils::MarkMaterialPrimWithWorldSpaceNormals(const UE::FUsdPrim& Materia
 
 void UsdUtils::SetScalarParameterValue(UMaterialInstance& Material, const TCHAR* ParameterName, float ParameterValue)
 {
-	UE_LOG(
-		LogUsd,
-		Verbose,
-		TEXT("Setting material '%s' scalar parameter '%s' with value '%f'"),
-		*Material.GetPathName(),
-		ParameterName ? ParameterName : TEXT("nullptr"),
-		ParameterValue
-	);
-
 	FMaterialParameterInfo Info;
 	Info.Name = ParameterName;
 
@@ -2933,15 +2888,6 @@ void UsdUtils::SetScalarParameterValue(UMaterialInstance& Material, const TCHAR*
 
 void UsdUtils::SetVectorParameterValue(UMaterialInstance& Material, const TCHAR* ParameterName, FLinearColor ParameterValue)
 {
-	UE_LOG(
-		LogUsd,
-		Verbose,
-		TEXT("Setting material '%s' vector parameter '%s' with value '%s'"),
-		*Material.GetPathName(),
-		ParameterName ? ParameterName : TEXT("nullptr"),
-		*ParameterValue.ToString()
-	);
-
 	FMaterialParameterInfo Info;
 	Info.Name = ParameterName;
 
@@ -2959,15 +2905,6 @@ void UsdUtils::SetVectorParameterValue(UMaterialInstance& Material, const TCHAR*
 
 void UsdUtils::SetTextureParameterValue(UMaterialInstance& Material, const TCHAR* ParameterName, UTexture* ParameterValue)
 {
-	UE_LOG(
-		LogUsd,
-		Verbose,
-		TEXT("Setting material '%s' texture parameter '%s' with value '%s'"),
-		*Material.GetPathName(),
-		ParameterName ? ParameterName : TEXT("nullptr"),
-		*ParameterValue->GetPathName()
-	);
-
 	FMaterialParameterInfo Info;
 	Info.Name = ParameterName;
 
@@ -2985,15 +2922,6 @@ void UsdUtils::SetTextureParameterValue(UMaterialInstance& Material, const TCHAR
 
 void UsdUtils::SetBoolParameterValue(UMaterialInstance& Material, const TCHAR* ParameterName, bool bParameterValue)
 {
-	UE_LOG(
-		LogUsd,
-		Verbose,
-		TEXT("Setting material '%s' bool parameter '%s' with value '%d'"),
-		*Material.GetPathName(),
-		ParameterName ? ParameterName : TEXT("nullptr"),
-		bParameterValue
-	);
-
 	bool bFound = false;
 
 #if WITH_EDITOR
@@ -3044,9 +2972,10 @@ TArray<FString> UsdUtils::GetMaterialXFilePaths(const pxr::UsdPrim& Prim)
 
 	TArray<FString> Result;
 
-	auto AddMaterialXFilePath = [&Result](const pxr::UsdPrimCompositionQueryArc& CompositionArc, auto ReferenceOrPayloadEditor, auto UsdReferenceOrPayload)
+	auto AddMaterialXFilePath =
+		[&Result](const pxr::UsdPrimCompositionQueryArc& CompositionArc, auto ReferenceOrPayloadEditor, auto UsdReferenceOrPayload)
 	{
-		if(CompositionArc.GetIntroducingListEditor(&ReferenceOrPayloadEditor, &UsdReferenceOrPayload))
+		if (CompositionArc.GetIntroducingListEditor(&ReferenceOrPayloadEditor, &UsdReferenceOrPayload))
 		{
 			// The mtlx file will be the "target layer". It's useful to get its real path via the SdfLayer
 			// interface as it already makes sure it is absolute
@@ -3054,7 +2983,7 @@ TArray<FString> UsdUtils::GetMaterialXFilePaths(const pxr::UsdPrim& Prim)
 			FString AbsoluteFilePath = UsdToUnreal::ConvertString(TargetLayer->GetRealPath());
 
 			FString Extension = FPaths::GetExtension(AbsoluteFilePath);
-			if(Extension == UnrealIdentifiers::MaterialXRenderContext && FPaths::FileExists(AbsoluteFilePath))
+			if (Extension == UnrealIdentifiers::MaterialXRenderContext && FPaths::FileExists(AbsoluteFilePath))
 			{
 				Result.Add(AbsoluteFilePath);
 			}
@@ -3063,14 +2992,14 @@ TArray<FString> UsdUtils::GetMaterialXFilePaths(const pxr::UsdPrim& Prim)
 
 	// We used to just fetch "direct references" here, but stages may compose the .mtlx file reference onto the prim
 	// via another sublayer or reference, so it will be marked as an "ancestral arc" and not be included in the "direct references" filter
-	pxr::UsdPrimCompositionQuery PrimCompositionQuery = pxr::UsdPrimCompositionQuery{ Prim };
-	for(const pxr::UsdPrimCompositionQueryArc& CompositionArc : PrimCompositionQuery.GetCompositionArcs())
+	pxr::UsdPrimCompositionQuery PrimCompositionQuery = pxr::UsdPrimCompositionQuery{Prim};
+	for (const pxr::UsdPrimCompositionQueryArc& CompositionArc : PrimCompositionQuery.GetCompositionArcs())
 	{
-		if(CompositionArc.GetArcType() == pxr::PcpArcTypeReference)
+		if (CompositionArc.GetArcType() == pxr::PcpArcTypeReference)
 		{
 			AddMaterialXFilePath(CompositionArc, pxr::SdfReferenceEditorProxy{}, pxr::SdfReference{});
 		}
-		else if(CompositionArc.GetArcType() == pxr::PcpArcType::PcpArcTypePayload)
+		else if (CompositionArc.GetArcType() == pxr::PcpArcType::PcpArcTypePayload)
 		{
 			AddMaterialXFilePath(CompositionArc, pxr::SdfPayloadEditorProxy{}, pxr::SdfPayload{});
 		}
@@ -3078,7 +3007,7 @@ TArray<FString> UsdUtils::GetMaterialXFilePaths(const pxr::UsdPrim& Prim)
 
 	return Result;
 }
-#endif // WITH_EDITOR
+#endif	  // WITH_EDITOR
 
 void UsdUtils::AuthorUnrealMaterialBinding(pxr::UsdPrim& MeshOrGeomSubsetPrim, const FString& UnrealMaterialPathName)
 {
@@ -3138,9 +3067,7 @@ void UsdUtils::AuthorUnrealMaterialBinding(pxr::UsdPrim& MeshOrGeomSubsetPrim, c
 	pxr::UsdShadeMaterial ChildMaterial = pxr::UsdShadeMaterial::Define(Stage, MaterialPath);
 	if (!ChildMaterial)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
+		USD_LOG_WARNING(
 			TEXT("Failed to author material prim '%s' when trying to write '%s's material assignment '%s' to USD"),
 			*UsdToUnreal::ConvertPath(MaterialPath),
 			*UsdToUnreal::ConvertPath(MeshOrGeomSubsetPrim.GetPath()),
@@ -3176,9 +3103,7 @@ void UsdUtils::AuthorUnrealCollectionBasedMaterialBinding(
 	{
 		if (!Iter || Iter.IsPseudoRoot())
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT(
 					"Failed to author collection-based material bindings on prim '%s' for target prim '%s', as the latter is not a descendent of the former"
 				),
@@ -3262,9 +3187,7 @@ void UsdUtils::AuthorUnrealCollectionBasedMaterialBinding(
 		BoundMaterial = pxr::UsdShadeMaterial::Define(Stage, MaterialPath);
 		if (!BoundMaterial)
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT("Failed to author material prim '%s' when trying to write '%s's collection-based material assignment '%s' to USD"),
 				*UsdToUnreal::ConvertPath(MaterialPath),
 				*UsdToUnreal::ConvertPath(CollectionPrim.GetPath()),
@@ -3344,9 +3267,7 @@ void UsdUtils::AuthorUnrealCollectionBasedMaterialBinding(
 		const bool bCreatedBinding = BindingAPI.Bind(CollectionToUse, BoundMaterial, Empty, BindingStrength);
 		if (!bCreatedBinding)
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT("Failed to create collection-based material binding '%s' on prim '%s'"),
 				*UsdToUnreal::ConvertToken(CollectionToUse.GetName()),
 				*UsdToUnreal::ConvertPath(CollectionPrim.GetPath())
@@ -3361,9 +3282,7 @@ void UsdUtils::AuthorUnrealCollectionBasedMaterialBinding(
 	const bool bAddedPrim = BindingAPI.AddPrimToBindingCollection(TargetMeshOrGeomSubsetPrim, CollectionName, BindingPurpose);
 	if (!bAddedPrim)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
+		USD_LOG_WARNING(
 			TEXT("Failed to add prim '%s' to the collection-based material binding '%s' on prim '%s'"),
 			*UsdToUnreal::ConvertPath(TargetMeshOrGeomSubsetPrim.GetPath()),
 			*UsdToUnreal::ConvertToken(CollectionName),
@@ -3487,6 +3406,25 @@ bool UsdUtils::RemoveUnrealSurfaceOutput(pxr::UsdPrim& MaterialPrim, const UE::F
 	}
 
 	return true;
+}
+
+bool UsdUtils::HasSurfaceOutput(const pxr::UsdPrim& MaterialPrim, const FName& RenderContext)
+{
+	if (!MaterialPrim)
+	{
+		return false;
+	}
+
+	FScopedUsdAllocs UsdAllocs;
+
+	pxr::UsdShadeMaterial ShadeMaterial{MaterialPrim};
+	if (!ShadeMaterial)
+	{
+		return false;
+	}
+
+	pxr::UsdShadeOutput MaterialOutput = ShadeMaterial.GetSurfaceOutput(UnrealToUsd::ConvertToken(*RenderContext.ToString()).Get());
+	return static_cast<bool>(MaterialOutput);
 }
 
 bool UsdUtils::IsMaterialTranslucent(const pxr::UsdShadeMaterial& UsdShadeMaterial)

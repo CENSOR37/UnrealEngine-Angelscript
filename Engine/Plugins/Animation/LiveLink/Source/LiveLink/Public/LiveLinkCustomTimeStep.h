@@ -45,16 +45,18 @@ public:
 	LIVELINK_API virtual ECustomTimeStepSynchronizationState GetSynchronizationState() const override;
 	LIVELINK_API virtual FFrameRate GetFixedFrameRate() const override;
 	LIVELINK_API virtual FFrameRate GetSyncRate() const override;
+	LIVELINK_API virtual FString GetDisplayName() const override;
 
 	//~ UGenlockedCustomTimeStep interface
 	LIVELINK_API virtual uint32 GetLastSyncCountDelta() const override;
 	LIVELINK_API virtual bool IsLastSyncDataValid() const override;
 	LIVELINK_API virtual bool WaitForSync() override;
+	LIVELINK_API virtual uint32 GetExpectedSyncCountDelta() const override;
 
 	//~ Begin UObject Interface
-	virtual void BeginDestroy() override;
+	LIVELINK_API virtual void BeginDestroy() override;
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	LIVELINK_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 	//~End UObject Interface
 

@@ -2,7 +2,10 @@
 
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceImage.h"
 
+#include "Engine/TextureLODSettings.h"
+
 #include "MuCOE/CustomizableObjectCompiler.h"
+#include "MuCOE/CustomizableObjectGraph.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceColor.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceFloat.h"
@@ -10,6 +13,7 @@
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceProjector.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceTable.h"
 #include "MuCOE/GraphTraversal.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterial.h"
@@ -31,6 +35,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureTransform.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureSaturate.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureVariation.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeTunnel.h"
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
 #include "MuCO/UnrealToMutableTextureConversionUtils.h"
 #include "MuT/NodeImageBinarise.h"
@@ -61,11 +66,12 @@ mu::Ptr<mu::NodeImage> ResizeTextureByNumMips(const mu::Ptr<mu::NodeImage>& Imag
 {
 	if (MipsToSkip > 0)
 	{
-		mu::NodeImageResizePtr ImageResize = new mu::NodeImageResize();
-		ImageResize->SetBase(ImageConstant.get());
-		ImageResize->SetRelative(true);
-		const float factor = FMath::Pow(0.5f, MipsToSkip);
-		ImageResize->SetSize(factor, factor);
+		mu::Ptr<mu::NodeImageResize> ImageResize = new mu::NodeImageResize();
+		ImageResize->Base = ImageConstant;
+		ImageResize->bRelative = true;
+		const float Factor = FMath::Pow(0.5f, MipsToSkip);
+		ImageResize->SizeX = Factor;
+		ImageResize->SizeY = Factor;
 		return ImageResize;
 	}
 
@@ -73,7 +79,7 @@ mu::Ptr<mu::NodeImage> ResizeTextureByNumMips(const mu::Ptr<mu::NodeImage>& Imag
 }
 
 
-mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGraphGenerationContext& GenerationContext, int32 ReferenceTextureSize)
+mu::Ptr<mu::NodeImage> GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGraphGenerationContext& GenerationContext, int32 ReferenceTextureSize)
 {
 	check(Pin)
 	RETURN_ON_CYCLE(*Pin, GenerationContext)
@@ -95,38 +101,42 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 		Node->SetRefreshNodeWarning();
 	}
 
-	bool bDoNotAddToGeneratedCache = false;
+	// Bool that determines if a node can be added to the cache of nodes.
+	// Most nodes need to be added to the cache but there are some that don't. For exampel, MacroInstanceNodes
+	bool bCacheNode = true;
 
-	mu::NodeImagePtr Result;
-	
+	mu::Ptr<mu::NodeImage> Result;
+
+	const FCompilationOptions& CompilationOptions = GenerationContext.CompilationContext.Options;
+
 	if (const UCustomizableObjectNodeTexture* TypedNodeTex = Cast<UCustomizableObjectNodeTexture>(Node))
 	{
 		UTexture2D* BaseTexture = TypedNodeTex->Texture;
 		if (BaseTexture)
 		{
-			GenerationContext.AddParticipatingObject(*BaseTexture);
-			
 			// Check the specific image cache
 			FGeneratedImageKey ImageKey = FGeneratedImageKey(Pin);
-			mu::NodeImagePtr ImageNode;
+			mu::Ptr<mu::NodeImage> ImageNode;
 			
 			const uint32 MipsToSkip = ComputeLODBiasForTexture(GenerationContext, *BaseTexture, nullptr, ReferenceTextureSize);
 
-			if (mu::NodeImagePtr* Cached = GenerationContext.GeneratedImages.Find(ImageKey))
+			if (mu::Ptr<mu::NodeImage>* Cached = GenerationContext.GeneratedImages.Find(ImageKey))
 			{
 				ImageNode = *Cached;
 			}
 			else
 			{
-				mu::Ptr<mu::Image> ImageConstant = GenerateImageConstant(BaseTexture, GenerationContext, false);
+				TSharedPtr<mu::FImage> ImageConstant = GenerateImageConstant(BaseTexture, GenerationContext, false);
 
 				mu::Ptr<mu::NodeImageConstant> ConstantImageNode = new mu::NodeImageConstant;
-				ConstantImageNode->SetValue( ImageConstant.get() );
+				ConstantImageNode->SetValue( ImageConstant );
 				
-				int32 TotalMips = mu::Image::GetMipmapCount(ImageConstant->GetSizeX(), ImageConstant->GetSizeY());
-				int32 NumMipsBeyondMin = FMath::Max(0, TotalMips - int32(MipsToSkip) - GenerationContext.Options.MinDiskMips);
-				int32 HighResMipsForThisImage = FMath::Min(NumMipsBeyondMin, GenerationContext.Options.NumHighResImageMips);
-				ConstantImageNode->SourceDataDescriptor.SourceHighResMips = HighResMipsForThisImage;
+				const UTextureLODSettings& TextureLODSettings = GenerationContext.CompilationContext.Options.TargetPlatform->GetTextureLODSettings();
+				const FTextureLODGroup& LODGroupInfo = TextureLODSettings.GetTextureLODGroup(BaseTexture->LODGroup);
+
+				ConstantImageNode->SourceDataDescriptor.OptionalMaxLODSize = LODGroupInfo.OptionalMaxLODSize;
+				ConstantImageNode->SourceDataDescriptor.OptionalLODBias = LODGroupInfo.OptionalLODBias;
+				ConstantImageNode->SourceDataDescriptor.NumNonOptionalLODs = CompilationOptions.MinDiskMips;
 
 				const FString TextureName = GetNameSafe(BaseTexture).ToLower();
 				ConstantImageNode->SourceDataDescriptor.SourceId = CityHash32(reinterpret_cast<const char*>(*TextureName), TextureName.Len() * sizeof(FString::ElementType));
@@ -148,43 +158,41 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 	{
 		mu::Ptr<mu::NodeImageParameter> TextureNode = new mu::NodeImageParameter();
 
-		TextureNode->SetName(TypedNodeParam->ParameterName);
-		TextureNode->SetUid(GenerationContext.GetNodeIdUnique(Node).ToString());
+		TextureNode->Name = TypedNodeParam->GetParameterName(&GenerationContext.MacroNodesStack);
+		TextureNode->UID = GenerationContext.GetNodeIdUnique(Node).ToString();
 
 		if (TypedNodeParam->DefaultValue)
 		{
-			TextureNode->SetDefaultValue(FName(TypedNodeParam->DefaultValue->GetPathName()));			
+			TextureNode->DefaultValue = FName(TypedNodeParam->DefaultValue->GetPathName());
 		}
 
-		GenerationContext.ParameterUIDataMap.Add(TypedNodeParam->ParameterName, FMutableParameterData(
+		GenerationContext.ParameterUIDataMap.Add(TypedNodeParam->GetParameterName(&GenerationContext.MacroNodesStack), FMutableParameterData(
 			TypedNodeParam->ParamUIMetadata,
 			EMutableParameterType::Texture));
 
 		// Force the same format that the default texture if any.
-		mu::NodeImageFormatPtr FormatNode = new mu::NodeImageFormat();
-		// \TODO: Take if from default?
+		mu::Ptr<mu::NodeImageFormat> FormatNode = new mu::NodeImageFormat();
+		// \TODO: Take it from default?
 		//if (TypedNodeParam->DefaultValue)
 		//{
-		//	FormatNode->SetFormat(mu::EImageFormat::IF_RGBA_UBYTE);
+		//	FormatNode->SetFormat(mu::EImageFormat::RGBA_UByte);
 		//}
 		//else
 		{
 			// Force an "easy format" on the texture.
-			FormatNode->SetFormat(mu::EImageFormat::IF_RGBA_UBYTE);
+			FormatNode->Format = mu::EImageFormat::RGBA_UByte;
 		}
-		FormatNode->SetSource(TextureNode);
+		FormatNode->Source = TextureNode;
 
-		mu::NodeImageResizePtr ResizeNode = new mu::NodeImageResize();
-		ResizeNode->SetBase(FormatNode);
-		ResizeNode->SetRelative(false);
+		mu::Ptr<mu::NodeImageResize> ResizeNode = new mu::NodeImageResize();
+		ResizeNode->Base = FormatNode;
+		ResizeNode->bRelative = false;
 
 		FUintVector2 TextureSize(TypedNodeParam->TextureSizeX, TypedNodeParam->TextureSizeY);
 
 		const UTexture2D* ReferenceTexture = TypedNodeParam->ReferenceValue;
 		if (ReferenceTexture)
 		{
-			GenerationContext.AddParticipatingObject(*ReferenceTexture);
-
 			const uint32 LODBias = ComputeLODBiasForTexture(GenerationContext, *TypedNodeParam->ReferenceValue, ReferenceTexture, ReferenceTextureSize);
 			TextureSize.X = FMath::Max(ReferenceTexture->Source.GetSizeX() >> LODBias, 1);
 			TextureSize.Y = FMath::Max(ReferenceTexture->Source.GetSizeY() >> LODBias, 1);
@@ -205,7 +213,8 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			}
 		}
 
-		ResizeNode->SetSize(TextureSize.X, TextureSize.Y);
+		ResizeNode->SizeX = TextureSize.X;
+		ResizeNode->SizeY = TextureSize.Y;
 
 		Result = ResizeNode;
 	}
@@ -219,35 +228,37 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 
 		if (Texture)
 		{
-			mu::Ptr<mu::Image> ImageConstant = GenerateImageConstant(Texture, GenerationContext, false);
-			ImageNode->SetValue(ImageConstant.get());
+			TSharedPtr<mu::FImage> ImageConstant = GenerateImageConstant(Texture, GenerationContext, false);
+			ImageNode->SetValue(ImageConstant);
 
 			const uint32 MipsToSkip = ComputeLODBiasForTexture(GenerationContext, *Texture, nullptr, ReferenceTextureSize);
 			Result = ResizeTextureByNumMips(ImageNode, MipsToSkip);
 
-			int32 TotalMips = mu::Image::GetMipmapCount(ImageConstant->GetSizeX(), ImageConstant->GetSizeY());
-			int32 NumMipsBeyondMin = FMath::Max(0, TotalMips - int32(MipsToSkip) - GenerationContext.Options.MinDiskMips);
-			int32 HighResMipsForThisImage = FMath::Min(NumMipsBeyondMin, GenerationContext.Options.NumHighResImageMips);
-			ImageNode->SourceDataDescriptor.SourceHighResMips = HighResMipsForThisImage;
+			const UTextureLODSettings& TextureLODSettings = GenerationContext.CompilationContext.Options.TargetPlatform->GetTextureLODSettings();
+			const FTextureLODGroup& LODGroupInfo = TextureLODSettings.GetTextureLODGroup(Texture->LODGroup);
+
+			ImageNode->SourceDataDescriptor.OptionalMaxLODSize = LODGroupInfo.OptionalMaxLODSize;
+			ImageNode->SourceDataDescriptor.OptionalLODBias = LODGroupInfo.OptionalLODBias;
+			ImageNode->SourceDataDescriptor.NumNonOptionalLODs = CompilationOptions.MinDiskMips;
 
 			const FString TextureName = GetNameSafe(Texture).ToLower();
 			ImageNode->SourceDataDescriptor.SourceId = CityHash32(reinterpret_cast<const char*>(*TextureName), TextureName.Len() * sizeof(FString::ElementType));
 		}
 		else
 		{
-			Result = mu::NodeImagePtr();
+			Result = mu::Ptr<mu::NodeImage>();
 		}
 	}
 
 	else if (const UCustomizableObjectNodeTextureInterpolate* TypedNodeInterp = Cast<UCustomizableObjectNodeTextureInterpolate>(Node))
 	{
-		mu::NodeImageInterpolatePtr ImageNode = new mu::NodeImageInterpolate();
+		mu::Ptr<mu::NodeImageInterpolate> ImageNode = new mu::NodeImageInterpolate();
 		Result = ImageNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeInterp->FactorPin()))
 		{
-			mu::NodeScalarPtr FactorNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
-			ImageNode->SetFactor(FactorNode);
+			mu::Ptr<mu::NodeScalar> FactorNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			ImageNode->Factor = FactorNode;
 		}
 
 		int currentTarget = 0;
@@ -255,12 +266,12 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 		{
 			if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeInterp->Targets(LayerIndex)))
 			{
-				mu::NodeImagePtr TargetNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
+				mu::Ptr<mu::NodeImage> TargetNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
 
 				if (TargetNode)
 				{
-					ImageNode->SetTargetCount(currentTarget + 1);
-					ImageNode->SetTarget(currentTarget, TargetNode);
+					ImageNode->Targets.SetNum(currentTarget + 1);
+					ImageNode->Targets[currentTarget] = TargetNode;
 					++currentTarget;
 				}
 			}
@@ -278,7 +289,7 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 		{
 			if (const UEdGraphPin* OtherPin = FollowInputPin(*TypedNodeLayer->LayerPin(LayerIndex)))
 			{
-				mu::NodeImagePtr MaskNode = nullptr;
+				mu::Ptr<mu::NodeImage> MaskNode = nullptr;
 				if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeLayer->MaskPin(LayerIndex)))
 				{
 					MaskNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
@@ -309,25 +320,25 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 				
 				if (OtherPin->PinType.PinCategory == Schema->PC_Image)
 				{
-					mu::NodeImagePtr BlendNode = GenerateMutableSourceImage(OtherPin, GenerationContext, ReferenceTextureSize);
+					mu::Ptr<mu::NodeImage> BlendNode = GenerateMutableSourceImage(OtherPin, GenerationContext, ReferenceTextureSize);
 
-					mu::NodeImageLayerPtr LayerNode = new mu::NodeImageLayer;
-					LayerNode->SetBlendType(Type);
-					LayerNode->SetBase(Result);
-					LayerNode->SetBlended(BlendNode);
-					LayerNode->SetMask(MaskNode);
+					mu::Ptr<mu::NodeImageLayer> LayerNode = new mu::NodeImageLayer;
+					LayerNode->Type = Type;
+					LayerNode->Base = Result;
+					LayerNode->Blended = BlendNode;
+					LayerNode->Mask = MaskNode;
 					Result = LayerNode;
 				}
 
 				else if (OtherPin->PinType.PinCategory == Schema->PC_Color)
 				{
-					mu::NodeColourPtr ColorNode = GenerateMutableSourceColor(OtherPin, GenerationContext);
+					mu::Ptr<mu::NodeColour> ColorNode = GenerateMutableSourceColor(OtherPin, GenerationContext);
 
-					mu::NodeImageLayerColourPtr LayerNode = new mu::NodeImageLayerColour;
-					LayerNode->SetBlendType(Type);
-					LayerNode->SetBase(Result);
-					LayerNode->SetColour(ColorNode);
-					LayerNode->SetMask(MaskNode);
+					mu::Ptr<mu::NodeImageLayerColour> LayerNode = new mu::NodeImageLayerColour;
+					LayerNode->Type = Type;
+					LayerNode->Base = Result;
+					LayerNode->Colour = ColorNode;
+					LayerNode->Mask = MaskNode;
 					Result = LayerNode;
 				}
 
@@ -346,7 +357,7 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			// Check Switch Parameter arity preconditions.
 			if (const UEdGraphPin* ConnectedPin = FollowInputPin(*SwitchParameter))
 			{
-				mu::NodeScalarPtr SwitchParam = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+				mu::Ptr<mu::NodeScalar> SwitchParam = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 				// Switch Param not generated
 				if (!SwitchParam)
 				{
@@ -367,21 +378,21 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 				const int32 NumSwitchOptions = TypedNodeTextureSwitch->GetNumElements();
 
 				mu::NodeScalarEnumParameter* EnumParameter = static_cast<mu::NodeScalarEnumParameter*>(SwitchParam.get());
-				if (NumSwitchOptions != EnumParameter->GetValueCount())
+				if (NumSwitchOptions != EnumParameter->Options.Num())
 				{
 					const FText Message = LOCTEXT("MismatchedSwitch", "Switch enum and switch node have different number of options. Please refresh the switch node to make sure the outcomes are labeled properly.");
 					GenerationContext.Log(Message, Node);
 				}
 
-				mu::NodeImageSwitchPtr SwitchNode = new mu::NodeImageSwitch;
-				SwitchNode->SetParameter(SwitchParam);
-				SwitchNode->SetOptionCount(NumSwitchOptions);
+				mu::Ptr<mu::NodeImageSwitch> SwitchNode = new mu::NodeImageSwitch;
+				SwitchNode->Parameter = SwitchParam;
+				SwitchNode->Options.SetNum(NumSwitchOptions);
 
 				for (int SelectorIndex = 0; SelectorIndex < NumSwitchOptions; ++SelectorIndex)
 				{
 					if (const UEdGraphPin* TexturePin = FollowInputPin(*TypedNodeTextureSwitch->GetElementPin(SelectorIndex)))
 					{
-						SwitchNode->SetOption(SelectorIndex, GenerateMutableSourceImage(TexturePin, GenerationContext, ReferenceTextureSize));
+						SwitchNode->Options[SelectorIndex] = GenerateMutableSourceImage(TexturePin, GenerationContext, ReferenceTextureSize);
 					}
 					else
 					{
@@ -405,15 +416,15 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 	else if (const UCustomizableObjectNodeTextureVariation* TypedNodeImageVar = Cast<const UCustomizableObjectNodeTextureVariation>(Node))
 	{
 		// UCustomizableObjectNodePassThroughTextureVariation nodes are also handled here
-		mu::NodeImageVariationPtr TextureNode = new mu::NodeImageVariation();
+		mu::Ptr<mu::NodeImageVariation> TextureNode = new mu::NodeImageVariation();
 		Result = TextureNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeImageVar->DefaultPin()))
 		{
-			mu::NodeImagePtr ChildNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
+			mu::Ptr<mu::NodeImage> ChildNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
 			if (ChildNode)
 			{
-				TextureNode->SetDefaultImage(ChildNode.get());
+				TextureNode->DefaultImage = ChildNode;
 			}
 			else
 			{
@@ -421,8 +432,10 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			}
 		}
 
-		TextureNode->SetVariationCount(TypedNodeImageVar->Variations.Num());
-		for (int32 VariationIndex = 0; VariationIndex < TypedNodeImageVar->Variations.Num(); ++VariationIndex)
+		const int32 NumVariations = TypedNodeImageVar->GetNumVariations();
+		TextureNode->Variations.SetNum(NumVariations);
+		
+		for (int32 VariationIndex = 0; VariationIndex < NumVariations; ++VariationIndex)
 		{
 			const UEdGraphPin* VariationPin = TypedNodeImageVar->VariationPin(VariationIndex);
 			if (!VariationPin)
@@ -430,35 +443,37 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 				continue;
 			}
 
-			TextureNode->SetVariationTag(VariationIndex, TypedNodeImageVar->Variations[VariationIndex].Tag);
+			TextureNode->Variations[VariationIndex].Tag = TypedNodeImageVar->GetVariationTag(VariationIndex, &GenerationContext.MacroNodesStack);
+
 			if (const UEdGraphPin* ConnectedPin = FollowInputPin(*VariationPin))
 			{
-				mu::NodeImagePtr ChildNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
-				TextureNode->SetVariationImage(VariationIndex, ChildNode.get());
+				mu::Ptr<mu::NodeImage> ChildNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
+				TextureNode->Variations[VariationIndex].Image = ChildNode;
 			}
 		}
 	}
 
 	else if (const UCustomizableObjectNodeTextureFromColor* TypedNodeFromColor = Cast<UCustomizableObjectNodeTextureFromColor>(Node))
 	{
-		mu::NodeColourPtr color;
+		mu::Ptr<mu::NodeColour> color;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeFromColor->ColorPin()))
 		{
 			color = GenerateMutableSourceColor(ConnectedPin, GenerationContext);
 		}
 
-		mu::NodeImagePlainColourPtr ImageFromColour = new mu::NodeImagePlainColour;
+		mu::Ptr<mu::NodeImagePlainColour> ImageFromColour = new mu::NodeImagePlainColour;
 		Result = ImageFromColour;
 
 		if (color)
 		{
-			ImageFromColour->SetColour(color);
+			ImageFromColour->Colour = color;
 		}
 
 		if (ReferenceTextureSize > 0)
 		{
-			ImageFromColour->SetSize(ReferenceTextureSize, ReferenceTextureSize);
+			ImageFromColour->SizeX = ReferenceTextureSize;
+			ImageFromColour->SizeY = ReferenceTextureSize;
 		}
 	}
 
@@ -486,23 +501,24 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			Color->W = GenerateMutableSourceFloat(APin, GenerationContext);
 		}
 
-		mu::NodeImagePlainColourPtr ImageFromColour = new mu::NodeImagePlainColour;
+		mu::Ptr<mu::NodeImagePlainColour> ImageFromColour = new mu::NodeImagePlainColour;
 		Result = ImageFromColour;
 
 		if (Color)
 		{
-			ImageFromColour->SetColour(Color);
+			ImageFromColour->Colour = Color;
 		}
 
 		if (ReferenceTextureSize > 0)
 		{
-			ImageFromColour->SetSize(ReferenceTextureSize, ReferenceTextureSize);
+			ImageFromColour->SizeX = ReferenceTextureSize;
+			ImageFromColour->SizeY = ReferenceTextureSize;
 		}
 	}
 
 	else if (const UCustomizableObjectNodeTextureFromChannels* TypedNodeFrom = Cast<UCustomizableObjectNodeTextureFromChannels>(Node))
 	{
-		mu::NodeImagePtr RNode, GNode, BNode, ANode;
+		mu::Ptr<mu::NodeImage> RNode, GNode, BNode, ANode;
 		bool RGB = false;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeFrom->RPin()))
@@ -525,73 +541,73 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			ANode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
 		}
 
-		mu::NodeImageSwizzlePtr SwizzleNode = new mu::NodeImageSwizzle;
+		mu::Ptr<mu::NodeImageSwizzle> SwizzleNode = new mu::NodeImageSwizzle;
 		Result = SwizzleNode;
 
 		if (RGB && ANode)
 		{
-			SwizzleNode->SetFormat(mu::EImageFormat::IF_RGBA_UBYTE);
-			SwizzleNode->SetSource(0, RNode);
-			SwizzleNode->SetSourceChannel(0, 0);
-			SwizzleNode->SetSource(1, GNode);
-			SwizzleNode->SetSourceChannel(1, 0);
-			SwizzleNode->SetSource(2, BNode);
-			SwizzleNode->SetSourceChannel(2, 0);
-			SwizzleNode->SetSource(3, ANode);
-			SwizzleNode->SetSourceChannel(3, 0);
+			SwizzleNode->SetFormat(mu::EImageFormat::RGBA_UByte);
+			SwizzleNode->Sources[0] = RNode;
+			SwizzleNode->SourceChannels[0] = 0;
+			SwizzleNode->Sources[1] = GNode;
+			SwizzleNode->SourceChannels[1] = 0;
+			SwizzleNode->Sources[2] = BNode;
+			SwizzleNode->SourceChannels[2] = 0;
+			SwizzleNode->Sources[3] = ANode;
+			SwizzleNode->SourceChannels[3] = 0;
 		}
 		else if (RGB)
 		{
-			SwizzleNode->SetFormat(mu::EImageFormat::IF_RGB_UBYTE);
-			SwizzleNode->SetSource(0, RNode);
-			SwizzleNode->SetSourceChannel(0, 0);
-			SwizzleNode->SetSource(1, GNode);
-			SwizzleNode->SetSourceChannel(1, 0);
-			SwizzleNode->SetSource(2, BNode);
-			SwizzleNode->SetSourceChannel(2, 0);
+			SwizzleNode->SetFormat(mu::EImageFormat::RGB_UByte);
+			SwizzleNode->Sources[0] = RNode;
+			SwizzleNode->SourceChannels[0] = 0;
+			SwizzleNode->Sources[1] = GNode;
+			SwizzleNode->SourceChannels[1] = 0;
+			SwizzleNode->Sources[2] = BNode;
+			SwizzleNode->SourceChannels[2] = 0;
 		}
 		else if (RNode)
 		{
-			SwizzleNode->SetFormat(mu::EImageFormat::IF_L_UBYTE);
-			SwizzleNode->SetSource(0, RNode);
-			SwizzleNode->SetSourceChannel(0, 0);
+			SwizzleNode->SetFormat(mu::EImageFormat::L_UByte);
+			SwizzleNode->Sources[0] = RNode;
+			SwizzleNode->SourceChannels[0] = 0;
 		}
 		else if (ANode)
 		{
-			SwizzleNode->SetFormat(mu::EImageFormat::IF_L_UBYTE);
-			SwizzleNode->SetSource(0, ANode);
-			SwizzleNode->SetSourceChannel(0, 0);
+			SwizzleNode->SetFormat(mu::EImageFormat::L_UByte);
+			SwizzleNode->Sources[0] = ANode;
+			SwizzleNode->SourceChannels[0] = 0;
 		}
 	}
 
 	else if (const UCustomizableObjectNodeTextureToChannels* TypedNodeTo = Cast<UCustomizableObjectNodeTextureToChannels>(Node))
 	{
-		mu::NodeImagePtr BaseNode;
+		mu::Ptr<mu::NodeImage> BaseNode;
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeTo->InputPin()))
 		{
 			BaseNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
 		}
 
-		mu::NodeImageSwizzlePtr SwizzleNode = new mu::NodeImageSwizzle;
+		mu::Ptr<mu::NodeImageSwizzle> SwizzleNode = new mu::NodeImageSwizzle;
 		Result = SwizzleNode;
-		SwizzleNode->SetFormat(mu::EImageFormat::IF_L_UBYTE);
-		SwizzleNode->SetSource(0, BaseNode);
+		SwizzleNode->SetFormat(mu::EImageFormat::L_UByte);
+		SwizzleNode->Sources[0] = BaseNode;
 
 		if (Pin == TypedNodeTo->RPin())
 		{
-			SwizzleNode->SetSourceChannel(0, 0);
+			SwizzleNode->SourceChannels[0] = 0;
 		}
 		else if (Pin == TypedNodeTo->GPin())
 		{
-			SwizzleNode->SetSourceChannel(0, 1);
+			SwizzleNode->SourceChannels[0] = 1;
 		}
 		else if (Pin == TypedNodeTo->BPin())
 		{
-			SwizzleNode->SetSourceChannel(0, 2);
+			SwizzleNode->SourceChannels[0] = 2;
 		}
 		else if (Pin == TypedNodeTo->APin())
 		{
-			SwizzleNode->SetSourceChannel(0, 3);
+			SwizzleNode->SourceChannels[0] = 3;
 		}
 		else
 		{
@@ -610,17 +626,14 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			Result = nullptr;
 		}
 
-		ImageNode->SetLayout(TypedNodeProject->Layout);
+		ImageNode->Layout = TypedNodeProject->Layout;
 
 		// Calculate the max TextureSize allowed using the ReferenceTextureSize and the Reference texture from the node
 		int32 MaxReferenceTextureSizeInGame = ReferenceTextureSize;
 		if (TypedNodeProject->ReferenceTexture)
 		{
-			GenerationContext.AddParticipatingObject(*TypedNodeProject->ReferenceTexture);
-
-			const UTextureLODSettings& TextureLODSettings = GenerationContext.Options.TargetPlatform->GetTextureLODSettings();
-			const int32 FirstLODAvailable = GenerationContext.Options.bUseLODAsBias ? GenerationContext.FirstLODAvailable : 0;
-			MaxReferenceTextureSizeInGame = GetTextureSizeInGame(*TypedNodeProject->ReferenceTexture, TextureLODSettings, FirstLODAvailable);
+			const UTextureLODSettings& TextureLODSettings = CompilationOptions.TargetPlatform->GetTextureLODSettings();
+			MaxReferenceTextureSizeInGame = GetTextureSizeInGame(*TypedNodeProject->ReferenceTexture, TextureLODSettings);
 		}
 
 		FUintVector2 TextureSize(TypedNodeProject->TextureSizeX, TypedNodeProject->TextureSizeY);
@@ -638,11 +651,12 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			TextureSize.Y = TextureSize.Y >> (NumMips - MaxNumMips);
 		}
 
-		ImageNode->SetImageSize(TextureSize);
+		ImageNode->ImageSize = TextureSize;
 
-		ImageNode->SetEnableSeamCorrection(TypedNodeProject->bEnableTextureSeamCorrection);
-		ImageNode->SetAngleFadeChannels(TypedNodeProject->bEnableAngleFadeOutForRGB, TypedNodeProject->bEnableAngleFadeOutForAlpha);
-		ImageNode->SetSamplingMethod(Invoke(
+		ImageNode->bEnableTextureSeamCorrection = TypedNodeProject->bEnableTextureSeamCorrection;
+		ImageNode->bIsRGBFadingEnabled = TypedNodeProject->bEnableAngleFadeOutForRGB;
+		ImageNode->bIsAlphaFadingEnabled = TypedNodeProject->bEnableAngleFadeOutForAlpha;
+		ImageNode->SamplingMethod = Invoke(
 			[](ETextureProjectSamplingMethod Method) -> mu::ESamplingMethod 
 			{
 				switch(Method)
@@ -652,10 +666,9 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 				default: { check(false); return mu::ESamplingMethod::Point; }
 				}
 			}, 
-			TypedNodeProject->SamplingMethod)
-		);
+			TypedNodeProject->SamplingMethod);
 
-		ImageNode->SetMinFilterMethod(Invoke(
+		ImageNode->MinFilterMethod = Invoke(
 			[](ETextureProjectMinFilterMethod Method) -> mu::EMinFilterMethod 
 			{
 				switch(Method)
@@ -665,57 +678,54 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 				default: { check(false); return mu::EMinFilterMethod::None; }
 				}
 			}, 
-			TypedNodeProject->MinFilterMethod)
-		);
+			TypedNodeProject->MinFilterMethod);
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeProject->AngleFadeStartPin()))
 		{
-			mu::NodeScalarPtr ScalarNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
-			ImageNode->SetAngleFadeStart(ScalarNode);
+			mu::Ptr<mu::NodeScalar> ScalarNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			ImageNode->AngleFadeStart = ScalarNode;
 		}
 		else
 		{
-			mu::NodeScalarConstantPtr ScalarNode = new mu::NodeScalarConstant;
+			mu::Ptr<mu::NodeScalarConstant> ScalarNode = new mu::NodeScalarConstant;
 			float value = FCString::Atof(*TypedNodeProject->AngleFadeStartPin()->DefaultValue);
-			ScalarNode->SetValue(value);
-			ImageNode->SetAngleFadeStart(ScalarNode);
+			ScalarNode->Value = value;
+			ImageNode->AngleFadeStart = ScalarNode;
 		}
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeProject->AngleFadeEndPin()))
 		{
-			mu::NodeScalarPtr ScalarNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
-			ImageNode->SetAngleFadeEnd(ScalarNode);
+			mu::Ptr<mu::NodeScalar> ScalarNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			ImageNode->AngleFadeEnd = ScalarNode;
 		}
 		else
 		{
-			mu::NodeScalarConstantPtr ScalarNode = new mu::NodeScalarConstant;
+			mu::Ptr<mu::NodeScalarConstant> ScalarNode = new mu::NodeScalarConstant;
 			float value = FCString::Atof(*TypedNodeProject->AngleFadeEndPin()->DefaultValue);
-			ScalarNode->SetValue(value);
-			ImageNode->SetAngleFadeEnd(ScalarNode);
+			ScalarNode->Value = value;
+			ImageNode->AngleFadeEnd = ScalarNode;
 		}
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeProject->MeshPin()))
 		{
-			FMutableGraphMeshGenerationData DummyMeshData;
-
 			FLayoutGenerationFlags LayoutGenerationFlags;
 			LayoutGenerationFlags.TexturePinModes.Init(EPinMode::Mutable, TEXSTREAM_MAX_NUM_UVCHANNELS);
 			GenerationContext.LayoutGenerationFlags.Push(LayoutGenerationFlags);
-			mu::NodeMeshPtr MeshNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, DummyMeshData, 0, false, false);
+			mu::Ptr<mu::NodeMesh> MeshNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, FMutableSourceMeshData(), false, false);
 			GenerationContext.LayoutGenerationFlags.Pop();
-			ImageNode->SetMesh(MeshNode);
+			ImageNode->Mesh = MeshNode;
 		}
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeProject->MeshMaskPin()))
 		{
-			mu::NodeImagePtr MeshMaskNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
-			ImageNode->SetTargetMask(MeshMaskNode);
+			mu::Ptr<mu::NodeImage> MeshMaskNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
+			ImageNode->Mask = MeshMaskNode;
 		}
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeProject->ProjectorPin()))
 		{
-			mu::NodeProjectorPtr ProjectorNode = GenerateMutableSourceProjector(ConnectedPin, GenerationContext);
-			ImageNode->SetProjector(ProjectorNode);
+			mu::Ptr<mu::NodeProjector> ProjectorNode = GenerateMutableSourceProjector(ConnectedPin, GenerationContext);
+			ImageNode->Projector = ProjectorNode;
 		}
 
 		int TexIndex = -1;// TypedNodeProject->OutputPins.Find((UEdGraphPin*)Pin);
@@ -732,108 +742,108 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeProject->TexturePins(TexIndex)))
 		{
-			mu::NodeImagePtr SourceNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, FMath::Max(TextureSize.X, TextureSize.Y));
-			ImageNode->SetImage(SourceNode);
+			mu::Ptr<mu::NodeImage> SourceNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, FMath::Max(TextureSize.X, TextureSize.Y));
+			ImageNode->Image = SourceNode;
 		}
 	}
 
 	else if (const UCustomizableObjectNodeTextureBinarise* TypedNodeTexBin = Cast<UCustomizableObjectNodeTextureBinarise>(Node))
 	{
-		mu::NodeImageBinarisePtr BinariseNode = new mu::NodeImageBinarise();
+		mu::Ptr<mu::NodeImageBinarise> BinariseNode = new mu::NodeImageBinarise();
 		Result = BinariseNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeTexBin->GetBaseImagePin()))
 		{
-			mu::NodeImagePtr BaseImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
-			BinariseNode->SetBase(BaseImageNode);
+			mu::Ptr<mu::NodeImage> BaseImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
+			BinariseNode->Base = BaseImageNode;
 		}
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeTexBin->GetThresholdPin()))
 		{
-			mu::NodeScalarPtr ThresholdNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
-			BinariseNode->SetThreshold(ThresholdNode);
+			mu::Ptr<mu::NodeScalar> ThresholdNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+			BinariseNode->Threshold = ThresholdNode;
 		}
 	}
 
 	else if (const UCustomizableObjectNodeTextureInvert* TypedNodeTexInv = Cast<UCustomizableObjectNodeTextureInvert>(Node))
 	{
-		mu::NodeImageInvertPtr InvertNode = new mu::NodeImageInvert();
+		mu::Ptr<mu::NodeImageInvert> InvertNode = new mu::NodeImageInvert();
 		Result = InvertNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeTexInv->GetBaseImagePin()))
 		{
-			mu::NodeImagePtr BaseImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
-			InvertNode->SetBase(BaseImageNode);
+			mu::Ptr<mu::NodeImage> BaseImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
+			InvertNode->Base = BaseImageNode;
 		}
 	}
 
 	else if (const UCustomizableObjectNodeTextureColourMap* TypedNodeColourMap = Cast<UCustomizableObjectNodeTextureColourMap>(Node))
 	{
-		mu::NodeImageColourMapPtr ColourMapNode = new mu::NodeImageColourMap();
+		mu::Ptr<mu::NodeImageColourMap> ColourMapNode = new mu::NodeImageColourMap();
 
 		Result = ColourMapNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeColourMap->GetMapPin()))
 		{
-			mu::NodeImagePtr GradientImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
-			ColourMapNode->SetMap( GradientImageNode ); 
+			mu::Ptr<mu::NodeImage> GradientImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
+			ColourMapNode->Map = GradientImageNode;
 		}
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeColourMap->GetMaskPin()))
 		{
-			mu::NodeImagePtr GradientImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
-			ColourMapNode->SetMask( GradientImageNode ); 
+			mu::Ptr<mu::NodeImage> GradientImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
+			ColourMapNode->Mask = GradientImageNode;
 		}
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeColourMap->GetBasePin()))
 		{
-			mu::NodeImagePtr SourceImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
-			ColourMapNode->SetBase( SourceImageNode );
+			mu::Ptr<mu::NodeImage> SourceImageNode = GenerateMutableSourceImage(ConnectedPin, GenerationContext, ReferenceTextureSize);
+			ColourMapNode->Base = SourceImageNode;
 		}
 	}
 
 	else if (const UCustomizableObjectNodeTextureTransform* TypedNodeTransform = Cast<UCustomizableObjectNodeTextureTransform>(Node))
 	{
-		mu::NodeImageTransformPtr TransformNode = new mu::NodeImageTransform();
+		mu::Ptr<mu::NodeImageTransform> TransformNode = new mu::NodeImageTransform();
 		Result = TransformNode;
 		
 		if ( UEdGraphPin* BaseImagePin = FollowInputPin(*TypedNodeTransform->GetBaseImagePin()) )
 		{
-			mu::NodeImagePtr ImageNode = GenerateMutableSourceImage( BaseImagePin, GenerationContext, ReferenceTextureSize);
-			TransformNode->SetBase( ImageNode ); 
+			mu::Ptr<mu::NodeImage> ImageNode = GenerateMutableSourceImage( BaseImagePin, GenerationContext, ReferenceTextureSize);
+			TransformNode->Base = ImageNode;
 		}
 
 		if ( UEdGraphPin* OffsetXPin = FollowInputPin(*TypedNodeTransform->GetOffsetXPin()) )
 		{
-			mu::NodeScalarPtr OffsetXNode = GenerateMutableSourceFloat(OffsetXPin, GenerationContext);
-			TransformNode->SetOffsetX( OffsetXNode ); 
+			mu::Ptr<mu::NodeScalar> OffsetXNode = GenerateMutableSourceFloat(OffsetXPin, GenerationContext);
+			TransformNode->OffsetX = OffsetXNode;
 		}
 
 		if ( UEdGraphPin* OffsetYPin = FollowInputPin(*TypedNodeTransform->GetOffsetYPin()) )
 		{
-			mu::NodeScalarPtr OffsetYNode = GenerateMutableSourceFloat(OffsetYPin, GenerationContext);
-			TransformNode->SetOffsetY( OffsetYNode ); 
+			mu::Ptr<mu::NodeScalar> OffsetYNode = GenerateMutableSourceFloat(OffsetYPin, GenerationContext);
+			TransformNode->OffsetY = OffsetYNode;
 		}
 
 		if ( UEdGraphPin* ScaleXPin = FollowInputPin(*TypedNodeTransform->GetScaleXPin()) )
 		{
-			mu::NodeScalarPtr ScaleXNode = GenerateMutableSourceFloat(ScaleXPin, GenerationContext);
-			TransformNode->SetScaleX( ScaleXNode ); 
+			mu::Ptr<mu::NodeScalar> ScaleXNode = GenerateMutableSourceFloat(ScaleXPin, GenerationContext);
+			TransformNode->ScaleX = ScaleXNode;
 		}
 
 		if ( UEdGraphPin* ScaleYPin = FollowInputPin(*TypedNodeTransform->GetScaleYPin()) )
 		{
-			mu::NodeScalarPtr ScaleYNode = GenerateMutableSourceFloat(ScaleYPin, GenerationContext);
-			TransformNode->SetScaleY( ScaleYNode ); 
+			mu::Ptr<mu::NodeScalar> ScaleYNode = GenerateMutableSourceFloat(ScaleYPin, GenerationContext);
+			TransformNode->ScaleY = ScaleYNode; 
 		}
 
 		if ( UEdGraphPin* RotationPin = FollowInputPin(*TypedNodeTransform->GetRotationPin()) )
 		{
-			mu::NodeScalarPtr RotationNode = GenerateMutableSourceFloat(RotationPin, GenerationContext);
-			TransformNode->SetRotation( RotationNode ); 
+			mu::Ptr<mu::NodeScalar> RotationNode = GenerateMutableSourceFloat(RotationPin, GenerationContext);
+			TransformNode->Rotation = RotationNode; 
 		}
 
-		TransformNode->SetAddressMode(Invoke([&]() 
+		TransformNode->AddressMode = Invoke([&]() 
 		{
 			switch (TypedNodeTransform->AddressMode)
 			{
@@ -842,7 +852,7 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			case ETextureTransformAddressMode::ClampToBlack: return mu::EAddressMode::ClampToBlack;
 			default: { check(false); return mu::EAddressMode::None; }
 			}
-		}));
+		});
 
 		FUintVector2 TextureSize(TypedNodeTransform->TextureSizeX, TypedNodeTransform->TextureSizeY);
 
@@ -850,11 +860,8 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 		int32 MaxReferenceTextureSizeInGame = ReferenceTextureSize;
 		if (TypedNodeTransform->ReferenceTexture)
 		{
-			GenerationContext.AddParticipatingObject(*TypedNodeTransform->ReferenceTexture);
-
-			const UTextureLODSettings& TextureLODSettings = GenerationContext.Options.TargetPlatform->GetTextureLODSettings();
-			const uint8 SurfaceLODBias = GenerationContext.Options.bUseLODAsBias ? GenerationContext.FirstLODAvailable : 0;
-			MaxReferenceTextureSizeInGame = GetTextureSizeInGame(*TypedNodeTransform->ReferenceTexture, TextureLODSettings, SurfaceLODBias);
+			const UTextureLODSettings& TextureLODSettings = CompilationOptions.TargetPlatform->GetTextureLODSettings();
+			MaxReferenceTextureSizeInGame = GetTextureSizeInGame(*TypedNodeTransform->ReferenceTexture, TextureLODSettings);
 		}
 
 		// Max TextureSize allowed
@@ -870,9 +877,9 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			TextureSize.Y = TextureSize.Y >> (NumMips - MaxNumMips);
 		}
 
-		TransformNode->SetKeepAspectRatio(TypedNodeTransform->bKeepAspectRatio);
-		TransformNode->SetSizeX(TextureSize.X);
-		TransformNode->SetSizeY(TextureSize.Y);
+		TransformNode->bKeepAspectRatio = TypedNodeTransform->bKeepAspectRatio;
+		TransformNode->SizeX = TextureSize.X;
+		TransformNode->SizeY = TextureSize.Y;
 	}
 
 	else if (const UCustomizableObjectNodeTextureSaturate* TypedNodeSaturate = Cast<UCustomizableObjectNodeTextureSaturate>(Node))
@@ -882,14 +889,14 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 	
 		if ( UEdGraphPin* BaseImagePin = FollowInputPin(*TypedNodeSaturate->GetBaseImagePin()) )
 		{
-			mu::NodeImagePtr ImageNode = GenerateMutableSourceImage(BaseImagePin, GenerationContext, ReferenceTextureSize);
-			SaturateNode->SetSource(ImageNode); 
+			mu::Ptr<mu::NodeImage> ImageNode = GenerateMutableSourceImage(BaseImagePin, GenerationContext, ReferenceTextureSize);
+			SaturateNode->Source = ImageNode;
 		}
 
 		if ( UEdGraphPin* FactorPin = FollowInputPin(*TypedNodeSaturate->GetFactorPin()))
 		{
-			mu::NodeScalarPtr FactorNode = GenerateMutableSourceFloat(FactorPin, GenerationContext);
-			SaturateNode->SetFactor(FactorNode); 
+			mu::Ptr<mu::NodeScalar> FactorNode = GenerateMutableSourceFloat(FactorPin, GenerationContext);
+			SaturateNode->Factor = FactorNode;
 		}
 	}
 
@@ -901,7 +908,7 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			mu::Ptr<mu::NodeImageConstant> ImageNode = new mu::NodeImageConstant();
 			Result = ImageNode;
 
-			ImageNode->SetValue(GenerateImageConstant(BaseTexture, GenerationContext, true).get());
+			ImageNode->SetValue(GenerateImageConstant(BaseTexture, GenerationContext, true));
 		}
 		else
 		{
@@ -918,7 +925,7 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			// Check Switch Parameter arity preconditions.
 			if (const UEdGraphPin* ConnectedPin = FollowInputPin(*SwitchParameter))
 			{
-				mu::NodeScalarPtr SwitchParam = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+				mu::Ptr<mu::NodeScalar> SwitchParam = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 				// Switch Param not generated
 				if (!SwitchParam)
 				{
@@ -939,7 +946,7 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 				const int32 NumSwitchOptions = TypedNodePassThroughTextureSwitch->GetNumElements();
 
 				mu::NodeScalarEnumParameter* EnumParameter = static_cast<mu::NodeScalarEnumParameter*>(SwitchParam.get());
-				if (NumSwitchOptions != EnumParameter->GetValueCount())
+				if (NumSwitchOptions != EnumParameter->Options.Num())
 				{
 					const FText Message = LOCTEXT("MismatchedSwitch", "Switch enum and switch node have different number of options. Please refresh the switch node to make sure the outcomes are labeled properly.");
 					GenerationContext.Log(Message, Node);
@@ -947,15 +954,15 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 
 				// TODO: Implement Mutable core pass-through switch nodes
 				mu::Ptr<mu::NodeImageSwitch> SwitchNode = new mu::NodeImageSwitch;
-				SwitchNode->SetParameter(SwitchParam);
-				SwitchNode->SetOptionCount(NumSwitchOptions);
+				SwitchNode->Parameter = SwitchParam;
+				SwitchNode->Options.SetNum(NumSwitchOptions);
 
 				for (int32 SelectorIndex = 0; SelectorIndex < NumSwitchOptions; ++SelectorIndex)
 				{
 					if (const UEdGraphPin* TexturePin = FollowInputPin(*TypedNodePassThroughTextureSwitch->GetElementPin(SelectorIndex)))
 					{
 						mu::Ptr<mu::NodeImage> PassThroughImage = GenerateMutableSourceImage(TexturePin, GenerationContext, ReferenceTextureSize);
-						SwitchNode->SetOption(SelectorIndex, PassThroughImage);
+						SwitchNode->Options[SelectorIndex] = PassThroughImage;
 					}
 					else
 					{
@@ -979,11 +986,12 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 	// If the node is a plain colour node, generate an image out of it
 	else if (Pin->PinType.PinCategory == Schema->PC_Color)
 	{
-		mu::NodeColourPtr ColorNode = GenerateMutableSourceColor(Pin, GenerationContext);
+		mu::Ptr<mu::NodeColour> ColorNode = GenerateMutableSourceColor(Pin, GenerationContext);
 
-		mu::NodeImagePlainColourPtr ImageNode = new mu::NodeImagePlainColour;
-		ImageNode->SetSize(16, 16);
-		ImageNode->SetColour(ColorNode);
+		mu::Ptr<mu::NodeImagePlainColour> ImageNode = new mu::NodeImagePlainColour;
+		ImageNode->SizeX = 16;
+		ImageNode->SizeY = 16;
+		ImageNode->Colour = ColorNode;
 		Result = ImageNode;
 	}
 
@@ -991,17 +999,20 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 	{
 		if (Pin->PinType.PinCategory == Schema->PC_Color)
 		{
-			mu::NodeColourPtr ColorNode = GenerateMutableSourceColor(Pin, GenerationContext);
-			mu::NodeImagePlainColourPtr ImageNode = new mu::NodeImagePlainColour;
+			mu::Ptr<mu::NodeColour> ColorNode = GenerateMutableSourceColor(Pin, GenerationContext);
+			mu::Ptr<mu::NodeImagePlainColour> ImageNode = new mu::NodeImagePlainColour;
 
-			ImageNode->SetSize(16, 16);
-			ImageNode->SetColour(ColorNode);
+			ImageNode->SizeX = 16;
+			ImageNode->SizeY = 16;
+			ImageNode->Colour = ColorNode;
 
 			Result = ImageNode;
 		}
 		else
 		{
-			const FString TableName = TypedNodeTable->Table ? GetNameSafe(TypedNodeTable->Table).ToLower() : GetNameSafe(TypedNodeTable->Structure).ToLower();
+			TObjectPtr<UDataTable> Table = MutablePrivate::LoadObject(TypedNodeTable->Table);
+			TObjectPtr<UScriptStruct> Structure = MutablePrivate::LoadObject(TypedNodeTable->Structure);
+			const FString TableName = Table ? GetNameSafe(Table).ToLower() : GetNameSafe(Structure).ToLower();
 			const uint32 TableId = CityHash32(reinterpret_cast<const char*>(*TableName), TableName.Len() * sizeof(FString::ElementType));
 
 			// This node will add a checker texture in case of error
@@ -1013,15 +1024,15 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 			if (Pin->PinType.PinCategory == Schema->PC_MaterialAsset)
 			{
 				// Material pins have to skip the cache of nodes or they will return always the same column node
-				bDoNotAddToGeneratedCache = true;
+				bCacheNode = false;
 			}
 
 			UDataTable* DataTable = GetDataTable(TypedNodeTable, GenerationContext);
 
 			if (DataTable)
 			{
-				FString ColumnName = Pin->PinFriendlyName.ToString();
-				FProperty* Property = DataTable->FindTableProperty(FName(*ColumnName));
+				FString ColumnName = TypedNodeTable->GetPinColumnName(Pin);
+				FProperty* Property = TypedNodeTable->FindPinProperty(*Pin);
 
 				if (!Property)
 				{
@@ -1044,10 +1055,10 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 				if (bSuccess)
 				{
 					// Generating a new data table if not exists
-					mu::TablePtr Table = nullptr;
-					Table = GenerateMutableSourceTable(DataTable, TypedNodeTable, GenerationContext);
+					mu::Ptr<mu::FTable> GeneratedTable = nullptr;
+					GeneratedTable = GenerateMutableSourceTable(DataTable, TypedNodeTable, GenerationContext);
 
-					if (Table)
+					if (GeneratedTable)
 					{
 						mu::Ptr<mu::NodeImageTable> ImageTableNode = new mu::NodeImageTable();
 
@@ -1059,7 +1070,7 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 						else
 						{
 							// Checking if this pin texture has been used in another table node but with a different texture mode
-							const int32 ImageDataIndex = GenerationContext.GeneratedTableImages.Find({ ColumnName, Pin->PinType.PinCategory, Table });
+							const int32 ImageDataIndex = GenerationContext.GeneratedTableImages.Find({ ColumnName, Pin->PinType.PinCategory, GeneratedTable });
 
 							if (ImageDataIndex != INDEX_NONE )
 							{
@@ -1075,7 +1086,7 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 							}
 							else
 							{
-								GenerationContext.GeneratedTableImages.Add({ ColumnName, Pin->PinType.PinCategory, Table, TypedNodeTable });
+								GenerationContext.GeneratedTableImages.Add({ColumnName, Pin->PinType.PinCategory, GeneratedTable, TypedNodeTable});
 							}
 
 							// Encoding the texture mode of the type to allow different texture modes from the same pin
@@ -1086,11 +1097,12 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 						}
 
 						// Generating a new Texture column if not exists
-						if (Table->FindColumn(ColumnName) == INDEX_NONE)
+						if (GeneratedTable->FindColumn(ColumnName) == INDEX_NONE)
 						{
 							int32 Dummy = -1; // TODO MTBL-1512
 							bool Dummy2 = false;
-							bSuccess = GenerateTableColumn(TypedNodeTable, Pin, Table, ColumnName, Property, Dummy, Dummy, GenerationContext.CurrentLOD, Dummy, 0, Dummy2, GenerationContext);
+							bSuccess = GenerateTableColumn(TypedNodeTable, Pin, GeneratedTable, ColumnName, Property, 
+								FMutableSourceMeshData(), Dummy, Dummy, GenerationContext.CurrentLOD, Dummy, Dummy2, GenerationContext);
 
 							if (!bSuccess)
 							{
@@ -1103,7 +1115,7 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 						{
 							Result = ImageTableNode;
 
-							ImageTableNode->Table = Table;
+							ImageTableNode->Table = GeneratedTable;
 							ImageTableNode->ColumnName = ColumnName;
 							ImageTableNode->ParameterName = TypedNodeTable->ParameterName;
 							ImageTableNode->bNoneOption = TypedNodeTable->bAddNoneOption;
@@ -1123,12 +1135,14 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 								const uint16 MaxTextureSize = FMath::Max3(ImageDesc.m_size[0], ImageDesc.m_size[1], (uint16)1);
 								ImageTableNode->MaxTextureSize = MaxTextureSize;
 								ImageTableNode->ReferenceImageDesc = ImageDesc;
+				
+								const UTextureLODSettings& TextureLODSettings = GenerationContext.CompilationContext.Options.TargetPlatform->GetTextureLODSettings();
+								const FTextureLODGroup& LODGroupInfo = TextureLODSettings.GetTextureLODGroup(DefaultTexture2D->LODGroup);
 
-								// Calculate the number of mips to tag as high res for this image.
-								int32 TotalMips = mu::Image::GetMipmapCount(ImageDesc.m_size[0], ImageDesc.m_size[1]);
-								int32 NumMipsBeyondMin = FMath::Max(0, TotalMips - GenerationContext.Options.MinDiskMips);
-								int32 HighResMipsForThisImage = FMath::Min(NumMipsBeyondMin, GenerationContext.Options.NumHighResImageMips);
-								ImageTableNode->SourceDataDescriptor.SourceHighResMips = HighResMipsForThisImage;
+								ImageTableNode->SourceDataDescriptor.OptionalMaxLODSize = LODGroupInfo.OptionalMaxLODSize;
+								ImageTableNode->SourceDataDescriptor.OptionalLODBias = LODGroupInfo.OptionalLODBias;
+								ImageTableNode->SourceDataDescriptor.NumNonOptionalLODs = CompilationOptions.MinDiskMips;
+
 								ImageTableNode->SourceDataDescriptor.SourceId = TableId; // It will be combined with the RowId when generating constants
 							}
 						}
@@ -1147,12 +1161,66 @@ mu::NodeImagePtr GenerateMutableSourceImage(const UEdGraphPin* Pin, FMutableGrap
 		}
 	}
 
+	else if (const UCustomizableObjectNodeMacroInstance* TypedNodeMacro = Cast<UCustomizableObjectNodeMacroInstance>(Node))
+	{
+		// Can't use the GenerateMutableSourceMacro function here because GenerateMutableSourceImage needs the extra parameter ReferenceTextureSize 
+		bCacheNode = false;
+
+		if (const UEdGraphPin* OutputPin = TypedNodeMacro->GetMacroIOPin(ECOMacroIOType::COMVT_Output, Pin->PinName))
+		{
+			if (const UEdGraphPin* FollowPin = FollowInputPin(*OutputPin))
+			{
+				GenerationContext.MacroNodesStack.Push(TypedNodeMacro);
+				Result = GenerateMutableSourceImage(FollowPin, GenerationContext, ReferenceTextureSize);
+				GenerationContext.MacroNodesStack.Pop();
+			}
+			else
+			{
+				FText Msg = FText::Format(LOCTEXT("MacroInstanceError_PinNotLinked_Image", "Macro Output node Pin {0} not linked."), FText::FromName(Pin->PinName));
+				GenerationContext.Log(Msg, Node);
+			}
+		}
+		else
+		{
+			FText Msg = FText::Format(LOCTEXT("MacroInstanceError_PinNameNotFound_Image", "Macro Output node does not contain a pin with name {0}."), FText::FromName(Pin->PinName));
+			GenerationContext.Log(Msg, Node);
+		}
+	}
+
+	else if (const UCustomizableObjectNodeTunnel* TypedNodeTunnel = Cast<UCustomizableObjectNodeTunnel>(Node))
+	{
+		// Can't use the GenerateMutableSourceMacro function here because GenerateMutableSourceImage needs the extra parameter ReferenceTextureSize 
+		check(TypedNodeTunnel->bIsInputNode);
+		check(GenerationContext.MacroNodesStack.Num());
+
+		bCacheNode = false;
+
+		const UCustomizableObjectNodeMacroInstance* MacroInstanceNode = GenerationContext.MacroNodesStack.Pop();
+		check(MacroInstanceNode);
+
+		if (const UEdGraphPin* InputPin = MacroInstanceNode->FindPin(Pin->PinName, EEdGraphPinDirection::EGPD_Input))
+		{
+			if (const UEdGraphPin* FollowPin = FollowInputPin(*InputPin))
+			{
+				Result = GenerateMutableSourceImage(FollowPin, GenerationContext, ReferenceTextureSize);
+			}
+		}
+		else
+		{
+			FText Msg = FText::Format(LOCTEXT("MacroTunnelError_PinNameNotFound_Image", "Macro Instance Node does not contain a pin with name {0}."), FText::FromName(Pin->PinName));
+			GenerationContext.Log(Msg, Node);
+		}
+
+		// Push the Macro again even if the result is null
+		GenerationContext.MacroNodesStack.Push(MacroInstanceNode);
+	}
+
 	else
 	{
 		GenerationContext.Log(LOCTEXT("UnimplementedNode", "Node type not implemented yet."), Node);
 	}
 
-	if (!bDoNotAddToGeneratedCache)
+	if (bCacheNode)
 	{
 		GenerationContext.Generated.Add(Key, FGeneratedData(Node, Result));
 		GenerationContext.GeneratedNodes.Add(Node);

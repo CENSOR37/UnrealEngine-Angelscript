@@ -22,6 +22,7 @@
 #include "Units/Hierarchy/RigUnit_Metadata.h"
 #include "ControlRigElementDetails.h"
 #include "IPropertyAccessEditor.h"
+#include "ModularRig.h"
 
 TSharedPtr<SGraphPin> FControlRigGraphPanelPinFactory::CreatePin(UEdGraphPin* InPin) const
 {
@@ -157,6 +158,13 @@ TSharedPtr<SGraphPin> FControlRigGraphPanelPinFactory::CreatePin_Internal(UEdGra
 
 			if (URigVMPin* ModelPin = RigNode->GetModelPinFromPinPath(InPin->GetName()))
 			{
+				if(ModelPin->GetDirection() != ERigVMPinDirection::Input && 
+					ModelPin->GetDirection() != ERigVMPinDirection::IO && 
+					ModelPin->GetDirection() != ERigVMPinDirection::Visible)
+				{
+					return nullptr;
+				}
+				
 				FName CustomWidgetName = ModelPin->GetCustomWidgetName();
 				if (CustomWidgetName == TEXT("BoneName"))
 				{
@@ -223,6 +231,100 @@ TSharedPtr<SGraphPin> FControlRigGraphPanelPinFactory::CreatePin_Internal(UEdGra
 					return SNew(SRigVMGraphPinNameList, InPin)
 						.ModelPin(ModelPin)
 						.OnGetNameListContent_UObject(RigGraph, &UControlRigGraph::GetShapeNameList);
+				}
+				else if (CustomWidgetName == TEXT("ComponentName"))
+				{
+					struct FCachedComponentNames
+					{
+						int32 TopologyVersion;
+						TSharedPtr<TArray<TSharedPtr<FRigVMStringWithTag>>> Names;
+						
+						FCachedComponentNames()
+						: TopologyVersion(INDEX_NONE)
+						{}
+					};
+					
+					return SNew(SRigVMGraphPinNameList, InPin)
+						.ModelPin(ModelPin)
+						.OnGetNameListContent_Lambda([RigGraph](const URigVMPin* InPin)
+						{
+							if (const UControlRigBlueprint* Blueprint = RigGraph->GetTypedOuter<UControlRigBlueprint>())
+							{
+								FRigElementKey ElementKey;
+
+								// find the pin that holds the element
+								if(const URigVMPin* ParentPin = InPin->GetParentPin())
+								{
+									if(const URigVMPin* ElementPin = ParentPin->FindSubPin(GET_MEMBER_NAME_STRING_CHECKED(FRigComponentKey, ElementKey)))
+									{
+										if(ElementPin->GetCPPType() == RigVMTypeUtils::GetUniqueStructTypeName(FRigElementKey::StaticStruct()))
+										{
+											const FString DefaultValue = ElementPin->GetDefaultValue();
+											if(!DefaultValue.IsEmpty())
+											{
+												FRigElementKey::StaticStruct()->ImportText(*DefaultValue, &ElementKey, nullptr, EPropertyPortFlags::PPF_None, nullptr, FRigElementKey::StaticStruct()->GetName(), true);
+											}
+										}
+									}
+								}
+
+								const URigHierarchy* Hierarchy = Blueprint->Hierarchy;
+								if (UControlRig* ControlRig = Cast<UControlRig>(Blueprint->GetObjectBeingDebugged()))
+								{
+									Hierarchy = ControlRig->GetHierarchy();
+								}
+								
+								if(Hierarchy->Find(ElementKey) == nullptr)
+								{
+									ElementKey.Reset();
+								}
+
+								const FString MapHash = ElementKey.IsValid() ?
+									Blueprint->GetPathName() + TEXT("|") + ElementKey.ToString() :
+									FName(NAME_None).ToString();
+
+								static TMap<FString, FCachedComponentNames> ComponentNameLists;
+								FCachedComponentNames& ComponentNames = ComponentNameLists.FindOrAdd(MapHash);
+
+								bool bRefreshList = !ComponentNames.Names.IsValid();
+
+								if(!bRefreshList)
+								{
+									const int32 TopologyVersion = Hierarchy->GetTopologyVersion();
+									if(ComponentNames.TopologyVersion != TopologyVersion)
+									{
+										bRefreshList = true;
+										ComponentNames.TopologyVersion = TopologyVersion;
+									}
+								}
+
+								if(bRefreshList)
+								{
+									if(!ComponentNames.Names.IsValid())
+									{
+										ComponentNames.Names = MakeShareable(new TArray<TSharedPtr<FRigVMStringWithTag>>());
+									}
+									ComponentNames.Names->Reset();
+									ComponentNames.Names->Add(MakeShareable(new FRigVMStringWithTag(FName(NAME_None).ToString())));
+
+									if(const FRigBaseElement* Element = Hierarchy->Find<FRigBaseElement>(ElementKey))
+									{
+										TArray<FRigComponentKey> ComponentKeys = Element->GetComponentKeys();
+										ComponentKeys.Sort();
+										for(const FRigComponentKey& ComponentKey : ComponentKeys)
+										{
+											ComponentNames.Names->Add(MakeShareable(new FRigVMStringWithTag(ComponentKey.Name.ToString())));
+										}
+									}
+								}
+								return ComponentNames.Names.Get();
+							}
+
+							static TArray<TSharedPtr<FRigVMStringWithTag>> EmptyNameList;
+							return &EmptyNameList;
+						})
+						.OnGetSelectedClicked_UObject(RigGraph, &UControlRigGraph::HandleGetSelectedClicked)
+						.OnBrowseClicked_UObject(RigGraph, &UControlRigGraph::HandleBrowseClicked);
 				}
 				else if (CustomWidgetName == TEXT("AnimationChannelName"))
 				{
@@ -392,7 +494,7 @@ TSharedPtr<SGraphPin> FControlRigGraphPanelPinFactory::CreatePin_Internal(UEdGra
 											if(bUseShortNames)
 											{
 												int32 Index = INDEX_NONE;
-												if(NameString.FindLastChar(TEXT(':'), Index))
+												if(NameString.FindLastChar(FRigHierarchyModulePath::ModuleNameSuffixChar, Index))
 												{
 													NameString.MidInline(Index + 1);
 												}
@@ -402,7 +504,13 @@ TSharedPtr<SGraphPin> FControlRigGraphPanelPinFactory::CreatePin_Internal(UEdGra
 
 										MetadataNames.Names->Sort([](const TSharedPtr<FRigVMStringWithTag>& A, const TSharedPtr<FRigVMStringWithTag>& B)
 										{
-											return A.Get() > B.Get();
+											const FRigVMStringWithTag* StringA = A.Get();
+											const FRigVMStringWithTag* StringB = B.Get();
+											if(StringA && StringB)
+											{
+												return (*StringA) < (*StringB);
+											}
+											return false;
 										});
 										MetadataNames.Names->Insert(MakeShareable(new FRigVMStringWithTag(FName(NAME_None).ToString())), 0);
 
@@ -481,7 +589,7 @@ TSharedPtr<SGraphPin> FControlRigGraphPanelPinFactory::CreatePin_Internal(UEdGra
 											if(bUseShortNames)
 											{
 												int32 Index = INDEX_NONE;
-												if(TagString.FindLastChar(TEXT(':'), Index))
+												if(TagString.FindLastChar(FRigHierarchyModulePath::ModuleNameSuffixChar, Index))
 												{
 													TagString.MidInline(Index + 1);
 												}
@@ -490,7 +598,13 @@ TSharedPtr<SGraphPin> FControlRigGraphPanelPinFactory::CreatePin_Internal(UEdGra
 										}
 										MetadataTagNames.Names->Sort([](const TSharedPtr<FRigVMStringWithTag>& A, const TSharedPtr<FRigVMStringWithTag>& B)
 										{
-											return A.Get() > B.Get();
+											const FRigVMStringWithTag* StringA = A.Get();
+											const FRigVMStringWithTag* StringB = B.Get();
+											if(StringA && StringB)
+											{
+												return (*StringA) < (*StringB);
+											}
+											return false;
 										});
 										MetadataTagNames.Names->Insert(MakeShareable(new FRigVMStringWithTag(FName(NAME_None).ToString())), 0);
 

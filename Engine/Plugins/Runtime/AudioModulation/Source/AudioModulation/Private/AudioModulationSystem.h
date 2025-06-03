@@ -8,6 +8,7 @@
 #include "CoreMinimal.h"
 #include "HAL/CriticalSection.h"
 #include "IAudioModulation.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 #include "SoundControlBus.h"
 #include "SoundControlBusMix.h"
 #include "SoundControlBusMixProxy.h"
@@ -59,6 +60,13 @@ namespace AudioModulation
 	};
 } // namespace AudioModulation
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+UE_TRACE_EVENT_BEGIN_EXTERN(Audio, ModulatingSourceDeactivate)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint32, SourceId)
+	UE_TRACE_EVENT_FIELD(double, Timestamp)
+UE_TRACE_EVENT_END()
+#endif
 
 #if WITH_AUDIOMODULATION
 namespace AudioModulation
@@ -66,6 +74,8 @@ namespace AudioModulation
 	class FAudioModulationSystem : public FGCObject
 	{
 	public:
+		~FAudioModulationSystem();
+
 		void Initialize(const FAudioPluginInitializationParams& InitializationParams);
 
 		UE_DEPRECATED(5.4, "Activation of modulators in this manner is now deprecated. Use USoundModulationDestinations to safely activate and track a given modulator")
@@ -133,7 +143,7 @@ namespace AudioModulation
 		 * Updates mix/mix by filter, modifying the mix instance if it is active. If bInUpdateObject is true,
 		 * updates UObject definition in addition to proxy.
 		 */
-		void UpdateMix(const TArray<FSoundControlBusMixStage>& InStages, USoundControlBusMix& InOutMix, bool bInUpdateObject = false, float InFadeTime = -1.0f);
+		void UpdateMix(const TArray<FSoundControlBusMixStage>& InStages, USoundControlBusMix& InOutMix, bool bInUpdateObject = false, float InFadeTime = -1.0f, double Duration = -1.0, bool bRetriggerOnActivation = false);
 		void UpdateMixByFilter(const FString& InAddressFilter, const TSubclassOf<USoundModulationParameter>& InParamClassFilter, USoundModulationParameter* InParamFilter, float Value, float FadeTime, USoundControlBusMix& InOutMix, bool bInUpdateObject = false);
 
 		/*
@@ -171,6 +181,8 @@ namespace AudioModulation
 		/* Runs the provided command on the audio render thread (at the beginning of the ProcessModulators call) */
 		void RunCommandOnProcessingThread(TUniqueFunction<void()> Cmd);
 
+		void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
+
 		/* Template for register calls that move the modulator settings objects onto the Audio Processing Thread & create proxies.
 		 * If the proxy is already found, adds provided HandleId as reference to given proxy. Does *not* update the proxy with the
 		 * given settings.  If update is desired on an existing proxy, UpdateModulator must be explicitly called.
@@ -184,7 +196,7 @@ namespace AudioModulation
 		 * @param InInitFunction Function type used to call on the AudioProcessingThread immediately following proxy generation
 		 */
 		template <typename THandleType, typename TModSettings, typename TMapType, typename TInitFunction = TUniqueFunction<void(THandleType)>>
-		void RegisterModulator(Audio::FModulatorHandleId InHandleId, TModSettings&& InModSettings, TMapType& OutProxyMap, TMap<THandleType, FModulatorHandleSet>& OutModMap, TInitFunction InInitFunction = TInitFunction())
+		void RegisterModulator(Audio::FModulatorHandleId InHandleId, TModSettings&& InModSettings, TMapType& OutProxyMap, TMap<THandleType, FModulatorHandleSet>& OutModMap, TInitFunction InInitFunction = [](THandleType){ })
 		{
 			check(InHandleId != INDEX_NONE);
 
@@ -202,6 +214,8 @@ namespace AudioModulation
 
 				THandleType Handle = THandleType::Create(MoveTemp(ModSettings), *PassedProxyMap, *this);
 				PassedModMap->FindOrAdd(Handle).Add(InHandleId);
+
+				InitFunction(Handle);
 			});
 		}
 
@@ -290,6 +304,8 @@ namespace AudioModulation
 	class FAudioModulationSystem
 	{
 	public:
+		~FAudioModulationSystem();
+
 		void Initialize(const FAudioPluginInitializationParams& InitializationParams) { }
 
 		void OnAuditionEnd() { }

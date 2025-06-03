@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "RigVMStringUtils.h"
 #include "RigVMCore/RigVMTypeIndex.h"
 #include "RigVMCore/RigVMUnknownType.h"
 #include "UObject/Interface.h"
@@ -12,9 +13,11 @@
 #include "UObject/Package.h"
 #include "UObject/SoftObjectPath.h"
 
+#define UE_API RIGVM_API
+
 struct FRigVMTemplateArgumentType;
 
-struct RIGVM_API FRigVMUserDefinedTypeResolver
+struct FRigVMUserDefinedTypeResolver
 {
 	FRigVMUserDefinedTypeResolver() = default;
 	explicit FRigVMUserDefinedTypeResolver(const TFunction<UObject*(const FString&)>& InResolver) : Resolver(InResolver) {}
@@ -98,29 +101,29 @@ namespace RigVMTypeUtils
 	const FLazyName FNameArrayTypeName(FNameArrayType);
 	const FLazyName FStringArrayTypeName(FStringArrayType);
 
-	class RIGVM_API TypeIndex
+	class TypeIndex
 	{
 	public:
-		static TRigVMTypeIndex Execute;	
-		static TRigVMTypeIndex ExecuteArray;	
-		static TRigVMTypeIndex Bool;	
-		static TRigVMTypeIndex Float;	
-		static TRigVMTypeIndex Double;	
-		static TRigVMTypeIndex Int32;	
-		static TRigVMTypeIndex UInt32;	
-		static TRigVMTypeIndex UInt8;	
-		static TRigVMTypeIndex FName;	
-		static TRigVMTypeIndex FString;
-		static TRigVMTypeIndex WildCard;	
-		static TRigVMTypeIndex BoolArray;	
-		static TRigVMTypeIndex FloatArray;	
-		static TRigVMTypeIndex DoubleArray;	
-		static TRigVMTypeIndex Int32Array;	
-		static TRigVMTypeIndex UInt32Array;	
-		static TRigVMTypeIndex UInt8Array;	
-		static TRigVMTypeIndex FNameArray;	
-		static TRigVMTypeIndex FStringArray;	
-		static TRigVMTypeIndex WildCardArray;	
+		static UE_API TRigVMTypeIndex Execute;	
+		static UE_API TRigVMTypeIndex ExecuteArray;	
+		static UE_API TRigVMTypeIndex Bool;	
+		static UE_API TRigVMTypeIndex Float;	
+		static UE_API TRigVMTypeIndex Double;	
+		static UE_API TRigVMTypeIndex Int32;	
+		static UE_API TRigVMTypeIndex UInt32;	
+		static UE_API TRigVMTypeIndex UInt8;	
+		static UE_API TRigVMTypeIndex FName;	
+		static UE_API TRigVMTypeIndex FString;
+		static UE_API TRigVMTypeIndex WildCard;	
+		static UE_API TRigVMTypeIndex BoolArray;	
+		static UE_API TRigVMTypeIndex FloatArray;	
+		static UE_API TRigVMTypeIndex DoubleArray;	
+		static UE_API TRigVMTypeIndex Int32Array;	
+		static UE_API TRigVMTypeIndex UInt32Array;	
+		static UE_API TRigVMTypeIndex UInt8Array;	
+		static UE_API TRigVMTypeIndex FNameArray;	
+		static UE_API TRigVMTypeIndex FStringArray;	
+		static UE_API TRigVMTypeIndex WildCardArray;	
 	};
 
 	// Returns true if the type specified is an array
@@ -131,17 +134,18 @@ namespace RigVMTypeUtils
 
 	inline FString ArrayTypeFromBaseType(const FString& InCPPType)
 	{
-		return FString::Printf(TArrayTemplate, *InCPPType);
+		return RigVMStringUtils::JoinStrings(FString(), InCPPType, TArrayPrefix, nullptr, TEXT(">"));
 	}
 
 	inline FString BaseTypeFromArrayType(const FString& InCPPType)
 	{
-		return InCPPType.RightChop(7).LeftChop(1).TrimStartAndEnd();
+		return InCPPType.Mid(7 /* TArray< */, InCPPType.Len() - 8 /* TArray< and > */);
 	}
 
 	inline FString GetUniqueStructTypeName(const FGuid& InStructGuid)
 	{
-		return FString::Printf(TEXT("FUserDefinedStruct_%s"), *InStructGuid.ToString());
+		static const FString UserDefinedStructPrefix = TEXT("FUserDefinedStruct_");
+		return UserDefinedStructPrefix + InStructGuid.ToString();
 	}
 
 	inline FString GetUniqueStructTypeName(const UScriptStruct* InScriptStruct)
@@ -395,17 +399,17 @@ namespace RigVMTypeUtils
 		if (CPPType.StartsWith(PrefixObjectPtr))
 		{
 			// Chop the prefix + the U indicating object class
-			CPPType = CPPType.RightChop(PrefixObjectPtr.Len() + 1).LeftChop(1);
+			CPPType = CPPType.Mid(PrefixObjectPtr.Len() + 1, CPPType.Len() - (PrefixObjectPtr.Len() + 2));
 		}
 		else if (CPPType.StartsWith(PrefixSubclassOf))
 		{
 			// Chop the prefix + the U indicating object class
-			CPPType = CPPType.RightChop(PrefixSubclassOf.Len() + 1).LeftChop(1);
+			CPPType = CPPType.Mid(PrefixSubclassOf.Len() + 1, CPPType.Len() - (PrefixSubclassOf.Len() + 2));
 		}
 		else if (CPPType.StartsWith(TScriptInterfacePrefix))
 		{
 			// Chop the prefix + the I indicating interface class
-			CPPType = CPPType.RightChop(PrefixScriptInterface.Len() + 1).LeftChop(1);
+			CPPType = CPPType.Mid(PrefixScriptInterface.Len() + 1, CPPType.Len() - (PrefixScriptInterface.Len() + 2));
 		}
 
 		UObject* CPPTypeObject = FindObjectGlobally(*CPPType, bUseRedirector);
@@ -461,6 +465,32 @@ namespace RigVMTypeUtils
 		}
 	
 		return CPPType;
+	}
+
+	static bool FixCPPTypeAndObject(FString& InOutCPPType, TObjectPtr<UObject>& InOutCPPTypeObject, const FRigVMUserDefinedTypeResolver* InResolvalInfo = nullptr)
+	{
+		const FString OldCPPType = InOutCPPType;
+		UObject* OldCPPTypeObject = InOutCPPTypeObject;
+		InOutCPPType = PostProcessCPPType(InOutCPPType, InOutCPPTypeObject, InResolvalInfo);
+
+		// Type object might have changed through a redirect
+		bool bFindObjectAgain = true;
+
+		// If its a user defined enum, do not attempt to find the object from the cpp type
+		if (const UEnum* Enum = Cast<UEnum>(InOutCPPTypeObject))
+		{
+			if (Enum->CppType.IsEmpty())
+			{
+				bFindObjectAgain = false;
+			}
+		}
+
+		if (bFindObjectAgain)
+		{
+			InOutCPPTypeObject = ObjectFromCPPType(InOutCPPType);
+		}
+		
+		return !InOutCPPType.Equals(OldCPPType) || InOutCPPTypeObject != OldCPPTypeObject;
 	}
 
 	// helper function to retrieve an object from a path
@@ -561,3 +591,5 @@ namespace RigVMTypeUtils
 		return bCompatible;
 	}
 }
+
+#undef UE_API

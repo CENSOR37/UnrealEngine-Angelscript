@@ -89,7 +89,12 @@ struct FEngineNetworkCustomVersion
 		PredictionKeyBaseNotReplicated = 34,	// Bump version to stop FPredictionKey::Base from being replicated (it was unused).
 		RepMoveOptionalAcceleration = 35,		// Bump version to support serialization changes to RepMove for optional Acceleration
 		CustomExports = 36,						// Bump version to support CustomExports (such as NetTokens used for supporting "Dynamic Replication" of GameplayTags -- see FGameplayTag::NetSerialize_Packed)		// -----<new versions can be added above this line>-------------------------------------------------
-
+		MontagePlayCountSerialization = 37,		// Bump version to support serialization changes for dynamic montage play count 
+		RemoteObjectReferences = 38,			// Bump version to support serialization changes for remote object references 
+		BeaconNetIDVariant = 39,				// Bump version for online beacon's BeaconAssignGUID control message switching to use FNetIDVariant
+		JoinNoPawn = 40,						// Bump version to support NMT_JoinNoPawn and NMT_JoinNoPawnSplit control messages.
+		ClientHandshakeId = 41,					// Bump version to support serialization of APlayerController::ClientHandeshakeId.
+		PawnRemoteViewPitchTo16Bit = 42,		// Bump version to support higher precision PawnRemoteViewPitch
 
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,

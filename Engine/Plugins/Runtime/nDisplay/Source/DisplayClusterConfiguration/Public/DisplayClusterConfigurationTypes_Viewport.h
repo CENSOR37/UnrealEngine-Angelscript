@@ -9,6 +9,8 @@
 
 #include "DisplayClusterConfigurationStrings.h"
 #include "DisplayClusterConfigurationTypes_Base.h"
+#include "DisplayClusterConfigurationTypes_ICVFX.h"
+#include "DisplayClusterConfigurationTypes_Upscaler.h"
 #include "DisplayClusterConfigurationTypes_Media.h"
 #include "DisplayClusterConfigurationTypes_PostRender.h"
 #include "DisplayClusterConfigurationTypes_Postprocess.h"
@@ -25,6 +27,12 @@
 
 struct FDisplayClusterConfigurationICVFX_StageSettings;
 
+/**
+* Unique ICVFX customisation for each viewport.
+* 
+* Must be processed in UDisplayClusterConfigurationViewport::GetViewportICVFXFlags().
+* This will result in some EDisplayClusterViewportICVFXFlags being raised.
+*/
 USTRUCT(BlueprintType)
 struct DISPLAYCLUSTERCONFIGURATION_API FDisplayClusterConfigurationViewport_ICVFX
 {
@@ -45,6 +53,8 @@ public:
 		return EDisplayClusterViewportICVFXFlags::None;
 	}
 
+	EDisplayClusterConfigurationICVFX_OverrideChromakeyType GetOverrideChromakeyType(const FString& CameraId) const;
+
 public:
 	/** Enable in-camera VFX for this Viewport (works only with supported Projection Policies) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "In Camera VFX")
@@ -61,6 +71,18 @@ public:
 	/** Use unique lightcard mode for this viewport */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "In Camera VFX")
 	EDisplayClusterConfigurationICVFX_OverrideLightcardRenderMode LightcardRenderMode = EDisplayClusterConfigurationICVFX_OverrideLightcardRenderMode::Default;
+
+	/** Use unique chromakey type for this viewport */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "In Camera VFX")
+	EDisplayClusterConfigurationICVFX_OverrideChromakeyType OverrideChromakeyType = EDisplayClusterConfigurationICVFX_OverrideChromakeyType::Default;
+
+	/** Determines the chromakey override per-camera in this viewport.  */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "In Camera VFX")
+	TMap<FString, EDisplayClusterConfigurationICVFX_OverrideChromakeyType> PerCameraOverrideChromakeyType;
+
+	/** The order in which the ICVFX cameras are composited over is reversed. Useful for time-multiplexed displays. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "In Camera VFX")
+	bool bReverseCameraPriority = false;
 };
 
 USTRUCT(Blueprintable)
@@ -89,6 +111,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stereo")
 	EDisplayClusterConfigurationViewport_StereoMode StereoMode = EDisplayClusterConfigurationViewport_StereoMode::Default;
 
+	/** Upscaler settings for the viewport. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (DisplayName = "Upscaler Settings", NoResetToDefault, WithOverrides))
+	FDisplayClusterConfigurationUpscalerSettings UpscalerSettings;
+
 	/** Adjust resolution scaling for an individual viewport.  Viewport Screen Percentage Multiplier is applied to this value. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (DisplayName = "Screen Percentage", ClampMin = "0.05", UIMin = "0.05", ClampMax = "10.0", UIMax = "1.0"))
 	float BufferRatio = 1;
@@ -116,6 +142,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Configuration")
 	FDisplayClusterConfigurationViewport_Overscan Overscan;
 
+	/** Override actor visibility for this viewport. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Configuration")
+	FDisplayClusterConfigurationICVFX_VisibilityList HiddenContent;
+	
 	// Media settings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (DisplayName = "Media", ShowOnlyInnerProperties))
 	FDisplayClusterConfigurationMediaViewport Media;
@@ -163,6 +193,12 @@ public:
 
 	/** Get ICVFX settings flags for viewport*/
 	EDisplayClusterViewportICVFXFlags GetViewportICVFXFlags(const FDisplayClusterConfigurationICVFX_StageSettings& InStageSettings) const;
+
+	/** Returns the chromakey type for this viewport used by the specified ICVFX camera. */
+	EDisplayClusterShaderParametersICVFX_ChromakeySource GetViewportChromakeyType(
+		const FDisplayClusterConfigurationICVFX_StageSettings& InStageSettings,
+		const FString& InCameraId,
+		const struct FDisplayClusterConfigurationICVFX_CameraSettings& InCameraSettings) const;
 
 #if WITH_EDITOR
 	/** Enable the preview texture. Only should be called by the object managing the preview texture state. */

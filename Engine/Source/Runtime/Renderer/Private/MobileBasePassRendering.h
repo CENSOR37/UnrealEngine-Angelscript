@@ -44,8 +44,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FMobileBasePassUniformParameters, )
 	SHADER_PARAMETER_STRUCT(FFogUniformParameters, Fog)
 	SHADER_PARAMETER_STRUCT(FFogUniformParameters, FogMMV)
 	SHADER_PARAMETER_STRUCT(FLocalFogVolumeUniformParameters, LFV)
-	SHADER_PARAMETER_STRUCT(FForwardLightData, Forward)
-	SHADER_PARAMETER_STRUCT(FForwardLightData, ForwardMMV)
+	SHADER_PARAMETER_STRUCT(FForwardLightUniformParameters, Forward)
 	SHADER_PARAMETER_STRUCT(FPlanarReflectionUniformParameters, PlanarReflection) // Single global planar reflection for the forward pass.
 	SHADER_PARAMETER_STRUCT(FMobileSceneTextureUniformParameters, SceneTextures)
 	SHADER_PARAMETER_STRUCT(FSubstrateMobileForwardPassUniformParameters, Substrate)
@@ -80,14 +79,16 @@ extern void SetupMobileBasePassUniformParameters(
 	const FViewInfo& View,
 	EMobileBasePass BasePass,
 	const FMobileBasePassTextures& MobileBasePassTextures,
-	FMobileBasePassUniformParameters& BasePassParameters);
+	FMobileBasePassUniformParameters& BasePassParameters,
+	bool bForRealtimeSkyCapture);
 
 extern TRDGUniformBufferRef<FMobileBasePassUniformParameters> CreateMobileBasePassUniformBuffer(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	EMobileBasePass BasePass,
 	EMobileSceneTextureSetupMode SetupMode,
-	const FMobileBasePassTextures& MobileBasePassTextures = {});
+	const FMobileBasePassTextures& MobileBasePassTextures = {},
+	bool bForRealtimeSkyCapture = false);
 
 extern void SetupMobileDirectionalLightUniformParameters(
 	const FScene& Scene,
@@ -98,6 +99,7 @@ extern void SetupMobileDirectionalLightUniformParameters(
 	FMobileDirectionalLightShaderParameters& Parameters);
 
 extern void SetupMobileSkyReflectionUniformParameters(
+	const FScene* Scene,
 	class FSkyLightSceneProxy* SkyLight,
 	FMobileReflectionCaptureShaderParameters& Parameters);
 

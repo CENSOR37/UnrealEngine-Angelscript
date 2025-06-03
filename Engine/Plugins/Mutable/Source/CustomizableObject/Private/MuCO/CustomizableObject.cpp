@@ -3,12 +3,10 @@
 #include "MuCO/CustomizableObject.h"
 
 #include "Algo/Copy.h"
-#include "AssetRegistry/AssetRegistryModule.h"
 #include "Async/AsyncFileHandle.h"
 #include "EdGraph/EdGraph.h"
 #include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
-#include "Engine/SkeletalMeshLODSettings.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/Skeleton.h"
 #include "Engine/AssetUserData.h"
@@ -17,7 +15,6 @@
 #include "Input/Reply.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Materials/MaterialInterface.h"
-#include "Misc/DataValidation.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "MuCO/CustomizableObjectInstance.h"
@@ -29,8 +26,8 @@
 #include "MuCO/ICustomizableObjectModule.h"
 #include "MuCO/MutableProjectorTypeUtils.h"
 #include "MuCO/UnrealMutableModelDiskStreamer.h"
-#include "MuCO/UnrealPortabilityHelpers.h"
 #include "MuR/Model.h"
+#include "MuR/ModelPrivate.h"
 #include "MuR/Operations.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Serialization/MemoryReader.h"
@@ -39,19 +36,21 @@
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/ObjectSaveContext.h"
 #include "MuCO/ICustomizableObjectEditorModule.h"
-#include "MuCO/CustomizableObjectSystemPrivate.h"
+#include "Misc/MessageDialog.h"
 
 #if WITH_EDITOR
 #include "Editor.h"
+#include "Engine/TextureLODSettings.h"
 
 #include "DerivedDataCache.h"
-#include "DerivedDataCacheInterface.h"
 #include "DerivedDataCacheKey.h"
 #include "DerivedDataRequestOwner.h"
+#include "MuCO/LoadUtils.h"
 #endif
 
 
 #include "MuCO/CustomizableObjectCustomVersion.h"
+#include "MuCO/CustomizableObjectResourceDataTypes.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObject)
 
@@ -77,23 +76,15 @@ TAutoConsoleVariable<bool> CVarMutableUseBulkData(
 	TEXT("False - Use Mut files to store streamable data\n"));
 
 
-TAutoConsoleVariable<int32> CVarMutableDerivedDataCacheUsage(
-	TEXT("mutable.DerivedDataCacheUsage"),
-	0,
-	TEXT("Derived data cache access for cooked data.")
-	TEXT("0 - None. Disables access to the cache.")
-	TEXT("1 - Local. Allow cache requests to query and store records and values in local caches.")
-	TEXT("2 - Default. Allow cache requests to query and store records and values in any caches."),
-	ECVF_Default);
-
-
 TAutoConsoleVariable<bool> CVarMutableAsyncCook(
 	TEXT("Mutable.CookAsync"),
-	false,
+	true,
 	TEXT("True - Customizable Objects will be compiled asynchronously during cook.\n")
 	TEXT("False - Sync compilation.\n"));
 
 #endif
+
+static const FString s_EmptyString;
 
 #if WITH_EDITORONLY_DATA
 
@@ -128,7 +119,9 @@ UCustomizableObject::UCustomizableObject()
 #if WITH_EDITORONLY_DATA
 	const FString CVarName = TEXT("r.SkeletalMesh.MinLodQualityLevel");
 	const FString ScalabilitySectionName = TEXT("ViewDistanceQuality");
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	LODSettings.MinQualityLevelLOD.SetQualityLevelCVarForCooking(*CVarName, *ScalabilitySectionName);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif
 }
 
@@ -149,14 +142,6 @@ void UCustomizableObjectPrivate::UpdateVersionId()
 FGuid UCustomizableObjectPrivate::GetVersionId() const
 {
 	return GetPublic()->VersionId;
-}
-
-
-void UCustomizableObject::GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::GetAssetRegistryTags(OutTags);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 }
 
 
@@ -198,6 +183,11 @@ void UCustomizableObject::PreSave(FObjectPreSaveContext ObjectSaveContext)
 		// Load cached data before saving
 		if (GetPrivate()->TryLoadCompiledCookDataForPlatform(TargetPlatform))
 		{
+			// Change current platform ModelResources' outer from TransientPkg to CO before save. 
+			// PostSaveRoot will set the outer to TransientPkg again. This is done to avoid serializing multiple ModelResources when cooking more than one platform at once.
+			TObjectPtr<UModelResources> ModelResources = GetPrivate()->GetModelResources(true);
+			ModelResources->Rename(nullptr, this, REN_DontCreateRedirectors);
+
 			const bool bUseBulkData = CVarMutableUseBulkData.GetValueOnAnyThread();
 			if (bUseBulkData)
 			{
@@ -223,7 +213,7 @@ void UCustomizableObject::PreSave(FObjectPreSaveContext ObjectSaveContext)
 						ByteBulkData.Unlock();
 
 						uint32 BulkDataFlags = BULKDATA_PayloadInSeperateFile | BULKDATA_Force_NOT_InlinePayload;
-						if (File.Flags == uint16(mu::ERomFlags::HighRes))
+						if (File.Flags == uint16(EMutableFileFlags::HighRes))
 						{
 							BulkDataFlags |= BULKDATA_OptionalPayload;
 						}
@@ -250,7 +240,7 @@ void UCustomizableObject::PreSave(FObjectPreSaveContext ObjectSaveContext)
 			
 			// Clear model resources
 			GetPrivate()->SetModel(nullptr, FGuid());
-			GetPrivate()->GetModelResources(true /* bIsCooking */) = FModelResources();
+			GetPrivate()->SetModelResources(nullptr, true /* bIsCooking */);
 			GetPrivate()->GetModelStreamableBulkData(true).Reset();
 		}
 	}
@@ -259,15 +249,18 @@ void UCustomizableObject::PreSave(FObjectPreSaveContext ObjectSaveContext)
 
 void UCustomizableObject::PostSaveRoot(FObjectPostSaveRootContext ObjectSaveContext)
 {
-	MUTABLE_CPUPROFILER_SCOPE(UCustomizableObject::PostSaveRoot);
-
 	Super::PostSaveRoot(ObjectSaveContext);
 
-	if (ObjectSaveContext.IsCooking())
+	if (ObjectSaveContext.IsCooking() && !bIsChildObject)
 	{
-		// Free cached data after saving;
 		const ITargetPlatform* TargetPlatform = ObjectSaveContext.GetTargetPlatform();
-		GetPrivate()->CachedPlatformsData.Remove(TargetPlatform->PlatformName());
+
+		const MutablePrivate::FMutableCachedPlatformData* PlatformData = GetPrivate()->CachedPlatformsData.Find(TargetPlatform->PlatformName());
+		if (PlatformData && PlatformData->ModelResources)
+		{
+			// Set the outer to TransientPkg again. This is done to avoid serializing multiple ModelResources when cooking more than one platform at once.
+			PlatformData->ModelResources->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
+		}
 	}
 }
 
@@ -306,33 +299,43 @@ bool UCustomizableObjectPrivate::TryLoadCompiledCookDataForPlatform(const ITarge
 		return false;
 	}
 
-	FMemoryReaderView ModelResourcesReader(PlatformData->ModelResourcesData);
-	if (LoadModelResources(ModelResourcesReader, TargetPlatform, true))
-	{
-		SetModelStreamableBulkData(PlatformData->ModelStreamables, true);
+	SetModel(PlatformData->Model, GenerateIdentifier(*GetPublic()));
+	SetModelResources(PlatformData->ModelResources.Get(), true);
+	SetModelStreamableBulkData(PlatformData->ModelStreamableBulkData, true);
 
-		FMemoryReaderView ModelReader(PlatformData->ModelData);
-		LoadModel(ModelReader);
-		return GetModel() != nullptr;
-	}
-
-	return false;
+	return GetModel() != nullptr;
 }
 
 #endif // End WITH_EDITOR
+
+
+bool bShowOldCustomizableObjectWarning = true;
 
 
 void UCustomizableObject::PostLoad()
 {
 	Super::PostLoad();
 
+	const int32 CustomVersion = GetLinkerCustomVersion(FCustomizableObjectCustomVersion::GUID);
+
+	if (CustomVersion < FCustomizableObjectCustomVersion::UseUVRects) // A bit older than 5.5
+	{
+		if (bShowOldCustomizableObjectWarning)
+		{
+			bShowOldCustomizableObjectWarning = false;
+			FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("OldCustomizableObject", "Old Customizable Objects found. Please resave them to avoid future incompatibilities. See output log for more information."));
+		}
+
+		UE_LOG(LogMutable, Warning, TEXT("Unsupported old Customizable Object. Please resave it: %s"), *GetPackage()->GetPathName());
+	}
+	
 #if WITH_EDITOR
 	if (Source)
 	{
 		Source->ConditionalPostLoad();
 	}
 	
-	for (int32 Version = GetLinkerCustomVersion(FCustomizableObjectCustomVersion::GUID) + 1; Version <= FCustomizableObjectCustomVersion::LatestVersion; ++Version)
+	for (int32 Version = CustomVersion + 1; Version <= FCustomizableObjectCustomVersion::LatestVersion; ++Version)
 	{
 		GetPrivate()->BackwardsCompatibleFixup(Version);
 		
@@ -367,20 +370,8 @@ void UCustomizableObject::PostLoad()
 			});
 	}
 	
-	if (!IsRunningCookCommandlet())
-	{
 		GetPrivate()->Status.NextState(FCustomizableObjectStatusTypes::EState::Loading);
-	
-		const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
-		if (AssetRegistryModule.Get().IsLoadingAssets())
-		{
-			AssetRegistryModule.Get().OnFilesLoaded().AddUObject(GetPrivate(), &UCustomizableObjectPrivate::LoadCompiledDataFromDisk);
-		}
-		else
-		{
-			GetPrivate()->LoadCompiledDataFromDisk();
-		}
-	}
+		UCustomizableObjectSystem::GetInstance()->GetPrivate()->AddPendingLoad(this);
 #endif
 }
 
@@ -450,7 +441,7 @@ void UCustomizableObject::Serialize(FArchive& Ar_Asset)
 	else
 	{
 		// Can't remove this or saved customizable objects will fail to load
-		int64 InternalVersion = UCustomizableObjectPrivate::CurrentSupportedVersion;
+		int64 InternalVersion = 0;
 		Ar_Asset << InternalVersion;
 	}
 #else
@@ -476,40 +467,15 @@ void UCustomizableObject::PostRename(UObject * OldOuter, const FName OldName)
 
 void UCustomizableObject::BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform)
 {
-	if (!TargetPlatform)
-	{
-		return;
-	}
-
-	const TSharedRef<FCompilationRequest>* CompileRequest = GetPrivate()->CompileRequests.FindByPredicate(
-		[&TargetPlatform](const TSharedPtr<FCompilationRequest>& Request) { return Request->GetCompileOptions().TargetPlatform == TargetPlatform; });
-	
-	if (CompileRequest)
-	{
-		return;
-	}
-
-	// Compile and save in the CachedPlatformsData map
-	GetPrivate()->CompileForTargetPlatform(*this, *TargetPlatform);
+	ICustomizableObjectEditorModule& Module = ICustomizableObjectEditorModule::GetChecked();
+	Module.BeginCacheForCookedPlatformData(*this, TargetPlatform);
 }
 
 
 bool UCustomizableObject::IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform) 
 {
-	if (!TargetPlatform)
-	{
-		return true;
-	}
-
-	const TSharedRef<FCompilationRequest>* CompileRequest = GetPrivate()->CompileRequests.FindByPredicate(
-		[&TargetPlatform](const TSharedRef<FCompilationRequest>& Request) { return Request->GetCompileOptions().TargetPlatform == TargetPlatform; });
-	
-	if (CompileRequest)
-	{
-		return CompileRequest->Get().GetCompilationState() == ECompilationStatePrivate::Completed;
-	}
-
-	return true;
+	ICustomizableObjectEditorModule& Module = ICustomizableObjectEditorModule::GetChecked();
+	return Module.IsCachedCookedPlatformDataLoaded(*this, TargetPlatform);
 }
 
 
@@ -523,517 +489,226 @@ FGuid GenerateIdentifier(const UCustomizableObject& CustomizableObject)
 }
 
 
+FString GetModelResourcesNameForPlatform(const UCustomizableObject& CustomizableObject, const ITargetPlatform& InTargetPlatform)
+{
+	return GenerateIdentifier(CustomizableObject).ToString() + InTargetPlatform.PlatformName();
+}
+
+
 bool UCustomizableObjectPrivate::LoadModelResources(FArchive& MemoryReader, const ITargetPlatform* InTargetPlatform, bool bIsCooking)
 {
-	// Make sure mutable has been initialised.
-	UCustomizableObjectSystem::GetInstance();
+	TObjectPtr<UModelResources> LocalModelResources = LoadModelResources_Internal(MemoryReader, GetPublic(), InTargetPlatform, bIsCooking);
+	SetModelResources(LocalModelResources, bIsCooking);
 
-	FModelResources LocalModelResources;
-	
-	FObjectAndNameAsStringProxyArchive ObjectReader(MemoryReader, true);
-	const bool bLoadedSuccessfully = LocalModelResources.Unserialize(ObjectReader, *GetPublic(), InTargetPlatform, bIsCooking);
-
-	GetModelResources(bIsCooking) = MoveTemp(LocalModelResources);
-
-	return bLoadedSuccessfully;
+	return LocalModelResources != nullptr;
 }
 
 
 void UCustomizableObjectPrivate::LoadModelStreamableBulk(FArchive& MemoryReader, bool bIsCooking)
 {
-	TSharedPtr<FModelStreamableBulkData> LocalModelStreamablesPtr = MakeShared<FModelStreamableBulkData>();
-	FModelStreamableBulkData& LocalModelStreamables = *LocalModelStreamablesPtr.Get();
-	MemoryReader << LocalModelStreamables;
-
-	SetModelStreamableBulkData(LocalModelStreamablesPtr, bIsCooking);
+	SetModelStreamableBulkData(LoadModelStreamableBulk_Internal(MemoryReader), bIsCooking);
 }
 
 
 void UCustomizableObjectPrivate::LoadModel(FArchive& MemoryReader)
 {
-	TSharedPtr<mu::Model, ESPMode::ThreadSafe> LoadedModel;
-
-	UnrealMutableInputStream Stream(MemoryReader);
-	mu::InputArchive Arch(&Stream);
-	LoadedModel = mu::Model::StaticUnserialise(Arch);
-
-	SetModel(LoadedModel, GenerateIdentifier(*GetPublic()));
+	SetModel(LoadModel_Internal(MemoryReader), GenerateIdentifier(*GetPublic()));
 }
 
 
-void SerializeStreamedResources(FArchive& Ar, TArray<FCustomizableObjectStreamedResourceData>& StreamedResources)
+TObjectPtr<UModelResources> LoadModelResources_Internal(FArchive& MemoryReader, const UCustomizableObject* Outer, const ITargetPlatform* InTargetPlatform, bool bIsCooking)
 {
-	check(Ar.IsSaving());
+	// Make sure mutable has been initialised.
+	UCustomizableObjectSystem::GetInstance();
 
-	int32 NumStreamedResources = StreamedResources.Num();
-	Ar << NumStreamedResources;
+	const FString ModelResourcesName = GetModelResourcesNameForPlatform(*Outer, *InTargetPlatform);
+	TObjectPtr<UModelResources> LocalModelResources = NewObject<UModelResources>((UObject*)GetTransientPackage(), FName(*ModelResourcesName), RF_Public);
 
-	for (const FCustomizableObjectStreamedResourceData& ResourceData : StreamedResources)
-	{
-		const FCustomizableObjectResourceData& Data = ResourceData.GetPath().LoadSynchronous()->Data;
-		uint32 ResourceDataType = (uint32)Data.Type;
-		Ar << ResourceDataType;
+	FObjectAndNameAsStringProxyArchive ObjectReader(MemoryReader, true);
+	LocalModelResources->Serialize(ObjectReader);
 
-		switch (Data.Type)
-		{
-		case ECOResourceDataType::AssetUserData:
-		{
-			const FCustomizableObjectAssetUserData* AssetUserData = Data.Data.GetPtr<FCustomizableObjectAssetUserData>();
-			
-			FString AssetUserDataPath;
-			
-			if (AssetUserData && AssetUserData->AssetUserDataEditor)
-			{
-				AssetUserDataPath = TSoftObjectPtr<UAssetUserData>(AssetUserData->AssetUserDataEditor).ToString();
-			}
-			else
-			{
-				UE_LOG(LogMutable, Warning, TEXT("Failed to serialize streamed resource of type AssetUserData."));
-			}
-
-			Ar << AssetUserDataPath;
-			break;
-		}
-		default:
-			check(false);
-			break;
-		}
-	}
+	const bool bLoadedSuccessfully = LocalModelResources->CodeVersion == GetECustomizableObjectVersionEnumHash();
+	return bLoadedSuccessfully ? LocalModelResources : nullptr;
 }
 
 
-void UnserializeStreamedResources(FArchive& Ar, UObject* Object, TArray<FCustomizableObjectStreamedResourceData>& StreamedResources, bool bIsCooking)
+const TSharedPtr<FModelStreamableBulkData> LoadModelStreamableBulk_Internal(FArchive& MemoryReader)
 {
-	check(Ar.IsLoading());
+	TSharedPtr<FModelStreamableBulkData> LocalModelStreamablesPtr = MakeShared<FModelStreamableBulkData>();
+	FModelStreamableBulkData& LocalModelStreamables = *LocalModelStreamablesPtr.Get();
+	MemoryReader << LocalModelStreamables;
 
-	const FString CustomizableObjectName = GetNameSafe(Object) + TEXT("_");
+	return LocalModelStreamablesPtr;
+}
 
-	int32 NumStreamedResources = 0;
-	Ar << NumStreamedResources;
 
-	StreamedResources.SetNum(NumStreamedResources);
+const TSharedPtr<mu::FModel, ESPMode::ThreadSafe> LoadModel_Internal(FArchive& MemoryReader)
+{
+	FUnrealMutableInputStream Stream(MemoryReader);
+	mu::FInputArchive Arch(&Stream);
+	return mu::FModel::StaticUnserialise(Arch);
+}
 
-	for (int32 ResourceIndex = 0; ResourceIndex < NumStreamedResources; ++ResourceIndex)
+
+void UModelResources::InitCookData(UObject& InCustomizableObject)
+{
+	const FString ObjectName = InCustomizableObject.GetName();
+
+	const int32 NumStreamedResources = StreamedResourceDataEditor.Num();
+	for (int32 Index = 0; Index < NumStreamedResources; ++Index)
 	{
-		// Override existing containers
-		UCustomizableObjectResourceDataContainer* Container = StreamedResources[ResourceIndex].GetPath().Get();
+		FCustomizableObjectResourceData& ResourceData = StreamedResourceDataEditor[Index];
 
-		// Create a new container if none.
+		const FString& ContainerName = ObjectName + FString::Printf(TEXT("_SR_%d"), Index);
+
+		UCustomizableObjectResourceDataContainer* Container = FindObject<UCustomizableObjectResourceDataContainer>(&InCustomizableObject, *ContainerName);
 		if (!Container)
 		{
-			// Generate a deterministic name to help with deterministic cooking
-			const FString ContainerName = CustomizableObjectName + FString::Printf(TEXT("SR_%d"), ResourceIndex);
-
-			UCustomizableObjectResourceDataContainer* ExistingContainer = FindObject<UCustomizableObjectResourceDataContainer>(Object, *ContainerName);
-			Container = ExistingContainer ? ExistingContainer : NewObject<UCustomizableObjectResourceDataContainer>(
-				Object,
+			Container = NewObject<UCustomizableObjectResourceDataContainer>(
+				&InCustomizableObject,
 				FName(*ContainerName),
 				RF_Public);
 
-			StreamedResources[ResourceIndex] = { Container };
-		}
+			Container->Data = ResourceData;
 
-		check(Container);
-		uint32 Type = 0;
-		Ar << Type;
-
-		Container->Data.Type = (ECOResourceDataType)Type;
-		switch (Container->Data.Type)
-		{
-		case ECOResourceDataType::AssetUserData:
-		{
-			FString AssetUserDataPath;
-			Ar << AssetUserDataPath;
-
-			FCustomizableObjectAssetUserData ResourceData;
-
-			TSoftObjectPtr<UAssetUserData> SoftAssetUserData = TSoftObjectPtr<UAssetUserData>(FSoftObjectPath(AssetUserDataPath));
-			ResourceData.AssetUserDataEditor = !SoftAssetUserData.IsNull() ? SoftAssetUserData.LoadSynchronous() : nullptr;
-
-			if (!ResourceData.AssetUserDataEditor)
+			if (FCustomizableObjectAssetUserData* AUDResource = Container->Data.Data.GetMutablePtr<FCustomizableObjectAssetUserData>())
 			{
-				UE_LOG(LogMutable, Warning, TEXT("Failed to load streamed resource of type AssetUserData. Resource name: [%s]"), *AssetUserDataPath);
-			}
-
-			if (bIsCooking)
-			{
-				// Rename the asset user data for duplicate
-				const FString AssetName = CustomizableObjectName + GetNameSafe(ResourceData.AssetUserDataEditor);
-
 				// Find or duplicate the AUD replacing the outer
-				ResourceData.AssetUserData = FindObject<UAssetUserData>(Container, *AssetName);
-				if (!ResourceData.AssetUserData)
+				UAssetUserData* SourceAssetUserData = MutablePrivate::LoadObject(AUDResource->AssetUserDataEditor);
+				const FString AssetName = GetNameSafe(SourceAssetUserData);
+				check(SourceAssetUserData != nullptr);
+
+				UAssetUserData* AssetUserData = FindObject<UAssetUserData>(Container, *AssetName);
+				if (!AssetUserData)
 				{
 					// AUD may be private objects within meshes. Duplicate changing the outer to avoid including meshes into the builds.
-					ResourceData.AssetUserData = DuplicateObject<UAssetUserData>(ResourceData.AssetUserDataEditor, Container, FName(*AssetName));
+					AssetUserData = DuplicateObject<UAssetUserData>(SourceAssetUserData, Container, FName(*AssetName));
 				}
+
+				AUDResource->AssetUserData = AssetUserData;
+			}
+		}
+
+		StreamedResourceData.Emplace(Container);
+	}
+
+	const TArrayView<const UCustomizableObjectExtension* const> AllExtensions = ICustomizableObjectModule::Get().GetRegisteredExtensions();
+
+	const int32 NumStreamedExtensionResources = StreamedExtensionDataEditor.Num();
+	for (int32 Index = 0; Index < NumStreamedExtensionResources; ++Index)
+	{
+		const FString& ContainerName = ObjectName + FString::Printf(TEXT("_SE_%d"), Index);
+		FCustomizableObjectResourceData& ResourceData = StreamedExtensionDataEditor[Index];
+
+		UCustomizableObjectResourceDataContainer* Container = FindObject<UCustomizableObjectResourceDataContainer>(&InCustomizableObject, *ContainerName);
+		if (!Container)
+		{
+			Container = NewObject<UCustomizableObjectResourceDataContainer>(
+				&InCustomizableObject,
+				FName(*ContainerName),
+				RF_Public);
+
+			for (const UCustomizableObjectExtension* Extension : AllExtensions)
+			{
+				Extension->MovePrivateReferencesToContainer(ResourceData.Data, Container);
 			}
 
-			Container->Data.Data = FInstancedStruct::Make(ResourceData);
-			break;
+			Container->Data = MoveTemp(ResourceData);
 		}
-		default:
-			check(false);
-			break;
-		}
+
+		StreamedExtensionData.Emplace(Container);
 	}
-}
-
-
-void FModelResources::Serialize(FObjectAndNameAsStringProxyArchive& MemoryWriter, bool bIsCooking)
-{
-	MUTABLE_CPUPROFILER_SCOPE(FModelResources::Serialize);
-	check(IsInGameThread());
-
-	int32 SupportedVersion = UCustomizableObjectPrivate::CurrentSupportedVersion;
-	MemoryWriter << SupportedVersion;
-
-	MemoryWriter << ReferenceSkeletalMeshesData;
-
-	SerializeStreamedResources(MemoryWriter, StreamedResourceData);
-
-	int32 NumReferencedMaterials = Materials.Num();
-	MemoryWriter << NumReferencedMaterials;
-
-	for (const TSoftObjectPtr<UMaterialInterface>& Material : Materials)
-	{
-		FString StringRef = Material.ToString();
-		MemoryWriter << StringRef;
-	}
-
-	int32 NumReferencedSkeletons = Skeletons.Num();
-	MemoryWriter << NumReferencedSkeletons;
-
-	for (const TSoftObjectPtr<USkeleton>& Skeleton : Skeletons)
-	{
-		FString StringRef = Skeleton.ToString();
-		MemoryWriter << StringRef;
-	}
-
-	int32 NumPassthroughTextures = PassThroughTextures.Num();
-	MemoryWriter << NumPassthroughTextures;
-
-	for (const TSoftObjectPtr<UTexture>& PassthroughTexture : PassThroughTextures)
-	{
-		FString StringRef = PassthroughTexture.ToString();
-		MemoryWriter << StringRef;
-	}
-
-	int32 NumPassthroughMeshes = PassThroughMeshes.Num();
-	MemoryWriter << NumPassthroughMeshes;
-
-	for (const TSoftObjectPtr<USkeletalMesh>& PassthroughMesh : PassThroughMeshes)
-	{
-		FString StringRef = PassthroughMesh.ToString();
-		MemoryWriter << StringRef;
-	}
-
-#if WITH_EDITORONLY_DATA
-	int32 NumRuntimeReferencedTextures = RuntimeReferencedTextures.Num();
-	MemoryWriter << NumRuntimeReferencedTextures;
-
-	for (const TSoftObjectPtr<const UTexture>& RuntimeReferencedTexture : RuntimeReferencedTextures)
-	{
-		FString StringRef = RuntimeReferencedTexture.ToString();
-		MemoryWriter << StringRef;
-	}
-#endif
-
-	int32 NumPhysicsAssets = PhysicsAssets.Num();
-	MemoryWriter << NumPhysicsAssets;
-
-	for (const TSoftObjectPtr<UPhysicsAsset>& PhysicsAsset : PhysicsAssets)
-	{
-		FString StringRef = PhysicsAsset.ToString();
-		MemoryWriter << StringRef;
-	}
-
-	int32 NumAnimBps = AnimBPs.Num();
-	MemoryWriter << NumAnimBps;
-
-	for (const TSoftClassPtr<UAnimInstance>& AnimBp : AnimBPs)
-	{
-		FString StringRef = AnimBp.ToString();
-		MemoryWriter << StringRef;
-	}
-
-	MemoryWriter << AnimBpOverridePhysiscAssetsInfo;
-
-	MemoryWriter << MaterialSlotNames;
-	MemoryWriter << BoneNamesMap;
-	MemoryWriter << SocketArray;
-
-	MemoryWriter << SkinWeightProfilesInfo;
-
-	MemoryWriter << ImageProperties;
-	MemoryWriter << MeshMetadata;
-	MemoryWriter << SurfaceMetadata;
-	MemoryWriter << ParameterUIDataMap;
-	MemoryWriter << StateUIDataMap;
-
-#if WITH_EDITORONLY_DATA
-	MemoryWriter << IntParameterOptionDataTable;
-#endif
-
-	MemoryWriter << ClothingAssetsData;
-	MemoryWriter << ClothSharedConfigsData;
-
-	MemoryWriter << NumLODs;
-	MemoryWriter << NumLODsToStream;
-	MemoryWriter << FirstLODAvailable;
-
-	MemoryWriter << ComponentNames;
-	MemoryWriter << ReleaseVersion;
-
-	// Editor Only data
-	if (!bIsCooking)
-	{
-		MemoryWriter << bIsTextureStreamingDisabled;
-		MemoryWriter << bIsCompiledWithOptimization;
-		MemoryWriter << CustomizableObjectPathMap;
-		MemoryWriter << GroupNodeMap;
-		MemoryWriter << ParticipatingObjects;
-		MemoryWriter << TableToParamNames;
-
-		MemoryWriter << EditorOnlyMorphTargetReconstructionData;
-		MemoryWriter << EditorOnlyClothingMeshToMeshVertData;
-	}
-}
-
-
-bool FModelResources::Unserialize(FObjectAndNameAsStringProxyArchive& MemoryReader, UCustomizableObject& Outer, const ITargetPlatform* InTargetPlatform, bool bIsCooking)
-{
-	MUTABLE_CPUPROFILER_SCOPE(FModelResources::Unserialize);
-	check(IsInGameThread());
-
-	int32 SupportedVersion = 0;
-	MemoryReader << SupportedVersion;
-
-	if (SupportedVersion != UCustomizableObjectPrivate::CurrentSupportedVersion)
-	{
-		return false;
-	}
-
-	MemoryReader << ReferenceSkeletalMeshesData;
-
-	UnserializeStreamedResources(MemoryReader, &Outer, StreamedResourceData, bIsCooking);
-
-	// Initialize resources. 
-	for (FMutableRefSkeletalMeshData& ReferenceSkeletalMeshData : ReferenceSkeletalMeshesData)
-	{
-		ReferenceSkeletalMeshData.InitResources(&Outer, *this, InTargetPlatform);
-	}
-
-	int32 NumReferencedMaterials = 0;
-	MemoryReader << NumReferencedMaterials;
-	Materials.Reset(NumReferencedMaterials);
-
-	for (int32 i = 0; i < NumReferencedMaterials; ++i)
-	{
-		FString StringRef;
-		MemoryReader << StringRef;
-
-		Materials.Add(TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(StringRef)));
-	}
-
-	int32 NumReferencedSkeletons = 0;
-	MemoryReader << NumReferencedSkeletons;
-	Skeletons.Reset(NumReferencedMaterials);
-
-	for (int32 SkeletonIndex = 0; SkeletonIndex < NumReferencedSkeletons; ++SkeletonIndex)
-	{
-		FString StringRef;
-		MemoryReader << StringRef;
-
-		Skeletons.Add(TSoftObjectPtr<USkeleton>(FSoftObjectPath(StringRef)));
-	}
-
-	int32 NumPassthroughTextures = 0;
-	MemoryReader << NumPassthroughTextures;
-	PassThroughTextures.Reset(NumPassthroughTextures);
-
-	for (int32 Index = 0; Index < NumPassthroughTextures; ++Index)
-	{
-		FString StringRef;
-		MemoryReader << StringRef;
-
-		PassThroughTextures.Add(TSoftObjectPtr<UTexture>(FSoftObjectPath(StringRef)));
-	}
-
-	int32 NumPassthroughMeshes = 0;
-	MemoryReader << NumPassthroughMeshes;
-	PassThroughMeshes.Reset(NumPassthroughMeshes);
-
-	for (int32 Index = 0; Index < NumPassthroughMeshes; ++Index)
-	{
-		FString StringRef;
-		MemoryReader << StringRef;
-
-		PassThroughMeshes.Add(TSoftObjectPtr<USkeletalMesh>(FSoftObjectPath(StringRef)));
-	}
-
-#if WITH_EDITORONLY_DATA
-	int32 NumRuntimeReferencedTextures = 0;
-	MemoryReader << NumRuntimeReferencedTextures;
-	RuntimeReferencedTextures.Reset(NumRuntimeReferencedTextures);
-
-	for (int32 Index = 0; Index < NumRuntimeReferencedTextures; ++Index)
-	{
-		FString StringRef;
-		MemoryReader << StringRef;
-
-		RuntimeReferencedTextures.Add(TSoftObjectPtr<const UTexture>(FSoftObjectPath(StringRef)));
-	}
-#endif
-
-	int32 NumPhysicsAssets = 0;
-	MemoryReader << NumPhysicsAssets;
-	PhysicsAssets.Reset(NumPhysicsAssets);
-
-	for (int32 i = 0; i < NumPhysicsAssets; ++i)
-	{
-		FString StringRef;
-		MemoryReader << StringRef;
-
-		PhysicsAssets.Add(TSoftObjectPtr<UPhysicsAsset>(FSoftObjectPath(StringRef)));
-	}
-
-
-	int32 NumAnimBps = 0;
-	MemoryReader << NumAnimBps;
-	AnimBPs.Reset(NumAnimBps);
-
-	for (int32 Index = 0; Index < NumAnimBps; ++Index)
-	{
-		FString StringRef;
-		MemoryReader << StringRef;
-
-		AnimBPs.Add(TSoftClassPtr<UAnimInstance>(StringRef));
-	}
-
-	MemoryReader << AnimBpOverridePhysiscAssetsInfo;
-
-	MemoryReader << MaterialSlotNames;
-	MemoryReader << BoneNamesMap;
-	MemoryReader << SocketArray;
-
-	MemoryReader << SkinWeightProfilesInfo;
-
-	MemoryReader << ImageProperties;
-	MemoryReader << MeshMetadata;
-	MemoryReader << SurfaceMetadata;
-	MemoryReader << ParameterUIDataMap;
-	MemoryReader << StateUIDataMap;
-
-#if WITH_EDITORONLY_DATA
-	MemoryReader << IntParameterOptionDataTable;
-#endif
-
-	MemoryReader << ClothingAssetsData;
-	MemoryReader << ClothSharedConfigsData;
-
-	MemoryReader << NumLODs;
-	MemoryReader << NumLODsToStream;
-	MemoryReader << FirstLODAvailable;
-
-	MemoryReader << ComponentNames;
-	MemoryReader << ReleaseVersion;
-
-	// Editor Only data
-	if (!bIsCooking)
-	{
-		MemoryReader << bIsTextureStreamingDisabled;
-		MemoryReader << bIsCompiledWithOptimization;
-		MemoryReader << CustomizableObjectPathMap;
-		MemoryReader << GroupNodeMap;
-		MemoryReader << ParticipatingObjects;
-		MemoryReader << TableToParamNames;
-
-		MemoryReader << EditorOnlyMorphTargetReconstructionData;
-		MemoryReader << EditorOnlyClothingMeshToMeshVertData;
-	}
-
-	return true;
 }
 
 
 void UCustomizableObjectPrivate::LoadCompiledDataFromDisk()
 {
+	MUTABLE_CPUPROFILER_SCOPE(UCustomizableObjectPrivate::LoadCompiledDataFromDisk)
+	
+	// Skip data loading from disk
+	if (IsRunningCookCommandlet())
+	{
+		Status.NextState(FCustomizableObjectStatusTypes::EState::NoModel);
+		return;
+	}
+	
 	ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
 	const ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
 	check(RunningPlatform);
 
-	// Compose Folder Name
-	const FString FolderPath = GetCompiledDataFolderPath();
-
-	// Compose File Names
-	const FString ModelFileName = FolderPath + GetCompiledDataFileName(true, RunningPlatform);
-	const FString StreamableFileName = FolderPath + GetCompiledDataFileName(false, RunningPlatform);
-
 	IFileManager& FileManager = IFileManager::Get();
-	if (FileManager.FileExists(*ModelFileName) && FileManager.FileExists(*StreamableFileName))
+	TArray<TUniquePtr<IFileHandle>> FileHandles;
+
+	// Compose Folder Name
+	const FString FullFileName = GetCompiledDataFileName(RunningPlatform);
+
+	FGuid CompiledVersionId;
+
+	bool bHasCompiledData = true;
+	for (int32 DataType = 0; DataType < static_cast<int32>(MutablePrivate::EStreamableDataType::DataTypeCount); ++DataType)
 	{
-		// Check CompiledData
-		TUniquePtr<IFileHandle> CompiledDataFileHandle( FPlatformFileManager::Get().GetPlatformFile().OpenRead(*ModelFileName) );
-		TUniquePtr<IFileHandle> StreamableDataFileHandle( FPlatformFileManager::Get().GetPlatformFile().OpenRead(*StreamableFileName) );
-
-		MutableCompiledDataStreamHeader CompiledDataHeader;
-		MutableCompiledDataStreamHeader StreamableDataHeader;
-
-		int32 HeaderSize = sizeof(MutableCompiledDataStreamHeader);
-		TArray<uint8> HeaderBytes;
-		HeaderBytes.SetNum(HeaderSize);
-
+		const FString FilePath = FullFileName + GetDataTypeExtension(static_cast<MutablePrivate::EStreamableDataType>(DataType));
+		if (IFileHandle* FileHandle = FPlatformFileManager::Get().GetPlatformFile().OpenRead(*FilePath))
 		{
-			CompiledDataFileHandle->Read(HeaderBytes.GetData(), HeaderSize);
+			FileHandles.Emplace(FileHandle);
+			
+			TArray<uint8> HeaderBytes;
+
+			constexpr int32 HeaderSize = sizeof(MutableCompiledDataStreamHeader);
+			HeaderBytes.SetNum(HeaderSize);
+			FileHandle->Read(HeaderBytes.GetData(), HeaderSize);
+			
 			FMemoryReader AuxMemoryReader(HeaderBytes);
-			AuxMemoryReader << CompiledDataHeader;
+			MutableCompiledDataStreamHeader DataTypeHeader;
+			AuxMemoryReader << DataTypeHeader;
+
+			if(DataTypeHeader.InternalVersion != GetECustomizableObjectVersionEnumHash()
+				|| (!IsRunningGame() && DataTypeHeader.VersionId != GetVersionId()) 
+				|| (CompiledVersionId.IsValid() && CompiledVersionId != DataTypeHeader.VersionId))
+			{
+				bHasCompiledData = false;
+				break;
+			}
+
+			CompiledVersionId = DataTypeHeader.VersionId;
 		}
+		else
 		{
-			StreamableDataFileHandle->Read(HeaderBytes.GetData(), HeaderSize);
-			FMemoryReader AuxMemoryReader(HeaderBytes);
-			AuxMemoryReader << StreamableDataHeader;
+			bHasCompiledData = false;
+			break;
 		}
+	}
 
-		if (CompiledDataHeader.InternalVersion == UCustomizableObjectPrivate::CurrentSupportedVersion
-			&&
-			CompiledDataHeader.InternalVersion == StreamableDataHeader.InternalVersion 
-			&&
-			CompiledDataHeader.VersionId == StreamableDataHeader.VersionId)
+	if (bHasCompiledData)
+	{
+		TArray64<uint8> CompiledDataBytes;
+
+		const int64 CompiledDataSize = FileHandles[0]->Size() - FileHandles[0]->Tell();
+		CompiledDataBytes.SetNumUninitialized(CompiledDataSize);
+		FileHandles[0]->Read(CompiledDataBytes.GetData(), CompiledDataSize);
+
+		FMemoryReaderView MemoryReader(CompiledDataBytes);
+
+		if (LoadModelResources(MemoryReader, RunningPlatform))
 		{
-			if (IsRunningGame() || CompiledDataHeader.VersionId == GetVersionId())
-			{ 
-				int64 CompiledDataSize = CompiledDataFileHandle->Size() - HeaderSize;
-				TArray64<uint8> CompiledDataBytes;
-				CompiledDataBytes.SetNumUninitialized(CompiledDataSize);
-
-				CompiledDataFileHandle->Seek(HeaderSize);
-				CompiledDataFileHandle->Read(CompiledDataBytes.GetData(), CompiledDataSize);
-
-				FMemoryReaderView MemoryReader(CompiledDataBytes);
-				
-				if (LoadModelResources(MemoryReader, RunningPlatform))
+			TArray<FName> OutOfDatePackages;
+			TArray<FName> AddedPackages;
+			TArray<FName> RemovedPackages;
+			bool bReleaseVersion;
+			const bool bOutOfDate = IsCompilationOutOfDate(false, OutOfDatePackages, AddedPackages, RemovedPackages, bReleaseVersion);
+			if (!bOutOfDate)
+			{
+				LoadModelStreamableBulk(MemoryReader, /* bIsCooking */false);
+				LoadModel(MemoryReader);
+			}
+			else
+			{
+				if (OutOfDatePackages.Num())
 				{
-					TArray<FName> OutOfDatePackages;
-					TArray<FName> AddedPackages;
-					TArray<FName> RemovedPackages;
-					bool bReleaseVersion;
-					const bool bOutOfDate = IsCompilationOutOfDate(false, OutOfDatePackages, AddedPackages, RemovedPackages, bReleaseVersion);
-					if (!bOutOfDate)
-					{
-						LoadModelStreamableBulk(MemoryReader, /* bIsCooking */false);
-						LoadModel(MemoryReader);
-					}
-					else
-					{
-						if (OutOfDatePackages.Num())
-						{
-							UE_LOG(LogMutable, Display, TEXT("Invalidating compiled data due to changes in %s."), *OutOfDatePackages[0].ToString());
-						}
-						
-						PrintParticipatingPackagesDiff(OutOfDatePackages, AddedPackages, RemovedPackages, bReleaseVersion);
-					}
+					UE_LOG(LogMutable, Display, TEXT("Invalidating compiled data due to changes in %s."), *OutOfDatePackages[0].ToString());
 				}
+
+				PrintParticipatingPackagesDiff(OutOfDatePackages, AddedPackages, RemovedPackages, bReleaseVersion);
 			}
 		}
 	}
@@ -1042,43 +717,6 @@ void UCustomizableObjectPrivate::LoadCompiledDataFromDisk()
 	{
 		Status.NextState(FCustomizableObjectStatusTypes::EState::NoModel);
 	}
-}
-
-
-void UCustomizableObjectPrivate::CompileForTargetPlatform(UCustomizableObject& CustomizableObject, const ITargetPlatform& TargetPlatform)
-{
-	ICustomizableObjectEditorModule* EditorModule = ICustomizableObjectEditorModule::Get();
-	if (!EditorModule || !EditorModule->IsRootObject(CustomizableObject))
-	{
-		SetIsChildObject(true);
-		return;
-	}
-
-	const bool bAsync = CVarMutableAsyncCook.GetValueOnAnyThread();
-
-	TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(CustomizableObject, bAsync);
-	FCompilationOptions& Options = CompileRequest->GetCompileOptions();
-	Options.OptimizationLevel = UE_MUTABLE_MAX_OPTIMIZATION;	// Force max optimization when packaging.
-	Options.TextureCompression = ECustomizableObjectTextureCompression::HighQuality;
-	Options.bIsCooking = true;
-	Options.bUseBulkData = CVarMutableUseBulkData.GetValueOnAnyThread();
-	Options.TargetPlatform = &TargetPlatform;
-
-	const int32 DDCUsage = CVarMutableDerivedDataCacheUsage.GetValueOnAnyThread();
-	UE::DerivedData::ECachePolicy DefaultCachePolicy = UE::DerivedData::ECachePolicy::None;
-	if (DDCUsage == 1)
-	{
-		DefaultCachePolicy = UE::DerivedData::ECachePolicy::Local;
-	}
-	else if (DDCUsage == 2)
-	{
-		DefaultCachePolicy = UE::DerivedData::ECachePolicy::Default;
-	}
-	CompileRequest->SetDerivedDataCachePolicy(DefaultCachePolicy);
-
-	CompileRequests.Add(CompileRequest);
-
-	EditorModule->CompileCustomizableObject(CompileRequest, true);
 }
 
 
@@ -1096,12 +734,6 @@ bool UCustomizableObject::ConditionalAutoCompile()
 	if (IsCompiled())
 	{
 		return true;
-	}
-
-	// Model has not loaded yet
-	if (GetPrivate()->Status.Get() == FCustomizableObjectStatusTypes::EState::Loading)
-	{
-		return false;
 	}
 
 	UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstance();
@@ -1123,21 +755,24 @@ bool UCustomizableObject::ConditionalAutoCompile()
 		return false;
 	}
 
-	// Don't compile if we're running game or if Mutable or AutoCompile is disabled.
-	if (IsRunningGame() || !System->IsActive() || !System->IsAutoCompileEnabled())
+	// Don't compile if Mutable or AutoCompile is disabled.
+	if (!System->IsActive() || !System->IsAutoCompileEnabled())
 	{
-		System->AddUncompiledCOWarning(*this);
 		return false;
 	}
 
-	ICustomizableObjectEditorModule* EditorModule = ICustomizableObjectEditorModule::Get();
-	if (ensure(EditorModule))
+	// Get the EditorModule : Will be null if IsRunningGame() is true
+	if (ICustomizableObjectEditorModule* EditorModule = ICustomizableObjectEditorModule::Get())
 	{
-		// Sync/Async compilation
-		TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(*this, !System->IsAutoCompilationSync());
-			CompileRequest->GetCompileOptions().bSilentCompilation = true;
-			EditorModule->CompileCustomizableObject(CompileRequest);
+		if (System->IsAutoCompilationSync() && GetPrivate()->Status.Get() == FCustomizableObjectStatusTypes::EState::Loading)
+		{
+			return false;
 		}
+		else
+		{
+			EditorModule->CompileCustomizableObject(*this, nullptr, true, false);
+		}
+	}
 
 	return IsCompiled();
 }
@@ -1178,18 +813,61 @@ FReply UCustomizableObjectPrivate::AddNewParameterProfile(FString Name, UCustomi
 }
 
 
-FString UCustomizableObjectPrivate::GetCompiledDataFolderPath()
+uint32 GetECustomizableObjectVersionEnumHash()
+{
+	static const uint32 VersionsHash = []() -> uint32
+		{
+			UEnum* Enum = StaticEnum<ECustomizableObjectVersions>();
+			check(Enum);
+
+			const int32 StartIndex = Enum->GetIndexByValue(static_cast<int64>(ECustomizableObjectVersions::FirstEnumeratedVersion));
+			const int32 EndIndex = Enum->GetIndexByValue(static_cast<int64>(ECustomizableObjectVersions::LastCustomizableObjectVersion));
+			check(StartIndex < EndIndex);
+
+			uint32 CombinedHash = 0;
+			for (int32 Index = StartIndex; Index <= EndIndex; Index++)
+			{
+				const FString VersionString = Enum->GetNameStringByIndex(Index);
+				CombinedHash = HashCombine(GetTypeHash(VersionString), CombinedHash);
+			}
+
+			return CombinedHash;
+		}();
+
+	return VersionsHash;
+}
+
+
+FString GetCompiledDataFolderPath()
 {	
 	return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() + TEXT("MutableStreamedDataEditor/"));
 }
 
 
-FString UCustomizableObjectPrivate::GetCompiledDataFileName(bool bIsModel, const ITargetPlatform* InTargetPlatform, bool bIsDiskStreamer)
+FString UCustomizableObjectPrivate::GetCompiledDataFileName(const ITargetPlatform* InTargetPlatform, bool bIsDiskStreamer) const
 {
+	const FString FilePath = GetCompiledDataFolderPath();
 	const FString PlatformName = InTargetPlatform ? InTargetPlatform->PlatformName() : FPlatformProperties::PlatformName();
 	const FString FileIdentifier = bIsDiskStreamer ? Identifier.ToString() : GenerateIdentifier(*GetPublic()).ToString();
-	const FString Extension = bIsModel ? TEXT("_M.mut") : TEXT("_S.mut");
-	return PlatformName + FileIdentifier + Extension;
+
+	return FilePath + PlatformName + FileIdentifier;
+}
+
+
+FString GetDataTypeExtension(MutablePrivate::EStreamableDataType DataType)
+{
+	switch (DataType)
+	{
+	case MutablePrivate::EStreamableDataType::None:	return TEXT(".mut");
+	case MutablePrivate::EStreamableDataType::Model: return TEXT("_M.mut");
+	case MutablePrivate::EStreamableDataType::RealTimeMorph: return TEXT("_RTM.mut");
+	case MutablePrivate::EStreamableDataType::Clothing:	return TEXT("_C.mut");
+	default:
+	{
+		unimplemented();
+		return s_EmptyString;
+	}
+	}
 }
 
 
@@ -1205,19 +883,20 @@ void UCustomizableObjectPrivate::SaveEmbeddedData(FArchive& Ar)
 {
 	UE_LOG(LogMutable, Verbose, TEXT("Saving embedded data for Customizable Object [%s] now at position %d."), *GetName(), int(Ar.Tell()));
 
-	TSharedPtr<mu::Model> Model = GetModel();
+	TSharedPtr<mu::FModel> Model = GetModel();
 
-	int32 InternalVersion = Model ? CurrentSupportedVersion : -1;
+	int64 InternalVersion = Model ? (int64)GetECustomizableObjectVersionEnumHash() : INDEX_NONE;
 	Ar << InternalVersion;
 
 	if (Model)
 	{	
-		// Serialise the entire model, but unload the streamable data first.
+		if (Ar.IsCooking())
 		{
-			UnrealMutableOutputStream Stream(Ar);
-			mu::OutputArchive Arch(&Stream);
-			mu::Model::Serialise(Model.Get(), Arch);
+			Model->GetPrivate()->Program.RomsCompileData.Empty();
 		}
+		UnrealMutableOutputStream Stream(Ar);
+		mu::FOutputArchive Arch(&Stream);
+		mu::FModel::Serialise(Model.Get(), Arch);
 
 		UE_LOG(LogMutable, Verbose, TEXT("Saved embedded data for Customizable Object [%s] now at position %d."), *GetName(), int(Ar.Tell()));
 	}
@@ -1229,17 +908,17 @@ void UCustomizableObjectPrivate::LoadEmbeddedData(FArchive& Ar)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableObject::LoadEmbeddedData)
 
-	int32 InternalVersion;
+	int64 InternalVersion;
 	Ar << InternalVersion;
 
 	// If this fails, something went wrong with the packaging: we have data that belongs
 	// to a different version than the code.
-	if (ensure(CurrentSupportedVersion == InternalVersion))
+	if (ensure(InternalVersion != INDEX_NONE))
 	{		
 		// Load model
-		UnrealMutableInputStream Stream(Ar);
-		mu::InputArchive Arch(&Stream);
-		TSharedPtr<mu::Model, ESPMode::ThreadSafe> Model = mu::Model::StaticUnserialise(Arch);
+		FUnrealMutableInputStream Stream(Ar);
+		mu::FInputArchive Arch(&Stream);
+		TSharedPtr<mu::FModel, ESPMode::ThreadSafe> Model = mu::FModel::StaticUnserialise(Arch);
 
 		SetModel(Model, FGuid());
 	}
@@ -1263,12 +942,18 @@ UCustomizableObjectPrivate* UCustomizableObject::GetPrivate()
 bool UCustomizableObject::IsCompiled() const
 {
 #if WITH_EDITOR
-	const bool bIsCompiled = Private->GetModel() != nullptr && Private->GetModel()->IsValid();
+	const bool bIsCompiled = GetPrivate()->GetModel() != nullptr && GetPrivate()->GetModel()->IsValid();
 #else
-	const bool bIsCompiled = Private->GetModel() != nullptr;
+	const bool bIsCompiled = GetPrivate()->GetModel() != nullptr;
 #endif
 
 	return bIsCompiled;
+}
+
+
+bool UCustomizableObject::IsLoading() const
+{
+	return GetPrivate()->Status.Get() == FCustomizableObjectStatusTypes::EState::Loading;
 }
 
 
@@ -1298,12 +983,14 @@ USkeletalMesh* UCustomizableObject::GetComponentMeshReferenceSkeletalMesh(const 
 	}
 #endif
 
-	const FModelResources& ModelResources = Private->GetModelResources();
-	int32 ObjectComponentIndex = ModelResources.ComponentNames.IndexOfByKey(ComponentName);
-	if (ModelResources.ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex))
+	if (const UModelResources* ModelResources = Private->GetModelResources())
 	{
-		// Can be nullptr if RefSkeletalMeshes are not loaded yet.
-		return ModelResources.ReferenceSkeletalMeshesData[ObjectComponentIndex].SkeletalMesh;
+		int32 ObjectComponentIndex = ModelResources->ComponentNamesPerObjectComponent.IndexOfByKey(ComponentName);
+		if (ModelResources->ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex))
+		{
+			// Can be nullptr if RefSkeletalMeshes are not loaded yet.
+			return ModelResources->ReferenceSkeletalMeshesData[ObjectComponentIndex].SkeletalMesh;
+		}
 	}
 	
 	return nullptr;
@@ -1311,13 +998,7 @@ USkeletalMesh* UCustomizableObject::GetComponentMeshReferenceSkeletalMesh(const 
 
 int32 UCustomizableObject::FindState( const FString& Name ) const
 {
-	int32 Result = -1;
-	if (Private->GetModel())
-	{
-		Result = Private->GetModel()->FindState(Name);
-	}
-
-	return Result;
+	return GetPrivate()->FindState(Name);
 }
 
 
@@ -1367,35 +1048,32 @@ int32 UCustomizableObject::GetStateParameterCount( int32 StateIndex ) const
 
 int32 UCustomizableObject::GetStateParameterIndex(int32 StateIndex, int32 ParameterIndex) const
 {
-	int32 Result = 0;
-
-	if (Private->GetModel())
-	{
-		Result = Private->GetModel()->GetStateParameterIndex(StateIndex, ParameterIndex);
-	}
-
-	return Result;
+	return GetPrivate()->GetStateParameterIndex(StateIndex, ParameterIndex);
 }
 
 
 int32 UCustomizableObject::GetStateParameterCount(const FString& StateName) const
 {
-	int32 StateIndex = FindState(StateName);
-	
+	int32 StateIndex = GetPrivate()->FindState(StateName);
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	return GetStateParameterCount(StateIndex);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 
 FString UCustomizableObject::GetStateParameterName(const FString& StateName, int32 ParameterIndex) const
 {
-	int32 StateIndex = FindState(StateName);
-	
+	int32 StateIndex = GetPrivate()->FindState(StateName);
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	return GetStateParameterName(StateIndex, ParameterIndex);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 FString UCustomizableObject::GetStateParameterName(int32 StateIndex, int32 ParameterIndex) const
 {
-	return GetParameterName(GetStateParameterIndex(StateIndex, ParameterIndex));
+	return GetParameterName(GetPrivate()->GetStateParameterIndex(StateIndex, ParameterIndex));
 }
 
 
@@ -1453,39 +1131,202 @@ UCustomizableObjectInstance* UCustomizableObject::CreateInstance()
 }
 
 
-int32 UCustomizableObject::GetNumLODs() const
-{
-	if (IsCompiled())
-	{
-		return GetPrivate()->GetModelResources().NumLODs;
-	}
-
-	return 0;
-}
-
 int32 UCustomizableObject::GetComponentCount() const
 {
-	if (IsCompiled())
+	if (const UModelResources* ModelResources = GetPrivate()->GetModelResources())
 	{
-		return GetPrivate()->GetModelResources().ComponentNames.Num();
+		return ModelResources->ComponentNamesPerObjectComponent.Num();
 	}
 
 	return 0;
 }
 
 
-FName UCustomizableObject::GetComponentName(int32 ObjectComponentIndex) const
+FName UCustomizableObjectPrivate::GetComponentName(FCustomizableObjectComponentIndex ObjectComponentIndex) const
 {
-	if (IsCompiled())
+	if (const UModelResources* LocalModelResources = GetModelResources())
 	{
-		const TArray<FName>& ComponentNames = GetPrivate()->GetModelResources().ComponentNames;
-		if (ComponentNames.IsValidIndex(ObjectComponentIndex))
+		const TArray<FName>& ComponentNames = LocalModelResources->ComponentNamesPerObjectComponent;
+		if (ComponentNames.IsValidIndex(ObjectComponentIndex.GetValue()))
 		{
-			return ComponentNames[ObjectComponentIndex];
+			return ComponentNames[ObjectComponentIndex.GetValue()];
 		}
 	}
 
 	return NAME_None;
+}
+
+
+#if WITH_EDITORONLY_DATA
+EMutableCompileMeshType UCustomizableObjectPrivate::GetMeshCompileType() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->MeshCompileType;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+
+const TArray<TSoftObjectPtr<UCustomizableObject>>& UCustomizableObjectPrivate::GetWorkingSet() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->WorkingSet;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+
+bool UCustomizableObjectPrivate::IsAssetUserDataMergeEnabled() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->bEnableAssetUserDataMerge;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+
+bool UCustomizableObjectPrivate::IsTableMaterialsParentCheckDisabled() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->bDisableTableMaterialsParentCheck;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+
+bool UCustomizableObjectPrivate::IsRealTimeMorphTargetsEnabled() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->bEnableRealTimeMorphTargets;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+
+bool UCustomizableObjectPrivate::IsClothingEnabled() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->bEnableClothing;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+
+bool UCustomizableObjectPrivate::Is16BitBoneWeightsEnabled() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->bEnable16BitBoneWeights;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+
+bool UCustomizableObjectPrivate::IsAltSkinWeightProfilesEnabled() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->bEnableAltSkinWeightProfiles;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+
+bool UCustomizableObjectPrivate::IsPhysicsAssetMergeEnabled() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->bEnablePhysicsAssetMerge;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+
+bool UCustomizableObjectPrivate::IsEnabledAnimBpPhysicsAssetsManipulation() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO Remove >5.6
+	return GetPublic()->bEnableAnimBpPhysicsAssetsManipualtion;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+#endif
+
+
+const FString& UCustomizableObjectPrivate::GetIntParameterAvailableOption(int32 ParamIndex, int32 K) const
+{
+	if (ParamIndex >= 0 && ParamIndex < ParameterProperties.Num())
+	{
+		if (K >= 0 && K < GetEnumParameterNumValues(ParamIndex))
+		{
+			return ParameterProperties[ParamIndex].PossibleValues[K].Name;
+		}
+		else
+		{
+			UE_LOG(LogMutable, Warning, TEXT("Index [%d] out of IntParameterNumOptions bounds at GetIntParameterAvailableOption at CO %s."), K, *GetName());
+		}
+	}
+	else
+	{
+		UE_LOG(LogMutable, Warning, TEXT("Index [%d] out of ParameterProperties bounds at GetIntParameterAvailableOption at CO %s."), ParamIndex, *GetName());
+	}
+
+	return s_EmptyString;
+}
+
+
+int32 UCustomizableObjectPrivate::GetEnumParameterNumValues(int32 ParamIndex) const
+{
+	if (ParamIndex >= 0 && ParamIndex < ParameterProperties.Num())
+	{
+		return ParameterProperties[ParamIndex].PossibleValues.Num();
+	}
+	else
+	{
+		UE_LOG(LogMutable, Warning, TEXT("Index [%d] out of ParameterProperties bounds at GetIntParameterNumOptions at CO %s."), ParamIndex, *GetName());
+	}
+
+	return 0;
+}
+
+
+FString UCustomizableObjectPrivate::FindIntParameterValueName(int32 ParamIndex, int32 ParamValue) const
+{
+	if (ParamIndex >= 0 && ParamIndex < ParameterProperties.Num())
+	{
+		const TArray<FMutableModelParameterValue> & PossibleValues = ParameterProperties[ParamIndex].PossibleValues;
+
+		const int32 MinValueIndex = !PossibleValues.IsEmpty() ? PossibleValues[0].Value : 0;
+		ParamValue = ParamValue - MinValueIndex;
+
+		if (PossibleValues.IsValidIndex(ParamValue))
+		{
+			return PossibleValues[ParamValue].Name;
+		}
+	}
+	else
+	{
+		UE_LOG(LogMutable, Warning, TEXT("Index [%d] out of ParameterProperties bounds at FindIntParameterValueName at CO %s."), ParamIndex, *GetName());
+	}
+
+	return FString();
+}
+
+
+int32 UCustomizableObjectPrivate::FindState(const FString& Name) const
+{
+	int32 Result = -1;
+	if (GetModel())
+	{
+		Result = GetModel()->FindState(Name);
+	}
+
+	return Result;
+}
+
+
+int32 UCustomizableObjectPrivate::GetStateParameterIndex(int32 StateIndex, int32 ParameterIndex) const
+{
+	int32 Result = 0;
+
+	if (GetModel())
+	{
+		Result = GetModel()->GetStateParameterIndex(StateIndex, ParameterIndex);
+	}
+
+	return Result;
+}
+
+
+FName UCustomizableObject::GetComponentName(int32 ComponentIndex) const
+{
+	return GetPrivate()->GetComponentName(FCustomizableObjectComponentIndex(ComponentIndex));
 }
 
 
@@ -1518,7 +1359,7 @@ EMutableParameterType UCustomizableObjectPrivate::GetParameterType(int32 ParamIn
 
 EMutableParameterType UCustomizableObject::GetParameterTypeByName(const FString& Name) const
 {
-	const int32 Index = FindParameter(Name); 
+	const int32 Index = GetPrivate()->FindParameter(Name); 
 	if (GetPrivate()->ParameterProperties.IsValidIndex(Index))
 	{
 		return GetPrivate()->ParameterProperties[Index].Type;
@@ -1540,9 +1381,7 @@ EMutableParameterType UCustomizableObject::GetParameterTypeByName(const FString&
 }
 
 
-static const FString s_EmptyString;
-
-const FString & UCustomizableObject::GetParameterName(int32 ParamIndex) const
+const FString& UCustomizableObject::GetParameterName(int32 ParamIndex) const
 {
 	if (ParamIndex >= 0 && ParamIndex < GetPrivate()->ParameterProperties.Num())
 	{
@@ -1557,16 +1396,16 @@ const FString & UCustomizableObject::GetParameterName(int32 ParamIndex) const
 }
 
 
-void UCustomizableObjectPrivate::UpdateParameterPropertiesFromModel(const TSharedPtr<mu::Model>& Model)
+void UCustomizableObjectPrivate::UpdateParameterPropertiesFromModel(const TSharedPtr<mu::FModel>& Model)
 {
 	if (Model)
 	{
-		mu::ParametersPtr MutableParameters = mu::Model::NewParameters(Model);
+		TSharedPtr<mu::FParameters> MutableParameters = mu::FModel::NewParameters(Model);
 		const int32 NumParameters = MutableParameters->GetCount();
 
 		TArray<int32> TypedParametersCount;
-		TypedParametersCount.SetNum(static_cast<int32>(mu::PARAMETER_TYPE::T_COUNT));
-
+		TypedParametersCount.SetNum(static_cast<int32>(mu::EParameterType::Count));
+		
 		ParameterProperties.Reset(NumParameters);
 		ParameterPropertiesLookupTable.Empty(NumParameters);
 		for (int32 Index = 0; Index < NumParameters; ++Index)
@@ -1576,16 +1415,16 @@ void UCustomizableObjectPrivate::UpdateParameterPropertiesFromModel(const TShare
 			Data.Name = MutableParameters->GetName(Index);
 			Data.Type = EMutableParameterType::None;
 
-			mu::PARAMETER_TYPE ParameterType = MutableParameters->GetType(Index);
+			mu::EParameterType ParameterType = MutableParameters->GetType(Index);
 			switch (ParameterType)
 			{
-			case mu::PARAMETER_TYPE::T_BOOL:
+			case mu::EParameterType::Bool:
 			{
 				Data.Type = EMutableParameterType::Bool;
 				break;
 			}
 
-			case mu::PARAMETER_TYPE::T_INT:
+			case mu::EParameterType::Int:
 			{
 				Data.Type = EMutableParameterType::Int;
 
@@ -1600,33 +1439,39 @@ void UCustomizableObjectPrivate::UpdateParameterPropertiesFromModel(const TShare
 				break;
 			}
 
-			case mu::PARAMETER_TYPE::T_FLOAT:
+			case mu::EParameterType::Float:
 			{
 				Data.Type = EMutableParameterType::Float;
 				break;
 			}
 
-			case mu::PARAMETER_TYPE::T_COLOUR:
+			case mu::EParameterType::Color:
 			{
 				Data.Type = EMutableParameterType::Color;
 				break;
 			}
 
-			case mu::PARAMETER_TYPE::T_PROJECTOR:
+			case mu::EParameterType::Projector:
 			{
 				Data.Type = EMutableParameterType::Projector;
 				break;
 			}
 
-			case mu::PARAMETER_TYPE::T_MATRIX:
+			case mu::EParameterType::Matrix:
 			{
 				Data.Type = EMutableParameterType::Transform;
 				break;
 			}
 				
-			case mu::PARAMETER_TYPE::T_IMAGE:
+			case mu::EParameterType::Image:
 			{
 				Data.Type = EMutableParameterType::Texture;
+				break;
+			}
+
+			case mu::EParameterType::Mesh:
+			{
+				Data.Type = EMutableParameterType::Mesh;
 				break;
 			}
 
@@ -1648,52 +1493,65 @@ void UCustomizableObjectPrivate::UpdateParameterPropertiesFromModel(const TShare
 }
 
 
-int32 UCustomizableObject::GetParameterDescriptionCount(const FString& ParamName) const
+int32 UCustomizableObject::GetIntParameterNumOptions(int32 ParamIndex) const
 {
-	return 0;
+	return GetPrivate()->GetEnumParameterNumValues(ParamIndex);
 }
 
 
-int32 UCustomizableObject::GetIntParameterNumOptions(int32 ParamIndex) const
+int32 UCustomizableObject::GetEnumParameterNumValues(const FString& ParamName) const
 {
-	if (ParamIndex >= 0 && ParamIndex < GetPrivate()->ParameterProperties.Num())
+	if (int32 ParamIndex = GetPrivate()->FindParameter(ParamName))
 	{
-		return GetPrivate()->ParameterProperties[ParamIndex].PossibleValues.Num();
+		return GetPrivate()->GetEnumParameterNumValues(ParamIndex);
 	}
 	else
 	{
-		UE_LOG(LogMutable, Warning, TEXT("Index [%d] out of ParameterProperties bounds at GetIntParameterNumOptions at CO %s."), ParamIndex, *GetName());
+		return 0;
+	}
+}
+
+
+const FString& UCustomizableObject::GetEnumParameterValue(const FString& ParamName, int32 ValueIndex) const
+{
+	if (int32 ParamIndex = GetPrivate()->FindParameter(ParamName))
+	{
+		return GetPrivate()->GetIntParameterAvailableOption(ParamIndex, ValueIndex);
+	}
+	else
+	{
+		return s_EmptyString;
+	}
+}
+
+
+bool UCustomizableObject::ContainsEnumParameterValue(const FString& ParameterName, const FString Value) const
+{
+	int32 ParamIndex = GetPrivate()->FindParameter(ParameterName);
+	if (ParamIndex == INDEX_NONE)
+	{
+		return false;
 	}
 
-	return 0;
+	return GetPrivate()->FindIntParameterValue(ParamIndex, Value) != INDEX_NONE;
 }
 
 
 const FString& UCustomizableObject::GetIntParameterAvailableOption(int32 ParamIndex, int32 K) const
 {
-	if (ParamIndex >= 0 && ParamIndex < GetPrivate()->ParameterProperties.Num())
-	{
-		if (K >= 0 && K < GetIntParameterNumOptions(ParamIndex))
-		{
-			return GetPrivate()->ParameterProperties[ParamIndex].PossibleValues[K].Name;
-		}
-		else
-		{
-			UE_LOG(LogMutable, Warning, TEXT("Index [%d] out of IntParameterNumOptions bounds at GetIntParameterAvailableOption at CO %s."), K, *GetName());
-		}
-	}
-	else
-	{
-		UE_LOG(LogMutable, Warning, TEXT("Index [%d] out of ParameterProperties bounds at GetIntParameterAvailableOption at CO %s."), ParamIndex, *GetName());
-	}
-
-	return s_EmptyString;
+	return GetPrivate()->GetIntParameterAvailableOption(ParamIndex, K);
 }
 
 
 int32 UCustomizableObject::FindParameter(const FString& Name) const
 {
 	return GetPrivate()->FindParameter(Name);
+}
+
+
+bool UCustomizableObject::ContainsParameter(const FString& ParameterName) const
+{
+	return GetPrivate()->FindParameter(ParameterName) != INDEX_NONE;
 }
 
 
@@ -1759,24 +1617,7 @@ int32 UCustomizableObjectPrivate::FindIntParameterValue(int32 ParamIndex, const 
 
 FString UCustomizableObject::FindIntParameterValueName(int32 ParamIndex, int32 ParamValue) const
 {
-	if (ParamIndex >= 0 && ParamIndex < GetPrivate()->ParameterProperties.Num())
-	{
-		const TArray<FMutableModelParameterValue> & PossibleValues = GetPrivate()->ParameterProperties[ParamIndex].PossibleValues;
-
-		const int32 MinValueIndex = !PossibleValues.IsEmpty() ? PossibleValues[0].Value : 0;
-		ParamValue = ParamValue - MinValueIndex;
-
-		if (PossibleValues.IsValidIndex(ParamValue))
-		{
-			return PossibleValues[ParamValue].Name;
-		}
-	}
-	else
-	{
-		UE_LOG(LogMutable, Warning, TEXT("Index [%d] out of ParameterProperties bounds at FindIntParameterValueName at CO %s."), ParamIndex, *GetName());
-	}
-
-	return FString();
+	return GetPrivate()->FindIntParameterValueName(ParamIndex, ParamValue);
 }
 
 
@@ -1788,77 +1629,131 @@ USkeletalMesh* UCustomizableObject::GetRefSkeletalMesh(int32 ObjectComponentInde
 
 FMutableParamUIMetadata UCustomizableObject::GetParameterUIMetadata(const FString& ParamName) const
 {
-	const FMutableParameterData* ParameterData = Private->GetModelResources().ParameterUIDataMap.Find(ParamName);
-	return ParameterData ? ParameterData->ParamUIMetadata : FMutableParamUIMetadata();
+	if (const UModelResources* ModelResources = Private->GetModelResources())
+	{
+		const FMutableParameterData* ParameterData = ModelResources->ParameterUIDataMap.Find(ParamName);
+		return ParameterData ? ParameterData->ParamUIMetadata : FMutableParamUIMetadata();
+	}
+
+	return FMutableParamUIMetadata();
+}
+
+
+FMutableParamUIMetadata UCustomizableObject::GetEnumParameterValueUIMetadata(const FString& ParamName, const FString& OptionName) const
+{
+	const UModelResources* ModelResources = Private->GetModelResources();
+	if (!ModelResources)
+	{
+		return FMutableParamUIMetadata();
+	}
+
+	const int32 ParameterIndex = GetPrivate()->FindParameter(ParamName);
+	if (ParameterIndex == INDEX_NONE)
+	{
+		return FMutableParamUIMetadata();
+	}
+
+	if (const FMutableParameterData* ParameterData = ModelResources->ParameterUIDataMap.Find(ParamName))
+	{
+		if (const FIntegerParameterUIData* IntegerParameterUIData = ParameterData->ArrayIntegerParameterOption.Find(OptionName))
+		{
+			return IntegerParameterUIData->ParamUIMetadata;
+		}
+	}
+
+	return FMutableParamUIMetadata();
 }
 
 
 FMutableParamUIMetadata UCustomizableObject::GetIntParameterOptionUIMetadata(const FString& ParamName, const FString& OptionName) const
 {
-	const int32 ParameterIndex = FindParameter(ParamName);
-	if (ParameterIndex == INDEX_NONE)
+	return GetEnumParameterValueUIMetadata(ParamName, OptionName);
+}
+
+
+ECustomizableObjectGroupType UCustomizableObject::GetEnumParameterGroupType(const FString& ParamName) const
+{
+	const UModelResources* ModelResources = Private->GetModelResources();
+	if (!ModelResources)
 	{
-		return {};
-	}
-	
-	const FMutableParameterData* ParameterData = Private->GetModelResources().ParameterUIDataMap.Find(ParamName);
-	if (!ParameterData)
-	{
-		return {};
+		return  ECustomizableObjectGroupType::COGT_TOGGLE;
 	}
 
-	const FIntegerParameterUIData* IntegerParameterUIData = ParameterData->ArrayIntegerParameterOption.Find(OptionName);
-	return IntegerParameterUIData ? IntegerParameterUIData->ParamUIMetadata : FMutableParamUIMetadata();
+	const int32 ParameterIndex = GetPrivate()->FindParameter(ParamName);
+	if (ParameterIndex == INDEX_NONE)
+	{
+		return ECustomizableObjectGroupType::COGT_TOGGLE;
+	}
+
+	if (const FMutableParameterData* ParameterData = ModelResources->ParameterUIDataMap.Find(ParamName))
+	{
+		return ParameterData->IntegerParameterGroupType;
+	}
+
+	return ECustomizableObjectGroupType::COGT_TOGGLE;
 }
+
 
 ECustomizableObjectGroupType UCustomizableObject::GetIntParameterGroupType(const FString& ParamName) const
 {
-	const int32 ParameterIndex = FindParameter(ParamName);
-	if (ParameterIndex == INDEX_NONE)
-	{
-		return ECustomizableObjectGroupType::COGT_TOGGLE;
-	}		
-	
-	const FMutableParameterData* ParameterData = Private->GetModelResources().ParameterUIDataMap.Find(ParamName);
-	if (!ParameterData)
-	{
-		return ECustomizableObjectGroupType::COGT_TOGGLE;
-	}
-
-	return ParameterData->IntegerParameterGroupType;
+	return GetEnumParameterGroupType(ParamName);
 }
+
 
 FMutableStateUIMetadata UCustomizableObject::GetStateUIMetadata(const FString& StateName) const
 {
-	const FMutableStateData* StateData = Private->GetModelResources().StateUIDataMap.Find(StateName);
-	return StateData ? StateData->StateUIMetadata : FMutableStateUIMetadata();
+	if (const UModelResources* ModelResources = Private->GetModelResources())
+	{
+		if (const FMutableStateData* StateData = ModelResources->StateUIDataMap.Find(StateName))
+		{
+			return StateData->StateUIMetadata;
+		}
+	}
+
+	return FMutableStateUIMetadata();
 }
 
 
 #if WITH_EDITOR
-TArray<TSoftObjectPtr<UDataTable>> UCustomizableObject::GetIntParameterOptionDataTable(const FString& ParamName, const FString& OptionName)
+
+uint32 GetTypeHash(const FIntegerParameterOptionKey& Key)
 {
-	const FModelResources& ModelResources = GetPrivate()->GetModelResources();
-	if (const TSet<TSoftObjectPtr<UDataTable>>* Result = ModelResources.IntParameterOptionDataTable.Find(MakeTuple(ParamName, OptionName)))
+	uint32 Hash = GetTypeHash(Key.ParameterName);
+	Hash = HashCombine(Hash, GetTypeHash(Key.ParameterOption));
+	return Hash;
+}
+
+TArray<TSoftObjectPtr<UDataTable>> UCustomizableObject::GetEnumParameterValueDataTable(const FString& ParamName, const FString& ValueName)
+{
+	if(const UModelResources* LocalModelResources = GetPrivate()->GetModelResources())
 	{
-		return Result->Array();
+		if (const FIntegerParameterOptionDataTable* Result = LocalModelResources->IntParameterOptionDataTable.Find({ ParamName, ValueName }))
+		{
+			return Result->DataTables.Array();
+		}
 	}
 	
 	return {};
+}
+
+
+TArray<TSoftObjectPtr<UDataTable>> UCustomizableObject::GetIntParameterOptionDataTable(const FString& ParamName, const FString& OptionName)
+{
+	return GetEnumParameterValueDataTable(ParamName, OptionName);
 }
 #endif
 
 
 float UCustomizableObject::GetFloatParameterDefaultValue(const FString& InParameterName) const
 {
-	const int32 ParameterIndex = FindParameter(InParameterName);
+	const int32 ParameterIndex = GetPrivate()->FindParameter(InParameterName);
 	if (ParameterIndex == INDEX_NONE)
 	{
 		UE_LOG(LogMutable, Error, TEXT("Tried to access the default value of the nonexistent float parameter [%s] in the CustomizableObject [%s]."), *InParameterName, *GetName());
 		return FCustomizableObjectFloatParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const TSharedPtr<const mu::Model>& Model = GetPrivate()->GetModel();
+	const TSharedPtr<const mu::FModel>& Model = GetPrivate()->GetModel();
 	if (!Model)
 	{
 		checkNoEntry();
@@ -1869,16 +1764,16 @@ float UCustomizableObject::GetFloatParameterDefaultValue(const FString& InParame
 }
 
 
-int32 UCustomizableObject::GetIntParameterDefaultValue(const FString& InParameterName) const
+int32 UCustomizableObject::GetEnumParameterDefaultValue(const FString& InParameterName) const
 {
-	const int32 ParameterIndex = FindParameter(InParameterName);
+	const int32 ParameterIndex = GetPrivate()->FindParameter(InParameterName);
 	if (ParameterIndex == INDEX_NONE)
 	{
 		UE_LOG(LogMutable, Error, TEXT("Tried to access the default value of the nonexistent integer parameter [%s] in the CustomizableObject [%s]."), *InParameterName, *GetName());
 		return FCustomizableObjectIntParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const TSharedPtr<const mu::Model>& Model = GetPrivate()->GetModel();
+	const TSharedPtr<const mu::FModel>& Model = GetPrivate()->GetModel();
 	if (!Model)
 	{
 		checkNoEntry();
@@ -1889,16 +1784,22 @@ int32 UCustomizableObject::GetIntParameterDefaultValue(const FString& InParamete
 }
 
 
+int32 UCustomizableObject::GetIntParameterDefaultValue(const FString& InParameterName) const
+{
+	return GetEnumParameterDefaultValue(InParameterName);
+}
+
+
 bool UCustomizableObject::GetBoolParameterDefaultValue(const FString& InParameterName) const
 {
-	const int32 ParameterIndex = FindParameter(InParameterName);
+	const int32 ParameterIndex = GetPrivate()->FindParameter(InParameterName);
 	if (ParameterIndex == INDEX_NONE)
 	{
 		UE_LOG(LogMutable, Error, TEXT("Tried to access the default value of the nonexistent boolean parameter [%s] in the CustomizableObject [%s]."), *InParameterName, *GetName());
 		return FCustomizableObjectBoolParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const TSharedPtr<const mu::Model>& Model = GetPrivate()->GetModel();
+	const TSharedPtr<const mu::FModel>& Model = GetPrivate()->GetModel();
 	if (!Model)
 	{
 		checkNoEntry();
@@ -1911,22 +1812,22 @@ bool UCustomizableObject::GetBoolParameterDefaultValue(const FString& InParamete
 
 FLinearColor UCustomizableObject::GetColorParameterDefaultValue(const FString& InParameterName) const
 {
-	const int32 ParameterIndex = FindParameter(InParameterName);
+	const int32 ParameterIndex = GetPrivate()->FindParameter(InParameterName);
 	if (ParameterIndex == INDEX_NONE)
 	{
 		UE_LOG(LogMutable, Error, TEXT("Tried to access the default value of the nonexistent color parameter [%s] in the CustomizableObject [%s]."), *InParameterName, *GetName());
 		return FCustomizableObjectVectorParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const TSharedPtr<const mu::Model>& Model = GetPrivate()->GetModel();
+	const TSharedPtr<const mu::FModel>& Model = GetPrivate()->GetModel();
 	if (!Model)
 	{
 		checkNoEntry();
 		return FCustomizableObjectVectorParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 	
-	FLinearColor Value;
-	Model->GetColourDefaultValue(ParameterIndex, &Value.R, &Value.G, &Value.B, &Value.A);
+	FVector4f Value;
+	Model->GetColourDefaultValue(ParameterIndex, Value);
 
 	return Value;
 }
@@ -1934,14 +1835,14 @@ FLinearColor UCustomizableObject::GetColorParameterDefaultValue(const FString& I
 
 FTransform UCustomizableObject::GetTransformParameterDefaultValue(const FString& InParameterName) const
 {
-	const int32 ParameterIndex = FindParameter(InParameterName);
+	const int32 ParameterIndex = GetPrivate()->FindParameter(InParameterName);
 	if (ParameterIndex == INDEX_NONE)
 	{
 		UE_LOG(LogMutable, Error, TEXT("Tried to access the default value of the nonexistent color parameter [%s] in the CustomizableObject [%s]."), *InParameterName, *GetName());
 		return FCustomizableObjectTransformParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const TSharedPtr<const mu::Model>& Model = GetPrivate()->GetModel();
+	const TSharedPtr<const mu::FModel>& Model = GetPrivate()->GetModel();
 	if (!Model)
 	{
 		checkNoEntry();
@@ -1971,14 +1872,14 @@ void UCustomizableObject::GetProjectorParameterDefaultValue(const FString& InPar
 
 FCustomizableObjectProjector UCustomizableObject::GetProjectorParameterDefaultValue(const FString& InParameterName) const 
 {
-	const int32 ParameterIndex = FindParameter(InParameterName);
+	const int32 ParameterIndex = GetPrivate()->FindParameter(InParameterName);
 	if (ParameterIndex == INDEX_NONE)
 	{
 		UE_LOG(LogMutable, Error, TEXT("Tried to access the default value of the nonexistent projector [%s] in the CustomizableObject [%s]."), *InParameterName, *GetName());
 		return FCustomizableObjectProjectorParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const TSharedPtr<const mu::Model>& Model = GetPrivate()->GetModel();
+	const TSharedPtr<const mu::FModel>& Model = GetPrivate()->GetModel();
 	if (!Model)
 	{
 		checkNoEntry();
@@ -1986,7 +1887,7 @@ FCustomizableObjectProjector UCustomizableObject::GetProjectorParameterDefaultVa
 	}
 
 	FCustomizableObjectProjector Value;
-	mu::PROJECTOR_TYPE Type;
+	mu::EProjectorType Type;
 	Model->GetProjectorDefaultValue(ParameterIndex, &Type, &Value.Position, &Value.Direction, &Value.Up, &Value.Scale, &Value.Angle);
 	Value.ProjectionType = ProjectorUtils::GetEquivalentProjectorType(Type);
 	
@@ -1996,18 +1897,18 @@ FCustomizableObjectProjector UCustomizableObject::GetProjectorParameterDefaultVa
 
 FName UCustomizableObject::GetTextureParameterDefaultValue(const FString& InParameterName) const
 {
-	const int32 ParameterIndex = FindParameter(InParameterName);
+	const int32 ParameterIndex = GetPrivate()->FindParameter(InParameterName);
 	if (ParameterIndex == INDEX_NONE)
 	{
 		UE_LOG(LogMutable, Error, TEXT("Tried to access the default value of the nonexistent texture parameter [%s] in the CustomizableObject [%s]."), *InParameterName, *GetName());
-		return FCustomizableObjectTextureParameterValue::DEFAULT_PARAMETER_VALUE;
+		return FCustomizableObjectAssetParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const TSharedPtr<const mu::Model>& Model = GetPrivate()->GetModel();
+	const TSharedPtr<const mu::FModel>& Model = GetPrivate()->GetModel();
 	if (!Model)
 	{
 		checkNoEntry();
-		return FCustomizableObjectTextureParameterValue::DEFAULT_PARAMETER_VALUE;
+		return FCustomizableObjectAssetParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 	
 	return Model->GetImageDefaultValue(ParameterIndex);
@@ -2016,76 +1917,87 @@ FName UCustomizableObject::GetTextureParameterDefaultValue(const FString& InPara
 
 bool UCustomizableObject::IsParameterMultidimensional(const FString& InParameterName) const
 {
-	const int32 ParameterIndex = FindParameter(InParameterName);
+	const int32 ParameterIndex = GetPrivate()->FindParameter(InParameterName);
 	if (ParameterIndex == INDEX_NONE)
 	{
 		UE_LOG(LogMutable, Error, TEXT("Tried to access the default value of the nonexistent parameter [%s] in the CustomizableObject [%s]."), *InParameterName, *GetName());
 		return false;
 	}
 
-	return IsParameterMultidimensional(ParameterIndex);
+	return GetPrivate()->IsParameterMultidimensional(ParameterIndex);
+}
+
+
+void UCustomizableObject::Compile(const FCompileParams& Params)
+{
+	if (ICustomizableObjectEditorModule* EditorModule = ICustomizableObjectEditorModule::Get())
+	{
+		EditorModule->CompileCustomizableObject(*this, &Params, false, true);
+	}
+	else
+	{
+		FCompileCallbackParams CallbackParams;
+		CallbackParams.bRequestFailed = true;
+		CallbackParams.bCompiled = IsCompiled();
+
+		Params.Callback.ExecuteIfBound(CallbackParams);
+		Params.CallbackNative.ExecuteIfBound(CallbackParams);
+	}
 }
 
 
 bool UCustomizableObject::IsParameterMultidimensional(const int32& InParamIndex) const
 {
+	return GetPrivate()->IsParameterMultidimensional(InParamIndex);
+}
+
+
+bool UCustomizableObjectPrivate::IsParameterMultidimensional(const int32& InParamIndex) const
+{
 	check(InParamIndex != INDEX_NONE);
-	if (Private->GetModel())
+	
+	if (const TSharedPtr<const mu::FModel>& Model = GetModel())
 	{
-		return Private->GetModel()->IsParameterMultidimensional(InParamIndex);
+		return Model->IsParameterMultidimensional(InParamIndex);
 	}
 
 	return false;
 }
 
 
-void UCustomizableObjectPrivate::ApplyStateForcedValuesToParameters(int32 State, mu::Parameters* Parameters)
+void UCustomizableObjectPrivate::ApplyStateForcedValuesToParameters(FCustomizableObjectInstanceDescriptor& Descriptor)
 {
-	const FString& StateName = GetPublic()->GetStateName(State);
-	const FMutableStateData* StateData = GetModelResources().StateUIDataMap.Find(StateName);
+	const UModelResources* LocalModelResources = GetModelResources();
+	if (!LocalModelResources)
+	{
+		return;
+	}
+
+	const FString& StateName = Descriptor.GetCurrentState();
+	const FMutableStateData* StateData = LocalModelResources->StateUIDataMap.Find(StateName);
 	if (!StateData)
 	{
 		return;
 	}
 
-	for (const TPair<FString, FString>& ForcedParameter : StateData->ForcedParameterValues)
+	for (FCustomizableObjectIntParameterValue& IntParameter : Descriptor.IntParameters)
 	{
-		int32 ForcedParameterIndex = FindParameter(ForcedParameter.Key);
-		if (ForcedParameterIndex == INDEX_NONE)
+		if (const FString* Result = StateData->ForcedParameterValues.Find(IntParameter.ParameterName))
 		{
-			continue;
-		}
+			IntParameter.ParameterValueName = *Result;
 
-		bool bIsMultidimensional = Parameters->NewRangeIndex(ForcedParameterIndex).get() != nullptr;
-		if (!bIsMultidimensional)
-		{
-			switch (GetParameterType(ForcedParameterIndex))
+			for (FString& Range : IntParameter.ParameterRangeValueNames)
 			{
-			case EMutableParameterType::Int:
-			{
-				FString StringValue = ForcedParameter.Value;
-				if (StringValue.IsNumeric())
-			{
-					Parameters->SetIntValue(ForcedParameterIndex, FCString::Atoi(*StringValue));
+				Range = *Result;
 			}
-				else
-				{
-					int32 IntParameterIndex = FindIntParameterValue(ForcedParameterIndex, StringValue);
-					Parameters->SetIntValue(ForcedParameterIndex, IntParameterIndex);
 		}
-				break;
 	}
-			case EMutableParameterType::Bool:
+
+	for (FCustomizableObjectBoolParameterValue& BoolParameter : Descriptor.BoolParameters)
 	{
-				Parameters->SetBoolValue(ForcedParameterIndex, ForcedParameter.Value.ToBool());
-				break;
-			}
-			default:
+		if (const FString* Result = StateData->ForcedParameterValues.Find(BoolParameter.ParameterName))
 		{
-				UE_LOG(LogMutable, Warning, TEXT("Forced parameter type not supported."));
-				break;
-			}
-			}
+			BoolParameter.ParameterValue = Result->ToBool();
 		}
 	}
 }
@@ -2095,13 +2007,13 @@ void UCustomizableObjectPrivate::GetLowPriorityTextureNames(TArray<FString>& Out
 {
 	OutTextureNames.Reset(GetPublic()->LowPriorityTextures.Num());
 
-	if (!GetPublic()->LowPriorityTextures.IsEmpty())
+	const UModelResources* LocalModelResources = GetModelResources();
+	if (LocalModelResources && !GetPublic()->LowPriorityTextures.IsEmpty())
 	{
-		const FModelResources& LocalModelResources = GetModelResources();
-		const int32 ImageCount = LocalModelResources.ImageProperties.Num();
+		const int32 ImageCount = LocalModelResources->ImageProperties.Num();
 		for (int32 ImageIndex = 0; ImageIndex < ImageCount; ++ImageIndex)
 		{
-			if (GetPublic()->LowPriorityTextures.Find(FName(LocalModelResources.ImageProperties[ImageIndex].TextureParameterName)) != INDEX_NONE)
+			if (GetPublic()->LowPriorityTextures.Find(FName(LocalModelResources->ImageProperties[ImageIndex].TextureParameterName)) != INDEX_NONE)
 			{
 				OutTextureNames.Add(FString::FromInt(ImageIndex));
 			}
@@ -2110,24 +2022,52 @@ void UCustomizableObjectPrivate::GetLowPriorityTextureNames(TArray<FString>& Out
 }
 
 
-int32 UCustomizableObjectPrivate::GetMinLODIndex() const
+uint8 UCustomizableObjectPrivate::GetMinLODIndex(const FName& ComponentName) const
 {
-	int32 MinLODIdx = 0;
+	uint8 MinLODIdx = 0;
 
-	if (GEngine && GEngine->UseSkeletalMeshMinLODPerQualityLevels)
+	const UModelResources* LocalModelResources = GetModelResources();
+	if (LocalModelResources)
 	{
-		if (UCustomizableObjectSystem::GetInstance() != nullptr)
+		// Use the Scalability quality settings to determine what the MinLOD will be used
+		if (GEngine && GEngine->UseSkeletalMeshMinLODPerQualityLevels)
 		{
-			MinLODIdx = GetPublic()->LODSettings.MinQualityLevelLOD.GetValue(UCustomizableObjectSystem::GetInstance()->GetSkeletalMeshMinLODQualityLevel());
+			if (UCustomizableObjectSystem::GetInstance() != nullptr)
+			{
+				// Get the quality level for the skeletal meshes for the current scalability setting. The bigger the better.
+				// Value extracted from the Scalability.ini of the current platform (if found).
+				const int32 QualityLevel = UCustomizableObjectSystem::GetInstance()->GetSkeletalMeshMinLODQualityLevel();
+
+				const FPerQualityLevelInt* QualityLevelInt = LocalModelResources->MinQualityLevelLODPerComponent.Find(ComponentName);
+				if (ensure(QualityLevelInt))
+				{
+					MinLODIdx = QualityLevelInt->GetValue(QualityLevel);
+				}
+			}
+		}
+		else
+		{
+			const FPerPlatformInt* PlatformInt = LocalModelResources->MinLODPerComponent.Find(ComponentName);
+			if (ensure(PlatformInt))
+			{
+				MinLODIdx = PlatformInt->GetValue();
+			}
 		}
 	}
-	else
+	
+	// Get the first lod the current platform can get generated. It represents the Min LOD mutable can generate for the current platform.
+	uint8 FirstLODAvailable = 0;
+
+	if (LocalModelResources)
 	{
-		MinLODIdx = GetPublic()->LODSettings.MinLOD.GetValue();
+		if (const uint8* Result = LocalModelResources->FirstLODAvailable.Find(ComponentName))
+		{
+			FirstLODAvailable = *Result;
+		}
 	}
 
-	return FMath::Max(MinLODIdx, static_cast<int32>(GetModelResources().FirstLODAvailable));
-	}
+	return FMath::Max(MinLODIdx, FirstLODAvailable);
+}
 
 
 //-------------------------------------------------------------------------------------------------
@@ -2262,8 +2202,21 @@ void UModelStreamableData::Serialize(FArchive& Ar)
 	}
 }
 
+void UModelStreamableData::PostLoad()
+{
+	Super::PostLoad();
 
-void UCustomizableObjectPrivate::SetModel(const TSharedPtr<mu::Model, ESPMode::ThreadSafe>& Model, const FGuid Id)
+	if (StreamingData)
+	{
+		const FString OutermostName = GetOutermost()->GetName();
+		FString PackageFilename = FPackageName::LongPackageNameToFilename(OutermostName);
+		FPaths::MakeStandardFilename(PackageFilename);
+		StreamingData->FullFilePath = PackageFilename;
+	}
+}
+
+
+void UCustomizableObjectPrivate::SetModel(const TSharedPtr<mu::FModel, ESPMode::ThreadSafe>& Model, const FGuid Id)
 {
 	if (MutableModel == Model
 #if WITH_EDITOR
@@ -2293,13 +2246,13 @@ void UCustomizableObjectPrivate::SetModel(const TSharedPtr<mu::Model, ESPMode::T
 }
 
 
-const TSharedPtr<mu::Model, ESPMode::ThreadSafe>& UCustomizableObjectPrivate::GetModel()
+const TSharedPtr<mu::FModel, ESPMode::ThreadSafe>& UCustomizableObjectPrivate::GetModel()
 {
 	return MutableModel;
 }
 
 
-const TSharedPtr<const mu::Model, ESPMode::ThreadSafe> UCustomizableObjectPrivate::GetModel() const
+const TSharedPtr<const mu::FModel, ESPMode::ThreadSafe> UCustomizableObjectPrivate::GetModel() const
 {
 	return MutableModel;
 }
@@ -2323,7 +2276,7 @@ void UCustomizableObjectPrivate::SetModelStreamableBulkData(const TSharedPtr<FMo
 }
 #endif
 
-TSharedPtr<FModelStreamableBulkData> UCustomizableObjectPrivate::GetModelStreamableBulkData(bool bIsCooking)
+TSharedPtr<FModelStreamableBulkData> UCustomizableObjectPrivate::GetModelStreamableBulkData(bool bIsCooking) const
 {
 #if WITH_EDITOR
 	if (bIsCooking)
@@ -2338,7 +2291,14 @@ TSharedPtr<FModelStreamableBulkData> UCustomizableObjectPrivate::GetModelStreama
 }
 
 
-const FModelResources& UCustomizableObjectPrivate::GetModelResources() const
+UModelResources* UCustomizableObjectPrivate::GetModelResources()
+{
+	const UCustomizableObjectPrivate* ConstThis = this;
+	return const_cast<UModelResources*>(ConstThis->GetModelResources());
+}
+
+
+const UModelResources* UCustomizableObjectPrivate::GetModelResources() const
 {
 #if WITH_EDITORONLY_DATA
 	return ModelResourcesEditor;
@@ -2347,18 +2307,39 @@ const FModelResources& UCustomizableObjectPrivate::GetModelResources() const
 #endif
 }
 
-
-#if WITH_EDITORONLY_DATA
-FModelResources& UCustomizableObjectPrivate::GetModelResources(bool bIsCooking)
+const UModelResources& UCustomizableObjectPrivate::GetModelResourcesChecked() const
 {
-	const UCustomizableObjectPrivate* ConstThis = this;
-	return *const_cast<FModelResources*>(&ConstThis->GetModelResources(bIsCooking));
+	const UModelResources* LocalModelResources = GetModelResources();
+	check(LocalModelResources);
+
+	return *LocalModelResources;
 }
 
 
-const FModelResources& UCustomizableObjectPrivate::GetModelResources(bool bIsCooking) const
+#if WITH_EDITORONLY_DATA
+UModelResources* UCustomizableObjectPrivate::GetModelResources(bool bIsCooking)
+{
+	const UCustomizableObjectPrivate* ConstThis = this;
+	return const_cast<UModelResources*>(ConstThis->GetModelResources(bIsCooking));
+}
+
+
+const UModelResources* UCustomizableObjectPrivate::GetModelResources(bool bIsCooking) const
 {
 	return bIsCooking ? ModelResources : ModelResourcesEditor;
+}
+
+
+void UCustomizableObjectPrivate::SetModelResources(UModelResources* InModelResources, bool bIsCooking)
+{
+	if (bIsCooking)
+	{
+		ModelResources = InModelResources;
+	}
+	else
+	{
+		ModelResourcesEditor = InModelResources;
+	}
 }
 #endif
 
@@ -2402,72 +2383,6 @@ TArray<FProfileParameterDat>& UCustomizableObjectPrivate::GetInstancePropertiesP
 #endif
 
 
-TArray<FCustomizableObjectResourceData>& UCustomizableObjectPrivate::GetAlwaysLoadedExtensionData()
-{
-	return GetPublic()->AlwaysLoadedExtensionData;
-}
-
-const TArray<FCustomizableObjectResourceData>& UCustomizableObjectPrivate::GetAlwaysLoadedExtensionData() const
-{
-	return GetPublic()->AlwaysLoadedExtensionData;
-}
-
-
-TArray<FCustomizableObjectStreamedResourceData>& UCustomizableObjectPrivate::GetStreamedExtensionData()
-{
-	return GetPublic()->StreamedExtensionData;
-}
-
-
-const TArray<FCustomizableObjectStreamedResourceData>& UCustomizableObjectPrivate::GetStreamedExtensionData() const
-{
-	return GetPublic()->StreamedExtensionData;
-}
-
-
-const FCustomizableObjectResourceData* UCustomizableObjectPrivate::LoadStreamedResource(int32 ResourceIndex)
-{
-#if WITH_EDITORONLY_DATA
-	FModelResources& LocalModelResources = ModelResourcesEditor;
-#else
-	FModelResources& LocalModelResources = ModelResources;
-#endif
-
-	if (LocalModelResources.StreamedResourceData.IsValidIndex(ResourceIndex))
-	{
-		FCustomizableObjectStreamedResourceData& Resource = LocalModelResources.StreamedResourceData[ResourceIndex];
-		if (!Resource.IsLoaded())
-		{
-			Resource.NotifyLoaded(Resource.GetPath().Get());
-		}
-
-		return &Resource.GetLoadedData();
-	}
-
-	return nullptr;
-}
-
-void UCustomizableObjectPrivate::UnloadStreamedResource(int32 ResourceIndex)
-{
-	// Only Unload in cooked builds. Unloading them when in the editor will trigger an assert. 
-	if (FPlatformProperties::RequiresCookedData())
-	{
-		return;
-	}
-
-#if WITH_EDITORONLY_DATA
-	FModelResources& LocalModelResources = ModelResourcesEditor;
-#else
-	FModelResources& LocalModelResources = ModelResources;
-#endif
-
-	if (LocalModelResources.StreamedResourceData.IsValidIndex(ResourceIndex))
-	{
-		LocalModelResources.StreamedResourceData[ResourceIndex].Unload();
-	}
-}
-
-
 #if WITH_EDITORONLY_DATA
 TObjectPtr<UEdGraph>& UCustomizableObjectPrivate::GetSource() const
 {
@@ -2497,12 +2412,12 @@ FCompilationOptions UCustomizableObjectPrivate::GetCompileOptions() const
 
 	Options.EmbeddedDataBytesLimit = EmbeddedDataBytesLimit;
 	Options.CustomizableObjectNumBoneInfluences = ICustomizableObjectModule::Get().GetNumBoneInfluences();
-	Options.bRealTimeMorphTargetsEnabled = GetPublic()->bEnableRealTimeMorphTargets;
-	Options.bClothingEnabled = GetPublic()->bEnableClothing;
-	Options.b16BitBoneWeightsEnabled = GetPublic()->bEnable16BitBoneWeights;
-	Options.bSkinWeightProfilesEnabled = GetPublic()->bEnableAltSkinWeightProfiles;
-	Options.bPhysicsAssetMergeEnabled = GetPublic()->bEnablePhysicsAssetMerge;
-	Options.bAnimBpPhysicsManipulationEnabled = GetPublic()->bEnableAnimBpPhysicsAssetsManipualtion;
+	Options.bRealTimeMorphTargetsEnabled = IsRealTimeMorphTargetsEnabled();
+	Options.bClothingEnabled = IsClothingEnabled();
+	Options.b16BitBoneWeightsEnabled = Is16BitBoneWeightsEnabled();
+	Options.bSkinWeightProfilesEnabled = IsAltSkinWeightProfilesEnabled();
+	Options.bPhysicsAssetMergeEnabled = IsPhysicsAssetMergeEnabled();
+	Options.bAnimBpPhysicsManipulationEnabled = IsEnabledAnimBpPhysicsAssetsManipulation();
 	Options.ImageTiling = ImageTiling;
 
 	return Options;
@@ -2531,7 +2446,7 @@ namespace MutablePrivate
 		const int32 NumBlocks = Blocks.Num();
 
 		const uint8* SourceData = nullptr;
-		if (DataType == EDataType::Model)
+		if (DataType == EStreamableDataType::Model)
 		{
 			for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
 			{
@@ -2541,7 +2456,7 @@ namespace MutablePrivate
 			}
 			return;
 		}
-		else if (DataType == EDataType::RealTimeMorph)
+		else if (DataType == EStreamableDataType::RealTimeMorph)
 		{
 			for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
 			{
@@ -2550,8 +2465,9 @@ namespace MutablePrivate
 				PlatformData->MorphStreamableData.Get(Block.Id, TArrayView64<uint8>(DestData.GetData() + Block.Offset, Block.Size), bDropData);
 			}
 		}
-		else if (DataType == EDataType::Clothing)
+		else if (DataType == EStreamableDataType::Clothing)
 		{
+
 			for (int32 BlockIndex = 0; BlockIndex < NumBlocks; ++BlockIndex)
 			{
 				const FBlock& Block = Blocks[BlockIndex];
@@ -2565,7 +2481,7 @@ namespace MutablePrivate
 		}
 	}
 
-	FFileCategoryID::FFileCategoryID(EDataType InDataType, uint16 InResourceType, uint16 InFlags)
+	FFileCategoryID::FFileCategoryID(EStreamableDataType InDataType, uint16 InResourceType, uint16 InFlags)
 	{
 		DataType = InDataType;
 		ResourceType = InResourceType;
@@ -2620,7 +2536,7 @@ namespace MutablePrivate
 	}
 	
 	void GenerateBulkDataFilesListWithFileLimit(
-		TSharedPtr<const mu::Model, ESPMode::ThreadSafe> Model,
+		TSharedPtr<const mu::FModel, ESPMode::ThreadSafe> Model,
 		FModelStreamableBulkData& ModelStreamableBulkData,
 		uint32 NumFilesPerBucket,
 		TArray<FFile>& OutBulkDataFiles)
@@ -2649,21 +2565,20 @@ namespace MutablePrivate
 		// Model Roms. Iterate all Model roms to distribute them in categories.
 		{
 			// Add meshes and low-res textures to the Default bucket 
-			DefaultBucket.Categories.Add({ FFileCategoryID(EDataType::Model, mu::DATATYPE::DT_MESH, 0), 0, 0, 0 });
-			DefaultBucket.Categories.Add({ FFileCategoryID(EDataType::Model, mu::DATATYPE::DT_IMAGE, 0), 0, 0, 0 });
+			DefaultBucket.Categories.Add({ FFileCategoryID(EStreamableDataType::Model, uint16(mu::EDataType::Mesh), 0), 0, 0, 0 });
+			DefaultBucket.Categories.Add({ FFileCategoryID(EStreamableDataType::Model, uint16(mu::EDataType::Image), 0), 0, 0, 0 });
 
 			// Add High-res textures to the Optional bucket
-			OptionalBucket.Categories.Add({ FFileCategoryID(EDataType::Model, mu::DATATYPE::DT_IMAGE, (uint16)mu::ERomFlags::HighRes), 0, 0, 0});
+			OptionalBucket.Categories.Add({ FFileCategoryID(EStreamableDataType::Model, uint16(mu::EDataType::Image), uint16(EMutableFileFlags::HighRes)), 0, 0, 0});
 
 			const int32 NumRoms = Model->GetRomCount();
 			for (int32 RomIndex = 0; RomIndex < NumRoms; ++RomIndex)
 			{
-				uint32 BlockId = Model->GetRomId(RomIndex);
 				const uint32 BlockSize = Model->GetRomSize(RomIndex);
-				const uint16 BlockResourceType = Model->GetRomType(RomIndex);
-				const mu::ERomFlags BlockFlags = Model->GetRomFlags(RomIndex);
+				const uint16 BlockResourceType = Model->IsMeshData(RomIndex) ? uint16(mu::EDataType::Mesh) : uint16(mu::EDataType::Image);
+				const EMutableFileFlags BlockFlags = Model->IsRomHighRes(RomIndex) ? EMutableFileFlags::HighRes : EMutableFileFlags::None;
 
-				FFileCategoryID CategoryID = { EDataType::Model, BlockResourceType, uint16(BlockFlags) };
+				FFileCategoryID CategoryID = { EStreamableDataType::Model, BlockResourceType, uint16(BlockFlags) };
 				TPair<FFileBucket&, FFileCategory&> It = FindOrAddCategory(FileBuckets, DefaultBucket, CategoryID); // Add block to an existing or new category
 				It.Key.DataSize += BlockSize;
 				It.Value.DataSize += BlockSize;
@@ -2674,7 +2589,7 @@ namespace MutablePrivate
 		{
 			// Add RealTimeMorphs to the Default bucket
 			FFileCategory& RealTimeMorphCategory = DefaultBucket.Categories.AddDefaulted_GetRef();
-			RealTimeMorphCategory.Id.DataType = EDataType::RealTimeMorph;
+			RealTimeMorphCategory.Id.DataType = EStreamableDataType::RealTimeMorph;
 
 			const TMap<uint32, FRealTimeMorphStreamable>& RealTimeMorphStreamables = ModelStreamableBulkData.RealTimeMorphStreamables;
 			for (const TPair<uint32, FRealTimeMorphStreamable>& MorphStreamable : RealTimeMorphStreamables)
@@ -2689,7 +2604,7 @@ namespace MutablePrivate
 		{
 			// Add Clothing to the Default bucket
 			FFileCategory& ClothingCategory = DefaultBucket.Categories.AddDefaulted_GetRef();
-			ClothingCategory.Id.DataType = EDataType::Clothing;
+			ClothingCategory.Id.DataType = EStreamableDataType::Clothing;
 			
 			const TMap<uint32, FClothingStreamable>& ClothingStreamables = ModelStreamableBulkData.ClothingStreamables;
 			for (const TPair<uint32, FClothingStreamable>& ClothStreamable : ClothingStreamables)
@@ -2750,7 +2665,7 @@ namespace MutablePrivate
 						NewFile.DataType = CategoryID.DataType;
 						NewFile.ResourceType = CategoryID.ResourceType;
 						NewFile.Flags = CategoryID.Flags;
-						NewFile.Id = FileID; 
+						NewFile.Id = FileID + Category->FirstFile;
 
 						FileIndex = NumBulkDataFiles;
 						++NumBulkDataFiles;
@@ -2767,7 +2682,7 @@ namespace MutablePrivate
 	
 
 	void GenerateBulkDataFilesListWithSizeLimit(
-		TSharedPtr<const mu::Model, ESPMode::ThreadSafe> Model,
+		TSharedPtr<const mu::FModel, ESPMode::ThreadSafe> Model,
 		FModelStreamableBulkData& ModelStreamableBulkData,
 		const ITargetPlatform* TargetPlatform,
 		uint64 TargetBulkDataFileBytes,
@@ -2854,7 +2769,7 @@ namespace MutablePrivate
 
 
 	void GenerateBulkDataFilesList(
-		TSharedPtr<const mu::Model, ESPMode::ThreadSafe> Model,
+		TSharedPtr<const mu::FModel, ESPMode::ThreadSafe> Model,
 		FModelStreamableBulkData& ModelStreamableBulkData,
 		bool bUseRomTypeAndFlagsToFilter,
 		TFunctionRef<void(const FFileCategoryID&, const FClassifyNode&, TArray<FFile>&)> CreateFileList,
@@ -2869,27 +2784,30 @@ namespace MutablePrivate
 			return;
 		}
 
-		// TODO: Temp. Remove after unifying generated output files code between editor an package. UE-222777 
-		const uint16 IgnoreMask = bUseRomTypeAndFlagsToFilter ? MAX_uint16 : 0;
-
 		// Root nodes by flags.
-		const int32 NumRoms = Model->GetRomCount();
+		const uint32 NumRoms = Model->GetRomCount();
 		TMap<FFileCategoryID, FClassifyNode> RootNode;
 
 		// Create blocks data.
 		{
-			for (int32 RomIndex = 0; RomIndex < NumRoms; ++RomIndex)
+			for (uint32 RomIndex = 0; RomIndex < NumRoms; ++RomIndex)
 			{
-				uint32 BlockId = Model->GetRomId(RomIndex);
 				uint32 SourceBlockId = Model->GetRomSourceId(RomIndex);
 				const uint32 BlockSize = Model->GetRomSize(RomIndex);
-				const uint16 BlockResourceType = IgnoreMask & Model->GetRomType(RomIndex);
-				const mu::ERomFlags BlockFlags = (mu::ERomFlags)(IgnoreMask & (uint16)Model->GetRomFlags(RomIndex));
 				
-				FFileCategoryID CurrentCategory = { EDataType::Model, BlockResourceType, uint16(BlockFlags) };
+				uint16 BlockResourceType = 0;
+				EMutableFileFlags BlockFlags = EMutableFileFlags::None;
+				// TODO: Temp. Remove after unifying generated output files code between editor an package. UE-222777 
+				if (bUseRomTypeAndFlagsToFilter)
+				{
+					BlockResourceType = Model->IsMeshData(RomIndex) ? uint16(mu::EDataType::Mesh) : uint16(mu::EDataType::Image);
+					BlockFlags = Model->IsRomHighRes(RomIndex) ? EMutableFileFlags::HighRes : EMutableFileFlags::None;
+				}
+
+				FFileCategoryID CurrentCategory = { EStreamableDataType::Model, BlockResourceType, uint16(BlockFlags) };
 				FBlock CurrentBlock = 
 				{ 
-					.Id = BlockId, 
+					.Id = RomIndex, 
 					.SourceId = SourceBlockId, 
 					.Size = BlockSize, 
 					.Offset = 0 
@@ -2902,7 +2820,7 @@ namespace MutablePrivate
 		{
 			const TMap<uint32, FRealTimeMorphStreamable>& RealTimeMorphStreamables = ModelStreamableBulkData.RealTimeMorphStreamables;
 
-			const FFileCategoryID RealTimeMorphCategory = { EDataType::RealTimeMorph, (uint16)mu::DATATYPE::DT_NONE, (uint16)mu::ERomFlags::None };
+			const FFileCategoryID RealTimeMorphCategory = { EStreamableDataType::RealTimeMorph, uint16(mu::EDataType::None), uint16(EMutableFileFlags::None) };
 
 			for (const TPair<uint32, FRealTimeMorphStreamable>& MorphStreamable : RealTimeMorphStreamables)
 			{
@@ -2923,7 +2841,7 @@ namespace MutablePrivate
 		{
 			const TMap<uint32, FClothingStreamable>& ClothingStreamables = ModelStreamableBulkData.ClothingStreamables;
 
-			const FFileCategoryID ClothingCategory = { EDataType::Clothing, (uint16)mu::DATATYPE::DT_NONE, (uint16)mu::ERomFlags::None };
+			const FFileCategoryID ClothingCategory = { EStreamableDataType::Clothing, (uint16)mu::EDataType::None, (uint16)EMutableFileFlags::None };
 
 			for (const TPair<uint32, FClothingStreamable>& ClothStreamable : ClothingStreamables)
 			{
@@ -2957,7 +2875,7 @@ namespace MutablePrivate
 
 			switch (File.DataType)
 			{
-			case EDataType::Model:
+			case EStreamableDataType::Model:
 			{
 				for (FBlock& Block : File.Blocks)
 				{
@@ -2970,7 +2888,7 @@ namespace MutablePrivate
 				}
 				break;
 			}
-			case EDataType::RealTimeMorph:
+			case EStreamableDataType::RealTimeMorph:
 			{
 				for (FBlock& Block : File.Blocks)
 				{
@@ -2983,7 +2901,7 @@ namespace MutablePrivate
 				}
 				break;
 			}
-			case EDataType::Clothing:
+			case EStreamableDataType::Clothing:
 			{
 				for (FBlock& Block : File.Blocks)
 				{
@@ -3079,6 +2997,34 @@ void SerializeCompilationOptionsForDDC(FArchive& Ar, FCompilationOptions& Option
 }
 
 
+void SerializeTextureGroupSettingsForDDC(FArchive& Ar, const ITargetPlatform& Platform)
+{
+	const UTextureLODSettings& LODSettings = Platform.GetTextureLODSettings();
+	for (FTextureLODGroup LODGroup : LODSettings.TextureLODGroups)
+	{
+		Ar << LODGroup.Filter;
+		Ar << LODGroup.Group;
+		Ar << LODGroup.LODBias;
+		Ar << LODGroup.LODBias_Smaller;
+		Ar << LODGroup.LODBias_Smallest;
+		Ar << LODGroup.LossyCompressionAmount;
+		Ar << LODGroup.MaxAniso;
+		Ar << LODGroup.MaxLODMipCount;
+		Ar << LODGroup.MaxLODSize;
+		Ar << LODGroup.MaxLODSize_Smaller;
+		Ar << LODGroup.MaxLODSize_Smallest;
+		Ar << LODGroup.MinLODSize;
+
+		FString MipFilter = LODGroup.MipFilter.ToString().ToLower();
+		Ar << MipFilter;
+		Ar << LODGroup.MipGenSettings;
+		Ar << LODGroup.MipLoadOptions;
+		Ar << LODGroup.NumStreamedMips;
+		Ar << LODGroup.OptionalLODBias;
+		Ar << LODGroup.OptionalMaxLODSize;
+	}
+}
+
 
 TArray<uint8> UCustomizableObjectPrivate::BuildDerivedDataKey(FCompilationOptions Options)
 {
@@ -3097,8 +3043,8 @@ TArray<uint8> UCustomizableObjectPrivate::BuildDerivedDataKey(FCompilationOption
 	}
 	
 	{
-		int32 CurrentVersion = CurrentSupportedVersion;
-		Ar << CurrentVersion;	
+		uint32 VersionsHash = GetECustomizableObjectVersionEnumHash();
+		Ar << VersionsHash;
 	}
 
 	// Custom Version
@@ -3124,6 +3070,11 @@ TArray<uint8> UCustomizableObjectPrivate::BuildDerivedDataKey(FCompilationOption
 		SerializeCompilationOptionsForDDC(Ar, Options);
 	}
 
+	// Texture Settings
+	{
+		SerializeTextureGroupSettingsForDDC(Ar, *Options.TargetPlatform);
+	}
+
 	// Release Version
 	if (const ICustomizableObjectEditorModule* Module = ICustomizableObjectEditorModule::Get())
 	{
@@ -3134,7 +3085,7 @@ TArray<uint8> UCustomizableObjectPrivate::BuildDerivedDataKey(FCompilationOption
 	// Participating objects hash
 	if (ICustomizableObjectEditorModule* Module = ICustomizableObjectEditorModule::Get())
 	{
-		TArray<TTuple<FName, FGuid>> ParticipatingObjects = Module->GetParticipatingObjects(GetPublic(), true, &Options).Array();
+		TArray<TTuple<FName, FGuid>> ParticipatingObjects = Module->GetParticipatingObjects(GetPublic(), &Options).Array();
 		ParticipatingObjects.Sort([](const TTuple<FName, FGuid>& A, const TTuple<FName, FGuid>& B)
 		{
 			return A.Get<0>().LexicalLess(B.Get<0>()) && A.Get<1>() < B.Get<1>();
@@ -3170,221 +3121,197 @@ UE::DerivedData::FCacheKey UCustomizableObjectPrivate::GetDerivedDataCacheKeyFor
 }
 
 
-void UCustomizableObjectPrivate::LoadCompiledDataFromDDC(FCompilationOptions Options, UE::DerivedData::ECachePolicy DefaultPolicy, UE::DerivedData::FCacheKey* DDCKey)
+UE::DerivedData::FValueId GetDerivedDataValueIdForResource(MutablePrivate::EStreamableDataType StreamableDataType, uint32 FileId, uint16 ResourceType, uint16 Flags)
 {
-	MUTABLE_CPUPROFILER_SCOPE(UCustomizableObjectPrivate::LoadCompiledDataFromDDC);
+	UE::DerivedData::FValueId::ByteArray ValueIdBytes = {};
+	
+	static_assert(sizeof(UE::DerivedData::FValueId::ByteArray) >= sizeof(MutablePrivate::EStreamableDataType) + sizeof(uint32) + sizeof(uint16) + sizeof(uint16));
 
-	using namespace UE::DerivedData;
+	int8 ValueIdOffset = 0;
+	FMemory::Memcpy(&ValueIdBytes[ValueIdOffset], &StreamableDataType, sizeof(StreamableDataType));
+	ValueIdOffset += sizeof(StreamableDataType);
+	FMemory::Memcpy(&ValueIdBytes[ValueIdOffset], &FileId, sizeof(FileId));
+	ValueIdOffset += sizeof(FileId);
+	uint16 DataType = (uint16)ResourceType;
+	FMemory::Memcpy(&ValueIdBytes[ValueIdOffset], &DataType, sizeof(DataType));
+	ValueIdOffset += sizeof(DataType);
+	FMemory::Memcpy(&ValueIdBytes[ValueIdOffset], &Flags, sizeof(Flags));
+	UE::DerivedData::FValueId ResourceId = UE::DerivedData::FValueId(ValueIdBytes);
+	return ResourceId;
+}
 
-	/* Overview.
-	*	1. Create an initial pull request to look for the compiled data in the DDC. Skip streamable binary blobs.
-	*	2. Try to load the compiled data.
-	*	3. (Cooking) Create a second request to pull all streamable blobs and cache the compiled data.
-	*/
 
-	FCacheKey CacheKey = DDCKey ? *DDCKey : GetDerivedDataCacheKeyForOptions(Options);
-	check(CacheKey.Hash.IsZero() == false);
-
-	// Buffers with the compiled data
-	FSharedBuffer ModelBytesDDC;
-	FSharedBuffer ModelResourcesBytesDDC;
-	FSharedBuffer ModelStreamablesBytesDDC;
-	FSharedBuffer BulkDataFilesBytesDDC;
-
-	{	// Create a (sync) request to get the serialized Model, ModelResources, and ModelStreamable files to validate versioning and resources 
-		MUTABLE_CPUPROFILER_SCOPE(CheckDDC);
-
-		// Set the request policy to Default + SkipData to avoid pulling the streamable files until we know the compiled data can be used.
-		FCacheRecordPolicyBuilder PolicyBuilder(DefaultPolicy | ECachePolicy::SkipData);
-
-		// Overwrite the request policy for the resources we want to pull
-		PolicyBuilder.AddValuePolicy(MutablePrivate::GetDerivedDataModelResourcesId(), DefaultPolicy);
-		PolicyBuilder.AddValuePolicy(MutablePrivate::GetDerivedDataModelId(), DefaultPolicy);
-		PolicyBuilder.AddValuePolicy(MutablePrivate::GetDerivedDataModelStreamableBulkDataId(), DefaultPolicy);
-		PolicyBuilder.AddValuePolicy(MutablePrivate::GetDerivedDataBulkDataFilesId(), DefaultPolicy);
-
-		FCacheGetRequest Request;
-		Request.Name = GetPathNameSafe(GetPublic());
-		Request.Key = CacheKey;
-		Request.Policy = PolicyBuilder.Build();
-
-		// Sync request to retrieve the compiled data for validation. Streamable resources are excluded.
-		FRequestOwner RequestOwner(EPriority::Blocking);
-		GetCache().Get(MakeArrayView(&Request, 1), RequestOwner,
-			[&ModelBytesDDC, &ModelResourcesBytesDDC, &ModelStreamablesBytesDDC, &BulkDataFilesBytesDDC](FCacheGetResponse&& Response)
-			{
-				if (Response.Status == EStatus::Ok)
-				{
-					const FCompressedBuffer& ModelCompressedBuffer = Response.Record.GetValue(MutablePrivate::GetDerivedDataModelId()).GetData();
-					ModelBytesDDC = ModelCompressedBuffer.Decompress();
-
-					const FCompressedBuffer& ModelResourcesCompressedBuffer = Response.Record.GetValue(MutablePrivate::GetDerivedDataModelResourcesId()).GetData();
-					ModelResourcesBytesDDC = ModelResourcesCompressedBuffer.Decompress();
-					
-					const FCompressedBuffer& ModelStreamablesCompressedBuffer = Response.Record.GetValue(MutablePrivate::GetDerivedDataModelStreamableBulkDataId()).GetData();
-					ModelStreamablesBytesDDC = ModelStreamablesCompressedBuffer.Decompress();
-
-					const FCompressedBuffer& BulkDataFilesCompressedBuffer = Response.Record.GetValue(MutablePrivate::GetDerivedDataBulkDataFilesId()).GetData();
-					BulkDataFilesBytesDDC = BulkDataFilesCompressedBuffer.Decompress();
-				}
-			});
-		RequestOwner.Wait();
-	}
-
-	// Check if all the requested buffers were found.
-	if (!ModelBytesDDC.IsNull() && !ModelResourcesBytesDDC.IsNull() && !BulkDataFilesBytesDDC.IsNull()  && !ModelStreamablesBytesDDC.IsNull())
+class FMutableMemoryCounterArchive final : public FArchive
+{
+public:
+	FMutableMemoryCounterArchive()
 	{
-		// Load the compiled data to validate it.
-		FMemoryReaderView ModelResourcesReader(ModelResourcesBytesDDC.GetView());
-		if (LoadModelResources(ModelResourcesReader, Options.TargetPlatform, Options.bIsCooking))
-		{
-			FModelResources& LocalModelResources = GetModelResources(Options.bIsCooking);
-			LocalModelResources.bIsStoredInDDC = true;
-			LocalModelResources.DDCKey = CacheKey;
-			LocalModelResources.DDCDefaultPolicy = ECachePolicy::Default;
-
-			FMemoryReaderView ModelStreamablesReader(ModelStreamablesBytesDDC.GetView());
-			LoadModelStreamableBulk(ModelStreamablesReader, Options.bIsCooking);
-
-			FMemoryReaderView ModelReader(ModelBytesDDC.GetView());
-			LoadModel(ModelReader);
-		}
-
-		TSharedPtr<mu::Model> Model = GetModel();
-		TSharedPtr<FModelStreamableBulkData> ModelStreamables = GetModelStreamableBulkData(Options.bIsCooking);
-
-		// Cache CookedPlatfomData. 
-		if (Options.bIsCooking && Model && ModelStreamables)
-		{
-			// Sync cache cooked platform data
-			// TODO UE-220138: Sync -> Async
-			MUTABLE_CPUPROFILER_SCOPE(CacheCookedPlatformData);
-
-			MutablePrivate::FMutableCachedPlatformData CachedData;
-			
-			// Cache Model, ModelResources and ModelStreamables
-			CachedData.ModelData.Append(reinterpret_cast<const uint8*>(ModelBytesDDC.GetData()), ModelBytesDDC.GetSize());
-			CachedData.ModelResourcesData.Append(reinterpret_cast<const uint8*>(ModelResourcesBytesDDC.GetData()), ModelResourcesBytesDDC.GetSize());
-			CachedData.ModelStreamables = ModelStreamables;
-
-			// Value Id to file mapping to reconstruct the cached data
-			TMap<FValueId, MutablePrivate::FFile> ValueIdToFile;
-
-			{
-				MUTABLE_CPUPROFILER_SCOPE(BuildValueIdToFile);
-				TArray<MutablePrivate::FFile> BulkDataFiles;
-				FMemoryReaderView FilesReader(BulkDataFilesBytesDDC.GetView());
-				FilesReader << BulkDataFiles;
-
-				ValueIdToFile.Reserve(BulkDataFiles.Num());
-
-				FValueId::ByteArray ValueIdBytes = {};
-				for (MutablePrivate::FFile& File : BulkDataFiles)
-				{
-					int8 ValueIdOffset = 0;
-					FMemory::Memcpy(&ValueIdBytes[ValueIdOffset], &File.DataType, sizeof(File.DataType));
-					ValueIdOffset += sizeof(File.DataType);
-					FMemory::Memcpy(&ValueIdBytes[ValueIdOffset], &File.Id, sizeof(File.Id));
-					ValueIdOffset += sizeof(File.Id);
-					FMemory::Memcpy(&ValueIdBytes[ValueIdOffset], &File.ResourceType, sizeof(File.ResourceType));
-					ValueIdOffset += sizeof(File.ResourceType);
-					FMemory::Memcpy(&ValueIdBytes[ValueIdOffset], &File.Flags, sizeof(File.Flags));
-
-					MutablePrivate::FFile& DestFile = ValueIdToFile.Add(FValueId(ValueIdBytes));
-					DestFile = MoveTemp(File);
-				}
-				BulkDataFiles.Empty();
-			}
-
-			// Create a new pull request to retrieve all compiled data. Streamable bulk data included
-			FCacheGetRequest Request;
-			Request.Name = GetPathNameSafe(GetPublic());
-			Request.Key = CacheKey;
-			Request.Policy = ECachePolicy::Default;
-
-			FRequestOwner RequestOwner(EPriority::Blocking);
-			GetCache().Get(MakeArrayView(&Request, 1), RequestOwner,
-				[&CachedData, &ValueIdToFile, ModelStreamables](FCacheGetResponse&& Response)
-				{
-					MUTABLE_CPUPROFILER_SCOPE(CacheBulkDataFromDDC);
-
-					if (ensure(Response.Status == EStatus::Ok))
-					{
-						// Get all values and convert them to FMutableCachedPlatformData's format
-						TConstArrayView<FValueWithId> Values = Response.Record.GetValues();
-
-						TArray64<uint8> TempData;
-						for (const FValueWithId& Value : Values)
-						{
-							check(Value.IsValid());
-
-							const MutablePrivate::FFile* File = ValueIdToFile.Find(Value.GetId());
-							if (!File) // Skip value. It is not a streamable binary blob.
-							{
-								continue;
-							}
-
-							const uint64 RawSize = Value.GetRawSize();
-							TempData.SetNumUninitialized(RawSize, EAllowShrinking::No);
-
-							// Decompress streamable binary blobs
-							const bool bDecompressedSuccessfully = Value.GetData().TryDecompressTo(MakeMemoryView(TempData.GetData(), RawSize));
-							check(bDecompressedSuccessfully);
-
-							// Filter and cache the data by DataType
-							switch (File->DataType)
-							{
-							case MutablePrivate::EDataType::Model:
-							{
-								for (const MutablePrivate::FBlock& Block : File->Blocks)
-								{
-									CachedData.ModelStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
-								}
-								break;
-							}
-							case MutablePrivate::EDataType::RealTimeMorph:
-							{
-								for (const MutablePrivate::FBlock& Block : File->Blocks)
-								{
-									CachedData.MorphStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
-								}
-								break;
-							}
-							case MutablePrivate::EDataType::Clothing:
-							{
-								for (const MutablePrivate::FBlock& Block : File->Blocks)
-								{
-									CachedData.ClothingStreamableData.Set(Block.Id, TempData.GetData() + Block.Offset, Block.Size);
-								}
-								break;
-							}
-
-							default:
-								unimplemented();
-								break;
-							}
-						}
-					}
-				});
-			RequestOwner.Wait();
-
-			// Generate list of files and update streamable blocks ids and offsets
-			if (CVarMutableUseBulkData.GetValueOnAnyThread())
-			{
-				const uint32 NumBulkDataFilesPerBucket = MAX_uint8;
-				MutablePrivate::GenerateBulkDataFilesListWithFileLimit(Model, *ModelStreamables.Get(), NumBulkDataFilesPerBucket, CachedData.BulkDataFiles);
-			}
-			else
-			{
-				MutablePrivate::GenerateBulkDataFilesListWithSizeLimit(Model, *ModelStreamables.Get(), Options.TargetPlatform, Options.PackagedDataBytesLimit, CachedData.BulkDataFiles);
-			}
-
-			MutablePrivate::FMutableCachedPlatformData& CachedPlatformData = CachedPlatformsData.Add(Options.TargetPlatform->PlatformName(), {});
-			CachedPlatformData = MoveTemp(CachedData);
-		}
+		SetIsSaving(true);
+		SetIsPersistent(true);
+		ArIsCountingMemory = true;
 	}
 
-	return;
+	virtual void Serialize(void*, int64 Length) override { Size += Length; }
+	virtual int64 TotalSize() override { return Size; }
+
+private:
+	int64 Size = 0;
+};
+
+
+void UCustomizableObjectPrivate::LogMemory()
+{
+	// Log in-memory data for the compiled CustomizableObject
+	UE_LOG(LogMutable, Log, TEXT("CustomizableObject [%s] memory report:"), *GetPublic()->GetName());
+	const mu::FModel* MuModel = GetModel().Get();
+	if (MuModel)
+	{
+		const mu::FProgram& Program = MuModel->GetPrivate()->Program;
+		int32 ByteCode = Program.ByteCode.GetAllocatedSize();
+		int32 OpAddress = Program.OpAddress.GetAllocatedSize();
+		int32 Roms = Program.Roms.GetAllocatedSize();
+		int32 ConstantImages = Program.ConstantImages.GetAllocatedSize();
+		int32 ConstantImageLODIndices = Program.ConstantImageLODIndices.GetAllocatedSize();
+		int32 ConstantImageLODPermanent = Program.ConstantImageLODsPermanent.GetAllocatedSize();
+		int32 ConstantImageLODStreamed = Program.ConstantImageLODsStreamed.GetAllocatedSize();
+
+		int32 PermanentImages = 0;
+		for (const TSharedPtr<const mu::FImage>& Entry : Program.ConstantImageLODsPermanent)
+		{
+			if (Entry)
+			{
+				PermanentImages += Entry->GetDataSize();
+			}
+		}
+		int32 ImageTotal = ConstantImages + ConstantImageLODIndices + ConstantImageLODPermanent + PermanentImages + ConstantImageLODStreamed;
+
+		int32 ConstantMeshes = Program.ConstantMeshes.GetAllocatedSize();
+		int32 ConstantMeshContentIndices = Program.ConstantMeshContentIndices.GetAllocatedSize();
+		int32 ConstantMeshesPermanent = Program.ConstantMeshesPermanent.GetAllocatedSize();
+		int32 ConstantMeshesStreamed = Program.ConstantMeshesStreamed.GetAllocatedSize();
+
+		int32 PermanentMeshes = 0;
+		for (const TSharedPtr<const mu::FMesh>& Entry : Program.ConstantMeshesPermanent)
+		{
+			if (Entry)
+			{
+				PermanentMeshes += Entry->GetDataSize();
+			}
+		}
+		int32 MeshesTotal = ConstantMeshes + ConstantMeshContentIndices + ConstantMeshesPermanent + ConstantMeshesStreamed + PermanentMeshes;
+
+		int32 StringsTotal = Program.ConstantStrings.GetAllocatedSize();
+		for (const FString& Entry : Program.ConstantStrings)
+		{
+			StringsTotal += Entry.GetAllocatedSize();
+		}
+
+		int32 SkeletonsTotal = Program.ConstantSkeletons.GetAllocatedSize();
+		for (const TSharedPtr<const mu::FSkeleton>& Entry : Program.ConstantSkeletons)
+		{
+			SkeletonsTotal += sizeof(mu::FSkeleton) + Entry->DebugBoneNames.GetAllocatedSize() + Entry->BoneIds.GetAllocatedSize() + Entry->BoneParents.GetAllocatedSize();
+		}
+
+		int32 PhysicsTotal = Program.ConstantPhysicsBodies.GetAllocatedSize();
+		for (const TSharedPtr<const mu::FPhysicsBody>& Entry : Program.ConstantPhysicsBodies)
+		{
+			PhysicsTotal += sizeof(mu::FPhysicsBody) + Entry->BoneIds.GetAllocatedSize() + Entry->Bodies.GetAllocatedSize() + Entry->BodiesCustomIds.GetAllocatedSize();
+			for (const mu::FPhysicsBodyAggregate& Body : Entry->Bodies)
+			{
+				PhysicsTotal += Body.Spheres.GetAllocatedSize() + Body.Boxes.GetAllocatedSize() + Body.Convex.GetAllocatedSize() + Body.Sphyls.GetAllocatedSize() + Body.TaperedCapsules.GetAllocatedSize();
+			}
+		}
+
+		int32 ParametersTotal = Program.Parameters.GetAllocatedSize();
+		for (const mu::FParameterDesc& Entry : Program.Parameters)
+		{
+			ParametersTotal += Entry.Ranges.GetAllocatedSize() + Entry.PossibleValues.GetAllocatedSize();
+			for (const mu::FParameterDesc::FIntValueDesc& ValueDesc : Entry.PossibleValues)
+			{
+				ParametersTotal += ValueDesc.Name.GetAllocatedSize();
+			}
+		}
+
+		int32 ModelTotal = ByteCode + OpAddress + Roms 
+			+ ImageTotal + MeshesTotal 
+			+ StringsTotal + SkeletonsTotal + PhysicsTotal
+			+ ParametersTotal;
+
+
+		int32 StreamableData = 0;
+		if (ModelStreamableData && ModelStreamableData->StreamingData)
+		{
+			const FModelStreamableBulkData& Bulk = *ModelStreamableData->StreamingData;
+			StreamableData += Bulk.ModelStreamables.GetAllocatedSize();
+			StreamableData += Bulk.ClothingStreamables.GetAllocatedSize();
+			StreamableData += Bulk.RealTimeMorphStreamables.GetAllocatedSize();
+			StreamableData += Bulk.StreamableBulkData.GetAllocatedSize();
+		}
+
+		int32 ModeleResData = 0;
+		{
+			ModeleResData += sizeof(UModelResources);
+			
+			FMutableMemoryCounterArchive Arch;
+			if (ModelResources)
+			{
+				Arch << ModelResources->ReferenceSkeletalMeshesData;
+				Arch << ModelResources->Skeletons;
+				Arch << ModelResources->Materials;
+				Arch << ModelResources->PassThroughTextures;
+				Arch << ModelResources->PassThroughMeshes;
+				Arch << ModelResources->PhysicsAssets;
+				Arch << ModelResources->AnimBPs;
+				Arch << ModelResources->AnimBpOverridePhysiscAssetsInfo;
+				Arch << ModelResources->MaterialSlotNames;
+				Arch << ModelResources->BoneNamesMap;
+				Arch << ModelResources->SocketArray;
+				Arch << ModelResources->SkinWeightProfilesInfo;
+				Arch << ModelResources->MeshMetadata;
+				Arch << ModelResources->SurfaceMetadata;
+				Arch << ModelResources->ParameterUIDataMap;
+				Arch << ModelResources->StateUIDataMap;
+				Arch << ModelResources->ClothSharedConfigsData;
+				Arch << ModelResources->ClothingAssetsData;
+				Arch << ModelResources->ComponentNamesPerObjectComponent;
+				Arch << ModelResources->MinLODPerComponent;
+				Arch << ModelResources->MinQualityLevelLODPerComponent;
+				
+				ModeleResData += ModelResources->StreamedResourceData.GetAllocatedSize();
+				for (FCustomizableObjectStreamedResourceData& Data : ModelResources->StreamedResourceData)
+				{
+					TSoftObjectPtr<UCustomizableObjectResourceDataContainer> PathCopy = Data.GetPath();
+					Arch << PathCopy;
+				}
+			}
+			ModeleResData += Arch.TotalSize();
+		}
+
+		UE_LOG(LogMutable, Log, TEXT("Total                : %8d"), ModelTotal+StreamableData+ModeleResData);
+		UE_LOG(LogMutable, Log, TEXT("  Streamable         : %8d"), StreamableData);
+		UE_LOG(LogMutable, Log, TEXT("  ModelResources     : %8d"), ModeleResData);
+		UE_LOG(LogMutable, Log, TEXT("  Model              : %8d"), ModelTotal);
+		UE_LOG(LogMutable, Log, TEXT("    ByteCode         : %8d"), ByteCode);
+		UE_LOG(LogMutable, Log, TEXT("    OpAddress        : %8d"), OpAddress);
+		UE_LOG(LogMutable, Log, TEXT("    Roms             : %8d"), Roms);
+		UE_LOG(LogMutable, Log, TEXT("    Strings          : %8d"), StringsTotal);
+		UE_LOG(LogMutable, Log, TEXT("    Images           : %8d"), ImageTotal);
+		UE_LOG(LogMutable, Log, TEXT("      Buffer         : %8d"), ConstantImages);
+		UE_LOG(LogMutable, Log, TEXT("      LODIndices     : %8d"), ConstantImageLODIndices);
+		UE_LOG(LogMutable, Log, TEXT("      PermanentBuf   : %8d"), ConstantImageLODPermanent);
+		UE_LOG(LogMutable, Log, TEXT("      Permanent      : %8d"), PermanentImages);
+		UE_LOG(LogMutable, Log, TEXT("      StreamedBuf    : %8d"), ConstantImageLODStreamed);
+		UE_LOG(LogMutable, Log, TEXT("    Meshes           : %8d"), MeshesTotal);
+		UE_LOG(LogMutable, Log, TEXT("      Buffer         : %8d"), ConstantMeshes);
+		UE_LOG(LogMutable, Log, TEXT("      ContentIndices : %8d"), ConstantMeshContentIndices);
+		UE_LOG(LogMutable, Log, TEXT("      PermanentBuf   : %8d"), ConstantMeshesPermanent);
+		UE_LOG(LogMutable, Log, TEXT("      Permanent      : %8d"), PermanentMeshes);
+		UE_LOG(LogMutable, Log, TEXT("      StreamedBuf    : %8d"), ConstantMeshesStreamed);
+		UE_LOG(LogMutable, Log, TEXT("    Skeletons        : %8d"), SkeletonsTotal);
+		UE_LOG(LogMutable, Log, TEXT("    PhysicBodies     : %8d"), PhysicsTotal);
+		UE_LOG(LogMutable, Log, TEXT("    Parameters       : %8d"), ParametersTotal);
+	}
+
 }
 
 
@@ -3408,7 +3335,7 @@ TUniquePtr<IAsyncReadFileHandle> UCustomizableObjectBulk::OpenFileAsyncRead(uint
 	check(IsInGameThread());
 
 	FString FilePath = FString::Printf(TEXT("%s-%08x.mut"), *BulkFilePrefix, FileId);
-	if (Flags == uint32(mu::ERomFlags::HighRes))
+	if (Flags == uint16(EMutableFileFlags::HighRes))
 	{
 		FilePath += TEXT(".high");
 	}
@@ -3436,7 +3363,14 @@ void UCustomizableObjectBulk::CookAdditionalFilesOverride(const TCHAR* PackageFi
 	UCustomizableObject* CustomizableObject = CastChecked<UCustomizableObject>(GetOutermostObject());
 
 	MutablePrivate::FMutableCachedPlatformData* PlatformData = CustomizableObject->GetPrivate()->CachedPlatformsData.Find(TargetPlatform->PlatformName());
-	check(PlatformData);
+	if (!PlatformData)
+	{
+		UE_LOG(LogMutable, Warning, TEXT("CookAdditionalFilesOverride: Customizable Object [%s] is missing [%s] platform data."),
+			*CustomizableObject->GetName(),
+			*TargetPlatform->PlatformName());
+
+		return;
+	}
 
 	const FString CookedBulkFileName = FString::Printf(TEXT("%s/%s"), *FPaths::GetPath(PackageFilename), *CustomizableObject->GetName());
 
@@ -3444,7 +3378,7 @@ void UCustomizableObjectBulk::CookAdditionalFilesOverride(const TCHAR* PackageFi
 		{
 			FString FileName = CookedBulkFileName + FString::Printf(TEXT("-%08x.mut"), File.Id);
 
-			if (File.Flags == uint32(mu::ERomFlags::HighRes))
+			if (File.Flags == uint16(EMutableFileFlags::HighRes))
 			{
 				// We can do something different here for high-res data.
 				// For example: change the file name. We also need to detect it when generating the file name for loading.
@@ -3510,6 +3444,15 @@ bool FMutableSkinWeightProfileInfo::operator==(const FMutableSkinWeightProfileIn
 	return Name == Other.Name;
 }
 
+FArchive& operator<<(FArchive& Ar, FMutableSkinWeightProfileInfo& Info)
+{
+	Ar << Info.Name;
+	Ar << Info.NameId;
+	Ar << Info.DefaultProfile;
+	Ar << Info.DefaultProfileFromLODIndex;
+
+	return Ar;
+}
 
 FIntegerParameterUIData::FIntegerParameterUIData(const FMutableParamUIMetadata& InParamUIMetadata)
 {
@@ -3523,58 +3466,7 @@ FMutableParameterData::FMutableParameterData(const FMutableParamUIMetadata& InPa
 	Type = InType;
 }
 
-
 #if WITH_EDITORONLY_DATA
-FArchive& operator<<(FArchive& Ar, FMutableRemappedBone& RemappedBone)
-{
-	Ar << RemappedBone.Name;
-	Ar << RemappedBone.Hash;
-	return Ar;
-}
-
-FArchive& operator<<(FArchive& Ar, FMutableModelImageProperties& ImageProps)
-{
-	Ar << ImageProps.TextureParameterName;
-	Ar << ImageProps.Filter;
-
-	// Bitfields don't serialize automatically with FArchive
-	if (Ar.IsLoading())
-	{
-		int32 Aux = 0;
-		Ar << Aux;
-		ImageProps.SRGB = Aux;
-
-		Aux = 0;
-		Ar << Aux;
-		ImageProps.FlipGreenChannel = Aux;
-
-		Aux = 0;
-		Ar << Aux;
-		ImageProps.IsPassThrough = Aux;
-	}
-	else
-	{
-		int32 Aux = ImageProps.SRGB;
-		Ar << Aux;
-
-		Aux = ImageProps.FlipGreenChannel;
-		Ar << Aux;
-
-		Aux = ImageProps.IsPassThrough;
-		Ar << Aux;
-	}
-
-	Ar << ImageProps.LODBias;
-	Ar << ImageProps.MipGenSettings;
-	Ar << ImageProps.LODGroup;
-
-	Ar << ImageProps.AddressX;
-	Ar << ImageProps.AddressY;
-
-	return Ar;
-}
-
-
 FArchive& operator<<(FArchive& Ar, FAnimBpOverridePhysicsAssetsInfo& Info)
 {
 	FString AnimInstanceClassPathString;
@@ -3656,216 +3548,22 @@ FArchive& operator<<(FArchive& Ar, FMutableRefSkeletalMeshSettings& Data)
 }
 
 
-FArchive& operator<<(FArchive& Ar, FMutableRefAssetUserData& Data)
-{
-	Ar << Data.AssetUserDataIndex;
-
-	return Ar;
-}
-
-
-FArchive& operator<<(FArchive& Ar, FMutableSkinWeightProfileInfo& Info)
-{
-	Ar << Info.Name;
-	Ar << Info.NameId;
-	Ar << Info.DefaultProfile;
-	Ar << Info.DefaultProfileFromLODIndex;
-
-	return Ar;
-}
-
-
-//-------------------------------------------------------------------------------------------------
-//-------------------------------------------------------------------------------------------------
-//-------------------------------------------------------------------------------------------------
-void FMutableRefSkeletalMeshData::InitResources(UCustomizableObject* InOuter, FModelResources& InModelResources, const ITargetPlatform* InTargetPlatform)
-{
-	check(InOuter);
-
-	const bool bHasServer = InTargetPlatform ? !InTargetPlatform->IsClientOnly() : false;
-	if (InOuter->bEnableUseRefSkeletalMeshAsPlaceholder || bHasServer)
-	{
-		SkeletalMesh = TSoftObjectPtr<USkeletalMesh>(SoftSkeletalMesh).LoadSynchronous();
-	}
-
-	// Initialize AssetUserData
-	for (FMutableRefAssetUserData& Data : AssetUserData)
-	{
-		if (!InModelResources.StreamedResourceData.IsValidIndex(Data.AssetUserDataIndex))
-		{
-			check(false);
-			continue;
-		}
-
-		Data.AssetUserData = InModelResources.StreamedResourceData[Data.AssetUserDataIndex].GetPath().LoadSynchronous();
-		check(Data.AssetUserData);
-		check(Data.AssetUserData->Data.Type == ECOResourceDataType::AssetUserData);
-	}
-}
-
-
 FArchive& operator<<(FArchive& Ar, FMutableRefSkeletalMeshData& Data)
 {
 	Ar << Data.LODData;
 	Ar << Data.Sockets;
 	Ar << Data.Bounds;
 	Ar << Data.Settings;
-
-	if (Ar.IsSaving())
-	{
-		FString AssetPath = Data.SoftSkeletalMesh.ToString();
-		Ar << AssetPath;
-
-		AssetPath = TSoftObjectPtr<USkeletalMeshLODSettings>(Data.SkeletalMeshLODSettings).ToString();
-		Ar << AssetPath;
-
-		AssetPath = TSoftObjectPtr<USkeleton>(Data.Skeleton).ToString();
-		Ar << AssetPath;
-
-		AssetPath = TSoftObjectPtr<UPhysicsAsset>(Data.PhysicsAsset).ToString();
-		Ar << AssetPath;
-
-		AssetPath = Data.PostProcessAnimInst.ToString();
-		Ar << AssetPath;
-
-		AssetPath = TSoftObjectPtr<UPhysicsAsset>(Data.ShadowPhysicsAsset).ToString();
-		Ar << AssetPath;
-
-	}
-	else
-	{
-		FString SkeletalMeshAssetPath;
-		Ar << SkeletalMeshAssetPath;
-		Data.SoftSkeletalMesh = SkeletalMeshAssetPath;
-
-		FString SkeletalMeshLODSettingsAssetPath;
-		Ar << SkeletalMeshLODSettingsAssetPath;
-		Data.SkeletalMeshLODSettings = TSoftObjectPtr<USkeletalMeshLODSettings>(FSoftObjectPath(SkeletalMeshLODSettingsAssetPath)).LoadSynchronous();
-
-		FString SkeletonAssetPath;
-		Ar << SkeletonAssetPath;
-		Data.Skeleton = TSoftObjectPtr<USkeleton>(FSoftObjectPath(SkeletonAssetPath)).LoadSynchronous();
-
-		FString PhysicsAssetPath;
-		Ar << PhysicsAssetPath;
-		Data.PhysicsAsset = TSoftObjectPtr<UPhysicsAsset>(FSoftObjectPath(PhysicsAssetPath)).LoadSynchronous();
-
-		FString PostProcessAnimInstAssetPath;
-		Ar << PostProcessAnimInstAssetPath;
-		Data.PostProcessAnimInst = TSoftClassPtr<UAnimInstance>(FSoftObjectPath(PostProcessAnimInstAssetPath)).LoadSynchronous();
-
-		FString ShadowPhysicsAssetPath;
-		Ar << ShadowPhysicsAssetPath;
-		Data.ShadowPhysicsAsset = TSoftObjectPtr<UPhysicsAsset>(FSoftObjectPath(ShadowPhysicsAssetPath)).LoadSynchronous();
-	}
-
-	Ar << Data.AssetUserData;
+	Ar << Data.SkeletalMesh;
+	Ar << Data.SkeletalMeshLODSettings;
+	Ar << Data.Skeleton;
+	Ar << Data.ShadowPhysicsAsset;
+	Ar << Data.AssetUserDataIndices;
 
 	return Ar;
 }
-#endif // WITH_EDITORONLY_DATA
-
-
-#if WITH_EDITOR
-FCompilationRequest::FCompilationRequest(UCustomizableObject& InCustomizableObject, bool bAsyncCompile)
-{
-	CustomizableObject = &InCustomizableObject;
-	Options = InCustomizableObject.GetPrivate()->GetCompileOptions();
-	bAsync = bAsyncCompile;
-	DDCPolicy = UE::DerivedData::ECachePolicy::None;
-}
-
-
-UCustomizableObject* FCompilationRequest::GetCustomizableObject()
-{
-	return CustomizableObject.Get();
-}
-
-
-FCompilationOptions& FCompilationRequest::GetCompileOptions()
-{
-	return Options;
-}
-
-
-bool FCompilationRequest::IsAsyncCompilation() const
-{
-	return bAsync;
-}
-
-
-void FCompilationRequest::SetDerivedDataCachePolicy(UE::DerivedData::ECachePolicy InCachePolicy)
-{
-	DDCPolicy = InCachePolicy;
-	Options.bQueryCompiledDatafromDDC = EnumHasAnyFlags(InCachePolicy, UE::DerivedData::ECachePolicy::Query);
-	Options.bStoreCompiledDataInDDC = EnumHasAnyFlags(InCachePolicy, UE::DerivedData::ECachePolicy::Store);
-}
-
-
-UE::DerivedData::ECachePolicy FCompilationRequest::GetDerivedDataCachePolicy() const
-{
-	return DDCPolicy;
-}
-
-void FCompilationRequest::BuildDerivedDataCacheKey()
-{
-	if (UCustomizableObject* Object = CustomizableObject.Get())
-	{
-		DDCKey = Object->GetPrivate()->GetDerivedDataCacheKeyForOptions(Options);
-	}
-}
-
-
-UE::DerivedData::FCacheKey FCompilationRequest::GetDerivedDataCacheKey() const
-{
-	return DDCKey;
-}
-
-
-void FCompilationRequest::SetCompilationState(ECompilationStatePrivate InState, ECompilationResultPrivate InResult)
-{
-	State = InState;
-	Result = InResult;
-}
-
-
-ECompilationStatePrivate FCompilationRequest::GetCompilationState() const
-{
-	return State;
-}
-
-
-ECompilationResultPrivate FCompilationRequest::GetCompilationResult() const
-{
-	return Result;
-}
-
-
-TArray<FText>& FCompilationRequest::GetWarnings()
-{
-	return Warnings;
-}
-
-
-TArray<FText>& FCompilationRequest::GetErrors()
-{
-	return Errors;
-}
-
-
-bool FCompilationRequest::operator==(const FCompilationRequest& Other) const
-{
-	return CustomizableObject == Other.CustomizableObject && Options.TargetPlatform == Other.Options.TargetPlatform;
-}
-#endif
-
-
-FArchive& operator<<(FArchive& Ar, FMutableParamNameSet& MutableParamNameSet)
-{
-	Ar << MutableParamNameSet.ParamNames;
-
-	return Ar;
-}
+#endif 
 
 
 #undef LOCTEXT_NAMESPACE
+

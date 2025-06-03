@@ -25,13 +25,16 @@ namespace UnrealBuildTool.Rules
 				{
 					"ApplicationCore",
 					"CinematicCamera",
-					"InterchangeImport",
 					"DeveloperSettings",
+					"Foliage",
+					"GeometryCache",
 					"GLTFCore",
 					"InputCore",
+					"InterchangeImport",
+					"LevelSequence",
 					"Slate",
 					"SlateCore",
-					"LevelSequence",
+					"VariantManagerContent",
 				}
 			);
 

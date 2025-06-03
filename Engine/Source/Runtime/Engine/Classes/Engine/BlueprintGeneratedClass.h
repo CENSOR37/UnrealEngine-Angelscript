@@ -241,7 +241,7 @@ public:
 	ENGINE_API bool IsValid() const;
 
 	// Finds the UEdGraphNode associated with the code location Function+CodeOffset, or nullptr if there isn't one
-	ENGINE_API UEdGraphNode* FindSourceNodeFromCodeLocation(UFunction* Function, int32 CodeOffset, bool bAllowImpreciseHit) const;
+	ENGINE_API UEdGraphNode* FindSourceNodeFromCodeLocation(const UFunction* Function, int32 CodeOffset, bool bAllowImpreciseHit) const;
 
 	// Finds the source pin associated with the code location Function+CodeOffset, or nullptr if there isn't one
 	ENGINE_API UEdGraphPin* FindSourcePinFromCodeLocation(UFunction* Function, int32 CodeOffset) const;
@@ -441,6 +441,13 @@ public:
 	UPROPERTY()
 	uint8 bHasCookedComponentInstancingData:1;
 
+	/** **** Experimental ****
+	 * This will enable dynamic subobject instancing, which will use default data to determine which
+	 * properties need instancing at construction/serialization time rather than reflected property
+	 * 'Instanced' semantics. */
+	UPROPERTY()
+	uint8 bSupportsDynamicInstancedReference:1;
+
 #if WITH_EDITORONLY_DATA
 	/** Used to check if this class has sparse data that can be serialized. This will be false when loading the data if it hasn't already been saved out. */
 	UPROPERTY()
@@ -551,6 +558,10 @@ public:
 	ENGINE_API void InitializeFieldNotifies();
 
 #if WITH_EDITOR
+	/** Customization point for fixing up backpointers to the class or CDO after compile for instances that can be reused (e.g. no layout change) */
+	ENGINE_API void ReinitializeObjectAfterCompile(UObject* Object) const;
+	virtual void HandleReinitializeObjectAfterCompile(UObject* Object) const {}
+
 	/**
 	 * Called during serialization to allow the class to stash any sparse class data that needs to 
 	 * be conformed against the archetype once the CDO is available.
@@ -570,6 +581,7 @@ public:
 	// End IBlueprintPropertyGuidProvider interface
 
 	//~ UObject interface
+	ENGINE_API virtual UE::Core::FVersePath GetVersePath() const override;
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual void PostLoad() override;
 	ENGINE_API virtual void PostInitProperties() override;
@@ -624,6 +636,7 @@ protected:
 	ENGINE_API virtual FName FindPropertyNameFromGuid(const FGuid& PropertyGuid) const override;
 	ENGINE_API virtual FGuid FindPropertyGuidFromName(const FName InName) const override;
 	ENGINE_API virtual bool ArePropertyGuidsAvailable() const override;
+	ENGINE_API virtual bool SupportsDynamicInstancedReference() const override;
 	//~ End UClass interface
 
 	/**
@@ -685,6 +698,11 @@ public:
 
 
 	FBlueprintDebugData& GetDebugData()
+	{
+		return DebugData;
+	}
+
+	const FBlueprintDebugData& GetDebugData() const
 	{
 		return DebugData;
 	}

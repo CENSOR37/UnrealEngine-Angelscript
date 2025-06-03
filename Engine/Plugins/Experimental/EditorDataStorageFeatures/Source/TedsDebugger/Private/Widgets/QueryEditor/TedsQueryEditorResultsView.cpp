@@ -11,7 +11,8 @@
 #include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
 #include "Modules/ModuleManager.h"
 #include "QueryEditor/TedsQueryEditorModel.h"
-#include "QueryStack/FQueryStackNode_RowView.h"
+#include "TedsRowViewNode.h"
+#include "Elements/Columns/TypedElementHiearchyColumns.h"
 #include "Widgets/STedsTableViewer.h"
 #include "Widgets/SRowDetails.h"
 #include "Widgets/Text/STextBlock.h"
@@ -29,12 +30,16 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 	{
 		Model = &InModel;
 		ModelChangedDelegateHandle = Model->GetModelChangedDelegate().AddRaw(this, &SResultsView::OnModelChanged);
+		UiProvider = GetMutableDataStorageFeature<IUiProvider>(UiFeatureName);
+		checkf(UiProvider, TEXT("Cannot create SResultsView without TEDS UI"));
+
 		// RowQueryHandle = InvalidQueryHandle;
 
 		// Create a custom column for the table viewer to display row handles
 		CreateRowHandleColumn();
 	
-		RowQueryStack = MakeShared<FQueryStackNode_RowView>(&TableViewerRows);
+		RowQueryStack = MakeShared<QueryStack::FRowViewNode>(FRowHandleArrayView(TableViewerRows.GetData(), TableViewerRows.Num(),
+			FRowHandleArrayView::EFlags::IsSorted | FRowHandleArrayView::EFlags::IsUnique));
 
 		ChildSlot
 		[
@@ -78,7 +83,7 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 				SNew(STextBlock)
 				.Text_Lambda([this]()
 				{
-					auto& TedsInterface = Model->GetTedsInterface();
+					ICoreProvider& TedsInterface = Model->GetTedsInterface();
 					FQueryResult QueryResult = TedsInterface.RunQuery(CountQueryHandle);
 					if (QueryResult.Completed == FQueryResult::ECompletion::Fully)
 					{
@@ -103,8 +108,9 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 	{
 		using namespace UE::Editor::DataStorage::Queries;
 
-		IEditorDataStorageProvider& TedsInterface = Model->GetTedsInterface();
+		ICoreProvider& TedsInterface = Model->GetTedsInterface();
 
+		
 		if(bModelDirty)
 		{
 			{
@@ -121,8 +127,17 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 			{
 				FQueryDescription TableViewerQueryDescription = Model->GenerateQueryDescription();
 
+				RowHandle GeneralPurposeRowHandle = UiProvider->FindPurpose(UiProvider->GetGeneralWidgetPurposeID());
+				RowHandle DefaultPurposeRowHandle = UiProvider->FindPurpose(UiProvider->GetDefaultWidgetPurposeID());
+
+				// Temporarily add the default purpose as a parent of the general purpose so the debugger can support both
+				TedsInterface.AddColumn(GeneralPurposeRowHandle, FTableRowParentColumn{.Parent = DefaultPurposeRowHandle});
+
 				// Update the columns in the table viewer using the selection types from the query description
 				TableViewer->SetColumns(TArray<TWeakObjectPtr<const UScriptStruct>>(TableViewerQueryDescription.SelectionTypes));
+
+				// Remove the parenting chain after we have used it to generate widgets
+				TedsInterface.RemoveColumns<FTableRowParentColumn>(GeneralPurposeRowHandle);
 
 				// Since setting the columns clears all columns, we are going to re-add the custom column back
 				if(RowHandleColumn)
@@ -154,7 +169,7 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 			NewTableViewerRows_Set.Reserve(TableViewerRows_Set.Num());
 
 			FQueryResult QueryResult = Model->GetTedsInterface().RunQuery(TableViewerQueryHandle,
-				CreateDirectQueryCallbackBinding([&NewTableViewerRows_Set](const IEditorDataStorageProvider::IDirectQueryContext& Context, const RowHandle*)
+				CreateDirectQueryCallbackBinding([&NewTableViewerRows_Set](const IDirectQueryContext& Context, const RowHandle*)
 				{
 					NewTableViewerRows_Set.Append(Context.GetRowHandles());
 				}));
@@ -167,7 +182,9 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 		{
 			Swap(TableViewerRows_Set, NewTableViewerRows_Set);
 			TableViewerRows = TableViewerRows_Set.Array();
-			RowQueryStack->MarkDirty();
+
+			RowQueryStack->ResetView(FRowHandleArrayView(TableViewerRows.GetData(), TableViewerRows.Num(),
+				FRowHandleArrayView::EFlags::IsSorted | FRowHandleArrayView::EFlags::IsUnique));
 		}
 	}
 
@@ -186,10 +203,10 @@ namespace UE::Editor::DataStorage::Debug::QueryEditor
 			return false;
 		};
 	
-		IEditorDataStorageUiProvider* StorageUi = GetMutableDataStorageFeature<IEditorDataStorageUiProvider>(UiFeatureName);
-		checkf(StorageUi, TEXT("SResultsView created before data storage interfaces were initialized."))
 
-		StorageUi->CreateWidgetConstructors(TEXT("General.Cell.RowHandle"), FMetaDataView(), AssignWidgetToColumn);
+		UiProvider->CreateWidgetConstructors(
+			UiProvider->FindPurpose(IUiProvider::FPurposeInfo("General", "Cell", "RowHandle").GeneratePurposeID()),
+			FMetaDataView(), AssignWidgetToColumn);
 	}
 } // namespace UE::Editor::DataStorage::Debug::QueryEditor
 

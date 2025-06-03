@@ -6,7 +6,8 @@
 #include "Components/ArrowComponent.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
+#include "SceneProxies/WindSourceSceneProxy.h"
 #include "Components/WindDirectionalSourceComponent.h"
 #include "Components/BillboardComponent.h"
 

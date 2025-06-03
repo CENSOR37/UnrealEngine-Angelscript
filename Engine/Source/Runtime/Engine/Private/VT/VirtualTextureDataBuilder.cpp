@@ -385,14 +385,8 @@ bool FVirtualTextureBuilderDerivedInfo::InitializeFromBuildSettings(const FTextu
 
 	const uint32 Size = FMath::Max(SizeX, SizeY);
 
-	// Mip down to 1x1 pixels, but don't create more mips than can fit in max page table texture
-
-	// This is incorrect - should be floor not ceil. Testing _so far_ has found there to be no difference noted
-	// in projects, however saving this work to a separate CL since this is old and presumably stable code, due to
-	// the fact that the Min(x, VIRTUALTEXTURE_LOG2_MAX_PAGETABLE_SIZE) is load bearing. In order to get an incorrect
-	// mip count, you need Size to be non pow2 and the result to be larger than VIRTUALTEXTURE_LOG2_MAX_PAGETABLE_SIZE.
-	//	(Size can be non-pow2 because UDIM blocks must be pow2 but UDIM count can be non-pow2)
-	NumMips = FMath::Min<uint32>(FMath::CeilLogTwo(Size) + 1, VIRTUALTEXTURE_LOG2_MAX_PAGETABLE_SIZE);
+	// Mip down to 1x1 pixels
+	NumMips = FMath::FloorLog2(Size) + 1;
 
 	return true;
 }
@@ -510,6 +504,11 @@ bool FVirtualTextureDataBuilder::Build(FTextureSourceData& InSourceData, FTextur
 			// Building happens in following order: [Layers] -> [Blocks (with creating mips)] -> [Tiles] -> [Mips]
 			BuildLayerBlocks(BuildTask, LayerIndex, LayerData, InSourceData, InCompositeSourceData, bAllowAsync);
 		}
+	}
+
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
 	}
 
 	// Rearrange compressed VT tiles into chunks for output
@@ -754,6 +753,9 @@ void FVirtualTextureDataBuilder::BuildBlockTiles(uint32 LayerIndex, uint32 Block
 		TBSettings.bOodlePreserveExtremes = BuildSettingsForLayer.bOodlePreserveExtremes;
 		TBSettings.OodleTextureSdkVersion = BuildSettingsForLayer.OodleTextureSdkVersion;
 
+		TBSettings.bKnowAlphaTransparency = BuildSettingsForLayer.bKnowAlphaTransparency;
+		TBSettings.bHasTransparentAlpha = BuildSettingsForLayer.bHasTransparentAlpha;
+
 		check(TBSettings.GetDestGammaSpace() == BuildSettingsForLayer.GetDestGammaSpace());
 
 		// Mip levels start at Block.MipBias in case provided Texture is smaller than block size used in VT
@@ -775,9 +777,16 @@ void FVirtualTextureDataBuilder::BuildBlockTiles(uint32 LayerIndex, uint32 Block
 			//	TextureFormats should disable their own internal use of TaskGraph for VT tiles if necessary
 			const bool bIsSingleThreaded = !bAllowAsync;
 
+			UE::Tasks::FCancellationToken* CancellationToken = UE::Tasks::FCancellationTokenScope::GetCurrentCancellationToken();
+
 			// Build all tiles for this mip level
 			ParallelFor(TEXT("Texture.VT.BuildTiles.PF"), NumTiles, 1, [&](int32 TileIndex)
 			{
+				if (CancellationToken && CancellationToken->IsCanceled())
+				{
+					return;
+				}
+
 				int32 TileY = TileIndex / MipBlockSizeInTilesX;
 				int32 TileX = TileIndex % MipBlockSizeInTilesX;
 
@@ -821,7 +830,14 @@ void FVirtualTextureDataBuilder::BuildBlockTiles(uint32 LayerIndex, uint32 Block
 				TArray<FImage> EmptyList;
 				uint32 NumMipsInTail, ExtData;
 				// this is the Build for Tiles to do the encode to GPU formats, with no processing
-				if (!ensure(Compressor->BuildTexture(TileImages, EmptyList, TBSettings, DebugTilePathName, CompressedMip, NumMipsInTail, ExtData, nullptr)))
+				bool bResult = Compressor->BuildTexture(TileImages, EmptyList, TBSettings, DebugTilePathName, CompressedMip, NumMipsInTail, ExtData, nullptr);
+
+				if (CancellationToken && CancellationToken->IsCanceled())
+				{
+					return;
+				}
+
+				if (!ensure(bResult))
 				{
 					bCompressionError = true;
 				}
@@ -1010,6 +1026,11 @@ void FVirtualTextureDataBuilder::BuildLayerBlocks(FSlowTask& BuildTask, uint32 L
 
 			uint32 NumMipsInTail, ExtData;
 			bBuildTextureResult = Compressor->BuildTexture(ScaledSourceMips, ScaledCompositeMips, TBSettings, CurDebugTexturePathName, CompressedMips, NumMipsInTail, ExtData, nullptr);
+		}
+
+		if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+		{
+			return;
 		}
 
 		check(bBuildTextureResult);

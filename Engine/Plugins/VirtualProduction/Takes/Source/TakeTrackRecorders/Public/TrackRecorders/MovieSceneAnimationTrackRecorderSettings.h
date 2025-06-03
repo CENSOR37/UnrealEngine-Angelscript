@@ -14,20 +14,12 @@ class TAKETRACKRECORDERS_API UMovieSceneAnimationTrackRecorderEditorSettings : p
 {
 	GENERATED_BODY()
 public:
-	UMovieSceneAnimationTrackRecorderEditorSettings(const FObjectInitializer& ObjInit)
-		: Super(ObjInit)
-	, AnimationTrackName(NSLOCTEXT("UMovieSceneAnimationTrackRecorderSettings", "DefaultAnimationTrackName", "RecordedAnimation"))
-	, AnimationAssetName(TEXT("{actor}_{slate}_{take}"))
-	, AnimationSubDirectory(TEXT("Animation"))
-	, bRemoveRootAnimation(true)
-	{
-		TimecodeBoneMethod.BoneMode = ETimecodeBoneMode::Root;
-	}
+	UMovieSceneAnimationTrackRecorderEditorSettings(const FObjectInitializer& ObjInit);
 
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 
 	/** Name of the recorded animation track. */
-	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Animation Recorder Settings")
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Animation Recorder Settings", meta = (NamingTokens))
 	FText AnimationTrackName;
 
 	/** The name of the animation asset. 
@@ -42,7 +34,7 @@ public:
 	 * {slate}     - The slate string.
 	 * {actor}     - The name of the actor being recorded.
 	 */
-	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Animation Recorder Settings")
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Animation Recorder Settings", meta = (NamingTokens))
 	FString AnimationAssetName;
 
 	/** The name of the subdirectory animations will be placed in. Leave this empty to place into the same directory as the sequence base path. 
@@ -57,7 +49,7 @@ public:
 	 * {slate}     - The slate string.
 	 * {actor}     - The name of the actor being recorded.
 	 */
-	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Animation Recorder Settings")
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Animation Recorder Settings", meta = (NamingTokens))
 	FString AnimationSubDirectory;
 	
 	/** Interpolation mode for the recorded keys. */

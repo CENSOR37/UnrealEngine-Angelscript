@@ -172,6 +172,7 @@ void FUMGViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 	ViewFamily.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(
 		ViewFamily, GlobalResolutionFraction));
 
+	CachedViewProjectionMatrix = View->ViewMatrices.GetViewProjectionMatrix();
 	//SetupViewForRendering(ViewFamily, *View);
 
 	FSlateRect SafeFrame;
@@ -195,14 +196,10 @@ void FUMGViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 
 	// Remove temporary debug lines.
 	// Possibly a hack. Lines may get added without the scene being rendered etc.
-	if ( World->LineBatcher != NULL && ( World->LineBatcher->BatchedLines.Num() || World->LineBatcher->BatchedPoints.Num() ) )
+	if (World)
 	{
-		World->LineBatcher->Flush();
-	}
-
-	if ( World->ForegroundLineBatcher != NULL && ( World->ForegroundLineBatcher->BatchedLines.Num() || World->ForegroundLineBatcher->BatchedPoints.Num() ) )
-	{
-		World->ForegroundLineBatcher->Flush();
+		constexpr const UWorld::ELineBatcherType LineBatchersToFlush[] = { UWorld::ELineBatcherType::World, UWorld::ELineBatcherType::Foreground };
+		World->FlushLineBatchers(LineBatchersToFlush);
 	}
 	
 	Viewport = ViewportBackup;
@@ -257,6 +254,10 @@ float FUMGViewportClient::GetOrthoUnitsPerPixel(const FViewport* InViewport) con
 	return ( GetOrthoZoom() / ( SizeX * 15.f ) )/* * ComputeOrthoZoomFactor(SizeX)*/;
 }
 
+FMatrix FUMGViewportClient::GetViewProjectionMatrix() const
+{
+	return CachedViewProjectionMatrix;
+}
 
 FSceneView* FUMGViewportClient::CalcSceneView(FSceneViewFamily* ViewFamily)
 {
@@ -488,7 +489,7 @@ AActor* UViewport::Spawn(TSubclassOf<AActor> ActorClass)
 		FActorSpawnParameters SpawnParameters;
 		SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-		return World->SpawnActor<AActor>(ActorClass, FVector(0, 0, 0), FRotator(), SpawnParameters);
+		return World->SpawnActor<AActor>(ActorClass, FVector::ZeroVector, FRotator::ZeroRotator, SpawnParameters);
 	}
 
 	// TODO UMG Report spawning actor error before the world is ready.
@@ -504,6 +505,17 @@ void UViewport::SetShowFlag(FString InShowFlagName, bool InValue)
 		ShowFlags.SetSingleFlag(FlagIndex, InValue);
 		ViewportWidget->ViewportClient->SetEngineShowFlags(ShowFlags);
 	}
+}
+
+FMatrix UViewport::GetViewProjectionMatrix() const
+{
+	FMatrix ProjectionMatrix = FMatrix::Identity;
+	if (ViewportWidget.IsValid())
+	{
+		check(ViewportWidget->ViewportClient.IsValid());
+		ProjectionMatrix = ViewportWidget->ViewportClient->GetViewProjectionMatrix();
+	}
+	return ProjectionMatrix;
 }
 
 void UViewport::SetEnableAdvancedFeatures(bool InEnableAdvancedFeatures)

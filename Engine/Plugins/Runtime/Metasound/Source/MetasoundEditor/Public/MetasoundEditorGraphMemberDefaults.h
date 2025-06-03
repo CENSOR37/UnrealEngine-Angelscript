@@ -49,7 +49,7 @@ struct FMetasoundEditorMemberPageDefault
 	static const FGuid& GetNewEntryID();
 
 	// Selectable PageName
-	UPROPERTY(EditAnywhere, Category = DefaultValue, meta = (NoResetToDefault, GetOptions = "MetasoundEngine.MetaSoundSettings.GetPageNames"))
+	UPROPERTY(VisibleAnywhere, Category = DefaultValue)
 	FName PageName;
 
 	// Used for hash and mirrors document-stored value. Defaults to random value to allow for assignment in
@@ -311,7 +311,7 @@ struct FMetasoundEditorMemberPageDefaultFloat : public FMetasoundEditorMemberPag
 };
 
 
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, BlueprintType)
 class UMetasoundEditorGraphMemberDefaultFloat : public UMetasoundEditorGraphMemberDefaultLiteral
 {
 	GENERATED_BODY()
@@ -329,7 +329,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = DefaultValue)
 	bool ClampDefault = false;
 
-	UPROPERTY(EditAnywhere, Category = DefaultValue)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = DefaultValue)
 	FVector2D Range = FVector2D(0.0f, 1.0f);
 
 	UPROPERTY(EditAnywhere, Category = Widget, meta=(DisplayName = "Widget"))

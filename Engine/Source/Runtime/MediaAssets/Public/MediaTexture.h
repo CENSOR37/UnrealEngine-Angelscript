@@ -22,14 +22,6 @@ class IMediaTextureSample;
 class UMediaPlayer;
 
 UENUM()
-enum UE_DEPRECATED(5.4, "This enum was unused (not connected to active logic) and is now deprecated.") MediaTextureOutputFormat : int
-{
-	MTOF_Default					UMETA(DisplayName = "Default (sRGB)"),
-	MTOF_SRGB_LINOUT				UMETA(DisplayName = "sRGB (linear output)"),		// sRGB data, using sRGB texture formats; hence read as linear RGB
-	MTOF_MAX,
-};
-
-UENUM()
 enum MediaTextureOrientation : int
 {
 	MTORI_Original					UMETA(DisplayName = "Original (as decoded)"),
@@ -81,21 +73,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MediaTexture", meta = (DisplayName = "Enable Mipmap generation"))
 	bool EnableGenMips;
 
-	/** The number of mips to use (default = 1). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MediaTexture", meta=(DisplayName="Total number of Mipmaps to output"))
-	uint8 NumMips;
-
-	/** Enable new style output. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MediaTexture", meta = (DisplayName = "Enable new style output"))
-	bool NewStyleOutput;
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 #if WITH_EDITORONLY_DATA
-	/** DEPRECATED 5.4 */
-	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Output format was unused (not connected to active logic) and is now deprecated. References to it can be safely deleted."))
-	TEnumAsByte<enum MediaTextureOutputFormat> OutputFormat_DEPRECATED;
+	UE_DEPRECATED(5.6, "Only 'Enable Mipmap Generation' is needed now. When true, the full mip chain will be generated.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Only 'Enable Mipmap Generation' is needed now. When true, the full mip chain will be generated."))
+	uint8 NumMips_DEPRECATED;
 #endif
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	/**
+	* Allows the media texture to be used as a regular 2D texture in materials, with Color or Linear Color sampler types as opposed to External.
+	* Note however that external textures can remain more efficient on lower-end platforms (OpenGL ES).
+	*/
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MediaTexture", meta = (DisplayName = "Enable New Style Output"))
+	bool NewStyleOutput;
 
 	/** Current aspect ratio */
 	UPROPERTY(Transient, TextExportTransient, SkipSerialization, BlueprintReadOnly, Category = "MediaTexture", meta = (DisplayName = "Current frame's aspect ratio"))
@@ -159,13 +148,24 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category="Media|MediaTexture")
 	MEDIAASSETS_API void SetMediaPlayer(UMediaPlayer* NewMediaPlayer);
+
+	/**
+	 * Set the media player that provides the video samples and optionally the sample queue
+	 * that receives them. If no sample queue is provided, the media texture creates a new one internally.
+	 *
+	 * @param NewMediaPlayer The player to set.
+	 * @param InSampleQueue Provide an optional sample queue to use instead of creating a new one.
+	 * @see GetMediaPlayer
+	 */
+	MEDIAASSETS_API void SetMediaPlayer(UMediaPlayer* NewMediaPlayer, TSharedPtr<FMediaTextureSampleQueue> InSampleQueue);
 	
 	/**
 	 * Creates a new resource for the texture, and updates any cached references to the resource.
-	 * This obviously is just an override to expose to blueprints.
+	 * This obviously is just an override to expose to blueprints. Since the base is deprecated in favor
+	 * of the new params version, we remove the virtual override and pass the flags we care about here.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaTexture")
-	virtual void UpdateResource() override  { Super::UpdateResource(); }
+	void UpdateResource() { UpdateResourceWithParams(EUpdateResourceFlags::None); }
 
 	/**
 	 * Caches the next available sample time from the queue when last rendering was made
@@ -287,8 +287,11 @@ protected:
 	 */
 	MEDIAASSETS_API void TickResource(FTimespan Timecode);
 
-	/** Update the video sample queue, if necessary. */
-	MEDIAASSETS_API void UpdatePlayerAndQueue();
+	/**
+	 * Update the video sample queue, if necessary.
+	 * @param InSampleQueue Optional sample queue to use.
+	 */
+	MEDIAASSETS_API void UpdatePlayerAndQueue(TSharedPtr<FMediaTextureSampleQueue> InSampleQueue = nullptr);
 
 	/** Update sample info */
 	MEDIAASSETS_API void UpdateSampleInfo(const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample);

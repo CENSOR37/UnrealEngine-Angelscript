@@ -9,23 +9,43 @@
 
 #include "MuR/Ptr.h"
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "Containers/Map.h"
+#include "Tasks/Task.h"
+
+struct FClothBufferIndexMapping;
+struct FMeshToMeshVertData;
+struct FCustomizableObjectMeshToMeshVertData;
+struct FClothingMeshData;
+struct FMorphTargetMeshData;
 
 namespace mu
 {
-	class Mesh;
+	class FMesh;
 	class FMeshBufferSet;
 	struct FBoneName;
 }
 struct FReferenceSkeleton;
 struct FMutableSurfaceMetadata;
-
+class UModelResources;
 class FSkeletalMeshLODRenderData;
 class USkeletalMesh;
 class USkeleton;
 
 namespace UnrealConversionUtils
 {
+	struct FSectionClothData
+	{
+		int32 SectionIndex;
+		int32 LODIndex;
+		int32 BaseVertex;
+		TArrayView<const uint16> SectionIndex16View;
+		TArrayView<const uint32> SectionIndex32View;
+		TArrayView<const int32> ClothingDataIndicesView;
+		TArrayView<const FCustomizableObjectMeshToMeshVertData> ClothingDataView;
+		TArray<FMeshToMeshVertData> MappingData;
+	};
+	
 	/*
 	 * Shared methods between mutable instance update and viewport mesh generation
 	 * These are the result of stripping up parts of the reference code to be able to share it on the two
@@ -42,7 +62,7 @@ namespace UnrealConversionUtils
 	 */
 	CUSTOMIZABLEOBJECT_API void SetupRenderSections(
 		FSkeletalMeshLODRenderData& LODResource,
-		const mu::Ptr<const mu::Mesh> InMutableMesh,
+		const mu::FMesh* InMutableMesh,
 		const TArray<mu::FBoneName>& InBoneMap,
 		const TMap<mu::FBoneName, TPair<FName, uint16>>& BoneInfoMap,
 		const int32 InFirstBoneMapIndex,
@@ -56,17 +76,17 @@ namespace UnrealConversionUtils
 	 */
 	CUSTOMIZABLEOBJECT_API void InitVertexBuffersWithDummyData(
 		FSkeletalMeshLODRenderData& LODResource,
-		const mu::Ptr<const mu::Mesh> InMutableMesh,
+		const mu::FMesh* InMutableMesh,
 		const bool bAllowCPUAccess);
 
 	/** Performs a copy of the data found on the vertex buffers on the mutable mesh to the buffers of the skeletal mesh
 	 * @param LODResource - LODRenderData to update
-	 * @param InMutableMesh - Mutable mesh to be used as reference for the section data update on the Skeletal Mesh
+	 * @param InMutableMesh - Mutable mesh to be used as reference for the vertex data update on the Skeletal Mesh
 	 * @param bAllowCPUAccess - Keeps this LODs data on the CPU so it can be used for things such as sampling in FX.
 	 */
 	CUSTOMIZABLEOBJECT_API void CopyMutableVertexBuffers(
 		FSkeletalMeshLODRenderData& LODResource,
-		const mu::Ptr<const mu::Mesh> InMutableMesh,
+		const mu::FMesh* InMutableMesh,
 		const bool bAllowCPUAccess);
 
 	
@@ -77,7 +97,7 @@ namespace UnrealConversionUtils
 	 */
 	CUSTOMIZABLEOBJECT_API void InitIndexBuffersWithDummyData(
 		FSkeletalMeshLODRenderData& LODResource,
-		const mu::Ptr<const mu::Mesh> InMutableMesh);
+		const mu::FMesh* InMutableMesh);
 
 	/**
 	 *Performs a copy of the data found on the index buffers on the mutable mesh to the buffers of the skeletal mesh
@@ -87,35 +107,41 @@ namespace UnrealConversionUtils
 	 */
 	CUSTOMIZABLEOBJECT_API bool CopyMutableIndexBuffers(
 		FSkeletalMeshLODRenderData& LODResource,
-		const mu::Ptr<const mu::Mesh> InMutableMesh);
+		const mu::FMesh* InMutableMesh,
+		const TArray<uint32>& SurfaceIDs,
+		bool& bOutMarkRenderStateDirty);
 	
 
 	/**
 	 *Performs a copy of the data found on the index buffers on the mutable mesh to the buffers of the skeletal mesh
 	 * @param LODResource - LODRenderData to be updated.
-	 * @param InProfileName - Name of the profile to generate.
-	 * @param InMutableMeshVertexBuffers - The mutable buffers to be reading data from
-	 * @param InBoneIndexBuffer - The buffer containing the indices for the bones.
-	 * @return True if the operation could be performed successfully,	 false if not.
+	 * @param Owner - Outer mesh of the LODResource. 
+	 * @param LODIndex - LOD Index of the LODResource.
+	 * @param InMutableMesh - Mutable mesh to be used to initialize the SkinWeightProfilesBuffers.
+	 * @param InActiveProfiles - Profiles to initialize. Values are ProfileID and ProfileName.
 	 */
 	CUSTOMIZABLEOBJECT_API void CopyMutableSkinWeightProfilesBuffers(
 		FSkeletalMeshLODRenderData& LODResource,
-		const FName InProfileName,
-		const mu::FMeshBufferSet& InMutableMeshVertexBuffers,
-		const int32 InBoneIndexBuffer);
+		USkeletalMesh& Owner,
+		int32 LODIndex,
+		const mu::FMesh* InMutableMesh,
+		const TArray<TPair<uint32, FName>>& InActiveProfiles
+		);
 
 
 	/**
 	 *Performs a copy of the render data of a specific Skeletal Mesh LOD to another Skeletal Mesh
 	 * @param LODResource - LODRenderData to copy to.
 	 * @param SourceLODResource - LODRenderData to copy from.
-	 * @param SkeletalMesh - Owner of both LODResource and SourceLODResource. 
+	 * @param Owner - Outer mesh of the LODResource and SourceLODResource. 
+	 * @param LODIndex - LOD Index to copy to.
 	 * @param bAllowCPUAccess - Keeps this LODs data on the CPU so it can be used for things such as sampling in FX.
 	 */
 	CUSTOMIZABLEOBJECT_API void CopySkeletalMeshLODRenderData(
 		FSkeletalMeshLODRenderData& LODResource,
 		FSkeletalMeshLODRenderData& SourceLODResource,
-		const USkeletalMesh& SkeletalMesh,
+		USkeletalMesh& Owner,
+		int32 LODIndex,
 		const bool bAllowCPUAccess
 	);
 
@@ -126,8 +152,17 @@ namespace UnrealConversionUtils
 	CUSTOMIZABLEOBJECT_API void UpdateSkeletalMeshLODRenderDataBuffersSize(
 		FSkeletalMeshLODRenderData& LODResource
 	);
-}
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "ReferenceSkeleton.h"
-#endif
+	void MorphTargetVertexInfoBuffers(FSkeletalMeshLODRenderData& LODResource, const USkeletalMesh& Owner, const mu::FMesh& MutableMesh, const TMap<uint32, FMorphTargetMeshData>& MorphTargetMeshData, int32 LODIndex);
+
+	CUSTOMIZABLEOBJECT_API UE::Tasks::FTask ConvertSkeletalMeshFromRuntimeData(USkeletalMesh* SkeletalMesh, int32 LODIndex, int32 SectionIndex, UModelResources* ModelResources, mu::FMesh* Result);
+
+	void GetSectionClothData(const mu::FMesh& MutableMesh, int32 LODIndex, const TMap<uint32, FClothingMeshData>& ClothingMeshData, TArray<FSectionClothData>& SectionsClothData, int32& NumClothingDataNotFound);
+	
+	void CopyMeshToMeshClothData(TArray<FSectionClothData>& SectionsClothData);
+
+	/** Based on FSkeletalMeshLODModel::GetClothMappingData() */
+	void CreateClothMapping(const FSectionClothData& SectionClothData, TArray<FMeshToMeshVertData>& MappingData, TArray<FClothBufferIndexMapping>& ClothIndexMapping);
+	
+	void ClothVertexBuffers(FSkeletalMeshLODRenderData& LODResource, const mu::FMesh& MutableMesh, const TMap<uint32, FClothingMeshData>& ClothingMeshData, int32 LODIndex);
+}

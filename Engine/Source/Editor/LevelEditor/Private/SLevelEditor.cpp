@@ -71,13 +71,16 @@
 #include "Elements/Framework/TypedElementRegistry.h"
 #include "Elements/SMInstance/SMInstanceElementId.h"
 #include "Elements/SMInstance/SMInstanceElementLevelEditorSelectionCustomization.h"
-#include "DerivedDataEditorModule.h"
+#include "DerivedDataEditor.h"
+#include "ZenEditor.h"
 #include "EditorModeManager.h"
 #include "EditorViewportLayout.h"
 #include "LevelViewportTabContent.h"
 #include "SLevelViewport.h"
 #include "LevelEditorOutlinerSettings.h"
 #include "IWorldHierarchy.h"
+#include "LevelViewportActions.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 
 #define LOCTEXT_NAMESPACE "SLevelEditor"
 
@@ -93,6 +96,11 @@ SLevelEditor::SLevelEditor()
 	// Ensure the Actor main menu has a default label before the first selection change.
 	, CachedViewportContextMenuTitle(FLevelEditorContextMenu::GetContextMenuTitle(ELevelEditorMenuContext::MainMenu, nullptr))
 {
+	if (UModeManagerInteractiveToolsContext* const ModeManagerInteractiveToolsContext =
+			SLevelEditor::GetEditorModeManager().GetInteractiveToolsContext())
+	{
+		ModeManagerInteractiveToolsContext->SetDragToolsEnabled(true);
+	}
 }
 
 void SLevelEditor::BindCommands()
@@ -153,10 +161,6 @@ void SLevelEditor::BindCommands()
 		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::OpenContentBrowser ) );
 	
 	LevelEditorCommands->MapAction(
-		Actions.OpenMarketplace,
-		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::OpenMarketplace ) );
-
-	LevelEditorCommands->MapAction(
 		Actions.ImportContent,
 		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ImportContent));
 
@@ -189,6 +193,13 @@ void SLevelEditor::BindCommands()
 	LevelEditorCommands->MapAction(
 		FEditorViewportCommands::Get().FocusOutlinerToContextFolder,
 		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::OnFocusOutlinerToContextFolder, TWeakPtr< SLevelEditor >( SharedThis( this ) ) )
+		);
+		
+	LevelEditorCommands->MapAction(
+		FLevelViewportCommands::Get().ToggleViewportToolbar,
+		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::OnToggleShowViewportToolbar ),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic( &FLevelEditorActionCallbacks::IsViewportToolbarVisible )
 		);
 
 	if (FPlayWorldCommands::GlobalPlayWorldActions.IsValid())
@@ -336,7 +347,7 @@ void SLevelEditor::Initialize( const TSharedRef<SDockTab>& OwnerTab, const TShar
 
 	SecondaryModeToolbarWidget =
 		SNew(SBorder)
-		.Padding(0)
+		.Padding(0.f)
 		.BorderImage(FAppStyle::Get().GetBrush( "NoBorder" ));
 	
 	SecondaryModeToolbarWidget->SetContent(FLevelEditorToolBar::MakeLevelEditorSecondaryModeToolbar(LevelEditorCommands.ToSharedRef(), ModeUILayers));
@@ -532,7 +543,7 @@ void SLevelEditor::Tick(const FGeometry& AllottedGeometry, const double InCurren
 	}
 }
 
-TSharedPtr<SLevelViewport> SLevelEditor::GetActiveViewport()
+TSharedPtr<SLevelViewport> SLevelEditor::GetActiveViewport() const
 {
 	// The first visible viewport
 	TSharedPtr<SLevelViewport> FirstVisibleViewport;
@@ -768,21 +779,6 @@ TSharedPtr<ISceneOutliner> SLevelEditor::GetMostRecentlyUsedSceneOutliner()
 	return SceneOutlinerPtr.Pin();
 }
 
-TSharedPtr<ISceneOutliner> SLevelEditor::GetSceneOutliner() const
-{
-	// Simply pick the first available outliner
-	for(const TPair<FName, TWeakPtr<ISceneOutliner>>& Outliner : SceneOutliners)
-	{
-		if(TSharedPtr<ISceneOutliner> OutlinerPin = Outliner.Value.Pin())
-		{
-			return OutlinerPin;
-		}
-	}
-
-	// No outliners are open currently
-	return nullptr;
-}
-
 TSharedRef<SDockTab> SLevelEditor::SummonDetailsPanel( FName TabIdentifier )
 {
 	TSharedRef<SActorDetails> ActorDetails = StaticCastSharedRef<SActorDetails>( CreateActorDetails( TabIdentifier ) );
@@ -978,9 +974,7 @@ TSharedRef<SDockTab> SLevelEditor::SpawnLevelEditorTab( const FSpawnTabArgs& Arg
 	}
 	else if( TabIdentifier == TEXT("LevelEditorSelectionDetails") || TabIdentifier == TEXT("LevelEditorSelectionDetails2") || TabIdentifier == TEXT("LevelEditorSelectionDetails3") || TabIdentifier == TEXT("LevelEditorSelectionDetails4") )
 	{
-		TSharedRef<SDockTab> DetailsPanel = SummonDetailsPanel( TabIdentifier );
-		GUnrealEd->UpdateFloatingPropertyWindows();
-		return DetailsPanel;
+		return SummonDetailsPanel( TabIdentifier );
 	}
 	else if (TabIdentifier == LevelEditorTabIds::PlacementBrowser)
 	{
@@ -1018,7 +1012,7 @@ TSharedRef<SDockTab> SLevelEditor::SpawnLevelEditorTab( const FSpawnTabArgs& Arg
 			.OnExtendContextMenu(this, &SLevelEditor::OnExtendSceneOutlinerTabContextMenu)
 			[
 				SNew(SBorder)
-				.Padding( 0 )
+				.Padding( 0.f )
 				.BorderImage( FAppStyle::GetBrush("ToolPanel.GroupBorder") )
 				.AddMetaData<FTutorialMetaData>(FTutorialMetaData(TEXT("SceneOutliner"), TEXT("LevelEditorSceneOutliner")))
 				[
@@ -1038,7 +1032,7 @@ TSharedRef<SDockTab> SLevelEditor::SpawnLevelEditorTab( const FSpawnTabArgs& Arg
 			.Label( NSLOCTEXT("LevelEditor", "LayersTabTitle", "Layers") )
 			[
 				SNew(SBorder)
-				.Padding( 0 )
+				.Padding( 0.f )
 				.BorderImage( FAppStyle::GetBrush("ToolPanel.GroupBorder") )
 				.AddMetaData<FTutorialMetaData>(FTutorialMetaData(TEXT("LayerBrowser"), TEXT("LevelEditorLayerBrowser")))
 				[
@@ -1094,7 +1088,7 @@ TSharedRef<SDockTab> SLevelEditor::SpawnLevelEditorTab( const FSpawnTabArgs& Arg
 			.Label(NSLOCTEXT("LevelEditor", "DataLayersTabTitle", "Data Layers"))
 			[
 				SNew(SBorder)
-				.Padding(0)
+				.Padding(0.f)
 				.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 				.AddMetaData<FTutorialMetaData>(FTutorialMetaData(TEXT("DataLayerBrowser"), TEXT("LevelEditorDataLayerBrowser")))
 				[
@@ -1546,6 +1540,7 @@ TSharedRef<SWidget> SLevelEditor::RestoreContentArea( const TSharedRef<SDockTab>
 				FOnSpawnTab::CreateSP(this, &SLevelEditor::SpawnLevelEditorTab, LevelEditorTabIds::Sequencer, FString()),
 				FCanSpawnTab::CreateSP(this, &SLevelEditor::CanSpawnLevelEditorTab, LevelEditorTabIds::Sequencer))
 				.SetDisplayName(NSLOCTEXT("LevelEditorTabs", "Sequencer", "Sequencer"))
+				.SetTooltipText(NSLOCTEXT("LevelEditorTabs", "SequencerTooltipText", "Open the Sequencer tab to animate characters, cameras, and properties."))
 				.SetGroup( MenuStructure.GetLevelEditorCinematicsCategory() )
 				.SetIcon( FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Cinematics") );
 		}
@@ -1654,7 +1649,7 @@ TSharedRef<SWidget> SLevelEditor::RestoreContentArea( const TSharedRef<SDockTab>
 				->Split
 				(
 					FTabManager::NewStack()
-					->SetSizeCoefficient(.4)
+					->SetSizeCoefficient(.4f)
 					->SetHideTabWell(false)
 					->AddTab("ContentBrowserTab1", ETabState::ClosedTab)
 					->AddTab(LevelEditorTabIds::Sequencer, ETabState::ClosedTab)
@@ -1947,11 +1942,6 @@ TSharedPtr<SLevelViewport> SLevelEditor::GetActiveViewportInterface()
 	return GetActiveViewport();
 }
 
-TSharedPtr<FAssetThumbnailPool> SLevelEditor::GetThumbnailPool() const
-{
-	return UThumbnailManager::Get().GetSharedThumbnailPool();
-}
-
 void SLevelEditor::AppendCommands( const TSharedRef<FUICommandList>& InCommandsToAppend )
 {
 	LevelEditorCommands->Append(InCommandsToAppend);
@@ -1974,10 +1964,16 @@ void SLevelEditor::HandleEditorMapChange( uint32 MapChangeFlags )
 	// We want to recreate all the Scene Outliners on loading a new map
 	if (MapChangeFlags == MapChangeEventFlags::NewMap)
 	{
+		SceneOutliners.Empty();
+		
 		for (TPair<FName, TWeakPtr<SDockTab>> OutlinerTab : SceneOutlinerTabs)
 		{
 			if (TSharedPtr<SDockTab> SceneOutlinerTabPin = OutlinerTab.Value.Pin())
 			{
+				// While this is not strictly necessary since the old tab contents will be cleaned up on SetContent, it is a cleaner flow if we
+				// first destruct the old Outliner and then construct the new one
+				SceneOutlinerTabPin->SetContent(SNullWidget::NullWidget);
+				
 				// Create the new outliner
 				TSharedRef<ISceneOutliner> SceneOutlinerRef = CreateSceneOutliner(OutlinerTab.Key);
 
@@ -2028,6 +2024,8 @@ void SLevelEditor::OnElementSelectionChanged(const UTypedElementSelectionSet* Se
 			ActorDetails->RefreshSelection(bForceRefresh || bNeedsRefresh);
 		}
 	}
+
+	GetEditorModeManager().ElementSelectionChangeNotify();
 
 	CachedViewportContextMenuTitle = FLevelEditorContextMenu::GetContextMenuTitle(ELevelEditorMenuContext::MainMenu, SelectionSet);
 
@@ -2143,14 +2141,28 @@ void SLevelEditor::RegisterStatusBarTools()
 			}
 		}));
 
+	FZenEditor& ZenEditor = FModuleManager::LoadModuleChecked<FZenEditor>("ZenEditor");
 
-	FDerivedDataEditorModule& DerivedDataEditorModule = FModuleManager::LoadModuleChecked<FDerivedDataEditorModule>("DerivedDataEditor");
+	if (ZenEditor.IsZenEnabled())
+	{
+		// Only create the Zen Status Bar tool if it is enabled. This should be the default
+		FToolMenuSection& ZenSection = Menu->AddSection("Zen", FText::GetEmpty(), FToolMenuInsert("Compile", EToolMenuInsertType::Before));
 
-	FToolMenuSection& DDCSection = Menu->AddSection("DDC", FText::GetEmpty(), FToolMenuInsert("Compile", EToolMenuInsertType::Before));
+		ZenSection.AddEntry(
+			FToolMenuEntry::InitWidget("ZentatusBar", ZenEditor.CreateStatusBarWidget(), FText::GetEmpty(), true, false)
+		);
+	}
+	else
+	{
+		// Optionally create the Derived Data Status Bar tool
+		FDerivedDataEditor& DerivedDataEditor = FModuleManager::LoadModuleChecked<FDerivedDataEditor>("DerivedDataEditor");
 
-	DDCSection.AddEntry(
-		FToolMenuEntry::InitWidget("DerivedDatatatusBar", DerivedDataEditorModule.CreateStatusBarWidget(), FText::GetEmpty(), true, false)
-	);
+		FToolMenuSection& DerivedDataSection = Menu->AddSection("DDC", FText::GetEmpty(), FToolMenuInsert("Compile", EToolMenuInsertType::Before));
+
+		DerivedDataSection.AddEntry(
+			FToolMenuEntry::InitWidget("DerivedDatatatusBar", DerivedDataEditor.CreateStatusBarWidget(), FText::GetEmpty(), true, false)
+		);
+	}
 }
 
 void SLevelEditor::AddStandaloneLevelViewport( const TSharedRef<SLevelViewport>& LevelViewport )
@@ -2262,7 +2274,7 @@ void SLevelEditor::RemoveViewportOverlayWidget(TSharedRef<SWidget> InWidget, TSh
 	}
 }
 	
-FVector2D SLevelEditor::GetActiveViewportSize()
+FVector2f SLevelEditor::GetActiveViewportWidgetSize() const
 {
 	if (TSharedPtr<SLevelViewport> ActiveViewport = GetActiveViewport())
 	{
@@ -2274,11 +2286,11 @@ FVector2D SLevelEditor::GetActiveViewportSize()
 		// SceneView is deleted with the ViewFamily
 		FSceneView* SceneView = ActiveViewport->GetViewportClient()->CalcSceneView(&ViewFamily);
 		const float InvDpiScale = 1.0f / ActiveViewport->GetViewportClient()->GetDPIScale();
-		const float MaxX = SceneView->UnscaledViewRect.Width() * InvDpiScale;
-		const float MaxY = SceneView->UnscaledViewRect.Height() * InvDpiScale;
-		return FVector2D(MaxX, MaxY);
+		const float MaxX = static_cast<float>(SceneView->UnscaledViewRect.Width()) * InvDpiScale;
+		const float MaxY = static_cast<float>(SceneView->UnscaledViewRect.Height()) * InvDpiScale;
+		return FVector2f(MaxX, MaxY);
 	}
-	return FVector2D(0, 0);
+	return FVector2f::ZeroVector;
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -8,15 +8,24 @@
 #include "Internationalization/Text.h"
 #include "MetasoundAccessPtr.h"
 #include "MetasoundFrontendLiteral.h"
+#include "MetasoundOperatorData.h"
 #include "MetasoundNodeInterface.h"
 #include "MetasoundVertex.h"
 #include "Misc/Guid.h"
+#include "StructUtils/InstancedStruct.h"
+#include "StructUtils/SharedStruct.h"
 #include "Templates/Function.h"
 #include "Templates/Invoke.h"
 #include "Templates/TypeHash.h"
 #include "UObject/NoExportTypes.h"
 
+#if WITH_EDITORONLY_DATA
+#include "Types/SlateVector2.h"
+#endif // WITH_EDITORONLY_DATA
+
 #include "MetasoundFrontendDocument.generated.h"
+
+#define UE_API METASOUNDFRONTEND_API
 
 
 // Forward Declarations
@@ -62,7 +71,7 @@ namespace Metasound
 
 #if WITH_EDITORONLY_DATA
 // Struct containing any modified data breadcrumbs to inform what the editor/view layer must synchronize or refresh.
-class METASOUNDFRONTEND_API FMetasoundFrontendDocumentModifyContext
+class FMetasoundFrontendDocumentModifyContext
 {
 private:
 	// Whether or not the owning asset's MetaSoundDocument has been modified. True by default to force refreshing views on loading/reloading asset.
@@ -81,36 +90,36 @@ private:
 	TSet<FGuid> NodeIDsModified;
 
 public:
-	void ClearDocumentModified();
+	UE_API void ClearDocumentModified();
 
-	bool GetDocumentModified() const;
-	bool GetForceRefreshViews() const;
-	const TSet<FName>& GetInterfacesModified() const;
-	const TSet<FGuid>& GetNodeIDsModified() const;
-	const TSet<FGuid>& GetMemberIDsModified() const;
+	UE_API bool GetDocumentModified() const;
+	UE_API bool GetForceRefreshViews() const;
+	UE_API const TSet<FName>& GetInterfacesModified() const;
+	UE_API const TSet<FGuid>& GetNodeIDsModified() const;
+	UE_API const TSet<FGuid>& GetMemberIDsModified() const;
 
-	void Reset();
+	UE_API void Reset();
 
-	void SetDocumentModified();
-	void SetForceRefreshViews();
+	UE_API void SetDocumentModified();
+	UE_API void SetForceRefreshViews();
 
 	// Adds an interface name to the set of interfaces that have been modified since last context reset/construction
-	void AddInterfaceModified(FName InInterfaceModified);
+	UE_API void AddInterfaceModified(FName InInterfaceModified);
 
 	// Performs union of provided interface set with the set of interfaces that have been modified since last context reset/construction
-	void AddInterfacesModified(const TSet<FName>& InInterfacesModified);
+	UE_API void AddInterfacesModified(const TSet<FName>& InInterfacesModified);
 
 	// Adds a MemberID to the set of MemberIDs that have been modified since last context reset/construction
-	void AddMemberIDModified(const FGuid& InMemberNodeIDModified);
+	UE_API void AddMemberIDModified(const FGuid& InMemberNodeIDModified);
 
 	// Performs union of provided MemberIDs set with the set of MemberIDs that have been modified since last context reset/construction
-	void AddMemberIDsModified(const TSet<FGuid>& InMemberIDsModified);
+	UE_API void AddMemberIDsModified(const TSet<FGuid>& InMemberIDsModified);
 
 	// Performs union of provided NodeID set with the set of NodeIDs that have been modified since last context reset/construction
-	void AddNodeIDModified(const FGuid& InNodeIDModified);
+	UE_API void AddNodeIDModified(const FGuid& InNodeIDModified);
 
 	// Performs union of provided NodeID set with the set of NodeIDs that have been modified since last context reset/construction
-	void AddNodeIDsModified(const TSet<FGuid>& InNodeIDsModified);
+	UE_API void AddNodeIDsModified(const TSet<FGuid>& InNodeIDsModified);
 };
 #endif // WITH_EDITORONLY_DATA
 
@@ -174,8 +183,51 @@ enum class EMetaSoundFrontendGraphCommentMoveMode : uint8
 	NoGroupMovement UMETA(DisplayName = "Comment")
 };
 
+/**
+  * Migratory type to avoid adding dependency on Slate FDeprecateSlateVector2D, and by extension,
+  * bring in unnecessary Engine dependencies therein.  At one point, this dependency was incorrectly
+  * added leading to in-determinant serialization as either a double or a float vector. This type
+  * exists to resolve that discrepancy properly. Considered soft deprecated and not to be used for runtime.
+ */
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetaSoundFrontendGraphComment
+struct FMetasoundCommentNodeIntVector : public FIntVector2
+{
+	GENERATED_BODY()
+
+	UE_API FMetasoundCommentNodeIntVector() = default;
+	UE_API FMetasoundCommentNodeIntVector(const FIntVector2& InValue);
+	UE_API FMetasoundCommentNodeIntVector(const FVector2f& InValue);
+	UE_API FMetasoundCommentNodeIntVector(const FVector2d& InValue);
+
+#if WITH_EDITORONLY_DATA
+	UE_API FMetasoundCommentNodeIntVector(const FDeprecateSlateVector2D& InValue);
+#endif // WITH_EDITORONLY_DATA
+
+	UE_API FMetasoundCommentNodeIntVector& operator=(const FVector2f& InValue);
+	UE_API FMetasoundCommentNodeIntVector& operator=(const FVector2d& InValue);
+	UE_API FMetasoundCommentNodeIntVector& operator=(const FIntVector2& InValue);
+
+#if WITH_EDITORONLY_DATA
+	UE_API FMetasoundCommentNodeIntVector& operator=(const FDeprecateSlateVector2D& InValue);
+#endif // WITH_EDITORONLY_DATA
+
+	UE_API bool Serialize(FStructuredArchive::FSlot Slot);
+	UE_API bool SerializeFromMismatchedTag(const struct FPropertyTag& Tag, FStructuredArchive::FSlot Slot);
+};
+
+template<>
+struct TStructOpsTypeTraits<FMetasoundCommentNodeIntVector>
+	: TStructOpsTypeTraitsBase2<FMetasoundCommentNodeIntVector>
+{
+	enum
+	{
+		WithStructuredSerializeFromMismatchedTag = true,
+	};
+};
+
+
+USTRUCT()
+struct FMetaSoundFrontendGraphComment
 {
 	GENERATED_BODY()
 
@@ -193,10 +245,10 @@ struct METASOUNDFRONTEND_API FMetaSoundFrontendGraphComment
 	int32 FontSize = 0;
 
 	UPROPERTY()
-	FVector2D Position = FVector2D::Zero();
+	FMetasoundCommentNodeIntVector Position = FIntVector2::ZeroValue;
 
 	UPROPERTY()
-	FVector2D Size = FVector2D::Zero();
+	FMetasoundCommentNodeIntVector Size = FIntVector2::ZeroValue;
 
 	UPROPERTY()
 	EMetaSoundFrontendGraphCommentMoveMode MoveMode = EMetaSoundFrontendGraphCommentMoveMode::GroupMovement;
@@ -208,9 +260,11 @@ struct METASOUNDFRONTEND_API FMetaSoundFrontendGraphComment
 
 // General purpose version number for Metasound Frontend objects.
 USTRUCT(BlueprintType)
-struct METASOUNDFRONTEND_API FMetasoundFrontendVersionNumber
+struct FMetasoundFrontendVersionNumber
 {
 	GENERATED_BODY()
+
+	static UE_API bool Parse(const FString& InString, FMetasoundFrontendVersionNumber& OutVersionNumber);
 
 	// Major version number.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = General)
@@ -220,21 +274,10 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendVersionNumber
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = General)
 	int32 Minor = 0;
 
-	static const FMetasoundFrontendVersionNumber& GetInvalid()
-	{
-		static const FMetasoundFrontendVersionNumber Invalid { 0, 0 };
-		return Invalid;
-	}
+	static UE_API const FMetasoundFrontendVersionNumber& GetInvalid();
+	UE_API bool IsValid() const;
 
-	bool IsValid() const
-	{
-		return *this != GetInvalid();
-	}
-
-	Audio::FParameterInterface::FVersion ToInterfaceVersion() const
-	{
-		return Audio::FParameterInterface::FVersion { Major, Minor };
-	}
+	UE_API Audio::FParameterInterface::FVersion ToInterfaceVersion() const;
 
 	friend bool operator==(const FMetasoundFrontendVersionNumber& InLHS, const FMetasoundFrontendVersionNumber& InRHS)
 	{
@@ -286,10 +329,7 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendVersionNumber
 		return InLHS == InRHS || InLHS < InRHS;
 	}
 
-	FString ToString() const
-	{
-		return FString::Format(TEXT("v{0}.{1}"), { Major, Minor });
-	}
+	UE_API FString ToString() const;
 
 	friend FORCEINLINE uint32 GetTypeHash(const FMetasoundFrontendVersionNumber& InNumber)
 	{
@@ -299,7 +339,7 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendVersionNumber
 
 // General purpose version info for Metasound Frontend objects.
 USTRUCT(BlueprintType)
-struct METASOUNDFRONTEND_API FMetasoundFrontendVersion
+struct FMetasoundFrontendVersion
 {
 	GENERATED_BODY()
 
@@ -311,11 +351,11 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendVersion
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = CustomView)
 	FMetasoundFrontendVersionNumber Number;
 
-	FString ToString() const;
+	UE_API FString ToString() const;
 
-	bool IsValid() const;
+	UE_API bool IsValid() const;
 
-	static const FMetasoundFrontendVersion& GetInvalid();
+	static UE_API const FMetasoundFrontendVersion& GetInvalid();
 
 	friend bool operator==(const FMetasoundFrontendVersion& InLHS, const FMetasoundFrontendVersion& InRHS)
 	{
@@ -375,7 +415,7 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendVersion
 
 // An FMetasoundFrontendVertex provides a named connection point of a node.
 USTRUCT() 
-struct METASOUNDFRONTEND_API FMetasoundFrontendVertex
+struct FMetasoundFrontendVertex
 {
 	GENERATED_BODY()
 
@@ -392,12 +432,14 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendVertex
 	FGuid VertexID;
 
 	// Returns true if vertices have equal name & type.
-	static bool IsFunctionalEquivalent(const FMetasoundFrontendVertex& InLHS, const FMetasoundFrontendVertex& InRHS);
+	static UE_API bool IsFunctionalEquivalent(const FMetasoundFrontendVertex& InLHS, const FMetasoundFrontendVertex& InRHS);
+
+	friend METASOUNDFRONTEND_API bool operator==(const FMetasoundFrontendVertex& InLHS, const FMetasoundFrontendVertex& InRHS);
 };
 
 // Pair of guids used to address location of vertex within a FrontendDocument graph
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendVertexHandle
+struct FMetasoundFrontendVertexHandle
 {
 	GENERATED_BODY()
 
@@ -498,14 +540,22 @@ struct FMetasoundFrontendVariable
 
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendNodeInterface
+struct FMetasoundFrontendNodeInterface
 {
 	GENERATED_BODY()
 
 	FMetasoundFrontendNodeInterface() = default;
 
 	// Create a node interface which satisfies an existing class interface.
-	FMetasoundFrontendNodeInterface(const FMetasoundFrontendClassInterface& InClassInterface);
+	UE_API FMetasoundFrontendNodeInterface(const FMetasoundFrontendClassInterface& InClassInterface);
+
+	// Update the current node interface with the given class interface
+	// Return true if interface update resulted in interface changes
+	UE_INTERNAL
+	UE_API bool Update(const FMetasoundFrontendClassInterface& InClassInterface);
+
+	UE_INTERNAL
+	UE_API bool Update(const FMetasoundFrontendClassInterface& InClassInterface, TFunctionRef<void(const FMetasoundFrontendVertex&)> OnPreRemoveInput, TFunctionRef<void(const FMetasoundFrontendVertex&)> OnPreRemoveOutput);
 
 	// Input vertices to node.
 	UPROPERTY()
@@ -520,6 +570,47 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendNodeInterface
 	TArray<FMetasoundFrontendVertex> Environment;
 };
 
+/** 
+* Struct for configuring a node. You can inherit from this 
+* and include data passed to the operator
+* and/or data used to determine an override of the node's interface.
+* 
+* In order for node configuration data to be editable in the details panel, 
+* UProperties on your substruct should be marked with EditAnywhere.
+* 
+* Optional custom details customizations can be registered via 
+* IMetasoundEditorModule::RegisterCustomNodeConfigurationDetailsCustomization
+* 
+* Example: 
+USTRUCT()
+struct FMetaSoundExperimentalExampleNodeConfiguration : public FMetaSoundFrontendNodeConfiguration
+{
+	GENERATED_BODY()
+	
+	UPROPERTY(EditAnywhere, Category = General, meta = (ClampMin = "1", ClampMax = "1000"))
+	uint32 NumInputs;
+
+	virtual TInstancedStruct<FMetasoundFrontendClassInterface> OverrideDefaultInterface(const FMetasoundFrontendClass& InNodeClass) const;
+
+	virtual TSharedPtr<const Metasound::IOperatorData> GetOperatorData() const override;
+}
+*/
+USTRUCT()
+struct FMetaSoundFrontendNodeConfiguration
+{
+	GENERATED_BODY()
+
+	virtual ~FMetaSoundFrontendNodeConfiguration() = default;
+
+	/* Get the current interface for the class based upon the node extension */
+	UE_API virtual TInstancedStruct<FMetasoundFrontendClassInterface> OverrideDefaultInterface(const FMetasoundFrontendClass& InNodeClass) const;
+
+	/** Provide any data needed by IOperators instantiated from this node. */
+	UE_EXPERIMENTAL(5.6, "Node operator data is still under development")
+	UE_API virtual TSharedPtr<const Metasound::IOperatorData> GetOperatorData() const;
+};
+
+
 // DEPRECATED in Document Model v1.1
 UENUM()
 enum class EMetasoundFrontendNodeStyleDisplayVisibility : uint8
@@ -529,7 +620,7 @@ enum class EMetasoundFrontendNodeStyleDisplayVisibility : uint8
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendNodeStyleDisplay
+struct FMetasoundFrontendNodeStyleDisplay
 {
 	GENERATED_BODY()
 
@@ -554,7 +645,7 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendNodeStyleDisplay
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendNodeStyle
+struct FMetasoundFrontendNodeStyle
 {
 	GENERATED_BODY()
 
@@ -576,57 +667,6 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendNodeStyle
 	bool bUnconnectedPinsHidden = false;
 
 #endif // WITH_EDITORONLY_DATA
-};
-
-
-// An FMetasoundFrontendNode represents a single instance of a FMetasoundFrontendClass
-USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendNode
-{
-	GENERATED_BODY()
-
-	FMetasoundFrontendNode() = default;
-
-	// Construct node to satisfy class. 
-	FMetasoundFrontendNode(const FMetasoundFrontendClass& InClass);
-
-private:
-	// Unique ID of this node.
-	UPROPERTY()
-	FGuid ID = Metasound::FrontendInvalidID;
-
-public:
-	// ID of FMetasoundFrontendClass corresponding to this node.
-	UPROPERTY()
-	FGuid ClassID = Metasound::FrontendInvalidID;
-
-	// Name of node instance.
-	UPROPERTY()
-	FName Name;
-
-	// Interface of node instance.
-	UPROPERTY()
-	FMetasoundFrontendNodeInterface Interface;
-
-	// Default values for node inputs.
-	UPROPERTY()
-	TArray<FMetasoundFrontendVertexLiteral> InputLiterals;
-
-#if WITH_EDITORONLY_DATA
-	// Style info related to a node.
-	UPROPERTY()
-	FMetasoundFrontendNodeStyle Style;
-#endif // WITH_EDITORONLY_DATA
-
-	const FGuid& GetID() const
-	{
-		return ID;
-	}
-
-	void UpdateID(const FGuid& InNewGuid)
-	{
-		ID = InNewGuid;
-	}
 };
 
 
@@ -684,7 +724,7 @@ struct FMetasoundFrontendEdge
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendEdgeStyleLiteralColorPair
+struct FMetasoundFrontendEdgeStyleLiteralColorPair
 {
 	GENERATED_BODY()
 
@@ -697,7 +737,7 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendEdgeStyleLiteralColorPair
 
 // Styling for all edges associated with a given output (characterized by NodeID & Name)
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendEdgeStyle
+struct FMetasoundFrontendEdgeStyle
 {
 	GENERATED_BODY()
 
@@ -717,7 +757,7 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendEdgeStyle
 
 // Styling for a class
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendGraphStyle
+struct FMetasoundFrontendGraphStyle
 {
 	GENERATED_BODY()
 
@@ -736,36 +776,10 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendGraphStyle
 #endif // WITH_EDITORONLY_DATA
 };
 
-USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendGraph
-{
-	GENERATED_BODY()
-
-	// Node contained in graph
-	UPROPERTY()
-	TArray<FMetasoundFrontendNode> Nodes;
-
-	// Connections between points on nodes.
-	UPROPERTY()
-	TArray<FMetasoundFrontendEdge> Edges;
-
-	// Graph local variables.
-	UPROPERTY()
-	TArray<FMetasoundFrontendVariable> Variables;
-
-#if WITH_EDITORONLY_DATA
-	// Style of graph display.
-	UPROPERTY()
-	FMetasoundFrontendGraphStyle Style;
-#endif // WITH_EDITORONLY_DATA
-
-	UPROPERTY()
-	FGuid PageID;
-};
 
 // Metadata associated with a vertex.
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendVertexMetadata
+struct FMetasoundFrontendVertexMetadata
 {
 	GENERATED_BODY()
 
@@ -879,7 +893,7 @@ public:
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassVertex : public FMetasoundFrontendVertex
+struct FMetasoundFrontendClassVertex : public FMetasoundFrontendVertex
 {
 	GENERATED_BODY()
 
@@ -898,18 +912,18 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendClassVertex : public FMetasoundFr
 	EMetasoundFrontendVertexAccessType AccessType = EMetasoundFrontendVertexAccessType::Reference;
 
 	// Splits name into namespace & parameter name
-	void SplitName(FName& OutNamespace, FName& OutParameterName) const;
+	UE_API void SplitName(FName& OutNamespace, FName& OutParameterName) const;
 
-	static bool IsFunctionalEquivalent(const FMetasoundFrontendClassVertex& InLHS, const FMetasoundFrontendClassVertex& InRHS);
+	static UE_API bool IsFunctionalEquivalent(const FMetasoundFrontendClassVertex& InLHS, const FMetasoundFrontendClassVertex& InRHS);
 
 	// Whether vertex access types are compatible when connecting from an output to an input 
-	static bool CanConnectVertexAccessTypes(EMetasoundFrontendVertexAccessType InFromType, EMetasoundFrontendVertexAccessType InToType);
+	static UE_API bool CanConnectVertexAccessTypes(EMetasoundFrontendVertexAccessType InFromType, EMetasoundFrontendVertexAccessType InToType);
 };
 
 
 // Information regarding how to display a node class
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassStyleDisplay
+struct FMetasoundFrontendClassStyleDisplay
 {
 	GENERATED_BODY()
 
@@ -944,16 +958,17 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendClassStyleDisplay
 
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassInputDefault
+struct FMetasoundFrontendClassInputDefault
 {
 	GENERATED_BODY()
 
 	FMetasoundFrontendClassInputDefault() = default;
-	FMetasoundFrontendClassInputDefault(FMetasoundFrontendLiteral InLiteral);
-	FMetasoundFrontendClassInputDefault(const FGuid& InPageID, FMetasoundFrontendLiteral InLiteral = { });
-	FMetasoundFrontendClassInputDefault(const FAudioParameter& InParameter);
+	UE_API FMetasoundFrontendClassInputDefault(FMetasoundFrontendLiteral InLiteral);
+	UE_API FMetasoundFrontendClassInputDefault(const FGuid& InPageID, FMetasoundFrontendLiteral InLiteral = { });
+	UE_API FMetasoundFrontendClassInputDefault(const FAudioParameter& InParameter);
 
-	static bool IsFunctionalEquivalent(const FMetasoundFrontendClassInputDefault& InLHS, const FMetasoundFrontendClassInputDefault& InRHS);
+	static UE_API bool IsFunctionalEquivalent(const FMetasoundFrontendClassInputDefault& InLHS, const FMetasoundFrontendClassInputDefault& InRHS);
+	friend bool operator==(const FMetasoundFrontendClassInputDefault& InLHS, const FMetasoundFrontendClassInputDefault& InRHS);
 
 	UPROPERTY()
 	FMetasoundFrontendLiteral Literal;
@@ -964,50 +979,50 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendClassInputDefault
 
 // Contains info for input vertex of a Metasound class.
 USTRUCT() 
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassInput : public FMetasoundFrontendClassVertex
+struct FMetasoundFrontendClassInput : public FMetasoundFrontendClassVertex
 {
 	GENERATED_BODY()
 
 	FMetasoundFrontendClassInput() = default;
-	FMetasoundFrontendClassInput(const FMetasoundFrontendClassVertex& InOther);
-	FMetasoundFrontendClassInput(const Audio::FParameterInterface::FInput& InInput);
+	UE_API FMetasoundFrontendClassInput(const FMetasoundFrontendClassVertex& InOther);
+	UE_API FMetasoundFrontendClassInput(const Audio::FParameterInterface::FInput& InInput);
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(meta = (DeprecationMessage = "5.5 - Direct access will be revoked and page manipulation limited to public API in future builds. Field has been rolled into DefaultLiterals Array."))
 	FMetasoundFrontendLiteral DefaultLiteral;
 #endif // WITH_EDITORONLY_DATA
 
-	static bool IsFunctionalEquivalent(const FMetasoundFrontendClassInput& InLHS, const FMetasoundFrontendClassInput& InRHS);
+	static UE_API bool IsFunctionalEquivalent(const FMetasoundFrontendClassInput& InLHS, const FMetasoundFrontendClassInput& InRHS);
 
 private:
 	UPROPERTY(EditAnywhere, Category = Parameters)
 	TArray<FMetasoundFrontendClassInputDefault> Defaults;
 
 public:
-	FMetasoundFrontendLiteral& AddDefault(const FGuid& InPageID);
-	bool ContainsDefault(const FGuid& InPageID) const;
-	const FMetasoundFrontendLiteral* FindConstDefault(const FGuid& InPageID) const;
-	const FMetasoundFrontendLiteral& FindConstDefaultChecked(const FGuid& InPageID) const;
-	FMetasoundFrontendLiteral* FindDefault(const FGuid& InPageID);
-	FMetasoundFrontendLiteral& FindDefaultChecked(const FGuid& InPageID);
-	const TArray<FMetasoundFrontendClassInputDefault>& GetDefaults() const;
-	FMetasoundFrontendLiteral& InitDefault();
-	void InitDefault(FMetasoundFrontendLiteral InitLiteral);
-	void IterateDefaults(TFunctionRef<void(const FGuid&, FMetasoundFrontendLiteral&)> IterFunc);
-	void IterateDefaults(TFunctionRef<void(const FGuid&, const FMetasoundFrontendLiteral&)> IterFunc) const;
-	bool RemoveDefault(const FGuid& InPageID);
-	void ResetDefaults();
-	void SetDefaults(TArray<FMetasoundFrontendClassInputDefault> InputDefaults);
+	UE_API FMetasoundFrontendLiteral& AddDefault(const FGuid& InPageID);
+	UE_API bool ContainsDefault(const FGuid& InPageID) const;
+	UE_API const FMetasoundFrontendLiteral* FindConstDefault(const FGuid& InPageID) const;
+	UE_API const FMetasoundFrontendLiteral& FindConstDefaultChecked(const FGuid& InPageID) const;
+	UE_API FMetasoundFrontendLiteral* FindDefault(const FGuid& InPageID);
+	UE_API FMetasoundFrontendLiteral& FindDefaultChecked(const FGuid& InPageID);
+	UE_API const TArray<FMetasoundFrontendClassInputDefault>& GetDefaults() const;
+	UE_API FMetasoundFrontendLiteral& InitDefault();
+	UE_API void InitDefault(FMetasoundFrontendLiteral InitLiteral);
+	UE_API void IterateDefaults(TFunctionRef<void(const FGuid&, FMetasoundFrontendLiteral&)> IterFunc);
+	UE_API void IterateDefaults(TFunctionRef<void(const FGuid&, const FMetasoundFrontendLiteral&)> IterFunc) const;
+	UE_API bool RemoveDefault(const FGuid& InPageID);
+	UE_API void ResetDefaults();
+	UE_API void SetDefaults(TArray<FMetasoundFrontendClassInputDefault> InputDefaults);
 };
 
 // Contains info for variable vertex of a Metasound class.
 USTRUCT() 
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassVariable : public FMetasoundFrontendClassVertex
+struct FMetasoundFrontendClassVariable : public FMetasoundFrontendClassVertex
 {
 	GENERATED_BODY()
 
 	FMetasoundFrontendClassVariable() = default;
-	FMetasoundFrontendClassVariable(const FMetasoundFrontendClassVertex& InOther);
+	UE_API FMetasoundFrontendClassVariable(const FMetasoundFrontendClassVertex& InOther);
 
 	// Default value for this variable.
 	UPROPERTY(EditAnywhere, Category = Parameters)
@@ -1016,22 +1031,22 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendClassVariable : public FMetasound
 
 // Contains info for output vertex of a Metasound class.
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassOutput : public FMetasoundFrontendClassVertex
+struct FMetasoundFrontendClassOutput : public FMetasoundFrontendClassVertex
 {
 	GENERATED_BODY()
 
 	FMetasoundFrontendClassOutput() = default;
-	FMetasoundFrontendClassOutput(const FMetasoundFrontendClassVertex& InOther);
-	FMetasoundFrontendClassOutput(const Audio::FParameterInterface::FOutput& Output);
+	UE_API FMetasoundFrontendClassOutput(const FMetasoundFrontendClassVertex& InOther);
+	UE_API FMetasoundFrontendClassOutput(const Audio::FParameterInterface::FOutput& Output);
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassEnvironmentVariable
+struct FMetasoundFrontendClassEnvironmentVariable
 {
 	GENERATED_BODY()
 
 	FMetasoundFrontendClassEnvironmentVariable() = default;
-	FMetasoundFrontendClassEnvironmentVariable(const Audio::FParameterInterface::FEnvironmentVariable& InVariable);
+	UE_API FMetasoundFrontendClassEnvironmentVariable(const Audio::FParameterInterface::FEnvironmentVariable& InVariable);
 
 	// Name of environment variable.
 	UPROPERTY()
@@ -1102,7 +1117,7 @@ struct FMetasoundFrontendInterfaceStyle
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassInterface
+struct FMetasoundFrontendClassInterface
 {
 	GENERATED_BODY()
 
@@ -1122,7 +1137,7 @@ public:
 
 	// Generates class interface intended to be used as a registry descriptor from FNodeClassMetadata.
 	// Does not initialize a change ID as it is not considered to be transactional.
-	static FMetasoundFrontendClassInterface GenerateClassInterface(const Metasound::FVertexInterface& InVertexInterface);
+	static UE_API FMetasoundFrontendClassInterface GenerateClassInterface(const Metasound::FVertexInterface& InVertexInterface);
 
 	// Description of class inputs.
 	UPROPERTY(VisibleAnywhere, Category = CustomView)
@@ -1147,10 +1162,18 @@ public:
 		return InputStyle;
 	}
 
-	void SetInputStyle(const FMetasoundFrontendInterfaceStyle& InInputStyle)
+	void SetInputStyle(FMetasoundFrontendInterfaceStyle InInputStyle)
 	{
-		InputStyle = InInputStyle;
-		ChangeID = FGuid::NewGuid();
+		// A bit of a hack to only update the ChangeID if something in the sort
+		// order has changed to avoid invalidating node widgets and editor graph
+		// re-synchronization. This can cause major perf regression on graph edits.
+		// Currently, RequiredMembers do not change as interfaces are registered
+		// once so no need to check them.
+		if (InInputStyle.DefaultSortOrder != InputStyle.DefaultSortOrder)
+		{
+			ChangeID = FGuid::NewGuid();
+		}
+		InputStyle = MoveTemp(InInputStyle);
 	}
 
 	const FMetasoundFrontendInterfaceStyle& GetOutputStyle() const
@@ -1158,10 +1181,18 @@ public:
 		return OutputStyle;
 	}
 
-	void SetOutputStyle(const FMetasoundFrontendInterfaceStyle& InOutputStyle)
+	void SetOutputStyle(FMetasoundFrontendInterfaceStyle InOutputStyle)
 	{
-		OutputStyle = InOutputStyle;
-		ChangeID = FGuid::NewGuid();
+		// A bit of a hack to only update the ChangeID if something in the sort
+		// order has changed to avoid invalidating node widgets and editor graph
+		// re-synchronization. This can cause major perf regression on graph edits.
+		// Currently, RequiredMembers do not change as interfaces are registered
+		// once so no need to check them.
+		if (InOutputStyle.DefaultSortOrder != OutputStyle.DefaultSortOrder)
+		{
+			ChangeID = FGuid::NewGuid();
+		}
+		OutputStyle = MoveTemp(InOutputStyle);
 	}
 
 	void AddRequiredInputToStyle(const FName& InInputName, const FText& InRequiredText)
@@ -1229,7 +1260,7 @@ public:
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendInterfaceVertexBinding
+struct FMetasoundFrontendInterfaceVertexBinding
 {
 	GENERATED_BODY()
 
@@ -1262,7 +1293,7 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendInterfaceVertexBinding
 
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendInterfaceBinding
+struct FMetasoundFrontendInterfaceBinding
 {
 	GENERATED_BODY()
 
@@ -1288,58 +1319,80 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendInterfaceBinding
 
 // Options used to restrict a corresponding UClass that interface may be applied to.
 // If unspecified, interface is assumed to be applicable to any arbitrary UClass.
-USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendInterfaceUClassOptions
+USTRUCT(BlueprintType)
+struct FMetasoundFrontendInterfaceUClassOptions
 {
 	GENERATED_BODY()
 
 	FMetasoundFrontendInterfaceUClassOptions() = default;
-	FMetasoundFrontendInterfaceUClassOptions(const Audio::FParameterInterface::FClassOptions& InOptions);
-	FMetasoundFrontendInterfaceUClassOptions(const FTopLevelAssetPath& InClassPath, bool bInIsModifiable = true, bool bInIsDefault = false);
+	UE_API FMetasoundFrontendInterfaceUClassOptions(const Audio::FParameterInterface::FClassOptions& InOptions);
+	UE_API FMetasoundFrontendInterfaceUClassOptions(const FTopLevelAssetPath& InClassPath, bool bInIsModifiable = true, bool bInIsDefault = false);
 
-	UPROPERTY()
+	// Path to MetaSound class interface can be added to (ex. UMetaSoundSource or UMetaSound)
+	UPROPERTY(BlueprintReadOnly, meta = (Category = Interface))
 	FTopLevelAssetPath ClassPath;
 
+	// True if user can add or remove the given class directly to or from the inherited interface UI, false if not.
 	UPROPERTY()
 	bool bIsModifiable = true;
 
+	// True if interface should be added by default to newly created MetaSound assets, false if not.
 	UPROPERTY()
 	bool bIsDefault = false;
 };
 
 
-// Definition of an interface that an FMetasoundFrontendClass adheres to in part or full.
-USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendInterface : public FMetasoundFrontendClassInterface
+USTRUCT(BlueprintType)
+struct FMetasoundFrontendInterfaceMetadata
 {
 	GENERATED_BODY()
 
-	FMetasoundFrontendInterface() = default;
-	FMetasoundFrontendInterface(Audio::FParameterInterfacePtr InInterface);
-
 	// Name and version number of the interface
-	UPROPERTY()
+	UPROPERTY(BlueprintReadOnly, meta = (Category = Interface))
 	FMetasoundFrontendVersion Version;
 
 	// If specified, options used to restrict a corresponding UClass that interface may be
 	// applied to.  If unspecified, interface is assumed to be applicable to any arbitrary UClass.
+	UPROPERTY(BlueprintReadOnly, meta = (Category = Interface))
+	TArray<FMetasoundFrontendInterfaceUClassOptions> UClassOptions;
+};
+
+
+// Definition of an interface that an FMetasoundFrontendClass adheres to in part or full.
+USTRUCT()
+struct FMetasoundFrontendInterface : public FMetasoundFrontendClassInterface
+{
+	GENERATED_BODY()
+
+	FMetasoundFrontendInterface() = default;
+	UE_API FMetasoundFrontendInterface(Audio::FParameterInterfacePtr InInterface);
+
 	UPROPERTY()
+	FMetasoundFrontendInterfaceMetadata Metadata;
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(Transient, meta = (DeprecatedProperty, DeprecationMessage = "5.6 - Field never serialized but will be in the future, and moved to Metadata. Will be removed in subsequent release."))
+	FMetasoundFrontendVersion Version;
+
+	UPROPERTY(Transient, meta = (DeprecatedProperty, DeprecationMessage = "5.6 - Field never serialized but will be in the future, and moved to Metadata. Will be removed in subsequent release."))
 	TArray<FMetasoundFrontendInterfaceUClassOptions> UClassOptions;
 
-	const FMetasoundFrontendInterfaceUClassOptions* FindClassOptions(const FTopLevelAssetPath& InClassPath) const;
+	UE_DEPRECATED(5.6, "Inlined where necessary. Use desired predicate look-up on UClassOptions from now-shared Metadata struct above.")
+	UE_API const FMetasoundFrontendInterfaceUClassOptions* FindClassOptions(const FTopLevelAssetPath& InClassPath) const;
+#endif // WITH_EDITORONLY_DATA
 };
 
 
 // Name of a Metasound class
 USTRUCT(BlueprintType, meta = (DisplayName = "MetaSound Class Name"))
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassName
+struct FMetasoundFrontendClassName
 {
 	GENERATED_BODY()
 
 	FMetasoundFrontendClassName() = default;
-	FMetasoundFrontendClassName(const FName& InNamespace, const FName& InName);
-	FMetasoundFrontendClassName(const FName& InNamespace, const FName& InName, const FName& InVariant);
-	FMetasoundFrontendClassName(const Metasound::FNodeClassName& InName);
+	UE_API FMetasoundFrontendClassName(const FName& InNamespace, const FName& InName);
+	UE_API FMetasoundFrontendClassName(const FName& InNamespace, const FName& InName, const FName& InVariant);
+	UE_API FMetasoundFrontendClassName(const Metasound::FNodeClassName& InName);
 
 	// Namespace of class.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = General)
@@ -1354,28 +1407,28 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendClassName
 	FName Variant;
 
 	// Returns a full name of the class.
-	FName GetFullName() const;
+	UE_API FName GetFullName() const;
 
 	// Returns scoped name representing namespace and name. 
-	FName GetScopedName() const;
+	UE_API FName GetScopedName() const;
 
 	// Invalid form of class name (i.e. empty namespace, name, and variant)
-	static const FMetasoundFrontendClassName InvalidClassName;
+	static UE_API const FMetasoundFrontendClassName InvalidClassName;
 
 	// Whether or not this instance of a class name is a valid name.
-	bool IsValid() const;
+	UE_API bool IsValid() const;
 
 	// Returns NodeClassName version of full name
-	Metasound::FNodeClassName ToNodeClassName() const;
+	UE_API Metasound::FNodeClassName ToNodeClassName() const;
 
 	// Return string version of full name.
-	FString ToString() const;
+	UE_API FString ToString() const;
 
 	// Return a string into an existing FNameBuilder
-	void ToString(FNameBuilder& NameBuilder) const;
+	UE_API void ToString(FNameBuilder& NameBuilder) const;
 
 	// Parses string into class name.  For deserialization and debug use only.
-	static bool Parse(const FString& InClassName, FMetasoundFrontendClassName& OutClassName);
+	static UE_API bool Parse(const FString& InClassName, FMetasoundFrontendClassName& OutClassName);
 
 	friend FORCEINLINE uint32 GetTypeHash(const FMetasoundFrontendClassName& ClassName)
 	{
@@ -1406,12 +1459,14 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendClassName
 
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendClassMetadata
+struct FMetasoundFrontendClassMetadata
 {
 	GENERATED_BODY()
 
+	UE_API FMetasoundFrontendClassMetadata();
+
 	// Generates class metadata intended to be used as a registry descriptor from FNodeClassMetadata. Does not initialize a change ID as it is not considered to be transactional.
-	static FMetasoundFrontendClassMetadata GenerateClassMetadata(const Metasound::FNodeClassMetadata& InNodeClassMetadata, EMetasoundFrontendClassType InType);
+	static UE_API FMetasoundFrontendClassMetadata GenerateClassMetadata(const Metasound::FNodeClassMetadata& InNodeClassMetadata, EMetasoundFrontendClassType InType);
 
 private:
 	UPROPERTY(VisibleAnywhere, Category = Metasound)
@@ -1464,13 +1519,13 @@ private:
 	UPROPERTY(EditAnywhere, Category = Metasound)
 	bool bIsDeprecated = false;
 
+#if WITH_EDITORONLY_DATA
 	// If true, auto-update will manage (add and remove)
 	// inputs/outputs associated with internally connected
 	// nodes when the interface of the given node is auto-updated.
-	UPROPERTY()
+	UPROPERTY(meta = (Deprecated = 5.6, DeprecationMessage = "Boolean no longer observed (auto-update rules are managed by project settings now)"))
 	bool bAutoUpdateManagesInterface = false;
 
-#if WITH_EDITORONLY_DATA
 	// Whether or not the given metadata text should be serialized
 	// or is procedurally maintained via auto-update & the referenced
 	// registry class (to avoid localization text desync).  Should be
@@ -1533,7 +1588,7 @@ public:
 		return ClassName;
 	}
 
-	void SetClassName(const FMetasoundFrontendClassName& InClassName);
+	UE_API void SetClassName(const FMetasoundFrontendClassName& InClassName);
 
 	EMetasoundFrontendClassType GetType() const
 	{
@@ -1576,18 +1631,18 @@ public:
 		return bSerializeText ? CategoryHierarchy : CategoryHierarchyTransient;
 	}
 
-	void SetAuthor(const FString& InAuthor);
-	void SetCategoryHierarchy(const TArray<FText>& InCategoryHierarchy);
-	void SetDescription(const FText& InDescription);
-	void SetDisplayName(const FText& InDisplayName);
-	void SetIsDeprecated(bool bInIsDeprecated);
-	void SetKeywords(const TArray<FText>& InKeywords);
-	void SetPromptIfMissing(const FText& InPromptIfMissing);
+	UE_API void SetAuthor(const FString& InAuthor);
+	UE_API void SetCategoryHierarchy(const TArray<FText>& InCategoryHierarchy);
+	UE_API void SetDescription(const FText& InDescription);
+	UE_API void SetDisplayName(const FText& InDisplayName);
+	UE_API void SetIsDeprecated(bool bInIsDeprecated);
+	UE_API void SetKeywords(const TArray<FText>& InKeywords);
+	UE_API void SetPromptIfMissing(const FText& InPromptIfMissing);
 
-	void SetSerializeText(bool bInSerializeText);
+	UE_API void SetSerializeText(bool bInSerializeText);
 #endif // WITH_EDITOR
 
-	void SetVersion(const FMetasoundFrontendVersionNumber& InVersion);
+	UE_API void SetVersion(const FMetasoundFrontendVersionNumber& InVersion);
 
 	const FGuid& GetChangeID() const
 	{
@@ -1608,13 +1663,18 @@ public:
 		// ChangeID = FGuid::NewGuid();
 	}
 
+#if WITH_EDITORONLY_DATA
 	// Deprecated field in favor of GraphClass PresetOptions
 	bool GetAndClearAutoUpdateManagesInterface_Deprecated()
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		bool bToReturn = bAutoUpdateManagesInterface;
 		bAutoUpdateManagesInterface = false;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 		return bToReturn;
 	}
+#endif // WITH_EDITORONLY_DATA
 };
 
 
@@ -1650,11 +1710,18 @@ private:
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendClass
+struct FMetasoundFrontendClass
 {
 	GENERATED_BODY()
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FMetasoundFrontendClass() = default;
 	virtual ~FMetasoundFrontendClass() = default;
+	FMetasoundFrontendClass(const FMetasoundFrontendClass&) = default;
+	FMetasoundFrontendClass(FMetasoundFrontendClass&&) = default;
+	FMetasoundFrontendClass& operator=(const FMetasoundFrontendClass&) = default;
+	FMetasoundFrontendClass& operator=(FMetasoundFrontendClass&&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	UPROPERTY()
 	FGuid ID = Metasound::FrontendInvalidID;
@@ -1662,14 +1729,19 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendClass
 	UPROPERTY(EditAnywhere, Category = CustomView)
 	FMetasoundFrontendClassMetadata Metadata;
 
+	UE_DEPRECATED(5.6, "Use Get/Set Default Interface instead")
 	UPROPERTY(EditAnywhere, Category = CustomView)
 	FMetasoundFrontendClassInterface Interface;
 
-#if WITH_EDITORONLY_DATA
 
+	UE_API void SetDefaultInterface(const FMetasoundFrontendClassInterface& InInterface);
+	UE_API FMetasoundFrontendClassInterface& GetDefaultInterface();
+	UE_API const FMetasoundFrontendClassInterface& GetDefaultInterface() const;
+	UE_API const FMetasoundFrontendClassInterface& GetInterfaceForNode(const FMetasoundFrontendNode& InNode) const;
+
+#if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	FMetasoundFrontendClassStyle Style;
-
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
@@ -1680,8 +1752,72 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendClass
 	 *
 	 * @return - Whether class was found in the registry & data was cached successfully.
 	 */
-	static bool CacheGraphDependencyMetadataFromRegistry(FMetasoundFrontendClass& InOutDependency);
+	static UE_API bool CacheGraphDependencyMetadataFromRegistry(FMetasoundFrontendClass& InOutDependency);
 #endif // WITH_EDITOR
+};
+
+// An FMetasoundFrontendNode represents a single instance of a FMetasoundFrontendClass
+USTRUCT()
+struct FMetasoundFrontendNode
+{
+	GENERATED_BODY()
+
+	FMetasoundFrontendNode() = default;
+
+	UE_DEPRECATED(5.6, "Please use constructor which accepts a node extension.")
+	UE_API FMetasoundFrontendNode(const FMetasoundFrontendClass& InClass);
+
+	// Construct a node from a node class and an optional node extension 
+	UE_API FMetasoundFrontendNode(const FMetasoundFrontendClass& InClass, TInstancedStruct<FMetaSoundFrontendNodeConfiguration> InConfiguration);
+
+private:
+	// Unique ID of this node.
+	UPROPERTY()
+	FGuid ID = Metasound::FrontendInvalidID;
+
+public:
+	// ID of FMetasoundFrontendClass corresponding to this node.
+	UPROPERTY()
+	FGuid ClassID = Metasound::FrontendInvalidID;
+
+	// Name of node instance.
+	UPROPERTY()
+	FName Name;
+
+	// Interface of node instance.
+	UPROPERTY()
+	FMetasoundFrontendNodeInterface Interface;
+
+	// Default values for node inputs.
+	UPROPERTY()
+	TArray<FMetasoundFrontendVertexLiteral> InputLiterals;
+
+	// Instance of a configuration for this node.
+	// This property is EditAnywhere with a false EditCondition 
+	// so child properties (ex. node configuration) have exposed property handles for details customization code, 
+	// but they should not be editable elsewhere in the editor (ex. property matrix)
+	UPROPERTY(EditAnywhere, Category = CustomView, meta = (EditCondition = "false", HideProperty))
+	TInstancedStruct<FMetaSoundFrontendNodeConfiguration> Configuration;
+
+	// An optional override to the default class interface.
+	UPROPERTY()
+	TInstancedStruct<FMetasoundFrontendClassInterface> ClassInterfaceOverride;
+
+#if WITH_EDITORONLY_DATA
+	// Style info related to a node.
+	UPROPERTY()
+	FMetasoundFrontendNodeStyle Style;
+#endif // WITH_EDITORONLY_DATA
+
+	const FGuid& GetID() const
+	{
+		return ID;
+	}
+
+	void UpdateID(const FGuid& InNewGuid)
+	{
+		ID = InNewGuid;
+	}
 };
 
 // Preset options related to a parent graph class.  A graph class with bIsPreset set to true
@@ -1689,7 +1825,7 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendClass
 // node. It also connects all of these nodes' interface members on update to corresponding inputs
 // & outputs, and inherits input defaults from the referenced node unless otherwise specified.
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendGraphClassPresetOptions
+struct FMetasoundFrontendGraphClassPresetOptions
 {
 	GENERATED_BODY()
 
@@ -1705,13 +1841,43 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendGraphClassPresetOptions
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendGraphClass : public FMetasoundFrontendClass
+struct FMetasoundFrontendGraph
+{
+	GENERATED_BODY()
+
+	// Node contained in graph
+	// This property is EditAnywhere with a false EditCondition 
+	// so child properties (ex. node configuration) have exposed property handles for details customization code, 
+	// but they should not be editable elsewhere in the editor (ex. property matrix)
+	UPROPERTY(EditAnywhere, Category = CustomView, meta = (EditCondition = "false", HideProperty))
+	TArray<FMetasoundFrontendNode> Nodes;
+
+	// Connections between points on nodes.
+	UPROPERTY()
+	TArray<FMetasoundFrontendEdge> Edges;
+
+	// Graph local variables.
+	UPROPERTY()
+	TArray<FMetasoundFrontendVariable> Variables;
+
+#if WITH_EDITORONLY_DATA
+	// Style of graph display.
+	UPROPERTY()
+	FMetasoundFrontendGraphStyle Style;
+#endif // WITH_EDITORONLY_DATA
+
+	UPROPERTY()
+	FGuid PageID;
+};
+
+USTRUCT()
+struct FMetasoundFrontendGraphClass : public FMetasoundFrontendClass
 {
 	GENERATED_BODY()
 
 public:
-	FMetasoundFrontendGraphClass();
-	virtual ~FMetasoundFrontendGraphClass() = default;
+	UE_API FMetasoundFrontendGraphClass();
+	UE_API virtual ~FMetasoundFrontendGraphClass();
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(meta = (DeprecationMessage = "5.5 - GraphClasses now support multiple paged graphs. Use the provided page graph accessors"))
@@ -1719,7 +1885,10 @@ public:
 #endif // WITH_EDITORONLY_DATA
 
 private:
-	UPROPERTY()
+	// This property is EditAnywhere with a false EditCondition 
+	// so child properties (ex. node configuration) have exposed property handles for details customization code, 
+	// but they should not be editable elsewhere in the editor (ex. property matrix)
+	UPROPERTY(EditAnywhere, Category = CustomView, meta = (EditCondition = "false", HideProperty))
 	TArray<FMetasoundFrontendGraph> PagedGraphs;
 
 public:
@@ -1728,33 +1897,33 @@ public:
 
 public:
 #if WITH_EDITORONLY_DATA
-	const FMetasoundFrontendGraph& AddGraphPage(const FGuid& InPageID, bool bDuplicateLastGraph = true, bool bSetAsBuildGraph = true);
+	UE_API const FMetasoundFrontendGraph& AddGraphPage(const FGuid& InPageID, bool bDuplicateLastGraph = true, bool bSetAsBuildGraph = true);
 
 	// Removes the page associated with the given PageID.  Returns true if removed, false if not.
 	// If provided an "AdjacentPageID," sets the value at the given pointer to a page ID adjacent to
 	// the removed page. If last page was removed, returns the default graph ID (which may or may not
 	// exist).
-	bool RemoveGraphPage(const FGuid& InPageID, FGuid* OutAdjacentPageID = nullptr);
+	UE_API bool RemoveGraphPage(const FGuid& InPageID, FGuid* OutAdjacentPageID = nullptr);
 
 	// Removes all graph pages except the default.  If bClearDefaultPage is true, clears the default graph page implementation.
-	void ResetGraphPages(bool bClearDefaultGraph);
+	UE_API void ResetGraphPages(bool bClearDefaultGraph);
 #endif // WITH_EDITORONLY_DATA
 
-	bool ContainsGraphPage(const FGuid& InPageID) const;
+	UE_API bool ContainsGraphPage(const FGuid& InPageID) const;
 
-	FMetasoundFrontendGraph& InitDefaultGraphPage();
+	UE_API FMetasoundFrontendGraph& InitDefaultGraphPage();
 
-	void IterateGraphPages(TFunctionRef<void(FMetasoundFrontendGraph&)> IterFunc);
-	void IterateGraphPages(TFunctionRef<void(const FMetasoundFrontendGraph&)> IterFunc) const;
+	UE_API void IterateGraphPages(TFunctionRef<void(FMetasoundFrontendGraph&)> IterFunc);
+	UE_API void IterateGraphPages(TFunctionRef<void(const FMetasoundFrontendGraph&)> IterFunc) const;
 
-	FMetasoundFrontendGraph* FindGraph(const FGuid& InPageID);
-	FMetasoundFrontendGraph& FindGraphChecked(const FGuid& InPageID);
-	const FMetasoundFrontendGraph* FindConstGraph(const FGuid& InPageID) const;
-	const FMetasoundFrontendGraph& FindConstGraphChecked(const FGuid& InPageID) const;
+	UE_API FMetasoundFrontendGraph* FindGraph(const FGuid& InPageID);
+	UE_API FMetasoundFrontendGraph& FindGraphChecked(const FGuid& InPageID);
+	UE_API const FMetasoundFrontendGraph* FindConstGraph(const FGuid& InPageID) const;
+	UE_API const FMetasoundFrontendGraph& FindConstGraphChecked(const FGuid& InPageID) const;
 	const TArray<FMetasoundFrontendGraph>& GetConstGraphPages() const { return PagedGraphs; };
-	FMetasoundFrontendGraph& GetDefaultGraph();
-	const FMetasoundFrontendGraph& GetConstDefaultGraph() const;
-	void ResetGraphs();
+	UE_API FMetasoundFrontendGraph& GetDefaultGraph();
+	UE_API const FMetasoundFrontendGraph& GetConstDefaultGraph() const;
+	UE_API void ResetGraphs();
 
 #if WITH_EDITORONLY_DATA
 	struct IPropertyVersionTransform
@@ -1771,8 +1940,8 @@ public:
 #endif // WITH_EDITORONLY_DATA
 };
 
-UCLASS()
-class METASOUNDFRONTEND_API UMetaSoundFrontendMemberMetadata : public UObject
+UCLASS(MinimalAPI, BlueprintType)
+class UMetaSoundFrontendMemberMetadata : public UObject
 {
 	GENERATED_BODY()
 
@@ -1796,7 +1965,7 @@ public:
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendDocumentMetadata
+struct FMetasoundFrontendDocumentMetadata
 {
 	GENERATED_BODY()
 
@@ -1816,18 +1985,18 @@ struct METASOUNDFRONTEND_API FMetasoundFrontendDocumentMetadata
 };
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FMetasoundFrontendDocument
+struct FMetasoundFrontendDocument
 {
 	GENERATED_BODY()
 
 public:
 #if WITH_EDITORONLY_DATA
-	static FMetasoundFrontendVersionNumber GetMaxVersion();
+	static UE_API FMetasoundFrontendVersionNumber GetMaxVersion();
 #endif // WITH_EDITORONLY_DATA
 
 	Metasound::Frontend::FAccessPoint AccessPoint;
 
-	FMetasoundFrontendDocument();
+	UE_API FMetasoundFrontendDocument();
 
 	UPROPERTY(EditAnywhere, Category = Metadata)
 	FMetasoundFrontendDocumentMetadata Metadata;
@@ -1895,6 +2064,12 @@ METASOUNDFRONTEND_API const TCHAR* LexToString(EMetasoundFrontendVertexAccessTyp
 
 namespace Metasound::Frontend
 {
+	// Convert access type between enums
+	METASOUNDFRONTEND_API EMetasoundFrontendVertexAccessType CoreVertexAccessTypeToFrontendVertexAccessType(Metasound::EVertexAccessType InAccessType);
+
+	// Convert access type between enums
+	METASOUNDFRONTEND_API EVertexAccessType FrontendVertexAccessTypeToCoreVertexAccessType(EMetasoundFrontendVertexAccessType InAccessType);
+
 	METASOUNDFRONTEND_API bool StringToClassType(const FString& InString, EMetasoundFrontendClassType& OutClassType);
 
 	/** Signature of function called for each found literal. */
@@ -1915,7 +2090,11 @@ namespace Metasound::Frontend
 	/** Execute the provided function for each literal on a FMetasoundFrontendClass.*/
 	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendClass& InClass, FForEachLiteralFunctionRef OnLiteral);
 
+	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendClassInterface& InClassInterface, FForEachLiteralFunctionRef OnLiteral);
+
+
 	/** Execute the provided function for each literal on a FMetasoundFrontendNode.*/
 	METASOUNDFRONTEND_API void ForEachLiteral(const FMetasoundFrontendNode& InNode, FForEachLiteralFunctionRef OnLiteral);
 } // namespace Metasound::Frontend
 
+#undef UE_API

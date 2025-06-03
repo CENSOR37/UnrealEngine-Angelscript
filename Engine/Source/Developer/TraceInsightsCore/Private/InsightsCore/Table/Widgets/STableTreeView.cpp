@@ -12,6 +12,7 @@
 #include "Logging/MessageLog.h"
 #include "SlateOptMacros.h"
 #include "Styling/StyleColors.h"
+#include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/SToolTip.h"
@@ -348,95 +349,163 @@ END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 TSharedRef<SWidget> STableTreeView::ConstructHierarchyBreadcrumbTrail()
 {
-	return SNew(SHorizontalBox)
+	TSharedRef<SWidget> Widget = SNew(SOverlay)
 
-	+ SHorizontalBox::Slot()
-	.AutoWidth()
-	.VAlign(VAlign_Center)
-	[
-		SNew(STextBlock)
-		.Text(LOCTEXT("GroupByText", "Hierarchy:"))
-		.Margin(FMargin(0.0f, 0.0f, 4.0f, 0.0f))
-	]
+		+ SOverlay::Slot()
+		[
+			SNew(SComboButton)
+			.HasDownArrow(false)
+			.ToolTipText(LOCTEXT("GroupingsTooltip", "Groupings Hierarchy"))
+			.OnGetMenuContent_Lambda([this]() -> TSharedRef<SWidget>
+				{
+					check(CurrentGroupings.Num() > 0);
+					return GetGroupingCrumbMenuContent(CurrentGroupings.Last());
+				})
+			.OnComboBoxOpened_Lambda([this]()
+				{
+					check(CurrentGroupings.Num() > 0);
+					OnGroupingCrumbClicked(CurrentGroupings.Last());
+				})
+			.ButtonContent()
+			[
+				SNew(SBox)
+				.HAlign(HAlign_Left)
+				[
+					SAssignNew(GroupingBreadcrumbTrail, SBreadcrumbTrail<TSharedPtr<FTreeNodeGrouping>>)
+					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+					.TextStyle(FAppStyle::Get(), "NormalText")
+					.DelimiterImage(FAppStyle::Get().GetBrush("Icons.ChevronRight"))
+					.ButtonContentPadding(FMargin(3.0f, 2.0f))
+					.GetCrumbMenuContent(this, &STableTreeView::GetGroupingCrumbMenuContent)
+					.OnCrumbClicked(this, &STableTreeView::OnGroupingCrumbClicked)
+					.ToolTipText(LOCTEXT("GroupingCrumbTooltip", "Click a grouping to remove the additional groupings.\nClick a separator to add/insert a new grouping or to change the current groupings."))
+				]
+			]
+		]
 
-	+ SHorizontalBox::Slot()
-	.FillWidth(1.0f)
-	.VAlign(VAlign_Center)
-	[
-		SAssignNew(GroupingBreadcrumbTrail, SBreadcrumbTrail<TSharedPtr<FTreeNodeGrouping>>)
-		.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-		.ButtonContentPadding(FMargin(3.0f, 2.0f))
-		.TextStyle(FAppStyle::Get(), "NormalText")
-		.DelimiterImage(FAppStyle::Get().GetBrush("Icons.ChevronRight"))
-		.OnCrumbClicked(this, &STableTreeView::OnGroupingCrumbClicked)
-		.GetCrumbMenuContent(this, &STableTreeView::GetGroupingCrumbMenuContent)
-	];
+		+ SOverlay::Slot()
+		[
+			SNew(SBox)
+			.HAlign(HAlign_Right)
+			.VAlign(VAlign_Center)
+			.Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f))
+			.Visibility_Lambda([this]() ->EVisibility
+				{
+					return (CurrentGroupings.Num() == 1) ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+				})
+			[
+				SNew(STextBlock)
+				.ColorAndOpacity(FSlateColor(EStyleColor::White25))
+				.Text(LOCTEXT("GroupingsHintText", "Click to add or edit groupings"))
+			]
+		];
+
+	GroupingBreadcrumbTrail->ScrollToEnd();
+	return Widget;
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
-void STableTreeView::ConstructHeaderArea(TSharedRef<SVerticalBox> InWidgetContent)
+TSharedPtr<SWidget> STableTreeView::ConstructFilterToolbar()
 {
-	InWidgetContent->AddSlot()
-	.VAlign(VAlign_Center)
-	.AutoHeight()
-	.Padding(2.0f)
-	[
-		SNew(SHorizontalBox)
+	TSharedPtr<SHorizontalBox> Box = SNew(SHorizontalBox);
 
-		+ SHorizontalBox::Slot()
+	Box->AddSlot()
 		.FillWidth(1.0f)
 		.VAlign(VAlign_Center)
 		[
 			ConstructSearchBox()
-		]
+		];
 
-		+ SHorizontalBox::Slot()
+	Box->AddSlot()
 		.AutoWidth()
 		.Padding(4.0f, 0.0f, 0.0f, 0.0f)
 		.VAlign(VAlign_Center)
 		[
 			ConstructFilterConfiguratorButton()
-		]
-	];
+		];
 
-	TSharedPtr<SWidget> ToolbarWidget = ConstructToolbar();
-	if (ToolbarWidget)
+	return Box;
+}
+END_SLATE_FUNCTION_BUILD_OPTIMIZATION
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
+void STableTreeView::ConstructHeaderArea(TSharedRef<SVerticalBox> InHostBox)
+{
+	TSharedPtr<SWidget> FilterToolbarWidget = ConstructFilterToolbar();
+	if (FilterToolbarWidget)
 	{
-		InWidgetContent->AddSlot()
-		.VAlign(VAlign_Center)
-		.AutoHeight()
-		.Padding(2.0f)
-		[
-			SNew(SHorizontalBox)
-
-			+ SHorizontalBox::Slot()
-			.FillWidth(1.0f)
+		InHostBox->AddSlot()
 			.VAlign(VAlign_Center)
+			.AutoHeight()
+			.Padding(2.0f)
 			[
-				ConstructHierarchyBreadcrumbTrail()
-			]
+				FilterToolbarWidget.ToSharedRef()
+			];
+	}
 
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.Padding(4.0f, 0.0f, 0.0f, 0.0f)
+	TSharedPtr<SWidget> HierarchyBreadcrumbTrailWidget = ConstructHierarchyBreadcrumbTrail();
+	TSharedPtr<SWidget> ToolbarWidget = ConstructToolbar();
+	if (HierarchyBreadcrumbTrailWidget && ToolbarWidget)
+	{
+		InHostBox->AddSlot()
 			.VAlign(VAlign_Center)
+			.AutoHeight()
+			.Padding(2.0f)
+			[
+				SNew(SHorizontalBox)
+
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				[
+					HierarchyBreadcrumbTrailWidget.ToSharedRef()
+				]
+
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(4.0f, 0.0f, 0.0f, 0.0f)
+				.VAlign(VAlign_Center)
+				[
+					ToolbarWidget.ToSharedRef()
+				]
+			];
+	}
+	else if (HierarchyBreadcrumbTrailWidget)
+	{
+		InHostBox->AddSlot()
+			.VAlign(VAlign_Center)
+			.AutoHeight()
+			.Padding(2.0f)
+			[
+				HierarchyBreadcrumbTrailWidget.ToSharedRef()
+			];
+	}
+	else if (ToolbarWidget)
+	{
+		InHostBox->AddSlot()
+			.VAlign(VAlign_Center)
+			.AutoHeight()
+			.Padding(2.0f)
 			[
 				ToolbarWidget.ToSharedRef()
-			]
-		];
+			];
 	}
-	else
+
+	TSharedPtr<SWidget> ExtraToolbarWidget = ConstructExtraToolbar();
+	if (ExtraToolbarWidget)
 	{
-		InWidgetContent->AddSlot()
-		.VAlign(VAlign_Center)
-		.AutoHeight()
-		.Padding(2.0f)
-		[
-			ConstructHierarchyBreadcrumbTrail()
-		];
+		InHostBox->AddSlot()
+			.VAlign(VAlign_Center)
+			.AutoHeight()
+			.Padding(2.0f)
+			[
+				ExtraToolbarWidget.ToSharedRef()
+			];
 	}
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
@@ -444,17 +513,17 @@ END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
-void STableTreeView::ConstructFooterArea(TSharedRef<SVerticalBox> InWidgetContent)
+void STableTreeView::ConstructFooterArea(TSharedRef<SVerticalBox> InHostBox)
 {
 	TSharedPtr<SWidget> FooterWidget = ConstructFooter();
 	if (FooterWidget.IsValid())
 	{
-		InWidgetContent->AddSlot()
-		.AutoHeight()
-		.Padding(0.0f, 6.0f, 0.0f, 0.0f)
-		[
-			FooterWidget.ToSharedRef()
-		];
+		InHostBox->AddSlot()
+			.AutoHeight()
+			.Padding(0.0f, 6.0f, 0.0f, 0.0f)
+			[
+				FooterWidget.ToSharedRef()
+			];
 	}
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
@@ -476,7 +545,7 @@ TSharedPtr<SWidget> STableTreeView::TreeView_GetMenuContent()
 	}
 	else if (NumSelectedNodes == 1)
 	{
-		FString ItemName = SelectedNode->GetName().ToString();
+		FString ItemName = SelectedNode->GetDisplayName().ToString();
 		const int32 MaxStringLen = 64;
 		if (ItemName.Len() > MaxStringLen)
 		{
@@ -706,7 +775,9 @@ void STableTreeView::TreeView_BuildViewColumnMenu(FMenuBuilder& MenuBuilder)
 
 void STableTreeView::TreeView_BuildExportMenu(FMenuBuilder& MenuBuilder)
 {
-	MenuBuilder.BeginSection("Export", LOCTEXT("ContextMenu_Section_Export", "Export"));
+	MenuBuilder.SetSearchable(false);
+
+	MenuBuilder.BeginSection("Export");
 	{
 		MenuBuilder.AddMenuEntry
 		(
@@ -1040,7 +1111,9 @@ void STableTreeView::ApplyNodeFiltering()
 
 	// TableRowNodes --> FilteredNodes / FilteredNodesPtr
 	FilteredNodes.Reset();
-	if (FilterConfiguratorToUse && !FilterConfiguratorToUse->IsEmpty())
+	const bool bHasValidFilterConfigurator = FilterConfiguratorToUse && !FilterConfiguratorToUse->IsEmpty();
+	const bool bHasCustomNodeFilter = HasCustomNodeFilter();
+	if (bHasValidFilterConfigurator || bHasCustomNodeFilter)
 	{
 		for (const FTableTreeNodePtr& NodePtr : TableRowNodes)
 		{
@@ -1048,17 +1121,25 @@ void STableTreeView::ApplyNodeFiltering()
 			{
 				break;
 			}
-
-			if (FilterNode(*FilterConfiguratorToUse, *NodePtr))
+			if ((!bHasValidFilterConfigurator || FilterNode(*FilterConfiguratorToUse, *NodePtr)) &&
+				(!bHasCustomNodeFilter || FilterNodeCustom(*NodePtr)))
 			{
 				FilteredNodes.Add(NodePtr);
 			}
 		}
-		FilteredNodesPtr = &FilteredNodes;
+		if (FilteredNodes.Num() != TableRowNodes.Num())
+		{
+			FilteredNodesPtr = &FilteredNodes;
+		}
+		else
+		{
+			FilteredNodes.Reset();
+			FilteredNodesPtr = &TableRowNodes; // no filter; includes all nodes
+		}
 	}
 	else
 	{
-		FilteredNodesPtr = &TableRowNodes;
+		FilteredNodesPtr = &TableRowNodes; // no filter; includes all nodes
 	}
 
 	Stopwatch.Stop();
@@ -1211,7 +1292,7 @@ FReply STableTreeView::FilterConfigurator_OnClicked()
 		CurrentAsyncOpFilterConfigurator = new FFilterConfigurator(*FilterConfigurator);
 	}
 
-	FFilterService::Get()->CreateFilterConfiguratorWidget(FilterConfigurator);
+	FFilterService::Get()->CreateFilterConfiguratorWidget(FilterConfigurator, SharedThis(this));
 
 	return FReply::Handled();
 }
@@ -1246,7 +1327,7 @@ void STableTreeView::InitHierarchyFiltering()
 
 void STableTreeView::HandleItemToStringArray(const FTableTreeNodePtr& FTableTreeNodePtr, TArray<FString>& OutSearchStrings)
 {
-	OutSearchStrings.Add(FTableTreeNodePtr->GetName().ToString());
+	OutSearchStrings.Add(FTableTreeNodePtr->GetDisplayName().ToString());
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2021,16 +2102,14 @@ void STableTreeView::PostChangeGroupings()
 	for (TSharedPtr<FTreeNodeGrouping>& GroupingPtr : CurrentGroupings)
 	{
 		const FName& ColumnId = GroupingPtr->GetColumnId();
-
 		if (ColumnId != NAME_None)
 		{
 			if (bAdjustHierarchyColumnWidth)
 			{
 				// Compute width for Hierarchy column based on column used in grouping and its indentation.
-				const int32 NumColumns = TreeViewHeaderRow->GetColumns().Num();
-				for (int32 ColumnIndex = 0; ColumnIndex < NumColumns; ++ColumnIndex)
+				const TIndirectArray<SHeaderRow::FColumn>& HeaderRowColumns = TreeViewHeaderRow->GetColumns();
+				for (const SHeaderRow::FColumn& CurrentColumn : HeaderRowColumns)
 				{
-					const SHeaderRow::FColumn& CurrentColumn = TreeViewHeaderRow->GetColumns()[ColumnIndex];
 					if (CurrentColumn.ColumnId == ColumnId)
 					{
 						const float Width = HierarchyMinWidth + GroupingDepth + CurrentColumn.GetWidth();
@@ -2108,6 +2187,8 @@ void STableTreeView::RebuildGroupingCrumbs()
 	{
 		GroupingBreadcrumbTrail->PushCrumb(Grouping->GetShortName(), Grouping);
 	}
+
+	GroupingBreadcrumbTrail->ScrollToEnd();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3852,10 +3933,19 @@ void STableTreeView::UpdateBannerText()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FReply STableTreeView::OnApplyViewPreset(const ITableTreeViewPreset* InPreset)
+TSharedPtr<ITableTreeViewPreset> STableTreeView::GetSelectedViewPreset() const
 {
-	ApplyViewPreset(*InPreset);
-	return FReply::Handled();
+	return PresetComboBox->GetSelectedItem();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STableTreeView::SelectViewPreset(TSharedPtr<ITableTreeViewPreset> InPreset)
+{
+	if (PresetComboBox)
+	{
+		PresetComboBox->SetSelectedItem(InPreset);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3873,6 +3963,8 @@ void STableTreeView::ApplyViewPreset(const ITableTreeViewPreset& InPreset)
 	TArray<FTableColumnConfig > ColumnConfigSet;
 	InPreset.GetColumnConfigSet(ColumnConfigSet);
 	ApplyColumnConfig(ColumnConfigSet);
+
+	InPreset.OnAppliedToView(*this);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3937,6 +4029,41 @@ FText STableTreeView::ViewPreset_GetSelectedToolTipText() const
 {
 	return SelectedViewPreset ? SelectedViewPreset->GetToolTip() : LOCTEXT("CustomPreset_ToolTip", "Custom Preset");
 }
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
+void STableTreeView::ConstructViewPreset(TSharedPtr<SHorizontalBox> Box, float MinDesiredWidth)
+{
+	Box->AddSlot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("View", "View:"))
+		];
+
+	Box->AddSlot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SBox)
+			.MinDesiredWidth(MinDesiredWidth)
+			[
+				SAssignNew(PresetComboBox, SComboBox<TSharedRef<ITableTreeViewPreset>>)
+				.ToolTipText(this, &STableTreeView::ViewPreset_GetSelectedToolTipText)
+				.OptionsSource(GetAvailableViewPresets())
+				.OnSelectionChanged(this, &STableTreeView::ViewPreset_OnSelectionChanged)
+				.OnGenerateWidget(this, &STableTreeView::ViewPreset_OnGenerateWidget)
+				[
+					SNew(STextBlock)
+					.Text(this, &STableTreeView::ViewPreset_GetSelectedText)
+				]
+			]
+		];
+}
+END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 

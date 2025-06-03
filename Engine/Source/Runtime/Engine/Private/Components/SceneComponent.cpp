@@ -8,6 +8,7 @@
 #include "Components/SceneComponent.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/Level.h"
+#include "Engine/World.h"
 #include "EngineStats.h"
 #include "Components/StaticMeshComponent.h"
 #include "AI/NavigationSystemBase.h"
@@ -17,15 +18,18 @@
 #include "Engine/Texture2D.h"
 #include "ComponentReregisterContext.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
+#include "TransformStateStream.h"
+#include "TransformStateStreamImpl.h"
 #include "UnrealEngine.h"
 #include "Logging/MessageLog.h"
 #include "Net/UnrealNetwork.h"
 #include "ComponentUtils.h"
+#include "ObjectTrace.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "UObject/UObjectAnnotation.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "UObject/UObjectThreadContext.h"
-#include "UObject/UE5PrivateFrostyStreamObjectVersion.h"
+#include "UObject/UE5SpecialProjectStreamObjectVersion.h"
 #include "Engine/SCS_Node.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -35,6 +39,10 @@
 #include "UObject/ICookInfo.h"
 #include "Misc/DataValidation.h"
 #include "Misc/EnumRange.h"
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+#include "UObject/UObjectMigrationContext.h"
+#endif
 
 #define LOCTEXT_NAMESPACE "SceneComponent"
 
@@ -48,6 +56,15 @@ namespace SceneComponentStatics
 
 namespace SceneComponentCVars
 {
+	bool bEnableGroupedComponentMovement = false;
+	static FAutoConsoleVariableRef CVarEnableGroupedComponentMovement(
+		TEXT("s.GroupedComponentMovement.Enable"),
+		bEnableGroupedComponentMovement,
+		TEXT("Scene Component bEnableGroupedComponentMovement:\n")
+		TEXT("\tTrue: Allows the deferring of propagating component transforms when using scoped movements using EScopedUpdate::DeferredGroupUpdates.\n")
+		TEXT("\tFalse: Transforms will always be propagated immediately upon the ending of a movement scope."),
+		ECVF_Default);
+
 	bool bCheckRootComponentReplicationOnAttachedChildren = true;
 	static FAutoConsoleVariableRef CVarCheckRootComponentReplicationOnAttachedChildren(
 		TEXT("s.CheckRootComponentReplicationOnAttachedChildren"),
@@ -55,13 +72,28 @@ namespace SceneComponentCVars
 		TEXT("Scene Component OnRep_AttachedChildren:\n")
 		TEXT("false: fix up any children that are missing the parent, true: fixes up all children except non-replicated root components (default)"),
 		ECVF_Default);
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	bool bAllowRemoteAttachedChildren = true;
+	static FAutoConsoleVariableRef AllowRemoteAttachedChildren(TEXT("DSTM.AllowRemoteAttachedChildren"), bAllowRemoteAttachedChildren, TEXT("Do we allow AttachChildren of a SceneComponent to exist only Remotely?"));
+#endif
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+	bool bWarnSceneComponentStaticMobilityMove = true;
+	static FAutoConsoleVariableRef CVarWarnSceneComponentStaticMobilityMove(
+		TEXT("s.WarnSceneComponentStaticMobilityMove"),
+		bWarnSceneComponentStaticMobilityMove,
+		TEXT("If enabled, output a warning to the message and output log about static mobility moves for scene components."),
+		ECVF_Default
+	);
+#endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 }
 
 DEFINE_LOG_CATEGORY_STATIC(LogSceneComponent, Log, All);
 
 DECLARE_CYCLE_STAT(TEXT("UpdateComponentToWorld"), STAT_UpdateComponentToWorld, STATGROUP_Component);
 DECLARE_CYCLE_STAT(TEXT("UpdateChildTransforms"), STAT_UpdateChildTransforms, STATGROUP_Component);
-DECLARE_CYCLE_STAT(TEXT("Component CalcBounds"), STAT_ComponentCalcBounds, STATGROUP_Component);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("Component CalcBounds"), STAT_ComponentCalcBounds, STATGROUP_Component, EStatFlags::Verbose);
 DECLARE_CYCLE_STAT(TEXT("Component UpdateNavData"), STAT_ComponentUpdateNavData, STATGROUP_Component);
 DECLARE_CYCLE_STAT(TEXT("Component PostUpdateNavData"), STAT_ComponentPostUpdateNavData, STATGROUP_Component);
 
@@ -482,7 +514,7 @@ static bool CheckDescendantsAreAlsoCulledForTarget(USceneComponent const* SceneC
 		}
 		else
 		{
-			UE_LOG(LogSceneComponent, Display, TEXT("Scene component %s will eot be culled"), *GetPathNameSafe(ChildSceneComponent));
+			UE_LOG(LogSceneComponent, Display, TEXT("Scene component %s will be culled"), *GetPathNameSafe(ChildSceneComponent));
 		}
 	}
 
@@ -763,7 +795,7 @@ void USceneComponent::UpdateComponentToWorldWithParent(USceneComponent* Parent,F
 	}
 }
 
-void USceneComponent::OnRegister()
+void USceneComponent::AttachToParent()
 {
 	// If we need to perform a call to AttachTo, do that now
 	// At this point scene component still has no any state (rendering, physics),
@@ -781,7 +813,29 @@ void USceneComponent::OnRegister()
 			SetShouldSnapScaleWhenAttached(false);
 		}
 	}
-	
+}
+
+void USceneComponent::OnPreRegister()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(USceneComponent::OnPreRegister)
+	AttachToParent();
+	Super::OnPreRegister();
+}
+
+void USceneComponent::OnRegister()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(USceneComponent::OnRegister)
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	// Only AttachToParent if we are not migrating
+	if (!FUObjectMigrationContext::GetCurrentMigrationContext())
+	{
+		AttachToParent();
+	}
+#else
+	AttachToParent();
+#endif
+
 	// Cache the level collection that contains the level in which this component is registered for fast access in IsVisible().
 	const UWorld* const World = GetWorld();
 	if (World)
@@ -812,9 +866,9 @@ void USceneComponent::CreateSpriteComponent(class UTexture2D* SpriteTexture, boo
 			FCookLoadScope EditorOnlyLoadScope(ECookLoadType::EditorOnly);
 			const EObjectFlags TransactionalFlag = GetFlags() & RF_Transactional;
 			SpriteComponent = NewObject<UBillboardComponent>(GetOwner(), NAME_None, TransactionalFlag | RF_Transient | RF_TextExportTransient);
+			SpriteComponent->Sprite = SpriteTexture ? SpriteTexture : LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EditorResources/EmptyActor.EmptyActor"));
 		}
 
-		SpriteComponent->Sprite = SpriteTexture? SpriteTexture : LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EditorResources/EmptyActor.EmptyActor"));
 		SpriteComponent->SetRelativeScale3D_Direct(FVector(0.5f, 0.5f, 0.5f));
 		SpriteComponent->Mobility = EComponentMobility::Movable;
 		SpriteComponent->AlwaysLoadOnClient = false;
@@ -839,6 +893,10 @@ void USceneComponent::CreateSpriteComponent(class UTexture2D* SpriteTexture, boo
 void USceneComponent::OnUnregister()
 {
 	CachedLevelCollection = nullptr;
+
+#if WITH_STATE_STREAM_ACTOR
+	TransformHandle = {};
+#endif
 
 	Super::OnUnregister();
 }
@@ -893,6 +951,8 @@ void USceneComponent::PropagateTransformUpdate(bool bTransformChanged, EUpdateTr
 	FPlatformMisc::Prefetch(AttachedChildren.GetData());
 	if (bTransformChanged)
 	{
+		TRACE_OBJECT_TRANSFORM(this, GetComponentToWorld(), Teleport);
+		
 		//QUICK_SCOPE_CYCLE_COUNTER(STAT_USceneComponent_PropagateTransformUpdate_TransformChanged);
 		{
 			// Then update bounds
@@ -913,6 +973,12 @@ void USceneComponent::PropagateTransformUpdate(bool bTransformChanged, EUpdateTr
 
 			// Flag render transform as dirty
 			MarkRenderTransformDirty();
+
+#if WITH_STATE_STREAM_ACTOR
+			FTransformDynamicState Ds;
+			Ds.SetLocalTransform(ComponentToWorld);
+			TransformHandle.Update(Ds);
+#endif
 		}
 		
 		{
@@ -964,6 +1030,12 @@ void USceneComponent::PropagateTransformUpdate(bool bTransformChanged, EUpdateTr
 			//QUICK_SCOPE_CYCLE_COUNTER(STAT_USceneComponent_PropagateTransformUpdate_MarkRenderTransformDirty);
 			// Need to flag as dirty so new bounds are sent to render thread
 			MarkRenderTransformDirty();
+
+#if WITH_STATE_STREAM_ACTOR
+			FTransformDynamicState Ds;
+			Ds.SetLocalTransform(ComponentToWorld);
+			TransformHandle.Update(Ds);
+#endif
 		}
 	}
 }
@@ -973,8 +1045,14 @@ bool USceneComponent::IsDeferringMovementUpdates(const FScopedMovementUpdate& Sc
 	return ScopedUpdate.IsDeferringUpdates();
 }
 
+bool USceneComponent::HasGroupedMovementUpdate(const FScopedMovementUpdate& ScopedUpdate) const
+{
+	return ScopedUpdate.IsGroupUpdate();
+}
+
 bool USceneComponent::UpdateOverlaps(const TOverlapArrayView* PendingOverlaps /* = nullptr */, bool bDoNotifies /* = true */, const TOverlapArrayView* OverlapsAtEndLocation /* = nullptr */)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(USceneComponent::UpdateOverlaps)
 	if (IsDeferringMovementUpdates())
 	{
 		GetCurrentScopedMovement()->ForceOverlapUpdate();
@@ -985,6 +1063,156 @@ bool USceneComponent::UpdateOverlaps(const TOverlapArrayView* PendingOverlaps /*
 	}
 
 	return bSkipUpdateOverlaps;
+}
+
+static TOptional<TOverlapArrayView> GetOverlapsAtEnd(
+	UPrimitiveComponent& PrimComponent, 
+	TInlineOverlapInfoArray& OutEndOverlaps,
+	const FDeferredComponentMoveData& GroupedMoveData)
+{
+	const bool bTransformChanged = GroupedMoveData.bHasTransformMovedForGroupUpdate;
+	
+	TOptional<TOverlapArrayView> Result;
+	switch (GroupedMoveData.OverlapState)
+	{
+	case FScopedMovementUpdate::EOverlapState::eUseParent:
+		{
+			// Only rotation could have possibly changed
+			if (bTransformChanged && PrimComponent.AreSymmetricRotations(GroupedMoveData.InitialTransform.GetRotation(), PrimComponent.GetComponentQuat(), PrimComponent.GetComponentScale()))
+			{
+				if (PrimComponent.ConvertRotationOverlapsToCurrentOverlaps(OutEndOverlaps, PrimComponent.GetOverlapInfos()))
+				{
+					Result = OutEndOverlaps;
+				}
+			}
+			else
+			{
+				// Use current overlaps (unchanged)
+				Result = PrimComponent.GetOverlapInfos();
+			}
+			break;
+		}
+	case FScopedMovementUpdate::EOverlapState::eUnknown:
+	case FScopedMovementUpdate::EOverlapState::eForceUpdate:
+		{
+			break;
+		}
+	case FScopedMovementUpdate::EOverlapState::eIncludesOverlaps:
+		{
+			if (GroupedMoveData.FinalOverlapCandidatesIndex == INDEX_NONE)
+			{
+				// Overlapping nothing
+				Result = OutEndOverlaps;
+			}
+			else
+			{
+				// Fill in EndOverlaps with overlaps valid at the end location.
+				const bool bMatchingScale = FTransform::AreScale3DsEqual(GroupedMoveData.InitialTransform, PrimComponent.GetComponentTransform());
+				if (bMatchingScale)
+				{
+					const bool bHasEndOverlaps = PrimComponent.ConvertSweptOverlapsToCurrentOverlaps(
+						OutEndOverlaps, GroupedMoveData.PendingOverlaps, GroupedMoveData.FinalOverlapCandidatesIndex,
+						PrimComponent.GetComponentLocation(), PrimComponent.GetComponentQuat());
+
+					if (bHasEndOverlaps)
+					{
+						Result = OutEndOverlaps;
+					}
+				}
+			}
+			break;
+		}
+	default:
+		{
+			checkf(false, TEXT("Unknown FScopedMovementUpdate::EOverlapState value"));
+			break;
+		}
+	}
+
+	return Result;
+}
+
+void USceneComponent::ProcessDeferredMovementGroup(const FDeferredComponentMoveData& GroupedMoveData)
+{
+	ensure(IsGroupedComponentMovementEnabled());
+	
+	// If we need to apply the deferred movement group, then do so here so it all happens at once
+	if (!bHasGroupedMoveThisFrame)
+	{
+		ensureMsgf(false, TEXT("Attempting to move a deferred group when none have been applied"));
+		return;
+	}
+
+	// The expense part of moving scene components comes here, as this function will block the async physics thread
+	if (GroupedMoveData.bHasTransformMovedForGroupUpdate)
+	{
+		// Actually propagate the transform update for the grouped move now all at once
+		PropagateTransformUpdate(true, EUpdateTransformFlags::None, GroupedMoveData.TeleportType);
+	}
+
+	if (GroupedMoveData.bHasTransformMovedForGroupUpdate || GroupedMoveData.bHasMoved)
+	{
+		if (UPrimitiveComponent* PrimitiveThis = Cast<UPrimitiveComponent>(this))
+		{
+			// NOTE: UpdateOverlaps filters events to only consider overlaps where bGenerateOverlapEvents is true for both components, so it's ok if we queued up other overlaps.
+			TInlineOverlapInfoArray EndOverlaps;
+			const TOverlapArrayView PendingOverlaps(GroupedMoveData.PendingOverlaps);
+			const TOptional<TOverlapArrayView> EndOverlapsOptional = GetOverlapsAtEnd(*PrimitiveThis, EndOverlaps, GroupedMoveData);
+			UpdateOverlaps(&PendingOverlaps, true, EndOverlapsOptional.IsSet() ? &(EndOverlapsOptional.GetValue()) : nullptr);
+		}
+		else
+		{
+			UpdateOverlaps(nullptr, true, nullptr);
+		}
+	}
+
+	// Dispatch all deferred blocking hits
+	if (GroupedMoveData.BlockingHits.Num() > 0)
+	{
+		if (AActor* const Owner = GetOwner())
+		{
+			// If we have blocking hits, we must be a primitive component.
+			UPrimitiveComponent* PrimitiveThis = CastChecked<UPrimitiveComponent>(this);
+			for (const FHitResult& Hit : GroupedMoveData.BlockingHits)
+			{
+				// Overlaps may have caused us to be destroyed, as could other queued blocking hits.
+				if (!IsValid(PrimitiveThis))
+				{
+					break;
+				}
+	
+				// Collision response may change (due to overlaps or multiple blocking hits), make sure it's still considered blocking.
+				if (PrimitiveThis->GetCollisionResponseToComponent(Hit.GetComponent()) == ECR_Block)
+				{
+					PrimitiveThis->DispatchBlockingHit(*Owner, Hit);
+				}
+			}
+		}
+	}
+
+	// Reset our flag for if we have a deferred move this frame
+	bHasGroupedMoveThisFrame = false;
+}
+
+bool USceneComponent::IsGroupedComponentMovementEnabled()
+{
+	return SceneComponentCVars::bEnableGroupedComponentMovement;	
+}
+
+void USceneComponent::BeginScopedMovementUpdate(FScopedMovementUpdate& ScopedUpdate)
+{
+	checkSlow(IsInGameThread());
+	checkSlow(IsDeferringMovementUpdates(ScopedUpdate) || HasGroupedMovementUpdate(ScopedUpdate));
+
+	// What happens if your component is in a grouped update here, but gets moved elsewhere too? 	
+	if (ScopedUpdate.bIsGroupDeferedUpdate && IsGroupedComponentMovementEnabled())
+	{		
+		// TODO_BH: How do we want to handle multiple group moves per frame? 
+		// We would need to keep track of an array of deferred moves to apply at once instead of just one GroupedMoveData instance
+		bHasGroupedMoveThisFrame = true;
+	}
+
+	ScopedMovementStack.Push(&ScopedUpdate);
 }
 
 void USceneComponent::EndScopedMovementUpdate(class FScopedMovementUpdate& CompletedScope)
@@ -1007,52 +1235,71 @@ void USceneComponent::EndScopedMovementUpdate(class FScopedMovementUpdate& Compl
 		{
 			// This was the last item on the stack, time to apply the updates if necessary
 			const bool bTransformChanged = CurrentScopedUpdate->IsTransformDirty();
-			if (bTransformChanged)
-			{
-				// Pass teleport flag if set
-				PropagateTransformUpdate(true, EUpdateTransformFlags::None, CurrentScopedUpdate->TeleportType);
-			}
 
-			// We may have moved somewhere and then moved back to the start, we still need to update overlaps if we touched things along the way.
-			// If no movement and no change in transform, nothing changed.
-			if (bTransformChanged || CurrentScopedUpdate->bHasMoved)
+			// For group updates, we want to note the current state but do all the work later on in tick
+			// If group movements are disabled, then just proceed as normal.
+			if (CurrentScopedUpdate->bIsGroupDeferedUpdate && IsGroupedComponentMovementEnabled())
 			{
-				UPrimitiveComponent* PrimitiveThis = Cast<UPrimitiveComponent>(this);
-				if (PrimitiveThis)
-				{
-					// NOTE: UpdateOverlaps filters events to only consider overlaps where bGenerateOverlapEvents is true for both components, so it's ok if we queued up other overlaps.
-					TInlineOverlapInfoArray EndOverlaps;
-					const TOverlapArrayView PendingOverlaps(CurrentScopedUpdate->GetPendingOverlaps());
-					const TOptional<TOverlapArrayView> EndOverlapsOptional = CurrentScopedUpdate->GetOverlapsAtEnd(*PrimitiveThis, EndOverlaps, bTransformChanged);
-					UpdateOverlaps(&PendingOverlaps, true, EndOverlapsOptional.IsSet() ? &(EndOverlapsOptional.GetValue()) : nullptr);
-				}
-				else
-				{
-					UpdateOverlaps(nullptr, true, nullptr);
-				}
-			}
+				ensure(bHasGroupedMoveThisFrame == true);
+				
+				// Notify the outer world of this component's desire to be updated in a 
+				// deferred movement group, later in the frame 
+				UWorld* World = GetWorld();
+				check(World);
 
-			// Dispatch all deferred blocking hits
-			if (CurrentScopedUpdate->BlockingHits.Num() > 0)
+				World->PushComponentGroupMove(CurrentScopedUpdate);					
+			}
+			else
 			{
-				AActor* const Owner = GetOwner();
-				if (Owner)
+				if (bTransformChanged)
 				{
-					// If we have blocking hits, we must be a primitive component.
-					UPrimitiveComponent* PrimitiveThis = CastChecked<UPrimitiveComponent>(this);
-					for (const FHitResult& Hit : CurrentScopedUpdate->BlockingHits)
+					// Pass teleport flag if set
+					// Note: This call to "PropagateTransformUpdate" is what will eventually block our async physics thread, 
+					// and is what we want to avoid when doing "grouped updates"
+					PropagateTransformUpdate(true, EUpdateTransformFlags::None, CurrentScopedUpdate->TeleportType);
+				}
+
+				// We may have moved somewhere and then moved back to the start, we still need to update overlaps if we touched things along the way.
+				// If no movement and no change in transform, nothing changed.
+				if (bTransformChanged || CurrentScopedUpdate->bHasMoved)
+				{
+					UPrimitiveComponent* PrimitiveThis = Cast<UPrimitiveComponent>(this);
+					if (PrimitiveThis)
 					{
-						// Overlaps may have caused us to be destroyed, as could other queued blocking hits.
-						if (!IsValid(PrimitiveThis))
-						{
-							break;
-						}
+						// NOTE: UpdateOverlaps filters events to only consider overlaps where bGenerateOverlapEvents is true for both components, so it's ok if we queued up other overlaps.
+						TInlineOverlapInfoArray EndOverlaps;
+						const TOverlapArrayView PendingOverlaps(CurrentScopedUpdate->GetPendingOverlaps());
+						const TOptional<TOverlapArrayView> EndOverlapsOptional = CurrentScopedUpdate->GetOverlapsAtEnd(*PrimitiveThis, EndOverlaps, bTransformChanged);
+						UpdateOverlaps(&PendingOverlaps, true, EndOverlapsOptional.IsSet() ? &(EndOverlapsOptional.GetValue()) : nullptr);
+					}
+					else
+					{
+						UpdateOverlaps(nullptr, true, nullptr);
+					}
+				}
 
-						// Collision response may change (due to overlaps or multiple blocking hits), make sure it's still considered blocking.
-						if (PrimitiveThis->GetCollisionResponseToComponent(Hit.GetComponent()) == ECR_Block)
+				// Dispatch all deferred blocking hits
+				if (CurrentScopedUpdate->BlockingHits.Num() > 0)
+				{
+					AActor* const Owner = GetOwner();
+					if (Owner)
+					{
+						// If we have blocking hits, we must be a primitive component.
+						UPrimitiveComponent* PrimitiveThis = CastChecked<UPrimitiveComponent>(this);
+						for (const FHitResult& Hit : CurrentScopedUpdate->BlockingHits)
 						{
-							PrimitiveThis->DispatchBlockingHit(*Owner, Hit);
-						}						
+							// Overlaps may have caused us to be destroyed, as could other queued blocking hits.
+							if (!IsValid(PrimitiveThis))
+							{
+								break;
+							}
+
+							// Collision response may change (due to overlaps or multiple blocking hits), make sure it's still considered blocking.
+							if (PrimitiveThis->GetCollisionResponseToComponent(Hit.GetComponent()) == ECR_Block)
+							{
+								PrimitiveThis->DispatchBlockingHit(*Owner, Hit);
+							}
+						}
 					}
 				}
 			}
@@ -1279,7 +1526,7 @@ void USceneComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
 						// We've gotten in to a bad state where the Child's AttachParent doesn't jive with the AttachChildren array
 						// so instead of crashing, gracefully handle and output an error. 
 						// We skip outputting the error if something is pending kill because this is likely a undo/redo situation that is not concerning.
-						if (IsValid(this) && IsValid(Child))
+						if (IsValidChecked(this) && IsValid(Child))
 						{
 							UE_LOG(LogSceneComponent, Error, TEXT("Component '%s' has '%s' in its AttachChildren array, however, '%s' believes it is not attached to anything"), *GetFullName(), *Child->GetFullName(), *Child->GetFullName());
 						}
@@ -1373,7 +1620,7 @@ void USceneComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
 						// We've gotten in to a bad state where the Child's AttachParent doesn't jive with the AttachChildren array
 						// so instead of crashing, gracefully handle and output an error. 
 						// We skip outputting the error if something is pending kill because this is likely a undo/redo situation that is not concerning.
-						if (IsValid(this) && IsValid(Child))
+						if (IsValidChecked(this) && IsValid(Child))
 						{
 							UE_LOG(LogSceneComponent, Error, TEXT("Component '%s' has '%s' in its AttachChildren array, however, '%s' believes it is not attached to anything"), *GetFullName(), *Child->GetFullName(), *Child->GetFullName());
 						}
@@ -1415,6 +1662,13 @@ void USceneComponent::CalcBoundingCylinder(float& CylinderRadius, float& Cylinde
 
 void USceneComponent::UpdateBounds()
 {
+	// UpdateBounds can be called on components marked for garbage (from its BeginDestroy or from an attached component)
+	// In this case, early out as the component will get destroyed anyways
+	if (!IsValidChecked(this))
+	{
+		return;
+	}
+
 	// if use parent bound if attach parent exists, and the flag is set
 	// since parents tick first before child, this should work correctly
 	if ( bUseAttachParentBound && GetAttachParent() != nullptr )
@@ -2258,6 +2512,15 @@ bool USceneComponent::AttachToComponent(USceneComponent* Parent, const FAttachme
 		}
 #endif
 
+#if WITH_STATE_STREAM_ACTOR
+		if (TransformHandle.IsValid())
+		{
+			//FTransformDynamicState Ds;
+			//Ds.SetParent(Parent->TransformHandle);
+			//TransformHandle.Update(Ds);
+		}
+#endif
+
 		switch (AttachmentRules.LocationRule)
 		{
 		case EAttachmentRule::KeepRelative:
@@ -2366,6 +2629,15 @@ void USceneComponent::DetachFromParent(bool bMaintainWorldPosition, bool bCallMo
 		DetachmentRules.RotationRule = EDetachmentRule::KeepWorld;
 		DetachmentRules.ScaleRule = EDetachmentRule::KeepWorld;
 	}
+
+#if WITH_STATE_STREAM_ACTOR
+	if (TransformHandle.IsValid())
+	{
+		//FTransformDynamicState Ds;
+		//Ds.SetParent(FTransformHandle());
+		//TransformHandle.Update(Ds);
+	}
+#endif
 
 	DetachFromComponent(DetachmentRules);
 }
@@ -2506,6 +2778,8 @@ bool USceneComponent::IsAttachedTo(const USceneComponent* TestComp) const
 	return false;
 }
 
+FSceneComponentInstanceData::FSceneComponentInstanceData() = default;
+
 FSceneComponentInstanceData::FSceneComponentInstanceData(const USceneComponent* SourceComponent)
 	: FActorComponentInstanceData(SourceComponent)
 {
@@ -2520,6 +2794,8 @@ FSceneComponentInstanceData::FSceneComponentInstanceData(const USceneComponent* 
 		}
 	}
 }
+
+FSceneComponentInstanceData::~FSceneComponentInstanceData() = default;
 
 bool FSceneComponentInstanceData::ContainsData() const
 {
@@ -2673,7 +2949,6 @@ FTransform USceneComponent::GetSocketTransform(FName SocketName, ERelativeTransf
 		case RTS_Actor:
 		{
 			return GetComponentTransform().GetRelativeTransform( GetOwner()->GetTransform() );
-			break;
 		}
 		case RTS_Component:
 		case RTS_ParentBoneSpace:
@@ -2838,7 +3113,7 @@ APhysicsVolume* USceneComponent::GetPhysicsVolume() const
 
 void USceneComponent::UpdatePhysicsVolume( bool bTriggerNotifiers )
 {
-	if ( bShouldUpdatePhysicsVolume && IsValid(this) )
+	if (bShouldUpdatePhysicsVolume && IsValidChecked(this))
 	{
 		if (UWorld* MyWorld = GetWorld())
 		{
@@ -3090,8 +3365,11 @@ bool USceneComponent::CheckStaticMobilityAndWarn(const FText& ActionText) const
 				if (MyOwner && MyOwner->IsActorInitialized())
 				{
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-					FMessageLog("PIE").Warning(FText::Format(LOCTEXT("InvalidMustBeMovable", "Mobility of {0} : {1} has to be 'Movable' if you'd like to {2}. "),
-						FText::FromString(GetPathNameSafe(GetOwner())), FText::FromString(GetName()), ActionText));
+					if (SceneComponentCVars::bWarnSceneComponentStaticMobilityMove)
+					{
+						FMessageLog("PIE").Warning(FText::Format(LOCTEXT("InvalidMustBeMovable", "Mobility of {0} : {1} has to be 'Movable' if you'd like to {2}. "),
+							FText::FromString(GetPathNameSafe(GetOwner())), FText::FromString(GetName()), ActionText));
+					}
 #endif
 					return true;
 				}
@@ -3130,7 +3408,7 @@ bool USceneComponent::MoveComponentImpl(const FVector& Delta, const FQuat& NewRo
 	SCOPE_CYCLE_COUNTER(STAT_MoveComponentSceneComponentTime);
 
 	// static things can move before they are registered (e.g. immediately after streaming), but not after.
-	if (!IsValid(this) || CheckStaticMobilityAndWarn(SceneComponentStatics::MobilityWarnText))
+	if (!IsValidChecked(this) || CheckStaticMobilityAndWarn(SceneComponentStatics::MobilityWarnText))
 	{
 		if (OutHit)
 		{
@@ -3268,6 +3546,15 @@ bool USceneComponent::GetMaterialPropertyPath(int32 ElementIndex, UObject*& OutO
 void USceneComponent::OnVisibilityChanged()
 {
 	MarkRenderStateDirty();
+
+#if WITH_STATE_STREAM_ACTOR
+	if (TransformHandle.IsValid())
+	{
+		FTransformDynamicState Ds;
+		Ds.SetVisible(IsVisible());
+		TransformHandle.Update(Ds);
+	}
+#endif
 }
 
 void USceneComponent::SetVisibility(const bool bNewVisibility, const USceneComponent::EVisibilityPropagation PropagateToChildren)
@@ -3313,6 +3600,15 @@ void USceneComponent::SetVisibility(const bool bNewVisibility, const USceneCompo
 void USceneComponent::OnHiddenInGameChanged()
 {
 	MarkRenderStateDirty();
+
+#if WITH_STATE_STREAM_ACTOR
+	if (TransformHandle.IsValid())
+	{
+		FTransformDynamicState Ds;
+		Ds.SetVisible(IsVisible());
+		TransformHandle.Update(Ds);
+	}
+#endif
 }
 
 
@@ -3411,6 +3707,31 @@ FBoxSphereBounds USceneComponent::GetPlacementExtent() const
 {
 	return CalcBounds( FTransform::Identity );
 }
+
+#if WITH_STATE_STREAM_ACTOR
+FTransformHandle& USceneComponent::GetOrCreateTransformHandle()
+{
+	if (TransformHandle.IsValid())
+	{
+		return TransformHandle;
+	}
+
+	UWorld* World = GetWorld();
+	check(World);
+	FTransformStaticState Ss;
+	FTransformDynamicState Ds;
+
+	Ds.SetLocalTransform(ComponentToWorld);
+	Ds.SetVisible(IsVisible());
+	if (USceneComponent* Parent = GetAttachParent())
+	{
+		//Ds.SetParent(Parent->GetOrCreateTransformHandle());
+	}
+
+	TransformHandle = World->GetStateStream<ITransformStateStream>().Game_CreateInstance(Ss, Ds);
+	return TransformHandle;
+}
+#endif
 
 void USceneComponent::OnRep_Transform()
 {
@@ -3590,13 +3911,35 @@ void USceneComponent::PostRepNotifies()
 
 void USceneComponent::Serialize(FArchive& Ar)
 {
-	Ar.UsingCustomVersion(FUE5PrivateFrostyStreamObjectVersion::GUID);
+	Ar.UsingCustomVersion(FUE5SpecialProjectStreamObjectVersion::GUID);
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	TArray<TObjectPtr<USceneComponent>> RestoreChildren;
+	if (Ar.IsMigratingRemoteObjects() && Ar.IsSaving() && !SceneComponentCVars::bAllowRemoteAttachedChildren)
+	{
+		for (int Index = AttachChildren.Num() - 1 ; Index >= 0 ; --Index)
+		{
+			TObjectPtr<USceneComponent>& Child = AttachChildren[Index];
+
+			if (ensureMsgf(!Child.IsRemote(), TEXT("About to save a Remote Attached Child in %s"), *GetFullNameSafe(this)))
+			{
+				if (Child->GetOwner() != GetOwner())
+				{
+					UE_LOG(LogSceneComponent, Warning, TEXT("Saving a Child %s which is not within the same hierarchy as %s (would become a RemoteReference - not sending it)"), *Child->GetName(), *GetName());
+
+					RestoreChildren.Add(Child);
+					AttachChildren.RemoveAtSwap(Index);
+				}
+			}
+		}
+	}
+#endif
 
 	Super::Serialize(Ar);
 
 	if (bComputeBoundsOnceForGame)
 	{
-		if(Ar.CustomVer(FUE5PrivateFrostyStreamObjectVersion::GUID) >= FUE5PrivateFrostyStreamObjectVersion::SerializeSceneComponentStaticBounds)
+		if(Ar.CustomVer(FUE5SpecialProjectStreamObjectVersion::GUID) >= FUE5SpecialProjectStreamObjectVersion::SerializeSceneComponentStaticBounds)
 		{
 			bool bIsCooked = bComputedBoundsOnceForGame && Ar.IsCooking();
 			Ar << bIsCooked;
@@ -3607,6 +3950,23 @@ void USceneComponent::Serialize(FArchive& Ar)
 			}
 		}
 	}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	if (Ar.IsMigratingRemoteObjects())
+	{
+		Ar << ComponentToWorld;
+		Ar << Bounds;
+
+		AttachChildren.Append(RestoreChildren);
+		if (Ar.IsLoading() && !SceneComponentCVars::bAllowRemoteAttachedChildren)
+		{
+			for (TObjectPtr<USceneComponent>& Child : AttachChildren)
+			{
+				ensureMsgf(!Child.IsRemote(), TEXT("Loaded a Remote Attached Child in %s"), *GetFullNameSafe(this));
+			}
+		}
+	}
+#endif
 }
 
 void USceneComponent::GetLifetimeReplicatedProps(TArray< FLifetimeProperty > & OutLifetimeProps) const
@@ -3770,7 +4130,7 @@ FScopedPreventAttachedComponentMove::~FScopedPreventAttachedComponentMove()
 	}
 }
 
-bool GLocalBoundsUseAttachParentBound = false;
+bool GLocalBoundsUseAttachParentBound = true;
 static FAutoConsoleVariableRef CVarLocalBoundsUseAttachParentBound (
 	TEXT("p.LocalBoundsUseAttachParentBound"),
 	GLocalBoundsUseAttachParentBound,

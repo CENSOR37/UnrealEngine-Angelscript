@@ -2,6 +2,7 @@
 
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureVariation.h"
 
+#include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
 class UCustomizableObjectNodeRemapPins;
@@ -9,16 +10,15 @@ class UCustomizableObjectNodeRemapPins;
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
 
-UCustomizableObjectNodeTextureVariation::UCustomizableObjectNodeTextureVariation()
-	: Super()
+FName UCustomizableObjectNodeTextureVariation::GetCategory() const
 {
-
+	return UEdGraphSchema_CustomizableObject::PC_Image;
 }
 
 
 void UCustomizableObjectNodeTextureVariation::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
-	FProperty* PropertyThatChanged = PropertyChangedEvent.Property;
+	const FProperty* PropertyThatChanged = PropertyChangedEvent.Property;
 	if ( PropertyThatChanged  )
 	{
 		ReconstructNode();
@@ -28,25 +28,37 @@ void UCustomizableObjectNodeTextureVariation::PostEditChangeProperty(FPropertyCh
 }
 
 
-void UCustomizableObjectNodeTextureVariation::AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins)
+void UCustomizableObjectNodeTextureVariation::BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion)
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
+	Super::BackwardsCompatibleFixup(CustomizableObjectCustomVersion);
 
-	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Image, FName(TEXT("Texture")));
-	OutputPin->bDefaultValueIsIgnored = true;
-
-	for ( int VariationIndex = Variations.Num() - 1; VariationIndex >= 0; --VariationIndex)
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::UpdatedNodesPinName3)
 	{
-		FString PinName = FString::Printf( TEXT("Variation %d"), VariationIndex);
-		UEdGraphPin* VariationPin = CustomCreatePin(EGPD_Input, Schema->PC_Image, FName(*PinName), false);
-		VariationPin->bDefaultValueIsIgnored = true;
-
-		FString TagName = GetTagDisplayName(Variations[VariationIndex].Tag);
-		VariationPin->PinFriendlyName = FText::Format(LOCTEXT("Variation_Pin_FriendlyName", "Variation {0} [{1}]"), VariationIndex, FText::FromString(TagName));
+		if (UEdGraphPin* TexturePin = FindPin(TEXT("Texture")))
+		{
+			TexturePin->PinFriendlyName = LOCTEXT("Image_Pin_Category", "Texture");
+		}
 	}
 
-	UEdGraphPin* DefaultVariation = CustomCreatePin(EGPD_Input, Schema->PC_Image, FName(TEXT("Default")), false);
-	DefaultVariation->bDefaultValueIsIgnored = true;
+	// Converting TextureVariations to VariationNodes
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::TextureVariationsToVariations)
+	{
+		VariationsPins.SetNum(Variations_DEPRECATED.Num());
+		VariationsData.SetNum(Variations_DEPRECATED.Num());
+
+		for (int32 VariationIndex = 0; VariationIndex < Variations_DEPRECATED.Num(); ++VariationIndex)
+		{
+			if (UEdGraphPin* VariationPin = FindPin(FString::Printf(TEXT("Variation %d"), VariationIndex)))
+			{
+				VariationsPins[VariationIndex] = VariationPin;
+				VariationsData[VariationIndex].Tag = Variations_DEPRECATED[VariationIndex].Tag;
+			}
+			else
+			{
+				check(false);
+			}
+		}
+	}
 }
 
 
@@ -58,8 +70,7 @@ FText UCustomizableObjectNodeTextureVariation::GetNodeTitle(ENodeTitleType::Type
 
 FLinearColor UCustomizableObjectNodeTextureVariation::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Image);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Image);
 }
 
 

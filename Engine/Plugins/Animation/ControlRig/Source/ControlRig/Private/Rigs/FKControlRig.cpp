@@ -2,6 +2,8 @@
 
 #include "Rigs/FKControlRig.h"
 #include "Animation/SmartName.h"
+#include "AutoRTFM.h"
+#include "Containers/StaticArray.h"
 #include "Engine/SkeletalMesh.h"
 #include "IControlRigObjectBinding.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -29,7 +31,8 @@ FName UFKControlRig::GetControlName(const FName& InName, const ERigElementType& 
 	{
 		if((InType == ERigElementType::Bone || InType == ERigElementType::Curve))
 		{
-			static thread_local TMap<FName, FName> NameToControlMappings[2];
+			using NameToControlMappingCache = TStaticArray<TMap<FName, FName>, 2>;
+			UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR(NameToControlMappingCache, NameToControlMappings);
 			TMap<FName, FName>& NameToControlMapping = NameToControlMappings[InType == ERigElementType::Bone ? 0 : 1];
 			if (const FName* CachedName = NameToControlMapping.Find(InName))
 			{
@@ -37,10 +40,12 @@ FName UFKControlRig::GetControlName(const FName& InName, const ERigElementType& 
 			}
 			else
 			{
-				static thread_local FStringBuilderBase ScratchString;		
+				UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR(FString, ScratchString);
 
 				// ToString performs ScratchString.Reset() internally
 				InName.ToString(ScratchString);
+				// Force lower-case names
+				ScratchString.ToLowerInline();
 
 				if (InType == ERigElementType::Curve)
 				{
@@ -69,7 +74,9 @@ FName UFKControlRig::GetControlTargetName(const FName& InName, const ERigElement
 	if (InName != NAME_None)
 	{
 		check(InType == ERigElementType::Bone || InType == ERigElementType::Curve);
-		static thread_local TMap<FName, FName> NameToTargetMappings[2];
+
+		using NameToTargetMappingCache = TStaticArray<TMap<FName, FName>, 2>;
+		UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR(NameToTargetMappingCache, NameToTargetMappings);
 		TMap<FName, FName>& NameToTargetMapping = NameToTargetMappings[InType == ERigElementType::Bone ? 0 : 1];
 		if (const FName* CachedName = NameToTargetMapping.Find(InName))
 		{
@@ -77,7 +84,7 @@ FName UFKControlRig::GetControlTargetName(const FName& InName, const ERigElement
 		}
 		else
 		{
-			static thread_local FString ScratchString;
+			UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR(FString, ScratchString);
 			
 			// ToString performs ScratchString.Reset() internally
 			InName.ToString(ScratchString);
@@ -94,7 +101,11 @@ FName UFKControlRig::GetControlTargetName(const FName& InName, const ERigElement
 				StartPostFix = ScratchString.Find(ControlPostFix, ESearchCase::CaseSensitive);
 			}
 
-			const FStringView ControlTargetString(*ScratchString, StartPostFix != INDEX_NONE ? StartPostFix : ScratchString.Len());
+			FString ControlTargetString = FString::ConstructFromPtrSize(*ScratchString, StartPostFix != INDEX_NONE ? StartPostFix : ScratchString.Len());
+
+			// Force lower-case names
+			ControlTargetString.ToLowerInline();
+
 			return NameToTargetMapping.Add(InName, FName(ControlTargetString));
 		}
 	}
@@ -112,6 +123,7 @@ bool UFKControlRig::Execute_Internal(const FName& InEventName)
 		{
 			Hierarchy->StorePoseForTrace(TEXT("UFKControlRig::BeginExecuteUnits"));
 		}
+		Hierarchy->bRecordTransformsAtRuntime = false;
 	}
 #endif	
 
@@ -282,6 +294,13 @@ void UFKControlRig::Initialize(bool bInitRigUnits /*= true*/)
 	PostInitInstanceIfRequired();
 
 	Super::Initialize(bInitRigUnits);
+
+#if WITH_EDITOR
+	if(URigHierarchy* Hierarchy = GetHierarchy())
+	{
+		Hierarchy->bRecordTransformsAtRuntime = false;
+	}
+#endif // WITH_EDITOR
 
 	if(const TSharedPtr<IControlRigObjectBinding> Binding = GetObjectBinding())
 	{

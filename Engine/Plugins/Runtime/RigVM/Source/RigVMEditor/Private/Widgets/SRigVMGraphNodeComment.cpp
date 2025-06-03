@@ -143,7 +143,7 @@ void SRigVMGraphNodeComment::Tick(const FGeometry& AllottedGeometry, const doubl
 	SGraphNodeComment::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 }
 
-void SRigVMGraphNodeComment::MoveTo(const FVector2D& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty)
+void SRigVMGraphNodeComment::MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty)
 {
 	if (!NodeFilter.Find(SharedThis(this)))
 	{
@@ -151,8 +151,8 @@ void SRigVMGraphNodeComment::MoveTo(const FVector2D& NewPosition, FNodeSet& Node
 		{
 			if (const URigVMEdGraphSchema* RigSchema = Cast<URigVMEdGraphSchema>(GraphNode->GetSchema()))
 			{
-				const FVector2D CommentOldPosition = RigSchema->GetNodePositionAtStartOfInteraction(GraphNode);
-				const FVector2D Delta = NewPosition - CommentOldPosition;
+				const FVector2f CommentOldPosition = UE::Slate::CastToVector2f(RigSchema->GetNodePositionAtStartOfInteraction(GraphNode));
+				const FVector2f Delta = NewPosition - CommentOldPosition;
 
 				TArray<UEdGraphNode*> NodesToMove = URigVMEdGraphSchema::GetNodesToMoveForNode(GraphNode);
 				for(UEdGraphNode* NodeToMove : NodesToMove)
@@ -163,15 +163,15 @@ void SRigVMGraphNodeComment::MoveTo(const FVector2D& NewPosition, FNodeSet& Node
 						continue;
 					}
 					
-					const FVector2D OldPosition = RigSchema->GetNodePositionAtStartOfInteraction(NodeToMove);
+					const FVector2f OldPosition = UE::Slate::CastToVector2f(RigSchema->GetNodePositionAtStartOfInteraction(NodeToMove));
 
 					// Don't drag note content if either of the shift keys are down.
 					FModifierKeysState KeysState = FSlateApplication::Get().GetModifierKeys();
 
 					if((NodeToMove == GraphNode) || (IsNodeUnderComment(CommentOldPosition, OldPosition) && !KeysState.IsShiftDown()))
 					{ 
-						const FVector2D AccumulatedPosition = OldPosition + Delta; 
-						RigSchema->SetNodePosition(NodeToMove, AccumulatedPosition, false);
+						const FVector2f AccumulatedPosition = OldPosition + Delta; 
+						RigSchema->SetNodePosition(NodeToMove, FVector2D(AccumulatedPosition), false);
 					}
 				}
 			}
@@ -206,23 +206,23 @@ void SRigVMGraphNodeComment::OnCommentTextCommitted(const FText& NewComment, ETe
 
 bool SRigVMGraphNodeComment::IsNodeUnderComment(UEdGraphNode_Comment* InCommentNode, const TSharedRef<SGraphNode> InNodeWidget) const
 {
-	return IsNodeUnderComment(InNodeWidget->GetPosition());
+	return IsNodeUnderComment(InNodeWidget->GetPosition2f());
 }
 
 
 bool SRigVMGraphNodeComment::IsNodeUnderComment(UEdGraphNode* InNode) const
 {
-	return IsNodeUnderComment(FVector2D(InNode->NodePosX, InNode->NodePosY));
+	return IsNodeUnderComment(FVector2f(static_cast<float>(InNode->NodePosX), static_cast<float>(InNode->NodePosY)));
 }
 
-bool SRigVMGraphNodeComment::IsNodeUnderComment(const FVector2D& InNodePosition) const
+bool SRigVMGraphNodeComment::IsNodeUnderComment(const FVector2f& InNodePosition) const
 {
-	return IsNodeUnderComment(GetPosition(), InNodePosition);
+	return IsNodeUnderComment(GetPosition2f(), InNodePosition);
 }
 
-bool SRigVMGraphNodeComment::IsNodeUnderComment(const FVector2D& InCommentPosition, const FVector2D& InNodePosition) const
+bool SRigVMGraphNodeComment::IsNodeUnderComment(const FVector2f& InCommentPosition, const FVector2f& InNodePosition) const
 {
-	const FVector2D NodeSize = GetDesiredSize();
+	const FVector2f NodeSize = GetDesiredSize();
 	const FSlateRect CommentRect(InCommentPosition.X, InCommentPosition.Y, InCommentPosition.X + NodeSize.X, InCommentPosition.Y + NodeSize.Y);
 
 	return CommentRect.ContainsPoint(InNodePosition);

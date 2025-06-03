@@ -68,7 +68,7 @@ protected:
 	// The start position [range: 0 - sequence length] to use when initializing. When looping, play will still jump back to the beginning when reaching the end.
 	virtual float GetStartPosition() const { return 0.0f; }
 
-	// Use pose matching to choose the start position. Requires experimental PoseSearch plugin.
+	// Use pose matching to choose the start position. Requires PoseSearch plugin.
 	virtual bool GetStartFromMatchingPose() const { return false; }
 
 	// Set the start time of this node.
@@ -98,6 +98,10 @@ protected:
 	UPROPERTY(EditAnywhere, Category=Sync, meta=(FoldProperty))
 	TEnumAsByte<EAnimGroupRole::Type> GroupRole = EAnimGroupRole::CanBeLeader;
 
+	// When enabled, acting as the leader, and using marker-based sync, this asset player will not sync to the previous leader's sync position when joining a sync group and before becoming the leader but instead force everyone else to match its position.
+	UPROPERTY(EditAnywhere, Category = Sync, meta = (FoldProperty, EditCondition = "GroupRole != EAnimGroupRole::TransitionFollower && GroupRole != EAnimGroupRole::AlwaysFollower", EditConditionHides))
+	bool bOverridePositionWhenJoiningSyncGroupAsLeader = false;
+	
 	// How this node will synchronize with other animations.
 	UPROPERTY(EditAnywhere, Category=Sync, meta=(FoldProperty))
 	EAnimSyncMethod Method = EAnimSyncMethod::DoNotSync;
@@ -137,7 +141,7 @@ protected:
 	UPROPERTY(EditAnywhere, Category = Settings, meta = (PinHiddenByDefault, FoldProperty))
 	bool bLoopAnimation = true;
 
-	// Use pose matching to choose the start position. Requires experimental PoseSearch plugin.
+	// Use pose matching to choose the start position. Requires PoseSearch plugin.
 	UPROPERTY(EditAnywhere, Category = PoseMatching, meta = (PinHiddenByDefault, FoldProperty))
 	bool bStartFromMatchingPose = false;
 #endif
@@ -158,11 +162,13 @@ public:
 	// FAnimNode_AssetPlayerBase interface
 	ENGINE_API virtual FName GetGroupName() const override;
 	ENGINE_API virtual EAnimGroupRole::Type GetGroupRole() const override;
+	ENGINE_API virtual bool GetOverridePositionWhenJoiningSyncGroupAsLeader() const override;
 	ENGINE_API virtual EAnimSyncMethod GetGroupMethod() const override;
 	ENGINE_API virtual bool IsLooping() const override;
 	ENGINE_API virtual bool GetIgnoreForRelevancyTest() const override;
 	ENGINE_API virtual bool SetGroupName(FName InGroupName) override;
 	ENGINE_API virtual bool SetGroupRole(EAnimGroupRole::Type InRole) override;
+	ENGINE_API virtual bool SetOverridePositionWhenJoiningSyncGroupAsLeader(bool InOverridePositionWhenJoiningSyncGroupAsLeader) override;
 	ENGINE_API virtual bool SetGroupMethod(EAnimSyncMethod InMethod) override;
 	ENGINE_API virtual bool SetIgnoreForRelevancyTest(bool bInIgnoreForRelevancyTest) override;
 };
@@ -183,8 +189,8 @@ protected:
 	TEnumAsByte<EAnimGroupRole::Type> GroupRole = EAnimGroupRole::CanBeLeader;
 
 	// When enabled, acting as the leader, and using marker-based sync, this asset player will not sync to the previous leader's sync position when joining a sync group and before becoming the leader but instead force everyone else to match its position.
-	UPROPERTY(VisibleAnywhere, Category = Sync, meta = (EditCondition = "GroupRole == EAnimGroupRole::AlwaysLeader || GroupRole == EAnimGroupRole::ExclusiveAlwaysLeader || GroupRole == EAnimGroupRole::TransitionLeader", EditConditionHides))
-	bool bOverridePositionWhenJoiningSyncGroupAsLeader = true;
+	UPROPERTY(EditAnywhere, Category = Sync, meta = (EditCondition = "GroupRole != EAnimGroupRole::TransitionFollower && GroupRole != EAnimGroupRole::AlwaysFollower", EditConditionHides))
+	bool bOverridePositionWhenJoiningSyncGroupAsLeader = false;
 	
 	// How this node will synchronize with other animations.
 	UPROPERTY(EditAnywhere, Category=Sync)
@@ -220,7 +226,7 @@ protected:
 	UPROPERTY(EditAnywhere, Category = Settings, meta = (PinHiddenByDefault))
 	bool bLoopAnimation = true;
 
-	// Use pose matching to choose the start position. Requires experimental PoseSearch plugin.
+	// Use pose matching to choose the start position. Requires PoseSearch plugin.
 	UPROPERTY(EditAnywhere, Category = PoseMatching, meta = (PinHiddenByDefault))
 	bool bStartFromMatchingPose = false;
 

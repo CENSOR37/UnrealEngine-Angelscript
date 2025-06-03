@@ -66,9 +66,9 @@ void FThinZone2DFinder::FindCloseSegments()
 			SegmentLoop = nullptr;
 		}
 
-		const FPoint2D SegmentMiddle = Segment->GetCenter();
+		const FVector2d SegmentMiddle = Segment->GetCenter();
 
-		FPoint2D ClosePoint;
+		FVector2d ClosePoint;
 		FEdgeSegment* CloseSegment = nullptr;
 
 		//     DistanceMin between Candidate and Segment with Candidate is before 
@@ -97,7 +97,7 @@ void FThinZone2DFinder::FindCloseSegments()
 		//     MaxSpacePlusLength = MaxSpace + MaxSegmentLength;
 
 		const double SegmentMinMin = Segment->GetAxeMin() - MaxSpacePlusLength;
-		const double SegmentMiddleMax = SegmentMiddle.DiagonalAxisCoordinate() + MaxSpacePlusLength;
+		const double SegmentMiddleMax = FVectorUtil::DiagonalAxisCoordinate(SegmentMiddle) + MaxSpacePlusLength;
 		double MinSquareThickness = HUGE_VALUE;
 
 #ifdef DEBUG_FIND_CLOSE_SEGMENTS_
@@ -139,11 +139,11 @@ void FThinZone2DFinder::FindCloseSegments()
 				break;
 			}
 
-			const FPoint2D& FirstPointCandidate = Candidate->GetExtemity(ELimit::Start);
+			const FVector2d& FirstPointCandidate = Candidate->GetExtemity(ELimit::Start);
 
 			// if the distance of FirstPointCandidate with the middle of current segment is biggest than MaxSpace, then the projection of the point cannot be smaller than the tolerance, 
 			{
-				const double SquareDistance = SegmentMiddle.SquareDistance(FirstPointCandidate);
+				const double SquareDistance = FVector2d::DistSquared(SegmentMiddle, FirstPointCandidate);
 				if (SquareDistance > MaxSquareSpace)
 				{
 					continue;
@@ -159,9 +159,9 @@ void FThinZone2DFinder::FindCloseSegments()
 				}
 			}
 
-			const FPoint2D& SecondPointCandidate = Candidate->GetExtemity(ELimit::End);
+			const FVector2d& SecondPointCandidate = Candidate->GetExtemity(ELimit::End);
 			double Coordinate;
-			const FPoint2D Projection = ProjectPointOnSegment(SegmentMiddle, FirstPointCandidate, SecondPointCandidate, Coordinate, true);
+			const FVector2d Projection = ProjectPointOnSegment<FVector2d>(SegmentMiddle, FirstPointCandidate, SecondPointCandidate, Coordinate, true);
 
 #ifdef DEBUG_FIND_CLOSE_SEGMENTS_
 			if (SegmentIndex == SegmentID)
@@ -171,7 +171,7 @@ void FThinZone2DFinder::FindCloseSegments()
 			}
 #endif
 
-			const double SquareDistance = SegmentMiddle.SquareDistance(Projection);
+			const double SquareDistance = FVector2d::DistSquared(SegmentMiddle, Projection);
 			if (SquareDistance > SquareFinderTolerance)
 			{
 				continue;
@@ -235,9 +235,9 @@ void FThinZone2DFinder::FindCloseSegments(const TArray<FEdgeSegment*>& Segments,
 	double MinSquareThickness;
 	TFunction<FEdgeSegment* (const FEdgeSegment*, bool)> FindCloseSegment = [&OppositeSides, &MinSquareThickness](const FEdgeSegment* Segment, const bool bForce)
 	{
-		const FPoint2D SegmentMiddle = Segment->GetCenter();
+		const FVector2d SegmentMiddle = Segment->GetCenter();
 
-		FPoint2D ClosePoint;
+		FVector2d ClosePoint;
 		FEdgeSegment* CloseSegment = nullptr;
 
 		MinSquareThickness = HUGE_VALUE;
@@ -256,13 +256,13 @@ void FThinZone2DFinder::FindCloseSegments(const TArray<FEdgeSegment*>& Segments,
 					}
 				}
 
-				const FPoint2D& FirstPointCandidate = Candidate->GetExtemity(ELimit::Start);
-				const FPoint2D& SecondPointCandidate = Candidate->GetExtemity(ELimit::End);
+				const FVector2d& FirstPointCandidate = Candidate->GetExtemity(ELimit::Start);
+				const FVector2d& SecondPointCandidate = Candidate->GetExtemity(ELimit::End);
 
 				double Coordinate;
-				const FPoint2D Projection = ProjectPointOnSegment(SegmentMiddle, FirstPointCandidate, SecondPointCandidate, Coordinate, true);
+				const FVector2d Projection = ProjectPointOnSegment<FVector2d>(SegmentMiddle, FirstPointCandidate, SecondPointCandidate, Coordinate, true);
 
-				const double SquareDistance = SegmentMiddle.SquareDistance(Projection);
+				const double SquareDistance = FVector2d::DistSquared(SegmentMiddle, Projection);
 				if (MinSquareThickness > SquareDistance)
 				{
 					MinSquareThickness = SquareDistance;
@@ -437,20 +437,20 @@ bool FThinZone2DFinder::CheckIfCloseSideOfThinSideIsNotDegenerated(TArray<FEdgeS
 #endif
 
 	const FEdgeSegment* CloseSegments[3] = { nullptr, nullptr, nullptr };
-	TFunction<FPoint2D(const FPoint2D&)> GetOppositeSegment = [&CloseSegments](const FPoint2D& Candidate) -> FPoint2D
+	TFunction<FVector2d(const FVector2d&)> GetOppositeSegment = [&CloseSegments](const FVector2d& Candidate) -> FVector2d
 	{
-		FPoint2D OutOppositePoint;
+		FVector2d OutOppositePoint = FVector2d::ZeroVector;
 		double MinSquareThickness = HUGE_VALUE;
 		for (int32 Index = 0; CloseSegments[Index] != nullptr; ++Index)
 		{
 			const FEdgeSegment* CloseSegment = CloseSegments[Index];
-			const FPoint2D& FirstPointCandidate = CloseSegment->GetExtemity(ELimit::Start);
-			const FPoint2D& SecondPointCandidate = CloseSegment->GetExtemity(ELimit::End);
+			const FVector2d& FirstPointCandidate = CloseSegment->GetExtemity(ELimit::Start);
+			const FVector2d& SecondPointCandidate = CloseSegment->GetExtemity(ELimit::End);
 
 			double Coordinate;
-			const FPoint2D Projection = ProjectPointOnSegment(Candidate, FirstPointCandidate, SecondPointCandidate, Coordinate, true);
+			const FVector2d Projection = ProjectPointOnSegment<FVector2d>(Candidate, FirstPointCandidate, SecondPointCandidate, Coordinate, true);
 
-			const double SquareDistance = Candidate.SquareDistance(Projection);
+			const double SquareDistance = FVector2d::DistSquared(Candidate, Projection);
 			if (MinSquareThickness > SquareDistance)
 			{
 				MinSquareThickness = SquareDistance;
@@ -548,8 +548,8 @@ bool FThinZone2DFinder::CheckIfCloseSideOfThinSideIsNotDegenerated(TArray<FEdgeS
 		return false;
 	}
 
-	const FPoint2D& StartPoint = Side[0]->GetExtemity(Start);
-	FPoint2D FirstOppositePoint = GetOppositeSegment(StartPoint);
+	const FVector2d& StartPoint = Side[0]->GetExtemity(Start);
+	FVector2d FirstOppositePoint = GetOppositeSegment(StartPoint);
 
 #ifdef DEBUG_CHECK_THIN_SIDE_
 	{
@@ -566,9 +566,9 @@ bool FThinZone2DFinder::CheckIfCloseSideOfThinSideIsNotDegenerated(TArray<FEdgeS
 		{
 			continue;
 		}
-		const FPoint2D& NextPoint = Segment->GetExtemity(End);
-		FPoint2D OppositePoint = GetOppositeSegment(NextPoint);
-		const double SquarewDistance = OppositePoint.SquareDistance(FirstOppositePoint);
+		const FVector2d& NextPoint = Segment->GetExtemity(End);
+		FVector2d OppositePoint = GetOppositeSegment(NextPoint);
+		const double SquarewDistance = FVector2d::DistSquared(OppositePoint, FirstOppositePoint);
 
 #ifdef DEBUG_CHECK_THIN_SIDE_
 		{
@@ -1399,9 +1399,9 @@ bool FThinZone2DFinder::BuildLoopSegments()
 			const double SegmentLength = FMath::Min(FMath::Max(EdgeLength / 1000., WishedSegmentLength), EdgeLength);
 			Edge.Entity->Sample(SegmentLength, Coordinates);
 
-			TArray<FPoint2D> ScaledPoints;
+			TArray<FVector2d> ScaledPoints;
 			{
-				TArray<FPoint2D> Points;
+				TArray<FVector2d> Points;
 				Edge.Entity->Approximate2DPoints(Coordinates, Points);
 				Grid.TransformPoints(EGridSpace::UniformScaled, Points, ScaledPoints);
 			}
@@ -1409,7 +1409,7 @@ bool FThinZone2DFinder::BuildLoopSegments()
 			// Remove duplicated points (vs GeometricTolerance) of the end
 			{
 				int32 EndPointIndex = ScaledPoints.Num() - 1;
-				while (EndPointIndex > 0 && ScaledPoints[EndPointIndex].Distance(ScaledPoints[EndPointIndex - 1]) < GeometricTolerance)
+				while (EndPointIndex > 0 && FVector2d::Distance(ScaledPoints[EndPointIndex], ScaledPoints[EndPointIndex - 1]) < GeometricTolerance)
 				{
 					EndPointIndex--;
 					ScaledPoints.RemoveAt(EndPointIndex);
@@ -1426,7 +1426,7 @@ bool FThinZone2DFinder::BuildLoopSegments()
 			{
 				for (int32 PointIndex = 1; PointIndex < ScaledPoints.Num(); PointIndex++)
 				{
-					while (PointIndex < ScaledPoints.Num() && ScaledPoints[PointIndex - 1].Distance(ScaledPoints[PointIndex]) < GeometricTolerance)
+					while (PointIndex < ScaledPoints.Num() && FVector2d::Distance(ScaledPoints[PointIndex - 1], ScaledPoints[PointIndex]) < GeometricTolerance)
 					{
 						ScaledPoints.RemoveAt(PointIndex);
 						Coordinates.RemoveAt(PointIndex);
@@ -1616,7 +1616,7 @@ void FThinZoneSide::AddToEdge()
 	{
 		double UMin = EdgeSegment.GetCoordinate(ELimit::Start);
 		double UMax = EdgeSegment.GetCoordinate(ELimit::End);
-		GetMinMax(UMin, UMax);
+		FMath::GetMinMax(UMin, UMax);
 
 		if (Edge != EdgeSegment.GetEdge())
 		{
@@ -1799,7 +1799,7 @@ void FThinZoneSide::GetExistingMeshNodes(const FTopologicalFace& Face, FModelMes
 			}
 
 			const double MeshingTolerance = bWithTolerance ? ComputeTolerance(Index) : 0;
-			const FPoint2D MeshNode2D = EdgeSegment.ComputeEdgePoint(MeshNodeCoordinate);
+			const FVector2d MeshNode2D = EdgeSegment.ComputeEdgePoint(MeshNodeCoordinate);
 			AddMeshNode(NodeIndices[Index], MeshNode2D, MeshingTolerance, EdgeSegment, OppositeNodeIndices[Index]);
 		}
 	};
@@ -1817,7 +1817,7 @@ void FThinZoneSide::GetExistingMeshNodes(const FTopologicalFace& Face, FModelMes
 
 				if (Edge->GetLinkActiveEdge()->IsMeshed())
 				{
-					const TArray<FPoint>& EdgeMeshNodes = Edge->GetMesh()->GetNodeCoordinates();
+					const TArray<FVector>& EdgeMeshNodes = Edge->GetMesh()->GetNodeCoordinates();
 					MeshVertexCount += EdgeMeshNodes.Num();
 				}
 				else if (Edge->IsPreMeshed())
@@ -1843,7 +1843,7 @@ void FThinZoneSide::GetExistingMeshNodes(const FTopologicalFace& Face, FModelMes
 		{
 			SegmentUMin = EdgeSegment.GetCoordinate(ELimit::Start);
 			SegmentUMax = EdgeSegment.GetCoordinate(ELimit::End);
-			GetMinMax(SegmentUMin, SegmentUMax);
+			FMath::GetMinMax(SegmentUMin, SegmentUMax);
 
 			if (Edge != EdgeSegment.GetEdge())
 			{

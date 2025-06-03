@@ -24,6 +24,10 @@ ImageUtils.cpp: Image utility functions.
 #include "DDSFile.h"
 #include "TextureResource.h"
 
+#ifdef LoadImage // Seems like some windows include is leaking through (LoadImage define can be set to LoadImageW)
+#undef LoadImage
+#endif
+
 DEFINE_LOG_CATEGORY_STATIC(LogImageUtils, Log, All);
 
 #define LOCTEXT_NAMESPACE "ImageUtils"
@@ -370,7 +374,7 @@ bool FImageUtils::ExportRenderTargetToDDS(TArray64<uint8> & OutData, UTextureRen
 	
 	UE::DDS::EDXGIFormat DXGIFormat = UE::DDS::DXGIFormatFromRawFormat(Image.Format,Image.GammaSpace);
 	
-	UE_LOG(LogImageUtils,Display,TEXT("Exporting DDS Dimension=%d SizeX=%d SizeY=%d SizeZ=%d NumMips=%d ArraySize=%d"),Dimension, SizeX,SizeY,SizeZ,NumMips,ArraySize);	
+	UE_LOG(LogImageUtils,Display,TEXT("Exporting DDS Dimension=%d SizeX=%" INT64_FMT " SizeY=%" INT64_FMT " SizeZ=%d NumMips=%d ArraySize=%d"),Dimension, SizeX,SizeY,SizeZ,NumMips,ArraySize);
 	
 	UE::DDS::EDDSError Error;
 	UE::DDS::FDDSFile * DDS = UE::DDS::FDDSFile::CreateEmpty(Dimension, SizeX,SizeY,SizeZ,NumMips,ArraySize, DXGIFormat,CreateFlags, &Error);
@@ -599,221 +603,67 @@ bool FImageUtils::GetRenderTargetImage(UTextureRenderTarget* TexRT, FImage & Out
 }
 
 
-/**
- * Resizes the given image using a simple average filter and stores it in the destination array.
- *
- * @param SrcWidth		Source image width.
- * @param SrcHeight		Source image height.
- * @param SrcData		Source image data.
- * @param DstWidth		Destination image width.
- * @param DstHeight		Destination image height.
- * @param DstData		Destination image data.
- * @param bLinearSpace	If true, convert colors into linear space before interpolating (slower but more accurate)
- */
-void FImageUtils::ImageResize(int32 SrcWidth, int32 SrcHeight, const TArray<FColor> &SrcData, int32 DstWidth, int32 DstHeight, TArray<FColor> &DstData, bool bLinearSpace, bool bForceOpaqueOutput)
+// prefer FImageCore::ResizeImage
+void FImageUtils::ImageResize(int32 SrcWidth, int32 SrcHeight, const TArray<FColor> &SrcData, int32 DstWidth, int32 DstHeight, TArray<FColor> &DstData, bool bResizeSRGBinLinearSpace, bool bForceOpaqueOutput)
 {
-	// * DEPRECATED do not use this, use FImageCore::ResizeImage instead
+	int64 Num = (int64)DstWidth*DstHeight;
+	DstData.Empty(Num);
+	DstData.AddZeroed(Num);
 
-	DstData.Empty(DstWidth*DstHeight);
-	DstData.AddZeroed(DstWidth*DstHeight);
-
-	ImageResize(SrcWidth, SrcHeight, TArrayView<const FColor>(SrcData), DstWidth, DstHeight, TArrayView<FColor>(DstData), bLinearSpace, bForceOpaqueOutput);
+	ImageResize(SrcWidth, SrcHeight, TArrayView<const FColor>(SrcData), DstWidth, DstHeight, TArrayView<FColor>(DstData), bResizeSRGBinLinearSpace, bForceOpaqueOutput);
 }
 
-/**
- * Resizes the given image using a simple average filter and stores it in the destination array.  This version constrains aspect ratio.
- * Accepts TArrayViews but requires that DstData be pre-sized appropriately
- *
- * @param SrcWidth	Source image width.
- * @param SrcHeight	Source image height.
- * @param SrcData	Source image data.
- * @param DstWidth	Destination image width.
- * @param DstHeight Destination image height.
- * @param DstData	Destination image data. (must already be sized to DstWidth*DstHeight)
- */
-void FImageUtils::ImageResize(int32 SrcWidth, int32 SrcHeight, const TArrayView<const FColor> &SrcData, int32 DstWidth, int32 DstHeight, const TArrayView<FColor> &DstData, bool bLinearSpace, bool bForceOpaqueOutput)
+// prefer FImageCore::ResizeImage
+void FImageUtils::ImageResize(int32 SrcWidth, int32 SrcHeight, const TArrayView<const FColor> &SrcData, int32 DstWidth, int32 DstHeight, const TArrayView<FColor> &DstData, bool bResizeSRGBinLinearSpace, bool bForceOpaqueOutput)
 {
-	//@todo OodleImageResize : deprecate ImageResize
-	// * DEPRECATED do not use this, use FImageCore::ResizeImage instead
-
-	check(SrcData.Num() >= SrcWidth * SrcHeight);
-	check(DstData.Num() >= DstWidth * DstHeight);
-
-	float SrcX = 0;
-	float SrcY = 0;
-
-	const float StepSizeX = SrcWidth / (float)DstWidth;
-	const float StepSizeY = SrcHeight / (float)DstHeight;
-
-	for(int32 Y=0; Y<DstHeight;Y++)
-	{
-		int32 PixelPos = Y * DstWidth;
-		SrcX = 0.0f;	
+	check(SrcData.Num() >= (int64)SrcWidth * SrcHeight);
+	check(DstData.Num() >= (int64)DstWidth * DstHeight);
 	
-		for(int32 X=0; X<DstWidth; X++)
-		{
-			int32 PixelCount = 0;
-			float EndX = SrcX + StepSizeX;
-			float EndY = SrcY + StepSizeY;
-			
-			// Generate a rectangular region of pixels and then find the average color of the region.
-			int32 PosY = FMath::TruncToInt(SrcY+0.5f);
-			PosY = FMath::Clamp<int32>(PosY, 0, (SrcHeight - 1));
+	if ( SrcData.Num() == 0 || DstData.Num() == 0 )
+	{
+		return;
+	}
 
-			int32 PosX = FMath::TruncToInt(SrcX+0.5f);
-			PosX = FMath::Clamp<int32>(PosX, 0, (SrcWidth - 1));
+	// bResizeSRGBinLinearSpace means convert SRGB colors to Linear before resizing
+	//	if it's false, we tell resize that our U8's are linear so it does no transforms
+	EGammaSpace Gamma = bResizeSRGBinLinearSpace ? EGammaSpace::sRGB : EGammaSpace::Linear; 
 
-			int32 EndPosY = FMath::TruncToInt(EndY+0.5f);
-			EndPosY = FMath::Clamp<int32>(EndPosY, 0, (SrcHeight - 1));
+	FImageView SrcImage(&SrcData[0],SrcWidth,SrcHeight,Gamma);
+	FImageView DstImage(&DstData[0],DstWidth,DstHeight,Gamma);
+	
+	FImageCore::ResizeImage(SrcImage,DstImage);
 
-			int32 EndPosX = FMath::TruncToInt(EndX+0.5f);
-			EndPosX = FMath::Clamp<int32>(EndPosX, 0, (SrcWidth - 1));
-
-			FColor FinalColor;
-			if(bLinearSpace)
-			{
-				FLinearColor LinearStepColor(0.0f,0.0f,0.0f,0.0f);
-				for(int32 PixelX = PosX; PixelX <= EndPosX; PixelX++)
-				{
-					for(int32 PixelY = PosY; PixelY <= EndPosY; PixelY++)
-					{
-						int32 StartPixel =  PixelX + PixelY * SrcWidth;
-
-						// Convert from gamma space to linear space before the addition.
-						LinearStepColor += SrcData[StartPixel];
-						PixelCount++;
-					}
-				}
-				LinearStepColor /= (float)PixelCount;
-
-				// Convert back from linear space to gamma space.
-				FinalColor = LinearStepColor.ToFColor(true);
-			}
-			else
-			{
-				FVector4 StepColor(0,0,0,0);
-				for(int32 PixelX = PosX; PixelX <= EndPosX; PixelX++)
-				{
-					for(int32 PixelY = PosY; PixelY <= EndPosY; PixelY++)
-					{
-						int32 StartPixel =  PixelX + PixelY * SrcWidth;
-						StepColor.X += (float)SrcData[StartPixel].R;
-						StepColor.Y += (float)SrcData[StartPixel].G;
-						StepColor.Z += (float)SrcData[StartPixel].B;
-						StepColor.W += (float)SrcData[StartPixel].A;
-						PixelCount++;
-					}
-				}
-				uint8 FinalR = FMath::Clamp(FMath::TruncToInt32(StepColor.X / (float)PixelCount), 0, 255);
-				uint8 FinalG = FMath::Clamp(FMath::TruncToInt32(StepColor.Y / (float)PixelCount), 0, 255);
-				uint8 FinalB = FMath::Clamp(FMath::TruncToInt32(StepColor.Z / (float)PixelCount), 0, 255);
-				uint8 FinalA = FMath::Clamp(FMath::TruncToInt32(StepColor.W / (float)PixelCount), 0, 255);
-				FinalColor = FColor(FinalR, FinalG, FinalB, FinalA);
-			}
-
-			if ( bForceOpaqueOutput )
-			{
-				FinalColor.A = 255;
-			}
-
-			// Store the final averaged pixel color value.
-			DstData[PixelPos] = FinalColor;
-
-			SrcX = EndX;	
-			PixelPos++;
-		}
-
-		SrcY += StepSizeY;
+	if ( bForceOpaqueOutput )
+	{
+		FImageCore::SetAlphaOpaque(DstImage);
 	}
 }
 
-/**
- * Resizes the given image using a simple average filter and stores it in the destination array.
- *
- * @param SrcWidth		Source image width.
- * @param SrcHeight		Source image height.
- * @param SrcData		Source image data.
- * @param DstWidth		Destination image width.
- * @param DstHeight		Destination image height.
- * @param DstData		Destination image data.
- */
+// prefer FImageCore::ResizeImage
 void FImageUtils::ImageResize(int32 SrcWidth, int32 SrcHeight, const TArray64<FLinearColor>& SrcData, int32 DstWidth, int32 DstHeight, TArray64<FLinearColor>& DstData)
 {
-	// * DEPRECATED do not use this, use FImageCore::ResizeImage instead
-
-	DstData.Empty(DstWidth * DstHeight);
-	DstData.AddZeroed(DstWidth * DstHeight);
+	int64 Num = (int64)DstWidth*DstHeight;
+	DstData.Empty(Num);
+	DstData.AddZeroed(Num);
 
 	ImageResize(SrcWidth, SrcHeight, TArrayView64<const FLinearColor>(SrcData), DstWidth, DstHeight, TArrayView64<FLinearColor>(DstData));
 }
 
-/**
- * Resizes the given image using a simple average filter and stores it in the destination array.  This version constrains aspect ratio.
- * Accepts TArrayViews but requires that DstData be pre-sized appropriately
- *
- * @param SrcWidth	Source image width.
- * @param SrcHeight	Source image height.
- * @param SrcData	Source image data.
- * @param DstWidth	Destination image width.
- * @param DstHeight Destination image height.
- * @param DstData	Destination image data. (must already be sized to DstWidth*DstHeight)
- */
+// prefer FImageCore::ResizeImage
 void FImageUtils::ImageResize(int32 SrcWidth, int32 SrcHeight, const TArrayView64<const FLinearColor>& SrcData, int32 DstWidth, int32 DstHeight, const TArrayView64<FLinearColor>& DstData)
 {
-	//@todo OodleImageResize : deprecate ImageResize
-	// * DEPRECATED do not use this, use FImageCore::ResizeImage instead
-
-	check(SrcData.Num() >= SrcWidth * SrcHeight);
-	check(DstData.Num() >= DstWidth * DstHeight);
-
-	float SrcX = 0;
-	float SrcY = 0;
-	const float StepSizeX = SrcWidth / (float)DstWidth;
-	const float StepSizeY = SrcHeight / (float)DstHeight;
-
-	for (int32 Y = 0; Y < DstHeight; Y++)
+	check(SrcData.Num() >= (int64)SrcWidth * SrcHeight);
+	check(DstData.Num() >= (int64)DstWidth * DstHeight);
+	
+	if ( SrcData.Num() == 0 || DstData.Num() == 0 )
 	{
-		int32 PixelPos = Y * DstWidth;
-		SrcX = 0.0f;
-
-		for (int32 X = 0; X < DstWidth; X++)
-		{
-			int32 PixelCount = 0;
-			float EndX = SrcX + StepSizeX;
-			float EndY = SrcY + StepSizeY;
-
-			// Generate a rectangular region of pixels and then find the average color of the region.
-			int32 PosY = FMath::TruncToInt(SrcY + 0.5f);
-			PosY = FMath::Clamp<int32>(PosY, 0, (SrcHeight - 1));
-
-			int32 PosX = FMath::TruncToInt(SrcX + 0.5f);
-			PosX = FMath::Clamp<int32>(PosX, 0, (SrcWidth - 1));
-
-			int32 EndPosY = FMath::TruncToInt(EndY + 0.5f);
-			EndPosY = FMath::Clamp<int32>(EndPosY, 0, (SrcHeight - 1));
-
-			int32 EndPosX = FMath::TruncToInt(EndX + 0.5f);
-			EndPosX = FMath::Clamp<int32>(EndPosX, 0, (SrcWidth - 1));
-
-			FLinearColor FinalColor(0.0f, 0.0f, 0.0f, 0.0f);
-			for (int32 PixelX = PosX; PixelX <= EndPosX; PixelX++)
-			{
-				for (int32 PixelY = PosY; PixelY <= EndPosY; PixelY++)
-				{
-					int32 StartPixel = PixelX + PixelY * SrcWidth;
-					FinalColor += SrcData[StartPixel];
-					PixelCount++;
-				}
-			}
-			FinalColor /= (float)PixelCount;
-
-			// Store the final averaged pixel color value.
-			DstData[PixelPos] = FinalColor;
-			SrcX = EndX;
-			PixelPos++;
-		}
-		SrcY += StepSizeY;
+		return;
 	}
+
+	FImageView SrcImage(&SrcData[0],SrcWidth,SrcHeight);
+	FImageView DstImage(&DstData[0],DstWidth,DstHeight);
+	
+	FImageCore::ResizeImage(SrcImage,DstImage);
 }
 
 /**
@@ -923,6 +773,10 @@ UTexture * FImageUtils::CreateTexture(ETextureClass TextureClass, const FImageVi
 
 	if ( DoPostEditChange )
 	{
+		// note: Tex->CompressionSettings , SRGB, etc. have not been set yet
+		//	calling PostEditChange usually doesn't make sense
+		//	you should first set those things up, then call PostEditChange yourself outside
+ 
 		Tex->PostEditChange();
 	}
 
@@ -935,7 +789,6 @@ UTexture * FImageUtils::CreateTexture(ETextureClass TextureClass, const FImageVi
 
 void FImageUtils::CropAndScaleImage( int32 SrcWidth, int32 SrcHeight, int32 DesiredWidth, int32 DesiredHeight, const TArray<FColor> &SrcData, TArray<FColor> &DstData  )
 {
-	// DEPRECATED , uses the bad ImageResize
 	//	this is used by the old Thumbnail code, not the new paths
 
 	// Get the aspect ratio, and calculate the dimension of the image to crop
@@ -989,7 +842,7 @@ void FImageUtils::CropAndScaleImage( int32 SrcWidth, int32 SrcHeight, int32 Desi
 	DstData.AddUninitialized(DesiredWidth*DesiredHeight);
 
 	// Resize the image
-	FImageUtils::ImageResize( MaxWidth, MaxHeight, CroppedData, DesiredWidth, DesiredHeight, DstData, true );
+	FImageUtils::ImageResize( MaxWidth, MaxHeight, CroppedData, DesiredWidth, DesiredHeight, DstData, true, true );
 }
 
 void FImageUtils::ThumbnailCompressImageArray( int32 ImageWidth, int32 ImageHeight, const TArray<FColor> &SrcData, TArray<uint8> &DstData )

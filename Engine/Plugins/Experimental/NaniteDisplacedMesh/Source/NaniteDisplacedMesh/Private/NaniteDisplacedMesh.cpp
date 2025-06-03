@@ -13,10 +13,12 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NaniteDisplacedMesh)
 
 #if WITH_EDITOR
+#include "AssetToolsModule.h"
 #include "DerivedDataCache.h"
 #include "DerivedDataRequestOwner.h"
 #include "Experimental/Misc/ExecutionResource.h"
 #include "MeshDescriptionHelper.h"
+#include "Misc/NamePermissionList.h"
 #include "NaniteBuilder.h"
 #include "NaniteDisplacedMeshAlgo.h"
 #include "NaniteDisplacedMeshCompiler.h"
@@ -29,7 +31,28 @@
 #endif
 
 
-#if WITH_EDITOR
+#if WITH_EDITOR && WITH_EDITORONLY_DATA
+
+namespace UE::NaniteDisplacedMesh::Private
+{
+	static int32 EnforcePermissionListSetting = 3;
+	TAutoConsoleVariable<int32> CVarEnforcePermissionListRules(
+		TEXT("NaniteDisplacedMeshes.PermissionListSettings"),
+		EnforcePermissionListSetting,
+		TEXT("Enables the enforcing of the permission list for the displaced meshes.\n")
+		TEXT(" 0: Do not enforce the permission settings\n")
+		TEXT(" 1: Restrict to visible folders only\n")
+		TEXT(" 2: Restrict to writable folders only\n")
+		TEXT(" 3: Restrict to writable and visible folders. (Default)")
+	);
+
+	
+	static TAutoConsoleVariable<bool> CVarNaniteDisplacedMeshEstimate(
+		TEXT("r.CookMemory.NaniteDisplacedMeshEstimate"), true,
+		TEXT("Enable memory estimates for nanite displaced mesh asset cooks"),
+		ECVF_ReadOnly
+	); 
+}
 
 class FNaniteDisplacedMeshAsyncBuildWorker : public FNonAbandonableTask
 {
@@ -191,6 +214,12 @@ FNaniteBuildAsyncCacheTask::FNaniteBuildAsyncCacheTask(
 	}
 }
 
+static FStaticMeshSourceModel& GetBaseMeshSourceModel(UStaticMesh& BaseMesh)
+{
+	const bool bHasHiResSourceModel = BaseMesh.IsHiResMeshDescriptionValid();
+	return bHasHiResSourceModel ? BaseMesh.GetHiResSourceModel() : BaseMesh.GetSourceModel(0);
+}
+
 void FNaniteDisplacedMeshAsyncBuildWorker::DoWork()
 {
 	using namespace UE::DerivedData;
@@ -284,8 +313,23 @@ void FNaniteBuildAsyncCacheTask::BeginCache(const FIoHash& InKeyHash)
 		FQueuedThreadPool* ThreadPool = FNaniteDisplacedMeshCompilingManager::Get().GetThreadPool();
 		EQueuedWorkPriority BasePriority = FNaniteDisplacedMeshCompilingManager::Get().GetBasePriority(DisplacedMesh);
 
-		// TODO DC Use the default for now but provide a better estimate for memory usage of displacement build.
-		int64 RequiredMemory = -1; // @todo RequiredMemory
+		int64 RequiredMemory = -1;
+
+		if (UE::NaniteDisplacedMesh::Private::CVarNaniteDisplacedMeshEstimate.GetValueOnAnyThread())
+		{
+			UStaticMesh* BaseMesh = Parameters.BaseMesh;
+
+			if (IsValid(BaseMesh) && BaseMesh->IsMeshDescriptionValid(0))
+			{
+				FStaticMeshSourceModel& SourceModel = GetBaseMeshSourceModel(*BaseMesh);
+	
+				if (SourceModel.StaticMeshDescriptionBulkData != nullptr)
+				{
+					FMeshDescriptionBulkData& BulkData = SourceModel.StaticMeshDescriptionBulkData->GetBulkData();
+					RequiredMemory = static_cast<int64>(BulkData.GetBulkDataSize() * 1.5f);
+				}
+			}
+		}
 
 		check(BuildTask == nullptr);
 		BuildTask = MakeUnique<FNaniteDisplacedMeshAsyncBuildTask>(this, InKeyHash);
@@ -309,7 +353,10 @@ void FNaniteBuildAsyncCacheTask::EndCache(UE::DerivedData::FCacheGetValueRespons
 				FSharedBuffer RecordData = Value.GetData().Decompress();
 				FMemoryReaderView Ar(RecordData, /*bIsPersistent*/ true);
 				Data->ResourcesPtr->Serialize(Ar, DisplacedMesh, /*bCooked*/ false);
-				Ar << Data->MeshSections;
+
+				FStaticMeshSectionArray SMSections;
+				Ar << SMSections;
+				Data->MeshSections = Nanite::BuildMeshSections(SMSections);
 
 				// The initialization of the resources is done by FNaniteDisplacedMeshCompilingManager to avoid race conditions
 			}
@@ -333,7 +380,9 @@ void FNaniteBuildAsyncCacheTask::EndCache(UE::DerivedData::FCacheGetValueRespons
 				TArray64<uint8> RecordData;
 				FMemoryWriter64 Ar(RecordData, /*bIsPersistent*/ true);
 				Data->ResourcesPtr->Serialize(Ar, DisplacedMesh, /*bCooked*/ false);
-				Ar << Data->MeshSections;
+
+				FStaticMeshSectionArray SMSections = Nanite::BuildStaticMeshSections(Data->MeshSections);
+				Ar << SMSections;
 
 				GetCache().PutValue({ {Name, Key, FValue::Compress(MakeSharedBufferFromArray(MoveTemp(RecordData)))} }, Owner);
 
@@ -346,12 +395,6 @@ void FNaniteBuildAsyncCacheTask::EndCache(UE::DerivedData::FCacheGetValueRespons
 		// Release execution resource as soon as the task is done
 		ExecutionResource = nullptr;
 	}
-}
-
-static FStaticMeshSourceModel& GetBaseMeshSourceModel(UStaticMesh& BaseMesh)
-{
-	const bool bHasHiResSourceModel = BaseMesh.IsHiResMeshDescriptionValid();
-	return bHasHiResSourceModel ? BaseMesh.GetHiResSourceModel() : BaseMesh.GetSourceModel(0);
 }
 
 bool FNaniteBuildAsyncCacheTask::BuildData(const UE::FSharedString& Name, const UE::DerivedData::FCacheKey& Key)
@@ -421,16 +464,17 @@ bool FNaniteBuildAsyncCacheTask::BuildData(const UE::FSharedString& Name, const 
 
 	TArray<TArray<uint32>> PerSectionIndices;
 	PerSectionIndices.AddDefaulted(MeshDescription.PolygonGroups().Num());
-	InputMeshData.Sections.Empty(MeshDescription.PolygonGroups().Num());
+
+	FStaticMeshSectionArray StaticMeshSections;
+	StaticMeshSections.Empty(MeshDescription.PolygonGroups().Num());
 
 	FBoxSphereBounds MeshBounds;
-
 	UE::Private::StaticMeshBuilder::BuildVertexBuffer(
 		BaseMesh,
 		MeshDescription,
 		BuildSettings,
 		WedgeMap,
-		InputMeshData.Sections,
+		StaticMeshSections,
 		PerSectionIndices,
 		InputMeshData.Vertices,
 		MeshDescriptionHelper.GetOverlappingCorners(),
@@ -455,7 +499,7 @@ bool FNaniteBuildAsyncCacheTask::BuildData(const UE::FSharedString& Name, const 
 	bool bNeeds32BitIndices = false;
 	UE::Private::StaticMeshBuilder::BuildCombinedSectionIndices(
 		PerSectionIndices,
-		InputMeshData.Sections,
+		StaticMeshSections,
 		InputMeshData.TriangleIndices,
 		bNeeds32BitIndices
 	);
@@ -464,6 +508,8 @@ bool FNaniteBuildAsyncCacheTask::BuildData(const UE::FSharedString& Name, const 
 	{
 		return false;
 	}
+
+	InputMeshData.Sections = Nanite::BuildMeshSections(StaticMeshSections);
 
 	// Nanite build requires the section material indices to have already been resolved from the SectionInfoMap
 	// as the indices are baked into the FMaterialTriangles.
@@ -475,15 +521,17 @@ bool FNaniteBuildAsyncCacheTask::BuildData(const UE::FSharedString& Name, const 
 	{
 		InputMeshData.MaterialIndices.Reserve( InputMeshData.TriangleIndices.Num() / 3 );
 
-		for (FStaticMeshSection& Section : InputMeshData.Sections)
+		for (const Nanite::FMeshDataSection& Section : InputMeshData.Sections)
 		{
 			if (Section.NumTriangles > 0)
 			{
 				Data->MeshSections.Add(Section);
 			}
 
-			for( uint32 i = 0; i < Section.NumTriangles; i++ )
-				InputMeshData.MaterialIndices.Add( Section.MaterialIndex );
+			for (uint32 TriIndex = 0; TriIndex < Section.NumTriangles; ++TriIndex)
+			{
+				InputMeshData.MaterialIndices.Add(Section.MaterialIndex);
+			}
 		}
 	}
 
@@ -509,24 +557,14 @@ bool FNaniteBuildAsyncCacheTask::BuildData(const UE::FSharedString& Name, const 
 	InputMeshData.TriangleCounts.Add(InputMeshData.TriangleIndices.Num() / 3);
 	InputMeshData.NumTexCoords = NumTextureCoord;
 
-	auto OnFreeInputMeshData = Nanite::IBuilderModule::FOnFreeInputMeshData::CreateLambda([&InputMeshData](bool bFallbackIsReduced)
-	{
-		if (bFallbackIsReduced)
-		{
-			InputMeshData.Vertices.Empty();
-			InputMeshData.TriangleIndices.Empty();
-		}
-
-		InputMeshData.MaterialIndices.Empty();
-	});
-
 	// Pass displaced mesh over to Nanite to build the bulk data
 	if (!NaniteBuilderModule.Build(
 			*Data->ResourcesPtr.Get(),
 			InputMeshData,
 			nullptr, // OutFallbackMeshData
-			NaniteSettings,
-			OnFreeInputMeshData)
+			nullptr, // OutRayTracingFallbackMeshData
+			nullptr, // RayTracingFallbackBuildSettings
+			NaniteSettings)
 		)
 	{
 		UE_LOG(LogNaniteDisplacedMesh, Error, TEXT("Failed to build Nanite for displaced mesh asset."));
@@ -549,16 +587,71 @@ void FNaniteBuildAsyncCacheTask::Reschedule(FQueuedThreadPool* InThreadPool, EQu
 	}
 }
 
+void FNaniteDisplacedMeshParams::ClearInvalidAssetsForDisplacement()
+{
+	for (FNaniteDisplacedMeshDisplacementMap& DisplacementMap : DisplacementMaps)
+	{
+		if (!CanUseAssetForDisplacement(DisplacementMap.Texture))
+		{
+			DisplacementMap.Texture = nullptr;
+		}
+	}
+
+	if (!CanUseAssetForDisplacement(BaseMesh))
+	{
+		BaseMesh = nullptr;
+	}
+}
+
 bool FNaniteDisplacedMeshParams::IsDisplacementRequired() const
 {
 	// We always need a valid base mesh for displacement, and non-zero magnitude on at least one displacement map
 	bool bApplyDisplacement = false;
-	for (auto& DisplacementMap : DisplacementMaps)
+	for (const FNaniteDisplacedMeshDisplacementMap& DisplacementMap : DisplacementMaps)
+	{
+		bApplyDisplacement = bApplyDisplacement || (DisplacementMap.Magnitude > 0.0f && CanUseAssetForDisplacement(DisplacementMap.Texture));
+	}
+
+	if (!CanUseAssetForDisplacement(BaseMesh) || !bApplyDisplacement || RelativeError <= 0.0f)
+	{
+		return false;
+	}
+
+	return true;
+}
+
+bool FNaniteDisplacedMeshParams::CanUseAssetForDisplacement(const UObject* InAsset)
+{
+	if (!IsValid(InAsset))
+	{
+		return false;
+	}
+
+	if (UPackage* AssetPackage = InAsset->GetPackage())
+	{
+		if (AssetPackage->HasAnyPackageFlags(PKG_Cooked))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		return false;
+	}
+
+	return true;
+}
+
+bool FValidatedNaniteDisplacedMeshParams::IsDisplacementRequired() const
+{
+	// We always need a valid base mesh for displacement, and non-zero magnitude on at least one displacement map
+	bool bApplyDisplacement = false;
+	for (const FNaniteDisplacedMeshDisplacementMap& DisplacementMap : ValidatedParams.DisplacementMaps)
 	{
 		bApplyDisplacement = bApplyDisplacement || (DisplacementMap.Magnitude > 0.0f && IsValid(DisplacementMap.Texture));
 	}
 
-	if (!IsValid(BaseMesh) || !bApplyDisplacement || RelativeError <= 0.0f)
+	if (!IsValid(ValidatedParams.BaseMesh) || !bApplyDisplacement || ValidatedParams.RelativeError <= 0.0f)
 	{
 		return false;
 	}
@@ -593,14 +686,20 @@ void UNaniteDisplacedMesh::Serialize(FArchive& Ar)
 
 			FNaniteData& CookedData = CacheDerivedData(Ar.CookingTarget());
 			CookedData.ResourcesPtr->Serialize(Ar, this, /*bCooked*/ true);
-			Ar << CookedData.MeshSections;
+
+			FStaticMeshSectionArray SMSections;
+			SMSections = Nanite::BuildStaticMeshSections(CookedData.MeshSections);
+			Ar << SMSections;
 		}
 		else
 	#endif
 		{
 			InitNaniteResources(Data.ResourcesPtr);
 			Data.ResourcesPtr->Serialize(Ar, this, /*bCooked*/ true);
-			Ar << Data.MeshSections;
+
+			FStaticMeshSectionArray SMSections;
+			Ar << SMSections;
+			Data.MeshSections = Nanite::BuildMeshSections(SMSections);
 		}
 	}
 }
@@ -611,7 +710,7 @@ void UNaniteDisplacedMesh::PostLoad()
 
 	if (FApp::CanEverRender())
 	{
-		// Only valid for cooked builds
+		// Only valid for cooked builds or assets
 		if (Data.ResourcesPtr->PageStreamingStates.Num() > 0)
 		{
 			InitResources();
@@ -619,14 +718,12 @@ void UNaniteDisplacedMesh::PostLoad()
 	#if WITH_EDITOR
 		else if (ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform())
 		{
+			Parameters.ClearInvalidAssetsForDisplacement();
 			BeginCacheDerivedData(RunningPlatform);
+			OnDependenciesChanged.Broadcast(this);
 		}
 	#endif
 	}
-
-	#if WITH_EDITOR
-		OnDependenciesChanged.Broadcast(this);
-	#endif
 
 	Super::PostLoad();
 }
@@ -704,6 +801,8 @@ bool UNaniteDisplacedMesh::HasValidNaniteData() const
 
 void UNaniteDisplacedMesh::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
+	Parameters.ClearInvalidAssetsForDisplacement();
+
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
 	OnDependenciesChanged.Broadcast(this);
@@ -763,7 +862,7 @@ FDelegateHandle UNaniteDisplacedMesh::RegisterOnRenderingDataChanged(const FOnRe
 	return OnRenderingDataChanged.Add(Delegate);
 }
 
-void UNaniteDisplacedMesh::UnregisterOnRenderingDataChanged(void* Unregister)
+void UNaniteDisplacedMesh::UnregisterOnRenderingDataChanged(FDelegateUserObject Unregister)
 {
 	OnRenderingDataChanged.RemoveAll(Unregister);
 }
@@ -780,7 +879,7 @@ void UNaniteDisplacedMesh::NotifyOnRenderingDataChanged()
 
 FIoHash UNaniteDisplacedMesh::CreateDerivedDataKeyHash(const ITargetPlatform* TargetPlatform)
 {
-	if (!DoesTargetPlatformSupportNanite(TargetPlatform))
+	if (!DoesTargetPlatformSupportNanite(TargetPlatform) || !Parameters.IsDisplacementRequired())
 	{
 		return FIoHash::Zero;
 	}
@@ -795,7 +894,7 @@ FIoHash UNaniteDisplacedMesh::CreateDerivedDataKeyHash(const ITargetPlatform* Ta
 
 	const FStaticMeshLODSettings& PlatformLODSettings = TargetPlatform->GetStaticMeshLODSettings();
 
-	if (IsValid(Parameters.BaseMesh))
+	if (FNaniteDisplacedMeshParams::CanUseAssetForDisplacement(Parameters.BaseMesh))
 	{
 		const FStaticMeshLODGroup& LODGroup = PlatformLODSettings.GetLODGroup(Parameters.BaseMesh->LODGroup);
 		FString StaticMeshKey = UE::Private::StaticMesh::BuildStaticMeshDerivedDataKey(TargetPlatform, Parameters.BaseMesh, LODGroup);
@@ -806,7 +905,7 @@ FIoHash UNaniteDisplacedMesh::CreateDerivedDataKeyHash(const ITargetPlatform* Ta
 
 	for( auto& DisplacementMap : Parameters.DisplacementMaps )
 	{
-		if (IsValid(DisplacementMap.Texture))
+		if (FNaniteDisplacedMeshParams::CanUseAssetForDisplacement(DisplacementMap.Texture))
 		{
 			FGuid TextureId = DisplacementMap.Texture->Source.GetId();
 			Writer << TextureId;

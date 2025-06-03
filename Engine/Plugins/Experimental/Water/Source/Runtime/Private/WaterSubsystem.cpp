@@ -185,7 +185,7 @@ FWaterBodyManager* UWaterSubsystem::GetWaterBodyManager(const UWorld* InWorld)
 {
 	if (UWaterSubsystem* Subsystem = GetWaterSubsystem(InWorld))
 	{
-		return &Subsystem->GetWaterBodyManagerInternal();
+		return &Subsystem->WaterBodyManager;
 	}
 
 	return nullptr;
@@ -196,6 +196,15 @@ FWaterViewExtension* UWaterSubsystem::GetWaterViewExtension(const UWorld* InWorl
 	if (FWaterBodyManager* Manager = GetWaterBodyManager(InWorld))
 	{
 		return Manager->GetWaterViewExtension();
+	}
+	return {};
+}
+
+TWeakPtr<FWaterViewExtension, ESPMode::ThreadSafe> UWaterSubsystem::GetWaterViewExtensionWeakPtr(const UWorld* InWorld)
+{
+	if (FWaterBodyManager* Manager = GetWaterBodyManager(InWorld))
+	{
+		return Manager->GetWaterViewExtensionWeakPtr();
 	}
 	return {};
 }
@@ -261,7 +270,7 @@ void UWaterSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	UWorld* World = GetWorld();
 	check(World != nullptr);
 
-	GetWaterBodyManagerInternal().Initialize(World);
+	WaterBodyManager.Initialize(World);
 
 	bUsingSmoothedTime = false;
 	FConsoleVariableDelegate NotifyWaterScalabilityChanged = FConsoleVariableDelegate::CreateUObject(this, &UWaterSubsystem::NotifyWaterScalabilityChangedInternal);
@@ -303,13 +312,6 @@ void UWaterSubsystem::PostInitialize()
 	check(World);
 
 #if WITH_EDITOR
-	// Register for heightmap streaming notifications
-	if (ULandscapeSubsystem* LandscapeSubsystem = World->GetSubsystem<ULandscapeSubsystem>())
-	{
-		check(!OnHeightmapStreamedHandle.IsValid());
-		OnHeightmapStreamedHandle = LandscapeSubsystem->GetOnHeightmapStreamedDelegate().AddUObject(this, &UWaterSubsystem::OnHeightmapStreamed);
-	}
-
 	if (GEngine)
 	{
 		GEngine->OnActorMoved().AddUObject(this, &UWaterSubsystem::OnActorMoved);
@@ -325,15 +327,6 @@ void UWaterSubsystem::Deinitialize()
 	check(World != nullptr);
 
 #if WITH_EDITOR
-	if (OnHeightmapStreamedHandle.IsValid())
-	{
-		if (ULandscapeSubsystem* LandscapeSubsystem = World->GetSubsystem<ULandscapeSubsystem>())
-		{
-			LandscapeSubsystem->GetOnHeightmapStreamedDelegate().Remove(OnHeightmapStreamedHandle);
-		}
-		OnHeightmapStreamedHandle.Reset();
-	}
-
 	if (GEngine)
 	{
 		GEngine->OnActorMoved().RemoveAll(this);
@@ -352,7 +345,7 @@ void UWaterSubsystem::Deinitialize()
 	World->OnBeginPostProcessSettings.RemoveAll(this);
 	World->RemovePostProcessVolume(&UnderwaterPostProcessVolume);
 
-	GetWaterBodyManagerInternal().Deinitialize();
+	WaterBodyManager.Deinitialize();
 
 #if WITH_EDITOR
 	GetDefault<UWaterRuntimeSettings>()->OnSettingsChange.RemoveAll(this);
@@ -371,7 +364,7 @@ void UWaterSubsystem::ApplyRuntimeSettings(const UWaterRuntimeSettings* Settings
 #if WITH_EDITOR
 	// Update sprites since we may have changed the sprite Z offset setting.
 
-	GetWaterBodyManagerInternal().ForEachWaterBodyComponent([](UWaterBodyComponent* Component)
+	WaterBodyManager.ForEachWaterBodyComponent([](UWaterBodyComponent* Component)
 	{
 		Component->UpdateWaterSpriteComponent();
 		return true;
@@ -441,21 +434,7 @@ void UWaterSubsystem::OnActorMoved(AActor* MovedActor)
 		OnWaterTerrainActorChanged(MovedActor);
 	}
 }
-
-void UWaterSubsystem::OnHeightmapStreamed(const FOnHeightmapStreamedContext& InContext)
-{
-	UE_LOG(LogWater, Verbose, TEXT("UWaterSubsystem::OnHeightmapStreamed() -- Rebuilding Water Info Texture..."));
-	MarkWaterZonesInRegionForRebuild(InContext.GetUpdateRegion(), EWaterZoneRebuildFlags::UpdateWaterInfoTexture, /* DebugRequestingObject = */ this);
-}
 #endif // WITH_EDITOR
-
-FWaterBodyManager& UWaterSubsystem::GetWaterBodyManagerInternal()
-{
-	// #todo_water [roey]: Remove these pragmas when we can move WaterBodyManager to private.
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return WaterBodyManager;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
 
 bool UWaterSubsystem::IsShallowWaterSimulationEnabled() const
 {
@@ -563,7 +542,7 @@ void UWaterSubsystem::SetOceanFloodHeight(float InFloodHeight)
 				OceanBodyComponent->SetHeightOffset(InFloodHeight);
 			}
 
-			GetWaterBodyManagerInternal().ForEachWaterBodyComponent([this](UWaterBodyComponent* WaterBodyComponent)
+			WaterBodyManager.ForEachWaterBodyComponent([this](UWaterBodyComponent* WaterBodyComponent)
 			{
 				WaterBodyComponent->UpdateMaterialInstances();
 				return true;
@@ -625,17 +604,11 @@ TSoftObjectPtr<AWaterZone> UWaterSubsystem::FindWaterZone(const UWorld* World, c
 	{
 		if (UWorldPartition* WorldPartition = World->GetWorldPartition())
 		{
-			FWorldPartitionHelpers::ForEachActorDescInstance<AWaterZone>(WorldPartition, [Bounds, &ViableZones](const FWorldPartitionActorDescInstance* ActorDescInstance)
+			const FBox Bounds3D(FVector(Bounds.Min.X, Bounds.Min.Y, -HALF_WORLD_MAX), FVector(Bounds.Max.X, Bounds.Max.Y, HALF_WORLD_MAX));
+			FWorldPartitionHelpers::ForEachIntersectingActorDescInstance<AWaterZone>(WorldPartition, Bounds3D, [&Bounds, &ViableZones](const FWorldPartitionActorDescInstance* ActorDescInstance)
 			{
 				FWaterZoneActorDesc* WaterZoneActorDesc = (FWaterZoneActorDesc*)ActorDescInstance->GetActorDesc();
-				const FBox WaterZoneBounds = ActorDescInstance->GetEditorBounds();
-				const FBox2D WaterZoneBounds2D(FVector2D(WaterZoneBounds.Min), FVector2D(WaterZoneBounds.Max));
-
-				if (Bounds.Intersect(WaterZoneBounds2D))
-				{
-					ViableZones.Emplace(ActorDescInstance->GetActorSoftPath(), WaterZoneActorDesc->GetOverlapPriority());
-				}
-
+				ViableZones.Emplace(ActorDescInstance->GetActorSoftPath(), WaterZoneActorDesc->GetOverlapPriority());
 				return true;
 			});
 		}
@@ -734,7 +707,7 @@ void UWaterSubsystem::NotifyWaterScalabilityChangedInternal(IConsoleVariable* CV
 void UWaterSubsystem::NotifyWaterVisibilityChangedInternal(IConsoleVariable* CVar)
 {
 	// Water body visibility depends on various CVars. All need to update the visibility in water body components : 
-	GetWaterBodyManagerInternal().ForEachWaterBodyComponent([](UWaterBodyComponent* WaterBodyComponent)
+	WaterBodyManager.ForEachWaterBodyComponent([](UWaterBodyComponent* WaterBodyComponent)
 	{
 		WaterBodyComponent->UpdateVisibility();
 		return true;
@@ -786,6 +759,12 @@ void UWaterSubsystem::ComputeUnderwaterPostProcess(FVector ViewLocation, FSceneV
 	const float PrevDepthUnderwater = CachedDepthUnderwater;
 	CachedDepthUnderwater = -1;
 
+	// Compute distance from view origin to the corner of the near plane. This distance needs to be taken into account when computing whether the view intersects the water surface.
+	const FVector4f NearPlaneCornerViewSpace = FVector4f(SceneView->ViewMatrices.GetInvProjectionMatrix().TransformFVector4(FVector4(1.0f, 1.0f, (bool)ERHIZBuffer::IsInverted ? 1.0f : 0.0f, 1.0f)));
+	const float ViewToNearPlaneCornerDistance = FVector2f(NearPlaneCornerViewSpace / NearPlaneCornerViewSpace.W).Length();
+	bool bAnyDefinitelyUnderwater = false;
+	bool bAnyPossiblyUnderwater = false;
+
 	bool bUnderwaterForPostProcess = false;
 
 	// Trace just a small distance extra from the viewpoint to account for waves since the waves wont traced against
@@ -800,7 +779,7 @@ void UWaterSubsystem::ComputeUnderwaterPostProcess(FVector ViewLocation, FSceneV
 
 	TArray<FHitResult> Hits;
 	TArray<FWaterBodyPostProcessQuery, TInlineAllocator<4>> WaterBodyQueriesToProcess;
-	const bool bWorldHasWater  = GetWaterBodyManagerInternal().HasAnyWaterBodies();
+	const bool bWorldHasWater  = WaterBodyManager.HasAnyWaterBodies();
 	if (bWorldHasWater && World->SweepMultiByChannel(Hits, ViewLocation, ViewLocation + FVector(0, 0, TraceDistance), FQuat::Identity, UnderwaterTraceChannel, FCollisionShape::MakeSphere(TraceDistance), TraceSimple))
 	{
 		if (Hits.Num() > 1)
@@ -871,6 +850,11 @@ void UWaterSubsystem::ComputeUnderwaterPostProcess(FVector ViewLocation, FSceneV
 
 		for (const FWaterBodyPostProcessQuery& Query : WaterBodyQueriesToProcess)
 		{
+			const float MaxWaveHeight = Query.QueryResult.GetWaveInfo().MaxHeight;
+			const double ImmersionWithoutWaves = Query.QueryResult.GetWaterPlaneLocation().Z - ViewLocation.Z; // Positive is under water, negative above water
+			bAnyDefinitelyUnderwater |= (ImmersionWithoutWaves - ViewToNearPlaneCornerDistance) > MaxWaveHeight;
+			bAnyPossiblyUnderwater |= (FMath::Abs(ImmersionWithoutWaves) - ViewToNearPlaneCornerDistance) <= MaxWaveHeight;
+
 			float LocalDepthUnderwater = 0.0f;
 
 			// Underwater is fudged a bit for post process so its possible to get a true return here but depth underwater is < 0
@@ -891,6 +875,18 @@ void UWaterSubsystem::ComputeUnderwaterPostProcess(FVector ViewLocation, FSceneV
 	}
 
 	SceneView->UnderwaterDepth = CachedDepthUnderwater;
+	if (bAnyPossiblyUnderwater)
+	{
+		SceneView->WaterIntersection = EViewWaterIntersection::PossiblyIntersectingWater;
+	}
+	else if (bAnyDefinitelyUnderwater)
+	{
+		SceneView->WaterIntersection = EViewWaterIntersection::InsideWater;
+	}
+	else
+	{
+		SceneView->WaterIntersection = EViewWaterIntersection::OutsideWater;
+	}
 
 	if (!bUnderwaterForPostProcess || !IsUnderwaterPostProcessEnabled() || SceneView->Family->EngineShowFlags.PathTracing)
 	{

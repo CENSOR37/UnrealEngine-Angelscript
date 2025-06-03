@@ -11,37 +11,46 @@ namespace UE::AnimNext
 #if WITH_EDITOR
 	const FText& IBlendStack::GetDisplayName() const
 	{
-		static FText InterfaceName = NSLOCTEXT("TraitInterfaces", "TraitInterface_IBlendStack_Name", "Sub Graph");
+		static FText InterfaceName = NSLOCTEXT("TraitInterfaces", "TraitInterface_IBlendStack_Name", "Blend Stack");
 		return InterfaceName;
 	}
 	const FText& IBlendStack::GetDisplayShortName() const
 	{
-		static FText InterfaceShortName = NSLOCTEXT("TraitInterfaces", "TraitInterface_IBlendStack_ShortName", "SBG");
+		static FText InterfaceShortName = NSLOCTEXT("TraitInterfaces", "TraitInterface_IBlendStack_ShortName", "BST");
 		return InterfaceShortName;
 	}
 #endif // WITH_EDITOR
 
-	void IBlendStack::PushGraph(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, const IBlendStack::FGraphRequest& GraphRequest, FAnimNextGraphInstancePtr& OutGraphInstance) const
+	int32 IBlendStack::PushGraph(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, IBlendStack::FGraphRequest&& GraphRequest) const
 	{
 		TTraitBinding<IBlendStack> SuperBinding;
 		if (Binding.GetStackInterfaceSuper(SuperBinding))
 		{
-			SuperBinding.PushGraph(Context, GraphRequest, OutGraphInstance);
-			return;
+			return SuperBinding.PushGraph(Context, MoveTemp(GraphRequest));
 		}
-
-		OutGraphInstance.Release();
+		return INDEX_NONE;
 	}
 
-	void IBlendStack::GetActiveGraphRequest(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, IBlendStack::FGraphRequest& OutRequest) const
+	int32 IBlendStack::GetActiveGraph(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, IBlendStack::FGraphRequestPtr& OutGraphRequest) const
 	{
 		TTraitBinding<IBlendStack> SuperBinding;
 		if (Binding.GetStackInterfaceSuper(SuperBinding))
 		{
-			SuperBinding.GetActiveGraphRequest(Context, OutRequest);
-			return;
+			return SuperBinding.GetActiveGraph(Context, OutGraphRequest);
 		}
 
-		OutRequest.AnimationGraph = nullptr;
+		OutGraphRequest = nullptr;
+		return INDEX_NONE;
+	}
+
+	IBlendStack::FGraphRequestPtr IBlendStack::GetGraph(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, int32 InChildIndex) const
+	{
+		TTraitBinding<IBlendStack> SuperBinding;
+		if (Binding.GetStackInterfaceSuper(SuperBinding))
+		{
+			return SuperBinding.GetGraph(Context, InChildIndex);
+		}
+
+		return nullptr;
 	}
 }

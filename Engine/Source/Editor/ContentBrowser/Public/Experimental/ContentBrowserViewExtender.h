@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "AssetThumbnail.h"
 #include "AssetViewTypes.h"
 #include "Delegates/DelegateCombinations.h"
 #include "Framework/SlateDelegates.h"
@@ -61,5 +62,4 @@ public:
 	
 	// Get a tooltip for the custom view
 	virtual FText GetViewTooltipText() = 0;
-
 };

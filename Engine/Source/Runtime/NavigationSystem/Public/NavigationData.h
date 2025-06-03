@@ -18,7 +18,6 @@
 #include "NavigationSystemTypes.h"
 #include "EngineDefines.h"
 #include "AI/Navigation/NavigationDataInterface.h"
-#include "Misc/TransactionallySafeScopeLock.h"
 
 #include "NavigationData.generated.h"
 
@@ -118,6 +117,20 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 	{
 		return bReachedSearchLimit;
 	}
+
+	// True when the path request failed because the start location couldn't be projected on the NavData.
+	// False doesn't guarantee that the location is navigable, it's also possible a previous error skipped the projection altogether
+	bool IsErrorStartLocationNonNavigable() const
+	{
+		return bErrorStartLocationNonNavigable;
+	}
+
+	// True when the path request failed because the end location couldn't be projected on the NavData.
+	// False doesn't guarantee that the location is navigable, it's also possible a previous error skipped the projection altogether
+	bool IsErrorEndLocationNonNavigable() const
+	{
+		return bErrorEndLocationNonNavigable;
+	}
 	FORCEINLINE bool IsWaitingForRepath() const
 	{
 		return bWaitingForRepath;
@@ -189,7 +202,14 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 	{
 		bReachedSearchLimit = bLimited;
 	}
-
+	void SetErrorStartLocationNonNavigable(const bool bErrorNonNavigable)
+	{
+		bErrorStartLocationNonNavigable = bErrorNonNavigable;
+	}
+	void SetErrorEndLocationNonNavigable(const bool bErrorNonNavigable)
+	{
+		bErrorEndLocationNonNavigable = bErrorNonNavigable;
+	}
 	FORCEINLINE void SetFilter(FSharedConstNavQueryFilter InFilter)
 	{
 		PathFindingQueryData.QueryFilter = InFilter;
@@ -450,6 +470,12 @@ protected:
 	*	although it might lead closer to destination. */
 	uint32 bReachedSearchLimit : 1;
 
+	/** "true" when the start location could not be projected on the navigation data */
+	uint32 bErrorStartLocationNonNavigable : 1 = false;
+
+	/** "true" when the end location could not be projected on the navigation data */
+	uint32 bErrorEndLocationNonNavigable : 1 = false;
+
 	/** if true path will request re-pathing if it gets invalidated due to underlying navigation changed */
 	uint32 bDoAutoUpdateOnInvalidation : 1;
 
@@ -688,9 +714,10 @@ public:
 	 *	will be cleaned out. 
 	 *	Note that calling SetRebuildingSuspended(true) won't suspend the nav generation 
 	 *	already in progress.
-	 *	Note2: due to all areas dirtied during generation suspension ending up in 
-	 *	SuspendedDirtyAreas care needs to be taken to not use this feature for 
-	 *	extended periods of time - otherwise SuspendedDirtyAreas can get very large. */
+	 *	Warning: Leaving generation suspended for extended periods of time can trigger a RebuildAll().
+	 *		To prevent the queue from growing out of control, it is limited by ai.navigation.MaxDirtyAreasCountWhileSuspended
+	 *		If that limit is reached, upon resuming, the entire navigation data will be rebuilt.
+	 */
 	NAVIGATIONSYSTEM_API virtual void SetRebuildingSuspended(const bool bNewSuspend);
 
 	/** Retrieves if this NavData instance's navigation generation is suspended */
@@ -1081,6 +1108,12 @@ protected:
 	 *	passed over to the generator instantly or cached in SuspendedDirtyAreas 
 	 *	to be applied at later date with SetRebuildingSuspended(false) call */
 	uint32 bRebuildingSuspended : 1;
+
+	/** Becomes true when too many dirty areas have been accumulated while rebuild
+	 *	was suspended (see SetRebuildingSuspended).
+	 *	If rebuilding is resumed after reaching the max count, this entire navigation
+	 *	data will be rebuilt. */
+	uint32 bReachedSuspendedAreasMaxCount : 1 = false;
 
 #if WITH_EDITORONLY_DATA
 	uint32 bIsBuildingOnLoad : 1;

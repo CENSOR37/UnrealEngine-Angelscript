@@ -201,7 +201,9 @@ typedef uint8 FMaskFilter;
 
 namespace Chaos
 {
-	class FBVHParticles;
+enum class ESerializedDataContext : uint8;
+struct FSerializedDataBufferHandle;
+class FBVHParticles;
 
 	template <typename T, int>
 	class TPBDRigidParticles;
@@ -220,12 +222,16 @@ namespace Chaos
 
 	template <typename T, int>
 	class TSphere;
+	using FSphere = TSphere<FReal, 3>;
 
 	class FConstraintBase;
 	class FJointConstraint;
 	class FSuspensionConstraint;
 
 	class FTriangleMeshImplicitObject;
+
+	struct FSerializedDataBuffer;
+	using FSerializedDataBufferPtr = TUniquePtr<FSerializedDataBuffer>;
 }
 
 struct FCollisionShape;
@@ -309,7 +315,7 @@ struct FPhysicsGeometryCollection_Chaos
 	PHYSICSCORE_API ECollisionShapeType GetType() const;
 	PHYSICSCORE_API const Chaos::FImplicitObject& GetGeometry() const;
 	PHYSICSCORE_API const Chaos::TBox<Chaos::FReal, 3>& GetBoxGeometry() const;
-	PHYSICSCORE_API const Chaos::TSphere<Chaos::FReal, 3>&  GetSphereGeometry() const;
+	PHYSICSCORE_API const Chaos::FSphere&  GetSphereGeometry() const;
 	PHYSICSCORE_API const Chaos::FCapsule&  GetCapsuleGeometry() const;
 	PHYSICSCORE_API const Chaos::FConvex& GetConvexGeometry() const;
 	PHYSICSCORE_API const Chaos::FTriangleMeshImplicitObject& GetTriMeshGeometry() const;
@@ -342,12 +348,12 @@ class FChaosEngineInterface
 public:
 	virtual ~FChaosEngineInterface() = default;
 
-	static PHYSICSCORE_API void CreateActor(const FActorCreationParams& InParams,FPhysicsActorHandle& Handle);
+	static PHYSICSCORE_API void CreateActor(const FActorCreationParams& InParams,FPhysicsActorHandle& Handle, UObject* InOwner = nullptr);
 	static PHYSICSCORE_API void ReleaseActor(FPhysicsActorHandle& InActorReference,FChaosScene* InScene = nullptr,bool bNeverDeferRelease=false);
 
 	static bool IsValid(const FPhysicsActorHandle& Handle) { return Handle != nullptr; }
-	static PHYSICSCORE_API void AddActorToSolver(FPhysicsActorHandle& Handle,Chaos::FPhysicsSolver* Solver);
-	static PHYSICSCORE_API void RemoveActorFromSolver(FPhysicsActorHandle& Handle,Chaos::FPhysicsSolver* Solver);
+	static PHYSICSCORE_API void AddActorToSolver(const FPhysicsActorHandle& Handle,Chaos::FPhysicsSolver* Solver);
+	static PHYSICSCORE_API void RemoveActorFromSolver(const FPhysicsActorHandle& Handle,Chaos::FPhysicsSolver* Solver);
 
 	static PHYSICSCORE_API void SetGlobalPose_AssumesLocked(const FPhysicsActorHandle& InActorReference,const FTransform& InNewPose,bool bAutoWake = true);
 	static PHYSICSCORE_API void SetKinematicTarget_AssumesLocked(const FPhysicsActorHandle& InActorReference,const FTransform& InNewTarget);
@@ -381,7 +387,7 @@ public:
 	static PHYSICSCORE_API void SetDisabled(const FPhysicsActorHandle& InPhysicsActor, bool bSetDisabled);
 	static PHYSICSCORE_API bool IsDisabled(const FPhysicsActorHandle& InPhysicsActor);
 
-	static PHYSICSCORE_API void SetActorUserData_AssumesLocked(FPhysicsActorHandle& InActorReference,FPhysicsUserData* InUserData);
+	static PHYSICSCORE_API void SetActorUserData_AssumesLocked(const FPhysicsActorHandle& InActorReference,FPhysicsUserData* InUserData);
 
 	static PHYSICSCORE_API bool IsRigidBody(const FPhysicsActorHandle& InActorReference);
 	static PHYSICSCORE_API bool IsDynamic(const FPhysicsActorHandle& InActorReference);
@@ -468,6 +474,9 @@ public:
 	static PHYSICSCORE_API bool GetUpdateKinematicFromSimulation_AssumesLocked(const FPhysicsActorHandle& InActorReference);
 	static PHYSICSCORE_API void SetUpdateKinematicFromSimulation_AssumesLocked(const FPhysicsActorHandle& InActorReference, bool bUpdateKinematicFromSimulation);
 
+	static PHYSICSCORE_API bool GetGyroscopicTorqueEnabled_AssumesLocked(const FPhysicsActorHandle& InActorReference);
+	static PHYSICSCORE_API void SetGyroscopicTorqueEnabled_AssumesLocked(const FPhysicsActorHandle& InActorReference, bool bGyroscopicTorqueEnabled);
+
 	static PHYSICSCORE_API void SetOneWayInteraction_AssumesLocked(const FPhysicsActorHandle& InHandle, bool InOneWayInteraction);
 
 	static PHYSICSCORE_API float GetSleepEnergyThreshold_AssumesLocked(const FPhysicsActorHandle& InActorReference);
@@ -475,8 +484,8 @@ public:
 
 	static PHYSICSCORE_API void SetSleepThresholdMultiplier_AssumesLocked(const FPhysicsActorHandle& InActorReference, float ThresholdMultiplier);
 
-	static PHYSICSCORE_API void SetMass_AssumesLocked(FPhysicsActorHandle& InHandle,float InMass);
-	static PHYSICSCORE_API void SetMassSpaceInertiaTensor_AssumesLocked(FPhysicsActorHandle& InHandle,const FVector& InTensor);
+	static PHYSICSCORE_API void SetMass_AssumesLocked(const FPhysicsActorHandle& InHandle,float InMass);
+	static PHYSICSCORE_API void SetMassSpaceInertiaTensor_AssumesLocked(const FPhysicsActorHandle& InHandle,const FVector& InTensor);
 	static PHYSICSCORE_API void SetComLocalPose_AssumesLocked(const FPhysicsActorHandle& InHandle,const FTransform& InComLocalPose);
 
 	static PHYSICSCORE_API bool IsInertiaConditioningEnabled_AssumesLocked(const FPhysicsActorHandle& InActorReference);
@@ -519,6 +528,7 @@ public:
 	static PHYSICSCORE_API void SetShockPropagationEnabled_AssumesLocked(const FPhysicsConstraintHandle& InConstraintRef, bool bInShockPropagationEnabled, float InShockPropagationAlpha);
 	static PHYSICSCORE_API void SetParentDominates_AssumesLocked(const FPhysicsConstraintHandle& InConstraintRef, bool bInParentDominates);
 	static PHYSICSCORE_API void SetMassConditioningEnabled_AssumesLocked(const FPhysicsConstraintHandle& InConstraintRef, bool bInMassConditioningEnabled);
+	static PHYSICSCORE_API void SetUseLinearJointSolver_AssumesLocked(const FPhysicsConstraintHandle& InConstraintRef, bool bInUseLinearJointSolver);
 	static PHYSICSCORE_API void SetBreakForces_AssumesLocked(const FPhysicsConstraintHandle& InConstraintRef,float InLinearBreakForce,float InAngularBreakForce);
 	static PHYSICSCORE_API void SetViolationCallbackThresholds_AssumesLocked(const FPhysicsConstraintHandle& InConstraintRef,float InLinearBreakViolation,float InAngularBreakViolation);
 	static PHYSICSCORE_API void SetPlasticityLimits_AssumesLocked(const FPhysicsConstraintHandle& InConstraintRef, float InLinearPlasticityLimit, float InAngularPlasticityLimit, EConstraintPlasticityType InLinearPlasticityType);
@@ -539,7 +549,7 @@ public:
 	static PHYSICSCORE_API void SetGeometry(FPhysicsShapeHandle& InShape, Chaos::FImplicitObjectPtr&& InGeometry);
 
 	UE_DEPRECATED(5.4, "Use SetGeometry with FImplicitObjectPtr instead.")
-	static PHYSICSCORE_API void SetGeometry(FPhysicsShapeHandle& InShape, TUniquePtr<Chaos::FImplicitObject>&& InGeometry) {check(false);}
+	static void SetGeometry(FPhysicsShapeHandle& InShape, TUniquePtr<Chaos::FImplicitObject>&& InGeometry) {check(false);}
 	
 	static PHYSICSCORE_API FCollisionFilterData GetSimulationFilter(const FPhysicsShapeHandle& InShape);
 	static PHYSICSCORE_API FCollisionFilterData GetQueryFilter(const FPhysicsShapeHandle& InShape);
@@ -564,4 +574,10 @@ public:
 	static PHYSICSCORE_API void SetIsProbeShape(const FPhysicsShapeHandle& InShape,bool bIsProbeShape);
 	static PHYSICSCORE_API void SetIsQueryShape(const FPhysicsShapeHandle& InShape,bool bIsQueryShape);
 	static PHYSICSCORE_API void SetLocalTransform(const FPhysicsShapeHandle& InShape,const FTransform& NewLocalTransform);
+
+	UE_INTERNAL static PHYSICSCORE_API void SerializeParticleStateToBuffer(const FPhysicsActorHandle& InActorHandle, Chaos::FSerializedDataBuffer& OutSerializedData, Chaos::ESerializedDataContext DataContext);
+	UE_INTERNAL static PHYSICSCORE_API void ApplySerializedStateToParticle(const FPhysicsActorHandle& InActorHandle, TUniquePtr<Chaos::FSerializedDataBuffer>&& InSerializedData, Chaos::ESerializedDataContext DataContext);
+
+	UE_INTERNAL static PHYSICSCORE_API void SerializeConstraintStateToBuffer(const FPhysicsConstraintHandle& ConstraintHandle, Chaos::FSerializedDataBuffer& OutSerializedData, Chaos::ESerializedDataContext DataContext);
+	UE_INTERNAL static PHYSICSCORE_API void ApplySerializedStateToConstraint(const FPhysicsConstraintHandle& ConstraintHandle, Chaos::FSerializedDataBufferPtr&& InSerializedData, Chaos::ESerializedDataContext DataContext);
 };

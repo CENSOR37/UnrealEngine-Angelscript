@@ -1,9 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Stateless/NiagaraStatelessEmitterInstance.h"
+#include "Stateless/NiagaraStatelessComputeManager.h"
 #include "Stateless/NiagaraStatelessEmitter.h"
 #include "Stateless/NiagaraStatelessEmitterData.h"
-#include "Stateless/NiagaraStatelessComputeManager.h"
+#include "Stateless/NiagaraStatelessExpression.h"
+#include "Stateless/NiagaraStatelessParticleSimContext.h"
 #include "NiagaraGpuComputeDispatchInterface.h"
 #include "NiagaraSystem.h"
 #include "NiagaraSystemInstance.h"
@@ -16,6 +18,7 @@ namespace NiagaraStatelessEmitterInstancePrivate
 	static const float DefaultLoopDelay			= 0.0f;
 	static const float DefaultSpawnRate			= 0.0f;
 	static const float DefaultSpawnProbability	= 0.0f;
+	static const int32 DefaultLoopCountLimit	= 1;
 	static const int32 DefaultSpawnAmount		= 0;
 
 	// Other areas work on built distributions so this is a helper function to work with a raw distribution
@@ -24,6 +27,13 @@ namespace NiagaraStatelessEmitterInstancePrivate
 		if (Distribution.IsBinding())
 		{
 			return Distribution.ParameterBinding.IsValid() ? ParameterStore.GetParameterValueOrDefault(Distribution.ParameterBinding, DefaultValue) : DefaultValue;
+		}
+		else if (Distribution.IsExpression())
+		{
+			check(Distribution.ParameterExpression.Get<FNiagaraStatelessExpression>().GetOutputTypeDef() == FNiagaraTypeDefinition::GetFloatDef());
+			float ExpressionValue = DefaultValue;
+			Distribution.ParameterExpression.Get<FNiagaraStatelessExpression>().Evaluate(FNiagaraStatelessExpression::FEvaluateContext(ParameterStore), &ExpressionValue);
+			return ExpressionValue;
 		}
 		const float Fraction = RandomStream.GetFraction();
 		return ((Distribution.Max - Distribution.Min) * Fraction) + Distribution.Min;
@@ -35,7 +45,36 @@ namespace NiagaraStatelessEmitterInstancePrivate
 		{
 			return Distribution.ParameterBinding.IsValid() ? ParameterStore.GetParameterValueOrDefault(Distribution.ParameterBinding, DefaultValue) : DefaultValue;
 		}
+		else if (Distribution.IsExpression())
+		{
+			check(Distribution.ParameterExpression.Get<FNiagaraStatelessExpression>().GetOutputTypeDef() == FNiagaraTypeDefinition::GetIntDef());
+			int32 ExpressionValue = DefaultValue;
+			Distribution.ParameterExpression.Get<FNiagaraStatelessExpression>().Evaluate(FNiagaraStatelessExpression::FEvaluateContext(ParameterStore), &ExpressionValue);
+			return ExpressionValue;
+		}
 		return RandomStream.RandRange(Distribution.Min, Distribution.Max);
+	}
+
+	bool EvaluateLifetime(const FNiagaraStatelessRangeFloat& Distribution, FRandomStream& RandomStream, const FNiagaraParameterStore& ParameterStore, float& OutMin, float& OutMax)
+	{
+		if (Distribution.ParameterOffset != INDEX_NONE)
+		{
+			OutMin = ParameterStore.GetParameterValueFromOffset<float>(Distribution.ParameterOffset * sizeof(int32));
+			OutMax = OutMin;
+		}
+		else
+		{
+			OutMin = Distribution.Min;
+			OutMax = Distribution.Max;
+		}
+		return (OutMin > 0.0f) || (OutMax > 0.0f);
+	}
+
+	void SetShaderParameterTransforms(const FNiagaraStatelessSpaceTransforms& Transforms, NiagaraStateless::FCommonShaderParameters* ShaderParameters)
+	{
+		ShaderParameters->Common_ToSimulationRotations[int(ENiagaraCoordinateSpace::Simulation)] = Transforms.GetTransform(ENiagaraCoordinateSpace::Simulation, ENiagaraCoordinateSpace::Simulation).GetRotation();
+		ShaderParameters->Common_ToSimulationRotations[int(ENiagaraCoordinateSpace::World)] = Transforms.GetTransform(ENiagaraCoordinateSpace::World, ENiagaraCoordinateSpace::Simulation).GetRotation();
+		ShaderParameters->Common_ToSimulationRotations[int(ENiagaraCoordinateSpace::Local)] = Transforms.GetTransform(ENiagaraCoordinateSpace::Local, ENiagaraCoordinateSpace::Simulation).GetRotation();
 	}
 }
 
@@ -110,26 +149,35 @@ void FNiagaraStatelessEmitterInstance::Init(int32 InEmitterIndex)
 	EmitterTransforms.InitializeTransforms(IsLocalSpace(), FTransform3f(ParentSystemInstance->GetWorldTransform()));
 
 	// Allocate and fill shader parameters
-	RenderThreadDataPtr.Reset(new NiagaraStateless::FEmitterInstance_RT());
-	RenderThreadDataPtr->EmitterData = EmitterData;
-	RenderThreadDataPtr->RandomSeed = RandomSeed;
-	RenderThreadDataPtr->Age = 0.0f;
-	RenderThreadDataPtr->DeltaTime = 0.0f;
-	RenderThreadDataPtr->ExecutionState = ENiagaraExecutionState::Active;
-	RenderThreadDataPtr->ShaderParameters.Reset(WeakStatelessEmitter->AllocateShaderParameters(EmitterTransforms, RendererBindings));
-	RenderThreadDataPtr->ShaderParameters->Common_RandomSeed = RandomSeed;
+	if (SimTarget == ENiagaraSimTarget::CPUSim)
+	{
+		ShaderParameters.Reset(WeakStatelessEmitter->AllocateShaderParameters(EmitterTransforms, RendererBindings));
+		ShaderParameters->Common_RandomSeed = RandomSeed;
+		NiagaraStatelessEmitterInstancePrivate::SetShaderParameterTransforms(EmitterTransforms, ShaderParameters.Get());
+	}
+	else
+	{
+		RenderThreadDataPtr.Reset(new NiagaraStateless::FEmitterInstance_RT());
+		RenderThreadDataPtr->EmitterData = EmitterData;
+		RenderThreadDataPtr->RandomSeed = RandomSeed;
+		RenderThreadDataPtr->Age = 0.0f;
+		RenderThreadDataPtr->DeltaTime = 0.0f;
+		RenderThreadDataPtr->ExecutionState = ENiagaraExecutionState::Active;
+		RenderThreadDataPtr->ShaderParameters.Reset(WeakStatelessEmitter->AllocateShaderParameters(EmitterTransforms, RendererBindings));
+		RenderThreadDataPtr->ShaderParameters->Common_RandomSeed = RandomSeed;
+		NiagaraStatelessEmitterInstancePrivate::SetShaderParameterTransforms(EmitterTransforms, RenderThreadDataPtr->ShaderParameters.Get());
 
-	ENQUEUE_RENDER_COMMAND(FInitStatelessEmitter)(
-		[RenderThreadData=RenderThreadDataPtr.Get(), ComputeInterface = ParentSystemInstance->GetComputeDispatchInterface()](FRHICommandListImmediate& RHICmdList)
-		{
-			RenderThreadData->ComputeManager = &ComputeInterface->GetOrCreateDataManager<FNiagaraStatelessComputeManager>();
-		}
-	);
+		ENQUEUE_RENDER_COMMAND(FInitStatelessEmitter)(
+			[RenderThreadData=RenderThreadDataPtr.Get(), ComputeInterface = ParentSystemInstance->GetComputeDispatchInterface()](FRHICommandListImmediate& RHICmdList)
+			{
+				RenderThreadData->ComputeManager = &ComputeInterface->GetOrCreateDataManager<FNiagaraStatelessComputeManager>();
+			}
+		);
 
-	GPUDataBufferInterfaces = RenderThreadDataPtr.Get();
+		GPUDataBufferInterfaces = RenderThreadDataPtr.Get();
+	}
 
-	InitEmitterState();
-	InitSpawnInfos(0.0f);
+	bNeedsEmitterStateInit = true;
 }
 
 void FNiagaraStatelessEmitterInstance::ResetSimulation(bool bKillExisting)
@@ -165,27 +213,37 @@ void FNiagaraStatelessEmitterInstance::ResetSimulation(bool bKillExisting)
 	Age = 0.0f;
 	bEmitterEnabled_CNC = bEmitterEnabled_GT;
 
-	InitEmitterState();
-	InitSpawnInfos(0.0f);
+	bNeedsEmitterStateInit = true;
 
 	InternalExecutionState = ENiagaraExecutionState::Active;
 	ExecutionState = InternalExecutionState;
 	ScalabilityState = ENiagaraExecutionStateManagement::Awaken;
-	if (NiagaraStateless::FEmitterInstance_RT* RenderThreadData = RenderThreadDataPtr.Get())
+
+	if (SimTarget == ENiagaraSimTarget::CPUSim)
 	{
-		ENQUEUE_RENDER_COMMAND(UpdateStatelessAge)(
-			[RenderThreadData, RandomSeed_RT=RandomSeed](FRHICommandListImmediate& RHICmdList)
-			{
-				RenderThreadData->Age = 0.0f;
-				RenderThreadData->DeltaTime = 0.0f;
-				RenderThreadData->ExecutionState = ENiagaraExecutionState::Active;
-				RenderThreadData->RandomSeed = RandomSeed_RT;
-				if (RenderThreadData->ShaderParameters.IsValid())
+		if (ShaderParameters.IsValid())
+		{
+			ShaderParameters->Common_RandomSeed = RandomSeed;
+		}
+	}
+	else
+	{
+		if (NiagaraStateless::FEmitterInstance_RT* RenderThreadData = RenderThreadDataPtr.Get())
+		{
+			ENQUEUE_RENDER_COMMAND(UpdateStatelessAge)(
+				[RenderThreadData, RandomSeed_RT=RandomSeed](FRHICommandListImmediate& RHICmdList)
 				{
-					RenderThreadData->ShaderParameters->Common_RandomSeed = RandomSeed_RT;
+					RenderThreadData->Age = 0.0f;
+					RenderThreadData->DeltaTime = 0.0f;
+					RenderThreadData->ExecutionState = ENiagaraExecutionState::Active;
+					RenderThreadData->RandomSeed = RandomSeed_RT;
+					if (RenderThreadData->ShaderParameters.IsValid())
+					{
+						RenderThreadData->ShaderParameters->Common_RandomSeed = RandomSeed_RT;
+					}
 				}
-			}
-		);
+			);
+		}
 	}
 }
 
@@ -272,18 +330,24 @@ bool FNiagaraStatelessEmitterInstance::ShouldTick() const
 
 void FNiagaraStatelessEmitterInstance::Tick(float DeltaSeconds)
 {
+	if ( bNeedsEmitterStateInit )
+	{
+		bNeedsEmitterStateInit = false;
+		InitEmitterState();
+		InitSpawnInfos(0.0f);
+	}
+
 	Age += DeltaSeconds;
 
 	TickSpawnInfos();
 	TickEmitterState();
 	CalculateBounds();
-	SendRenderData();
+	UpdateSimulationData(DeltaSeconds);
 }
 
 void FNiagaraStatelessEmitterInstance::InitEmitterState()
 {
 	using namespace NiagaraStatelessEmitterInstancePrivate;
-
 
 	const FNiagaraEmitterStateData& EmitterState = EmitterData->EmitterState;
 	LoopCount			= 0;
@@ -476,86 +540,118 @@ void FNiagaraStatelessEmitterInstance::CalculateBounds()
 	}
 }
 
-void FNiagaraStatelessEmitterInstance::SendRenderData()
+void FNiagaraStatelessEmitterInstance::UpdateSimulationData(float DeltaSeconds)
 {
-	NiagaraStateless::FEmitterInstance_RT* RenderThreadData = RenderThreadDataPtr.Get();
-	if (RenderThreadData == nullptr)
-	{
-		return;
-	}
+	using namespace NiagaraStateless;
 
-	struct FDataForRenderThread
-	{
-		float Age = 0.0f;
-		ENiagaraExecutionState ExecutionState = ENiagaraExecutionState::Disabled;
-
-		NiagaraStateless::FCommonShaderParameters* ShaderParameters = nullptr;
-
-		bool bHasBindingBufferData = false;
-		TArray<uint8> BindingBufferData;
-
-		bool bHasSpawnInfoData = false;
-		TArray<FNiagaraStatelessRuntimeSpawnInfo>	SpawnInfos;
-	};
-
-	FDataForRenderThread DataForRenderThread;
-	DataForRenderThread.Age				= Age;
-	DataForRenderThread.ExecutionState	= InternalExecutionState;
-
+	// Update parameter data (if needed)
 	bool bNeedsShaderParametersUpdate = false;
+	bool bNeedsParametersUpdate = false;
 	if (RendererBindings.GetParametersDirty())
 	{
+		for (const TPair<int32, FInstancedStruct>& ExpressionMapping : EmitterData->Expressions)
+		{
+			const FNiagaraStatelessExpression& Expression = ExpressionMapping.Value.Get<FNiagaraStatelessExpression>();
+			uint8* ValueDestination = RendererBindings.GetMutableParameterData(ExpressionMapping.Key, Expression.GetOutputTypeDef());
+			Expression.Evaluate(FNiagaraStatelessExpression::FEvaluateContext(RendererBindings), ValueDestination);
+		}
 		RendererBindings.Tick();
 
 		if (EmitterData->bModulesHaveRendererBindings)
 		{
 			bNeedsShaderParametersUpdate = true;
+			bNeedsParametersUpdate = true;
+		}
+	}
+
+	// Update transforms (if needed)
+	const FTransform3f ParentTransform = FTransform3f(ParentSystemInstance->GetWorldTransform());
+	bNeedsShaderParametersUpdate |= EmitterTransforms.UpdateTransforms(ParentTransform);
+
+	// If CPU simulation execute immediately
+	if (SimTarget == ENiagaraSimTarget::CPUSim)
+	{
+		if (bNeedsShaderParametersUpdate)
+		{
+			ShaderParameters.Reset(WeakStatelessEmitter->AllocateShaderParameters(EmitterTransforms, RendererBindings));
+			ShaderParameters->Common_RandomSeed = RandomSeed;
+			NiagaraStatelessEmitterInstancePrivate::SetShaderParameterTransforms(EmitterTransforms, ShaderParameters.Get());
+		}
+
+		FNiagaraDataBuffer& DataBuffer = ParticleDataSet->BeginSimulate();
+
+		FParticleSimulationContext ParticleSimulation(EmitterData.Get(), ShaderParameters.Get(), RendererBindings.GetParameterDataArray());
+		ParticleSimulation.Simulate(RandomSeed, Age, DeltaSeconds, SpawnInfos, &DataBuffer);
+
+		ParticleDataSet->EndSimulate();
+	}
+	// If GPU simulation send data to the RT
+	else if ( FEmitterInstance_RT* RenderThreadData = RenderThreadDataPtr.Get() )
+	{
+		struct FDataForRenderThread
+		{
+			float Age = 0.0f;
+			ENiagaraExecutionState ExecutionState = ENiagaraExecutionState::Disabled;
+
+			FCommonShaderParameters* ShaderParameters = nullptr;
+
+			bool bHasBindingBufferData = false;
+			TArray<uint8> BindingBufferData;
+
+			bool bHasSpawnInfoData = false;
+			TArray<FNiagaraStatelessRuntimeSpawnInfo>	SpawnInfos;
+		};
+
+		FDataForRenderThread DataForRenderThread;
+		DataForRenderThread.Age				= Age;
+		DataForRenderThread.ExecutionState	= InternalExecutionState;
+
+		if (bNeedsParametersUpdate)
+		{
 			DataForRenderThread.bHasBindingBufferData = true;
 			DataForRenderThread.BindingBufferData = RendererBindings.GetParameterDataArray();
 			check((DataForRenderThread.BindingBufferData.Num() % sizeof(uint32)) == 0);
 		}
-	}
 
-	const FTransform3f ParentTransform = FTransform3f(ParentSystemInstance->GetWorldTransform());
-	bNeedsShaderParametersUpdate |= EmitterTransforms.UpdateTransforms(ParentTransform);
-
-	if (bNeedsShaderParametersUpdate)
-	{
-		DataForRenderThread.ShaderParameters = WeakStatelessEmitter->AllocateShaderParameters(EmitterTransforms, RendererBindings);
-		DataForRenderThread.ShaderParameters->Common_RandomSeed = RandomSeed;
-	}
-
-	if (bSpawnInfosDirty)
-	{
-		DataForRenderThread.bHasSpawnInfoData = true;
-		DataForRenderThread.SpawnInfos = SpawnInfos;
-		bSpawnInfosDirty = false;
-	}
-
-	ENQUEUE_RENDER_COMMAND(UpdateStatelessAge)(
-		[RenderThreadData, EmitterData=MoveTemp(DataForRenderThread)](FRHICommandListImmediate& RHICmdList) mutable
+		if (bNeedsShaderParametersUpdate)
 		{
-			RenderThreadData->DeltaTime			= FMath::Max(EmitterData.Age - RenderThreadData->Age, 0.0f);
-			RenderThreadData->Age				= EmitterData.Age;
-			RenderThreadData->ExecutionState	= EmitterData.ExecutionState;
-
-			if (EmitterData.ShaderParameters)
-			{
-				RenderThreadData->ShaderParameters.Reset(EmitterData.ShaderParameters);
-			}
-
-			if (EmitterData.bHasBindingBufferData)
-			{
-				RenderThreadData->bBindingBufferDirty = true;
-				RenderThreadData->BindingBufferData = MoveTemp(EmitterData.BindingBufferData);
-			}
-
-			if (EmitterData.bHasSpawnInfoData)
-			{
-				RenderThreadData->SpawnInfos = MoveTemp(EmitterData.SpawnInfos);
-			}
+			DataForRenderThread.ShaderParameters = WeakStatelessEmitter->AllocateShaderParameters(EmitterTransforms, RendererBindings);
+			DataForRenderThread.ShaderParameters->Common_RandomSeed = RandomSeed;
+			NiagaraStatelessEmitterInstancePrivate::SetShaderParameterTransforms(EmitterTransforms, DataForRenderThread.ShaderParameters);
 		}
-	);
+
+		if (bSpawnInfosDirty)
+		{
+			DataForRenderThread.bHasSpawnInfoData = true;
+			DataForRenderThread.SpawnInfos = SpawnInfos;
+			bSpawnInfosDirty = false;
+		}
+
+		ENQUEUE_RENDER_COMMAND(UpdateStatelessAge)(
+			[RenderThreadData, EmitterData=MoveTemp(DataForRenderThread)](FRHICommandListImmediate& RHICmdList) mutable
+			{
+				RenderThreadData->DeltaTime			= FMath::Max(EmitterData.Age - RenderThreadData->Age, 0.0f);
+				RenderThreadData->Age				= EmitterData.Age;
+				RenderThreadData->ExecutionState	= EmitterData.ExecutionState;
+
+				if (EmitterData.ShaderParameters)
+				{
+					RenderThreadData->ShaderParameters.Reset(EmitterData.ShaderParameters);
+				}
+
+				if (EmitterData.bHasBindingBufferData)
+				{
+					RenderThreadData->bBindingBufferDirty = true;
+					RenderThreadData->BindingBufferData = MoveTemp(EmitterData.BindingBufferData);
+				}
+
+				if (EmitterData.bHasSpawnInfoData)
+				{
+					RenderThreadData->SpawnInfos = MoveTemp(EmitterData.SpawnInfos);
+				}
+			}
+		);
+	}
 }
 
 void FNiagaraStatelessEmitterInstance::InitSpawnInfos(float InitializationAge)
@@ -614,6 +710,13 @@ void FNiagaraStatelessEmitterInstance::InitSpawnInfosForLoop(float Initializatio
 			continue;
 		}
 
+		float LifetimeMin = 0.0f;
+		float LifetimeMax = 0.0f;
+		if ( EvaluateLifetime(EmitterData->LifetimeRange, RandomStream, RendererBindings, LifetimeMin, LifetimeMax) == false )
+		{
+			continue;
+		}
+
 		const float SpawnAgeStart	= FMath::Min(InitializationAge + CurrentLoopDelay - SpawnInfo.ResidualSpawnTime, CurrentLoopAgeEnd);
 		const float ActiveDuration	= CurrentLoopAgeEnd - SpawnAgeStart;
 		const int32 NumSpawned		= FMath::FloorToInt(ActiveDuration * SpawnRate);
@@ -627,7 +730,12 @@ void FNiagaraStatelessEmitterInstance::InitSpawnInfosForLoop(float Initializatio
 			if ( SpawnInfos.Num() > 0 )
 			{
 				FNiagaraStatelessRuntimeSpawnInfo& ExistingInfo = SpawnInfos.Last();
-				if ( (ExistingInfo.Type == ENiagaraStatelessSpawnInfoType::Rate) && (ExistingInfo.Rate == SpawnRate) && (ExistingInfo.SpawnTimeEnd == SpawnAgeStart))
+				if ( (ExistingInfo.Type == ENiagaraStatelessSpawnInfoType::Rate) &&
+					 (ExistingInfo.Rate == SpawnRate) &&
+					 (ExistingInfo.SpawnTimeEnd == SpawnAgeStart) &&
+					 (ExistingInfo.LifetimeMin == LifetimeMin) &&
+					 (ExistingInfo.LifetimeMax == LifetimeMax)
+				)
 				{
 					if (ExistingInfo.UniqueOffset + ExistingInfo.Amount == UniqueIndexOffset)
 					{
@@ -648,6 +756,8 @@ void FNiagaraStatelessEmitterInstance::InitSpawnInfosForLoop(float Initializatio
 				NewSpawnInfo.SpawnTimeEnd	= SpawnAgeEnd;
 				NewSpawnInfo.Rate			= SpawnRate;
 				NewSpawnInfo.Amount			= NumSpawned;
+				NewSpawnInfo.LifetimeMin	= LifetimeMin;
+				NewSpawnInfo.LifetimeMax	= LifetimeMax;
 			}
 
 			UniqueIndexOffset += NumSpawned;
@@ -665,6 +775,15 @@ void FNiagaraStatelessEmitterInstance::InitSpawnInfosForLoop(float Initializatio
 			continue;
 		}
 
+		if (SpawnInfo.bLoopCountLimitEnabled)
+		{
+			const int32 LoopCountLimit = EvaluateDistribution(SpawnInfo.LoopCountLimit, RandomStream, RendererBindings, DefaultLoopCountLimit);
+			if (LoopCount >= LoopCountLimit)
+			{
+				continue;
+			}
+		}
+
 		if (SpawnInfo.bSpawnProbabilityEnabled)
 		{
 			float SpawnProbability = EvaluateDistribution(SpawnInfo.SpawnProbability, RandomStream, RendererBindings, DefaultSpawnProbability);
@@ -676,7 +795,7 @@ void FNiagaraStatelessEmitterInstance::InitSpawnInfosForLoop(float Initializatio
 		}
 
 		const int32 UnscaledSpawnAmount = EvaluateDistribution(SpawnInfo.Amount, RandomStream, RendererBindings, DefaultSpawnAmount);
-		const int32 SpawnAmount = FMath::FloorToInt(float(UnscaledSpawnAmount) * EmitterData->SpawnCountScale);
+		const int32 SpawnAmount = UnscaledSpawnAmount > 0 ? FMath::Max(FMath::FloorToInt(float(UnscaledSpawnAmount) * EmitterData->SpawnCountScale), 1) : 0;
 		if (SpawnAmount <= 0)
 		{
 			continue;
@@ -688,12 +807,21 @@ void FNiagaraStatelessEmitterInstance::InitSpawnInfosForLoop(float Initializatio
 			continue;
 		}
 
+		float LifetimeMin = 0.0f;
+		float LifetimeMax = 0.0f;
+		if ( EvaluateLifetime(EmitterData->LifetimeRange, RandomStream, RendererBindings, LifetimeMin, LifetimeMax) == false )
+		{
+			continue;
+		}
+
 		FNiagaraStatelessRuntimeSpawnInfo& NewSpawnInfo = SpawnInfos.AddDefaulted_GetRef();
 		NewSpawnInfo.Type			= ENiagaraStatelessSpawnInfoType::Burst;
 		NewSpawnInfo.UniqueOffset	= UniqueIndexOffset;
 		NewSpawnInfo.SpawnTimeStart	= SpawnTime;
 		NewSpawnInfo.SpawnTimeEnd	= SpawnTime;
 		NewSpawnInfo.Amount			= SpawnAmount;
+		NewSpawnInfo.LifetimeMin	= LifetimeMin;
+		NewSpawnInfo.LifetimeMax	= LifetimeMax;
 
 		UniqueIndexOffset += SpawnAmount;
 		bSpawnInfosDirty = true;
@@ -718,11 +846,10 @@ void FNiagaraStatelessEmitterInstance::TickSpawnInfos()
 		}
 	}
 
-	const float MaxLifetime = EmitterData->LifetimeRange.Max;
 	SpawnInfos.RemoveAll(
-		[this, &MaxLifetime](const FNiagaraStatelessRuntimeSpawnInfo& SpawnInfo)
+		[this](const FNiagaraStatelessRuntimeSpawnInfo& SpawnInfo)
 		{
-			return Age >= SpawnInfo.SpawnTimeEnd + MaxLifetime;
+			return Age >= SpawnInfo.SpawnTimeEnd + SpawnInfo.LifetimeMax;
 		}
 	);
 }
@@ -736,7 +863,6 @@ void FNiagaraStatelessEmitterInstance::CropSpawnInfos()
 
 	ActiveSpawnRates.Empty(SpawnInfos.Num());
 
-	const float MaxLifetime = EmitterData->LifetimeRange.Max;
 	for (auto it = SpawnInfos.CreateIterator(); it; ++it)
 	{
 		FNiagaraStatelessRuntimeSpawnInfo& SpawnInfo = *it;
@@ -745,7 +871,7 @@ void FNiagaraStatelessEmitterInstance::CropSpawnInfos()
 			SpawnInfo.SpawnTimeEnd = FMath::Min(SpawnInfo.SpawnTimeEnd, Age);
 			SpawnInfo.Amount = FMath::FloorToInt((SpawnInfo.SpawnTimeEnd - SpawnInfo.SpawnTimeStart) * SpawnInfo.Rate);
 		}
-		if (Age < SpawnInfo.SpawnTimeStart || Age >= SpawnInfo.SpawnTimeEnd + MaxLifetime)
+		if (Age < SpawnInfo.SpawnTimeStart || Age >= SpawnInfo.SpawnTimeEnd + SpawnInfo.LifetimeMax)
 		{
 			it.RemoveCurrent();
 		}
@@ -823,10 +949,16 @@ void FNiagaraStatelessEmitterInstance::InitEmitterData()
 	}
 	EmitterData = StatelessEmitter->GetEmitterData();
 
-	bCanEverExecute =
-		EmitterData != nullptr &&
-		EmitterData->bCanEverExecute &&
-		EmitterHandle.GetIsEnabled();
+	if (EmitterData != nullptr)
+	{
+		// We need to extract the sim target here to ensure we are in sync when iterating available renderers
+		SimTarget = EmitterData->SimTarget;
+		bCanEverExecute = EmitterData->bCanEverExecute && EmitterHandle.GetIsEnabled();
+	}
+	else
+	{
+		bCanEverExecute = false;
+	}
 }
 
 void FNiagaraStatelessEmitterInstance::CaptureForDebugging(FNiagaraDataBuffer* DataBuffer) const
@@ -840,18 +972,29 @@ void FNiagaraStatelessEmitterInstance::CaptureForDebugging(FNiagaraDataBuffer* D
 		return;
 	}
 
-	ENQUEUE_RENDER_COMMAND(CaptureStatelessForDebugging)(
-		[RenderThreadData=RenderThreadDataPtr.Get(), DataBuffer](FRHICommandListImmediate& RHICmdList)
+	// Capture the data based on Sim Target
+	if (SimTarget == ENiagaraSimTarget::CPUSim)
+	{
+		if (FNiagaraDataBuffer* CurrentDataBuffer = ParticleDataSet->GetCurrentData())
 		{
-			// No compute manager then we can not do anything
-			if ( !RenderThreadData->ComputeManager )
-			{
-				return;
-			}
-
-			RenderThreadData->ComputeManager->GenerateDataBufferForDebugging(RHICmdList, DataBuffer, RenderThreadData);
+			CurrentDataBuffer->CopyTo(*DataBuffer, 0, 0, INDEX_NONE);
 		}
-	);
+	}
+	else
+	{
+		ENQUEUE_RENDER_COMMAND(CaptureStatelessForDebugging)(
+			[RenderThreadData=RenderThreadDataPtr.Get(), DataBuffer](FRHICommandListImmediate& RHICmdList)
+			{
+				// No compute manager then we can not do anything
+				if ( !RenderThreadData->ComputeManager )
+				{
+					return;
+				}
 
-	FlushRenderingCommands();
+				RenderThreadData->ComputeManager->GenerateDataBufferForDebugging(RHICmdList, DataBuffer, RenderThreadData);
+			}
+		);
+
+		FlushRenderingCommands();
+	}
 }

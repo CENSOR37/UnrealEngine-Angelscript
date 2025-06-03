@@ -80,12 +80,15 @@ public class ModifyStageContext
 	// these files will just be staged
 	public List<FileReference> NonUFSFilesToStage = new List<FileReference>();
 
+	public List<FileReference> DebugNonUFSFilesToStage = new List<FileReference>();
+
 	public bool bStageShaderDirs = true;
 	public bool bStagePlatformBuildDirs = true;
 	public bool bStageExtrasDirs = false;
 	public bool bStagePlatformDirs = true;
 	public bool bStageUAT = false;
 	public bool bIsForExternalDistribution = false;
+	public bool bStageCollections = false;
 	public bool bStagePython = false;
 	public bool bStageTargetFiles = false;
 
@@ -118,6 +121,7 @@ public class ModifyStageContext
 		bStagePlatformDirs = ConfigHelper.GetBool("bStagePlatformDirs");
 		bStageUAT = ConfigHelper.GetBool("bStageUAT");
 		bIsForExternalDistribution = ConfigHelper.GetBool("bIsForExternalDistribution");
+		bStageCollections = ConfigHelper.GetBool("bStageCollections");
 		bStagePython = ConfigHelper.GetBool("bStagePython");
 
 		// cache some useful properties
@@ -157,10 +161,11 @@ public class ModifyStageContext
 		UnUFSFiles(SC);
 
 		// anything we want to be NonUFS make sure is not alreay UFS
-		UFSFilesToStage.RemoveAll(x => NonUFSFilesToStage.Contains(x));
+		UFSFilesToStage.RemoveAll(x => NonUFSFilesToStage.Contains(x) || DebugNonUFSFilesToStage.Contains(x));
 
 		Dictionary<StagedFileReference, FileReference> StagedUFSFiles = MimicStageFiles(SC, UFSFilesToStage);
 		Dictionary<StagedFileReference, FileReference> StagedNonUFSFiles = MimicStageFiles(SC, NonUFSFilesToStage);
+		Dictionary<StagedFileReference, FileReference> StagedDebugNonUFSFiles = MimicStageFiles(SC, DebugNonUFSFilesToStage);
 		Dictionary<StagedFileReference, FileReference> StagedUncookFiles = MimicStageFiles(SC, FilesToUncook);
 
 		// filter out already-cooked assets
@@ -210,12 +215,17 @@ public class ModifyStageContext
 		// stage the processed NonUFSFiles
 		SC.StageFiles(StagedFileType.NonUFS, StagedNonUFSFiles.Values);
 
+		// stage the processed DebugNonUFSFiles
+		SC.StageFiles(StagedFileType.DebugNonUFS, StagedDebugNonUFSFiles.Values);
+
 		// now remove or allow restricted files
 		HandleRestrictedFiles(SC, ref SC.FilesToStage.UFSFiles);
 		HandleRestrictedFiles(SC, ref SC.FilesToStage.NonUFSFiles);
+		HandleRestrictedFiles(SC, ref SC.FilesToStage.NonUFSDebugFiles);
 
 		// remove UFS files if they are also in NonUFS - no need to duplicate
-		SC.FilesToStage.UFSFiles = SC.FilesToStage.UFSFiles.Where(x => !SC.FilesToStage.NonUFSFiles.ContainsKey(x.Key)).ToDictionary(x => x.Key, x => x.Value);
+		SC.FilesToStage.UFSFiles = SC.FilesToStage.UFSFiles.Where(x => !SC.FilesToStage.NonUFSFiles.ContainsKey(x.Key) && !SC.FilesToStage.NonUFSDebugFiles.ContainsKey(x.Key)).ToDictionary(x => x.Key, x => x.Value);
+
 	}
 	#region Private implementation
 	
@@ -248,10 +258,9 @@ public class ModifyStageContext
 
 		ShippedFiles.RemoveWhere(x => x.HasExtension(".ttf") && !x.Name.Contains("LastResort"));
 
-		var RemappedNonUFS = NonUFSFilesToStage.Select(x => DeploymentContext.MakeRelativeStagedReference(SC, x));
-
 		UFSFilesToStage.RemoveAll(x => ShippedFiles.Contains(DeploymentContext.MakeRelativeStagedReference(SC, x)));
 		NonUFSFilesToStage.RemoveAll(x => ShippedFiles.Contains(DeploymentContext.MakeRelativeStagedReference(SC, x)));
+		DebugNonUFSFilesToStage.RemoveAll(x => ShippedFiles.Contains(DeploymentContext.MakeRelativeStagedReference(SC, x)));
 	}
 	private Dictionary<StagedFileReference, FileReference> MimicStageFiles(DeploymentContext SC, List<FileReference> SourceFiles)
 	{
@@ -491,6 +500,39 @@ public class MakeCookedEditor : BuildCommand
 			}		
 		}
 
+		// .collection files
+		if (!bIsCookedCooker && Context.bStageCollections)
+		{
+			DirectoryReference ProjectCollectionsDirectory = DirectoryReference.Combine(Context.ProjectDirectory, "Content", "Collections");
+			if (DirectoryReference.Exists(ProjectCollectionsDirectory))
+			{
+				Context.DebugNonUFSFilesToStage.AddRange(DirectoryReference.EnumerateFiles(ProjectCollectionsDirectory, "*.collection", SearchOption.TopDirectoryOnly));
+			}
+
+			DirectoryReference ProjectDevelopersDirectory = DirectoryReference.Combine(Context.ProjectDirectory, "Content", "Developers");
+			if (DirectoryReference.Exists(ProjectDevelopersDirectory))
+			{
+				foreach (DirectoryReference DeveloperDirectory in DirectoryReference.EnumerateDirectories(ProjectDevelopersDirectory))
+				{
+					DirectoryReference DeveloperCollectionsDirectory = DirectoryReference.Combine(DeveloperDirectory, "Collections");
+					if (DirectoryReference.Exists(DeveloperCollectionsDirectory))
+					{
+						Context.DebugNonUFSFilesToStage.AddRange(DirectoryReference.EnumerateFiles(DeveloperCollectionsDirectory, "*.collection", SearchOption.TopDirectoryOnly));
+					}
+				}
+			}
+		}
+
+		// Python scripts
+		if (Context.bStagePython)
+		{
+			DirectoryReference ProjectPythonDirectory = DirectoryReference.Combine(Context.ProjectDirectory, "Content", "Python");
+			if (DirectoryReference.Exists(ProjectPythonDirectory))
+			{
+				Context.NonUFSFilesToStage.AddRange(DirectoryReference.EnumerateFiles(ProjectPythonDirectory, "*", SearchOption.AllDirectories));
+			}
+		}
+
 		StagePlatformExtensionFiles(Params, SC, Context, Context.ProjectDirectory);
 		StagePluginFiles(Params, SC, Context, false);
 
@@ -670,6 +712,10 @@ public class MakeCookedEditor : BuildCommand
 		else if (DirNameLower == "resources" || DirNameLower == "config" || DirNameLower == "scripttemplates")
 		{
 			Context.UFSFilesToStage.AddRange(DirectoryReference.EnumerateFiles(PluginSubdir, "*", SearchOption.AllDirectories));
+		}
+		else if (DirNameLower == "documentation" && Directory.Exists(PluginSubdir.FullName + "/Source/Shared"))
+		{
+			Context.UFSFilesToStage.AddRange(DirectoryReference.EnumerateFiles(PluginSubdir, "Source/Shared/*", SearchOption.AllDirectories));
 		}
 		else if (DirNameLower == "shaders" && Context.bStageShaderDirs)
 		{
@@ -1021,9 +1067,41 @@ public class MakeCookedEditor : BuildCommand
 		}
 
 		// move some files from UFS to NonUFS if they ended up there
-		List<string> UFSIncompatibleExtensions = new List<string> { ".py", ".pyc" };
+		List<string> UFSIncompatibleExtensions = new List<string> { ".py", ".pyc", ".pyd" };
 		Context.NonUFSFilesToStage.AddRange(Context.UFSFilesToStage.Where(x => UFSIncompatibleExtensions.Contains(x.GetExtension())));
 		Context.UFSFilesToStage.RemoveAll(x => UFSIncompatibleExtensions.Contains(x.GetExtension()));
+		Context.NonUFSFilesToStage.AddRange(Context.UFSFilesToStage.Where(x => x.ContainsName("Python", 0) || x.ContainsName("__pycache__", 0)));
+		Context.UFSFilesToStage.RemoveAll(x => x.ContainsName("Python", 0) || x.ContainsName("__pycache__", 0));
+
+		// strip Python data now that it's all been moved to NonUFSFilesToStage
+		bool bShouldStagePython = !bIsCookedCooker && Context.bStagePython;
+		if (bShouldStagePython)
+		{
+			// strip out any leftover static library (.lib or .a) or source code (.c, .cpp, .h, .hpp, .inl) files within any Python script directories,
+			// as pre-compiled modules sometimes leave these in their build alongside the resultant .dll or .pyd files
+			List<string> NonPythonFilesToRemove = new List<string> { ".lib", ".a", ".c", ".cpp", ".h", ".hpp", ".inl" };
+			Context.NonUFSFilesToStage.RemoveAll(x => x.ContainsName("Python", 0) && NonPythonFilesToRemove.Contains(x.GetExtension()));
+		}
+		else
+		{
+			// strip out any Python script directories and .py or .pyd files if we're not staging Python
+			int PreviousCount = Context.NonUFSFilesToStage.Count;
+			Context.NonUFSFilesToStage.RemoveAll(x => x.ContainsName("Python", 0));
+			Context.NonUFSFilesToStage.RemoveAll(x => x.GetExtension() == ".py" || x.GetExtension() == ".pyd");
+			Logger.LogInformation("Removed {0} Python script file(s) from NonUFSFilesToStage", PreviousCount - Context.NonUFSFilesToStage.Count);
+		}
+		{
+			// strip out any __pycache__ directories and .pyc files regardless of whether we're staging Python (cache files shouldn't be staged)
+			int PreviousCount = Context.NonUFSFilesToStage.Count;
+			Context.NonUFSFilesToStage.RemoveAll(x => x.ContainsName("__pycache__", 0));
+			Context.NonUFSFilesToStage.RemoveAll(x => x.GetExtension() == ".pyc");
+			Logger.LogInformation("Removed {0} Python cache file(s) from NonUFSFilesToStage", PreviousCount - Context.NonUFSFilesToStage.Count);
+		}
+
+		// .tps files can all live in UFS
+		// we do this after stripping Python, as the Python content folders may have .tps files within them
+		Context.UFSFilesToStage.AddRange(Context.NonUFSFilesToStage.Where(x => x.GetExtension() == ".tps"));
+		Context.NonUFSFilesToStage.RemoveAll(x => x.GetExtension() == ".tps");
 	}
 
 	protected virtual string GetReleaseTargetName(UnrealTargetPlatform Platform, TargetType ReleaseType)

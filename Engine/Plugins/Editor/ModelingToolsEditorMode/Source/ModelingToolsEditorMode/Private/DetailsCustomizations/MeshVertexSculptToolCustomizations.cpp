@@ -6,6 +6,9 @@
 #include "Engine/Texture2D.h"
 #include "Widgets/Input/SCheckBox.h"
 
+#include "CollectionManagerModule.h"
+#include "ICollectionManager.h"
+
 #include "ModelingWidgets/SComboPanel.h"
 #include "ModelingWidgets/SToolInputAssetComboPanel.h"
 #include "ModelingWidgets/ModelingCustomizationUtil.h"
@@ -17,6 +20,14 @@
 #include "MeshVertexSculptTool.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
+#include "Sculpting/KelvinletBrushOp.h"
+#include "Sculpting/MeshInflateBrushOps.h"
+#include "Sculpting/MeshMoveBrushOps.h"
+#include "Sculpting/MeshPinchBrushOps.h"
+#include "Sculpting/MeshPlaneBrushOps.h"
+#include "Sculpting/MeshSculptBrushOps.h"
+#include "Sculpting/MeshSmoothingBrushOps.h"
+#include "Sculpting/MeshEraseSculptLayerBrushOps.h"
 
 using namespace UE::ModelingUI;
 
@@ -103,6 +114,121 @@ void FSculptBrushPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder& Detai
 
 }
 
+template<typename BrushClass>
+TSharedRef<IDetailCustomization> FMeshSculptBrushOpPropertiesDetails<BrushClass>::MakeInstance()
+{
+	return MakeShareable(new FMeshSculptBrushOpPropertiesDetails<BrushClass>);
+}
+
+template<typename BrushClass>
+void FMeshSculptBrushOpPropertiesDetails<BrushClass>::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
+{
+	TArray<TWeakObjectPtr<UObject>> ObjectsBeingCustomized;
+	DetailBuilder.GetObjectsBeingCustomized(ObjectsBeingCustomized);
+	check(ObjectsBeingCustomized.Num() > 0);
+
+	// brush op properties
+	BrushClass* BrushOpProperties = Cast<BrushClass>(ObjectsBeingCustomized[0]);
+
+	// toggles pressure sensitivity for brush strength
+	const TSharedPtr<IPropertyHandle> EnablePressureSensitivity = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UMeshSculptBrushOpProps, bIsStrengthPressureEnabled), UMeshSculptBrushOpProps::StaticClass());
+	ensure(EnablePressureSensitivity->IsValidHandle());
+	EnablePressureSensitivity->MarkHiddenByCustomization(); // always hidden
+
+	// do the tool & brush support pressure sensitivity for brush strength?
+	const bool bSupportsPressureSensitivity = BrushOpProperties->SupportsStrengthPressure();
+
+	// controls brush strength
+	const TSharedPtr<IPropertyHandle> StrengthHandle = DetailBuilder.GetProperty("Strength", BrushClass::StaticClass());
+
+	if (bSupportsPressureSensitivity && ensure(StrengthHandle->IsValidHandle()))
+	{
+		// build customized widget representing brush strength & pressure sensitivity toggle (when applicable)
+		BuildStrengthPressureWidget(DetailBuilder, StrengthHandle, EnablePressureSensitivity);
+	}
+}
+
+template<typename BrushClass>
+void FMeshSculptBrushOpPropertiesDetails<BrushClass>::BuildStrengthPressureWidget(IDetailLayoutBuilder& DetailBuilder, const TSharedPtr<IPropertyHandle>& StrengthHandle, TSharedPtr<IPropertyHandle> EnablePressureSensitivityHandle)
+{
+	IDetailPropertyRow* DetailRow = DetailBuilder.EditDefaultProperty(StrengthHandle);
+	TSharedPtr<SWidget> NameWidget, ValueWidget;
+	DetailRow->GetDefaultWidgets(NameWidget, ValueWidget);
+
+	TSharedPtr<SHorizontalBox> ValueContent;
+
+	DetailRow->CustomWidget()
+	.NameContent() // strength text
+	[
+		NameWidget->AsShared()
+	]
+	.ValueContent() // strength sspinbox and pressure sensitivity toggle, when applicable
+	[
+		SAssignNew(ValueContent, SHorizontalBox)
+	];
+
+	// always add slider/SSpinbox to control strength, as usual
+	ValueContent->AddSlot()
+	[
+		ValueWidget->AsShared()
+	];
+
+	// add pressure sensitivity toggle
+	ValueContent->AddSlot()
+	.AutoWidth()
+	[
+		SNew(SCheckBox)
+		.Style(FAppStyle::Get(), "DetailsView.SectionButton")
+		.Padding(FMargin(4, 2))
+		.ToolTipText(EnablePressureSensitivityHandle->GetToolTipText())
+		.HAlign(HAlign_Center)
+		.OnCheckStateChanged_Lambda([EnablePressureSensitivityHandle](const ECheckBoxState NewState)
+		{
+			EnablePressureSensitivityHandle->SetValue(NewState == ECheckBoxState::Checked);
+		})
+		.IsChecked_Lambda([EnablePressureSensitivityHandle]() -> ECheckBoxState
+		{
+			bool bSet;
+			EnablePressureSensitivityHandle->GetValue(bSet);
+			return bSet ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+		})
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.VAlign(VAlign_Center)
+			.Padding(FMargin(0))
+			.AutoWidth()
+			[
+				SNew(SImage)
+				.Image(FModelingToolsEditorModeStyle::Get()->GetBrush("BrushIcons.PressureSensitivity"))
+			]
+		]
+	];
+}
+
+/* Explicitly instantiate the types which are supported */
+
+template class FMeshSculptBrushOpPropertiesDetails<UPinchBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UInflateBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<USmoothBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<USmoothFillBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UFlattenBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UEraseBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UStandardSculptBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UViewAlignedSculptBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<USculptMaxBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UFixedPlaneBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UViewAlignedPlaneBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UPlaneBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UMoveBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<USecondarySmoothBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UScaleKelvinletBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UPullKelvinletBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<USharpPullKelvinletBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UTwistKelvinletBrushOpProps>;
+template class FMeshSculptBrushOpPropertiesDetails<UEraseSculptLayerBrushOpProps>;
+
+/***********************************************************/
 
 TSharedRef<IDetailCustomization> FVertexBrushSculptPropertiesDetails::MakeInstance()
 {
@@ -119,7 +245,7 @@ FVertexBrushSculptPropertiesDetails::~FVertexBrushSculptPropertiesDetails()
 
 void FVertexBrushSculptPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 {
-	TSharedPtr<IPropertyHandle> BrushTypeHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UVertexBrushSculptProperties, PrimaryBrushType), UVertexBrushSculptProperties::StaticClass());
+	TSharedPtr<IPropertyHandle> BrushTypeHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UVertexBrushSculptProperties, PrimaryBrushID), UVertexBrushSculptProperties::StaticClass());
 	ensure(BrushTypeHandle->IsValidHandle());
 
 	DetailBuilder.GetObjectsBeingCustomized(ObjectsBeingCustomized);
@@ -128,8 +254,8 @@ void FVertexBrushSculptPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder&
 	UMeshVertexSculptTool* Tool = BrushProperties->Tool.Get();
 	TargetTool = Tool;
 
-	const TArray<UMeshSculptToolBase::FBrushTypeInfo>& BrushTypeInfos = Tool->GetRegisteredPrimaryBrushTypes();
-	int32 CurrentBrushType = (int32)BrushProperties->PrimaryBrushType;
+	const TSet<UMeshSculptToolBase::FBrushTypeInfo> BrushTypeInfos = Tool->GetAvailableBrushTypes();
+	int32 CurrentBrushType = (int32)BrushProperties->PrimaryBrushID;
 	int32 CurrentBrushTypeIndex = 0;
 
 	TArray<TSharedPtr<SComboPanel::FComboPanelItem>> BrushTypeItems;
@@ -157,8 +283,16 @@ void FVertexBrushSculptPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder&
 		.FlyoutTileSize(FVector2D(FlyoutIconSize, FlyoutIconSize))
 		.FlyoutSize(FVector2D(FlyoutWidth, 1))
 		.ListItems(BrushTypeItems)
+		.IsEnabled_Lambda([this]()
+		{
+			if (const UMeshVertexSculptTool* Tool = TargetTool.Get())
+			{
+				return Tool->CanUpdateBrushType();
+			}
+			return false;
+		})
 		.OnSelectionChanged_Lambda([this](TSharedPtr<SComboPanel::FComboPanelItem> NewSelectedItem) {
-			if ( TargetTool.IsValid() )
+			if ( UMeshVertexSculptTool* Tool = TargetTool.Get() )
 			{
 				TargetTool.Get()->SetActiveBrushType(NewSelectedItem->Identifier);
 			}
@@ -510,7 +644,10 @@ void FVertexBrushAlphaPropertiesDetails::CustomizeDetails(IDetailLayoutBuilder& 
 		CollectionSet.Name = AlphasCollectionSet.Name;
 		for (FCollectionReference CollectionRef : AlphasCollectionSet.Collections)
 		{
-			CollectionSet.CollectionNames.Add(FCollectionNameType(CollectionRef.CollectionName, ECollectionShareType::CST_Local));
+			CollectionSet.Collections.Emplace(
+				FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(),
+				CollectionRef.CollectionName,
+				ECollectionShareType::CST_Local);
 		}
 		BrushAlphasLists.Add(CollectionSet);
 	}

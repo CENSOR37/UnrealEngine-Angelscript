@@ -51,6 +51,7 @@
 
 #include "IOptimusDeprecatedExecutionDataInterface.h"
 #include "Nodes/OptimusNode_CustomComputeKernel.h"
+#include "Nodes/OptimusNode_Resource.h"
 
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(OptimusDeformer)
@@ -59,6 +60,8 @@
 
 #include "OptimusDeformerDynamicInstanceManager.h"
 #include "OptimusFunctionNodeGraphHeader.h"
+#include "OptimusFunctionNodeGraphHeaderWithGuid.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Nodes/OptimusNode_FunctionReference.h"
 #include "Nodes/OptimusNode_SubGraphReference.h"
 
@@ -69,8 +72,8 @@
 static const FName DefaultResourceName("Resource");
 static const FName DefaultVariableName("Variable");
 
-const FName UOptimusDeformer::PublicFunctionsAssetTagName = TEXT("PublicFunctions");
-const FName UOptimusDeformer::FunctionReferencesAssetTagName = TEXT("FunctionReferences");
+const TCHAR* UOptimusDeformer::PublicFunctionsAssetTagName = TEXT("PublicFunctions");
+const TCHAR* UOptimusDeformer::PublicFunctionsWithGuidAssetTagName = TEXT("PublicFunctionsWithGuid");
 
 UOptimusDeformer::UOptimusDeformer()
 {
@@ -211,6 +214,18 @@ TArray<UOptimusFunctionNodeGraph*> UOptimusDeformer::GetFunctionGraphs(FName InA
 	return FunctionGraphs;
 }
 
+UOptimusFunctionNodeGraph* UOptimusDeformer::FindFunctionByGuid(FGuid InFunctionGraphGuid)
+{
+	for (UOptimusFunctionNodeGraph* FunctionNodeGraph : GetFunctionGraphs())
+	{
+		if (FunctionNodeGraph->GetGuid() == InFunctionGraphGuid)
+		{
+			return FunctionNodeGraph;
+		}
+	}
+
+	return nullptr;
+}
 
 UOptimusVariableDescription* UOptimusDeformer::AddVariable(
 	FOptimusDataTypeRef InDataTypeRef, 
@@ -1619,6 +1634,52 @@ TArray<UOptimusNode*> UOptimusDeformer::GetAllNodesOfClass(UClass* InNodeClass) 
 	return NodesFound;
 }
 
+void UOptimusDeformer::OnGraphRenamedOrRemoved(UOptimusNodeGraph* InGraph) const
+{
+	if (UOptimusFunctionNodeGraph* FunctionNodeGraph = Cast<UOptimusFunctionNodeGraph>(InGraph))
+	{
+		const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
+		IAssetRegistry&	AssetRegistry = AssetRegistryModule.Get();
+
+		TArray<FAssetIdentifier> Referencers;
+		FAssetIdentifier Source(InGraph->GetPackage()->GetFName(), NAME_None);
+		AssetRegistry.GetReferencers(Source, Referencers);
+
+		Referencers.Add(Source);
+		
+		for (const FAssetIdentifier& Referencer : Referencers)
+		{
+			TArray<FAssetData> Assets;
+			AssetRegistry.GetAssetsByPackageName(Referencer.PackageName, Assets);
+
+			for (const FAssetData& Asset : Assets)
+			{
+				if (Asset.IsInstanceOf(UOptimusDeformer::StaticClass()))
+				{
+					constexpr bool bLoad = false;
+					if (UOptimusDeformer* ReferencerDeformer = Cast<UOptimusDeformer>(Asset.FastGetAsset(bLoad)))
+					{
+						ReferencerDeformer->UpdateFunctionReferenceNodeDisplayName(FunctionNodeGraph->GetGraphIdentifier());
+					}
+				}
+			}
+		}	
+	}
+}
+
+void UOptimusDeformer::UpdateFunctionReferenceNodeDisplayName(const FOptimusFunctionGraphIdentifier& InRenamedFunction)
+{
+	TArray<UOptimusNode*> FunctionNodes = GetAllNodesOfClass(UOptimusNode_FunctionReference::StaticClass());
+	for (UOptimusNode* Node: FunctionNodes)
+	{
+		UOptimusNode_FunctionReference* ReferenceNode = CastChecked<UOptimusNode_FunctionReference>(Node);
+		if (ReferenceNode->GetReferencedFunctionGraphIdentifier() == InRenamedFunction)
+		{
+			ReferenceNode->UpdateDisplayName();
+		}
+	}
+}
+
 struct FOptimusInstancedNode
 {
 	FOptimusRoutedConstNode	RoutedNode;
@@ -2134,11 +2195,13 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 					if (const IOptimusPropertyPinProvider* PropertyPinProvider = Cast<const IOptimusPropertyPinProvider>(TargetNode))
 					{
 						// Property pins are CPU only, no need to involve a kernel
-						if (!PropertyPinProvider->GetPropertyPins().Contains(TargetPin.Pin))
+						if (PropertyPinProvider->GetPropertyPins().Contains(TargetPin.Pin))
 						{
-							LinksToInsertCopyKernel.FindOrAdd(SourcePin).Add(TargetPin);
+							continue;
 						}
 					}
+					
+					LinksToInsertCopyKernel.FindOrAdd(SourcePin).Add(TargetPin);
 				}
 			}
 		}
@@ -2272,7 +2335,7 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 	// Create the graph data interface and fill it with the value nodes.
 	UOptimusGraphDataInterface* GraphDataInterface = NewObject<UOptimusGraphDataInterface>(this);
 	DataInterfaceToBindingIndexMap.Add(GraphDataInterface) = GraphDataComponentBinding->GetIndex();
-	
+
 	TArray<FOptimusGraphVariableDescription> ValueNodeDescriptions;
 	ValueNodeDescriptions.Reserve(ActiveValueNodes.Num());	
 
@@ -2282,23 +2345,20 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 		FOptimusValueIdentifier ValueId = ValueProvider->GetValueIdentifier();
 		EOptimusValueUsage ValueUsage = ValueNodeUsageMap[ValueNode];
 
-		FOptimusValueDescription Description;
+		FOptimusValueDescription& Description = NodeGraphValueMap.FindOrAdd(ValueId);
 		Description.DataType = ValueProvider->GetValueDataType();
-		Description.ValueUsage = ValueUsage;
+		Description.ValueUsage |= ValueUsage;
 
-		if (EnumHasAnyFlags(Description.ValueUsage, EOptimusValueUsage::CPU))
+		if (EnumHasAnyFlags(Description.ValueUsage, EOptimusValueUsage::CPU) && !Description.Value.IsInitialized())
 		{
 			Description.Value = ValueProvider->GetValue();
 		}
-		else if (EnumHasAnyFlags(Description.ValueUsage, EOptimusValueUsage::GPU))
+		if (EnumHasAnyFlags(Description.ValueUsage, EOptimusValueUsage::GPU) && !Description.ShaderValue.IsValid())
 		{
 			Description.ShaderValue = ValueProvider->GetValue().GetShaderValue(ValueProvider->GetValueDataType());
-		}
-		
-		NodeGraphValueMap.Add(ValueId, MoveTemp(Description));	
 
-		if (EnumHasAnyFlags(ValueUsage, EOptimusValueUsage::GPU))
-		{
+			// Add GPU values to the graph data interface too, which receives value from the deformer instance
+			// and we only want to add each value once, even when there are multiple value nodes all referencing the same value (mainly variable nodes)
 			FOptimusGraphVariableDescription ValueNodeDescription;;
 			ValueNodeDescription.ValueId = ValueProvider->GetValueIdentifier();
 			ValueNodeDescription.Name = ValueNodeDescription.ValueId.Name.ToString();
@@ -2313,6 +2373,12 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 	TMap<FOptimusInstancedNode, UComputeDataInterface*> KernelDataInterfaceMap;
 	TMap<FOptimusInstancedNode, FOptimus_KernelInputMap> KernelInputMap;
 	TMap<FOptimusInstancedNode, FOptimus_KernelOutputMap> KernelOutputMap;
+	
+	// Kernel can either write to a buffer it creates on demand (transient, implicit-persistent raw buffer DIs), 
+	// or directly write to some other data interfaces, this TMap tracks the latter and is used to make sure
+	// copy kernels that copy data from these DIs only start after the writing kernel is done
+	TMap<FOptimusInstancedNode, TArray<FOptimusInstancedNode>> KernelToDirectlyWrittenDataInterfaceNodeMap;
+	
 	TMap<FOptimusInstancedPin, UOptimusComputeDataInterface*> KernelOutputDataInterfaceMap;
 
 	TMap<TWeakObjectPtr<const UComputeDataInterface>, FOptimusDataInterfacePropertyOverrideInfo> NodeGraphDataInterfacePropertyOverrideMap;
@@ -2358,6 +2424,7 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 
 			KernelInputMap.Add(InstancedNode);
 			KernelOutputMap.Add(InstancedNode);
+			KernelToDirectlyWrittenDataInterfaceNodeMap.Add(InstancedNode);
 			
 			for (const UOptimusNodePin* Pin: Node->GetPinsByDirection(EOptimusNodePinDirection::Input, true))
 			{
@@ -2472,7 +2539,8 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 
 					for (const FOptimusInstancedPin& TargetInstancedPin : TargetDataInterfacePins)
 					{
-						const FOptimusRoutedConstNode TargetRoutedNode = TargetInstancedPin.InstancedNode.RoutedNode;
+						const FOptimusInstancedNode& TargetInstancedNode = TargetInstancedPin.InstancedNode;
+						const FOptimusRoutedConstNode& TargetRoutedNode = TargetInstancedNode.RoutedNode;
 						const UOptimusNodePin* TargetPin = TargetInstancedPin.Pin;
 
 						if (bShouldCopyToDataInterface)
@@ -2485,6 +2553,7 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 							if (UOptimusComputeDataInterface** NodeDataInterface = NodeDataInterfaceMap.Find(TargetRoutedNode))
 							{
 								KernelOutputMap[InstancedNode].FindOrAdd(Pin).Add({*NodeDataInterface, TargetPin});
+								KernelToDirectlyWrittenDataInterfaceNodeMap[InstancedNode].Add(TargetInstancedNode);
 							}
 						}	
 					}
@@ -2745,8 +2814,9 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 
 		TArray<FKernelWithDataBindings> BoundKernels;
 		// Copy Kernel uses this map to look up the earliest point it can dispatch
-		// It needs to be dispatched after its input kernels but before all its output kernels
-		TMap<FOptimusInstancedNode, UComputeKernel*> InstancedNodeToComputeKernel;
+		// It needs to be dispatched after the kernels producing its inputs and before the kernels consuming its outputs
+		// This map tracks which kernel produces the input that the copy kernel is copying from
+		TMap<FOptimusInstancedNode, UComputeKernel*> ReadableNodeToProducerComputeKernel;
 		
 		for (const FOptimusInstancedNode& InstancedNode : InstancedNodes )
 		{
@@ -2775,7 +2845,18 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 					BoundKernel.InputDataBindings, BoundKernel.OutputDataBindings
 				);
 
-				InstancedNodeToComputeKernel.Add(InstancedNode, BoundKernel.Kernel);
+				ReadableNodeToProducerComputeKernel.Add(InstancedNode, BoundKernel.Kernel);
+
+				const TArray<FOptimusInstancedNode>& WrittenDataInterfaceNodes = KernelToDirectlyWrittenDataInterfaceNodeMap[InstancedNode];
+				for (const FOptimusInstancedNode& WrittenNode : WrittenDataInterfaceNodes)
+				{
+					// This node is the only data interface provider that has both GPU input and GPU output, and only one of each
+					if (Cast<UOptimusNode_Resource>(WrittenNode.RoutedNode.Node))
+					{
+						check(!ReadableNodeToProducerComputeKernel.Contains(WrittenNode));
+						ReadableNodeToProducerComputeKernel.Add(WrittenNode, BoundKernel.Kernel);
+					}
+				}
 				
 				if (FText* ErrorMessage = KernelSourceResult.TryGet<FText>())
 				{
@@ -2825,19 +2906,14 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 		if (InNodeGraph->GetGraphType() == GraphInfo.GraphType)
 		{
 			TArray<FKernelWithDataBindings> BoundCopyKernels;
-			TArray<UComputeKernel*> InsertAfterComputeKernelLookUpArray;
+			
+			bool bIsUnifiedDispatch = true;
 			for (TPair<FOptimusInstancedPin, TArray<FOptimusInstancedPin>> OutputLink : LinksToInsertCopyKernel)
 			{
 				// Create a copy kernel per source pin, that copies from 1 source pin to multiple target pins
 				const FOptimusInstancedPin& SourceInstancedPin = OutputLink.Key;
 
-				// Indicates that this copy kernel should run immediately after the found compute kernel
-				// Note: nullptr means that the copy kernel has no kernel node dependency and thus should run before everything else
-				UComputeKernel* InsertAfterComputeKernel = nullptr;
-				if (UComputeKernel** ComputeKnernel = InstancedNodeToComputeKernel.Find(SourceInstancedPin.InstancedNode))
-				{
-					InsertAfterComputeKernel = *ComputeKnernel;
-				}
+				
 				
 				const FShaderValueTypeHandle ValueType = SourceInstancedPin.Pin->GetDataType()->ShaderValueType;
 				
@@ -2849,11 +2925,15 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 				FOptimus_InterfaceBindingMap& OutputDataBindings = BoundCopyKernel.OutputDataBindings;
 
 				UOptimusKernelSource* KernelSource = NewObject<UOptimusKernelSource>(BoundCopyKernel.Kernel);
+				UComputeDataInterface* CopyKernelDataInterface = CopyKernelDataInterfaceMap[SourceInstancedPin];
+				
 				FString SourceText;
-				SourceText = TEXT("if (Index >= ReadNumThreads().x) return;\n");
-
+				SourceText = FString::Printf(
+					TEXT("if (Index >= %s::%s().x) return;\n"),
+					Optimus::GetKernelInternalNamespaceName(),
+					CastChecked<IOptimusComputeKernelDataInterface>(CopyKernelDataInterface)->GetReadNumThreadsFunctionName());
+				
 				{
-					UComputeDataInterface* CopyKernelDataInterface = CopyKernelDataInterfaceMap[SourceInstancedPin];
 					TArray<FShaderFunctionDefinition> Functions;
 					CopyKernelDataInterface->GetSupportedInputs(Functions);
 					// Simply grab everything the kernel data interface has to offer
@@ -2870,7 +2950,7 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 						InterfaceBinding.DataInterface = CopyKernelDataInterface;
 						InterfaceBinding.DataInterfaceBindingIndex = FuncIndex;
 						InterfaceBinding.BindingFunctionName = FuncDef.Name;
-						InterfaceBinding.BindingFunctionNamespace = FString();
+						InterfaceBinding.BindingFunctionNamespace = Optimus::GetKernelInternalNamespaceName();
 				
 						InputDataBindings.Add(KernelSource->ExternalInputs.Num(), InterfaceBinding);  
 				
@@ -2881,7 +2961,12 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 
 				{
 					const FDataInterfaceFunctionBinding& CopyFromBinding = CopyFromDataInterfaceMap[SourceInstancedPin];
-				
+
+					if (!CopyFromBinding.DataInterface->CanSupportUnifiedDispatch())
+					{
+						bIsUnifiedDispatch = false;
+					}
+					
 					TArray<FShaderFunctionDefinition> Functions;
 					CopyFromBinding.DataInterface->GetSupportedInputs(Functions);
 					FShaderFunctionDefinition FuncDef = Functions[CopyFromBinding.FunctionIndex];
@@ -2912,7 +2997,20 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 				for (int32 TargetIndex = 0 ; TargetIndex < OutputLink.Value.Num(); TargetIndex++)
 				{
 					const FOptimusInstancedPin& TargetInstancedPin = OutputLink.Value[TargetIndex];
+
+					// This node is the only data interface provider that has both GPU input and GPU output, and only one of each
+					if (Cast<UOptimusNode_Resource>(TargetInstancedPin.Pin->GetOwningNode()))
+					{
+						check(!ReadableNodeToProducerComputeKernel.Contains(TargetInstancedPin.InstancedNode));
+						ReadableNodeToProducerComputeKernel.Add(TargetInstancedPin.InstancedNode, BoundCopyKernel.Kernel);
+					}
+					
 					const FDataInterfaceFunctionBinding& CopyToBinding = CopyToDataInterfaceMap[TargetInstancedPin];
+
+					if (!CopyToBinding.DataInterface->CanSupportUnifiedDispatch())
+					{
+						bIsUnifiedDispatch = false;
+					}
 					
 					TArray<FShaderFunctionDefinition> Functions;
 					CopyToBinding.DataInterface->GetSupportedOutputs(Functions);
@@ -2938,46 +3036,99 @@ FOptimusNodeGraphCompilationResult UOptimusDeformer::CompileNodeGraphToComputeGr
 
 				static const FString CopyKernelName = TEXT("CopyKernel");
 				static const FIntVector GroupSize = FIntVector(64, 1, 1);
-				FString CookedSource = Optimus::GetCookedKernelSource(BoundCopyKernel.Kernel->GetPathName(), SourceText, CopyKernelName, GroupSize);
+				using UKernelDI = UOptimusCopyKernelDataInterface;
+				FString CookedSource = Optimus::GetCookedKernelSource(
+					BoundCopyKernel.Kernel->GetPathName(),
+					SourceText,
+					CopyKernelName,
+					GroupSize,
+					UKernelDI::StaticClass()->GetDefaultObject<UKernelDI>()->GetReadNumThreadsPerInvocationFunctionName(),
+					UKernelDI::StaticClass()->GetDefaultObject<UKernelDI>()->GetReadThreadIndexOffsetFunctionName(),
+					bIsUnifiedDispatch
+					);
 				KernelSource->SetSource(CookedSource);
 				KernelSource->EntryPoint = CopyKernelName;
 				KernelSource->GroupSize = GroupSize;
 				BoundCopyKernel.Kernel->KernelSource = KernelSource;
 
 				BoundCopyKernels.Add(BoundCopyKernel);
+				
+			}
+
+			TArray<UComputeKernel*> InsertAfterComputeKernelLookUpArray;
+			for (TPair<FOptimusInstancedPin, TArray<FOptimusInstancedPin>> OutputLink : LinksToInsertCopyKernel)
+			{
+				const FOptimusInstancedPin& SourceInstancedPin = OutputLink.Key;
+				
+				// Indicates that this copy kernel should run immediately after the found compute kernel, which can also be another copy kernel
+				// Note: nullptr means that the copy kernel has no kernel node dependency and thus should run before everything else
+				UComputeKernel* InsertAfterComputeKernel = nullptr;
+				if (UComputeKernel** ComputeKnernel = ReadableNodeToProducerComputeKernel.Find(SourceInstancedPin.InstancedNode))
+				{
+					InsertAfterComputeKernel = *ComputeKnernel;
+				}	
 				InsertAfterComputeKernelLookUpArray.Add(InsertAfterComputeKernel);
 			}
 
 			check(BoundCopyKernels.Num() == InsertAfterComputeKernelLookUpArray.Num());
-			
-			// Insert copy kernels immediately after the kernel that they are copying from
-			for (int32 CopyKernelIndex = BoundCopyKernels.Num()-1 ; CopyKernelIndex >= 0; CopyKernelIndex--)
+
+
+			TOptional<int32> NumLastInserted;
+			TSet<int32> InsertedCopyKernels;
+			while(InsertedCopyKernels.Num() < BoundCopyKernels.Num())
 			{
-				const FKernelWithDataBindings& BoundCopyKernel = BoundCopyKernels[CopyKernelIndex];
-				UComputeKernel* InsertAfterComputeKernel = InsertAfterComputeKernelLookUpArray[CopyKernelIndex];
-
-				int32 BoundKernelIndex = BoundKernels.IndexOfByPredicate([InsertAfterComputeKernel]( const FKernelWithDataBindings& InBoundKernel)
+				// Avoid infinite loop, in case of unexpected edge case or bad data
+				if (NumLastInserted.IsSet() )
 				{
-					return InBoundKernel.Kernel == InsertAfterComputeKernel;
-				});
-
-				int32 InsertIndex = INDEX_NONE;
-				if (BoundKernelIndex == INDEX_NONE)
-				{
-					// Insert to the beginning if there is no kernel dependency
-					InsertIndex = 0;
+					bool bMadeProgress = (InsertedCopyKernels.Num() - *NumLastInserted) > 0;
+					if (!ensure(bMadeProgress))
+					{
+						return {};	
+					}
 				}
-				else
+				NumLastInserted = InsertedCopyKernels.Num();
+					
+				for (int32 Index = 0 ; Index < BoundCopyKernels.Num() ; Index++)
 				{
-					// By Default insert after the kernel that this copy kernel is copying from
-					InsertIndex = BoundKernelIndex + 1;
-				}
-				
-				if (ensure(InsertIndex >= 0) && ensure(InsertIndex <= BoundKernels.Num()))
-				{
-					BoundKernels.Insert(BoundCopyKernel, InsertIndex);
-					ComputeGraph->KernelInvocations.Insert(BoundCopyKernel.Kernel, InsertIndex);
-					ComputeGraph->KernelToNode.Insert(nullptr, InsertIndex);
+					if (InsertedCopyKernels.Contains(Index))
+					{
+						continue;
+					}
+
+					const FKernelWithDataBindings& BoundCopyKernel = BoundCopyKernels[Index];
+					UComputeKernel* InsertAfterComputeKernel = InsertAfterComputeKernelLookUpArray[Index];
+
+					int32 InsertIndex = INDEX_NONE;
+					if (InsertAfterComputeKernel == nullptr)
+					{
+						InsertIndex = 0;
+					}
+					else
+					{
+						int32 BoundKernelIndex = BoundKernels.IndexOfByPredicate([InsertAfterComputeKernel]( const FKernelWithDataBindings& InBoundKernel)
+						{
+							return InBoundKernel.Kernel == InsertAfterComputeKernel;
+						});
+						
+						if (BoundKernelIndex == INDEX_NONE)
+						{
+							// Skip since this copy kernel's dependency hasn't been inserted
+							continue;
+						}
+
+						// By Default insert after the kernel producing the data that this copy kernel is copying from
+						InsertIndex = BoundKernelIndex + 1;
+					}
+					
+					
+					if (ensure(InsertIndex >= 0) && ensure(InsertIndex <= BoundKernels.Num()))
+					{
+						BoundKernels.Insert(BoundCopyKernel, InsertIndex);
+						ComputeGraph->KernelInvocations.Insert(BoundCopyKernel.Kernel, InsertIndex);
+						ComputeGraph->KernelToNode.Insert(nullptr, InsertIndex);
+					}
+
+					InsertedCopyKernels.Add(Index);	
 				}
 			}
 		}
@@ -3218,12 +3369,21 @@ void UOptimusDeformer::Notify(EOptimusGlobalNotifyType InNotifyType, UObject* In
 	switch (InNotifyType)
 	{
 	case EOptimusGlobalNotifyType::GraphAdded: 
-	case EOptimusGlobalNotifyType::GraphRemoved:
 	case EOptimusGlobalNotifyType::GraphIndexChanged:
-	case EOptimusGlobalNotifyType::GraphRenamed:
 		checkSlow(Cast<UOptimusNodeGraph>(InObject) != nullptr);
 		break;
+		
+	case EOptimusGlobalNotifyType::GraphRemoved:
+	case EOptimusGlobalNotifyType::GraphRenamed:
+		{
+			UOptimusNodeGraph* Graph = CastChecked<UOptimusNodeGraph>(InObject);
+			if (ensure(Graph))
+			{
+				OnGraphRenamedOrRemoved(Graph);
+			}
 
+			break;
+		}
 	case EOptimusGlobalNotifyType::ComponentBindingAdded:
 	case EOptimusGlobalNotifyType::ComponentBindingRemoved:
 	case EOptimusGlobalNotifyType::ComponentBindingIndexChanged:
@@ -3343,8 +3503,9 @@ void UOptimusDeformer::PostLoad()
 			Optimus::RenameObject(ClassObject, nullptr, GetPackage());
 		}
 	}
-	
-	if (GetLinkerCustomVersion(FOptimusObjectVersion::GUID) < FOptimusObjectVersion::ReparentResourcesAndVariables)
+
+	FOptimusObjectVersion::Type ObjectVersion = static_cast<FOptimusObjectVersion::Type>(GetLinkerCustomVersion(FOptimusObjectVersion::GUID));
+	if (ObjectVersion < FOptimusObjectVersion::ReparentResourcesAndVariables)
 	{
 		// Move any resource or variable descriptor owned by this deformer to their own container.
 		// This is to fix a bug where variables/resources were put in their respective container
@@ -3365,7 +3526,7 @@ void UOptimusDeformer::PostLoad()
 			}
 		}
 	}
-	if (GetLinkerCustomVersion(FOptimusObjectVersion::GUID) < FOptimusObjectVersion::ComponentProviderSupport)
+	if (ObjectVersion < FOptimusObjectVersion::ComponentProviderSupport)
 	{
 		if (ensure(Bindings->Bindings.IsEmpty()))
 		{
@@ -3381,7 +3542,7 @@ void UOptimusDeformer::PostLoad()
 		// Fix up any data providers to ensure they have a binding.
 		PostLoadFixupMissingComponentBindingsCompat();
 	}
-	if (GetLinkerCustomVersion(FOptimusObjectVersion::GUID) < FOptimusObjectVersion::SetPrimaryBindingName)
+	if (ObjectVersion < FOptimusObjectVersion::SetPrimaryBindingName)
 	{
 		FName PrimaryBindingName = UOptimusComponentSourceBinding::GetPrimaryBindingName();
 		for (UOptimusComponentSourceBinding* Binding : Bindings->Bindings)
@@ -3406,31 +3567,59 @@ void UOptimusDeformer::PostLoad()
 	}
 	// Fix any resource data domains if the component binding is valid but the domain is not. This will mostly cut links
 	// to kernels with mismatched domain info.
-	if (GetLinkerCustomVersion(FOptimusObjectVersion::GUID) < FOptimusObjectVersion::DataDomainExpansion)
+	if (ObjectVersion < FOptimusObjectVersion::DataDomainExpansion)
 	{
 		PostLoadFixupMismatchedResourceDataDomains();
 	}
 
-	if (GetLinkerCustomVersion(FOptimusObjectVersion::GUID) < FOptimusObjectVersion::KernelDataInterface)
+	if (ObjectVersion < FOptimusObjectVersion::KernelDataInterface)
 	{
 		PostLoadRemoveDeprecatedExecutionNodes();
 	}
 
-	if (GetLinkerCustomVersion(FOptimusObjectVersion::GUID) < FOptimusObjectVersion::PropertyBagValueContainer)
+	if (ObjectVersion < FOptimusObjectVersion::PropertyBagValueContainer)
 	{
 		PostLoadRemoveDeprecatedValueContainerGeneratorClass();
 	}
 
-	if (GetLinkerCustomVersion(FOptimusObjectVersion::GUID) < FOptimusObjectVersion::PropertyPinSupport)
+	if (ObjectVersion < FOptimusObjectVersion::PropertyPinSupport)
 	{
 		PostLoadMoveValueFromGraphDataInterfaceToDeformerValueMap();
 	}
 	
-	// If the graph was saved at any previous version, and was clean, mark the status now as modified.
-	if (Status == EOptimusDeformerStatus::Compiled &&
-		GetLinkerCustomVersion(FOptimusObjectVersion::GUID) < FOptimusObjectVersion::LatestVersion)
+	// If the graph was saved at any previous version, and was clean, recompile it to the latest version.
+	if (Status != EOptimusDeformerStatus::HasErrors &&
+		ObjectVersion < FOptimusObjectVersion::LatestVersion)
 	{
-		Status = EOptimusDeformerStatus::Modified;
+		bool bDelayCompile = false;
+		if (ObjectVersion < FOptimusObjectVersion::FunctionGraphUseGuid)
+		{
+			TArray<UOptimusNode*> FunctionNodes = GetAllNodesOfClass(UOptimusNode_FunctionReference::StaticClass());
+			if (FunctionNodes.Num() > 0)
+			{
+				bDelayCompile = true;
+				// Before this version, external function graphs were only soft references 
+				// so in some case it is not possible make sure they are fully loaded during PostLoad.
+				// Delaying the compilation here such that it is performed after all dependencies are fully loaded (hopefully)
+				// It is best to resave the asset to avoid going down this path
+				FFunctionGraphTask::CreateAndDispatchWhenReady(
+					[WeakThis = TWeakObjectPtr(this)]()
+					{
+						if (WeakThis.IsValid())
+						{
+							WeakThis->Compile();
+						}
+					}
+				, TStatId(), NULL, ENamedThreads::GameThread);	
+
+				UE_LOG(LogOptimusCore, Warning, TEXT("Deformer Graph should be recompiled and resaved to avoid issues in the packaged build, Asset: %s"),  *GetPackage()->GetName());
+			}
+		}
+
+		if (!bDelayCompile)
+		{
+			Compile();
+		}
 	}
 }
 
@@ -3801,37 +3990,24 @@ void UOptimusDeformer::GetAssetRegistryTags(FAssetRegistryTagsContext Context) c
 		Context.AddTag(FAssetRegistryTag(TEXT("PrimaryBindingClass"), *ClassPath.ToString(), FAssetRegistryTag::TT_Hidden));
 	}
 
-	// Expose all the public functions
+	// Expose all the public functions, we used to use FOptimusFunctionNodeGraphHeader, but has since switched to FOptimusFunctionNodeGraphHeaderWithGuid
 	{
-		FOptimusFunctionNodeGraphHeaderArray PublicFunctionHeadersArray;
+		FOptimusFunctionNodeGraphHeaderWithGuidArray PublicFunctionHeadersArray;
 		for (const UOptimusFunctionNodeGraph* FunctionNodeGraph: GetFunctionGraphs(UOptimusFunctionNodeGraph::AccessSpecifierPublicName))
 		{
-			PublicFunctionHeadersArray.Headers.Add(FunctionNodeGraph->GetHeader());
+			PublicFunctionHeadersArray.Headers.Add(FunctionNodeGraph->GetHeaderWithGuid());
 		}
-
 	
 		FString PublicFunctionString;
 	
-		FOptimusFunctionNodeGraphHeaderArray::StaticStruct()->ExportText(PublicFunctionString, &PublicFunctionHeadersArray, nullptr, nullptr, PPF_None, nullptr);
+		FOptimusFunctionNodeGraphHeaderWithGuidArray::StaticStruct()->ExportText(PublicFunctionString, &PublicFunctionHeadersArray, nullptr, nullptr, PPF_None, nullptr);
 
-		Context.AddTag(FAssetRegistryTag(PublicFunctionsAssetTagName, *PublicFunctionString, FAssetRegistryTag::TT_Hidden));	
+		Context.AddTag(FAssetRegistryTag(PublicFunctionsWithGuidAssetTagName, *PublicFunctionString, FAssetRegistryTag::TT_Hidden));
 	}
 
-	// Record all nodes referencing a function, such that function nodes can react when the referencing function changes
 	{
-		FOptimusFunctionReferenceData FunctionReferenceData;
-		TArray<UOptimusNode*> FunctionNodes = GetAllNodesOfClass(UOptimusNode_FunctionReference::StaticClass());
-
-		for (UOptimusNode* Node : FunctionNodes)
-		{
-			UOptimusNode_FunctionReference* FunctionNode = CastChecked<UOptimusNode_FunctionReference>(Node);
-			FunctionReferenceData.FunctionReferences.FindOrAdd(FunctionNode->GetSerializedGraphPath()).Nodes.Add(FunctionNode);
-		}
-
-		FString FunctionReferenceString;
-		FOptimusFunctionReferenceData::StaticStruct()->ExportText(FunctionReferenceString, &FunctionReferenceData, nullptr, nullptr, PPF_None, nullptr);
-
-		Context.AddTag(FAssetRegistryTag(FunctionReferencesAssetTagName, *FunctionReferenceString, FAssetRegistryTag::TT_Hidden));	
+		const FName& TagName = SkeletalMeshHalfEdgeBufferAccessor::GetHalfEdgeRequirementAssetTagName(); 
+		Context.AddTag(FAssetRegistryTag(TagName, IsSkeletalMeshHalfEdgeBufferRequired() ? TEXT("True") : TEXT("False"), FAssetRegistryTag::TT_Hidden));
 	}
 }
 
@@ -3903,6 +4079,19 @@ UOptimusDeformerInstance* UOptimusDeformer::CreateOptimusInstance(UMeshComponent
 	SetAllInstancesCanbeActiveDelegate.AddUObject(Instance, &UOptimusDeformerInstance::SetCanBeActive);
 
 	return Instance;
+}
+
+bool UOptimusDeformer::IsSkeletalMeshHalfEdgeBufferRequired() const
+{
+	for (const FOptimusComputeGraphInfo& Info : ComputeGraphs)
+	{
+		if (Info.ComputeGraph->HasHalfEdgeDataInterface())
+		{
+			return true;
+		}
+	}
+
+	return false;
 }
 
 
@@ -4183,20 +4372,8 @@ bool UOptimusDeformer::MoveGraphDirect(
 
 bool UOptimusDeformer::RenameGraphDirect(UOptimusNodeGraph* InGraph, const FString& InNewName)
 {
-	FSoftObjectPath PreviousFunctionGraphPath;
-	if (InGraph->GetGraphType() == EOptimusNodeGraphType::Function)
-	{
-		PreviousFunctionGraphPath = FSoftObjectPath(InGraph);
-	}	
-	
 	if (Optimus::RenameObject(InGraph, *InNewName, nullptr))
 	{
-		if (InGraph->GetGraphType() == EOptimusNodeGraphType::Function)
-		{
-			IOptimusCoreModule& OptimusCoreModule = IOptimusCoreModule::Get();
-			OptimusCoreModule.UpdateFunctionReferences(PreviousFunctionGraphPath, FSoftObjectPath(InGraph));
-		}
-
 		Notify(EOptimusGlobalNotifyType::GraphRenamed, InGraph);
 		return true;
 	}

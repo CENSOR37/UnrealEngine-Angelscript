@@ -30,6 +30,7 @@
 #include "Chaos/ConvexOptimizer.h"
 #include "Chaos/AsyncInitBodyHelper.h"
 
+#include "Chaos/DebugDraw/DebugDrawParticle.h"
 #include "ChaosDebugDraw/ChaosDDContext.h"
 #include "ChaosDebugDraw/ChaosDDScene.h"
 #include "ChaosDebugDraw/ChaosDDTimeline.h"
@@ -114,6 +115,8 @@ TRACE_DECLARE_INT_COUNTER(ChaosTraceCounter_NumProjectionIterations, TEXT("Chaos
 
 namespace Chaos
 {
+	extern CHAOS_API bool bChaosDebugDraw_UseNewQueue;
+
 	namespace DebugDraw
 	{
 		extern const FChaosDebugDrawColorsByState& GetDefaultShapesColorsPreIntegrate();
@@ -230,7 +233,10 @@ namespace Chaos
 			/* InBoundsColorsPerShapeType=  */ DebugDraw::GetDefaultBoundsColorsByShapeType()
 		);
 
-		static DebugDraw::FChaosDebugDrawColorsByState GetSolverShapesColorsByState_Server()
+		extern DebugDraw::FChaosDebugDrawColorsByState GetSolverShapesColorsByState_Server();
+		extern DebugDraw::FChaosDebugDrawColorsByState GetSolverShapesColorsByState_Client();
+
+		DebugDraw::FChaosDebugDrawColorsByState GetSolverShapesColorsByState_Server()
 		{
 			static DebugDraw::FChaosDebugDrawColorsByState SolverShapesColorsByState_Server
 			{
@@ -243,7 +249,7 @@ namespace Chaos
 			return SolverShapesColorsByState_Server;
 		}
 
-		static DebugDraw::FChaosDebugDrawColorsByState GetSolverShapesColorsByState_Client()
+		DebugDraw::FChaosDebugDrawColorsByState GetSolverShapesColorsByState_Client()
 		{
 			static DebugDraw::FChaosDebugDrawColorsByState SolverShapesColorsByState_Client
 			{
@@ -290,10 +296,6 @@ namespace Chaos
 		int32 ChaosSolverParticlePoolNumFrameUntilShrink = 30;
 		FAutoConsoleVariableRef CVarChaosSolverParticlePoolNumFrameUntilShrink(TEXT("p.Chaos.Solver.ParticlePoolNumFrameUntilShrink"), ChaosSolverParticlePoolNumFrameUntilShrink, TEXT("Num Frame until we can potentially shrink the pool"));
 
-		// Joint solver mode (linear vs non-linear)
-		bool bChaosSolverJointUseLinearSolver = true;
-		FAutoConsoleVariableRef CVarChaosSolverJointUseCachedSolver(TEXT("p.Chaos.Solver.Joint.UseLinearSolver"), bChaosSolverJointUseLinearSolver, TEXT("Use linear version of joint solver. (default is true"));
-
 		// Enable/Disable collisions
 		bool bChaosSolverCollisionEnabled = true;
 		FAutoConsoleVariableRef CVarChaosSolverCollisionDisable(TEXT("p.Chaos.Solver.Collision.Enabled"), bChaosSolverCollisionEnabled, TEXT("Enable/Disable collisions in the main scene."));
@@ -327,7 +329,7 @@ namespace Chaos
 		int32 ChaosSolverProjectionIterations = -1;
 		FAutoConsoleVariableRef CVarChaosSolverProjectionIterations(TEXT("p.Chaos.Solver.Iterations.Projection"), ChaosSolverProjectionIterations, TEXT("Override number of solver projection iterations (-1 to use config)"));
 
-		int32 ChaosSolverDeterministic = 1;
+		int32 ChaosSolverDeterministic = -1;
 		FAutoConsoleVariableRef CVarChaosSolverDeterministic(TEXT("p.Chaos.Solver.Deterministic"), ChaosSolverDeterministic, TEXT("Override determinism. 0: disabled; 1: enabled; -1: use config"));
 
 		// Copied from RBAN
@@ -412,6 +414,8 @@ namespace Chaos
 		int32 ChaosVisualDebuggerEnable = 1;
 		FAutoConsoleVariableRef CVarChaosVisualDebuggerEnable(TEXT("p.Chaos.VisualDebuggerEnable"), ChaosVisualDebuggerEnable, TEXT("Enable/Disable pushing/saving data to the visual debugger"));
 
+		bool bChaosEnableOverrideSingleParticleTypeToCluster = false;
+		FAutoConsoleVariableRef CVarChaosEnableOverrideSingleParticleTypeToCluster(TEXT("p.Chaos.EnableOverrideSingleParticleTypeToCluster"), bChaosEnableOverrideSingleParticleTypeToCluster, TEXT("When enabled particles are promoted to cluster type so they may be used with cluster unions"));
 
 		// Enable a couple bug fixes with temporary roll-back just in case
 		bool bRemoveParticleFromMovingKinematicsOnDisable = true;
@@ -458,7 +462,9 @@ namespace Chaos
 
 			if (FRewindData* RewindData = MSolver->GetRewindData())
 			{
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				RewindData->ApplyInputs(MSolver->GetCurrentFrame(), MSolver->GetEvolution()->IsResetting());
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 
 			MSolver->ApplyCallbacks_Internal();
@@ -645,6 +651,7 @@ namespace Chaos
 
 	FPBDRigidsSolver::FPBDRigidsSolver(const EMultiBufferMode BufferingModeIn, UObject* InOwner, FReal InAsyncDt)
 		: Super(BufferingModeIn, BufferingModeIn == EMultiBufferMode::Single ? EThreadingModeTemp::SingleThread : EThreadingModeTemp::TaskGraph, InOwner, InAsyncDt)
+		, PhysSceneHack(nullptr)
 		, CurrentFrame(0)
 		, bHasFloor(true)
 		, bIsFloorAnalytic(false)
@@ -658,6 +665,7 @@ namespace Chaos
 		, MCurrentLock(new FCriticalSection())
 
 		, PerSolverField(nullptr)
+		, Serializer(this)
 	{
 		UE_LOG(LogPBDRigidsSolver, Verbose, TEXT("PBDRigidsSolver::PBDRigidsSolver()"));
 		Reset();
@@ -676,29 +684,13 @@ namespace Chaos
 		MEvolution->SetPreIntegrateCallback(
 			[this](FReal Dt)
 			{
-				for (ISimCallbackObject* Callback : SimCallbackObjects)
-				{
-					if (Callback->HasOption(ESimCallbackOptions::PreIntegrate))
-					{
-						FScopedTraceSolverCallback TraceCallback(Callback);
-						Callback->PreIntegrate_Internal();
-					}
-				}
-
-				PreIntegrateDebugDraw(Dt);
+				OnEvolutionPreIntegrate(Dt);
 			});
 
 		MEvolution->SetPostIntegrateCallback(
 			[this](FReal Dt)
 			{
-				for (ISimCallbackObject* Callback : SimCallbackObjects)
-				{
-					if (Callback->HasOption(ESimCallbackOptions::PostIntegrate))
-					{
-						FScopedTraceSolverCallback TraceCallback(Callback);
-						Callback->PostIntegrate_Internal();
-					}
-				}
+				OnEvolutionPostIntegrate(Dt);
 			});
 
 		MEvolution->SetPreSolveCallback(
@@ -729,6 +721,33 @@ namespace Chaos
 				}
 			});
 	}
+
+	void FPBDRigidsSolver::OnEvolutionPreIntegrate(FReal Dt)
+	{
+		for (ISimCallbackObject* Callback : SimCallbackObjects)
+		{
+			if (Callback->HasOption(ESimCallbackOptions::PreIntegrate))
+			{
+				FScopedTraceSolverCallback TraceCallback(Callback);
+				Callback->PreIntegrate_Internal();
+			}
+		}
+
+		PreIntegrateDebugDraw(Dt);
+	}
+
+	void FPBDRigidsSolver::OnEvolutionPostIntegrate(FReal Dt)
+	{
+		for (ISimCallbackObject* Callback : SimCallbackObjects)
+		{
+			if (Callback->HasOption(ESimCallbackOptions::PostIntegrate))
+			{
+				FScopedTraceSolverCallback TraceCallback(Callback);
+				Callback->PostIntegrate_Internal();
+			}
+		}
+	}
+
 
 #if CHAOS_DEBUG_NAME
 	void FPBDRigidsSolver::OnDebugNameChanged()
@@ -771,6 +790,12 @@ namespace Chaos
 		// NOTE: Do we really need these lists of proxies if we can just
 		// access them through the GTParticles list?
 		
+		// Evolution should be valid at this point, adding this check to avoid a server crash
+		if (!ensure(GetEvolution()))
+		{
+			UE_LOG(LogPBDRigidsSolver, Warning, TEXT("FPBDRigidsSolver::RegisterObject: Regiester a proxy while Evolution is still null."));
+			return;
+		}
 
 		RigidBody_External.SetUniqueIdx(GetEvolution()->GenerateUniqueIdx());
 		TrackGTParticle_External(*Proxy->GetParticle_LowLevel());	//todo: remove this
@@ -799,6 +824,14 @@ namespace Chaos
 			}
 		}
 	}
+
+	FSolverSerializer& FPBDRigidsSolver::GetSerializer()
+	{
+		return Serializer;
+	}
+
+	bool bResimDelayDestroyObject = true;
+	FAutoConsoleVariableRef CVarResimDelayDestroyObject(TEXT("p.Resim.DelayDestroyObject"), bResimDelayDestroyObject, TEXT("Keep physics objects and physics proxy available until after they go out of rewind history. Disabled by default due to not fully implemented."));
 
 	void FPBDRigidsSolver::UnregisterObject(FSingleParticlePhysicsProxy* Proxy)
 	{
@@ -859,7 +892,7 @@ namespace Chaos
 			}
 			
 			Proxy->SetHandle(nullptr);
-			const int32 OffsetForRewind = MRewindData ? MRewindData->Capacity() : 0;
+			const int32 OffsetForRewind = (bResimDelayDestroyObject && MRewindData) ? MRewindData->Capacity() : 0;
 			PendingDestroyPhysicsProxy.Add(FPendingDestroyInfo{Proxy, GetCurrentFrame() + OffsetForRewind, Handle, UniqueIdx});
 			
 			//If particle was created and destroyed before commands were enqueued just skip. I suspect we can skip entire lambda, but too much code to verify right now
@@ -1057,6 +1090,9 @@ namespace Chaos
 			});
 	}
 
+
+
+
 	void FPBDRigidsSolver::RegisterObject(FSuspensionConstraint* GTConstraint)
 	{
 		LLM_SCOPE(ELLMTag::ChaosConstraint);
@@ -1235,7 +1271,7 @@ namespace Chaos
 		for(int32 Idx = PendingDestroyPhysicsProxy.Num() - 1; Idx >= 0; --Idx)
 		{
 			FPendingDestroyInfo& Info = PendingDestroyPhysicsProxy[Idx];
-			if(Info.DestroyOnStep <= GetCurrentFrame() || IsShuttingDown())
+			if(Info.DestroyOnStep <= (GetCurrentFrame() - 1) || IsShuttingDown()) // Note: GetCurrentFrame() - 1 because this happens at the end of the physics frame after frame number has been incremented already
 			{
 				// Callback for Unregister PhysicsObject
 				if (PhysicsObjectUnregistrationWatchers.Num() > 0)
@@ -1317,7 +1353,12 @@ namespace Chaos
 		const FReal StartSimTime = GetSolverTime();
 
 #if CHAOS_DEBUG_DRAW
-		ChaosDD::Private::FChaosDDScopeTimelineContext DDContext(CDDFrameTimeline, StartSimTime, GetLastDt());
+		ChaosDD::Private::FChaosDDTimelineContext DDContext;
+		bool bEnableDebugDrawCapture = !GetEvolution()->IsResimming();
+		if (bEnableDebugDrawCapture)
+		{
+			DDContext.BeginFrame(CDDFrameTimeline, StartSimTime, GetLastDt());
+		}
 #endif
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -1343,6 +1384,13 @@ namespace Chaos
 			//final step so we can destroy proxies
 			DestroyPendingProxies_Internal();
 		}
+
+#if CHAOS_DEBUG_DRAW
+		if (bEnableDebugDrawCapture)
+		{
+			DDContext.EndFrame();
+		}
+#endif
 	}
 
 #if CHAOS_DEBUG_DRAW
@@ -1404,6 +1452,7 @@ namespace Chaos
 				}
 
 				Particle->PrepareBVH();
+				Particle->LockGeometry();
 				Particle->SyncRemoteData(*Manager, DataIdx, Dirty.PropertyData, Dirty.ShapeDataIndices, ShapeDirtyData);
 				Proxy->ClearAccumulatedData();
 				Proxy->ResetDirtyIdx();
@@ -1420,6 +1469,7 @@ namespace Chaos
 			{
 				FClusterUnionPhysicsProxy* Proxy = static_cast<FClusterUnionPhysicsProxy*>(Dirty.Proxy);
 				FClusterUnionPhysicsProxy::FExternalParticle* Particle = Proxy->GetParticle_External();
+				Particle->LockGeometry();
 				Proxy->SyncRemoteData(*Manager, DataIdx, Dirty.PropertyData);
 				Proxy->ClearAccumulatedData();
 				Proxy->ResetDirtyIdx();
@@ -1590,7 +1640,19 @@ namespace Chaos
 							{
 								case EParticleType::Static: return Particles.CreateStaticParticles(1, UniqueIdx)[0];
 								case EParticleType::Kinematic: return Particles.CreateKinematicParticles(1, UniqueIdx)[0];
-								case EParticleType::Rigid: return Particles.CreateDynamicParticles(1, UniqueIdx)[0];
+
+								case EParticleType::Rigid: 
+								{
+									if (CVars::bChaosEnableOverrideSingleParticleTypeToCluster)
+									{
+										return Particles.CreateClusteredParticles(1, UniqueIdx)[0];
+									}
+									else
+									{
+										return Particles.CreateDynamicParticles(1, UniqueIdx)[0];
+									}
+								}
+								
 								default: check(false); return nullptr;
 							}
 						});
@@ -1658,6 +1720,17 @@ namespace Chaos
 						}
 				
 						JointProxy->PushStateOnPhysicsThread(this, *Manager, DataIdx, Dirty.PropertyData);
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+						if (bIsNew)
+						{
+							
+							if (FSerializedDataBufferPtr StateBuffer = Serializer.PopPendingInternalSerializedStateForProxy(JointProxy))
+							{
+								Serializer.ApplySerializedStateToJointConstraint(JointProxy->GetHandle(), *StateBuffer);
+							}
+						}
+#endif
 						break;
 					}
 
@@ -1735,6 +1808,9 @@ namespace Chaos
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(ChaosPushData);
 		ensure(PushData.InternalStep == CurrentFrame);	//push data was generated for this specific frame
+
+		// Set the current PushData being used on the internal thread
+		MarshallingManager.SetConsumerData_Internal(&PushData);
 
 		//update callbacks
 		SimCallbackObjects.Reserve(SimCallbackObjects.Num() + PushData.SimCallbackObjectsToAdd.Num());
@@ -1882,6 +1958,11 @@ namespace Chaos
 
 		ProcessSinglePushedData_Internal(PushData);
 
+		if (FRewindData* RewindData = GetRewindData())
+		{
+			RewindData->CacheCurrentDirtyData(FFrameAndPhase::PostPushData);
+		}
+
 		//run any commands passed in. These don't generate outputs and are a one off so just do them here
 		//note: commands run before sim callbacks. This is important for sub-stepping since we want each sub-step to have a consistent view
 		//so for example if the user deletes a floor surface, we want all sub-steps to see that in the same way
@@ -1919,6 +2000,7 @@ namespace Chaos
 			{
 				// Clear ResimFrame if no valid resim frame was found
 				MRewindData->SetResimFrame(INDEX_NONE);
+				GetEvolution()->GetIslandManager().ResetParticleResimFrame();
 				return;
 			}
 
@@ -1957,6 +2039,7 @@ namespace Chaos
 					SetIsResimming(true);
 					CurrentFrame = ResimStep;
 
+					FPushPhysicsData* ConsumerData = MarshallingManager.GetConsumerData_Internal();
 					TArray<FPushPhysicsData*> RecordedPushData = MarshallingManager.StealHistory_Internal(NumResimSteps);
 					bool bFirst = true;
 
@@ -2022,6 +2105,8 @@ namespace Chaos
 							bFirst = false;
 						}
 					}
+
+					MarshallingManager.SetConsumerData_Internal(ConsumerData);
 					GetEvolution()->GetIslandManager().ResetParticleResimFrame();
 
 					SetIsResimming(false);
@@ -2087,12 +2172,17 @@ namespace Chaos
 		FPullPhysicsData* PullData = MarshallingManager.GetCurrentPullData_Internal();
 
 		TParticleView<FPBDRigidParticles>& DirtyParticles = GetParticles().GetDirtyParticlesView();
+		const int32 NumDirty = DirtyParticles.Num();
 
+		// We can have at most NumDirty overall active particles across all dirty proxy lists
+		// and in each list at most NumProxies. So we take the min, otherwise for example in a world
+		// with a few million static particles and one dynamic we'll allocate enough storage for the
+		// millions of particles despite only ever syncing one
 		TArray<FSingleParticlePhysicsProxy*> ActiveRigid;
-		ActiveRigid.Reserve(SingleParticlePhysicsProxies_PT.Num());
+		ActiveRigid.Reserve(FMath::Min(SingleParticlePhysicsProxies_PT.Num(), NumDirty));
 
 		TArray<FClusterUnionPhysicsProxy*> ActiveClusterUnions;
-		ActiveClusterUnions.Reserve(ClusterUnionPhysicsProxies_Internal.Num());
+		ActiveClusterUnions.Reserve(FMath::Min(ClusterUnionPhysicsProxies_Internal.Num(), NumDirty));
 
 		const bool bIsResim = GetEvolution()->IsResimming();
 
@@ -2103,35 +2193,19 @@ namespace Chaos
 
 			for (TPBDRigidParticleHandleImp<FReal, 3, false>& DirtyParticle : DirtyParticles)
 			{
+				const EParticleType ParticleType = DirtyParticle.GetParticleType();
+				if ((ParticleType == EParticleType::Kinematic) || (ParticleType == EParticleType::Static))
+				{
+					ensure(false);
+				}
+
 				if(IPhysicsProxyBase* Proxy = DirtyParticle.Handle()->PhysicsProxy())
 				{
-					switch(DirtyParticle.GetParticleType())
+					switch (Proxy->GetType())
 					{
-						case EParticleType::Rigid:
+						case EPhysicsProxyType::GeometryCollectionType:
+						case EPhysicsProxyType::ClusterUnionProxy:
 						{
-							if(!bIsResim || DirtyParticle.SyncState() == ESyncState::HardDesync)
-							{
-								// Although per-particle we can control the syncing of target positions (see ShouldUpdateFromSimulation)
-								// we cannot avoid marking kinematics as dirty (unless the global config Chaos::SyncKinematicOnGameThread
-								// forces it) because we always need the correct velocities/dynamics to be synced back from the kinematic
-								// target.
-								// FSingleParticlePhysicsProxy::PullFromPhysicsState will use the proper checks to see whether it needs
-								// to sync the particle positions when the dirty particle is processed.
-								if(!(Chaos::SyncKinematicOnGameThread == 0 && DirtyParticle.ObjectState() == EObjectStateType::Kinematic))
-								{
-									ActiveRigid.AddUnique((FSingleParticlePhysicsProxy*)Proxy);
-								}
-							}
-							break;
-						}
-						case EParticleType::Kinematic:
-						case EParticleType::Static:
-							ensure(false);
-							break;
-						case EParticleType::GeometryCollection:
-							ActiveGC.AddUnique((FGeometryCollectionPhysicsProxy*)(Proxy));
-							break;
-						case EParticleType::Clustered:
 							if (auto ClusterParticle = DirtyParticle.CastToClustered())
 							{
 								if (ClusterParticle->InternalCluster())
@@ -2149,17 +2223,17 @@ namespace Chaos
 									// otherwise we should not need a full update (if the cluster is still we only
 									// need to consider de-clustered objects which should be in other parts of the 
 									// dirty view)
-									if(bActivateChildren)
+									if (bActivateChildren)
 									{
 										const TSet<IPhysicsProxyBase*> Proxies = ClusterParticle->PhysicsProxies();
-										for(IPhysicsProxyBase* ClusterProxy : Proxies)
+										for (IPhysicsProxyBase* ClusterProxy : Proxies)
 										{
-											if(!ClusterProxy)
+											if (!ClusterProxy)
 											{
 												continue;
 											}
 
-											switch(ClusterProxy->GetType())
+											switch (ClusterProxy->GetType())
 											{
 											case EPhysicsProxyType::SingleParticleProxy:
 												ActiveRigid.AddUnique((FSingleParticlePhysicsProxy*)ClusterProxy);
@@ -2176,14 +2250,50 @@ namespace Chaos
 								}
 								else
 								{
-									ActiveGC.AddUnique((FGeometryCollectionPhysicsProxy*)(Proxy));
+									switch (Proxy->GetType())
+									{
+									case EPhysicsProxyType::SingleParticleProxy:
+										ActiveRigid.AddUnique((FSingleParticlePhysicsProxy*)Proxy);
+										break;
+									case EPhysicsProxyType::GeometryCollectionType:
+										ActiveGC.AddUnique((FGeometryCollectionPhysicsProxy*)(Proxy));
+										break;
+									default:
+										ensure(false);
+										break;
+									}
 								}
 							}
-							break;
+							else
+							{
+								ensure(false);
+							}
+						}
+						break;
+						case EPhysicsProxyType::SingleParticleProxy:
+						{
+							if (!bIsResim || DirtyParticle.SyncState() == ESyncState::HardDesync)
+							{
+								// Although per-particle we can control the syncing of target positions (see ShouldUpdateFromSimulation)
+								// we cannot avoid marking kinematics as dirty (unless the global config Chaos::SyncKinematicOnGameThread
+								// forces it) because we always need the correct velocities/dynamics to be synced back from the kinematic
+								// target.
+								// FSingleParticlePhysicsProxy::PullFromPhysicsState will use the proper checks to see whether it needs
+								// to sync the particle positions when the dirty particle is processed.
+								if (!(Chaos::SyncKinematicOnGameThread == 0 && DirtyParticle.ObjectState() == EObjectStateType::Kinematic))
+								{
+									ActiveRigid.AddUnique((FSingleParticlePhysicsProxy*)Proxy);
+								}
+							}
+						}
+						break;
+
 						default:
 							check(false);
+							break;
 					}
-				}	
+
+				}
 			}
 		}
 
@@ -2197,12 +2307,6 @@ namespace Chaos
 				PullData->DirtyRigids.AddDefaulted();
 				ActiveRigid[Idx]->BufferPhysicsResults(PullData->DirtyRigids.Last());
 			}
-		}
-
-		// Move correction error data from RewindData to FPullPhysicsData for marshalling
-		if (FRewindData* RewindData = GetRewindData())
-		{
-			RewindData->BufferPhysicsResults(PullData->DirtyRigidErrors);
 		}
 
 		{
@@ -2249,12 +2353,16 @@ namespace Chaos
 			}
 		}
 
+		// Calculate and move post-resim error correction data from RewindData to FPullPhysicsData for marshaling
+		if (FRewindData* RewindData = GetRewindData())
+		{
+			RewindData->BufferPhysicsResults(PullData->DirtyRigidErrors);
+		}
+
 		// Now that results have been buffered we have completed a solve step so we can broadcast that event
 		EventPostSolve.Broadcast(MLastDt);
 
-
 		Particles.ClearTransientDirty();
-
 	}
 
 	void FPBDRigidsSolver::BeginDestroy()
@@ -2275,7 +2383,7 @@ namespace Chaos
 
 	int32 FPBDRigidsSolver::NumJointConstraints() const
 	{
-		return MEvolution->GetJointConstraints().NumConstraints();
+		return MEvolution->GetJointCombinedConstraints().NumConstraints();
 	}
 	
 	int32 FPBDRigidsSolver::NumCollisionConstraints() const
@@ -2460,9 +2568,22 @@ TRACE_COUNTER_SET(ChaosTraceCounter_##Name, Value)
 
 		if (ChaosSolverDebugDrawPreIntegrationShapes == 1)
 		{
-			ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = DebugDraw::GetDefaultShapesColorsPreIntegrate();
-
-			DebugDrawShapes(false, !!ChaosSolverDrawShapesShowKinematic, !!ChaosSolverDrawShapesShowDynamic);
+			if (bChaosDebugDraw_UseNewQueue)
+			{
+				for (FTransientGeometryParticleHandle& Particle : Particles.GetActiveKinematicParticlesView())
+				{
+					FChaosDDParticle::DrawShapes(Particle.Handle(), FColor::Black);
+				}
+				for (FTransientGeometryParticleHandle& Particle : Particles.GetNonDisabledDynamicView())
+				{
+					FChaosDDParticle::DrawShapes(Particle.Handle(), FColor::Black);
+				}
+			}
+			else
+			{
+				ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = DebugDraw::GetDefaultShapesColorsPreIntegrate();
+				DebugDrawShapes(false, !!ChaosSolverDrawShapesShowKinematic, !!ChaosSolverDrawShapesShowDynamic);
+			}
 		}
 		if (ChaosSolverDebugDrawPreIntegrationCollisions == 1)
 		{
@@ -2478,9 +2599,22 @@ TRACE_COUNTER_SET(ChaosTraceCounter_##Name, Value)
 
 		if (ChaosSolverDebugDrawPostIntegrationShapes == 1)
 		{
-			ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = DebugDraw::GetDefaultShapesColorsPostIntegrate();
-
-			DebugDrawShapes(!!ChaosSolverDrawShapesShowStatic, !!ChaosSolverDrawShapesShowKinematic, !!ChaosSolverDrawShapesShowDynamic);
+			if (bChaosDebugDraw_UseNewQueue)
+			{
+				for (FTransientGeometryParticleHandle& Particle : Particles.GetActiveKinematicParticlesView())
+				{
+					FChaosDDParticle::DrawShapes(Particle.Handle(), FColor::Blue);
+				}
+				for (FTransientGeometryParticleHandle& Particle : Particles.GetNonDisabledDynamicView())
+				{
+					FChaosDDParticle::DrawShapes(Particle.Handle(), FColor::Yellow);
+				}
+			}
+			else
+			{
+				ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = DebugDraw::GetDefaultShapesColorsPostIntegrate();
+				DebugDrawShapes(!!ChaosSolverDrawShapesShowStatic, !!ChaosSolverDrawShapesShowKinematic, !!ChaosSolverDrawShapesShowDynamic);
+			}
 		}
 		if (ChaosSolverDebugDrawPostIntegrationCollisions == 1)
 		{
@@ -2513,22 +2647,32 @@ TRACE_COUNTER_SET(ChaosTraceCounter_##Name, Value)
 
 		if (ChaosSolverDebugDrawShapes == 1)
 		{
-			if (ChaosSolverDebugDrawColorShapeByClientServer)
+			if (bChaosDebugDraw_UseNewQueue)
 			{
-				if (bIsServer)
+				for (FTransientGeometryParticleHandle& Particle : Particles.GetNonDisabledView())
 				{
-					ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = GetSolverShapesColorsByState_Server();
-				}
-				else
-				{
-					ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = GetSolverShapesColorsByState_Client();
+					FChaosDDParticle::DrawShapes(Particle.Handle());
 				}
 			}
 			else
 			{
-				ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = DebugDraw::GetDefaultShapesColorsByState();
+				if (ChaosSolverDebugDrawColorShapeByClientServer)
+				{
+					if (bIsServer)
+					{
+						ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = GetSolverShapesColorsByState_Server();
+					}
+					else
+					{
+						ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = GetSolverShapesColorsByState_Client();
+					}
+				}
+				else
+				{
+					ChaosSolverDebugDebugDrawSettings.ShapesColorsPerState = DebugDraw::GetDefaultShapesColorsByState();
+				}
+				DebugDrawShapes(!!ChaosSolverDrawShapesShowStatic, !!ChaosSolverDrawShapesShowKinematic, !!ChaosSolverDrawShapesShowDynamic);
 			}
-			DebugDrawShapes(!!ChaosSolverDrawShapesShowStatic, !!ChaosSolverDrawShapesShowKinematic, !!ChaosSolverDrawShapesShowDynamic);
 		}
 		if (ChaosSolverDebugDrawCollisions == 1)
 		{
@@ -2579,7 +2723,8 @@ TRACE_COUNTER_SET(ChaosTraceCounter_##Name, Value)
 		}
 		if (ChaosSolverDrawJoints == 1)
 		{
-			DebugDraw::DrawJointConstraints(FRigidTransform3(), MEvolution->GetJointConstraints(), 1.0f, ChaosSolverDrawJointFeatures, &ChaosSolverDebugDebugDrawSettings);
+			DebugDraw::DrawJointConstraints(FRigidTransform3(), MEvolution->GetJointCombinedConstraints().LinearConstraints, 1.0f, ChaosSolverDrawJointFeatures, &ChaosSolverDebugDebugDrawSettings);
+			DebugDraw::DrawJointConstraints(FRigidTransform3(), MEvolution->GetJointCombinedConstraints().NonLinearConstraints, 1.0f, ChaosSolverDrawJointFeatures, &ChaosSolverDebugDebugDrawSettings);
 		}
 		if (ChaosSolverDrawCharacterGroundConstraints == 1)
 		{
@@ -2763,31 +2908,9 @@ TRACE_COUNTER_SET(ChaosTraceCounter_##Name, Value)
 		GetEvolution()->SetParticleSleepType(Rigid, DynamicMisc.SleepType());
 	}
 
-
-	FClusterCreationParameters::EConnectionMethod ToInternalConnectionMethod(EClusterUnionMethod InMethod)
-	{
-		using ETargetEnum = FClusterCreationParameters::EConnectionMethod;
-		switch(InMethod)
-		{
-		case EClusterUnionMethod::PointImplicit:
-			return ETargetEnum::PointImplicit;
-		case EClusterUnionMethod::DelaunayTriangulation:
-			return ETargetEnum::DelaunayTriangulation;
-		case EClusterUnionMethod::MinimalSpanningSubsetDelaunayTriangulation:
-			return ETargetEnum::MinimalSpanningSubsetDelaunayTriangulation;
-		case EClusterUnionMethod::PointImplicitAugmentedWithMinimalDelaunay:
-			return ETargetEnum::PointImplicitAugmentedWithMinimalDelaunay;
-		case EClusterUnionMethod::BoundsOverlapFilteredDelaunayTriangulation:
-			return ETargetEnum::BoundsOverlapFilteredDelaunayTriangulation;
-		}
-
-		return ETargetEnum::None;
-	}
-
 	void FPBDRigidsSolver::ApplyConfig(const FChaosSolverConfiguration& InConfig)
 	{
-		GetEvolution()->GetRigidClustering().SetClusterConnectionFactor(InConfig.ClusterConnectionFactor);
-		GetEvolution()->GetRigidClustering().SetClusterUnionConnectionType(ToInternalConnectionMethod(InConfig.ClusterUnionConnectionType));
+		GetEvolution()->GetRigidClustering().ApplySettings(InConfig);
 		SetPositionIterations(InConfig.PositionIterations);
 		SetVelocityIterations(InConfig.VelocityIterations);
 		SetProjectionIterations(InConfig.ProjectionIterations);
@@ -2816,7 +2939,7 @@ TRACE_COUNTER_SET(ChaosTraceCounter_##Name, Value)
 		CollisionDetectorSettings.bAllowMACD = bChaosUseMACD;
 		MEvolution->GetCollisionConstraints().SetDetectorSettings(CollisionDetectorSettings);
 
-		FPBDJointSolverSettings JointsSettings = MEvolution->GetJointConstraints().GetSettings();
+		FPBDJointSolverSettings JointsSettings = MEvolution->GetJointCombinedConstraints().LinearConstraints.GetSettings();
 		JointsSettings.MinSolverStiffness = ChaosSolverJointMinSolverStiffness;
 		JointsSettings.MaxSolverStiffness = ChaosSolverJointMaxSolverStiffness;
 		JointsSettings.NumIterationsAtMaxSolverStiffness = ChaosSolverJointNumIterationsAtMaxSolverStiffness;
@@ -2828,9 +2951,9 @@ TRACE_COUNTER_SET(ChaosTraceCounter_##Name, Value)
 		JointsSettings.bUsePositionBasedDrives = bChaosSolverJointUsePositionBasedDrives;
 		JointsSettings.NumShockPropagationIterations = ChaosSolverJointNumShockProagationIterations;
 		JointsSettings.ShockPropagationOverride = ChaosSolverJointShockPropagation;
-		JointsSettings.bUseLinearSolver = bChaosSolverJointUseLinearSolver;
 		JointsSettings.bSortEnabled = false;
-		MEvolution->GetJointConstraints().SetSettings(JointsSettings);
+		MEvolution->GetJointCombinedConstraints().LinearConstraints.SetSettings(JointsSettings);
+		MEvolution->GetJointCombinedConstraints().NonLinearConstraints.SetSettings(JointsSettings);
 
 		// Apply CVAR overrides if set
 		{

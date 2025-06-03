@@ -193,8 +193,13 @@ protected:
 	TSharedRef<SWidget> MakeNumericProxyWidget(TSharedRef<IPropertyHandle>& StructPropertyHandle, TSharedRef< TProxyProperty<ProxyType, NumericType> >& ProxyValue, const FText& Label, bool bRotationInDegrees = false, const FLinearColor& LabelColor = FCoreStyle::Get().GetColor("DefaultForeground"));
 
 	template <typename ProxyType, typename NumericType>
+	UE_DEPRECATED(5.6, "OnGetValueToolTip is deprecated and no longer called. Please use the Label in MakeNumericProxyWidget to customize the display name portion of the ToolTip.")
 	FText OnGetValueToolTip(TWeakPtr<IPropertyHandle> WeakHandlePtr, TSharedRef<TProxyProperty<ProxyType, NumericType>> ProxyValue, FText Label) const;
+
+	TOptional<FTextFormat> OnGetValueToolTipTextFormat(FText Label) const;
+
 private:
+
 	/**
 	 * Gets the value as a float for the provided property handle
 	 *
@@ -270,6 +275,7 @@ public:
 		, CachedScaleX(MakeShareable( new TProxyProperty<UE::Math::TVector<T>, T>(CachedScale, CachedScale->Get().X)))
 		, CachedScaleY(MakeShareable( new TProxyProperty<UE::Math::TVector<T>, T>(CachedScale, CachedScale->Get().Y)))
 		, CachedScaleZ(MakeShareable( new TProxyProperty<UE::Math::TVector<T>, T>(CachedScale, CachedScale->Get().Z)))
+		, bUseLeftUpForwardAxisDisplayCoordinateSystem( false )
 	{
 	}
 
@@ -288,6 +294,7 @@ protected:
 	/** FMathStructProxyCustomization interface */
 	virtual bool CacheValues(TWeakPtr<IPropertyHandle> PropertyHandlePtr) const override;
 	virtual bool FlushValues(TWeakPtr<IPropertyHandle> PropertyHandlePtr) const override;
+	virtual FIntVector4 GetSwizzle() const;
 
 	void OnCopy(FTransformField::Type Type, TWeakPtr<IPropertyHandle> PropertyHandlePtr);
 	void OnPaste(FTransformField::Type Type, TWeakPtr<IPropertyHandle> PropertyHandlePtr);
@@ -323,6 +330,9 @@ protected:
 	mutable TSharedRef< TProxyProperty<UE::Math::TVector<T>, T> > CachedScaleX;
 	mutable TSharedRef< TProxyProperty<UE::Math::TVector<T>, T> > CachedScaleY;
 	mutable TSharedRef< TProxyProperty<UE::Math::TVector<T>, T> > CachedScaleZ;
+
+	/** Whether or not this customization is using the LeftUpForward axis display coordinate system */
+	bool bUseLeftUpForwardAxisDisplayCoordinateSystem;
 };
 
 /** 
@@ -338,6 +348,7 @@ protected:
 	/** FMathStructProxyCustomization interface */
 	virtual bool CacheValues(TWeakPtr<IPropertyHandle> PropertyHandlePtr) const override;
 	virtual bool FlushValues(TWeakPtr<IPropertyHandle> PropertyHandlePtr) const override;
+	virtual FIntVector4 GetSwizzle() const override;
 };
 
 /**

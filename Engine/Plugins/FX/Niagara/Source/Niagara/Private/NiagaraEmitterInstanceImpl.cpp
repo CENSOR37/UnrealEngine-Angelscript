@@ -21,7 +21,7 @@ DECLARE_DWORD_COUNTER_STAT(TEXT("Num Custom Events"), STAT_NiagaraNumCustomEvent
 //DECLARE_CYCLE_STAT(TEXT("Tick"), STAT_NiagaraTick, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("Emitter Simulate [CNC]"), STAT_NiagaraSimulate, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("Emitter Spawn [CNC]"), STAT_NiagaraSpawn, STATGROUP_Niagara);
-DECLARE_CYCLE_STAT(TEXT("Emitter Post Tick [CNC]"), STAT_NiagaraEmitterPostTick, STATGROUP_Niagara);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("Emitter Post Tick [CNC]"), STAT_NiagaraEmitterPostTick, STATGROUP_Niagara, EStatFlags::Verbose);
 DECLARE_CYCLE_STAT(TEXT("Emitter Event Handling [CNC]"), STAT_NiagaraEventHandle, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("Emitter Event CopyBuffer [CNC]"), STAT_NiagaraEvent_CopyBuffer, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("Emitter Error Check [CNC]"), STAT_NiagaraEmitterErrorCheck, STATGROUP_Niagara);
@@ -1314,7 +1314,7 @@ void FNiagaraEmitterInstanceImpl::Tick(float DeltaSeconds)
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	if (uint32(AllocationSize) > MaxInstanceCount)
 	{
-		GEngine->AddOnScreenDebugMessage(uint64(uintptr_t(this)), 5.f, FColor::Yellow, FString::Printf(TEXT("%s has exceeded the maximum instance count (%u), requested (%d)"), *VersionedEmitter.Emitter->GetFullName(), MaxInstanceCount, AllocationSize));
+		GEngine->AddOnScreenDebugMessage(uint64(uintptr_t(this)), 5.f, FColor::Yellow, FString::Printf(TEXT("%s has exceeded the maximum particle count (%u), requested (%d)"), *VersionedEmitter.Emitter->GetFullName(), MaxInstanceCount, AllocationSize));
 	}
 #endif
 	AllocationSize = (int32)FMath::Min((uint32)AllocationSize, MaxInstanceCount);
@@ -1626,9 +1626,7 @@ void FNiagaraEmitterInstanceImpl::Tick(float DeltaSeconds)
 	uint32 TotalActualEventSpawns = 0;
 
 	Data.NumSpawnedIDs = 0;
-#if VECTORVM_SUPPORTS_LEGACY
-	Data.GetSpawnedIDsTable().SetNum(0, EAllowShrinking::No);
-#endif
+
 	int32 SpawnCountRemaining = AllocationSize - OrigNumParticles;
 
 	//Init new particles with the spawn script.

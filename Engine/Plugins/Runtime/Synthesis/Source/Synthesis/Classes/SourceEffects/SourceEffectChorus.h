@@ -8,8 +8,10 @@
 
 #include "SourceEffectChorus.generated.h"
 
+#define UE_API SYNTHESIS_API
+
 USTRUCT(BlueprintType)
-struct SYNTHESIS_API FSourceEffectChorusBaseSettings
+struct FSourceEffectChorusBaseSettings
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -39,7 +41,7 @@ struct SYNTHESIS_API FSourceEffectChorusBaseSettings
 };
 
 USTRUCT(BlueprintType)
-struct SYNTHESIS_API FSourceEffectChorusSettings
+struct FSourceEffectChorusSettings
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -62,27 +64,27 @@ struct SYNTHESIS_API FSourceEffectChorusSettings
 	float Spread = 0.0f;
 
 	// The depth of the chorus effect
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Preset", meta = (DisplayName = "Depth", AudioParamClass = "SoundModulationParameter", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Chorus, meta = (DisplayName = "Depth", AudioParamClass = "SoundModulationParameter", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	FSoundModulationDestinationSettings DepthModulation;
 
 	// The frequency of the chorus effect
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Preset", meta = (DisplayName = "Frequency", AudioParam = "LowRateFrequency", AudioParamClass = "SoundModulationParameterFrequency", UIMin = "0.0", UIMax = "5.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Chorus, meta = (DisplayName = "Frequency (hz)", AudioParam = "LowRateFrequency", AudioParamClass = "SoundModulationParameterFrequency", UIMin = "0.0", UIMax = "5.0"))
 	FSoundModulationDestinationSettings FrequencyModulation;
 
 	// The feedback of the chorus effect
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Preset", meta = (DisplayName = "Feedback", AudioParamClass = "SoundModulationParameter", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Chorus, meta = (DisplayName = "Feedback", AudioParamClass = "SoundModulationParameter", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	FSoundModulationDestinationSettings FeedbackModulation;
 
 	// The wet level of the chorus effect
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Preset", meta = (DisplayName = "Wet Level", AudioParamClass = "SoundModulationParameterVolume", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Chorus, meta = (DisplayName = "Wet Level", AudioParamClass = "SoundModulationParameterVolume", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	FSoundModulationDestinationSettings WetModulation;
 
 	// The dry level of the chorus effect
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Preset", meta = (DisplayName = "Dry Level", AudioParamClass = "SoundModulationParameterVolume", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Chorus, meta = (DisplayName = "Dry Level", AudioParamClass = "SoundModulationParameterVolume", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	FSoundModulationDestinationSettings DryModulation;
 
 	// The spread of the effect (larger means greater difference between left and right delay lines)
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SourceEffect|Preset", meta = (DisplayName = "Spread", AudioParamClass = "SoundModulationParameter", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Chorus, meta = (DisplayName = "Spread", AudioParamClass = "SoundModulationParameter", ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	FSoundModulationDestinationSettings SpreadModulation;
 
 	FSourceEffectChorusSettings()
@@ -96,31 +98,31 @@ struct SYNTHESIS_API FSourceEffectChorusSettings
 	}
 };
 
-class SYNTHESIS_API FSourceEffectChorus : public FSoundEffectSource
+class FSourceEffectChorus : public FSoundEffectSource
 {
 public:
 	// Called on an audio effect at initialization on main thread before audio processing begins.
-	virtual void Init(const FSoundEffectSourceInitData& InitData) override;
+	UE_API virtual void Init(const FSoundEffectSourceInitData& InitData) override;
 	
 	// Called when an audio effect preset is changed
-	virtual void OnPresetChanged() override;
+	UE_API virtual void OnPresetChanged() override;
 
 	// Process the input block of audio. Called on audio thread.
-	virtual void ProcessAudio(const FSoundEffectSourceInputData& InData, float* OutAudioBufferData) override;
+	UE_API virtual void ProcessAudio(const FSoundEffectSourceInputData& InData, float* OutAudioBufferData) override;
 
-	void SetDepthModulator(const USoundModulatorBase* InModulator);
-	void SetFeedbackModulator(const USoundModulatorBase* InModulator);
-	void SetFrequencyModulator(const USoundModulatorBase* InModulator);
-	void SetWetModulator(const USoundModulatorBase* InModulator);
-	void SetDryModulator(const USoundModulatorBase* InModulator);
-	void SetSpreadModulator(const USoundModulatorBase* InModulator);
+	UE_API void SetDepthModulator(const USoundModulatorBase* InModulator);
+	UE_API void SetFeedbackModulator(const USoundModulatorBase* InModulator);
+	UE_API void SetFrequencyModulator(const USoundModulatorBase* InModulator);
+	UE_API void SetWetModulator(const USoundModulatorBase* InModulator);
+	UE_API void SetDryModulator(const USoundModulatorBase* InModulator);
+	UE_API void SetSpreadModulator(const USoundModulatorBase* InModulator);
 
-	void SetDepthModulators(const TSet<USoundModulatorBase*>& InModulators);
-	void SetFeedbackModulators(const TSet<USoundModulatorBase*>& InModulators);
-	void SetSpreadModulators(const TSet<USoundModulatorBase*>& InModulators);
-	void SetDryModulators(const TSet<USoundModulatorBase*>& InModulators);
-	void SetWetModulators(const TSet<USoundModulatorBase*>& InModulators);
-	void SetFrequencyModulators(const TSet<USoundModulatorBase*>& InModulators);
+	UE_API void SetDepthModulators(const TSet<USoundModulatorBase*>& InModulators);
+	UE_API void SetFeedbackModulators(const TSet<USoundModulatorBase*>& InModulators);
+	UE_API void SetSpreadModulators(const TSet<USoundModulatorBase*>& InModulators);
+	UE_API void SetDryModulators(const TSet<USoundModulatorBase*>& InModulators);
+	UE_API void SetWetModulators(const TSet<USoundModulatorBase*>& InModulators);
+	UE_API void SetFrequencyModulators(const TSet<USoundModulatorBase*>& InModulators);
 
 protected:
 	Audio::FChorus Chorus;
@@ -135,8 +137,8 @@ protected:
 	Audio::FModulationDestination SpreadMod;
 };
 
-UCLASS(ClassGroup = AudioSourceEffect, meta = (BlueprintSpawnableComponent))
-class SYNTHESIS_API USourceEffectChorusPreset : public USoundEffectSourcePreset
+UCLASS(MinimalAPI, ClassGroup = AudioSourceEffect, meta = (BlueprintSpawnableComponent))
+class USourceEffectChorusPreset : public USoundEffectSourcePreset
 {
 	GENERATED_BODY()
 
@@ -145,69 +147,71 @@ public:
 
 	virtual FColor GetPresetColor() const override { return FColor(102.0f, 85.0f, 121.0f); }
 
-	virtual void OnInit() override;
+	UE_API virtual void OnInit() override;
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetDepth(float Depth);
+	UE_API void SetDepth(float Depth);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetDepthModulator(const USoundModulatorBase* Modulator);
+	UE_API void SetDepthModulator(const USoundModulatorBase* Modulator);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetDepthModulators(const TSet<USoundModulatorBase*>& Modulators);
+	UE_API void SetDepthModulators(const TSet<USoundModulatorBase*>& Modulators);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetFeedback(float Feedback);
+	UE_API void SetFeedback(float Feedback);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetFeedbackModulator(const USoundModulatorBase* Modulator);
+	UE_API void SetFeedbackModulator(const USoundModulatorBase* Modulator);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetFeedbackModulators(const TSet<USoundModulatorBase*>& Modulators);
+	UE_API void SetFeedbackModulators(const TSet<USoundModulatorBase*>& Modulators);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetFrequency(float Frequency);
+	UE_API void SetFrequency(float Frequency);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetFrequencyModulator(const USoundModulatorBase* Modulator);
+	UE_API void SetFrequencyModulator(const USoundModulatorBase* Modulator);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetFrequencyModulators(const TSet<USoundModulatorBase*>& Modulators);
+	UE_API void SetFrequencyModulators(const TSet<USoundModulatorBase*>& Modulators);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetWet(float WetAmount);
+	UE_API void SetWet(float WetAmount);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetWetModulator(const USoundModulatorBase* Modulator);
+	UE_API void SetWetModulator(const USoundModulatorBase* Modulator);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetWetModulators(const TSet<USoundModulatorBase*>& Modulators);
+	UE_API void SetWetModulators(const TSet<USoundModulatorBase*>& Modulators);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetDry(float DryAmount);
+	UE_API void SetDry(float DryAmount);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetDryModulator(const USoundModulatorBase* Modulator);
+	UE_API void SetDryModulator(const USoundModulatorBase* Modulator);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetDryModulators(const TSet<USoundModulatorBase*>& Modulators);
+	UE_API void SetDryModulators(const TSet<USoundModulatorBase*>& Modulators);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetSpread(float Spread);
+	UE_API void SetSpread(float Spread);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetSpreadModulator(const USoundModulatorBase* Modulator);
+	UE_API void SetSpreadModulator(const USoundModulatorBase* Modulator);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetSpreadModulators(const TSet<USoundModulatorBase*>& Modulators);
+	UE_API void SetSpreadModulators(const TSet<USoundModulatorBase*>& Modulators);
 
 	// Sets just base (i.e. carrier) setting values without modifying modulation source references
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetSettings(const FSourceEffectChorusBaseSettings& Settings);
+	UE_API void SetSettings(const FSourceEffectChorusBaseSettings& Settings);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|Chorus")
-	void SetModulationSettings(const FSourceEffectChorusSettings& ModulationSettings);
+	UE_API void SetModulationSettings(const FSourceEffectChorusSettings& ModulationSettings);
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "SourceEffect|Preset")
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = SourceEffectPreset, meta = (ShowOnlyInnerProperties))
 	FSourceEffectChorusSettings Settings;
 };
+
+#undef UE_API

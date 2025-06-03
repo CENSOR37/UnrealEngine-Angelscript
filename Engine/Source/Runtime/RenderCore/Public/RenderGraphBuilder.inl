@@ -43,7 +43,6 @@ inline FRDGTextureRef FRDGBuilder::CreateTexture(
 	const TCHAR* Name,
 	ERDGTextureFlags Flags)
 {
-	// RDG no longer supports the legacy transient resource API.
 	FRDGTextureDesc OverrideDesc = Desc;
 
 #if !UE_BUILD_SHIPPING
@@ -68,10 +67,14 @@ inline FRDGBufferRef FRDGBuilder::CreateBuffer(
 	const TCHAR* Name,
 	ERDGBufferFlags Flags)
 {
-	// RDG no longer supports the legacy transient resource API.
 	FRDGBufferDesc OverrideDesc = Desc;
 
-	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateCreateBuffer(Desc, Name, Flags));
+	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateCreateBuffer(OverrideDesc, Name, Flags));
+
+	// Clamp the buffer size to that which is permissible, otherwise it's a guaranteed crash.
+	OverrideDesc.BytesPerElement = FMath::Max<uint32>(1u, OverrideDesc.BytesPerElement);
+	OverrideDesc.NumElements = FMath::Max<uint32>(1u, OverrideDesc.NumElements);
+
 	FRDGBufferRef Buffer = Buffers.Allocate(Allocators.Root, Name, OverrideDesc, Flags);
 	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateCreateBuffer(Buffer));
 	IF_RDG_ENABLE_TRACE(Trace.AddResource(Buffer));
@@ -81,14 +84,15 @@ inline FRDGBufferRef FRDGBuilder::CreateBuffer(
 inline FRDGBufferRef FRDGBuilder::CreateBuffer(
 	const FRDGBufferDesc& Desc,
 	const TCHAR* Name,
-	FRDGBufferNumElementsCallback&& NumElementsCallback,
+	FRDGBufferNumElementsCallback&& InNumElementsCallback,
 	ERDGBufferFlags Flags)
 {
 	// RDG no longer supports the legacy transient resource API.
 	FRDGBufferDesc OverrideDesc = Desc;
 
 	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateCreateBuffer(Desc, Name, Flags));
-	FRDGBufferRef Buffer = Buffers.Allocate(Allocators.Root, Name, OverrideDesc, Flags, MoveTemp(NumElementsCallback));
+	FRDGBufferNumElementsCallback* NumElementsCallback = InNumElementsCallback ? Allocators.Root.AllocNoDestruct<FRDGBufferNumElementsCallback>(MoveTemp(InNumElementsCallback)) : nullptr;
+	FRDGBufferRef Buffer = Buffers.Allocate(Allocators.Root, Name, OverrideDesc, Flags, NumElementsCallback);
 	NumElementsCallbackBuffers.Emplace(Buffer);
 	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateCreateBuffer(Buffer));
 	IF_RDG_ENABLE_TRACE(Trace.AddResource(Buffer));
@@ -363,6 +367,11 @@ inline void FRDGBuilder::SetPassWorkload(FRDGPass* Pass, uint32 Workload)
 	Pass->Workload = Workload;
 }
 
+inline void FRDGBuilder::SkipInitialAsyncComputeFence()
+{
+	bInitialAsyncComputeFence = false;
+}
+
 inline void FRDGBuilder::QueueBufferUpload(FRDGBufferRef Buffer, const void* InitialData, uint64 InitialDataSize, ERDGInitialDataFlags InitialDataFlags)
 {
 	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateUploadBuffer(Buffer, InitialData, InitialDataSize));
@@ -590,7 +599,7 @@ UE::Tasks::FTask FRDGBuilder::AddSetupTask(
 
 	auto OuterLambda = [TaskLambda = MoveTemp(TaskLambda)]() mutable
 	{
-		FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+		FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 		TaskLambda();
 	};
 
@@ -602,11 +611,11 @@ UE::Tasks::FTask FRDGBuilder::AddSetupTask(
 	}
 	else if (Pipe)
 	{
-		Task = Pipe->Launch(TEXT("FRDGBuilder::AddSetupTask"), MoveTemp(OuterLambda), Forward<PrerequisitesCollectionType&&>(Prerequisites), Priority, ExtendedTaskPriority);
+		Task = Pipe->Launch(TEXT("FRDGBuilder::AddSetupTask"), MoveTemp(OuterLambda), Forward<PrerequisitesCollectionType&&>(Prerequisites), ParallelSetup.GetTaskPriority(Priority), ExtendedTaskPriority);
 	}
 	else
 	{
-		Task = UE::Tasks::Launch(TEXT("FRDGBuilder::AddSetupTask"), MoveTemp(OuterLambda), Forward<PrerequisitesCollectionType&&>(Prerequisites), Priority, ExtendedTaskPriority);
+		Task = UE::Tasks::Launch(TEXT("FRDGBuilder::AddSetupTask"), MoveTemp(OuterLambda), Forward<PrerequisitesCollectionType&&>(Prerequisites), ParallelSetup.GetTaskPriority(Priority), ExtendedTaskPriority);
 	}
 
 	if (Task.IsValid())
@@ -681,7 +690,7 @@ UE::Tasks::FTask FRDGBuilder::AddCommandListSetupTask(
 
 	auto OuterLambda = [this, TaskLambda = MoveTemp(TaskLambda), RHICmdListTask, bAllocateCommandListForTask]() mutable
 	{
-		FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+		FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 
 		if (bAllocateCommandListForTask)
 		{
@@ -704,11 +713,11 @@ UE::Tasks::FTask FRDGBuilder::AddCommandListSetupTask(
 	}
 	else if (Pipe)
 	{
-		Task = Pipe->Launch(TEXT("FRDGBuilder::AddCommandListSetupTask"), MoveTemp(OuterLambda), Forward<PrerequisitesCollectionType&&>(Prerequisites), Priority, ExtendedTaskPriority);
+		Task = Pipe->Launch(TEXT("FRDGBuilder::AddCommandListSetupTask"), MoveTemp(OuterLambda), Forward<PrerequisitesCollectionType&&>(Prerequisites), ParallelSetup.GetTaskPriority(Priority), ExtendedTaskPriority);
 	}
 	else
 	{
-		Task = UE::Tasks::Launch(TEXT("FRDGBuilder::AddCommandListSetupTask"), MoveTemp(OuterLambda), Forward<PrerequisitesCollectionType&&>(Prerequisites), Priority, ExtendedTaskPriority);
+		Task = UE::Tasks::Launch(TEXT("FRDGBuilder::AddCommandListSetupTask"), MoveTemp(OuterLambda), Forward<PrerequisitesCollectionType&&>(Prerequisites), ParallelSetup.GetTaskPriority(Priority), ExtendedTaskPriority);
 	}
 
 	if (Task.IsValid())
@@ -741,14 +750,4 @@ inline void FRDGBuilder::SetBufferAccessFinal(FRDGBufferRef Buffer, ERHIAccess A
 {
 	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateSetAccessFinal(Buffer, AccessFinal));
 	Buffer->EpilogueAccess = AccessFinal;
-}
-
-inline void FRDGBuilder::RemoveUnusedTextureWarning(FRDGTextureRef Texture)
-{
-	IF_RDG_ENABLE_DEBUG(UserValidation.RemoveUnusedWarning(Texture));
-}
-
-inline void FRDGBuilder::RemoveUnusedBufferWarning(FRDGBufferRef Buffer)
-{
-	IF_RDG_ENABLE_DEBUG(UserValidation.RemoveUnusedWarning(Buffer));
 }

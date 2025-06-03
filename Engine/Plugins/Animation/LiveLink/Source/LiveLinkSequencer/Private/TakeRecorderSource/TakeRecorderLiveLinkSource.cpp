@@ -13,7 +13,7 @@ UTakeRecorderLiveLinkSource::UTakeRecorderLiveLinkSource(const FObjectInitialize
 	, bReduceKeys(false)
 	, SubjectName(NAME_None)
 	, bSaveSubjectSettings(true)
-	, bUseSourceTimecode(true)
+	, bUseSourceTimecode(false)
 	, bDiscardSamplesBeforeStart(true)
 {
 	TrackTint = FColor(74, 108, 164);
@@ -71,6 +71,11 @@ TArray<UTakeRecorderSource*> UTakeRecorderLiveLinkSource::PostRecording(class UL
 FText UTakeRecorderLiveLinkSource::GetDisplayTextImpl() const
 {
 	return FText::FromName(SubjectName);
+}
+
+FText UTakeRecorderLiveLinkSource::GetAddSourceDisplayTextImpl() const
+{
+    return NSLOCTEXT("UTakeRecorderLiveLinkSource", "TakeRecorderDisplayName", "Live Link");
 }
 
 void UTakeRecorderLiveLinkSource::AddContentsToFolder(UMovieSceneFolder* InFolder)

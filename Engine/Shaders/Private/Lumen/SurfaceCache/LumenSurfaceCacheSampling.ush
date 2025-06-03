@@ -15,8 +15,11 @@ Texture2D NormalAtlas;
 Texture2D EmissiveAtlas;
 Texture2D DepthAtlas;
 
+float OneOverCachedLightingPreExposure;
+
 #if ENABLE_VISUALIZE_MODE == 1
 #include "../LumenCardTileShadowDownsampleFactor.ush"
+#include "../../Visualization.ush"
 
 	#define VISUALIZE_MODE_DISABLE 0
 	#define VISUALIZE_MODE_OVERVIEW 1
@@ -40,8 +43,12 @@ Texture2D DepthAtlas;
 	#define VISUALIZE_MODE_LAST_USED_PAGE 19
 	#define VISUALIZE_MODE_LAST_USED_PAGE_HIGH_RES 20
 	#define VISUALIZE_MODE_TILE_SHADOW_DOWNSAMPLE_FACTOR 21
+	#define VISUALIZE_MODE_CARD_SHARING_ID 22
+	#define VISUALIZE_MODE_SCREENPROBEGATHER_FAST_UPDATE_MODE_AMOUNT 23
+	#define VISUALIZE_MODE_SCREENPROBEGATHER_NUM_FRAMES_ACCUMULATED 24
 
 	uint VisualizeMode;
+	Buffer<uint> MeshCardsIndexToCardSharingIdBuffer;
 #endif
 
 uint SurfaceCacheUpdateFrameIndex;
@@ -300,9 +307,9 @@ void SampleLumenCard(
 							TexelWeights /= TexelWeightSum;
 
 							float Opacity = SampleSurfaceCacheAtlas(OpacityAtlas, CardSample.PhysicalAtlasUV, TexelWeights).x;
-							float3 DirectLighting = SampleSurfaceCacheAtlas(DirectLightingAtlas, CardSample.PhysicalAtlasUV, TexelWeights);
-							float3 IndirectLighting = SampleSurfaceCacheAtlas(IndirectLightingAtlas, CardSample.IndirectLightingPhysicalAtlasUV, TexelWeights);
-							float3 FinalLighting = SampleSurfaceCacheAtlas(FinalLightingAtlas, CardSample.PhysicalAtlasUV, TexelWeights);
+							float3 DirectLighting = SampleSurfaceCacheAtlas(DirectLightingAtlas, CardSample.PhysicalAtlasUV, TexelWeights) * OneOverCachedLightingPreExposure;
+							float3 IndirectLighting = SampleSurfaceCacheAtlas(IndirectLightingAtlas, CardSample.IndirectLightingPhysicalAtlasUV, TexelWeights) * OneOverCachedLightingPreExposure;
+							float3 FinalLighting = SampleSurfaceCacheAtlas(FinalLightingAtlas, CardSample.PhysicalAtlasUV, TexelWeights) * OneOverCachedLightingPreExposure;
 
 							// Debug visualization
 							#if ENABLE_VISUALIZE_MODE == 1
@@ -315,7 +322,7 @@ void SampleLumenCard(
 								{
 									FinalLighting = IndirectLighting;
 								}
-								else if (VisualizeMode == VISUALIZE_MODE_ALBEDO)
+								else if (VisualizeMode == VISUALIZE_MODE_ALBEDO || VisualizeMode == VISUALIZE_MODE_CARD_SHARING_ID)
 								{
 									float3 Albedo = DecodeSurfaceCacheAlbedo(SampleSurfaceCacheAtlas(AlbedoAtlas, CardSample.PhysicalAtlasUV, TexelWeights));
 									FinalLighting = Albedo * View.OneOverPreExposure;
@@ -328,7 +335,7 @@ void SampleLumenCard(
 								}
 								else if (VisualizeMode == VISUALIZE_MODE_EMISSIVE)
 								{
-									float3 Emissive = SampleSurfaceCacheAtlas(EmissiveAtlas, CardSample.PhysicalAtlasUV, TexelWeights);
+									float3 Emissive = SampleSurfaceCacheAtlas(EmissiveAtlas, CardSample.PhysicalAtlasUV, TexelWeights) * OneOverCachedLightingPreExposure;
 									FinalLighting = Emissive;
 								}
 								else if (VisualizeMode == VISUALIZE_MODE_OPACITY)
@@ -515,6 +522,30 @@ void SampleLumenMeshCards(
 
 		CardSampleAccumulator.bHeightfield = CardSampleAccumulator.bHeightfield || MeshCardsData.bHeightfield;
 		CardSampleAccumulator.bValidMeshCardsIndex = true;
+
+	// Debug visualization
+	#if ENABLE_VISUALIZE_MODE == 1
+		if (VisualizeMode == VISUALIZE_MODE_CARD_SHARING_ID)
+		{
+			if (CardSampleAccumulator.SampleWeightSum <= 0.0f)
+			{
+				CardSampleAccumulator.SampleWeightSum = 1.0f;
+			}
+
+			uint CardSharingId = MeshCardsIndexToCardSharingIdBuffer[MeshCardsIndex];
+			float3 DebugColor;
+			if (CardSharingId == 0xffffffff)
+			{
+				DebugColor = 0.0f;
+			}
+			else
+			{
+				DebugColor = IntToColor(CardSharingId) * View.OneOverPreExposure * CardSampleAccumulator.SampleWeightSum;
+			}
+
+			CardSampleAccumulator.FinalLightingSum = lerp(CardSampleAccumulator.FinalLightingSum, DebugColor, 0.9f);
+		}
+	#endif
 	}
 }
 

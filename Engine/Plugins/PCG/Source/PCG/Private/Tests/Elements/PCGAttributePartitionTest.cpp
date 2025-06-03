@@ -44,15 +44,15 @@ namespace PCGAttributePartitionTest
 			OverrideTaggedData.Pin = GET_MEMBER_NAME_CHECKED(UPCGMetadataPartitionSettings, PartitionAttributeNames);
 		}
 
-		UPCGPointData* InputPointData = NewObject<UPCGPointData>();
-		TArray<FPCGPoint>& Points = InputPointData->GetMutablePoints();
-		Points.Reserve(20);
-		for (int32 i = 0; i < 20; ++i)
+		UPCGBasePointData* InputPointData = PCGTestsCommon::CreateEmptyBasePointData();
+		InputPointData->SetNumPoints(20);
+		TPCGValueRange<FTransform> TransformRange = InputPointData->GetTransformValueRange();
+
+		for (int32 i = 0; i < InputPointData->GetNumPoints(); ++i)
 		{
-			FPCGPoint& Point = Points.Emplace_GetRef();
 			// Also add a very small number on Y, to verify that approximation errors are not giving different partitions.
 			const double Jitter = i >= 10 ? UE_DOUBLE_SMALL_NUMBER : 0.0;
-			Point.Transform.SetLocation(FVector(i % 10, i % 5 + Jitter, 0.0));
+			TransformRange[i].SetLocation(FVector(i % 10, i % 5 + Jitter, 0.0));
 		}
 
 		FPCGTaggedData& InputTaggedData = TestData.InputData.TaggedData.Emplace_GetRef();
@@ -71,15 +71,13 @@ namespace PCGAttributePartitionTest
 
 		for (int32 i = 0; i < Context->OutputData.TaggedData.Num(); ++i)
 		{
-			const UPCGPointData* OutputPointData = Cast<const UPCGPointData>(Context->OutputData.TaggedData[i].Data);
+			const UPCGBasePointData* OutputPointData = Cast<const UPCGBasePointData>(Context->OutputData.TaggedData[i].Data);
 			if (!TestClass.TestNotNull(*FString::Printf(TEXT("Output %d is a point data"), i), OutputPointData))
 			{
 				return false;
 			}
 
-			const TArray<FPCGPoint>& OutputPoints = OutputPointData->GetPoints();
-
-			if (!TestClass.TestEqual(*FString::Printf(TEXT("Output %d has 2 points"), i), OutputPoints.Num(), 2))
+			if (!TestClass.TestEqual(*FString::Printf(TEXT("Output %d has 2 points"), i), OutputPointData->GetNumPoints(), 2))
 			{
 				return false;
 			}
@@ -87,16 +85,19 @@ namespace PCGAttributePartitionTest
 			FVector TempValue;
 			bool bFirstPoint = true;
 			bool bAllEquals = true;
-			for (const FPCGPoint& Point : OutputPoints)
+			
+			const TConstPCGValueRange<FTransform> OutTransformRange = OutputPointData->GetConstTransformValueRange();
+			
+			for (const FTransform& Transform : OutTransformRange)
 			{
 				if (bFirstPoint)
 				{
-					TempValue = Point.Transform.GetLocation();
+					TempValue = Transform.GetLocation();
 					bFirstPoint = false;
 				}
 				else
 				{
-					bAllEquals &= TempValue.Equals(Point.Transform.GetLocation());
+					bAllEquals &= TempValue.Equals(Transform.GetLocation());
 				}
 			}
 
@@ -126,13 +127,13 @@ namespace PCGAttributePartitionTest
 		Settings->bDoNotPartition = bNoPartition;
 		Settings->PartitionIndexAttributeName = PartitionIndexAttributeName;
 
-		UPCGPointData* InputPointData = NewObject<UPCGPointData>();
-		TArray<FPCGPoint>& Points = InputPointData->GetMutablePoints();
-		Points.Reserve(100);
-		for (int32 i = 0; i < 100; ++i)
+		UPCGBasePointData* InputPointData = PCGTestsCommon::CreateEmptyBasePointData();
+		InputPointData->SetNumPoints(100);
+
+		TPCGValueRange<float> DensityRange = InputPointData->GetDensityValueRange();
+		for (int32 i = 0; i < InputPointData->GetNumPoints(); ++i)
 		{
-			FPCGPoint& Point = Points.Emplace_GetRef();
-			Point.Density = i % 10;
+			DensityRange[i] = i % 10;
 		}
 
 		const int32 ExpectedPointsPerData = bNoPartition ? 100 : 10;
@@ -154,15 +155,13 @@ namespace PCGAttributePartitionTest
 
 		for (int32 i = 0; i < Context->OutputData.TaggedData.Num(); ++i)
 		{
-			const UPCGPointData* OutputPointData = Cast<const UPCGPointData>(Context->OutputData.TaggedData[i].Data);
+			const UPCGBasePointData* OutputPointData = Cast<const UPCGBasePointData>(Context->OutputData.TaggedData[i].Data);
 			if (!TestClass.TestNotNull(*FString::Printf(TEXT("Output %d is a point data"), i), OutputPointData))
 			{
 				return false;
 			}
 
-			const TArray<FPCGPoint>& OutputPoints = OutputPointData->GetPoints();
-
-			if (!TestClass.TestEqual(*FString::Printf(TEXT("Output %d has the right number of points"), i), OutputPoints.Num(), ExpectedPointsPerData))
+			if (!TestClass.TestEqual(*FString::Printf(TEXT("Output %d has the right number of points"), i), OutputPointData->GetNumPoints(), ExpectedPointsPerData))
 			{
 				return false;
 			}
@@ -179,22 +178,25 @@ namespace PCGAttributePartitionTest
 
 bool FPCGAttributePartition_Points::RunTest(const FString& Parameters)
 {
-	return PCGAttributePartitionTest::PointPartitionTest(*this, /*bWithPartitionIndex=*/ false, /*bNoPartition=*/ false, [this](const UPCGPointData* OutputPointData, int32 OutputIndex) -> bool
+	return PCGAttributePartitionTest::PointPartitionTest(*this, /*bWithPartitionIndex=*/ false, /*bNoPartition=*/ false, [this](const UPCGBasePointData* OutputPointData, int32 OutputIndex) -> bool
 	{
 		check(OutputPointData);
 		float TempValue = -1.0f;
 		bool bFirstPoint = true;
 		bool bAllEquals = true;
-		for (const FPCGPoint& Point : OutputPointData->GetPoints())
+
+		const TConstPCGValueRange<float> DensityRange = OutputPointData->GetConstDensityValueRange();
+
+		for (float Density : DensityRange)
 		{
 			if (bFirstPoint)
 			{
-				TempValue = Point.Density;
+				TempValue = Density;
 				bFirstPoint = false;
 			}
 			else
 			{
-				bAllEquals &= TempValue == Point.Density;
+				bAllEquals &= TempValue == Density;
 			}
 		}
 
@@ -221,26 +223,29 @@ bool FPCGAttributePartition_Order::RunTest(const FString& Parameters)
 	const FName AttributeName = TEXT("Attr");
 	Settings->PartitionAttributeSelectors[0].SetAttributeName(AttributeName);
 
-	UPCGPointData* InputPointData = NewObject<UPCGPointData>();
+	UPCGBasePointData* InputPointData = PCGTestsCommon::CreateEmptyBasePointData();
 	FPCGMetadataAttribute<int>* Attribute = InputPointData->Metadata->CreateAttribute<int>(AttributeName, 0, false, false);
 
 	constexpr int NumPoints = 10;
 
-	TArray<FPCGPoint>& Points = InputPointData->GetMutablePoints();
-	Points.Reserve(NumPoints);
+	InputPointData->SetNumPoints(NumPoints);
+	
+	TPCGValueRange<float> DensityRange = InputPointData->GetDensityValueRange();
+	TPCGValueRange<int64> MetadataEntryRange = InputPointData->GetMetadataEntryValueRange();
+
 	for (int32 i = 0; i < NumPoints; ++i)
 	{
-		FPCGPoint& Point = Points.Emplace_GetRef();
 		// Store the index in the density
-		Point.Density = i;
-		InputPointData->Metadata->InitializeOnSet(Point.MetadataEntry);
-		Attribute->SetValue(Point.MetadataEntry, (2 * i) / NumPoints);
+		DensityRange[i] = i;
+		InputPointData->Metadata->InitializeOnSet(MetadataEntryRange[i]);
+		Attribute->SetValue(MetadataEntryRange[i], (2 * i) / NumPoints);
 	}
 
 	// Reverse the points order
 	for (int32 i = 0; i < NumPoints / 2; ++i)
 	{
-		std::swap(Points[i], Points[NumPoints - i - 1]);
+		std::swap(DensityRange[i], DensityRange[NumPoints - i - 1]);
+		std::swap(MetadataEntryRange[i], MetadataEntryRange[NumPoints - i - 1]);
 	}
 
 	FPCGTaggedData& InputTaggedData = TestData.InputData.TaggedData.Emplace_GetRef();
@@ -256,23 +261,25 @@ bool FPCGAttributePartition_Order::RunTest(const FString& Parameters)
 
 	for (int32 i = 0; i < Context->OutputData.TaggedData.Num(); ++i)
 	{
-		const UPCGPointData* OutputPointData = Cast<const UPCGPointData>(Context->OutputData.TaggedData[i].Data);
+		const UPCGBasePointData* OutputPointData = Cast<const UPCGBasePointData>(Context->OutputData.TaggedData[i].Data);
 		UTEST_NOT_NULL(*FString::Printf(TEXT("Output %d is a point data"), i), OutputPointData);
 		check(OutputPointData);
 
-		const TArray<FPCGPoint>& OutputPoints = OutputPointData->GetPoints();
 		const FPCGMetadataAttribute<int>* OutputAttribute = OutputPointData->Metadata->GetConstTypedAttribute<int>(AttributeName);
 
 		UTEST_NOT_NULL(*FString::Printf(TEXT("Output %d has the expected attribute"), i), OutputAttribute);
 		check(OutputAttribute);
 
-		UTEST_EQUAL(*FString::Printf(TEXT("Output %d has %d points"), i, NumPoints / 2), OutputPoints.Num(), NumPoints / 2);
+		UTEST_EQUAL(*FString::Printf(TEXT("Output %d has %d points"), i, NumPoints / 2), OutputPointData->GetNumPoints(), NumPoints / 2);
 
-		for (int32 j = 0; j < OutputPoints.Num() - 1; ++j)
+		const TConstPCGValueRange<float> OutDensityRange = OutputPointData->GetConstDensityValueRange();
+		const TConstPCGValueRange<int64> OutMetadataEntryRange = OutputPointData->GetConstMetadataEntryValueRange();
+
+		for (int32 j = 0; j < OutputPointData->GetNumPoints() - 1; ++j)
 		{
-			UTEST_TRUE(*FString::Printf(TEXT("Output %d: Point_%d is at the right place"), i, j), OutputPoints[j].Density > OutputPoints[j + 1].Density);
+			UTEST_TRUE(*FString::Printf(TEXT("Output %d: Point_%d is at the right place"), i, j), OutDensityRange[j] > OutDensityRange[j + 1]);
 			// First partition should have the value 1, and second partition should have the value 0
-			UTEST_EQUAL(*FString::Printf(TEXT("Output %d: Point_%d has the right attribute value"), i, j), OutputAttribute->GetValue(OutputPoints[j].MetadataEntry), (i + 1) % 2);
+			UTEST_EQUAL(*FString::Printf(TEXT("Output %d: Point_%d has the right attribute value"), i, j), OutputAttribute->GetValue(OutMetadataEntryRange[j]), (i + 1) % 2);
 		}
 	}
 
@@ -353,7 +360,7 @@ bool FPCGAttributePartition_MultiPartitionOverride::RunTest(const FString& Param
 
 bool FPCGAttributePartition_WithPartitionIndex::RunTest(const FString& Parameters)
 {
-	return PCGAttributePartitionTest::PointPartitionTest(*this, /*bWithPartitionIndex=*/ true, /*bNoPartition=*/ false, [this](const UPCGPointData* OutputPointData, int32 OutputIndex) -> bool
+	return PCGAttributePartitionTest::PointPartitionTest(*this, /*bWithPartitionIndex=*/ true, /*bNoPartition=*/ false, [this](const UPCGBasePointData* OutputPointData, int32 OutputIndex) -> bool
 		{
 			check(OutputPointData && OutputPointData->Metadata);
 			const FPCGMetadataAttribute<int32>* PartitionIndexAttribute = OutputPointData->Metadata->GetConstTypedAttribute<int32>(PCGAttributePartitionTest::PartitionIndexAttributeName);
@@ -363,19 +370,23 @@ bool FPCGAttributePartition_WithPartitionIndex::RunTest(const FString& Parameter
 			float TempValue = -1.0f;
 			bool bFirstPoint = true;
 			bool bAllEquals = true;
-			for (const FPCGPoint& Point : OutputPointData->GetPoints())
+
+			const TConstPCGValueRange<float> DensityRange = OutputPointData->GetConstDensityValueRange();
+			const TConstPCGValueRange<int64> MetadataEntryRange = OutputPointData->GetConstMetadataEntryValueRange();
+
+			for (int32 Index = 0; Index < OutputPointData->GetNumPoints(); ++Index)
 			{
 				if (bFirstPoint)
 				{
-					TempValue = Point.Density;
+					TempValue = DensityRange[Index];
 					bFirstPoint = false;
 				}
 				else
 				{
-					bAllEquals &= TempValue == Point.Density;
+					bAllEquals &= TempValue == DensityRange[Index];
 				}
 
-				UTEST_EQUAL("Partition index value is equal to output index", PartitionIndexAttribute->GetValueFromItemKey(Point.MetadataEntry), OutputIndex);
+				UTEST_EQUAL("Partition index value is equal to output index", PartitionIndexAttribute->GetValueFromItemKey(MetadataEntryRange[Index]), OutputIndex);
 			}
 
 			return TestTrue(*FString::Printf(TEXT("Output points for output %d have all the same density"), OutputIndex), bAllEquals);
@@ -384,17 +395,20 @@ bool FPCGAttributePartition_WithPartitionIndex::RunTest(const FString& Parameter
 
 bool FPCGAttributePartition_NoPartitionWithPartitionIndex::RunTest(const FString& Parameters)
 {
-	return PCGAttributePartitionTest::PointPartitionTest(*this, /*bWithPartitionIndex=*/ true, /*bNoPartition=*/ true, [this](const UPCGPointData* OutputPointData, int32 OutputIndex) -> bool
+	return PCGAttributePartitionTest::PointPartitionTest(*this, /*bWithPartitionIndex=*/ true, /*bNoPartition=*/ true, [this](const UPCGBasePointData* OutputPointData, int32 OutputIndex) -> bool
 		{
 			check(OutputPointData && OutputPointData->Metadata);
 			const FPCGMetadataAttribute<int32>* PartitionIndexAttribute = OutputPointData->Metadata->GetConstTypedAttribute<int32>(PCGAttributePartitionTest::PartitionIndexAttributeName);
 
 			UTEST_NOT_NULL("Partition Index attribute exists", PartitionIndexAttribute);
 
-			for (const FPCGPoint& Point : OutputPointData->GetPoints())
+			const TConstPCGValueRange<float> DensityRange = OutputPointData->GetConstDensityValueRange();
+			const TConstPCGValueRange<int64> MetadataEntryRange = OutputPointData->GetConstMetadataEntryValueRange();
+
+			for (int32 Index = 0; Index < OutputPointData->GetNumPoints(); ++Index)
 			{
-				const int32 PartitionIndex = FMath::FloorToInt32(Point.Density);
-				UTEST_EQUAL("Partition index has the right value", PartitionIndexAttribute->GetValueFromItemKey(Point.MetadataEntry), PartitionIndex);
+				const int32 PartitionIndex = FMath::FloorToInt32(DensityRange[Index]);
+				UTEST_EQUAL("Partition index has the right value", PartitionIndexAttribute->GetValueFromItemKey(MetadataEntryRange[Index]), PartitionIndex);
 			}
 
 			return true;

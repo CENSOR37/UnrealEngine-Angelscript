@@ -15,6 +15,8 @@
 #include "FramePro/FrameProProfiler.h"
 #include "CoreGlobals.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogApplePlatformMisc, Log, All);
+
 #if !UE_BUILD_SHIPPING
 
 bool FApplePlatformMisc::IsDebuggerPresent()
@@ -88,7 +90,7 @@ const TCHAR* FApplePlatformMisc::GetSystemErrorMessage(TCHAR* OutBuffer, int32 B
 	char* ErrorBuffer = (char*)alloca(BufferCount);
 	if (strerror_r(Error, ErrorBuffer, 1024) == 0)
 	{
-		FCString::Strcpy(OutBuffer, BufferCount, UTF8_TO_TCHAR((const ANSICHAR*)ErrorBuffer));
+		FCString::Strncpy(OutBuffer, UTF8_TO_TCHAR((const ANSICHAR*)ErrorBuffer), BufferCount);
 	}
 	else
 	{
@@ -354,50 +356,30 @@ bool FApplePlatformMisc::IsOSAtLeastVersion(const uint32 MacOSVersion[3], const 
 	return true;
 }
 
-#if STATS || ENABLE_STATNAMEDEVENTS || APPLE_PROFILING_ENABLED
-
-void FApplePlatformMisc::BeginNamedEventFrame()
-{
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::FrameStart();
-#endif // FRAMEPRO_ENABLED
-}
+#if APPLE_PROFILING_ENABLED
 
 void FApplePlatformMisc::BeginNamedEvent(const struct FColor& Color, const TCHAR* Text)
 {
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PushEvent(Text);
-#elif APPLE_PROFILING_ENABLED
+	FGenericPlatformMisc::BeginNamedEvent(Color, Text);
+#if !FRAMEPRO_ENABLED && APPLE_PROFILING_ENABLED
 	FApplePlatformDebugEvents::BeginNamedEvent(Color, Text);
 #endif // FRAMEPRO_ENABLED
 }
 
 void FApplePlatformMisc::BeginNamedEvent(const struct FColor& Color, const ANSICHAR* Text)
 {
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PushEvent(Text);
-#elif APPLE_PROFILING_ENABLED
+	FGenericPlatformMisc::BeginNamedEvent(Color, Text);
+#if !FRAMEPRO_ENABLED && APPLE_PROFILING_ENABLED
 	FApplePlatformDebugEvents::BeginNamedEvent(Color, Text);
 #endif // FRAMEPRO_ENABLED
 }
 
 void FApplePlatformMisc::EndNamedEvent()
 {
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PopEvent();
-#elif APPLE_PROFILING_ENABLED
+	FGenericPlatformMisc::EndNamedEvent();
+#if !FRAMEPRO_ENABLED && APPLE_PROFILING_ENABLED
 	FApplePlatformDebugEvents::EndNamedEvent();
 #endif // FRAMEPRO_ENABLED
 }
 
-void FApplePlatformMisc::CustomNamedStat(const TCHAR* Text, float Value, const TCHAR* Graph, const TCHAR* Unit)
-{
-	FRAMEPRO_DYNAMIC_CUSTOM_STAT(TCHAR_TO_WCHAR(Text), Value, TCHAR_TO_WCHAR(Graph), TCHAR_TO_WCHAR(Unit), FRAMEPRO_COLOUR(255,255,255));
-}
-
-void FApplePlatformMisc::CustomNamedStat(const ANSICHAR* Text, float Value, const ANSICHAR* Graph, const ANSICHAR* Unit)
-{
-	FRAMEPRO_DYNAMIC_CUSTOM_STAT(Text, Value, Graph, Unit, FRAMEPRO_COLOUR(255,255,255));
-}
-
-#endif // STATS || ENABLE_STATNAMEDEVENTS || APPLE_PROFILING_ENABLED
+#endif // APPLE_PROFILING_ENABLED

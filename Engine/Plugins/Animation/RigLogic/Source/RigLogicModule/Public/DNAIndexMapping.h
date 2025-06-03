@@ -7,6 +7,8 @@
 #include "Engine/AssetUserData.h"
 #include "Animation/AnimCurveTypes.h"
 
+#define UE_API RIGLOGICMODULE_API
+
 class IDNAReader;
 class USkeleton;
 class USkeletalMesh;
@@ -29,7 +31,7 @@ struct FDNAIndexMapping
 		int32 RotationW;
 	};
 
-	using FCachedIndexedCurve = TBaseBlendedCurve<FDefaultAllocator, UE::Anim::FCurveElementIndexed>; 
+	using FCachedIndexedCurve = TBaseBlendedCurve<FDefaultAllocator, UE::Anim::FCurveElementIndexed>;
 
 	FGuid SkeletonGuid;
 
@@ -41,12 +43,15 @@ struct FDNAIndexMapping
 	TArray<FCachedIndexedCurve> MorphTargetCurvesPerLOD;
 	TArray<FCachedIndexedCurve> MaskMultiplierCurvesPerLOD;
 
-	void MapControlCurves(const IDNAReader* DNAReader, const USkeleton* Skeleton);
-	void MapNeuralNetworkMaskCurves(const IDNAReader* DNAReader, const USkeleton* Skeleton);
-	void MapDriverJoints(const IDNAReader* DNAReader, const USkeletalMesh* SkeletalMesh);
-	void MapJoints(const IDNAReader* DNAReader, const USkeletalMesh* SkeletalMesh);
-	void MapMorphTargets(const IDNAReader* DNAReader, const USkeleton* Skeleton, const USkeletalMesh* SkeletalMesh);
-	void MapMaskMultipliers(const IDNAReader* DNAReader, const USkeleton* Skeleton);
+	UE_API void Init(const IDNAReader* DNAReader, const USkeleton* Skeleton, const USkeletalMesh* SkeletalMesh);
+
+	UE_API void MapControlCurves(const IDNAReader* DNAReader, const USkeleton* Skeleton);
+	UE_API void MapNeuralNetworkMaskCurves(const IDNAReader* DNAReader, const USkeleton* Skeleton);
+	UE_API void MapDriverJoints(const IDNAReader* DNAReader, const USkeletalMesh* SkeletalMesh);
+	UE_API void MapJoints(const IDNAReader* DNAReader, const USkeletalMesh* SkeletalMesh);
+	UE_API void MapMorphTargets(const IDNAReader* DNAReader, const USkeleton* Skeleton, const USkeletalMesh* SkeletalMesh);
+	UE_API void MapMaskMultipliers(const IDNAReader* DNAReader, const USkeleton* Skeleton);
 
 };
 
+#undef UE_API

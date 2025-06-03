@@ -367,7 +367,7 @@ void UChaosVehicleSimulation::ApplyThrustForces(float DeltaTime)
 
 		Thruster.Simulate(DeltaTime);
 		FVector ThrustWorldLocation = VehicleState.VehicleWorldTransform.TransformPosition(Thruster.GetThrustLocation() + COM_Offset);
-		FVector ThrustForce = VehicleState.VehicleWorldTransform.TransformPosition(Thruster.GetThrustForce());
+		FVector ThrustForce = VehicleState.VehicleWorldTransform.TransformVector(Thruster.GetThrustForce());
 
 		AddForceAtPosition(ThrustForce, ThrustWorldLocation);
 	}
@@ -953,7 +953,7 @@ void UChaosVehicleMovementComponent::SetTargetGear(int32 GearNum, bool bImmediat
 
 		if (TargetInstance)
 		{
-			FPhysicsCommand::ExecuteWrite(TargetInstance->ActorHandle, [&](const FPhysicsActorHandle& Chassis)
+			FPhysicsCommand::ExecuteWrite(TargetInstance->GetPhysicsActor(), [&](const FPhysicsActorHandle& Chassis)
 				{
 					if (VehicleSimulationPT && VehicleSimulationPT->PVehicle && VehicleSimulationPT->PVehicle->HasTransmission())
 					{
@@ -1057,7 +1057,9 @@ void UChaosVehicleMovementComponent::CalcThrottleBrakeInput(float& ThrottleOut, 
 			// if player isn't pressing forward or backwards...
 			if (VehicleState.ForwardSpeed < StopThreshold && VehicleState.ForwardSpeed > -StopThreshold)	//auto brake 
 			{
-				BrakeOut = 1.f;
+				// this code is causing the sleep state to toggle back off when the vehicle is stationary. It doesn't appear to be required anymore since the vehicle
+				// has another mechainsim to prevent it rolling on hills, which I believe was the initial intention of the code.
+				//BrakeOut = 1.f;
 			}
 			else
 			{
@@ -1368,7 +1370,7 @@ AController* UChaosVehicleMovementComponent::GetController() const
 	{
 		if (APawn* Pawn = Cast<APawn>(UpdatedComponent->GetOwner()))
 		{
-			return Pawn->Controller;
+			return Pawn->GetController();
 		}
 	}
 
@@ -1502,9 +1504,9 @@ void UChaosVehicleMovementComponent::SetupVehicleMass()
 
 void UChaosVehicleMovementComponent::UpdateMassProperties(FBodyInstance* BodyInstance)
 {
-	if (BodyInstance && FPhysicsInterface::IsValid(BodyInstance->ActorHandle) && FPhysicsInterface::IsRigidBody(BodyInstance->ActorHandle))
+	if (BodyInstance && FPhysicsInterface::IsValid(BodyInstance->GetPhysicsActor()) && FPhysicsInterface::IsRigidBody(BodyInstance->GetPhysicsActor()))
 	{
-		FPhysicsCommand::ExecuteWrite(BodyInstance->ActorHandle, [&](FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(BodyInstance->GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 			{
 				const float MassRatio = this->Mass > 0.0f ? this->Mass / BodyInstance->GetBodyMass() : 1.0f;
 
@@ -1753,7 +1755,7 @@ void UChaosVehicleMovementComponent::Update(float DeltaTime)
 	{
 		if (const FBodyInstance* BodyInstance = GetBodyInstance())
 		{
-			if (auto Handle = BodyInstance->ActorHandle)
+			if (auto Handle = BodyInstance->GetPhysicsActor())
 			{
 				CurAsyncInput->Proxy = Handle;	// vehicles are never static
 				FChaosVehicleAsyncInput* AsyncInput = static_cast<FChaosVehicleAsyncInput*>(CurAsyncInput);

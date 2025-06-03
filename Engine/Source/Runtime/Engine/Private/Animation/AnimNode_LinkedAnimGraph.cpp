@@ -5,6 +5,7 @@
 #include "Animation/AnimNode_Inertialization.h"
 #include "Animation/AnimNode_LinkedInputPose.h"
 #include "Animation/AnimNode_Root.h"
+#include "Animation/AnimTrace.h"
 #include "Animation/BlendProfile.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Animation/ExposedValueHandler.h"
@@ -254,13 +255,13 @@ void FAnimNode_LinkedAnimGraph::TeardownInstance(const UAnimInstance* InOwningAn
 	if (InstanceToRun)
 	{
 		// trace lifetime end early, because by the time we get UninitializeAnimation below, the Owner has changed, and so the ObjectId has changed.
-		TRACE_OBJECT_LIFETIME_END(InstanceToRun);
 		DynamicUnlink(const_cast<UAnimInstance*>(InOwningAnimInstance));
 		// Never delete the owning animation instance
 		if (InstanceToRun != InOwningAnimInstance)
 		{
 			if (CanTeardownLinkedInstance(InstanceToRun))
 			{
+				TRACE_OBJECT_LIFETIME_END(InstanceToRun);
 				USkeletalMeshComponent* MeshComp = InOwningAnimInstance->GetSkelMeshComponent();
 				check(MeshComp);
 				MeshComp->GetLinkedAnimInstances().Remove(InstanceToRun);
@@ -536,7 +537,7 @@ void FAnimNode_LinkedAnimGraph::HandleObjectsReinstanced_Impl(UObject* InSourceO
 		// Ensure we have a valid mesh at this point, as calling into the graph without one can result in crashes
 		// as we assume a valid bone container/reference skeleton is present
 		USkeletalMeshComponent* MeshComponent = SourceAnimInstance->GetSkelMeshComponent();
-		if(MeshComponent && MeshComponent->GetSkeletalMeshAsset())
+		if(MeshComponent && MeshComponent->IsRegistered() && MeshComponent->GetSkeletalMeshAsset())
 		{
 			SourceAnimInstance->RecalcRequiredBones();
 

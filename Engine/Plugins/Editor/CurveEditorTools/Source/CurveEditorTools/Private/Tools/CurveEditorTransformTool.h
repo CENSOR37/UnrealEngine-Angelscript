@@ -1,13 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
+
 #include "CurveEditorTypes.h"
 #include "ICurveEditorToolExtension.h"
 #include "Framework/DelayedDrag.h"
 #include "CurveDataAbstraction.h"
 #include "ScopedTransaction.h"
 #include "CurveEditorSnapMetrics.h"
-
+#include "Misc/Mirror/TangentSelectionFlattener.h"
 #include "CurveEditorTransformTool.generated.h"
 
 class FCurveEditor;
@@ -134,6 +135,9 @@ public:
 	virtual void OnFocusLost(const FFocusEvent& InFocusEvent);
 	TSharedPtr<FStructOnScope> GetToolOptions() const override { return ToolOptionsOnScope; }
 	virtual void OnToolOptionsUpdated(const FPropertyChangedEvent& InPropertyChangedEvent) override;
+	virtual FText GetLabel() const override;
+	virtual FText GetDescription() const override;
+	virtual FSlateIcon GetIcon() const override;
 	// ~ICurveEditorToolExtension
 
 private:
@@ -159,6 +163,8 @@ private:
 
 	/** Set when attempting to move a drag handle. This allows us to tell the difference between a click and a click-drag. */
 	TOptional<FDelayedDrag> DelayedDrag;
+	/** Squishes the tangents vertically depending on how much we move the keys vertically. */
+	TOptional<UE::CurveEditor::FTangentSelectionFlattener> TangentFlattener;
 
 	/** Used to cache selected key data when doing transform operations */
 	struct FKeyData

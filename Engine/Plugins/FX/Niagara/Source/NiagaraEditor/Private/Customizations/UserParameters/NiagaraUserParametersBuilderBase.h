@@ -6,7 +6,7 @@
 #include "IDetailCustomNodeBuilder.h"
 #include "NiagaraComponent.h"
 #include "SNiagaraParameterEditor.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyViewModelBase.h"
+#include "DataHierarchyViewModelBase.h"
 
 class UNiagaraScriptVariable;
 
@@ -33,24 +33,27 @@ public:
 	}
 	
 	/** Generates all rows for the node builder. Includes setting up sections, categories and user parameters */
-	void GenerateUserParameterRows(IDetailChildrenBuilder& ChildrenBuilder, UNiagaraHierarchyRoot& UserParameterHierarchyRoot);
+	void GenerateUserParameterRows(IDetailChildrenBuilder& ChildrenBuilder, UHierarchyRoot& UserParameterHierarchyRoot);
 	/** Generates a single row for a specific user parameter. */
 	void GenerateRowForUserParameter(IDetailChildrenBuilder& ChildrenBuilder, FNiagaraVariable UserParameter);
-	
-	void OnActiveSectionChanged(ECheckBoxState State, const UNiagaraHierarchySection* NewSelection)
+	/** Generates a category for a given hierarchy category. */
+	void GenerateCategory(IDetailChildrenBuilder& ChildrenBuilder, const UHierarchyCategory& HierarchyCategory);
+
+	void OnActiveSectionChanged(ECheckBoxState State, const UHierarchySection* NewSelection)
 	{
 		ActiveSection = NewSelection;
 		OnRebuildChildren.Execute();
 	}
 
-	ECheckBoxState IsSectionActive(const UNiagaraHierarchySection* Section) const
+	ECheckBoxState IsSectionActive(const UHierarchySection* Section) const
 	{
 		return ActiveSection == Section ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 	}
 
 	static FText ResetUserParameterTransactionText;
 	static FText ChangedUserParameterTransactionText;	
-protected:	
+protected:
+
 	virtual UNiagaraSystem* GetSystem() const = 0;
 	virtual FNiagaraVariant GetCurrentParameterValue(const FNiagaraVariableBase& UserParameter) const = 0;
 	/** Allows the addition of right-click context actions for a specific user parameter */
@@ -79,8 +82,8 @@ protected:
 	bool bDelegatesInitialized = false;
 	FSimpleDelegate OnRebuildChildren;
 	FName CustomBuilderRowName;
-	const UNiagaraHierarchySection* ActiveSection = nullptr;
-	TArray<UNiagaraHierarchySection*> AvailableSections;
+	const UHierarchySection* ActiveSection = nullptr;
+	TArray<UHierarchySection*> AvailableSections;
 	TMap<FNiagaraVariable, TSharedRef<SNiagaraParameterEditor>> NiagaraParameterEditors;
 	/** The struct on scopes contained here are owned by the builder. When parameter editor value changes, they get copied into the display data, and from there into the parameter store.
 	 * This is done because the types the parameter editors operate on are not the same as the struct on scopes we are editing (bool vs. FNiagaraBool etc.) */
@@ -93,7 +96,7 @@ protected:
 class FNiagaraUserParameterCategoryBuilder : public IDetailCustomNodeBuilder, public TSharedFromThis<FNiagaraUserParameterCategoryBuilder>
 {
 public:
-	FNiagaraUserParameterCategoryBuilder(const UNiagaraHierarchyCategory* InNiagaraHierarchyCategory, FName InCustomBuilderRowName, FNiagaraUserParameterNodeBuilder& InNodeBuilder);
+	FNiagaraUserParameterCategoryBuilder(const UHierarchyCategory& InNiagaraHierarchyCategory, FName InCustomBuilderRowName, FNiagaraUserParameterNodeBuilder& InNodeBuilder);
 	
 	virtual void GenerateHeaderRowContent(FDetailWidgetRow& NodeRow) override;
 	
@@ -107,7 +110,7 @@ public:
 	virtual void GenerateChildContent(IDetailChildrenBuilder& ChildrenBuilder) override;
 
 private:
-	TWeakObjectPtr<const UNiagaraHierarchyCategory> HierarchyCategory;
+	TWeakObjectPtr<const UHierarchyCategory> HierarchyCategory;
 	FName CustomBuilderRowName;
 	FNiagaraUserParameterNodeBuilder& NodeBuilder;
 };

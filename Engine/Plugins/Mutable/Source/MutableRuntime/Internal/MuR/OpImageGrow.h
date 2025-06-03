@@ -13,9 +13,9 @@ namespace mu
 	//---------------------------------------------------------------------------------------------
 	//! Grow the image as if it was a bitmap
 	//---------------------------------------------------------------------------------------------
-	inline void ImageGrow( Image* pImage )
+	inline void ImageGrow( FImage* pImage )
 	{
-		check(pImage && pImage->GetFormat()== EImageFormat::IF_L_UBYTE );
+		check(pImage && pImage->GetFormat()== EImageFormat::L_UByte );
 
 		MUTABLE_CPUPROFILER_SCOPE(ImageGrow1)
 
@@ -23,7 +23,7 @@ namespace mu
 		int sizeY = pImage->GetSizeY();
 		check( sizeX>0 && sizeY>0 );
 
-		ImagePtrConst pSource = pImage->Clone();
+		TSharedPtr<const FImage> pSource = pImage->Clone();
 
 		int rowSize = sizeX*GetImageFormatData( pImage->GetFormat() ).BytesPerBlock;
 
@@ -65,11 +65,11 @@ namespace mu
 	//---------------------------------------------------------------------------------------------
 	//! Grow the image copying border colours, by using an external mask as reference
 	//---------------------------------------------------------------------------------------------
-	inline void ImageGrow( Image* pImage, const Image* pMask )
+	inline void ImageGrow( FImage* pImage, const FImage* pMask )
 	{
 		MUTABLE_CPUPROFILER_SCOPE(ImageGrow2)
 
-		check( pMask->GetFormat()== EImageFormat::IF_L_UBYTE );
+		check( pMask->GetFormat()== EImageFormat::L_UByte );
 
 		int sizeX = pImage->GetSizeX();
 		int sizeY = pImage->GetSizeY();

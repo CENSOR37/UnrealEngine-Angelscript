@@ -36,9 +36,11 @@ namespace Chaos
 		 *	will change the order of \c MElements.
 		 */
 		CHAOS_API void Init(TArray<TVec3<int32>>&& Elements, const int32 StartIdx = 0, const int32 EndIdx = -1, const bool CullDegenerateElements=true);
-		CHAOS_API void Init(const TArray<TVec3<int32>>& Elements, const int32 StartIdx = 0, const int32 EndIdx = -1, const bool CullDegenerateElements=true);
+		CHAOS_API void Init(const TConstArrayView<TVec3<int32>>& Elements, const int32 StartIdx = 0, const int32 EndIdx = -1, const bool CullDegenerateElements = true);
 
 		CHAOS_API void ResetAuxiliaryStructures();
+
+		CHAOS_API void Serialize(FArchive& Ar);
 
 		/**
 		 * Returns the closed interval of the smallest vertex index used by 
@@ -47,6 +49,14 @@ namespace Chaos
 		 * If this mesh is empty, the second index of the range will be negative.
 		 */
 		CHAOS_API TVec2<int32> GetVertexRange() const;
+		int32 GetStartIndex() const 
+		{
+			return MStartIdx;
+		}
+		int32 GetNumIndices() const
+		{
+			return MNumIndices;
+		}
 
 		/** Returns the set of vertices used by triangles. */
 		CHAOS_API TSet<int32> GetVertices() const;

@@ -20,6 +20,7 @@
 
 class UActorComponent;
 struct FSlateBrush;
+struct FSlateIcon;
 struct FTickContext;
 
 //
@@ -219,7 +220,15 @@ public:
 	/** If false, this tick will run on the game thread, otherwise it will run on any thread in parallel with the game thread and in parallel with other "async ticks" **/
 	uint8 bRunOnAnyThread:1;
 
+	/** (experimental) if true, the tick function will be run transactionally */
+	uint8 bRunTransactionally:1;
+
+	/** True if this is an event that will not execute until it has been manually dispatched (and prerequisites complete) instead of being dispatched at start of the tick group */
+	uint8 bDispatchManually : 1;
+
 private:
+	/** For bDispatchManually functions, if this is set and the task is valid the task has been fully triggered and will execute */
+	uint8 bWasDispatchedManually:1;
 
 	enum class ETickState : uint8
 	{
@@ -233,7 +242,7 @@ private:
 	 * If CoolingDown, this tick has an interval frequency that is being adhered to currently
 	 * CAUTION: Do not set this directly
 	 **/
-	ETickState TickState;
+	ETickState TickState : 2;
 
 public:
 	/** The frequency in seconds at which this tick function will be executed.  If less than or equal to 0 then it will tick every frame */
@@ -342,6 +351,17 @@ public:
 	 * execution. This returns a reference so IsCompletionHandleValid must be called first.
 	 */
 	ENGINE_API FGraphEventRef GetCompletionHandle() const;
+
+	/**
+	 * Returns true if bDispatchManually is set and this has a task that can be triggered right now.
+	 */
+	ENGINE_API virtual bool CanDispatchManually() const;
+
+	/** 
+	 * If bDispatchManually is set, attempt to start the task based on some event during a frame.
+	 * It will return true if it worked, which may have executed immediately or may be waiting for a prerequisite.
+	 */
+	ENGINE_API virtual bool DispatchManually();
 
 	/** 
 	 * Gets the action tick group that this function will be elligible to start in.
@@ -502,7 +522,11 @@ struct FActorTickFunction : public FTickFunction
 	GENERATED_USTRUCT_BODY()
 
 	/**  AActor  that is the target of this tick **/
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	TObjectPtr<AActor> Target;
+#else
 	class AActor*	Target;
+#endif
 
 	/** 
 		* Abstract function actually execute the tick. 
@@ -515,6 +539,11 @@ struct FActorTickFunction : public FTickFunction
 	/** Abstract function to describe this tick. Used to print messages about illegal cycles in the dependency graph **/
 	ENGINE_API virtual FString DiagnosticMessage() override;
 	ENGINE_API virtual FName DiagnosticContext(bool bDetailed) override;
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	/** Exposes references to GC system */
+	ENGINE_API void AddStructReferencedObjects(FReferenceCollector& Collector);
+#endif
 };
 
 template<>
@@ -522,6 +551,9 @@ struct TStructOpsTypeTraits<FActorTickFunction> : public TStructOpsTypeTraitsBas
 {
 	enum
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		WithAddStructReferencedObjects = true,
+#endif
 		WithCopy = false
 	};
 };
@@ -534,8 +566,12 @@ struct FActorComponentTickFunction : public FTickFunction
 {
 	GENERATED_USTRUCT_BODY()
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	TObjectPtr<class UActorComponent> Target;
+#else
 	/**  AActor  component that is the target of this tick **/
 	class UActorComponent*	Target;
+#endif
 
 	/** 
 		* Abstract function actually execute the tick. 
@@ -562,6 +598,11 @@ struct FActorComponentTickFunction : public FTickFunction
 
 	template <typename ExecuteTickLambda>
 	static void ExecuteTickHelper(UActorComponent* Target, bool bTickInEditor, float DeltaTime, ELevelTick TickType, const ExecuteTickLambda& ExecuteTickFunc);	
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	/** Exposes references to GC system */
+	ENGINE_API void AddStructReferencedObjects(FReferenceCollector& Collector);
+#endif
 };
 
 
@@ -570,6 +611,9 @@ struct TStructOpsTypeTraits<FActorComponentTickFunction> : public TStructOpsType
 {
 	enum
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		WithAddStructReferencedObjects = true,
+#endif
 		WithCopy = false
 	};
 };
@@ -970,7 +1014,7 @@ enum EViewModeIndex : int
 	VMI_VisualizeNanite = 29 UMETA(DisplayName = "Nanite Visualization"),
 
 	/** Compare the required texture resolution to the actual resolution. */
-	VMI_VirtualTexturePendingMips = 30 UMETA(DisplayName = "Virtual Texture Pending Mips"),
+	VMI_VisualizeVirtualTexture = 30 UMETA(DisplayName = "Virtual Texture Visualization"),
 
 	/** Visualize Lumen debug views */
 	VMI_VisualizeLumen = 31 UMETA(DisplayName = "Lumen Visualization"),
@@ -1015,6 +1059,7 @@ public:
 	 */
 	static ENGINE_API FText GetViewModeDisplayName(const EViewModeIndex ViewModeIndex);
 	static ENGINE_API const FSlateBrush* GetViewModeDisplayIcon(const EViewModeIndex ViewModeIndex);
+	static ENGINE_API FSlateIcon GetViewModeDisplaySlateIcon(const EViewModeIndex InViewModeIndex);
 };
 
 

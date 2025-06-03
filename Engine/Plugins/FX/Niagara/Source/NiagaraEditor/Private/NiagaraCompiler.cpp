@@ -488,7 +488,7 @@ void FNiagaraCompileRequestData::AddRapidIterationParameters(const FNiagaraParam
 			const int32* Index = InParamStore.FindParameterOffset(StoreParams[i]);
 			if (Index != nullptr)
 			{
-				StoreParams[i].SetData(InParamStore.GetParameterData(*Index)); // This will memcopy the data in.
+				StoreParams[i].SetData(InParamStore.GetParameterData(*Index, StoreParams[i].GetType())); // This will memcopy the data in.
 				RapidIterationParams.Add(StoreParams[i]);
 			}
 		}
@@ -499,7 +499,7 @@ void FNiagaraCompileRequestData::AddRapidIterationParameters(const FNiagaraParam
 			const int32* Index = InParamStore.FindParameterOffset(StoreParams[i]);
 			if (Index != nullptr)
 			{
-				StoreParams[i].SetData(InParamStore.GetParameterData(*Index)); // This will memcopy the data in.
+				StoreParams[i].SetData(InParamStore.GetParameterData(*Index, StoreParams[i].GetType())); // This will memcopy the data in.
 
 				if (StoreParams[i] != ExistingVar)
 				{
@@ -1174,7 +1174,7 @@ TSharedPtr<FNiagaraCompileRequestDataBase, ESPMode::ThreadSafe> FNiagaraEditorMo
 							ScriptsToIterate.Emplace(ComputeScript, ScriptEmitterPair.Value);
 						}
 					}
-					else if (EmitterData && EmitterData->bInterpolatedSpawning)
+					else if (EmitterData && EmitterData->UsesInterpolatedSpawning())
 					{
 						Scripts.AddUnique(EmitterData->SpawnScriptProps.Script);
 						ScriptDependencyMap.Add(CompiledScript, EmitterData->SpawnScriptProps.Script);
@@ -1606,9 +1606,9 @@ TSharedPtr<FNiagaraGraphCachedDataBase, ESPMode::ThreadSafe> FNiagaraEditorModul
 			Builder.BuildParameterMaps(FoundOutputNode, true);
 			Builder.EndUsage();
 
-			for (const FNiagaraVariable& Var : Builder.StaticVariables)
+			for (int32 BuilderVarIndex = 0; BuilderVarIndex < Builder.StaticVariables.Num() && BuilderVarIndex < Builder.StaticVariableExportable.Num(); ++BuilderVarIndex)
 			{
-				StaticVariables.AddUnique(Var);
+				StaticVariables.AddUnique(Builder.StaticVariables[BuilderVarIndex]);
 			}
 		}
 	}

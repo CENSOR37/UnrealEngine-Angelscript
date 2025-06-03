@@ -6,6 +6,7 @@ NiagaraRenderer.h: Base class for Niagara render modules
 #pragma once
 
 #include "CoreMinimal.h"
+#include "DynamicBufferAllocator.h"
 #include "NiagaraCommon.h"
 #include "Materials/MaterialInterface.h"
 #include "UniformBuffer.h"
@@ -14,7 +15,6 @@ NiagaraRenderer.h: Base class for Niagara render modules
 #include "ParticleHelper.h"
 #include "NiagaraRendererProperties.h"
 #include "RenderingThread.h"
-#include "SceneView.h"
 #include "NiagaraCutoutVertexBuffer.h"
 #include "NiagaraBoundsCalculator.h"
 #include "RayTracingGeometry.h"
@@ -24,6 +24,9 @@ class FNiagaraDataSet;
 class FNiagaraSceneProxy;
 class FNiagaraGPURendererCount;
 class FNiagaraSystemInstanceController;
+class FRayTracingInstanceCollector;
+struct FRayTracingInstance;
+struct FRayTracingMaterialGatheringContext;
 
 /** Struct used to pass dynamic data from game thread to render thread */
 struct FNiagaraDynamicDataBase
@@ -180,3 +183,7 @@ protected:
 	TArray<UMaterialInterface*> BaseMaterials_GT;
 	FMaterialRelevance BaseMaterialRelevance_GT;
 };
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "SceneView.h"
+#endif

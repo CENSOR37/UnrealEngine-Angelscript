@@ -70,6 +70,12 @@ namespace UE
 			static FString TagsKey(TEXT("__Tags__Key"));
 			return TagsKey;
 		}
+
+		const FString& FSceneNodeStaticData::GetCurveAnimationTypesKey()
+		{
+			static FString CurveAnimationTypesKey(TEXT("__CurveAnimationTypes__Key"));
+			return CurveAnimationTypesKey;
+		}
 	}//ns Interchange
 }//ns UE
 
@@ -81,6 +87,7 @@ UInterchangeSceneNode::UInterchangeSceneNode()
 	MorphTargetCurveWeights.Initialize(Attributes.ToSharedRef(), UE::Interchange::FSceneNodeStaticData::GetMorphTargetCurveWeightsKey());
 	LayerNames.Initialize(Attributes, UE::Interchange::FSceneNodeStaticData::GetLayerNamesKey());
 	Tags.Initialize(Attributes, UE::Interchange::FSceneNodeStaticData::GetTagsKey());
+	CurveAnimationTypes.Initialize(Attributes.ToSharedRef(), UE::Interchange::FSceneNodeStaticData::GetCurveAnimationTypesKey());
 }
 
 /**
@@ -289,6 +296,26 @@ bool UInterchangeSceneNode::SetCustomPivotNodeTransform(const FTransform& Attrib
 	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(PivotNodeTransform, FTransform);
 }
 
+bool UInterchangeSceneNode::GetCustomComponentVisibility(bool& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(ComponentVisibility, bool);
+}
+
+bool UInterchangeSceneNode::SetCustomComponentVisibility(bool AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(ComponentVisibility, bool);
+}
+
+bool UInterchangeSceneNode::GetCustomActorVisibility(bool& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(ActorVisibility, bool);
+}
+
+bool UInterchangeSceneNode::SetCustomActorVisibility(bool AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(ActorVisibility, bool);
+}
+
 bool UInterchangeSceneNode::GetCustomAssetInstanceUid(FString& AttributeValue) const
 {
 	IMPLEMENT_NODE_ATTRIBUTE_GETTER(AssetInstanceUid, FString);
@@ -490,4 +517,14 @@ bool UInterchangeSceneNode::AddTag(const FString& Tag)
 bool UInterchangeSceneNode::RemoveTag(const FString& Tag)
 {
 	return Tags.RemoveItem(Tag);
+}
+
+bool UInterchangeSceneNode::SetAnimationCurveTypeForCurveName(const FString& CurveName, const EInterchangeAnimationPayLoadType& AnimationCurveType)
+{
+	return CurveAnimationTypes.SetKeyValue(CurveName, AnimationCurveType);
+}
+
+bool UInterchangeSceneNode::GetAnimationCurveTypeForCurveName(const FString& CurveName, EInterchangeAnimationPayLoadType& OutCurveAnimationType) const
+{
+	return CurveAnimationTypes.GetValue(CurveName, OutCurveAnimationType);
 }

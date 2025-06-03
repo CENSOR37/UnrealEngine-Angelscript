@@ -32,6 +32,9 @@ DEFINE_LOG_CATEGORY_STATIC(LogLandscapeAutomationTests, Log, All);
 */
 namespace LandscapeTestUtils
 {
+	constexpr EAutomationTestFlags LandscapeTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter;
+	const FString LandscapeDailyTestTags = TEXT("[GraphicsTools][Terrain][Landscape][DailyEssential]");
+
 	/**
 	* Finds the viewport to use for the landscape tool
 	*/
@@ -171,7 +174,7 @@ bool FBeginModifyLandscapeCommand::Update()
 }
 
 /**
-*  Latent command stop using the sculpting tool
+*  Latent command to stop using the sculpting tool
 */
 DEFINE_LATENT_AUTOMATION_COMMAND(FEndModifyLandscapeCommand);
 bool FEndModifyLandscapeCommand::Update()
@@ -182,6 +185,7 @@ bool FEndModifyLandscapeCommand::Update()
 	//End using the sculpting tool
 	FLevelEditorViewportClient* SelectedViewport = LandscapeTestUtils::FindSelectedViewport();
 	LandscapeEdMode->CurrentTool->EndTool(SelectedViewport);
+
 	return true;
 }
 
@@ -201,20 +205,34 @@ bool FCheckHeight::Update()
 	}
 
 	
-	for (const auto& InfoMapPair : ULandscapeInfoMap::GetLandscapeInfoMap(World).Map)
+	if (auto It = ULandscapeInfoMap::GetLandscapeInfoMap(World).Map.CreateConstIterator(); It)
 	{
+		const auto& InfoMapPair = *It;
 		TOptional<float> Height = InfoMapPair.Value->GetLandscapeProxy()->GetHeightAtLocation(FVector(0, 0, 0), EHeightfieldSource::Editor);
 		CurrentTest->TestEqual("Has Height Value at 0,0", Height.IsSet(), true);
 		CurrentTest->TestNearlyEqual("Height Value at 0,0 is 0", Height.GetValue(), 0.0f, 1e-4f);
-		break;
 	}
+	return true;
+}
+
+/**
+*  Latent command resetting to Editor Mode defaults
+*/
+DEFINE_LATENT_AUTOMATION_COMMAND(FResetToDefaultModeCommand);
+bool FResetToDefaultModeCommand::Update()
+{
+	// Reset to the default editing mode
+	GLevelEditorModeTools().ActivateDefaultMode();
 	return true;
 }
 
 /**
 * Landscape creation / edit test
 */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLandscapeEditorTest, "Editor.Landscape.Create and Modify New Landscape", EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter);
+const FString LandscapeEditorTestName = TEXT("Editor.Landscape.Create and Modify New Landscape");
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLandscapeEditorTest, LandscapeEditorTestName, LandscapeTestUtils::LandscapeTestFlags)
+REGISTER_SIMPLE_AUTOMATION_TEST_TAGS(FLandscapeEditorTest, LandscapeEditorTestName, LandscapeTestUtils::LandscapeDailyTestTags)
 bool FLandscapeEditorTest::RunTest(const FString& Parameters)
 {
 	// Create a new map and landscape
@@ -224,12 +242,19 @@ bool FLandscapeEditorTest::RunTest(const FString& Parameters)
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
 	ADD_LATENT_AUTOMATION_COMMAND(FBeginModifyLandscapeCommand());
 	ADD_LATENT_AUTOMATION_COMMAND(FEndModifyLandscapeCommand());
+	ADD_LATENT_AUTOMATION_COMMAND(FResetToDefaultModeCommand());
 
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLandscapeEditorTestFooBar, "Editor.Landscape.Import Landscape", EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter);
-bool FLandscapeEditorTestFooBar::RunTest(const FString& Parameters)
+/**
+ * Landscape - Import Landscape Test
+ */
+const FString LandscapeEditorImportTestName = TEXT("Editor.Landscape.Import Landscape");
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLandscapeEditorImportTest, LandscapeEditorImportTestName, LandscapeTestUtils::LandscapeTestFlags)
+REGISTER_SIMPLE_AUTOMATION_TEST_TAGS(FLandscapeEditorImportTest, LandscapeEditorImportTestName, LandscapeTestUtils::LandscapeDailyTestTags)
+bool FLandscapeEditorImportTest::RunTest(const FString& Parameters)
 {
 	// Create a new map and landscape
 	ADD_LATENT_AUTOMATION_COMMAND(FCreateNewMapWithLandscapeCommand(/* NumComponents = */ 8, /* QuadsPerComponent = */ 7));
@@ -244,14 +269,20 @@ bool FLandscapeEditorTestFooBar::RunTest(const FString& Parameters)
 
 	ADD_LATENT_AUTOMATION_COMMAND(FCheckHeight());
 
+	// Importing the landscape switches to the landscape mode
+	ADD_LATENT_AUTOMATION_COMMAND(FResetToDefaultModeCommand());
+
 	return true;
 }
 
 /*
  * Verify that we can create a new edit layer for a landscape
- * See: TR = 290778158
+ * QMetry: UE-TC-4704
  */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLandscapeEditorCreateNewLayer, "Editor.Landscape.Create New Edit Layer", EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter);
+const FString LandscapeEditorNewLayerTestName = TEXT("Editor.Landscape.Create New Edit Layer");
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLandscapeEditorCreateNewLayer, LandscapeEditorNewLayerTestName, LandscapeTestUtils::LandscapeTestFlags)
+REGISTER_SIMPLE_AUTOMATION_TEST_TAGS(FLandscapeEditorCreateNewLayer, LandscapeEditorNewLayerTestName, LandscapeTestUtils::LandscapeDailyTestTags)
 bool FLandscapeEditorCreateNewLayer::RunTest(const FString& Parameters)
 {
 	// Create a new map with landscape
@@ -268,6 +299,8 @@ bool FLandscapeEditorCreateNewLayer::RunTest(const FString& Parameters)
 	CurrentLandscape->CreateLayer(LayerName);
 	TestEqual("The landscape should now have a new edit layer", LandscapeEditMode->GetLayerCount(), 2);
 	TestNotNull("There should be a new layer with the specified name", CurrentLandscape->GetLayerConst(LayerName));
+
+	ADD_LATENT_AUTOMATION_COMMAND(FResetToDefaultModeCommand());
 
 	return true;
 }

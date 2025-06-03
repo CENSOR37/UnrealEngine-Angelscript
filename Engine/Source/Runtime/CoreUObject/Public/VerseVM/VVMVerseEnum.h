@@ -2,10 +2,14 @@
 
 #pragma once
 
+#include "Containers/Utf8String.h"
 #include "CoreMinimal.h"
 #include "Misc/EnumClassFlags.h"
 #include "UObject/Class.h"
 #include "UObject/Package.h"
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#include "VerseVM/VVMEnumeration.h"
+#endif
 #include "VVMVerseEnum.generated.h"
 
 class UEnumCookedMetaData;
@@ -15,30 +19,45 @@ namespace uLang
 class CEnumeration;
 }
 
-UENUM()
+UENUM(Flags)
 enum class EVerseEnumFlags : uint32
 {
 	None = 0x00000000u,
-	NativeBound = 0x00000001u
+	NativeBound = 0x00000001u,
+	UHTNative = 0x00000002u,
 };
 ENUM_CLASS_FLAGS(EVerseEnumFlags)
 
-UCLASS()
-class COREUOBJECT_API UVerseEnum : public UEnum
+UCLASS(MinimalAPI)
+class UVerseEnum : public UEnum
 {
 	GENERATED_BODY()
 public:
-	UPROPERTY()
-	EVerseEnumFlags VerseEnumFlags;
+	COREUOBJECT_API UVerseEnum(const FObjectInitializer& ObjectInitialzer);
 
-	void Initialize(TArray<TPair<FName, int64>>&& InNames, UEnum::ECppForm InCppForm)
-	{
-		SetEnums(InNames, InCppForm);
-	}
+	UPROPERTY()
+	EVerseEnumFlags VerseEnumFlags = EVerseEnumFlags::None;
+
+	UPROPERTY()
+	FUtf8String QualifiedName;
 
 	// UObject interface.
-	virtual void Serialize(FArchive& Ar) override;
-	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	COREUOBJECT_API virtual void Serialize(FArchive& Ar) override;
+	COREUOBJECT_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+
+	bool IsUHTNative() const
+	{
+		return EnumHasAnyFlags(VerseEnumFlags, EVerseEnumFlags::UHTNative);
+	}
+
+	void SetNativeBound()
+	{
+		VerseEnumFlags |= EVerseEnumFlags::NativeBound;
+	}
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	Verse::TWriteBarrier<Verse::VEnumeration> Enumeration;
+#endif
 
 private:
 #if WITH_EDITORONLY_DATA

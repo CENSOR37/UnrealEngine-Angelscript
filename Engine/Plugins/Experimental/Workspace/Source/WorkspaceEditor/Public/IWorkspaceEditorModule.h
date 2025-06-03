@@ -42,16 +42,37 @@ namespace WorkspaceTabs
 	WORKSPACEEDITOR_API extern const FName BottomRightDocumentArea;
 }
 
-// Context passed to workspace editor delegates
-struct FWorkspaceEditorContext
+struct WORKSPACEEDITOR_API FWorkspaceDocument
 {
-	FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, UObject* InObject);
+	FWorkspaceOutlinerItemExport Export;
+	UObject* Object = nullptr;
+	
+	FWorkspaceDocument() = default;
+	FWorkspaceDocument(const FWorkspaceOutlinerItemExport& InExport, UObject* InObject);
+
+	bool operator==(const FWorkspaceDocument& InOther) const
+	{
+		// Comparing object and export path (disregarding export data struct)
+		return Object == InOther.Object && GetTypeHash(Export) == GetTypeHash(InOther.Export);
+	}
+
+	UObject* GetObject() const { check(Object); return Object; }
+	template<class ObjectClass>
+	ObjectClass* GetTypedObject() const { return CastChecked<ObjectClass>(Object); }
+};
+
+// Context passed to workspace editor delegates
+struct WORKSPACEEDITOR_API FWorkspaceEditorContext
+{
+	FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, const FWorkspaceDocument& InDocument);
+	FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, UObject* InObject, const FWorkspaceOutlinerItemExport& InExport);
+	FWorkspaceEditorContext() = delete;
 
 	// The current workspace editor
 	TSharedRef<IWorkspaceEditor> WorkspaceEditor;
 
-	// The object being edited
-	UObject* Object;
+	// The document (object + export) being edited
+	FWorkspaceDocument Document;
 };
 
 struct FWorkspaceBreadcrumb : TSharedFromThis<FWorkspaceBreadcrumb>
@@ -80,6 +101,10 @@ using FOnGetDocumentState = TDelegate<TInstancedStruct<FWorkspaceDocumentState>(
 using FOnSetDocumentState = TDelegate<void(const FWorkspaceEditorContext&, TSharedRef<SWidget>, const TInstancedStruct<FWorkspaceDocumentState>&)>;
 
 using FOnGetDocumentBreadcrumbTrail = TDelegate<void(const FWorkspaceEditorContext&, TArray<TSharedPtr<FWorkspaceBreadcrumb>>&)>;
+
+using FOnGetDocumentForSubObject = TDelegate<UObject*(const UObject*)>;
+
+using FOnPostDocumentOpenedForSubObject = TDelegate<void(const FWorkspaceEditorContext&, TSharedRef<SWidget>, UObject*)>;
 
 // Arguments used to make document widgets for objects
 struct FObjectDocumentArgs
@@ -123,6 +148,16 @@ struct FObjectDocumentArgs
 	FEditorModeID DocumentEditorMode = NAME_None;
 };
 
+// Arguments used to open documents for specific subobject types
+struct FDocumentSubObjectArgs
+{
+	// Delegate called to get a document to open for a document's subobject (e.g. a UEdGraphNode could return its containing UEdGraph)
+	FOnGetDocumentForSubObject OnGetDocumentForSubObject;
+
+	// Delegate called after a document is opened to process the supplied subobject (e.g. focus it).
+	// The widget supplied is the document widget provided via OnMakeDocumentWidget (or a SGraphEditor for FGraphDocumentWidgetArgs)
+	FOnPostDocumentOpenedForSubObject OnPostDocumentOpenedForSubObject;
+};
 
 using FOnGraphSelectionChanged = TDelegate<void(const FWorkspaceEditorContext&, const FGraphPanelSelectionSet&)>;
 
@@ -199,6 +234,12 @@ public:
 	// Unregister a widget factory method to spawn for a particular class
 	virtual void UnregisterObjectDocumentType(const FTopLevelAssetPath& InClassPath) = 0;
 
+	// Register a document subobject - an object that opens in the context of another outer document (e.g. A UEdGraphNode in a UEdGraph)
+	virtual void RegisterDocumentSubObjectType(const FTopLevelAssetPath& InClassPath, const FDocumentSubObjectArgs& InParams) = 0;
+
+	// Unregister a document subobject - an object that opens in the context of another outer document (e.g. A UEdGraphNode in a UEdGraph)
+	virtual void UnregisterDocumentSubObjectType(const FTopLevelAssetPath& InClassPath) = 0;
+
 	// Make the required args for a document widget for a UEdGraph
 	virtual FObjectDocumentArgs CreateGraphDocumentArgs(const FGraphDocumentWidgetArgs& InArgs) = 0;
 
@@ -218,7 +259,7 @@ public:
 	virtual FOnExtendTabs& OnExtendTabs() = 0;
 
 	// Event to allow extending the FToolMenuContext
-	DECLARE_EVENT_TwoParams(IWorkspaceEditorModule, FOnExtendToolMenuContext, const TWeakPtr<IWorkspaceEditor>&, FToolMenuContext&);
+	DECLARE_EVENT_TwoParams(IWorkspaceEditorModule, FOnExtendToolMenuContext, TSharedPtr<IWorkspaceEditor>, FToolMenuContext&);
 	virtual FOnExtendToolMenuContext& OnExtendToolMenuContext() = 0;
 };
 

@@ -5,6 +5,8 @@
 #include "MuT/ASTOpSwitch.h"
 #include "MuT/ASTOpImageSwizzle.h"
 #include "MuT/ASTOpImageRasterMesh.h"
+#include "MuT/ASTOpImageDisplace.h"
+#include "MuT/ASTOpConstantColor.h"
 #include "Containers/Map.h"
 #include "HAL/PlatformMath.h"
 #include "MuR/ModelPrivate.h"
@@ -52,7 +54,7 @@ namespace mu
 	//-------------------------------------------------------------------------------------------------
 	uint64 ASTOpImageLayerColor::Hash() const
 	{
-		uint64 res = std::hash<OP_TYPE>()(GetOpType());
+		uint64 res = std::hash<EOpType>()(GetOpType());
 		hash_combine(res, base.child().get());
 		hash_combine(res, color.child().get());
 		hash_combine(res, mask.child().get());
@@ -90,23 +92,23 @@ namespace mu
 		// Already linked?
 		if (!linkedAddress)
 		{
-			OP::ImageLayerColourArgs args;
-			FMemory::Memzero(&args, sizeof(args));
+			OP::ImageLayerColourArgs Args;
+			FMemory::Memzero(Args);
 
-			args.blendType = (uint8)blendType;
-			args.blendTypeAlpha = (uint8)blendTypeAlpha;
-			args.BlendAlphaSourceChannel = BlendAlphaSourceChannel;
-			args.flags = Flags;
+			Args.blendType = (uint8)blendType;
+			Args.blendTypeAlpha = (uint8)blendTypeAlpha;
+			Args.BlendAlphaSourceChannel = BlendAlphaSourceChannel;
+			Args.flags = Flags;
 
 			check(base);
-			if (base) args.base = base->linkedAddress;
-			if (color) args.colour = color->linkedAddress;
-			if (mask) args.mask = mask->linkedAddress;
+			if (base) Args.base = base->linkedAddress;
+			if (color) Args.colour = color->linkedAddress;
+			if (mask) Args.mask = mask->linkedAddress;
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-			program.m_opAddress.Add((uint32)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, GetOpType());
-			AppendCode(program.m_byteCode, args);
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
+			program.OpAddress.Add((uint32)program.ByteCode.Num());
+			AppendCode(program.ByteCode, GetOpType());
+			AppendCode(program.ByteCode, Args);
 		}
 	}
 
@@ -205,13 +207,12 @@ namespace mu
 			bool bAlphaUnchanged = blendTypeAlpha == EBlendType::BT_NONE;
 
 			FVector4f ColorConst(0,0,0,1);
-			if (!color || color.child()->GetOpType()==OP_TYPE::CO_CONSTANT)
+			if (!color || color.child()->GetOpType()==EOpType::CO_CONSTANT)
 			{
 				if (color)
 				{
-					const ASTOpFixed* TypedColor = static_cast<const ASTOpFixed*>(color.child().get());
-					const float* Value = TypedColor->op.args.ColourConstant.value;
-					ColorConst.Set(Value[0], Value[1], Value[2], Value[3]);
+					const ASTOpConstantColor* TypedColor = static_cast<const ASTOpConstantColor*>(color.child().get());
+					ColorConst = TypedColor->Value;
 				}
 
 				if (!bAlphaUnchanged)
@@ -277,7 +278,7 @@ namespace mu
 		if (!at)
 		{
 			// Is the base a swizzle getting expanding alpha from the same texture?
-			if (base.child()->GetOpType() == OP_TYPE::IM_SWIZZLE)
+			if (base.child()->GetOpType() == EOpType::IM_SWIZZLE)
 			{
 				const ASTOpImageSwizzle* TypedBase = static_cast<const ASTOpImageSwizzle*>(base.child().get());
 				bool bAreAllSameAlpha = true;
@@ -328,30 +329,30 @@ namespace mu
 		auto maskAt = mask.child();
 
 		// Promote conditions from the base
-		OP_TYPE baseType = baseAt->GetOpType();
+		EOpType baseType = baseAt->GetOpType();
 		switch (baseType)
 		{
 			// Seems to cause operation explosion in optimizer in bandit model.
 			// moved to generic sink in the default.
-//            case OP_TYPE::IM_CONDITIONAL:
+//            case EOpType::IM_CONDITIONAL:
 //            {
-//                m_modified = true;
+//                bModified = true;
 
 //                OP op = program.m_code[baseAt];
 
 //                OP aOp = program.m_code[at];
-//                aOp.args.ImageLayerColour.base = program.m_code[baseAt].args.Conditional.yes;
+//                aOp.Args.ImageLayerColour.base = program.m_code[baseAt].Args.Conditional.yes;
 //                op.args.Conditional.yes = program.AddOp( aOp );
 
 //                OP bOp = program.m_code[at];
-//                bOp.args.ImageLayerColour.base = program.m_code[baseAt].args.Conditional.no;
+//                bOp.Args.ImageLayerColour.base = program.m_code[baseAt].Args.Conditional.no;
 //                op.args.Conditional.no = program.AddOp( bOp );
 
 //                at = program.AddOp( op );
 //                break;
 //            }
 
-		case OP_TYPE::IM_SWITCH:
+		case EOpType::IM_SWITCH:
 		{
 			// Warning:
 			// It seems to cause data explosion in optimizer in some models. Because
@@ -369,20 +370,20 @@ namespace mu
 			// Move the layer operation down base paths
 			Ptr<ASTOpSwitch> nop = mu::Clone<ASTOpSwitch>(baseSwitch);
 
-			if (nop->def)
+			if (nop->Default)
 			{
 				Ptr<ASTOpImageLayerColor> defOp = mu::Clone<ASTOpImageLayerColor>(this);
-				defOp->base = nop->def.child();
-				nop->def = defOp;
+				defOp->base = nop->Default.child();
+				nop->Default = defOp;
 			}
 
-			for (int32 v = 0; v < nop->cases.Num(); ++v)
+			for (int32 v = 0; v < nop->Cases.Num(); ++v)
 			{
-				if (nop->cases[v].branch)
+				if (nop->Cases[v].Branch)
 				{
 					Ptr<ASTOpImageLayerColor> bOp = mu::Clone<ASTOpImageLayerColor>(this);
-					bOp->base = nop->cases[v].branch.child();
-					nop->cases[v].branch = bOp;
+					bOp->base = nop->Cases[v].Branch.child();
+					nop->Cases[v].Branch = bOp;
 				}
 			}
 
@@ -390,7 +391,7 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_DISPLACE:
+		case EOpType::IM_DISPLACE:
 		{
 			// Mask not supported yet. If there is a mask it wouldn't be correct to sink
 			// unless the mask was a similar displace.
@@ -399,18 +400,18 @@ namespace mu
 				break;
 			}
 
-			Ptr<ASTOpFixed> NewDisplace = mu::Clone<ASTOpFixed>(baseAt);
+			Ptr<ASTOpImageDisplace> NewDisplace = mu::Clone<ASTOpImageDisplace>(baseAt);
 
-			Ptr<ASTOp> sourceOp = NewDisplace->children[NewDisplace->op.args.ImageDisplace.source].child();
+			Ptr<ASTOp> SourceOp = NewDisplace->Source.child();
 			Ptr<ASTOpImageLayerColor> NewSource = mu::Clone<ASTOpImageLayerColor>(this);
-			NewSource->base = sourceOp;
-			NewDisplace->SetChild(NewDisplace->op.args.ImageDisplace.source, NewSource);
+			NewSource->base = SourceOp;
+			NewDisplace->Source = NewSource;
 
 			at = NewDisplace;
 			break;
 		}
 
-		case OP_TYPE::IM_RASTERMESH:
+		case EOpType::IM_RASTERMESH:
 		{
 			// Mask not supported yet. If there is a mask it wouldn't be correct to sink.				
 			if (maskAt)

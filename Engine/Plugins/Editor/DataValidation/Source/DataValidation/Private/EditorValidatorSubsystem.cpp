@@ -13,12 +13,14 @@
 #include "EditorValidatorHelpers.h"
 #include "DirectoryWatcherModule.h"
 #include "Editor.h"
+#include "EditorClassUtils.h"
 #include "EditorUtilityBlueprint.h"
 #include "EditorValidatorBase.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/Level.h"
 #include "IDirectoryWatcher.h"
 #include "ISourceControlModule.h"
+#include "LoadExternalObjectsForValidation.h"
 #include "Logging/MessageLog.h"
 #include "Misc/App.h"
 #include "Misc/DataValidation.h"
@@ -26,6 +28,7 @@
 #include "Misc/PackageName.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Misc/ScopeExit.h"
+#include "PackageTools.h"
 #include "UObject/ICookInfo.h"
 #include "UObject/TopLevelAssetPath.h"
 
@@ -37,6 +40,7 @@ DEFINE_LOG_CATEGORY(LogContentValidation);
 
 FValidateAssetsSettings::FValidateAssetsSettings()
 	: ShowMessageLogSeverity(EMessageSeverity::Warning)
+	, MessageLogName(UE::DataValidation::MessageLogName)
 	, MessageLogPageTitle(LOCTEXT("DataValidation.MessagePageTitle", "Data Validation"))
 {
 }
@@ -48,6 +52,23 @@ FValidateAssetsSettings::~FValidateAssetsSettings()
 UDataValidationSettings::UDataValidationSettings()
 {
 
+}
+
+FScopedDisableValidateOnSave::FScopedDisableValidateOnSave()
+	: EditorValidationSubsystem(GEditor ? GEditor->GetEditorSubsystem<UEditorValidatorSubsystem>() : nullptr)
+{
+	if (EditorValidationSubsystem)
+	{
+		EditorValidationSubsystem->PushDisableValidateOnSave();
+	}
+}
+
+FScopedDisableValidateOnSave::~FScopedDisableValidateOnSave()
+{
+	if (EditorValidationSubsystem)
+	{
+		EditorValidationSubsystem->PopDisableValidateOnSave();
+	}
 }
 
 UEditorValidatorSubsystem::UEditorValidatorSubsystem()
@@ -76,41 +97,20 @@ bool UEditorValidatorSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 
 void UEditorValidatorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
-	const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-	if (!AssetRegistryModule.Get().IsLoadingAssets())
+	// C++ registration
+	FCoreDelegates::OnPostEngineInit.AddUObject(this, &UEditorValidatorSubsystem::RegisterNativeValidators);
+
+	// Blueprint registration
+	if (IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+		AssetRegistry.IsLoadingAssets())
 	{
-		RegisterBlueprintValidators();
+		// We are still discovering assets, listen for the completion delegate before building the validator list
+		AssetRegistry.OnFilesLoaded().AddUObject(this, &UEditorValidatorSubsystem::RegisterBlueprintValidators);
 	}
 	else
 	{
-		// We are still discovering assets, listen for the completion delegate before building the graph
-		if (!AssetRegistryModule.Get().OnFilesLoaded().IsBoundToObject(this))
-		{
-			AssetRegistryModule.Get().OnFilesLoaded().AddUObject(this, &UEditorValidatorSubsystem::RegisterBlueprintValidators);
-		}
+		RegisterBlueprintValidators();
 	}
-
-	// C++ registration
-	TArray<UClass*> ValidatorClasses;
-	GetDerivedClasses(UEditorValidatorBase::StaticClass(), ValidatorClasses);
-	for (UClass* ValidatorClass : ValidatorClasses)
-	{
-		if (!ValidatorClass->HasAllClassFlags(CLASS_Abstract))
-		{
-			UPackage* const ClassPackage = ValidatorClass->GetOuterUPackage();
-			if (ClassPackage)
-			{
-				const FName ModuleName = FPackageName::GetShortFName(ClassPackage->GetFName());
-// AS FIX (PG): Allow registering Angelscript Validator Classes on startup, the ModuleName for these is "Angelscript", which doesn't exist
-				if (ValidatorClass->bIsScriptClass || FModuleManager::Get().IsModuleLoaded(ModuleName))
-// END AS FIX
-				{
-					UEditorValidatorBase* Validator = NewObject<UEditorValidatorBase>(GetTransientPackage(), ValidatorClass);
-					AddValidator(Validator);
-				}
-				}
-			}
-		}
 
 	// Register to SCC pre-submit callback
 	ISourceControlModule::Get().RegisterPreSubmitDataValidation(FSourceControlPreSubmitDataValidationDelegate::CreateUObject(this, &UEditorValidatorSubsystem::ValidateChangelistPreSubmit));
@@ -139,7 +139,7 @@ bool UEditorValidatorSubsystem::ShouldValidateAsset(
 		return false;
 	}
 
-	if (IsPathExcludedFromValidation(AssetPackageNameView))
+	if (Settings.bSkipExcludedDirectories && IsPathExcludedFromValidation(AssetPackageNameView))
 	{
 		return false;
 	}
@@ -147,39 +147,68 @@ bool UEditorValidatorSubsystem::ShouldValidateAsset(
 	return true;
 }
 
-// Rename to BP validators
-void UEditorValidatorSubsystem::RegisterBlueprintValidators()
+void UEditorValidatorSubsystem::RegisterNativeValidators()
 {
-	if (bAllowBlueprintValidators)
+	ensureAlwaysMsgf(!bHasRegisteredNativeValidators, TEXT("Native validators have already been registered!"));
+	if (bHasRegisteredNativeValidators)
 	{
-		// Locate all validators (include unloaded)
-		const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-		TArray<FAssetData> AllBPsAssetData;
-		AssetRegistryModule.Get().GetAssetsByClass(UEditorUtilityBlueprint::StaticClass()->GetClassPathName(), AllBPsAssetData, true);
+		return;
+	}
 
-		for (FAssetData& BPAssetData : AllBPsAssetData)
+	TArray<UClass*> ValidatorClasses;
+	GetDerivedClasses(UEditorValidatorBase::StaticClass(), ValidatorClasses);
+
+	for (UClass* ValidatorClass : ValidatorClasses)
+	{
+		// GetDerivedClasses may include a mix of C++ and loaded BP classes
+		// Skip any non-C++ classes, as well as anything that has already been registered by this point
+		if (!ValidatorClass->HasAllClassFlags(CLASS_Abstract) && !Validators.Contains(ValidatorClass->GetClassPathName()) 
+			&& FPackageName::IsScriptPackage(FNameBuilder(ValidatorClass->GetPackage()->GetFName())))
 		{
-			UClass* ParentClass = nullptr;
-			FString ParentClassName;
-			if (!BPAssetData.GetTagValue(FBlueprintTags::NativeParentClassPath, ParentClassName))
-			{
-				BPAssetData.GetTagValue(FBlueprintTags::ParentClassPath, ParentClassName);
-			}
-
-			if (!ParentClassName.IsEmpty())
-			{
-				UObject* Outer = nullptr;
-				ResolveName(Outer, ParentClassName, false, false);
-				ParentClass = FindObject<UClass>(Outer, *ParentClassName);
-				if (!ParentClass || !ParentClass->IsChildOf(UEditorValidatorBase::StaticClass()))
-				{
-					continue;
-				}
-			}
-
-			AddValidator(BPAssetData);
+			UEditorValidatorBase* Validator = NewObject<UEditorValidatorBase>(GetTransientPackage(), ValidatorClass);
+			AddValidator(Validator);
 		}
 	}
+
+	// Watch for native modules being added/removed
+	FModuleManager::Get().OnModulesChanged().AddUObject(this, &UEditorValidatorSubsystem::OnNativeModulesChanged);
+
+	bHasRegisteredNativeValidators = true;
+}
+
+void UEditorValidatorSubsystem::RegisterBlueprintValidators()
+{
+	ensureAlwaysMsgf(!bHasRegisteredBlueprintValidators, TEXT("Blueprint validators have already been registered!"));
+	if (bHasRegisteredBlueprintValidators)
+	{
+		return;
+	}
+
+	if (bAllowBlueprintValidators)
+	{
+		IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+
+		// Locate all Blueprint-based validator classes (include unloaded)
+		TSet<FTopLevelAssetPath> ValidatorClasses;
+		AssetRegistry.GetDerivedClassNames({ UEditorValidatorBase::StaticClass()->GetClassPathName() }, {}, ValidatorClasses);
+
+		for (const FTopLevelAssetPath& ValidatorClass : ValidatorClasses)
+		{
+			// IAssetRegistry::GetDerivedClassNames may include a mix of C++ and BP classes
+			// Skip any C++ classes, as well as anything that has already been registered by this point
+			if (!Validators.Contains(ValidatorClass) && !FPackageName::IsScriptPackage(FNameBuilder(ValidatorClass.GetPackageName())))
+			{
+				AddValidator(ValidatorClass);
+			}
+		}
+
+		// Watch for BPs being added/removed
+		// Recompilation is handled by the standard reinstancing logic, as Validators is a UPROPERTY
+		AssetRegistry.OnAssetsAdded().AddUObject(this, &UEditorValidatorSubsystem::OnAssetsAdded);
+		AssetRegistry.OnAssetsRemoved().AddUObject(this, &UEditorValidatorSubsystem::OnAssetsRemoved);
+	}
+
+	bHasRegisteredBlueprintValidators = true;
 }
 
 void UEditorValidatorSubsystem::Deinitialize()
@@ -192,31 +221,52 @@ void UEditorValidatorSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
+void UEditorValidatorSubsystem::PushDisableValidateOnSave()
+{
+	checkf(DisableValidateOnSaveCount < std::numeric_limits<decltype(DisableValidateOnSaveCount)>::max(), TEXT("PushDisableValidateOnSave overflow!"));
+	++DisableValidateOnSaveCount;
+}
+
+void UEditorValidatorSubsystem::PopDisableValidateOnSave()
+{
+	checkf(DisableValidateOnSaveCount > 0, TEXT("PopDisableValidateOnSave underflow!"));
+	--DisableValidateOnSaveCount;
+}
+
+bool UEditorValidatorSubsystem::ShouldValidateOnSave(bool bProceduralSave) const
+{
+	// Skip if not enabled
+	if (DisableValidateOnSaveCount > 0 || !GetDefault<UDataValidationSettings>()->bValidateOnSave)
+	{
+		return false;
+	}
+
+	// Skip auto and procedural saves
+	// For performance reasons, don't validate when making a procedural save by default. Assumption is we validated when saving previously. 
+	if (bProceduralSave || GEditor->IsAutosaving(EPackageAutoSaveType::Any))
+	{
+		return false;
+	}
+
+	return true;
+}
+
 void UEditorValidatorSubsystem::AddValidator(UEditorValidatorBase* InValidator)
 {
 	if (InValidator)
 	{
-		UClass* Class = InValidator->GetClass();
-		if (Cast<UBlueprintGeneratedClass>(Class))
-		{
-			if(UObject* ClassGenerator = Class->ClassGeneratedBy)
-			{
-				Validators.Add(FTopLevelAssetPath(ClassGenerator), InValidator);
-			}
-		}
-		else
-		{ 
-			Validators.Add(InValidator->GetClass()->GetClassPathName(), InValidator);
-		}
+		const FTopLevelAssetPath ValidatorClass = InValidator->GetClass()->GetClassPathName();
+		Validators.Add(ValidatorClass, InValidator);
+		ValidatorClassesPendingLoad.Remove(ValidatorClass);
 	}
 }
 
-void UEditorValidatorSubsystem::AddValidator(const FAssetData& InValidatorAssetData)
+void UEditorValidatorSubsystem::AddValidator(const FTopLevelAssetPath& InValidatorClass)
 {
-	if (InValidatorAssetData.IsValid())
+	if (InValidatorClass.IsValid())
 	{
-		Validators.Add(FTopLevelAssetPath(InValidatorAssetData.PackageName, InValidatorAssetData.AssetName), nullptr);
-		bNeedLoadingOfValidators = true;
+		Validators.Add(InValidatorClass, nullptr);
+		ValidatorClassesPendingLoad.Add(InValidatorClass);
 	}
 }
 
@@ -224,29 +274,30 @@ void UEditorValidatorSubsystem::RemoveValidator(UEditorValidatorBase* InValidato
 {
 	if (InValidator)
 	{
-		UClass* Class = InValidator->GetClass();
-		if (Cast<UBlueprintGeneratedClass>(Class))
-		{
-			if (UObject* ClassGenerator = Class->ClassGeneratedBy)
-			{
-				Validators.Remove(FTopLevelAssetPath(ClassGenerator));
-			}
-		}
-		else
-		{
-			Validators.Remove(InValidator->GetClass()->GetClassPathName());
-		}
+		RemoveValidator(InValidator->GetClass()->GetClassPathName());
+	}
+}
+
+void UEditorValidatorSubsystem::RemoveValidator(const FTopLevelAssetPath& InValidatorClass)
+{
+	if (InValidatorClass.IsValid())
+	{
+		Validators.Remove(InValidatorClass);
+		ValidatorClassesPendingLoad.Remove(InValidatorClass);
 	}
 }
 
 void UEditorValidatorSubsystem::CleanupValidators()
 {
 	Validators.Empty();
+	ValidatorClassesPendingLoad.Empty();
+	NativeModulesPendingLoad.Empty();
+	NativeModulesPendingUnload.Empty();
 }
 
 void UEditorValidatorSubsystem::ForEachEnabledValidator(TFunctionRef<bool(UEditorValidatorBase* Validator)> Callback) const
 {
-	LoadValidators();
+	UpdateValidators();
 
 	for (const TPair<FTopLevelAssetPath, TObjectPtr<UEditorValidatorBase>>& ValidatorPair : Validators)
 	{
@@ -371,7 +422,7 @@ int32 UEditorValidatorSubsystem::ValidateAssetsWithSettings(
 	const FValidateAssetsSettings& InSettings,
 	FValidateAssetsResults& OutResults) const
 {
-	FMessageLog DataValidationLog(UE::DataValidation::MessageLogName);
+	FMessageLog DataValidationLog(InSettings.MessageLogName);
 	DataValidationLog.SetCurrentPage(InSettings.MessageLogPageTitle);
 	ValidateAssetsInternal(DataValidationLog, TSet<FAssetData>{AssetDataList}, InSettings, OutResults);
 	
@@ -391,6 +442,7 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateAssetsInternal(
 {
 	IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
 
+	// The number of assets to validate may decrease from merging when dealing with external objects but it shouldn't increase
 	FScopedSlowTask SlowTask(AssetDataList.Num(), LOCTEXT("DataValidation.ValidateAssetsTask", "Validating Assets"));
 	if (!InSettings.bSilent)
 	{
@@ -416,16 +468,33 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateAssetsInternal(
 	TMap<FAssetData, TArray<FAssetData>> AssetsToExternalObjects;
 	for (auto It = AssetDataList.CreateIterator(); It; ++It)
 	{
-		if (!It->GetOptionalOuterPathName().IsNone())
+		if (It->GetOptionalOuterPathName().IsNone())
 		{
-			FSoftObjectPath Path = It->ToSoftObjectPath();
-			FAssetData OuterAsset = AssetRegistry.GetAssetByObjectPath(Path.GetWithoutSubPath(), true);
-			if (OuterAsset.IsValid())
-			{
-				AssetsToExternalObjects.FindOrAdd(OuterAsset).Add(*It);
-			}
-			It.RemoveCurrent();
+			// Standalone asset, leave it in the list
+			continue;
 		}
+
+		FAssetData OuterAsset = AssetRegistry.GetAssetByObjectPath(It->ToSoftObjectPath().GetWithoutSubPath(), true);
+		if (!OuterAsset.IsValid())
+		{
+			// We can't validate this asset if we can't find the package to load it into
+			It.RemoveCurrent();
+			continue;
+		}
+
+		// Special case for level instances in world partition - if the outer asset we'd like to validate is loaded & streamed in to 
+		// another world, validate that world instead. 
+		if (UWorld* AssetWorld = Cast<UWorld>(OuterAsset.FastGetAsset(false)))
+		{
+			if (   AssetWorld->PersistentLevel 
+				&& AssetWorld->PersistentLevel->OwningWorld != nullptr 
+				&& AssetWorld->PersistentLevel->OwningWorld != AssetWorld)
+			{
+				OuterAsset = AssetRegistry.GetAssetByObjectPath(FSoftObjectPath(AssetWorld->PersistentLevel->OwningWorld), true);
+			}
+		}
+		AssetsToExternalObjects.FindOrAdd(OuterAsset).Add(*It);
+		It.RemoveCurrent();
 	}
 	
 	// Add any packages which contain those external objects to be validated
@@ -453,6 +522,10 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateAssetsInternal(
 	OutResults.NumRequested = AssetDataList.Num();
 	
 	EDataValidationResult Result = EDataValidationResult::NotValidated;
+	// Loaded assets ought to have the standalone flag and so not be garbage collected, but keep weak pointers here for memory safety
+	TArray<TWeakObjectPtr<UPackage>> PackagesToUnload;	
+
+	const bool bLoadExternalObjects = InSettings.bLoadExternalObjectsForValidation && InSettings.bLoadAssetsForValidation;
 
 	// Now add to map or update as needed
 	for (const FAssetData& Data : AssetDataList)
@@ -496,7 +569,6 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateAssetsInternal(
 			->AddToken(FTextToken::Create(LOCTEXT("Data.ValidatingAsset", "Validating asset")));
 
 		UObject* LoadedAsset = Data.FastGetAsset(false);
-		const bool bAlreadyLoaded = LoadedAsset != nullptr;
 
 		TConstArrayView<FAssetData> ValidationExternalObjects;
 		if (const TArray<FAssetData>* ValidationExternalObjectsPtr = AssetsToExternalObjects.Find(Data))
@@ -504,13 +576,23 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateAssetsInternal(
 			ValidationExternalObjects = *ValidationExternalObjectsPtr;
 		}
 
-		FDataValidationContext ValidationContext(bAlreadyLoaded, InSettings.ValidationUsecase, ValidationExternalObjects);
+		FDataValidationContext ValidationContext(false, InSettings.ValidationUsecase, ValidationExternalObjects);
 		EDataValidationResult AssetResult = EDataValidationResult::NotValidated;
 		if (!LoadedAsset)
 		{
-			UE_LOG(LogContentValidation, Log, TEXT("Loading asset %s for validation"), *Data.ToSoftObjectPath().ToString());
+			UE_LOG(LogContentValidation, Log, TEXT("Loading asset %s for validation. After the validation we will %sunload it"), *Data.ToSoftObjectPath().ToString(), InSettings.bUnloadAssetsLoadedForValidation ? TEXT("") : TEXT("not "));
 			UE::DataValidation::FScopedLogMessageGatherer LogGatherer(InSettings.bCaptureAssetLoadLogs);
-			LoadedAsset = Data.GetAsset(); // Do not load external objects, validators should load external objects that they want via GetAssociatedExternalObjects in the validation context 
+			
+			// Don't pass the flag to load all external objects. Later we'll load external objects which are also part of the to-validate
+			// set if the settings allow for it.
+			LoadedAsset = Data.GetAsset(); 
+
+			ValidationContext.MarkAssetLoadedForValidation();
+
+			if (InSettings.bUnloadAssetsLoadedForValidation && LoadedAsset)
+			{
+				PackagesToUnload.Emplace(LoadedAsset->GetPackage());
+			}
 
 			WaitForAssetCompilationIfNecessary(InSettings.ValidationUsecase);
 			
@@ -539,6 +621,8 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateAssetsInternal(
 
 		if (LoadedAsset)
 		{
+			UE::DataValidation::FScopedLoadExternalObjects ExternalObjectsLoader(LoadedAsset, ValidationContext, bLoadExternalObjects);
+
 			UE::DataValidation::FScopedLogMessageGatherer LogGatherer(InSettings.bCaptureLogsDuringValidation);
 			AssetResult = IsObjectValidWithContext(LoadedAsset, ValidationContext);
 			
@@ -610,6 +694,10 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateAssetsInternal(
 							->AddToken(FTextToken::Create(LOCTEXT("DataValidation.ValidResult", "contains valid data.")));
 					}
 					break;
+				case EDataValidationResult::Invalid:
+					DataValidationLog.Info()->AddToken(FAssetDataToken::Create(Data))
+						->AddToken(FTextToken::Create(LOCTEXT("DataValidation.InvalidResult", "contains invalid data.")));
+					break;
 				case EDataValidationResult::NotValidated:
 					DataValidationLog.Info()->AddToken(FAssetDataToken::Create(Data))
 						->AddToken(FTextToken::Create(LOCTEXT("DataValidation.NotValidatedDataResult", "has no data validation.")));
@@ -636,7 +724,7 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateAssetsInternal(
 			Details.PackageName = Data.PackageName;
 			Details.AssetName = Data.AssetName;
 			Details.Result = AssetResult;
-			ValidationContext.SplitIssues(Details.ValidationWarnings, Details.ValidationErrors);
+			ValidationContext.SplitIssues(Details.ValidationWarnings, Details.ValidationErrors, &Details.ValidationMessages);
 
 			Details.ExternalObjects.Reserve(ValidationExternalObjects.Num());
 			for (const FAssetData& ExtData : ValidationExternalObjects)
@@ -650,6 +738,13 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateAssetsInternal(
 		DataValidationLog.Flush();
 		
 		Result = CombineDataValidationResults(Result, AssetResult);
+
+		if (PackagesToUnload.Num() > 0)
+		{
+			TArray<UPackage*> LocalPackages;
+			CopyFromWeakArray(LocalPackages, PackagesToUnload);
+			UPackageTools::UnloadPackages(LocalPackages);
+		}
 	}
 
 	// Broadcast now that we're complete so other systems can go back to their previous state.
@@ -685,13 +780,7 @@ void UEditorValidatorSubsystem::LogAssetValidationSummary(FMessageLog& DataValid
 
 void UEditorValidatorSubsystem::ValidateOnSave(TArray<FAssetData> AssetDataList, bool bProceduralSave) const
 {
-	// Only validate if enabled and not auto saving
-	if (!GetDefault<UDataValidationSettings>()->bValidateOnSave || GEditor->IsAutosaving())
-	{
-		return;
-	}
-
-	if (bProceduralSave)
+	if (!ShouldValidateOnSave(bProceduralSave))
 	{
 		return;
 	}
@@ -702,6 +791,11 @@ void UEditorValidatorSubsystem::ValidateOnSave(TArray<FAssetData> AssetDataList,
 		AssetDataList.SetNum(Algo::RemoveIf(AssetDataList, [this, &Settings, &Context](const FAssetData& Asset) { 
 			return !ShouldValidateAsset(Asset, Settings, Context); 
 		}));
+	}
+
+	if (AssetDataList.IsEmpty())
+	{
+		return;
 	}
 
 	FText SavedAsset = AssetDataList.Num() == 1 ? FText::FromName(AssetDataList[0].AssetName) : LOCTEXT("MultipleAssets", "multiple assets");
@@ -715,7 +809,7 @@ void UEditorValidatorSubsystem::ValidateOnSave(TArray<FAssetData> AssetDataList,
 
 	if (ValidateAssetsWithSettings(AssetDataList, Settings, Results) > 0)
 	{
-		FMessageLog DataValidationLog(UE::DataValidation::MessageLogName);
+		FMessageLog DataValidationLog(Settings.MessageLogName);
 
 		const FText ErrorMessageNotification = FText::Format(
 			LOCTEXT("ValidationFailureNotification", "Validation failed when saving {0}, check Data Validation log"), SavedAsset);
@@ -725,14 +819,7 @@ void UEditorValidatorSubsystem::ValidateOnSave(TArray<FAssetData> AssetDataList,
 
 void UEditorValidatorSubsystem::ValidateSavedPackage(FName PackageName, bool bProceduralSave)
 {
-	// Only validate if enabled and not auto saving
-	if (!GetDefault<UDataValidationSettings>()->bValidateOnSave || GEditor->IsAutosaving())
-	{
-		return;
-	}
-
-	// For performance reasons, don't validate when making a procedural save by default. Assumption is we validated when saving previously. 
-	if (bProceduralSave)
+	if (!ShouldValidateOnSave(bProceduralSave))
 	{
 		return;
 	}
@@ -802,6 +889,7 @@ void UEditorValidatorSubsystem::ValidateChangelistPreSubmit(
 	Settings.ValidationUsecase = EDataValidationUsecase::PreSubmit;
 	Settings.bLoadAssetsForValidation = GetDefault<UDataValidationSettings>()->bLoadAssetsWhenValidatingChangelists;
 	Settings.MessageLogPageTitle = FText::Format(LOCTEXT("MessageLogPageTitle.ValidateChangelist", "Changelist Validation: {0}"), FText::FromString(InChangelist->GetIdentifier()));
+	Settings.ShowMessageLogSeverity = { EMessageSeverity::Warning };
 
 	FValidateAssetsResults Results;
 	OutResult = ValidateChangelist(Changelist, Settings, Results);
@@ -810,20 +898,6 @@ void UEditorValidatorSubsystem::ValidateChangelistPreSubmit(
 	{
 		OutValidationWarnings = Details->ValidationWarnings;
 		OutValidationErrors = Details->ValidationErrors;
-		
-		for (const TSharedRef<FTokenizedMessage>& Message : Details->ValidationMessages)
-		{
-			switch (Message->GetSeverity())
-			{
-				case EMessageSeverity::Error:
-					OutValidationErrors.Add(Message->ToText());
-					break;
-				case EMessageSeverity::Warning:
-				case EMessageSeverity::PerformanceWarning:
-					OutValidationWarnings.Add(Message->ToText());
-					break;
-			}
-		}
 	}
 }
 
@@ -864,7 +938,7 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateChangelistsInternal(
 		return EDataValidationResult::NotValidated;
 	}
 
-	FMessageLog DataValidationLog(UE::DataValidation::MessageLogName);
+	FMessageLog DataValidationLog(Settings.MessageLogName);
 
 	// Choose a specific message log page for this output, flushing in case other recursive calls also write to this log
 	DataValidationLog.SetCurrentPage(Settings.MessageLogPageTitle);
@@ -931,6 +1005,11 @@ EDataValidationResult UEditorValidatorSubsystem::ValidateChangelistsInternal(
 	Result = CombineDataValidationResults(Result, AssetResult);
 	LogAssetValidationSummary(DataValidationLog, Settings, Result, OutResults);
 
+	if (const EMessageSeverity::Type* Severity = Settings.ShowMessageLogSeverity.GetPtrOrNull())
+	{
+		DataValidationLog.Open(*Severity, false);
+	}
+
 	return Result;
 }
 
@@ -986,42 +1065,149 @@ void UEditorValidatorSubsystem::GatherAssetsToValidateFromChangelist(
 	}
 }
 
-void UEditorValidatorSubsystem::LoadValidators() const
+void UEditorValidatorSubsystem::OnNativeModulesChanged(FName InModuleName, EModuleChangeReason InModuleChangeReason)
 {
-	const_cast<UEditorValidatorSubsystem*>(this)->LoadValidators();
+	switch (InModuleChangeReason)
+	{
+		case EModuleChangeReason::ModuleLoaded:
+			NativeModulesPendingLoad.Add(InModuleName);
+			NativeModulesPendingUnload.Remove(InModuleName);
+			break;
+
+		case EModuleChangeReason::ModuleUnloaded:
+			NativeModulesPendingUnload.Add(InModuleName);
+			NativeModulesPendingLoad.Remove(InModuleName);
+			break;
+
+		default:
+			break;
+	}
 }
 
-void UEditorValidatorSubsystem::LoadValidators() 
+void UEditorValidatorSubsystem::OnAssetsAdded(TConstArrayView<FAssetData> InAssets)
 {
-	if (bNeedLoadingOfValidators)
+	OnAssetsAddedOrRemoved(InAssets, [this](const FTopLevelAssetPath& BPGC) { AddValidator(BPGC); });
+}
+
+void UEditorValidatorSubsystem::OnAssetsRemoved(TConstArrayView<FAssetData> InAssets)
+{
+	OnAssetsAddedOrRemoved(InAssets, [this](const FTopLevelAssetPath& BPGC) { RemoveValidator(BPGC); });
+}
+
+void UEditorValidatorSubsystem::OnAssetsAddedOrRemoved(TConstArrayView<FAssetData> InAssets, TFunctionRef<void(const FTopLevelAssetPath& BPGC)> Callback)
+{
+	for (const FAssetData& Asset : InAssets)
 	{
-		for (TPair<FTopLevelAssetPath, TObjectPtr<UEditorValidatorBase>>& ValidatorPair : Validators)
+		if (const UClass* AssetClass = Asset.GetClass())
 		{
-			if (!ValidatorPair.Value)
+			if (AssetClass->IsChildOf<UEditorUtilityBlueprint>())
 			{
-				FSoftObjectPath ValidatorObjectSoftPath(ValidatorPair.Key);
-				UObject* ValidatorObject = ValidatorObjectSoftPath.ResolveObject();
-
-				// If this object isn't currently loaded, load it
-				if (ValidatorObject == nullptr)
+				// Uncooked BP
+				if (const UClass* ParentClass = UBlueprint::GetBlueprintParentClassFromAssetTags(Asset);
+					ParentClass && ParentClass->IsChildOf<UEditorValidatorBase>())
 				{
-					FCookLoadScope EditorOnlyLoadScope(ECookLoadType::EditorOnly);
-					FSoftObjectPathSerializationScope SerializationScope(NAME_None, NAME_None, ESoftObjectPathCollectType::EditorOnlyCollect, ESoftObjectPathSerializeType::AlwaysSerialize);
-					ValidatorObject = ValidatorObjectSoftPath.TryLoad();
-				}
-
-				if (ValidatorObject)
-				{
-					if (UEditorUtilityBlueprint* ValidatorBlueprint = Cast<UEditorUtilityBlueprint>(ValidatorObject))
+					FTopLevelAssetPath BPGC = FEditorClassUtils::GetClassPathNameFromAssetTag(Asset);
+					if (BPGC.IsNull())
 					{
-						UEditorValidatorBase* Validator = NewObject<UEditorValidatorBase>(GetTransientPackage(), ValidatorBlueprint->GeneratedClass);
-						ValidatorPair.Value = Validator;
+						BPGC = FTopLevelAssetPath(Asset.PackageName, FName(WriteToString<128>(Asset.AssetName, TEXT("_C"))));
 					}
+					Callback(BPGC);
+				}
+			}
+			else if (AssetClass->IsChildOf<UBlueprintGeneratedClass>())
+			{
+				// Cooked BPGC
+				if (const UClass* ParentClass = UBlueprint::GetBlueprintParentClassFromAssetTags(Asset);
+					ParentClass && ParentClass->IsChildOf<UEditorValidatorBase>())
+				{
+					Callback(FTopLevelAssetPath(Asset.PackageName, Asset.AssetName));
 				}
 			}
 		}
+	}
+}
 
-		bNeedLoadingOfValidators = false;
+void UEditorValidatorSubsystem::UpdateValidators() const
+{
+	const_cast<UEditorValidatorSubsystem*>(this)->UpdateValidators();
+}
+
+void UEditorValidatorSubsystem::UpdateValidators()
+{
+	UE_CLOG(!bHasRegisteredNativeValidators, LogContentValidation, Warning, TEXT("UpdateValidators request made before RegisterNativeValidators. Native validators may be missing!"));
+	UE_CLOG(!bHasRegisteredBlueprintValidators, LogContentValidation, Warning, TEXT("UpdateValidators request made before RegisterBlueprintValidators. Blueprint validators may be missing!"));
+
+	// Remove any existing validators for unloaded modules
+	if (NativeModulesPendingUnload.Num() > 0)
+	{
+		TSet<FName> ModulePackageNames;
+		ModulePackageNames.Reserve(NativeModulesPendingUnload.Num());
+		Algo::Transform(NativeModulesPendingUnload, ModulePackageNames, [](const FName ModuleName) { return FPackageName::GetModuleScriptPackageName(ModuleName); });
+
+		for (auto It = Validators.CreateIterator(); It; ++It)
+		{
+			if (ModulePackageNames.Contains(It->Key.GetPackageName()))
+			{
+				It.RemoveCurrent();
+			}
+		}
+
+		NativeModulesPendingUnload.Reset();
+	}
+
+	// Add any new validators for loaded modules
+	if (NativeModulesPendingLoad.Num() > 0)
+	{
+		TSet<FName> ModulePackageNames;
+		ModulePackageNames.Reserve(NativeModulesPendingLoad.Num());
+		Algo::Transform(NativeModulesPendingLoad, ModulePackageNames, [](const FName ModuleName) { return FPackageName::GetModuleScriptPackageName(ModuleName); });
+
+		// GetDerivedClasses has an accelerator table, so it's faster to query all the native UEditorValidatorBase classes (of which there will be relatively few) and 
+		// then filter them down by module, than it is to get all the classes of each pending module (of which there may be many) and then filter them by type
+		TArray<UClass*> ValidatorClasses;
+		GetDerivedClasses(UEditorValidatorBase::StaticClass(), ValidatorClasses);
+
+		for (UClass* ValidatorClass : ValidatorClasses)
+		{
+			// GetDerivedClasses may include a mix of C++ and loaded BP classes
+			// Skip any classes outside of the modules requested, as well as anything that has already been registered by this point
+			if (!ValidatorClass->HasAllClassFlags(CLASS_Abstract) && !Validators.Contains(ValidatorClass->GetClassPathName())
+				&& ModulePackageNames.Contains(ValidatorClass->GetPackage()->GetFName()))
+			{
+				UEditorValidatorBase* Validator = NewObject<UEditorValidatorBase>(GetTransientPackage(), ValidatorClass);
+				AddValidator(Validator);
+			}
+		}
+
+		NativeModulesPendingLoad.Reset();
+	}
+
+	// Add any new validators from pending Blueprint classes
+	if (ValidatorClassesPendingLoad.Num() > 0)
+	{
+		for (const FTopLevelAssetPath& ValidatorClassPendingLoad : ValidatorClassesPendingLoad)
+		{
+			if (TObjectPtr<UEditorValidatorBase>* ValidatorInstance = Validators.Find(ValidatorClassPendingLoad);
+				ensure(ValidatorInstance))
+			{
+				TSoftClassPtr<UEditorValidatorBase> ValidatorClassSoftPtr = TSoftClassPtr<UEditorValidatorBase>(FSoftObjectPath(ValidatorClassPendingLoad));
+				UClass* ValidatorClass = ValidatorClassSoftPtr.Get();
+
+				// If this class isn't currently loaded, load it
+				if (!ValidatorClass)
+				{
+					FCookLoadScope EditorOnlyLoadScope(ECookLoadType::EditorOnly);
+					FSoftObjectPathSerializationScope SerializationScope(NAME_None, NAME_None, ESoftObjectPathCollectType::EditorOnlyCollect, ESoftObjectPathSerializeType::AlwaysSerialize);
+					ValidatorClass = ValidatorClassSoftPtr.LoadSynchronous();
+				}
+
+				if (ValidatorClass && !ValidatorClass->HasAnyClassFlags(CLASS_Abstract))
+				{
+					*ValidatorInstance = NewObject<UEditorValidatorBase>(GetTransientPackage(), ValidatorClass);
+				}
+			}
+		}
+		ValidatorClassesPendingLoad.Reset();
 	}
 }
 

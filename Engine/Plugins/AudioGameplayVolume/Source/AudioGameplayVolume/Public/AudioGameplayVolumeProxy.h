@@ -5,6 +5,8 @@
 #include "AudioGameplayFlags.h"
 #include "AudioGameplayVolumeProxy.generated.h"
 
+#define UE_API AUDIOGAMEPLAYVOLUME_API
+
 // Forward Declarations 
 class FPrimitiveDrawInterface;
 class FProxyVolumeMutator;
@@ -19,8 +21,8 @@ struct FBodyInstance;
 /**
  *  UAudioGameplayVolumeProxy - Abstract proxy used on audio thread to represent audio gameplay volumes.
  */
-UCLASS(Abstract, EditInlineNew, HideDropdown)
-class AUDIOGAMEPLAYVOLUME_API UAudioGameplayVolumeProxy : public UObject
+UCLASS(MinimalAPI, Abstract, EditInlineNew, HideDropdown)
+class UAudioGameplayVolumeProxy : public UObject
 {
 	GENERATED_UCLASS_BODY()
 
@@ -31,17 +33,17 @@ public:
 
 	virtual ~UAudioGameplayVolumeProxy() = default;
 
-	virtual bool ContainsPosition(const FVector& Position) const;
-	virtual void InitFromComponent(const UAudioGameplayVolumeComponent* Component);
+	UE_API virtual bool ContainsPosition(const FVector& Position) const;
+	UE_API virtual void InitFromComponent(const UAudioGameplayVolumeComponent* Component);
 
-	void FindMutatorPriority(FAudioProxyMutatorPriorities& Priorities) const;
-	void GatherMutators(const FAudioProxyMutatorPriorities& Priorities, FAudioProxyMutatorSearchResult& OutResult) const;
+	UE_API void FindMutatorPriority(FAudioProxyMutatorPriorities& Priorities) const;
+	UE_API void GatherMutators(const FAudioProxyMutatorPriorities& Priorities, FAudioProxyMutatorSearchResult& OutResult) const;
 
-	void AddPayloadType(PayloadFlags InType);
-	bool HasPayloadType(PayloadFlags InType) const;
+	UE_API void AddPayloadType(PayloadFlags InType);
+	UE_API bool HasPayloadType(PayloadFlags InType) const;
 
-	uint32 GetVolumeID() const;
-	uint32 GetWorldID() const;
+	UE_API uint32 GetVolumeID() const;
+	UE_API uint32 GetWorldID() const;
 
 	/** Used for debug visualization of UAudioGameplayVolumeProxy in the editor */
 	virtual void DrawVisualization(const UActorComponent* Component, const FSceneView* View, FPrimitiveDrawInterface* PDI) {}
@@ -58,8 +60,8 @@ protected:
 /**
  *  UAGVPrimitiveComponentProxy - Proxy based on a volume's primitive component
  */
-UCLASS(meta = (DisplayName = "AGV Primitive Proxy"))
-class AUDIOGAMEPLAYVOLUME_API UAGVPrimitiveComponentProxy : public UAudioGameplayVolumeProxy
+UCLASS(MinimalAPI, meta = (DisplayName = "AGV Primitive Proxy"))
+class UAGVPrimitiveComponentProxy : public UAudioGameplayVolumeProxy
 {
 	GENERATED_UCLASS_BODY()
 
@@ -67,25 +69,20 @@ public:
 
 	virtual ~UAGVPrimitiveComponentProxy() = default;
 
-	virtual bool ContainsPosition(const FVector& Position) const override;
-	virtual void InitFromComponent(const UAudioGameplayVolumeComponent* Component) override;
+	UE_API virtual bool ContainsPosition(const FVector& Position) const override;
+	UE_API virtual void InitFromComponent(const UAudioGameplayVolumeComponent* Component) override;
 
 protected:
-	
-	/** Returns false if we can skip the physics body query, which can be expensive */
-	bool NeedsPhysicsQuery(UPrimitiveComponent* PrimitiveComponent, const FVector& Position) const;
 
 	UPROPERTY(Transient)
-	TObjectPtr<UPrimitiveComponent> PrimitiveComp;
-
-	TWeakObjectPtr<UPrimitiveComponent> WeakPrimative;
+	TArray<TObjectPtr<UPrimitiveComponent>> Primitives;
 };
 
 /**
  *  UAGVConditionProxy - Proxy for use with the UAudioGameplayCondition interface
  */
-UCLASS(meta = (DisplayName = "AGV Condition Proxy"))
-class AUDIOGAMEPLAYVOLUME_API UAGVConditionProxy : public UAudioGameplayVolumeProxy
+UCLASS(MinimalAPI, meta = (DisplayName = "AGV Condition Proxy"))
+class UAGVConditionProxy : public UAudioGameplayVolumeProxy
 {
 	GENERATED_UCLASS_BODY()
 
@@ -93,13 +90,13 @@ public:
 
 	virtual ~UAGVConditionProxy() = default;
 
-	virtual bool ContainsPosition(const FVector& Position) const override;
-	virtual void InitFromComponent(const UAudioGameplayVolumeComponent* Component) override;
+	UE_API virtual bool ContainsPosition(const FVector& Position) const override;
+	UE_API virtual void InitFromComponent(const UAudioGameplayVolumeComponent* Component) override;
 
 protected:
 
 	UPROPERTY(Transient)
 	TObjectPtr<const UObject> ObjectPtr;
-
-	TWeakObjectPtr<const UObject> WeakObject;
 };
+
+#undef UE_API

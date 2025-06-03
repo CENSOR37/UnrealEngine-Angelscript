@@ -8,20 +8,10 @@
 
 #include "MaterialShaderType.h"
 #include "MaterialShared.h"
-#include "SceneView.h"
 #include "Shader.h"
 #include "ShaderParameterUtils.h"
 #include "RHIFwd.h"
 #include "Serialization/MemoryLayout.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "GlobalShader.h"
-#include "HAL/IConsoleManager.h"
-#include "RHI.h"
-#include "ShaderParameters.h"
-#include "ShaderParameterUtils.h"
-#endif
 
 class FScene;
 class FUniformExpressionSet;
@@ -88,14 +78,11 @@ public:
 	}
 
 	/** Sets pixel parameters that are material specific but not FMeshBatch specific. */
-	void SetParameters(
+	RENDERER_API void SetParameters(
 		FRHIBatchedShaderParameters& BatchedParameters,
 		const FMaterialRenderProxy* MaterialRenderProxy,
 		const FMaterial& Material,
-		const FSceneView& View)
-	{
-		SetParameters(BatchedParameters, MaterialRenderProxy, Material, View.Family->Scene);
-	}
+		const FSceneView& View);
 	
 	/** Sets pixel parameters that are material specific but not FMeshBatch specific. */
 	RENDERER_API void SetParameters(
@@ -148,3 +135,7 @@ protected:
 	LAYOUT_FIELD_EDITORONLY(FRHIUniformBufferLayoutInitializer, DebugUniformExpressionUBLayout);
 	LAYOUT_FIELD_EDITORONLY(FMemoryImageString, DebugDescription);
 };
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "SceneView.h"
+#endif

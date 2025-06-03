@@ -122,6 +122,9 @@ public:
 
 		/** Whether the context menu can be opened  */
 		SLATE_ATTRIBUTE(bool, AllowContextMenu)
+	
+		/** Whether the IntegratedKeyboard is enabled  */
+		SLATE_ATTRIBUTE(bool, EnableIntegratedKeyboard)
 
 		/** Delegate to call before a context menu is opened. User returns the menu content or null to the disable context menu */
 		SLATE_EVENT(FOnContextMenuOpening, OnContextMenuOpening)
@@ -204,6 +207,16 @@ public:
 	 */
 	SLATE_API FText GetText() const;
 
+	/**
+	 * Sets the text currently being edited
+	 * Note: Doesn't override the bound Text attribute, nor does it call OnTextChanged
+	 *
+	 * @param InNewText	The new editable text
+	 *
+	 * @return true if the text was updated, false if the text was already up-to-date
+	 */
+	SLATE_API bool SetEditableText(const FText& InNewText);
+
 	/** See the HintText attribute */
 	SLATE_API void SetHintText( const TAttribute< FText >& InHintText );
 	
@@ -227,6 +240,9 @@ public:
 
 	/** See the AllowContextMenu attribute */
 	SLATE_API void SetAllowContextMenu(const TAttribute< bool >& InAllowContextMenu);
+
+	/** See the EnableIntegratedKeyboard attribute */
+	SLATE_API void SetEnableIntegratedKeyboard(const TAttribute< bool >& InEnableIntegratedKeyboard);
 
 	/** Set the VirtualKeyboardDismissAction attribute */
 	SLATE_API void SetVirtualKeyboardDismissAction(TAttribute< EVirtualKeyboardDismissAction > InVirtualKeyboardDismissAction);
@@ -369,6 +385,12 @@ public:
 	/** Register and activate the IME context for this text layout */
 	SLATE_API void EnableTextInputMethodContext();
 
+	/** Get the current selection */
+	SLATE_API FTextSelection GetSelection() const;
+
+	/** Select a block of text */
+	SLATE_API void SelectText(const FTextLocation& InSelectionStart, const FTextLocation& InCursorLocation);
+
 protected:
 	//~ Begin SWidget Interface
 	SLATE_API virtual void Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime ) override;
@@ -408,6 +430,7 @@ public:
 	SLATE_API virtual bool IsTextReadOnly() const override;
 	SLATE_API virtual bool IsTextPassword() const override;
 	SLATE_API virtual bool IsMultiLineTextEdit() const override;
+	SLATE_API virtual bool IsIntegratedKeyboardEnabled() const override;
 	//~ End ISlateEditableTextWidget Interface
 
 protected:
@@ -478,6 +501,9 @@ protected:
 
 	/** Whether to disable the context menu */
 	TAttribute<bool> bAllowContextMenu;
+
+	/** Whether to enable integrated keyboard */
+	TAttribute<bool> bEnableIntegratedKeyboard;
 
 	/** Delegate to call before a context menu is opened */
 	FOnContextMenuOpening OnContextMenuOpening;

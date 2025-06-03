@@ -7,9 +7,16 @@
 
 namespace uba
 {
+	#if !defined(UBA_IS_DETOURED_INCLUDE)
+	u32 GetLongPathNameW(const tchar* lpszShortPath, tchar* lpszLongPath, u32 cchBuffer);
+	#define Local_GetLongPathNameW GetLongPathNameW
+	#endif
+
+
 	inline bool FixPath2(const tchar* fileName, const tchar* workingDir, u64 workingDirCharLen, tchar* buffer, u64 bufferCharCapacity, u32* outBufferCharLen)
 	{
 		buffer[1] = 0;
+		UBA_ASSERT(fileName);
 		UBA_ASSERTF(workingDir == nullptr || !*workingDir || workingDir[workingDirCharLen-1] == PathSeparator, TC("WorkingDir needs to end with path separator"));
 
 #if PLATFORM_WINDOWS
@@ -62,6 +69,36 @@ namespace uba
 			read = fullName;
 		}
 
+		if (read[0] == '\\')
+		{
+			if (read[1] == '\\')
+			{
+				if (read[2] == '?' && read[3] == '\\')
+					read += 4;
+				else if (read[2] == '.' && read[3] == '\\')
+				{
+					if (read[5] != ':') // Non volume path.. keep prefix
+					{
+						UBA_ASSERT(false);
+						*write++ = '\\';
+						*write++ = '\\';
+						*write++ = '.';
+						*write++ = '\\';
+					}
+					read += 4;
+				}
+			}
+			else if (read[1] == '?' && read[2] == '?' && read[3] == '\\')
+			{
+				read += 4;
+				if (read[0] == 'U' && read[1] == 'N' && read[2] == 'C')
+				{
+					*write++ = '\\';
+					read += 3;
+				}
+			}
+		}
+
 		while (tchar c = *read++)
 		{
 			if (c == '/')
@@ -75,12 +112,6 @@ namespace uba
 				hasDotDot = true;
 			if (c == '\\')
 			{
-				if (lastChar == '?' && (lastLastChar == '?' || lastLastChar == '\\')) // We want to get rid of \\??\ and \\?\ .
-				{
-					write = buffer;
-					continue;
-				}
-				//hasSlash = true;
 				if (lastChar == '.')
 					hasDotBeforeSlash = true;
 				if (lastChar == '\\' && seenNonBackslash)
@@ -112,7 +143,7 @@ namespace uba
 			buffer[workingDirCharLen - 1] = 0;
 			charLen = workingDirCharLen;
 		}
-		else if (buffer[0] == '\\' && buffer[1] == '\\') // Network path, or pipe or something
+		else if (IsUncPath(buffer)) // Network path, or pipe or something
 		{
 			startsWithDoubleBackslash = true;
 		}
@@ -127,12 +158,13 @@ namespace uba
 
 			UBA_ASSERTF(workingDir && *workingDir, TC("No working dir provided but path is relative (%s)"), buffer);
 			tchar temp2[1024];
-			UBA_ASSERTF(workingDirCharLen + charLen < sizeof_array(temp2), TC("%llu + %llu < %llu"), workingDirCharLen, charLen, sizeof_array(temp2));
+			UBA_ASSERTF(workingDirCharLen + charLen < sizeof_array(temp2), TC("%llu + %llu < %i"), workingDirCharLen, charLen, sizeof_array(temp2));
 			memcpy(temp2, workingDir, workingDirCharLen*sizeof(tchar));
 			memcpy(temp2 + workingDirCharLen, copyFrom, charLen*sizeof(tchar));
 			charLen += workingDirCharLen;
 			UBA_ASSERTF(charLen+1 <= bufferCharCapacity, TC("%llu+1 <= %llu"), charLen, bufferCharCapacity);
 			memcpy(buffer, temp2, (charLen+1)*sizeof(tchar));
+			startsWithDoubleBackslash = IsUncPath(buffer);
 		}
 		else if (lastChar == '.' && charLen == 4) // X:.  .. this expands to X:\ unless working dir matches drive, then it becomes working dir
 		{
@@ -217,12 +249,15 @@ namespace uba
 			++charLen;
 		}
 
-		UBA_ASSERTF(charLen <= bufferCharCapacity, TC("Buffer overflow (Capacity %llu) fixing path %s"), fileName);
+		UBA_ASSERTF(charLen <= bufferCharCapacity, TC("Buffer overflow (Capacity %llu) fixing path %s"), bufferCharCapacity, fileName);
 
 		if (outBufferCharLen)
 			*outBufferCharLen = u32(charLen - 1); // Remove terminator
 		return true;
 #else
+		if (fileName[0] == '\"')
+			++fileName;
+
 		StringBuffer<MaxPath> tmp;
 		if (fileName[0] == '~')
 		{
@@ -246,6 +281,8 @@ namespace uba
 		u64 len = strlen(fileName);
 		memcpy(buffer + memPos, fileName, len);
 		memPos += len;
+		if (buffer[memPos -1] == '\"')
+			--memPos;
 		buffer[memPos] = 0;
 		//printf("PATH: %s\n", buffer);
 		//fflush(stdout);
@@ -320,5 +357,13 @@ namespace uba
 		buffer.count += count;
 	}
 
-	inline bool IsAbsolutePath(const tchar* path) { return path ? (IsWindows ? (path[0] && path[1] == ':') : path[0] == '/') : false; }
+	inline bool IsAbsolutePath(const tchar* path)
+	{
+		if (!path)
+			return false;
+		if constexpr (IsWindows)
+			return (path[0] && path[1] == ':') || IsUncPath(path);
+		else
+			return path[0] == '/';
+	}
 }

@@ -12,13 +12,18 @@
 #include "RayTracingGeometry.h"
 #include "RenderUtils.h"
 
-#include "Serialization/MemoryReader.h"
+#include "Rendering/RayTracingStreamableAsset.h"
 
 #include "Math/UnitConversion.h"
 
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
+
+#include "Engine/Engine.h"
 
 #if RHI_RAYTRACING
+
+DECLARE_LOG_CATEGORY_CLASS(LogRayTracingGeometryManager, Log, All);
 
 static bool bHasRayTracingEnableChanged = false;
 static TAutoConsoleVariable<int32> CVarRayTracingEnable(
@@ -41,8 +46,8 @@ static TAutoConsoleVariable<int32> CVarRayTracingEnable(
 
 static TAutoConsoleVariable<bool> CVarRayTracingUseReferenceBasedResidency(
 	TEXT("r.RayTracing.UseReferenceBasedResidency"),
-	false,
-	TEXT("(EXPERIMENTAL) Whether raytracing geometries should be resident or evicted based on whether they're referenced in TLAS"),
+	true,
+	TEXT("Whether raytracing geometries should be resident or evicted based on whether they're referenced in TLAS."),
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* InVariable)
 		{
 			FGlobalComponentRecreateRenderStateContext Context;
@@ -64,12 +69,21 @@ static FAutoConsoleVariableRef CVarNaniteStreamingMaxPendingRequests(
 	ECVF_ReadOnly
 );
 
-static int32 GRayTracingResidentGeometryMemoryPoolSizeInMB = 256;
+static int32 GRayTracingResidentGeometryMemoryPoolSizeInMB = 400;
 static FAutoConsoleVariableRef CVarRayTracingResidentGeometryMemoryPoolSizeInMB(
 	TEXT("r.RayTracing.ResidentGeometryMemoryPoolSizeInMB"),
 	GRayTracingResidentGeometryMemoryPoolSizeInMB,
 	TEXT("Size of the ray tracing geometry pool.\n")
 	TEXT("If pool size is larger than the requested geometry size, some unreferenced geometries will stay resident to reduce build overhead when they are requested again."),
+	ECVF_RenderThreadSafe
+);
+
+static float GRayTracingApproximateCompactionRatio = 0.5f;
+static FAutoConsoleVariableRef CVarRayTracingApproximateCompactionRatio(
+	TEXT("r.RayTracing.ApproximateCompactionRatio"),
+	GRayTracingApproximateCompactionRatio,
+	TEXT("Ratio used by Ray Tracing Geometry Manager to approximate the ray tracing geometry size after compaction.\n")
+	TEXT("This will be removed in a future version once Ray Tracing Geometry Manager tracks the actual compacted sizes."),
 	ECVF_RenderThreadSafe
 );
 
@@ -93,6 +107,13 @@ static FAutoConsoleVariableRef CVarRayTracingNumAlwaysResidentLODs(
 	ECVF_RenderThreadSafe
 );
 
+static TAutoConsoleVariable<bool> CVarRayTracingOnDemandGeometryBuffersStreaming(
+	TEXT("r.RayTracing.OnDemandGeometryBuffersStreaming"),
+	true,
+	TEXT("Whether to stream-in VB/IB buffers required to update dynamic geometry on-demand instead of keeping it in memory."),
+	ECVF_RenderThreadSafe
+);
+
 static int32 GRayTracingMaxBuiltPrimitivesPerFrame = -1;
 static FAutoConsoleVariableRef CVarRayTracingMaxBuiltPrimitivesPerFrame(
 	TEXT("r.RayTracing.Geometry.MaxBuiltPrimitivesPerFrame"),
@@ -109,6 +130,24 @@ static FAutoConsoleVariableRef CVarRayTracingPendingBuildPriorityBoostPerFrame(
 	ECVF_RenderThreadSafe
 );
 
+static bool GRayTracingShowOnScreenWarnings = true;
+static FAutoConsoleVariableRef CVarRayTracingShowOnScreenWarnings(
+	TEXT("r.RayTracing.ShowOnScreenWarnings"),
+	GRayTracingShowOnScreenWarnings,
+	TEXT("Whether to show on-screen warnings related to ray tracing."),
+	ECVF_RenderThreadSafe
+);
+
+#if DO_CHECK
+static bool GRayTracingTestCheckIntegrity = false;
+static FAutoConsoleVariableRef CVarRayTracingTestCheckIntegrity(
+	TEXT("r.RayTracing.Test.CheckIntegrity"),
+	GRayTracingTestCheckIntegrity,
+	TEXT("Whether to check integrity of cached state related to ray tracing."),
+	ECVF_RenderThreadSafe
+);
+#endif
+
 DECLARE_STATS_GROUP(TEXT("Ray Tracing Geometry"), STATGROUP_RayTracingGeometry, STATCAT_Advanced);
 
 DECLARE_DWORD_ACCUMULATOR_STAT(TEXT("Geometry Count"), STAT_RayTracingGeometryCount, STATGROUP_RayTracingGeometry);
@@ -116,6 +155,7 @@ DECLARE_DWORD_ACCUMULATOR_STAT(TEXT("Geometry Group Count"), STAT_RayTracingGeom
 
 DECLARE_MEMORY_STAT(TEXT("Resident Memory"), STAT_RayTracingGeometryResidentMemory, STATGROUP_RayTracingGeometry);
 DECLARE_MEMORY_STAT(TEXT("Always Resident Memory"), STAT_RayTracingGeometryAlwaysResidentMemory, STATGROUP_RayTracingGeometry);
+DECLARE_MEMORY_STAT(TEXT("Referenced Memory"), STAT_RayTracingGeometryReferencedMemory, STATGROUP_RayTracingGeometry);
 DECLARE_MEMORY_STAT(TEXT("Requested Memory"), STAT_RayTracingGeometryRequestedMemory, STATGROUP_RayTracingGeometry);
 
 DECLARE_DWORD_ACCUMULATOR_STAT(TEXT("Pending Builds"), STAT_RayTracingPendingBuilds, STATGROUP_RayTracingGeometry);
@@ -166,24 +206,28 @@ static float GetInitialBuildPriority(ERTAccelerationStructureBuildPriority InBui
 	}
 }
 
-FRayTracingGeometryManager::BuildRequestIndex FRayTracingGeometryManager::RequestBuildAccelerationStructure(FRayTracingGeometry* InGeometry, ERTAccelerationStructureBuildPriority InPriority, EAccelerationStructureBuildMode InBuildMode)
+FRayTracingGeometryManager::FBuildRequestIndex FRayTracingGeometryManager::RequestBuildAccelerationStructure(FRayTracingGeometry* InGeometry, ERTAccelerationStructureBuildPriority InPriority, EAccelerationStructureBuildMode InBuildMode)
 {
+	check(InGeometry->RayTracingBuildRequestIndex == INDEX_NONE);
+
 	FBuildRequest Request;
 	Request.BuildPriority = GetInitialBuildPriority(InPriority);
 	Request.Owner = InGeometry;
 	Request.BuildMode = EAccelerationStructureBuildMode::Build;
 
 	FScopeLock ScopeLock(&RequestCS);
-	BuildRequestIndex RequestIndex = GeometryBuildRequests.Add(Request);
+	FBuildRequestIndex RequestIndex = GeometryBuildRequests.Add(Request);
 	GeometryBuildRequests[RequestIndex].RequestIndex = RequestIndex;
 
 	INC_DWORD_STAT(STAT_RayTracingPendingBuilds);
 	INC_DWORD_STAT_BY(STAT_RayTracingPendingBuildPrimitives, InGeometry->Initializer.TotalPrimitiveCount);
 
+	InGeometry->RayTracingBuildRequestIndex = RequestIndex;
+	
 	return RequestIndex;
 }
 
-void FRayTracingGeometryManager::RemoveBuildRequest(BuildRequestIndex InRequestIndex)
+void FRayTracingGeometryManager::RemoveBuildRequest(FBuildRequestIndex InRequestIndex)
 {
 	FScopeLock ScopeLock(&RequestCS);
 
@@ -193,7 +237,12 @@ void FRayTracingGeometryManager::RemoveBuildRequest(BuildRequestIndex InRequestI
 	GeometryBuildRequests.RemoveAt(InRequestIndex);
 }
 
-RayTracing::GeometryGroupHandle FRayTracingGeometryManager::RegisterRayTracingGeometryGroup(uint32 NumLODs, uint32 CurrentFirstLODIdx)
+bool FRayTracingGeometryManager::IsAlwaysResidentGeometry(const FRayTracingGeometry* InGeometry, const FRayTracingGeometryGroup& Group)
+{
+	return InGeometry->LODIndex >= Group.GeometryHandles.Num() - GRayTracingNumAlwaysResidentLODs;
+}
+
+RayTracing::FGeometryGroupHandle FRayTracingGeometryManager::RegisterRayTracingGeometryGroup(uint32 NumLODs, uint32 CurrentFirstLODIdx)
 {
 	FScopeLock ScopeLock(&MainCS);
 
@@ -202,14 +251,14 @@ RayTracing::GeometryGroupHandle FRayTracingGeometryManager::RegisterRayTracingGe
 	Group.NumReferences = 1;
 	Group.CurrentFirstLODIdx = CurrentFirstLODIdx;
 
-	RayTracing::GeometryGroupHandle Handle = RegisteredGroups.Add(MoveTemp(Group));
+	RayTracing::FGeometryGroupHandle Handle = RegisteredGroups.Add(MoveTemp(Group));
 
 	INC_DWORD_STAT(STAT_RayTracingGeometryGroupCount);
 
 	return Handle;
 }
 
-void FRayTracingGeometryManager::ReleaseRayTracingGeometryGroup(RayTracing::GeometryGroupHandle Handle)
+void FRayTracingGeometryManager::ReleaseRayTracingGeometryGroup(RayTracing::FGeometryGroupHandle Handle)
 {
 	FScopeLock ScopeLock(&MainCS);
 
@@ -218,7 +267,7 @@ void FRayTracingGeometryManager::ReleaseRayTracingGeometryGroup(RayTracing::Geom
 	ReleaseRayTracingGeometryGroupReference(Handle);
 }
 
-void FRayTracingGeometryManager::ReleaseRayTracingGeometryGroupReference(RayTracing::GeometryGroupHandle Handle)
+void FRayTracingGeometryManager::ReleaseRayTracingGeometryGroupReference(RayTracing::FGeometryGroupHandle Handle)
 {
 	FRayTracingGeometryGroup& Group = RegisteredGroups[Handle];
 
@@ -226,7 +275,7 @@ void FRayTracingGeometryManager::ReleaseRayTracingGeometryGroupReference(RayTrac
 
 	if (Group.NumReferences == 0)
 	{
-		for (RayTracingGeometryHandle GeometryHandle : Group.GeometryHandles)
+		for (FGeometryHandle GeometryHandle : Group.GeometryHandles)
 		{
 			checkf(GeometryHandle == INDEX_NONE, TEXT("All FRayTracingGeometry in a group must be unregistered before releasing the group."));
 		}
@@ -235,18 +284,19 @@ void FRayTracingGeometryManager::ReleaseRayTracingGeometryGroupReference(RayTrac
 
 		RegisteredGroups.RemoveAt(Handle);
 		ReferencedGeometryGroups.Remove(Handle);
+		ReferencedGeometryGroupsForDynamicUpdate.Remove(Handle);
 
 		DEC_DWORD_STAT(STAT_RayTracingGeometryGroupCount);
 	}
 }
 
-FRayTracingGeometryManager::RayTracingGeometryHandle FRayTracingGeometryManager::RegisterRayTracingGeometry(FRayTracingGeometry* InGeometry)
+FRayTracingGeometryManager::FGeometryHandle FRayTracingGeometryManager::RegisterRayTracingGeometry(FRayTracingGeometry* InGeometry)
 {
 	check(InGeometry);
 
 	FScopeLock ScopeLock(&MainCS);
 
-	RayTracingGeometryHandle Handle = RegisteredGeometries.Add({});
+	FGeometryHandle Handle = RegisteredGeometries.Add({});
 
 	FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[Handle];
 	RegisteredGeometry.Geometry = InGeometry;
@@ -264,14 +314,14 @@ FRayTracingGeometryManager::RayTracingGeometryHandle FRayTracingGeometryManager:
 		Group.GeometryHandles[InGeometry->LODIndex] = Handle;
 		++Group.NumReferences;
 
-		const bool bAlwaysResident = InGeometry->LODIndex >= Group.GeometryHandles.Num() - GRayTracingNumAlwaysResidentLODs;
+		RegisteredGeometry.bAlwaysResident = IsAlwaysResidentGeometry(InGeometry, Group);
 
-		if (bAlwaysResident)
+		if (RegisteredGeometry.bAlwaysResident)
 		{
 			AlwaysResidentGeometries.Add(Handle);
 		}
 
-		if (IsRayTracingEnabled() && InGeometry->LODIndex >= Group.CurrentFirstLODIdx && (!IsRayTracingUsingReferenceBasedResidency() || bAlwaysResident))
+		if (IsRayTracingEnabled() && InGeometry->LODIndex >= Group.CurrentFirstLODIdx && (!IsRayTracingUsingReferenceBasedResidency() || RegisteredGeometry.bAlwaysResident))
 		{
 			PendingStreamingRequests.Add(Handle);
 			INC_DWORD_STAT(STAT_RayTracingPendingStreamingRequests);
@@ -285,7 +335,7 @@ FRayTracingGeometryManager::RayTracingGeometryHandle FRayTracingGeometryManager:
 	return Handle;
 }
 
-void FRayTracingGeometryManager::ReleaseRayTracingGeometryHandle(RayTracingGeometryHandle Handle)
+void FRayTracingGeometryManager::ReleaseRayTracingGeometryHandle(FGeometryHandle Handle)
 {
 	check(Handle != INDEX_NONE);
 
@@ -294,15 +344,7 @@ void FRayTracingGeometryManager::ReleaseRayTracingGeometryHandle(RayTracingGeome
 	FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[Handle];
 
 	// Cancel associated streaming request if currently in-flight
-	if (RegisteredGeometry.StreamingRequestIndex != INDEX_NONE)
-	{
-		FStreamingRequest& StreamingRequest = StreamingRequests[RegisteredGeometry.StreamingRequestIndex];
-		check(StreamingRequest.GeometryHandle == Handle);
-
-		StreamingRequest.Reset();
-
-		RegisteredGeometry.StreamingRequestIndex = INDEX_NONE;
-	}
+	CancelStreamingRequest(RegisteredGeometry);
 
 	if (RegisteredGeometry.Geometry->GroupHandle != INDEX_NONE)
 	{
@@ -334,6 +376,8 @@ void FRayTracingGeometryManager::ReleaseRayTracingGeometryHandle(RayTracingGeome
 
 		if (NumRemoved > 0)
 		{
+			checkf(RegisteredGeometry.bAlwaysResident, TEXT("Geometry should have the bAlwaysResident flag enabled since it was in the AlwaysResidentGeometries set."));
+
 			TotalAlwaysResidentSize -= RegisteredGeometry.Size;
 		}
 	}
@@ -350,20 +394,22 @@ void FRayTracingGeometryManager::ReleaseRayTracingGeometryHandle(RayTracingGeome
 	DEC_DWORD_STAT(STAT_RayTracingGeometryCount);
 }
 
-void FRayTracingGeometryManager::SetRayTracingGeometryStreamingData(const FRayTracingGeometry* Geometry, FByteBulkData& BulkData, uint32 Offset, uint32 Size)
+void FRayTracingGeometryManager::SetRayTracingGeometryStreamingData(const FRayTracingGeometry* Geometry, FRayTracingStreamableAsset& StreamableAsset)
 {
 	FScopeLock ScopeLock(&MainCS);
 
 	checkf(RegisteredGeometries.IsValidIndex(Geometry->RayTracingGeometryHandle), TEXT("SetRayTracingGeometryStreamingData(...) can only be used with FRayTracingGeometry that has been registered with FRayTracingGeometryManager."));
 
 	FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[Geometry->RayTracingGeometryHandle];
-	RegisteredGeometry.StreamableData = &BulkData;
-	RegisteredGeometry.StreamableDataOffset = Offset;
-	RegisteredGeometry.StreamableDataSize = Size;
+	RegisteredGeometry.StreamableAsset = &StreamableAsset;
+	RegisteredGeometry.StreamableBVHSize = StreamableAsset.GetRequestSizeBVH();
+	RegisteredGeometry.StreamableBuffersSize = StreamableAsset.GetRequestSizeBuffers();
+
+	checkf(RegisteredGeometry.StreamableBVHSize > 0 || RegisteredGeometry.StreamableBuffersSize > 0, TEXT("FRayTracingStreamableAsset should have data to stream."));
 }
 
 
-void FRayTracingGeometryManager::SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListBase& RHICmdList, RayTracing::GeometryGroupHandle Handle, uint8 NewCurrentFirstLODIdx)
+void FRayTracingGeometryManager::SetRayTracingGeometryGroupCurrentFirstLODIndex(FRHICommandListBase& RHICmdList, RayTracing::FGeometryGroupHandle Handle, uint8 NewCurrentFirstLODIdx)
 {
 	FScopeLock ScopeLock(&MainCS);
 
@@ -375,7 +421,7 @@ void FRayTracingGeometryManager::SetRayTracingGeometryGroupCurrentFirstLODIndex(
 		FRHIResourceReplaceBatcher Batcher(RHICmdList, NewCurrentFirstLODIdx - Group.CurrentFirstLODIdx);
 		for (int32 LODIdx = Group.CurrentFirstLODIdx; LODIdx < NewCurrentFirstLODIdx; ++LODIdx)
 		{
-			RayTracingGeometryHandle GeometryHandle = Group.GeometryHandles[LODIdx];
+			FGeometryHandle GeometryHandle = Group.GeometryHandles[LODIdx];
 
 			// some LODs might be stripped during cook
 			// skeletal meshes only create static LOD when rendering as static
@@ -388,7 +434,10 @@ void FRayTracingGeometryManager::SetRayTracingGeometryGroupCurrentFirstLODIndex(
 
 			if (!RegisteredGeometry.Geometry->IsEvicted())
 			{
-				RegisteredGeometry.Geometry->ReleaseRHIForStreaming(Batcher);
+				// Cancel associated streaming request if currently in-flight
+				CancelStreamingRequest(RegisteredGeometry);
+
+				StreamOutGeometry(Batcher, RegisteredGeometry);
 			}
 		}
 	}
@@ -408,7 +457,16 @@ void FRayTracingGeometryManager::SetRayTracingGeometryGroupCurrentFirstLODIndex(
 	Group.CurrentFirstLODIdx = NewCurrentFirstLODIdx;
 }
 
-void FRayTracingGeometryManager::RefreshRegisteredGeometry(RayTracingGeometryHandle Handle)
+static bool ShouldCompactAfterBuild(const FRayTracingGeometryInitializer& Initializer)
+{
+	return Initializer.bAllowCompaction
+		&& !Initializer.bFastBuild
+		&& !Initializer.bAllowUpdate
+		&& !Initializer.OfflineDataHeader.IsValid()
+		&& GRHIGlobals.RayTracing.SupportsAccelerationStructureCompaction;
+}
+
+void FRayTracingGeometryManager::RefreshRegisteredGeometry(FGeometryHandle Handle)
 {
 	FScopeLock ScopeLock(&MainCS);
 
@@ -430,16 +488,32 @@ void FRayTracingGeometryManager::RefreshRegisteredGeometry(RayTracingGeometryHan
 				}
 			}
 
-			RegisteredGeometry.Size = bAllSegmentsAreValid ? RHICalcRayTracingGeometrySize(RegisteredGeometry.Geometry->Initializer).ResultSize : 0;
+			if (bAllSegmentsAreValid)
+			{
+				RegisteredGeometry.Size = RHICalcRayTracingGeometrySize(RegisteredGeometry.Geometry->Initializer).ResultSize;
+
+				if (ShouldCompactAfterBuild(RegisteredGeometry.Geometry->Initializer))
+				{
+					RegisteredGeometry.Size = uint32(RegisteredGeometry.Size * GRayTracingApproximateCompactionRatio);
+				}
+			}
+			else
+			{
+				RegisteredGeometry.Size = 0;
+			}
 		}
 
-		if (AlwaysResidentGeometries.Contains(Handle))
+		RegisteredGeometry.bEvicted = RegisteredGeometry.Geometry->IsEvicted();
+
+		if (RegisteredGeometry.bAlwaysResident)
 		{
+			checkf(AlwaysResidentGeometries.Contains(Handle), TEXT("Geometry with bAlwaysResident flag set should be in the AlwaysResidentGeometries set."));
+
 			TotalAlwaysResidentSize -= OldSize;
 			TotalAlwaysResidentSize += RegisteredGeometry.Size;
 		}
 
-		if (RegisteredGeometry.Geometry->IsValid() && !RegisteredGeometry.Geometry->IsEvicted())
+		if (RegisteredGeometry.Geometry->IsValid() && !RegisteredGeometry.bEvicted)
 		{
 			bool bAlreadyInSet;
 			ResidentGeometries.Add(Handle, &bAlreadyInSet);
@@ -451,18 +525,8 @@ void FRayTracingGeometryManager::RefreshRegisteredGeometry(RayTracingGeometryHan
 
 			TotalResidentSize += RegisteredGeometry.Size;
 
-			if (RegisteredGeometry.Geometry->GroupHandle != INDEX_NONE)
+			if (!RegisteredGeometry.bAlwaysResident)
 			{
-				const FRayTracingGeometryGroup& Group = RegisteredGroups[RegisteredGeometry.Geometry->GroupHandle];
-
-				if (RegisteredGeometry.Geometry->LODIndex < Group.GeometryHandles.Num() - GRayTracingNumAlwaysResidentLODs) // don't want to evict lowest LODs
-				{
-					EvictableGeometries.Add(Handle);
-				}
-			}
-			else
-			{
-				// geometries not assigned to a group (eg: dynamic geometry) are always evictable
 				EvictableGeometries.Add(Handle);
 			}
 		}
@@ -478,7 +542,7 @@ void FRayTracingGeometryManager::RefreshRegisteredGeometry(RayTracingGeometryHan
 			EvictableGeometries.Remove(Handle);
 		}
 
-		checkf(!AlwaysResidentGeometries.Contains(Handle) || !RegisteredGeometry.Geometry->IsEvicted() || !IsRayTracingEnabled(), TEXT("Always resident geometries can't be evicted"));
+		checkf(!AlwaysResidentGeometries.Contains(Handle) || !RegisteredGeometry.bEvicted || !IsRayTracingEnabled(), TEXT("Always resident geometries can't be evicted"));
 
 		if (RegisteredGeometry.Geometry->Initializer.Type == ERayTracingGeometryInitializerType::StreamingDestination)
 		{
@@ -503,6 +567,7 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRayTracingGeometryManager::Tick);
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FRayTracingGeometryManager_Tick);
+	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(RayTracingGeometryManager_Tick);
 
 	// TODO: investigate fine grained locking to minimize blocking progress on render command pipes
 	// - Don't touch registered geometry/group arrays from render command pipes
@@ -518,8 +583,10 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 	PreviousFrameCounter = GFrameCounterRenderThread;
 #endif
 
-	checkf(IsRayTracingUsingReferenceBasedResidency() || (ReferencedGeometryHandles.IsEmpty() && ReferencedGeometryGroups.IsEmpty()),
-		TEXT("ReferencedGeometryHandles and ReferencedGeometryGroups are expected to be empty when not using reference based residency"));
+	const bool bUsingReferenceBasedResidency = IsRayTracingUsingReferenceBasedResidency();
+
+	checkf(bUsingReferenceBasedResidency || (ReferencedGeometryHandles.IsEmpty() && ReferencedGeometryGroups.IsEmpty() && ReferencedGeometryGroupsForDynamicUpdate.IsEmpty()),
+		TEXT("ReferencedGeometryHandles, ReferencedGeometryGroups and ReferencedGeometryGroupsForDynamicUpdate are expected to be empty when not using reference based residency"));
 
 	if (bRefreshAlwaysResidentRayTracingGeometries)
 	{
@@ -530,20 +597,26 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 
 		for (FRegisteredGeometry& RegisteredGeometry : RegisteredGeometries)
 		{
-			if (RegisteredGeometry.Geometry->GroupHandle == INDEX_NONE)
+			const RayTracing::FGeometryGroupHandle GroupHandle = RegisteredGeometry.Geometry->GroupHandle;
+
+			if (GroupHandle == INDEX_NONE)
 			{
+				RegisteredGeometry.bAlwaysResident = false;
 				continue;
 			}
 
-			const FRayTracingGeometryGroup& Group = RegisteredGroups[RegisteredGeometry.Geometry->GroupHandle];
-			if (RegisteredGeometry.Geometry->LODIndex >= Group.GeometryHandles.Num() - GRayTracingNumAlwaysResidentLODs)
+			const FRayTracingGeometryGroup& Group = RegisteredGroups[GroupHandle];
+
+			RegisteredGeometry.bAlwaysResident = IsAlwaysResidentGeometry(RegisteredGeometry.Geometry, Group);
+
+			if (RegisteredGeometry.bAlwaysResident)
 			{
 				AlwaysResidentGeometries.Add(RegisteredGeometry.Geometry->RayTracingGeometryHandle);
 				TotalAlwaysResidentSize += RegisteredGeometry.Size;
 
 				if (RegisteredGeometry.Geometry->IsEvicted())
 				{
-					RegisteredGeometry.Geometry->MakeResident(RHICmdList);
+					MakeGeometryResident(RHICmdList, RegisteredGeometry);
 				}
 
 				if (!RequestRayTracingGeometryStreamIn(RHICmdList, RegisteredGeometry.Geometry->RayTracingGeometryHandle))
@@ -555,12 +628,39 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 
 				EvictableGeometries.Remove(RegisteredGeometry.Geometry->RayTracingGeometryHandle);
 			}
-			else if (IsRayTracingUsingReferenceBasedResidency() && RegisteredGeometry.Geometry->GetRHI() != nullptr)
+			else if (bUsingReferenceBasedResidency && RegisteredGeometry.Geometry->GetRHI() != nullptr)
 			{
-				RegisteredGeometry.Geometry->Evict();
+				EvictGeometry(RHICmdList, RegisteredGeometry);
 			}
 		}
 	}
+
+#if DO_CHECK
+	if (GRayTracingTestCheckIntegrity)
+	{
+		for (FRegisteredGeometry& RegisteredGeometry : RegisteredGeometries)
+		{
+			const FGeometryHandle GeometryHandle = RegisteredGeometry.Geometry->RayTracingGeometryHandle;
+			const RayTracing::FGeometryGroupHandle GroupHandle = RegisteredGeometry.Geometry->GroupHandle;
+
+			bool bAlwaysResident = false;
+
+			if (GroupHandle != INDEX_NONE)
+			{
+				const FRayTracingGeometryGroup& Group = RegisteredGroups[GroupHandle];
+				bAlwaysResident = IsAlwaysResidentGeometry(RegisteredGeometry.Geometry, Group);
+			}
+			else
+			{
+				// geometries not assigned to a group (eg: dynamic geometry) are always evictable
+			}
+
+			checkf(RegisteredGeometry.bEvicted == RegisteredGeometry.Geometry->IsEvicted(), TEXT("Cached bEvicted flag in FRegisteredGeometry is stale"));
+			checkf(RegisteredGeometry.bAlwaysResident == bAlwaysResident, TEXT("Cached bAlwaysResident flag in FRegisteredGeometry is stale"));
+			checkf(RegisteredGeometry.bAlwaysResident == AlwaysResidentGeometries.Contains(GeometryHandle), TEXT("Geometry with bAlwaysResident flag set should be in the AlwaysResidentGeometries set."));
+		}
+	}
+#endif
 
 	if (!IsRayTracingEnabled())
 	{
@@ -571,7 +671,7 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 			{
 				if (RegisteredGeometry.Geometry->GetRHI() != nullptr)
 				{
-					RegisteredGeometry.Geometry->Evict();
+					EvictGeometry(RHICmdList, RegisteredGeometry);
 				}
 			}
 
@@ -598,16 +698,19 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 
 		check(PendingStreamingRequests.IsEmpty());
 
+		SET_MEMORY_STAT(STAT_RayTracingGeometryReferencedMemory, 0);
 		SET_MEMORY_STAT(STAT_RayTracingGeometryRequestedMemory, 0);
+		CSV_CUSTOM_STAT(RayTracingGeometry, ReferencedSizeMB, 0, ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(RayTracingGeometry, RequestedSizeMB, 0, ECsvCustomStatOp::Set);
 	}
-	else if (IsRayTracingUsingReferenceBasedResidency())
+	else if (bUsingReferenceBasedResidency)
 	{
 		check(IsRayTracingEnabled());
 
 		if (!bRenderedFrame)
 		{
-			ensureMsgf(ReferencedGeometryHandles.IsEmpty() && ReferencedGeometryGroups.IsEmpty(),
-				TEXT("Unexpected entries in ReferencedGeometryHandles/ReferencedGeometryGroups. ")
+			ensureMsgf(ReferencedGeometryHandles.IsEmpty() && ReferencedGeometryGroups.IsEmpty() && ReferencedGeometryGroupsForDynamicUpdate.IsEmpty(),
+				TEXT("Unexpected entries in ReferencedGeometryHandles/ReferencedGeometryGroups/ReferencedGeometryGroupsForDynamicUpdate. ")
 				TEXT("Missing a call to PreRender() or didn't clear the arrays in the last frame?"));
 			return;
 		}
@@ -618,13 +721,13 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 		{
 			// make always resident geometries actually resident
 
-			for (RayTracingGeometryHandle GeometryHandle : AlwaysResidentGeometries)
+			for (FGeometryHandle GeometryHandle : AlwaysResidentGeometries)
 			{
 				FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[GeometryHandle];
 
 				if (RegisteredGeometry.Geometry->IsEvicted())
 				{
-					RegisteredGeometry.Geometry->MakeResident(RHICmdList);
+					MakeGeometryResident(RHICmdList, RegisteredGeometry);
 				}
 				if (!RequestRayTracingGeometryStreamIn(RHICmdList, GeometryHandle))
 				{
@@ -635,16 +738,17 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 			}
 		}
 
-		TSet<RayTracingGeometryHandle> NotReferencedResidentGeometries = EvictableGeometries;
+		TSet<FGeometryHandle> NotReferencedResidentGeometries = EvictableGeometries;
 
-		TArray<RayTracingGeometryHandle> ReferencedGeometries;
+		TArray<FGeometryHandle> ReferencedGeometries;
 
-		uint64 RequestedSize = 0;
+		uint64 ReferencedSize = 0;
+		uint64 RequestedSize = TotalAlwaysResidentSize;
 		uint64 RequestedButEvictedSize = 0;
 
 		// Step 1
 		// - update LastReferencedFrame of referenced geometries and calculate memory required to make evicted geometries resident
-		for (RayTracingGeometryHandle GeometryHandle : ReferencedGeometryHandles)
+		for (FGeometryHandle GeometryHandle : ReferencedGeometryHandles)
 		{
 			FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[GeometryHandle];
 			RegisteredGeometry.LastReferencedFrame = GFrameCounterRenderThread;
@@ -652,9 +756,14 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 			ReferencedGeometries.Add(GeometryHandle);
 			NotReferencedResidentGeometries.Remove(GeometryHandle);
 
-			RequestedSize += RegisteredGeometry.Size;
+			ReferencedSize += RegisteredGeometry.Size;
 
-			if (RegisteredGeometry.Geometry->IsEvicted())
+			if (!RegisteredGeometry.bAlwaysResident)
+			{
+				RequestedSize += RegisteredGeometry.Size;
+			}
+
+			if (RegisteredGeometry.bEvicted)
 			{
 				RequestedButEvictedSize += RegisteredGeometry.Size;
 			}
@@ -665,7 +774,7 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 		//		- need to make all geometries in group resident otherwise might not have valid geometry when reducing LOD
 		//		- TODO: Could track TargetLOD and only make [TargetLOD ... LastLOD] range resident
 		// - also update LastReferencedFrame and calculate memory required to make evicted geometries resident
-		for (RayTracing::GeometryGroupHandle GroupHandle : ReferencedGeometryGroups)
+		for (RayTracing::FGeometryGroupHandle GroupHandle : ReferencedGeometryGroups)
 		{
 			checkf(RegisteredGroups.IsValidIndex(GroupHandle), TEXT("RayTracingGeometryGroupHandle must be valid"));
 
@@ -673,25 +782,27 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 
 			for (uint8 LODIndex = Group.CurrentFirstLODIdx; LODIndex < Group.GeometryHandles.Num(); ++LODIndex)
 			{
-				RayTracingGeometryHandle GeometryHandle = Group.GeometryHandles[LODIndex];
+				FGeometryHandle GeometryHandle = Group.GeometryHandles[LODIndex];
 
 				if (GeometryHandle != INDEX_NONE) // some LODs might be stripped during cook
 				{
 					FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[GeometryHandle];
 					RegisteredGeometry.LastReferencedFrame = GFrameCounterRenderThread;
 
-					RequestedSize += RegisteredGeometry.Size;
+					ReferencedSize += RegisteredGeometry.Size;
 
-					if (RegisteredGeometry.Geometry->LODIndex >= Group.GeometryHandles.Num() - GRayTracingNumAlwaysResidentLODs)
+					if (RegisteredGeometry.bAlwaysResident)
 					{
-						checkf(!RegisteredGeometry.Geometry->IsEvicted(), TEXT("Always resident ray tracing geometry was unexpectely evicted."));
+						checkf(!RegisteredGeometry.bEvicted, TEXT("Always resident ray tracing geometry was unexpectely evicted."));
 					}
 					else
 					{
 						ReferencedGeometries.Add(GeometryHandle);
 						NotReferencedResidentGeometries.Remove(GeometryHandle);
 
-						if (RegisteredGeometry.Geometry->IsEvicted())
+						RequestedSize += RegisteredGeometry.Size;
+
+						if (RegisteredGeometry.bEvicted)
 						{
 							RequestedButEvictedSize += RegisteredGeometry.Size;
 						}
@@ -704,22 +815,19 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 		// ensure(ReferencedGeometries.Num() == TSet(ReferencedGeometries).Num());
 #endif
 
-		SET_MEMORY_STAT(STAT_RayTracingGeometryRequestedMemory, RequestedSize);
-		CSV_CUSTOM_STAT(RayTracingGeometry, RequestedSizeMB, RequestedSize / 1024.0f / 1024.0f, ECsvCustomStatOp::Set);
-
 		const uint64 ResidentGeometryMemoryPoolSize = FUnitConversion::Convert(GRayTracingResidentGeometryMemoryPoolSizeInMB, EUnit::Megabytes, EUnit::Bytes);
 
 		// Step 3
 		// - if making requested geometries resident will put us over budget -> evict some geometry not referenced by TLAS
-		if (TotalResidentSize + RequestedButEvictedSize > ResidentGeometryMemoryPoolSize)
+		if (TotalResidentSize + TotalStreamingSize + RequestedButEvictedSize > ResidentGeometryMemoryPoolSize)
 		{
-			TArray<RayTracingGeometryHandle> NotReferencedResidentGeometriesArray = NotReferencedResidentGeometries.Array();
+			TArray<FGeometryHandle> NotReferencedResidentGeometriesArray = NotReferencedResidentGeometries.Array();
 
 			// Step 3.1
 			// - sort to evict geometries in the following order:
 			//		- least recently used
 			//		- largest geometries
-			Algo::Sort(NotReferencedResidentGeometriesArray, [this](RayTracingGeometryHandle& LHSHandle, RayTracingGeometryHandle& RHSHandle)
+			Algo::Sort(NotReferencedResidentGeometriesArray, [this](FGeometryHandle& LHSHandle, FGeometryHandle& RHSHandle)
 				{
 					FRegisteredGeometry& LHS = RegisteredGeometries[LHSHandle];
 					FRegisteredGeometry& RHS = RegisteredGeometries[RHSHandle];
@@ -740,14 +848,14 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 			// Step 3.2
 			// - evict geometries until we are in budget
 			int32 Index = 0;
-			while (TotalResidentSize + RequestedButEvictedSize > ResidentGeometryMemoryPoolSize && Index < NotReferencedResidentGeometriesArray.Num())
+			while (TotalResidentSize + TotalStreamingSize + RequestedButEvictedSize > ResidentGeometryMemoryPoolSize && Index < NotReferencedResidentGeometriesArray.Num())
 			{
-				RayTracingGeometryHandle GeometryHandle = NotReferencedResidentGeometriesArray[Index];
+				FGeometryHandle GeometryHandle = NotReferencedResidentGeometriesArray[Index];
 				FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[GeometryHandle];
 
 				check(RegisteredGeometry.Geometry->IsValid() && !RegisteredGeometry.Geometry->IsEvicted());
 
-				RegisteredGeometry.Geometry->Evict();
+				EvictGeometry(RHICmdList, RegisteredGeometry);
 
 				++Index;
 			}
@@ -755,11 +863,11 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 
 		// Step 4
 		// - make referenced geometries resident until we go over budget
-		if (TotalResidentSize < ResidentGeometryMemoryPoolSize)
+		if (TotalResidentSize + TotalStreamingSize < ResidentGeometryMemoryPoolSize)
 		{
 			// Step 4.1
 			//	- sort by size to prioritize smaller geometries
-			Algo::Sort(ReferencedGeometries, [this](RayTracingGeometryHandle& LHSHandle, RayTracingGeometryHandle& RHSHandle)
+			Algo::Sort(ReferencedGeometries, [this](FGeometryHandle& LHSHandle, FGeometryHandle& RHSHandle)
 				{
 					FRegisteredGeometry& LHS = RegisteredGeometries[LHSHandle];
 					FRegisteredGeometry& RHS = RegisteredGeometries[RHSHandle];
@@ -767,19 +875,17 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 					return LHS.Size < RHS.Size;
 				});
 
-			// Step 3.2
+			// Step 4.2
 			// - make geometries resident until we go over budget
 			int32 Index = 0;
-			while (TotalResidentSize < ResidentGeometryMemoryPoolSize && Index < ReferencedGeometries.Num())
+			while (TotalResidentSize + TotalStreamingSize < ResidentGeometryMemoryPoolSize && Index < ReferencedGeometries.Num())
 			{
-				// if referenced this frame, mark for eviction and add to pending list
-
-				RayTracingGeometryHandle GeometryHandle = ReferencedGeometries[Index];
+				FGeometryHandle GeometryHandle = ReferencedGeometries[Index];
 				FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[GeometryHandle];
 
 				if (RegisteredGeometry.Geometry->IsEvicted())
 				{
-					RegisteredGeometry.Geometry->MakeResident(RHICmdList);
+					MakeGeometryResident(RHICmdList, RegisteredGeometry);
 				}
 
 				RequestRayTracingGeometryStreamIn(RHICmdList, GeometryHandle);
@@ -787,6 +893,31 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 				++Index;
 			}
 		}
+
+		SET_MEMORY_STAT(STAT_RayTracingGeometryReferencedMemory, ReferencedSize);
+		SET_MEMORY_STAT(STAT_RayTracingGeometryRequestedMemory, RequestedSize);
+		CSV_CUSTOM_STAT(RayTracingGeometry, ReferencedSizeMB, ReferencedSize / 1024.0f / 1024.0f, ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(RayTracingGeometry, RequestedSizeMB, RequestedSize / 1024.0f / 1024.0f, ECsvCustomStatOp::Set);
+
+#if !UE_BUILD_SHIPPING
+		if (GRayTracingShowOnScreenWarnings)
+		{
+			if (TotalAlwaysResidentSize > ResidentGeometryMemoryPoolSize)
+			{
+				GEngine->AddOnScreenDebugMessage(uint64(this), 1.f, FColor::Red,
+					*FString::Printf(TEXT("RAY TRACING GEOMETRY - ALWAYS RESIDENT MEMORY OVER BUDGET %s / %s"),
+						*FText::AsMemory(TotalAlwaysResidentSize).ToString(),
+						*FText::AsMemory(ResidentGeometryMemoryPoolSize).ToString()));
+			}
+			else if (RequestedSize > ResidentGeometryMemoryPoolSize)
+			{
+				GEngine->AddOnScreenDebugMessage(uint64(this), 1.f, FColor::Yellow,
+					*FString::Printf(TEXT("RAY TRACING GEOMETRY - REQUESTED MEMORY OVER BUDGET %s / %s"),
+						*FText::AsMemory(RequestedSize).ToString(),
+						*FText::AsMemory(ResidentGeometryMemoryPoolSize).ToString()));
+			}
+		}
+#endif
 	}
 	else
 	{
@@ -799,7 +930,7 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 			{
 				if (RegisteredGeometry.Geometry->IsEvicted())
 				{
-					RegisteredGeometry.Geometry->MakeResident(RHICmdList);
+					MakeGeometryResident(RHICmdList, RegisteredGeometry);
 				}
 
 				if (!RequestRayTracingGeometryStreamIn(RHICmdList, RegisteredGeometry.Geometry->RayTracingGeometryHandle))
@@ -821,16 +952,18 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 #endif
 		}
 
+		SET_MEMORY_STAT(STAT_RayTracingGeometryReferencedMemory, 0);
 		SET_MEMORY_STAT(STAT_RayTracingGeometryRequestedMemory, TotalResidentSize);
+		CSV_CUSTOM_STAT(RayTracingGeometry, ReferencedSizeMB, 0, ECsvCustomStatOp::Set);
 		CSV_CUSTOM_STAT(RayTracingGeometry, RequestedSizeMB, TotalResidentSize / 1024.0f / 1024.0f, ECsvCustomStatOp::Set);
 	}
 
 	{
-		TSet<RayTracingGeometryHandle> CurrentPendingStreamingRequests;
+		TSet<FGeometryHandle> CurrentPendingStreamingRequests;
 		Swap(CurrentPendingStreamingRequests, PendingStreamingRequests);
 		PendingStreamingRequests.Reserve(CurrentPendingStreamingRequests.Num());
 
-		for (RayTracingGeometryHandle GeometryHandle : CurrentPendingStreamingRequests)
+		for (FGeometryHandle GeometryHandle : CurrentPendingStreamingRequests)
 		{
 			if (!RequestRayTracingGeometryStreamIn(RHICmdList, GeometryHandle))
 			{
@@ -845,6 +978,7 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 
 	ReferencedGeometryHandles.Reset();
 	ReferencedGeometryGroups.Reset();
+	ReferencedGeometryGroupsForDynamicUpdate.Reset();
 
 	bHasRayTracingEnableChanged = false;
 
@@ -855,15 +989,23 @@ void FRayTracingGeometryManager::Tick(FRHICommandList& RHICmdList)
 	CSV_CUSTOM_STAT(RayTracingGeometry, TotalAlwaysResidentSizeMB, TotalAlwaysResidentSize / 1024.0f / 1024.0f, ECsvCustomStatOp::Set);
 }
 
-bool FRayTracingGeometryManager::RequestRayTracingGeometryStreamIn(FRHICommandList& RHICmdList, RayTracingGeometryHandle GeometryHandle)
+bool FRayTracingGeometryManager::RequestRayTracingGeometryStreamIn(FRHICommandList& RHICmdList, FGeometryHandle GeometryHandle)
 {
 	FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[GeometryHandle];
 	FRayTracingGeometry* Geometry = RegisteredGeometry.Geometry;
 
-	if (Geometry->Initializer.Type != ERayTracingGeometryInitializerType::StreamingDestination
-		|| RegisteredGeometry.Status == FRegisteredGeometry::FStatus::Streaming)
+	if (RegisteredGeometry.Status == FRegisteredGeometry::FStatus::Streaming)
 	{
-		// no streaming required or streaming request already in-flight
+		// skip if there's already a streaming request in-flight for this geometry
+		return true;
+	}
+
+	const bool bStreamBVH = Geometry->Initializer.Type == ERayTracingGeometryInitializerType::StreamingDestination;
+	const bool bStreamBuffers = bStreamBVH || (RegisteredGeometry.StreamableBuffersSize > 0 && !RegisteredGeometry.StreamableAsset->AreBuffersStreamedIn() && ReferencedGeometryGroupsForDynamicUpdate.Contains(RegisteredGeometry.Geometry->GroupHandle));
+
+	if (!bStreamBuffers && !bStreamBVH)
+	{
+		// no streaming required
 		return true;
 	}
 
@@ -878,66 +1020,54 @@ bool FRayTracingGeometryManager::RequestRayTracingGeometryStreamIn(FRHICommandLi
 		}
 	}
 
-	FByteBulkData* StreamableData = RegisteredGeometry.StreamableData;
+	// TODO: Support DDC streaming
 
-	TResourceArray<uint8> RawData;
-	RawData.SetAllowCPUAccess(true);
-
-	FResourceArrayInterface* OfflineData = nullptr;
-
-	if (RegisteredGeometry.StreamableDataSize == 0)
+	if (RegisteredGeometry.StreamableBuffersSize == 0 && RegisteredGeometry.StreamableBVHSize == 0)
 	{
 		// no offline data -> build from VB/IB at runtime
 
 		RegisteredGeometry.Status = FRegisteredGeometry::FStatus::StreamedIn;
 	}
-	else if (StreamableData->IsBulkDataLoaded())
-	{
-		{
-			const uint8* Ptr = (const uint8*)StreamableData->LockReadOnly();
-
-			FMemoryView MemView(Ptr + RegisteredGeometry.StreamableDataOffset, RegisteredGeometry.StreamableDataSize);
-
-			FMemoryReaderView MemReader(MemView, true);
-			RawData.BulkSerialize(MemReader);
-			StreamableData->Unlock();
-		}
-
-		if (!RawData.IsEmpty())
-		{
-			OfflineData = &RawData;
-		}
-
-		RegisteredGeometry.Status = FRegisteredGeometry::FStatus::StreamedIn;
-	}
 	else
 	{
-		checkf(StreamableData->CanLoadFromDisk(), TEXT("Bulk data is not loaded and cannot be loaded from disk!"));
-		check(!StreamableData->IsStoredCompressedOnDisk()); // We do not support compressed Bulkdata for this system. Limitation of the streaming request/bulk data
-
 		if (NumStreamingRequests >= GRayTracingStreamingMaxPendingRequests)
 		{
 			return false;
 		}
 
+		checkf(RegisteredGeometry.StreamingRequestIndex == INDEX_NONE, TEXT("Ray Tracing Geometry already has a streaming request in-flight"));
 		RegisteredGeometry.StreamingRequestIndex = NextStreamingRequestIndex;
 
 		FStreamingRequest& StreamingRequest = StreamingRequests[NextStreamingRequestIndex];
+		checkf(!StreamingRequest.IsValid(), TEXT("Unused streaming request are expected to be in invalid state."));
 		NextStreamingRequestIndex = (NextStreamingRequestIndex + 1) % GRayTracingStreamingMaxPendingRequests;
 		++NumStreamingRequests;
 
 		INC_DWORD_STAT(STAT_RayTracingInflightStreamingRequests);
 
-		StreamingRequest.GeometryHandle = Geometry->RayTracingGeometryHandle;
-		StreamingRequest.RequestBuffer = FIoBuffer(RegisteredGeometry.StreamableDataSize); // TODO: Use FIoBuffer::Wrap with preallocated memory
+		uint32 StreamableDataSize = 0;
 
-		// TODO: We're currently using a single batch per request so we can individually cancel and wait on requests.
-		// This isn't ideal and should be revisited in the future.
-		FBulkDataBatchRequest::FScatterGatherBuilder Batch = FBulkDataBatchRequest::ScatterGather(1);
-		Batch.Read(*StreamableData, RegisteredGeometry.StreamableDataOffset, RegisteredGeometry.StreamableDataSize);
-		Batch.Issue(StreamingRequest.RequestBuffer, AIOP_Low, [](FBulkDataRequest::EStatus) {}, StreamingRequest.Request);
+		if (bStreamBuffers)
+		{
+			StreamableDataSize += RegisteredGeometry.StreamableBuffersSize;
+		}
+
+		if (bStreamBVH)
+		{
+			check(!RegisteredGeometry.StreamableAsset->IsBVHStreamedIn());
+			StreamableDataSize += RegisteredGeometry.StreamableBVHSize;
+		}
+
+		StreamingRequest.GeometryHandle = GeometryHandle;
+		StreamingRequest.GeometrySize = RegisteredGeometry.Size;
+		StreamingRequest.bBuffersOnly = !bStreamBVH;
+		StreamingRequest.RequestBuffer = FIoBuffer(StreamableDataSize); // TODO: Use FIoBuffer::Wrap with preallocated memory
+
+		RegisteredGeometry.StreamableAsset->IssueRequest(StreamingRequest.Request, StreamingRequest.RequestBuffer, StreamingRequest.bBuffersOnly);
 
 		RegisteredGeometry.Status = FRegisteredGeometry::FStatus::Streaming;
+
+		TotalStreamingSize += StreamingRequest.GeometrySize;
 	}
 
 	if (RegisteredGeometry.Status == FRegisteredGeometry::FStatus::StreamedIn)
@@ -946,7 +1076,7 @@ bool FRayTracingGeometryManager::RequestRayTracingGeometryStreamIn(FRHICommandLi
 			FRHIResourceReplaceBatcher Batcher(RHICmdList, 1);
 			FRayTracingGeometryInitializer IntermediateInitializer = Geometry->Initializer;
 			IntermediateInitializer.Type = ERayTracingGeometryInitializerType::StreamingSource;
-			IntermediateInitializer.OfflineData = OfflineData;
+			IntermediateInitializer.OfflineData = nullptr;
 
 			FRayTracingGeometryRHIRef IntermediateRayTracingGeometry = RHICmdList.CreateRayTracingGeometry(IntermediateInitializer);
 
@@ -966,6 +1096,8 @@ bool FRayTracingGeometryManager::RequestRayTracingGeometryStreamIn(FRHICommandLi
 
 void FRayTracingGeometryManager::ProcessCompletedStreamingRequests(FRHICommandList& RHICmdList)
 {
+	const bool bOnDemandGeometryBuffersStreaming = IsRayTracingUsingReferenceBasedResidency() && CVarRayTracingOnDemandGeometryBuffersStreaming.GetValueOnRenderThread();
+
 	const int32 StartPendingRequestIndex = (NextStreamingRequestIndex + GRayTracingStreamingMaxPendingRequests - NumStreamingRequests) % GRayTracingStreamingMaxPendingRequests;
 
 	int32 NumCompletedRequests = 0;
@@ -975,15 +1107,20 @@ void FRayTracingGeometryManager::ProcessCompletedStreamingRequests(FRHICommandLi
 		const int32 PendingRequestIndex = (StartPendingRequestIndex + Index) % GRayTracingStreamingMaxPendingRequests;
 		FStreamingRequest& PendingRequest = StreamingRequests[PendingRequestIndex];
 
-		if (!PendingRequest.IsValid())
-		{
-			++NumCompletedRequests;
-			continue;
-		}
+		checkf(PendingRequest.IsValid(), TEXT("Pending streaming request should be valid."));
 
 		if (PendingRequest.Request.IsCompleted())
 		{
 			++NumCompletedRequests;
+
+			TotalStreamingSize -= PendingRequest.GeometrySize;
+			check(TotalStreamingSize >= 0);
+
+			if (PendingRequest.bCancelled)
+			{
+				PendingRequest.Reset();
+				continue;
+			}
 
 			FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[PendingRequest.GeometryHandle];
 
@@ -993,59 +1130,39 @@ void FRayTracingGeometryManager::ProcessCompletedStreamingRequests(FRHICommandLi
 
 			if (RegisteredGeometry.Geometry->IsEvicted() || RegisteredGeometry.Geometry->LODIndex < Group.CurrentFirstLODIdx)
 			{
-				// skip if geometry was evicted while streaming request was being processed
-				continue;
+				// do nothing since geometry was evicted while streaming request was being processed
 			}
-
-			if (!PendingRequest.Request.IsOk())
+			else if (!PendingRequest.Request.IsOk())
 			{
-				// Retry if IO request failed for some reason
+				UE_LOG(LogRayTracingGeometryManager, Warning, TEXT("Ray Tracing Geometry IO Request failed (%s)"), *RegisteredGeometry.Geometry->Initializer.DebugName.ToString());
 
-				FByteBulkData* StreamableData = RegisteredGeometry.StreamableData;
-
-				FBulkDataBatchRequest::FScatterGatherBuilder Batch = FBulkDataBatchRequest::ScatterGather(1);
-				Batch.Read(*StreamableData, RegisteredGeometry.StreamableDataOffset, RegisteredGeometry.StreamableDataSize);
-				Batch.Issue(PendingRequest.RequestBuffer, AIOP_Low, [](FBulkDataRequest::EStatus) {}, PendingRequest.Request);
-						
-				// TODO: Could other requests already be completed?
-				break;
+				// Manager will retry again if still necessary on the next frame
 			}
 			else
 			{
-				{
-					FMemoryReaderView Ar(PendingRequest.RequestBuffer.GetView(), /*bIsPersistent=*/ true);
-					RegisteredGeometry.Geometry->RawData.BulkSerialize(Ar);
-				}
+				RegisteredGeometry.StreamableAsset->InitWithStreamedData(RHICmdList, PendingRequest.RequestBuffer.GetView(), PendingRequest.bBuffersOnly);
 
+				// if VB/IB are not being used for dynamic BLAS updates (eg: WPO)
+				// and the RHI doesn't need them either (hit shaders not supported / inline SBT not required)
+				// then we can stream-out the buffers after BLAS is built
+				if (!GRHIGlobals.RayTracing.SupportsShaders
+					&& !GRHIGlobals.RayTracing.RequiresInlineRayTracingSBT
+					&& bOnDemandGeometryBuffersStreaming
+					&& !ReferencedGeometryGroupsForDynamicUpdate.Contains(RegisteredGeometry.Geometry->GroupHandle))
 				{
-					FRHIResourceReplaceBatcher Batcher(RHICmdList, 1);
-					FRayTracingGeometryInitializer IntermediateInitializer = RegisteredGeometry.Geometry->Initializer;
-					IntermediateInitializer.Type = ERayTracingGeometryInitializerType::StreamingSource;
-
-					if (!RegisteredGeometry.Geometry->RawData.IsEmpty())
+					if (RegisteredGeometry.Geometry->HasPendingBuildRequest())
 					{
-						IntermediateInitializer.OfflineData = &RegisteredGeometry.Geometry->RawData;
+						// need to delay releasing buffers until build is dispatched
+						GeometryBuildRequests[RegisteredGeometry.Geometry->RayTracingBuildRequestIndex].bReleaseBuffersAfterBuild = true;
 					}
-
-					FRayTracingGeometryRHIRef IntermediateRayTracingGeometry = RHICmdList.CreateRayTracingGeometry(IntermediateInitializer);
-
-					RegisteredGeometry.Geometry->SetRequiresBuild(IntermediateInitializer.OfflineData == nullptr || IntermediateRayTracingGeometry->IsCompressed());
-
-					RegisteredGeometry.Geometry->InitRHIForStreaming(IntermediateRayTracingGeometry, Batcher);
-
-					// When Batcher goes out of scope it will add commands to copy the BLAS buffers on RHI thread.
-					// We need to do it before we build the current geometry (also on RHI thread).
+					else
+					{
+						FRHIResourceReplaceBatcher Batcher(RHICmdList, 1);
+						RegisteredGeometry.StreamableAsset->ReleaseBuffersForStreaming(Batcher);
+					}
 				}
 
 				RegisteredGeometry.Status = FRegisteredGeometry::FStatus::StreamedIn;
-
-				if (!RegisteredGeometry.Geometry->GetRequiresBuild())
-				{
-					// only need to request here if no build will be requested since build path already requests update as necessary
-					RequestUpdateCachedRenderState(RegisteredGeometry.Geometry->GroupHandle);
-				}
-
-				RegisteredGeometry.Geometry->RequestBuildIfNeeded(RHICmdList, ERTAccelerationStructureBuildPriority::Normal);
 			}
 
 			PendingRequest.Reset();
@@ -1062,7 +1179,59 @@ void FRayTracingGeometryManager::ProcessCompletedStreamingRequests(FRHICommandLi
 	SET_DWORD_STAT(STAT_RayTracingInflightStreamingRequests, NumStreamingRequests);
 }
 
-void FRayTracingGeometryManager::BoostPriority(BuildRequestIndex InRequestIndex, float InBoostValue)
+void FRayTracingGeometryManager::CancelStreamingRequest(FRegisteredGeometry& RegisteredGeometry)
+{
+	if (RegisteredGeometry.StreamingRequestIndex != INDEX_NONE)
+	{
+		FStreamingRequest& StreamingRequest = StreamingRequests[RegisteredGeometry.StreamingRequestIndex];
+		checkf(StreamingRequest.GeometryHandle == RegisteredGeometry.Geometry->RayTracingGeometryHandle,
+			TEXT("Ray tracing geometry streaming request owner mismatch (expected %d, got %d)."), RegisteredGeometry.Geometry->RayTracingGeometryHandle, StreamingRequest.GeometryHandle);
+
+		StreamingRequest.Cancel();
+
+		RegisteredGeometry.StreamingRequestIndex = INDEX_NONE;
+	}
+}
+
+void FRayTracingGeometryManager::StreamOutGeometry(FRHIResourceReplaceBatcher& Batcher, FRegisteredGeometry& RegisteredGeometry)
+{
+	if (EnumHasAllFlags(RegisteredGeometry.Geometry->GetGeometryState(), FRayTracingGeometry::EGeometryStateFlags::StreamedIn))
+	{
+		if (RegisteredGeometry.StreamableAsset != nullptr)
+		{
+			RegisteredGeometry.StreamableAsset->ReleaseForStreaming(Batcher);
+		}
+		else
+		{
+			RegisteredGeometry.Geometry->ReleaseRHIForStreaming(Batcher);
+		}
+	}
+}
+
+void FRayTracingGeometryManager::MakeGeometryResident(FRHICommandList& RHICmdList, FRegisteredGeometry& RegisteredGeometry)
+{
+	RegisteredGeometry.Geometry->MakeResident(RHICmdList);
+	RegisteredGeometry.bEvicted = false;
+}
+
+void FRayTracingGeometryManager::EvictGeometry(FRHICommandListBase& RHICmdList, FRegisteredGeometry& RegisteredGeometry)
+{
+	// Cancel associated streaming request if currently in-flight
+	CancelStreamingRequest(RegisteredGeometry);
+
+	// Both FRayTracingGeometry::ReleaseRHIForStreaming(...) and FRayTracingGeometry::Evict()
+	// call FRayTracingGeometryManager:::RefreshRegisteredGeometry(...) which is unecessary
+	// however there's no straightforward way to avoid that
+	// TODO: investigate possible improvements
+
+	FRHIResourceReplaceBatcher Batcher(RHICmdList, 1);
+	StreamOutGeometry(Batcher, RegisteredGeometry);
+
+	RegisteredGeometry.Geometry->Evict();
+	RegisteredGeometry.bEvicted = true;
+}
+
+void FRayTracingGeometryManager::BoostPriority(FBuildRequestIndex InRequestIndex, float InBoostValue)
 {
 	FScopeLock ScopeLock(&RequestCS);
 	GeometryBuildRequests[InRequestIndex].BuildPriority += InBoostValue;
@@ -1074,12 +1243,14 @@ void FRayTracingGeometryManager::ForceBuildIfPending(FRHIComputeCommandList& InC
 
 	FScopeLock ScopeLock(&RequestCS);
 
+	TArray<FRayTracingGeometry*> ReleaseBuffers;
+
 	BuildParams.Empty(FMath::Max(BuildParams.Max(), InGeometries.Num()));
 	for (const FRayTracingGeometry* Geometry : InGeometries)
 	{
 		if (Geometry->HasPendingBuildRequest())
 		{
-			SetupBuildParams(GeometryBuildRequests[Geometry->RayTracingBuildRequestIndex], BuildParams);
+			SetupBuildParams(GeometryBuildRequests[Geometry->RayTracingBuildRequestIndex], BuildParams, ReleaseBuffers);
 		}
 	}
 
@@ -1089,6 +1260,14 @@ void FRayTracingGeometryManager::ForceBuildIfPending(FRHIComputeCommandList& InC
 	}
 
 	BuildParams.Reset();
+
+	for (FRayTracingGeometry* Geometry : ReleaseBuffers)
+	{
+		FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[Geometry->RayTracingGeometryHandle];
+
+		FRHIResourceReplaceBatcher Batcher(InCmdList, 1);
+		RegisteredGeometry.StreamableAsset->ReleaseBuffersForStreaming(Batcher);
+	}
 }
 
 void FRayTracingGeometryManager::ProcessBuildRequests(FRHIComputeCommandList& InCmdList, bool bInBuildAll)
@@ -1105,6 +1284,8 @@ void FRayTracingGeometryManager::ProcessBuildRequests(FRHIComputeCommandList& In
 	checkf(BuildParams.IsEmpty(), TEXT("Unexpected entries in BuildParams. The array should've been reset at the end of the previous call."));
 	checkf(SortedRequests.IsEmpty(), TEXT("Unexpected entries in SortedRequests. The array should've been reset at the end of the previous call."));
 
+	TArray<FRayTracingGeometry*> ReleaseBuffers;
+
 	BuildParams.Empty(FMath::Max(BuildParams.Max(), GeometryBuildRequests.Num()));
 
 	if (GRayTracingMaxBuiltPrimitivesPerFrame <= 0)
@@ -1116,7 +1297,7 @@ void FRayTracingGeometryManager::ProcessBuildRequests(FRHIComputeCommandList& In
 		for (FBuildRequest& Request : GeometryBuildRequests)
 		{
 			const bool bRemoveFromRequestArray = false; // can't modify array while iterating over it
-			SetupBuildParams(Request, BuildParams, bRemoveFromRequestArray);
+			SetupBuildParams(Request, BuildParams, ReleaseBuffers, bRemoveFromRequestArray);
 		}
 
 		// after setting up build params can clear the whole array
@@ -1148,7 +1329,7 @@ void FRayTracingGeometryManager::ProcessBuildRequests(FRHIComputeCommandList& In
 		{
 			if (bAddBuildRequest || Request.BuildPriority >= 1.0f) // always build immediate requests
 			{
-				SetupBuildParams(Request, BuildParams);
+				SetupBuildParams(Request, BuildParams, ReleaseBuffers);
 
 				// Requested enough?
 				PrimitivesBuild += Request.Owner->Initializer.TotalPrimitiveCount;
@@ -1171,11 +1352,19 @@ void FRayTracingGeometryManager::ProcessBuildRequests(FRHIComputeCommandList& In
 	InCmdList.BuildAccelerationStructures(BuildParams);
 
 	BuildParams.Reset();
+
+	for (FRayTracingGeometry* Geometry : ReleaseBuffers)
+	{
+		FRegisteredGeometry& RegisteredGeometry = RegisteredGeometries[Geometry->RayTracingGeometryHandle];
+
+		FRHIResourceReplaceBatcher Batcher(InCmdList, 1);
+		RegisteredGeometry.StreamableAsset->ReleaseBuffersForStreaming(Batcher);
+	}
 }
 
-void FRayTracingGeometryManager::SetupBuildParams(const FBuildRequest& InBuildRequest, TArray<FRayTracingGeometryBuildParams>& InBuildParams, bool bRemoveFromRequestArray)
+void FRayTracingGeometryManager::SetupBuildParams(const FBuildRequest& InBuildRequest, TArray<FRayTracingGeometryBuildParams>& InBuildParams, TArray<FRayTracingGeometry*>& InReleaseBuffers, bool bRemoveFromRequestArray)
 {
-	check(InBuildRequest.RequestIndex != INDEX_NONE && InBuildRequest.Owner->RayTracingBuildRequestIndex != INDEX_NONE);
+	check(InBuildRequest.RequestIndex != INDEX_NONE && InBuildRequest.RequestIndex == InBuildRequest.Owner->RayTracingBuildRequestIndex);
 	checkf(InBuildRequest.Owner->GetRHI() != nullptr, TEXT("Build request for FRayTracingGeometry without valid RHI. Was the FRayTracingGeometry evicted or released without calling RemoveBuildRequest()?"));
 
 	FRayTracingGeometryBuildParams BuildParam;
@@ -1190,16 +1379,21 @@ void FRayTracingGeometryManager::SetupBuildParams(const FBuildRequest& InBuildRe
 		RequestUpdateCachedRenderState(InBuildRequest.Owner->GroupHandle);
 	}
 
-	if (bRemoveFromRequestArray)
+	if (InBuildRequest.bReleaseBuffersAfterBuild)
 	{
-		GeometryBuildRequests.RemoveAt(InBuildRequest.RequestIndex);
+		InReleaseBuffers.Add(InBuildRequest.Owner);
 	}
 
 	DEC_DWORD_STAT(STAT_RayTracingPendingBuilds);
 	DEC_DWORD_STAT_BY(STAT_RayTracingPendingBuildPrimitives, InBuildRequest.Owner->Initializer.TotalPrimitiveCount);
+
+	if (bRemoveFromRequestArray)
+	{
+		GeometryBuildRequests.RemoveAt(InBuildRequest.RequestIndex);
+	}
 }
 
-void FRayTracingGeometryManager::RegisterProxyWithCachedRayTracingState(FPrimitiveSceneProxy* Proxy, RayTracing::GeometryGroupHandle InRayTracingGeometryGroupHandle)
+void FRayTracingGeometryManager::RegisterProxyWithCachedRayTracingState(FPrimitiveSceneProxy* Proxy, RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle)
 {
 	checkf(IsInRenderingThread(), TEXT("Can only access RegisteredGroups on render thread otherwise need a critical section"));
 	checkf(IsRayTracingAllowed(), TEXT("Should only register proxies with FRayTracingGeometryManager when ray tracing is allowed"));
@@ -1215,7 +1409,7 @@ void FRayTracingGeometryManager::RegisterProxyWithCachedRayTracingState(FPrimiti
 	++Group.NumReferences;
 }
 
-void FRayTracingGeometryManager::UnregisterProxyWithCachedRayTracingState(FPrimitiveSceneProxy* Proxy, RayTracing::GeometryGroupHandle InRayTracingGeometryGroupHandle)
+void FRayTracingGeometryManager::UnregisterProxyWithCachedRayTracingState(FPrimitiveSceneProxy* Proxy, RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle)
 {
 	checkf(IsInRenderingThread(), TEXT("Can only access RegisteredGroups on render thread otherwise need a critical section"));
 	checkf(IsRayTracingAllowed(), TEXT("Should only register proxies with FRayTracingGeometryManager when ray tracing is allowed"));
@@ -1230,7 +1424,7 @@ void FRayTracingGeometryManager::UnregisterProxyWithCachedRayTracingState(FPrimi
 	ReleaseRayTracingGeometryGroupReference(InRayTracingGeometryGroupHandle);
 }
 
-void FRayTracingGeometryManager::RequestUpdateCachedRenderState(RayTracing::GeometryGroupHandle InRayTracingGeometryGroupHandle)
+void FRayTracingGeometryManager::RequestUpdateCachedRenderState(RayTracing::FGeometryGroupHandle InRayTracingGeometryGroupHandle)
 {
 	checkf(IsInRenderingThread(), TEXT("Can only access RegisteredGroups on render thread otherwise need a critical section"));
 	checkf(IsRayTracingAllowed(), TEXT("Should only register proxies with FRayTracingGeometryManager when ray tracing is allowed"));
@@ -1257,7 +1451,7 @@ void FRayTracingGeometryManager::AddReferencedGeometry(const FRayTracingGeometry
 	}
 }
 
-void FRayTracingGeometryManager::AddReferencedGeometryGroups(const TSet<RayTracing::GeometryGroupHandle>& GeometryGroups)
+void FRayTracingGeometryManager::AddReferencedGeometryGroups(const TSet<RayTracing::FGeometryGroupHandle>& GeometryGroups)
 {
 	check(IsInRenderingThread() || IsInParallelRenderingThread());
 
@@ -1271,13 +1465,44 @@ void FRayTracingGeometryManager::AddReferencedGeometryGroups(const TSet<RayTraci
 	}
 }
 
+void FRayTracingGeometryManager::AddReferencedGeometryGroupsForDynamicUpdate(const TSet<RayTracing::FGeometryGroupHandle>& GeometryGroups)
+{
+	check(IsInRenderingThread() || IsInParallelRenderingThread());
+
+	if (IsRayTracingUsingReferenceBasedResidency())
+	{
+		ReferencedGeometryGroupsForDynamicUpdate.Append(GeometryGroups);
+	}
+	else
+	{
+		ensureMsgf(GeometryGroups.IsEmpty(), TEXT("Should only track ReferencedGeometryGroupsForDynamic when using using reference based residency"));
+	}
+}
+
+bool FRayTracingGeometryManager::IsGeometryVisible(FGeometryHandle GeometryHandle) const
+{
+	return VisibleGeometryHandles.Contains(GeometryHandle);
+}
+
+
+void FRayTracingGeometryManager::AddVisibleGeometry(FGeometryHandle GeometryHandle)
+{
+	VisibleGeometryHandles.Add(GeometryHandle);
+}
+
+void FRayTracingGeometryManager::ResetVisibleGeometries()
+{
+	// Reset the previous frame handles
+	VisibleGeometryHandles.Empty(VisibleGeometryHandles.Num());
+}
+
 #if DO_CHECK
 bool FRayTracingGeometryManager::IsGeometryReferenced(const FRayTracingGeometry* Geometry) const
 {
 	return ReferencedGeometryHandles.Contains(Geometry->RayTracingGeometryHandle);
 }
 
-bool FRayTracingGeometryManager::IsGeometryGroupReferenced(RayTracing::GeometryGroupHandle GeometryGroup) const
+bool FRayTracingGeometryManager::IsGeometryGroupReferenced(RayTracing::FGeometryGroupHandle GeometryGroup) const
 {
 	return ReferencedGeometryGroups.Contains(GeometryGroup);
 }

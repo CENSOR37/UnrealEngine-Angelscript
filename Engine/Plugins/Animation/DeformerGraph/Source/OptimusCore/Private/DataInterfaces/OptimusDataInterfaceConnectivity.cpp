@@ -168,7 +168,6 @@ void UOptimusConnectivityDataInterface::GetSupportedInputs(TArray<FShaderFunctio
 
 BEGIN_SHADER_PARAMETER_STRUCT(FConnectivityDataInterfaceParameters, )
 SHADER_PARAMETER(uint32, NumVertices)
-SHADER_PARAMETER(uint32, InputStreamStart)
 SHADER_PARAMETER(uint32, MaxConnectedVertexCount)
 SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ConnectivityBuffer)
 END_SHADER_PARAMETER_STRUCT()
@@ -250,10 +249,6 @@ bool FOptimusConnectivityDataProviderProxy::IsValid(FValidationData const& InVal
 	{
 		return false;
 	}
-	if (SkeletalMeshObject->GetSkeletalMeshRenderData().LODRenderData[SkeletalMeshObject->GetLOD()].RenderSections.Num() != InValidationData.NumInvocations)
-	{
-		return false;
-	}
 
 	return true;
 }
@@ -280,11 +275,8 @@ void FOptimusConnectivityDataProviderProxy::GatherDispatchData(FDispatchData con
 	const TStridedView<FParameters> ParameterArray = MakeStridedParameterView<FParameters>(InDispatchData);
 	for (int32 InvocationIndex = 0; InvocationIndex < ParameterArray.Num(); ++InvocationIndex)
 	{
-		FSkelMeshRenderSection const& RenderSection = LodRenderData->RenderSections[InvocationIndex];
-
 		FParameters& Parameters = ParameterArray[InvocationIndex];
-		Parameters.NumVertices = RenderSection.NumVertices;
-		Parameters.InputStreamStart = RenderSection.BaseVertexIndex;
+		Parameters.NumVertices = LodRenderData->GetNumVertices();
 		Parameters.MaxConnectedVertexCount = UOptimusConnectivityDataInterface::MaxConnectedVertexCount;
 		Parameters.ConnectivityBuffer = ConnectivityBufferSRV;
 	}

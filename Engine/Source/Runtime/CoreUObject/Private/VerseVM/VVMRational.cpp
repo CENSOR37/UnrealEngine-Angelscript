@@ -3,12 +3,12 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMRational.h"
 #include "Templates/TypeHash.h"
-#include "VerseVM/Inline/VVMAbstractVisitorInline.h"
 #include "VerseVM/Inline/VVMCellInline.h"
 #include "VerseVM/Inline/VVMIntInline.h"
-#include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
 #include "VerseVM/Inline/VVMValueInline.h"
 #include "VerseVM/VVMCppClassInfo.h"
+#include "VerseVM/VVMStructuredArchiveVisitor.h"
+#include "VerseVM/VVMValuePrinting.h"
 
 namespace Verse
 {
@@ -78,6 +78,15 @@ bool VRational::Eq(FAllocationContext Context, VRational& Lhs, VRational& Rhs)
 
 	return VInt::Eq(Context, Lhs.Numerator.Get(), Rhs.Numerator.Get())
 		&& VInt::Eq(Context, Lhs.Denominator.Get(), Rhs.Denominator.Get());
+}
+
+bool VRational::Eq(FAllocationContext Context, VRational& Lhs, VInt Rhs)
+{
+	Lhs.Reduce(Context);
+	Lhs.NormalizeSigns(Context);
+
+	return Lhs.Denominator.Get() == VInt(1)
+		&& VInt::Eq(Context, Lhs.Numerator.Get(), Rhs);
 }
 
 bool VRational::Gt(FAllocationContext Context, VRational& Lhs, VRational& Rhs)
@@ -163,7 +172,7 @@ void VRational::Reduce(FAllocationContext Context)
 
 	VInt A = Numerator.Get();
 	VInt B = Denominator.Get();
-	while (!VInt::Eq(Context, B, VInt(0)))
+	while (!B.IsZero())
 	{
 		VInt Remainder = VInt::Mod(Context, A, B);
 		A = B;
@@ -181,7 +190,7 @@ void VRational::Reduce(FAllocationContext Context)
 void VRational::NormalizeSigns(FAllocationContext Context)
 {
 	VInt Denom = Denominator.Get();
-	if (VInt::Lt(Context, Denom, VInt(0)))
+	if (Denom.IsNegative())
 	{
 		// The denominator is < 0, so we need to normalize the signs
 		VInt NewNumerator = VInt::Neg(Context, Numerator.Get());
@@ -199,29 +208,27 @@ void VRational::VisitReferencesImpl(TVisitor& Visitor)
 	Visitor.Visit(Denominator, TEXT("Denominator"));
 }
 
-void VRational::SerializeImpl(VRational*& This, FAllocationContext Context, FAbstractVisitor& Visitor)
+void VRational::SerializeLayout(FAllocationContext Context, VRational*& This, FStructuredArchiveVisitor& Visitor)
 {
 	if (Visitor.IsLoading())
 	{
-		VInt ScratchNumerator;
-		VInt ScratchDenominator;
-		Visitor.Visit(ScratchNumerator, TEXT("Numerator"));
-		Visitor.Visit(ScratchDenominator, TEXT("Denominator"));
-		This = &VRational::New(Context, ScratchNumerator.AsInt(), ScratchDenominator.AsInt());
-	}
-	else
-	{
-		This->VisitReferences(Visitor);
+		This = &VRational::New(Context, VInt(0), VInt(1));
 	}
 }
 
-bool VRational::EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder)
+void VRational::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
+{
+	Visitor.Visit(Numerator, TEXT("Numerator"));
+	Visitor.Visit(Denominator, TEXT("Denominator"));
+}
+
+ECompares VRational::EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder)
 {
 	if (!Other->IsA<VRational>())
 	{
-		return false;
+		return ECompares::Neq;
 	}
-	return Eq(Context, *this, Other->StaticCast<VRational>());
+	return Eq(Context, *this, Other->StaticCast<VRational>()) ? ECompares::Eq : ECompares::Neq;
 }
 
 uint32 VRational::GetTypeHashImpl()
@@ -234,14 +241,26 @@ uint32 VRational::GetTypeHashImpl()
 		Reduce(Context);
 		NormalizeSigns(Context);
 	}
-	return ::HashCombineFast(GetTypeHash(Numerator.Get()), GetTypeHash(Denominator.Get()));
+
+	const uint32 NumeratorHash = GetTypeHash(Numerator.Get());
+	return Denominator.Get() == VInt(1)
+			 ? NumeratorHash
+			 : ::HashCombineFast(NumeratorHash, GetTypeHash(Denominator.Get()));
 }
 
-void VRational::ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter)
+void VRational::AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth)
 {
-	Numerator.Get().ToString(Builder, Context, Formatter);
-	Builder.Append(TEXT(" / "));
-	Denominator.Get().ToString(Builder, Context, Formatter);
+	Reduce(Context);
+	NormalizeSigns(Context);
+
+	Builder.Append(Format == EValueStringFormat::JSON ? UTF8TEXT("\"") : UTF8TEXT(""));
+	Numerator.Get().AppendDecimalToString(Builder, Context);
+	if (!Numerator.Get().IsZero() && Denominator.Get() != VInt(1))
+	{
+		Builder << UTF8TEXT('/');
+		Denominator.Get().AppendDecimalToString(Builder, Context);
+	}
+	Builder.Append(Format == EValueStringFormat::JSON ? UTF8TEXT("\"") : UTF8TEXT(""));
 }
 
 } // namespace Verse

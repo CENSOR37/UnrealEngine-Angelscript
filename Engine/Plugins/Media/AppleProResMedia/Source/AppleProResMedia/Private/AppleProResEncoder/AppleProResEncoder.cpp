@@ -3,6 +3,7 @@
 #include "AppleProResEncoder/AppleProResEncoder.h"
 #include "HAL/FileManager.h"
 #include "AppleProResMediaModule.h"
+#include "ProResToolboxExtension.h"
 
 namespace AppleProRes
 {
@@ -301,10 +302,10 @@ bool FAppleProResEncoder::Initialize()
 	// ProRes does Numerator/Denominator like us but reversed - Our time scale is frames-per-second, they are seconds-per-frame so we swap math.
 	PRTimeScale ProResTimescale = Options.FrameRate.Numerator;
 
-	CurrentTime.value = Options.FrameNumberOffset * Options.FrameRate.Denominator;
-	CurrentTime.timescale = Options.FrameRate.Numerator;
-	CurrentTime.flags = kPRTimeFlags_Valid;
-	CurrentTime.epoch = 0;
+	CurrentVideoTime.value = Options.FrameNumberOffset * Options.FrameRate.Denominator;
+	CurrentVideoTime.timescale = Options.FrameRate.Numerator;
+	CurrentVideoTime.flags = kPRTimeFlags_Valid;
+	CurrentVideoTime.epoch = 0;
 
 	// Set the time scale in the header. Must match the samples we write later and must be before header is written.
 	Status = ProResFileWriterSetMovieTimescale(FileWriter, ProResTimescale);
@@ -329,21 +330,34 @@ bool FAppleProResEncoder::Initialize()
 			return false;
 		}
 	}
+	
 	// Add a Audio stream
 	{
-		Status = ProResFileWriterAddTrack(FileWriter, kPRMediaType_Audio, &AudioTrackId);
-		if (Status != 0)
+		if (Options.bIncludeAudio)
 		{
-			UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to add audio track to file writer at path: \"%s\"."), *Options.OutputFilename);
-			return false;
-		}
-		Status = ProResFileWriterSetTrackMediaTimescale(FileWriter, AudioTrackId, ProResTimescale);
-		if (Status != 0)
-		{
-			UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to set audio track timescale to file writer at path: \"%s\"."), *Options.OutputFilename);
-			return false;
+			Status = ProResFileWriterAddTrack(FileWriter, kPRMediaType_Audio, &AudioTrackId);
+			if (Status != 0)
+			{
+				UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to add audio track to file writer at path: \"%s\"."), *Options.OutputFilename);
+				return false;
+			}
+		
+			// Sound tracks must match the sample rate, not frame rate.
+			if(!ensureMsgf(Options.AudioSampleRate > 0, TEXT("AudioSampleRate must be greater than zero!")))
+			{
+				return false;
+			}
+		
+			PRTimeScale ProResAudioTimescale = Options.AudioSampleRate;
+			Status = ProResFileWriterSetTrackMediaTimescale(FileWriter, AudioTrackId, ProResAudioTimescale);
+			if (Status != 0)
+			{
+				UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to set audio track timescale to file writer at path: \"%s\"."), *Options.OutputFilename);
+				return false;
+			}
 		}
 	}
+
 	// Add a Timecode stream
 	{
 		Status = ProResFileWriterAddTrack(FileWriter, kPRMediaType_Timecode, &TimecodeTrackId);
@@ -376,15 +390,18 @@ bool FAppleProResEncoder::Initialize()
 			return false;
 		}
 
-		bSuccess = InitializeAudioTrack();
-		if (!bSuccess)
+		if (Options.bIncludeAudio)
 		{
-			UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to initialize audio track with specified settings for file writer at path: \"%s\"."), *Options.OutputFilename);
-			return false;
+			bSuccess = InitializeAudioTrack();
+			if (!bSuccess)
+			{
+				UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to initialize audio track with specified settings for file writer at path: \"%s\"."), *Options.OutputFilename);
+				return false;
+			}
 		}
 	}
 
-	Status = ProResFileWriterBeginSession(FileWriter, CurrentTime);
+	Status = ProResFileWriterBeginSession(FileWriter, CurrentVideoTime);
 	if (Status != 0)
 	{
 		UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to begin session with file writer at path: \"%s\"."), *Options.OutputFilename);
@@ -478,18 +495,27 @@ bool FAppleProResEncoder::InitializeTimecodeTrack()
 
 bool FAppleProResEncoder::InitializeAudioTrack()
 {
-	AudioStreamBasicDescription AudioSettings;
-	AudioSettings.mSampleRate = 48000;
+	AudioStreamBasicDescription AudioSettings = {};
+	AudioSettings.mSampleRate = Options.AudioSampleRate; 
 	AudioSettings.mFormatID = kAudioFormatLinearPCM;
-	AudioSettings.mFormatFlags = kAudioFormatFlagIsSignedInteger & kAudioFormatFlagIsPacked;
+	AudioSettings.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
 
-	// Stubbed out but untested - Let's assume a packet is 48000? And 24 fps. = 2000 samples per packet.
-	AudioSettings.mBytesPerPacket = 48000 * 2 * 2; // 2 channels of signed int16 PCM
-	AudioSettings.mFramesPerPacket = 24;
-	AudioSettings.mBytesPerFrame = 2000 * 2 * 2; // 2 channels @ int16, for 2000 samples per frame.
-	AudioSettings.mChannelsPerFrame = 2;
-	AudioSettings.mBitsPerChannel = 16;
+	// To figure out how much audio data there is per sample, we take our AudioSampleRate (48000) and divide it by our framerate, ie: 48'000 / 30 = 1600
+	AudioSamplesPerFrame = FMath::FloorToInt(Options.AudioSampleRate * Options.FrameRate.AsInterval());
+
+	// Audio is uncompressed lpcm, and for Apple ProRes 1 frame is 1 sample across all channels, and 1 packet is 1 frame in compressed files.
+	// Then when it's submitted, we can submit one video-frame's worth of data at a time.
+	AudioSettings.mBytesPerPacket = Options.AudioChannelCount * sizeof(int16); // 2 channels of signed int16 PCM
+	AudioSettings.mFramesPerPacket = 1;
+	AudioSettings.mBytesPerFrame = Options.AudioChannelCount * sizeof(int16);
+	AudioSettings.mChannelsPerFrame = Options.AudioChannelCount;
+	AudioSettings.mBitsPerChannel = sizeof(int16)*8;
 	AudioSettings.mReserved = 0; // Padding
+
+	CurrentAudioTime.value = Options.FrameNumberOffset * Options.FrameRate.Denominator;
+	CurrentAudioTime.timescale = Options.AudioSampleRate;
+	CurrentAudioTime.flags = kPRTimeFlags_Valid;
+	CurrentAudioTime.epoch = 0;
 
 
 	PRStatus Status = ProResAudioFormatDescriptionCreate(
@@ -528,15 +554,18 @@ void FAppleProResEncoder::Finalize()
 			UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to Mark End of Data for Timecode Track for file writer at path: \"%s\"."), *Options.OutputFilename);
 		}
 
-		Status = ProResFileWriterMarkEndOfDataForTrack(FileWriter, AudioTrackId);
-		if (Status != 0)
+		if (Options.bIncludeAudio)
 		{
-			UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to Mark End of Data for Audio Track for file writer at path: \"%s\"."), *Options.OutputFilename);
+			Status = ProResFileWriterMarkEndOfDataForTrack(FileWriter, AudioTrackId);
+			if (Status != 0)
+			{
+				UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to Mark End of Data for Audio Track for file writer at path: \"%s\"."), *Options.OutputFilename);
+			}
 		}
 
 		// Add one more sample onto the end 
-		CurrentTime.value += Options.FrameRate.Denominator;
-		Status = ProResFileWriterEndSession(FileWriter, CurrentTime);
+		CurrentVideoTime.value += Options.FrameRate.Denominator;
+		Status = ProResFileWriterEndSession(FileWriter, CurrentVideoTime);
 		if (Status != 0)
 		{
 			UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to End Writer Session for file writer at path: \"%s\"."), *Options.OutputFilename);
@@ -604,9 +633,9 @@ bool FAppleProResEncoder::WriteFrame(const FImagePixelData* InPixelData)
 	SampleTimingInfo.duration.timescale = Options.FrameRate.Numerator;
 	SampleTimingInfo.duration.flags = kPRTimeFlags_Valid;
 	SampleTimingInfo.duration.epoch = 0;
-	SampleTimingInfo.timeStamp = CurrentTime;
+	SampleTimingInfo.timeStamp = CurrentVideoTime;
 
-	CurrentTime.value += Options.FrameRate.Denominator;
+	CurrentVideoTime.value += Options.FrameRate.Denominator;
 
 	// Build the Encoder Params
 	PREncodingParams EncodingParams;
@@ -637,6 +666,14 @@ bool FAppleProResEncoder::WriteFrame(const FImagePixelData* InPixelData)
 
 	size_t SampleSize = ActualCompressedFrameSize;
 
+#if PLATFORM_MAC
+	// This API is more efficient on Mac
+	PRStatus Status = ProResFileWriterAddEncoderSampleBufferToTrack(
+		FileWriter,
+		VideoTrackId,
+		Encoder,
+		SampleTimingInfo.timeStamp);
+#else
 	// Add the sample to the Video Track
 	PRStatus Status = ProResFileWriterAddSampleBufferToTrack(
 		FileWriter, 
@@ -650,6 +687,7 @@ bool FAppleProResEncoder::WriteFrame(const FImagePixelData* InPixelData)
 		&SampleTimingInfo,
 		/*NumSampleSizes*/ 1,
 		&SampleSize);
+#endif
 
 	if (Status != 0)
 	{
@@ -690,7 +728,52 @@ bool FAppleProResEncoder::WriteFrame(const FImagePixelData* InPixelData)
 
 bool FAppleProResEncoder::WriteAudioSample(const TArrayView<int16>& InAudioSamples)
 {
-	return false;
+	// If we aren't including audio, then we just say it was a success so that callers don't get confused.
+	if (!Options.bIncludeAudio)
+	{
+		return true;
+	}
+
+	if (!ensureMsgf(bInitialized || bFinalized, TEXT("WriteFrame should not be called if not initialized or after finalize! Initialized: %d Finalized: %d"), bInitialized, bFinalized))
+	{
+		return false;
+	}
+
+	int32 SampleCountPerChannel = InAudioSamples.Num() / Options.AudioChannelCount;
+	int32 NumFramesOfData = SampleCountPerChannel / AudioSamplesPerFrame;
+
+	int16* SourceDataPtr = (int16*)InAudioSamples.GetData();
+	for (int32 SampleIdx = 0; SampleIdx < NumFramesOfData; SampleIdx++)
+	{
+		// The number of bytes per frame is channel count (due to interleaved audio) * sizeof(int16) (signed 16-bit audio) * AudioSamplesPerFrame.
+		const size_t BufferSize = AudioSamplesPerFrame * Options.AudioChannelCount * sizeof(int16);
+		int32 NumSamplesInBuffer = AudioSamplesPerFrame;
+		PRStatus Status = ProResFileWriterAddAudioSampleBufferToTrack(
+			FileWriter,
+			AudioTrackId,
+			(void*)SourceDataPtr,
+			BufferSize,
+			/*Deallocator*/ nullptr,
+			AudioFormatDescription,
+			NumSamplesInBuffer,
+			CurrentAudioTime
+			);
+
+		// Increment our source pointer to the next frame's data.
+		SourceDataPtr += AudioSamplesPerFrame * Options.AudioChannelCount;
+
+		// Increment our CurrentAudioTime (which is in hz, ie: 48'000) by 1 frame's worth of samples.
+		CurrentAudioTime.value += AudioSamplesPerFrame;
+
+		if (Status != 0)
+		{
+			UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to add sample to Audio Track for file writer at path: \"%s\"."), *Options.OutputFilename);
+			return false;
+		}
+
+	}
+
+	return true;
 }
 
 const FAppleProResEncoderOptions& FAppleProResEncoder::GetOptions() const

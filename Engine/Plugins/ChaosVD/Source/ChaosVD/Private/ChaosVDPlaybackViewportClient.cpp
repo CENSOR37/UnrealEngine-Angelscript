@@ -2,10 +2,10 @@
 
 #include "ChaosVDPlaybackViewportClient.h"
 
-#include "ChaosVDParticleActor.h"
+#include "Actors/ChaosVDSolverInfoActor.h"
 #include "ChaosVDScene.h"
 #include "ChaosVDSkySphereInterface.h"
-#include "Components/ChaosVDSceneQueryDataComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "ComponentVisualizer.h"
 #include "EditorModeManager.h"
 #include "Engine/DirectionalLight.h"
@@ -14,10 +14,8 @@
 #include "SEditorViewport.h"
 #include "Selection.h"
 #include "UnrealWidget.h"
-#include "Actors/ChaosVDGameFrameInfoActor.h"
-#include "Actors/ChaosVDSolverInfoActor.h"
-#include "Components/ChaosVDGenericDebugDrawDataComponent.h"
-#include "Components/InstancedStaticMeshComponent.h"
+#include "TEDS/ChaosVDSelectionInterface.h"
+#include "TEDS/ChaosVDStructTypedElementData.h"
 #include "Visualizers/ChaosVDDebugDrawUtils.h"
 #include "Widgets/SChaosVDMainTab.h"
 
@@ -108,11 +106,11 @@ void FChaosVDPlaybackViewportClient::ProcessClick(FSceneView& View, HHitProxy* H
 
 		if (AsCVDGeometryComponent && MeshInstanceIndex != INDEX_NONE)
 		{
-			if (const TSharedPtr<FChaosVDMeshDataInstanceHandle> MeshDataHandle = AsCVDGeometryComponent->GetMeshDataInstanceHandle(MeshInstanceIndex))
+			if (const TSharedPtr<FChaosVDInstancedMeshData> MeshDataHandle = AsCVDGeometryComponent->GetMeshDataInstanceHandle(MeshInstanceIndex))
 			{
-				if (AChaosVDParticleActor* ClickedActor = ScenePtr->GetParticleActor(MeshDataHandle->GetOwningSolverID(), MeshDataHandle->GetOwningParticleID()))
+				if (TSharedPtr<FChaosVDSceneParticle> ClickedActor = ScenePtr->GetParticleInstance(MeshDataHandle->GetOwningSolverID(), MeshDataHandle->GetOwningParticleID()))
 				{
-					Chaos::VisualDebugger::SelectParticleWithGeometryInstance(ScenePtr.ToSharedRef(), ClickedActor, bIsShiftKeyDown ? MeshDataHandle : nullptr);
+					Chaos::VisualDebugger::SelectParticleWithGeometryInstance(ScenePtr.ToSharedRef(), ClickedActor.Get(), bIsShiftKeyDown ? MeshDataHandle : nullptr);
 					bClickHandled = true;
 				}
 			}
@@ -157,6 +155,28 @@ void FChaosVDPlaybackViewportClient::ToggleCanSelectTranslucentGeometry()
 	SetCanSelectTranslucentGeometry(!bAllowTranslucentHitProxies);
 }
 
+bool FChaosVDPlaybackViewportClient::Internal_InputKey(const FInputKeyEventArgs& EventArgs)
+{
+	if (bAutoTrackSelectedObject && !IsFlightCameraActive())
+	{
+		constexpr float TrackingViewZoomStepSize = 50.0f;
+		const float CameraSpeed = GetCameraSpeed();
+		const float TargetDistanceChangeStep = TrackingViewZoomStepSize * CameraSpeed;
+		if (EventArgs.Key == EKeys::MouseScrollUp)
+		{
+			TrackingViewDistance -= TargetDistanceChangeStep;
+		}
+		else if (EventArgs.Key == EKeys::MouseScrollDown)
+		{
+			TrackingViewDistance += TargetDistanceChangeStep;
+		}
+
+		TrackingViewDistance = TrackingViewDistance < 0 ? 0 : TrackingViewDistance;
+	}
+
+	return FEditorViewportClient::Internal_InputKey(EventArgs);
+}
+
 void FChaosVDPlaybackViewportClient::HandleFocusRequest(FBox BoxToFocusOn)
 {
 	FocusViewportOnBox(BoxToFocusOn);
@@ -177,42 +197,68 @@ void FChaosVDPlaybackViewportClient::HandleActorMoving(AActor* MovedActor) const
 	}
 }
 
-void FChaosVDPlaybackViewportClient::TrackSelectedObject()
+void FChaosVDPlaybackViewportClient::UpdateObjectTracking()
 {
-	if (!bAutoTrackSelectedObject || !ModeTools.IsValid())
+	if (!bAutoTrackSelectedObject)
 	{
+		ToggleOrbitCamera(false);
 		return;
 	}
 
-	FocusOnSelectedObject();
+	const FBox SelectionBounds = GetSelectionBounds();
+	ToggleOrbitCamera(static_cast<bool>(SelectionBounds.IsValid));
+
+	if (SelectionBounds.IsValid)
+	{
+		const float TargetViewDistance = TrackingViewDistance + static_cast<float>(SelectionBounds.GetExtent().Size());
+		SetViewLocationForOrbiting(SelectionBounds.GetCenter(), TargetViewDistance);
+	}
 }
 
 void FChaosVDPlaybackViewportClient::FocusOnSelectedObject()
 {
+	FBox SelectionBounds = GetSelectionBounds();
+	if (SelectionBounds.IsValid)
+	{
+		FocusViewportOnBox(SelectionBounds.ExpandBy(TrackingViewDistance), true);
+	}
+}
+
+FBox FChaosVDPlaybackViewportClient::GetSelectionBounds() const
+{
 	if (const TSharedPtr<FChaosVDScene> CVDSceneSharedPtr = CVDScene.Pin())
 	{
-		USelection* CurrentSelection = ModeTools->GetSelectedActors();
+		UTypedElementSelectionSet* SelectionSet = CVDSceneSharedPtr->GetElementSelectionSet();
 
 		//TODO: Update this if we add multi selection support
-		if (AActor* SelectedActor = CurrentSelection ? CurrentSelection->GetTop<AActor>() : nullptr)
+		constexpr int32 MaxElements = 1;
+		TArray<FTypedElementHandle, TInlineAllocator<MaxElements>> SelectedParticlesHandles;
+		SelectionSet->GetSelectedElementHandles(SelectedParticlesHandles, UChaosVDSelectionInterface::StaticClass());
+
+		if (SelectedParticlesHandles.Num() > 0)
 		{
-			FBox BoxToTrack = SelectedActor->GetComponentsBoundingBox(false);
-			FocusViewportOnBox(BoxToTrack.ExpandBy(TrackingViewDistance), true);
+			using namespace Chaos::VD::TypedElementDataUtil;
+			if (FChaosVDSceneParticle* Particle = GetStructDataFromTypedElementHandle<FChaosVDSceneParticle>(SelectedParticlesHandles[0]))
+			{
+				return Particle->GetBoundingBox();
+			}
 		}
 	}
+
+	return FBox();
 }
 
 void FChaosVDPlaybackViewportClient::UpdateMouseDelta()
 {
 	// Make sure we get the camera in the correct position before a mouse drag is handled
-	TrackSelectedObject();
+	UpdateObjectTracking();
 
 	FEditorViewportClient::UpdateMouseDelta();
 }
 
 void FChaosVDPlaybackViewportClient::HandleCVDSceneUpdated()
 {
-	TrackSelectedObject();
+	UpdateObjectTracking();
 	Invalidate();
 }
 
@@ -252,6 +298,8 @@ void FChaosVDPlaybackViewportClient::Draw(const FSceneView* View, FPrimitiveDraw
 
 	if (const TSharedPtr<FChaosVDScene> ScenePtr = CVDScene.Pin())
 	{
+		ScenePtr->UpdateWorldStreamingLocation(GetViewLocation());
+
 		//TODO: Currently we can safely assume that any component in these actors is meant to have a visualizer, but we might need a proper interface for these components in the future
 		TInlineComponentArray<const UActorComponent*> ComponentsToVisualize;
 

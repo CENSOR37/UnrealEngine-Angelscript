@@ -26,7 +26,6 @@ FIOSTargetPlatformSettings::FIOSTargetPlatformSettings(bool bInIsTVOS, bool bInI
 	, MobileShadingPath(0)
 	, bDistanceField(false)
 	, bMobileForwardEnableClusteredReflections(false)
-	, bMobileVirtualTextures(false)
 {
 #if WITH_ENGINE
 	TextureLODSettings = nullptr; // TextureLODSettings are registered by the device profile.
@@ -34,7 +33,6 @@ FIOSTargetPlatformSettings::FIOSTargetPlatformSettings(bool bInIsTVOS, bool bInI
 	GetConfigSystem()->GetBool(TEXT("/Script/Engine.RendererSettings"), TEXT("r.DistanceFields"), bDistanceField, GEngineIni);
 	GetConfigSystem()->GetInt(TEXT("/Script/Engine.RendererSettings"), TEXT("r.Mobile.ShadingPath"), MobileShadingPath, GEngineIni);
 	GetConfigSystem()->GetBool(TEXT("/Script/Engine.RendererSettings"), TEXT("r.Mobile.Forward.EnableClusteredReflections"), bMobileForwardEnableClusteredReflections, GEngineIni);
-	GetConfigSystem()->GetBool(TEXT("/Script/Engine.RendererSettings"), TEXT("r.Mobile.VirtualTextures"), bMobileVirtualTextures, GEngineIni);
 #endif // #if WITH_ENGINE
 }
 
@@ -53,6 +51,7 @@ static bool SupportsMetal()
 	return bSupportsMetal;
 }
 
+// MetalMRT (Multiple Render Target) represent the SM5 variant of metal for IOS 
 static bool SupportsMetalMRT()
 {
 	// default to NOT supporting metal MRT
@@ -85,10 +84,6 @@ bool FIOSTargetPlatformSettings::SupportsFeature( ETargetPlatformFeatures Featur
 		case ETargetPlatformFeatures::HighQualityLightmaps:
 			return SupportsMetalMRT();
 
-		case ETargetPlatformFeatures::VirtualTextureStreaming:
-			// TODO: should it check r.VirtualTextures for SM5 renderer?
-			return bMobileVirtualTextures;
-
 		case ETargetPlatformFeatures::DistanceFieldAO:
 			return UsesDistanceFields();
 
@@ -111,31 +106,31 @@ bool FIOSTargetPlatformSettings::SupportsFeature( ETargetPlatformFeatures Featur
 
 void FIOSTargetPlatformSettings::GetAllPossibleShaderFormats( TArray<FName>& OutFormats ) const
 {
-	static FName NAME_SF_METAL(TEXT("SF_METAL"));
+	static FName NAME_SF_METAL_ES3_1_IOS(TEXT("SF_METAL_ES3_1_IOS"));
 	static FName NAME_SF_METAL_SIM(TEXT("SF_METAL_SIM"));
-	static FName NAME_SF_METAL_MRT(TEXT("SF_METAL_MRT"));
-	static FName NAME_SF_METAL_TVOS(TEXT("SF_METAL_TVOS"));
-	static FName NAME_SF_METAL_MRT_TVOS(TEXT("SF_METAL_MRT_TVOS"));
+	static FName NAME_SF_METAL_SM5_IOS(TEXT("SF_METAL_SM5_IOS"));
+	static FName NAME_SF_METAL_ES3_1_TVOS(TEXT("SF_METAL_ES3_1_TVOS"));
+	static FName NAME_SF_METAL_SM5_TVOS(TEXT("SF_METAL_SM5_TVOS"));
 
 	if (bIsTVOS)
 	{
 		if (SupportsMetalMRT())
 		{
-			OutFormats.AddUnique(NAME_SF_METAL_MRT_TVOS);
+			OutFormats.AddUnique(NAME_SF_METAL_SM5_TVOS);
 		}
 
 		// because we are currently using IOS settings, we will always use metal, even if Metal isn't listed as being supported
 		// however, if MetalMRT is specific and Metal is set to false, then we will just use MetalMRT
 		if (SupportsMetal() || !SupportsMetalMRT())
 		{
-			OutFormats.AddUnique(NAME_SF_METAL_TVOS);
+			OutFormats.AddUnique(NAME_SF_METAL_ES3_1_TVOS);
 		}
 	}
 	else
 	{
 		if (SupportsMetal())
 		{
-			OutFormats.AddUnique(NAME_SF_METAL);
+			OutFormats.AddUnique(NAME_SF_METAL_ES3_1_IOS);
 
 			bool bEnableSimulatorSupport = false;
 			GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bEnableSimulatorSupport"), bEnableSimulatorSupport, GEngineIni);
@@ -147,7 +142,7 @@ void FIOSTargetPlatformSettings::GetAllPossibleShaderFormats( TArray<FName>& Out
 
 		if (SupportsMetalMRT())
 		{
-			OutFormats.AddUnique(NAME_SF_METAL_MRT);
+			OutFormats.AddUnique(NAME_SF_METAL_SM5_IOS);
 		}
 	}
 }

@@ -11,12 +11,11 @@
 #include "GameplayEffectTypes.h"
 #include "GameplayPrediction.h"
 #include "GameplayAbilitySpec.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Abilities/GameplayAbilityRepAnimMontage.h"
-#endif
 #include "Abilities/GameplayAbilityTargetTypes.h"
 
 #include "GameplayAbilityTypes.generated.h"
+
+#define UE_API GAMEPLAYABILITIES_API
 
 class APlayerController;
 class UAbilitySystemComponent;
@@ -136,7 +135,7 @@ namespace EGameplayAbilityTriggerSource
  *
  */
 USTRUCT(BlueprintType)
-struct GAMEPLAYABILITIES_API FGameplayAbilityActorInfo
+struct FGameplayAbilityActorInfo
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -175,32 +174,32 @@ struct GAMEPLAYABILITIES_API FGameplayAbilityActorInfo
 	FName AffectedAnimInstanceTag; 
 	
 	/** Accessor to get the affected anim instance from the SkeletalMeshComponent */
-	UAnimInstance* GetAnimInstance() const;
+	UE_API UAnimInstance* GetAnimInstance() const;
 	
 	/** Returns true if this actor is locally controlled. Only true for players on the client that owns them (differs from APawn::IsLocallyControlled which requires a Controller) */
-	bool IsLocallyControlled() const;
+	UE_API bool IsLocallyControlled() const;
 
 	/** Returns true if this actor has a PlayerController that is locally controlled. */
-	bool IsLocallyControlledPlayer() const;
+	UE_API bool IsLocallyControlledPlayer() const;
 
 	/** Returns true if the owning actor has net authority */
-	bool IsNetAuthority() const;
+	UE_API bool IsNetAuthority() const;
 
 	/** Initializes the info from an owning actor. Will set both owner and avatar */
-	virtual void InitFromActor(AActor *OwnerActor, AActor *AvatarActor, UAbilitySystemComponent* InAbilitySystemComponent);
+	UE_API virtual void InitFromActor(AActor *OwnerActor, AActor *AvatarActor, UAbilitySystemComponent* InAbilitySystemComponent);
 
 	/** Sets a new avatar actor, keeps same owner and ability system component */
-	virtual void SetAvatarActor(AActor *AvatarActor);
+	UE_API virtual void SetAvatarActor(AActor *AvatarActor);
 
 	/** Clears out any actor info, both owner and avatar */
-	virtual void ClearActorInfo();
+	UE_API virtual void ClearActorInfo();
 };
 
 
 
 /** Data about montages that were played locally (all montages in case of server. predictive montages in case of client). Never replicated directly. */
 USTRUCT()
-struct GAMEPLAYABILITIES_API FGameplayAbilityLocalAnimMontage
+struct FGameplayAbilityLocalAnimMontage
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -229,7 +228,7 @@ struct GAMEPLAYABILITIES_API FGameplayAbilityLocalAnimMontage
 
 /** Metadata for a tag-based Gameplay Event, that can activate other abilities or run ability-specific logic */
 USTRUCT(BlueprintType)
-struct GAMEPLAYABILITIES_API FGameplayEventData
+struct FGameplayEventData
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -406,7 +405,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 /** Used to initialize default values for attributes */
 USTRUCT()
-struct GAMEPLAYABILITIES_API FAttributeDefaults
+struct FAttributeDefaults
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -424,7 +423,7 @@ struct GAMEPLAYABILITIES_API FAttributeDefaults
 
 /** Debug message emitted by ability tasks */
 USTRUCT()
-struct GAMEPLAYABILITIES_API FAbilityTaskDebugMessage
+struct FAbilityTaskDebugMessage
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -485,10 +484,10 @@ struct FServerAbilityRPCBatch
 
 
 /** Helper struct for defining ServerRPC batch windows. If null ASC is passed in, this becomes a noop. */
-struct GAMEPLAYABILITIES_API FScopedServerAbilityRPCBatcher
+struct FScopedServerAbilityRPCBatcher
 {
-	FScopedServerAbilityRPCBatcher(UAbilitySystemComponent* InASC, FGameplayAbilitySpecHandle InAbilityHandle);
-	~FScopedServerAbilityRPCBatcher();
+	UE_API FScopedServerAbilityRPCBatcher(UAbilitySystemComponent* InASC, FGameplayAbilitySpecHandle InAbilityHandle);
+	UE_API ~FScopedServerAbilityRPCBatcher();
 
 private:
 
@@ -500,7 +499,7 @@ private:
 
 /** Used as a key for storing internal ability data */
 USTRUCT()
-struct GAMEPLAYABILITIES_API FGameplayAbilitySpecHandleAndPredictionKey
+struct FGameplayAbilitySpecHandleAndPredictionKey
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -535,7 +534,7 @@ struct GAMEPLAYABILITIES_API FGameplayAbilitySpecHandleAndPredictionKey
 };
 
 /** Struct defining the cached data for a specific gameplay ability. This data is generally synchronized client->server in a network game. */
-struct GAMEPLAYABILITIES_API FAbilityReplicatedDataCache
+struct FAbilityReplicatedDataCache
 {
 	/** What elements this activation is targeting */
 	FGameplayAbilityTargetDataHandle TargetData;
@@ -615,3 +614,5 @@ private:
 	TArray<FKeyDataPair> InUseData;
 	TArray<TSharedRef<FAbilityReplicatedDataCache>> FreeData;
 };
+
+#undef UE_API

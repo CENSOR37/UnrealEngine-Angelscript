@@ -195,6 +195,22 @@ float RectLight_EstimateLight(
 	return LightPower * Falloff * Area * NoL * LNoL / LightDistanceSquared;
 }
 
+void ClipRayByPlane(float3 RayOrigin, float3 RayDirection, float3 N, float3 C, inout float TMin, inout float TMax)
+{
+	const float DoN = dot(RayDirection, N);
+	const float TPlane = dot(C - RayOrigin, N) * rcp(DoN);
+	if (DoN > 0.0)
+	{
+		// plane is pointing in the same direction as the ray, clip TMin
+		TMin = max(TMin, TPlane);
+	}
+	if (DoN < 0.0)
+	{
+		// plane is pointing towards the ray, clip TMax
+		TMax = min(TMax, TPlane);
+	}
+}
+
 FVolumeLightSampleSetup RectLight_PrepareLightVolumeSample(
 	int LightId,
 	float3 RayOrigin,
@@ -205,33 +221,47 @@ FVolumeLightSampleSetup RectLight_PrepareLightVolumeSample(
 {
 	float3 Center = GetTranslatedPosition(LightId);
 	float AttenuationRadius = rcp(GetAttenuation(LightId));
-	float AttenuationRadius2 = Pow2(AttenuationRadius);
-	float3 oc = RayOrigin - Center;
-	float b = dot(oc, RayDirection);
-	float h = AttenuationRadius2 - length2(oc - b * RayDirection);
-	if (h > 0)
+	float2 T = RaySphereOverlap(RayOrigin, RayDirection, Center, AttenuationRadius, TMin, TMax);
+	if (T.x < T.y)
 	{
-		float2 t = -b + float2(-1, +1) * sqrt(h);
-		TMin = max(t.x, TMin);
-		TMax = min(t.y, TMax);
-
 		// now clip the sphere of influence against the plane of the quad and adjust the near/far distance depending on the sign
 		float3 N = GetNormal(LightId);
-		float DoN = dot(RayDirection, N);
-		float TPlane = dot(Center - RayOrigin, N) * rcp(DoN);
-		if (DoN > 0.0)
-			TMin = max(TMin, TPlane);
-		else
-			TMax = min(TMax, TPlane);
 
-		// TODO: clip against barndoors if the ray intersects them?
+		// NOTE: push quad's plane slightly forward to avoid samples that would lie too close to the light
+		ClipRayByPlane(RayOrigin, RayDirection, N, Center + N * 0.001, T.x, T.y);
 
-		float3 C = GetColor(LightId);
-		float Width = GetWidth(LightId);
-		float Height = GetHeight(LightId);
-		float Area = Width * Height;
-		float LightImportance = max3(C.x, C.y, C.z) * Area;
-		return CreateEquiAngularSampler(LightImportance, Center, RayOrigin, RayDirection, TMin, TMax);
+		const float3 C = GetColor(LightId);
+		const float Width = GetWidth(LightId);
+		const float Height = GetHeight(LightId);
+#if 1
+		const float BarnCos = GetRectLightBarnCosAngle(LightId);
+		const float BarnLen = GetRectLightBarnLength(LightId);
+		if (BarnCos > 0.035)
+		{
+			// Clip ray against barndoor penumbra planes if barndoors are active (see threshold in GetRect)
+			const float BarnSin = sqrt(1 - BarnCos * BarnCos);
+			const float2 BoundingPlaneX = float2(Width  + BarnLen * BarnSin, BarnLen * BarnCos);
+			const float2 BoundingPlaneY = float2(Height + BarnLen * BarnSin, BarnLen * BarnCos);
+
+			const float3 LightdPdu = GetdPdu(LightId);
+			const float3 LightdPdv = GetdPdv(LightId);
+
+			ClipRayByPlane(RayOrigin, RayDirection, BoundingPlaneX.x * N + BoundingPlaneX.y * LightdPdu, Center - LightdPdu * Width * 0.5, T.x, T.y);
+			ClipRayByPlane(RayOrigin, RayDirection, BoundingPlaneX.x * N - BoundingPlaneX.y * LightdPdu, Center + LightdPdu * Width * 0.5, T.x, T.y);
+			ClipRayByPlane(RayOrigin, RayDirection, BoundingPlaneY.x * N + BoundingPlaneY.y * LightdPdv, Center - LightdPdv * Height * 0.5, T.x, T.y);
+			ClipRayByPlane(RayOrigin, RayDirection, BoundingPlaneY.x * N - BoundingPlaneY.y * LightdPdv, Center + LightdPdv * Height * 0.5, T.x, T.y);
+		}
+#endif
+
+		const float Area = Width * Height;
+		const float LightImportance = max3(C.x, C.y, C.z) * Area;
+		if ((SceneLights[LightId].Flags & PATHTRACER_FLAG_NON_INVERSE_SQUARE_FALLOFF_MASK) == 0)
+		{
+			// inverse square falloff requires equi-angular sampling
+			return CreateEquiAngularSampler(LightImportance, Center, RayOrigin, RayDirection, T.x, T.y);
+		}
+		// otherwise, default to uniform sampling
+		return CreateUniformSampler(LightImportance, T.x, T.y);
 	}
 	return NullVolumeLightSetup();
 }

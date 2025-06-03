@@ -6,6 +6,8 @@
 #include "HAL/UnrealMemory.h"
 #include "Logging/LogCategory.h"
 #include "Logging/LogMacros.h"
+#include "Experimental/UnifiedError/UnifiedError.h"
+#include "Experimental/IO/IoStatusError.h"
 #include "Math/UnrealMathUtility.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogIoStatus, Log, All);
@@ -15,6 +17,13 @@ DEFINE_LOG_CATEGORY_STATIC(LogIoStatus, Log, All);
 const FIoStatus FIoStatus::Ok		{ EIoErrorCode::Ok,				TEXT("OK")				};
 const FIoStatus FIoStatus::Unknown	{ EIoErrorCode::Unknown,		TEXT("Unknown Status")	};
 const FIoStatus FIoStatus::Invalid	{ EIoErrorCode::InvalidCode,	TEXT("Invalid Code")	};
+
+extern const TCHAR* const* GetIoErrorText_ErrorCodeText;
+
+const TCHAR* GetIoErrorText(EIoErrorCode ErrorCode)
+{
+	return GetIoErrorText_ErrorCodeText[static_cast<uint32>(ErrorCode)];
+}
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -64,6 +73,11 @@ bool FIoStatus::operator==(const FIoStatus& Other) const
 
 FString FIoStatus::ToString() const
 {
+	if (ErrorMessage[0] == TEXT('\0'))
+	{
+		return FString::Format(TEXT("({0})"), { GetIoErrorText(ErrorCode) });
+	}
+
 	return FString::Format(TEXT("{0} ({1})"), { ErrorMessage, GetIoErrorText(ErrorCode) });
 }
 
@@ -105,3 +119,4 @@ FIoStatusBuilder operator<<(const FIoStatus& Status, FStringView String)
 { 
 	return FIoStatusBuilder(Status, String);
 }
+

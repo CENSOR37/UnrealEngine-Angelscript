@@ -130,6 +130,13 @@ void FPreviewScene::Uninitialize()
 			}
 		}
 
+#if WITH_EDITOR
+		if (UMeshComponent* pMesh = Cast<UMeshComponent>(Component))
+		{
+			pMesh->SetMarkTextureAsEditorStreamingPool(false);
+		}
+#endif
+
 		Component->UnregisterComponent();
 	}
 
@@ -177,6 +184,13 @@ void FPreviewScene::AddComponent(UActorComponent* Component,const FTransform& Lo
 			pMesh->SetTextureForceResidentFlag(true);
 		}
 	}
+
+#if WITH_EDITOR
+	if (UMeshComponent* pMesh = Cast<UMeshComponent>(Component))
+	{
+		pMesh->SetMarkTextureAsEditorStreamingPool(true);
+	}
+#endif
 
 	{
 		UStaticMeshComponent* pStaticMesh = Cast<UStaticMeshComponent>(Component);
@@ -322,6 +336,5 @@ void FPreviewScene::SaveSettings(const TCHAR* Section)
 
 FLinearColor FPreviewScene::GetBackgroundColor() const
 {
-	FLinearColor BackgroundColor = FColor(55, 55, 55);
-	return BackgroundColor;
+	return FLinearColor(0.05f, 0.05f, 0.05f);
 }

@@ -67,6 +67,10 @@ namespace NetConnectionHelper
 {
 	/** Number of bits to use in the packet header for sending the milliseconds on the clock when the packet is sent */
 	inline constexpr int32 NumBitsForJitterClockTimeInHeader = 10;
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+	ENGINE_API bool HasDisabledBandwidthThrottling();
+#endif
 }
 
 extern ENGINE_API TAutoConsoleVariable<int32> CVarNetEnableCongestionControl;
@@ -408,9 +412,18 @@ public:
 	/** Clears the actor starvation map */
 	void ResetActorsStarvedByClassTimeMap() { ActorsStarvedByClassTimeMap.Empty(); }
 
+	/** Get the client handshake id for this connection. */
+	ENGINE_API uint32 GetClientHandshakeId() const;
+
+	/** Set the client handshake id for this connection. */
+	ENGINE_API void SetClientHandshakeId(uint32 InClientHandshakeId);
+
 private:
 	// Connection information.
 	EConnectionState	State;					// State this connection is in.
+
+	/** An optional unique identifier set by the client when establishing a connection. */
+	uint32 ClientHandshakeId = 0;
 
 public:
 	ENGINE_API const EConnectionState GetConnectionState() const;
@@ -455,9 +468,19 @@ public:
 	double			LastGoodPacketRealtime;	// Last real time a packet was considered valid
 	double			LastSendTime;			// Last time a packet was sent, for keepalives.
 	double			LastTickTime;			// Last time of polling.
-	int32			QueuedBits;			// Bits assumed to be queued up.
-	int32			TickCount;				// Count of ticks.
-	uint32			LastProcessedFrame;   // The last frame where we gathered and processed actors for this connection
+
+	/** 
+	 * The amount of bits allowed to be sent in a given tick to respect the bandwidth per second net speed.
+	 * Starts negative and increases with every serialized bits. When >0 it means we sent more bits then allowed.
+	 * Set at the end of every Tick based on the data sent that tick.
+	 */
+	int32			QueuedBits;
+
+	/** Count of ticks. */
+	int32			TickCount;
+
+	/** The last frame where we gathered and processed actors for this connection */
+	uint32			LastProcessedFrame;
 
 	double GetLastRecvAckTime() const { return LastRecvAckTimestamp; }
 	double GetConnectTime() const { return ConnectTimestamp; }
@@ -902,6 +925,32 @@ public:
 	FOnLowLevelSend			LowLevelSendDel;
 #endif
 
+	/** Set a callback that returns a local player to be used by HandleClientPlayer(). */
+	ENGINE_API void SetLocalPlayerFunction(TFunction<class ULocalPlayer*(UNetConnection*, APlayerController*)> GetPlayerFunction);
+	ENGINE_API TFunction<class ULocalPlayer*(UNetConnection*, APlayerController*)> GetLocalPlayerFunction();
+
+	/**
+	* Delegate that is called when a connection has been successfully completed on a client and
+	* calls HandleClientPlayer(). 
+	* 
+	* In the case of UChildConnection the delegate on the parent connection will be called.
+	*
+	* @param ChildGameServerConnection 		A child UNetConnection (will be equal to ParentGameServerConnection on a root connection).
+	* @param PlayerController				The controller replicated from the server.
+	* @param ParentGameServerConnection		A parent UNetConnection.
+	*/
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnConnectionOpened, 
+										   UNetConnection* 		/* ChildGameServerConnection */, 
+										   APlayerController* 	/* PlayerController */, 
+										   UNetConnection* 		/* ParentGameServerConnection */);
+	FOnConnectionOpened& GetOnConnectionOpened() { return OnConnectionOpened; };
+
+private:
+
+	FOnConnectionOpened OnConnectionOpened;
+	TFunction<class ULocalPlayer*(UNetConnection*, APlayerController*)> PlayerConnectionFunction;
+
+public:
 
 	/**
 	 * Called to determine if a voice packet should be replicated to this
@@ -999,7 +1048,11 @@ public:
 	ENGINE_API virtual void Tick(float DeltaSeconds);
 
 	/** Return whether this connection is ready for sending. */
-	ENGINE_API virtual int32 IsNetReady( bool Saturate );
+	UE_DEPRECATED(5.6, "Replaced with a version that doesn't have a saturate option. Call Saturate() directly if passing true before." )
+	ENGINE_API virtual int32 IsNetReady( bool bSaturate);
+
+	/** Returns true if the connection is ready to send and has not exceeded the bandwidth limit yet. */
+	ENGINE_API virtual bool IsNetReady() const;
 
 	/**
 	 * Return whether this connection can send packets without exhausting the packet sequence history window, as it could cause packets to be NAKed even when they've been received by the remote peer. 

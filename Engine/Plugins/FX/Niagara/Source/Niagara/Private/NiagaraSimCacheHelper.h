@@ -133,22 +133,25 @@ struct FNiagaraSimCacheHelper
 		// Determine the components to cache
 		int32 TotalCacheComponents = 0;
 		TArray<int32> CacheToDataSetVariables;
+		bool bHasPositionAttribute = false;
 
 		CacheToDataSetVariables.Reserve(CompiledData.Variables.Num());
 		for (int32 i = 0; i < CompiledData.Variables.Num(); ++i)
 		{
 			const FNiagaraVariableLayoutInfo& DataSetVariableLayout = CompiledData.VariableLayouts[i];
 			const FNiagaraVariableBase& DataSetVariable = CompiledData.Variables[i];
-			if (ExplicitCaptureAttributes.Num() == 0 || ExplicitCaptureAttributes.Contains(DataSetVariable.GetName()))
+			if (CreateParameters.AttributeCaptureMode == ENiagaraSimCacheAttributeCaptureMode::All || ExplicitCaptureAttributes.Contains(DataSetVariable.GetName()))
 			{
 				CacheToDataSetVariables.Add(i);
 				TotalCacheComponents += DataSetVariableLayout.GetNumFloatComponents() + DataSetVariableLayout.GetNumHalfComponents() + DataSetVariableLayout.GetNumInt32Components();
+				bHasPositionAttribute |= DataSetVariable.GetType() == FNiagaraTypeDefinition::GetPositionDef();
 			}
 		}
 
 		// We need to preserve the velocity attribute if we want to use velocity based extrapolation of positions
+		// Note:  Only preserve the velocity attribute if it will be used (i.e. we have a position attribute we need to extrapolate)
 		const FNiagaraVariableBase VelocityVariable(FNiagaraTypeDefinition::GetVec3Def(), "Velocity");
-		if (CreateParameters.bAllowVelocityExtrapolation)
+		if (CreateParameters.bAllowVelocityExtrapolation && bHasPositionAttribute)
 		{
 			const int32 VelocityAttributeIndex = CompiledData.Variables.IndexOfByKey(VelocityVariable);
 			if (VelocityAttributeIndex != INDEX_NONE)
@@ -758,7 +761,7 @@ struct FNiagaraSimCacheHelper
 		}
 	}
 
-	static void ReadCustomBuffers(uint32 NumInstances, float FrameFraction, float FrameDeltaSeconds, float SimDeltaSeconds, const FTransform& RebaseTransform, uint16 ComponentVelocity, const TConstArrayView<FNiagaraSimCacheDataBuffersLayout::FVariableCopyMapping>& VariableCopyMappingsToDataBuffer, const FNiagaraSimCacheDataBuffers& CacheBufferA, const FNiagaraSimCacheDataBuffers& CacheBufferB, uint8* DestBuffer, uint32 DestStride)
+	static void ReadCustomBuffers(uint32 NumInstances, float FrameFraction, float FrameDeltaSeconds, float SimDeltaSeconds, const FTransform& RebaseATransform, const FTransform& RebaseBTransform, uint16 ComponentVelocity, const TConstArrayView<FNiagaraSimCacheDataBuffersLayout::FVariableCopyMapping>& VariableCopyMappingsToDataBuffer, const FNiagaraSimCacheDataBuffers& CacheBufferA, const FNiagaraSimCacheDataBuffers& CacheBufferB, uint8* DestBuffer, uint32 DestStride)
 	{
 		if (VariableCopyMappingsToDataBuffer.Num() == 0)
 		{
@@ -771,7 +774,8 @@ struct FNiagaraSimCacheHelper
 		VariableCopyDataContext.SimDeltaSeconds		= SimDeltaSeconds;
 		VariableCopyDataContext.PrevFrameFraction	= 1.0f - FMath::Clamp(SimDeltaSeconds / (FrameDeltaSeconds * (1.0f + FrameFraction)), 0.0f, 1.0f);		//-TODO: We are assuming both frames have the same DT here
 		VariableCopyDataContext.NumInstances		= NumInstances;
-		VariableCopyDataContext.RebaseTransform		= RebaseTransform;
+		VariableCopyDataContext.RebaseATransform	= RebaseATransform;
+		VariableCopyDataContext.RebaseBTransform	= RebaseBTransform;
 		VariableCopyDataContext.InterpMappings		= CacheBufferA.InterpMapping;
 		VariableCopyDataContext.DestStride			= DestStride;
 		VariableCopyDataContext.SourceAStride		= CacheBufferA.NumInstances * sizeof(float);
@@ -796,7 +800,7 @@ struct FNiagaraSimCacheHelper
 		}
 	}
 
-	void ReadDataBuffer(float FrameFraction, float FrameDeltaSeconds, float SimDeltaSeconds, const FTransform& RebaseTransform, const FNiagaraSimCacheDataBuffersLayout& CacheLayout, const FNiagaraSimCacheDataBuffers& CacheBufferA, const FNiagaraSimCacheDataBuffers& CacheBufferB, FNiagaraDataSet& DataSet)
+	void ReadDataBuffer(float FrameFraction, float FrameDeltaSeconds, float SimDeltaSeconds, const FTransform& RebaseATransform, const FTransform& RebaseBTransform, const FNiagaraSimCacheDataBuffersLayout& CacheLayout, const FNiagaraSimCacheDataBuffers& CacheBufferA, const FNiagaraSimCacheDataBuffers& CacheBufferB, FNiagaraDataSet& DataSet)
 	{
 		const uint32 NumInstances = FMath::Min(CacheBufferA.NumInstances, DataSet.GetMaxAllocationCount());
 
@@ -809,7 +813,7 @@ struct FNiagaraSimCacheHelper
 			ReadFloatBuffers(NumInstances, iComponent, CacheLayout.FloatCount, CacheLayout.CacheBufferReadInfo.ComponentMappingsToDataBuffer, CacheBufferA, MakeArrayView(DataBuffer.GetComponentPtrFloat(0), DataBuffer.GetFloatBuffer().Num()), DataBuffer.GetFloatStride());
 			ReadHalfBuffers(NumInstances, iComponent, CacheLayout.HalfCount, CacheLayout.CacheBufferReadInfo.ComponentMappingsToDataBuffer, CacheBufferA, MakeArrayView(DataBuffer.GetComponentPtrHalf(0), DataBuffer.GetHalfBuffer().Num()), DataBuffer.GetHalfStride());
 			ReadInt32Buffers(NumInstances, iComponent, CacheLayout.Int32Count, CacheLayout.CacheBufferReadInfo.ComponentMappingsToDataBuffer, CacheBufferA, MakeArrayView(DataBuffer.GetComponentPtrInt32(0), DataBuffer.GetInt32Buffer().Num()), DataBuffer.GetInt32Stride());
-			ReadCustomBuffers(NumInstances, FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseTransform, CacheLayout.ComponentVelocity, CacheLayout.CacheBufferReadInfo.VariableCopyMappingsToDataBuffer, CacheBufferA, CacheBufferB, DataBuffer.GetComponentPtrFloat(0), DataBuffer.GetFloatStride());
+			ReadCustomBuffers(NumInstances, FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseATransform, RebaseBTransform, CacheLayout.ComponentVelocity, CacheLayout.CacheBufferReadInfo.VariableCopyMappingsToDataBuffer, CacheBufferA, CacheBufferB, DataBuffer.GetComponentPtrFloat(0), DataBuffer.GetFloatStride());
 		}
 
 		//-TODO:DestinationDataBuffer.SetIDTable(CacheBufferA.IDToIndexTable);
@@ -818,7 +822,7 @@ struct FNiagaraSimCacheHelper
 		DataSet.EndSimulate();
 	}
 
-	void ReadDataBufferGPU(float InFrameFraction, float InFrameDeltaSeconds, float InSimDeltaSeconds, const FTransform& InRebaseTransform, FNiagaraEmitterInstance& EmitterInstance, const FNiagaraSimCacheDataBuffersLayout& InCacheLayout, const FNiagaraSimCacheDataBuffers& InCacheBufferA, const FNiagaraSimCacheDataBuffers& InCacheBufferB, FNiagaraDataSet& InDataSet, std::atomic<int32>& InPendingCommandsCounter)
+	void ReadDataBufferGPU(float InFrameFraction, float InFrameDeltaSeconds, float InSimDeltaSeconds, const FTransform& InRebaseATransform, const FTransform& InRebaseBTransform, FNiagaraEmitterInstance& EmitterInstance, const FNiagaraSimCacheDataBuffersLayout& InCacheLayout, const FNiagaraSimCacheDataBuffers& InCacheBufferA, const FNiagaraSimCacheDataBuffers& InCacheBufferB, FNiagaraDataSet& InDataSet, std::atomic<int32>& InPendingCommandsCounter)
 	{
 		if (EmitterInstance.IsDisabled())
 		{
@@ -842,18 +846,28 @@ struct FNiagaraSimCacheHelper
 		}
 
 		FNiagaraGpuComputeDispatchInterface* DispathInterface = EmitterInstance.GetParentSystemInstance()->GetComputeDispatchInterface();
+		FNiagaraComputeExecutionContext* GPUExecContext = EmitterInstance.GetGPUContext();
+		++GPUExecContext->ParticleCountReadFence;
+		GPUExecContext->bResetPending_GT = false;
+
 		ENQUEUE_RENDER_COMMAND(NiagaraSimCacheGpuReadFrame)(
-			[DispathInterface, GPUExecContext=EmitterInstance.GetGPUContext(), FrameFraction=InFrameFraction, FrameDeltaSeconds=InFrameDeltaSeconds, SimDeltaSeconds=InSimDeltaSeconds, RebaseTransform=InRebaseTransform, CacheLayout=&InCacheLayout, CacheBufferA=&InCacheBufferA, CacheBufferB=&InCacheBufferB, DataSet=&InDataSet, PendingCommandsCounter=&InPendingCommandsCounter](FRHICommandListImmediate& RHICmdList)
+			[DispathInterface, GPUExecContext, ParticleCountFence=GPUExecContext->ParticleCountReadFence, FrameFraction=InFrameFraction, FrameDeltaSeconds=InFrameDeltaSeconds, SimDeltaSeconds=InSimDeltaSeconds, RebaseATransform=InRebaseATransform, RebaseBTransform=InRebaseBTransform, CacheLayout=&InCacheLayout, CacheBufferA=&InCacheBufferA, CacheBufferB=&InCacheBufferB, DataSet=&InDataSet, PendingCommandsCounter=&InPendingCommandsCounter](FRHICommandListImmediate& RHICmdList)
 			{
 				const uint32 NumInstances = FMath::Min(CacheBufferA->NumInstances, DataSet->GetMaxAllocationCount());
 
 				// Set Instance Count
+				FNiagaraDataBuffer& DataBuffer = DataSet->GetCurrentDataChecked();
 				{
 					FNiagaraGPUInstanceCountManager& CountManager = DispathInterface->GetGPUInstanceCounterManager();
 					if (GPUExecContext->CountOffset_RT == INDEX_NONE)
 					{
 						GPUExecContext->CountOffset_RT = CountManager.AcquireOrAllocateEntry(RHICmdList);
 					}
+
+					DataBuffer.SetGPUInstanceCountBufferOffset(GPUExecContext->CountOffset_RT);
+
+					GPUExecContext->CurrentNumInstances_RT = NumInstances;
+					GPUExecContext->ParticleCountWriteFence = ParticleCountFence;
 
 					const FRWBuffer& CountBuffer = CountManager.GetInstanceCountBuffer();
 					const TPair<uint32, int32> DataToSet(GPUExecContext->CountOffset_RT, NumInstances);
@@ -863,7 +877,6 @@ struct FNiagaraSimCacheHelper
 				}
 
 				// Copy instance counts
-				FNiagaraDataBuffer& DataBuffer = DataSet->GetCurrentDataChecked();
 				DataBuffer.AllocateGPU(RHICmdList, NumInstances, DispathInterface->GetFeatureLevel(), TEXT("NiagaraSimCache"));
 				DataBuffer.SetNumInstances(NumInstances);
 				DataBuffer.SetGPUDataReadyStage(ENiagaraGpuComputeTickStage::PreInitViews);
@@ -879,7 +892,7 @@ struct FNiagaraSimCacheHelper
 						FRWBuffer& RWBuffer = DataBuffer.GetGPUBufferFloat();
 						uint8* RWBufferMemory = reinterpret_cast<uint8*>(RHICmdList.LockBuffer(RWBuffer.Buffer, 0, RWBuffer.NumBytes, RLM_WriteOnly));
 						ReadFloatBuffers(NumInstances, iComponent, CacheLayout->FloatCount, CacheLayout->CacheBufferReadInfo_RT.ComponentMappingsToDataBuffer, *CacheBufferA, MakeArrayView(RWBufferMemory, RWBuffer.NumBytes), DataBuffer.GetFloatStride());
-						ReadCustomBuffers(NumInstances, FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseTransform, CacheLayout->ComponentVelocity, CacheLayout->CacheBufferReadInfo_RT.VariableCopyMappingsToDataBuffer, *CacheBufferA, *CacheBufferB, RWBufferMemory, DataBuffer.GetFloatStride());
+						ReadCustomBuffers(NumInstances, FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseATransform, RebaseBTransform, CacheLayout->ComponentVelocity, CacheLayout->CacheBufferReadInfo_RT.VariableCopyMappingsToDataBuffer, *CacheBufferA, *CacheBufferB, RWBufferMemory, DataBuffer.GetFloatStride());
 						RHICmdList.UnlockBuffer(RWBuffer.Buffer);
 					}
 
@@ -938,7 +951,7 @@ struct FNiagaraSimCacheHelper
 			const FVector3f Position = SrcPositions.Get(i);
 			const FVector3f Velocity = SrcVelocities.Get(i);
 			const FVector3f ExtrapolatedPosition = Position + (Velocity * CopyDataContext.FrameFraction * CopyDataContext.FrameDeltaSeconds);
-			const FVector3f RebasedPosition = bWithRebase ? FVector3f(CopyDataContext.RebaseTransform.TransformPosition(FVector(ExtrapolatedPosition))) : ExtrapolatedPosition;
+			const FVector3f RebasedPosition = bWithRebase ? FVector3f(CopyDataContext.RebaseATransform.TransformPosition(FVector(ExtrapolatedPosition))) : ExtrapolatedPosition;
 			DstPositions.Set(i, RebasedPosition);
 		}
 	}
@@ -958,14 +971,21 @@ struct FNiagaraSimCacheHelper
 			for (uint32 iInstanceA = 0; iInstanceA < CopyDataContext.NumInstances; ++iInstanceA)
 			{
 				const uint32 iInstanceB = CopyDataContext.InterpMappings[iInstanceA];
-				const FVector3f CurrPosA = SrcAPositions.Get(iInstanceA);
-				const FVector3f CurrPosB = iInstanceB == INDEX_NONE ? CurrPosA : SrcBPositions.Get(iInstanceB);
-				const FVector3f CurrPos = FMath::Lerp(CurrPosA, CurrPosB, CopyDataContext.FrameFraction);
-				DstPositions.Set(iInstanceA, bWithRebase ? FVector3f(CopyDataContext.RebaseTransform.TransformPosition(FVector(CurrPos))) : CurrPos);
+				FVector3f CurrPosA = SrcAPositions.Get(iInstanceA);
+				FVector3f CurrPosB = iInstanceB == INDEX_NONE ? CurrPosA : SrcBPositions.Get(iInstanceB);
+				FVector3f PrevPosA = SrcAPrevPositions.Get(iInstanceA);
+				if ( bWithRebase )
+				{
+					CurrPosA = FVector3f(CopyDataContext.RebaseATransform.TransformPosition(FVector(CurrPosA)));
+					CurrPosB = FVector3f(CopyDataContext.RebaseBTransform.TransformPosition(FVector(CurrPosB)));
+					PrevPosA = FVector3f(CopyDataContext.RebaseATransform.TransformPosition(FVector(PrevPosA)));
+				}
 
-				const FVector3f PrevPosA = SrcAPrevPositions.Get(iInstanceA);
+
+				const FVector3f CurrPos = FMath::Lerp(CurrPosA, CurrPosB, CopyDataContext.FrameFraction);
 				const FVector3f PrevPos = FMath::Lerp(PrevPosA, CurrPos, CopyDataContext.PrevFrameFraction);
-				DstPrevPositions.Set(iInstanceA, bWithRebase ? FVector3f(CopyDataContext.RebaseTransform.TransformPosition(FVector(PrevPos))) : PrevPos);
+				DstPositions.Set(iInstanceA, CurrPos);
+				DstPrevPositions.Set(iInstanceA, PrevPos);
 			}
 		}
 		else
@@ -973,10 +993,15 @@ struct FNiagaraSimCacheHelper
 			for (uint32 iInstanceA = 0; iInstanceA < CopyDataContext.NumInstances; ++iInstanceA)
 			{
 				const uint32 iInstanceB = CopyDataContext.InterpMappings[iInstanceA];
-				const FVector3f CurrPosA = SrcAPositions.Get(iInstanceA);
-				const FVector3f CurrPosB = iInstanceB == INDEX_NONE ? CurrPosA : SrcBPositions.Get(iInstanceB);
-				const FVector3f CurrPos  = FMath::Lerp(CurrPosA, CurrPosB, CopyDataContext.FrameFraction);
-				DstPositions.Set(iInstanceA, bWithRebase ? FVector3f(CopyDataContext.RebaseTransform.TransformPosition(FVector(CurrPos))) : CurrPos);
+				FVector3f CurrPosA = SrcAPositions.Get(iInstanceA);
+				FVector3f CurrPosB = iInstanceB == INDEX_NONE ? CurrPosA : SrcBPositions.Get(iInstanceB);
+				if (bWithRebase)
+				{
+					CurrPosA = FVector3f(CopyDataContext.RebaseATransform.TransformPosition(FVector(CurrPosA)));
+					CurrPosB = FVector3f(CopyDataContext.RebaseBTransform.TransformPosition(FVector(CurrPosB)));
+				}
+				const FVector3f CurrPos = FMath::Lerp(CurrPosA, CurrPosB, CopyDataContext.FrameFraction);
+				DstPositions.Set(iInstanceA, CurrPos);
 			}
 		}
 	}
@@ -989,7 +1014,7 @@ struct FNiagaraSimCacheHelper
 		for (uint32 i = 0; i < CopyDataContext.NumInstances; ++i)
 		{
 			const FVector3f CachePosition = SrcPositions.Get(i);
-			const FVector3f RebasedPosition = FVector3f(CopyDataContext.RebaseTransform.TransformPosition(FVector(CachePosition)));
+			const FVector3f RebasedPosition = FVector3f(CopyDataContext.RebaseATransform.TransformPosition(FVector(CachePosition)));
 			DstPositions.Set(i, RebasedPosition);
 		}
 	}
@@ -1017,7 +1042,8 @@ struct FNiagaraSimCacheHelper
 		FSoAQuatReader SrcBQuats(CopyDataContext.SourceBCurr, CopyDataContext.SourceBStride);
 		FSoAQuatWriter DstQuats(CopyDataContext.DestCurr, CopyDataContext.DestStride);
 
-		const FQuat4f RebaseQuat(CopyDataContext.RebaseTransform.GetRotation());
+		const FQuat4f RebaseAQuat(CopyDataContext.RebaseATransform.GetRotation());
+		const FQuat4f RebaseBQuat(CopyDataContext.RebaseBTransform.GetRotation());
 		if (bWithPrevious)
 		{
 			FSoAQuatReader SrcAPrevQuats(CopyDataContext.SourceAPrev, CopyDataContext.SourceAStride);
@@ -1026,14 +1052,19 @@ struct FNiagaraSimCacheHelper
 			for (uint32 iInstanceA = 0; iInstanceA < CopyDataContext.NumInstances; ++iInstanceA)
 			{
 				const uint32 iInstanceB = CopyDataContext.InterpMappings[iInstanceA];
-				const FQuat4f CurrQuatA = SrcAQuats.Get(iInstanceA);
-				const FQuat4f CurrQuatB = iInstanceB == INDEX_NONE ? CurrQuatA : SrcBQuats.Get(iInstanceB);
+				FQuat4f CurrQuatA = SrcAQuats.Get(iInstanceA);
+				FQuat4f CurrQuatB = iInstanceB == INDEX_NONE ? CurrQuatA : SrcBQuats.Get(iInstanceB);
+				FQuat4f PrevQuatA = SrcAPrevQuats.Get(iInstanceA);
+				if (bWithRebase)
+				{
+					CurrQuatA = CurrQuatA * RebaseAQuat;
+					CurrQuatB = CurrQuatB * RebaseBQuat;
+					PrevQuatA = PrevQuatA * RebaseAQuat;
+				}
 				const FQuat4f CurrQuat  = FQuat4f::Slerp(CurrQuatA, CurrQuatB, CopyDataContext.FrameFraction);
-				DstQuats.Set(iInstanceA, bWithRebase ? CurrQuat * RebaseQuat : CurrQuat);
-
-				const FQuat4f PrevQuatA = SrcAPrevQuats.Get(iInstanceA);
 				const FQuat4f PrevQuat = FQuat4f::Slerp(PrevQuatA, CurrQuat, CopyDataContext.PrevFrameFraction);
-				DstPrevQuats.Set(iInstanceA, bWithRebase ? PrevQuat * RebaseQuat : PrevQuat);
+				DstQuats.Set(iInstanceA, CurrQuat);
+				DstPrevQuats.Set(iInstanceA, PrevQuat);
 			}
 		}
 		else
@@ -1041,10 +1072,15 @@ struct FNiagaraSimCacheHelper
 			for (uint32 iInstanceA=0; iInstanceA < CopyDataContext.NumInstances; ++iInstanceA)
 			{
 				const uint32 iInstanceB = CopyDataContext.InterpMappings[iInstanceA];
-				const FQuat4f CurrQuatA = SrcAQuats.Get(iInstanceA);
-				const FQuat4f CurrQuatB = iInstanceB == INDEX_NONE ? CurrQuatA : SrcBQuats.Get(iInstanceB);
+				FQuat4f CurrQuatA = SrcAQuats.Get(iInstanceA);
+				FQuat4f CurrQuatB = iInstanceB == INDEX_NONE ? CurrQuatA : SrcBQuats.Get(iInstanceB);
+				if (bWithRebase)
+				{
+					CurrQuatA = CurrQuatA * RebaseAQuat;
+					CurrQuatB = CurrQuatB * RebaseBQuat;
+				}
 				const FQuat4f CurrQuat = FQuat4f::Slerp(CurrQuatA, CurrQuatB, CopyDataContext.FrameFraction);
-				DstQuats.Set(iInstanceA, bWithRebase ? CurrQuat * RebaseQuat : CurrQuat);
+				DstQuats.Set(iInstanceA, CurrQuat);
 			}
 		}
 	}
@@ -1054,7 +1090,7 @@ struct FNiagaraSimCacheHelper
 		FSoAQuatReader SrcQuats(CopyDataContext.SourceACurr, CopyDataContext.SourceAStride);
 		FSoAQuatWriter DstQuats(CopyDataContext.DestCurr, CopyDataContext.DestStride);
 
-		const FQuat4f RebaseQuat(CopyDataContext.RebaseTransform.GetRotation());
+		const FQuat4f RebaseQuat(CopyDataContext.RebaseATransform.GetRotation());
 		for (uint32 i = 0; i < CopyDataContext.NumInstances; ++i)
 		{
 			const FQuat4f CacheRotation = SrcQuats.Get(i);
@@ -1071,7 +1107,7 @@ struct FNiagaraSimCacheHelper
 		const float* SrcFloats = reinterpret_cast<const float*>(CopyDataContext.SourceACurr);
 		const uint32 SrcStride = CopyDataContext.SourceAStride >> 2;
 
-		const FMatrix44d RebaseMatrix = CopyDataContext.RebaseTransform.ToMatrixWithScale();
+		const FMatrix44d RebaseMatrix = CopyDataContext.RebaseATransform.ToMatrixWithScale();
 		for (uint32 i = 0; i < CopyDataContext.NumInstances; ++i)
 		{
 			FMatrix44d CacheMatrix;

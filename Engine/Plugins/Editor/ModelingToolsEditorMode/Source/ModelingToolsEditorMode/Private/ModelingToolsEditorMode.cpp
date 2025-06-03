@@ -4,7 +4,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "IGeometryProcessingInterfacesModule.h"
 #include "Editor/UnrealEdEngine.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "GeometryProcessingInterfaces/IUVEditorModularFeature.h"
 #include "IAnalyticsProviderET.h"
 #include "ModelingToolsEditorModeToolkit.h"
@@ -48,6 +48,7 @@
 #include "DrawPolyPathTool.h"
 #include "DrawAndRevolveTool.h"
 #include "DrawSplineTool.h"
+#include "ExtractSplineTool.h"
 #include "RevolveSplineTool.h"
 #include "ShapeSprayTool.h"
 #include "VoxelSolidifyMeshesTool.h"
@@ -136,9 +137,13 @@
 #include "Selection/StaticMeshSelector.h"
 #include "ModelingSelectionInteraction.h"
 #include "DynamicMeshActor.h"
+#include "ModelingToolsEditorModeStyle.h"
 #include "Components/BrushComponent.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h" // FWorldDelegates
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
+#include "ToolMenus.h"
+#include "Framework/Docking/LayoutExtender.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ModelingToolsEditorMode)
 
@@ -157,8 +162,10 @@ FDateTime UModelingToolsEditorMode::LastToolStartTimestamp;
 
 FDelegateHandle UModelingToolsEditorMode::GlobalModelingWorldTeardownEventHandle;
 
-namespace
+namespace ModelingToolsEditorModeLocals
 {
+const FName ModelingModeOwnerName = "ModelingModeViewportToolbar";
+	
 FString GetToolName(const UInteractiveTool& Tool)
 {
 	const FString* ToolName = FTextInspector::GetSourceString(Tool.GetToolInfo().ToolDisplayName);
@@ -253,7 +260,7 @@ bool UModelingToolsEditorMode::ShouldDrawWidget() const
 	}
 
 	// hide standard xform gizmo if we have an active selection
-	if (GetSelectionManager() && (GetSelectionManager()->HasSelection() || GetSelectionManager()->GetMeshTopologyMode() != UGeometrySelectionManager::EMeshTopologyMode::None))
+	if (GetSelectionManager() && (GetSelectionManager()->HasSelection() && GetSelectionManager()->GetMeshTopologyMode() != UGeometrySelectionManager::EMeshTopologyMode::None))
 	{
 		return false;
 	}
@@ -281,11 +288,13 @@ void UModelingToolsEditorMode::Tick(FEditorViewportClient* ViewportClient, float
 
 void UModelingToolsEditorMode::Enter()
 {
+	using namespace ModelingToolsEditorModeLocals;
+
 	UEdMode::Enter();
 
 	const UModelingToolsEditorModeSettings* ModelingModeSettings = GetDefault<UModelingToolsEditorModeSettings>();
 	const UModelingToolsModeCustomizationSettings* ModelingEditorSettings = GetDefault<UModelingToolsModeCustomizationSettings>();
-	bSelectionSystemEnabled = ModelingModeSettings->bEnablePersistentSelections;
+	bSelectionSystemEnabled = ModelingModeSettings->GetMeshSelectionsEnabled();
 
 	// Register builders for tool targets that the mode uses.
 	GetInteractiveToolsContext()->TargetManager->AddTargetFactory(NewObject<UStaticMeshComponentToolTargetFactory>(GetToolManager()));
@@ -527,6 +536,9 @@ void UModelingToolsEditorMode::Enter()
 	auto DrawSplineToolBuilder = NewObject<UDrawSplineToolBuilder>();
 	RegisterTool(ToolManagerCommands.BeginDrawSplineTool, TEXT("BeginDrawSplineTool"), DrawSplineToolBuilder);
 
+	auto ExtractSplineToolBuilder = NewObject<UExtractSplineToolBuilder>();
+	RegisterTool(ToolManagerCommands.BeginExtractSplineTool, TEXT("BeginExtractSplineTool"), ExtractSplineToolBuilder);
+
 	auto TriangulateSplinesToolBuilder = NewObject<UTriangulateSplinesToolBuilder>();
 	RegisterTool(ToolManagerCommands.BeginTriangulateSplinesTool, TEXT("BeginTriangulateSplinesTool"), TriangulateSplinesToolBuilder);
 
@@ -541,7 +553,9 @@ void UModelingToolsEditorMode::Enter()
 	auto MeshGroupPaintToolBuilder = NewObject<UMeshGroupPaintToolBuilder>();
 	MeshGroupPaintToolBuilder->StylusAPI = StylusAPI;
 	RegisterTool(ToolManagerCommands.BeginMeshGroupPaintTool, TEXT("BeginMeshGroupPaintTool"), MeshGroupPaintToolBuilder);
-	RegisterTool(ToolManagerCommands.BeginMeshVertexPaintTool, TEXT("BeginMeshVertexPaintTool"), NewObject<UMeshVertexPaintToolBuilder>());
+	UMeshVertexPaintToolBuilder* MeshVertexPaintToolBuilder = NewObject<UMeshVertexPaintToolBuilder>();
+	MeshVertexPaintToolBuilder->StylusAPI = StylusAPI;
+	RegisterTool(ToolManagerCommands.BeginMeshVertexPaintTool, TEXT("BeginMeshVertexPaintTool"), MeshVertexPaintToolBuilder);
 
 	RegisterTool(ToolManagerCommands.BeginPolyEditTool, TEXT("BeginPolyEditTool"), NewObject<UEditMeshPolygonsToolBuilder>());
 	UEditMeshPolygonsToolBuilder* TriEditBuilder = NewObject<UEditMeshPolygonsToolBuilder>();
@@ -789,7 +803,16 @@ void UModelingToolsEditorMode::Enter()
 					}
 				}
 			}),
-			FCanExecuteAction::CreateLambda([this]() { return (GetToolManager() != nullptr && GetToolManager()->HasAnyActiveTool() == false) ? true : false; }),
+			FCanExecuteAction::CreateLambda([this]()
+			{
+				// necessary due to Exit()->RemoveModelingModeViewportToolbarExtensions->UnregisterOwnerByName->RefreshAllWidgets on next tick
+				// otherwise, this GetToolManager will cause crash because ModeToolsContext is null (after exit)
+				if (!GetInteractiveToolsContext())
+				{
+					return false;
+				}
+				return (GetToolManager() != nullptr && GetToolManager()->HasAnyActiveTool() == false) && GetMeshElementSelectionSystemEnabled() ? true : false;
+			}),
 			FIsActionChecked::CreateLambda([this, TopoMode, ElementMode]() { return (GetSelectionManager() != nullptr && GetSelectionManager()->GetMeshTopologyMode() == TopoMode && GetSelectionManager()->GetSelectionElementType() == ElementMode); }),
 			EUIActionRepeatMode::RepeatDisabled);
 	};
@@ -804,14 +827,96 @@ void UModelingToolsEditorMode::Enter()
 		RegisterSelectionMode(UGeometrySelectionManager::EMeshTopologyMode::Polygroup, UGeometrySelectionManager::EGeometryElementType::Edge, ToolManagerCommands.MeshSelectionModeAction_GroupEdges);
 	}
 
+	// Register Drag Modes
+	
+	auto MakeDragModeOptionAction = [this](EModelingSelectionInteraction_DragMode DragMode)
+	{
+		return FUIAction(
+			FExecuteAction::CreateLambda([this, DragMode]
+			{
+				SelectionInteraction->SetActiveDragMode(DragMode);
+				UModelingToolsModeCustomizationSettings* ModelingEditorSettings = GetMutableDefault<UModelingToolsModeCustomizationSettings>();
+				ModelingEditorSettings->LastMeshSelectionDragMode = static_cast<int>(DragMode);
+				ModelingEditorSettings->SaveConfig();
+			}),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([this, DragMode]()
+			{
+				return SelectionInteraction->GetActiveDragMode() == DragMode;
+			}));
+	};
+	
+	const TSharedRef<FUICommandList>& CommandList = Toolkit->GetToolkitCommands();
+
+	// map drag mode commands
+	CommandList->MapAction(ToolManagerCommands.SelectionDragMode_None,
+		MakeDragModeOptionAction(EModelingSelectionInteraction_DragMode::NoDragInteraction));
+	CommandList->MapAction(ToolManagerCommands.SelectionDragMode_Path,
+		MakeDragModeOptionAction(EModelingSelectionInteraction_DragMode::PathInteraction));
+
+	// Register Selection Mesh Types
+
+	FUIAction ToggleVolumesAction(
+		FExecuteAction::CreateLambda([this]
+		{
+			bEnableVolumeElementSelection = !bEnableVolumeElementSelection;
+
+			UModelingToolsModeCustomizationSettings* ModelingEditorSettings = GetMutableDefault<UModelingToolsModeCustomizationSettings>();
+			ModelingEditorSettings->bLastMeshSelectionVolumeToggle = bEnableVolumeElementSelection;
+		}),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateLambda([this]()
+		{
+			return bEnableVolumeElementSelection;
+		}));
+	FUIAction ToggleStaticMeshesAction(
+		FExecuteAction::CreateLambda([this]
+		{	bEnableStaticMeshElementSelection = !bEnableStaticMeshElementSelection;
+
+			UModelingToolsModeCustomizationSettings* ModelingEditorSettings = GetMutableDefault<UModelingToolsModeCustomizationSettings>();
+			ModelingEditorSettings->bLastMeshSelectionStaticMeshToggle = bEnableStaticMeshElementSelection;
+		}),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateLambda([this]()
+		{
+			return bEnableStaticMeshElementSelection;
+		}));
+	
+	// map selection mesh type commands
+	CommandList->MapAction(ToolManagerCommands.SelectionMeshTypes_Volumes, ToggleVolumesAction);
+	CommandList->MapAction(ToolManagerCommands.SelectionMeshTypes_StaticMeshes, ToggleStaticMeshesAction);
+
+	// Register Frame Modes
+
+	auto ToggleFromGeometryAction = [this](EModelingSelectionInteraction_LocalFrameMode LocalFrameMode)
+	{
+		return FUIAction(
+			FExecuteAction::CreateLambda([this, LocalFrameMode]
+			{
+				SelectionInteraction->SetLocalFrameMode(LocalFrameMode);
+				UModelingToolsModeCustomizationSettings* ModelingEditorSettings = GetMutableDefault<UModelingToolsModeCustomizationSettings>();
+				ModelingEditorSettings->LastMeshSelectionLocalFrameMode = static_cast<int>(LocalFrameMode);
+				ModelingEditorSettings->SaveConfig();
+			}),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([this, LocalFrameMode]()
+			{
+				return (SelectionInteraction->GetLocalFrameMode() == LocalFrameMode);
+			}));
+	};
+	
+	CommandList->MapAction(ToolManagerCommands.SelectionLocalFrameMode_Geometry,
+		ToggleFromGeometryAction(EModelingSelectionInteraction_LocalFrameMode::FromGeometry));
+	CommandList->MapAction(ToolManagerCommands.SelectionLocalFrameMode_Object,
+		ToggleFromGeometryAction( EModelingSelectionInteraction_LocalFrameMode::FromObject));
+
 	// Colors initialized here any time Modeling mode is entered
 	SelectionManager->SetSelectionColors(ModelingEditorSettings->UnselectedColor, ModelingEditorSettings->HoverOverSelectedColor, ModelingEditorSettings->HoverOverUnselectedColor, ModelingEditorSettings->GeometrySelectedColor);
 
 	// this function registers and tracks an active UGeometrySelectionEditCommand and it's associated UICommand
-	auto RegisterSelectionCommand = [&](UGeometrySelectionEditCommand* Command, TSharedPtr<FUICommandInfo> UICommand, bool bAlwaysVisible)
+	auto RegisterSelectionCommand = [this, &CommandList](UGeometrySelectionEditCommand* Command, TSharedPtr<FUICommandInfo> UICommand, bool bAlwaysVisible)
 	{
 		ModelingModeCommands.Add(Command);
-		const TSharedRef<FUICommandList>& CommandList = Toolkit->GetToolkitCommands();
 		CommandList->MapAction(UICommand,
 			FExecuteAction::CreateUObject(GetSelectionManager(), &UGeometrySelectionManager::ExecuteSelectionCommand, Command),
 			FCanExecuteAction::CreateUObject(GetSelectionManager(), &UGeometrySelectionManager::CanExecuteSelectionCommand, Command),
@@ -832,6 +937,42 @@ void UModelingToolsEditorMode::Enter()
 	RegisterSelectionCommand(NewObject<UModifyGeometrySelectionCommand_Expand>(), ToolManagerCommands.BeginSelectionAction_Expand, true);
 	RegisterSelectionCommand(NewObject<UModifyGeometrySelectionCommand_Contract>(), ToolManagerCommands.BeginSelectionAction_Contract, true);
 
+	// Register Selection Lock Toggle
+	FUIAction ToggleSelectionLocking(
+		FExecuteAction::CreateLambda([this]
+		{
+			SelectionManager->SetCurrentTargetsLockState(!SelectionManager->GetAnyCurrentTargetsLocked());
+		}),
+		FCanExecuteAction::CreateLambda([this]
+		{
+			return Toolkit.IsValid()
+			&& StaticCast<FModelingToolsEditorModeToolkit*>(Toolkit.Get())->IsInActiveTool() == false
+			&& SelectionManager->GetMeshTopologyMode() != UGeometrySelectionManager::EMeshTopologyMode::None
+			&& SelectionManager->GetAnyCurrentTargetsLockable();
+		}),
+		FIsActionChecked::CreateLambda([this]()
+		{
+			return SelectionManager->GetAnyCurrentTargetsLocked();
+		})
+	);
+	CommandList->MapAction(ToolManagerCommands.SelectionLocking, ToggleSelectionLocking);
+
+	// Register Selection Hit Back Faces Toggle
+	FUIAction ToggleHitBackFacesAction = FUIAction(
+		FExecuteAction::CreateLambda([this]
+		{
+			UModelingToolsModeCustomizationSettings* ModelingEditorSettings = GetMutableDefault<UModelingToolsModeCustomizationSettings>();
+			ModelingEditorSettings->bMeshSelectionHitBackFaces = !ModelingEditorSettings->bMeshSelectionHitBackFaces;
+			SelectionManager->SetHitBackFaces(ModelingEditorSettings->bMeshSelectionHitBackFaces);
+			ModelingEditorSettings->SaveConfig();
+		}),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateLambda([this]()
+		{
+			return SelectionManager->GetHitBackFaces();
+		}));
+	CommandList->MapAction(ToolManagerCommands.SelectionHitBackFaces, ToggleHitBackFacesAction);
+
 	// register extensions
 	TArray<IModelingModeToolExtension*> Extensions = IModularFeatures::Get().GetModularFeatureImplementations<IModelingModeToolExtension>(
 		IModelingModeToolExtension::GetModularFeatureName());
@@ -840,6 +981,7 @@ void UModelingToolsEditorMode::Enter()
 		FExtensionToolQueryInfo ExtensionQueryInfo;
 		ExtensionQueryInfo.ToolsContext = GetInteractiveToolsContext();
 		ExtensionQueryInfo.AssetAPI = nullptr;
+		ExtensionQueryInfo.StylusAPI = StylusAPI;
 
 		UE_LOG(LogTemp, Log, TEXT("ModelingMode: Found %d Tool Extension Modules"), Extensions.Num());
 		for (int32 k = 0; k < Extensions.Num(); ++k)
@@ -855,6 +997,7 @@ void UModelingToolsEditorMode::Enter()
 				UE_LOG(LogTemp, Log, TEXT("%s - Registering Tool [%s]"), *ExtensionPrefix, *ToolInfo.ToolName.ToString());
 
 				RegisterTool(ToolInfo.ToolCommand, ToolInfo.ToolName.ToString(), ToolInfo.ToolBuilder);
+				ExtensionToolToInfo.Add(ToolInfo.ToolName.ToString(), ToolInfo);
 			}
 
 			TArray<TSubclassOf<UToolTargetFactory>> ExtensionToolTargetFactoryClasses;
@@ -1036,6 +1179,9 @@ void UModelingToolsEditorMode::Enter()
 		// mode).
 		GetModeManager()->ActivateDefaultMode();
 	});
+
+	// add Mesh Element Selection commands to the new viewport toolbar 
+	PopulateModelingModeViewportToolbar("LevelEditor.ViewportToolbar", Toolkit->GetToolkitCommands());
 }
 
 void UModelingToolsEditorMode::RegisterUVEditor()
@@ -1103,6 +1249,9 @@ void UModelingToolsEditorMode::RegisterUVEditor()
 
 void UModelingToolsEditorMode::Exit()
 {
+	// on Modeling Mode exit, remove Mesh Element Selection commands from new viewport toolbar
+	RemoveModelingModeViewportToolbarExtensions();
+
 	FWorldDelegates::PreLevelRemovedFromWorld.RemoveAll(this);
 	if (BlueprintPreCompileHandle.IsValid())
 	{
@@ -1247,6 +1396,138 @@ void UModelingToolsEditorMode::OnBlueprintPreCompile(UBlueprint* Blueprint)
 	}
 }
 
+ void UModelingToolsEditorMode::PopulateModelingModeViewportToolbar(const FName InMenuName, const TSharedPtr<const FUICommandList>& InCommandList)
+{
+	 using namespace ModelingToolsEditorModeLocals;
+
+	FToolMenuOwnerScoped ScopeOwner(ModelingModeOwnerName);
+	UToolMenu* const Menu = UToolMenus::Get()->ExtendMenu(InMenuName);
+	
+	
+	FToolMenuSection& MeshElementSelectionMenu = Menu->FindOrAddSection("Left");
+	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
+		"Mesh Element Selection",
+		LOCTEXT("MeshElementSelectionSubmenuLabel", "Mesh Element Selection"),
+		LOCTEXT("MeshElementSelectionSubmenuTooltip", "Mesh Element Selection settings in the viewport"),
+		FNewToolMenuDelegate::CreateLambda([ WeakCommandList = InCommandList.ToWeakPtr()](UToolMenu* Submenu) -> void
+		{
+			FToolMenuSection& MeshElementSelectionOptionsSection =
+			Submenu->FindOrAddSection("Element Selection", LOCTEXT("ElementSelectionLabel", "Element Selection"));
+			if (const TSharedPtr<const FUICommandList>& CommandList = WeakCommandList.Pin())
+			{
+				auto CreateToolMenuEntry = [&CommandList, &MeshElementSelectionOptionsSection](const TSharedPtr<FUICommandInfo>& Command)
+				{
+					FToolMenuEntry MESMode = FToolMenuEntry::InitMenuEntryWithCommandList( Command, CommandList );
+					MESMode.SetShowInToolbarTopLevel(true); // add button to toolbar
+					MeshElementSelectionOptionsSection.AddEntry(MESMode);
+				};
+
+				// add all Mesh Element Selection modes
+				CreateToolMenuEntry(FModelingToolsManagerCommands::Get().MeshSelectionModeAction_NoSelection);
+				MeshElementSelectionOptionsSection.AddSeparator(NAME_None);
+				CreateToolMenuEntry(FModelingToolsManagerCommands::Get().MeshSelectionModeAction_MeshVertices);
+				CreateToolMenuEntry(FModelingToolsManagerCommands::Get().MeshSelectionModeAction_MeshEdges);
+				CreateToolMenuEntry(FModelingToolsManagerCommands::Get().MeshSelectionModeAction_MeshTriangles);
+				MeshElementSelectionOptionsSection.AddSeparator(NAME_None);
+				CreateToolMenuEntry(FModelingToolsManagerCommands::Get().MeshSelectionModeAction_GroupCorners);
+				CreateToolMenuEntry(FModelingToolsManagerCommands::Get().MeshSelectionModeAction_GroupEdges);
+				CreateToolMenuEntry(FModelingToolsManagerCommands::Get().MeshSelectionModeAction_GroupFaces);
+
+				// Section for Selection Edits
+				{
+					FToolMenuSection& SelectionEditsSection =
+						Submenu->FindOrAddSection("SelectionEdits", LOCTEXT("SelectionEditsLabel", "Selection Edits"));
+
+					SelectionEditsSection.AddEntry(
+					FToolMenuEntry::InitMenuEntryWithCommandList(
+						FModelingToolsManagerCommands::Get().BeginSelectionAction_SelectAll, CommandList));
+					SelectionEditsSection.AddEntry(
+					FToolMenuEntry::InitMenuEntryWithCommandList(
+						FModelingToolsManagerCommands::Get().BeginSelectionAction_ExpandToConnected, CommandList));
+					SelectionEditsSection.AddEntry(
+					FToolMenuEntry::InitMenuEntryWithCommandList(
+						FModelingToolsManagerCommands::Get().BeginSelectionAction_Invert, CommandList));
+					SelectionEditsSection.AddEntry(
+					FToolMenuEntry::InitMenuEntryWithCommandList(
+						FModelingToolsManagerCommands::Get().BeginSelectionAction_InvertConnected, CommandList));
+					SelectionEditsSection.AddEntry(
+					FToolMenuEntry::InitMenuEntryWithCommandList(
+						FModelingToolsManagerCommands::Get().BeginSelectionAction_Expand, CommandList));
+					SelectionEditsSection.AddEntry(
+					FToolMenuEntry::InitMenuEntryWithCommandList(
+						FModelingToolsManagerCommands::Get().BeginSelectionAction_Contract, CommandList));
+				}
+
+				// Section for Drag Mode setting
+				{
+					FToolMenuSection& DragModeSection =
+						Submenu->FindOrAddSection("Drag Mode", LOCTEXT("DragModeLabel", "Drag Mode"));
+					DragModeSection.AddEntry(
+						FToolMenuEntry::InitMenuEntryWithCommandList(
+							FModelingToolsManagerCommands::Get().SelectionDragMode_None, CommandList));
+					DragModeSection.AddEntry(
+						FToolMenuEntry::InitMenuEntryWithCommandList(
+							FModelingToolsManagerCommands::Get().SelectionDragMode_Path, CommandList));
+				}
+
+				// Section for Mesh Types
+				{
+					FToolMenuSection& MeshTypesSection =
+						Submenu->FindOrAddSection("Selectable Mesh Types", LOCTEXT("SelectableMeshTypesLabel", "Selectable Mesh Types"));
+					MeshTypesSection.AddEntry(
+						FToolMenuEntry::InitMenuEntryWithCommandList(
+							FModelingToolsManagerCommands::Get().SelectionMeshTypes_Volumes, CommandList));
+					MeshTypesSection.AddEntry(
+						FToolMenuEntry::InitMenuEntryWithCommandList(
+							FModelingToolsManagerCommands::Get().SelectionMeshTypes_StaticMeshes, CommandList));
+				}
+				
+				// Section for Local Frame Mode setting
+				{
+					FToolMenuSection& LocalFrameModeSection =
+						Submenu->FindOrAddSection("Local Frame Mode", LOCTEXT("LocalFrameModeLabel", "Local Frame Mode"));
+					LocalFrameModeSection.AddEntry(
+						FToolMenuEntry::InitMenuEntryWithCommandList(
+							FModelingToolsManagerCommands::Get().SelectionLocalFrameMode_Geometry, CommandList));
+					LocalFrameModeSection.AddEntry(
+						FToolMenuEntry::InitMenuEntryWithCommandList(
+							FModelingToolsManagerCommands::Get().SelectionLocalFrameMode_Object, CommandList));
+				}
+
+				// Section for Selection Filters
+				{
+					FToolMenuSection& SelectionFilterSection =
+						Submenu->FindOrAddSection("Selection Filters", LOCTEXT("SelectionFiltersLabel", "Selection Filters"));
+					SelectionFilterSection.AddEntry(
+							FToolMenuEntry::InitMenuEntryWithCommandList(
+								FModelingToolsManagerCommands::Get().SelectionHitBackFaces, CommandList));
+				}
+
+				// Section for locking/unlocking target
+				{
+					FToolMenuSection& LockingSection =
+						Submenu->FindOrAddSection("Locking Section", FText());
+					LockingSection.AddSeparator(NAME_None);
+					LockingSection.AddEntry(
+					FToolMenuEntry::InitMenuEntryWithCommandList(
+						FModelingToolsManagerCommands::Get().SelectionLocking, CommandList));
+				}
+			}
+		})
+	);
+
+	Entry.ToolBarData.ResizeParams.ClippingPriority = 950;
+	Entry.ToolBarData.LabelOverride = FText();
+	Entry.InsertPosition = FToolMenuInsert("Transform", EToolMenuInsertType::After);
+	Entry.Icon = FSlateIcon(FModelingToolsEditorModeStyle::GetStyleSetName(), "ModelingToolsManagerCommands.MeshElementSelection");
+
+	MeshElementSelectionMenu.AddEntry(Entry);
+}
+
+void UModelingToolsEditorMode::RemoveModelingModeViewportToolbarExtensions()
+{
+	UToolMenus::Get()->UnregisterOwnerByName(ModelingToolsEditorModeLocals::ModelingModeOwnerName);
+}
 
 void UModelingToolsEditorMode::OnToolsContextRender(IToolsContextRenderAPI* RenderAPI)
 {
@@ -1332,7 +1613,7 @@ bool UModelingToolsEditorMode::GetMeshElementSelectionSystemEnabled() const
 void UModelingToolsEditorMode::NotifySelectionSystemEnabledStateModified()
 {
 	UModelingToolsEditorModeSettings* Settings = GetMutableDefault<UModelingToolsEditorModeSettings>();
-	bool bNewState = Settings->bEnablePersistentSelections;
+	bool bNewState = Settings->GetMeshSelectionsEnabled();
 	if (bNewState != bSelectionSystemEnabled)
 	{
 		if (bNewState == true)
@@ -1479,9 +1760,10 @@ bool UModelingToolsEditorMode::BoxSelect(FBox& InBox, bool InSelect)
 
 bool UModelingToolsEditorMode::FrustumSelect(const FConvexVolume& InFrustum, FEditorViewportClient* InViewportClient, bool InSelect)
 {
-	if (bIsToolActive)
+	// Disable FrustumSelect when a tool is active
+	if (!Toolkit.IsValid() || StaticCast<FModelingToolsEditorModeToolkit*>(Toolkit.Get())->IsInActiveTool() )
 	{
-		return true; // will signal that Frustum Select does not need to do anything; disables all frustum select when tool is active
+		return true;
 	}
 
 	if (GetMeshElementSelectionSystemEnabled()
@@ -1533,16 +1815,20 @@ void UModelingToolsEditorMode::OnToolPostBuild(
 
 void UModelingToolsEditorMode::OnToolStarted(UInteractiveToolManager* Manager, UInteractiveTool* Tool)
 {
+	using namespace ModelingToolsEditorModeLocals;
+
 	// disable slate throttling so that Tool background computes responding to sliders can properly be processed
 	// on Tool Tick. Otherwise, when a Tool kicks off a background update in a background thread, the computed
 	// result will be ignored until the user moves the slider, ie you cannot hold down the mouse and wait to see
 	// the result. This apparently broken behavior is currently by-design.
 	FSlateThrottleManager::Get().DisableThrottle(true);
 
-	bIsToolActive = true;
-
 	FModelingToolActionCommands::UpdateToolCommandBinding(Tool, Toolkit->GetToolkitCommands(), false);
-	
+	if (TryGetExtensionToolCommandGetter(Manager, Tool, ExtensionToolCommandsGetter) && ensure(ExtensionToolCommandsGetter))
+	{
+		ExtensionToolCommandsGetter().BindCommandsForCurrentTool(Toolkit->GetToolkitCommands(), Tool);
+	}
+
 	if( FEngineAnalytics::IsAvailable() )
 	{
 		FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.MeshModelingMode.ToolStarted"),
@@ -1560,12 +1846,17 @@ void UModelingToolsEditorMode::OnToolStarted(UInteractiveToolManager* Manager, U
 
 void UModelingToolsEditorMode::OnToolEnded(UInteractiveToolManager* Manager, UInteractiveTool* Tool)
 {
+	using namespace ModelingToolsEditorModeLocals;
+
 	// re-enable slate throttling (see OnToolStarted)
 	FSlateThrottleManager::Get().DisableThrottle(false);
 
-	bIsToolActive = false;
-
 	FModelingToolActionCommands::UpdateToolCommandBinding(Tool, Toolkit->GetToolkitCommands(), true);
+	if (ExtensionToolCommandsGetter)
+	{
+		ExtensionToolCommandsGetter().UnbindActiveCommands(Toolkit->GetToolkitCommands());
+		ExtensionToolCommandsGetter = nullptr;
+	}
 	
 	// We may require a gizmo location update despite not having changed the selection (transform tool,
 	// edit pivot, etc).
@@ -1584,6 +1875,30 @@ void UModelingToolsEditorMode::OnToolEnded(UInteractiveToolManager* Manager, UIn
 	{
 		ToolsContextCursorAPI->ClearCursorOverride();		
 	}
+}
+
+bool UModelingToolsEditorMode::TryGetExtensionToolCommandGetter(
+	UInteractiveToolManager* Manager, UInteractiveTool* Tool, 
+	TFunction<const UE::IInteractiveToolCommandsInterface& ()>& GetterOut) const
+{
+	if (!ensure(Manager && Tool)
+		|| Manager->GetActiveTool(EToolSide::Mouse) != Tool)
+	{
+		return false;
+	}
+
+	FString ToolName = Manager->GetActiveToolName(EToolSide::Mouse);
+	if (ToolName.IsEmpty())
+	{
+		return false;
+	}
+	const FExtensionToolDescription* ToolDescription = ExtensionToolToInfo.Find(ToolName);
+	if (!ToolDescription || !ToolDescription->ToolCommandsGetter)
+	{
+		return false;
+	}
+	GetterOut = ToolDescription->ToolCommandsGetter;
+	return true;
 }
 
 void UModelingToolsEditorMode::BindCommands()

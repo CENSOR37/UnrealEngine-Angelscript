@@ -111,8 +111,8 @@ enum class ENiagaraStripScriptByteCodeOption : uint8
 UENUM()
 enum class ENiagaraCompilationMode : int32
 {
-	Original = 0	UMETA(DisplayName = "Standard Compilation"),
-	AsyncTasks = 1	UMETA(DisplayName = "Experimental - Async Compilation"),
+	Original = 0	UMETA(DisplayName = "Serial Compilation (Deprecated)"),
+	AsyncTasks = 1	UMETA(DisplayName = "Async System Compilation"),
 	Verify = 2      UMETA(Hidden)
 };
 #endif
@@ -149,20 +149,20 @@ class UNiagaraSettings : public UDeveloperSettings
 	UPROPERTY(config, EditAnywhere, Category = Niagara, meta = ( ConfigRestartRequired = true ))
 	bool bSystemsSupportLargeWorldCoordinates = true;
 
+	/** Controls how we respond to a system instance crossing large world coordinate tiles. Can be overriden on individual assets. */
+	UPROPERTY(config, EditAnywhere, Category = Niagara, meta = (EditCondition = "bSystemsSupportLargeWorldCoordinates", EditConditionHides))
+	ENiagaraLwcTileUpdateMode LargeWorldCoordinateTileUpdateMode = ENiagaraLwcTileUpdateMode::ResetSimulation;
+
+	/** The maximum tiles we can cross before forcing a simulation to reset, if the tile update mode is set to RebaseOrResetSimulation. */
+	UPROPERTY(config, EditAnywhere, Category = Niagara, meta = (EditCondition = "bSystemsSupportLargeWorldCoordinates", EditConditionHides))
+	uint32 LargeWorldCoordinateMaxTilesBeforeReset = 4;
+
 	/**
 	 If set to true, types like positions and vectors cannot be assigned to each other without an explicit conversion step.
 	 If false, type checks are loosened and some types can be implicitly converted into each other.
 	 It is recommended to not disable this when working with large world coordinates. */
 	UPROPERTY(config, EditAnywhere, Category = Niagara, meta = ( DisplayName = "Enforce strict type checks in the graph" ))
 	bool bEnforceStrictStackTypes = true;
-
-	/**
-	 True indicates that we will generate byte code for the new optimized VM.  Control over whether the new VM will
-	 be used when executing NiagaraScripts will also take into account the overrides on the system (bDisableExperimentalVM) and
-	 the cvars fx.NiagaraScript.StripByteCodeOnLoad and fx.ForceExecVMPath.
-	*/
-	UPROPERTY(config, EditAnywhere, Category = Niagara, meta = (DisplayName = "Enable building data for Optimized VM"))
-	bool bExperimentalVMEnabled = true;
 
 	/** If set to true, quaternion attributes will be interpolated via slerp instead of lerp in interpolated spawn scripts. */
 	UPROPERTY(config, EditAnywhere, AdvancedDisplay, Category = Niagara)
@@ -200,7 +200,7 @@ class UNiagaraSettings : public UDeveloperSettings
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(config, EditAnywhere, Category = Niagara, meta = (DisplayName = "Option for how to compile Niagara scripts"))
-	ENiagaraCompilationMode CompilationMode = ENiagaraCompilationMode::Original;
+	ENiagaraCompilationMode CompilationMode = ENiagaraCompilationMode::AsyncTasks;
 #endif
 
 	/** The quality levels Niagara uses. */
@@ -289,6 +289,11 @@ class UNiagaraSettings : public UDeveloperSettings
 
 	UPROPERTY(config, EditAnywhere, Category = Scalability)
 	TArray<FNiagaraPlatformSetRedirect> PlatformSetRedirects;
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(config, EditAnywhere, Category = Niagara)
+	bool bGenerateMetaDataOnCompile = false;
+#endif // WITH_EDITORONLY_DATA
 
 	// Begin UDeveloperSettings Interface
 	NIAGARA_API virtual FName GetCategoryName() const override;

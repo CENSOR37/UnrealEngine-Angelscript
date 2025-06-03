@@ -125,8 +125,9 @@ public:
 	{
 		check(Info.Resource != nullptr);
 		check(Info.Access != ERHIAccess::Unknown);
+		check(Info.Pipelines != ERHIPipeline::None);
 
-		Tracker->SetTrackedAccess(Info.Resource->GetValidationTrackerResource(), Info.Access);
+		Tracker->SetTrackedAccess(Info.Resource->GetValidationTrackerResource(), Info.Access, Info.Pipelines);
 
 		RHIContext->SetTrackedAccess(Info);
 	}
@@ -139,13 +140,34 @@ public:
 
 	virtual void RHIClearUAVUint(FRHIUnorderedAccessView* UnorderedAccessViewRHI, const FUintVector4& Values) override final
 	{
-		Tracker->Assert(UnorderedAccessViewRHI->GetViewIdentity(), ERHIAccess::UAVCompute);
+		// @todo should we assert here? If the base RHI uses a compute shader via
+		// FRHICommandList_RecursiveHazardous then we might double-assert which breaks the tracking
 		RHIContext->RHIClearUAVUint(UnorderedAccessViewRHI, Values);
 	}
 
 	virtual void RHISetShaderRootConstants(const FUint32Vector4& Constants) final override
 	{
 		RHIContext->RHISetShaderRootConstants(Constants);
+	}
+
+	virtual void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
+		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
+		uint32 Width, uint32 Height) override final
+	{
+		SBT->ValidateStateForDispatch(Tracker);
+		RHIContext->RHIRayTraceDispatch(RayTracingPipelineState, RayGenShader, SBT, GlobalResourceBindings, Width, Height);
+	}
+
+	virtual void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
+		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
+		FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset) override final
+	{
+		FValidationRHI::ValidateDispatchIndirectArgsBuffer(ArgumentBuffer, ArgumentOffset);
+		Tracker->Assert(ArgumentBuffer->GetWholeResourceIdentity(), ERHIAccess::IndirectArgs);
+		Tracker->Assert(ArgumentBuffer->GetWholeResourceIdentity(), ERHIAccess::SRVCompute);
+
+		SBT->ValidateStateForDispatch(Tracker);
+		RHIContext->RHIRayTraceDispatchIndirect(RayTracingPipelineState, RayGenShader, SBT, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
 	}
 
 	virtual void RHIDispatchComputeShaderBundle(
@@ -297,6 +319,11 @@ public:
 		RHIContext->RHISetStaticUniformBuffers(InUniformBuffers);
 	}
 
+	virtual void RHISetStaticUniformBuffer(FUniformBufferStaticSlot Slot, FRHIUniformBuffer* UniformBuffer) override final
+	{
+		RHIContext->RHISetStaticUniformBuffer(Slot, UniformBuffer);
+	}
+
 #if WITH_RHI_BREADCRUMBS
 	virtual void RHIBeginBreadcrumbGPU(FRHIBreadcrumbNode* Breadcrumb) final override
 	{
@@ -361,18 +388,48 @@ public:
 
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) override final
 	{
-		// #yuriy_todo: explicit transitions and state validation for BLAS
+		// #hwrt_todo: explicit transitions and state validation for BLAS
+		for (const FRayTracingGeometryBuildParams& P : Params)
+		{
+			const FRayTracingGeometryInitializer& Initializer = P.Geometry->GetInitializer();
+
+			if (Initializer.IndexBuffer)
+			{
+				Tracker->Assert(Initializer.IndexBuffer->GetWholeResourceIdentity(), ERHIAccess::SRVCompute);
+			}
+
+			for (const FRayTracingGeometrySegment& Segment : Initializer.Segments)
+			{
+				const FBufferRHIRef& RHIVertexBuffer = Segment.VertexBuffer;
+				Tracker->Assert(Segment.VertexBuffer->GetWholeResourceIdentity(), ERHIAccess::SRVCompute);
+			}
+		}
+
 		RHIContext->RHIBuildAccelerationStructures(Params, ScratchBufferRange);
 	}
 
-	virtual void RHIBuildAccelerationStructure(const FRayTracingSceneBuildParams& SceneBuildParams) override final
+	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params) override final
 	{
-		// #yuriy_todo: validate all referenced BLAS states
-		if (SceneBuildParams.Scene)
+		// #hwrt_todo: validate all referenced BLAS states
+		for (const FRayTracingSceneBuildParams& P : Params)
 		{
-			Tracker->Assert(SceneBuildParams.Scene->GetWholeResourceIdentity(), ERHIAccess::BVHWrite);
+			if (P.Scene)
+			{
+				Tracker->Assert(P.Scene->GetWholeResourceIdentity(), ERHIAccess::BVHWrite);
+			}
+
+			if (P.InstanceBuffer)
+			{
+				Tracker->Assert(P.InstanceBuffer->GetWholeResourceIdentity(), ERHIAccess::SRVCompute);
+			}
+
+			if (P.ScratchBuffer)
+			{
+				Tracker->Assert(P.ScratchBuffer->GetWholeResourceIdentity(), ERHIAccess::UAVCompute);
+			}
 		}
-		RHIContext->RHIBuildAccelerationStructure(SceneBuildParams);
+		
+		RHIContext->RHIBuildAccelerationStructures(Params);
 	}
 
 	virtual void RHIBindAccelerationStructureMemory(FRHIRayTracingScene* Scene, FRHIBuffer* Buffer, uint32 BufferOffset) override final
@@ -620,10 +677,13 @@ public:
 
 	virtual void RHIBeginTransitions(TArrayView<const FRHITransition*> Transitions) override final
 	{
-		ensureMsgf(!State.bInsideBeginRenderPass, TEXT("Beginning a transition within a renderpass is not supported!"));
-
 		for (const FRHITransition* Transition : Transitions)
 		{
+			if (Transition->AllowInRenderingPass() == false)
+			{
+				ensureMsgf(!State.bInsideBeginRenderPass, TEXT("Ending a transition within a renderpass is not supported!"));
+			}
+
 			Tracker->AddOps(Transition->PendingAliases);
 		}
 
@@ -642,10 +702,13 @@ public:
 
 	virtual void RHIEndTransitions(TArrayView<const FRHITransition*> Transitions) override final
 	{
-		ensureMsgf(!State.bInsideBeginRenderPass, TEXT("Ending a transition within a renderpass is not supported!"));
-
 		for (const FRHITransition* Transition : Transitions)
 		{
+			if (Transition->AllowInRenderingPass() == false)
+			{
+				ensureMsgf(!State.bInsideBeginRenderPass, TEXT("Ending a transition within a renderpass is not supported!"));
+			}
+
 			Tracker->AddOps(Transition->PendingWaits[GetPipeline()]);
 		}
 
@@ -667,7 +730,7 @@ public:
 		check(Info.Resource != nullptr);
 		check(Info.Access != ERHIAccess::Unknown);
 
-		Tracker->SetTrackedAccess(Info.Resource->GetValidationTrackerResource(), Info.Access);
+		Tracker->SetTrackedAccess(Info.Resource->GetValidationTrackerResource(), Info.Access, Info.Pipelines);
 
 		RHIContext->SetTrackedAccess(Info);
 	}
@@ -854,6 +917,16 @@ public:
 	{
 		InUniformBuffers.Bind(State.StaticUniformBuffers.Bindings);
 		RHIContext->RHISetStaticUniformBuffers(InUniformBuffers);
+	}
+
+	virtual void RHISetStaticUniformBuffer(FUniformBufferStaticSlot Slot, FRHIUniformBuffer* UniformBuffer) override final
+	{
+		RHIContext->RHISetStaticUniformBuffer(Slot, UniformBuffer);
+	}
+
+	virtual void RHISetUniformBufferDynamicOffset(FUniformBufferStaticSlot Slot, uint32 Offset) override final
+	{
+		RHIContext->RHISetUniformBufferDynamicOffset(Slot, Offset);
 	}
 
 	virtual void RHISetStencilRef(uint32 StencilRef) override final
@@ -1103,6 +1176,21 @@ public:
 		State.PreviousRenderPassName = State.RenderPassName;
 	}
 
+	virtual void RHINextSubpass() override final
+	{
+		RHIContext->RHINextSubpass();
+	}
+
+	virtual void RHIBeginParallelRenderPass(TSharedPtr<FRHIParallelRenderPassInfo> InInfo, const TCHAR* InName) override final
+	{
+		RHIContext->RHIBeginParallelRenderPass(InInfo, InName);
+	}
+
+	virtual void RHIEndParallelRenderPass() override final
+	{
+		RHIContext->RHIEndParallelRenderPass();
+	}
+
 	virtual void RHIWriteGPUFence(FRHIGPUFence* FenceRHI) override final
 	{
 		RHIContext->RHIWriteGPUFence(FenceRHI);
@@ -1152,30 +1240,61 @@ public:
 
 	void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT)
 	{
-		SBT->SetCommitted(false);
+		SBT->Clear();
 		RHIContext->RHIClearShaderBindingTable(SBT);
 	}
 
-	void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT)
+	void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIBuffer* InlineBindingDataBuffer)
 	{
-		SBT->SetCommitted(true);
-		RHIContext->RHICommitShaderBindingTable(SBT);
+		SBT->Commit();
+		if (InlineBindingDataBuffer)
+		{
+			Tracker->Assert(InlineBindingDataBuffer->GetWholeResourceIdentity(), ERHIAccess::CopyDest);
+		}
+		RHIContext->RHICommitShaderBindingTable(SBT, InlineBindingDataBuffer);
 	}
 
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) override final
 	{
-		// #yuriy_todo: explicit transitions and state validation for BLAS
+		for (const FRayTracingGeometryBuildParams& P : Params)
+		{
+			const FRayTracingGeometryInitializer& Initializer = P.Geometry->GetInitializer();
+
+			if (Initializer.IndexBuffer)
+			{
+				Tracker->Assert(Initializer.IndexBuffer->GetWholeResourceIdentity(), ERHIAccess::SRVCompute);
+			}
+
+			for (const FRayTracingGeometrySegment& Segment : Initializer.Segments)
+			{
+				Tracker->Assert(Segment.VertexBuffer->GetWholeResourceIdentity(), ERHIAccess::SRVCompute);
+			}
+		}
+
 		RHIContext->RHIBuildAccelerationStructures(Params, ScratchBufferRange);
 	}
 
-	virtual void RHIBuildAccelerationStructure(const FRayTracingSceneBuildParams& SceneBuildParams) override final
+	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params) override final
 	{
-		// #yuriy_todo: validate all referenced BLAS states
-		if (SceneBuildParams.Scene)
+		for (const FRayTracingSceneBuildParams& P : Params)
 		{
-			Tracker->Assert(SceneBuildParams.Scene->GetWholeResourceIdentity(), ERHIAccess::BVHWrite);
+			if (P.Scene)
+			{
+				Tracker->Assert(P.Scene->GetWholeResourceIdentity(), ERHIAccess::BVHWrite);
+			}
+
+			if (P.InstanceBuffer)
+			{
+				Tracker->Assert(P.InstanceBuffer->GetWholeResourceIdentity(), ERHIAccess::SRVCompute);
+			}
+
+			if (P.ScratchBuffer)
+			{
+				Tracker->Assert(P.ScratchBuffer->GetWholeResourceIdentity(), ERHIAccess::UAVCompute);
+			}
 		}
-		RHIContext->RHIBuildAccelerationStructure(SceneBuildParams);
+
+		RHIContext->RHIBuildAccelerationStructures(Params);
 	}
 
 	virtual void RHIBindAccelerationStructureMemory(FRHIRayTracingScene* Scene, FRHIBuffer* Buffer, uint32 BufferOffset) override final
@@ -1187,7 +1306,7 @@ public:
 		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
 		uint32 Width, uint32 Height) override final
 	{
-		ensureMsgf(SBT->IsCommitted(), TEXT("RayTracing bindings have not been committed. You must call CommitRayTracingBindings first."));
+		SBT->ValidateStateForDispatch(Tracker);
 		RHIContext->RHIRayTraceDispatch(RayTracingPipelineState, RayGenShader, SBT, GlobalResourceBindings, Width, Height);
 	}
 
@@ -1199,13 +1318,13 @@ public:
 		Tracker->Assert(ArgumentBuffer->GetWholeResourceIdentity(), ERHIAccess::IndirectArgs);
 		Tracker->Assert(ArgumentBuffer->GetWholeResourceIdentity(), ERHIAccess::SRVCompute);
 
-		ensureMsgf(SBT->IsCommitted(), TEXT("RayTracing bindings have not been committed. You must call CommitRayTracingBindings first."));
+		SBT->ValidateStateForDispatch(Tracker);
 		RHIContext->RHIRayTraceDispatchIndirect(RayTracingPipelineState, RayGenShader, SBT, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
 	}
 
 	virtual void RHISetBindingsOnShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIRayTracingPipelineState* Pipeline, uint32 NumBindings, const FRayTracingLocalShaderBindings* Bindings, ERayTracingBindingType BindingType) override final
 	{
-		SBT->SetCommitted(false);
+		SBT->SetBindingsOnShaderBindingTable(Pipeline, NumBindings, Bindings, BindingType);
 		RHIContext->RHISetBindingsOnShaderBindingTable(SBT, Pipeline, NumBindings, Bindings, BindingType);
 	}
 

@@ -9,13 +9,12 @@
 #include "Containers/Map.h"
 #include "HAL/ThreadSingleton.h"
 
-#if UE_EXTERNAL_PROFILING_ENABLED && WITH_CONCURRENCYVIEWER_PROFILER
+#if PLATFORM_WINDOWS && !UE_BUILD_SHIPPING && UE_EXTERNAL_PROFILING_ENABLED
 
-#include "Windows/AllowWindowsPlatformTypes.h"
-#include "Windows/AllowWindowsPlatformAtomics.h"
-#include <cvmarkers.h>
-#include "Windows/HideWindowsPlatformAtomics.h"
-#include "Windows/HideWindowsPlatformTypes.h"
+bool ConcurrencyVisualizerInitialize(uint32_t MaxDepth);
+void ConcurrencyVisualizerStartScopedEvent(const wchar_t* Text);
+void ConcurrencyVisualizerStartScopedEventA(const char* Text);
+void ConcurrencyVisualizerEndScopedEvent();
 
 /**
  * ConcurrencyViewer implementation of FExternalProfiler
@@ -61,32 +60,17 @@ public:
 
 	void StartScopedEvent(const struct FColor& Color, const TCHAR* Text) override
 	{
-		SpanStack.AddZeroed();
-		if (MarkerSeries.Num() > 0 && SpanStack.Num() <= MaxDepth)
-		{
-			CvEnterSpanW(MarkerSeries[SpanStack.Num() - 1], &SpanStack.Last(), Text);
-		}
+		ConcurrencyVisualizerStartScopedEvent(Text);
 	}
 
 	void StartScopedEvent(const struct FColor& Color, const ANSICHAR* Text) override
 	{
-		SpanStack.AddZeroed();
-		if (MarkerSeries.Num() > 0 && SpanStack.Num() <= MaxDepth)
-		{
-			CvEnterSpanA(MarkerSeries[SpanStack.Num() - 1], &SpanStack.Last(), Text);
-		}
+		ConcurrencyVisualizerStartScopedEventA(Text);
 	}
 
 	void EndScopedEvent() override
 	{
-		if (SpanStack.Num())
-		{
-			if (SpanStack.Last())
-			{
-				CvLeaveSpan(SpanStack.Last());
-			}
-			SpanStack.Pop(EAllowShrinking::No);
-		}
+		ConcurrencyVisualizerEndScopedEvent();
 	}
 
 	virtual void SetThreadName(const TCHAR* Name) override
@@ -103,36 +87,13 @@ public:
 	 */
 	bool Initialize()
 	{
-		if (FAILED(CvInitProvider(&CvDefaultProviderGuid, &Provider)))
-		{
-			return false;
-		}
-		
-		MarkerSeries.SetNum(MaxDepth);
-		for (int32 Depth = 0; Depth < MaxDepth; ++Depth)
-		{
-			// We use 0 left padding so we get proper track sorting in Concurrency Viewer
-			if (FAILED(CvCreateMarkerSeries(Provider, *FString::Printf(TEXT("%02d"), Depth), &MarkerSeries[Depth])))
-			{
-				return false;
-			}
-		}
-
-		return true;
+		return ConcurrencyVisualizerInitialize(MaxDepth);
 	}
 
 
 private:
 	const int32 MaxDepth = 99;
-	// Those are immutable once initialized
-	PCV_PROVIDER Provider = nullptr;
-	TArray<PCV_MARKERSERIES> MarkerSeries;
-
-	// Modified during usage
-	static thread_local TArray<PCV_SPAN> SpanStack;
 };
-
-thread_local TArray<PCV_SPAN> FConcurrencyViewerExternalProfiler::SpanStack;
 
 namespace ConcurrencyViewerProfiler
 {

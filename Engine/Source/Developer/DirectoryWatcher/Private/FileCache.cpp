@@ -17,7 +17,7 @@ namespace DirectoryWatcher
 {
 
 template<typename T>
-void ReadWithCustomVersions(FArchive& Ar, T& Data, ECustomVersionSerializationFormat::Type CustomVersionFormat)
+void ReadWithCustomVersions(FArchive& Ar, T& Data, ECustomVersionSerializationFormat CustomVersionFormat)
 {
 	int64 CustomVersionsOffset = 0;
 	Ar << CustomVersionsOffset;
@@ -76,7 +76,7 @@ FCustomVersionRegistration GRegisterFileCacheVersion(FFileCacheCustomVersion::Ke
 static const uint32 CacheFileMagicNumberOldCustomVersionFormat = 0x03DCCB00;
 static const uint32 CacheFileMagicNumber = 0x03DCCB03;
 
-static ECustomVersionSerializationFormat::Type GetCustomVersionFormatForFileCache(uint32 MagicNumber)
+static ECustomVersionSerializationFormat GetCustomVersionFormatForFileCache(uint32 MagicNumber)
 {
 	if (MagicNumber == CacheFileMagicNumberOldCustomVersionFormat)
 	{
@@ -279,6 +279,7 @@ FAsyncDirectoryReader::EProgressResult FAsyncDirectoryReader::Tick(const FTimeLi
 		return EProgressResult::Finished;
 	}
 
+	TRACE_CPUPROFILER_EVENT_SCOPE(FAsyncDirectoryReader::Tick);
 	auto& FileManager = IFileManager::Get();
 
 	// Discover files
@@ -339,6 +340,8 @@ FAsyncDirectoryReader::EProgressResult FAsyncDirectoryReader::Tick(const FTimeLi
 
 void FAsyncDirectoryReader::ScanDirectory(const FString& InDirectory)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(FAsyncDirectoryReader::ScanDirectory);
+
 	struct FVisitor : public IPlatformFile::FDirectoryVisitor
 	{
 		TArray<FString>* PendingFiles;

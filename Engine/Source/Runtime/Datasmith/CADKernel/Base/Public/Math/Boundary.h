@@ -82,17 +82,17 @@ struct CADKERNEL_API FLinearBoundary
 
 	void SetMin(const double Coordinates)
 	{
-		GetMinMax(Coordinates, Max, Min, Max);
+		FMath::GetMinMax(Coordinates, Max, Min, Max);
 	}
 
 	void SetMax(const double Coordinates)
 	{
-		GetMinMax(Min, Coordinates, Min, Max);
+		FMath::GetMinMax(Min, Coordinates, Min, Max);
 	}
 
 	void Set(const double InUMin = 0., const double InUMax = 1.)
 	{
-		GetMinMax(InUMin, InUMax, Min, Max);
+		FMath::GetMinMax(InUMin, InUMax, Min, Max);
 	}
 
 	/**
@@ -175,7 +175,7 @@ struct CADKERNEL_API FLinearBoundary
 
 	void ExtendTo(double MinCoordinate, double MaxCoordinate)
 	{
-		GetMinMax(MinCoordinate, MaxCoordinate);
+		FMath::GetMinMax(MinCoordinate, MaxCoordinate);
 		Min = FMath::Min(Min, MinCoordinate);
 		Max = FMath::Max(Max, MaxCoordinate);
 	}
@@ -268,21 +268,21 @@ public:
 		Offset(OffsetTolerance);
 	}
 
-	FSurfacicBoundary(const FPoint2D& Point1, const FPoint2D& Point2)
+	FSurfacicBoundary(const FVector2d& Point1, const FVector2d& Point2)
 	{
 		Set(Point1, Point2);
 	}
 
-	FSurfacicBoundary(const FPoint2D& Point1, const FPoint2D& Point2, const double OffsetTolerance)
+	FSurfacicBoundary(const FVector2d& Point1, const FVector2d& Point2, const double OffsetTolerance)
 	{
 		Set(Point1, Point2);
 		Offset(OffsetTolerance);
 	}
 
-	void Set(const FPoint2D& Point1, const FPoint2D& Point2)
+	void Set(const FVector2d& Point1, const FVector2d& Point2)
 	{
-		UVBoundaries[EIso::IsoU].Set(Point1.U, Point2.U);
-		UVBoundaries[EIso::IsoV].Set(Point1.V, Point2.V);
+		UVBoundaries[EIso::IsoU].Set(Point1.X, Point2.X);
+		UVBoundaries[EIso::IsoV].Set(Point1.Y, Point2.Y);
 	}
 
 	friend FArchive& operator<<(FArchive& Ar, FSurfacicBoundary& Boundary)
@@ -313,10 +313,10 @@ public:
 	/**
 	 * Set the boundary with the min and max of this array
 	 */
-	void Set(const TArray<FPoint2D>& Points)
+	void Set(const TArray<FVector2d>& Points)
 	{
 		Init();
-		for (const FPoint2D& Point : Points)
+		for (const FVector2d& Point : Points)
 		{
 			ExtendTo(Point);
 		}
@@ -393,13 +393,13 @@ public:
 		UVBoundaries[EIso::IsoV].ExtendTo(MaxLimit[EIso::IsoV]);
 	}
 
-	void ExtendTo(const FPoint2D& Point)
+	void ExtendTo(const FVector2d& Point)
 	{
-		UVBoundaries[EIso::IsoU].ExtendTo(Point.U);
-		UVBoundaries[EIso::IsoV].ExtendTo(Point.V);
+		UVBoundaries[EIso::IsoU].ExtendTo(Point.X);
+		UVBoundaries[EIso::IsoV].ExtendTo(Point.Y);
 	}
 
-	void ExtendTo(const FPoint& Point)
+	void ExtendTo(const FVector& Point)
 	{
 		UVBoundaries[EIso::IsoU].ExtendTo(Point.X);
 		UVBoundaries[EIso::IsoV].ExtendTo(Point.Y);
@@ -423,7 +423,7 @@ public:
 	/**
 	 * If a point is outside the bounds, set the coordinate to insert the point inside the bounds
 	 */
-	void MoveInsideIfNot(FPoint& Point, const double Tolerance = DOUBLE_SMALL_NUMBER) const
+	void MoveInsideIfNot(FVector& Point, const double Tolerance = DOUBLE_SMALL_NUMBER) const
 	{
 		UVBoundaries[EIso::IsoU].MoveInsideIfNot(Point.X, Tolerance);
 		UVBoundaries[EIso::IsoV].MoveInsideIfNot(Point.Y, Tolerance);
@@ -432,10 +432,10 @@ public:
 	/**
 	 * If a point is outside the bounds, set the coordinate to insert the point inside the bounds
 	 */
-	void MoveInsideIfNot(FPoint2D& Point, const double Tolerance = DOUBLE_SMALL_NUMBER) const
+	void MoveInsideIfNot(FVector2d& Point, const double Tolerance = DOUBLE_SMALL_NUMBER) const
 	{
-		UVBoundaries[EIso::IsoU].MoveInsideIfNot(Point.U, Tolerance);
-		UVBoundaries[EIso::IsoV].MoveInsideIfNot(Point.V, Tolerance);
+		UVBoundaries[EIso::IsoU].MoveInsideIfNot(Point.X, Tolerance);
+		UVBoundaries[EIso::IsoV].MoveInsideIfNot(Point.Y, Tolerance);
 	}
 
 	double Length(const EIso& Iso) const

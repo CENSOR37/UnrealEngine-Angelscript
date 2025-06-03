@@ -31,6 +31,7 @@ struct FNiagaraStatelessSpaceTransforms
 	
 	const FTransform3f& GetLocalToWorld() const { return Transforms[LocalToWorldIndex]; }
 	const FTransform3f& GetWorldToLocal() const { return Transforms[WorldToLocalIndex]; }
+	const FTransform3f& GetTransform(ENiagaraCoordinateSpace SourceSpace, ENiagaraCoordinateSpace DestinationSpace) const;
 
 	FQuat4f   TransformRotation(ENiagaraCoordinateSpace SourceSpace, ENiagaraCoordinateSpace DestinationSpace, FQuat4f Rotation) const;
 	FVector3f TransformPosition(ENiagaraCoordinateSpace SourceSpace, ENiagaraCoordinateSpace DestinationSpace, FVector3f Position) const;
@@ -51,29 +52,6 @@ private:
 	FTransform3f	Transforms[2];			// World to Local & Local to World
 };
 
-template<typename TType>
-struct FNiagaraStatelessRange
-{
-	using ValueType = TType;
-
-	FNiagaraStatelessRange() = default;
-	FNiagaraStatelessRange(const FNiagaraStatelessRange& Other) = default;
-	explicit FNiagaraStatelessRange(const ValueType& InMinMax) : Min(InMinMax), Max(InMinMax) {}
-	explicit FNiagaraStatelessRange(const ValueType& InMin, const ValueType& InMax) : Min(InMin), Max(InMax) {}
-
-	ValueType GetScale() const { return Max - Min; }
-
-	int32		ParameterOffset = INDEX_NONE;
-	ValueType	Min = {};
-	ValueType	Max = {};
-};
-
-using FNiagaraStatelessRangeInt		= FNiagaraStatelessRange<int32>;
-using FNiagaraStatelessRangeFloat	= FNiagaraStatelessRange<float>;
-using FNiagaraStatelessRangeVector2	= FNiagaraStatelessRange<FVector2f>;
-using FNiagaraStatelessRangeVector3	= FNiagaraStatelessRange<FVector3f>;
-using FNiagaraStatelessRangeVector4	= FNiagaraStatelessRange<FVector4f>;
-using FNiagaraStatelessRangeColor	= FNiagaraStatelessRange<FLinearColor>;
 
 struct FNiagaraStatelessGlobals
 {
@@ -83,6 +61,7 @@ struct FNiagaraStatelessGlobals
 	FNiagaraVariableBase	DynamicMaterialParameters1Variable;
 	FNiagaraVariableBase	DynamicMaterialParameters2Variable;
 	FNiagaraVariableBase	DynamicMaterialParameters3Variable;
+	FNiagaraVariableBase	MaterialRandomVariable;
 	FNiagaraVariableBase	MeshIndexVariable;
 	FNiagaraVariableBase	MeshOrientationVariable;
 	FNiagaraVariableBase	PositionVariable;
@@ -121,11 +100,13 @@ struct FNiagaraStatelessGlobals
 	inline static FVector2f		GetDefaultSpriteSizeValue() { return FVector2f(10.0f); }
 	inline static float			GetDefaultSpriteRotationValue() { return 0.0f; }
 
-	static const FNiagaraStatelessGlobals& Get();
+	NIAGARA_API static const FNiagaraStatelessGlobals& Get();
 };
 
 namespace NiagaraStatelessCommon
 {
 	extern void Initialize();
 	extern void UpdateSettings();
+
+	extern FNiagaraVariableBase ConvertParticleVariableToStateless(const FNiagaraVariableBase& InVariable);
 }

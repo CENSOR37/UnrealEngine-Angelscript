@@ -35,13 +35,13 @@ TSharedRef<SWidget> FSequencerFilterBarContextMenu::CreateMenu(const TSharedRef<
 
 void FSequencerFilterBarContextMenu::PopulateMenu(UToolMenu* const InMenu)
 {
-	if (!IsValid(InMenu))
+	if (!InMenu)
 	{
 		return;
 	}
 
 	USequencerFilterBarContext* const Context = InMenu->FindContext<USequencerFilterBarContext>();
-	if (!IsValid(Context))
+	if (!Context)
 	{
 		return;
 	}
@@ -116,11 +116,6 @@ void FSequencerFilterBarContextMenu::PopulateFilterBulkOptionsSection(UToolMenu&
 		, TrackFilterCommands.ToggleMuteFilters->GetLabel()
 		, TrackFilterCommands.ToggleMuteFilters->GetDescription()
 		, FSlateIcon(FAppStyle::Get().GetStyleSetName(), TEXT("Denied")));
-
-	Section.AddMenuEntry(TrackFilterCommands.DisableAllFilters
-		, TrackFilterCommands.DisableAllFilters->GetLabel()
-		, TrackFilterCommands.DisableAllFilters->GetDescription()
-		, FSlateIcon(FAppStyle::Get().GetStyleSetName(), TEXT("Icons.Minus")));
 }
 
 void FSequencerFilterBarContextMenu::OnActivateAllFilters(const bool bInActivate)
@@ -132,18 +127,6 @@ void FSequencerFilterBarContextMenu::OnActivateAllFilters(const bool bInActivate
 	}
 
 	FilterBar->ActivateAllEnabledFilters(bInActivate, {});
-}
-
-void FSequencerFilterBarContextMenu::OnResetFilters()
-{
-	const TSharedPtr<FSequencerFilterBar> FilterBar = WeakFilterBar.Pin();
-	if (!FilterBar.IsValid())
-	{
-		return;
-	}
-
-	FilterBar->EnableAllFilters(false, {});
-	FilterBar->EnableCustomTextFilters(false, {});
 }
 
 #undef LOCTEXT_NAMESPACE

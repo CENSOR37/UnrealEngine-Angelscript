@@ -201,7 +201,7 @@ namespace Audio
 			{
 				bReadCurrentFrame = false;
 
-				const float* AudioData = SourceInfo.CurrentPCMBuffer->AudioData.GetData();
+				const float* AudioData = SourceInfo.CurrentPCMBuffer->GetData();
 
 				if (!AudioData)
 				{
@@ -214,12 +214,6 @@ namespace Audio
 				for (int32 Channel = 0; Channel < SourceInfo.NumSourceChannels; ++Channel)
 				{
 					SourceInfo.CurrentFrameValues[Channel] = AudioData[CurrentSampleIndex + Channel];
-				}
-
-				if (SourceInfo.CurrentPCMBuffer->LoopCount == Audio::LOOP_FOREVER && !SourceInfo.CurrentPCMBuffer->bRealTimeBuffer)
-				{
-					SourceInfo.CurrentFrameIndex = FMath::Max(SourceInfo.CurrentFrameIndex - SourceInfo.CurrentAudioChunkNumFrames, 0);
-					break;
 				}
 
 				MixerSourceBufferLocal->OnBufferEnd();
@@ -236,7 +230,7 @@ namespace Audio
 					return;
 				}
 
-				SourceInfo.CurrentAudioChunkNumFrames = SourceInfo.CurrentPCMBuffer->AudioData.Num() / SourceInfo.NumSourceChannels;
+				SourceInfo.CurrentAudioChunkNumFrames = SourceInfo.CurrentPCMBuffer->Num() / SourceInfo.NumSourceChannels;
 
 				if (bReadCurrentFrame)
 				{
@@ -257,7 +251,7 @@ namespace Audio
 			bCurrentFrameOutOfRange = SourceInfo.CurrentFrameIndex >= SourceInfo.CurrentAudioChunkNumFrames;
 		}
 
-		const float* AudioData = SourceInfo.CurrentPCMBuffer->AudioData.GetData();
+		const float* AudioData = SourceInfo.CurrentPCMBuffer->GetData();
 
 		if (!AudioData)
 		{

@@ -63,9 +63,7 @@ FPropertyTag::FPropertyTag(FProperty* Property, int32 InIndex, uint8* Value)
 	, ArrayIndex(InIndex)
 	, OverrideOperation(EOverriddenPropertyOperation::None)
 {
-	UE::FPropertyTypeNameBuilder TypeBuilder;
-	Property->SaveTypeName(TypeBuilder);
-	SetType(TypeBuilder.Build());
+	SetType(UE::FPropertyTypeName(Property));
 
 	if (FBoolProperty* Bool = CastField<FBoolProperty>(Property))
 	{
@@ -130,23 +128,24 @@ static EPropertyTagExtension CalculatePropertyExtensionFlags(FArchive& Underlyin
 
 	if (UnderlyingArchive.IsSaving())
 	{
-		// OverridableInformation
-		const FOverriddenPropertySet* OverriddenProperties = FOverridableSerializationLogic::GetOverriddenProperties();
-		Tag.bExperimentalOverridableLogic = Tag.GetProperty()->HasAnyPropertyFlags(CPF_ExperimentalOverridableLogic);
-		if (OverriddenProperties || Tag.bExperimentalOverridableLogic)
+		if(FOverridableSerializationLogic::IsEnabled())
 		{
-			// If this property is marked as always overridden, emit op to replace any inherited/default value with our own. If this
-			// value is later read back in as a loose property, it will be properly treated as an override during write impersonation.
-			if (Tag.GetProperty()->HasAnyPropertyFlags(CPF_ExperimentalAlwaysOverriden))
-			{
-				Tag.OverrideOperation = EOverriddenPropertyOperation::Replace;
-			}
-			else
-			{
-				Tag.OverrideOperation = OverriddenProperties ? OverriddenProperties->GetOverriddenPropertyOperation(UnderlyingArchive.GetSerializedPropertyChain(), Tag.GetProperty()) : EOverriddenPropertyOperation::None;
-			}
-
+			Tag.OverrideOperation = FOverridableSerializationLogic::GetOverriddenPropertyOperation(UnderlyingArchive, Tag.GetProperty());
 			PropertyTagExtensions |= EPropertyTagExtension::OverridableInformation;
+		}
+		else
+		{
+			Tag.OverrideOperation = EOverriddenPropertyOperation::None;
+		}
+
+		if (Tag.GetProperty()->HasAnyPropertyFlags(CPF_ExperimentalOverridableLogic))
+		{
+			Tag.bExperimentalOverridableLogic = true;
+			PropertyTagExtensions |= EPropertyTagExtension::OverridableInformation;
+		}
+		else
+		{
+			Tag.bExperimentalOverridableLogic = false;
 		}
 	}
 

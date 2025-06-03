@@ -7,6 +7,7 @@
 #include "MetasoundAudioBuffer.h"
 #include "MetasoundDataReference.h"
 #include "MetasoundDataTypeRegistrationMacro.h"
+#include "MetasoundInputNode.h"
 #include "MetasoundLiteral.h"
 #include "MetasoundOutputNode.h"
 #include "MetasoundVertex.h"
@@ -125,22 +126,6 @@ namespace Metasound
 				InOutVertexData.BindReadVertex(OutputName, Stereo);
 			}
 
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
 		private:
 
 			FVertexName OutputName;
@@ -162,8 +147,8 @@ namespace Metasound
 				using namespace StereoAudioFormatVertexKeys;
 
 				// Construct stereo from left and right audio buffers. 
-				TDataReadReference<FAudioBuffer> Left = InParams.InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(LeftChannelVertex), InParams.OperatorSettings);
-				TDataReadReference<FAudioBuffer> Right = InParams.InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(RightChannelVertex), InParams.OperatorSettings);
+				TDataReadReference<FAudioBuffer> Left = InParams.InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(LeftChannelVertex), InParams.OperatorSettings);
+				TDataReadReference<FAudioBuffer> Right = InParams.InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(RightChannelVertex), InParams.OperatorSettings);
 
 				TDataReadReference<FStereoAudioFormat> Stereo = TDataReadReferenceFactory<FStereoAudioFormat>::CreateExplicitArgs(InParams.OperatorSettings, WriteCast(Left), WriteCast(Right));
 
@@ -174,7 +159,7 @@ namespace Metasound
 			FVertexName OutputName;
 		};
 
-		static FVertexInterface GetVertexInterface(const FVertexName& InVertexName)
+		static FVertexInterface CreateVertexInterface(const FVertexName& InVertexName)
 		{
 			using namespace StereoAudioFormatVertexKeys; 
 
@@ -189,7 +174,17 @@ namespace Metasound
 			);
 		}
 
-		static FNodeClassMetadata GetNodeClassMetadata(const FVertexName& InOutputName)
+
+
+	public:
+		TOutputNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, const FVertexName& InVertexName)
+		:	FNode(InInstanceName, InInstanceID, CreateNodeClassMetadata(InVertexName))
+		,	VertexInterface(CreateVertexInterface(InVertexName))
+		,	Factory(MakeShared<FOutputOperatorFactory, ESPMode::ThreadSafe>(InVertexName))
+		{
+		}
+
+		static FNodeClassMetadata CreateNodeClassMetadata(const FVertexName& InOutputName)
 		{
 			FNodeClassMetadata Info;
 
@@ -200,19 +195,11 @@ namespace Metasound
 			Info.Description = METASOUND_LOCTEXT("Metasound_OutputNodeDescription", "Output from the parent Metasound graph.");
 			Info.Author = PluginAuthor;
 			Info.PromptIfMissing = PluginNodeMissingPrompt;
-			Info.DefaultInterface = GetVertexInterface(InOutputName);
+			Info.DefaultInterface = CreateVertexInterface(InOutputName);
+			Info.bDeprecated = true;
 
 			return Info;
 		};
-
-
-	public:
-		TOutputNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, const FVertexName& InVertexName)
-		:	FNode(InInstanceName, InInstanceID, GetNodeClassMetadata(InVertexName))
-		,	VertexInterface(GetVertexInterface(InVertexName))
-		,	Factory(MakeShared<FOutputOperatorFactory, ESPMode::ThreadSafe>(InVertexName))
-		{
-		}
 
 		const FVertexInterface& GetVertexInterface() const override
 		{
@@ -243,7 +230,7 @@ namespace Metasound
 
 	// Input node specialization to expose left/right audio buffers 
 	template<>
-	class METASOUNDSTANDARDNODES_API TInputNode<FStereoAudioFormat> : public FNode
+	class METASOUNDSTANDARDNODES_API TInputNode<FStereoAudioFormat> : public FInputNode
 	{
 		// Noop operator. Used to return inputs / outputs for debugging.
 		class FInputOperator : public FNoOpOperator
@@ -272,22 +259,6 @@ namespace Metasound
 				InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(RightChannelVertex), Right);
 			}
 
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
 		private:
 
 			FVertexName InputName;
@@ -307,7 +278,7 @@ namespace Metasound
 			TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults) override
 			{
 				// Split a stereo signal into left/right.
-				TDataReadReference<FStereoAudioFormat> Stereo = InParams.InputData.GetOrConstructDataReadReference<FStereoAudioFormat>(InputName, InParams.OperatorSettings);
+				TDataReadReference<FStereoAudioFormat> Stereo = InParams.InputData.GetOrCreateDefaultDataReadReference<FStereoAudioFormat>(InputName, InParams.OperatorSettings);
 				TDataReadReference<FAudioBuffer> Left = Stereo->GetLeft();
 				TDataReadReference<FAudioBuffer> Right = Stereo->GetRight();
 
@@ -318,7 +289,7 @@ namespace Metasound
 			FVertexName InputName;
 		};
 
-		static FVertexInterface GetVertexInterface(const FVertexName& InVertexName)
+		static FVertexInterface CreateVertexInterface(const FVertexName& InVertexName)
 		{
 			using namespace StereoAudioFormatVertexKeys;
 			
@@ -333,7 +304,22 @@ namespace Metasound
 			);
 		}
 
-		static FNodeClassMetadata GetNodeClassMetadata(const FVertexName& InInputName)
+
+
+	public:
+		static constexpr bool bCanRegister = true;
+
+		TInputNode(FInputNodeConstructorParams&& InParams)
+		:	FInputNode(MoveTemp(InParams), GetMetasoundDataTypeName<FStereoAudioFormat>(), EVertexAccessType::Reference, MakeShared<FInputOperatorFactory>(InParams.VertexName))
+		{
+		}
+
+		explicit TInputNode(const FVertexName& InVertexName, FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InClassMetadata)
+		: FInputNode(MakeShared<FInputOperatorFactory>(InVertexName), MoveTemp(InNodeData), MoveTemp(InClassMetadata))
+		{
+		}
+
+		static FNodeClassMetadata CreateNodeClassMetadata(const FVertexName& InInputName)
 		{
 			FNodeClassMetadata Info;
 
@@ -344,47 +330,11 @@ namespace Metasound
 			Info.Description = METASOUND_LOCTEXT("Metasound_InputNodeDescription", "Input from the parent Metasound graph.");
 			Info.Author = PluginAuthor;
 			Info.PromptIfMissing = PluginNodeMissingPrompt;
-			Info.DefaultInterface = GetVertexInterface(InInputName);
+			Info.DefaultInterface = CreateVertexInterface(InInputName);
+			Info.bDeprecated = true;
 
 			return Info;
 		};
-
-
-	public:
-		static constexpr bool bCanRegister = true;
-
-		TInputNode(FInputNodeConstructorParams&& InParams)
-			: FNode(InParams.NodeName, InParams.InstanceID, GetNodeClassMetadata(InParams.VertexName))
-			, VertexInterface(GetVertexInterface(InParams.VertexName))
-			, Factory(MakeShared<FInputOperatorFactory, ESPMode::ThreadSafe>(InParams.VertexName))
-		{
-		}
-
-		const FVertexInterface& GetVertexInterface() const override
-		{
-			return VertexInterface;
-		}
-
-		bool SetVertexInterface(const FVertexInterface& InInterface) override
-		{
-			return VertexInterface == InInterface;
-		}
-
-		bool IsVertexInterfaceSupported(const FVertexInterface& InInterface) const 
-		{
-			return VertexInterface == InInterface;
-		}
-
-		TSharedRef<IOperatorFactory, ESPMode::ThreadSafe> GetDefaultOperatorFactory() const override
-		{
-			return Factory;
-		}
-
-	private:
-		FVertexInterface VertexInterface;
-
-		TSharedRef<FInputOperatorFactory, ESPMode::ThreadSafe> Factory;
-
 	};
 
 	// TOutputNode<> specialization for FMonoAudioFormat. Allows an audio buffer
@@ -414,22 +364,6 @@ namespace Metasound
 				InOutVertexData.BindReadVertex(OutputName, Mono);
 			}
 
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
 			virtual FExecuteFunction GetExecuteFunction() override
 			{
 				return nullptr;
@@ -457,7 +391,7 @@ namespace Metasound
 
 			TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults) override
 			{
-				TDataReadReference<FAudioBuffer> Center = InParams.InputData.GetOrConstructDataReadReference<FAudioBuffer>(OutputName, InParams.OperatorSettings);
+				TDataReadReference<FAudioBuffer> Center = InParams.InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(OutputName, InParams.OperatorSettings);
 
 				TDataReadReference<FMonoAudioFormat> Mono = TDataReadReferenceFactory<FMonoAudioFormat>::CreateExplicitArgs(InParams.OperatorSettings, WriteCast(Center));
 
@@ -468,7 +402,7 @@ namespace Metasound
 			FVertexName OutputName;
 		};
 
-		static FVertexInterface GetVertexInterface(const FVertexName& InVertexName)
+		static FVertexInterface CreateVertexInterface(const FVertexName& InVertexName)
 		{
 			return FVertexInterface(
 				FInputVertexInterface(
@@ -480,7 +414,17 @@ namespace Metasound
 			);
 		}
 
-		static FNodeClassMetadata GetNodeClassMetadata(const FVertexName& InOutputName)
+
+
+	public:
+		TOutputNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, const FVertexName& InVertexName)
+		:	FNode(InInstanceName, InInstanceID, CreateNodeClassMetadata(InVertexName))
+		,	VertexInterface(CreateVertexInterface(InVertexName))
+		,	Factory(MakeShared<FOutputOperatorFactory, ESPMode::ThreadSafe>(InVertexName))
+		{
+		}
+
+		static FNodeClassMetadata CreateNodeClassMetadata(const FVertexName& InOutputName)
 		{
 			FNodeClassMetadata Info;
 
@@ -491,19 +435,11 @@ namespace Metasound
 			Info.Description = METASOUND_LOCTEXT("Metasound_OutputNodeDescription", "Output from the parent Metasound graph.");
 			Info.Author = PluginAuthor;
 			Info.PromptIfMissing = PluginNodeMissingPrompt;
-			Info.DefaultInterface = GetVertexInterface(InOutputName);
+			Info.DefaultInterface = CreateVertexInterface(InOutputName);
+			Info.bDeprecated = true;
 
 			return Info;
 		};
-
-
-	public:
-		TOutputNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, const FVertexName& InVertexName)
-		:	FNode(InInstanceName, InInstanceID, GetNodeClassMetadata(InVertexName))
-		,	VertexInterface(GetVertexInterface(InVertexName))
-		,	Factory(MakeShared<FOutputOperatorFactory, ESPMode::ThreadSafe>(InVertexName))
-		{
-		}
 
 		const FVertexInterface& GetVertexInterface() const override
 		{
@@ -535,7 +471,7 @@ namespace Metasound
 	// TInputNode<> specializastion for FMonoAudioFormat. Allows an input mono audio
 	// format to be exposed as a single buffer.
 	template<>
-	class METASOUNDSTANDARDNODES_API TInputNode<FMonoAudioFormat> : public FNode
+	class METASOUNDSTANDARDNODES_API TInputNode<FMonoAudioFormat> : public FInputNode
 	{
 		class FInputOperator : public FNoOpOperator
 		{
@@ -558,22 +494,6 @@ namespace Metasound
 			virtual void BindOutputs(FOutputVertexInterfaceData& InOutVertexData) override
 			{
 				InOutVertexData.BindReadVertex(InputName, Center);
-			}
-
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
 			}
 
 			virtual FExecuteFunction GetExecuteFunction() override
@@ -603,7 +523,7 @@ namespace Metasound
 
 			TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults) override
 			{
-				TDataReadReference<FMonoAudioFormat> Mono = InParams.InputData.GetOrConstructDataReadReference<FMonoAudioFormat>(InputName, InParams.OperatorSettings);
+				TDataReadReference<FMonoAudioFormat> Mono = InParams.InputData.GetOrCreateDefaultDataReadReference<FMonoAudioFormat>(InputName, InParams.OperatorSettings);
 				TDataReadReference<FAudioBuffer> Center = Mono->GetCenter();
 
 				return MakeUnique<FInputOperator>(InputName, Center, Mono);
@@ -613,7 +533,7 @@ namespace Metasound
 			FVertexName InputName;
 		};
 
-		static FVertexInterface GetVertexInterface(const FVertexName& InVertexName)
+		static FVertexInterface CreateVertexInterface(const FVertexName& InVertexName)
 		{
 			return FVertexInterface(
 				FInputVertexInterface(
@@ -625,7 +545,20 @@ namespace Metasound
 			);
 		}
 
-		static FNodeClassMetadata GetNodeClassMetadata(const FVertexName& InInputName)
+	public:
+		static constexpr bool bCanRegister = true;
+
+		TInputNode(FInputNodeConstructorParams&& InParams)
+		:	FInputNode(MoveTemp(InParams), GetMetasoundDataTypeName<FMonoAudioFormat>(), EVertexAccessType::Reference, MakeShared<FInputOperatorFactory>(InParams.VertexName))
+		{
+		}
+
+		explicit TInputNode(const FVertexName& InVertexName, FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InClassMetadata)
+		: FInputNode(MakeShared<FInputOperatorFactory>(InVertexName), MoveTemp(InNodeData), MoveTemp(InClassMetadata))
+		{
+		}
+
+		static FNodeClassMetadata CreateNodeClassMetadata(const FVertexName& InInputName)
 		{
 			FNodeClassMetadata Info;
 
@@ -636,47 +569,11 @@ namespace Metasound
 			Info.Description = METASOUND_LOCTEXT("Metasound_InputNodeDescription", "Input from the parent Metasound graph.");
 			Info.Author = PluginAuthor;
 			Info.PromptIfMissing = PluginNodeMissingPrompt;
-			Info.DefaultInterface = GetVertexInterface(InInputName);
+			Info.DefaultInterface = CreateVertexInterface(InInputName);
+			Info.bDeprecated = true;
 
 			return Info;
 		};
-
-
-	public:
-		static constexpr bool bCanRegister = true;
-
-		TInputNode(FInputNodeConstructorParams&& InParams)
-			: FNode(InParams.NodeName, InParams.InstanceID, GetNodeClassMetadata(InParams.VertexName))
-			, VertexInterface(GetVertexInterface(InParams.VertexName))
-			, Factory(MakeShared<FInputOperatorFactory, ESPMode::ThreadSafe>(InParams.VertexName))
-		{
-		}
-
-		const FVertexInterface& GetVertexInterface() const override
-		{
-			return VertexInterface;
-		}
-
-		bool SetVertexInterface(const FVertexInterface& InInterface) override
-		{
-			return VertexInterface == InInterface;
-		}
-
-		bool IsVertexInterfaceSupported(const FVertexInterface& InInterface) const 
-		{
-			return VertexInterface == InInterface;
-		}
-
-		TSharedRef<IOperatorFactory, ESPMode::ThreadSafe> GetDefaultOperatorFactory() const override
-		{
-			return Factory;
-		}
-
-	private:
-		FVertexInterface VertexInterface;
-
-		TSharedRef<FInputOperatorFactory, ESPMode::ThreadSafe> Factory;
-
 	};
 
 	// Disable arrays of audio formats. 
@@ -727,6 +624,20 @@ namespace Metasound
 
 	template<>
 	struct TEnableAutoArrayTypeRegistration<FStereoAudioFormat>
+	{
+		static constexpr bool Value = false;
+	};
+
+	// Disable constructor inputs/outputs
+	template<>
+	struct TEnableConstructorVertex<FMonoAudioFormat>
+	{
+		static constexpr bool Value = false;
+	};
+
+	// Disable constructor inputs/outputs
+	template<>
+	struct TEnableConstructorVertex<FStereoAudioFormat>
 	{
 		static constexpr bool Value = false;
 	};

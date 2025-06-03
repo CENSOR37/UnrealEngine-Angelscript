@@ -4,6 +4,8 @@
 
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
+
 
 class UCustomizableObjectNodeRemapPins;
 
@@ -22,36 +24,18 @@ void UCustomizableObjectNodeEnumParameter::PostEditChangeProperty(FPropertyChang
 }
 
 
-void UCustomizableObjectNodeEnumParameter::AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins)
+void UCustomizableObjectNodeEnumParameter::BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion)
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-
-	UEdGraphPin* ValuePin = CustomCreatePin(EGPD_Output, Schema->PC_Enum, FName("Value"));
-	ValuePin->bDefaultValueIsIgnored = true;
-}
-
-
-FText UCustomizableObjectNodeEnumParameter::GetNodeTitle(ENodeTitleType::Type TitleType) const
-{
-	if (TitleType == ENodeTitleType::ListView || ParameterName.IsEmpty())
+	Super::BackwardsCompatibleFixup(CustomizableObjectCustomVersion);
+	
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::UpdatedNodesPinName2)
 	{
-		return LOCTEXT("Enum_Parameter", "Enum Parameter");
+		if (UEdGraphPin* Pin = FindPin(TEXT("Value")))
+		{
+			Pin->PinName = TEXT("Enum");
+			Pin->PinFriendlyName = LOCTEXT("Enum_Pin_Category", "Enum");
+		}
 	}
-	else if (TitleType == ENodeTitleType::EditableTitle)
-	{
-		return FText::Format(LOCTEXT("Enum_Parameter_EditableTitle", "{0}"), FText::FromString(ParameterName));
-	}
-	else
-	{
-		return FText::Format(LOCTEXT("Enum_Parameter_Title", "{0}\nEnum Parameter"), FText::FromString(ParameterName));
-	}
-}
-
-
-FLinearColor UCustomizableObjectNodeEnumParameter::GetNodeTitleColor() const
-{
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Enum);
 }
 
 
@@ -62,12 +46,9 @@ FText UCustomizableObjectNodeEnumParameter::GetTooltipText() const
 }
 
 
-void UCustomizableObjectNodeEnumParameter::OnRenameNode(const FString& NewName)
+FName UCustomizableObjectNodeEnumParameter::GetCategory() const
 {
-	if (!NewName.IsEmpty())
-	{
-		ParameterName = NewName;
-	}
+	return UEdGraphSchema_CustomizableObject::PC_Enum;
 }
 
 #undef LOCTEXT_NAMESPACE

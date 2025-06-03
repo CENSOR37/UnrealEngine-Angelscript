@@ -16,13 +16,12 @@ class UMaterialExpressionHairAttributes : public UMaterialExpression
 
 	/** If enabled, this nodes outputs a tangent space tangent, otherwise it outputs a world space tangent. */
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionHairAttributes)
-	uint32 bUseTangentSpace : 1;
+	uint32 bUseTangentSpace : 1 = true;
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 };

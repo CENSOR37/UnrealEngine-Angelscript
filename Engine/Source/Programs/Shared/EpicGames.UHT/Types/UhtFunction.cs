@@ -116,6 +116,36 @@ namespace EpicGames.UHT.Types
 		/// True if the function specifier has a getter/setter specified
 		/// </summary>
 		SawPropertyAccessor = 1 << 17,
+
+		/// <summary>
+		/// True if the function is verse function callable from native code
+		/// </summary>
+		VerseNativeCallable = 1 << 18,
+
+		/// <summary>
+		/// True if the function is a decides function
+		/// </summary>
+		VerseDecides = 1 << 19,
+
+		/// <summary>
+		/// True if the return value is wrapped with TVerseTask
+		/// </summary>
+		VerseSuspends = 1 << 20,
+
+		/// <summary>
+		/// Function can be called from verse
+		/// </summary>
+		VerseCallable = 1 << 21,
+
+		/// <summary>
+		/// True if the function is a no_rollback function
+		/// </summary>
+		VerseNoRollback = 1 << 22,
+
+		/// <summary>
+		/// True if the function is marked as rtfm_always_open
+		/// </summary>
+		VerseRTFMAlwaysOpen = 1 << 23,
 	}
 
 	/// <summary>
@@ -403,6 +433,70 @@ namespace EpicGames.UHT.Types
 			base.AddChild(type);
 		}
 
+		/// <inheritdoc/>
+		protected override void AppendVersePathPart(StringBuilder builder, UhtVerseFullNameMode mode)
+		{
+			// suspends methods don't get the path part added to the name
+			if (!FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseSuspends))
+			{
+				base.AppendVersePathPart(builder, mode);
+			}
+		}
+
+		/// <inheritdoc/>
+		protected override void AppendVerseName(StringBuilder builder, UhtVerseFullNameMode mode)
+		{
+			UhtProperty? returnProperty = ReturnProperty;
+			ReadOnlyMemory<UhtType> parameterProperties = ParameterProperties;
+			if (Session.IsIncompleteReturn(returnProperty))
+			{
+				parameterProperties = parameterProperties[..^1];
+			}
+
+			builder.Append(VerseName);
+			if (!parameterProperties.IsEmpty)
+			{
+				bool needsWhereClause = false;
+				bool isFirst = true;
+				builder.Append('(');
+				foreach (UhtType type in parameterProperties.Span)
+				{
+					if (type is UhtProperty property)
+					{
+						if (!isFirst)
+						{
+							builder.Append(',');
+						}
+						builder.Append(':').AppendPropertyVerseMangledType(property);
+						isFirst = false;
+						if (!needsWhereClause)
+						{
+							needsWhereClause = type is UhtObjectPropertyBase objectProperty && objectProperty.CppForm.NeedsWhereClause();
+						}
+					}
+				}
+
+				if (needsWhereClause)
+				{
+					isFirst = true;
+					builder.Append(" where");
+					foreach (UhtType type in parameterProperties.Span)
+					{
+						if (type is UhtObjectPropertyBase objectProperty && objectProperty.CppForm.NeedsWhereClause())
+						{
+							if (!isFirst)
+							{
+								builder.Append(',');
+							}
+							builder.Append(' ').Append(objectProperty.SourceName);
+							isFirst = false;
+						}
+					}
+				}
+				builder.Append(')');
+			}
+		}
+
 		#region Resolution support
 		/// <inheritdoc/>
 		protected override bool ResolveSelf(UhtResolvePhase phase)
@@ -436,8 +530,8 @@ namespace EpicGames.UHT.Types
 								{
 									// All tokens MUST be consumed from the reader
 									StringBuilder builder = new();
-									IUhtTokenReader defaultValueReader = UhtTokenReplayReader.GetThreadInstance(property, HeaderFile.Data.Memory, property.DefaultValueTokens.ToArray(), UhtTokenType.EndOfDefault);
-									parsed = property.SanitizeDefaultValue(defaultValueReader, builder) && defaultValueReader.IsEOF;
+									using UhtTokenReplayReaderBorrower borrowedReader = new(property, HeaderFile.Data.Memory, property.DefaultValueTokens.ToArray(), UhtTokenType.EndOfDefault);
+									parsed = property.SanitizeDefaultValue(borrowedReader.Reader, builder) && borrowedReader.Reader.IsEOF;
 									if (parsed)
 									{
 										MetaData.Add(key, builder.ToString());
@@ -503,27 +597,27 @@ namespace EpicGames.UHT.Types
 						}
 					}
 
-					// The following code is only performed on functions in a class.
-					if (Outer is UhtClass)
+					foreach (UhtType type in Children)
 					{
-						foreach (UhtType type in Children)
+						if (type is not UhtProperty property)
 						{
-							if (type is UhtProperty property)
+							continue;
+						}
+						
+						if (property.PropertyFlags.HasExactFlags(EPropertyFlags.OutParm | EPropertyFlags.ReturnParm, EPropertyFlags.OutParm))
+						{
+							FunctionFlags |= EFunctionFlags.HasOutParms;
+						}
+						// The following code is only performed on functions in a class.
+						if (property is UhtStructProperty structProperty && Outer is UhtClass)
+						{
+							if (structProperty.ScriptStruct.HasDefaults)
 							{
-								if (property.PropertyFlags.HasExactFlags(EPropertyFlags.OutParm | EPropertyFlags.ReturnParm, EPropertyFlags.OutParm))
-								{
-									FunctionFlags |= EFunctionFlags.HasOutParms;
-								}
-								if (property is UhtStructProperty structProperty)
-								{
-									if (structProperty.ScriptStruct.HasDefaults)
-									{
-										FunctionFlags |= EFunctionFlags.HasDefaults;
-									}
-								}
+								FunctionFlags |= EFunctionFlags.HasDefaults;
 							}
 						}
 					}
+
 					break;
 			}
 			return results;
@@ -537,6 +631,11 @@ namespace EpicGames.UHT.Types
 			options = base.Validate(options);
 
 			ValidateSpecifierFlags();
+
+			if (DefineScope.HasAnyFlags(UhtDefineScope.Tests) && !Outer!.DefineScope.HasAnyFlags(UhtDefineScope.Tests))
+			{
+				this.LogError($"Functions are not supported within a {UhtNames.WithTests} scope.");
+			}
 
 			// Some parameter test are optionally done
 			bool checkForBlueprint = false;
@@ -740,6 +839,34 @@ namespace EpicGames.UHT.Types
 						if (!FunctionFlags.HasAnyFlags(EFunctionFlags.BlueprintPure))
 						{
 							this.LogError($"FieldNotify function '{SourceName}' must be pure.");
+						}
+					}
+
+					// Verse validations
+					if (IsVerseField)
+					{
+						if (FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseDecides))
+						{
+							UhtProperty? returnProperty = ReturnProperty;
+							if (returnProperty == null || returnProperty is not UhtOptionalProperty)
+							{
+								this.LogError($"Verse function '{SourceName}' marked as 'decides' must have a 'TOptional<...>' return value");
+							}							
+						}
+
+						if (Outer is UhtClass parent && !parent.IsVerseField)
+						{
+							this.LogError($"Function '{SourceName}' is marked as a Verse function but appears in a class that isn't a Verse class");
+						}
+
+						if (!FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseNativeCallable | UhtFunctionExportFlags.VerseCallable))
+						{
+							this.LogError($"Verse function '{SourceName}' must either be marked as NativeCallable or VerseCallable");
+						}
+
+						if (VersePath == SourceName)
+						{
+							this.LogError($"Verse function '{SourceName}' has the same name as the Verse generated name.  Change the source name and then specify the name in the UFUNCTION attributes");
 						}
 					}
 					break;

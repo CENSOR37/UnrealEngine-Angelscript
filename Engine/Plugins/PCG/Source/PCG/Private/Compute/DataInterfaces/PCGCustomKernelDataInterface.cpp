@@ -5,7 +5,7 @@
 #include "PCGComponent.h"
 #include "PCGModule.h"
 #include "PCGSettings.h"
-#include "Compute/Elements/PCGCustomHLSL.h"
+#include "Compute/PCGComputeKernel.h"
 
 #include "RenderGraphBuilder.h"
 #include "RenderGraphResources.h"
@@ -16,11 +16,36 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGCustomKernelDataInterface)
 
+void UPCGCustomKernelDataInterface::SetSettings(const UPCGSettings* InSettings)
+{
+	ResolvedSettings = InSettings;
+	Settings = ResolvedSettings;
+}
+
+const UPCGSettings* UPCGCustomKernelDataInterface::GetSettings() const
+{
+	if (!ResolvedSettings)
+	{
+		FGCScopeGuard Guard;
+		ResolvedSettings = Settings.Get();
+	}
+	
+	return ResolvedSettings;
+}
+
+void UPCGCustomKernelDataInterface::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+{
+	Super::AddReferencedObjects(InThis, Collector);
+
+	UPCGCustomKernelDataInterface* This = CastChecked<UPCGCustomKernelDataInterface>(InThis);
+	Collector.AddReferencedObject(This->ResolvedSettings);
+}
+
 void UPCGCustomKernelDataInterface::GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const
 {
 	OutFunctions.AddDefaulted_GetRef()
 		.SetName(TEXT("GetNumThreads"))
-		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Int, 3));
+		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Uint, 3));
 
 	OutFunctions.AddDefaulted_GetRef()
 		.SetName(TEXT("GetThreadCountMultiplier"))
@@ -49,7 +74,7 @@ void UPCGCustomKernelDataInterface::GetSupportedInputs(TArray<FShaderFunctionDef
 }
 
 BEGIN_SHADER_PARAMETER_STRUCT(FPCGCustomKernelDataInterfaceParameters, )
-	SHADER_PARAMETER(FIntVector3, NumThreads)
+	SHADER_PARAMETER(FUintVector3, NumThreads)
 	SHADER_PARAMETER(uint32, ThreadCountMultiplier)
 	SHADER_PARAMETER(uint32, Seed)
 	SHADER_PARAMETER(uint32, SeedSettings)
@@ -71,7 +96,7 @@ void UPCGCustomKernelDataInterface::GetHLSL(FString& OutHLSL, FString const& InD
 	};
 
 	OutHLSL += FString::Format(TEXT(
-		"int3 {DataInterfaceName}_NumThreads;\n"
+		"uint3 {DataInterfaceName}_NumThreads;\n"
 		"uint {DataInterfaceName}_ThreadCountMultiplier;\n"
 		"uint {DataInterfaceName}_Seed;\n"
 		"uint {DataInterfaceName}_SeedSettings;\n"
@@ -79,7 +104,7 @@ void UPCGCustomKernelDataInterface::GetHLSL(FString& OutHLSL, FString const& InD
 		"float3 {DataInterfaceName}_ComponentBoundsMin;\n"
 		"float3 {DataInterfaceName}_ComponentBoundsMax;\n"
 		"\n"
-		"int3 GetNumThreads_{DataInterfaceName}()\n{\n\treturn {DataInterfaceName}_NumThreads;\n}\n\n"
+		"uint3 GetNumThreads_{DataInterfaceName}()\n{\n\treturn {DataInterfaceName}_NumThreads;\n}\n\n"
 		"uint GetThreadCountMultiplier_{DataInterfaceName}()\n{\n\treturn {DataInterfaceName}_ThreadCountMultiplier;\n}\n\n"
 		"uint GetSeed_{DataInterfaceName}()\n{\n\treturn {DataInterfaceName}_Seed;\n}\n\n"
 		"uint GetSettingsSeed_{DataInterfaceName}()\n{\n\treturn {DataInterfaceName}_SeedSettings;\n}\n\n"
@@ -89,33 +114,40 @@ void UPCGCustomKernelDataInterface::GetHLSL(FString& OutHLSL, FString const& InD
 		TemplateArgs);
 }
 
-UComputeDataProvider* UPCGCustomKernelDataInterface::CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const
+UComputeDataProvider* UPCGCustomKernelDataInterface::CreateDataProvider() const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGCustomKernelDataInterface::CreateDataProvider);
-	check(Settings);
+	return NewObject<UPCGCustomComputeKernelDataProvider>();
+}
+
+void UPCGCustomComputeKernelDataProvider::Initialize(const UComputeDataInterface* InDataInterface, UObject* InBinding, uint64 InInputMask, uint64 InOutputMask)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGCustomComputeKernelDataProvider::Initialize);
+
+	Super::Initialize(InDataInterface, InBinding, InInputMask, InOutputMask);
+
+	const UPCGCustomKernelDataInterface* DataInterface = CastChecked<UPCGCustomKernelDataInterface>(InDataInterface);
 
 	UPCGDataBinding* Binding = CastChecked<UPCGDataBinding>(InBinding);
-	check(Binding->SourceComponent.IsValid() && Binding->SourceComponent.Get());
+	const IPCGGraphExecutionSource* ExecutionSource = Binding->GetExecutionSource();
+	check(ExecutionSource);
 
-	UPCGCustomComputeKernelDataProvider* Provider = NewObject<UPCGCustomComputeKernelDataProvider>();
-	Provider->ThreadCount = Settings->ComputeKernelThreadCount(Binding);
+	const UPCGSettings* DataInterfaceSettings = DataInterface->GetSettings();
+	check(DataInterfaceSettings);
+	check(DataInterface->Kernel);
 
-	if (const UPCGCustomHLSLSettings* CustomHLSLSettings = Cast<UPCGCustomHLSLSettings>(Settings))
-	{
-		Provider->ThreadCountMultiplier = CustomHLSLSettings->GetThreadCountMultiplier();
-	}
-	else
-	{
-		Provider->ThreadCountMultiplier = 1;
-	}
+	Kernel = DataInterface->Kernel;
+	ThreadCountMultiplier = DataInterface->Kernel->GetThreadCountMultiplier();
+	Seed = static_cast<uint32>(DataInterfaceSettings->GetSeed(ExecutionSource));
+	SeedSettings = static_cast<uint32>(DataInterfaceSettings->Seed);
+	SeedComponent = static_cast<uint32>(ExecutionSource->GetExecutionState().GetSeed());
 
-	Provider->Seed = static_cast<uint32>(Settings->GetSeed(Binding->SourceComponent.Get()));
-	Provider->SeedSettings = static_cast<uint32>(Settings->Seed);
-	Provider->SeedComponent = static_cast<uint32>(Binding->SourceComponent->Seed);
+	SourceComponentBounds = ExecutionSource->GetExecutionState().GetBounds();
+}
 
-	Provider->SourceComponentBounds = Binding->SourceComponent.Get()->GetGridBounds();
-
-	return Provider;
+bool UPCGCustomComputeKernelDataProvider::PrepareForExecute_GameThread(UPCGDataBinding* InBinding)
+{
+	ThreadCount = Kernel->ComputeThreadCount(InBinding);
+	return true;
 }
 
 FComputeDataProviderRenderProxy* UPCGCustomComputeKernelDataProvider::GetRenderProxy()
@@ -123,15 +155,23 @@ FComputeDataProviderRenderProxy* UPCGCustomComputeKernelDataProvider::GetRenderP
 	return new FPCGCustomComputeKernelDataProviderProxy(ThreadCount, ThreadCountMultiplier, Seed, SeedSettings, SeedComponent, SourceComponentBounds);
 }
 
+void UPCGCustomComputeKernelDataProvider::Reset()
+{
+	Kernel = nullptr;
+	ThreadCount = -1;
+	ThreadCountMultiplier = 0;
+	Seed = 42;
+	SeedSettings = 42;
+	SeedComponent = 42;
+	SourceComponentBounds = {};
+
+	Super::Reset();
+}
+
 bool FPCGCustomComputeKernelDataProviderProxy::IsValid(FValidationData const& InValidationData) const
 {
-	if (InValidationData.ParameterStructSize != sizeof(FParameters))
-	{
-		UE_LOG(LogPCG, Error, TEXT("Proxy invalid due to mismatching ParameterStructSize."));
-		return false;
-	}
-
-	return true;
+	return InValidationData.ParameterStructSize == sizeof(FParameters)
+		&& ThreadCount >= 0;
 }
 
 int32 FPCGCustomComputeKernelDataProviderProxy::GetDispatchThreadCount(TArray<FIntVector>& InOutThreadCounts) const
@@ -151,8 +191,8 @@ void FPCGCustomComputeKernelDataProviderProxy::GatherDispatchData(FDispatchData 
 		// Thread count
 		// Note: If this ThreadCount is zero, the kernel will still execute one thread, but terminates early when comparing thread index against this value.
 		ensure(InDispatchData.bUnifiedDispatch || InDispatchData.NumInvocations == 1);
-		Parameters.NumThreads.X = ThreadCount;
-		Parameters.NumThreads.Y = Parameters.NumThreads.Z = 1;
+		Parameters.NumThreads.X = static_cast<uint32>(ThreadCount);
+		Parameters.NumThreads.Y = Parameters.NumThreads.Z = 1u;
 		Parameters.ThreadCountMultiplier = ThreadCountMultiplier;
 
 		// Seed for the node

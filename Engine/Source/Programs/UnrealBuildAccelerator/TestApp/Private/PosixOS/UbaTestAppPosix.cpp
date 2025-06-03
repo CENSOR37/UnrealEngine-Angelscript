@@ -11,7 +11,6 @@
 
 #if PLATFORM_LINUX
 #include <link.h>
-#include <dlfcn.h>
 #include <wait.h>
 #else
 #include <mach-o/dyld.h>
@@ -229,6 +228,30 @@ int main(int argc, char* argv[])
 			return LogError("stat for 'FileW' in child process failed");
 		if (stat("FileW", &attr) != -1)
 			return LogError("stat for 'FileW' in child process failed");
+		return 0;
+	}
+	else if (strncmp(argv[1], "-GetFileAttributes=", 6) == 0)
+	{
+		const char* str = argv[1] + 19;
+		struct stat attr;
+		if (stat(str, &attr) == -1)
+			return 255;
+		return attr.st_mode;
+	}
+	else if (strcmp(argv[1], "-popen") == 0)
+	{
+		FILE* file = popen("xdg-user-dir DOCUMENTS", "r");
+		if (!file)
+			return -3;
+		char docPath[256];
+		if (!fgets(docPath, 256, file))
+			return -4;
+		auto docLen = strlen(docPath) - 1;
+		if (docLen <= 0)
+			return -5;
+		if (docPath[docLen] != '\n')
+			return -6;
+		pclose(file);
 		return 0;
 	}
 	else if (strncmp(argv[1], "-file=", 6) == 0)

@@ -18,6 +18,26 @@ using FNiagaraDataChannelGameDataPtr = TSharedPtr<FNiagaraDataChannelGameData>;
 using FNiagaraDataChannelDataPtr = TSharedPtr<FNiagaraDataChannelData>;
 using FNiagaraDataChannelLayoutInfoPtr = TSharedPtr<FNiagaraDataChannelLayoutInfo>;
 
+USTRUCT(BlueprintType)
+struct FNiagaraDataChannelUpdateContext
+{
+	GENERATED_BODY();
+
+	UPROPERTY(BlueprintReadOnly, Category = "Data Channel")
+	TObjectPtr<class UNiagaraDataChannelReader> Reader;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Data Channel")
+	int32 FirstNewDataIndex = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Data Channel")
+	int32 LastNewDataIndex = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Data Channel")
+	int32 NewElementCount = 0;
+};
+
+DECLARE_DYNAMIC_DELEGATE_OneParam(FOnNewNiagaraDataChannelPublish, const FNiagaraDataChannelUpdateContext&, NewDataContext);
+
 /** Niagara Data Channels are a system for communication between Niagara Systems and with game code/Blueprint.
 
 Data channel assets define the payload as well as some transfer settings.
@@ -119,7 +139,7 @@ struct FNiagaraDataChannelSearchParameters
 	}
 	
 	NIAGARA_API FVector GetLocation()const;
-	NIAGARA_API USceneComponent* GetOwner()const { return OwningComponent; }
+	USceneComponent* GetOwner()const { return OwningComponent; }
 
 	/** In cases where there is an owning component such as an object spawning from itself etc, then we pass that component in. Some handlers may only use it's location but others may make use of more data. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Parameters")
@@ -173,6 +193,7 @@ public:
 private:
 	struct FChannelWriteRequest
 	{
+		TWeakObjectPtr<const UNiagaraDataChannel> Channel;
 		TSharedPtr<FNiagaraDataChannelGameData> Data;
 		bool bVisibleToGame = false;
 		bool bVisibleToCPUSims = false;
@@ -215,7 +236,17 @@ struct FNiagaraDataChannelVariableBuffer
 		}
 	}
 
-	void Empty() { Data.Empty(); }
+	void Empty() 
+	{
+		PrevData.Empty();
+		Data.Empty(); 
+	}
+
+	void Reset()
+	{
+		PrevData.Reset();
+		Data.Reset();
+	}
 
 	void BeginFrame(bool bKeepPrevious)
 	{
@@ -287,21 +318,23 @@ private:
 	TArray<FNiagaraDataChannelVariableBuffer> VariableData;
 
 	int32 NumElements = 0;
+	int32 MaxElements = 0;
 	int32 PrevNumElements = 0;
-
-	TWeakObjectPtr<const UNiagaraDataChannel> DataChannel;
 
 	//Keep reference to the layout this data was built with.
 	FNiagaraDataChannelLayoutInfoPtr LayoutInfo;
 
 public:
-
-	NIAGARA_API void Init(const UNiagaraDataChannel* InDataChannel);
+	
+	FNiagaraDataChannelGameData(const FNiagaraDataChannelLayoutInfoPtr& InLayoutInfo);
+	NIAGARA_API void Init(const FNiagaraDataChannelLayoutInfoPtr& InLayoutInfo);
 	NIAGARA_API void Empty();
+	NIAGARA_API void Reset();
 	NIAGARA_API void BeginFrame();
 	NIAGARA_API void SetNum(int32 NewNum);
 	NIAGARA_API void Reserve(int32 NewNum);
 	int32 Num() const { return NumElements; }
+	int32 Max() const { return MaxElements; }
 	int32 PrevNum()const { return PrevNumElements; }
 
 	int32 Add(int32 Count=1)
@@ -319,8 +352,30 @@ public:
 
 	NIAGARA_API void AppendFromDataSet(const FNiagaraDataBuffer* SrcBuffer, FVector3f SimulationLwcTile);
 
-	const UNiagaraDataChannel* GetDataChannel()const { return DataChannel.Get(); }
+	const FNiagaraDataChannelLayoutInfoPtr& GetLayoutInfo()const { return LayoutInfo; }
 
 	const TConstArrayView<FNiagaraDataChannelVariableBuffer> GetVariableBuffers()const { return VariableData; }
 	void SetFromSimCache(const FNiagaraVariableBase& SourceVar, TConstArrayView<uint8> Data, int32 Size);
+
+	template<typename T>
+	bool Write(int32 VarIndex, int32 Index, const T& InValue)
+	{
+		if(VariableData.IsValidIndex(VarIndex))
+		{
+			FNiagaraDataChannelVariableBuffer& VarBuffer = VariableData[VarIndex];
+			return VarBuffer.Write<T>(Index, InValue);
+		}
+		return false;
+	}
+
+	template<typename T>
+	bool Read(int32 VarIndex, int32 Index, T& OutValue, bool bPreviousFrame)
+	{
+		if (VariableData.IsValidIndex(VarIndex))
+		{
+			FNiagaraDataChannelVariableBuffer& VarBuffer = VariableData[VarIndex];
+			return VarBuffer.Read<T>(Index, OutValue, bPreviousFrame);
+		}
+		return false;
+	}
 };

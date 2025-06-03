@@ -7,6 +7,9 @@
 #include "ZoneGraphTypes.h"
 #include "SmartObjectZoneAnnotations.generated.h"
 
+#define UE_API MASSSMARTOBJECTS_API
+
+struct FSmartObjectZoneAnnotationsInstanceData;
 class AZoneGraphData;
 class USmartObjectSubsystem;
 
@@ -88,25 +91,33 @@ struct FSmartObjectAnnotationData
 /**
  * ZoneGraph annotations for smart objects
  */
-UCLASS(ClassGroup = AI, BlueprintType, meta = (BlueprintSpawnableComponent))
-class MASSSMARTOBJECTS_API USmartObjectZoneAnnotations : public UZoneGraphAnnotationComponent
+UCLASS(MinimalAPI, ClassGroup = AI, BlueprintType, meta = (BlueprintSpawnableComponent))
+class USmartObjectZoneAnnotations : public UZoneGraphAnnotationComponent
 {
 	GENERATED_BODY()
 
 public:
-	const FSmartObjectAnnotationData* GetAnnotationData(FZoneGraphDataHandle DataHandle) const;
-	TOptional<FSmartObjectLaneLocation> GetSmartObjectLaneLocation(const FZoneGraphDataHandle DataHandle, const FSmartObjectHandle SmartObjectHandle) const;
+	UE_API const FSmartObjectAnnotationData* GetAnnotationData(FZoneGraphDataHandle DataHandle) const;
+	UE_API TOptional<FSmartObjectLaneLocation> GetSmartObjectLaneLocation(const FZoneGraphDataHandle DataHandle, const FSmartObjectHandle SmartObjectHandle) const;
+	UE_API void ApplyComponentInstanceData(FSmartObjectZoneAnnotationsInstanceData* InstanceData);
+
+	TConstArrayView<FSmartObjectAnnotationData> GetSmartObjectAnnotations() const
+	{
+		return SmartObjectAnnotationDataArray;
+	}
 
 protected:
-	virtual void PostSubsystemsInitialized() override;
-	virtual FZoneGraphTagMask GetAnnotationTags() const override;
-	virtual void TickAnnotation(const float DeltaTime, FZoneGraphAnnotationTagContainer& BehaviorTagContainer) override;
+	UE_API virtual void PostSubsystemsInitialized() override;
+	UE_API virtual FZoneGraphTagMask GetAnnotationTags() const override;
+	UE_API virtual void TickAnnotation(const float DeltaTime, FZoneGraphAnnotationTagContainer& BehaviorTagContainer) override;
 
-	virtual void PostZoneGraphDataAdded(const AZoneGraphData& ZoneGraphData) override;
-	virtual void PreZoneGraphDataRemoved(const AZoneGraphData& ZoneGraphData) override;
+	UE_API virtual TStructOnScope<FActorComponentInstanceData> GetComponentInstanceData() const override;
+
+	UE_API virtual void PostZoneGraphDataAdded(const AZoneGraphData& ZoneGraphData) override;
+	UE_API virtual void PreZoneGraphDataRemoved(const AZoneGraphData& ZoneGraphData) override;
 
 #if UE_ENABLE_DEBUG_DRAWING
-	virtual void DebugDraw(FZoneGraphAnnotationSceneProxy* DebugProxy) override;
+	UE_API virtual void DebugDraw(FZoneGraphAnnotationSceneProxy* DebugProxy) override;
 #endif // UE_ENABLE_DEBUG_DRAWING
 
 	/** Filter specifying which lanes the behavior is applied to. */
@@ -122,11 +133,11 @@ protected:
 	FZoneGraphTag BehaviorTag;
 
 #if WITH_EDITOR
-	virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
-	virtual void OnUnregister() override;
+	UE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	UE_API virtual void OnUnregister() override;
 
-	void RebuildForSingleGraph(FSmartObjectAnnotationData& Data, const FZoneGraphStorage& Storage);
-	void RebuildForAllGraphs();
+	UE_API void RebuildForSingleGraph(FSmartObjectAnnotationData& Data, const FZoneGraphStorage& Storage);
+	UE_API void RebuildForAllGraphs();
 
 	FDelegateHandle OnAnnotationSettingsChangedHandle;
 	FDelegateHandle OnGraphDataChangedHandle;
@@ -135,7 +146,7 @@ protected:
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
-	virtual void Serialize(FArchive& Ar) override;
+	UE_API virtual void Serialize(FArchive& Ar) override;
 	bool bRebuildAllGraphsRequested = false;
 #endif
 
@@ -143,3 +154,39 @@ protected:
 	UPROPERTY(Transient)
 	TObjectPtr<USmartObjectSubsystem> SmartObjectSubsystem = nullptr;
 };
+
+/** Used to store data that is considered modified by the UCS and not generically saved during RerunConstructionScripts */
+USTRUCT()
+struct FSmartObjectZoneAnnotationsInstanceData : public FActorComponentInstanceData
+{
+	GENERATED_BODY()
+
+public:
+	FSmartObjectZoneAnnotationsInstanceData() = default;
+	FSmartObjectZoneAnnotationsInstanceData(const USmartObjectZoneAnnotations* SourceComponent)
+		: FActorComponentInstanceData(SourceComponent)
+		, SmartObjectAnnotations(SourceComponent->GetSmartObjectAnnotations())
+	{}
+
+	virtual ~FSmartObjectZoneAnnotationsInstanceData() = default;
+
+	virtual bool ContainsData() const override
+	{
+		return SmartObjectAnnotations.Num() || Super::ContainsData();
+	}
+
+	virtual void ApplyToComponent(UActorComponent* Component, const ECacheApplyPhase CacheApplyPhase) override
+	{
+		Super::ApplyToComponent(Component, CacheApplyPhase);
+
+		if (CacheApplyPhase == ECacheApplyPhase::PostUserConstructionScript)
+		{
+			CastChecked<USmartObjectZoneAnnotations>(Component)->ApplyComponentInstanceData(this);
+		}
+	}
+
+	UPROPERTY()
+	TArray<FSmartObjectAnnotationData> SmartObjectAnnotations;
+};
+
+#undef UE_API

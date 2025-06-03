@@ -7,13 +7,13 @@
 #include "Online/OnlineIdEOS.h"
 #include "Online/OnlineServicesEOS.h"
 #include "Online/AuthEOS.h"
-#include "Online/OnlineErrorEOSGS.h"
+#include "Online/OnlineErrorEpicCommon.h"
 
 #include "eos_userinfo.h"
 
 namespace UE::Online {
 
-FUserInfoEOS::FUserInfoEOS(FOnlineServicesEOS& InServices)
+FUserInfoEOS::FUserInfoEOS(FOnlineServicesEpicCommon& InServices)
 	: FUserInfoCommon(InServices)
 {
 }
@@ -22,7 +22,7 @@ void FUserInfoEOS::Initialize()
 {
 	Super::Initialize();
 
-	UserInfoHandle = EOS_Platform_GetUserInfoInterface(*static_cast<FOnlineServicesEOS&>(GetServices()).GetEOSPlatformHandle());
+	UserInfoHandle = EOS_Platform_GetUserInfoInterface(*GetServices<FOnlineServicesEpicCommon>().GetEOSPlatformHandle());
 	check(UserInfoHandle != nullptr);
 }
 
@@ -95,7 +95,7 @@ TOnlineAsyncOpHandle<FQueryUserInfo> FUserInfoEOS::QueryUserInfo(FQueryUserInfo:
 					Options.AccountIdType = EOS_EExternalAccountType::EOS_EAT_EPIC;
 					Options.ExternalAccountIds = &TargetUserEasIdUtf8Str;
 					Options.ExternalAccountIdCount = 1;
-					EOS_HConnect ConnectHandle = EOS_Platform_GetConnectInterface( * static_cast<FOnlineServicesEOS&>(GetServices()).GetEOSPlatformHandle());
+					EOS_HConnect ConnectHandle = EOS_Platform_GetConnectInterface(*GetServices<FOnlineServicesEOS>().GetEOSPlatformHandle());
 					EOS_Async(EOS_Connect_QueryExternalAccountMappings, ConnectHandle, Options, MoveTemp(Promise));
 				})
 				.Then([this](TOnlineAsyncOp<FQueryUserInfo>& Op, const EOS_Connect_QueryExternalAccountMappingsCallbackInfo* CallbackInfo) mutable

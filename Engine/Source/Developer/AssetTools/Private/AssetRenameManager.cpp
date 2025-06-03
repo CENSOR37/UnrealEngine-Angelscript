@@ -38,6 +38,7 @@
 #include "SDiscoveringAssetsDialog.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "CollectionManagerTypes.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "CollectionManagerModule.h"
 #include "ObjectTools.h"
@@ -359,9 +360,20 @@ bool FAssetRenameManager::RenameAssetsAndVariants(const TArray<FAssetRenameData>
 			}
 			if (!NewAssetsAdded.IsEmpty())
 			{
-				LocalizedAssetTools->OpenLocalizedVariantsListMessageDialog(LOCTEXT("AddedLocalizedVariantsHeader", "Renaming localized variants too"),
-					LOCTEXT("AddedLocalizedVariantsMessage", "The following localized variants (or source assets) are also going to be renamed alongside the selected assets."),
-					NewAssetsAdded);
+				ELocalizedVariantsInclusion InclusionResult = LocalizedAssetTools->OpenIncludeLocalizedVariantsListDialog(NewAssetsAdded);
+				switch (InclusionResult)
+				{
+				case ELocalizedVariantsInclusion::Exclude:
+					AssetsAndVariants = InAssetsRenameData;
+					break;
+				case ELocalizedVariantsInclusion::Cancel:
+					AssetsAndVariants = InAssetsRenameData;
+					return false;
+				case ELocalizedVariantsInclusion::Include:
+				default:
+					// The inclusion is already done at this point. Only the exclude/cancel options need to do some revert work.
+					break;
+				}
 			}
 		}
 	}
@@ -469,7 +481,11 @@ bool FAssetRenameManager::FixReferencesAndRename(const TArray<FAssetRenameData>&
 		LoadReferencingPackages(AssetsToRename, bSoftReferencesOnly, true, ReferencingPackagesToSave, SoftReferencingObjects);
 
 		// Prompt to check out source package and all referencing packages, leave redirectors for assets referenced by packages that are not checked out and remove those packages from the save list.
-		RenamingSlowTask.EnterProgressFrame(0.1f, LOCTEXT("CheckOutPackagesSlowTask", "Check out packages..."));
+		// If revision control is disabled, this still checks if the packages are not read-only.
+		const FText& CheckOutSlowTask = ISourceControlModule::Get().IsEnabled()
+			? LOCTEXT("CheckOutPackagesSlowTask", "Check out packages...")
+			: LOCTEXT("PreparePackagesSlowTask", "Preparing packages...");
+		RenamingSlowTask.EnterProgressFrame(0.1f, CheckOutSlowTask);
 		const bool bUserAcceptedCheckout = CheckOutPackages(AssetsToRename, ReferencingPackagesToSave, bAutoCheckout);
 
 		if (bUserAcceptedCheckout || bSoftReferencesOnly)
@@ -707,7 +723,7 @@ void FAssetRenameManager::FindCDOReferences(const TArrayView<FAssetRenameDataWit
 	for (TObjectIterator<UClass> ClassDefaultObjectIt; ClassDefaultObjectIt; ++ClassDefaultObjectIt)
 	{
 		UClass* Cls = (*ClassDefaultObjectIt);
-		UObject* CDO = Cls->ClassDefaultObject;
+		UObject* CDO = Cls->GetDefaultObject(false);
 
 		if (!CDO || !CDO->HasAllFlags(RF_ClassDefaultObject) || !IsValidChecked(CDO) || Cls->ClassGeneratedBy != nullptr)
 		{
@@ -1252,16 +1268,25 @@ void FAssetRenameManager::DetectReferencingCollections(TArray<FAssetRenameDataWi
 {
 	FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
 
+	TArray<TSharedPtr<ICollectionContainer>> CollectionContainers;
+	CollectionManagerModule.Get().GetCollectionContainers(CollectionContainers);
+
+	TArray<FCollectionNameType> ReferencingCollections;
 	for (FAssetRenameDataWithReferencers& AssetToRename : AssetsToRename)
 	{
 		if (AssetToRename.Asset.IsValid())
 		{
-			TArray<FCollectionNameType> ReferencingCollections;
-			CollectionManagerModule.Get().GetCollectionsContainingObject(FSoftObjectPath(AssetToRename.Asset.Get()), ReferencingCollections);
-
-			if (ReferencingCollections.Num() > 0)
+			TArray<FCollectionNameType> ObjectCollections;
+			for (const TSharedPtr<ICollectionContainer>& CollectionContainer : CollectionContainers)
 			{
-				AssetToRename.bCreateRedirector = true;
+				ReferencingCollections.Reset();
+				CollectionContainer->GetCollectionsContainingObject(FSoftObjectPath(AssetToRename.Asset.Get()), ReferencingCollections);
+
+				if (ReferencingCollections.Num() > 0)
+				{
+					AssetToRename.bCreateRedirector = true;
+					break;
+				}
 			}
 		}
 	}
@@ -1383,7 +1408,7 @@ void FAssetRenameManager::SetupPublicAssets(TArray<FAssetRenameDataWithReference
 					TArray<FAssetData> DependencyAssetDatas;
 					if (AssetRegistry.GetAssetsByPackageName(DependencyPackageName, DependencyAssetDatas) && !DependencyAssetDatas.IsEmpty())
 					{
-						if (DependencyAssetDatas[0].HasAnyPackageFlags(PKG_NotExternallyReferenceable))
+						if (DependencyAssetDatas[0].GetAssetAccessSpecifier() == EAssetAccessSpecifier::Private)
 						{
 							RenameData.bRenameFailed = true;
 							RenameData.FailureReason = FText::Format(
@@ -1404,7 +1429,7 @@ void FAssetRenameManager::SetupPublicAssets(TArray<FAssetRenameDataWithReference
 		}
 
 		// If the asset is already public, it can be referenced from anywhere so we're good
-		if (Package->IsExternallyReferenceable())
+		if (Package->GetAssetAccessSpecifier() == EAssetAccessSpecifier::Public)
 		{
 			continue;
 		}
@@ -1419,7 +1444,7 @@ void FAssetRenameManager::SetupPublicAssets(TArray<FAssetRenameDataWithReference
 		FString ReferencingAssetInDifferentMountPoint;
 		if (RenameData.bCreateRedirector)
 		{
-			ReferencingAssetInDifferentMountPoint = OldPackageName.ToString();
+			ReferencingAssetInDifferentMountPoint = OldPackageName;
 		}
 		if (ReferencingAssetInDifferentMountPoint.IsEmpty())
 		{
@@ -1429,7 +1454,7 @@ void FAssetRenameManager::SetupPublicAssets(TArray<FAssetRenameDataWithReference
 				const FStringView ReferencingPackagMountPoint = FPathViews::GetMountPointNameFromPath(ReferencingPackageName);
 				if (!ReferencingPackagMountPoint.Equals(NewPackageMountPoint, ESearchCase::IgnoreCase))
 				{
-					ReferencingAssetInDifferentMountPoint = ReferencingPackageName.ToString();
+					ReferencingAssetInDifferentMountPoint = ReferencingPackageName;
 					break;
 				}
 			}
@@ -1538,7 +1563,7 @@ void FAssetRenameManager::SetupPublicAssets(TArray<FAssetRenameDataWithReference
 		// Make assets public
 		for (UPackage* Package : PackagesToMakePublic)
 		{
-			Package->SetIsExternallyReferenceable(true);
+			Package->SetAssetAccessSpecifier(EAssetAccessSpecifier::Public);
 		}
 	}
 }
@@ -1873,40 +1898,20 @@ void FAssetRenameManager::PerformAssetRename(TArray<FAssetRenameDataWithReferenc
 		}
 	}
 
-	RenamingSlowTask.EnterProgressFrame(0.5f, LOCTEXT("SavingRenamedAssetSlowTask", "Saving renamed assets..."));
-
-	// Save all renamed assets and any redirectors that were left behind
-	if (PackagesToSave.Num() > 0)
-	{
-		const bool bCheckDirty = false;
-		const bool bPromptToSave = false;
-		const bool bAlreadyCheckedOut = true;
-
-		// Get the list of filenames before calling save because some of the saved packages can get GCed if they are empty packages
-		const TArray<FString> Filenames = USourceControlHelpers::PackageFilenames(PackagesToSave);
-
-		FEditorFileUtils::PromptForCheckoutAndSave(PackagesToSave, bCheckDirty, bPromptToSave, nullptr, bAlreadyCheckedOut);
-
-		ISourceControlModule::Get().QueueStatusUpdate(Filenames);
-	}
-
 	const FText& UpdatingRevisionControlSlowTask = LOCTEXT("UpdatingRevisionControlSlowTask", "Updating Revision Control...");
-	RenamingSlowTask.EnterProgressFrame(0.5f, UpdatingRevisionControlSlowTask);
 
 	// Bulk update SCC status for old packages since it is faster than doing it one by one below
 	if (ISourceControlModule::Get().IsEnabled())
 	{
+		RenamingSlowTask.EnterProgressFrame(0.5f, UpdatingRevisionControlSlowTask);
+
 		TArray<FString> AllSourceFilenamesToCheck;
 
 		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 		for (const FAssetRenameDataWithReferencers& RenameData : AssetsToRename)
 		{
 			UPackage* OldPackage = FindPackage(nullptr, *RenameData.OldObjectPath.GetLongPackageName());
-			UPackage* NewPackage = FindPackage(nullptr, *RenameData.NewObjectPath.GetLongPackageName());
-
-			// If something went wrong when saving and the new asset does not exist on disk, don't branch it
-			// as it will just create a copy and any attempt to load it will result in crashes.
-			if (!RenameData.bOnlyFixSoftReferences && NewPackage && FPackageName::DoesPackageExist(NewPackage->GetName()))
+			if (!RenameData.bOnlyFixSoftReferences)
 			{
 				const FString SourceFilename = USourceControlHelpers::PackageFilename(OldPackage);
 				AllSourceFilenamesToCheck.Add(SourceFilename);
@@ -1919,24 +1924,27 @@ void FAssetRenameManager::PerformAssetRename(TArray<FAssetRenameDataWithReferenc
 			SourceControlProvider.GetState(AllSourceFilenamesToCheck, States, EStateCacheUsage::ForceUpdate);
 		}
 	}
-
-	RenamingSlowTask.EnterProgressFrame(5.0f, UpdatingRevisionControlSlowTask);
-	FScopedSlowTask BuildingRelationshipSlowTask(5.0f, LOCTEXT("BranchingRenamedAssetsSlowTask", "Building a relationship between the renamed files in Revision Control..."));
+	else
+	{
+		RenamingSlowTask.EnterProgressFrame(0.5f, FText::GetEmpty());
+	}
 
 	// Now branch the files in source control if possible
-	ProgressStep = 2.9f / static_cast<float>(AssetsToRename.Num());
-	for (const FAssetRenameDataWithReferencers& RenameData : AssetsToRename)
+	if (ISourceControlModule::Get().IsEnabled())
 	{
-		BuildingRelationshipSlowTask.EnterProgressFrame(ProgressStep);
+		RenamingSlowTask.EnterProgressFrame(2.9f, UpdatingRevisionControlSlowTask);
+		FScopedSlowTask BuildingRelationshipSlowTask(2.9f, LOCTEXT("BranchingRenamedAssetsSlowTask", "Building a relationship between the renamed files in Revision Control..."));
 
-		UPackage* OldPackage = FindPackage(nullptr, *RenameData.OldObjectPath.GetLongPackageName());
-		UPackage* NewPackage = FindPackage(nullptr, *RenameData.NewObjectPath.GetLongPackageName());
-
-		// If something went wrong when saving and the new asset does not exist on disk, don't branch it
-		// as it will just create a copy and any attempt to load it will result in crashes.
-		if (!RenameData.bOnlyFixSoftReferences && NewPackage && FPackageName::DoesPackageExist(NewPackage->GetName()))
+		ProgressStep = 2.9f / static_cast<float>(AssetsToRename.Num());
+		TMap<UPackage*, UPackage> PackagesToBranch;
+		TArray<FString> LongPackageNamesToCheckout;
+		for (const FAssetRenameDataWithReferencers& RenameData : AssetsToRename)
 		{
-			if (ISourceControlModule::Get().IsEnabled())
+			BuildingRelationshipSlowTask.EnterProgressFrame(ProgressStep);
+
+			UPackage* OldPackage = FindPackage(nullptr, *RenameData.OldObjectPath.GetLongPackageName());
+			UPackage* NewPackage = FindPackage(nullptr, *RenameData.NewObjectPath.GetLongPackageName());
+			if (!RenameData.bOnlyFixSoftReferences)
 			{
 				ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 				const FString SourceFilename = USourceControlHelpers::PackageFilename(OldPackage);
@@ -1947,9 +1955,52 @@ void FAssetRenameManager::PerformAssetRename(TArray<FAssetRenameDataWithReferenc
 					if (!SourceControlState->IsAdded())
 					{
 						SourceControlHelpers::BranchPackage(NewPackage, OldPackage, EStateCacheUsage::Use);
+						// Also mark the file for edit so that it can be saved later
+						LongPackageNamesToCheckout.Add(*RenameData.NewObjectPath.GetLongPackageName());
 					}
 				}
 			}
+			SourceControlHelpers::CheckOutFiles(LongPackageNamesToCheckout, true);
+		}
+	}
+	else
+	{
+		RenamingSlowTask.EnterProgressFrame(2.9f, FText::GetEmpty());
+	}
+
+	// Save all renamed assets and any redirectors that were left behind
+	{
+		RenamingSlowTask.EnterProgressFrame(1.0f, LOCTEXT("SavingRenamedAssetSlowTask", "Saving renamed assets..."));
+
+		TArray<UPackage*> FailedPackages;
+		if (PackagesToSave.Num() > 0)
+		{
+			const bool bCheckDirty = false;
+			const bool bPromptToSave = false;
+			const bool bAlreadyCheckedOut = true;
+
+			// Get the list of filenames before calling save because some of the saved packages can get GCed if they are empty packages
+			const TArray<FString> Filenames = USourceControlHelpers::PackageFilenames(PackagesToSave);
+
+			FEditorFileUtils::PromptForCheckoutAndSave(PackagesToSave, bCheckDirty, bPromptToSave, &FailedPackages, bAlreadyCheckedOut);
+
+			ISourceControlModule::Get().QueueStatusUpdate(Filenames);
+		}
+
+		// Revert any previously branched files that did not actually save
+		if (ISourceControlModule::Get().IsEnabled())
+		{
+			RenamingSlowTask.EnterProgressFrame(1.0f, UpdatingRevisionControlSlowTask);
+
+			TArray<FString> FilesToRevert = USourceControlHelpers::PackageFilenames(FailedPackages);
+			if (FilesToRevert.Num() > 0)
+			{
+				USourceControlHelpers::RevertFiles(FilesToRevert);
+			}
+		}
+		else
+		{
+			RenamingSlowTask.EnterProgressFrame(1.0f, FText::GetEmpty());
 		}
 	}
 
@@ -2020,7 +2071,7 @@ int32 FAssetRenameManager::ReportFailures(const TArray<FAssetRenameDataWithRefer
 	{
 		if (bWithDialog)
 		{
-			SFileListReportDialog::OpenDialog(LOCTEXT("FailedRenamesDialog", "Failed Renames"),
+			SFileListReportDialog::OpenListDialog(LOCTEXT("FailedRenamesDialog", "Failed Renames"),
 				LOCTEXT("RenameFailureTitle", "The following assets could not be renamed."),
 				FailedRenames);
 		}

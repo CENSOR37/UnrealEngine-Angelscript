@@ -6,7 +6,7 @@
 
 namespace mu
 {
-	void ImageSwizzle(Image* Result, const Ptr<const Image> Sources[], const uint8 Channels[])
+	void ImageSwizzle(FImage* Result, const TSharedPtr<const FImage> Sources[], const uint8 Channels[])
 	{
 		MUTABLE_CPUPROFILER_SCOPE(ImageSwizzle);
 
@@ -25,16 +25,16 @@ namespace mu
 
 		switch (Format)
 		{
-		case EImageFormat::IF_L_UBYTE:
+		case EImageFormat::L_UByte:
 			NumDestChannels = 1;
 			break;
 
-		case EImageFormat::IF_RGB_UBYTE:
+		case EImageFormat::RGB_UByte:
 			NumDestChannels = 3;
 			break;
 
-        case EImageFormat::IF_RGBA_UBYTE:
-        case EImageFormat::IF_BGRA_UBYTE:
+        case EImageFormat::RGBA_UByte:
+        case EImageFormat::BGRA_UByte:
 			NumDestChannels = 4;
 			break;
 
@@ -44,9 +44,9 @@ namespace mu
 
 		for (int32 Channel = 0; Channel < NumDestChannels; ++Channel)
 		{
-			const Image* Src = Sources[Channel].get();
+			const FImage* Src = Sources[Channel].Get();
 			
-			const int32 DestChannel = Format == EImageFormat::IF_BGRA_UBYTE && Channel < 3
+			const int32 DestChannel = Format == EImageFormat::BGRA_UByte && Channel < 3
 								    ? FMath::Abs(Channel - 2)
 									: Channel;
 
@@ -59,7 +59,7 @@ namespace mu
 				EImageFormat SrcFormat = Sources[Channel]->GetFormat();
 				switch (SrcFormat)
 				{
-				case EImageFormat::IF_L_UBYTE:
+				case EImageFormat::L_UByte:
 				{
 					if (Channels[Channel] < 1)
 					{
@@ -98,7 +98,7 @@ namespace mu
 					}
 					break;
 				}
-				case EImageFormat::IF_RGB_UBYTE:
+				case EImageFormat::RGB_UByte:
 				{
 					if (Channels[Channel] < 3)
 					{
@@ -137,12 +137,12 @@ namespace mu
 					}
 					break;
 				}
-				case EImageFormat::IF_RGBA_UBYTE:
-				case EImageFormat::IF_BGRA_UBYTE:
+				case EImageFormat::RGBA_UByte:
+				case EImageFormat::BGRA_UByte:
 				{
 					if (Channels[Channel] < 4)
 					{
-						const int32 SrcChannel = SrcFormat == EImageFormat::IF_BGRA_UBYTE && Channels[Channel] < 3
+						const int32 SrcChannel = SrcFormat == EImageFormat::BGRA_UByte && Channels[Channel] < 3
 											   ? FMath::Abs(int32(Channels[Channel]) - 2)
 											   : Channels[Channel];
 
@@ -218,7 +218,7 @@ namespace mu
 		}
 	}
 
-	Ptr<Image> FImageOperator::ImageSwizzle(EImageFormat Format, const Ptr<const Image> Sources[], const uint8 Channels[])
+	TSharedPtr<FImage> FImageOperator::ImageSwizzle(EImageFormat Format, const TSharedPtr<const FImage> Sources[], const uint8 Channels[])
 	{
 		MUTABLE_CPUPROFILER_SCOPE(ImageSwizzle);
 
@@ -240,9 +240,9 @@ namespace mu
 		const FImageSize ResultSize = Sources[FirstValidSourceIndex]->GetSize();
 		const int32 ResultNumLODs = Sources[FirstValidSourceIndex]->GetLODCount();
 
-		Ptr<Image> Dest = CreateImage(ResultSize.X, ResultSize.Y, ResultNumLODs, Format, EInitializationType::Black);
+		TSharedPtr<FImage> Dest = CreateImage(ResultSize.X, ResultSize.Y, ResultNumLODs, Format, EInitializationType::Black);
 
-		mu::ImageSwizzle(Dest.get(), Sources, Channels);
+		mu::ImageSwizzle(Dest.Get(), Sources, Channels);
 
 		return Dest;
 	}

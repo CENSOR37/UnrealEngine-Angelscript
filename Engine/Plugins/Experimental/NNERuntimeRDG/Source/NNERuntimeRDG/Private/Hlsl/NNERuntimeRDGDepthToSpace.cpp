@@ -5,7 +5,7 @@
 #include "NNERuntimeRDGHlslHelper.h"
 #include "NNEHlslShadersLog.h"
 #include "NNEHlslShadersTransposeCS.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 #include "RenderGraphUtils.h"
 
@@ -51,12 +51,12 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			check(InputTensors.Num() == 1);
 			check(OutputTensors.Num() == 1);
 
-			const NNE::Internal::FTensor& X = *InputTensors[0];
+			const FTensor& X = *InputTensors[0];
 			TConstArrayView<uint32> InputShape = X.GetShape().GetData();
 
 			if(InputShape.Num() != 4)
@@ -89,7 +89,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		};
 
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			check(InputTensorDescs.Num() == 1);
 			check(OutputTensorDescs.Num() == 1);
@@ -97,7 +97,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			const NNE::FTensorDesc& InputDesc = InputTensorDescs[0];
 			const int32 InputRank = InputDesc.GetShape().Rank();
 
-			const FNNEAttributeValue* BlockSizeAttr = Attributes.GetAttributeValue(TEXT("blocksize"));
+			const FNNERuntimeRDGDataAttributeValue* BlockSizeAttr = Attributes.GetAttributeValue(TEXT("blocksize"));
 			if(BlockSizeAttr == nullptr)
 			{
 				UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("DepthToSpace: blocksize attribute is required."));
@@ -177,13 +177,13 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		}
 	};
 
-	bool ValidateDepthToSpaceOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateDepthToSpaceOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddRequired(TEXT("blocksize"), ENNEAttributeDataType::Int32);
-		AttributeValidator.AddOptional(TEXT("mode"), ENNEAttributeDataType::String);
+		AttributeValidator.AddRequired(TEXT("blocksize"), ENNERuntimeRDGDataAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("mode"), ENNERuntimeRDGDataAttributeDataType::String);
 		bIsValid &= AttributeValidator.Validate(AttributeMap);
 
 		FInputValidator InputValidator;

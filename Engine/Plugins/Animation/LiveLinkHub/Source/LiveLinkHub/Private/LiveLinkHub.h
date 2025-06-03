@@ -2,7 +2,12 @@
 
 #pragma once
 
+#include "LiveLinkHubApplication.h"
+
+#include "ILiveLinkHubMessagingModule.h"
 #include "LiveLinkTypes.h"
+#include "LiveLinkHubMessages.h"
+#include "Misc/Optional.h"
 #include "Templates/SubclassOf.h"
 #include "Templates/UniquePtr.h"
 #include "Toolkits/FConsoleCommandExecutor.h"
@@ -19,6 +24,8 @@ class FLiveLinkHubProvider;
 class ILiveLinkHubSessionManager;
 class SWindow;
 class ULiveLinkRole;
+
+DECLARE_TS_MULTICAST_DELEGATE_OneParam(FOnTopologyModeChanged, ELiveLinkTopologyMode /*NewMode*/);
 
 /**
  * Main interface for the live link hub.
@@ -38,9 +45,12 @@ public:
  * Implementation of the live link hub.
  * Contains the apps' different components and is responsible for handling communication between them.
  */
-class FLiveLinkHub : public ILiveLinkHub, public TSharedFromThis<FLiveLinkHub>
+class FLiveLinkHub : public ILiveLinkHub, public FLiveLinkHubApplication
 {
 public:
+	/** Get the livelinkhub instance that's held by LiveLinkHubModule. May return a nullptr when the module is shutting down. */ 
+	static TSharedPtr<FLiveLinkHub> Get();
+
 	virtual ~FLiveLinkHub() override;
 
 	//~ Begin ILiveLinkHub interface
@@ -48,16 +58,14 @@ public:
 	virtual bool IsRecording() const override;
 	//~ End ILiveLinkHub interface
 
+
 public:
-	/** First phase initialization; must precede FEngineLoop::Init(). */
-	void Preinitialize(class FLiveLinkHubTicker& Ticker);
 	/** 
-	 * Launch the slate application and initialize its components. 
-	 * @param bLauncherDistribution Whether the hub should be initialized as a launcher distributed LiveLinkHub.
-	 */
-	void Initialize(bool bLauncherDistribution);
+	 * Initialize LiveLinkHub. */
+	void Initialize(class FLiveLinkHubTicker& Ticker);
 	/** Tick the hub. */
 	void Tick();
+	const FLiveLinkHubInstanceId& GetId() const { return InstanceId; }
 	/** Get the root window that hosts the hub's slate application. */
 	TSharedRef<SWindow> GetRootWindow() const;
 	/** Get the livelink provider used to rebroadcast livelink data to connected UE clients. */
@@ -71,19 +79,37 @@ public:
 	/** Get the controller that manages clients. */
 	TSharedPtr<FLiveLinkHubClientsController> GetClientsController() const;
 	/** Get the live link hub command list. */
-	TSharedPtr<FUICommandList> GetCommandList() const { return CommandList; }
+	TSharedPtr<FUICommandList> GetCommandList() const { return GetToolkitCommands(); }
 	/** Get the session manager. */
 	TSharedPtr<ILiveLinkHubSessionManager> GetSessionManager() const;
-	
+	/** 
+	 * Get whether the hub should act as a hub or as a spoke. 
+	 * Hubs can receive data from spokes, and transmit it to UE clients.
+	 * Spokes can only transmit data to Hubs.
+	 */
+	ELiveLinkTopologyMode GetTopologyMode() const;
+	/** Set the topology mode for this instance. */
+	void SetTopologyMode(ELiveLinkTopologyMode Mode);
+	/** Toggle the topology mode between Hub and Spoke. */
+	void ToggleTopologyMode();
+	/** Returns whether the topology mode can change for this instance. */
+	bool CanSetTopologyMode() const;
+	/** Delegate called when the topology mode changed. */
+	FOnTopologyModeChanged& OnTopologyModeChanged() { return TopologyModeChangedDelegate; }
+
+	//~ FAssetEditorToolkit interface
+	virtual void MapToolkitCommands() override;
+	virtual void OnClose() override;
+
 private:
+	/** Complete the initialization after core engine systems have been initialized. */
+	void InitializePostEngineInit();
+
 	//~ LiveLink Client delegates
 	void OnStaticDataReceived_AnyThread(const FLiveLinkSubjectKey& InSubjectKey, TSubclassOf<ULiveLinkRole> InRole, const FLiveLinkStaticDataStruct& InStaticDataStruct) const;
 	void OnFrameDataReceived_AnyThread(const FLiveLinkSubjectKey& InSubjectKey, const FLiveLinkFrameDataStruct& InFrameDataStruct) const;
 	void OnSubjectMarkedPendingKill_AnyThread(const FLiveLinkSubjectKey& InSubjectKey) const;
 	//~ LiveLink Client delegates
-
-	/** Bind all available live link hub commands. */
-	void BindCommands();
 
 	/** Register settings relevant to the livelink hub. */
 	void RegisterLiveLinkHubSettings();
@@ -104,6 +130,18 @@ private:
 
 	/** Open an existing config. */
 	void OpenConfig();
+
+	/** Open the folder containing logs for the app. */
+	void OpenLogsFolder();
+
+	/** Open the help menu. */
+	void OpenAboutMenu();
+
+	/** Handles adding application modes that are registered after LLH has finished initialization. */
+	void OnModularFeatureRegistered(const FName& Type, class IModularFeature* ModularFeature);
+
+	/** Delegate called when a LiveLinkHubSubjectSettings modifies an outbound name. We need to notify connected clients of this change. */
+	void OnSubjectOutboundNameModified(const FLiveLinkSubjectKey& SubjectKey, const FString& PreviousOutboundName, const FString& NewOutboundName) const;
 	
 private:
 	/** Implements the logic to manage the clients tabs. */
@@ -126,10 +164,14 @@ private:
 	TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider;
 	/** Handles execution of commands. */
 	TUniquePtr<FConsoleCommandExecutor> CommandExecutor;
-	/** Available live link hub commands. */
-	TSharedPtr<FUICommandList> CommandList;
 	/** The last opened config path. */
 	FString LastConfigPath;
+	/** LiveLinkHub instance Id, used to disambiguate different instances. */
+	FLiveLinkHubInstanceId InstanceId = FLiveLinkHubInstanceId{ FGuid::NewGuid() };
+	/** Override topology mode set through the command line. Cannot be changed at runtime. */
+	TOptional<ELiveLinkTopologyMode> OverrideTopologyMode;
+	/** Delegate called when the topology mode changed. */
+	FOnTopologyModeChanged TopologyModeChangedDelegate;
 
 	friend class FLiveLinkHubModule;
 };

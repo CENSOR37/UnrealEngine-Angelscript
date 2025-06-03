@@ -13,6 +13,7 @@ void SPropertyMenuTedsRowPicker::Construct(const FArguments& InArgs)
 	bAllowClear = InArgs._AllowClear;
 	QueryFilter = InArgs._QueryFilter;
 	ElementFilter = InArgs._ElementFilter;
+	InteractiveFilter = InArgs._InteractiveFilter;
 	OnSet = InArgs._OnSet;
 
 	FMenuBuilder MenuBuilder(true, nullptr);
@@ -64,27 +65,36 @@ void SPropertyMenuTedsRowPicker::Construct(const FArguments& InArgs)
 				FSceneOutlinerInitializationOptions InitOptions;
 				InitOptions.bShowHeaderRow = true;
 				InitOptions.bShowTransient = true;
-				InitOptions.bShowSearchBox = false; // Search not currently supported in TEDS Outliner
+				InitOptions.bShowSearchBox = true;
 
 				InitOptions.ModeFactory = FCreateSceneOutlinerMode::CreateLambda([&](SSceneOutliner* Outliner)
 					{
 						FTedsOutlinerParams Params(Outliner);
 						Params.QueryDescription = QueryFilter;
+						Params.bForceShowParents = false;
 						return new FTedsRowPickingMode(Params, OnItemPicked);
 					});
 
-				TSharedPtr<SSceneOutliner> Outliner = SNew(SSceneOutliner, InitOptions);
-
-				Outliner->AddFilter(
+				InitOptions.Filters->Add(
 					MakeShared<TSceneOutlinerPredicateFilter<FTedsOutlinerTreeItem>>(
 						FTedsOutlinerTreeItem::FFilterPredicate::CreateLambda([this](const UE::Editor::DataStorage::RowHandle RowHandle) -> bool
-					{
-						if (ElementFilter.IsBound())
-						{
-							return ElementFilter.Execute(RowHandle);
-						}
-						return true;
-					}), FSceneOutlinerFilter::EDefaultBehaviour::Pass));
+							{
+								if (ElementFilter.IsBound())
+								{
+									return ElementFilter.Execute(RowHandle);
+								}
+								return true;
+							}), FSceneOutlinerFilter::EDefaultBehaviour::Pass,
+						FTedsOutlinerTreeItem::FInteractivePredicate::CreateLambda([this](const UE::Editor::DataStorage::RowHandle RowHandle) -> bool
+							{
+								if (InteractiveFilter.IsBound())
+								{
+									return InteractiveFilter.Execute(RowHandle);
+								}
+								return true;
+							})));
+
+				TSharedPtr<SSceneOutliner> Outliner = SNew(SSceneOutliner, InitOptions);
 
 				MenuContent =
 					SNew(SBox)

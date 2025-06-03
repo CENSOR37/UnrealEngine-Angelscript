@@ -271,7 +271,7 @@ TArray<FGuid> UConversationRegistry::GetOutputLinkGUIDs(const TArray<FGuid>& Sou
 	return Result;
 }
 
-TArray<FGuid> UConversationRegistry::GetOutputLinkGUIDs(const UConversationDatabase* Graph, const FGameplayTag& EntryPoint) const
+TArray<FGuid> UConversationRegistry::GetOutputLinkGUIDs(const UConversationDatabase* Graph, const FGameplayTag& EntryPoint, const FString& EntryIdentifier) const
 {
 	if (Graph == nullptr)
 	{
@@ -282,7 +282,7 @@ TArray<FGuid> UConversationRegistry::GetOutputLinkGUIDs(const UConversationDatab
 
 	for (const FConversationEntryList& Tag : Graph->EntryTags)
 	{
-		if (Tag.EntryTag == EntryPoint)
+		if (Tag.EntryTag == EntryPoint && Tag.EntryIdentifier == EntryIdentifier)
 		{
 			for (const FGuid& Destination : Tag.DestinationList)
 			{
@@ -517,8 +517,11 @@ void UConversationRegistry::BuildDependenciesGraph()
 
 			for (FGuid& NodeId : NodeIds)
 			{
-				check(!NodeGuidToConversation.Contains(NodeId));
-				NodeGuidToConversation.Add(NodeId, ConversationDataAsset.ToSoftObjectPath());
+				if (const FSoftObjectPath* const ExistingEntry = NodeGuidToConversation.Find(NodeId);
+					ensureAlwaysMsgf(ExistingEntry == nullptr, TEXT("Trying to register NodeId %s to %s, but it's already registered to %s"), *NodeId.ToString(), *ConversationDataAsset.ToSoftObjectPath().ToString(), *ExistingEntry->ToString()))
+				{
+					NodeGuidToConversation.Add(NodeId, ConversationDataAsset.ToSoftObjectPath());
+				}
 			}
 		}
 	}

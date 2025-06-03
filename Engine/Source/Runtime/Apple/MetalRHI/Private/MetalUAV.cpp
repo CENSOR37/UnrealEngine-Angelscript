@@ -11,11 +11,11 @@
 #include "MetalTransitionData.h"
 #include "MetalBindlessDescriptors.h"
 
-void FMetalViewableResource::UpdateLinkedViews()
+void FMetalViewableResource::UpdateLinkedViews(FMetalRHICommandContext* Context)
 {
 	for (FMetalResourceViewBase* View = LinkedViews; View; View = View->Next())
 	{
-		View->UpdateView();
+		View->UpdateView(Context, false);
 	}
 }
 
@@ -96,11 +96,14 @@ FMetalShaderResourceView::FMetalShaderResourceView(FMetalDevice& InDevice, FRHIC
 	SurfaceOverride = nullptr;
 #endif
 
-	RHICmdList.EnqueueLambda([this](FRHICommandListBase&)
+	RHICmdList.EnqueueLambda([this](FRHICommandListBase& InCmdList)
 	{
 		LinkHead(GetBaseResource()->LinkedViews);
-		UpdateView();
+		FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(InCmdList);
+		UpdateView(&Context, true);
 	});
+	
+	RHICmdList.RHIThreadFence(true);
 }
 
 FMetalShaderResourceView::~FMetalShaderResourceView()
@@ -194,7 +197,7 @@ MTL::TextureType SRVDimensionToMetalTextureType(FMetalDevice& Device, FRHIViewDe
     return MTL::TextureType2D;
 }
 
-void FMetalShaderResourceView::UpdateView()
+void FMetalShaderResourceView::UpdateView(FMetalRHICommandContext* Context, const bool bConstructing)
 {
     MTL_SCOPED_AUTORELEASE_POOL;
     
@@ -370,7 +373,8 @@ void FMetalShaderResourceView::UpdateView()
 
 	if(IsMetalBindlessEnabled())
 	{
-		BindlessDescriptorManager->BindResource(BindlessHandle, this);
+		BindlessDescriptorManager->BindResource(BindlessHandle, this, Context, 
+												bConstructing ? EDescriptorUpdateType_Immediate : EDescriptorUpdateType_GPU);
 	}
 #endif
 }
@@ -390,11 +394,15 @@ FMetalUnorderedAccessView::FMetalUnorderedAccessView(FMetalDevice& InDevice, FRH
 	}
 #endif
 
-	RHICmdList.EnqueueLambda([this](FRHICommandListBase&)
+	RHICmdList.EnqueueLambda([this](FRHICommandListBase& InRHICmdList)
 	{
 		LinkHead(GetBaseResource()->LinkedViews);
-		UpdateView();
+		
+		FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(InRHICmdList);
+		UpdateView(&Context, true);
 	});
+	
+	RHICmdList.RHIThreadFence(true);
 }
 
 FMetalUnorderedAccessView::~FMetalUnorderedAccessView()
@@ -417,7 +425,7 @@ FMetalViewableResource* FMetalUnorderedAccessView::GetBaseResource() const
 		: static_cast<FMetalViewableResource*>(ResourceCast(GetTexture()));
 }
 
-void FMetalUnorderedAccessView::UpdateView()
+void FMetalUnorderedAccessView::UpdateView(FMetalRHICommandContext* Context, const bool bConstructing)
 {
     MTL_SCOPED_AUTORELEASE_POOL;
     
@@ -612,7 +620,8 @@ void FMetalUnorderedAccessView::UpdateView()
 
 	if(IsMetalBindlessEnabled())
 	{
-		BindlessDescriptorManager->BindResource(BindlessHandle, this);
+		BindlessDescriptorManager->BindResource(BindlessHandle, this, Context, 
+												bConstructing ? EDescriptorUpdateType_Immediate : EDescriptorUpdateType_GPU);
 	}
 #endif
 }
@@ -747,52 +756,6 @@ void FMetalUnorderedAccessView::ClearUAV(TRHICommandList_RecursiveHazardous<FMet
     }
 }
 
-bool FMetalCommandBufferFence::Wait(uint32_t TimeIntervalMs) const
-{
-    check(CmdBuffer);
-
-    bool bFinished = false;
-    
-    if(TimeIntervalMs == MAX_uint32)
-    {
-        bFinished = Condition->Wait();
-    }
-    else
-    {
-        bFinished = Condition->Wait((uint32_t)TimeIntervalMs);
-    }
-    
-    return bFinished;
-}
-
-void FMetalCommandBufferFence::Insert(MTLCommandBufferPtr CommandBuffer)
-{
-    check(CommandBuffer);
-    check(CmdBuffer.get() == nullptr);
-    
-    CmdBuffer = CommandBuffer;
-    
-    Condition->Reset();
-    
-    MTL::HandlerFunction CommandBufferCompletionHandler = [&](MTL::CommandBuffer*)
-    {
-        Condition->Trigger();
-    };
-    
-    CmdBuffer->addCompletedHandler(CommandBufferCompletionHandler);
-}
-
-void FMetalCommandBufferFence::Signal(const MTL::CommandBuffer* CommandBuffer)
-{
-    Condition->Trigger();
-}
-
-void FMetalGPUFence::WriteInternal(FMetalCommandBuffer* CommandBuffer)
-{
-	Fence = CommandBuffer->GetCompletionFence();
-	check(Fence);
-}
-
 void FMetalRHICommandContext::RHICopyToStagingBuffer(FRHIBuffer* SourceBufferRHI, FRHIStagingBuffer* DestinationStagingBufferRHI, uint32 Offset, uint32 NumBytes)
 {
     MTL_SCOPED_AUTORELEASE_POOL;
@@ -820,42 +783,61 @@ void FMetalRHICommandContext::RHICopyToStagingBuffer(FRHIBuffer* SourceBufferRHI
     CopyFromBufferToBuffer(SourceBuffer->GetCurrentBuffer(), Offset, ReadbackBuffer, 0, NumBytes);
 }
 
+FMetalGPUFence::FMetalGPUFence(FName InName)
+	: FRHIGPUFence(InName)
+{
+}
+
+void FMetalGPUFence::Clear()
+{
+	SyncPoint = nullptr;
+}
+
+bool FMetalGPUFence::Poll() const
+{
+	bool bHasAnySyncPoint = false;
+	
+	if (!SyncPoint || !SyncPoint->IsComplete())
+	{
+		return false;
+	}
+	
+	return true;
+}
+
+void FMetalGPUFence::Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUMask) const
+{
+	if (SyncPoint && !SyncPoint->IsComplete())
+	{
+		SyncPoint->Wait();
+	}
+}
+
+void FMetalDynamicRHI::RHIWriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdList, FRHIGPUFence* FenceRHI)
+{
+	FMetalGPUFence* Fence = ResourceCast(FenceRHI);
+	check(Fence);
+
+	checkf(Fence->SyncPoint == nullptr, TEXT("The fence for the current GPU node has already been issued."));
+	Fence->SyncPoint = FMetalSyncPoint::Create(EMetalSyncPointType::GPUAndCPU);
+
+	Fence->NumPendingWriteCommands.Increment();
+	RHICmdList.EnqueueLambda([Fence, SyncPoint = Fence->SyncPoint](FRHICommandListBase& CmdList)
+	{
+		FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(CmdList);
+		Context.SignalSyncPoint(SyncPoint);
+
+		Fence->NumPendingWriteCommands.Decrement();
+	});
+}
+
 void FMetalRHICommandContext::RHIWriteGPUFence(FRHIGPUFence* FenceRHI)
 {
-    MTL_SCOPED_AUTORELEASE_POOL;
-    
-    check(FenceRHI);
-    FMetalGPUFence* Fence = ResourceCast(FenceRHI);
-    Fence->WriteInternal(CurrentEncoder.GetCommandBuffer());
+	checkNoEntry(); // Should never be called
 }
 
 FGPUFenceRHIRef FMetalDynamicRHI::RHICreateGPUFence(const FName &Name)
 {
     MTL_SCOPED_AUTORELEASE_POOL;
 	return new FMetalGPUFence(Name);
-}
-
-void FMetalGPUFence::Clear()
-{
-    Fence = nullptr;
-}
-
-bool FMetalGPUFence::Poll() const
-{
-	if (Fence)
-	{
-		return Fence->Wait(0);
-	}
-	else
-	{
-		return false;
-	}
-}
-
-void FMetalGPUFence::WaitCPU() const
-{
-	if (Fence)
-	{
-		Fence->Wait(MAX_uint32);
-	}
 }

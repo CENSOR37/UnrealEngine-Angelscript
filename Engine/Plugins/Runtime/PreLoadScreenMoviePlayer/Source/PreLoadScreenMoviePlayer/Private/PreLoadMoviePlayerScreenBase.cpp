@@ -3,18 +3,18 @@
 #include "PreLoadMoviePlayerScreenBase.h"
 #include "PreLoadScreenManager.h"
 #include "PreLoadMoviePlayerModule.h"
-
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/SlateDelegates.h"
 #include "HAL/FileManager.h"
 #include "Misc/ConfigCacheIni.h"
-
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/Layout/SDPIScaler.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/SViewport.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
+#include "GlobalShader.h"
+#include "ShaderCompiler.h"
 
 class SDefaultPreLoadScreenMovieBorder : public SBorder
 {
@@ -86,43 +86,61 @@ protected:
 
 void FPreLoadMoviePlayerScreenBase::Init()
 {
-    if (!bInitialized)
-    {
-        bInitialized = true;
+	if (bInitialized || !MovieStreamer.IsValid())
+	{
+		UE_LOG(LogPreloadMoviePlayer, Log, TEXT("Init failed for PreLoadMoviePlayerScreenBase"));
+		return;
+	}
 
-        MoviePlayerContents = SNew(SDefaultPreLoadScreenMovieBorder)
+	InitSettingsFromConfig(GGameIni);
+	if (MovieAttributes.MoviePaths.IsEmpty())
+	{
+		UE_LOG(LogPreloadMoviePlayer, Log, TEXT("Init failed for PreLoadMoviePlayerScreenBase, no MoviePaths defined."));
+		return;
+	}
+
+	// Initialize shaders, because otherwise they might not be guaranteed to exist at this point
+	if (!FPlatformProperties::RequiresCookedData())
+	{
+		TArray<int32> ShaderMapIds;
+		ShaderMapIds.Add(GlobalShaderMapId);
+		GShaderCompilingManager->FinishCompilation(TEXT("Global"), ShaderMapIds);
+	}
+
+	bInitialized = true;
+
+	MoviePlayerContents = SNew(SDefaultPreLoadScreenMovieBorder)
 		.OnKeyDown(this, &FPreLoadMoviePlayerScreenBase::OnLoadingScreenKeyDown)
 		.OnMouseButtonDown(this, &FPreLoadMoviePlayerScreenBase::OnLoadingScreenMouseButtonDown)
 		[
-            SNew(SOverlay)
-            +SOverlay::Slot()
-            .HAlign(HAlign_Center)
-            .VAlign(VAlign_Center)
-            [
-                SNew(SBox)
-                .WidthOverride(this, &FPreLoadMoviePlayerScreenBase::GetMovieWidth)
-                .HeightOverride(this, &FPreLoadMoviePlayerScreenBase::GetMovieHeight)
-                [
-                    SAssignNew(MovieViewport, SViewport)
-                    .EnableGammaCorrection(false)
-                    .Visibility(this, &FPreLoadMoviePlayerScreenBase::GetViewportVisibility)
-                ]
-            ]
+			SNew(SOverlay)
+				+ SOverlay::Slot()
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SBox)
+						.WidthOverride(this, &FPreLoadMoviePlayerScreenBase::GetMovieWidth)
+						.HeightOverride(this, &FPreLoadMoviePlayerScreenBase::GetMovieHeight)
+						[
+							SAssignNew(MovieViewport, SViewport)
+								.EnableGammaCorrection(false)
+								.Visibility(this, &FPreLoadMoviePlayerScreenBase::GetViewportVisibility)
+						]
+				]
 		];
 
-        if (MovieStreamer.IsValid())
-        {
-            MovieViewport->SetViewportInterface(MovieStreamer->GetViewportInterface().ToSharedRef());
-        }
+	MovieStreamer->Init(MovieAttributes.MoviePaths, ((EMoviePlaybackType)((int)MovieAttributes.PlaybackType)));
 
-        MovieViewport->SetActive(true);
+	MovieViewport->SetViewportInterface(MovieStreamer->GetViewportInterface().ToSharedRef());
+	MovieViewport->SetActive(true);
 
-        // Register the movie viewport so that it can receive user input.
-        if (!FPlatformProperties::SupportsWindowedMode())
-        {
-            FSlateApplication::Get().RegisterGameViewport(MovieViewport.ToSharedRef());
-        }
-    }
+	// Register the movie viewport so that it can receive user input.
+	if (!FPlatformProperties::SupportsWindowedMode())
+	{
+		FSlateApplication::Get().RegisterGameViewport(MovieViewport.ToSharedRef());
+	}
+
+	UE_LOG(LogPreloadMoviePlayer, Log, TEXT("Init completed for PreLoadMoviePlayerScreenBase"));
 }
 
 void FPreLoadMoviePlayerScreenBase::OnPlay(TWeakPtr<SWindow> TargetWindow)
@@ -134,7 +152,7 @@ void FPreLoadMoviePlayerScreenBase::OnPlay(TWeakPtr<SWindow> TargetWindow)
         Init();
     }
 
-    LastPlayTime = FPlatformTime::Seconds();
+    LastPlayTime = FPlatformTime::Seconds();	
 }
 
 void FPreLoadMoviePlayerScreenBase::OnStop()
@@ -151,10 +169,17 @@ void FPreLoadMoviePlayerScreenBase::CleanUp()
     }
 
     MovieStreamer.Reset();
+	MoviePlayerContents.Reset();
 }
 
 void FPreLoadMoviePlayerScreenBase::Tick(float DeltaTime)
 {
+	// Make sure if focus is lost for some reason it is restored to allow skipping
+	if (MoviePlayerContents.IsValid() && !MoviePlayerContents->HasAnyUserFocus())
+	{
+		FSlateApplication::Get().SetAllUserFocus(MoviePlayerContents);
+	}
+
     const bool bAutoCompleteWhenLoadingCompletes = MovieAttributes.bAutoCompleteWhenLoadingCompletes;
     const bool bWaitForManualStop = MovieAttributes.bWaitForManualStop;
     const bool bEnforceMinimumTime = MovieAttributes.MinimumLoadingScreenDisplayTime >= 0.0f;
@@ -175,11 +200,15 @@ void FPreLoadMoviePlayerScreenBase::RenderTick(float DeltaTime)
 {
     if (MovieStreamingIsPrepared())
     {
+		MovieStreamer->TickPreEngine();
+		MovieStreamer->TickPostEngine();
+
         const bool bMovieIsDone = MovieStreamer->Tick(DeltaTime);
         if (bMovieIsDone)
         {
             MovieStreamingIsDone.Set(1);
         }
+		MovieStreamer->TickPostRender();
     }
 }
 
@@ -265,54 +294,50 @@ bool FPreLoadMoviePlayerScreenBase::IsMovieStreamingFinished() const
 
 void FPreLoadMoviePlayerScreenBase::InitSettingsFromConfig(const FString& ConfigFileName)
 {
-    // We may have already setup a movie from a startup module
-    if (!MovieAttributes.IsValid())
+    // fill out the attributes
+    FPreLoadMovieAttributes MovieScreen;
+
+    bool bWaitForMoviesToComplete = false;
+    // Note: this code is executed too early so we cannot access UMoviePlayerSettings because the configs for that object have not been loaded and coalesced .  Have to read directly from the configs instead
+    GConfig->GetBool(TEXT("/Script/MoviePlayer.MoviePlayerSettings"), TEXT("bWaitForMoviesToComplete"), bWaitForMoviesToComplete, GGameIni);
+    GConfig->GetBool(TEXT("/Script/MoviePlayer.MoviePlayerSettings"), TEXT("bMoviesAreSkippable"), MovieScreen.bMoviesAreSkippable, GGameIni);
+
+    MovieScreen.bAutoCompleteWhenLoadingCompletes = !bWaitForMoviesToComplete;
+
+    TArray<FString> StartupMovies;
+    GConfig->GetArray(TEXT("/Script/MoviePlayer.MoviePlayerSettings"), TEXT("StartupMovies"), StartupMovies, GGameIni);
+
+    if (StartupMovies.Num() == 0)
     {
-        // fill out the attributes
-        FPreLoadMovieAttributes MovieScreen;
+        StartupMovies.Add(TEXT("Default_Startup"));
+    }
 
-        bool bWaitForMoviesToComplete = false;
-        // Note: this code is executed too early so we cannot access UMoviePlayerSettings because the configs for that object have not been loaded and coalesced .  Have to read directly from the configs instead
-        GConfig->GetBool(TEXT("/Script/MoviePlayer.MoviePlayerSettings"), TEXT("bWaitForMoviesToComplete"), bWaitForMoviesToComplete, GGameIni);
-        GConfig->GetBool(TEXT("/Script/MoviePlayer.MoviePlayerSettings"), TEXT("bMoviesAreSkippable"), MovieScreen.bMoviesAreSkippable, GGameIni);
+    // double check that the movies exist
+    // We dont know the extension so compare against any file in the directory with the same name for now
+    // @todo New Movie Player: movies should have the extension on them when set via the project settings
+    TArray<FString> ExistingMovieFiles;
+    IFileManager::Get().FindFiles(ExistingMovieFiles, *(FPaths::ProjectContentDir() + TEXT("Movies")));
 
-        MovieScreen.bAutoCompleteWhenLoadingCompletes = !bWaitForMoviesToComplete;
-
-        TArray<FString> StartupMovies;
-        GConfig->GetArray(TEXT("/Script/MoviePlayer.MoviePlayerSettings"), TEXT("StartupMovies"), StartupMovies, GGameIni);
-
-        if (StartupMovies.Num() == 0)
+    bool bHasValidMovie = false;
+    for (const FString& Movie : StartupMovies)
+    {
+        bool bFound = ExistingMovieFiles.ContainsByPredicate(
+            [&Movie](const FString& ExistingMovie)
         {
-            StartupMovies.Add(TEXT("Default_Startup"));
-        }
+            return ExistingMovie.Contains(Movie);
+        });
 
-        // double check that the movies exist
-        // We dont know the extension so compare against any file in the directory with the same name for now
-        // @todo New Movie Player: movies should have the extension on them when set via the project settings
-        TArray<FString> ExistingMovieFiles;
-        IFileManager::Get().FindFiles(ExistingMovieFiles, *(FPaths::ProjectContentDir() + TEXT("Movies")));
-
-        bool bHasValidMovie = false;
-        for (const FString& Movie : StartupMovies)
+        if (bFound)
         {
-            bool bFound = ExistingMovieFiles.ContainsByPredicate(
-                [&Movie](const FString& ExistingMovie)
-            {
-                return ExistingMovie.Contains(Movie);
-            });
-
-            if (bFound)
-            {
-                bHasValidMovie = true;
-                MovieScreen.MoviePaths.Add(Movie);
-            }
+            bHasValidMovie = true;
+            MovieScreen.MoviePaths.Add(Movie);
         }
+    }
 
-        if (bHasValidMovie)
-        {
-            // now setup the actual loading screen
-            MovieAttributes = MovieScreen;
-        }
+    if (bHasValidMovie)
+    {
+        // now setup the actual loading screen
+        MovieAttributes = MovieScreen;
     }
 }
 

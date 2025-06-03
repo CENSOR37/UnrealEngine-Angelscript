@@ -72,7 +72,7 @@ public:
 
 	virtual bool PassesFilter(FSequencerTrackFilterType InItem) const override
 	{
-		FSequencerFilterData& FilterData = FilterInterface.GetFilterData();
+		FSequencerFilterData& FilterData = GetFilterInterface().GetFilterData();
 		const UMovieSceneTrack* const TrackObject = FilterData.ResolveMovieSceneTrackObject(InItem);
 		const UMovieSceneControlRigParameterTrack* const Track = Cast<UMovieSceneControlRigParameterTrack>(TrackObject);
 		return IsValid(Track);
@@ -95,6 +95,11 @@ public:
 	virtual TSharedPtr<FUICommandInfo> GetToggleCommand() const override
 	{
 		return FSequencerTrackFilter_ControlRigControlsCommands::Get().ToggleFilter_ControlRigControls;
+	}
+
+	virtual bool SupportsSequence(UMovieSceneSequence* const InSequence) const override
+	{
+		return IsSequenceTrackSupported<UMovieSceneControlRigParameterTrack>(InSequence);
 	}
 
 	//~ End FSequencerTrackFilter
@@ -156,7 +161,7 @@ public:
 
 	virtual bool PassesFilter(FSequencerTrackFilterType InItem) const override
 	{
-		FSequencerFilterData& FilterData = FilterInterface.GetFilterData();
+		FSequencerFilterData& FilterData = GetFilterInterface().GetFilterData();
 
 		UMovieSceneTrack* const TrackObject = FilterData.ResolveMovieSceneTrackObject(InItem);
 		URigHierarchy* const ControlRigHierarchy = GetControlRigHierarchyFromTrackObject(TrackObject);
@@ -223,6 +228,11 @@ public:
 	virtual TSharedPtr<FUICommandInfo> GetToggleCommand() const override
 	{
 		return FSequencerTrackFilter_ControlRigSelectedControlsCommands::Get().ToggleFilter_ControlRigSelectedControls;
+	}
+
+	virtual bool SupportsSequence(UMovieSceneSequence* const InSequence) const override
+	{
+		return IsSequenceTrackSupported<UMovieSceneControlRigParameterTrack>(InSequence);
 	}
 
 	//~ End FSequencerTrackFilter

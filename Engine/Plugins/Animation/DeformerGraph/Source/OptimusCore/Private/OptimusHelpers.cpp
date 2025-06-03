@@ -3,11 +3,15 @@
 #include "OptimusHelpers.h"
 
 #include "Matrix3x4.h"
+#include "OptimusComponentSource.h"
 #include "OptimusDataTypeRegistry.h"
+#include "OptimusExpressionEvaluator.h"
 #include "ComputeFramework/ShaderParamTypeDefinition.h"
 #include "ShaderParameterMetadataBuilder.h"
 #include "ShaderParameterMetadata.h"
 #include "StructUtils/UserDefinedStruct.h"
+
+#define LOCTEXT_NAMESPACE "OptimusHelpers"
 
 FName Optimus::GetUniqueNameForScope(UObject* InScopeObj, FName InName)
 {
@@ -47,8 +51,12 @@ FName Optimus::FUniqueNameGenerator::GetUniqueName(FName InName)
 
 FName Optimus::GetSanitizedNameForHlsl(FName InName)
 {
-	// Sanitize the name
 	FString Name = InName.ToString();
+
+	// Remove spaces
+	Name.ReplaceInline(TEXT(" "), TEXT(""));
+
+	// Replace other bad characters with "_" 
 	for (int32 i = 0; i < Name.Len(); ++i)
 	{
 		TCHAR& C = Name[i];
@@ -218,7 +226,10 @@ FString Optimus::GetCookedKernelSource(
 	const FString& InObjectPathName,
 	const FString& InShaderSource,
 	const FString& InKernelName,
-	FIntVector InGroupSize
+	FIntVector InGroupSize,
+	const TCHAR* InReadNumThreadsPerInvocationFunctionName,
+	const TCHAR* InReadThreadIndexOffsetFunctionName,
+	bool bInIsUnifiedDispatch
 	)
 {
 	// FIXME: Create source range mappings so that we can go from error location to
@@ -241,11 +252,33 @@ FString Optimus::GetCookedKernelSource(
 		TEXT("[numthreads(%d,%d,%d)]\nvoid %s(uint3 GroupId : SV_GroupID, uint GroupIndex : SV_GroupIndex)"), 
 		InGroupSize.X, InGroupSize.Y, InGroupSize.Z, *InKernelName);
 	
-	const FString UnWrappedDispatchThreadId = FString::Printf(
+	const FString TheadIndexForInvocation = FString::Printf(
 	TEXT("GetUnWrappedDispatchThreadId(GroupId, GroupIndex, %d)"),
 		InGroupSize.X * InGroupSize.Y * InGroupSize.Z
 	);
 
+	const FString ThreadIndexOffsetForKernel = FString::Printf(TEXT(""));
+
+	// Avoid thread index check for unified dispatch to allow for the usage of Group Sync primitives
+	// Shader compiler does not like early return when those primitives are used
+	const FString IndexCheckAndApplyOffset= bInIsUnifiedDispatch ?
+		FString::Printf(
+			TEXT(
+			"uint Index = %s;\n" ),
+			*TheadIndexForInvocation
+			) :
+		FString::Printf(
+			TEXT(
+			"uint IndexForInvocation = %s;\n"
+			"if (IndexForInvocation >= %s::%s()) return;\n"
+			"uint Index = IndexForInvocation + %s::%s();\n"),
+			*TheadIndexForInvocation,
+			GetKernelInternalNamespaceName(),
+			InReadNumThreadsPerInvocationFunctionName,
+			GetKernelInternalNamespaceName(),
+			InReadThreadIndexOffsetFunctionName
+			);
+	
 	if (bHasKernelKeyword)
 	{
 		Source.ReplaceInline(TEXT("KERNEL"), TEXT("void __kernel_func(uint Index)"), ESearchCase::CaseSensitive);
@@ -255,8 +288,12 @@ FString Optimus::GetCookedKernelSource(
 				"#line 1 \"%s\"\n"
 				"%s\n\n"
 				"%s\n\n"
-				"%s { __kernel_func(%s); }\n"
-				), *ShaderPathName, *Source, *ComputeShaderUtilsInclude,*KernelFunc, *UnWrappedDispatchThreadId);
+				"%s\n"
+				"{\n"
+				"%s\n"
+				"__kernel_func(Index);\n"
+				"}\n"
+				), *ShaderPathName, *Source, *ComputeShaderUtilsInclude,*KernelFunc, *IndexCheckAndApplyOffset);
 	}
 	else
 	{
@@ -265,12 +302,160 @@ FString Optimus::GetCookedKernelSource(
 			"%s\n"
 			"%s\n"
 			"{\n"
-			"uint Index = %s;\n"
+			"%s\n"
 			"#line 1 \"%s\"\n"
 			"%s\n"
 			"}\n"
-			), *ComputeShaderUtilsInclude,*KernelFunc, *UnWrappedDispatchThreadId, *ShaderPathName, *Source);
+			), *ComputeShaderUtilsInclude,*KernelFunc, *IndexCheckAndApplyOffset, *ShaderPathName, *Source);
 	}
+}
+
+const TCHAR* Optimus::GetKernelInternalNamespaceName()
+{
+	static const TCHAR* KernelInternalNamespaceName = TEXT("KernelInternal");
+	return KernelInternalNamespaceName;
+}
+
+
+Optimus::Expression::FParseResult Optimus::ParseExecutionDomainExpression(
+	const FString& InExpression,
+	TWeakObjectPtr<const UOptimusComponentSource> InComponentSource
+	)
+{
+	TMap<FName, float> EngineConstants;
+
+	for(FName ExecutionDomain: InComponentSource->GetExecutionDomains())
+	{
+		EngineConstants.Add(ExecutionDomain, 0);
+	}
+
+	Expression::FEngine Engine;
+	return Engine.Parse(InExpression, [EngineConstants](FName InName)->TOptional<float>
+	{
+		if (const float* Value = EngineConstants.Find(InName))
+		{
+			return *Value;
+		};
+
+		return {};
+	});
+}
+
+TVariant<bool, FText> Optimus::IsExecutionDomainUnifiedDispatchOnly(const FString& InExpression,
+	TWeakObjectPtr<const UOptimusComponentSource> InComponentSource)
+{
+	bool bUnifiedDispatchOnly = true;
+	{
+		using namespace Optimus::Expression;
+		FParseResult ParseResult = ParseExecutionDomainExpression(InExpression, InComponentSource);
+		if (ParseResult.IsType<FParseError>())
+		{
+			return TVariant<bool, FText>(TInPlaceType<FText>(), FText::Format(
+					LOCTEXT("ExecutionDomainParsingError", "Error while parsing Execution Domain: {0}"),
+					FText::FromString(ParseResult.Get<FParseError>().Message)));
+		}
+
+		FExpressionObject ExpressionObject = ParseResult.Get<FExpressionObject>();
+
+		// Only fixed domain supports both unified and non-unified dispatch
+		if (TOptional<FName> FixedDomain = ExpressionObject.GetAsSingleConstant())
+		{
+			bUnifiedDispatchOnly = false;
+		}
+	}
+
+	return TVariant<bool, FText>(TInPlaceType<bool>(), bUnifiedDispatchOnly);
+}
+
+
+bool Optimus::EvaluateExecutionDomainExpressionParseResult(
+	const TVariant<Expression::FExpressionObject, Expression::FParseError>& InParseResult,
+	TWeakObjectPtr<const UOptimusComponentSource> InComponentSource,
+	TWeakObjectPtr<const UActorComponent> InWeakComponent,
+	TArray<int32>& OutInvocationThreadCount
+	)
+{
+	if (!InWeakComponent.IsValid() || !InComponentSource.IsValid())
+	{
+		return false;
+	}
+	
+	using namespace Expression;
+	if (InParseResult.IsType<FParseError>())
+	{
+		return false;
+	}
+
+	const UActorComponent* Component = InWeakComponent.Get();
+	int32 LodIndex = InComponentSource->GetLodIndex(Component);
+	int32 NumInvocations = InComponentSource->GetDefaultNumInvocations(Component, LodIndex);
+
+	// In some cases the component can be set to an unusable state intentionally
+	// such as when the OptimusEditor shuts down,
+	// in which case we don't have data to work with so simply do nothing
+	if (NumInvocations < 1)
+	{
+		return false;
+	}
+
+	// In the case of Fixed Domain, multiple invocations are supported when the data interface does not support unified dispatch
+	// in the case of unified dispatch, it run a single invocation with thread count equal to the sum of all invocations
+	if (TOptional<FName> FixedDomain = InParseResult.Get<FExpressionObject>().GetAsSingleConstant())
+	{
+		InComponentSource->GetComponentElementCountsForExecutionDomain(
+				*FixedDomain,
+				Component,
+				LodIndex,
+				OutInvocationThreadCount);
+		
+		return OutInvocationThreadCount.Num() > 0;
+	}
+	
+	// Other custom domains only support single invocation / unified dispatch
+	TMap<FName, float> EngineConstants;
+
+	for(FName ExecutionDomain: InComponentSource->GetExecutionDomains())
+	{
+		TArray<int32> ElementCounts;
+		if (!InComponentSource->GetComponentElementCountsForExecutionDomain(
+				ExecutionDomain,
+				Component,
+				LodIndex,
+				ElementCounts))
+		{
+			return false;
+		}
+
+		if (!ensure(NumInvocations == ElementCounts.Num()))
+		{
+			// Component source needs to provide as many values for each of its execution domains as there are invocations
+			return false;
+		}
+
+		int32 TotalCount = 0;
+		for (int32 Count : ElementCounts)
+		{
+			TotalCount += Count;
+		}
+
+		EngineConstants.Add(ExecutionDomain, TotalCount);	
+	}
+
+	FEngine Engine;
+	const int32 TotalElementCountForUnifiedDispatch = static_cast<int32>(Engine.Execute(InParseResult.Get<FExpressionObject>(), 
+		[&EngineConstants](FName InName)->TOptional<float>
+		{
+			if (const float* Value = EngineConstants.Find(InName))
+			{
+				return *Value;
+			};
+
+			return {};
+		}));
+	
+	OutInvocationThreadCount.Add(TotalElementCountForUnifiedDispatch);
+	
+	return true;	
 }
 
 bool Optimus::FindMovedItemInNameArray(const TArray<FName>& Old, const TArray<FName>& New, FName& OutSubjectName, FName& OutNextName)
@@ -373,3 +558,5 @@ FString Optimus::ExtractSourceValueName(const FString& InUniqueValueName)
 
 	return InUniqueValueName;
 }
+
+#undef LOCTEXT_NAMESPACE

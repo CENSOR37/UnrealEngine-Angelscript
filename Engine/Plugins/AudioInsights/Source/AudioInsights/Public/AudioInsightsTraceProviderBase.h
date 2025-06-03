@@ -13,6 +13,10 @@
 #include "TraceServices/Model/AnalysisSession.h"
 #include "UObject/NameTypes.h"
 
+#if WITH_EDITOR
+#include "AudioDeviceManager.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
+#endif // WITH_EDITOR
 
 namespace UE::Audio::Insights
 {
@@ -39,6 +43,11 @@ namespace UE::Audio::Insights
 			return true;
 		}
 
+		virtual bool ProcessManuallyUpdatedEntries()
+		{ 
+			return false;
+		};
+
 		uint64 GetLastUpdateId() const
 		{
 			return LastUpdateId;
@@ -47,6 +56,16 @@ namespace UE::Audio::Insights
 		bool IsUpdated() const
 		{
 			return GetLastMessageId() == LastUpdateId;
+		}
+
+		bool ShouldForceUpdate() const
+		{
+			return bForceUpdate;
+		}
+
+		void ResetShouldForceUpdate()
+		{
+			bForceUpdate = false;
 		}
 
 #if !WITH_EDITOR
@@ -83,6 +102,7 @@ namespace UE::Audio::Insights
 		}
 
 		uint64 LastUpdateId = 0;
+		bool bForceUpdate = false;
 
 	private:
 		std::atomic<uint64> LastMessageId { 0 };
@@ -111,12 +131,27 @@ namespace UE::Audio::Insights
 					ProcessMessages();
 				}
 				LastUpdateId = GetLastMessageId();
+
+				const bool bShouldForceUpdate = ProcessManuallyUpdatedEntries();
+				if (bShouldForceUpdate)
+				{
+					bForceUpdate = true;
+				}
+
 				return true;
 			});
+
+#if WITH_EDITOR
+			RegisterDelegates();
+#endif // WITH_EDITOR
 		}
 
 		virtual ~TDeviceDataMapTraceProvider()
 		{
+#if WITH_EDITOR
+			UnregisterDelegates();
+#endif // WITH_EDITOR
+
 			FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
 		}
 
@@ -153,15 +188,19 @@ namespace UE::Audio::Insights
 		void ProcessMessageQueue(
 			TAnalyzerMessageQueue<TMsgType>& InQueue,
 			TFunctionRef<EntryType*(const TMsgType&)> GetEntry,
-			TFunctionRef<void(const TMsgType&, EntryType*)> ProcessEntry
-		)
+			TFunctionRef<void(const TMsgType&, EntryType*)> ProcessEntry)
 		{
-			TArray<TMsgType> Messages = InQueue.DequeueAll();
-			for (const TMsgType& Msg : Messages)
+#if WITH_EDITOR
+			if (bIsTraceActive)
+#endif // WITH_EDITOR
 			{
-				EntryType* Entry = GetEntry(Msg);
-				ProcessEntry(Msg, Entry);
-			};
+				TArray<TMsgType> Messages = InQueue.DequeueAll();
+				for (const TMsgType& Msg : Messages)
+				{
+					EntryType* Entry = GetEntry(Msg);
+					ProcessEntry(Msg, Entry);
+				};
+			}
 		}
 
 		EntryType* FindDeviceEntry(::Audio::FDeviceId InDeviceId, const EntryKey& InKey)
@@ -223,6 +262,40 @@ namespace UE::Audio::Insights
 		}
 
 	private:
+#if WITH_EDITOR
+		void RegisterDelegates()
+		{
+			FTraceAuxiliary::OnTraceStarted.AddRaw(this, &TDeviceDataMapTraceProvider::OnTraceStarted);			
+			FTraceAuxiliary::OnTraceStopped.AddRaw(this, &TDeviceDataMapTraceProvider::OnTraceStopped);
+			FAudioDeviceManagerDelegates::OnAudioDeviceDestroyed.AddRaw(this, &TDeviceDataMapTraceProvider::OnAudioDeviceDestroyed);
+		}
+
+		void UnregisterDelegates()
+		{
+			FAudioDeviceManagerDelegates::OnAudioDeviceDestroyed.RemoveAll(this);
+			FTraceAuxiliary::OnTraceStopped.RemoveAll(this);
+			FTraceAuxiliary::OnTraceStarted.RemoveAll(this);
+		}
+
+		void OnTraceStarted(FTraceAuxiliary::EConnectionType InTraceType, const FString& InTraceDestination)
+		{
+			bIsTraceActive = true;
+		}
+
+		void OnTraceStopped(FTraceAuxiliary::EConnectionType InTraceType, const FString& InTraceDestination)
+		{
+			bIsTraceActive = false;
+			Reset();
+		}
+
+		void OnAudioDeviceDestroyed(::Audio::FDeviceId InDeviceId)
+		{
+			DeviceDataMap.Remove(InDeviceId);
+		}
+
+		bool bIsTraceActive = false;
+#endif // WITH_EDITOR
+
 		FTSTicker::FDelegateHandle TickerHandle;
 	};
 } // namespace UE::Audio::Insights

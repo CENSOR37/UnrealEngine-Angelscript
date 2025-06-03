@@ -17,6 +17,9 @@ namespace UnrealBuildTool.Rules
 					"AppFramework",
 					"AudioExtensions",
 					"AudioSynesthesia",
+					"ContentBrowser",
+					"ContentBrowserAssetDataSource",
+					"ContentBrowserData",
 					"EditorWidgets",
 					"Kismet",
 					"KismetWidgets",
@@ -30,7 +33,9 @@ namespace UnrealBuildTool.Rules
 					"ToolMenus",
 					"ToolWidgets",
 					"WaveTable",
-					"WaveTableEditor"
+					"WaveTableEditor",
+					"UMG"
+
 				}
 			);
 
@@ -59,6 +64,7 @@ namespace UnrealBuildTool.Rules
 					"RenderCore",
 					"Slate",
 					"SlateCore",
+					"StructUtilsEditor",
 					"UnrealEd"
 				}
 			);

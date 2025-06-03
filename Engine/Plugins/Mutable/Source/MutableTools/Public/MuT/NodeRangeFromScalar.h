@@ -3,8 +3,9 @@
 #pragma once
 
 #include "MuR/Ptr.h"
-#include "MuT/Node.h"
 #include "MuT/NodeRange.h"
+#include "MuT/NodeScalar.h"
+#include "Containers/UnrealString.h"
 
 namespace mu
 {
@@ -12,53 +13,29 @@ namespace mu
 	// Forward definitions
     class NodeScalar;
 
-
     class MUTABLETOOLS_API NodeRangeFromScalar : public NodeRange
 	{
 	public:
 
-		//-----------------------------------------------------------------------------------------
-		// Life cycle
-		//-----------------------------------------------------------------------------------------
+		Ptr<NodeScalar> Size;
 
-        NodeRangeFromScalar();
+		FString Name;
 
+	public:
 
-		//-----------------------------------------------------------------------------------------
 		// Node Interface
-		//-----------------------------------------------------------------------------------------
-
-		const FNodeType* GetType() const override;
-		static const FNodeType* GetStaticType();
-
-		//-----------------------------------------------------------------------------------------
-		// Own Interface
-		//-----------------------------------------------------------------------------------------
-
-        //!
-        Ptr<NodeScalar> GetSize() const;
-        void SetSize( const Ptr<NodeScalar>& );
-
-        //!
-		const FString& GetName() const;
-		void SetName(const FString& Name);
-
-		//-----------------------------------------------------------------------------------------
-		// Interface pattern
-		//-----------------------------------------------------------------------------------------
-		class Private;
-		Private* GetPrivate() const;
+		virtual const FNodeType* GetType() const override { return &StaticType; }
+		static const FNodeType* GetStaticType() { return &StaticType; }
 
 	protected:
 
-		//! Forbidden. Manage with the Ptr<> template.
-        ~NodeRangeFromScalar();
+		/** Forbidden. Manage with the Ptr<> template. */
+		~NodeRangeFromScalar() {}
 
 	private:
 
-		Private* m_pD;
+		static FNodeType StaticType;
 
 	};
-
 
 }

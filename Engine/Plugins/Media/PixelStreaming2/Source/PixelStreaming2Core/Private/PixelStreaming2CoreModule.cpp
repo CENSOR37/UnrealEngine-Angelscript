@@ -1,26 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "Modules/ModuleInterface.h"
 #include "Modules/ModuleManager.h"
 
-#include "CoreUtils.h"
-
-class FPixelStreaming2CoreModule : public IModuleInterface
+namespace UE::PixelStreaming2
 {
-	virtual void StartupModule() override
+	class FPixelStreaming2CoreModule : public IModuleInterface
 	{
-		if (!UE::PixelStreaming2::IsStreamingSupported())
-		{
-			return;
-		}
-	}
+	public:
+		virtual ~FPixelStreaming2CoreModule() = default;
+	};
+} // namespace UE::PixelStreaming2
 
-	virtual void ShutdownModule() override
-	{
-		if (!UE::PixelStreaming2::IsStreamingSupported())
-		{
-			return;
-		}
-	}
-};
-
-IMPLEMENT_MODULE(FPixelStreaming2CoreModule, PixelStreaming2Core);
+IMPLEMENT_MODULE(UE::PixelStreaming2::FPixelStreaming2CoreModule, PixelStreaming2Core)

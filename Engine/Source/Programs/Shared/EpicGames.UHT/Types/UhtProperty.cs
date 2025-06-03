@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
@@ -86,6 +87,21 @@ namespace EpicGames.UHT.Types
 		/// If true, the property should have a generated setter function
 		/// </summary>
 		SetterSpecifiedAuto = 0x00002000,
+
+		/// <summary>
+		/// If true, the type is a TVal
+		/// </summary>
+		TVal = 0x00004000,
+
+		/// <summary>
+		/// If true, the type is a TPtr
+		/// </summary>
+		TPtr = 0x00008000,
+
+		/// <summary>
+		/// If true, the type is a TVerseTask
+		/// </summary>
+		TVerseTask = 0x00010000,
 	};
 
 	/// <summary>
@@ -393,6 +409,11 @@ namespace EpicGames.UHT.Types
 		/// True if the property should codegen as a byte enumeration
 		/// </summary>
 		IsRigVMEnumAsByte = 1 << 15,
+
+		/// <summary>
+		/// If true, the property type can be TOptional value
+		/// </summary>
+		CanBeOptionalValue = 1 << 16,
 	}
 
 	/// <summary>
@@ -536,6 +557,11 @@ namespace EpicGames.UHT.Types
 		/// Type expected as a setter argument
 		/// </summary>
 		SetterParameterArgType,
+
+		/// <summary>
+		/// Used when mangling a function
+		/// </summary>
+		VerseMangledType,
 	}
 
 	/// <summary>
@@ -642,6 +668,7 @@ namespace EpicGames.UHT.Types
 	/// <summary>
 	/// Property settings is a transient object used during the parsing of properties
 	/// </summary>
+	[DebuggerDisplay("Type = {TypeTokens}")]
 	public class UhtPropertySettings
 	{
 
@@ -770,6 +797,12 @@ namespace EpicGames.UHT.Types
 		public List<UhtToken>? DefaultValueTokens { get; set; }
 
 		/// <summary>
+		/// Collection of the tokens used to declare the property type.  The type tokens are only valid for
+		/// the outermost property.
+		/// </summary>
+		public UhtTypeTokensRef TypeTokens { get; set; } = new();
+
+		/// <summary>
 		/// If true, the property is a bit field
 		/// </summary>
 		public bool IsBitfield { get; set; }
@@ -815,6 +848,37 @@ namespace EpicGames.UHT.Types
 			Setter = null;
 			Getter = null;
 			IsBitfield = false;
+			TypeTokens = parentPropertySettings.TypeTokens;
+		}
+
+		/// <summary>
+		/// Copy property settings
+		/// </summary>
+		/// <param name="propertySettings">Setting to copy</param>
+		public void Copy(UhtPropertySettings propertySettings)
+		{
+			ParentSettings = propertySettings.ParentSettings;
+			SourceName = propertySettings.SourceName;
+			EngineName = propertySettings.EngineName;
+			VerseName = propertySettings.VerseName;
+			MetaData = propertySettings.MetaData;
+			Outer = propertySettings.Outer;
+			LineNumber = propertySettings.LineNumber;
+			PropertyCategory = propertySettings.PropertyCategory;
+			PropertyFlags = propertySettings.PropertyFlags;
+			DisallowPropertyFlags = propertySettings.DisallowPropertyFlags;
+			PropertyExportFlags = propertySettings.PropertyExportFlags;
+			DefineScope = propertySettings.DefineScope;
+			RepNotifyName = propertySettings.RepNotifyName;
+			Allocator = propertySettings.Allocator;
+			Options = propertySettings.Options;
+			PointerType = propertySettings.PointerType;
+			ArrayDimensions = propertySettings.ArrayDimensions;
+			DefaultValueTokens = propertySettings.DefaultValueTokens;
+			Setter = propertySettings.Setter;
+			Getter = propertySettings.Getter;
+			IsBitfield = propertySettings.IsBitfield;
+			TypeTokens = propertySettings.TypeTokens;
 		}
 
 		/// <summary>
@@ -849,6 +913,7 @@ namespace EpicGames.UHT.Types
 			Setter = null;
 			Getter = null;
 			IsBitfield = false;
+			TypeTokens = new();
 		}
 
 		/// <summary>
@@ -887,6 +952,7 @@ namespace EpicGames.UHT.Types
 			Setter = property.Setter;
 			Getter = property.Getter;
 			IsBitfield = property.IsBitfield;
+			TypeTokens = property.TypeTokens;
 		}
 	}
 
@@ -895,6 +961,7 @@ namespace EpicGames.UHT.Types
 	/// </summary>
 	[UhtEngineClass(Name = "Field", IsProperty = true)] // This is here just so it is defined
 	[UhtEngineClass(Name = "Property", IsProperty = true)]
+	[DebuggerDisplay("Name = {SourceName}, Type = {TypeTokens}")]
 	public abstract class UhtProperty : UhtType
 	{
 		#region Constants
@@ -1029,6 +1096,12 @@ namespace EpicGames.UHT.Types
 		public UhtPropertyAllocator Allocator { get; set; } = UhtPropertyAllocator.Default;
 
 		/// <summary>
+		/// Collection of tokens that declare the type of the property.
+		/// </summary>
+		[JsonIgnore]
+		public UhtTypeTokensRef TypeTokens { get; init; }
+
+		/// <summary>
 		/// Replication notify name
 		/// </summary>
 		public string? RepNotifyName { get; set; } = null;
@@ -1138,7 +1211,7 @@ namespace EpicGames.UHT.Types
 // AS FIX(LV): Angelscript-specific property flags
 			AngelscriptPropertyFlags = EAngelscriptPropertyFlags.None;
 // END AS FIX
-			PropertyCaps = UhtPropertyCaps.CanBeContainerValue | UhtPropertyCaps.CanBeContainerKey | UhtPropertyCaps.CanHaveConfig;
+			PropertyCaps = UhtPropertyCaps.CanBeContainerValue | UhtPropertyCaps.CanBeContainerKey | UhtPropertyCaps.CanBeOptionalValue | UhtPropertyCaps.CanHaveConfig;
 		}
 
 		/// <summary>
@@ -1170,7 +1243,8 @@ namespace EpicGames.UHT.Types
 			Getter = propertySettings.Getter;
 			Setter = propertySettings.Setter;
 			IsBitfield = propertySettings.IsBitfield;
-			PropertyCaps = UhtPropertyCaps.CanBeContainerValue | UhtPropertyCaps.CanBeContainerKey | UhtPropertyCaps.CanHaveConfig;
+			PropertyCaps = UhtPropertyCaps.CanBeContainerValue | UhtPropertyCaps.CanBeContainerKey | UhtPropertyCaps.CanBeOptionalValue | UhtPropertyCaps.CanHaveConfig;
+			TypeTokens = propertySettings.TypeTokens;
 		}
 
 		#region Text and code generation support
@@ -1845,6 +1919,21 @@ namespace EpicGames.UHT.Types
 				this.LogError($"'{String.Join(", ", transients.ToStringList(false))}' specifier(s) are only allowed on class member variables");
 			}
 
+			if (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.TVal) && PropertyCategory != UhtPropertyCategory.Member)
+			{
+				this.LogError($"'TVal' is only valid on member variables");
+			}
+
+			if (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.TPtr) && PropertyCategory != UhtPropertyCategory.Member)
+			{
+				this.LogError($"'TPtr' is only valid on member variables");
+			}
+
+			if (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.TVerseTask) && (PropertyCategory != UhtPropertyCategory.Return || !outerStruct.IsVerseField))
+			{
+				this.LogError($"'TVerseTask' is only valid on the return value for Verse functions");
+			}
+
 			if (!options.HasAnyFlags(UhtValidationOptions.IsKeyOrValue))
 			{
 				switch (PropertyCategory)
@@ -1974,12 +2063,12 @@ namespace EpicGames.UHT.Types
 				{
 					if (classObj.ClassType != UhtClassType.Class)
 					{
-						this.LogError("FieldNofity are not valid on UInterface.");
+						this.LogError("FieldNotify are not valid on UInterface.");
 					}
 				}
 				else
 				{
-					this.LogError("FieldNofity property are only valid as UClass member variable.");
+					this.LogError("FieldNotify property are only valid as UClass member variable.");
 				}
 			}
 		}
@@ -2254,10 +2343,11 @@ namespace EpicGames.UHT.Types
 		/// </summary>
 		/// <param name="builder">Destination builder</param>
 		/// <param name="property">Property in question</param>
+		/// <param name="isTemplateArgument">If true, this is a template argument instead of the top level property</param>
 		/// <returns>Destination builder</returns>
-		public static StringBuilder AppendFunctionThunkParameterArrayType(this StringBuilder builder, UhtProperty property)
+		public static StringBuilder AppendFunctionThunkParameterArrayType(this StringBuilder builder, UhtProperty property, bool isTemplateArgument = false)
 		{
-			return property.AppendText(builder, UhtPropertyTextType.FunctionThunkParameterArrayType);
+			return property.AppendText(builder, UhtPropertyTextType.FunctionThunkParameterArrayType, isTemplateArgument);
 		}
 
 		/// <summary>
@@ -2468,6 +2558,17 @@ namespace EpicGames.UHT.Types
 		public static StringBuilder AppendPropertySetterWrapperName(this StringBuilder builder, UhtProperty property)
 		{
 			return builder.Append("Set").Append(property.SourceName).Append("_WrapperImpl");
+		}
+
+		/// <summary>
+		/// Append the mangled type for function name mangling
+		/// </summary>
+		/// <param name="builder">Destination builder</param>
+		/// <param name="property">Property in question</param>
+		/// <returns>Destination builder</returns>
+		public static StringBuilder AppendPropertyVerseMangledType(this StringBuilder builder, UhtProperty property)
+		{
+			return property.AppendText(builder, UhtPropertyTextType.VerseMangledType, false);
 		}
 	}
 }

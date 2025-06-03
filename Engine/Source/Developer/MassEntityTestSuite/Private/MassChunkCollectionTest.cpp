@@ -1,8 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "MassArchetypeData.h"
 #include "MassEntityManager.h"
 #include "MassEntityTestTypes.h"
+#include "MassExecutionContext.h"
 #include "Algo/RandomShuffle.h"
+#include "MassExecutor.h"
+#include "MassProcessingContext.h"
+#include "Algo/Compare.h"
+#include "Algo/RemoveIf.h"
 
 #define LOCTEXT_NAMESPACE "MassTest"
 
@@ -11,10 +17,10 @@ UE_DISABLE_OPTIMIZATION_SHIP
 //----------------------------------------------------------------------//
 // tests 
 //----------------------------------------------------------------------//
-namespace FMassEntityCollectionTest
+namespace FMassArchetypeEntityCollectionTest
 {
 
-struct FEntityCollectionTestBase : FEntityTestBase
+struct FArchetypeEntityCollectionTestBase : FEntityTestBase
 {
 	TArray<FMassEntityHandle> Entities;
 
@@ -34,7 +40,7 @@ struct FEntityCollectionTestBase : FEntityTestBase
 	}
 };
 
-struct FEntityCollection_CreateBasic : FEntityCollectionTestBase
+struct FArchetypeEntityCollection_CreateBasic : FArchetypeEntityCollectionTestBase
 {
 	virtual bool InstantTest() override
 	{
@@ -74,9 +80,9 @@ struct FEntityCollection_CreateBasic : FEntityCollectionTestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_CreateBasic, "System.Mass.EntityCollection.Create.Basic");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_CreateBasic, "System.Mass.ArchetypeEntityCollection.Create.Basic");
 
-struct FEntityCollection_CreateOrderInvariant : FEntityCollectionTestBase
+struct FArchetypeEntityCollection_CreateOrderInvariant : FArchetypeEntityCollectionTestBase
 {
 	virtual bool InstantTest() override
 	{
@@ -99,9 +105,9 @@ struct FEntityCollection_CreateOrderInvariant : FEntityCollectionTestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_CreateOrderInvariant, "System.Mass.EntityCollection.Create.OrderInvariant");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_CreateOrderInvariant, "System.Mass.ArchetypeEntityCollection.Create.OrderInvariant");
 
-struct FEntityCollection_CreateCrossChunk : FEntityTestBase
+struct FArchetypeEntityCollection_CreateCrossChunk : FEntityTestBase
 {
 	virtual bool InstantTest() override
 	{
@@ -130,9 +136,9 @@ struct FEntityCollection_CreateCrossChunk : FEntityTestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_CreateCrossChunk, "System.Mass.EntityCollection.Create.CrossChunk");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_CreateCrossChunk, "System.Mass.ArchetypeEntityCollection.Create.CrossChunk");
 
-struct FEntityCollection_CreateWithDuplicatesTrivial : FEntityCollectionTestBase
+struct FArchetypeEntityCollection_CreateWithDuplicatesTrivial : FArchetypeEntityCollectionTestBase
 {
 	virtual bool InstantTest() override
 	{
@@ -148,9 +154,9 @@ struct FEntityCollection_CreateWithDuplicatesTrivial : FEntityCollectionTestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_CreateWithDuplicatesTrivial, "System.Mass.EntityCollection.Create.TrivialDuplicates");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_CreateWithDuplicatesTrivial, "System.Mass.ArchetypeEntityCollection.Create.TrivialDuplicates");
 
-struct FEntityCollection_CreateWithDuplicates : FEntityCollectionTestBase
+struct FArchetypeEntityCollection_CreateWithDuplicates : FArchetypeEntityCollectionTestBase
 {
 	virtual bool InstantTest() override
 	{
@@ -170,9 +176,9 @@ struct FEntityCollection_CreateWithDuplicates : FEntityCollectionTestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_CreateWithDuplicates, "System.Mass.EntityCollection.Create.Duplicates");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_CreateWithDuplicates, "System.Mass.ArchetypeEntityCollection.Create.Duplicates");
 
-struct FEntityCollection_CreateWithInvalidDuplicates : FEntityCollectionTestBase
+struct FArchetypeEntityCollection_CreateWithInvalidDuplicates : FArchetypeEntityCollectionTestBase
 {
 	virtual bool InstantTest() override
 	{
@@ -214,9 +220,9 @@ struct FEntityCollection_CreateWithInvalidDuplicates : FEntityCollectionTestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_CreateWithInvalidDuplicates, "System.Mass.EntityCollection.Create.InvalidDuplicates");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_CreateWithInvalidDuplicates, "System.Mass.ArchetypeEntityCollection.Create.InvalidDuplicates");
 
-struct FEntityCollection_CreateWithInvalidDuplicatesWithPayload : FEntityCollectionTestBase
+struct FArchetypeEntityCollection_CreateWithInvalidDuplicatesWithPayload : FArchetypeEntityCollectionTestBase
 {
 	virtual bool InstantTest() override
 	{
@@ -252,10 +258,10 @@ struct FEntityCollection_CreateWithInvalidDuplicatesWithPayload : FEntityCollect
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_CreateWithInvalidDuplicatesWithPayload, "System.Mass.EntityCollection.Create.InvalidDuplicatesWithPayloadWithPayload");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_CreateWithInvalidDuplicatesWithPayload, "System.Mass.ArchetypeEntityCollection.Create.InvalidDuplicatesWithPayloadWithPayload");
 
 #if WITH_MASSENTITY_DEBUG
-struct FEntityCollection_WithPayloadBase : FEntityCollectionTestBase
+struct FArchetypeEntityCollection_WithPayloadBase : FArchetypeEntityCollectionTestBase
 {
 	virtual bool SetUp() override
 	{
@@ -268,7 +274,7 @@ struct FEntityCollection_WithPayloadBase : FEntityCollectionTestBase
 	}
 };
 
-struct FEntityCollection_TrivialDuplicatesWithPayload : FEntityCollection_WithPayloadBase
+struct FArchetypeEntityCollection_TrivialDuplicatesWithPayload : FArchetypeEntityCollection_WithPayloadBase
 {
 	virtual bool InstantTest() override
 	{
@@ -296,10 +302,10 @@ struct FEntityCollection_TrivialDuplicatesWithPayload : FEntityCollection_WithPa
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_TrivialDuplicatesWithPayload, "System.Mass.EntityCollection.Create.TrivialDuplicatesWithPayload");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_TrivialDuplicatesWithPayload, "System.Mass.ArchetypeEntityCollection.Create.TrivialDuplicatesWithPayload");
 
 // @todo also add another archetype
-struct FEntityCollection_MultiDuplicatesWithPayload : FEntityCollection_WithPayloadBase
+struct FArchetypeEntityCollection_MultiDuplicatesWithPayload : FArchetypeEntityCollection_WithPayloadBase
 {
 	virtual bool InstantTest() override
 	{
@@ -339,9 +345,9 @@ struct FEntityCollection_MultiDuplicatesWithPayload : FEntityCollection_WithPayl
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_MultiDuplicatesWithPayload, "System.Mass.EntityCollection.Create.MultiDuplicatesWithPayload");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_MultiDuplicatesWithPayload, "System.Mass.ArchetypeEntityCollection.Create.MultiDuplicatesWithPayload");
 
-struct FEntityCollection_WithPayload : FEntityCollection_WithPayloadBase
+struct FArchetypeEntityCollection_WithPayload : FArchetypeEntityCollection_WithPayloadBase
 {
 	virtual bool InstantTest() override
 	{
@@ -383,7 +389,166 @@ struct FEntityCollection_WithPayload : FEntityCollection_WithPayloadBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_WithPayload, "System.Mass.EntityCollection.Create.WithPayload");
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_WithPayload, "System.Mass.ArchetypeEntityCollection.Create.WithPayload");
+
+struct FArchetypeEntityCollection_ZeroLength_Destroy : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		const FMassArchetypeHandle SourceArchetype = FloatsArchetype;
+		const int32 EntitiesPerChunk = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntitiesPerChunk();
+		const int32 NumChunks = 3;
+		const int32 EntityCount = NumChunks * EntitiesPerChunk;
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(SourceArchetype, {}, EntityCount, Entities);
+
+		AITEST_EQUAL("Entity creation generated expected number of entities", EntityCount, FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntities());
+
+		FMassEntityQuery Query(EntityManager);
+		Query.CacheArchetypes();
+		FMassArchetypeEntityCollection Collection(SourceArchetype);
+		AITEST_EQUAL("Created collection has expected number of ranges (matching number of chunks created"
+			, Collection.GetRanges().Num(), NumChunks);
+		
+		EntityManager->BatchDestroyEntityChunks(Collection);
+		AITEST_EQUAL("Entity destruction destroyed all entities", FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntities(), 0);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_ZeroLength_Destroy, "System.Mass.Entity.ZeroLengthRanges.Destroy");
+
+struct FArchetypeEntityCollection_ZeroLength_Execute : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		const FMassArchetypeHandle SourceArchetype = FloatsArchetype;
+		const int32 EntitiesPerChunk = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntitiesPerChunk();
+		const int32 NumChunks = 3;
+		const int32 EntityCount = NumChunks * EntitiesPerChunk;
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(SourceArchetype, {}, EntityCount, Entities);
+		FMassArchetypeEntityCollection Collection(SourceArchetype);
+
+		AITEST_EQUAL("Entity creation generated expected number of entities", EntityCount, FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntities());
+
+		int32 ProcessedEntitiesCount = 0;
+		UMassTestProcessorBase* Processor = NewTestProcessor<UMassTestProcessorBase>(EntityManager);
+		Processor->ForEachEntityChunkExecutionFunction = [&ProcessedEntitiesCount](FMassExecutionContext& Context)
+		{
+			ProcessedEntitiesCount += Context.GetNumEntities();
+		};
+		Processor->EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
+
+		FMassProcessingContext ProcessingContext(EntityManager, /*DeltaSeconds=*/0.f);
+		UE::Mass::Executor::RunProcessorsView(MakeArrayView((UMassProcessor**)&Processor, 1), ProcessingContext, MakeConstArrayView(&Collection, 1));
+
+		AITEST_EQUAL("Number of entities processed matches expectations"
+			, ProcessedEntitiesCount, EntityCount);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_ZeroLength_Execute, "System.Mass.Entity.ZeroLengthRanges.Execute");
+
+struct FArchetypeEntityCollection_ZeroLength_BatchMove : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		const FMassArchetypeHandle SourceArchetype = FloatsArchetype;
+		const int32 EntitiesPerChunk = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntitiesPerChunk();
+		const int32 NumChunks = 3;
+		const int32 EntityCount = NumChunks * EntitiesPerChunk;
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(SourceArchetype, {}, EntityCount, Entities);
+		FMassArchetypeEntityCollection Collection(SourceArchetype);
+
+		const UScriptStruct* AddedTag = FTestTag_A::StaticStruct();
+
+		AITEST_EQUAL("Entity creation generated expected number of entities", EntityCount, FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntities());
+		check(EntityCount == Entities.Num());
+
+		EntityManager->BatchChangeTagsForEntities(MakeArrayView(&Collection, 1), FMassTagBitSet(*AddedTag), {});
+
+		const FMassArchetypeHandle NewArchetype = EntityManager->GetArchetypeForEntity(Entities[0]);
+		AITEST_NOT_EQUAL("Entities have changed their host archetype", NewArchetype, SourceArchetype);
+
+		const FMassArchetypeHandle ExpectedArchetype = EntityManager->CreateArchetype(SourceArchetype, MakeArrayView(&AddedTag, 1));
+		AITEST_EQUAL("The new archetype matches expectations", NewArchetype, ExpectedArchetype);
+		AITEST_EQUAL("All the entities have been moved to the expected archetype", EntityManager->DebugGetArchetypeEntitiesCount(NewArchetype), EntityCount);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_ZeroLength_BatchMove, "System.Mass.Entity.ZeroLengthRanges.BatchMove");
+
+struct FArchetypeEntityCollection_ZeroLength_BatchSetFragmentValues : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		const FMassArchetypeHandle SourceArchetype = FloatsArchetype;
+		const int32 EntitiesPerChunk = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntitiesPerChunk();
+		const int32 NumChunks = 3;
+		const int32 EntityCount = NumChunks * EntitiesPerChunk;
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(SourceArchetype, {}, EntityCount, Entities);
+
+		AITEST_EQUAL("Entity creation generated expected number of entities", EntityCount, FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntities());
+		check(EntityCount == Entities.Num());
+
+		FMassArchetypeEntityCollectionWithPayload EntityCollectionWithEmptyPayload{FMassArchetypeEntityCollection(SourceArchetype)};
+
+		const FMassFragmentBitSet AddedFragmentsBitSet(*FTestFragment_Int::StaticStruct());
+		EntityManager->BatchAddFragmentInstancesForEntities(MakeArrayView(&EntityCollectionWithEmptyPayload, 1), AddedFragmentsBitSet);
+
+		const FMassArchetypeHandle NewArchetype = EntityManager->GetArchetypeForEntity(Entities[0]);
+		AITEST_NOT_EQUAL("Entities have changed their host archetype", NewArchetype, SourceArchetype);
+
+		const FMassArchetypeHandle ExpectedArchetype = FloatsIntsArchetype;
+		AITEST_EQUAL("The new archetype matches expectations", NewArchetype, ExpectedArchetype);
+		AITEST_EQUAL("All the entities have been moved to the expected archetype", EntityManager->DebugGetArchetypeEntitiesCount(NewArchetype), EntityCount);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_ZeroLength_BatchSetFragmentValues, "System.Mass.Entity.ZeroLengthRanges.BatchSetFragmentValues");
+
+struct FArchetypeEntityCollection_ExportHandles_Created : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		const FMassArchetypeHandle SourceArchetype = FloatsArchetype;
+		const int32 EntitiesPerChunk = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(SourceArchetype).GetNumEntitiesPerChunk();
+		const int32 NumChunks = 3;
+		const int32 EntityCount = NumChunks * EntitiesPerChunk;
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(SourceArchetype, {}, EntityCount, Entities);
+
+		// deterministically removing half of the entities
+		FRandomStream RandomStream(0);
+		const int32 RemainingCount = Algo::StableRemoveIf(Entities, [&RandomStream](const FMassEntityHandle& Element)
+		{
+			return RandomStream.FRand() < 0.5f;
+		});
+		Entities.SetNum(RemainingCount);
+
+		FMassArchetypeEntityCollection Collection(SourceArchetype, Entities, FMassArchetypeEntityCollection::EDuplicatesHandling::NoDuplicates);
+
+		TArray<FMassEntityHandle> ExportedHandles;
+		Collection.ExportEntityHandles(ExportedHandles);
+
+		AITEST_TRUE("Exported handles are the same as the input data", Algo::Compare(ExportedHandles, Entities));
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FArchetypeEntityCollection_ExportHandles_Created, "System.Mass.ArchetypeEntityCollection.ExportHandles.CreatedEntities");
+
 #endif // WITH_MASSENTITY_DEBUG
 //
 }

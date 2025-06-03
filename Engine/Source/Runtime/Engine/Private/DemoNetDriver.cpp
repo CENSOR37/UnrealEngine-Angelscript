@@ -32,6 +32,8 @@
 #include "Engine/ChildConnection.h"
 #include "Net/ReplayPlaylistTracker.h"
 #include "Net/NetworkGranularMemoryLogging.h"
+#include "HAL/LowLevelMemStats.h"
+#include "ProfilingDebugging/AssetMetadataTrace.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DemoNetDriver)
 
@@ -305,8 +307,8 @@ struct FDemoBudgetLogHelper
 		}
 	}
 
-	template<size_t N, typename... T>
-	void MarkFrameOverBudget(EBudgetCategory Category, TCHAR const (&Format)[N], T... Args)
+	template<typename... T>
+	void MarkFrameOverBudget(EBudgetCategory Category, ::UE::Core::TCheckedFormatString<FString::FmtCharType, T...> Format, T... Args)
 	{
 		if (!UE_LOG_ACTIVE(LogDemo, Log))
 		{
@@ -967,15 +969,15 @@ bool UDemoNetDriver::InitConnect(FNetworkNotify* InNotify, const FURL& ConnectUR
 		return false;
 	}
 
-	GuidCache->SetNetworkChecksumMode(FNetGUIDCache::ENetworkChecksumMode::SaveButIgnore);
+	GetNetGuidCache()->SetNetworkChecksumMode(FNetGUIDCache::ENetworkChecksumMode::SaveButIgnore);
 
 	if (CVarForceDisableAsyncPackageMapLoading.GetValueOnGameThread() > 0)
 	{
-		GuidCache->SetAsyncLoadMode(FNetGUIDCache::EAsyncLoadMode::ForceDisable);
+		GetNetGuidCache()->SetAsyncLoadMode(FNetGUIDCache::EAsyncLoadMode::ForceDisable);
 	}
 	else
 	{
-		GuidCache->SetAsyncLoadMode(FNetGUIDCache::EAsyncLoadMode::UseCVar);
+		GetNetGuidCache()->SetAsyncLoadMode(FNetGUIDCache::EAsyncLoadMode::UseCVar);
 	}
 
 	// Playback, local machine is a client, and the demo stream acts "as if" it's the server.
@@ -1987,7 +1989,7 @@ void UDemoNetDriver::TickDemoRecordFrame(float DeltaSeconds)
 				{
 					AActor* Actor = ActorInfo->Actor;
 
-					if (!IsValid(Actor))
+					if (!ActorInfo->WeakActor.IsValid())
 					{
 						ActorsToRemove.Add(Actor);
 						continue;
@@ -2047,7 +2049,7 @@ void UDemoNetDriver::TickDemoRecordFrame(float DeltaSeconds)
 					UActorChannel* Channel = nullptr;
 					if (bDoFindActorChannelEarly)
 					{
-						Channel = ClientConnection->FindActorChannelRef(Actor);
+						Channel = ClientConnection->FindActorChannelRef(ActorInfo->WeakActor);
 
 						// Check dormancy
 						if (bDoCheckDormancyEarly && Channel && ShouldActorGoDormantForDemo(Actor, Channel))
@@ -2263,65 +2265,69 @@ bool UDemoNetDriver::ReplicatePrioritizedActor(const FActorPriority& ActorPriori
 	}
 	else if (bActorInfo)
 	{
-		++Params.NumActorsReplicated;
-
-		AActor* Actor = ActorInfo->Actor;
-		
-		if (bDoCheckDormancy)
+		constexpr bool bGetObjectEvenIfPendingKill = true;
+		if (ensureMsgf(ActorInfo->WeakActor.IsValid(), TEXT("Trying to record an invalid actor `%s`. Skipping."), ToCStr(GetNameSafe(ActorInfo->WeakActor.Get(bGetObjectEvenIfPendingKill)))))
 		{
-			UActorChannel* Channel = (bDoFindActorChannel ? Params.Connection->FindActorChannelRef(Actor) : ActorPriority.Channel);
-			if (Channel && ShouldActorGoDormantForDemo(Actor, Channel))
+			++Params.NumActorsReplicated;
+
+			AActor* Actor = ActorInfo->Actor;
+
+			if (bDoCheckDormancy)
 			{
-				// Either shouldn't go dormant, or is already dormant
-				Channel->StartBecomingDormant();
+				UActorChannel* Channel = (bDoFindActorChannel ? Params.Connection->FindActorChannelRef(ActorInfo->WeakActor) : ActorPriority.Channel);
+				if (Channel && ShouldActorGoDormantForDemo(Actor, Channel))
+				{
+					// Either shouldn't go dormant, or is already dormant
+					Channel->StartBecomingDormant();
+				}
 			}
-		}
 
-		// Use NetUpdateFrequency for this actor, but clamp it to RECORD_HZ.
-		const float ClampedNetUpdateFrequency = FMath::Clamp(Actor->GetNetUpdateFrequency(), Params.MinRecordHz, Params.MaxRecordHz);
-		const double NetUpdateDelay = 1.0 / ClampedNetUpdateFrequency;
+			// Use NetUpdateFrequency for this actor, but clamp it to RECORD_HZ.
+			const float ClampedNetUpdateFrequency = FMath::Clamp(Actor->GetNetUpdateFrequency(), Params.MinRecordHz, Params.MaxRecordHz);
+			const double NetUpdateDelay = 1.0 / ClampedNetUpdateFrequency;
 
-		// Set defaults if this actor is replicating for first time
-		if (ActorInfo->LastNetReplicateTime == 0)
-		{
-			ActorInfo->LastNetReplicateTime = GetDemoCurrentTime();
-			ActorInfo->OptimalNetUpdateDelta = NetUpdateDelay;
-		}
+			// Set defaults if this actor is replicating for first time
+			if (ActorInfo->LastNetReplicateTime == 0)
+			{
+				ActorInfo->LastNetReplicateTime = GetDemoCurrentTime();
+				ActorInfo->OptimalNetUpdateDelta = NetUpdateDelay;
+			}
 
-		const float LastReplicateDelta = static_cast<float>(GetDemoCurrentTime() - ActorInfo->LastNetReplicateTime);
+			const float LastReplicateDelta = static_cast<float>(GetDemoCurrentTime() - ActorInfo->LastNetReplicateTime);
 
-		// Calculate min delta (max rate actor will update), and max delta (slowest rate actor will update)
-		const float MinOptimalDelta = NetUpdateDelay;										// Don't go faster than NetUpdateFrequency
-		const float MinNetUpdateFrequency = (Actor->GetMinNetUpdateFrequency() == 0.0f) ? 2.0f : Actor->GetMinNetUpdateFrequency();
-		const float MaxOptimalDelta = FMath::Max(1.0f / MinNetUpdateFrequency, MinOptimalDelta);	// Don't go slower than MinNetUpdateFrequency (or NetUpdateFrequency if it's slower)
+			// Calculate min delta (max rate actor will update), and max delta (slowest rate actor will update)
+			const float MinOptimalDelta = NetUpdateDelay;										// Don't go faster than NetUpdateFrequency
+			const float MinNetUpdateFrequency = (Actor->GetMinNetUpdateFrequency() == 0.0f) ? 2.0f : Actor->GetMinNetUpdateFrequency();
+			const float MaxOptimalDelta = FMath::Max(1.0f / MinNetUpdateFrequency, MinOptimalDelta);	// Don't go slower than MinNetUpdateFrequency (or NetUpdateFrequency if it's slower)
 
-		const float ScaleDownStartTime = 2.0f;
-		const float ScaleDownTimeRange = 5.0f;
+			const float ScaleDownStartTime = 2.0f;
+			const float ScaleDownTimeRange = 5.0f;
 
-		if (LastReplicateDelta > ScaleDownStartTime)
-		{
-			// Interpolate between MinOptimalDelta/MaxOptimalDelta based on how long it's been since this actor actually sent anything
-			const float Alpha = FMath::Clamp((LastReplicateDelta - ScaleDownStartTime) / ScaleDownTimeRange, 0.0f, 1.0f);
-			ActorInfo->OptimalNetUpdateDelta = FMath::Lerp(MinOptimalDelta, MaxOptimalDelta, Alpha);
-		}
+			if (LastReplicateDelta > ScaleDownStartTime)
+			{
+				// Interpolate between MinOptimalDelta/MaxOptimalDelta based on how long it's been since this actor actually sent anything
+				const float Alpha = FMath::Clamp((LastReplicateDelta - ScaleDownStartTime) / ScaleDownTimeRange, 0.0f, 1.0f);
+				ActorInfo->OptimalNetUpdateDelta = FMath::Lerp(MinOptimalDelta, MaxOptimalDelta, Alpha);
+			}
 
-		const double NextUpdateDelta = Params.bUseAdapativeNetFrequency ? ActorInfo->OptimalNetUpdateDelta : NetUpdateDelay;
+			const double NextUpdateDelta = Params.bUseAdapativeNetFrequency ? ActorInfo->OptimalNetUpdateDelta : NetUpdateDelay;
 
-		// Account for being fractionally into the next frame
-		// But don't be more than a fraction of a frame behind either (we don't want to do catch-up frames when there is a long delay)
-		const double ExtraTime = GetDemoCurrentTime() - ActorInfo->NextUpdateTime;
-		const double ClampedExtraTime = FMath::Clamp(ExtraTime, 0.0, NetUpdateDelay);
+			// Account for being fractionally into the next frame
+			// But don't be more than a fraction of a frame behind either (we don't want to do catch-up frames when there is a long delay)
+			const double ExtraTime = GetDemoCurrentTime() - ActorInfo->NextUpdateTime;
+			const double ClampedExtraTime = FMath::Clamp(ExtraTime, 0.0, NetUpdateDelay);
 
-		// Try to spread the updates across multiple frames to smooth out spikes.
-		ActorInfo->NextUpdateTime = (GetDemoCurrentTime() + NextUpdateDelta - ClampedExtraTime + ((UpdateDelayRandomStream.FRand() - 0.5) * Params.ServerTickTime));
+			// Try to spread the updates across multiple frames to smooth out spikes.
+			ActorInfo->NextUpdateTime = (GetDemoCurrentTime() + NextUpdateDelta - ClampedExtraTime + ((UpdateDelayRandomStream.FRand() - 0.5) * Params.ServerTickTime));
 
-		const bool bDidReplicateActor = DemoReplicateActor(Actor, Params.Connection, false);
+			const bool bDidReplicateActor = DemoReplicateActor(Actor, Params.Connection, false);
 
-		if (bDidReplicateActor)
-		{
-			// Choose an optimal time, we choose 70% of the actual rate to allow frequency to go up if needed
-			ActorInfo->OptimalNetUpdateDelta = FMath::Clamp(LastReplicateDelta * 0.7f, MinOptimalDelta, MaxOptimalDelta);
-			ActorInfo->LastNetReplicateTime = GetDemoCurrentTime();
+			if (bDidReplicateActor)
+			{
+				// Choose an optimal time, we choose 70% of the actual rate to allow frequency to go up if needed
+				ActorInfo->OptimalNetUpdateDelta = FMath::Clamp(LastReplicateDelta * 0.7f, MinOptimalDelta, MaxOptimalDelta);
+				ActorInfo->LastNetReplicateTime = GetDemoCurrentTime();
+			}
 		}
 	}
 	else
@@ -2791,11 +2797,11 @@ void UDemoNetDriver::TickDemoPlayback(float DeltaSeconds)
 
 	if (CVarForceDisableAsyncPackageMapLoading.GetValueOnGameThread() > 0)
 	{
-		GuidCache->SetAsyncLoadMode(FNetGUIDCache::EAsyncLoadMode::ForceDisable);
+		GetNetGuidCache()->SetAsyncLoadMode(FNetGUIDCache::EAsyncLoadMode::ForceDisable);
 	}
 	else
 	{
-		GuidCache->SetAsyncLoadMode(FNetGUIDCache::EAsyncLoadMode::UseCVar);
+		GetNetGuidCache()->SetAsyncLoadMode(FNetGUIDCache::EAsyncLoadMode::UseCVar);
 	}
 
 	if (CVarGotoTimeInSeconds.GetValueOnGameThread() >= 0.0f)
@@ -3297,7 +3303,7 @@ void UDemoNetDriver::ReplayStreamingReady(const FStartStreamingResult& Result)
 
 FReplayExternalDataArray* UDemoNetDriver::GetExternalDataArrayForObject(UObject* Object)
 {
-	FNetworkGUID NetworkGUID = GuidCache->NetGUIDLookup.FindRef(Object);
+	FNetworkGUID NetworkGUID = GetNetGuidCache()->NetGUIDLookup.FindRef(Object);
 
 	if (!NetworkGUID.IsValid())
 	{
@@ -3487,7 +3493,13 @@ void UDemoNetDriver::RespawnNecessaryNetStartupActors(TArray<AActor*>& SpawnedAc
 			Actor->MarkComponentsRenderStateDirty();
 
 			// BeginPlay
-			Actor->PostNetInit();
+			{
+				LLM_SCOPE_BYNAME(TEXT("UObject/NetworkPostInit"));
+				LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Actor->GetPackage(), ELLMTagSet::Assets);
+				LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Actor->GetClass(), ELLMTagSet::AssetClasses);
+				UE_TRACE_METADATA_SCOPE_ASSET(Actor, Actor->GetClass());
+				Actor->PostNetInit();
+			}
 
 			// Call actor rep notifies
 			if (RepLayout.IsValid() && ReceivingRepState)
@@ -4036,7 +4048,7 @@ bool UDemoNetDriver::LoadCheckpoint(const FGotoResult& GotoResult)
 		}
 
 		// Clean package map to prepare to restore it to the checkpoint state
-		GuidCache->ResetCacheForDemo();
+		GetNetGuidCache()->ResetCacheForDemo();
 
 		// Since we only count the number of sub-spectators, add one more slot for main spectator
 		// Very small optimization. We do want to clear this so that we don't end up doing during ProcessSeamlessTravel
@@ -4080,7 +4092,7 @@ bool UDemoNetDriver::LoadCheckpoint(const FGotoResult& GotoResult)
 
 	if (SpectatorController && SpectatorController->GetViewTarget())
 	{
-		ViewTargetGUID = GuidCache->NetGUIDLookup.FindRef(SpectatorController->GetViewTarget());
+		ViewTargetGUID = GetNetGuidCache()->NetGUIDLookup.FindRef(SpectatorController->GetViewTarget());
 
 		if (ViewTargetGUID.IsValid())
 		{
@@ -4153,7 +4165,7 @@ bool UDemoNetDriver::LoadCheckpoint(const FGotoResult& GotoResult)
 			// If an non-startup actor that we don't destroy has an entry in the GuidCache, preserve that entry so
 			// that the object will be re-used after loading the checkpoint. Otherwise, a new copy
 			// of the object will be created each time a checkpoint is loaded, causing a leak.
-			const FNetworkGUID FoundGUID = GuidCache->NetGUIDLookup.FindRef(CurrentActor);
+			const FNetworkGUID FoundGUID = GetNetGuidCache()->NetGUIDLookup.FindRef(CurrentActor);
 				
 			if (FoundGUID.IsValid())
 			{
@@ -4262,7 +4274,7 @@ bool UDemoNetDriver::LoadCheckpoint(const FGotoResult& GotoResult)
 	// Catch a rare case where the spectator controller is null, but a valid GUID is
 	// found on the GuidCache. The weak pointers in the NetGUIDLookup map are probably
 	// going null, and we want catch these cases and investigate further.
-	if (!ensure(GuidCache->NetGUIDLookup.FindRef(SpectatorController).IsValid() == (SpectatorController != nullptr)))
+	if (!ensure(GetNetGuidCache()->NetGUIDLookup.FindRef(SpectatorController).IsValid() == (SpectatorController != nullptr)))
 	{
 		UE_LOG(LogDemo, Log, TEXT("LoadCheckpoint: SpectatorController is null and a valid GUID for null was found in the GuidCache. SpectatorController = %s"),
 			*GetFullNameSafe(SpectatorController));
@@ -4270,19 +4282,19 @@ bool UDemoNetDriver::LoadCheckpoint(const FGotoResult& GotoResult)
 
 	// Clean package map to prepare to restore it to the checkpoint state
 	FlushAsyncLoading();
-	GuidCache->ResetCacheForDemo();
+	GetNetGuidCache()->ResetCacheForDemo();
 
 	// Restore preserved packagemap entries
 	for (const FPreservedNetworkGUIDEntry& PreservedEntry : NetGUIDsToPreserve)
 	{
 		check(PreservedEntry.NetGUID.IsValid());
 		
-		FNetGuidCacheObject& CacheObject = GuidCache->ObjectLookup.FindOrAdd(PreservedEntry.NetGUID);
+		FNetGuidCacheObject& CacheObject = GetNetGuidCache()->ObjectLookup.FindOrAdd(PreservedEntry.NetGUID);
 
 		CacheObject.Object = MakeWeakObjectPtr(const_cast<AActor*>(PreservedEntry.Actor));
 		check(CacheObject.Object != nullptr);
 		CacheObject.bNoLoad = true;
-		GuidCache->NetGUIDLookup.Add(CacheObject.Object, PreservedEntry.NetGUID);
+		GetNetGuidCache()->NetGUIDLookup.Add(CacheObject.Object, PreservedEntry.NetGUID);
 	}
 
 	if (GotoCheckpointArchive->TotalSize() == 0 || GotoCheckpointArchive->TotalSize() == INDEX_NONE)
@@ -4429,7 +4441,7 @@ bool UDemoNetDriver::LoadCheckpoint(const FGotoResult& GotoResult)
 			CacheObject.bNoLoad = (Flags & (1 << 0)) ? true : false;
 			CacheObject.bIgnoreWhenMissing = (Flags & (1 << 1)) ? true : false;		
 
-			GuidCache->ObjectLookup.Add(Guid, CacheObject);
+			GetNetGuidCache()->ObjectLookup.Add(Guid, CacheObject);
 
 			if (GotoCheckpointArchive->IsError())
 			{
@@ -4573,7 +4585,7 @@ bool UDemoNetDriver::LoadCheckpoint(const FGotoResult& GotoResult)
 
 	if (SpectatorController && ViewTargetGUID.IsValid())
 	{
-		AActor* ViewTarget = Cast<AActor>(GuidCache->GetObjectFromNetGUID(ViewTargetGUID, false));
+		AActor* ViewTarget = Cast<AActor>(GetNetGuidCache()->GetObjectFromNetGUID(ViewTargetGUID, false));
 
 		if (ViewTarget)
 		{
@@ -4940,10 +4952,9 @@ void UDemoNetConnection::HandleClientPlayer(APlayerController* PC, UNetConnectio
 	DemoDriver->SetSpectatorController(PC);
 
 	// Find a player start, if one exists
-	for (TActorIterator<APlayerStart> PlayerStartIt(Driver->World); PlayerStartIt; ++PlayerStartIt)
+	if (TActorIterator<APlayerStart> PlayerStartIt(Driver->World); PlayerStartIt)
 	{
 		PC->SetInitialLocationAndRotation(PlayerStartIt->GetActorLocation(), PlayerStartIt->GetActorRotation());
-		break;
 	}
 }
 
@@ -5112,7 +5123,7 @@ void UDemoNetDriver::NotifyActorDestroyed(AActor* Actor, bool IsSeamlessTravel)
 
 	if (bActorRewindable && !IsSeamlessTravel && !bIsRecording)
 	{
-		if (bNetStartup || !TrackedRewindActorsByGUID.Contains(GuidCache->NetGUIDLookup.FindRef(Actor)))
+		if (bNetStartup || !TrackedRewindActorsByGUID.Contains(GetNetGuidCache()->NetGUIDLookup.FindRef(Actor)))
 		{
 			// This may happen during playback due to new versions of code playing captures with old versions.
 			// but this should never happen during recording (otherwise it's likely a game code bug). 
@@ -5183,15 +5194,15 @@ void UDemoNetDriver::CleanupOutstandingRewindActors()
 	{
 		for (const FNetworkGUID& NetGUID : TrackedRewindActorsByGUID)
 		{
-			if (FNetGuidCacheObject* CacheObject = GuidCache->ObjectLookup.Find(NetGUID))
+			if (FNetGuidCacheObject* CacheObject = GetNetGuidCache()->ObjectLookup.Find(NetGUID))
 			{
 				if (AActor* Actor = Cast<AActor>(CacheObject->Object))
 				{
 					// Destroy the actor before removing entries from the GuidCache so its entries are still valid in NotifyActorDestroyed.
 					World->DestroyActor(Actor, true);
 
-					ensureMsgf(GuidCache->NetGUIDLookup.Remove(CacheObject->Object) > 0, TEXT("CleanupOutstandingRewindActors: No entry found for %s in NetGUIDLookup"), *NetGUID.ToString());
-					GuidCache->ObjectLookup.Remove(NetGUID);
+					ensureMsgf(GetNetGuidCache()->NetGUIDLookup.Remove(CacheObject->Object) > 0, TEXT("CleanupOutstandingRewindActors: No entry found for %s in NetGUIDLookup"), *NetGUID.ToString());
+					GetNetGuidCache()->ObjectLookup.Remove(NetGUID);
 					CacheObject->bNoLoad = false;
 				}
 				else

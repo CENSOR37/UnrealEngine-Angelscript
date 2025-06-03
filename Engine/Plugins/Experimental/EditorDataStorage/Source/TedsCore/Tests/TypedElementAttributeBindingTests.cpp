@@ -12,7 +12,7 @@ namespace UE::Editor::DataStorage::Tests
 {
 	BEGIN_DEFINE_SPEC(TedsAttributeBindingTestsFixture, "Editor.DataStorage.AttributeBinding", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-	IEditorDataStorageProvider* TedsInterface = nullptr;
+	ICoreProvider* TedsInterface = nullptr;
 	const FName TestTableName = TEXT("TestTable_AttributeBinding");
 	TableHandle TestTableHandle = InvalidTableHandle;
 	RowHandle TestRowHandle = InvalidRowHandle;
@@ -51,7 +51,7 @@ namespace UE::Editor::DataStorage::Tests
 	{
 		BeforeEach([this]()
 		{
-			TedsInterface = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+			TedsInterface = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 			TestTrue("", TedsInterface != nullptr);
 			
 			TestTableHandle = RegisterTestTable();
@@ -210,6 +210,68 @@ namespace UE::Editor::DataStorage::Tests
 					TestEqual("Expecting int attribute value to match default value", TestIntAttribute.Get(), DefaultValue);
 					TestEqual("Expecting float attribute value to match default value", static_cast<int>(TestFloatAttribute.Get()), DefaultValue);
 
+				});
+			});
+
+			Describe("Bind Column", [this]()
+			{
+				It("Attribute can be bound to a TEDS column", [this]()
+				{
+					constexpr int InitialValue = 10;
+					constexpr int UpdatedValue = 20;
+					
+					FAttributeBinder Binder(TestRowHandle);
+					
+					// Add the test int column to the test row
+					TedsInterface->AddColumn(TestRowHandle, FTestColumnInt{.TestInt =  InitialValue});
+					FTestColumnInt* TestColumnInt = TedsInterface->GetColumn<FTestColumnInt>(TestRowHandle);
+
+					TestNotNull("Expecting valid column", TestColumnInt);
+
+					// Create an int attribute and bind it to the whole column
+					const TAttribute TestIntAttribute(Binder.BindColumn<FTestColumnInt>([](const FTestColumnInt& Column)
+					{
+						return Column.TestInt;
+					}));
+
+					// Update the value in the column
+					TestColumnInt->TestInt = UpdatedValue;
+					
+					TestEqual("Expecting int attribute value to match column value", TestIntAttribute.Get(), TestColumnInt->TestInt);
+				});
+			});
+			
+			Describe("Bind Column Data", [this]()
+			{
+				It("Attribute can be bound to a TEDS column data", [this]()
+				{
+					constexpr int InitialValue = 10;
+					constexpr int UpdatedValue = 20;
+					
+					FAttributeBinder Binder(TestRowHandle);
+					
+					// Add the test int column to the test row
+					TedsInterface->AddColumn(TestRowHandle, FTestColumnInt{.TestInt =  InitialValue});
+					FTestColumnInt* TestColumnInt = TedsInterface->GetColumn<FTestColumnInt>(TestRowHandle);
+
+					TestNotNull("Expecting valid column", TestColumnInt);
+
+					// Create an int attribute and bind it to a whole column 
+					const TAttribute TestIntAttribute(Binder.BindColumnData(FTestColumnInt::StaticStruct(),
+						[](const TWeakObjectPtr<const UScriptStruct>& ColumnType, const void* Data)
+					{
+						if (const FTestColumnInt* TestColumn = static_cast<const FTestColumnInt*>(Data))
+						{
+							return TestColumn->TestInt;
+						}
+
+						return 0;
+					}));
+
+					// Update the value in the column
+					TestColumnInt->TestInt = UpdatedValue;
+					
+					TestEqual("Expecting int attribute value to match column value", TestIntAttribute.Get(), TestColumnInt->TestInt);
 				});
 			});
 		});

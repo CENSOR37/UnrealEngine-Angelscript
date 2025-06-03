@@ -36,6 +36,7 @@
 #include "TrackRecorders/MovieSceneTrackRecorder.h"
 #include "TrackRecorders/MovieScenePropertyTrackRecorder.h"
 #include "TrackRecorders/MovieSceneAnimationTrackRecorder.h"
+#include "TrackRecorders/MovieSceneAnimationTrackRecorderSettings.h"
 #include "TrackRecorders/MovieScene3DTransformTrackRecorder.h"
 #include "TrackRecorders/MovieScenePropertyTrackRecorder.h"
 #include "TrackRecorders/MovieSceneTrackRecorderSettings.h"
@@ -47,7 +48,9 @@
 #if WITH_EDITOR
 #include "Tracks/MovieSceneSpawnTrack.h"
 #endif
+#include "NamingTokens/TakeRecorderNamingTokensContext.h"
 #include "SequencerUtilities.h"
+#include "TakeRecorderSourcesModule.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TakeRecorderActorSource)
 
@@ -371,6 +374,11 @@ void UTakeRecorderActorSource::StartRecording(const FTimecode& InSectionStartTim
 	// their starts to the most up to date time sample.
 	for (UMovieSceneTrackRecorder* Recorder : TrackRecorders)
 	{
+		if (!Recorder)
+		{
+			UE_LOG(LogTakesCore, Error, TEXT("Start Recording: Actor source %s has an invalid recorder."), *Target.GetAssetName());
+			continue;
+		}
 		// The Frame Number is the sequence time we should record into, but we want to get
 		// a Timecode stamp that reflects the real time it was recorded... This kind of conflicts
 		// with 
@@ -386,6 +394,14 @@ void UTakeRecorderActorSource::CreateSectionRecordersRecursive(UObject* ObjectTo
 	}
 
 	TraversedObjects.Add(ObjectToRecord);
+	
+	// We asked external modules whether this object can be recorded when we generated PropertyMap. They might have changed their mind,
+	// e.g. if CanRecord depends on some dynamic state of the object, which the user has toggled since the last call.
+	using namespace UE::TakeRecorderSources;
+	if (!FTakeRecorderSourcesModule::Get().CanRecord(FCanRecordArgs(ObjectToRecord)))
+	{
+		return;
+	}
 
 	FGuid Guid = CachedObjectBindingGuid;
 	if (ObjectToRecord->IsA<UActorComponent>())
@@ -612,7 +628,7 @@ void UTakeRecorderActorSource::TickRecording(const FQualifiedFrameTime& CurrentS
 			for (UMovieSceneTrackRecorder* TrackRecorder : TrackRecorders)
 			{
 				// If the track recorder existed before we added this component then it has already had StartRecording called on it.
-				if (PreviousTrackRecorders.Contains(TrackRecorder))
+				if (!TrackRecorder || PreviousTrackRecorders.Contains(TrackRecorder))
 				{
 					continue;
 				}
@@ -636,7 +652,10 @@ void UTakeRecorderActorSource::TickRecording(const FQualifiedFrameTime& CurrentS
 	// Now that we've initialized any new components we can tick all of our recordings to get the last frame's data.
 	for (UMovieSceneTrackRecorder* Recorder : TrackRecorders)
 	{
-		Recorder->RecordSample(CurrentSequenceTime);
+		if (Recorder)
+		{
+			Recorder->RecordSample(CurrentSequenceTime);
+		}
 	}
 
 	// Update our cached list
@@ -647,6 +666,11 @@ void UTakeRecorderActorSource::StopRecording(ULevelSequence* InSequence)
 {
 	for (UMovieSceneTrackRecorder* TrackRecorder : TrackRecorders)
 	{
+		if (!TrackRecorder)
+		{
+			UE_LOG(LogTakesCore, Error, TEXT("Stop Recording: Actor source %s has an invalid recorder."), *Target.GetAssetName());
+			continue;
+		}
 		TrackRecorder->StopRecording();
 	}
 	
@@ -719,6 +743,19 @@ void UTakeRecorderActorSource::ProcessRecordedTimes(ULevelSequence* InSequence)
 	TakeRecorderSourceHelpers::ProcessRecordedTimes(InSequence, TakeTrack, FrameRange, UTakeRecorderSources::RecordedTimes);
 }
 
+UMovieSceneAnimationTrackRecorderEditorSettings* UTakeRecorderActorSource::GetBestTrackRecorderEditorSettings() const
+{
+	// This is called when the instance settings most likely don't exist, but we should still check them.
+	// The animation track recorder editor settings are shared with normal actor (non-animation) usage for asset and track name.
+	if (UMovieSceneAnimationTrackRecorderEditorSettings* InstanceSettings
+		= Cast<UMovieSceneAnimationTrackRecorderSettings>(GetSettingsObjectForFactory(UMovieSceneAnimationTrackRecorderSettings::StaticClass())))
+	{
+		return InstanceSettings;
+	}
+	// Fallback to global.
+	return GetMutableDefault<UMovieSceneAnimationTrackRecorderEditorSettings>();
+}
+
 TArray<UTakeRecorderSource*> UTakeRecorderActorSource::PostRecording(ULevelSequence* InSequence, class ULevelSequence* InRootSequence, const bool bCancelled)
 {
 	FTakeRecorderParameters Parameters;
@@ -738,6 +775,12 @@ TArray<UTakeRecorderSource*> UTakeRecorderActorSource::PostRecording(ULevelSeque
 	int32 SectionRecorderIndex = 0;
 	for (UMovieSceneTrackRecorder* SectionRecorder : TrackRecorders)
 	{
+		if (!SectionRecorder)
+		{
+			UE_LOG(LogTakesCore, Error, TEXT("Post Recording: Actor source %s has an invalid section recorder."), *Target.GetAssetName());
+			continue;
+		}
+		
 		// Increment before entering the progress frame so we get "1/1" instead of "0/1"
 		SectionRecorderIndex++;
 
@@ -847,6 +890,11 @@ void UTakeRecorderActorSource::PostProcessTrackRecorders(ULevelSequence* InSeque
 
 	for (UMovieSceneTrackRecorder* TrackRecorder : TrackRecorders)
 	{
+		if (!TrackRecorder)
+		{
+			UE_LOG(LogTakesCore, Error, TEXT("Post Process Track Recorders: Actor source %s has an invalid recorder."), *Target.GetAssetName());
+			continue;
+		}
 		AActor* SourceActor = Cast<AActor>(TrackRecorder->GetSourceObject());
 		AActor* SourceEditorActor = SourceActor ? EditorUtilities::GetEditorWorldCounterpartActor(SourceActor) : nullptr;
 		AActor* TargetActor = Target.Get();
@@ -876,6 +924,12 @@ void UTakeRecorderActorSource::PostProcessTrackRecorders(ULevelSequence* InSeque
 	// Remove root motion on all other animation track recorders
 	for (UMovieSceneTrackRecorder* TrackRecorder : TrackRecorders)
 	{
+		if (!TrackRecorder)
+		{
+			UE_LOG(LogTakesCore, Error, TEXT("Post Process Track Recorders: Actor source %s has an invalid recorder."), *Target.GetAssetName());
+			continue;
+		}
+		
 		if (TrackRecorder->IsA<UMovieSceneAnimationTrackRecorder>())
 		{
 			UMovieSceneAnimationTrackRecorder* AnimationTrackRecorder = Cast<UMovieSceneAnimationTrackRecorder>(TrackRecorder);
@@ -1085,7 +1139,8 @@ void UTakeRecorderActorSource::RebuildRecordedPropertyMap()
 	TrackRecorders.Empty();
 
 	// No target actor means no properties will get recorded
-	if (!Target.IsValid())
+	using namespace UE::TakeRecorderSources;
+	if (!Target.IsValid() || !FTakeRecorderSourcesModule::Get().CanRecord(FCanRecordArgs(Target.Get())))
 	{
 		return;
 	}
@@ -1291,6 +1346,11 @@ FText UTakeRecorderActorSource::GetDisplayTextImpl() const
 	return LOCTEXT("ActorLabel", "Actor (None)");
 }
 
+FText UTakeRecorderActorSource::GetAddSourceDisplayTextImpl() const
+{
+    return LOCTEXT("TakeRecorderDisplayName", "Actor Any");
+}
+
 FText UTakeRecorderActorSource::GetCategoryTextImpl() const
 {
 	AActor* TargetActor = Target.Get();
@@ -1455,6 +1515,9 @@ void UTakeRecorderActorSource::GetChildSceneComponents(USceneComponent* OnSceneC
 		TArray<USceneComponent*> OutDirectChildren;
 		OnSceneComponent->GetChildrenComponents(bIncludeAllDescendants, OutDirectChildren);
 		
+		using namespace UE::TakeRecorderSources;
+		FTakeRecorderSourcesModule& Module = FTakeRecorderSourcesModule::Get();
+		
 		// Add Scene Components to the OutArray
 		for (USceneComponent* SceneComponent : OutDirectChildren)
 		{
@@ -1521,6 +1584,12 @@ void UTakeRecorderActorSource::GetChildSceneComponents(USceneComponent* OnSceneC
 				continue;
 			}
 
+			if (!Module.CanRecord(FCanRecordArgs(SceneComponent)))
+			{
+				UE_LOG(LogTakesCore, Warning, TEXT("Skipping record component: %s because an external module skipped it"), *SceneComponent->GetName());
+				continue;
+			}
+
 			// We own this component so we're going to go ahead and return it so that we record it.
 			OutArray.Add(SceneComponent);
 		}
@@ -1534,6 +1603,9 @@ void UTakeRecorderActorSource::GetActorComponents(AActor* OnActor, TSet<TWeakObj
 		TInlineComponentArray<UActorComponent*> ActorComponents(OnActor);
 		OutArray.Reserve(ActorComponents.Num());
 
+		using namespace UE::TakeRecorderSources;
+		FTakeRecorderSourcesModule& Module = FTakeRecorderSourcesModule::Get();
+		
 		for (UActorComponent* ActorComponent : ActorComponents)
 		{
 			USceneComponent* SceneComponent = Cast<USceneComponent>(ActorComponent);
@@ -1554,6 +1626,12 @@ void UTakeRecorderActorSource::GetActorComponents(AActor* OnActor, TSet<TWeakObj
 				if (ActorComponent->ComponentHasTag(DoNotRecordTag))
 				{
 					UE_LOG(LogTakesCore, Warning, TEXT("Skipping record component: %s with do not record tag"), *ActorComponent->GetName());
+					continue;
+				}
+
+				if (!Module.CanRecord(FCanRecordArgs(ActorComponent)))
+				{
+					UE_LOG(LogTakesCore, Warning, TEXT("Skipping record component: %s because an external module skipped it"), *ActorComponent->GetName());
 					continue;
 				}
 
@@ -1679,6 +1757,8 @@ FTrackRecorderSettings UTakeRecorderActorSource::GetTrackRecorderSettings() cons
 	TrackRecorderSettings.IncludeAnimationNames = IncludeAnimationNames;
 	TrackRecorderSettings.ExcludeAnimationNames = ExcludeAnimationNames;
 
+	TrackRecorderSettings.TransformOrigin = Sources->GetSettings().TransformOrigin;
+
 	return TrackRecorderSettings;
 }
 
@@ -1752,6 +1832,16 @@ UMovieSceneTrackRecorderSettings* UTakeRecorderActorSource::GetSettingsObjectFor
 
 FString UTakeRecorderActorSource::GetSubsceneTrackName(ULevelSequence* InSequence) const
 {
+	if (const UTakeMetaData* TakeMetaData = InSequence->FindMetaData<UTakeMetaData>())
+	{
+		if (const UMovieSceneAnimationTrackRecorderEditorSettings* Settings = GetBestTrackRecorderEditorSettings())
+		{
+			UTakeRecorderNamingTokensContext* Context = NewObject<UTakeRecorderNamingTokensContext>();
+			Context->Actor = Target.LoadSynchronous();
+			return TakeMetaData->GenerateAssetPath(Settings->AnimationTrackName.ToString(), Context);
+		}
+	}
+	
 	if (Target.IsValid())
 	{
 		return Target->GetActorLabel();
@@ -1762,12 +1852,18 @@ FString UTakeRecorderActorSource::GetSubsceneTrackName(ULevelSequence* InSequenc
 
 FString UTakeRecorderActorSource::GetSubsceneAssetName(ULevelSequence* InSequence) const
 {
+	if (const UTakeMetaData* TakeMetaData = InSequence->FindMetaData<UTakeMetaData>())
+	{
+		if (const UMovieSceneAnimationTrackRecorderEditorSettings* Settings = GetBestTrackRecorderEditorSettings())
+		{
+			UTakeRecorderNamingTokensContext* Context = NewObject<UTakeRecorderNamingTokensContext>();
+			Context->Actor = Target.LoadSynchronous();
+			return TakeMetaData->GenerateAssetPath(Settings->AnimationAssetName, Context);
+		}
+	}
+	
 	if (Target.IsValid())
 	{
-		if (UTakeMetaData* TakeMetaData = InSequence->FindMetaData<UTakeMetaData>())
-		{
-			return FString::Printf(TEXT("%s_%s"), *Target->GetActorLabel(), *TakeMetaData->GenerateAssetPath("{slate}_{take}"));
-		}
 		return Target->GetActorLabel();
 	}
 

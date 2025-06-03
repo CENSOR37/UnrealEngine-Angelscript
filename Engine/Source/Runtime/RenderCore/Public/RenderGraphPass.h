@@ -21,7 +21,6 @@
 #include "RenderGraphResources.h"
 #include "ShaderParameterMacros.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "Templates/EnableIf.h"
 #include "Templates/UnrealTemplate.h"
 #include "Templates/UnrealTypeTraits.h"
@@ -55,23 +54,9 @@ struct FRDGBarrierBatchBeginId
 	ERHIPipeline PipelinesAfter = ERHIPipeline::None;
 };
 
-/** Barrier location controls where the barrier is 'Ended' relative to the pass lambda being executed.
- *  Most barrier locations are done in the prologue prior to the executing lambda. But certain cases
- *  like an aliasing discard operation need to be done *after* the pass being invoked. Therefore, when
- *  adding a transition the user can specify where to place the barrier.
- */
-enum class ERDGBarrierLocation : uint8
-{
-	/** The barrier occurs in the prologue of the pass (before execution). */
-	Prologue,
-
-	/** The barrier occurs in the epilogue of the pass (after execution). */
-	Epilogue
-};
-
 struct FRDGTransitionInfo
 {
-	static_assert((int32)ERHIAccess::Last <= (1 << 20) && (int32)ERDGViewableResourceType::MAX <= 3 && (int32)EResourceTransitionFlags::Last == (1 << 2), "FRDGTransitionInfo packing is no longer correct.");
+	static_assert((int32)ERHIAccess::Last <= (1 << 20) && (int32)ERDGViewableResourceType::MAX <= 3 && (int32)EResourceTransitionFlags::Last <= (1 << 2), "FRDGTransitionInfo packing is no longer correct.");
 
 	uint64 AccessBefore            : 21; // 21
 	uint64 AccessAfter             : 21; // 42
@@ -122,8 +107,8 @@ struct FRDGBarrierBatchEndId
 class FRDGBarrierBatchBegin
 {
 public:
-	RENDERCORE_API FRDGBarrierBatchBegin(ERHIPipeline PipelinesToBegin, ERHIPipeline PipelinesToEnd, const TCHAR* DebugName, FRDGPass* DebugPass);
-	RENDERCORE_API FRDGBarrierBatchBegin(ERHIPipeline PipelinesToBegin, ERHIPipeline PipelinesToEnd, const TCHAR* DebugName, FRDGPassesByPipeline DebugPasses);
+	RENDERCORE_API FRDGBarrierBatchBegin(ERHIPipeline PipelinesToBegin, ERHIPipeline PipelinesToEnd, const TCHAR* Name, FRDGPass* Pass);
+	RENDERCORE_API FRDGBarrierBatchBegin(ERHIPipeline PipelinesToBegin, ERHIPipeline PipelinesToEnd, const TCHAR* Name, FRDGPassesByPipeline Passes);
 
 	RENDERCORE_API void AddTransition(FRDGViewableResource* Resource, FRDGTransitionInfo Info);
 
@@ -137,7 +122,7 @@ public:
 		}
 		else
 		{
-			TransitionFlags = ERHITransitionCreateFlags::None;
+			EnumRemoveFlags(TransitionFlags, ERHITransitionCreateFlags::NoFence);
 		}
 		bTransitionNeeded = true;
 	}
@@ -164,7 +149,7 @@ private:
 	TRHIPipelineArray<FRDGBarrierBatchEndId> BarriersToEnd;
 	TArray<FRDGTransitionInfo, FRDGArrayAllocator> Transitions;
 	TArray<FRHITransientAliasingInfo, FRDGArrayAllocator> Aliases;
-	ERHITransitionCreateFlags TransitionFlags = ERHITransitionCreateFlags::NoFence;
+	ERHITransitionCreateFlags TransitionFlags = ERHITransitionCreateFlags::NoFence | ERHITransitionCreateFlags::AllowDecayPipelines;
 	ERHIPipeline PipelinesToBegin;
 	ERHIPipeline PipelinesToEnd;
 	bool bTransitionNeeded = false;
@@ -412,30 +397,50 @@ protected:
 		struct
 		{
 			/** Whether the render pass begin / end should be skipped. */
-			uint32 bSkipRenderPassBegin : 1;
-			uint32 bSkipRenderPassEnd : 1;
+			uint16 bSkipRenderPassBegin : 1;
+			uint16 bSkipRenderPassEnd : 1;
 
 			/** (AsyncCompute only) Whether this is the first / last async compute pass in an async interval. */
-			uint32 bAsyncComputeBegin : 1;
-			uint32 bAsyncComputeEnd : 1;
+			uint16 bAsyncComputeBegin : 1;
+			uint16 bAsyncComputeEnd : 1;
 
 			/** (Graphics only) Whether this is a graphics fork / join pass. */
-			uint32 bGraphicsFork : 1;
-			uint32 bGraphicsJoin : 1;
+			uint16 bGraphicsFork : 1;
+			uint16 bGraphicsJoin : 1;
 
 			/** Whether the pass only writes to resources in its render pass. */
-			uint32 bRenderPassOnlyWrites : 1;
+			uint16 bRenderPassOnlyWrites : 1;
 
 			/** Whether this pass is a sentinel (prologue / epilogue) pass. */
-			uint32 bSentinel : 1;
+			uint16 bSentinel : 1;
 
 			/** If set, dispatches to the RHI thread after executing this pass. */
-			uint32 bDispatchAfterExecute : 1;
+			uint16 bDispatchAfterExecute : 1;
 
 			/** If set, this is a dispatch pass. */
-			uint32 bDispatchPass : 1;
+			uint16 bDispatchPass : 1;
 		};
-		uint32 PackedBits1 = 0;
+		uint16 PackedBits = 0;
+	};
+
+	union
+	{
+		// Task-specific bits which are written in a task in parallel with reads from the other set.
+		struct
+		{
+			/** Whether this pass does not contain parameters. */
+			uint8 bEmptyParameters : 1;
+
+			/** Whether this pass has external UAVs that are not tracked by RDG. */
+			uint8 bHasExternalOutputs : 1;
+
+			/** Whether this pass has been culled. */
+			uint8 bCulled : 1;
+
+			/** Whether this pass is used for external access transitions. */
+			uint8 bExternalAccessPass : 1;
+		};
+		uint8 PacketBits_AsyncSetupQueue = 0;
 	};
 
 	union
@@ -444,25 +449,13 @@ protected:
 		struct
 		{
 			/** If set, marks the begin / end of a span of passes executed in parallel in a task. */
-			uint32 bParallelExecuteBegin : 1;
-			uint32 bParallelExecuteEnd : 1;
+			uint8 bParallelExecuteBegin : 1;
+			uint8 bParallelExecuteEnd : 1;
 
 			/** If set, marks that a pass is executing in parallel. */
-			uint32 bParallelExecute : 1;
-
-			/** Whether this pass does not contain parameters. */
-			uint32 bEmptyParameters : 1;
-
-			/** Whether this pass has external UAVs that are not tracked by RDG. */
-			uint32 bHasExternalOutputs : 1;
-
-			/** Whether this pass has been culled. */
-			uint32 bCulled : 1;
-
-			/** Whether this pass is used for external access transitions. */
-			uint32 bExternalAccessPass : 1;
+			uint8 bParallelExecute : 1;
 		};
-		uint32 PacketBits2 = 0;
+		uint8 PacketBits_ParallelExecute = 0;
 	};
 
 	/** Handle of the latest cross-pipeline producer. */
@@ -475,6 +468,9 @@ protected:
 	/** The passes which are handling the epilogue / prologue barriers meant for this pass. */
 	FRDGPassHandle PrologueBarrierPass;
 	FRDGPassHandle EpilogueBarrierPass;
+
+	/** Number of transitions to reserve. Basically an estimate of the number of textures / buffers. */
+	uint32 NumTransitionsToReserve = 0;
 
 	/** Lists of producer passes and the full list of cross-pipeline consumer passes. */
 	TArray<FRDGPassHandle, FRDGArrayAllocator> CrossPipelineConsumers;
@@ -539,8 +535,8 @@ protected:
 
 	/** Split-barrier batches at various points of execution of the pass. */
 	FRDGBarrierBatchBegin* PrologueBarriersToBegin = nullptr;
-	FRDGBarrierBatchEnd PrologueBarriersToEnd;
-	FRDGBarrierBatchBegin EpilogueBarriersToBeginForGraphics;
+	FRDGBarrierBatchEnd* PrologueBarriersToEnd = nullptr;
+	FRDGBarrierBatchBegin* EpilogueBarriersToBeginForGraphics = nullptr;
 	FRDGBarrierBatchBegin* EpilogueBarriersToBeginForAsyncCompute = nullptr;
 	FRDGBarrierBatchBegin* EpilogueBarriersToBeginForAll = nullptr;
 	TArray<FRDGBarrierBatchBegin*, FRDGArrayAllocator> SharedEpilogueBarriersToBegin;
@@ -698,7 +694,9 @@ private:
 	void Execute(FRHIComputeCommandList& RHICmdList) override
 	{
 #if !USE_NULL_RHI
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_FRDGPass_Execute);
+		DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("FRDGPass Execute"), STAT_FRDGPass_Execute, STATGROUP_RHI, EStatFlags::Verbose);
+
+		SCOPE_CYCLE_COUNTER(STAT_FRDGPass_Execute);
 		RHICmdList.SetStaticUniformBuffers(ParameterStruct.GetStaticUniformBuffers());
 		ExecuteLambdaFunc(static_cast<typename ExecuteLambdaTraits::TRHICommandList&>(RHICmdList));
 #else
@@ -737,6 +735,7 @@ private:
 class FRDGDispatchPassBuilder
 {
 public:
+	/** Create a new command list to record into and inserts it. Call FinishRecording() on the task when done. */
 	RENDERCORE_API FRHICommandList* CreateCommandList();
 
 private:
@@ -746,7 +745,7 @@ private:
 	{
 		if (Pass->ParameterStruct.HasRenderTargets())
 		{
-			RenderPassInfo.Emplace(Pass->ParameterStruct.GetRenderPassInfo());
+			RenderPassInfo = MakeShared<FRHIParallelRenderPassInfo, ESPMode::ThreadSafe>(Pass->ParameterStruct.GetRenderPassInfo(), TEXT("DispatchPass"));
 		}
 	}
 
@@ -754,8 +753,10 @@ private:
 
 	FRDGDispatchPass* Pass;
 	FUniformBufferStaticBindings StaticUniformBuffers;
-	TOptional<FRHIRenderPassInfo> RenderPassInfo;
+	TSharedPtr<FRHIParallelRenderPassInfo> RenderPassInfo;
 
+	TArray<FRHISubCommandList*> SubCommandLists;
+	
 	friend FRDGBuilder;
 };
 

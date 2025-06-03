@@ -71,7 +71,7 @@ bool FMediaOutputSynchronizationPolicyRivermaxHandler::IsCaptureTypeSupported(UM
 
 			if (TimeSource == ERivermaxTimeSource::PTP || TimeSource == ERivermaxTimeSource::System)
 			{
-				const FRivermaxOutputStreamOptions Options = RmaxCapture->GetOutputStreamOptions();
+				const FRivermaxOutputOptions Options = RmaxCapture->GetOutputOptions();
 
 				if (Options.AlignmentMode == ERivermaxAlignmentMode::AlignmentPoint)
 				{
@@ -96,10 +96,10 @@ void FMediaOutputSynchronizationPolicyRivermaxHandler::Synchronize()
 			return;
 		}
 
-		IDisplayClusterGenericBarriersClient* const BarrierClient = GetBarrierClient();
-		if (!BarrierClient || !BarrierClient->IsConnected())
+		TSharedPtr<IDisplayClusterGenericBarriersClient> BarrierClient = GetBarrierClient();
+		if (!BarrierClient)
 		{
-			UE_LOG(LogRivermaxSync, Warning, TEXT("'%s': Barrier client is not connected or nullptr"), *GetMediaDeviceId());
+			UE_LOG(LogRivermaxSync, Warning, TEXT("'%s': Barrier client is nullptr"), *GetMediaDeviceId());
 			return;
 		}
 
@@ -142,7 +142,7 @@ void FMediaOutputSynchronizationPolicyRivermaxHandler::Synchronize()
 
 		// Fill the memory to be exchanged by nodes in the barrier.
 		BarrierDataStruct.InsertFrameInfo(FrameInfo);
-		UE_LOG(LogRivermaxSync, VeryVerbose, TEXT("'%s' Entering with %u"), *GetMediaDeviceId(), BarrierDataStruct.LastRenderedFrameNumber);
+		UE_LOG(LogRivermaxSync, VeryVerbose, TEXT("'%s' Entering with %u"), *GetMediaDeviceId(), BarrierDataStruct.LastRenderedFrameNumber[0]);
 		FMemory::Memcpy(BarrierData.GetData(), &BarrierDataStruct, sizeof(FMediaSyncBarrierData));
 
 		// We don't use response data for now
@@ -155,14 +155,23 @@ void FMediaOutputSynchronizationPolicyRivermaxHandler::Synchronize()
 	// Debug cvar to potentially stall a node after exiting the barrier and missing alignment points
 	if (UE::RivermaxSync::GbTriggerRandomDesync)
 	{
+		using namespace UE::RivermaxCore;
+
 		FRandomStream RandomStream(FPlatformTime::Cycles64());
 		const bool bTriggerDesync = (RandomStream.FRandRange(0.0, 1.0) > 0.7) ? true : false;
+
+		URivermaxMediaCapture* RmaxCapture = Cast<URivermaxMediaCapture>(CapturingDevice);
+		FRivermaxOutputOptions OutputOptions = RmaxCapture->GetOutputOptions();
+
+		// Currently we only support synchronization with Video streams.
+		TSharedPtr<FRivermaxVideoOutputOptions> VideoOptions = OutputOptions.GetStreamOptions<FRivermaxVideoOutputOptions>(ERivermaxStreamType::VIDEO_2110_20_STREAM);
+
+		check(VideoOptions.IsValid());
 		if (bTriggerDesync)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(RmaxSync::ForceBadSync);
-			URivermaxMediaCapture* RmaxCapture = Cast<URivermaxMediaCapture>(CapturingDevice);
 			double TimeLeftSeconds = GetTimeBeforeNextSyncPoint();
-			TimeLeftSeconds += RmaxCapture->GetOutputStreamOptions().FrameRate.AsInterval();
+			TimeLeftSeconds += VideoOptions->FrameRate.AsInterval();
 			const float OffsetTimeSeconds = UE::RivermaxSync::CVarRivermaxSyncWakeupOffset.GetValueOnAnyThread() * 1E-3;
 			const float SleepTime = TimeLeftSeconds + OffsetTimeSeconds;
 			FPlatformProcess::SleepNoStats(SleepTime);
@@ -186,8 +195,13 @@ double FMediaOutputSynchronizationPolicyRivermaxHandler::GetTimeBeforeNextSyncPo
 				const uint64 CurrentTimeNanosec = RivermaxMgr->GetTime();
 
 				// Get next alignment timepoint
-				FRivermaxOutputStreamOptions Options = RmaxCapture->GetOutputStreamOptions();
-				const uint64 NextAlignmentTimeNanosec = GetNextAlignmentPoint(CurrentTimeNanosec, Options.FrameRate);
+				FRivermaxOutputOptions Options = RmaxCapture->GetOutputOptions();
+
+				TSharedPtr<FRivermaxVideoOutputOptions> VideoOptions =
+					Options.GetStreamOptions<FRivermaxVideoOutputOptions>(ERivermaxStreamType::VIDEO_2110_20_STREAM);
+
+				check(VideoOptions.IsValid());
+				const uint64 NextAlignmentTimeNanosec = GetNextAlignmentPoint(CurrentTimeNanosec, VideoOptions->FrameRate);
 
 				// Time left
 				checkSlow(NextAlignmentTimeNanosec > CurrentTimeNanosec);
@@ -213,15 +227,9 @@ bool FMediaOutputSynchronizationPolicyRivermaxHandler::InitializeBarrier(const F
 		return false;
 	}
 
-	// Only setup barrier delegate for primary node to handle barrier data verification
-	if (!IDisplayCluster::Get().GetClusterMgr()->IsPrimary())
-	{
-		return true;
-	}
-
 	// Get barrier client
-	IDisplayClusterGenericBarriersClient* const BarrierClient = GetBarrierClient();
-	if (!BarrierClient || !BarrierClient->IsConnected())
+	TSharedPtr<IDisplayClusterGenericBarriersClient> BarrierClient = GetBarrierClient();
+	if (!BarrierClient)
 	{
 		UE_LOG(LogRivermaxSync, Warning, TEXT("Couldn't access a barrier client for '%s'"), *GetMediaDeviceId());
 		return false;

@@ -10,6 +10,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/PackageReader.h"
 #include "Containers/DirectoryTree.h"
+#include "Cooker/CookPackageArtifacts.h"
 #include "DerivedDataBuildDefinition.h"
 #include "DerivedDataCache.h"
 #include "DerivedDataCacheKey.h"
@@ -156,6 +157,8 @@ void Register()
 
 namespace UE::EditorDomain
 {
+
+void PrecacheClassDigest(const FTopLevelAssetPath& ClassPath);
 
 FStringView RemoveConfigComment(FStringView Line)
 {
@@ -417,7 +420,7 @@ FPackageDigest CalculatePackageDigest(const FAssetPackageData& PackageData, FNam
 		if (NextClass < ImportedClassPaths.Num())
 		{
 			// EDITORDOMAIN_TODO: Remove the clauses !IsInGameThread || GIsSavingPackage once FindObject no longer asserts if GIsSavingPackage
-			if (bHasTriedPrecacheClassDigests || !IsInGameThread() || GIsSavingPackage)
+			if (bHasTriedPrecacheClassDigests || !IsInGameThread() || UE::IsSavingPackage())
 			{
 				return FPackageDigest(FPackageDigest::EStatus::MissingClass,
 					FName(WriteToString<256>(ImportedClassPaths[NextClass]).ToView()));
@@ -456,55 +459,59 @@ FPackageDigest CalculatePackageDigest(const FAssetPackageData& PackageData, FNam
 	return Result;
 }
 
-bool TryAppendClassDigests(FBlake3& Writer, TConstArrayView<FTopLevelAssetPath> ClassPaths, FString* OutErrorMessage)
+bool TryAppendClassDigests(const TArrayView<UE::Cook::FCookDependency>& Dependencies, FBlake3& Writer, UE::Cook::FCookDependencyContext& Context)
 {
 	FClassDigestMap& ClassDigests = GetClassDigests();
-	bool bHasTriedPrecacheClassDigests = false;
-	int32 NextClass = 0;
-	while (NextClass < ClassPaths.Num())
-	{
-		{
-			FReadScopeLock ClassDigestsScopeLock(ClassDigests.Lock);
-			while (NextClass < ClassPaths.Num())
-			{
-				const FTopLevelAssetPath& ClassPath = ClassPaths[NextClass];
-				FClassDigestData* ExistingData = ClassDigests.Map.Find(ClassPath);
-				if (!ExistingData)
-				{
-					break;
-				}
-				NextClass++;
 
-				// We only support hashes for the ClosestNative class
-				FClassDigestData* NativeData = ExistingData;
-				if (ExistingData->ClosestNative != ClassPath)
-				{
-					NativeData = ClassDigests.Map.Find(ExistingData->ClosestNative);
-					checkf(NativeData, TEXT("Classes are only stored in a ClosestNative field if they exist"));
-				}
-				check(NativeData->bNative);
-				Writer.Update(&NativeData->InclusiveSchemaHash, sizeof(NativeData->InclusiveSchemaHash));
-			}
+	FReadScopeLock ClassDigestsScopeLock(ClassDigests.Lock);
+
+	for (UE::Cook::FCookDependency& ClassDependency : Dependencies)
+	{
+		FStringView ClassPath = ClassDependency.GetClassPath();
+		FTopLevelAssetPath AssetPath(ClassPath);
+		if (!AssetPath.IsValid())
+		{
+			Context.LogError(FString::Printf(TEXT("ClassDependency failed: %s is not a valid TopLevelAssetPath."), *AssetPath.ToString()));
+			continue;
 		}
 
-		if (NextClass < ClassPaths.Num())
+		FClassDigestData* ExistingData = ClassDigests.Map.Find(AssetPath);
+		if (!ExistingData && (!IsInGameThread() || GIsSavingPackage))
 		{
-			// EDITORDOMAIN_TODO: Remove the clauses !IsInGameThread || GIsSavingPackage once FindObject no longer asserts if GIsSavingPackage
-			if (bHasTriedPrecacheClassDigests || !IsInGameThread() || GIsSavingPackage)
+			Context.LogError(FString::Printf(TEXT("%s is not a valid class."), *AssetPath.ToString()));
+			return false;
+		}
+		else if (!ExistingData)
+		{
+			// PrecacheClassDigest will try to acquire a write lock. It can't upgrade a read lock to a write lock. That's why
+			// I release the read lock here.
+			ClassDigests.Lock.ReadUnlock();
+
+			PrecacheClassDigest(AssetPath);
+
+			ClassDigests.Lock.ReadLock();
+
+			ExistingData = ClassDigests.Map.Find(AssetPath);
+			if (!ExistingData)
 			{
-				if (OutErrorMessage)
-				{
-					*OutErrorMessage = FString::Printf(TEXT("%s is not a valid class."),
-						*ClassPaths[NextClass].ToString());
-				}
+				Context.LogError(FString::Printf(TEXT("%s is not a valid class."), *AssetPath.ToString()));
 				return false;
 			}
-			TConstArrayView<FTopLevelAssetPath> RemainingClasses =
-				TConstArrayView<FTopLevelAssetPath>(ClassPaths).RightChop(NextClass);
-			PrecacheClassDigests(RemainingClasses);
-			bHasTriedPrecacheClassDigests = true;
+		}	
+
+		// We only support hashes for the ClosestNative class
+		FClassDigestData* NativeData = ExistingData;
+		if (ExistingData->ClosestNative != AssetPath)
+		{
+			NativeData = ClassDigests.Map.Find(ExistingData->ClosestNative);
+			checkf(NativeData, TEXT("Classes are only stored in a ClosestNative field if they exist"));
 		}
+		check(NativeData->bNative);
+
+		ClassDependency.SetValue(NativeData->InclusiveSchemaHash);
+		Writer.Update(ClassDependency.GetRawValue(), UE::Cook::FCookDependency::ValueSizeInBytes);
 	}
+
 	return true;
 }
 
@@ -577,6 +584,8 @@ FClassDigestData* FPrecacheClassDigest::GetRecursive(FTopLevelAssetPath ClassPat
 			// The map has possibly been modified so we need to recalculate the address of ClassName's DigestData
 			DigestData = &ClassDigests.FindChecked(ClassPath);
 			*DigestData = *RedirectedDigest;
+			DigestData->bIsRedirected = true;
+
 			return DigestData;
 		}
 	}
@@ -687,7 +696,7 @@ FClassDigestData* FPrecacheClassDigest::GetRecursive(FTopLevelAssetPath ClassPat
 		if (!ParentDigest)
 		{
 			UE_LOG(LogEditorDomain, Display,
-				TEXT("Parent class %s of class %s not found. Allow flags for editordomain and iterative cooking will be invalid."),
+				TEXT("Parent class %s of class %s not found. Allow flags for editordomain and incremental cooking will be invalid."),
 				*ParentClassPath.ToString(), *ClassPath.ToString());
 		}
 		else
@@ -702,7 +711,7 @@ FClassDigestData* FPrecacheClassDigest::GetRecursive(FTopLevelAssetPath ClassPat
 				if (ClassPath != FTopLevelAssetPath(TEXT("/Script/CoreUObject.MulticastInlineDelegateProperty")))
 				{
 					UE_LOG(LogEditorDomain, Display,
-						TEXT("Cycle detected in parents of class %s. Allow flags for editordomain and iterative cooking will be invalid."),
+						TEXT("Cycle detected in parents of class %s. Allow flags for editordomain and incremental cooking will be invalid."),
 						*ClassPath.ToString());
 				}
 			}
@@ -814,6 +823,15 @@ void PrecacheClassDigests(TConstArrayView<FTopLevelAssetPath> ClassPaths)
 			Digester.GetRecursive(ClassPath, true /* bAllowRedirects */);
 		}
 	}
+}
+
+void PrecacheClassDigest(const FTopLevelAssetPath& ClassPath)
+{
+	if (ClassPath.IsNull())
+		return;
+
+	FPrecacheClassDigest Digester;
+	Digester.GetRecursive(ClassPath, true /* bAllowRedirects */);
 }
 
 /** Construct GGlobalConstructClasses from the classes specified by config */
@@ -1044,11 +1062,11 @@ TMap<FName, EDomainUse> ConstructPackageNameBlockedUses()
 	return Result;
 }
 
-TSet<FTopLevelAssetPath> ConstructTargetIterativeClassBlockList()
+TSet<FTopLevelAssetPath> ConstructTargetIncrementalClassBlockList()
 {
 	TSet<FTopLevelAssetPath> Result;
 	TArray<FString> DenyListArray;
-	GConfig->GetArray(TEXT("TargetDomain"), TEXT("IterativeClassDenyList"), DenyListArray, GEditorIni);
+	GConfig->GetArray(TEXT("CookSettings"), TEXT("IncrementalClassDenyList"), DenyListArray, GEditorIni);
 	for (const FString& ClassPathString : DenyListArray)
 	{
 		FTopLevelAssetPath ClassPath(RemoveConfigComment(ClassPathString));
@@ -1063,7 +1081,7 @@ TSet<FTopLevelAssetPath> ConstructTargetIterativeClassBlockList()
 
 void ConstructTargetIterativeClassAllowList()
 {
-	TSet<FTopLevelAssetPath> BlockListClassPaths = ConstructTargetIterativeClassBlockList();
+	TSet<FTopLevelAssetPath> BlockListClassPaths = ConstructTargetIncrementalClassBlockList();
 
 	// AllowList elements implicitly allow all parent classes, so instead of consulting a list and propagating
 	// from parent classes every time we read a new class, we have to iterate the list for all classes up front and
@@ -1112,7 +1130,7 @@ void ConstructTargetIterativeClassAllowList()
 	};
 
 	TArray<FString> AllowListLeafNames;
-	GConfig->GetArray(TEXT("TargetDomain"), TEXT("IterativeClassAllowList"), AllowListLeafNames, GEditorIni);
+	GConfig->GetArray(TEXT("CookSettings"), TEXT("IncrementalClassAllowList"), AllowListLeafNames, GEditorIni);
 	TSet<UStruct*> AllowListClasses;
 	for (const FString& ClassPathString : AllowListLeafNames)
 	{
@@ -1143,7 +1161,7 @@ void ConstructTargetIterativeClassAllowList()
 
 	TDirectoryTree<EAllowCommand> ScriptPackageAllowPaths;
 	TArray<FString> ScriptPackageAllowListLines;
-	GConfig->GetArray(TEXT("TargetDomain"), TEXT("IterativeClassScriptPackageAllowList"), ScriptPackageAllowListLines, GEditorIni);
+	GConfig->GetArray(TEXT("CookSettings"), TEXT("IncrementalClassScriptPackageAllowList"), ScriptPackageAllowListLines, GEditorIni);
 	for (const FString& Line : ScriptPackageAllowListLines)
 	{
 		TArray<FStringView, TInlineAllocator<2>> Tokens;
@@ -1168,16 +1186,16 @@ void ConstructTargetIterativeClassAllowList()
 		}
 		if (Command == EAllowCommand::Invalid || ScriptPath.IsEmpty())
 		{
-			UE_LOG(LogEditorDomain, Error, TEXT("Invalid value for Editor.ini:[TargetDomain]:IterativeClassScriptPackageAllowList:")
+			UE_LOG(LogEditorDomain, Error, TEXT("Invalid value for Editor.ini:[CookSettings]:IncrementalClassScriptPackageAllowList:")
 				TEXT("\n\t%s")
-				TEXT("\n\tExpected form\n\t+IterativeClassScriptPackageAllowList=<Allow|Deny>,../../../Engine"),
+				TEXT("\n\tExpected form\n\t+IncrementalClassScriptPackageAllowList=<Allow|Deny>,../../../Engine"),
 				*Line);
 			continue;
 		}
 		ScriptPackageAllowPaths.FindOrAdd(ScriptPath) = Command;
 	}
 
-	// For every known /Script/ package, test whether it is allow-listed in IterativeClassScriptPackageAllowList,
+	// For every known /Script/ package, test whether it is allow-listed in IncrementalClassScriptPackageAllowList,
 	// and if so add all classes and structs in the package to AllowListClasses 
 	FModuleManager& ModuleManager = FModuleManager::Get();
 	IPluginManager& PluginManager = IPluginManager::Get();
@@ -1238,7 +1256,7 @@ void ConstructTargetIterativeClassAllowList()
 					// else not a module that can ever be found in the module manager; this can happen if the module is missing IMPLEMENT_MODULE
 					// e.g. CoreOnline
 					UE_LOG(LogEditorDomain, Verbose,
-						TEXT("Could not find module for script package %s. Packages with classes from this script package will not be iteratively skippable."),
+						TEXT("Could not find module for script package %s. Packages with classes from this script package will not be incrementally skippable."),
 						*PackageName);
 					continue;
 				}
@@ -1280,6 +1298,33 @@ void ConstructTargetIterativeClassAllowList()
 			if (DigestData)
 			{
 				DigestData->bTargetIterativeEnabled = true;
+			}
+		}
+
+		// The previous loop only set the flag bTargetIterativeEnabled to target classes of redirection, not to the source class.
+		// This is an issue in the case where class Source was renamed to class Target but a package was not resaved so it still contains references to class Source.
+		// So when bTargetIterativeEnabled is set to true for class Target, I need to find class Source and set the flag for it as well.
+		for (TPair<FTopLevelAssetPath, FClassDigestData>& Item : ClassDigests.Map)
+		{
+			FClassDigestData& OldClassDigest = Item.Value;
+			if (!OldClassDigest.bIsRedirected)
+			{
+				continue;
+			}
+			
+			FCoreRedirectObjectName OldName(Item.Key);
+			FCoreRedirectObjectName NewName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Class | ECoreRedirectFlags::Type_Struct, OldName);
+				
+			if (NewName == OldName)
+			{
+				continue;
+			}
+
+			FTopLevelAssetPath NewNameClassPath(NewName.PackageName, NewName.ObjectName);
+			FClassDigestData* NewClassDigest = ClassDigests.Map.Find(NewNameClassPath);
+			if (NewClassDigest)
+			{
+				OldClassDigest.bTargetIterativeEnabled = NewClassDigest->bTargetIterativeEnabled;
 			}
 		}
 	}
@@ -1712,9 +1757,6 @@ bool TrySavePackage(UPackage* Package)
 	SaveArgs.SaveFlags = SaveFlags;
 	SaveArgs.bSlowTask = false;
 	SaveArgs.SavePackageContext = &SavePackageContext;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	SaveArgs.OutputPackageGuid.Emplace(IoHashToGuid(PackageDigest.Hash));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 	FSavePackageResultStruct Result = GEditor->Save(Package, nullptr, TEXT("EditorDomainPackageWriter"), SaveArgs);
 	if (Result.Result != ESavePackageResult::Success)
 	{
@@ -1883,7 +1925,7 @@ bool TrySavePackage(UPackage* Package)
 			// Suggested debugging technique for this message: SetNextStatement back to beginning of the function,
 			// add a conditional breakpoint in FArchive::UsingCustomVersion with Key.A == 0x<FirstHexWordFromGuid>
 			UE_LOG(LogEditorDomain, Display, TEXT("Could not save %s to EditorDomain: It uses an unexpected custom version. ")
-				TEXT("Optimized loading and iterative cooking will be disabled for this package. ")
+				TEXT("Optimized loading and incremental cooking will be disabled for this package. ")
 				TEXT("Modify the classes/structs to call Ar.UsingCustomVersion(Guid) in Serialize or DeclareCustomVersions.%s"),
 				*Package->GetName(), VersionsText.ToString());
 			StorageResult = ESaveStorageResult::UnexpectedCustomVersion;
@@ -1979,9 +2021,16 @@ bool TrySavePackage(UPackage* Package)
 
 	if (bStorageResultValid)
 	{
-		TArray<IPackageWriter::FCommitAttachmentInfo, TInlineAllocator<2>> Attachments;
-		UE::TargetDomain::CollectAndStoreCookAttachments(Package, nullptr, nullptr, nullptr, TArray<FName>(),
-			Attachments);
+		UE::Cook::FBuildResultDependenciesMap ExistingResultDependencies;
+		UE::Cook::FIncrementalCookAttachments CookAttachments =
+			UE::Cook::FIncrementalCookAttachments::Collect(
+				Package, nullptr /* TargetPlatform */, MoveTemp(ExistingResultDependencies),
+				false /* bHasSaveResult */, TConstArrayView<FName>() /* UntrackedSoftPackageReferences */,
+				nullptr /* GenerationHelper */, false /* bGenerated */, TArray<FName>(), TConstArrayView<UObject*>(),
+				TConstArrayView<UObject*>(), TConstArrayView<UE::SavePackageUtilities::FPreloadDependency>(),
+				TConstArrayView<UE::Cook::FReplicatedLogData>());
+		TArray<IPackageWriter::FCommitAttachmentInfo> Attachments;
+		CookAttachments.AppendCommitAttachments(Attachments);
 		if (!Attachments.IsEmpty())
 		{
 			UE::TargetDomain::CommitEditorDomainCookAttachments(Package->GetFName(), Attachments);

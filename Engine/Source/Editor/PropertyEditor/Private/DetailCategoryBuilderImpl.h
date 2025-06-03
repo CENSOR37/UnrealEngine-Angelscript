@@ -196,8 +196,8 @@ public:
 	virtual TSharedPtr<FOnPasteFromText> OnPasteFromText() const override { return PasteFromTextDelegate; }
 
 	/** FDetailTreeNode interface */
-	virtual IDetailsView* GetNodeDetailsView() const override { return GetDetailsView(); }
-	virtual IDetailsViewPrivate* GetDetailsView() const override;
+	virtual TSharedPtr<IDetailsView> GetNodeDetailsViewSharedPtr() const override { return GetDetailsViewSharedPtr(); }
+	virtual TSharedPtr<IDetailsViewPrivate> GetDetailsViewSharedPtr() const override;
 	virtual TSharedRef< ITableRow > GenerateWidgetForTableView(const TSharedRef<STableViewBase>& OwnerTable, bool bAllowFavoriteSystem) override;
 	virtual bool GenerateStandaloneWidget(FDetailWidgetRow& OutRow) const override;
 
@@ -214,11 +214,6 @@ public:
 	virtual void Tick(float DeltaTime) override;
 	virtual bool ShouldShowOnlyChildren() const override { return bShowOnlyChildren; }
 	virtual FName GetNodeName() const override { return GetCategoryName(); }
-
-	/**
-	 * Returns the name of the object which populates this Category
-	 */
-	FName GetObjectName() const;
 
 	/**
 	 * Gets all generated children with options for ignoring current child visibility or advanced dropdowns
@@ -419,9 +414,6 @@ private:
 	 */
 	void RefreshTreeInternal(bool bRefilterCategory);
 
-	/** Initialize the name of the Category  */
-	void InitializeObjectName();
-
 private:
 	/** Layouts that appear in this category category */
 	FDetailLayoutMap LayoutMap;
@@ -449,9 +441,7 @@ private:
 	TWeakPtr<FDetailLayoutBuilderImpl> DetailLayoutBuilder;
 	/** Delegate handling pasting an optionally tagged text snippet */
 	TSharedPtr<FOnPasteFromText> PasteFromTextDelegate;
-
-	/** The name of the object that this category is being defined by */
-	FName ObjectName;
+	
 	/** The category identifier */
 	FName CategoryName;
 	/** The sort order of this category (amongst all categories) */

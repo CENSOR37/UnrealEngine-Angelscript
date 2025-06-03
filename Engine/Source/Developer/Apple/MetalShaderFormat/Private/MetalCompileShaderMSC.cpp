@@ -21,8 +21,7 @@
 
 #if UE_METAL_USE_METAL_SHADER_CONVERTER
 
-#if PLATFORM_MAC
-
+#if PLATFORM_MAC || PLATFORM_WINDOWS
 THIRD_PARTY_INCLUDES_START
 #include "metal_irconverter.h"
 THIRD_PARTY_INCLUDES_END
@@ -53,8 +52,15 @@ extern void BuildMetalShaderOutput(
 
 #include "ShaderConductorContext.h"
 
-#include "d3d12shader.h"
-#include "dxc/dxcapi.h"
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#endif
+	#include "d3d12shader.h"
+	#include "dxc/dxcapi.h"
+#if PLATFORM_WINDOWS
+	#include <dxc/Support/dxcapi.use.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 
 inline IRShaderStage ShaderFrequencyToStage(const EShaderFrequency UEStage)
 {
@@ -317,11 +323,103 @@ static void ProcessReflection(ID3D12ShaderReflection* ShaderReflection, const ui
 	check(NumSRVs == 0 && NumUAVs == 0 && NumSamplers == 0);
 }
 
-static bool ReflectDXILAndBuildDescriptorRanges(const TArray<uint32>& DXILReflection, const FShaderCompilerInput& Input, FShaderCompilerOutput& Output, CrossCompiler::FHlslccHeaderWriter& CCHeaderWriter, FMetalShaderOutputMetaData& OutputData, uint32& NumCBVs)
+#if PLATFORM_WINDOWS
+static dxc::DxcDllSupport& GetDxcDllHelper()
+{
+	struct DxcDllHelper
+	{
+		DxcDllHelper()
+		{
+			const HRESULT Result = DxcDllSupport.Initialize();
+			if (FAILED(Result))
+			{
+				//TODO: Do something
+			}
+		}
+		dxc::DxcDllSupport DxcDllSupport;
+	};
+
+	static DxcDllHelper DllHelper;
+	return DllHelper.DxcDllSupport;
+}
+
+class FDxcMalloc final : public IMalloc
+{
+	std::atomic<ULONG> RefCount{ 1 };
+
+public:
+
+	// IMalloc
+
+	void* STDCALL Alloc(SIZE_T cb) override
+	{
+		cb = FMath::Max(SIZE_T(1), cb);
+		return FMemory::Malloc(cb);
+	}
+
+	void* STDCALL Realloc(void* pv, SIZE_T cb) override
+	{
+		cb = FMath::Max(SIZE_T(1), cb);
+		return FMemory::Realloc(pv, cb);
+	}
+
+	void STDCALL Free(void* pv) override
+	{
+		return FMemory::Free(pv);
+	}
+
+	SIZE_T STDCALL GetSize(void* pv) override
+	{
+		return FMemory::GetAllocSize(pv);
+	}
+
+	int STDCALL DidAlloc(void* pv) override
+	{
+		return 1; // assume that all allocation queries coming from DXC belong to our allocator
+	}
+
+	void STDCALL HeapMinimize() override
+	{
+		// nothing
+	}
+
+	// IUnknown
+
+	ULONG STDCALL AddRef() override
+	{
+		return ++RefCount;
+	}
+
+	ULONG STDCALL Release() override
+	{
+		check(RefCount > 0);
+		return --RefCount;
+	}
+
+	HRESULT STDCALL QueryInterface(REFIID iid, void** ppvObject) override
+	{
+		checkNoEntry(); // We do not expect or support QI on DXC allocator replacement
+		return ERROR_NOINTERFACE;
+	}
+};
+
+static IMalloc* GetDxcMalloc()
+{
+	static FDxcMalloc Instance;
+	return &Instance;
+}
+#endif // PLATFORM_WINDOWS
+
+static bool ReflectDXILAndBuildDescriptorRanges(const TArray<uint32>& DXILReflection, const FShaderCompilerInput& Input, FShaderCompilerOutput& Output, CrossCompiler::FHlslccHeaderWriter& CCHeaderWriter, FMetalShaderOutputMetaData& OutputData, uint32& NumCBVs, uint32& NumInstructions)
 {
 	// Reflect DXIL
 	TRefCountPtr<IDxcUtils> Utils;
+#if PLATFORM_MAC
 	HRESULT Result = DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(Utils.GetInitReference()));
+#elif PLATFORM_WINDOWS
+	dxc::DxcDllSupport& DxcDllHelper = GetDxcDllHelper();
+	HRESULT Result = DxcDllHelper.CreateInstance2(GetDxcMalloc(), CLSID_DxcUtils, Utils.GetInitReference());
+#endif
 	if (!SUCCEEDED(Result))
 	{
 		UE_LOG(LogShaders, Warning, TEXT("Failed to create DxcUtils"));
@@ -347,6 +445,13 @@ static bool ReflectDXILAndBuildDescriptorRanges(const TArray<uint32>& DXILReflec
 
 		D3D12_SHADER_DESC ShaderDesc = {};
 		ShaderReflection->GetDesc(&ShaderDesc);
+		
+		NumInstructions = ShaderDesc.InstructionCount;
+		
+		// Return a fraction of the number of instructions as DXIL is more verbose than DXBC.
+		// Ratio 119:307 was estimated by gathering average instruction count for D3D11 and D3D12 shaders in ShooterGame with result being ~ 357:921.
+		constexpr uint32 DxbcToDxilInstructionRatio[2] = { 119, 307 };
+		NumInstructions = NumInstructions * DxbcToDxilInstructionRatio[0] / DxbcToDxilInstructionRatio[1];
 
 		ProcessReflection(ShaderReflection.GetReference(), ShaderDesc.BoundResources, Input, Output, CCHeaderWriter, OutputData, NumCBVs);
 
@@ -466,7 +571,6 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 	uint32 CRCLen = 0;
 	uint32 CRC = 0;
 	uint32 SourceLen = 0;
-	int32 Result = 0;
 	
 	struct FMetalResourceTableEntry : FUniformResourceEntry
 	{
@@ -517,11 +621,25 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 		
 		TArray<FString> ExtraArgs;
 		
-		if (Input.Environment.CompilerFlags.Contains(CFLAG_ExtraShaderData))
+		if (Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbols))
 		{
 			ExtraArgs.Add(TEXT("-Zi"));
 			ExtraArgs.Add(TEXT("-Qembed_debug"));
 			ExtraArgs.Add(TEXT("--ignore-line-directives"));
+		}
+		
+		if (Input.Environment.CompilerFlags.Contains(CFLAG_Debug) || Input.Environment.CompilerFlags.Contains(CFLAG_SkipOptimizationsDXC))
+		{
+			// Currently cannot enable -Od because we have unbound parameters
+			ExtraArgs.Add(TEXT("-O1"));
+		}
+		else if (Input.Environment.CompilerFlags.Contains(CFLAG_StandardOptimization))
+		{
+			ExtraArgs.Add(TEXT("-O1"));
+		}
+		else
+		{
+			ExtraArgs.Add(TEXT("-O3"));
 		}
 		
 		// Load shader source into compiler context
@@ -561,8 +679,6 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 		
 		if (!CompilerContext.CompileHlslToDxil(Options, DxilData))
 		{
-			Result = 0;
-			
 			UE_LOG(LogShaders, Error, TEXT("Failed to produce DXIL bytecode for '%s' '%s'!"), *Input.EntryPointName, *Input.DumpDebugInfoPath);
 			CompilerContext.FlushErrors(Output.Errors);
 			
@@ -576,12 +692,20 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 			return;
 		}
 		
+		// Return code reflection if requested for shader analysis
+		if (Input.Environment.CompilerFlags.Contains(CFLAG_OutputAnalysisArtifacts))
+		{
+			FGenericShaderStat ShaderCodeReflection;
+			if (CrossCompiler::FShaderConductorContext::Disassemble(CrossCompiler::EShaderConductorIR::Dxil, DxilData.GetData(), DxilData.Num()*sizeof(uint32), ShaderCodeReflection))
+			{
+				Output.ShaderStatistics.Add(MoveTemp(ShaderCodeReflection));
+			}
+		}
+
 		if (bDumpDebugInfo)
 		{
 			DumpDebugShaderBinary(Input, DxilData.GetData(), DxilData.Num() * sizeof(uint32), TEXT("dxil"));
 		}
-		
-		Result = 1;
 		
 		ANSICHAR MainCRC[25];
 		CRCLen = DxilData.Num() * sizeof( uint32_t );
@@ -589,7 +713,7 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 		FCStringAnsi::Snprintf(MainCRC, 25, "Main_%0.8x_%0.8x", CRCLen, CRC);
 		
 		// Build shader metadata and root signature parameters
-		bool bSuccessfulReflection = ReflectDXILAndBuildDescriptorRanges(DxilData, Input, Output, CCHeaderWriter, OutputData, NumCBVs);
+		bool bSuccessfulReflection = ReflectDXILAndBuildDescriptorRanges(DxilData, Input, Output, CCHeaderWriter, OutputData, NumCBVs, Output.NumInstructions);
 		check(bSuccessfulReflection);
 		
 		// Build root parameters
@@ -636,7 +760,7 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 		IRCompilerSetEntryPointName(CompilerInstance, MainCRC);
 		IRCompilerSetGlobalRootSignature(CompilerInstance, RootSignature);
 		IRCompilerSetStageInGenerationMode(CompilerInstance, IRStageInCodeGenerationModeUseSeparateStageInFunction);
-		IRCompilerSetCompatibilityFlags(CompilerInstance, IRCompatibilityFlagBoundsCheck);
+		IRCompilerSetCompatibilityFlags(CompilerInstance, (IRCompatibilityFlags)(IRCompatibilityFlagBoundsCheck | IRCompatibilityFlagPositionInvariance | IRCompatibilityFlagSampleNanToZero | IRCompatibilityFlagTexWriteRoundingRTZ));
 		IRCompilerSetMinimumGPUFamily(CompilerInstance, IRGPUFamilyMetal3);
 		IRCompilerSetMinimumDeploymentTarget(CompilerInstance, IROperatingSystem_macOS, "15.0.0");
 		
@@ -815,44 +939,11 @@ void FMetalCompileShaderMSC::DoCompileMetalShader(
 		DumpDebugShaderText(Input, &MetalSource[0], MetalSource.size(), TEXT("metal"));
 	}
 
-	if (Result != 0)
-	{
-		Output.Target = Input.Target;
-		BuildMetalShaderOutput(Output, Input, MetalSource.c_str(), MetalSource.length(), CRCLen, CRC, VersionEnum, *Standard, *MinOSVersion, Output.Errors, OutputData.TypedBuffers, OutputData.InvariantBuffers, OutputData.TypedUAVs, OutputData.ConstantBuffers, bAllowFastIntrinsics
-		  , NumCBVs, OutputSizeVS, MaxInputPrimitivesPerMeshThreadgroupGS, bUsesDiscard, ReflectionJSON, MetalBytecode
-		);
-	}
-	else
-	{
-		// Log errors on failed compilation in this backend only when compiling from a debug dump USF.
-		if (EnumHasAnyFlags(Input.DebugInfoFlags, EShaderDebugInfoFlags::CompileFromDebugUSF))
-		{
-			for (const FShaderCompilerError& Error : Output.Errors)
-			{
-				UE_LOG(LogShaders, Error, TEXT("%s"), *Error.GetErrorStringWithLineMarker());
-			}
-			GLog->Flush();
-		}
-	}
+	Output.Target = Input.Target;
+	BuildMetalShaderOutput(Output, Input, MetalSource.c_str(), MetalSource.length(), CRCLen, CRC, VersionEnum, *Standard, *MinOSVersion, Output.Errors, OutputData.TypedBuffers, OutputData.InvariantBuffers, OutputData.TypedUAVs, OutputData.ConstantBuffers, bAllowFastIntrinsics
+		, NumCBVs, OutputSizeVS, MaxInputPrimitivesPerMeshThreadgroupGS, bUsesDiscard, ReflectionJSON, MetalBytecode
+	);
 }
 
-#else
-
-// TODO: Remove this when we have a dll version of MetalShaderConverter
-void FMetalCompileShaderMSC::DoCompileMetalShader(
-	const FShaderCompilerInput& Input,
-	FShaderCompilerOutput& Output,
-	const FString& InPreprocessedShader,
-	uint32 VersionEnum,
-	EMetalGPUSemantics Semantics,
-	uint32 MaxUnrollLoops,
-	EShaderFrequency Frequency,
-	bool bDumpDebugInfo,
-	const FString& Standard,
-	const FString& MinOSVersion)
-{
-	UE_LOG(LogShaders, Error, TEXT("Metal Shader Converter is currently unsupported on platforms other than MacOS"));
-}
-
-#endif // PLATFORM_MAC
+#endif // PLATFORM_MAC || PLATFORM_WINDOWS
 #endif // UE_METAL_USE_METAL_SHADER_CONVERTER

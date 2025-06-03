@@ -25,6 +25,8 @@ class FSceneUniformBuffer;
 struct FShaderCompilerEnvironment;
 struct FFrontLayerTranslucencyData;
 class FSceneInstanceCullingQuery;
+class FInstanceCullingManager;
+struct FPersistentViewId;
 
 namespace Froxel
 {
@@ -38,12 +40,25 @@ namespace Nanite
 	struct FRasterResults;
 }
 
+
+// Generally only one pass, but we collect this to handle exceptional cases
+struct FNaniteVirtualShadowMapRenderPass
+{
+	FSceneInstanceCullingQuery *SceneInstanceCullingQuery = nullptr;
+	TArray<FProjectedShadowInfo*, SceneRenderingAllocator> Shadows;
+	uint32 TotalPrimaryViews = 0u;
+	uint32 MaxCullingViews = 0u;
+	Nanite::FPackedViewArray* VirtualShadowMapViews = nullptr;
+};
+
 inline bool IsSinglePageVirtualShadowMap(int32 VirtualShadowMapId)
 {
 	return VirtualShadowMapId < int32(VSM_MAX_SINGLE_PAGE_SHADOW_MAPS);
 }
 
 bool DoesVSMWantFroxels(EShaderPlatform ShaderPlatform);
+
+bool IsVirtualShadowMapLocalReceiverMaskEnabled();
 
 class FVirtualShadowMap
 {
@@ -59,7 +74,6 @@ public:
 	static constexpr uint32 MaxMipLevels =  VSM_MAX_MIP_LEVELS;
 	static constexpr uint32 VirtualMaxResolutionXY =  VSM_VIRTUAL_MAX_RESOLUTION_XY;
 	static constexpr uint32 RasterWindowPages = VSM_RASTER_WINDOW_PAGES;
-	static constexpr uint32 PageTableSize =  VSM_PAGE_TABLE_SIZE;
 
 	static constexpr uint32 PhysicalPageAddressBits = 16U;
 	static constexpr uint32 MaxPhysicalTextureDimPages = 1U << PhysicalPageAddressBits;
@@ -99,8 +113,14 @@ struct FVirtualShadowMapProjectionShaderData
 	float LightSourceRadius;
 
 	FIntPoint ClipmapCornerRelativeOffset = FIntPoint(0, 0);
-	int32 ClipmapLevel = MAX_int32;			// "Absolute" level, can be negative. Max_int32 if not a clipmap.
-	int32 ClipmapLevelCountRemaining = -1;	// Remaining levels, relative to this one. Negative if not a clipmap.
+
+	// Packed ClipmapLevel and ClipmapLevelCountRemaining, -1 if not a clipmap
+	// "Absolute" level, can be negative. Max_int32 if not a clipmap.
+	// Remaining levels, relative to this one. Negative if not a clipmap.
+	int32 ClipmapLevel_ClipmapLevelCountRemaining = -1;
+
+	// See PackCullingViewId for details
+	int32 PackedCullingViewId = 0u;
 
 	uint32 Flags = 0U;
 	// This clipmap level should allow WPO if this value is less than InstanceWPODisableDistanceSquared
@@ -109,15 +129,10 @@ struct FVirtualShadowMapProjectionShaderData
 	
 	uint32 MinMipLevel = 0u;
 	// Note: Seems the FMatrix forces 16-byte alignment so pad as needed.
+
+	static uint32 PackCullingViewId(int32 SceneRendererPrimaryViewId, const FPersistentViewId& PersistentViewId);
 };
 static_assert(sizeof(FVirtualShadowMapProjectionShaderData) == (16*18), "FVirtualShadowMapProjectionShaderData does not match size in shader. See VirtualShadowMapProjectionStructs.ush.");
-
-struct FVirtualShadowMapHZBMetadata
-{
-	FViewMatrices ViewMatrices;
-	FIntRect	  ViewRect;
-	uint32		  TargetLayerIndex = INDEX_NONE;
-};
 
 BEGIN_SHADER_PARAMETER_STRUCT(FVirtualShadowMapPerViewParameters, )
 	// Light grid with only the lights that have VSMs present
@@ -144,6 +159,11 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FVirtualShadowMapUniformParameters, )
 	SHADER_PARAMETER(FVector4f, RecPhysicalPoolSize)
 	SHADER_PARAMETER(FIntPoint, PhysicalPoolSize)
 	SHADER_PARAMETER(FIntPoint, PhysicalPoolSizePages)
+	// TODO: verify whether this turns into 2 loads or one
+	SHADER_PARAMETER(uint32, PageTableRowShift)
+	SHADER_PARAMETER(uint32, PageTableRowMask)
+	// xy == PageTableTextureSize, zw == 1.0f/PageTableTextureSize
+	SHADER_PARAMETER(FVector4f, PageTableTextureSizeInvSize) 
 
 	// Set to 1 if r.Shadow.Virtual.NonNanite.IncludeInCoarsePages is set to 0 in order to signal that we want to use the legacy path for just excluding non-nanite
 	SHADER_PARAMETER(uint32, bExcludeNonNaniteFromCoarsePages)
@@ -154,8 +174,9 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FVirtualShadowMapUniformParameters, )
 	// For shadow page age calculations
 	SHADER_PARAMETER(uint32, SceneFrameNumber)
 
-	SHADER_PARAMETER(uint32, bClipmapGreedyLevelSelection)
 	SHADER_PARAMETER(float, GlobalResolutionLodBias)
+	SHADER_PARAMETER(int32, bEnableReceiverMasks)
+	SHADER_PARAMETER(int32, MipModeLocal)
 
 	// SMRT parameters that are sometimes used globally
 	SHADER_PARAMETER(float, ScreenRayLength)
@@ -177,8 +198,11 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FVirtualShadowMapUniformParameters, )
 	SHADER_PARAMETER(uint32, SMRTHairRayCount)
 
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, ProjectionData)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, PageTable)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, PageFlags)
+
+	SHADER_PARAMETER_SAMPLER(SamplerState, PageTableSampler)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, PageTable)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, PageFlags)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, PageReceiverMasks)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, AllocatedPageRectBounds)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, UncachedPageRectBounds)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<uint>, PhysicalPagePool)
@@ -313,15 +337,13 @@ public:
 
 	static void SetShaderDefines(FShaderCompilerEnvironment& OutEnvironment);
 
-	void MergeStaticPhysicalPages(FRDGBuilder& GraphBuilder);
-
 	void UpdatePhysicalPageAddresses(FRDGBuilder& GraphBuilder);
 
 	void BuildPageAllocations(
 		FRDGBuilder& GraphBuilder,
 		const FMinimalSceneTextures& SceneTextures,
 		const TConstArrayView<FViewInfo> &Views,
-		const FSortedLightSetSceneInfo& SortedLights, 
+		const FSceneRenderer& SceneRenderer,
 		const TConstArrayView<FVisibleLightInfo>& VisibleLightInfos,
 		const FSingleLayerWaterPrePassResult* SingleLayerWaterPrePassResult,
 		const FFrontLayerTranslucencyData& FrontLayerTranslucencyData,
@@ -343,19 +365,24 @@ public:
 		return UniformParameters.StaticHZBArrayIndex > 0;
 	}
 
-	void CreateMipViews( TArray<Nanite::FPackedView, SceneRenderingAllocator>& Views ) const;
-
-	Nanite::FPackedViewArray* CreateVirtualShadowMapNaniteViews(FRDGBuilder& GraphBuilder, TConstArrayView<FViewInfo> Views, TConstArrayView<FProjectedShadowInfo*> Shadows, float ShadowsLODScaleFactor, FSceneInstanceCullingQuery* InstanceCullingQuery);
+	void CreateMipViews(TArray<Nanite::FPackedView, SceneRenderingAllocator>& Views) const;
 
 	/**
 	 * Draw Nanite geometry into the VSMs.
 	 */
-	void RenderVirtualShadowMapsNanite(FRDGBuilder& GraphBuilder, FSceneRenderer& SceneRenderer, bool bUpdateNaniteStreaming, const FNaniteVisibilityQuery* VisibilityQuery, Nanite::FPackedViewArray* VirtualShadowMapViews, FSceneInstanceCullingQuery* SceneInstanceCullingQuery);
+	void RenderVirtualShadowMapsNanite(
+		FRDGBuilder& GraphBuilder,
+		FSceneRenderer& SceneRenderer,
+		bool bUpdateNaniteStreaming,
+		const FNaniteVisibilityQuery* VisibilityQuery,
+		TConstArrayView<FNaniteVirtualShadowMapRenderPass> VirtualShadowMapPasses);
 
 	/**
 	 * Draw Non-Nanite geometry into the VSMs.
 	 */
 	void RenderVirtualShadowMapsNonNanite(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniformBuffer, const TArray<FProjectedShadowInfo*, SceneRenderingAllocator>& VirtualSmMeshCommandPasses, TArrayView<FViewInfo> Views);
+
+	void PostRender(FRDGBuilder& GraphBuilder);
 
 	void RenderDebugInfo(FRDGBuilder& GraphBuilder, TArrayView<FViewInfo> Views);
 	
@@ -385,15 +412,20 @@ public:
 
 	void UpdateHZB(FRDGBuilder& GraphBuilder);		
 
-	// Add render views, and mark shadow maps as rendered for a given clipmap or set of VSMs, returns the number of primary views added.
-	uint32 AddRenderViews(const FProjectedShadowInfo* ProjectedShadowInfo, TConstArrayView<FViewInfo> Views, float LODScaleFactor, bool bSetHzbParams, bool bUpdateHZBMetaData, bool bClampToNearPlane, TArray<Nanite::FPackedView, SceneRenderingAllocator>& OutVirtualShadowViews);
+	// Add render views, and mark shadow maps as rendered for a given clipmap or set of VSMs
+	void AddRenderViews(
+		const FProjectedShadowInfo* ProjectedShadowInfo,
+		TConstArrayView<FViewInfo> Views,
+		float LODScaleFactor,
+		bool bSetHzbParams,
+		bool bUpdateHZBMetaData,
+		TArray<Nanite::FPackedView,	SceneRenderingAllocator>& OutVirtualShadowViews) const;
 
 	// Add visualization composite pass, if enabled
 	FScreenPassTexture AddVisualizePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, int32 ViewIndex, EVSMVisualizationPostPass Pass, FScreenPassTexture& SceneColor, FScreenPassRenderTarget& Output);
 
 	//
 	bool UseHzbOcclusion() const { return bUseHzbOcclusion; }
-	bool UseTwoPassHzbOcclusion() const { return bUseTwoPassHzbOcclusion; }
 
 	/**
 	 * Helper function to add clamping when interpolating the LOD resolution biases to ensure the bias for moving lights can never be lower than the one for not.
@@ -416,15 +448,19 @@ public:
 	FRDGBufferRef PhysicalPageMetaDataRDG = nullptr;
 
 	// Buffer that serves as the page table for all virtual shadow maps
-	FRDGBufferRef PageTableRDG = nullptr;
-	
+	FRDGTextureRef PageTableRDG = nullptr;
 	// Buffer that holds page requests during marking/page management
 	// Later it gets potentially reused to mark invalidations (see VirtualShadowMapArrayCacheManager)
-	FRDGBufferRef PageRequestFlagsRDG = nullptr;
-
+	FRDGTextureRef PageRequestFlagsRDG = nullptr;
 	// Buffer that stores flags (uints) marking each page that needs to be rendered and cache status, for all virtual shadow maps.
 	// Flag values defined in PageAccessCommon.ush
-	FRDGBufferRef PageFlagsRDG = nullptr;
+	FRDGTextureRef PageFlagsRDG = nullptr;
+
+	// Per-page receiver mask 8x8 bits (stored as 2x2 x 4x4 bits - in 32-bits for now because of atomics, later in true 16-bit words hopefully)
+	FRDGTextureRef PageReceiverMasksRDG = nullptr;
+
+	// Buffer that receives stats from Nanite about the geometry that was rendered into each VSM
+	FRDGBufferRef NanitePerformanceFeedbackRDG = nullptr;
 
 	// List(s) of physical pages used during allocation/updates
 	// These can be saved frame to frame to allow keeping an LRU-sorted order for cached pages
@@ -461,7 +497,22 @@ private:
 
 	void AppendPhysicalPageList(FRDGBuilder& GraphBuilder, bool bEmptyToAvailable);
 
-	uint32 AddRenderViews(const TSharedPtr<FVirtualShadowMapClipmap>& Clipmap, const FViewInfo* CullingView, float LODScaleFactor, bool bSetHzbParams, bool bUpdateHZBMetaData, TArray<Nanite::FPackedView, SceneRenderingAllocator>& OutVirtualShadowViews);
+	void AddRenderViewsLocal(
+		const FProjectedShadowInfo* ProjectedShadowInfo,
+		TConstArrayView<FViewInfo> Views,
+		float LODScaleFactor,
+		bool bSetHzbParams,
+		bool bUpdateHZBMetaData,
+		TArray<Nanite::FPackedView,	SceneRenderingAllocator>& OutVirtualShadowViews) const;
+
+	void AddRenderViewsClipmap(
+		const TSharedPtr<FVirtualShadowMapClipmap>& Clipmap,
+		const FViewInfo* CullingView,
+		float LODScaleFactor,
+		bool bSetHzbParams,
+		bool bUpdateHZBMetaData,
+		TArray<Nanite::FPackedView,
+		SceneRenderingAllocator>& OutVirtualShadowViews) const;
 
 	TRDGUniformBufferRef<FVirtualShadowMapUniformParameters> GetUncachedUniformBuffer(FRDGBuilder& GraphBuilder) const;
 	void UpdateCachedUniformBuffers(FRDGBuilder& GraphBuilder);
@@ -479,8 +530,6 @@ private:
 	FScene &Scene;
 	//
 	bool bUseHzbOcclusion = true;
-	bool bUseTwoPassHzbOcclusion = true;
-	bool bNonNaniteUseRadiusThreshold = true;
 
 	bool bInitialized = false;
 
@@ -489,4 +538,6 @@ private:
 
 	// Is backface culling of pixels enabled? We store this here to keep it consistent between projection and generation
 	bool bCullBackfacingPixels = false;
+
+	FRDGTextureRef PageTableDummyRDG = nullptr;
 };

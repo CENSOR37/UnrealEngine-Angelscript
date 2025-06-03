@@ -27,8 +27,9 @@ public:
 	TSharedPtr< FUICommandInfo > Exit;
 	TSharedPtr< FUICommandInfo > ChooseFilesToSave;
 	TSharedPtr< FUICommandInfo > ViewChangelists;
+	TSharedPtr< FUICommandInfo > ViewSnapshotHistory;
 	TSharedPtr< FUICommandInfo > SubmitContent;
-	TSharedPtr< FUICommandInfo > SyncContent;
+	TSharedPtr< FUICommandInfo > CheckOutModifiedFiles;
 	TSharedPtr< FUICommandInfo > ConnectToSourceControl;
 	TSharedPtr< FUICommandInfo > ChangeSourceControlSettings;
 	TSharedPtr< FUICommandInfo > NewProject;
@@ -51,7 +52,6 @@ public:
 	TSharedPtr< FUICommandInfo > OpenDebugView;
 	TSharedPtr< FUICommandInfo > OpenClassViewer;
 	TSharedPtr< FUICommandInfo > OpenWidgetReflector;
-	TSharedPtr< FUICommandInfo > OpenMarketplace;
 
 	TSharedPtr< FUICommandInfo > DocumentationHome;
 	TSharedPtr< FUICommandInfo > BrowseAPIReference;
@@ -114,9 +114,6 @@ public:
 	/** Determine whether we are allowed to submit content at this moment */
 	static bool CanSubmitContent();
 
-	/** Determine whether we are allocated to sync content at this moment */
-	static bool CanSyncContent();
-	
 	/** Opens a dialog to choose packages to save */
 	static void ChoosePackagesToSave();
 
@@ -125,6 +122,18 @@ public:
 
 	/** Determines whether we can show the changelist view */
 	static bool CanViewChangelists();
+
+	/** Opens a dialog to view the past snapshots */
+	static void ViewSnapshotHistory();
+
+	/** Determines whether we can show the past snapshots view */
+	static bool CanViewSnapshotHistory();
+
+	/** Opens a dialog to check out any assets which have been modified */
+	static void CheckOutModifiedFiles();
+
+	/** Determines whether we can show the dialog to check out any assets which have been modified */
+	static bool CanCheckOutModifiedFiles();
 
 	/** Enable source control features */
 	static void ConnectToSourceControl();
@@ -272,8 +281,6 @@ public:
 	/** Gathers all available projects the user can switch to from main menu */
 	static void CacheProjectNames();
 
-	/** Opens the marketplace */
-	static void OpenMarketplace();
 public:
 
 	// List of projects that the user can switch to.

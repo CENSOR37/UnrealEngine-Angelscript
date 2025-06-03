@@ -3,6 +3,8 @@
 #pragma once
 
 #include "IO/PackageStore.h"
+#include "Templates/SharedPointer.h"
+#include "HAL/Runnable.h"
 
 #if !UE_BUILD_SHIPPING
 
@@ -41,8 +43,28 @@ private:
 	{
 		TArray<FPackageId> ImportedPackages;
 		TArray<FSHAHash> ShaderMapHashes;
+#if WITH_EDITOR
+		EPackageStoreEntryFlags Flags;
+		TArray<FPackageId> OptionalSegmentImportedPackageIds;
+#endif
 	};
 	TMap<FPackageId, FStoreEntry> StoreEntriesMap;
+
+	class FAsyncInitRunnable : public FRunnable
+	{
+	public:
+		FAsyncInitRunnable(FStorageServerPackageStoreBackend& InOwner, FStorageServerConnection& InConnection);
+		virtual ~FAsyncInitRunnable();
+		void WaitForCompletion() const;
+
+	private:
+		virtual uint32 Run() override;
+
+		FStorageServerPackageStoreBackend& Owner;
+		FStorageServerConnection& Connection;
+		class FEvent* IsCompleted;
+	};
+	TSharedPtr<FAsyncInitRunnable, ESPMode::ThreadSafe> AsyncInit;
 };
 
 #endif

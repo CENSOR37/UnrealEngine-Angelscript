@@ -378,25 +378,54 @@ void SOutlinerView::UpdateOutlinerColumns()
 
 	// ----------------------------------------------------------------------------------------------------------
 	// Populate columns
-	const int32 NumFarLeftGutter	= CreateOutlinerColumnsForGroup(0,											  EOutlinerColumnGroup::FarLeftGutter);
-	const int32 NumLeftGutter		= CreateOutlinerColumnsForGroup(NumFarLeftGutter,							  EOutlinerColumnGroup::LeftGutter);
-	const int32 NumCenter			= CreateOutlinerColumnsForGroup(NumFarLeftGutter + NumLeftGutter,             EOutlinerColumnGroup::Center);
-	const int32 NumRightGutter		= CreateOutlinerColumnsForGroup(NumFarLeftGutter + NumLeftGutter + NumCenter, EOutlinerColumnGroup::RightGutter);
+	int32 CurrentIndex = 0;
+
+	const int32 NumLeftGutter = CreateOutlinerColumnsForGroup(CurrentIndex, EOutlinerColumnGroup::LeftGutter);
+	CurrentIndex += NumLeftGutter;
+	
+	const int32 NumToggles = CreateOutlinerColumnsForGroup(CurrentIndex, EOutlinerColumnGroup::AssetToggles);
+	CurrentIndex += NumToggles;
+
+	const int32 NumMuteSoloToggles = CreateOutlinerColumnsForGroup(CurrentIndex, EOutlinerColumnGroup::TransientToggles);
+	CurrentIndex += NumMuteSoloToggles;
+
+	const int32 NumCenter = CreateOutlinerColumnsForGroup(CurrentIndex, EOutlinerColumnGroup::Center);
+	CurrentIndex += NumCenter;
+
+	const int32 NumRightGutter = CreateOutlinerColumnsForGroup(CurrentIndex, EOutlinerColumnGroup::RightGutter);
+	CurrentIndex += NumRightGutter;
 
 	// ----------------------------------------------------------------------------------------------------------
 	// Add some padding to the leading and trailing edge of the first and last columns in each group respectively
 	//    This is implemented this way because columns can be turned on and off dynamically, but we must
 	//    always have a consistent padding within the group. Separators dynamically appear based on the presence of
 	//    each group so we can't put padding on those
-	if (NumLeftGutter > 0)
+	const float DefaultGroupPadding = 2.f;
+	if (NumToggles > 0)
 	{
-		ColumnMetaData->Columns[NumFarLeftGutter].CellPadding.Left  += 4.f;
-		ColumnMetaData->Columns[NumFarLeftGutter+NumLeftGutter-1].CellPadding.Right += 4.f;
+		const int32 FirstIndex = NumLeftGutter;
+		const int32 LastIndex = FirstIndex + NumToggles - 1;
+
+		ColumnMetaData->Columns[FirstIndex].CellPadding.Left += DefaultGroupPadding;
+		ColumnMetaData->Columns[LastIndex].CellPadding.Right += DefaultGroupPadding;
 	}
+
+	if (NumMuteSoloToggles > 0)
+	{
+		const int32 FirstIndex = NumLeftGutter + NumToggles;
+		const int32 LastIndex = FirstIndex + NumMuteSoloToggles - 1;
+
+		ColumnMetaData->Columns[FirstIndex].CellPadding.Left += DefaultGroupPadding;
+		ColumnMetaData->Columns[LastIndex].CellPadding.Right += DefaultGroupPadding;
+	}
+
 	if (NumCenter > 0)
 	{
-		ColumnMetaData->Columns[NumFarLeftGutter+NumLeftGutter            ].CellPadding.Left  += 4.f;
-		ColumnMetaData->Columns[NumFarLeftGutter+NumLeftGutter+NumCenter-1].CellPadding.Right += 4.f;
+		const int32 FirstIndex = NumLeftGutter + NumToggles + NumMuteSoloToggles;
+		const int32 LastIndex = FirstIndex + NumCenter - 1;
+
+		ColumnMetaData->Columns[FirstIndex].CellPadding.Left += DefaultGroupPadding;
+		ColumnMetaData->Columns[LastIndex].CellPadding.Right += DefaultGroupPadding;
 	}
 
 	// No additional padding on the right gutter intentionally
@@ -404,28 +433,35 @@ void SOutlinerView::UpdateOutlinerColumns()
 	// ----------------------------------------------------------------------------------------------------------
 	// Add separators between the groups.
 	//      Only add separators if they actually separate columns.
-	int32 NumSeparators = 0;
-
-	int32 InsertIndex = NumFarLeftGutter;
+	int32 InsertIndex = NumLeftGutter;
 	if (InsertIndex < ColumnMetaData->Columns.Num())
 	{
+		int32 NumSeparators = 0;
+
 		InsertSeparatorColumn(InsertIndex++, ++NumSeparators);
-		if (NumLeftGutter > 0)
+
+		auto InsertSeparatorAfterGroup = [this, &NumSeparators, &InsertIndex](const int32 InIndex)
 		{
-			InsertIndex += NumLeftGutter;
+			InsertIndex += InIndex;
 			if (InsertIndex < ColumnMetaData->Columns.Num())
 			{
 				InsertSeparatorColumn(InsertIndex++, ++NumSeparators);
 			}
+		};
+
+		if (NumToggles > 0)
+        {
+        	InsertSeparatorAfterGroup(NumToggles);
+        }
+
+		if (NumMuteSoloToggles > 0)
+		{
+			InsertSeparatorAfterGroup(NumMuteSoloToggles);
 		}
 
 		if (NumCenter > 0)
 		{
-			InsertIndex += NumCenter;
-			if (InsertIndex < ColumnMetaData->Columns.Num())
-			{
-				InsertSeparatorColumn(InsertIndex++, ++NumSeparators);
-			}
+			InsertSeparatorAfterGroup(NumCenter);
 		}
 	}
 }
@@ -792,8 +828,9 @@ TSharedPtr<SWidget> SOutlinerView::OnContextMenuOpening()
 	TSharedPtr<SWidget> ContextMenu;
 
 	// Open a context menu for the first selected item if it is selectable
-	for (TWeakViewModelPtr<IOutlinerExtension> WeakSelectedItem : GetSelectedItems())
+	if (auto It = GetSelectedItems(); It.Num() > 0) 
 	{
+		TWeakViewModelPtr<IOutlinerExtension> WeakSelectedItem = It[0];
 		TViewModelPtr<IOutlinerExtension> SelectedItem = WeakSelectedItem.Pin();
 
 		// Items are selectable by default, but can opt-in to conditionally selectable
@@ -806,7 +843,6 @@ TSharedPtr<SWidget> SOutlinerView::OnContextMenuOpening()
 			TSharedPtr<FEditorViewModel> EditorViewModel = GetOutlinerModel()->GetEditor();
 			ContextMenu = SelectedItem->CreateContextMenuWidget(EditorViewModel);
 		}
-		break;
 	}
 
 	// Otherwise, add a general menu for options
@@ -1088,6 +1124,20 @@ void SOutlinerView::OnExpansionChanged(TWeakViewModelPtr<IOutlinerExtension> InW
 			SetItemExpansion(Child, true);
 		}
 	}
+
+	// Also, expand/collapse any selected items if this item is selected
+	TArray<TWeakViewModelPtr<IOutlinerExtension>> WeakSelectedItems = GetSelectedItems();
+	if (WeakSelectedItems.Contains(InWeakItem))
+	{
+		for (TWeakViewModelPtr<IOutlinerExtension> WeakItem : WeakSelectedItems)
+		{
+			TViewModelPtr<IOutlinerExtension> Item = WeakItem.Pin();
+			if (Item && Item != InWeakItem)
+			{
+				SetItemExpansion(Item, bIsExpanded);
+			}
+		}
+	}
 }
 
 void SOutlinerView::SetItemExpansionRecursive(TWeakViewModelPtr<IOutlinerExtension> InItem, bool bIsExpanded)
@@ -1130,8 +1180,9 @@ TSharedPtr<STrackLane> SOutlinerView::FindOrCreateParentLane(TViewModelPtr<IOutl
 		if (TrackAreaParameters.LaneType == ETrackAreaLaneType::Nested)
 		{
 			// Find the first outliner extension parent (should be the same as ParentTrackArea really)
-			for (const TViewModelPtr<IOutlinerExtension>& OutlinerExtItem : ParentTrackArea.AsModel()->GetAncestorsOfType<IOutlinerExtension>(true))
+			if (auto AncestorsIt = ParentTrackArea.AsModel()->GetAncestorsOfType<IOutlinerExtension>(true); AncestorsIt)
 			{
+				const TViewModelPtr<IOutlinerExtension>& OutlinerExtItem = *AncestorsIt;
 				TSharedPtr<STrackLane> TrackLane = TrackArea->FindTrackSlot(OutlinerExtItem);
 				if (!TrackLane)
 				{

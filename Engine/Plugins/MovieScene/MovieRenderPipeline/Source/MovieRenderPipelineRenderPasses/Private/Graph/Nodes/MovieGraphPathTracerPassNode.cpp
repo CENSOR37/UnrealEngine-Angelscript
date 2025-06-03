@@ -16,6 +16,7 @@ TUniquePtr<UE::MovieGraph::Rendering::FMovieGraphImagePassBase> UMovieGraphPathT
 
 UMovieGraphPathTracerRenderPassNode::UMovieGraphPathTracerRenderPassNode()
 	: SpatialSampleCount(1)
+	, SeedOffset(0)
 	, bEnableReferenceMotionBlur(true)
 	, bEnableDenoiser(true)
 	, DenoiserType(EMovieGraphPathTracerDenoiserType::Spatial)
@@ -23,6 +24,7 @@ UMovieGraphPathTracerRenderPassNode::UMovieGraphPathTracerRenderPassNode()
 	, bWriteAllSamples(false)
 	, bDisableToneCurve(false)
 	, bAllowOCIO(true)
+	, TileCount(1)
 {
 	ShowFlags->ApplyDefaultShowFlagValue(VMI_PathTracing, true);
 	// TODO: Showflag for SetMotionBlur()?
@@ -39,6 +41,15 @@ UMovieGraphPathTracerRenderPassNode::UMovieGraphPathTracerRenderPassNode()
 		NewPass.bEnabled = false;
 		NewPass.bHighPrecisionOutput = MaterialPath.Equals(DefaultDepthAsset);
 	}
+}
+
+void UMovieGraphPathTracerRenderPassNode::GetFormatResolveArgs(FMovieGraphResolveArgs& OutMergedFormatArgs, const FMovieGraphRenderDataIdentifier& InRenderDataIdentifier) const
+{
+	OutMergedFormatArgs.FilenameArguments.Add(TEXT("path_tracer_sampling_count"), FString::FromInt(SpatialSampleCount));
+	OutMergedFormatArgs.FilenameArguments.Add(TEXT("path_tracer_seed_offset"), FString::FromInt(SeedOffset));
+
+	OutMergedFormatArgs.FileMetadata.Add(TEXT("unreal/pathTracer/samplingCount"), FString::FromInt(SpatialSampleCount));
+	OutMergedFormatArgs.FileMetadata.Add(TEXT("unreal/pathTracer/seedOffset"), FString::FromInt(SeedOffset));
 }
 
 #if WITH_EDITOR
@@ -197,6 +208,11 @@ int32 UMovieGraphPathTracerRenderPassNode::GetNumSpatialSamples() const
 	return SpatialSampleCount;
 }
 
+int32 UMovieGraphPathTracerRenderPassNode::GetSeedOffset() const
+{
+	return SeedOffset;
+}
+
 int32 UMovieGraphPathTracerRenderPassNode::GetNumSpatialSamplesDuringWarmUp() const
 {
 	// Path Tracer doesn't have an image history like the deferred renderer, so it doesn't need
@@ -227,6 +243,31 @@ FEngineShowFlags UMovieGraphPathTracerRenderPassNode::GetShowFlags() const
 	OutShowFlags.SetMotionBlur(!bEnableReferenceMotionBlur);
 
 	return OutShowFlags;
+}
+
+bool UMovieGraphPathTracerRenderPassNode::GetEnableHighResolutionTiling() const
+{
+	return bEnableHighResolutionTiling;
+}
+
+FIntPoint UMovieGraphPathTracerRenderPassNode::GetTileCount() const
+{
+	return bEnableHighResolutionTiling ? FIntPoint(TileCount, TileCount) : FIntPoint(1, 1);
+}
+
+float UMovieGraphPathTracerRenderPassNode::GetTileOverlapPercentage() const
+{
+	return bEnableHighResolutionTiling ? OverlapPercentage : 0;
+}
+
+bool UMovieGraphPathTracerRenderPassNode::GetEnablePageToSystemMemory() const
+{
+	return bPageToSystemMemory;
+}
+
+bool UMovieGraphPathTracerRenderPassNode::GetEnableHistoryPerTile() const
+{
+	return bAllocateHistoryPerTile;
 }
 
 void UMovieGraphPathTracerRenderPassNode::UpdateTelemetry(FMoviePipelineShotRenderTelemetry* InTelemetry) const

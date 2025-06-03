@@ -1,16 +1,25 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Tasks/StateTreeRunParallelStateTreeTask.h"
-
 #include "StateTreeExecutionContext.h"
+#include "StateTreeExecutionTypes.h"
+#include "StateTreeInstanceData.h"
 
 #define LOCTEXT_NAMESPACE "StateTree"
+
+void FStateTreeRunParallelStateTreeExecutionExtension::ScheduleNextTick(const FContextParameters& Context)
+{
+	const FStateTreeMinimalExecutionContext ExecutionContext(&Context.Owner, &Context.StateTree, Context.InstanceData);
+	const FStateTreeScheduledTick ScheduledTick = ExecutionContext.GetNextScheduledTick();
+	WeakExecutionContext.UpdateScheduledTickRequest(ScheduledTickHandle, ScheduledTick);
+}
 
 FStateTreeRunParallelStateTreeTask::FStateTreeRunParallelStateTreeTask()
 {
 	bShouldCopyBoundPropertiesOnTick = false;
 	bShouldCopyBoundPropertiesOnExitState = false;
 	bShouldAffectTransitions = true;
+	bConsideredForScheduling = false;
 }
 
 EStateTreeRunStatus FStateTreeRunParallelStateTreeTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transitions) const
@@ -20,6 +29,19 @@ EStateTreeRunStatus FStateTreeRunParallelStateTreeTask::EnterState(FStateTreeExe
 	if (!StateTreeToRun.IsValid())
 	{
 		return EStateTreeRunStatus::Failed;
+	}
+
+	// Find if it's a recursive call. The detection is not perfect. For example: StateTrees with a parallel task that links to each other cannot be detected.
+	const bool bInParentContext = Context.GetActiveFrames().ContainsByPredicate([NewTree = StateTreeToRun.GetStateTree()](const FStateTreeExecutionFrame& Frame){ return Frame.StateTree == NewTree; });
+	if (bInParentContext)
+	{
+		UE_LOG(LogStateTree, Warning, TEXT("Trying to start a new parallel tree from the same tree '%s'"), *StateTreeToRun.GetStateTree()->GetName());
+		return EStateTreeRunStatus::Failed;
+	}
+
+	if (InstanceData.ScheduledTickHandle.IsValid())
+	{
+		Context.RemoveScheduledTickRequest(InstanceData.ScheduledTickHandle);
 	}
 
 	// Share event queue with parent tree.
@@ -35,7 +57,18 @@ EStateTreeRunStatus FStateTreeRunParallelStateTreeTask::EnterState(FStateTreeExe
 		return EStateTreeRunStatus::Failed;
 	}
 
-	return ParallelTreeContext.Start(&StateTreeToRun.GetParameters());
+	FStateTreeRunParallelStateTreeExecutionExtension Extension;
+	Extension.WeakExecutionContext = Context.MakeWeakExecutionContext();
+	const EStateTreeRunStatus RunStatus = ParallelTreeContext.Start(FStateTreeExecutionContext::FStartParameters
+		{
+			.GlobalParameters = &StateTreeToRun.GetParameters(),
+			.ExecutionExtension = TInstancedStruct<FStateTreeRunParallelStateTreeExecutionExtension>::Make(MoveTemp(Extension))
+		});
+
+	InstanceData.ScheduledTickHandle = Context.AddScheduledTickRequest(ParallelTreeContext.GetNextScheduledTick());
+	InstanceData.TreeInstanceData.GetMutableExecutionState()->ExecutionExtension.GetMutable<FStateTreeRunParallelStateTreeExecutionExtension>().ScheduledTickHandle = InstanceData.ScheduledTickHandle;
+
+	return RunStatus;
 }
 
 EStateTreeRunStatus FStateTreeRunParallelStateTreeTask::Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const
@@ -52,7 +85,9 @@ EStateTreeRunStatus FStateTreeRunParallelStateTreeTask::Tick(FStateTreeExecution
 		return EStateTreeRunStatus::Failed;
 	}
 
-	return ParallelTreeContext.TickUpdateTasks(DeltaTime);
+	const EStateTreeRunStatus RunStatus = ParallelTreeContext.TickUpdateTasks(DeltaTime);
+	Context.UpdateScheduledTickRequest(InstanceData.ScheduledTickHandle, ParallelTreeContext.GetNextScheduledTick());
+	return RunStatus;
 }
 
 void FStateTreeRunParallelStateTreeTask::TriggerTransitions(FStateTreeExecutionContext& Context) const
@@ -70,6 +105,7 @@ void FStateTreeRunParallelStateTreeTask::TriggerTransitions(FStateTreeExecutionC
 	}
 
 	ParallelTreeContext.TickTriggerTransitions();
+	Context.UpdateScheduledTickRequest(InstanceData.ScheduledTickHandle, ParallelTreeContext.GetNextScheduledTick());
 }
 
 void FStateTreeRunParallelStateTreeTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
@@ -87,6 +123,7 @@ void FStateTreeRunParallelStateTreeTask::ExitState(FStateTreeExecutionContext& C
 	}
 
 	ParallelTreeContext.Stop();
+	Context.RemoveScheduledTickRequest(InstanceData.ScheduledTickHandle);
 }
 
 const FStateTreeReference& FStateTreeRunParallelStateTreeTask::GetStateTreeToRun(FStateTreeExecutionContext& Context, FInstanceDataType& InstanceData) const
@@ -103,7 +140,7 @@ const FStateTreeReference& FStateTreeRunParallelStateTreeTask::GetStateTreeToRun
 }
 
 #if WITH_EDITOR
-EDataValidationResult FStateTreeRunParallelStateTreeTask::Compile(FStateTreeDataView InstanceDataView, TArray<FText>& ValidationMessages)
+EDataValidationResult FStateTreeRunParallelStateTreeTask::Compile(UE::StateTree::ICompileNodeContext& Context)
 {
 	TransitionHandlingPriority = EventHandlingPriority;
 
@@ -131,7 +168,7 @@ FText FStateTreeRunParallelStateTreeTask::GetDescription(const FGuid& ID, FState
 	const FInstanceDataType* InstanceData = InstanceDataView.GetPtr<FInstanceDataType>();
 	check(InstanceData);
 
-	FText StateTreeValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, StateTree)), Formatting);
+	FText StateTreeValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, StateTree)), Formatting);
 	if (StateTreeValue.IsEmpty())
 	{
 		StateTreeValue = FText::FromString(GetNameSafe(InstanceData->StateTree.GetStateTree()));

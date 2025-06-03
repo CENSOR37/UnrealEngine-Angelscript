@@ -9,40 +9,82 @@
 #include "Compute/PCGDataBinding.h"
 #include "ComputeFramework/ComputeGraphInstance.h"
 
+#include "Tasks/Task.h"
 #include "UObject/StrongObjectPtr.h"
 
 #include "PCGComputeGraphElement.generated.h"
+
+class UPCGComputeDataProvider;
+
+UENUM()
+enum class EPCGComputeGraphExecutionPhase : uint8
+{
+	None,
+	GetComputeGraph,
+	InitializeDataBindingAndComputeGraph,
+	PreExecuteReadbacks,
+	PrimeDataDescriptionsAndValidateData,
+	PrepareForExecute,
+	ValidateComputeGraphCompilation,
+	ScheduleComputeGraph,
+	WaitForExecutionComplete,
+	PostExecute,
+	DebugAndInspection,
+};
 
 struct FPCGComputeGraphContext : public FPCGContext
 {
 public:
 	virtual bool IsComputeContext() const override { return true; }
+	virtual ~FPCGComputeGraphContext();
+
+	bool HasPendingAsyncOperations() const;
 
 protected:
 	virtual void AddExtraStructReferencedObjects(FReferenceCollector& Collector) override;
 
 public:
-	TStrongObjectPtr<UPCGDataBinding> DataBinding = nullptr;
-	TStrongObjectPtr<UPCGComputeGraph> ComputeGraph = nullptr;
+	TObjectPtr<UPCGDataBinding> DataBinding = nullptr;
+	TObjectPtr<UPCGComputeGraph> ComputeGraph = nullptr;
+
+	uint32 GenerationGridSize = PCGHiGenGrid::UninitializedGridSize();
+
+	int32 ComputeGraphIndex = INDEX_NONE;
 
 	/** Data providers created from data interfaces and data bindings. */
-	FComputeGraphInstance ComputeGraphInstance;
+	TSharedPtr<FComputeGraphInstance> ComputeGraphInstance = nullptr;
 
-	/** Keep track of data providers that perform async operations and require multiple frames to complete. */
-	TSet<UComputeDataProvider*> ProvidersRunningAsyncOperations;
-	mutable FRWLock ProvidersRunningAsyncOperationsLock;
+	/** Whether the compute graph instance has been initialized (data providers created, etc). */
+	bool bComputeGraphInstanceInitialized = false;
 
-	/** Graph enqueued (scheduled for execution by GPU). */
-	bool bGraphEnqueued = false;
+	/** Whether the task to prime the data description cache and validate the input data has been scheduled. */
+	bool bDataDescrPrimeAndValidateScheduled = false;
+	UE::Tasks::TTask<void> DataDescrPrimeAndValidateTask;
 
-	/** All async operations complete and results processed. */
-	bool bAllAsyncOperationsDone = false;
+	/** Graph was enqueued but was invalid for some reason and the work could not be submitted. */
+	bool bGraphSubmitFailed = false;
 
 	/** Graph executed successfully. */
 	bool bExecutionSuccess = false;
 
-	/** Whether all required primitive proxies have been created. */
-	bool bPrimitiveProxiesValidated = false;
+	/** The data providers which are not yet ready for execution. */
+	TArray<UPCGComputeDataProvider*> DataProvidersPendingReadyForExecute;
+
+	TArray<UPCGComputeDataProvider*> DataProvidersPendingPostExecute;
+
+	/** Data providers with buffers that are passed to downstream tasks. The buffer will be created on the render thread, and then passed
+	* back to main thread, upon which a reference is taken to the buffer and the provider is removed from this set to signal completion.
+	*/
+	TSet<TObjectPtr<UComputeDataProvider>> ProvidersWithBufferExports;
+
+	TSet<TObjectPtr<UComputeDataProvider>> ProvidersWithReadbacks;
+
+	EPCGComputeGraphExecutionPhase ExecutionSubPhase = EPCGComputeGraphExecutionPhase::GetComputeGraph;
+
+	std::atomic<bool> bGraphValid = false;
+
+	using FDebugDataPrepareAction = TFunction<bool(FPCGComputeGraphContext*)>;
+	TArray<FDebugDataPrepareAction> DebugDataPrepareActions;
 };
 
 /** Executes a CF graph. Created by the compiler when collapsing GPU nodes rather than by a settings/node. */
@@ -72,6 +114,7 @@ protected:
 	virtual bool ExecuteInternal(FPCGContext* InContext) const override;
 	virtual void PostExecuteInternal(FPCGContext* InContext) const override;
 	virtual void AbortInternal(FPCGContext* InContext) const override;;
+	virtual bool SupportsGPUResidentData(FPCGContext* InContext) const override { return true; }
 
 	// The calls to initialize the compute graph are not thread safe.
 	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override { return true; }
@@ -79,11 +122,17 @@ protected:
 	// TODO - need to accumulate dependencies from compute graph nodes.
 	virtual bool IsCacheable(const UPCGSettings* InSettings) const override { return false; }
 
-	bool SetupProceduralISMComponents(FPCGContext* InContext, UPCGDataBinding* Binding) const;
-
 	void ResetAsyncOperations(FPCGContext* InContext) const;
 
 #if WITH_EDITOR
+	void CollectDebugDataPrepareActions(FPCGComputeGraphContext* InContext) const;
+
+	// TODO: Debug draw has a special path here because the compute graph element represents a set of original elements which do not themselves
+	// execute. Review if this can be reconciled or unified with the normal debug draw path.
+	void ExecuteDebugDraw(FPCGComputeGraphContext* InContext) const;
+
+	void StoreDataForInspection(FPCGComputeGraphContext* InContext) const;
+
 	void LogCompilationMessages(FPCGComputeGraphContext* InContext) const;
 #endif
 };

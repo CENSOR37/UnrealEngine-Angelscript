@@ -8,12 +8,12 @@
 #include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
 #include "ContentBrowserDelegates.h"
+#include "AssetViewContentSources.h"
 #include "HAL/Platform.h"
 #include "IAssetTypeActions.h"
 #include "IContentBrowserSingleton.h"
 #include "Input/Reply.h"
 #include "Internationalization/Text.h"
-#include "SourcesData.h"
 #include "Templates/SharedPointer.h"
 #include "Types/SlateEnums.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
@@ -62,6 +62,9 @@ public:
 	void ExecuteRenameCommand();
 
 	TSharedPtr<SWidget> GetSearchBox() const;
+	
+	/** Syncs the AssetPicker to select the provided items. */
+	void SyncToItems(TArrayView<const FContentBrowserItem> ItemsToSync, const bool bAllowImplicitSync = false, const bool bDisableFiltersThatHideAssets = true);
 
 private:
 	/** Focuses the search box post-construct */
@@ -190,12 +193,12 @@ private:
 	/** Filters needed for filtering the assets */
 	TSharedPtr< FAssetFilterCollectionType > FilterCollection;
 	TSharedPtr<class FAssetTextFilter> TextFilter;
-	TSharedPtr<FFilter_HideOtherDevelopers> OtherDevelopersFilter;
+	TSharedPtr<FFilter_HideOtherDevelopers> HideOtherDevelopersFilter;
 
 	EAssetTypeCategories::Type DefaultFilterMenuExpansion;
 
 	/** The sources data currently used by the picker */
-	FSourcesData CurrentSourcesData;
+	FAssetViewContentSources CurrentContentSources;
 
 	/** Current filter we are using, needed reset asset view after we have custom filtered */
 	FARFilter CurrentBackendFilter;
@@ -205,6 +208,9 @@ private:
 
 	/** If set, view settings will be saved and loaded for the asset view using this name in ini files */
 	FString SaveSettingsName;
+
+	/** If set, uses this name for the filter bar identifier instead of the SaveSettingsName */
+	TOptional<FString> FilterBarSaveSettingsNameOverride;
 
 	/** Wether to allow renaming of items */
 	bool bAllowRename;

@@ -4,6 +4,7 @@
 
 #include "Online/OnlineIdEOSGS.h"
 #include "Online/AccountIdEOS.h"
+#include "Misc/TransactionallySafeRWLock.h"
 
 struct EOS_EpicAccountIdDetails;
 struct EOS_ProductUserIdDetails;
@@ -35,6 +36,7 @@ public:
 	// End IOnlineAccountIdRegistry
 
 	// Begin IOnlineAccountRegistryEOSGS
+	virtual FAccountId FindOrAddAccountId(const EOS_ProductUserId ProductUserId) override;
 	virtual FAccountId FindAccountId(const EOS_ProductUserId ProductUserId) const override;
 	virtual EOS_ProductUserId GetProductUserId(const FAccountId& AccountId) const override;
 	// End IOnlineAccountRegistryEOSGS
@@ -47,12 +49,18 @@ public:
 
 	static FOnlineAccountIdRegistryEOS& Get();
 
+	template<typename IdType>
+	static inline bool ValidateOnlineId(const TOnlineId<IdType> OnlineId)
+	{
+		return OnlineId.IsValid() && (OnlineId.GetOnlineServicesType() == EOnlineServices::Epic);
+	}
+
 private:
 	friend class FAuthEOS;
 	friend class FOnlineServicesEOSModule;
 	friend FAccountIdReplicationTest;
 
-	mutable FRWLock Lock;
+	mutable FTransactionallySafeRWLock Lock;
 
 	TArray<FOnlineAccountIdDataEOS> AccountIdData; // Actual container for the info, indexed by the handle
 

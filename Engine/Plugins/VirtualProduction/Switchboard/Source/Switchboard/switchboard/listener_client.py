@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from abc import abstractmethod, ABC
 import asyncio
-from asyncio import Future
-from collections import deque
-from datetime import datetime, timedelta
 import logging
 import ssl
 import threading
 import traceback
-from typing import cast, Callable, Dict, Optional
 import uuid
+
+from abc import ABC, abstractmethod
+from asyncio import Future
+from collections import deque
+from datetime import datetime, timedelta
+from typing import Callable, Dict, Optional, cast
 
 from aioquic.asyncio.client import connect
 from aioquic.asyncio.protocol import QuicConnectionProtocol
@@ -20,6 +21,7 @@ from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import QuicEvent, HandshakeCompleted
 from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import NameOID
+
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtWidgets import QMessageBox
 
@@ -166,11 +168,14 @@ class ListenerQtHandler(QtCore.QObject):
                 f'(Fingerprint: {self.fingerprint_desc})',
                 QtWidgets.QLineEdit.EchoMode.Password)
 
-            assert self.future
             if blob and ok:
-                self.future.set_result(blob)
+                result = blob
             else:
-                self.future.set_result('')
+                result = ''
+
+            assert self.future
+            future = self.future
+            future.get_loop().call_soon_threadsafe(lambda: future.set_result(result))
 
 
     class PromptFingerprintMismatch(Prompt):
@@ -233,8 +238,8 @@ class ListenerQtHandler(QtCore.QObject):
             assert self.future
             self.future.set_result(result)
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent=None):
+        super().__init__(parent)
 
         self._queued_prompts: list[ListenerQtHandler.Prompt] = []
 
@@ -278,7 +283,7 @@ class ListenerQtHandler(QtCore.QObject):
         self._queued_prompts.clear()
 
 
-class ListenerClient:
+class ListenerClient(QtCore.QObject):
     '''Connects to a server running SwitchboardListener.
 
     Runs a thread to service its socket, and upon receiving complete messages,
@@ -301,7 +306,9 @@ class ListenerClient:
                            + EXTRA_HITCH_TOLERANCE_SEC)
     IDLE_TIMEOUT_SEC = 5.0
 
-    def __init__(self, address, port, buffer_size=1024):
+    def __init__(self, address, port, buffer_size=1024, parent=None):
+        super().__init__(parent)
+
         self.address = address
         self.port = port
         self.buffer_size = buffer_size
@@ -442,7 +449,7 @@ class ListenerClient:
             self.protocol.client = self
 
             (self.reader, self.writer) = await protocol.create_stream()
-            self.reader._limit = 2 ** 20  # 1 MiB max message (default 64 KiB)
+            self.reader._limit = 10 * (2 ** 20)  # 10 MiB max message (default 64 KiB)
             message_recv_task = asyncio.create_task(self._message_recv_loop())
 
             self.is_authenticated = await self.protocol.authenticate()

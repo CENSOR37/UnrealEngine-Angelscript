@@ -9,7 +9,11 @@
 #include "UObject/ScriptMacros.h"
 #include "Engine/Texture.h"
 #include "Engine/TextureAllMipDataProviderFactory.h"
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "Serialization/BulkData.h"
+#endif
+
 #include "Texture2D.generated.h"
 
 class FTexture2DResourceMem;
@@ -112,11 +116,10 @@ public:
 	virtual void BeginDestroy() override;
 	virtual bool IsReadyForAsyncPostLoad() const override;
 	virtual void PostLoad() override;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+#if WITH_EDITOR
+	virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
+#endif
 	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
 	virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
@@ -133,7 +136,7 @@ public:
 	virtual TextureAddress GetTextureAddressY() const override { return AddressY; }
 	virtual FTextureResource* CreateResource() override;
 	virtual EMaterialValueType GetMaterialType() const override;
-	virtual void UpdateResource() override;
+	virtual void UpdateResourceWithParams(EUpdateResourceFlags InFlags) override;
 	virtual float GetAverageBrightness(bool bIgnoreTrueBlack, bool bUseGrayscale) override;
 	virtual FTexturePlatformData** GetRunningPlatformData() final override;
 #if WITH_EDITOR
@@ -385,4 +388,10 @@ public:
 	 */
 	virtual bool IsVirtualTexturedWithSinglePhysicalSpace() const { return false;  }
 
+	/**
+	 * Returns true if this virtual texture requires that it's physical pool is never split by the r.VT.SplitPhysicalPoolSize setting.
+	 * This is necessary if the texture is part of a system that assumes that all textures in the system are in the same physical pool.
+	 * Note that textures with this setting will necessarily be put in different physical spaces to those without the setting.
+	 */
+	virtual bool IsVirtualTexturedWithSinglePhysicalPool() const { return false; }
 };

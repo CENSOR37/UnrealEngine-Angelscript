@@ -12,6 +12,7 @@
 namespace uLang
 {
 class CTypeAlias;
+enum class EPathMode : uint8_t;
 
 /** Encodes a type alias as a non-normal CTypeBase. */
 class CAliasType : public CTypeBase
@@ -36,10 +37,11 @@ public:
     }
 
     virtual bool CanBeCustomAccessorDataType() const override { return _AliasedType->CanBeCustomAccessorDataType(); }
+    virtual bool CanBePredictsVarDataType() const override { return _AliasedType->CanBePredictsVarDataType(); }
 
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
-        return _AliasedType->AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable);
+        return _AliasedType->AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable, Flag);
     }
 
 private:
@@ -57,6 +59,11 @@ public:
     CTypeAlias(const CSymbol& Name, CScope& EnclosingScope)
         : CDefinition(StaticDefinitionKind, EnclosingScope, Name)
     {
+    }
+
+    bool IsInitialized() const
+    {
+        return _TypeType != nullptr;
     }
 
     const CTypeType* GetTypeType() const
@@ -100,6 +107,16 @@ public:
     CExprTypeAliasDefinition* GetIrNode(bool bForce = false) const { return static_cast<CExprTypeAliasDefinition*>(CDefinition::GetIrNode(bForce)); }
 
     virtual bool IsPersistenceCompatConstraint() const override { return false; }
+
+    CUTF8String GetPath(const uLang::UTF8Char SeparatorChar, const uLang::EPathMode Mode) const
+    {
+        CUTF8String EnclosingScopePath = _EnclosingScope.GetScopePath(SeparatorChar, Mode);
+        if (EnclosingScopePath.IsEmpty())
+        {
+            return AsNameStringView();
+        }
+        return CUTF8String("%s%c%s", *EnclosingScopePath, SeparatorChar, AsNameCString());
+    }
 
 private:
 

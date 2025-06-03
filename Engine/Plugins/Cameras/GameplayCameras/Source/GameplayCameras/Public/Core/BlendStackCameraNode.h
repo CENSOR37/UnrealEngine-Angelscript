@@ -2,12 +2,14 @@
 
 #pragma once
 
+#include "Core/BlendStackEntryID.h"
 #include "Core/CameraNode.h"
 #include "Core/CameraNodeEvaluator.h"
 #include "Core/CameraNodeEvaluatorHierarchy.h"
 #include "Core/CameraNodeEvaluatorStorage.h"
 #include "Core/CameraRigAsset.h"
 #include "Core/CameraRigEvaluationInfo.h"
+#include "Core/CameraRigInstanceID.h"
 #include "Debug/CameraDebugBlock.h"
 #include "IGameplayCamerasLiveEditListener.h"
 
@@ -72,11 +74,13 @@ protected:
 
 public:
 
-	/** 
-	 * The type of blend stack this should run as.
-	 */
+	/** The type of blend stack this should run as. */
 	UPROPERTY()
 	ECameraBlendStackType BlendStackType = ECameraBlendStackType::IsolatedTransient;
+
+	/** The layer that this blend stack represents, if any. */
+	UPROPERTY()
+	ECameraRigLayer Layer = ECameraRigLayer::None;
 };
 
 namespace UE::Cameras
@@ -97,10 +101,17 @@ class FBlendStackCameraNodeEvaluator
 
 public:
 
+	FBlendStackCameraNodeEvaluator();
 	~FBlendStackCameraNodeEvaluator();
 
 	/** Returns information about the top (active) camera rig, if any. */
 	FCameraRigEvaluationInfo GetActiveCameraRigEvaluationInfo() const;
+
+	/** Returns information about a given camera rig, if any. */
+	FCameraRigEvaluationInfo GetCameraRigEvaluationInfo(FBlendStackEntryID EntryID) const;
+
+	/** Returns whether the stack contains any running camera rig with the given context. */
+	bool HasAnyRunningCameraRig(TSharedPtr<const FCameraEvaluationContext> InContext) const;
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG
 	FBlendStackCameraDebugBlock* BuildDetailedDebugBlock(const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder);
@@ -132,11 +143,14 @@ protected:
 
 	struct FCameraRigEntry;
 
-	bool InitializeEntry(
+	void InitializeEntry(
 		FCameraRigEntry& NewEntry, 
 		const UCameraRigAsset* CameraRig,
 		TSharedPtr<const FCameraEvaluationContext> EvaluationContext,
-		UBlendStackRootCameraNode* EntryRootNode);
+		UBlendStackRootCameraNode* EntryRootNode,
+		bool bSetActiveResult);
+
+	int32 IndexOfEntry(const FBlendStackEntryID EntryID) const;
 
 	void FreezeEntry(FCameraRigEntry& Entry);
 
@@ -153,21 +167,33 @@ protected:
 
 protected:
 
+#if WITH_EDITOR
+	virtual void OnEntryReinitialized(int32 EntryIndex) {}
+#endif
+
+protected:
+
 	struct FResolvedEntry
 	{
+		FResolvedEntry(FCameraRigEntry& InEntry, TSharedPtr<const FCameraEvaluationContext> InContext)
+			: Entry(InEntry), Context(InContext)
+		{}
+
 		FCameraRigEntry& Entry;
 		TSharedPtr<const FCameraEvaluationContext> Context;
-		int32 EntryIndex;
-		bool bHasPreBlendedParameters;
+		int32 EntryIndex = INDEX_NONE;
+		bool bIsActiveEntry = false;
 	};
 
 	void ResolveEntries(TArray<FResolvedEntry>& OutResolvedEntries);
-	void OnRunFinished();
+	void OnRunFinished(FCameraNodeEvaluationResult& OutResult);
 
 protected:
 
 	struct FCameraRigEntry
 	{
+		/** The ID for this entry. */
+		FBlendStackEntryID EntryID;
 		/** Evaluation context in which this entry runs. */
 		TWeakPtr<const FCameraEvaluationContext> EvaluationContext;
 		/** The camera rig asset that this entry runs. */
@@ -180,24 +206,26 @@ protected:
 		FBlendStackRootCameraNodeEvaluator* RootEvaluator = nullptr;
 		/** The evaluator tree. */
 		FCameraNodeEvaluatorHierarchy EvaluatorHierarchy;
-		/** Result for this node tree. */
+		/** Context result for this node tree. */
+		FCameraNodeEvaluationResult ContextResult;
+		/** Evaluation result for this node tree. */
 		FCameraNodeEvaluationResult Result;
-		/** Whether this is the first frame this entry runs. */
-		bool bIsFirstFrame = false;
-		/** Whether the context's initial result was valid last frame. */
-		bool bWasContextInitialResultValid = false;
-		/** Whether input slots were run (possibly from a preview update). */
-		bool bInputRunThisFrame = false;
-		/** Whether the blend node was run (possibly from a preview update). */
-		bool bBlendRunThisFrame = false;
-		/** Whether to force a camera cut on this entry this frame. */
-		bool bForceCameraCut = false;
-		/** Whether this entry is frozen. */
-		bool bIsFrozen = false;
+
+		struct
+		{
+			/** Whether this is the first frame this entry runs. */
+			bool bIsFirstFrame:1 = false;
+			/** Whether the context's initial result was valid last frame. */
+			bool bWasContextInitialResultValid:1 = false;
+			/** Whether to force a camera cut on this entry this frame. */
+			bool bForceCameraCut:1 = false;
+			/** Whether this entry is frozen. */
+			bool bIsFrozen:1 = false;
 
 #if UE_GAMEPLAY_CAMERAS_TRACE
-		bool bLogWarnings = true;
+			bool bLogWarnings:1 = true;
 #endif  // UE_GAMEPLAY_CAMERAS_TRACE
+		} Flags;
 
 #if WITH_EDITOR
 		TArray<TWeakObjectPtr<const UPackage>, TInlineAllocator<4>> ListenedPackages;
@@ -210,6 +238,12 @@ protected:
 	/** Entries in the blend stack. */
 	TArray<FCameraRigEntry> Entries;
 
+	/** Next entry ID to use. */
+	uint32 NextEntryID = 0;
+
+	/** The layer that this blend stack represents, if any. */
+	ECameraRigLayer Layer = ECameraRigLayer::None;
+
 	/** The delegate to invoke when an event occurs in this blend stack. */
 	FOnBlendStackCameraRigEvent OnCameraRigEventDelegate;
 
@@ -221,129 +255,6 @@ protected:
 	friend class FBlendStackSummaryCameraDebugBlock;
 	friend class FBlendStackCameraDebugBlock;
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG
-};
-
-/**
- * Parameter structure for pushing a camera rig onto a transient blend stack.
- */
-struct FBlendStackCameraPushParams
-{
-	/** The evaluation context within which a camera rig's node tree should run. */
-	TSharedPtr<const FCameraEvaluationContext> EvaluationContext;
-
-	/** The source camera rig asset to instantiate and push on the blend stack. */
-	TObjectPtr<const UCameraRigAsset> CameraRig;
-};
-
-/**
- * Parameter structure for freezing a camera rig inside a transient blend stack.
- */
-struct FBlendStackCameraFreezeParams
-{
-	/** The evaluation context within which a camera rig's node tree is running. */
-	TSharedPtr<const FCameraEvaluationContext> EvaluationContext;
-
-	/** The source camera rig asset that is running. */
-	TObjectPtr<const UCameraRigAsset> CameraRig;
-};
-
-/**
- * Evaluator for a transient blend stack.
- */
-class FTransientBlendStackCameraNodeEvaluator 
-	: public FBlendStackCameraNodeEvaluator
-{
-
-	UE_DECLARE_CAMERA_NODE_EVALUATOR_EX(GAMEPLAYCAMERAS_API, FTransientBlendStackCameraNodeEvaluator, FBlendStackCameraNodeEvaluator)
-
-public:
-
-	/** Push a new camera rig onto the blend stack. */
-	void Push(const FBlendStackCameraPushParams& Params);
-
-	/** Freeze a camera rig. */
-	void Freeze(const FBlendStackCameraFreezeParams& Params);
-
-	/** Freeze all camera rigs that belong to a given evaluation context. */
-	void FreezeAll(TSharedPtr<FCameraEvaluationContext> EvaluationContext);
-
-protected:
-
-	// FCameraNodeEvaluator interface.
-	virtual void OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult) override;
-
-private:
-
-	// Update methods.
-	void InternalPreBlendPrepare(TArrayView<FResolvedEntry> ResolvedEntries, const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult);
-	void InternalPreBlendExecute(TArrayView<FResolvedEntry> ResolvedEntries, const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult);
-	void InternalUpdate(TArrayView<FResolvedEntry> ResolvedEntries, const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult);
-	void InternalPostBlendExecute(TArrayView<FResolvedEntry> ResolvedEntries, const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult);
-
-	// Utility functions for finding an appropriate transition.
-	const UCameraRigTransition* FindTransition(const FBlendStackCameraPushParams& Params) const;
-	const UCameraRigTransition* FindTransition(
-			TArrayView<const TObjectPtr<UCameraRigTransition>> Transitions, 
-			const UCameraRigAsset* FromCameraRig, const UCameraAsset* FromCameraAsset, bool bFromFrozen,
-			const UCameraRigAsset* ToCameraRig, const UCameraAsset* ToCameraAsset) const;
-
-	void PushVariantEntry(const FBlendStackCameraPushParams& Params, const UCameraRigTransition* Transition);
-	void PushNewEntry(const FBlendStackCameraPushParams& Params, const UCameraRigTransition* Transition);
-
-};
-
-/**
- * Parameter structure for inserting a camera rig into a persistent blend stack.
- */
-struct FBlendStackCameraInsertParams
-{
-	/** The evaluation context within which a camera rig's node tree should run. */
-	TSharedPtr<const FCameraEvaluationContext> EvaluationContext;
-
-	/** The source camera rig asset to instantiate and push on the blend stack. */
-	TObjectPtr<const UCameraRigAsset> CameraRig;
-};
-
-/**
- * Parameter structure for removing a camera rig from a persistent blend stack.
- */
-struct FBlendStackCameraRemoveParams
-{
-	/** The evaluation context within which a camera rig's node tree should run. */
-	TSharedPtr<const FCameraEvaluationContext> EvaluationContext;
-
-	/** The source camera rig asset to instantiate and push on the blend stack. */
-	TObjectPtr<const UCameraRigAsset> CameraRig;
-};
-
-/**
- * Evaluator for a persistent blend stack.
- */
-class FPersistentBlendStackCameraNodeEvaluator 
-	: public FBlendStackCameraNodeEvaluator
-{
-	UE_DECLARE_CAMERA_NODE_EVALUATOR_EX(GAMEPLAYCAMERAS_API, FPersistentBlendStackCameraNodeEvaluator, FBlendStackCameraNodeEvaluator)
-
-public:
-
-	/** Insert a new camera rig onto the blend stack. */
-	void Insert(const FBlendStackCameraInsertParams& Params);
-
-	/** Remove an existing camera rig from the blend stack. */
-	void Remove(const FBlendStackCameraRemoveParams& Params);
-
-protected:
-
-	// FCameraNodeEvaluator interface.
-	virtual void OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult) override;
-
-private:
-
-	// Update methods.
-	void InternalUpdate(TArrayView<FResolvedEntry> ResolvedEntries, const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult);
-
-	// Utility functions for finding an appropriate transition.
-	const UCameraRigTransition* FindTransition(const FBlendStackCameraPushParams& Params) const;
 };
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG

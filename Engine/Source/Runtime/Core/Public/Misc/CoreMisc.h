@@ -138,6 +138,12 @@ CORE_API bool WillNeedAudioVisualData();
 	Runtime.
 -----------------------------------------------------------------------------*/
 
+#if UE_EDITOR
+CORE_API int32 StaticDedicatedServerCheck(); // Internal, use IsRunningDedicatedServer()
+CORE_API int32 StaticGameCheck(); // Internal, use IsRunningGame()
+CORE_API int32 StaticClientOnlyCheck(); // Internal, use IsRunningClientOnly()
+#endif
+
 /**
  * Check to see if this executable was launched as a dedicated server process and should not load client only data.
  * An editor build can be launched with -server to set this to true, but it will be false during single process PlayInEditor mode.
@@ -156,7 +162,6 @@ FORCEINLINE bool IsRunningDedicatedServer()
 	}
 
 #if UE_EDITOR
-	extern CORE_API int32 StaticDedicatedServerCheck();
 	return (StaticDedicatedServerCheck() == 1);
 #else
 	return false;
@@ -182,7 +187,6 @@ FORCEINLINE bool IsRunningGame()
 	}
 
 #if UE_EDITOR
-	extern CORE_API int32 StaticGameCheck();
 	return (StaticGameCheck() == 1);
 #else
 	return false;
@@ -203,7 +207,6 @@ FORCEINLINE bool IsRunningClientOnly()
 	}
 
 #if UE_EDITOR
-	extern CORE_API int32 StaticClientOnlyCheck();
 	return (StaticClientOnlyCheck() == 1);
 #else
 	return false;
@@ -254,41 +257,43 @@ public:
  */
 typedef TFunction<void(ELogVerbosity::Type /*Verbosity*/, const TCHAR* /*ExceptionMessage*/, const TCHAR* /*StackMessage*/)> FScriptExceptionHandlerFunc;
 
+UE_DECLARE_THREAD_SINGLETON_TLS(class FScriptExceptionHandler, CORE_API)
+
 /** 
  * Exception handler stack used for script exceptions.
  */
-class CORE_API FScriptExceptionHandler : public TThreadSingleton<FScriptExceptionHandler>
+class FScriptExceptionHandler : public TThreadSingleton<FScriptExceptionHandler>
 {
 public:
 	/**
 	 * Get the exception handler for the current thread
 	 */
-	static FScriptExceptionHandler& Get();
+	static CORE_API FScriptExceptionHandler& Get();
 
 	/**
 	 * Push an exception handler onto the stack
 	 */
-	void PushExceptionHandler(const FScriptExceptionHandlerFunc& InFunc);
+	CORE_API void PushExceptionHandler(const FScriptExceptionHandlerFunc& InFunc);
 
 	/**
 	 * Pop an exception handler from the stack
 	 */
-	void PopExceptionHandler();
+	CORE_API void PopExceptionHandler();
 
 	/**
 	 * Handle an exception using the active exception handler
 	 */
-	void HandleException(ELogVerbosity::Type Verbosity, const TCHAR* ExceptionMessage, const TCHAR* StackMessage);
+	CORE_API void HandleException(ELogVerbosity::Type Verbosity, const TCHAR* ExceptionMessage, const TCHAR* StackMessage);
 
 	/**
 	 * Handler for a script exception that emits an ensure (for warnings or errors)
 	 */
-	static void AssertionExceptionHandler(ELogVerbosity::Type Verbosity, const TCHAR* ExceptionMessage, const TCHAR* StackMessage);
+	static CORE_API void AssertionExceptionHandler(ELogVerbosity::Type Verbosity, const TCHAR* ExceptionMessage, const TCHAR* StackMessage);
 
 	/**
 	 * Handler for a script exception that emits a log message
 	 */
-	static void LoggingExceptionHandler(ELogVerbosity::Type Verbosity, const TCHAR* ExceptionMessage, const TCHAR* StackMessage);
+	static CORE_API void LoggingExceptionHandler(ELogVerbosity::Type Verbosity, const TCHAR* ExceptionMessage, const TCHAR* StackMessage);
 
 private:
 	/**

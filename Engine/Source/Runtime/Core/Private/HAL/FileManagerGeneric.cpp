@@ -9,15 +9,15 @@
 
 =============================================================================*/
 
-// for compression
 #include "HAL/FileManagerGeneric.h"
 #include "Logging/LogMacros.h"
+#include "Async/Mutex.h"
 #include "Misc/AccessDetection.h"
 #include "Misc/Parse.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
-#include "Misc/ScopeRWLock.h"
+#include "Misc/ScopeLock.h"
 #include "Templates/UniquePtr.h"
 #include <time.h>
 
@@ -413,11 +413,12 @@ namespace FileManagerGenericImpl
 	{
 	public:
 		TArray<FString>& Result;
-		FRWLock ResultLock;
 		FString WildCard;
 		bool bFiles;
 		bool bDirectories;
 		bool bStoreFullPath;
+		UE::FMutex ResultLock;
+
 		FFileMatch(TArray<FString>& InResult, const FString& InWildCard, bool bInFiles, bool bInDirectories, bool bInStoreFullPath = false)
 			: IPlatformFile::FDirectoryVisitor(EDirectoryVisitorFlags::ThreadSafe)
 			, Result(InResult)
@@ -442,7 +443,7 @@ namespace FileManagerGenericImpl
 					TEXT("PlatformFile.IterateDirectory needs to call ShouldVisitLeafFilename before calling Visit.")))
 				{
 					FString FullPath = bStoreFullPath ? FString(FilenameOrDirectory) : MoveTemp(Filename);
-					FWriteScopeLock ScopeLock(ResultLock);
+					UE::TScopeLock ScopeLock(ResultLock);
 					Result.Add(MoveTemp(FullPath));
 				}
 			}
@@ -696,9 +697,11 @@ void FArchiveFileReaderGeneric::Seek( int64 InPos )
 
 	if (!SeekLowLevel(SeekPos))
 	{
+		uint32 LastError = FPlatformMisc::GetLastError();
 		TCHAR ErrorBuffer[1024];
 		SetError();
-		UE_CLOG( !IsSilent(), LogFileManager, Error, TEXT("SetFilePointer on %s Failed %lld/%lld: %lld %s"), *Filename, InPos, Size, Pos, FPlatformMisc::GetSystemErrorMessage(ErrorBuffer, 1024, 0));
+		UE_CLOG( !IsSilent(), LogFileManager, Error, TEXT("SetFilePointer on %s Failed %lld/%lld: %lld LastError==%u: %s"),
+			*Filename, InPos, Size, Pos, LastError, FPlatformMisc::GetSystemErrorMessage(ErrorBuffer, 1024, LastError));
 	}
 
 	Pos = InPos;
@@ -828,8 +831,10 @@ bool FArchiveFileReaderGeneric::InternalPrecache( int64 PrecacheOffset, int64 Pr
 
 	if (Count!=ReadCount)
 	{
+		uint32 LastError = FPlatformMisc::GetLastError();
 		TCHAR ErrorBuffer[1024];
-		UE_CLOG( !IsSilent(), LogFileManager, Warning, TEXT( "ReadFile failed: Count=%lld ReadCount=%lld Error=%s" ), Count, ReadCount, FPlatformMisc::GetSystemErrorMessage( ErrorBuffer, 1024, 0 ) );
+		UE_CLOG( !IsSilent(), LogFileManager, Warning, TEXT( "ReadFile failed: Count=%lld ReadCount=%lld LastError=%u: %s" ),
+			Count, ReadCount, LastError, FPlatformMisc::GetSystemErrorMessage( ErrorBuffer, 1024, LastError) );
 		BufferCount = WriteOffset + Count;
 		BufferArray.SetNumUninitialized(BufferCount);
 		// The read failed, but we do not SetError or return false just because a precache read fails.
@@ -844,7 +849,7 @@ void FArchiveFileReaderGeneric::Serialize( void* V, int64 Length )
 	if (Pos + Length > Size)
 	{
 		SetError();
-		UE_CLOG( !IsSilent(), LogFileManager, Error, TEXT("Requested read of %d bytes when %d bytes remain (file=%s, size=%d)"), Length, Size-Pos, *Filename, Size);
+		UE_CLOG( !IsSilent(), LogFileManager, Error, TEXT("Requested read of %" INT64_FMT " bytes when %" INT64_FMT " bytes remain (file=%s, size=%" INT64_FMT ")"), Length, Size-Pos, *Filename, Size);
 		return;
 	}
 
@@ -875,10 +880,12 @@ void FArchiveFileReaderGeneric::Serialize( void* V, int64 Length )
 				}
 				if( Count!=Length )
 				{
+					uint32 LastError = FPlatformMisc::GetLastError();
 					TCHAR ErrorBuffer[1024];
 					SetError();
-					UE_CLOG( !IsSilent(), LogFileManager, Warning, TEXT( "ReadFile failed: Count=%lld Length=%lld Error=%s for file %s" ), 
-						Count, Length, FPlatformMisc::GetSystemErrorMessage( ErrorBuffer, 1024, 0 ), *Filename );
+					UE_CLOG( !IsSilent(), LogFileManager, Warning, TEXT( "ReadFile failed: Count=%lld Length=%lld Error=%u: %s for file %s" ), 
+						Count, Length, LastError, FPlatformMisc::GetSystemErrorMessage( ErrorBuffer, 1024, LastError),
+						*Filename );
 				}
 				Pos += Length;
 				return;
@@ -968,8 +975,9 @@ void FArchiveFileWriterGeneric::Seek( int64 InPos )
 	FlushBuffer();
 	if( !SeekLowLevel( InPos ) )
 	{
+		uint32 LastError = FPlatformMisc::GetLastError();
 		SetError();
-		LogWriteError(TEXT("Error seeking file"));
+		LogWriteError(TEXT("Error seeking file"), LastError);
 	}
 	Pos = InPos;
 }
@@ -979,8 +987,9 @@ bool FArchiveFileWriterGeneric::Close()
 	FlushBuffer();
 	if( !CloseLowLevel() )
 	{
+		uint32 LastError = FPlatformMisc::GetLastError();
 		SetError();
-		LogWriteError(TEXT("Error closing file"));
+		LogWriteError(TEXT("Error closing file"), LastError);
 	}
 	return !IsError();
 }
@@ -993,8 +1002,9 @@ void FArchiveFileWriterGeneric::Serialize( void* V, int64 Length )
 		FlushBuffer();
 		if( !WriteLowLevel( (uint8*)V, Length ) )
 		{
+			uint32 LastError = FPlatformMisc::GetLastError();
 			SetError();
-			LogWriteError(TEXT("Error writing to file"));
+			LogWriteError(TEXT("Error writing to file"), LastError);
 		}
 	}
 	else
@@ -1030,8 +1040,9 @@ bool FArchiveFileWriterGeneric::FlushBuffer()
 		bDidWriteData = WriteLowLevel(BufferArray.GetData(), BufferNum);
 		if (!bDidWriteData)
 		{
+			uint32 LastError = FPlatformMisc::GetLastError();
 			SetError();
-			LogWriteError(TEXT("Error flushing file"));
+			LogWriteError(TEXT("Error flushing file"), LastError);
 		}
 		BufferArray.Reset();
 	}
@@ -1040,12 +1051,18 @@ bool FArchiveFileWriterGeneric::FlushBuffer()
 
 void FArchiveFileWriterGeneric::LogWriteError(const TCHAR* Message)
 {
+	LogWriteError(Message, FPlatformMisc::GetLastError());
+}
+
+void FArchiveFileWriterGeneric::LogWriteError(const TCHAR* Message, uint32 LastError)
+{
 	// Prevent re-entry if logging causes another log error leading to a stack overflow
 	if (!bLoggingError && !IsSilent())
 	{
 		bLoggingError = true;
 		TCHAR ErrorBuffer[1024];
-		UE_LOG(LogFileManager, Error, TEXT("%s: %s (%s)"), Message, *Filename, FPlatformMisc::GetSystemErrorMessage(ErrorBuffer, 1024, 0));
+		UE_LOG(LogFileManager, Error, TEXT("%s: %s (%u: %s)"), Message, *Filename,
+			LastError, FPlatformMisc::GetSystemErrorMessage(ErrorBuffer, 1024, LastError));
 		bLoggingError = false;
 	}
 }

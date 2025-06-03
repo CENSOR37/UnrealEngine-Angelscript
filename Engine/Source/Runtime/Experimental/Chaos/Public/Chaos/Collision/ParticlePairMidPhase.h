@@ -86,7 +86,7 @@ namespace Chaos
 		 * @return The number of collisions constraints that were activated
 		*/
 		UE_DEPRECATED(5.4, "Use single precision version")
-		CHAOS_API int32 GenerateCollision(const FReal CullDistance, const FReal Dt, const FCollisionContext& Context) { return GenerateCollision(FRealSingle(Dt), FRealSingle(CullDistance), FVec3f(0), Context); }
+		int32 GenerateCollision(const FReal CullDistance, const FReal Dt, const FCollisionContext& Context) { return GenerateCollision(FRealSingle(Dt), FRealSingle(CullDistance), FVec3f(0), Context); }
 
 		CHAOS_API int32 GenerateCollision(
 			const FRealSingle Dt,
@@ -99,7 +99,7 @@ namespace Chaos
 		 * @return The number of collisions constraints that were activated
 		*/
 		UE_DEPRECATED(5.4, "Use single precision version")
-		CHAOS_API int32 GenerateCollisionCCD( const bool bEnableCCDSweep, const FReal CullDistance, const FReal Dt, const FCollisionContext& Context) { return GenerateCollisionCCD(FRealSingle(Dt), FRealSingle(CullDistance), FVec3f(0), bEnableCCDSweep, Context); }
+		int32 GenerateCollisionCCD( const bool bEnableCCDSweep, const FReal CullDistance, const FReal Dt, const FCollisionContext& Context) { return GenerateCollisionCCD(FRealSingle(Dt), FRealSingle(CullDistance), FVec3f(0), bEnableCCDSweep, Context); }
 
 		CHAOS_API int32 GenerateCollisionCCD(
 			const FRealSingle Dt,
@@ -289,7 +289,7 @@ namespace Chaos
 		 * @brief Call a lambda on each active collision constraint
 		 * This includes sleeping constraints, but skips constraints that are were not used on the last awake tick
 		 * but are still kept around as an optimization.
-		 * @param Visitor functor with signature ECollisionVisitorResult(FPBDCollisionConstaint& Constraint)
+		 * @param Visitor functor with signature ECollisionVisitorResult(FPBDCollisionConstraint& Constraint)
 		*/
 		template<typename TLambda>
 		ECollisionVisitorResult VisitCollisions(const TLambda& Visitor, const ECollisionVisitorFlags VisitFlags = ECollisionVisitorFlags::VisitDefault);
@@ -297,7 +297,7 @@ namespace Chaos
 
 		/**
 		 * @brief Call a lambda on each active collision constraint
-		 * @param Visitor functor with signature ECollisionVisitorResult(const FPBDCollisionConstaint& Constraint)
+		 * @param Visitor functor with signature ECollisionVisitorResult(const FPBDCollisionConstraint& Constraint)
 		 */
 		template<typename TLambda>
 		ECollisionVisitorResult VisitConstCollisions(const TLambda& Visitor, const ECollisionVisitorFlags VisitFlags = ECollisionVisitorFlags::VisitDefault) const;
@@ -353,11 +353,19 @@ namespace Chaos
 			Flags.bIsCCDActive = bCCDIsActive;
 		}
 
+		UE_DEPRECATED(5.6, "Use SetConvexOptimizationIsActive which takes an OnDestroyingCollision functor")
 		void SetConvexOptimizationIsActive(bool bSetConvexOptimizationIsActive)
 		{
-			Flags.bIsModified = true;
-			Flags.bIsConvexOptimizationActive = bSetConvexOptimizationIsActive;
+			SetConvexOptimizationIsActive(bSetConvexOptimizationIsActive, [](FPBDCollisionConstraint*) {});
 		}
+
+
+		/**
+		 * @brief Override whether convex optimization if used this mid-phase. Used by the MidPhase modifier and gets reset every frame.
+		 * NOTE: when this setting is changed, collisions will be destroyed so any external systems referencing them will need to 
+		 * drop their references.
+		 */
+		CHAOS_API virtual void SetConvexOptimizationIsActive(bool bSetConvexOptimizationIsActive, TFunctionRef<void(FPBDCollisionConstraint*)> OnDestroyingCollision) {}
 
 		/*
 		 * True if CCD is supported by either particle
@@ -416,7 +424,8 @@ namespace Chaos
 				uint16 bUseSweep : 1;    // True if CCD is active (this frame) and we are moving fast enough to require a sweep
 				uint16 bIsMACD : 1;      // True if MACD (movement-aware collision detection) is enabled for this pair
 				uint16 bIsConvexOptimizationActive : 1; // True if convex optimization is active for this midphase
-				uint16 bIsSleeping : 1;
+				uint16 bIsConvexOptimizationUsed : 1;   // True if we generated collisions with convex optimization active (used to detect changes to bIsConvexOptimizationActive in modifiers). See FGenericParticlePairMidPhase::GenerateCollisionsImpl
+				uint16 bIsSleeping : 1;  // True is the particles in the midphase are sleeping
 				uint16 bIsModified : 1;  // True if a modifier applied any changes to this midphase
 			};
 			uint16 Bits;
@@ -573,6 +582,8 @@ namespace Chaos
 		CHAOS_API bool UpdateCollision(FPBDCollisionConstraint* Constraint, const FReal CullDistance, const FReal Dt, const FCollisionContext& Context);
 
 		CHAOS_API bool UpdateCollisionCCD( FPBDCollisionConstraint* Constraint, const FReal CullDistance, const FReal Dt, const FCollisionContext& Context);
+
+		CHAOS_API virtual void SetConvexOptimizationIsActive(bool bSetConvexOptimizationIsActive, TFunctionRef<void(FPBDCollisionConstraint*)> OnDestroyingCollision) override final;
 
 		TMap<uint64, FPBDCollisionConstraintPtr> Constraints;
 		TArray<FPBDCollisionConstraint*> NewConstraints;

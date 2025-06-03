@@ -64,7 +64,6 @@ public class AssetTools : ModuleRules
 				"PackagesDialog",
 				"Persona",
                 "AnimationEditor",
-				"Cascade",
 				"VirtualTexturingEditor"
 			}
 		);
@@ -97,9 +96,12 @@ public class AssetTools : ModuleRules
 		CircularlyReferencedDependentModules.AddRange(
 			new string[] {
 				"UnrealEd",
+				"Landscape",
+				"Kismet",
+				"MaterialEditor",
 			}
 		);
 
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 	}
 }

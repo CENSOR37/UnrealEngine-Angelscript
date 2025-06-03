@@ -1,5 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+// When tracing from compute, SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE=0 is not automatically detected, so we notify the use of raytracing here.
+// * When using  HitLighting, Substrate material are transfer throught the RT payload.
+// * When using !HitLighting, Substrate material are read from the frame material buffer within LumenVisualizationFinalize
+#if DIM_HIT_LIGHTING == 1
+#define SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE 0
+#else
+#define SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE 1
+#endif
+
 #include "/Engine/Shared/RayTracingTypes.h"
 #include "../Common.ush"
 #include "../MonteCarlo.ush"
@@ -15,6 +24,11 @@
 #include "LumenVisualize.ush"
 
 #if LUMEN_HARDWARE_RAYTRACING || LUMEN_HARDWARE_INLINE_RAYTRACING
+
+#ifdef ENABLE_TRACING_FEEDBACK
+#undef ENABLE_TRACING_FEEDBACK
+#endif
+
 #include "LumenHardwareRayTracingCommon.ush"
 #endif
 
@@ -432,6 +446,7 @@ RWTexture2D<float3> RWRadiance;
 #define TRACE_MODE_HIT_LIGHTING_RETRACE 1
 
 RaytracingAccelerationStructure TLAS;
+RaytracingAccelerationStructure FarFieldTLAS;
 
 #if LUMEN_HARDWARE_INLINE_RAYTRACING
 	StructuredBuffer<FHitGroupRootConstants> HitGroupData;
@@ -441,7 +456,9 @@ RaytracingAccelerationStructure TLAS;
 uint ThreadCount;
 uint GroupCount;
 
+uint HitLightingForceOpaque;
 uint HitLightingShadowMode;
+uint HitLightingShadowTranslucencyMode;
 uint HitLightingDirectLighting;
 uint HitLightingSkylight;
 uint UseReflectionCaptures;
@@ -449,7 +466,6 @@ uint UseReflectionCaptures;
 uint VisualizeCullingMode;
 uint MaxTraversalIterations;
 uint MeshSectionVisibilityTest;
-float3 FarFieldReferencePos;
 float NearFieldMaxTraceDistanceDitherScale;
 float NearFieldSceneRadius;
 uint ApplySkylightStage;
@@ -522,30 +538,30 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenVisualizeHardwareRayTracing)
 
 		Context.bHiResSurface = VisualizeHiResSurface != 0;
 		Context.MaxReflectionBounces = MaxReflectionBounces;
-		Context.FarFieldMaxTraceDistance = FarFieldMaxTraceDistance;
-		Context.FarFieldReferencePos = FarFieldReferencePos;
 
 	#if RECURSIVE_REFRACTION_TRACES
 		Context.MaxRefractionBounces = MaxRefractionBounces;
 		Context.InstanceMask |= RAY_TRACING_MASK_TRANSLUCENT;  
 	#endif
 
-		FRayTracedLightingResult Result = CreateRayTracedLightingResult();
+		FRayTracedLightingResult Result = CreateRayTracedLightingResult(Ray);
 		#if DIM_HIT_LIGHTING
 		{
 			if (TraceData.bIsFarField)
 			{
-				Context.InstanceMask = RAY_TRACING_MASK_FAR_FIELD;
+				Context.bIsFarFieldRay = true;
 				Ray.TMax = FarFieldMaxTraceDistance;
 			}
 			
 			Context.bHitLightingDirectLighting = HitLightingDirectLighting != 0;
 			Context.bHitLightingSkylight = HitLightingSkylight != 0;
 			Context.bUseReflectionCaptures = UseReflectionCaptures != 0;
+			Context.bForceOpaque = HitLightingForceOpaque;
 			Context.HitLightingShadowMode = HitLightingShadowMode;
+			Context.HitLightingShadowTranslucencyMode = HitLightingShadowTranslucencyMode;
 			Context.HitLightingShadowMaxTraceDistance = MaxTraceDistance;
 
-			Result = TraceAndCalculateRayTracedLighting(TLAS, Ray, Context);
+			Result = TraceAndCalculateRayTracedLighting(TLAS, FarFieldTLAS, Ray, Context);
 
 			#define DEBUG_VISUAL_ASSERT_ON_RETRACE_MISS 0
 			#if DEBUG_VISUAL_ASSERT_ON_RETRACE_MISS && DIM_HIT_LIGHTING
@@ -560,12 +576,21 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenVisualizeHardwareRayTracing)
 		}
 		#else
 		{
-			#if LUMEN_HARDWARE_INLINE_RAYTRACING
-				Context.HitGroupData = HitGroupData;
-				Context.RayTracingSceneMetadata = RayTracingSceneMetadata;
-			#endif // LUMEN_HARDWARE_INLINE_RAYTRACING
+#if LUMEN_HARDWARE_INLINE_RAYTRACING
+			Context.HitGroupData = HitGroupData;
+			Context.RayTracingSceneMetadata = RayTracingSceneMetadata;
+#endif
 
-			Result = TraceAndCalculateRayTracedLightingFromSurfaceCache(TLAS, Ray, Context);
+			Result = TraceSurfaceCacheRay(TLAS, Ray, Context);
+
+			#if ENABLE_FAR_FIELD_TRACING
+			if (!Result.bIsHit)
+			{
+				Ray.TMin = Result.TraceHitDistance;
+				Ray.TMax = FarFieldMaxTraceDistance;
+				Result = TraceSurfaceCacheFarFieldRay(FarFieldTLAS, Ray, Context);
+			}
+			#endif
 		}
 		#endif
 
@@ -624,6 +649,7 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenVisualizeHardwareRayTracing)
 		}
 
 		LumenVisualizationFinalize(
+			OutputScreenCoord,
 			ViewportUV,
 			Ray.Direction,
 			TraceResult.Lighting);

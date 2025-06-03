@@ -5,7 +5,6 @@
 #include "PCGComponent.h"
 #include "PCGContext.h"
 #include "PCGSubsystem.h"
-#include "Data/PCGPointData.h"
 #include "Grid/PCGLandscapeCache.h"
 #include "Helpers/PCGHelpers.h"
 #include "Helpers/PCGWorldQueryHelpers.h"
@@ -17,12 +16,43 @@
 
 #define LOCTEXT_NAMESPACE "PCGWorldQuery"
 
+namespace PCGWorldQuery
+{
+	template <typename WorldQueryDataType>
+	void ExtractActorFiltersIfNeeded(const FPCGWorldCommonQueryParams& QueryParams, FPCGContext* Context, WorldQueryDataType* WorldQueryData)
+	{
+		check(WorldQueryData);
+		
+		if (QueryParams.ActorFilterFromInput != EPCGWorldQueryFilter::None)
+		{
+			const TArray<FPCGTaggedData> ActorFilterTaggedData = Context->InputData.GetInputsByPin(PCGWorldRayHitConstants::FilterActorPinLabel);
+			if (ActorFilterTaggedData.Num() > 1)
+			{
+				PCGLog::InputOutput::LogFirstInputOnlyWarning(PCGWorldRayHitConstants::FilterActorPinLabel, Context);
+			}
+
+			const UPCGData* ActorFilterData = ActorFilterTaggedData.IsEmpty() ? nullptr : ActorFilterTaggedData[0].Data;
+			if (ActorFilterData && !QueryParams.ExtractActorFiltersIfNeeded(ActorFilterData, WorldQueryData->ActorFilter.GetFilterActorsMutable(), Context))
+			{
+				PCGLog::LogWarningOnGraph(LOCTEXT("FailExtractActorFilters", "Failed to extract actor filters."));
+			}
+		}
+	}
+}
+
 #if WITH_EDITOR
 FText UPCGWorldQuerySettings::GetNodeTooltipText() const
 {
 	return LOCTEXT("WorldQueryTooltip", "Allows generic access (based on overlaps) to collisions in the world that behaves like a volume.");
 }
 #endif
+
+TArray<FPCGPinProperties> UPCGWorldQuerySettings::InputPinProperties() const
+{
+	TArray<FPCGPinProperties> PinProperties;
+	QueryParams.AddFilterPinIfNeeded(PinProperties);
+	return PinProperties;
+}
 
 TArray<FPCGPinProperties> UPCGWorldQuerySettings::OutputPinProperties() const
 {
@@ -37,6 +67,22 @@ FPCGElementPtr UPCGWorldQuerySettings::CreateElement() const
 	return MakeShared<FPCGWorldVolumetricQueryElement>();
 }
 
+#if WITH_EDITOR
+EPCGChangeType UPCGWorldQuerySettings::GetChangeTypeForProperty(FPropertyChangedEvent& PropertyChangedEvent) const
+{
+	EPCGChangeType Result = Super::GetChangeTypeForProperty(PropertyChangedEvent);
+
+	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UPCGWorldQuerySettings, QueryParams) &&
+		PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(FPCGWorldCommonQueryParams, ActorFilterFromInput))
+	{
+		// This can add/remove a pin, so we need a structural change
+		Result |= EPCGChangeType::Structural;
+	}
+
+	return Result;
+}
+#endif // WITH_EDITOR
+
 bool FPCGWorldVolumetricQueryElement::ExecuteInternal(FPCGContext* Context) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGWorldVolumetricQueryElement::Execute);
@@ -48,14 +94,16 @@ bool FPCGWorldVolumetricQueryElement::ExecuteInternal(FPCGContext* Context) cons
 	
 	// TODO: Add params pin + Apply param data overrides
 
-	check(Context->SourceComponent.IsValid());
-	UWorld* World = Context->SourceComponent->GetWorld();
+	check(Context->ExecutionSource.IsValid());
+	UWorld* World = Context->ExecutionSource->GetExecutionState().GetWorld();
 
 	UPCGWorldVolumetricData* Data = FPCGContext::NewObject_AnyThread<UPCGWorldVolumetricData>(Context);
 	Data->Initialize(World);
 	Data->QueryParams = QueryParams;
 	Data->QueryParams.Initialize();
-	Data->OriginatingComponent = Context->SourceComponent;
+	Data->OriginatingComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
+
+	PCGWorldQuery::ExtractActorFiltersIfNeeded(Settings->QueryParams, Context, Data);
 
 	FPCGTaggedData& Output = Context->OutputData.TaggedData.Emplace_GetRef();
 	Output.Data = Data;
@@ -70,6 +118,13 @@ FText UPCGWorldRayHitSettings::GetNodeTooltipText() const
 }
 #endif
 
+TArray<FPCGPinProperties> UPCGWorldRayHitSettings::InputPinProperties() const
+{
+	TArray<FPCGPinProperties> PinProperties;
+	QueryParams.AddFilterPinIfNeeded(PinProperties);
+	return PinProperties;
+}
+
 TArray<FPCGPinProperties> UPCGWorldRayHitSettings::OutputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
@@ -81,6 +136,30 @@ TArray<FPCGPinProperties> UPCGWorldRayHitSettings::OutputPinProperties() const
 FPCGElementPtr UPCGWorldRayHitSettings::CreateElement() const
 {
 	return MakeShared<FPCGWorldRayHitQueryElement>();
+}
+
+#if WITH_EDITOR
+EPCGChangeType UPCGWorldRayHitSettings::GetChangeTypeForProperty(FPropertyChangedEvent& PropertyChangedEvent) const
+{
+	EPCGChangeType Result = Super::GetChangeTypeForProperty(PropertyChangedEvent);
+
+	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UPCGWorldRayHitSettings, QueryParams) &&
+		PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(FPCGWorldCommonQueryParams, ActorFilterFromInput))
+	{
+		// This can add/remove a pin, so we need a structural change
+		Result |= EPCGChangeType::Structural;
+	}
+
+	return Result;
+}
+#endif // WITH_EDITOR
+
+bool FPCGWorldRayHitQueryElement::CanExecuteOnlyOnMainThread(FPCGContext* Context) const
+{
+	const UPCGWorldRayHitSettings* Settings = Context ? Context->GetInputSettings<UPCGWorldRayHitSettings>() : nullptr;
+
+	// When getting landscape metadata we do a find actors that requires to be on the main thread.
+	return !Settings || Settings->QueryParams.bApplyMetadataFromLandscape;
 }
 
 bool FPCGWorldRayHitQueryElement::ExecuteInternal(FPCGContext* Context) const
@@ -97,7 +176,7 @@ bool FPCGWorldRayHitQueryElement::ExecuteInternal(FPCGContext* Context) const
 	// TODO: Might want to revisit this for 3D partitioning. The reasoning here is that ray origin should be the same
 	// if we are partitioned or non-partitioned. But with 3D partitioning we might want something different.
 	// Since it is not yet widely used, we'll stick with same behavior for all cases.
-	UPCGComponent* SourceComponent = Context->SourceComponent.Get();
+	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
 	UPCGComponent* OriginalComponent = SourceComponent ? SourceComponent->GetOriginalComponent() : nullptr;
 	AActor* Owner = OriginalComponent ? OriginalComponent->GetOwner() : nullptr;
 	FTransform Transform = Owner ? Owner->GetTransform() : FTransform::Identity;
@@ -130,16 +209,16 @@ bool FPCGWorldRayHitQueryElement::ExecuteInternal(FPCGContext* Context) const
 		}
 	}
 
-	check(Context->SourceComponent.IsValid());
-	UWorld* World = Context->SourceComponent->GetWorld();
+	check(SourceComponent);
+	UWorld* World = SourceComponent->GetWorld();
 
 	UPCGWorldRayHitData* Data = FPCGContext::NewObject_AnyThread<UPCGWorldRayHitData>(Context);
 	Data->QueryParams = QueryParams;
 	Data->QueryParams.Initialize();
-	Data->OriginatingComponent = Context->SourceComponent;
+	Data->OriginatingComponent = SourceComponent;
+	Data->CollisionShape = Settings->CollisionShape;
 	Data->Initialize(World, Transform, /*InBounds=*/FBox(EForceInit::ForceInit), LocalBounds);
 
-	bool bHasLandscapeMetadata = false;
 	if (QueryParams.bApplyMetadataFromLandscape && Data->Metadata)
 	{
 		UPCGSubsystem* PCGSubsystem = UPCGSubsystem::GetInstance(World);
@@ -158,36 +237,30 @@ bool FPCGWorldRayHitQueryElement::ExecuteInternal(FPCGContext* Context) const
 
 			if (Data->Bounds.IsValid)
 			{
-				BoundsCheck = [Data, Component=Context->SourceComponent.Get()](const AActor* OtherActor) -> bool
+				BoundsCheck = [Data, SourceComponent](const AActor* OtherActor) -> bool
 				{
-					const FBox OtherActorBounds = OtherActor ? PCGHelpers::GetGridBounds(OtherActor, Component) : FBox(EForceInit::ForceInit);
+					const FBox OtherActorBounds = OtherActor ? PCGHelpers::GetGridBounds(OtherActor, SourceComponent) : FBox(EForceInit::ForceInit);
 					return OtherActorBounds.Intersect(Data->Bounds);
 				};
 			}
 
-			TArray<AActor*> LandscapeActors = PCGActorSelector::FindActors(ActorSelector, Context->SourceComponent.Get(), BoundsCheck, SelfIgnoreCheck);
+			TArray<AActor*> LandscapeActors = PCGActorSelector::FindActors(ActorSelector, SourceComponent, BoundsCheck, SelfIgnoreCheck);
 			for (AActor* Landscape : LandscapeActors)
 			{
 				if (ALandscapeProxy* LandscapeProxy = Cast<ALandscapeProxy>(Landscape))
 				{
-					const TArray<FName> Layers = LandscapeCache->GetLayerNames(LandscapeProxy);
-					for (FName Layer : Layers)
-					{
-						if (!Data->Metadata->HasAttribute(Layer))
-						{
-							Data->Metadata->CreateFloatAttribute(Layer, 0.0f, /*bAllowInterpolation=*/true);
-							bHasLandscapeMetadata = true;
-						}
-					}
+					Data->CachedLandscapeLayerNames.Append(LandscapeCache->GetLayerNames(LandscapeProxy));
 				}
 			}
 		}
 	}
 
-	if (!bHasLandscapeMetadata)
+	if (Data->CachedLandscapeLayerNames.IsEmpty())
 	{
 		Data->QueryParams.bApplyMetadataFromLandscape = false;
 	}
+
+	PCGWorldQuery::ExtractActorFiltersIfNeeded(Settings->QueryParams, Context, Data);
 
 	FPCGTaggedData& Output = Context->OutputData.TaggedData.Emplace_GetRef();
 	Output.Data = Data;

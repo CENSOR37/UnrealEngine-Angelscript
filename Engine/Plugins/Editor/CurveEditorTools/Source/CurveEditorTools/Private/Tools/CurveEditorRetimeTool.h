@@ -70,6 +70,8 @@ public:
 
 	// ICurveEditorToolExtension
 	virtual void OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 PaintOnLayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+	virtual FReply OnKeyDown(TSharedRef<SWidget> OwningWidget, const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+	virtual FReply OnKeyUp(TSharedRef<SWidget> OwningWidget, const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 	virtual FReply OnMouseButtonDown(TSharedRef<SWidget> OwningWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseButtonDoubleClick(TSharedRef<SWidget> OwningWidget, const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent) override;
 	virtual FReply OnMouseButtonUp(TSharedRef<SWidget> OwningWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
@@ -78,6 +80,9 @@ public:
 	virtual void OnToolActivated() override;
 	virtual void OnToolDeactivated() override;
 	virtual void BindCommands(TSharedRef<FUICommandList> CommandBindings) override;
+	virtual FText GetLabel() const override;
+	virtual FText GetDescription() const override;
+	virtual FSlateIcon GetIcon() const override;
 	// ~ICurveEditorToolExtension
 
 private:
@@ -85,7 +90,11 @@ private:
 	virtual void OnDragStart();
 	virtual void OnDrag(const FVector2D& InStartPosition, const FVector2D& InMousePosition);
 	virtual void OnDragEnd();
+
 	void StopDragIfPossible();
+
+	/** Returns true if the key event is a scrub time key event */
+	bool IsScrubTimeKeyEvent(const FKeyEvent& InKeyEvent) const;
 
 private:
 	/** Weak pointer back to the owning curve editor. */
@@ -130,4 +139,7 @@ private:
 
 	/** Cached user selection for keys. We clear this when the tool is opened and restore it when they leave */
 	TMap<FCurveModelID, FKeyHandleSet> CachedSelectionSet;
+
+	/** True while scrubbing */
+	bool bScrubbing = false;
 };

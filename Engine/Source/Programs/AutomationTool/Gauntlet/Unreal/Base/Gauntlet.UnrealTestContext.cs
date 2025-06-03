@@ -5,11 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using AutomationTool;
 using UnrealBuildTool;
-using System.Threading;
-using System.Text.RegularExpressions;
-using System.Drawing;
 using System.Linq;
-using System.Reflection;
 using EpicGames.Core;
 
 namespace Gauntlet
@@ -88,6 +84,11 @@ namespace Gauntlet
 		/// Platforms to perform tests on and their params
 		/// </summary>
 		public List<ArgumentWithParams> PlatformList = new List<ArgumentWithParams>();
+
+		/// <summary>
+		/// Optional set of platform overrides for a given role
+		/// </summary>
+		public Dictionary<UnrealTargetRole, UnrealTargetPlatform> RolePlatformOverrides = new Dictionary<UnrealTargetRole, UnrealTargetPlatform>();
 
 		/// <summary>
 		/// Tests to run and their params.

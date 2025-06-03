@@ -47,6 +47,8 @@ public:
 	void Construct(const FArguments& InArgs, const TSharedRef<const FChaosVDTrackInfo>& InSolverTrackInfo, const TWeakPtr<FChaosVDPlaybackController>& InPlaybackController);
 
 	virtual ~SChaosVDSolverPlaybackControls() override;
+	void HandleTimelineScrubStart();
+	void HandleTimelineScrubEnd();
 
 private:
 
@@ -65,6 +67,7 @@ private:
 	FReply ToggleSolverVisibility() const;
 	FReply ToggleSolverSyncLink() const;
 
+	bool CanChangeVisibility() const;
 	const FSlateBrush* GetBrushForCurrentVisibility() const;
 	const FSlateBrush* GetBrushForCurrentLinkState() const;
 

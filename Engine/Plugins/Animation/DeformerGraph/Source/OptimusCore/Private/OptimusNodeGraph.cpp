@@ -34,6 +34,7 @@
 #include "OptimusFunctionNodeGraph.h"
 #include "OptimusFunctionNodeGraphHeader.h"
 #include "OptimusNodeSubGraph.h"
+#include "OptimusNode_Comment.h"
 #include "Nodes/OptimusNode_CustomComputeKernel.h"
 #include "Nodes/OptimusNode_FunctionReference.h"
 #include "Nodes/OptimusNode_GraphTerminal.h"
@@ -590,13 +591,36 @@ TArray<UOptimusNode*> UOptimusNodeGraph::AddLoopTerminalNodes(const FVector2D& I
 	return AddedNodes;
 }
 
-UOptimusNode* UOptimusNodeGraph::AddFunctionReferenceNode(TSoftObjectPtr<UOptimusFunctionNodeGraph> InFunctionGraph, const FVector2D& InPosition)
+UOptimusNode* UOptimusNodeGraph::AddCommentNode(const FVector2D& InPosition, const FVector2D& InSize,const FLinearColor& InColor)
+{
+	return AddCommentNode(InPosition, InSize, InColor, false);
+	
+}
+
+UOptimusNode* UOptimusNodeGraph::AddCommentNode(const FVector2D& InPosition, const FVector2D& InSize, const FLinearColor& InColor,
+	bool bCreatedFromUI)
+{
+	return AddNodeInternal(UOptimusNode_Comment::StaticClass(), InPosition,
+		[InColor, InSize, bCreatedFromUI](UOptimusNode *InNode)
+		{
+			UOptimusNode_Comment* CommentNode = CastChecked<UOptimusNode_Comment>(InNode);
+			CommentNode->SetSizeDirect(UE::Slate::FDeprecateVector2DParameter(InSize));
+			CommentNode->CommentColor = InColor;
+			CommentNode->FontSize = 18;
+			CommentNode->Comment = TEXT("Comment");
+#if WITH_EDITOR
+			CommentNode->bCreatedFromUI = bCreatedFromUI;
+#endif
+		});	
+}
+
+UOptimusNode* UOptimusNodeGraph::AddFunctionReferenceNode(UOptimusFunctionNodeGraph* InFunctionGraph, const FVector2D& InPosition)
 {
 	return AddNodeInternal(UOptimusNode_FunctionReference::StaticClass(), InPosition,
 	[InFunctionGraph](UOptimusNode *InNode)
 	{
 		UOptimusNode_FunctionReference* FunctionNode = CastChecked<UOptimusNode_FunctionReference>(InNode);
-		FunctionNode->InitializeSerializedGraphPath(InFunctionGraph.ToSoftObjectPath());
+		FunctionNode->SetReferencedFunctionGraph(InFunctionGraph->GetGraphIdentifier());
 	});
 }
 
@@ -1838,7 +1862,7 @@ bool UOptimusNodeGraph::ConvertToFunction(UOptimusNode* InSubGraphNode)
 				UOptimusFunctionNodeGraph* FunctionGraph = CastChecked<UOptimusFunctionNodeGraph>(InGraph);
 				FunctionGraph->InputBindings = SubGraph->InputBindings;
 				FunctionGraph->OutputBindings = SubGraph->OutputBindings;
-
+				FunctionGraph->Init();
 				return true;
 			});
 	
@@ -1898,7 +1922,7 @@ bool UOptimusNodeGraph::ConvertToFunction(UOptimusNode* InSubGraphNode)
 			{
 				UOptimusNode_FunctionReference* FunctionNode = Cast<UOptimusNode_FunctionReference>(InNode); 
 				UOptimusFunctionNodeGraph* FunctionGraph = Cast<UOptimusFunctionNodeGraph>(PathResolver->ResolveGraphPath(FunctionGraphPath));
-				FunctionNode->InitializeSerializedGraphPath(FunctionGraph);
+				FunctionNode->SetReferencedFunctionGraph(FunctionGraph->GetGraphIdentifier());
 				
 				return FunctionNode->SetGraphPositionDirect(ReferenceNodePosition);
 			});

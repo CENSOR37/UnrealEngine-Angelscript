@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -8,6 +8,8 @@
 class FSequencerTrackFilter_Text : public FSequencerTrackFilter
 {
 public:
+	static FString StaticName() { return TEXT("Text"); }
+
 	FSequencerTrackFilter_Text(ISequencerTrackFilters& InFilterInterface);
 
 	//~ Begin FFilterBase
@@ -27,9 +29,10 @@ public:
 
 	FText GetFilterErrorText() const;
 
+	const FTextFilterExpressionEvaluator& GetTextFilterExpressionEvaluator() const;
 	const TArray<TSharedRef<FSequencerTextFilterExpressionContext>>& GetTextFilterExpressionContexts() const;
 
-	bool DoesTextFilterStringContainExpressionPair(const FSequencerTextFilterExpressionContext& InExpression) const;
+	bool DoesTextFilterStringContainExpressionPair(const ISequencerTextFilterExpressionContext& InExpression) const;
 
 protected:
 	static bool IsTokenKey(const FExpressionToken& InToken, const TSet<FName>& InKeys);

@@ -48,14 +48,19 @@
 #include "NiagaraSettings.h"
 #include "NiagaraSimulationStageBase.h"
 #include "NiagaraEmitter.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyViewModelBase.h"
+#include "DataHierarchyViewModelBase.h"
+#include "NiagaraTrace.h"
 #include "ViewModels/HierarchyEditor/NiagaraSummaryViewViewModel.h"
+#include "TraversalCache/StaticContextBuilder.h"
+#include "TraversalCache/TraversalCache.h"
 
 DECLARE_CYCLE_STAT(TEXT("Niagara - StackGraphUtilities - RelayoutGraph"), STAT_NiagaraEditor_StackGraphUtilities_RelayoutGraph, STATGROUP_NiagaraEditor);
 DECLARE_CYCLE_STAT(TEXT("Niagara - StackGraphUtilities - GatherInputRelationsForStack"), STAT_NiagaraEditor_StackGraphUtilities_GatherInputRelationsForStack, STATGROUP_NiagaraEditor);
 DECLARE_CYCLE_STAT(TEXT("Niagara - StackGraphUtilities - FindInputData"), STAT_NiagaraEditor_StackGraphUtilities_FindInputData, STATGROUP_NiagaraEditor);
 DECLARE_CYCLE_STAT(TEXT("Niagara - StackGraphUtilities - FindModuleInputData"), STAT_NiagaraEditor_StackGraphUtilities_FindModuleInputData, STATGROUP_NiagaraEditor);
 DECLARE_CYCLE_STAT(TEXT("Niagara - StackGraphUtilities - FindAssignmentInputData"), STAT_NiagaraEditor_StackGraphUtilities_FindAssignmentInputData, STATGROUP_NiagaraEditor);
+DECLARE_CYCLE_STAT(TEXT("Niagara - StackGraphUtilities - GetStackFunctionInputs"), STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionInputs, STATGROUP_NiagaraEditor);
+DECLARE_CYCLE_STAT(TEXT("Niagara - StackGraphUtilities - GetStackFunctionStaticSwitchPins"), STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionStaticSwitchPins, STATGROUP_NiagaraEditor);
 
 #define LOCTEXT_NAMESPACE "NiagaraStackGraphUtilities"
 
@@ -268,6 +273,13 @@ UEdGraphPin* GetParameterMapPin(TArrayView<UEdGraphPin* const> Pins)
 }
 
 UEdGraphPin* FNiagaraStackGraphUtilities::GetParameterMapInputPin(UNiagaraNode& Node)
+{
+	FPinCollectorArray InputPins;
+	Node.GetInputPins(InputPins);
+	return GetParameterMapPin(InputPins);
+}
+
+const UEdGraphPin* FNiagaraStackGraphUtilities::GetParameterMapInputPin(const UNiagaraNode& Node)
 {
 	FPinCollectorArray InputPins;
 	Node.GetInputPins(InputPins);
@@ -536,6 +548,8 @@ TArray<FName> FNiagaraStackGraphUtilities::StackContextResolution(FVersionedNiag
 
 void FNiagaraStackGraphUtilities::BuildParameterMapHistoryWithStackContextResolution(FVersionedNiagaraEmitter OwningEmitter, UNiagaraNodeOutput* OutputNodeInChain, UNiagaraNode* NodeToVisit, TArray<FNiagaraParameterMapHistory>& OutHistories, bool bRecursive /*= true*/, bool bFilterForCompilation /*= true*/)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(FNiagaraStackGraphUtilities::BuildParameterMapHistoryWithStackContextResolution, NiagaraChannel);
+	
 	FNiagaraParameterMapHistoryBuilder Builder;
 
 	bool bSetUsage = false;
@@ -1019,7 +1033,7 @@ void ExtractInputPinsFromHistory(FNiagaraParameterMapHistory& History, UEdGraph*
 	}
 }
 
-void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, TSet<FNiagaraVariable>& OutHiddenVariables, FCompileConstantResolver ConstantResolver, ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
+void FNiagaraStackGraphUtilities::GetStackFunctionInputsLegacy(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, TSet<FNiagaraVariable>& OutHiddenVariables, FCompileConstantResolver ConstantResolver, ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
 {
 	TArray<FNiagaraVariable> StaticVars;
 	FNiagaraStackGraphUtilitiesImpl::GetFunctionStaticVariables(FunctionCallNode, StaticVars);
@@ -1027,7 +1041,7 @@ void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunct
 	FNiagaraEditorModule::Get().GetGraphDataCache().GetStackFunctionInputs(FunctionCallNode, StaticVars, OutInputVariables, OutHiddenVariables, ConstantResolver, Options, bIgnoreDisabled);
 }
 
-void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, FCompileConstantResolver ConstantResolver, ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
+void FNiagaraStackGraphUtilities::GetStackFunctionInputsLegacy(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, FCompileConstantResolver ConstantResolver, ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
 {
 	TArray<FNiagaraVariable> StaticVars;
 	FNiagaraStackGraphUtilitiesImpl::GetFunctionStaticVariables(FunctionCallNode, StaticVars);
@@ -1035,10 +1049,142 @@ void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunct
 	FNiagaraEditorModule::Get().GetGraphDataCache().GetStackFunctionInputs(FunctionCallNode, StaticVars, OutInputVariables, ConstantResolver, Options, bIgnoreDisabled);
 }
 
-void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, ENiagaraGetStackFunctionInputPinsOptions Options /*= ENiagaraGetStackFunctionInputPinsOptions::AllInputs*/, bool bIgnoreDisabled /*= false*/)
+void FNiagaraStackGraphUtilities::GetStackFunctionInputsLegacy(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, ENiagaraGetStackFunctionInputPinsOptions Options /*= ENiagaraGetStackFunctionInputPinsOptions::AllInputs*/, bool bIgnoreDisabled /*= false*/)
 {
 	FCompileConstantResolver EmptyResolver;
-	GetStackFunctionInputs(FunctionCallNode, OutInputVariables, EmptyResolver, Options, bIgnoreDisabled);
+	GetStackFunctionInputsLegacy(FunctionCallNode, OutInputVariables, EmptyResolver, Options, bIgnoreDisabled);
+}
+
+namespace UE::Niagara::TraversalCache::StackGraphUtilities
+{
+	void ConstantResolverToTopLevelScriptContext(const FCompileConstantResolver& ConstantResolver, const UNiagaraNodeFunctionCall& FunctionCallNode, FTopLevelScriptStaticContext& OutTopLevelScriptContext)
+	{
+		const UNiagaraSystem* System = nullptr;
+		const FVersionedNiagaraEmitterData* EmitterData = nullptr;
+		const UNiagaraScript* Script = nullptr;
+
+		// Get the system.
+		if (ConstantResolver.GetSystem() != nullptr)
+		{
+			System = ConstantResolver.GetSystem();
+		}
+		else if (ConstantResolver.GetEmitter() != nullptr)
+		{
+			System = ConstantResolver.GetEmitter()->GetTypedOuter<UNiagaraSystem>();
+		}
+		else
+		{
+			System = FunctionCallNode.GetTypedOuter<UNiagaraSystem>();
+		}
+
+		if (System == nullptr)
+		{
+			return;
+		}
+
+		// Get the emitter if available
+		bool bIsEmitterOrParticleScript = UNiagaraScript::IsEmitterScript(ConstantResolver.GetUsage()) || UNiagaraScript::IsParticleScript(ConstantResolver.GetUsage());
+		if (bIsEmitterOrParticleScript)
+		{
+			if (ConstantResolver.GetEmitter() != nullptr)
+			{
+				EmitterData = ConstantResolver.GetEmitter()->GetLatestEmitterData();
+			}
+			else
+			{
+				const UNiagaraEmitter* Emitter = FunctionCallNode.GetTypedOuter<UNiagaraEmitter>();
+				EmitterData = Emitter->GetLatestEmitterData();
+			}
+		}
+
+		if (bIsEmitterOrParticleScript && EmitterData == nullptr)
+		{
+			return;
+		}
+
+		// Get the script.
+		if (UNiagaraScript::IsSystemScript(ConstantResolver.GetUsage()))
+		{
+			Script = ConstantResolver.GetUsage() == ENiagaraScriptUsage::SystemSpawnScript
+				? System->GetSystemSpawnScript()
+				: System->GetSystemUpdateScript();
+		}
+		else if(bIsEmitterOrParticleScript)
+		{
+			const UNiagaraNodeOutput* OutputNode = FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(FunctionCallNode);
+			Script = OutputNode != nullptr ? EmitterData->GetScript(OutputNode->GetUsage(), OutputNode->GetUsageId()) : nullptr;
+		}
+
+		if (Script == nullptr)
+		{
+			return;
+		}
+
+		FStaticContextBuilder::CreateTopLevelScriptContext(*System, EmitterData, *Script, OutTopLevelScriptContext);
+	}
+
+	EStackFunctionReadFilterFlags InputOptionsToReadFilterFlags(FNiagaraStackGraphUtilities::ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
+	{
+		bool bInputsOnly = Options == FNiagaraStackGraphUtilities::ENiagaraGetStackFunctionInputPinsOptions::ModuleInputsOnly;
+		return 
+			(bInputsOnly ? EStackFunctionReadFilterFlags::InputsOnly : EStackFunctionReadFilterFlags::None) |
+			(bIgnoreDisabled ? EStackFunctionReadFilterFlags::EnabledOnly : EStackFunctionReadFilterFlags::None);
+	}
+}
+
+void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, TSet<FNiagaraVariable>& OutHiddenVariables, FCompileConstantResolver ConstantResolver, ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
+{
+	SCOPE_CYCLE_COUNTER(STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionInputs);
+	if (GbEnableTraversalCache == 0)
+	{
+		GetStackFunctionInputsLegacy(FunctionCallNode, OutInputVariables, OutHiddenVariables, ConstantResolver, Options, bIgnoreDisabled);
+	}
+	else
+	{
+		using namespace UE::Niagara::TraversalCache;
+		FTopLevelScriptStaticContext ScriptContext;
+		StackGraphUtilities::ConstantResolverToTopLevelScriptContext(ConstantResolver, FunctionCallNode, ScriptContext);
+		EStackFunctionReadFilterFlags FilterFlags = StackGraphUtilities::InputOptionsToReadFilterFlags(Options, bIgnoreDisabled);
+		FTraversalCache::GetStackFunctionReads(ScriptContext, FunctionCallNode, OutInputVariables, OutHiddenVariables, FilterFlags);
+	}
+}
+
+void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, FCompileConstantResolver ConstantResolver, ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
+{
+	SCOPE_CYCLE_COUNTER(STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionInputs);
+	if (GbEnableTraversalCache == 0)
+	{
+		GetStackFunctionInputsLegacy(FunctionCallNode, OutInputVariables, ConstantResolver, Options, bIgnoreDisabled);
+	}
+	else
+	{
+		using namespace UE::Niagara::TraversalCache;
+		TSet<FNiagaraVariable> HiddenVariables;
+		FTopLevelScriptStaticContext ScriptContext;
+		StackGraphUtilities::ConstantResolverToTopLevelScriptContext(ConstantResolver, FunctionCallNode, ScriptContext);
+		EStackFunctionReadFilterFlags FilterFlags = StackGraphUtilities::InputOptionsToReadFilterFlags(Options, bIgnoreDisabled);
+		FTraversalCache::GetStackFunctionReads(ScriptContext, FunctionCallNode, OutInputVariables, HiddenVariables, FilterFlags);
+	}
+}
+
+void FNiagaraStackGraphUtilities::GetStackFunctionInputs(
+	const UNiagaraNodeFunctionCall& FunctionCallNode,
+	TArray<FNiagaraVariable>& OutInputVariables,
+	ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
+{
+	SCOPE_CYCLE_COUNTER(STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionInputs);
+	if (GbEnableTraversalCache == 0)
+	{
+		GetStackFunctionInputsLegacy(FunctionCallNode, OutInputVariables, Options, bIgnoreDisabled);
+	}
+	else
+	{
+		using namespace UE::Niagara::TraversalCache;
+		TSet<FNiagaraVariable> HiddenVariables;
+		FTopLevelScriptStaticContext ScriptContext;
+		EStackFunctionReadFilterFlags FilterFlags = StackGraphUtilities::InputOptionsToReadFilterFlags(Options, bIgnoreDisabled);
+		FTraversalCache::GetStackFunctionReads(ScriptContext, FunctionCallNode, OutInputVariables, HiddenVariables, FilterFlags);
+	}
 }
 
 void FNiagaraStackGraphUtilities::GatherInputRelationsForStack(FInputDataCollection& State, TSharedRef<FNiagaraEmitterViewModel> EmitterViewModel)
@@ -1049,7 +1195,7 @@ void FNiagaraStackGraphUtilities::GatherInputRelationsForStack(FInputDataCollect
 	TSet<const UEdGraphPin*> HiddenPins;
     TArray<const UEdGraphPin*> InputPins;
 	
-	UNiagaraHierarchyRoot* SummaryRoot = EmitterViewModel->GetEditorData().GetSummaryRoot();
+	UHierarchyRoot* SummaryRoot = EmitterViewModel->GetEditorData().GetSummaryRoot();
 
 	TArray<UNiagaraNodeOutput*> OutputNodes = GetAllOutputNodes(EmitterViewModel);
 
@@ -1506,7 +1652,7 @@ TArray<UEdGraphPin*> FNiagaraStackGraphUtilities::GetUnusedFunctionInputPins(con
 	return ResultPins;
 }
 
-void FNiagaraStackGraphUtilities::GetStackFunctionStaticSwitchPins(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<UEdGraphPin*>& OutInputPins, TSet<UEdGraphPin*>& OutHiddenPins,
+void FNiagaraStackGraphUtilities::GetStackFunctionStaticSwitchPinsLegacy(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<UEdGraphPin*>& OutInputPins, TSet<UEdGraphPin*>& OutHiddenPins,
 	FCompileConstantResolver& ConstantResolver)
 {
 	const UEdGraphSchema_Niagara* Schema = CastChecked<UEdGraphSchema_Niagara>(FunctionCallNode.GetSchema());
@@ -1526,17 +1672,15 @@ void FNiagaraStackGraphUtilities::GetStackFunctionStaticSwitchPins(const UNiagar
 	TArray<FNiagaraVariable> StaticVars;
 	TSharedPtr<FNiagaraGraphCachedDataBase, ESPMode::ThreadSafe> CachedTraversalData;
 	FString EmitterName;
-	FNiagaraAliasContext::ERapidIterationParameterMode Mode = FNiagaraAliasContext::ERapidIterationParameterMode::None;
+	FNiagaraAliasContext::ERapidIterationParameterMode Mode = FNiagaraAliasContext::ERapidIterationParameterMode::StaticVariables;
 	if (OuterEmitter.GetEmitterData())
 	{
 		CachedTraversalData = OuterEmitter.Emitter->GetCachedTraversalData(OuterEmitter.Version);
 		EmitterName = OuterEmitter.Emitter->GetUniqueEmitterName();
-		Mode = FNiagaraAliasContext::ERapidIterationParameterMode::EmitterOrParticleScript;
 	}
 	else if (System)
 	{
 		CachedTraversalData = System->GetCachedTraversalData();
-		Mode = FNiagaraAliasContext::ERapidIterationParameterMode::SystemScript;
 	}
 	if (CachedTraversalData.IsValid())
 	{
@@ -1579,6 +1723,22 @@ void FNiagaraStackGraphUtilities::GetStackFunctionStaticSwitchPins(const UNiagar
 				break;
 			}
 		}
+	}
+}
+
+void FNiagaraStackGraphUtilities::GetStackFunctionStaticSwitchPins(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<UEdGraphPin*>& OutInputPins, TSet<UEdGraphPin*>& OutHiddenPins, FCompileConstantResolver& ConstantResolver)
+{
+	SCOPE_CYCLE_COUNTER(STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionStaticSwitchPins);
+	if (GbEnableTraversalCache == 0)
+	{
+		GetStackFunctionStaticSwitchPinsLegacy(FunctionCallNode, OutInputPins, OutHiddenPins, ConstantResolver);
+	}
+	else
+	{
+		using namespace UE::Niagara::TraversalCache;
+		FTopLevelScriptStaticContext ScriptContext;
+		StackGraphUtilities::ConstantResolverToTopLevelScriptContext(ConstantResolver, FunctionCallNode, ScriptContext);
+		FTraversalCache::GetStackFunctionStaticInputPins(ScriptContext, FunctionCallNode, OutInputPins, OutHiddenPins);
 	}
 }
 
@@ -1927,25 +2087,26 @@ UEdGraphPin* FNiagaraStackGraphUtilities::GetLinkedValueHandleForFunctionInput(c
 	return GetOutputPin;
 }
 
-TSet<FNiagaraVariable> FNiagaraStackGraphUtilities::GetParametersForContext(UEdGraph* InGraph, UNiagaraSystem& System)
+void FNiagaraStackGraphUtilities::GetParametersForContext(UEdGraph* InGraph, UNiagaraSystem& System, TSet<FNiagaraVariableBase>& OutParameters)
 {
-	TSet<FNiagaraVariable> Result;
 	if (UNiagaraGraph* NiagaraGraph = Cast<UNiagaraGraph>(InGraph))
 	{
-		const TMap<FNiagaraVariable, FNiagaraGraphParameterReferenceCollection>& ReferenceMap = NiagaraGraph->GetParameterReferenceMap();
-		ReferenceMap.GetKeys(Result);
+		for (const TPair<FNiagaraVariable, FNiagaraGraphParameterReferenceCollection>& ReferencePair : NiagaraGraph->GetParameterReferenceMap())
+		{
+			OutParameters.Add(ReferencePair.Key);
+		}
 	}
+
 	TArray<FNiagaraVariable> UserParams;
 	System.GetExposedParameters().GetUserParameters(UserParams);
 	for (FNiagaraVariable& Var : UserParams)
 	{
 		FNiagaraUserRedirectionParameterStore::MakeUserVariable(Var);
+		OutParameters.Add(Var);
 	}
-	Result.Append(UserParams);
-	return Result;
 }
 
-void FNiagaraStackGraphUtilities::SetLinkedValueHandleForFunctionInput(UEdGraphPin& OverridePin, FNiagaraParameterHandle LinkedParameterHandle, const TSet<FNiagaraVariable>& KnownParameters, ENiagaraDefaultMode DesiredDefaultMode, const FGuid& NewNodePersistentId)
+void FNiagaraStackGraphUtilities::SetLinkedParameterValueForFunctionInput(UEdGraphPin& OverridePin, const FNiagaraVariableBase& LinkedParameter, const TSet<FNiagaraVariableBase>& KnownParameters, ENiagaraDefaultMode DesiredDefaultMode, const FGuid& NewNodePersistentId)
 {
 	checkf(OverridePin.LinkedTo.Num() == 0, TEXT("Can't set a linked value handle when the override pin already has a value."));
 	const UNiagaraSettings* Settings = GetDefault<UNiagaraSettings>();
@@ -1968,12 +2129,12 @@ void FNiagaraStackGraphUtilities::SetLinkedValueHandleForFunctionInput(UEdGraphP
 	const UEdGraphSchema_Niagara* NiagaraSchema = GetDefault<UEdGraphSchema_Niagara>();
 	FNiagaraTypeDefinition InputType = NiagaraSchema->PinToTypeDefinition(&OverridePin);
 
-	FNiagaraVariable ParameterToRead(InputType, LinkedParameterHandle.GetParameterHandleString());
+	FNiagaraVariableBase ParameterToRead = LinkedParameter;
 	if (Settings->bEnforceStrictStackTypes == false && (InputType == FNiagaraTypeDefinition::GetVec3Def() || InputType == FNiagaraTypeDefinition::GetPositionDef()))
 	{
 		// see if the requested input exists or if we can use one of the equivalent loose types
 		FNiagaraTypeDefinition AlternateType = InputType == FNiagaraTypeDefinition::GetVec3Def() ? FNiagaraTypeDefinition::GetPositionDef() : FNiagaraTypeDefinition::GetVec3Def();
-		FNiagaraVariable ParameterAlternative(AlternateType, LinkedParameterHandle.GetParameterHandleString());
+		FNiagaraVariable ParameterAlternative(AlternateType, LinkedParameter.GetName());
 		if (KnownParameters.Contains(ParameterToRead) == false && KnownParameters.Contains(ParameterAlternative))
 		{
 			ParameterToRead = ParameterAlternative;
@@ -1983,14 +2144,14 @@ void FNiagaraStackGraphUtilities::SetLinkedValueHandleForFunctionInput(UEdGraphP
 	{
 		// check if a static var of the requested input exists and use that instead
 		FNiagaraTypeDefinition StaticInputType = InputType.ToStaticDef();
-		FNiagaraVariable StaticParameter(StaticInputType, LinkedParameterHandle.GetParameterHandleString());
+		FNiagaraVariable StaticParameter(StaticInputType, LinkedParameter.GetName());
 		if (KnownParameters.Contains(StaticParameter))
 		{
 			ParameterToRead = StaticParameter;
 		}
 	}
 	
-	UEdGraphPin* GetOutputPin = GetNode->RequestNewTypedPin(EGPD_Output, ParameterToRead.GetType(), LinkedParameterHandle.GetParameterHandleString());
+	UEdGraphPin* GetOutputPin = GetNode->RequestNewTypedPin(EGPD_Output, ParameterToRead.GetType(), ParameterToRead.GetName());
 	MakeLinkTo(GetInputPin, PreviousStackNodeOutputPin);
 	MakeLinkTo(GetOutputPin, &OverridePin);
 
@@ -2018,7 +2179,8 @@ void FNiagaraStackGraphUtilities::SetDataInterfaceValueForFunctionInput(UEdGraph
 	UNiagaraNodeInput* InputNode = InputNodeCreator.CreateNode();
 	FNiagaraEditorUtilities::InitializeParameterInputNode(*InputNode, FNiagaraTypeDefinition(DataObjectType), CastChecked<UNiagaraGraph>(Graph), *InputNodeInputName);
 
-	OutDataObject = NewObject<UNiagaraDataInterface>(InputNode, DataObjectType, *ObjectTools::SanitizeObjectName(InputNodeInputName), RF_Transactional | RF_Public);
+	const EObjectFlags DataInterfaceObjectFlags = UNiagaraDataInterface::BuildObjectFlagsForOwner(InputNode, RF_Transactional);
+	OutDataObject = NewObject<UNiagaraDataInterface>(InputNode, DataObjectType, *ObjectTools::SanitizeObjectName(InputNodeInputName), DataInterfaceObjectFlags);
 	InputNode->SetDataInterface(OutDataObject);
 
 	InputNodeCreator.Finalize();
@@ -2255,13 +2417,12 @@ bool FNiagaraStackGraphUtilities::FindScriptModulesInStack(FAssetData ModuleScri
 
 	OutFunctionCalls.Empty();
 	FString ModuleObjectName = ModuleScriptAsset.GetObjectPathString();
+	FName ModuleScriptAssetSoftObjectPathName = *ModuleScriptAsset.GetSoftObjectPath().ToString();
 	for (UEdGraphNode* Node : Nodes)
 	{
 		if (UNiagaraNodeFunctionCall* FunctionCallNode = Cast<UNiagaraNodeFunctionCall>(Node))
 		{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			if (FunctionCallNode->FunctionScriptAssetObjectPath == ModuleScriptAsset.GetSoftObjectPath().ToFName() ||
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			if (FunctionCallNode->FunctionScriptAssetObjectPath == ModuleScriptAssetSoftObjectPathName ||
 				(FunctionCallNode->FunctionScript != nullptr && FunctionCallNode->FunctionScript->GetPathName() == ModuleObjectName))
 			{
 				OutFunctionCalls.Add(FunctionCallNode);
@@ -2367,9 +2528,7 @@ UNiagaraNodeFunctionCall* FNiagaraStackGraphUtilities::AddScriptModuleToStack(FA
 
 	FGraphNodeCreator<UNiagaraNodeFunctionCall> ModuleNodeCreator(*Graph);
 	UNiagaraNodeFunctionCall* NewModuleNode = ModuleNodeCreator.CreateNode();
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	NewModuleNode->FunctionScriptAssetObjectPath = ModuleScriptAsset.GetSoftObjectPath().ToFName();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	NewModuleNode->FunctionScriptAssetObjectPath = FName(*ModuleScriptAsset.GetSoftObjectPath().ToString());
 	ModuleNodeCreator.Finalize();
 
 	if (NewModuleNode->HasValidScriptAndGraph() == false)
@@ -3298,9 +3457,13 @@ void FNiagaraStackGraphUtilities::GatherRenamedStackFunctionOutputVariableNames(
 		return;
 	}
 
+	const UNiagaraNodeOutput* OutputNode = GetEmitterOutputNodeForStackNode(FunctionCallNode);
+
 	TArray<FNiagaraVariable> OutputVariables;
 	TArray<FNiagaraVariable> OutputVariablesWithOriginalAliasesIntact;
-	FCompileConstantResolver ConstantResolver(Emitter, ENiagaraScriptUsage::Function, FunctionCallNode.DebugState);
+	FCompileConstantResolver ConstantResolver = OutputNode != nullptr 
+		? FCompileConstantResolver(Emitter, OutputNode->GetUsage(), FunctionCallNode.DebugState)
+		: FCompileConstantResolver();
 	FNiagaraStackGraphUtilities::GetStackFunctionOutputVariables(FunctionCallNode, ConstantResolver, OutputVariables, OutputVariablesWithOriginalAliasesIntact);
 
 	for (FNiagaraVariable& OutputVariableWithOriginalAliasesIntact : OutputVariablesWithOriginalAliasesIntact)
@@ -3332,9 +3495,13 @@ void FNiagaraStackGraphUtilities::GatherRenamedStackFunctionInputAndOutputVariab
 		return;
 	}
 
+	const UNiagaraNodeOutput* OutputNode = GetEmitterOutputNodeForStackNode(FunctionCallNode);
+
 	TArray<FNiagaraVariable> Variables;
 	TArray<FNiagaraVariable> VariablesWithOriginalAliasesIntact;
-	FCompileConstantResolver ConstantResolver(Emitter, ENiagaraScriptUsage::Function, FunctionCallNode.DebugState);
+	FCompileConstantResolver ConstantResolver = OutputNode != nullptr
+		? FCompileConstantResolver(Emitter, OutputNode->GetUsage(), FunctionCallNode.DebugState)
+		: FCompileConstantResolver();
 	FNiagaraStackGraphUtilities::GetStackFunctionInputAndOutputVariables(FunctionCallNode, ConstantResolver, Variables, VariablesWithOriginalAliasesIntact);
 
 	for (FNiagaraVariable& Variable : VariablesWithOriginalAliasesIntact)
@@ -3981,6 +4148,7 @@ void FNiagaraStackGraphUtilities::SynchronizeReferencingMapPinsWithFunctionCall(
 
 	TSharedPtr<TMap<FGuid, FNiagaraVariable>> AssetVariableIdToVariableMap;
 	const UEdGraphSchema_Niagara* NiagaraSchema = GetDefault<UEdGraphSchema_Niagara>();
+	TSet<UNiagaraGraph*> ModifiedGraphs;
 	
 	// Update the override parameter map set nodes which are used to set the function inputs.
 	TArray<UEdGraphPin*> OverridePins;
@@ -3993,6 +4161,7 @@ void FNiagaraStackGraphUtilities::SynchronizeReferencingMapPinsWithFunctionCall(
 	{
 		// this contains the current up to date metadata of the asset graph this function call points to
 		AssetVariableIdToVariableMap = GetVariableIdToVariableMap(InFunctionCallNode);
+		bool bModifiedGraph = false;
 		for (UEdGraphPin* OverridePin : OverridePins)
 		{
 			FNiagaraVariable CurrentPinOverrideVariable = NiagaraSchema->PinToNiagaraVariable(OverridePin);
@@ -4010,18 +4179,22 @@ void FNiagaraStackGraphUtilities::SynchronizeReferencingMapPinsWithFunctionCall(
 					{
 						FNiagaraVariable UnaliasedCurrentPinOverrideVariable = FNiagaraUtilities::ResolveAliases(CurrentPinOverrideVariable, FNiagaraAliasContext().ChangeModuleNameToModule(AliasedOverridePinHandle.GetName().ToString()));
 						FNiagaraParameterHandle UnaliasedCurrentPinOverrideVariableHandle = FNiagaraParameterHandle(UnaliasedCurrentPinOverrideVariable.GetName());
-						
+
 						// update the override pin if the parameter has changed
 						if (UnaliasedCurrentPinOverrideVariableHandle.GetName() != CurrentAssetParameterHandle.GetName())
 						{
 							FNiagaraVariable UpdatedAliasedOverride = FNiagaraUtilities::ResolveAliases(*CurrentAssetParameter, FNiagaraAliasContext().ChangeModuleToModuleName(InFunctionCallNode.GetFunctionName()));
 							FNiagaraParameterHandle UpdatedOverrideHandle = FNiagaraParameterHandle(UpdatedAliasedOverride.GetName());
+							OverridePin->Modify();
 							OverridePin->PinName = UpdatedOverrideHandle.GetParameterHandleString();
+							InFunctionCallNode.Modify();
 							InFunctionCallNode.UpdateInputNameBinding(BoundGuid, UpdatedOverrideHandle.GetParameterHandleString());
+							bModifiedGraph = true;
 						}
 						if (CurrentPinOverrideVariable.GetType() != CurrentAssetParameter->GetType())
 						{
 							FEdGraphPinType NewPinType = NiagaraSchema->TypeDefinitionToPinType(CurrentAssetParameter->GetType());
+							OverridePin->Modify();
 							OverridePin->PinType = NewPinType;
 							if (OverridePin->LinkedTo.Num() == 1 &&
 								OverridePin->LinkedTo[0]->GetOwningNode() != nullptr &&
@@ -4029,18 +4202,24 @@ void FNiagaraStackGraphUtilities::SynchronizeReferencingMapPinsWithFunctionCall(
 							{
 								// Custom hlsl nodes in the stack are expression dynamic inputs and their output pin type must match their connected input
 								// so update that here.
+								OverridePin->LinkedTo[0]->Modify();
 								OverridePin->LinkedTo[0]->PinType = NewPinType;
 							}
+							bModifiedGraph = true;
 						}
 						break;
 					}
 				}
 			}
 		}
+		if (bModifiedGraph)
+		{
+			ModifiedGraphs.Add(InFunctionCallNode.GetNiagaraGraph());
+		}
 	}
 
 	// Update linked module outputs or module attributes referenced by downstream parameter map gets.
-	auto SynchronizeForStackLinkedModuleParameterPins = [&NiagaraSchema, &InFunctionCallNode, &AssetVariableIdToVariableMap](const TArray<UEdGraphPin*>& StackLinkedModuleParameterPins)
+	auto SynchronizeForStackLinkedModuleParameterPins = [&NiagaraSchema, &InFunctionCallNode, &AssetVariableIdToVariableMap, &ModifiedGraphs](const TArray<UEdGraphPin*>& StackLinkedModuleParameterPins)
 	{
 		if (AssetVariableIdToVariableMap.IsValid() == false)
 		{
@@ -4053,6 +4232,7 @@ void FNiagaraStackGraphUtilities::SynchronizeReferencingMapPinsWithFunctionCall(
 			UNiagaraNodeFunctionCall* TargetFunctionCallNode = GetTargetFunctionCallForStackLinkedModuleParameterPin(*StackLinkedModuleParameterPin);
 			if (TargetFunctionCallNode != nullptr)
 			{
+				bool bModifiedGraph = false;
 				TArray<FGuid> BoundGuids = TargetFunctionCallNode->GetBoundPinGuidsByName(LinkedModuleParameterHandle.GetParameterHandleString());
 				for (const FGuid& BoundGuid : BoundGuids)
 				{
@@ -4065,16 +4245,25 @@ void FNiagaraStackGraphUtilities::SynchronizeReferencingMapPinsWithFunctionCall(
 						{
 							if (LinkedModuleParameterHandle.GetName() != BoundVariableHandle.GetName())
 							{
+								StackLinkedModuleParameterPin->Modify();
 								StackLinkedModuleParameterPin->PinName = BoundVariableResolvedName.GetName();
+								TargetFunctionCallNode->Modify();
 								TargetFunctionCallNode->UpdateInputNameBinding(BoundGuid, BoundVariableHandle.GetParameterHandleString());
+								bModifiedGraph = true;
 							}
 							if (LinkedModuleParameterVariable.GetType() != BoundVariable->GetType())
 							{
+								StackLinkedModuleParameterPin->Modify();
 								StackLinkedModuleParameterPin->PinType = NiagaraSchema->TypeDefinitionToPinType(BoundVariable->GetType());
+								bModifiedGraph = true;
 							}
 							break;
 						}
 					}
+				}
+				if (bModifiedGraph)
+				{
+					ModifiedGraphs.Add(TargetFunctionCallNode->GetNiagaraGraph());
 				}
 			}
 		}
@@ -4093,12 +4282,22 @@ void FNiagaraStackGraphUtilities::SynchronizeReferencingMapPinsWithFunctionCall(
 	{
 		SynchronizeForStackLinkedModuleParameterPins(StackLinkedAttributePins);
 	}
+
+	for (UNiagaraGraph* ModifiedGraph : ModifiedGraphs)
+	{
+		ModifiedGraph->MarkGraphRequiresSynchronization(__FUNCTION__);
+	}
 }
 
-FGuid FNiagaraStackGraphUtilities::GetScriptVariableIdForLinkedModuleParameterHandle(const FNiagaraParameterHandle& LinkedHandle, FNiagaraTypeDefinition LinkedType, UNiagaraGraph& TargetGraph)
+FGuid FNiagaraStackGraphUtilities::GetScriptVariableIdForLinkedModuleParameter(const FNiagaraVariableBase& LinkedParameter, UNiagaraGraph& TargetGraph)
 {
-	if (LinkedHandle.GetHandleParts().Num() >= 3 &&
-		(LinkedHandle.IsOutputHandle() || LinkedHandle.IsStackContextHandle() || LinkedHandle.IsSystemHandle() || LinkedHandle.IsEmitterHandle() || LinkedHandle.IsParticleAttributeHandle()))
+	FNiagaraParameterHandle LinkedHandle = FNiagaraParameterHandle(LinkedParameter.GetName());
+	if (LinkedHandle.GetHandleParts().Num() >= 3 && (
+			LinkedHandle.IsOutputHandle() ||
+			LinkedHandle.IsStackContextHandle() ||
+			LinkedHandle.IsSystemHandle() ||
+			LinkedHandle.IsEmitterHandle() ||
+			LinkedHandle.IsParticleAttributeHandle()))
 	{
 		// First find the source function call node.
 		FString LinkedFunctionName = LinkedHandle.GetHandleParts()[1].ToString();
@@ -4111,8 +4310,7 @@ FGuid FNiagaraStackGraphUtilities::GetScriptVariableIdForLinkedModuleParameterHa
 			UNiagaraGraph* CalledGraph = (*SourceFunctionCallNodePtr)->GetCalledGraph();
 			if (CalledGraph != nullptr)
 			{
-				FNiagaraVariable LinkedVariable(LinkedType, LinkedHandle.GetParameterHandleString());
-				FNiagaraVariable LinkedModuleVariable = FNiagaraUtilities::ResolveAliases(LinkedVariable, FNiagaraAliasContext()
+				FNiagaraVariable LinkedModuleVariable = FNiagaraUtilities::ResolveAliases(LinkedParameter, FNiagaraAliasContext()
 					.ChangeModuleNameToModule(LinkedFunctionName));
 				for (const TPair<FNiagaraVariable, TObjectPtr<UNiagaraScriptVariable>>& VariableMetadataPair : CalledGraph->GetAllMetaData())
 				{
@@ -4129,9 +4327,10 @@ FGuid FNiagaraStackGraphUtilities::GetScriptVariableIdForLinkedModuleParameterHa
 
 bool FNiagaraStackGraphUtilities::DependencyUtilities::DoesStackModuleProvideDependency(const FNiagaraStackModuleData& StackModuleData, const FNiagaraModuleDependency& SourceModuleRequiredDependency, const UNiagaraNodeOutput& SourceOutputNode)
 {
-	if (StackModuleData.ModuleNode != nullptr && StackModuleData.ModuleNode->FunctionScript != nullptr)
+	UNiagaraNodeFunctionCall* ModuleNode = StackModuleData.WeakModuleNode.Get();
+	if (ModuleNode != nullptr && ModuleNode->FunctionScript != nullptr)
 	{
-		FVersionedNiagaraScriptData* ScriptData = StackModuleData.ModuleNode->FunctionScript->GetScriptData(StackModuleData.ModuleNode->SelectedScriptVersion);
+		FVersionedNiagaraScriptData* ScriptData = ModuleNode->FunctionScript->GetScriptData(ModuleNode->SelectedScriptVersion);
 		if (ScriptData && ScriptData->ProvidedDependencies.Contains(SourceModuleRequiredDependency.Id))
 		{
 			if (SourceModuleRequiredDependency.ScriptConstraint == ENiagaraModuleDependencyScriptConstraint::AllScripts)
@@ -4141,7 +4340,7 @@ bool FNiagaraStackGraphUtilities::DependencyUtilities::DoesStackModuleProvideDep
 
 			if (SourceModuleRequiredDependency.ScriptConstraint == ENiagaraModuleDependencyScriptConstraint::SameScript)
 			{
-				UNiagaraNodeOutput* OutputNode = FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*StackModuleData.ModuleNode);
+				UNiagaraNodeOutput* OutputNode = FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*ModuleNode);
 				return OutputNode != nullptr && UNiagaraScript::IsEquivalentUsage(OutputNode->GetUsage(), SourceOutputNode.GetUsage()) && OutputNode->GetUsageId() == SourceOutputNode.GetUsageId();
 			}
 		}
@@ -4367,7 +4566,9 @@ int32 FNiagaraStackGraphUtilities::DependencyUtilities::FindBestIndexForModuleIn
 		{
 			return *OutputNodePtr;
 		}
-		UNiagaraNodeOutput* OutputNode = FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*StackModuleData.ModuleNode);
+		UNiagaraNodeFunctionCall* ModuleNode = StackModuleData.WeakModuleNode.Get();
+		check(ModuleNode != nullptr);
+		UNiagaraNodeOutput* OutputNode = FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*ModuleNode);
 		ScriptUsageToOutputNode.Add(StackModuleData.Usage, OutputNode);
 		return OutputNode;
 	};
@@ -4422,17 +4623,22 @@ int32 FNiagaraStackGraphUtilities::DependencyUtilities::FindBestIndexForModuleIn
 	bool bProvidedDependencyUpperBoundFound = false;
 
 	const TArray<FName>& NewModuleScriptProvidedDependencies = ScriptData->ProvidedDependencies;
-	auto GetStackModuleDataRequiredDependenciesBeingProvided = [&NewModuleScriptProvidedDependencies](const FNiagaraStackModuleData& StackModuleData)->const TArray<FNiagaraModuleDependency> /*OutDependencies*/ {
-		TArray<FNiagaraModuleDependency> OutDependencies;
-		for (FNiagaraModuleDependency& RequiredDependency : StackModuleData.ModuleNode->GetScriptData()->RequiredDependencies)
+	auto GetStackModuleDataRequiredDependenciesBeingProvided =
+		[&NewModuleScriptProvidedDependencies](const FNiagaraStackModuleData& StackModuleData)->const TArray<FNiagaraModuleDependency> /*OutDependencies*/
 		{
-			if (NewModuleScriptProvidedDependencies.Contains(RequiredDependency.Id))
+			TArray<FNiagaraModuleDependency> OutDependencies;
+			if (UNiagaraNodeFunctionCall* ModuleNode = StackModuleData.WeakModuleNode.Get())
 			{
-				OutDependencies.Add(RequiredDependency);
+				for (FNiagaraModuleDependency& RequiredDependency : ModuleNode->GetScriptData()->RequiredDependencies)
+				{
+					if (NewModuleScriptProvidedDependencies.Contains(RequiredDependency.Id))
+					{
+						OutDependencies.Add(RequiredDependency);
+					}
+				}
 			}
-		}
-		return OutDependencies;
-	};
+			return OutDependencies;
+		};
 
 	for (const FNiagaraStackModuleData& CurrentStackModuleData : StackModuleData)
 	{

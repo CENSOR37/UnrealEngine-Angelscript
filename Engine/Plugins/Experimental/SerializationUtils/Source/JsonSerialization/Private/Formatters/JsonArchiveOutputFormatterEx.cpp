@@ -330,6 +330,11 @@ void FJsonArchiveOutputFormatterEx::Serialize(bool& Value)
 	WriteValue(LexToString(Value));
 }
 
+void FJsonArchiveOutputFormatterEx::Serialize(UTF32CHAR& Value)
+{
+	WriteValue(LexToString(*(uint32*)&Value));
+}
+
 void FJsonArchiveOutputFormatterEx::Serialize(FString& Value)
 {
 	// Insert a "String:" prefix to prevent incorrect interpretation as another explicit type
@@ -388,6 +393,13 @@ void FJsonArchiveOutputFormatterEx::Serialize(UObject*& Value)
 	UE::JsonArchiveOutputFormatter::Private::SerializeObject(ObjectRecord, Value);
 	ChildArchive.Close();
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void FJsonArchiveOutputFormatterEx::Serialize(Verse::VCell*& Value)
+{
+	WriteValue(TEXT("null"));
+}
+#endif
 
 void FJsonArchiveOutputFormatterEx::Serialize(FText& Value)
 {

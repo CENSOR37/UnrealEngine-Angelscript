@@ -7,6 +7,8 @@
 #include "PCGNode.h"
 #include "PCGSettings.h"
 
+#include "UObject/Package.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGPin)
 
 namespace PCGPin
@@ -30,6 +32,39 @@ namespace PCGPin
 		OutDownstreamTypes = OutDownstreamPin->Properties.AllowedTypes;
 
 		return true;
+	}
+
+	bool ArePinTypesCompatible(const EPCGDataType UpstreamTypes, const EPCGDataType DownstreamTypes)
+	{
+		if (UpstreamTypes == EPCGDataType::None || DownstreamTypes == EPCGDataType::None)
+		{
+			return false;
+		}
+
+		// Concrete can always be used as a composite - allow connections from concrete to composite
+		const bool bUpstreamInConcrete = !(UpstreamTypes & ~EPCGDataType::Concrete);
+		const bool bDownstreamIsSpatial = (DownstreamTypes == EPCGDataType::Spatial);
+		if (bUpstreamInConcrete && bDownstreamIsSpatial)
+		{
+			return true;
+		}
+
+		// Anything spatial can collapse to point as long as the downstream pin does not support any other spatial types. For example, Point | Param is collapsible, but Point | Surface is not
+		const bool bUpstreamIsSpatial = !(UpstreamTypes & ~EPCGDataType::Spatial);
+		const bool bDownstreamIsPoint = (DownstreamTypes & EPCGDataType::Spatial) == EPCGDataType::Point;
+		if (bUpstreamIsSpatial && bDownstreamIsPoint)
+		{
+			return true;
+		}
+
+		// Spline -> Surface conversion
+		if (UpstreamTypes == EPCGDataType::Spline && DownstreamTypes == EPCGDataType::Surface)
+		{
+			return true;
+		}
+
+		// Otherwise allow if there is overlap. Don't detect wide -> narrow issues - conversion nodes deal with that
+		return !!(UpstreamTypes & DownstreamTypes);
 	}
 }
 
@@ -234,6 +269,7 @@ bool UPCGPin::BreakEdgeTo(UPCGPin* OtherPin, TSet<UPCGNode*>* InTouchedNodes/*= 
 
 			ensure(OtherPin->Edges.Remove(Edge));
 			Edges.Remove(Edge);
+			Edge->Rename(/*NewName=*/nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
 
 			if (InTouchedNodes)
 			{
@@ -268,6 +304,7 @@ bool UPCGPin::BreakAllEdges(TSet<UPCGNode*>* InTouchedNodes/*= nullptr*/)
 		{
 			OtherPin->Modify();
 			ensure(OtherPin->Edges.Remove(Edge));
+			Edge->Rename(/*NewName=*/nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
 			bChanged = true;
 
 			if (InTouchedNodes)
@@ -381,36 +418,13 @@ bool UPCGPin::IsCompatible(const UPCGPin* OtherPin) const
 	}
 	check(UpstreamPin && DownstreamPin);
 
-	// Types missing
-	if (UpstreamTypes == EPCGDataType::None || DownstreamTypes == EPCGDataType::None)
-	{
-		return false;
-	}
+	return PCGPin::ArePinTypesCompatible(UpstreamTypes, DownstreamTypes);
+}
 
-	// Concrete can always be used as a composite - allow connections from concrete to composite
-	const bool bUpstreamInConcrete = !(UpstreamTypes & ~EPCGDataType::Concrete);
-	const bool bDownstreamIsSpatial = (DownstreamTypes == EPCGDataType::Spatial);
-	if (bUpstreamInConcrete && bDownstreamIsSpatial)
-	{
-		return true;
-	}
-
-	// Anything spatial can collapse to point as long as the downstream pin does not support any other spatial types. For example, Point | Param is collapsible, but Point | Surface is not
-	const bool bUpstreamIsSpatial = !(UpstreamTypes & ~EPCGDataType::Spatial);
-	const bool bDownstreamIsPoint = (DownstreamTypes & EPCGDataType::Spatial) == EPCGDataType::Point;
-	if (bUpstreamIsSpatial && bDownstreamIsPoint)
-	{
-		return true;
-	}
-
-	// Spline -> Surface conversion
-	if (UpstreamTypes == EPCGDataType::Spline && DownstreamTypes == EPCGDataType::Surface)
-	{
-		return true;
-	}
-
-	// Otherwise allow if there is overlap. Don't detect wide -> narrow issues - conversion nodes deal with that
-	return !!(UpstreamTypes & DownstreamTypes);
+bool UPCGPin::IsDownstreamPinTypeCompatible(const EPCGDataType UpstreamTypes) const
+{
+	const EPCGDataType AllowedTypes = Properties.AllowedTypes;
+	return PCGPin::ArePinTypesCompatible(UpstreamTypes, AllowedTypes);
 }
 
 bool UPCGPin::AllowsMultipleConnections() const

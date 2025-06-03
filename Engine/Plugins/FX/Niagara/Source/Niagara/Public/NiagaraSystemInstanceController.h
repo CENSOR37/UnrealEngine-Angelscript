@@ -34,6 +34,7 @@ class UMaterialInterface;
 class UTextureRenderTarget;
 class FNiagaraSystemInstanceController;
 class FNiagaraSceneProxy;
+class FStreamingTextureLevelContext;
 
 using FNiagaraSystemInstanceControllerPtr = TSharedPtr<FNiagaraSystemInstanceController, ESPMode::ThreadSafe>;
 using FNiagaraSystemInstanceControllerConstPtr = TSharedPtr<const FNiagaraSystemInstanceController, ESPMode::ThreadSafe>;
@@ -133,6 +134,7 @@ public:
 	NIAGARA_SYSTEM_INSTANCE_CONTROLLER_SHIM(IsPendingSpawn, const)
 	NIAGARA_SYSTEM_INSTANCE_CONTROLLER_SHIM(Reset,)
 	NIAGARA_SYSTEM_INSTANCE_CONTROLLER_SHIM(ManualTick,)
+	NIAGARA_SYSTEM_INSTANCE_CONTROLLER_SHIM(MultiTick,)
 	NIAGARA_SYSTEM_INSTANCE_CONTROLLER_SHIM(SimCacheTick_GameThread,)
 	NIAGARA_SYSTEM_INSTANCE_CONTROLLER_SHIM(SetTickBehavior,)
 	NIAGARA_SYSTEM_INSTANCE_CONTROLLER_SHIM(GetTickBehavior,)

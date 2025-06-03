@@ -129,7 +129,7 @@ void FPoseAssetDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 		.OnComboBoxOpening(this, &FPoseAssetDetails::OnRetargetSourceComboOpening)
 		.InitiallySelectedItem(InitialSelected)
 		.IsEnabled( FSlateApplication::Get().GetNormalExecutionAttribute() )
-		.ContentPadding(0)
+		.ContentPadding(0.f)
 		.Content()
 		[
 			SNew( STextBlock )
@@ -294,7 +294,7 @@ void FPoseAssetDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 		SourceAnimationPropertyHandle->CreatePropertyNameWidget()
 	]
 	.ValueContent()
-	.MinDesiredWidth(200)
+	.MinDesiredWidth(200.f)
 	[
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot()
@@ -703,7 +703,7 @@ bool FPoseAssetDetails::IsUpdateSourceEnabled() const
 	const UAnimSequence* AnimSequenceSelected = Cast<UAnimSequence>(ObjectSet);
 	if (AnimSequenceSelected && PoseAsset.IsValid())
 	{
-		return (PoseAsset->SourceAnimation && PoseAsset->SourceAnimation->GetDataModel()->GenerateGuid() != PoseAsset->SourceAnimationRawDataGUID);		
+		return (PoseAsset->SourceAnimation && PoseAsset->GetSourceAnimationGuid() != PoseAsset->SourceAnimationRawDataGUID);		
 	}
 
 	return false;

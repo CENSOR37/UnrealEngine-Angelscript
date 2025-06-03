@@ -25,7 +25,7 @@ class FPackagePath;
 class UPackage;
 struct FFileStatData;
 struct FGuid;
-struct FSoftObjectPath;
+struct FTopLevelAssetPath;
 namespace UE::AssetRegistry::Impl { struct FScanPathContext; }
 
 DECLARE_LOG_CATEGORY_EXTERN(LogPackageName, Log, All);
@@ -182,18 +182,6 @@ public:
 	 */
 	static COREUOBJECT_API FString GetLongPackageAssetName(const FString& InLongPackageName);
 
-	/** 
-	 * Convert a long package name into root, path, and name components
-	 *
-	 * @param InLongPackageName Package Name.
-	 * @param OutPackageRoot The package root path, eg "/Game/"
-	 * @param OutPackagePath The path from the mount point to the package, eg "Maps/TestMaps/
-	 * @param OutPackageName The name of the package, including its extension, eg "MyMap.umap"
-	 * @param bStripRootLeadingSlash String any leading / character from the returned root
-	 * @return True if the conversion was possible, false otherwise
-	 */
-	static COREUOBJECT_API bool SplitLongPackageName(const FString& InLongPackageName, FString& OutPackageRoot, FString& OutPackagePath, FString& OutPackageName, const bool bStripRootLeadingSlash = false);
-
 	/**
 	 * Split a full object path (Class /Path/To/A/Package.Object:Subobject1.Subobject2) into its constituent pieces
 	 *  
@@ -265,7 +253,7 @@ public:
 	static COREUOBJECT_API bool IsValidObjectPath(FStringView InObjectPath, FText* OutReason = nullptr);
 
 	/**
-	 * Returns true if the path starts with a valid root (i.e. /Game/, /Engine/, etc).
+	 * Returns true if the path starts with a valid root (i.e. /Game/, /Engine/, /Memory/, etc).
 	 * 
 	 * @param InObjectPath				The object path to test
 	 * @return							true if a valid object path
@@ -345,7 +333,9 @@ public:
 	/**
 	 * Returns whether the specific logical root path is a valid mount point.
 	 */
+	static COREUOBJECT_API bool MountPointExists(FStringView RootPath);
 	static COREUOBJECT_API bool MountPointExists(const FString& RootPath);
+	static COREUOBJECT_API bool MountPointExists(const TCHAR* RootPath);
 
 	/**
 	 * Get the mount point for a given package path
@@ -354,7 +344,9 @@ public:
 	 * @param InWithoutSlashes Optional parameters that keeps the slashes around the mount point if false
 	 * @return FName corresponding to the mount point, or Empty if invalid
 	 */
+	static COREUOBJECT_API FName GetPackageMountPoint(FStringView InPackagePath, bool InWithoutSlashes = true);
 	static COREUOBJECT_API FName GetPackageMountPoint(const FString& InPackagePath, bool InWithoutSlashes = true);
+	static COREUOBJECT_API FName GetPackageMountPoint(const TCHAR* InPackagePath, bool InWithoutSlashes = true);
 
 	/**
 	 * Get the path associated with the given package root
@@ -414,7 +406,13 @@ public:
 		None = 0,
 		IoDispatcher = 1,
 		FileSystem = 2,
-		Any = 0xFF, // special filter to find if it exists anywhere at all, and won't need to check both. in this case, as soon as one is found, DoesPackageExistEx will return true
+
+		MaxBit = FileSystem,
+		ValidMask = (1 << MaxBit) - 1,
+
+		// Any allows finding the PackageData if it exists anywhere at all, and won't need to check both. When using Any,
+		// as soon as the package is found in Any location, DoesPackageExistEx will return true
+		Any = 0xFF,
 	};
 
 	/**
@@ -497,11 +495,11 @@ public:
 	static COREUOBJECT_API FString GetLocalizedPackagePath(const FString& InSourcePackagePath, const FString& InCultureName);
 
 	/**
-	 * Gets the versepath of the object.
+	 * Gets the versepath of the top level object.
 	 *
-	 * @return The VersePath of the object
+	 * @return The VersePath of the top level object
 	 */
-	static COREUOBJECT_API UE::Core::FVersePath GetVersePath(const FSoftObjectPath& ObjectPath);
+	UE_INTERNAL static COREUOBJECT_API UE::Core::FVersePath GetVersePath(const FTopLevelAssetPath& AssetPath);
 
 	/** 
 	 * Returns the file extension for packages containing assets.
@@ -719,17 +717,76 @@ public:
 	static COREUOBJECT_API FString			ExportTextPathToObjectPath(const FString& InExportTextPath);
 	static COREUOBJECT_API FString			ExportTextPathToObjectPath(const TCHAR* InExportTextPath);
 
+	/** Flags for the output format of path functions. */
+	enum class EPathFormatFlags : uint32
+	{
+		None = 0x0,
+		MountPointLeadingSlash = 0x1,
+		MountPointTrailingSlash = 0x2,
+		MountPointSlashes = MountPointLeadingSlash | MountPointTrailingSlash,
+		MountPointNoSlashes = None,
+	};
+
+	/**
+	 * Convert a long package name into root, path, and leafname components.
+	 * For the FStringView version, the returned FStringViews are views into the input FStringView.
+	 *
+	 * @param InLongPackageName Package Name, e.g. "/Game/Maps/TestMaps/MyMap".
+	 *        Also supports packagenames with extension (which are not valid package names),
+	 *        e.g. /Game/Maps/TestMaps/MyMap.umap.
+	 * @param OutPackageRoot The package root path, eg "/Game/"
+	 * @param OutPackagePath The path from the mount point to the package, eg "Maps/TestMaps/
+	 * @param OutPackageLeafName The leaf name, including extension if present, eg "MyMap" or "MyMap.umap".
+	 * @param Flags Flags specifying which characters are included in OutputPackageRoot, @see EPathFormatFlags.
+	 * 
+	 * Edge cases examples:
+	 * "" -> "","",""
+	 * "/" -> "", "", ""
+	 * "/root" -> "", "", ""
+	 * "/root/" -> "/root/", "", ""
+	 * "/root/leaf" -> "/root/", "", "leaf"
+	 * "/root/path/" -> "/root/", "path/", ""
+	 * "/root/path/leaf" -> "/root/", "path/", "leaf"
+	 */
+	static COREUOBJECT_API void SplitPackageName(FStringView InPackageName, FStringView* OutPackageRoot,
+		FStringView* OutPackagePath, FStringView* OutPackageLeafName,
+		EPathFormatFlags Flags = EPathFormatFlags::MountPointSlashes);
+	static COREUOBJECT_API void SplitPackageName(const FString& InLongPackageName, FString* OutPackageRoot,
+		FString* OutPackagePath, FString* OutPackageLeafName,
+		EPathFormatFlags Flags = EPathFormatFlags::MountPointSlashes);
+
+	/**
+	 * Test whether a given packagename is in a valid root, and convert it to root, path, and leafname components.
+	 * If not in a valid root, all output arguments are reset to empty.
+	 *
+	 * @param InLongPackageName Package Name, e.g. "/Game/Maps/TestMaps/MyMap".
+	 *        Also supports packagenames with extension (which are not valid package names),
+	 *        e.g. /Game/Maps/TestMaps/MyMap.umap.
+	 * @param OutPackageRoot The package root path, eg "/Game/"
+	 * @param OutPackagePath The path from the mount point to the package, eg "Maps/TestMaps/
+	 * @param OutPackageLeafName The leaf name, including extension if present, eg "MyMap" or "MyMap.umap".
+	 * @param bStripRootLeadingSlash: If false, OutpackageRoot="/<RootName>/", otherwise "<RootName>/".
+	 * @return Whether the path is in a valid root.
+	 */
+	static COREUOBJECT_API bool SplitLongPackageName(const FString& InLongPackageName, FString& OutPackageRoot,
+		FString& OutPackagePath, FString& OutPackageLeafName, const bool bStripRootLeadingSlash = false);
+
 	/**
 	 * Returns the top level 'directory' in a package name. If the package is part of a
 	 * plugin, the root will be the name of the associated plugin, otherwise it will be
 	 * 'Engine' or 'Game'.
 	 * 
-	 * Note the slashes are removed!
+	 * Note the slashes are removed by default (EPathFormatFlags::MountPointNoSlashes), @see EPathFormatFlags.
 	 * 
+	 * Default:
 	 * "/PackageRoot/Path/Leaf" -> (return "PackageRoot"; OutRelativePath = "Path/Leaf")
+	 * With EPathFormatFlags::MountPointSlashes:
+	 * "/PackageRoot/Path/Leaf" -> (return "/PackageRoot/"; OutRelativePath = "Path/Leaf")
 	 */
-	static COREUOBJECT_API FStringView SplitPackageNameRoot(FStringView InPackageName, FStringView* OutRelativePath);
-	static COREUOBJECT_API FString SplitPackageNameRoot(FName InPackageName, FString* OutRelativePath);
+	static COREUOBJECT_API FStringView SplitPackageNameRoot(FStringView InPackageName, FStringView* OutRelativePath,
+		EPathFormatFlags Flags = EPathFormatFlags::MountPointNoSlashes);
+	static COREUOBJECT_API FString SplitPackageNameRoot(FName InPackageName, FString* OutRelativePath,
+		EPathFormatFlags Flags = EPathFormatFlags::MountPointNoSlashes);
 	
 	/** 
 	 * Returns the name of the package referred to by the specified object path
@@ -847,6 +904,12 @@ public:
 	 * @return true if the root of the patch matches the temp path
 	 */
 	static COREUOBJECT_API bool IsTempPackage(FStringView InPackageName);
+
+	/**
+	 * Checks the root of the package's path to see if it is the EngineTransient package in specific, OR
+	 * one of the packages in the directory of EngineTransient packages.
+	 */
+	static COREUOBJECT_API bool IsInEngineTransientPackages(FStringView InPackageName);
 
 	/**
 	 * Checks the root of the package's path to see if it is a localized package
@@ -979,3 +1042,4 @@ private:
 };
 
 ENUM_CLASS_FLAGS(FPackageName::EConvertFlags);
+ENUM_CLASS_FLAGS(FPackageName::EPathFormatFlags);

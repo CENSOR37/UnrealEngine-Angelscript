@@ -11,6 +11,7 @@
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Animation/AnimationSettings.h"
 #include "Animation/PoseSnapshot.h"
+#include "Containers/Ticker.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "AI/NavigationSystemHelpers.h"
@@ -24,10 +25,12 @@
 #include "Animation/AnimBlueprintGeneratedClass.h"
 #include "Animation/AnimBlueprint.h"
 #include "RenderingThread.h"
+#include "ShowFlags.h"
 #include "SkeletalRender.h"
 #include "SkinnedAssetCompiler.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Rendering/RenderCommandPipes.h"
+#include "AutoRTFM.h"
 
 #include "Logging/MessageLog.h"
 #include "Animation/AnimNode_LinkedInputPose.h"
@@ -35,6 +38,7 @@
 #include "ClothCollisionSource.h"
 #include "ClothingSimulationInterface.h"
 #include "ClothingSimulationInteractor.h"
+#include "ClothingSimulationTeleportHelpers.h"
 #include "Features/IModularFeatures.h"
 #include "Misc/RuntimeErrors.h"
 #include "SkeletalMeshSceneProxy.h"
@@ -42,6 +46,7 @@
 #include "Animation/AnimTrace.h"
 #include "Animation/BuiltInAttributeTypes.h"
 #include "Animation/AnimSubsystem_SharedLinkedAnimLayers.h"
+#include "TransformStateStream.h"
 #include "UObject/Stack.h"
 #if WITH_EDITOR
 #include "Engine/PoseWatch.h"
@@ -49,9 +54,14 @@
 #include "SkeletalMeshComponentInstanceData.h"
 #include "Editor.h"
 #include "Subsystems/AssetEditorSubsystem.h"
-#include "Misc/TransactionallySafeRWScopeLock.h"
+#include "Misc/ScopeRWLock.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #endif
+
+#include "Chaos/Serialization/SerializedDataBuffer.h"
+#include "Chaos/Serialization/SerializedMultiPhysicsState.h"
+#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
+#include "UObject/UObjectMigrationContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SkeletalMeshComponent)
 
@@ -124,7 +134,7 @@ FAutoConsoleTaskPriority CPrio_ParallelAnimationEvaluationTask(
 	);
 
 /** Static Multicaster fired when SkeletalMeshComponent finalizes the regeneration of the required bones list for the current LOD*/
-/*static*/ FOnLODRequiredBonesUpdateMulticast USkeletalMeshComponent::OnLODRequiredBonesUpdate;
+/*static*/ FOnLODRequiredBonesUpdateMulticast USkeletalMeshComponent::OnLODRequiredBonesUpdate_Static;
 
 #if WITH_EDITOR
 namespace UE::Private
@@ -175,7 +185,7 @@ struct SkeletalMeshUCSModifiedDataCleanupHelper
 		TArray<FSimpleMemberReference> UCSModifiedProperties;
 
 		{
-			FTransactionallySafeRWScopeLock Lock(Component->AllUCSModifiedPropertiesLock, SLT_Write);
+			UE::TRWScopeLock Lock(Component->AllUCSModifiedPropertiesLock, SLT_Write);
 			TArray<FSimpleMemberReference>* UCSModifiedPropertiesPtr = Component->AllUCSModifiedProperties.Find(Component);
 			if (UCSModifiedPropertiesPtr)
 			{
@@ -217,20 +227,20 @@ struct FParallelAnimationEvaluationStats
 
 	void AddTiming(float Value)
 	{
-		TotalTime.Store(TotalTime.Load() + Value);
-		MinTime.Store(FMath::Min(MinTime.Load(), Value));
-		MaxTime.Store(FMath::Max(MaxTime.Load(), Value));
-		NumberOfTasks.IncrementExchange();
+		AtomicFloatAddRelaxed(TotalTime, Value);
+		AtomicFloatMinRelaxed(MinTime, Value);
+		AtomicFloatMaxRelaxed(MaxTime, Value);
+		NumberOfTasks.fetch_add(1, std::memory_order_release);
 	}
 
 private:
 	FParallelAnimationEvaluationStats()
 	{
 		EndOfFrameHandle = FCoreDelegates::OnEndFrame.AddRaw(this, &FParallelAnimationEvaluationStats::OnEndFrame);
-		MinTime = TNumericLimits<float>::Max();
-		MaxTime = 0.f;
-		TotalTime = 0.f;
-		NumberOfTasks = 0;
+		MinTime.store(TNumericLimits<float>::Max(), std::memory_order_relaxed);
+		MaxTime.store(0.f, std::memory_order_relaxed);
+		TotalTime.store(0.f, std::memory_order_relaxed);
+		NumberOfTasks.store(0, std::memory_order_release);
 	}
 	
 	~FParallelAnimationEvaluationStats()
@@ -241,26 +251,62 @@ private:
 	void OnEndFrame()
 	{
 		// Only set stats when a task has actually run
-		if (NumberOfTasks > 0)
+		const int32 NumTasks = NumberOfTasks.load(std::memory_order_acquire);
+		if (NumTasks > 0)
 		{	
-		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, TotalTaskTime, TotalTime, ECsvCustomStatOp::Set);	
-		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, AverageTaskTime, NumberOfTasks == 0 || FMath::IsNearlyZero(TotalTime) ? 0.f : TotalTime / static_cast<float>(NumberOfTasks), ECsvCustomStatOp::Set);				
-		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, NumberOfTasks, NumberOfTasks, ECsvCustomStatOp::Set);
+			const float Min = MinTime.load(std::memory_order_relaxed);
+			const float Max = MaxTime.load(std::memory_order_relaxed);
+			const float Total = TotalTime.load(std::memory_order_relaxed);
+			const float AvgTime = FMath::IsNearlyZero(Total) ? 0.f : Total / NumTasks;
+
+		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, TotalTaskTime, Total, ECsvCustomStatOp::Set);
+		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, AverageTaskTime, AvgTime, ECsvCustomStatOp::Set);
+		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, NumberOfTasks, NumTasks, ECsvCustomStatOp::Set);
 				    
-		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, MinTaskTime, MinTime, ECsvCustomStatOp::Set);
-		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, MaxTaskTime, MaxTime, ECsvCustomStatOp::Set);
+		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, MinTaskTime, Min, ECsvCustomStatOp::Set);
+		    CSV_CUSTOM_STAT(AnimationParallelEvaluation, MaxTaskTime, Max, ECsvCustomStatOp::Set);
 		}
 
-		MinTime = TNumericLimits<float>::Max();
-		MaxTime = 0.f;
-		TotalTime = 0.f;
-		NumberOfTasks = 0;
+		MinTime.store(TNumericLimits<float>::Max(), std::memory_order_relaxed);
+		MaxTime.store(0.f, std::memory_order_relaxed);
+		TotalTime.store(0.f, std::memory_order_relaxed);
+		NumberOfTasks.store(0, std::memory_order_release);
 	}
 
-	TAtomic<float> MinTime;
-	TAtomic<float> MaxTime;
-	TAtomic<float> TotalTime;
-	TAtomic<int32> NumberOfTasks;
+	static void AtomicFloatAddRelaxed(std::atomic<float>& Atomic, float Value)
+	{
+		float OldAtomic = Atomic.load(std::memory_order_relaxed);
+		float NewAtomic;
+		do
+		{
+			NewAtomic = OldAtomic + Value;
+		} while (!Atomic.compare_exchange_weak(OldAtomic, NewAtomic, std::memory_order_relaxed));
+	}
+
+	static void AtomicFloatMinRelaxed(std::atomic<float>& Atomic, float Value)
+	{
+		float OldAtomic = Atomic.load(std::memory_order_relaxed);
+		float NewAtomic;
+		do
+		{
+			NewAtomic = (OldAtomic < Value) ? OldAtomic : Value;
+		} while (!Atomic.compare_exchange_weak(OldAtomic, NewAtomic, std::memory_order_relaxed));
+	}
+
+	static void AtomicFloatMaxRelaxed(std::atomic<float>& Atomic, float Value)
+	{
+		float OldAtomic = Atomic.load(std::memory_order_relaxed);
+		float NewAtomic;
+		do
+		{
+			NewAtomic = (OldAtomic < Value) ? Value : OldAtomic;
+		} while (!Atomic.compare_exchange_weak(OldAtomic, NewAtomic, std::memory_order_relaxed));
+	}
+
+	std::atomic<float> MinTime;
+	std::atomic<float> MaxTime;
+	std::atomic<float> TotalTime;
+	std::atomic<int32> NumberOfTasks;
 
 	FDelegateHandle EndOfFrameHandle;
 };
@@ -411,10 +457,11 @@ USkeletalMeshComponent::USkeletalMeshComponent(const FObjectInitializer& ObjectI
 
 	ClothTeleportMode = EClothingTeleportMode::None;
 	PrevRootBoneMatrix = GetBoneMatrix(0); // save the root bone transform
+	PrevRootRigidBodyScale = FVector3f(GetRelativeScale3D());
 
 	// pre-compute cloth teleport thresholds for performance
-	ComputeTeleportRotationThresholdInRadians();
-	ComputeTeleportDistanceThresholdInRadians();
+	ClothTeleportDistThresholdSquared = UE::ClothingSimulation::TeleportHelpers::ComputeTeleportDistanceThresholdSquared(TeleportDistanceThreshold);
+	ClothTeleportCosineThresholdInRad = UE::ClothingSimulation::TeleportHelpers::ComputeTeleportCosineRotationThreshold(TeleportRotationThreshold);
 
 	bBindClothToLeaderComponent = false;
 	bClothingSimulationSuspended = false;
@@ -465,6 +512,15 @@ USkeletalMeshComponent::USkeletalMeshComponent(const FObjectInitializer& ObjectI
 USkeletalMesh* USkeletalMeshComponent::GetSkeletalMeshAsset() const
 {
 	return Cast<USkeletalMesh>(GetSkinnedAsset());
+}
+
+void USkeletalMeshComponent::RefreshSkeletalMeshAsset()
+{
+#if WITH_EDITORONLY_DATA
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	SkeletalMeshAsset = GetSkeletalMeshAsset();
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
 }
 
 TSharedPtr<FBoneContainer> USkeletalMeshComponent::GetSharedRequiredBones()
@@ -548,7 +604,6 @@ void USkeletalMeshComponent::Serialize(FArchive& Ar)
 			AnimationBlueprint_DEPRECATED = NULL;
 		}
 	}
-#endif
 
 	if (Ar.IsLoading() && (Ar.UEVer() < VER_UE4_NO_ANIM_BP_CLASS_IN_GAMEPLAY_CODE))
 	{
@@ -562,6 +617,7 @@ void USkeletalMeshComponent::Serialize(FArchive& Ar)
 	{
 		AnimBlueprintGeneratedClass = nullptr;
 	}
+#endif
 
 	if (Ar.IsLoading() && (Ar.UEVer() < VER_UE4_AUTO_WELDING))
 	{
@@ -590,12 +646,8 @@ void USkeletalMeshComponent::PostLoad()
 		bOverrideMinLod = true;
 	}
 
-#if WITH_EDITORONLY_DATA
 	// Update property alias
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	SkeletalMeshAsset = GetSkeletalMeshAsset();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-#endif
+	RefreshSkeletalMeshAsset();
 }
 
 void USkeletalMeshComponent::PostInitProperties()
@@ -610,10 +662,39 @@ void USkeletalMeshComponent::PostInitProperties()
 			AnimationMode = EAnimationMode::AnimationSingleNode;
 		}
 #endif
-
-		PrimaryComponentTick.bRunOnAnyThread = !bEnableAnimation;
 	}
 }
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+void USkeletalMeshComponent::PostMigrate(const struct FUObjectMigrationContext& MigrationContext)
+{
+	// When OnRegister gets called from PostMigrate, tell it to not touch the AnimInstance by setting our mode to Custom
+	EAnimationMode::Type RestoreAnimationMode = AnimationMode;
+	AnimationMode = EAnimationMode::AnimationCustomMode;
+
+	Super::PostMigrate(MigrationContext);
+
+	AnimationMode = RestoreAnimationMode;
+
+	if (!HasValidPhysicsState())
+	{
+		// If PerPolyCollision is disabled, the primitive component physics state initialization is skipped, therefore we need to listen to
+		// a skeletal mesh component specific delegate
+		if (!bEnablePerPolyCollision)
+		{
+			OnComponentPhysicsStateChanged.RemoveDynamic(this, &USkeletalMeshComponent::HandlePostMigrationPhysicsStateChanged);
+
+			RegisterOnPhysicsCreatedDelegate(FOnSkelMeshPhysicsCreated::CreateLambda([WeakThis = TWeakObjectPtr<USkeletalMeshComponent>(this)]()
+			{
+				if (USkeletalMeshComponent* SKComponent = WeakThis.Get())
+				{
+					SKComponent->HandlePostMigrationPhysicsStateChanged(SKComponent, EComponentPhysicsStateChange::Created);
+				}
+			}));
+		}
+	}
+}
+#endif
 
 void USkeletalMeshComponent::RegisterComponentTickFunctions(bool bRegister)
 {
@@ -774,7 +855,6 @@ void USkeletalMeshComponent::FinalizePoseEvaluationResult(const USkeletalMesh* I
 	{
 		OutBoneSpaceTransforms = RefBonePose;
 	}
-
 	OutRootBoneTranslation = OutBoneSpaceTransforms[0].GetTranslation() - RefBonePose[0].GetTranslation();
 }
 
@@ -855,6 +935,9 @@ void USkeletalMeshComponent::OnRegister()
 	// to correctly populate that list.
 	ResetLinkedAnimInstances();
 
+	// Ensure the primary tick function is set to tick off the game thread if we are not using internal animation
+	PrimaryComponentTick.bRunOnAnyThread = !bEnableAnimation;
+
 	if(bEnableAnimation)
 	{
 		// We force an initialization here because we're in one of two cases.
@@ -866,6 +949,7 @@ void USkeletalMeshComponent::OnRegister()
 	}
 	else
 	{
+		RecalcRequiredBones(GetPredictedLODLevel());
 		ResetToRefPose();
 	}
 
@@ -974,6 +1058,10 @@ void USkeletalMeshComponent::OnUnregister()
 	//clothing actors will be re-created in TickClothing
 	ReleaseAllClothingResources();
 
+#if WITH_EDITOR
+	OnSkeletalMeshUnregistered.Broadcast(this);
+#endif
+	
 	if (AnimScriptInstance)
 	{
 		AnimScriptInstance->UninitializeAnimation();
@@ -1239,7 +1327,11 @@ bool USkeletalMeshComponent::InitializeAnimScriptInstance(bool bForceReinit, boo
 				
 				if(FAnimNode_LinkedInputPose* InputNode = PostProcessAnimInstance->GetLinkedInputPoseNode())
 				{
-					InputNode->CachedInputPose.SetBoneContainer(&PostProcessAnimInstance->GetRequiredBones());
+					const FBoneContainer& BoneContainer = PostProcessAnimInstance->GetRequiredBones();
+					if (BoneContainer.IsValid())
+					{
+						InputNode->CachedInputPose.SetBoneContainer(&BoneContainer);
+					}
 
 					// SetBoneContainer allocates space for bone data but leaves it uninitalized.
 					InputNode->bIsCachedInputPoseInitialized = false;
@@ -1328,6 +1420,16 @@ void USkeletalMeshComponent::BeginPlay()
 }
 
 #if WITH_EDITOR
+FDelegateHandle USkeletalMeshComponent::RegisterOnSkeletalMeshUnregistered(const FOnSkeletalMeshUnregisteredDelegate& Delegate)
+{
+	return OnSkeletalMeshUnregistered.Add(Delegate);
+}
+
+void USkeletalMeshComponent::UnregisterOnSkeletalMeshUnregistered(FDelegateHandle Handle)
+{
+	OnSkeletalMeshUnregistered.Remove(Handle);
+}
+
 void USkeletalMeshComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	FProperty* PropertyThatChanged = PropertyChangedEvent.Property;
@@ -1421,6 +1523,8 @@ void USkeletalMeshComponent::PostEditChangeProperty(FPropertyChangedEvent& Prope
 				CleanUpOverrideMaterials();
 				MarkRenderStateDirty();
 			}
+			//Make sure the mesh section overlay materials is cleanup and match the new skeletal mesh
+			CleanUpMaterialSlotsOverlayMaterial();
 		}
 
 		// when user changes simulate physics, just make sure to update blendphysics together
@@ -1452,12 +1556,12 @@ void USkeletalMeshComponent::PostEditChangeProperty(FPropertyChangedEvent& Prope
 
 		if ( PropertyThatChanged->GetFName() == GET_MEMBER_NAME_CHECKED( USkeletalMeshComponent, TeleportDistanceThreshold ) )
 		{
-			ComputeTeleportDistanceThresholdInRadians();
+			ClothTeleportDistThresholdSquared = UE::ClothingSimulation::TeleportHelpers::ComputeTeleportDistanceThresholdSquared(TeleportDistanceThreshold);
 		}
 
 		if ( PropertyThatChanged->GetFName() == GET_MEMBER_NAME_CHECKED( USkeletalMeshComponent, TeleportRotationThreshold ) )
 		{
-			ComputeTeleportRotationThresholdInRadians();
+			ClothTeleportCosineThresholdInRad = UE::ClothingSimulation::TeleportHelpers::ComputeTeleportCosineRotationThreshold(TeleportRotationThreshold);
 		}
 	}
 }
@@ -1535,7 +1639,8 @@ bool USkeletalMeshComponent::ShouldOnlyTickMontagesAndRefreshBones(const float D
 	// RefreshBoneTransforms will need an updated graph.
 	return VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::OnlyTickMontagesAndRefreshBonesWhenPlayingMontages
 		&& !bRecentlyRendered
-		&& (DeltaTime > 0.f);
+		&& (DeltaTime > 0.f)
+		&& (GetAnimInstance() && GetAnimInstance()->IsAnyMontagePlaying());
 }
 
 void USkeletalMeshComponent::TickAnimation(float DeltaTime, bool bNeedsValidRootMotion)
@@ -1607,7 +1712,7 @@ void USkeletalMeshComponent::TickAnimInstances(float DeltaTime, bool bNeedsValid
 	// Allow animation instance to do some processing before the linked instances update
 	if (AnimScriptInstance != nullptr)
 	{
-		AnimScriptInstance->PreUpdateLinkedInstances(DeltaTime);
+		AnimScriptInstance->PreUpdateLinkedInstances(DeltaTime * GlobalAnimRateScale);
 	}
 
 	// We update linked instances first incase we're using either root motion or non-threaded update.
@@ -1718,11 +1823,16 @@ bool USkeletalMeshComponent::ShouldTickPose() const
 	}
 #endif 
 
+	// Allow tick pose if there is any montage playing and has corresponding visibility based tick option while not rendered
+	const bool bShouldTickBasedOnMontage = (VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::OnlyTickMontagesWhenNotRendered || VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::OnlyTickMontagesAndRefreshBonesWhenPlayingMontages)
+		&& !bRecentlyRendered
+		&& (GetAnimInstance() && GetAnimInstance()->IsAnyMontagePlaying());
+
 	// Autonomous Ticking is allowed to occur multiple times per frame, as we can receive and process multiple networking updates the same frame.
 	const bool bShouldTickBasedOnAutonomousCheck = bIsAutonomousTickPose || (!bOnlyAllowAutonomousTickPose && !bAlreadyTickedThisFrame);
 	// When playing networked Root Motion Montages, we want these to play on dedicated servers and remote clients for networking and position correction purposes.
 	// So we force pose updates in that case to keep root motion and position in sync.
-	const bool bShouldTickBasedOnVisibility = ((VisibilityBasedAnimTickOption < EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered) || bRecentlyRendered || IsPlayingNetworkedRootMotionMontage());
+	const bool bShouldTickBasedOnVisibility = (bShouldTickBasedOnMontage || (VisibilityBasedAnimTickOption <= EVisibilityBasedAnimTickOption::AlwaysTickPose) || bRecentlyRendered || IsPlayingNetworkedRootMotionMontage());
 
 	return (bShouldTickBasedOnVisibility && bShouldTickBasedOnAutonomousCheck && IsRegistered() && (AnimScriptInstance || PostProcessAnimInstance) && !bPauseAnims && GetWorld()->AreActorsInitialized() && !bNoSkeletonUpdate);
 }
@@ -2195,7 +2305,8 @@ void USkeletalMeshComponent::RecalcRequiredBones(int32 LODIndex)
 	// Invalidate cached bones.
 	ClearCachedAnimProperties();
 
-	OnLODRequiredBonesUpdate.Broadcast(this, LODIndex, RequiredBones);
+	OnLODRequiredBonesUpdate_Static.Broadcast(this, LODIndex, RequiredBones);
+	OnLODRequiredBonesUpdate_Member.Broadcast(this, LODIndex, RequiredBones);
 }
 
 void USkeletalMeshComponent::MarkRequiredCurveUpToDate()
@@ -2616,11 +2727,9 @@ void USkeletalMeshComponent::RefreshBoneTransforms(FActorComponentTickFunction* 
 									 ((BoneSpaceTransforms.Num() != GetSkeletalMeshAsset()->GetRefSkeleton().GetNum())
 									 || (BoneSpaceTransforms.Num() != CachedBoneSpaceTransforms.Num())
 									 || (GetNumComponentSpaceTransforms() != CachedComponentSpaceTransforms.Num()));
-
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
+	
 	const bool bInvalidCachedCurve = bDoEvaluationRateOptimization && CachedCurve.Num() != AnimCurves.Num();
-
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	const bool bInvalidCachedAttributes = bDoEvaluationRateOptimization && CachedAttributes != CustomAttributes;
 
 	const bool bShouldDoEvaluation = !bDoEvaluationRateOptimization || bInvalidCachedBones || bInvalidCachedCurve || (bExternalTickRateControlled && bExternalUpdate) || (bCachedShouldUseUpdateRateOptimizations && !AnimUpdateRateParams->ShouldSkipEvaluation());
@@ -2683,7 +2792,10 @@ void USkeletalMeshComponent::RefreshBoneTransforms(FActorComponentTickFunction* 
 				bShouldTickAnimation = !AnimScriptInstance->GetUpdateCounter().HasEverBeenUpdated();
 			}
 
-			bShouldTickAnimation = bShouldTickAnimation || (ShouldPostUpdatePostProcessInstance() && !PostProcessAnimInstance->GetUpdateCounter().HasEverBeenUpdated());
+			if (!bDisablePostProcessBlueprint && PostProcessAnimInstance && ShouldEvaluatePostProcessAnimBP() && !PostProcessAnimInstance->NeedsUpdate())
+			{
+				bShouldTickAnimation = bShouldTickAnimation || !PostProcessAnimInstance->GetUpdateCounter().HasEverBeenUpdated();
+			}
 
 			if (bShouldTickAnimation)
 			{
@@ -2726,9 +2838,9 @@ void USkeletalMeshComponent::RefreshBoneTransforms(FActorComponentTickFunction* 
 					LocalEditableSpaceBases.Reset();
 					LocalEditableSpaceBases.Append(CachedComponentSpaceTransforms);
 				}
-
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				AnimCurves.CopyFrom(CachedCurve);
-
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				if (CachedAttributes.ContainsData())
 				{
 					CustomAttributes.CopyFrom(CachedAttributes);
@@ -2764,7 +2876,9 @@ void USkeletalMeshComponent::SwapEvaluationContextBuffers()
 	Exchange(AnimEvaluationContext.BoneSpaceTransforms, BoneSpaceTransforms);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	Exchange(AnimEvaluationContext.CachedBoneSpaceTransforms, CachedBoneSpaceTransforms);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Exchange(AnimEvaluationContext.Curve, AnimCurves);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	Exchange(AnimEvaluationContext.CachedCurve, CachedCurve);
 	Exchange(AnimEvaluationContext.RootBoneTranslation, RootBoneTranslation);
 
@@ -2774,6 +2888,16 @@ void USkeletalMeshComponent::SwapEvaluationContextBuffers()
 
 void USkeletalMeshComponent::DispatchParallelEvaluationTasks(FActorComponentTickFunction* TickFunction)
 {
+	// If we try and start parallel evaluation in a transaction, just run it immediately instead as it
+	// is unsafe to have a transactional thread interacting with anything async.
+	if (AutoRTFM::IsTransactional())
+	{
+		ensureMsgf(false, TEXT("Should not be calling `DispatchParallelEvaluationTasks` from within a transaction!"));
+		check(!IsValidRef(ParallelAnimationEvaluationTask));
+		DoParallelEvaluationTasks_OnGameThread();
+		return;
+	}
+
 	LLM_SCOPE(ELLMTag::SkeletalMesh);
 	SwapEvaluationContextBuffers();
 
@@ -2841,7 +2965,9 @@ void USkeletalMeshComponent::DispatchParallelTickPose(FActorComponentTickFunctio
 				AnimEvaluationContext.AnimInstance = AnimScriptInstance;
 
 				// We dont set up the Curve here, as we dont use it in Update()
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				AnimCurves.Empty();
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 				CustomAttributes.Empty();
 
@@ -2899,7 +3025,9 @@ void USkeletalMeshComponent::PostAnimEvaluation(FAnimationEvaluationContext& Eva
 	{
 		if (EvaluationContext.bDuplicateToCacheCurve)
 		{
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			CachedCurve.CopyFrom(AnimCurves);
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 		
 		if (EvaluationContext.bDuplicateToCachedAttributes)
@@ -2951,10 +3079,10 @@ void USkeletalMeshComponent::PostAnimEvaluation(FAnimationEvaluationContext& Eva
 			PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			FAnimationRuntime::LerpBoneTransforms(BoneSpaceTransforms, CachedBoneSpaceTransforms, Alpha, RequiredBones);
 			GetSkeletalMeshAsset()->FillComponentSpaceTransforms(BoneSpaceTransforms, FillComponentSpaceTransformsRequiredBones, GetEditableComponentSpaceTransforms());
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 			// interpolate curve
 			AnimCurves.LerpTo(CachedCurve, Alpha);
-
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			// Interpolate custom attributes
 			UE::Anim::Attributes::InterpolateAttributes(CustomAttributes, CachedAttributes, Alpha);
 		}
@@ -2971,7 +3099,9 @@ void USkeletalMeshComponent::PostAnimEvaluation(FAnimationEvaluationContext& Eva
 		if(AnimScriptInstance)
 		{
 #if WITH_EDITOR
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			GetEditableAnimationCurves() = AnimCurves;
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif 
 			GetEditableCustomAttributes() = CustomAttributes;
 
@@ -3234,6 +3364,10 @@ void USkeletalMeshComponent::SetSkeletalMesh(USkeletalMesh* InSkelMesh, bool bRe
 
 		if(IsPhysicsStateCreated())
 		{
+			// Make sure that required bones are invalidated as we have just changed our mesh
+			// RecalcRequiredBones will be called by RecreatePhysicsState (which may be called by UpdateBoneBodyMapping).
+			bRequiredBonesUpToDate = false;
+
 			if(GetPhysicsAsset() == OldPhysAsset && OldPhysAsset && Bodies.Num() == OldPhysAsset->SkeletalBodySetups.Num())	//Make sure that we actually created all the bodies for the asset (needed for old assets in editor)
 			{
 				UpdateBoneBodyMapping();
@@ -3251,7 +3385,15 @@ void USkeletalMeshComponent::SetSkeletalMesh(USkeletalMesh* InSkelMesh, bool bRe
 		// RecalcRequiredBones will be called by InitAnim below
 		bRequiredBonesUpToDate = false;
 		
-		InitAnim(bReinitPose);
+		if(bEnableAnimation)
+		{
+			InitAnim(bReinitPose);
+		}
+		else if(IsRegistered())
+		{
+			RecalcRequiredBones(GetPredictedLODLevel());
+			ResetToRefPose();
+		}
 
 		RecreateClothingActors();
 	}
@@ -3372,6 +3514,39 @@ void USkeletalMeshComponent::SetAnimInstanceClass(class UClass* NewClass)
 	}
 }
 
+void USkeletalMeshComponent::SetEnableAnimation(bool bNewEnableAnimation)
+{
+	// If we're not registered yet or our parent actor is running construction scripts, we can set the value straight away.
+	AActor* OwningActor = GetOwner();
+	const bool bRunningConstructionScript = OwningActor && OwningActor->IsRunningUserConstructionScript();
+	if (IsRegistered() == false || bRunningConstructionScript)
+	{
+		bEnableAnimation = bNewEnableAnimation;
+		PrimaryComponentTick.bRunOnAnyThread = !bEnableAnimation;
+		return;
+	}
+
+	// Defer setting flag to the end of the frame as other tasks can be in-flight during a tick
+	FTSTicker::GetCoreTicker().AddTicker(ANSI_TO_TCHAR(__FUNCTION__), 0.0f,
+		[bNewEnableAnimation, WeakComponent = TWeakObjectPtr<USkeletalMeshComponent>(this)](float InDeltaTime)
+		{
+			if(USkeletalMeshComponent* Component = WeakComponent.Get())
+			{
+				if (bNewEnableAnimation != Component->bEnableAnimation)
+				{
+					Component->bEnableAnimation = bNewEnableAnimation;
+					Component->PrimaryComponentTick.bRunOnAnyThread = !bNewEnableAnimation;
+
+					if (bNewEnableAnimation && Component->IsRegistered())
+					{
+						Component->InitAnim(false);
+					}
+				}
+			}
+			return false;
+		});
+}
+
 UAnimInstance* USkeletalMeshComponent::GetAnimInstance() const
 {
 	return AnimScriptInstance;
@@ -3402,6 +3577,7 @@ void USkeletalMeshComponent::ResetLinkedAnimInstances()
 	{
 		if(LinkedInstance && LinkedInstance->bCreatedByLinkedAnimGraph)
 		{
+			LinkedInstance->UninitializeAnimation();
 			LinkedInstance->EndNotifyStates();
 			LinkedInstance->MarkAsGarbage();
 			LinkedInstance = nullptr;
@@ -3526,7 +3702,10 @@ void USkeletalMeshComponent::ResetAnimInstanceDynamics(ETeleportType InTeleportT
 
 	for(UAnimInstance* LinkedInstance : LinkedInstances)
 	{
-		LinkedInstance->ResetDynamics(InTeleportType);
+		if (LinkedInstance)
+		{
+			LinkedInstance->ResetDynamics(InTeleportType);
+		}
 	}
 
 	if(PostProcessAnimInstance)
@@ -3706,6 +3885,130 @@ void USkeletalMeshComponent::GetResourceSizeEx(FResourceSizeEx& CumulativeResour
 		}
 	}
 }
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+
+void USkeletalMeshComponent::MigratePhysicsState(FArchive& Ar)
+{
+	const FUObjectMigrationContext* MigrationContext = Ar.GetMigrationContext();
+	check(MigrationContext);
+
+	if (Ar.IsLoading())
+	{
+		Chaos::FSerializedDataBufferPtr MigratedStateData = MakeUnique<Chaos::FSerializedDataBuffer>();
+
+		Ar << (*MigratedStateData);
+
+		const EObjectMigrationRecvType ObjMigrationRecvType = MigrationContext->GetObjectMigrationRecvType(this);
+
+		if (MigratedStateData->GetDataAsByteArrayRef().IsEmpty())
+		{
+			UE_LOG(LogSkeletalMesh, Verbose, TEXT("Migrated an empty physics state (this can be expected) | [%s] will use its default physics state or the one already had | Migration Context [%s]."), *GetPathNameSafe(this), ToString(ObjMigrationRecvType));
+			return;
+		}
+
+		if (const bool bFinishedDestroy = HasAnyFlags(EObjectFlags::RF_MirroredGarbage))
+		{
+			return;
+		}
+		
+		FPhysScene* PhysicsScene = FPhysicsInterface::GetCurrentSceneForComponent(this);
+		if (ensure(PhysicsScene))
+		{
+			PhysicsScene->PushPendingSerializedStateForObject(this, MoveTemp(MigratedStateData));
+		}
+	}
+	else if (Ar.IsSaving())
+	{
+		const EObjectMigrationSendType ObjMigrationSendType = MigrationContext->GetObjectMigrationSendType(this);
+
+		if (CanSendMigratedPhysicsState(MigrationContext, ObjMigrationSendType))
+		{
+			Chaos::FSerializedMultiPhysicsState MigratedState(ObjMigrationSendType == EObjectMigrationSendType::ReassignOwnership ? Chaos::ESerializedDataContext::Both : Chaos::ESerializedDataContext::External);
+			MigratedState.SetNumOfBodies(Bodies.Num());
+			MigratedState.SetNumOfConstraints(Constraints.Num());
+
+			for (FBodyInstance* PhysicsBody : Bodies)
+			{
+				check(PhysicsBody);
+				MigratedState.AppendDataFromElement(*PhysicsBody);
+			}
+			
+			for (FConstraintInstance* ConstraintInstance : Constraints)
+			{
+				check(ConstraintInstance);
+				MigratedState.AppendDataFromElement(*ConstraintInstance);
+			}
+
+			// We need re-serialize the state as a chaos data buffer, so we can use it as is on de-serialization
+			Chaos::FSerializedDataBuffer MigratedStateAsBytes;
+			FMemoryWriter MigratedStateWriter(MigratedStateAsBytes.GetDataAsByteArrayRef());
+			MigratedState.Serialize(MigratedStateWriter);
+
+			Ar << MigratedStateAsBytes;
+		}
+		else
+		{
+			// This object might be being migrated before we had a chance to process a previous migration
+			FPhysScene* PhysicsScene = FPhysicsInterface::GetCurrentSceneForComponent(this);
+			Chaos::FSerializedDataBufferPtr RawMigratedData = PhysicsScene ? PhysicsScene->PopPendingSerializedStateForObject(this) : nullptr;
+			if (!ensure(!RawMigratedData))
+			{
+				UE_LOG(LogSkeletalMesh, Error, TEXT("[%hs] Attempted to migrated an object physics state, before processing a previous pending physics state| Discarding pending physics state and sending an empty one..."), __func__);
+			}
+			
+			// We need to serialize an empty buffer as array, so we can handle this case during the load phase post migration
+			Chaos::FSerializedDataBuffer EmptyPhysicsState;
+			Ar << EmptyPhysicsState;
+		}
+	}
+}
+
+void USkeletalMeshComponent::ApplyMigratedPhysicsState(Chaos::FSerializedDataBufferPtr MigratedStateData)
+{
+	Chaos::FSerializedDataBufferPtr RawMigratedData;
+
+	if (MigratedStateData)
+	{
+		RawMigratedData = MoveTemp(MigratedStateData);
+	}
+	else if (FPhysScene* PhysicsScene = FPhysicsInterface::GetCurrentSceneForComponent(this))
+	{
+		RawMigratedData = PhysicsScene->PopPendingSerializedStateForObject(this);
+	}
+
+	if (RawMigratedData)
+	{
+		FMemoryReader MultiBodyStateReader(RawMigratedData->GetDataAsByteArrayRef());
+
+		Chaos::FSerializedMultiPhysicsState MigratedState;
+		MigratedState.Serialize(MultiBodyStateReader);
+
+		const Chaos::FSerializedMultiPhysicsState::FHeader& MigratedStateHeader = MigratedState.GetHeader();
+		const bool bIsValidMigratedState = MigratedStateHeader.IsValid() && MigratedStateHeader.NumBodies == Bodies.Num() && MigratedStateHeader.NumConstraints == Constraints.Num();
+		if (!ensure(bIsValidMigratedState))
+		{
+			return;
+		}
+
+		UE_LOG(LogSkeletalMesh, Verbose, TEXT("[%hs] Applying migrated physics state | Data context [%s]"), __func__, Chaos::LexToString( MigratedState.GetHeader().DataContext));
+
+		for (FBodyInstance* BodyInstanceIt : Bodies)
+		{
+			check(BodyInstanceIt);
+			MigratedState.ApplyDataToElement(*BodyInstanceIt);
+		}
+
+		for (FConstraintInstance* ConstraintInstance : Constraints)
+		{
+			check(ConstraintInstance);
+
+			MigratedState.ApplyDataToElement(*ConstraintInstance);
+		}
+	}
+}
+
+#endif
 
 void USkeletalMeshComponent::SetAnimationMode(EAnimationMode::Type InAnimationMode, bool bForceInitAnimScriptInstance)
 {
@@ -4313,6 +4616,11 @@ void USkeletalMeshComponent::RefreshMorphTargets()
 
 void USkeletalMeshComponent::SendRenderDynamicData_Concurrent()
 {
+#if WITH_STATE_STREAM_ACTOR
+	if (true)
+		return;
+#endif
+
 	Super::SendRenderDynamicData_Concurrent();
 
 #if WITH_EDITOR
@@ -4455,13 +4763,31 @@ bool USkeletalMeshComponent::HandleExistingParallelEvaluationTask(bool bBlockOnT
 {
 	// We are already processing eval and we are not inside it
 	if (IsRunningParallelEvaluation()
-#if TASKGRAPH_NEW_FRONTEND 
 		&& ParallelAnimationEvaluationTask->IsAwaitable()
-#endif
 	)
 	{
 		if (bBlockOnTask)
 		{
+			// If we try and complete existing parallel evaluation in a transaction, we have to abort the transaction
+			// and retry up to this point. This is because we can only have started parallel evaluation outside of a
+			// transaction, and thus it is only safe to complete the work outside of a transaction too! For instance
+			// if the paralle animation evaluation task depended on something that was trying to take a mutex that we
+			// had also taken in the transaction, we'd have caused a deadlock if we didn't have this here.
+			if (AutoRTFM::IsTransactional())
+			{
+				(void)AutoRTFM::Close([&]
+				{
+					AutoRTFM::CascadingRetryTransaction([strong_this = TObjectPtr<USkeletalMeshComponent>(this), bPerformPostAnimEvaluation]
+					{
+						UE_LOG(LogSkeletalMesh, Display, TEXT("A call to `HandleExistingParallelEvaluationTask` that is blocking is causing Verse to abort and retry."));
+						const bool bBlockOnTask = true; // Was true from the if block above!
+						strong_this->HandleExistingParallelEvaluationTask(bBlockOnTask, bPerformPostAnimEvaluation);
+						UE_LOG(LogSkeletalMesh, Display, TEXT("`HandleExistingParallelEvaluationTask` has completed after Verse aborted, and we are now retrying."));
+					});
+				});
+				return true;
+			}
+
 			TRACE_CPUPROFILER_EVENT_SCOPE(USkeletalMeshComponent::BlockOnParallelEvaluationTask);
 			check(IsInGameThread()); // Only attempt this from game thread!
 			FTaskGraphInterface::Get().WaitUntilTaskCompletes(ParallelAnimationEvaluationTask, ENamedThreads::GameThread);
@@ -4604,7 +4930,7 @@ bool USkeletalMeshComponent::ShouldEvaluatePostProcessAnimBP() const
 
 	if (USkeletalMesh* SkelMesh = GetSkeletalMeshAsset())
 	{
-		if (!SkelMesh->ShouldEvaluatePostProcessAnimBP(LODLevel))
+		if (!SkelMesh->ShouldEvaluatePostProcessAnimGraph(LODLevel))
 		{
 			return false;
 		}
@@ -4715,12 +5041,22 @@ void USkeletalMeshComponent::UnregisterOnBoneTransformsFinalizedDelegate(const F
 
 FDelegateHandle USkeletalMeshComponent::RegisterOnLODRequiredBonesUpdate(const FOnLODRequiredBonesUpdate& Delegate)
 {
-	return OnLODRequiredBonesUpdate.Add(Delegate);
+	return OnLODRequiredBonesUpdate_Static.Add(Delegate);
 }
 
 void USkeletalMeshComponent::UnregisterOnLODRequiredBonesUpdate(const FDelegateHandle& DelegateHandle)
 {
-	OnLODRequiredBonesUpdate.Remove(DelegateHandle);
+	OnLODRequiredBonesUpdate_Static.Remove(DelegateHandle);
+}
+
+FDelegateHandle USkeletalMeshComponent::RegisterOnLODRequiredBonesUpdate_Member(const FOnLODRequiredBonesUpdate& Delegate)
+{
+	return OnLODRequiredBonesUpdate_Member.Add(Delegate);
+}
+
+void USkeletalMeshComponent::UnregisterOnLODRequiredBonesUpdate_Member(const FDelegateHandle& DelegateHandle)
+{
+	OnLODRequiredBonesUpdate_Member.Remove(DelegateHandle);
 }
 
 bool USkeletalMeshComponent::MoveComponentImpl(const FVector& Delta, const FQuat& NewRotation, bool bSweep, FHitResult* OutHit /*= nullptr*/, EMoveComponentFlags MoveFlags /*= MOVECOMP_NoFlags*/, ETeleportType Teleport /*= ETeleportType::None*/)
@@ -4853,7 +5189,7 @@ float USkeletalMeshComponent::GetTeleportRotationThreshold() const
 void USkeletalMeshComponent::SetTeleportRotationThreshold(float Threshold)
 {
 	TeleportRotationThreshold = Threshold;
-	ComputeTeleportRotationThresholdInRadians();
+	ClothTeleportCosineThresholdInRad = UE::ClothingSimulation::TeleportHelpers::ComputeTeleportCosineRotationThreshold(TeleportRotationThreshold);
 }
 
 float USkeletalMeshComponent::GetTeleportDistanceThreshold() const
@@ -4864,17 +5200,7 @@ float USkeletalMeshComponent::GetTeleportDistanceThreshold() const
 void USkeletalMeshComponent::SetTeleportDistanceThreshold(float Threshold)
 {
 	TeleportDistanceThreshold = Threshold;
-	ComputeTeleportDistanceThresholdInRadians();
-}
-
-void USkeletalMeshComponent::ComputeTeleportRotationThresholdInRadians()
-{
-	ClothTeleportCosineThresholdInRad = FMath::Cos(FMath::DegreesToRadians(TeleportRotationThreshold));
-}
-
-void USkeletalMeshComponent::ComputeTeleportDistanceThresholdInRadians()
-{
-	ClothTeleportDistThresholdSquared = TeleportDistanceThreshold * TeleportDistanceThreshold;
+	ClothTeleportDistThresholdSquared = UE::ClothingSimulation::TeleportHelpers::ComputeTeleportDistanceThresholdSquared(TeleportDistanceThreshold);
 }
 
 void USkeletalMeshComponent::SetDisableAnimCurves(bool bInDisableAnimCurves)
@@ -5047,6 +5373,21 @@ bool USkeletalMeshComponent::FindAttributeChecked(const FName& BoneName, const F
 	return bFound;
 }
 
+bool USkeletalMeshComponent::GetCurveValue(FName CurveName, float DefaultValue, float& Value) const
+{
+	bool bHasElement = false;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	Value = AnimCurves.Get(CurveName, bHasElement, DefaultValue);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return bHasElement;
+}
+
+const FBlendedHeapCurve& USkeletalMeshComponent::GetAnimCurves() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return AnimCurves;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
 
 const FName& USkeletalMeshComponent::GetAnimationModePropertyNameChecked()
 {

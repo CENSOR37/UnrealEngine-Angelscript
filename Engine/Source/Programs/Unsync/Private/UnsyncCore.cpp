@@ -40,6 +40,7 @@ namespace unsync {
 
 bool GDryRun = false;
 bool GExperimental = false;
+bool GExperimentalStreaming = false;
 
 FBlock128
 ToBlock128(const FGenericBlock& GenericBlock)
@@ -183,10 +184,16 @@ ValidateTarget(FIOReader& Reader, const FNeedList& NeedList, EStrongHashAlgorith
 		ValidationBlocks.push_back(Block);
 	}
 
-	std::sort(ValidationBlocks.begin(), ValidationBlocks.end(), [](const FGenericBlock& A, const FGenericBlock& B) {
-		return A.Offset < B.Offset;
-	});
+	std::sort(ValidationBlocks.begin(),
+			  ValidationBlocks.end(),
+			  [](const FGenericBlock& A, const FGenericBlock& B) { return A.Offset < B.Offset; });
 
+	return ValidateTarget(Reader, ValidationBlocks, StrongHasher);
+}
+
+bool
+ValidateTarget(FIOReader& Reader, const FGenericBlockArray& ValidationBlocks, EStrongHashAlgorithmID StrongHasher)
+{
 	const uint64		TotalStreamBytes = Reader.GetSize();
 	std::atomic<uint64> NumInvalidBlocks = {};
 	FSchedulerSemaphore IoSemaphore(*GScheduler, 16);
@@ -203,6 +210,8 @@ ValidateTarget(FIOReader& Reader, const FNeedList& NeedList, EStrongHashAlgorith
 
 	uint64 BatchBegin	  = 0;
 	uint64 BatchSizeBytes = 0;
+
+	std::unique_ptr<FAsyncReader> AsyncReader = Reader.CreateAsyncReader();
 
 	for (uint64 BlockIndex = 0; BlockIndex < ValidationBlocks.size(); ++BlockIndex)
 	{
@@ -278,7 +287,7 @@ ValidateTarget(FIOReader& Reader, const FNeedList& NeedList, EStrongHashAlgorith
 			});
 		};
 
-		Reader.ReadAsync(ReadOffset, BatchSizeBytes, 0, ReadCallback);
+		AsyncReader->EnqueueRead(ReadOffset, BatchSizeBytes, 0, ReadCallback);
 
 		if (NumInvalidBlocks)
 		{
@@ -289,7 +298,7 @@ ValidateTarget(FIOReader& Reader, const FNeedList& NeedList, EStrongHashAlgorith
 		BatchBegin	   = BlockIndex + 1;
 	}
 
-	Reader.FlushAll();
+	AsyncReader->Flush();
 	TaskGroup.wait();
 
 	ValidationProgressLogger.Complete();
@@ -1221,53 +1230,6 @@ struct FFileSyncTaskBatch
 	}
 };
 
-static void
-DeleteOldFilesInDirectory(const FPath& Path, uint32 MaxFilesToKeep)
-{
-	struct FEntry
-	{
-		FPath  Path;
-		uint64 Mtime;
-	};
-
-	std::vector<FEntry> Entries;
-
-	FPath ExtendedPath = MakeExtendedAbsolutePath(Path);
-	for (const std::filesystem::directory_entry& It : std::filesystem::directory_iterator(ExtendedPath))
-	{
-		if (It.is_regular_file())
-		{
-			FEntry Entry;
-			Entry.Mtime = ToWindowsFileTime(It.last_write_time());
-			Entry.Path	= It.path();
-			Entries.push_back(Entry);
-		}
-	}
-
-	// reverse sort
-	std::sort(Entries.begin(), Entries.end(), [](const FEntry& A, const FEntry& B) { return A.Mtime > B.Mtime; });
-
-	while (Entries.size() > MaxFilesToKeep)
-	{
-		const FEntry& Oldest = Entries.back();
-
-		std::wstring PathStr = RemoveExtendedPathPrefix(Oldest.Path).wstring();
-
-		if (GDryRun)
-		{
-			UNSYNC_VERBOSE(L"Deleting '%ls'(skipped due to dry run mode)", PathStr.c_str());
-		}
-		else
-		{
-			UNSYNC_VERBOSE(L"Deleting '%ls'", PathStr.c_str());
-			std::error_code ErrorCode = {};
-			FileRemove(Oldest.Path, ErrorCode);
-		}
-
-		Entries.pop_back();
-	}
-}
-
 bool  // TODO: return a TResult
 SyncDirectory(const FSyncDirectoryOptions& SyncOptions)
 {
@@ -2047,6 +2009,11 @@ SyncDirectory(const FSyncDirectoryOptions& SyncOptions)
 					if (Item.SourceManifest->bReadOnly)
 					{
 						SetFileReadOnly(Item.TargetFilePath, true);
+					}
+
+					if (Item.SourceManifest->bIsExecutable)
+					{
+						SetFileExecutable(Item.TargetFilePath, true);
 					}
 				}
 

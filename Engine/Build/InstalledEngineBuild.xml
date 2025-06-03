@@ -36,6 +36,12 @@
 	<Option Name="ExtraCompileArgsMac" DefaultValue="" Description="Extra arguments to pass to compiles run on Mac platforms"/>
 	<Option Name="ExtraDDCArgs" DefaultValue="" Description="Extra arguments to pass to DDC Generation"/>
 
+	<Option Name="PublishCloudArtifacts" DefaultValue="false" Description="Enable to publish cloud artifacts" />
+
+	<Option Name="CloudPublishBaseline" DefaultValue="" Description="The baseline branch (your mainline) if incorrectly set your data will not de-dup across branches. Only applies if `PublishCloudArtifacts` is set." />
+	<Option Name="CloudPublishHost" DefaultValue="" Description="The host to publish cloud artifacts to if enabled using `PublishCloudArtifacts`" />
+	<Option Name="CloudPublishNamespace" DefaultValue="" Description="The namespace to publish cloud artifacts to if enabled using `PublishCloudArtifacts`" />
+
 	<Option Name="WithWin64NoPCH" DefaultValue="true" Description="Compile Win64 with NoPCH"/>
 	<Property Name="Win64NoPCHArg" Value="" />
 	<Property Name="Win64NoPCHArg" Value="-NoPCH" If="$(WithWin64NoPCH)"/>
@@ -95,6 +101,9 @@
 	<!-- Control ParallelExecutor -->
 	<Option	Name="AllowParallelExecutor" Restrict="true|false" DefaultValue="false" Description="Allow the use of UAT's ParallelExecutor when compiling"/>
 	<Property Name="bAllowParallelExecutor" Value="$(AllowParallelExecutor)" />
+
+	<!-- Option to include source code docs in the resulting installed engine build -->
+	<Option Name="IncludeDocs" Restrict="true|false" DefaultValue="false" Description="Include the source code docs in the resulting installed engine build"/>
 
 	<!-- The local output directory -->
 	<Property Name="LocalInstalledDir" Value="$(BuiltDirectory)/Windows"/>
@@ -540,6 +549,7 @@
 			<Compile Target="SwitchboardListener" Configuration="Development" Platform="Win64" Tag="#Build Tools Win64" Arguments="$(ExtraCompileArgs)"/>
 			<Compile Target="SwitchboardListenerHelper" Configuration="Development" Platform="Win64" Tag="#Build Tools Win64" Arguments="$(ExtraCompileArgs)"/>
 			<Compile Target="UnrealObjectPtrTool" Configuration="Development" Platform="Win64" Tag="#Build Tools Win64" Arguments="$(ExtraCompileArgs)"/>
+			<Compile Target="UnrealPackageTool" Configuration="Development" Platform="Win64" Tag="#Build Tools Win64" Arguments="$(ExtraCompileArgs)"/>
 			<Compile Target="ZenDashboard" Configuration="Development" Platform="Win64" Tag="#Build Tools Win64" Arguments="$(ExtraCompileArgs)"/>
 
 			<Tag Files="Engine/Binaries/Win64/XGEControlWorker.exe" With="#Build Tools Win64"/>
@@ -572,6 +582,7 @@
 
 			<!-- Compile all the tools -->
 			<CsCompile Project="#RedistUATProjects" Configuration="Development" Platform="AnyCPU" Tag="#Build Tools CS Binaries;#Sign Binaries" TagReferences="#Build Tools CS Binaries"/>
+			<!-- TODO: needs to be updated to dotnet8 or deleted
 			<Do If="'$(HostPlatform)' == 'Win64'">
 				<CsCompile Project="$(CsToolsDir)/Engine/Source/Programs/UnrealSwarm/SwarmCoordinator/SwarmCoordinator.csproj" Configuration="Development" Platform="AnyCPU" UseSystemCompiler="true" Tag="#Build Tools CS Binaries;#Sign Binaries" TagReferences="#Build Tools CS Binaries"/>
 				<CsCompile Project="$(CsToolsDir)/Engine/Source/Programs/UnrealSwarm/Agent/Agent.csproj" Configuration="Development" Platform="AnyCPU" UseSystemCompiler="true" Tag="#Build Tools CS Binaries;#Sign Binaries" TagReferences="#Build Tools CS Binaries"/>
@@ -581,6 +592,7 @@
 				<CsCompile Project="$(CsToolsDir)/Engine/Source/Programs/NetworkProfiler/NetworkProfiler/NetworkProfiler.csproj" Configuration="Development" Platform="AnyCPU" UseSystemCompiler="true" Tag="#Build Tools CS Binaries" TagReferences="#Build Tools CS Binaries;#Sign Binaries"/>
 				<Expand Name="Platform_Build_Tools_CS_Binaries"/>
 			</Do>
+			-->
 
 			<!-- Save and tag BuildConfiguration.Schema.xsd as this can/will be overriden by other processes piggy backing on cstools to get it to the right spot -->
 			<Copy Files="$(RootDir)/Engine/Saved/UnrealBuildTool/BuildConfiguration.Schema.xsd" From="$(RootDir)" To="$(CsToolsDir)"/>
@@ -872,10 +884,11 @@
 
 			<!-- Force enable D3D SM6 format; this is not enabled by default in engine settings but is used by various template content -->
 			<!-- As such we must ensure we compile engine shaders for SM6 as well -->
-			<Property Name="EngineExtraArgs" Value="&quot;-ini:Engine:[/Script/WindowsTargetPlatform.WindowsTargetSettings]:D3D12TargetedShaderFormats=PCD3D_SM6 $(ExtraDDCArgs)&quot;"/>
-			<Property Name="FeaturePackExtraArgs" Value="&quot;$(ExtraDDCArgs)&quot;"/>
+			<!-- Forcing individual shaders to be queried/stored (FShaderJobCacheShaders) instead of shader maps -->
+			<Property Name="EngineExtraArgs" Value="-ini:Engine:[/Script/WindowsTargetPlatform.WindowsTargetSettings]:D3D12TargetedShaderFormats=PCD3D_SM6 -DDC-All-MissTypes=MaterialShaderMap+GlobalShaderMap -forceAllowShaderCompilerJobCache $(ExtraDDCArgs)"/>
+			<Property Name="FeaturePackExtraArgs" Value="-DDC-All-MissTypes=MaterialShaderMap+GlobalShaderMap -forceAllowShaderCompilerJobCache $(ExtraDDCArgs)"/>
 
-			<Command Name="BuildDerivedDataCache" Arguments="-TempDir=&quot;$(DDCDir)&quot; -FeaturePacks=&quot;$(ProjectsToBuildDDCWin64)&quot; -TargetPlatforms=$(DDCPlatformsWin64) -HostPlatform=Win64 -SavedDir=&quot;$(SavedDir)&quot; -EngineContentExtraArgs=$(EngineExtraArgs) -FeaturePackExtraArgs=$(FeaturePackExtraArgs)"/>
+			<Command Name="BuildDerivedDataCache" Arguments="-TempDir=&quot;$(DDCDir)&quot; -FeaturePacks=&quot;$(ProjectsToBuildDDCWin64)&quot; -TargetPlatforms=$(DDCPlatformsWin64) -HostPlatform=Win64 -SavedDir=&quot;$(SavedDir)&quot; -EngineContentExtraArgs=&quot;$(EngineExtraArgs)&quot; -FeaturePackExtraArgs=&quot;$(FeaturePackExtraArgs)&quot;"/>
 
 			<!-- Store off the generated pack csv file for later debugging -->
 			<!-- D:\build\++UE5\Sync\LocalBuilds\InstalledDDC\Engine\DerivedDataCache\ -->
@@ -924,10 +937,11 @@
 			<Copy From="$(CsToolsDir)" To="$(DDCDir)" Files="#Build Tools CS Binaries Mac"/>
 
 			<!-- Force disable trace starting for Mac -->
-			<Property Name="EngineExtraArgs" Value="-traceautostart=0"/>
-			<Property Name="FeaturePackExtraArgs" Value="-traceautostart=0"/>
+			<!-- Forcing individual shaders to be queried/stored (FShaderJobCacheShaders) instead of shader maps -->
+			<Property Name="EngineExtraArgs" Value="-DDC-All-MissTypes=MaterialShaderMap+GlobalShaderMap -forceAllowShaderCompilerJobCache -traceautostart=0"/>
+			<Property Name="FeaturePackExtraArgs" Value="-DDC-All-MissTypes=MaterialShaderMap+GlobalShaderMap -forceAllowShaderCompilerJobCache -traceautostart=0"/>
 
-			<Command Name="BuildDerivedDataCache" Arguments="-TempDir=&quot;$(DDCDir)&quot; -FeaturePacks=&quot;$(ProjectsToBuildDDC)&quot; -TargetPlatforms=$(DDCPlatformsMac) -HostPlatform=Mac -SavedDir=&quot;$(SavedDir)&quot; -EngineContentExtraArgs=$(EngineExtraArgs) -FeaturePackExtraArgs=$(FeaturePackExtraArgs)"/>
+			<Command Name="BuildDerivedDataCache" Arguments="-TempDir=&quot;$(DDCDir)&quot; -FeaturePacks=&quot;$(ProjectsToBuildDDC)&quot; -TargetPlatforms=$(DDCPlatformsMac) -HostPlatform=Mac -SavedDir=&quot;$(SavedDir)&quot; -EngineContentExtraArgs=&quot;$(EngineExtraArgs)&quot; -FeaturePackExtraArgs=&quot;$(FeaturePackExtraArgs)&quot;"/>
 
 			<Tag Files="$(SavedDir)/Engine/DerivedDataCache/Compressed.ddp" With="#CompressedDDCMac"/>
 		</Node>
@@ -972,7 +986,11 @@
 			<Copy From="$(RootDir)" To="$(DDCDir)" Files="#FilteredCopyList"/>
 			<Copy From="$(CsToolsDir)" To="$(DDCDir)" Files="#Build Tools CS Binaries LinuxNative"/>
 
-			<Command Name="BuildDerivedDataCache" Arguments="-TempDir=&quot;$(DDCDir)&quot; -FeaturePacks=$(ProjectsToBuildDDC) -TargetPlatforms=$(DDCPlatformsLinux) -SavedDir=&quot;$(SavedDir)&quot;"/>
+			<!-- Forcing individual shaders to be queried/stored (FShaderJobCacheShaders) instead of shader maps -->
+			<Property Name="EngineExtraArgs" Value="-DDC-All-MissTypes=MaterialShaderMap+GlobalShaderMap -forceAllowShaderCompilerJobCache"/>
+			<Property Name="FeaturePackExtraArgs" Value="-DDC-All-MissTypes=MaterialShaderMap+GlobalShaderMap -forceAllowShaderCompilerJobCache"/>
+
+			<Command Name="BuildDerivedDataCache" Arguments="-TempDir=&quot;$(DDCDir)&quot; -FeaturePacks=$(ProjectsToBuildDDC) -TargetPlatforms=$(DDCPlatformsLinux) -SavedDir=&quot;$(SavedDir)&quot; -EngineContentExtraArgs=&quot;$(EngineExtraArgs)&quot; -FeaturePackExtraArgs=&quot;$(FeaturePackExtraArgs)&quot;"/>
 
 			<Tag Files="$(SavedDir)/Engine/DerivedDataCache/Compressed.ddp" With="#CompressedDDCLinux"/>
 		</Node>
@@ -1156,6 +1174,9 @@
 		<Node Name="Upload To Horde Win64" Requires="Make Installed Build Win64">
 			<CreateArtifact Name="installed-build-win64" Type="installed-build" Description="Installed Build (Windows)" BaseDir="$(LocalInstalledDir)" Files="..."/>
 		</Node>
+		<Node Name="Upload To Cloud Win64" Requires="Make Installed Build Win64">
+			<CreateCloudArtifact Name="cloud-installed-build-win64" Type="installed-build" Description="Installed Build (Windows)" BaseDir="$(LocalInstalledDir)" Files="..." ProjectNameOverride="UE"  Platform="Windows" Namespace="$(CloudPublishNamespace)" Host="$(CloudPublishHost)" BaselineBranch="$(CloudPublishBaseline)" />
+		</Node>
 	</Agent>
 	<Aggregate Name="HostPlatforms_Win64" Label="Builds/Win64" Requires="Make Installed Build Win64" Exclude="Update Version Files"/>
 
@@ -1287,6 +1308,9 @@
 		<Node Name="Upload To Horde Mac" Requires="Make Installed Build Mac">
 			<CreateArtifact Name="installed-build-mac" Type="installed-build" Description="Installed Build (Mac)" BaseDir="$(LocalInstalledDirMac)" Files="..."/>
 		</Node>
+		<Node Name="Upload To Cloud Mac" Requires="Make Installed Build Mac">
+			<CreateCloudArtifact Name="cloud-installed-build-mac" Type="installed-build" Description="Installed Build (Mac)" BaseDir="$(LocalInstalledDirMac)" Files="..." ProjectNameOverride="UE" Platform="Mac" Namespace="$(CloudPublishNamespace)" Host="$(CloudPublishHost)" BaselineBranch="$(CloudPublishBaseline)"/>
+		</Node>
 	</Agent>
 	<Aggregate Name="HostPlatforms_Mac" Label="Builds/Mac" Requires="Make Installed Build Mac"/>
 
@@ -1407,6 +1431,9 @@
 		<Node Name="Upload To Horde Linux" Requires="Make Installed Build Linux">
 			<CreateArtifact Name="installed-build-linux" Type="installed-build" Description="Installed Build (Linux)" BaseDir="$(LocalInstalledDirLinux)" Files="..."/>
 		</Node>
+		<Node Name="Upload To Cloud Linux" Requires="Make Installed Build Linux">
+			<CreateCloudArtifact Name="cloud-installed-build-linux" Type="installed-build" Description="Installed Build (Linux)" BaseDir="$(LocalInstalledDirLinux)" Files="..." ProjectNameOverride="UE" Platform="Linux" Namespace="$(CloudPublishNamespace)" Host="$(CloudPublishHost)" BaselineBranch="$(CloudPublishBaseline)"/>
+		</Node>
 	</Agent>
 	<Aggregate Name="HostPlatforms_Linux" Label="Builds/Linux" Requires="Make Installed Build Linux"/>
 
@@ -1414,6 +1441,11 @@
 	<Property Name="InstalledEngineBuildTargets" Value="$(InstalledEngineBuildTargets)Upload to Horde Win64;" If="'$(WithInstalledWin64)' == true"/>
 	<Property Name="InstalledEngineBuildTargets" Value="$(InstalledEngineBuildTargets)Upload to Horde Mac;" If="'$(WithInstalledMac)' == true"/>
 	<Property Name="InstalledEngineBuildTargets" Value="$(InstalledEngineBuildTargets)Upload to Horde Linux;" If="'$(WithInstalledLinux)' == true"/>
+
+	<Property Name="InstalledEngineBuildTargets" Value="$(InstalledEngineBuildTargets)Upload to Cloud Win64;" If="'$(WithInstalledWin64)' == true and $(PublishCloudArtifacts)"/>
+	<Property Name="InstalledEngineBuildTargets" Value="$(InstalledEngineBuildTargets)Upload to Cloud Mac;" If="'$(WithInstalledMac)' == true and $(PublishCloudArtifacts)"/>
+	<Property Name="InstalledEngineBuildTargets" Value="$(InstalledEngineBuildTargets)Upload to Cloud Linux;" If="'$(WithInstalledLinux)' == true and $(PublishCloudArtifacts)"/>
+	
 	<Aggregate Name="Installed Engine Build" Requires="$(InstalledEngineBuildTargets)"/>
 
 </BuildGraph>

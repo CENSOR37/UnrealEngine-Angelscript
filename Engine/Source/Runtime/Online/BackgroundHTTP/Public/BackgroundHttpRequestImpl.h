@@ -8,6 +8,7 @@
 #include "Interfaces/IBackgroundHttpRequest.h"
 #include "Logging/LogMacros.h"
 #include "Templates/SharedPointer.h"
+#include "Async/Mutex.h"
 
 DECLARE_LOG_CATEGORY_EXTERN(LogBackgroundHttpRequest, Log, All)
 
@@ -31,6 +32,8 @@ public:
     BACKGROUNDHTTP_API virtual void ResumeRequest() override;
     BACKGROUNDHTTP_API virtual void SetURLAsList(const TArray<FString>& URLs, int NumRetriesToAttempt) override;
 	BACKGROUNDHTTP_API virtual const TArray<FString>& GetURLList() const override;
+	BACKGROUNDHTTP_API virtual void SetExpectedResultSize(const uint64 ExpectedSize) override;
+	BACKGROUNDHTTP_API virtual uint64 GetExpectedResultSize() const override;
 	BACKGROUNDHTTP_API virtual void SetCompleteNotification(FBackgroundHttpNotificationObjectPtr DownloadCompleteNotificationObjectIn) override;
 	BACKGROUNDHTTP_API virtual void CompleteWithExistingResponseData(FBackgroundHttpResponsePtr BackgroundResponse) override;
 	BACKGROUNDHTTP_API virtual FBackgroundHttpRequestCompleteDelegate& OnProcessRequestComplete() override;
@@ -47,12 +50,14 @@ public:
 	BACKGROUNDHTTP_API virtual void NotifyRequestMetricsAvailable(const int32 TotalBytesDownloaded, const float DownloadDuration);
 	
 protected:
+	UE::FMutex DownloadCompleteMutex;
 	TSharedPtr<FBackgroundHttpNotificationObject, ESPMode::ThreadSafe> DownloadCompleteNotificationObject;
 	FBackgroundHttpResponsePtr Response;
 	TArray<FString> URLList;
 	FString RequestID;
 	int NumberOfTotalRetries;
 	EBackgroundHTTPPriority RequestPriority;
+	uint64 ExpectedResultSize;
 	
 	struct FDownloadMetricsInfo
 	{

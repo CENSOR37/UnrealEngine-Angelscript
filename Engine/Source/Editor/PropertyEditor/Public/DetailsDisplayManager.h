@@ -29,10 +29,12 @@ public:
 
 	PROPERTYEDITOR_API virtual ~FDetailsDisplayManager();
 
+	PROPERTYEDITOR_API virtual TOptional<bool> OverrideCreateCategoryNodes() const;
+
 	/**
 	 * Returns a boolean indicating if the Component Editor should be hidden 
 	 */
-	virtual bool ShouldHideComponentEditor();
+	PROPERTYEDITOR_API virtual bool ShouldHideComponentEditor();
 
 	/**
 	 * Returns a boolean indicating whether the sub-object editor should show regardless of
@@ -44,21 +46,14 @@ public:
 	 * Returns a @code bool @endcode indicating whether this @code DetailsViewObjectFilter @endcode instance
 	 * should show a category menu
 	 */
-	virtual bool ShouldShowCategoryMenu();
-
-	/**
-	 * Sets the name of the object defined by the currently active category
-	 *
-	 * @param InCategoryObjectName the name of the category object
-	 */
-	void SetCategoryObjectName(FName InCategoryObjectName);            
+	PROPERTYEDITOR_API virtual bool ShouldShowCategoryMenu();
 
 	/**
 	 * Gets the category menu SWidget and returns a shared pointer to it
 	 *
 	 *  @param InCategoryObjectName the name of the category
 	 */
-	virtual TSharedPtr<SWidget> GetCategoryMenu(FName InCategoryObjectName);
+	PROPERTYEDITOR_API virtual TSharedPtr<SWidget> GetCategoryMenu(FName InCategoryObjectName);
 
 	/**
 	 * Updates the current details view
@@ -68,7 +63,7 @@ public:
 	/**
 	 * Returns the @code FDetailsViewStyleKey @endcode that is the Key to the current FDetailsViewStyle style
 	 */
-	virtual const FDetailsViewStyleKey& GetDetailsViewStyleKey() const;
+	PROPERTYEDITOR_API virtual const FDetailsViewStyleKey& GetDetailsViewStyleKey() const;
 
 	/** sets whether the currently active category is an Outer category*/
 	void SetIsOuterCategory(bool bInIsOuterCategory);
@@ -98,6 +93,17 @@ public:
 	 * Returns the FMargin which provides the padding around the whole details view table
 	 */
 	FMargin GetTablePadding() const;
+
+	/**
+	 * Returns whether or not this display manager provides a widget to overlay over the detail tree.  This can be used to facilitate interactions like drag and drop.
+	 */
+	PROPERTYEDITOR_API virtual bool SupportsDetailTreeOverlay() const { return false; }
+
+	/**
+	 * Returns a widget which will be put in an overlay slot which is over the detail tree portion of the widget.
+	 * @note Implementations must manage hit test visibility of the supplied widget carefully to prevent blocking UI interactions with the detail tree widgets.
+	 */
+	PROPERTYEDITOR_API virtual TSharedRef<SWidget> ConstructDetailTreeOverlay();
 
 	/**
 	 * If TSharedRef<FComplexPropertyNode> Node has a valid UObject instance, add an empty properties
@@ -155,7 +161,7 @@ public:
 	*
 	* @param InNode the @code UObject* @endcode which will be tested to see if it needs an empty category stub
 	*/
-	virtual bool ShowEmptyCategoryIfRootUObjectHasNoPropertyData(UObject* InNode) const;
+	PROPERTYEDITOR_API virtual bool ShowEmptyCategoryIfRootUObjectHasNoPropertyData(UObject* InNode) const;
 
 protected:
 
@@ -164,11 +170,6 @@ protected:
 	 * The primary style key for the details view. 
 	 */
 	FDetailsViewStyleKey PrimaryStyleKey;
-	
-	/**
-	 * The name of the object defined by the currently active category
-	 */
-	FName CategoryObjectName;
 
 	/**
 	 * A bool indicating whether or not the currently active category is an outer category
@@ -191,5 +192,7 @@ struct FConstructPropertyUpdatedWidgetBuilderArgs
 	
 	FExecuteAction ResetToDefaultAction;
 	TSharedPtr<FPropertyPath> PropertyPath;
-	FName CategoryObjectName;
+	FName Category = NAME_None;
+	FExecuteAction InvalidateCachedState;
+	TArray<TWeakObjectPtr<UObject>>* Objects = nullptr;
 };

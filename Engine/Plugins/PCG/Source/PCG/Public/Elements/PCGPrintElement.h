@@ -11,12 +11,14 @@
 
 #include "PCGPrintElement.generated.h"
 
-UENUM()
+UENUM(BlueprintType)
 enum class EPCGPrintVerbosity : uint8
 {
+	NoLogging = ELogVerbosity::NoLogging, // 0
 	Log = ELogVerbosity::Log,
 	Warning = ELogVerbosity::Warning,
-	Error = ELogVerbosity::Error
+	Error = ELogVerbosity::Error,
+	Display = ELogVerbosity::Display
 };
 
 /** Used to track the debug message to properly remove it upon regen or clean up. */
@@ -128,4 +130,5 @@ public:
 
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };

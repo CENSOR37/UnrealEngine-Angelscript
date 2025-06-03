@@ -71,10 +71,10 @@ namespace Audio
 			, SampleRate(InWave->GetImportedSampleRate())
 			, NumChannels(InWave->NumChannels)
 		{
-			// Override sample-rate?
+			// Override sample-rate? (only if resample for device is true).
 			if (const FPlatformAudioCookOverrides* CookOverrides = FPlatformCompressionUtilities::GetCookOverrides(*InFormatSettings->IniPlatformName.ToString()) )
 			{
-				if (const float SampleRateOverride = InWave->GetSampleRateForCompressionOverrides(CookOverrides); SampleRateOverride != -1.f)
+				if (const float SampleRateOverride = InWave->GetSampleRateForCompressionOverrides(CookOverrides); CookOverrides->bResampleForDevice && SampleRateOverride != -1.f)
 				{
 					SampleRate = SampleRateOverride;
 				}
@@ -119,7 +119,7 @@ namespace Audio
 	}
 
 	bool FAudioFormatSettings::IsFormatAllowed(const FPlatformWaveState& InWave) const 
-	{
+	{		
 		if (const IAudioFormat* Format = FindFormat(InWave.FormatName))
 		{
 			// Platform supported?
@@ -130,14 +130,7 @@ namespace Audio
 				return false;		
 			}
 			
-			// Sample rate ok? 
-			if (!Format->IsSampleRateSupported(InWave.SampleRate))
-			{
-				UE_LOG(LogAudio, Verbose, TEXT("Wave '%s', format '%s' doesn't support sample-rate: '%d'"),
-					*InWave.Name.ToString(), *InWave.FormatName.ToString(), InWave.SampleRate);
-				return false;	
-			}
-
+		
 			// Channel count ok?
 			if (!Format->IsChannelCountSupported(InWave.NumChannels))
 			{

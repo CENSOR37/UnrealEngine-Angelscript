@@ -68,11 +68,8 @@ UClass* UOptimusNode_ComputeKernelFunctionGeneratorClass::CreateNodeClass(
 	KernelClass->ShaderSource = InShaderSource;
 
 	// Append new properties to the existing ones.
-	FField **NextProperty = &KernelClass->ChildProperties;
-	while((*NextProperty) != nullptr)
-	{
-		NextProperty = &(*NextProperty)->Next;
-	}
+	FField::FLinkedListBuilder PropertyListBuilder(&KernelClass->ChildProperties);
+	PropertyListBuilder.MoveToEnd();
 
 	//TMap<const FProperty*, const TArray<uint8>*> PropertyValues;
 	for (const FOptimusParameterBinding& InputBinding: InInputBindings)
@@ -95,8 +92,7 @@ UClass* UOptimusNode_ComputeKernelFunctionGeneratorClass::CreateNodeClass(
 			}
 			*/
 
-			*NextProperty = Property;
-			NextProperty = &Property->Next;
+			PropertyListBuilder.AppendNoTerminate(*Property);
 		}
 	}
 
@@ -183,9 +179,10 @@ FIntVector UOptimusNode_ComputeKernelFunction::GetGroupSize() const
 }
 
 
-FString UOptimusNode_ComputeKernelFunction::GetKernelSourceText() const
+FString UOptimusNode_ComputeKernelFunction::GetKernelSourceText(bool bInIsUnifiedDispatch) const
 {
-	return Optimus::GetCookedKernelSource(GetPathName(), GetGeneratorClass()->ShaderSource, GetKernelHlslName(), GetGroupSize());
+	checkNoEntry();
+	return {};
 }
 
 

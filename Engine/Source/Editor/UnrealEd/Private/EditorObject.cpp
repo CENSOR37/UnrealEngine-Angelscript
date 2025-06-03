@@ -34,6 +34,7 @@
 #include "InstancedFoliage.h"
 #include "Components/BrushComponent.h"
 #include "Algo/Transform.h"
+#include "UObject/OverriddenPropertySet.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogEditorObject, Log, All);
 
@@ -252,14 +253,23 @@ static const TCHAR* ImportProperties(
 	FFeedbackContext*			Warn,
 	int32						Depth,
 	FObjectInstancingGraph&		InstanceGraph,
-	const TMap<FSoftObjectPath, UObject*>* ObjectRemapper
+	TMap<FSoftObjectPath, UObject*>* ObjectRemapper
 	)
 {
 	check(ObjectStruct!=NULL);
 	check(DestData!=NULL);
 
 	if ( SourceText == NULL )
+	{
 		return NULL;
+	}
+	
+	FOverriddenPropertySet* OverriddenProperties = nullptr;
+	if (SubobjectOuter && FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization))
+	{
+		OverriddenProperties = FOverridableManager::Get().GetOverriddenProperties(SubobjectOuter);
+	}
+	FEnableOverridableSerializationScope Scope(OverriddenProperties != nullptr, OverriddenProperties);
 
 	// Cannot create subobjects when importing struct defaults, or if SubobjectOuter (used as the Outer for any subobject declarations encountered) is NULL
 	bool bSubObjectsAllowed = !ObjectStruct->IsA(UScriptStruct::StaticClass()) && SubobjectOuter != NULL;
@@ -300,7 +310,7 @@ static const TCHAR* ImportProperties(
 	// Build list of all text properties.
 	bool ImportedBrush = 0;
 	int32 LinesConsumed = 0;
-	while (FParse::LineExtended(&SourceText, StrLine, LinesConsumed, true))
+	while (FParse::LineExtended(&SourceText, StrLine, LinesConsumed, FParse::ELineExtendedFlags::OldExactMode))
 	{
 		// remove extra whitespace and optional semicolon from the end of the line
 		{
@@ -465,6 +475,9 @@ static const TCHAR* ImportProperties(
 				return NULL;
 			}
 
+			FString ExportedObjectFullName;
+			const bool bExportPath = FParse::Value(Str, TEXT("ExportPath="), ExportedObjectFullName);
+			
 			// points to the parent class's template subobject/component, if we are overriding a subobject/component declared in our parent class
 			UObject* BaseTemplate = NULL;
 			bool bRedefiningSubobject = false;
@@ -516,6 +529,11 @@ static const TCHAR* ImportProperties(
 			}
 			else 
 			{
+				FName OverriddenOperationName = NAME_None;
+				const bool bParsed = FParse::Value(Str,TEXT("OverriddenOperation="), OverriddenOperationName);
+				const bool bOverrideT3DSupported = FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization);
+				TOptional<EOverriddenPropertyOperation> OverriddenOperation = bParsed && bOverrideT3DSupported ? GetOverriddenOperationFromName(OverriddenOperationName) : TOptional<EOverriddenPropertyOperation>();
+
 				UObject* Archetype = NULL;
 				UObject* ComponentTemplate = NULL;
 
@@ -637,21 +655,6 @@ static const TCHAR* ImportProperties(
 
 				if (!ComponentTemplate)
 				{
-					// When importing hierarchies of objects with instanced sub-objects we don't want to use the
-					// instancing graph of our outer objects since we need our dedicated instances.
-					// For example:
-					//
-					//	A_CDO { SubObj }
-					//	PastedObj { A_1{ SubObj_1 } A_2{ SubObj_1 } }
-					//
-					//	by sharing the instancing graph, we end up with both SubObj_1 being the same pointer
-					//	by using a dedicated instancing graph, both SubObj_1 are newly created object pointer 
-					//
-					// Ideally this rule should be applied more widely but for now we limit it to the Prefab system
-					// which we could identify using the fact it uses overridable serialization.
-					const bool bShouldUseDedicatedInstancingGraph = FOverridableManager::Get().IsEnabled(*SubobjectOuter);
-					FObjectInstancingGraph InstanceGraphForNewObject;
-
 					ComponentTemplate = NewObject<UObject>(
 						SubobjectOuter,
 						TemplateClass,
@@ -659,7 +662,7 @@ static const TCHAR* ImportProperties(
 						NewFlags,
 						Archetype,
 						!!SubobjectOuter,
-						bShouldUseDedicatedInstancingGraph ? &InstanceGraphForNewObject : &InstanceGraph
+						&InstanceGraph
 						);
 				}
 				else
@@ -705,6 +708,23 @@ static const TCHAR* ImportProperties(
 					ReplacementMap.Add(OldComponent, ComponentTemplate);
 				}
 				FArchiveReplaceObjectRef<UObject> ReplaceAr(SubobjectOuter, ReplacementMap, EArchiveReplaceObjectFlags::IgnoreArchetypeRef);
+
+				if (bExportPath && ObjectRemapper)
+				{
+					ObjectRemapper->Add(MoveTemp(ExportedObjectFullName), ComponentTemplate);
+				}
+
+				if (bOverrideT3DSupported)
+				{
+					if (OverriddenOperation.IsSet())
+					{
+						FOverridableManager::Get().RestoreOverrideOperation(ComponentTemplate, OverriddenOperation.GetValue(), /*bNeedsSubObjectTemplateInstantiation*/true);
+					}
+					else
+					{
+						FOverridableManager::Get().Disable(ComponentTemplate);
+					}
+				}
 
 				// import the properties for the subobject
 				SourceText = ImportObjectProperties(
@@ -817,10 +837,27 @@ const TCHAR* ImportObjectProperties( FImportObjectParams& InParams )
 		InParams.SubobjectOuter->PreEditChange(NULL);
 	}
 
+	// When importing hierarchies of objects with instanced sub-objects we don't want to use the
+	// instancing graph of our outer objects since we need our dedicated instances.
+	// For example:
+	//
+	//	A_CDO { SubObj }
+	//	PastedObj { A_1{ SubObj_1 } A_2{ SubObj_1 } }
+	//
+	//	by sharing the instancing graph, we end up with both SubObj_1 being the same pointer
+	//	by using a dedicated instancing graph, both SubObj_1 are newly created object pointer 
+	//
+	// Ideally this rule should be applied more widely but for now we limit it to the Prefabs
+	// which is identified by using overridable serialization.
+	const bool bShouldUseDedicatedInstancingGraph = FOverridableManager::Get().IsEnabled(InParams.SubobjectRoot);
 	FObjectInstancingGraph TempGraph;
-	FObjectInstancingGraph& InstanceGraph = InParams.InInstanceGraph ? *InParams.InInstanceGraph : TempGraph;
+	FObjectInstancingGraph& InstanceGraph = InParams.InInstanceGraph && !bShouldUseDedicatedInstancingGraph ? *InParams.InInstanceGraph : TempGraph;
 
-	if ( InParams.SubobjectRoot && InParams.SubobjectRoot != UObject::StaticClass()->GetDefaultObject() )
+	if (bShouldUseDedicatedInstancingGraph)
+	{
+		InstanceGraph.SetDestinationRoot(InParams.SubobjectOuter);
+	}
+	else if ( InParams.SubobjectRoot && InParams.SubobjectRoot != UObject::StaticClass()->GetDefaultObject() )
 	{
 		InstanceGraph.SetDestinationRoot(InParams.SubobjectRoot);
 	}
@@ -905,7 +942,7 @@ const TCHAR* ImportObjectProperties(
 	int32					Depth,
 	int32					LineNumber,
 	FObjectInstancingGraph* InInstanceGraph,
-	const TMap<FSoftObjectPath, UObject*>* ObjectRemapper
+	TMap<FSoftObjectPath, UObject*>* ObjectRemapper
 	)
 {
 	FImportObjectParams Params;
@@ -1000,7 +1037,7 @@ static const TCHAR* ImportCreateSubObjectsStep(
 	int32 LinesConsumed = 0;
 	while (CurrentSourceText < EndOfSourceText)
 	{
-		if (!FParse::LineExtended(&CurrentSourceText, StrLine, LinesConsumed, true))
+		if (!FParse::LineExtended(&CurrentSourceText, StrLine, LinesConsumed, FParse::ELineExtendedFlags::OldExactMode))
 		{
 			break;
 		}
@@ -1076,6 +1113,11 @@ static const TCHAR* ImportCreateSubObjectsStep(
 
 			FString ExportedObjectFullName;
 			FParse::Value(Str, TEXT("ExportPath="), ExportedObjectFullName);
+
+			FName OverriddenOperationName = NAME_None;
+			const bool bParsed = FParse::Value(Str,TEXT("OverriddenOperation="), OverriddenOperationName);
+			const bool bOverrideT3DSupported = FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization);
+			TOptional<EOverriddenPropertyOperation> OverriddenOperation = bParsed && bOverrideT3DSupported ? GetOverriddenOperationFromName(OverriddenOperationName) : TOptional<EOverriddenPropertyOperation>();
 
 			// points to the parent class's template subobject/component, if we are overriding a subobject/component declared in our parent class
 			UObject* BaseTemplate = nullptr;
@@ -1306,6 +1348,18 @@ static const TCHAR* ImportCreateSubObjectsStep(
 					ObjectRemapper->Add(MoveTemp(ExportedObjectFullName), ComponentTemplate);
 				}
 
+				if (bOverrideT3DSupported)
+				{
+					if (OverriddenOperation.IsSet())
+					{
+						FOverridableManager::Get().RestoreOverrideOperation(ComponentTemplate, OverriddenOperation.GetValue(), /*bNeedsSubObjectTemplateInstantiation*/true);
+					}
+					else
+					{
+						FOverridableManager::Get().Disable(ComponentTemplate);
+					}
+				}
+
 				// Create the subobjects for the subobject
 				CurrentSourceText = ImportCreateObjectsStep(Params);
 			}
@@ -1358,6 +1412,13 @@ static const TCHAR* ImportPropertiesStep(
 		return nullptr;
 	}
 
+	FOverriddenPropertySet* OverriddenProperties = nullptr;
+	if (SubobjectOuter && FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization))
+	{
+		OverriddenProperties = FOverridableManager::Get().GetOverriddenProperties(SubobjectOuter);
+	}
+	FEnableOverridableSerializationScope Scope(OverriddenProperties != nullptr, OverriddenProperties);
+
 	// Cannot create subobjects when importing struct defaults, or if SubobjectOuter (used as the Outer for any subobject declarations encountered) is NULL
 	bool bSubObjectsAllowed = !ObjectStruct->IsA(UScriptStruct::StaticClass()) && SubobjectOuter != NULL;
 
@@ -1401,7 +1462,7 @@ static const TCHAR* ImportPropertiesStep(
 	int32 LinesConsumed = 0;
 	while (CurrentSourceText < EndOfSourceText)
 	{
-		if (FParse::LineExtended(&CurrentSourceText, StrLine, LinesConsumed, true))
+		if (FParse::LineExtended(&CurrentSourceText, StrLine, LinesConsumed, FParse::ELineExtendedFlags::OldExactMode))
 		{
 			// remove extra whitespace and optional semicolon from the end of the line
 			{

@@ -107,6 +107,11 @@ namespace UE
 				double GetFrameRate() { return FrameRate; }
 
 				bool IsCreatorBlender() { return bCreatorIsBlender; }
+
+				const FString& GetSourceFilename() const { return SourceFilename; }
+
+				FbxAMatrix JointOrientationMatrix;
+
 				/**
 				 * Critical section to avoid getting multiple payload in same time.
 				 * The FBX evaluator use a cache mechanism for evaluating global transform that is not thread safe.
@@ -143,7 +148,9 @@ namespace UE
 				{
 					FString FbxFileVersion;
 					FString FbxFileCreator;
-					FString FbxFileCreatorApplication;
+					FString ApplicationName;
+					FString ApplicationVersion;
+					FString ApplicationVendor;
 					FString UnitSystem;
 					FString AxisDirection;
 					FString FrameRate;

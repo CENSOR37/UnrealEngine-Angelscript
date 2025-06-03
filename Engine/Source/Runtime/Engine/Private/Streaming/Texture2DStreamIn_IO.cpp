@@ -13,6 +13,7 @@ Texture2DStreamIn.cpp: Stream in helper for 2D textures using texture streaming 
 #include "Streaming/Texture2DStreamIn.h"
 #include "Streaming/Texture2DUpdate.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
 
 CSV_DECLARE_CATEGORY_EXTERN(TextureStreaming);
 
@@ -52,7 +53,7 @@ static void ValidateMipBulkDataSize(const UTexture2D& Texture, int32 MipSizeX, i
 void FTexture2DStreamIn_IO::SetIORequests(const FContext& Context)
 {
 	int32 InFlightBulkSize = 0;
-	const int32 BatchCount = CurrentFirstLODIdx - PendingFirstLODIdx;
+	const int32 BatchCount = FMath::Min(CurrentFirstLODIdx - PendingFirstLODIdx, static_cast<int32>(ResourceState.MaxNumLODs));
 	FBulkDataBatchRequest::FBatchBuilder Batch = FBulkDataBatchRequest::NewBatch(BatchCount);
 	for (int32 MipIndex = PendingFirstLODIdx; MipIndex < CurrentFirstLODIdx && !IsCancelled(); ++MipIndex)
 	{
@@ -91,6 +92,8 @@ void FTexture2DStreamIn_IO::SetIORequests(const FContext& Context)
 				}
 			}
 
+
+			TRACE_IOSTORE_METADATA_SCOPE_TAG(*StreamableAsset->GetName());
 			FIoBuffer Dst(FIoBuffer::Wrap, MipData[MipIndex].Data, BulkDataSize);
 			Batch.Read(MipMap.BulkData, 0, BulkDataSize, Priority | AIOP_FLAG_DONTCACHE | AIOP_FLAG_HW_TARGET_MEMORY, Dst);
 

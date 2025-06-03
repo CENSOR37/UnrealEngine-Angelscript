@@ -2,11 +2,16 @@
 
 #pragma once
 
+#include "Containers/ArrayView.h"
 #include "Engine/HitResult.h"
 #include "Misc/Optional.h"
+#include "UObject/ObjectKey.h"
+#include "UObject/SoftObjectPtr.h"
 
 #include "PCGWorldQueryHelpers.generated.h"
 
+class AActor;
+class FPCGMetadataDomain;
 class UPCGComponent;
 class UPCGMetadata;
 struct FHitResult;
@@ -39,6 +44,8 @@ namespace PCGWorldQueryConstants
 	const FName ElementIndexAttribute = TEXT("ImpactElementIndex");
 	const FName UVCoordAttribute = TEXT("ImpactUVCoords");
 	const FName FaceIndexAttribute = TEXT("ImpactFaceIndex");
+	const FName SectionIndexAttribute = TEXT("ImpactSectionIndex");
+	const FName RenderMaterialIndexAttribute = TEXT("ImpactRenderMaterialIndex");
 }
 
 namespace PCGWorldQueryHelpers
@@ -49,31 +56,38 @@ namespace PCGWorldQueryHelpers
 	bool FilterCommonQueryResults(
 		const FPCGWorldCommonQueryParams* QueryParams,
 		const UPrimitiveComponent* TriggeredComponent,
-		const TWeakObjectPtr<UPCGComponent> OriginatingComponent);
+		const TWeakObjectPtr<UPCGComponent> OriginatingComponent,
+		const TSet<TObjectKey<AActor>>& FilteredActorReferences);
 
 	/** Filters through an array of hit results, testing them against raycast query parameters. Optional extra filter predicate. */
 	TOptional<FHitResult> FilterRayHitResults(
 		const FPCGWorldRaycastQueryParams* QueryParams,
 		TWeakObjectPtr<UPCGComponent> OriginatingComponent,
-		const TArray<FHitResult>& HitResults);
+		const TArray<FHitResult>& HitResults,
+		const TSet<TObjectKey<AActor>>& FilteredActorReferences);
 
 	/** Filters through an array of overlap results, testing them against raycast query parameters. Optional extra filter predicate. */
 	TOptional<FOverlapResult> FilterOverlapResults(
 		const FPCGWorldVolumetricQueryParams* QueryParams,
 		TWeakObjectPtr<UPCGComponent> OriginatingComponent,
-		const TArray<FOverlapResult>& OverlapResults);
+		const TArray<FOverlapResult>& OverlapResults,
+		const TSet<TObjectKey<AActor>>& FilteredActorReferences);
 
 	/** Creates hit result attributes based off query params. Can be called before ApplyRayHitMetadata. */
 	bool CreateRayHitAttributes(const FPCGWorldRaycastQueryParams& QueryParams, UPCGMetadata* OutMetadata);
+	
+	/** Creates hit result attributes based off query params. Can be called before ApplyRayHitMetadata. */
+	bool CreateRayHitAttributes(const FPCGWorldRaycastQueryParams& QueryParams, FPCGMetadataDomain* OutMetadata);
 
 	/** Applies a 'miss' hit result to the metadata. To be called if the ray misses the target and the point should be kept. */
-	bool ApplyRayMissMetadata(const FPCGWorldRaycastQueryParams& QueryParams, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata);
+	bool ApplyRayMissMetadata(const FPCGWorldRaycastQueryParams& QueryParams, int64& OutMetadataEntry, UPCGMetadata* OutMetadata);
 
 	/** Applies common world ray hit results to attributes. */
 	bool ApplyRayHitMetadata(const FHitResult& HitResult,
 		const FPCGWorldRaycastQueryParams& QueryParams,
 		const FVector& RayDirection,
-		FPCGPoint& OutPoint,
+		const FTransform& InTransform, 
+		int64& OutMetadataEntry,
 		UPCGMetadata* OutMetadata,
 		TWeakObjectPtr<UWorld> World);
 }

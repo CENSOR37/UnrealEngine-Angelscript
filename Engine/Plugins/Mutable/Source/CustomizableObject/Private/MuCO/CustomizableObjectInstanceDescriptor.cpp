@@ -10,7 +10,6 @@
 #include "MuCO/DefaultImageProvider.h"
 #include "MuCO/MutableProjectorTypeUtils.h"
 #include "MuR/Model.h"
-#include "MuR/MutableMemory.h"
 #include "MuR/Parameters.h"
 #include "MuR/Ptr.h"
 
@@ -30,11 +29,11 @@ void CustomizableObjectNullErrorMessage()
 FString GetAvailableOptionsString(const UCustomizableObject& CustomizableObject, const int32 ParameterIndexInObject)
 {
 	FString OptionsString;
-	const int32 NumOptions = CustomizableObject.GetIntParameterNumOptions(ParameterIndexInObject);
+	const int32 NumOptions = CustomizableObject.GetPrivate()->GetEnumParameterNumValues(ParameterIndexInObject);
 
 	for (int32 k = 0; k < NumOptions; ++k)
 	{
-		OptionsString += CustomizableObject.GetIntParameterAvailableOption(ParameterIndexInObject, k);
+		OptionsString += CustomizableObject.GetPrivate()->GetIntParameterAvailableOption(ParameterIndexInObject, k);
 
 		if (k < NumOptions - 1)
 		{
@@ -75,7 +74,7 @@ void FCustomizableObjectInstanceDescriptor::SaveDescriptor(FArchive& Ar, bool bU
 	for (int32 ModelParameterIndex = 0; ModelParameterIndex < ModelParameterCount; ++ModelParameterIndex)
 	{
 		const FString & Name = CustomizableObject->GetParameterName(ModelParameterIndex);
-		EMutableParameterType Type = CustomizableObject->GetParameterType(ModelParameterIndex);
+		EMutableParameterType Type = CustomizableObject->GetParameterTypeByName(Name);
 
 		if (!bUseCompactDescriptor)
 		{
@@ -132,17 +131,17 @@ void FCustomizableObjectInstanceDescriptor::SaveDescriptor(FArchive& Ar, bool bU
 			if (IntParameterIndex >= 0)
 			{					
 				const FCustomizableObjectIntParameterValue & P = IntParameters[IntParameterIndex];
-					Value = CustomizableObject->FindIntParameterValue(ModelParameterIndex,P.ParameterValueName);
+				Value = CustomizableObject->GetPrivate()->FindIntParameterValue(ModelParameterIndex, P.ParameterValueName);
 
-				int32 ParameterIndexInObject = CustomizableObject->FindParameter(IntParameters[IntParameterIndex].ParameterName);
-				bIsParamMultidimensional = CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject);
+				int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(IntParameters[IntParameterIndex].ParameterName);
+				bIsParamMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
 
 				if (bIsParamMultidimensional)
 				{
 					for (int32 i = 0; i < P.ParameterRangeValueNames.Num(); ++i)
 					{
 						ValueNames.Add(P.ParameterRangeValueNames[i]);
-						Values.Add(CustomizableObject->FindIntParameterValue(ModelParameterIndex, P.ParameterRangeValueNames[i]));
+						Values.Add(CustomizableObject->GetPrivate()->FindIntParameterValue(ModelParameterIndex, P.ParameterRangeValueNames[i]));
 					}
 				}
 
@@ -211,7 +210,27 @@ void FCustomizableObjectInstanceDescriptor::SaveDescriptor(FArchive& Ar, bool bU
 			FName Value;
 			TArray<FName> RangeValues;
 
-			for (const FCustomizableObjectTextureParameterValue& P : TextureParameters)
+			for (const FCustomizableObjectAssetParameterValue& P : TextureParameters)
+			{
+				if (P.ParameterName == Name)
+				{
+					Value = P.ParameterValue;
+					RangeValues = P.ParameterRangeValues;
+					break;
+				}
+			}
+			Ar << Value;
+			Ar << RangeValues;
+
+			break;
+		}
+
+		case EMutableParameterType::Mesh:
+		{
+			FName Value;
+			TArray<FName> RangeValues;
+
+			for (const FCustomizableObjectAssetParameterValue& P : MeshParameters)
 			{
 				if (P.ParameterName == Name)
 				{
@@ -285,7 +304,7 @@ void FCustomizableObjectInstanceDescriptor::LoadDescriptor(FArchive& Ar)
 		{
 			ModelParameterIndex = ParameterIndex;
 			Name = CustomizableObject->GetParameterName(ModelParameterIndex);
-			Type = CustomizableObject->GetParameterType(ModelParameterIndex);
+			Type = CustomizableObject->GetPrivate()->GetParameterType(ModelParameterIndex);
 		}
 		else
 		{
@@ -337,8 +356,8 @@ void FCustomizableObjectInstanceDescriptor::LoadDescriptor(FArchive& Ar)
 			TArray<FString> ValueNames;
 
 			const int32 IntParameterIndex = FindTypedParameterIndex(Name, EMutableParameterType::Int);
-			const int32 ParameterIndexInObject = CustomizableObject->FindParameter(IntParameters[IntParameterIndex].ParameterName);
-			const bool bIsParamMultidimensional = CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject);
+			const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(IntParameters[IntParameterIndex].ParameterName);
+			const bool bIsParamMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
 
 			if (bUseCompactDescriptor)
 			{
@@ -365,13 +384,13 @@ void FCustomizableObjectInstanceDescriptor::LoadDescriptor(FArchive& Ar)
 				{
 					if (bUseCompactDescriptor)
 					{
-						P.ParameterValueName = CustomizableObject->FindIntParameterValueName(ModelParameterIndex, Value);
+						P.ParameterValueName = CustomizableObject->GetPrivate()->FindIntParameterValueName(ModelParameterIndex, Value);
 						//check((P.ParameterValueName.IsEmpty() && ValueName.Equals(FString("None"))) || P.ParameterValueName.Equals(ValueName));
 						P.ParameterRangeValueNames.SetNum(Values.Num());
 
 						for (int32 ParamIndex = 0; ParamIndex < Values.Num(); ++ParamIndex)
 						{
-							P.ParameterRangeValueNames[ParamIndex] = CustomizableObject->FindIntParameterValueName(ModelParameterIndex, Values[ParamIndex]);
+							P.ParameterRangeValueNames[ParamIndex] = CustomizableObject->GetPrivate()->FindIntParameterValueName(ModelParameterIndex, Values[ParamIndex]);
 						}
 					}
 					else
@@ -418,7 +437,7 @@ void FCustomizableObjectInstanceDescriptor::LoadDescriptor(FArchive& Ar)
 
 			break;
 		}
-			
+
 		case EMutableParameterType::Texture:
 		{
 			FName Value;
@@ -426,7 +445,27 @@ void FCustomizableObjectInstanceDescriptor::LoadDescriptor(FArchive& Ar)
 			Ar << Value;
 			Ar << RangeValues;
 
-			for (FCustomizableObjectTextureParameterValue& P : TextureParameters)
+			for (FCustomizableObjectAssetParameterValue& P : TextureParameters)
+			{
+				if (P.ParameterName == Name)
+				{
+					P.ParameterValue = Value;
+					P.ParameterRangeValues = RangeValues;
+					break;
+				}
+			}
+
+			break;
+		}
+
+		case EMutableParameterType::Mesh:
+		{
+			FName Value;
+			TArray<FName> RangeValues;
+			Ar << Value;
+			Ar << RangeValues;
+
+			for (FCustomizableObjectAssetParameterValue& P : MeshParameters)
 			{
 				if (P.ParameterName == Name)
 				{
@@ -507,7 +546,7 @@ void FCustomizableObjectInstanceDescriptor::SetBuildParameterRelevancy(const boo
 }
 
 
-mu::ParametersPtr FCustomizableObjectInstanceDescriptor::GetParameters() const
+TSharedPtr<mu::FParameters> FCustomizableObjectInstanceDescriptor::GetParameters() const
 {
 	if (!CustomizableObject)
 	{
@@ -525,18 +564,18 @@ mu::ParametersPtr FCustomizableObjectInstanceDescriptor::GetParameters() const
 		return nullptr;
 	}
 
-	mu::ParametersPtr MutableParameters = mu::Model::NewParameters( CustomizableObject->GetPrivate()->GetModel() );
+	TSharedPtr<mu::FParameters> MutableParameters = mu::FModel::NewParameters( CustomizableObject->GetPrivate()->GetModel() );
 
 	const int32 ParamCount = MutableParameters->GetCount();
 	for (int32 ParamIndex = 0; ParamIndex < ParamCount; ++ParamIndex)
 	{
 		const FString& Name = MutableParameters->GetName(ParamIndex);
 		const FGuid& Uid = MutableParameters->GetUid(ParamIndex);
-		const mu::PARAMETER_TYPE MutableType = MutableParameters->GetType(ParamIndex);
+		const mu::EParameterType MutableType = MutableParameters->GetType(ParamIndex);
 
 		switch (MutableType)
 		{
-		case mu::PARAMETER_TYPE::T_BOOL:
+		case mu::EParameterType::Bool:
 		{
 			for (const FCustomizableObjectBoolParameterValue& BoolParameter : BoolParameters)
 			{
@@ -550,26 +589,26 @@ mu::ParametersPtr FCustomizableObjectInstanceDescriptor::GetParameters() const
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_INT:
+		case mu::EParameterType::Int:
 		{
 			for (const FCustomizableObjectIntParameterValue& IntParameter : IntParameters)
 			{
 				if (IntParameter.ParameterName.Equals(Name, ESearchCase::CaseSensitive) || (Uid.IsValid() && IntParameter.Id == Uid))
 				{
-					if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+					if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 					{
 						for (int32 RangeIndex = 0; RangeIndex < IntParameter.ParameterRangeValueNames.Num(); ++RangeIndex)
 						{
 							RangeIdxPtr->SetPosition(0, RangeIndex);
 
 							const FString& RangeValueName = IntParameter.ParameterRangeValueNames[RangeIndex];
-							const int32 Value = CustomizableObject->FindIntParameterValue(ParamIndex, RangeValueName);
-							MutableParameters->SetIntValue(ParamIndex, Value, RangeIdxPtr);
+							const int32 Value = CustomizableObject->GetPrivate()->FindIntParameterValue(ParamIndex, RangeValueName);
+							MutableParameters->SetIntValue(ParamIndex, Value, RangeIdxPtr.Get());
 						}
 					}
 					else
 					{
-						const int32 Value = CustomizableObject->FindIntParameterValue(ParamIndex, IntParameter.ParameterValueName);
+						const int32 Value = CustomizableObject->GetPrivate()->FindIntParameterValue(ParamIndex, IntParameter.ParameterValueName);
 						MutableParameters->SetIntValue(ParamIndex, Value);
 					}
 
@@ -580,18 +619,18 @@ mu::ParametersPtr FCustomizableObjectInstanceDescriptor::GetParameters() const
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_FLOAT:
+		case mu::EParameterType::Float:
 		{
 			for (const FCustomizableObjectFloatParameterValue& FloatParameter : FloatParameters)
 			{
 				if (FloatParameter.ParameterName == Name || (Uid.IsValid() && FloatParameter.Id == Uid))
 				{
-					if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+					if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 					{
 						for (int32 RangeIndex = 0; RangeIndex < FloatParameter.ParameterRangeValues.Num(); ++RangeIndex)
 						{
 							RangeIdxPtr->SetPosition(0, RangeIndex);
-							MutableParameters->SetFloatValue(ParamIndex, FloatParameter.ParameterRangeValues[RangeIndex], RangeIdxPtr);
+							MutableParameters->SetFloatValue(ParamIndex, FloatParameter.ParameterRangeValues[RangeIndex], RangeIdxPtr.Get());
 						}
 					}
 					else
@@ -606,14 +645,13 @@ mu::ParametersPtr FCustomizableObjectInstanceDescriptor::GetParameters() const
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_COLOUR:
+		case mu::EParameterType::Color:
 		{
 			for (const FCustomizableObjectVectorParameterValue& VectorParameter : VectorParameters)
 			{
 				if (VectorParameter.ParameterName == Name || (Uid.IsValid() && VectorParameter.Id == Uid))
 				{
-					MutableParameters->SetColourValue(ParamIndex, VectorParameter.ParameterValue.R, VectorParameter.ParameterValue.G, 
-																  VectorParameter.ParameterValue.B, VectorParameter.ParameterValue.A);
+					MutableParameters->SetColourValue(ParamIndex, VectorParameter.ParameterValue);
 
 					break;
 				}
@@ -622,7 +660,7 @@ mu::ParametersPtr FCustomizableObjectInstanceDescriptor::GetParameters() const
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_MATRIX:
+		case mu::EParameterType::Matrix:
 			{
 				for (const FCustomizableObjectTransformParameterValue& TransformParameter : TransformParameters)
 				{
@@ -637,13 +675,13 @@ mu::ParametersPtr FCustomizableObjectInstanceDescriptor::GetParameters() const
 				break;
 			}
 			
-		case mu::PARAMETER_TYPE::T_PROJECTOR:
+		case mu::EParameterType::Projector:
 		{
 			for (const auto& ProjectorParameter : ProjectorParameters)
 			{
 				if (ProjectorParameter.ParameterName == Name || (Uid.IsValid() && ProjectorParameter.Id == Uid))
 				{
-					auto CopyProjector = [&MutableParameters, ParamIndex](const FCustomizableObjectProjector& Value, const mu::RangeIndexPtr RangeIdxPtr = nullptr)
+					auto CopyProjector = [&MutableParameters, ParamIndex](const FCustomizableObjectProjector& Value, const mu::FRangeIndex* RangeIdxPtr = nullptr)
 					{
 						switch (Value.ProjectionType)
 						{
@@ -682,12 +720,12 @@ mu::ParametersPtr FCustomizableObjectInstanceDescriptor::GetParameters() const
 
 					CopyProjector(ProjectorParameter.Value);
 
-					if (const mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+					if (const TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 					{
 						for (int32 RangeIndex = 0; RangeIndex < ProjectorParameter.RangeValues.Num(); ++RangeIndex)
 						{
 							RangeIdxPtr->SetPosition(0, RangeIndex);
-							CopyProjector(ProjectorParameter.RangeValues[RangeIndex], RangeIdxPtr);
+							CopyProjector(ProjectorParameter.RangeValues[RangeIndex], RangeIdxPtr.Get());
 						}
 					}
 				}
@@ -696,23 +734,49 @@ mu::ParametersPtr FCustomizableObjectInstanceDescriptor::GetParameters() const
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_IMAGE:
+		case mu::EParameterType::Image:
 		{
-			for (const FCustomizableObjectTextureParameterValue& TextureParameter : TextureParameters)
+			for (const FCustomizableObjectAssetParameterValue& TextureParameter : TextureParameters)
 			{
 				if (TextureParameter.ParameterName == Name || (Uid.IsValid() && TextureParameter.Id == Uid))
 				{
-					if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+					if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 					{
 						for (int32 RangeIndex = 0; RangeIndex < TextureParameter.ParameterRangeValues.Num(); ++RangeIndex)
 						{
 							RangeIdxPtr->SetPosition(0, RangeIndex);
-							MutableParameters->SetImageValue(ParamIndex, TextureParameter.ParameterRangeValues[RangeIndex], RangeIdxPtr);
+							MutableParameters->SetImageValue(ParamIndex, TextureParameter.ParameterRangeValues[RangeIndex], RangeIdxPtr.Get());
 						}
 					}
 					else
 					{
 						MutableParameters->SetImageValue(ParamIndex, TextureParameter.ParameterValue);
+					}
+
+					break;
+				}
+			}
+
+			break;
+		}
+
+		case mu::EParameterType::Mesh:
+		{
+			for (const FCustomizableObjectAssetParameterValue& MeshParameter : MeshParameters)
+			{
+				if (MeshParameter.ParameterName == Name || (Uid.IsValid() && MeshParameter.Id == Uid))
+				{
+					if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+					{
+						for (int32 RangeIndex = 0; RangeIndex < MeshParameter.ParameterRangeValues.Num(); ++RangeIndex)
+						{
+							RangeIdxPtr->SetPosition(0, RangeIndex);
+							MutableParameters->SetMeshValue(ParamIndex, MeshParameter.ParameterRangeValues[RangeIndex], RangeIdxPtr.Get());
+						}
+					}
+					else
+					{
+						MutableParameters->SetMeshValue(ParamIndex, MeshParameter.ParameterValue);
 					}
 
 					break;
@@ -762,13 +826,14 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 	}
 
 	SetState(FMath::Clamp(GetState(), 0, CustomizableObject->GetStateCount() - 1));
-	
-	RequestedLODLevels.Init(MAX_uint16, CustomizableObject->GetComponentCount());
+
+	FirstRequestedLOD.Empty();
 
 	TArray<FCustomizableObjectBoolParameterValue> OldBoolParameters = BoolParameters;
 	TArray<FCustomizableObjectIntParameterValue> OldIntParameters = IntParameters;
 	TArray<FCustomizableObjectFloatParameterValue> OldFloatParameters = FloatParameters;
-	TArray<FCustomizableObjectTextureParameterValue> OldTextureParameters = TextureParameters;
+	TArray<FCustomizableObjectAssetParameterValue> OldTextureParameters = TextureParameters;
+	TArray<FCustomizableObjectAssetParameterValue> OldMeshParameters = MeshParameters;
 	TArray<FCustomizableObjectVectorParameterValue> OldVectorParameters = VectorParameters;
 	TArray<FCustomizableObjectProjectorParameterValue> OldProjectorParameters = ProjectorParameters;
 	TArray<FCustomizableObjectTransformParameterValue> OldTransformParameters = TransformParameters;
@@ -777,6 +842,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 	IntParameters.Reset();
 	FloatParameters.Reset();
 	TextureParameters.Reset();
+	MeshParameters.Reset();
 	VectorParameters.Reset();
 	ProjectorParameters.Reset();
 	TransformParameters.Reset();
@@ -787,18 +853,18 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 		return;
 	}
 
-	mu::ParametersPtr MutableParameters = mu::Model::NewParameters(CustomizableObject->GetPrivate()->GetModel());
+	TSharedPtr<mu::FParameters> MutableParameters = mu::FModel::NewParameters(CustomizableObject->GetPrivate()->GetModel());
 
 	int32 ParamCount = MutableParameters->GetCount();
 	for (int32 ParamIndex = 0; ParamIndex < ParamCount; ++ParamIndex)
 	{
 		const FString& Name = MutableParameters->GetName(ParamIndex);
 		const FGuid& Uid = MutableParameters->GetUid(ParamIndex);
-		const mu::PARAMETER_TYPE MutableType = MutableParameters->GetType(ParamIndex);
+		const mu::EParameterType MutableType = MutableParameters->GetType(ParamIndex);
 
 		switch (MutableType)
 		{
-		case mu::PARAMETER_TYPE::T_BOOL:
+		case mu::EParameterType::Bool:
 		{
 			FCustomizableObjectBoolParameterValue Param;
 			Param.ParameterName = Name;
@@ -822,7 +888,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_INT:
+		case mu::EParameterType::Int:
 		{
 			FCustomizableObjectIntParameterValue Param;
 			Param.ParameterName = Name;
@@ -850,7 +916,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 					return false;
 				};
 				
-				if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex)) // Is multidimensional
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex)) // Is multidimensional
 				{
 					// Get num of ranges (layers) from the instance
 					int32 ValueCount = Result->ParameterRangeValueNames.Num();
@@ -865,8 +931,8 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 						}
 						else
 						{
-							const int32 Value = MutableParameters->GetIntValue(ParamIndex, RangeIdxPtr);
-							const FString AuxParameterValueName = CustomizableObject->FindIntParameterValueName(ParamIndex, Value);
+							const int32 Value = MutableParameters->GetIntValue(ParamIndex, RangeIdxPtr.Get());
+							const FString AuxParameterValueName = CustomizableObject->GetPrivate()->FindIntParameterValueName(ParamIndex, Value);
 							Param.ParameterRangeValueNames.Add(AuxParameterValueName);
 						}
 					}
@@ -880,7 +946,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 					else
 					{
 						const int32 ParamValue = MutableParameters->GetIntValue(ParamIndex);
-						Param.ParameterValueName = CustomizableObject->FindIntParameterValueName(ParamIndex, ParamValue);
+						Param.ParameterValueName = CustomizableObject->GetPrivate()->FindIntParameterValueName(ParamIndex, ParamValue);
 					}
 
 					// Multilayer ints with one option are not multidimensional parameters. However, we need to preserve the layer 
@@ -888,20 +954,20 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 					for (int32 RangeIndex = 0; RangeIndex < Result->ParameterRangeValueNames.Num(); ++RangeIndex)
 					{
 						const int32 Value = MutableParameters->GetIntValue(ParamIndex);
-						const FString AuxParameterValueName = CustomizableObject->FindIntParameterValueName(ParamIndex, Value);
+						const FString AuxParameterValueName = CustomizableObject->GetPrivate()->FindIntParameterValueName(ParamIndex, Value);
 						Param.ParameterRangeValueNames.Add(AuxParameterValueName);
 					}
 				}
 			} 
 			else // Not found in Instance Parameters. Use Mutable Parameters.
 			{
-				if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 				{
 					const int32 ValueCount = MutableParameters->GetValueCount(ParamIndex);
 
 					for (int32 ValueIndex = 0; ValueIndex < ValueCount; ++ValueIndex)
 					{	
-						const mu::RangeIndexPtr RangeValueIdxPtr = MutableParameters->GetValueIndex(ParamIndex, ValueIndex);
+						const TSharedPtr<mu::FRangeIndex> RangeValueIdxPtr = MutableParameters->GetValueIndex(ParamIndex, ValueIndex);
 						const int32 RangeIndex = RangeValueIdxPtr->GetPosition(0);
 
 						if (!Param.ParameterRangeValueNames.IsValidIndex(RangeIndex))
@@ -909,15 +975,15 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 							Param.ParameterRangeValueNames.AddDefaulted(RangeIndex + 1 - Param.ParameterRangeValueNames.Num());
 						}
 
-						const int32 Value = MutableParameters->GetIntValue(ParamIndex, RangeValueIdxPtr);
-						const FString AuxParameterValueName = CustomizableObject->FindIntParameterValueName(ParamIndex, Value);
+						const int32 Value = MutableParameters->GetIntValue(ParamIndex, RangeValueIdxPtr.Get());
+						const FString AuxParameterValueName = CustomizableObject->GetPrivate()->FindIntParameterValueName(ParamIndex, Value);
 						Param.ParameterRangeValueNames[RangeIndex] = AuxParameterValueName;
 					}
 				}
 				else
 				{
 					const int32 ParamValue = MutableParameters->GetIntValue(ParamIndex);
-					Param.ParameterValueName = CustomizableObject->FindIntParameterValueName(ParamIndex, ParamValue);
+					Param.ParameterValueName = CustomizableObject->GetPrivate()->FindIntParameterValueName(ParamIndex, ParamValue);
 				}
 			}
 
@@ -926,7 +992,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_FLOAT:
+		case mu::EParameterType::Float:
 		{
 			FCustomizableObjectFloatParameterValue Param;
 			Param.ParameterName = Name;
@@ -939,7 +1005,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			
 			if (FCustomizableObjectFloatParameterValue* Result = OldFloatParameters.FindByPredicate(FindByNameAndUid))
 			{	
-				if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 				{
 					Param.ParameterRangeValues = Result->ParameterRangeValues;
 				}
@@ -950,13 +1016,13 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			} 
 			else // Not found in Instance Parameters. Use Mutable Parameters.
 			{
-				if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 				{
 					const int32 ValueCount = MutableParameters->GetValueCount(ParamIndex);
 
 					for (int32 ValueIndex = 0; ValueIndex < ValueCount; ++ValueIndex)
 					{	
-						mu::RangeIndexPtr RangeValueIdxPtr = MutableParameters->GetValueIndex(ParamIndex, ValueIndex);
+						TSharedPtr<mu::FRangeIndex> RangeValueIdxPtr = MutableParameters->GetValueIndex(ParamIndex, ValueIndex);
 						int32 RangeIndex = RangeValueIdxPtr->GetPosition(0);
 
 						if (!Param.ParameterRangeValues.IsValidIndex(RangeIndex))
@@ -964,7 +1030,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 							Param.ParameterRangeValues.AddDefaulted(RangeIndex + 1 - Param.ParameterRangeValues.Num());
 						}
 
-						Param.ParameterRangeValues[RangeIndex] = MutableParameters->GetFloatValue(ParamIndex, RangeValueIdxPtr);
+						Param.ParameterRangeValues[RangeIndex] = MutableParameters->GetFloatValue(ParamIndex, RangeValueIdxPtr.Get());
 					}
 				}
 				else
@@ -977,7 +1043,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_COLOUR:
+		case mu::EParameterType::Color:
 		{
 			FCustomizableObjectVectorParameterValue Param;
 			Param.ParameterName = Name;
@@ -994,15 +1060,16 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			}
 			else // Not found in Instance Parameters. Use Mutable Parameters.
 			{
-				MutableParameters->GetColourValue(ParamIndex, &Param.ParameterValue.R, &Param.ParameterValue.G,
-															  &Param.ParameterValue.B, &Param.ParameterValue.A);
+				FVector4f V;
+				MutableParameters->GetColourValue(ParamIndex, V);
+				Param.ParameterValue = V;
 			}
 
 			VectorParameters.Add(Param);
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_MATRIX:
+		case mu::EParameterType::Matrix:
 			{
 				FCustomizableObjectTransformParameterValue Param;
 				Param.ParameterName = Name;
@@ -1028,7 +1095,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 				break;
 			}
 			
-		case mu::PARAMETER_TYPE::T_PROJECTOR:
+		case mu::EParameterType::Projector:
 		{
 			FCustomizableObjectProjectorParameterValue Param;
 			Param.ParameterName = Name;
@@ -1044,7 +1111,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			
 			if (FCustomizableObjectProjectorParameterValue* Result = OldProjectorParameters.FindByPredicate(FindByNameAndUid))
 			{	
-				if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 				{
 					Param.RangeValues = Result->RangeValues;
 					Param.Value.ProjectionType = DefaultProjectorValue.ProjectionType;
@@ -1062,9 +1129,9 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			} 
 			else // Not found in Instance Parameters. Use Mutable Parameters.
 			{
-				auto GetProjector = [&MutableParameters, ParamIndex](FCustomizableObjectProjector &Value, const mu::RangeIndexPtr RangeIndex = nullptr)
+				auto GetProjector = [&MutableParameters, ParamIndex](FCustomizableObjectProjector &Value, const TSharedPtr<mu::FRangeIndex> RangeIndex = nullptr)
 				{
-					mu::PROJECTOR_TYPE Type;
+					mu::EProjectorType Type;
 					MutableParameters->GetProjectorValue(ParamIndex,
 						&Type,
 						&Value.Position,
@@ -1072,7 +1139,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 						&Value.Up,
 						&Value.Scale,
 						&Value.Angle,
-						RangeIndex);
+						RangeIndex.Get());
 					
 					Value.ProjectionType = ProjectorUtils::GetEquivalentProjectorType(Type);
 					if (Value.ProjectionType == ECustomizableObjectProjectorType::Cylindrical)
@@ -1088,13 +1155,13 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 
 				GetProjector(Param.Value);
 
-				if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 				{
 					const int32 ValueCount = MutableParameters->GetValueCount(ParamIndex);
 
 					for (int32 ValueIndex = 0; ValueIndex < ValueCount; ++ValueIndex)
 					{	
-						mu::RangeIndexPtr RangeValueIdxPtr = MutableParameters->GetValueIndex(ParamIndex, ValueIndex);
+						TSharedPtr<mu::FRangeIndex> RangeValueIdxPtr = MutableParameters->GetValueIndex(ParamIndex, ValueIndex);
 						int32 RangeIndex = RangeValueIdxPtr->GetPosition(0);
 
 						if (!Param.RangeValues.IsValidIndex(RangeIndex))
@@ -1111,20 +1178,20 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			break;
 		}
 
-		case mu::PARAMETER_TYPE::T_IMAGE:
+		case mu::EParameterType::Image:
 		{
-			FCustomizableObjectTextureParameterValue Param;
+			FCustomizableObjectAssetParameterValue Param;
 			Param.ParameterName = Name;
 			Param.Id = Uid;
 
-			auto FindByNameAndUid = [&](const FCustomizableObjectTextureParameterValue& P)
+			auto FindByNameAndUid = [&](const FCustomizableObjectAssetParameterValue& P)
 			{
 				return P.ParameterName == Name || (Uid.IsValid() && P.Id == Uid);
 			};
 			
-			if (FCustomizableObjectTextureParameterValue* Result = OldTextureParameters.FindByPredicate(FindByNameAndUid))
+			if (FCustomizableObjectAssetParameterValue* Result = OldTextureParameters.FindByPredicate(FindByNameAndUid))
 			{	
-				if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 				{
 					Param.ParameterRangeValues = Result->ParameterRangeValues;
 				}
@@ -1135,13 +1202,13 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			} 
 			else // Not found in Instance Parameters. Use Mutable Parameters.
 			{
-				if (mu::RangeIndexPtr RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
 				{
 					const int32 ValueCount = MutableParameters->GetValueCount(ParamIndex);
 
 					for (int32 ValueIndex = 0; ValueIndex < ValueCount; ++ValueIndex)
 					{	
-						mu::RangeIndexPtr RangeValueIdxPtr = MutableParameters->GetValueIndex(ParamIndex, ValueIndex);
+						TSharedPtr<mu::FRangeIndex> RangeValueIdxPtr = MutableParameters->GetValueIndex(ParamIndex, ValueIndex);
 						int32 RangeIndex = RangeValueIdxPtr->GetPosition(0);
 
 						if (!Param.ParameterRangeValues.IsValidIndex(RangeIndex))
@@ -1155,7 +1222,7 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 							}
 						}
 
-						Param.ParameterRangeValues[RangeIndex] = MutableParameters->GetImageValue(ParamIndex, RangeValueIdxPtr);
+						Param.ParameterRangeValues[RangeIndex] = MutableParameters->GetImageValue(ParamIndex, RangeValueIdxPtr.Get());
 					}
 				}
 				else
@@ -1168,6 +1235,64 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 			break;
 		}
 
+
+		case mu::EParameterType::Mesh:
+		{
+			FCustomizableObjectAssetParameterValue Param;
+			Param.ParameterName = Name;
+			Param.Id = Uid;
+
+			auto FindByNameAndUid = [&](const FCustomizableObjectAssetParameterValue& P)
+				{
+					return P.ParameterName == Name || (Uid.IsValid() && P.Id == Uid);
+				};
+
+			if (FCustomizableObjectAssetParameterValue* Result = OldTextureParameters.FindByPredicate(FindByNameAndUid))
+			{
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+				{
+					Param.ParameterRangeValues = Result->ParameterRangeValues;
+				}
+				else
+				{
+					Param.ParameterValue = Result->ParameterValue;
+				}
+			}
+			else // Not found in Instance Parameters. Use Mutable Parameters.
+			{
+				if (TSharedPtr<mu::FRangeIndex> RangeIdxPtr = MutableParameters->NewRangeIndex(ParamIndex))
+				{
+					const int32 ValueCount = MutableParameters->GetValueCount(ParamIndex);
+
+					for (int32 ValueIndex = 0; ValueIndex < ValueCount; ++ValueIndex)
+					{
+						TSharedPtr<mu::FRangeIndex> RangeValueIdxPtr = MutableParameters->GetValueIndex(ParamIndex, ValueIndex);
+						int32 RangeIndex = RangeValueIdxPtr->GetPosition(0);
+
+						if (!Param.ParameterRangeValues.IsValidIndex(RangeIndex))
+						{
+							const int32 PreviousNum = Param.ParameterRangeValues.Num();
+							Param.ParameterRangeValues.AddUninitialized(RangeIndex + 1 - Param.ParameterRangeValues.Num());
+
+							for (int32 Index = PreviousNum; Index < Param.ParameterRangeValues.Num(); ++Index)
+							{
+								Param.ParameterRangeValues[Index] = FName();
+							}
+						}
+
+						Param.ParameterRangeValues[RangeIndex] = MutableParameters->GetMeshValue(ParamIndex, RangeValueIdxPtr.Get());
+					}
+				}
+				else
+				{
+					Param.ParameterValue = MutableParameters->GetMeshValue(ParamIndex);
+				}
+			}
+
+			MeshParameters.Add(Param);
+			break;
+		}
+
 		default:
 			check(false); // Missing case.
 			break;
@@ -1176,27 +1301,15 @@ void FCustomizableObjectInstanceDescriptor::ReloadParameters()
 }
 
 
-int32 FCustomizableObjectInstanceDescriptor::GetMinLod() const
+void FCustomizableObjectInstanceDescriptor::SetFirstRequestedLOD(const TMap<FName, uint8>& InFirstRequestedLOD)
 {
-	return MinLOD;
+	FirstRequestedLOD = InFirstRequestedLOD;
 }
 
 
-void FCustomizableObjectInstanceDescriptor::SetMinLod(int32 InMinLOD)
+const TMap<FName, uint8>& FCustomizableObjectInstanceDescriptor::GetFirstRequestedLOD() const
 {
-	MinLOD = InMinLOD;
-}
-
-
-void FCustomizableObjectInstanceDescriptor::SetRequestedLODLevels(const TArray<uint16>& InRequestedLODLevels)
-{
-	RequestedLODLevels = InRequestedLODLevels;
-}
-
-
-const TArray<uint16>& FCustomizableObjectInstanceDescriptor::GetRequestedLODLevels() const
-{
-	return RequestedLODLevels;
+	return FirstRequestedLOD;
 }
 
 
@@ -1218,9 +1331,15 @@ const TArray<FCustomizableObjectFloatParameterValue>& FCustomizableObjectInstanc
 }
 
 
-const TArray<FCustomizableObjectTextureParameterValue>& FCustomizableObjectInstanceDescriptor::GetTextureParameters() const
+const TArray<FCustomizableObjectAssetParameterValue>& FCustomizableObjectInstanceDescriptor::GetTextureParameters() const
 {
-	return TextureParameters;	
+	return TextureParameters;
+}
+
+
+const TArray<FCustomizableObjectAssetParameterValue>& FCustomizableObjectInstanceDescriptor::GetMeshParameters() const
+{
+	return MeshParameters;
 }
 
 
@@ -1278,15 +1397,6 @@ bool FCustomizableObjectInstanceDescriptor::HasAnyParameters() const
 
 void LogParameterNotFoundWarning(const FString& ParameterName, const int32 ObjectParameterIndex, const int32 InstanceParameterIndex, const UCustomizableObject* CustomizableObject, char const* CallingFunction)
 {
-#if !WITH_EDITOR
-	// Ensuring to help make sure we catch these critical data mismatches, but since we can handle these gracefully,
-	// don't ensure in Shipping builds.  We need to always log an error afterwards since the ensure will only fire
-	// once per session, and we don't want to always ensure since that might interfere with unrelated debugging.
-	ensureMsgf(false,
-		TEXT("Failed to find parameter (%s) on CO (%s). CO parameter index: (%d). COI parameter index: (%d)"),
-		*ParameterName, *GetNameSafe(CustomizableObject), ObjectParameterIndex, InstanceParameterIndex
-	);
-#endif
 	UE_LOG(LogMutable, Error,
 		TEXT("%hs: Failed to find parameter (%s) on CO (%s). CO parameter index: (%d). COI parameter index: (%d)s"),
 		CallingFunction, *ParameterName, *GetNameSafe(CustomizableObject), ObjectParameterIndex, InstanceParameterIndex
@@ -1302,20 +1412,20 @@ const FString& FCustomizableObjectInstanceDescriptor::GetIntParameterSelectedOpt
 		return FCustomizableObjectBoolParameterValue::DEFAULT_PARAMETER_VALUE_NAME;
 	}
 	
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ParamName, EMutableParameterType::Int);
 
 	if (ParameterIndexInObject >= 0 && IntParameters.IsValidIndex(ParameterIndexInInstance))
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
-			check(!CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is multidimensional, it must have a RangeIndex of 0 or more
 			return IntParameters[ParameterIndexInInstance].ParameterValueName;
 		}
 		else
 		{
-			check(CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is not multidimensional, it must have a RangeIndex of -1
-
 			if (IntParameters[ParameterIndexInInstance].ParameterRangeValueNames.IsValidIndex(RangeIndex))
 			{
 				return IntParameters[ParameterIndexInInstance].ParameterRangeValueNames[RangeIndex];
@@ -1339,7 +1449,7 @@ void FCustomizableObjectInstanceDescriptor::SetIntParameterSelectedOption(const 
 
 	RETURN_ON_UNCOMPILED_CO(CustomizableObject, TEXT("Error: Cannot set Int parameter "));
 
-	const int32 ParameterIndexInObject = IntParameters.IsValidIndex(ParameterIndexInInstance) ? CustomizableObject->FindParameter(IntParameters[ParameterIndexInInstance].ParameterName) : INDEX_NONE; //-V781
+	const int32 ParameterIndexInObject = IntParameters.IsValidIndex(ParameterIndexInInstance) ? CustomizableObject->GetPrivate()->FindParameter(IntParameters[ParameterIndexInInstance].ParameterName) : INDEX_NONE; //-V781
 
 	if (ParameterIndexInObject < 0 || ParameterIndexInInstance < 0)
 	{
@@ -1348,7 +1458,7 @@ void FCustomizableObjectInstanceDescriptor::SetIntParameterSelectedOption(const 
 		return;
 	}
 
-	const bool bValid = SelectedOption == TEXT("None") || CustomizableObject->FindIntParameterValue(ParameterIndexInObject, SelectedOption) >= 0;
+	const bool bValid = SelectedOption == TEXT("None") || CustomizableObject->GetPrivate()->FindIntParameterValue(ParameterIndexInObject, SelectedOption) >= 0;
 	if (!bValid)
 	{
 #if !UE_BUILD_SHIPPING
@@ -1356,7 +1466,7 @@ void FCustomizableObjectInstanceDescriptor::SetIntParameterSelectedOption(const 
 			TEXT("Tried to set the invalid value [%s] to parameter [%d, %s]! Value index=[%d]. Correct values=[%s]."),
 			*SelectedOption, ParameterIndexInObject,
 			*IntParameters[ParameterIndexInInstance].ParameterName,
-			CustomizableObject->FindIntParameterValue(ParameterIndexInObject, SelectedOption),
+			CustomizableObject->GetPrivate()->FindIntParameterValue(ParameterIndexInObject, SelectedOption),
 			*GetAvailableOptionsString(*CustomizableObject, ParameterIndexInObject)
 		);
 		UE_LOG(LogMutable, Error, TEXT("%s"), *Message);
@@ -1364,21 +1474,20 @@ void FCustomizableObjectInstanceDescriptor::SetIntParameterSelectedOption(const 
 		return;
 	}
 
-	if (RangeIndex == -1)
+	// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+	// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+	bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+	if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 	{
-		// If this param were multidimensional, it must have a RangeIndex of 0 or more
-		check(!CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject));
 		IntParameters[ParameterIndexInInstance].ParameterValueName = SelectedOption;
 	}
 	else
 	{
-		// If this param were not multidimensional, it must have a RangeIndex of -1
-		check(CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject));
-
+		// Contingency in case the RangeIndex can not be used as an index of the "ParameterRangeValueNames" array
 		if (!IntParameters[ParameterIndexInInstance].ParameterRangeValueNames.IsValidIndex(RangeIndex))
 		{
 			const int32 InsertionIndex = IntParameters[ParameterIndexInInstance].ParameterRangeValueNames.Num();
-			const int32 NumInsertedElements = RangeIndex + 1 - IntParameters[ParameterIndexInInstance].ParameterRangeValueNames.Num();
+			const int32 NumInsertedElements = RangeIndex + 1 - InsertionIndex;
 			IntParameters[ParameterIndexInInstance].ParameterRangeValueNames.InsertDefaulted(InsertionIndex, NumInsertedElements);
 		}
 
@@ -1418,20 +1527,20 @@ float FCustomizableObjectInstanceDescriptor::GetFloatParameterSelectedOption(con
 		return FCustomizableObjectFloatParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(FloatParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(FloatParamName);
 	const int32 FloatParamIndex = FindTypedParameterIndex(FloatParamName, EMutableParameterType::Float);
 
-	if (ParameterIndexInObject >= 0 && FloatParamIndex >= 0)
+	if (ParameterIndexInObject >= 0 && FloatParameters.IsValidIndex(FloatParamIndex))
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
-			check(!CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is multidimensional, it must have a RangeIndex of 0 or more
 			return FloatParameters[FloatParamIndex].ParameterValue;
 		}
 		else
 		{
-			check(CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is not multidimensional, it must have a RangeIndex of -1
-
 			if (FloatParameters[FloatParamIndex].ParameterRangeValues.IsValidIndex(RangeIndex))
 			{
 				return FloatParameters[FloatParamIndex].ParameterRangeValues[RangeIndex];
@@ -1455,7 +1564,7 @@ void FCustomizableObjectInstanceDescriptor::SetFloatParameterSelectedOption(cons
 
 	RETURN_ON_UNCOMPILED_CO(CustomizableObject, TEXT("Error: Cannot set Int parameter "));
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(FloatParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(FloatParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(FloatParamName, EMutableParameterType::Float);
 
 	if (ParameterIndexInObject < 0 || ParameterIndexInInstance < 0)
@@ -1465,15 +1574,15 @@ void FCustomizableObjectInstanceDescriptor::SetFloatParameterSelectedOption(cons
 		return;
 	}
 
-	if (RangeIndex == INDEX_NONE)
+	// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+	// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+	bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+	if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 	{
-		check(!CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is multidimensional, it must have a RangeIndex of 0 or more
 		FloatParameters[ParameterIndexInInstance].ParameterValue = FloatValue;
 	}
 	else
 	{
-		check(CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is not multidimensional, it must have a RangeIndex of -1
-
 		if (!FloatParameters[ParameterIndexInInstance].ParameterRangeValues.IsValidIndex(RangeIndex))
 		{
 			const int32 InsertionIndex = FloatParameters[ParameterIndexInInstance].ParameterRangeValues.Num();
@@ -1496,20 +1605,20 @@ FName FCustomizableObjectInstanceDescriptor::GetTextureParameterSelectedOption(c
 		return FName();
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(TextureParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(TextureParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(TextureParamName, EMutableParameterType::Texture);
 
 	if (ParameterIndexInObject >= 0 && ParameterIndexInInstance >= 0)
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
-			check(!CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is multidimensional, it must have a RangeIndex of 0 or more
 			return TextureParameters[ParameterIndexInInstance].ParameterValue;
 		}
 		else
 		{
-			check(CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is not multidimensional, it must have a RangeIndex of -1
-
 			if (TextureParameters[ParameterIndexInInstance].ParameterRangeValues.IsValidIndex(RangeIndex))
 			{
 				return TextureParameters[ParameterIndexInInstance].ParameterRangeValues[RangeIndex];
@@ -1533,7 +1642,7 @@ void FCustomizableObjectInstanceDescriptor::SetTextureParameterSelectedOption(co
 
 	RETURN_ON_UNCOMPILED_CO(CustomizableObject, TEXT("Error: Cannot set Int parameter "));
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(TextureParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(TextureParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(TextureParamName, EMutableParameterType::Texture);
 
 	if (ParameterIndexInObject < 0 || ParameterIndexInInstance < 0)
@@ -1543,15 +1652,15 @@ void FCustomizableObjectInstanceDescriptor::SetTextureParameterSelectedOption(co
 		return;
 	}
 
-	if (RangeIndex == INDEX_NONE)
+	// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+	// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+	bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+	if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 	{
-		check(!CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is multidimensional, it must have a RangeIndex of 0 or more
 		TextureParameters[ParameterIndexInInstance].ParameterValue = FName(TextureValue);
 	}
 	else
 	{
-		check(CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is not multidimensional, it must have a RangeIndex of -1
-
 		if (!TextureParameters[ParameterIndexInInstance].ParameterRangeValues.IsValidIndex(RangeIndex))
 		{
 			const int32 InsertionIndex = TextureParameters[ParameterIndexInInstance].ParameterRangeValues.Num();
@@ -1573,7 +1682,7 @@ FLinearColor FCustomizableObjectInstanceDescriptor::GetColorParameterSelectedOpt
 		return FCustomizableObjectVectorParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ColorParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ColorParamName);
 	const int32 ColorParamIndex = FindTypedParameterIndex(ColorParamName, EMutableParameterType::Color);
 
 	if (ColorParamIndex == INDEX_NONE)
@@ -1582,6 +1691,7 @@ FLinearColor FCustomizableObjectInstanceDescriptor::GetColorParameterSelectedOpt
 		return FCustomizableObjectVectorParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
+	// TODO: Multidimensional parameter support
 	return VectorParameters.IsValidIndex(ColorParamIndex) ? VectorParameters[ColorParamIndex].ParameterValue : FLinearColor();
 }
 
@@ -1596,6 +1706,7 @@ void FCustomizableObjectInstanceDescriptor::SetColorParameterSelectedOption(cons
 
 	RETURN_ON_UNCOMPILED_CO(CustomizableObject, TEXT("Error: Cannot set Int parameter "));
 
+	// TODO: Multidimensional parameter support
 	SetVectorParameterSelectedOption(ColorParamName, ColorValue);
 }
 
@@ -1607,7 +1718,7 @@ FTransform FCustomizableObjectInstanceDescriptor::GetTransformParameterSelectedO
 		return FCustomizableObjectTransformParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(TransformParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(TransformParamName);
 	const int32 TransformParamIndex = FindTypedParameterIndex(TransformParamName, EMutableParameterType::Transform);
 
 	if (TransformParamIndex == INDEX_NONE)
@@ -1616,6 +1727,7 @@ FTransform FCustomizableObjectInstanceDescriptor::GetTransformParameterSelectedO
 		return FCustomizableObjectTransformParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
+	// TODO: Multidimensional parameter support
 	return TransformParameters.IsValidIndex(TransformParamIndex) ? TransformParameters[TransformParamIndex].ParameterValue : FTransform::Identity;
 }
 
@@ -1629,7 +1741,7 @@ void FCustomizableObjectInstanceDescriptor::SetTransformParameterSelectedOption(
 
 	RETURN_ON_UNCOMPILED_CO(CustomizableObject, TEXT("Error: Cannot set Transform parameter "));
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(TransformParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(TransformParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(TransformParamName, EMutableParameterType::Transform);
 
 	if (ParameterIndexInObject < 0 || ParameterIndexInInstance < 0)
@@ -1639,6 +1751,7 @@ void FCustomizableObjectInstanceDescriptor::SetTransformParameterSelectedOption(
 		return;
 	}
 
+	// TODO: Multidimensional parameter support
 	TransformParameters[ParameterIndexInInstance].ParameterValue = TransformValue;
 }
 
@@ -1651,7 +1764,7 @@ bool FCustomizableObjectInstanceDescriptor::GetBoolParameterSelectedOption(const
 		return FCustomizableObjectBoolParameterValue::DEFAULT_PARAMETER_VALUE;
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(BoolParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(BoolParamName);
 	const int32 BoolParamIndex = FindTypedParameterIndex(BoolParamName, EMutableParameterType::Bool);
 
 	if (BoolParamIndex == INDEX_NONE)
@@ -1674,7 +1787,7 @@ void FCustomizableObjectInstanceDescriptor::SetBoolParameterSelectedOption(const
 
 	RETURN_ON_UNCOMPILED_CO(CustomizableObject, TEXT("Error: Cannot set Int parameter "));
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(BoolParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(BoolParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(BoolParamName, EMutableParameterType::Bool);
 
 	if (ParameterIndexInObject < 0 || ParameterIndexInInstance < 0)
@@ -1698,7 +1811,7 @@ void FCustomizableObjectInstanceDescriptor::SetVectorParameterSelectedOption(con
 
 	RETURN_ON_UNCOMPILED_CO(CustomizableObject, TEXT("Error: Cannot set Int parameter "));
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(VectorParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(VectorParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(VectorParamName, EMutableParameterType::Color);
 
 	if (ParameterIndexInObject < 0 || ParameterIndexInInstance < 0)
@@ -1725,7 +1838,7 @@ void FCustomizableObjectInstanceDescriptor::SetProjectorValue(const FString& Pro
 
 	RETURN_ON_UNCOMPILED_CO(CustomizableObject, TEXT("Error: Cannot set Projector parameter "))
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ProjectorParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ProjectorParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ProjectorParamName, EMutableParameterType::Projector);
 
 	if (ParameterIndexInObject < 0 || ParameterIndexInInstance < 0)
@@ -1747,15 +1860,15 @@ void FCustomizableObjectInstanceDescriptor::SetProjectorValue(const FString& Pro
 	ProjectorData.Angle = Angle;
 	ProjectorData.ProjectionType = ProjectorParameter.Value.ProjectionType;
 
-	if (RangeIndex == -1)
+	// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+	// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+	bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+	if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 	{
-		check(!CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is multidimensional, it must have a RangeIndex of 0 or more
 		ProjectorParameter.Value = ProjectorData;
 	}
 	else
 	{
-		check(CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is not multidimensional, it must have a RangeIndex of -1
-
 		if (!ProjectorParameter.RangeValues.IsValidIndex(RangeIndex))
 		{
 			const int32 InsertionIndex = ProjectorParameter.RangeValues.Num();
@@ -1850,7 +1963,7 @@ void FCustomizableObjectInstanceDescriptor::GetProjectorValueF(const FString& Pr
 		return;
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ProjectorParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ProjectorParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ProjectorParamName, EMutableParameterType::Projector);
 
 	if (ParameterIndexInObject >= 0 && ParameterIndexInInstance >= 0)
@@ -1858,15 +1971,15 @@ void FCustomizableObjectInstanceDescriptor::GetProjectorValueF(const FString& Pr
 		const FCustomizableObjectProjectorParameterValue& ProjectorParameter = ProjectorParameters[ParameterIndexInInstance];
 		const FCustomizableObjectProjector* ProjectorData;
 
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
-			check(!CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is multidimensional, it must have a RangeIndex of 0 or more
-
 			ProjectorData = &ProjectorParameter.Value;
 		}
 		else
 		{
-			check(CustomizableObject->IsParameterMultidimensional(ParameterIndexInObject)); // This param is not multidimensional, it must have a RangeIndex of -1
 			check(ProjectorParameter.RangeValues.IsValidIndex(RangeIndex));
 
 			ProjectorData = &ProjectorParameter.RangeValues[RangeIndex];
@@ -1897,12 +2010,15 @@ FVector FCustomizableObjectInstanceDescriptor::GetProjectorPosition(const FStrin
 		return FVector(-0.0, -0.0, -0.0);
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
 
 	if (ParameterIndexInObject >= 0 && ParameterIndexInInstance >= 0)
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
 			return static_cast<FVector>(ProjectorParameters[ParameterIndexInInstance].Value.Position);
 		}
@@ -1926,12 +2042,15 @@ FVector FCustomizableObjectInstanceDescriptor::GetProjectorDirection(const FStri
 		return FVector(-0.0, -0.0, -0.0);
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
 
 	if (ParameterIndexInObject >= 0 && ParameterIndexInInstance >= 0)
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
 			return static_cast<FVector>(ProjectorParameters[ParameterIndexInInstance].Value.Direction);
 		}
@@ -1955,12 +2074,15 @@ FVector FCustomizableObjectInstanceDescriptor::GetProjectorUp(const FString& Par
 		return FVector(-0.0, -0.0, -0.0);
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
 
 	if (ParameterIndexInObject >= 0 && ParameterIndexInInstance >= 0)
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
 			return static_cast<FVector>(ProjectorParameters[ParameterIndexInInstance].Value.Up);
 		}
@@ -1984,12 +2106,15 @@ FVector FCustomizableObjectInstanceDescriptor::GetProjectorScale(const FString& 
 		return FVector(-0.0, -0.0, -0.0);
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
 
 	if (ParameterIndexInObject >= 0 && ParameterIndexInInstance >= 0)
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
 			return static_cast<FVector>(ProjectorParameters[ParameterIndexInInstance].Value.Scale);
 		}
@@ -2013,12 +2138,15 @@ float FCustomizableObjectInstanceDescriptor::GetProjectorAngle(const FString& Pa
 		return 0.0;
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
 
 	if (ParameterIndexInObject >= 0 && ParameterIndexInInstance >= 0)
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
 			return ProjectorParameters[ParameterIndexInInstance].Value.Angle;
 		}
@@ -2042,12 +2170,15 @@ ECustomizableObjectProjectorType FCustomizableObjectInstanceDescriptor::GetProje
 		return ECustomizableObjectProjectorType::Planar;
 	}
 
-	const int32 ParameterIndexInObject = CustomizableObject->FindParameter(ParamName);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ParamName);
 	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
 
 	if (ParameterIndexInObject >= 0 && ParameterIndexInInstance >= 0)
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
 			return ProjectorParameters[ParameterIndexInInstance].Value.ProjectionType;
 		}
@@ -2065,21 +2196,25 @@ ECustomizableObjectProjectorType FCustomizableObjectInstanceDescriptor::GetProje
 
 FCustomizableObjectProjector FCustomizableObjectInstanceDescriptor::GetProjector(const FString& ParamName, const int32 RangeIndex) const
 {
-	const int32 Index = FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
+	const int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ParamName);
+	const int32 ParameterIndexInInstance = FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
 
-	if (Index != INDEX_NONE)
+	if (ParameterIndexInObject >= 0 && ParameterIndexInInstance >= 0)
 	{
-		if (RangeIndex == -1)
+		// Due to optimizations a parameter may lose its multidimensionality (if it becomes constant). 
+		// In that case it means there is only one possible option so it is ok to set it as if wasn't multidimensional.
+		bool bIsMultidimensional = CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParameterIndexInObject);
+		if (!bIsMultidimensional || RangeIndex == INDEX_NONE)
 		{
-			return ProjectorParameters[Index].Value;
+			return ProjectorParameters[ParameterIndexInInstance].Value;
 		}
-		else if (ProjectorParameters[Index].RangeValues.IsValidIndex(RangeIndex))
+		else if (ProjectorParameters[ParameterIndexInInstance].RangeValues.IsValidIndex(RangeIndex))
 		{
-			return ProjectorParameters[Index].RangeValues[RangeIndex];
+			return ProjectorParameters[ParameterIndexInInstance].RangeValues[RangeIndex];
 		}
 	}
 
-	LogParameterNotFoundWarning(ParamName, Index, Index, CustomizableObject, __FUNCTION__);
+	LogParameterNotFoundWarning(ParamName, ParameterIndexInObject, ParameterIndexInInstance, CustomizableObject, __FUNCTION__);
 
 	return FCustomizableObjectProjectorParameterValue::DEFAULT_PARAMETER_VALUE;
 }
@@ -2174,9 +2309,9 @@ int32 FCustomizableObjectInstanceDescriptor::AddValueToIntRange(const FString& P
 	if (IntParameterIndex != INDEX_NONE)
 	{
 		FCustomizableObjectIntParameterValue& IntParameter = IntParameters[IntParameterIndex];
-		const int32 ParamIndexInObject = CustomizableObject->FindParameter(IntParameter.ParameterName);
+		const int32 ParamIndexInObject = CustomizableObject->GetPrivate()->FindParameter(IntParameter.ParameterName);
 		// TODO: Define the default option in the editor instead of taking the first available, like it's currently defined for GetProjectorDefaultValue()
-		const FString DefaultValue = CustomizableObject->GetIntParameterAvailableOption(ParamIndexInObject, 0);
+		const FString DefaultValue = CustomizableObject->GetPrivate()->GetIntParameterAvailableOption(ParamIndexInObject, 0);
 		return IntParameter.ParameterRangeValueNames.Add(DefaultValue);
 	}
 	return -1;
@@ -2201,7 +2336,7 @@ int32 FCustomizableObjectInstanceDescriptor::AddValueToTextureRange(const FStrin
 	const int32 TextureParameterIndex = FindTypedParameterIndex(ParamName, EMutableParameterType::Texture);
 	if (TextureParameterIndex != INDEX_NONE)
 	{
-		FCustomizableObjectTextureParameterValue& TextureParameter = TextureParameters[TextureParameterIndex];
+		FCustomizableObjectAssetParameterValue& TextureParameter = TextureParameters[TextureParameterIndex];
 		return TextureParameter.ParameterRangeValues.Add(FName());		
 	}
 	
@@ -2268,7 +2403,7 @@ int32 FCustomizableObjectInstanceDescriptor::RemoveValueFromTextureRange(const F
 	const int32 TextureParameterIndex = FindTypedParameterIndex(ParamName, EMutableParameterType::Texture);
 	if (TextureParameterIndex != INDEX_NONE)
 	{
-		FCustomizableObjectTextureParameterValue& TextureParameter = TextureParameters[TextureParameterIndex];
+		FCustomizableObjectAssetParameterValue& TextureParameter = TextureParameters[TextureParameterIndex];
 		if (TextureParameter.ParameterRangeValues.Num() > 0)
 		{
 			TextureParameter.ParameterRangeValues.Pop();
@@ -2284,7 +2419,7 @@ int32 FCustomizableObjectInstanceDescriptor::RemoveValueFromTextureRange(const F
 	const int32 TextureParameterIndex = FindTypedParameterIndex(ParamName, EMutableParameterType::Texture);
 	if (TextureParameterIndex != INDEX_NONE)
 	{
-		FCustomizableObjectTextureParameterValue& TextureParameter = TextureParameters[TextureParameterIndex];
+		FCustomizableObjectAssetParameterValue& TextureParameter = TextureParameters[TextureParameterIndex];
 		if (TextureParameter.ParameterRangeValues.Num() > 0)
 		{
 			TextureParameter.ParameterRangeValues.RemoveAt(RangeIndex);
@@ -2328,7 +2463,7 @@ FString FCustomizableObjectInstanceDescriptor::GetCurrentState() const
 		return FString();
 	}
 
-	return CustomizableObject->GetStateName(GetState());
+	return CustomizableObject->GetPrivate()->GetStateName(GetState());
 }
 
 
@@ -2348,7 +2483,7 @@ void FCustomizableObjectInstanceDescriptor::SetCurrentState(const FString& State
 
 	RETURN_ON_UNCOMPILED_CO(CustomizableObject, TEXT("Error: Cannot set state"))
 
-	const int32 Result = CustomizableObject->FindState(StateName);
+	const int32 Result = CustomizableObject->GetPrivate()->FindState(StateName);
 #if WITH_EDITOR
 	if (Result != INDEX_NONE)
 #else
@@ -2399,16 +2534,15 @@ void FCustomizableObjectInstanceDescriptor::SetRandomValuesFromStream(const FRan
 	
 	for (FCustomizableObjectIntParameterValue& IntParameter : IntParameters)
 	{
-		const int32 ParamIndex = CustomizableObject->FindParameter(IntParameter.ParameterName);
-		const int32 NumValues = CustomizableObject->GetIntParameterNumOptions(ParamIndex);
+		const int32 NumValues = CustomizableObject->GetEnumParameterNumValues(IntParameter.ParameterName);
 
 		if (NumValues)
 		{
-			IntParameter.ParameterValueName = CustomizableObject->GetIntParameterAvailableOption(ParamIndex, NumValues * InStream.GetFraction());
+			IntParameter.ParameterValueName = CustomizableObject->GetEnumParameterValue(IntParameter.ParameterName, NumValues * InStream.GetFraction());
 
 			for (FString& RangeValue : IntParameter.ParameterRangeValueNames)
 			{
-				RangeValue = CustomizableObject->GetIntParameterAvailableOption(ParamIndex, NumValues * InStream.GetFraction());
+				RangeValue = CustomizableObject->GetEnumParameterValue(IntParameter.ParameterName, NumValues * InStream.GetFraction());
 			}
 		}		
 	}
@@ -2440,7 +2574,7 @@ void FCustomizableObjectInstanceDescriptor::SetRandomValuesFromStream(const FRan
 
 	if (const int32 NumPossibleValues = PossibleValues.Num())
 	{
-		for (FCustomizableObjectTextureParameterValue& TextureParameter : TextureParameters)
+		for (FCustomizableObjectAssetParameterValue& TextureParameter : TextureParameters)
 		{
 			TextureParameter.ParameterValue = PossibleValues[NumPossibleValues * InStream.GetFraction()];
 		
@@ -2469,7 +2603,7 @@ void FCustomizableObjectInstanceDescriptor::SetDefaultValue(int32 ParamIndex)
 	}
 
 	const FString ParamName = CustomizableObject->GetParameterName(ParamIndex);
-	const EMutableParameterType ParamType = CustomizableObject->GetParameterType(ParamIndex);
+	const EMutableParameterType ParamType = CustomizableObject->GetPrivate()->GetParameterType(ParamIndex);
 	
 	const int32 TypedIndex = FindTypedParameterIndex(ParamName, ParamType);
 
@@ -2484,7 +2618,7 @@ void FCustomizableObjectInstanceDescriptor::SetDefaultValue(int32 ParamIndex)
 
 	case EMutableParameterType::Int:
 	{
-		const FString DefaultValue = CustomizableObject->FindIntParameterValueName(ParamIndex, CustomizableObject->GetIntParameterDefaultValue(ParamName));
+		const FString DefaultValue = CustomizableObject->GetPrivate()->FindIntParameterValueName(ParamIndex, CustomizableObject->GetEnumParameterDefaultValue(ParamName));
 
 		FCustomizableObjectIntParameterValue& IntParameter = IntParameters[TypedIndex];
 		IntParameter.ParameterValueName = DefaultValue;
@@ -2532,7 +2666,7 @@ void FCustomizableObjectInstanceDescriptor::SetDefaultValue(int32 ParamIndex)
 		
 		if (ensure(TextureParameters.IsValidIndex(TypedIndex)))
 		{
-			FCustomizableObjectTextureParameterValue& TextureParameter = TextureParameters[TypedIndex];
+			FCustomizableObjectAssetParameterValue& TextureParameter = TextureParameters[TypedIndex];
 			TextureParameter.ParameterValue = DefaultValue;
 			TextureParameter.ParameterRangeValues.Empty();
 		}
@@ -2638,9 +2772,8 @@ void FCustomizableObjectInstanceDescriptor::CreateLayer(const FName& ProjectorPa
 		const FString ImageParamName = ParamName + IMAGE_PARAMETER_POSTFIX;
 		AddValueToTextureRange(ImageParamName);
 
-		const int32 ParamIndex = CustomizableObject->FindParameter(ImageParamName);
-		const int32 DefaultValueIndex = CustomizableObject->GetIntParameterDefaultValue(ImageParamName);
-		const FString DefaultValueName = CustomizableObject->GetIntParameterAvailableOption(ParamIndex, DefaultValueIndex);
+		const int32 DefaultValueIndex = CustomizableObject->GetEnumParameterDefaultValue(ImageParamName);
+		const FString DefaultValueName = CustomizableObject->GetEnumParameterValue(ImageParamName, DefaultValueIndex);
 		SetIntParameterSelectedOption(ImageParamName, DefaultValueName, RangeIndex);
 	}
 
@@ -2649,7 +2782,6 @@ void FCustomizableObjectInstanceDescriptor::CreateLayer(const FName& ProjectorPa
 		const FString OpacityParamName = ParamName + OPACITY_PARAMETER_POSTFIX;
 		AddValueToFloatRange(OpacityParamName);
 
-		const int32 ParamIndex = CustomizableObject->FindParameter(OpacityParamName);
 		const float DefaultValue = CustomizableObject->GetFloatParameterDefaultValue(OpacityParamName);
 		SetFloatParameterSelectedOption(OpacityParamName, DefaultValue, RangeIndex);
 	}
@@ -2677,7 +2809,7 @@ void FCustomizableObjectInstanceDescriptor::RemoveLayerAt(const FName& Projector
 	RemoveValueFromIntRange(ParamName + IMAGE_PARAMETER_POSTFIX, RangeIndex);
 
 	// Opacity Range.
-	RemoveValueFromFloatRange(ParamName + OPACITY_PARAMETER_POSTFIX);
+	RemoveValueFromFloatRange(ParamName + OPACITY_PARAMETER_POSTFIX, RangeIndex);
 }
 
 

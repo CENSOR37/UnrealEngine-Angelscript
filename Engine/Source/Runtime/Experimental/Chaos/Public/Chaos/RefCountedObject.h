@@ -2,7 +2,8 @@
 #pragma once
 
 #include <atomic>
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
+#include "Misc/AssertionMacros.h"
 
 namespace Chaos
 {
@@ -54,7 +55,7 @@ public:
 				// After an object gains its initial reference, an AddRef call can be balanced
 				// out with a matching Release.
 				Release();
-			} 
+			}
 		};
 		// TRefCountPtr doesn't use the return value.
 		return 0;

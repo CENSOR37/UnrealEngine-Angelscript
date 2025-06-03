@@ -372,7 +372,7 @@ public:
 	 * Get the supported playback rates.
 	 *
 	 * @param Unthinned Whether the rates are for unthinned playback.
-	 * @param Will contain the the ranges of supported rates.
+	 * @param OutRates Will contain the the ranges of supported rates.
 	 * @see SetRate, SupportsRate
 	 */
 	UFUNCTION(BlueprintCallable, Category="Media|MediaPlayer")
@@ -819,6 +819,25 @@ public:
 	MEDIAASSETS_API bool Seek(const FTimespan& Time);
 
 	/**
+	 * Seeks to the specified playback time as soon as possible.
+	 *
+	 * If the player is currently seeking, the new seek request will be queued
+	 * and executed as soon as the current one is completed. It will guarantee that
+	 * at least one sample of the previous seek makes it to the sample queue.
+	 * if new seek requests are performed in rapid succession (as in scrubbing),
+	 * the requests are aggregated and only the most recent request will be performed.
+	 * As a result, OnSeekCompleted event is only sent for the request that got performed.
+	 *
+	 * If the player is not currently seeking, Seek will be called immediately.
+	 *
+	 * @param Time The playback time to set.
+	 * @return true on success, false otherwise.
+	 * @see Seek
+	 */
+	UFUNCTION(BlueprintCallable, Category="Media|MediaPlayer")
+	MEDIAASSETS_API bool Scrub(const FTimespan& Time);
+
+	/**
 	 * Select the active track of the given type.
 	 *
 	 * The selected track will use its currently active format. Active formats will
@@ -1071,6 +1090,24 @@ public:
 	 */
 	UPROPERTY(BlueprintAssignable, Category="Media|MediaPlayer", meta = (HideInDetailPanel))
 	FOnMediaPlayerMediaEvent OnMetadataChanged;
+
+	/**
+	 * A delegate that is invoked when the player starts buffering data.
+	 * This event is not sent by all media players.
+	 *
+	 * @see OnBufferingCompleted
+	 */
+	UPROPERTY(BlueprintAssignable, Category="Media|MediaPlayer", meta = (HideInDetailPanel))
+	FOnMediaPlayerMediaEvent OnBufferingStart;
+
+	/**
+	 * A delegate that may be invoked when the player completes buffering data.
+	 * This event should not be relied upon since not all media players support this.
+	 *
+	 * @see OnBufferingStart
+	 */
+	UPROPERTY(BlueprintAssignable, Category="Media|MediaPlayer", meta = (HideInDetailPanel))
+	FOnMediaPlayerMediaEvent OnBufferingCompleted;
 public:
 
 	/**
@@ -1281,7 +1318,7 @@ public:
 public:
 	/**
 	 * These are possible common information for use with GetMediaInfo.
-	 * They also decsribe the type of data that will be needed to retrieve the information.
+	 * They also describe the type of data that will be needed to retrieve the information.
 	 */
 	 /** Number of mip map levels in the source. Int32.*/
 	static MEDIAASSETS_API FLazyName MediaInfoNameSourceNumMips;
@@ -1291,6 +1328,8 @@ public:
 	static MEDIAASSETS_API FLazyName MediaInfoNameStartTimecodeValue;
 	/** Start Timecode frame rate. String. */
 	static MEDIAASSETS_API FLazyName MediaInfoNameStartTimecodeFrameRate;
+	/** Keyframe interval. Int32. */
+	static MEDIAASSETS_API FLazyName MediaInfoNameKeyframeInterval;
 
 	/**
 	 * Duration of samples to cache ahead of the play head.

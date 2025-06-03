@@ -8,6 +8,7 @@
 #include "Engine/EngineTypes.h"
 #include "IAudioParameterTransmitter.h"
 #include "Math/RandomStream.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Quartz/AudioMixerQuantizedCommands.h"
 #include "Sound/QuartzQuantizationUtilities.h"
 #include "Sound/QuartzSubscription.h"
@@ -391,7 +392,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Concurrency)
 	TSet<TObjectPtr<USoundConcurrency>> ConcurrencySet;
 
-	/** While playing, this component will check for occlusion from its closest listener every this many seconds */
+	/** The interval at which to re-test occlusion (in seconds).  Values < 0.f will only check occlusion once when we start playback */
+	UPROPERTY(EditAnywhere, config, Category = Occlusion)
 	float OcclusionCheckInterval;
 
 	/** What time the audio component was told to play. Used to compute audio component state. */
@@ -548,7 +550,7 @@ public:
 
 	static ENGINE_API uint64 AudioComponentIDCounter;
 	static ENGINE_API TMap<uint64, UAudioComponent*> AudioIDToComponentMap;
-	static ENGINE_API FCriticalSection AudioIDToComponentMapLock;
+	static ENGINE_API FTransactionallySafeCriticalSection AudioIDToComponentMapLock;
 
 private:
 	// Data to hold pending quartz commands 
@@ -973,8 +975,6 @@ protected:
 
 	// Used for processing queue commands
 	//~ Begin FQuartzTickableObject
-	ENGINE_API virtual void ProcessCommand(const Audio::FQuartzQuantizedCommandDelegateData& Data) override;
-	virtual void ProcessCommand(const Audio::FQuartzMetronomeDelegateData& Data) override {};
 	ENGINE_API virtual void ProcessCommand(const Audio::FQuartzQueueCommandData& InQueueCommandData) override;
 	//~ End FQuartzTickableObject
 

@@ -2,6 +2,7 @@
 
 #include "Engine/SkeletalMeshSourceModel.h"
 
+#include "Async/ParallelFor.h"
 #include "Rendering/SkeletalMeshModel.h"
 
 #if WITH_EDITOR
@@ -21,16 +22,30 @@ USkeletalMeshDescriptionBulkData::USkeletalMeshDescriptionBulkData()
 #endif
 }
 
+
+void USkeletalMeshDescriptionBulkData::Initialize()
+{
+	// If the object was created on a non-game thread, clear the async flag immediately, on both self, and the owned subobject, 
+	// so that it can be garbage collected in the future. 
+	(void)AtomicallyClearInternalFlags(EInternalObjectFlags::Async);
+#if WITH_EDITOR	
+	(void)PreallocatedMeshDescription->AtomicallyClearInternalFlags(EInternalObjectFlags::Async);
+#endif
+}
+
+
 FSkeletalMeshSourceModel::FSkeletalMeshSourceModel() :
 	Bounds(ForceInitToZero)
 {
 	
 }
 
+
 FSkeletalMeshSourceModel::FSkeletalMeshSourceModel(FSkeletalMeshSourceModel&& InSource)
 {
 	*this = MoveTemp(InSource);
 }
+
 
 FSkeletalMeshSourceModel& FSkeletalMeshSourceModel::operator=(FSkeletalMeshSourceModel&& InSource)
 {
@@ -60,10 +75,7 @@ void FSkeletalMeshSourceModel::Initialize(USkeletalMesh* InOwner)
 		// so use a GCScopeGuard to prevent it happening at the same time.
 		FGCScopeGuard Guard;
 		MeshDescriptionBulkData = NewObject<USkeletalMeshDescriptionBulkData>(InOwner, NAME_None, RF_Transactional);
-
-		// If the object was created on a non-game thread, clear the async flag immediately, so that it can be
-		// garbage collected in the future. 
-		(void)MeshDescriptionBulkData->AtomicallyClearInternalFlags(EInternalObjectFlags::Async);
+		MeshDescriptionBulkData->Initialize();
 	}
 
 	// We should not have a mesh description at this point.
@@ -236,6 +248,21 @@ TConstArrayView<FName> FSkeletalMeshSourceModel::GetMorphTargetNames() const
 	return CachedMorphTargetNames;
 }
 
+TOptional<FGuid> FSkeletalMeshSourceModel::GetVertexColorGuid() const
+{
+	if (!CachedHasVertexColors.IsSet())
+	{
+		const_cast<FSkeletalMeshSourceModel*>(this)->UpdateCachedMeshStatisticsFromBulkIfNeeded();
+	}
+
+	if (CachedHasVertexColors.Get(false))
+	{
+		return CachedVertexColorGuid;
+	}
+	
+	return {};
+}
+
 USkeletalMesh* FSkeletalMeshSourceModel::GetOwner() const
 {
 	if (!ensure(MeshDescriptionBulkData))
@@ -374,6 +401,55 @@ void FSkeletalMeshSourceModel::UpdateCachedMeshStatistics(const FMeshDescription
 		constexpr bool bInUserDefinedOnly = true;
 		CachedSkinWeightProfileNames = Attributes.GetSkinWeightProfileNames(bInUserDefinedOnly);
 		CachedMorphTargetNames = Attributes.GetMorphTargetNames();
+
+		// Test whether there are non-zero vertex colors, and compute a pseudo-hash for them to ensure that
+		// each time the vertex colors change, we have a new GUID to ensure the vertex data gets updated. 
+		struct FContext
+		{
+			uint32 Parts[4] = {0};
+			bool bHasVertexColors = false;
+		};
+		TArray<FContext> VertexColorContexts;
+		
+		TVertexInstanceAttributesConstRef<FVector4f> ColorAttrib = Attributes.GetVertexInstanceColors();
+		const FVertexInstanceArray& VertexInstances = InMeshDescription->VertexInstances();
+		ParallelForWithTaskContext(VertexColorContexts, VertexInstances.GetArraySize(), [&ColorAttrib, VertexInstances](FContext &InOutContext, int32 InIndex)
+		{
+			const FVertexInstanceID VertexInstanceID(InIndex);
+			if (VertexInstances.IsValid(VertexInstanceID))
+			{
+				const FVector4f VertexColor = ColorAttrib.Get(VertexInstanceID);
+
+				if (!VertexColor.IsNearlyZero())
+				{
+					InOutContext.bHasVertexColors = true;
+				}
+
+				// Build a pseudo-hash for the vertex colors, in a thread-safe manner by just adding up the float bits. This will be consistent
+				// no matter how the vertex instances are partitioned across threads. 
+				InOutContext.Parts[0] += *reinterpret_cast<const uint32*>(&VertexColor.X) + static_cast<uint32>(InIndex);
+				InOutContext.Parts[1] += *reinterpret_cast<const uint32*>(&VertexColor.Y) + static_cast<uint32>(InIndex);
+				InOutContext.Parts[2] += *reinterpret_cast<const uint32*>(&VertexColor.Z) + static_cast<uint32>(InIndex);
+				InOutContext.Parts[3] += *reinterpret_cast<const uint32*>(&VertexColor.W) + static_cast<uint32>(InIndex);
+			}
+		});
+
+		uint32 Parts[4] = {0};
+		bool bHasVertexColors = false;
+		for (const FContext& Context: VertexColorContexts)
+		{
+			if (Context.bHasVertexColors)
+			{
+				bHasVertexColors = true;
+			}
+			Parts[0] += Context.Parts[0];
+			Parts[1] += Context.Parts[1];
+			Parts[2] += Context.Parts[2];
+			Parts[3] += Context.Parts[3];
+		}
+		
+		CachedHasVertexColors = bHasVertexColors;
+		CachedVertexColorGuid = FGuid(Parts[0], Parts[1], Parts[2], Parts[3]);
 	}
 	else
 	{
@@ -381,6 +457,8 @@ void FSkeletalMeshSourceModel::UpdateCachedMeshStatistics(const FMeshDescription
 		Bounds = FBoxSphereBounds{ForceInitToZero};
 		CachedSkinWeightProfileNames.Reset();
 		CachedMorphTargetNames.Reset();
+		CachedHasVertexColors.Reset();
+		CachedVertexColorGuid = {};
 	}
 }
 

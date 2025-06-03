@@ -25,6 +25,7 @@
 #include "Styling/AppStyle.h"
 #include "Templates/SharedPointer.h"
 #include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Sidebar/SMarkedFrameDetails.h"
 #include "Widgets/Sidebar/STrackDetails.h"
 
@@ -157,15 +158,19 @@ TSharedRef<SWidget> FSequencerSelectionDrawer::CreateContentWidget()
 		}
 	}
 
-	return SNew(SBorder)
-		.BorderImage(FAppStyle::GetBrush(TEXT("NoBorder")))
-		.Padding(0.f)
+	return SNew(SScrollBox)
+		+ SScrollBox::Slot()
 		[
-			SAssignNew(ContentBox, SVerticalBox)
-			+ SVerticalBox::Slot()
-			.FillHeight(1.f)
+			SNew(SBorder)
+			.BorderImage(FAppStyle::GetBrush(TEXT("NoBorder")))
+			.Padding(0.f)
 			[
-				CreateNoSelectionHintText()
+				SAssignNew(ContentBox, SVerticalBox)
+				+ SVerticalBox::Slot()
+				.FillHeight(1.f)
+				[
+					CreateNoSelectionHintText()
+				]
 			]
 		];
 }
@@ -294,25 +299,15 @@ void FSequencerSelectionDrawer::BuildKeySelectionDetails(const TSharedRef<FSeque
 void FSequencerSelectionDrawer::BuildTrackAreaDetails(const TSharedRef<FSequencerSelection>& InSelection, FMenuBuilder& MenuBuilder)
 {
 	TArray<TWeakObjectPtr<>> AllSectionObjects; 
-	TArray<TWeakObjectPtr<>> WeakTrackObjects;
-	TArray<TPair<TWeakObjectPtr<UMovieSceneTrack>, int32>> SelectedTrackRows;
 
 	for (const FViewModelPtr TrackAreaItem : InSelection->TrackArea)
 	{
 		if (const TViewModelPtr<FSectionModel> SectionModel = TrackAreaItem.ImplicitCast())
 		{
-			if (UMovieSceneSection* Section = SectionModel->GetSection())
+			UMovieSceneSection* const Section = SectionModel->GetSection();
+			if (IsValid(Section))
 			{
 				AllSectionObjects.Add(SectionModel->GetSection());
-
-				if (UMovieSceneTrack* Track = Section->GetTypedOuter<UMovieSceneTrack>())
-				{
-					WeakTrackObjects.Add(Track);
-					if (Track->SupportsMultipleRows())
-					{
-						SelectedTrackRows.Add(TPair<TWeakObjectPtr<UMovieSceneTrack>, int32>(Track, Section->GetRowIndex()));
-					}
-				}
 			}
 		}
 	}
@@ -320,21 +315,6 @@ void FSequencerSelectionDrawer::BuildTrackAreaDetails(const TSharedRef<FSequence
 	if (!AllSectionObjects.IsEmpty())
 	{
 		SequencerHelpers::BuildEditSectionMenu(WeakSequencer, AllSectionObjects, MenuBuilder, false);
-	}
-
-	if (!SelectedTrackRows.IsEmpty() && !Algo::AnyOf(SelectedTrackRows, [](const TPair<TWeakObjectPtr<UMovieSceneTrack>, int32> TrackRow) {
-		return TrackRow.Key.IsValid() && !TrackRow.Key->SupportsMultipleRows();
-		}))
-	{
-		MenuBuilder.BeginSection(TEXT("TrackRowMetadata"));
-		{
-			// Empty here, will be implemented by extension.
-		}
-		MenuBuilder.EndSection();
-	}
-	if (!WeakTrackObjects.IsEmpty())
-	{
-		SequencerHelpers::BuildEditTrackMenu(WeakSequencer, WeakTrackObjects, MenuBuilder, false);
 	}
 }
 
@@ -357,7 +337,6 @@ void FSequencerSelectionDrawer::BuildOutlinerDetails(const TSharedRef<FSequencer
 	TSet<TViewModelPtr<FObjectBindingModel>> ObjectBindings;
 	TSet<TViewModelPtr<FChannelGroupOutlinerModel>> ChannelGroups;
 	TArray<TPair<TWeakObjectPtr<UMovieSceneTrack>, int32>> SelectedTrackRows;
-
 
 	for (const FViewModelPtr OutlinerItem : InSelection->Outliner)
 	{
@@ -431,7 +410,7 @@ void FSequencerSelectionDrawer::BuildOutlinerDetails(const TSharedRef<FSequencer
 
 	if (!WeakTrackObjects.IsEmpty())
 	{
-		SequencerHelpers::BuildEditTrackMenu(Sequencer, WeakTrackObjects, MenuBuilder, false);
+		SequencerHelpers::BuildEditTrackMenu(WeakSequencer, WeakTrackObjects, MenuBuilder, false);
 	}
 
 	// Only show section details for a selected track/trackrow if a single infinite section on the row

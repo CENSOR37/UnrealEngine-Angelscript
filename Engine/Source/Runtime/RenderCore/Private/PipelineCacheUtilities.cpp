@@ -70,8 +70,9 @@ namespace Private
 			AddingPipelineCacheVersion = 5,
 			AddingDepthBounds = 6,
 			AddedWorkGraphFrequencies = 7,
+			AddRTPSOShaderBindingLayout = 8,
 
-			Current = AddedWorkGraphFrequencies
+			Current = AddRTPSOShaderBindingLayout
 		};
 
 		/** Magic to reject other files */
@@ -521,7 +522,9 @@ bool UE::PipelineCacheUtilities::SaveStablePipelineCacheFile(const FString& Outp
 		int64 TotalNumberOfStableShaderKeys = StableShaderKeyIndexTable.Num();
 		for (const FPermsPerPSO& Item : StableResults)
 		{
+#if DO_CHECK
 			check(UE::PipelineCacheUtilities::Private::SanityCheckActiveSlots(Item));
+#endif
 			UE::PipelineCacheUtilities::Private::SaveActiveSlots(MemWriter, Item);
 
 			FPipelineCacheFileFormatPSO NewPSO = *Item.PSO;
@@ -752,8 +755,9 @@ bool UE::PipelineCacheUtilities::LoadStablePipelineCacheFile(const FString& File
 		OriginalPSOs[PermutationGroupIdx].BindCount = ReadVarIntFromArchive(MemReader);
 
 		Item.PSO = &OriginalPSOs[PermutationGroupIdx];
-
+#if DO_CHECK
 		check(UE::PipelineCacheUtilities::Private::SanityCheckActiveSlots(Item));
+#endif
 
 		int64 NumPermutations = ReadVarIntFromArchive(MemReader);
 		Item.Permutations.Reserve(NumPermutations);
@@ -850,7 +854,7 @@ bool UE::PipelineCacheUtilities::SaveChunkInfo(const FString& ShaderLibraryName,
 	TArray<FString> BundledFiles;
 	for (FName ShaderFormat : ShaderFormats)
 	{
-		FString BundledFile = FString::Printf(TEXT("%s_%s_Chunk%d.stable.upipelinecache"), *ShaderLibraryName, *ShaderFormat.ToString(), InChunkId);
+		FString BundledFile = FString::Printf(TEXT("%s_Chunk%d_%s.stable.upipelinecache"), *ShaderLibraryName, InChunkId, *ShaderFormat.ToString());
 		OutChunkFilenames.Add(BundledFile);
 		BundledFiles.Add(BundledFile);
 	}

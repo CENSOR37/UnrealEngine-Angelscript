@@ -24,7 +24,32 @@ THIRD_PARTY_INCLUDES_START
 THIRD_PARTY_INCLUDES_END
 #include "Windows/HideWindowsPlatformTypes.h"
 
+#include "Async/Async.h"
+
 // ------------------------------------------------------------------------------------
+
+FElectraPlayerVideoDecoderOutputPC::~FElectraPlayerVideoDecoderOutputPC()
+{
+	// Release DX11 resources asynchronously. There is some internal synchronization going on that takes a while
+	// to finish that would block the game thread.
+	if (GIsRunning && (Texture.IsValid() || SharedTexture.IsValid() || D3D11Device.IsValid()))
+	{
+		struct FRefCountedObjs
+		{
+			TRefCountPtr<ID3D11Texture2D> Texture;
+			TRefCountPtr<ID3D11Texture2D> SharedTexture;
+			TRefCountPtr<ID3D11Device> D3D11Device;
+		};
+		FRefCountedObjs* rco = new FRefCountedObjs;
+		rco->Texture = MoveTemp(Texture);
+		rco->SharedTexture = MoveTemp(SharedTexture);
+		rco->D3D11Device = MoveTemp(D3D11Device);
+		Async(EAsyncExecution::TaskGraph, [rco]()
+		{
+			delete rco;
+		});
+	}
+}
 
 void FElectraPlayerVideoDecoderOutputPC::SetOwner(const TSharedPtr<IDecoderOutputOwner, ESPMode::ThreadSafe>& InOwningRenderer)
 {
@@ -172,6 +197,7 @@ void FElectraPlayerVideoDecoderOutputPC::InitializeWithResource(const TRefCountP
 	ResourceDesc = InResource->GetDesc();
 
 	const bool bIsTexture = (ResourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D);
+	const FIntPoint TextureDim = bIsTexture ? FIntPoint{ static_cast<int>(MaxWidth), static_cast<int>(MaxHeight) } : SampleDim;
 
 	const FIntPoint Dim = GetDim();
 	const EPixelFormat PixFmt = GetFormat();
@@ -216,7 +242,7 @@ void FElectraPlayerVideoDecoderOutputPC::InitializeWithResource(const TRefCountP
 	* - We need to copy this from the output buffers ASAP to not throttle buffer availability (and hence performance) for the decoder
 	* - As RHI limits resource creation to the renderthread, which would delay creation, we need to use a platform API level texture we can create right here and now
 	*/
-	if (!TextureDX12.IsValid() || SampleDim != TextureDX12Dim)
+	if (!TextureDX12.IsValid() || TextureDim != TextureDX12Dim)
 	{
 		// We get here only after the instance came back from the pool! Hence we can be sure any old texture is no longer actively used.
 		TextureDX12 = nullptr;
@@ -233,7 +259,7 @@ void FElectraPlayerVideoDecoderOutputPC::InitializeWithResource(const TRefCountP
 		}
 
 		FElectraMediaDecoderOutputBufferPool_DX12::FOutputData OutputData;
-		if (!D3D12ResourcePool->AllocateOutputDataAsTexture(OutputData, SampleDim.X, SampleDim.Y, DXGIFmt))
+		if (!D3D12ResourcePool->AllocateOutputDataAsTexture(OutputData, TextureDim.X, TextureDim.Y, DXGIFmt))
 		{
 			UE_LOG(LogElectraPlayer, Error, TEXT("Could not allocate texture resource from heap!"));
 			return;
@@ -246,7 +272,7 @@ void FElectraPlayerVideoDecoderOutputPC::InitializeWithResource(const TRefCountP
 		D3DFence = OutputData.Fence;
 		FenceValue = OutputData.FenceValue;
 
-		TextureDX12Dim = SampleDim;
+		TextureDX12Dim = TextureDim;
 	}
 	else
 	{

@@ -91,7 +91,7 @@ namespace mu
 		if (!linkedAddress)
 		{
 			OP::MeshApplyShapeArgs Args;
-			FMemory::Memzero(&Args, sizeof(Args));
+			FMemory::Memzero(Args);
 
 			constexpr EMeshBindShapeFlags NoFlags = EMeshBindShapeFlags::None;
 			EMeshBindShapeFlags BindFlags = NoFlags;
@@ -106,10 +106,10 @@ namespace mu
 			Args.mesh = Mesh ? Mesh->linkedAddress : 0;
 			Args.shape = Shape ? Shape->linkedAddress : 0;
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-			program.m_opAddress.Add((uint32_t)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, OP_TYPE::ME_APPLYSHAPE);
-			AppendCode(program.m_byteCode, Args);
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
+			program.OpAddress.Add((uint32_t)program.ByteCode.Num());
+			AppendCode(program.ByteCode, EOpType::ME_APPLYSHAPE);
+			AppendCode(program.ByteCode, Args);
 		}
 
 	}

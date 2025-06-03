@@ -27,17 +27,24 @@ FActorPrimitiveColorHandler& FActorPrimitiveColorHandler::Get()
 	return TLazySingleton<FActorPrimitiveColorHandler>::Get();
 }
 
-void FActorPrimitiveColorHandler::RegisterPrimitiveColorHandler(FName InHandlerName, FText InHandlerText, const FGetColorFunc& InHandlerFunc, const FActivateFunc& InActivateFunc, FText InHandlerToolTipText)
-{
-	RegisterPrimitiveColorHandler(InHandlerName, InHandlerText, true, InHandlerFunc, InActivateFunc, InHandlerToolTipText);
-}
-
-void FActorPrimitiveColorHandler::RegisterPrimitiveColorHandler(FName InHandlerName, FText InHandlerText, bool bInAvailalbleInEditor, const FGetColorFunc& InHandlerFunc, const FActivateFunc& InActivateFunc, FText InHandlerToolTipText)
+void FActorPrimitiveColorHandler::RegisterPrimitiveColorHandler(FActorPrimitiveColorHandler::FPrimitiveColorHandler& PrimitiveColorHandler)
 {
 #if ENABLE_ACTOR_PRIMITIVE_COLOR_HANDLER
-	check(!Handlers.Contains(InHandlerName));
-	Handlers.Add(InHandlerName, { InHandlerName, InHandlerText, bInAvailalbleInEditor, InHandlerFunc, InActivateFunc, InHandlerToolTipText });
+	check(!Handlers.Contains(PrimitiveColorHandler.HandlerName));
+	Handlers.Add(PrimitiveColorHandler.HandlerName, PrimitiveColorHandler);
 #endif
+}
+
+void FActorPrimitiveColorHandler::RegisterPrimitiveColorHandler(FName InHandlerName, const FText& InHandlerText, const FGetColorFunc& InHandlerFunc, const FActivateFunc& InActivateFunc, const FText& InHandlerToolTipText)
+{
+	FPrimitiveColorHandler Handler{ InHandlerName, InHandlerText, InHandlerToolTipText, true, InHandlerFunc, InActivateFunc };
+	RegisterPrimitiveColorHandler(Handler);
+}
+
+void FActorPrimitiveColorHandler::RegisterPrimitiveColorHandler(FName InHandlerName, const FText& InHandlerText, bool bInAvailalbleInEditor, const FGetColorFunc& InHandlerFunc, const FActivateFunc& InActivateFunc, const FText& InHandlerToolTipText)
+{
+	FPrimitiveColorHandler Handler{ InHandlerName, InHandlerText, InHandlerToolTipText, bInAvailalbleInEditor, InHandlerFunc, InActivateFunc };
+	RegisterPrimitiveColorHandler(Handler);
 }
 
 void FActorPrimitiveColorHandler::UnregisterPrimitiveColorHandler(FName InHandlerName)
@@ -49,6 +56,11 @@ void FActorPrimitiveColorHandler::UnregisterPrimitiveColorHandler(FName InHandle
 	
 	if (InHandlerName == ActivePrimitiveColorHandlerName)
 	{
+		if (ActivePrimitiveColorHandler && ActivePrimitiveColorHandler->DeactivateFunc.IsSet())
+		{
+			ActivePrimitiveColorHandler->DeactivateFunc();
+		}
+
 		InitActivePrimitiveColorHandler();
 	}
 
@@ -58,11 +70,22 @@ void FActorPrimitiveColorHandler::UnregisterPrimitiveColorHandler(FName InHandle
 bool FActorPrimitiveColorHandler::SetActivePrimitiveColorHandler(FName InHandlerName, UWorld* InWorld)
 {
 #if ENABLE_ACTOR_PRIMITIVE_COLOR_HANDLER
-	if (FPrimitiveColorHandler* NewActivePrimitiveColorHandler = Handlers.Find(InHandlerName); NewActivePrimitiveColorHandler && (NewActivePrimitiveColorHandler != ActivePrimitiveColorHandler))
+	FPrimitiveColorHandler* NewActivePrimitiveColorHandler = Handlers.Find(InHandlerName);
+	if (NewActivePrimitiveColorHandler != ActivePrimitiveColorHandler)
 	{
-		ActivePrimitiveColorHandlerName = InHandlerName;
+		if (ActivePrimitiveColorHandler && ActivePrimitiveColorHandler->DeactivateFunc.IsSet())
+		{
+			ActivePrimitiveColorHandler->DeactivateFunc();
+		}
+
 		ActivePrimitiveColorHandler = NewActivePrimitiveColorHandler;
-		NewActivePrimitiveColorHandler->ActivateFunc();
+		ActivePrimitiveColorHandlerName = ActivePrimitiveColorHandler ? InHandlerName : NAME_None;
+
+		if (ActivePrimitiveColorHandler && ActivePrimitiveColorHandler->ActivateFunc.IsSet())
+		{
+			ActivePrimitiveColorHandler->ActivateFunc();
+		}
+
 		RefreshPrimitiveColorHandler(InHandlerName, InWorld);
 		return true;
 	}

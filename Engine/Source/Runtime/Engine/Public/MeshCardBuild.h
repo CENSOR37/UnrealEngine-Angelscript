@@ -12,6 +12,7 @@
 
 class FAsyncCompilationNotification;
 class UStaticMesh;
+struct FAppendToClassSchemaContext;
 struct FSignedDistanceFieldBuildSectionData;
 
 class FLumenCardBuildData
@@ -166,7 +167,26 @@ public:
 
 #if WITH_EDITORONLY_DATA
 
-	void CacheDerivedData(const FString& InDDCKey, const ITargetPlatform* TargetPlatform, UStaticMesh* Mesh, UStaticMesh* GenerateSource, int32 MaxLumenMeshCards, bool bGenerateDistanceFieldAsIfTwoSided, FSourceMeshDataForDerivedDataTask* OptionalSourceMeshData);
+	void CacheDerivedData(
+		const FString& InDDCKey,
+		UStaticMesh* Mesh,
+		UStaticMesh* GenerateSource,
+		int32 MaxLumenMeshCards,
+		bool bGenerateDistanceFieldAsIfTwoSided,
+		FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData = FSourceMeshDataForDerivedDataTask());
+
+	UE_DEPRECATED(5.6, "Provide OptionalSourceMeshData by value (ideally using MoveTemp(...) to avoid copying the data)")
+	void CacheDerivedData(
+		const FString& InDDCKey,
+		const ITargetPlatform* TargetPlatform,
+		UStaticMesh* Mesh,
+		UStaticMesh* GenerateSource,
+		int32 MaxLumenMeshCards,
+		bool bGenerateDistanceFieldAsIfTwoSided,
+		FSourceMeshDataForDerivedDataTask* OptionalSourceMeshData)
+	{
+		CacheDerivedData(InDDCKey, Mesh, GenerateSource, MaxLumenMeshCards, bGenerateDistanceFieldAsIfTwoSided, OptionalSourceMeshData ? *OptionalSourceMeshData : FSourceMeshDataForDerivedDataTask());
+	}
 
 #endif
 
@@ -262,6 +282,7 @@ public:
 
 private:
 	friend FAsyncCardRepresentationTaskWorker;
+	friend class FDistanceFieldAsyncQueue;
 
 	ENGINE_API FName GetAssetTypeName() const override;
 	ENGINE_API FTextFormat GetAssetNameFormat() const override;
@@ -282,6 +303,9 @@ private:
 	/** Task will be sent to a background worker. */
 	void StartBackgroundTask(FAsyncCardRepresentationTask* Task);
 
+	/** Task is being run immediately from an existing background worker (typically FAsyncDistanceFieldTask). */
+	void RunImmediateTask(FAsyncCardRepresentationTask* Task);
+
 	/** Cancel or finish any work for any task matching the predicate. */
 	void CancelAndDeleteTaskByPredicate(TFunctionRef<bool(FAsyncCardRepresentationTask*)> ShouldCancelPredicate);
 
@@ -290,6 +314,9 @@ private:
 
 	/** Handle generic finish compilation */
 	void FinishCompilationForObjects(TArrayView<UObject* const> InObjects) override;
+
+	/** Mark compilation of the provided objects as canceled. */
+	void MarkCompilationAsCanceled(TArrayView<UObject* const> InObjects) override;
 
 	/** Return whether the task has become invalid and should be canceled (i.e. reference unreachable objects) */
 	bool IsTaskInvalid(FAsyncCardRepresentationTask* Task) const;
@@ -318,9 +345,33 @@ private:
 /** Global build queue. */
 extern ENGINE_API FCardRepresentationAsyncQueue* GCardRepresentationAsyncQueue;
 
+#if WITH_EDITORONLY_DATA
+/**
+ * IncrementalCook: Any UClass that uses data created by BeginCacheMeshCardRepresentation must add the version
+ * numbers for that calculation to their ClassSchema, to invalidate their cooked data when those constants change.
+ * This function handles that appending.
+ */
+extern ENGINE_API void AppendMeshCardConstantsToClassSchema(FAppendToClassSchemaContext& Context);
+
 extern ENGINE_API FString BuildCardRepresentationDerivedDataKey(const FString& InMeshKey);
 
-extern ENGINE_API void BeginCacheMeshCardRepresentation(const ITargetPlatform* TargetPlatform, UStaticMesh* StaticMeshAsset, class FStaticMeshRenderData& RenderData, const FString& DistanceFieldKey, FSourceMeshDataForDerivedDataTask* OptionalSourceMeshData);
+extern ENGINE_API void BeginCacheMeshCardRepresentation(
+	UStaticMesh* StaticMeshAsset,
+	class FStaticMeshRenderData& RenderData,
+	const FString& DistanceFieldKey,
+	FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData = FSourceMeshDataForDerivedDataTask());
+
+UE_DEPRECATED(5.6, "Provide OptionalSourceMeshData by value (ideally using MoveTemp(...) to avoid copying the data)")
+inline void BeginCacheMeshCardRepresentation(
+	const ITargetPlatform* TargetPlatform,
+	UStaticMesh* StaticMeshAsset,
+	class FStaticMeshRenderData& RenderData,
+	const FString& DistanceFieldKey,
+	FSourceMeshDataForDerivedDataTask* OptionalSourceMeshData)
+{
+	BeginCacheMeshCardRepresentation(StaticMeshAsset, RenderData, DistanceFieldKey, OptionalSourceMeshData ? *OptionalSourceMeshData : FSourceMeshDataForDerivedDataTask());
+}
+#endif
 
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4
 #include "AssetCompilingManager.h"

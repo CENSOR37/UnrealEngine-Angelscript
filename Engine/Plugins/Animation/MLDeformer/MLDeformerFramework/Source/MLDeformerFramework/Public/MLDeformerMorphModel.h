@@ -7,6 +7,8 @@
 #include "MLDeformerMorphModelQualityLevel.h"
 #include "MLDeformerMorphModel.generated.h"
 
+#define UE_API MLDEFORMERFRAMEWORK_API
+
 struct FExternalMorphSet;
 struct FExternalMorphSetWeights;
 class USkinnedMeshComponent;
@@ -16,40 +18,40 @@ class USkinnedMeshComponent;
  * This is the base class for models that generate and drive morph targets.
  * Use this in combination with UMLDeformerMorphModelInstance or inherited classes.
  */
-UCLASS()
-class MLDEFORMERFRAMEWORK_API UMLDeformerMorphModel
+UCLASS(MinimalAPI)
+class UMLDeformerMorphModel
 	: public UMLDeformerGeomCacheModel
 {
 	GENERATED_BODY()
 
 public:
-	UMLDeformerMorphModel(const FObjectInitializer& ObjectInitializer);
+	UE_API UMLDeformerMorphModel(const FObjectInitializer& ObjectInitializer);
 
 	// UMLDeformerModel overrides.
 	virtual bool IsNeuralNetworkOnGPU() const override				{ return false; }	// CPU based neural network.
-	virtual bool DoesSupportQualityLevels() const override			{ return true; }	// We can disable morph targets based on the Deformer LOD float value.
 	virtual bool DoesSupportLOD() const override					{ return true; }	// We support deformations in different LOD levels.
-	virtual void Serialize(FArchive& Archive) override;
-	virtual UMLDeformerModelInstance* CreateModelInstance(UMLDeformerComponent* Component) override;
+	UE_API virtual void Serialize(FArchive& Archive) override;
+	UE_API virtual UMLDeformerInputInfo* CreateInputInfo() override;
+	UE_API virtual UMLDeformerModelInstance* CreateModelInstance(UMLDeformerComponent* Component) override;
 #if WITH_EDITOR
-	virtual void UpdateMemoryUsage() override;
-	virtual void FinalizeMorphTargets();
-	bool HasRawMorph() const;
+	UE_API virtual void UpdateMemoryUsage() override;
+	UE_API virtual void FinalizeMorphTargets();
+	UE_API bool HasRawMorph() const;
 #endif
 	// ~END UMLDeformerModel overrides.
 
 	// UObject overrides.
-	virtual void BeginDestroy() override;
-	virtual bool IsReadyForFinishDestroy() override;
-	virtual void PostLoad() override;
-	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+	UE_API virtual void BeginDestroy() override;
+	UE_API virtual bool IsReadyForFinishDestroy() override;
+	UE_API virtual void PostLoad() override;
+	UE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
-	virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
+	UE_API virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
 	// ~END UObject overrides.
 
 	UE_DEPRECATED(5.4, "Please use the GetNumMorphTargets(LOD) instead.")
 	int32 GetNumMorphTargets() const								{ return GetNumMorphTargets(0); }
-	int32 GetNumMorphTargets(int32 LOD) const;
+	UE_API int32 GetNumMorphTargets(int32 LOD) const;
 	uint64 GetCompressedMorphDataSizeInBytes() const				{ return CompressedMorphDataSizeInBytes; }
 	uint64 GetUncompressedMorphDataSizeInBytes() const				{ return UncompressedMorphDataSizeInBytes; }
 
@@ -62,7 +64,7 @@ public:
 	bool GetHasOnlyEmptyMorphs() const								{ return bHasOnlyEmptyMorphs; }
 
 	UFUNCTION(BlueprintPure, Category = "MLDeformerMorphModel")
-	bool CanDynamicallyUpdateMorphTargets() const;
+	UE_API bool CanDynamicallyUpdateMorphTargets() const;
 
 	void SetMorphDeltaZeroThreshold(float Threshold)				{ MorphDeltaZeroThreshold = Threshold; }
 	void SetMorphCompressionLevel(float Tolerance)					{ MorphCompressionLevel = Tolerance; }
@@ -117,7 +119,7 @@ public:
 	static FName GetMorphTargetErrorTolerancePropertyName()			{ return GET_MEMBER_NAME_CHECKED(UMLDeformerMorphModel, MorphCompressionLevel); }
 
 	/** Update the statistics properties of this model. */
-	virtual void UpdateStatistics();
+	UE_API virtual void UpdateStatistics();
 
 	/**
 	 * Set the per vertex deltas, as a set of floats. Each vertex delta must have 3 floats.
@@ -129,7 +131,7 @@ public:
 	 * @param Deltas The array of floats that contains the deltas. The number of items in the array must be equal to (NumMorphs * NumBaseMeshVerts * 3).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MLDeformerMorphModel")
-	void SetMorphTargetDeltaFloats(const TArray<float>& Deltas);
+	UE_API void SetMorphTargetDeltaFloats(const TArray<float>& Deltas);
 
 	/**
 	 * Set the morph target model deltas as an array of 3D vectors.
@@ -140,7 +142,7 @@ public:
 	 * @param Deltas The array of 3D vectors that contains the vertex deltas. The number of items in the array must be equal to (NumMorphs * NumBaseMeshVerts).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MLDeformerMorphModel")
-	void SetMorphTargetDeltas(const TArray<FVector3f>& Deltas);
+	UE_API void SetMorphTargetDeltas(const TArray<FVector3f>& Deltas);
 
 	/**
 	 * Set the order of importance during LOD, for the morph targets.
@@ -149,7 +151,7 @@ public:
 	 * @param ErrorValues The error value for each morph target (not sorted), so index 0 contains the error value of the first morph target, which isn't necesarrily the one with highest error.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MLDeformerMorphModel")
-	void SetMorphTargetsErrorOrder(const TArray<int32>& MorphTargetOrder, const TArray<float>& ErrorValues);
+	UE_API void SetMorphTargetsErrorOrder(const TArray<int32>& MorphTargetOrder, const TArray<float>& ErrorValues);
 
 	/**
 	 * Set the maximum weights for each morph target when we pass the training inputs into the trained neural network.
@@ -174,7 +176,7 @@ public:
 	 * @param MaxValues The maximum weight values, one for each morph target.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MLDeformerMorphModel")
-	void SetMorphTargetsMinMaxWeights(const TArray<float>& MinValues, const TArray<float>& MaxValues);
+	UE_API void SetMorphTargetsMinMaxWeights(const TArray<float>& MinValues, const TArray<float>& MaxValues);
 
 	/**
 	 * Set the minimum and maximum values that the morph targets weights have seen during training.
@@ -183,7 +185,7 @@ public:
 	 * The size of the array must equal the number of morph targets, or empty. In case it is empty, clamping will be ignored, even when enabled.
 	 * @param MinMaxValues The array of float intervals that contain the min and max values, one for each morph target.
 	 */
-	void SetMorphTargetsMinMaxWeights(const TArray<FFloatInterval>& MinMaxValues);
+	UE_API void SetMorphTargetsMinMaxWeights(const TArray<FFloatInterval>& MinMaxValues);
 
 	/**
 	 * Get the estimated maximum weight values that the morph targets will ever have. It is not guaranteed that the weights will never be larger than these values though.
@@ -215,7 +217,7 @@ public:
 	 * Perform the actual weight clamping to the values as set inside the MorphTargetsMinMaxWeights member.
 	 * @param WeightsArray The array of input weights, that will be clamped. This method will modify the array values.
 	 */
-	void ClampMorphTargetWeights(TArrayView<float> WeightsArray);
+	UE_API void ClampMorphTargetWeights(TArrayView<float> WeightsArray);
 
 	/**
 	 * Get the morph target delta vectors array.
@@ -223,6 +225,7 @@ public:
 	 * So the total number of items in the array returned equals (NumMorphTargets * NumBaseMeshVerts).
 	 */
 	const TArray<FVector3f>& GetMorphTargetDeltas() const				{ return MorphTargetDeltas; }
+	TArray<FVector3f>& GetMorphTargetDeltas()							{ return MorphTargetDeltas; }
 
 	/**
 	 * Get the morph target set.
@@ -233,8 +236,8 @@ public:
 
 	/** Get the number of LOD levels that we have deltas for. */
 	int32 GetNumLODs() const											{ return MorphTargetSets.Num(); }
-	void ClearMorphTargetSets();
-	void AddMorphSets(int32 NumToAdd);
+	UE_API void ClearMorphTargetSets();
+	UE_API void AddMorphSets(int32 NumToAdd);
 
 	/**
 	 * Get the start index into the array of deltas (vectors3's), for a given morph target.
@@ -242,7 +245,7 @@ public:
 	 * @param MorphTargetIndex The morph target index.
 	 * @return The start index, or INDEX_NONE in case there are no deltas.
 	 */
-	int32 GetMorphTargetDeltaStartIndex(int32 MorphTargetIndex) const;
+	UE_API int32 GetMorphTargetDeltaStartIndex(int32 MorphTargetIndex) const;
 
 	/**
 	 * Get the morph target error values.
@@ -251,28 +254,28 @@ public:
 	 * Keep in mind that the first morph target always contains the means, and is always active. So actually you have to +1 the index.
 	 * @return The array view of the error values.
 	 */
-	TArrayView<const float> GetMorphTargetErrorValues() const;
+	UE_API TArrayView<const float> GetMorphTargetErrorValues() const;
 
 	/**
 	 * Get the array of morph target indices, sorted by error value, from largest to smallest error.
 	 * So the first array value contains the index of the most important morph target and the last element contains the least important morph target.
 	 * @return An array view of the morph target indices.
 	 */
-	TArrayView<const int32> GetMorphTargetErrorOrder() const;
+	UE_API TArrayView<const int32> GetMorphTargetErrorOrder() const;
 
 	/**
 	 * Get the quality levels.
 	 * @return An array view of the quality levels.
 	 */
 	UE_DEPRECATED(5.4, "This method will be removed.")
-	TArrayView<const FMLDeformerMorphModelQualityLevel> GetQualityLevels() const;
+	UE_API TArrayView<const FMLDeformerMorphModelQualityLevel> GetQualityLevels() const;
 
 	/**
 	 * Get the quality levels, with access to modify the quality levels.
 	 * @return The array containing the quality levels.
 	 */
 	UE_DEPRECATED(5.4, "This method will be removed.")
-	TArray<FMLDeformerMorphModelQualityLevel>& GetQualityLevelsArray();
+	UE_API TArray<FMLDeformerMorphModelQualityLevel>& GetQualityLevelsArray();
 	
 	/**
 	 * Get the estimated error that disabling a specific morph target would introduce.
@@ -280,7 +283,7 @@ public:
 	 * @param MorphIndex The morph target index to get the error for.
 	 * @return The estimated error value, in cm.
 	 */
-	float GetMorphTargetError(int32 MorphIndex) const;
+	UE_API float GetMorphTargetError(int32 MorphIndex) const;
 
 	/**
 	 * Set the estimated error that disabling a specific morph target would introduce.
@@ -288,14 +291,14 @@ public:
 	 * @param MorphIndex The morph target index to get the error for.
 	 * @param Error The estimated error value, in cm.
 	 */
-	void SetMorphTargetError(int32 MorphIndex, float Error);
+	UE_API void SetMorphTargetError(int32 MorphIndex, float Error);
 
 	UE_DEPRECATED(5.4, "Please use the GetNumActiveMorphsForLOD.")
-	int32 GetNumActiveMorphs(int32 QualityLevel) const;
+	UE_API int32 GetNumActiveMorphs(int32 QualityLevel) const;
 
 #if WITH_EDITORONLY_DATA
 	/** Get the name of the attribute used for the global mask. */
-	FName GetGlobalMaskAttributeName() const;
+	UE_API FName GetGlobalMaskAttributeName() const;
 #endif
 
 private:
@@ -318,8 +321,11 @@ private:
 	/**
 	 * The entire set of uncompressed morph target deltas, 3 per vertex, for each morph target, as one flattened buffer.
 	 * So the size of this buffer is: (NumVertsPerMorphTarget * 3 * NumMorphTargets).
+	 * You can get the number of vertices per morph target using Model->GetInputInfo()->GetNumBaseMeshVerts().
+	 * This property is Transient, because we don't want it included in undo/redo, as this can be a few hundred megabytes large.
+	 * Instead, this data is serialized manually inside the Serialize method.
 	 */
-	UPROPERTY()
+	UPROPERTY(NonTransactional)
 	TArray<FVector3f> MorphTargetDeltas;
 
 	/** The number of morph targets. */
@@ -421,3 +427,5 @@ private:
 	/** Set to true when all the morph targets got their deltas filtered out. This can happen when your global mask is all 0's for example. */
 	bool bHasOnlyEmptyMorphs = true;
 };
+
+#undef UE_API

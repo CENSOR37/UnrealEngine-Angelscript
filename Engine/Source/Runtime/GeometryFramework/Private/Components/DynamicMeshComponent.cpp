@@ -21,6 +21,7 @@
 #include "DynamicMesh/MeshTransforms.h"
 
 #include "UObject/UE5ReleaseStreamObjectVersion.h"
+#include "UObject/UObjectGlobals.h"
 
 // default proxy for this component
 #include "Components/DynamicMeshSceneProxy.h"
@@ -91,11 +92,6 @@ UDynamicMeshComponent::UDynamicMeshComponent(const FObjectInitializer& ObjectIni
 
 	MeshObjectChangedHandle = MeshObject->OnMeshChanged().AddUObject(this, &UDynamicMeshComponent::OnMeshObjectChanged);
 
-	DistanceFieldComputeQueue.OnComputeCompleted = [this](TUniquePtr<FDistanceFieldVolumeData> NewData)
-	{
-		OnNewDistanceFieldData_Async(MoveTemp(NewData));
-	};
-
 	ResetProxy();
 }
 
@@ -140,22 +136,17 @@ void UDynamicMeshComponent::PostLoad()
 
 	// make sure BodySetup is created
 	GetBodySetup();
-
-	// Note we don't serialize the distance field, so recompute on load (and below in PostEditImport, on duplicate/copy)
-	// (Note if we do switch to serializing it, it is DDC cache data and not versioned, so must be checked vs its DDC key and potentially invalidated)
-	if (CurrentDistanceField.IsValid() != (DistanceFieldMode != EDynamicMeshComponentDistanceFieldMode::NoDistanceField))
-	{
-		OnNewDistanceFieldMode();
-	}
 }
 
 void UDynamicMeshComponent::PostEditImport()
 {
 	Super::PostEditImport();
-
-	if (CurrentDistanceField.IsValid() != (DistanceFieldMode != EDynamicMeshComponentDistanceFieldMode::NoDistanceField))
+	
+	// MeshObject should never be null here, but we re-validate that it isn't (similar to PostLoad method, above)
+	if (ensure(MeshObject != nullptr) == false)
 	{
-		OnNewDistanceFieldMode();
+		MeshObject = NewObject<UDynamicMesh>(this, TEXT("DynamicMesh"));
+		MeshObjectChangedHandle = MeshObject->OnMeshChanged().AddUObject(this, &UDynamicMeshComponent::OnMeshObjectChanged);
 	}
 }
 
@@ -188,7 +179,7 @@ void UDynamicMeshComponent::PostEditChangeProperty(FPropertyChangedEvent& Proper
 
 void UDynamicMeshComponent::SetMesh(UE::Geometry::FDynamicMesh3&& MoveMesh)
 {
-	if (ensureMsgf(IsEditable(), TEXT("Attempted to modify the internal mesh of a UDynamicMeshComponent that is not editable")))
+	if (ensure(MeshObject) && ensureMsgf(IsEditable(), TEXT("Attempted to modify the internal mesh of a UDynamicMeshComponent that is not editable")))
 	{
 		MeshObject->SetMesh(MoveTemp(MoveMesh));
 	}
@@ -198,14 +189,17 @@ void UDynamicMeshComponent::SetMesh(UE::Geometry::FDynamicMesh3&& MoveMesh)
 void UDynamicMeshComponent::ProcessMesh(
 	TFunctionRef<void(const UE::Geometry::FDynamicMesh3&)> ProcessFunc ) const
 {
-	MeshObject->ProcessMesh(ProcessFunc);
+	if (MeshObject)
+	{
+		MeshObject->ProcessMesh(ProcessFunc);
+	}
 }
 
 
 void UDynamicMeshComponent::EditMesh(TFunctionRef<void(UE::Geometry::FDynamicMesh3&)> EditFunc,
 										   EDynamicMeshComponentRenderUpdateMode UpdateMode )
 {
-	if (ensureMsgf(IsEditable(), TEXT("Attempted to modify the internal mesh of a UDynamicMeshComponent that is not editable")))
+	if (MeshObject && ensureMsgf(IsEditable(), TEXT("Attempted to modify the internal mesh of a UDynamicMeshComponent that is not editable")))
 	{
 		MeshObject->EditMesh(EditFunc);
 		if (UpdateMode != EDynamicMeshComponentRenderUpdateMode::NoUpdate)
@@ -218,6 +212,11 @@ void UDynamicMeshComponent::EditMesh(TFunctionRef<void(UE::Geometry::FDynamicMes
 
 void UDynamicMeshComponent::SetRenderMeshPostProcessor(TUniquePtr<IRenderMeshPostProcessor> Processor)
 {
+	if (!ensure(MeshObject))
+	{
+		return;
+	}
+
 	RenderMeshPostProcessor = MoveTemp(Processor);
 	if (RenderMeshPostProcessor)
 	{
@@ -262,7 +261,7 @@ const FDynamicMesh3* UDynamicMeshComponent::GetRenderMesh() const
 
 void UDynamicMeshComponent::ApplyTransform(const FTransform3d& Transform, bool bInvert)
 {
-	if (ensureMsgf(IsEditable(), TEXT("Attempted to modify the internal mesh of a UDynamicMeshComponent that is not editable")))
+	if (ensure(MeshObject) && ensureMsgf(IsEditable(), TEXT("Attempted to modify the internal mesh of a UDynamicMeshComponent that is not editable")))
 	{
 		MeshObject->EditMesh([&](FDynamicMesh3& EditMesh)
 		{
@@ -274,7 +273,7 @@ void UDynamicMeshComponent::ApplyTransform(const FTransform3d& Transform, bool b
 			{
 				MeshTransforms::ApplyTransform(EditMesh, Transform, true);
 			}
-		}, EDynamicMeshChangeType::DeformationEdit);
+		}, EDynamicMeshChangeType::DeformationEdit, EDynamicMeshAttributeChangeFlags::VertexPositions | EDynamicMeshAttributeChangeFlags::NormalsTangents, /*bDeferChangeEvents*/ false);
 	}
 }
 
@@ -283,7 +282,7 @@ void UDynamicMeshComponent::ApplyTransform(const FTransform3d& Transform, bool b
 bool UDynamicMeshComponent::ValidateMaterialSlots(bool bCreateIfMissing, bool bDeleteExtraSlots)
 {
 	int32 MaxMeshMaterialID = 0;
-	MeshObject->ProcessMesh([&](const FDynamicMesh3& EditMesh)
+	ProcessMesh([&](const FDynamicMesh3& EditMesh)
 	{
 		if (EditMesh.HasAttributes() && EditMesh.Attributes()->HasMaterialID() && EditMesh.Attributes()->GetMaterialID() != nullptr)
 		{
@@ -345,7 +344,7 @@ void UDynamicMeshComponent::InvalidateAutoCalculatedTangents()
 
 const UE::Geometry::FMeshTangentsf* UDynamicMeshComponent::GetAutoCalculatedTangents() 
 { 
-	if (GetTangentsType() == EDynamicMeshComponentTangentsMode::AutoCalculated && GetDynamicMesh()->GetMeshRef().HasAttributes())
+	if (ensure(MeshObject) && GetTangentsType() == EDynamicMeshComponentTangentsMode::AutoCalculated && GetDynamicMesh()->GetMeshRef().HasAttributes())
 	{
 		UpdateAutoCalculatedTangents();
 		return (bAutoCalculatedTangentsValid) ? &AutoCalculatedTangents : nullptr;
@@ -380,7 +379,7 @@ void UDynamicMeshComponent::UpdateAutoCalculatedTangents()
 
 void UDynamicMeshComponent::UpdateLocalBounds()
 {
-	LocalBounds = GetMesh()->GetBounds(true);
+	LocalBounds = MeshObject ? GetMesh()->GetBounds(true) : FAxisAlignedBox3d::Empty();
 	if (LocalBounds.MaxDim() <= 0)
 	{
 		// If bbox is empty, set a very small bbox to avoid log spam/etc in other engine systems.
@@ -417,7 +416,7 @@ void UDynamicMeshComponent::ResetProxy()
 
 void UDynamicMeshComponent::NotifyMeshUpdated()
 {
-	if (RenderMeshPostProcessor)
+	if (MeshObject && RenderMeshPostProcessor)
 	{
 		RenderMeshPostProcessor->ProcessMesh(*GetMesh(), *RenderMesh);
 	}
@@ -433,6 +432,11 @@ void UDynamicMeshComponent::NotifyMeshModified()
 
 void UDynamicMeshComponent::FastNotifyColorsUpdated()
 {
+	if (!ensure(MeshObject))
+	{
+		return;
+	}
+
 	// should not be using fast paths if we have to run mesh postprocessor
 	if (ensure(!RenderMeshPostProcessor) == false)
 	{
@@ -479,6 +483,11 @@ void UDynamicMeshComponent::FastNotifyColorsUpdated()
 
 void UDynamicMeshComponent::FastNotifyPositionsUpdated(bool bNormals, bool bColors, bool bUVs)
 {
+	if (!ensure(MeshObject))
+	{
+		return;
+	}
+
 	// should not be using fast paths if we have to run mesh postprocessor
 	if (ensure(!RenderMeshPostProcessor) == false)
 	{
@@ -516,6 +525,11 @@ void UDynamicMeshComponent::FastNotifyPositionsUpdated(bool bNormals, bool bColo
 
 void UDynamicMeshComponent::FastNotifyVertexAttributesUpdated(bool bNormals, bool bColors, bool bUVs)
 {
+	if (!ensure(MeshObject))
+	{
+		return;
+	}
+
 	// should not be using fast paths if we have to run mesh postprocessor
 	if (ensure(!RenderMeshPostProcessor) == false)
 	{
@@ -542,6 +556,11 @@ void UDynamicMeshComponent::FastNotifyVertexAttributesUpdated(bool bNormals, boo
 
 void UDynamicMeshComponent::FastNotifyVertexAttributesUpdated(EMeshRenderAttributeFlags UpdatedAttributes)
 {
+	if (!ensure(MeshObject))
+	{
+		return;
+	}
+
 	// should not be using fast paths if we have to run mesh postprocessor
 	if (ensure(!RenderMeshPostProcessor) == false)
 	{
@@ -623,6 +642,11 @@ void UDynamicMeshComponent::NotifyMeshVertexAttributesModified( bool bPositions,
 
 void UDynamicMeshComponent::FastNotifySecondaryTrianglesChanged()
 {
+	if (!ensure(MeshObject))
+	{
+		return;
+	}
+
 	// should not be using fast paths if we have to run mesh postprocessor
 	if (ensure(!RenderMeshPostProcessor) == false)
 	{
@@ -646,6 +670,11 @@ void UDynamicMeshComponent::FastNotifySecondaryTrianglesChanged()
 
 void UDynamicMeshComponent::FastNotifyTriangleVerticesUpdated(const TArray<int32>& Triangles, EMeshRenderAttributeFlags UpdatedAttributes)
 {
+	if (!ensure(MeshObject))
+	{
+		return;
+	}
+
 	// should not be using fast paths if we have to run mesh postprocessor
 	if (ensure(!RenderMeshPostProcessor) == false)
 	{
@@ -728,6 +757,11 @@ void UDynamicMeshComponent::FastNotifyTriangleVerticesUpdated(const TArray<int32
 
 void UDynamicMeshComponent::FastNotifyTriangleVerticesUpdated(const TSet<int32>& Triangles, EMeshRenderAttributeFlags UpdatedAttributes)
 {
+	if (!ensure(MeshObject))
+	{
+		return;
+	}
+
 	// should not be using fast paths if we have to run mesh postprocessor
 	if (ensure(!RenderMeshPostProcessor) == false)
 	{
@@ -853,7 +887,7 @@ TFuture<bool> UDynamicMeshComponent::FastNotifyTriangleVerticesUpdated_TryPrecom
 	TArray<int32>& UpdateSetsOut,
 	FAxisAlignedBox3d& BoundsOut)
 {
-	if ((!!RenderMeshPostProcessor) || (GetCurrentSceneProxy() == nullptr) || (!Decomposition) || !AllowFastUpdate())
+	if (!ensure(MeshObject) || (!!RenderMeshPostProcessor) || (GetCurrentSceneProxy() == nullptr) || (!Decomposition) || !AllowFastUpdate())
 	{
 		// is there a simpler way to do this? cannot seem to just make a TFuture<bool>...
 		return Async(DynamicMeshComponentAsyncExecTarget, []() { return false; });
@@ -959,7 +993,7 @@ FPrimitiveSceneProxy* UDynamicMeshComponent::CreateSceneProxy()
 	ensure(GetCurrentSceneProxy() == nullptr);
 
 	FDynamicMeshSceneProxy* NewProxy = nullptr;
-	if (GetMesh()->TriangleCount() > 0)
+	if (MeshObject && GetMesh()->TriangleCount() > 0)
 	{
 		NewProxy = new FDynamicMeshSceneProxy(this);
 
@@ -998,17 +1032,6 @@ FPrimitiveSceneProxy* UDynamicMeshComponent::CreateSceneProxy()
 			NewProxy->Initialize();
 		}
 
-		// set new distance field
-		if ( DistanceFieldMode != EDynamicMeshComponentDistanceFieldMode::NoDistanceField )
-		{
-			DistanceFieldLock.Lock();
-			if ( CurrentDistanceField.IsValid() )
-			{
-				NewProxy->SetNewDistanceField(CurrentDistanceField, true);
-			}
-			DistanceFieldLock.Unlock();
-		}
-
 		NewProxy->SetVerifyUsedMaterials(bProxyVerifyUsedMaterials);
 	}
 
@@ -1027,103 +1050,6 @@ void UDynamicMeshComponent::NotifyMaterialSetUpdated()
 }
 
 
-
-void UDynamicMeshComponent::OnNewDistanceFieldMode()
-{
-	UpdateDistanceField();
-}
-
-
-void UDynamicMeshComponent::UpdateDistanceField()
-{
-	if (DistanceFieldMode == EDynamicMeshComponentDistanceFieldMode::NoDistanceField)
-	{
-		FScopeLock Lock(&DistanceFieldLock);
-		CurrentDistanceField = TSharedPtr<FDistanceFieldVolumeData>();
-		if (GetCurrentSceneProxy() != nullptr)
-		{
-			GetCurrentSceneProxy()->SetNewDistanceField(CurrentDistanceField, false);
-		}
-		return;
-	}
-
-	// For safety, run the distance field compute on a (geometry-only) copy of the mesh
-	FDynamicMesh3 GeoOnlyCopy;
-	// Compute whether the mesh uses mainly two-sided materials before, as this is the only info the distance field compute needs from the mesh attributes
-	bool bMostlyTwoSided = false;
-	ProcessMesh([&](const FDynamicMesh3& ReadMesh)
-	{
-		if (ReadMesh.Attributes() && ReadMesh.Attributes()->GetMaterialID())
-		{
-			TArray<bool> MatIsTwoSided;
-			MatIsTwoSided.SetNumUninitialized(BaseMaterials.Num());
-			for (int32 Idx = 0; Idx < BaseMaterials.Num(); ++Idx)
-			{
-				MatIsTwoSided[Idx] = BaseMaterials[Idx] ? BaseMaterials[Idx]->IsTwoSided() : false;
-			}
-			const FDynamicMeshMaterialAttribute* Materials = ReadMesh.Attributes()->GetMaterialID();
-			int32 TwoSidedTriCount = 0;
-			for (int32 TID : ReadMesh.TriangleIndicesItr())
-			{
-				int32 MID = Materials->GetValue(TID);
-				TwoSidedTriCount += MatIsTwoSided.IsValidIndex(MID) ? (int32)MatIsTwoSided[MID] : 0;
-			}
-			bMostlyTwoSided = TwoSidedTriCount * 2 >= ReadMesh.TriangleCount();
-		}
-
-		GeoOnlyCopy.Copy(ReadMesh, false, false, false, false);
-	});
-	DistanceFieldComputeQueue.LaunchJob(TEXT("DynamicMeshComponentDistanceField"), 
-		[this, MovedGeoOnlyCopy = MoveTemp(GeoOnlyCopy), bMostlyTwoSided](FProgressCancel& Progress)
-		{
-			return ComputeNewDistanceField_TaskFunction(Progress, MovedGeoOnlyCopy, bMostlyTwoSided);
-		});
-}
-
-
-TUniquePtr<FDistanceFieldVolumeData> UDynamicMeshComponent::ComputeNewDistanceField_TaskFunction(FProgressCancel& Progress, const FDynamicMesh3& Mesh, bool bMostlyTwoSided)
-{
-	// todo: consider making the number of concurrent distance field computes configurable
-	constexpr int32 MaxConcurrentComputes = 3;
-	static FSemaphore ComputesCountSemaphore(MaxConcurrentComputes, MaxConcurrentComputes);
-	
-	ComputesCountSemaphore.Acquire();
-	if (Progress.Cancelled())
-	{
-		ComputesCountSemaphore.Release();
-		return nullptr;
-	}
-
-	TUniquePtr<FDistanceFieldVolumeData> NewDistanceField;
-	float DistanceFieldResolutionScale = 1.0f;
-	NewDistanceField =
-		FDynamicMeshSceneProxy::ComputeDistanceFieldForMesh(Mesh, Progress, DistanceFieldResolutionScale, bMostlyTwoSided);
-	ComputesCountSemaphore.Release();
-	return NewDistanceField;
-}
-
-void UDynamicMeshComponent::OnNewDistanceFieldData_Async(TUniquePtr<FDistanceFieldVolumeData> NewData)
-{
-	// WARNING: this function will be called from TAsyncComponentDataComputeQueue background tasks
-
-	TSharedPtr<FDistanceFieldVolumeData> NewDistanceField(NewData.Release());
-
-	DistanceFieldLock.Lock();
-	CurrentDistanceField = NewDistanceField;
-	if (GetCurrentSceneProxy() != nullptr)
-	{
-		// mark render state dirty on the game thread to ensure it updates at a safe time (e.g., cannot update when bPostTickComponentUpdate == true)
-		AsyncTask(
-			ENamedThreads::GameThread,
-			[this]()
-			{
-				// the new distance field will be set when the scene proxy is re-created
-				MarkRenderStateDirty();
-			}
-		);
-	}
-	DistanceFieldLock.Unlock();
-}
 
 
 
@@ -1282,19 +1208,28 @@ void UDynamicMeshComponent::SetInvalidateProxyOnChangeEnabled(bool bEnabled)
 void UDynamicMeshComponent::ApplyChange(const FMeshVertexChange* Change, bool bRevert)
 {
 	// will fire UDynamicMesh::MeshChangedEvent, which will call OnMeshObjectChanged() below to invalidate proxy, fire change events, etc
-	MeshObject->ApplyChange(Change, bRevert);
+	if (ensure(MeshObject))
+	{
+		MeshObject->ApplyChange(Change, bRevert);
+	}
 }
 
 void UDynamicMeshComponent::ApplyChange(const FMeshChange* Change, bool bRevert)
 {
 	// will fire UDynamicMesh::MeshChangedEvent, which will call OnMeshObjectChanged() below to invalidate proxy, fire change events, etc
-	MeshObject->ApplyChange(Change, bRevert);
+	if (ensure(MeshObject))
+	{
+		MeshObject->ApplyChange(Change, bRevert);
+	}
 }
 
 void UDynamicMeshComponent::ApplyChange(const FMeshReplacementChange* Change, bool bRevert)
 {
 	// will fire UDynamicMesh::MeshChangedEvent, which will call OnMeshObjectChanged() below to invalidate proxy, fire change events, etc
-	MeshObject->ApplyChange(Change, bRevert);
+	if (ensure(MeshObject))
+	{
+		MeshObject->ApplyChange(Change, bRevert);
+	}
 }
 
 void UDynamicMeshComponent::OnMeshObjectChanged(UDynamicMesh* ChangedMeshObject, FDynamicMeshChangeInfo ChangeInfo)
@@ -1312,11 +1247,13 @@ void UDynamicMeshComponent::OnMeshObjectChanged(UDynamicMesh* ChangedMeshObject,
 		}
 
 		OnMeshChanged.Broadcast();
+		BroadcastMeshPropertyChangeEvent();
 
 		if (ChangeInfo.Type == EDynamicMeshChangeType::MeshVertexChange)
 		{
 			OnMeshVerticesChanged.Broadcast(this, ChangeInfo.VertexChange, ChangeInfo.bIsRevertChange);
 		}
+		OnMeshRegionChanged.Broadcast(this, ChangeInfo.GetChange(), ChangeInfo.bIsRevertChange);
 	}
 	else
 	{
@@ -1332,9 +1269,22 @@ void UDynamicMeshComponent::OnMeshObjectChanged(UDynamicMesh* ChangedMeshObject,
 			NotifyMeshUpdated();
 		}
 		OnMeshChanged.Broadcast();
+		BroadcastMeshPropertyChangeEvent();
 	}
 
 	InternalOnMeshUpdated();
+}
+
+
+void UDynamicMeshComponent::BroadcastMeshPropertyChangeEvent()
+{
+#if WITH_EDITOR
+	if (FProperty* MeshProperty = UDynamicMeshComponent::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UDynamicMeshComponent, MeshObject)))
+	{
+		FPropertyChangedEvent MeshChangedEvent(MeshProperty);
+		FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(this, MeshChangedEvent);
+	}
+#endif
 }
 
 
@@ -1358,6 +1308,7 @@ void UDynamicMeshComponent::SetDynamicMesh(UDynamicMesh* NewMesh)
 
 	NotifyMeshUpdated();
 	OnMeshChanged.Broadcast();
+	BroadcastMeshPropertyChangeEvent();
 
 	InternalOnMeshUpdated();
 }
@@ -1386,15 +1337,13 @@ void UDynamicMeshComponent::InternalOnMeshUpdated()
 	{
 		RebuildPhysicsData();
 	}
-
-	UpdateDistanceField();
 }
 
 bool UDynamicMeshComponent::GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const
 {
 	ProcessMesh([&](const FDynamicMesh3& Mesh)
 		{
-			bool bCopyUVs = UPhysicsSettings::Get()->bSupportUVFromHitResults && Mesh.HasAttributes() && Mesh.Attributes()->NumUVLayers() > 0;
+			bool bCopyUVs = UPhysicsSettings::Get()->bSupportUVFromHitResults && Mesh.HasAttributes() && Mesh.Attributes()->NumUVLayers() > 0 && !bDisableMeshUVHitResults;
 			if (bCopyUVs)
 			{
 				// conservative estimate
@@ -1417,7 +1366,7 @@ bool UDynamicMeshComponent::GetPhysicsTriMeshData(struct FTriMeshCollisionData* 
 	ProcessMesh([&](const FDynamicMesh3& Mesh)
 	{
 		// See if we should copy UVs
-		const bool bCopyUVs = UPhysicsSettings::Get()->bSupportUVFromHitResults && Mesh.HasAttributes() && Mesh.Attributes()->NumUVLayers() > 0;
+		const bool bCopyUVs = UPhysicsSettings::Get()->bSupportUVFromHitResults && Mesh.HasAttributes() && Mesh.Attributes()->NumUVLayers() > 0 && !bDisableMeshUVHitResults;
 		if (bCopyUVs)
 		{
 			CollisionData->UVs.SetNum(Mesh.Attributes()->NumUVLayers());
@@ -1451,7 +1400,7 @@ bool UDynamicMeshComponent::GetPhysicsTriMeshData(struct FTriMeshCollisionData* 
 		else
 		{
 			// map vertices per wedge
-			VertexMap.SetNumZeroed(Mesh.TriangleCount() * 3);
+			VertexMap.SetNumZeroed(Mesh.MaxTriangleID() * 3);
 			// temp array to store the UVs on a vertex (per triangle)
 			TArray<FVector2D> VertUVs;
 			const FDynamicMeshAttributeSet* Attribs = Mesh.Attributes();
@@ -1582,7 +1531,7 @@ bool UDynamicMeshComponent::ContainsPhysicsTriMeshData(bool InUseAllTriData) con
 			static bool bHavePrintedWarningMessage = false;
 			if (!bHavePrintedWarningMessage)
 			{
-				UE_LOG(LogGeometry, Display, TEXT("Ignoring attempt to build Complex Collision for a DynamicMeshComponent with triangle count larger than %d. Increase the geometry.DynamicMesh.MaxComplexCollisionTriCount value if you are certain you want to build Complex Collision for very large meshes."), MaxComplexCollisionTriCount);
+				UE_LOG(LogGeometry, Warning, TEXT("Ignoring attempt to build Complex Collision for a DynamicMeshComponent with triangle count larger than %d. Increase the geometry.DynamicMesh.MaxComplexCollisionTriCount value if you are certain you want to build Complex Collision for very large meshes."), MaxComplexCollisionTriCount);
 				bHavePrintedWarningMessage = true;
 			}
 			return false;
@@ -1672,7 +1621,14 @@ void UDynamicMeshComponent::InvalidatePhysicsData()
 void UDynamicMeshComponent::RebuildPhysicsData()
 {
 	UWorld* World = GetWorld();
-	const bool bUseAsyncCook = World && World->IsGameWorld() && bUseAsyncCooking;
+	const bool bUseAsyncCook = bUseAsyncCooking
+		// It's uncertain whether these checks are actually needed. UProceduralMeshComponent checked for a game,
+		//  not editor, world. It's possible that at the time the editor was not ticked in a way that caused
+		//  physics builds to complete.
+		// We need to allow asynchronous builds in editor since dynamic meshes get used for real time modifications
+		//  that can otherwise hitch as things are dragged. We'll keep the guard against null or Inactive/None worlds
+		//  for now just in case, but it may not be necessary.
+		&& World && (World->IsGameWorld() || World->IsEditorWorld());
 
 	UBodySetup* BodySetup = nullptr;
 	if (bUseAsyncCook)
@@ -1738,9 +1694,17 @@ void UDynamicMeshComponent::FinishPhysicsAsyncCook(bool bSuccess, UBodySetup* Fi
 	if (AsyncBodySetupQueue.Find(FinishedBodySetup, FoundIdx))
 	{
 		// Note: currently no-cook-needed is reported identically to cook failed.
-		// Checking AggGeom.GetElemCount() here is a hack to distinguish the no-cook-needed case
+		// Checking AggGeom.ConvexElems & ContainsPhysicsTriMeshData here is a hack to distinguish the no-cook-needed case
+		// These checks mirror those from UBodySetup::GetCookInfo.
 		// TODO: remove this hack to distinguish the no-cook-needed case when/if that is no longer identical to the cook failed case
-		if (bSuccess || FinishedBodySetup->AggGeom.GetElementCount() > 0)
+		const ECollisionTraceFlag BodyCollisionType = FinishedBodySetup->GetCollisionTraceFlag();
+		const bool bEmptySimpleCollision = FinishedBodySetup->AggGeom.ConvexElems.Num() == 0;
+		const bool bEmptyComplexCollision = !ContainsPhysicsTriMeshData(false);
+		const bool bNoCookNeeded =
+			(BodyCollisionType == CTF_UseSimpleAsComplex && bEmptySimpleCollision) ||
+			(BodyCollisionType == CTF_UseComplexAsSimple && bEmptyComplexCollision) ||
+			(BodyCollisionType == CTF_UseSimpleAndComplex && bEmptySimpleCollision && bEmptyComplexCollision);
+		if (bSuccess || bNoCookNeeded)
 		{
 			// The new body was found in the array meaning it's newer, so use it
 			MeshBodySetup = FinishedBodySetup;

@@ -92,7 +92,11 @@ struct TMovieSceneCurveChannelImpl
 	static void DeleteKeysFrom(ChannelType* InChannel, FFrameNumber InTime, bool bDeleteKeysBefore);
 
 	/** Change the frame resolution of the channel */
+	UE_DEPRECATED(5.6, "Please use RemapTimes")
 	static void ChangeFrameResolution(ChannelType* InChannel, FFrameRate SourceRate, FFrameRate DestinationRate);
+
+	/** Remap key positions using a custom remap interface */
+	static void RemapTimes(ChannelType* InChannel, const UE::MovieScene::IRetimingInterface& Retimer);
 
 	/** Optimize the channel's curve */
 	static void Optimize(ChannelType* InChannel, const FKeyDataOptimizationParams& InParameters);

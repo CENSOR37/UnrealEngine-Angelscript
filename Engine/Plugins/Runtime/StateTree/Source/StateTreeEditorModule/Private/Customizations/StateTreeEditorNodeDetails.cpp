@@ -8,10 +8,11 @@
 #include "StateTree.h"
 #include "StateTreeEditor.h"
 #include "StateTreeEditorData.h"
+#include "StateTreeEditorUserSettings.h"
+#include "StateTreePropertyFunctionBase.h"
 #include "StateTreePropertyRef.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboButton.h"
-#include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/Text/SInlineEditableTextBlock.h"
 #include "Widgets/Text/SRichTextBlock.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
@@ -32,35 +33,17 @@
 #include "HAL/PlatformApplicationMisc.h"
 #include "ScopedTransaction.h"
 #include "StateTreeEditorNodeUtils.h"
-#include "Framework/Notifications/NotificationManager.h"
 #include "Debugger/StateTreeDebuggerUIExtensions.h"
+#include "StateTreeEditingSubsystem.h"
 #include "StateTreePropertyBindings.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Styling/SlateTypes.h"
 #include "TextStyleDecorator.h"
 #include "Framework/Application/SlateApplication.h"
-#include "StateTreePropertyFunctionBase.h"
+#include "StateTreeDelegate.h"
+#include "StateTreeScopedEditorDataFixer.h"
 
 #define LOCTEXT_NAMESPACE "StateTreeEditor"
-
-/** Helper class to detect if there were issues when calling ImportText() */
-class FStateTreeDefaultValueImportErrorContext : public FOutputDevice
-{
-public:
-
-	int32 NumErrors;
-
-	FStateTreeDefaultValueImportErrorContext()
-		: FOutputDevice()
-		, NumErrors(0)
-	{
-	}
-
-	virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category) override
-	{
-		NumErrors++;
-	}
-};
 
 namespace UE::StateTreeEditor::Internal
 {
@@ -104,6 +87,17 @@ namespace UE::StateTreeEditor::Internal
 		}
 
 		return UEdGraphSchema_K2::GetCategoryText(PinType.PinCategory, NAME_None, true);
+	}
+
+	/** @return if property is struct property of DelegateDispatcher type. */
+	bool IsDelegateDispatcherProperty(const FProperty& Property)
+	{
+		if (const FStructProperty* StructProperty = CastField<FStructProperty>(&Property))
+		{
+			return StructProperty->Struct == FStateTreeDelegateDispatcher::StaticStruct();
+		}
+
+		return false;
 	}
 
 	/** @return UClass or UScriptStruct of class or struct property, nullptr for others. */
@@ -152,18 +146,19 @@ namespace UE::StateTreeEditor::Internal
 		if (Usage != EStateTreePropertyUsage::Invalid && ID.IsValid())
 		{
 			// Pass the node ID to binding extension. Since the properties are added using AddChildStructure(), we break the hierarchy and cannot access parent.
-			ChildPropHandle->SetInstanceMetaData(UE::StateTree::PropertyBinding::StateTreeNodeIDName, LexToString(ID));
+			ChildPropHandle->SetInstanceMetaData(UE::PropertyBinding::MetaDataStructIDName, LexToString(ID));
 
-			FStateTreePropertyPath Path(ID, *Property->GetFName().ToString());
+			FPropertyBindingPath Path(ID, *Property->GetFName().ToString());
 			TSharedPtr<SWidget> NameWidget;
 			TSharedPtr<SWidget> ValueWidget;
 			FDetailWidgetRow Row;
 			ChildRow.GetDefaultWidgets(NameWidget, ValueWidget, Row);
 
-			const bool bHasChildPropertyBinding = EditorPropBindings->HasPropertyBinding(Path, FStateTreeEditorPropertyBindings::ESearchMode::Includes);
 			const bool bValidUsage = Usage == EStateTreePropertyUsage::Input || Usage == EStateTreePropertyUsage::Output || Usage == EStateTreePropertyUsage::Context;
-			if (bHasChildPropertyBinding || bValidUsage)
-			{				
+			const bool bIsDelegateDispatcher = UE::StateTreeEditor::Internal::IsDelegateDispatcherProperty(*Property);
+
+			if (bValidUsage || bIsDelegateDispatcher)
+			{
 				FEdGraphPinType PinType;
 				const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
 
@@ -172,9 +167,9 @@ namespace UE::StateTreeEditor::Internal
 				{
 					// Use internal type to construct PinType if it's property of PropertyRef type.
 					FStateTreeDataView TargetDataView;
-					if (ensure(EditorData->GetDataViewByID(ID, TargetDataView)))
+					if (ensure(EditorData->GetBindingDataViewByID(ID, TargetDataView)))
 					{
-						TArray<FStateTreePropertyPathIndirection> TargetIndirections;
+						TArray<FPropertyBindingPathIndirection> TargetIndirections;
 						if (ensure(Path.ResolveIndirectionsWithValue(TargetDataView, TargetIndirections)))
 						{
 							const void* PropertyRef = TargetIndirections.Last().GetPropertyAddress();
@@ -189,7 +184,7 @@ namespace UE::StateTreeEditor::Internal
 
 				auto IsValueVisible = TAttribute<EVisibility>::Create([Path, EditorPropBindings]() -> EVisibility
 					{
-						return EditorPropBindings->HasPropertyBinding(Path, FStateTreeEditorPropertyBindings::ESearchMode::Exact) ? EVisibility::Collapsed : EVisibility::Visible;
+						return EditorPropBindings->HasBinding(Path, FPropertyBindingBindingCollection::ESearchMode::Exact) ? EVisibility::Collapsed : EVisibility::Visible;
 					});
 
 				const FSlateBrush* Icon = FBlueprintEditorUtils::GetIconFromPin(PinType, true);
@@ -201,7 +196,16 @@ namespace UE::StateTreeEditor::Internal
 				FText LabelToolTip;
 				FSlateColor TextColor = FSlateColor::UseForeground();
 
-				if (Usage == EStateTreePropertyUsage::Input)
+				if (bIsDelegateDispatcher)
+				{
+					Label = LOCTEXT("LabelDelegate", "DELEGATE");
+					LabelToolTip = LOCTEXT("DelegateToolTip", "This is Delegate Dispatcher. You can bind to it from listeners.");
+
+					FEdGraphPinType DelegatePinType;
+					DelegatePinType.PinCategory = UEdGraphSchema_K2::PC_Delegate;
+					IconColor = Schema->GetPinTypeColor(DelegatePinType);
+				}
+				else if (Usage == EStateTreePropertyUsage::Input)
 				{
 					Label = LOCTEXT("LabelInput", "IN");
 					LabelToolTip = LOCTEXT("InputToolTip", "This is Input property. It is always expected to be bound to some other property.");
@@ -244,12 +248,6 @@ namespace UE::StateTreeEditor::Internal
 						Icon = FCoreStyle::Get().GetBrush("Icons.ErrorWithColor");
 						IconColor = FLinearColor::White;
 					}
-				}
-				else if (ensure(bHasChildPropertyBinding))
-				{
-					Icon = FCoreStyle::Get().GetBrush("Icons.Link");
-					Text = LOCTEXT("PropertyMemberIsBoundTooltip", "{Member(s) Bound_B}");
-					TextColor = FSlateColor::UseSubduedForeground();
 				}
 				
 				ChildRow
@@ -334,10 +332,10 @@ public:
 		FGuid ID;
 		UE::StateTree::PropertyHelpers::GetStructValue<FGuid>(IDProperty, ID);
 		
-		UE::StateTreeEditor::Internal::ModifyRow(ChildRow, ID, EditorData);
+		UE::StateTreeEditor::Internal::ModifyRow(ChildRow, ID, EditorData.Get());
 	}
 
-	UStateTreeEditorData* EditorData;
+	TWeakObjectPtr<UStateTreeEditorData> EditorData;
 	TSharedPtr<IPropertyHandle> IDProperty;
 };
 
@@ -351,6 +349,10 @@ TSharedRef<IPropertyTypeCustomization> FStateTreeEditorNodeDetails::MakeInstance
 FStateTreeEditorNodeDetails::~FStateTreeEditorNodeDetails()
 {
 	UE::StateTree::PropertyBinding::OnStateTreePropertyBindingChanged.Remove(OnBindingChangedHandle);
+	if (StateTreeViewModel)
+	{
+		StateTreeViewModel->GetOnAssetChanged().Remove(OnChangedAssetHandle);
+	}
 }
 
 void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHandle> StructPropertyHandle, class FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils)
@@ -372,11 +374,21 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 	check(IndentProperty.IsValid());
 	check(OperandProperty.IsValid());
 
-	UE::StateTreeEditor::EditorNodeUtils::GetNodeBaseScriptStructAndClass(StructProperty, BaseScriptStruct, BaseClass);
+	{
+		UScriptStruct* BaseScriptStructPtr = nullptr;
+		UClass* BaseClassPtr = nullptr;
+		UE::StateTreeEditor::EditorNodeUtils::GetNodeBaseScriptStructAndClass(StructProperty, BaseScriptStructPtr, BaseClassPtr);
+		BaseScriptStruct = BaseScriptStructPtr;
+		BaseClass = BaseClassPtr;
+	}
 
 	UE::StateTree::Delegates::OnIdentifierChanged.AddSP(this, &FStateTreeEditorNodeDetails::OnIdentifierChanged);
 	OnBindingChangedHandle = UE::StateTree::PropertyBinding::OnStateTreePropertyBindingChanged.AddRaw(this, &FStateTreeEditorNodeDetails::OnBindingChanged);
 	FindOuterObjects();
+	if (StateTreeViewModel)
+	{
+		OnChangedAssetHandle = StateTreeViewModel->GetOnAssetChanged().AddSP(this, &FStateTreeEditorNodeDetails::HandleAssetChanged);
+	}
 
 	// Don't draw the header if it's a PropertyFunction.
 	if (UE::StateTreeEditor::Internal::IsOwnedByPropertyFunctionNode(StructProperty))
@@ -393,6 +405,9 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 		return (RowBorder && RowBorder->IsHovered()) ? FSlateColor::UseForeground() : FSlateColor(FLinearColor::Transparent);
 	};
 
+	TSharedPtr<SBorder> FlagBorder;
+	TSharedPtr<SHorizontalBox> DescriptionBox;
+
 	HeaderRow
 		.WholeRowContent()
 		.VAlign(VAlign_Center)
@@ -400,7 +415,8 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 			// Border to capture mouse clicks on the row (used for right click menu).
 			SAssignNew(RowBorder, SBorder)
 			.BorderImage(FStyleDefaults::GetNoBrush())
-			.Padding(0)
+			.Padding(0.0f)
+			.ForegroundColor(this, &FStateTreeEditorNodeDetails::GetContentRowColor)
 			.OnMouseButtonDown(this, &FStateTreeEditorNodeDetails::OnRowMouseDown)
 			.OnMouseButtonUp(this, &FStateTreeEditorNodeDetails::OnRowMouseUp)
 			[
@@ -460,7 +476,7 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 				[
 					SNew(SBox)
 					.WidthOverride(30.0f)
-					.Padding(FMargin(2, 4, 2, 3))
+					.Padding(FMargin(2.0f, 4.0f, 2.0f, 3.0f))
 					.VAlign(VAlign_Center)
 					.Visibility(this, &FStateTreeEditorNodeDetails::IsOperandVisible)
 					[
@@ -498,32 +514,35 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 				+ SHorizontalBox::Slot()
 				.FillContentWidth(0.0f, 1.0f) // no growing, allow shrink
 				.VAlign(VAlign_Center)
-				.Padding(FMargin(0, 4))
+				.Padding(FMargin(0.0f, 4.0f))
 				[
-					SNew(SHorizontalBox)
+					SAssignNew(DescriptionBox, SHorizontalBox)
+					.Clipping(EWidgetClipping::ClipToBoundsAlways)
+
 					// Icon
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
 					.VAlign(VAlign_Center)
-					.Padding(0, 0, 4, 0)
+					.Padding(0.0f, 0.0f, 0.0f, 0.0f)
 					[
 						SNew(SImage)
 						.Image(this, &FStateTreeEditorNodeDetails::GetIcon)
 						.ColorAndOpacity(this, &FStateTreeEditorNodeDetails::GetIconColor)
 						.Visibility(this, &FStateTreeEditorNodeDetails::IsIconVisible)
 					]
+
 					// Rich text description and name edit 
 					+ SHorizontalBox::Slot()
 					.VAlign(VAlign_Center)
 					.AutoWidth()
-					.Padding(0, 0, 0, 0)
+					.Padding(0.0f, 0.0f, 0.0f, 0.0f)
 					[
 						SAssignNew(NameSwitcher, SWidgetSwitcher)
 						.WidgetIndex(0)
 						+ SWidgetSwitcher::Slot()
 						[
 							SNew(SBox)
-							.Padding(FMargin(1,0, 1, 1))
+							.Padding(FMargin(1.0f,0.0f, 1.0f, 1.0f))
 							[
 								SNew(SRichTextBlock)
 								.Text(this, &FStateTreeEditorNodeDetails::GetNodeDescription)
@@ -546,16 +565,29 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 							.Visibility(this, &FStateTreeEditorNodeDetails::IsNodeDescriptionVisible)
 						]
 					]
-				]
-				// Close parens
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				[
-					SNew(STextBlock)
-					.TextStyle(FStateTreeEditorStyle::Get(), "StateTree.Node.Parens")
-					.Text(this, &FStateTreeEditorNodeDetails::GetCloseParens)
-					.Visibility(this, &FStateTreeEditorNodeDetails::AreParensVisible)
+
+					// Flags icons
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(FMargin(4.0f, 0.0f))
+					[
+						SAssignNew(FlagsContainer, SBorder)
+							.BorderImage(FStyleDefaults::GetNoBrush())
+							.Visibility(this, &FStateTreeEditorNodeDetails::AreFlagsVisible)
+					]
+
+					// Close parens
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.HAlign(HAlign_Right)
+					.VAlign(VAlign_Center)
+					[
+						SNew(STextBlock)
+						.TextStyle(FStateTreeEditorStyle::Get(), "StateTree.Node.Parens")
+						.Text(this, &FStateTreeEditorNodeDetails::GetCloseParens)
+						.Visibility(this, &FStateTreeEditorNodeDetails::AreParensVisible)
+					]
 				]
 
 				// Debug and property widgets
@@ -563,16 +595,16 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 				.FillContentWidth(1.0f, 0.0f) // grow, no shrinking
 				.VAlign(VAlign_Center)
 				.HAlign(HAlign_Right)
-				.Padding(FMargin(8, 0, 2, 0))
+				.Padding(FMargin(8.0f, 0.0f, 2.0f, 0.0f))
 				[
 					SNew(SHorizontalBox)
-					
+
 					// Debugger labels
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
 					.VAlign(VAlign_Center)
 					[
-						UE::StateTreeEditor::DebuggerExtensions::CreateEditorNodeWidget(StructPropertyHandle, EditorData)
+						UE::StateTreeEditor::DebuggerExtensions::CreateEditorNodeWidget(StructPropertyHandle, EditorData.Get())
 					]
 
 					// Browse To BP Button
@@ -588,7 +620,7 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 							.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 							.OnClicked(this, &FStateTreeEditorNodeDetails::OnBrowseToNodeBlueprint)
 							.ToolTipText(LOCTEXT("BrowseToCurrentNodeBP", "Browse to the current node blueprint in Content Browser"))
-							.ContentPadding(.0f)
+							.ContentPadding(0.0f)
 							[
 								SNew(SImage)
 								.Image(FAppStyle::GetBrush("Icons.BrowseContent"))
@@ -609,7 +641,7 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 							.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 							.OnClicked(this, &FStateTreeEditorNodeDetails::OnEditNodeBlueprint)
 							.ToolTipText(LOCTEXT("EditCurrentNodeBP", "Edit the current node blueprint in Editor"))
-							.ContentPadding(.0f)
+							.ContentPadding(0.0f)
 							[
 								SNew(SImage)
 								.Image(FAppStyle::GetBrush("Icons.Edit"))
@@ -622,6 +654,7 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
 					.VAlign(VAlign_Center)
+					.HAlign(HAlign_Right)
 					.Padding(FMargin(4.f, 0.f, 0.f, 0.f))
 					[
 						SNew(SComboButton)
@@ -629,7 +662,7 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 						.OnGetMenuContent(this, &FStateTreeEditorNodeDetails::GenerateOptionsMenu)
 						.ToolTipText(LOCTEXT("ItemActions", "Item actions"))
 						.HasDownArrow(false)
-						.ContentPadding(FMargin(4.f, 2.f))
+						.ContentPadding(FMargin(4.0f, 2.0f))
 						.ButtonContent()
 						[
 							SNew(SImage)
@@ -643,8 +676,122 @@ void FStateTreeEditorNodeDetails::CustomizeHeader(TSharedRef<class IPropertyHand
 		.OverrideResetToDefault(ResetOverride)
 		.CopyAction(FUIAction(FExecuteAction::CreateSP(this, &FStateTreeEditorNodeDetails::OnCopyNode)))
 		.PasteAction(FUIAction(FExecuteAction::CreateSP(this, &FStateTreeEditorNodeDetails::OnPasteNode)));
+
+	// Task completion
+	if (const FStateTreeEditorNode* Node = UE::StateTreeEditor::EditorNodeUtils::GetCommonNode(StructProperty))
+	{
+		if (const FStateTreeTaskBase* TaskBase = Node->Node.GetPtr<FStateTreeTaskBase>())
+		{
+			DescriptionBox->InsertSlot(0)
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 0.0f, 0.0f)
+				[
+					// Create the toggle favorites button
+					SNew(SButton)
+					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+					.OnClicked(this, &FStateTreeEditorNodeDetails::HandleToggleCompletionTaskClicked)
+					.ToolTipText(this, &FStateTreeEditorNodeDetails::GetToggleCompletionTaskTooltip)
+					[
+						SNew(SImage)
+						.ColorAndOpacity(this, &FStateTreeEditorNodeDetails::GetToggleCompletionTaskColor)
+						.Image(this, &FStateTreeEditorNodeDetails::GetToggleCompletionTaskIcon)
+					]
+					.IsEnabled(UE::StateTreeEditor::EditorNodeUtils::CanEditTaskConsideredForCompletion(*Node))
+					.Visibility(this, &FStateTreeEditorNodeDetails::GetToggleCompletionTaskVisibility)
+				];
+		}
+	}
+
+	MakeFlagsWidget();
 }
 
+void FStateTreeEditorNodeDetails::MakeFlagsWidget()
+{
+	if (!FlagsContainer.IsValid())
+	{
+		return;
+	}
+
+	FlagsContainer->SetPadding(FMargin(4.0f));
+	FlagsContainer->SetContent(SNullWidget::NullWidget);
+
+	const UStateTree* StateTreePtr = StateTree.Get();
+
+	TArray<void*> RawNodeDatas;
+	StructProperty->AccessRawData(RawNodeDatas);
+	bool bShowCallTick = false;
+	bool bShouldCallTickOnlyOnEvents = false;
+	bool bHasTransitionTick = false;
+	for (void* RawNodeData : RawNodeDatas)
+	{
+		if (const FStateTreeEditorNode* EditorNode = reinterpret_cast<const FStateTreeEditorNode*>(RawNodeData))
+		{
+			bool bUseEditorData = true;
+			// Use the compiled version if it exists. It is more accurate (like with BP tasks) but less interactive (the user needs to compile) :(
+			if (StateTreePtr)
+			{
+				if (const FStateTreeTaskBase* CompiledTask = StateTreePtr->GetNode(StateTreePtr->GetNodeIndexFromId(EditorNode->ID).AsInt32()).GetPtr<const FStateTreeTaskBase>())
+				{
+					if (CompiledTask->bConsideredForScheduling)
+					{
+						bShowCallTick = bShowCallTick || CompiledTask->bShouldCallTick;
+						bShouldCallTickOnlyOnEvents = bShouldCallTickOnlyOnEvents || CompiledTask->bShouldCallTickOnlyOnEvents;
+						bHasTransitionTick = bHasTransitionTick || CompiledTask->bShouldAffectTransitions;
+					}
+					bUseEditorData = false;
+				}
+			}
+
+			if (bUseEditorData)
+			{
+				if (const FStateTreeTaskBase* TreeTaskNodePtr = EditorNode->Node.GetPtr<FStateTreeTaskBase>())
+				{
+					if (TreeTaskNodePtr->bConsideredForScheduling)
+					{
+						bShowCallTick = bShowCallTick || TreeTaskNodePtr->bShouldCallTick;
+						bShouldCallTickOnlyOnEvents = bShouldCallTickOnlyOnEvents || TreeTaskNodePtr->bShouldCallTickOnlyOnEvents;
+						bHasTransitionTick = bHasTransitionTick || TreeTaskNodePtr->bShouldAffectTransitions;
+					}
+				}
+			}
+		}
+	}
+
+	if (bShowCallTick || bShouldCallTickOnlyOnEvents || bHasTransitionTick)
+	{
+		TSharedRef<SHorizontalBox> Box = SNew(SHorizontalBox);
+		const bool bShowTickIcon = bShowCallTick || bHasTransitionTick;
+		if (bShowTickIcon)
+		{
+			Box->AddSlot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(SImage)
+				.Image(FStateTreeEditorStyle::Get().GetBrush("StateTreeEditor.Flags.Tick"))
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+				.ToolTipText(LOCTEXT("TaskTick", "The task ticks at runtime."))
+			];
+		}
+
+		if (!bShowTickIcon && bShouldCallTickOnlyOnEvents)
+		{
+			Box->AddSlot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(SImage)
+					.Image(FStateTreeEditorStyle::Get().GetBrush("StateTreeEditor.Flags.TickOnEvent"))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.ToolTipText(LOCTEXT("TaskTickEvent", "The task ticks on event at runtime."))
+			];
+		}
+
+		FlagsContainer->SetPadding(FMargin(4.0f));
+		FlagsContainer->SetContent(Box);
+	}
+}
 
 FReply FStateTreeEditorNodeDetails::OnRowMouseDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
@@ -685,124 +832,55 @@ void FStateTreeEditorNodeDetails::OnCopyNode()
 
 void FStateTreeEditorNodeDetails::OnPasteNode()
 {
-	FString PastedText;
-	FPlatformApplicationMisc::ClipboardPaste(PastedText);
-
-	if (PastedText.IsEmpty())
-	{
-		return;
-	}
-	
-	// Create node from the clipboard data to figure out the node type. 
-	FStateTreeEditorNode TempNode;
-	UScriptStruct* NodeScriptStruct = TBaseStructure<FStateTreeEditorNode>::Get();
-
-	TArray<UObject*> OuterObjects; 
+	TArray<UObject*> OuterObjects;
 	StructProperty->GetOuterObjects(OuterObjects);
 	if (OuterObjects.IsEmpty())
 	{
 		return;
 	}
 
-	FStateTreeDefaultValueImportErrorContext ErrorPipe;
-	NodeScriptStruct->ImportText(*PastedText, &TempNode, nullptr, PPF_None, &ErrorPipe, NodeScriptStruct->GetName());
-	
-	const UStruct* NodeTypeStruct = TempNode.Node.GetScriptStruct(); 
-	// Only allow valid node types for this property (e.g. do not mix task with conditions).
-	if (ErrorPipe.NumErrors > 0 || !NodeTypeStruct || !NodeTypeStruct->IsChildOf(BaseScriptStruct))
+	FStateTreeEditorNode TempNode;
+	bool bSuccess = UE::StateTreeEditor::EditorNodeUtils::ImportTextAsNode(BaseScriptStruct.Get(), EditorData.Get(), TempNode);
+
+	if (!bSuccess)
 	{
-		FNotificationInfo NotificationInfo(FText::GetEmpty());
-		NotificationInfo.Text = FText::Format(LOCTEXT("NotSupportedByType", "This property only accepts nodes of type {0}."), BaseScriptStruct->GetDisplayNameText());
-		NotificationInfo.ExpireDuration = 5.0f;
-		FSlateNotificationManager::Get().AddNotification(NotificationInfo);
 		return;
 	}
-	
-	// Reject nodes that are not allowed by the schema.
-	const UStateTreeSchema* Schema = EditorData ? EditorData->Schema : nullptr;
-	if (Schema)
-	{
-		bool bNodeIsAllowed = false;
-		
-		// BP nodes are identified by the instance type.
-		if (NodeTypeStruct->IsChildOf(FStateTreeBlueprintEvaluatorWrapper::StaticStruct())
-			|| NodeTypeStruct->IsChildOf(FStateTreeBlueprintTaskWrapper::StaticStruct())
-			|| NodeTypeStruct->IsChildOf(FStateTreeBlueprintConditionWrapper::StaticStruct())
-			|| NodeTypeStruct->IsChildOf(FStateTreeBlueprintConsiderationWrapper::StaticStruct()))
-		{
-			if (const FStateTreeNodeBase* Node = TempNode.Node.GetPtr<FStateTreeNodeBase>())
-			{
-				NodeTypeStruct = Node->GetInstanceDataType(); // Report error with the BP node type, as that is what the user expects to see.
-				if (const UClass* InstanceClass = Cast<UClass>(NodeTypeStruct))
-				{
-					bNodeIsAllowed = Schema->IsClassAllowed(InstanceClass);
-				}
-			}
-		}
-		else
-		{
-			bNodeIsAllowed = Schema->IsStructAllowed(TempNode.Node.GetScriptStruct());
-		}
-		
-		if (!bNodeIsAllowed)
-		{
 
-			FNotificationInfo NotificationInfo(FText::GetEmpty());
-			NotificationInfo.Text = FText::Format(LOCTEXT("NotSupportedBySchema", "Node {0} is not supported by {1} schema."),
-										NodeTypeStruct->GetDisplayNameText(), Schema->GetClass()->GetDisplayNameText());
-			NotificationInfo.ExpireDuration = 5.0f;
-			FSlateNotificationManager::Get().AddNotification(NotificationInfo);
-			return;
-		}
-	}
-	
-	FScopedTransaction Transaction(LOCTEXT("PasteNode", "Paste Node"));
-
-	StructProperty->NotifyPreChange();
-
-	// Reset GUIDs on paste
 	TArray<void*> RawNodeData;
 	StructProperty->AccessRawData(RawNodeData);
 	if (OuterObjects.Num() == RawNodeData.Num())
 	{
-		for (int32 Index = 0; Index < RawNodeData.Num(); Index++)
+		if (UStateTreeEditorData* EditorDataPtr = EditorData.Get())
 		{
-			UObject* OuterObject = OuterObjects[Index];
-			FStateTreeEditorNode* EditorNode = static_cast<FStateTreeEditorNode*>(RawNodeData[Index]);
-			if (EditorNode && OuterObject)
+			FScopedTransaction Transaction(LOCTEXT("PasteNode", "Paste Node"));
+
+			StructProperty->NotifyPreChange();
+
+			// we will likely change the bindings on the Editor Data or the editor node could be global, so record
+			EditorDataPtr->Modify();
+
 			{
-				// Copy
-				*EditorNode = TempNode;
+				UE::StateTreeEditor::FScopedEditorDataFixer DataFixer(EditorDataPtr);
 
-				// Ensure unique instance value
-				UE::StateTreeEditor::EditorNodeUtils::InstantiateStructSubobjects(*OuterObject, EditorNode->Node);
-				if (EditorNode->InstanceObject)
+				for (int32 Index = 0; Index < RawNodeData.Num(); Index++)
 				{
-					EditorNode->InstanceObject = DuplicateObject(EditorNode->InstanceObject, OuterObject);
-				}
-				else
-				{
-					UE::StateTreeEditor::EditorNodeUtils::InstantiateStructSubobjects(*OuterObject, EditorNode->Instance);
-				}
-				
-				const FGuid OldStructID = EditorNode->ID; 
-				EditorNode->ID = FGuid::NewGuid();
-
-				// Copy bindings from the copied node.
-				if (OldStructID.IsValid() && EditorData)
-				{
-					if (FStateTreeEditorPropertyBindings* Bindings = EditorData->GetPropertyEditorBindings())
+					if (FStateTreeEditorNode* EditorNode = static_cast<FStateTreeEditorNode*>(RawNodeData[Index]))
 					{
-						Bindings->CopyBindings(OldStructID, EditorNode->ID);
+						*EditorNode = TempNode;
+
+						constexpr bool bShouldCopyBindings = true;
+						constexpr bool bShouldReinstantiateObjects = true;
+						constexpr bool bShouldRegenerateGUID = true;
+						DataFixer.EditorNodesToFix.Emplace(OuterObjects[Index], *EditorNode, bShouldCopyBindings, bShouldReinstantiateObjects, bShouldRegenerateGUID);
 					}
 				}
-
 			}
+
+			StructProperty->NotifyPostChange(EPropertyChangeType::ValueSet);
+			StructProperty->NotifyFinishedChangingProperties();
 		}
 	}
-
-	StructProperty->NotifyPostChange(EPropertyChangeType::ValueSet);
-	StructProperty->NotifyFinishedChangingProperties();
 
 	if (PropUtils)
 	{
@@ -870,12 +948,14 @@ void FStateTreeEditorNodeDetails::CustomizeChildren(TSharedRef<class IPropertyHa
 		StructBuilder.AddProperty(IDProperty.ToSharedRef());
 	}
 	
+	UStateTreeEditorData* EditorDataPtr = EditorData.Get();
+
 	// Node
-	TSharedRef<FBindableNodeInstanceDetails> NodeDetails = MakeShareable(new FBindableNodeInstanceDetails(NodeProperty, {}, EditorData));
+	TSharedRef<FBindableNodeInstanceDetails> NodeDetails = MakeShareable(new FBindableNodeInstanceDetails(NodeProperty, {}, EditorDataPtr));
 	StructBuilder.AddCustomBuilder(NodeDetails);
 
 	// Instance
-	TSharedRef<FBindableNodeInstanceDetails> InstanceDetails = MakeShareable(new FBindableNodeInstanceDetails(InstanceProperty, IDProperty, EditorData));
+	TSharedRef<FBindableNodeInstanceDetails> InstanceDetails = MakeShareable(new FBindableNodeInstanceDetails(InstanceProperty, IDProperty, EditorDataPtr));
 	StructBuilder.AddCustomBuilder(InstanceDetails);
 
 	// InstanceObject
@@ -919,7 +999,7 @@ void FStateTreeEditorNodeDetails::CustomizeChildren(TSharedRef<class IPropertyHa
 		for (FSortedChild& Child : SortedChildren)
 		{
 			IDetailPropertyRow& ChildRow = StructBuilder.AddProperty(Child.PropertyHandle.ToSharedRef());
-			UE::StateTreeEditor::Internal::ModifyRow(ChildRow, ID, EditorData);
+			UE::StateTreeEditor::Internal::ModifyRow(ChildRow, ID, EditorDataPtr);
 		}
 	}
 }
@@ -950,11 +1030,12 @@ void FStateTreeEditorNodeDetails::OnIdentifierChanged(const UStateTree& InStateT
 	}
 }
 
-void FStateTreeEditorNodeDetails::OnBindingChanged(const FStateTreePropertyPath& SourcePath, const FStateTreePropertyPath& TargetPath)
+void FStateTreeEditorNodeDetails::OnBindingChanged(const FPropertyBindingPath& SourcePath, const FPropertyBindingPath& TargetPath)
 {
 	check(StructProperty);
 
-	if (!EditorData)
+	UStateTreeEditorData* EditorDataPtr = EditorData.Get();
+	if (!EditorDataPtr)
 	{
 		return;
 	}
@@ -970,7 +1051,7 @@ void FStateTreeEditorNodeDetails::OnBindingChanged(const FStateTreePropertyPath&
 		return;
 	}
 
-	const FStateTreeBindingLookup BindingLookup(EditorData);
+	const FStateTreeBindingLookup BindingLookup(EditorDataPtr);
 
 	for (int32 i = 0; i < OuterObjects.Num(); i++)
 	{
@@ -994,8 +1075,9 @@ void FStateTreeEditorNodeDetails::FindOuterObjects()
 {
 	check(StructProperty);
 	
-	EditorData = nullptr;
-	StateTree = nullptr;
+	EditorData.Reset();
+	StateTree.Reset();
+	StateTreeViewModel.Reset();
 
 	TArray<UObject*> OuterObjects;
 	StructProperty->GetOuterObjects(OuterObjects);
@@ -1012,6 +1094,10 @@ void FStateTreeEditorNodeDetails::FindOuterObjects()
 		{
 			StateTree = OuterStateTree;
 			EditorData = OuterEditorData;
+			if (UStateTreeEditingSubsystem* StateTreeEditingSubsystem = GEditor ? GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>() : nullptr)
+			{
+				StateTreeViewModel = StateTreeEditingSubsystem->FindOrAddViewModel(OuterStateTree);
+			}
 			break;
 		}
 	}
@@ -1088,7 +1174,7 @@ int32 FStateTreeEditorNodeDetails::GetNextIndent() const
 	{
 		return 0;
 	}
-	
+
 	const int32 NextIndex = StructProperty->GetIndexInArray() + 1;
 	if (NextIndex >= (int32)NumElements)
 	{
@@ -1100,13 +1186,13 @@ int32 FStateTreeEditorNodeDetails::GetNextIndent() const
 	{
 		return 0;
 	}
-	
+
 	TSharedPtr<IPropertyHandle> NextIndentProperty = NextStructProperty->GetChildHandle(GET_MEMBER_NAME_CHECKED(FStateTreeEditorNode, ExpressionIndent));
 	if (!NextIndentProperty.IsValid())
 	{
 		return 0;
 	}
-	
+
 	uint8 Indent = 0;
 	NextIndentProperty->GetValue(Indent);
 
@@ -1125,10 +1211,10 @@ FText FStateTreeEditorNodeDetails::GetOpenParens() const
 	static_assert(UE::StateTree::MaxExpressionIndent == 4);
 	switch (OpenParens)
 	{
-		case 1: return FText::FromString(TEXT("("));
-		case 2: return FText::FromString(TEXT("(("));
-		case 3: return FText::FromString(TEXT("((("));
-		case 4: return FText::FromString(TEXT("(((("));
+	case 1: return FText::FromString(TEXT("("));
+	case 2: return FText::FromString(TEXT("(("));
+	case 3: return FText::FromString(TEXT("((("));
+	case 4: return FText::FromString(TEXT("(((("));
 	}
 	return FText::GetEmpty();
 }
@@ -1151,6 +1237,13 @@ FText FStateTreeEditorNodeDetails::GetCloseParens() const
 	case 4: return FText::FromString(TEXT("))))"));
 	}
 	return FText::GetEmpty();
+}
+
+FSlateColor FStateTreeEditorNodeDetails::GetContentRowColor() const
+{
+	return UE::StateTreeEditor::DebuggerExtensions::IsEditorNodeEnabled(StructProperty)
+		? FSlateColor::UseForeground()
+		: FSlateColor::UseSubduedForeground();
 }
 
 FText FStateTreeEditorNodeDetails::GetOperandText() const
@@ -1309,6 +1402,12 @@ EVisibility FStateTreeEditorNodeDetails::AreParensVisible() const
 	return EVisibility::Collapsed;
 }
 
+EVisibility FStateTreeEditorNodeDetails::AreFlagsVisible() const
+{
+	bool bVisible = EnumHasAllFlags(GetDefault<UStateTreeEditorUserSettings>()->GetStatesViewDisplayNodeType(), EStateTreeEditorUserSettingsNodeType::Flag);
+	return bVisible ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
 EVisibility FStateTreeEditorNodeDetails::IsIconVisible() const
 {
 	return UE::StateTreeEditor::EditorNodeUtils::IsIconVisible(StructProperty);
@@ -1347,7 +1446,8 @@ FReply FStateTreeEditorNodeDetails::OnDescriptionClicked(const FGeometry& MyGeom
 FText FStateTreeEditorNodeDetails::GetNodeDescription() const
 {
 	check(StructProperty);
-	if (!EditorData)
+	const UStateTreeEditorData* EditorDataPtr = EditorData.Get();
+	if (!EditorDataPtr)
 	{
 		return FText::GetEmpty();
 	}
@@ -1360,7 +1460,7 @@ FText FStateTreeEditorNodeDetails::GetNodeDescription() const
 		FText Description = LOCTEXT("EmptyNodeRich", "<s>None</>");
 		if (const FStateTreeEditorNode* Node = static_cast<FStateTreeEditorNode*>(RawNodeData[0]))
 		{
-			return EditorData->GetNodeDescription(*Node, EStateTreeNodeFormatting::RichText);
+			return EditorDataPtr->GetNodeDescription(*Node, EStateTreeNodeFormatting::RichText);
 		}
 		return Description;
 	}
@@ -1378,7 +1478,8 @@ EVisibility FStateTreeEditorNodeDetails::IsNodeDescriptionVisible() const
 
 	if (ScriptStruct != nullptr && ScriptStruct->IsChildOf(FStateTreeTaskBase::StaticStruct()))
 	{
-		const UStateTreeSchema* Schema = EditorData ? EditorData->Schema : nullptr;
+		const UStateTreeEditorData* EditorDataPtr = EditorData.Get();
+		const UStateTreeSchema* Schema = EditorDataPtr ? EditorDataPtr->Schema : nullptr;
 		if (Schema && Schema->AllowMultipleTasks() == false)
 		{
 			// Single task states use the state name as task name.
@@ -1392,7 +1493,9 @@ EVisibility FStateTreeEditorNodeDetails::IsNodeDescriptionVisible() const
 FText FStateTreeEditorNodeDetails::GetNodeTooltip() const
 {
 	check(StructProperty);
-	if (!EditorData)
+
+	const UStateTreeEditorData* EditorDataPtr = EditorData.Get();
+	if (!EditorDataPtr)
 	{
 		return FText::GetEmpty();
 	}
@@ -1509,9 +1612,9 @@ void FStateTreeEditorNodeDetails::HandleNameCommitted(const FText& NewText, ETex
 
 			StructProperty->NotifyPostChange(EPropertyChangeType::ValueSet);
 
-			if (StateTree)
+			if (const UStateTree* StateTreePtr = StateTree.Get())
 			{
-				UE::StateTree::Delegates::OnIdentifierChanged.Broadcast(*StateTree);
+				UE::StateTree::Delegates::OnIdentifierChanged.Broadcast(*StateTreePtr);
 			}
 
 			if (GEditor)
@@ -1527,10 +1630,82 @@ void FStateTreeEditorNodeDetails::HandleNameCommitted(const FText& NewText, ETex
 	NameSwitcher->SetActiveWidgetIndex(0);
 }
 
+FReply FStateTreeEditorNodeDetails::HandleToggleCompletionTaskClicked()
+{
+	if (FStateTreeEditorNode* Node = UE::StateTreeEditor::EditorNodeUtils::GetMutableCommonNode(StructProperty))
+	{
+		if (UE::StateTreeEditor::EditorNodeUtils::IsTaskEnabled(*Node))
+		{
+			const bool bCurrentValue = UE::StateTreeEditor::EditorNodeUtils::IsTaskConsideredForCompletion(*Node);
+			UE::StateTreeEditor::EditorNodeUtils::SetTaskConsideredForCompletion(*Node, !bCurrentValue);
+		}
+	}
+	return FReply::Handled();
+}
+
+FText FStateTreeEditorNodeDetails::GetToggleCompletionTaskTooltip() const
+{
+	if (const FStateTreeEditorNode* Node = UE::StateTreeEditor::EditorNodeUtils::GetCommonNode(StructProperty))
+	{
+		if (UE::StateTreeEditor::EditorNodeUtils::IsTaskConsideredForCompletion(*Node))
+		{
+			return LOCTEXT("ToggleTaskCompletionEnabled", "Toggle Completion.\n"
+				"The task is considered for state completion.\n"
+				"When the task completes, it will stop ticking, and the state can be considered for transition.");
+		}
+		else
+		{
+			return LOCTEXT("ToggleTaskCompletionDisabled", "Toggle Completion.\n"
+				"The task doesn't affect the state completion.\n"
+				"When the task completes, it will stop ticking.");
+		}
+	}
+	return FText::GetEmpty();
+}
+
+FSlateColor FStateTreeEditorNodeDetails::GetToggleCompletionTaskColor() const
+{
+	if (const FStateTreeEditorNode* Node = UE::StateTreeEditor::EditorNodeUtils::GetCommonNode(StructProperty))
+	{
+		if (UE::StateTreeEditor::EditorNodeUtils::IsTaskConsideredForCompletion(*Node))
+		{
+			return UE::StateTree::Colors::Cyan;
+		}
+	}
+	return FSlateColor(EStyleColor::Foreground);
+}
+
+const FSlateBrush* FStateTreeEditorNodeDetails::GetToggleCompletionTaskIcon() const
+{
+	if (const FStateTreeEditorNode* Node = UE::StateTreeEditor::EditorNodeUtils::GetCommonNode(StructProperty))
+	{
+		if (UE::StateTreeEditor::EditorNodeUtils::IsTaskConsideredForCompletion(*Node))
+		{
+			return FStateTreeEditorStyle::Get().GetBrush("StateTreeEditor.TasksCompletion.Enabled");
+		}
+		else
+		{
+			return FStateTreeEditorStyle::Get().GetBrush("StateTreeEditor.TasksCompletion.Disabled");
+		}
+	}
+	return nullptr;
+}
+
+EVisibility FStateTreeEditorNodeDetails::GetToggleCompletionTaskVisibility() const
+{
+	if (const FStateTreeEditorNode* Node = UE::StateTreeEditor::EditorNodeUtils::GetCommonNode(StructProperty))
+	{
+		return UE::StateTreeEditor::EditorNodeUtils::IsTaskEnabled(*Node) ? EVisibility::Visible : EVisibility::Hidden;
+	}
+	return EVisibility::Collapsed;
+}
+
 FText FStateTreeEditorNodeDetails::GetNodePickerTooltip() const
 {
 	check(StructProperty);
-	if (!EditorData)
+
+	const UStateTreeEditorData* EditorDataPtr = EditorData.Get();
+	if (!EditorDataPtr)
 	{
 		return FText::GetEmpty();
 	}
@@ -1545,7 +1720,7 @@ FText FStateTreeEditorNodeDetails::GetNodePickerTooltip() const
 		FText Description = LOCTEXT("EmptyNodeStyled", "<s>None</>");
 		if (const FStateTreeEditorNode* Node = static_cast<FStateTreeEditorNode*>(RawNodeData[0]))
 		{
-			TextBuilder.AppendLine(EditorData->GetNodeDescription(*Node));
+			TextBuilder.AppendLine(EditorDataPtr->GetNodeDescription(*Node));
 		}
 	}
 
@@ -1681,8 +1856,8 @@ void FStateTreeEditorNodeDetails::GeneratePickerMenu(class FMenuBuilder& InMenuB
 
 	TSharedRef<SStateTreeNodeTypePicker> Picker = SNew(SStateTreeNodeTypePicker)
 		.Schema(EditorData->Schema)
-		.BaseScriptStruct(BaseScriptStruct)
-		.BaseClass(BaseClass)
+		.BaseScriptStruct(BaseScriptStruct.Get())
+		.BaseClass(BaseClass.Get())
 		.CurrentStruct(CommonStruct)
 		.OnNodeTypePicked(SStateTreeNodeTypePicker::FOnNodeStructPicked::CreateSP(this, &FStateTreeEditorNodeDetails::OnNodePicked));
 	
@@ -1753,7 +1928,7 @@ TSharedRef<SWidget> FStateTreeEditorNodeDetails::GenerateOptionsMenu()
 			FCanExecuteAction()
 		));
 
-	// Delete
+	// Delete All
 	MenuBuilder.AddMenuEntry(
 		LOCTEXT("DeleteAllItems", "Delete all"),
 		LOCTEXT("DeleteAllItemsTooltip", "Delete all items"),
@@ -1776,7 +1951,7 @@ TSharedRef<SWidget> FStateTreeEditorNodeDetails::GenerateOptionsMenu()
 	MenuBuilder.EndSection();
 
 	// Append debugger items.
-	UE::StateTreeEditor::DebuggerExtensions::AppendEditorNodeMenuItems(MenuBuilder, StructProperty, EditorData);
+	UE::StateTreeEditor::DebuggerExtensions::AppendEditorNodeMenuItems(MenuBuilder, StructProperty, EditorData.Get());
 
 	return MenuBuilder.MakeWidget();
 }
@@ -1788,7 +1963,17 @@ void FStateTreeEditorNodeDetails::OnDeleteNode() const
 	{
 		if (const TSharedPtr<IPropertyHandleArray> ArrayHandle = ParentHandle->AsArray())
 		{
-			ArrayHandle->DeleteItem(Index);
+			if (UStateTreeEditorData* EditorDataPtr = EditorData.Get())
+			{
+				FScopedTransaction Transaction(LOCTEXT("DeleteNode", "Delete Node"));
+
+				EditorDataPtr->Modify();
+
+				ArrayHandle->DeleteItem(Index);
+
+				UE::StateTreeEditor::FScopedEditorDataFixer DataFixer(EditorDataPtr);
+				DataFixer.bRemoveInvalidBindings = true;
+			}
 		}
 	}
 }
@@ -1799,19 +1984,61 @@ void FStateTreeEditorNodeDetails::OnDeleteAllNodes() const
 	{
 		if (const TSharedPtr<IPropertyHandleArray> ArrayHandle = ParentHandle->AsArray())
 		{
-			ArrayHandle->EmptyArray();
+			if (UStateTreeEditorData* EditorDataPtr = EditorData.Get())
+			{
+				FScopedTransaction Transaction(LOCTEXT("DeleteAllNodes", "Delete All Nodes"));
+
+				EditorDataPtr->Modify();
+
+				ArrayHandle->EmptyArray();
+
+				UE::StateTreeEditor::FScopedEditorDataFixer DataFixer(EditorDataPtr);
+				DataFixer.bRemoveInvalidBindings = true;
+			}
 		}
 	}
 }
 
 void FStateTreeEditorNodeDetails::OnDuplicateNode() const
 {
-	const int32 Index = StructProperty->GetArrayIndex();
+	TArray<UObject*> OuterObjects;
+	StructProperty->GetOuterObjects(OuterObjects);
+	if (OuterObjects.IsEmpty())
+	{
+		return;
+	}
+
+	const int32 ArrayIndex = StructProperty->GetArrayIndex();
 	if (const TSharedPtr<IPropertyHandle> ParentHandle = StructProperty->GetParentHandle())
 	{
 		if (const TSharedPtr<IPropertyHandleArray> ArrayHandle = ParentHandle->AsArray())
 		{
-			ArrayHandle->DuplicateItem(Index);
+			if (UStateTreeEditorData* EditorDataPtr = EditorData.Get())
+			{
+				FScopedTransaction Transaction(LOCTEXT("DuplicateNode", "Duplicate Node"));
+
+				// Might modify the bindings data
+				EditorDataPtr->Modify();
+
+				ArrayHandle->DuplicateItem(ArrayIndex);
+				
+				TSharedRef<IPropertyHandle> DuplicatedStructHandle = ArrayHandle->GetElement(ArrayIndex);
+
+				UE::StateTreeEditor::FScopedEditorDataFixer DataFixer(EditorDataPtr);
+
+				TArray<void*> RawNodeData;
+				StructProperty->AccessRawData(RawNodeData);
+				for (int32 Index = 0; Index < RawNodeData.Num(); ++Index)
+				{
+					if (FStateTreeEditorNode* EditorNode = static_cast<FStateTreeEditorNode*>(RawNodeData[Index]))
+					{
+						constexpr bool bShouldCopyBindings = true;
+						constexpr bool bShouldRegenerateGUID = true;
+						constexpr bool bShouldRenstantiateSubObjects = false; // ArrayHandle Duplication has done deep copies for us
+						DataFixer.EditorNodesToFix.Emplace(OuterObjects[Index], *EditorNode, bShouldCopyBindings, bShouldRenstantiateSubObjects, bShouldRegenerateGUID);
+					}
+				}
+			}
 		}
 	}
 }
@@ -1832,6 +2059,7 @@ void FStateTreeEditorNodeDetails::OnRenameNode() const
 	}
 }
 
+// @todo: refactor it to use FStateTreeEditorDataFixer
 void FStateTreeEditorNodeDetails::OnNodePicked(const UStruct* InStruct) const
 {
 	GEditor->BeginTransaction(LOCTEXT("SelectNode", "Select Node"));
@@ -1851,6 +2079,11 @@ void FStateTreeEditorNodeDetails::OnNodePicked(const UStruct* InStruct) const
 	{
 		PropUtils->ForceRefresh();
 	}
+}
+
+void FStateTreeEditorNodeDetails::HandleAssetChanged()
+{
+	MakeFlagsWidget();
 }
 
 #undef LOCTEXT_NAMESPACE

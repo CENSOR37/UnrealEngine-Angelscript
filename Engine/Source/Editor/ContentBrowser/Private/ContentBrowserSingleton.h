@@ -112,12 +112,27 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual bool IsShowingPrivateContent(const FStringView VirtualFolderPath) override;
 	virtual bool IsFolderShowPrivateContentToggleable(const FStringView VirtualFolderPath) override;
 	virtual const TSharedPtr<FPathPermissionList>& GetShowPrivateContentPermissionList() override;
+	virtual const TSharedPtr<FPathPermissionList>& GetShowEpicInternalContentPermissionList() override;
 	virtual void SetPrivateContentPermissionListDirty() override;
 	virtual void RegisterIsFolderShowPrivateContentToggleableDelegate(FIsFolderShowPrivateContentToggleableDelegate InIsFolderShowPrivateContentToggleableDelegate) override;
 	virtual void UnregisterIsFolderShowPrivateContentToggleableDelegate() override;
 	virtual FDelegateHandle RegisterOnFavoritesChangedHandler(FSimpleDelegate OnFavoritesChanged) override;
 	virtual void UnregisterOnFavoritesChangedDelegate(FDelegateHandle Handle) override;
 	virtual TArray<FString> GetAliasesForPath(const FSoftObjectPath& InPath) const override;
+	virtual void AddCustomTextFilter(const FCustomTextFilterData& FilterData, bool bApplyFilter) override;
+	virtual void DeleteCustomTextFilterByLabel(const FText& FilterLabel) override;
+	virtual void ModifyCustomTextFilterByLabel(const FCustomTextFilterData& NewFilterData, const FText& FilterLabel) override;
+	virtual bool IsAssetViewDoneFiltering() override;
+	virtual void SetSearchText(const FText& NewText) override;
+	virtual void ToggleFolderFavorite(const TArray<FString>& FolderPaths) override;
+	virtual void SetFilterLayout(EFilterBarLayout InFilterBarLayout) override;
+	virtual TSharedPtr<SWidget> GetActiveFilterContainer() override;
+	virtual EFilterBarLayout GetFilterLayout() override;
+	virtual void DockContentBrowserDrawer() override;
+	virtual void RegisterContentSourceFactory(const FName& InContentSourceName, const FContentSourceFactory& InContentSourceFactory) override;
+	virtual void UnregisterContentSourceFactory(const FName& InContentSourceName) override;
+	virtual void ForEachContentSourceFactory(const TFunctionRef<void(const FName&, const FContentSourceFactory&)>& InFunction) override;
+	virtual FOnContentSourceFactoriesChanged& OnContentSourceFactoriesChanged() override;
 
 	/** Broadcast that the favorites have changed. */
 	void BroadcastFavoritesChanged() const;
@@ -136,9 +151,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Single storage location for content browser favorites */
 	TArray<FString> FavoriteFolderPaths;
-
-	/** Docks the current content browser drawer as a tabbed content browser in a layout */
-	void DockContentBrowserDrawer();
 
 private:
 
@@ -213,7 +225,11 @@ private:
 	int32 SettingsStringID;
 
 	FShowPrivateContentState ShowPrivateContentState;
+	FShowPrivateContentState ShowEpicInternalContentState;
 
 	DECLARE_MULTICAST_DELEGATE(FOnFavoritesChangedDelegate);
 	FOnFavoritesChangedDelegate OnFavoritesChanged;
+
+	TMap<FName, FContentSourceFactory> ContentSourceFactories;
+	FOnContentSourceFactoriesChanged ContentSourceFactoriesChangedEvent;
 };

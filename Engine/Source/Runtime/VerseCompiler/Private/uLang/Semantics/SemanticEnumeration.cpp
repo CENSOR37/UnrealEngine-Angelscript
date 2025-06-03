@@ -16,7 +16,7 @@ namespace uLang
 //=======================================================================================
 
 CEnumerator::CEnumerator(CEnumeration& Enumeration, const CSymbol& Name, int32_t Value)
-    : CDefinition(StaticDefinitionKind, Enumeration, Name), _Value(Value), _Enumeration(&Enumeration)
+    : CDefinition(StaticDefinitionKind, Enumeration, Name), _IntValue(Value), _Enumeration(&Enumeration)
 {}
 
 CUTF8String CEnumerator::AsCode() const
@@ -100,4 +100,19 @@ CExprEnumDefinition* CEnumeration::GetIrNode(bool bForce) const
 {
     return static_cast<CExprEnumDefinition*>(CDefinition::GetIrNode(bForce));
 }
+
+CEnumeration::EEnumOpenness CEnumeration::GetOpenness() const
+{
+    const bool bHasOpen = _EffectAttributable.HasAttributeClass(GetProgram()._openClass, GetProgram());
+
+    if (bHasOpen)
+    {
+        // We can't have both open and closed - that's invalid
+        const bool bHasClosed = _EffectAttributable.HasAttributeClass(GetProgram()._closedClass, GetProgram());
+        return bHasClosed ? EEnumOpenness::Invalid : EEnumOpenness::Open;
+    }
+
+    return EEnumOpenness::Closed;
+}
+
 }

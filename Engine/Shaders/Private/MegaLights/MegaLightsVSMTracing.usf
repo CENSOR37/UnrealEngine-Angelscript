@@ -6,11 +6,13 @@
 #include "../LightData.ush"
 #include "../VirtualShadowMaps/VirtualShadowMapProjectionCommon.ush"
 #include "../VirtualShadowMaps/VirtualShadowMapProjectionSpot.ush"
+#include "../VirtualShadowMaps/VirtualShadowMapProjectionDirectional.ush"
 #include "../VirtualShadowMaps/VirtualShadowMapScreenRayTrace.ush"
 #include "MegaLights.ush"
 #include "MegaLightsRayTracing.ush"
 
 RWTexture2D<uint> RWLightSamples;
+RWTexture2D<uint> RWLightSampleRays;
 
 Buffer<uint> CompactedTraceTexelAllocator;
 Buffer<uint> CompactedTraceTexelData;
@@ -18,7 +20,8 @@ Texture2D<float> DownsampledSceneDepth;
 Texture2D<UNORM float3> DownsampledSceneWorldNormal;
 
 SCHEDULER_MIN_PRESSURE
-MAX_OCCUPANCY
+// Avoid for now due to issues with failing compilation when occupancy not reached
+//MAX_OCCUPANCY
 
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void VirtualShadowMapTraceLightSamplesCS(
@@ -34,13 +37,13 @@ void VirtualShadowMapTraceLightSamplesCS(
 		FLightSample LightSample = UnpackLightSample(RWLightSamples[SampleCoord]);
 
 		// Get VSM from LocalLightIndex
-		const FLocalLightData LocalLightData = GetLocalLightDataNonStereo(LightSample.LocalLightIndex);
-		const int VirtualShadowMapId = LocalLightData.VirtualShadowMapId;
+		const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
+		const int VirtualShadowMapId = ForwardLightData.VirtualShadowMapId;
 
 		// Should we select for this separately in the tile classification instead?
 		if (VirtualShadowMapId != INDEX_NONE)
 		{
-			const FDeferredLightData LightData = ConvertToDeferredLight(LocalLightData);
+			const FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
 
 			uint2 ScreenCoord = SampleCoordToScreenCoord(SampleCoord);
 			uint2 DownsampledScreenCoord = SampleCoordToDownsampledScreenCoord(SampleCoord);
@@ -50,7 +53,12 @@ void VirtualShadowMapTraceLightSamplesCS(
 			float3 SceneWorldNormal = normalize(DecodeNormal(DownsampledSceneWorldNormal[DownsampledScreenCoord]));
 			float3 TranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(ScreenUV, SceneDepth);
 
-			const float3 ToLightDirection = normalize(LightData.TranslatedWorldPosition - TranslatedWorldPosition);
+			bool bDirectionalLight = !LightData.bRadialLight;
+
+			const float3 ToLightDirection =
+				bDirectionalLight ?
+				LightData.Direction :
+				normalize(LightData.TranslatedWorldPosition - TranslatedWorldPosition);
 
 			// Currently using the embedded SMRT ray sampling; could change this to use this one easily if needed
 			//FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, SampleCoord);
@@ -86,30 +94,67 @@ void VirtualShadowMapTraceLightSamplesCS(
 				SceneWorldNormal
 			);
 
-			LightSample.bVisible = VSMResult.bValid && VSMResult.ShadowFactor > 0.5f;
+			if (!VSMResult.bValid || VSMResult.ShadowFactor < 0.5f)
+			{
+				LightSample.bVisible = false;
+			}
+
 #else
-			FLightShaderParameters LightParameters = ConvertFromLocal(LocalLightData);
+			FLightShaderParameters LightParameters = ConvertFromForward(ForwardLightData);
 
-			FSMRTTraceSettings Settings = GetSMRTTraceSettingsLocal();
-			Settings.RayCount = 1;
-			Settings.AdaptiveRayCount = 0;
+			FVirtualShadowMapSampleResult Result;
 
-			FVirtualShadowMapSampleResult Result = TraceLocalLight(
-				VirtualShadowMapId,
-				LightParameters,
-				SampleCoord,
-				SceneDepth,
-				TranslatedWorldPosition,
-				RayStartOffset,
-				StepOffset,
-				SceneWorldNormal,
-				Settings
-			);
+			// TODO: Possibly worth a permutation for register pressure reasons
+			if (bDirectionalLight)
+			{
+				FSMRTTraceSettings Settings = GetSMRTTraceSettingsDirectional();
+				// Certain settings may be less desirable with the MegaLights path, but since there
+				// is typically only one directional light, it makes sense to respect the cvars
+				// which can be set up as desired for this path.
+				//Settings.RayCount = 1;
+				//Settings.AdaptiveRayCount = 0;
 
-			LightSample.bVisible = Result.ShadowFactor > 0.5f;
+				Result = TraceDirectional(
+					VirtualShadowMapId,
+					LightParameters,
+					SampleCoord,
+					SceneDepth,
+					TranslatedWorldPosition,
+					RayStartOffset,
+					StepOffset,
+					SceneWorldNormal,
+					Settings);
+			}
+			else
+			{
+				FSMRTTraceSettings Settings = GetSMRTTraceSettingsLocal();
+				Settings.RayCount = 1;
+				Settings.AdaptiveRayCount = 0;
+
+				Result = TraceLocalLight(
+					VirtualShadowMapId,
+					LightParameters,
+					SampleCoord,
+					SceneDepth,
+					TranslatedWorldPosition,
+					RayStartOffset,
+					StepOffset,
+					SceneWorldNormal,
+					Settings
+				);
+			}
+
+			if (!Result.bValid || Result.ShadowFactor < 0.5f)
+			{
+				LightSample.bVisible = false;
+			}
 #endif
 
-			LightSample.bCompleted = true;
+			// Mark sample as complete to skip continuation
+			FLightSampleRay LightSampleRay = UnpackLightSampleRay(RWLightSampleRays[SampleCoord]);
+			LightSampleRay.bCompleted = true;
+
+			RWLightSampleRays[SampleCoord] = PackLightSampleRay(LightSampleRay);
 			RWLightSamples[SampleCoord] = PackLightSample(LightSample);
 		}
 	}

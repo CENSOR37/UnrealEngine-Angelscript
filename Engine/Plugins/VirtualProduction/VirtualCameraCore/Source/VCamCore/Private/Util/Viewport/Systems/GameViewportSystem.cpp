@@ -2,9 +2,12 @@
 
 #include "GameViewportSystem.h"
 
+#include "GameFramework/PlayerController.h"
 #include "LogVCamCore.h"
 #include "Output/ViewTargetPolicy/GameplayViewTargetPolicy.h"
 #include "VCamComponent.h"
+
+#include "Algo/AnyOf.h"
 
 #include "Engine/Engine.h"
 #include "Engine/GameEngine.h"
@@ -52,7 +55,7 @@ namespace UE::VCamCore
 		return LockProvider ? LockProvider->GetTypedOuter<AActor>() : nullptr;
 	}
 
-	bool FGameViewportSystem::ShouldLockViewport(EVCamTargetViewportID ViewportID) const
+	bool FGameViewportSystem::IsViewportLocked(EVCamTargetViewportID ViewportID) const
 	{
 		const FLockInfo* LockInfo = LockInfos.Find(ViewportID);
 		UVCamOutputProviderBase* LockProvider = LockInfo ? LockInfo->LockProvider.Get() : nullptr;
@@ -176,19 +179,30 @@ namespace UE::VCamCore
 			return;
 		}
 
-		if (LockInfo)
+		auto NonNullPlayerControllerPredicate = [](APlayerController* PC)
 		{
-			ReleaseViewTarget(ViewportID);
-		}
-			
+			return PC != nullptr;
+		};
+		
 		constexpr bool bWillBeActive = true;
 		const FDeterminePlayerControllersTargetPolicyParams DeterminePlayersParams{ LockProvider, TargetCamera, bWillBeActive };
 		const TArray<APlayerController*> PlayerControllers = ViewTargetPolicy->DeterminePlayerControllers(DeterminePlayersParams);
 
+		const bool bHasPlayerController = Algo::AnyOf( PlayerControllers, NonNullPlayerControllerPredicate );
+		if (!bHasPlayerController)
+		{
+			return;
+		}
+		
+		if (LockInfo)
+		{
+			ReleaseViewTarget(ViewportID);
+		}
+
 		FUpdateViewTargetPolicyParams UpdateViewTargetParams {{ DeterminePlayersParams }};
-		Algo::Transform(PlayerControllers, UpdateViewTargetParams.PlayerControllers, [](APlayerController* PC){ return PC; });
+		Algo::TransformIf(PlayerControllers, UpdateViewTargetParams.PlayerControllers, NonNullPlayerControllerPredicate, [](APlayerController* PC){ return PC; });
 		LockInfo = LockInfo ? LockInfo : &LockInfos.Add(ViewportID);
-		Algo::Transform(PlayerControllers, LockInfo->PlayersWhoseViewTargetWasSet, [](APlayerController* PC){ return PC; });
+		Algo::TransformIf(PlayerControllers, LockInfo->PlayersWhoseViewTargetWasSet, NonNullPlayerControllerPredicate,  [](APlayerController* PC){ return PC; });
 	
 		ViewTargetPolicy->UpdateViewTarget(UpdateViewTargetParams);
 	}

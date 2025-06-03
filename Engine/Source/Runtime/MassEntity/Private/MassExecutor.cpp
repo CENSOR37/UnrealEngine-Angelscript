@@ -5,6 +5,7 @@
 #include "MassProcessor.h"
 #include "MassCommandBuffer.h"
 #include "MassExecutionContext.h"
+#include "MassProcessingContext.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
 namespace UE::Mass::Executor
@@ -14,15 +15,17 @@ FORCEINLINE void ExecuteProcessors(FMassEntityManager& EntityManager, TArrayView
 {
 	for (UMassProcessor* Proc : Processors)
 	{
-		Proc->CallExecute(EntityManager, ExecutionContext);
+		if (LIKELY(Proc->IsActive()))
+		{
+			Proc->CallExecute(EntityManager, ExecutionContext);
+		}
 	}
 }
 
-void Run(FMassRuntimePipeline& RuntimePipeline, FMassProcessingContext& ProcessingContext)
+void Run(FMassRuntimePipeline& RuntimePipeline, FProcessingContext& ProcessingContext)
 {
-	if (!ensure(ProcessingContext.EntityManager) || 
-		!ensure(ProcessingContext.DeltaSeconds >= 0.f) ||
-		!ensure(RuntimePipeline.GetProcessors().Find(nullptr) == INDEX_NONE))
+	if (!ensure(ProcessingContext.GetDeltaSeconds() >= 0.f) 
+		|| !ensure(RuntimePipeline.GetProcessors().Find(nullptr) == INDEX_NONE))
 	{
 		return;
 	}
@@ -31,12 +34,11 @@ void Run(FMassRuntimePipeline& RuntimePipeline, FMassProcessingContext& Processi
 	RunProcessorsView(RuntimePipeline.GetMutableProcessors(), ProcessingContext);
 }
 
-void RunSparse(FMassRuntimePipeline& RuntimePipeline, FMassProcessingContext& ProcessingContext, FMassArchetypeHandle Archetype, TConstArrayView<FMassEntityHandle> Entities)
+void RunSparse(FMassRuntimePipeline& RuntimePipeline, FProcessingContext& ProcessingContext, FMassArchetypeHandle Archetype, TConstArrayView<FMassEntityHandle> Entities)
 {
-	if (!ensure(ProcessingContext.EntityManager) ||
-		!ensure(RuntimePipeline.GetProcessors().Find(nullptr) == INDEX_NONE) ||
-		RuntimePipeline.Num() == 0 ||
-		!ensureMsgf(Archetype.IsValid(), TEXT("The Archetype passed in to UE::Mass::Executor::RunSparse is invalid")))
+	if (!ensure(RuntimePipeline.GetProcessors().Find(nullptr) == INDEX_NONE) 
+		|| RuntimePipeline.Num() == 0 
+		|| !ensureMsgf(Archetype.IsValid(), TEXT("The Archetype passed in to UE::Mass::Executor::RunSparse is invalid")))
 	{
 		return;
 	}
@@ -47,12 +49,11 @@ void RunSparse(FMassRuntimePipeline& RuntimePipeline, FMassProcessingContext& Pr
 	RunProcessorsView(RuntimePipeline.GetMutableProcessors(), ProcessingContext, MakeArrayView(&EntityCollection, 1));
 }
 
-void RunSparse(FMassRuntimePipeline& RuntimePipeline, FMassProcessingContext& ProcessingContext, const FMassArchetypeEntityCollection& EntityCollection)
+void RunSparse(FMassRuntimePipeline& RuntimePipeline, FProcessingContext& ProcessingContext, const FMassArchetypeEntityCollection& EntityCollection)
 {
-	if (!ensure(ProcessingContext.EntityManager) ||
-		!ensure(RuntimePipeline.GetProcessors().Find(nullptr) == INDEX_NONE) ||
-		RuntimePipeline.Num() == 0 ||
-		!ensureMsgf(EntityCollection.GetArchetype().IsValid(), TEXT("The Archetype of EntityCollection passed in to UE::Mass::Executor::RunSparse is invalid")))
+	if (!ensure(RuntimePipeline.GetProcessors().Find(nullptr) == INDEX_NONE) 
+		|| RuntimePipeline.Num() == 0
+		|| !ensureMsgf(EntityCollection.GetArchetype().IsValid(), TEXT("The Archetype of EntityCollection passed in to UE::Mass::Executor::RunSparse is invalid")))
 	{
 		return;
 	}
@@ -62,9 +63,9 @@ void RunSparse(FMassRuntimePipeline& RuntimePipeline, FMassProcessingContext& Pr
 	RunProcessorsView(RuntimePipeline.GetMutableProcessors(), ProcessingContext, MakeArrayView(&EntityCollection, 1));
 }
 
-void Run(UMassProcessor& Processor, FMassProcessingContext& ProcessingContext)
+void Run(UMassProcessor& Processor, FProcessingContext& ProcessingContext)
 {
-	if (!ensure(ProcessingContext.EntityManager) || !ensure(ProcessingContext.DeltaSeconds >= 0.f))
+	if (!ensure(ProcessingContext.GetDeltaSeconds() >= 0.f))
 	{
 		return;
 	}
@@ -75,15 +76,8 @@ void Run(UMassProcessor& Processor, FMassProcessingContext& ProcessingContext)
 	RunProcessorsView(MakeArrayView(&ProcPtr, 1), ProcessingContext);
 }
 
-void RunProcessorsView(TArrayView<UMassProcessor* const> Processors, FMassProcessingContext& ProcessingContext, TConstArrayView<FMassArchetypeEntityCollection> EntityCollections)
+void RunProcessorsView(TArrayView<UMassProcessor* const> Processors, FProcessingContext& ProcessingContext, TConstArrayView<FMassArchetypeEntityCollection> EntityCollections)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(RunProcessorsView);
-
-	if (!ProcessingContext.EntityManager)
-	{
-		UE_LOG(LogMass, Error, TEXT("%s ProcessingContext.EntityManager is null. Baling out."), ANSI_TO_TCHAR(__FUNCTION__));
-		return;
-	}
 #if WITH_MASSENTITY_DEBUG
 	if (Processors.Find(nullptr) != INDEX_NONE)
 	{
@@ -92,73 +86,34 @@ void RunProcessorsView(TArrayView<UMassProcessor* const> Processors, FMassProces
 	}
 #endif // WITH_MASSENTITY_DEBUG
 
-	TRACE_CPUPROFILER_EVENT_SCOPE_STR("MassExecutor RunProcessorsView")
+	TRACE_CPUPROFILER_EVENT_SCOPE(MassExecutor_RunProcessorsView);
 
-	FMassExecutionContext ExecutionContext(*ProcessingContext.EntityManager.Get(), ProcessingContext.DeltaSeconds);
+	FMassExecutionContext& ExecutionContext = ProcessingContext.GetExecutionContext();
+	FMassEntityManager& EntityManager = *ProcessingContext.GetEntityManager();
+	FMassEntityManager::FScopedProcessing ProcessingScope = EntityManager.NewProcessingScope();
 
-	// if ProcessingContext points at a valid CommandBuffer use that one, otherwise manually create a new command buffer 
-	// to let the default one still be used by code unaware of mass processing
-	TSharedPtr<FMassCommandBuffer> CommandBuffer = ProcessingContext.CommandBuffer 
-		? ProcessingContext.CommandBuffer : MakeShareable(new FMassCommandBuffer());
-	ExecutionContext.SetDeferredCommandBuffer(CommandBuffer);
-	ExecutionContext.SetFlushDeferredCommands(false);
-	ExecutionContext.SetAuxData(ProcessingContext.AuxData);
-	ExecutionContext.SetExecutionType(EMassExecutionContextType::Processor);
-
-	FMassEntityManager& EntityManager = *ProcessingContext.EntityManager.Get();
+	if (EntityCollections.Num() == 0)
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE_STR("Execute Processors")
-		
-		FMassEntityManager::FScopedProcessing ProcessingScope = EntityManager.NewProcessingScope();
-
-		if (EntityCollections.Num() == 0)
-		{
-			ExecuteProcessors(*ProcessingContext.EntityManager, Processors, ExecutionContext);
-		}
-		else
-		{
-			// @todo change ExecutionContext to contain a TConstArrayView of collections. Will lead up to changes in the entity query as well.
-			for (const FMassArchetypeEntityCollection& Collection : EntityCollections)
-			{
-				ExecutionContext.SetEntityCollection(Collection);
-				ExecuteProcessors(*ProcessingContext.EntityManager, Processors, ExecutionContext);
-				ExecutionContext.ClearEntityCollection();
-			}
-		}
+		ExecuteProcessors(EntityManager, Processors, ExecutionContext);
 	}
-	
-	if (ProcessingContext.bFlushCommandBuffer)
-	{		
-		TRACE_CPUPROFILER_EVENT_SCOPE_STR("Flush Deferred Commands")
-		
-		ExecutionContext.SetFlushDeferredCommands(true);
-		// append the commands added from other, non-processor sources (like MassAgentSubsystem)
-		ensure(!EntityManager.Defer().IsFlushing());
-		ensure(!ExecutionContext.Defer().IsFlushing());
-		ExecutionContext.Defer().MoveAppend(EntityManager.Defer());
-		ExecutionContext.FlushDeferred();
-	}
-	// else make sure we don't just lose the commands. Append to the command buffer requested via
-	// ProcessingContext.CommandBuffer or to the default EntityManager's command buffer.
-	else if (CommandBuffer->HasPendingCommands() && CommandBuffer != ProcessingContext.CommandBuffer)
+	else
 	{
-		if (ProcessingContext.CommandBuffer)
+		for (const FMassArchetypeEntityCollection& Collection : EntityCollections)
 		{
-			ProcessingContext.CommandBuffer->MoveAppend(*CommandBuffer.Get());
-		}
-		else if (CommandBuffer.Get() != &EntityManager.Defer())
-		{
-			EntityManager.AppendCommands(CommandBuffer);
+			ExecutionContext.SetEntityCollection(Collection);
+			ExecuteProcessors(EntityManager, Processors, ExecutionContext);
+			ExecutionContext.ClearEntityCollection();
 		}
 	}
 }
 
 struct FMassExecutorDoneTask
 {
-	FMassExecutorDoneTask(const FMassExecutionContext& InExecutionContext, TFunction<void()> InOnDoneNotification, const FString& InDebugName)
+	FMassExecutorDoneTask(FMassExecutionContext&& InExecutionContext, TFunction<void()> InOnDoneNotification, const FString& InDebugName, ENamedThreads::Type InDesiredThread)
 		: ExecutionContext(InExecutionContext)
 		, OnDoneNotification(InOnDoneNotification)
 		, DebugName(InDebugName)
+		, DesiredThread(InDesiredThread)
 	{
 	}
 	static TStatId GetStatId()
@@ -166,7 +121,11 @@ struct FMassExecutorDoneTask
 		RETURN_QUICK_DECLARE_CYCLE_STAT(FMassExecutorDoneTask, STATGROUP_TaskGraphTasks);
 	}
 
-	static ENamedThreads::Type GetDesiredThread() { return ENamedThreads::GameThread; }
+	ENamedThreads::Type GetDesiredThread()
+	{
+		return DesiredThread;
+	}
+
 	static ESubsequentsMode::Type GetSubsequentsMode() { return ESubsequentsMode::TrackSubsequents; }
 	void DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 	{
@@ -190,38 +149,28 @@ private:
 	FMassExecutionContext ExecutionContext;
 	TFunction<void()> OnDoneNotification;
 	FString DebugName;
+	ENamedThreads::Type DesiredThread;
 };
 
-FGraphEventRef TriggerParallelTasks(UMassProcessor& Processor, FMassProcessingContext& ProcessingContext, TFunction<void()> OnDoneNotification)
+FGraphEventRef TriggerParallelTasks(UMassProcessor& Processor, FProcessingContext&& ProcessingContext, TFunction<void()> OnDoneNotification, ENamedThreads::Type CurrentThread)
 {
-	if (!ProcessingContext.EntityManager)
-	{
-		UE_LOG(LogMass, Error, TEXT("%s ProcessingContext.EntityManager is null. Baling out."), ANSI_TO_TCHAR(__FUNCTION__));
-		return FGraphEventRef();
-	}
+	TRACE_CPUPROFILER_EVENT_SCOPE(MassExecutor_RunParallel);
 
-	TRACE_CPUPROFILER_EVENT_SCOPE_STR("MassExecutor RunParallel")
-
-	// not going through FMassEntityManager::CreateExecutionContext on purpose - we do need a separate command buffer
-	FMassExecutionContext ExecutionContext(*ProcessingContext.EntityManager.Get(), ProcessingContext.DeltaSeconds);
-	TSharedPtr<FMassCommandBuffer> CommandBuffer = ProcessingContext.CommandBuffer
-		? ProcessingContext.CommandBuffer : MakeShareable(new FMassCommandBuffer());
-	ExecutionContext.SetDeferredCommandBuffer(CommandBuffer);
-	ExecutionContext.SetFlushDeferredCommands(false);
-	ExecutionContext.SetAuxData(ProcessingContext.AuxData);
-	ExecutionContext.SetExecutionType(EMassExecutionContextType::Processor);
+	// We need to transfer ProcessingContext's ExecutionContext - otherwise ProcessingContext's destructor will attempt
+	// flushing stored commands. 
+	FMassExecutionContext ExecutionContext = MoveTemp(ProcessingContext).GetExecutionContext();
 
 	FGraphEventRef CompletionEvent;
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE_STR("Dispatch Processors")
-		CompletionEvent = Processor.DispatchProcessorTasks(ProcessingContext.EntityManager, ExecutionContext, {});
+		CompletionEvent = Processor.DispatchProcessorTasks(ProcessingContext.GetEntityManager(), ExecutionContext, {});
 	}
 
 	if (CompletionEvent.IsValid())
 	{
 		const FGraphEventArray Prerequisites = { CompletionEvent };
 		CompletionEvent = TGraphTask<FMassExecutorDoneTask>::CreateTask(&Prerequisites)
-			.ConstructAndDispatchWhenReady(ExecutionContext, OnDoneNotification, Processor.GetName());
+			.ConstructAndDispatchWhenReady(MoveTemp(ExecutionContext), OnDoneNotification, Processor.GetName(), CurrentThread);
 	}
 
 	return CompletionEvent;
@@ -230,7 +179,7 @@ FGraphEventRef TriggerParallelTasks(UMassProcessor& Processor, FMassProcessingCo
 //-----------------------------------------------------------------------------
 // DEPRECATED
 //-----------------------------------------------------------------------------
-void RunProcessorsView(TArrayView<UMassProcessor* const> Processors, FMassProcessingContext& ProcessingContext, const FMassArchetypeEntityCollection* EntityCollection)
+void RunProcessorsView(TArrayView<UMassProcessor* const> Processors, FProcessingContext& ProcessingContext, const FMassArchetypeEntityCollection* EntityCollection)
 {
 	if (EntityCollection)
 	{
@@ -240,6 +189,13 @@ void RunProcessorsView(TArrayView<UMassProcessor* const> Processors, FMassProces
 	{
 		RunProcessorsView(Processors, ProcessingContext);
 	}
+}
+
+inline FGraphEventRef TriggerParallelTasks(UMassProcessor& Processor, FProcessingContext& ProcessingContext, TFunction<void()> OnDoneNotification
+		, ENamedThreads::Type CurrentThread)
+{
+	FProcessingContext LocalContext = ProcessingContext;
+	return TriggerParallelTasks(Processor, MoveTemp(ProcessingContext), OnDoneNotification, CurrentThread);
 }
 
 } // namespace UE::Mass::Executor

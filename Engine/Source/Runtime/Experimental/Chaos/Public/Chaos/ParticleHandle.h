@@ -567,7 +567,6 @@ public:
 		SetGeometry(Chaos::FImplicitObjectPtr(InData.GetGeometry()));
 		SetUniqueIdx(InData.UniqueIdx());
 		SetSpatialIdx(InData.SpatialIdx());
-		SetResimType(InData.ResimType());
 		SetParticleID(InData.ParticleID());
 	}
 
@@ -591,6 +590,10 @@ public:
 	const FImplicitObjectRef GetGeometry() const { return GeometryParticles->GetGeometry(ParticleIdx).GetReference(); }
 	void SetGeometry(const FImplicitObjectPtr& InGeometry) { GeometryParticles->SetGeometry(ParticleIdx, InGeometry); }
 	void MergeGeometry(TArray<Chaos::FImplicitObjectPtr>&& Objects);
+
+	// Set a flag on all Unions to indicate that any add/remove operations are errors.
+	// This is called when the shapes are shared between GT/PT
+	void LockGeometry();
 
 	UE_DEPRECATED(5.4, "Use GetGeometry instead")
 	TSerializablePtr<FImplicitObject> Geometry() const { check(false); return TSerializablePtr<FImplicitObject>(); }
@@ -1286,6 +1289,16 @@ public:
 	inline void SetUpdateKinematicFromSimulation(bool bUpdateKinematicFromSimulation)
 	{
 		PBDRigidParticles->ControlFlags(ParticleIdx).SetUpdateKinematicFromSimulation(bUpdateKinematicFromSimulation);
+	}
+
+	inline bool GyroscopicTorqueEnabled() const
+	{
+		return ControlFlags().GetGyroscopicTorqueEnabled();
+	}
+
+	inline void SetGyroscopicTorqueEnabled(bool bEnabled)
+	{
+		PBDRigidParticles->ControlFlags(ParticleIdx).SetGyroscopicTorqueEnabled(bEnabled);
 	}
 
 	inline bool CCDEnabled() const
@@ -2776,6 +2789,10 @@ public:
 
 	const FImplicitObjectRef GetGeometry() const { return MNonFrequentData.Read().GetGeometry(); }
 
+	// Set a flag on all Unions to indicate that any add/remove operations are errors.
+	// This is called when the shapes are shared between GT/PT
+	void LockGeometry();
+
 	UE_DEPRECATED(5.4, "Use SetGeometry with an array of Chaos::FImplicitObjectPtr instead")
 	void SetGeometry(TUniquePtr<FImplicitObject>&& UniqueGeometry) { check(false); }
 	
@@ -2786,7 +2803,7 @@ public:
     void SetGeometry(TSerializablePtr<FImplicitObject> RawGeometry) { check(false); }
 
 	UE_DEPRECATED(5.4, "Use MergeGeometry with an array of Chaos::FImplicitObjectPtr instead")
-	CHAOS_API void MergeGeometry(TArray<TUniquePtr<FImplicitObject>>&& Objects) { check(false); }
+	void MergeGeometry(TArray<TUniquePtr<FImplicitObject>>&& Objects) { check(false); }
 
 	UE_DEPRECATED(5.4, "Use GetGeometry instead")
 	TSharedPtr<const FImplicitObject,ESPMode::ThreadSafe> SharedGeometryLowLevel() const { check(false); return nullptr; }
@@ -3399,6 +3416,12 @@ public:
 		MMiscData.Modify(true, MDirtyFlags, Proxy, [bUpdateKinematicFromSimulation](auto& Data) { Data.SetUpdateKinematicFromSimulation(bUpdateKinematicFromSimulation); });
 	}
 
+	bool GyroscopicTorqueEnabled() const { return MMiscData.Read().GyroscopicTorqueEnabled(); }
+	void SetGyroscopicTorqueEnabled(const bool bGyroscopicTorqueEnabled)
+	{
+		MMiscData.Modify(true, MDirtyFlags, Proxy, [bGyroscopicTorqueEnabled](auto& Data) { Data.SetGyroscopicTorqueEnabled(bGyroscopicTorqueEnabled); });
+	}
+
 	bool OneWayInteraction() const { return MMiscData.Read().OneWayInteraction(); }
 	void SetOneWayInteraction(const bool bInEnabled)
 	{
@@ -3689,6 +3712,16 @@ public:
 	static const TPBDRigidParticle<T, d>* Cast(const TGeometryParticle<T, d>* Particle)
 	{
 		return Particle ? Particle->CastToRigidParticle() : nullptr;
+	}
+
+	FRigidParticleControlFlags ControlFlags() const
+	{
+		return MMiscData.Read().ControlFlags();
+	}
+
+	void SetControlFlags(const FRigidParticleControlFlags& Flags)
+	{
+		MMiscData.Modify(true,MDirtyFlags,Proxy,[Flags](auto& Data){ Data.SetControlFlags(Flags);});
 	}
 
 private:

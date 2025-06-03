@@ -5,6 +5,8 @@
 #if USE_USD_SDK
 
 #include "MeshTranslationImpl.h"
+#include "Objects/USDInfoCache.h"
+#include "Objects/USDPrimLinkCache.h"
 #include "USDAssetCache3.h"
 #include "USDAssetUserData.h"
 #include "USDConversionUtils.h"
@@ -12,7 +14,6 @@
 #include "USDErrorUtils.h"
 #include "USDGeomMeshConversion.h"
 #include "USDGroomTranslatorUtils.h"
-#include "USDInfoCache.h"
 #include "USDIntegrationUtils.h"
 #include "USDLayerUtils.h"
 #include "USDLog.h"
@@ -450,13 +451,10 @@ namespace UsdSkelRootTranslatorImpl
 		InSkeletonCache.ComputeSkelBindings(InSkeletonRoot, &SkeletonBindings, pxr::UsdTraverseInstanceProxies());
 		if (SkeletonBindings.size() < 1)
 		{
-			FUsdLogManager::LogMessage(
-				EMessageSeverity::Warning,
-				FText::Format(
-					LOCTEXT("InvalidBinding", "SkelRoot {0} doesn't have any binding. No skinned mesh will be generated."),
-					FText::FromString(UsdToUnreal::ConvertPath(InSkeletonRoot.GetPath()))
-				)
-			);
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT("InvalidBinding", "SkelRoot {0} doesn't have any binding. No skinned mesh will be generated."),
+				FText::FromString(UsdToUnreal::ConvertPath(InSkeletonRoot.GetPath()))
+			));
 			return false;
 		}
 
@@ -565,7 +563,8 @@ namespace UsdSkelRootTranslatorImpl
 							LODIndex,
 							NumPointsBeforeThisMesh,
 							InOutUsedMorphTargetNames,
-							*OutBlendShapes
+							*OutBlendShapes,
+							Options
 						);
 					}
 				}

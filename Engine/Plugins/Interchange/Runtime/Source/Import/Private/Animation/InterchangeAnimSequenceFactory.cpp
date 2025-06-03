@@ -59,93 +59,32 @@ namespace UE::Interchange::Private
 		return true;
 	}
 
-	bool CreateAttributeStepCurve(UAnimSequence* TargetSequence
-		, TArray<FInterchangeStepCurve>& StepCurves
-		, const FString& CurveName
-		, const FString& BoneName
-		, const int32 CurveFlags
-		, const bool bDoNotImportCurveWithZero)
+	template <class T>
+	bool ConvertToRichCurve(const TOptional<TArray<T>>& OptionalValues, const TArray<float>& Keys, FRichCurve& OutRichCurve)
 	{
-		//For bone attribute we support only single curve type (structured type like vector are not allowed)
-		if (!TargetSequence || StepCurves.Num() != 1 || CurveName.IsEmpty())
+		if (!OptionalValues.IsSet())
 		{
 			return false;
 		}
 
-		if (bDoNotImportCurveWithZero)
+		const TArray<T>& Values = OptionalValues.GetValue();
+		if (Values.Num() != Keys.Num())
 		{
-			bool bAllCurveValuesZero = true;
-			for (const FInterchangeStepCurve& StepCurve : StepCurves)
-			{
-				if (StepCurve.FloatKeyValues.IsSet())
-				{
-					if (!AreAllValuesZero<float>(StepCurve.FloatKeyValues.GetValue(), [](const float& Value)
-						{
-							return FMath::IsNearlyZero(Value);
-						}))
-					{
-						bAllCurveValuesZero = false;
-						break;
-					}
-				}
-				else if (StepCurve.IntegerKeyValues.IsSet())
-				{
-					if (!AreAllValuesZero<int32>(StepCurve.IntegerKeyValues.GetValue(), [](const int32& Value)
-						{
-							return (Value == 0);
-						}))
-					{
-						bAllCurveValuesZero = false;
-						break;
-					}
-				}
-				else if (StepCurve.StringKeyValues.IsSet())
-				{
-					if (!AreAllValuesZero<FString>(StepCurve.StringKeyValues.GetValue(), [](const FString& Value)
-						{
-							return Value.IsEmpty();
-						}))
-					{
-						bAllCurveValuesZero = false;
-						break;
-					}
-				}
-			}
-			if (bAllCurveValuesZero)
-			{
-				return false;
-			}
+			return false;
 		}
 
-		bool bResult = false;
-		for (const FInterchangeStepCurve& StepCurve : StepCurves)
+		OutRichCurve.Keys.Reserve(Keys.Num());
+
+		for (size_t CurveEntryIndex = 0; CurveEntryIndex < Keys.Num(); CurveEntryIndex++)
 		{
-			if (StepCurve.FloatKeyValues.IsSet())
-			{
-				bResult |= UE::Anim::AddTypedCustomAttribute<FFloatAnimationAttribute, float>(FName(CurveName)
-					, FName(BoneName)
-					, TargetSequence
-					, MakeArrayView(StepCurve.KeyTimes)
-					, MakeArrayView(StepCurve.FloatKeyValues.GetValue()));
-			}
-			else if (StepCurve.IntegerKeyValues.IsSet())
-			{
-				bResult |= UE::Anim::AddTypedCustomAttribute<FIntegerAnimationAttribute, int32>(FName(CurveName)
-					, FName(BoneName)
-					, TargetSequence
-					, MakeArrayView(StepCurve.KeyTimes)
-					, MakeArrayView(StepCurve.IntegerKeyValues.GetValue()));
-			}
-			else if (StepCurve.StringKeyValues.IsSet())
-			{
-				bResult |= UE::Anim::AddTypedCustomAttribute<FStringAnimationAttribute, FString>(FName(CurveName)
-					, FName(BoneName)
-					, TargetSequence
-					, MakeArrayView(StepCurve.KeyTimes)
-					, MakeArrayView(StepCurve.StringKeyValues.GetValue()));
-			}
+			FKeyHandle RichCurveKeyHandle = OutRichCurve.AddKey(Keys[CurveEntryIndex], Values[CurveEntryIndex]);
+			FRichCurveKey& RichCurveKey = OutRichCurve.GetKey(RichCurveKeyHandle);
+			RichCurveKey.InterpMode = ERichCurveInterpMode::RCIM_Constant;
 		}
-		return bResult;
+
+		OutRichCurve.AutoSetTangents();
+
+		return true;
 	}
 
 	bool InternalCreateCurve(UAnimSequence* TargetSequence
@@ -229,6 +168,130 @@ namespace UE::Interchange::Private
 			}
 			bResult = true;
 		}
+		return bResult;
+	}
+
+	bool CreateAttributeStepCurve(UAnimSequence* TargetSequence
+		, TArray<FInterchangeStepCurve>& StepCurves
+		, const FString& CurveName
+		, const FString& BoneName
+		, const int32 CurveFlags
+		, const bool bDoNotImportCurveWithZero
+		, const bool bAddCurveMetadataToSkeleton
+		, const bool bIsMorphTargetCurve
+		, const bool bIsMaterialCurve
+		, const bool bShouldTransact)
+	{
+		//For bone attribute we support only single curve type (structured type like vector are not allowed)
+		if (!TargetSequence || StepCurves.Num() != 1 || CurveName.IsEmpty())
+		{
+			return false;
+		}
+
+		if (bDoNotImportCurveWithZero)
+		{
+			bool bAllCurveValuesZero = true;
+			for (const FInterchangeStepCurve& StepCurve : StepCurves)
+			{
+				if (StepCurve.FloatKeyValues.IsSet())
+				{
+					if (!AreAllValuesZero<float>(StepCurve.FloatKeyValues.GetValue(), [](const float& Value)
+						{
+							return FMath::IsNearlyZero(Value);
+						}))
+					{
+						bAllCurveValuesZero = false;
+						break;
+					}
+				}
+				else if (StepCurve.IntegerKeyValues.IsSet())
+				{
+					if (!AreAllValuesZero<int32>(StepCurve.IntegerKeyValues.GetValue(), [](const int32& Value)
+						{
+							return (Value == 0);
+						}))
+					{
+						bAllCurveValuesZero = false;
+						break;
+					}
+				}
+				else if (StepCurve.StringKeyValues.IsSet())
+				{
+					if (!AreAllValuesZero<FString>(StepCurve.StringKeyValues.GetValue(), [](const FString& Value)
+						{
+							return Value.IsEmpty();
+						}))
+					{
+						bAllCurveValuesZero = false;
+						break;
+					}
+				}
+			}
+			if (bAllCurveValuesZero)
+			{
+				return false;
+			}
+		}
+
+		TArray<FRichCurve> RichCurves;
+		TArray<FString> RichCurveNames;
+		RichCurves.Reserve(StepCurves.Num());
+
+		bool bResult = false;
+		for (const FInterchangeStepCurve& StepCurve : StepCurves)
+		{
+			if (StepCurve.FloatKeyValues.IsSet())
+			{
+				bResult |= UE::Anim::AddTypedCustomAttribute<FFloatAnimationAttribute, float>(FName(CurveName)
+					, FName(BoneName)
+					, TargetSequence
+					, MakeArrayView(StepCurve.KeyTimes)
+					, MakeArrayView(StepCurve.FloatKeyValues.GetValue()));
+			}
+			else if (StepCurve.IntegerKeyValues.IsSet())
+			{
+				bResult |= UE::Anim::AddTypedCustomAttribute<FIntegerAnimationAttribute, int32>(FName(CurveName)
+					, FName(BoneName)
+					, TargetSequence
+					, MakeArrayView(StepCurve.KeyTimes)
+					, MakeArrayView(StepCurve.IntegerKeyValues.GetValue()));
+			}
+			else if (StepCurve.StringKeyValues.IsSet())
+			{
+				bResult |= UE::Anim::AddTypedCustomAttribute<FStringAnimationAttribute, FString>(FName(CurveName)
+					, FName(BoneName)
+					, TargetSequence
+					, MakeArrayView(StepCurve.KeyTimes)
+					, MakeArrayView(StepCurve.StringKeyValues.GetValue()));
+			}
+
+			FRichCurve RichCurve;
+			bool bRichCurveConverted = ConvertToRichCurve(StepCurve.FloatKeyValues, StepCurve.KeyTimes, RichCurve)
+				|| ConvertToRichCurve(StepCurve.IntegerKeyValues, StepCurve.KeyTimes, RichCurve)
+				|| ConvertToRichCurve(StepCurve.ByteKeyValues, StepCurve.KeyTimes, RichCurve)
+				|| ConvertToRichCurve(StepCurve.BooleanKeyValues, StepCurve.KeyTimes, RichCurve);
+
+			if (bRichCurveConverted)
+			{
+				RichCurves.Add(RichCurve);
+				if (RichCurveNames.Num() > 0)
+				{
+					//As CurveNames are used as uids:
+					FString CurveNamePerCurve = CurveName + TEXT("_") + FString::FromInt(RichCurveNames.Num());
+					RichCurveNames.Add(CurveNamePerCurve);
+				}
+				else
+				{
+					RichCurveNames.Add(CurveName);
+				}
+			}
+		}
+
+		if (RichCurves.Num() > 0)
+		{
+			bResult = InternalCreateCurve(TargetSequence, RichCurves, RichCurveNames, CurveFlags, bDoNotImportCurveWithZero, bAddCurveMetadataToSkeleton, bIsMorphTargetCurve, bIsMaterialCurve, bShouldTransact);
+		}
+
 		return bResult;
 	}
 
@@ -613,6 +676,35 @@ namespace UE::Interchange::Private
 								RootJointNode->GetCustomGlobalTransform(NodeContainer, GlobalOffsetTransform, LocalTransform);
 							}
 						}
+
+						// On the unusal edge use case where Non-Joint Node(s) are inserted into a Skeleton hierarchy, bake said transforms onto the Joint.
+						if (!SkeletonNode->GetUniqueID().Equals(SkeletonRootUid))
+						{
+							TArray<FTransform> NonJointTransforms; //Child to Parent
+							const UInterchangeSceneNode* ParentNode = Cast<UInterchangeSceneNode>(NodeContainer->GetNode(SkeletonNode->GetParentUid()));
+							while (ParentNode && !ParentNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetJointSpecializeTypeString()))
+							{
+								FTransform NonJointLocalTransform;
+								if (ParentNode->GetCustomLocalTransform(NonJointLocalTransform))
+								{
+									NonJointTransforms.Add(NonJointLocalTransform);
+								}
+
+								ParentNode = Cast<UInterchangeSceneNode>(NodeContainer->GetNode(ParentNode->GetParentUid()));
+							}
+							
+							if (NonJointTransforms.Num() > 0)
+							{
+								FTransform NonJointTransformToApply;
+								for (int32 NonJointCounter = NonJointTransforms.Num() - 1; NonJointCounter >= 0; NonJointCounter--)
+								{
+									NonJointTransformToApply *= NonJointTransforms[NonJointCounter];
+								}
+
+								LocalTransform = NonJointTransformToApply * LocalTransform;
+							}
+						}
+
 						FTransform3f AnimKeyTransform = static_cast<FTransform3f>(LocalTransform);
 						const FName BoneName = FName(*(SkeletonNode->GetDisplayLabel()));
 						//Add only one transform key at time 0 since this node is not animated
@@ -753,6 +845,14 @@ namespace UE::Interchange::Private
 					}
 					return false;
 				};
+
+				//Get if the SkeletonSceneNode has a _AnimationPayloadType attribute set, and if so, does it equal to input
+				auto DoesSourceAnimationAllowCurve = [](const FString& AttibuteName, const UInterchangeSceneNode* SkeletonSceneNode, EInterchangeAnimationPayLoadType AnimationPayloadTypeToCheck) -> bool
+					{
+						EInterchangeAnimationPayLoadType AnimationPayloadType = EInterchangeAnimationPayLoadType::NONE;
+						return SkeletonSceneNode->GetAnimationCurveTypeForCurveName(AttibuteName, AnimationPayloadType) && (AnimationPayloadType == AnimationPayloadTypeToCheck);
+					};
+
 				//Import Attribute curves (FRichCurve)
 				{
 					TArray<FString> AttributeCurveNames;
@@ -769,7 +869,7 @@ namespace UE::Interchange::Private
 							for (const FInterchangeUserDefinedAttributeInfo& AttributeInfo : AttributeInfos)
 							{
 								//Material curve must be convertible to float since we need a FRichCurve
-								if (AttributeInfo.PayloadKey.IsSet() && IsDecimalType(AttributeInfo.Type) && AttributeCurveNames.Contains(AttributeInfo.Name))
+								if (AttributeInfo.PayloadKey.IsSet() && (IsDecimalType(AttributeInfo.Type) || DoesSourceAnimationAllowCurve(AttributeInfo.Name, SkeletonSceneNode, EInterchangeAnimationPayLoadType::CURVE)) && AttributeCurveNames.Contains(AttributeInfo.Name))
 								{
 									CurveNamePayloads.Add(AttributeInfo.Name, AttributeInfo.PayloadKey.GetValue());
 								}
@@ -836,7 +936,7 @@ namespace UE::Interchange::Private
 								//Material curve must be convertible to float since we need a FRichCurve
 								if (AttributeInfo.PayloadKey.IsSet() && AttributeStepCurveNames.Contains(AttributeInfo.Name))
 								{
-									if (IsDecimalType(AttributeInfo.Type))
+									if (IsDecimalType(AttributeInfo.Type) && !(DoesSourceAnimationAllowCurve(AttributeInfo.Name, SkeletonSceneNode, EInterchangeAnimationPayLoadType::STEPCURVE)))
 									{
 										CurveNameFloatPayloads.Add(AttributeInfo.Name, AttributeInfo.PayloadKey.GetValue());
 									}
@@ -867,7 +967,7 @@ namespace UE::Interchange::Private
 						}
 					}
 
-					auto AddAttributeCurveToAnimSequence = [bRemoveCurveRedundantKeys, bDoNotImportCurveWithZero, &AnimSequence](FAnimationPayloadData& StepCurvePayload, const FString& CurveName, const FString& BoneName)
+					auto AddAttributeCurveToAnimSequence = [bRemoveCurveRedundantKeys, bDoNotImportCurveWithZero, bAddCurveMetadataToSkeleton, bShouldTransact, &AnimSequence](FAnimationPayloadData& StepCurvePayload, const FString& CurveName, const FString& BoneName)
 					{
 						if (bRemoveCurveRedundantKeys)
 						{
@@ -877,8 +977,11 @@ namespace UE::Interchange::Private
 							}
 						}
 
+						constexpr bool bIsMorphTargetCurve = false;
+						constexpr bool bIsMaterialCurve = false;
+
 						constexpr int32 CurveFlags = 0;
-						CreateAttributeStepCurve(AnimSequence, StepCurvePayload.StepCurves, CurveName, BoneName, CurveFlags, bDoNotImportCurveWithZero);
+						CreateAttributeStepCurve(AnimSequence, StepCurvePayload.StepCurves, CurveName, BoneName, CurveFlags, bDoNotImportCurveWithZero, bAddCurveMetadataToSkeleton, bIsMorphTargetCurve, bIsMaterialCurve, bShouldTransact);
 					};
 
 					TArray<FAnimationPayloadData> CurvePayloads = AnimSequenceTranslatorPayloadInterface->GetAnimationPayloadData(CurvePayloadQueries);
@@ -1405,6 +1508,8 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeAnimSequenceFactory::End
 		IAnimationDataController& Controller = AnimSequence->GetController();
 		Controller.OpenBracket(NSLOCTEXT("InterchangeAnimSequenceFactory", "ImportAnimationInterchange_Bracket", "Importing Animation (Interchange)"), bShouldTransact);
 		Controller.InitializeModel();
+		
+		IAnimationDataModel::FReimportScope ReimportScope(AnimSequence->GetDataModel());	
 		AnimSequence->ImportFileFramerate = SampleRate;
 		AnimSequence->ImportResampleFramerate = SampleRate;
 		Controller.SetFrameRate(FrameRate, bShouldTransact);
@@ -1491,13 +1596,10 @@ void UInterchangeAnimSequenceFactory::BuildObject_GameThread(const FSetupObjectP
 		check(AnimSequence == CastChecked<UAnimSequence>(Arguments.ImportedObject));
 		if (AnimSequence)
 		{
-			const bool bNeedPostProcess = !AnimSequence->IsCompressedDataValid();
-
 			// @Todo fix me: This is temporary fix to make sure they always have compressed data
-			if (AnimSequence->IsDataModelValid() && bNeedPostProcess)
+			if (AnimSequence->IsDataModelValid() && AnimSequence->IsCompressedDataOutOfDate())
 			{
-				AnimSequence->ClearAllCachedCookedPlatformData();
-				AnimSequence->BeginCacheDerivedDataForCurrentPlatform();
+				AnimSequence->CacheDerivedDataForCurrentPlatform();
 			}
 		}
 	}

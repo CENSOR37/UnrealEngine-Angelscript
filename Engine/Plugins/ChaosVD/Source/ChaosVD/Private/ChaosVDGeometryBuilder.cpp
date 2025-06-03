@@ -6,6 +6,7 @@
 #include "ChaosVDConvexMeshGenerator.h"
 #include "ChaosVDGeometryDataComponent.h"
 #include "ChaosVDModule.h"
+#include "ChaosVDSettingsManager.h"
 #include "ChaosVDTriMeshGenerator.h"
 #include "DynamicMeshToMeshDescription.h"
 #include "Generators/CapsuleGenerator.h"
@@ -40,6 +41,12 @@ namespace Chaos::VisualDebugger
 			TEXT("p.Chaos.VD.Tool.GeometryGenerationTaskLaunchBudgetSeconds"),
 			GeometryGenerationTaskLaunchBudgetSeconds,
 			TEXT("How much time we can spend on the Geoemtry builder tick launching Geometry Generation Tasks"));
+	
+		static bool bDeduplicateSimpleGeometry = true;
+		static FAutoConsoleVariableRef CVarDeduplicateSimpleGeometry(
+			TEXT("p.Chaos.VD.Tool.DeduplicateSimpleGeometry"),
+			bDeduplicateSimpleGeometry,
+			TEXT("If set to true, Box and Spheres will be represented with pre-made static meshes with a calculated scale based on the implicit object data"));
 	}
 
 	void SetTriangleAttributes(const UE::Geometry::FMeshShapeGenerator& Generator, FDynamicMesh3& OutDynamicMesh, int32 AppendedTriangleID, int32 GeneratorTriangleIndex)
@@ -168,6 +175,20 @@ FChaosVDGeometryBuilder::~FChaosVDGeometryBuilder()
 	DeInitialize();
 }
 
+void FChaosVDGeometryBuilder::CachePreBuiltMeshes()
+{
+	using namespace Chaos;
+	if (UChaosVDCoreSettings* Settings = FChaosVDSettingsManager::Get().GetSettingsObject<UChaosVDCoreSettings>())
+	{
+		// Note: Sphere and Box are 0 and 1 respectively, which is the key value we would get if we hash them. I expect this to not cause a collision, but if it does, we will need
+		// to create buckets per implicit object type, or we could just create a new instance of this geometry builder per type
+		// CVD already supports multiple builders.
+		// If this unlikely scenario happens, there is an ensure that should trigger in FChaosVDGeometryBuilder::ExtractGeometryDataForImplicit
+		StaticMeshCacheMap.Add(ImplicitObjectType::Box, Settings->BoxMesh.Get());
+		StaticMeshCacheMap.Add(ImplicitObjectType::Sphere, Settings->SphereMesh.Get());
+	}
+}
+
 void FChaosVDGeometryBuilder::Initialize(const TWeakPtr<FChaosVDScene>& ChaosVDScene)
 {
 	if (!ChaosVDScene.Pin())
@@ -215,13 +236,6 @@ void FChaosVDGeometryBuilder::Initialize(const TWeakPtr<FChaosVDScene>& ChaosVDS
 		UMeshComponent* MeshComponent = Object.Get();
 		if (IChaosVDGeometryComponent* CVDMeshComponent = Cast<IChaosVDGeometryComponent>(MeshComponent))
 		{
-			// The Mesh component no longer has instances on it,
-			// this means the component was returned to the pool or is scheduled to be destroyed while we were waiting 
-			if (CVDMeshComponent->GetMeshDataInstanceHandles().IsEmpty())
-			{
-				return true;
-			}
-
 			GeometryBuilder->SetMeshComponentMaterial(CVDMeshComponent);
 		}
 		return true;
@@ -249,13 +263,15 @@ void FChaosVDGeometryBuilder::Initialize(const TWeakPtr<FChaosVDScene>& ChaosVDS
 	};
 
 	MeshComponentsWaitingForGeometry = MakeUnique<FObjectsWaitingGeometryList<FMeshComponentWeakPtr>>(ProcessMeshComponent, NSLOCTEXT("ChaosVisualDebugger", "GeometryGenNotification","Mesh Components"), ShouldProcessObjectsForKey);
-	MeshComponentsWaitingForMaterial = MakeUnique<FObjectsWaitingProcessingQueue<FMeshComponentWeakPtr>>(UpdateMeshMaterialForComponent, NSLOCTEXT("ChaosVisualDebugger", "GeometryMaterialNotification","Material instances"));
+	MeshComponentsWaitingForMaterial = MakeUnique<FObjectsWaitingProcessingQueue<FMeshComponentWeakPtr>>(UpdateMeshMaterialForComponent, NSLOCTEXT("ChaosVisualDebugger", "GeometryMaterialNotification","Component Materials"));
 	GeometryTasksPendingLaunch = MakeUnique<FObjectsWaitingProcessingQueue<TSharedPtr<FChaosVDGeometryGenerationTask>>>(LaunchGeometryGenerationTaskDeferred, NSLOCTEXT("ChaosVisualDebugger", "GeometryTaskLauchNotification","Static Meshes"));
 
 	GameThreadTickDelegate = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FChaosVDGeometryBuilder::GameThreadTick));
 
 	constexpr int32 MeshPendingDisposalContainerDefaultSize = 500; 
 	MeshComponentsPendingDisposal.Reserve(MeshPendingDisposalContainerDefaultSize);
+
+	CachePreBuiltMeshes();
 
 	bInitialized = true;
 }
@@ -269,7 +285,7 @@ void FChaosVDGeometryBuilder::DeInitialize()
 
 	constexpr float MaxAmountOfWork = 1.0f;
 	const int32 WorkRemaining = GeometryBeingGeneratedByKey.Num() + StaticMeshCacheMap.Num();
-	const float PercentagePerElement = 1.0f / WorkRemaining;
+	const float PercentagePerElement = 1.0f / static_cast<float>(WorkRemaining);
 
 	FScopedSlowTask CleaningGeometrySlowTask(MaxAmountOfWork, NSLOCTEXT("ChaosVisualDebugger", "DeInitializeGeometrybuilderSlowTask", "Deinitialiing GeometryBuilder"));
 
@@ -303,10 +319,11 @@ void FChaosVDGeometryBuilder::DeInitialize()
 
 	for (const TPair<uint32, TObjectPtr<UStaticMesh>>& StaticMeshByKey : StaticMeshCacheMap)
 	{
-		if (StaticMeshByKey.Value)
+		const TObjectPtr<UStaticMesh>& StaticMesh = StaticMeshByKey.Value;
+		if (StaticMesh && !StaticMesh->IsAsset())
 		{
-			StaticMeshByKey.Value->ClearFlags(RF_Standalone);
-			StaticMeshByKey.Value->MarkAsGarbage();
+			StaticMesh->ClearFlags(RF_Standalone);
+			StaticMesh->MarkAsGarbage();
 		}
 		CleaningGeometrySlowTask.EnterProgressFrame(PercentagePerElement);
 	}
@@ -320,14 +337,15 @@ void FChaosVDGeometryBuilder::DeInitialize()
 	MeshComponentsWaitingForMaterial.Reset();
 	MeshComponentsWaitingForGeometry.Reset();
 	StaticMeshCacheMap.Reset();
+	SourceGeometryCache.Reset();
 
 	bInitialized = false;
 }
 
-void FChaosVDGeometryBuilder::CreateMeshesFromImplicitObject(const Chaos::FImplicitObject* InImplicitObject, AActor* Owner, TArray<TSharedPtr<FChaosVDExtractedGeometryDataHandle>>& OutMeshDataHandles,int32 AvailableShapeDataNum , const int32 DesiredLODCount, const Chaos::FRigidTransform3& InTransform, const int32 MeshIndex)
+void FChaosVDGeometryBuilder::CreateMeshesFromImplicitObject(const Chaos::FImplicitObject* InImplicitObject, TArray<TSharedPtr<FChaosVDExtractedGeometryDataHandle>>& OutMeshDataHandles,int32 AvailableShapeDataNum , const int32 DesiredLODCount, const Chaos::FRigidTransform3& InTransform, const int32 MeshIndex)
 {
 	// To start set the leaf and the root to the same ptr. If the object is an union, in the subsequent recursive call the leaf will be set correctly
-	CreateMeshesFromImplicit_Internal(InImplicitObject, InImplicitObject, Owner, OutMeshDataHandles, DesiredLODCount, InTransform, MeshIndex, AvailableShapeDataNum);
+	CreateMeshesFromImplicit_Internal(InImplicitObject, InImplicitObject, OutMeshDataHandles, DesiredLODCount, InTransform, MeshIndex, AvailableShapeDataNum);
 }
 
 void FChaosVDGeometryBuilder::AddReferencedObjects(FReferenceCollector& Collector)
@@ -338,8 +356,6 @@ void FChaosVDGeometryBuilder::AddReferencedObjects(FReferenceCollector& Collecto
 
 bool FChaosVDGeometryBuilder::DoesImplicitContainType(const Chaos::FImplicitObject* InImplicitObject, const Chaos::EImplicitObjectType ImplicitTypeToCheck)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(FChaosVDGeometryBuilder::DoesImplicitContainType);
-
 	using namespace Chaos;
 	
 	if (!InImplicitObject)
@@ -383,7 +399,7 @@ bool FChaosVDGeometryBuilder::HasNegativeScale(const Chaos::FRigidTransform3& In
 	return ScaleSignVector.X * ScaleSignVector.Y * ScaleSignVector.Z < 0;
 }
 
-void FChaosVDGeometryBuilder::CreateMeshesFromImplicit_Internal(const Chaos::FImplicitObject* InRootImplicitObject, const Chaos::FImplicitObject* InLeafImplicitObject, AActor* Owner, TArray<TSharedPtr<FChaosVDExtractedGeometryDataHandle>>& OutMeshDataHandles, const int32 DesiredLODCount, const Chaos::FRigidTransform3& InTransform, const int32 ParentShapeInstanceIndex, int32 AvailableShapeDataNum)
+void FChaosVDGeometryBuilder::CreateMeshesFromImplicit_Internal(const Chaos::FImplicitObject* InRootImplicitObject, const Chaos::FImplicitObject* InLeafImplicitObject, TArray<TSharedPtr<FChaosVDExtractedGeometryDataHandle>>& OutMeshDataHandles, const int32 DesiredLODCount, const Chaos::FRigidTransform3& InTransform, const int32 ParentShapeInstanceIndex, int32 AvailableShapeDataNum)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FChaosVDGeometryBuilder::CreateMeshesFromImplicit_Internal);
 
@@ -421,7 +437,7 @@ void FChaosVDGeometryBuilder::CreateMeshesFromImplicit_Internal(const Chaos::FIm
 					}
 				}
 
-				CreateMeshesFromImplicit_Internal(InRootImplicitObject, UnionImplicit.GetReference(), Owner, OutMeshDataHandles, DesiredLODCount, InTransform, CurrentShapeInstanceIndex, AvailableShapeDataNum);	
+				CreateMeshesFromImplicit_Internal(InRootImplicitObject, UnionImplicit.GetReference(), OutMeshDataHandles, DesiredLODCount, InTransform, CurrentShapeInstanceIndex, AvailableShapeDataNum);	
 			}
 		}
 
@@ -433,7 +449,7 @@ void FChaosVDGeometryBuilder::CreateMeshesFromImplicit_Internal(const Chaos::FIm
 		if (const TImplicitObjectTransformed<FReal, 3>* Transformed = InLeafImplicitObject->template GetObject<TImplicitObjectTransformed<FReal, 3>>())
 		{
 			// For transformed objects, the Instance index is the same so we pass it in without changing it
-			CreateMeshesFromImplicit_Internal(InRootImplicitObject, Transformed->GetTransformedObject(), Owner, OutMeshDataHandles, DesiredLODCount, Transformed->GetTransform(), ParentShapeInstanceIndex, AvailableShapeDataNum);
+			CreateMeshesFromImplicit_Internal(InRootImplicitObject, Transformed->GetTransformedObject(), OutMeshDataHandles, DesiredLODCount, Transformed->GetTransform(), ParentShapeInstanceIndex, AvailableShapeDataNum);
 		}
 		
 		return;
@@ -448,7 +464,6 @@ void FChaosVDGeometryBuilder::CreateMeshesFromImplicit_Internal(const Chaos::FIm
 		OutMeshDataHandles.Add(MeshDataHandle);
 	}
 }
-
 
 bool FChaosVDGeometryBuilder::HasGeometryInCache(uint32 GeometryKey)
 {
@@ -562,10 +577,16 @@ UStaticMesh* FChaosVDGeometryBuilder::CreateAndCacheStaticMesh(const uint32 Geom
 
 	return MainStaticMesh;
 }
-
 void FChaosVDGeometryBuilder::SetMeshComponentMaterial(IChaosVDGeometryComponent* GeometryComponent)
 {
 	if (!GeometryComponent)
+	{
+		return;
+	}
+
+	// The component could have been set back to the pool before it was processed.
+	// which can happen if a recording is scrub back and forth too fast
+	if (GeometryComponent->GetIsDestroyed())
 	{
 		return;
 	}
@@ -577,6 +598,47 @@ void FChaosVDGeometryBuilder::SetMeshComponentMaterial(IChaosVDGeometryComponent
 	{
 		AsMeshComponent->SetMaterial(0, Material);
 	}
+}
+
+void FChaosVDGeometryBuilder::HandleNewGeometryData(const Chaos::FConstImplicitObjectPtr& Geometry, const uint32 GeometryID)
+{
+	if (!Geometry)
+	{
+		return;
+	}
+
+	// We use implicit object hashes to tie them to generated static meshes.
+	// Calculating the hash each time we need to create a static mesh for it is too expensive
+	// So we do it here on load as this happens on the Trace Analysis thread.
+	// We intentionally do this with the inner objects as that is what we use to generate meshes
+
+	//TODO: At some point this will slow down too much the trace analysis thread, affecting live debugging and loading times
+	// If we reach that point we should implement a background tasks that primes the hash cache instead
+	
+	Geometry->VisitObjects([this](const Chaos::FImplicitObject* Implicit, const Chaos::FRigidTransform3& Transform, const int32 RootObjectIndex, const int32 ObjectIndex, const int32 LeafObjectIndex)
+	{
+		auto CacheImplicitObjectHashIfNeeded = [this](const Chaos::FImplicitObject* ImplicitObject)
+		{
+			if (!ImplicitObject)
+			{
+				return;
+			}
+
+			if (!SourceGeometryCache.HasGeometryInHashCache(ImplicitObject))
+			{
+				SourceGeometryCache.CacheImplicitObjectHash(ImplicitObject, ImplicitObject->GetTypeHash());
+			}
+		};
+
+		CacheImplicitObjectHashIfNeeded(Implicit);
+	
+		if (ImplicitObjectNeedsUnpacking(Implicit))
+		{
+			Chaos::FRigidTransform3 ExtractedTransform;
+			CacheImplicitObjectHashIfNeeded(UnpackImplicitObject(Implicit, ExtractedTransform));
+		}
+		return true;
+	});
 }
 
 void FChaosVDGeometryBuilder::DestroyMeshComponent(UMeshComponent* MeshComponent)
@@ -592,12 +654,15 @@ void FChaosVDGeometryBuilder::DestroyMeshComponent(UMeshComponent* MeshComponent
 		
 		RemoveMeshComponentWaitingForGeometry(AsCVDGeometryComponent->GetGeometryKey(), MeshComponent);	
         AsCVDGeometryComponent->OnComponentEmpty()->RemoveAll(this);
+
+		// Mark destroyed right away to avoid other system using the component by mistake
+		AsCVDGeometryComponent->SetIsDestroyed(true);
 	}
 
 	MeshComponentsPendingDisposal.Add(MeshComponent);
 }
 
-void FChaosVDGeometryBuilder::RequestMaterialInstance(UMeshComponent* MeshComponent)
+void FChaosVDGeometryBuilder::RequestMaterialUpdate(UMeshComponent* MeshComponent)
 {
 	MeshComponentsWaitingForMaterial->EnqueueObject(MeshComponent);
 }
@@ -678,12 +743,12 @@ TSharedPtr<UE::Geometry::FMeshShapeGenerator> FChaosVDGeometryBuilder::CreateMes
 	{
 		case ImplicitObjectType::Sphere:
 		{
-			if (const Chaos::TSphere<FReal, 3>* Sphere = InImplicit->template GetObject<Chaos::TSphere<FReal, 3>>())
+			if (const Chaos::FSphere* Sphere = InImplicit->template GetObject<Chaos::FSphere>())
 			{
 				TSharedPtr<UE::Geometry::FSphereGenerator> SphereGen = MakeShared<UE::Geometry::FSphereGenerator>();
-				SphereGen->Radius = Sphere->GetRadius();
-				SphereGen->NumTheta = 25 * SimpleShapesComplexityFactor;
-				SphereGen->NumPhi = 25 * SimpleShapesComplexityFactor;
+				SphereGen->Radius = Sphere->GetRadiusf();
+				SphereGen->NumTheta = static_cast<int32>(25 * SimpleShapesComplexityFactor);
+				SphereGen->NumPhi =  static_cast<int32>(25 * SimpleShapesComplexityFactor);
 				SphereGen->bPolygroupPerQuad = false;
 
 				return SphereGen;	
@@ -708,10 +773,10 @@ TSharedPtr<UE::Geometry::FMeshShapeGenerator> FChaosVDGeometryBuilder::CreateMes
 			if (const Chaos::FCapsule* Capsule = InImplicit->template GetObject<Chaos::FCapsule>())
 			{
 				TSharedPtr<UE::Geometry::FCapsuleGenerator> CapsuleGenerator = MakeShared<UE::Geometry::FCapsuleGenerator>();
-				CapsuleGenerator->Radius = FMath::Max(FMathf::ZeroTolerance, Capsule->GetRadius());
+				CapsuleGenerator->Radius = FMath::Max(FMathf::ZeroTolerance, Capsule->GetRadiusf());
 				CapsuleGenerator->SegmentLength = FMath::Max(FMathf::ZeroTolerance, Capsule->GetSegment().GetLength());
-				CapsuleGenerator->NumHemisphereArcSteps = 12 * SimpleShapesComplexityFactor;
-				CapsuleGenerator->NumCircleSteps = 12 * SimpleShapesComplexityFactor;
+				CapsuleGenerator->NumHemisphereArcSteps = static_cast<int32>(12 * SimpleShapesComplexityFactor);
+				CapsuleGenerator->NumCircleSteps = static_cast<int32>(12 * SimpleShapesComplexityFactor);
 
 				return CapsuleGenerator;
 			}
@@ -795,10 +860,12 @@ const Chaos::FImplicitObject* FChaosVDGeometryBuilder::UnpackImplicitObject(cons
 	return nullptr;
 }
 
-void FChaosVDGeometryBuilder::AdjustedTransformForImplicit(const Chaos::FImplicitObject* InImplicit, FTransform& OutAdjustedTransform)
+void FChaosVDGeometryBuilder::AdjustedTransformForImplicit(const Chaos::FImplicitObject* InImplicit, FTransform& OutAdjustedTransform, EChaosVDGeometryTransformGeneratorFlags Options)
 {
 	using namespace Chaos;
-	switch (GetInnerType(InImplicit->GetType()))
+	
+	EImplicitObjectType InnerType = GetInnerType(InImplicit->GetType());
+	switch (InnerType)
 	{
 		// Currently, only capsules and spheres transforms needs to be re-adjusted to take into account non-zero center locations
 		case ImplicitObjectType::Capsule:
@@ -806,51 +873,113 @@ void FChaosVDGeometryBuilder::AdjustedTransformForImplicit(const Chaos::FImplici
 			if (const FCapsule* Capsule = InImplicit->template GetObject<FCapsule>())
 			{
 				// Re-adjust the location so the pivot is not the center of the capsule, and transform it based on the provided transform
-				const FVector FinalLocation = OutAdjustedTransform.TransformPosition(Capsule->GetCenter() - Capsule->GetAxis() * Capsule->GetSegment().GetLength() * 0.5f);
-				const FQuat Rotation = FRotationMatrix::MakeFromZ(Capsule->GetAxis()).Rotator().Quaternion();
+				const FVector FinalLocation = OutAdjustedTransform.TransformPosition(FVector(Capsule->GetCenterf()) - FVector(Capsule->GetAxisf()) * Capsule->GetSegment().GetLength() * 0.5f);
+				const FQuat Rotation = FRotationMatrix::MakeFromZ(FVector(Capsule->GetAxisf())).Rotator().Quaternion();
 
 				OutAdjustedTransform.SetRotation(OutAdjustedTransform.GetRotation() * Rotation);
 				OutAdjustedTransform.SetLocation(FinalLocation);
 			}
 			break;
 		}
-		case ImplicitObjectType::Sphere:
-			{
-				if (const Chaos::TSphere<FReal, 3>* Sphere = InImplicit->template GetObject<Chaos::TSphere<FReal, 3>>())
-				{
-					const FVector FinalLocation = OutAdjustedTransform.TransformPosition(Sphere->GetCenter());
-					OutAdjustedTransform.SetLocation(FinalLocation);
-				}
-				break;
-			}
+		
 		default:
 			break;
+	}
+
+	if (EnumHasAnyFlags(Options, EChaosVDGeometryTransformGeneratorFlags::UseScaleForSize))
+	{
+		switch (InnerType)
+		{
+			case ImplicitObjectType::Sphere:
+				{
+					if (const Chaos::FSphere* Sphere = InImplicit->template GetObject<Chaos::FSphere>())
+					{
+						const FVector FinalLocation = OutAdjustedTransform.TransformPosition(FVector(Sphere->GetCenterf()));
+						const FVector FinalScale = OutAdjustedTransform.GetScale3D() * (Sphere->GetRadiusf());
+						OutAdjustedTransform.SetScale3D(FinalScale);
+						OutAdjustedTransform.SetLocation(FinalLocation);
+
+					}
+					break;
+				}
+			case ImplicitObjectType::Box:
+				{
+					if (const Chaos::TBox<FReal, 3>* Box = InImplicit->template GetObject<Chaos::TBox<FReal, 3>>())
+					{
+						const FVector FinalLocation = OutAdjustedTransform.TransformPosition(FVector(Box->GetCenter()));
+						const FVector FinalScale = OutAdjustedTransform.GetScale3D() * Box->Extents();
+						OutAdjustedTransform.SetLocation(FinalLocation);
+						OutAdjustedTransform.SetScale3D(FinalScale);
+					}
+				}
+			default:
+				break;
+		}
+	}
+	else
+	{
+		switch (InnerType)
+		{
+			case ImplicitObjectType::Sphere:
+				{
+					if (const Chaos::FSphere* Sphere = InImplicit->template GetObject<Chaos::FSphere>())
+					{
+						const FVector FinalLocation = OutAdjustedTransform.TransformPosition(FVector(Sphere->GetCenterf()));
+						OutAdjustedTransform.SetLocation(FinalLocation);
+					}
+					break;
+				}
+			default:
+				break;
+		}
 	}
 }
 
 TSharedPtr<FChaosVDExtractedGeometryDataHandle> FChaosVDGeometryBuilder::ExtractGeometryDataForImplicit(const Chaos::FImplicitObject* InImplicitObject, const Chaos::FRigidTransform3& InTransform)
 {
-	const uint32 ImplicitObjectHash = InImplicitObject->GetTypeHash();
+	const uint32 ImplicitObjectHash = SourceGeometryCache.GetAndCacheGeometryHash(InImplicitObject);
 
 	Chaos::FRigidTransform3 ExtractedTransform = InTransform;
 	const bool bNeedsUnpack = ImplicitObjectNeedsUnpacking(InImplicitObject);
 	if (const Chaos::FImplicitObject* ImplicitObjectToProcess = bNeedsUnpack ? UnpackImplicitObject(InImplicitObject, ExtractedTransform) : InImplicitObject)
 	{
+		Chaos::EImplicitObjectType ImplicitObjectType = Chaos::GetInnerType(ImplicitObjectToProcess->GetType());
 		TSharedPtr<FChaosVDExtractedGeometryDataHandle> MeshDataHandle = MakeShared<FChaosVDExtractedGeometryDataHandle>();
 
-		const uint32 GeometryKey = ImplicitObjectToProcess->GetTypeHash();		
-		MeshDataHandle->SetGeometryKey(GeometryKey);
+		uint32 GeometryKey = 0;
+		if (UsesPreBuiltGeometry(ImplicitObjectType))
+		{
+			GeometryKey = GetTypeHash(ImplicitObjectType);
 
-		// For the Component data key, we need the hash of the implicit as it is (packed) because we will need to match it when looking for shape data
-		MeshDataHandle->SetDataComponentKey(bNeedsUnpack ? ImplicitObjectHash : GeometryKey);
+			MeshDataHandle->SetGeometryKey(GeometryKey);
 
-		AdjustedTransformForImplicit(ImplicitObjectToProcess, ExtractedTransform);
-		MeshDataHandle->SetTransform(ExtractedTransform);
+			// For the Component data key, we need the hash of the implicit as it is (packed) because we will need to match it when looking for shape data
+			MeshDataHandle->SetDataComponentKey(bNeedsUnpack ? ImplicitObjectHash : SourceGeometryCache.GetAndCacheGeometryHash(ImplicitObjectToProcess));
+		}
+		else
+		{
+			GeometryKey = SourceGeometryCache.GetAndCacheGeometryHash(ImplicitObjectToProcess);
+
+			if (Chaos::VisualDebugger::Cvars::bDeduplicateSimpleGeometry &&
+				!ensureMsgf(GeometryKey != Chaos::ImplicitObjectType::Box && GeometryKey != Chaos::ImplicitObjectType::Sphere, TEXT("A calculate geometry key is colliding with a deduplicated geometry key (either Box or Sphere). This should not happen. | Geometry key [%u] | Type [%u]"), GeometryKey, ImplicitObjectType))
+			{
+				UE_LOG(LogChaosVDEditor, Verbose, TEXT("Geometry key [%u] | Implicit Object Type [%s]"), GeometryKey, *Chaos::GetImplicitObjectTypeName(ImplicitObjectType).ToString())
+			}
+			
+			MeshDataHandle->SetGeometryKey(GeometryKey);
+
+			// For the Component data key, we need the hash of the implicit as it is (packed) because we will need to match it when looking for shape data
+			MeshDataHandle->SetDataComponentKey(bNeedsUnpack ? ImplicitObjectHash : GeometryKey);
+		}
 
 		if (!HasGeometryInCache(GeometryKey))
 		{
 			DispatchCreateAndCacheMeshForImplicitAsync(GeometryKey, ImplicitObjectToProcess);
 		}
+
+		EChaosVDGeometryTransformGeneratorFlags TransformUpdateFlags = Chaos::VisualDebugger::Cvars::bDeduplicateSimpleGeometry ? EChaosVDGeometryTransformGeneratorFlags::UseScaleForSize : EChaosVDGeometryTransformGeneratorFlags::None;
+		AdjustedTransformForImplicit(ImplicitObjectToProcess, ExtractedTransform, TransformUpdateFlags);
+		MeshDataHandle->SetTransform(ExtractedTransform);
 
 		return MeshDataHandle;
 	}
@@ -932,22 +1061,23 @@ void FChaosVDGeometryBuilder::RemoveMeshComponentWaitingForGeometry(uint32 Geome
 	MeshComponentsWaitingForGeometry->RemoveObject(GeometryKey, MeshComponent);
 }
 
+void FChaosVDGeometryBuilder::RequestMeshForComponent(const TSharedRef<FChaosVDExtractedGeometryDataHandle>& SourceGeometry, UMeshComponent* MeshComponent)
+{
+	using namespace Chaos;
+
+	AddMeshComponentWaitingForGeometry(SourceGeometry->GetGeometryKey(), MeshComponent);
+}
+
+bool FChaosVDGeometryBuilder::UsesPreBuiltGeometry(Chaos::EImplicitObjectType ObjetType) const
+{
+	return Chaos::VisualDebugger::Cvars::bDeduplicateSimpleGeometry ? ObjetType == Chaos::ImplicitObjectType::Box || ObjetType == Chaos::ImplicitObjectType::Sphere : false;
+}
+
 void FChaosVDGeometryBuilder::HandleStaticMeshComponentInstanceIndexUpdated(UInstancedStaticMeshComponent* InComponent, TArrayView<const FInstancedStaticMeshDelegates::FInstanceIndexUpdateData> InIndexUpdates)
 {
-	if (IChaosVDGeometryComponent* DataComponent = Cast<IChaosVDGeometryComponent>(InComponent))
-	{
-		const TArrayView<TSharedPtr<FChaosVDMeshDataInstanceHandle>> MeshDataHandlesView = DataComponent->GetMeshDataInstanceHandles();
-		for (TSharedPtr<FChaosVDMeshDataInstanceHandle>& Handle : MeshDataHandlesView)
-		{
-			if (Handle)
-			{
-				Handle->HandleInstanceIndexUpdated(InIndexUpdates);
-			}
-			else
-			{
-				UE_LOG(LogChaosVDEditor, Error, TEXT("[%s] Failed to update Instance Index for component [%s] | Handle is in valid"), ANSI_TO_TCHAR(__FUNCTION__), *GetNameSafe(InComponent));
-			}
-		}
+	if (UChaosVDInstancedStaticMeshComponent* CVDInstancedStaticMeshComponent = Cast<UChaosVDInstancedStaticMeshComponent>(InComponent))
+	{	
+		CVDInstancedStaticMeshComponent->HandleInstanceIndexUpdated(InIndexUpdates);
 	}
 }
 

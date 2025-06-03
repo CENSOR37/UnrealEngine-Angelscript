@@ -7,11 +7,13 @@
 #include "RHI.h"
 #include "Async/ParallelFor.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "RHITransientResourceAllocator.h"
 #include "Misc/CommandLine.h"
 #include "Modules/ModuleManager.h"
 #include "Misc/ConfigCacheIni.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "ProfilingDebugging/MetadataTrace.h"
 #include "RHIFwd.h"
 #include "String/LexFromString.h"
 #include "RHIStrings.h"
@@ -505,22 +507,6 @@ bool operator==(const FBlendStateInitializerRHI::FRenderTarget& A, const FBlendS
 	return bSame;
 }
 
-FName FRHIResource::GetOwnerName() const
-{
-#if RHI_ENABLE_RESOURCE_INFO
-	return OwnerName;
-#else
-	return NAME_None;
-#endif
-}
-
-void FRHIResource::SetOwnerName(const FName& InOwnerName)
-{
-#if RHI_ENABLE_RESOURCE_INFO
-	OwnerName = InOwnerName;
-#endif
-}
-
 #if RHI_ENABLE_RESOURCE_INFO
 
 static FCriticalSection GRHIResourceTrackingCriticalSection;
@@ -538,6 +524,11 @@ void FRHIResource::BeginTrackingResource(FRHIResource* InResource)
 	if (GRHITrackingResources)
 	{
 		LLM_SCOPE_BYNAME(TEXT("RHIMisc/ResourceTracking"));
+#if LLM_ALLOW_ASSETS_TAGS
+		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
+		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
+		UE_TRACE_METADATA_CLEAR_SCOPE();
 
 		FScopeLock Lock(&GRHIResourceTrackingCriticalSection);
 
@@ -551,6 +542,12 @@ void FRHIResource::EndTrackingResource(FRHIResource* InResource)
 {
 	if (InResource->bBeingTracked)
 	{
+		LLM_SCOPE_BYNAME(TEXT("RHIMisc/ResourceTracking"));
+#if LLM_ALLOW_ASSETS_TAGS
+		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
+		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
+		UE_TRACE_METADATA_CLEAR_SCOPE();
 		FScopeLock Lock(&GRHIResourceTrackingCriticalSection);
 		GRHITrackedResources.Remove(InResource);
 		InResource->bBeingTracked = false;
@@ -564,6 +561,12 @@ void FRHIResource::StartTrackingAllResources()
 
 void FRHIResource::StopTrackingAllResources()
 {
+	LLM_SCOPE_BYNAME(TEXT("RHIMisc/ResourceTracking"));
+#if LLM_ALLOW_ASSETS_TAGS
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
+	UE_TRACE_METADATA_CLEAR_SCOPE();
 	FScopeLock Lock(&GRHIResourceTrackingCriticalSection);
 	for (FRHIResource* Resource : GRHITrackedResources)
 	{
@@ -1104,23 +1107,6 @@ static_assert((int32)ERHIZBuffer::FarPlane == 0 || (int32)ERHIZBuffer::FarPlane 
 /**
  * RHI configuration settings.
  */
-static TAutoConsoleVariable<int32> GSaveScreenshotAfterProfilingGPUCVar(
-	TEXT("r.ProfileGPU.Screenshot"),
-	1,
-	TEXT("Whether a screenshot should be taken when profiling the GPU. 0:off, 1:on (default)"),
-	ECVF_RenderThreadSafe);
-static TAutoConsoleVariable<int32> GShowProfilerAfterProfilingGPUCVar(
-	TEXT("r.ProfileGPU.ShowUI"),
-	1,
-	TEXT("Whether the user interface profiler should be displayed after profiling the GPU.\n")
-	TEXT("The results will always go to the log/console\n")
-	TEXT("0:off, 1:on (default)"),
-	ECVF_RenderThreadSafe);
-static TAutoConsoleVariable<float> GGPUHitchThresholdCVar(
-	TEXT("RHI.GPUHitchThreshold"),
-	100.0f,
-	TEXT("Threshold for detecting hitches on the GPU (in milliseconds).")
-	);
 static TAutoConsoleVariable<int32> GCVarRHIRenderPass(
 	TEXT("r.RHIRenderPasses"),
 	0,
@@ -1253,29 +1239,13 @@ ERHIBindlessConfiguration RHIGetRuntimeBindlessSamplersConfiguration(EShaderPlat
 	return DetermineBindlessConfiguration(Platform, TEXT("BindlessSamplers"), GRHIBindlessSamplerConfiguration);
 }
 
-namespace RHIConfig
-{
-	bool ShouldSaveScreenshotAfterProfilingGPU()
-	{
-		return GSaveScreenshotAfterProfilingGPUCVar.GetValueOnAnyThread() != 0;
-	}
-
-	bool ShouldShowProfilerAfterProfilingGPU()
-	{
-		return GShowProfilerAfterProfilingGPUCVar.GetValueOnAnyThread() != 0;
-	}
-
-	float GetGPUHitchThreshold()
-	{
-		return GGPUHitchThresholdCVar.GetValueOnAnyThread() * 0.001f;
-	}
-}
-
 // By default, read only states and UAV states are allowed to participate in state merging.
 ERHIAccess GRHIMergeableAccessMask = ERHIAccess::ReadOnlyMask | ERHIAccess::UAVMask;
 
 // By default, only exclusively read only accesses are allowed.
 ERHIAccess GRHIMultiPipelineMergeableAccessMask = ERHIAccess::ReadOnlyExclusiveMask;
+
+ERHIAccess GRHIMultiSubresourceDiscardIntermediateAccess = ERHIAccess::SRVCompute;
 
 void FRHIDrawStats::Accumulate(FRHIDrawStats& Other)
 {
@@ -2024,11 +1994,15 @@ FRHIUnorderedAccessView* FRHITextureViewCache::GetOrCreateUAV(FRHICommandListBas
 
 FRHIShaderResourceView* FRHIBufferViewCache::GetOrCreateSRV(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, const FRHIBufferSRVCreateInfo& SRVCreateInfo)
 {
-	for (const auto& KeyValue : SRVs)
+	// Bypass the cache when using the ray tracing scene, as there is no guarantee the scene will not be recreated, which would grow the cache unbounded.
+	if (!SRVCreateInfo.RayTracingScene)
 	{
-		if (KeyValue.Key == SRVCreateInfo)
+		for (const auto& KeyValue : SRVs)
 		{
-			return KeyValue.Value.GetReference();
+			if (KeyValue.Key == SRVCreateInfo)
+			{
+				return KeyValue.Value.GetReference();
+			}
 		}
 	}
 
@@ -2063,7 +2037,12 @@ FRHIShaderResourceView* FRHIBufferViewCache::GetOrCreateSRV(FRHICommandListBase&
 	FShaderResourceViewRHIRef RHIShaderResourceView = RHICmdList.CreateShaderResourceView(Buffer, CreateDesc);
 
 	FRHIShaderResourceView* View = RHIShaderResourceView.GetReference();
-	SRVs.Emplace(SRVCreateInfo, MoveTemp(RHIShaderResourceView));
+
+	if (!SRVCreateInfo.RayTracingScene)
+	{
+		SRVs.Emplace(SRVCreateInfo, MoveTemp(RHIShaderResourceView));
+	}
+
 	return View;
 }
 
@@ -2106,7 +2085,7 @@ FRHIUnorderedAccessView* FRHIBufferViewCache::GetOrCreateUAV(FRHICommandListBase
 	return View;
 }
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if RHI_USE_RESOURCE_DEBUG_NAME
 
 void FRHITextureViewCache::SetDebugName(FRHICommandListBase& RHICmdList, const TCHAR* DebugName)
 {
@@ -2130,7 +2109,7 @@ void FRHITransientTexture::BindDebugLabelName(FRHICommandListBase& RHICmdList)
 {
 	ViewCache.SetDebugName(RHICmdList, GetName());
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	RHICmdList.BindDebugLabelName(GetRHI(), GetName());
 #endif
 }
@@ -2167,16 +2146,6 @@ FDebugName& FDebugName::operator=(FName Other)
 	return *this;
 }
 
-uint32 FDebugName::ToString(TCHAR* Out, uint32 OutSize) const
-{
-	uint32 NumChars = Name.ToString(Out, OutSize);
-	if (Number != NAME_NO_NUMBER_INTERNAL)
-	{
-		NumChars += FCString::Snprintf(Out + NumChars, OutSize - NumChars, TEXT("_%u"), Number);
-	}
-	return NumChars;
-}
-
 FString FDebugName::ToString() const
 {
 	FString Out;
@@ -2186,6 +2155,33 @@ FString FDebugName::ToString() const
 		Out.Appendf(TEXT("_%u"), Number);
 	}
 	return Out;
+}
+
+uint32 FDebugName::ToStringInternal(TCHAR* Out, const uint32 OutSize) const
+{
+	check(OutSize > 0);
+	const uint32 OutLen = OutSize - 1;
+
+	uint32 NameLen = Name.ToStringTruncate(Out, OutSize);
+	if (Number != NAME_NO_NUMBER_INTERNAL && OutLen > NameLen)
+	{
+		int32 SuffixLen = FCString::Snprintf(Out + NameLen, OutSize - NameLen, TEXT("_%d"), Number);
+		if (SuffixLen < 0)
+		{
+			// Suffix was truncated.
+			return OutLen;
+		}
+		else
+		{
+			// Suffix was fully written
+			return NameLen + SuffixLen;
+		}
+	}
+	else
+	{
+		// No suffix, or no room to add it
+		return FMath::Min<uint32>(OutLen, NameLen);
+	}
 }
 
 void FDebugName::AppendString(FStringBuilderBase& Builder) const

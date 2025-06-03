@@ -36,8 +36,11 @@ LandscapeRender.h: New terrain rendering
 #define LANDSCAPE_MAX_SUBSECTION_NUM 2
 
 class FLandscapeComponentSceneProxy;
-enum class ERuntimeVirtualTextureMaterialType : uint8;
 enum EShaderPlatform : uint16;
+
+#if WITH_EDITOR
+class ULandscapeEditResourcesSubsystem;
+#endif
 
 namespace UE::Renderer::Private { class IShadowInvalidatingInstances; }
 
@@ -48,7 +51,7 @@ struct FLandscapeRayTracingImpl;
 #if WITH_EDITOR
 namespace ELandscapeViewMode
 {
-	enum Type
+	enum Type: int32
 	{
 		Invalid = -1,
 		/** Color only */
@@ -84,13 +87,22 @@ namespace ELandscapeEditRenderMode
 
 LANDSCAPE_API extern bool GLandscapeEditModeActive;
 LANDSCAPE_API extern int32 GLandscapeEditRenderMode;
+
+UE_DEPRECATED(5.6, "This global has been deprecated. Please use ULandscapeEditResourcesSubsystem->GetLayerDebugColorMaterial")
 LANDSCAPE_API extern TObjectPtr<UMaterialInterface> GLayerDebugColorMaterial;
+UE_DEPRECATED(5.6, "This global has been deprecated. Please use ULandscapeEditResourcesSubsystem->GetSelectionColorMaterial")
 LANDSCAPE_API extern TObjectPtr<UMaterialInterface> GSelectionColorMaterial;
+UE_DEPRECATED(5.6, "This global has been deprecated. Please use ULandscapeEditResourcesSubsystem->GetSelectionRegionMaterial")
 LANDSCAPE_API extern TObjectPtr<UMaterialInterface> GSelectionRegionMaterial;
+UE_DEPRECATED(5.6, "This global has been deprecated. Please use ULandscapeEditResourcesSubsystem->GetMaskRegionMaterial")
 LANDSCAPE_API extern TObjectPtr<UMaterialInterface> GMaskRegionMaterial;
+UE_DEPRECATED(5.6, "This global has been deprecated. Please use ULandscapeEditResourcesSubsystem->GetColorMaskRegionMaterial")
 LANDSCAPE_API extern TObjectPtr<UMaterialInterface> GColorMaskRegionMaterial;
+UE_DEPRECATED(5.6, "This global has been deprecated. Please use ULandscapeEditResourcesSubsystem->GetLandscapeBlackTexture")
 LANDSCAPE_API extern TObjectPtr<UTexture2D> GLandscapeBlackTexture;
+UE_DEPRECATED(5.6, "This global has been deprecated. Please use ULandscapeEditResourcesSubsystem->GetLandscapeLayerUsageMaterial")
 LANDSCAPE_API extern TObjectPtr<UMaterialInterface> GLandscapeLayerUsageMaterial;
+UE_DEPRECATED(5.6, "This global has been deprecated. Please use ULandscapeEditResourcesSubsystem->GetLandscapeDirtyMaterial")
 LANDSCAPE_API extern TObjectPtr<UMaterialInterface> GLandscapeDirtyMaterial;
 #endif
 
@@ -106,6 +118,9 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeUniformShaderParameters, LANDSCAP
 	SHADER_PARAMETER(int32, ComponentBaseY)
 	SHADER_PARAMETER(int32, SubsectionSizeVerts)
 	SHADER_PARAMETER(int32, NumSubsections)
+	SHADER_PARAMETER(int32, RayTracingSectionSizeVerts)
+	SHADER_PARAMETER(int32, NumRayTracingSections)
+	SHADER_PARAMETER(int32, RayTracingLODBias)
 	SHADER_PARAMETER(int32, LastLOD)
 	SHADER_PARAMETER(uint32, VirtualTexturePerPixelHeight)
 	SHADER_PARAMETER(float, InvLODBlendRange)
@@ -128,6 +143,7 @@ END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeVertexFactoryMVFParameters, LANDSCAPE_API)
 	SHADER_PARAMETER(FIntPoint, SubXY)
+	SHADER_PARAMETER(FIntPoint, RayTracingSectionXY)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 typedef TUniformBufferRef<FLandscapeVertexFactoryMVFParameters> FLandscapeVertexFactoryMVFUniformBufferRef;
@@ -361,10 +377,13 @@ public:
 	int32 NumIndexBuffers;
 	int32 SubsectionSizeVerts;
 	int32 NumSubsections;
+	int32 NumRayTracingSections;
 
 	FLandscapeVertexFactory* VertexFactory;
 	FLandscapeVertexFactory* FixedGridVertexFactory;
 	FLandscapeVertexBuffer* VertexBuffer;
+
+	TArray<TUniformBuffer<FLandscapeFixedGridUniformShaderParameters>> LandscapeFixedGridUniformShaderParameters;
 	
 	FRenderResource* TileMesh;
 	FLandscapeVertexFactory* TileVertexFactory;
@@ -383,8 +402,11 @@ public:
 #if RHI_RAYTRACING
 	TArray<FIndexBuffer*> ZeroOffsetIndexBuffers;
 #endif
-
+	
+	UE_DEPRECATED(5.6, "This constructor has been deprecated. Please use constructor which also provides the number of raytracing sections.")
 	LANDSCAPE_API FLandscapeSharedBuffers(FRHICommandListBase& RHICmdList, int32 SharedBuffersKey, int32 SubsectionSizeQuads, int32 NumSubsections, ERHIFeatureLevel::Type FeatureLevel, const FName& OwnerName = NAME_None);
+
+	LANDSCAPE_API FLandscapeSharedBuffers(FRHICommandListBase& RHICmdList, int32 SharedBuffersKey, int32 SubsectionSizeQuads, int32 NumSubsections, int32 NumRayTracingSections, ERHIFeatureLevel::Type FeatureLevel, const FName& OwnerName = NAME_None);
 
 	template <typename INDEX_TYPE>
 	void CreateIndexBuffers(FRHICommandListBase& RHICmdList, const FName& OwnerName);
@@ -598,8 +620,6 @@ public:
 	FLandscapeSceneViewExtension(const FAutoRegister& AutoReg);
 	virtual ~FLandscapeSceneViewExtension();
 
-	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) override {}
-	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override {}
 	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override;
 	
 	virtual void PreRenderViewFamily_RenderThread(FRDGBuilder& GraphBuilder, FSceneViewFamily& InViewFamily) override;
@@ -635,23 +655,6 @@ private:
 	int32 NumViewsWithShowCollisionAcc = 0; // Accumulate the number of views with collision
 };
 
-
-//
-// FLandscapeVisibilityHelper
-//
-class FLandscapeVisibilityHelper
-{
-public:
-	void Init(UPrimitiveComponent* LandscapeComponent, FPrimitiveSceneProxy* ProxyIn);
-	bool OnAddedToWorld();
-	bool OnRemoveFromWorld();
-	bool ShouldBeVisible() const { return !bRequiresVisibleLevelToRender || bIsComponentLevelVisible; }
-	bool RequiresVisibleLevelToRender() const { return bRequiresVisibleLevelToRender; }
-private:
-	bool bRequiresVisibleLevelToRender = false;
-	bool bIsComponentLevelVisible = false;
-};
-
 //
 // FLandscapeDebugOptions
 //
@@ -683,14 +686,13 @@ public:
 	FLandscapeMeshProxySceneProxy(UStaticMeshComponent* InComponent, const FGuid& InLandscapeGuid, const TArray<FIntPoint>& InProxySectionsBases, const TArray<FVector>& InProxySectionsCentersLocalSpace, const FVector& InComponentXVector, const FVector& InComponentYVector, const FTransform& LocalToWorld, int32 ComponentResolution, int8 InProxyLOD, uint32 InLODGroupKey, uint32 LandscapeKey);
 	virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
 	virtual void DestroyRenderThreadResources() override;
-	virtual bool OnLevelAddedToWorld_RenderThread() override;
-	virtual void OnLevelRemovedFromWorld_RenderThread() override;
+
+protected:
+	virtual void OnForceHiddenChanged() override;
 
 private:
 	void RegisterSections();
 	void UnregisterSections();
-
-	FLandscapeVisibilityHelper VisibilityHelper;
 
 	TArray<TUniquePtr<FLandscapeSectionInfo>> ProxySectionsInfos;
 };
@@ -792,6 +794,9 @@ protected:
 	 * Note: in the case of multiple subsections, this is not very useful, as there will be an internal duplicate row of heights in addition to the row at the end.
 	 */
 	int32 ComponentSizeVerts;
+	/** Number of ray tracing sections in a landscape section for better culling and optimized BLAS builds */
+	int32 NumRayTracingSections;
+
 	float StaticLightingResolution;
 	/** Address of the component within the parent Landscape in unique height texels. */
 	FIntPoint SectionBase;
@@ -816,6 +821,7 @@ protected:
 
 #if WITH_EDITOR
 	TArray<FLinearColor> LayerColors;
+	static ULandscapeEditResourcesSubsystem* LandscapeEditResourcesSubsystem;
 #endif
 	// Heightmap in RG and Normalmap in BA
 	UTexture2D* HeightmapTexture; 
@@ -877,13 +883,9 @@ protected:
 #endif
 
 	TUniformBuffer<FLandscapeUniformShaderParameters> LandscapeUniformShaderParameters;
-
-	TArray<TUniformBuffer<FLandscapeFixedGridUniformShaderParameters>> LandscapeFixedGridUniformShaderParameters;
-
+	
 	// Cached versions of these
 	FMatrix WorldToLocal;
-
-	FLandscapeVisibilityHelper VisibilityHelper;
 
 #if !UE_BUILD_SHIPPING
 	FName DebugName;
@@ -892,11 +894,10 @@ protected:
 protected:
 	LANDSCAPE_API virtual ~FLandscapeComponentSceneProxy();
 	
-	UE_DEPRECATED(5.4, "Removed function")
-	LANDSCAPE_API int8 GetLODFromScreenSize(float InScreenSizeSquared, float InViewLODScale) const;
-
 	LANDSCAPE_API bool GetMeshElementForFixedGrid(int32 InLodIndex, FMaterialRenderProxy* InMaterialInterface, FMeshBatch& OutMeshBatch, TArray<FLandscapeBatchElementParams>& OutStaticBatchParamArray) const;
 	template<class ArrayType> bool GetStaticMeshElement(int32 LODIndex, bool bForToolMesh, FMeshBatch& MeshBatch, ArrayType& OutStaticBatchParamArray) const;
+
+	virtual void OnForceHiddenChanged() override;
 
 public:
 	// constructor
@@ -913,9 +914,7 @@ public:
 	LANDSCAPE_API virtual void OnTransformChanged(FRHICommandListBase& RHICmdList) override;
 	LANDSCAPE_API virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
 	LANDSCAPE_API virtual void DestroyRenderThreadResources() override;
-	LANDSCAPE_API virtual bool OnLevelAddedToWorld_RenderThread() override;
-	LANDSCAPE_API virtual void OnLevelRemovedFromWorld_RenderThread() override;
-	
+
 	friend class ULandscapeComponent;
 	friend class FLandscapeVertexFactoryVertexShaderParameters;
 	friend class FLandscapeXYOffsetVertexFactoryVertexShaderParameters;
@@ -925,9 +924,6 @@ public:
 	const FMeshBatch& GetGrassMeshBatch() const { return GrassMeshBatch; }
 
 	// FLandcapeSceneProxy
-	UE_DEPRECATED(5.4, "This function has been deprecated and is ineffective")
-	LANDSCAPE_API void ChangeComponentScreenSizeToUseSubSections_RenderThread(float InComponentScreenSizeToUseSubSections);
-
 	LANDSCAPE_API virtual bool HeightfieldHasPendingStreaming() const override;
 
 	LANDSCAPE_API virtual void GetHeightfieldRepresentation(UTexture2D*& OutHeightmapTexture, UTexture2D*& OutVisibilityTexture, FHeightfieldComponentDescription& OutDescription) const override;

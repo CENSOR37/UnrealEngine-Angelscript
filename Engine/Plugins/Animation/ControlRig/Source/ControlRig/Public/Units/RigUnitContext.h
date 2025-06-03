@@ -11,6 +11,8 @@
 #include "RigVMCore/RigVMExecuteContext.h"
 #include "RigUnitContext.generated.h"
 
+#define UE_API CONTROLRIG_API
+
 class UControlRig;
 class UControlRigShapeLibrary;
 struct FRigModuleInstance;
@@ -43,14 +45,19 @@ enum class ERigMetaDataNameSpace : uint8
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigHierarchySettings
+struct FRigHierarchySettings
 {
 	GENERATED_BODY();
 
 	FRigHierarchySettings()
-		: ProceduralElementLimit(2000)
+		: ElementNameDisplayMode(EElementNameDisplayMode::Auto)
+		, ProceduralElementLimit(2000)
 	{
 	}
+
+	// The way to display this hierarchy's element names in the user interface
+	UPROPERTY(EditAnywhere, Category = "Hierarchy Settings")
+	EElementNameDisplayMode ElementNameDisplayMode;
 
 	// Sets the limit for the number of elements to create procedurally
 	UPROPERTY(EditAnywhere, Category = "Hierarchy Settings")
@@ -70,7 +77,7 @@ struct FRigUnitContext
 	}
 
 	/** An external anim attribute container */
-	UE::Anim::FStackAttributeContainer* AnimAttributeContainer;
+	UE::Anim::FMeshAttributeContainer* AnimAttributeContainer;
 	
 	/** The registry to access data source */
 	const UAnimationDataSourceRegistry* DataSourceRegistry;
@@ -123,8 +130,8 @@ public:
 		: FRigVMExecuteContext()
 		, Hierarchy(nullptr)
 		, ControlRig(nullptr)
-		, RigModuleNameSpace()
-		, RigModuleNameSpaceHash(0)
+		, RigModulePrefix()
+		, RigModulePrefixHash(0)
 	{
 	}
 
@@ -167,37 +174,41 @@ public:
 	bool IsRunningConstructionEvent() const;
 
 	/**
-	 * Add the namespace from a given name
-	 */
-	FName AddRigModuleNameSpace(const FName& InName) const;
-	FString AddRigModuleNameSpace(const FString& InName) const;
-
-	/**
-	 * Remove the namespace from a given name
-	 */
-	FName RemoveRigModuleNameSpace(const FName& InName) const;
-	FString RemoveRigModuleNameSpace(const FString& InName) const;
-
-	/**
 	 * Returns true if this context is used on a module currently
 	 */
 	bool IsRigModule() const
 	{
-		return !GetRigModuleNameSpace().IsEmpty();
+		return !GetRigModulePrefix().IsEmpty();
 	}
 
 	/**
-	 * Returns the namespace of the currently running rig module
+	 * Returns the rig module prefix
 	 */
-	FString GetRigModuleNameSpace() const
+	const FString& GetRigModulePrefix() const
 	{
-		return RigModuleNameSpace;
+		return RigModulePrefix;
+	}
+
+	/**
+	 * Returns the prefix of the parent rig module
+	 */
+	const FString& GetRigRootModulePrefix() const
+	{
+		return RigRootModulePrefix;
+	}
+
+	/**
+	 * Returns the prefix of the root rig module
+	 */
+	const FString& GetRigParentModulePrefix() const
+	{
+		return RigParentModulePrefix;
 	}
 
 	/**
 	 * Returns the namespace given a namespace type
 	 */
-	FString GetElementNameSpace(ERigMetaDataNameSpace InNameSpaceType) const;
+	const FString& GetElementModulePrefix(ERigMetaDataNameSpace InNameSpaceType) const;
 	
 	/**
 	 * Returns the module this unit is running inside of (or nullptr)
@@ -233,7 +244,7 @@ public:
 #if WITH_EDITOR
 	virtual void Report(const FRigVMLogSettings& InLogSettings, const FName& InFunctionName, int32 InInstructionIndex, const FString& InMessage) const override
 	{
-		FString Prefix = GetRigModuleNameSpace();
+		const FString& Prefix = GetRigModulePrefix();
 		if (!Prefix.IsEmpty())
 		{
 			const FString Name = FString::Printf(TEXT("%s %s"), *Prefix, *InFunctionName.ToString());
@@ -247,26 +258,30 @@ public:
 #endif
 
 private:
-	FString RigModuleNameSpace;
-	uint32 RigModuleNameSpaceHash;
+	FString RigModulePrefix;
+	FString RigParentModulePrefix;
+	FString RigRootModulePrefix;
+	uint32 RigModulePrefixHash;
 	const FRigModuleInstance* RigModuleInstance;
 
 	friend class FControlRigExecuteContextRigModuleGuard;
 	friend class UModularRig;
 };
 
-class CONTROLRIG_API FControlRigExecuteContextRigModuleGuard
+class FControlRigExecuteContextRigModuleGuard
 {
 public:
-	FControlRigExecuteContextRigModuleGuard(FControlRigExecuteContext& InContext, const UControlRig* InControlRig);
-	FControlRigExecuteContextRigModuleGuard(FControlRigExecuteContext& InContext, const FString& InNewModuleNameSpace);
-	~FControlRigExecuteContextRigModuleGuard();
+	UE_API FControlRigExecuteContextRigModuleGuard(FControlRigExecuteContext& InContext, const UControlRig* InControlRig);
+	UE_API FControlRigExecuteContextRigModuleGuard(FControlRigExecuteContext& InContext, const FString& InNewModulePrefix, const FString& InNewParentModulePrefix, const FString& InNewRootModulePrefix);
+	UE_API ~FControlRigExecuteContextRigModuleGuard();
 
 private:
 
 	FControlRigExecuteContext& Context;
-	FString PreviousRigModuleNameSpace;
-	uint32 PreviousRigModuleNameSpaceHash;
+	FString PreviousRigModulePrefix;
+	FString PreviousRigParentModulePrefix;
+	FString PreviousRigRootModulePrefix;
+	uint32 PreviousRigModulePrefixHash;
 };
 
 #if WITH_EDITOR
@@ -282,3 +297,5 @@ ExecuteContext.Report(EMessageSeverity::Severity, ExecuteContext.GetFunctionName
 #define UE_CONTROLRIG_RIGUNIT_REPORT_WARNING(Format, ...)
 #define UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(Format, ...)
 #endif
+
+#undef UE_API

@@ -2,7 +2,6 @@
 
 #pragma once
 
-
 #include "IAudioProxyInitializer.h"
 #include "MetasoundArrayNodesRegistration.h"
 #include "MetasoundAutoConverterNode.h"
@@ -30,7 +29,9 @@
 
 #include <type_traits>
 
-namespace Metasound
+#define UE_API METASOUNDFRONTEND_API
+
+namespace Metasound::Frontend
 {
 	namespace MetasoundDataTypeRegistrationPrivate
 	{
@@ -121,8 +122,8 @@ namespace Metasound
 		{
 			if (TEnableTransmissionNodeRegistration<TDataType>::Value)
 			{
-				ensureAlways(RegisterNodeWithFrontend<Metasound::TSendNode<TDataType>>());
-				ensureAlways(RegisterNodeWithFrontend<Metasound::TReceiveNode<TDataType>>());
+				ensureAlways(RegisterNode<Metasound::TSendNode<TDataType>>());
+				ensureAlways(RegisterNode<Metasound::TReceiveNode<TDataType>>());
 			}
 		}
 
@@ -147,7 +148,7 @@ namespace Metasound
 
 				if (!std::is_same<TFromDataType, TToDataType>::value && !FMetasoundFrontendRegistryContainer::Get()->IsNodeRegistered(Key))
 				{
-					ensureAlways(RegisterNodeWithFrontend<FConverterNode>(Metadata));
+					ensureAlways(RegisterNode<FConverterNode>(Metadata));
 					
 					bool bSucessfullyRegisteredConversionNode = RegisterConversionNode<FConverterNode, TFromDataType, TToDataType>(FConverterNode::GetInputName(), FConverterNode::GetOutputName(), Metadata);
 					ensureAlways(bSucessfullyRegisteredConversionNode);
@@ -299,6 +300,63 @@ namespace Metasound
 		template <typename T>
 		struct HasRawParameterAssignmentOp<T, decltype(&T::AssignRawParameter, void())> { bool value = true; };
 
+		// Base registry entry for any data type
+		class FDataTypeRegistryEntryBase : public IDataTypeRegistryEntry
+		{
+		public:
+			UE_API FDataTypeRegistryEntryBase(const Frontend::FDataTypeRegistryInfo& Info, const TSharedPtr<Frontend::IEnumDataTypeInterface>& EnumInterface);
+			UE_API virtual ~FDataTypeRegistryEntryBase();
+
+			UE_API virtual const Frontend::FDataTypeRegistryInfo& GetDataTypeInfo() const override;
+			UE_API virtual TSharedPtr<const Frontend::IEnumDataTypeInterface> GetEnumInterface() const override;
+			UE_API virtual const FMetasoundFrontendClass& GetFrontendInputClass() const override;
+			UE_API virtual TSharedPtr<const FNodeClassMetadata> GetInputClassMetadata() const override;
+			UE_API virtual const FMetasoundFrontendClass& GetFrontendConstructorInputClass() const override;
+			UE_API virtual TSharedPtr<const FNodeClassMetadata> GetConstructorInputClassMetadata() const override;
+			UE_API virtual const FMetasoundFrontendClass& GetFrontendLiteralClass() const override;
+			UE_API virtual const FMetasoundFrontendClass& GetFrontendOutputClass() const override;
+			UE_API virtual TSharedPtr<const FNodeClassMetadata> GetOutputClassMetadata() const override;
+			UE_API virtual const FMetasoundFrontendClass& GetFrontendConstructorOutputClass() const override;
+			UE_API virtual TSharedPtr<const FNodeClassMetadata> GetConstructorOutputClassMetadata() const override;
+			UE_API virtual const FMetasoundFrontendClass& GetFrontendVariableClass() const override;
+			UE_API virtual TSharedPtr<const FNodeClassMetadata> GetVariableClassMetadata() const override;
+			UE_API virtual const FMetasoundFrontendClass& GetFrontendVariableMutatorClass() const override;
+			UE_API virtual TSharedPtr<const FNodeClassMetadata> GetVariableMutatorClassMetadata() const override;
+			UE_API virtual const FMetasoundFrontendClass& GetFrontendVariableAccessorClass() const override;
+			UE_API virtual TSharedPtr<const FNodeClassMetadata> GetVariableAccessorClassMetadata() const override;
+			UE_API virtual const FMetasoundFrontendClass& GetFrontendVariableDeferredAccessorClass() const override;
+			UE_API virtual TSharedPtr<const FNodeClassMetadata> GetVariableDeferredAccessorClassMetadata() const override;
+			UE_API virtual const Frontend::IParameterAssignmentFunction& GetRawAssignmentFunction() const override;
+			UE_API virtual Frontend::FLiteralAssignmentFunction GetLiteralAssignmentFunction() const override;
+			UE_API virtual TUniquePtr<INode> CreateOutputNode(FNodeData InNodeData) const override;
+			UE_API virtual TUniquePtr<INode> CreateConstructorOutputNode(FNodeData InNodeData) const override;
+
+		protected:
+			Frontend::FDataTypeRegistryInfo Info;
+			FMetasoundFrontendClass InputClass;
+			TSharedPtr<const FNodeClassMetadata> InputClassMetadata;
+			FMetasoundFrontendClass ConstructorInputClass;
+			TSharedPtr<const FNodeClassMetadata> ConstructorInputClassMetadata;
+			FMetasoundFrontendClass OutputClass;
+			TSharedPtr<const FNodeClassMetadata> OutputClassMetadata;
+			FMetasoundFrontendClass ConstructorOutputClass;
+			TSharedPtr<const FNodeClassMetadata> ConstructorOutputClassMetadata;
+			
+			FMetasoundFrontendClass LiteralClass;
+
+			FMetasoundFrontendClass VariableClass;
+			TSharedPtr<const FNodeClassMetadata> VariableClassMetadata;
+			FMetasoundFrontendClass VariableMutatorClass;
+			TSharedPtr<const FNodeClassMetadata> VariableMutatorClassMetadata;
+			FMetasoundFrontendClass VariableAccessorClass;
+			TSharedPtr<const FNodeClassMetadata> VariableAccessorClassMetadata;
+			FMetasoundFrontendClass VariableDeferredAccessorClass;
+			TSharedPtr<const FNodeClassMetadata> VariableDeferredAccessorClassMetadata;
+			TSharedPtr<Frontend::IEnumDataTypeInterface> EnumInterface;
+			Frontend::IParameterAssignmentFunction RawAssignmentFunction;
+			Frontend::FLiteralAssignmentFunction LiteralAssignmentFunction = nullptr;
+		};
+
 
 		/** Registers a data type with the MetaSound Frontend. This allows the data type
 		 * to be used in Input and Output nodes by informing the Frontend how to
@@ -340,99 +398,6 @@ namespace Metasound
 
 			bAlreadyRegisteredThisDataType = true;
 
-			// Define registry entry class for this data type.
-			class FDataTypeRegistryEntryBase : public Frontend::IDataTypeRegistryEntry
-			{
-			public:
-				FDataTypeRegistryEntryBase(const Frontend::FDataTypeRegistryInfo& Info, const TSharedPtr<Frontend::IEnumDataTypeInterface>& EnumInterface)
-					: Info(Info), EnumInterface(EnumInterface)
-				{
-				}
-
-				virtual ~FDataTypeRegistryEntryBase() {}
-
-				virtual const Frontend::FDataTypeRegistryInfo& GetDataTypeInfo() const override
-				{
-					return Info;
-				}
-
-				virtual TSharedPtr<const Frontend::IEnumDataTypeInterface> GetEnumInterface() const override
-				{
-					return EnumInterface;
-				}
-
-				virtual const FMetasoundFrontendClass& GetFrontendInputClass() const override
-				{
-					return InputClass;
-				}
-
-				virtual const FMetasoundFrontendClass& GetFrontendConstructorInputClass() const override
-				{
-					return ConstructorInputClass;
-				}
-
-				virtual const FMetasoundFrontendClass& GetFrontendLiteralClass() const override
-				{
-					return LiteralClass;
-				}
-
-				virtual const FMetasoundFrontendClass& GetFrontendOutputClass() const override
-				{
-					return OutputClass;
-				}
-
-				virtual const FMetasoundFrontendClass& GetFrontendConstructorOutputClass() const override
-				{
-					return ConstructorOutputClass;
-				}
-
-				virtual const FMetasoundFrontendClass& GetFrontendVariableClass() const override
-				{
-					return VariableClass;
-				}
-
-				virtual const FMetasoundFrontendClass& GetFrontendVariableMutatorClass() const override
-				{
-					return VariableMutatorClass;
-				}
-
-				virtual const FMetasoundFrontendClass& GetFrontendVariableAccessorClass() const override
-				{
-					return VariableAccessorClass;
-				}
-
-				virtual const FMetasoundFrontendClass& GetFrontendVariableDeferredAccessorClass() const 
-				{
-					return VariableDeferredAccessorClass;
-				}
-
-				virtual TUniquePtr<IDataTypeRegistryEntry> Clone() const = 0;
-
-				virtual const Frontend::IParameterAssignmentFunction& GetRawAssignmentFunction() const override
-				{
-					return RawAssignmentFunction;
-				}
-
-				virtual Frontend::FLiteralAssignmentFunction GetLiteralAssignmentFunction() const override
-				{
-					return LiteralAssignmentFunction;
-				}
-
-			protected:
-				Frontend::FDataTypeRegistryInfo Info;
-				FMetasoundFrontendClass InputClass;
-				FMetasoundFrontendClass ConstructorInputClass;
-				FMetasoundFrontendClass OutputClass;
-				FMetasoundFrontendClass ConstructorOutputClass;
-				FMetasoundFrontendClass LiteralClass;
-				FMetasoundFrontendClass VariableClass;
-				FMetasoundFrontendClass VariableMutatorClass;
-				FMetasoundFrontendClass VariableAccessorClass;
-				FMetasoundFrontendClass VariableDeferredAccessorClass;
-				TSharedPtr<Frontend::IEnumDataTypeInterface> EnumInterface;
-				Frontend::IParameterAssignmentFunction RawAssignmentFunction;
-				Frontend::FLiteralAssignmentFunction LiteralAssignmentFunction = nullptr;
-			};
 
 			class FDataTypeRegistryEntry : public FDataTypeRegistryEntryBase
 			{
@@ -481,40 +446,44 @@ namespace Metasound
 					}
 				}
 
-				void InitFrontendNodeClasses()
+				void InitNodeClasses()
 				{
 					// Create class info using prototype node
 					// TODO: register nodes with static class info instead of prototype instance.
 
 					if constexpr (bIsParsable)
 					{
-						TInputNode<TDataType, EVertexAccessType::Reference> InputPrototype(FInputNodeConstructorParams{ });
-						this->InputClass = Metasound::Frontend::GenerateClass(InputPrototype.GetMetadata(), EMetasoundFrontendClassType::Input);
+						const FName DataTypeName = GetMetasoundDataTypeName<TDataType>();
+						const FName UnnamedVertex;
 
-						TOutputNode<TDataType, EVertexAccessType::Reference> OutputPrototype(TEXT(""), FGuid(), TEXT(""));
-						this->OutputClass = Metasound::Frontend::GenerateClass(OutputPrototype.GetMetadata(), EMetasoundFrontendClassType::Output);
+
+						this->InputClassMetadata = MakeShared<FNodeClassMetadata>(TInputNode<TDataType, EVertexAccessType::Reference>::CreateNodeClassMetadata(UnnamedVertex));
+						this->InputClass = Metasound::Frontend::GenerateClass(*this->InputClassMetadata, EMetasoundFrontendClassType::Input);
+
+						this->OutputClassMetadata = MakeShared<FNodeClassMetadata>(FOutputNode::CreateNodeClassMetadata(UnnamedVertex, DataTypeName, EVertexAccessType::Reference));
+						this->OutputClass = Metasound::Frontend::GenerateClass(*this->OutputClassMetadata, EMetasoundFrontendClassType::Output);
 
 						TLiteralNode<TDataType> LiteralPrototype(TEXT(""), FGuid(), FLiteral());
 						this->LiteralClass = Metasound::Frontend::GenerateClass(LiteralPrototype.GetMetadata(), EMetasoundFrontendClassType::Literal);
 
-						TVariableNode<TDataType> VariablePrototype(TEXT(""), FGuid(), FLiteral());
-						this->VariableClass = Metasound::Frontend::GenerateClass(VariablePrototype.GetMetadata(), EMetasoundFrontendClassType::Variable);
+						this->VariableClassMetadata = MakeShared<FNodeClassMetadata>(TVariableNode<TDataType>::CreateNodeClassMetadata());
+						this->VariableClass = Metasound::Frontend::GenerateClass(*this->VariableClassMetadata, EMetasoundFrontendClassType::Variable);
 
-						TVariableMutatorNode<TDataType> VariableMutatorPrototype(TEXT(""), FGuid());
-						this->VariableMutatorClass = Metasound::Frontend::GenerateClass(VariableMutatorPrototype.GetMetadata(), EMetasoundFrontendClassType::VariableMutator);
+						this->VariableMutatorClassMetadata = MakeShared<FNodeClassMetadata>(TVariableMutatorNode<TDataType>::CreateNodeClassMetadata());
+						this->VariableMutatorClass = Metasound::Frontend::GenerateClass(*this->VariableMutatorClassMetadata, EMetasoundFrontendClassType::VariableMutator);
 
-						TVariableAccessorNode<TDataType> VariableAccessorPrototype(TEXT(""), FGuid());
-						this->VariableAccessorClass = Metasound::Frontend::GenerateClass(VariableAccessorPrototype.GetMetadata(), EMetasoundFrontendClassType::VariableAccessor);
+						this->VariableAccessorClassMetadata = MakeShared<FNodeClassMetadata>(TVariableAccessorNode<TDataType>::CreateNodeClassMetadata());
+						this->VariableAccessorClass = Metasound::Frontend::GenerateClass(*this->VariableAccessorClassMetadata, EMetasoundFrontendClassType::VariableAccessor);
 
-						TVariableDeferredAccessorNode<TDataType> VariableDeferredAccessorPrototype(TEXT(""), FGuid());
-						this->VariableDeferredAccessorClass = Metasound::Frontend::GenerateClass(VariableDeferredAccessorPrototype.GetMetadata(), EMetasoundFrontendClassType::VariableDeferredAccessor);
+						this->VariableDeferredAccessorClassMetadata = MakeShared<FNodeClassMetadata>(TVariableDeferredAccessorNode<TDataType>::CreateNodeClassMetadata());
+						this->VariableDeferredAccessorClass = Metasound::Frontend::GenerateClass(*this->VariableDeferredAccessorClassMetadata, EMetasoundFrontendClassType::VariableDeferredAccessor);
 
 						if constexpr (bIsConstructorType)
 						{
-							TInputNode<TDataType, EVertexAccessType::Value> ConstructorInputPrototype(FInputNodeConstructorParams{ });
-							this->ConstructorInputClass = Metasound::Frontend::GenerateClass(ConstructorInputPrototype.GetMetadata(), EMetasoundFrontendClassType::Input);
-							TOutputNode<TDataType, EVertexAccessType::Value> ConstructorOutputPrototype(TEXT(""), FGuid(), TEXT(""));
-							this->ConstructorOutputClass = Metasound::Frontend::GenerateClass(ConstructorOutputPrototype.GetMetadata(), EMetasoundFrontendClassType::Output);
+							this->ConstructorInputClassMetadata = MakeShared<FNodeClassMetadata>(TInputNode<TDataType, EVertexAccessType::Value>::CreateNodeClassMetadata(UnnamedVertex));
+							this->ConstructorInputClass = Metasound::Frontend::GenerateClass(*this->ConstructorInputClassMetadata, EMetasoundFrontendClassType::Input);
+							this->ConstructorOutputClassMetadata = MakeShared<FNodeClassMetadata>(FOutputNode::CreateNodeClassMetadata(UnnamedVertex, DataTypeName, EVertexAccessType::Value));
+							this->ConstructorOutputClass = Metasound::Frontend::GenerateClass(*this->ConstructorOutputClassMetadata, EMetasoundFrontendClassType::Output);
 						}
 					}
 				}
@@ -527,9 +496,10 @@ namespace Metasound
 				{
 					InitRawAssignmentFunction();
 					InitLiteralAssignmentFunction();
-					InitFrontendNodeClasses();
+					InitNodeClasses();
 				}
 
+				UE_DEPRECATED(5.6, "Create input nodes using FNodeData")
 				virtual TUniquePtr<INode> CreateInputNode(FInputNodeConstructorParams&& InParams) const override
 				{
 					if constexpr (bIsParsable)
@@ -542,6 +512,24 @@ namespace Metasound
 					}
 				}
 
+				virtual TUniquePtr<INode> CreateInputNode(FNodeData InNodeData) const override
+				{
+					if constexpr (bIsParsable)
+					{
+						if (InputClassMetadata)
+						{
+							const FInputVertexInterface& Inputs = InNodeData.Interface.GetInputInterface();
+							if (ensure(Inputs.Num() == 1))
+							{
+								const FVertexName& VertexName = Inputs.At(0).VertexName;
+								return MakeUnique<TInputNode<TDataType, EVertexAccessType::Reference>>(VertexName, MoveTemp(InNodeData), InputClassMetadata.ToSharedRef());
+							}
+						}
+					}
+					return TUniquePtr<INode>(nullptr);
+				}
+
+				UE_DEPRECATED(5.6, "Create constructor input nodes using FNodeData")
 				virtual TUniquePtr<INode> CreateConstructorInputNode(FInputNodeConstructorParams&& InParams) const override
 				{
 					if constexpr (bIsParsable && bIsConstructorType)
@@ -554,6 +542,26 @@ namespace Metasound
 					}
 				}
 
+				virtual TUniquePtr<INode> CreateConstructorInputNode(FNodeData InNodeData) const override
+				{
+					if constexpr (bIsParsable && bIsConstructorType)
+					{
+						if (ConstructorInputClassMetadata)
+						{
+							const FInputVertexInterface& Inputs = InNodeData.Interface.GetInputInterface();
+							if (ensure(Inputs.Num() == 1))
+							{
+								const FVertexName& VertexName = Inputs.At(0).VertexName;
+								return MakeUnique<TInputNode<TDataType, EVertexAccessType::Value>>(VertexName, MoveTemp(InNodeData), ConstructorInputClassMetadata.ToSharedRef());
+							}
+						}
+					}
+					return TUniquePtr<INode>(nullptr);
+				}
+
+				using FDataTypeRegistryEntryBase::CreateOutputNode; // Unhide override
+
+				UE_DEPRECATED(5.6, "Create output nodes using FNodeData")
 				virtual TUniquePtr<INode> CreateOutputNode(FOutputNodeConstructorParams&& InParams) const override
 				{
 					if constexpr (bIsParsable)
@@ -566,6 +574,9 @@ namespace Metasound
 					}
 				}
 
+				using FDataTypeRegistryEntryBase::CreateConstructorOutputNode; // Unhide override
+																			   
+				UE_DEPRECATED(5.6, "Create constructor output nodes using FNodeData")
 				virtual TUniquePtr<INode> CreateConstructorOutputNode(FOutputNodeConstructorParams&& InParams) const override
 				{
 					if constexpr (bIsParsable && bIsConstructorType)
@@ -578,6 +589,8 @@ namespace Metasound
 					}
 				}
 
+
+				UE_DEPRECATED(5.6, "Direct creation of literal nodes will no longer be supported")
 				virtual TUniquePtr<INode> CreateLiteralNode(FLiteralNodeConstructorParams&& InParams) const override
 				{
 					if constexpr (bIsParsable)
@@ -590,6 +603,7 @@ namespace Metasound
 					}
 				}
 
+				UE_DEPRECATED(5.6, "Direct creation of receive nodes will no longer be supported")
 				virtual TUniquePtr<INode> CreateReceiveNode(const FNodeInitData& InParams) const override
 				{
 					if constexpr (bIsParsable)
@@ -602,6 +616,7 @@ namespace Metasound
 					}
 				}
 
+				UE_DEPRECATED(5.6, "Create variable nodes using FNodeData")
 				virtual TUniquePtr<INode> CreateVariableNode(FVariableNodeConstructorParams&& InParams) const override
 				{
 					if constexpr (bIsParsable)
@@ -614,6 +629,19 @@ namespace Metasound
 					}
 				}
 
+				virtual TUniquePtr<INode> CreateVariableNode(FLiteral InLiteral, FNodeData InNodeData) const override
+				{
+					if constexpr (bIsParsable)
+					{
+						if (VariableClassMetadata)
+						{
+							return MakeUnique<TVariableNode<TDataType>>(MoveTemp(InLiteral), MoveTemp(InNodeData), VariableClassMetadata.ToSharedRef());
+						}
+					}
+					return TUniquePtr<INode>(nullptr);
+				}
+ 
+				UE_DEPRECATED(5.6, "Create variable mutator nodes using FNodeData")
 				virtual TUniquePtr<INode> CreateVariableMutatorNode(const FNodeInitData& InParams) const override
 				{
 					if constexpr (bIsParsable)
@@ -626,6 +654,19 @@ namespace Metasound
 					}
 				}
 
+				virtual TUniquePtr<INode> CreateVariableMutatorNode(FNodeData InNodeData) const override
+				{
+					if constexpr (bIsParsable)
+					{
+						if (VariableMutatorClassMetadata)
+						{
+							return MakeUnique<TVariableMutatorNode<TDataType>>(MoveTemp(InNodeData), VariableMutatorClassMetadata.ToSharedRef());
+						}
+					}
+					return TUniquePtr<INode>(nullptr);
+				}
+
+				UE_DEPRECATED(5.6, "Create variable accessor nodes using FNodeData")
 				virtual TUniquePtr<INode> CreateVariableAccessorNode(const FNodeInitData& InParams) const override
 				{
 					if constexpr (bIsParsable)
@@ -638,6 +679,19 @@ namespace Metasound
 					}
 				}
 
+				virtual TUniquePtr<INode> CreateVariableAccessorNode(FNodeData InNodeData) const override
+				{
+					if constexpr (bIsParsable)
+					{
+						if (VariableAccessorClassMetadata)
+						{
+							return MakeUnique<TVariableAccessorNode<TDataType>>(MoveTemp(InNodeData), VariableAccessorClassMetadata.ToSharedRef());
+						}
+					}
+					return TUniquePtr<INode>(nullptr);
+				}
+
+				UE_DEPRECATED(5.6, "Create variable deferred accessor nodes using FNodeData")
 				virtual TUniquePtr<INode> CreateVariableDeferredAccessorNode(const FNodeInitData& InParams) const override
 				{
 					if constexpr (bIsParsable)
@@ -648,6 +702,18 @@ namespace Metasound
 					{
 						return TUniquePtr<INode>(nullptr);
 					}
+				}
+
+				virtual TUniquePtr<INode> CreateVariableDeferredAccessorNode(FNodeData InNodeData) const override
+				{
+					if constexpr (bIsParsable)
+					{
+						if (VariableAccessorClassMetadata)
+						{
+							return MakeUnique<TVariableDeferredAccessorNode<TDataType>>(MoveTemp(InNodeData), VariableAccessorClassMetadata.ToSharedRef());
+						}
+					}
+					return TUniquePtr<INode>(nullptr);
 				}
 
 				virtual TSharedPtr<Audio::IProxyData> CreateProxy(UObject* InObject) const override
@@ -704,11 +770,6 @@ namespace Metasound
 					{
 						return TSharedPtr<IDataChannel, ESPMode::ThreadSafe>(nullptr);
 					}
-				}
-
-				virtual TUniquePtr<Frontend::IDataTypeRegistryEntry> Clone() const override
-				{
-					return MakeUnique<FDataTypeRegistryEntry>();
 				}
 			};
 
@@ -768,7 +829,7 @@ namespace Metasound
 	 * @return True on success, false on failure.
 	 */
 	template<typename TDataType, ELiteralType PreferredArgType = ELiteralType::None, typename UClassToUse = void>
-	bool RegisterDataTypeWithFrontend()
+	bool RegisterDataType()
 	{
 		using namespace MetasoundDataTypeRegistrationPrivate;
 
@@ -803,6 +864,19 @@ namespace Metasound
 	};
 }
 
+namespace Metasound
+{
+	template<typename DataType>
+	using TMetasoundDataTypeRegistration UE_DEPRECATED(5.6, "Use Frontend::TMetasoundDataTypeRegistration") = Frontend::TMetasoundDataTypeRegistration<DataType>;
+
+	template<typename TDataType, ELiteralType PreferredArgType = ELiteralType::None, typename UClassToUse = void>
+	UE_DEPRECATED(5.6, "Use Frontend::RegisterDataType instead")
+	bool RegisterDataTypeWithFrontend()
+	{
+		return Frontend::RegisterDataType<TDataType, PreferredArgType, UClassToUse>();
+	}
+}
+
 
 #define CANNOT_REGISTER_METASOUND_DATA_TYPE_ASSERT_STRING(DataType) \
 "To register " #DataType " to be used as a Metasounds input or output type, it needs a default constructor or one of the following constructors must be implemented:  " \
@@ -822,8 +896,8 @@ namespace Metasound
 #DataType "(const ::Metasound::FOperatorSettings& InSettings, const TArray<Audio::IProxyDataPtr>& InProxyArray)."
 
 #define ENQUEUE_METASOUND_DATATYPE_REGISTRATION_COMMAND(DataType, DataTypeName, ...) \
-	static_assert(::Metasound::TMetasoundDataTypeRegistration<DataType>::bCanRegister, CANNOT_REGISTER_METASOUND_DATA_TYPE_ASSERT_STRING(DataType)); \
-	template<> const bool ::Metasound::TMetasoundDataTypeRegistration<DataType>::bSuccessfullyRegistered = ::FMetasoundFrontendRegistryContainer::Get()->EnqueueInitCommand([](){ ::Metasound::RegisterDataTypeWithFrontend<DataType, ##__VA_ARGS__>(); }); // This static bool is useful for debugging, but also is the only way the compiler will let us call this function outside of an expression.
+	static_assert(::Metasound::Frontend::TMetasoundDataTypeRegistration<DataType>::bCanRegister, CANNOT_REGISTER_METASOUND_DATA_TYPE_ASSERT_STRING(DataType)); \
+	template<> const bool ::Metasound::Frontend::TMetasoundDataTypeRegistration<DataType>::bSuccessfullyRegistered = ::Metasound::Frontend::INodeClassRegistry::Get()->EnqueueInitCommand([](){ ::Metasound::Frontend::RegisterDataType<DataType, ##__VA_ARGS__>(); }); // This static bool is useful for debugging, but also is the only way the compiler will let us call this function outside of an expression.
 
 // This should be used to expose a datatype as a potential input or output for a metasound graph.
 // The first argument to the macro is the class to expose.
@@ -838,3 +912,4 @@ namespace Metasound
 	DEFINE_METASOUND_DATA_TYPE(DataType, DataTypeName); \
 	ENQUEUE_METASOUND_DATATYPE_REGISTRATION_COMMAND(DataType, DataTypeName, ##__VA_ARGS__)
 
+#undef UE_API

@@ -29,25 +29,6 @@ struct FSlateBrush;
 static const TCHAR* STATIC_MESH_PIN_NAME = TEXT("Static Mesh");
 
 
-void UCustomizableObjectNodeStaticMesh::PostLoad()
-{
-	Super::PostLoad();
-
-	if (StaticMesh)
-	{
-		ConditionalPostLoadReference(*StaticMesh);
-
-		for (const FStaticMaterial& StaticMaterial : StaticMesh->GetStaticMaterials())
-		{
-			if (UMaterialInterface* Material = StaticMaterial.MaterialInterface)
-			{
-				ConditionalPostLoadReference(*Material);
-			}
-		}
-	}
-}
-
-
 void UCustomizableObjectNodeStaticMesh::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	FProperty* PropertyThatChanged = PropertyChangedEvent.Property;
@@ -267,7 +248,7 @@ TArray<class UCustomizableObjectLayout*> UCustomizableObjectNodeStaticMesh::GetL
 }
 
 
-UObject* UCustomizableObjectNodeStaticMesh::GetMesh() const
+TSoftObjectPtr<UObject> UCustomizableObjectNodeStaticMesh::GetMesh() const
 {
 	return StaticMesh;
 }
@@ -481,7 +462,7 @@ void SGraphNodeStaticMesh::Construct(const FArguments& InArgs, UEdGraphNode* InG
 
 	// Thumbnail
 	AssetThumbnailPool = MakeShareable(new FAssetThumbnailPool(32));
-	AssetThumbnail = MakeShareable(new FAssetThumbnail(NodeStaticMesh->StaticMesh, ThumbnailSize, ThumbnailSize, AssetThumbnailPool));
+	AssetThumbnail = MakeShareable(new FAssetThumbnail(NodeStaticMesh->StaticMesh.Get(), ThumbnailSize, ThumbnailSize, AssetThumbnailPool));
 
 	FPropertyEditorModule& PropPlugin = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
 	FSinglePropertyParams SingleDetails;

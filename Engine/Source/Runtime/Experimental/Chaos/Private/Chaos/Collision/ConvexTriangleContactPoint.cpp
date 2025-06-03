@@ -742,7 +742,7 @@ namespace Chaos::Private
 	{
 		const FReal GJKEpsilon = Chaos_Collision_GJKEpsilon;
 		const FReal EPAEpsilon = Chaos_Collision_EPAEpsilon;
-		const TGJKCoreShape<ConvexType> GJKConvex(Convex, Convex.GetMargin());
+		const TGJKCoreShape<ConvexType> GJKConvex(Convex, Convex.GetMarginf());
 		const TGJKShape<FTriangle> GJKTriangle(Triangle);
 
 		// The GJKPenetrationSameSpace version uses EPA which has issues with almost exactly touching shapes. 
@@ -880,6 +880,42 @@ namespace Chaos::Private
 		{
 			return false;
 		}
+
+		return true;
+	}
+
+	template<>
+	bool FindClosestFeatures(const FImplicitSphere3& Convex, const FTriangle& Triangle, const FVec3& TriangleNormal, const FVec3& ConvexRelativeMovement, const FReal CullDistance, FConvexContactPoint& OutContactPoint)
+	{
+		const FVec3 Center = Convex.GetCenterf();
+		FVec3 Bary = FVec3(0);
+
+		const FVec3 NearestPointTriangle = FindClosestPointAndBaryOnTriangle(Triangle.GetVertex(0), Triangle.GetVertex(1), Triangle.GetVertex(2), Center, Bary);
+		const FReal Distance = FVec3::Dist(NearestPointTriangle, Center) - Convex.GetRadiusf();
+
+		OutContactPoint.ShapeContactPoints[0] = Convex.FindClosestPoint(NearestPointTriangle);
+		OutContactPoint.ShapeContactPoints[1] = NearestPointTriangle;
+		OutContactPoint.ShapeContactNormal = TriangleNormal;
+		OutContactPoint.ShapeContactNormal.Normalize();
+		OutContactPoint.Phi = Distance;
+
+		// Now check the cull distance, taking movement into account
+		const FReal SeparationWithMotion = OutContactPoint.Phi + FVec3::DotProduct(ConvexRelativeMovement, OutContactPoint.ShapeContactNormal);
+		if ((OutContactPoint.Phi > CullDistance) && (SeparationWithMotion > CullDistance))
+		{
+			return false;
+		}
+
+		// Find the triangle feature at the contact point
+		if (!Private::GetTriangleFeature(Triangle, TriangleNormal, OutContactPoint.ShapeContactPoints[1], OutContactPoint.ShapeContactNormal, OutContactPoint.Features[1]))
+		{
+			return false;
+		}
+
+		// Find the convex feature at the contact point
+		OutContactPoint.Features[0].FeatureType = EConvexFeatureType::Vertex;
+		OutContactPoint.Features[0].PlaneIndex = 0;
+		OutContactPoint.Features[0].PlaneFeatureIndex = 0;
 
 		return true;
 	}

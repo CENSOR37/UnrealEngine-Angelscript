@@ -128,6 +128,33 @@ class IAnimationDataModel
 public:
 	GENERATED_BODY()
 
+#if WITH_EDITOR
+	// RAII helper to allow repopulating data model without warnings during reimporting
+	struct FReimportScope
+	{
+		FReimportScope(IAnimationDataModel* InModel) : bPopulationFlagRef(InModel->GetPopulationFlag())
+		{
+			bOriginalValue = bPopulationFlagRef;
+			if (bOriginalValue)
+			{
+				bPopulationFlagRef = false;
+			}
+		}
+
+		~FReimportScope()
+		{
+			// Only reset back to true if that was the original state and currently is false			
+			if (!bPopulationFlagRef && bOriginalValue)
+			{
+				bPopulationFlagRef = bOriginalValue;
+			}
+		}
+	private:
+		bool& bPopulationFlagRef;
+		bool bOriginalValue;
+	};
+#endif // WITH_EDITOR
+
 	/**
 	* @return	Total length of play-able animation data 
 	*/
@@ -335,10 +362,37 @@ public:
 	*/
 	virtual FAnimDataModelModifiedEvent& GetModifiedEvent() = 0;
 
+	struct FGuidGenerationSettings
+	{
+		FGuidGenerationSettings() : bIncludeBoneData(1), bIncludeCurveData(1), bIncludeAttributeData(1), bIncludeTimingData(1) {}
+
+		uint8 bIncludeBoneData : 1;
+		uint8 bIncludeCurveData : 1;
+		uint8 bIncludeAttributeData : 1;
+		uint8 bIncludeTimingData : 1;
+	};
+
+	/**
+	* @return	GUID representing a configured sub-set of the contained data and state 
+	*
+	* @param	InSettings		Settings used to determine which data should be included when generating the returned GUID
+	*/
+	virtual FGuid GenerateGuid(const FGuidGenerationSettings& InSettings) const = 0;
+
 	/**
 	* @return	GUID representing the contained data and state 
 	*/
-	virtual FGuid GenerateGuid() const = 0;
+	virtual FGuid GenerateGuid() const { return GenerateGuid(FGuidGenerationSettings()); }
+
+#if WITH_EDITOR
+	/**
+	* @return	String representing the data reported by GenerateGuid, used to debug indeterminism in GenerateGuid.
+	*/
+	virtual FString GenerateDebugStateString() const
+	{
+		return FString::Printf(TEXT("DebugStateString not implemented. Guid == %s"), *GenerateGuid().ToString());
+	}
+#endif
 
 	/**
 	* @return	IAnimationDataController instance used for mutating this model
@@ -383,7 +437,8 @@ protected:
 
 	virtual void LockEvaluationAndModification() const = 0;
 	virtual bool TryLockEvaluationAndModification() const = 0;
-	virtual void UnlockEvaluationAndModification() const = 0;	
+	virtual void UnlockEvaluationAndModification() const = 0;
+	virtual bool& GetPopulationFlag() = 0;
 	
 	struct FModelNotifier;
 	virtual IAnimationDataModel::FModelNotifier& GetNotifier() = 0;

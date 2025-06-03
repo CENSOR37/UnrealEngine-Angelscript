@@ -5,21 +5,25 @@
 #include "CoreMinimal.h"
 #include "Math/Axis.h"
 #include "PreviewScene.h"
+#include "PhysicsAssetEditorSelection.h"
 #include "PhysicsAssetUtils.h"
 #include "PhysicsEngine/ConstraintInstance.h"
 #include "PhysicsEngine/ShapeElem.h"
 #include "Preferences/PhysicsAssetEditorOptions.h"
 
+#include "PhysicsAssetEditorSharedData.generated.h"
+
+struct FBoneVertInfo;
+
+class FPhysicsAssetEditorSharedData;
+class IPersonaPreviewScene;
 class UBodySetup;
-class UPhysicsAssetEditorSkeletalMeshComponent;
 class UPhysicsAsset;
-class UPhysicsConstraintTemplate;
 class UPhysicsAssetEditorPhysicsHandleComponent;
+class UPhysicsAssetEditorSkeletalMeshComponent;
+class UPhysicsConstraintTemplate;
 class USkeletalMesh;
 class UStaticMeshComponent;
-struct FBoneVertInfo;
-class IPersonaPreviewScene;
-class FPhysicsAssetEditorSharedData;
 
 /** Scoped object that blocks selection broadcasts until it leaves scope */
 struct FScopedBulkSelection
@@ -30,24 +34,29 @@ struct FScopedBulkSelection
 	TSharedPtr<FPhysicsAssetEditorSharedData> SharedData;
 };
 
-// BodyData
-//
-// A structure to keep track of editor only per physics body settings.
-//
-struct FBodyData
+/** 
+ * class UPhysicsAssetCollisionPair
+ * 
+ * Used to simplify Copy + Paste of collision relationships between physics bodies.
+ */
+UCLASS(MinimalAPI)
+class UPhysicsAssetCollisionPair : public UObject
 {
+	GENERATED_BODY()
+
 public:
-	FBodyData();
+	void Set(const FName InBoneNameA, const FName InBoneNameB)
+	{
+		BoneNameA = InBoneNameA;
+		BoneNameB = InBoneNameB;
+	}
 
-	bool IsCoMAxisFixedInComponentSpace(const EAxis::Type InAxis) const;
-	void SetCoMAxisFixedInComponentSpace(const EAxis::Type InAxis, const bool bValue);
+	UPROPERTY()
+	FName BoneNameA;
 
-private:
-	int32 GetBitFlag(const EAxis::Type InAxis) const;
-
-	int32 CoMAxisFixedInComponentSpaceFlags;
+	UPROPERTY()
+	FName BoneNameB;
 };
-
 
 /*-----------------------------------------------------------------------------
    FPhysicsAssetEditorSharedData
@@ -56,6 +65,10 @@ private:
 class FPhysicsAssetEditorSharedData
 {
 public:
+
+	using SelectionFilterRange = UPhysicsAssetEditorSelection::FilterRange;
+	using SelectionUniqueRange = UPhysicsAssetEditorSelection::UniqueRange;
+
 	/** Constructor/Destructor */
 	FPhysicsAssetEditorSharedData();
 	virtual ~FPhysicsAssetEditorSharedData();
@@ -68,29 +81,7 @@ public:
 	};
 
 	/** Encapsulates a selected set of bodies or constraints */
-	struct FSelection
-	{
-		int32 Index;
-		EAggCollisionShape::Type PrimitiveType;
-		int32 PrimitiveIndex;
-		FTransform WidgetTM;
-		FTransform ManipulateTM;
-		FVector CoMPosition; 
-
-		FSelection(int32 GivenBodyIndex, EAggCollisionShape::Type GivenPrimitiveType, int32 GivenPrimitiveIndex) 
-			: Index(GivenBodyIndex)
-			, PrimitiveType(GivenPrimitiveType)
-			, PrimitiveIndex(GivenPrimitiveIndex)
-			, WidgetTM(FTransform::Identity)
-			, ManipulateTM(FTransform::Identity)
-		{
-		}
-
-		bool operator==(const FSelection& rhs) const
-		{
-			return Index == rhs.Index && PrimitiveType == rhs.PrimitiveType && PrimitiveIndex == rhs.PrimitiveIndex;
-		}
-	};
+	using FSelection = FPhysicsAssetEditorSelectedElement;
 
 	/** Initializes members */
 	void Initialize(const TSharedRef<IPersonaPreviewScene>& InPreviewScene);
@@ -113,9 +104,14 @@ public:
 	/** Clear all of the selected constraints */
 	void ClearSelectedConstraints();
 
-	/** Set the selection state of a constraint */
-	void SetSelectedConstraint(int32 ConstraintIndex, bool bSelected);
-	void SetSelectedConstraints(const TArray<int32> ConstraintsIndices, bool bSelected);
+	/** Add or remove a constraint from the current selection */
+	void ModifySelectedConstraints(const int32 ConstraintIndex, const bool bSelected);
+
+	/** Add or remove a collection of constraints from the current selection */
+	void ModifySelectedConstraints(const TArray<int32>& ConstraintsIndices, const bool bSelected);
+
+	/** Set the current selection */
+	void SetSelectedConstraints(const TArray<int32>& ConstraintsIndices);
 
 	/** Check whether the constraint at the specified index is selected */
 	bool IsConstraintSelected(int32 ConstraintIndex) const;
@@ -147,9 +143,6 @@ public:
 	/** Snaps the specified constraint to it's bone */
 	void SnapConstraintToBone(FConstraintInstance& ConstraintInstance, const EConstraintTransformComponentFlags ComponentFlags = EConstraintTransformComponentFlags::All);
 
-	/** Deletes the currently selected constraints */
-	void DeleteCurrentConstraint();
-
 	/** Paste the currently-copied constraint properties onto the single selected constraint */
 	void PasteConstraintProperties();
 	
@@ -166,18 +159,61 @@ public:
 	/** Gets whether the active constraint is locked */
 	bool IsAngularConstraintLocked(EPhysicsAssetEditorConstraintType Constraint) const;
 
-	/** Center of Mass editing */
+	void DeleteBody(int32 DelBodyIndex, bool bRefreshComponent = true);
+
+	/** Deletes all currently selected objects */
+	void DeleteCurrentSelection();
+
+	/** Deletes the currently selected bodies and all their primitives */
+	void DeleteCurrentBody();
+
+	/** Deletes the currently selected primitives */
+	void DeleteCurrentPrim();
+
+	/** Deletes the currently selected constraints */
+	void DeleteCurrentConstraint();
+
+
+	void SetGroupSelectionActive(const bool bIsActive);
+	bool IsGroupSelectionActive() const;
+
+	void ModifySelected(const TArray<FSelection>& InSelectedElements, const bool bSelected);
+	void SetSelected(const TArray<FSelection>& InSelectedElements);
+	bool IsSelected(const FSelection& InSelection) const;
+	
+	/** Center of Mass Selection */ 
 	void ClearSelectedCoMs();
-	void SetSelectedCoM(const FSelection& InSelectedCoM, const bool bSelected);
-	void SetSelectedCoMs(const TArray<FSelection>& InSelectedElements, const bool bSelected);
+	void ModifySelectedCoMs(const FSelection& InSelectedCoM, const bool bSelected);
+	void ModifySelectedCoMs(const TArray<FSelection>& InSelectedElements, const bool bSelected);
+	void SetSelectedCoMs(const FSelection& InSelectedElement);
+	void SetSelectedCoMs(const TArray<FSelection>& InSelectedElements);
 	bool IsCoMSelected(const int32 BodyIndex) const;
 
-	/** Collision geometry editing */
+	/** Body Selection */
 	void ClearSelectedBody();
-	void SetSelectedBody(const FSelection& Body, bool bSelected);
-	void SetSelectedBodies(const TArray<FSelection>& Bodies, bool bSelected);
+	void ModifySelectedBodies(const FSelection& Body, bool bSelected);
+	void ModifySelectedBodies(const TArray<FSelection>& Bodies, bool bSelected);
+	void SetSelectedBodies(const FSelection& InSelectedElement);
+	void SetSelectedBodies(const TArray<FSelection>& Bodies);
 	bool IsBodySelected(const FSelection& Body) const;
 	bool IsBodySelected(const int32 BodyIndex) const;
+
+	void ModifySelectedBodies(const int32 BodyIndex, const bool bSelected);
+	void ModifySelectedBodies(const TArray<int32>& BodiesIndices, const bool bSelected);
+	void SetSelectedBodies(const int32 BodyIndex);
+	void SetSelectedBodies(const TArray<int32>& BodiesIndices);
+
+	void SetSelectedBodiesAllPrimitive(const TArray<int32>& BodiesIndices, bool bSelected);
+	void SetSelectedBodiesPrimitivesWithCollisionType(const TArray<int32>& BodiesIndices, const ECollisionEnabled::Type CollisionType, bool bSelected);
+	void SetSelectedBodiesPrimitives(const TArray<int32>& BodiesIndices, bool bSelected, const TFunction<bool(const TArray<FSelection>&, const int32 BodyIndex, const FKShapeElem&)>& Predicate);
+
+	/** Primitives Selection */
+	void ClearSelectedPrimitives();
+	void ModifySelectedPrimitives(const FSelection& InSelectedPrimitive, const bool bSelected);
+	void ModifySelectedPrimitives(const TArray<FSelection>& InSelectedElements, const bool bSelected);
+	void SetSelectedPrimitives(const FSelection& InSelectedElement);
+	void SetSelectedPrimitives(const TArray<FSelection>& InSelectedElements);
+	
 	void ToggleSelectionType(bool bIgnoreUserConstraints = true);
 	void ToggleShowSelected();
 	bool IsBodyHidden(const int32 BodyIndex) const;
@@ -195,20 +231,17 @@ public:
 	void ToggleShowOnlySelected();
 	void ShowSelected();
 	void HideSelected();
-	void SetSelectedBodyAnyPrimitive(int32 BodyIndex, bool bSelected);
-	void SetSelectedBodiesAnyPrimitive(const TArray<int32>& BodiesIndices, bool bSelected);
-	void SetSelectedBodiesAllPrimitive(const TArray<int32>& BodiesIndices, bool bSelected);
-	void SetSelectedBodiesPrimitivesWithCollisionType(const TArray<int32>& BodiesIndices, const ECollisionEnabled::Type CollisionType, bool bSelected);
-	void SetSelectedBodiesPrimitives(const TArray<int32>& BodiesIndices, bool bSelected, const TFunction<bool(const TArray<FSelection>&, const int32 BodyIndex, const FKShapeElem&)>& Predicate);
-	void DeleteCurrentPrim();
-	void DeleteBody(int32 DelBodyIndex, bool bRefreshComponent=true);
 	void RefreshPhysicsAssetChange(const UPhysicsAsset* InPhysAsset, bool bFullClothRefresh = true);
 	void MakeNewBody(int32 NewBoneIndex, bool bAutoSelect = true);
+	void MakeNewBody(const FPhysAssetCreateParams& NewBodyData, const int32 NewBoneIndex, const bool bAutoSelect = true);
+	void RecreateBody(const int32 BoneIndex, const bool bAutoSelect = true); // Create a new physics body to replace an existing one.
+	void RecreateBody(const FPhysAssetCreateParams& BodyData, const int32 BoneIndex, const bool bAutoSelect = true); // Create a new physics body to replace an existing one.
+	void MakeOrRecreateBody(const int32 NewBoneIndex, const bool bAutoSelect = true); // Create a new physics body, replacing an existing one at the same index if it exists.
 	void MakeNewConstraints(int32 ParentBodyIndex, const TArray<int32>& ChildBodyIndices);
 	void MakeNewConstraint(int32 ParentBodyIndex, int32 ChildBodyIndex);
-	void CopySelectedBodiesAndConstraintsToClipboard(int32& OutNumCopiedBodies, int32& OutNumCopiedConstraints);
+	void CopySelectedBodiesAndConstraintsToClipboard(int32& OutNumCopiedBodies, int32& OutNumCopiedConstraints, int32& OutNumCopiedDisabledCollisionPairs);
 	bool CanPasteBodiesAndConstraintsFromClipboard() const;
-	void PasteBodiesAndConstraintsFromClipboard(int32& OutNumPastedBodies, int32& OutNumPastedConstraints);
+	void PasteBodiesAndConstraintsFromClipboard(int32& OutNumPastedBodies, int32& OutNumPastedConstraints, int32& OutNumPastedDisabledCollisionPairs);
 	void CopySelectedShapesToClipboard(int32& OutNumCopiedShapes, int32& OutNumBodiesCopiedFrom);
 	bool CanPasteShapesFromClipboard() const;
 	void PasteShapesFromClipboard(int32& OutNumPastedShapes, int32& OutNumBodiesPastedInto);
@@ -298,7 +331,50 @@ public:
 	bool IsCoMAxisFixedInComponentSpace(const int32 BodyIndex, const EAxis::Type InAxis) const;
 	void SetCoMAxisFixedInComponentSpace(const int32 BodyIndex, const EAxis::Type InAxis, const bool bValue);
 
+	// Calculate a Center of Mass nudge (offset) for a given body that will locate that body's CoM at the supplied position in world space.
+	FVector CalculateCoMNudgeForWorldSpacePosition(const int32 BodyIndex, const FVector& CoMPositionWorldSpace) const;
+
+	// Make a copy of the current component space CoM position from each selected physics body - called before a change in physics body transform
+	void RecordSelectedCoM();
+
+	const FVector* FindManipulatedBodyCoMPosition(const int32 BodyIndex) const
+	{
+		return ManipulatedBodyCoMPositionMap.Find(BodyIndex);
+	}
+
+	FVector* FindManipulatedBodyCoMPosition(const int32 BodyIndex)
+	{
+		return ManipulatedBodyCoMPositionMap.Find(BodyIndex);
+	}
+
+	void PostManipulationUpdateCoM();
+	void UpdateCoM();
+
+	const UPhysicsAssetEditorSelection* GetSelectedObjects() const;
+
+	SelectionFilterRange SelectedBodies() const;
+	SelectionFilterRange SelectedCoMs() const;
+	SelectionFilterRange SelectedConstraints() const;
+	SelectionFilterRange SelectedPrimitives() const;
+	SelectionFilterRange SelectedBodiesAndPrimitives() const;
+	SelectionUniqueRange UniqueSelectionReferencingBodies() const;
+	
+	// Returns the most recently selected body or primitive - this is useful as selecting a primitive often acts in the same way as selecting its owning body.
+	const FSelection* GetSelectedBodyOrPrimitive() const;
+	const FSelection* GetSelectedBody() const;
+	const FSelection* GetSelectedCoM() const;
+	const FSelection* GetSelectedConstraint() const;
+	const FSelection* GetSelectedPrimitive() const;
+
+	FVector GetSelectedCoMPosition();
+
+	/** Clears all the selected objects */
+	void ClearSelected();
+
 private:
+
+	bool ModifySelectionInternal(TFunctionRef<bool(void)> SelectionOperation);
+
 	/** Initializes a constraint setup */
 	void InitConstraintSetup(UPhysicsConstraintTemplate* ConstraintSetup, int32 ChildBodyIndex, int32 ParentBodyIndex);
 
@@ -326,12 +402,9 @@ private:
 	/** Generate a new unique name for a constraint */
 	FString MakeUniqueNewConstraintName();
 
-	/** Clears all the selected objects */
-	void ClearSelected();
-
 public:
 	/** Callback for handling selection changes */
-	DECLARE_EVENT_ThreeParams(FPhysicsAssetEditorSharedData, FSelectionChanged, const TArray<FSelection>&, const TArray<FSelection>&, const TArray<FSelection>&);
+	DECLARE_EVENT_OneParam(FPhysicsAssetEditorSharedData, FSelectionChanged, const TArray<FSelection>&);
 	FSelectionChanged SelectionChangedEvent;
 
 	/** Callback for handling changes to the bone/body/constraint hierarchy */
@@ -342,7 +415,6 @@ public:
 	DECLARE_EVENT(FPhysicsAssetEditorSharedData, FHierarchySelectionChangedEvent);
 	FHierarchySelectionChangedEvent HierarchySelectionChangedEvent;
 	
-
 	/** Callback for triggering a refresh of the preview viewport */
 	DECLARE_EVENT(FPhysicsAssetEditorSharedData, FPreviewChanged);
 	FPreviewChanged PreviewChangedEvent;
@@ -374,45 +446,32 @@ public:
 	/** List of bodies that don't collide with the currently selected collision body */
 	TArray<int32> NoCollisionBodies;
 
-	/** Center of Mass editing */
-	TArray<FSelection> SelectedCoMs;
-
 	/** Bone info */
 	TArray<FBoneVertInfo> DominantWeightBoneInfos;
 	TArray<FBoneVertInfo> AnyWeightBoneInfos;
 
-	/** Editor only data for each physics body. */
-	TArray<FBodyData> EditorBodyData;
+	TObjectPtr<UPhysicsAssetEditorSelection> SelectedObjects;
 
-	TArray<FSelection> SelectedBodies;
+	void BeginManipulation();
+	void EndManipulation();
+	bool IsManipulating() const { return bManipulating; }
 
-	FSelection * GetSelectedBody()
-	{
-		int32 Count = SelectedBodies.Num();
-		return Count ? &SelectedBodies[Count - 1] : NULL;
-	}
-
-	FSelection* GetSelectedCoM()
-	{
-		int32 Count = SelectedCoMs.Num();
-		return Count ? &SelectedCoMs[Count - 1] : NULL;
-	}
-
-	/** Constraint editing */
-	TArray<FSelection> SelectedConstraints;
-	FSelection * GetSelectedConstraint()
-	{
-		int32 Count = SelectedConstraints.Num();
-		return Count ? &SelectedConstraints[Count - 1] : NULL;
-	}
-
-	const FSelection * GetSelectedConstraint() const
-	{
-		int32 Count = SelectedConstraints.Num();
-		return Count ? &SelectedConstraints[Count - 1] : NULL;
-	}
+	TMap<int32, FVector> ManipulatedBodyCoMPositionMap;
 
 	struct FPhysicsAssetRenderSettings* GetRenderSettings() const;
+
+	/** Physics Body Overlap Detection **/
+	void FindOverlappingBodyPairs(const int32 InBodyIndex, TArray<TPair<int32, int32>>& OutCollidingBodyPairs);
+	void RemoveOverlappingBodyPairs(const int32 InBodyIndex, TArray<TPair<int32, int32>>& OutCollidingBodyPairs);
+	void InitializeOverlappingBodyPairs();
+	void UpdateOverlappingBodyPairs(const int32 InBodyIndex);
+	bool IsBodyOverlapping(const int32 InBodyIndex) const;
+	bool ShouldShowBodyOverlappingHighlight(const int32 InBodyIndex) const;
+
+	void ToggleHighlightOverlapingBodies();
+	bool IsHighlightingOverlapingBodies() const;
+
+	TArray<TPair<int32, int32>> OverlappingCollidingBodyPairs; // A record of all the pairs of physics bodies that are overlapping and not flagged as non-colliding in the physics asset.
 
 	/** Misc toggles */
 	bool bRunningSimulation;
@@ -421,6 +480,7 @@ public:
 	/** Manipulation (rotate, translate, scale) */
 	bool bManipulating;
 
+	bool bIsGroupSelectionActive = false;
 	bool bShouldUpdatedSelectedCoMs = false;
 
 	/** when true, we dont broadcast every selection change - allows for bulk changes without so much overhead */
@@ -438,3 +498,6 @@ public:
 	FVector LastClickHitNormal;
 	bool bLastClickHit;
 };
+
+EAggCollisionShape::Type ConvertPhysicsAssetGeomTypeToAggCollisionShapeType(EPhysAssetFitGeomType PhysicsAssetGeomType);
+EPhysAssetFitGeomType ConvertAggCollisionShapeTypeToPhysicsAssetGeomType(const EAggCollisionShape::Type AggCollisionShapeType);

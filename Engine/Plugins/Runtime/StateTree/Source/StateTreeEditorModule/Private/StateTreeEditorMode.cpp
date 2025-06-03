@@ -11,7 +11,7 @@
 #include "StateTreeEditorSettings.h"
 #include "StateTreeCompilerLog.h"
 #include "StateTreeDelegates.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "IMessageLogListing.h"
 #include "InteractiveToolManager.h"
 #include "PropertyPath.h"
@@ -81,7 +81,7 @@ void UStateTreeEditorMode::Enter()
 	UE::StateTree::Delegates::OnParametersChanged.AddUObject(this, &UStateTreeEditorMode::OnRefreshDetailsView);
 	UE::StateTree::Delegates::OnGlobalDataChanged.AddUObject(this, &UStateTreeEditorMode::OnRefreshDetailsView);
 	UE::StateTree::Delegates::OnStateParametersChanged.AddUObject(this, &UStateTreeEditorMode::OnStateParametersChanged);
-
+	UE::StateTree::PropertyBinding::OnStateTreePropertyBindingChanged.AddUObject(this, &UStateTreeEditorMode::OnPropertyBindingChanged);
 	OnStateTreeChanged();
 }
 
@@ -111,10 +111,13 @@ void UStateTreeEditorMode::OnSchemaChanged(const UStateTree& InStateTree)
 }
 
 void UStateTreeEditorMode::ForceRefreshDetailsView() const
-{ 					
+{
 	if (TSharedPtr<IDetailsView> DetailsView = GetDetailsView())
 	{
-		DetailsView->ForceRefresh();
+		if (!GEditor->GetTimerManager()->IsTimerActive(SetObjectTimerHandle))
+		{
+			DetailsView->ForceRefresh();
+		}
 	}
 }
 
@@ -214,6 +217,7 @@ void UStateTreeEditorMode::Exit()
 				ViewModel->GetOnStateAdded().RemoveAll(this);
 				ViewModel->GetOnStatesRemoved().RemoveAll(this);
 				ViewModel->GetOnStatesMoved().RemoveAll(this);
+				ViewModel->GetOnStateNodesChanged().RemoveAll(this);
 				ViewModel->GetOnSelectionChanged().RemoveAll(this);
 				ViewModel->GetOnBringNodeToFocus().RemoveAll(this);
 			}
@@ -225,7 +229,7 @@ void UStateTreeEditorMode::Exit()
 	UE::StateTree::Delegates::OnParametersChanged.RemoveAll(this);
 	UE::StateTree::Delegates::OnGlobalDataChanged.RemoveAll(this);
 	UE::StateTree::Delegates::OnStateParametersChanged.RemoveAll(this);
-	
+	UE::StateTree::PropertyBinding::OnStateTreePropertyBindingChanged.RemoveAll(this);
 	Super::Exit();
 }
 
@@ -275,6 +279,7 @@ void UStateTreeEditorMode::OnStateTreeChanged()
 					NewViewModel->GetOnStateAdded().AddUObject(this, &UStateTreeEditorMode::HandleStateAdded);
 					NewViewModel->GetOnStatesRemoved().AddUObject(this, &UStateTreeEditorMode::HandleStatesRemoved);
 					NewViewModel->GetOnStatesMoved().AddUObject(this, &UStateTreeEditorMode::HandleOnStatesMoved);
+					NewViewModel->GetOnStateNodesChanged().AddUObject(this, &UStateTreeEditorMode::HandleOnStateNodesChanged);
 					NewViewModel->GetOnSelectionChanged().AddUObject(this, &UStateTreeEditorMode::HandleModelSelectionChanged);
 					NewViewModel->GetOnBringNodeToFocus().AddUObject(this, &UStateTreeEditorMode::HandleModelBringNodeToFocus);
 				}
@@ -336,7 +341,7 @@ void UStateTreeEditorMode::BindToolkitCommands(const TSharedRef<FUICommandList>&
 		FExecuteAction::CreateUObject(this, &UStateTreeEditorMode::Compile),
 		FCanExecuteAction::CreateUObject(this, &UStateTreeEditorMode::CanCompile),
 		FIsActionChecked(),
-		FIsActionButtonVisible::CreateUObject(this, &UStateTreeEditorMode::HasValidStateTree));
+		FIsActionButtonVisible::CreateUObject(this, &UStateTreeEditorMode::IsCompileVisible));
 
 	ToolkitCommands->MapAction(
 		FStateTreeEditorCommands::Get().SaveOnCompile_Never,
@@ -365,6 +370,11 @@ void UStateTreeEditorMode::BindToolkitCommands(const TSharedRef<FUICommandList>&
 		FCanExecuteAction(),
 		FIsActionChecked::CreateStatic(&UE::StateTree::Editor::Internal::IsLogCompilationResult)
 	);
+}
+
+void UStateTreeEditorMode::OnPropertyBindingChanged(const FPropertyBindingPath& SourcePath, const FPropertyBindingPath& TargetPath)
+{
+	UpdateAsset();
 }
 
 void UStateTreeEditorMode::BindCommands()
@@ -432,6 +442,23 @@ bool UStateTreeEditorMode::CanCompile() const
 	return true;
 }
 
+bool UStateTreeEditorMode::IsCompileVisible() const
+{
+	if(!HasValidStateTree())
+	{
+		return false;
+	}
+
+	if (const UContextObjectStore* ContextObjectStore = GetToolManager()->GetContextObjectStore())
+	{
+		if (const UStateTreeEditorContext* Context = ContextObjectStore->FindContext<UStateTreeEditorContext>())
+		{
+			return Context->EditorHostInterface->ShouldShowCompileButton();
+		}
+	}
+	return true;
+}
+
 bool UStateTreeEditorMode::HasValidStateTree() const
 {
 	return GetStateTree() != nullptr;
@@ -442,12 +469,13 @@ void UStateTreeEditorMode::HandleModelAssetChanged()
 	UpdateAsset();
 }
 
-void UStateTreeEditorMode::HandleModelSelectionChanged(const TArray<TWeakObjectPtr<UStateTreeState>>& SelectedStates) const
+void UStateTreeEditorMode::HandleModelSelectionChanged(const TArray<TWeakObjectPtr<UStateTreeState>>& InSelectedStates) const
 {
 	if (TSharedPtr<IDetailsView> DetailsView = GetDetailsView())
 	{
 		TArray<UObject*> Selected;
-		for (const TWeakObjectPtr<UStateTreeState>& WeakState : SelectedStates)
+		Selected.Reserve(InSelectedStates.Num());
+		for (const TWeakObjectPtr<UStateTreeState>& WeakState : InSelectedStates)
 		{
 			if (UStateTreeState* State = WeakState.Get())
 			{
@@ -460,11 +488,44 @@ void UStateTreeEditorMode::HandleModelSelectionChanged(const TArray<TWeakObjectP
 
 void UStateTreeEditorMode::HandleModelBringNodeToFocus(const UStateTreeState* State, const FGuid NodeID) const
 {
-	TSharedPtr<IDetailsView> DetailsView = GetDetailsView();
-	if (DetailsView && State)
+	auto BringToFocus = [Self = this](const FPropertyPath& HighlightPath, TSharedPtr<IDetailsView>& DetailsView)
+		{
+			if (HighlightPath.IsValid())
+			{
+				constexpr bool bExpandProperty = true;
+				DetailsView->ScrollPropertyIntoView(HighlightPath, bExpandProperty);
+				DetailsView->HighlightProperty(HighlightPath);
+
+				constexpr bool bLoop = false;
+				GEditor->GetTimerManager()->SetTimer(
+					Self->HighlightTimerHandle,
+					FTimerDelegate::CreateLambda([WeakSelectionDetailsView = DetailsView.ToWeakPtr()]()
+						{
+							if (TSharedPtr<IDetailsView> SelectionDetailsView = WeakSelectionDetailsView.Pin())
+							{
+								SelectionDetailsView->HighlightProperty({});
+							}
+						}),
+					1.0f,
+					bLoop);
+			}
+			else if (Self->HighlightTimerHandle.IsValid())
+			{
+				// NB. SetTimer also clear the timer.
+				GEditor->GetTimerManager()->ClearTimer(Self->HighlightTimerHandle);
+			}
+		};
+
+	if (State)
 	{
+		TSharedPtr<IDetailsView> DetailsView = GetDetailsView();
+		if (DetailsView == nullptr)
+		{
+			return;
+		}
+
 		FPropertyPath HighlightPath;
-	
+
 		if (!HighlightPath.IsValid())
 		{
 			FArrayProperty* TasksProperty = CastFieldChecked<FArrayProperty>(UStateTreeState::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UStateTreeState, Tasks)));
@@ -478,7 +539,7 @@ void UStateTreeEditorMode::HandleModelBringNodeToFocus(const UStateTreeState* St
 				HighlightPath.AddProperty(FPropertyInfo(TasksProperty->Inner, TaskIndex));
 			}
 		}
-	
+
 		if (!HighlightPath.IsValid())
 		{
 			FProperty* SingleTaskProperty = CastFieldChecked<FProperty>(UStateTreeState::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UStateTreeState, SingleTask)));
@@ -487,7 +548,7 @@ void UStateTreeEditorMode::HandleModelBringNodeToFocus(const UStateTreeState* St
 				HighlightPath.AddProperty(FPropertyInfo(SingleTaskProperty));
 			}
 		}
-	
+
 		if (!HighlightPath.IsValid())
 		{
 			FArrayProperty* TransitionsProperty = CastFieldChecked<FArrayProperty>(UStateTreeState::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UStateTreeState, Transitions)));
@@ -501,7 +562,7 @@ void UStateTreeEditorMode::HandleModelBringNodeToFocus(const UStateTreeState* St
 				HighlightPath.AddProperty(FPropertyInfo(TransitionsProperty->Inner, TransitionIndex));
 			}
 		}
-	
+
 		if (!HighlightPath.IsValid())
 		{
 			FArrayProperty* EnterConditionsProperty = CastFieldChecked<FArrayProperty>(UStateTreeState::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UStateTreeState, EnterConditions)));
@@ -515,22 +576,57 @@ void UStateTreeEditorMode::HandleModelBringNodeToFocus(const UStateTreeState* St
 				HighlightPath.AddProperty(FPropertyInfo(EnterConditionsProperty->Inner, EnterConditionIndex));
 			}
 		}
-	
-		if (HighlightPath.IsValid())
-		{
-			DetailsView->ScrollPropertyIntoView(HighlightPath, /*bExpandProperty*/true);
-			DetailsView->HighlightProperty(HighlightPath);
 
-			FTimerHandle HighlightTimerHandle;
-			GEditor->GetTimerManager()->SetTimer(
-				HighlightTimerHandle,
-				FTimerDelegate::CreateLambda([SelectionDetailsView = DetailsView]()
-				{
-					SelectionDetailsView->HighlightProperty({});
-				}),
-				1.0f,
-				/*Loop*/false);
+		BringToFocus(HighlightPath, DetailsView);
+	}
+	else
+	{
+		UStateTree* StateTree = GetStateTree();
+		if (StateTree == nullptr)
+		{
+			return;
 		}
+		const UStateTreeEditorData* TreeData = Cast<UStateTreeEditorData>(StateTree->EditorData);
+		if (TreeData == nullptr)
+		{
+			return;
+		}
+		TSharedPtr<IDetailsView> DetailsView = GetAssetDetailsView();
+		if (DetailsView == nullptr)
+		{
+			return;
+		}
+
+		FPropertyPath HighlightPath;
+		if (!HighlightPath.IsValid())
+		{
+			FArrayProperty* TasksProperty = CastFieldChecked<FArrayProperty>(UStateTreeEditorData::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, GlobalTasks)));
+			const int32 TaskIndex = TreeData->GlobalTasks.IndexOfByPredicate([&NodeID](const FStateTreeEditorNode& Node)
+			{
+				return Node.ID == NodeID;
+			});
+			if (TaskIndex != INDEX_NONE)
+			{
+				HighlightPath.AddProperty(FPropertyInfo(TasksProperty));
+				HighlightPath.AddProperty(FPropertyInfo(TasksProperty->Inner, TaskIndex));
+			}
+		}
+
+		if (!HighlightPath.IsValid())
+		{
+			FArrayProperty* EvaluatorsProperty = CastFieldChecked<FArrayProperty>(UStateTreeEditorData::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, Evaluators)));
+			const int32 TaskIndex = TreeData->Evaluators.IndexOfByPredicate([&NodeID](const FStateTreeEditorNode& Node)
+			{
+				return Node.ID == NodeID;
+			});
+			if (TaskIndex != INDEX_NONE)
+			{
+				HighlightPath.AddProperty(FPropertyInfo(EvaluatorsProperty));
+				HighlightPath.AddProperty(FPropertyInfo(EvaluatorsProperty->Inner, TaskIndex));
+			}
+		}
+
+		BringToFocus(HighlightPath, DetailsView);
 	}
 }
 
@@ -610,17 +706,22 @@ void UStateTreeEditorMode::OnAssetFinishedChangingProperties(const FPropertyChan
 	// Make sure nodes get updates when properties are changed.
 	if(UStateTreeEditingSubsystem* StateTreeEditingSubsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
 	{
-		const int32 NumEditedObjects = PropertyChangedEvent.GetNumObjectsBeingEdited();
-		if (NumEditedObjects > 0)
-		{			
-			for (int32 Index = 0; Index < NumEditedObjects; ++Index)
+		if (TSharedPtr<IDetailsView> AssetDetailsView = GetAssetDetailsView())
+		{
+			// From the path FPropertyHandleBase::NotifyFinishedChangingProperties(), UObject info is not included in PropertyChangedEvent
+			// So we fetch it from DetailsView
+			const TArray<TWeakObjectPtr<UObject>>& SelectedObjects = AssetDetailsView->GetSelectedObjects();
+			for (const TWeakObjectPtr<UObject>& WeakObject : SelectedObjects)
 			{
-				if (const UStateTree* EditedStateTree = Cast<UStateTree>(PropertyChangedEvent.GetObjectBeingEdited(Index)))
+				if (const UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(WeakObject.Get()))
 				{
-					if (EditedStateTree == GetStateTree())
+					if (const UStateTree* StateTree = Cast<UStateTree>(EditorData->GetOuter()))
 					{
-						StateTreeEditingSubsystem->FindOrAddViewModel(GetStateTree())->NotifyAssetChangedExternally();
-						break;
+						if (GetStateTree() == StateTree)
+						{
+							StateTreeEditingSubsystem->FindOrAddViewModel(GetStateTree())->NotifyAssetChangedExternally();
+							break;
+						}
 					}
 				}
 			}
@@ -635,7 +736,7 @@ void UStateTreeEditorMode::OnSelectionFinishedChangingProperties(const FProperty
 	{
 		if (TSharedPtr<IDetailsView> DetailsView = GetDetailsView())
 		{
-			const TArray<TWeakObjectPtr<UObject>> SelectedObjects = GetDetailsView()->GetSelectedObjects();
+			const TArray<TWeakObjectPtr<UObject>>& SelectedObjects = DetailsView->GetSelectedObjects();
 			TSet<UStateTreeState*> ChangedStates;
 			for (const TWeakObjectPtr<UObject>& WeakObject : SelectedObjects)
 			{

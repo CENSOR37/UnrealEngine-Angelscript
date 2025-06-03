@@ -20,6 +20,7 @@ namespace UnrealBuildTool.Rules
 					"CoreUObject",
 					"ContentBrowser",
 					"DeveloperSettings",
+					"EditorScriptingUtilities",
 					"EditorStyle",
 					"Engine",
 					"InputCore",
@@ -29,6 +30,7 @@ namespace UnrealBuildTool.Rules
 					"ToolMenus",
 					"UnrealEd", 
 					"WaveformEditorWidgets",
+					"WaveformTransformations",
 					"WaveformTransformationsWidgets"
 				}
 			);

@@ -2,7 +2,7 @@ Availability: NoPublish
 Title: Build Configuration Properties Page
 Crumbs:
 Description: This is a procedurally generated markdown page.
-Version: 5.5
+Version: 5.6
 
 ### Read-Only Properties
 
@@ -27,6 +27,8 @@ $ DebugInfoLineTablesOnlyModules (HashSet&lt;String&gt;): Modules that should em
 $ DebugInfoLineTablesOnlyPlugins (HashSet&lt;String&gt;): Plugins that should emit line number tables instead of full debug information for compilers that support doing so. Overrides DisableDebugInfoPlugins
 
 $ MergePlugins (List&lt;String&gt;): Experimental: List of plugins (and their dependencies) to each merge into separate libraries. Requires bMergeModules to be enabled
+
+$ MergePluginsIgnored (List&lt;String&gt;): Experimental: List of plugins (and their dependencies) to ignore when processing merged libraries. Requires bMergeModules to be enabled Ignored plugins will still be compiled, but if they're kept in the base executable, their dependencies will not be forced out of merged library with them. This should be used carefully, for organisational plugins known to have dependencies they don't actually need at runtime.
 
 $ MergePluginsShared (Dictionary&lt;String, HashSet&lt;String&gt;&gt;): Experimental: List of merged plugins to move common dependencies to a shared library, requires MergePlugins. Can be chained
 
@@ -174,6 +176,10 @@ $ bForceNoAutoRTFMCompiler (Boolean): Whether to use force AutoRTFM Clang compil
 
 $ bUseAutoRTFMVerifier (Boolean): Whether to enable emitting AutoRTFM verification metadata
 
+$ bAutoRTFMVerify (Boolean): Whether to run LLVM verification after the AutoRTFM compiler pass. This is used by our compiler folks to ensure the pass works with the various code-paths UBT can take us down.
+
+$ bAutoRTFMClosedStaticLinkage (Boolean): Whether to link closed function declarations statically.
+
 $ bCompileChaos (Boolean): Whether to compile the Chaos physics plugin.
 
 $ bUseChaos (Boolean): Whether to use the Chaos physics interface. This overrides the physx flags to disable APEX and NvCloth
@@ -290,7 +296,7 @@ $ bWithLiveCoding (Boolean): Whether to enable support for live coding
 
 $ bUseDebugLiveCodingConsole (Boolean): Whether to enable support for live coding
 
-$ bWithDirectXMath (Boolean): Whether to enable support for DirectX Math LWC_TODO: No longer supported. Needs removing.
+$ bWithDirectXMath (Boolean): Obsolete: whether to enable support for DirectX Math Not compatible with LWC so has been disabled since UE 5.
 
 $ bWithFixedTimeStepSupport (Boolean): Whether to enable the support for FixedTimeStep in the engine
 
@@ -360,9 +366,11 @@ $ bUseUnityBuild (Boolean): Whether to unify C++ code into larger files for fast
 
 $ bForceUnityBuild (Boolean): Whether to force C++ source files to be combined into larger files for faster compilation.
 
+$ bAlwaysUseUnityForGeneratedFiles (Boolean): Whether to force generated files to be placed in a unity file even when unity files are otherwise disabled. It is not recommended to disable this unless debugging issues with UHT file generation.
+
 $ bMergeModuleAndGeneratedUnityFiles (Boolean): Whether to merge module and generated unity files for faster compilation.
 
-$ bUseAdaptiveUnityBuild (Boolean): Use a heuristic to determine which files are currently being iterated on and exclude them from unity blobs, result in faster incremental compile times. The current implementation uses the read-only flag to distinguish the working set, assuming that files will be made writable by the source control system if they are being modified. This is true for Perforce, but not for Git.
+$ bUseAdaptiveUnityBuild (Boolean): Use a heuristic to determine which files are currently being iterated on and exclude them from unity blobs. This results in faster incremental compile times. For Perforce repositories, the current implementation uses the read-only flag to distinguish the working set, assuming that files will be made writable by the source control system if they are being modified. For Git repositories, the implementation uses the git status command. Source code archives downloaded from Git as .zip files are not supported.
 
 $ bAdaptiveUnityDisablesOptimizations (Boolean): Disable optimization for files that are in the adaptive non-unity working set.
 
@@ -387,6 +395,8 @@ $ bRequireObjectPtrForAddReferencedObjects (Boolean): Require TObjectPtr for FRe
 $ bValidateFormatStrings (Boolean): Emits compilation errors for incorrect UE_LOG format strings.
 
 $ DeprecationWarningLevel (WarningLevel): Level to report deprecation warnings as errors
+
+$ CppCompileWarningSettings (CppCompileWarnings): C++ Warnings settings object used by the target
 
 $ ShadowVariableWarningLevel (WarningLevel): Forces shadow variable warnings to be treated as errors on platforms that support it.
 
@@ -437,6 +447,8 @@ $ bUsePDBFiles (Boolean): Whether PDB files should be used for Visual C++ builds
 $ bUsePCHFiles (Boolean): Whether PCH files should be used.
 
 $ bDeterministic (Boolean): Set flags require for deterministic compiling and linking. Enabling deterministic mode for msvc disables codegen multithreading so compiling will be slower
+
+$ bUseVFS (Boolean): Experimental work in progress: Set flags to use toolchain virtual file system support, to generate consistent pathing in outputs
 
 $ bChainPCHs (Boolean): Whether PCHs should be chained when compiling with clang.
 
@@ -570,6 +582,8 @@ $ CStandard (CStandardVersion): Which C standard to use for compiling this targe
 
 $ MinCpuArchX64 (MinimumCpuArchitectureX64): Direct the compiler to generate AVX instructions wherever SSE or AVX intrinsics are used, on the x64 platforms that support it. Ignored for arm64. Note that by enabling this you are changing the minspec for the target platform, and the resultant executable will crash on machines without AVX support.
 
+$ MinArm64CpuTarget (Arm64TargetCpuType): Select a minimum ARM64 target CPU. This will change what ARMv8(9)-A ISA + extension code will be compiled for. Changing it from default will guarantee not to work on all ARM64 CPUs. Currently supported by clang compiler only
+
 $ BuildVersion (String): The build version string
 
 $ LinkType (TargetLinkType): Specifies how to link modules in this target (monolithic or modular). This is currently protected for backwards compatibility. Call the GetLinkType() accessor until support for the deprecated ShouldCompileMonolithic() override has been removed.
@@ -595,5 +609,7 @@ $ AdditionalLinkerArguments (String): Additional arguments to pass to the linker
 $ MemoryPerActionGB (Double): Max amount of memory that each compile action may require. Used by ParallelExecutor to decide the maximum number of parallel actions to start at one time.
 
 $ GeneratedProjectName (String): When generating project files, specifies the name of the project file to use when there are multiple targets of the same type.
+
+$ StaticAllocator (StaticAllocatorType): Statically selected allocator to use
 
 

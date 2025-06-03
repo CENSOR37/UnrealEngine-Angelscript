@@ -36,7 +36,6 @@ namespace NDIVirtualTextureLocal
 		SHADER_PARAMETER_ARRAY(FUintVector4,		PageTableUniforms, [2])
 		SHADER_PARAMETER_ARRAY(FVector4f,			UVUniforms, [3])
 		SHADER_PARAMETER(FVector2f,					WorldHeightUnpack)
-		SHADER_PARAMETER(FVector3f,					SystemLWCTile)
 		SHADER_PARAMETER_SAMPLER(SamplerState,		SharedSampler)
 	END_SHADER_PARAMETER_STRUCT()
 
@@ -52,6 +51,7 @@ namespace NDIVirtualTextureLocal
 		{
 			InitialVersion = 0,
 			AddInsideVolumeToSampleRVT = 1,
+			AddNewChannels = 2,
 
 			VersionPlusOne,
 			LatestVersion = VersionPlusOne - 1
@@ -187,7 +187,6 @@ void UNiagaraDataInterfaceVirtualTexture::GetFunctionsInternal(TArray<FNiagaraFu
 		Sig.bRequiresContext = false;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
-		Sig.bExperimental = true;
 		Sig.SetFunctionVersion(FNDIFunctionVersion::LatestVersion);
 		Sig.Inputs.Emplace(FNiagaraTypeDefinition(GetClass()), TEXT("Texture"));
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("BaseColorValid"));
@@ -196,6 +195,8 @@ void UNiagaraDataInterfaceVirtualTexture::GetFunctionsInternal(TArray<FNiagaraFu
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("NormalValid"));
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("WorldHeightValid"));
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("MaskValid"));
+		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("DisplacementValid"));
+		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Mask4Valid"));
 	}
 
 	{
@@ -205,7 +206,6 @@ void UNiagaraDataInterfaceVirtualTexture::GetFunctionsInternal(TArray<FNiagaraFu
 		Sig.bRequiresContext = false;		
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
-		Sig.bExperimental = true;
 		Sig.SetFunctionVersion(FNDIFunctionVersion::LatestVersion);
 		Sig.Inputs.Emplace(FNiagaraTypeDefinition(GetClass()), TEXT("Texture"));
 		Sig.Inputs.Emplace(FNiagaraTypeDefinition::GetPositionDef(), TEXT("WorldPosition"));
@@ -216,6 +216,8 @@ void UNiagaraDataInterfaceVirtualTexture::GetFunctionsInternal(TArray<FNiagaraFu
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetVec3Def(), TEXT("Normal"));
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetFloatDef(), TEXT("WorldHeight"));
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Mask"));
+		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Displacement"));
+		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetVec4Def(), TEXT("Mask4"));
 	}
 }
 #endif
@@ -281,11 +283,6 @@ bool UNiagaraDataInterfaceVirtualTexture::PerInstanceTick(void* PerInstanceData,
 					InstanceData.UVUniforms[1] = RT_Texture->GetUniformParameter(ERuntimeVirtualTextureShaderUniform_WorldToUVTransform1);
 					InstanceData.UVUniforms[2] = RT_Texture->GetUniformParameter(ERuntimeVirtualTextureShaderUniform_WorldToUVTransform2);
 
-					const bool bBaseColorSRGB = 
-						InstanceData.MaterialType == ERuntimeVirtualTextureMaterialType::BaseColor ||
-						InstanceData.MaterialType == ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness ||
-						InstanceData.MaterialType == ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Specular;
-
 					const FVector4 WorldHeightUnpack = RT_Texture->GetUniformParameter(ERuntimeVirtualTextureShaderUniform_WorldHeightUnpack);
 					InstanceData.WorldHeightUnpack = FVector2f(float(WorldHeightUnpack.X), float(WorldHeightUnpack.Y));		//LWC Precision Loss
 
@@ -293,7 +290,7 @@ bool UNiagaraDataInterfaceVirtualTexture::PerInstanceTick(void* PerInstanceData,
 					{
 						FNDInstanceData_RenderThread::FLayerTexture& LayerTexture = InstanceData.LayerTexture[iLayer];
 						LayerTexture.Texture = VirtualTexture->GetPhysicalTexture(iLayer);
-						LayerTexture.TextureSRV = VirtualTexture->GetPhysicalTextureSRV(iLayer, iLayer == 0 && bBaseColorSRGB);
+						LayerTexture.TextureSRV = VirtualTexture->GetPhysicalTextureSRV(iLayer, RT_Texture->IsLayerSRGB(iLayer));
 						LayerTexture.PageTable = VirtualTexture->GetPageTableTexture(0);//-TODO:iLayer);
 
 						VirtualTexture->GetPackedUniform(&LayerTexture.TextureUniforms, iLayer);
@@ -361,6 +358,21 @@ bool UNiagaraDataInterfaceVirtualTexture::UpgradeFunctionCall(FNiagaraFunctionSi
 		if (Sig.Name == SampleRVTName)
 		{
 			Sig.Outputs.Insert(FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("InsideVolume")), 0);
+			bModified = true;
+		}
+	}
+	if (Sig.FunctionVersion < FNDIFunctionVersion::AddNewChannels)
+	{
+		if (Sig.Name == SampleRVTName)
+		{
+			Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Displacement"));
+			Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetVec4Def(), TEXT("Mask4"));
+			bModified = true;
+		}
+		else if (Sig.Name == GetAttributesValidName)
+		{
+			Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("DisplacementValid"));
+			Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Mask4Valid"));
 			bModified = true;
 		}
 	}
@@ -442,7 +454,6 @@ void UNiagaraDataInterfaceVirtualTexture::SetShaderParameters(const FNiagaraData
 		ShaderParameters->WorldHeightUnpack		= FVector2f::ZeroVector;
 		ShaderParameters->SharedSampler			= TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 	}
-	ShaderParameters->SystemLWCTile	= Context.GetSystemLWCTile();
 	
 	if ( bLayerValid[0] == false )
 	{

@@ -2,15 +2,18 @@
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "CoreMinimal.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "GameFramework/Actor.h"
 #include "Engine/DataTable.h"
-
 #include "MassEntityTypes.h"
 #include "MassEntityManager.h"
 #include "MassCommandBuffer.h"
 #include "MassProcessor.h"
-
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "CoreMinimal.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityTestFarmPlot.generated.h"
 
 class UStaticMesh;
@@ -117,7 +120,7 @@ class UFarmWaterProcessor : public UFarmProcessorBase
 	GENERATED_BODY()
 
 public:
-	virtual void ConfigureQueries() override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 };
 
@@ -128,7 +131,7 @@ class UFarmHarvestTimerSystem_Flowers : public UFarmProcessorBase
 {
 	GENERATED_BODY()
 
-	virtual void ConfigureQueries() override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 };
 
@@ -139,7 +142,7 @@ class UFarmHarvestTimerSystem_Crops : public UFarmProcessorBase
 {
 	GENERATED_BODY()
 
-	virtual void ConfigureQueries() override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 };
 
@@ -150,7 +153,7 @@ class UFarmHarvestTimerExpired : public UFarmProcessorBase
 {
 	GENERATED_BODY()
 
-	virtual void ConfigureQueries() override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 };
 
@@ -171,7 +174,7 @@ public:
 	float HarvestIconScale;
 
 protected:
-	virtual void ConfigureQueries() override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 };
 

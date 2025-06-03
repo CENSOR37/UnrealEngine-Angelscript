@@ -18,6 +18,7 @@
 #include "Lumen/Lumen.h"
 #include "MegaLights/MegaLights.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "Substrate/Substrate.h"
 
 DEFINE_LOG_CATEGORY(LogDistanceField);
@@ -29,6 +30,14 @@ FAutoConsoleVariableRef CVarDistanceFieldAO(
 	TEXT("Whether the distance field AO feature is allowed, which is used to implement shadows of Movable sky lights from static meshes."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 	);
+
+int32 GMobileDistanceFieldAO = 0;
+FAutoConsoleVariableRef CVarMobileDistanceFieldAO(
+	TEXT("r.Mobile.DistanceFieldAO"),
+	GMobileDistanceFieldAO,
+	TEXT("Whether the distance field AO feature is allowed for Mobile Platforms, which is used to implement shadows of Movable sky lights from static meshes."),
+	ECVF_ReadOnly | ECVF_RenderThreadSafe
+);
 
 int32 GDistanceFieldAOMultiView = 1;
 FAutoConsoleVariableRef CVarDistanceFieldAOMultiView(
@@ -325,7 +334,7 @@ FAutoConsoleCommandWithWorld ListMeshDistanceFieldsMemoryConsoleCommand(
 
 bool ShouldCompileDFNormalShaders(EShaderPlatform ShaderPlatform)
 {
-	return ShouldCompileDistanceFieldShaders(ShaderPlatform) && !IsMobilePlatform(ShaderPlatform);
+	return ShouldCompileDistanceFieldShaders(ShaderPlatform);
 }
 
 class FComputeDistanceFieldNormalPS : public FGlobalShader
@@ -336,7 +345,7 @@ public:
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureShaderParameters, SceneTextures)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FAOParameters, AOParameters)
 		RENDER_TARGET_BINDING_SLOTS()
@@ -365,7 +374,7 @@ public:
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureShaderParameters, SceneTextures)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FAOParameters, AOParameters)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, RWDistanceFieldNormal)
@@ -389,7 +398,7 @@ IMPLEMENT_GLOBAL_SHADER(FComputeDistanceFieldNormalCS, "/Engine/Private/Distance
 void ComputeDistanceFieldNormal(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
-	TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTexturesUniformBuffer,
+	const FSceneTextures& SceneTextures,
 	FRDGTextureRef DistanceFieldNormal,
 	const FDistanceFieldAOParameters& Parameters)
 {
@@ -402,7 +411,7 @@ void ComputeDistanceFieldNormal(
 
 		auto* PassParameters = GraphBuilder.AllocParameters<FComputeDistanceFieldNormalCS::FParameters>();
 		PassParameters->View = View.ViewUniformBuffer;
-		PassParameters->SceneTextures = SceneTexturesUniformBuffer;
+		PassParameters->SceneTextures = SceneTextures.GetSceneTextureShaderParameters(View.FeatureLevel);;
 		PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
 		PassParameters->AOParameters = DistanceField::SetupAOShaderParameters(Parameters);
 		PassParameters->RWDistanceFieldNormal = GraphBuilder.CreateUAV(DistanceFieldNormal);
@@ -415,7 +424,7 @@ void ComputeDistanceFieldNormal(
 	{
 		auto* PassParameters = GraphBuilder.AllocParameters<FComputeDistanceFieldNormalPS::FParameters>();
 		PassParameters->View = View.ViewUniformBuffer;
-		PassParameters->SceneTextures = SceneTexturesUniformBuffer;
+		PassParameters->SceneTextures = SceneTextures.GetSceneTextureShaderParameters(View.FeatureLevel);;
 		PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
 		PassParameters->AOParameters = DistanceField::SetupAOShaderParameters(Parameters);
 		PassParameters->RenderTargets[0] = FRenderTargetBinding(DistanceFieldNormal, ERenderTargetLoadAction::EClear);
@@ -691,7 +700,6 @@ bool ShouldRenderDeferredDynamicSkyLight(const FScene* Scene, const FSceneViewFa
 		&& !Scene->SkyLight->bWantsStaticShadowing
 		&& !Scene->SkyLight->bHasStaticLighting
 		&& ViewFamily.EngineShowFlags.SkyLighting
-		&& Scene->GetFeatureLevel() >= ERHIFeatureLevel::SM5
 		&& !IsForwardShadingEnabled(Scene->GetShaderPlatform())
 		&& !ViewFamily.EngineShowFlags.VisualizeLightCulling
 		&& !ShouldRenderRayTracingSkyLight(Scene->SkyLight, Scene->GetShaderPlatform()); // Disable diffuse sky contribution if evaluated by RT Sky;
@@ -706,22 +714,93 @@ bool ShouldDoReflectionEnvironment(const FScene* Scene, const FSceneViewFamily& 
 		&& ViewFamily.EngineShowFlags.ReflectionEnvironment;
 }
 
-bool FSceneRenderer::ShouldPrepareForDistanceFieldAO() const
+bool ShouldPrepareForDistanceFieldAO(const FScene* Scene, const FSceneViewFamily& ViewFamily, bool bAnyViewHasGIMethodSupportingDFAO)
 {
-	bool bAnyViewHasGIMethodSupportingDFAO = AnyViewHasGIMethodSupportingDFAO();
+	if (SupportsDistanceFieldAO(Scene->GetFeatureLevel(), Scene->GetShaderPlatform()))
+	{
+		if (bAnyViewHasGIMethodSupportingDFAO && ViewFamily.EngineShowFlags.DistanceFieldAO)
+		{
+			if (GDistanceFieldAOApplyToStaticIndirect)
+			{
+				return true;
+			}
 
-	return SupportsDistanceFieldAO(Scene->GetFeatureLevel(), Scene->GetShaderPlatform())
-		&& ((ShouldRenderDeferredDynamicSkyLight(Scene, ViewFamily) && bAnyViewHasGIMethodSupportingDFAO && Scene->SkyLight->bCastShadows && ViewFamily.EngineShowFlags.DistanceFieldAO)
-			|| ViewFamily.EngineShowFlags.VisualizeDistanceFieldAO
-			|| (GDistanceFieldAOApplyToStaticIndirect && bAnyViewHasGIMethodSupportingDFAO && ViewFamily.EngineShowFlags.DistanceFieldAO));
+			if (ShouldRenderDeferredDynamicSkyLight(Scene, ViewFamily) && Scene->SkyLight->bCastShadows)
+			{
+				return true;
+			}
+		}
+
+		if (ViewFamily.EngineShowFlags.VisualizeDistanceFieldAO)
+		{
+			return true;
+		}
+	}
+
+	return false;
 }
 
-bool FSceneRenderer::ShouldPrepareDistanceFieldScene() const
+bool ShouldPrepareForDistanceFieldAO(const FSceneRenderUpdateInputs& SceneUpdateInputs)
 {
-	if (!ensure(Scene != nullptr))
+	for (const FSceneRenderer* Renderer : SceneUpdateInputs.Renderers)
+	{
+		if (ShouldPrepareForDistanceFieldAO(SceneUpdateInputs.Scene, Renderer->ViewFamily, Renderer->AnyViewHasGIMethodSupportingDFAO()))
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool ShouldPrepareGlobalDistanceField(const FSceneRenderer* Renderer)
+{
+	if (!DoesProjectSupportDistanceFields() || !UseGlobalDistanceField())
 	{
 		return false;
 	}
+
+	const FScene* Scene = Renderer->Scene;
+	const FFXSystemInterface* FXSystem = Scene->FXSystem;
+	const FViewInfo& View = Renderer->Views[0];
+	const FSceneViewFamily& ViewFamily = Renderer->ViewFamily;
+
+	const bool bShouldPrepareForMaterialsOrNiagara = !GAOGlobalDistanceFieldDetailedNecessityCheck
+		|| View.PrevViewInfo.bUsesGlobalDistanceField // use previous frame relevance because this frame relevance flags haven't been calculate yet
+		|| ((FXSystem != nullptr) && FXSystem->UsesGlobalDistanceField());
+
+	if (ViewFamily.EngineShowFlags.PathTracing)
+	{
+		return bShouldPrepareForMaterialsOrNiagara;
+	}
+
+	if (SupportsDistanceFieldAO(Renderer->FeatureLevel, Renderer->ShaderPlatform) && (bShouldPrepareForMaterialsOrNiagara || ShouldPrepareForDistanceFieldAO(Scene, ViewFamily, Renderer->AnyViewHasGIMethodSupportingDFAO())))
+	{
+		return true;
+	}
+
+	if (Renderer->IsLumenEnabled(View) && Lumen::UseGlobalSDFObjectGrid(ViewFamily))
+	{
+		return true;
+	}
+
+	if (MegaLights::IsUsingGlobalSDF(ViewFamily))
+	{
+		return true;
+	}
+
+	if (ViewFamily.EngineShowFlags.VisualizeGlobalDistanceField)
+	{
+		return true;
+	}
+
+	return false;
+}
+
+bool ShouldPrepareDistanceFieldScene(const FSceneRenderUpdateInputs& SceneUpdateInputs)
+{
+	extern bool ShouldPrepareForDFInsetIndirectShadow(EShaderPlatform, const FEngineShowFlags&);
+	extern bool ShouldPrepareForDistanceFieldShadows(const FSceneRenderUpdateInputs& SceneUpdateInputs);
 
 	if (!DoesProjectSupportDistanceFields())
 	{
@@ -734,73 +813,40 @@ bool FSceneRenderer::ShouldPrepareDistanceFieldScene() const
 		return false;
 	}
 
-	const bool bShouldPrepareForAO = ShouldPrepareForDistanceFieldAO();
-	const bool bShouldPrepareGlobalDistanceField = ShouldPrepareGlobalDistanceField();
-	const bool bShouldPrepareForDFInsetIndirectShadow = ShouldPrepareForDFInsetIndirectShadow();
-
-	if (ViewFamily.EngineShowFlags.PathTracing)
+	if (ShouldPrepareForDistanceFieldAO(SceneUpdateInputs))
 	{
-		return bShouldPrepareGlobalDistanceField;
+		return true;
 	}
 
-	// Prepare the distance field scene (object buffers and distance field atlas) if any feature needs it
-	return bShouldPrepareGlobalDistanceField 
-		|| bShouldPrepareForAO 
-		|| ShouldPrepareForDistanceFieldShadows() 
-		|| bShouldPrepareForDFInsetIndirectShadow 
-		|| ViewFamily.EngineShowFlags.VisualizeGlobalDistanceField
-		|| ViewFamily.EngineShowFlags.VisualizeMeshDistanceFields;
+	if (ShouldPrepareForDistanceFieldShadows(SceneUpdateInputs))
+	{
+		return true;
+	}
+
+	for (const FSceneRenderer* Renderer : SceneUpdateInputs.Renderers)
+	{
+		const FViewFamilyInfo& ViewFamily = Renderer->ViewFamily;
+
+		if (ShouldPrepareGlobalDistanceField(Renderer))
+		{
+			return true;
+		}
+
+		if (ShouldPrepareForDFInsetIndirectShadow(SceneUpdateInputs.ShaderPlatform, ViewFamily.EngineShowFlags))
+		{
+			return true;
+		}
+
+		if (ViewFamily.EngineShowFlags.VisualizeGlobalDistanceField || ViewFamily.EngineShowFlags.VisualizeMeshDistanceFields)
+		{
+			return true;
+		}
+	}
+
+	return false;
 }
 
-bool FSceneRenderer::ShouldPrepareGlobalDistanceField() const
-{
-	if (!ensure(Scene != nullptr))
-	{
-		return false;
-	}
-
-	if (!DoesProjectSupportDistanceFields() || !UseGlobalDistanceField())
-	{
-		return false;
-	}
-
-	const bool bShouldPrepareForMaterialsOrNiagara = 
-		!GAOGlobalDistanceFieldDetailedNecessityCheck
-		|| Views[0].PrevViewInfo.bUsesGlobalDistanceField // use previous frame relevance because this frame relevance flags haven't been calculate yet
-		|| ((FXSystem != nullptr) && FXSystem->UsesGlobalDistanceField());
-
-	if (ViewFamily.EngineShowFlags.PathTracing)
-	{
-		return bShouldPrepareForMaterialsOrNiagara;
-	}
-
-	const bool bShouldPrepareForAO = SupportsDistanceFieldAO(Scene->GetFeatureLevel(), Scene->GetShaderPlatform())
-		&& (ShouldPrepareForDistanceFieldAO() || bShouldPrepareForMaterialsOrNiagara);
-
-	const bool bShouldPrepareForLumen = IsLumenEnabled(Views[0]) && Lumen::UseGlobalSDFObjectGrid(ViewFamily);
-
-	// TODO: Should check any light actually uses Mega Lights
-	const bool bShouldPrepareForMegaLights = MegaLights::IsUsingGlobalSDF(ViewFamily);
-
-	const bool bShouldPrepareForVisualization = ViewFamily.EngineShowFlags.VisualizeGlobalDistanceField;
-
-	return (bShouldPrepareForAO || bShouldPrepareForLumen || bShouldPrepareForMegaLights || bShouldPrepareForVisualization);
-}
-
-void FDeferredShadingSceneRenderer::RenderDFAOAsIndirectShadowing(
-	FRDGBuilder& GraphBuilder,
-	const FSceneTextures& SceneTextures,
-	TArray<FRDGTextureRef>& DynamicBentNormalAOTextures)
-{
-	if (GDistanceFieldAOApplyToStaticIndirect && ShouldRenderDistanceFieldAO() && ShouldRenderDistanceFieldLighting())
-	{
-		// Use the skylight's max distance if there is one, to be consistent with DFAO shadowing on the skylight
-		const float OcclusionMaxDistance = Scene->SkyLight && !Scene->SkyLight->bWantsStaticShadowing ? Scene->SkyLight->OcclusionMaxDistance : Scene->DefaultMaxDistanceFieldOcclusionDistance;
-		RenderDistanceFieldLighting(GraphBuilder, SceneTextures, FDistanceFieldAOParameters(OcclusionMaxDistance), DynamicBentNormalAOTextures, true, false);
-	}
-}
-
-bool FDeferredShadingSceneRenderer::ShouldRenderDistanceFieldLighting() const
+bool ShouldRenderDistanceFieldLighting(const FDistanceFieldSceneData& SceneData, TConstArrayView<FViewInfo> Views)
 {
 	if (!GDistanceFieldAOMultiView && Views.Num() > 1)
 	{
@@ -820,18 +866,32 @@ bool FDeferredShadingSceneRenderer::ShouldRenderDistanceFieldLighting() const
 		}
 	}
 
-	return bSupportsDistanceFieldAO && Scene->DistanceFieldSceneData.NumObjectsInBuffer;
+	return bSupportsDistanceFieldAO && SceneData.NumObjectsInBuffer;
 }
 
-void FDeferredShadingSceneRenderer::RenderDistanceFieldLighting(
+void FDeferredShadingSceneRenderer::RenderDFAOAsIndirectShadowing(
+	FRDGBuilder& GraphBuilder,
+	const FSceneTextures& SceneTextures,
+	TArray<FRDGTextureRef>& DynamicBentNormalAOTextures)
+{
+	if (GDistanceFieldAOApplyToStaticIndirect && ShouldRenderDistanceFieldAO(Views, ViewFamily.EngineShowFlags) && ShouldRenderDistanceFieldLighting(Scene->DistanceFieldSceneData, Views))
+	{
+		// Use the skylight's max distance if there is one, to be consistent with DFAO shadowing on the skylight
+		const float OcclusionMaxDistance = Scene->SkyLight && !Scene->SkyLight->bWantsStaticShadowing ? Scene->SkyLight->OcclusionMaxDistance : Scene->DefaultMaxDistanceFieldOcclusionDistance;
+		RenderDistanceFieldLighting(GraphBuilder, SceneTextures, FDistanceFieldAOParameters(OcclusionMaxDistance), DynamicBentNormalAOTextures, true, false);
+	}
+}
+
+void FSceneRenderer::RenderDistanceFieldLighting(
 	FRDGBuilder& GraphBuilder,
 	const FSceneTextures& SceneTextures,
 	const FDistanceFieldAOParameters& Parameters,
 	TArray<FRDGTextureRef>& OutDynamicBentNormalAOTextures,
 	bool bModulateToSceneColor,
-	bool bVisualizeAmbientOcclusion)
+	bool bVisualizeAmbientOcclusion,
+	bool bModulateToScreenSpaceAO)
 {
-	check(ShouldRenderDistanceFieldLighting());
+	check(ShouldRenderDistanceFieldLighting(Scene->DistanceFieldSceneData, Views));
 	check(!Scene->DistanceFieldSceneData.HasPendingOperations());
 
 	RDG_EVENT_SCOPE(GraphBuilder, "DistanceFieldLighting");
@@ -868,7 +928,7 @@ void FDeferredShadingSceneRenderer::RenderDistanceFieldLighting(
 			DistanceFieldNormal = GraphBuilder.CreateTexture(Desc, TEXT("DistanceFieldNormal"));
 		}
 
-		ComputeDistanceFieldNormal(GraphBuilder, View, SceneTextures.UniformBuffer, DistanceFieldNormal, Parameters);
+		ComputeDistanceFieldNormal(GraphBuilder, View, SceneTextures, DistanceFieldNormal, Parameters);
 
 		const FIntPoint TileListGroupSize = GetTileListGroupSizeForView(View);
 		const int32 MaxSceneObjects = FMath::DivideAndRoundUp(Scene->DistanceFieldSceneData.NumObjectsInBuffer, 256) * 256;
@@ -892,7 +952,7 @@ void FDeferredShadingSceneRenderer::RenderDistanceFieldLighting(
 
 			CullObjectsToView(GraphBuilder, *Scene, View, Parameters, CulledObjectBufferParameters);
 
-			BuildTileObjectLists(GraphBuilder, *Scene, View, SceneTextures.UniformBuffer, ObjectIndirectArguments, CulledObjectBufferParameters, TileIntersectionParameters, DistanceFieldNormal, Parameters);
+			BuildTileObjectLists(GraphBuilder, *Scene, View, SceneTextures, ObjectIndirectArguments, CulledObjectBufferParameters, TileIntersectionParameters, DistanceFieldNormal, Parameters);
 		}
 
 		// Render to a per-view BentNormal first because it also needs to be stored by the view history.
@@ -910,19 +970,19 @@ void FDeferredShadingSceneRenderer::RenderDistanceFieldLighting(
 			DistanceFieldNormal,
 			PerViewBentNormal);
 
-		RenderCapsuleShadowsForMovableSkylight(GraphBuilder, View, SceneTextures.UniformBuffer, PerViewBentNormal);
+		RenderCapsuleShadowsForMovableSkylight(GraphBuilder, View, PerViewBentNormal);
 
 		// Upsample to full resolution, write to output in case of debug AO visualization or scene color modulation (standard upsampling is done later together with sky lighting and reflection environment)
-		if (bModulateToSceneColor || bVisualizeAmbientOcclusion)
+		if (bModulateToSceneColor || bModulateToScreenSpaceAO || bVisualizeAmbientOcclusion)
 		{
-			UpsampleBentNormalAO(GraphBuilder, View, SceneTextures.UniformBuffer, SceneTextures.Color.Target, PerViewBentNormal, bModulateToSceneColor && !bVisualizeAmbientOcclusion);
+			UpsampleBentNormalAO(GraphBuilder, View, SceneTextures, bModulateToScreenSpaceAO ? SceneTextures.ScreenSpaceAO: SceneTextures.Color.Target, PerViewBentNormal, bModulateToSceneColor && !bVisualizeAmbientOcclusion, bModulateToScreenSpaceAO && !bVisualizeAmbientOcclusion);
 		}
 
 		OutDynamicBentNormalAOTextures.Add(PerViewBentNormal);
 	}
 }
 
-bool FSceneRenderer::ShouldRenderDistanceFieldAO() const
+bool ShouldRenderDistanceFieldAO(TConstArrayView<FViewInfo> Views, const FEngineShowFlags& EngineShowFlags)
 {
 	bool bShouldRenderRTAO = false;
 	for (int ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
@@ -930,10 +990,10 @@ bool FSceneRenderer::ShouldRenderDistanceFieldAO() const
 		bShouldRenderRTAO = bShouldRenderRTAO || ShouldRenderRayTracingAmbientOcclusion(Views[ViewIndex]);
 	}
 
-	return ViewFamily.EngineShowFlags.DistanceFieldAO
+	return EngineShowFlags.DistanceFieldAO
 		&& !bShouldRenderRTAO
-		&& !ViewFamily.EngineShowFlags.VisualizeDistanceFieldAO
-		&& !ViewFamily.EngineShowFlags.VisualizeMeshDistanceFields
-		&& !ViewFamily.EngineShowFlags.VisualizeGlobalDistanceField
-		&& !ViewFamily.EngineShowFlags.PathTracing;
+		&& !EngineShowFlags.VisualizeDistanceFieldAO
+		&& !EngineShowFlags.VisualizeMeshDistanceFields
+		&& !EngineShowFlags.VisualizeGlobalDistanceField
+		&& !EngineShowFlags.PathTracing;
 }

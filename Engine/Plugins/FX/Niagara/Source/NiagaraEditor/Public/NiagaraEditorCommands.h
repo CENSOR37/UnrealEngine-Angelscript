@@ -37,6 +37,7 @@ public:
 	
 	/** Toggles the preview pane's grid */
 	TSharedPtr<FUICommandInfo> TogglePreviewGrid;
+	TSharedPtr<FUICommandInfo> ToggleOriginAxis;
 	TSharedPtr<FUICommandInfo> ToggleInstructionCounts;
 	TSharedPtr<FUICommandInfo> ToggleParticleCounts;
 	TSharedPtr<FUICommandInfo> ToggleEmitterExecutionOrder;
@@ -60,6 +61,7 @@ public:
 
 	TSharedPtr<FUICommandInfo> ToggleStatPerformance;
 	TSharedPtr<FUICommandInfo> ToggleStatPerformanceGPU;
+	TSharedPtr<FUICommandInfo> ToggleProfileInEditMode;
 	TSharedPtr<FUICommandInfo> ClearStatPerformance;
 	TSharedPtr<FUICommandInfo> ToggleStatPerformanceTypeAvg;
 	TSharedPtr<FUICommandInfo> ToggleStatPerformanceTypeMax;
@@ -76,6 +78,7 @@ public:
 	TSharedPtr<FUICommandInfo> ToggleResetDependentSystems;
 
 	TSharedPtr<FUICommandInfo> IsolateSelectedEmitters;
+	TSharedPtr<FUICommandInfo> EnableSelectedEmitters;
 	TSharedPtr<FUICommandInfo> DisableSelectedEmitters;
 	TSharedPtr<FUICommandInfo> HideDisabledModules;
 

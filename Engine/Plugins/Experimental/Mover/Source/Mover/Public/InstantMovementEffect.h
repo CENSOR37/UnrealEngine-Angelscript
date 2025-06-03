@@ -5,7 +5,10 @@
 #include "MoveLibrary/MovementUtilsTypes.h"
 #include "InstantMovementEffect.generated.h"
 
+#define UE_API MOVER_API
+
 class UMoverComponent;
+class UMoverSimulation;
 struct FMoverTimeStep;
 struct FMoverTickStartData;
 struct FMoverSyncState;
@@ -23,6 +26,17 @@ struct FApplyMovementEffectParams
 	const FMoverTimeStep* TimeStep;
 };
 
+/** 
+ * Async safe parameters passed to ApplyMovementEffect_Async. 
+ * It is almost certainly missing the Physics Object handle and other things, this is just a first pass
+ */
+struct FApplyMovementEffectParams_Async
+{
+	UMoverSimulation* Simulation;
+	const FMoverTickStartData* StartState;
+	const FMoverTimeStep* TimeStep;
+};
+
 /**
  * Instant Movement Effects are methods of affecting movement state directly on a Mover-based actor for one tick.
  * Note: This is only applied one tick and then removed
@@ -30,26 +44,27 @@ struct FApplyMovementEffectParams
  * Multiple Instant Movement Effects can be active at the time
  */
 USTRUCT(BlueprintInternalUseOnly)
-struct MOVER_API FInstantMovementEffect
+struct FInstantMovementEffect
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 	FInstantMovementEffect() { }
 
 	virtual ~FInstantMovementEffect() { }
 	
 	// @return newly allocated copy of this FInstantMovementEffect. Must be overridden by child classes
-	virtual FInstantMovementEffect* Clone() const;
+	UE_API virtual FInstantMovementEffect* Clone() const;
 
-	virtual void NetSerialize(FArchive& Ar);
+	UE_API virtual void NetSerialize(FArchive& Ar);
 
-	virtual UScriptStruct* GetScriptStruct() const;
+	UE_API virtual UScriptStruct* GetScriptStruct() const;
 
-	virtual FString ToSimpleString() const;
+	UE_API virtual FString ToSimpleString() const;
 
 	virtual void AddReferencedObjects(class FReferenceCollector& Collector) {}
 
 	virtual bool ApplyMovementEffect(FApplyMovementEffectParams& ApplyEffectParams, FMoverSyncState& OutputState) { return false; }
+	virtual bool ApplyMovementEffect_Async(FApplyMovementEffectParams_Async& ApplyEffectParams, FMoverSyncState& OutputState) { return false; }
 };
 
 template<>
@@ -61,3 +76,5 @@ struct TStructOpsTypeTraits< FInstantMovementEffect > : public TStructOpsTypeTra
 		WithCopy = true
 	};
 };
+
+#undef UE_API

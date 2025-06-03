@@ -21,45 +21,45 @@
 #define USE_LIGHT_FUNCTION_ATLAS 1
 
 #include "../Common.ush"
+#include "/Engine/Shared/MegaLightsDefinitions.h"
+
+// Substrate tile for faster shading
+#if SUBSTRATE_ENABLED 
+#if TILE_TYPE == TILE_MODE_SIMPLE_SHADING || TILE_TYPE == TILE_MODE_SIMPLE_SHADING_RECT || TILE_TYPE == TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED || TILE_TYPE == TILE_MODE_EMPTY
+	#define SUBSTRATE_FASTPATH 1
+	#define SUBSTRATE_SINGLEPATH 0
+	#define SUBSTRATE_COMPLEXSPECIALPATH 0
+#elif TILE_TYPE == TILE_MODE_SINGLE_SHADING || TILE_TYPE == TILE_MODE_SINGLE_SHADING_RECT || TILE_TYPE == TILE_MODE_SINGLE_SHADING_RECT_TEXTURED
+	#define SUBSTRATE_FASTPATH 0 
+	#define SUBSTRATE_SINGLEPATH 1
+	#define SUBSTRATE_COMPLEXSPECIALPATH 0
+#elif TILE_TYPE == TILE_MODE_COMPLEX_SHADING || TILE_TYPE == TILE_MODE_COMPLEX_SHADING_RECT || TILE_TYPE == TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED
+	#define SUBSTRATE_FASTPATH 0 
+	#define SUBSTRATE_SINGLEPATH 0
+	#define SUBSTRATE_COMPLEXSPECIALPATH 0
+#else // Special TILE_MODE_COMPLEX_SPECIAL_SHADING || TILE_MODE_COMPLEX_SPECIAL_SHADING_RECT || TILE_MODE_COMPLEX_SPECIAL_SHADING_RECT_TEXTURED
+	#define SUBSTRATE_FASTPATH 0
+	#define SUBSTRATE_SINGLEPATH 0
+	#define SUBSTRATE_COMPLEXSPECIALPATH 1
+#endif
+#endif
+
+#if SUBSTRATE_FASTPATH || SUBSTRATE_SINGLEPATH
+#define SUBSTRATE_LOAD_FROM_MATERIALCONTAINER 0
+#endif
+
 #include "../BlueNoise.ush"
 #include "MegaLightsShading.ush"
 #include "MegaLightsRayTracing.ush"
+#include "MegaLightsSampling.ush"
 #include "../LightFunctionAtlas/LightFunctionAtlasCommon.usf"
 
+// Allow register spilling on certain platform to avoid shader compilation issue
+#if SUBSTRATE_ENABLED
+#pragma warning(disable:7203)
+#endif
+
 ADAPTIVE_LICM
-
-struct FCandidateLightSample
-{
-	uint LocalLightIndex;
-	bool bLightWasVisible;
-	float Weight;
-};
-
-FCandidateLightSample InitCandidateLightSample()
-{
-	FCandidateLightSample LightSample;
-	LightSample.LocalLightIndex = MAX_LOCAL_LIGHT_INDEX;
-	LightSample.bLightWasVisible = true;
-	LightSample.Weight = 0.0f;
-	return LightSample;
-}
-
-uint PackCandidateLightSample(FCandidateLightSample LightSample)
-{
-	uint PackedSample = LightSample.LocalLightIndex & 0xFFF;
-	PackedSample |= LightSample.bLightWasVisible ? 0x8000 : 0;
-	PackedSample |= f32tof16(LightSample.Weight) << 16;
-	return PackedSample;
-}
-
-FCandidateLightSample UnpackCandidateLightSample(uint PackedSample)
-{
-	FCandidateLightSample LightSample;
-	LightSample.LocalLightIndex = PackedSample & 0xFFF;
-	LightSample.bLightWasVisible = PackedSample & 0x8000 ? true : false;
-	LightSample.Weight = f16tof32(PackedSample >> 16);
-	return LightSample;
-}
 
 struct FLightTargetPDF
 {
@@ -73,7 +73,7 @@ FLightTargetPDF InitLightTargetPDF()
 	return LightTargetPDF;
 }
 
-FLightTargetPDF GetLocalLightTargetPDF(FDeferredLightData LightData, float3 TranslatedWorldPosition, FMegaLightsMaterial Material, uint2 ScreenCoord, inout FDebug Debug)
+FLightTargetPDF GetLocalLightTargetPDF(FDeferredLightData LightData, float3 TranslatedWorldPosition, FMegaLightsMaterial Material, uint2 ScreenCoord, inout FShaderPrintContext DebugContext)
 {
 	float3 CameraVector = normalize(TranslatedWorldPosition - View.TranslatedWorldCameraOrigin);
 
@@ -83,6 +83,13 @@ FLightTargetPDF GetLocalLightTargetPDF(FDeferredLightData LightData, float3 Tran
 	float AmbientOcclusion = 1.0f;
 
 	LightData.ShadowedBits = 0;
+
+	#if INPUT_TYPE == INPUT_TYPE_HAIRSTRANDS
+	if (Material.bIsHair)
+	{
+		LightData.HairTransmittance = EvaluateDualScattering(Material.GBuffer, CameraVector, -LightData.Direction);
+	}
+	#endif
 
 	FDeferredLightingSplit SplitLighting = GetMegaLightsSplitLighting(
 		TranslatedWorldPosition, CameraVector, Material, AmbientOcclusion, 
@@ -116,12 +123,13 @@ uint DebugLightId;
 RWTexture2D<float> RWDownsampledSceneDepth;
 RWTexture2D<UNORM float3> RWDownsampledSceneWorldNormal;
 RWTexture2D<uint> RWLightSamples;
-RWTexture2D<uint> RWLightSampleUV;
+RWTexture2D<uint> RWLightSampleRays;
 
 Texture2D MegaLightsDepthHistory;
 float4 HistoryScreenPositionScaleBias;
 float4 HistoryUVMinMax;
 float4 HistoryGatherUVMinMax;
+float4 HistoryBufferSizeAndInvSize;
 
 StructuredBuffer<uint> DownsampledTileAllocator;
 StructuredBuffer<uint> DownsampledTileData;
@@ -131,30 +139,20 @@ StructuredBuffer<uint> VisibleLightMaskHashHistory;
 uint2 HistoryVisibleLightHashViewMinInTiles;
 uint2 HistoryVisibleLightHashViewSizeInTiles;
 uint GuideByHistoryMode;
-float LightWasHiddenPDFWeightScale;
+float GuideByHistoryHiddenRatio;
+float AreaLightHiddenPDFWeight;
 
 uint DownsampledTileDataStride;
 float2 DownsampledBufferInvSize;
 
-uint2 GetSampleCoord(uint2 DownsampledScreenCoord, uint LightSampleIndex)
+uint2 GetSampleCoord(uint2 DownsampledScreenCoord, uint LightSampleX, uint LightSampleY)
 {
-	return DownsampledScreenCoord * NumSamplesPerPixel + uint2(LightSampleIndex % NUM_SAMPLES_PER_PIXEL_2D_X, LightSampleIndex / NUM_SAMPLES_PER_PIXEL_2D_X);
+	return DownsampledScreenCoord * NumSamplesPerPixel + uint2(LightSampleX, LightSampleY);
 }
 
-bool GetLightVisibility(uint VisibleLightHash[VISIBLE_LIGHT_HASH_SIZE], uint PrevLocalLightIndex)
+uint2 GetSampleCoord(uint2 DownsampledScreenCoord, uint LightSampleIndex)
 {
-	uint Hash = PCGHash(PrevLocalLightIndex);
-	uint WrappedLocalLightIndex = Hash % (4 * 32);
-	uint DWORDIndex = WrappedLocalLightIndex / 32;
-	uint BitMask = 1u << (WrappedLocalLightIndex % 32);
-	bool Test0 = (VisibleLightHash[DWORDIndex] & BitMask) != 0;
-
-	WrappedLocalLightIndex = (Hash >> 8) % (4 * 32);
-	DWORDIndex = WrappedLocalLightIndex / 32;
-	BitMask = 1u << (WrappedLocalLightIndex % 32);
-	bool Test1 = (VisibleLightHash[DWORDIndex] & BitMask) != 0;
-
-	return Test0 && Test1;
+	return GetSampleCoord(DownsampledScreenCoord, LightSampleIndex % NUM_SAMPLES_PER_PIXEL_2D_X, LightSampleIndex / NUM_SAMPLES_PER_PIXEL_2D_X);
 }
 
 uint GetLightVisibilityMask(uint VisibleLightMaskHash[VISIBLE_LIGHT_HASH_SIZE], uint PrevLocalLightIndex)
@@ -165,19 +163,23 @@ uint GetLightVisibilityMask(uint VisibleLightMaskHash[VISIBLE_LIGHT_HASH_SIZE], 
 	return VisibilityMask;
 }
 
-struct FLightSampler
+void SampleLight(
+	uint2 ScreenCoord,
+	float3 TranslatedWorldPosition,
+	const FMegaLightsMaterial Material,
+	uint LightingChannelMask,
+	uint VisibleLightHash[VISIBLE_LIGHT_HASH_SIZE],
+	bool bHasValidHistory, 
+	uint ForwardLightIndex,
+	FDeferredLightData LightData,
+	uint LightSceneId,
+	uint LightLightingChannelMask,
+	uint PrevForwardLightIndex,
+	inout FLightSampler VisibleLightSampler,
+	inout FLightSampler HiddenLightSampler,
+	inout FShaderPrintContext DebugContext)
 {
-	uint PackedSamples[NUM_SAMPLES_PER_PIXEL_1D];
-	float LightIndexRandom[NUM_SAMPLES_PER_PIXEL_1D];
-	float WeightSum;
-};
-
-void SampleLight(uint2 ScreenCoord, float3 TranslatedWorldPosition, const FMegaLightsMaterial Material, uint LightingChannelMask, uint VisibleLightHash[VISIBLE_LIGHT_HASH_SIZE], bool bHasValidHistory, uint LocalLightIndex, inout FLightSampler LightSampler, inout FDebug Debug)
-{
-	const FLocalLightData LocalLightData = GetLocalLightDataNonStereo(LocalLightIndex);
-	FDeferredLightData LightData = ConvertToDeferredLight(LocalLightData);
-
-	if ((LightingChannelMask & UnpackLightingChannelMask(LocalLightData)) == 0)
+	if ((LightingChannelMask & LightLightingChannelMask) == 0)
 	{
 		return;
 	}
@@ -202,63 +204,89 @@ void SampleLight(uint2 ScreenCoord, float3 TranslatedWorldPosition, const FMegaL
 		LightData.RectLightData.AtlasData.AtlasMaxLevel = MAX_RECT_ATLAS_MIP;
 	}
 					
-	FLightTargetPDF LightTargetPDF = GetLocalLightTargetPDF(LightData, TranslatedWorldPosition, Material, ScreenCoord, Debug);
+	FLightTargetPDF LightTargetPDF = GetLocalLightTargetPDF(LightData, TranslatedWorldPosition, Material, ScreenCoord, DebugContext);
 
-	bool bWasVisibleInLastFrame = true;
+	bool bWasVisibleInLastFrame = false;
 
 	#if GUIDE_BY_HISTORY
-	if (bHasValidHistory && LightTargetPDF.Weight > MinSampleWeight && LocalLightData.PrevLocalLightIndex >= 0)
+	if (LightTargetPDF.Weight > MinSampleWeight && PrevForwardLightIndex >= 0)
 	{
-		bWasVisibleInLastFrame = GetLightVisibility(VisibleLightHash, LocalLightData.PrevLocalLightIndex);
-		LightTargetPDF.Weight *= bWasVisibleInLastFrame ? 1.0f : LightWasHiddenPDFWeightScale;
+		bWasVisibleInLastFrame = GetLightVisibility(VisibleLightHash, PrevForwardLightIndex);
 	}
 	#endif
 
-	#if DEBUG_MODE
-	if (Debug.bActive)
+	if (DebugContext.bIsActive)
 	{
-		Newline(Debug.Context);
-		Print(Debug.Context, LocalLightData.LightSceneId, Select(LocalLightData.LightSceneId == DebugLightId, FontSelected, FontValue));
-		Print(Debug.Context, LocalLightIndex, Select(LocalLightData.LightSceneId == DebugLightId, FontSelected, FontValue));
-		Print(Debug.Context, LightTargetPDF.Weight, Select(LightTargetPDF.Weight > MinSampleWeight, FontWhite, FontValue));
-		Print(Debug.Context, LightData.LightFunctionAtlasLightIndex, Select(LightData.LightFunctionAtlasLightIndex != 0, FontWhite, FontGrey));
-		Print(Debug.Context, LightData.IESAtlasIndex, Select(LightData.IESAtlasIndex != -1, FontWhite, FontGrey));
-		Print(Debug.Context, bWasVisibleInLastFrame ? 1u : 0u, Select(bWasVisibleInLastFrame, FontWhite, FontGrey));
+		Newline(DebugContext);
+		Print(DebugContext, LightSceneId, Select(LightSceneId == DebugLightId, FontSelected, FontValue));
+		Print(DebugContext, ForwardLightIndex, Select(LightSceneId == DebugLightId, FontSelected, FontValue));
+		Print(DebugContext, LightTargetPDF.Weight, Select(LightTargetPDF.Weight > MinSampleWeight, FontWhite, FontGrey));
+		Print(DebugContext, LightData.LightFunctionAtlasLightIndex, Select(LightData.LightFunctionAtlasLightIndex != 0, FontWhite, FontGrey));
+		Print(DebugContext, LightData.IESAtlasIndex, Select(LightData.IESAtlasIndex != -1, FontWhite, FontGrey));
+		Print(DebugContext, bWasVisibleInLastFrame ? 1u : 0u, Select(bWasVisibleInLastFrame, FontWhite, FontGrey));
 
-		if ((DebugVisualizeLight != 0 && LocalLightData.LightSceneId == DebugLightId) || DebugVisualizeLight == 2)
+		if ((DebugVisualizeLight != 0 && LightSceneId == DebugLightId) || DebugVisualizeLight == 2)
 		{
-			AddSphereTWS(Debug.Context, LightData.TranslatedWorldPosition, 10.0f, float4(0, 1, 0, 1));
-			AddLineTWS(Debug.Context, TranslatedWorldPosition, LightData.TranslatedWorldPosition, float4(0, 1, 0, 1));
+			AddSphereTWS(DebugContext, LightData.TranslatedWorldPosition, 10.0f, float4(0, 1, 0, 1));
+			AddLineTWS(DebugContext, TranslatedWorldPosition, LightData.TranslatedWorldPosition, float4(0, 1, 0, 1));
 		}
 	}
-	#endif
 
 	if (LightTargetPDF.Weight > MinSampleWeight)
 	{
-		float Tau = LightSampler.WeightSum / (LightSampler.WeightSum + LightTargetPDF.Weight);
-		LightSampler.WeightSum += LightTargetPDF.Weight;
-
-		for (uint LightSampleIndex = 0; LightSampleIndex < NUM_SAMPLES_PER_PIXEL_1D; ++LightSampleIndex)
+		if (bWasVisibleInLastFrame)
 		{
-			if (LightSampler.LightIndexRandom[LightSampleIndex] < Tau)
-			{
-				LightSampler.LightIndexRandom[LightSampleIndex] /= Tau;
-			}
-			else
-			{
-				// Select this sample
-				LightSampler.LightIndexRandom[LightSampleIndex] = (LightSampler.LightIndexRandom[LightSampleIndex] - Tau) / (1.0f - Tau);
-
-				FCandidateLightSample LightSample = InitCandidateLightSample();
-				LightSample.LocalLightIndex = LocalLightIndex;
-				LightSample.bLightWasVisible = bWasVisibleInLastFrame;
-				LightSample.Weight = LightTargetPDF.Weight;
-				LightSampler.PackedSamples[LightSampleIndex] = PackCandidateLightSample(LightSample);
-			}
-
-			LightSampler.LightIndexRandom[LightSampleIndex] = clamp(LightSampler.LightIndexRandom[LightSampleIndex], 0, 0.9999f);
+			AddLightSample(VisibleLightSampler, LightTargetPDF.Weight, ForwardLightIndex, bWasVisibleInLastFrame);
+		}
+		else
+		{
+			AddLightSample(HiddenLightSampler, LightTargetPDF.Weight, ForwardLightIndex, bWasVisibleInLastFrame);
 		}
 	}
+}
+
+void SampleLight(
+	uint2 ScreenCoord,
+	float3 TranslatedWorldPosition,
+	const FMegaLightsMaterial Material,
+	uint LightingChannelMask,
+	uint VisibleLightHash[VISIBLE_LIGHT_HASH_SIZE],
+	bool bHasValidHistory,
+	uint LocalLightIndex,
+	inout FLightSampler VisibleLightSampler,
+	inout FLightSampler HiddenLightSampler,
+	inout FShaderPrintContext DebugContext)
+{
+	const FLocalLightData LocalLightData = GetLocalLightData(LocalLightIndex, 0);
+	FDeferredLightData LightData = ConvertToDeferredLight(LocalLightData);
+
+	SampleLight(ScreenCoord, TranslatedWorldPosition, Material, LightingChannelMask, VisibleLightHash, bHasValidHistory,
+		LocalLightIndex, LightData, LocalLightData.Internal.LightSceneId, UnpackLightingChannelMask(LocalLightData), LocalLightData.Internal.PrevLocalLightIndex,
+		VisibleLightSampler, HiddenLightSampler, DebugContext);
+}
+
+void SampleDirectionalLight(
+	uint DirectionalLightIndex,
+	uint2 ScreenCoord,
+	float3 TranslatedWorldPosition,
+	const FMegaLightsMaterial Material,
+	uint LightingChannelMask,
+	uint VisibleLightHash[VISIBLE_LIGHT_HASH_SIZE],
+	bool bHasValidHistory,
+	inout FLightSampler VisibleLightSampler,
+	inout FLightSampler HiddenLightSampler,
+	inout FShaderPrintContext DebugContext)
+{
+	uint LightIndex = ForwardLightStruct.DirectionalLightIndices[DirectionalLightIndex];
+	FForwardLightData ForwardLightData = GetForwardLightData(LightIndex, 0);
+
+	FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
+	LightData.bRadialLight = false;
+	LightData.bInverseSquared = false;
+
+	SampleLight(ScreenCoord, TranslatedWorldPosition, Material, LightingChannelMask, VisibleLightHash, bHasValidHistory,
+		LightIndex, LightData, ForwardLightData.LightSceneId, UnpackLightingChannelMask(ForwardLightData), ForwardLightData.PrevLocalLightIndex,
+		VisibleLightSampler, HiddenLightSampler, DebugContext);
 }
 
 /**
@@ -283,23 +311,7 @@ void GenerateLightSamplesCS(
 		if (all(DownsampledScreenCoord < DownsampledViewMin + DownsampledViewSize))
 		{
 			uint2 ScreenCoord = DownsampledScreenCoordToScreenCoord(DownsampledScreenCoord);
-
-			FDebug Debug;
-			#if DEBUG_MODE
-			{
-				int2 DebugScreenCoord = GetDebugScreenCoord();
-				Debug.bActive = all(DownsampledScreenCoord == DebugScreenCoord / DOWNSAMPLE_FACTOR);
-				Debug.Context = InitShaderPrintContext(true, float2(0.05, 0.05));
-			}
-			#endif
-
-			FLightSampler LightSampler;
-			LightSampler.WeightSum = 0.0f;
-			for (uint LightSampleIndex = 0; LightSampleIndex < NUM_SAMPLES_PER_PIXEL_1D; ++LightSampleIndex)
-			{
-				LightSampler.PackedSamples[LightSampleIndex] = PackCandidateLightSample(InitCandidateLightSample());
-				LightSampler.LightIndexRandom[LightSampleIndex] = 0.0f;
-			}
+			FShaderPrintContext DebugContext = InitDebugContext(DownsampledScreenCoord, /*bDownsampled*/ true, float2(0.05, 0.05));
 
 			const float2 ScreenUV = (ScreenCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
 			const FMegaLightsMaterial Material = LoadMaterial(ScreenUV, ScreenCoord, bForceSimpleShading);
@@ -309,22 +321,13 @@ void GenerateLightSamplesCS(
 			{
 				const float3 TranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(ScreenUV, SceneDepth);		
 
-				const uint EyeIndex = 0;
+				const uint EyeIndex = 0; // TODO
 				const uint GridIndex = ComputeLightGridCellIndex(ScreenCoord - View.ViewRectMin.xy, SceneDepth, EyeIndex);
-				const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex, EyeIndex);
-				const uint NumLightsInGridCell = min(CulledLightsGridHeader.NumMegaLights, GetMaxLightsPerCell(EyeIndex));
-				const uint NumLocalLights = GetNumLocalLights(EyeIndex);
+				const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex);
+				const uint NumLightsInGridCell = min(CulledLightsGridHeader.NumMegaLights, GetMaxLightsPerCell());
+				const uint NumLocalLights = GetNumLocalLights();
 
 				const uint LightingChannelMask = GetSceneLightingChannel(ScreenCoord);
-
-				// Initialize random variables using Fast Blue Noise
-				{
-					float RandomScalar = BlueNoiseScalar(DownsampledScreenCoord, MegaLightsStateFrameIndex);
-					for (uint LightSampleIndex = 0; LightSampleIndex < NUM_SAMPLES_PER_PIXEL_1D; ++LightSampleIndex)
-					{
-						LightSampler.LightIndexRandom[LightSampleIndex] = (RandomScalar + LightSampleIndex) / NUM_SAMPLES_PER_PIXEL_1D;
-					}
-				}
 
 				bool bHasValidHistory = true;
 				uint2 PrevScreenCoord = ScreenCoord;
@@ -342,9 +345,9 @@ void GenerateLightSamplesCS(
 
 					HistoryScreenUV = clamp(HistoryScreenUV, HistoryGatherUVMinMax.xy, HistoryGatherUVMinMax.zw);
 
-					uint2 HistoryScreenCoord = floor(HistoryScreenUV * View.BufferSizeAndInvSize.xy - 0.5f);
-					float2 HistoryBilinearWeights = frac(HistoryScreenUV * View.BufferSizeAndInvSize.xy - 0.5f);
-					float2 HistoryGatherUV = (HistoryScreenCoord + 1.0f) * View.BufferSizeAndInvSize.zw;
+					uint2 HistoryScreenCoord = floor(HistoryScreenUV * HistoryBufferSizeAndInvSize.xy - 0.5f);
+					float2 HistoryBilinearWeights = frac(HistoryScreenUV * HistoryBufferSizeAndInvSize.xy - 0.5f);
+					float2 HistoryGatherUV = (HistoryScreenCoord + 1.0f) * HistoryBufferSizeAndInvSize.zw;
 
 					float4 HistorySampleSceneDepth4 = MegaLightsDepthHistory.GatherRed(GlobalPointClampedSampler, HistoryGatherUV).wzxy;
 					HistorySampleSceneDepth4.x = ConvertFromDeviceZ(HistorySampleSceneDepth4.x);
@@ -357,61 +360,62 @@ void GenerateLightSamplesCS(
 					const float4 DistanceToHistoryValue = abs(HistorySampleSceneDepth4 - ReprojectedSceneDepth);
 					float4 DepthWeights = select(DistanceToHistoryValue >= ReprojectedSceneDepth * DisocclusionDistanceThreshold, 0.0f, 1.0f);
 
-					// If we are in a disoccluded region, ignore history
-					// If our history was off-screen, it's still better to use the history at the edge of the screen
-					if (any(DepthWeights > 0.01f) || !bHistoryWasOnScreen)
+					if (any(DepthWeights > 0.01f) && bHistoryWasOnScreen)
 					{
 						bHasValidHistory = true;
-						PrevScreenCoord = HistoryScreenCoord;
 					}
+
+					PrevScreenCoord = HistoryScreenCoord;
 				}
 				#endif
 
-				#if DEBUG_MODE
-				if (Debug.bActive)
+				if (DebugContext.bIsActive)
 				{
-					Print(Debug.Context, TEXT("MegaLights"), FontTitle);
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("TileType             | Num      "), FontSilver);
-					for (uint TileTypeIndex = 0; TileTypeIndex < TILE_MODE_MAX; ++TileTypeIndex)
+#if SUBSTRATE_ENABLED
+					const uint MaxTileType = TILE_MODE_MAX;
+#else
+					const uint MaxTileType = TILE_MODE_MAX_LEGACY;
+#endif
+
+					Print(DebugContext, TEXT("MegaLights"), FontTitle);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("TileType             | Num      "), FontSilver);
+					for (uint TileTypeIndex = 0; TileTypeIndex < MaxTileType; ++TileTypeIndex)
 					{
-						Newline(Debug.Context);
-						PrintTileTypeString(Debug.Context, TileTypeIndex, FontValue);
-						Print(Debug.Context, TEXT(": "));
-						Print(Debug.Context, DownsampledTileAllocator[TileTypeIndex], FontValue);
+						Newline(DebugContext);
+						PrintTileTypeString(DebugContext, TileTypeIndex, FontValue);
+						Print(DebugContext, TEXT(": "));
+						Print(DebugContext, DownsampledTileAllocator[TileTypeIndex], FontValue);
 					}
-					Newline(Debug.Context);
-					Newline(Debug.Context);
+					Newline(DebugContext);
+					Newline(DebugContext);
 
-					Print(Debug.Context, TEXT("GenerateSamples"), FontTitle);
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("ScreenCoord        : "));
-					Print(Debug.Context, ScreenCoord.x, FontValue);
-					Print(Debug.Context, ScreenCoord.y, FontValue);
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("Roughness          : "));
-					Print(Debug.Context, Material.Roughness, FontValue);
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("TileType           : "));
-					PrintTileTypeString(Debug.Context, TILE_TYPE, Select(IsSimpleShadingTileType(TILE_TYPE), FontGreen, FontRed));
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("View.PreExposure   : "));
-					Print(Debug.Context, View.PreExposure, FontValue);
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("NumLightsInGridCell: "));
-					Print(Debug.Context, NumLightsInGridCell, FontValue);
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("NumLocalLights     : "));
-					Print(Debug.Context, NumLocalLights, Select(NumLocalLights < MAX_LOCAL_LIGHT_INDEX + 1, FontLightGreen, FontRed));
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("ValidGuideHistory  : "));
-					Print(Debug.Context, bHasValidHistory, FontValue);
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("LightId | LocalLightId | Weight  | LFAtlas   | IESAtlas  | History"), FontSilver);
-
-					AddCrossTWS(Debug.Context, TranslatedWorldPosition, 5.0f, float4(1, 1, 0, 1));
+					Print(DebugContext, TEXT("GenerateSamples"), FontTitle);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("ScreenCoord        : "));
+					Print(DebugContext, ScreenCoord.x, FontValue);
+					Print(DebugContext, ScreenCoord.y, FontValue);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("Roughness          : "));
+					Print(DebugContext, Material.Roughness, FontValue);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("TileType           : "));
+					PrintTileTypeString(DebugContext, TILE_TYPE, Select(IsSimpleShadingTileType(TILE_TYPE), FontGreen, FontRed));
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("View.PreExposure   : "));
+					Print(DebugContext, View.PreExposure, FontValue);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("NumLightsInGridCell: "));
+					Print(DebugContext, NumLightsInGridCell, FontValue);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("NumLocalLights     : "));
+					Print(DebugContext, NumLocalLights, Select(NumLocalLights < MAX_LOCAL_LIGHT_INDEX + 1, FontLightGreen, FontRed));
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("ValidGuideHistory  : "));
+					Print(DebugContext, bHasValidHistory, FontValue);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("LightId | LocalLightId | Weight  | LFAtlas   | IESAtlas  | History"), FontSilver);
 				}
-				#endif
 
 				uint VisibleLightHash[VISIBLE_LIGHT_HASH_SIZE];
 				uint VisibleLightMaskHash[VISIBLE_LIGHT_HASH_SIZE];
@@ -430,13 +434,17 @@ void GenerateLightSamplesCS(
 					#endif
 				}
 
+				const float RandomScalar = BlueNoiseScalar(DownsampledScreenCoord, MegaLightsStateFrameIndex);
+				FLightSampler LightSampler = InitLightSampler(RandomScalar);
+				FLightSampler HiddenLightSampler = InitLightSampler(1.0f - RandomScalar);
+
 				const uint ScalarGridIndex = WaveReadLaneFirst(GridIndex);
 				const bool bScalarGridCell = WaveActiveAllTrue(ScalarGridIndex == GridIndex);
 
 				if (bScalarGridCell)
 				{
-					FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(ScalarGridIndex, EyeIndex);
-					uint NumLightsInGridCell = min(CulledLightsGridHeader.NumMegaLights, GetMaxLightsPerCell(EyeIndex));
+					FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(ScalarGridIndex);
+					uint NumLightsInGridCell = min(CulledLightsGridHeader.NumMegaLights, GetMaxLightsPerCell());
 
 					uint GridLightIndex = 0;
 					while(GridLightIndex < NumLightsInGridCell)
@@ -448,7 +456,7 @@ void GenerateLightSamplesCS(
 						}
 						
 						++GridLightIndex;
-						SampleLight(ScreenCoord, TranslatedWorldPosition, Material, LightingChannelMask, VisibleLightHash, bHasValidHistory, LocalLightIndex, LightSampler, Debug);
+						SampleLight(ScreenCoord, TranslatedWorldPosition, Material, LightingChannelMask, VisibleLightHash, bHasValidHistory, LocalLightIndex, LightSampler, HiddenLightSampler, DebugContext);
 					}
 				}
 				else
@@ -466,46 +474,67 @@ void GenerateLightSamplesCS(
 						if (LocalLightIndex == VectorLocalLightIndex)
 						{
 							++GridLightIndex;
-							SampleLight(ScreenCoord, TranslatedWorldPosition, Material, LightingChannelMask, VisibleLightHash, bHasValidHistory, LocalLightIndex, LightSampler, Debug);
+							SampleLight(ScreenCoord, TranslatedWorldPosition, Material, LightingChannelMask, VisibleLightHash, bHasValidHistory, LocalLightIndex, LightSampler, HiddenLightSampler, DebugContext);
 						}
 					}
 				}
 
-				#if DEBUG_MODE
-				if (Debug.bActive)
+				// sample directional lights
+				for (uint Index = ForwardLightStruct.DirectionalMegaLightsSupportedStartIndex; Index < ForwardLightStruct.NumDirectionalLights; ++Index)
 				{
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("Weight sum         : "));
-					Print(Debug.Context, LightSampler.WeightSum, FontValue);
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("Selected           :"));
-					Newline(Debug.Context);
-					Print(Debug.Context, TEXT("LightId | Weight    | History | AsVis | AsPartiallyVis | UV"), FontSilver);
+					SampleDirectionalLight(Index, ScreenCoord, TranslatedWorldPosition, Material, LightingChannelMask, VisibleLightHash, bHasValidHistory, LightSampler, HiddenLightSampler, DebugContext);
 				}
-				#endif
+
+				if (DebugContext.bIsActive)
+				{
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("Visible weight sum : "));
+					Print(DebugContext, LightSampler.WeightSum, FontValue);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("Hidden weight sum  : "));
+					Print(DebugContext, HiddenLightSampler.WeightSum, FontValue);
+				}
+
+				CombineLightSamplers(LightSampler, HiddenLightSampler, bHasValidHistory, GuideByHistoryHiddenRatio, DebugContext);
+
+				if (DebugContext.bIsActive)
+				{
+					Newline(DebugContext);
+					Newline(DebugContext);
+					Print(DebugContext, TEXT("LightId    | Weight    | History   | AsVis     | UV"), FontSilver);
+				}
 
 				// Finalize samples
 				for (uint LightSampleIndex = 0; LightSampleIndex < NUM_SAMPLES_PER_PIXEL_1D; ++LightSampleIndex)
 				{
-					FLightSample LightSample = InitLightSample();
-
 					FCandidateLightSample CandidateLightSample = UnpackCandidateLightSample(LightSampler.PackedSamples[LightSampleIndex]);
+
+					FLightSample LightSample = InitLightSample();
+					FLightSampleRay LightSampleRay = InitLightSampleRay();
+					LightSample.bVisible = true;
+					LightSample.bGuidedAsVisible = true;
 					LightSample.LocalLightIndex = CandidateLightSample.LocalLightIndex;
 					LightSample.Weight = CandidateLightSample.Weight;
 
-					const FLocalLightData LocalLightData = GetLocalLightDataNonStereo(LightSample.LocalLightIndex);
-					FDeferredLightData LightData = ConvertToDeferredLight(LocalLightData);
+					const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
+					FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
 
 					uint2 SampleCoord = GetSampleCoord(DownsampledScreenCoord, LightSampleIndex);
-					float2 LightSampleUV = BlueNoiseVec2(SampleCoord, MegaLightsStateFrameIndex);
+					LightSampleRay.UV = BlueNoiseVec2(SampleCoord, MegaLightsStateFrameIndex);
 
-					// Disble screen tracing on hair material as it is very noisy and can cause light leak when light and view are opposed.
-					LightSample.bSupportScreenTrace = !Material.bIsHair;
+					// Disable screen tracing on hair material as it is very noisy and can cause light leak when light and view are opposed.
+					LightSampleRay.bSupportScreenTrace = !Material.bIsHair;
+
+					// Subsurface and two-sided need special treatment as they need lighting from behind the object too
+					if (Material.bHasBackfaceDiffuse)
+					{
+						LightSampleRay.bBackfaceDiffuse = true;
+					}
 
 					#if GUIDE_BY_HISTORY
-					if (bHasValidHistory && LocalLightData.PrevLocalLightIndex >= 0)
+					if (bHasValidHistory && ForwardLightData.PrevLocalLightIndex >= 0)
 					{
-						uint VisibleInLastFrameMask = GetLightVisibilityMask(VisibleLightMaskHash, LocalLightData.PrevLocalLightIndex);
+						uint VisibleInLastFrameMask = GetLightVisibilityMask(VisibleLightMaskHash, ForwardLightData.PrevLocalLightIndex);
 						LightSample.bGuidedAsVisible = CandidateLightSample.bLightWasVisible;
 
 						if (GuideByHistoryMode == 2)
@@ -515,98 +544,90 @@ void GenerateLightSamplesCS(
 							if (CandidateLightSample.bLightWasVisible && VisibleInLastFrameMask != 0 && VisibleInLastFrameMask != 0xF && bAreaLight)
 							{
 								// Probabilities of hitting of 2x2 light UV regions based on the visibility from the previous frame
-								const float Weight00 = VisibleInLastFrameMask & 0x1 ? 1.0f : LightWasHiddenPDFWeightScale;
-								const float Weight10 = VisibleInLastFrameMask & 0x2 ? 1.0f : LightWasHiddenPDFWeightScale;
-								const float Weight01 = VisibleInLastFrameMask & 0x4 ? 1.0f : LightWasHiddenPDFWeightScale;
-								const float Weight11 = VisibleInLastFrameMask & 0x8 ? 1.0f : LightWasHiddenPDFWeightScale;
-
-								// Warp samples across Y to fit desired distribution
-								float SplitY = (Weight00 + Weight01) / (Weight00 + Weight10 + Weight01 + Weight11);
-
-								if (LightSampleUV.x < SplitY)
-								{
-									LightSampleUV.x = LightSampleUV.x / SplitY;
-									LightSampleUV.x *= 0.5f;
-								}
-								else
-								{
-									LightSampleUV.x = (LightSampleUV.x - SplitY) / (1.0f - SplitY);
-									LightSampleUV.x = LightSampleUV.x * 0.5f + 0.5f;
-								}
+								float Weight00 = VisibleInLastFrameMask & 0x1 ? 1.0f : AreaLightHiddenPDFWeight;
+								float Weight10 = VisibleInLastFrameMask & 0x2 ? 1.0f : AreaLightHiddenPDFWeight;
+								float Weight01 = VisibleInLastFrameMask & 0x4 ? 1.0f : AreaLightHiddenPDFWeight;
+								float Weight11 = VisibleInLastFrameMask & 0x8 ? 1.0f : AreaLightHiddenPDFWeight;
 
 								// Warp samples across X to fit desired distribution
-								float SplitX = LightSampleUV.x < 0.5f ? (Weight00 / (Weight00 + Weight01)) : (Weight10 / (Weight10 + Weight11));
-								if (LightSampleUV.y < SplitX)
+								float SplitX = (Weight00 + Weight01) / (Weight00 + Weight10 + Weight01 + Weight11);
+
+								if (LightSampleRay.UV.x < SplitX)
 								{
-									LightSampleUV.y = LightSampleUV.y / SplitX;
-									LightSampleUV.y *= 0.5f;
+									LightSampleRay.UV.x = LightSampleRay.UV.x / SplitX;
+									LightSampleRay.UV.x *= 0.5f;
 								}
 								else
 								{
-									LightSampleUV.y = (LightSampleUV.y - SplitX) / (1.0f - SplitX);
-									LightSampleUV.y = LightSampleUV.y * 0.5f + 0.5f;
+									LightSampleRay.UV.x = (LightSampleRay.UV.x - SplitX) / (1.0f - SplitX);
+									LightSampleRay.UV.x = LightSampleRay.UV.x * 0.5f + 0.5f;
+								}
+
+								// Warp samples across Y to fit desired distribution
+								float SplitY = LightSampleRay.UV.x < 0.5f ? (Weight00 / (Weight00 + Weight01)) : (Weight10 / (Weight10 + Weight11));
+								if (LightSampleRay.UV.y < SplitY)
+								{
+									LightSampleRay.UV.y = LightSampleRay.UV.y / SplitY;
+									LightSampleRay.UV.y *= 0.5f;
+								}
+								else
+								{
+									LightSampleRay.UV.y = (LightSampleRay.UV.y - SplitY) / (1.0f - SplitY);
+									LightSampleRay.UV.y = LightSampleRay.UV.y * 0.5f + 0.5f;
 								}
 
 								float SelectedWeight;
-								if (LightSampleUV.x < 0.5f)
+								if (LightSampleRay.UV.x < 0.5f)
 								{
-									SelectedWeight = LightSampleUV.y < 0.5f ? Weight00 : Weight01;
+									SelectedWeight = LightSampleRay.UV.y < 0.5f ? Weight00 : Weight01;
 								}
 								else
 								{
-									SelectedWeight = LightSampleUV.y < 0.5f ? Weight10 : Weight11;
+									SelectedWeight = LightSampleRay.UV.y < 0.5f ? Weight10 : Weight11;
 								}
 
 								// Fixup weights to match new sample distribution
 								float PerLightWeightSum = Weight00 + Weight10 + Weight01 + Weight11;
-								float Normalization = LightSample.Weight / PerLightWeightSum;
-								LightSample.Weight = SelectedWeight * Normalization * 4.0f;
 								LightSample.bGuidedAsVisible = SelectedWeight >= PerLightWeightSum / 4.0f;
-								LightSample.bGuidedAsPartiallyVisibleLight = true;
+								LightSample.Weight = LightSample.Weight * SelectedWeight * 4.0f / PerLightWeightSum;
 							}
 						}
 					}
 					#endif
 
-					RWLightSampleUV[SampleCoord] = PackLightSampleUV(LightSampleUV);
-
-					#if DEBUG_MODE
-					if (Debug.bActive)
+					if (DebugContext.bIsActive)
 					{						
-						Newline(Debug.Context);
-						Print(Debug.Context, LocalLightData.LightSceneId, Select(LocalLightData.LightSceneId == DebugLightId, FontSelected, FontValue));
-						Print(Debug.Context, LightSample.Weight, FontValue);
+						Newline(DebugContext);
+						Print(DebugContext, ForwardLightData.LightSceneId, Select(ForwardLightData.LightSceneId == DebugLightId, FontSelected, FontValue));
+						Print(DebugContext, LightSample.Weight, FontValue);
 
-						const uint VisibleInLastFrameMask = GetLightVisibilityMask(VisibleLightMaskHash, LocalLightData.PrevLocalLightIndex);
+						const uint VisibleInLastFrameMask = GetLightVisibilityMask(VisibleLightMaskHash, ForwardLightData.PrevLocalLightIndex);
 						uint VisibleInLastFrameMaskDebug = 0;
-						VisibleInLastFrameMaskDebug += VisibleInLastFrameMask & 0x1 ? 1 : 0;
-						VisibleInLastFrameMaskDebug += VisibleInLastFrameMask & 0x2 ? 10 : 0;
-						VisibleInLastFrameMaskDebug += VisibleInLastFrameMask & 0x4 ? 100 : 0;
-						VisibleInLastFrameMaskDebug += VisibleInLastFrameMask & 0x8 ? 1000 : 0;
-						Print(Debug.Context, VisibleInLastFrameMaskDebug, FontValue);
-
-						Print(Debug.Context, LightSample.bGuidedAsVisible ? 1u : 0u, FontValue);
-						Print(Debug.Context, LightSample.bGuidedAsPartiallyVisibleLight ? 1u : 0u, FontValue);
-						Print(Debug.Context, LightSampleUV, FontValue);
+						VisibleInLastFrameMaskDebug += VisibleInLastFrameMask & 0x1 ? 1000 : 0;
+						VisibleInLastFrameMaskDebug += VisibleInLastFrameMask & 0x2 ? 100 : 0;
+						VisibleInLastFrameMaskDebug += VisibleInLastFrameMask & 0x4 ? 10 : 0;
+						VisibleInLastFrameMaskDebug += VisibleInLastFrameMask & 0x8 ? 1 : 0;
+						Print(DebugContext, VisibleInLastFrameMaskDebug, FontValue);
+						Print(DebugContext, LightSample.bGuidedAsVisible ? 1u : 0u, FontValue);
+						Print(DebugContext, LightSampleRay.UV, FontValue);
 						if (DebugMode == DEBUG_MODE_VISUALIZE_SAMPLING)
 						{
 							const uint2 SampleCoord = GetSampleCoord(DownsampledScreenCoord, LightSampleIndex);
-							const FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, LightSampleUV);
+							const FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, LightSampleRay.UV);
 							float4 RayColor = float4(LightData.Color.xyz / Luminance(LightData.Color.xyz), 1.0f);
-							AddLineTWS(Debug.Context, TranslatedWorldPosition, TranslatedWorldPosition + LightSampleTrace.Direction * LightSampleTrace.Distance, RayColor);
+							AddLineTWS(DebugContext, TranslatedWorldPosition, TranslatedWorldPosition + LightSampleTrace.Direction * LightSampleTrace.Distance, RayColor);
 						}
 					}
-					#endif
 
 					if (LightSample.LocalLightIndex != MAX_LOCAL_LIGHT_INDEX)
 					{
-						const bool bCastShadows = UnpackCastShadow(asuint(LocalLightData.LightDirectionAndShadowMask.w));
-						LightSample.bVisible = true;
-						LightSample.bCompleted = bCastShadows ? false : true;
+						const bool bCastShadows = UnpackCastShadow(ForwardLightData);
+						LightSampleRay.bCompleted = bCastShadows ? false : true;
 						LightSample.Weight = LightSampler.WeightSum / (NUM_SAMPLES_PER_PIXEL_1D * LightSample.Weight);
 					}
 
-					RWLightSamples[GetSampleCoord(DownsampledScreenCoord, LightSampleIndex)] = PackLightSample(LightSample);
+					RWLightSamples[SampleCoord] = PackLightSample(LightSample);
+					RWLightSampleRays[SampleCoord] = PackLightSampleRay(LightSampleRay);
 				}
 			}
 			else
@@ -644,8 +665,9 @@ void ClearLightSamplesCS(
 			{
 				for (uint LightSampleX = 0; LightSampleX < NumSamplesPerPixel.x; ++LightSampleX)
 				{
-					FLightSample LightSample = InitLightSample();
-					RWLightSamples[DownsampledScreenCoord * NumSamplesPerPixel + uint2(LightSampleX, LightSampleY)] = PackLightSample(LightSample);
+					const uint2 SampleCoord = GetSampleCoord(DownsampledScreenCoord, LightSampleX, LightSampleY);
+					RWLightSamples[SampleCoord] = PackLightSample(InitLightSample());
+					RWLightSampleRays[SampleCoord] = PackLightSampleRay(InitLightSampleRay());
 				}
 			}
 		}

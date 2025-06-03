@@ -6,7 +6,7 @@
 #include "PCGCustomVersion.h"
 #include "PCGEdge.h"
 #include "PCGPin.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGProjectionData.h"
 #include "Data/PCGSpatialData.h"
 
@@ -88,7 +88,7 @@ bool FPCGProjectionElement::ExecuteInternal(FPCGContext* Context) const
 
 	const bool bKeepZeroDensityPoints = Settings->bKeepZeroDensityPoints;
 
-	for (FPCGTaggedData& Source : Sources)
+	for (const FPCGTaggedData& Source : Sources)
 	{
 		const UPCGSpatialData* ProjectionSource = Cast<UPCGSpatialData>(Source.Data);
 
@@ -103,15 +103,15 @@ bool FPCGProjectionElement::ExecuteInternal(FPCGContext* Context) const
 
 		const UPCGSpatialData* OutputData = ProjectionData;
 
-		if (Settings->bForceCollapseToPoint || ProjectionSource->IsA<UPCGPointData>())
+		if (Settings->bForceCollapseToPoint || ProjectionSource->IsA<UPCGBasePointData>())
 		{
-			OutputData = OutputData->ToPointData(Context);
+			OutputData = OutputData->ToBasePointData(Context);
 		}
 		else if (OutputData->RequiresCollapseToSample())
 		{
-			// Calling ToPointData will populate the point cache. Doing so here means we can pass in the Context object, which
+			// Calling ToBasePointData will populate the point cache. Doing so here means we can pass in the Context object, which
 			// means the operation will be multi-threaded. This primes the cache in the most efficient way.
-			OutputData->ToPointData(Context);
+			OutputData->ToBasePointData(Context);
 		}
 
 		FPCGTaggedData& ProjectionTaggedData = Outputs.Emplace_GetRef(Source);

@@ -308,8 +308,11 @@ struct FRHIGlobals
 	/** The maximum size allowed for 2D textures in both dimensions. */
 	TRHIGlobal<int32> MaxTextureDimensions = 2048;
 
-	/** The maximum size allowed for 2D textures in both dimensions. */
-	TRHIGlobal<int64> MaxBufferDimensions = (1 << 27);
+	/** The maximum number of elements allowed for Typed Buffers. */
+	TRHIGlobal<uint64> MaxViewDimensionForTypedBuffer = (1ULL << 32);
+
+	/** The maximum size(in Bytes) for non Typed Buffers. */
+	TRHIGlobal<uint64> MaxViewSizeBytesForNonTypedBuffer = (1ULL << 32);
 
 	/** The maximum size allowed for a contant buffer. */
 	TRHIGlobal<int64> MaxConstantBufferByteSize = (1 << 27);
@@ -339,6 +342,12 @@ struct FRHIGlobals
 	int32 MaxTextureArrayLayers = 256;
 
 	int32 MaxTextureSamplers = 16;
+
+	/** The guaranteed minimum number of simultaneously bound UAV's across all stages in a single pipeline */
+	static constexpr int32 MinGuaranteedSimultaneousUAVs = 8;
+
+	/** The maximum number of simultaneously bound UAV's across all stages in a single pipeline */
+	int32 MaxSimultaneousUAVs = MinGuaranteedSimultaneousUAVs;
 
 	/** The maximum work group invocations allowed for compute shader. */
 	TRHIGlobal<int32> MaxWorkGroupInvocations = 1024;
@@ -427,6 +436,9 @@ struct FRHIGlobals
 
 		/** Whether or not the RHI supports async building ray tracing acceleration structures. */
 		bool SupportsAsyncBuildAccelerationStructure = false;
+		
+		/** Whether or not the RHI supports async ray trace dispatch calls. */
+		bool SupportsAsyncRayTraceDispatch = false;
 
 		/** Whether or not the RHI supports the AMD Hit Token extension. */
 		bool SupportsAMDHitToken = false;
@@ -440,8 +452,17 @@ struct FRHIGlobals
 		/** Whether or not the RHI supports inlined callbacks */
 		bool SupportsInlinedCallbacks = false;
 
+		/** Whether or not the RHI supports persistent SBTs */
+		bool SupportsPersistentSBTs = false;
+
 		/** Wether an extra uniform buffer parameter is required when loose parameters are present, or if they are stored directly in the shader record. */
 		bool SupportsLooseParamsInShaderRecord = false;
+
+		/** Whether or not the RHI supports compacting acceleration structures */
+		bool SupportsAccelerationStructureCompaction = false;
+
+		/** Whether or not the RHI supports serializing acceleration structures to a file */
+		bool SupportsSerializeAccelerationStructure = false;
 
 		/** Required alignment for ray tracing acceleration structures. */
 		uint32 AccelerationStructureAlignment = 0;
@@ -493,6 +514,17 @@ struct FRHIGlobals
 	* RHICreateBoundShaderState & RHICreateGraphicsPipelineState is threadsafe and GetCachedBoundShaderState must not be used. GetCachedBoundShaderState_Threadsafe has a slightly different protocol.
 	***/
 	bool SupportsParallelRHIExecute = false;
+	
+	/** Enables support for platforms that use render passes to split command list translation across multiple threads. For platforms that require
+	   dependencies on Parent/Child command lists i.e. requiring translation of children to be complete before finishing translation of the
+	   parent, should use ParallelRHIExecuteChildWait and/or ParallelRHIExecuteParentWait */
+	bool SupportsParallelRenderPasses = false;
+	
+	/** Used for parallel render pass support. When true, indicates that the platform RHI requires that the child command list translations in a parallel render pass are completed before the remainder of the parent command list can be translated. */
+	bool ParallelRHIExecuteChildWait = false;
+	
+	/** Used for parallel render pass support. When true, indicates that the platform RHI requires that child command list translations in a parallel render pass do not start until the parent command list translation has reached the BeginParallelRenderPass command. */
+	bool ParallelRHIExecuteParentWait = false;
 
 	/** Whether or not the RHI can perform MSAA sample load. */
 	bool SupportsMSAADepthSampleAccess = false;
@@ -592,6 +624,9 @@ struct FRHIGlobals
 		/** Whether current RHI supports shader bundle dispatch using work graphs. */
 		bool SupportsWorkGraphDispatch = false;
 
+		/** Whether current RHI supports shader bundle graphics dispatch using work graphs. */
+		bool SupportsWorkGraphGraphicsDispatch = false;
+
 		/** Whether current RHI supports shader bundle dispatch and RHI parallel translate. */
 		bool SupportsParallel = false;
 
@@ -606,8 +641,11 @@ struct FRHIGlobals
 	/** true if the RHI supports Mesh and Amplification shaders with tier1 capability */
 	bool SupportsMeshShadersTier1 = false;
 
-	/** Whether current RHI supports work graphs with tier1 capability. */
+	/** Whether current RHI supports work graphs with tier1_0 capability. */
 	bool SupportsShaderWorkGraphsTier1 = false;
+
+	/** Whether current RHI supports work graphs with tier1_1 capability. */
+	bool SupportsShaderWorkGraphsTier1_1 = false;
 
 	/**
 	* True if the RHI supports reading system timer in shaders via GetShaderTimestamp().
@@ -683,11 +721,30 @@ struct FRHIGlobals
 
 	/** True if RHI supports Linear texture format in 3D/Cube/Array texture */
 	bool SupportLinearTextureVolumeFormat = true;
+
+	/** true if the RHI supports shader execution reordering. */
+	bool SupportsShaderExecutionReordering = false;
+
+	/** True if RHI needs the transitions from the high level for COPYSRC/COPYDEST*/
+	bool NeedsExtraTransitions = false;
+	
+	/** True if RHI needs to track states when transitioning between Discard. */
+	bool NeedsTransientDiscardStateTracking = false;
+
+	/** True if RHI is unable to service transitioning to ERHIAccess::Discard from all pipes to async compute. */
+	bool NeedsTransientDiscardOnGraphicsWorkaround = false;
+
+	/** True if lossy/fixed-rate compression of render targets is supporterd. */
+	bool SupportsLossyFramebufferCompression = false;
+
+	/** True if RHI supports supports using any slice or all slices of a texture array as render targets without creating the texture with the TargetArraySlicesIndependently flag. */
+	bool SupportsBindingTexArrayPerSlice = false;
 };
 
 extern RHI_API FRHIGlobals GRHIGlobals;
 
 /** The GPU time taken to render the last frame. Same metric as FPlatformTime::Cycles(). */
+UE_DEPRECATED(5.6, "Direct use of GGPUFrameTime is deprecated. Call the global scope RHIGetGPUFrameCycles() function instead.")
 extern RHI_API uint32 GGPUFrameTime;
 
 //
@@ -766,7 +823,6 @@ extern RHI_API uint32 GGPUFrameTime;
 #define GMaxShadowDepthBufferSizeX                             GRHIGlobals.MaxShadowDepthBufferSizeX
 #define GMaxShadowDepthBufferSizeY                             GRHIGlobals.MaxShadowDepthBufferSizeY
 #define GMaxTextureDimensions                                  GRHIGlobals.MaxTextureDimensions
-#define GMaxBufferDimensions                                   GRHIGlobals.MaxBufferDimensions
 #define GRHIMaxConstantBufferByteSize                          GRHIGlobals.MaxConstantBufferByteSize
 #define GMaxComputeSharedMemory                                GRHIGlobals.MaxComputeSharedMemory
 #define GMaxVolumeTextureDimensions                            GRHIGlobals.MaxVolumeTextureDimensions
@@ -810,6 +866,10 @@ extern RHI_API uint32 GGPUFrameTime;
 #define GRHIMaximumWaveSize                                    GRHIGlobals.MaximumWaveSize
 #define GRHISupportsRHIThread                                  GRHIGlobals.SupportsRHIThread
 #define GRHISupportsRHIOnTaskThread                            GRHIGlobals.SupportsRHIOnTaskThread
+#define GRHISupportsParallelRHIExecute                         GRHIGlobals.SupportsParallelRHIExecute
+#define GRHISupportsParallelRenderPasses                       GRHIGlobals.SupportsParallelRenderPasses
+#define GRHIParallelRHIExecuteChildWait                        GRHIGlobals.ParallelRHIExecuteChildWait
+#define GRHIParallelRHIExecuteParentWait                       GRHIGlobals.ParallelRHIExecuteParentWait
 #define GRHISupportsParallelRHIExecute                         GRHIGlobals.SupportsParallelRHIExecute
 #define GRHISupportsMSAADepthSampleAccess                      GRHIGlobals.SupportsMSAADepthSampleAccess
 #define GRHISupportsBackBufferWithCustomDepthStencil           GRHIGlobals.SupportsBackBufferWithCustomDepthStencil
@@ -857,13 +917,10 @@ extern RHI_API uint32 GGPUFrameTime;
 #define GRHIHDRNeedsVendorExtensions						   GRHIGlobals.HDRNeedsVendorExtensions
 #define GRHISupportsMSAAShaderResolve						   GRHIGlobals.SupportsMSAAShaderResolve
 #define GRHISupportsDepthStencilResolve                        GRHIGlobals.SupportsDepthStencilResolve
+#define GRHISupportsLossyFramebufferCompression                GRHIGlobals.SupportsLossyFramebufferCompression
+#define GRHISupportsBindingTexArrayPerSlice					   GRHIGlobals.SupportsBindingTexArrayPerSlice
 
 // Utility Getters
-
-inline uint64 GetMaxBufferDimension()
-{
-	return GRHIGlobals.MaxBufferDimensions;
-}
 
 inline uint64 GetMaxConstantBufferByteSize()
 {

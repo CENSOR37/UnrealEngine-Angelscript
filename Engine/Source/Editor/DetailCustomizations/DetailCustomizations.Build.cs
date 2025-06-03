@@ -6,6 +6,9 @@ public class DetailCustomizations : ModuleRules
 {
 	public DetailCustomizations(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Enable truncation warnings in this module
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+
 		PrivateDependencyModuleNames.AddRange(
 			new string[] {
 				"AdvancedWidgets",
@@ -28,9 +31,9 @@ public class DetailCustomizations : ModuleRules
 				"MovieSceneCapture",
 				"MovieSceneTools",
 				"MovieSceneTracks",
-                "Sequencer",
-                "MovieScene",
-                "TimeManagement",
+				"Sequencer",
+				"MovieScene",
+				"TimeManagement",
 				"SharedSettingsWidgets",
 				"ContentBrowser",
 				"BlueprintGraph",
@@ -58,7 +61,7 @@ public class DetailCustomizations : ModuleRules
 				"AdvancedPreviewScene",
 				"AudioSettingsEditor",
 				"HeadMountedDisplay",
-                "DataTableEditor",
+				"DataTableEditor",
 				"ToolMenus",
 				"PhysicsCore",
 				"RenderCore",
@@ -67,10 +70,11 @@ public class DetailCustomizations : ModuleRules
 				"VirtualTexturingEditor",
 				"Json",
 				"JsonUtilities",
+				"SettingsEditor",
 			}
 		);
 
-        PrivateIncludePathModuleNames.AddRange(
+		PrivateIncludePathModuleNames.AddRange(
 			new string[] {
 				"Media",
 				"LandscapeEditor",

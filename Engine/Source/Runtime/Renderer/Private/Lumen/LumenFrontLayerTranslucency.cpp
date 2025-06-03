@@ -12,6 +12,7 @@
 #include "PixelShaderUtils.h"
 #include "Lumen/LumenSceneData.h"
 #include "Lumen/LumenTracingUtils.h"
+#include "Lumen/RayTracedTranslucency.h"
 
 // Whether to enable Front Layer Translucency reflections from scalability
 int32 GLumenFrontLayerTranslucencyReflectionsEnabled = 0;
@@ -175,19 +176,22 @@ bool CanMaterialRenderInLumenFrontLayerTranslucencyGBufferPass(
 {
 	const FSceneView* View = ViewFamily.Views[0];
 	check(View);
+	checkSlow(View->bIsViewInfo);
 
-	return ShouldRenderLumenReflections(*View) && Lumen::ShouldRenderInFrontLayerTranslucencyGBufferPass(PrimitiveSceneProxy.ShouldRenderInMainPass(), Material);
+	return (ShouldRenderLumenReflections(*View) || RayTracedTranslucency::IsEnabled(*(const FViewInfo*)View))
+		&& Lumen::ShouldRenderInFrontLayerTranslucencyGBufferPass(PrimitiveSceneProxy.ShouldRenderInMainPass(), Material);
 }
 
 void FLumenFrontLayerTranslucencyGBufferMeshProcessor::AddMeshBatch(const FMeshBatch& RESTRICT MeshBatch, uint64 BatchElementMask, const FPrimitiveSceneProxy* RESTRICT PrimitiveSceneProxy, int32 StaticMeshId)
 {
 	LLM_SCOPE_BYTAG(Lumen);
+	checkSlow(!ViewIfDynamicMeshCommand || ViewIfDynamicMeshCommand->bIsViewInfo);
 
 	if (MeshBatch.bUseForMaterial 
 		&& PrimitiveSceneProxy
 		&& ViewIfDynamicMeshCommand
 		//@todo - this filter should be done at a higher level
-		&& ShouldRenderLumenReflections(*ViewIfDynamicMeshCommand))
+		&& (ShouldRenderLumenReflections(*ViewIfDynamicMeshCommand) || RayTracedTranslucency::IsEnabled(*(const FViewInfo*)ViewIfDynamicMeshCommand)))
 	{
 		const FMaterialRenderProxy* MaterialRenderProxy = MeshBatch.MaterialRenderProxy;
 		while (MaterialRenderProxy)
@@ -336,6 +340,12 @@ void RenderFrontLayerTranslucencyGBuffer(
 	const EMeshPass::Type MeshPass = EMeshPass::LumenFrontLayerTranslucencyGBuffer;
 	const float ViewportScale = 1.0f;
 	FIntRect GBufferViewRect = GetScaledRect(View.ViewRect, ViewportScale);
+	auto* Pass = View.ParallelMeshDrawCommandPasses[MeshPass];
+
+	if (!Pass)
+	{
+		return;
+	}
 
 	View.BeginRenderView();
 
@@ -390,16 +400,16 @@ void RenderFrontLayerTranslucencyGBuffer(
 		PassParameters->GBufferPass = GraphBuilder.CreateUniformBuffer(&GBufferPassParameters);
 	}
 
-	View.ParallelMeshDrawCommandPasses[MeshPass].BuildRenderingCommands(GraphBuilder, SceneRenderer.Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
+	Pass->BuildRenderingCommands(GraphBuilder, SceneRenderer.Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
 	GraphBuilder.AddPass(
 		RDG_EVENT_NAME("TranslucencyGBuffer"),
 		PassParameters,
 		ERDGPassFlags::Raster,
-		[&View, &SceneRenderer, MeshPass, PassParameters, ViewportScale, GBufferViewRect](FRDGAsyncTask, FRHICommandList& RHICmdList)
+		[&View, Pass, &SceneRenderer, MeshPass, PassParameters, ViewportScale, GBufferViewRect](FRDGAsyncTask, FRHICommandList& RHICmdList)
 	{
 		FSceneRenderer::SetStereoViewport(RHICmdList, View, ViewportScale);
-		View.ParallelMeshDrawCommandPasses[MeshPass].Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+		Pass->Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
 	});
 
 	// Extract front layer depth depth (only needed when VSM high quality shadow on translucency is enabled)
@@ -413,7 +423,10 @@ void RenderFrontLayerTranslucencyGBuffer(
 
 bool FDeferredShadingSceneRenderer::IsLumenFrontLayerTranslucencyEnabled(const FViewInfo& View) const
 { 
-	return View.bTranslucentSurfaceLighting && GetViewPipelineState(View).ReflectionsMethod == EReflectionsMethod::Lumen && Lumen::UseLumenFrontLayerTranslucencyReflections(View);
+	return View.bTranslucentSurfaceLighting
+		&& ((GetViewPipelineState(View).ReflectionsMethod == EReflectionsMethod::Lumen
+		&& Lumen::UseLumenFrontLayerTranslucencyReflections(View))
+		|| RayTracedTranslucency::IsEnabled(View));
 }
 
 bool IsLumenFrontLayerHistoryValid(const FViewInfo& View)
@@ -477,7 +490,7 @@ FFrontLayerTranslucencyData FDeferredShadingSceneRenderer::RenderFrontLayerTrans
 
 		// Allocate resources for all views
 		{
-			EPixelFormat NormalFormat = PF_FloatRGBA; // Need more precision than PF_A2B10G10R10 for mirror reflections
+			EPixelFormat NormalFormat = PF_A16B16G16R16; // Need more precision than PF_A2B10G10R10 for mirror reflections
 			FRDGTextureDesc NormalDesc(FRDGTextureDesc::Create2D(SceneTextures.Config.Extent, NormalFormat, FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_RenderTargetable));
 			Out.Normal = GraphBuilder.CreateTexture(NormalDesc, TEXT("Lumen.TranslucencyReflections.Normal"));
 			Out.SceneDepth = GraphBuilder.CreateTexture(SceneTextures.Depth.Target->Desc, TEXT("Lumen.TranslucencyReflections.SceneDepth"));
@@ -525,7 +538,9 @@ void FDeferredShadingSceneRenderer::RenderLumenFrontLayerTranslucencyReflections
 	FLumenSceneFrameTemporaries& LumenFrameTemporaries, 
 	const FFrontLayerTranslucencyData& FrontLayerTranslucencyData)
 {
-	if (Lumen::UseLumenFrontLayerTranslucencyReflections(View) && View.bTranslucentSurfaceLighting)
+	if (View.bTranslucentSurfaceLighting
+		&& Lumen::UseLumenFrontLayerTranslucencyReflections(View)
+		&& !RayTracedTranslucency::IsEnabled(View))
 	{
 		check(FrontLayerTranslucencyData.IsValid());
 
@@ -534,9 +549,9 @@ void FDeferredShadingSceneRenderer::RenderLumenFrontLayerTranslucencyReflections
 		FLumenMeshSDFGridParameters MeshSDFGridParameters;
 		LumenRadianceCache::FRadianceCacheInterpolationParameters RadianceCacheParameters;
 
-		FLumenFrontLayerTranslucencyGBufferParameters ReflectionGBuffer;
-		ReflectionGBuffer.FrontLayerTranslucencyNormal = FrontLayerTranslucencyData.Normal;
-		ReflectionGBuffer.FrontLayerTranslucencySceneDepth = FrontLayerTranslucencyData.SceneDepth;
+		FLumenReflectionsConfig LumenReflectionsConfig;
+		LumenReflectionsConfig.FrontLayerReflectionGBuffer.FrontLayerTranslucencyNormal = FrontLayerTranslucencyData.Normal;
+		LumenReflectionsConfig.FrontLayerReflectionGBuffer.FrontLayerTranslucencySceneDepth = FrontLayerTranslucencyData.SceneDepth;
 
 		FRDGTextureRef ReflectionTexture = RenderLumenReflections(
 			GraphBuilder,
@@ -546,14 +561,13 @@ void FDeferredShadingSceneRenderer::RenderLumenFrontLayerTranslucencyReflections
 			MeshSDFGridParameters,
 			RadianceCacheParameters,
 			ELumenReflectionPass::FrontLayerTranslucency,
-			nullptr,
-			&ReflectionGBuffer,
+			LumenReflectionsConfig,
 			ERDGPassFlags::Compute);
 
 		View.LumenFrontLayerTranslucency.bEnabled = true;
 		View.LumenFrontLayerTranslucency.RelativeDepthThreshold = CVarLumenFrontLayerDepthThreshold.GetValueOnRenderThread();
 		View.LumenFrontLayerTranslucency.Radiance = ReflectionTexture;
-		View.LumenFrontLayerTranslucency.Normal = ReflectionGBuffer.FrontLayerTranslucencyNormal;
-		View.LumenFrontLayerTranslucency.SceneDepth = ReflectionGBuffer.FrontLayerTranslucencySceneDepth;
+		View.LumenFrontLayerTranslucency.Normal = FrontLayerTranslucencyData.Normal;
+		View.LumenFrontLayerTranslucency.SceneDepth = FrontLayerTranslucencyData.SceneDepth;
 	}
 }

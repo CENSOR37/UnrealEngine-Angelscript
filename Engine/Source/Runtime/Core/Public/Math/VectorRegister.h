@@ -9,19 +9,13 @@
 #define SUPPORT_DOUBLE_TO_FLOAT_VECTOR_CONVERSION 1
 
 // Platform specific vector intrinsics include.
-#if WITH_DIRECTXMATH
-struct VectorRegisterConstInit {};
-#include "Math/UnrealMathDirectX.h"
-#elif PLATFORM_ENABLE_VECTORINTRINSICS_NEON
-struct VectorRegisterConstInit {};
+#if PLATFORM_ENABLE_VECTORINTRINSICS_NEON
 #include "Math/UnrealMathNeon.h"
-#elif defined(__cplusplus_cli) && !PLATFORM_HOLOLENS
-struct VectorRegisterConstInit {};
+#elif defined(__cplusplus_cli)
 #include "Math/UnrealMathFPU.h" // there are compile issues with UnrealMathSSE in managed mode, so use the FPU version
 #elif PLATFORM_ENABLE_VECTORINTRINSICS
 #include "Math/UnrealMathSSE.h"
 #else
-struct VectorRegisterConstInit {};
 #include "Math/UnrealMathFPU.h"
 #endif
 
@@ -33,7 +27,7 @@ template<typename T>
 using TVectorRegisterType = std::conditional_t<std::is_same_v<T, float>, VectorRegister4Float, std::conditional_t<std::is_same_v<T, double>, VectorRegister4Double, void> >;
 
 // 'Cross-platform' vector intrinsics (built on the platform-specific ones defined above)
-#include "Math/UnrealMathVectorCommon.h"
+#include "Math/UnrealMathVectorCommon.h.inl"
 
 
 #if !defined(UE_SSE_DOUBLE_ALIGNMENT) || (UE_SSE_DOUBLE_ALIGNMENT <= 16)

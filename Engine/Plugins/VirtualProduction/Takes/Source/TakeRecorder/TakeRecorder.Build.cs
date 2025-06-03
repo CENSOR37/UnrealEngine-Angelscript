@@ -11,6 +11,7 @@ public class TakeRecorder : ModuleRules
 				"AppFramework",
 				"AssetDefinition",
 				"AssetRegistry",
+				"ClassViewer",
 				"ContentBrowser",
 				"Core",
 				"CoreUObject",
@@ -35,7 +36,8 @@ public class TakeRecorder : ModuleRules
 				"WorkspaceMenuStructure",
 				"Analytics",
 				"ToolMenus",
-				"ToolWidgets"
+				"ToolWidgets",
+				"NamingTokens"
 			}
 		);
 
@@ -46,7 +48,15 @@ public class TakeRecorder : ModuleRules
                 "TakeTrackRecorders",
                 "SerializedRecorderInterface",
                 "Sequencer",
+				"TraceLog"
             }
         );
-    }
+
+		PublicIncludePathModuleNames.AddRange(
+			new string[]
+			{
+				"TakeRecorderNamingTokens"
+			}
+		);
+	}
 }

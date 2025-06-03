@@ -18,21 +18,28 @@ class FMetalShaderLibrary final : public FRHIShaderLibrary
 {
 public:
 
+	struct FShaderLibDataOwner
+	{
+		TArray<uint8> Mem;
+		TUniquePtr<IMappedFileHandle> MappedCacheFile;
+		TUniquePtr<IMappedFileRegion> MappedRegion;
+	};
+	
+	struct FLazyMetalLib
+	{
+		MTLLibraryPtr Library;
+		FString MetalLibraryFilePath;
+		TUniquePtr<FShaderLibDataOwner> Data;
+		UE::FMutex LibraryLock;
+	};
+	
 #if !USE_MMAPPED_SHADERARCHIVE
     using FShaderCodeArrayType = TArray<uint8>;
-#else
-    struct FShaderLibDataOwner
-    {
-        TArray<uint8> Mem;
-        TUniquePtr<IMappedFileHandle> MappedCacheFile;
-        TUniquePtr<IMappedFileRegion> MappedRegion;
-    };
-    
+#else 
 	using FShaderCodeArrayType = TArrayView<const uint8>;
 private:
-    TUniquePtr<FShaderLibDataOwner> MemOwner;
+	TUniquePtr<FShaderLibDataOwner> MemOwner;
 public:
-    
     FMetalShaderLibrary(FMetalDevice& Device,
 		EShaderPlatform Platform,
         FString const& Name,
@@ -40,12 +47,12 @@ public:
         const FMetalShaderLibraryHeader& InHeader,
         FSerializedShaderArchive&& InSerializedShaders,
         FShaderCodeArrayType&& InShaderCode,
-        const TArray<MTLLibraryPtr>& InLibrary,
+		TArray<TUniquePtr<FLazyMetalLib>>&& InLazyLibraries,
         TUniquePtr<FShaderLibDataOwner>&& InMemOwner)
         :
-        FMetalShaderLibrary(Device, Platform, Name, InShaderLibraryFilename, InHeader, MoveTemp(InSerializedShaders), MoveTemp(InShaderCode), InLibrary)
+        FMetalShaderLibrary(Device, Platform, Name, InShaderLibraryFilename, InHeader, MoveTemp(InSerializedShaders), MoveTemp(InShaderCode), MoveTemp(InLazyLibraries))
         {
-            MemOwner = MoveTemp(InMemOwner);
+			MemOwner = MoveTemp(InMemOwner);
         }
 #endif
   
@@ -59,7 +66,7 @@ public:
 						const FMetalShaderLibraryHeader& InHeader,
 						FSerializedShaderArchive&& InSerializedShaders,
 						FShaderCodeArrayType&& InShaderCode,
-						const TArray<MTLLibraryPtr>& InLibrary);
+						TArray<TUniquePtr<FLazyMetalLib>>&& InLazyLibraries);
 
 	virtual ~FMetalShaderLibrary();
 
@@ -86,10 +93,10 @@ public:
 private:
 	FMetalDevice& Device;
 	FString ShaderLibraryFilename;
-	TArray<MTLLibraryPtr> Library;
 	FMetalShaderLibraryHeader Header;
 	FSerializedShaderArchive SerializedShaders;
 	FShaderCodeArrayType ShaderCode;
+	TArray<TUniquePtr<FLazyMetalLib>> LazyLibraries;
 #if !UE_BUILD_SHIPPING
 	class FMetalShaderDebugZipFile* DebugFile;
 #endif

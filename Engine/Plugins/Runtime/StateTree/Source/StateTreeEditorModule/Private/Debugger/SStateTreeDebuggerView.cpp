@@ -20,6 +20,7 @@
 #include "StateTreeDebuggerTrack.h"
 #include "StateTreeDelegates.h"
 #include "StateTreeEditorData.h"
+#include "StateTreeEditorModule.h"
 #include "StateTreeEditorSettings.h"
 #include "StateTreeEditorStyle.h"
 #include "StateTreeModule.h"
@@ -213,6 +214,8 @@ SStateTreeDebuggerView::~SStateTreeDebuggerView()
 	Debugger->OnNewInstance.Unbind();
 	Debugger->OnSelectedInstanceCleared.Unbind();
 
+	Debugger->ClearSelection();
+
 	FEditorDelegates::BeginPIE.RemoveAll(this);
 	FEditorDelegates::EndPIE.RemoveAll(this);
 	FEditorDelegates::PausePIE.RemoveAll(this);
@@ -351,6 +354,16 @@ void SStateTreeDebuggerView::Construct(const FArguments& InArgs, const UStateTre
 	UE::StateTree::Delegates::OnTracingStateChanged.AddSPLambda(this, [&bRecording=bRecording](const EStateTreeTraceStatus TraceStatus)
 		{
 			bRecording = TraceStatus == EStateTreeTraceStatus::TracesStarted;
+		});
+
+	// Registers a delegate to be notified when the associated StateTree asset get successfully recompiled
+	// to clear any previous recorded data that could mismatch new compiled tree data version.
+	UE::StateTree::Delegates::OnPostCompile.AddSPLambda(this, [this](const UStateTree& RecompiledStateTree)
+		{
+			if (StateTree == &RecompiledStateTree)
+			{
+				ResetTracks();
+			}
 		});
 
 	// Bind callbacks to the debugger delegates
@@ -885,6 +898,13 @@ void SStateTreeDebuggerView::OnDebuggerScrubStateChanged(const UE::StateTreeDebu
 	TArray<TSharedPtr<FStateTreeDebuggerEventTreeElement>, TInlineAllocator<8>> ScopeStack;
 
 	const int32 SpanIdx = ScrubState.GetFrameSpanIndex();
+
+	if (!Spans.IsValidIndex(SpanIdx))
+	{
+		UE_LOG(LogStateTreeEditor, Error, TEXT("Invalid index in span: Idx: %i, Num Spans: %i"), SpanIdx, Spans.Num());
+		return;
+	}
+
 	const int32 FirstEventIdx = Spans[SpanIdx].EventIdx;
 	const TraceServices::FFrame Frame = Spans[SpanIdx].Frame;
 	const int32 MaxEventIdx = Spans.IsValidIndex(SpanIdx+1) ? Spans[SpanIdx+1].EventIdx : Events.Num();
@@ -902,12 +922,14 @@ void SStateTreeDebuggerView::OnDebuggerScrubStateChanged(const UE::StateTreeDebu
 		if (const FStateTreeTraceStateEvent* StateEvent = Event.TryGet<FStateTreeTraceStateEvent>())
 		{
 			if (StateEvent->EventType == EStateTreeTraceEventType::OnEntering
-			 	|| StateEvent->EventType == EStateTreeTraceEventType::OnExiting)
+			 	|| StateEvent->EventType == EStateTreeTraceEventType::OnExiting
+				|| StateEvent->EventType == EStateTreeTraceEventType::Push)
 			{
 				bShouldAddToScopeStack = true;
 			}
 			else if (StateEvent->EventType == EStateTreeTraceEventType::OnEntered
-				|| StateEvent->EventType == EStateTreeTraceEventType::OnExited)
+				|| StateEvent->EventType == EStateTreeTraceEventType::OnExited
+				|| StateEvent->EventType == EStateTreeTraceEventType::Pop)
 			{
 				bShouldPopScopeStack = true;
 			}
@@ -967,33 +989,39 @@ void SStateTreeDebuggerView::GenerateElementsForProperties(const FStateTreeTrace
 {
 	FString TypePath;
 	FString InstanceDataAsString;
+	FString DebugText;
 
-	Visit([&TypePath, &InstanceDataAsString](auto& TypedEvent)
+	Visit([&TypePath, &InstanceDataAsString, &DebugText](auto& TypedEvent)
 		{
 			TypePath = TypedEvent.GetDataTypePath();
 			InstanceDataAsString = TypedEvent.GetDataAsText();
+			DebugText = TypedEvent.GetDebugText();
 		}, Event);
+
+	auto CreateTreeElement = [ParentElement]<typename EventType>(const FString& Line)
+		{
+			// Create new event
+			EventType Event(/*RecordingWorldTime*/0, ELogVerbosity::Verbose, *Line);
+
+			// Create Tree element to hold the event
+			const TSharedPtr<FStateTreeDebuggerEventTreeElement> NewChildElement = MakeShareable(new FStateTreeDebuggerEventTreeElement(
+				ParentElement->Frame,
+				FStateTreeTraceEventVariantType(TInPlaceType<EventType>(), Event),
+				ParentElement->WeakStateTree.Get()));
+
+			ParentElement->Children.Add(NewChildElement);
+		};
 
 	if (!InstanceDataAsString.IsEmpty())
 	{
-		auto CreatePropertyElement = [ParentElement](const FStringView Line, const int32 NestedCount = 0)
+		auto CreatePropertyElement = [ParentElement, &CreateTreeElement](const FStringView Line, const int32 NestedCount = 0)
 			{
 				constexpr int32 Indent = 4;
-				FString ConvertedString = FString::Printf(TEXT("%*s"), NestedCount*Indent, TEXT(""));
+				FString ConvertedString = FString::Printf(TEXT("%*s"), NestedCount * Indent, TEXT(""));
 				ConvertedString.Append(Line);
 				ConvertedString.ReplaceInline(TEXT("="), TEXT(" = "));
 				ConvertedString.ReplaceInline(TEXT("\""), TEXT(""));
-
-				// Create new property event
-				FStateTreeTracePropertyEvent PropertyEvent(/*RecordingWorldTime*/0, *ConvertedString);
-
-				// Create Tree element to hold the event
-				const TSharedPtr<FStateTreeDebuggerEventTreeElement> NewChildElement = MakeShareable(new FStateTreeDebuggerEventTreeElement(
-					ParentElement->Frame,
-					FStateTreeTraceEventVariantType(TInPlaceType<FStateTreeTracePropertyEvent>(), PropertyEvent),
-					ParentElement->WeakStateTree.Get()));
-
-				ParentElement->Children.Add(NewChildElement);
+				CreateTreeElement.template operator()<FStateTreeTracePropertyEvent>(ConvertedString);
 			};
 
 		// Try to parse Struct for which properties are exported between '(' and ')' 
@@ -1050,6 +1078,11 @@ void SStateTreeDebuggerView::GenerateElementsForProperties(const FStateTreeTrace
 			}
 		}
 	}
+
+	if (!DebugText.IsEmpty())
+	{
+		CreateTreeElement.template operator()<FStateTreeTraceLogEvent>(DebugText);
+	}
 }
 
 void SStateTreeDebuggerView::ExpandAll(const TArray<TSharedPtr<FStateTreeDebuggerEventTreeElement>>& Items)
@@ -1059,11 +1092,18 @@ void SStateTreeDebuggerView::ExpandAll(const TArray<TSharedPtr<FStateTreeDebugge
 		bool bExpand = true;
 		if (Item->Children.Num() > 0)
 		{
-			const FStateTreeDebuggerEventTreeElement* FirstChild = Item->Children[0].Get();
-			if (FirstChild && FirstChild->Event.IsType<FStateTreeTracePropertyEvent>())
+			if (const FStateTreeDebuggerEventTreeElement* FirstChild = Item->Children[0].Get())
 			{
-				bExpand = false;
-			}	
+				if (const FStateTreeTraceLogEvent* LogEvent = FirstChild->Event.TryGet<FStateTreeTraceLogEvent>())
+				{
+					// Do not auto expand verbose logs
+					bExpand = (LogEvent->Verbosity < ELogVerbosity::Verbose);
+				}
+				else if (FirstChild->Event.IsType<FStateTreeTracePropertyEvent>())
+				{
+					bExpand = false;
+				}
+			}
 		}
 
 		if (bExpand)

@@ -44,10 +44,20 @@ bool UFusionPatchAssetFactory::FactoryCanImport(const FString& Filename)
 
 bool UFusionPatchAssetFactory::CanReimport(UObject* Obj, TArray<FString>& OutFilenames)
 {
-	UFusionPatch* FusionPatch = Cast<UFusionPatch>(Obj);
-	if (FusionPatch && FusionPatch->AssetImportData)
+	if (UFusionPatch* FusionPatch = Cast<UFusionPatch>(Obj))
 	{
-		FusionPatch->AssetImportData->ExtractFilenames(OutFilenames);
+		// the PreferredReimportPath is the path of the new file, which can differ from the original SrcFilePath
+		// if the file has the same name but a different extension, don't import it!
+		if (!PreferredReimportPath.IsEmpty() && !IsSupportedFileExtension(PreferredReimportPath))
+		{
+			UE_LOG(LogFusionPatchAssetFactory, Warning, TEXT("%s: Failed to reimport with new file. Invalid extension: %s"), *FusionPatch->GetPathName(), *FPaths::GetExtension(PreferredReimportPath));
+			return false;
+		}
+
+		if (FusionPatch->AssetImportData)
+		{
+			FusionPatch->AssetImportData->ExtractFilenames(OutFilenames);
+		}
 		return true;
 	}
 	return false;
@@ -242,8 +252,18 @@ UObject* UFusionPatchAssetFactory::FactoryCreateText(UClass* InClass, UObject* I
 	const FString SourceFile = GetCurrentFilename();
 	FString JsonString;
 	const FString DtaString = FString::ConstructFromPtrSize(Buffer, BufferEnd - Buffer);
-
-	FDtaParser::DtaStringToJsonString(DtaString, JsonString);
+	FString DtaErrorMessage;
+	if (!FDtaParser::DtaStringToJsonString(DtaString, JsonString, DtaErrorMessage))
+	{
+		const FText ImportErrorMessage = FText::Format(
+			LOCTEXT("ImportFailed_DtaToJson", "Failed to import asset:\n'{0}'.\nFailed to read .fusion file - data malformed: {1}\n"),
+			FText::FromString(SourceFile), FText::FromString(DtaErrorMessage)
+		);
+		FMessageDialog::Open(EAppMsgType::Ok, ImportErrorMessage);
+		UE_LOG(LogFusionPatchAssetFactory, Error, TEXT("Failed to import .fusion asset: %s - %s"), *SourceFile, *DtaErrorMessage);
+		return nullptr;
+	}
+	
 	FString ErrorMessage;
 	TSharedPtr<FJsonObject> JsonObj = FJsonImporter::ParseJsonString(JsonString, ErrorMessage);
 	bool bImportSuccessful = false;

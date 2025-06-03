@@ -220,9 +220,9 @@ class UWidget : public UVisual, public INotifyFieldValueChanged
 
 public:
 	UE_FIELD_NOTIFICATION_DECLARE_CLASS_DESCRIPTOR_BASE_BEGIN(UMG_API)
-		UE_FIELD_NOTIFICATION_DECLARE_FIELD(ToolTipText)
-		UE_FIELD_NOTIFICATION_DECLARE_FIELD(Visibility)
-		UE_FIELD_NOTIFICATION_DECLARE_FIELD(bIsEnabled)
+		UE_FIELD_NOTIFICATION_DECLARE_FIELD(ToolTipText, UMG_API)
+		UE_FIELD_NOTIFICATION_DECLARE_FIELD(Visibility, UMG_API)
+		UE_FIELD_NOTIFICATION_DECLARE_FIELD(bIsEnabled, UMG_API)
 		UE_FIELD_NOTIFICATION_DECLARE_ENUM_FIELD_BEGIN(ToolTipText)
 		UE_FIELD_NOTIFICATION_DECLARE_ENUM_FIELD(Visibility)
 		UE_FIELD_NOTIFICATION_DECLARE_ENUM_FIELD(bIsEnabled)
@@ -442,7 +442,7 @@ protected:
 
 	UE_DEPRECATED(5.1, "Direct access to RenderOpacity is deprecated. Please use the getter or setter.")
 	/** The opacity of the widget */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter, Setter, BlueprintGetter="GetRenderOpacity", BlueprintSetter="SetRenderOpacity", Category="Rendering")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter, Setter, BlueprintGetter="GetRenderOpacity", BlueprintSetter="SetRenderOpacity", Category="Rendering", meta = (UIMin = "0", UIMax = "1"))
 	float RenderOpacity;
 
 private:
@@ -777,8 +777,8 @@ public:
 public:
 	UMG_API virtual FDelegateHandle AddFieldValueChangedDelegate(UE::FieldNotification::FFieldId InFieldId, FFieldValueChangedDelegate InNewDelegate) override final;
 	UMG_API virtual bool RemoveFieldValueChangedDelegate(UE::FieldNotification::FFieldId InFieldId, FDelegateHandle InHandle) override final;
-	UMG_API virtual int32 RemoveAllFieldValueChangedDelegates(const void* InUserObject) override final;
-	UMG_API virtual int32 RemoveAllFieldValueChangedDelegates(UE::FieldNotification::FFieldId InFieldId, const void* InUserObject) override final;
+	UMG_API virtual int32 RemoveAllFieldValueChangedDelegates(FDelegateUserObjectConst InUserObject) override final;
+	UMG_API virtual int32 RemoveAllFieldValueChangedDelegates(UE::FieldNotification::FFieldId InFieldId, FDelegateUserObjectConst InUserObject) override final;
 	UMG_API virtual void BroadcastFieldValueChanged(UE::FieldNotification::FFieldId InFieldId) override final;
 	//~ End INotifyFieldValueChanged Interface
 

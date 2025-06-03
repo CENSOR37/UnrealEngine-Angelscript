@@ -38,10 +38,14 @@ FRigVMMemoryStorageStruct::~FRigVMMemoryStorageStruct()
 
 bool FRigVMMemoryStorageStruct::Serialize(FArchive& Ar)
 {
+	UE_RIGVM_ARCHIVETRACE_SCOPE(Ar, TEXT("FRigVMMemoryStorageStruct"));
 	Super::Serialize(Ar);
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Super::Serialize"));
 
 	Ar << MemoryType;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("MemoryType"));
 	Ar << PropertyPathDescriptions;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("PropertyPathDescriptions"));
 
 	if (Ar.IsLoading())
 	{
@@ -669,7 +673,15 @@ void FRigVMMemoryStorageStruct::SetDefaultValues(const TArray<FRigVMPropertyDesc
 	}
 	else if (Cast<UObject>(RigVMDescriptor.CPPTypeObject))
 	{
-		OutBagPropertyType = EPropertyBagPropertyType::Object;
+		const bool bIsClass = RigVMTypeUtils::IsUClassType(RigVMDescriptor.CPPType);
+		if(bIsClass)
+		{
+			OutBagPropertyType = EPropertyBagPropertyType::Class;
+		}
+		else
+		{
+			OutBagPropertyType = EPropertyBagPropertyType::Object;
+		}
 	}
 	else
 	{

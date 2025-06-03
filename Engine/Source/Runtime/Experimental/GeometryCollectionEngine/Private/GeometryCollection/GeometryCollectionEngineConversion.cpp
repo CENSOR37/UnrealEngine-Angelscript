@@ -108,6 +108,50 @@ static FVector GetMeshBuildScale3D(const UStaticMesh& StaticMesh)
 	return FVector::One();
 }
 
+static void SetExternalCollisions(FVector3d MeshScale, UBodySetup* BodySetup, FGeometryCollection* GeometryCollection, int32 TransformIndex)
+{
+	if (BodySetup)
+	{
+		TArray<Chaos::FImplicitObjectPtr> Geoms;
+		Chaos::FShapesArray Shapes;
+
+		FGeometryAddParams CreateGeometryParams;
+		CreateGeometryParams.bDoubleSided = false;
+		CreateGeometryParams.CollisionData.CollisionFlags.bEnableQueryCollision = true;
+		CreateGeometryParams.CollisionData.CollisionFlags.bEnableSimCollisionComplex = false; // no support for trimesh in destruction
+		CreateGeometryParams.CollisionData.CollisionFlags.bEnableSimCollisionSimple = true;
+		CreateGeometryParams.CollisionTraceType = ECollisionTraceFlag::CTF_UseSimpleAsComplex;
+		CreateGeometryParams.Scale = MeshScale;
+		CreateGeometryParams.LocalTransform = Chaos::FRigidTransform3::Identity;
+		CreateGeometryParams.WorldTransform = Chaos::FRigidTransform3::Identity;
+		CreateGeometryParams.Geometry = &BodySetup->AggGeom;
+		CreateGeometryParams.TriMeshGeometries = MakeArrayView(BodySetup->TriMeshGeometries);
+
+		// todo(chaos) : this currently also create the shape array which is unnecessary ,this could be optimized by having a common function to create only the implicits 
+		ChaosInterface::CreateGeometry(CreateGeometryParams, Geoms, Shapes);
+
+		TManagedArray<Chaos::FImplicitObjectPtr>& ExternalCollisions = GeometryCollection->AddAttribute<Chaos::FImplicitObjectPtr>(FGeometryCollection::ExternalCollisionsAttribute, FGeometryCollection::TransformGroup);
+
+		ExternalCollisions[TransformIndex] = nullptr;
+		for (int32 GeomIndex = 0; GeomIndex < Geoms.Num();)
+		{
+			// make sure we only import box, sphere, capsule or convex
+			if (Geoms[GeomIndex] && IsImportableImplicitObjectType(*Geoms[GeomIndex]))
+			{
+				GeomIndex++;
+			}
+			else
+			{
+				Geoms.RemoveAtSwap(GeomIndex);
+			}
+		}
+		if (Geoms.Num() > 0)
+		{
+			ExternalCollisions[TransformIndex] = MakeImplicitObjectPtr<Chaos::FImplicitObjectUnion>(MoveTemp(Geoms));
+		}
+	}
+}
+
 void FGeometryCollectionEngineConversion::AppendMeshDescription(
 	const FMeshDescription* MeshDescription, const FString& Name, int32 MaterialStartIndex, const FTransform& StaticMeshTransform, 
 	FGeometryCollection* GeometryCollection, UBodySetup* BodySetup, bool ReindexMaterials, bool bAddInternalMaterials, bool bSetInternalFromMaterialIndex)
@@ -294,47 +338,7 @@ void FGeometryCollectionEngineConversion::AppendMeshDescription(
 	Transform[TransformIndex1] = FTransform3f(StaticMeshTransform);
 	Transform[TransformIndex1].SetScale3D(FVector3f(1.f, 1.f, 1.f));
 
-	// collisions
-	if (BodySetup)
-	{
-		TArray<Chaos::FImplicitObjectPtr> Geoms;
-		Chaos::FShapesArray Shapes;
-
-		FGeometryAddParams CreateGeometryParams;
-		CreateGeometryParams.bDoubleSided = false;
-		CreateGeometryParams.CollisionData.CollisionFlags.bEnableQueryCollision = true;
-		CreateGeometryParams.CollisionData.CollisionFlags.bEnableSimCollisionComplex = false; // no support for trimesh in destruction
-		CreateGeometryParams.CollisionData.CollisionFlags.bEnableSimCollisionSimple = true;
-		CreateGeometryParams.CollisionTraceType = ECollisionTraceFlag::CTF_UseSimpleAsComplex;
-		CreateGeometryParams.Scale = Scale;
-		CreateGeometryParams.LocalTransform = Chaos::FRigidTransform3::Identity;
-		CreateGeometryParams.WorldTransform = Chaos::FRigidTransform3::Identity;
-		CreateGeometryParams.Geometry = &BodySetup->AggGeom;
-		CreateGeometryParams.TriMeshGeometries = MakeArrayView(BodySetup->TriMeshGeometries);
-
-		// todo(chaos) : this currently also create the shape array which is unnecessary ,this could be optimized by having a common function to create only the implicits 
-		ChaosInterface::CreateGeometry(CreateGeometryParams, Geoms, Shapes);
-
-		TManagedArray<Chaos::FImplicitObjectPtr>& ExternaCollisions = GeometryCollection->AddAttribute<Chaos::FImplicitObjectPtr>(FGeometryCollection::ExternalCollisionsAttribute, FGeometryCollection::TransformGroup);
-
-		ExternaCollisions[TransformIndex1] = nullptr;
-		for (int32 GeomIndex = 0; GeomIndex < Geoms.Num();)
-		{
-			// make sure we only import box, sphere, capsule or convex
-			if (Geoms[GeomIndex] && IsImportableImplicitObjectType(*Geoms[GeomIndex]))
-			{
-				GeomIndex++;
-			}
-			else
-			{
-				Geoms.RemoveAtSwap(GeomIndex);
-			}
-		}
-		if (Geoms.Num() > 0)
-		{
-			ExternaCollisions[TransformIndex1] = MakeImplicitObjectPtr<Chaos::FImplicitObjectUnion>(MoveTemp(Geoms));
-		}
-	}
+	SetExternalCollisions(Scale, BodySetup, GeometryCollection, TransformIndex1);
 		
 	// Bone Hierarchy - Added at root with no common parent
 	TManagedArray<int32>& Parent = GeometryCollection->Parent;
@@ -739,7 +743,8 @@ bool FGeometryCollectionEngineConversion::AppendStaticMesh(const UStaticMesh* St
 
 					for (FMeshDescription& MD : Descriptions)
 					{
-						AppendMeshDescription(&MD, StaticMesh->GetName(), StartMaterialIndex, MeshTransform, GeometryCollection, StaticMesh->GetBodySetup(), false, bAddInternalMaterials, bSetInternalFromMaterialIndex);
+						AppendMeshDescription(&MD, StaticMesh->GetName(), StartMaterialIndex, MeshTransform, GeometryCollection, nullptr /*Body Setup to be set later, on root*/, 
+							false, bAddInternalMaterials, bSetInternalFromMaterialIndex);
 					}
 
 					if (bReindexMaterials)
@@ -1096,7 +1101,7 @@ void FGeometryCollectionEngineConversion::AppendGeometryCollectionInstancedMeshe
 				int32 TargetInstancedMeshIndex = INDEX_NONE;
 
 				const int32 SourceAutoInstanceIndex = SourceInstancedMeshFacade.GetIndex(SourceTransformIndex);
-				if (SourceAutoInstanceIndex != INDEX_NONE)
+				if (SourceGeometryCollectionObject->AutoInstanceMeshes.IsValidIndex(SourceAutoInstanceIndex))
 				{
 					const FGeometryCollectionAutoInstanceMesh& SourceAutoInstanceMesh = SourceGeometryCollectionObject->GetAutoInstanceMesh(SourceAutoInstanceIndex);
 					TargetInstancedMeshIndex = TargetGeometryCollectionObject->FindOrAddAutoInstanceMesh(SourceAutoInstanceMesh);
@@ -1142,7 +1147,7 @@ bool FGeometryCollectionEngineConversion::AppendSkeletalMesh(const USkeletalMesh
 	//UE_LOG(UGeometryCollectionConversionLogging, Log, TEXT("FGeometryCollectionEngineConversion::AppendSkeletalMesh()"));
 #if WITH_EDITOR
 	int LODIndex = 0;
-	if (!InManagedArrayCollection)
+	if (!InManagedArrayCollection || !InSkeletalMesh)
 	{
 		return false;
 	}
@@ -1163,11 +1168,11 @@ bool FGeometryCollectionEngineConversion::AppendSkeletalMesh(const USkeletalMesh
 	int32 RootIndex = INDEX_NONE;
 	int32 TransformBaseIndex = INDEX_NONE;
 	const USkeleton* Skeleton = InSkeletalMesh->GetSkeleton();
-	const TArray<FTransform>& RestArray = Skeleton->GetRefLocalPoses();
 	const FReferenceSkeleton& ReferenceSkeleton = InSkeletalMesh->GetRefSkeleton();
 
-	if (ReferenceSkeleton.GetNum())
+	if (Skeleton && ReferenceSkeleton.GetNum())
 	{
+		const TArray<FTransform>& RestArray = ReferenceSkeleton.GetRefBonePose();
 		TransformBaseIndex = GeometryCollection.AddElements(ReferenceSkeleton.GetNum(), FGeometryCollection::TransformGroup);
 		RootIndex = TransformBaseIndex;
 
@@ -1197,7 +1202,7 @@ bool FGeometryCollectionEngineConversion::AppendSkeletalMesh(const USkeletalMesh
 		GeometryCollection::Facades::FTransformSource TransformSourceFacade(*InManagedArrayCollection);
 		TSet<int32> Roots;
 		Roots.Add(RootIndex);
-		TransformSourceFacade.AddTransformSource(Skeleton->GetName(), Skeleton->GetGuid().ToString(), Roots);
+		TransformSourceFacade.AddTransformSource(Skeleton->GetName(), Skeleton->GetGuid().ToString(), Roots, InSkeletalMesh->GetName());
 	}
 
 	if (bImportTransformOnly)
@@ -1271,7 +1276,7 @@ bool FGeometryCollectionEngineConversion::AppendSkeletalMesh(const USkeletalMesh
 		if (RootIndex != INDEX_NONE)
 		{
 			Children[RootIndex].Add(ComponentTransformIndex);
-			BaseName = FString::Printf(TEXT("%s_SplitMesh"), *BoneName[RootIndex]);
+			BaseName = FString::Printf(TEXT("%s_SplitMesh"), *InSkeletalMesh->GetName());
 		}
 
 		BoneName[ComponentTransformIndex] = MakeUnique(BaseName, SplitMeshIndex);
@@ -1285,9 +1290,14 @@ bool FGeometryCollectionEngineConversion::AppendSkeletalMesh(const USkeletalMesh
 	TArray<FTransform> ComponentTransform;
 	GeometryCollectionAlgo::GlobalMatrices(LocalSpaceTransform, Parent, ComponentTransform);
 
+	FSkeletalMeshConstAttributes SkeletalMeshConstAttributes(MeshDescription);
+
+	// normal detection
+	const bool bHasNormals = MeshDescription.VertexInstanceAttributes().HasAttribute(MeshAttribute::VertexInstance::Normal);
+
+	// color attribute detection 
 	bool bHasVertexColors = false;
 	FLinearColor DefaultColor = FLinearColor::White;
-	FSkeletalMeshConstAttributes SkeletalMeshConstAttributes(MeshDescription);
 	TVertexInstanceAttributesConstRef<FVector4f> InstanceColors = SkeletalMeshConstAttributes.GetVertexInstanceColors();
 	if (InstanceColors.IsValid())
 	{
@@ -1295,20 +1305,27 @@ bool FGeometryCollectionEngineConversion::AppendSkeletalMesh(const USkeletalMesh
 		DefaultColor = InstanceColors.GetDefaultValue();
 	}
 
+	// vertex weight attribute detection
+	FSkinWeightsVertexAttributesConstRef VertexSkinWeights = SkeletalMeshConstAttributes.GetVertexSkinWeights();
+	const bool bHasVertexSkinWeights = VertexSkinWeights.IsValid();
+	GeometryCollection::Facades::FVertexBoneWeightsFacade VertexBoneWeightsFacade(GeometryCollection);
+	TArray<int32> VertexBoneIndex;
+	TArray<float> VertexBoneWeight;
+
 	// @todo(GeometryCollectionConversion) : Add support for UV's, Normals  
 	//const int32 NumUVLayers = VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords();
 	//GeometryCollection::UV::SetNumUVLayers(*GeometryCollection, NumUVLayers);
 	//GeometryCollection::UV::FUVLayers UVLayers = GeometryCollection::UV::FindActiveUVLayers(*GeometryCollection);
 	TArray<bool> TargetVertexVisited; TargetVertexVisited.Init(false, NumTargetVertices);
-	for (int ComponentIndex = 0;ComponentIndex<ComponentsSourceIndices.Num();ComponentIndex++)
+	for (int32 ComponentIndex = 0;ComponentIndex<ComponentsSourceIndices.Num(); ComponentIndex++)
 	{
 		for (int32 TriangleIndex = 0; TriangleIndex < ComponentsSourceIndices[ComponentIndex].Num(); TriangleIndex++)
 		{
-			int32 SourceTriangleIndex = SourceToTargetTriangleMap[ComponentIndex][TriangleIndex][0];
-			FIntVector& Triangle = ComponentsSourceIndices[ComponentIndex][TriangleIndex];
-			for (int k = 0; k < 3; k++)
+			const int32 SourceTriangleIndex = SourceToTargetTriangleMap[ComponentIndex][TriangleIndex][0];
+			const FIntVector& Triangle = ComponentsSourceIndices[ComponentIndex][TriangleIndex];
+			for (int TriVtxIdx = 0; TriVtxIdx < 3; TriVtxIdx++)
 			{
-				int SourceVertexIndex = Triangle[k];
+				int SourceVertexIndex = Triangle[TriVtxIdx];
 				if (ensure(0 <= SourceVertexIndex && SourceVertexIndex < SourceVertexToComponentMap.Num()))
 				{
 					int TargetVertexIndex = SourceVertexToComponentMap[SourceVertexIndex] + VertexBaseIndex;
@@ -1316,27 +1333,55 @@ bool FGeometryCollectionEngineConversion::AppendSkeletalMesh(const USkeletalMesh
 					{
 						if (!TargetVertexVisited[TargetVertexIndex])
 						{
-							// Vertex position
-							//  @todo(Skin Wieghts) : Currently its a static pose in component space. 
+							TargetVertexVisited[TargetVertexIndex] = true;
+
+							// Vertex positions
 							BoneMap[TargetVertexIndex] = ComponentToTransformGroupIndex[ComponentIndex];
 
 							FVector SourceVertex = (FVector)MeshDescription.GetVertexPosition(SourceVertexIndex);
 							FMatrix M = ComponentTransform[BoneMap[TargetVertexIndex]].ToInverseMatrixWithScale();
 							Vertex[TargetVertexIndex] = (FVector4f)M.TransformPosition(SourceVertex);
 
-							TargetVertexVisited[TargetVertexIndex] = true;
+							// Get Avg Vertex Normals
+							// TODO(chaos) - once we support UV and split vertices accordingly, we can use the actual normal instead of averaging it 
+							if (bHasNormals)
+							{
+								Normal[TargetVertexIndex] = FVector3f::ZeroVector;
 
-							// transfer color
+								const TArrayView<const FVertexInstanceID> VertexInstances = MeshDescription.GetVertexVertexInstanceIDs(SourceVertexIndex);
+								for (const FVertexInstanceID VertexInstanceID : VertexInstances)
+								{
+									const FVector3f VertexInstanceNormal = MeshDescription.VertexInstanceAttributes().GetAttribute<FVector3f>(VertexInstanceID, MeshAttribute::VertexInstance::Normal);
+									Normal[TargetVertexIndex] += VertexInstanceNormal / VertexInstances.Num();
+								}
+								Normal[TargetVertexIndex].Normalize();
+							}
+
+							// Vertex Colors
 							Color[TargetVertexIndex] = DefaultColor;
 							if (bHasVertexColors)
 							{
 								TArrayView<const FVertexInstanceID> SourceInstanceTri = MeshDescription.GetTriangleVertexInstances(SourceTriangleIndex);
-								FVector4f InstColor = InstanceColors[SourceInstanceTri[k]];
+								FVector4f InstColor = InstanceColors[SourceInstanceTri[TriVtxIdx]];
 								UE::Geometry::LinearColors::SRGBToLinear(InstColor);
 								Color[TargetVertexIndex] = FLinearColor(InstColor);
 							}
 
-							// @todo(GeometryCollectionConversion) : Add support for UV's, Normals  
+							// Vertex skin weights
+							if (bHasVertexSkinWeights)
+							{
+								const FVertexBoneWeightsConst BoneWeights = VertexSkinWeights.Get(FVertexID(SourceVertexIndex));
+								const int32 InfluenceCount = BoneWeights.Num();
+								VertexBoneIndex.SetNum(InfluenceCount);
+								VertexBoneWeight.SetNum(InfluenceCount);
+								for (int32 InfluenceIndex = 0; InfluenceIndex < InfluenceCount; ++InfluenceIndex)
+								{
+									VertexBoneIndex[InfluenceIndex] = BoneWeights[InfluenceIndex].GetBoneIndex();
+									VertexBoneWeight[InfluenceIndex] = BoneWeights[InfluenceIndex].GetWeight();
+								}
+								VertexBoneWeightsFacade.ModifyBoneWeight(TargetVertexIndex, VertexBoneIndex, VertexBoneWeight);
+							}
+							// @todo(GeometryCollectionConversion) : Add support for UV's  
 							//TangentU[VertexOffset] = VertexBuffers.StaticMeshVertexBuffer.VertexTangentX(VertexIndex);
 							//TangentV[VertexOffset] = VertexBuffers.StaticMeshVertexBuffer.VertexTangentY(VertexIndex);
 							//Normal[VertexOffset] = VertexBuffers.StaticMeshVertexBuffer.VertexTangentZ(VertexIndex);
@@ -1365,9 +1410,9 @@ bool FGeometryCollectionEngineConversion::AppendSkeletalMesh(const USkeletalMesh
 			SourceToTargetTriangleMap[ComponentIndex][TriangleIndex][1] = CurrentIndex;
 
 			FIntVector& Triangle = ComponentsSourceIndices[ComponentIndex][TriangleIndex];
-			for (int k = 0; k < 3; k++)
+			for (int TriVtxIdx = 0; TriVtxIdx < 3; TriVtxIdx++)
 			{
-				Indices[CurrentIndex][k] = SourceVertexToComponentMap[Triangle[k]] + VertexBaseIndex;
+				Indices[CurrentIndex][TriVtxIdx] = SourceVertexToComponentMap[Triangle[TriVtxIdx]] + VertexBaseIndex;
 			}
 
 			Visible[CurrentIndex] = true;
@@ -1385,39 +1430,7 @@ bool FGeometryCollectionEngineConversion::AppendSkeletalMesh(const USkeletalMesh
 	GeometryCollection.RemoveElements(FGeometryCollection::GeometryGroup, GeometryIndices);
 	::GeometryCollection::AddGeometryProperties(&GeometryCollection);
 
-	//Extract skin weights
-	int32 NumVertices = GeometryCollection.NumElements(FGeometryCollection::VerticesGroup);
-	FSkeletalMeshRenderData* RenderData = InSkeletalMesh->GetResourceForRendering();
-	if (RenderData->LODRenderData.Num())
-	{
-		FSkeletalMeshLODRenderData* LODRenderData = &RenderData->LODRenderData[LODIndex];
-		const FSkinWeightVertexBuffer* SkinWeightVertexBuffer = LODRenderData->GetSkinWeightVertexBuffer();
-
-		TArray<int32> BlendedSkeletalMeshVertices;
-		TArray<TArray<float>> Weights;
-		Weights.SetNum(SkinWeightVertexBuffer->GetNumVertices());
-		FSkeletalMeshAttributes MeshAttribs(MeshDescription);
-		FSkinWeightsVertexAttributesRef VertexSkinWeights = MeshAttribs.GetVertexSkinWeights();
-		if (ensure(NumVertices == MeshDescription.Vertices().Num()))
-		{
-			GeometryCollection::Facades::FVertexBoneWeightsFacade VertexBoneWeightsFacade(GeometryCollection);
-			for (int32 VertexIndex = 0; VertexIndex < NumVertices; ++VertexIndex)
-			{
-				FVertexBoneWeights BoneWeights = VertexSkinWeights.Get(FVertexID(VertexIndex));
-				const int32 InfluenceCount = BoneWeights.Num();
-				TArray<int32> VertexBoneIndex;
-				TArray<float> VertexBoneWeight;
-				VertexBoneIndex.SetNum(InfluenceCount);
-				VertexBoneWeight.SetNum(InfluenceCount);
-				for (int32 InfluenceIndex = 0; InfluenceIndex < InfluenceCount; ++InfluenceIndex)
-				{
-					VertexBoneIndex[InfluenceIndex] = BoneWeights[InfluenceIndex].GetBoneIndex();
-					VertexBoneWeight[InfluenceIndex] = BoneWeights[InfluenceIndex].GetWeight();
-				}
-				VertexBoneWeightsFacade.ModifyBoneWeight(SourceVertexToComponentMap[VertexIndex], VertexBoneIndex, VertexBoneWeight);
-			}
-		}
-	}
+	// copy to the target collection
 	GeometryCollection.CopyTo(InManagedArrayCollection);
 	return true;
 #else
@@ -1467,7 +1480,7 @@ void FGeometryCollectionEngineConversion::AppendSkeleton(const USkeleton* InSkel
 		}
 
 		ensure(Roots.Num());
-		TransformSourceFacade.AddTransformSource(InSkeleton->GetName(), InSkeleton->GetGuid().ToString(), Roots);
+		TransformSourceFacade.AddTransformSource(InSkeleton->GetName(), InSkeleton->GetGuid().ToString(), Roots, FString() /*SKMName*/);
 	}
 }
 
@@ -1635,6 +1648,13 @@ void FGeometryCollectionEngineConversion::ConvertStaticMeshToGeometryCollection(
 		if (bSplitComponents && FGeometryCollectionClusteringUtility::ContainsMultipleRootBones(OutCollectionPtr.Get()))
 		{
 			FGeometryCollectionClusteringUtility::ClusterAllBonesUnderNewRoot(OutCollectionPtr.Get());
+			// If we split components, set external collision (if any) on the new root
+			TArray<int32> RootBones;
+			FGeometryCollectionClusteringUtility::GetRootBones(OutCollectionPtr.Get(), RootBones);
+			if (ensure(RootBones.Num() == 1))
+			{
+				SetExternalCollisions(GetMeshBuildScale3D(*StaticMesh) * MeshTransform.GetScale3D(), StaticMesh->GetBodySetup(), OutCollectionPtr.Get(), RootBones[0]);
+			}
 		}
 
 		NewGeometryCollection->InitializeMaterials();
@@ -1799,7 +1819,10 @@ void FGeometryCollectionEngineConversion::ConvertCollectionToSkeleton(const FMan
 				FMeshBoneInfo Info(BoneName, BoneName.ToString(), SkeletionParentIndex);
 				{
 					FReferenceSkeletonModifier Edit(OutSkeleton);
-					Edit.Add(Info, Transform, true /*bAllowMultipleRoots*/);
+					if (Edit.FindBoneIndex(BoneName) == INDEX_NONE) //Bone does not exist
+					{
+						Edit.Add(Info, Transform, true /*bAllowMultipleRoots*/);
+					}
 				}
 				AddMapping(CurrentIndex, OutSkeleton->GetReferenceSkeleton().GetRawBoneNum());
 

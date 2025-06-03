@@ -6,39 +6,41 @@
 
 #include "LiveLinkBlueprintVirtualSubject.generated.h"
 
+#define UE_API LIVELINK_API
+
 // Base class for creating virtual subjects in Blueprints
-UCLASS(Blueprintable, Abstract)
-class LIVELINK_API ULiveLinkBlueprintVirtualSubject : public ULiveLinkVirtualSubject
+UCLASS(MinimalAPI, Blueprintable, Abstract)
+class ULiveLinkBlueprintVirtualSubject : public ULiveLinkVirtualSubject
 {
 	GENERATED_BODY()
 
 public:
 	ULiveLinkBlueprintVirtualSubject() = default;
 
-	virtual void Initialize(FLiveLinkSubjectKey InSubjectKey, TSubclassOf<ULiveLinkRole> InRole, ILiveLinkClient* InLiveLinkClient) override;
-	virtual void Update() override;
+	UE_API virtual void Initialize(FLiveLinkSubjectKey InSubjectKey, TSubclassOf<ULiveLinkRole> InRole, ILiveLinkClient* InLiveLinkClient) override;
+	UE_API virtual void Update() override;
 
 	UFUNCTION(BlueprintImplementableEvent, Category="LiveLink")
-	void OnInitialize();
+	UE_API void OnInitialize();
 
 	UFUNCTION(BlueprintImplementableEvent, Category="LiveLink")
-	void OnUpdate();
+	UE_API void OnUpdate();
 
-	void UpdateVirtualSubjectStaticData(const FLiveLinkBaseStaticData* InStaticData);
-	void UpdateVirtualSubjectFrameData(const FLiveLinkBaseFrameData* InFrameData, bool bInShouldStampCurrentTime);
-
-	UFUNCTION(BlueprintCallable, CustomThunk, Category = "LiveLink", meta = (CustomStructureParam = "InStruct", BlueprintInternalUseOnly = "true", AllowAbstract = "false"))
-	bool UpdateVirtualSubjectStaticData_Internal(const FLiveLinkBaseStaticData& InStruct);
+	UE_API void UpdateVirtualSubjectStaticData(const FLiveLinkBaseStaticData* InStaticData);
+	UE_API void UpdateVirtualSubjectFrameData(const FLiveLinkBaseFrameData* InFrameData, bool bInShouldStampCurrentTime);
 
 	UFUNCTION(BlueprintCallable, CustomThunk, Category = "LiveLink", meta = (CustomStructureParam = "InStruct", BlueprintInternalUseOnly = "true", AllowAbstract = "false"))
-	bool UpdateVirtualSubjectFrameData_Internal(const FLiveLinkBaseFrameData& InStruct, bool bInShouldStampCurrentTime);
+	UE_API bool UpdateVirtualSubjectStaticData_Internal(const FLiveLinkBaseStaticData& InStruct);
+
+	UFUNCTION(BlueprintCallable, CustomThunk, Category = "LiveLink", meta = (CustomStructureParam = "InStruct", BlueprintInternalUseOnly = "true", AllowAbstract = "false"))
+	UE_API bool UpdateVirtualSubjectFrameData_Internal(const FLiveLinkBaseFrameData& InStruct, bool bInShouldStampCurrentTime);
 
 protected:
 	friend class ULiveLinkBlueprintVirtualSubjectFactory;
 
 private:
-	UScriptStruct* GetRoleStaticStruct();
-	UScriptStruct* GetRoleFrameStruct();
+	UE_API UScriptStruct* GetRoleStaticStruct();
+	UE_API UScriptStruct* GetRoleFrameStruct();
 
 	FLiveLinkStaticDataStruct CachedStaticData;
 	
@@ -47,7 +49,4 @@ private:
 	DECLARE_FUNCTION(execUpdateVirtualSubjectFrameData_Internal);
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "ILiveLinkClient.h"
-#endif
+#undef UE_API

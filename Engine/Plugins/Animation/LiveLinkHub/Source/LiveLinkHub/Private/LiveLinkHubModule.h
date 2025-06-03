@@ -19,9 +19,6 @@ class FLiveLinkHubModule : public ILiveLinkHubModule
 {
 public:
 	//~ Begin ILiveLinkHubModule interface
-	virtual void PreinitializeLiveLinkHub() override;
-	virtual void StartLiveLinkHub(bool bLauncherDistribution = false) override;
-	virtual void ShutdownLiveLinkHub() override;
 	virtual void StartupModule() override;
 	virtual void ShutdownModule() override;
 	//~ End ILiveLinkHubModule interface
@@ -53,4 +50,7 @@ private:
 	
 	/** Overrides standard livelink settings customization. Config-driven. True in LiveLink Hub standalone application, false in UE. */
 	bool bUseSettingsDetailCustomization = false;
+
+	/** Whether or not to create a LiveLinkHub instance (false in editor). */
+	bool bCreateLiveLinkHubInstance = false;
 };

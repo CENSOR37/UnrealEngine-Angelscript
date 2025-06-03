@@ -2,31 +2,39 @@
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "UObject/Class.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "Containers/ArrayView.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "Containers/StridedView.h"
 #include "Containers/UnrealString.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityTypes.h"
+
+#define UE_API MASSENTITY_API
 
 struct FMassEntityManager;
 struct FMassArchetypeData;
 struct FMassExecutionContext;
 struct FMassFragment;
 struct FMassArchetypeChunkIterator;
+struct FMassEntityHandle;
 struct FMassEntityQuery;
 struct FMassArchetypeEntityCollection;
 struct FMassEntityView;
 struct FMassDebugger;
 struct FMassArchetypeHelper;
+struct FMassArchetypeVersionedHandle;
 
-typedef TFunction< void(FMassExecutionContext& /*ExecutionContext*/) > FMassExecuteFunction;
-typedef TFunction< bool(const FMassExecutionContext& /*ExecutionContext*/) > FMassChunkConditionFunction;
+using FMassEntityExecuteFunction = TFunction< void(FMassExecutionContext& /*ExecutionContext*/, int32 /*EntityIndex*/) >;
+using FMassExecuteFunction = TFunction< void(FMassExecutionContext& /*ExecutionContext*/) >;
+using FMassChunkConditionFunction = TFunction< bool(const FMassExecutionContext& /*ExecutionContext*/) >;
 
-
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // FMassArchetypeHandle
-
-// An opaque handle to an archetype
+//-----------------------------------------------------------------------------
+/** An opaque handle to an archetype */
 struct FMassArchetypeHandle final
 {
 	FMassArchetypeHandle() = default;
@@ -44,24 +52,56 @@ private:
 
 	friend FMassArchetypeHelper;
 	friend FMassEntityManager;
+	friend FMassArchetypeVersionedHandle;
 };
 
+struct FMassArchetypeVersionedHandle final
+{
+	FMassArchetypeVersionedHandle() = default;
+	FMassArchetypeVersionedHandle(const FMassArchetypeHandle& InHandle);
+	FMassArchetypeVersionedHandle(FMassArchetypeHandle&& InHandle);
 
-//////////////////////////////////////////////////////////////////////
-// FMassArchetypeEntityCollection 
+	bool IsValid() const;
+	bool operator==(const FMassArchetypeVersionedHandle& Other) const;
+	bool operator!=(const FMassArchetypeVersionedHandle& Other) const;
+	MASSENTITY_API bool IsUpToDate() const;
 
+	operator FMassArchetypeHandle() const;
+
+	MASSENTITY_API friend uint32 GetTypeHash(const FMassArchetypeHandle& Instance);
+private:
+	FMassArchetypeHandle ArchetypeHandle;
+	/**
+	 * This value indicates whether the target archetype had its entities moved around since the handle creations.
+	 * The information is useful in a couple of scenarios (like making sure an entity collection is up to date),
+	 * but in most cases the users should not concern themselves with this value.
+	 * Note that the value is not used as part of hash calculation, it's effectively transient. 
+	 */
+	uint32 HandleVersion = 0;
+};
+
+//-----------------------------------------------------------------------------
+// FMassArchetypeEntityCollection
+//-----------------------------------------------------------------------------
 /** A struct that converts an arbitrary array of entities of given Archetype into a sequence of continuous
  *  entity chunks. The goal is to have the user create an instance of this struct once and run through a bunch of
  *  systems. The runtime code usually uses FMassArchetypeChunkIterator to iterate on the chunk collection.
  */
-struct MASSENTITY_API FMassArchetypeEntityCollection 
+struct FMassArchetypeEntityCollection 
 {
 public:
 	struct FArchetypeEntityRange
 	{
 		int32 ChunkIndex = INDEX_NONE;
+		 /** 
+		  * The index of the first entity within the specified chunk that starts this subchunk.
+		  */
 		int32 SubchunkStart = 0;
-		/** negative or 0-length means "all available entities within chunk" */
+		/** 
+		 * The number of entities in this subchunk.
+		 * If Length is 0 or negative, it indicates that the range covers all remaining entities 
+		 * in the chunk starting from SubchunkStart.
+		 */
 		int32 Length = 0;
 
 		FArchetypeEntityRange() = default;
@@ -75,11 +115,30 @@ public:
 			return ChunkIndex == Other.ChunkIndex && SubchunkStart + Length == Other.SubchunkStart;
 		}
 
+		bool IsOverlapping(const FArchetypeEntityRange& Other) const
+		{
+			return ChunkIndex == Other.ChunkIndex
+				&& (*this < Other
+					// note that Length == 0 means "all the entities starting from SubchunkStart
+					? (SubchunkStart + Length > Other.SubchunkStart || Length == 0)
+					: (Other.SubchunkStart + Other.Length > SubchunkStart || Other.Length == 0)
+				);
+		}
+
 		bool operator==(const FArchetypeEntityRange& Other) const
 		{
 			return ChunkIndex == Other.ChunkIndex && SubchunkStart == Other.SubchunkStart && Length == Other.Length;
 		}
 		bool operator!=(const FArchetypeEntityRange& Other) const { return !(*this == Other); }
+
+		bool operator<(const FArchetypeEntityRange& Other) const
+		{
+			return (ChunkIndex != Other.ChunkIndex)
+				? ChunkIndex < Other.ChunkIndex
+				: (SubchunkStart != Other.SubchunkStart
+					? SubchunkStart < Other.SubchunkStart
+					: Length < Other.Length);
+		}
 	};
 
 	enum EDuplicatesHandling
@@ -102,47 +161,85 @@ public:
 private:
 	FEntityRangeArray Ranges;
 	/** entity indices indicated by EntityRanges are only valid with given Archetype */
-	FMassArchetypeHandle Archetype;
+	FMassArchetypeVersionedHandle Archetype;
 
 public:
 	FMassArchetypeEntityCollection() = default;
-	FMassArchetypeEntityCollection(const FMassArchetypeHandle& InArchetype, TConstArrayView<FMassEntityHandle> InEntities, EDuplicatesHandling DuplicatesHandling);
-	explicit FMassArchetypeEntityCollection(const FMassArchetypeHandle& InArchetypeHandle, const EInitializationType Initialization = EInitializationType::GatherAll);
-	explicit FMassArchetypeEntityCollection(TSharedPtr<FMassArchetypeData>& InArchetype, const EInitializationType Initialization = EInitializationType::GatherAll);
+	UE_API FMassArchetypeEntityCollection(const FMassArchetypeHandle& InArchetype, TConstArrayView<FMassEntityHandle> InEntities, EDuplicatesHandling DuplicatesHandling);
+	/** optimized, special case for a single-entity */
+	UE_API FMassArchetypeEntityCollection(const FMassArchetypeHandle& InArchetype, const FMassEntityHandle EntityHandle);
+	UE_API FMassArchetypeEntityCollection(FMassArchetypeHandle&& InArchetype, const FMassEntityHandle EntityHandle);
+	UE_API explicit FMassArchetypeEntityCollection(const FMassArchetypeHandle& InArchetypeHandle, const EInitializationType Initialization = EInitializationType::GatherAll);
+	UE_API explicit FMassArchetypeEntityCollection(TSharedPtr<FMassArchetypeData>& InArchetype, const EInitializationType Initialization = EInitializationType::GatherAll);
 	FMassArchetypeEntityCollection(const FMassArchetypeHandle& InArchetypeHandle, FEntityRangeArray&& InEntityRanges)
-		: Ranges(MoveTemp(InEntityRanges))
+		: Ranges(Forward<FEntityRangeArray>(InEntityRanges))
 		, Archetype(InArchetypeHandle)
 	{}
 
-	FConstEntityRangeArrayView GetRanges() const { return Ranges; }
-	const FMassArchetypeHandle& GetArchetype() const { return Archetype; }
-	bool IsEmpty() const { return Ranges.Num() == 0 && Archetype.IsValid() == false; }
-	bool IsSet() const { return Archetype.IsValid(); }
+	FConstEntityRangeArrayView GetRanges() const;
+	FMassArchetypeHandle GetArchetype() const;
+	bool IsEmpty() const;
+	bool IsUpToDate() const;
+
+	UE_DEPRECATED(5.6, "This function is deprecated. Use !IsEmpty() instead.")
+	bool IsSet() const;
+
 	void Reset() 
 	{ 
-		Archetype = FMassArchetypeHandle();
+		Archetype = FMassArchetypeVersionedHandle();
 		Ranges.Reset();
 	}
 
 	/** The comparison function that checks if Other is identical to this. Intended for diagnostics/debugging. */
-	bool IsSame(const FMassArchetypeEntityCollection& Other) const;
+	UE_API bool IsSame(const FMassArchetypeEntityCollection& Other) const;
+	bool IsSameArchetype(const FMassArchetypeEntityCollection& Other) const;
+
+	/**
+	 * Appends ranges of the given FMassArchetypeEntityCollection instance. Note that it can be safely done only
+	 * when both collections host entities of the same archetype, and both were created with the same version
+	 * of said archetype.
+	 * Additionally, we don't expect the operation to produce overlapping entity ranges and this assumption is
+	 * only verified in debug builds (i.e. use it only when you're certain no range overlaps are possible).
+	 */
+	template<typename T>
+	requires std::is_same_v<typename TDecay<T>::Type, FMassArchetypeEntityCollection>
+	void Append(T&& Other);
+
+	/**
+	 * Converts stored entity ranges to FMassEntityHandles and appends them to InOutHandles.
+	 * Note that the operation is only supported for already created entities (i.e. not "reserved")
+	 * @return whether any entity handles have been actually exported
+	 */
+	UE_API bool ExportEntityHandles(TArray<FMassEntityHandle>& InOutHandles) const;
+
+	static UE_API bool DoesContainOverlappingRanges(FConstEntityRangeArrayView Ranges);
+
+#if WITH_MASSENTITY_DEBUG
+	UE_API int32 DebugCountEntities() const;
+#endif // WITH_MASSENTITY_DEBUG
 
 protected:
 	friend struct FMassArchetypeEntityCollectionWithPayload;
-	void BuildEntityRanges(TStridedView<const int32> TrueIndices);
-	
+	UE_API void BuildEntityRanges(TStridedView<const int32> TrueIndices);
+	static UE_API FArchetypeEntityRange CreateRangeForEntity(const FMassArchetypeHandle& InArchetype, const FMassEntityHandle EntityHandle);
+
 private:
 	void GatherChunksFromArchetype();
 };
 
-struct MASSENTITY_API FMassArchetypeEntityCollectionWithPayload
+struct FMassArchetypeEntityCollectionWithPayload
 {
 	explicit FMassArchetypeEntityCollectionWithPayload(const FMassArchetypeEntityCollection& InEntityCollection)
 		: Entities(InEntityCollection)
 	{
 	}
 
-	static void CreateEntityRangesWithPayload(const FMassEntityManager& EntitySubsystem, const TConstArrayView<FMassEntityHandle> Entities
+	explicit FMassArchetypeEntityCollectionWithPayload(FMassArchetypeEntityCollection&& InEntityCollection)
+		: Entities(MoveTempIfPossible(InEntityCollection))
+	{
+	}
+
+	static UE_API void CreateEntityRangesWithPayload(const FMassEntityManager& EntityManager, const TConstArrayView<FMassEntityHandle> Entities
 		, const FMassArchetypeEntityCollection::EDuplicatesHandling DuplicatesHandling, FMassGenericPayloadView Payload
 		, TArray<FMassArchetypeEntityCollectionWithPayload>& OutEntityCollections);
 
@@ -156,14 +253,14 @@ private:
 	FMassGenericPayloadViewSlice PayloadSlice;
 };
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // FMassArchetypeChunkIterator
-
+//-----------------------------------------------------------------------------
 /**
  *  The type used to iterate over given archetype's chunks, be it full, continuous chunks or sparse subchunks. It hides
  *  this details from the rest of the system.
  */
-struct MASSENTITY_API FMassArchetypeChunkIterator
+struct FMassArchetypeChunkIterator
 {
 private:
 	FMassArchetypeEntityCollection::FConstEntityRangeArrayView EntityRanges;
@@ -179,25 +276,48 @@ public:
 	const FMassArchetypeEntityCollection::FArchetypeEntityRange& operator*() const { check(bool(*this)); return EntityRanges[CurrentChunkIndex]; }
 };
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // FMassRawEntityInChunkData
-
+//-----------------------------------------------------------------------------
 struct FMassRawEntityInChunkData 
 {
 	FMassRawEntityInChunkData() = default;
-	FMassRawEntityInChunkData(uint8* InChunkRawMemory, const int32 InIndexWithinChunk)
-        : ChunkRawMemory(InChunkRawMemory), IndexWithinChunk(InIndexWithinChunk)
-	{}
-	bool IsValid() const { return ChunkRawMemory != nullptr && IndexWithinChunk != INDEX_NONE; }
-	bool operator==(const FMassRawEntityInChunkData & Other) const { return ChunkRawMemory == Other.ChunkRawMemory && IndexWithinChunk == Other.IndexWithinChunk; }
+	FMassRawEntityInChunkData(uint8* InChunkRawMemory, const int32 InIndexWithinChunk);
 
-	uint8* ChunkRawMemory = nullptr;
-	int32 IndexWithinChunk = INDEX_NONE;
+	bool IsSet() const;
+	bool operator==(const FMassRawEntityInChunkData & Other) const;
+
+	uint8* const ChunkRawMemory = nullptr;
+	const int32 IndexWithinChunk = INDEX_NONE;;
 };
 
-//////////////////////////////////////////////////////////////////////
-// FMassQueryRequirementIndicesMapping
+//-----------------------------------------------------------------------------
+// FMassEntityInChunkDataHandle
+//-----------------------------------------------------------------------------
+/**
+ * This is an extension of FMassRawEntityInChunkData that provides additional safety features.
+ * It can be used to detect that the underlying data has changed. 
+ */
+struct FMassEntityInChunkDataHandle : FMassRawEntityInChunkData 
+{
+	FMassEntityInChunkDataHandle() = default;
+	FMassEntityInChunkDataHandle(FMassEntityInChunkDataHandle&&) = default;
+	FMassEntityInChunkDataHandle(const FMassEntityInChunkDataHandle&) = default;
+	FMassEntityInChunkDataHandle& operator=(const FMassEntityInChunkDataHandle&);
+	FMassEntityInChunkDataHandle& operator=(FMassEntityInChunkDataHandle&&);
+	FMassEntityInChunkDataHandle(uint8* InChunkRawMemory, const int32 InIndexWithinChunk, const int32 InChunkIndex, const int32 InChunkSerialNumber);
 
+	MASSENTITY_API bool IsValid(const FMassArchetypeData* ArchetypeData) const;
+	MASSENTITY_API bool IsValid(const FMassArchetypeHandle& ArchetypeHandle) const;
+	bool operator==(const FMassEntityInChunkDataHandle& Other) const;
+
+	const int32 ChunkIndex = INDEX_NONE;
+	const int32 ChunkSerialNumber = INDEX_NONE;
+};
+
+//-----------------------------------------------------------------------------
+// FMassQueryRequirementIndicesMapping
+//-----------------------------------------------------------------------------
 using FMassFragmentIndicesMapping = TArray<int32, TInlineAllocator<16>>;
 
 struct FMassQueryRequirementIndicesMapping
@@ -213,3 +333,115 @@ struct FMassQueryRequirementIndicesMapping
 		return EntityFragments.Num() == 0 || ChunkFragments.Num() == 0;
 	}
 };
+
+
+//-----------------------------------------------------------------------------
+// INLINES
+//-----------------------------------------------------------------------------
+inline bool FMassArchetypeVersionedHandle::IsValid() const
+{
+	return ArchetypeHandle.IsValid();
+}
+
+inline bool FMassArchetypeVersionedHandle::operator==(const FMassArchetypeVersionedHandle& Other) const 
+{ 
+	return ArchetypeHandle == Other.ArchetypeHandle && HandleVersion == Other.HandleVersion; 
+}
+
+inline bool FMassArchetypeVersionedHandle::operator!=(const FMassArchetypeVersionedHandle& Other) const 
+{ 
+	return !(*this == Other);
+}
+
+inline FMassArchetypeVersionedHandle::operator FMassArchetypeHandle() const
+{
+	return ArchetypeHandle;
+}
+
+inline FMassArchetypeEntityCollection::FConstEntityRangeArrayView FMassArchetypeEntityCollection::GetRanges() const
+{
+	return Ranges;
+}
+
+inline FMassArchetypeHandle FMassArchetypeEntityCollection::GetArchetype() const
+{
+	return Archetype;
+}
+
+inline bool FMassArchetypeEntityCollection::IsEmpty() const
+{
+	return Ranges.Num() == 0 && Archetype.IsValid() == false;
+}
+
+inline bool FMassArchetypeEntityCollection::IsUpToDate() const
+{
+	return IsEmpty() || Archetype.IsUpToDate();
+}
+
+inline bool FMassArchetypeEntityCollection::IsSet() const
+{
+	return !IsEmpty();
+}
+
+inline bool FMassArchetypeEntityCollection::IsSameArchetype(const FMassArchetypeEntityCollection& Other) const
+{
+	return Archetype == Other.Archetype;
+}
+
+template<typename T>
+requires std::is_same_v<typename TDecay<T>::Type, FMassArchetypeEntityCollection>
+void FMassArchetypeEntityCollection::Append(T&& Other)
+{
+	const bool bWasEmpty = Ranges.IsEmpty();
+	checkf(IsSameArchetype(Other), TEXT("Unable to merge two entity collections representing different archetypes"));
+
+	Ranges.Append(Forward<T>(Other).Ranges);
+
+	if (bWasEmpty == false)
+	{
+		Ranges.Sort();
+		checkfSlow(DoesContainOverlappingRanges(Ranges) == false
+			, TEXT("Entity collection ranges overlap as a result of %hs"), __FUNCTION__);
+	}
+}
+
+inline FMassRawEntityInChunkData::FMassRawEntityInChunkData(uint8* InChunkRawMemory, const int32 InIndexWithinChunk)
+	: ChunkRawMemory(InChunkRawMemory), IndexWithinChunk(InIndexWithinChunk)
+{}
+
+inline bool FMassRawEntityInChunkData::IsSet() const
+{
+	return ChunkRawMemory != nullptr && IndexWithinChunk != INDEX_NONE;
+}
+
+inline bool FMassRawEntityInChunkData::operator==(const FMassRawEntityInChunkData & Other) const
+{
+	return ChunkRawMemory == Other.ChunkRawMemory && IndexWithinChunk == Other.IndexWithinChunk;
+}
+
+inline FMassEntityInChunkDataHandle& FMassEntityInChunkDataHandle::operator=(const FMassEntityInChunkDataHandle& Other)
+{
+	new (this) FMassEntityInChunkDataHandle(Other);
+	return *this;
+}
+
+inline FMassEntityInChunkDataHandle& FMassEntityInChunkDataHandle::operator=(FMassEntityInChunkDataHandle&& Other)
+{
+	new (this) FMassEntityInChunkDataHandle(Other);
+	return *this;
+}
+
+inline FMassEntityInChunkDataHandle::FMassEntityInChunkDataHandle(uint8* InChunkRawMemory, const int32 InIndexWithinChunk, const int32 InChunkIndex, const int32 InChunkSerialNumber)
+		: FMassRawEntityInChunkData(InChunkRawMemory, InIndexWithinChunk)
+		, ChunkIndex(InChunkIndex), ChunkSerialNumber(InChunkSerialNumber)
+{
+}
+
+inline bool FMassEntityInChunkDataHandle::operator==(const FMassEntityInChunkDataHandle& Other) const
+{
+	return FMassRawEntityInChunkData::operator==(Other)
+		&& ChunkIndex == Other.ChunkIndex
+		&& ChunkSerialNumber == Other.ChunkSerialNumber;
+}
+
+#undef UE_API 

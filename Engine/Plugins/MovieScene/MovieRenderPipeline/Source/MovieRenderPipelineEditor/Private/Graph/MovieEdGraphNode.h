@@ -34,7 +34,7 @@ public:
 	virtual void GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const override;
 	//~ End UEdGraphNode Interface
 
-	static FEdGraphPinType GetPinType(EMovieGraphValueType ValueType, bool bIsBranch, const UObject* InValueTypeObject = nullptr);
+	static FEdGraphPinType GetPinType(EMovieGraphValueType ValueType, bool bIsBranch, bool bIsWildcard, const UObject* InValueTypeObject = nullptr);
 	static FEdGraphPinType GetPinType(const UMovieGraphPin* InPin);
 	static EMovieGraphValueType GetValueTypeFromPinType(const FEdGraphPinType& InPinType);
 
@@ -79,6 +79,13 @@ protected:
 	/** The runtime node that this editor node represents. */
 	UPROPERTY()
 	TObjectPtr<UMovieGraphNode> RuntimeNode;
+
+	/**
+	 * Cached friendly name of the plugin that this node originated from. In the event that the origin plugin is unloaded, we can provide the name of
+	 * the plugin as a hint. The runtime node will be null in this scenario, so specifying the name of the plugin could be very helpful.
+	 */
+	UPROPERTY()
+	FString OriginPluginName;
 
 	/** Should we early out in ReconstructNode(), skipping restoring the connections to other nodes. Set during Copy/Paste. */
 	bool bDisableReconstructNode = false;

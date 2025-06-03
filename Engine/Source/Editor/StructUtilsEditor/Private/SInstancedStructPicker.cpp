@@ -225,7 +225,7 @@ const FSlateBrush* SInstancedStructPicker::GetDisplayValueIcon() const
 	const UScriptStruct* CommonStruct = nullptr;
 	if (UE::StructUtils::Private::GetCommonScriptStruct(StructProperty, CommonStruct) == FPropertyAccess::Success)
 	{
-		return FSlateIconFinder::FindIconBrushForClass(UScriptStruct::StaticClass());
+		return FSlateIconFinder::FindIconBrushForClass(CommonStruct, "ClassIcon.Object");
 	}
 
 	return nullptr;
@@ -309,6 +309,7 @@ TSharedRef<SWidget> SInstancedStructPicker::GenerateStructPicker()
 	Options.DisplayMode = bShowTreeView ? EStructViewerDisplayMode::TreeView : EStructViewerDisplayMode::ListView;
 	Options.bAllowViewOptions = !bHideViewOptions;
 	Options.SelectedStruct = SelectedStruct;
+	Options.PropertyHandle = StructProperty;
 
 	const FOnStructPicked OnPicked(FOnStructPicked::CreateSP(this, &SInstancedStructPicker::StructPicked));
 
@@ -344,6 +345,9 @@ void SInstancedStructPicker::StructPicked(const UScriptStruct* InStruct)
 
 		StructProperty->NotifyPostChange(EPropertyChangeType::ValueSet);
 		StructProperty->NotifyFinishedChangingProperties();
+
+		// After the type has changed, let's expand, so that the user can edit the newly appeared child properties
+		StructProperty->SetExpanded(true);
 
 		// Property tree will be invalid after changing the struct type, force update.
 		if (PropUtils.IsValid())

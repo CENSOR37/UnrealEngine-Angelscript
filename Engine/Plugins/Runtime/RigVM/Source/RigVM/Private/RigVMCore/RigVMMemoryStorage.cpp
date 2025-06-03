@@ -2,6 +2,7 @@
 
 #include "RigVMCore/RigVMMemoryStorage.h"
 #include "RigVMModule.h"
+#include "RigVMObjectVersion.h"
 #include "RigVMTypeUtils.h"
 #include "UObject/Interface.h"
 #include "AssetRegistry/AssetData.h"
@@ -69,8 +70,21 @@ void FRigVMBranchInfo::Serialize(FArchive& Ar)
 	
 	Ar << InstructionIndex;
 	Ar << ArgumentIndex;
-	Ar << FirstInstruction;
-	Ar << LastInstruction;
+
+	if (Ar.IsLoading() && Ar.CustomVer(FRigVMObjectVersion::GUID) < FRigVMObjectVersion::ByteCodeCleanup)
+	{
+		uint16 FirstInstructionTruncated = 0, LastInstructionTruncated = 0;
+		Ar << FirstInstructionTruncated;
+		Ar << LastInstructionTruncated;
+
+		FirstInstruction = FirstInstructionTruncated;
+		LastInstruction = LastInstructionTruncated;
+	}
+	else
+	{
+		Ar << FirstInstruction;
+		Ar << LastInstruction;
+	}
 }
 
 ERigVMExecuteResult FRigVMLazyBranch::Execute(FRigVMExtendedExecuteContext& Context)
@@ -175,6 +189,10 @@ FRigVMPropertyDescription::FRigVMPropertyDescription(const FProperty* InProperty
 			CPPTypeObject = StructProperty->Struct;
 		}
 #if UE_RIGVM_UOBJECT_PROPERTIES_ENABLED
+		else if(const FClassProperty* ClassProperty = CastField<FClassProperty>(ValueProperty))
+		{
+			CPPTypeObject = ClassProperty->MetaClass;
+		}
 		else if(const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(ValueProperty))
 		{
 			CPPTypeObject = ObjectProperty->PropertyClass;
@@ -531,11 +549,11 @@ URigVMMemoryStorageGeneratorClass* URigVMMemoryStorageGeneratorClass::CreateStor
 		OldClass->ClassFlags |= CLASS_NewerVersionExists;
 		RenameAndMarkGarbage(OldClass, DiscardedMemoryClassName);
  
-		if (OldClass->ClassDefaultObject)
+		if (OldClass->GetDefaultObject(false))
 		{
 			static const TCHAR* DiscardedMemoryCDOTemplate(TEXT("DiscardedMemoryCDOTemplate"));
 			static int32 DiscardedMemoryCDOIndex = 0;
-			RenameAndMarkGarbage(OldClass->ClassDefaultObject, FindUniqueName(DiscardedMemoryCDOTemplate, DiscardedMemoryCDOIndex));
+			RenameAndMarkGarbage(OldClass->GetDefaultObject(false), FindUniqueName(DiscardedMemoryCDOTemplate, DiscardedMemoryCDOIndex));
 		}
 	}
 
@@ -563,10 +581,10 @@ URigVMMemoryStorageGeneratorClass* URigVMMemoryStorageGeneratorClass::CreateStor
 	Class->MemoryType = InMemoryType;
 
 	// Generate properties by iterating
-	FField** LinkToProperty = &Class->ChildProperties;
+	FField::FLinkedListBuilder PropertyListBuilder(&Class->ChildProperties);
 	for(const FRigVMPropertyDescription& PropertyDescription : InProperties)
 	{
-		FProperty* CachedProperty = AddProperty(Class, PropertyDescription, LinkToProperty);
+		FProperty* CachedProperty = AddProperty(Class, PropertyDescription, PropertyListBuilder);
 		check(CachedProperty);
 	}
 
@@ -674,21 +692,14 @@ FRigVMMemoryStatistics URigVMMemoryStorageGeneratorClass::GetStatistics() const
 	return Statistics;
 }
 
-FProperty* URigVMMemoryStorageGeneratorClass::AddProperty(URigVMMemoryStorageGeneratorClass* InClass, const FRigVMPropertyDescription& InProperty, FField** LinkToProperty)
+FProperty* URigVMMemoryStorageGeneratorClass::AddProperty(URigVMMemoryStorageGeneratorClass* InClass, const FRigVMPropertyDescription& InProperty, FField::FLinkedListBuilder& PropertyListBuilder)
 {
 	UClass *SuperClass = URigVMMemoryStorage::StaticClass();
 	
 	check(InClass);
 	check(InClass->GetSuperClass() == SuperClass);
 
-	if(LinkToProperty == nullptr)
-	{
-		LinkToProperty = &InClass->ChildProperties;
-	}
-	while (*LinkToProperty != nullptr)
-	{
-		LinkToProperty = &(*LinkToProperty)->Next;
-	}
+	PropertyListBuilder.MoveToEnd();
 
 	FProperty* Result = nullptr;
 	if(InProperty.Property)
@@ -698,7 +709,7 @@ FProperty* URigVMMemoryStorageGeneratorClass::AddProperty(URigVMMemoryStorageGen
 		check(NewProperty);
 
 		Result = NewProperty;
-		*LinkToProperty = NewProperty;
+		PropertyListBuilder.AppendNoTerminate(*Result);
 	}
 	else
 	{
@@ -760,9 +771,19 @@ FProperty* URigVMMemoryStorageGeneratorClass::AddProperty(URigVMMemoryStorageGen
 			{
 				check(RigVMCore::SupportsUObjects());
 
-				FObjectProperty* ObjectProperty = new FObjectProperty(PropertyOwner, InProperty.Name, RF_Public);
-				ObjectProperty->SetPropertyClass(PropertyClass);
-				(*ValuePropertyPtr) = ObjectProperty;
+				const bool bIsClass = RigVMTypeUtils::IsUClassType(InProperty.CPPType);
+				if(bIsClass)
+				{
+					FClassProperty* ClassProperty = new FClassProperty(PropertyOwner, InProperty.Name, RF_Public);
+					ClassProperty->SetMetaClass(PropertyClass);
+					(*ValuePropertyPtr) = ClassProperty;
+				}
+				else
+				{
+					FObjectProperty* ObjectProperty = new FObjectProperty(PropertyOwner, InProperty.Name, RF_Public);
+					ObjectProperty->SetPropertyClass(PropertyClass);
+					(*ValuePropertyPtr) = ObjectProperty;
+				}
 			}
 			else
 			{
@@ -861,7 +882,7 @@ FProperty* URigVMMemoryStorageGeneratorClass::AddProperty(URigVMMemoryStorageGen
 
 		// store the property in the cached list
 		InClass->LinkedProperties.Add(Result);
-		(*LinkToProperty) = Result;
+		PropertyListBuilder.AppendNoTerminate(*Result);
 	}
 
 	return Result;

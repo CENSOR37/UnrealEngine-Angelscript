@@ -174,25 +174,11 @@ namespace PCGMetadataVectorSettings
 			break;
 		}
 		case EPCGMetadataVectorOperation::Normalize:
-			if constexpr (std::is_same_v<FVector4, InType>)
-			{
-				double Length = Value1.Size();
-				if (Length >= UE_SMALL_NUMBER)
-				{
-					return Value1 / Length;
-				}
-				else
-				{
-					return FVector4::Zero();
-				}
-			}
-			else
-			{
-				InType Res = Value1;
-				Res.Normalize();
-				return Res;
-			}
-			break;
+		{
+			InType Res = Value1;
+			PCG::Private::MetadataTraits<InType>::Normalize(Res);
+			return Res;
+		}
 		case EPCGMetadataVectorOperation::Length:
 			DoubleValue = Value1.Size();
 			break;
@@ -344,7 +330,7 @@ FText UPCGMetadataVectorSettings::GetDefaultNodeTitle() const
 
 TArray<FPCGPreConfiguredSettingsInfo> UPCGMetadataVectorSettings::GetPreconfiguredInfo() const
 {
-	return PCGMetadataElementCommon::FillPreconfiguredSettingsInfoFromEnum<EPCGMetadataVectorOperation>({ EPCGMetadataVectorOperation::VectorOp, EPCGMetadataVectorOperation::TransformOp });
+	return FPCGPreConfiguredSettingsInfo::PopulateFromEnum<EPCGMetadataVectorOperation>({ EPCGMetadataVectorOperation::VectorOp, EPCGMetadataVectorOperation::TransformOp });
 }
 #endif // WITH_EDITOR
 
@@ -357,6 +343,17 @@ void UPCGMetadataVectorSettings::ApplyPreconfiguredSettings(const FPCGPreConfigu
 			Operation = EPCGMetadataVectorOperation(PreconfiguredInfo.PreconfiguredIndex);
 		}
 	}
+}
+
+bool UPCGMetadataVectorSettings::IsPinDefaultValueEnabled(const FName PinLabel) const
+{
+	// @todo_pcg: Remove this when transforms are enabled.
+	if (PCGMetadataVectorSettings::IsTransformOp(Operation) && PinLabel == GetInputPinLabel(1))
+	{
+		return false;
+	}
+
+	return Super::IsPinDefaultValueEnabled(PinLabel);
 }
 
 FPCGElementPtr UPCGMetadataVectorSettings::CreateElement() const

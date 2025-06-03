@@ -11,11 +11,13 @@ using System.Threading.Tasks;
 using EpicGames.AspNet;
 using EpicGames.Horde.Storage;
 using EpicGames.Serialization;
+using Jupiter.Common;
 using Jupiter.Common.Implementation;
 using Jupiter.Implementation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Primitives;
+using OpenTelemetry.Trace;
 using ContentId = Jupiter.Implementation.ContentId;
 
 namespace Jupiter.Controllers
@@ -34,8 +36,9 @@ namespace Jupiter.Controllers
 		private readonly IRequestHelper _requestHelper;
 		private readonly BufferedPayloadFactory _bufferedPayloadFactory;
 		private readonly NginxRedirectHelper _nginxRedirectHelper;
+		private readonly INamespacePolicyResolver _namespacePolicyResolver;
 
-		public CompressedBlobController(IBlobService storage, IContentIdStore contentIdStore, IDiagnosticContext diagnosticContext, IRequestHelper requestHelper, BufferedPayloadFactory bufferedPayloadFactory, NginxRedirectHelper nginxRedirectHelper)
+		public CompressedBlobController(IBlobService storage, IContentIdStore contentIdStore, IDiagnosticContext diagnosticContext, IRequestHelper requestHelper, BufferedPayloadFactory bufferedPayloadFactory, NginxRedirectHelper nginxRedirectHelper, INamespacePolicyResolver namespacePolicyResolver)
 		{
 			_storage = storage;
 			_contentIdStore = contentIdStore;
@@ -43,6 +46,7 @@ namespace Jupiter.Controllers
 			_requestHelper = requestHelper;
 			_bufferedPayloadFactory = bufferedPayloadFactory;
 			_nginxRedirectHelper = nginxRedirectHelper;
+			_namespacePolicyResolver = namespacePolicyResolver;
 		}
 
 		[HttpGet("{ns}/{id}")]
@@ -52,7 +56,8 @@ namespace Jupiter.Controllers
 
 		public async Task<IActionResult> GetAsync(
 			[Required] NamespaceId ns,
-			[Required] ContentId id)
+			[Required] ContentId id,
+			[FromQuery] bool supportsRedirect = false)
 		{
 			ActionResult? result = await _requestHelper.HasAccessToNamespaceAsync(User, Request, ns, new[] { JupiterAclAction.ReadObject });
 			if (result != null)
@@ -60,14 +65,22 @@ namespace Jupiter.Controllers
 				return result;
 			}
 
+			Tracer.CurrentSpan.SetAttribute("namespace", ns.ToString());
+
 			try
 			{
-				(BlobContents blobContents, string mediaType) = await _storage.GetCompressedObjectAsync(ns, id, HttpContext.RequestServices, supportsRedirectUri: true);
+				(BlobContents blobContents, string mediaType, BlobId? contentHash) = await _storage.GetCompressedObjectAsync(ns, id, HttpContext.RequestServices, supportsRedirectUri: supportsRedirect);
 
 				StringValues acceptHeader = Request.Headers["Accept"];
 				if (!acceptHeader.Contains("*/*") && acceptHeader.Count != 0 && !acceptHeader.Contains(mediaType))
 				{
 					return new UnsupportedMediaTypeResult();
+				}
+
+				if (contentHash != null && Request.Headers.Range.Count == 0)
+				{
+					// send the hash of the object is we are fetching the full blob
+					Response.Headers[CommonHeaders.HashHeaderName] = contentHash.ToString();
 				}
 
 				if (blobContents.RedirectUri != null)
@@ -225,15 +238,17 @@ namespace Jupiter.Controllers
 				return result;
 			}
 
+			Tracer.CurrentSpan.SetAttribute("namespace", ns.ToString());
 			_diagnosticContext.Set("Content-Length", Request.ContentLength ?? -1);
 
 			try
 			{
-				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, HttpContext.RequestAborted);
+				bool? bypassCache = _namespacePolicyResolver.GetPoliciesForNs(ns).BypassCacheOnWrite;
+				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, "put-compressed", HttpContext.RequestAborted);
 
-				ContentId identifier = await _storage.PutCompressedObjectAsync(ns, payload, id, HttpContext.RequestServices, HttpContext.RequestAborted);
+				ContentId identifier = await _storage.PutCompressedObjectAsync(ns, payload, id, HttpContext.RequestServices, HttpContext.RequestAborted, bypassCache: bypassCache);
 
-				return Ok(new BlobUploadResponse(identifier.ToString()));
+				return Ok(new BlobUploadResponse(identifier.AsBlobIdentifier()));
 			}
 			catch (HashMismatchException e)
 			{
@@ -267,7 +282,7 @@ namespace Jupiter.Controllers
 
 			try
 			{
-				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, cancellationToken);
+				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, "post-compressed", cancellationToken);
 
 				ContentId identifier = await _storage.PutCompressedObjectAsync(ns, payload, null, HttpContext.RequestServices, cancellationToken);
 
@@ -289,43 +304,39 @@ namespace Jupiter.Controllers
 			}
 		}
 
-		/*[HttpDelete("{ns}/{id}")]
-		public async Task<IActionResult> Delete(
-			[Required] string ns,
-			[Required] BlobIdentifier id)
+		[HttpDelete("{ns}/{id}")]
+		public async Task<IActionResult> DeleteAsync(
+			[Required] NamespaceId ns,
+			[Required] ContentId id)
 		{
-			ActionResult? result = await _requestHelper.HasAccessToNamespace(User, Request, ns);
+			ActionResult? result = await _requestHelper.HasAccessToNamespaceAsync(User, Request, ns, new[] { JupiterAclAction.DeleteObject });
 			if (result != null)
 			{
 				return result;
 			}
 
-			await DeleteImpl(ns, id);
+			BlobId[]? chunks = await _contentIdStore.ResolveAsync(ns, id, mustBeContentId: true);
 
+			if (chunks == null)
+			{
+				return NotFound();
+			}
+
+			foreach (BlobId chunk in chunks)
+			{
+				try
+				{
+					await _storage.DeleteObjectAsync(ns, chunk);
+				}
+				catch (BlobNotFoundException)
+				{
+					// if the blob is already missing that is fine
+				}
+			}
+
+			// TODO: we should delete the cid from the content id store as well, but it has no delete operations yet
 			return Ok();
 		}
-
-		
-		[HttpDelete("{ns}")]
-		public async Task<IActionResult> DeleteNamespace(
-			[Required] string ns)
-		{
-			ActionResult? result = await _requestHelper.HasAccessToNamespace(User, Request, ns);
-			if (result != null)
-			{
-				return result;
-			}
-
-			int deletedCount = await  _storage.DeleteNamespace(ns);
-
-			return Ok( new { Deleted = deletedCount });
-		}
-
-
-		private async Task DeleteImpl(string ns, BlobIdentifier id)
-		{
-			await _storage.DeleteObject(ns, id);
-		}*/
 	}
 
 	public class ExistCheckMultipleContentIdResponse

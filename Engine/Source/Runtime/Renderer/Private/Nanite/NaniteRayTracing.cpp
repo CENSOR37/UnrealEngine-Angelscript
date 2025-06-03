@@ -15,22 +15,25 @@
 #include "PrimitiveSceneInfo.h"
 #include "ScenePrivate.h"
 #include "SceneInterface.h"
+#include "RendererModule.h"
 
 #include "RenderGraphUtils.h"
+
+#include "RendererOnScreenNotification.h"
 
 /*
 * TODO:
 * - StagingAuxiliaryDataBuffer
 *	- Keep track of how many pages/clusters are streamed-in per resource
 *		and allocate less staging memory than the very conservative (Data.NumClusters * NANITE_MAX_CLUSTER_TRIANGLES)
-*	- Warn user if GNaniteRayTracingMaxStagingBufferSizeMB is not large enough for a specific mesh cut
 * 
 * - Defragment AuxiliaryDataBuffer
 * 
 * - VB/IB Buffers
 *	- Resize VB/IB buffers dynamically instead of always allocating max size
-*	- Warn user if max VB/IB buffer size are not large enough for a specific mesh cut
 *	- Store vertices and indices in the same buffer in a single allocation
+* 
+* - Support reserved resources to avoid copy when resizing auxiliary data buffer
 */
 
 static bool GNaniteRayTracingUpdate = true;
@@ -62,7 +65,7 @@ static FAutoConsoleVariableRef CVarNaniteRayTracingMaxNumVertices(
 	TEXT("r.RayTracing.Nanite.StreamOut.MaxNumVertices"),
 	GNaniteRayTracingMaxNumVertices,
 	TEXT("Max number of vertices to stream out per frame."),
-	ECVF_ReadOnly
+	ECVF_RenderThreadSafe
 );
 
 static int32 GNaniteRayTracingMaxNumIndices = 64 * 1024 * 1024;
@@ -70,7 +73,7 @@ static FAutoConsoleVariableRef CVarNaniteRayTracingMaxNumIndices(
 	TEXT("r.RayTracing.Nanite.StreamOut.MaxNumIndices"),
 	GNaniteRayTracingMaxNumIndices,
 	TEXT("Max number of indices to stream out per frame."),
-	ECVF_ReadOnly
+	ECVF_RenderThreadSafe
 );
 
 static int32 GNaniteRayTracingMaxBuiltPrimitivesPerFrame = 8 * 1024 * 1024;
@@ -92,7 +95,7 @@ static FAutoConsoleVariableRef CVarNaniteRayTracingMaxStagingBufferSizeMB(
 );
 
 static int32 GNaniteRayTracingBLASScratchSizeMultipleMB = 64;
-static FAutoConsoleVariableRef CVarNaniteRayTracingBLASScratchSizeMultipleMBMB(
+static FAutoConsoleVariableRef CVarNaniteRayTracingBLASScratchSizeMultipleMB(
 	TEXT("r.RayTracing.Nanite.BLASScratchSizeMultipleMB"),
 	GNaniteRayTracingBLASScratchSizeMultipleMB,
 	TEXT("Round the size of the BLAS build scratch buffer to be a multiple of this value.\n")
@@ -131,6 +134,13 @@ namespace Nanite
 	{
 		FRDGBufferDesc BufferDesc = FRDGBufferDesc::CreateStructuredDesc(BytesPerElement, NumElements);
 
+		if (!ExternalBuffer)
+		{
+			FRDGBuffer* InternalBufferNew = GraphBuilder.CreateBuffer(BufferDesc, Name);
+			ExternalBuffer = GraphBuilder.ConvertToExternalBuffer(InternalBufferNew);
+			return InternalBufferNew;
+		}
+
 		FRDGBufferRef BufferRDG = GraphBuilder.RegisterExternalBuffer(ExternalBuffer);
 
 		if (BufferDesc.GetSize() > BufferRDG->GetSize()) // grow
@@ -138,6 +148,7 @@ namespace Nanite
 			FRDGBufferRef SrcBufferRDG = BufferRDG;
 
 			BufferRDG = GraphBuilder.CreateBuffer(BufferDesc, Name);
+			ExternalBuffer = GraphBuilder.ConvertToExternalBuffer(BufferRDG);
 
 			if (bCopy)
 			{
@@ -149,6 +160,7 @@ namespace Nanite
 			FRDGBufferRef SrcBufferRDG = BufferRDG;
 
 			BufferRDG = GraphBuilder.CreateBuffer(BufferDesc, Name);
+			ExternalBuffer = GraphBuilder.ConvertToExternalBuffer(BufferRDG);
 
 			if (bCopy)
 			{
@@ -159,6 +171,8 @@ namespace Nanite
 
 		return BufferRDG;
 	}
+
+	using FAuxiliaryDataType = uint32;
 
 	static uint32 CalculateAuxiliaryDataSizeInUints(uint32 NumTriangles)
 	{
@@ -175,28 +189,66 @@ namespace Nanite
 
 	}
 
+	void FRayTracingManager::Initialize()
+	{
+#if !UE_BUILD_SHIPPING
+		ScreenMessageDelegate = FRendererOnScreenNotification::Get().AddLambda([this](TMultiMap<FCoreDelegates::EOnScreenMessageSeverity, FText >& OutMessages)
+			{
+				if (NumVerticesHighWaterMark >= GNaniteRayTracingMaxNumVertices)
+				{
+					OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Warning, FText::FromString(FString::Printf(TEXT("Nanite Ray Tracing vertex buffer overflow detected, increase 'r.RayTracing.Nanite.StreamOut.MaxNumVertices' to avoid rendering artifacts."))));
+					OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Warning, FText::FromString(FString::Printf(TEXT(" Required max num vertices for update = %d, currently = %d"), NumVerticesHighWaterMark, GNaniteRayTracingMaxNumVertices)));
+					if (NumVerticesHighWaterMark > NumVerticesHighWaterMarkPrev)
+					{
+						UE_LOG(LogRenderer, Warning, TEXT("Nanite Ray Tracing vertex buffer overflow detected, increase 'r.RayTracing.Nanite.StreamOut.MaxNumVertices' to avoid rendering artifacts.\n")
+							TEXT(" Required max num vertices for update = %d, currently = %d"), NumVerticesHighWaterMark, GNaniteRayTracingMaxNumVertices);
+						NumVerticesHighWaterMarkPrev = NumVerticesHighWaterMark;
+					}
+				}
+
+				if (NumIndicesHighWaterMark >= GNaniteRayTracingMaxNumIndices)
+				{
+					OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Warning, FText::FromString(FString::Printf(TEXT("Nanite Ray Tracing index buffer overflow detected, increase 'r.RayTracing.Nanite.StreamOut.MaxNumIndices' to avoid rendering artifacts."))));
+					OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Warning, FText::FromString(FString::Printf(TEXT(" Required max num indices for update = %d, currently = %d"), NumIndicesHighWaterMark, GNaniteRayTracingMaxNumIndices)));
+					if (NumIndicesHighWaterMark > NumIndicesHighWaterMarkPrev)
+					{
+						UE_LOG(LogRenderer, Warning, TEXT("Nanite Ray Tracing index buffer overflow detected, increase 'r.RayTracing.Nanite.StreamOut.MaxNumIndices' to avoid rendering artifacts.\n")
+							TEXT(" Required max num indices for update = %d, currently = %d"), NumIndicesHighWaterMark, GNaniteRayTracingMaxNumIndices);
+						NumIndicesHighWaterMarkPrev = NumIndicesHighWaterMark;
+					}
+				}
+
+				if (StagingBufferSizeHighWaterMark >= GNaniteRayTracingMaxStagingBufferSizeMB * (1024ull * 1024ull))
+				{
+					OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Warning, FText::FromString(FString::Printf(TEXT("Nanite Ray Tracing staging buffer overflow detected, increase 'r.RayTracing.Nanite.MaxStagingBufferSizeMB' to avoid rendering artifacts."))));
+					OutMessages.Add(FCoreDelegates::EOnScreenMessageSeverity::Warning, FText::FromString(FString::Printf(TEXT(" Required for update = %d, currently = %d"), StagingBufferSizeHighWaterMark / (1024ull * 1024ull), GNaniteRayTracingMaxStagingBufferSizeMB)));
+					if (StagingBufferSizeHighWaterMark > StagingBufferSizeHighWaterMarkPrev)
+					{
+						UE_LOG(LogRenderer, Warning, TEXT("Nanite Ray Tracing staging buffer overflow detected, increase 'r.RayTracing.Nanite.MaxStagingBufferSizeMB' to avoid rendering artifacts.\n")
+							TEXT(" Required for update = %d, currently = %d"), StagingBufferSizeHighWaterMark / (1024ull * 1024ull), GNaniteRayTracingMaxStagingBufferSizeMB);
+						StagingBufferSizeHighWaterMarkPrev = StagingBufferSizeHighWaterMark;
+					}
+				}
+			});
+#endif
+	}
+
+	void FRayTracingManager::Shutdown()
+	{
+#if !UE_BUILD_SHIPPING
+		FRendererOnScreenNotification::Get().Remove(ScreenMessageDelegate);
+#endif
+	}
+
 	void FRayTracingManager::InitRHI(FRHICommandListBase&)
 	{
-		AuxiliaryDataBuffer = AllocatePooledBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GDisabledMinAuxiliaryBufferEntries), TEXT("NaniteRayTracing.AuxiliaryDataBuffer"));
+		AuxiliaryDataBuffer = AllocatePooledBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FAuxiliaryDataType), GDisabledMinAuxiliaryBufferEntries), TEXT("NaniteRayTracing.AuxiliaryDataBuffer"));
 		SET_MEMORY_STAT(STAT_NaniteRayTracingAuxiliaryDataBuffer, AuxiliaryDataBuffer->GetSize());
-
-		FNaniteRayTracingUniformParameters Params = {};
-		// Use AuxiliaryDataBuffer as placeholder when creating the uniform buffer
-		// This is later updated with the correct SRVs
-		Params.ClusterPageData = AuxiliaryDataBuffer->GetSRV();
-		Params.HierarchyBuffer = AuxiliaryDataBuffer->GetSRV();
-		Params.RayTracingDataBuffer = AuxiliaryDataBuffer->GetSRV();
-
-		// Always initialize the uniform buffer because it's used in static binding layout.
-		UniformBuffer = TUniformBufferRef<FNaniteRayTracingUniformParameters>::CreateUniformBufferImmediate(Params, UniformBuffer_MultiFrame);
 
 		if (!DoesPlatformSupportNanite(GMaxRHIShaderPlatform))
 		{
 			return;
 		}
-		
-		StagingAuxiliaryDataBuffer = AllocatePooledBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GDisabledMinAuxiliaryBufferEntries), TEXT("NaniteRayTracing.StagingAuxiliaryDataBuffer"));
-		SET_MEMORY_STAT(STAT_NaniteRayTracingStagingAuxiliaryDataBuffer, StagingAuxiliaryDataBuffer->GetSize());
 
 		ReadbackBuffers.SetNum(MaxReadbackBuffers);
 
@@ -210,7 +262,6 @@ namespace Nanite
 
 	void FRayTracingManager::ReleaseRHI()
 	{
-		UniformBuffer.SafeRelease();
 		AuxiliaryDataBuffer.SafeRelease();
 
 		if (!bInitialized)
@@ -244,8 +295,9 @@ namespace Nanite
 
 		uint32 NaniteResourceID = INDEX_NONE;
 		uint32 NaniteHierarchyOffset = INDEX_NONE;
+		uint32 NaniteAssemblyTransformOffset = INDEX_NONE; // TODO: Nanite-Assemblies
 		uint32 NaniteImposterIndex = INDEX_NONE;
-		NaniteProxy->GetNaniteResourceInfo(NaniteResourceID, NaniteHierarchyOffset, NaniteImposterIndex);
+		NaniteProxy->GetNaniteResourceInfo(NaniteResourceID, NaniteHierarchyOffset, NaniteAssemblyTransformOffset, NaniteImposterIndex);
 
 		// TODO: Should use both ResourceID and HierarchyOffset as identifier for raytracing geometry
 		// For example, FNaniteGeometryCollectionSceneProxy can use the same ResourceID with different HierarchyOffsets
@@ -405,10 +457,16 @@ namespace Nanite
 				check(Data.NumResidentClustersUpdate > 0);
  				//check(Data.NumResidentClustersUpdate <= Data.NumClusters); // Temporary workaround: NumClusters from cooked data is not always correct for Geometry Collections: UE-194917
 
-				const uint64 NewNumAuxiliaryDataEntries = NumAuxiliaryDataEntries + CalculateAuxiliaryDataSizeInUints(Data.NumResidentClustersUpdate * NANITE_MAX_CLUSTER_TRIANGLES);
-				const uint64 NewAuxiliaryDataBufferSize = NewNumAuxiliaryDataEntries * sizeof(uint32);
+				const uint32 MaxNumTriangles = Data.NumResidentClustersUpdate * NANITE_MAX_CLUSTER_TRIANGLES;
+				const uint64 MaxNumAuxiliaryDataEntries = CalculateAuxiliaryDataSizeInUints(MaxNumTriangles);
+				const uint64 NewNumAuxiliaryDataEntries = NumAuxiliaryDataEntries + MaxNumAuxiliaryDataEntries;
+				const uint64 NewAuxiliaryDataBufferSize = NewNumAuxiliaryDataEntries * sizeof(FAuxiliaryDataType);
 
-				if (NewAuxiliaryDataBufferSize >= (uint64)GNaniteRayTracingMaxStagingBufferSizeMB * 1024ull * 1024ull)
+#if !UE_BUILD_SHIPPING
+				StagingBufferSizeHighWaterMark = FMath::Max(StagingBufferSizeHighWaterMark, MaxNumAuxiliaryDataEntries * sizeof(FAuxiliaryDataType));
+#endif
+
+				if (NewAuxiliaryDataBufferSize >= (uint64)GNaniteRayTracingMaxStagingBufferSizeMB * (1024ull * 1024ull))
 				{
 					break;
 				}
@@ -442,7 +500,6 @@ namespace Nanite
 
 		if (ToUpdate.IsEmpty())
 		{
-			// TODO: shrink staging buffer
 			return;
 		}
 
@@ -506,30 +563,19 @@ namespace Nanite
 		{
 			const uint32 BufferNumAuxiliaryDataEntries = FMath::Max(NumAuxiliaryDataEntries, GMinAuxiliaryBufferEntries);
 			const bool bCopy = false;
-			StagingAuxiliaryDataBufferRDG = ResizeBufferIfNeeded(GraphBuilder, StagingAuxiliaryDataBuffer, sizeof(uint32), BufferNumAuxiliaryDataEntries, TEXT("NaniteRayTracing.StagingAuxiliaryDataBuffer"), bCopy, EAllowShrinking::Yes);
-			StagingAuxiliaryDataBuffer = GraphBuilder.ConvertToExternalBuffer(StagingAuxiliaryDataBufferRDG);
+			StagingAuxiliaryDataBufferRDG = ResizeBufferIfNeeded(GraphBuilder, StagingAuxiliaryDataBuffer, sizeof(FAuxiliaryDataType), BufferNumAuxiliaryDataEntries, TEXT("NaniteRayTracing.StagingAuxiliaryDataBuffer"), bCopy, EAllowShrinking::Yes);
 
 			SET_MEMORY_STAT(STAT_NaniteRayTracingStagingAuxiliaryDataBuffer, StagingAuxiliaryDataBufferRDG->GetSize());
 		}
 
-		if (VertexBuffer == nullptr)
-		{
-			VertexBuffer = AllocatePooledBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(float), GNaniteRayTracingMaxNumVertices * 3), TEXT("NaniteRayTracing.VertexBuffer"));
-		}
+		FRDGBufferRef VertexBufferRDG = ResizeBufferIfNeeded(GraphBuilder, VertexBuffer, sizeof(float), GNaniteRayTracingMaxNumVertices * 3, TEXT("NaniteRayTracing.VertexBuffer"), /*bCopy*/ false, EAllowShrinking::Yes);
 
-		if (IndexBuffer == nullptr)
-		{
-			IndexBuffer = AllocatePooledBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GNaniteRayTracingMaxNumIndices), TEXT("NaniteRayTracing.IndexBuffer"));
-		}
-
-		FRDGBufferRef VertexBufferRDG = GraphBuilder.RegisterExternalBuffer(VertexBuffer);
-		FRDGBufferRef IndexBufferRDG = GraphBuilder.RegisterExternalBuffer(IndexBuffer);
+		FRDGBufferRef IndexBufferRDG = ResizeBufferIfNeeded(GraphBuilder, IndexBuffer, sizeof(uint32), GNaniteRayTracingMaxNumIndices, TEXT("NaniteRayTracing.IndexBuffer"), /*bCopy*/ false, EAllowShrinking::Yes);
 
 		StreamOutData(
 			GraphBuilder,
 			GetGlobalShaderMap(GetFeatureLevel()),
 			SceneUniformBuffer,
-			NodesAndClusterBatchesBuffer,
 			GetCutError(),
 			ToUpdate.Num(),
 			RequestBuffer,
@@ -583,6 +629,21 @@ namespace Nanite
 	{
 		const bool bUsingNaniteRayTracing = GetRayTracingMode() != ERayTracingMode::Fallback;
 
+		if (!bUsingNaniteRayTracing && !bUpdating)
+		{
+			StagingAuxiliaryDataBuffer.SafeRelease();
+			SET_MEMORY_STAT(STAT_NaniteRayTracingStagingAuxiliaryDataBuffer, 0);
+
+			VertexBuffer.SafeRelease();
+			IndexBuffer.SafeRelease();
+
+#if !UE_BUILD_SHIPPING
+			NumVerticesHighWaterMark = 0;
+			NumIndicesHighWaterMark = 0;
+			StagingBufferSizeHighWaterMark = 0;
+#endif
+		}
+
 		// process PendingRemoves
 		{
 			TSet<uint32> StillPendingRemoves;
@@ -611,15 +672,15 @@ namespace Nanite
 			Swap(PendingRemoves, StillPendingRemoves);
 		}
 
-		int32 NumPrimitivesScheduled = 0;
+		const uint32 PrevScheduledBuildsNumPrimitives = ScheduledBuildsNumPrimitives;
 
 		// scheduling pending builds
 		{
-			checkf(ScheduledBuilds.IsEmpty(), TEXT("Scheduled builds were not dispatched last frame."));
-
+			const uint32 PrevNumScheduled = ScheduledBuilds.Num();
+			
 			for (const FPendingBuild& PendingBuild : PendingBuilds)
 			{
-				if (NumPrimitivesScheduled >= GNaniteRayTracingMaxBuiltPrimitivesPerFrame)
+				if (ScheduledBuildsNumPrimitives >= GNaniteRayTracingMaxBuiltPrimitivesPerFrame)
 				{
 					break;
 				}
@@ -629,7 +690,7 @@ namespace Nanite
 
 				const FRayTracingGeometryInitializer& Initializer = Data.RayTracingGeometryRHI->GetInitializer();
 
-				NumPrimitivesScheduled += Initializer.TotalPrimitiveCount;
+				ScheduledBuildsNumPrimitives += Initializer.TotalPrimitiveCount;
 
 				if (Data.AuxiliaryDataOffset != INDEX_NONE)
 				{
@@ -656,9 +717,9 @@ namespace Nanite
 
 			// not using RemoveAtSwap to avoid starving requests in the middle
 			// not expecting significant number of elements remaining anyway
-			PendingBuilds.RemoveAt(0, ScheduledBuilds.Num());
+			PendingBuilds.RemoveAt(0, ScheduledBuilds.Num() - PrevNumScheduled);
 
-			DEC_DWORD_STAT_BY(STAT_NaniteRayTracingPendingBuilds, ScheduledBuilds.Num());
+			DEC_DWORD_STAT_BY(STAT_NaniteRayTracingPendingBuilds, ScheduledBuilds.Num() - PrevNumScheduled);
 		}
 
 		while (ReadbackBuffersNumPending > 0)
@@ -699,6 +760,11 @@ namespace Nanite
 						DEC_DWORD_STAT_BY(STAT_NaniteRayTracingInFlightUpdates, 1);
 						INC_DWORD_STAT_BY(STAT_NaniteRayTracingFailedStreamOutRequests, 1);
 
+#if !UE_BUILD_SHIPPING
+						NumVerticesHighWaterMark = FMath::Max(NumVerticesHighWaterMark, (int32)Header->NumVertices);
+						NumIndicesHighWaterMark = FMath::Max(NumIndicesHighWaterMark, (int32)Header->NumIndices);
+#endif
+
 						continue;
 					}
 
@@ -732,9 +798,9 @@ namespace Nanite
 
 					FRayTracingGeometryRHIRef RayTracingGeometryRHI = RHICreateRayTracingGeometry(Initializer);
 
-					if (NumPrimitivesScheduled < GNaniteRayTracingMaxBuiltPrimitivesPerFrame)
+					if (ScheduledBuildsNumPrimitives < GNaniteRayTracingMaxBuiltPrimitivesPerFrame)
 					{
-						NumPrimitivesScheduled += RayTracingGeometryRHI->GetInitializer().TotalPrimitiveCount;
+						ScheduledBuildsNumPrimitives += RayTracingGeometryRHI->GetInitializer().TotalPrimitiveCount;
 
 						Data.RayTracingGeometryRHI = MoveTemp(RayTracingGeometryRHI);
 
@@ -781,7 +847,7 @@ namespace Nanite
 			}
 		}
 
-		INC_DWORD_STAT_BY(STAT_NaniteRayTracingScheduledBuildsNumPrimitives, NumPrimitivesScheduled);
+		INC_DWORD_STAT_BY(STAT_NaniteRayTracingScheduledBuildsNumPrimitives, ScheduledBuildsNumPrimitives - PrevScheduledBuildsNumPrimitives);
 	}
 
 	bool FRayTracingManager::ProcessBuildRequests(FRDGBuilder& GraphBuilder)
@@ -810,14 +876,12 @@ namespace Nanite
 			}
 
 			const uint32 NumAuxiliaryDataEntries = FMath::Max((uint32)AuxiliaryDataAllocator.GetMaxSize(), MinAuxiliaryBufferEntries);
-			const bool bCopy = true;
-			AuxiliaryDataBufferRDG = ResizeBufferIfNeeded(GraphBuilder, AuxiliaryDataBuffer, sizeof(uint32), NumAuxiliaryDataEntries, TEXT("NaniteRayTracing.AuxiliaryDataBuffer"), bCopy, AllowShrinking);
-			AuxiliaryDataBuffer = GraphBuilder.ConvertToExternalBuffer(AuxiliaryDataBufferRDG);
+			AuxiliaryDataBufferRDG = ResizeBufferIfNeeded(GraphBuilder, AuxiliaryDataBuffer, sizeof(FAuxiliaryDataType), NumAuxiliaryDataEntries, TEXT("NaniteRayTracing.AuxiliaryDataBuffer"), /*bCopy*/ true, AllowShrinking);
 
 			SET_MEMORY_STAT(STAT_NaniteRayTracingAuxiliaryDataBuffer, AuxiliaryDataBufferRDG->GetSize());
 		}
 
-		FRDGBufferRef StagingAuxiliaryDataBufferRDG = GraphBuilder.RegisterExternalBuffer(StagingAuxiliaryDataBuffer);
+		FRDGBufferRef StagingAuxiliaryDataBufferRDG = ScheduledBuilds.IsEmpty() ? nullptr : GraphBuilder.RegisterExternalBuffer(StagingAuxiliaryDataBuffer);
 
 		TArray<FRayTracingGeometryBuildParams> BuildParams;
 		uint32 BLASScratchSize = 0;
@@ -843,7 +907,7 @@ namespace Nanite
 			DEC_DWORD_STAT_BY(STAT_NaniteRayTracingInFlightUpdates, 1);
 
 			// copy from staging to persistent auxiliary data buffer
-			AddCopyBufferPass(GraphBuilder, AuxiliaryDataBufferRDG, Data.AuxiliaryDataOffset * sizeof(uint32), StagingAuxiliaryDataBufferRDG, Data.StagingAuxiliaryDataOffset * sizeof(uint32), Data.AuxiliaryDataSize * sizeof(uint32));
+			AddCopyBufferPass(GraphBuilder, AuxiliaryDataBufferRDG, Data.AuxiliaryDataOffset * sizeof(FAuxiliaryDataType), StagingAuxiliaryDataBufferRDG, Data.StagingAuxiliaryDataOffset * sizeof(FAuxiliaryDataType), Data.AuxiliaryDataSize * sizeof(FAuxiliaryDataType));
 			Data.StagingAuxiliaryDataOffset = INDEX_NONE;
 		}
 
@@ -853,6 +917,7 @@ namespace Nanite
 		INC_DWORD_STAT_BY(STAT_NaniteRayTracingScheduledBuilds, ScheduledBuilds.Num());
 
 		ScheduledBuilds.Empty();
+		ScheduledBuildsNumPrimitives = 0;
 
 		bool bAnyBlasRebuilt = false;
 
@@ -919,6 +984,38 @@ namespace Nanite
 	float FRayTracingManager::GetCutError() const
 	{
 		return GNaniteRayTracingCutError;
+	}
+
+	void FRayTracingManager::EndFrame()
+	{
+		// clear RDG resources since they can't be reused over multiple frames
+		UniformBuffer = nullptr;
+	}
+
+	void FRayTracingManager::UpdateUniformBuffer(FRDGBuilder& GraphBuilder, bool bShouldRenderNanite)
+	{
+		FNaniteRayTracingUniformParameters* Parameters = GraphBuilder.AllocParameters<FNaniteRayTracingUniformParameters>();
+
+		if (bShouldRenderNanite && bCurrentMode != ERayTracingMode::Fallback)
+		{
+			Parameters->PageConstants.X = 0;
+			Parameters->PageConstants.Y = Nanite::GStreamingManager.GetMaxStreamingPages();
+			Parameters->MaxNodes = Nanite::FGlobalResources::GetMaxNodes();
+			Parameters->ClusterPageData = Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
+			Parameters->HierarchyBuffer = Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
+			Parameters->RayTracingDataBuffer = Nanite::GRayTracingManager.GetAuxiliaryDataSRV(GraphBuilder);
+		}
+		else
+		{
+			Parameters->PageConstants.X = 0;
+			Parameters->PageConstants.Y = 0;
+			Parameters->MaxNodes = 0;
+			Parameters->ClusterPageData = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultByteAddressBuffer(GraphBuilder, 4u));
+			Parameters->HierarchyBuffer = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultByteAddressBuffer(GraphBuilder, 4u));
+			Parameters->RayTracingDataBuffer = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer<uint32>(GraphBuilder));
+		}
+
+		UniformBuffer = GraphBuilder.CreateUniformBuffer(Parameters);
 	}
 
 	TGlobalResource<FRayTracingManager> GRayTracingManager;

@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Misc/Guid.h"
+#include "Containers/Map.h"
 #include "ILauncherDeviceGroup.h"
 #include "ILauncherProfileLaunchRole.h"
 
@@ -137,6 +138,26 @@ namespace ELauncherProfilePackagingModes
 }
 
 
+namespace ELauncherProfileIncrementalCookMode
+{
+	/**
+	 * Enumerates modes in which the launcher handles incremental cooking
+	 */
+	enum Type
+	{
+		/** Do not cook incrementally (default). */
+		None,
+
+		/** -iterativecooking : Only recook specifically modified assets without recooking dependencies. This is the legacy method and is must less robust. */
+		ModifiedOnly,
+
+		/** -cookincremental : Recook modified assets and any dependencies. This is the new method and is currently slower but far more robust. */
+		ModifiedAndDependencies,
+	};
+}
+
+
+
 namespace ELauncherProfileValidationErrors
 {
 	/**
@@ -186,8 +207,11 @@ namespace ELauncherProfileValidationErrors
 		/** The platform SDK is not installed but is required. */
 		NoPlatformSDKInstalled,
 
-		/** The profile has unversioned and incrimental specified these are not compatible together */
-		UnversionedAndIncrimental,
+		/** The profile has unversioned and incremental specified these are not compatible together */
+		UnversionedAndIncremental,
+
+		/** Deprecated, do not use */
+		UnversionedAndIncrimental UE_DEPRECATED(5.6, "Update to use the correctly spelt 'ELauncherProfileValidationErrors::UnversionedAndIncremental' instead") = UnversionedAndIncremental,
 
 		/** generating patch requires cook by the book mode*/
 		GeneratingPatchesCanOnlyRunFromByTheBookCookMode,
@@ -231,11 +255,14 @@ namespace ELauncherProfileValidationErrors
 		/** Build Target is required */
 		BuildTargetIsRequired,
 
-		/** FallbackBuild Target is required */
+		/** Fallback Build Target is required */
 		FallbackBuildTargetIsRequired,
 
 		/** Packaging and deploying are mutually exclusive */
 		CopyToDeviceRequiresNoPackaging,
+
+		/** Zen Pak Streaming requires deployment and launching */
+		ZenPakStreamingRequiresDeployAndLaunch,
 
 		Count
 	};
@@ -484,6 +511,11 @@ public:
 
 	/** Sets all profile settings to their defaults. */
 	virtual void SetDefaults( ) = 0;
+
+	/** 
+	 * Ensures this profile has an Id, if it doesn't already have one
+	 */
+	virtual void AssignId( bool bOverrideExisting = false) = 0;
 
 	/**
 	 * Updates the name of the profile.
@@ -752,6 +784,7 @@ public:
 	/**
 	 * Should we stage the pak files from the base release version this patch is built on
 	 */
+	UE_DEPRECATED(5.6, "ShouldStageBaseReleasePaks is no longer used")
 	virtual bool ShouldStageBaseReleasePaks() const = 0;
 
 	/**
@@ -779,12 +812,21 @@ public:
 	virtual bool IsBuildingUAT() const = 0;
 
 	/**
-	 * Checks whether incremental cooking is enabled.
+	 * Checks whether legacy incremental cooking is enabled.
 	 *
 	 * @return true if cooking incrementally, false otherwise.
 	 * @see SetIncrementalCooking
 	 */
+	UE_DEPRECATED(5.6, "Use GetIncrementalCookMode instead")
 	virtual bool IsCookingIncrementally( ) const = 0;
+
+	/**
+	 * Get the current incremental cook mode
+	 * 
+	 * @return incremental cook mode
+	 * @see SetIncrementalCookMode
+	 */ 
+	virtual ELauncherProfileIncrementalCookMode::Type GetIncrementalCookMode() const = 0;
 
 
 	virtual bool IsIterateSharedCookedBuild() const =0;
@@ -1158,6 +1200,7 @@ public:
 	 */
 	virtual void SetGeneratePatch( bool InShouldGeneratePatch ) = 0;
 	virtual void SetAddPatchLevel( bool InAddPatchLevel) = 0;
+	UE_DEPRECATED(5.6, "ShouldStageBaseReleasePaks is no longer used")
 	virtual void SetStageBaseReleasePaks(bool InStageBaseReleasePaks) = 0;
 
 	virtual bool IsCreatingDLC() const = 0;
@@ -1187,12 +1230,22 @@ public:
 	virtual void SetHideFileServerWindow( bool Hide ) = 0;
 
 	/**
-	 * Sets incremental cooking.
+	 * Sets legacy incremental cooking.
 	 *
 	 * @param Incremental Whether cooking should be incremental.
 	 * @see IsCookingIncrementally
 	 */
+	UE_DEPRECATED(5.6, "Use SetIncrementalCookMode instead")
 	virtual void SetIncrementalCooking( bool Incremental ) = 0;
+
+	/**
+	 * Set the incremental cook mode.
+	 * 
+	 * @param Mode the incremental cooking mode to use
+	 * @see GetIncrementalCookMode
+	 */
+	virtual void SetIncrementalCookMode( ELauncherProfileIncrementalCookMode::Type Mode ) = 0;
+
 
 	virtual void SetIterateSharedCookedBuild( bool IterateSharedCookedBuild ) = 0;
 
@@ -1356,7 +1409,7 @@ public:
 	virtual bool IsUsingIoStore() const = 0;
 
 	/**
-	 * Sets whether to use the Zen storage server
+	 * Sets whether to use the Zen storage server. Note, this property is ignored if the project itself is configured to use Zen store (via UProjectPackagingSettings::bUseZenStore)
 	 * @param bUseZenStore Whether to use the Zen storage server
 	 */
 	virtual void SetUseZenStore(bool bUseZenStore) = 0;
@@ -1367,6 +1420,49 @@ public:
 	 * @return true if using Zen storage server
 	 */
 	virtual bool IsUsingZenStore() const = 0;
+
+	/**
+	 * Set whether to import a Zen snapshot before cooking.
+	 * 
+	 * @param Import Whether to import a Zen snapshot
+	 */
+	virtual void SetImportingZenSnapshot( bool Import ) = 0;
+
+	/**
+	 * Checks whether a Zen snapshot will be imported before cooking.
+	 * 
+	 * @return true if importing a Zen snapshot, false otherwise
+	 */
+	virtual bool IsImportingZenSnapshot() const = 0;
+
+	/**
+	 * Set whether to use Zen pak streaming.
+	 * 
+	 * @param UseZenPakStreaming Whether use Zen pak streaming.
+	 */
+	virtual void SetUseZenPakStreaming( bool UseZenPakStreaming ) = 0;
+
+	/**
+	 * Checks whether Zen pak streaming will be used.
+	 * 
+	 * @return true if using Zen pak streaming, false otherwise
+	 */
+	virtual bool IsUsingZenPakStreaming() const = 0;
+
+	/**
+	 * Sets whether to use Zen pak streaming from the given path.
+	 * Assumes the path contains a suitable build
+	 * 
+	 * @param Path Path to the build to use for Zen pak streaming
+	 */
+	virtual void SetZenPakStreamingPath( const FString& Path ) = 0;
+
+	/**
+	 * Get the current Zen pak streaming path, if it is being used.
+	 * 
+	 * @return current Zen pak streaming path, if any
+	 */
+	virtual FString GetZenPakStreamingPath() const = 0;
 
 	/**
 	 * Sets whether to make a binary config file during packaging
@@ -1400,6 +1496,36 @@ public:
 	 */
 	virtual bool IsDeviceASimulator() const = 0;
 
+	/** 
+	 * Sets the client architecture(s) to build (x64, arm64 etc). Leave empty to use the default
+	 */
+	virtual void SetClientArchitectures( const TArray<FString>& InArchitectures ) = 0;
+
+	/**
+	 * Returns the client architecture(s) that will be build. empty means the default will be used
+	 */
+	virtual const TArray<FString>& GetClientArchitectures() const = 0;
+	
+	/** 
+	 * Sets the server architecture(s) to build (x64, arm64 etc). Leave empty to use the default
+	 */
+	virtual void SetServerArchitectures( const TArray<FString>& InArchitectures ) = 0;
+
+	/**
+	 * Returns the server architecture(s) that will be build. empty means the default will be used
+	 */
+	virtual const TArray<FString>& GetServerArchitectures() const = 0;
+
+	/** 
+	 * Sets the editor architecture(s) to build (x64, arm64 etc). Leave empty to use the default
+	 */
+	virtual void SetEditorArchitectures( const TArray<FString>& InArchitectures ) = 0;
+
+	/**
+	 * Returns the editor architecture(s) that will be build. empty means the default will be used
+	 */
+	virtual const TArray<FString>& GetEditorArchitectures() const = 0;
+
 public:
 	/**
 	 * Helper function to get all of the build targets available for this profile, based on its current project & cook platforms
@@ -1410,6 +1536,16 @@ public:
 	 * Whether the profile will require an explicit -target=XXX parameter
 	 */
 	virtual bool RequiresExplicitBuildTargetName() const = 0;
+
+	/**
+	 * Key-Value pairs for extsibility. Not user-facing.
+	 */
+	virtual TMap<FString,FString>& GetCustomStringProperties() = 0;
+
+	/**
+	 * Key-Value pairs for extsibility. Not user-facing.
+	 */
+	virtual TMap<FString, bool>& GetCustomBoolProperties() = 0;
 
 public:
 

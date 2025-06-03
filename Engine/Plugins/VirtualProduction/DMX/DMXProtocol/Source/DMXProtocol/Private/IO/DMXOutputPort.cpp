@@ -14,8 +14,9 @@
 #include "IO/DMXOutputPortConfig.h"
 #include "IO/DMXPortManager.h"
 #include "IO/DMXRawListener.h"
-#include <limits>
+#include "Misc/ExpressionParserTypes.h"
 #include "Misc/FrameRate.h"
+#include <limits>
 
 
 #define LOCTEXT_NAMESPACE "DMXOutputPort"
@@ -682,6 +683,15 @@ void FDMXOutputPort::UpdateFromConfig(FDMXOutputPortConfig& InOutOutputPortConfi
 	DelayFrameRate = OutputPortConfig.GetDelayFrameRate();
 
 	CommunicationDeterminator.SetLoopbackToEngine(OutputPortConfig.NeedsLoopbackToEngine());
+
+	const bool bValidDeviceAddress = FDMXProtocolUtils::GetLocalNetworkInterfaceCardIPs().ContainsByPredicate([this](const TSharedPtr<FString>& IPAddress)
+		{
+			return *IPAddress == DeviceAddress;
+		});
+	if (!bValidDeviceAddress && !IsRunningCookCommandlet())
+	{
+		UE_LOG(LogDMXProtocol, Warning, TEXT("Cannot register Output Port %s. Device Address '%s' does not exist on the local machine."), *PortName, *DeviceAddress);
+	}
 
 	// Re-register the port if required
 	if (bNeedsUpdateRegistration)

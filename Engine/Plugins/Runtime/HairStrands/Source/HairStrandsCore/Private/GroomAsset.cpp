@@ -87,6 +87,9 @@ static TAutoConsoleVariable<int32> GHairStrandsWarningLogVerbosity(
 static int32 GHairStrandsDDCLogEnable = 0;
 static FAutoConsoleVariableRef CVarHairStrandsDDCLogEnable(TEXT("r.HairStrands.DDCLog"), GHairStrandsDDCLogEnable, TEXT("Enable DDC logging for groom assets and groom binding assets"));
 
+static int32 GHairStrandsReleaseResourceBeforeBuildingData = 1;
+static FAutoConsoleVariableRef CVarHairStrandsReleaseResourceBeforeBuildingData(TEXT("r.HairStrands.ReleaseResourceBeforeBuildingData"), GHairStrandsReleaseResourceBeforeBuildingData, TEXT("Experimental settings for releasing resources prior to building data. This avoids issue when reloading groom."));
+
 static EGroomLODMode InternalGetHairStrandsLODMode()
 {
 	return GetHairStrandsLODMode() > 0 ? EGroomLODMode::Auto : EGroomLODMode::Manual;
@@ -530,18 +533,19 @@ static bool BuildHairGroup_Strands(
 	const TArray<FHairGroupsInterpolation>& InHairGroupsInterpolation,
 	const TArray<FHairGroupsLOD>& InHairGroupsLOD,
 	TArray<FHairGroupInfoWithVisibility>& OutHairGroupsInfo,
-	TArray<FHairGroupPlatformData>& OutHairGroupsData)
+	TArray<FHairGroupPlatformData>& OutHairGroupsData, 
+	const bool bBuildSourceMapping)
 {
 	const bool bIsValid = HairDescriptionGroups.IsValid();
 	if (bIsValid)
 	{
 		const FHairDescriptionGroup& HairGroup = HairDescriptionGroups.HairGroups[GroupIndex];
 		check(GroupIndex <= HairDescriptionGroups.HairGroups.Num());
-		check(GroupIndex == HairGroup.Info.GroupID);
+		check(GroupIndex == HairGroup.Info.GroupIndex);
 
 		FHairStrandsDatas StrandsData;
 		FHairStrandsDatas GuidesData;
-		FGroomBuilder::BuildData(HairGroup, InHairGroupsInterpolation[GroupIndex], OutHairGroupsInfo[GroupIndex], StrandsData, GuidesData);
+		FGroomBuilder::BuildData(HairGroup, InHairGroupsInterpolation[GroupIndex], OutHairGroupsInfo[GroupIndex], StrandsData, GuidesData, true/*bAllowCurveReordering*/, true/*bApplyDecimation*/, bBuildSourceMapping);
 
 		FGroomBuilder::BuildBulkData(HairGroup.Info, GuidesData, OutHairGroupsData[GroupIndex].Guides.BulkData, false /*bAllowCompression*/);
 		FGroomBuilder::BuildBulkData(HairGroup.Info, StrandsData, OutHairGroupsData[GroupIndex].Strands.BulkData, true /*bAllowCompression*/);
@@ -559,6 +563,15 @@ static bool BuildHairGroup_Strands(
 		}
 
 		FGroomBuilder::BuildClusterBulkData(StrandsData, HairDescriptionGroups.Bounds.SphereRadius, InHairGroupsLOD[GroupIndex], OutHairGroupsData[GroupIndex].Strands.ClusterBulkData);
+
+		// Curve prototype
+		if (IsRenderCurveEnabled())
+		{
+			FHairStrandsDatas StrandsDataNoShuffled;
+			FHairStrandsDatas GuidesDataNoShuffled;
+			FGroomBuilder::BuildData(HairGroup, InHairGroupsInterpolation[GroupIndex], OutHairGroupsInfo[GroupIndex], StrandsDataNoShuffled, GuidesDataNoShuffled, false /*bAllowCurveReordering*/);
+			FGroomBuilder::BuildRenderCurveResourceBulkData(StrandsDataNoShuffled, OutHairGroupsData[GroupIndex].Strands.CurveResourceData);
+		}
 	}
 	return bIsValid;
 }
@@ -790,6 +803,20 @@ void UGroomAsset::Serialize(FArchive& Ar)
 	uint8 ClassDataStripFlags = GenerateClassStripFlags(Ar);
 	ApplyStripFlags(ClassDataStripFlags, Ar.CookingTarget());
 
+	TObjectPtr<UDataflow> StrippedDataflowAsset = nullptr;
+	bool bStrippedDataflowData = false;
+		
+	bool bIsCookedOrCooking = Ar.IsCooking();
+	if ((bIsCookedOrCooking && Ar.IsSaving()) || (Ar.IsCountingMemory() && Ar.IsFilterEditorOnly()))
+	{
+#if WITH_EDITOR
+		// The dataflow asset is only needed for the editor, so we just remove it when cooking 
+		StrippedDataflowAsset = DataflowSettings.GetDataflowAsset();
+		DataflowSettings.SetDataflowAsset(nullptr);
+		bStrippedDataflowData = true;
+#endif
+	}
+
 	Super::Serialize(Ar);
 
 	Ar.UsingCustomVersion(FPhysicsObjectVersion::GUID);
@@ -847,6 +874,14 @@ void UGroomAsset::Serialize(FArchive& Ar)
 			}
 		}
 #endif // WITH_EDITORONLY_DATA
+
+		// Important : this needs to remain after the call to Super::Serialize
+		if (bStrippedDataflowData)
+		{
+#if WITH_EDITORONLY_DATA
+			DataflowSettings.SetDataflowAsset(StrippedDataflowAsset);
+#endif
+		}
 	}
 	else
 	{
@@ -1162,7 +1197,7 @@ void UGroomAsset::UpdateHairGroupsInfo()
 	for (FHairGroupPlatformData& Data: GetHairGroupsPlatformData())
 	{
 		FHairGroupInfoWithVisibility& Info = GetHairGroupsInfo()[GroupIndex];
-		Info.GroupID = GroupIndex;
+		Info.GroupIndex = GroupIndex;
 		Info.NumCurves = Data.Strands.BulkData.GetNumCurves();
 		Info.NumGuides = Data.Guides.BulkData.GetNumCurves();
 		Info.NumCurveVertices = Data.Strands.BulkData.GetNumPoints();
@@ -1509,10 +1544,11 @@ static bool IsStrandsInterpolationAttributes(const FName PropertyName)
 		|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairDecimationSettings, VertexDecimation)
 
 
-		// Add dependency on simulation and per LOD-simulation/global-interpolation to strip-out interpolation data if there are not needed
+		// Add dependency on simulation, on deformer, and on per LOD-simulation/global-interpolation to strip-out interpolation data if there are not needed
 		|| PropertyName == UGroomAsset::GetEnableGlobalInterpolationMemberName()
 		|| PropertyName == UGroomAsset::GetEnableSimulationCacheMemberName()
 		|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairSolverSettings, EnableSimulation)
+		|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairSolverSettings, bEnableDeformation)
 
 		// Decimation control needs to force a rebuild
 		|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairLODSettings, CurveDecimation)
@@ -1566,12 +1602,21 @@ static bool IsRiggingSettings(const FName PropertyName)
 
 static bool IsCardsAttributes(const FName PropertyName)
 {
-	return PropertyName == UGroomAsset::GetHairGroupsCardsMemberName();
+	return PropertyName == UGroomAsset::GetHairGroupsCardsMemberName()
+	|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairGroupsCardsSourceDescription, GuideType)
+	|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairGroupsCardsSourceDescription, ImportedMesh)
+//	|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairGroupsCardsSourceDescription, Textures)
+	|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairGroupsCardsSourceDescription, GroupIndex)
+	|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairGroupsCardsSourceDescription, LODIndex);
 }
 
 static bool IsMeshesAttributes(const FName PropertyName)
 {
-	return PropertyName == UGroomAsset::GetHairGroupsMeshesMemberName();
+	return PropertyName == UGroomAsset::GetHairGroupsMeshesMemberName()
+	|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairGroupsMeshesSourceDescription, ImportedMesh)
+//	|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairGroupsMeshesSourceDescription, Textures)
+	|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairGroupsMeshesSourceDescription, GroupIndex)
+	|| PropertyName == GET_MEMBER_NAME_CHECKED(FHairGroupsMeshesSourceDescription, LODIndex);
 }
 
 bool UGroomAsset::Modify(bool bAlwaysMarkDirty)
@@ -1611,7 +1656,7 @@ void UGroomAsset::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedE
 			CachedHairGroupsMeshes.Init(Dirty, GroupCount);
 		}
 	}
-	if(PropertyName == GET_MEMBER_NAME_CHECKED(FHairSolverSettings, NiagaraSolver))
+	else if(PropertyName == GET_MEMBER_NAME_CHECKED(FHairSolverSettings, NiagaraSolver))
 	{
 		UpdatePhysicsSystems();
 	}
@@ -1870,6 +1915,12 @@ static void InternalSerializeStrand(FArchive& Ar, UObject* Owner, FHairGroupPlat
 			if (bData)	{ StrandData.ClusterBulkData.SerializeData(Ar, Owner); }
 		}
 
+		// Experimental curve rendering
+		if (IsRenderCurveEnabled())
+		{
+			if (bHeader){ StrandData.CurveResourceData.Serialize(Ar, Owner); }
+		}
+
 		#if WITH_EDITORONLY_DATA
 		// Pre-warm DDC cache
 		const bool bPreWarmCache = Ar.IsLoading() && bHeader && !bData;
@@ -2053,9 +2104,7 @@ void UGroomAsset::SetNumGroup(uint32 InGroupCount, bool bResetGroupData, bool bR
 		{
 			if (GroupLOD.LODs.IsEmpty())
 			{
-				FHairLODSettings& S = GroupLOD.LODs.AddDefaulted_GetRef();
-				S.ScreenSize = 1;
-				S.CurveDecimation = 1;
+				GroupLOD = FHairGroupsLOD::GetDefault();
 			}
 		}
 	}
@@ -2084,6 +2133,31 @@ void UGroomAsset::SetNumGroup(uint32 InGroupCount, bool bResetGroupData, bool bR
 	CardsDerivedDataKey.SetNum(InGroupCount);
 	MeshesDerivedDataKey.SetNum(InGroupCount);
 #endif
+}
+
+void UGroomAsset::ClearNumGroup(uint32 InGroupCount)
+{
+	ReleaseResource();
+
+	const FHairGroupsLOD Default = FHairGroupsLOD::GetDefault();
+
+	GetHairGroupsPlatformData().Init(FHairGroupPlatformData(), InGroupCount);
+	GetHairGroupsResources().Init(FHairGroupResources(), InGroupCount);
+	GetHairGroupsPhysics().Init(FHairGroupsPhysics(), InGroupCount);
+	GetHairGroupsRendering().Init(FHairGroupsRendering(), InGroupCount);
+	GetHairGroupsInterpolation().Init(FHairGroupsInterpolation(), InGroupCount);	
+	GetHairGroupsLOD().Init(Default, InGroupCount);
+	GetHairGroupsInfo().Init(FHairGroupInfoWithVisibility(), InGroupCount);
+	GetEffectiveLODBias().Init(0, InGroupCount);
+	// The following groups remain unchanged:
+	// * HairGroupsCards
+	// * GetHairGroupsMeshes()
+	// * GetHairGroupsMaterials()
+	#if WITH_EDITORONLY_DATA
+	StrandsDerivedDataKey.Init(FString(), InGroupCount);
+	CardsDerivedDataKey.Init(FString(), InGroupCount);
+	MeshesDerivedDataKey.Init(FString(), InGroupCount);
+	#endif
 }
 
 void UGroomAsset::SetStableRasterization(bool bEnable)
@@ -2134,7 +2208,7 @@ namespace GroomDerivedDataCacheUtils
 		return FDerivedDataCacheInterface::BuildCacheKey(*(TEXT("GROOM_V") + FGroomBuilder::GetVersion() + TEXT("_")), *GetGroomDerivedDataVersion(), *KeySuffix);
 	}
 
-	void SerializeHairInterpolationSettingsForDDC(FArchive& Ar, uint32 GroupIndex, FHairGroupsInterpolation& InterpolationSettings, FHairGroupsLOD& LODSettings, bool bRequireInterpolationData)
+	void SerializeHairSettingsForDDC(FArchive& Ar, uint32 GroupIndex, FHairGroupsInterpolation& InterpolationSettings, FHairGroupsLOD& LODSettings, FHairGroupsPhysics& PhysicsSettings, bool bRequireInterpolationData)
 	{
 		bool bSupportCompressedPosition = DoesHairStrandsSupportCompressedPosition();
 		bool bSupportTriangleStrip = GetHairStrandsUsesTriangleStrips();
@@ -2147,6 +2221,7 @@ namespace GroomDerivedDataCacheUtils
 
 		InterpolationSettings.BuildDDCKey(Ar);
 		LODSettings.BuildDDCKey(Ar);
+		PhysicsSettings.BuildDDCKey(Ar);
 	}
 
 	// Geneate DDC key for an entire hair group (i.e. with all its LODs) for cards data
@@ -2231,7 +2306,7 @@ namespace GroomDerivedDataCacheUtils
 		return MeshPrefixString + Hash.ToString();
 	}
 
-	FString BuildStrandsDerivedDataKeySuffix(uint32 GroupIndex, const FHairGroupsInterpolation& InterpolationSettings, const FHairGroupsLOD& LODSettings, bool bNeedInterpolationData, const FHairDescriptionBulkData* HairBulkDescription)
+	FString BuildStrandsDerivedDataKeySuffix(uint32 GroupIndex, const FHairGroupsInterpolation& InterpolationSettings, const FHairGroupsLOD& LODSettings, const FHairGroupsPhysics& PhysicsSettings, bool bNeedInterpolationData, const FHairDescriptionBulkData* HairBulkDescription)
 	{
 		// Serialize the build settings into a temporary array
 		// The archive is flagged as persistent so that machines of different endianness produce identical binary results.
@@ -2239,7 +2314,7 @@ namespace GroomDerivedDataCacheUtils
 		TempBytes.Reserve(64);
 		FMemoryWriter Ar(TempBytes, /*bIsPersistent=*/ true);
 
-		GroomDerivedDataCacheUtils::SerializeHairInterpolationSettingsForDDC(Ar, GroupIndex, const_cast<FHairGroupsInterpolation&>(InterpolationSettings), const_cast<FHairGroupsLOD&>(LODSettings), bNeedInterpolationData);
+		GroomDerivedDataCacheUtils::SerializeHairSettingsForDDC(Ar, GroupIndex, const_cast<FHairGroupsInterpolation&>(InterpolationSettings), const_cast<FHairGroupsLOD&>(LODSettings), const_cast<FHairGroupsPhysics&>(PhysicsSettings), bNeedInterpolationData);
 
 		FString KeySuffix;
 		if (HairBulkDescription)
@@ -2349,10 +2424,11 @@ FString UGroomAsset::GetDerivedDataKeyForStrands(uint32 GroupIndex)
 {
 	const FHairGroupsInterpolation& InterpolationSettings = GetHairGroupsInterpolation()[GroupIndex];
 	const FHairGroupsLOD& LODSettings = GetHairGroupsLOD()[GroupIndex];
+	const FHairGroupsPhysics& PhysicsSettings = GetHairGroupsPhysics()[GroupIndex];
 
 	// If simulation or global interpolation is enabled, then interpolation data are required. Otherwise they can be skipped
 	const bool bNeedInterpolationData = NeedsInterpolationData(GroupIndex);
-	const FString KeySuffix = GroomDerivedDataCacheUtils::BuildStrandsDerivedDataKeySuffix(GroupIndex, InterpolationSettings, LODSettings, bNeedInterpolationData, HairDescriptionBulkData[HairDescriptionType].Get());
+	const FString KeySuffix = GroomDerivedDataCacheUtils::BuildStrandsDerivedDataKeySuffix(GroupIndex, InterpolationSettings, LODSettings, PhysicsSettings, bNeedInterpolationData, HairDescriptionBulkData[HairDescriptionType].Get());
 	const FString DerivedDataKey = GroomDerivedDataCacheUtils::BuildGroomDerivedDataKey(KeySuffix);
 
 	return DerivedDataKey;
@@ -2386,7 +2462,6 @@ const FHairDescriptionGroups& UGroomAsset::GetHairDescriptionGroups()
 
 	check(HairDescriptionBulkData[HairDescriptionType]);
 	
-	if (!CachedHairDescription[HairDescriptionType] || !CachedHairDescriptionGroups[HairDescriptionType])
 	{
 		UE::TUniqueLock LockScope(InternalLock);
 
@@ -2404,7 +2479,7 @@ const FHairDescriptionGroups& UGroomAsset::GetHairDescriptionGroups()
 		if (!CachedHairDescriptionGroups[HairDescriptionType])
 		{
 			TUniquePtr<FHairDescriptionGroups> HairDescriptionGroups = MakeUnique<FHairDescriptionGroups>();
-			FGroomBuilder::BuildHairDescriptionGroups(*CachedHairDescription[HairDescriptionType], *HairDescriptionGroups);
+			FGroomBuilder::BuildHairDescriptionGroups(*CachedHairDescription[HairDescriptionType], *HairDescriptionGroups, true /*bAllowAddEndControlPoint*/);
 			
 			// Since we don't take read-lock, we need to make sure all memory is visible inside newly created object before publishing it.
 			FPlatformMisc::MemoryBarrier();
@@ -2435,6 +2510,19 @@ bool UGroomAsset::CacheDerivedDatas()
 	const bool bIsGameThread = IsInGameThread();
 	FGroomComponentRecreateRenderStateContext RecreateContext(bIsGameThread ? this : nullptr);
 
+	// (Temporary) Workaround when reloading groom asset several time, which can cause resources to be still alive while the data are being updated 
+	// by CacheDerivedData. The BulkData referenced by the resources becomes no longer valid, causing use-after-free crash.
+	const bool bReleaseResourceBeforeCacheDerivedData = bIsGameThread && GHairStrandsReleaseResourceBeforeBuildingData > 0;
+	if (bReleaseResourceBeforeCacheDerivedData)
+	{
+		const bool bFlushCommands = bIsInitialized;
+		ReleaseResource();
+		if (bFlushCommands)
+		{
+			FlushRenderingCommands();
+		}
+	}
+
 	const uint32 GroupCount = GetHairGroupsInterpolation().Num();
 	bool bSucceed = true;
 	for (uint32 GroupIndex = 0; GroupIndex < GroupCount; ++GroupIndex)
@@ -2449,7 +2537,10 @@ bool UGroomAsset::CacheDerivedDatas()
 	
 		if (bIsGameThread)
 		{
-			ReleaseResource();
+			if (!bReleaseResourceBeforeCacheDerivedData)
+			{
+				ReleaseResource();
+			}
 			InitResources();
 		}
 	}
@@ -2571,7 +2662,8 @@ bool UGroomAsset::CacheStrandsData(uint32 GroupIndex, FString& OutDerivedDataKey
 			GetHairGroupsInterpolation(),
 			GetHairGroupsLOD(),
 			GetHairGroupsInfo(),
-			GetHairGroupsPlatformData());
+			GetHairGroupsPlatformData(), 
+			IsDeformationEnable(GroupIndex));
 		
 		if (bSuccess)
 		{
@@ -2842,8 +2934,8 @@ static bool InternalImportCardGeometry(
 	// * Voxelize hair strands data (all group), to transfer group index from strands to cards
 	//FHairGroupInfo DummyInfo;
 
-	FHairStrandsDatas TempHairGuidesData = InHairDescriptionGroups.HairGroups[InDesc->GroupIndex].Guides;
-	FHairStrandsDatas TempHairStrandsData = InHairDescriptionGroups.HairGroups[InDesc->GroupIndex].Strands;
+	FHairStrandsDatas TempHairGuidesData;
+	FHairStrandsDatas TempHairStrandsData;
 	FGroomBuilder::BuildData(
 		InHairDescriptionGroups.HairGroups[InDesc->GroupIndex], 
 		InHairInterpolationGroups[InDesc->GroupIndex],
@@ -2986,8 +3078,7 @@ bool UGroomAsset::BuildHairGroup_Cards(uint32 GroupIndex)
 
 				FHairGroupInfo DummyGroupInfo;
 
-				// 1. Build data & bulk data for the cards guides
-				FGroomBuilder::BuildData(LODGuidesData);
+				// 1. Build bulk data for the cards guides
 				FGroomBuilder::BuildBulkData(DummyGroupInfo, LODGuidesData, LOD.GuideBulkData, false /*bAllowCompression*/);
 
 				// 2. (Re)Build data for the sim guides (since there are transient/no-cached)
@@ -3454,8 +3545,13 @@ bool UGroomAsset::IsVisible(int32 GroupIndex, int32 LODIndex) const
 bool UGroomAsset::IsDeformationEnable(int32 GroupIndex) const
 {
 	return 
-		GetHairGroupsInterpolation().IsValidIndex(GroupIndex) && 
-		GetHairGroupsInterpolation()[GroupIndex].InterpolationSettings.GuideType == EGroomGuideType::Rigged;
+		(GetGuideType(GroupIndex) == EGroomGuideType::Rigged) ||
+		(GetHairGroupsPhysics().IsValidIndex(GroupIndex) &&	GetHairGroupsPhysics()[GroupIndex].SolverSettings.bEnableDeformation);
+}
+
+EGroomGuideType UGroomAsset::GetGuideType(int32 GroupIndex) const
+{
+	return GetHairGroupsInterpolation().IsValidIndex(GroupIndex) ? GetHairGroupsInterpolation()[GroupIndex].InterpolationSettings.GuideType : EGroomGuideType::Generated;
 }
 
 bool UGroomAsset::IsSimulationEnable(int32 GroupIndex, int32 LODIndex) const 
@@ -3717,7 +3813,7 @@ bool UGroomAsset::GetHairStrandsDatas(
 	if (bIsValid)
 	{
 		const FHairDescriptionGroup& HairGroup = DescriptionGroups.HairGroups[GroupIndex];
-		check(GroupIndex == HairGroup.Info.GroupID);
+		check(GroupIndex == HairGroup.Info.GroupIndex);
 
 		FHairGroupInfo DummyInfo;
 		FGroomBuilder::BuildData(HairGroup, GetHairGroupsInterpolation()[GroupIndex], OutStrandsData, OutGuidesData);
@@ -3877,6 +3973,8 @@ DEFINE_GROOM_MEMBER_ACCESSOR_ARRAY(TArray<float>, EffectiveLODBias);
 DEFINE_GROOM_MEMBER_ACCESSOR_ARRAY(TArray<FHairGroupPlatformData>, HairGroupsPlatformData);
 DEFINE_GROOM_MEMBER_ACCESSOR_ARRAY(TArray<FHairGroupInfoWithVisibility>, HairGroupsInfo);
 
+GROOMASSET_DEFINE_MEMBER_NAME(DataflowSettings)
+
 const TArray<FHairGroupResources>& UGroomAsset::GetHairGroupsResources() const
 {
 	return HairGroupsResources;
@@ -3928,3 +4026,62 @@ float UGroomAsset::GetAutoLODBias() const
 {
 	return AutoLODBias;
 }
+
+float UGroomAsset::GetAutoLODBias(int32 InGroupIndex) const
+{
+	float GroupAutoLODBias = 0;
+	if (GetHairGroupsLOD().IsValidIndex(InGroupIndex))
+	{
+		GroupAutoLODBias = GetHairGroupsLOD()[InGroupIndex].AutoLODBias;
+	}
+	return FMath::Clamp(AutoLODBias + GroupAutoLODBias, -1.f, 1.f);
+}
+
+TObjectPtr<UDataflowBaseContent> UGroomAsset::CreateDataflowContent()
+{
+	TObjectPtr<UDataflowGroomContent> GroomContent = NewObject<UDataflowGroomContent>(this, UDataflowGroomContent::StaticClass());
+	GroomContent->SetIsSaved(false);
+
+	GroomContent->SetDataflowOwner(this);
+	GroomContent->SetTerminalAsset(this);
+
+	WriteDataflowContent(GroomContent);
+	
+	return GroomContent;
+}
+
+void UGroomAsset::WriteDataflowContent(const TObjectPtr<UDataflowBaseContent>& DataflowContent) const
+{
+	if(const TObjectPtr<UDataflowGroomContent> GroomContent = Cast<UDataflowGroomContent>(DataflowContent))
+	{
+		GroomContent->SetDataflowAsset(DataflowSettings.GetDataflowAsset());
+		GroomContent->SetDataflowTerminal(DataflowSettings.GetDataflowTerminal());
+
+#if WITH_EDITORONLY_DATA
+		GroomContent->SetAnimationAsset(DataflowSettings.GetPreviewAnimationAsset());
+		GroomContent->SetBindingAsset(DataflowSettings.GetPreviewBindingAsset());
+#endif
+	}
+}
+
+void UGroomAsset::ReadDataflowContent(const TObjectPtr<UDataflowBaseContent>& DataflowContent)
+{
+	if(const TObjectPtr<UDataflowGroomContent> GroomContent = Cast<UDataflowGroomContent>(DataflowContent))
+	{
+#if WITH_EDITORONLY_DATA
+		DataflowSettings.SetPreviewAnimationAsset( GroomContent->GetAnimationAsset());
+		DataflowSettings.SetPreviewBindingAsset(GroomContent->GetBindingAsset());
+#endif
+	}
+}
+
+void UGroomAsset::ValidateSimulationCache()
+{
+	Modify();
+	SetEnableSimulationCache(true);
+
+#if WITH_EDITORONLY_DATA
+	CacheDerivedDatas();
+#endif
+}
+

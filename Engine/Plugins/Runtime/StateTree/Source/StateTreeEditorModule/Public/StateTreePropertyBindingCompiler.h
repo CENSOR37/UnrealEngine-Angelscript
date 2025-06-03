@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "StateTreeDelegate.h"
+#include "StateTreeEditorTypes.h"
 #include "StateTreePropertyBindings.h"
 #include "StateTreePropertyBindingCompiler.generated.h"
 
@@ -36,6 +38,25 @@ struct STATETREEEDITORMODULE_API FStateTreePropertyBindingCompiler
 	 */
 	[[nodiscard]] bool CompileBatch(const FStateTreeBindableStructDesc& TargetStruct, TConstArrayView<FStateTreePropertyPathBinding> PropertyBindings, FStateTreeIndex16 PropertyFuncsBegin, FStateTreeIndex16 PropertyFuncsEnd, int32& OutBatchIndex);
 
+	 /**
+	  * Compiles delegates dispatcher for selected struct.
+	  * @param SourceStruct - Description of the structs which contains the delegate dispatchers.
+	  * @param PreviousDistpatchers - Array of previous dispatchers IDs.
+	  * @param DelegateSourceBindings - Array of bindings dispatcher to compile.
+	  * @param InstanceDataView - View to the instance data
+	  * @return True on success, false on failure.
+	 */
+	[[nodiscard]] bool CompileDelegateDispatchers(const FStateTreeBindableStructDesc& SourceStruct, TConstArrayView<FStateTreeEditorDelegateDispatcherCompiledBinding> PreviousDistpatchers, TConstArrayView<FStateTreePropertyPathBinding> DelegateSourceBindings, FStateTreeDataView InstanceDataView);
+
+	 /**
+	  * Compiles delegates listener for selected struct.
+	  * @param TargetStruct - Description of the structs which contains the delegate listeners.
+	  * @param DelegateTargetBindings - Array of bindings listeners to compile.
+	  * @param InstanceDataView - View to the instance data
+	  * @return True on success, false on failure.
+	 */
+	[[nodiscard]] bool CompileDelegateListeners(const FStateTreeBindableStructDesc& TargetStruct, TConstArrayView<FStateTreePropertyPathBinding> DelegateSourceBindings, FStateTreeDataView InstanceDataView);
+
 	/**
 	  * Compiles references for selected struct
 	  * @param TargetStruct - Description of the structs which contains the target properties.
@@ -56,51 +77,20 @@ struct STATETREEEDITORMODULE_API FStateTreePropertyBindingCompiler
 	  */
 	int32 AddSourceStruct(const FStateTreeBindableStructDesc& SourceStruct);
 
-	/** @return Index of a source struct by specified ID, or INDEX_NONE if not found. */
-	UE_DEPRECATED(5.4, "Use GetSourceStructDescByID() instead.")
-	int32 GetSourceStructIndexByID(const FGuid& ID) const;
+	/** @return delegate dispatcher residing behind given path. */
+	FStateTreeDelegateDispatcher GetDispatcherFromPath(const FPropertyBindingPath& PathToDispatcher) const;
 
-	/** @return Reference to a source struct based on ID. */
-	UE_DEPRECATED(5.4, "Use GetSourceStructDescByID() instead.")
-	const FStateTreeBindableStructDesc& GetSourceStructDesc(const int32 Index) const
-	{
-		return SourceStructs[Index];
-	}
-
-	UE_DEPRECATED(5.4, "Use CompileReferences with additional IDToStructValue parameter instead.")
-	[[nodiscard]] bool CompileReferences(const FStateTreeBindableStructDesc& TargetStruct, TConstArrayView<FStateTreePropertyPathBinding> PropertyReferenceBindings, FStateTreeDataView InstanceDataView) { return false; }
+	/** @return the list of compiled delegate dispatcher. */
+	TArray<FStateTreeEditorDelegateDispatcherCompiledBinding> GetCompiledDelegateDispatchers() const;
 
 	const FStateTreeBindableStructDesc* GetSourceStructDescByID(const FGuid& ID) const
 	{
 		return SourceStructs.FindByPredicate([ID](const FStateTreeBindableStructDesc& Structs) { return (Structs.ID == ID); });
 	}
-
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	/**
-	 * Resolves a string based property path in specified struct into segments of property names and access types.
-	 * If logging is required both, Log and LogContextStruct needs to be non-null.
-	 * @param InStructDesc Description of the struct in which the property path is valid.
-	 * @param InPath The property path in string format.
-	 * @param OutSegments The resolved property access path as segments.
-	 * @param OutLeafProperty The leaf property of the resolved path.
-	 * @param OutLeafArrayIndex The left array index (or INDEX_NONE if not applicable) of the resolved path.
-	 * @param Log Pointer to compiler log, or null if no logging needed.
-	 * @param LogContextStruct Pointer to bindable struct desc where the property path belongs to.
-	 * @return True of the property was solved successfully.
-	 */
-	UE_DEPRECATED(5.3, "Use FStateTreePropertyPath resolve indirection methods instead.")
-	[[nodiscard]] static bool ResolvePropertyPath(const FStateTreeBindableStructDesc& InStructDesc, const FStateTreeEditorPropertyPath& InPath,
-												  TArray<FStateTreePropertySegment>& OutSegments, const FProperty*& OutLeafProperty, int32& OutLeafArrayIndex,
-												  FStateTreeCompilerLog* Log = nullptr, const FStateTreeBindableStructDesc* LogContextStruct = nullptr);
 
-	/**
-	 * Checks if two property types can are compatible for copying.
-	 * @param FromProperty Property to copy from.
-	 * @param ToProperty Property to copy to.
-	 * @return Incompatible if the properties cannot be copied, Compatible if they are trivially copyable, or Promotable if numeric values can be promoted to another numeric type.
-	 */
-	UE_DEPRECATED(5.3, "Use FStateTreePropertyBindings::GetPropertyCompatibility instead.")
-	static EPropertyAccessCompatibility GetPropertyCompatibility(const FProperty* FromProperty, const FProperty* ToProperty);
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPath instead")
+	FStateTreeIndex16 GetDispatcherIDFromPath(const FStateTreePropertyPath& PathToDispatcher) const;
 
 	UE_DEPRECATED(5.5, "Use CompileBatch with PropertyFuncsBegin and PropertyFuncsEnd instead.")
 	[[nodiscard]] bool CompileBatch(const FStateTreeBindableStructDesc& InTargetStruct, TConstArrayView<FStateTreePropertyPathBinding> InPropertyBindings, int32& OutBatchIndex) 
@@ -116,26 +106,20 @@ protected:
 	UPROPERTY()
 	TArray<FStateTreeBindableStructDesc> SourceStructs;
 
-	/**
-	 * Representation of compiled reference.
-	 */
+	/** Representation of compiled reference. */
 	struct FCompiledReference
 	{
-		FStateTreePropertyPath Path;
+		FPropertyBindingPath Path;
 		FStateTreeIndex16 Index;
 	};
 
 	TArray<FCompiledReference> CompiledReferences;
 
+	/** Dispatcher used by bindings. */
+	TArray<FStateTreeEditorDelegateDispatcherCompiledBinding> CompiledDelegateDispatchers;
+	int32 ListenersNum = 0;
+
 	FStateTreePropertyBindings* PropertyBindings = nullptr;
 
 	FStateTreeCompilerLog* Log = nullptr;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "IPropertyAccessEditor.h"
-#include "StateTreeCompilerLog.h"
-#include "StateTreeEditorPropertyBindings.h"
-#include "UObject/Interface.h"
-#endif

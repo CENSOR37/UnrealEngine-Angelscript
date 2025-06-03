@@ -10,6 +10,7 @@
 #include "SceneTextureParameters.h"
 #include "IndirectLightRendering.h"
 #include "LumenRadianceCache.h"
+#include "LumenScreenProbeGather.h"
 #include "GlobalDistanceField.h"
 #include "LumenTracingUtils.h"
 #include "ComponentRecreateRenderStateContext.h"
@@ -94,7 +95,7 @@ FAutoConsoleVariableRef CVarTraceDistanceScale(
 );
 
 // Project setting driven by RendererSettings
-int32 GLumenTraceMeshSDFs = 1;
+int32 GLumenTraceMeshSDFs = 0;
 FAutoConsoleVariableRef CVarLumenTraceMeshSDFs(
 	TEXT("r.Lumen.TraceMeshSDFs"),
 	GLumenTraceMeshSDFs,
@@ -185,8 +186,20 @@ bool LumenDiffuseIndirect::IsAllowed()
 	return CVarLumenGlobalIllumination.GetValueOnAnyThread() != 0;
 }
 
-bool LumenDiffuseIndirect::UseAsyncCompute(const FViewFamilyInfo& ViewFamily)
+bool LumenDiffuseIndirect::UseAsyncCompute(const FViewFamilyInfo& ViewFamily, EDiffuseIndirectMethod DiffuseIndirectMethod)
 {
+	// Disable async if hit-lighting is used and RHI doesn't support async DispatchRays
+	if (!GRHIGlobals.RayTracing.SupportsAsyncRayTraceDispatch && Lumen::UseHardwareRayTracing(ViewFamily))
+	{
+		check(ViewFamily.Views.Num() > 0 && ViewFamily.Views[0]->bIsViewInfo);
+		const FViewInfo& View = *(const FViewInfo*)ViewFamily.Views[0];
+
+		if (LumenScreenProbeGather::UseHitLighting(View, DiffuseIndirectMethod) || LumenRadianceCache::UseHitLighting(View, DiffuseIndirectMethod))
+		{
+			return false;
+		}
+	}
+
 	return Lumen::UseAsyncCompute(ViewFamily) && CVarLumenDiffuseIndirectAsyncCompute.GetValueOnRenderThread() != 0;
 }
 
@@ -282,7 +295,8 @@ bool ShouldRenderLumenDiffuseGI(const FScene* Scene, const FSceneView& View, boo
 		&& CVarLumenGlobalIllumination.GetValueOnAnyThread()
 		&& View.Family->EngineShowFlags.GlobalIllumination 
 		&& View.Family->EngineShowFlags.LumenGlobalIllumination
-		&& !HasRayTracedOverlay(*View.Family)
+		&& !View.Family->EngineShowFlags.PathTracing
+		&& !View.Family->EngineShowFlags.RayTracingDebug
 		&& (bSkipTracingDataCheck || Lumen::UseHardwareRayTracedScreenProbeGather(*View.Family) || Lumen::IsSoftwareRayTracingSupported());
 }
 

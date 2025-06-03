@@ -49,8 +49,8 @@ public:
 	{
 		check(GeometrySegmentIndex == RayTracingMeshCommand.GeometrySegmentIndex);
 		bool bHidden = false;
-		const uint32 RecordIndex = SBTAllocation->GetRecordIndex(ERayTracingSceneLayer::Base, RayTracingMeshCommand.GeometrySegmentIndex);
-		FRayTracingShaderBindingData DirtyShaderBinding(&RayTracingMeshCommand, RayTracingGeometry, RecordIndex, bHidden);
+		const uint32 RecordIndex = SBTAllocation->GetRecordIndex(ERayTracingShaderBindingLayer::Base, RayTracingMeshCommand.GeometrySegmentIndex);
+		FRayTracingShaderBindingData DirtyShaderBinding(&RayTracingMeshCommand, RayTracingGeometry, RecordIndex, ERayTracingLocalShaderBindingType::Transient, bHidden);
 		DirtyShaderBindingsStorage.Add(DirtyShaderBinding);
 		check(DirtyShaderBinding.RayTracingMeshCommand);
 	}
@@ -87,6 +87,7 @@ struct FCachedRayTracingSceneData
 	TRefCountPtr<FRDGPooledBuffer> GPUSceneLightmapDataBuffer;
 	TRefCountPtr<FRDGPooledBuffer> GPUSceneInstanceDataBuffer;
 	int							   GPUSceneInstanceDataSOAStride;
+	int32						   GPUSceneNumInstances;
 	TRefCountPtr<FRDGPooledBuffer> GPUSceneInstancePayloadDataBuffer;
 	TRefCountPtr<FRDGPooledBuffer> GPUSceneLightDataBuffer;
 
@@ -100,8 +101,8 @@ class FSceneRenderState
 public:
 	UGPULightmassSettings* Settings;
 
-	void RenderThreadInit();
-	void BackgroundTick();
+	void RenderThreadInit(FRHICommandList& RHICmdList);
+	void BackgroundTick(FRHICommandList& RHICmdList);
 
 	FRayTracingSceneRHIRef RayTracingScene;
 	FShaderResourceViewRHIRef RayTracingSceneSRV;

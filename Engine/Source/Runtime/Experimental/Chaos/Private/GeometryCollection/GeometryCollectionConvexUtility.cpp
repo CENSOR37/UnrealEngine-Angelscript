@@ -12,7 +12,6 @@
 #include "CompGeom/ConvexHull3.h"
 #include "Templates/Sorting.h"
 #include "Spatial/PointHashGrid3.h"
-#include "CompGeom/ConvexDecomposition3.h"
 #include "Operations/MeshBoolean.h"
 #include "Operations/MeshSelfUnion.h"
 #include "MeshQueries.h"
@@ -481,8 +480,9 @@ void CreateNonoverlappingConvexHulls(
 	auto OnlyConvex = [&TransformToConvexIndices](int32 Bone) -> int32
 	{
 		ensure(TransformToConvexIndices[Bone].Num() <= 1);
-		for (int32 ConvexIndex : TransformToConvexIndices[Bone])
+		if (auto It = TransformToConvexIndices[Bone].CreateConstIterator(); It)
 		{
+			const int32 ConvexIndex = *It;
 			return ConvexIndex;
 		}
 		return INDEX_NONE;
@@ -1306,7 +1306,8 @@ void HullsFromGeometry(
 	TFunction<bool(int32)> SkipBoneFn = nullptr,
 	const FGeometryCollectionConvexUtility::FConvexDecompositionSettings* OptionalDecompositionSettings = nullptr,
 	const TArray<FGeometryCollectionConvexUtility::FTransformedConvex>* OptionalIntersectConvexHulls = nullptr,
-	const TArray<TSet<int32>>* OptionalTransformToIntersectHulls = nullptr
+	const TArray<TSet<int32>>* OptionalTransformToIntersectHulls = nullptr,
+	TArray<FGeometryCollectionConvexUtility::FSphereCoveringInfo>* OutComputedNavigableSpheres = nullptr
 )
 {
 	TArray<FVector> GlobalVertices;
@@ -1324,6 +1325,7 @@ void HullsFromGeometry(
 	int32 NumBones = Geometry.TransformToGeometryIndex.Num();
 	TransformToConvexIndices.SetNum(NumBones);
 	FCriticalSection HullCS;
+	FCriticalSection NavSpheresCS;
 	ParallelFor(NumBones, [&](int32 Idx)
 	{
 		if (SkipBoneFn && !SkipBoneFn(Idx))
@@ -1427,7 +1429,7 @@ void HullsFromGeometry(
 
 			if (OptionalDecompositionSettings)
 			{
-				bool bAttemptDecomposition = OptionalDecompositionSettings->MaxHullsPerGeometry > 1 || OptionalDecompositionSettings->ErrorTolerance > 0.0;
+				bool bAttemptDecomposition = OptionalDecompositionSettings->MaxHullsPerGeometry > 1 || OptionalDecompositionSettings->ErrorTolerance > 0.0 || OptionalDecompositionSettings->bProtectNegativeSpace;
 				double InitialGeoVolume = 0.0, InitialHullVolume = 0.0;
 				if (bAttemptDecomposition && (OptionalDecompositionSettings->MinGeoVolumeToDecompose > 0.0 || OptionalDecompositionSettings->MaxGeoToHullVolumeRatioToDecompose < 1.0))
 				{
@@ -1459,19 +1461,84 @@ void HullsFromGeometry(
 				if (bAttemptDecomposition)
 				{
 					UE::Geometry::FConvexDecomposition3 Decomposition;
+					UE::Geometry::FConvexDecomposition3::FPreprocessMeshOptions PreprocessOptions;
+					PreprocessOptions.bMergeEdges = true;
+					PreprocessOptions.ThickenInputAfterHullFailure = OptionalDecompositionSettings->ThickenHullOnFailure;
+
 					if (GeometryIntersectedWithExternalHull)
 					{
-						Decomposition.InitializeFromMesh(*GeometryIntersectedWithExternalHull, true);
+						Decomposition.InitializeFromMesh(*GeometryIntersectedWithExternalHull, PreprocessOptions);
 					}
 					else
 					{
 						int32 VertexStart = Geometry.VertexStart[GeomIdx];
 						TArrayView<const FVector3f> VerticesView(Geometry.Vertex.GetData() + VertexStart, Geometry.VertexCount[GeomIdx]);
 						TArrayView<const FIntVector3> FacesView(Geometry.Indices.GetData() + Geometry.FaceStart[GeomIdx], Geometry.FaceCount[GeomIdx]);
-						Decomposition.InitializeFromIndexMesh(VerticesView, FacesView, true, -VertexStart);
+						Decomposition.InitializeFromIndexMesh(VerticesView, FacesView, PreprocessOptions, -VertexStart);
 					}
-					Decomposition.Compute(OptionalDecompositionSettings->MaxHullsPerGeometry, OptionalDecompositionSettings->NumAdditionalSplits,
-						OptionalDecompositionSettings->ErrorTolerance, OptionalDecompositionSettings->MinThicknessTolerance, OptionalDecompositionSettings->MaxHullsPerGeometry);
+
+					const bool bIsSolid = Decomposition.IsInputSolid();
+					Decomposition.bTreatAsSolid = bIsSolid;
+
+					if (OptionalDecompositionSettings->bProtectNegativeSpace)
+					{
+						// Use settings tuned for navigation-driven decomposition
+
+						UE::Geometry::FNegativeSpaceSampleSettings Settings;
+						Settings.ApplyDefaults();
+						Settings.bOnlyConnectedToHull = OptionalDecompositionSettings->bOnlyConnectedToHull;
+						Settings.MinRadius = OptionalDecompositionSettings->NegativeSpaceMinRadius;
+						Settings.ReduceRadiusMargin = OptionalDecompositionSettings->NegativeSpaceTolerance;
+						Settings.bRequireSearchSampleCoverage = true;
+						Settings.bAllowSamplesInsideMesh = !bIsSolid;
+
+						Decomposition.MaxConvexEdgePlanes = 4;
+						Decomposition.bSplitDisconnectedComponents = false;
+						Decomposition.ConvexEdgeAngleMoreSamplesThreshold = 180;
+						Decomposition.ThickenAfterHullFailure = PreprocessOptions.ThickenInputAfterHullFailure;
+
+						Decomposition.InitializeNegativeSpace(Settings);
+						if (OutComputedNavigableSpheres)
+						{
+							FGeometryCollectionConvexUtility::FSphereCoveringInfo SphereInfo
+							{
+								.Transform = GlobalTransformArray[Idx],
+								.SourceBoneIndex = Idx,
+								.SphereCovering = Decomposition.GetNegativeSpace()
+							};
+							SphereInfo.SphereCovering.ApplyTransform(Decomposition.ResultTransform);
+							NavSpheresCS.Lock();
+							OutComputedNavigableSpheres->Add(MoveTemp(SphereInfo));
+							NavSpheresCS.Unlock();
+						}
+
+						constexpr int32 MaxAllowedSplits = 1000000; // more parts than any expected / reasonable decomposition
+						int32 TargetNumSplits = OptionalDecompositionSettings->MaxHullsPerGeometry > 0 ? OptionalDecompositionSettings->MaxHullsPerGeometry - 1 : MaxAllowedSplits + 1;
+						for (int32 Split = 0; Split < TargetNumSplits; Split++)
+						{
+							int32 NumSplit = Decomposition.SplitWorst(false, -1, true, Settings.ReduceRadiusMargin * .5);
+
+							if (NumSplit == 0)
+							{
+								break;
+							}
+
+							if (!ensureMsgf(Split < MaxAllowedSplits, TEXT("Convex decomposition split the input %d times; likely stuck in a loop"), Split))
+							{
+								break;
+							}
+						}
+
+						Decomposition.FixHullOverlapsInNegativeSpace();
+						int32 TargetNumPieces = OptionalDecompositionSettings->MaxHullsPerGeometry > 0 ? OptionalDecompositionSettings->MaxHullsPerGeometry : -1;
+						Decomposition.MergeBest(TargetNumPieces, 0, OptionalDecompositionSettings->MinThicknessTolerance, true);
+					}
+					else
+					{
+						Decomposition.Compute(OptionalDecompositionSettings->MaxHullsPerGeometry, OptionalDecompositionSettings->NumAdditionalSplits,
+							OptionalDecompositionSettings->ErrorTolerance, OptionalDecompositionSettings->MinThicknessTolerance, OptionalDecompositionSettings->MaxHullsPerGeometry);
+					}
+
 					int32 NumHulls = Decomposition.NumHulls();
 					if ((NumHulls > 0 && !Hull) || NumHulls > 1)
 					{
@@ -1589,6 +1656,51 @@ bool CopyHulls(
 	return true;
 }
 
+// enum to pass to AddHullProximity's GetTransformBFn to indicate that all hulls use the same constant FTransform, so we can skip transforms and keep hulls in the shared space
+enum class EUseConstantTransform
+{
+	ConstantTransform
+};
+
+// Helper to add hull proximities for one hull to a set of neighboring hulls
+template<typename GetOtherTransformFn, typename HullIndexMapContainer = TArray<int32>>
+static void AddHullProximity(TArray<TPair<int32, int32>>& HullProximity, const EConvexHullProximityFilter ProximityFilter, const float ProximityDistanceThreshold,
+	TFunctionRef<const Chaos::FConvex* (int32)> GetConvex, const FTransform& TransformA, int32 ConvexA,
+	GetOtherTransformFn GetTransformBFn, int32 ConvexBIdxStart, int32 ConvexBIdxEnd, const HullIndexMapContainer* ConvexBIdxMap = nullptr)
+{
+	Chaos::FConvex::FAABB3Type BoxA;
+	if (ProximityFilter == EConvexHullProximityFilter::BoundingBox)
+	{
+		BoxA = GetConvex(ConvexA)->GetLocalBoundingBox();
+		if constexpr (!std::is_same_v<GetOtherTransformFn, EUseConstantTransform>)
+		{
+			BoxA = BoxA.TransformedAABB(TransformA);
+			BoxA.Thicken(ProximityDistanceThreshold);
+		}
+		else
+		{
+			float ThickenScaleFactor = 1.0f / FMath::Max(FMathf::ZeroTolerance, (float)TransformA.GetScale3D().GetAbsMax());
+			BoxA.Thicken(ProximityDistanceThreshold * ThickenScaleFactor);
+		}
+	}
+	for (int32 ConvexBIdx = ConvexBIdxStart; ConvexBIdx < ConvexBIdxEnd; ++ConvexBIdx)
+	{
+		const int32 ConvexB = ConvexBIdxMap ? (*ConvexBIdxMap)[ConvexBIdx] : ConvexBIdx;
+		if (ProximityFilter == EConvexHullProximityFilter::BoundingBox)
+		{
+			Chaos::FConvex::FAABB3Type BoxB = GetConvex(ConvexB)->GetLocalBoundingBox();
+			if constexpr (!std::is_same_v<GetOtherTransformFn, EUseConstantTransform>)
+			{
+				BoxB = BoxB.TransformedAABB(GetTransformBFn(ConvexB));
+			}
+			if (!BoxA.Intersects(BoxB))
+			{
+				continue;
+			}
+		}
+		HullProximity.Emplace(ConvexA, ConvexB);
+	}
+}
 
 }
 
@@ -1615,7 +1727,8 @@ UE::GeometryCollectionConvexUtility::FConvexHulls
 FGeometryCollectionConvexUtility::ComputeLeafHulls(FGeometryCollection* GeometryCollection, const TArray<FTransform>& GlobalTransformArray, double SimplificationDistanceThreshold, double OverlapRemovalShrinkPercent,
 	TFunction<bool(int32)> SkipBoneFn, const FConvexDecompositionSettings* OptionalDecompositionSettings,
 	const TArray<FTransformedConvex>* OptionalIntersectConvexHulls,
-	const TArray<TSet<int32>>* OptionalTransformToIntersectHulls)
+	const TArray<TSet<int32>>* OptionalTransformToIntersectHulls,
+	TArray<FGeometryCollectionConvexUtility::FSphereCoveringInfo>* OutComputedNavigableSpheres)
 {
 	check(GeometryCollection);
 
@@ -1633,7 +1746,7 @@ FGeometryCollectionConvexUtility::ComputeLeafHulls(FGeometryCollection* Geometry
 
 	HullsFromGeometry(*GeometryCollection, GlobalTransformArray, HasCustomConvexFn, Hulls.Hulls, Hulls.Pivots, Hulls.TransformToHullsIndices, GeometryCollection->SimulationType,
 		FGeometryCollection::ESimulationTypes::FST_Rigid, SimplificationDistanceThreshold, Hulls.OverlapRemovalShrinkPercent, SkipBoneFn, OptionalDecompositionSettings,
-		OptionalIntersectConvexHulls, OptionalTransformToIntersectHulls
+		OptionalIntersectConvexHulls, OptionalTransformToIntersectHulls, OutComputedNavigableSpheres
 	);
 
 	return Hulls;
@@ -1690,7 +1803,12 @@ FGeometryCollectionConvexUtility::FGeometryCollectionConvexData FGeometryCollect
 	return { TransformToConvexIndices, ConvexHull };
 }
 
-void FGeometryCollectionConvexUtility::GenerateLeafConvexHulls(FGeometryCollection& Collection, bool bRestrictToSelection, const TArrayView<const int32> TransformSubset, const FLeafConvexHullSettings& Settings)
+void FGeometryCollectionConvexUtility::GenerateLeafConvexHulls(
+	FGeometryCollection& Collection, bool bRestrictToSelection, 
+	const TArrayView<const int32> TransformSubset, const FLeafConvexHullSettings& Settings,
+	TArray<FSphereCoveringInfo>* OutComputedNavigableSpheres
+
+)
 {
 	int32 NumTransforms = Collection.NumElements(FGeometryCollection::TransformGroup);
 
@@ -1853,7 +1971,9 @@ void FGeometryCollectionConvexUtility::GenerateLeafConvexHulls(FGeometryCollecti
 		}
 		ComputedHulls = ComputeLeafHulls(&Collection, IdentityTransformArray, Settings.SimplificationDistanceThreshold, 0, SkipBoneFn, &Settings.DecompositionSettings,
 			Settings.bComputeIntersectionsBeforeHull ? &ExternalHulls : nullptr, 
-			Settings.bComputeIntersectionsBeforeHull ? &TransformToExternalHullsIndices : nullptr);
+			Settings.bComputeIntersectionsBeforeHull ? &TransformToExternalHullsIndices : nullptr,
+			OutComputedNavigableSpheres
+		);
 
 		if (!bUseIntersect)
 		{
@@ -1994,9 +2114,9 @@ void FGeometryCollectionConvexUtility::GenerateClusterConvexHullsFromLeafOrChild
 			return;
 		}
 
-		if (bUseDirectChildren)
+		if (bUseDirectChildren || Settings.bAllowMergingLeafHulls)
 		{
-			// If using direct children, order matters -- use depth-first order
+			// If using direct children, or merging leaf hulls, order matters -- use depth-first order
 			TSet<int32> ToProcessSet;
 			ToProcessSet.Append(TransformSubset);
 			TransformsToProcess.Reserve(TransformSubset.Num());
@@ -2032,12 +2152,16 @@ void FGeometryCollectionConvexUtility::GenerateClusterConvexHullsFromLeafOrChild
 			UE_LOG(LogChaos, Warning, TEXT("Transform Index %d out of bounds [0,%d)"), TransformIndex, SimulationTypeAttribute.Num());
 			continue;
 		}
-		// only do this for clusters
+		// only do this for clusters, unless we allow merging for leaf hulls too
 		const bool bIsCluster = (SimulationTypeAttribute.Get()[TransformIndex] == FGeometryCollection::ESimulationTypes::FST_Clustered);
-		if (bIsCluster)
+		if (bIsCluster || Settings.bAllowMergingLeafHulls)
 		{
 			TArray<int32> SourceTransformIndices;
-			if (bUseDirectChildren)
+			if (!bIsCluster)
+			{
+				SourceTransformIndices.Add(TransformIndex);
+			}
+			else if (bUseDirectChildren)
 			{
 				SourceTransformIndices = HierarchyFacade.GetChildrenAsArray(TransformIndex);
 				// TODO: consider expanding this recursively to children for any nodes without convex hulls, until we hit a leaf/rigid node
@@ -2100,7 +2224,7 @@ void FGeometryCollectionConvexUtility::GenerateClusterConvexHullsFromLeafOrChild
 					}
 				}
 				// Set HullProximity for convex merges -- the connections between convex hulls that can be merged
-				if (bUseDirectChildren || Settings.AllowMergesMethod == EAllowConvexMergeMethod::Any)
+				if (!bIsCluster || bUseDirectChildren || Settings.AllowMergesMethod == EAllowConvexMergeMethod::Any)
 				{
 					// With MergeMethod of Any, any pair of convex hulls can be merged
 					// Note: Currently bUseDirectChildren only supports this method
@@ -2118,24 +2242,23 @@ void FGeometryCollectionConvexUtility::GenerateClusterConvexHullsFromLeafOrChild
 								{
 									for (int32 SourceHullIdxA : (*HullIndicesA))
 									{
-										for (int32 SourceHullIdxB : (*HullIndicesB))
-										{
-											HullProximity.Emplace(SourceHullIdxA, SourceHullIdxB);
-										}
+
+										AddHullProximity(HullProximity, Settings.ProximityFilter, Settings.ProximityDistanceThreshold,
+											[&Hulls](int32 Idx) -> const Chaos::FConvex* { return Hulls[Idx].Convex; }, Hulls[SourceHullIdxA].Transform,
+											SourceHullIdxA, [&Hulls](int32 Idx) -> const FTransform& { return Hulls[Idx].Transform; },
+											0, HullIndicesB->Num(), HullIndicesB);
 									}
 								}
 							}
 							// Consider merges between convex hulls within a transform
-							if (bConsiderIntraTransformConvexMerges)
+							if (!bIsCluster || bConsiderIntraTransformConvexMerges)
 							{
 								for (int32 HullSubIdx = 0; HullSubIdx + 1 < HullIndicesA->Num(); ++HullSubIdx)
 								{
 									const int32 HullA = (*HullIndicesA)[HullSubIdx];
-									for (int32 ToHull = HullSubIdx + 1; ToHull < HullIndicesA->Num(); ++ToHull)
-									{
-										const int32 HullB = (*HullIndicesA)[ToHull];
-										HullProximity.Emplace(HullA, HullB);
-									}
+									AddHullProximity(HullProximity, Settings.ProximityFilter, Settings.ProximityDistanceThreshold,
+										[&Hulls](int32 Idx) -> const Chaos::FConvex* { return Hulls[Idx].Convex; }, Hulls[HullA].Transform,
+										HullA, EUseConstantTransform::ConstantTransform, HullSubIdx + 1, HullIndicesA->Num(), HullIndicesA);
 								}
 							}
 						}
@@ -2157,10 +2280,11 @@ void FGeometryCollectionConvexUtility::GenerateClusterConvexHullsFromLeafOrChild
 								{
 									for (int32 SourceHullIdx : SourceHullIndices)
 									{
-										for (int32 NeighborHullIdx : (*NeighborHullIndices))
-										{
-											HullProximity.Emplace(SourceHullIdx, NeighborHullIdx);
-										}
+										AddHullProximity(HullProximity, Settings.ProximityFilter, Settings.ProximityDistanceThreshold,
+											[&Hulls](int32 Idx) -> const Chaos::FConvex* { return Hulls[Idx].Convex; }, Hulls[SourceHullIdx].Transform,
+											SourceHullIdx, [&Hulls](int32 Idx) -> const FTransform& { return Hulls[Idx].Transform; },
+											0, NeighborHullIndices->Num(), NeighborHullIndices);
+
 									}
 								}
 							}
@@ -2170,11 +2294,9 @@ void FGeometryCollectionConvexUtility::GenerateClusterConvexHullsFromLeafOrChild
 								for (int32 HullSubIdx = 0; HullSubIdx + 1 < SourceHullIndices.Num(); ++HullSubIdx)
 								{
 									const int32 HullA = SourceHullIndices[HullSubIdx];
-									for (int32 ToHull = HullSubIdx + 1; ToHull < SourceHullIndices.Num(); ++ToHull)
-									{
-										const int32 HullB = SourceHullIndices[ToHull];
-										HullProximity.Emplace(HullA, HullB);
-									}
+									AddHullProximity(HullProximity, Settings.ProximityFilter, Settings.ProximityDistanceThreshold,
+										[&Hulls](int32 Idx) -> const Chaos::FConvex* { return Hulls[Idx].Convex; }, Hulls[HullA].Transform,
+										HullA, EUseConstantTransform::ConstantTransform, HullSubIdx + 1, SourceHullIndices.Num(), &SourceHullIndices);
 								}
 							}
 						}
@@ -2284,10 +2406,9 @@ void FGeometryCollectionConvexUtility::MergeHullsOnTransforms(FManagedArrayColle
 		TArray<TPair<int32, int32>> HullProximity;
 		for (int32 ConvexA = 0; ConvexA < InitialNumConvex; ++ConvexA)
 		{
-			for (int32 ConvexB = ConvexA + 1; ConvexB < InitialNumConvex; ++ConvexB)
-			{
-				HullProximity.Emplace(ConvexA, ConvexB);
-			}
+			AddHullProximity(HullProximity, Settings.ProximityFilter, Settings.ProximityDistanceThreshold,
+					[&Hulls](int32 Idx) -> const Chaos::FConvex* { return Hulls[Idx]; }, GlobalTransforms[TransformIndex],
+					ConvexA, EUseConstantTransform::ConstantTransform, ConvexA + 1, InitialNumConvex);
 		}
 
 		// try to merge the leaf convex into a simpler set of convex
@@ -2413,6 +2534,89 @@ Chaos::FConvexPtr FGeometryCollectionConvexUtility::GetConvexHull(const FGeometr
 	}
 
 	return Chaos::FConvexPtr( new Chaos::FConvex(Vertices, 0.0f));
+}
+
+
+bool FGeometryCollectionConvexUtility::CopyConvexHulls(FManagedArrayCollection& Collection, const TArray<int32>& TransformIndices,
+	const FManagedArrayCollection& SourceCollection, const TArray<int32>& SourceTransformIndices, bool bSkipIfEmpty)
+{
+	static FName ConvexGroupName = FGeometryCollection::ConvexGroup;
+	static FName ConvexHullAttributeName = FGeometryCollection::ConvexHullAttribute;
+	static FName TransformToConvexIndicesName("TransformToConvexIndices");
+
+	if (TransformIndices.Num() != SourceTransformIndices.Num())
+	{
+		UE_LOG(LogChaos, Warning,
+			TEXT("Attempted to copy convex hulls failed because the source and target transform indices array did not have the same length (%d vs %d)"), 
+			TransformIndices.Num(), SourceTransformIndices.Num());
+		return false;
+	}
+
+	CreateConvexHullAttributesIfNeeded(Collection);
+
+	TManagedArrayAccessor<Chaos::FConvexPtr> ToConvexHullAttribute(Collection, ConvexHullAttributeName, ConvexGroupName);
+	TManagedArrayAccessor<Chaos::FConvexPtr> FromConvexHullAttribute(SourceCollection, ConvexHullAttributeName, ConvexGroupName);
+	TManagedArrayAccessor<TSet<int32>> ToTransformToConvexIndicesAttribute(Collection, TransformToConvexIndicesName, FTransformCollection::TransformGroup);
+	TManagedArrayAccessor<TSet<int32>> FromTransformToConvexIndicesAttribute(SourceCollection, TransformToConvexIndicesName, FTransformCollection::TransformGroup);
+
+	if (!FromConvexHullAttribute.IsValid() || !FromTransformToConvexIndicesAttribute.IsValid())
+	{
+		UE_LOG(LogChaos, Warning,
+			TEXT("Failed to copy convex hulls: Hull attributes not found on source collection"));
+		return false;
+	}
+
+	TManagedArray<TSet<int32>>& ToTransformToConvexIndices = ToTransformToConvexIndicesAttribute.Modify();
+	TManagedArray<Chaos::FConvexPtr>& ToConvexHull = ToConvexHullAttribute.Modify();
+	
+	TSet<int32> ConvexToRemove;
+	for (int32 ToTransferIdx = 0; ToTransferIdx < TransformIndices.Num(); ++ToTransferIdx)
+	{
+		int32 FromTransformIdx = SourceTransformIndices[ToTransferIdx];
+		int32 ToTransformIdx = TransformIndices[ToTransferIdx];
+		if (!ToTransformToConvexIndices.IsValidIndex(ToTransformIdx))
+		{
+			UE_LOG(LogChaos, Warning,
+				TEXT("Invalid transform index: %d"),
+				ToTransformIdx);
+			continue;
+		}
+		if (!FromTransformToConvexIndicesAttribute.Get().IsValidIndex(FromTransformIdx))
+		{
+			UE_LOG(LogChaos, Warning,
+				TEXT("Invalid source transform index: %d"),
+				FromTransformIdx);
+			continue;
+		}
+		const TSet<int32>& FromIndices = FromTransformToConvexIndicesAttribute[FromTransformIdx];
+
+		if (bSkipIfEmpty && FromIndices.IsEmpty())
+		{
+			continue;
+		}
+
+		ConvexToRemove.Append(ToTransformToConvexIndices[ToTransformIdx]);
+		TSet<int32>& ToConvexIndices = ToTransformToConvexIndices[ToTransformIdx];
+		ToConvexIndices.Reset();
+		
+		int32 NewConvexIndexStart = Collection.AddElements(FromIndices.Num(), FGeometryCollection::ConvexGroup);
+		for (int32 FromConvexIdx : FromIndices)
+		{
+			int32 ToConvexIdx = NewConvexIndexStart++;
+			ToConvexIndices.Add(ToConvexIdx);
+			ToConvexHull[ToConvexIdx] = FromConvexHullAttribute[FromConvexIdx];
+		}
+	}
+	TArray<int32> ToRemoveArr = ConvexToRemove.Array();
+	if (!ToRemoveArr.IsEmpty())
+	{
+		ToRemoveArr.Sort();
+		FManagedArrayCollection::FProcessingParameters Params;
+		Params.bDoValidation = false; // for perf reasons
+		Collection.RemoveElements(FGeometryCollection::ConvexGroup, ToRemoveArr, Params);
+	}
+
+	return true;
 }
 
 
@@ -2766,9 +2970,9 @@ void FGeometryCollectionConvexUtility::ConvertImplicitToConvexArray(const Chaos:
 	{
 	case Chaos::ImplicitObjectType::Sphere:
 	{
-		if (const Chaos::TSphere<Chaos::FReal, 3>*Sphere = InImplicit.template GetObject<Chaos::TSphere<Chaos::FReal, 3>>())
+		if (const Chaos::FSphere*Sphere = InImplicit.template GetObject<Chaos::FSphere>())
 		{
-			const FTransform SphereTransform(FQuat::Identity, Sphere->GetCenter(), FVector(Sphere->GetRadius()));
+			const FTransform SphereTransform(FQuat::Identity, FVector(Sphere->GetCenterf()), FVector(Sphere->GetRadiusf()));
 			const TArray<Chaos::FConvex::FVec3Type> Vertices(IcoSphere_Subdiv1, IcoSphere_Subdiv1_Num);
 
 			FTransformedConvex& TransformedConvex = InOutConvex.Emplace_GetRef();
@@ -2803,14 +3007,14 @@ void FGeometryCollectionConvexUtility::ConvertImplicitToConvexArray(const Chaos:
 	{
 		if (const Chaos::FCapsule* Capsule = InImplicit.template GetObject<Chaos::FCapsule>())
 		{
-			const FTransform CapsuleTransform(FRotationMatrix::MakeFromZ(Capsule->GetAxis()).ToQuat(), Capsule->GetCenter());
+			const FTransform CapsuleTransform(FRotationMatrix::MakeFromZ(FVector3d(Capsule->GetAxisf())).ToQuat(), FVector3d(Capsule->GetCenterf()));
 
-			const FVector3f HalfHeightOffset(0, 0, static_cast<float>(Capsule->GetHeight()) * 0.5f);
+			const FVector3f HalfHeightOffset(0, 0, Capsule->GetHeightf() * 0.5f);
 
 			TArray<Chaos::FConvex::FVec3Type> Vertices;
 			for (int32 VtxIndex = 0; VtxIndex < IcoHemisphere_Subdiv1_Num; VtxIndex++)
 			{
-				const float CapsuleRadius = static_cast<float>(Capsule->GetRadius());
+				const float CapsuleRadius = Capsule->GetRadiusf();
 				Vertices.Add(IcoHemisphere_Subdiv1[VtxIndex] * CapsuleRadius + HalfHeightOffset); // top hemisphere
 				Vertices.Add(IcoHemisphere_Subdiv1[VtxIndex] * -CapsuleRadius - HalfHeightOffset); // bottom hemisphere
 			}
@@ -2821,7 +3025,6 @@ void FGeometryCollectionConvexUtility::ConvertImplicitToConvexArray(const Chaos:
 		}
 		break;
 	}
-	break;
 	case Chaos::ImplicitObjectType::Convex:
 	{
 		if (const Chaos::FConvex* Convex = InImplicit.template GetObject<Chaos::FConvex>())

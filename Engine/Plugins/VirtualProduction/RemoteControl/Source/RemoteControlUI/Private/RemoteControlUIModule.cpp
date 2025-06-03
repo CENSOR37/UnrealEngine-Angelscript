@@ -18,7 +18,6 @@
 #include "Engine/StaticMesh.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "HAL/PlatformApplicationMisc.h"
-#include "Interfaces/IMainFrameModule.h"
 #include "IRemoteControlModule.h"
 #include "Kismet2/ComponentEditorUtils.h"
 #include "LevelEditorSubsystem.h"
@@ -260,6 +259,13 @@ namespace RemoteControlUIModule
 
 		return false;
 	}
+
+	void UpdateDetailViewExtensionWidth(const TSharedPtr<IDetailsView>& InDetailsView, bool bInOnOpen)
+	{		
+		const float DeltaWidth = bInOnOpen ? 22.0f : -22.0f;
+		InDetailsView->SetRightColumnMinWidth(InDetailsView->GetRightColumnMinWidth() + DeltaWidth);
+		InDetailsView->ForceRefresh();
+	}
 }
 
 void FRemoteControlUIModule::StartupModule()
@@ -360,16 +366,14 @@ TSharedRef<SRemoteControlPanel> FRemoteControlUIModule::CreateRemoteControlPanel
 
 			if (SharedDetailsPanel.IsValid())
 			{
-				SharedDetailsPanel->SetRightColumnMinWidth(100);
-				SharedDetailsPanel->ForceRefresh();
+				RemoteControlUIModule::UpdateDetailViewExtensionWidth(SharedDetailsPanel, /*bInOnOpen*/ true);
 				break;
 			}
 		}
 	}
 	else
 	{
-		SharedDetailsPanel->SetRightColumnMinWidth(100);
-		SharedDetailsPanel->ForceRefresh();
+		RemoteControlUIModule::UpdateDetailViewExtensionWidth(SharedDetailsPanel, /*bInOnOpen*/ true);
 	}
 
 	OnRemoteControlPresetOpened().Broadcast(Preset);
@@ -379,6 +383,11 @@ TSharedRef<SRemoteControlPanel> FRemoteControlUIModule::CreateRemoteControlPanel
 
 void FRemoteControlUIModule::RegisterContextMenuExtender()
 {
+	if (IsRunningGame())
+	{
+		return;
+	}
+
 	// Extend the level viewport context menu to add an option to copy the object path.
 	LevelViewportContextMenuRemoteControlExtender = FLevelEditorModule::FLevelViewportMenuExtender_SelectedActors::CreateRaw(this, &FRemoteControlUIModule::ExtendLevelViewportContextMenuForRemoteControl);
 	FLevelEditorModule& LevelEditorModule = FModuleManager::Get().LoadModuleChecked<FLevelEditorModule>("LevelEditor");
@@ -686,29 +695,6 @@ void FRemoteControlUIModule::BindRemoteControlCommands()
 
 void FRemoteControlUIModule::UnbindRemoteControlCommands()
 {
-	if (FModuleManager::Get().IsModuleLoaded("MainFrame"))
-	{
-		const FRemoteControlCommands& Commands = FRemoteControlCommands::Get();
-
-		IMainFrameModule& MainFrame = FModuleManager::Get().LoadModuleChecked<IMainFrameModule>("MainFrame");
-
-		FUICommandList& ActionList = *MainFrame.GetMainFrameCommandBindings();
-
-		ActionList.UnmapAction(Commands.SavePreset);
-		ActionList.UnmapAction(FGlobalEditorCommonCommands::Get().FindInContentBrowser);
-		ActionList.UnmapAction(Commands.ActivateLogicMode);
-		ActionList.UnmapAction(Commands.ActivateDetailsMode);
-		ActionList.UnmapAction(Commands.ActivateSignatureMode);
-		ActionList.UnmapAction(Commands.ActivateProtocolsMode);
-		ActionList.UnmapAction(Commands.ActivateOutputLogMode);
-		ActionList.UnmapAction(Commands.DeleteEntity);
-		ActionList.UnmapAction(Commands.RenameEntity);
-		ActionList.UnmapAction(Commands.CopyItem);
-		ActionList.UnmapAction(Commands.PasteItem);
-		ActionList.UnmapAction(Commands.DuplicateItem);
-		ActionList.UnmapAction(Commands.UpdateValue);
-	}
-
 	FRemoteControlCommands::Unregister();
 }
 
@@ -1106,6 +1092,12 @@ bool FRemoteControlUIModule::IsAllowedOwnerObjects(TArray<UObject*> InOuterObjec
 		{
 			return false;
 		}
+
+		/** Disallow exposing properties that come from RC behavior nodes */
+		if (InOuterObjects[0]->IsA<URCBehaviourNode>() || InOuterObjects[0]->GetTypedOuter<URCBehaviourNode>())
+		{
+			return false;
+		}
 	}
 
 	return true;
@@ -1342,7 +1334,7 @@ UMeshComponent* FRemoteControlUIModule::GetSelectedMeshComponentToBeModified(UOb
 
 	if (TSharedPtr<IDetailTreeNode> OwnerTreeNode = WeakDetailsTreeNode.Pin())
 	{
-		if (IDetailsView* DetailsView = OwnerTreeNode->GetNodeDetailsView())
+		if (TSharedPtr<IDetailsView> DetailsView = OwnerTreeNode->GetNodeDetailsViewSharedPtr())
 		{
 			SelectedActors = DetailsView->GetSelectedActors();
 
@@ -1426,7 +1418,7 @@ void FRemoteControlUIModule::RefreshPanels()
 {
 	if (TSharedPtr<IDetailTreeNode> OwnerTreeNode = WeakDetailsTreeNode.Pin())
 	{
-		if (IDetailsView* DetailsView = OwnerTreeNode->GetNodeDetailsView())
+		if (TSharedPtr<IDetailsView> DetailsView = OwnerTreeNode->GetNodeDetailsViewSharedPtr())
 		{
 			DetailsView->ForceRefresh();
 		}
@@ -1656,8 +1648,7 @@ void FRemoteControlUIModule::UnregisterRemoteControlPanel(SRemoteControlPanel* P
 	if (SharedDetailsPanel.IsValid())
 	{
 		// reset column min width to standard size
-		SharedDetailsPanel->SetRightColumnMinWidth(22);
-		SharedDetailsPanel->ForceRefresh();
+		RemoteControlUIModule::UpdateDetailViewExtensionWidth(SharedDetailsPanel, /*bInOnOpen*/ false);
 	}
 
 	if (!Panel)

@@ -4,8 +4,10 @@
 #include "CoreTypes.h"
 #include "Misc/Guid.h"
 
+#define UE_API RIGVM_API
+
 // Custom serialization version for changes made in Dev-Anim stream
-struct RIGVM_API FRigVMObjectVersion
+struct FRigVMObjectVersion
 {
 	enum Type
 	{
@@ -57,14 +59,26 @@ struct RIGVM_API FRigVMObjectVersion
 		// Storing user interface relevant category expansion
 		FunctionHeaderLayoutStoresCategoryExpansion,
 
+		// Storing function graph collapse node content as part of the header
+		RigVMSaveSerializedGraphInGraphFunctionDataAsByteArray,
+
+		// VM Bytecode Stores the Public Context Path as a FTopLevelAssetPath 
+     	VMBytecodeStorePublicContextPathAsTopLevelAssetPath,
+
+		// Serialized instruction offsets are now int32 rather than uint16, NumBytes has been removed
+		// from RigVMCopyOp
+		ByteCodeCleanup,
+
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
 		LatestVersion = VersionPlusOne - 1
 	};
 
 	// The GUID for this custom version number
-	const static FGuid GUID;
+	UE_API const static FGuid GUID;
 
 private:
 	FRigVMObjectVersion() {}
 };
+
+#undef UE_API

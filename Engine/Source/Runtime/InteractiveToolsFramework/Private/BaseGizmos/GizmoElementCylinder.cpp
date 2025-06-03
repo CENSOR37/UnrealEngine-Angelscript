@@ -1,11 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
  
 #include "BaseGizmos/GizmoElementCylinder.h"
+
+#include "GizmoPrivateUtil.h"
 #include "BaseGizmos/GizmoRenderingUtil.h"
 #include "BaseGizmos/GizmoMath.h"
 #include "InputState.h"
 #include "Materials/MaterialInterface.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GizmoElementCylinder)
 
@@ -47,16 +49,23 @@ FInputRayHit UGizmoElementCylinder::LineTrace(const UGizmoViewContext* ViewConte
 		const FVector LocalCenter = Direction * Height * 0.5;
 		const FVector WorldCenter = CurrentLineTraceState.LocalToWorldTransform.TransformPosition(LocalCenter);
 
+		// due to numerical imprecision, the ray origin needs to be clamped in ortho views
+		// (cf. UEditorInteractiveToolsContext::GetRayFromMousePos)
+		FVector ClampedRayOrigin(RayOrigin);
+		const double DepthBias = UE::GizmoUtil::ClampRayOrigin(ViewContext, ClampedRayOrigin, RayDirection);
+		
 		GizmoMath::RayCylinderIntersection(
 			WorldCenter,
 			WorldDirection,
 			WorldRadius,
 			WorldHeight,
-			RayOrigin, RayDirection,
+			ClampedRayOrigin, RayDirection,
 			bIntersects, RayParam);
 
 		if (bIntersects)
 		{
+			// add the depth bias if any
+			RayParam += DepthBias;
 			FInputRayHit RayHit(static_cast<float>(RayParam));
 			RayHit.SetHitObject(this);
 			RayHit.HitIdentifier = PartIdentifier;

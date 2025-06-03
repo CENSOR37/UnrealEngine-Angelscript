@@ -21,7 +21,13 @@
 #include "NiagaraSystemInstance.h"
 #include "Stateless/NiagaraStatelessEmitterInstance.h"
 
+#if WITH_EDITORONLY_DATA
+#include "ScopedTransaction.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraSimCache)
+
+#define LOCTEXT_NAMESPACE "NiagaraSimCache"
 
 UNiagaraSimCache::FOnCacheBeginWrite	UNiagaraSimCache::OnCacheBeginWrite;
 UNiagaraSimCache::FOnCacheEndWrite		UNiagaraSimCache::OnCacheEndWrite;
@@ -346,7 +352,10 @@ bool UNiagaraSimCache::BeginWrite(FNiagaraSimCacheCreateParameters InCreateParam
 
 	for ( auto it=DataInterfaceStorage.CreateIterator(); it; ++it )
 	{
-		it->Value->MarkAsGarbage();
+		if (it->Value)
+		{
+			it->Value->MarkAsGarbage();
+		}
 	}
 	DataInterfaceStorage.Empty();
 
@@ -1025,21 +1034,32 @@ bool UNiagaraSimCache::ReadFrame(int32 FrameIndex, float FrameFraction, FNiagara
 	}
 
 	const FNiagaraSimCacheFrame& CacheFrame = CacheFrames[FrameIndex];
+	const int32 NextFrameIndex = FMath::Min(FrameIndex + 1, CacheFrames.Num() - 1);
 
-	FTransform RebaseTransform = FTransform::Identity;
+	FTransform RebaseATransform = FTransform::Identity;
+	FTransform RebaseBTransform = FTransform::Identity;
 	if ( USceneComponent* AttachComponent = SystemInstance->GetAttachComponent() )
 	{
-		RebaseTransform = AttachComponent->GetComponentToWorld();
-		RebaseTransform.AddToTranslation(FVector(SystemInstance->GetLWCTile()) * -FLargeWorldRenderScalar::GetTileSize());
-		RebaseTransform = RebaseTransform * CacheFrame.LocalToWorld.Inverse();
+		// Note: We remove the scaling as how that is applied to uncached emitters can not be represented by applying a transform.
+		//       If we desire to control this an option can be exposed on the cache.
+		FTransform LocalToWorld = AttachComponent->GetComponentToWorld();
+		LocalToWorld.AddToTranslation(FVector(SystemInstance->GetLWCTile()) * -FLargeWorldRenderScalar::GetTileSize());
+		LocalToWorld.RemoveScaling();
+
+		RebaseATransform = CacheFrame.LocalToWorld;
+		RebaseATransform.RemoveScaling();
+		RebaseBTransform = CacheFrames[NextFrameIndex].LocalToWorld;
+		RebaseBTransform.RemoveScaling();
+
+		RebaseATransform = RebaseATransform.Inverse() * LocalToWorld;
+		RebaseBTransform = RebaseBTransform.Inverse() * LocalToWorld;
 	}
 
-	const int32 NextFrameIndex = FMath::Min(FrameIndex + 1, CacheFrames.Num() - 1);
 	const float FrameDeltaSeconds = CacheFrames[NextFrameIndex].SimulationAge - CacheFrame.SimulationAge;
 	const float SimDeltaSeconds = Helper.SystemInstance->CachedDeltaSeconds;
 
 	Helper.SystemInstance->LocalBounds = CacheFrame.SystemData.LocalBounds;
-	Helper.ReadDataBuffer(FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseTransform, CacheLayout.SystemLayout, CacheFrame.SystemData.SystemDataBuffers, CacheFrame.SystemData.SystemDataBuffers, Helper.GetSystemSimulationDataSet());
+	Helper.ReadDataBuffer(FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseATransform, RebaseBTransform, CacheLayout.SystemLayout, CacheFrame.SystemData.SystemDataBuffers, CacheFrame.SystemData.SystemDataBuffers, Helper.GetSystemSimulationDataSet());
 
 	const int32 NumEmitters = CacheLayout.EmitterLayouts.Num();
 	for (int32 i=0; i < NumEmitters; ++i)
@@ -1057,11 +1077,11 @@ bool UNiagaraSimCache::ReadFrame(int32 FrameIndex, float FrameFraction, FNiagara
 		const FNiagaraSimCacheEmitterFrame& CacheEmitterFrameB = CacheFrames[NextFrameIndex].EmitterData[i];
 		if (CacheLayout.EmitterLayouts[i].SimTarget == ENiagaraSimTarget::GPUComputeSim)
 		{
-			Helper.ReadDataBufferGPU(FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseTransform, EmitterInstance, CacheLayout.EmitterLayouts[i], CacheEmitterFrame.ParticleDataBuffers, CacheEmitterFrameB.ParticleDataBuffers, EmitterInstance.GetParticleData(), PendingCommandsInFlight);
+			Helper.ReadDataBufferGPU(FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseATransform, RebaseBTransform, EmitterInstance, CacheLayout.EmitterLayouts[i], CacheEmitterFrame.ParticleDataBuffers, CacheEmitterFrameB.ParticleDataBuffers, EmitterInstance.GetParticleData(), PendingCommandsInFlight);
 		}
 		else
 		{
-			Helper.ReadDataBuffer(FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseTransform, CacheLayout.EmitterLayouts[i], CacheEmitterFrame.ParticleDataBuffers, CacheEmitterFrameB.ParticleDataBuffers, EmitterInstance.GetParticleData());
+			Helper.ReadDataBuffer(FrameFraction, FrameDeltaSeconds, SimDeltaSeconds, RebaseATransform, RebaseBTransform, CacheLayout.EmitterLayouts[i], CacheEmitterFrame.ParticleDataBuffers, CacheEmitterFrameB.ParticleDataBuffers, EmitterInstance.GetParticleData());
 		}
 	}
 
@@ -1070,6 +1090,18 @@ bool UNiagaraSimCache::ReadFrame(int32 FrameIndex, float FrameFraction, FNiagara
 	if (DataInterfaceStorage.IsEmpty() == false)
 	{
 		TSet<FNiagaraVariableBase> VisitedDataInterfaces;
+		VisitedDataInterfaces.Reserve(DataInterfaceStorage.Num());
+
+		FNiagaraSimCacheDataInterfaceReadContext DIReadContext;
+		DIReadContext.SystemInstance		= Helper.SystemInstance;
+		DIReadContext.FrameIndexA			= FrameIndex;
+		DIReadContext.FrameIndexB			= NextFrameIndex;
+		DIReadContext.FrameInterp			= FrameFraction;
+		DIReadContext.RebaseTransformA		= RebaseATransform;
+		DIReadContext.RebaseTransformB		= RebaseBTransform;
+		DIReadContext.LWCTileA				= CacheFrames[FrameIndex].LWCTile;
+		DIReadContext.LWCTileB				= CacheFrames[NextFrameIndex].LWCTile;
+
 		bool bDataInterfacesSucess = true;
 
 		ForEachDataInterface(
@@ -1086,8 +1118,52 @@ bool UNiagaraSimCache::ReadFrame(int32 FrameIndex, float FrameFraction, FNiagara
 						}
 						VisitedDataInterfaces.Add(Variable);
 
-						void* PerInstanceData = Helper.SystemInstance->FindDataInterfaceInstanceData(DataInterface);
-						bDataInterfacesSucess &= SimCacheCustomStorageInterface->SimCacheReadFrame(StorageObject, FrameIndex, NextFrameIndex, FrameFraction, Helper.SystemInstance, PerInstanceData);
+						DIReadContext.StorageObject				= StorageObject;
+						DIReadContext.OptionalPerInstanceData	= Helper.SystemInstance->FindDataInterfaceInstanceData(DataInterface);
+
+						// Determine the interpolation state for the data interface
+						if (CreateParameters.bAllowInterpolation)
+						{
+							if (CreateParameters.InterpolationIncludeAttributes.Contains(Variable.GetName()))
+							{
+								DIReadContext.InterpolateData = true;
+							}
+							else if (CreateParameters.InterpolationExcludeAttributes.Contains(Variable.GetName()))
+							{
+								DIReadContext.InterpolateData = false;
+							}
+							else
+							{
+								DIReadContext.InterpolateData.Reset();
+							}
+						}
+						else
+						{
+							DIReadContext.InterpolateData = false;
+						}
+
+						// Determine the rebasing state for the data interface
+						if (CreateParameters.bAllowRebasing)
+						{
+							if (CreateParameters.RebaseIncludeAttributes.Contains(Variable.GetName()))
+							{
+								DIReadContext.RebaseData = true;
+							}
+							else if (CreateParameters.RebaseExcludeAttributes.Contains(Variable.GetName()))
+							{
+								DIReadContext.RebaseData = false;
+							}
+							else
+							{
+								DIReadContext.RebaseData.Reset();
+							}
+						}
+						else
+						{
+							DIReadContext.RebaseData = false;
+						}
+
+						bDataInterfacesSucess &= SimCacheCustomStorageInterface->SimCacheReadFrame(DIReadContext);
 					}
 				}
 				return true;
@@ -1168,6 +1244,26 @@ const UObject* UNiagaraSimCache::GetDataInterfaceStorageObject(const FNiagaraVar
 	}
 	return nullptr;
 }
+
+#if WITH_EDITORONLY_DATA
+void UNiagaraSimCache::RemoveDebugData()
+{
+	if (DebugData == nullptr)
+	{
+		return;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("RemoveDebugData", "Sim Cache Remove Debug Data"));
+
+	Modify();
+
+	OnCacheBeginWrite.Broadcast(this);
+
+	DebugData = nullptr;
+
+	OnCacheEndWrite.Broadcast(this);
+}
+#endif
 
 int UNiagaraSimCache::GetEmitterNumInstances(int32 EmitterIndex, int32 FrameIndex) const
 {
@@ -1427,3 +1523,5 @@ UObject* UNiagaraSimCache::ReadDataInterfaceAs(UClass* RequestedType, FName Attr
 	}
 	return nullptr;
 }
+
+#undef LOCTEXT_NAMESPACE

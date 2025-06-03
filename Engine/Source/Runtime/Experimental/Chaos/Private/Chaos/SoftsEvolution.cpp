@@ -189,10 +189,24 @@ void FEvolution::Reset()
 	CollisionKinematicUpdate.Reset();
 }
 
+TArray<uint32> FEvolution::GetActiveGroupsArray() const
+{
+	TArray<uint32> ActiveGroups;
+	ActiveGroups.Reserve(Groups.Size());
+	for (uint32 GroupId = 0; GroupId < Groups.Size(); ++GroupId)
+	{
+		if (!Groups.ActiveSoftBodies.IsEmpty())
+		{
+			ActiveGroups.Add(GroupId);
+		}
+	}
+	return ActiveGroups;
+}
+
 int32 FEvolution::NumActiveParticles() const
 {
 	int32 Result = 0;
-	for (const uint32 GroupId : GetActiveGroups())
+	for (const uint32 GroupId : GetActiveGroupsArray())
 	{
 		for (const int32 SoftBodyId : GetGroupActiveSoftBodies(GroupId))
 		{
@@ -219,7 +233,7 @@ int32 FEvolution::AddSoftBody(uint32 GroupId, int32 NumParticles, bool bEnable)
 	else
 	{
 		SoftBodyId = SoftBodies.AddSoftBody();
-		SoftBodies.ParticleRanges[SoftBodyId] = FSolverParticlesRange::AddParticleRange(Particles, NumParticles);
+		SoftBodies.ParticleRanges[SoftBodyId] = FSolverParticlesRange::AddParticleRange(Particles, NumParticles, SoftBodyId);
 	}
 
 	Groups.SoftBodies[GroupId].Emplace(SoftBodyId);
@@ -293,15 +307,10 @@ void FEvolution::ActivateSoftBody(int32 SoftBodyId, bool bActivate)
 	if (bActivate)
 	{
 		Groups.ActiveSoftBodies[SoftBodies.GroupId[SoftBodyId]].Add(SoftBodyId);
-		ActiveGroups.Add(SoftBodies.GroupId[SoftBodyId]);
 	}
 	else
 	{
 		Groups.ActiveSoftBodies[SoftBodies.GroupId[SoftBodyId]].Remove(SoftBodyId);
-		if (Groups.ActiveSoftBodies[SoftBodies.GroupId[SoftBodyId]].IsEmpty())
-		{
-			ActiveGroups.Remove(SoftBodies.GroupId[SoftBodyId]);
-		}
 	}
 }
 
@@ -322,7 +331,7 @@ int32 FEvolution::AddCollisionParticleRange(uint32 GroupId, int32 NumParticles, 
 	else
 	{
 		CollisionRangeId = CollisionRanges.AddRange();
-		CollisionRanges.ParticleRanges[CollisionRangeId] = FSolverCollisionParticlesRange::AddParticleRange(CollisionParticles, NumParticles);
+		CollisionRanges.ParticleRanges[CollisionRangeId] = FSolverCollisionParticlesRange::AddParticleRange(CollisionParticles, NumParticles, CollisionRangeId);
 	}
 
 	// Set properties
@@ -401,7 +410,7 @@ void FEvolution::AdvanceOneTimeStep(const FSolverReal Dt, const FSolverReal Time
 			Private::EvolutionSolverDefault::MinNumIterations, MaxNumIterations);
 	NumUsedIterations = TimeDependentNumIterations;
 
-	const TArray<uint32> ActiveGroupsArray = ActiveGroups.Array();
+	const TArray<uint32> ActiveGroupsArray = GetActiveGroupsArray();
 
 	PhysicsParallelFor(ActiveGroupsArray.Num(),
 		[this, &ActiveGroupsArray, Dt, TimeDependentNumIterations](int32 ActiveGroupIndex)
@@ -414,7 +423,20 @@ void FEvolution::AdvanceOneTimeStepInternal(const FSolverReal Dt, const int32 Ti
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FSoftsEvolution_AdvanceOneTimeStepInternal);
 
+	FEvolutionGroupContext& Context = Groups.SolverContexts[GroupId];
+	Context.Reset();
+
 	TArray<FSolverCollisionParticlesRange> ActiveCollisionRanges = GetActiveCollisionParticles(GroupId);
+	{
+		// Collision kinematic update
+		TRACE_CPUPROFILER_EVENT_SCOPE(FSoftsEvolution_AdvanceOneTimeStepInternal_CollisionKinematicUpdate);
+		check(CollisionKinematicUpdate);
+		for (FSolverCollisionParticlesRange& ActiveRange : ActiveCollisionRanges)
+		{
+			CollisionKinematicUpdate(ActiveRange, Dt, Time);
+		}
+	}
+
 	// Right now, typically groups only have one active softbody in them, so don't parallelize softbodies
 	for (const int32 SoftBodyId : Groups.ActiveSoftBodies[GroupId])
 	{
@@ -429,6 +451,8 @@ void FEvolution::AdvanceOneTimeStepInternal(const FSolverReal Dt, const int32 Ti
 			(NumPBDIterations > 0 ? ESolverMode::PBD : ESolverMode::None) |
 			(bDoNewtonUpdate ? ESolverMode::ForceBased : ESolverMode::None);
 		check(SolverMode != ESolverMode::None);
+
+		Context.Init(SolverMode, Dt, NumPBDIterations, bDoNewtonUpdate ? NumNewtonIterations : 0);
 
 		// PreSubstepParallelInits + LocalDamping
 		const bool bDoLocalDamping = SoftBodies.LocalDampings[SoftBodyId] > (FSolverReal)0.;
@@ -459,15 +483,6 @@ void FEvolution::AdvanceOneTimeStepInternal(const FSolverReal Dt, const int32 Ti
 			check(KinematicUpdate);
 			TRACE_CPUPROFILER_EVENT_SCOPE(FSoftsEvolution_AdvanceOneTimeStepInternal_KinematicUpdates);
 			KinematicUpdate(SoftBodies.ParticleRanges[SoftBodyId], Dt, Time);
-		}
-		{
-			// Collision kinematic update
-			TRACE_CPUPROFILER_EVENT_SCOPE(FSoftsEvolution_AdvanceOneTimeStepInternal_CollisionKinematicUpdate);
-			check(CollisionKinematicUpdate);
-			for (FSolverCollisionParticlesRange& ActiveRange : ActiveCollisionRanges)
-			{
-				CollisionKinematicUpdate(ActiveRange, Dt, Time);
-			}
 		}
 
 		// PBD initial guess
@@ -508,6 +523,7 @@ void FEvolution::AdvanceOneTimeStepInternal(const FSolverReal Dt, const int32 Ti
 				}
 			}
 		}
+
 		{
 			// Parallel Inits
 			TRACE_CPUPROFILER_EVENT_SCOPE(FSoftsEvolution_AdvanceOneTimeStepInternal_PostInitialGuessParallelInits);
@@ -532,8 +548,9 @@ void FEvolution::AdvanceOneTimeStepInternal(const FSolverReal Dt, const int32 Ti
 			{
 				// Iteration loop
 				TRACE_CPUPROFILER_EVENT_SCOPE(FSoftsEvolution_AdvanceOneTimeStepInternal_IterationLoop);
-				for (int32 i = 0; i < NumPBDIterations; ++i)
+				for (Context.CurrentPBDIteration = 0; Context.CurrentPBDIteration < NumPBDIterations; ++Context.CurrentPBDIteration)
 				{
+
 					TConstArrayView<PBDConstraintRuleFunc> PerIterationConstraintRules(SoftBodies.PerIterationPBDConstraintRules[SoftBodyId]);
 					for (const PBDConstraintRuleFunc& ConstraintRule : PerIterationConstraintRules)
 					{
@@ -579,10 +596,10 @@ void FEvolution::AdvanceOneTimeStepInternal(const FSolverReal Dt, const int32 Ti
 			check(LinearSystemRules.Num());
 			TConstArrayView<UpdateLinearSystemCollisionsFunc> LinearSystemCollisionRules(SoftBodies.UpdateLinearSystemCollisionsRules[SoftBodyId]);
 			check(NumNewtonIterations > 0);
-			for (int32 NewtonIteration = 0; NewtonIteration < NumNewtonIterations; ++NewtonIteration)
+			for (Context.CurrentNewtonIteration = 0; Context.CurrentNewtonIteration < NumNewtonIterations; ++Context.CurrentNewtonIteration)
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(FSoftsEvolution_AdvanceOneTimeStepInternal_NewtonIteration);
-				SoftBodies.LinearSystems[SoftBodyId].Init(SoftBodies.ParticleRanges[SoftBodyId], Dt, NewtonIteration == 0, LinearSystemParameters);
+				SoftBodies.LinearSystems[SoftBodyId].Init(SoftBodies.ParticleRanges[SoftBodyId], Dt, Context.CurrentNewtonIteration == 0, LinearSystemParameters);
 
 				for (const UpdateLinearSystemFunc& LinearSystemRule : LinearSystemRules)
 				{

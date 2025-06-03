@@ -17,9 +17,12 @@ class UReplicationSystem;
 #endif
 
 #if UE_NET_ENABLE_READ_JOURNAL
-	#define UE_ADD_READ_JOURNAL_ENTRY(SerializationContext, X) SerializationContext.AddReadJournalEntry(X);
+	/** Add entry to the read journal. The Name must be a static/permanently allocated string as the raw pointer will be stored. */
+	#define UE_ADD_READ_JOURNAL_ENTRY(SerializationContext, Name) SerializationContext.AddReadJournalEntry(Name);
+	#define UE_RESET_READ_JOURNAL(SerializationContext) SerializationContext.ResetReadJournal();
 #else
 	#define UE_ADD_READ_JOURNAL_ENTRY(...)
+#define UE_RESET_READ_JOURNAL(...)
 #endif
 
 namespace UE::Net
@@ -27,11 +30,12 @@ namespace UE::Net
 // Simple journal to track last few entries of read data
 class FNetJournal
 {
-	static constexpr uint32 JournalSize = 8U;
+	static constexpr uint32 JournalSize = 32U;
 	static constexpr uint32 JournalMask = JournalSize - 1U;
 
 public:
 	void Reset() { NumEntries = 0U; }
+	/** Add entry to the journal. Only the last 32 entries are stored. The Name must be a static/permanently allocated string as the raw pointer will be stored. */
 	void AddEntry(const TCHAR* Name, uint32 BitOffset, FNetRefHandle NetRefHandle);
 	FString Print(const UReplicationSystem* ReplicationSystem) const;
 

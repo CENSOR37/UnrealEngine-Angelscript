@@ -4,6 +4,7 @@
 
 #include "Dataflow/DataflowNodeParameters.h"
 #include "Dataflow/DataflowNode.h"
+#include "Dataflow/DataflowAnyTypeRegistry.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowConnection)
 
@@ -11,50 +12,73 @@ const UE::Dataflow::FConnectionKey UE::Dataflow::FConnectionKey::Invalid = { (ui
 const UE::Dataflow::FPin UE::Dataflow::FPin::InvalidPin = { UE::Dataflow::FPin::EDirection::NONE, NAME_None, NAME_None };
 
 FDataflowConnection::FDataflowConnection(UE::Dataflow::FPin::EDirection InDirection, FName InType, FName InName, FDataflowNode* InOwningNode, const FProperty* InProperty, FGuid InGuid)
-	: Type(InType)
-	, Name(InName)
-	, OwningNode(InOwningNode)
+	: OwningNode(InOwningNode)
 	, Property(InProperty)
 	, Guid(InGuid)
-	, Offset(OwningNode ? OwningNode->GetPropertyOffset(Name) : INDEX_NONE)
 	, Direction(InDirection)
+	, OriginalType(InType)
+	, Name(InName)
 {
+	ensure(!OriginalType.ToString().Contains(TEXT(" ")));
+	ensure(!Type.ToString().Contains(TEXT(" ")));
+	// this cannot be in the initializer because of  warning V670 about order of initialization
+	Offset = OwningNode ? OwningNode->GetPropertyOffset(Name) : INDEX_NONE;
+	SetTypeInternal(InType);
 	InitFromType();
 }
 
 FDataflowConnection::FDataflowConnection(UE::Dataflow::FPin::EDirection InDirection, const UE::Dataflow::FConnectionParameters& Params)
-	: Type(Params.Type)
-	, Name(Params.Name)
-	, OwningNode(Params.Owner)
+	: OwningNode(Params.Owner)
 	, Property(Params.Property)
 	, Guid(Params.Guid)
 	, Offset(Params.Offset)
 	, Direction(InDirection)
+	, OriginalType(Params.Type)
+	, Name(Params.Name)
 {
+	ensure(!OriginalType.ToString().Contains(TEXT(" ")));
+	ensure(!Type.ToString().Contains(TEXT(" ")));
+	SetTypeInternal(Params.Type);
 	InitFromType();
+
 }
 
 void FDataflowConnection::InitFromType()
-{
-	bIsAnyType = false;
-	bHasConcreteType = true;
+{	
+	bIsAnyType = FDataflowConnection::IsAnyType(Type);
+	bHasConcreteType = !bIsAnyType;
+#if WITH_EDITOR
 	if (Property && Property->GetClass()->IsChildOf(FStructProperty::StaticClass()))
 	{
 		if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
 		{
-			if (StructProperty->Struct->IsChildOf<FDataflowAnyType>())
-			{
-				Type = FDataflowAnyType::TypeName;
-				bIsAnyType = true;
-				bHasConcreteType = false;
-			}
+			const bool bInheritsFromAnyType = StructProperty->Struct->IsChildOf<FDataflowAnyType>();
+			ensure(bIsAnyType == bInheritsFromAnyType);
 		}
 	}
+	else
+	{
+		ensure(bIsAnyType == false);
+	}
+#endif
 }
+
+FName FDataflowConnection::GetTypeNameFromProperty(const FProperty* Property)
+{
+	if (Property)
+	{
+		FString ExtendedType;
+		const FString CPPType = Property->GetCPPType(&ExtendedType);
+		ExtendedType.RemoveSpacesInline();
+		return FName(CPPType + ExtendedType);
+	}
+	return NAME_None;
+}
+
 
 bool FDataflowConnection::IsOwningNodeEnabled() const
 {
-	return (OwningNode && OwningNode->bActive);
+	return (OwningNode && OwningNode->IsActive());
 }
 
 FGuid FDataflowConnection::GetOwningNodeGuid() const
@@ -74,7 +98,25 @@ uint32 FDataflowConnection::GetOwningNodeValueHash() const
 
 bool FDataflowConnection::IsAnyType(const FName& InType)
 {
-	return (InType == FDataflowAnyType::TypeName);
+	return UE::Dataflow::FAnyTypesRegistry::IsAnyTypeStatic(InType);
+}
+
+void FDataflowConnection::SetTypeInternal(FName NewType)
+{
+	if (Type != NewType)
+	{
+		FString TypeAsString{ NewType.ToString() };
+		if (TypeAsString.Contains(TEXT(" ")))
+		{
+			TypeAsString.RemoveSpacesInline();
+			Type = FName(TypeAsString);
+		}
+		else
+		{
+			Type = NewType;
+		}
+	}
+	ensure(!Type.ToString().Contains(TEXT(" ")));
 }
 
 void FDataflowConnection::SetAsAnyType(bool bAnyType, const FName& ConcreteType)
@@ -82,19 +124,20 @@ void FDataflowConnection::SetAsAnyType(bool bAnyType, const FName& ConcreteType)
 	bIsAnyType = bAnyType;
 	if (bIsAnyType)
 	{
-		Type = ConcreteType;
+		SetTypeInternal(ConcreteType);
 		bHasConcreteType = !IsAnyType(ConcreteType);
 	}
 }
 
 bool FDataflowConnection::SupportsType(FName InType) const
 {
+	// Incoming anytypes are not supported ( they need to be concrete types )
 	if (IsAnyType(InType))
 	{
 		return false;
 	}
 	// resort to policy only if the concrete type is not defined ( case of anytype connection )
-	if (bIsAnyType && !bHasConcreteType)
+	if (bIsAnyType)
 	{
 		return TypePolicy ? TypePolicy->SupportsType(InType) : true;
 	}
@@ -102,9 +145,79 @@ bool FDataflowConnection::SupportsType(FName InType) const
 	return (InType == GetType());
 }
 
+void FDataflowConnection::ForceTypeDependencyGroup(FName InTypeDependencyGroup)
+{
+	if (IsAnyType())
+	{
+		TypeDependencyGroup = InTypeDependencyGroup;
+	}
+}
+
+FDataflowConnection& FDataflowConnection::SetTypeDependencyGroup(FName DependencyGroupName)
+{
+	if (IsAnyType() && !HasConcreteType())
+	{
+		TypeDependencyGroup = DependencyGroupName;
+	}
+	return *this;
+}
+
 bool FDataflowConnection::IsExtendedType(FName InType) const
 {
 	return (InType.ToString().StartsWith(Type.ToString() + "<"));
+}
+
+bool FDataflowConnection::IsSafeToTryChangingType() const
+{
+	if (!IsAnyType())
+	{
+		return false;
+	}
+	if (bLockType)
+	{
+		return false;
+	}
+	if (IsConnected())
+	{
+		return false;
+	}
+	if (IsAnytypeDependencyConnected())
+	{
+		return false;
+	}
+	return true;
+}
+
+bool FDataflowConnection::ResetToOriginalType()
+{
+	if (!IsAnyType())
+	{
+		// non any type simply have Type == OriginalType
+		return true;
+	}
+
+	if (IsSafeToTryChangingType())
+	{
+		SetTypeInternal(OriginalType);
+		bHasConcreteType = false;
+		return true;
+	}
+
+	return false;
+}
+
+void FDataflowConnection::Rename(FName NewName)
+{
+	Name = NewName;
+}
+
+bool FDataflowConnection::IsAnytypeDependencyConnected() const
+{
+	if (OwningNode && !TypeDependencyGroup.IsNone())
+	{
+		return OwningNode->IsAnytypeDependencyConnected(TypeDependencyGroup);
+	}
+	return false;
 }
 
 bool FDataflowConnection::SetConcreteType(FName InType)
@@ -112,12 +225,20 @@ bool FDataflowConnection::SetConcreteType(FName InType)
 	// Can only change from AnyType to a concrete type
 	if (Type != InType)
 	{
+		// special case when fixing types from Array to Array<
 		const bool bExtendedType = IsExtendedType(InType);
-		if (ensure(!bHasConcreteType || bExtendedType))
+		if (bExtendedType)
 		{
-			if (ensure(bExtendedType || SupportsType(InType)))
+			SetTypeInternal(InType);
+			bHasConcreteType = true;
+			return true;
+		}
+		// standard case: make sure we are safe to change and that this type is supported
+		if (ensure(IsSafeToTryChangingType()))
+		{
+			if (ensure(SupportsType(InType)))
 			{
-				Type = InType;
+				SetTypeInternal(InType);
 				bHasConcreteType = true;
 				return true;
 			}
@@ -138,17 +259,14 @@ void FDataflowConnection::SetTypePolicy(IDataflowTypePolicy* InTypePolicy)
 void FDataflowConnection::ForceSimpleType(FName InType)
 {
 	check(Type.ToString().StartsWith(InType.ToString()));
-	Type = InType;
+	SetTypeInternal(InType);
 	bHasConcreteType = true;
 }
 
 void FDataflowConnection::FixAndPropagateType()
 {
 	check(Property);
-	FString ExtendedType;
-	const FString CPPType = Property->GetCPPType(&ExtendedType);
-	FName FixedType(CPPType + ExtendedType);
-
+	const FName FixedType = GetTypeNameFromProperty(Property);
 	FixAndPropagateType(FixedType);
 }
 

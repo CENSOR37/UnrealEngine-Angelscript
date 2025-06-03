@@ -64,7 +64,12 @@ namespace uba
 		AtomicU64 wallTime;
 		AtomicU64 cpuTime;
 
-		AtomicU64 usedMemory;
+		AtomicU64 detoursMemory;
+		AtomicU64 peakMemory;
+
+		AtomicU64 iopsRead;
+		AtomicU64 iopsWrite;
+		AtomicU64 iopsOther;
 
 		AtomicU64 hostTotalTime;
 
@@ -90,12 +95,16 @@ namespace uba
 			UBA_PROCESS_STATS
 			#undef UBA_PROCESS_STAT
 
-			writer.WriteU64(startupTime);
-			writer.WriteU64(exitTime);
-			writer.WriteU64(wallTime);
-			writer.WriteU64(cpuTime);
-			writer.WriteU32(u32(usedMemory));
-			writer.WriteU64(hostTotalTime);
+			writer.Write7BitEncoded(startupTime);
+			writer.Write7BitEncoded(exitTime);
+			writer.Write7BitEncoded(wallTime);
+			writer.Write7BitEncoded(cpuTime);
+			writer.Write7BitEncoded(detoursMemory);
+			writer.Write7BitEncoded(peakMemory);
+			writer.Write7BitEncoded(iopsRead);
+			writer.Write7BitEncoded(iopsWrite);
+			writer.Write7BitEncoded(iopsOther);
+			writer.Write7BitEncoded(hostTotalTime);
 		}
 	};
 
@@ -124,6 +133,7 @@ namespace uba
 			UBA_KERNEL_STAT(ExtendedTimer, closeHandle, 0) \
 			UBA_KERNEL_STAT(ExtendedTimer, traverseDir, 27) \
 			UBA_KERNEL_STAT(ExtendedTimer, virtualAlloc, 30) \
+			UBA_KERNEL_STAT(TimeAndBytes, memoryCompress, 41) \
 
 		#define UBA_KERNEL_STAT(type, var, ver) type var;
 		UBA_KERNEL_STATS

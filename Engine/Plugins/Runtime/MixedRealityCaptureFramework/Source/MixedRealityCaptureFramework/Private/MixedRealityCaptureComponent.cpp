@@ -24,6 +24,7 @@
 #include "PlatformFeatures.h"
 #include "SaveGameSystem.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "SceneRenderBuilderInterface.h"
 
 #if WITH_EDITORONLY_DATA
 #include "Components/StaticMeshComponent.h"
@@ -121,7 +122,7 @@ namespace MRCaptureComponent_Impl
 	/**
 	 *
 	 */
-	static void RemoveAllCVarBindings(const void* BoundObject);
+	static void RemoveAllCVarBindings(FDelegateUserObjectConst BoundObject);
 
 	/**
 	 *
@@ -157,7 +158,7 @@ namespace MRCaptureComponent_Impl
 }
 
 //------------------------------------------------------------------------------
-static void MRCaptureComponent_Impl::RemoveAllCVarBindings(const void* BoundObject)
+static void MRCaptureComponent_Impl::RemoveAllCVarBindings(FDelegateUserObjectConst BoundObject)
 {
 	UseUndistortion.RemoveAll(BoundObject);
 	UseFocalLenAspect.RemoveAll(BoundObject);
@@ -578,7 +579,7 @@ const AActor* UMixedRealityCaptureComponent::GetViewOwner() const
 }
 
 //------------------------------------------------------------------------------
-void UMixedRealityCaptureComponent::UpdateSceneCaptureContents(FSceneInterface* Scene)
+void UMixedRealityCaptureComponent::UpdateSceneCaptureContents(FSceneInterface* Scene, ISceneRenderBuilder& SceneRenderBuilder)
 { 
 	if (TextureTarget)
 	{
@@ -590,14 +591,23 @@ void UMixedRealityCaptureComponent::UpdateSceneCaptureContents(FSceneInterface* 
 		ViewExtension = FSceneViewExtensions::NewExtension<FMrcLatencyViewExtension>(this);
 		FMotionDelayService::RegisterDelayClient(ViewExtension.ToSharedRef());
 	}
-	const bool bPreCommandQueued = ViewExtension->SetupPreCapture(Scene);
 
-	Super::UpdateSceneCaptureContents(Scene);
+	bool* bPreCommandQueuePtr = SceneRenderBuilder.GetAllocator().Malloc<bool>();
 
-	if (bPreCommandQueued)
+	SceneRenderBuilder.AddCommand([bPreCommandQueuePtr, ViewExtension = ViewExtension, Scene]
 	{
-		ViewExtension->SetupPostCapture(Scene);
-	}
+		*bPreCommandQueuePtr = ViewExtension->SetupPreCapture(Scene);
+	});
+
+	Super::UpdateSceneCaptureContents(Scene, SceneRenderBuilder);
+
+	SceneRenderBuilder.AddCommand([bPreCommandQueuePtr, ViewExtension = ViewExtension, Scene]
+	{
+		if (*bPreCommandQueuePtr)
+		{
+			ViewExtension->SetupPostCapture(Scene);
+		}
+	});
 }
 
 //------------------------------------------------------------------------------

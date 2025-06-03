@@ -4,6 +4,7 @@
 
 #include "ChaosVDSettingsManager.h"
 #include "DataWrappers/ChaosVDParticleDataWrapper.h"
+#include "Utils/ChaosVDUserInterfaceUtils.h"
 
 
 FColor FChaosDebugDrawColorsByState::GetColorFromState(EChaosVDObjectStateType State) const
@@ -104,6 +105,11 @@ EChaosVDParticleDataVisualizationFlags UChaosVDParticleVisualizationDebugDrawSet
 	return EChaosVDParticleDataVisualizationFlags::None;
 }
 
+bool UChaosVDParticleVisualizationDebugDrawSettings::CanVisualizationFlagBeChangedByUI(uint32 Flag)
+{
+	return Chaos::VisualDebugger::Utils::ShouldVisFlagBeEnabledInUI(Flag, ParticleDataVisualizationFlags, EChaosVDParticleDataVisualizationFlags::EnableDraw);
+}
+
 void UChaosVDParticleVisualizationSettings::SetGeometryVisualizationFlags(EChaosVDGeometryVisibilityFlags Flags)
 {
 	if (UChaosVDParticleVisualizationSettings* Settings = FChaosVDSettingsManager::Get().GetSettingsObject<UChaosVDParticleVisualizationSettings>())
@@ -169,7 +175,7 @@ FColor FChaosDebugDrawColorsByClientServer::GetColorFromState(bool bIsServer, EC
 		return GetColorAtIntensity(bIsServer ? ServerBaseColor : ClientBaseColor, StaticStateIntensity);
 	}
 
-	const float Intensity = IntensityFactor * static_cast<int32>(State);
+	const float Intensity = IntensityFactor * static_cast<float>(State);
 	return GetColorAtIntensity(bIsServer ? ServerBaseColor : ClientBaseColor, Intensity);
 }
 

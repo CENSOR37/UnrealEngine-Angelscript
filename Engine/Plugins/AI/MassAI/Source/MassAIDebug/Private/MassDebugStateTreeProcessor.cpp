@@ -2,10 +2,10 @@
 
 #include "MassDebugStateTreeProcessor.h"
 #include "MassDebuggerSubsystem.h"
-#include "MassSignalSubsystem.h"
 #include "MassStateTreeExecutionContext.h"
 #include "MassStateTreeFragments.h"
 #include "MassCommonFragments.h"
+#include "MassCommonTypes.h"
 #include "MassDebugger.h"
 #include "MassExecutionContext.h"
 #include "VisualLogger/VisualLogger.h"
@@ -19,9 +19,12 @@ UMassDebugStateTreeProcessor::UMassDebugStateTreeProcessor()
 {
 	ExecutionOrder.ExecuteInGroup = UE::Mass::ProcessorGroupNames::Behavior;
 	ExecutionOrder.ExecuteAfter.Add(TEXT("MassStateTreeProcessor"));
+
+	// Run on game thread to avoid race condition for AppendSelectedEntityInfo
+	bRequiresGameThreadExecution = true;
 }
 
-void UMassDebugStateTreeProcessor::ConfigureQueries()
+void UMassDebugStateTreeProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FMassStateTreeInstanceFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddConstSharedRequirement<FMassStateTreeSharedFragment>();
@@ -49,22 +52,15 @@ void UMassDebugStateTreeProcessor::Execute(FMassEntityManager& EntityManager, FM
 		return;
 	}
 
-	UMassSignalSubsystem* MassSignalSubsystem = World->GetSubsystem<UMassSignalSubsystem>();
-	if (MassSignalSubsystem == nullptr)
-	{
-		return;
-	}
-
 	if (!Debugger->GetSelectedEntity().IsSet() && !UE::Mass::Debug::HasDebugEntities())
 	{
 		return;
 	}
 	
 	QUICK_SCOPE_CYCLE_COUNTER(UMassDebugStateTreeProcessor_Run);	
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this, Debugger, MassStateTreeSubsystem, &EntityManager, MassSignalSubsystem](FMassExecutionContext& Context)
+	EntityQuery.ForEachEntityChunk(Context, [this, Debugger, MassStateTreeSubsystem](FMassExecutionContext& Context)
 	{
 		const FMassEntityHandle SelectedEntity = Debugger->GetSelectedEntity();
-		const int32 NumEntities = Context.GetNumEntities();
 		const TConstArrayView<FMassStateTreeInstanceFragment> StateTreeInstanceList = Context.GetFragmentView<FMassStateTreeInstanceFragment>();
 		const FMassStateTreeSharedFragment& SharedStateTree = Context.GetConstSharedFragment<FMassStateTreeSharedFragment>();
 		const TConstArrayView<FTransformFragment> TransformList = Context.GetFragmentView<FTransformFragment>();
@@ -77,16 +73,16 @@ void UMassDebugStateTreeProcessor::Execute(FMassEntityManager& EntityManager, FM
 			return;
 		}
 	
-		for (int32 i = 0; i < NumEntities; ++i)
+		for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 		{
-			const FMassEntityHandle Entity = Context.GetEntity(i);
+			const FMassEntityHandle Entity = Context.GetEntity(EntityIt);
 
 			if (Entity != SelectedEntity && !UE::Mass::Debug::IsDebuggingEntity(Entity))
 			{
 				continue;
 			}
 			
-			const FMassStateTreeInstanceFragment& StateTreeInstance = StateTreeInstanceList[i];
+			const FMassStateTreeInstanceFragment& StateTreeInstance = StateTreeInstanceList[EntityIt];
 
 			FStateTreeInstanceData* InstanceData = MassStateTreeSubsystem->GetInstanceData(StateTreeInstance.InstanceHandle);
 			if (InstanceData == nullptr)
@@ -96,8 +92,7 @@ void UMassDebugStateTreeProcessor::Execute(FMassEntityManager& EntityManager, FM
 			
 			if (Entity == SelectedEntity)
 			{
-				FMassStateTreeExecutionContext StateTreeContext(*MassStateTreeSubsystem, *StateTree, *InstanceData, EntityManager, *MassSignalSubsystem, Context);
-				StateTreeContext.SetEntity(Entity);
+				FStateTreeReadOnlyExecutionContext StateTreeContext(MassStateTreeSubsystem, StateTree, *InstanceData);
 				
 #if WITH_GAMEPLAY_DEBUGGER
 				Debugger->AppendSelectedEntityInfo(StateTreeContext.GetDebugInfoString());
@@ -108,13 +103,12 @@ void UMassDebugStateTreeProcessor::Execute(FMassEntityManager& EntityManager, FM
 			const bool bDisplayDebug = UE::Mass::Debug::IsDebuggingEntity(Entity, &EntityColor);
 			if (bDisplayDebug)
 			{
-				const FTransformFragment& Transform = TransformList[i];
+				const FTransformFragment& Transform = TransformList[EntityIt];
 				
 				const FVector ZOffset(0,0,50);
 				const FVector Position = Transform.GetTransform().GetLocation() + ZOffset;
 
-				FMassStateTreeExecutionContext StateTreeContext(*MassStateTreeSubsystem, *StateTree, *InstanceData, EntityManager, *MassSignalSubsystem, Context);
-				StateTreeContext.SetEntity(Entity);
+				FStateTreeReadOnlyExecutionContext StateTreeContext(MassStateTreeSubsystem, StateTree, *InstanceData);
 
 				// State
 				UE_VLOG_SEGMENT_THICK(this, LogStateTree, Log, Position, Position + FVector(0,0,50), EntityColor, /*Thickness*/ 2, TEXT("%s %s"),

@@ -107,8 +107,8 @@ FAVResult TVideoEncoderLibVpxVP9<TResource>::ApplyConfig()
 					&& this->AppliedConfig.Height == PendingConfig.Height
 					&& this->AppliedConfig.KeyframeInterval == PendingConfig.KeyframeInterval
 					&& this->AppliedConfig.PixelFormat == PendingConfig.PixelFormat
-					&& this->AppliedConfig.MinQuality == PendingConfig.MinQuality
-					&& this->AppliedConfig.MaxQuality == PendingConfig.MaxQuality
+					&& this->AppliedConfig.MinQP == PendingConfig.MinQP
+					&& this->AppliedConfig.MaxQP == PendingConfig.MaxQP
 					&& this->AppliedConfig.NumberOfCores == PendingConfig.NumberOfCores
 					&& this->AppliedConfig.bDenoisingOn == PendingConfig.bDenoisingOn
 					&& this->AppliedConfig.bAdaptiveQpMode == PendingConfig.bAdaptiveQpMode
@@ -257,8 +257,8 @@ FAVResult TVideoEncoderLibVpxVP9<TResource>::ApplyConfig()
 				VpxConfig->rc_dropframe_thresh = 0;
 				VpxConfig->rc_end_usage = VPX_CBR;
 				VpxConfig->g_pass = VPX_RC_ONE_PASS;
-				VpxConfig->rc_min_quantizer = (1.0f - (PendingConfig.MaxQuality / 100.0f)) * 63.0f;
-				VpxConfig->rc_max_quantizer = (1.0f - (PendingConfig.MinQuality / 100.0f)) * 63.0f;
+				VpxConfig->rc_min_quantizer = PendingConfig.MinQP;
+				VpxConfig->rc_max_quantizer = PendingConfig.MaxQP;
 				VpxConfig->rc_undershoot_pct = 50;
 				VpxConfig->rc_overshoot_pct = 50;
 				VpxConfig->rc_buf_initial_sz = 500;
@@ -766,7 +766,7 @@ FAVResult TVideoEncoderLibVpxVP9<TResource>::InitAndSetControlSettings(FVideoEnc
 	const vpx_codec_err_t Result = ::vpx_codec_enc_init(Encoder.Get(), vpx_codec_vp9_cx(), VpxConfig.Get(), VpxConfig->g_bit_depth == VPX_BITS_8 ? 0 : VPX_CODEC_USE_HIGHBITDEPTH);
 	if (Result != VPX_CODEC_OK)
 	{
-		return FAVResult(EAVResult::Error, FString::Printf(TEXT("Init error %s"), ::vpx_codec_err_to_string(Result)), TEXT("LibVpx"));
+		return FAVResult(EAVResult::Error, FString::Printf(TEXT("Init error %hs"), ::vpx_codec_err_to_string(Result)), TEXT("LibVpx"));
 	}
 
 	if (PerformanceFlags.bUsePerLayerSpeed)
@@ -933,18 +933,18 @@ TUniquePtr<FScalableVideoController> TVideoEncoderLibVpxVP9<TResource>::CreateSc
 	TOptional<EScalabilityMode> ScalabilityMode = ScalabilityModeFromString(Builder.ToString());
 	if (!ScalabilityMode.IsSet())
 	{
-		FAVResult::Log(EAVResult::Warning, FString::Printf(TEXT("Invalid scalability mode %s"), *Builder.ToString()), TEXT("LibVpx"));
+		FAVResult::Log(EAVResult::Warning, FString::Printf(TEXT("Invalid scalability mode %s"), Builder.ToString()), TEXT("LibVpx"));
 		return nullptr;
 	}
 
 	TUniquePtr<FScalableVideoController> ScalabilityStructureController = CreateScalabilityStructure(*ScalabilityMode);
 	if (!ScalabilityStructureController)
 	{
-		FAVResult::Log(EAVResult::Warning, FString::Printf(TEXT("Unsupported scalability structure %s"), *Builder.ToString()), TEXT("LibVpx"));
+		FAVResult::Log(EAVResult::Warning, FString::Printf(TEXT("Unsupported scalability structure %s"), Builder.ToString()), TEXT("LibVpx"));
 	}
 	else
 	{
-		FAVResult::Log(EAVResult::Success, FString::Printf(TEXT("Created scalability structure %s"), *Builder.ToString()), TEXT("LibVpx"));
+		FAVResult::Log(EAVResult::Success, FString::Printf(TEXT("Created scalability structure %s"), Builder.ToString()), TEXT("LibVpx"));
 	}
 	return ScalabilityStructureController;
 }
@@ -1343,7 +1343,7 @@ void TVideoEncoderLibVpxVP9<TResource>::FillReferenceIndices(const vpx_codec_cx_
 			}
 		}
 
-		FAVResult::Log(EAVResult::Success, FString::Printf(TEXT("Frame %d S%dT%d referenced buffers %s"), PicNum, LayerId.spatial_layer_id, LayerId.temporal_layer_id, RefBufFlags), TEXT("LibVpx"));
+		FAVResult::Log(EAVResult::Success, FString::Printf(TEXT("Frame %d S%dT%d referenced buffers %hs"), PicNum, LayerId.spatial_layer_id, LayerId.temporal_layer_id, RefBufFlags), TEXT("LibVpx"));
 	}
 	else if (!bIsKeyFrame)
 	{

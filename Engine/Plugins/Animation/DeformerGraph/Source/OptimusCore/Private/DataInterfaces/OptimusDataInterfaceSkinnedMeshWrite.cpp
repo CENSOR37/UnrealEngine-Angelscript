@@ -15,6 +15,17 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Animation/MeshDeformerInstance.h"
 
+#if WITH_EDITORONLY_DATA
+#include "OptimusDeformerInstance.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Rendering/SkeletalMeshModel.h"
+#include "MeshAttributes.h"
+#include "StaticMeshAttributes.h"
+#include "Async/ParallelFor.h"
+#include "OptimusGeometryReadbackProcessor.h"
+#include "Animation/MeshDeformerGeometryReadback.h"
+#endif // WITH_EDITORONLY_DATA
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(OptimusDataInterfaceSkinnedMeshWrite)
 
 
@@ -88,7 +99,6 @@ void UOptimusSkinnedMeshWriteDataInterface::GetSupportedOutputs(TArray<FShaderFu
 
 BEGIN_SHADER_PARAMETER_STRUCT(FSkinedMeshWriteDataInterfaceParameters, )
 	SHADER_PARAMETER(uint32, NumVertices)
-	SHADER_PARAMETER(uint32, OutputStreamStart)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<float>, PositionBufferUAV)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<SNORM float4>, TangentBufferUAV)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<UNORM float4>, ColorBufferUAV)
@@ -151,20 +161,40 @@ EMeshDeformerOutputBuffer UOptimusSkinnedMeshWriteDataInterface::GetOutputBuffer
 }
 
 
+UOptimusSkinnedMeshWriteDataProvider::UOptimusSkinnedMeshWriteDataProvider(FVTableHelper& Helper)
+	: Super(Helper)
+{
+}
+
 FComputeDataProviderRenderProxy* UOptimusSkinnedMeshWriteDataProvider::GetRenderProxy()
 {
-	return new FOptimusSkinnedMeshWriteDataProviderProxy(SkinnedMesh, OutputMask, &LastLodIndexCachedByRenderProxy);
-}
-
-
-FOptimusSkinnedMeshWriteDataProviderProxy::FOptimusSkinnedMeshWriteDataProviderProxy(USkinnedMeshComponent* InSkinnedMeshComponent, uint64 InOutputMask, int32* InLastLodIndexPtr)
-{
-	SkeletalMeshObject = InSkinnedMeshComponent != nullptr ? InSkinnedMeshComponent->MeshObject : nullptr;
-	OutputMask = InOutputMask;
-	LastLodIndexPtr = InLastLodIndexPtr;
+	FOptimusSkinnedMeshWriteDataProviderProxy* Proxy = new FOptimusSkinnedMeshWriteDataProviderProxy();
 	
-	check(LastLodIndexPtr != nullptr);
+	Proxy->SkeletalMeshObject = SkinnedMesh? SkinnedMesh->MeshObject : nullptr;
+	Proxy->OutputMask = OutputMask;
+	Proxy->LastLodIndexPtr = &LastLodIndexCachedByRenderProxy;
+
+#if WITH_EDITORONLY_DATA
+	Proxy->FrameNumber = GFrameNumber;
+	Proxy->SkeletalMeshAsset = Cast<USkeletalMesh>(SkinnedMesh->GetSkinnedAsset());
+	for (TUniquePtr<FMeshDeformerGeometryReadbackRequest>& Request : GeometryReadbackRequests)
+	{
+		Proxy->GeometryReadbackRequests.Add(MoveTemp(Request));
+	}
+	
+	GeometryReadbackRequests.Empty();
+#endif
+	
+	return Proxy;
 }
+#if WITH_EDITORONLY_DATA
+bool UOptimusSkinnedMeshWriteDataProvider::RequestReadbackDeformerGeometry(TUniquePtr<FMeshDeformerGeometryReadbackRequest> InRequest)
+{
+	GeometryReadbackRequests.Add(MoveTemp(InRequest));
+
+	return true;
+}
+#endif // WITH_EDITORONLY_DATA
 
 bool FOptimusSkinnedMeshWriteDataProviderProxy::IsValid(FValidationData const& InValidationData) const
 {
@@ -180,7 +210,8 @@ bool FOptimusSkinnedMeshWriteDataProviderProxy::IsValid(FValidationData const& I
 	{
 		return false;
 	}
-	if (SkeletalMeshObject->GetSkeletalMeshRenderData().LODRenderData[SkeletalMeshObject->GetLOD()].RenderSections.Num() != InValidationData.NumInvocations)
+	
+	if (FSkeletalMeshDeformerHelpers::GetIndexOfFirstAvailableSection(SkeletalMeshObject, SkeletalMeshObject->GetLOD()) == INDEX_NONE)
 	{
 		return false;
 	}
@@ -188,25 +219,35 @@ bool FOptimusSkinnedMeshWriteDataProviderProxy::IsValid(FValidationData const& I
 	return true;
 }
 
-void FOptimusSkinnedMeshWriteDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder)
+void FOptimusSkinnedMeshWriteDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
 	// Allocate required buffers
 	const int32 LodIndex = SkeletalMeshObject->GetLOD();
 
-	bool bLodJustChanged = false;
+	// Avoid using previous position buffer from when this LOD was last active to compute motion vectors.
+	// The position delta between that previous position (could be from any time ago) and the current position can be any crazy value that is not meaningful.
+	bool bInvalidatePreviousPosition = false;
 	if (LodIndex != *LastLodIndexPtr)
 	{
-		bLodJustChanged = true;	
+		bInvalidatePreviousPosition = true;
 		*LastLodIndexPtr = LodIndex;
 	}
 
 	if (OutputMask & static_cast<uint64>(ESkinnedMeshWriteDataInterfaceOutputSelectorMask::Position))
 	{
-		PositionBuffer = FSkeletalMeshDeformerHelpers::AllocateVertexFactoryPositionBuffer(GraphBuilder, SkeletalMeshObject, LodIndex, bLodJustChanged,TEXT("OptimusSkinnedMeshPosition"));
+		PositionBuffer = FSkeletalMeshDeformerHelpers::AllocateVertexFactoryPositionBuffer(GraphBuilder, InAllocationData.ExternalAccessQueue, SkeletalMeshObject, LodIndex, TEXT("OptimusSkinnedMeshPosition"));
 		PositionBufferUAV = GraphBuilder.CreateUAV(PositionBuffer, PF_R32_FLOAT, ERDGUnorderedAccessViewFlags::SkipBarrier);
 	}
 	else
 	{
+#if WITH_EDITORONLY_DATA
+		if (GeometryReadbackRequests.Num() > 0)
+		{
+			PositionBuffer = FSkeletalMeshDeformerHelpers::GetAllocatedPositionBuffer(GraphBuilder, SkeletalMeshObject, LodIndex);
+		}
+#endif // WITH_EDITORONLY_DATA
+		
+		// Unused UAV
 		PositionBufferUAV = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(GWhiteVertexBufferWithRDG->Buffer), PF_R32_FLOAT);
 	}
 
@@ -216,26 +257,42 @@ void FOptimusSkinnedMeshWriteDataProviderProxy::AllocateResources(FRDGBuilder& G
 	if ((OutputMask & static_cast<uint64>(ESkinnedMeshWriteDataInterfaceOutputSelectorMask::TangentX)) ||
 		(OutputMask & static_cast<uint64>(ESkinnedMeshWriteDataInterfaceOutputSelectorMask::TangentZ)))
 	{
-		TangentBuffer = FSkeletalMeshDeformerHelpers::AllocateVertexFactoryTangentBuffer(GraphBuilder, SkeletalMeshObject, LodIndex, TEXT("OptimusSkinnedMeshTangent"));
+		TangentBuffer = FSkeletalMeshDeformerHelpers::AllocateVertexFactoryTangentBuffer(GraphBuilder, InAllocationData.ExternalAccessQueue, SkeletalMeshObject, LodIndex, TEXT("OptimusSkinnedMeshTangent"));
 		TangentBufferUAV = GraphBuilder.CreateUAV(TangentBuffer, TangentsFormat, ERDGUnorderedAccessViewFlags::SkipBarrier);
 	}
 	else
 	{
+#if WITH_EDITORONLY_DATA
+		if (GeometryReadbackRequests.Num() > 0)
+		{
+			TangentBuffer = FSkeletalMeshDeformerHelpers::GetAllocatedTangentBuffer(GraphBuilder, SkeletalMeshObject, LodIndex);
+		}
+#endif // WITH_EDITORONLY_DATA
+
+		// Unused UAV
 		TangentBufferUAV = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(GWhiteVertexBufferWithRDG->Buffer), TangentsFormat);
 	}
 
 	if (OutputMask & static_cast<uint64>(ESkinnedMeshWriteDataInterfaceOutputSelectorMask::Color))
 	{
-		ColorBuffer = FSkeletalMeshDeformerHelpers::AllocateVertexFactoryColorBuffer(GraphBuilder, SkeletalMeshObject, LodIndex, TEXT("OptimusSkinnedMeshColor"));
+		ColorBuffer = FSkeletalMeshDeformerHelpers::AllocateVertexFactoryColorBuffer(GraphBuilder, InAllocationData.ExternalAccessQueue, SkeletalMeshObject, LodIndex, TEXT("OptimusSkinnedMeshColor"));
 		// using RGBA here and do a manual fetch swizzle in shader instead of BGRA directly because some Mac does not support it. See GMetalBufferFormats[PF_B8G8R8A8] 
 		ColorBufferUAV = GraphBuilder.CreateUAV(ColorBuffer, PF_R8G8B8A8, ERDGUnorderedAccessViewFlags::SkipBarrier);
 	}
 	else
 	{
+#if WITH_EDITORONLY_DATA
+		if (GeometryReadbackRequests.Num() > 0)
+		{
+			ColorBuffer = FSkeletalMeshDeformerHelpers::GetAllocatedColorBuffer(GraphBuilder, SkeletalMeshObject, LodIndex);	
+		}
+#endif // WITH_EDITORONLY_DATA
+	
+		// Unused UAV
 		ColorBufferUAV = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(GWhiteVertexBufferWithRDG->Buffer), PF_A32B32G32R32F);
 	}
 
-	FSkeletalMeshDeformerHelpers::UpdateVertexFactoryBufferOverrides(GraphBuilder.RHICmdList, SkeletalMeshObject, LodIndex);
+	FSkeletalMeshDeformerHelpers::UpdateVertexFactoryBufferOverrides(GraphBuilder, SkeletalMeshObject, LodIndex, bInvalidatePreviousPosition);
 }
 
 void FOptimusSkinnedMeshWriteDataProviderProxy::GatherDispatchData(FDispatchData const& InDispatchData)
@@ -250,10 +307,63 @@ void FOptimusSkinnedMeshWriteDataProviderProxy::GatherDispatchData(FDispatchData
 		FSkelMeshRenderSection const& RenderSection = LodRenderData->RenderSections[InvocationIndex];
 
 		FParameters& Parameters = ParameterArray[InvocationIndex];
-		Parameters.NumVertices = InDispatchData.bUnifiedDispatch ? LodRenderData->GetNumVertices() : RenderSection.GetNumVertices();
-		Parameters.OutputStreamStart = InDispatchData.bUnifiedDispatch ? 0 : RenderSection.GetVertexBufferIndex();
+		Parameters.NumVertices =LodRenderData->GetNumVertices();
 		Parameters.PositionBufferUAV = PositionBufferUAV;
 		Parameters.TangentBufferUAV = TangentBufferUAV;
 		Parameters.ColorBufferUAV = ColorBufferUAV;
 	}
+}
+
+void FOptimusSkinnedMeshWriteDataProviderProxy::GetReadbackData(TArray<FReadbackData>& OutReadbackData) const
+{
+#if WITH_EDITORONLY_DATA
+	if (GeometryReadbackRequests.Num() > 0)
+	{
+		// Each proxy allocates a FGeometryReadback which stores the result of its readback and is processed async at a later time
+		using FGeometryReadback = FOptimusGeometryReadbackProcessor::FGeometryReadback;
+		using FBufferReadback = FOptimusGeometryReadbackProcessor::FBufferReadback;
+		using FReadbackProcessor = FOptimusGeometryReadbackProcessor;
+		
+		TSharedPtr<FGeometryReadback> GeometryReadback = MakeShared<FGeometryReadback>();
+
+		GeometryReadback->FrameNumber = FrameNumber;
+		for (TUniquePtr<FMeshDeformerGeometryReadbackRequest>& Request : GeometryReadbackRequests)
+		{
+			GeometryReadback->GeometryReadbackRequests.Add(MoveTemp(Request));
+		}
+		GeometryReadback->SkeletalMesh = SkeletalMeshAsset;
+		GeometryReadback->LodIndex = SkeletalMeshObject->GetLOD();
+
+		auto SetupBufferReadback = [&OutReadbackData, this](FRDGBuffer* GPUBuffer, FBufferReadback& BufferReadback)
+		{
+			if (GPUBuffer)
+			{
+				BufferReadback.bShouldReadback = true;
+				BufferReadback.OnReadbackCompleted_RenderThread = [&ReadbackData = BufferReadback.ReadbackData](const void* InData, int InNumBytes)
+				{
+					if (ensure(InNumBytes > 0))
+					{
+						check(ReadbackData.Num() == 0);
+						ReadbackData.SetNumUninitialized(InNumBytes);
+						FPlatformMemory::Memcpy(ReadbackData.GetData(), InData, InNumBytes);
+					}
+					
+					FReadbackProcessor::Get().ProcessCompletedGeometryReadback_RenderThread();
+				};
+
+				// Raw buffer readback request to the compute worker
+				FComputeDataProviderRenderProxy::FReadbackData& BufferReadbackRequestRef = OutReadbackData.AddDefaulted_GetRef();
+				BufferReadbackRequestRef.Buffer = GPUBuffer;
+				BufferReadbackRequestRef.NumBytes = GPUBuffer->Desc.GetSize();
+				BufferReadbackRequestRef.ReadbackCallback_RenderThread = &BufferReadback.OnReadbackCompleted_RenderThread;
+			}
+		};
+
+		SetupBufferReadback(PositionBuffer, GeometryReadback->Position);
+		SetupBufferReadback(TangentBuffer, GeometryReadback->Tangent);
+		SetupBufferReadback(ColorBuffer, GeometryReadback->Color);
+		
+		FReadbackProcessor::Get().Add(GeometryReadback);	
+	}
+#endif // WITH_EDITORONLY_DATA
 }

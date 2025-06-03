@@ -8,15 +8,12 @@
 #include "Substrate/Substrate.ush"
 #include "PostProcessCommon.ush"
 #include "DeferredShadingCommon.ush"
-#include "SubsurfaceProfileCommon.ush"
+#include "PostProcessSubsurfaceCommon.ush"
 
 // for VisualizeSSS
 #include "MiniFontCommon.ush"
 
 #include "ScreenPass.ush"
-
-// x:Radius*DistanceToProjectionWindow/KernelSize*0.5, y:DistanceToProjectionWindow, z:OverrideNumSamples, w: MinGenerateMipsTileCount
-float4 SubsurfaceParams;
 
 Texture2D SubsurfaceInput0_Texture;
 Texture2D SubsurfaceInput1_Texture;
@@ -47,11 +44,9 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Output)
 
 RWTexture2D<uint> ProfileIdTexture;
 
-// the same to FSubsurfaceTiles::ETileType
-#define SUBSURFACE_TILE_TYPE_AFIS		0
-#define SUBSURFACE_TILE_TYPE_SEPARABLE	1
-#define SUBSURFACE_TILE_TYPE_ALL		2
-#define SUBSURFACE_TILE_TYPE_COUNT		3
+//SUBSURFACE_SETUP_PASS
+#define SUBSURFACE_SETUP_PASS_MAIN        0
+#define SUBSURFACE_SETUP_PASS_PASSTHROUGH 1
 
 #define SUBSURFACE_PASS_ONE 0
 #define SUBSURFACE_PASS_TWO 1
@@ -90,6 +85,10 @@ RWTexture2D<uint> ProfileIdTexture;
 	#define SUBSURFACE_RECOMBINE 0
 #endif
 
+#ifndef SUBSURFACE_SETUP_PASS
+    #define SUBSURFACE_SETUP_PASS 0
+#endif
+
 #ifndef CHECKERBOARD_NEIGHBOR_SSS_VALIDATION
 	#define CHECKERBOARD_NEIGHBOR_SSS_VALIDATION SUBSURFACE_RECOMBINE
 	#if CHECKERBOARD_NEIGHBOR_SSS_VALIDATION
@@ -121,7 +120,7 @@ float GetMaskFromDepthInAlpha(float Alpha)
 	return Alpha > 0;
 }
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 FSubstrateSubsurfaceData LoadSubstrateSSSData(float2 UV)
 {
 	const float2 PixelPos = UV.xy * View.BufferSizeAndInvSize.xy;
@@ -137,7 +136,7 @@ FSubstrateSubsurfaceHeader LoadSubstrateSSSHeader(float2 UV)
 // can be optimized
 float GetSubsurfaceStrength(float2 UV)
 {
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	const FSubstrateSubsurfaceHeader SSSHeader = LoadSubstrateSSSHeader(UV);
 	const float Mask = SubstrateSubSurfaceHeaderGetUseDiffusion(SSSHeader) ? 1.0f : 0.0f;
 	const float RadiusScale = SubstrateSubSurfaceHeaderGetProfileRadiusScale(SSSHeader);
@@ -152,7 +151,7 @@ float GetSubsurfaceStrength(float2 UV)
 // @return .rgb is the weight for color channel, .a is the sample location
 float4 GetSubsurfaceProfileKernel(uint SampleIndex, uint SubsurfaceProfileInt)
 {
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	if (SubsurfaceProfileInt == SSS_PROFILE_ID_PERPIXEL) return float4(1, 1, 1, 1);
 #endif
 	const float4 TableMax = float4(1, 1, 1, SUBSURFACE_KERNEL_SIZE);
@@ -172,7 +171,7 @@ float3 GetSubsurfaceProfileNormal(float2 BufferUV)
 uint GetSubsurfaceProfileId(float2 BufferUV)
 {
 	BufferUV = clamp(BufferUV, SubsurfaceInput0_UVViewportBilinearMin, SubsurfaceInput0_UVViewportBilinearMax);
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	const FSubstrateSubsurfaceHeader SSSHeader = LoadSubstrateSSSHeader(BufferUV);
 	return SubstrateSubSurfaceHeaderGetProfileId(SSSHeader);
 #else
@@ -183,7 +182,7 @@ uint GetSubsurfaceProfileId(float2 BufferUV)
 
 float3 GetSubsurfaceProfileBoundaryColorBleed(uint SubsurfaceProfileInt)
 {
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	if (SubsurfaceProfileInt == SSS_PROFILE_ID_PERPIXEL) return float3(1.f, 1.f, 1.f);
 #endif
 	return GetSubsurfaceProfileKernel(SSSS_BOUNDARY_COLOR_BLEED_OFFSET, SubsurfaceProfileInt).rgb;
@@ -196,9 +195,7 @@ float4 GetSceneColor(float2 BufferUV)
 	return Texture2DSampleLevel(SubsurfaceInput0_Texture, SharedSubsurfaceSampler0, BufferUV, 0);
 }
 
-#include "BurleyNormalizedSSSCommon.ush"
-
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 
 // Calculate the Subsurface profile kernel on the fly using integration instead of LUT.
 half4 GetSubsurfaceProfileKernel(int SampleIndex, float3 D, float ScatterRadiusInMM, float WorldUnitScale)
@@ -249,63 +246,24 @@ half4 GetSubsurfaceProfileKernel(int SampleIndex, float3 D, float ScatterRadiusI
 }
 #endif
 
-// fetch surface albedo and diffuse mean free path
-// The diffuse mean free path is modulated by world scale and a custom term passed in
-// which is the opacity texture.
-#if SUBSTRATE_ENABLED
-FBurleyParameter GetBurleyParameters(FSubstrateSubsurfaceData SSSData)
+// BufferUV back to grid posistion of the input
+uint2 ConvertUVPos2Input0GridPos(float2 BufferUV)
 {
-	FBurleyParameter Out = (FBurleyParameter)0;
-	if (SubstrateSubSurfaceHeaderGetIsProfile(SSSData.Header))
-	{
-		uint ProfileId = SubstrateSubSurfaceHeaderGetProfileId(SSSData.Header);
-		float ProfileRadiusScale = SubstrateSubSurfaceHeaderGetProfileRadiusScale(SSSData.Header);
-
-		Out.SurfaceAlbedo = GetSubsurfaceProfileSurfaceAlbedo(ProfileId);
-		Out.DiffuseMeanFreePath = DecodeDiffuseMeanFreePath(GetSubsurfaceProfileDiffuseMeanFreePath(ProfileId));
-		Out.WorldUnitScale = DecodeWorldUnitScale(GetSubsurfaceProfileWorldUnitScale(ProfileId)) * BURLEY_CM_2_MM;
-
-		Out.SurfaceOpacity = ProfileRadiusScale;
-		Out.DiffuseMeanFreePath *= Out.SurfaceOpacity;
-	}
-	else if (SubstrateSubSurfaceHeaderGetUseDiffusion(SSSData.Header))
-	{
-		float3 SSSMFP = SubstrateSubSurfaceHeaderGetMFP(SSSData.Header);
-		float3 SSSBaseColor = SubstrateSubsurfaceExtrasGetBaseColor(SSSData.Extras);
-
-		// Decode the MFP stored as Float111110 in a uint over a RGBA8 unorm
-		const float3 MFP = SSSMFP * BURLEY_CM_2_MM; // Stored DMFP is in cm, converted into mm
-
-		const float MaxMFP = max3(MFP.x, MFP.y, MFP.z);
-		const uint IndexOfMaxMfp = (MFP.r == MaxMFP) ? 0 : ((MFP.g == MaxMFP) ? 1 : 2);
-
-		const float3 DMFP = GetDMFPFromMFPApprox(SSSBaseColor, MFP);
-
-		Out.SurfaceAlbedo = float4(SSSBaseColor, SSSBaseColor[IndexOfMaxMfp]);
-		Out.DiffuseMeanFreePath = float4(DMFP, DMFP[IndexOfMaxMfp]);
-		Out.WorldUnitScale = 1.0f;	// no world unit scale change.
-
-		// SUBSTRATE_TODO smooth transistion based on pixel footprint w.r.t. MFPRadius and pixel footprint
-		Out.SurfaceOpacity = 1.0f;
-		Out.DiffuseMeanFreePath *= Out.SurfaceOpacity;
-	}
-	return Out;
+	return clamp(BufferUV, 0, 1) * SubsurfaceInput0_Extent - 0.5f;
 }
-#else
-FBurleyParameter GetBurleyParameters(uint SubsurfaceProfileInt, FGBufferData GBuffer)
+
+uint ExtractSubsurfaceProfileIntWithInvalid(float2 UV,float Depth)
 {
-	FBurleyParameter Out = (FBurleyParameter)0;
-	Out.SurfaceAlbedo = GetSubsurfaceProfileSurfaceAlbedo(SubsurfaceProfileInt);
-	Out.DiffuseMeanFreePath = DecodeDiffuseMeanFreePath(GetSubsurfaceProfileDiffuseMeanFreePath(SubsurfaceProfileInt));
-	Out.WorldUnitScale = DecodeWorldUnitScale(GetSubsurfaceProfileWorldUnitScale(SubsurfaceProfileInt)) * BURLEY_CM_2_MM;
+	uint ProfileID = SSS_PROFILE_ID_INVALID;
 
-	// Mask should always be true, we can probably ignore it?
-	Out.SurfaceOpacity = UseSubsurfaceProfile(GBuffer.ShadingModelID) ? GBuffer.CustomData.a : 0.0f;
-	Out.DiffuseMeanFreePath *= Out.SurfaceOpacity;
-
-	return Out;
+	// the invalid status be determined by the scene depth.
+	if (Depth > 0)
+	{
+		uint2 PosOfSampledUV = ConvertUVPos2Input0GridPos(UV);
+		ProfileID = ProfileIdTexture[PosOfSampledUV];
+	}
+	return ProfileID;
 }
-#endif
 
 // from https://github.com/iryoku/separable-sss/tree/master/Demo
 // Jorge Jimenez http://www.iryoku.com/
@@ -381,7 +339,7 @@ void VisualizePS(in noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPo
 	{
 		float2 UV = SubsurfaceInput0_ViewportMin * SubsurfaceInput0_ExtentInverse + IDAreaLocalUV * (SubsurfaceInput0_ViewportSize * SubsurfaceInput0_ExtentInverse);
 
-	#if SUBSTRATE_ENABLED
+	#if SUBTRATE_GBUFFER_FORMAT==1
 		const FSubstrateSubsurfaceHeader SSSHeader = LoadSubstrateSSSHeader(UV);
 		const uint SubsurfaceProfileInt = SubstrateSubSurfaceHeaderGetProfileId(SSSHeader);
 		const bool bIsProfile = SubstrateSubSurfaceHeaderGetIsProfile(SSSHeader);
@@ -456,7 +414,7 @@ bool IsCheckerBoardNeighborSubsurface(float2 SceneUV, int2 PixelOffset)
 {
 	const float2 UV = SceneUV + PixelOffset * View.BufferSizeAndInvSize.zw;
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	const FSubstrateSubsurfaceData SSSData = LoadSubstrateSSSData(UV);
 	const bool bHasSSSProfile = SubstrateSubSurfaceHeaderGetIsValid(SSSData.Header);
 #else
@@ -580,7 +538,7 @@ SDiffuseAndSpecular ReconstructLighting(float2 UVSceneColor, uint ReconstructMet
 // @return .RGB Color that should be scattared, .A:1 for subsurface scattering material, 0 for not
 float4 SetupSubsurfaceForOnePixel(float2 UVSceneColor)
 {
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	const FSubstrateSubsurfaceHeader SSSHeader = LoadSubstrateSSSHeader(UVSceneColor);
 	const bool bHasSSSDiffusion = SubstrateSubSurfaceHeaderGetUseDiffusion(SSSHeader);
 #else
@@ -591,8 +549,10 @@ float4 SetupSubsurfaceForOnePixel(float2 UVSceneColor)
 	float4 Ret = 0;
 	BRANCH if (bHasSSSDiffusion)
 	{
-		// '1' is lower quality but that is acceptable here
-		SDiffuseAndSpecular DiffuseAndSpecular = ReconstructLighting(UVSceneColor, 1);
+		// '1' is lower quality but that is acceptable here in regular rendering
+		// When rendering resolution is very low, '3' is required to reduce checkerboard pattern.
+		uint CheckerboardReconstructMethod = (SUBSURFACE_RECOMBINE_QUALITY == SUBSURFACE_RECOMBINE_QUALITY_HIGH) ? 3 : 1;
+		SDiffuseAndSpecular DiffuseAndSpecular = ReconstructLighting(UVSceneColor, CheckerboardReconstructMethod);
 
 		Ret.rgb = DiffuseAndSpecular.Diffuse;
 
@@ -627,7 +587,6 @@ bool ShouldGenerateMipmaps(uint TileType)
 // Indirect dispatch parameters
 RWBuffer<uint> RWSeparableGroupBuffer;
 RWBuffer<uint> RWBurleyGroupBuffer;
-RWBuffer<uint> RWAllGroupBuffer;
 RWBuffer<uint> RWIndirectDispatchArgsBuffer;
 RWBuffer<uint> RWIndirectDrawArgsBuffer;
 RWBuffer<uint> RWTileTypeCountBuffer;
@@ -658,7 +617,10 @@ void FillMipsConditionBufferCS()
 [numthreads(8, 1, 1)]
 void BuildIndirectDispatchArgsCS(uint2 DispatchThreadId : SV_DispatchThreadID)
 {
-	if (DispatchThreadId.y == 0 && DispatchThreadId.x < SUBSURFACE_TILE_TYPE_COUNT)
+	if (DispatchThreadId.y == 0 && DispatchThreadId.x < SUBSURFACE_TILE_TYPE_COUNT 
+		&& DispatchThreadId.x != SUBSURFACE_TILE_TYPE_PASSTHROUGH
+		&& DispatchThreadId.x != SUBSURFACE_TILE_TYPE_ALLNONPASSTHROUGH
+		&& DispatchThreadId.x != SUBSURFACE_TILE_TYPE_ALL)
 	{
 		uint TileType = DispatchThreadId.x;
 		const uint TileCount = TileTypeCountBuffer[TileType];
@@ -674,16 +636,6 @@ void BuildIndirectDispatchArgsCS(uint2 DispatchThreadId : SV_DispatchThreadID)
 		WriteDispatchIndirectArgs(RWIndirectDispatchArgsBuffer, TileType, IndirectDispatchSize, 1, 1);
 	}
 }
-
-#define TYPE_SEPARABLE 0x1
-#define TYPE_BURLEY    0x2
-#define TYPE_IN_VIEWPORT 0x4
-
-// 0, no subsurface
-// 1, Separable
-// 2, Burley
-// 3, Both
-groupshared uint SubsurfaceTypeFlag;
 
 uint GetSubsurfaceType(uint ProfileId)
 {
@@ -702,8 +654,7 @@ void AddSeparableGroup(uint2 GroupXY)
 		return;
 	}
 
-	RWSeparableGroupBuffer[2 * IndexToStore + 0] = GroupXY.x;
-	RWSeparableGroupBuffer[2 * IndexToStore + 1] = GroupXY.y;
+	RWSeparableGroupBuffer[IndexToStore] = PackTileCoord12bits(GroupXY);
 }
 
 void AddBurleyGroup(uint2 GroupXY)
@@ -718,29 +669,23 @@ void AddBurleyGroup(uint2 GroupXY)
 		return;
 	}
 
-	RWBurleyGroupBuffer[2* IndexToStore + 0] = GroupXY.x;
-	RWBurleyGroupBuffer[2* IndexToStore + 1] = GroupXY.y;
-}
-
-void AddAllGroup(uint2 GroupXY)
-{
-	//buffer counter is stored in the .Count in the first element.
-	uint IndexToStore = 0;
-
-	InterlockedAdd(RWTileTypeCountBuffer[SUBSURFACE_TILE_TYPE_ALL], 1, IndexToStore);
-
-	if (IndexToStore >= SubsurfaceUniformParameters.MaxGroupCount)
-	{
-		return;
-	}
-
-	RWAllGroupBuffer[2 * IndexToStore + 0] = GroupXY.x;
-	RWAllGroupBuffer[2 * IndexToStore + 1] = GroupXY.y;
+	RWBurleyGroupBuffer[IndexToStore] = PackTileCoord12bits(GroupXY);
 }
 
 void AddSubsurfaceComputeGroup(uint GI, uint Type, uint2 GroupXY)
 {
+#if COMPILER_SUPPORTS_WAVE_VOTE && COMPILER_SUPPORTS_WAVE_BIT_ORAND
+	const uint SSSInViewInWave = WaveActiveBitOr(Type);
+	const bool AnySSSInViewInWave =  (SSSInViewInWave & TYPE_IN_VIEWPORT) &&
+		                             ((SSSInViewInWave & TYPE_SEPARABLE)||
+									  (SSSInViewInWave & TYPE_BURLEY));
+	if (WaveIsFirstLane() && AnySSSInViewInWave)
+	{
+		InterlockedOr(SubsurfaceTypeFlag, SSSInViewInWave);
+	}
+#else
 	InterlockedOr(SubsurfaceTypeFlag, Type);
+#endif
 
 	GroupMemoryBarrierWithGroupSync();
 
@@ -753,22 +698,34 @@ void AddSubsurfaceComputeGroup(uint GI, uint Type, uint2 GroupXY)
 	{
 		AddBurleyGroup(GroupXY);
 	}
+}
 
-	if (GI == 0 && ((SubsurfaceTypeFlag & TYPE_IN_VIEWPORT) &&
-				   ((SubsurfaceTypeFlag &	TYPE_SEPARABLE) ||
-					(SubsurfaceTypeFlag &	   TYPE_BURLEY))))
-	{
-		AddAllGroup(GroupXY);
-	}
+// Get random index that has Mask[index] = 1 (s.t. Sum(Mask)>=1)
+uint GetRandomIndex(uint2 Pos, uint4 Mask)
+{
+	uint4 PrefixSum = uint4(
+		Mask[0],
+		Mask[0]+Mask[1],
+		Mask[0]+Mask[1]+Mask[2],
+		Mask[0]+Mask[1]+Mask[2]+Mask[3]);
+
+	uint RandomSelectedBit = (Rand3DPCG16(int3(Pos, View.FrameNumber)).x % PrefixSum[3]) + 1u;
+	
+	uint m0 = (RandomSelectedBit == PrefixSum[0]) & Mask[0];
+	uint m1 = (RandomSelectedBit == PrefixSum[1]) & Mask[1];
+	uint m2 = (RandomSelectedBit == PrefixSum[2]) & Mask[2];
+	uint m3 = (RandomSelectedBit == PrefixSum[3]) & Mask[3];
+
+	uint SelectedIndexWithValidMask = firstbitlow((m0 << 0u)|(m1 << 1u)|(m2 << 2u)|(m3 << 3u));
+	return min(SelectedIndexWithValidMask,3u);
 }
 
 RWTexture2D<float4> SetupTexture;
 RWTexture2D<float4> ProfileEdgeMask;
 
-[numthreads(THREAD_SIZE_X, THREAD_SIZE_Y, 1)]
-void SetupIndirectCS(uint3 DT_ID : SV_DispatchThreadID,
-	uint3 G_ID : SV_GroupID,
-	uint3 GT_ID : SV_GroupThreadID,
+[numthreads(THREAD_SIZE_X*THREAD_SIZE_Y, 1, 1)]
+void SetupIndirectCS(	
+	uint3 IndirectG_ID : SV_GroupID,
 	uint  GI : SV_GroupIndex)
 {
 	// initalize the group shared variable
@@ -777,6 +734,9 @@ void SetupIndirectCS(uint3 DT_ID : SV_DispatchThreadID,
 		SubsurfaceTypeFlag = 0;
 	}
 	GroupMemoryBarrierWithGroupSync();
+
+	uint2 G_ID = UnpackTileCoord12bits(GroupBuffer[IndirectG_ID.x]);
+	uint2 DT_ID = G_ID * float2(THREAD_SIZE_X, THREAD_SIZE_Y) + float2(GI % THREAD_SIZE_X, GI / THREAD_SIZE_X);
 
 	uint2 Pos = DT_ID.xy + Output_ViewportMin;
 	float2 BufferUV = ConvertGridPos2UV(Pos);
@@ -836,7 +796,7 @@ void SetupIndirectCS(uint3 DT_ID : SV_DispatchThreadID,
 	}
 #endif // SUBSURFACE_HALF_RES
 
-#if !SUBSURFACE_FORCE_SEPARABLE && ENABLE_PROFILE_ID_CACHE
+#if ENABLE_PROFILE_ID_CACHE
 	uint ProfileId = GetSubsurfaceProfileId(BufferUV);
 #endif
 
@@ -844,39 +804,52 @@ void SetupIndirectCS(uint3 DT_ID : SV_DispatchThreadID,
 	uint SelectedProfile = 0;
 	if (bHasSubsurface)
 	{
-#if SUBSURFACE_HALF_RES || SUBSURFACE_FORCE_SEPARABLE
+#if SUBSURFACE_HALF_RES
 
-	#if 0
-		// the code here is designed for half resolution burley.
-		float2 UVA = min(BufferUV + float2(-0.5, 0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
-		uint PidA = GetSubsurfaceProfileId(UVA);
-		float2 UVB = min(BufferUV + float2(0.5, 0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
-		uint PidB = GetSubsurfaceProfileId(UVB);
-		float2 UVC = min(BufferUV + float2(0.5, -0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
-		uint PidC = GetSubsurfaceProfileId(UVC);
-		float2 UVD = min(BufferUV + float2(-0.5, -0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
-		uint PidD = GetSubsurfaceProfileId(UVD);
+	#if !SUBSURFACE_FORCE_SEPARABLE
 
-		// Gatter available and use the last subsurface type for the current pixel.
-		SelectedProfile = lerp(SelectedProfile, PidA, A.a);
-		SelectedProfile = lerp(SelectedProfile, PidB, B.a);
-		SelectedProfile = lerp(SelectedProfile, PidC, C.a);
-		SelectedProfile = lerp(SelectedProfile, PidD, D.a);
+        #if 1
+		{
+			float2 UVA = min(BufferUV + float2(-0.5, 0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
+			float2 UVB = min(BufferUV + float2(0.5, 0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
+			float2 UVC = min(BufferUV + float2(0.5, -0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
+			float2 UVD = min(BufferUV + float2(-0.5, -0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
 
-		// record the uv of this pixel
-		BufferUV = lerp(BufferUV, UVA, A.a);
-		BufferUV = lerp(BufferUV, UVB, B.a);
-		BufferUV = lerp(BufferUV, UVC, C.a);
-		BufferUV = lerp(BufferUV, UVD, D.a);
+			BufferUV = lerp(BufferUV, UVA, A.a);
+			BufferUV = lerp(BufferUV, UVB, B.a);
+			BufferUV = lerp(BufferUV, UVC, C.a);
+			BufferUV = lerp(BufferUV, UVD, D.a);
+		}
+		#else
+		{
+			// Gatter available and randomize.
+			float4x2 UVs;
+			UVs[0] = min(BufferUV + float2(-0.5, 0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
+			UVs[1] = min(BufferUV + float2(0.5, 0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
+			UVs[2] = min(BufferUV + float2(0.5, -0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
+			UVs[3] = min(BufferUV + float2(-0.5, -0.5f) * SubsurfaceInput0_ExtentInverse, SubsurfaceInput0_UVViewportBilinearMax);
+
+			uint UVIndex = GetRandomIndex(Pos, uint4(A.a, B.a, C.a, D.a));
+			BufferUV = UVs[UVIndex];
+		}
+		#endif
 		
 		SelectedProfile = GetSubsurfaceProfileId(BufferUV);
 		Type = GetSubsurfaceType(SelectedProfile);
+#if ENABLE_PROFILE_ID_CACHE
+		ProfileId = SelectedProfile;
+#endif
 	#else
-		Type = TYPE_SEPARABLE; // use separable for half resolution
+		Type = TYPE_SEPARABLE;
 	#endif
 		
 #else
+#if ENABLE_PROFILE_ID_CACHE
+		SelectedProfile = ProfileId;
+#else
 		SelectedProfile = GetSubsurfaceProfileId(BufferUV);
+#endif
+		
 		Type = GetSubsurfaceType(SelectedProfile);
 #endif
 	}
@@ -884,24 +857,29 @@ void SetupIndirectCS(uint3 DT_ID : SV_DispatchThreadID,
 	if (all(Pos < Output_ViewportMax))
 	{
 		Type |= TYPE_IN_VIEWPORT;
+#if (SUBSURFACE_SETUP_PASS == SUBSURFACE_SETUP_PASS_PASSTHROUGH)
+		//write to the final buffer, need mask to recombine.
+		OutColor.a = GetMaskFromDepthInAlpha(OutColor.a);
+#endif
 		SetupTexture[Pos] = OutColor;
 
-#if !SUBSURFACE_FORCE_SEPARABLE && ENABLE_PROFILE_ID_CACHE
+#if ENABLE_PROFILE_ID_CACHE
 		ProfileIdTexture[Pos] = ProfileId;
 #endif
 	}
 
+#if !(SUBSURFACE_FORCE_SEPARABLE || (SUBSURFACE_SETUP_PASS == SUBSURFACE_SETUP_PASS_PASSTHROUGH))
 	AddSubsurfaceComputeGroup(GI, Type, G_ID.xy);
+#endif
 }
 
 [numthreads(THREAD_SIZE_X*THREAD_SIZE_Y, 1, 1)]
 void MainIndirectDispatchCS(
 	uint3 IndirectG_ID : SV_GroupID,
 	uint  GI : SV_GroupIndex
-)
+) 
 {
-	// The first element is used for counting
-	uint2 G_ID = uint2(GroupBuffer[2 * IndirectG_ID.x + 0], GroupBuffer[2 * IndirectG_ID.x + 1]);
+	uint2 G_ID = UnpackTileCoord12bits(GroupBuffer[IndirectG_ID.x]);
 	uint2 DT_ID = G_ID * float2(THREAD_SIZE_X, THREAD_SIZE_Y) + float2(GI % THREAD_SIZE_X, GI / THREAD_SIZE_X);
 
 
@@ -916,7 +894,7 @@ void MainIndirectDispatchCS(
 	float2 BufferUV = ConvertGridPos2UV(Pos);
 	uint2  BufferPos = Pos;
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	const FSubstrateSubsurfaceHeader SSSHeader = LoadSubstrateSSSHeader(BufferUV);
 	const uint bUseBurley = SubstrateSubSurfaceHeaderGetIsProfile(SSSHeader) ? GetSubsurfaceProfileUseBurley(SubstrateSubSurfaceHeaderGetProfileId(SSSHeader)) : SubstrateSubSurfaceHeaderGetUseDiffusion(SSSHeader);
 #else
@@ -944,7 +922,7 @@ void MainIndirectDispatchCS(
 
 	ViewportDirectionUV *= (SubsurfaceInput0_ViewportSize.x * SubsurfaceInput0_ExtentInverse.x);
 
-	float4 OutColor = SSSSBlurPS(BufferPos, BufferUV, ViewportDirectionUV, false, SubsurfaceInput0_Extent);
+	float4 OutColor = SSSSBlurPS(BufferPos, BufferUV, ViewportDirectionUV, false, SubsurfaceInput0_Extent); 
 
 #if SUBSURFACE_PASS == SUBSURFACE_PASS_TWO
 	// second pass prepares the setup from the recombine pass which doesn't need depth but wants to reconstruct the color
@@ -965,7 +943,7 @@ void SubsurfaceRecombinePS(in FScreenVertexOutput Input, out float4 OutColor : S
 {
 	const float2 BufferUV  = Input.UV.xy;
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	FSubstrateSubsurfaceData SSSData = LoadSubstrateSSSData(BufferUV);
 	const bool bUseSSSDiffusion = SubstrateSubSurfaceHeaderGetUseDiffusion(SSSData.Header);
 #else
@@ -979,7 +957,7 @@ void SubsurfaceRecombinePS(in FScreenVertexOutput Input, out float4 OutColor : S
 		return;
 	}
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	const uint ProfileId			= SubstrateSubSurfaceHeaderGetProfileId(SSSData.Header);
 	// we multiply the base color later in to get more crips human skin textures (scanned data always has Subsurface included)
 	const float3 StoredBaseColor	= SubstrateSubsurfaceExtrasGetBaseColor(SSSData.Extras);
@@ -1037,7 +1015,7 @@ void SubsurfaceRecombinePS(in FScreenVertexOutput Input, out float4 OutColor : S
 	bool bIsHalfResUpsample = false;
 	if (bIsHalfResUpsample && GetSubsurfaceProfileUseBurley(ProfileId))
 	{
-	#if SUBSTRATE_ENABLED
+	#if SUBTRATE_GBUFFER_FORMAT==1
 		FBurleyParameter BurleyParameter = GetBurleyParameters(SSSData);
 	#else
 		FBurleyParameter BurleyParameter = GetBurleyParameters(ProfileId, ScreenSpaceData.GBuffer);

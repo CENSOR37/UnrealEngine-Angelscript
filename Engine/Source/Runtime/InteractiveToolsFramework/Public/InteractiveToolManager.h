@@ -131,6 +131,12 @@ public:
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool SelectActiveToolType(EToolSide Side, const FString& Identifier);
 
 	/**
+	 * Get active ToolBuilder string identifier for a ToolSide
+	 * @param Side which "side" should we get this Builder from 
+	 */
+	INTERACTIVETOOLSFRAMEWORK_API virtual const FString& GetActiveToolType(EToolSide Side) const;
+
+	/**
 	 * Check if a named Tool type can currently be activated on the given ToolSide
 	 * @param Side which "side" you would like to active the tool on
 	 * @param Identifier string name of the Tool type
@@ -157,7 +163,7 @@ public:
 	 * Get the current setting for how to deactivate an already-active tool if switching directly to
 	 * another tool.
 	 */
-	INTERACTIVETOOLSFRAMEWORK_API virtual EToolManagerToolSwitchMode GetToolSwitchMode() const { return ToolSwitchMode; }
+	virtual EToolManagerToolSwitchMode GetToolSwitchMode() const { return ToolSwitchMode; }
 
 	/**
 	 * Set the behavior for how to deactivate an already-active tool if ActivateTool is called while
@@ -167,7 +173,7 @@ public:
 	 * HasActiveTool and making sure to shut down the previous tool before calling ActivateTool.
 	 * However it is convenient to be able to set the behavior at the tool manager level.
 	 */
-	INTERACTIVETOOLSFRAMEWORK_API virtual void SetToolSwitchMode(EToolManagerToolSwitchMode ToolSwitchModeIn) { ToolSwitchMode = ToolSwitchModeIn; }
+	virtual void SetToolSwitchMode(EToolManagerToolSwitchMode ToolSwitchModeIn) { ToolSwitchMode = ToolSwitchModeIn; }
 
 	/**
 	 * @return true if there are any active tools

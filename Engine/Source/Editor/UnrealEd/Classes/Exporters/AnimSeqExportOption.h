@@ -70,6 +70,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = Export)
 	bool bTransactRecording = true;
 
+	/** Set to true if sequence timecode should be baked into the sequence. Timecode rate will default to the project setting "Generate Default Timecode Frame Rate" */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = Export)
+	bool bBakeTimecode = false;
+
+	/** Set to true if the timecode rate should be overridden with the specified value. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, meta = (InlineEditConditionToggle), Category = Export)
+	bool bTimecodeRateOverride = false;
+
+	/** Overriding timecode rate to be used when baking. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, meta = (EditCondition = bTimecodeRateOverride), Category = Export)
+	FFrameRate OverrideTimecodeRate;
+
 	/** Whether or not to use custom time range */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = Export)
 	bool bUseCustomTimeRange = false;
@@ -82,9 +94,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, meta = (EditCondition = bUseCustomTimeRange),  Category = Export)
 	FFrameNumber CustomEndFrame = 120;
 
-	/** Custom display rate, should be set from the movie scene/sequencer display rate */
+	/** Custom display rate for use when specifying custom start and end frame, should be set from the movie scene/sequencer display rate */
 	UPROPERTY(BlueprintReadWrite, AdvancedDisplay, meta = (EditCondition = bUseCustomTimeRange), Category = Export)
 	FFrameRate CustomDisplayRate = FFrameRate(30,1);
+
+	/** Whether or not to use custom frame rate when recording the anim sequence, if false will use Sequencers display rate */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = Export)
+	bool bUseCustomFrameRate = false;
+
+	/** Custom frame rate that the anim sequence will be recorded at*/
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (EditCondition = bUseCustomFrameRate), AdvancedDisplay, Category = Export)
+	FFrameRate CustomFrameRate = FFrameRate(30, 1);
+
 
 	void ResetToDefault()
 	{
@@ -99,9 +120,14 @@ public:
 		WarmUpFrames = 0;
 		DelayBeforeStart = 0;
 		bTransactRecording = true;
+		bBakeTimecode = false;
+		bTimecodeRateOverride = false;
+		OverrideTimecodeRate = FFrameRate(30, 1);
 		bUseCustomTimeRange = false;
 		CustomStartFrame = 0;
 		CustomEndFrame = 120;
 		CustomDisplayRate = FFrameRate(30, 1);
+		bUseCustomFrameRate = false;
+		CustomFrameRate = FFrameRate(30, 1);
 	}
 };

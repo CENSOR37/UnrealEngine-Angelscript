@@ -10,7 +10,7 @@
 
 namespace uba
 {
-	MappedFileTable::MappedFileTable(MemoryBlock& memoryBlock) : m_memoryBlock(memoryBlock), m_lookup(&memoryBlock)
+	MappedFileTable::MappedFileTable(MemoryBlock& memoryBlock) : m_memoryBlock(memoryBlock), m_lookup(memoryBlock)
 	{
 	}
 
@@ -18,7 +18,7 @@ namespace uba
 	{
 		m_mem = mem;
 		m_lookup.reserve(tableCount + 100);
-		m_memoryBlock.ReserveNoLock(tableCount*(sizeof(GrowingUnorderedMap<StringKey, FileInfo>::value_type)+16), TC(""));
+		m_memoryBlock.CommitNoLock(tableCount*(sizeof(GrowingUnorderedMap<StringKey, FileInfo>::value_type)+16), TC(""));
 		ParseNoLock(tableSize);
 	}
 
@@ -39,12 +39,17 @@ namespace uba
 			auto insres = m_lookup.try_emplace(g);
 			FileInfo& info = insres.first->second;
 			if (!insres.second)
+			{
+				if (info.name && info.name[0] == '^' && !mappedFileName.Equals(info.name)) // Mapped file has been re-mapped.
+				{
+					UBA_ASSERTF(!info.memoryFile, TC("Mapped file %s has changed mapping (%s to %s) while being in use"), info.originalName, info.name, mappedFileName.data);
+					info.name = m_memoryBlock.Strdup(mappedFileName).data;
+				}
 				continue;
+			}
 			info.fileNameKey = g;
-			info.name = m_memoryBlock.Strdup(mappedFileName.data);
-			//info.refCount = 0;
+			info.name = m_memoryBlock.Strdup(mappedFileName).data;
 			info.size = size;
-			//info.dwDesiredAccess = GENERIC_READ;
 		}
 		m_memPosition = tableSize;
 	}
@@ -66,12 +71,9 @@ namespace uba
 		sourceInfo.lastDesiredAccess = 0;
 	}
 
-	void Rpc_CreateFileW(const tchar* fileName, const StringKey& fileNameKey, u8 access, tchar* outNewName, u64 newNameCapacity, u64& outSize, u32& outCloseId, bool lock)
+	void Rpc_CreateFileW(const StringView& fileName, const StringKey& fileNameKey, u8 access, tchar* outNewName, u64 newNameCapacity, u64& outSize, u32& outCloseId, bool lock)
 	{
-		TimerScope ts(g_stats.createFile);
-		SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-		BinaryWriter writer;
-		writer.WriteByte(MessageType_CreateFile);
+		RPC_MESSAGE(CreateFile, createFile)
 		writer.WriteString(fileName);
 		writer.WriteStringKey(fileNameKey);
 		writer.WriteByte(access);
@@ -83,7 +85,7 @@ namespace uba
 		u32 mappedFileTableSize = reader.ReadU32();
 		u32 directoryTableSize = u32(reader.ReadU32());
 		pcs.Leave();
-		DEBUG_LOG_PIPE(L"CreateFile", L"%ls (%ls)", (access == 0 ? L"ATTRIB" : ((access & AccessFlag_Write) ? L"WRITE" : L"READ")), fileName);
+		DEBUG_LOG_PIPE(L"CreateFile", L"%ls (%ls)", (access == 0 ? L"ATTRIB" : ((access & AccessFlag_Write) ? L"WRITE" : L"READ")), fileName.data);
 
 		if (lock)
 			g_mappedFileTable.Parse(mappedFileTableSize);
@@ -92,15 +94,24 @@ namespace uba
 		g_directoryTable.ParseDirectoryTable(directoryTableSize);
 	}
 
+	void Rpc_CheckRemapping(const StringView& fileName, const StringKey& fileNameKey)
+	{
+		RPC_MESSAGE(CheckRemapping, createFile)
+		writer.WriteString(fileName);
+		writer.WriteStringKey(fileNameKey);
+		writer.Flush();
+		BinaryReader reader;
+		u32 mappedFileTableSize = reader.ReadU32();
+		pcs.Leave();
+		g_mappedFileTable.ParseNoLock(mappedFileTableSize);
+	}
+
 	u32 Rpc_UpdateDirectory(const StringKey& dirKey, const tchar* dirName, u64 dirNameLen, bool lockDirTable)
 	{
 		u32 directoryTableSize;
 		u32 tableOffset;
 		{
-			TimerScope ts(g_stats.listDirectory);
-			SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-			BinaryWriter writer;
-			writer.WriteByte(MessageType_ListDirectory);
+			RPC_MESSAGE(ListDirectory, listDirectory)
 			writer.WriteString(dirName, dirNameLen);
 			writer.WriteStringKey(dirKey);
 			writer.Flush();
@@ -118,20 +129,17 @@ namespace uba
 		return tableOffset;
 	}
 
-	void Rpc_UpdateCloseHandle(const tchar* handleName, u32 closeId, bool deleteOnClose, const tchar* newName, u64 mappingHandle, u64 mappingWritten, bool success)
+	void Rpc_UpdateCloseHandle(const tchar* handleName, u32 closeId, bool deleteOnClose, const tchar* newName, const FileMappingHandle& mappingHandle, u64 mappingWritten, bool success)
 	{
 		u32 directoryTableSize;
 		{
-			TimerScope ts(g_stats.closeFile);
-			SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-			BinaryWriter writer;
-			writer.WriteByte(MessageType_CloseFile);
+			RPC_MESSAGE(CloseFile, closeFile)
 			writer.WriteString(handleName);
 			writer.WriteU32(closeId);
 			//writer.WriteU32(attributes); // TODO THIS
 			writer.WriteBool(deleteOnClose);
 			writer.WriteBool(success);
-			writer.WriteU64(u64(mappingHandle));
+			writer.WriteU64(mappingHandle.ToU64());
 			writer.WriteU64(mappingWritten);
 			if (*newName)
 			{
@@ -155,15 +163,44 @@ namespace uba
 		g_directoryTable.ParseDirectoryTable(directoryTableSize);
 	}
 
+	void UpdateWrittenFiles(BinaryReader& reader)
+	{
+		u32 count = reader.ReadU32();
+		while (count--)
+		{
+			StringKey key = reader.ReadStringKey();
+			auto insres = g_mappedFileTable.m_lookup.try_emplace(key);
+			FileInfo& info = insres.first->second;
+
+			StringBuffer<> originalName;
+			reader.ReadString(originalName);
+			if (!info.originalName || !originalName.Equals(info.originalName))
+				info.originalName = g_mappedFileTable.m_memoryBlock.Strdup(originalName).data;
+
+			StringBufferBase& backedName = originalName.Clear();
+			reader.ReadString(backedName);
+
+			FileMappingHandle mappingHandle = FileMappingHandle::FromU64(reader.ReadU64());
+			u64 fileSize = reader.ReadU64();
+			info.fileNameKey = key;
+			info.size = fileSize;
+
+			if (mappingHandle.IsValid())
+				backedName.Clear().Append(':').AppendHex(mappingHandle.ToU64()).Append('-').AppendHex(0);
+
+			if (!info.name || !backedName.Equals(info.name))
+				info.name = g_mappedFileTable.m_memoryBlock.Strdup(backedName).data;
+
+			DEBUG_LOG(TC("GOT WRITTEN FILE: %s (BackedFile: %s Size: %llu)"), info.originalName, info.name, info.size);
+		}
+	}
+
 	void Rpc_UpdateTables()
 	{
 		u32 directoryTableSize;
 		u32 fileMappingTableSize;
 		{
-			TimerScope ts(g_stats.updateTables);
-			SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-			BinaryWriter writer;
-			writer.WriteByte(MessageType_UpdateTables);
+			RPC_MESSAGE(UpdateTables, updateTables)
 			writer.Flush();
 			BinaryReader reader;
 			directoryTableSize = reader.ReadU32();
@@ -192,47 +229,35 @@ namespace uba
 				}
 			}
 #endif
+			UpdateWrittenFiles(reader);
+
 			DEBUG_LOG_PIPE(L"UpdateTables", L"");
 		}
 		g_directoryTable.ParseDirectoryTable(directoryTableSize);
 		g_mappedFileTable.Parse(fileMappingTableSize);
 	}
 
-	void Rpc_GetParentWrittenFiles()
+	void Rpc_GetWrittenFiles()
 	{
-		TimerScope ts(g_stats.updateTables);
-		SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-		BinaryWriter writer;
-		writer.WriteByte(MessageType_GetParentWrittenFiles);
+		RPC_MESSAGE(GetWrittenFiles, updateTables)
 		writer.Flush();
 		BinaryReader reader;
 
-		u32 count = reader.ReadU32();
-		while (count--)
-		{
-			StringKey key = reader.ReadStringKey();
-			auto insres = g_mappedFileTable.m_lookup.try_emplace(key);
-			FileInfo& info = insres.first->second;
-			StringBuffer<> name;
-			reader.ReadString(name);
-			u64 fileSize = reader.ReadU64();
-			info.name = g_mappedFileTable.m_memoryBlock.Strdup(name.data);
-			info.size = fileSize;
-		}
+		UpdateWrittenFiles(reader);
 	}
 
 	u32 Rpc_GetEntryOffset(const StringKey& entryNameKey, const tchar* entryName, u64 entryNameLen, bool checkIfDir)
 	{
 		u32 dirTableOffset = ~u32(0);
-		StringBuffer<> entryNameForKey;
+		StringBuffer<MaxPath> entryNameForKey;
 		entryNameForKey.Append(entryName, entryNameLen);
 		if (CaseInsensitiveFs)
 			entryNameForKey.MakeLower();
 		else if (entryNameForKey.count == 1 && entryNameForKey[0] == '/')
 			checkIfDir = true;
 
-		CHECK_PATH(entryNameForKey.data);
-		DirectoryTable::Exists exists = g_directoryTable.EntryExists(entryNameKey, entryNameForKey.data, entryNameLen, checkIfDir, &dirTableOffset);
+		CHECK_PATH(entryNameForKey);
+		DirectoryTable::Exists exists = g_directoryTable.EntryExists(entryNameKey, entryNameForKey, checkIfDir, &dirTableOffset);
 		if (exists != DirectoryTable::Exists_Maybe)
 			return dirTableOffset;
 
@@ -247,8 +272,8 @@ namespace uba
 		UBA_ASSERT(wcsncmp(entryName, g_systemTemp.data, g_systemTemp.count) != 0);
 		#endif
 
-		u64 dirNameLen = lastPathSeparator - entryName;
-		DirHash hash(entryNameForKey.data, dirNameLen);
+		u32 dirNameLen = u32(lastPathSeparator - entryName);
+		DirHash hash(StringView(entryNameForKey.data, dirNameLen));
 
 		if (Rpc_UpdateDirectory(hash.key, entryName, dirNameLen) == ~u32(0))
 			return ~u32(0);
@@ -289,11 +314,12 @@ namespace uba
 
 		u32 mappedFileTableSize;
 
+		#if UBA_DEBUG
+		StringBuffer<> virtualName;
+		#endif
+
 		{
-			TimerScope ts(g_stats.getFullFileName);
-			SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-			BinaryWriter writer;
-			writer.WriteByte(MessageType_GetFullFileName);
+			RPC_MESSAGE(GetFullFileName, getFullFileName)
 			writer.WriteString(path);
 			writer.WriteStringKey(fileNameKey);
 			u16& bytes = *(u16*)writer.AllocWrite(2);
@@ -307,24 +333,73 @@ namespace uba
 			reader.ReadString(tempBuf);
 			if (useVirtualName)
 			{
-				tempBuf.Clear();
-				reader.ReadString(tempBuf);
+				reader.ReadString(tempBuf.Clear());
 			}
 			else
+			{
+				#if UBA_DEBUG
+				reader.ReadString(virtualName);
+				#else
 				reader.SkipString();
+				#endif
+			}
 			mappedFileTableSize = reader.ReadU32();
-			DEBUG_LOG_PIPE(L"GetFileName", L"(%ls)", tempBuf);
+			DEBUG_LOG_PIPE(TC("GetFileName"), TC("(%ls)"), tempBuf);
 		}
+
+		#if UBA_DEBUG
+		if (useVirtualName)
+		{ DEBUG_LOG_DETOURED(TC("Rpc_GetFullFileName"), TC("%s -> %s"), path, tempBuf.data); }
+		else
+		{ DEBUG_LOG_DETOURED(TC("Rpc_GetFullFileName"), TC("%s -> %s (%s)"), path, tempBuf.data, virtualName.data); }
+		#endif
 
 		g_mappedFileTable.Parse(mappedFileTableSize);
 		path = tempBuf.data;
 		pathLen = tempBuf.count;
 	}
 
-	DirHash::DirHash(const tchar* str, u64 strLen)
+	void Rpc_GetFullFileName2(const tchar* path, StringBufferBase& outReal, StringBufferBase& outVirtual, const tchar* const* loaderPaths)
+	{
+		StringKey fileNameKey;
+		StringBuffer<> temp2;
+		if (IsAbsolutePath(path))
+		{
+			FixPath(temp2, path);
+			path = temp2.data;
+			fileNameKey = CaseInsensitiveFs ? ToStringKeyLower(temp2) : ToStringKey(temp2);
+		}
+
+		u32 mappedFileTableSize;
+
+		{
+			RPC_MESSAGE(GetFullFileName, getFullFileName)
+			writer.WriteString(path);
+			writer.WriteStringKey(fileNameKey);
+			u16& bytes = *(u16*)writer.AllocWrite(2);
+			auto pos = writer.GetPosition();
+			if (loaderPaths)
+				for (auto i=loaderPaths; *i; ++i)
+					writer.WriteString(*i);
+			bytes = u16(writer.GetPosition() - pos);
+			writer.Flush();
+			BinaryReader reader;
+			reader.ReadString(outReal);
+			reader.ReadString(outVirtual);
+			mappedFileTableSize = reader.ReadU32();
+			DEBUG_LOG_PIPE(TC("GetFileName"), TC("(%ls)"), tempBuf);
+		}
+
+		#if UBA_DEBUG
+		DEBUG_LOG_DETOURED(TC("Rpc_GetFullFileName"), TC("%s -> %s (%s)"), path, outReal.data, outVirtual.data);
+		#endif
+		g_mappedFileTable.Parse(mappedFileTableSize);
+	}
+
+	DirHash::DirHash(const StringView& str)
 	{
 		CHECK_PATH(str);
-		open.Update(str, strLen);
+		open.Update(str);
 		key = ToStringKey(open);
 	}
 }

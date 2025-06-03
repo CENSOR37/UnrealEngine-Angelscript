@@ -5,7 +5,6 @@
 =============================================================================*/
 
 #include "GeometryCollection/Facades/CollectionPositionTargetFacade.h"
-#include "GeometryCollection/GeometryCollection.h"
 
 namespace GeometryCollection::Facades
 {
@@ -19,55 +18,60 @@ namespace GeometryCollection::Facades
 	const FName FPositionTargetFacade::TargetName("TargetName");
 	const FName FPositionTargetFacade::TargetWeights("TargetWeights");
 	const FName FPositionTargetFacade::SourceWeights("SourceWeights");
+	const FName FPositionTargetFacade::IsAnisotropic("IsAnisotropic");
+	const FName FPositionTargetFacade::IsZeroRestLength("IsZeroRestLength");
 
-	FPositionTargetFacade::FPositionTargetFacade(FManagedArrayCollection& InCollection)
+	FPositionTargetFacade::FPositionTargetFacade(FManagedArrayCollection& InCollection, const FName& InVerticesGroup)
 		: ConstCollection(InCollection)
 		, Collection(&InCollection)
-		, TargetIndexAttribute(InCollection, TargetIndex, GroupName)
-		, SourceIndexAttribute(InCollection, SourceIndex, GroupName)
-		, TargetNameAttribute(InCollection, TargetName, GroupName)
-		, SourceNameAttribute(InCollection, SourceName, GroupName)
+		, VerticesGroup(InVerticesGroup)
+		, TargetIndexAttribute(InCollection, TargetIndex, GroupName, InVerticesGroup)
+		, SourceIndexAttribute(InCollection, SourceIndex, GroupName, InVerticesGroup)
 		, StiffnessAttribute(InCollection, Stiffness, GroupName)
 		, DampingAttribute(InCollection, Damping, GroupName)
 		, TargetWeightsAttribute(InCollection, TargetWeights, GroupName)
 		, SourceWeightsAttribute(InCollection, SourceWeights, GroupName)
+		, IsAnisotropicAttribute(InCollection, IsAnisotropic, GroupName)
+		, IsZeroRestLengthAttribute(InCollection, IsZeroRestLength, GroupName)
 	{
 		DefineSchema();
 	}
 
-	FPositionTargetFacade::FPositionTargetFacade(const FManagedArrayCollection& InCollection)
+	FPositionTargetFacade::FPositionTargetFacade(const FManagedArrayCollection& InCollection, const FName& InVerticesGroup)
 		: ConstCollection(InCollection)
 		, Collection(nullptr)
-		, TargetIndexAttribute(InCollection, TargetIndex, GroupName)
-		, SourceIndexAttribute(InCollection, SourceIndex, GroupName)
-		, TargetNameAttribute(InCollection, TargetName, GroupName)
-		, SourceNameAttribute(InCollection, SourceName, GroupName)
+		, VerticesGroup(InVerticesGroup)
+		, TargetIndexAttribute(InCollection, TargetIndex, GroupName, InVerticesGroup)
+		, SourceIndexAttribute(InCollection, SourceIndex, GroupName, InVerticesGroup)
 		, StiffnessAttribute(InCollection, Stiffness, GroupName)
 		, DampingAttribute(InCollection, Damping, GroupName)
 		, TargetWeightsAttribute(InCollection, TargetWeights, GroupName)
 		, SourceWeightsAttribute(InCollection, SourceWeights, GroupName)
+		, IsAnisotropicAttribute(InCollection, IsAnisotropic, GroupName)
+		, IsZeroRestLengthAttribute(InCollection, IsZeroRestLength, GroupName)
 	{
 		//DefineSchema();
 	}
 
 	bool FPositionTargetFacade::IsValid() const
 	{
-		return TargetIndexAttribute.IsValid() && SourceIndexAttribute.IsValid()
-			&& TargetNameAttribute.IsValid() && SourceNameAttribute.IsValid() && StiffnessAttribute.IsValid()
-			&& DampingAttribute.IsValid() && TargetWeightsAttribute.IsValid() && SourceWeightsAttribute.IsValid();
+		// Not checking IsAnisotropicAttribute/IsZeroRestLengthAttribute for backward compatibility in 5.5 and before
+		return TargetIndexAttribute.IsValid() && TargetIndexAttribute.GetGroupDependency() ==  VerticesGroup 
+			&& SourceIndexAttribute.IsValid() && SourceIndexAttribute.GetGroupDependency() == VerticesGroup 
+			&& StiffnessAttribute.IsValid() && DampingAttribute.IsValid() && TargetWeightsAttribute.IsValid() && SourceWeightsAttribute.IsValid();
 	}
 
 	void FPositionTargetFacade::DefineSchema()
 	{
 		check(!IsConst());
-		TargetIndexAttribute.Add(ManageArrayAccessor::EPersistencePolicy::MakePersistent, FGeometryCollection::VerticesGroup);
-		SourceIndexAttribute.Add(ManageArrayAccessor::EPersistencePolicy::MakePersistent, FGeometryCollection::VerticesGroup);
-		TargetNameAttribute.Add();
-		SourceNameAttribute.Add();
+		TargetIndexAttribute.Add();
+		SourceIndexAttribute.Add();
 		StiffnessAttribute.Add();
 		DampingAttribute.Add();
 		TargetWeightsAttribute.Add();
 		SourceWeightsAttribute.Add();
+		IsAnisotropicAttribute.Add();
+		IsZeroRestLengthAttribute.Add();
 	}
 
 
@@ -77,29 +81,14 @@ namespace GeometryCollection::Facades
 		if (IsValid())
 		{
 			int32 NewIndex = TargetIndexAttribute.AddElements(1);
-			//TManagedArray<TArray<int32>>& TargetIndex = TargetIndexAttribute.Modify();
 			TargetIndexAttribute.Modify()[NewIndex] = InputData.TargetIndex;
 			SourceIndexAttribute.Modify()[NewIndex] = InputData.SourceIndex;
-			TargetNameAttribute.Modify()[NewIndex] = InputData.TargetName;
-			SourceNameAttribute.Modify()[NewIndex] = InputData.SourceName;
 			StiffnessAttribute.Modify()[NewIndex] = InputData.Stiffness;
 			DampingAttribute.Modify()[NewIndex] = InputData.Damping;
 			TargetWeightsAttribute.Modify()[NewIndex] = InputData.TargetWeights;
 			SourceWeightsAttribute.Modify()[NewIndex] = InputData.SourceWeights;
-			// 
-			// 
-			//TManagedArray<FString>& PositionTargetToGroupLocal = PositionTargetToGroupAttribute.Modify();
-
-			//PositionTarget[NewIndex] = Key.Index;
-			//PositionTargetToGroupLocal[NewIndex] = Key.GroupName.ToString();
-
-			//TManagedArrayAccessor<TArray<int32>> TargetIndexAttribute;
-			//TManagedArrayAccessor<TArray<int32>> SourceIndexAttribute;
-			//TManagedArrayAccessor<FString> TargetNameAttribute;
-			//TManagedArrayAccessor<FString> SourceNameAttribute;
-			//TManagedArrayAccessor<float> StiffnessAttribute;
-			//TManagedArrayAccessor<float> DampingAttribute;
-
+			IsAnisotropicAttribute.Modify()[NewIndex] = InputData.bIsAnisotropic;
+			IsZeroRestLengthAttribute.Modify()[NewIndex] = InputData.bIsZeroRestLength;
 			return NewIndex;
 		}
 		return INDEX_NONE;
@@ -110,51 +99,122 @@ namespace GeometryCollection::Facades
 		FPositionTargetsData ReturnData;
 		if (IsValid())
 		{
-			if (StiffnessAttribute.Num() > DataIndex && DataIndex > -1) 
+			if (StiffnessAttribute.IsValidIndex(DataIndex))
 			{
 				ReturnData.Stiffness = StiffnessAttribute.Get()[DataIndex];
 			}
 
-			if (DampingAttribute.Num() > DataIndex && DataIndex > -1)
+			if (DampingAttribute.IsValidIndex(DataIndex))
 			{
 				ReturnData.Damping = DampingAttribute.Get()[DataIndex];
 			}
 
-			if (SourceNameAttribute.Num() > DataIndex && DataIndex > -1)
+			if (SourceIndexAttribute.IsValidIndex(DataIndex))
 			{
-				ReturnData.SourceName = SourceNameAttribute.Get()[DataIndex];
+				ReturnData.SourceIndex = SourceIndexAttribute[DataIndex];
 			}
 
-			if (TargetNameAttribute.Num() > DataIndex && DataIndex > -1)
+			if (TargetIndexAttribute.IsValidIndex(DataIndex))
 			{
-				ReturnData.TargetName = TargetNameAttribute.Get()[DataIndex];
+				ReturnData.TargetIndex = TargetIndexAttribute[DataIndex];
 			}
 
-			if (SourceIndexAttribute.Num() > DataIndex && DataIndex > -1)
-			{
-				ReturnData.SourceIndex = SourceIndexAttribute.Get()[DataIndex];
-			}
-
-			if (TargetIndexAttribute.Num() > DataIndex && DataIndex > -1)
-			{
-				ReturnData.TargetIndex = TargetIndexAttribute.Get()[DataIndex];
-			}
-
-			if (SourceWeightsAttribute.Num() > DataIndex && DataIndex > -1)
+			if (SourceWeightsAttribute.IsValidIndex(DataIndex))
 			{
 				ReturnData.SourceWeights = SourceWeightsAttribute.Get()[DataIndex];
 			}
 
-			if (TargetWeightsAttribute.Num() > DataIndex && DataIndex > -1)
+			if (TargetWeightsAttribute.IsValidIndex(DataIndex))
 			{
 				ReturnData.TargetWeights = TargetWeightsAttribute.Get()[DataIndex];
 			}
 
+			if (IsAnisotropicAttribute.IsValid() && IsAnisotropicAttribute.IsValidIndex(DataIndex))
+			{
+				ReturnData.bIsAnisotropic = IsAnisotropicAttribute.Get()[DataIndex];
+			}
+			else
+			{
+				ReturnData.bIsAnisotropic = false; //backward compatible for 5.5 and before
+			}
+
+			if (IsZeroRestLengthAttribute.IsValid() && IsZeroRestLengthAttribute.IsValidIndex(DataIndex))
+			{
+				ReturnData.bIsZeroRestLength = IsZeroRestLengthAttribute.Get()[DataIndex];
+			}
+			else
+			{
+				ReturnData.bIsZeroRestLength = true; //backward compatible for 5.5 and before
+			}
 		}
 		return ReturnData;
 	
 	}
 
+	int32 FPositionTargetFacade::RemoveInvalidPositionTarget()
+	{
+		check(!IsConst());
+		TArray<int32> InvalidConstraintIndices;
+		if (IsValid())
+		{
+			for (int32 Index = 0; Index < Collection->NumElements(GroupName); ++Index)
+			{
+				bool bDelete = false;
+				for (int32 TargetIdx : TargetIndexAttribute[Index])
+				{
+					if (TargetIdx < 0)
+					{
+						bDelete = true;
+						InvalidConstraintIndices.Add(Index);
+						break;
+					}
+				}
+				if (!bDelete)
+				{
+					for (int32 SourceIdx : SourceIndexAttribute[Index])
+					{
+						if (SourceIdx < 0)
+						{
+							InvalidConstraintIndices.Add(Index);
+							break;
+						}
+					}
+				}
+			}
+			Collection->RemoveElements(GroupName, InvalidConstraintIndices);
+		}
+		return InvalidConstraintIndices.Num();
+	}
 
-
+	int32 FPositionTargetFacade::RemovePositionTargetBetween(TFunctionRef<bool(const int32 VertexIdx)> IsVertexGroup1, TFunctionRef<bool(const int32 VertexIdx)> IsVertexGroup2)
+	{
+		check(!IsConst());
+		TArray<int32> ConstraintIndicesToRemove;
+		if (IsValid())
+		{
+			for (int32 Index = 0; Index < Collection->NumElements(GroupName); ++Index)
+			{
+				bool IsTargetGroup1 = true;
+				bool IsTargetGroup2 = true;
+				for (int32 TargetIdx : TargetIndexAttribute[Index])
+				{
+					IsTargetGroup1 = IsTargetGroup1 && IsVertexGroup1(TargetIdx);
+					IsTargetGroup2 = IsTargetGroup2 && IsVertexGroup2(TargetIdx);
+				}
+				bool IsSourceGroup1 = true;
+				bool IsSourceGroup2 = true;
+				for (int32 SourceIdx : SourceIndexAttribute[Index])
+				{
+					IsSourceGroup1 = IsSourceGroup1 && IsVertexGroup1(SourceIdx);
+					IsSourceGroup2 = IsSourceGroup2 && IsVertexGroup2(SourceIdx);
+				}
+				if ((IsTargetGroup1 && IsSourceGroup2) || (IsTargetGroup2 && IsSourceGroup1))
+				{
+					ConstraintIndicesToRemove.Add(Index);
+				}
+			}
+			Collection->RemoveElements(GroupName, ConstraintIndicesToRemove);
+		}
+		return ConstraintIndicesToRemove.Num();
+	}
 }

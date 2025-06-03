@@ -11,6 +11,8 @@
 #include "uLang/Semantics/VisitStamp.h"
 #include "uLang/SourceProject/VerseVersion.h"
 
+#include "uLang/Semantics/Expression.h"
+
 namespace uLang
 {
 CClass::CClass(
@@ -63,7 +65,7 @@ CClass::CClass(CClass* PositiveClass)
 
 const CTypeType* CClass::GetTypeType() const
 {
-    return &GetProgram().GetOrCreateTypeType(this->_NegativeClass, this);
+    return &GetProgram().GetOrCreateTypeType(this->_NegativeClass, this, ERequiresCastable::No);
 }
 
 bool CClass::IsAbstract() const
@@ -132,6 +134,42 @@ const CClass* CClass::FindInitialConcreteBase() const
     return Result;
 }
 
+bool CClass::HasCastableAttribute() const
+{
+    return _Definition->_EffectAttributable.HasAttributeClass(GetProgram()._castableClass, GetProgram());
+}
+
+const CNominalType* CClass::FindExplicitlyCastableBase() const
+{
+    for (const CClass* Class = this; Class != nullptr; Class = Class->_Superclass)
+    {
+        if (Class->HasCastableAttribute())
+        {
+            return Class;
+        }
+
+        for (const CInterface* Interface : Class->_SuperInterfaces)
+        {
+            if (const CNominalType* Result = Interface->FindExplicitlyCastableBase())
+            {
+                return Result;
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+bool CClass::HasFinalSuperBaseAttribute() const
+{
+    return _Definition->_EffectAttributable.HasAttributeClass(GetProgram()._finalSuperBaseClass, GetProgram());
+}
+
+bool CClass::HasFinalSuperAttribute() const
+{
+    return _Definition->_EffectAttributable.HasAttributeClass(GetProgram()._finalSuperClass, GetProgram());
+}
+
 SAccessLevel CClass::GetDefaultDefinitionAccessLevel() const
 {
     const CAstPackage* Package = GetPackage();
@@ -151,16 +189,23 @@ void CClass::CreateNegativeFunction(const CFunction& PositiveFunction) const
     CreateNegativeMemberFunction(*_NegativeClass, PositiveFunction);
 }
 
-CUTF8String CClass::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CClass::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     if (GetParentScope()->GetKind() != CScope::EKind::Function)
     {
-        return CNominalType::AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable);
+        return CNominalType::AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable, Flag);
     }
     CUTF8StringBuilder Builder;
-    CSymbol Name = GetParentScope()->GetScopeName();
-    Builder.Append(Name.AsStringView());
-
+    if (Flag == ETypeStringFlag::Qualified)
+    {
+        CUTF8String Name = GetQualifiedNameString(*GetParentScope()->ScopeAsDefinition());
+        Builder.Append(Name.AsCString());
+    } 
+    else
+    {
+        CSymbol Name = GetParentScope()->GetScopeName();
+        Builder.Append(Name.AsStringView());
+    }
     Builder.Append('(');
 
     const TArray<STypeVariableSubstitution>* InstTypeVariables;
@@ -190,7 +235,7 @@ CUTF8String CClass::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArra
         {
             Type = InstTypeVariable._NegativeType;
         }
-        Builder.Append(Type->AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable));
+        Builder.Append(Type->AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable, Flag));
     }
 
     Builder.Append(')');
@@ -318,6 +363,22 @@ bool CClass::IsPersistable() const
     return _Definition->_EffectAttributable.HasAttributeClassHack(GetProgram()._persistableClass, GetProgram());
 }
 
+bool CClass::ImplementsInterface(const CInterface& Interface) const
+{
+    for (const CInterface* SuperInterface : _SuperInterfaces)
+    {
+        if (SuperInterface->IsInterface(Interface))
+        {
+            return true;
+        }
+    }
+    if (_Superclass)
+    {
+        return _Superclass->ImplementsInterface(Interface);
+    }
+    return false;
+}
+
 void CClassDefinition::SetAstNode(CExprClassDefinition* AstNode)
 {
     CDefinition::SetAstNode(AstNode);
@@ -325,6 +386,27 @@ void CClassDefinition::SetAstNode(CExprClassDefinition* AstNode)
 CExprClassDefinition* CClassDefinition::GetAstNode() const
 {
     return static_cast<CExprClassDefinition*>(CDefinition::GetAstNode());
+}
+
+TArray<TSRef<CExpressionBase>> CClassDefinition::FindMembersWithPredictsAttribute() const
+{
+    TArray<TSRef<CExpressionBase>> Result;
+
+    for (const TSRef<CExpressionBase>& Member : GetAstNode()->Members())
+    {
+        if (const auto& SourceFieldAst = uLang::AsNullable<CExprDataDefinition>(Member);
+            SourceFieldAst && SourceFieldAst->_DataMember->GetPrototypeDefinition()->HasPredictsAttribute())
+        {
+            Result.Add(Member);
+        }
+        else if (const auto& SourceFuncAst = uLang::AsNullable<CExprFunctionDefinition>(Member);
+                 SourceFuncAst && SourceFuncAst->HasUserAddedPredictsEffect(GetProgram()))
+        {
+            Result.Add(Member);
+        }
+    }
+
+    return Result;
 }
 
 void CClassDefinition::SetIrNode(CExprClassDefinition* AstNode)

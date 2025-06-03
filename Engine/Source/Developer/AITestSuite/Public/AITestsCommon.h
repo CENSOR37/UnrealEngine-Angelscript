@@ -3,8 +3,10 @@
 #pragma once
 
 #include "UObject/Package.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "UObject/UObjectGlobals.h"
 #include "CoreGlobals.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "Misc/AutomationTest.h"
 #include "TestLogger.h"
 #include "Engine/EngineBaseTypes.h"
@@ -14,6 +16,12 @@ DECLARE_LOG_CATEGORY_EXTERN(LogAITestSuite, Log, All);
 DECLARE_LOG_CATEGORY_EXTERN(LogBehaviorTreeTest, Log, All);
 
 DEFINE_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(FAITestCommand_WaitSeconds, float, Duration);
+
+namespace UE::AITestSuite
+{
+	/** Will cause UE_DEBUG_BREAK if `test.BreakOnTestFail` console variable is true */
+	AITESTSUITE_API void ConditionallyBreakOnTestFail(); 
+}
 
 class FAITestCommand_WaitOneTick : public IAutomationLatentCommand
 {
@@ -29,13 +37,13 @@ private:
 namespace FAITestHelpers
 {
 	AITESTSUITE_API UWorld* GetWorld();
-	static const float TickInterval = 1.f / 30;
+	static constexpr float TickInterval = 1.f / 30;
 
 	void UpdateFrameCounter();
 	uint64 FramesCounter();
 }
 
-struct AITESTSUITE_API FAITestBase
+struct FAITestBase
 {
 private:
 	// internals
@@ -56,8 +64,8 @@ protected:
 		return ObjectInstance;
 	}
 
-	void AddAutoDestroyObject(UObject& ObjectRef);
-	virtual UWorld& GetWorld() const;
+	AITESTSUITE_API void AddAutoDestroyObject(UObject& ObjectRef);
+	AITESTSUITE_API virtual UWorld& GetWorld() const;
 
 	FAutomationTestBase& GetTestRunner() const { check(TestRunner); return *TestRunner; }
 
@@ -66,7 +74,7 @@ public:
 	virtual void SetTestRunner(FAutomationTestBase& AutomationTestInstance) { TestRunner = &AutomationTestInstance; }
 
 	// interface
-	virtual ~FAITestBase();
+	AITESTSUITE_API virtual ~FAITestBase();
 	/** @return true if setup was completed successfully, false otherwise (which will result in failing the test instance). */
 	virtual bool SetUp() { return true; }
 	/** @return true to indicate that the test is done. */
@@ -75,8 +83,8 @@ public:
 	virtual void VerifyLatentResults() {}
 	/** @return false to indicate an issue with test execution. Will signal to automation framework this test instance failed. */
 	virtual bool InstantTest() { return false;}
-	// it's essential that overriding functions call the super-implementation. Otherwise the check in ~FAITestBase will fail.
-	virtual void TearDown();
+	// it's essential that overriding functions call the super-implementation. Otherwise, the check in ~FAITestBase will fail.
+	AITESTSUITE_API virtual void TearDown();
 };
 
 DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(AITESTSUITE_API, FAITestCommand_SetUpTest, FAITestBase*, AITest);
@@ -202,6 +210,7 @@ struct FAITest_SimpleComponentBasedTest : public FAITestBase
 #define __AITEST_IMPL(What, Value, Test, RetVal)\
 	if (!GetTestRunner().Test(What, Value))\
 	{\
+		UE::AITestSuite::ConditionallyBreakOnTestFail(); \
 		return RetVal;\
 	}
 	
@@ -209,7 +218,7 @@ struct FAITest_SimpleComponentBasedTest : public FAITestBase
 #define AITEST_FALSE(What, Value) __AITEST_IMPL(What, Value, TestFalse, false)
 #define AITEST_NULL(What, Pointer) __AITEST_IMPL(What, Pointer, TestNull, false)
 #define AITEST_NOT_NULL(What, Pointer) \
-	__AITEST_IMPL(What, Pointer, TestNotNull, false) \
+	__AITEST_IMPL(What, Pointer, TestNotNull, false); \
 	CA_ASSUME(Pointer)
 
 namespace FTestHelpers
@@ -237,16 +246,24 @@ namespace FTestHelpers
 	{
 		return This.TestNotEqual(*Description, reinterpret_cast<uint64>(Expression), reinterpret_cast<uint64>(Expected));
 	}
+
+	inline void AddInfo(const FString& Info, FAutomationTestBase& This)
+	{
+		This.AddInfo(*Info);
+	}
 }
 
 #define __AITEST_HELPER_IMPL(What, Actual, Expected, Test, RetVal)\
 	if (!FTestHelpers::Test(What, Actual, Expected, GetTestRunner()))\
 	{\
+		UE::AITestSuite::ConditionallyBreakOnTestFail(); \
 		return RetVal;\
 	}
 
 #define AITEST_EQUAL(What, Actual, Expected) __AITEST_HELPER_IMPL(What, Actual, Expected, TestEqual, false)
 #define AITEST_NOT_EQUAL(What, Actual, Expected) __AITEST_HELPER_IMPL(What, Actual, Expected, TestNotEqual, false)
+
+#define AITEST_INFO(InfoString) FTestHelpers::AddInfo(InfoString, GetTestRunner())
 
 
 //----------------------------------------------------------------------//

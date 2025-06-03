@@ -25,9 +25,12 @@ namespace SubmitToolParseConstants
 	const FString ContentValidator = TEXT("ContentValidator");
 	const FString TagValidator = TEXT("TagValidator");
 	const FString UBTValidator = TEXT("UBTValidator");
+	const FString ShaderValidator = TEXT("ShaderValidator");
 	const FString CustomValidator = TEXT("CustomValidator");
 	const FString CrossChangelistValidator = TEXT("CrossChangelistValidator");
 	const FString PreflightValidator = TEXT("PreflightValidator");
+	const FString PackageDataValidator = TEXT("PackageDataValidator");
+	const FString JsonValidator = TEXT("JsonValidator");
 	const FString InvalidateNode = TEXT("Invalidated");
 	const FString VirtualizationToolOp = TEXT("VirtualizationTool");
 };
@@ -37,6 +40,7 @@ enum class EValidationStates : uint8
 {
 	Not_Run,
 	Skipped,
+	Not_Applicable,
 	Running,
 	Valid,
 	Failed,
@@ -88,7 +92,7 @@ public:
 
 	bool GetHasPassed() const
 	{
-		return State == EValidationStates::Valid || State == EValidationStates::Skipped;
+		return State == EValidationStates::Valid || State == EValidationStates::Skipped || State == EValidationStates::Not_Applicable;
 	}
 
 	bool GetIsRunningOrQueued() const
@@ -118,14 +122,14 @@ public:
 
 	virtual void Tick(float InDeltaTime);
 
-	virtual void CancelValidation()
+	virtual void CancelValidation(bool InbAsFailed = false)
 	{
 		if(State == EValidationStates::Running)
 		{
 			StopInternalValidations();
 		}
 
-		State = EValidationStates::Not_Run;
+		State = InbAsFailed ? EValidationStates::Failed : EValidationStates::Not_Run;
 	}
 
 	virtual void SetQueued(bool InbForceRun = false)
@@ -139,10 +143,17 @@ public:
 		State = EValidationStates::Queued;
 	}
 
+	void SetNotApplicable()
+	{
+		State = EValidationStates::Not_Applicable;
+	}
+
 	virtual bool Activate();
 
 	virtual void InvalidateLocalFileModifications();
 	virtual bool EvaluateTagSkip();
+	virtual bool IsRelevantToCL() const;
+
 
 	const FString GetStatusText() const;
 	const EValidationStates GetValidatorState() const
@@ -171,12 +182,9 @@ public:
 	void SetSelectedOption(const FString& InOptionName, const FString& InOptionValue);
 
 	virtual const TArray<FAnalyticsEventAttribute> GetTelemetryAttributes() const;
-	virtual void PrintErrorSummary() const;
-
-	const TArray<FString>& GetErrorList() const
-	{
-		return ErrorListCache;
-	}
+	
+	bool CanPrintErrors() const;
+	void PrintErrorSummary() const;
 
 	const FString GetValidationConfigId() const;
 
@@ -185,6 +193,7 @@ public:
 
 	TArray<FName> Dependants;
 	TUniquePtr<const FValidatorDefinition> Definition;
+	TMap<FString, TArray<FString>> PathsPerExtension; // Digested from Definition->IncludeFilesInDirectoryPerExtension
 	FOnValidatorFinished OnValidationFinished;
 
 protected:
@@ -193,6 +202,7 @@ protected:
 	FValidatorOptionsProvider OptionsProvider;
 	TWeakPtr<FSubmitToolServiceProvider> ServiceProvider;
 	TArray<FSourceControlStateRef> FilteredFiles;
+	TArray<FString> ActivationErrors;
 	mutable TArray<FString> ErrorListCache;
 	bool bIsValidSetup = false;
 	bool bForceRun = false;
@@ -216,9 +226,18 @@ protected:
 
 	virtual void LogFailure(const FString& FormattedMsg) const
 	{
-		UE_LOG(LogValidators, Error, TEXT("%s"), *FormattedMsg);
-		UE_LOG(LogValidatorsResult, Error, TEXT("%s"), *FormattedMsg);
+		if (Definition->IsRequired)
+		{
+			UE_LOG(LogValidators, Error, TEXT("%s"), *FormattedMsg);
+			UE_LOG(LogValidatorsResult, Error, TEXT("%s"), *FormattedMsg);
+		}
+		else
+		{
+			UE_LOG(LogValidators, Warning, TEXT("%s"), *FormattedMsg);
+			UE_LOG(LogValidatorsResult, Warning, TEXT("%s"), *FormattedMsg);
+		}
 
+		FScopeLock Lock(&Mutex);
 		ErrorListCache.Add(FormattedMsg);
 	}
 
@@ -228,6 +247,8 @@ protected:
 	}
 private:
 	EValidationStates State = EValidationStates::Not_Run;
+
+	mutable FCriticalSection Mutex;
 };
 
 template<DerivedFromDefinition T>

@@ -12,12 +12,14 @@
 
 #include "MetasoundFrontendNodeTemplateRegistry.generated.h"
 
+#define UE_API METASOUNDFRONTEND_API
+
 // Forward Declarations
 class IMetaSoundDocumentInterface;
 struct FMetaSoundFrontendDocumentBuilder;
 
 USTRUCT()
-struct METASOUNDFRONTEND_API FNodeTemplateGenerateInterfaceParams
+struct FNodeTemplateGenerateInterfaceParams
 {
 	GENERATED_BODY()
 
@@ -43,7 +45,7 @@ namespace Metasound::Frontend
 	using FConstNodeHandle = TSharedRef<const INodeController>;
 #endif // WITH_EDITOR
 
-	class METASOUNDFRONTEND_API INodeTemplateTransform
+	class INodeTemplateTransform
 	{
 	public:
 		virtual ~INodeTemplateTransform() = default;
@@ -57,7 +59,7 @@ namespace Metasound::Frontend
 		* Instances are preprocessed, allowing for custom graph manipulation prior to generating a respective runtime
 		* graph operator representation.
 		*/
-	class METASOUNDFRONTEND_API INodeTemplate
+	class INodeTemplate
 	{
 	public:
 		virtual FMetasoundFrontendNodeInterface GenerateNodeInterface(FNodeTemplateGenerateInterfaceParams InParams) const = 0;
@@ -73,9 +75,6 @@ namespace Metasound::Frontend
 		// Returns note template class name.
 		virtual const FMetasoundFrontendClassName& GetClassName() const = 0;
 
-		UE_DEPRECATED(5.4, "Use version that does not provide a preprocessed document")
-		virtual TUniquePtr<INodeTransform> GenerateNodeTransform(FMetasoundFrontendDocument& InDocument) const;
-
 #if WITH_EDITOR
 		virtual FText GetNodeDisplayName(const IMetaSoundDocumentInterface& Interface, const FGuid& InPageID, const FGuid& InNodeID) const = 0;
 
@@ -89,7 +88,7 @@ namespace Metasound::Frontend
 
 		virtual FText GetOutputVertexDisplayName(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName OutputName) const = 0;
 
-		static FText ResolveMemberDisplayName(FName VertexName, FText DisplayName, bool bIncludeNamespace);
+		static UE_API FText ResolveMemberDisplayName(FName VertexName, FText DisplayName, bool bIncludeNamespace);
 #endif // WITH_EDITOR
 
 		// Generates node transform that is used to preprocess nodes.
@@ -103,9 +102,6 @@ namespace Metasound::Frontend
 
 		// Returns access type of the given output within the provided builder's document
 		virtual EMetasoundFrontendVertexAccessType GetNodeOutputAccessType(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, const FGuid& InVertexID) const = 0;
-
-		UE_DEPRECATED(5.4, "Use version number or classname instead")
-		virtual const FMetasoundFrontendVersion& GetVersion() const { const static FMetasoundFrontendVersion NullVersion; return NullVersion; }
 
 		// Returns note template class version.
 		virtual const FMetasoundFrontendVersionNumber& GetVersionNumber() const = 0;
@@ -136,11 +132,11 @@ namespace Metasound::Frontend
 		virtual bool IsValidNodeInterface(const FMetasoundFrontendNodeInterface& InNodeInterface) const = 0;
 	};
 
-	class METASOUNDFRONTEND_API INodeTemplateRegistry
+	class INodeTemplateRegistry
 	{
 	public:
 		// Returns singleton template registry.
-		static INodeTemplateRegistry& Get();
+		static UE_API INodeTemplateRegistry& Get();
 
 		virtual ~INodeTemplateRegistry() = default;
 
@@ -151,25 +147,24 @@ namespace Metasound::Frontend
 		virtual const INodeTemplate* FindTemplate(const FMetasoundFrontendClassName& InClassName) const = 0;
 	};
 
-	class METASOUNDFRONTEND_API FNodeTemplateBase : public INodeTemplate
+	class FNodeTemplateBase : public INodeTemplate
 	{
 	public:
-		virtual const TArray<FMetasoundFrontendClassInputDefault>* FindNodeClassInputDefaults(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName VertexName) const override;
+		UE_API virtual const TArray<FMetasoundFrontendClassInputDefault>* FindNodeClassInputDefaults(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName VertexName) const override;
 
 #if WITH_EDITOR
-		virtual FText GetNodeDisplayName(const IMetaSoundDocumentInterface& Interface, const FGuid& InPageID, const FGuid& InNodeID) const override;
-		virtual FText GetInputVertexDisplayName(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName InputName) const override;
-		virtual FText GetOutputVertexDisplayName(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName OutputName) const override;
-		virtual bool HasRequiredConnections(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FString* OutMessage = nullptr) const override;
+		UE_API virtual FText GetNodeDisplayName(const IMetaSoundDocumentInterface& Interface, const FGuid& InPageID, const FGuid& InNodeID) const override;
+		UE_API virtual FText GetInputVertexDisplayName(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName InputName) const override;
+		UE_API virtual FText GetOutputVertexDisplayName(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FName OutputName) const override;
+		UE_API virtual bool HasRequiredConnections(const FMetaSoundFrontendDocumentBuilder& InBuilder, const FGuid& InPageID, const FGuid& InNodeID, FString* OutMessage = nullptr) const override;
 #endif // WITH_EDITOR
 	};
 
-	// Register & Unregister are not publicly accessible implementation as the API
-	// is in beta and, currently, only to be used by internal implementation (ex. reroute nodes).
+	// Register/UnregisterNodeTemplate are limited to internal implementation to avoid document corruption. Node Config is
+	// likely the better option for most class interface "switching" applications (templates are reserved for cook-only
+	// applications/optimizations with more advanced node instance interface manipulation).
 	void RegisterNodeTemplate(TUniquePtr<INodeTemplate>&& InTemplate);
-
-	UE_DEPRECATED(5.4, "Use version that provides class name and version instead")
-	void UnregisterNodeTemplate(const FMetasoundFrontendVersion& InNodeTemplateVersion);
-
 	void UnregisterNodeTemplate(const FMetasoundFrontendClassName& InClassName, const FMetasoundFrontendVersionNumber& InTemplateVersion);
 } // namespace Metasound::Frontend
+
+#undef UE_API

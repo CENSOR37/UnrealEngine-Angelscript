@@ -103,20 +103,17 @@ private:
 	TSharedPtr<SExpandableArea> ConstraintPickerExpander = nullptr;
 	TSharedPtr<SConstraintsEditionWidget> ConstraintsEditionWidget = nullptr; 
 
+	TSharedPtr<IDetailsView> OverridesDetailsView;
+
 	/** Display or edit set up for property */
-	bool ShouldShowPropertyOnDetailCustomization(const struct FPropertyAndParent& InPropertyAndParent) const;
-	bool IsReadOnlyPropertyOnDetailCustomization(const struct FPropertyAndParent& InPropertyAndParent) const;
+	static bool ShouldShowPropertyOnDetailCustomization(const struct FPropertyAndParent& InPropertyAndParent);
+	static bool IsReadOnlyPropertyOnDetailCustomization(const struct FPropertyAndParent& InPropertyAndParent);
 
-	/** Called when a manipulator is selected in the picker */
-	void OnManipulatorsPicked(const TArray<FName>& Manipulators);
-
-	void HandleModifiedEvent(ERigVMGraphNotifType InNotifType, URigVMGraph* InGraph, UObject* InSubject);
-	void HandleSelectionChanged(TSharedPtr<FRigTreeElement> Selection, ESelectInfo::Type SelectInfo);
 	void OnRigElementSelected(UControlRig* Subject, FRigControlElement* ControlElement, bool bSelected);
 
 	const FRigControlElementCustomization* HandleGetControlElementCustomization(URigHierarchy* InHierarchy, const FRigElementKey& InControlKey);
 	void HandleActiveSpaceChanged(URigHierarchy* InHierarchy, const FRigElementKey& InControlKey, const FRigElementKey& InSpaceKey);
-	void HandleSpaceListChanged(URigHierarchy* InHierarchy, const FRigElementKey& InControlKey, const TArray<FRigElementKey>& InSpaceList);
+	void HandleSpaceListChanged(URigHierarchy* InHierarchy, const FRigElementKey& InControlKey, const TArray<FRigElementKeyWithLabel>& InSpaceList);
 	FReply HandleAddSpaceClicked();
 	EVisibility GetAddSpaceButtonVisibility() const;
 	bool IsSpaceSwitchingRestricted() const;
@@ -136,6 +133,11 @@ private:
 	FText GetShowConstraintsName() const;
 	FText GetShowConstraintsTooltip() const;
 
+	EVisibility GetOverridesExpanderVisibility() const;
+	void OnOverrideOptionFinishedChange(const FPropertyChangedEvent& PropertyChangedEvent);
+	bool ShouldShowOverrideProperty(const FPropertyAndParent& InPropertyAndParent) const;
+	void UpdateOverridesDetailsView();
+	
 private:
 	/** Toolbar functions and windows*/
 	void ToggleEditPivotMode();
@@ -160,6 +162,4 @@ public:
 	FText GetActiveToolName() const;
 	FText GetActiveToolMessage() const;
 };
-
-
 

@@ -3,15 +3,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "NNEModelBase.h"
 #include "NNEModelData.h"
 #include "NNEOnnxruntime.h"
 #include "NNERuntimeCPU.h"
 #include "NNERuntimeNPU.h"
 #include "NNERuntimeGPU.h"
 #include "NNERuntimeORTEnv.h"
+#include "NNERuntimeORTTensor.h"
 #include "NNERuntimeRDG.h"
-#include "NNETensor.h"
 #include "NNETypes.h"
 
 namespace UE::NNERuntimeORT::Private
@@ -22,13 +21,36 @@ struct FRuntimeConf
 	ExecutionMode ExecutionMode = ExecutionMode::ORT_SEQUENTIAL;
 };
 
+template <class ModelInterface>
+class FModelInstanceORTBase : public ModelInterface
+{
+public:
+
+	virtual ~FModelInstanceORTBase() = default;
+
+	virtual TConstArrayView<NNE::FTensorDesc> GetInputTensorDescs() const override;
+	virtual TConstArrayView<NNE::FTensorDesc> GetOutputTensorDescs() const override;
+	virtual TConstArrayView<NNE::FTensorShape> GetInputTensorShapes() const override;
+	virtual TConstArrayView<NNE::FTensorShape> GetOutputTensorShapes() const override;
+	virtual typename ModelInterface::ESetInputTensorShapesStatus SetInputTensorShapes(TConstArrayView<NNE::FTensorShape> InInputShapes) override;
+
+protected:
+
+	FModelInstanceORTBase() {}
+
+	TArray<NNE::FTensorShape>	InputTensorShapes;
+	TArray<NNE::FTensorShape>	OutputTensorShapes;
+	TArray<NNE::FTensorDesc>	InputSymbolicTensors;
+	TArray<NNE::FTensorDesc>	OutputSymbolicTensors;
+};
+
 template <class ModelInterface, class TensorBinding>
-class FModelInstanceORTBase : public NNE::Internal::FModelInstanceBase<ModelInterface>
+class FModelInstanceORTRunSync : public FModelInstanceORTBase<ModelInterface>
 {
 
 public:
-	FModelInstanceORTBase(const FRuntimeConf& InRuntimeConf, TSharedRef<FEnvironment> InEnvironment);
-	virtual ~FModelInstanceORTBase();
+	FModelInstanceORTRunSync(const FRuntimeConf& InRuntimeConf, TSharedRef<FEnvironment> InEnvironment);
+	virtual ~FModelInstanceORTRunSync();
 
 	virtual typename ModelInterface::ESetInputTensorShapesStatus SetInputTensorShapes(TConstArrayView<NNE::FTensorShape> InInputShapes) override;
 
@@ -59,14 +81,14 @@ protected:
 	TArray<char*> InputTensorNames;
 	TArray<char*> OutputTensorNames;
 
-	TArray<NNE::Internal::FTensor> InputTensors;
-	TArray<NNE::Internal::FTensor> OutputTensors;
+	TArray<FTensor> InputTensors;
+	TArray<FTensor> OutputTensors;
 };
 
-class FModelInstanceORTCpu : public FModelInstanceORTBase<NNE::IModelInstanceCPU, NNE::FTensorBindingCPU>
+class FModelInstanceORTCpu : public FModelInstanceORTRunSync<NNE::IModelInstanceCPU, NNE::FTensorBindingCPU>
 {
 public:
-	FModelInstanceORTCpu(const FRuntimeConf& InRuntimeConf, TSharedRef<FEnvironment> InEnvironment) : FModelInstanceORTBase(InRuntimeConf, InEnvironment) {}
+	FModelInstanceORTCpu(const FRuntimeConf& InRuntimeConf, TSharedRef<FEnvironment> InEnvironment) : FModelInstanceORTRunSync(InRuntimeConf, InEnvironment) {}
 	virtual ~FModelInstanceORTCpu() = default;
 
 private:
@@ -100,10 +122,10 @@ private:
 	TSharedRef<UE::NNE::FSharedModelData> ModelData;
 };
 
-class FModelInstanceORTDmlGPU : public FModelInstanceORTBase<NNE::IModelInstanceGPU, NNE::FTensorBindingCPU>
+class FModelInstanceORTDmlGPU : public FModelInstanceORTRunSync<NNE::IModelInstanceGPU, NNE::FTensorBindingCPU>
 {
 public:
-	FModelInstanceORTDmlGPU(const FRuntimeConf& InRuntimeConf, TSharedRef<FEnvironment> InEnvironment) : FModelInstanceORTBase(InRuntimeConf, InEnvironment) {}
+	FModelInstanceORTDmlGPU(const FRuntimeConf& InRuntimeConf, TSharedRef<FEnvironment> InEnvironment) : FModelInstanceORTRunSync(InRuntimeConf, InEnvironment) {}
 	virtual ~FModelInstanceORTDmlGPU() = default;
 
 private:
@@ -124,7 +146,7 @@ private:
 	TSharedRef<UE::NNE::FSharedModelData> ModelData;
 };
 
-class FModelInstanceORTDmlRDG : public NNE::Internal::FModelInstanceBase<NNE::IModelInstanceRDG>
+class FModelInstanceORTDmlRDG : public NNE::IModelInstanceRDG
 {
 
 public:
@@ -135,45 +157,33 @@ public:
 
 	virtual ~FModelInstanceORTDmlRDG();
 
-	virtual ESetInputTensorShapesStatus SetInputTensorShapes(TConstArrayView<NNE::FTensorShape> InInputShapes) override;
+	TConstArrayView<NNE::FTensorDesc> GetInputTensorDescs() const override;
+	TConstArrayView<NNE::FTensorDesc> GetOutputTensorDescs() const override;
+	TConstArrayView<NNE::FTensorShape> GetInputTensorShapes() const override;
+	TConstArrayView<NNE::FTensorShape> GetOutputTensorShapes() const override;
+
+	ESetInputTensorShapesStatus SetInputTensorShapes(TConstArrayView<NNE::FTensorShape> InInputShapes) override;
+	ESetInputTensorShapesStatus SetInputTensorShapes_RenderThread(TConstArrayView<NNE::FTensorShape> InInputShapes);
 
 	bool Init();
 
 	EEnqueueRDGStatus EnqueueRDG(FRDGBuilder& GraphBuilder, TConstArrayView<NNE::FTensorBindingRDG> Inputs, TConstArrayView<NNE::FTensorBindingRDG> Outputs) override;
 
-protected:
-	bool ConfigureTensors(const Ort::Session& ActiveSession);
-	bool ConfigureTensors(const Ort::Session& ActiveSession, bool InIsInput);
+private:
+	TArray<NNE::FTensorShape>	InputTensorShapes; // Owned by Game/Render thread, copied for RHI thread
+	TArray<FTensor> InputTensors; // Owned by Game/Render thread, copied for RHI thread
 
-	TSharedRef<UE::NNE::FSharedModelData> ModelData;
-	FRuntimeConf RuntimeConf;
-	FString TempDirForModelWithExternalData;
+	TArray<NNE::FTensorDesc> InitialInputSymbolicTensors; // Copy for Game/Render Thread
+	TArray<NNE::FTensorDesc> InitialOutputSymbolicTensors; // Copy for Game/Render Thread
 
-	/** ORT-related variables */
-	TSharedRef<FEnvironment> Environment;
-	TUniquePtr<Ort::Session> Session;
-	TUniquePtr<Ort::SessionOptions> SessionOptions;
-	TUniquePtr<Ort::AllocatorWithDefaultOptions> Allocator;
-
-	/** IO ORT-related variables */
-	TArray<ONNXTensorElementDataType> InputTensorsORTType;
-	TArray<ONNXTensorElementDataType> OutputTensorsORTType;
-
-	TArray<Ort::AllocatedStringPtr> InputTensorNameValues;
-	TArray<Ort::AllocatedStringPtr> OutputTensorNameValues;
-	TArray<char*> InputTensorNames;
-	TArray<char*> OutputTensorNames;
-	TArray<TArray<FString>> InputSymbolicDimensionNames;
-	TArray<TArray<FString>> OutputSymbolicDimensionNames;
-
-	TArray<NNE::Internal::FTensor> InputTensors;
-	TArray<NNE::Internal::FTensor> OutputTensors;
+	class FProxy; // Contains data written/read by RHI Thread and data initialized by Game/Render Thread
+	TSharedPtr<FProxy> Proxy;
 };
 
-class FModelInstanceORTNpu : public FModelInstanceORTBase<NNE::IModelInstanceNPU, NNE::FTensorBindingCPU>
+class FModelInstanceORTNpu : public FModelInstanceORTRunSync<NNE::IModelInstanceNPU, NNE::FTensorBindingCPU>
 {
 public:
-	FModelInstanceORTNpu(const FRuntimeConf& InRuntimeConf, TSharedRef<FEnvironment> InEnvironment) : FModelInstanceORTBase(InRuntimeConf, InEnvironment) {}
+	FModelInstanceORTNpu(const FRuntimeConf& InRuntimeConf, TSharedRef<FEnvironment> InEnvironment) : FModelInstanceORTRunSync(InRuntimeConf, InEnvironment) {}
 	virtual ~FModelInstanceORTNpu() = default;
 
 private:

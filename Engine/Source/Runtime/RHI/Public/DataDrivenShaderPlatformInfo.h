@@ -50,11 +50,10 @@ class FGenericDataDrivenShaderPlatformInfo
 	uint32 bSupportsRayTracingProceduralPrimitive : 1;
 	uint32 bSupportsRayTracingTraversalStatistics : 1;
 	uint32 bSupportsRayTracingIndirectInstanceData : 1; // Whether instance transforms can be copied from the GPU to the TLAS instances buffer
-	uint32 bSupportsHighEndRayTracingEffects : 1; // Whether fully-featured RT effects can be used on the platform (with translucent shadow, etc.)
 	uint32 bSupportsPathTracing : 1; // Whether real-time path tracer is supported on this platform (avoids compiling unnecessary shaders)
+	uint32 bSupportsShaderExecutionReordering : 1; // Does the platform support Shader Execution Reordering extensions?
 	uint32 bSupportsGPUScene : 1;
 	uint32 bSupportsUnrestrictedHalfFloatBuffers : 1;
-	uint32 bSupportsByteBufferComputeShaders : 1;
 	uint32 bSupportsPrimitiveShaders : 1;
 	uint32 bSupportsUInt64ImageAtomics : 1;
 	uint32 bRequiresVendorExtensionsForAtomics : 1;
@@ -100,11 +99,13 @@ class FGenericDataDrivenShaderPlatformInfo
 	uint32 bSupportsAsyncPipelineCompilation : 1;
 	uint32 bSupportsVertexShaderSRVs : 1; // Whether SRVs can be bound to vertex shaders (may be independent from ManualVertexFetch)
 	uint32 bSupportsVertexShaderUAVs : int32(ERHIFeatureSupport::NumBits); // Whether UAVs can be bound to vertex shaders. Requires run-time check of GRHIGlobals.SupportsVertexShaderUAVs.
+	uint32 bSupportsTypedBufferSRVs : 1; // Buffer<>, texelbuffer/texture buffer, SRV with Format
 	uint32 bSupportsManualVertexFetch : 1;
 	uint32 bRequiresReverseCullingOnMobile : 1;
 	uint32 bOverrideFMaterial_NeedsGBufferEnabled : 1;
 	uint32 bSupportsFFTBloom : 1;
 	uint32 bSupportsInlineRayTracing : 1;
+	uint32 bInlineRayTracingRequiresBindless : 1;
 	uint32 bSupportsRayTracingShaders : 1;
 	uint32 bSupportsVertexShaderLayer : 1;
 	uint32 BindlessSupport : int32(ERHIBindlessSupport::NumBits);
@@ -128,12 +129,14 @@ class FGenericDataDrivenShaderPlatformInfo
 	uint32 bSupportsWave64 : 1;
 	uint32 bSupportsIndependentSamplers : 1;
 	uint32 bSupportsWorkGraphs : 1;
+	uint32 bSupportsWorkGraphsTier1_1 : 1;
 #if WITH_EDITOR
 	uint32 bCanUsePreviewPlatformForMaterialValidation : 1;
 #endif
 
 	// NOTE: When adding fields, you must also add to ParseDataDrivenShaderInfo!
 	uint32 bContainsValidPlatformInfo : 1;
+	uint32 bSupportsDLSSShaders : 1;
 
 	FGenericDataDrivenShaderPlatformInfo()
 	{
@@ -212,8 +215,11 @@ public:
 
 	static FORCEINLINE_DEBUGGABLE const FName GetLanguage(const FStaticShaderPlatform Platform)
 	{
-		check(IsValid(Platform));
-		return Infos[Platform].Language;
+		if(IsValid(Platform))
+		{
+			return Infos[Platform].Language;
+		}
+		return NAME_None;
 	}
 
 	static FORCEINLINE_DEBUGGABLE const ERHIFeatureLevel::Type GetMaxFeatureLevel(const FStaticShaderPlatform Platform)
@@ -372,6 +378,12 @@ public:
 		return Infos[Platform].bSupportsRayTracing && Infos[Platform].bSupportsInlineRayTracing;
 	}
 
+	static FORCEINLINE_DEBUGGABLE const bool GetRequiresBindlessForInlineRayTracing(const FStaticShaderPlatform Platform)
+	{
+		check(IsValid(Platform));
+		return Infos[Platform].bInlineRayTracingRequiresBindless;
+	}
+
 	static FORCEINLINE_DEBUGGABLE const bool GetSupportsRayTracingCallableShaders(const FStaticShaderPlatform Platform)
 	{
 		check(IsValid(Platform));
@@ -402,10 +414,10 @@ public:
 		return Infos[Platform].bSupportsRayTracing && Infos[Platform].bSupportsPathTracing;
 	}
 
-	static FORCEINLINE_DEBUGGABLE const bool GetSupportsHighEndRayTracingEffects(const FStaticShaderPlatform Platform)
+	static FORCEINLINE_DEBUGGABLE const bool GetSupportsShaderExecutionReordering(const FStaticShaderPlatform Platform)
 	{
 		check(IsValid(Platform));
-		return Infos[Platform].bSupportsRayTracing && Infos[Platform].bSupportsHighEndRayTracingEffects;
+		return Infos[Platform].bSupportsShaderExecutionReordering;
 	}
 
 	static FORCEINLINE_DEBUGGABLE const bool GetSupportsComputeFramework(const FStaticShaderPlatform Platform)
@@ -436,12 +448,6 @@ public:
 	{
 		check(IsValid(Platform));
 		return Infos[Platform].bSupportsUnrestrictedHalfFloatBuffers;
-	}
-
-	static FORCEINLINE_DEBUGGABLE const bool GetSupportsByteBufferComputeShaders(const FStaticShaderPlatform Platform)
-	{
-		check(IsValid(Platform));
-		return Infos[Platform].bSupportsByteBufferComputeShaders;
 	}
 
 	static FORCEINLINE_DEBUGGABLE const ERHIFeatureSupport GetSupportsWaveOperations(const FStaticShaderPlatform Platform)
@@ -696,6 +702,12 @@ public:
 		return ERHIFeatureSupport(Infos[Platform].bSupportsVertexShaderUAVs);
 	}
 
+	static FORCEINLINE_DEBUGGABLE const bool GetSupportsTypedBufferSRVs(const FStaticShaderPlatform Platform)
+	{
+		check(IsValid(Platform));
+		return Infos[Platform].bSupportsTypedBufferSRVs;
+	}
+
 	static FORCEINLINE_DEBUGGABLE const bool GetSupportsManualVertexFetch(const FStaticShaderPlatform Platform)
 	{
 		check(IsValid(Platform));
@@ -833,6 +845,12 @@ public:
 		return Infos[Platform].bSupportsWorkGraphs;
 	}
 
+	static FORCEINLINE_DEBUGGABLE const bool GetSupportsWorkGraphsTier1_1(const FStaticShaderPlatform Platform)
+	{
+		check(IsValid(Platform));
+		return Infos[Platform].bSupportsWorkGraphsTier1_1;
+	}
+
 #if WITH_EDITOR
 	static FORCEINLINE_DEBUGGABLE const bool CanUseForMaterialValidation(const FStaticShaderPlatform Platform)
 	{
@@ -840,6 +858,12 @@ public:
 		return Infos[Platform].bCanUsePreviewPlatformForMaterialValidation || !Infos[Platform].bIsPreviewPlatform;
 	}
 #endif
+
+	static FORCEINLINE_DEBUGGABLE const bool GetSupportsDLSSShaders(const FStaticShaderPlatform Platform)
+	{
+		check(IsValid(Platform));
+		return Infos[Platform].bSupportsDLSSShaders;
+	}
 
 	static FORCEINLINE_DEBUGGABLE const bool IsValid(const FStaticShaderPlatform Platform)
 	{
@@ -853,6 +877,12 @@ public:
 
 	RHI_API static TMap<FString, TFunction<bool(const FStaticShaderPlatform Platform)>> PropertyToShaderPlatformFunctionMap;
 #endif
+
+	static FORCEINLINE_DEBUGGABLE const void OverrideShaderFormatForShaderPlatform(const FStaticShaderPlatform Platform, FName ShaderFormat)
+	{
+		check(IsValid(Platform));
+		Infos[Platform].ShaderFormat = ShaderFormat;
+	}
 
 private:
 	RHI_API static void ParseDataDrivenShaderInfo(const FConfigSection& Section, uint32 Index);
@@ -948,7 +978,7 @@ inline bool IsVulkanMobileSM5Platform(const FStaticShaderPlatform Platform)
 // @todo: data drive uses of this function
 inline bool IsMetalMobileSM5Platform(const FStaticShaderPlatform Platform)
 {
-	return Platform == SP_METAL_MRT;
+	return Platform == SP_METAL_SM5_IOS;
 	// 	return FDataDrivenShaderPlatformInfo::GetIsLanguageMetal(Platform)
 	// 		&& FDataDrivenShaderPlatformInfo::GetMaxFeatureLevel(Platform) == ERHIFeatureLevel::SM5
 	// 		&& FDataDrivenShaderPlatformInfo::GetIsMobile(Platform);
@@ -1242,4 +1272,9 @@ inline bool RHISupportsWaveSize64(const FStaticShaderPlatform Platform)
 inline bool RHISupportsWorkGraphs(const FStaticShaderPlatform Platform)
 {
 	return FDataDrivenShaderPlatformInfo::GetSupportsWorkGraphs(Platform);
+}
+
+inline bool RHISupportsWorkGraphsTier1_1(const FStaticShaderPlatform Platform)
+{
+	return FDataDrivenShaderPlatformInfo::GetSupportsWorkGraphsTier1_1(Platform);
 }

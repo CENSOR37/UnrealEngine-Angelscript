@@ -12,7 +12,6 @@
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSlateWidgetColumns.h"
 #include "Elements/Common/TypedElementQueryTypes.h"
-#include "Elements/Framework/TypedElementIndexHasher.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Engine/Engine.h"
@@ -28,60 +27,38 @@ constexpr int32 ParallelForMinBatchSize = 1024 * 4;
 struct FPopulateAssetDataRowArgs
 {
 	FAssetData AssetData;
-
-	IndexHash ObjectPathHash;
-	IndexHash PathHash;
-	RowHandle PathRow = InvalidRowHandle;
+	FMapKey ObjectPathKey;
 };
 
 // Only safe if the GT is blocked during the operation
 template<typename TAssetData>
-FPopulateAssetDataRowArgs ThreadSafe_PopulateAssetDataTableRow(TAssetData&& InAssetData, const IEditorDataStorageProvider& Database)
+FPopulateAssetDataRowArgs ThreadSafe_PopulateAssetDataTableRow(TAssetData&& InAssetData, const ICoreProvider& Database)
 {
 	FPopulateAssetDataRowArgs Output;
-	Output.ObjectPathHash = GenerateIndexHash(InAssetData.GetSoftObjectPath());
+	Output.ObjectPathKey = FMapKey(InAssetData.GetSoftObjectPath());
 
-	// Looks safe but might not be depending on the implementation of the database
-	if (Database.IsRowAssigned(Database.FindIndexedRow(Output.ObjectPathHash)))
+	if (Database.IsRowAssigned(Database.LookupMappedRow(Output.ObjectPathKey)))
 	{
 		// No need to initialize the rest of the row here. The invalid's asset data will be used as flag to skip the data generated here.
 		return Output;
 	}
 
-	Output.PathHash = GenerateIndexHash(InAssetData.PackagePath);
-
-	// Looks safe but might not be depending on the implementation of the database
-	Output.PathRow = Database.FindIndexedRow(Output.PathHash);
-	Output.AssetData = MoveTempIfPossible(InAssetData);
+	Output.AssetData = Forward<TAssetData>(InAssetData);
 
 	return Output;
 }
 
 
-void PopulateAssetDataTableRow(FPopulateAssetDataRowArgs&& InAssetDataRowArgs, IEditorDataStorageProvider& Database, RowHandle RowHandle)
+void PopulateAssetDataTableRow(FPopulateAssetDataRowArgs&& InAssetDataRowArgs, ICoreProvider& Database, RowHandle RowHandle)
 {
-	if (InAssetDataRowArgs.PathRow !=  InvalidRowHandle)
-	{
-		Database.GetColumn<FAssetsInPathColumn_Experimental>(InAssetDataRowArgs.PathRow)->AssetsRow.Add(RowHandle);
-	}
-	else
-	{
-		FUnresolvedAssetsInPathColumn_Experimental UnresolvedAssetsInPathColumn;
-		UnresolvedAssetsInPathColumn.Hash = InAssetDataRowArgs.PathHash;
-		Database.AddColumn<FUnresolvedAssetsInPathColumn_Experimental>(RowHandle, MoveTemp(UnresolvedAssetsInPathColumn));
-	}
-
-	Database.GetColumn<FAssetDataColumn_Experimental>(RowHandle)->AssetData =  MoveTemp(InAssetDataRowArgs.AssetData);
+	Database.GetColumn<FAssetDataColumn_Experimental>(RowHandle)->AssetData = MoveTemp(InAssetDataRowArgs.AssetData);
 }
-
 
 struct FPopulatePathRowArgs
 {
 	FName AssetRegistryPath;
-	IndexHash AssetRegistryPathHash;
-	IndexHash ParentAssetRegistryPathHash;
+	FMapKey AssetRegistryPathKey;
 	FName AssetName;
-	uint32 PathDepth;
 
 	operator bool() const 
 	{
@@ -94,15 +71,13 @@ struct FPopulatePathRowArgs
 	}
 };
 
-void GetPathDepthAndParentFolderIndex(FStringView Path, uint32& OutDepth, int32& OutParentFolderIndex)
+void GetParentFolderIndex(FStringView Path, int32& OutParentFolderIndex)
 {
-	OutDepth = 0;
 	OutParentFolderIndex = INDEX_NONE;
 
 	if (Path.Len() > 1)
 	{
 		OutParentFolderIndex = 1;
-		++OutDepth;
 	}
 
 	// Skip the first '/'
@@ -110,62 +85,38 @@ void GetPathDepthAndParentFolderIndex(FStringView Path, uint32& OutDepth, int32&
 	{
 		if (Path[Index] == TEXT('/'))
 		{
-			++OutDepth;
 			OutParentFolderIndex = Index;
 		}
 	}
 }
 
 // Only thread safe if the game thread is blocked 
-FPopulatePathRowArgs ThreadSafe_PopulatePathRowArgs(IndexHash AssetRegistryPathHash, FName InAssetRegistryPath, FStringView PathAsString)
+FPopulatePathRowArgs ThreadSafe_PopulatePathRowArgs(FMapKey&& AssetRegistryPathKey, FName InAssetRegistryPath, FStringView PathAsString)
 {
-	IndexHash ParentAssetRegistryPathHash = InvalidRowHandle;
 	int32 CharacterIndex;
-	uint32 Depth;
-	FString AssetName;
-	GetPathDepthAndParentFolderIndex(PathAsString, Depth, CharacterIndex);
+	FStringView FolderName;
+	GetParentFolderIndex(PathAsString, CharacterIndex);
 	if (CharacterIndex != INDEX_NONE)
 	{
-		FStringView ParentPath = PathAsString.Left(CharacterIndex);
-		ParentAssetRegistryPathHash = GenerateIndexHash(FName(ParentPath));
-		AssetName = PathAsString.RightChop(CharacterIndex);
+		FolderName = PathAsString.RightChop(CharacterIndex);
 	}
 
 	FPopulatePathRowArgs Args;
 	Args.AssetRegistryPath = InAssetRegistryPath;
-	Args.AssetName = FName(AssetName);
-	Args.AssetRegistryPathHash = AssetRegistryPathHash;
-	Args.ParentAssetRegistryPathHash = ParentAssetRegistryPathHash;
-	Args.PathDepth = Depth;
+	Args.AssetName = FName(FolderName);
+	Args.AssetRegistryPathKey = MoveTemp(AssetRegistryPathKey);
 
 	return Args;
 }
 
-void PopulatePathDataTableRow(FPopulatePathRowArgs&& InPopulatePathRowArgs, IEditorDataStorageProvider& Database, RowHandle InRowHandle)
+void PopulatePathDataTableRow(FPopulatePathRowArgs&& InPopulatePathRowArgs, ICoreProvider& Database, RowHandle InRowHandle)
 {
-	if (InPopulatePathRowArgs.ParentAssetRegistryPathHash != InvalidRowHandle)
-	{
-		const RowHandle ParentRow = Database.FindIndexedRow(InPopulatePathRowArgs.ParentAssetRegistryPathHash);
-		if (Database.IsRowAssigned(ParentRow))
-		{
-			Database.GetColumn<FChildrenAssetPathColumn_Experimental>(ParentRow)->ChildrenRows.Add(InRowHandle);
-			Database.GetColumn<FParentAssetPathColumn_Experimental>(InRowHandle)->ParentRow = ParentRow;
-		}
-		else 
-		{
-			// If we were unlucky we may be missing the parent path data.This should resolve it self during a latter event on paths added event.
-			FUnresolvedParentAssetPathColumn_Experimental UnresolvedParentRow;
-			UnresolvedParentRow.Hash = InPopulatePathRowArgs.ParentAssetRegistryPathHash;
-			Database.AddColumn(InRowHandle, MoveTemp(UnresolvedParentRow));
-		}
-	}
-
 	Database.GetColumn<FAssetPathColumn_Experimental>(InRowHandle)->Path = InPopulatePathRowArgs.AssetRegistryPath;
 	Database.GetColumn<FNameColumn>(InRowHandle)->Name = InPopulatePathRowArgs.AssetName;
 }
 
 
-FTedsAssetData::FTedsAssetData(IEditorDataStorageProvider& InDatabase)
+FTedsAssetData::FTedsAssetData(UE::Editor::DataStorage::ICoreProvider& InDatabase)
 	: Database(InDatabase)
 {
 	using namespace UE::Editor::DataStorage::Queries;
@@ -190,7 +141,7 @@ FTedsAssetData::FTedsAssetData(IEditorDataStorageProvider& InDatabase)
 	PathsTable = Database.FindTable(FName(TEXT("Editor_AssetRegistryPathsTable")));
 	if (PathsTable == InvalidTableHandle)
 	{
-		PathsTable = Database.RegisterTable<FFolderTag, FAssetPathColumn_Experimental, FNameColumn, FUpdatedPathTag, FSlateColorColumn, FChildrenAssetPathColumn_Experimental, FParentAssetPathColumn_Experimental, FAssetsInPathColumn_Experimental>(FName(TEXT("Editor_AssetRegistryPathsTable")));
+		PathsTable = Database.RegisterTable<FFolderTag, FAssetPathColumn_Experimental, FNameColumn, FUpdatedPathTag>(FName(TEXT("Editor_AssetRegistryPathsTable")));
 	}
 
 	AssetsDataTable = Database.FindTable(FName(TEXT("Editor_AssetRegistryAssetDataTable")));
@@ -224,77 +175,7 @@ FTedsAssetData::FTedsAssetData(IEditorDataStorageProvider& InDatabase)
 			.All<FUpdatedAssetDataTag>()
 		.Compile());
 
-	UpdateAssetsInPathQuery = Database.RegisterQuery(
-		Select()
-			.ReadWrite<FAssetsInPathColumn_Experimental>()
-		.Compile());
-
-	ResolveMissingAssetInPathQuery = Database.RegisterQuery(
-		Select(
-			TEXT("FTedsAssetData: Resolve Missing Asset In Path"),
-			FProcessor(EQueryTickPhase::FrameEnd, Database.GetQueryTickGroupName(EQueryTickGroups::Default)),
-			[this](IQueryContext& Context, RowHandle Row, const FUnresolvedAssetsInPathColumn_Experimental& UnresolvedAssetPath)
-			{
-#if TRACK_TEDSASSETDATA_MEMORY
-				LLM_SCOPE_BYNAME(TEXT("FTedsAssetData"))
-#endif
-
-				const RowHandle PathRow = Context.FindIndexedRow(UnresolvedAssetPath.Hash);
-				if (Context.IsRowAssigned(PathRow))
-				{
-					Context.RemoveColumns<FUnresolvedAssetsInPathColumn_Experimental>(Row);
-					Context.RunSubquery(0, PathRow, 
-						CreateSubqueryCallbackBinding([Row](FAssetsInPathColumn_Experimental& AssetsInPath)
-						{
-#if TRACK_TEDSASSETDATA_MEMORY
-							LLM_SCOPE_BYNAME(TEXT("FTedsAssetData"))
-#endif
-
-							AssetsInPath.AssetsRow.Add(Row);
-						}));
-				}
-			})
-		.DependsOn()
-			.SubQuery(UpdateAssetsInPathQuery)
-		.Compile());
-
-	UpdateParentToChildrenAssetPathQuery = Database.RegisterQuery(
-		Select()
-			.ReadWrite<FChildrenAssetPathColumn_Experimental>()
-		.Compile());
-
-	ResolveMissingParentPathQuery = Database.RegisterQuery(
-		Select(
-			TEXT("FTedsAssetData: Resolve Missing Parent Path Row"),
-			FProcessor(EQueryTickPhase::FrameEnd, Database.GetQueryTickGroupName(EQueryTickGroups::Default)),
-			[this](IQueryContext& Context, RowHandle Row, const FUnresolvedParentAssetPathColumn_Experimental& UnresolvedParentAssetPath, FParentAssetPathColumn_Experimental& ParentAssetPathColumn)
-			{
-#if TRACK_TEDSASSETDATA_MEMORY
-				LLM_SCOPE_BYNAME(TEXT("FTedsAssetData"))
-#endif
-
-				const RowHandle ParentPathRow = Context.FindIndexedRow(UnresolvedParentAssetPath.Hash);
-				if (Context.IsRowAssigned(ParentPathRow))
-				{
-					Context.RemoveColumns<FUnresolvedParentAssetPathColumn_Experimental>(Row);
-					ParentAssetPathColumn.ParentRow = ParentPathRow;
-
-					Context.RunSubquery(0, ParentPathRow, 
-						CreateSubqueryCallbackBinding([Row](FChildrenAssetPathColumn_Experimental& ChildrenPathColumn)
-						{
-#if TRACK_TEDSASSETDATA_MEMORY
-							LLM_SCOPE_BYNAME(TEXT("FTedsAssetData"))
-#endif
-							ChildrenPathColumn.ChildrenRows.Add(Row);
-						}));
-				}
-			})
-		.DependsOn()
-			.SubQuery(UpdateParentToChildrenAssetPathQuery)
-		.Compile());
-
 	// Init with the data existing at moment in asset registry
-
 	TArray<FAssetData> AssetsData;
 	AssetRegistry.GetAllAssets(AssetsData);
 
@@ -307,31 +188,31 @@ FTedsAssetData::FTedsAssetData(IEditorDataStorageProvider& InDatabase)
 
 	TArray<FNameBuilder> NameBuilders;
 	TArray<FPopulatePathRowArgs> PopulatePathRowArgs;
-	PopulatePathRowArgs.AddUninitialized(CachedPaths.Num());
+	PopulatePathRowArgs.AddDefaulted(CachedPaths.Num());
 
 	// Prepare Path Rows
 	ParallelForWithTaskContext(TEXT("Populating TEDS Asset Registry Path"), NameBuilders, CachedPaths.Num(),ParallelForMinBatchSize, [&PopulatePathRowArgs, &CachedPaths, this](FNameBuilder& NameBuilder, int32 Index)
 		{
 			FName Path = CachedPaths[Index];
 			Path.ToString(NameBuilder);
-			PopulatePathRowArgs[Index] = ThreadSafe_PopulatePathRowArgs(GenerateIndexHash(Path), Path, NameBuilder);
+			PopulatePathRowArgs[Index] = ThreadSafe_PopulatePathRowArgs(FMapKey(Path), Path, NameBuilder);
 		});
 
 	TArray<RowHandle> ReservedRows;
 	ReservedRows.AddUninitialized(PopulatePathRowArgs.Num() + AssetsData.Num());
 	Database.BatchReserveRows(ReservedRows);
 
-	TArray<TPair<IndexHash, RowHandle>> IndexesToReservedRows;
-	IndexesToReservedRows.AddUninitialized(ReservedRows.Num());
+	TArray<TPair<FMapKey, RowHandle>> KeysToReservedRows;
+	KeysToReservedRows.AddDefaulted(ReservedRows.Num());
 
 	// Index Reserved Path Rows
 	TConstArrayView<RowHandle> ReservedPopulatePathRows(ReservedRows.GetData(), PopulatePathRowArgs.Num());
-	TArrayView<TPair<IndexHash, RowHandle>> IndexesToReservedPathRows(IndexesToReservedRows.GetData(), PopulatePathRowArgs.Num());
-	ParallelFor(TEXT("Populating TEDS Asset Registry Path Data Indexes"), ReservedPopulatePathRows.Num(), ParallelForMinBatchSize, [&IndexesToReservedPathRows, &ReservedPopulatePathRows, &PopulatePathRowArgs](int32 Index)
+	TArrayView<TPair<FMapKey, RowHandle>> KeysToReservedPathRows(KeysToReservedRows.GetData(), PopulatePathRowArgs.Num());
+	ParallelFor(TEXT("Populating TEDS Asset Registry Path Data Keys"), ReservedPopulatePathRows.Num(), ParallelForMinBatchSize, [&KeysToReservedPathRows, &ReservedPopulatePathRows, &PopulatePathRowArgs](int32 Index)
 		{
-			IndexesToReservedPathRows[Index] = TPair<IndexHash, RowHandle>(PopulatePathRowArgs[Index].AssetRegistryPathHash, ReservedPopulatePathRows[Index]);
+			KeysToReservedPathRows[Index] = TPair<FMapKey, RowHandle>(PopulatePathRowArgs[Index].AssetRegistryPathKey, ReservedPopulatePathRows[Index]);
 		});
-	Database.BatchIndexRows(IndexesToReservedPathRows);
+	Database.BatchMapRows(KeysToReservedPathRows);
 
 	// Populate Path Rows
 	Database.BatchAddRow(PathsTable, ReservedPopulatePathRows, [PathRowArgs = MoveTemp(PopulatePathRowArgs), Index = 0, this](RowHandle InRowHandle) mutable
@@ -350,12 +231,12 @@ FTedsAssetData::FTedsAssetData(IEditorDataStorageProvider& InDatabase)
 
 	// Index Reserved Asset Data Rows
 	TConstArrayView<RowHandle> ReservedAssetDataRows(ReservedRows.GetData() + ReservedPopulatePathRows.Num(), AssetsData.Num());
-	TArrayView<TPair<IndexHash, RowHandle>>  IndexesToResevedAssetRows(IndexesToReservedRows.GetData() + ReservedPopulatePathRows.Num(), ReservedAssetDataRows.Num());
-	ParallelFor(TEXT("Populating TEDS Asset Registry Asset Data Indexes"), PopulateAssetDataRowArgs.Num(), ParallelForMinBatchSize, [&PopulateAssetDataRowArgs, &ReservedAssetDataRows, &IndexesToResevedAssetRows](int32 Index)
+	TArrayView<TPair<FMapKey, RowHandle>> KeysToResevedAssetRows(KeysToReservedRows.GetData() + ReservedPopulatePathRows.Num(), ReservedAssetDataRows.Num());
+	ParallelFor(TEXT("Populating TEDS Asset Registry Asset Data Keys"), PopulateAssetDataRowArgs.Num(), ParallelForMinBatchSize, [&PopulateAssetDataRowArgs, &ReservedAssetDataRows, &KeysToResevedAssetRows](int32 Index)
 		{
-			IndexesToResevedAssetRows[Index] = TPair<IndexHash, RowHandle>(PopulateAssetDataRowArgs[Index].ObjectPathHash, ReservedAssetDataRows[Index]);
+			KeysToResevedAssetRows[Index] = TPair<FMapKey, RowHandle>(MoveTemp(PopulateAssetDataRowArgs[Index].ObjectPathKey), ReservedAssetDataRows[Index]);
 		});
-	Database.BatchIndexRows(IndexesToResevedAssetRows);
+	Database.BatchMapRows(KeysToResevedAssetRows);
 
 	// Populate Asset Rows
 	Database.BatchAddRow(AssetsDataTable, ReservedAssetDataRows,  [AssetDataRowArgs = MoveTemp(PopulateAssetDataRowArgs), Index = 0, this](RowHandle InRowHandle) mutable
@@ -378,10 +259,6 @@ FTedsAssetData::~FTedsAssetData()
 	{
 		if (IAssetRegistry* AssetRegistry = IAssetRegistry::Get())
 		{
-			Database.UnregisterQuery(ResolveMissingParentPathQuery);
-			Database.UnregisterQuery(UpdateParentToChildrenAssetPathQuery);
-			Database.UnregisterQuery(ResolveMissingAssetInPathQuery);
-			Database.UnregisterQuery(UpdateAssetsInPathQuery);
 			Database.UnregisterQuery(RemoveUpdatedAssetDataTagQuery);
 			Database.UnregisterQuery(RemoveUpdatedPathTagQuery);
 
@@ -396,19 +273,17 @@ FTedsAssetData::~FTedsAssetData()
 	
 			AssetRegistry->EnumerateAllCachedPaths([this](FName InPath)
 				{
-					const IndexHash PathHash = GenerateIndexHash(InPath);
-					const RowHandle Row = Database.FindIndexedRow(PathHash);
+					const FMapKeyView PathKey = FMapKeyView(InPath);
+					const RowHandle Row = Database.LookupMappedRow(PathKey);
 					Database.RemoveRow(Row);
-					Database.RemoveIndex(PathHash);
 					return true;
 				});
 
 			AssetRegistry->EnumerateAllAssets([this](const FAssetData& InAssetData)
 				{
-					const IndexHash AssetPathHash = GenerateIndexHash(InAssetData.GetSoftObjectPath());
-					const RowHandle Row = Database.FindIndexedRow(AssetPathHash);
+					const FMapKey AssetPathKey = FMapKey(InAssetData.GetSoftObjectPath());
+					const RowHandle Row = Database.LookupMappedRow(AssetPathKey);
 					Database.RemoveRow(Row);
-					Database.RemoveIndex(AssetPathHash);
 					return true;
 				});
 		}
@@ -463,9 +338,9 @@ void FTedsAssetData::OnAssetsAdded(TConstArrayView<FAssetData> InAssetsAdded)
 	int32 Index = 0;
 	if (NewRowsCount > 0)
 	{
-		TArray<TPair<IndexHash, RowHandle>> IndexToRow;
-		IndexToRow.Reserve(NewRowsCount);
-		Database.BatchAddRow(AssetsDataTable, NewRowsCount, [RowArgs = MoveTemp(PopulateRowArgs), Index = 0, &IndexToRow, this](RowHandle InRowHandle) mutable
+		TArray<TPair<FMapKey, RowHandle>> KeyToRow;
+		KeyToRow.Reserve(NewRowsCount);
+		Database.BatchAddRow(AssetsDataTable, NewRowsCount, [RowArgs = MoveTemp(PopulateRowArgs), Index = 0, &KeyToRow, this](RowHandle InRowHandle) mutable
 			{
 				FPopulateAssetDataRowArgs ARowArgs = MoveTemp(RowArgs[Index]);
 				while (!ARowArgs.AssetData.IsValid())
@@ -474,12 +349,12 @@ void FTedsAssetData::OnAssetsAdded(TConstArrayView<FAssetData> InAssetsAdded)
 					ARowArgs = MoveTemp(RowArgs[Index]);
 				}
 
-				IndexToRow.Emplace(ARowArgs.ObjectPathHash, InRowHandle);
+				KeyToRow.Emplace(MoveTemp(ARowArgs.ObjectPathKey), InRowHandle);
 				PopulateAssetDataTableRow(MoveTemp(ARowArgs), Database, InRowHandle);
 				++Index;
 			});
 
-		Database.BatchIndexRows(IndexToRow);
+		Database.BatchMapRows(KeyToRow);
 	}
 }
 
@@ -491,25 +366,20 @@ void FTedsAssetData::OnAssetsRemoved(TConstArrayView<FAssetData> InAssetsRemoved
 	LLM_SCOPE_BYNAME(TEXT("FTedsAssetData"))
 #endif
 
+	TArray<RowHandle> RowsToRemove;
+	RowsToRemove.Reserve(InAssetsRemoved.Num());
+
 	for (const FAssetData& Asset : InAssetsRemoved)
 	{
-		const IndexHash AssetHash = GenerateIndexHash(Asset.GetSoftObjectPath());
-		const RowHandle AssetRow = Database.FindIndexedRow(AssetHash);
+		const FMapKey AssetKey = FMapKey(Asset.GetSoftObjectPath());
+		const RowHandle AssetRow = Database.LookupMappedRow(AssetKey);
 		if (Database.IsRowAssigned(AssetRow))
 		{
-			if (const FAssetDataColumn_Experimental* AssetDataColunm = Database.GetColumn<FAssetDataColumn_Experimental>(AssetRow))
-			{
-				const IndexHash FolderPathHash = GenerateIndexHash(AssetDataColunm->AssetData.PackagePath);
-				const RowHandle FolderRow = Database.FindIndexedRow(FolderPathHash);
-				if (FAssetsInPathColumn_Experimental* AssetInFolder = Database.GetColumn<FAssetsInPathColumn_Experimental>(FolderRow))
-				{
-					AssetInFolder->AssetsRow.Remove(AssetRow);
-				}
-			}
-			Database.RemoveRow(Database.FindIndexedRow(AssetHash));
-			Database.RemoveIndex(AssetHash);
+			RowsToRemove.Add(AssetRow);
 		}
 	}
+
+	Database.BatchRemoveRows(RowsToRemove);
 }
 
 void FTedsAssetData::OnAssetsUpdated(TConstArrayView<FAssetData> InAssetsUpdated)
@@ -522,8 +392,8 @@ void FTedsAssetData::OnAssetsUpdated(TConstArrayView<FAssetData> InAssetsUpdated
 
 	for (const FAssetData& Asset : InAssetsUpdated)
 	{
-		const IndexHash AssetHash = GenerateIndexHash(Asset.GetSoftObjectPath());
-		const RowHandle Row = Database.FindIndexedRow(AssetHash);
+		const FMapKey AssetKey = FMapKey(Asset.GetSoftObjectPath());
+		const RowHandle Row = Database.LookupMappedRow(AssetKey);
 		if (Database.IsRowAssigned(Row))
 		{
 			Database.GetColumn<FAssetDataColumn_Experimental>(Row)->AssetData = Asset;
@@ -542,8 +412,8 @@ void FTedsAssetData::OnAssetsUpdatedOnDisk(TConstArrayView<FAssetData> InAssetsU
 
 	for (const FAssetData& Asset : InAssetsUpdated)
 	{
-		const IndexHash AssetHash = GenerateIndexHash(Asset.GetSoftObjectPath());
-		const RowHandle Row = Database.FindIndexedRow(AssetHash);
+		const FMapKey AssetKey = FMapKey(Asset.GetSoftObjectPath());
+		const RowHandle Row = Database.LookupMappedRow(AssetKey);
 		if (Database.IsRowAssigned(Row))
 		{
 			Database.GetColumn<FAssetDataColumn_Experimental>(Row)->AssetData = Asset;
@@ -560,15 +430,17 @@ void FTedsAssetData::OnAssetRenamed(const FAssetData& InAsset, const FString& In
 	LLM_SCOPE_BYNAME(TEXT("FTedsAssetData"))
 #endif
 
-	const IndexHash NewAssetHash = GenerateIndexHash(InAsset.GetSoftObjectPath());
-	const IndexHash OldAssetHash = GenerateIndexHash(FSoftObjectPath(InOldObjectPath));
-	const RowHandle Row = Database.FindIndexedRow(OldAssetHash);
+	using namespace UE::Editor::DataStorage;
+
+	FMapKey NewAssetHash = FMapKey(InAsset.GetSoftObjectPath());
+	const FMapKey OldAssetHash = FMapKey(FSoftObjectPath(InOldObjectPath));
+	const RowHandle Row = Database.LookupMappedRow(OldAssetHash);
 	if (Database.IsRowAssigned(Row))
 	{
 		Database.GetColumn<FAssetDataColumn_Experimental>(Row)->AssetData = InAsset;
 
 		// Update the asset in folder columns
-		const IndexHash NewFolderHash = GenerateIndexHash(InAsset.PackagePath);
+		const FMapKeyView NewFolderHash(InAsset.PackagePath);
 		FStringView OldPackagePath(InOldObjectPath);
 
 		{
@@ -577,35 +449,10 @@ void FTedsAssetData::OnAssetRenamed(const FAssetData& InAsset, const FString& In
 			OldPackagePath.LeftInline(CharacterIndex);
 		}
 
-		const IndexHash OldFolderHash = GenerateIndexHash(FName(OldPackagePath));
-
-		if (NewFolderHash != OldFolderHash)
-		{
-			const RowHandle NewPathRow = Database.FindIndexedRow(NewFolderHash);
-			if (NewPathRow !=  InvalidRowHandle)
-			{
-				Database.GetColumn<FAssetsInPathColumn_Experimental>(NewPathRow)->AssetsRow.Add(Row);
-			}
-			else
-			{
-				FUnresolvedAssetsInPathColumn_Experimental UnresolvedAssetsInPathColumn;
-				UnresolvedAssetsInPathColumn.Hash = NewFolderHash;
-				Database.AddColumn<FUnresolvedAssetsInPathColumn_Experimental>(Row, MoveTemp(UnresolvedAssetsInPathColumn));
-			}
-
-			const RowHandle OldPathRow = Database.FindIndexedRow(OldFolderHash);
-			if (NewPathRow !=  InvalidRowHandle)
-			{
-				Database.GetColumn<FAssetsInPathColumn_Experimental>(NewPathRow)->AssetsRow.Remove(Row);
-			}
-			else
-			{
-				Database.RemoveColumn<FUnresolvedAssetsInPathColumn_Experimental>(Row);
-			}
-		}
+		const FMapKey OldFolderHash = FMapKey(FName(OldPackagePath));
 
 		Database.AddColumn<FUpdatedPathTag>(Row);
-		Database.ReindexRow(OldAssetHash, NewAssetHash, Row);
+		Database.RemapRow(OldAssetHash, MoveTemp(NewAssetHash));
 	}
 }
 
@@ -619,22 +466,22 @@ void FTedsAssetData::OnPathsAdded(TConstArrayView<FStringView> InPathsAdded)
 
 	TArray<int32> PreparePathRowContexts;
 	TArray<FPopulatePathRowArgs> PopulateRowArgs;
-	PopulateRowArgs.AddUninitialized(InPathsAdded.Num());
+	PopulateRowArgs.AddDefaulted(InPathsAdded.Num());
 
 	ParallelForWithTaskContext(TEXT("Populating TEDS Asset Registry Path"), PreparePathRowContexts, InPathsAdded.Num(), ParallelForMinBatchSize, [&PopulateRowArgs, &InPathsAdded, this](int32& WorkerValidCount, int32 Index)
 		{
 			FStringView Path = InPathsAdded[Index];
 			FName PathName(Path);
-			const IndexHash AssetRegistryPathHash = GenerateIndexHash(PathName);
+			FMapKey AssetRegistryPathKey = FMapKey(PathName);
 			FPopulatePathRowArgs RowArgs;
 
-			if (Database.FindIndexedRow(AssetRegistryPathHash) != InvalidRowHandle)
+			if (Database.LookupMappedRow(AssetRegistryPathKey) != InvalidRowHandle)
 			{
 				RowArgs.MarkAsInvalid();
 			}
 			else
 			{
-				RowArgs = ThreadSafe_PopulatePathRowArgs(AssetRegistryPathHash, PathName, Path);
+				RowArgs = ThreadSafe_PopulatePathRowArgs(MoveTemp(AssetRegistryPathKey), PathName, Path);
 				++WorkerValidCount;
 			}
 
@@ -654,8 +501,8 @@ void FTedsAssetData::OnPathsAdded(TConstArrayView<FStringView> InPathsAdded)
 		ReservedRow.AddUninitialized(NewRowsCount);
 		Database.BatchReserveRows(ReservedRow);
 
-		TArray<TPair<IndexHash, RowHandle>> IndexesAndRows;
-		IndexesAndRows.Reserve(NewRowsCount);
+		TArray<TPair<FMapKey, RowHandle>> KeysAndRows;
+		KeysAndRows.Reserve(NewRowsCount);
 
 		int32 RowCount = 0;
 		for (int32 Index = 0; Index < NewRowsCount; ++Index)
@@ -667,11 +514,11 @@ void FTedsAssetData::OnPathsAdded(TConstArrayView<FStringView> InPathsAdded)
 				RowArgs = &PopulateRowArgs[RowCount];
 			}
 
-			IndexesAndRows.Emplace(RowArgs->AssetRegistryPathHash, ReservedRow[Index]);
+			KeysAndRows.Emplace(RowArgs->AssetRegistryPathKey, ReservedRow[Index]);
 			++RowCount;
 		}
 
-		Database.BatchIndexRows(IndexesAndRows);
+		Database.BatchMapRows(KeysAndRows);
 
 		int32 Index = 0;
 		Database.BatchAddRow(PathsTable, ReservedRow, [&PopulateRowArgs, &Index, this](RowHandle InRowHandle)
@@ -699,9 +546,8 @@ void FTedsAssetData::OnPathsRemoved(TConstArrayView<FStringView> InPathsRemoved)
 
 	for (const FStringView Path : InPathsRemoved)
 	{
-		const IndexHash PathHash = GenerateIndexHash(FName(Path));
-		Database.RemoveRow(Database.FindIndexedRow(PathHash));
-		Database.RemoveIndex(PathHash);
+		FMapKey PathKey = FMapKey(FName(Path));
+		Database.RemoveRow(Database.LookupMappedRow(PathKey));
 	}
 }
 } // namespace UE::Editor::AssetData::Private

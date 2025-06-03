@@ -29,8 +29,7 @@
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
 #include "Materials/MaterialExpressionRerouteBase.h"
-#include "Materials/MaterialExpressionExecBegin.h"
-#include "Materials/MaterialExpressionExecEnd.h"
+#include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInstanceConstant.h"
 
 #include "DebugViewModeHelpers.h"
@@ -50,12 +49,12 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogMaterialEditorUtilities, Log, All);
 
-UMaterialExpression* FMaterialEditorUtilities::CreateNewMaterialExpression(const class UEdGraph* Graph, UClass* NewExpressionClass, const FVector2D& NodePos, bool bAutoSelect, bool bAutoAssignResource)
+UMaterialExpression* FMaterialEditorUtilities::CreateNewMaterialExpression(const class UEdGraph* Graph, UClass* NewExpressionClass, const UE::Slate::FDeprecateVector2DParameter& NodePos, bool bAutoSelect, bool bAutoAssignResource)
 {
 	TSharedPtr<class IMaterialEditor> MaterialEditor = GetIMaterialEditorForObject(Graph);
 	if (MaterialEditor.IsValid())
 	{
-		return MaterialEditor->CreateNewMaterialExpression(NewExpressionClass, NodePos, bAutoSelect, bAutoAssignResource, Graph);
+		return MaterialEditor->CreateNewMaterialExpression(NewExpressionClass, FDeprecateSlateVector2D(NodePos), bAutoSelect, bAutoAssignResource, Graph);
 	}
 	return nullptr;
 }
@@ -187,44 +186,35 @@ int32 FMaterialEditorUtilities::GetNumberOfSelectedNodes(const class UEdGraph* G
 
 void FMaterialEditorUtilities::GetMaterialExpressionActions(FGraphActionMenuBuilder& ActionMenuBuilder, bool bMaterialFunction)
 {
-	// TODO: Not sure if this is necessary/usable anymore
-	// Get all menu extenders for this context menu from the material editor module
-	/*IMaterialEditorModule& MaterialEditor = FModuleManager::GetModuleChecked<IMaterialEditorModule>( TEXT("MaterialEditor") );
-	TArray<IMaterialEditorModule::FMaterialMenuExtender> MenuExtenderDelegates = MaterialEditor.GetAllMaterialCanvasMenuExtenders();
+	UObject* MaterialOrFunction = bMaterialFunction ? UMaterialFunction::StaticClass()->GetDefaultObject() : UMaterial::StaticClass()->GetDefaultObject();
+	GetMaterialExpressionActions(ActionMenuBuilder, MaterialOrFunction);
+}
 
-	TArray<TSharedPtr<FExtender>> Extenders;
-	for (int32 i = 0; i < MenuExtenderDelegates.Num(); ++i)
-	{
-		if (MenuExtenderDelegates[i].IsBound())
-		{
-			Extenders.Add(MenuExtenderDelegates[i].Execute(MaterialEditorPtr.Pin()->GetToolkitCommands()));
-		}
-	}
-	TSharedPtr<FExtender> MenuExtender = FExtender::Combine(Extenders);*/
-
+void FMaterialEditorUtilities::GetMaterialExpressionActions(FGraphActionMenuBuilder& ActionMenuBuilder, const UObject* MaterialOrFunction)
+{
 	bool bUseUnsortedMenus = false;
 	MaterialExpressionClasses* ExpressionClasses = MaterialExpressionClasses::Get();
 
 	if (bUseUnsortedMenus)
 	{
-		AddMaterialExpressionCategory(ActionMenuBuilder, FText::GetEmpty(), &ExpressionClasses->AllExpressionClasses, bMaterialFunction);
+		AddMaterialExpressionCategory(ActionMenuBuilder, FText::GetEmpty(), &ExpressionClasses->AllExpressionClasses, MaterialOrFunction);
 	}
 	else
 	{
 		// Add Favourite expressions as a category
 		const FText FavouritesCategory = LOCTEXT("FavoritesMenu", "Favorites");
-		AddMaterialExpressionCategory(ActionMenuBuilder, FavouritesCategory, &ExpressionClasses->FavoriteExpressionClasses, bMaterialFunction);
+		AddMaterialExpressionCategory(ActionMenuBuilder, FavouritesCategory, &ExpressionClasses->FavoriteExpressionClasses, MaterialOrFunction);
 
 		// Add each category to the menu
 		for (int32 CategoryIndex = 0; CategoryIndex < ExpressionClasses->CategorizedExpressionClasses.Num(); ++CategoryIndex)
 		{
 			FCategorizedMaterialExpressionNode* CategoryNode = &(ExpressionClasses->CategorizedExpressionClasses[CategoryIndex]);
-			AddMaterialExpressionCategory(ActionMenuBuilder, CategoryNode->CategoryName, &CategoryNode->MaterialExpressions, bMaterialFunction);
+			AddMaterialExpressionCategory(ActionMenuBuilder, CategoryNode->CategoryName, &CategoryNode->MaterialExpressions, MaterialOrFunction);
 		}
 
 		if (ExpressionClasses->UnassignedExpressionClasses.Num() > 0)
 		{
-			AddMaterialExpressionCategory(ActionMenuBuilder, FText::GetEmpty(), &ExpressionClasses->UnassignedExpressionClasses, bMaterialFunction);
+			AddMaterialExpressionCategory(ActionMenuBuilder, FText::GetEmpty(), &ExpressionClasses->UnassignedExpressionClasses, MaterialOrFunction);
 		}
 	}
 }
@@ -281,26 +271,26 @@ void FMaterialEditorUtilities::GetVisibleMaterialParameters(const UMaterial* Mat
 	TArray<FGetVisibleMaterialParametersFunctionState*> FunctionStack;
 	FunctionStack.Push(FunctionState.Get());
 
-	if (Material->IsUsingControlFlow())
+	for (uint32 i = 0; i < MP_MAX; ++i)
 	{
-		GetVisibleMaterialParametersFromExpression(FMaterialExpressionKey(Material->GetExpressionExecBegin(), INDEX_NONE), MaterialInstance, VisibleExpressions, FunctionStack);
-	}
-	else
-	{
-		for (uint32 i = 0; i < MP_MAX; ++i)
-		{
-			FExpressionInput* ExpressionInput = ((UMaterial*)Material)->GetExpressionInputForProperty((EMaterialProperty)i);
+		FExpressionInput* ExpressionInput = ((UMaterial*)Material)->GetExpressionInputForProperty((EMaterialProperty)i);
 
-			if (ExpressionInput)
-			{
-				GetVisibleMaterialParametersFromExpression(FMaterialExpressionKey(ExpressionInput->Expression, ExpressionInput->OutputIndex), MaterialInstance, VisibleExpressions, FunctionStack);
-			}
+		if (ExpressionInput)
+		{
+			GetVisibleMaterialParametersFromExpression(FMaterialExpressionKey(ExpressionInput->Expression, ExpressionInput->OutputIndex), MaterialInstance, VisibleExpressions, FunctionStack);
 		}
 	}
 
 	TArray<UMaterialExpressionCustomOutput*> CustomOutputExpressions;
 	Material->GetAllCustomOutputExpressions(CustomOutputExpressions);
 	for (UMaterialExpressionCustomOutput* Expression : CustomOutputExpressions)
+	{
+		GetVisibleMaterialParametersFromExpression(FMaterialExpressionKey(Expression, 0), MaterialInstance, VisibleExpressions, FunctionStack);
+	}
+
+	TArray<UMaterialExpressionFunctionOutput*> FunctionOutputExpressions;
+	Material->GetAllFunctionOutputExpressions(FunctionOutputExpressions);
+	for (UMaterialExpressionFunctionOutput* Expression : FunctionOutputExpressions)
 	{
 		GetVisibleMaterialParametersFromExpression(FMaterialExpressionKey(Expression, 0), MaterialInstance, VisibleExpressions, FunctionStack);
 	}
@@ -413,14 +403,6 @@ void FMaterialEditorUtilities::InitExpressions(UMaterial* Material)
 			else
 			{
 				Material->GetExpressionCollection().AddExpression( MaterialExpression );
-				if (MaterialExpression->IsA(UMaterialExpressionExecBegin::StaticClass()))
-				{
-					Material->GetExpressionCollection().ExpressionExecBegin = static_cast<UMaterialExpressionExecBegin*>(MaterialExpression);
-				}
-				else if (MaterialExpression->IsA(UMaterialExpressionExecEnd::StaticClass()))
-				{
-					Material->GetExpressionCollection().ExpressionExecEnd = static_cast<UMaterialExpressionExecEnd*>(MaterialExpression);
-				}
 			}
 		}
 	}
@@ -584,7 +566,17 @@ void FMaterialEditorUtilities::GetVisibleMaterialParametersFromExpression(
 			LayersExpression->OverrideLayerGraph(&LayersValue);
 			if (LayersExpression->bIsLayerGraphBuilt)
 			{
-				for (auto& Layer : LayersExpression->LayerCallers)
+				TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>>& LayerCallers = LayersExpression->LayerCallers;
+				TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>>& BlendCallers = LayersExpression->BlendCallers;
+				
+				if(Substrate::IsMaterialLayeringSupportEnabled())
+				{
+					TSharedPtr< FMaterialLayersFunctionsRuntimeGraphCache > LayerRuntimeTree = LayersValue.RuntimeGraphCache;
+					LayerCallers = LayerRuntimeTree->LayerCallers;
+					BlendCallers = LayerRuntimeTree->BlendCallers;
+				}
+
+				for (auto& Layer : LayerCallers)
 				{
 					// Possible that Layer->FunctionOutputs will be empty if this is a newly create layer
 					if (Layer && Layer->MaterialFunction && Layer->FunctionOutputs.IsValidIndex(MaterialExpressionKey.OutputIndex))
@@ -598,7 +590,7 @@ void FMaterialEditorUtilities::GetVisibleMaterialParametersFromExpression(
 					}
 				}
 
-				for (auto& Blend : LayersExpression->BlendCallers)
+				for (auto& Blend : BlendCallers)
 				{
 					if (Blend && Blend->MaterialFunction && Blend->FunctionOutputs.IsValidIndex(MaterialExpressionKey.OutputIndex))
 					{
@@ -643,13 +635,6 @@ void FMaterialEditorUtilities::GetVisibleMaterialParametersFromExpression(
 			for (FExpressionInputIterator It{ MaterialExpressionKey.Expression }; It; ++It)
 			{
 				GetVisibleMaterialParametersFromExpression(FMaterialExpressionKey(It->Expression, It->OutputIndex), MaterialInstance, VisibleExpressions, FunctionStack);
-			}
-
-			TArray<FExpressionExecOutputEntry> ExpressionExecOutputs;
-			MaterialExpressionKey.Expression->GetExecOutputs(ExpressionExecOutputs);
-			for (const FExpressionExecOutputEntry& Entry : ExpressionExecOutputs)
-			{
-				GetVisibleMaterialParametersFromExpression(FMaterialExpressionKey(Entry.Output->GetExpression(), INDEX_NONE), MaterialInstance, VisibleExpressions, FunctionStack);
 			}
 		}
 	}
@@ -700,6 +685,12 @@ void FMaterialEditorUtilities::BringFocusAttentionOnObject(const UObject* Object
 
 void FMaterialEditorUtilities::AddMaterialExpressionCategory(FGraphActionMenuBuilder& ActionMenuBuilder, FText CategoryName, TArray<struct FMaterialExpression>* MaterialExpressions, bool bMaterialFunction)
 {
+	UObject* MaterialOrFunction = bMaterialFunction ? UMaterialFunction::StaticClass()->GetDefaultObject() : UMaterial::StaticClass()->GetDefaultObject();
+	AddMaterialExpressionCategory(ActionMenuBuilder, CategoryName, MaterialExpressions, MaterialOrFunction);
+}
+
+void FMaterialEditorUtilities::AddMaterialExpressionCategory(FGraphActionMenuBuilder& ActionMenuBuilder, FText CategoryName, TArray<struct FMaterialExpression>* MaterialExpressions, const UObject* MaterialOrFunction)
+{
 	// Get type of dragged pin
 	uint32 FromPinType = 0;
 	if (ActionMenuBuilder.FromPin)
@@ -707,10 +698,13 @@ void FMaterialEditorUtilities::AddMaterialExpressionCategory(FGraphActionMenuBui
 		FromPinType = UMaterialGraphSchema::GetMaterialValueType(ActionMenuBuilder.FromPin);
 	}
 
+	bool bMaterialFunction = Cast<UMaterialFunction>(MaterialOrFunction) != nullptr;
+
 	for (int32 Index = 0; Index < MaterialExpressions->Num(); ++Index)
 	{
 		const FMaterialExpression& MaterialExpression = (*MaterialExpressions)[Index];
-		if (IsAllowedExpressionType(MaterialExpression.MaterialClass, bMaterialFunction) && MaterialExpression.MaterialClass != UMaterialExpressionComposite::StaticClass())
+		UMaterialExpression* DefaultExpression = CastChecked<UMaterialExpression>(MaterialExpression.MaterialClass->GetDefaultObject());
+		if (DefaultExpression->IsAllowedIn(MaterialOrFunction) && MaterialExpression.MaterialClass != UMaterialExpressionComposite::StaticClass())
 		{
 			if (!ActionMenuBuilder.FromPin || HasCompatibleConnection(MaterialExpression.MaterialClass, FromPinType, ActionMenuBuilder.FromPin->Direction, bMaterialFunction))
 			{
@@ -727,12 +721,20 @@ void FMaterialEditorUtilities::AddMaterialExpressionCategory(FGraphActionMenuBui
 					CreationName = MaterialExpression.CreationName;
 				}
 
+				UMaterialExpression* MaterialExpressionDefaultObject = CastChecked<UMaterialExpression>(MaterialExpression.MaterialClass->GetDefaultObject());
+
 				TSharedPtr<FMaterialGraphSchemaAction_NewNode> NewNodeAction(new FMaterialGraphSchemaAction_NewNode(
 					CategoryName,
 					CreationName,
-					ToolTip, 0, CastChecked<UMaterialExpression>(MaterialExpression.MaterialClass->GetDefaultObject())->GetKeywords()));
+					ToolTip,
+					0, 
+					MaterialExpressionDefaultObject->GetKeywords()
+				));
 				NewNodeAction->MaterialExpressionClass = MaterialExpression.MaterialClass;
 				ActionMenuBuilder.AddAction(NewNodeAction);
+
+				// Register Any Additional Menu Actions for this Expression
+				MaterialExpressionDefaultObject->RegisterAdditionalMenuActions(ActionMenuBuilder, CategoryName);
 			}
 		}
 	}
@@ -747,7 +749,7 @@ bool FMaterialEditorUtilities::HasCompatibleConnection(UClass* ExpressionClass, 
 		{
 			for (FExpressionInputIterator It{ DefaultExpression }; It; ++It)
 			{
-				uint32 InputType = DefaultExpression->GetInputType(It.Index);
+				EMaterialValueType InputType = DefaultExpression->GetInputValueType(It.Index);
 				if (CanConnectMaterialValueTypes(InputType, TestType))
 				{
 					return true;
@@ -759,7 +761,7 @@ bool FMaterialEditorUtilities::HasCompatibleConnection(UClass* ExpressionClass, 
 			int32 NumOutputs = DefaultExpression->GetOutputs().Num();
 			for (int32 Index = 0; Index < NumOutputs; ++Index)
 			{
-				uint32 OutputType = DefaultExpression->GetOutputType(Index);
+				EMaterialValueType OutputType = DefaultExpression->GetOutputValueType(Index);
 				if (CanConnectMaterialValueTypes(TestType, OutputType))
 				{
 					return true;

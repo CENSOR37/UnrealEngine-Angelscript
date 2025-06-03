@@ -3,30 +3,32 @@
 using Microsoft.Extensions.Logging;
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
-namespace EpicGames.UBA
+namespace EpicGames.UBA.Impl
 {
 	internal class LoggerImpl : ILogger
 	{
 		delegate void BeginScopeCallback();
 		delegate void EndScopeCallback();
-		delegate void LogCallback(LogEntryType type, IntPtr str, uint len);
+		delegate void LogCallback(LogEntryType type, nint str, uint len);
 
-		IntPtr _handle = IntPtr.Zero;
+		nint _handle = IntPtr.Zero;
 		readonly Microsoft.Extensions.Logging.ILogger _logger;
 		readonly BeginScopeCallback _beginScopeCallbackDelegate;
 		readonly EndScopeCallback _endScopeCallbackDelegate;
 		readonly LogCallback _logCallbackDelegate;
+		readonly object _lock = new object();
 
 		#region DllImport
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr GetDefaultLogWriter();
+		static extern nint GetDefaultLogWriter();
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr CreateCallbackLogWriter(BeginScopeCallback begin, EndScopeCallback end, LogCallback log);
+		static extern nint CreateCallbackLogWriter(BeginScopeCallback begin, EndScopeCallback end, LogCallback log);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void DestroyCallbackLogWriter(IntPtr logger);
+		static extern void DestroyCallbackLogWriter(nint logger);
 		#endregion
 
 		public LoggerImpl(Microsoft.Extensions.Logging.ILogger logger)
@@ -63,29 +65,34 @@ namespace EpicGames.UBA
 
 		#region ILogger
 
-		public IntPtr GetHandle() => _handle;
+		public nint GetHandle() => _handle;
 
 		public void BeginScope()
 		{
+			Monitor.Enter(_lock);
 		}
 
 		public void EndScope()
 		{
+			Monitor.Exit(_lock);
 		}
 
 		public void Log(LogEntryType type, string message)
 		{
-			switch (type)
+			lock (_lock)
 			{
-				case LogEntryType.Error: _logger.LogError("{Message}", message); break;
-				case LogEntryType.Warning: _logger.LogWarning("{Message}", message); break;
-				case LogEntryType.Info: _logger.LogInformation("{Message}", message); break;
-				case LogEntryType.Detail: _logger.LogDebug("{Message}", message); break;
-				case LogEntryType.Debug: _logger.LogDebug("{Message}", message); break;
+				switch (type)
+				{
+					case LogEntryType.Error: _logger.LogError("{Message}", message); break;
+					case LogEntryType.Warning: _logger.LogWarning("{Message}", message); break;
+					case LogEntryType.Info: _logger.LogInformation("{Message}", message); break;
+					case LogEntryType.Detail: _logger.LogDebug("{Message}", message); break;
+					case LogEntryType.Debug: _logger.LogDebug("{Message}", message); break;
+				}
 			}
 		}
 		#endregion
 
-		void Log(LogEntryType type, IntPtr ptr, uint len) => Log(type, Marshal.PtrToStringAuto(ptr, (int)len) ?? String.Empty);
+		void Log(LogEntryType type, nint ptr, uint len) => Log(type, Marshal.PtrToStringAuto(ptr, (int)len) ?? String.Empty);
 	}
 }

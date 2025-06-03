@@ -11,6 +11,7 @@
 #include "ISourceControlModule.h"
 #include "Misc/EngineVersion.h"
 #include "Misc/Paths.h"
+#include "Misc/PathViews.h"
 #include "PerforceConnection.h"
 #include "PerforceMessageLog.h"
 #include "PerforceSourceControlChangeStatusOperation.h"
@@ -26,7 +27,6 @@
 #include "Elements/Columns/TypedElementPackageColumns.h"
 #include "Elements/Columns/TypedElementRevisionControlColumns.h"
 #include "Elements/Common/EditorDataStorageFeatures.h"
-#include "Elements/Framework/TypedElementIndexHasher.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
@@ -82,6 +82,7 @@ void IPerforceSourceControlWorker::RegisterWorkers()
 	WorkersMap.Add("DeleteWorkspace", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceDeleteWorkspaceWorker>));
 	WorkersMap.Add("GetFileList", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceGetFileListWorker>));
 	WorkersMap.Add("GetFile", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceGetFileWorker>));
+	WorkersMap.Add("GetSourceControlRevisionInfo", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceRevisionInfoWorker>));
 	WorkersMap.Add("Where", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceWhereWorker>));
 }
 
@@ -385,14 +386,14 @@ static bool CheckWorkspaceRecordSet(const FP4RecordSet& InRecords, TArray<FText>
 			Root += TEXT("/");
 		}
 
-		if (bIsNullClientRootPath || ApplicationPath.Contains(Root))
+		if (bIsNullClientRootPath || FPathViews::IsParentPathOf(Root, ApplicationPath))
 		{
 			return true;
 		}
 		else
 		{
 			const FString& Client = Record(TEXT("Client"));
-			OutNotificationText = FText::Format(LOCTEXT("WorkspaceError", "Workspace '{0}' does not map into this project's directory '{1}'"), FText::FromString(Client), FText::FromString(ApplicationPath));
+			OutNotificationText = FText::Format(LOCTEXT("WorkspaceError", "Workspace '{0}' with root '{1}' does not map into this project's directory '{2}'"), FText::FromString(Client), FText::FromString(Root), FText::FromString(ApplicationPath));
 			OutErrorMessages.Add(OutNotificationText);
 			OutErrorMessages.Add(LOCTEXT("WorkspaceHelp", "You should set your workspace up to map to a directory at or above the project's directory."));
 		}
@@ -433,9 +434,9 @@ bool FPerforceConnectWorker::Execute(FPerforceSourceControlCommand& InCommand)
 		// Running FConnect for perforce does not actually connect to the server but
 		// validates that the clientspec for the connection is correct and working.
 		// So if the connection does not have a valid clientspec then we might as well
-		// early out at this point and return true.
+		// early out at this point and return false.
 
-		InCommand.bCommandSuccessful = true;
+		InCommand.bCommandSuccessful = false;
 		return InCommand.bCommandSuccessful;
 	}
 
@@ -468,6 +469,8 @@ bool FPerforceConnectWorker::Execute(FPerforceSourceControlCommand& InCommand)
 				TSharedRef<FConnect, ESPMode::ThreadSafe> Operation = StaticCastSharedRef<FConnect>(InCommand.Operation);
 				Operation->SetErrorText(Notification);
 			}
+			
+			GetSCCProvider().SetIsWorkspaceValidForProject(InCommand.bCommandSuccessful);
 		}
 
 		if(InCommand.bCommandSuccessful)
@@ -1537,6 +1540,18 @@ static void ParseUpdateStatusResults(const FP4RecordSet& InRecords, const TArray
 			FPerforceSourceControlState& State = OutStates.Last();
 			State.State = EPerforceState::NotUnderClientRoot;
 		}
+		
+		//@todo P4 could be returning localized error messages
+		const int32 NotInClientViewPos = Error.ToString().Find(TEXT(" - file(s) not in client view"), ESearchCase::IgnoreCase, ESearchDir::FromStart);
+		if(NotInClientViewPos != INDEX_NONE)
+		{
+			// found an error about a file that is not in the client view, treating it same as not under client root
+			FString FullPath(Error.ToString().Left(NotInClientViewPos));
+			FPaths::NormalizeFilename(FullPath);
+			OutStates.Add(FPerforceSourceControlState(FullPath));
+			FPerforceSourceControlState& State = OutStates.Last();
+			State.State = EPerforceState::NotUnderClientRoot;
+		}
 	}
 }
 
@@ -1934,6 +1949,16 @@ bool FPerforceUpdateStatusWorker::Execute(FPerforceSourceControlCommand& InComma
 			// Initially successful
 			InCommand.bCommandSuccessful = true;
 
+			ERunCommandFlags Flags = ERunCommandFlags::Default;
+#if !NO_LOGGING
+			// FPerforceConnect::RunCommand can log a lot of spam when it comes to fstat which is determintal to editor performance.
+			// So we want to supress that log output unless the user is running with LogSourceControl as verbose.
+			if (LogSourceControl.IsSuppressed(ELogVerbosity::Verbose))
+			{
+				Flags |= ERunCommandFlags::DisableCommandLogging;
+			}
+#endif // !NO_LOGGING
+
 			// Parse branch modifications
 			TMap<FString, FBranchModification> BranchModifications;
 			if (StatusBranches.Num())
@@ -1946,15 +1971,16 @@ bool FPerforceUpdateStatusWorker::Execute(FPerforceSourceControlCommand& InComma
 				RevisionParameters.Insert(TEXT("-Of"), 0);
 
 				FP4RecordSet RevisionRecords;
-				InCommand.bCommandSuccessful &= Connection.RunCommand(TEXT("fstat"), RevisionParameters, RevisionRecords, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
+				InCommand.bCommandSuccessful &= Connection.RunCommand(TEXT("fstat"), RevisionParameters, RevisionRecords, nullptr, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped, Flags);
 				ParseBranchModificationResults(RevisionRecords, InCommand.ResultInfo.ErrorMessages, ContentRoot, BranchModifications);
 			}
 
 			FP4RecordSet Records;
-			InCommand.bCommandSuccessful &= Connection.RunCommand(TEXT("fstat"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
+			InCommand.bCommandSuccessful &= Connection.RunCommand(TEXT("fstat"), Parameters, Records, nullptr, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped, Flags);
 			ParseUpdateStatusResults(Records, InCommand.ResultInfo.ErrorMessages, OutStates, ContentRoot, BranchModifications);
 			RemoveRedundantErrors(InCommand, TEXT(" - no such file(s)."), false);
 			RemoveRedundantErrors(InCommand, TEXT("' is not under client's root '"));
+			RemoveRedundantErrors(InCommand, TEXT(" - file(s) not in client view"), false);
 			RemoveRedundantErrors(InCommand, TEXT(" - protected namespace - access denied"), false);
 		}
 		else
@@ -2034,7 +2060,7 @@ bool FPerforceUpdateStatusWorker::UpdateStates() const
 		using namespace UE::Editor::DataStorage;
 		using namespace UE::Editor::DataStorage::Queries;
 
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		if (!DataStorage)
 		{
 			return;
@@ -2049,17 +2075,17 @@ bool FPerforceUpdateStatusWorker::UpdateStates() const
 
 		auto GetRevisionControlRow = [DataStorage, RevisionControlTable](const FString& InFilename) -> RowHandle
 		{
-			FString Filename = FPaths::SetExtension(InFilename, "");
+			FString Filename = InFilename;
 			FPaths::NormalizeFilename(Filename);
 			Filename = FPaths::ConvertRelativePathToFull(Filename);
 			
-			uint64 Index = GenerateIndexHash(Filename);
-			RowHandle Row = DataStorage->FindIndexedRow(Index);
+			FMapKey Key = FMapKey(Filename);
+			RowHandle Row = DataStorage->LookupMappedRow(Key);
 
 			if (!DataStorage->IsRowAvailable(Row))
 			{
 				Row = DataStorage->AddRow(RevisionControlTable);
-				DataStorage->IndexRow(Index, Row);
+				DataStorage->MapRow(Key, Row);
 			}
 			return Row;
 		};
@@ -2614,7 +2640,15 @@ bool FPerforceCopyWorker::Execute(FPerforceSourceControlCommand& InCommand)
 			if (InCommand.bCommandSuccessful)
 			{
 				TArray<FString> ResolveParameters;
-				ResolveParameters.Add(TEXT("-ay"));	// 'accept yours'
+				switch (Operation->ResolveMethod)
+				{
+					case FCopy::EResolveMethod::AcceptTarget:
+						ResolveParameters.Add(TEXT("-ay"));	// 'accept yours' to leave the target unchanged
+					break;
+					case FCopy::EResolveMethod::AcceptSource:
+						ResolveParameters.Add(TEXT("-at")); // 'accept theirs' to allow branch over deleted files
+					break;
+				}
 				ResolveParameters.Add(MoveTemp(DestinationPath));
 				InCommand.bCommandSuccessful = Connection.RunCommand(TEXT("resolve"), ResolveParameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
 			}
@@ -3407,6 +3441,65 @@ bool FPerforceDownloadFileWorker::Execute(FPerforceSourceControlCommand& InComma
 bool FPerforceDownloadFileWorker::UpdateStates() const
 {
 	// Downloading a file from the server will never affect the cached
+	// file states.
+	return false;
+}
+
+FName FPerforceRevisionInfoWorker::GetName() const
+{
+	return "GetSourceControlRevisionInfo";
+}
+
+bool FPerforceRevisionInfoWorker::Execute(FPerforceSourceControlCommand& InCommand)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPerforceRevisionInfoWorker::Execute);
+
+	FScopedPerforceConnection ScopedConnection(InCommand);
+
+	if (!InCommand.IsCanceled() && ScopedConnection.IsValid())
+	{
+		FPerforceConnection& Connection = ScopedConnection.GetConnection();
+		
+		// TODO: The cast doesn't seem to have any type safety
+		TSharedRef<FGetSourceControlRevisionInfo, ESPMode::ThreadSafe> Operation = StaticCastSharedRef<FGetSourceControlRevisionInfo>(InCommand.Operation);
+
+		TArray<FString> Parameters;
+		FP4RecordSet Records;
+
+		// grab info about the provided files
+		for (const FString& TargetFilePath : InCommand.Files)
+		{
+			Parameters.Add(TEXT("-t"));
+			
+			Parameters.Add(TEXT("-m"));
+			Parameters.Add(TEXT("1"));
+			
+			Parameters.Add(TargetFilePath);
+
+			const ERunCommandFlags Flags = Operation->ShouldLogToStdOutput() ? ERunCommandFlags::Default : ERunCommandFlags::DisableCommandLogging;
+
+
+			InCommand.bCommandSuccessful = Connection.RunCommand(TEXT("changes"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
+
+			if (InCommand.bCommandSuccessful)
+			{
+				Operation->InternalSetResults(
+					Records[0]["change"],
+					{FDateTime(1970, 1, 1, 0, 0, 0, 0) + FTimespan::FromSeconds(FCString::Atoi(*Records[0]["time"]))},
+					Records[0]["user"]);
+			}
+
+			// Keep the already allocated memory for future files to prevent reallocation
+			Parameters.Reset();
+			Records.Reset();
+		}
+	}
+	return InCommand.bCommandSuccessful;
+}
+
+bool FPerforceRevisionInfoWorker::UpdateStates() const
+{
+	// This operation will never affect the cached
 	// file states.
 	return false;
 }

@@ -32,6 +32,9 @@ public:
 	virtual FName GetDefaultNodeName() const override { return FName(TEXT("NormalToDensity")); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGNormalToDensitySettings", "NodeTitle", "Normal To Density"); }
 	virtual EPCGSettingsType GetType() const override { return EPCGSettingsType::Spatial; }
+
+	virtual bool DisplayExecuteOnGPUSetting() const override { return true; }
+	virtual void CreateKernels(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<UPCGComputeKernel*>& OutKernels, TArray<FPCGKernelEdge>& OutEdges) const override;
 #endif
 	
 
@@ -45,7 +48,7 @@ public:
 
 	// The normal to compare against
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
-	FVector Normal = {0, 0.0, 1.0};
+	FVector Normal = FVector::UpVector;
 
 	// This is biases the value towards or against the normal (positive or negative)
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
@@ -63,6 +66,9 @@ public:
 class FPCGNormalToDensityElement : public FPCGPointOperationElementBase
 {
 protected:
-	virtual bool ExecuteInternal(FPCGContext* InContext) const override;
+	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	virtual EPCGPointNativeProperties GetPropertiesToAllocate(FPCGContext* InContext) const override;
+	virtual bool ShouldCopyPoints() const override { return true; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };
 

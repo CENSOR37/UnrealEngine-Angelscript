@@ -190,16 +190,23 @@ bool URuntimePartitionLHGrid::GenerateStreaming(const FGenerateStreamingParams& 
 	UWorld* World = WorldPartition->GetWorld();
 	UWorld* OuterWorld = GetTypedOuter<UWorld>();
 	const bool bIsMainWorldPartition = (World == OuterWorld);
-	const FVector SpaceMask = FVector(1, 1, bIs2D ? 0 : 1);
 
 	TMap<FCellCoord, TArray<const IStreamingGenerationContext::FActorSetInstance*>> CellsActorSetInstances;
 	for (const IStreamingGenerationContext::FActorSetInstance* ActorSetInstance : *InParams.ActorSetInstances)
 	{
 		if (ActorSetInstance->bIsSpatiallyLoaded)
 		{
-			const FBox ActorSetInstanceBounds = FBox(ActorSetInstance->Bounds.Min * SpaceMask, ActorSetInstance->Bounds.Max * SpaceMask);
-			const int32 GridLevel = FCellCoord::GetLevelForBox(ActorSetInstanceBounds, CellSize, Origin * SpaceMask);
-			const FCellCoord CellCoord = FCellCoord::GetCellCoords(ActorSetInstanceBounds.GetCenter(), CellSize, GridLevel, Origin * SpaceMask);
+			FBox ActorSetInstanceBounds = ActorSetInstance->Bounds;
+
+			// Ensure cached bounds are in 2D so as to not affect CellCoords.
+			if (bIs2D)
+			{
+				ActorSetInstanceBounds.Min.Z = 0;
+				ActorSetInstanceBounds.Max.Z = 0;
+			}
+
+			const int32 GridLevel = FCellCoord::GetLevelForBox(ActorSetInstanceBounds, CellSize, FVector(Origin.X, Origin.Y, bIs2D ? 0 : Origin.Z));
+			const FCellCoord CellCoord = FCellCoord::GetCellCoords(ActorSetInstanceBounds.GetCenter(), CellSize, GridLevel, FVector(Origin.X, Origin.Y, bIs2D ? 0 : Origin.Z));
 			CellsActorSetInstances.FindOrAdd(CellCoord).Add(ActorSetInstance);
 		}
 		else
@@ -216,11 +223,17 @@ bool URuntimePartitionLHGrid::GenerateStreaming(const FGenerateStreamingParams& 
 
 		if (bIsSpatiallyLoaded)
 		{
-			CellDesc.CellBounds = FCellCoord::GetCellBounds(CellCoord, CellSize, Origin * SpaceMask);
-			CellDesc.CellBounds.GetValue().Min *= SpaceMask;
-			CellDesc.CellBounds.GetValue().Max *= SpaceMask;
-			CellDesc.bIs2D = bIs2D;
+			CellDesc.CellBounds = FCellCoord::GetCellBounds(CellCoord, CellSize, FVector(Origin.X, Origin.Y, bIs2D ? 0 : Origin.Z));
+
+			// Ensure cell bounds are extended to max in Z so as to include all content regardless of Z.
+			if (bIs2D)
+			{
+				CellDesc.CellBounds.GetValue().Min.Z = -HALF_WORLD_MAX;
+				CellDesc.CellBounds.GetValue().Max.Z = HALF_WORLD_MAX;
+			}
 		}
+
+		CellDesc.bIs2D = bIsSpatiallyLoaded && bIs2D;
 	}
 
 	return true;

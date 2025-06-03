@@ -3,12 +3,14 @@
 #include "ReplicationFiltering.h"
 #include "HAL/PlatformMath.h"
 #include "HAL/IConsoleManager.h"
+#include "UObject/Package.h"
 
 #include "Iris/IrisConfigInternal.h"
 #include "Iris/IrisConstants.h"
 #include "Iris/Core/BitTwiddling.h"
 #include "Iris/Core/IrisCsv.h"
 #include "Iris/Core/IrisLog.h"
+#include "Iris/Core/IrisLogUtils.h"
 #include "Iris/Core/IrisProfiler.h"
 #include "Iris/ReplicationSystem/NetRefHandleManager.h"
 #include "Iris/ReplicationSystem/ReplicationConnections.h"
@@ -37,19 +39,19 @@ FName GetStaticFilterName(FNetObjectFilterHandle Filter)
 		{
 			static const FName NoFilterName = TEXT("NoFilter");
 			return NoFilterName;
-		} break;
+		} 
 
 		case ToOwnerFilterHandle:
 		{
 			static const FName ToOwnerFilterName = TEXT("ToOwnerFilter");
 			return ToOwnerFilterName;
-		} break;
+		} 
 
 		case ConnectionFilterHandle:
 		{
 			static const FName ConnectionFilterName = TEXT("ConnectionFilter");
 			return ConnectionFilterName;
-		} break;
+		} 
 
 		default:
 		{
@@ -159,6 +161,11 @@ private:
 	const FNetRefHandleManager* NetRefHandleManager = nullptr;
 };
 
+// Helper class instance to avoid logging redundant dependent objects more than once per object class.
+#if !UE_BUILD_SHIPPING
+static FIrisLogOnceTracker ReplicationFiltering_MootDependentObjectTracker;
+#endif
+
 //*************************************************************************************************
 // FReplicationFiltering
 //*************************************************************************************************
@@ -208,7 +215,7 @@ void FReplicationFiltering::Init(FReplicationFilteringInitParams& Params)
 	// Group filtering
 	{
 		const uint32 InMaxGroupCount = Params.MaxGroupCount;
-		check(InMaxGroupCount < std::numeric_limits<FNetObjectGroupHandle::FGroupIndexType>::max());
+		check(InMaxGroupCount <= std::numeric_limits<FNetObjectGroupHandle::FGroupIndexType>::max());
 		MaxGroupCount = InMaxGroupCount;
 		GroupInfos.SetNumZeroed(InMaxGroupCount);
 		ExclusionFilterGroups.Init(InMaxGroupCount);
@@ -309,6 +316,15 @@ void FReplicationFiltering::OnMaxInternalNetRefIndexIncreased(FInternalNetRefInd
 		{
 			FilterInfo.Filter->MaxInternalNetRefIndexIncreased(NewMaxInternalIndex, NewFilterInfoView);
 		}
+	}
+}
+
+void FReplicationFiltering::OnInternalNetRefIndicesFreed(const TConstArrayView<FInternalNetRefIndex>& FreedIndices)
+{
+	// Clear owner info just as the index is freed. We want to keep the owner info even when an object goes out of scope so that state flushing works as expected.
+	for (const FInternalNetRefIndex ObjectIndex : FreedIndices)
+	{
+		ObjectIndexToOwningConnection[ObjectIndex] = UE::Net::InvalidConnectionId;
 	}
 }
 
@@ -972,7 +988,6 @@ void FReplicationFiltering::UpdateObjectsInScope()
 				DeletedObjects ^= LeastSignificantBit;
 
 				const uint32 ObjectIndex = BitOffset + FPlatformMath::CountTrailingZeros(LeastSignificantBit);
-				ObjectIndexToOwningConnection[ObjectIndex] = 0U;
 
 				// Free per object info if present
 				FreePerObjectInfoForObject(ObjectIndex);
@@ -1336,6 +1351,44 @@ void FReplicationFiltering::PreUpdateDynamicFiltering()
 	}
 }
 
+void FReplicationFiltering::UpdateParentFilterDependent(uint32 DependentIndex, const FNetBitArrayView DependentsWithParentFilter,  FNetBitArrayView OutConnectionObjectsInScope, bool bRecursive) const
+{
+	const bool bStartedRelevant = OutConnectionObjectsInScope.IsBitSet(DependentIndex);
+	if (!bStartedRelevant)
+	{
+		// No need to check it's parents, the object must be relevant by itself first.
+		return;
+	}
+
+	const TArrayView<const FInternalNetRefIndex> Parents = NetRefHandleManager->GetDependentObjectParents(DependentIndex);
+
+	for (FInternalNetRefIndex ParentIndex : Parents)
+	{
+		const bool bIsParentDependent = DependentsWithParentFilter.IsBitSet(ParentIndex);
+					
+		// If the parent is a dependent AND relevant check his status first
+		//TODO: Optimize this by flagging which parents were processed already or not
+		if (bIsParentDependent && OutConnectionObjectsInScope.IsBitSet(ParentIndex))
+		{
+			constexpr bool bIsRecursiveCall = true;
+			UpdateParentFilterDependent(ParentIndex, DependentsWithParentFilter, OutConnectionObjectsInScope, bIsRecursiveCall);
+		}
+
+		const bool bIsParentRelevant = OutConnectionObjectsInScope.IsBitSet(ParentIndex);
+		OutConnectionObjectsInScope.AndBitValue(DependentIndex, bIsParentRelevant);
+	}
+
+	// Check if we are still relevant, if not clear our subobjects
+	const bool bIsStillRelevant = OutConnectionObjectsInScope.IsBitSet(DependentIndex);
+	if (!bRecursive && !bIsStillRelevant)
+	{
+		for (const FInternalNetRefIndex SubObjectIndex : NetRefHandleManager->GetSubObjects(DependentIndex))
+		{
+			OutConnectionObjectsInScope.ClearBit(SubObjectIndex);
+		}
+	}
+};
+
 /**
  * Per connection we will combine the effects of connection/owner and group filtering before passing
  * the objects with a specific dynamic filter set. The filter can then decide which objects should
@@ -1369,8 +1422,10 @@ void FReplicationFiltering::UpdateDynamicFiltering()
 
 	const FNetBitArrayView DependentObjectsView = NetRefHandleManager->GetDependentObjectInternalIndices();
 	const uint32* DependentObjectsData = DependentObjectsView.GetDataChecked(WordCountForObjectBitArrays);
-	
 
+	const FNetBitArrayView DependentsWithParentFilter = NetRefHandleManager->GetDependentObjectsWithParentFilter();
+	const uint32* DependentsWithParentFilterData = DependentsWithParentFilter.GetDataChecked(WordCountForObjectBitArrays);
+	
 	uint32* ConnectionIds = static_cast<uint32*>(FMemory_Alloca(ValidConnections.GetNumBits() * sizeof(uint32)));
 	uint32 ConnectionCount = 0;
 	ValidConnections.ForAllSetBits([ConnectionIds, &ConnectionCount](uint32 Bit) { ConnectionIds[ConnectionCount++] = Bit; });
@@ -1439,7 +1494,8 @@ void FReplicationFiltering::UpdateDynamicFiltering()
 			for (uint32 WordIt = 0, WordEndIt = WordCountForObjectBitArrays; WordIt != WordEndIt; ++WordIt)
 			{
 				const uint32 SubObjects = SubObjectsData[WordIt];
-				const uint32 DependentObjects = DependentObjectsData[WordIt];
+				// Set of dependents objects that don't have the parent filter trait
+				const uint32 DependentObjects = (DependentObjectsData[WordIt] & ~DependentsWithParentFilterData[WordIt]);
 				const uint32 ObjectsRequiringUpdate = ObjectsRequiringDynamicFilterUpdateData[WordIt];
 				const uint32 PrevFilteredOutObjects = DynamicFilteredOutObjectsData[WordIt];
 				// Mask off group included objects in this loops so they're accounted for when updating hysteresis. A no longer group included object should also be subject to hysteresis.
@@ -1606,6 +1662,17 @@ void FReplicationFiltering::UpdateDynamicFiltering()
 			{
 				ConnectionInfo.ObjectsInScope.ClearBit(DependentObjectIndex);
 			}
+		}
+
+		// Update dependent objects that can only be relevant if their parent also is
+		{
+			IRIS_PROFILER_SCOPE(FReplicationFiltering_UpdateDependentsWithParentFilter);
+			FNetBitArrayView ConnectionObjectsInScope = MakeNetBitArrayView(ConnectionInfo.ObjectsInScope);
+			FNetBitArrayView::ForAllSetBits(DependentsWithParentFilter, ConnectionObjectsInScope, FNetBitArrayView::AndOp, [&](uint32 DependentIndex)
+			{
+				constexpr bool bIsNotRecursive = false;
+				this->UpdateParentFilterDependent(DependentIndex, DependentsWithParentFilter, ConnectionObjectsInScope, bIsNotRecursive);
+			});
 		}
 
 		// The scope for the connection is now fully updated, apart from disabled dependent objects.
@@ -2542,6 +2609,16 @@ void FReplicationFiltering::NotifyObjectRemovedFromGroup(FNetObjectGroupHandle G
 
 void FReplicationFiltering::NotifyAddedDependentObject(FInternalNetRefIndex ObjectIndex)
 {
+#if !UE_BUILD_SHIPPING
+	if (UE_LOG_ACTIVE(LogIrisFiltering, Display))
+	{
+		if (!this->DynamicFilterEnabledObjects.GetBit(ObjectIndex))
+		{
+			const UObject* Object = NetRefHandleManager->GetReplicatedObjectInstance(ObjectIndex);
+			UE_CLOG(Object && ReplicationFiltering_MootDependentObjectTracker.ShouldLog(Object->GetClass()->GetFName()), LogIrisFiltering, Display, TEXT("FReplicationFiltering::NotifyAddedDependentObject: Object doesn't have a dynamic filter set so having a dependency on it won't change when it's replicated. %s"), ToCStr(NetRefHandleManager->PrintObjectFromIndex(ObjectIndex)));
+		}
+	}
+#endif
 	ObjectsRequiringDynamicFilterUpdate.SetBit(ObjectIndex);
 }
 
@@ -2647,14 +2724,14 @@ void FReplicationFiltering::InitFilters()
 
 		
 		FFilterInfo& Info = DynamicFilterInfos.Emplace_GetRef();
-		Info.Filter = TStrongObjectPtr<UNetObjectFilter>(NewObject<UNetObjectFilter>((UObject*)GetTransientPackage(), NetObjectFilterClass, MakeUniqueObjectName(nullptr, NetObjectFilterClass, FilterDefinition.FilterName)));
+		Info.Filter = TStrongObjectPtr<UNetObjectFilter>(NewObject<UNetObjectFilter>(GetTransientPackage(), NetObjectFilterClass, MakeUniqueObjectName(nullptr, NetObjectFilterClass, FilterDefinition.FilterName)));
 		check(Info.Filter.IsValid());
 		Info.Name = FilterDefinition.FilterName;
 		Info.ObjectCount = 0;
 
 		FNetObjectFilterInitParams InitParams;
 		InitParams.ReplicationSystem = ReplicationSystem;
-		InitParams.Config = (NetObjectFilterConfigClass ? NewObject<UNetObjectFilterConfig>((UObject*)GetTransientPackage(), NetObjectFilterConfigClass) : nullptr);
+		InitParams.Config = (NetObjectFilterConfigClass ? NewObject<UNetObjectFilterConfig>(GetTransientPackage(), NetObjectFilterConfigClass) : nullptr);
 		InitParams.AbsoluteMaxNetObjectCount = NetRefHandleManager->GetMaxActiveObjectCount();
 		InitParams.CurrentMaxInternalIndex = MaxInternalNetRefIndex;
 		InitParams.MaxConnectionCount = Connections->GetMaxConnectionCount();
@@ -2720,7 +2797,7 @@ FString FReplicationFiltering::PrintFilterObjectInfo(FInternalNetRefIndex Object
 	DebugParams.ConnectionId = ConnectionId;
 	DebugParams.View = Connections->GetReplicationView(ConnectionId);
 
-	return FilterInfo.Filter->PrintDebugInfoForObject(DebugParams, ObjectIndex);
+	return FString::Printf(TEXT("FilterName: %s (%s) | %s"), *FilterInfo.Name.ToString(), *FilterInfo.Filter->GetClass()->GetName(), *FilterInfo.Filter->PrintDebugInfoForObject(DebugParams, ObjectIndex));
 }
 
 void FReplicationFiltering::BuildObjectsInFilterList(FNetBitArrayView OutObjectsInFilter, FName FilterName) const

@@ -41,9 +41,9 @@ void FCustomizableObjectNodeTableDetails::CustomizeDetails(const TSharedPtr<IDet
 	Node = 0;
 	DetailBuilderPtr = DetailBuilder;
 
-	const IDetailsView* DetailsView = DetailBuilder->GetDetailsView();
+	TSharedPtr<const IDetailsView> DetailsView = DetailBuilder->GetDetailsViewSharedPtr();
 
-	if (DetailsView->GetSelectedObjects().Num())
+	if (DetailsView && DetailsView->GetSelectedObjects().Num())
 	{
 		Node = Cast<UCustomizableObjectNodeTable>(DetailsView->GetSelectedObjects()[0].Get());
 	}
@@ -53,6 +53,7 @@ void FCustomizableObjectNodeTableDetails::CustomizeDetails(const TSharedPtr<IDet
 		IDetailCategoryBuilder& CustomizableObjectCategory = DetailBuilder->EditCategory("TableProperties");
 		IDetailCategoryBuilder& CompilationRestrictionsCategory = DetailBuilder->EditCategory("CompilationRestrictions");
 		DetailBuilder->HideProperty("VersionColumn");
+		DetailBuilder->HideProperty("CompilationFilterColumn");
 		IDetailCategoryBuilder& UICategory = DetailBuilder->EditCategory("UI");
 		DetailBuilder->HideProperty("ParamUIMetadataColumn");
 		DetailBuilder->HideProperty("ThumbnailColumn");
@@ -67,6 +68,12 @@ void FCustomizableObjectNodeTableDetails::CustomizeDetails(const TSharedPtr<IDet
 		TSharedPtr<FString> CurrentThumbnailColumn = GenerateThumbnailColumnComboBoxOptions();
 
 		CustomizableObjectCategory.AddProperty("ParameterName");
+		TSharedRef<IPropertyHandle> AddNoneOptionProperty = DetailBuilder->GetProperty("bAddNoneOption");
+		TSharedRef<IPropertyHandle> UseMaterialColorProperty = DetailBuilder->GetProperty("bUseMaterialColor");
+
+		IDetailGroup& AddNoneGroup = CustomizableObjectCategory.AddGroup(TEXT("TableNode_NoneOptionGroup"), LOCTEXT("TableNode_NoneOptionGroup", "Add None Option"), false, true);
+		AddNoneGroup.HeaderProperty(AddNoneOptionProperty);
+		AddNoneGroup.AddPropertyRow(UseMaterialColorProperty);
 
 		CompilationRestrictionsCategory.AddCustomRow(LOCTEXT("VersionColumn_Selector", "VersionColumn"))
 			.NameContent()
@@ -269,7 +276,7 @@ void FCustomizableObjectNodeTableDetails::GenerateMeshColumnComboBoxOptions()
 			if (SoftObjectProperty->PropertyClass->IsChildOf(USkeletalMesh::StaticClass())
 				|| SoftObjectProperty->PropertyClass->IsChildOf(UStaticMesh::StaticClass()))
 			{
-				FString MeshColumnName = DataTableUtils::GetPropertyExportName(ColumnProperty);
+				FString MeshColumnName = ColumnProperty->GetDisplayNameText().ToString();
 				AnimMeshColumnOptionNames.Add(MakeShareable(new FString(MeshColumnName)));
 			}
 		}
@@ -304,21 +311,21 @@ void FCustomizableObjectNodeTableDetails::GenerateMeshSectionOptions(TArray<FLay
 			if (SoftObjectProperty->PropertyClass->IsChildOf(USkeletalMesh::StaticClass())
 				|| SoftObjectProperty->PropertyClass->IsChildOf(UStaticMesh::StaticClass()))
 			{
-				FString MeshColumnName = DataTableUtils::GetPropertyExportName(ColumnProperty);
+				FString MeshColumnName = ColumnProperty->GetAuthoredName();
 
 				for (const UEdGraphPin* Pin : Node->GetAllNonOrphanPins())
 				{
 					const UCustomizableObjectNodeTableMeshPinData* PinData = Cast<UCustomizableObjectNodeTableMeshPinData >(Node->GetPinData(*Pin));
 
-					if (!PinData || PinData->ColumnName != MeshColumnName || Node->GetPinMeshType(Pin) != ETableMeshPinType::SKELETAL_MESH)
+					if (!PinData || PinData->ColumnPropertyName != MeshColumnName || Node->GetPinMeshType(Pin) != ETableMeshPinType::SKELETAL_MESH)
 					{
 						continue;
 					}
 
-					if (PinData && PinData->ColumnName == MeshColumnName)
+					if (PinData && PinData->ColumnPropertyName == MeshColumnName)
 					{
 						FLayoutEditorMeshSection& MeshSection = OutMeshSections.AddDefaulted_GetRef();
-						MeshSection.MeshName = MakeShareable(new FString(Pin->PinFriendlyName.ToString()));
+						MeshSection.MeshName = MakeShareable(new FString(Pin->PinName.ToString()));
 
 						for (UCustomizableObjectLayout* Layout : PinData->Layouts)
 						{
@@ -357,20 +364,13 @@ void FCustomizableObjectNodeTableDetails::GenerateAnimInstanceComboBoxOptions()
 
 	const UScriptStruct* TableStruct = Node->GetTableNodeStruct();
 
-	FString ColumnName;
-	FTableNodeColumnData* MeshColumnData = nullptr;
-
-	if (TableStruct && AnimMeshColumnComboBox.IsValid())
-	{
-		ColumnName = *AnimMeshColumnComboBox->GetSelectedItem();
-		FGuid ColumnId = Node->GetColumnIdByName(FName(*ColumnName));
-
-		MeshColumnData = Node->ColumnDataMap.Find(ColumnId);
-	}
-	else
+	if (!TableStruct || !AnimMeshColumnComboBox.IsValid())
 	{
 		return;
 	}
+
+	FString ColumnName = *AnimMeshColumnComboBox->GetSelectedItem();
+	FTableNodeColumnData* MeshColumnData = Node->PinColumnDataMap.Find(ColumnName);
 
 	// Fill in name option arrays and set the selected item if any
 	for (TFieldIterator<FProperty> It(TableStruct); It; ++It)
@@ -381,7 +381,7 @@ void FCustomizableObjectNodeTableDetails::GenerateAnimInstanceComboBoxOptions()
 			{
 				if (SoftClassProperty->MetaClass->IsChildOf(UAnimInstance::StaticClass()))
 				{
-					TSharedPtr<FString> Option = MakeShareable(new FString(DataTableUtils::GetPropertyExportName(ColumnProperty)));
+					TSharedPtr<FString> Option = MakeShareable(new FString(ColumnProperty->GetDisplayNameText().ToString()));
 					AnimOptionNames.Add(Option);
 
 					if (MeshColumnData && MeshColumnData->AnimInstanceColumnName == *Option)
@@ -393,7 +393,7 @@ void FCustomizableObjectNodeTableDetails::GenerateAnimInstanceComboBoxOptions()
 
 			else if (CastField<FIntProperty>(ColumnProperty) || CastField<FNameProperty>(ColumnProperty))
 			{
-				TSharedPtr<FString> Option = MakeShareable(new FString(DataTableUtils::GetPropertyExportName(ColumnProperty)));
+				TSharedPtr<FString> Option = MakeShareable(new FString(ColumnProperty->GetDisplayNameText().ToString()));
 				AnimSlotOptionNames.Add(Option);
 
 				if (MeshColumnData && MeshColumnData->AnimSlotColumnName == *Option)
@@ -406,7 +406,7 @@ void FCustomizableObjectNodeTableDetails::GenerateAnimInstanceComboBoxOptions()
 			{
 				if (StructProperty->Struct == TBaseStructure<FGameplayTagContainer>::Get())
 				{
-					TSharedPtr<FString> Option = MakeShareable(new FString(DataTableUtils::GetPropertyExportName(ColumnProperty)));
+					TSharedPtr<FString> Option = MakeShareable(new FString(ColumnProperty->GetDisplayNameText().ToString()));
 					AnimTagsOptionNames.Add(Option);
 
 					if (MeshColumnData && MeshColumnData->AnimTagColumnName == *Option)
@@ -447,19 +447,18 @@ void FCustomizableObjectNodeTableDetails::OnAnimInstanceComboBoxSelectionChanged
 	if (bIsMeshSelectionValid && Selection.IsValid() && SelectInfo != ESelectInfo::Direct)
 	{
 		FString ColumnName = *AnimMeshColumnComboBox->GetSelectedItem();
-		FGuid ColumnId = Node->GetColumnIdByName(FName(*ColumnName));
-		FTableNodeColumnData* MeshColumnData = Node->ColumnDataMap.Find(ColumnId);
+		FTableNodeColumnData* MeshColumnData = Node->PinColumnDataMap.Find(ColumnName);
 		
 		if (MeshColumnData)
 		{
 			MeshColumnData->AnimInstanceColumnName = *Selection;
 		}
-		else if(ColumnId.IsValid())
+		else if(!ColumnName.IsEmpty())
 		{
 			FTableNodeColumnData NewMeshColumnData;
 			NewMeshColumnData.AnimInstanceColumnName = *Selection;
 
-			Node->ColumnDataMap.Add(ColumnId, NewMeshColumnData);
+			Node->PinColumnDataMap.Add(ColumnName, NewMeshColumnData);
 		}
 
 		Node->MarkPackageDirty();
@@ -474,19 +473,18 @@ void FCustomizableObjectNodeTableDetails::OnAnimSlotComboBoxSelectionChanged(TSh
 	if (bIsMeshSelectionValid && Selection.IsValid() && SelectInfo != ESelectInfo::Direct)
 	{
 		FString ColumnName = *AnimMeshColumnComboBox->GetSelectedItem();
-		FGuid ColumnId = Node->GetColumnIdByName(FName(*ColumnName));
-		FTableNodeColumnData* MeshColumnData = Node->ColumnDataMap.Find(ColumnId);
+		FTableNodeColumnData* MeshColumnData = Node->PinColumnDataMap.Find(ColumnName);
 
 		if (MeshColumnData)
 		{
 			MeshColumnData->AnimSlotColumnName = *Selection;
 		}
-		else if (ColumnId.IsValid())
+		else if (!ColumnName.IsEmpty())
 		{
 			FTableNodeColumnData NewMeshColumnData;
 			NewMeshColumnData.AnimSlotColumnName = *Selection;
 
-			Node->ColumnDataMap.Add(ColumnId, NewMeshColumnData);
+			Node->PinColumnDataMap.Add(ColumnName, NewMeshColumnData);
 		}
 
 		Node->MarkPackageDirty();
@@ -501,21 +499,18 @@ void FCustomizableObjectNodeTableDetails::OnAnimTagsComboBoxSelectionChanged(TSh
 	if (bIsMeshSelectionValid && Selection.IsValid() && SelectInfo != ESelectInfo::Direct)
 	{
 		FString ColumnName = *AnimMeshColumnComboBox->GetSelectedItem();
-		FGuid ColumnId = Node->GetColumnIdByName(FName(*ColumnName));
-		FTableNodeColumnData* MeshColumnData = Node->ColumnDataMap.Find(ColumnId);
-
-		MeshColumnData = Node->ColumnDataMap.Find(ColumnId);
+		FTableNodeColumnData* MeshColumnData = Node->PinColumnDataMap.Find(ColumnName);
 
 		if (MeshColumnData)
 		{
 			MeshColumnData->AnimTagColumnName = *Selection;
 		}
-		else if (ColumnId.IsValid())
+		else if (!ColumnName.IsEmpty())
 		{
 			FTableNodeColumnData NewMeshColumnData;
 			NewMeshColumnData.AnimTagColumnName = *Selection;
 
-			Node->ColumnDataMap.Add(ColumnId, NewMeshColumnData);
+			Node->PinColumnDataMap.Add(ColumnName, NewMeshColumnData);
 		}
 
 		Node->MarkPackageDirty();
@@ -540,8 +535,7 @@ void FCustomizableObjectNodeTableDetails::OnAnimCustomRowResetButtonClicked(EAni
 	}
 
 	FString ColumnName = *AnimMeshColumnComboBox->GetSelectedItem();
-	FGuid ColumnId = Node->GetColumnIdByName(FName(*ColumnName));
-	FTableNodeColumnData* MeshColumnData = Node->ColumnDataMap.Find(ColumnId);
+	FTableNodeColumnData* MeshColumnData = Node->PinColumnDataMap.Find(ColumnName);
 
 	if (!MeshColumnData)
 	{
@@ -606,7 +600,7 @@ TSharedPtr<FString> FCustomizableObjectNodeTableDetails::GenerateMutableMetaData
 		{
 			if (StructProperty->Struct == FMutableParamUIMetadata::StaticStruct())
 			{
-				TSharedPtr<FString> Option = MakeShareable(new FString(DataTableUtils::GetPropertyExportName(ColumnProperty)));
+				TSharedPtr<FString> Option = MakeShareable(new FString(ColumnProperty->GetDisplayNameText().ToString()));
 				MutableMetaDataColumnsOptionNames.Add(Option);
 
 				if (*Option == Node->ParamUIMetadataColumn)
@@ -653,7 +647,7 @@ void FCustomizableObjectNodeTableDetails::OnMutableMetaDataColumnComboBoxSelecti
 
 FSlateColor FCustomizableObjectNodeTableDetails::GetComboBoxTextColor(TArray<TSharedPtr<FString>>* CurrentOptions, const FName ColumnName) const
 {	
-	if (Node->FindTableProperty(Node->GetTableNodeStruct(), ColumnName) || ColumnName.IsNone())
+	if (Node->FindColumnProperty(ColumnName) || ColumnName.IsNone())
 	{
 		return FSlateColor::UseForeground();
 	}
@@ -699,7 +693,7 @@ TSharedPtr<FString> FCustomizableObjectNodeTableDetails::GenerateThumbnailColumn
 
 		if (const FSoftObjectProperty* ObjectProperty = CastField<FSoftObjectProperty>(ColumnProperty))
 		{
-			TSharedPtr<FString> Option = MakeShareable(new FString(DataTableUtils::GetPropertyExportName(ColumnProperty)));
+			TSharedPtr<FString> Option = MakeShareable(new FString(ColumnProperty->GetDisplayNameText().ToString()));
 			ThumbnailColumnOptionNames.Add(Option);
 
 			if (*Option == Node->ThumbnailColumn)
@@ -756,7 +750,7 @@ void FCustomizableObjectNodeTableDetails::OnThumbnailColumnComboBoxSelectionRese
 }
 
 
-// Version Bridge Category --------------------------------------------------------------------------------
+// Compilation Restrictions Category --------------------------------------------------------------------------------
 
 TSharedPtr<FString> FCustomizableObjectNodeTableDetails::GenerateVersionColumnComboBoxOptions()
 {
@@ -779,7 +773,7 @@ TSharedPtr<FString> FCustomizableObjectNodeTableDetails::GenerateVersionColumnCo
 			continue;
 		}
 
-		TSharedPtr<FString> Option = MakeShareable(new FString(DataTableUtils::GetPropertyExportName(ColumnProperty)));
+		TSharedPtr<FString> Option = MakeShareable(new FString(ColumnProperty->GetDisplayNameText().ToString()));
 		VersionColumnsOptionNames.Add(Option);
 
 		if (*Option == Node->VersionColumn)
@@ -824,7 +818,7 @@ void FCustomizableObjectNodeTableDetails::OnVersionColumnComboBoxSelectionChange
 
 FSlateColor FCustomizableObjectNodeTableDetails::GetVersionColumnComboBoxTextColor(TArray<TSharedPtr<FString>>* CurrentOptions) const
 {
-	if (Node->FindTableProperty(Node->GetTableNodeStruct(), Node->VersionColumn) || Node->VersionColumn.IsNone())
+	if (Node->FindColumnProperty(Node->VersionColumn) || Node->VersionColumn.IsNone())
 	{
 		return FSlateColor::UseForeground();
 	}
@@ -845,6 +839,5 @@ void FCustomizableObjectNodeTableDetails::OnVersionColumnComboBoxSelectionReset(
 		VersionColumnsComboBox->RefreshOptions();
 	}
 }
-
 
 #undef LOCTEXT_NAMESPACE

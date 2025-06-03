@@ -82,7 +82,10 @@ struct FLayerBarHotspot
 	}
 	void HandleMouseSelection(FHotspotSelectionManager& SelectionManager) override
 	{
-		SelectionManager.DefaultModelSelection(LayerBar);
+		if (SelectionManager.MouseEvent->GetEffectingButton() == EKeys::LeftMouseButton)
+		{
+			SelectionManager.DefaultModelSelection(LayerBar);
+		}
 	}
 
 	TSharedPtr<FLayerBarModel> LayerBar;
@@ -136,7 +139,10 @@ struct FLayerBarStretchHotspot
 	}
 	void HandleMouseSelection(FHotspotSelectionManager& SelectionManager) override
 	{
-		SelectionManager.SelectModelExclusive(LayerBar);
+		if (SelectionManager.MouseEvent->GetEffectingButton() == EKeys::LeftMouseButton)
+		{
+			SelectionManager.SelectModelExclusive(LayerBar);
+		}
 	}
 	FCursorReply GetCursor() const override
 	{
@@ -254,26 +260,6 @@ void SSequencerLayerBar::Construct(const FArguments& InArgs, TWeakPtr<STrackArea
 	];
 }
 
-FVector2D SSequencerLayerBar::ComputeDesiredSize(float LayoutScale) const
-{
-	TViewModelPtr<FLinkedOutlinerExtension> LayerBar = WeakLayerBar.Pin();
-	TViewModelPtr<IOutlinerExtension>  OutlinerItem = LayerBar ? LayerBar->GetLinkedOutlinerItem() : nullptr;
-	TViewModelPtr<ITrackAreaExtension> TrackArea = OutlinerItem.ImplicitCast();
-
-	float Height = 0.f;
-
-	if (TrackArea && OutlinerItem)
-	{
-		FTrackAreaParameters Parameters = TrackArea->GetTrackAreaParameters();
-
-		Height = OutlinerItem->GetOutlinerSizing().GetTotalHeight();
-
-		Height -= Parameters.TrackLanePadding.Top + Parameters.TrackLanePadding.Bottom;
-	}
-
-	return FVector2D(100.f, Height);
-}
-
 TSharedPtr<FLayerBarModel> SSequencerLayerBar::GetLayerBarModel() const
 {
 	return WeakLayerBar.Pin();
@@ -293,11 +279,11 @@ TSharedRef<const SWidget> SSequencerLayerBar::AsWidget() const
 	return AsShared();
 }
 
-FTrackLaneScreenAlignment SSequencerLayerBar::GetAlignment(const FTimeToPixel& InTimeToPixel, const FGeometry& InParentGeometry) const
+FTrackLaneScreenAlignment SSequencerLayerBar::GetAlignment(const ITrackLaneWidgetSpace& InScreenSpace, const FGeometry& InParentGeometry) const
 {
 	if (TSharedPtr<FLayerBarModel> LayerBar = WeakLayerBar.Pin())
 	{
-		return LayerBar->ArrangeVirtualTrackLaneView().ToScreen(InTimeToPixel, InParentGeometry);
+		return LayerBar->ArrangeVirtualTrackLaneView().ToScreen(InScreenSpace.GetScreenSpace(), InParentGeometry);
 	}
 	return FTrackLaneScreenAlignment{};
 }

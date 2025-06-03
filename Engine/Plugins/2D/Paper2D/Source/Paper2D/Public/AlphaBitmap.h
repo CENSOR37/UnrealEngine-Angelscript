@@ -7,7 +7,7 @@
 //////////////////////////////////////////////////////////////////////////
 // FAlphaBitmap
 
-struct PAPER2D_API FAlphaBitmap
+struct FAlphaBitmap
 {
 	FAlphaBitmap(UTexture* SourceTexture, uint8 InDefaultValue = 0)
 		: Width(0)
@@ -361,7 +361,3 @@ public:
 	int32 Height;
 	uint8 DefaultValue;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

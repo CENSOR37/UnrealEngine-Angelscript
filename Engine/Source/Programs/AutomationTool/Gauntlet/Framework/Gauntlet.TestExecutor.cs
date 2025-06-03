@@ -4,9 +4,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Threading;
+using System.Net;
 using System.Text.RegularExpressions;
-using System.Drawing;
+using System.Threading;
+using System.Threading.Tasks;
 using EpicGames.Core;
 using Gauntlet.Utils;
 
@@ -31,6 +32,17 @@ namespace Gauntlet
 
 		[AutoParam(true)]
 		public bool DeferReports;
+
+		/// <summary>
+		/// Maximum number of seconds to wait for test start threads to join when a cancel is signalled
+		/// If this time elapses, the thread is abandoned and expected to close on it's own.
+		/// The most common case of this happening is during an installation to a devkit in UnrealSession
+		/// -------
+		/// TODO: InstallBuild should be given a cancellation token so we're not forced to wait or rely on platform dependent
+		/// implementations to handle cancellations in the middle of a synchronous sdk command call
+		/// </summary>
+		[AutoParam(3 * 60)]
+		public int StartingThreadShutdownLimitSeconds;
 	}
 
 	/// <summary>
@@ -93,7 +105,7 @@ namespace Gauntlet
 
 		private List<TestExecutionInfo> RunningTests;
 
-		private DateTime StartTime;
+		private DateTime CurrentTestStartTime;
 
 		private int CurrentTestPass;
 
@@ -146,7 +158,6 @@ namespace Gauntlet
 			Globals.AbortHandlers.Add(CancelHandler);
 			Globals.PostAbortHandlers.Add(PostCancelHandler);
 
-			StartTime = DateTime.Now;
 			CurrentTestPass = 0;
 
 			IsRunning = true;
@@ -244,11 +255,21 @@ namespace Gauntlet
 							}
 							catch (System.Exception ex)
 							{
-								Log.Error(KnownLogEvents.Gauntlet_TestEvent, "Test {Name} threw an exception during ready check. Ex: {Exception}", Node, ex);
-								Node.AddTestEvent(new UnrealTestEvent(EventSeverity.Error, "Test Failed to Start", new List<string> {ex.Message}));
-								PendingTests[i] = null;
-								NodeInfo.TimeSetupBegan = NodeInfo.TimeSetupEnded = NodeInfo.TimeTestEnded = DateTime.Now;
-								CompletedTests.Add(NodeInfo);
+								if (ex.InnerException != null && ex.InnerException is WebException
+									&& (ex.InnerException as WebException).Response != null
+									&& ((ex.InnerException as WebException).Response as HttpWebResponse).StatusCode == HttpStatusCode.Conflict)
+								{
+									Log.Info(ex.Message);
+									// In case of conflict server response, let the test execution loop handles it (resolved through timeout option).
+								}
+								else
+								{
+									Log.Error(KnownLogEvents.Gauntlet_TestEvent, "Test {Name} threw an exception during ready check. Ex: {Exception}", Node, ex);
+									Node.AddTestEvent(new UnrealTestEvent(EventSeverity.Error, "Test Failed to Start", new List<string> { ex.Message }));
+									PendingTests[i] = null;
+									NodeInfo.TimeSetupBegan = NodeInfo.TimeSetupEnded = NodeInfo.TimeTestEnded = DateTime.Now;
+									CompletedTests.Add(NodeInfo);
+								}
 							}
 
 							if (IsTestReady)
@@ -278,11 +299,12 @@ namespace Gauntlet
 									double TimeWaiting = (DateTime.Now - NodeInfo.FirstReadyCheckTime).TotalSeconds;
 									if (TimeWaiting >= Options.Wait)
 									{
-										Log.Error(KnownLogEvents.Gauntlet_DeviceEvent, "Test {TestName} has been waiting to run resource-free for {Time:00} seconds. Removing from wait list", Node, TimeWaiting);
+										string Pool = string.IsNullOrEmpty(Globals.DevicePoolId)? string.Empty : $" from {Globals.DevicePoolId} pool";
+										Log.Error(KnownLogEvents.Gauntlet_DeviceEvent, "Test {TestName} has been waiting to run resource-free for {Time:00} seconds{Pool}. Removing from wait list", Node, TimeWaiting, Pool);
 										Node.AddTestEvent(new UnrealTestEvent(EventSeverity.Error, "Insufficient devices found", new List<string> {string.Format("Test {0} was unable to find enough devices after trying for {1:00} seconds.", Node, TimeWaiting), "This is not a test-related failure."}));
 										PendingTests[i] = null;
 										NodeInfo.TimeSetupBegan = NodeInfo.TimeSetupEnded = NodeInfo.TimeTestEnded = DateTime.Now;
-										NodeInfo.Result = TestExecutionInfo.ExecutionResult.Failed;
+										NodeInfo.Result = TestExecutionInfo.ExecutionResult.NotStarted;
 										CompletedTests.Add(NodeInfo);
 									}
 								}
@@ -352,7 +374,7 @@ namespace Gauntlet
 						// invalid = no result yet
 						if (Result == TestResult.Invalid)
 						{
-							TimeSpan RunningTime = DateTime.Now - TestInfo.TimeSetupEnded;
+							TimeSpan RunningTime = DateTime.Now - CurrentTestStartTime;
 
 							if ((SecondsRunning % 60) == 0)
 							{
@@ -410,18 +432,16 @@ namespace Gauntlet
 						}
 					}
 
-					if (StartingTestThreads.Count > 0)
+					TimeSpan ThreadTimeout = TimeSpan.FromSeconds(Options.StartingThreadShutdownLimitSeconds);
+					Parallel.ForEach(StartingTestThreads, Thread =>
 					{
-						foreach (Thread T in StartingTestThreads)
+						Log.Info("Attempting to join test start thread: {ThreadName} | {ThreadId}", Thread.Name, Thread.ManagedThreadId);
+						if (!Thread.Join(ThreadTimeout))
 						{
-							// SYSLIB0006: 'Thread.Abort()' is obsolete: 'Thread.Abord it not supported and throws PlatformNotSupportedException'
-							//Log.Info("Aborting startup thread");
-							//T.Abort();
-
-							Log.Info($"Thread is still running: {T.Name} {T.ManagedThreadId}");
+							Log.Warning("Failed to join the thread {Thread} | {ThreadId} after {Timeout} seconds.",
+								Thread.Name, Thread.ManagedThreadId, ThreadTimeout.TotalSeconds);
 						}
-						Thread.Sleep(1000);
-					}
+					});
 
 					foreach (TestExecutionInfo TestInfo in StartingTests)
 					{
@@ -568,21 +588,21 @@ namespace Gauntlet
 		{
 			string Name = TestInfo.TestNode.Name;
 
-			Log.Info("Starting Test {Name}", TestInfo);
+			Log.Info("Starting Test {TestName}", TestInfo);
 
 			try
 			{
 				TestInfo.TimeSetupBegan = DateTime.Now;
 				if (TestInfo.TestNode.StartTest(Pass, NumPasses))
 				{
-					TestInfo.TimeSetupEnded = DateTime.Now;
-					Log.Info("Launched test {Name} at {Time}", Name, TestInfo.TimeSetupEnded.ToString("h:mm:ss"));
+					CurrentTestStartTime = TestInfo.TimeSetupEnded = DateTime.Now;
+					Log.Info("Launched test {TestName} at {StartTime}", Name, TestInfo.TimeSetupEnded.ToString("h:mm:ss"));
 					return true;
 				}
 			}
 			catch (Exception Ex)
 			{
-				Log.Error(KnownLogEvents.Gauntlet_TestEvent, "Test {Name} threw an exception during launch. Skipping test. Ex: {Exception}\n{Callstack}", Name, Ex.Message, Ex.StackTrace);
+				Log.Error(KnownLogEvents.Gauntlet_TestEvent, "Test {Name} threw an exception during launch. Skipping test. Ex: {Exception}\n{StackTrace}", Name, Ex.Message, Ex.StackTrace);
 			}			
 
 			return false;			
@@ -649,6 +669,10 @@ namespace Gauntlet
 			// display how the test could be ran locally
 			string RunLocalString = TestInfo.TestNode.GetRunLocalCommand(BuildCommandThatLaunchedExecutor);
 			Log.Info("How to run locally: ({0})", RunLocalString);
+			
+			// Also, showing the arguments each in its row, so it is easier to read.
+			string FormattedArgs = Regex.Replace(RunLocalString, @" (?=[^-]*(-|$))", "\n\t");
+			Log.Info("Arguments used:\n\t{0}", FormattedArgs);
 		}
 
 		/// <summary>
@@ -732,7 +756,7 @@ namespace Gauntlet
 			// Give the test a chance to update itself
 			try
 			{
-				TestInfo.TestNode.TickTest();					
+				TestInfo.TestNode.TickTest();
 			}
 			catch (Exception Ex)
 			{
@@ -743,7 +767,7 @@ namespace Gauntlet
 			// Does the test still say it's running?
 			bool TestIsRunning = TestInfo.TestNode.GetTestStatus() == TestStatus.InProgress;
 
-			TimeSpan RunningTime = DateTime.Now - TestInfo.TimeSetupEnded;
+			TimeSpan RunningTime = DateTime.Now - CurrentTestStartTime;
 
 			if (TestIsRunning && RunningTime.TotalSeconds > TestInfo.TestNode.MaxDuration && !Options.NoTimeout)
 			{
@@ -751,7 +775,7 @@ namespace Gauntlet
 				{
 					TestInfo.CancellationReason = string.Format("Terminating Test {0} due to maximum duration of {1} seconds. ", TestInfo.TestNode, TestInfo.TestNode.MaxDuration);
 					TestInfo.FinalResult = TestResult.TimedOut;
-					Log.Error(KnownLogEvents.Gauntlet_TestEvent, TestInfo.CancellationReason);
+					Log.Verbose("Terminating current test pass {TestName} due to maximum duration of {TestMaxDuration} seconds.", TestInfo.TestNode, TestInfo.TestNode.MaxDuration);
 				}
 				else if (TestInfo.TestNode.MaxDurationReachedResult == EMaxDurationReachedResult.Success)
 				{
@@ -780,37 +804,45 @@ namespace Gauntlet
 				try
 				{
 					// Note - we log in this order to try and make it easy to grep the log and find the
-					// artifcat links
+					// artifact links
 					Log.Info("*");
 					Log.Info("****************************************************************");
 					Log.Info("Finished Test: {Name} in {Time:mm\\:ss}", TestInfo, DateTime.Now - TestInfo.TimeSetupEnded);
 
 					// Tell the test it's done. If it still thinks its running it was cancelled
-					TestInfo.TestNode.StopTest(TestIsRunning ? StopReason.MaxDuration : StopReason.Completed);
+					TestInfo.TestNode.StopTest(TestIsRunning && TestInfo.FinalResult != TestResult.Cancelled ? StopReason.MaxDuration : StopReason.Completed);
 					TestInfo.TimeTestEnded = DateTime.Now;
 
 					TestResult NodeResult = TestInfo.TestNode.GetTestResult();
-					TestInfo.FinalResult = (TestInfo.FinalResult != TestResult.Invalid) ? TestInfo.FinalResult : NodeResult;
+					if (NodeResult == TestResult.WantRetry)
+					{
+						TestInfo.FinalResult = TestResult.WantRetry;
+					}
+					else
+					{
+						TestInfo.FinalResult = (TestInfo.FinalResult != TestResult.Invalid) ? TestInfo.FinalResult : NodeResult;
+					}
 
 					bool bCanFinalizeTest = true;
 					if (TestInfo.FinalResult == TestResult.WantRetry)
 					{
-						Log.Info("{Name} requested retry. Cleaning up old test and relaunching", TestInfo);
-
-						DateTime OriginalStartTime = TestInfo.TimeSetupEnded;
+						Log.Info("Test {TestName} requested retry. Cleaning up old test and relaunching", TestInfo);
 
 						bool bIsRestarted = TestInfo.TestNode.RestartTest();
 						if (bIsRestarted)
 						{
 							// Mark us as still running
+							CurrentTestStartTime = DateTime.Now;
 							TestInfo.CancellationReason = "";
+							TestInfo.TestNode.SetCancellationReason("");
 							TestInfo.FinalResult = TestResult.Invalid;
 							bCanFinalizeTest = false;
+							Log.Info("Restarted test {TestName} for requested retry at {StartTime}", TestInfo, CurrentTestStartTime.ToString("h:mm:ss"));
 						}
 						else
 						{
-							TestInfo.CancellationReason = "Failed to restart during retry.";
-							Log.Error(KnownLogEvents.Gauntlet_TestEvent, TestInfo.CancellationReason);
+							TestInfo.CancellationReason = !string.IsNullOrEmpty(TestInfo.CancellationReason) ?
+								$"Failed to restart during retry. Cancellation reason before retrying: {TestInfo.CancellationReason}" : "Failed to restart during retry.";
 							TestInfo.FinalResult = TestResult.Failed;
 						}
 					}
@@ -818,6 +850,10 @@ namespace Gauntlet
 					if (bCanFinalizeTest)
 					{
 						Log.Info("{Name} result={Result}", TestInfo, TestInfo.FinalResult);
+						if (!string.IsNullOrEmpty(TestInfo.CancellationReason) && TestInfo.FinalResult != TestResult.Cancelled)
+						{
+							Log.Error(KnownLogEvents.Gauntlet_TestEvent, "{CancellationReason}", TestInfo.CancellationReason);
+						}
 
 						if (!Options.DeferReports)
 						{
@@ -842,17 +878,17 @@ namespace Gauntlet
 				{
 					if (TestIsRunning)
 					{
-						Log.Warning(KnownLogEvents.Gauntlet_TestEvent, "Cancelled Test {Name} threw an exception while stopping. Ex: {Eception}\n{Callstack}", 
+						Log.Warning(KnownLogEvents.Gauntlet_TestEvent, "Cancelled Test {Name} threw an exception while stopping. Ex: {Exception}\n{StackTrace}", 
 							TestInfo.TestNode.Name, ex.Message, ex.StackTrace);
 					}
 					else
 					{
-						Log.Error(KnownLogEvents.Gauntlet_TestEvent, "Test {Name} threw an exception while stopping. Ex: {Exception}\n{Callstack}",
+						Log.Error(KnownLogEvents.Gauntlet_TestEvent, "Test {Name} threw an exception while stopping. Ex: {Exception}\n{StackTrace}",
 							TestInfo.TestNode.Name, ex.Message, ex.StackTrace);
 					}
 
 					TestInfo.FinalResult = TestResult.Failed;
-				}				
+				}
 			}
 
 			return TestInfo.FinalResult;

@@ -8,6 +8,7 @@
 #include "MaterialGraph/MaterialGraphNode_Base.h"
 #include "MaterialGraphNode.generated.h"
 
+class IMaterialEditor;
 class UEdGraphPin;
 
 UCLASS(MinimalAPI)
@@ -71,9 +72,11 @@ public:
 	virtual void GetPinHoverText(const UEdGraphPin& Pin, FString& HoverTextOut) const override;
 	virtual FString GetDocumentationExcerptName() const override;
 	virtual bool CanUserDeleteNode() const override;
-	virtual uint32 GetPinMaterialType(const UEdGraphPin* Pin) const override;
+	virtual EMaterialValueType GetPinMaterialValueType(const UEdGraphPin* Pin) const override;
 	virtual void PinDefaultValueChanged(UEdGraphPin* Pin) override;
 	virtual TSharedPtr<SGraphNode> CreateVisualWidget() override;
+	virtual bool CanJumpToDefinition() const override;
+	virtual void JumpToDefinition() const override;
 	//~ End UEdGraphNode Interface.
 
 	//~ Begin UMaterialGraphNode_Base Interface
@@ -86,6 +89,8 @@ public:
 	static FName UNREALED_API GetShortenPinName(const FName PinName);
 
 	virtual void PropagatePropertyChange() override;
+
+	UNREALED_API void ToggleNodePreview();
 
 private:
 	/** Make sure the MaterialExpression is owned by the Material */

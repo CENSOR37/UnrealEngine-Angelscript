@@ -1,31 +1,90 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "VerseVM/VVMVerseClass.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "Containers/VersePath.h"
+#include "HAL/IConsoleManager.h"
 #include "Logging/LogMacros.h"
 #include "UObject/AssetRegistryTagsContext.h"
+#include "UObject/CoreRedirects.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/PropertyOptional.h"
 #include "UObject/UObjectThreadContext.h"
 #include "UObject/UnrealType.h"
+#include "VerseVM/VVMCVars.h"
 #include "VerseVM/VVMEngineEnvironment.h"
 #include "VerseVM/VVMNames.h"
+#include "VerseVM/VVMPackageName.h"
 #include "VerseVM/VVMVerse.h"
+#include "VerseVM/VVMVerseFunction.h"
 #include "VerseVM/VVMVerseStruct.h"
 
 #if WITH_EDITOR
 #include "Interfaces/ITargetPlatform.h"
 #include "UObject/CookedMetaData.h"
+#include "UObject/PropertyBagRepository.h"
+#endif
+
+#if WITH_VERSE_BPVM
+#include "VerseVM/VBPVMDynamicProperty.h"
+#endif
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#include "UObject/VerseValueProperty.h"
+#include "VerseVM/Inline/VVMEnterVMInline.h"
+#include "VerseVM/Inline/VVMNativeConstructorWrapperInline.h"
+#include "VerseVM/VVMFunction.h"
+#endif
+
+#if WITH_EDITORONLY_DATA
+#include "UObject/PropertyStateTracking.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(VVMVerseClass)
 
 DEFINE_LOG_CATEGORY_STATIC(LogSolGeneratedClass, Log, All);
 
+bool CVar_UseAuthoredNameNonEditor = true;
+static FAutoConsoleVariableRef CVarUseAuthoredNameNonEditor(TEXT("Verse.UseAuthoredNameNonEditor"), CVar_UseAuthoredNameNonEditor, TEXT(""));
+
+const FName UVerseClass::NativeParentClassTagName("NativeParentClass");
+const FName UVerseClass::PackageVersePathTagName("PackageVersePath");
+const FName UVerseClass::PackageRelativeVersePathTagName("PackageRelativeVersePath");
 const FName UVerseClass::InitCDOFunctionName(TEXT("$InitCDO"));
 const FName UVerseClass::StructPaddingDummyName(TEXT("$StructPaddingDummy"));
 UVerseClass::FOnPropertyRemoved UVerseClass::OnPropertyRemoved;
+
+UVerseClass::UVerseClass(
+	EStaticConstructor,
+	FName InName,
+	uint32 InSize,
+	uint32 InAlignment,
+	EClassFlags InClassFlags,
+	EClassCastFlags InClassCastFlags,
+	const TCHAR* InClassConfigName,
+	EObjectFlags InFlags,
+	ClassConstructorType InClassConstructor,
+	ClassVTableHelperCtorCallerType InClassVTableHelperCtorCaller,
+	FUObjectCppClassStaticFunctions&& InCppClassStaticFunctions)
+	: Super(
+		EC_StaticConstructor,
+		InName,
+		InSize,
+		InAlignment,
+		InClassFlags,
+		InClassCastFlags,
+		InClassConfigName,
+		InFlags,
+		InClassConstructor,
+		InClassVTableHelperCtorCaller,
+		MoveTemp(InCppClassStaticFunctions))
+{
+}
+
+UVerseClass::UVerseClass(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+}
 
 UE::Core::FVersePath UVerseClass::GetVersePath() const
 {
@@ -44,6 +103,33 @@ UE::Core::FVersePath UVerseClass::GetVersePath() const
 void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 {
 	Super::Link(Ar, bRelinkExistingProperties);
+
+// TODO: Move this to compiled package registry.  See https://jira.it.epicgames.com/browse/SOL-7734.
+#if WITH_SERVER_CODE
+	UPackage* Package = GetPackage();
+	EVersePackageType PackageType;
+	(void)Verse::FPackageName::GetVersePackageNameFromUPackagePath(Package->GetFName(), &PackageType);
+	if (PackageType != EVersePackageType::VNI)
+	{
+		TArray<FCoreRedirect> Redirects;
+
+		const FString& Name = GetName();
+
+		FString OldName{Name};
+		OldName.ReplaceCharInline('-', '_', ESearchCase::CaseSensitive);
+
+		int32 Index;
+		FString OldShortName = Name.FindLastChar('-', Index) ? Name.RightChop(Index + 1) : Name;
+
+		TStringBuilder<Verse::Names::DefaultNameLength> OldPackageName(InPlace, Package->GetName(), '/', OldName);
+		TStringBuilder<Verse::Names::DefaultNameLength> PackageName(InPlace, Package->GetName());
+		TStringBuilder<Verse::Names::DefaultNameLength> OldFullName(InPlace, OldPackageName, '.', OldShortName);
+		TStringBuilder<Verse::Names::DefaultNameLength> FullName(InPlace, PackageName, '.', Name);
+		Redirects.Emplace(ECoreRedirectFlags::Type_Class, OldFullName.ToString(), FullName.ToString());
+
+		FCoreRedirects::AddRedirectList(Redirects, FullName.ToString());
+	}
+#endif
 
 	// Properties which represent native C++ members need to be removed from the
 	// destruct chain, as they will be destructed by the native C++ destructor.
@@ -83,6 +169,11 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 		}
 #endif
 
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+		Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
+		Class->CreateShapeForExistingUStruct(Context);
+#endif
+
 		// For native classes, we need to bind them explicitly here -- we need to do it
 		// after Super::Link() (so it can find named properties/functions), but before
 		// CDO creation (since binding can affect property offsets and class size).
@@ -90,7 +181,12 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 		{
 			Verse::IEngineEnvironment* Environment = Verse::VerseVM::GetEngineEnvironment();
 			ensure(Environment);
-			Environment->TryBindVniStruct(this);
+#if WITH_VERSE_BPVM
+			Environment->TryBindVniType(this);
+#endif
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+			Environment->TryBindVniType(&Class->GetPackage(), this);
+#endif
 		}
 
 #if WITH_VERSE_BPVM
@@ -98,7 +194,7 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 		for (const FNativeFunctionLookup& NativeFunctionLookup : NativeFunctionLookupTable)
 		{
 			UFunction* Function = FindFunctionByName(NativeFunctionLookup.Name);
-			if (ensure(Function))
+			if (ensureMsgf(Function, TEXT("The function: %s could not be found, even though it should have been available!"), *NativeFunctionLookup.Name.ToString()))
 			{
 				Function->SetNativeFunc(NativeFunctionLookup.Pointer);
 				Function->FunctionFlags |= FUNC_Native;
@@ -117,6 +213,34 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 		AssembleReferenceTokenStream(bPropertiesChanged || bRelinkExistingProperties);
 	}
 #endif
+
+	// If a class is compiled w/ support for dynamic references, but dynamic subobject instancing is disabled
+	// for Verse types at runtime, fall back to forcing explicit instancing flags on all reference properties.
+	// This makes it possible to patch dynamic instancing off at link time to avoid re-cooking engine content.
+	if (HasAnyFlags(RF_WasLoaded))
+	{
+		const bool bHasDynamicInstancedReferenceSupport = SupportsDynamicInstancedReference();
+		const bool bIsDynamicSubobjectInstancingEnabled = Verse::CVarUseDynamicSubobjectInstancing.GetValueOnAnyThread();
+		if (bHasDynamicInstancedReferenceSupport
+			&& !bIsDynamicSubobjectInstancingEnabled)
+		{
+			DisableDynamicInstancedReferenceSupport();
+		}
+#if WITH_EDITOR
+		else
+		{
+			// In this case, dynamic subobject instancing is enabled, but the (cooked) class may have been packaged
+			// with it disabled. We enable support in this case since it is an inheritable class trait (e.g. prefabs).
+			// Note: This is restricted to the editor context, because we only need it to support testing/iteration,
+			// where we might be running the editor against engine data (e.g. VNI types) cooked w/ the CVar turned off.
+			if (!bHasDynamicInstancedReferenceSupport
+				&& bIsDynamicSubobjectInstancingEnabled)
+			{
+				EnableDynamicInstancedReferenceSupport();
+			}
+		}
+#endif
+	}
 }
 
 void UVerseClass::PreloadChildren(FArchive& Ar)
@@ -143,20 +267,48 @@ FProperty* UVerseClass::CustomFindProperty(const FName InName) const
 
 FString UVerseClass::GetAuthoredNameForField(const FField* Field) const
 {
-#if WITH_EDITORONLY_DATA
-
 	if (Field)
 	{
+#if WITH_EDITORONLY_DATA
 		static const FName NAME_DisplayName(TEXT("DisplayName"));
 		if (const FString* NativeDisplayName = Field->FindMetaData(NAME_DisplayName))
 		{
 			return *NativeDisplayName;
 		}
+#else
+		if (CVar_UseAuthoredNameNonEditor)
+		{
+			return Verse::Names::UEPropToVerseName(Field->GetName());
+		}
+#endif
 	}
 
+	return Super::GetAuthoredNameForField(Field);
+}
+
+bool UVerseClass::SupportsDynamicInstancedReference() const
+{
+	// This trait is set if the class is using explicit instanced reference semantics on its
+	// generated object properties. Note that this differs from 'CLASS_HasInstancedReference'
+	// which is used by engine code to signal the class may reference an instanced subobject.
+	//
+	// If this type was generated using explicit instanced reference semantics, disallow dynamic
+	// subobject instancing at runtime to ensure backwards compatibility with legacy script code.
+	return !HasInstancedSemantics();
+}
+
+bool UVerseClass::IsAsset() const
+{
+#if WITH_EDITOR
+	// Don't include placeholder types that were created for missing type imports on load.
+	// These allow exports to be serialized to avoid data loss, but should not be an asset.
+	if (UE::FPropertyBagRepository::IsPropertyBagPlaceholderType(this))
+	{
+		return false;
+	}
 #endif
 
-	return Super::GetAuthoredNameForField(Field);
+	return true;
 }
 
 void UVerseClass::GetPreloadDependencies(TArray<UObject*>& OutDeps)
@@ -184,6 +336,7 @@ void UVerseClass::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	Super::GetAssetRegistryTags(Context);
 
 #if WITH_EDITOR
+	// NativeParentClass
 	{
 		FString NativeParentClassName;
 		if (UClass* ParentClass = GetSuperClass())
@@ -201,8 +354,16 @@ void UVerseClass::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 			NativeParentClassName = TEXT("None");
 		}
 
-		static const FName NAME_NativeParentClass = "NativeParentClass";
-		Context.AddTag(FAssetRegistryTag(NAME_NativeParentClass, MoveTemp(NativeParentClassName), FAssetRegistryTag::TT_Alphabetical));
+		Context.AddTag(FAssetRegistryTag(NativeParentClassTagName, MoveTemp(NativeParentClassName), FAssetRegistryTag::TT_Alphabetical));
+	}
+	// PackageVersePath
+	if (!MangledPackageVersePath.IsNone())
+	{
+		Context.AddTag(FAssetRegistryTag(PackageVersePathTagName, Verse::Names::Private::UnmangleCasedName(MangledPackageVersePath), FAssetRegistryTag::TT_Alphabetical));
+	}
+	// PackageRelativeVersePath
+	{
+		Context.AddTag(FAssetRegistryTag(PackageRelativeVersePathTagName, PackageRelativeVersePath, FAssetRegistryTag::TT_Alphabetical));
 	}
 #endif
 }
@@ -254,20 +415,139 @@ void UVerseClass::PostLoadInstance(UObject* InObj)
 		InstanceNewSubobjects(InObj);
 	}
 
+	// For VerseVM: The loaded object should already contain everything it needs
+	// and additionally calling the constructor should not be necessary
+#if WITH_VERSE_BPVM
 	// #jira SOL-6303: What should we do with a failing transaction?
 	AutoRTFM::Transact([this, InObj] {
 		CallInitInstanceFunctions(InObj, nullptr);
 	});
+#endif
 
 	AddSessionVars(InObj);
 }
+
+namespace VerseClassPrivate
+{
+enum ETraverseSubobjectsFlag : uint32
+{
+	None = 0,
+	NoNameGeneration = (1 << 0)
+};
+
+void TraverseSubobjectsInternal(UObject* InObject, void* ContainerPtr, FProperty* RefProperty, const FString& Prefix, const TFunctionRef<void(UObject* /*Subobject*/, const FString& /*CanonicalSubobjectName*/)> Operation, ETraverseSubobjectsFlag Flags);
+} // namespace VerseClassPrivate
 
 #if WITH_EDITORONLY_DATA
 bool UVerseClass::CanCreateInstanceDataObject() const
 {
 	return true;
 }
-#endif
+
+void UVerseClass::SerializeDefaultObject(UObject* Object, FStructuredArchive::FSlot Slot)
+{
+	Super::SerializeDefaultObject(Object, Slot);
+
+	TrackDefaultInitializedProperties(Object);
+}
+
+static void TrackDefaultInitializedPropertiesInSubobject(UObject* Subobject, const UObject* CDO)
+{
+	// Keep track of visited property-owner pairs to avoid referencing cycles.
+	TSet<TTuple<const FProperty*, void*>> VisitedPropOwners;
+
+	Subobject->GetClass()->Visit(Subobject, [&VisitedPropOwners, &CDO](const FPropertyVisitorContext& Context) -> EPropertyVisitorControlFlow {
+		const FPropertyVisitorPath& PropertyPath = Context.Path;
+		const FPropertyVisitorData& Data = Context.Data;
+		const FProperty* Property = PropertyPath.Top().Property;
+		void* Owner = Data.ParentStructData;
+		TTuple<const FProperty*, void*> PropOwner(Property, Owner);
+
+		if (!Property || VisitedPropOwners.Contains(PropOwner))
+		{
+			return EPropertyVisitorControlFlow::StepOver;
+		}
+
+		bool bIsInCDO = true;
+
+		const UStruct* OwnerType = PropertyPath.Top().ParentStructType;
+
+		if (OwnerType && OwnerType->IsChildOf<UObject>())
+		{
+			const UObject* OwnerObject = (const UObject*)Owner;
+
+			if (OwnerObject)
+			{
+				bIsInCDO = OwnerObject->IsInOuter(CDO);
+			}
+		}
+
+		// It is possible for the property and owner types to differ during re-instancing
+		// when a new CDO is created. Skip tracking in this case.
+		if (bIsInCDO && OwnerType && Property->HasAnyPropertyFlags(CPF_RequiredParm) && OwnerType->IsChildOf(Property->GetOwnerStruct()))
+		{
+			UE::FInitializedPropertyValueState(OwnerType, Owner).Set(Property);
+		}
+
+		VisitedPropOwners.Add(PropOwner);
+
+		if (bIsInCDO)
+		{
+			return EPropertyVisitorControlFlow::StepInto;
+		}
+		else
+		{
+			return EPropertyVisitorControlFlow::StepOver;
+		}
+	});
+}
+
+void UVerseClass::TrackDefaultInitializedProperties(void* DefaultData) const
+{
+	check(DefaultData);
+
+	if (HasAnyClassFlags(CLASS_NewerVersionExists))
+	{
+		return;
+	}
+
+	UObject* CDO = IsChildOf<UObject>() ? (UObject*)DefaultData : nullptr;
+
+	if (!CDO || !CDO->IsTemplate())
+	{
+		return;
+	}
+
+	// PropertiesWrittenByInitCDO will not contain the properties initialized in the super-class so
+	// we need to traverse the class hierarchy upwards until we no longer have a Verse class.
+	const UClass* SuperClass = GetSuperClass();
+	if (SuperClass)
+	{
+		if (const UVerseClass* VerseSuperClass = Cast<UVerseClass>(SuperClass))
+		{
+			VerseSuperClass->TrackDefaultInitializedProperties(CDO);
+		}
+	}
+
+	for (const TFieldPath<FProperty>& FieldPath : PropertiesWrittenByInitCDO)
+	{
+		FProperty* Property = FieldPath.Get();
+
+		if (Property->HasAnyPropertyFlags(CPF_RequiredParm))
+		{
+			UE::FInitializedPropertyValueState(CDO).Set(Property);
+		}
+
+		// Recursively mark every sub-object in the property as initialized.
+		VerseClassPrivate::TraverseSubobjectsInternal(
+			CDO, CDO, Property, /*Prefix*/ FString(), [CDO](UObject* Subobject, const FString& CanonicalSubobjectName) {
+				TrackDefaultInitializedPropertiesInSubobject(Subobject, CDO);
+			},
+			VerseClassPrivate::ETraverseSubobjectsFlag::NoNameGeneration);
+	}
+}
+
+#endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
 FTopLevelAssetPath UVerseClass::GetReinstancedClassPathName_Impl() const
@@ -287,16 +567,24 @@ const TCHAR* UVerseClass::GetPrefixCPP() const
 
 void UVerseClass::AddPersistentVars(UObject* InObj)
 {
-	Verse::IEngineEnvironment* Environment = Verse::VerseVM::GetEngineEnvironment();
-	ensure(Environment);
-	Environment->AddPersistentVars(InObj, PersistentVars);
+	// UHT generated types will need to be constructed prior to the engine environment.  So only call if we have these vars
+	if (!PersistentVars.IsEmpty())
+	{
+		Verse::IEngineEnvironment* Environment = Verse::VerseVM::GetEngineEnvironment();
+		ensure(Environment);
+		Environment->AddPersistentVars(InObj, PersistentVars);
+	}
 }
 
 void UVerseClass::AddSessionVars(UObject* InObj)
 {
-	Verse::IEngineEnvironment* Environment = Verse::VerseVM::GetEngineEnvironment();
-	ensure(Environment);
-	Environment->AddSessionVars(InObj, SessionVars);
+	// UHT generated types will need to be constructed prior to the engine environment.  So only call if we have these vars
+	if (!SessionVars.IsEmpty())
+	{
+		Verse::IEngineEnvironment* Environment = Verse::VerseVM::GetEngineEnvironment();
+		ensure(Environment);
+		Environment->AddSessionVars(InObj, SessionVars);
+	}
 }
 
 void UVerseClass::PreSave(FObjectPreSaveContext ObjectSaveContext)
@@ -340,9 +628,10 @@ void UVerseClass::CallInitInstanceFunctions(UObject* InObj, FObjectInstancingGra
 	InObj->SetFlags(RF_Transactional);
 #endif
 
-	if (InObj->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+	if (InObj->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeingRegenerated))
 	{
 		// The construction of the CDO should not invoke class blocks.
+		// RF_BeingRegenerated being set means that this object is constructed via the interpreter loop which will take care of initialization itself.
 		return;
 	}
 	if (InstanceGraph && InObj == InstanceGraph->GetDestinationRoot())
@@ -357,6 +646,7 @@ void UVerseClass::CallInitInstanceFunctions(UObject* InObj, FObjectInstancingGra
 		return;
 	}
 
+#if WITH_VERSE_BPVM
 	if (InitInstanceFunction)
 	{
 		// Make sure the function has been loaded and PostLoaded
@@ -369,6 +659,26 @@ void UVerseClass::CallInitInstanceFunctions(UObject* InObj, FObjectInstancingGra
 	}
 
 	CallPropertyInitInstanceFunctions(InObj, InstanceGraph);
+#else
+	// DANGER ZONE: We're allowing VM code to potentially run during post load so fingers crossed it has no side effects
+	Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+	Verse::FOpResult OpResult{Verse::FOpResult::Error};
+	if (Class)
+	{
+		AutoRTFM::Open([&] {
+			Context.EnterVM([&] {
+				Verse::VNativeConstructorWrapper& WrappedObject = Verse::VNativeConstructorWrapper::New(Context, *InObj);
+				OpResult = Class->GetConstructor().InvokeWithSelf(Context, Verse::VValue(WrappedObject), {/*SkipSupers = */ {}, /*SkipBlocks = */ {}});
+			});
+		});
+		ensure(OpResult.IsReturn());
+	}
+	else
+	{
+		// Only instances of UClasses are allowed to not have a VClass
+		ensure(InObj->IsA<UClass>());
+	}
+#endif
 }
 
 void UVerseClass::CallPropertyInitInstanceFunctions(UObject* InObj, FObjectInstancingGraph* InstanceGraph)
@@ -388,7 +698,7 @@ void UVerseClass::CallPropertyInitInstanceFunctions(UObject* InObj, FObjectInsta
 	}
 }
 
-void UVerseClass::InstanceNewSubobjects(UObject* InObj)
+void UVerseClass::InstanceNewSubobjects(TNotNull<UObject*> InObj)
 {
 	bool bHasInstancedProperties = false;
 	for (FProperty* Property = RefLink; Property != nullptr && !bHasInstancedProperties; Property = Property->NextRef)
@@ -438,9 +748,9 @@ void RenameSubobject(UObject* Subobject, const FString& InName)
 	Subobject->Rename(*InName, nullptr, RenameFlags);
 }
 
-void RenameDefaultSubobjectsInternal(UObject* InArchetype, void* ContainerPtr, UStruct* Struct, const FString& Prefix);
+void TraverseSubobjectsInternal(UObject* InObject, void* ContainerPtr, UStruct* Struct, const FString& Prefix, const TFunctionRef<void(UObject* /*Subobject*/, const FString& /*CanonicalSubobjectName*/)> Operation, ETraverseSubobjectsFlag Flags = ETraverseSubobjectsFlag::None);
 
-void RenameDefaultSubobjectsInternal(UObject* InArchetype, void* ContainerPtr, FProperty* RefProperty, const FString& Prefix)
+void TraverseSubobjectsInternal(UObject* InObject, void* ContainerPtr, FProperty* RefProperty, const FString& Prefix, const TFunctionRef<void(UObject* /*Subobject*/, const FString& /*CanonicalSubobjectName*/)> Operation, ETraverseSubobjectsFlag Flags)
 {
 	{
 		UStruct* OwnerStruct = RefProperty ? RefProperty->GetOwner<UStruct>() : nullptr;
@@ -453,33 +763,50 @@ void RenameDefaultSubobjectsInternal(UObject* InArchetype, void* ContainerPtr, F
 		}
 	}
 
+	bool bShouldGenerateSubobjectName = !(Flags & ETraverseSubobjectsFlag::NoNameGeneration);
+
 	if (FObjectProperty* ObjProp = CastField<FObjectProperty>(RefProperty))
 	{
-		// Rename all subobjects referenced by this property (potentially in a C-style array)
+		// Traverse all subobjects referenced by this property (potentially in a C-style array)
 		for (int32 ObjectIndex = 0; ObjectIndex < ObjProp->ArrayDim; ++ObjectIndex)
 		{
 			void* Address = ObjProp->ContainerPtrToValuePtr<void>(ContainerPtr, ObjectIndex);
 			UObject* Subobject = ObjProp->GetObjectPropertyValue(Address);
-			if (Subobject && Subobject->GetOuter() == InArchetype)
+			if (Subobject && Subobject->GetOuter() == InObject)
 			{
-				FString SubobjectName;
-				GenerateSubobjectName(SubobjectName, Prefix, ObjProp, ObjectIndex);
-				RenameSubobject(Subobject, SubobjectName);
+				FString CanonicalSubobjectName;
+
+				if (bShouldGenerateSubobjectName)
+				{
+					GenerateSubobjectName(CanonicalSubobjectName, Prefix, ObjProp, ObjectIndex);
+				}
+
+				Operation(Subobject, CanonicalSubobjectName);
 			}
 		}
 	}
 	else if (FArrayProperty* ArrayProp = CastField<FArrayProperty>(RefProperty))
 	{
-		// Rename all subobjects referenced by this array property (potentially in a C-style array)
+		// Traverse all subobjects referenced by this array property (potentially in a C-style array)
 		for (int32 Index = 0; Index < ArrayProp->ArrayDim; ++Index)
 		{
 			FScriptArrayHelper ArrayHelper(ArrayProp, ArrayProp->ContainerPtrToValuePtr<void>(ContainerPtr, Index));
-			for (int32 ElementIndex = 0; ElementIndex < ArrayHelper.Num(); ++ElementIndex)
+
+			// When traversing from an Optional property we could be dealing with an 'unset' (or invalid)
+			// array here. For this reason use the unchecked variant.
+			int32 ArrayNum = ArrayHelper.NumUnchecked();
+
+			for (int32 ElementIndex = 0; ElementIndex < ArrayNum; ++ElementIndex)
 			{
 				FString NewPrefix;
-				GenerateSubobjectName(NewPrefix, Prefix, ArrayProp, ElementIndex);
+
+				if (bShouldGenerateSubobjectName)
+				{
+					GenerateSubobjectName(NewPrefix, Prefix, ArrayProp, ElementIndex);
+				}
+
 				void* ElementAddress = ArrayHelper.GetRawPtr(ElementIndex);
-				RenameDefaultSubobjectsInternal(InArchetype, ElementAddress, ArrayProp->Inner, NewPrefix);
+				TraverseSubobjectsInternal(InObject, ElementAddress, ArrayProp->Inner, NewPrefix, Operation, Flags);
 			}
 		}
 	}
@@ -488,14 +815,23 @@ void RenameDefaultSubobjectsInternal(UObject* InArchetype, void* ContainerPtr, F
 		for (int32 Index = 0; Index < SetProp->ArrayDim; ++Index)
 		{
 			FScriptSetHelper SetHelper(SetProp, SetProp->ContainerPtrToValuePtr<void>(ContainerPtr, Index));
-			for (int32 ElementIndex = 0, Count = SetHelper.Num(); Count; ++ElementIndex)
+
+			// See comment for Array properties.
+			int32 SetNum = SetHelper.NumUnchecked();
+
+			for (int32 ElementIndex = 0, Count = SetNum; Count; ++ElementIndex)
 			{
 				if (SetHelper.IsValidIndex(ElementIndex))
 				{
 					FString NewPrefix;
-					GenerateSubobjectName(NewPrefix, Prefix, SetProp, ElementIndex);
+
+					if (bShouldGenerateSubobjectName)
+					{
+						GenerateSubobjectName(NewPrefix, Prefix, SetProp, ElementIndex);
+					}
+
 					void* ElementAddress = SetHelper.GetElementPtr(ElementIndex);
-					RenameDefaultSubobjectsInternal(InArchetype, ElementAddress, SetProp->ElementProp, NewPrefix);
+					TraverseSubobjectsInternal(InObject, ElementAddress, SetProp->ElementProp, NewPrefix, Operation, Flags);
 					--Count;
 				}
 			}
@@ -506,16 +842,25 @@ void RenameDefaultSubobjectsInternal(UObject* InArchetype, void* ContainerPtr, F
 		for (int32 Index = 0; Index < MapProp->ArrayDim; ++Index)
 		{
 			FScriptMapHelper MapHelper(MapProp, MapProp->ContainerPtrToValuePtr<void>(ContainerPtr, Index));
-			for (int32 ElementIndex = 0, Count = MapHelper.Num(); Count; ++ElementIndex)
+
+			// See comment for Array properties.
+			int32 MapNum = MapHelper.NumUnchecked();
+
+			for (int32 ElementIndex = 0, Count = MapNum; Count; ++ElementIndex)
 			{
 				if (MapHelper.IsValidIndex(ElementIndex))
 				{
 					FString NewPrefix;
-					GenerateSubobjectName(NewPrefix, Prefix, MapProp, ElementIndex);
+
+					if (bShouldGenerateSubobjectName)
+					{
+						GenerateSubobjectName(NewPrefix, Prefix, MapProp, ElementIndex);
+					}
+
 					uint8* ValuePairPtr = MapHelper.GetPairPtr(ElementIndex);
 
-					RenameDefaultSubobjectsInternal(InArchetype, ValuePairPtr, MapProp->KeyProp, NewPrefix + TEXT("_Key"));
-					RenameDefaultSubobjectsInternal(InArchetype, ValuePairPtr, MapProp->ValueProp, NewPrefix + TEXT("_Value"));
+					TraverseSubobjectsInternal(InObject, ValuePairPtr, MapProp->KeyProp, NewPrefix + TEXT("_Key"), Operation, Flags);
+					TraverseSubobjectsInternal(InObject, ValuePairPtr, MapProp->ValueProp, NewPrefix + TEXT("_Value"), Operation, Flags);
 
 					--Count;
 				}
@@ -527,9 +872,14 @@ void RenameDefaultSubobjectsInternal(UObject* InArchetype, void* ContainerPtr, F
 		for (int32 Index = 0; Index < StructProp->ArrayDim; ++Index)
 		{
 			FString NewPrefix;
-			GenerateSubobjectName(NewPrefix, Prefix, StructProp, Index);
+
+			if (bShouldGenerateSubobjectName)
+			{
+				GenerateSubobjectName(NewPrefix, Prefix, StructProp, Index);
+			}
+
 			void* StructAddress = StructProp->ContainerPtrToValuePtr<void>(ContainerPtr, Index);
-			RenameDefaultSubobjectsInternal(InArchetype, StructAddress, StructProp->Struct, NewPrefix);
+			TraverseSubobjectsInternal(InObject, StructAddress, StructProp->Struct, NewPrefix, Operation, Flags);
 		}
 	}
 	else if (FOptionalProperty* OptionProp = CastField<FOptionalProperty>(RefProperty))
@@ -544,18 +894,21 @@ void RenameDefaultSubobjectsInternal(UObject* InArchetype, void* ContainerPtr, F
 			// Update the prefix only if this is an actual C-style array
 			if (OptionProp->ArrayDim > 1)
 			{
-				GenerateSubobjectName(NewPrefix, Prefix, OptionProp, Index);
+				if (bShouldGenerateSubobjectName)
+				{
+					GenerateSubobjectName(NewPrefix, Prefix, OptionProp, Index);
+				}
 			}
-			RenameDefaultSubobjectsInternal(InArchetype, ValueAddress, ValueProp, NewPrefix);
+			TraverseSubobjectsInternal(InObject, ValueAddress, ValueProp, NewPrefix, Operation, Flags);
 		}
 	}
 }
 
-void RenameDefaultSubobjectsInternal(UObject* InArchetype, void* ContainerPtr, UStruct* Struct, const FString& Prefix)
+void TraverseSubobjectsInternal(UObject* InObject, void* ContainerPtr, UStruct* Struct, const FString& Prefix, const TFunctionRef<void(UObject* /*Subobject*/, const FString& /*CanonicalSubobjectName*/)> Operation, ETraverseSubobjectsFlag Flags)
 {
 	for (FProperty* RefProperty = Struct->RefLink; RefProperty; RefProperty = RefProperty->NextRef)
 	{
-		RenameDefaultSubobjectsInternal(InArchetype, ContainerPtr, RefProperty, Prefix);
+		TraverseSubobjectsInternal(InObject, ContainerPtr, RefProperty, Prefix, Operation, Flags);
 	}
 }
 
@@ -563,7 +916,47 @@ void RenameDefaultSubobjectsInternal(UObject* InArchetype, void* ContainerPtr, U
 
 void UVerseClass::RenameDefaultSubobjects(UObject* InObject)
 {
-	VerseClassPrivate::RenameDefaultSubobjectsInternal(InObject, InObject, InObject->GetClass(), FString());
+	VerseClassPrivate::TraverseSubobjectsInternal(InObject, InObject, InObject->GetClass(), /*Prefix*/ FString(), [](UObject* Subobject, const FString& CanonicalSubobjectName) {
+		VerseClassPrivate::RenameSubobject(Subobject, CanonicalSubobjectName);
+	});
+}
+
+bool UVerseClass::ValidateSubobjectArchetypes(UObject* InObject, UObject* InArchetype)
+{
+	bool bIsValid = true;
+
+	check(InObject);
+
+	if (InArchetype)
+	{
+		VerseClassPrivate::TraverseSubobjectsInternal(InObject, InObject, InObject->GetClass(), /*Prefix*/ FString(), [InArchetype, &bIsValid](UObject* Subobject, const FString& CanonicalSubobjectName) {
+			if (!CanonicalSubobjectName.Equals(Subobject->GetName()))
+			{
+				UObject* SubArchetypeInOwnerArchetype = static_cast<UObject*>(FindObjectWithOuter(InArchetype, Subobject->GetClass(), Subobject->GetFName()));
+
+				if (!SubArchetypeInOwnerArchetype)
+				{
+					const TCHAR* CanonicalSubobjectNameCStr = CanonicalSubobjectName.GetCharArray().GetData();
+
+					UObject* ExpectedSubArchetype = static_cast<UObject*>(FindObjectWithOuter(InArchetype, Subobject->GetClass(), CanonicalSubobjectNameCStr));
+
+					if (ExpectedSubArchetype)
+					{
+						UObject* SubArchetype = Subobject->GetArchetype();
+						FString SubArchetypePath = SubArchetype ? SubArchetype->GetPathName() : FString();
+						FString ExpectedSubArchetypePath = ExpectedSubArchetype->GetPathName();
+
+						UE_LOG(LogSolGeneratedClass, Display, TEXT("Incorrectly named Verse sub-object: '%s', expected name: '%s' (path: '%s', archetype path: '%s', expected archetype path: '%s')"),
+							*Subobject->GetName(), CanonicalSubobjectNameCStr, *Subobject->GetPathName(), *SubArchetypePath, *ExpectedSubArchetypePath);
+
+						bIsValid = false;
+					}
+				}
+			}
+		});
+	}
+
+	return bIsValid;
 }
 
 int32 UVerseClass::GetVerseFunctionParameterCount(UFunction* Func)
@@ -652,6 +1045,324 @@ void UVerseClass::AddReferencedObjects(UObject* InThis, FReferenceCollector& Col
 	Super::AddReferencedObjects(InThis, Collector);
 	UVerseClass* This = static_cast<UVerseClass*>(InThis);
 	Collector.AddReferencedVerseValue(This->Shape);
-	Collector.AddReferencedVerseValue(This->Class);
+}
+#endif
+
+namespace VerseClassPrivate
+{
+
+#if WITH_EDITOR
+// Property attributes used by the editor implementation. Set here to avoid requiring a recompile on cooked class types.
+static const FName MD_EditInline(TEXT("EditInline"));
+static const FName MD_SupportsDynamicInstance(TEXT("SupportsDynamicInstance"));
+#endif // WITH_EDITOR
+
+// Determines if the given property can be treated as an instanced reference.
+bool CanTreatAsInstancedProperty(FProperty* RefProp)
+{
+	// The 'self' member of a task class must be handled as a special case, since it is implicitly bound at compile time.
+	static const FName ContextSelfName("_Self");
+	const bool bHasTaskClassNamePrefix = RefProp->GetOwnerClass()->GetName().StartsWith(Verse::FPackageName::TaskUClassPrefix);
+	if (bHasTaskClassNamePrefix
+		&& RefProp->HasAnyPropertyFlags(CPF_Parm)
+		&& RefProp->GetFName() == ContextSelfName)
+	{
+		return false;
+	}
+
+	return true;
+}
+
+// Used to recursively apply instanced class property flags to an object property when dynamic subobject instancing is disabled.
+void ApplyInstancedObjectPropertyFlags(FProperty* RefProp)
+{
+	if (FArrayProperty* ArrayProperty = CastField<FArrayProperty>(RefProp))
+	{
+		ApplyInstancedObjectPropertyFlags(ArrayProperty->Inner);
+		if (ArrayProperty->Inner->ContainsInstancedObjectProperty())
+		{
+			ArrayProperty->SetPropertyFlags(CPF_ContainsInstancedReference);
+		}
+	}
+	else if (FSetProperty* SetProperty = CastField<FSetProperty>(RefProp))
+	{
+		ApplyInstancedObjectPropertyFlags(SetProperty->ElementProp);
+		if (SetProperty->ElementProp->ContainsInstancedObjectProperty())
+		{
+			SetProperty->SetPropertyFlags(CPF_ContainsInstancedReference);
+		}
+	}
+	else if (FMapProperty* MapProperty = CastField<FMapProperty>(RefProp))
+	{
+		ApplyInstancedObjectPropertyFlags(MapProperty->KeyProp);
+		ApplyInstancedObjectPropertyFlags(MapProperty->ValueProp);
+		if (MapProperty->KeyProp->ContainsInstancedObjectProperty()
+			|| MapProperty->ValueProp->ContainsInstancedObjectProperty())
+		{
+			MapProperty->SetPropertyFlags(CPF_ContainsInstancedReference);
+		}
+	}
+	else if (FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(RefProp))
+	{
+		ApplyInstancedObjectPropertyFlags(OptionalProperty->GetValueProperty());
+		if (OptionalProperty->GetValueProperty()->ContainsInstancedObjectProperty())
+		{
+			OptionalProperty->SetPropertyFlags(CPF_ContainsInstancedReference);
+		}
+	}
+	else if (FStructProperty* StructProperty = CastField<FStructProperty>(RefProp))
+	{
+		// Note: When instanced reference semantics are used, the Verse compiler always applies this to struct properties,
+		// regardless of whether or not the struct has any instanced reference fields. I am choosing to emulate that here.
+		StructProperty->SetPropertyFlags(CPF_ContainsInstancedReference);
+	}
+	else if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(RefProp))
+	{
+		ObjectProperty->SetPropertyFlags(CPF_PersistentInstance | CPF_ExportObject | CPF_InstancedReference);
+#if WITH_EDITOR
+		// This is imposed by the @editable attribute when instanced reference semantics are enabled in the absence of
+		// "editinline" meta. See ProcessEditableUeProperty() / "verse.EditInlineSubobjectProperties" for more context.
+		if (!ObjectProperty->HasMetaData(MD_EditInline))
+		{
+			ObjectProperty->SetMetaData(MD_SupportsDynamicInstance, TEXT("true"));
+		}
+#endif // WITH_EDITOR
+	}
+#if WITH_VERSE_BPVM
+	else if (FVerseDynamicProperty* DynamicProperty = CastField<FVerseDynamicProperty>(RefProp))
+	{
+		DynamicProperty->SetPropertyFlags(CPF_InstancedReference);
+	}
+#endif // WITH_VERSE_BPVM
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	else if (FVRestValueProperty* RestValueProperty = CastField<FVRestValueProperty>(RefProp))
+	{
+		RestValueProperty->SetPropertyFlags(CPF_InstancedReference);
+	}
+#endif
+}
+
+// Used to recursively clear instanced class property flags from an object property when dynamic subobject instancing is enabled.
+void ClearInstancedObjectPropertyFlags(FProperty* RefProp)
+{
+	if (FArrayProperty* ArrayProperty = CastField<FArrayProperty>(RefProp))
+	{
+		if (ArrayProperty->Inner->ContainsInstancedObjectProperty())
+		{
+			ArrayProperty->ClearPropertyFlags(CPF_ContainsInstancedReference);
+		}
+
+		ClearInstancedObjectPropertyFlags(ArrayProperty->Inner);
+	}
+	else if (FSetProperty* SetProperty = CastField<FSetProperty>(RefProp))
+	{
+		if (SetProperty->ElementProp->ContainsInstancedObjectProperty())
+		{
+			SetProperty->ClearPropertyFlags(CPF_ContainsInstancedReference);
+		}
+
+		ClearInstancedObjectPropertyFlags(SetProperty->ElementProp);
+	}
+	else if (FMapProperty* MapProperty = CastField<FMapProperty>(RefProp))
+	{
+		if (MapProperty->KeyProp->ContainsInstancedObjectProperty()
+			|| MapProperty->ValueProp->ContainsInstancedObjectProperty())
+		{
+			MapProperty->ClearPropertyFlags(CPF_ContainsInstancedReference);
+		}
+
+		ClearInstancedObjectPropertyFlags(MapProperty->KeyProp);
+		ClearInstancedObjectPropertyFlags(MapProperty->ValueProp);
+	}
+	else if (FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(RefProp))
+	{
+		if (OptionalProperty->GetValueProperty()->ContainsInstancedObjectProperty())
+		{
+			OptionalProperty->ClearPropertyFlags(CPF_ContainsInstancedReference);
+		}
+
+		ClearInstancedObjectPropertyFlags(OptionalProperty->GetValueProperty());
+	}
+	else if (FStructProperty* StructProperty = CastField<FStructProperty>(RefProp))
+	{
+		// Note: When instanced reference semantics are used, the Verse compiler always applies this to struct properties,
+		// regardless of whether or not the struct has any instanced reference fields. I am choosing to emulate that here.
+		StructProperty->ClearPropertyFlags(CPF_ContainsInstancedReference);
+	}
+	else if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(RefProp))
+	{
+		ObjectProperty->ClearPropertyFlags(CPF_PersistentInstance | CPF_ExportObject | CPF_InstancedReference);
+#if WITH_EDITOR
+		// This is imposed by the @editable attribute when instanced reference semantics are enabled in the absence of
+		// "editinline" meta. See ProcessEditableUeProperty() / "verse.EditInlineSubobjectProperties" for more context.
+		if (!ObjectProperty->HasMetaData(MD_EditInline))
+		{
+			ObjectProperty->RemoveMetaData(MD_SupportsDynamicInstance);
+		}
+#endif // WITH_EDITOR
+	}
+#if WITH_VERSE_BPVM
+	else if (FVerseDynamicProperty* DynamicProperty = CastField<FVerseDynamicProperty>(RefProp))
+	{
+		DynamicProperty->ClearPropertyFlags(CPF_InstancedReference);
+	}
+#endif // WITH_VERSE_BPVM
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	else if (FVRestValueProperty* RestValueProperty = CastField<FVRestValueProperty>(RefProp))
+	{
+		RestValueProperty->ClearPropertyFlags(CPF_InstancedReference);
+	}
+#endif
+}
+
+} // namespace VerseClassPrivate
+
+void UVerseClass::EnableDynamicInstancedReferenceSupport()
+{
+	// Nothing to do if already enabled.
+	if (SupportsDynamicInstancedReference())
+	{
+		return;
+	}
+
+	// Clear instanced property flags to simulate being compiled with instanced reference semantics disabled.
+	for (FProperty* RefProp = RefLink; RefProp && RefProp->GetOwnerClass() == this; RefProp = RefProp->NextRef)
+	{
+		if (VerseClassPrivate::CanTreatAsInstancedProperty(RefProp))
+		{
+			VerseClassPrivate::ClearInstancedObjectPropertyFlags(RefProp);
+		}
+	}
+
+	// Signal that this class no longer has explicitly-instanced properties and now supports dynamic instancing.
+	SolClassFlags &= ~VCLASS_HasInstancedSemantics;
+}
+
+void UVerseClass::DisableDynamicInstancedReferenceSupport()
+{
+	// Nothing to do if already disabled.
+	if (!SupportsDynamicInstancedReference())
+	{
+		return;
+	}
+
+	// Apply instanced property flags to allow instancing to work without dynamic references (legacy mode).
+	for (FProperty* RefProp = RefLink; RefProp && RefProp->GetOwnerClass() == this; RefProp = RefProp->NextRef)
+	{
+		if (VerseClassPrivate::CanTreatAsInstancedProperty(RefProp))
+		{
+			VerseClassPrivate::ApplyInstancedObjectPropertyFlags(RefProp);
+		}
+	}
+
+	// Signal that this class now has explicitly-instanced properties and no longer supports dynamic instancing.
+	SolClassFlags |= VCLASS_HasInstancedSemantics;
+}
+
+UVerseClass::FStaleClassInfo UVerseClass::ResetUHTNative()
+{
+	check(IsUHTNative());
+
+	FStaleClassInfo StaleState;
+	StaleState.SourceClass = this;
+	Swap(StaleState.DisplayNameToUENameFunctionMap, DisplayNameToUENameFunctionMap);
+	Swap(StaleState.FunctionMangledNames, FunctionMangledNames);
+	Swap(StaleState.TaskClasses, TaskClasses);
+	StripVerseGeneratedFunctions(&StaleState.Children);
+	return StaleState;
+}
+
+void UVerseClass::StripVerseGeneratedFunctions(TArray<TKeyValuePair<FName, TObjectPtr<UField>>>* StrippedFields)
+{
+	UField* Current = Children;
+	Children = nullptr;
+	UField::FLinkedListBuilder KeepBuilder(ToRawPtr(MutableView(Children)));
+	while (Current != nullptr)
+	{
+		UField* NextField = Current->Next;
+		Current->Next = nullptr;
+		if (UVerseFunction::IsVerseGeneratedFunction(Current))
+		{
+			if (UFunction* AsFunction = Cast<UFunction>(Current))
+			{
+				RemoveFunctionFromFunctionMap(AsFunction);
+				FName OriginalName = AsFunction->GetFName();
+				Verse::Names::MakeTypeDead(AsFunction, AsFunction->GetOuter());
+				if (StrippedFields != nullptr)
+				{
+					StrippedFields->Emplace(OriginalName, AsFunction);
+				}
+			}
+		}
+		else
+		{
+			KeepBuilder.AppendNoTerminate(*Current);
+		}
+		Current = NextField;
+	}
+}
+
+#if WITH_VERSE_BPVM
+void UVerseClass::BindVerseFunction(const char* DecoratedFunctionName, FNativeFuncPtr NativeThunkPtr)
+{
+	FString UEName = Verse::Names::VerseFuncToUEName(FString(DecoratedFunctionName));
+	FName UEFName = FName(UEName);
+
+	// If this class has yet to be loaded, or was just loaded, deal with it later in UVerseClass::Link
+	if (!HasAnyFlags(RF_NeedLoad | RF_WasLoaded))
+	{
+		// Not a loaded class, bind immediately
+		UFunction* UeFunction = FindFunctionByName(UEFName);
+		if (ensureAlwaysMsgf(UeFunction, TEXT("Missing generated function: `%s.%s`"), *GetName(), *UEName))
+		{
+			UeFunction->SetNativeFunc(NativeThunkPtr);
+			UeFunction->FunctionFlags |= FUNC_Native;
+		}
+	}
+
+	// Register this native call in the NativeFunctionLookupTable
+	FNativeFunctionLookup* FuncMapping = NativeFunctionLookupTable.FindByPredicate([UEFName](const FNativeFunctionLookup& NativeFunctionLookup) {
+		return UEFName == NativeFunctionLookup.Name;
+	});
+	if (FuncMapping == nullptr)
+	{
+		NativeFunctionLookupTable.Emplace(UEFName, NativeThunkPtr);
+	}
+	else
+	{
+		FuncMapping->Pointer = NativeThunkPtr;
+	}
+}
+#endif
+
+#if WITH_VERSE_BPVM
+void UVerseClass::BindVerseCoroClass(const char* DecoratedFunctionName, FNativeFuncPtr NativeThunkPtr)
+{
+	FString UEName = Verse::Names::VerseFuncToUEName(FString(DecoratedFunctionName));
+
+	const FString TaskClassName = Verse::FPackageName::GetTaskUClassName(*this, *UEName);
+	UVerseClass* TaskClass = FindObject<UVerseClass>(GetOutermost(), *TaskClassName);
+	if (ensureAlwaysMsgf(TaskClass, TEXT("Failed to find coroutine task class: `%s`"), *TaskClassName))
+	{
+		TaskClass->BindVerseFunction("Update", NativeThunkPtr);
+	}
+}
+#endif
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void UVerseClass::SetVerseCallableThunks(const FVerseCallableThunk* InThunks, uint32 NumThunks)
+{
+	VerseCallableThunks.Empty();
+	VerseCallableThunks.Append(InThunks, NumThunks);
+}
+#endif
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void UVerseClass::BindVerseCallableFunctions(Verse::VPackage* VersePackage, FUtf8StringView VerseScopePath)
+{
+	for (const FVerseCallableThunk& Thunk : VerseCallableThunks)
+	{
+		Verse::VNativeFunction::SetThunk(VersePackage, VerseScopePath, Thunk.NameUTF8, Thunk.Pointer);
+	}
 }
 #endif

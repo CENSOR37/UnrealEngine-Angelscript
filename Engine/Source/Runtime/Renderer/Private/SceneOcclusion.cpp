@@ -163,7 +163,7 @@ const uint8* FSceneViewState::ResolvePrecomputedVisibilityData(FViewInfo& View, 
 					const FPrecomputedVisibilityCell& CurrentCell = Handler.PrecomputedVisibilityCellBuckets[BucketIndex].Cells[CellIndex];
 					// Construct the cell's bounds
 					const FBox CellBounds(CurrentCell.Min, CurrentCell.Min + FVector(Handler.PrecomputedVisibilityCellSizeXY, Handler.PrecomputedVisibilityCellSizeXY, Handler.PrecomputedVisibilityCellSizeZ));
-					if (View.ViewFrustum.IntersectBox(CellBounds.GetCenter(), CellBounds.GetExtent()))
+					if (View.GetCullingFrustum().IntersectBox(CellBounds.GetCenter(), CellBounds.GetExtent()))
 					{
 						DrawWireBox(&VisibilityCellsPDI, CellBounds, FColor(50, 50, 255), SDPG_World);
 					}
@@ -172,7 +172,7 @@ const uint8* FSceneViewState::ResolvePrecomputedVisibilityData(FViewInfo& View, 
 		}
 
 		//Determine view origin
-		FVector ViewOrigin = View.ViewMatrices.GetViewOrigin();
+		FVector ViewOrigin = View.CullingOrigin;
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 		if (const FViewMatrices* FrozenViewMatrices = GetFrozenViewMatrices())
 		{
@@ -341,18 +341,23 @@ public:
 		const uint32 Stride = sizeof(uint16);
 		const uint32 SizeInBytes = MaxBatchedPrimitives * NUM_CUBE_VERTICES * Stride;
 
-		FRHIResourceCreateInfo CreateInfo(TEXT("FOcclusionQueryIndexBuffer"));
-		IndexBufferRHI = RHICmdList.CreateBuffer(SizeInBytes, BUF_Static | BUF_IndexBuffer, Stride, ERHIAccess::VertexOrIndexBuffer, CreateInfo);
-		uint16* RESTRICT Indices = (uint16*) RHICmdList.LockBuffer(IndexBufferRHI, 0, SizeInBytes, RLM_WriteOnly);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateIndex(TEXT("FOcclusionQueryIndexBuffer"), SizeInBytes, Stride)
+			.AddUsage(EBufferUsageFlags::Static)
+			.SetInitialState(ERHIAccess::VertexOrIndexBuffer)
+			.SetInitActionInitializer();
 
-		for(uint32 PrimitiveIndex = 0;PrimitiveIndex < MaxBatchedPrimitives;PrimitiveIndex++)
+		TRHIBufferInitializer<uint16> Indices = RHICmdList.CreateBufferInitializer(CreateDesc);
+
+		for (uint32 PrimitiveIndex = 0; PrimitiveIndex < MaxBatchedPrimitives; PrimitiveIndex++)
 		{
 			for(int32 Index = 0;Index < NUM_CUBE_VERTICES;Index++)
 			{
 				Indices[PrimitiveIndex * NUM_CUBE_VERTICES + Index] = PrimitiveIndex * 8 + GCubeIndices[Index];
 			}
 		}
-		RHICmdList.UnlockBuffer(IndexBufferRHI);
+
+		IndexBufferRHI = Indices.Finalize();
 	}
 };
 TGlobalResource<FOcclusionQueryIndexBuffer> GOcclusionQueryIndexBuffer;
@@ -444,11 +449,12 @@ void FFrameBasedOcclusionQueryPool::AdvanceFrame(uint32 InOcclusionFrameCounter,
 	FrameQueries[CurrentFrameIndex].OcclusionFrameCounter = OcclusionFrameCounter;
 }
 
-FOcclusionQueryBatcher::FOcclusionQueryBatcher(class FSceneViewState* ViewState,uint32 InMaxBatchedPrimitives)
+FOcclusionQueryBatcher::FOcclusionQueryBatcher(class FSceneViewState* ViewState,uint32 InMaxBatchedPrimitives, uint32 InNumInstances)
 :	CurrentBatchOcclusionQuery(NULL)
 ,	MaxBatchedPrimitives(InMaxBatchedPrimitives)
 ,	NumBatchedPrimitives(0)
 ,	OcclusionQueryPool(ViewState ? &ViewState->PrimitiveOcclusionQueryPool : NULL)
+,	NumInstances(InNumInstances)
 {}
 
 FOcclusionQueryBatcher::~FOcclusionQueryBatcher()
@@ -481,7 +487,7 @@ void FOcclusionQueryBatcher::Flush(FRHICommandList& RHICmdList)
 				/*NumVertices=*/ 8 * NumPrimitivesThisBatch,
 				/*StartIndex=*/ 0,
 				/*NumPrimitives=*/ 12 * NumPrimitivesThisBatch,
-				/*NumInstances=*/ 1
+				/*NumInstances=*/ NumInstances
 				);
 			RHICmdList.EndRenderQuery(BatchOcclusionQuery);
 		}
@@ -611,15 +617,17 @@ static void ExecutePointLightShadowOcclusionQuery(FRHICommandList& RHICmdList, F
 	RHICmdList.EndRenderQuery(ShadowOcclusionQuery);
 }
 
-static void PrepareDirectionalLightShadowOcclusionQuery(uint32& BaseVertexIndex, FVector3f* DestinationBuffer, const FViewInfo& View, const FProjectedShadowInfo& ProjectedShadowInfo)
+static void PrepareDirectionalLightShadowOcclusionQuery(uint32& BaseVertexIndex, TRHIBufferInitializer<FVector3f>& DestinationBuffer, const FViewInfo& View, const FProjectedShadowInfo& ProjectedShadowInfo)
 {
-	const FMatrix& ViewMatrix = View.ShadowViewMatrices.GetViewMatrix();
-	const FMatrix& ProjectionMatrix = View.ShadowViewMatrices.GetProjectionMatrix();
+	const FViewMatrices& ViewMatrices = View.GetShadowViewMatrices();
+
+	const FMatrix& ViewMatrix = ViewMatrices.GetViewMatrix();
+	const FMatrix& ProjectionMatrix = ViewMatrices.GetProjectionMatrix();
 	const FVector CameraDirection = ViewMatrix.GetColumn(2);
 	const float SplitNear = ProjectedShadowInfo.CascadeSettings.SplitNear;
 
 	float AspectRatio = ProjectionMatrix.M[1][1] / ProjectionMatrix.M[0][0];
-	float HalfFOV = View.ShadowViewMatrices.IsPerspectiveProjection() ? FMath::Atan(1.0f / ProjectionMatrix.M[0][0]) : PI / 4.0f;
+	float HalfFOV = ViewMatrices.IsPerspectiveProjection() ? FMath::Atan(1.0f / ProjectionMatrix.M[0][0]) : PI / 4.0f;
 
 	// Build the camera frustum for this cascade
 	const float StartHorizontalLength = SplitNear * FMath::Tan(HalfFOV);
@@ -654,13 +662,12 @@ static void ExecuteDirectionalLightShadowOcclusionQuery(FRHICommandList& RHICmdL
 	RHICmdList.EndRenderQuery(ShadowOcclusionQuery);
 }
 
-static void PrepareProjectedShadowOcclusionQuery(uint32& BaseVertexIndex, FVector3f* DestinationBuffer, const FViewInfo& View, const FProjectedShadowInfo& ProjectedShadowInfo)
+static void PrepareProjectedShadowOcclusionQuery(uint32& BaseVertexIndex, TRHIBufferInitializer<FVector3f>& DestinationBuffer, const FViewInfo& View, const FProjectedShadowInfo& ProjectedShadowInfo)
 {
 	// The shadow transforms and view transforms are relative to different origins, so the world coordinates need to
 	// be translated.
 	const FVector4f PreShadowToPreViewTranslation(FVector3f(View.ViewMatrices.GetPreViewTranslation() - ProjectedShadowInfo.PreShadowTranslation), 0);
 
-	FVector3f* Vertices = &DestinationBuffer[BaseVertexIndex];
 	// Generate vertices for the shadow's frustum.
 	for (uint32 Z = 0; Z < 2; Z++)
 	{
@@ -676,7 +683,9 @@ static void PrepareProjectedShadowOcclusionQuery(uint32& BaseVertexIndex, FVecto
 						1.0f)
 				);
 				const FVector3f ProjectedVertex = UnprojectedVertex / UnprojectedVertex.W + PreShadowToPreViewTranslation;
-				Vertices[GetCubeVertexIndex(X, Y, Z)] = ProjectedVertex;
+				const uint16 CubeVertexIndex = GetCubeVertexIndex(X, Y, Z);
+
+				DestinationBuffer.WriteValueAtIndex(BaseVertexIndex + CubeVertexIndex, ProjectedVertex);
 			}
 		}
 	}
@@ -701,7 +710,7 @@ static bool AllocatePlanarReflectionOcclusionQuery(const FViewInfo& View, const 
 	
 	bool bAllowBoundsTest = false;
 	
-	if (View.ViewFrustum.IntersectBox(SceneProxy->WorldBounds.GetCenter(), SceneProxy->WorldBounds.GetExtent()))
+	if (View.GetCullingFrustum().IntersectBox(SceneProxy->WorldBounds.GetCenter(), SceneProxy->WorldBounds.GetExtent()))
 	{
 		const FBoxSphereBounds OcclusionBounds(SceneProxy->WorldBounds);
 		
@@ -743,20 +752,19 @@ static bool AllocatePlanarReflectionOcclusionQuery(const FViewInfo& View, const 
 	return bAllowBoundsTest;
 }
 
-static void PreparePlanarReflectionOcclusionQuery(uint32& BaseVertexIndex, FVector3f* DestinationBuffer, const FViewInfo& View, const FPlanarReflectionSceneProxy* SceneProxy)
+static void PreparePlanarReflectionOcclusionQuery(uint32& BaseVertexIndex, TRHIBufferInitializer<FVector3f>& DestinationBuffer, const FViewInfo& View, const FPlanarReflectionSceneProxy* SceneProxy)
 {
-	float* Vertices = (float*)(&DestinationBuffer[BaseVertexIndex]);
-
 	const FVector3f PrimitiveBoxMin = FVector3f(SceneProxy->WorldBounds.Min + View.ViewMatrices.GetPreViewTranslation());
 	const FVector3f PrimitiveBoxMax = FVector3f(SceneProxy->WorldBounds.Max + View.ViewMatrices.GetPreViewTranslation());
-	Vertices[0] = PrimitiveBoxMin.X; Vertices[1] = PrimitiveBoxMin.Y; Vertices[2] = PrimitiveBoxMin.Z;
-	Vertices[3] = PrimitiveBoxMin.X; Vertices[4] = PrimitiveBoxMin.Y; Vertices[5] = PrimitiveBoxMax.Z;
-	Vertices[6] = PrimitiveBoxMin.X; Vertices[7] = PrimitiveBoxMax.Y; Vertices[8] = PrimitiveBoxMin.Z;
-	Vertices[9] = PrimitiveBoxMin.X; Vertices[10] = PrimitiveBoxMax.Y; Vertices[11] = PrimitiveBoxMax.Z;
-	Vertices[12] = PrimitiveBoxMax.X; Vertices[13] = PrimitiveBoxMin.Y; Vertices[14] = PrimitiveBoxMin.Z;
-	Vertices[15] = PrimitiveBoxMax.X; Vertices[16] = PrimitiveBoxMin.Y; Vertices[17] = PrimitiveBoxMax.Z;
-	Vertices[18] = PrimitiveBoxMax.X; Vertices[19] = PrimitiveBoxMax.Y; Vertices[20] = PrimitiveBoxMin.Z;
-	Vertices[21] = PrimitiveBoxMax.X; Vertices[22] = PrimitiveBoxMax.Y; Vertices[23] = PrimitiveBoxMax.Z;
+
+	DestinationBuffer.WriteValueAtIndex(BaseVertexIndex + 0, FVector3f(PrimitiveBoxMin.X, PrimitiveBoxMin.Y, PrimitiveBoxMin.Z));
+	DestinationBuffer.WriteValueAtIndex(BaseVertexIndex + 1, FVector3f(PrimitiveBoxMin.X, PrimitiveBoxMin.Y, PrimitiveBoxMax.Z));
+	DestinationBuffer.WriteValueAtIndex(BaseVertexIndex + 2, FVector3f(PrimitiveBoxMin.X, PrimitiveBoxMax.Y, PrimitiveBoxMin.Z));
+	DestinationBuffer.WriteValueAtIndex(BaseVertexIndex + 3, FVector3f(PrimitiveBoxMin.X, PrimitiveBoxMax.Y, PrimitiveBoxMax.Z));
+	DestinationBuffer.WriteValueAtIndex(BaseVertexIndex + 4, FVector3f(PrimitiveBoxMax.X, PrimitiveBoxMin.Y, PrimitiveBoxMin.Z));
+	DestinationBuffer.WriteValueAtIndex(BaseVertexIndex + 5, FVector3f(PrimitiveBoxMax.X, PrimitiveBoxMin.Y, PrimitiveBoxMax.Z));
+	DestinationBuffer.WriteValueAtIndex(BaseVertexIndex + 6, FVector3f(PrimitiveBoxMax.X, PrimitiveBoxMax.Y, PrimitiveBoxMin.Z));
+	DestinationBuffer.WriteValueAtIndex(BaseVertexIndex + 7, FVector3f(PrimitiveBoxMax.X, PrimitiveBoxMax.Y, PrimitiveBoxMax.Z));
 
 	BaseVertexIndex += 8;
 }
@@ -912,18 +920,13 @@ class FHZBTestPS : public FGlobalShader
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, HZBTexture)
-		SHADER_PARAMETER_SAMPLER(SamplerState, HZBSampler)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FHZBParameters, HZBParameters)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BoundsCenterTexture)
 		SHADER_PARAMETER_SAMPLER(SamplerState, BoundsCenterSampler)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BoundsExtentTexture)
 		SHADER_PARAMETER_SAMPLER(SamplerState, BoundsExtentSampler)
 
 		SHADER_PARAMETER(FVector2f, InvTestTargetSize)
-		SHADER_PARAMETER(FVector2f, HZBSize)
-		SHADER_PARAMETER(FVector2f, HZBViewSize)
-
 		RENDER_TARGET_BINDING_SLOTS()
 	END_SHADER_PARAMETER_STRUCT()
 
@@ -1028,13 +1031,9 @@ void FHZBOcclusionTester::Submit(FRDGBuilder& GraphBuilder, const FViewInfo& Vie
 		PassParameters->View = View.ViewUniformBuffer;
 		PassParameters->BoundsCenterTexture = BoundsCenterTexture;
 		PassParameters->BoundsExtentTexture = BoundsExtentTexture;
-		PassParameters->HZBTexture = View.HZB;
 		PassParameters->RenderTargets[0] = FRenderTargetBinding(ResultsTextureGPU, ERenderTargetLoadAction::ENoAction);
+		PassParameters->HZBParameters = GetHZBParameters(GraphBuilder, View, EHZBType::FurthestHZB);
 
-		PassParameters->HZBSize = FVector2f(View.HZBMipmap0Size);
-		PassParameters->HZBViewSize = FVector2f(View.ViewRect.Size());
-
-		PassParameters->HZBSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 		PassParameters->BoundsCenterSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 		PassParameters->BoundsExtentSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 
@@ -1072,7 +1071,7 @@ static void TrimAllOcclusionHistory(TArrayView<FViewInfo> Views)
 
 static void AllocateOcclusionTests(FViewOcclusionQueriesPerView& QueriesPerView, const FScene* Scene, TArrayView<const FVisibleLightInfo> VisibleLightInfos, TArrayView<FViewInfo> Views)
 {
-	SCOPED_NAMED_EVENT(FSceneRenderer_AllocateOcclusionTestsOcclusionTests, FColor::Emerald);
+	SCOPED_NAMED_EVENT(FSceneRenderer_AllocateOcclusionTests, FColor::Emerald);
 
 	const ERHIFeatureLevel::Type FeatureLevel = Scene->GetFeatureLevel();
 	const int32 NumBufferedFrames = FOcclusionQueryHelpers::GetNumBufferedFrames(FeatureLevel);
@@ -1084,7 +1083,13 @@ static void AllocateOcclusionTests(FViewOcclusionQueriesPerView& QueriesPerView,
 	// Perform occlusion queries for each view
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 	{
+		// Don't draw occlusion queries for both eyes in multiview
 		FViewInfo& View = Views[ViewIndex];
+		if (View.bIsSinglePassStereo && IStereoRendering::IsASecondaryPass(View.StereoPass))
+		{
+			continue;
+		}
+
 		FViewOcclusionQueries& ViewQuery = QueriesPerView[ViewIndex];
 		FSceneViewState* ViewState = (FSceneViewState*)View.State;
 		const FSceneViewFamily& ViewFamily = *View.Family;
@@ -1242,9 +1247,15 @@ static void BeginOcclusionTests(
 
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 	{
+		// Don't draw occlusion queries for both eyes in multiview
+		FViewInfo& View = Views[ViewIndex];
+		if (View.bIsSinglePassStereo && IStereoRendering::IsASecondaryPass(View.StereoPass))
+		{
+			continue;
+		}
+
 		SCOPED_DRAW_EVENTF(RHICmdList, ViewOcclusionTests, TEXT("ViewOcclusionTests %d"), ViewIndex);
 
-		FViewInfo& View = Views[ViewIndex];
 		const FViewOcclusionQueries& ViewQuery = QueriesPerView[ViewIndex];
 		FSceneViewState* ViewState = (FSceneViewState*)View.State;
 		SCOPED_GPU_MASK(RHICmdList, View.GPUMask);
@@ -1252,8 +1263,26 @@ static void BeginOcclusionTests(
 		// We only need to render the front-faces of the culling geometry (this halves the amount of pixels we touch)
 		GraphicsPSOInit.RasterizerState = View.bReverseCulling ? TStaticRasterizerState<FM_Solid, CM_CCW>::GetRHI() : TStaticRasterizerState<FM_Solid, CM_CW>::GetRHI();
 
-		const FIntRect ViewRect = GetDownscaledRect(View.ViewRect, DownsampleFactor);
-		RHICmdList.SetViewport(ViewRect.Min.X, ViewRect.Min.Y, 0.0f, ViewRect.Max.X, ViewRect.Max.Y, 1.0f);
+		// Set stereo viewports while accounting for the downsample factor
+		if (View.IsInstancedStereoPass())
+		{
+			if (View.bIsMultiViewportEnabled)
+			{
+				const FIntRect ViewRect = GetDownscaledRect(View.ViewRect, DownsampleFactor);
+				const FIntRect SecondaryViewRect = GetDownscaledRect(View.GetInstancedView()->ViewRect, DownsampleFactor);
+				RHICmdList.SetStereoViewport(ViewRect.Min.X, SecondaryViewRect.Min.X, ViewRect.Min.Y, SecondaryViewRect.Min.Y, 0.0f, ViewRect.Max.X, SecondaryViewRect.Max.X, ViewRect.Max.Y, SecondaryViewRect.Max.Y, 1.0f);
+			}
+			else
+			{
+				const FIntRect ViewRect = GetDownscaledRect(View.ViewRectWithSecondaryViews, DownsampleFactor);
+				RHICmdList.SetViewport(ViewRect.Min.X, ViewRect.Min.Y, 0.0f, ViewRect.Max.X, ViewRect.Max.Y, 1.0f);
+			}
+		}
+		else
+		{
+			const FIntRect ViewRect = GetDownscaledRect(View.ViewRect, DownsampleFactor);
+			RHICmdList.SetViewport(ViewRect.Min.X, ViewRect.Min.Y, 0.0f, ViewRect.Max.X, ViewRect.Max.Y, 1.0f);
+		}
 
 		// Lookup the vertex shader.
 		TShaderMapRef<FOcclusionQueryVS> VertexShader(View.ShaderMap);
@@ -1284,32 +1313,36 @@ static void BeginOcclusionTests(
 		if (NumVertices > 0)
 		{
 			uint32 BaseVertexOffset = 0;
-			FRHIResourceCreateInfo CreateInfo(TEXT("ViewOcclusionTests"));
-			FBufferRHIRef VertexBufferRHI = RHICmdList.CreateBuffer(sizeof(FVector3f) * NumVertices, BUF_Volatile | BUF_VertexBuffer, 0, ERHIAccess::VertexOrIndexBuffer, CreateInfo);
-			void* VoidPtr = RHICmdList.LockBuffer(VertexBufferRHI, 0, sizeof(FVector3f) * NumVertices, RLM_WriteOnly);
+
+			const FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::CreateVertex<FVector3f>(TEXT("ViewOcclusionTests"), NumVertices)
+				.AddUsage(EBufferUsageFlags::Volatile)
+				.SetInitialState(ERHIAccess::VertexOrIndexBuffer)
+				.SetInitActionInitializer();
+
+			TRHIBufferInitializer<FVector3f> Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
 
 			{
-				FVector3f* Vertices = reinterpret_cast<FVector3f*>(VoidPtr);
 				for (FProjectedShadowInfo const* Query : ViewQuery.CSMQueryInfos)
 				{
-					PrepareDirectionalLightShadowOcclusionQuery(BaseVertexOffset, Vertices, View, *Query);
+					PrepareDirectionalLightShadowOcclusionQuery(BaseVertexOffset, Initializer, View, *Query);
 					checkSlow(BaseVertexOffset <= NumVertices);
 				}
 
 				for (FProjectedShadowInfo const* Query : ViewQuery.ShadowQueryInfos)
 				{
-					PrepareProjectedShadowOcclusionQuery(BaseVertexOffset, Vertices, View, *Query);
+					PrepareProjectedShadowOcclusionQuery(BaseVertexOffset, Initializer, View, *Query);
 					checkSlow(BaseVertexOffset <= NumVertices);
 				}
 
 				for (FPlanarReflectionSceneProxy const* Query : ViewQuery.ReflectionQueryInfos)
 				{
-					PreparePlanarReflectionOcclusionQuery(BaseVertexOffset, Vertices, View, Query);
+					PreparePlanarReflectionOcclusionQuery(BaseVertexOffset, Initializer, View, Query);
 					checkSlow(BaseVertexOffset <= NumVertices);
 				}
 			}
 
-			RHICmdList.UnlockBuffer(VertexBufferRHI);
+			FBufferRHIRef VertexBufferRHI = Initializer.Finalize();
 
 			{
 				SCOPED_DRAW_EVENT(RHICmdList, ShadowFrustumQueries);
@@ -1521,29 +1554,15 @@ void FSceneRenderer::FenceOcclusionTests(FRDGBuilder& GraphBuilder)
 		{
 			SCOPE_CYCLE_COUNTER(STAT_OcclusionSubmittedFence_Dispatch);
 
-			if (ViewFamily.bIsMultipleViewFamily)
-			{
-				// If there are multiple view families, we implement a queue of buffered fences, so we can avoid waiting on queries for
-				// another view family that's rendering in the same frame.  Here we push a new fence into the queue of buffered fences.
-				// We assume that the queue isn't full, since WaitOcclusionTests (called earlier in the frame) will always pop at least
-				// one fence if the queue is full.
-				check(OcclusionSubmittedFence[FOcclusionQueryHelpers::MaxBufferedOcclusionFrames - 1].Fence == nullptr);
+			// We implement a queue of buffered fences, so we can avoid waiting on queries for another view family that's rendering
+			// in the same frame.  Here we push a new fence into the queue of buffered fences. We assume that the queue isn't full,
+			// since WaitOcclusionTests (called earlier in the frame) will always pop at least one fence if the queue is full.
+			check(OcclusionSubmittedFence[FOcclusionQueryHelpers::MaxBufferedOcclusionFrames - 1].Fence == nullptr);
 
-				for (int32 Dest = FOcclusionQueryHelpers::MaxBufferedOcclusionFrames - 1; Dest >= 1; Dest--)
-				{
-					CA_SUPPRESS(6385);
-					OcclusionSubmittedFence[Dest] = OcclusionSubmittedFence[Dest - 1];
-				}
-			}
-			else
+			for (int32 Dest = FOcclusionQueryHelpers::MaxBufferedOcclusionFrames - 1; Dest >= 1; Dest--)
 			{
-				// Single view family implementation, fixed number of buffered frames.
-				int32 NumFrames = FOcclusionQueryHelpers::GetNumBufferedFrames(FeatureLevel);
-				for (int32 Dest = NumFrames - 1; Dest >= 1; Dest--)
-				{
-					CA_SUPPRESS(6385);
-					OcclusionSubmittedFence[Dest] = OcclusionSubmittedFence[Dest - 1];
-				}
+				CA_SUPPRESS(6385);
+				OcclusionSubmittedFence[Dest] = OcclusionSubmittedFence[Dest - 1];
 			}
 
 			OcclusionSubmittedFence[0].Fence = RHICmdList.RHIThreadFence();
@@ -1560,60 +1579,49 @@ void FSceneRenderer::WaitOcclusionTests(FRHICommandListImmediate& RHICmdList)
 	{
 		SCOPE_CYCLE_COUNTER(STAT_OcclusionSubmittedFence_Wait);
 
-		if (ViewFamily.bIsMultipleViewFamily)
-		{
-			// Count the number of fences in the queue for the view in question
-			const uint32 ViewStateUniqueID = GetViewStateUniqueID(this);
+		// Count the number of fences in the queue for the view in question
+		const uint32 ViewStateUniqueID = GetViewStateUniqueID(this);
 
-			int32 ViewStateFenceCount = 0;
-			for (int32 FenceIndex = 0; FenceIndex < FOcclusionQueryHelpers::MaxBufferedOcclusionFrames && OcclusionSubmittedFence[FenceIndex].Fence; FenceIndex++)
+		int32 ViewStateFenceCount = 0;
+		for (int32 FenceIndex = 0; FenceIndex < FOcclusionQueryHelpers::MaxBufferedOcclusionFrames && OcclusionSubmittedFence[FenceIndex].Fence; FenceIndex++)
+		{
+			if (OcclusionSubmittedFence[FenceIndex].Fence && (OcclusionSubmittedFence[FenceIndex].ViewStateUniqueID == ViewStateUniqueID))
 			{
-				if (OcclusionSubmittedFence[FenceIndex].Fence && (OcclusionSubmittedFence[FenceIndex].ViewStateUniqueID == ViewStateUniqueID))
+				ViewStateFenceCount++;
+			}
+		}
+
+		// Figure out how many fences are allowed to remain in the queue after the wait, which is one less than the number of buffered frames
+		const int32 FencesAllowedInQueue = FOcclusionQueryHelpers::GetNumBufferedFrames(FeatureLevel) - 1;
+		check(FencesAllowedInQueue >= 0);
+
+		// Scan the fences in the queue in order (oldest will be at the end), and wait on them as appropriate.  If the queue is full,
+		// we always want to wait on at least one fence, so we have room to push a new fence onto the queue if necessary.  Thus the
+		// loop always runs at least once before breaking out.
+		int32 FenceToWaitOn = FOcclusionQueryHelpers::MaxBufferedOcclusionFrames - 1;
+		do
+		{
+			// If our fence counting logic is correct, we should already have broken out of the loop
+			check(FenceToWaitOn >= 0);
+
+			// Is there a fence in this queue entry?
+			if (OcclusionSubmittedFence[FenceToWaitOn].Fence)
+			{
+				// If this is one of the fences for the current scene's view state, mark that we're waiting on it
+				if (OcclusionSubmittedFence[FenceToWaitOn].ViewStateUniqueID == ViewStateUniqueID)
 				{
-					ViewStateFenceCount++;
+					ViewStateFenceCount--;
 				}
+
+				// Wait on the current fence and clear it out
+				FRHICommandListExecutor::WaitOnRHIThreadFence(OcclusionSubmittedFence[FenceToWaitOn].Fence);
+				OcclusionSubmittedFence[FenceToWaitOn].Fence = nullptr;
+				OcclusionSubmittedFence[FenceToWaitOn].ViewStateUniqueID = 0;
 			}
 
-			// Figure out how many fences are allowed to remain in the queue after the wait, which is one less than the number of buffered frames
-			const int32 FencesAllowedInQueue = FOcclusionQueryHelpers::GetNumBufferedFrames(FeatureLevel) - 1;
-			check(FencesAllowedInQueue >= 0);
+			FenceToWaitOn--;
 
-			// Scan the fences in the queue in order (oldest will be at the end), and wait on them as appropriate.  If the queue is full,
-			// we always want to wait on at least one fence, so we have room to push a new fence onto the queue if necessary.  Thus the
-			// loop always runs at least once before breaking out.
-			int32 FenceToWaitOn = FOcclusionQueryHelpers::MaxBufferedOcclusionFrames - 1;
-			do
-			{
-				// If our fence counting logic is correct, we should already have broken out of the loop
-				check(FenceToWaitOn >= 0);
-
-				// Is there a fence in this queue entry?
-				if (OcclusionSubmittedFence[FenceToWaitOn].Fence)
-				{
-					// If this is one of the fences for the current scene's view state, mark that we're waiting on it
-					if (OcclusionSubmittedFence[FenceToWaitOn].ViewStateUniqueID == ViewStateUniqueID)
-					{
-						ViewStateFenceCount--;
-					}
-
-					// Wait on the current fence and clear it out
-					FRHICommandListExecutor::WaitOnRHIThreadFence(OcclusionSubmittedFence[FenceToWaitOn].Fence);
-					OcclusionSubmittedFence[FenceToWaitOn].Fence = nullptr;
-					OcclusionSubmittedFence[FenceToWaitOn].ViewStateUniqueID = 0;
-				}
-
-				FenceToWaitOn--;
-
-			} while (ViewStateFenceCount > FencesAllowedInQueue);
-		}
-		else
-		{
-			// Single view family implementation, fixed number of buffered frames.
-			int32 BlockFrame = FOcclusionQueryHelpers::GetNumBufferedFrames(FeatureLevel) - 1;
-			FRHICommandListExecutor::WaitOnRHIThreadFence(OcclusionSubmittedFence[BlockFrame].Fence);
-			OcclusionSubmittedFence[BlockFrame].Fence = nullptr;
-			OcclusionSubmittedFence[BlockFrame].ViewStateUniqueID = 0;
-		}
+		} while (ViewStateFenceCount > FencesAllowedInQueue);
 	}
 }
 
@@ -1694,7 +1702,7 @@ void FOcclusionFeedback::AdvanceFrame(uint32 InOcclusionFrameCounter)
 	OcclusionBuffer.OcclusionFrameCounter = InOcclusionFrameCounter;
 }
 
-void FOcclusionFeedback::ReadbackResults(FRHICommandList& RHICmdList)
+void FOcclusionFeedback::ReadbackResults(FRHICommandListImmediate& RHICmdList)
 {
 	constexpr uint32 NumBuffers = UE_ARRAY_COUNT(OcclusionBuffers);
 	TArray<uint32, TInlineAllocator<NumBuffers>> ReadyBuffers;
@@ -1735,34 +1743,12 @@ void FOcclusionFeedback::ReadbackResults(FRHICommandList& RHICmdList)
 		if (TailOcclusionBuffer.BatchedPrimitives.Num() > 0 
 			&& ResultsOcclusionFrameCounter < TailOcclusionBuffer.OcclusionFrameCounter)
 		{
-			// We'll do manual wait
-			double StartTime = FPlatformTime::Seconds();
+			// Wait for the results
 			FRenderThreadIdleScope IdleScope(ERenderThreadIdleTypes::WaitingForGPUQuery);
-			ENamedThreads::Type RenderThread_Local = ENamedThreads::GetRenderThread_Local();
+			TailOcclusionBuffer.ReadbackBuffer->Wait(RHICmdList, FRHIGPUMask::All());
+			bReady = true;
 
-			while (!bReady)
-			{
-				FPlatformProcess::SleepNoStats(0);
-				// pump RHIThread to make sure these queries have actually been submitted to the GPU.
-				if (IsInActualRenderingThread())
-				{
-					FTaskGraphInterface::Get().ProcessThreadUntilIdle(RenderThread_Local);
-				}
-				const double TimeoutValue = 0.5;
-				// look for gpu stuck/crashed
-				if ((FPlatformTime::Seconds() - StartTime) > TimeoutValue)
-				{
-					UE_LOG(LogRHI, Log, TEXT("Timed out while waiting for GPU to catch up on occlusion readback. (%.1f s)"), TimeoutValue);
-					break;
-				}
-
-				bReady = TailOcclusionBuffer.ReadbackBuffer->IsReady();
-			}
-
-			if (bReady)
-			{
-				ReadyBuffers.Add(TailBufferIndex);
-			}
+			ReadyBuffers.Add(TailBufferIndex);
 		}
 	}
 
@@ -1834,8 +1820,9 @@ public:
 	}
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FViewShaderParameters, View)
 		SHADER_PARAMETER(uint32, StartIndex)
+		SHADER_PARAMETER(uint32, InstancedViewIndex)
 	END_SHADER_PARAMETER_STRUCT()
 };
 
@@ -1929,23 +1916,31 @@ void FOcclusionFeedback::SubmitOcclusionDraws(FRHICommandList& RHICmdList, FView
 		FOcclusionBatch& Batch = BatchOcclusionQueries[BatchIndex];
 		
 		FOcclusionFeedbackVS::FParameters VSParams;
-		VSParams.View = View.ViewUniformBuffer;
+		VSParams.View = View.GetShaderParameters();
 		VSParams.StartIndex = PrimitiveStartIndex;
-		SetShaderParameters(RHICmdList, VertexShader, VertexShader.GetVertexShader(), VSParams);
 				
 		FRHIBuffer* PrimitiveBufferRHI = Batch.VertexAllocation.VertexBuffer->VertexBufferRHI;
 		uint32 VertexBufferOffset = Batch.VertexAllocation.VertexOffset;
 		RHICmdList.SetStreamSource(1, PrimitiveBufferRHI, VertexBufferOffset);
 
-		RHICmdList.DrawIndexedPrimitive(
-			CubeIndexBuffer,
-			/*BaseVertexIndex=*/ 0,
-			/*MinIndex=*/ 0,
-			/*NumVertices=*/ 8,
-			/*StartIndex=*/ 0,
-			/*NumPrimitives=*/ 12,
-			/*NumInstances=*/ Batch.NumBatchedPrimitives
-		);
+		// Because the RHI does not yet support instance divisors, Occlusion Feedback supports instanced stereo 
+		// by issuing a draw call for each eye. But both draw calls mark the same primitives, so it does not need to duplicate that state. 
+		const uint32 InstanceCount = View.bIsInstancedStereoEnabled ? 2 : 1;
+		for (uint32 InstancedViewIndex = 0; InstancedViewIndex < InstanceCount; ++InstancedViewIndex)
+		{
+			VSParams.InstancedViewIndex = InstancedViewIndex;
+			SetShaderParameters(RHICmdList, VertexShader, VertexShader.GetVertexShader(), VSParams);
+
+			RHICmdList.DrawIndexedPrimitive(
+				CubeIndexBuffer,
+				/*BaseVertexIndex=*/ 0,
+				/*MinIndex=*/ 0,
+				/*NumVertices=*/ 8,
+				/*StartIndex=*/ 0,
+				/*NumPrimitives=*/ 12,
+				/*NumInstances=*/ Batch.NumBatchedPrimitives
+			);
+		}
 
 		PrimitiveStartIndex += Batch.NumBatchedPrimitives;
 	}

@@ -18,6 +18,8 @@
 #include "NiagaraSystemImpl.h"
 #include "NiagaraSystemEditorData.h"
 #include "DataInterface/NiagaraDataInterfaceActorComponent.h"
+#include "Stateless/NiagaraStatelessEmitter.h"
+#include "Stateless/NiagaraStatelessModule.h"
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
 #include "ViewModels/Stack/NiagaraStackEmitterSettingsGroup.h"
@@ -32,9 +34,10 @@
 #include "NiagaraNodeOutput.h"
 #include "NiagaraNodeParameterMapFor.h"
 #include "Materials/MaterialInterface.h"
-
+#include "ScopedTransaction.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "ObjectEditorUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraValidationRules)
 
@@ -49,7 +52,7 @@ bool NiagaraValidation::HasValidationRules(UNiagaraSystem* NiagaraSystem)
 			for (const TSoftObjectPtr<UNiagaraValidationRuleSet>& ValidationRuleSetPtr : EditorSettings->DefaultValidationRuleSets)
 			{
 				const UNiagaraValidationRuleSet* ValidationRuleSet = ValidationRuleSetPtr.LoadSynchronous();
-				if (ValidationRuleSet != nullptr && ValidationRuleSet->ValidationRules.Num() > 0)
+				if (ValidationRuleSet != nullptr && ValidationRuleSet->HasAnyRules())
 				{
 					return true;
 				}
@@ -58,14 +61,17 @@ bool NiagaraValidation::HasValidationRules(UNiagaraSystem* NiagaraSystem)
 
 		if (UNiagaraEffectType* EffectType = NiagaraSystem->GetEffectType())
 		{
-			if (EffectType->ValidationRules.Num() > 0)
+			for (UNiagaraValidationRule* Rule : EffectType->ValidationRules)
 			{
-				return true;
+				if (Rule && Rule->IsEnabled())
+				{
+					return true;
+				}
 			}
 
 			for (UNiagaraValidationRuleSet* ValidationRuleSet : EffectType->ValidationRuleSets)
 			{
-				if (ValidationRuleSet != nullptr && ValidationRuleSet->ValidationRules.Num() > 0)
+				if (ValidationRuleSet != nullptr && ValidationRuleSet->HasAnyRules())
 				{
 					return true;
 				}
@@ -96,7 +102,7 @@ void NiagaraValidation::ValidateAllRulesInSystem(TSharedPtr<FNiagaraSystemViewMo
 		{
 			for (const UNiagaraValidationRule* ValidationRule : ValidationRules)
 			{
-				if (ValidationRule)
+				if (ValidationRule && ValidationRule->IsEnabled())
 				{
 					ValidationRule->CheckValidity(Context, NiagaraValidationResults);
 				}
@@ -139,7 +145,7 @@ void NiagaraValidation::ValidateAllRulesInSystem(TSharedPtr<FNiagaraSystemViewMo
 				Context.Source = Module;
 				for (UNiagaraValidationRule* ValidationRule : Script->ValidationRules)
 				{
-					if (ValidationRule)
+					if (ValidationRule && ValidationRule->IsEnabled())
 					{
 						ValidationRule->CheckValidity(Context, NiagaraValidationResults);
 					}
@@ -266,7 +272,7 @@ FString NiagaraValidation::GetPlatformConflictsString(TConstArrayView<FNiagaraPl
 
 FString NiagaraValidation::GetPlatformConflictsString(const FNiagaraPlatformSet& PlatformSetA, const FNiagaraPlatformSet& PlatformSetB, int MaxPlatformsToShow)
 {
-	TArray<const FNiagaraPlatformSet*> CheckSets;
+	TArray<const FNiagaraPlatformSet*, TInlineAllocator<2>> CheckSets;
 	CheckSets.Add(&PlatformSetA);
 	CheckSets.Add(&PlatformSetB);
 
@@ -370,6 +376,39 @@ void UNiagaraValidationRule_NoWarmupTime::CheckValidity(const FNiagaraValidation
 	}
 }
 
+void UNiagaraValidationRule_NoEvents::CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& OutResults)  const
+{
+	TArray<TSharedRef<FNiagaraEmitterHandleViewModel>> EmitterHandleViewModels = Context.ViewModel->GetEmitterHandleViewModels();
+	for (TSharedRef<FNiagaraEmitterHandleViewModel> EmitterHandleModel : EmitterHandleViewModels)
+	{
+		FNiagaraEmitterHandle* EmitterHandle = EmitterHandleModel.Get().GetEmitterHandle();
+		if (!EmitterHandle->GetIsEnabled())
+		{
+			continue;
+		}
+
+		FVersionedNiagaraEmitterData* EmitterData = EmitterHandleModel.Get().GetEmitterHandle()->GetEmitterData();
+		if (EmitterData->GetEventHandlers().Num() == 0)
+		{
+			continue;
+		}
+
+		TArray<FNiagaraPlatformSetConflictInfo> Conflicts = NiagaraValidation::GatherPlatformSetConflicts(&Platforms, &EmitterData->Platforms);
+		if (Conflicts.Num() == 0)
+		{
+			continue;
+		}
+		
+		const FString PlatformConflicts = NiagaraValidation::GetPlatformConflictsString(Conflicts);
+
+		FNiagaraValidationResult& Result = OutResults.AddDefaulted_GetRef();
+		Result.Severity = Severity;
+		Result.SummaryText = LOCTEXT("NoEventsSummary", "Events are not allowed.");
+		Result.Description = FText::Format(LOCTEXT("NoEventsDesc", "Events are not allowed on '{0}'."), FText::FromString(PlatformConflicts));
+		Result.SourceObject = NiagaraValidation::GetStackEntry<UNiagaraStackEmitterPropertiesItem>(EmitterHandleModel.Get().GetEmitterStackViewModel());
+	}
+}
+
 void UNiagaraValidationRule_FixedGPUBoundsSet::CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& Results)  const
 {
 	// if the system has fixed bounds set then it overrides the emitter settings
@@ -427,15 +466,26 @@ void UNiagaraValidationRule_EmitterCount::CheckValidity(const FNiagaraValidation
 		{
 			continue;
 		}
-		FVersionedNiagaraEmitterData* EmitterData = EmitterHandleModel.Get().GetEmitterHandle()->GetEmitterData();
-	
+
+		const FNiagaraPlatformSet* EmitterPlatformSet = EmitterHandle->GetPlatformSet();
+		if (!EmitterPlatformSet)
+		{
+			continue;
+		}
+
+		const bool bIsStateful  = EmitterHandle->GetEmitterMode() == ENiagaraEmitterMode::Standard;
+		const bool bIsStateless = EmitterHandle->GetEmitterMode() == ENiagaraEmitterMode::Stateless;
+
 		for (int32 i=0; i < NumEmitterCountLimits; ++i)
 		{
-			const TArray<FNiagaraPlatformSetConflictInfo> Conflicts = NiagaraValidation::GatherPlatformSetConflicts(&EmitterCountLimits[i].Platforms, &EmitterData->Platforms);
-			if (Conflicts.Num() > 0)
+			if ((EmitterCountLimits[i].bIncludeStateful && bIsStateful) || (EmitterCountLimits[i].bIncludeStateless && bIsStateless))
 			{
-				ConflictsPerLimit[i].Append(Conflicts);
-				++EmitterCountPerLimit[i];
+				const TArray<FNiagaraPlatformSetConflictInfo> Conflicts = NiagaraValidation::GatherPlatformSetConflicts(&EmitterCountLimits[i].Platforms, EmitterPlatformSet);
+				if (Conflicts.Num() > 0)
+				{
+					ConflictsPerLimit[i].Append(Conflicts);
+					++EmitterCountPerLimit[i];
+				}
 			}
 		}
 	}
@@ -589,6 +639,62 @@ void UNiagaraValidationRule_BannedRenderers::CheckValidity(const FNiagaraValidat
 		});
 	}
 } 
+
+void UNiagaraValidationRule_Lightweight::CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& OutResults) const
+{
+	UNiagaraSystem& System = Context.ViewModel->GetSystem();
+	TArray<TSharedRef<FNiagaraEmitterHandleViewModel>> EmitterHandleViewModels = Context.ViewModel->GetEmitterHandleViewModels();
+	for (TSharedRef<FNiagaraEmitterHandleViewModel> EmitterHandleModel : EmitterHandleViewModels)
+	{
+		FNiagaraEmitterHandle* EmitterHandle = EmitterHandleModel->GetEmitterHandle();
+		UNiagaraStatelessEmitter* StatelessEmitter = EmitterHandle && EmitterHandle->GetEmitterMode() == ENiagaraEmitterMode::Stateless ? EmitterHandle->GetStatelessEmitter() : nullptr;
+		if (StatelessEmitter == nullptr)
+		{
+			continue;
+		}
+
+		TArray<FNiagaraPlatformSetConflictInfo> Conflicts = NiagaraValidation::GatherPlatformSetConflicts(&Platforms, &StatelessEmitter->GetPlatformSet());
+		if (Conflicts.Num() == 0)
+		{
+			continue;
+		}
+
+		if (UsedWithEmitter.IsSet())
+		{
+			OutResults.Emplace(
+				UsedWithEmitter.GetValue(),
+				LOCTEXT("StatelessNotAllowed", "Lightweight emitter is being used."),
+				FText::Format(LOCTEXT("StatelessNotAllowedDesc", "Lightweight emitter {0} is not allowed, please disable or remove."), FText::FromName(StatelessEmitter->GetFName())),
+				NiagaraValidation::GetStackEntry<UNiagaraStackSystemPropertiesItem>(Context.ViewModel->GetSystemStackViewModel())
+			);
+		}
+
+		if (UsingExperimentalModule.IsSet())
+		{
+			for (const UNiagaraStatelessModule* StatelessModule : StatelessEmitter->GetModules())
+			{
+				if (!StatelessModule || !StatelessModule->IsModuleEnabled())
+				{
+					continue;
+				}
+
+				bool bIsExperimental = false;
+				bool bIsEarlyAccess = false;
+				FString MostDerivedDevelopmentClassName;
+				FObjectEditorUtils::GetClassDevelopmentStatus(StatelessModule->GetClass(), bIsExperimental, bIsEarlyAccess, MostDerivedDevelopmentClassName);
+				if (bIsExperimental || bIsEarlyAccess)
+				{
+					OutResults.Emplace(
+						UsingExperimentalModule.GetValue(),
+						LOCTEXT("StatelessModuleNotAllowed", "Experimental lightweight modules are being used."),
+						FText::Format(LOCTEXT("StatelessModuleNotAllowedDesc", "Experimental lightweight module {0} is not allowed, please disable or remove."), StatelessModule->GetClass()->GetDisplayNameText()),
+						NiagaraValidation::GetStackEntry<UNiagaraStackSystemPropertiesItem>(Context.ViewModel->GetSystemStackViewModel())
+					);
+				}
+			}
+		}
+	}
+}
 
 void UNiagaraValidationRule_BannedModules::CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& Results)  const
 {
@@ -774,6 +880,11 @@ void UNiagaraValidationRule_RendererSortingEnabled::CheckValidity(const FNiagara
 	TArray<TSharedRef<FNiagaraEmitterHandleViewModel>> EmitterHandleViewModels = Context.ViewModel->GetEmitterHandleViewModels();
 	for (TSharedRef<FNiagaraEmitterHandleViewModel> EmitterHandleModel : EmitterHandleViewModels)
 	{
+		if (EmitterHandleModel->GetIsEnabled() == false)
+		{
+			continue;
+		}
+
 		FVersionedNiagaraEmitterData* EmitterData = EmitterHandleModel.Get().GetEmitterHandle()->GetEmitterData();
 
 		const FString PlatformConflictsString = NiagaraValidation::GetPlatformConflictsString(Platforms, EmitterData->Platforms);
@@ -865,6 +976,11 @@ void UNiagaraValidationRule_RibbonRenderer::CheckValidity(const FNiagaraValidati
 	UNiagaraSystem& System = Context.ViewModel->GetSystem();
 	for (TSharedRef<FNiagaraEmitterHandleViewModel> EmitterHandleModel : Context.ViewModel->GetEmitterHandleViewModels())
 	{
+		if (EmitterHandleModel->GetIsEnabled() == false)
+		{
+			continue;
+		}
+
 		FNiagaraEmitterHandle* EmitterHandle = EmitterHandleModel.Get().GetEmitterHandle();
 		FVersionedNiagaraEmitterData* EmitterData = EmitterHandle->GetEmitterData();
 
@@ -1057,7 +1173,7 @@ void UNiagaraValidationRule_LWC::CheckValidity(const FNiagaraValidationContext& 
 				// check if the linked input variable is a vector
 				if (Input->GetValueMode() == UNiagaraStackFunctionInput::EValueMode::Linked && Settings->bEnforceStrictStackTypes)
 				{
-					FNiagaraVariable VectorVar(FNiagaraTypeDefinition::GetVec3Def(), Input->GetLinkedValueHandle().GetParameterHandleString());
+					FNiagaraVariable VectorVar(FNiagaraTypeDefinition::GetVec3Def(), Input->GetLinkedParameterValue().GetName());
 					const UNiagaraGraph* NiagaraGraph = Input->GetInputFunctionCallNode().GetNiagaraGraph();
 
 					// we check if metadata for a vector attribute with the linked name exists in the emitter/system script graph. Not 100% correct, but it needs to be fast and a few false negatives are acceptable.
@@ -1156,7 +1272,7 @@ void UNiagaraValidationRule_NoFixedDeltaTime::CheckValidity(const FNiagaraValida
 			UNiagaraSystem& System = SourceModule->GetSystemViewModel()->GetSystem();
 			if (System.HasFixedTickDelta())
 			{
-				OutResults.Emplace_GetRef(
+				OutResults.Emplace(
 					ENiagaraValidationSeverity::Warning,
 					LOCTEXT("NoFixedDeltaTimeModule", "Module does not support fixed tick delta time"),
 					LOCTEXT("NoFixedDeltaTimeModuleDetailed", "This system uses a fixed tick delta time, which means it might tick multiple times per frame or might skip ticks depending on the global tick rate.\nModules that depend on external assets such as render targets or collision data will NOT work correctly when their tick is different from the engine tick.\nConsider disabling the fixed tick delta time."),
@@ -1170,7 +1286,7 @@ void UNiagaraValidationRule_NoFixedDeltaTime::CheckValidity(const FNiagaraValida
 		UNiagaraSystem& System = Context.ViewModel->GetSystem();
 		if (System.HasFixedTickDelta())
 		{
-			OutResults.Emplace_GetRef(
+			OutResults.Emplace(
 				ENiagaraValidationSeverity::Error,
 				LOCTEXT("NoFixedDeltaTime", "Effect type does not allow fixed tick delta time"),
 				LOCTEXT("NoFixedDeltaTimeDetailed", "This system uses a fixed tick delta time, which means it might tick multiple times per frame or might skip ticks depending on the global tick rate.\nThe selected effect type does not allow fixed tick delta times."),
@@ -1213,7 +1329,7 @@ void UNiagaraValidationRule_SimulationStageBudget::CheckValidity(const FNiagaraV
 			if ( bMaxIterationsPerStageEnabled && StageNumIterations > MaxIterationsPerStage)
 			{
 				UNiagaraStackEmitterPropertiesItem* EmitterProperties = NiagaraValidation::GetStackEntry<UNiagaraStackEmitterPropertiesItem>(EmitterHandleModel.Get().GetEmitterStackViewModel());
-				OutResults.Emplace_GetRef(
+				OutResults.Emplace(
 					Severity,
 					FText::Format(LOCTEXT("SimStageTooManyIterationsFormat", "Simulation Stage '{0}' has too many iterations"), FText::FromName(SimStage->SimulationStageName)),
 					FText::Format(LOCTEXT("SimStageTooManyIterationsDetailedFormat", "Simulation Stage '{0}' has {1} iterations and we only allow {2}"), FText::FromName(SimStage->SimulationStageName), FText::AsNumber(StageNumIterations), FText::AsNumber(MaxIterationsPerStage)),
@@ -1451,7 +1567,10 @@ void UNiagaraValidationRule_NoMapForOnCpu::CheckValidity(const FNiagaraValidatio
 	TArray<TSharedRef<FNiagaraEmitterHandleViewModel>> EmitterHandleViewModels = Context.ViewModel->GetEmitterHandleViewModels();
 	for (TSharedRef<FNiagaraEmitterHandleViewModel> EmitterHandleModel : EmitterHandleViewModels)
 	{
-		AllModules.Append(NiagaraValidation::GetStackEntries<UNiagaraStackModuleItem>(EmitterHandleModel.Get().GetEmitterStackViewModel()));
+		if (EmitterHandleModel->GetIsEnabled())
+		{
+			AllModules.Append(NiagaraValidation::GetStackEntries<UNiagaraStackModuleItem>(EmitterHandleModel.Get().GetEmitterStackViewModel()));
+		}
 	}
 
 	for (UNiagaraStackModuleItem* Module : AllModules)
@@ -1491,6 +1610,88 @@ void UNiagaraValidationRule_NoMapForOnCpu::CheckValidity(const FNiagaraValidatio
 					LOCTEXT("NoMapForOnCpuDetailed", "This module contains a map for node, which does not work yet for cpu scripts.\nMap for nodes only work in particle gpu scripts. System and emitter scripts always run on the cpu."),
 					Module
 				);
+			}
+		}
+	}
+}
+
+void UNiagaraValidationRule_ModuleSimTargetRestriction::CheckValidity(const FNiagaraValidationContext& Context,	TArray<FNiagaraValidationResult>& OutResults) const
+{
+	// check to see if we're called from a module
+	if (UNiagaraStackModuleItem* SourceModule = Cast<UNiagaraStackModuleItem>(Context.Source))
+	{
+		if (SourceModule->GetIsEnabled())
+		{
+			ENiagaraScriptUsage ScriptUsage = SourceModule->GetOutputNode()->GetUsage();
+			// system and emitter scripts are always cpu scripts
+			if (FNiagaraUtilities::ConvertScriptUsageToStaticSwitchContext(ScriptUsage) != ENiagaraScriptContextStaticSwitch::Particle && SupportedSimTarget == ENiagaraSimTarget::GPUComputeSim)
+			{
+				OutResults.Emplace(
+					Severity,
+					LOCTEXT("SimTargetModuleCpuError", "This module only supports gpu sim targets"),
+					LOCTEXT("SimTargetModuleCpuDetailedError", "This module is used in a system or emitter script (which are always executed on the cpu), but the module needs to run on the gpu. Place it in a particle script or simulation stage of a gpu emitter."),
+					SourceModule
+				);
+				return;
+			}
+			
+			TSharedPtr<FNiagaraEmitterViewModel> EmitterViewModel = SourceModule->GetEmitterViewModel();
+			if (EmitterViewModel.IsValid())
+			{
+				ENiagaraSimTarget SimTarget = EmitterViewModel->GetEmitter().GetEmitterData()->SimTarget;
+				if (SimTarget != SupportedSimTarget)
+				{
+					FNiagaraValidationResult& Result = OutResults.Emplace_GetRef(
+						Severity,
+						LOCTEXT("SimTargetModuleError", "Module is not compatible with the current emitter sim target"),
+						LOCTEXT("SimTargetModuleErrorDetailed", "This module has a restriction on the emitter sim target and can't run on both cpu/gpu emitters."),
+						SourceModule
+					);
+					Result.Fixes.Emplace(
+						FNiagaraValidationFix(
+							FText::Format(LOCTEXT("SimTargetModuleErrorFix", "Change emitter sim target to {0}"), FText::FromString(SupportedSimTarget == ENiagaraSimTarget::CPUSim ? "CPUSim" : "GPUComputeSim")),
+							FNiagaraValidationFixDelegate::CreateLambda(
+								[WeakSourceModule=MakeWeakObjectPtr(SourceModule), NewSimTarget=SupportedSimTarget]()
+								{
+									if (UNiagaraStackModuleItem* StackModule = WeakSourceModule.Get())
+									{
+										TSharedPtr<FNiagaraEmitterViewModel> EmitterViewModel = StackModule->GetEmitterViewModel();
+										if (EmitterViewModel.IsValid())
+										{
+											FVersionedNiagaraEmitter VersionedEmitter = EmitterViewModel->GetEmitter();
+											if (FVersionedNiagaraEmitterData* VersionedEmitterData = VersionedEmitter.GetEmitterData())
+											{
+												const FScopedTransaction Transaction(LOCTEXT("ChangeSimTarget", "Change emitter sim target"));
+												VersionedEmitter.Emitter->Modify();
+												VersionedEmitterData->SimTarget = NewSimTarget;
+
+												FProperty* SimTargetProperty = FindFProperty<FProperty>(FVersionedNiagaraEmitterData::StaticStruct(), GET_MEMBER_NAME_CHECKED(FVersionedNiagaraEmitterData, SimTarget));
+												FPropertyChangedEvent PropertyChangedEvent(SimTargetProperty);
+												VersionedEmitter.Emitter->PostEditChangeVersionedProperty(PropertyChangedEvent, VersionedEmitter.Version);
+
+												UNiagaraSystem::RequestCompileForEmitter(VersionedEmitter);
+											}
+										}
+									}
+								}
+							)
+						)
+					);
+					Result.Fixes.Emplace(
+						FNiagaraValidationFix(
+							LOCTEXT("SimTargetModuleErrorFixDisable", "Disable module"),
+							FNiagaraValidationFixDelegate::CreateLambda(
+								[WeakSourceModule=MakeWeakObjectPtr(SourceModule)]()
+								{
+									if (UNiagaraStackModuleItem* StackModule = WeakSourceModule.Get())
+									{
+										StackModule->SetEnabled(false);
+									}
+								}
+							)
+						)
+					);
+				}
 			}
 		}
 	}

@@ -31,10 +31,6 @@ void UBaseDynamicMeshComponent::PostEditChangeProperty(FPropertyChangedEvent& Pr
 	{
 		OnRenderingStateChanged(false);
 	}
-	else if ( (PropName == GET_MEMBER_NAME_CHECKED(UBaseDynamicMeshComponent, DistanceFieldMode))  )
-	{
-		OnNewDistanceFieldMode();
-	}
 }
 #endif
 
@@ -97,7 +93,41 @@ void UBaseDynamicMeshComponent::ClearSecondaryRenderMaterial()
 	}
 }
 
+void UBaseDynamicMeshComponent::SetOverrideWireframeRenderMaterial(UMaterialInterface* Material)
+{
+	if (WireframeMaterialOverride != Material)
+	{
+		WireframeMaterialOverride = Material;
+		NotifyMaterialSetUpdated();
+	}
+}
 
+void UBaseDynamicMeshComponent::ClearOverrideWireframeRenderMaterial()
+{
+	if (WireframeMaterialOverride != nullptr)
+	{
+		WireframeMaterialOverride = nullptr;
+		NotifyMaterialSetUpdated();
+	}
+}
+
+void UBaseDynamicMeshComponent::SetOverrideSecondaryWireframeRenderMaterial(UMaterialInterface* Material)
+{
+	if (SecondaryWireframeMaterialOverride != Material)
+	{
+		SecondaryWireframeMaterialOverride = Material;
+		NotifyMaterialSetUpdated();
+	}
+}
+
+void UBaseDynamicMeshComponent::ClearOverrideSecondaryWireframeRenderMaterial()
+{
+	if (SecondaryWireframeMaterialOverride != nullptr)
+	{
+		SecondaryWireframeMaterialOverride = nullptr;
+		NotifyMaterialSetUpdated();
+	}
+}
 
 void UBaseDynamicMeshComponent::SetSecondaryBuffersVisibility(bool bSecondaryVisibility)
 {
@@ -124,24 +154,6 @@ bool UBaseDynamicMeshComponent::GetEnableRaytracing() const
 	return bEnableRaytracing;
 }
 
-void UBaseDynamicMeshComponent::SetDistanceFieldMode(EDynamicMeshComponentDistanceFieldMode NewDistFieldMode)
-{
-	if (DistanceFieldMode != NewDistFieldMode)
-	{
-		DistanceFieldMode = NewDistFieldMode;
-		OnNewDistanceFieldMode();
-	}
-}
-
-EDynamicMeshComponentDistanceFieldMode UBaseDynamicMeshComponent::GetDistanceFieldMode() const
-{
-	return DistanceFieldMode;
-}
-
-void UBaseDynamicMeshComponent::OnNewDistanceFieldMode()
-{
-	// no-op in base class, does not directly support distance field
-}
 
 
 

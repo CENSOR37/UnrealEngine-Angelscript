@@ -7,6 +7,7 @@
 #include "WorldPartition/WorldPartitionStreamingGenerationContext.h"
 #include "WorldPartition/WorldPartitionRuntimeHash.h"
 #include "WorldPartition/WorldPartitionStreamingPolicy.h"
+#include "WorldPartition/WorldPartitionUtils.h"
 #include "Engine/LevelStreaming.h"
 #include "Engine/Level.h"
 #include "Misc/HierarchicalLogArchive.h"
@@ -14,6 +15,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "UObject/Package.h"
 #include "UObject/AssetRegistryTagsContext.h"
+#include "Cooker/CookEvents.h"
 
 #if WITH_EDITOR
 #include "WorldPartition/Cook/WorldPartitionCookPackageContextInterface.h"
@@ -289,7 +291,9 @@ void UWorldPartitionRuntimeLevelStreamingCell::SetIsAlwaysLoaded(bool bInIsAlway
 #if WITH_EDITOR
 void UWorldPartitionRuntimeLevelStreamingCell::AddActorToCell(const FStreamingGenerationActorDescView& ActorDescView)
 {
-	check(!ActorDescView.GetActorIsEditorOnly());
+	// Non-spatially loaded actors coming from level instances are not moved into the persistent level in PIE but rather placed into an always loaded cell,
+	// because that would imply loading them through an instancing context.
+	checkf(!ActorDescView.GetActorIsEditorOnly() || ActorDescView.GetActorIsEditorOnlyLoadedInPIE(), TEXT("Invalid editor-only actor descriptor:\n\t%s"), *ActorDescView.ToString(FWorldPartitionActorDesc::EToStringMode::ForDiff));
 
 	const UActorDescContainerInstance* ContainerInstance = ActorDescView.GetContainerInstance();
 	check(ContainerInstance);
@@ -297,6 +301,22 @@ void UWorldPartitionRuntimeLevelStreamingCell::AddActorToCell(const FStreamingGe
 	const FActorContainerID& ContainerID = ContainerInstance->GetContainerID();
 	const FTransform ContainerTransform = ContainerInstance->GetTransform();
 	const FName ContainerPackage = ContainerInstance->GetContainerPackage();
+
+	// Add all parent LevelInstance actors to the dependency list for this cell (for incremental cooks)
+	const UActorDescContainerInstance* CurrentContainerInstance = ContainerInstance;
+	const UActorDescContainerInstance* ParentContainerInstance = ContainerInstance->GetParentContainerInstance();
+	while (ParentContainerInstance)
+	{
+		FGuid ContainerActorGuid = CurrentContainerInstance->GetContainerActorGuid();
+		if (FWorldPartitionActorDescInstance* ContainerActorDescInstance = ParentContainerInstance->GetActorDescInstance(ContainerActorGuid))
+		{
+			FName ContainerActorPackage = ContainerActorDescInstance->GetActorPackage();
+			ActorContainerPackageDependencies.Add(ContainerActorPackage);
+		}
+		
+		CurrentContainerInstance = ParentContainerInstance;
+		ParentContainerInstance = CurrentContainerInstance->GetParentContainerInstance();
+	}
 
 	for (const FGuid& EditorReferenceGuid : ActorDescView.GetEditorReferences())
 	{
@@ -378,6 +398,18 @@ void UWorldPartitionRuntimeLevelStreamingCell::Fixup()
 	}
 }
 
+FWorldPartitionPackageHash UWorldPartitionRuntimeLevelStreamingCell::GetGenerationHash() const
+{
+	FWorldPartitionPackageHashBuilder Builder;
+
+	for (const FWorldPartitionRuntimeCellObjectMapping& ActorMapping : Packages)
+	{
+		ActorMapping.UpdateHash(Builder);
+	}
+
+	return Builder.Finalize();
+}
+
 FString UWorldPartitionRuntimeLevelStreamingCell::GetPackageNameToCreate() const
 {
 	return UWorldPartitionLevelStreamingPolicy::GetCellPackagePath(GetFName(), GetOuterWorld());
@@ -412,6 +444,12 @@ bool UWorldPartitionRuntimeLevelStreamingCell::OnPrepareGeneratorPackageForCook(
 		// Make sure Asset Registry tags are updated here synchronously now that Package contains all its actors
 		// ex: AFunctionalTest actors need to be part of the Worlds asset tags once they are not longer external so they can be discovered at runtime
 		IAssetRegistry::Get()->AssetUpdateTags(OuterWorld, EAssetRegistryTagsCaller::Fast);
+
+		// Preserve actor package list for dependencies, we'll need them later during OnCookEvent
+		for (const FName& ActorName : GetActorPackageNames())
+		{
+			ActorContainerPackageDependencies.Add(ActorName);
+		}
 
 		// Empty cell's package list (this ensures that no one can rely on cell's content).
 		Packages.Empty();
@@ -480,6 +518,24 @@ private:
 	friend class UWorldPartitionRuntimeLevelStreamingCell;
 };
 
+void UWorldPartitionRuntimeLevelStreamingCell::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	// These dependencies will be added on the main world (WorldPartition outer world) package
+	Super::OnCookEvent(CookEvent, CookContext);
+	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
+	{
+		for (const FName& ActorName : GetActorPackageNames())
+		{
+			CookContext.AddSaveBuildDependency(UE::Cook::FCookDependency::Package(ActorName));
+		}
+
+		for (const FName& DependencyName : ActorContainerPackageDependencies)
+		{
+			CookContext.AddSaveBuildDependency(UE::Cook::FCookDependency::Package(DependencyName));
+		}
+	}
+}
+
 bool UWorldPartitionRuntimeLevelStreamingCell::OnPopulateGeneratedPackageForCook(const IWorldPartitionCookPackageContext& InCookContext, UPackage* InPackage, TArray<UPackage*>& OutModifiedPackages)
 {
 	check(!IsAlwaysLoaded());
@@ -496,7 +552,22 @@ bool UWorldPartitionRuntimeLevelStreamingCell::OnPopulateGeneratedPackageForCook
 			return false;
 		}
 
+		// These dependencies will be added on the generated packages (the cells Level used in runtime)
+		for (const FName& ActorName : GetActorPackageNames())
+		{
+			InCookContext.ReportSaveDependency(UE::Cook::FCookDependency::Package(ActorName));
+		}
+
+		for (const FName& DependencyName : ActorContainerPackageDependencies)
+		{
+			InCookContext.ReportSaveDependency(UE::Cook::FCookDependency::Package(DependencyName));
+		}
+
 		UWorld* OuterWorld = GetOuterWorld();
+
+		// Until we also hash WorldPartition settings we add the world package (it contains all settings) to our dependencies
+		InCookContext.ReportSaveDependency(UE::Cook::FCookDependency::Package(OuterWorld->GetPackage()->GetFName()));
+
 		UWorldPartition* WorldPartition = OuterWorld->GetWorldPartition();
 
 		// Load cell Actors
@@ -588,14 +659,13 @@ UWorldPartitionLevelStreamingDynamic* UWorldPartitionRuntimeLevelStreamingCell::
 		// Transfer WorldPartition's transform to LevelStreaming
 		LevelStreaming->SetLevelTransform(WorldPartition->GetInstanceTransform());
 
-		// LevelStreaming WorldAsset is a TSoftObjectPtr<UWorld>. If the WorldPartition's world is instanced then the TSoftObjectPtr<UWorld> will be remapped by FLinkerInstancingContext SoftObject remapping
-		// example if MainWorld is instanced it will have a package suffix and/or prefix like: /Temp+PATH+_LevelInstance1
-		// MainWorld: /Game/SomePath/MainWorld_LevelInstance1
-		// 
-		// and the LevelStreaming's WorldAsset TSoftObjectPtr<UWorld> should be remapped as: 
-		// /Temp/Game/SomePath/MainWorld/_Generated_/1AEHCD0PRR98XVM12PU4N1D8X_LevelInstance_1
-
-		check(!WorldPartition->GetTypedOuter<ULevel>()->IsInstancedLevel() || (LevelStreaming->PackageNameToLoad != LevelStreaming->GetWorldAssetPackageName()));
+		// Make sure we have a unique world assetif the world is instanced. Normally the world asset is remapped through the FLinkerInstancingContext soft object 
+		// remapping, but loading an instance of a partitioned world through the LoadLevelInstance blueprint node will not.
+		if (WorldPartition->GetTypedOuter<ULevel>()->IsInstancedLevel() && (LevelStreaming->PackageNameToLoad == LevelStreaming->GetWorldAssetPackageName()))
+		{
+			const TSoftObjectPtr<UWorld> NewWorldAsset(FSoftObjectPath(FString::Printf(TEXT("%s_LevelInstance_%08x"), *LevelStreaming->GetWorldAssetPackageFName().GetPlainNameString(), GetTypeHash(GetPackage()->GetName()))));
+			LevelStreaming->SetWorldAsset(NewWorldAsset);
+		}
 	}
 #endif
 
@@ -628,7 +698,7 @@ void UWorldPartitionRuntimeLevelStreamingCell::SetStreamingPriority(int32 InStre
 {
 	if (LevelStreaming)
 	{
-		LevelStreaming->SetPriority(InStreamingPriority);
+		LevelStreaming->SetPriorityOverride(InStreamingPriority);
 	}
 }
 

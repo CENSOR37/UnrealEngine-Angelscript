@@ -1,17 +1,17 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Tasks/MassClaimSmartObjectTask.h"
-#include "MassCommonFragments.h"
-#include "MassAIBehaviorTypes.h"
-#include "MassSignalSubsystem.h"
-#include "MassSmartObjectHandler.h"
-#include "MassSmartObjectFragments.h"
-#include "MassStateTreeExecutionContext.h"
-#include "MassNavigationFragments.h"
-#include "MassZoneGraphNavigationFragments.h"
-#include "MassZoneGraphNavigationUtils.h"
 #include "Engine/World.h"
+#include "MassAIBehaviorTypes.h"
+#include "MassCommonFragments.h"
+#include "MassNavigationFragments.h"
+#include "MassSignalSubsystem.h"
+#include "MassSmartObjectFragments.h"
+#include "MassSmartObjectHandler.h"
+#include "MassStateTreeExecutionContext.h"
+#include "SmartObjectSubsystem.h"
 #include "StateTreeLinker.h"
+#include "MassStateTreeDependency.h"
 
 //----------------------------------------------------------------------//
 // FMassClaimSmartObjectTask
@@ -30,6 +30,16 @@ bool FMassClaimSmartObjectTask::Link(FStateTreeLinker& Linker)
 	Linker.LinkExternalData(MassSignalSubsystemHandle);
 
 	return true;
+}
+
+void FMassClaimSmartObjectTask::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const
+{
+	Builder.AddReadWrite(SmartObjectUserHandle);
+	// @todo SmartObjectSubsystemHandle is being used in a RW fashion, but we need this task to be able to run in parallel with
+	// everything else, so we need to ensure TMassExternalSubsystemTraits<USmartObjectSubsystem> is marked up for parallel access
+	// and that this information is properly utilized during Mass processing graph creation
+	Builder.AddReadOnly(SmartObjectSubsystemHandle);
+	Builder.AddReadOnly(MassSignalSubsystemHandle);
 }
 
 EStateTreeRunStatus FMassClaimSmartObjectTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
@@ -51,10 +61,10 @@ EStateTreeRunStatus FMassClaimSmartObjectTask::EnterState(FStateTreeExecutionCon
 	InstanceData.ClaimedSlot.Invalidate();
 	
 	// Setup MassSmartObject handler and claim
-	const FMassStateTreeExecutionContext& MassContext = static_cast<FMassStateTreeExecutionContext&>(Context);
-	const FMassSmartObjectHandler MassSmartObjectHandler(MassContext.GetEntityManager(), MassContext.GetEntitySubsystemExecutionContext(), SmartObjectSubsystem, SignalSubsystem);
+	const FMassStateTreeExecutionContext& MassStateTreeContext = static_cast<FMassStateTreeExecutionContext&>(Context);
+	const FMassSmartObjectHandler MassSmartObjectHandler(MassStateTreeContext.GetMassEntityExecutionContext(), SmartObjectSubsystem, SignalSubsystem);
 	
-	InstanceData.ClaimedSlot = MassSmartObjectHandler.ClaimCandidate(MassContext.GetEntity(), SOUser, *CandidateSlots);
+	InstanceData.ClaimedSlot = MassSmartObjectHandler.ClaimCandidate(MassStateTreeContext.GetEntity(), SOUser, *CandidateSlots);
 
 	// Treat claiming a slot as consuming all the candidate slots.
 	// This is done here because of the limited ways we can communicate between FindSmartObject() and ClaimSmartObject().
@@ -80,12 +90,12 @@ void FMassClaimSmartObjectTask::ExitState(FStateTreeExecutionContext& Context, c
 
 	if (InstanceData.ClaimedSlot.IsValid())
 	{
-		const FMassStateTreeExecutionContext& MassContext = static_cast<FMassStateTreeExecutionContext&>(Context);
+		const FMassStateTreeExecutionContext& MassStateTreeContext = static_cast<FMassStateTreeExecutionContext&>(Context);
 		USmartObjectSubsystem& SmartObjectSubsystem = Context.GetExternalData(SmartObjectSubsystemHandle);
 		UMassSignalSubsystem& SignalSubsystem = Context.GetExternalData(MassSignalSubsystemHandle);
-		const FMassSmartObjectHandler MassSmartObjectHandler(MassContext.GetEntityManager(), MassContext.GetEntitySubsystemExecutionContext(), SmartObjectSubsystem, SignalSubsystem);
+		const FMassSmartObjectHandler MassSmartObjectHandler(MassStateTreeContext.GetMassEntityExecutionContext(), SmartObjectSubsystem, SignalSubsystem);
 
-		MassSmartObjectHandler.ReleaseSmartObject(MassContext.GetEntity(), SOUser, InstanceData.ClaimedSlot);
+		MassSmartObjectHandler.ReleaseSmartObject(MassStateTreeContext.GetEntity(), SOUser, InstanceData.ClaimedSlot);
 	}
 	else
 	{

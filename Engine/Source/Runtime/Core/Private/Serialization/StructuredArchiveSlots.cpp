@@ -239,6 +239,13 @@ void FStructuredArchiveSlot::operator<< (bool& Value)
 	StructuredArchive.LeaveSlot();
 }
 
+void FStructuredArchiveSlot::operator<< (UTF32CHAR& Value)
+{
+	StructuredArchive.EnterSlot(*this);
+	StructuredArchive.Formatter.Serialize(Value);
+	StructuredArchive.LeaveSlot();
+}
+
 void FStructuredArchiveSlot::operator<< (FString& Value)
 {
 	StructuredArchive.EnterSlot(*this);
@@ -259,6 +266,15 @@ void FStructuredArchiveSlot::operator<< (UObject*& Value)
 	StructuredArchive.Formatter.Serialize(Value);
 	StructuredArchive.LeaveSlot();
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void FStructuredArchiveSlot::operator<< (Verse::VCell*& Value)
+{
+	StructuredArchive.EnterSlot(*this);
+	StructuredArchive.Formatter.Serialize(Value);
+	StructuredArchive.LeaveSlot();
+}
+#endif
 
 void FStructuredArchiveSlot::operator<< (FText& Value)
 {

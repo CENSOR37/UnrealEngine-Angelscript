@@ -4,6 +4,7 @@
 
 #include "Components/RuntimeVirtualTextureComponent.h"
 #include "ContentStreaming.h"
+#include "EngineModule.h"
 #include "HeightfieldMinMaxRender.h"
 #include "HeightfieldMinMaxTexture.h"
 #include "Misc/ScopedSlowTask.h"
@@ -130,11 +131,11 @@ namespace VirtualHeightfieldMesh
 		}
 
 		FSceneInterface* Scene = VirtualTextureComponent->GetScene();
-		const uint32 VirtualTextureSceneIndex = RuntimeVirtualTexture::GetRuntimeVirtualTextureSceneIndex_GameThread(VirtualTextureComponent);
 		const FTransform Transform = VirtualTextureComponent->GetComponentTransform();
 		const FBox Bounds = VirtualTextureComponent->Bounds.GetBox();
 
-		URuntimeVirtualTexture const* VirtualTexture = InComponent->GetVirtualTexture();
+		URuntimeVirtualTexture* VirtualTexture = InComponent->GetVirtualTexture();
+		const int32 RuntimeVirtualTextureId = VirtualTexture->GetUniqueID();
 
 		FVTProducerDescription VTDesc;
 		VirtualTexture->GetProducerDescription(VTDesc, URuntimeVirtualTexture::FInitSettings(), Transform);
@@ -185,7 +186,7 @@ namespace VirtualHeightfieldMesh
 				IStreamingManager::Get().StreamAllResources(0);
 
 				ENQUEUE_RENDER_COMMAND(MinMaxTextureTileCommand)([
-					Scene, VirtualTextureSceneIndex,
+					Scene, RuntimeVirtualTextureId,
 					&RenderTileResources,
 					Transform, Bounds, UVRange,
 					TileX, TileY, TileSize,
@@ -193,13 +194,11 @@ namespace VirtualHeightfieldMesh
 				{
 					// Rendering one page at a time, but could batch here?
 					FRDGBuilder GraphBuilder(RHICmdList);
-
-					const FBox2D TileBox(FVector2D(0, 0), FVector2D(TileSize, TileSize));
-					const FIntRect TileRect(0, 0, TileSize, TileSize);
+					FScenePrimitiveRenderingContextScopeHelper RenderingScope(GetRendererModule().BeginScenePrimitiveRendering(GraphBuilder, *Scene));
 
 					RuntimeVirtualTexture::FRenderPageBatchDesc Desc;
-					Desc.Scene = Scene->GetRenderScene();
-					Desc.RuntimeVirtualTextureMask = 1 << VirtualTextureSceneIndex;
+					Desc.SceneRenderer = RenderingScope.ScenePrimitiveRenderingContext->GetSceneRenderer();
+					Desc.RuntimeVirtualTextureId = RuntimeVirtualTextureId;
 					Desc.UVToWorld = Transform;
 					Desc.WorldBounds = Bounds;
 					Desc.MaterialType = ERuntimeVirtualTextureMaterialType::WorldHeight;
@@ -208,16 +207,16 @@ namespace VirtualHeightfieldMesh
 					Desc.bIsThumbnails = false;
 					Desc.FixedColor = FLinearColor::Transparent;
 					Desc.NumPageDescs = 1;
-					Desc.Targets[0].Texture = RenderTileResources.GetTileRenderTarget()->GetRHI();
-					Desc.Targets[1].Texture = nullptr;
-					Desc.Targets[2].Texture = nullptr;
-					Desc.PageDescs[0].DestBox[0] = TileBox;
-					Desc.PageDescs[0].DestBox[1] = TileBox;
-					Desc.PageDescs[0].DestBox[2] = TileBox;
+					Desc.Targets[0].PooledRenderTarget = RenderTileResources.GetTileRenderTarget();
+					Desc.Targets[1].PooledRenderTarget = nullptr;
+					Desc.Targets[2].PooledRenderTarget = nullptr;
+					Desc.PageDescs[0].DestRect[0] = FIntRect(0, 0, TileSize, TileSize);
+					Desc.PageDescs[0].DestRect[1] = FIntRect();
+					Desc.PageDescs[0].DestRect[2] = FIntRect();
 					Desc.PageDescs[0].UVRange = UVRange;
 					Desc.PageDescs[0].vLevel = MipLevel;
 
-					RenderPagesStandAlone(GraphBuilder, Desc);
+					RenderPages(GraphBuilder, Desc);
 
 					// Downsample page to texel in output
 					FRDGTextureRef SrcTexture = GraphBuilder.RegisterExternalTexture(RenderTileResources.GetTileRenderTarget());

@@ -1,7 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "EditMode/SControlRigEditModeTools.h"
-#include "EditMode/ControlRigControlsProxy.h"
+
+#include "AnimDetails/Proxies/AnimDetailsProxyTransform.h"
 #include "PropertyEditorModule.h"
 #include "IDetailsView.h"
 #include "ISequencer.h"
@@ -30,16 +31,15 @@
 #include "LevelEditor.h"
 #include "EditorModeManager.h"
 #include "InteractiveToolManager.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "ControlRigSpaceChannelEditors.h"
 #include "IKeyArea.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "ScopedTransaction.h"
-#include "TransformConstraint.h"
+#include "Transform/TransformConstraint.h"
 #include "EditMode/ControlRigEditModeToolkit.h"
-#include "EditMode/SControlRigDetails.h"
 #include "Editor/Constraints/SConstraintsWidget.h"
 
 #define LOCTEXT_NAMESPACE "ControlRigEditModeTools"
@@ -110,6 +110,9 @@ void SControlRigEditModeTools::SetControlRigs(const TArrayView<TWeakObjectPtr<UC
 	}
 	RigOptionsDetailsView->SetObjects(Objects);
 
+	UpdateOverridesDetailsView();
+
+
 #if USE_LOCAL_DETAILS
 	HierarchyTreeView->RefreshTreeView(true);
 #endif
@@ -150,10 +153,7 @@ void SControlRigEditModeTools::Construct(const FArguments& InArgs, TSharedPtr<FC
 	ModeTools = InEditMode.GetModeManager();
 
 	SettingsDetailsView = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor").CreateDetailView(DetailsViewArgs);
-	SettingsDetailsView->SetKeyframeHandler(SharedThis(this));
-	SettingsDetailsView->SetIsPropertyVisibleDelegate(FIsPropertyVisible::CreateSP(this, &SControlRigEditModeTools::ShouldShowPropertyOnDetailCustomization));
-	SettingsDetailsView->SetIsPropertyReadOnlyDelegate(FIsPropertyReadOnly::CreateSP(this, &SControlRigEditModeTools::IsReadOnlyPropertyOnDetailCustomization));
-	SettingsDetailsView->SetGenericLayoutDetailsDelegate(FOnGetDetailCustomizationInstance::CreateStatic(&FControlRigEditModeGenericDetails::MakeInstance, ModeTools));
+
 #if USE_LOCAL_DETAILS
 	ControlEulerTransformDetailsView = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor").CreateDetailView(DetailsViewArgs);
 	ControlEulerTransformDetailsView->SetKeyframeHandler(SharedThis(this));
@@ -214,15 +214,21 @@ void SControlRigEditModeTools::Construct(const FArguments& InArgs, TSharedPtr<FC
 	RigOptionsDetailsView->SetKeyframeHandler(SharedThis(this));
 	RigOptionsDetailsView->OnFinishedChangingProperties().AddSP(this, &SControlRigEditModeTools::OnRigOptionFinishedChange);
 
+	OverridesDetailsView = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor").CreateDetailView(DetailsViewArgs);
+	OverridesDetailsView->OnFinishedChangingProperties().AddSP(this, &SControlRigEditModeTools::OnOverrideOptionFinishedChange);
+	OverridesDetailsView->SetIsPropertyVisibleDelegate(FIsPropertyVisible::CreateSP(this, &SControlRigEditModeTools::ShouldShowOverrideProperty));
+
 	DisplaySettings.bShowBones = false;
 	DisplaySettings.bShowControls = true;
 	DisplaySettings.bShowNulls = false;
 	DisplaySettings.bShowReferences = false;
 	DisplaySettings.bShowSockets = false;
-	DisplaySettings.bShowPhysics = false;
 	DisplaySettings.bHideParentsOnFilter = true;
 	DisplaySettings.bFlattenHierarchyOnFilter = true;
 	DisplaySettings.bShowIconColors = true;
+	DisplaySettings.bArrangeByModules = false;
+	DisplaySettings.bFlattenModules = false;
+	DisplaySettings.NameDisplayMode = EElementNameDisplayMode::AssetDefault;
 #if USE_LOCAL_DETAILS
 	FRigTreeDelegates RigTreeDelegates;
 	RigTreeDelegates.OnGetHierarchy = FOnGetRigTreeHierarchy::CreateSP(this, &SControlRigEditModeTools::GetHierarchy);
@@ -382,7 +388,6 @@ void SControlRigEditModeTools::Construct(const FArguments& InArgs, TSharedPtr<FC
 				.AreaTitle(LOCTEXT("ConstraintsWidget", "Constraints"))
 				.AreaTitleFont(FAppStyle::GetFontStyle("DetailsView.CategoryFontStyle"))
 				.BorderBackgroundColor(FLinearColor(.6f, .6f, .6f))
-				.Padding(FMargin(8.f))
 				.HeaderContent()
 				[
 					SNew(SHorizontalBox)
@@ -509,6 +514,37 @@ void SControlRigEditModeTools::Construct(const FArguments& InArgs, TSharedPtr<FC
 					RigOptionsDetailsView.ToSharedRef()
 				]
 			]
+
+			+SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SExpandableArea)
+				.InitiallyCollapsed(true)
+				.Visibility(this, &SControlRigEditModeTools::GetOverridesExpanderVisibility)
+				.AreaTitle(LOCTEXT("OverridesWidget", "Overrides"))
+				.AreaTitleFont(FAppStyle::GetFontStyle("DetailsView.CategoryFontStyle"))
+				.BorderBackgroundColor(FLinearColor(.6f, .6f, .6f))
+				.HeaderContent()
+				[
+					SNew(SHorizontalBox)
+
+					// "Overrides" label
+					+SHorizontalBox::Slot()
+					.AutoWidth()
+					.HAlign(HAlign_Left)
+					.VAlign(VAlign_Center)
+					.Padding(0.f, 0.f, 0.f, 0.f)
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("OverridesWidget", "Overrides"))
+						.Font(FCoreStyle::Get().GetFontStyle("ExpandableArea.TitleFont"))
+					]
+				]
+				.BodyContent()
+				[
+					OverridesDetailsView.ToSharedRef()
+				]
+			]
 		]
 	];
 #if USE_LOCAL_DETAILS
@@ -521,10 +557,28 @@ void SControlRigEditModeTools::SetSettingsDetailsObject(const TWeakObjectPtr<>& 
 	if (SettingsDetailsView)
 	{
 		TArray<TWeakObjectPtr<>> Objects;
+
+		bool bIsControlRigSettings = false;
 		if (InObject.IsValid())
 		{
 			Objects.Add(InObject);
+			bIsControlRigSettings = InObject->IsA<UControlRigEditModeSettings>();
 		}
+
+		if (bIsControlRigSettings)
+		{
+			// no need to override anything when as are control rig settings properties are always visible/editable
+			SettingsDetailsView->SetKeyframeHandler(nullptr);
+			SettingsDetailsView->SetIsPropertyVisibleDelegate(nullptr);
+			SettingsDetailsView->SetIsPropertyReadOnlyDelegate(nullptr);
+		}
+		else
+		{
+			SettingsDetailsView->SetKeyframeHandler(SharedThis(this));
+			SettingsDetailsView->SetIsPropertyVisibleDelegate(FIsPropertyVisible::CreateStatic(&SControlRigEditModeTools::ShouldShowPropertyOnDetailCustomization));
+			SettingsDetailsView->SetIsPropertyReadOnlyDelegate(FIsPropertyReadOnly::CreateStatic(&SControlRigEditModeTools::IsReadOnlyPropertyOnDetailCustomization));
+		}
+		
 		SettingsDetailsView->SetObjects(Objects);
 	}
 }
@@ -638,18 +692,19 @@ void SControlRigEditModeTools::SetSequencer(TWeakPtr<ISequencer> InSequencer)
 	{
 		ConstraintsEditionWidget->SequencerChanged(InSequencer);
 	}
+	UpdateOverridesDetailsView();
 }
 
 bool SControlRigEditModeTools::IsPropertyKeyable(const UClass* InObjectClass, const IPropertyHandle& InPropertyHandle) const
 {
-	if (InObjectClass && InObjectClass->IsChildOf(UAnimDetailControlsProxyTransform::StaticClass()))
+	if (InObjectClass && InObjectClass->IsChildOf(UAnimDetailsProxyTransform::StaticClass()))
 	{
 		return true;
 	}
-	if (InObjectClass && InObjectClass->IsChildOf(UAnimDetailControlsProxyTransform::StaticClass()) && InPropertyHandle.GetProperty()
-		&& (InPropertyHandle.GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(UAnimDetailControlsProxyTransform, Location) ||
-		InPropertyHandle.GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(UAnimDetailControlsProxyTransform, Rotation) ||
-		InPropertyHandle.GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(UAnimDetailControlsProxyTransform, Scale)))
+	if (InObjectClass && InObjectClass->IsChildOf(UAnimDetailsProxyTransform::StaticClass()) && InPropertyHandle.GetProperty()
+		&& (InPropertyHandle.GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(UAnimDetailsProxyTransform, Location) ||
+		InPropertyHandle.GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(UAnimDetailsProxyTransform, Rotation) ||
+		InPropertyHandle.GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(UAnimDetailsProxyTransform, Scale)))
 	{
 		return true;
 	}
@@ -698,7 +753,7 @@ bool SControlRigEditModeTools::IsPropertyAnimated(const IPropertyHandle& Propert
 
 void SControlRigEditModeTools::OnKeyPropertyClicked(const IPropertyHandle& KeyedPropertyHandle)
 {
-	if (WeakSequencer.IsValid() && !WeakSequencer.Pin()->IsAllowedToChange())
+	if (!WeakSequencer.IsValid() || !WeakSequencer.Pin()->IsAllowedToChange())
 	{
 		return;
 	}
@@ -709,32 +764,27 @@ void SControlRigEditModeTools::OnKeyPropertyClicked(const IPropertyHandle& Keyed
 
 	for (UObject *Object : Objects)
 	{
-		UControlRigControlsProxy* Proxy = Cast< UControlRigControlsProxy>(Object);
+		UAnimDetailsProxyBase* Proxy = Cast<UAnimDetailsProxyBase>(Object);
 		if (Proxy)
 	{
-			Proxy->SetKey(SequencerPtr,KeyedPropertyHandle);
+			Proxy->SetKey(KeyedPropertyHandle);
 		}
 	}
 }
 
-bool SControlRigEditModeTools::ShouldShowPropertyOnDetailCustomization(const FPropertyAndParent& InPropertyAndParent) const
+bool SControlRigEditModeTools::ShouldShowPropertyOnDetailCustomization(const FPropertyAndParent& InPropertyAndParent)
 {
 	auto ShouldPropertyBeVisible = [](const FProperty& InProperty)
 	{
-		bool bShow = InProperty.HasAnyPropertyFlags(CPF_Interp) || InProperty.HasMetaData(FRigVMStruct::InputMetaName) || InProperty.HasMetaData(FRigVMStruct::OutputMetaName);
-
-	/*	// Show 'PickerIKTogglePos' properties
-		bShow |= (InProperty.GetFName() == GET_MEMBER_NAME_CHECKED(FLimbControl, PickerIKTogglePos));
-		bShow |= (InProperty.GetFName() == GET_MEMBER_NAME_CHECKED(FSpineControl, PickerIKTogglePos));
-*/
-
 		// Always show settings properties
-		const UClass* OwnerClass = InProperty.GetOwner<UClass>();
-		bShow |= OwnerClass == UControlRigEditModeSettings::StaticClass();
-		return bShow;
+		if (InProperty.GetOwner<UClass>() == UControlRigEditModeSettings::StaticClass())
+		{
+			return true;
+		}
+		
+		return InProperty.HasAnyPropertyFlags(CPF_Interp) || InProperty.HasMetaData(FRigVMStruct::InputMetaName) || InProperty.HasMetaData(FRigVMStruct::OutputMetaName);
 	};
 
-	bool bContainsVisibleProperty = false;
 	if (InPropertyAndParent.Property.IsA<FStructProperty>())
 	{
 		const FStructProperty* StructProperty = CastField<FStructProperty>(&InPropertyAndParent.Property);
@@ -751,19 +801,18 @@ bool SControlRigEditModeTools::ShouldShowPropertyOnDetailCustomization(const FPr
 		(InPropertyAndParent.ParentProperties.Num() > 0 && ShouldPropertyBeVisible(*InPropertyAndParent.ParentProperties[0]));
 }
 
-bool SControlRigEditModeTools::IsReadOnlyPropertyOnDetailCustomization(const FPropertyAndParent& InPropertyAndParent) const
+bool SControlRigEditModeTools::IsReadOnlyPropertyOnDetailCustomization(const FPropertyAndParent& InPropertyAndParent)
 {
 	auto ShouldPropertyBeEnabled = [](const FProperty& InProperty)
 	{
-		bool bShow = InProperty.HasAnyPropertyFlags(CPF_Interp) || InProperty.HasMetaData(FRigVMStruct::InputMetaName);
-
 		// Always show settings properties
-		const UClass* OwnerClass = InProperty.GetOwner<UClass>();
-		bShow |= OwnerClass == UControlRigEditModeSettings::StaticClass();
-		return bShow;
+		if (InProperty.GetOwner<UClass>() == UControlRigEditModeSettings::StaticClass())
+		{
+			return true;
+		}
+		return InProperty.HasAnyPropertyFlags(CPF_Interp) || InProperty.HasMetaData(FRigVMStruct::InputMetaName);
 	};
 
-	bool bContainsVisibleProperty = false;
 	if (InPropertyAndParent.Property.IsA<FStructProperty>())
 	{
 		const FStructProperty* StructProperty = CastField<FStructProperty>(&InPropertyAndParent.Property);
@@ -913,8 +962,8 @@ void SControlRigEditModeTools::HandleActiveSpaceChanged(URigHierarchy* InHierarc
 			if (ControlRig.IsValid() && ControlRig->GetHierarchy() == InHierarchy)
 			{
 				FString FailureReason;
-				URigHierarchy::TElementDependencyMap DependencyMap = InHierarchy->GetDependenciesForVM(ControlRig->GetVM());
-				if(!InHierarchy->CanSwitchToParent(InControlKey, InSpaceKey, DependencyMap, &FailureReason))
+				FRigVMDependenciesProvider DependencyProvider(InHierarchy, ControlRig->GetVM());
+				if(!InHierarchy->CanSwitchToParent(InControlKey, InSpaceKey, DependencyProvider, &FailureReason))
 				{
 					// notification
 					FNotificationInfo Info(FText::FromString(FailureReason));
@@ -951,7 +1000,7 @@ void SControlRigEditModeTools::HandleActiveSpaceChanged(URigHierarchy* InHierarc
 }
 
 void SControlRigEditModeTools::HandleSpaceListChanged(URigHierarchy* InHierarchy, const FRigElementKey& InControlKey,
-	const TArray<FRigElementKey>& InSpaceList)
+	const TArray<FRigElementKeyWithLabel>& InSpaceList)
 {
 	FScopedTransaction Transaction(LOCTEXT("ChangeControlRigSpace", "Change Control Rig Space"));
 
@@ -968,11 +1017,11 @@ void SControlRigEditModeTools::HandleSpaceListChanged(URigHierarchy* InHierarchy
 				ControlCustomization.RemovedSpaces.Reset();
 
 				// remember  the elements which are in the asset's available list but removed by the user
-				for (const FRigElementKey& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
+				for (const FRigElementKeyWithLabel& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
 				{
-					if (!ControlCustomization.AvailableSpaces.Contains(AvailableSpace))
+					if (ControlCustomization.AvailableSpaces.FindByKey(AvailableSpace.Key) == nullptr)
 					{
-						ControlCustomization.RemovedSpaces.Add(AvailableSpace);
+						ControlCustomization.RemovedSpaces.Add(AvailableSpace.Key);
 					}
 				}
 
@@ -1095,6 +1144,8 @@ void SControlRigEditModeTools::Compensate(TOptional<FFrameNumber> OptionalKeyTim
 
 FReply SControlRigEditModeTools::OnBakeControlsToNewSpaceButtonClicked()
 {
+	using namespace UE::MovieScene;
+	
 	if (ReadyForBakeOrCompensation() == false)
 	{
 		return FReply::Unhandled();
@@ -1110,11 +1161,6 @@ FReply SControlRigEditModeTools::OnBakeControlsToNewSpaceButtonClicked()
 			FSpaceChannelAndSection SpaceChannelAndSection = FControlRigSpaceChannelHelpers::FindSpaceChannelAndSectionForControl(ControlRig.Get(), ControlKeys[0].Name, Sequencer, false /*bCreateIfNeeded*/);
 			if (SpaceChannelAndSection.SpaceChannel != nullptr)
 			{
-				const FFrameRate TickResolution = Sequencer->GetFocusedTickResolution();
-				const FFrameTime FrameTime = Sequencer->GetLocalTime().ConvertTo(TickResolution);
-				FFrameNumber CurrentTime = FrameTime.GetFrame();
-				FMovieSceneControlRigSpaceBaseKey Value;
-				using namespace UE::MovieScene;
 				//set up settings if not setup
 				if (BakeSpaceSettings.TargetSpace == FRigElementKey())
 				{
@@ -1131,7 +1177,7 @@ FReply SControlRigEditModeTools::OnBakeControlsToNewSpaceButtonClicked()
 					.Controls(ControlKeys) // use the cached controls here since the selection is not recovered until next tick.
 					.Sequencer(Sequencer)
 					.GetControlCustomization(this, &SControlRigEditModeTools::HandleGetControlElementCustomization)
-					.OnBake_Lambda([Sequencer, ControlRig, TickResolution](URigHierarchy* InHierarchy, TArray<FRigElementKey> InControls, const FRigSpacePickerBakeSettings& InSettings)
+					.OnBake_Lambda([Sequencer, ControlRig](URigHierarchy* InHierarchy, TArray<FRigElementKey> InControls, const FRigSpacePickerBakeSettings& InSettings)
 						{		
 							FScopedTransaction Transaction(LOCTEXT("BakeControlToSpace", "Bake Control In Space"));
 							for (const FRigElementKey& ControlKey : InControls)
@@ -1165,18 +1211,27 @@ FReply SControlRigEditModeTools::HandleAddConstraintClicked()
 	{
 		const TSharedRef<SConstraintMenuEntry> Entry =
 			SNew(SConstraintMenuEntry, InConstraintType)
-		.OnConstraintCreated_Lambda([this]()
-		{
-			// magic number to auto expand the widget when creating a new constraint. We keep that number below a reasonable
-			// threshold to avoid automatically creating a large number of items (this can be style done by the user) 
-			static constexpr int32 NumAutoExpand = 20;
-			const int32 NumItems = ConstraintsEditionWidget ? ConstraintsEditionWidget->RefreshConstraintList() : 0;	
-			if (ConstraintPickerExpander && NumItems < NumAutoExpand)
+			.OnConstraintCreated_Lambda([this]()
 			{
-				ConstraintPickerExpander->SetExpanded(true);
-			}
-		});
-		MenuBuilder.AddWidget(Entry, FText::GetEmpty(), true);
+				// magic number to auto expand the widget when creating a new constraint. We keep that number below a reasonable
+				// threshold to avoid automatically creating a large number of items (this can be style done by the user) 
+				static constexpr int32 NumAutoExpand = 20;
+				const int32 NumItems = ConstraintsEditionWidget ? ConstraintsEditionWidget->RefreshConstraintList() : 0;	
+				if (ConstraintPickerExpander && NumItems < NumAutoExpand)
+				{
+					ConstraintPickerExpander->SetExpanded(true);
+				}
+				if (ConstraintsEditionWidget)
+				{
+					ConstraintsEditionWidget->ResetParent(); 
+				}
+			})
+			.OnGetParent_Lambda([this]()
+			{
+				static const FConstrainable InvalidParent;
+				return ConstraintsEditionWidget ? ConstraintsEditionWidget->GetParent() : InvalidParent;
+			});
+			MenuBuilder.AddWidget(Entry, FText::GetEmpty(), true);
 	};
 	
 	MenuBuilder.BeginSection("CreateConstraint", LOCTEXT("CreateConstraintHeader", "Create New..."));
@@ -1211,7 +1266,7 @@ EVisibility SControlRigEditModeTools::GetRigOptionExpanderVisibility() const
 			}
 		}
 	}
-	return EVisibility::Hidden;
+	return EVisibility::Collapsed;
 }
 
 void SControlRigEditModeTools::OnRigOptionFinishedChange(const FPropertyChangedEvent& PropertyChangedEvent)
@@ -1292,6 +1347,7 @@ void SControlRigEditModeTools::CustomizeToolBarPalette(FToolBarBuilder& ToolBarB
 		EUserInterfaceActionType::Button
 	);
 
+	/*  leaving this around for a bit to get animator feedback on the new menu system
 	// Motion Trail
 	ToolBarBuilder.AddToolBarButton(
 		FExecuteAction::CreateRaw(OwningToolkit.Pin().Get(), &FControlRigEditModeToolkit::TryInvokeToolkitUI, FControlRigEditModeToolkit::MotionTrailTabName),
@@ -1301,6 +1357,7 @@ void SControlRigEditModeTools::CustomizeToolBarPalette(FToolBarBuilder& ToolBarB
 		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.EditableMotionTrails")),
 		EUserInterfaceActionType::Button
 	);
+	*/
 
 	// Anim Layer
 	ToolBarBuilder.AddToolBarButton(
@@ -1313,6 +1370,7 @@ void SControlRigEditModeTools::CustomizeToolBarPalette(FToolBarBuilder& ToolBarB
 	);
 
 	//Pivot
+	/** like motion trail leaving it in around for a bi
 	ToolBarBuilder.AddToolBarButton(
 		FUIAction(
 		FExecuteAction::CreateSP(this, &SControlRigEditModeTools::ToggleEditPivotMode),
@@ -1339,6 +1397,7 @@ void SControlRigEditModeTools::CustomizeToolBarPalette(FToolBarBuilder& ToolBarB
 		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.TemporaryPivot")),
 		EUserInterfaceActionType::ToggleButton
 		);
+		*/
 }
 
 void SControlRigEditModeTools::ToggleEditPivotMode()
@@ -1411,6 +1470,74 @@ FText SControlRigEditModeTools::GetActiveToolName() const
 FText SControlRigEditModeTools::GetActiveToolMessage() const
 {
 	return  FText();
+}
+
+EVisibility SControlRigEditModeTools::GetOverridesExpanderVisibility() const
+{
+	if(CVarControlRigEnableOverrides.GetValueOnAnyThread())
+	{
+		if(!OverridesDetailsView->GetSelectedObjects().IsEmpty())
+		{
+			return EVisibility::Visible;
+		}
+	}
+	return EVisibility::Collapsed;
+}
+
+void SControlRigEditModeTools::OnOverrideOptionFinishedChange(const FPropertyChangedEvent& PropertyChangedEvent)
+{
+	TArray<TWeakObjectPtr<UObject>> SelectedObjects = OverridesDetailsView->GetSelectedObjects();
+	for(const TWeakObjectPtr<UObject>& SelectedObject : SelectedObjects)
+	{
+		if(UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(SelectedObject.Get()))
+		{
+			if(UControlRig* ControlRig = CRSection->GetControlRig())
+			{
+				TGuardValue<bool> _(CRSection->bSuspendOverrideAssetSync, true);
+				ControlRig->UnlinkAllOverrideAssets();
+				for(const TSoftObjectPtr<UControlRigOverrideAsset>& OverrideAssetPtr : CRSection->OverrideAssets)
+				{
+					if(UControlRigOverrideAsset* OverrideAsset = OverrideAssetPtr.LoadSynchronous())
+					{
+						ControlRig->LinkOverrideAsset(OverrideAsset);
+					}
+				}
+				CRSection->UpdateOverrideAssetDelegates();
+				CRSection->ReconstructChannelProxy();
+			}
+		}
+	}
+}
+
+bool SControlRigEditModeTools::ShouldShowOverrideProperty(const FPropertyAndParent& InPropertyAndParent) const
+{
+	static const FProperty* OverrideAssetsProperty = UMovieSceneControlRigParameterSection::StaticClass()->FindPropertyByName(
+		GET_MEMBER_NAME_CHECKED(UMovieSceneControlRigParameterSection, OverrideAssets));
+	return OverrideAssetsProperty == &InPropertyAndParent.Property ||
+		InPropertyAndParent.ParentProperties.Contains(OverrideAssetsProperty);
+}
+
+void SControlRigEditModeTools::UpdateOverridesDetailsView()
+{
+	TArray<TWeakObjectPtr<>> Sections;
+	if(WeakSequencer.IsValid())
+	{
+		ISequencer* Sequencer = WeakSequencer.Pin().Get();
+		for(const TWeakObjectPtr<UControlRig>& WeakControlRig : ControlRigs)
+		{
+			if(const UControlRig* ControlRig = WeakControlRig.Get())
+			{
+				if(!ControlRig->CurrentControlSelection().IsEmpty())
+				{
+					if(UMovieSceneControlRigParameterSection* CRSection = FControlRigSpaceChannelHelpers::GetControlRigSection(Sequencer, ControlRig))
+					{
+						Sections.Emplace(CRSection);
+					}
+				}
+			}
+		}
+	}
+	OverridesDetailsView->SetObjects(Sections);
 }
 
 #undef LOCTEXT_NAMESPACE

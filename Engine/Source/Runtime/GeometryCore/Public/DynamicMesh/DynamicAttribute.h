@@ -39,7 +39,12 @@ public:
 	virtual void StoreAllFinalTriangles(const TDynamicAttributeBase<ParentType>* Attribute, const TArray<int>& TriangleIDs)
 	{
 	}
-	virtual void StoreAllFinalVertices(const TDynamicAttributeBase<ParentType>* Attribute, const TArray<int>& VertexIDs)
+	UE_DEPRECATED(5.6, "Use the version of this method that takes a TSet instead")
+	virtual void StoreAllFinalVertices(const TDynamicAttributeBase<ParentType>* Attribute, const TArray<int>& TriangleIDs)
+	{
+		ensure(false);
+	}
+	virtual void StoreAllFinalVertices(const TDynamicAttributeBase<ParentType>* Attribute, const TSet<int>& TriangleIDs)
 	{
 	}
 
@@ -112,6 +117,17 @@ public:
 	  * @return true if the copy succeeded, false otherwise (e.g. false if the data from the source attribute was not compatible and the CopyOut failed to copy across)
 	  */
 	virtual bool CopyThroughMapping(const TDynamicAttributeBase* Source, const FMeshIndexMappings& Mapping) = 0;
+
+	/**
+	 * Add elements from the Source attribute, using the AppendInfo to determine the range to copy.
+	 * @return true if the append succeeded, false otherwise (e.g. false if the data from the source attribute was not compatible and the CopyOut failed to copy across)
+	 */
+	virtual bool Append(const TDynamicAttributeBase& Source, const FDynamicMesh3::FAppendInfo& AppendInfo) = 0;
+
+	/**
+	 * Add default-valued elements, using the AppendInfo to determine the range to add. Called when appending from a mesh that does not have this attribute.
+	 */
+	virtual void AppendDefaulted(const FDynamicMesh3::FAppendInfo& AppendInfo) = 0;
 
 	/** Generic function to copy data out of an attribute; it's up to the derived class to map RawID to chunks of attribute data */
 	virtual bool CopyOut(int RawID, void* Buffer, int BufferSize) const = 0;
@@ -221,6 +237,8 @@ public:
 			ProxyArchive << Name;
 		}
 	}
+
+	virtual SIZE_T GetByteCount() const { return 0; }
 
 protected:
 

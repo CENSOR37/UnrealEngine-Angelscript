@@ -23,7 +23,7 @@ namespace PerfReportTool
     class Version
     {
 		// Format: Major.Minor.Bugfix
-        private static string VersionString = "4.240.0";
+        private static string VersionString = "4.249.0";
 
         public static string Get() { return VersionString; }
     };
@@ -153,7 +153,7 @@ namespace PerfReportTool
 			"  -reverseTable [0|1]: Reverses the order of summary tables (set 0 to force off)\n" +
 			"  -sortTrailingDigitsAsNumeric : detects trailing digits and pads them when sorting summary table\n"+
 			"  -scrollableTable [0|1]: makes the summary table scrollable, with frozen first rows and columns (set 0 to force off)\n" +
-			"  -colorizeTable [off|budget|auto]: selects the table colorization mode. If omitted, uses the default in the summary\n" +
+			"  -colorizeTable <off|budget|auto>: selects the table colorization mode. If omitted, uses the default in the summary\n" +
 			"     xml table if set.\n" +
 			"  -maxSummaryTableStringLength <n>: strings longer than this will get truncated\n" +
 			"  -allowDuplicateCSVs : doesn't remove duplicate CSVs (Note: can cause summary table cache file locking issues)\n" +
@@ -175,6 +175,12 @@ namespace PerfReportTool
 			"  -summaryTableXmlRowSortAppend <list,of,stats> : append these stats to the summary table's row sort list\n" +
 			"  -transposeTable : write the summary tables transposed\n" +
 			"  -transposeCollatedTable : write the collated summary table transposed (disables min/max columns)\n" +
+			"  -externalMetadataSources <list of paths>: specify paths for external metadata key=value text files\n" +
+			"	   these resolve from existing metadata to form the final path. e.g D:\\ExtMeta\\{{platform}}\\{{buildversion}}.txt\n" +
+			"  -collatedStringVisibility <show|hide|auto> : sets visibility of strings in collated summary tables (default=auto)\n" +
+			"  -collatedDateVisibility <hide|newest|oldest> : sets visibility of dates in collated summary tables (default=newest)\n" +
+			"  -columnSortMode <default|sortByMax|sortByAvg|wildCardSortByMax|wildCardSortByAvg> : sorting mode for columns\n" +
+
 			"Diff rows\n" +
 			"  -addDiffRows : adds diff rows after the first two rows\n" +
 			"  -sortColumnsByDiff : sorts columns by the max of its diff scores (use with -addDiffRows).\n" +
@@ -351,13 +357,13 @@ namespace PerfReportTool
 					if (metadataProxyName.Length > 0)
 					{
 						proxyMetadata = reportXML.GetMetadataProxyInfo(metadataProxyName);
-						if (explicitMetadata.Length > 0)
-						{
-							proxyMetadata += ",";
-						}
-						else
+						if (proxyMetadata.Length == 0)
 						{
 							Console.WriteLine("Warning: Unable to find metadataProxy named " + metadataProxyName + " in report xml csvMetadataProxies section.");
+						}
+						else if (explicitMetadata.Length > 0)
+						{
+							proxyMetadata += ",";
 						}
 					}
 
@@ -503,7 +509,7 @@ namespace PerfReportTool
 			}
 
 			// Create the output directory if requested
-			string outputDir = GetArg("o", false).ToLower();
+			string outputDir = GetArg("o", false);
 			if (!string.IsNullOrEmpty(outputDir))
 			{
 				if (!Directory.Exists(outputDir))
@@ -586,6 +592,8 @@ namespace PerfReportTool
 				writeDetailedReports = false;
 			}
 
+			List<string> externalMetadataSources = GetListArg("externalMetadataSources");
+			ExternalMetadataCache externalMetadataCache = new ExternalMetadataCache(externalMetadataSources);
 
 			CsvFileCache csvFileCache = new CsvFileCache(
 				csvFilenames,
@@ -601,7 +609,8 @@ namespace PerfReportTool
 				bRemoveDuplicates,
 				bRequireMetadata,
 				summaryTableCacheForRead,
-				bListFilesMode);
+				bListFilesMode,
+				externalMetadataCache);
 
 			SummaryTable summaryTable = new SummaryTable();
 			bool bWriteToSummaryTableCache = summaryTableCacheDir != null && !bSummaryTableCacheReadonly;
@@ -673,13 +682,18 @@ namespace PerfReportTool
 
 								}
 
-								if (rowData != null && bWriteToSummaryTableCache)
+								if (rowData != null)
 								{
-									if (rowData.WriteToCache(summaryTableCacheDir, cachedCsvFile.summaryTableCacheId))
+									// Inject external metadata if we have it
+									externalMetadataCache.InjectExternalMetadata(rowData);
+									if (bWriteToSummaryTableCache)
 									{
-										Console.WriteLine("Cached summary rowData for CSV: " + cachedCsvFile.filename);
-										summaryTableCacheStats.WriteCount++;
-										perfLog.LogTiming("  WriteSummaryTableCache");
+										if (rowData.WriteToCache(summaryTableCacheDir, cachedCsvFile.summaryTableCacheId))
+										{
+											Console.WriteLine("Cached summary rowData for CSV: " + cachedCsvFile.filename);
+											summaryTableCacheStats.WriteCount++;
+											perfLog.LogTiming("  WriteSummaryTableCache");
+										}
 									}
 								}
 							}
@@ -872,26 +886,13 @@ namespace PerfReportTool
 			// If -colorizeTable isn't specified then we use the default from the xml.
 			// If -colorizeTable isn't specified and it's not set in the summary table xml it uses the default set in the class initializer.
 			TableColorizeMode colorizeMode = tableInfo.tableColorizeMode;
-			string colorizeArg = GetArg("colorizeTable","").ToLower();
 			if ( GetBoolArg("autoColorizeTable")) // Legacy support for the -autoColorizeTable arg
 			{
 				colorizeMode = TableColorizeMode.Auto;
 			}
-			if ( colorizeArg != "" )
-			{
-				if (colorizeArg == "auto")
-				{
-					colorizeMode = TableColorizeMode.Auto;
-				}
-				else if (colorizeArg == "off")
-				{
-					colorizeMode = TableColorizeMode.Off;
-				}
-				else if (colorizeArg == "budget")
-				{
-					colorizeMode = TableColorizeMode.Budget;
-				}
-			}
+			colorizeMode = GetEnumArg("colorizeTable", colorizeMode);
+
+			TableColumnSortMode tableColumnSortMode = GetEnumArg("columnSortMode", tableInfo.columnSortMode);
 
 			bool addMinMaxColumns = !GetBoolArg("noSummaryMinMax") && !bTransposeCollatedSummaryTable;
 
@@ -907,10 +908,12 @@ namespace PerfReportTool
 			table.SetColumnFormatInfo(reportXML.columnFormatInfoList);
 
 			bool bSortTrailingDigitsAsNumeric = GetBoolArg("sortTrailingDigitsAsNumeric");
-			SummaryTable filteredTable = table.SortAndFilter(tableInfo.columnFilterList, tableInfo.rowSortList, bReverseTable, weightByColumnName, additionalColumnFilters, bSortTrailingDigitsAsNumeric);
+			SummaryTable filteredTable = table.SortAndFilter(tableInfo.columnFilterList, tableInfo.rowSortList, bReverseTable, weightByColumnName, additionalColumnFilters, bSortTrailingDigitsAsNumeric, tableColumnSortMode);
 			if (bCollated)
 			{
-				filteredTable = filteredTable.CollateSortedTable(tableInfo.rowSortList, addMinMaxColumns);
+				StringCollationVisibility stringCollationVisibility = GetEnumArg("collatedStringVisibility", tableInfo.stringCollationVisibility);
+				DateCollationVisibility dateCollationVisibility = GetEnumArg("collatedDateVisibility", tableInfo.dateCollationVisibility);
+				filteredTable = filteredTable.CollateSortedTable(tableInfo.rowSortList, addMinMaxColumns, stringCollationVisibility, dateCollationVisibility);
 			}
 			if (bToCSV)
 			{
@@ -941,7 +944,8 @@ namespace PerfReportTool
 					GetIntArg("maxSummaryTableStringLength", Int32.MaxValue), 
 					weightByColumnName, 
 					summaryTitle,
-					bCollated ? bTransposeCollatedSummaryTable : bTransposeFullSummaryTable
+					bCollated ? bTransposeCollatedSummaryTable : bTransposeFullSummaryTable,
+					summaryTableStyle: tableInfo.summaryTableStyle
 				);
 			}
 		}
@@ -1001,8 +1005,8 @@ namespace PerfReportTool
 				throw new Exception("Clean csv file " + outCsvFilename + " already exists!");
 			}
 			Console.WriteLine("Writing clean (standard format, event stripped) csv file to " + outCsvFilename);
-			int minX = GetIntArg("minx", 0);
-			int maxX = GetIntArg("maxx", Int32.MaxValue);
+			int minX = GetIntArg("minX", 0);
+			int maxX = GetIntArg("maxX", Int32.MaxValue);
 
 			// Check if we're stripping stats
 			bool bStripStatsByEvents = reportTypeInfo.bStripEvents;
@@ -1026,7 +1030,6 @@ namespace PerfReportTool
 			{
 				perfLog.LogTiming("    ReadCsvStats");
 			}
-
 			if (bStripStatsByEvents)
 			{
 				CsvStats strippedCsvStats = StripCsvStatsByEvents(csvStatsUnstripped, out numFramesStripped);
@@ -1075,6 +1078,31 @@ namespace PerfReportTool
 			}
 		}
 
+		string ExpandGraphStatListDerivedStats(string originalGraphStatNamesStr, CsvStats csvStats)
+		{
+			string[] statNames = originalGraphStatNamesStr.ToLowerInvariant().Split(',');
+			List<string> newStatNames = new List<string>();
+			bool bHasDerivedStats = false;
+			for (int i = 0; i < statNames.Length; i++)
+			{
+				List<StatSamples> matchingStats = csvStats.GetStatsMatchingString(statNames[i]);
+				foreach (StatSamples stat in matchingStats)
+				{
+					DerivedCsvStatDefinition derivedStatDefinition = stat.bIsDerived ? reportXML.GetDerivedCsvStatDefinition(stat.Name) : null;
+					if (derivedStatDefinition != null)
+					{
+						newStatNames.Add(derivedStatDefinition.getExpressionStr());
+						bHasDerivedStats = true;
+					}
+					else
+					{
+						newStatNames.Add(stat.Name);
+					}
+				}
+			}
+			return bHasDerivedStats ? String.Join(',', newStatNames) : originalGraphStatNamesStr;
+		}
+
 		void GenerateReport(CachedCsvFile csvFile, string outputDir, bool bBulkMode, SummaryTableRowData rowData, bool bBatchedGraphs, bool writeDetailedReport, bool bReadCsvStats, ReportTypeInfo reportTypeInfo, string csvDir)
 		{
 			PerfLog perfLog = new PerfLog(GetBoolArg("perfLog"));
@@ -1117,6 +1145,7 @@ namespace PerfReportTool
 
 			bool bCsvToSvgProcesses = GetBoolArg("csvToSvgProcesses");
 			bool bCsvToSvgMultiThreaded = !GetBoolArg("csvToSvgSequential");
+			bool useEmbeddedGraphUrl = GetBoolArg("useEmbeddedGraphUrl");
 
 			int minWorker, minIOC;
 			// Get the current settings.
@@ -1129,15 +1158,14 @@ namespace PerfReportTool
 			string responseFilename = null;
 			List<Process> csvToSvgProcesses = new List<Process>();
 			List<Task> csvToSvgTasks = new List<Task>();
+
 			if (writeDetailedReport)
 			{
 				GraphGenerator graphGenerator = null;
-				if (!bCsvToSvgProcesses)
+				if (!bCsvToSvgProcesses && !useEmbeddedGraphUrl)
 				{
 					graphGenerator = new GraphGenerator(csvFile.GetFinalCsv(), csvFile.filename);
 				}
-
-				bool useEmbeddedGraphUrl = GetBoolArg("useEmbeddedGraphUrl");
 
 				// Generate all the graphs asyncronously
 				foreach (ReportGraph graph in reportTypeInfo.graphs)
@@ -1150,6 +1178,13 @@ namespace PerfReportTool
 					bool bShowGraph = graph.ShouldShow(csvFile.finalCsv ?? csvFile.dummyCsvStats);
 					if (bShowGraph)
 					{
+						// If we're not generating graphs in this process then expand any referenced derived stats with the full expression so that CsvToSvg can compute them itself
+						// (We've already computed them in this tool, but CsvToSvg only has the original Csv file)
+						if (graphGenerator == null && reportXML.derivedCsvStatDefinitions.Count > 0)
+						{
+							graph.settings.statString.value = ExpandGraphStatListDerivedStats(graph.settings.statString.value, csvFile.finalCsv ?? csvFile.dummyCsvStats);
+						}
+
 						if (useEmbeddedGraphUrl)
 						{
 							csvSvgInfoList.Add(CsvSvgInfo.CreateEmbeddedUrlGraphInfo(graph));
@@ -1323,7 +1358,6 @@ namespace PerfReportTool
 						rowData.Add(SummaryTableElement.Type.CsvStatAverage, stat.Name, (double)stat.average);
 					}
 				}
-
 			}
 
 			if (htmlFilename != null && !string.IsNullOrEmpty(outputDir))
@@ -1821,7 +1855,7 @@ namespace PerfReportTool
 
 			GraphSettings graphSettings = graph.settings;
 
-			float maxy = GetFloatArg("maxy", (float)graphSettings.maxy.value);
+			float maxy = GetFloatArg("maxY", (float)graphSettings.maxY.value);
 			bool smooth = graphSettings.smooth.value && !GetBoolArg("nosmooth");
 			double smoothKernelPercent = graphSettings.smoothKernelPercent.value;
 			double smoothKernelSize = graphSettings.smoothKernelSize.value;
@@ -1861,11 +1895,11 @@ namespace PerfReportTool
 					{
 						if (i > 0)
 						{
-							highlightEventRegions += ",";
+							highlightEventRegions += ";";
 						}
 						string endEvent = (eventsToStrip[i].endName == null) ? "{null}" : eventsToStrip[i].endName;
 						string beginEvent = (eventsToStrip[i].beginName == null) ? "{null}" : eventsToStrip[i].beginName;
-						highlightEventRegions += beginEvent + "," + endEvent;
+						highlightEventRegions += beginEvent + ";" + endEvent;
 					}
 					highlightEventRegions += "\"";
 				}
@@ -1916,7 +1950,7 @@ namespace PerfReportTool
 			AddConditionalArg("hideeventNames", hideEventNames, 1);
 			AddConditionalArg("minx", minx > 0, minx);
 			AddConditionalArg("maxx", maxx != Int32.MaxValue, maxx);
-			AddOptionalArg("miny", graphSettings.miny);
+			AddOptionalArg("miny", graphSettings.minY);
 			AddOptionalArg("maxAutoMaxY", graphSettings.maxAutoMaxY);
 			AddOptionalArg("threshold", graphSettings.threshold);
 			AddOptionalArg("averageThreshold", graphSettings.averageThreshold);
@@ -1946,6 +1980,8 @@ namespace PerfReportTool
 			AddConditionalArg("endEvent", graphSettings.endEvent.isSet, graphSettings.endEvent.value);
 			AddConditionalArg("endEventOffset", graphSettings.endEventOffset.isSet, graphSettings.endEventOffset.value);
 
+			List<string> statList = CsvStats.SplitStringListWithBracketGroups(graphSettings.statString.value,',');
+
 			string argString = string.Empty;
 			if (argFormat == CsvToSvgArgFormat.Url)
 			{
@@ -1959,7 +1995,8 @@ namespace PerfReportTool
 				}
 				// Exclude csvs from the args as that is a separate argument that the caller must setup.
 				// Any multi-value args need to be delimited with a semi-colon.
-				args["stats"] = FormatStringList(graphSettings.statString.value, ",");
+				// Derived csv stat definitions can include equals, so encode it
+				args["stats"] = String.Join(";", statList).Replace("=", "%3D"); 
 				AddConditionalArg("showevents", showEvents.Length > 0, FormatStringList(showEvents, " "));
 				AddConditionalArg("highlightEventRegions", highlightEventRegions.Length > 0, FormatStringList(highlightEventRegions, ","));
 
@@ -1977,8 +2014,7 @@ namespace PerfReportTool
 				AddConditionalArg("showevents", showEvents.Length > 0, showEvents);
 				AddConditionalArg("highlightEventRegions", highlightEventRegions.Length > 0, highlightEventRegions);
 
-				string[] statStringTokens = graphSettings.statString.value.Split(',');
-				IEnumerable<string> quoteWrappedStatStrings = statStringTokens.Select(token => '"' + token + '"');
+				IEnumerable<string> quoteWrappedStatStrings = statList.Select(token => '"' + token + '"');
 				args["stats"] = String.Join(" ", quoteWrappedStatStrings);
 
 				List<string> argList = args.Select(a =>
@@ -1998,7 +2034,7 @@ namespace PerfReportTool
 			graphParams.title = graph.title;
 
 			GraphSettings graphSettings = graph.settings;
-			graphParams.statNames.AddRange(graphSettings.statString.value.Split(','));
+			graphParams.statNames.AddRange(CsvStats.SplitStringListWithBracketGroups(graphSettings.statString.value,','));
 			graphParams.lineThickness = (float)(graphSettings.thickness.value * thicknessMultiplier);
 			graphParams.smooth = graphSettings.smooth.value && !GetBoolArg("nosmooth");
 			if (graphParams.smooth)
@@ -2126,11 +2162,11 @@ namespace PerfReportTool
 			{
 				graphParams.maxX = maxx;
 			}
-			if (graphSettings.miny.isSet)
+			if (graphSettings.minY.isSet)
 			{
-				graphParams.minY = (float)graphSettings.miny.value;
+				graphParams.minY = (float)graphSettings.minY.value;
 			}
-			graphParams.maxY = GetFloatArg("maxy", (float)graphSettings.maxy.value);
+			graphParams.maxY = GetFloatArg("maxY", (float)graphSettings.maxY.value);
 
 			if (graphSettings.maxAutoMaxY.isSet)
 			{
@@ -2161,12 +2197,16 @@ namespace PerfReportTool
 			string csvToolPath = Path.Combine(GetBaseDirectory(), "CSVToSVG.exe");
 			string binary = csvToolPath;
 
-			// run mono on non-Windows hosts
-			if (Host != HostPlatform.Windows)
+			if (Host == HostPlatform.Windows)
 			{
-				// note, on Mac mono will not be on path
-				binary = Host == HostPlatform.Linux ? "mono" : "/Library/Frameworks/Mono.framework/Versions/Current/Commands/mono";
-				args = csvToolPath + " " + args;
+				if (!File.Exists(binary) && binary.ToLower().Contains("\\perfreporttool\\"))
+				{
+					binary = binary.Replace("\\perfreporttool\\", "\\CsvToSVG\\", StringComparison.InvariantCultureIgnoreCase);
+				}
+			}
+			else 
+			{
+				throw new NotImplementedException("-CsvToSvgProcesses is deprecated and only supported on Windows");
 			}
 
 			// Generate the SVGs, multithreaded

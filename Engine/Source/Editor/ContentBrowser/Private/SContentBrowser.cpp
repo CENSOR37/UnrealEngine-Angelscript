@@ -3,7 +3,10 @@
 
 #include "SContentBrowser.h"
 
+#include "Algo/AllOf.h"
 #include "Algo/AnyOf.h"
+#include "Algo/Sort.h"
+#include "Algo/Unique.h"
 #include "AssetContextMenu.h"
 #include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetData.h"
@@ -37,6 +40,7 @@
 #include "ContentBrowserStyle.h"
 #include "ContentBrowserUtils.h"
 #include "ContentBrowserVirtualPathTree.h"
+#include "AssetViewContentSources.h"
 #include "CoreGlobals.h"
 #include "Delegates/Delegate.h"
 #include "Editor.h"
@@ -64,6 +68,8 @@
 #include "HAL/PlatformCrt.h"
 #include "IAddContentDialogModule.h"
 #include "IAssetTools.h"
+#include "ICollectionContainer.h"
+#include "ICollectionSource.h"
 #include "ICollectionManager.h"
 #include "IContentBrowserDataModule.h"
 #include "Input/Events.h"
@@ -95,6 +101,7 @@
 #include "Modules/ModuleManager.h"
 #include "NewAssetOrClassContextMenu.h"
 #include "PathContextMenu.h"
+#include "SActionButton.h"
 #include "SAssetSearchBox.h"
 #include "SAssetView.h"
 #include "SCollectionView.h"
@@ -107,7 +114,6 @@
 #include "Settings/ContentBrowserSettings.h"
 #include "SlateOptMacros.h"
 #include "SlotBase.h"
-#include "SourcesData.h"
 #include "SourcesSearch.h"
 #include "StatusBarSubsystem.h"
 #include "String/Find.h"
@@ -127,6 +133,9 @@
 #include "ToolMenuMisc.h"
 #include "ToolMenuSection.h"
 #include "ToolMenus.h"
+#include "ContentSources/Widgets/SContentSourcesView.h"
+#include "ContentSources/Widgets/SLegacyContentSource.h"
+#include "Experimental/ContentBrowserExtensionUtils.h"
 #include "Toolkits/GlobalEditorCommonCommands.h"
 #include "Trace/Detail/Channel.h"
 #include "Types/ISlateMetaData.h"
@@ -152,12 +161,10 @@
 #include "Widgets/Navigation/SBreadcrumbTrail.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/SContentBrowserSourceTree.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/SWidget.h"
 #include "Widgets/Text/STextBlock.h"
-#if UE_CONTENTBROWSER_NEW_STYLE
-#include "SActionButton.h"
-#endif
 
 class FTreeItem;
 struct FGeometry;
@@ -165,192 +172,125 @@ struct FSlateBrush;
 
 #define LOCTEXT_NAMESPACE "ContentBrowser"
 
+namespace UE::Editor::ContentBrowser::Private
+{
+	// Find and return the slot index containing a widget with the given tag. Will return INDEX_NONE if not found.
+	static int32 FindSlotByWidgetTag(const TSharedRef<SSplitter>& InSplitter, const FName InTag)
+	{
+		for (int32 SlotIndex = 0; SlotIndex < InSplitter->GetChildren()->Num(); ++SlotIndex)
+		{
+			TSharedRef<SWidget> WidgetInSlot = InSplitter->SlotAt(SlotIndex).GetWidget();
+			if (WidgetInSlot->GetTag() == InTag)
+			{
+				return SlotIndex;
+			}
+		}
+
+		return INDEX_NONE;
+	}
+}
+
 const FString SContentBrowser::SettingsIniSection = TEXT("ContentBrowser");
 
-namespace ContentBrowserSourcesWidgetSwitcherIndex
+class SContentBrowser::FCollectionSource
 {
-	static const int32 PathView = 0;
-	static const int32 CollectionsView = 1;
-}
-
-namespace ContentBrowser
-{
-	const FContentBrowserInstanceConfig* GetConstInstanceConfig(FName ForInstance) 
+public:
+	FCollectionSource(SContentBrowser& InContentBrowser, const TSharedRef<ICollectionContainer>& InCollectionContainer)
+		: ContentBrowser(InContentBrowser)
 	{
-		if (ForInstance.IsNone())
-		{
-			return nullptr;
-		}
+		CollectionSearch = MakeShared<FSourcesSearch>();
+		CollectionSearch->Initialize();
+		CollectionSearch->SetHintText(LOCTEXT("CollectionsViewSearchBoxHint", "Search Collections"));
 
-		UContentBrowserConfig* Config = UContentBrowserConfig::Get();
-		if (Config == nullptr)
-		{
-			return nullptr;
-		}
-
-		const FContentBrowserInstanceConfig* InstanceConfig = Config->Instances.Find(ForInstance);
-		return InstanceConfig;
+		CollectionViewPtr = SNew(SCollectionView)
+			.OnCollectionSelected_Lambda([this](const FCollectionNameType& SelectedCollection)
+				{
+					ContentBrowser.CollectionSelected(GetCollectionContainer(), SelectedCollection);
+				})
+			.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserCollections")))
+			.AllowCollectionDrag(true)
+			.AllowQuickAssetManagement(true)
+			.CollectionContainer(InCollectionContainer)
+			.IsDocked(true)
+			.ExternalSearch(CollectionSearch);
 	}
 
-	// Returns child items that can be navigated to from Path e.g. subfolders
-	TArray<FContentBrowserItem> GetChildItemsFromVirtualPath(
-		FName Path,
-		EContentBrowserItemCategoryFilter ItemCategoryFilter, 
-		EContentBrowserItemAttributeFilter ItemAttributeFilter,
-		FName ConfigInstanceName,
-		SPathView& PathViewForFiltering 
-		)
+	FCollectionSource(const FCollectionSource&) = delete;
+
+	FCollectionSource& operator=(const FCollectionSource&) = delete;
+
+	const TSharedPtr<ICollectionContainer>& GetCollectionContainer() const
 	{
-		const UContentBrowserSettings* ContentBrowserSettings = GetDefault<UContentBrowserSettings>();
-		bool bDisplayEmpty = ContentBrowserSettings->DisplayEmptyFolders;
-		// check to see if we have an instance config that overrides the default in UContentBrowserSettings
-		if (const FContentBrowserInstanceConfig* EditorConfig = GetConstInstanceConfig(ConfigInstanceName))
-		{
-			bDisplayEmpty = EditorConfig->bShowEmptyFolders;
-		}
-
-		UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
-
-		FContentBrowserDataFilter SubItemsFilter;
-		SubItemsFilter.ItemTypeFilter = EContentBrowserItemTypeFilter::IncludeFolders;
-		SubItemsFilter.bRecursivePaths = false;
-		SubItemsFilter.ItemCategoryFilter = ItemCategoryFilter;
-		SubItemsFilter.ItemAttributeFilter = ItemAttributeFilter;
-
-		TArray<FContentBrowserItem> SubItems = ContentBrowserData->GetItemsUnderPath(Path, SubItemsFilter);
-
-		for (auto It = SubItems.CreateIterator(); It; ++It)
-		{
-			const FContentBrowserItem& Item = *It;
-			if (!Item.GetInternalPath().IsNone())
-			{
-				if (!PathViewForFiltering.InternalPathPassesBlockLists(FNameBuilder(Item.GetInternalPath())))
-				{
-					It.RemoveCurrent();
-					continue;
-				}
-			}
-			else
-			{
-				// Test if any child internal paths pass for this fully virtual path
-				bool bPasses = false;
-				for (const FContentBrowserItemData& ItemData : Item.GetInternalItems())
-				{
-					UContentBrowserDataSource* ItemDataSource = ItemData.GetOwnerDataSource();
-					if (!ItemDataSource) 
-					{
-						continue;
-					}
-
-					auto OnSubPath = [&PathViewForFiltering, &bPasses, &SubItemsFilter](FName VirtualSubPath, FName InternalPath)
-					{
-						if (InternalPath.IsNone())
-						{
-							// Keep enumerating, this path only exist virtually e.g. /All/Plugins
-							return true;
-						}
-
-						const FNameBuilder InternalPathBuilder(InternalPath);
-						if (ContentBrowserDataUtils::PathPassesAttributeFilter(InternalPathBuilder, 0, SubItemsFilter.ItemAttributeFilter) 
-						&& PathViewForFiltering.InternalPathPassesBlockLists(InternalPathBuilder))
-						{
-							bPasses = true;
-							// Stop enumerating
-							return false;
-						}
-						return true;
-					}; 
-					ItemDataSource->GetRootPathVirtualTree().EnumerateSubPaths(Item.GetVirtualPath(), OnSubPath, /*bRecurse*/ true);
-
-					if (bPasses)
-					{
-						break;
-					}
-				}
-
-				if (!bPasses)
-				{
-					It.RemoveCurrent();
-					continue;
-				}
-			}
-
-			if (!ContentBrowserData->IsFolderVisible(Item.GetVirtualPath(), ContentBrowserUtils::GetIsFolderVisibleFlags(bDisplayEmpty)))
-			{
-				It.RemoveCurrent();
-				continue;
-			}
-		}
-
-		return SubItems;
+		return CollectionViewPtr->GetCollectionContainer();
 	}
 
-	void RetrieveSmallFolderInformation(const FContentBrowserItem& InFolder, FName& OutFolderBrushName, FName& OutFolderShadowName, FLinearColor& OutFolderOverrideColor)
+	bool IsProjectCollectionContainer() const
 	{
-		// We are just dragging folders so add information on the FolderBrush to use and the color
-		if (InFolder.IsValid() && InFolder.IsFolder())
-		{
-			ContentBrowserUtils::TryGetFolderBrushAndShadowNameSmall(InFolder, OutFolderBrushName, OutFolderShadowName);
+		return GetCollectionContainer() == FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer();
+	}
 
-			const bool bCollectionFolder = EnumHasAnyFlags(InFolder.GetItemCategory(), EContentBrowserItemFlags::Category_Collection);
-			if (bCollectionFolder)
-			{
-				FName CollectionName;
-				ECollectionShareType::Type CollectionFolderShareType = ECollectionShareType::CST_All;
-				ContentBrowserUtils::IsCollectionPath(InFolder.GetVirtualPath().ToString(), &CollectionName, &CollectionFolderShareType);
-			
-				if (TOptional<FLinearColor> Color = CollectionViewUtils::GetCustomColor(CollectionName, CollectionFolderShareType))
-				{
-					OutFolderOverrideColor = Color.GetValue();
-				}
-			}
-			else
-			{
-				if (TOptional<FLinearColor> Color = ContentBrowserUtils::GetPathColor(InFolder.GetInvariantPath().ToString()))
-				{
-					OutFolderOverrideColor = Color.GetValue();
-				}
-			}
+	void LoadSettings(const FName& InInstanceName)
+	{
+		const FString SettingsString = GetSettingsString(InInstanceName);
+		const FString EditorPerProjectIni = GetCollectionContainer()->GetCollectionSource()->GetEditorPerProjectIni();
+
+		CollectionViewPtr->LoadSettings(EditorPerProjectIni, SettingsIniSection, SettingsString);
+		CollectionArea->LoadSettings(EditorPerProjectIni, SettingsIniSection, SettingsString);
+	}
+
+	void SaveSettings(const FName& InInstanceName) const
+	{
+		const FString SettingsString = GetSettingsString(InInstanceName);
+		const FString EditorPerProjectIni = GetCollectionContainer()->GetCollectionSource()->GetEditorPerProjectIni();
+
+		CollectionViewPtr->SaveSettings(EditorPerProjectIni, SettingsIniSection, SettingsString);
+		CollectionArea->SaveSettings(EditorPerProjectIni, SettingsIniSection, SettingsString);
+	}
+
+	SSplitter::ESizeRule GetCollectionsAreaSizeRule() const
+	{
+		// Make sure the area is expanded
+		return CollectionArea->IsExpanded() ? SSplitter::ESizeRule::FractionOfParent : SSplitter::ESizeRule::SizeToContent;
+	}
+
+	/** Handler for clicking the add collection button */
+	FReply OnAddCollectionClicked()
+	{
+		CollectionArea->SetExpanded(true);
+
+		CollectionViewPtr->MakeAddCollectionMenu(ContentBrowser.AsShared());
+
+		return FReply::Handled();
+	}
+
+private:
+	FString GetSettingsString(const FName& InInstanceName) const
+	{
+		if (IsProjectCollectionContainer())
+		{
+			// Maintain backwards compatibility with previous version of the SContentBrowser which had a single collection view.
+			return InInstanceName.ToString();
+		}
+		else
+		{
+			return InInstanceName.ToString() + TEXT(".") + GetCollectionContainer()->GetCollectionSource()->GetName().ToString();
 		}
 	}
 
-	TSharedPtr<SWidget> GetFolderWidgetForNavigationBar(const FText& InFolderName, const FName& InFolderBrushName, const FLinearColor& InFolderOverrideColor)
-	{
-		const FSlateBrush* FolderBrush = FAppStyle::GetBrush(InFolderBrushName);
+public:
+	SContentBrowser& ContentBrowser;
 
-		if (FolderBrush != FAppStyle::GetDefaultBrush())
-		{
-			return SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						.Padding(FMargin(2, 0, 6, 0))
-						[
-							SNew(SBox)
-							.WidthOverride(16.f)
-							.HeightOverride(16.f)
-							.HAlign(HAlign_Center)
-							.VAlign(VAlign_Center)
-							[
-								SNew(SImage)
-								.DesiredSizeOverride(FVector2D(16, 16))
-								.Image(FolderBrush)
-								.ColorAndOpacity(InFolderOverrideColor)
-							]
-						]
+	/** The sources search for collections*/
+	TSharedPtr<FSourcesSearch> CollectionSearch;
 
-						+ SHorizontalBox::Slot()
-						.FillWidth(1.f)
-						.Padding(FMargin(2, 0, 6, 0))
-						.VAlign( VAlign_Center )
-						[
-							SNew(STextBlock)
-							.TextStyle(FAppStyle::Get(), TEXT("Menu.Label"))
-							.Text(InFolderName)
-						];
-		}
-		return nullptr;
-	}
-}
+	/** The collection widget */
+	TSharedPtr<SCollectionView> CollectionViewPtr;
+
+	/** Collection area widget */
+	TSharedPtr<UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea> CollectionArea;
+};
+
+SContentBrowser::SContentBrowser() = default;
 
 SContentBrowser::~SContentBrowser()
 {
@@ -364,8 +304,8 @@ SContentBrowser::~SContentBrowser()
 	{
 		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
 
-		CollectionManagerModule.Get().OnCollectionRenamed().RemoveAll(this);
-		CollectionManagerModule.Get().OnCollectionDestroyed().RemoveAll(this);
+		CollectionManagerModule.Get().OnCollectionContainerCreated().RemoveAll(this);
+		CollectionManagerModule.Get().OnCollectionContainerDestroyed().RemoveAll(this);
 	}
 
 	if (IContentBrowserDataModule* ContentBrowserDataModule = IContentBrowserDataModule::GetPtr())
@@ -385,10 +325,27 @@ SContentBrowser::~SContentBrowser()
 	}
 }
 
+bool SContentBrowser::ShouldShowRedirectors() const
+{
+	return LegacyContentSourceWidgets->FilterListPtr.IsValid() ? ContentBrowserUtils::ShouldShowRedirectors(LegacyContentSourceWidgets->FilterListPtr) : false;
+}
+
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 void SContentBrowser::Construct( const FArguments& InArgs, const FName& InInstanceName, const FContentBrowserConfig* Config )
 {
+	using namespace UE::Editor::ContentBrowser::Private;
+
 	InstanceName = InInstanceName;
+
+	// Store a copy of the init config if specified so we can re-create the asset view widgets dynamically
+	if (Config)
+	{
+		// We have to disable deprecation warnings because the default assignment operator copies a deprecated member
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		InitConfig = *Config;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		bHasInitConfig = true;
+	}
 
 	JumpMRU.MaxItems = 30;
 
@@ -404,6 +361,8 @@ void SContentBrowser::Construct( const FArguments& InArgs, const FName& InInstan
 		InArgs._ContainingTab->SetOnTabClosed( SDockTab::FOnTabClosedCallback::CreateSP( this, &SContentBrowser::OnContainingTabClosed ) );
 		InArgs._ContainingTab->SetOnTabActivated( SDockTab::FOnTabActivatedCallback::CreateSP( this, &SContentBrowser::OnContainingTabActivated ) );
 	}
+	
+	LegacyContentSource = SNew(UE::Editor::ContentBrowser::SLegacyContentSource);
 
  	bIsLocked = InArgs._InitiallyLocked;
 	bCanSetAsPrimaryBrowser = Config != nullptr ? Config->bCanSetAsPrimaryBrowser : true;
@@ -412,11 +371,6 @@ void SContentBrowser::Construct( const FArguments& InArgs, const FName& InInstan
 	HistoryManager.SetOnApplyHistoryData(FOnApplyHistoryData::CreateSP(this, &SContentBrowser::OnApplyHistoryData));
 	HistoryManager.SetOnUpdateHistoryData(FOnUpdateHistoryData::CreateSP(this, &SContentBrowser::OnUpdateHistoryData));
 
-	PathContextMenu = MakeShareable(new FPathContextMenu( AsShared() ));
-	PathContextMenu->SetOnRenameFolderRequested(FPathContextMenu::FOnRenameFolderRequested::CreateSP(this, &SContentBrowser::OnRenameRequested));
-	PathContextMenu->SetOnFolderDeleted(FPathContextMenu::FOnFolderDeleted::CreateSP(this, &SContentBrowser::OnOpenedFolderDeleted));
-	PathContextMenu->SetOnFolderFavoriteToggled(FPathContextMenu::FOnFolderFavoriteToggled::CreateSP(this, &SContentBrowser::ToggleFolderFavorite));
-	PathContextMenu->SetOnPrivateContentEditToggled(FPathContextMenu::FOnPrivateContentEditToggled::CreateSP(this, &SContentBrowser::TogglePrivateContentEdit));
 	FrontendFilters = MakeShareable(new FAssetFilterCollectionType());
 	TextFilter = MakeShared<FAssetTextFilter>();
 
@@ -430,607 +384,47 @@ void SContentBrowser::Construct( const FArguments& InArgs, const FName& InInstan
 	SourcesSearch->Initialize();
 	SourcesSearch->SetHintText(LOCTEXT("SearchPathsHint", "Search Paths"));
 
-	CollectionSearch = MakeShared<FSourcesSearch>();
-	CollectionSearch->Initialize();
-	CollectionSearch->SetHintText(LOCTEXT("CollectionsViewSearchBoxHint", "Search Collections"));
-
-	CollectionViewPtr = SNew(SCollectionView)
-		.OnCollectionSelected(this, &SContentBrowser::CollectionSelected)
-		.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserCollections")))
-		.AllowCollectionDrag(true)
-		.AllowQuickAssetManagement(true)
-		.IsDocked(this, &SContentBrowser::IsCollectionViewDocked)
-		.ExternalSearch(CollectionSearch);
-
 	static const FName DefaultForegroundName("DefaultForeground");
-
-	BindCommands();
+	
 	UContentBrowserSettings::OnSettingChanged().AddSP(this, &SContentBrowser::OnContentBrowserSettingsChanged);
-
-	// Currently this controls the asset count
-	const bool bShowBottomToolbar = Config != nullptr ? Config->bShowBottomToolbar : true;
-
+	
 	// Register console variable sink for private content setting changing
 	CVarSinkHandle = IConsoleManager::Get().RegisterConsoleVariableSink_Handle(FConsoleCommandDelegate::CreateSP(this, &SContentBrowser::OnConsoleVariableChanged));
 	UpdatePrivateContentFeatureEnabled(false /* bUpdateFilterIfChanged */);
 
-	AssetViewPtr = SNew(SAssetView)
-			.ThumbnailLabel(Config != nullptr ? Config->ThumbnailLabel : EThumbnailLabel::ClassName)
-			//.ThumbnailScale(Config != nullptr ? Config->ThumbnailScale : 0.18f)
-			.InitialViewType(Config != nullptr ? Config->InitialAssetViewType : EAssetViewType::Tile)
-			.OnNewItemRequested(this, &SContentBrowser::OnNewItemRequested)
-					   .OnItemSelectionChanged(this, &SContentBrowser::OnItemSelectionChanged, EContentBrowserViewContext::AssetView)
-			.OnItemsActivated(this, &SContentBrowser::OnItemsActivated)
-			.OnGetItemContextMenu(this, &SContentBrowser::GetItemContextMenu, EContentBrowserViewContext::AssetView)
-			.OnItemRenameCommitted(this, &SContentBrowser::OnItemRenameCommitted)
-			.FrontendFilters(FrontendFilters)
-			.TextFilter(TextFilter)
-			.ShowRedirectors_Lambda([this]() { return ContentBrowserUtils::ShouldShowRedirectors(FilterListPtr); })
-			.HighlightedText(this, &SContentBrowser::GetHighlightedText)
-			.ShowBottomToolbar(bShowBottomToolbar)
-			.ShowViewOptions(false) // We control this for the main content browser
-			.AllowThumbnailEditMode(true)
-			.AllowThumbnailHintLabel(false)
-			.CanShowFolders(Config != nullptr ? Config->bCanShowFolders : true)
-			.CanShowClasses(Config != nullptr ? Config->bCanShowClasses : true)
-			.CanShowRealTimeThumbnails(Config != nullptr ? Config->bCanShowRealTimeThumbnails : true)
-			.CanShowDevelopersFolder(Config != nullptr ? Config->bCanShowDevelopersFolder : true)
-			.CanShowFavorites(true)
-			.CanDockCollections(true)
-			.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserAssets")))
-			.OwningContentBrowser(SharedThis(this))
-			.OnSearchOptionsChanged(this, &SContentBrowser::HandleAssetViewSearchOptionsChanged)
-			.bShowPathViewFilters(true)
-			.FillEmptySpaceInTileView(true)
-			.ShowDisallowedAssetClassAsUnsupportedItems(true)
-			.AllowCustomView(true);
-
-	TSharedRef<SWidget> ViewOptions = SNullWidget::NullWidget;
-
-	// Note, for backwards compatibility ShowBottomToolbar controls the visibility of view options so we respect that here
-	if (bShowBottomToolbar)
-	{
-		ViewOptions =
-			SNew(SComboButton)
-			.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
-			.OnGetMenuContent(AssetViewPtr.ToSharedRef(), &SAssetView::GetViewButtonContent)
-			.HasDownArrow(false)
-			.ButtonContent()
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				.Padding(4.0, 0.0f)
-				[
-					SNew(SImage)
-					.ColorAndOpacity(FSlateColor::UseForeground())
-					.Image(FAppStyle::Get().GetBrush("Icons.Settings"))
-				]
-#if !UE_CONTENTBROWSER_NEW_STYLE
-				+ SHorizontalBox::Slot()
-				.VAlign(VAlign_Center)
-				.Padding(4.0, 0.0f)
-				[
-					SNew(STextBlock)
-					.Text(LOCTEXT("Settings", "Settings"))
-					.ColorAndOpacity(FSlateColor::UseForeground())
-				]
-#endif
-			];
-	}
-
-#if UE_CONTENTBROWSER_NEW_STYLE
-	constexpr float PanelInsetPadding = 4.0f;
-
 	ChildSlot
 	[
-		SNew(SVerticalBox)
-
-		+ SVerticalBox::Slot()
-		.AutoHeight()
-		[
-			SNew(SSeparator)
-			.Thickness(2.0f)
-		]
-
-		// Assets/tree
-		+ SVerticalBox::Slot()
-		.FillHeight(1.0f)
-		.Padding(0.0f)
-		[
-			// The tree/assets splitter
-			SAssignNew(PathAssetSplitterPtr, SSplitter)
-			.PhysicalSplitterHandleSize(2.0f)
-
-			// Sources View
-			+ SSplitter::Slot()
-			.Resizable(true)
-			.SizeRule(SSplitter::SizeToContent)
-			.OnSlotResized(this, &SContentBrowser::OnPathViewBoxColumnResized)
-			[
-				SNew(SBox)
-				.Padding(FMargin(PanelInsetPadding, 0.0f, PanelInsetPadding, PanelInsetPadding))
-				.Visibility(this, &SContentBrowser::GetSourcesViewVisibility)
-				.WidthOverride(this, &SContentBrowser::GetPathViewBoxWidthOverride)
-				[
-					SNew(SBorder)
-					.Padding(FMargin(0))
-					.BorderImage(FAppStyle::GetBrush("Brushes.Recessed"))
-					[
-						// Note: If adding more widgets here, fix ContentBrowserSourcesWidgetSwitcherIndex and the code that uses it!
-						SAssignNew(SourcesWidgetSwitcher, SWidgetSwitcher)
-
-						// Paths View
-						+SWidgetSwitcher::Slot()
-						[
-							SAssignNew(PathFavoriteSplitterPtr, SSplitter)
-							.Clipping(EWidgetClipping::ClipToBounds)
-							.PhysicalSplitterHandleSize(2.0f)
-							.HitDetectionSplitterHandleSize(8.0f)
-							.Orientation(EOrientation::Orient_Vertical)
-							.MinimumSlotHeight(26.0f)
-							.Visibility( this, &SContentBrowser::GetSourcesViewVisibility )
-							+SSplitter::Slot()
-							.SizeRule(TAttribute<SSplitter::ESizeRule>(this, &SContentBrowser::GetFavoritesAreaSizeRule))
-							.MinSize(TAttribute<float>(this, &SContentBrowser::GetFavoritesAreaMinSize))
-							.Value(0.2f)
-							[
-								SNew(SBorder)
-								.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-								.Padding(0.0f, 2.0f, 0.0f, 0.0f)
-								[
-									CreateFavoritesView(Config)
-								]
-							]
-
-							+SSplitter::Slot()
-							.SizeRule(TAttribute<SSplitter::ESizeRule>(this, &SContentBrowser::GetPathAreaSizeRule))
-							.MinSize(29.0f)
-							.Value(0.8f)
-							[
-								SNew(SBorder)
-								.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-								.Padding(0.0f, 2.0f, 0.0f, 0.0f)
-								[
-									CreatePathView(Config)
-								]
-							]
-
-							+SSplitter::Slot()
-							.SizeRule(TAttribute<SSplitter::ESizeRule>(this, &SContentBrowser::GetCollectionsAreaSizeRule))
-							.MinSize(TAttribute<float>(this, &SContentBrowser::GetCollectionsAreaMinSize))
-							.Value(0.4f)
-							[
-								SNew(SBorder)
-								.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-								.Padding(0.0f, 2.0f, 0.0f, 0.0f)
-								[
-									CreateDockedCollectionsView(Config)
-								]
-							]
-						]
-
-						// Collections View
-						+SWidgetSwitcher::Slot()
-						[
-							SNew(SBox)
-							.Padding(FMargin(0.0f, PanelInsetPadding, 0.0f, 0.0f))
-							[
-								CollectionViewPtr.ToSharedRef()
-							]
-						]
-					]
-				]
-			]
-
-			// Asset View
-			+ SSplitter::Slot()
-			.Value(0.75f)
-			[
-				SNew(SBox)
-				.Padding(FMargin(0.0f, 0.0f, 0.0f, PanelInsetPadding))
-				[
-					SNew(SVerticalBox)
-
-					+ SVerticalBox::Slot()
-					.AutoHeight()
-					[
-						SNew(SBorder)
-						.Padding(FMargin(3))
-						.BorderImage(bIsDrawer ? FStyleDefaults::GetNoBrush() : FAppStyle::Get().GetBrush("Brushes.Panel"))
-						[
-							SNew(SHorizontalBox)
-
-							+ SHorizontalBox::Slot()
-							.AutoWidth()
-							.HAlign(HAlign_Left)
-							.Padding(5, 0, 0, 0)
-							[
-								CreateToolBar(Config)
-							]
-
-							+ SHorizontalBox::Slot()
-							.AutoWidth()
-							.HAlign(HAlign_Right)
-							.VAlign(VAlign_Center)
-							[
-								CreateLockButton(Config)
-							]
-
-							+ SHorizontalBox::Slot()
-							.AutoWidth()
-							.HAlign(HAlign_Right)
-							.VAlign(VAlign_Center)
-							[
-								CreateDrawerDockButton(Config)
-							]
-
-							+ SHorizontalBox::Slot()
-							.Padding(5.0f, 0.0f, 0.0f, 0.0f)
-							.HAlign(HAlign_Right)
-							.VAlign(VAlign_Center)
-							[
-								ViewOptions
-							]
-						]
-					]
-
-					+ SVerticalBox::Slot()
-					[
-						CreateAssetView(Config)
-					]
-				]
-			]
-		]
-
-		// Navigation Bar
-		+ SVerticalBox::Slot()
-		.AutoHeight()
-		[
-			SNew(SBorder)
-			.Padding(FMargin(3))
-			.BorderImage(bIsDrawer ? FStyleDefaults::GetNoBrush() : FAppStyle::Get().GetBrush("Brushes.Panel"))
-			[
-				SNew(SHorizontalBox)
-
-				// History Back Button
-				+SHorizontalBox::Slot()
-				.Padding(10, 0, 0, 0)
-				.AutoWidth()
-				[
-					SNew(SButton)
-					.VAlign(EVerticalAlignment::VAlign_Center)
-					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.ToolTipText( this, &SContentBrowser::GetHistoryBackTooltip )
-					.ContentPadding( FMargin(1, 0) )
-					.OnClicked(this, &SContentBrowser::BackClicked)
-					.IsEnabled(this, &SContentBrowser::IsBackEnabled)
-					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserHistoryBack")))
-					[
-						SNew(SImage)
-						.Image(FAppStyle::Get().GetBrush("Icons.CircleArrowLeft"))
-						.ColorAndOpacity(FSlateColor::UseForeground())
-					]
-				]
-
-				// History Forward Button
-				+ SHorizontalBox::Slot()
-				.Padding(2, 0, 0, 0)
-				.AutoWidth()
-				[
-					SNew(SButton)
-					.VAlign(EVerticalAlignment::VAlign_Center)
-					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.ToolTipText( this, &SContentBrowser::GetHistoryForwardTooltip )
-					.ContentPadding( FMargin(1, 0) )
-					.OnClicked(this, &SContentBrowser::ForwardClicked)
-					.IsEnabled(this, &SContentBrowser::IsForwardEnabled)
-					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserHistoryForward")))
-					[
-						SNew(SImage)
-						.Image(FAppStyle::Get().GetBrush("Icons.CircleArrowRight"))
-						.ColorAndOpacity(FSlateColor::UseForeground())
-					]
-				]
-
-				// Path
-				+ SHorizontalBox::Slot()
-				.VAlign(VAlign_Center)
-				.HAlign(HAlign_Fill)
-				.FillWidth(1.0f)
-				.Padding(2, 0, 0, 0)
-				[
-					SAssignNew(NavigationBar, SNavigationBar)
-					.OnPathClicked(this, &SContentBrowser::OnPathClicked)
-					.GetPathMenuContent(this, &SContentBrowser::OnGetCrumbDelimiterContent)
-					.GetComboOptions(this, &SContentBrowser::GetRecentPaths)
-					.OnNavigateToPath(this, &SContentBrowser::OnNavigateToPath)
-					.OnCompletePrefix(this, &SContentBrowser::OnCompletePathPrefix)
-					.OnCanEditPathAsText(this, &SContentBrowser::OnCanEditPathAsText)
-					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserPath")))
-				]
-			]
-		]
+		// The legacy content source will be activated by default, which will call OnLegacyContentSourceEnabled which ends up creating the asset view
+		// widgets and initiatializing all settings and so on
+		SAssignNew(ContentSourcesContainer, UE::Editor::ContentBrowser::SContentSourcesView)
+			.LegacyContentSource(LegacyContentSource)
+			.OnLegacyContentSourceEnabled(this, &SContentBrowser::OnLegacyContentSourceEnabled)
+			.OnLegacyContentSourceDisabled(this, &SContentBrowser::OnLegacyContentSourceDisabled)
+		
 	];
-#else
-	ChildSlot
-	[
-		SNew(SVerticalBox)
-		+SVerticalBox::Slot()
-		.AutoHeight()
-		.Padding( 0, 0, 0, 0 )
-		[
-			SNew( SBorder )
-			.Padding( FMargin( 3 ) )
-			.BorderImage(bIsDrawer ? FStyleDefaults::GetNoBrush() : FAppStyle::Get().GetBrush("Brushes.Panel"))
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.HAlign(HAlign_Left)
-				.Padding(5, 0, 0, 0)
-				[
-					CreateToolBar(Config)
-				]
-				// History Back Button
-				+SHorizontalBox::Slot()
-				.Padding(10, 0, 0, 0)
-				.AutoWidth()
-				[
-					SNew(SButton)
-					.VAlign(EVerticalAlignment::VAlign_Center)
-					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.ToolTipText( this, &SContentBrowser::GetHistoryBackTooltip )
-					.ContentPadding( FMargin(1, 0) )
-					.OnClicked(this, &SContentBrowser::BackClicked)
-					.IsEnabled(this, &SContentBrowser::IsBackEnabled)
-					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserHistoryBack")))
-					[
-						SNew(SImage)
-						.Image(FAppStyle::Get().GetBrush("Icons.CircleArrowLeft"))
-						.ColorAndOpacity(FSlateColor::UseForeground())
-					]
-				]
-				// History Forward Button
-				+ SHorizontalBox::Slot()
-				.Padding(2, 0, 0, 0)
-				.AutoWidth()
-				[
-					SNew(SButton)
-					.VAlign(EVerticalAlignment::VAlign_Center)
-					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.ToolTipText( this, &SContentBrowser::GetHistoryForwardTooltip )
-					.ContentPadding( FMargin(1, 0) )
-					.OnClicked(this, &SContentBrowser::ForwardClicked)
-					.IsEnabled(this, &SContentBrowser::IsForwardEnabled)
-					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserHistoryForward")))
-					[
-						SNew(SImage)
-						.Image(FAppStyle::Get().GetBrush("Icons.CircleArrowRight"))
-						.ColorAndOpacity(FSlateColor::UseForeground())
-					]
-				]
-
-				// Path
-				+ SHorizontalBox::Slot()
-				.VAlign(VAlign_Center)
-				.HAlign(HAlign_Fill)
-				.FillWidth(1.0f)
-				.Padding(2, 0, 0, 0)
-				[
-					SAssignNew(NavigationBar, SNavigationBar)
-					.OnPathClicked(this, &SContentBrowser::OnPathClicked)
-					.GetPathMenuContent(this, &SContentBrowser::OnGetCrumbDelimiterContent)
-					.GetComboOptions(this, &SContentBrowser::GetRecentPaths)
-					.OnNavigateToPath(this, &SContentBrowser::OnNavigateToPath)
-					.OnCompletePrefix(this, &SContentBrowser::OnCompletePathPrefix)
-					.OnCanEditPathAsText(this, &SContentBrowser::OnCanEditPathAsText)
-					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserPath")))
-				]
-
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.HAlign(HAlign_Right)
-				.VAlign(VAlign_Center)
-				[
-					CreateLockButton(Config)
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.HAlign(HAlign_Right)
-				.VAlign(VAlign_Center)
-				[
-					CreateDrawerDockButton(Config)
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.Padding(5.0f, 0.0f, 0.0f, 0.0f)
-				.HAlign(HAlign_Right)
-				.VAlign(VAlign_Center)
-				[
-					ViewOptions
-				]
-			]
-		]
-
-		+SVerticalBox::Slot()
-		.AutoHeight()
-		[
-			SNew(SSeparator)
-			.Thickness(2.0f)
-		]
-
-		// Assets/tree
-		+ SVerticalBox::Slot()
-		.FillHeight(1.0f)
-		.Padding(0.0f)
-		[
-			// The tree/assets splitter
-			SAssignNew(PathAssetSplitterPtr, SSplitter)
-			.PhysicalSplitterHandleSize(2.0f)
-
-			// Sources View
-			+ SSplitter::Slot()
-			.Resizable(true)
-			.SizeRule(SSplitter::SizeToContent)
-			.OnSlotResized(this, &SContentBrowser::OnPathViewBoxColumnResized)
-			[
-				SNew(SBox)
-				.Padding(FMargin(4.f))
-				.Visibility(this, &SContentBrowser::GetSourcesViewVisibility)
-				.WidthOverride(this, &SContentBrowser::GetPathViewBoxWidthOverride)
-				[
-					SNew(SBorder)
-					.Padding(FMargin(0))
-					.BorderImage(FAppStyle::GetBrush("Brushes.Recessed"))
-
-					[
-						// Note: If adding more widgets here, fix ContentBrowserSourcesWidgetSwitcherIndex and the code that uses it!
-						SAssignNew(SourcesWidgetSwitcher, SWidgetSwitcher)
-
-						// Paths View
-						+SWidgetSwitcher::Slot()
-						[
-							SAssignNew(PathFavoriteSplitterPtr, SSplitter)
-							.Clipping(EWidgetClipping::ClipToBounds)
-							.PhysicalSplitterHandleSize(2.0f)
-							.HitDetectionSplitterHandleSize(8.0f)
-							.Orientation(EOrientation::Orient_Vertical)
-							.MinimumSlotHeight(26.0f)
-							.Visibility( this, &SContentBrowser::GetSourcesViewVisibility )
-							+SSplitter::Slot()
-							.SizeRule(TAttribute<SSplitter::ESizeRule>(this, &SContentBrowser::GetFavoritesAreaSizeRule))
-							.MinSize(TAttribute<float>(this, &SContentBrowser::GetFavoritesAreaMinSize))
-							.Value(0.2f)
-							[
-								SNew(SBorder)
-								.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-								.Padding(0.0f, 2.0f, 0.0f, 0.0f)
-								[
-									CreateFavoritesView(Config)
-								]
-							]
-
-							+SSplitter::Slot()
-							.SizeRule(TAttribute<SSplitter::ESizeRule>(this, &SContentBrowser::GetPathAreaSizeRule))
-							.MinSize(29.0f)
-							.Value(0.8f)
-							[
-								SNew(SBorder)
-								.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-								.Padding(0.0f, 2.0f, 0.0f, 0.0f)
-								[
-									CreatePathView(Config)
-								]
-							]
-
-							+SSplitter::Slot()
-							.SizeRule(TAttribute<SSplitter::ESizeRule>(this, &SContentBrowser::GetCollectionsAreaSizeRule))
-							.MinSize(TAttribute<float>(this, &SContentBrowser::GetCollectionsAreaMinSize))
-							.Value(0.4f)
-							[
-								SNew(SBorder)
-								.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-								.Padding(0.0f, 2.0f, 0.0f, 0.0f)
-								[
-									CreateDockedCollectionsView(Config)
-								]
-							]
-						]
-
-						// Collections View
-						+SWidgetSwitcher::Slot()
-						[
-							SNew(SBox)
-							.Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
-							[
-								CollectionViewPtr.ToSharedRef()
-							]
-						]
-					]
-				]
-			]
-
-			// Asset View
-			+ SSplitter::Slot()
-			.Value(0.75f)
-			[
-				CreateAssetView(Config)
-			]
-		]
-	];
-#endif
 
 	ExtendViewOptionsMenu(Config);
-
-	AssetContextMenu = MakeShared<FAssetContextMenu>(AssetViewPtr);
-	AssetContextMenu->BindCommands(Commands);
-	AssetContextMenu->SetOnShowInPathsViewRequested( FAssetContextMenu::FOnShowInPathsViewRequested::CreateSP(this, &SContentBrowser::OnShowInPathsViewRequested) );
-	AssetContextMenu->SetOnRenameRequested( FAssetContextMenu::FOnRenameRequested::CreateSP(this, &SContentBrowser::OnRenameRequested) );
-	AssetContextMenu->SetOnDuplicateRequested( FAssetContextMenu::FOnDuplicateRequested::CreateSP(this, &SContentBrowser::OnDuplicateRequested) );
-	AssetContextMenu->SetOnAssetViewRefreshRequested( FAssetContextMenu::FOnAssetViewRefreshRequested::CreateSP( this, &SContentBrowser::OnAssetViewRefreshRequested) );
-	FavoritePathViewPtr->SetTreeTitle(LOCTEXT("Favorites", "Favorites"));
-	if( Config != nullptr && Config->SelectedCollectionName.Name != NAME_None )
-	{
-		// Select the specified collection by default
-		FSourcesData DefaultSourcesData( Config->SelectedCollectionName );
-		AssetViewPtr->SetSourcesData( DefaultSourcesData );
-	}
-	else
-	{
-		// Select /Game by default
-		const FName DefaultInvariantPath(TEXT("/Game"));
-		FName DefaultVirtualPath;
-		IContentBrowserDataModule::Get().GetSubsystem()->ConvertInternalPathToVirtual(DefaultInvariantPath, DefaultVirtualPath);
-
-		FSourcesData DefaultSourcesData(DefaultVirtualPath);
-		AssetViewPtr->SetSourcesData(DefaultSourcesData);
-	}
-
+	
 	// Set the initial history data
 	HistoryManager.AddHistoryData();
-
-	// Load settings if they were specified
-	LoadSettings(InInstanceName);
-
-	if (Config != nullptr)
-	{
-		// Make sure the sources view is initially visible if we were asked to show it
-		SetSourcesViewExpanded(Config->bExpandSourcesView && Config->bUseSourcesView);
-	}
-	else
-	{
-		// in case we do not have a config, see what the global default settings are for the Sources Panel
-		bool bSourcesExpanded = true;
-		if (EditorConfig != nullptr)
-		{
-			bSourcesExpanded = EditorConfig->bSourcesExpanded;
-		}
-
-		SetSourcesViewExpanded(bSourcesExpanded);
-	}
-
-	// Bindings to manage history when items are deleted
-	FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-	CollectionManagerModule.Get().OnCollectionRenamed().AddSP(this, &SContentBrowser::HandleCollectionRenamed);
-	CollectionManagerModule.Get().OnCollectionDestroyed().AddSP(this, &SContentBrowser::HandleCollectionRemoved);
-	CollectionManagerModule.Get().OnCollectionUpdated().AddSP(this, &SContentBrowser::HandleCollectionUpdated);
-
-	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
-	ContentBrowserData->OnItemDataUpdated().AddSP(this, &SContentBrowser::HandleItemDataUpdated);
 
 	// We want to be able to search the feature packs in the super search so we need the module loaded 
 	IAddContentDialogModule& AddContentDialogModule = FModuleManager::LoadModuleChecked<IAddContentDialogModule>("AddContentDialog");
 
 	// Update the breadcrumb trail path
 	OnContentBrowserSettingsChanged(NAME_None);
-
-	RegisterPathViewFiltersMenu();
-
-	// Initialize the search options
-	HandleAssetViewSearchOptionsChanged();
 }
+
+void SContentBrowser::OnDragLeave(const FDragDropEvent& DragDropEvent)
+{
+	SCompoundWidget::OnDragLeave(DragDropEvent);
+	// Always dismiss the ContentDrawer if the drag leave the ContentBrowser
+	if (bIsDrawer)
+	{
+		GEditor->GetEditorSubsystem<UStatusBarSubsystem>()->DismissContentBrowserDrawer();
+	}
+}
+
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 void SContentBrowser::BindCommands()
@@ -1057,6 +451,11 @@ void SContentBrowser::BindCommands()
 
 	Commands->MapAction(FContentBrowserCommands::Get().CreateNewFolder, FUIAction(
 		FExecuteAction::CreateSP(this, &SContentBrowser::HandleCreateNewFolderCommandExecute)
+	));
+
+	Commands->MapAction(FContentBrowserCommands::Get().GoUpToParentFolder, FUIAction(
+		FExecuteAction::CreateSP(this, &SContentBrowser::HandleGoUpToParentFolder),
+		FCanExecuteAction::CreateSP(this, &SContentBrowser::HandleCanGoUpToParentFolder)
 	));
 
 	Commands->MapAction(FContentBrowserCommands::Get().SaveSelectedAsset, FUIAction(
@@ -1091,6 +490,11 @@ void SContentBrowser::BindCommands()
 	FInputBindingManager::Get().RegisterCommandList(FContentBrowserCommands::Get().GetContextName(), Commands.ToSharedRef());
 }
 
+void SContentBrowser::UnbindCommands()
+{
+	Commands.Reset();
+}
+
 EVisibility SContentBrowser::GetFavoriteFolderVisibility() const
 {
 	if (const FContentBrowserInstanceConfig* Config = GetConstInstanceConfig())
@@ -1101,24 +505,9 @@ EVisibility SContentBrowser::GetFavoriteFolderVisibility() const
 	return GetDefault<UContentBrowserSettings>()->GetDisplayFavorites() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
-EVisibility SContentBrowser::GetDockedCollectionsVisibility() const
-{
-	return IsCollectionViewDocked() ? EVisibility::Visible : EVisibility::Collapsed;
-}
-
 EVisibility SContentBrowser::GetLockButtonVisibility() const
 {
 	return IsLocked() ? EVisibility::Visible : EVisibility::Collapsed;
-}
-
-bool SContentBrowser::IsCollectionViewDocked() const
-{
-	//if (const FContentBrowserInstanceConfig* Config = GetConstInstanceConfig())
-	//{
-	//	return Config->bCollectionsDocked;
-	//}
-
-	return GetDefault<UContentBrowserSettings>()->GetDockCollections();
 }
 
 void SContentBrowser::AddFolderFavorite(const TArray<FString>& FolderPaths)
@@ -1155,14 +544,58 @@ void SContentBrowser::ToggleFolderFavorite(const TArray<FString>& FolderPaths)
 	SaveAndShowNewFolderFavorites(FolderPathsAdded);
 }
 
+void SContentBrowser::SetFilterLayout(const EFilterBarLayout InFilterBarLayout) const
+{
+	if (const TSharedPtr<SFilterList>& FilterBar = LegacyContentSourceWidgets->FilterListPtr; FilterBar && LegacyContentSourceWidgets->AssetViewPtr)
+	{
+		FilterBar->SetFilterLayout(InFilterBarLayout);
+		LegacyContentSourceWidgets->AssetViewPtr->SetFilterBar(FilterBar);
+	}
+	else
+	{
+		UE_LOG(LogContentBrowser, Warning, TEXT("SetFilterLayout failed: %s is invalid. FilterListPtr: %s, AssetViewPtr: %s"),
+		       TEXT("SContentBrowser::SetFilterLayout"),
+		       LegacyContentSourceWidgets->FilterListPtr.IsValid() ? TEXT("Valid") : TEXT("Invalid"),
+		       LegacyContentSourceWidgets->AssetViewPtr.IsValid() ? TEXT("Valid") : TEXT("Invalid"));
+	}
+}
+
+EFilterBarLayout SContentBrowser::GetFilterLayout() const
+{
+	if (const TSharedPtr<SFilterList>& FilterBar = LegacyContentSourceWidgets->FilterListPtr)
+	{
+		return FilterBar->GetFilterLayout();
+	}
+
+	UE_LOG(LogContentBrowser, Warning, TEXT("GetFilterLayout: FilterListPtr is invalid, returning default layout."));
+	return EFilterBarLayout::Vertical;
+}
+
+TSharedPtr<SWidget> SContentBrowser::GetActiveFilterContainer() const
+{
+	if (const TSharedPtr<SFilterList>& FilterBar = LegacyContentSourceWidgets->FilterListPtr)
+	{
+		return FilterBar->GetActiveFilterContainer();
+	}
+
+	UE_LOG(LogContentBrowser, Warning, TEXT("GetFilterLayout: FilterListPtr is invalid, returning nullptr."));
+	return nullptr;
+}
+
 void SContentBrowser::SaveAndShowNewFolderFavorites(const TArray<FString>& FolderPaths)
 {
-	FavoritePathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, InstanceName.ToString() + TEXT(".Favorites"));
-	FavoritePathViewPtr->Populate();
+	// If the legacy content source isn't active - the settings will get updated when it is made active
+	if (!ContentSourcesContainer->IsLegacyContentSourceActive())
+	{
+		return;
+	}
+	
+	LegacyContentSourceWidgets->FavoritePathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, InstanceName.ToString() + TEXT(".Favorites"));
+	LegacyContentSourceWidgets->FavoritePathViewPtr->Populate();
 
 	if (!FolderPaths.IsEmpty())
 	{	
-		FavoritePathViewPtr->SetSelectedPaths(FolderPaths);
+		LegacyContentSourceWidgets->FavoritePathViewPtr->SetSelectedPaths(FolderPaths);
 		if (GetFavoriteFolderVisibility() == EVisibility::Collapsed)
 		{
 			UContentBrowserSettings* Settings = GetMutableDefault<UContentBrowserSettings>();
@@ -1193,30 +626,44 @@ void SContentBrowser::TogglePrivateContentEdit(const TArray<FString>& FolderPath
 
 void SContentBrowser::HandleAssetViewSearchOptionsChanged()
 {
-	bool bIncludeClassName = AssetViewPtr->IsIncludingClassNames();
-	bool bIncludeAssetPath = AssetViewPtr->IsIncludingAssetPaths();
-	bool bIncludeCollectionNames = AssetViewPtr->IsIncludingCollectionNames();
+	bool bIncludeClassName = LegacyContentSourceWidgets->AssetViewPtr->IsIncludingClassNames();
+	bool bIncludeAssetPath = LegacyContentSourceWidgets->AssetViewPtr->IsIncludingAssetPaths();
+	bool bIncludeCollectionNames = LegacyContentSourceWidgets->AssetViewPtr->IsIncludingCollectionNames();
 	
 	TextFilter->SetIncludeClassName(bIncludeClassName);
 	TextFilter->SetIncludeAssetPath(bIncludeAssetPath);
 	TextFilter->SetIncludeCollectionNames(bIncludeCollectionNames);
 
 	// Make sure all custom text filters get the updated Asset View Search Options
-	FilterListPtr->UpdateCustomTextFilterIncludes(bIncludeClassName, bIncludeAssetPath, bIncludeCollectionNames);
+	LegacyContentSourceWidgets->FilterListPtr->UpdateCustomTextFilterIncludes(bIncludeClassName, bIncludeAssetPath, bIncludeCollectionNames);
 }
 
 TSharedRef<SWidget> SContentBrowser::CreateToolBar(const FContentBrowserConfig* Config)
 {
-	RegisterContentBrowserToolBar();
-
 	FToolMenuContext MenuContext;
 
 	UContentBrowserToolbarMenuContext* CommonContextObject = NewObject<UContentBrowserToolbarMenuContext>();
 	CommonContextObject->ContentBrowser = SharedThis(this);
+	CommonContextObject->AssetView = LegacyContentSourceWidgets->AssetViewPtr;
+	CommonContextObject->ContentBrowserConfig = Config;
 
 	MenuContext.AddObject(CommonContextObject);
 
 	return UToolMenus::Get()->GenerateWidget("ContentBrowser.ToolBar", MenuContext);
+}
+
+TSharedRef<SWidget> SContentBrowser::CreateNavigationToolBar(const FContentBrowserConfig* Config)
+{
+	FToolMenuContext MenuContext;
+
+	UContentBrowserToolbarMenuContext* CommonContextObject = NewObject<UContentBrowserToolbarMenuContext>();
+	CommonContextObject->ContentBrowser = SharedThis(this);
+	CommonContextObject->AssetView = LegacyContentSourceWidgets->AssetViewPtr;
+	CommonContextObject->ContentBrowserConfig = Config;
+
+	MenuContext.AddObject(CommonContextObject);
+
+	return UToolMenus::Get()->GenerateWidget("ContentBrowser.NavigationBar", MenuContext);
 }
 
 TSharedRef<SWidget> SContentBrowser::CreateLockButton(const FContentBrowserConfig* Config)
@@ -1242,85 +689,65 @@ TSharedRef<SWidget> SContentBrowser::CreateLockButton(const FContentBrowserConfi
 
 void SContentBrowser::OnFilterBarLayoutChanging(EFilterBarLayout NewLayout)
 {
-#if UE_CONTENTBROWSER_NEW_STYLE
-	const FOptionalSize SearchBoxDesiredWidth;
-	constexpr float SearchBoxMaxWidth = 640.0f;
-#else
-	const FOptionalSize SearchBoxDesiredWidth = 500.0f;
-	constexpr float SearchBoxMaxWidth = 0.0f;
-#endif
-
-	if (NewLayout == EFilterBarLayout::Horizontal)
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
 	{
-		TSharedPtr<SHorizontalBox> SearchBoxSlot =
-			SNew(SHorizontalBox)
+		using namespace UE::ContentBrowser::Private;
+		
+		// Identify filter view locations by widget tag, so we don't assume slot index
+		static FName HorizontalFilterViewTagName = "HorizontalFilterView";
+		static FName VerticalFilterViewTagName = "VerticalFilterView";
+	
+		if (NewLayout == EFilterBarLayout::Horizontal)
+		{
+			const int32 FoundVerticalFilterViewSlotIndex = UE::Editor::ContentBrowser::Private::FindSlotByWidgetTag(
+				LegacyContentSourceWidgets->PathAssetSplitterPtr.ToSharedRef(),
+				VerticalFilterViewTagName);
+			
+			// Remove from Vertical layout (if needed)
+			if (FoundVerticalFilterViewSlotIndex != INDEX_NONE)
+			{
+				LegacyContentSourceWidgets->PathAssetSplitterPtr->RemoveAt(FoundVerticalFilterViewSlotIndex);
+			}
+		}
+		else
+		{
+			const int32 HorizontalFilterViewSlotIndex = UE::Editor::ContentBrowser::Private::FindSlotByWidgetTag(
+				LegacyContentSourceWidgets->PathAssetSplitterPtr.ToSharedRef(),
+				HorizontalFilterViewTagName);
 
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Top)
-			.Padding(6, 4, 2, 0)
-			[
-				FilterComboButton.ToSharedRef()
-			]
+			// Remove from Horizontal layout (if needed)
+			if (HorizontalFilterViewSlotIndex != INDEX_NONE)
+			{
+				LegacyContentSourceWidgets->PathAssetSplitterPtr->RemoveAt(HorizontalFilterViewSlotIndex);
+			}
 
-			+ SHorizontalBox::Slot()
-			.FillWidth(1.0)
-			.VAlign(VAlign_Top)
-			.Padding(0, 4, 0, 0)
-			[
-				SNew(SBox)
-				.VAlign(VAlign_Center)
-				.WidthOverride(SearchBoxDesiredWidth)
-				[
-					SearchBoxPtr.ToSharedRef()
-				]
-			];
+			// This can differ to the desired index, depending on widget state
+			const int32 FoundVerticalFilterViewSlotIndex = UE::Editor::ContentBrowser::Private::FindSlotByWidgetTag(
+				LegacyContentSourceWidgets->PathAssetSplitterPtr.ToSharedRef(),
+				VerticalFilterViewTagName);
 
-		/** We add the Combo Button and the Search Box to the FilterList itself, so that the filters wrap with them
-		 *	properly in the Horizontal Layout
-		 */
-		FilterListPtr->AddWidgetToCurrentLayout(SearchBoxSlot.ToSharedRef());
+			// Check for Existing
+			if (FoundVerticalFilterViewSlotIndex != INDEX_NONE)
+			{
+				LegacyContentSourceWidgets->PathAssetSplitterPtr->RemoveAt(FoundVerticalFilterViewSlotIndex);
+			}
 
-		AssetViewBorder->SetContent(
+			constexpr int32 DesiredVerticalFilterViewSlotIndex = 1;
 
-			SNew(SVerticalBox)
-
-			+ SVerticalBox::Slot()
-			.Padding(0.0f)
-			.AutoHeight()
-			[
-				FilterListPtr.ToSharedRef()
-			]
-
-			+ SVerticalBox::Slot()
-			.FillHeight(1.0f)
-			.Padding(0, 0)
-			[
-				AssetViewPtr.ToSharedRef()
-			]
-
-		);
-	}
-	else
-	{
-		AssetViewBorder->SetContent(
-
-			SNew(SSplitter)
-			.PhysicalSplitterHandleSize(2.0f)
-
-			/* Filters in an SScrollBox */
-			+ SSplitter::Slot()
-			.MinSize(95.f)
+			LegacyContentSourceWidgets->PathAssetSplitterPtr->AddSlot(DesiredVerticalFilterViewSlotIndex)
+			.MinSize(95.0f)
 			.Resizable(true)
 			.SizeRule(SSplitter::SizeToContent)
 			.OnSlotResized(this, &SContentBrowser::OnFilterBoxColumnResized)
 			[
+				// Vertical Filter View
 				SNew(SBox)
+				.Tag(VerticalFilterViewTagName)
 				.WidthOverride(this, &SContentBrowser::GetFilterViewBoxWidthOverride)
 				// Don't take up space when there are no filters
 				.Visibility_Lambda([this]
 				{
-					return FilterListPtr->HasAnyFilters() ? EVisibility::Visible : EVisibility::Collapsed;
+					return LegacyContentSourceWidgets->FilterListPtr->HasAnyFilters() ? EVisibility::Visible : EVisibility::Collapsed;
 				})
 				[
 					SNew(SVerticalBox)
@@ -1330,16 +757,22 @@ void SContentBrowser::OnFilterBarLayoutChanging(EFilterBarLayout NewLayout)
 					.Padding(0.0f, 2.0f)
 					.AutoHeight()
 					[
-
 						SNew(SBorder)
-						.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-						.Padding(FMargin(8.0f, 6.0f))
+						.BorderImage(FContentBrowserStyle::Get().GetBrush("ContentBrowser.VerticalFilterViewHeaderBrush"))
+						.Padding(FContentBrowserStyle::Get().GetMargin("ContentBrowser.VerticalFilterViewHeaderPadding"))
 						.Content()
 						[
-							SNew(STextBlock)
-							.Text(LOCTEXT("FilterListVerticalHeader", "Filters"))
-							.TextStyle(FAppStyle::Get(), "ButtonText")
-							.Font(FAppStyle::Get().GetFontStyle("NormalFontBold"))
+							// Enforce widget height
+							SNew(SBox)
+							.HeightOverride(FContentBrowserStyle::Get().GetFloat("ContentBrowser.VerticalFilterViewHeaderTextHeight"))
+							.Padding(0)
+							.VAlign(VAlign_Center)
+							[
+								SNew(STextBlock)
+								.Text(LOCTEXT("FilterListVerticalHeader", "Filters"))
+								.TextStyle(FAppStyle::Get(), "ButtonText")
+								.Font(FAppStyle::Get().GetFontStyle("NormalFontBold"))	
+							]
 						]
 					]
 
@@ -1348,57 +781,171 @@ void SContentBrowser::OnFilterBarLayoutChanging(EFilterBarLayout NewLayout)
 					.Padding(0.0f)
 					.FillHeight(1.0f)
 					[
-						FilterListPtr.ToSharedRef()
+						SNew(SBorder)
+						.BorderImage(FContentBrowserStyle::Get().GetBrush("ContentBrowser.VerticalFilterViewBodyBrush"))
+						.Padding(0.0f)
+						[
+							LegacyContentSourceWidgets->FilterListPtr.ToSharedRef()	
+						]
 					]
 				]
-			]
+			];
+		}
+	}
+	else
+	{
+		const FOptionalSize SearchBoxDesiredWidth = 500.0f;
+		constexpr float SearchBoxMaxWidth = 0.0f;
 
-			+ SSplitter::Slot()
-			.Value(0.88f)
-			[
+		if (NewLayout == EFilterBarLayout::Horizontal)
+		{
+			TSharedPtr<SHorizontalBox> SearchBoxSlot =
+				SNew(SHorizontalBox)
+
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Top)
+				.Padding(6, 4, 2, 0)
+				[
+					FilterComboButton.ToSharedRef()
+				]
+
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0)
+				.VAlign(VAlign_Top)
+				.Padding(0, 4, 0, 0)
+				[
+					SNew(SBox)
+					.VAlign(VAlign_Center)
+					.WidthOverride(SearchBoxDesiredWidth)
+					[
+						LegacyContentSourceWidgets->SearchBoxPtr.ToSharedRef()
+					]
+				];
+
+			/** We add the Combo Button and the Search Box to the FilterList itself, so that the filters wrap with them
+			 *	properly in the Horizontal Layout
+			 */
+			LegacyContentSourceWidgets->FilterListPtr->AddWidgetToCurrentLayout(SearchBoxSlot.ToSharedRef());
+
+			LegacyContentSourceWidgets->AssetViewBorder->SetContent(
+
 				SNew(SVerticalBox)
 
 				+ SVerticalBox::Slot()
-				.Padding(6, 4, 0, 0)
+				.Padding(0.0f)
 				.AutoHeight()
 				[
-					SNew(SHorizontalBox)
-
-					+ SHorizontalBox::Slot()
-					.AutoWidth()
-					.Padding(0, 0, 2, 0)
-					[
-						FilterComboButton.ToSharedRef()
-					]
-
-					+ SHorizontalBox::Slot()
-					.AutoWidth()
-					.MaxWidth(SearchBoxMaxWidth)
-					[
-						SNew(SBox)
-						.VAlign(VAlign_Center)
-						.WidthOverride(SearchBoxDesiredWidth)
-						[
-							SearchBoxPtr.ToSharedRef()
-						]
-					]
+					LegacyContentSourceWidgets->FilterListPtr.ToSharedRef()
 				]
 
 				+ SVerticalBox::Slot()
 				.FillHeight(1.0f)
 				.Padding(0, 0)
 				[
-					AssetViewPtr.ToSharedRef()
+					LegacyContentSourceWidgets->AssetViewPtr.ToSharedRef()
 				]
-			]
-		);
+			);
+		}
+		else
+		{
+			LegacyContentSourceWidgets->AssetViewBorder->SetContent(
+
+				SNew(SSplitter)
+				.PhysicalSplitterHandleSize(2.0f)
+
+				/* Filters in an SScrollBox */
+				+ SSplitter::Slot()
+				.MinSize(95.f)
+				.Resizable(true)
+				.SizeRule(SSplitter::SizeToContent)
+				.OnSlotResized(this, &SContentBrowser::OnFilterBoxColumnResized)
+				[
+					SNew(SBox)
+					.WidthOverride(this, &SContentBrowser::GetFilterViewBoxWidthOverride)
+					// Don't take up space when there are no filters
+					.Visibility_Lambda([this]
+					{
+						return LegacyContentSourceWidgets->FilterListPtr->HasAnyFilters() ? EVisibility::Visible : EVisibility::Collapsed;
+					})
+					[
+						SNew(SVerticalBox)
+
+						// Header
+						+ SVerticalBox::Slot()
+						.Padding(0.0f, 2.0f)
+						.AutoHeight()
+						[
+
+							SNew(SBorder)
+							.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
+							.Padding(FMargin(8.0f, 6.0f))
+							.Content()
+							[
+								SNew(STextBlock)
+								.Text(LOCTEXT("FilterListVerticalHeader", "Filters"))
+								.TextStyle(FAppStyle::Get(), "ButtonText")
+								.Font(FAppStyle::Get().GetFontStyle("NormalFontBold"))
+							]
+						]
+
+						// Filter List
+						+ SVerticalBox::Slot()
+						.Padding(0.0f)
+						.FillHeight(1.0f)
+						[
+							LegacyContentSourceWidgets->FilterListPtr.ToSharedRef()
+						]
+					]
+				]
+
+				+ SSplitter::Slot()
+				.Value(0.88f)
+				[
+					SNew(SVerticalBox)
+
+					+ SVerticalBox::Slot()
+					.Padding(6, 4, 0, 0)
+					.AutoHeight()
+					[
+						SNew(SHorizontalBox)
+
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(0, 0, 2, 0)
+						[
+							FilterComboButton.ToSharedRef()
+						]
+
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.MaxWidth(SearchBoxMaxWidth)
+						[
+							SNew(SBox)
+							.VAlign(VAlign_Center)
+							.WidthOverride(SearchBoxDesiredWidth)
+							[
+								LegacyContentSourceWidgets->SearchBoxPtr.ToSharedRef()
+							]
+						]
+					]
+
+					+ SVerticalBox::Slot()
+					.FillHeight(1.0f)
+					.Padding(0, 0)
+					[
+						LegacyContentSourceWidgets->AssetViewPtr.ToSharedRef()
+					]
+				]
+			);
+		}
 	}
 }
 
 TSharedRef<SWidget> SContentBrowser::CreateAssetView(const FContentBrowserConfig* Config)
 {
 	// Create the Filter Bar Widget
-	FilterListPtr = SNew(SFilterList)
+	LegacyContentSourceWidgets->FilterListPtr = SNew(SFilterList)
 					.OnFilterChanged(this, &SContentBrowser::OnFilterChanged)
 					.Visibility((Config != nullptr ? Config->bCanShowFilters : true) ? EVisibility::Visible : EVisibility::Collapsed)
 					.FrontendFilters(FrontendFilters)
@@ -1412,21 +959,23 @@ TSharedRef<SWidget> SContentBrowser::CreateAssetView(const FContentBrowserConfig
 						TSharedPtr<FFrontendFilter_CustomText> NewFilter = MakeShared<FFrontendFilter_CustomText>();
 
 						// Make sure the new filter has the right search options from the AssetView. We only have to set it once, SFilterList handles syncing it on change
-						NewFilter->UpdateCustomTextFilterIncludes(AssetViewPtr->IsIncludingClassNames(), AssetViewPtr->IsIncludingAssetPaths(), AssetViewPtr->IsIncludingCollectionNames());
+						NewFilter->UpdateCustomTextFilterIncludes(LegacyContentSourceWidgets->AssetViewPtr->IsIncludingClassNames(),
+							LegacyContentSourceWidgets->AssetViewPtr->IsIncludingAssetPaths(),
+							LegacyContentSourceWidgets->AssetViewPtr->IsIncludingCollectionNames());
 
 						return NewFilter;
 					}))
 					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserFilters")));
 	
 	// Create the Filter Combo Button
-	FilterComboButton = SFilterList::MakeAddFilterButton(FilterListPtr.ToSharedRef());
+	FilterComboButton = SFilterList::MakeAddFilterButton(LegacyContentSourceWidgets->FilterListPtr.ToSharedRef());
 	TSharedPtr<ISlateMetaData> FilterComboButtonMetaData = MakeShared<FTagMetaData>(TEXT("ContentBrowserFiltersCombo"));
 	FilterComboButton->AddMetadata(FilterComboButtonMetaData.ToSharedRef());
 	FilterComboButton->SetVisibility((Config != nullptr ? Config->bCanShowFilters : true) ? EVisibility::Visible : EVisibility::Collapsed);
 
-	AssetViewPtr->SetFilterBar(FilterListPtr);
+	LegacyContentSourceWidgets->AssetViewPtr->SetFilterBar(LegacyContentSourceWidgets->FilterListPtr);
 
-	SearchBoxPtr = SNew(SAssetSearchBox)
+	LegacyContentSourceWidgets->SearchBoxPtr = SNew(SAssetSearchBox)
 				   .HintText(this, &SContentBrowser::GetSearchAssetsHintText)
 				   .ShowSearchHistory(true)
 				   .OnTextChanged(this, &SContentBrowser::OnSearchBoxChanged)
@@ -1439,23 +988,124 @@ TSharedRef<SWidget> SContentBrowser::CreateAssetView(const FContentBrowserConfig
 				   .Visibility((Config != nullptr ? Config->bCanShowAssetSearch : true) ? EVisibility::Visible : EVisibility::Collapsed)
 				   .AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserSearchAssets")));
 
-	/* Create the Border that the Asset View will live in, the actual layout is populated in OnFilterBarLayoutChanging, 
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		LegacyContentSourceWidgets->NavigationBar = SNew(SNavigationBar)
+						.BreadcrumbButtonContentPadding(FMargin(2, 0, 2, -1)) // This ensures proper vertical alignment of the text to fit the 24px height of the toolbar
+						.OnPathClicked(this, &SContentBrowser::OnPathClicked)
+						.GetPathMenuContent(this, &SContentBrowser::OnGetCrumbDelimiterContent)
+						.GetComboOptions(this, &SContentBrowser::GetRecentPaths)
+						.OnNavigateToPath(this, &SContentBrowser::OnNavigateToPath)
+						.OnCompletePrefix(this, &SContentBrowser::OnCompletePathPrefix)
+						.OnCanEditPathAsText(this, &SContentBrowser::OnCanEditPathAsText)
+						.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserPath")));
+	}
+
+
+	/* Create the Border that the Asset View will live in, the actual layout is populated in OnFilterBarLayoutChanging,
 	 * which is called initially called through SAssetFilterBar::LoadSettings through SContentBrowser::LoadSettings()
 	 */
-	AssetViewBorder = SNew(SBorder)
-			.BorderImage(FAppStyle::Get().GetBrush("Brushes.Panel"))
-			.Padding(FMargin(2.0f, 2.0f, 2.0f, 0.0f));
+	const FMargin AssetViewPadding =
+		UE::Editor::ContentBrowser::IsNewStyleEnabled()
+			? FMargin(2.0f, 0.0f, 2.0f, 0.0f)
+			: FMargin(2.0f, 2.0f, 2.0f, 0.0f);
 
-	return AssetViewBorder.ToSharedRef();
+	LegacyContentSourceWidgets->AssetViewBorder = SNew(SBorder)
+			.BorderImage(FAppStyle::Get().GetBrush("Brushes.Panel"))
+			.Padding(AssetViewPadding)
+			[
+				SNew(SVerticalBox)
+
+				+ SVerticalBox::Slot()
+				.FillHeight(1.0f)
+				.Padding(0, 0)
+				[
+					LegacyContentSourceWidgets->AssetViewPtr.ToSharedRef()
+				]
+			];
+
+	return LegacyContentSourceWidgets->AssetViewBorder.ToSharedRef();
+}
+
+SContentBrowser::FCollectionSource& SContentBrowser::AddSlotForCollectionContainer(int32 Index, const TSharedRef<ICollectionContainer>& CollectionContainer)
+{
+	if (Index == INDEX_NONE)
+	{
+		Index = CollectionSources.Num();
+	}
+
+	const TUniquePtr<FCollectionSource>& CollectionSource = CollectionSources.EmplaceAt_GetRef(Index, new FCollectionSource(*this, CollectionContainer));
+
+	const int32 SlotIndex = LegacyContentSourceWidgets->SourceTreeSplitterNumFixedSlots + Index;
+	SSplitter* Splitter = nullptr;
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		LegacyContentSourceWidgets->SourceTreePtr->AddSlot(SlotIndex)
+			.AreaWidget(CreateCollectionsView(*CollectionSource))
+			.Size(0.4f);
+
+		Splitter = LegacyContentSourceWidgets->SourceTreePtr->GetSplitter().Get();
+	}
+	else
+	{
+		const float SourceTreeHeaderHeightMin = 26.0f + 3.0f;
+
+		LegacyContentSourceWidgets->PathFavoriteSplitterPtr->AddSlot(SlotIndex)
+			.SizeRule_Raw(CollectionSource.Get(), &FCollectionSource::GetCollectionsAreaSizeRule)
+			.MinSize(SourceTreeHeaderHeightMin)
+			.Value(0.4f)
+			[
+				SNew(SBorder)
+					.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
+					.Padding(0.0f, 2.0f, 0.0f, 0.0f)
+					[
+						CreateCollectionsView(*CollectionSource)
+					]
+			];
+
+		Splitter = LegacyContentSourceWidgets->PathFavoriteSplitterPtr.Get();
+	}
+
+	FString Key, Filename;
+	GetSourceTreeSplitterSlotSizeSettingKeyAndFilename(SlotIndex, Key, Filename);
+
+	float SplitterSize = Splitter->SlotAt(SlotIndex).GetSizeValue();
+	GConfig->GetFloat(*SettingsIniSection, *Key, SplitterSize, Filename);
+	Splitter->SlotAt(SlotIndex).SetSizeValue(SplitterSize);
+
+	CollectionSource->LoadSettings(InstanceName);
+
+	return *CollectionSource;
+}
+
+void SContentBrowser::RemoveSlotForCollectionContainer(const TSharedRef<ICollectionContainer>& CollectionContainer)
+{
+	int32 Index = CollectionSources.IndexOfByPredicate([&CollectionContainer](const TUniquePtr<FCollectionSource>& CollectionSource)
+		{
+			return CollectionSource->GetCollectionContainer() == CollectionContainer;
+		});
+	if (ensure(Index != INDEX_NONE))
+	{
+		CollectionSources[Index]->SaveSettings(InstanceName);
+
+		const int32 SlotIndex = LegacyContentSourceWidgets->SourceTreeSplitterNumFixedSlots + Index;
+		SSplitter& Splitter = UE::Editor::ContentBrowser::IsNewStyleEnabled() ?
+			*LegacyContentSourceWidgets->SourceTreePtr->GetSplitter() : *LegacyContentSourceWidgets->PathFavoriteSplitterPtr;
+
+		FString Key, Filename;
+		GetSourceTreeSplitterSlotSizeSettingKeyAndFilename(SlotIndex, Key, Filename);
+
+		float SplitterSize = Splitter.SlotAt(SlotIndex).GetSizeValue();
+		GConfig->SetFloat(*SettingsIniSection, *Key, SplitterSize, Filename);
+
+		Splitter.RemoveAt(SlotIndex);
+
+		CollectionSources.RemoveAt(Index);
+	}
 }
 
 void SContentBrowser::SetFavoritesExpanded(bool bExpanded)
 {
-	if (!bExpanded)
-	{
-		FavoritesSearchToggleButton->SetExpanded(false); 
-	}
-
 	if (FContentBrowserInstanceConfig* EditorConfig = GetMutableInstanceConfig())
 	{
 		EditorConfig->bFavoritesExpanded = bExpanded;
@@ -1465,79 +1115,40 @@ void SContentBrowser::SetFavoritesExpanded(bool bExpanded)
 
 TSharedRef<SWidget> SContentBrowser::CreateFavoritesView(const FContentBrowserConfig* Config)
 {
-	// clang-format off
-	TSharedRef<SExpandableArea> FavoritesViewWidget = 
-		SAssignNew(FavoritesArea, SExpandableArea)
-		.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-		.BodyBorderImage(FAppStyle::Get().GetBrush("Brushes.Recessed"))
-		.HeaderPadding(FMargin(4.0f, 0.0f))
-		.Visibility(this, &SContentBrowser::GetFavoriteFolderVisibility)
-		.Padding(0.f)
-		.AllowAnimatedTransition(false)
-		.OnAreaExpansionChanged(this, &SContentBrowser::SetFavoritesExpanded)
-		.HeaderContent()
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(LOCTEXT("Favorites", "Favorites"))
-				.TextStyle(FAppStyle::Get(), "ButtonText")
-				.Font(FAppStyle::Get().GetFontStyle("NormalFontBold"))
-			]
-			+SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Right)
-			.AutoWidth()
-			.Padding(4.0f, 0.0f)
-			[
-				SAssignNew(FavoritesSearchToggleButton, SSearchToggleButton, FavoritesSearch->GetWidget())
-				.OnSearchBoxShown_Lambda([this]() { FavoritesArea->SetExpanded(true); })
-			]
-		]
-		.BodyContent()
-		[
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			[
-				// Should blend in visually with the header but technically acts like part of the body
-				SNew(SBorder)
-				.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-				.Padding(FMargin(4.0f, 2.0f))
-				[
-					FavoritesSearch->GetWidget()
-				]
-			]
-			+ SVerticalBox::Slot()
-			[
-				SAssignNew(FavoritePathViewPtr, SFavoritePathView)
-				.OnItemSelectionChanged(this, &SContentBrowser::OnItemSelectionChanged, EContentBrowserViewContext::FavoriteView)
-				.OnGetItemContextMenu(this, &SContentBrowser::GetItemContextMenu, EContentBrowserViewContext::FavoriteView)
-				.FocusSearchBoxWhenOpened(false)
-				.ShowTreeTitle(false)
-				.ShowSeparator(false)
-				.AllowClassesFolder(true)
-				.CanShowDevelopersFolder(true)
-				.OwningContentBrowserName(InstanceName)
-				.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserFavorites")))
-				.ExternalSearch(FavoritesSearch)
-			]
-		];
-	// clang-format on
-	
-	FavoritePathViewPtr->SetOnFolderFavoriteAdd(SFavoritePathView::FOnFolderFavoriteAdd::CreateSP(this, &SContentBrowser::AddFolderFavorite));
-	return FavoritesViewWidget; 
+	SAssignNew(LegacyContentSourceWidgets->FavoritePathViewPtr, SFavoritePathView)
+		.OnItemSelectionChanged(this, &SContentBrowser::OnItemSelectionChanged, EContentBrowserViewContext::FavoriteView)
+		.OnGetItemContextMenu(this, &SContentBrowser::GetItemContextMenu, EContentBrowserViewContext::FavoriteView)
+		.FocusSearchBoxWhenOpened(false)
+		.ShowTreeTitle(false)
+		.ShowSeparator(false)
+		.AllowClassesFolder(true)
+		.CanShowDevelopersFolder(true)
+		.OwningContentBrowserName(InstanceName)
+		.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserFavorites")))
+		.ExternalSearch(FavoritesSearch);
+
+	TSharedRef<UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea> ViewWidget =
+		SAssignNew(
+			FavoritesArea,
+			UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea,
+			"Favorites",
+			FavoritesSearch,
+			LegacyContentSourceWidgets->FavoritePathViewPtr.ToSharedRef())
+			.Label(LOCTEXT("Favorites", "Favorites"))
+			.Visibility(this, &SContentBrowser::GetFavoriteFolderVisibility)
+			.OnExpansionChanged(this, &SContentBrowser::SetFavoritesExpanded)
+			.IsEmpty_Lambda([PathView = LegacyContentSourceWidgets->FavoritePathViewPtr]
+			{
+				return PathView->IsEmpty();
+			})
+			.EmptyBodyLabel(LOCTEXT("FavoritesEmpty", "Right click a folder to add it to your favorites."));
+
+	LegacyContentSourceWidgets->FavoritePathViewPtr->SetOnFolderFavoriteAdd(SFavoritePathView::FOnFolderFavoriteAdd::CreateSP(this, &SContentBrowser::AddFolderFavorite));
+	return ViewWidget;
 }
 
 void SContentBrowser::SetPathViewExpanded(bool bExpanded)
 {
-	if (!bExpanded)
-	{
-		PathSearchToggleButton->SetExpanded(false);
-	}
-
 	if (FContentBrowserInstanceConfig* EditorConfig = GetMutableInstanceConfig())
 	{
 		EditorConfig->PathView.bExpanded = bExpanded;
@@ -1547,146 +1158,81 @@ void SContentBrowser::SetPathViewExpanded(bool bExpanded)
 
 TSharedRef<SWidget> SContentBrowser::CreatePathView(const FContentBrowserConfig* Config)
 {
-	// clang-format off
-	return
-		SAssignNew(PathArea, SExpandableArea)
-		.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-		.BodyBorderImage(FAppStyle::Get().GetBrush("Brushes.Recessed"))
-		.HeaderPadding(FMargin(4.0f, 0.0f))
-		.Padding(0.f)
-		.AllowAnimatedTransition(false)
-		.OnAreaExpansionChanged(this, &SContentBrowser::SetPathViewExpanded)
-		.HeaderContent()
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(FText::FromString(FApp::GetProjectName()))
-				.TextStyle(FAppStyle::Get(), "ButtonText")
-				.Font(FAppStyle::Get().GetFontStyle("NormalFontBold"))
-			]
-			+SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Right)
-			.AutoWidth()
-			.Padding(4.0f, 0.0f)
-			[
-				SAssignNew(PathSearchToggleButton, SSearchToggleButton, SourcesSearch->GetWidget())
-				.OnSearchBoxShown_Lambda([this]() { PathArea->SetExpanded(true); })
-			]
-		]
-		.BodyContent()
-		[
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			[
-				// Should blend in visually with the header but technically acts like part of the body
-				SNew(SBorder)
-				.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-				.Padding(FMargin(4.0f, 2.0f))
-				[
-					SourcesSearch->GetWidget()
-				]
-			]
-			+ SVerticalBox::Slot()
-			[
-				SNew(SBorder)
-				.BorderImage(FAppStyle::Get().GetBrush("Brushes.Recessed"))
-				[
-					SAssignNew(PathViewPtr, SPathView)
-					.OnItemSelectionChanged(this, &SContentBrowser::OnItemSelectionChanged, EContentBrowserViewContext::PathView)
-					.OnGetItemContextMenu(this, &SContentBrowser::GetItemContextMenu, EContentBrowserViewContext::PathView)
-					.FocusSearchBoxWhenOpened(false)
-					.ShowTreeTitle(false)
-					.ShowSeparator(false)
-				   	.ShowRedirectors_Lambda([this]() { return ContentBrowserUtils::ShouldShowRedirectors(FilterListPtr); })
-					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserSources")))
-					.ExternalSearch(SourcesSearch)
-					.PluginPathFilters(PluginPathFilters)
-					.OwningContentBrowserName(InstanceName)
-					.AllowClassesFolder(Config != nullptr ? Config->bCanShowClasses : true)
-					.CanShowDevelopersFolder(Config != nullptr ? Config->bCanShowDevelopersFolder : true)
-				]
-			]
-		];
-	// clang-format on
+	SAssignNew(LegacyContentSourceWidgets->PathViewPtr, SPathView)
+		.OnItemSelectionChanged(this, &SContentBrowser::OnItemSelectionChanged, EContentBrowserViewContext::PathView)
+		.OnGetItemContextMenu(this, &SContentBrowser::GetItemContextMenu, EContentBrowserViewContext::PathView)
+		.FocusSearchBoxWhenOpened(false)
+		.ShowTreeTitle(false)
+		.ShowSeparator(false)
+		.ShowRedirectors_Lambda([this]() { return ContentBrowserUtils::ShouldShowRedirectors(LegacyContentSourceWidgets->FilterListPtr); })
+		.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserSources")))
+		.ExternalSearch(SourcesSearch)
+		.PluginPathFilters(PluginPathFilters)
+		.OwningContentBrowserName(InstanceName)
+		.AllowClassesFolder(Config != nullptr ? Config->bCanShowClasses : true)
+		.CanShowDevelopersFolder(Config != nullptr ? Config->bCanShowDevelopersFolder : true);
+
+	TSharedRef<UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea> ViewWidget =
+		SAssignNew(
+			PathArea,
+			UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea,
+			"Path",
+			SourcesSearch,
+			LegacyContentSourceWidgets->PathViewPtr.ToSharedRef())
+			.Label(FText::FromString(FApp::GetProjectName()))
+			.ExpandedByDefault(true) // The path area, unlike the favorites and collection areas, are expanded by default (unless overridden)
+			.OnExpansionChanged(this, &SContentBrowser::SetPathViewExpanded);
+
+	return ViewWidget;
 }
 
-TSharedRef<SWidget> SContentBrowser::CreateDockedCollectionsView(const FContentBrowserConfig* Config)
+TSharedRef<UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea> SContentBrowser::CreateCollectionsView(FCollectionSource& CollectionSource)
 {
-	return
-		SAssignNew(CollectionArea, SExpandableArea)
-		.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-		.BodyBorderImage(FAppStyle::Get().GetBrush("Brushes.Recessed"))
-		.HeaderPadding(FMargin(4.0f, 0.0f))
-		.Padding(0.f)
-		.Visibility(this, &SContentBrowser::GetDockedCollectionsVisibility)
-		.AllowAnimatedTransition(false)
-		.OnAreaExpansionChanged_Lambda([this](bool bIsExpanded) { if (!bIsExpanded) CollectionSearchToggleButton->SetExpanded(false); })
+	return SAssignNew(
+		CollectionSource.CollectionArea,
+		UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea,
+		"Collection",
+		CollectionSource.CollectionSearch,
+		CollectionSource.CollectionViewPtr.ToSharedRef())
+		.Label(CollectionSource.GetCollectionContainer()->GetCollectionSource()->GetTitle())
 		.HeaderContent()
 		[
 			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(LOCTEXT("CollectionsTitle", "Collections"))
-				.TextStyle(FAppStyle::Get(), "ButtonText")
-				.Font(FAppStyle::Get().GetFontStyle("NormalFontBold"))
-			]
-			+ SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Right)
-			.AutoWidth()
-			.Padding(4.0f, 0.0f, 0.0f, 0.0f)
-			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-				.ToolTipText(LOCTEXT("AddCollectionButtonTooltip", "Add a collection."))
-				.OnClicked(this, &SContentBrowser::OnAddCollectionClicked)
-				.ContentPadding(FMargin(1, 0))
+
+				+ SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				.HAlign(HAlign_Right)
+				.AutoWidth()
+				.Padding(4.0f, 0.0f, 0.0f, 0.0f)
 				[
-					SNew(SImage)
-					.Image(FAppStyle::Get().GetBrush("Icons.PlusCircle"))
-					.ColorAndOpacity(FSlateColor::UseForeground())
+					SNew(SButton)
+						.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+						.ToolTipText(LOCTEXT("AddCollectionButtonTooltip", "Add a collection."))
+						.OnClicked_Raw(&CollectionSource, &FCollectionSource::OnAddCollectionClicked)
+						.ContentPadding(FMargin(1, 0))
+						.Visibility_Lambda([CollectionContainer = CollectionSource.GetCollectionContainer()]() { return !CollectionContainer->IsReadOnly(ECollectionShareType::CST_All) ? EVisibility::Visible : EVisibility::Collapsed; })
+						[
+							SNew(SImage)
+								.Image(FAppStyle::Get().GetBrush("Icons.PlusCircle"))
+								.ColorAndOpacity(FSlateColor::UseForeground())
+						]
 				]
-			]
-			+ SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Right)
-			.AutoWidth()
-			.Padding(4.0f, 0.0f)
-			[
-				SAssignNew(CollectionSearchToggleButton, SSearchToggleButton, CollectionSearch->GetWidget())
-				.OnSearchBoxShown_Lambda([this]() { CollectionArea->SetExpanded(true); })
-			]
 		]
-		.BodyContent()
-		[
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			[
-				// Should blend in visually with the header but technically acts like part of the body
-				SNew(SBorder)
-				.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
-				.Padding(FMargin(4.0f, 2.0f))
-				[
-					CollectionSearch->GetWidget()
-				]
-			]
-			+ SVerticalBox::Slot()
-			[
-				SNew(SBorder)
-				.BorderImage(FAppStyle::Get().GetBrush("Brushes.Recessed"))
-				[
-					CollectionViewPtr.ToSharedRef()
-				]
-			]
-		];
+		.IsEmpty_Lambda([PathView = CollectionSource.CollectionViewPtr]
+		{
+			return PathView->IsEmpty();
+		})
+		.EmptyBodyLabel_Lambda([CollectionContainer = CollectionSource.GetCollectionContainer()]()
+		{
+			if (CollectionContainer->IsReadOnly(ECollectionShareType::CST_All))
+			{
+				return LOCTEXT("CollectionsEmptyAndReadOnly", "No collections found.");
+			}
+			else
+			{
+				return LOCTEXT("CollectionsEmpty", "Click the <img src=\"Icons.PlusCircle\"/> in the section header to create a collection.");
+			}
+		});
 }
 
 TSharedRef<SWidget> SContentBrowser::CreateDrawerDockButton(const FContentBrowserConfig* Config)
@@ -1735,7 +1281,9 @@ void SContentBrowser::ExtendViewOptionsMenu(const FContentBrowserConfig* Config)
 		return;
 	}
 
-	Menu->AddDynamicSection("ContentBrowserViewOptionsSection", FNewToolMenuDelegate::CreateLambda([bShowLockButton, bShowSourcesView](UToolMenu* InMenu)
+	Menu->AddDynamicSection("ContentBrowserViewOptionsSection",
+		FNewToolMenuDelegate::CreateLambda(
+			[bShowLockButton, bShowSourcesView](UToolMenu* InMenu)
 		{
 			if (UContentBrowserAssetViewContextMenuContext* Context = InMenu->FindContext<UContentBrowserAssetViewContextMenuContext>())
 			{
@@ -1743,24 +1291,42 @@ void SContentBrowser::ExtendViewOptionsMenu(const FContentBrowserConfig* Config)
 				{
 					if (bShowLockButton)
 					{
-						FToolMenuSection& Section = InMenu->AddSection("Locking", LOCTEXT("LockingMenuHeader", "Locking"), FToolMenuInsert("AssetViewType", EToolMenuInsertType::After));
-						Section.AddMenuEntry(
-							"ToggleLock",
-							TAttribute<FText>(ContentBrowser.ToSharedRef(), &SContentBrowser::GetLockMenuText),
-							LOCTEXT("LockToggleTooltip", "Toggle lock. If locked, this browser will ignore Find in Content Browser requests."),
-							TAttribute<FSlateIcon>(ContentBrowser.ToSharedRef(), &SContentBrowser::GetLockIcon),
-							FUIAction(
-								FExecuteAction::CreateLambda([ContentBrowser = Context->OwningContentBrowser]() { ContentBrowser.Pin()->ToggleLockClicked(); })
-							)
-						);
+						if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+						{
+							FToolMenuSection& Section = InMenu->FindOrAddSection("Manage");
+							Section.AddMenuEntry(
+								"ToggleLock",
+								TAttribute<FText>(ContentBrowser.ToSharedRef(), &SContentBrowser::GetLockMenuText),
+								LOCTEXT("LockToggleTooltip", "Toggle lock. If locked, this browser will ignore Find in Content Browser requests."),
+								TAttribute<FSlateIcon>(ContentBrowser.ToSharedRef(), &SContentBrowser::GetLockIcon),
+								FUIAction(
+									FExecuteAction::CreateLambda([ContentBrowser = Context->OwningContentBrowser]() { ContentBrowser.Pin()->ToggleLockClicked(); })
+								)
+							);
+						}
+						else
+						{
+							FToolMenuSection& Section = InMenu->AddSection("Locking", LOCTEXT("LockingMenuHeader", "Locking"), FToolMenuInsert("AssetViewType", EToolMenuInsertType::After));
+							Section.AddMenuEntry(
+								"ToggleLock",
+								TAttribute<FText>(ContentBrowser.ToSharedRef(), &SContentBrowser::GetLockMenuText),
+								LOCTEXT("LockToggleTooltip", "Toggle lock. If locked, this browser will ignore Find in Content Browser requests."),
+								TAttribute<FSlateIcon>(ContentBrowser.ToSharedRef(), &SContentBrowser::GetLockIcon),
+								FUIAction(
+									FExecuteAction::CreateLambda([ContentBrowser = Context->OwningContentBrowser]() { ContentBrowser.Pin()->ToggleLockClicked(); })
+								)
+							);
+						}
 					}
 
 					if (bShowSourcesView)
 					{
-						FToolMenuSection& Section = InMenu->FindOrAddSection("View");
+						FToolMenuSection& Section = InMenu->FindOrAddSection(UE::Editor::ContentBrowser::IsNewStyleEnabled() ? "Show" : "View");
 						Section.AddMenuEntry(
 							"ToggleSources",
-							LOCTEXT("ToggleSourcesView", "Show Sources Panel"),
+							UE::Editor::ContentBrowser::IsNewStyleEnabled()
+							? LOCTEXT("ToggleSourcesView_NewStyle", "Sources Panel")
+							: LOCTEXT("ToggleSourcesView", "Show Sources Panel"),
 							LOCTEXT("ToggleSourcesView_Tooltip", "Show or hide the sources panel"),
 							TAttribute<FSlateIcon>(),
 							FUIAction(
@@ -1768,7 +1334,11 @@ void SContentBrowser::ExtendViewOptionsMenu(const FContentBrowserConfig* Config)
 								FCanExecuteAction(),
 								FIsActionChecked::CreateLambda([ContentBrowser = Context->OwningContentBrowser]() { return ContentBrowser.Pin()->bSourcesViewExpanded; })),
 							EUserInterfaceActionType::ToggleButton
-						);
+						)
+						.InsertPosition =
+							UE::Editor::ContentBrowser::IsNewStyleEnabled()
+							? FToolMenuInsert(NAME_None, EToolMenuInsertType::First)
+							: FToolMenuInsert();
 					}
 				}
 			}
@@ -1776,122 +1346,15 @@ void SContentBrowser::ExtendViewOptionsMenu(const FContentBrowserConfig* Config)
 	));
 }
 
-void SContentBrowser::RegisterContentBrowserToolBar()
-{
-	static const FName ToolBarName("ContentBrowser.ToolBar");
-	UToolMenus* ToolMenus = UToolMenus::Get();
-	if (ToolMenus->IsMenuRegistered(ToolBarName))
-	{
-		return;
-	}
-
-	UToolMenu* ToolBar = UToolMenus::Get()->RegisterMenu(ToolBarName, NAME_None, EMultiBoxType::SlimHorizontalToolBar);
-	ToolBar->StyleName = "ContentBrowser.ToolBar";
-
-	{
-		FToolMenuSection& Section = ToolBar->AddSection("New");
-
-		Section.AddDynamicEntry("New", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
-		{
-			UContentBrowserToolbarMenuContext* Context = InSection.FindContext<UContentBrowserToolbarMenuContext>();
-			TSharedRef<SContentBrowser> ContentBrowser = Context->ContentBrowser.Pin().ToSharedRef();
-		
-			TSharedRef<SPositiveActionButton> NewButton =
-				SNew(SPositiveActionButton)
-				.OnGetMenuContent_Lambda([Context] { return Context->ContentBrowser.Pin()->MakeAddNewContextMenu(EContentBrowserDataMenuContext_AddNewMenuDomain::Toolbar, Context); })
-				.ToolTipText(ContentBrowser, &SContentBrowser::GetAddNewToolTipText)
-				.IsEnabled(ContentBrowser, &SContentBrowser::IsAddNewEnabled)
-				.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserNewAsset")))
-				.Icon(FAppStyle::Get().GetBrush("Icons.Plus"))
-				.Text(LOCTEXT("AddAssetButton", "Add"));
-		
-			InSection.AddEntry(
-				FToolMenuEntry::InitWidget(
-					"NewButton",
-					NewButton,
-					FText::GetEmpty(),
-					true,
-					false
-				));
-		}));
-	}
-
-	{
-		FToolMenuSection& Section = ToolBar->AddSection("Save");
-		Section.AddDynamicEntry("Save", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
-		{
-			UContentBrowserToolbarMenuContext* Context = InSection.FindContext<UContentBrowserToolbarMenuContext>();
-			TSharedRef<SContentBrowser> ContentBrowser = Context->ContentBrowser.Pin().ToSharedRef();
-
-#if UE_CONTENTBROWSER_NEW_STYLE
-				TSharedRef<SWidget> SaveButton =
-					SNew(SActionButton)
-					.ToolTipText(LOCTEXT("SaveDirtyPackagesTooltip", "Save all modified assets."))
-					.OnClicked(ContentBrowser, &SContentBrowser::OnSaveClicked)
-					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserSaveDirtyPackages")))
-					.Icon(FAppStyle::Get().GetBrush("MainFrame.SaveAll"))
-					.Text(LOCTEXT("SaveAll", "Save All"));
-#else
-				TSharedRef<SWidget> SaveButton =
-					SNew(SButton)
-					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.ToolTipText(LOCTEXT("SaveDirtyPackagesTooltip", "Save all modified assets."))
-					.ContentPadding(2.f)
-					.OnClicked(ContentBrowser, &SContentBrowser::OnSaveClicked)
-					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserSaveDirtyPackages")))
-					[
-						SNew(SHorizontalBox)
-						// Save All Icon
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						.HAlign(HAlign_Center)
-						.VAlign(VAlign_Center)
-						[
-							SNew(SImage)
-							.Image(FAppStyle::Get().GetBrush("MainFrame.SaveAll"))
-							.ColorAndOpacity(FSlateColor::UseForeground())
-						]
-
-						// Save All Text
-						+ SHorizontalBox::Slot()
-						.Padding(FMargin(3, 0, 0, 0))
-						.VAlign(VAlign_Center)
-						.AutoWidth()
-						[
-							SNew(STextBlock)
-							.TextStyle(FAppStyle::Get(), "NormalText")
-							.Text(LOCTEXT("SaveAll", "Save All"))
-						]
-					];
-#endif
-
-			InSection.AddEntry(
-				FToolMenuEntry::InitWidget(
-					"SaveButton",
-					SaveButton,
-					FText::GetEmpty(),
-					true,
-					false
-				));
-		}));
-	}
-}
-
 SSplitter::ESizeRule SContentBrowser::GetFavoritesAreaSizeRule() const
 {
-	// Make sure the area is expanded and visible 
+	// Make sure the area is expanded and visible
 	return FavoritesArea->IsExpanded() && GetFavoriteFolderVisibility() == EVisibility::Visible ? SSplitter::ESizeRule::FractionOfParent : SSplitter::ESizeRule::SizeToContent;
 }
 
 SSplitter::ESizeRule SContentBrowser::GetPathAreaSizeRule() const
 {
 	return PathArea->IsExpanded() ? SSplitter::ESizeRule::FractionOfParent : SSplitter::ESizeRule::SizeToContent;
-}
-
-SSplitter::ESizeRule SContentBrowser::GetCollectionsAreaSizeRule() const
-{
-	// Make sure the area is expanded and visible 
-	return CollectionArea->IsExpanded() && GetDockedCollectionsVisibility() == EVisibility::Visible ? SSplitter::ESizeRule::FractionOfParent : SSplitter::ESizeRule::SizeToContent;
 }
 
 void SContentBrowser::OnPathViewBoxColumnResized(float InSize)
@@ -1916,12 +1379,12 @@ FOptionalSize SContentBrowser::GetFilterViewBoxWidthOverride() const
 
 float SContentBrowser::GetFavoritesAreaMinSize() const
 {
-	return GetFavoriteFolderVisibility() == EVisibility::Visible ? 29.0f : 0.0f;
-}
+	static const float SourceTreeHeaderHeightMin =
+		UE::Editor::ContentBrowser::IsNewStyleEnabled()
+		? 36.0f
+		: 26.0f + 3.0f;
 
-float SContentBrowser::GetCollectionsAreaMinSize() const
-{
-	return GetDockedCollectionsVisibility() == EVisibility::Visible ? 29.0f : 0.0f;
+	return GetFavoriteFolderVisibility() == EVisibility::Visible ? SourceTreeHeaderHeightMin : 0.0f;
 }
 
 FText SContentBrowser::GetHighlightedText() const
@@ -1931,11 +1394,17 @@ FText SContentBrowser::GetHighlightedText() const
 
 void SContentBrowser::CreateNewAsset(const FString& DefaultAssetName, const FString& PackagePath, UClass* AssetClass, UFactory* Factory)
 {
-	AssetViewPtr->CreateNewAsset(DefaultAssetName, PackagePath, AssetClass, Factory);
+	// For now we just forcefully enable the legacy content source when a new asset creation is requested
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
+	LegacyContentSourceWidgets->AssetViewPtr->CreateNewAsset(DefaultAssetName, PackagePath, AssetClass, Factory);
 }
 
 void SContentBrowser::PrepareToSyncItems(TArrayView<const FContentBrowserItem> ItemsToSync, const bool bDisableFiltersThatHideAssets)
 {
+	// For now we just forcefully enable the legacy content source when a sync is requested so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
 	bool bRepopulate = false;
 
 	// Check to see if any of the assets require certain folders to be visible
@@ -1967,7 +1436,7 @@ void SContentBrowser::PrepareToSyncItems(TArrayView<const FContentBrowserItem> I
 			if (!bDisplayDev && ContentBrowserUtils::IsItemDeveloperContent(ItemToSync))
 			{
 				bDisplayDev = true;
-				AssetViewPtr->OverrideShowDeveloperContent();
+				LegacyContentSourceWidgets->AssetViewPtr->OverrideShowDeveloperContent();
 				bRepopulate = true;
 				bDisplayDevChanged = true;
 			}
@@ -1975,7 +1444,7 @@ void SContentBrowser::PrepareToSyncItems(TArrayView<const FContentBrowserItem> I
 			if (!bDisplayEngine && ContentBrowserUtils::IsItemEngineContent(ItemToSync))
 			{
 				bDisplayEngine = true;
-				AssetViewPtr->OverrideShowEngineContent();
+				LegacyContentSourceWidgets->AssetViewPtr->OverrideShowEngineContent();
 				bRepopulate = true;
 				bDisplayEngineChanged = true;
 			}
@@ -1983,7 +1452,7 @@ void SContentBrowser::PrepareToSyncItems(TArrayView<const FContentBrowserItem> I
 			if (!bDisplayPlugins && ContentBrowserUtils::IsItemPluginContent(ItemToSync))
 			{
 				bDisplayPlugins = true;
-				AssetViewPtr->OverrideShowPluginContent();
+				LegacyContentSourceWidgets->AssetViewPtr->OverrideShowPluginContent();
 				bRepopulate = true;
 				bDisplayPluginsChanged = true;
 			}
@@ -1991,7 +1460,7 @@ void SContentBrowser::PrepareToSyncItems(TArrayView<const FContentBrowserItem> I
 			if (!bDisplayLocalized && ContentBrowserUtils::IsItemLocalizedContent(ItemToSync))
 			{
 				bDisplayLocalized = true;
-				AssetViewPtr->OverrideShowLocalizedContent();
+				LegacyContentSourceWidgets->AssetViewPtr->OverrideShowLocalizedContent();
 				bRepopulate = true;
 				bDisplayLocalizedChanged = true;
 			}
@@ -2005,7 +1474,7 @@ void SContentBrowser::PrepareToSyncItems(TArrayView<const FContentBrowserItem> I
 
 	// Disable any plugin filters which hide the path we're navigating too in the path tree
 	bool bSomePluginPathFiltersChanged = false;
-	if (PathViewPtr->DisablePluginPathFiltersThatHideItems(ItemsToSync))
+	if (LegacyContentSourceWidgets->PathViewPtr->DisablePluginPathFiltersThatHideItems(ItemsToSync))
 	{
 		bSomePluginPathFiltersChanged = true;
 		bRepopulate = true;
@@ -2015,7 +1484,7 @@ void SContentBrowser::PrepareToSyncItems(TArrayView<const FContentBrowserItem> I
 	if (!bRepopulate)
 	{
 		bRepopulate = Algo::AnyOf(ItemsToSync, [this](const FContentBrowserItem& Item) {
-			return Item.IsFolder() && !PathViewPtr->DoesItemExist(Item.GetVirtualPath());
+			return Item.IsFolder() && !LegacyContentSourceWidgets->PathViewPtr->DoesItemExist(Item.GetVirtualPath());
 		});
 	}
 	
@@ -2023,7 +1492,7 @@ void SContentBrowser::PrepareToSyncItems(TArrayView<const FContentBrowserItem> I
 	{
 		// Disable the filter categories
 		// Do this before repopulate because the redirectors filter can hide folders
-		FilterListPtr->DisableFiltersThatHideItems(ItemsToSync);
+		LegacyContentSourceWidgets->FilterListPtr->DisableFiltersThatHideItems(ItemsToSync);
 	}
 
 	// If we have auto-enabled any flags or found a non-existant path, force a refresh
@@ -2068,19 +1537,22 @@ void SContentBrowser::PrepareToSyncItems(TArrayView<const FContentBrowserItem> I
 			FNotificationInfo NotificationInfo(NotificationBuilder.ToText());
 			FSlateNotificationManager::Get().AddNotification(NotificationInfo);
 		}
-		PathViewPtr->Populate();
-		FavoritePathViewPtr->Populate();
+		LegacyContentSourceWidgets->PathViewPtr->Populate();
+		LegacyContentSourceWidgets->FavoritePathViewPtr->Populate();
 	}
 
 	// Disable the filter search (reset the filter, then clear the search text)
 	// Note: we have to remove the filter immediately, we can't wait for OnSearchBoxChanged to hit
 	SetSearchBoxText(FText::GetEmpty());
-	SearchBoxPtr->SetText(FText::GetEmpty());
-	SearchBoxPtr->SetError(FText::GetEmpty());
+	LegacyContentSourceWidgets->SearchBoxPtr->SetText(FText::GetEmpty());
+	LegacyContentSourceWidgets->SearchBoxPtr->SetError(FText::GetEmpty());
 }
 
 void SContentBrowser::PrepareToSyncVirtualPaths(TArrayView<const FName> VirtualPathsToSync, const bool bDisableFiltersThatHideAssets)
 {
+	// For now we just forcefully enable the legacy content source when a sync is requested so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
 	// We need to try and resolve these paths back to items in order to query their attributes
 	// This will only work for items that have already been discovered
 	TArray<FContentBrowserItem> ItemsToSync;
@@ -2102,6 +1574,9 @@ void SContentBrowser::PrepareToSyncVirtualPaths(TArrayView<const FName> VirtualP
 
 void SContentBrowser::PrepareToSyncLegacy(TArrayView<const FAssetData> AssetDataList, TArrayView<const FString> FolderPaths, const bool bDisableFiltersThatHideAssets)
 {
+	// For now we just forcefully enable the legacy content source when a sync is requested so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
 	TArray<FName> VirtualPathsToSync;
 	ContentBrowserUtils::ConvertLegacySelectionToVirtualPaths(AssetDataList, FolderPaths, /*UseFolderPaths*/false, VirtualPathsToSync);
 
@@ -2110,56 +1585,43 @@ void SContentBrowser::PrepareToSyncLegacy(TArrayView<const FAssetData> AssetData
 
 void SContentBrowser::SyncToAssets(TArrayView<const FAssetData> AssetDataList, const bool bAllowImplicitSync, const bool bDisableFiltersThatHideAssets)
 {
+	// For now we just forcefully enable the legacy content source when a sync is requested so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
 	SyncToLegacy(AssetDataList, TArrayView<const FString>(), bAllowImplicitSync, bDisableFiltersThatHideAssets);
 }
 
 void SContentBrowser::SyncToFolders(TArrayView<const FString> FolderList, const bool bAllowImplicitSync)
 {
+	// For now we just forcefully enable the legacy content source when a sync is requested so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
 	SyncToLegacy(TArrayView<const FAssetData>(), FolderList, bAllowImplicitSync, /*bDisableFiltersThatHideAssets*/false);
 }
 
 void SContentBrowser::SyncToItems(TArrayView<const FContentBrowserItem> ItemsToSync, const bool bAllowImplicitSync, const bool bDisableFiltersThatHideAssets)
 {
+	// For now we just forcefully enable the legacy content source when a sync is requested so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
 	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 	const TSharedRef<FPathPermissionList>& FolderPermissions = FAssetToolsModule::GetModule().Get().GetFolderPermissionList();
 
-	// If any of the items to sync don't pass the permission filter, try to find an alias that might be visible
-	TArray<FContentBrowserItem> NewItemsToSync;
-	for (const FContentBrowserItem& Item : ItemsToSync)
-	{
-		if (FolderPermissions->PassesStartsWithFilter(Item.GetInternalPath()))
-		{
-			NewItemsToSync.Add(Item);
-		}
-		else
-		{
-			TArray<FContentBrowserItemPath> Aliases = ContentBrowserData->GetAliasesForPath(Item.GetInternalPath());
-			for (const FContentBrowserItemPath& Alias : Aliases)
-			{
-				if (FolderPermissions->PassesStartsWithFilter(Alias.GetInternalPathName()))
-				{
-					FContentBrowserItem AliasedItem = ContentBrowserData->GetItemAtPath(Alias.GetVirtualPathName(), EContentBrowserItemTypeFilter::IncludeFiles);
-					if (AliasedItem.IsValid())
-					{
-						NewItemsToSync.Add(MoveTemp(AliasedItem));
-						break;
-					}
-				}
-			}
-		}
-	}
-
+	TArray<FContentBrowserItem> NewItemsToSync = ContentBrowserUtils::FilterOrAliasItems(ItemsToSync);
 	ItemsToSync = NewItemsToSync;
 	PrepareToSyncItems(ItemsToSync, bDisableFiltersThatHideAssets);
 
 	// Tell the sources view first so the asset view will be up to date by the time we request the sync
-	PathViewPtr->SyncToItems(ItemsToSync, bAllowImplicitSync);
-	FavoritePathViewPtr->SyncToItems(ItemsToSync, bAllowImplicitSync);
-	AssetViewPtr->SyncToItems(ItemsToSync);
+	LegacyContentSourceWidgets->PathViewPtr->SyncToItems(ItemsToSync, bAllowImplicitSync);
+	LegacyContentSourceWidgets->FavoritePathViewPtr->SyncToItems(ItemsToSync, bAllowImplicitSync);
+	LegacyContentSourceWidgets->AssetViewPtr->SyncToItems(ItemsToSync);
 }
 
 void SContentBrowser::SyncToVirtualPaths(TArrayView<const FName> VirtualPathsToSync, const bool bAllowImplicitSync, const bool bDisableFiltersThatHideAssets)
 {
+	// For now we just forcefully enable the legacy content source when a sync is requested so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
 	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 	const TSharedRef<FPathPermissionList>& FolderPermissions = FAssetToolsModule::GetModule().Get().GetFolderPermissionList();
 
@@ -2189,13 +1651,16 @@ void SContentBrowser::SyncToVirtualPaths(TArrayView<const FName> VirtualPathsToS
 	PrepareToSyncVirtualPaths(VirtualPathsToSync, bDisableFiltersThatHideAssets);
 
 	// Tell the sources view first so the asset view will be up to date by the time we request the sync
-	PathViewPtr->SyncToVirtualPaths(VirtualPathsToSync, bAllowImplicitSync);
-	FavoritePathViewPtr->SyncToVirtualPaths(VirtualPathsToSync, bAllowImplicitSync);
-	AssetViewPtr->SyncToVirtualPaths(VirtualPathsToSync);
+	LegacyContentSourceWidgets->PathViewPtr->SyncToVirtualPaths(VirtualPathsToSync, bAllowImplicitSync);
+	LegacyContentSourceWidgets->FavoritePathViewPtr->SyncToVirtualPaths(VirtualPathsToSync, bAllowImplicitSync);
+	LegacyContentSourceWidgets->AssetViewPtr->SyncToVirtualPaths(VirtualPathsToSync);
 }
 
 void SContentBrowser::SyncToLegacy(TArrayView<const FAssetData> AssetDataList, TArrayView<const FString> FolderList, const bool bAllowImplicitSync, const bool bDisableFiltersThatHideAssets)
 {
+	// For now we just forcefully enable the legacy content source when a sync is requested so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
 	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 	const TSharedRef<FPathPermissionList>& FolderPermissions = FAssetToolsModule::GetModule().Get().GetFolderPermissionList();
 
@@ -2227,13 +1692,16 @@ void SContentBrowser::SyncToLegacy(TArrayView<const FAssetData> AssetDataList, T
 	PrepareToSyncLegacy(AssetDataList, FolderList, bDisableFiltersThatHideAssets);
 
 	// Tell the sources view first so the asset view will be up to date by the time we request the sync
-	PathViewPtr->SyncToLegacy(AssetDataList, FolderList, bAllowImplicitSync);
-	FavoritePathViewPtr->SyncToLegacy(AssetDataList, FolderList, bAllowImplicitSync);
-	AssetViewPtr->SyncToLegacy(AssetDataList, FolderList);
+	LegacyContentSourceWidgets->PathViewPtr->SyncToLegacy(AssetDataList, FolderList, bAllowImplicitSync);
+	LegacyContentSourceWidgets->FavoritePathViewPtr->SyncToLegacy(AssetDataList, FolderList, bAllowImplicitSync);
+	LegacyContentSourceWidgets->AssetViewPtr->SyncToLegacy(AssetDataList, FolderList);
 }
 
 void SContentBrowser::SyncTo( const FContentBrowserSelection& ItemSelection, const bool bAllowImplicitSync, const bool bDisableFiltersThatHideAssets )
 {
+	// For now we just forcefully enable the legacy content source when a sync is requested so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
 	if (ItemSelection.IsLegacy())
 	{
 		SyncToLegacy(ItemSelection.SelectedAssets, ItemSelection.SelectedFolders, bAllowImplicitSync, bDisableFiltersThatHideAssets);
@@ -2285,7 +1753,7 @@ TSharedPtr<FTabManager> SContentBrowser::GetTabManager() const
 void SContentBrowser::LoadSelectedObjectsIfNeeded()
 {
 	// Get the selected assets in the asset view
-	const TArray<FAssetData>& SelectedAssets = AssetViewPtr->GetSelectedAssets();
+	const TArray<FAssetData>& SelectedAssets = LegacyContentSourceWidgets->AssetViewPtr->GetSelectedAssets();
 
 	// Load every asset that isn't already in memory
 	for ( auto AssetIt = SelectedAssets.CreateConstIterator(); AssetIt; ++AssetIt )
@@ -2308,42 +1776,53 @@ void SContentBrowser::LoadSelectedObjectsIfNeeded()
 
 void SContentBrowser::GetSelectedAssets(TArray<FAssetData>& SelectedAssets)
 {
-	SelectedAssets = AssetViewPtr->GetSelectedAssets();
+	// For now we just forcefully enable the legacy content source when this public function is called so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
+	SelectedAssets = LegacyContentSourceWidgets->AssetViewPtr->GetSelectedAssets();
 }
 
 void SContentBrowser::GetSelectedFolders(TArray<FString>& SelectedFolders)
 {
-	SelectedFolders = AssetViewPtr->GetSelectedFolders();
+	// For now we just forcefully enable the legacy content source when this public function is called so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
+	SelectedFolders = LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFolders();
 }
 
 TArray<FString> SContentBrowser::GetSelectedPathViewFolders()
 {
-	check(PathViewPtr.IsValid());
-	return PathViewPtr->GetSelectedPaths();
+	// For now we just forcefully enable the legacy content source when this public function is called so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
+	check(LegacyContentSourceWidgets->PathViewPtr.IsValid());
+	return LegacyContentSourceWidgets->PathViewPtr->GetSelectedPaths();
 }
 
 void SContentBrowser::SaveSettings() const
 {
+	// Individual content sources will handle saving their own settings. If the legacy content source is active we save its settings, otherwise
+	// the settings were saved when the legacy content source was disabled
+	if (!ContentSourcesContainer->IsLegacyContentSourceActive())
+	{
+		return;
+	}
+	
 	const FString& SettingsString = InstanceName.ToString();
 
 	GConfig->SetBool(*SettingsIniSection, *(SettingsString + TEXT(".SourcesExpanded")), bSourcesViewExpanded, GEditorPerProjectIni);
 	GConfig->SetBool(*SettingsIniSection, *(SettingsString + TEXT(".IsLocked")), bIsLocked, GEditorPerProjectIni);
 
-	GConfig->SetBool(*SettingsIniSection, *(SettingsString + TEXT(".FavoritesAreaExpanded")), FavoritesArea->IsExpanded(), GEditorPerProjectIni);
-	GConfig->SetBool(*SettingsIniSection, *(SettingsString + TEXT(".PathAreaExpanded")), PathArea->IsExpanded(), GEditorPerProjectIni);
-	GConfig->SetBool(*SettingsIniSection, *(SettingsString + TEXT(".CollectionAreaExpanded")), CollectionArea->IsExpanded(), GEditorPerProjectIni);
+	FavoritesArea->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
+	PathArea->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
 
-	GConfig->SetBool(*SettingsIniSection, *(SettingsString + TEXT(".FavoritesSearchAreaExpanded")), FavoritesSearchToggleButton->IsExpanded(), GEditorPerProjectIni);
-	GConfig->SetBool(*SettingsIniSection, *(SettingsString + TEXT(".PathSearchAreaExpanded")), PathSearchToggleButton->IsExpanded(), GEditorPerProjectIni);
-	GConfig->SetBool(*SettingsIniSection, *(SettingsString + TEXT(".CollectionSearchAreaExpanded")), CollectionSearchToggleButton->IsExpanded(), GEditorPerProjectIni);
-
-	for(int32 SlotIndex = 0; SlotIndex < PathAssetSplitterPtr->GetChildren()->Num(); SlotIndex++)
+	for(int32 SlotIndex = 0; SlotIndex < LegacyContentSourceWidgets->PathAssetSplitterPtr->GetChildren()->Num(); SlotIndex++)
 	{
 		// First Slot containing the PathView is using SizeToContent so the SizeValue is not updated
 		// Adding another config line for older projects otherwise when they open for the first time after this update the SplitterSlot size will be based on the older one
 		// The older one is a normalized value, so it is too small and will make the SplitterSlot for the PathView seems like if it was collapsed the very first time you re-open it
 		const bool bIsFirstSlot = SlotIndex == 0;
-		float SplitterSize = bIsFirstSlot ? PathViewBoxWidth : PathAssetSplitterPtr->SlotAt(SlotIndex).GetSizeValue();
+		float SplitterSize = bIsFirstSlot ? PathViewBoxWidth : LegacyContentSourceWidgets->PathAssetSplitterPtr->SlotAt(SlotIndex).GetSizeValue();
 		if (bIsFirstSlot)
 		{
 			GConfig->SetFloat(*SettingsIniSection, *(SettingsString + FString::Printf(TEXT(".VerticalSplitter.FixedSlotSize%d"), SlotIndex)), SplitterSize, GEditorPerProjectIni);
@@ -2354,19 +1833,28 @@ void SContentBrowser::SaveSettings() const
 		}
 	}
 
-	for (int32 SlotIndex = 0; SlotIndex < PathFavoriteSplitterPtr->GetChildren()->Num(); SlotIndex++)
 	{
-		float SplitterSize = PathFavoriteSplitterPtr->SlotAt(SlotIndex).GetSizeValue();
-		GConfig->SetFloat(*SettingsIniSection, *(SettingsString + FString::Printf(TEXT(".FavoriteSplitter.SlotSize%d"), SlotIndex)), SplitterSize, GEditorPerProjectIni);
+		SSplitter& Splitter = UE::Editor::ContentBrowser::IsNewStyleEnabled() ?
+			*LegacyContentSourceWidgets->SourceTreePtr->GetSplitter() : *LegacyContentSourceWidgets->PathFavoriteSplitterPtr;
+		for (int32 SlotIndex = 0; SlotIndex < Splitter.GetChildren()->Num(); SlotIndex++)
+		{
+			FString Key, Filename;
+			GetSourceTreeSplitterSlotSizeSettingKeyAndFilename(SlotIndex, Key, Filename);
+
+			float SplitterSize = Splitter.SlotAt(SlotIndex).GetSizeValue();
+			GConfig->SetFloat(*SettingsIniSection, *Key, SplitterSize, Filename);
+		}
 	}
 
-
 	// Save all our data using the settings string as a key in the user settings ini
-	FilterListPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
-	PathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
-	FavoritePathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString + TEXT(".Favorites"));
-	CollectionViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
-	AssetViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
+	LegacyContentSourceWidgets->FilterListPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
+	LegacyContentSourceWidgets->PathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
+	LegacyContentSourceWidgets->FavoritePathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString + TEXT(".Favorites"));
+	for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+	{
+		CollectionSource->SaveSettings(InstanceName);
+	}
+	LegacyContentSourceWidgets->AssetViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
 	
 	GConfig->SetArray(*SettingsIniSection, *(SettingsString + TEXT(".JumpMRU")), JumpMRU, GEditorPerProjectIni);
 }
@@ -2383,27 +1871,38 @@ bool SContentBrowser::IsLocked() const
 
 void SContentBrowser::SetKeyboardFocusOnSearch() const
 {
-	// Focus on the search box
-	FSlateApplication::Get().SetKeyboardFocus( SearchBoxPtr, EFocusCause::SetDirectly );
+	if (ContentSourcesContainer->IsLegacyContentSourceActive())
+	{
+		// Focus on the search box
+		FSlateApplication::Get().SetKeyboardFocus( LegacyContentSourceWidgets->SearchBoxPtr, EFocusCause::SetDirectly );
+	}
 }
 
 void SContentBrowser::CopySettingsFromBrowser(TSharedPtr<SContentBrowser> OtherBrowser)
 {
-	FName InstanceNameToCopyFrom = OtherBrowser->GetInstanceName();
+	if (ContentSourcesContainer->IsLegacyContentSourceActive())
+	{
+		FName InstanceNameToCopyFrom = OtherBrowser->GetInstanceName();
 
-	// Clear out any existing settings that dont get reset on load
-	FilterListPtr->RemoveAllFilters();
+		// Clear out any existing settings that dont get reset on load
+		LegacyContentSourceWidgets->FilterListPtr->RemoveAllFilters();
 
-	LoadSettings(InstanceNameToCopyFrom);
+		LoadSettings(InstanceNameToCopyFrom);
+	}
+	
 }
 
 FReply SContentBrowser::OnKeyDown( const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent )
 {
-	bool bIsRenamingAsset = AssetViewPtr && AssetViewPtr->IsRenamingAsset();
-	if(bIsRenamingAsset || Commands->ProcessCommandBindings( InKeyEvent ) )
+	if (ContentSourcesContainer->IsLegacyContentSourceActive())
 	{
-		return FReply::Handled();
+		bool bIsRenamingAsset = LegacyContentSourceWidgets->AssetViewPtr && LegacyContentSourceWidgets->AssetViewPtr->IsRenamingAsset();
+		if(bIsRenamingAsset || Commands->ProcessCommandBindings( InKeyEvent ) )
+		{
+			return FReply::Handled();
+		}
 	}
+	
 	return FReply::Unhandled();
 }
 
@@ -2467,8 +1966,43 @@ void SContentBrowser::OnContainingTabActivated(TSharedRef<SDockTab> DockTab, ETa
 	}
 }
 
+void SContentBrowser::GetSourceTreeSplitterSlotSizeSettingKeyAndFilename(int32 SlotIndex, FString& OutKey, FString& OutFilename) const
+{
+	OutKey = InstanceName.ToString();
+
+	if (SlotIndex < LegacyContentSourceWidgets->SourceTreeSplitterNumFixedSlots)
+	{
+		OutKey += FString::Printf(TEXT(".FavoriteSplitter.SlotSize%d"), SlotIndex);
+		OutFilename = GEditorPerProjectIni;
+	}
+	else
+	{
+		const TUniquePtr<FCollectionSource>& CollectionSource = CollectionSources[SlotIndex - LegacyContentSourceWidgets->SourceTreeSplitterNumFixedSlots];
+		if (CollectionSource->IsProjectCollectionContainer())
+		{
+			// Reconsider the .FavoriteSplitter.SlotSize key naming scheme if you hit this check.
+			check(LegacyContentSourceWidgets->SourceTreeSplitterNumFixedSlots == 2);
+
+			// Maintain backwards compatibility with previous version of the SContentBrowser which had a single collection view.
+			OutKey += FString::Printf(TEXT(".FavoriteSplitter.SlotSize%d"), LegacyContentSourceWidgets->SourceTreeSplitterNumFixedSlots);
+		}
+		else
+		{
+			OutKey += FString::Printf(TEXT(".%s.FavoriteSplitter.SlotSize"), *CollectionSource->GetCollectionContainer()->GetCollectionSource()->GetName().ToString());
+		}
+		OutFilename = CollectionSource->GetCollectionContainer()->GetCollectionSource()->GetEditorPerProjectIni();
+	}
+}
+
 void SContentBrowser::LoadSettings(const FName& InInstanceName)
 {
+	// Individual content sources will handle saving their own settings. If the legacy content source is active we load the settings, otherwise
+	// the settings will be loaded when the legacy content source is enabled
+	if (!ContentSourcesContainer->IsLegacyContentSourceActive())
+	{
+		return;
+	}
+	
 	FString SettingsString = InInstanceName.ToString();
 
 	// Now that we have determined the appropriate settings string, actually load the settings
@@ -2478,37 +2012,16 @@ void SContentBrowser::LoadSettings(const FName& InInstanceName)
 	bIsLocked = false;
 	GConfig->GetBool(*SettingsIniSection, *(SettingsString + TEXT(".IsLocked")), bIsLocked, GEditorPerProjectIni);
 
-	bool bFavoritesAreaExpanded = false;
-	GConfig->GetBool(*SettingsIniSection, *(SettingsString + TEXT(".FavoritesAreaExpanded")), bFavoritesAreaExpanded, GEditorPerProjectIni);
-	FavoritesArea->SetExpanded(bFavoritesAreaExpanded);
+	FavoritesArea->LoadSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
+	PathArea->LoadSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
 
-	bool bPathAreaExpanded = true;
-	GConfig->GetBool(*SettingsIniSection, *(SettingsString + TEXT(".PathAreaExpanded")), bPathAreaExpanded, GEditorPerProjectIni);
-	PathArea->SetExpanded(bPathAreaExpanded);
-
-	bool bCollectionAreaExpanded = false;
-	GConfig->GetBool(*SettingsIniSection, *(SettingsString + TEXT(".CollectionAreaExpanded")), bCollectionAreaExpanded, GEditorPerProjectIni);
-	CollectionArea->SetExpanded(bCollectionAreaExpanded);
-
-	bool bFavoritesSearchAreaExpanded = false;
-	GConfig->GetBool(*SettingsIniSection, *(SettingsString + TEXT(".FavoritesSearchAreaExpanded")), bFavoritesSearchAreaExpanded, GEditorPerProjectIni);
-	FavoritesSearchToggleButton->SetExpanded(bFavoritesSearchAreaExpanded);
-
-	bool bPathSearchAreaExpanded = false;
-	GConfig->GetBool(*SettingsIniSection, *(SettingsString + TEXT(".PathSearchAreaExpanded")), bPathSearchAreaExpanded, GEditorPerProjectIni);
-	PathSearchToggleButton->SetExpanded(bPathSearchAreaExpanded);
-
-	bool bCollectionSearchAreaExpanded = false;
-	GConfig->GetBool(*SettingsIniSection, *(SettingsString + TEXT(".CollectionSearchAreaExpanded")), bCollectionSearchAreaExpanded, GEditorPerProjectIni);
-	CollectionSearchToggleButton->SetExpanded(bCollectionSearchAreaExpanded);
-
-	for(int32 SlotIndex = 0; SlotIndex < PathAssetSplitterPtr->GetChildren()->Num(); SlotIndex++)
+	for(int32 SlotIndex = 0; SlotIndex < LegacyContentSourceWidgets->PathAssetSplitterPtr->GetChildren()->Num(); SlotIndex++)
 	{
 		// First Slot containing the PathView is using SizeToContent so the SizeValue is not updated
 		// Adding another config line for older projects otherwise when they open for the first time after this update the SplitterSlot size will be based on the older one
 		// The older one is a normalized value, so it is too small and make will make the SplitterSlot for the PathView seems like if it was collapsed the very first time you re-open it
 		const bool bIsFirstSlot = SlotIndex == 0;
-		float SplitterSize = bIsFirstSlot ? PathViewBoxWidth : PathAssetSplitterPtr->SlotAt(SlotIndex).GetSizeValue();
+		float SplitterSize = bIsFirstSlot ? PathViewBoxWidth : LegacyContentSourceWidgets->PathAssetSplitterPtr->SlotAt(SlotIndex).GetSizeValue();
 		if (bIsFirstSlot)
 		{
 			GConfig->GetFloat(*SettingsIniSection, *(SettingsString + FString::Printf(TEXT(".VerticalSplitter.FixedSlotSize%d"), SlotIndex)), SplitterSize, GEditorPerProjectIni);
@@ -2517,33 +2030,43 @@ void SContentBrowser::LoadSettings(const FName& InInstanceName)
 		else
 		{
 			GConfig->GetFloat(*SettingsIniSection, *(SettingsString + FString::Printf(TEXT(".VerticalSplitter.SlotSize%d"), SlotIndex)), SplitterSize, GEditorPerProjectIni);
-			PathAssetSplitterPtr->SlotAt(SlotIndex).SetSizeValue(SplitterSize);
+			LegacyContentSourceWidgets->PathAssetSplitterPtr->SlotAt(SlotIndex).SetSizeValue(SplitterSize);
 		}
 	}
 
-	for (int32 SlotIndex = 0; SlotIndex < PathFavoriteSplitterPtr->GetChildren()->Num(); SlotIndex++)
 	{
-		float SplitterSize = PathFavoriteSplitterPtr->SlotAt(SlotIndex).GetSizeValue();
-		GConfig->GetFloat(*SettingsIniSection, *(SettingsString + FString::Printf(TEXT(".FavoriteSplitter.SlotSize%d"), SlotIndex)), SplitterSize, GEditorPerProjectIni);
-		PathFavoriteSplitterPtr->SlotAt(SlotIndex).SetSizeValue(SplitterSize);
+		SSplitter& Splitter = UE::Editor::ContentBrowser::IsNewStyleEnabled() ?
+			*LegacyContentSourceWidgets->SourceTreePtr->GetSplitter() : *LegacyContentSourceWidgets->PathFavoriteSplitterPtr;
+		for (int32 SlotIndex = 0; SlotIndex < Splitter.GetChildren()->Num(); SlotIndex++)
+		{
+			FString Key, Filename;
+			GetSourceTreeSplitterSlotSizeSettingKeyAndFilename(SlotIndex, Key, Filename);
+
+			float SplitterSize = Splitter.SlotAt(SlotIndex).GetSizeValue();
+			GConfig->GetFloat(*SettingsIniSection, *Key, SplitterSize, Filename);
+			Splitter.SlotAt(SlotIndex).SetSizeValue(SplitterSize);
+		}
 	}
 
 	// Save all our data using the settings string as a key in the user settings ini
-	FilterListPtr->LoadSettings(InInstanceName, GEditorPerProjectIni, SettingsIniSection, SettingsString);
-	PathViewPtr->LoadSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
-	FavoritePathViewPtr->LoadSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString + TEXT(".Favorites"));
-	CollectionViewPtr->LoadSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
-	AssetViewPtr->LoadSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
+	LegacyContentSourceWidgets->FilterListPtr->LoadSettings(InInstanceName, GEditorPerProjectIni, SettingsIniSection, SettingsString);
+	LegacyContentSourceWidgets->PathViewPtr->LoadSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
+	LegacyContentSourceWidgets->FavoritePathViewPtr->LoadSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString + TEXT(".Favorites"));
+	for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+	{
+		CollectionSource->LoadSettings(InstanceName);
+	}
+	LegacyContentSourceWidgets->AssetViewPtr->LoadSettings(GEditorPerProjectIni, SettingsIniSection, SettingsString);
 
 	GConfig->GetArray(*SettingsIniSection, *(SettingsString + TEXT(".JumpMRU")), JumpMRU, GEditorPerProjectIni);
 }
 
-void SContentBrowser::SourcesChanged(const TArray<FString>& SelectedPaths, const TArray<FCollectionNameType>& SelectedCollections)
+void SContentBrowser::SourcesChanged(const TArray<FString>& SelectedPaths, const TArray<FCollectionRef>& SelectedCollections)
 {
 	FString NewSource = SelectedPaths.Num() > 0 ? SelectedPaths[0] : (SelectedCollections.Num() > 0 ? SelectedCollections[0].Name.ToString() : TEXT("None"));
 	UE_LOG(LogContentBrowser, VeryVerbose, TEXT("The content browser source was changed by the sources view to '%s'"), *NewSource);
 
-	FSourcesData SourcesData;
+	FAssetViewContentSources ContentSources;
 	{
 		TArray<FName> SelectedPathNames;
 		SelectedPathNames.Reserve(SelectedPaths.Num());
@@ -2551,11 +2074,11 @@ void SContentBrowser::SourcesChanged(const TArray<FString>& SelectedPaths, const
 		{
 			SelectedPathNames.Add(FName(*SelectedPath));
 		}
-		SourcesData = FSourcesData(MoveTemp(SelectedPathNames), SelectedCollections);
+		ContentSources = FAssetViewContentSources(MoveTemp(SelectedPathNames), SelectedCollections);
 	}
 
 	// A dynamic collection should apply its search query to the CB search, so we need to stash the current search so that we can restore it again later
-	if (SourcesData.IsDynamicCollection())
+	if (ContentSources.IsDynamicCollection())
 	{
 		// Only stash the user search term once in case we're switching between dynamic collections
 		if (!StashedSearchBoxText.IsSet())
@@ -2563,16 +2086,14 @@ void SContentBrowser::SourcesChanged(const TArray<FString>& SelectedPaths, const
 			StashedSearchBoxText = TextFilter->GetRawFilterText();
 		}
 
-		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-
-		const FCollectionNameType& DynamicCollection = SourcesData.Collections[0];
+		const FCollectionRef& DynamicCollection = ContentSources.GetCollections()[0];
 
 		FString DynamicQueryString;
-		CollectionManagerModule.Get().GetDynamicQueryText(DynamicCollection.Name, DynamicCollection.Type, DynamicQueryString);
+		DynamicCollection.Container->GetDynamicQueryText(DynamicCollection.Name, DynamicCollection.Type, DynamicQueryString);
 
 		const FText DynamicQueryText = FText::FromString(DynamicQueryString);
 		SetSearchBoxText(DynamicQueryText);
-		SearchBoxPtr->SetText(DynamicQueryText);
+		LegacyContentSourceWidgets->SearchBoxPtr->SetText(DynamicQueryText);
 	}
 	else if (StashedSearchBoxText.IsSet())
 	{
@@ -2581,17 +2102,17 @@ void SContentBrowser::SourcesChanged(const TArray<FString>& SelectedPaths, const
 		StashedSearchBoxText.Reset();
 
 		SetSearchBoxText(StashedText);
-		SearchBoxPtr->SetText(StashedText);
+		LegacyContentSourceWidgets->SearchBoxPtr->SetText(StashedText);
 	}
 
-	if (!AssetViewPtr->GetSourcesData().IsEmpty())
+	if (!LegacyContentSourceWidgets->AssetViewPtr->GetContentSources().IsEmpty())
 	{
-		// Update the current history data to preserve selection if there is a valid SourcesData
+		// Update the current history data to preserve selection if there is a valid ContentSources
 		HistoryManager.UpdateHistoryData();
 	}
 
 	// Change the filter for the asset view
-	AssetViewPtr->SetSourcesData(SourcesData);
+	LegacyContentSourceWidgets->AssetViewPtr->SetContentSources(ContentSources);
 
 	// Add a new history data now that the source has changed
 	HistoryManager.AddHistoryData();
@@ -2600,27 +2121,41 @@ void SContentBrowser::SourcesChanged(const TArray<FString>& SelectedPaths, const
 	UpdatePath();
 }
 
-void SContentBrowser::FolderEntered(const FString& FolderPath)
+void SContentBrowser::FolderEntered(const FContentBrowserItem& Folder)
 {
+	check(Folder.IsFolder());
+
 	// Have we entered a sub-collection folder?
-	FName CollectionName;
-	ECollectionShareType::Type CollectionFolderShareType = ECollectionShareType::CST_All;
-	if (ContentBrowserUtils::IsCollectionPath(FolderPath, &CollectionName, &CollectionFolderShareType))
+	const bool bCollectionFolder = EnumHasAnyFlags(Folder.GetItemCategory(), EContentBrowserItemFlags::Category_Collection);
+	if (bCollectionFolder)
 	{
-		const FCollectionNameType SelectedCollection(CollectionName, CollectionFolderShareType);
+		TSharedPtr<ICollectionContainer> CollectionContainer;
+		FName CollectionName;
+		ECollectionShareType::Type CollectionFolderShareType = ECollectionShareType::CST_All;
+		if (ContentBrowserUtils::IsCollectionPath(Folder.GetVirtualPath().ToString(), &CollectionContainer, &CollectionName, &CollectionFolderShareType))
+		{
+			for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+			{
+				if (CollectionSource->GetCollectionContainer() == CollectionContainer)
+				{
+					const FCollectionNameType SelectedCollection(CollectionName, CollectionFolderShareType);
 
-		TArray<FCollectionNameType> Collections;
-		Collections.Add(SelectedCollection);
-		CollectionViewPtr->SetSelectedCollections(Collections);
+					TArray<FCollectionNameType> Collections;
+					Collections.Add(SelectedCollection);
+					CollectionSource->CollectionViewPtr->SetSelectedCollections(Collections);
 
-		CollectionSelected(SelectedCollection);
+					CollectionSelected(CollectionContainer, SelectedCollection);
+					break;
+				}
+			}
+		}
 	}
 	else
 	{
 		// set the path view to the incoming path
 		TArray<FString> SelectedPaths;
-		SelectedPaths.Add(FolderPath);
-		PathViewPtr->SetSelectedPaths(SelectedPaths);
+		SelectedPaths.Add(Folder.GetVirtualPath().ToString());
+		LegacyContentSourceWidgets->PathViewPtr->SetSelectedPaths(SelectedPaths);
 
 		PathSelected(SelectedPaths[0]);
 	}
@@ -2631,15 +2166,18 @@ void SContentBrowser::PathSelected(const FString& FolderPath)
 	JumpMRU.AddUnique(FolderPath);
 
 	// You may not select both collections and paths
-	CollectionViewPtr->ClearSelection();
+	for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+	{
+		CollectionSource->CollectionViewPtr->ClearSelection();
+	}
 
-	TArray<FString> SelectedPaths = PathViewPtr->GetSelectedPaths();
+	TArray<FString> SelectedPaths = LegacyContentSourceWidgets->PathViewPtr->GetSelectedPaths();
 	// Selecting a folder shows it in the favorite list also
-	FavoritePathViewPtr->SetSelectedPaths(SelectedPaths);
-	TArray<FCollectionNameType> SelectedCollections;
+	LegacyContentSourceWidgets->FavoritePathViewPtr->SetSelectedPaths(SelectedPaths);
+	TArray<FCollectionRef> SelectedCollections;
 	SourcesChanged(SelectedPaths, SelectedCollections);
 
-	PathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, InstanceName.ToString());
+	LegacyContentSourceWidgets->PathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, InstanceName.ToString());
 
 	// Notify 'asset path changed' delegate
 	FContentBrowserModule& ContentBrowserModule = FModuleManager::GetModuleChecked<FContentBrowserModule>( TEXT("ContentBrowser") );
@@ -2650,7 +2188,7 @@ void SContentBrowser::PathSelected(const FString& FolderPath)
 	}
 
 	// Update the context menu's selected paths list
-	PathContextMenu->SetSelectedFolders(PathViewPtr->GetSelectedFolderItems());
+	LegacyContentSourceWidgets->PathContextMenu->SetSelectedFolders(LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems());
 }
 
 void SContentBrowser::FavoritePathSelected(const FString& FolderPath)
@@ -2658,15 +2196,18 @@ void SContentBrowser::FavoritePathSelected(const FString& FolderPath)
 	JumpMRU.AddUnique(FolderPath);
 	
 	// You may not select both collections and paths
-	CollectionViewPtr->ClearSelection();
+	for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+	{
+		CollectionSource->CollectionViewPtr->ClearSelection();
+	}
 
-	TArray<FString> SelectedPaths = FavoritePathViewPtr->GetSelectedPaths();
+	TArray<FString> SelectedPaths = LegacyContentSourceWidgets->FavoritePathViewPtr->GetSelectedPaths();
 	// Selecting a favorite shows it in the main list also
-	PathViewPtr->SetSelectedPaths(SelectedPaths);
-	TArray<FCollectionNameType> SelectedCollections;
+	LegacyContentSourceWidgets->PathViewPtr->SetSelectedPaths(SelectedPaths);
+	TArray<FCollectionRef> SelectedCollections;
 	SourcesChanged(SelectedPaths, SelectedCollections);
 
-	PathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, InstanceName.ToString());
+	LegacyContentSourceWidgets->PathViewPtr->SaveSettings(GEditorPerProjectIni, SettingsIniSection, InstanceName.ToString());
 
 	// Notify 'asset path changed' delegate
 	FContentBrowserModule& ContentBrowserModule = FModuleManager::GetModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
@@ -2677,45 +2218,45 @@ void SContentBrowser::FavoritePathSelected(const FString& FolderPath)
 	}
 
 	// Update the context menu's selected paths list
-	PathContextMenu->SetSelectedFolders(FavoritePathViewPtr->GetSelectedFolderItems());
+	LegacyContentSourceWidgets->PathContextMenu->SetSelectedFolders(LegacyContentSourceWidgets->FavoritePathViewPtr->GetSelectedFolderItems());
 }
 
 TSharedRef<FExtender> SContentBrowser::GetPathContextMenuExtender(const TArray<FString>& InSelectedPaths) const
 {
-	return PathContextMenu->MakePathViewContextMenuExtender(InSelectedPaths);
+	return LegacyContentSourceWidgets->PathContextMenu->MakePathViewContextMenuExtender(InSelectedPaths);
 }
 
-void SContentBrowser::CollectionSelected(const FCollectionNameType& SelectedCollection)
+void SContentBrowser::CollectionSelected(const TSharedPtr<ICollectionContainer>& CollectionContainer, const FCollectionNameType& SelectedCollection)
 {
 	// You may not select both collections and paths
-	PathViewPtr->ClearSelection();
-	FavoritePathViewPtr->ClearSelection();
+	LegacyContentSourceWidgets->PathViewPtr->ClearSelection();
+	LegacyContentSourceWidgets->FavoritePathViewPtr->ClearSelection();
 
-	TArray<FCollectionNameType> SelectedCollections = CollectionViewPtr->GetSelectedCollections();
+	TArray<FCollectionRef> SelectedCollections;
+	for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+	{
+		if (CollectionSource->GetCollectionContainer() == CollectionContainer)
+		{
+			Algo::Transform(
+				CollectionSource->CollectionViewPtr->GetSelectedCollections(),
+				SelectedCollections,
+				[&CollectionContainer](const FCollectionNameType& Collection) { return FCollectionRef(CollectionContainer, Collection); });
+		}
+		else
+		{
+			CollectionSource->CollectionViewPtr->ClearSelection();
+		}
+	}
+
 	TArray<FString> SelectedPaths;
 
 	if (SelectedCollections.Num() == 0)
 	{
 		// Select a dummy "None" collection to avoid the sources view switching to the paths view
-		SelectedCollections.Add(FCollectionNameType(NAME_None, ECollectionShareType::CST_System));
+		SelectedCollections.Emplace(CollectionContainer, FCollectionNameType(NAME_None, ECollectionShareType::CST_System));
 	}
 	
 	SourcesChanged(SelectedPaths, SelectedCollections);
-}
-
-void SContentBrowser::PathPickerPathSelected(const FString& FolderPath)
-{
-	PathPickerButton->SetIsOpen(false);
-
-	if ( !FolderPath.IsEmpty() )
-	{
-		TArray<FString> Paths;
-		Paths.Add(FolderPath);
-		PathViewPtr->SetSelectedPaths(Paths);
-		FavoritePathViewPtr->SetSelectedPaths(Paths);
-	}
-
-	PathSelected(FolderPath);
 }
 
 void SContentBrowser::SetSelectedPaths(const TArray<FString>& FolderPaths, bool bNeedsRefresh/* = false */)
@@ -2724,66 +2265,72 @@ void SContentBrowser::SetSelectedPaths(const TArray<FString>& FolderPaths, bool 
 	{
 		if (bNeedsRefresh)
 		{
-			PathViewPtr->Populate();
-			FavoritePathViewPtr->Populate();
+			LegacyContentSourceWidgets->PathViewPtr->Populate();
+			LegacyContentSourceWidgets->FavoritePathViewPtr->Populate();
 		}
 
-		PathViewPtr->SetSelectedPaths(FolderPaths);
-		FavoritePathViewPtr->SetSelectedPaths(FolderPaths);
+		LegacyContentSourceWidgets->PathViewPtr->SetSelectedPaths(FolderPaths);
+		LegacyContentSourceWidgets->FavoritePathViewPtr->SetSelectedPaths(FolderPaths);
 		PathSelected(FolderPaths[0]);
 	}
 }
 
 void SContentBrowser::ForceShowPluginContent(bool bEnginePlugin)
 {
-	if (AssetViewPtr.IsValid())
+	// For now we just forcefully enable the legacy content source when this public function is called so it succeeds
+	ContentSourcesContainer->ActivateLegacyContentSource();
+	
+	if (LegacyContentSourceWidgets->AssetViewPtr.IsValid())
 	{
-		AssetViewPtr->ForceShowPluginFolder(bEnginePlugin);
+		LegacyContentSourceWidgets->AssetViewPtr->ForceShowPluginFolder(bEnginePlugin);
 	}
-}
-
-void SContentBrowser::PathPickerCollectionSelected(const FCollectionNameType& SelectedCollection)
-{
-	PathPickerButton->SetIsOpen(false);
-
-	TArray<FCollectionNameType> Collections;
-	Collections.Add(SelectedCollection);
-	CollectionViewPtr->SetSelectedCollections(Collections);
-
-	CollectionSelected(SelectedCollection);
 }
 
 void SContentBrowser::OnApplyHistoryData( const FHistoryData& History )
 {
-	PathViewPtr->ApplyHistoryData(History);
-	FavoritePathViewPtr->ApplyHistoryData(History);
-	CollectionViewPtr->ApplyHistoryData(History);
-	AssetViewPtr->ApplyHistoryData(History);
+	if (!ContentSourcesContainer->IsLegacyContentSourceActive())
+	{
+		return;
+	}
+	
+	LegacyContentSourceWidgets->PathViewPtr->ApplyHistoryData(History);
+	LegacyContentSourceWidgets->FavoritePathViewPtr->ApplyHistoryData(History);
+	for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+	{
+		CollectionSource->CollectionViewPtr->ApplyHistoryData(History);
+	}
+	LegacyContentSourceWidgets->AssetViewPtr->ApplyHistoryData(History);
 
 	// Update the breadcrumb trail path
 	UpdatePath();
 
-	if (History.SourcesData.HasVirtualPaths())
+	if (History.ContentSources.HasVirtualPaths())
 	{
 		// Notify 'asset path changed' delegate
 		FContentBrowserModule& ContentBrowserModule = FModuleManager::GetModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
 		FContentBrowserModule::FOnAssetPathChanged& PathChangedDelegate = ContentBrowserModule.GetOnAssetPathChanged();
 		if (PathChangedDelegate.IsBound())
 		{
-			PathChangedDelegate.Broadcast(History.SourcesData.VirtualPaths[0].ToString());
+			PathChangedDelegate.Broadcast(History.ContentSources.GetVirtualPaths()[0].ToString());
 		}
 	}
 }
 
 void SContentBrowser::OnUpdateHistoryData(FHistoryData& HistoryData) const
 {
-	const FSourcesData& SourcesData = AssetViewPtr->GetSourcesData();
-	const TArray<FContentBrowserItem> SelectedItems = AssetViewPtr->GetSelectedItems();
+	if (!ContentSourcesContainer->IsLegacyContentSourceActive())
+	{
+		return;
+	}
+	
+	const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
+	const TArray<FContentBrowserItem> SelectedItems = LegacyContentSourceWidgets->AssetViewPtr->GetSelectedItems();
 
-	const FText NewSource = SourcesData.HasVirtualPaths() ? FText::FromName(SourcesData.VirtualPaths[0]) : (SourcesData.HasCollections() ? FText::FromName(SourcesData.Collections[0].Name) : LOCTEXT("AllAssets", "All Assets"));
+	const FText NewSource = ContentSources.HasVirtualPaths() ? FText::FromName(ContentSources.GetVirtualPaths()[0]) :
+		(ContentSources.HasCollections() ? FText::FromName(ContentSources.GetCollections()[0].Name) : LOCTEXT("AllAssets", "All Assets"));
 
 	HistoryData.HistoryDesc = NewSource;
-	HistoryData.SourcesData = SourcesData;
+	HistoryData.ContentSources = ContentSources;
 
 	HistoryData.SelectionData.Reset();
 	for (const FContentBrowserItem& SelectedItem : SelectedItems)
@@ -2794,17 +2341,25 @@ void SContentBrowser::OnUpdateHistoryData(FHistoryData& HistoryData) const
 
 void SContentBrowser::NewFolderRequested(const FString& SelectedPath)
 {
-	if( ensure(SelectedPath.Len() > 0) && AssetViewPtr.IsValid() )
+	if( ensure(SelectedPath.Len() > 0) && LegacyContentSourceWidgets->AssetViewPtr.IsValid() )
 	{
-		CreateNewFolder(SelectedPath, FOnCreateNewFolder::CreateSP(AssetViewPtr.Get(), &SAssetView::NewFolderItemRequested));
+		CreateNewFolder(SelectedPath, FOnCreateNewFolder::CreateSP(LegacyContentSourceWidgets->AssetViewPtr.Get(), &SAssetView::NewFolderItemRequested));
 	}
 }
 
 void SContentBrowser::NewFileItemRequested(const FContentBrowserItemDataTemporaryContext& NewItemContext)
 {
-	if (AssetViewPtr)
+	if (LegacyContentSourceWidgets && LegacyContentSourceWidgets->AssetViewPtr)
 	{
-		AssetViewPtr->NewFileItemRequested(NewItemContext);
+		LegacyContentSourceWidgets->AssetViewPtr->NewFileItemRequested(NewItemContext);
+	}
+}
+
+void SContentBrowser::SetSearchText(const FText& InSearchText)
+{
+	if (LegacyContentSourceWidgets && LegacyContentSourceWidgets->SearchBoxPtr.IsValid())
+	{
+		LegacyContentSourceWidgets->SearchBoxPtr->SetText(InSearchText);
 	}
 }
 
@@ -2814,14 +2369,14 @@ void SContentBrowser::SetSearchBoxText(const FText& InSearchText)
 	if (!InSearchText.ToString().Equals(TextFilter->GetRawFilterText().ToString(), ESearchCase::CaseSensitive))
 	{
 		TextFilter->SetRawFilterText(InSearchText);
-		SearchBoxPtr->SetError(TextFilter->GetFilterErrorText());
+		LegacyContentSourceWidgets->SearchBoxPtr->SetError(TextFilter->GetFilterErrorText());
 		if (InSearchText.IsEmpty())
 		{
-			AssetViewPtr->SetUserSearching(false);
+			LegacyContentSourceWidgets->AssetViewPtr->SetUserSearching(false);
 		}
 		else
 		{
-			AssetViewPtr->SetUserSearching(true);
+			LegacyContentSourceWidgets->AssetViewPtr->SetUserSearching(true);
 		}
 	}
 }
@@ -2875,14 +2430,14 @@ void SContentBrowser::OnSaveSearchButtonClicked(const FText& InSearchText)
 	// We want to add any currently selected paths to the final saved query so that you get back roughly the same list of objects as what you're currently seeing
 	FString SelectedPathsQuery;
 	{
-		const FSourcesData& SourcesData = AssetViewPtr->GetSourcesData();
-		for (int32 SelectedPathIndex = 0; SelectedPathIndex < SourcesData.VirtualPaths.Num(); ++SelectedPathIndex)
+		const TArray<FName>& VirtualPaths = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources().GetVirtualPaths();
+		for (int32 SelectedPathIndex = 0; SelectedPathIndex < VirtualPaths.Num(); ++SelectedPathIndex)
 		{
 			SelectedPathsQuery.Append(TEXT("Path:'"));
-			SelectedPathsQuery.Append(SourcesData.VirtualPaths[SelectedPathIndex].ToString());
+			SelectedPathsQuery.Append(VirtualPaths[SelectedPathIndex].ToString());
 			SelectedPathsQuery.Append(TEXT("'..."));
 
-			if (SelectedPathIndex + 1 < SourcesData.VirtualPaths.Num())
+			if (SelectedPathIndex + 1 < VirtualPaths.Num())
 			{
 				SelectedPathsQuery.Append(TEXT(" OR "));
 			}
@@ -2902,17 +2457,81 @@ void SContentBrowser::OnSaveSearchButtonClicked(const FText& InSearchText)
 		FinalQueryText = FText::FromString(FString::Printf(TEXT("(%s) AND (%s)"), *TextFilter->GetRawFilterText().ToString(), *SelectedPathsQuery));
 	}
 
-	CollectionViewPtr->MakeSaveDynamicCollectionMenu(FinalQueryText, FSimpleDelegate::CreateSP(this, &SContentBrowser::SaveSearchAsFilter));
+	// Get all menu extenders for this context menu from the content browser module
+	FContentBrowserModule& ContentBrowserModule = FModuleManager::GetModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
+	TArray<FContentBrowserMenuExtender> MenuExtenderDelegates = ContentBrowserModule.GetAllCollectionViewContextMenuExtenders();
+
+	TArray<TSharedPtr<FExtender>> Extenders;
+	for (int32 i = 0; i < MenuExtenderDelegates.Num(); ++i)
+	{
+		if (MenuExtenderDelegates[i].IsBound())
+		{
+			Extenders.Add(MenuExtenderDelegates[i].Execute());
+		}
+	}
+	TSharedPtr<FExtender> MenuExtender = FExtender::Combine(Extenders);
+
+	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection=*/true, NULL, MenuExtender, true);
+
+	/** Make the menu to save a search */
+	MenuBuilder.BeginSection("ContentBrowserSaveSearch", LOCTEXT("ContentBrowserCreateFilterMenuHeading", "Create Filter"));
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("ContentBrowserSaveAsCustomFilter", "Save as Custom Filter"),
+		LOCTEXT("ContentBrowserSaveAsCustomFilterTooltip", "Save the current search text as a custom filter in the filter bar"),
+		FSlateIcon(),
+		FUIAction(FSimpleDelegate::CreateSP(this, &SContentBrowser::SaveSearchAsFilter))
+	);
+
+	MenuBuilder.EndSection();
+
+	if (!CollectionSources.IsEmpty())
+	{
+		if (CollectionSources.Num() == 1)
+		{
+			CollectionSources[0]->CollectionViewPtr->MakeSaveDynamicCollectionMenu(MenuBuilder, FinalQueryText);
+		}
+		else
+		{
+			MenuBuilder.BeginSection(NAME_None, LOCTEXT("ContentBrowserCollectionContainersMenuHeading", "Collection Containers"));
+
+			for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+			{
+				const TSharedPtr<ICollectionContainer>& CollectionContainer = CollectionSource->GetCollectionContainer();
+				MenuBuilder.AddSubMenu(
+					CollectionContainer->GetCollectionSource()->GetTitle(),
+					TAttribute<FText>(),
+					FNewMenuDelegate::CreateLambda([CollectionView = CollectionSource->CollectionViewPtr, FinalQueryText](FMenuBuilder& InSubMenuBuilder)
+						{
+							CollectionView->MakeSaveDynamicCollectionMenu(InSubMenuBuilder, FinalQueryText);
+						}));
+			}
+
+			MenuBuilder.EndSection();
+		}
+	}
+
+	FWidgetPath WidgetPath;
+	if (FSlateApplication::Get().GeneratePathToWidgetUnchecked(AsShared(), WidgetPath, EVisibility::All)) // since the collection window can be hidden, we need to manually search the path with a EVisibility::All instead of the default EVisibility::Visible
+	{
+		FSlateApplication::Get().PushMenu(
+			AsShared(),
+			WidgetPath,
+			MenuBuilder.MakeWidget(),
+			FSlateApplication::Get().GetCursorPos(),
+			FPopupTransitionEffect(FPopupTransitionEffect::TopMenu)
+		);
+	}
 }
 
 void SContentBrowser::SaveSearchAsFilter()
 {
-	FilterListPtr->CreateCustomFilterDialog(TextFilter->GetRawFilterText());
+	LegacyContentSourceWidgets->FilterListPtr->CreateCustomFilterDialog(TextFilter->GetRawFilterText());
 }
 
 void SContentBrowser::EditPathCommand()
 {
-	NavigationBar->StartEditingPath();
+	LegacyContentSourceWidgets->NavigationBar->StartEditingPath();
 }
 
 void SContentBrowser::OnNavigateToPath(const FString& NewPath)
@@ -2926,45 +2545,36 @@ void SContentBrowser::OnNavigateToPath(const FString& NewPath)
 
 void SContentBrowser::OnPathClicked( const FString& CrumbData )
 {
-	FSourcesData SourcesData = AssetViewPtr->GetSourcesData();
+	FAssetViewContentSources ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
 
-	if ( SourcesData.HasCollections() )
+	if (ContentSources.HasCollections() )
 	{
 		// Collection crumb was clicked. See if we've clicked on a different collection in the hierarchy, and change the path if required.
-		TOptional<FCollectionNameType> CollectionClicked;
-		{
-			FString CollectionName;
-			FString CollectionTypeString;
-			if (CrumbData.Split(TEXT("?"), &CollectionName, &CollectionTypeString))
-			{
-				const int32 CollectionType = FCString::Atoi(*CollectionTypeString);
-				if (CollectionType >= 0 && CollectionType < ECollectionShareType::CST_All)
-				{
-					CollectionClicked = FCollectionNameType(FName(*CollectionName), ECollectionShareType::Type(CollectionType));
-				}
-			}
-		}
-
-		if ( CollectionClicked.IsSet() && SourcesData.Collections[0] != CollectionClicked.GetValue() )
+		FCollectionSource* CollectionSource = nullptr;
+		FCollectionNameType CollectionClicked(NAME_None, ECollectionShareType::CST_System);
+		if (ParseCollectionCrumbData(CrumbData, CollectionSource, CollectionClicked) &&
+			(ContentSources.GetCollections()[0].Container != CollectionSource->GetCollectionContainer() ||
+				ContentSources.GetCollections()[0].Name != CollectionClicked.Name ||
+				ContentSources.GetCollections()[0].Type != CollectionClicked.Type))
 		{
 			TArray<FCollectionNameType> Collections;
-			Collections.Add(CollectionClicked.GetValue());
-			CollectionViewPtr->SetSelectedCollections(Collections);
+			Collections.Add(CollectionClicked);
+			CollectionSource->CollectionViewPtr->SetSelectedCollections(Collections);
 
-			CollectionSelected(CollectionClicked.GetValue());
+			CollectionSelected(CollectionSource->GetCollectionContainer(), CollectionClicked);
 		}
 	}
-	else if ( !SourcesData.HasVirtualPaths() )
+	else if ( !ContentSources.HasVirtualPaths() )
 	{
 		// No collections or paths are selected. This is "All Assets". Don't change the path when this is clicked.
 	}
-	else if ( SourcesData.VirtualPaths.Num() > 1 || SourcesData.VirtualPaths[0].ToString() != CrumbData )
+	else if (ContentSources.GetVirtualPaths().Num() > 1 || ContentSources.GetVirtualPaths()[0].ToString() != CrumbData )
 	{
 		// More than one path is selected or the crumb that was clicked is not the same path as the current one. Change the path.
 		TArray<FString> SelectedPaths;
 		SelectedPaths.Add(CrumbData);
-		PathViewPtr->SetSelectedPaths(SelectedPaths);
-		FavoritePathViewPtr->SetSelectedPaths(SelectedPaths);
+		LegacyContentSourceWidgets->PathViewPtr->SetSelectedPaths(SelectedPaths);
+		LegacyContentSourceWidgets->FavoritePathViewPtr->SetSelectedPaths(SelectedPaths);
 		PathSelected(SelectedPaths[0]);
 	}
 }
@@ -2981,8 +2591,8 @@ void SContentBrowser::OnPathMenuItemClicked(FString ClickedPath)
 
 bool SContentBrowser::OnCanEditPathAsText(const FString& Text) const
 {
-	FSourcesData SourcesData = AssetViewPtr->GetSourcesData();
-	if (SourcesData.HasCollections())
+	const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
+	if (ContentSources.HasCollections())
 	{
 		// Do not present collections as text because their names are not very user friendly right now.
 		return false;
@@ -3004,12 +2614,12 @@ TArray<FString> SContentBrowser::OnCompletePathPrefix(const FString& Prefix) con
 
 	// Find PrefixView in the available tree of data sources, get its direct children, and filter them by SuffixView 
 	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
-	TArray<FContentBrowserItem> SubItems = ContentBrowser::GetChildItemsFromVirtualPath(
+	TArray<FContentBrowserItem> SubItems = ContentBrowserUtils::GetChildItemsFromVirtualPath(
 		Parent,
-		PathViewPtr->GetContentBrowserItemCategoryFilter(),
-		PathViewPtr->GetContentBrowserItemAttributeFilter(),
+		LegacyContentSourceWidgets->PathViewPtr->GetContentBrowserItemCategoryFilter(),
+		LegacyContentSourceWidgets->PathViewPtr->GetContentBrowserItemAttributeFilter(),
 		InstanceName,
-		*PathViewPtr); 
+		*LegacyContentSourceWidgets->PathViewPtr); 
 	TArray<FString> Results;
 	for (const FContentBrowserItem& Item : SubItems)
 	{
@@ -3025,33 +2635,19 @@ TArray<FString> SContentBrowser::OnCompletePathPrefix(const FString& Prefix) con
 
 TSharedRef<SWidget> SContentBrowser::OnGetCrumbDelimiterContent(const FString& CrumbData) const
 {
-	FSourcesData SourcesData = AssetViewPtr->GetSourcesData();
+	const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
 
 	TSharedPtr<SWidget> Widget = SNullWidget::NullWidget;
 	TSharedPtr<SWidget> MenuWidget;
 
-	if( SourcesData.HasCollections() )
+	if( ContentSources.HasCollections() )
 	{
-		TOptional<FCollectionNameType> CollectionClicked;
+		FCollectionSource* CollectionSource = nullptr;
+		FCollectionNameType CollectionClicked(NAME_None, ECollectionShareType::CST_System);
+		if (ParseCollectionCrumbData(CrumbData, CollectionSource, CollectionClicked))
 		{
-			FString CollectionName;
-			FString CollectionTypeString;
-			if (CrumbData.Split(TEXT("?"), &CollectionName, &CollectionTypeString))
-			{
-				const int32 CollectionType = FCString::Atoi(*CollectionTypeString);
-				if (CollectionType >= 0 && CollectionType < ECollectionShareType::CST_All)
-				{
-					CollectionClicked = FCollectionNameType(FName(*CollectionName), ECollectionShareType::Type(CollectionType));
-				}
-			}
-		}
-
-		if( CollectionClicked.IsSet() )
-		{
-			FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-
 			TArray<FCollectionNameType> ChildCollections;
-			CollectionManagerModule.Get().GetChildCollections(CollectionClicked->Name, CollectionClicked->Type, ChildCollections);
+			CollectionSource->GetCollectionContainer()->GetChildCollections(CollectionClicked.Name, CollectionClicked.Type, ChildCollections);
 
 			if( ChildCollections.Num() > 0 )
 			{
@@ -3059,7 +2655,7 @@ TSharedRef<SWidget> SContentBrowser::OnGetCrumbDelimiterContent(const FString& C
 
 				for( const FCollectionNameType& ChildCollection : ChildCollections )
 				{
-					const FString ChildCollectionCrumbData = FString::Printf(TEXT("%s?%s"), *ChildCollection.Name.ToString(), *FString::FromInt(ChildCollection.Type));
+					const FString ChildCollectionCrumbData = ContentBrowserUtils::FormatCollectionCrumbData(*CollectionSource->GetCollectionContainer(), ChildCollection);
 
 					MenuBuilder.AddMenuEntry(
 						FText::FromName(ChildCollection.Name),
@@ -3073,14 +2669,14 @@ TSharedRef<SWidget> SContentBrowser::OnGetCrumbDelimiterContent(const FString& C
 			}
 		}
 	}
-	else if( SourcesData.HasVirtualPaths() )
+	else if( ContentSources.HasVirtualPaths() )
 	{
-		TArray<FContentBrowserItem> SubItems = ContentBrowser::GetChildItemsFromVirtualPath(
+		TArray<FContentBrowserItem> SubItems = ContentBrowserUtils::GetChildItemsFromVirtualPath(
 			*CrumbData,
-			PathViewPtr->GetContentBrowserItemCategoryFilter(),
-			PathViewPtr->GetContentBrowserItemAttributeFilter(),
+			LegacyContentSourceWidgets->PathViewPtr->GetContentBrowserItemCategoryFilter(),
+			LegacyContentSourceWidgets->PathViewPtr->GetContentBrowserItemAttributeFilter(),
 			InstanceName,
-			*PathViewPtr); 
+			*LegacyContentSourceWidgets->PathViewPtr); 
 		SubItems.Sort([](const FContentBrowserItem& ItemOne, const FContentBrowserItem& ItemTwo)
 		{
 			return ItemOne.GetDisplayName().CompareTo(ItemTwo.GetDisplayName()) < 0;
@@ -3094,16 +2690,17 @@ TSharedRef<SWidget> SContentBrowser::OnGetCrumbDelimiterContent(const FString& C
 			{
 				FName FolderBrushName = NAME_None;
 				FName FolderShadowBrushName = NAME_None;
-				FLinearColor FolderColor = ContentBrowserUtils::GetDefaultColor();
-				ContentBrowser::RetrieveSmallFolderInformation(SubItem, FolderBrushName, FolderShadowBrushName, FolderColor);
-
+				ContentBrowserUtils::TryGetFolderBrushAndShadowNameSmall(SubItem, FolderBrushName, FolderShadowBrushName);
+				
 				FText EntryName = SubItem.GetDisplayName();
 				FUIAction EntryAction = FUIAction(FExecuteAction::CreateSP(const_cast<SContentBrowser*>(this), &SContentBrowser::OnPathMenuItemClicked, SubItem.GetVirtualPath().ToString()));
 
 				if (FolderBrushName != NAME_None)
 				{
+					FLinearColor FolderColor = UE::Editor::ContentBrowser::ExtensionUtils::GetFolderColor(SubItem).Get(ContentBrowserUtils::GetDefaultColor());
+						
 					FMenuEntryParams Params;
-					Params.EntryWidget = ContentBrowser::GetFolderWidgetForNavigationBar(EntryName, FolderBrushName, FolderColor);
+					Params.EntryWidget = ContentBrowserUtils::GetFolderWidgetForNavigationBar(EntryName, FolderBrushName, FolderColor);
 					Params.DirectActions = EntryAction;
 					MenuBuilder.AddMenuEntry(Params);
 				}
@@ -3138,19 +2735,54 @@ TSharedRef<SWidget> SContentBrowser::OnGetCrumbDelimiterContent(const FString& C
 	return Widget.ToSharedRef();
 }
 
+bool SContentBrowser::ParseCollectionCrumbData(const FString& CrumbData, FCollectionSource*& OutCollectionSource, FCollectionNameType& OutCollection) const
+{
+	OutCollectionSource = nullptr;
+	OutCollection = FCollectionNameType(NAME_None, ECollectionShareType::CST_System);
+
+	TOptional<FCollectionNameType> Collection;
+	{
+		FString CollectionContainerName;
+		FString Temp;
+		if (CrumbData.Split(TEXT("?"), &CollectionContainerName, &Temp))
+		{
+			for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+			{
+				if (CollectionSource->GetCollectionContainer()->GetCollectionSource()->GetName() == CollectionContainerName)
+				{
+					FString CollectionName;
+					FString CollectionTypeString;
+					if (Temp.Split(TEXT("?"), &CollectionName, &CollectionTypeString))
+					{
+						const int32 CollectionType = FCString::Atoi(*CollectionTypeString);
+						if (CollectionType >= 0 && CollectionType < ECollectionShareType::CST_All)
+						{
+							OutCollectionSource = CollectionSource.Get();
+							OutCollection = FCollectionNameType(FName(*CollectionName), ECollectionShareType::Type(CollectionType));
+							return true;
+						}
+					}
+					break;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 FString SContentBrowser::GetCurrentPath(const EContentBrowserPathType PathType) const
 {
 	FString CurrentPath;
-	const FSourcesData& SourcesData = AssetViewPtr->GetSourcesData();
-	if ( SourcesData.HasVirtualPaths() && SourcesData.VirtualPaths[0] != NAME_None )
+	const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
+	if ( ContentSources.HasVirtualPaths() && ContentSources.GetVirtualPaths()[0] != NAME_None )
 	{
 		if (PathType == EContentBrowserPathType::Virtual)
 		{
-			SourcesData.VirtualPaths[0].ToString(CurrentPath);
+			ContentSources.GetVirtualPaths()[0].ToString(CurrentPath);
 		}
-		else if (IContentBrowserDataModule::Get().GetSubsystem()->TryConvertVirtualPath(FNameBuilder(SourcesData.VirtualPaths[0]), CurrentPath) != PathType)
+		else if (IContentBrowserDataModule::Get().GetSubsystem()->TryConvertVirtualPath(FNameBuilder(ContentSources.GetVirtualPaths()[0]), CurrentPath) != PathType)
 		{
-			const EContentBrowserPathType ConvertedPathType = IContentBrowserDataModule::Get().GetSubsystem()->TryConvertVirtualPath(FNameBuilder(SourcesData.VirtualPaths[0]), CurrentPath);
+			const EContentBrowserPathType ConvertedPathType = IContentBrowserDataModule::Get().GetSubsystem()->TryConvertVirtualPath(FNameBuilder(ContentSources.GetVirtualPaths()[0]), CurrentPath);
 			if (ConvertedPathType != PathType)
 			{
 				CurrentPath.Reset();
@@ -3163,33 +2795,6 @@ FString SContentBrowser::GetCurrentPath(const EContentBrowserPathType PathType) 
 
 void SContentBrowser::AppendNewMenuContextObjects(const EContentBrowserDataMenuContext_AddNewMenuDomain InDomain, const TArray<FName>& InSelectedPaths, FToolMenuContext& InOutMenuContext, UContentBrowserToolbarMenuContext* CommonContext, bool bCanBeModified)
 {
-	if (!UToolMenus::Get()->IsMenuRegistered("ContentBrowser.AddNewContextMenu"))
-	{
-		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu("ContentBrowser.AddNewContextMenu");
-		Menu->AddDynamicSection("DynamicSection_Common", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
-		{
-			TSharedPtr<SContentBrowser> ContentBrowser;
-			const UContentBrowserMenuContext* MenuContext = InMenu->FindContext<UContentBrowserMenuContext>();
-			if (MenuContext)
-			{
-				ContentBrowser = MenuContext->ContentBrowser.Pin();
-			}
-			else
-			{
-				const UContentBrowserToolbarMenuContext* ToolbarContext  = InMenu->FindContext<UContentBrowserToolbarMenuContext>();
-				if (ToolbarContext)
-				{
-					ContentBrowser = ToolbarContext->ContentBrowser.Pin();
-				}
-			}
-
-			if (ContentBrowser)
-			{
-				ContentBrowser->PopulateAddNewContextMenu(InMenu);
-			}
-		}));
-	}
-
 	if(!CommonContext)
 	{
 		UContentBrowserMenuContext* CommonContextObject = NewObject<UContentBrowserMenuContext>();
@@ -3229,7 +2834,7 @@ void SContentBrowser::AppendNewMenuContextObjects(const EContentBrowserDataMenuC
 
 TSharedRef<SWidget> SContentBrowser::MakeAddNewContextMenu(const EContentBrowserDataMenuContext_AddNewMenuDomain InDomain, UContentBrowserToolbarMenuContext* CommonContext)
 {
-	const FSourcesData& SourcesData = AssetViewPtr->GetSourcesData();
+	const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
 
 	bool bCanBeModified = false;
 
@@ -3246,7 +2851,7 @@ TSharedRef<SWidget> SContentBrowser::MakeAddNewContextMenu(const EContentBrowser
 			// This will only work for items that have already been discovered
 			UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 
-			for (const FName& VirtualPathToSync : SourcesData.VirtualPaths)
+			for (const FName& VirtualPathToSync : ContentSources.GetVirtualPaths())
 			{
 				const FContentBrowserItem ItemToSync = ContentBrowserData->GetItemAtPath(VirtualPathToSync, EContentBrowserItemTypeFilter::IncludeFolders);
 				if (ItemToSync.IsValid())
@@ -3278,7 +2883,7 @@ TSharedRef<SWidget> SContentBrowser::MakeAddNewContextMenu(const EContentBrowser
 	}
 
 	FToolMenuContext ToolMenuContext(nullptr, MenuExtender, nullptr);
-	AppendNewMenuContextObjects(InDomain, SourcesData.VirtualPaths, ToolMenuContext, CommonContext, bCanBeModified);
+	AppendNewMenuContextObjects(InDomain, ContentSources.GetVirtualPaths(), ToolMenuContext, CommonContext, bCanBeModified);
 
 	TSharedRef<SWidget> GeneratedWidget = UToolMenus::Get()->GenerateWidget("ContentBrowser.AddNewContextMenu", ToolMenuContext);
 	GeneratedWidget->AddMetadata<FTagMetaData>(MakeShared<FTagMetaData>(TEXT("ContentBrowser.AddNewContextMenu")));
@@ -3292,7 +2897,8 @@ void SContentBrowser::PopulateAddNewContextMenu(class UToolMenu* Menu)
 
 	// Only add "New Folder" item if we do not have a collection selected
 	FNewAssetOrClassContextMenu::FOnNewFolderRequested OnNewFolderRequested;
-	if (ContextObject->OwnerDomain != EContentBrowserDataMenuContext_AddNewMenuDomain::PathView && CollectionViewPtr->GetSelectedCollections().Num() == 0)
+	if (ContextObject->OwnerDomain != EContentBrowserDataMenuContext_AddNewMenuDomain::PathView &&
+		Algo::AllOf(CollectionSources, [](const TUniquePtr<FCollectionSource>& CollectionSource) { return CollectionSource->CollectionViewPtr->GetSelectedCollections().Num() == 0; }))
 	{
 		OnNewFolderRequested = FNewAssetOrClassContextMenu::FOnNewFolderRequested::CreateSP(this, &SContentBrowser::NewFolderRequested);
 	}
@@ -3313,15 +2919,16 @@ void SContentBrowser::PopulateAddNewContextMenu(class UToolMenu* Menu)
 
 bool SContentBrowser::CanWriteToCurrentPath() const
 {
-	if (AssetViewPtr.IsValid())
+	if (LegacyContentSourceWidgets && LegacyContentSourceWidgets->AssetViewPtr.IsValid())
 	{
-		const FSourcesData& SourcesData = AssetViewPtr->GetSourcesData();
-		if (SourcesData.VirtualPaths.Num() == 1)
+		const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
+		if (ContentSources.GetVirtualPaths().Num() == 1)
 		{
-			if (!CachedCanWriteToCurrentPath.IsSet() || CachedCanWriteToCurrentPath.GetValue() != SourcesData.VirtualPaths[0])
+			FName CurrentPath = ContentSources.GetVirtualPaths()[0];
+			if (!CachedCanWriteToCurrentPath.IsSet() || CachedCanWriteToCurrentPath.GetValue() != CurrentPath)
 			{
-				CachedCanWriteToCurrentPath = SourcesData.VirtualPaths[0];
-				bCachedCanWriteToCurrentPath = CanWriteToPath(FContentBrowserItemPath(SourcesData.VirtualPaths[0], EContentBrowserPathType::Virtual));
+				CachedCanWriteToCurrentPath = CurrentPath;
+				bCachedCanWriteToCurrentPath = CanWriteToPath(FContentBrowserItemPath(CurrentPath, EContentBrowserPathType::Virtual));
 			}
 
 			return bCachedCanWriteToCurrentPath;
@@ -3361,6 +2968,43 @@ bool SContentBrowser::CanWriteToPath(const FContentBrowserItemPath InPath) const
 	return true;
 }
 
+void SContentBrowser::AddCustomTextFilter(const FCustomTextFilterData& FilterData, bool bApplyFilter)
+{
+	if (LegacyContentSourceWidgets && LegacyContentSourceWidgets->FilterListPtr.IsValid())
+	{
+		LegacyContentSourceWidgets->FilterListPtr->OnCreateCustomTextFilter(FilterData, bApplyFilter);
+	}
+}
+
+void SContentBrowser::DeleteCustomTextFilterByLabel(const FText& FilterLabel)
+{
+	if (LegacyContentSourceWidgets && LegacyContentSourceWidgets->FilterListPtr.IsValid())
+	{
+		LegacyContentSourceWidgets->FilterListPtr->DeleteCustomTextFilterByLabel(FilterLabel);
+	}
+}
+
+void SContentBrowser::ModifyCustomTextFilterByLabel(const FCustomTextFilterData& NewFilterData, const FText& FilterLabel)
+{
+	if (LegacyContentSourceWidgets && LegacyContentSourceWidgets->FilterListPtr.IsValid())
+	{
+		LegacyContentSourceWidgets->FilterListPtr->ModifyCustomTextFilterByLabel(NewFilterData, FilterLabel);
+	}
+}
+
+bool SContentBrowser::IsAssetViewDoneFiltering()
+{
+	bool isDoneFiltering = false;
+
+	if (LegacyContentSourceWidgets && LegacyContentSourceWidgets->AssetViewPtr.IsValid())
+	{
+		isDoneFiltering = !LegacyContentSourceWidgets->AssetViewPtr->HasItemsPendingFilter()
+			&& !LegacyContentSourceWidgets->AssetViewPtr->HasThumbnailsPendingUpdate();
+	}
+
+	return isDoneFiltering;
+}
+
 bool SContentBrowser::IsAddNewEnabled() const
 {
 	return CanWriteToCurrentPath();
@@ -3368,20 +3012,20 @@ bool SContentBrowser::IsAddNewEnabled() const
 
 FText SContentBrowser::GetAddNewToolTipText() const
 {
-	const FSourcesData& SourcesData = AssetViewPtr->GetSourcesData();
+	const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
 
-	if ( SourcesData.VirtualPaths.Num() == 1 )
+	if ( ContentSources.GetVirtualPaths().Num() == 1 )
 	{
-		const FString CurrentPath = SourcesData.VirtualPaths[0].ToString();
+		const FString CurrentPath = ContentSources.GetVirtualPaths()[0].ToString();
 
 		if (!CanWriteToCurrentPath())
 		{
 			return FText::Format(LOCTEXT("AddNewToolTip_CannotWrite", "Cannot write to path {0}..."), FText::FromString(CurrentPath));
 		}
 
-		return FText::Format( LOCTEXT("AddNewToolTip_AddNewContent", "Create a new content in {0}..."), FText::FromString(CurrentPath) );
+		return FText::Format( LOCTEXT("AddNewToolTip_AddNewContent", "Create new content in {0}...\nShortcut: Ctrl + RMB anywhere in the asset view"), FText::FromString(CurrentPath) );
 	}
-	else if ( SourcesData.VirtualPaths.Num() > 1 )
+	else if ( ContentSources.GetVirtualPaths().Num() > 1 )
 	{
 		return LOCTEXT( "AddNewToolTip_MultiplePaths", "Cannot add content to multiple paths." );
 	}
@@ -3389,37 +3033,11 @@ FText SContentBrowser::GetAddNewToolTipText() const
 	return LOCTEXT( "AddNewToolTip_NoPath", "No path is selected as an add target." );
 }
 
-void SContentBrowser::RegisterPathViewFiltersMenu()
-{
-	static const FName PathViewFiltersMenuName = TEXT("ContentBrowser.AssetViewOptions.PathViewFilters");
-	if (!UToolMenus::Get()->IsMenuRegistered(PathViewFiltersMenuName))
-	{
-		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(PathViewFiltersMenuName);
-		Menu->AddDynamicSection("DynamicContent", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
-		{
-			if (const UContentBrowserAssetViewContextMenuContext* AssetViewContext = InMenu->FindContext<UContentBrowserAssetViewContextMenuContext>())
-			{
-				if (TSharedPtr<SContentBrowser> ContentBrowser = AssetViewContext->OwningContentBrowser.Pin())
-				{
-					ContentBrowser->PopulatePathViewFiltersMenu(InMenu);
-				}
-			}
-			else if (const UContentBrowserMenuContext* ContentBrowserContext = InMenu->FindContext<UContentBrowserMenuContext>())
-			{
-				if (TSharedPtr<SContentBrowser> ContentBrowser = ContentBrowserContext->ContentBrowser.Pin())
-				{
-					ContentBrowser->PopulatePathViewFiltersMenu(InMenu);
-				}
-			}
-		}));
-	}
-}
-
 void SContentBrowser::PopulatePathViewFiltersMenu(UToolMenu* Menu)
 {
-	if (PathViewPtr.IsValid())
+	if (LegacyContentSourceWidgets && LegacyContentSourceWidgets->PathViewPtr.IsValid())
 	{
-		PathViewPtr->PopulatePathViewFiltersMenu(Menu);
+		LegacyContentSourceWidgets->PathViewPtr->PopulatePathViewFiltersMenu(Menu);
 	}
 }
 
@@ -3450,12 +3068,12 @@ void SContentBrowser::OnNewItemRequested(const FContentBrowserItem& NewItem)
 	TArray<FString> SelectedPaths;
 	SelectedPaths.Add(FPaths::GetPath(NewItem.GetVirtualPath().ToString()));
 
-	const TArray<FString> CurrentlySelectedPath = PathViewPtr->GetSelectedPaths();
+	const TArray<FString> CurrentlySelectedPath = LegacyContentSourceWidgets->PathViewPtr->GetSelectedPaths();
 
 	// Only change the selected paths if needed. (To avoid adding an entry to navigation history when it is not needed)
 	if (SelectedPaths != CurrentlySelectedPath)
 	{
-		PathViewPtr->SetSelectedPaths(SelectedPaths);
+		LegacyContentSourceWidgets->PathViewPtr->SetSelectedPaths(SelectedPaths);
 		PathSelected(SelectedPaths[0]);
 	}
 }
@@ -3473,8 +3091,8 @@ void SContentBrowser::OnItemSelectionChanged(const FContentBrowserItem& Selected
 		FContentBrowserModule& ContentBrowserModule = FModuleManager::GetModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
 		FContentBrowserModule::FOnAssetSelectionChanged& AssetSelectionChangedDelegate = ContentBrowserModule.GetOnAssetSelectionChanged();
 
-		const TArray<FContentBrowserItem> SelectedItems = AssetViewPtr->GetSelectedItems();
-		AssetContextMenu->SetSelectedItems(SelectedItems);
+		const TArray<FContentBrowserItem> SelectedItems = LegacyContentSourceWidgets->AssetViewPtr->GetSelectedItems();
+		LegacyContentSourceWidgets->AssetContextMenu->SetSelectedItems(SelectedItems);
 
 		{
 			TArray<FSoftObjectPath> SelectedCollectionItems;
@@ -3487,7 +3105,10 @@ void SContentBrowser::OnItemSelectionChanged(const FContentBrowserItem& Selected
 				}
 			}
 
-			CollectionViewPtr->SetSelectedAssetPaths(SelectedCollectionItems);
+			for (const TUniquePtr<FCollectionSource>& CollectionSource : CollectionSources)
+			{
+				CollectionSource->CollectionViewPtr->SetSelectedAssetPaths(SelectedCollectionItems);
+			}
 		}
 
 		if (AssetSelectionChangedDelegate.IsBound())
@@ -3547,7 +3168,7 @@ void SContentBrowser::OnItemsActivated(TArrayView<const FContentBrowserItem> Act
 	if (SourcesAndItems.Num() == 0 && FirstActivatedFolder.IsValid())
 	{
 		// Activate the selected folder
-		FolderEntered(FirstActivatedFolder.GetVirtualPath().ToString());
+		FolderEntered(FirstActivatedFolder);
 		return;
 	}
 
@@ -3649,19 +3270,6 @@ FReply SContentBrowser::SourcesViewExpandClicked()
 	return FReply::Handled();
 }
 
-EVisibility SContentBrowser::GetSourcesSwitcherVisibility() const
-{
-	return IsCollectionViewDocked() ? EVisibility::Collapsed : EVisibility::Visible;
-}
-
-FReply SContentBrowser::OnSourcesSwitcherClicked()
-{
-	ActiveSourcesWidgetIndex = (ActiveSourcesWidgetIndex + 1) % SourcesWidgetSwitcher->GetNumWidgets();
-	SourcesWidgetSwitcher->SetActiveWidgetIndex(ActiveSourcesWidgetIndex);
-
-	return FReply::Handled();
-}
-
 void SContentBrowser::OnContentBrowserSettingsChanged(FName PropertyName)
 {
 	if (PropertyName.IsNone())
@@ -3680,6 +3288,608 @@ void SContentBrowser::UpdatePrivateContentFeatureEnabled(bool bUpdateFilterIfCha
 {
 }
 
+void SContentBrowser::OnLegacyContentSourceEnabled()
+{
+	// Re-bind our commands so they work properly
+	BindCommands();
+
+	// Create the content browser's default widgets and set them as the child widget contents
+	LegacyContentSource->SetContent(CreateLegacyAssetViewWidgets());
+
+	// Load our settings
+	LoadSettings(InstanceName);
+
+	// Sanity sync to make sure the global selection set is synced
+	SyncGlobalSelectionSet();
+}
+
+void SContentBrowser::OnLegacyContentSourceDisabled()
+{
+	// Save our settings before destroying the widgets
+	SaveSettings();
+
+	// Unbind commands
+	UnbindCommands();
+
+	// Set the child widget contents to null and destroy all asset view widgets and they will be re-bound when the legacy content source is enabled
+	LegacyContentSource->SetContent(SNullWidget::NullWidget);
+	LegacyContentSourceWidgets.Reset();
+	
+	// Unbind all delegates since we don't need them anymore, and 
+	FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
+
+	TArray<TSharedPtr<ICollectionContainer>> CollectionContainers;
+	CollectionManagerModule.Get().GetCollectionContainers(CollectionContainers);
+
+	int32 InsertIndex = 0;
+	for (const TSharedPtr<ICollectionContainer>& CollectionContainer : CollectionContainers)
+	{
+		CollectionContainer->OnIsHiddenChanged().RemoveAll(this);
+		CollectionContainer->OnCollectionRenamed().RemoveAll(this);
+		CollectionContainer->OnCollectionDestroyed().RemoveAll(this);
+		CollectionContainer->OnCollectionUpdated().RemoveAll(this);
+	}
+
+	CollectionManagerModule.Get().OnCollectionContainerCreated().RemoveAll(this);
+	CollectionManagerModule.Get().OnCollectionContainerDestroyed().RemoveAll(this);
+	
+	CollectionSources.Empty();
+
+	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+	ContentBrowserData->OnItemDataUpdated().RemoveAll(this);
+}
+
+TSharedRef<SWidget> SContentBrowser::CreateLegacyAssetViewWidgets()
+{
+	LegacyContentSourceWidgets = MakeShared<FLegacyContentSourceWidgets>();
+	
+	using namespace UE::Editor::ContentBrowser::Private;
+
+	// The final widget that conatins all child widgets
+	TSharedRef<SWidget> FinalWidget = SNullWidget::NullWidget;
+
+	LegacyContentSourceWidgets->PathContextMenu = MakeShareable(new FPathContextMenu( AsShared() ));
+	LegacyContentSourceWidgets->PathContextMenu->SetOnRenameFolderRequested(FPathContextMenu::FOnRenameFolderRequested::CreateSP(this, &SContentBrowser::OnRenameRequested));
+	LegacyContentSourceWidgets->PathContextMenu->SetOnFolderDeleted(FPathContextMenu::FOnFolderDeleted::CreateSP(this, &SContentBrowser::OnOpenedFolderDeleted));
+	LegacyContentSourceWidgets->PathContextMenu->SetOnFolderFavoriteToggled(FPathContextMenu::FOnFolderFavoriteToggled::CreateSP(this, &SContentBrowser::ToggleFolderFavorite));
+	LegacyContentSourceWidgets->PathContextMenu->SetOnPrivateContentEditToggled(FPathContextMenu::FOnPrivateContentEditToggled::CreateSP(this, &SContentBrowser::TogglePrivateContentEdit));
+
+	// Currently this controls the asset count
+	const bool bShowBottomToolbar = InitConfig.bShowBottomToolbar;
+
+	LegacyContentSourceWidgets->AssetViewPtr = SNew(SAssetView)
+			.ThumbnailLabel(InitConfig.ThumbnailLabel)
+			//.ThumbnailScale(Config != nullptr ? Config->ThumbnailScale : 0.18f)
+			.InitialViewType(InitConfig.InitialAssetViewType)
+			.OnNewItemRequested(this, &SContentBrowser::OnNewItemRequested)
+			.OnItemSelectionChanged(this, &SContentBrowser::OnItemSelectionChanged, EContentBrowserViewContext::AssetView)
+			.OnItemsActivated(this, &SContentBrowser::OnItemsActivated)
+			.OnGetItemContextMenu(this, &SContentBrowser::GetItemContextMenu, EContentBrowserViewContext::AssetView)
+			.OnItemRenameCommitted(this, &SContentBrowser::OnItemRenameCommitted)
+			.FrontendFilters(FrontendFilters)
+			.TextFilter(TextFilter)
+			.ShowRedirectors(this, &SContentBrowser::ShouldShowRedirectors)
+			.HighlightedText(this, &SContentBrowser::GetHighlightedText)
+			.ShowBottomToolbar(bShowBottomToolbar)
+			.ShowViewOptions(false) // We control this for the main content browser
+			.AllowThumbnailEditMode(true)
+			.AllowThumbnailHintLabel(false)
+			.CanShowFolders(InitConfig.bCanShowFolders)
+			.CanShowClasses(InitConfig.bCanShowClasses)
+			.CanShowRealTimeThumbnails(InitConfig.bCanShowRealTimeThumbnails)
+			.CanShowDevelopersFolder(InitConfig.bCanShowDevelopersFolder)
+			.CanShowFavorites(true)
+			.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserAssets")))
+			.OwningContentBrowser(SharedThis(this))
+			.OnSearchOptionsChanged(this, &SContentBrowser::HandleAssetViewSearchOptionsChanged)
+			.bShowPathViewFilters(true)
+			.FillEmptySpaceInTileView(true)
+			.ShowDisallowedAssetClassAsUnsupportedItems(true)
+			.AllowCustomView(true);
+	
+	TSharedRef<SWidget> ViewOptions = SNullWidget::NullWidget;
+
+	// Note, for backwards compatibility ShowBottomToolbar controls the visibility of view options so we respect that here
+	if (bShowBottomToolbar)
+	{
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			ViewOptions =
+				SNew(SActionButton)
+				.ActionButtonType(EActionButtonType::Simple)
+				.OnGetMenuContent(LegacyContentSourceWidgets->AssetViewPtr.ToSharedRef(), &SAssetView::GetViewButtonContent)
+				.Icon(FAppStyle::Get().GetBrush("Icons.Settings"));
+		}
+		else
+		{
+			ViewOptions =
+				SNew(SComboButton)
+				.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
+				.OnGetMenuContent(LegacyContentSourceWidgets->AssetViewPtr.ToSharedRef(), &SAssetView::GetViewButtonContent)
+				.HasDownArrow(false)
+				.ButtonContent()
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(4.0, 0.0f)
+					[
+						SNew(SImage)
+						.ColorAndOpacity(FSlateColor::UseForeground())
+						.Image(FAppStyle::Get().GetBrush("Icons.Settings"))
+					]
+
+					+ SHorizontalBox::Slot()
+					.VAlign(VAlign_Center)
+					.Padding(4.0, 0.0f)
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("Settings", "Settings"))
+						.ColorAndOpacity(FSlateColor::UseForeground())
+					]
+				];
+		}
+	}
+	
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		constexpr float ToolBarVerticalPadding = 4.0f; // ToolBar total height should be 36.0f
+		constexpr float ToolBarButtonHeight = 24.0f; // Used for buttons that should appear to be part of the ToolBar, but aren't
+		constexpr float PanelInsetPadding = 2.0f;
+		constexpr float SourceTreeSectionPadding = 2.0f;
+
+		const TSharedRef<SWidget> AssetView = CreateAssetView(&InitConfig);
+
+		CreateFavoritesView(&InitConfig);
+		CreatePathView(&InitConfig);
+
+		{
+			SAssignNew(LegacyContentSourceWidgets->SourceTreePtr, SContentBrowserSourceTree)
+
+			+ SContentBrowserSourceTree::Slot()
+			.AreaWidget(FavoritesArea)
+			.Size(0.2f)
+			.Visibility(this, &SContentBrowser::GetFavoriteFolderVisibility)
+
+			+ SContentBrowserSourceTree::Slot()
+			.AreaWidget(PathArea)
+			.Size(0.8f);
+		}
+
+		LegacyContentSourceWidgets->SearchBoxSizeSwitcher = MakeShared<TWidgetDesiredSizeSwitcher<EAxis::X>>(
+			LegacyContentSourceWidgets->SearchBoxPtr,
+			nullptr,
+			FInt16Range(100)); // @note: this is overridden in menu registration
+
+		LegacyContentSourceWidgets->NavigationToolBarWidget = CreateNavigationToolBar(&InitConfig);
+
+		TSharedRef<SWidget> ToolBarWidget = CreateToolBar(&InitConfig);
+
+		LegacyContentSourceWidgets->SearchBoxSizeSwitcher->SetMaxSizeReferenceWidget(ToolBarWidget.ToSharedPtr());
+
+		TSharedPtr<SBox> AssetViewNavigationToolBarContainer = nullptr;
+		TSharedPtr<SBox> SourceTreeAndAssetViewNavigationToolBarContainer = nullptr;
+
+		FinalWidget = 
+		SNew(SVerticalBox)
+
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SSeparator)
+			.Thickness(2.0f)
+		]
+
+		// Source / Tree + Assets
+		+ SVerticalBox::Slot()
+		.FillHeight(1.0f)
+		.Padding(0.0f)
+		[
+			SNew(SHorizontalBox)
+
+			// Tree + Assets + Navigation Bar
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.0f)
+			.Padding(FMargin(0.0f))
+			[
+				SNew(SVerticalBox)
+
+				// Assets/tree
+				+ SVerticalBox::Slot()
+				.FillHeight(1.0f)
+				.Padding(FMargin(0.0f))
+				[
+					// The tree/assets splitter
+					SAssignNew(LegacyContentSourceWidgets->PathAssetSplitterPtr, SSplitter)
+					.PhysicalSplitterHandleSize(PanelInsetPadding)
+
+					// Sources View
+					+ SSplitter::Slot()
+					.Resizable(true)
+					.SizeRule(SSplitter::SizeToContent)
+					.OnSlotResized(this, &SContentBrowser::OnPathViewBoxColumnResized)
+					[
+						SNew(SBox)
+						.Padding(0.0f)
+						.Visibility(this, &SContentBrowser::GetSourcesViewVisibility)
+						.WidthOverride(this, &SContentBrowser::GetPathViewBoxWidthOverride)
+						[
+							SNew(SBorder)
+							.Padding(SourceTreeSectionPadding)
+							.BorderImage(FAppStyle::GetBrush("Brushes.Panel"))
+							[
+								// Panel background, seen between items
+								SNew(SBorder)
+								.BorderImage(FAppStyle::GetBrush("WhiteBrush"))
+								.BorderBackgroundColor(FStyleColors::Panel)
+								.HAlign(HAlign_Fill)
+								.VAlign(VAlign_Fill)
+								.Padding(0.0f)
+								[
+									LegacyContentSourceWidgets->SourceTreePtr.ToSharedRef()
+								]
+							]
+						]
+					]
+
+					// Asset View
+					+ SSplitter::Slot()
+					.Value(0.75f)
+					[
+						SNew(SBox)
+						.Padding(0.0f)
+						[
+							SNew(SVerticalBox)
+
+							+ SVerticalBox::Slot()
+							.AutoHeight()
+							[
+								SNew(SBorder)
+								.Padding(FMargin(3, ToolBarVerticalPadding))
+								.BorderImage(bIsDrawer ? FStyleDefaults::GetNoBrush() : FAppStyle::Get().GetBrush("Brushes.Panel"))
+								[
+									SNew(SHorizontalBox)
+
+									+ SHorizontalBox::Slot()
+									.FillWidth(1.0f)
+									.HAlign(HAlign_Fill)
+									.VAlign(VAlign_Center)
+									.Padding(5, 0, 0, 0)
+									[
+										ToolBarWidget
+									]
+
+									+ SHorizontalBox::Slot()
+									.AutoWidth()
+									.HAlign(HAlign_Right)
+									.VAlign(VAlign_Top)
+									.Padding(0.f, 2.f, 0.f, 0.f)
+									[
+										CreateDrawerDockButton(&InitConfig)
+									]
+
+									+ SHorizontalBox::Slot()
+									.AutoWidth()
+									.HAlign(HAlign_Right)
+									.VAlign(VAlign_Top)
+									.Padding(5.0f, 2.0f, 0.0f, 0.0f)
+									[
+										SNew(SBox)
+										.HeightOverride(ToolBarButtonHeight)
+										[
+											ViewOptions
+										]
+									]
+								]
+							]
+
+							+ SVerticalBox::Slot()
+							[
+								AssetView
+							]
+
+							// Navigation ToolBar
+							+ SVerticalBox::Slot()
+							.AutoHeight()
+							.HAlign(HAlign_Fill)
+							.Padding(FMargin(0, PanelInsetPadding, 0, 0))
+							[
+								SNew(SBorder)
+								.Padding(FMargin(3))
+								.BorderImage(bIsDrawer ? FStyleDefaults::GetNoBrush() : FAppStyle::Get().GetBrush("Brushes.Panel"))
+								[
+									SAssignNew(AssetViewNavigationToolBarContainer, SBox)
+									.HAlign(HAlign_Fill)
+									.Padding(0)
+									[
+										LegacyContentSourceWidgets->NavigationToolBarWidget.ToSharedRef()
+									]
+								]
+							]
+						]
+					]
+				]
+
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0)
+				[
+					SAssignNew(SourceTreeAndAssetViewNavigationToolBarContainer, SBox)
+					.Padding(0)
+				]
+			]
+		];
+
+		LegacyContentSourceWidgets->SourceTreeSplitterNumFixedSlots = LegacyContentSourceWidgets->SourceTreePtr->GetSplitter()->GetChildren()->NumSlot();
+	}
+	else
+	{
+		FinalWidget = 
+		SNew(SVerticalBox)
+		+SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding( 0, 0, 0, 0 )
+		[
+			SNew( SBorder )
+			.Padding( FMargin( 3 ) )
+			.BorderImage(bIsDrawer ? FStyleDefaults::GetNoBrush() : FAppStyle::Get().GetBrush("Brushes.Panel"))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.HAlign(HAlign_Left)
+				.Padding(5, 0, 0, 0)
+				[
+					CreateToolBar(&InitConfig)
+				]
+				// History Back Button
+				+SHorizontalBox::Slot()
+				.Padding(10, 0, 0, 0)
+				.AutoWidth()
+				[
+					SNew(SButton)
+					.VAlign(EVerticalAlignment::VAlign_Center)
+					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+					.ToolTipText( this, &SContentBrowser::GetHistoryBackTooltip )
+					.ContentPadding( FMargin(1, 0) )
+					.OnClicked(this, &SContentBrowser::BackClicked)
+					.IsEnabled(this, &SContentBrowser::IsBackEnabled)
+					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserHistoryBack")))
+					[
+						SNew(SImage)
+						.Image(FAppStyle::Get().GetBrush("Icons.CircleArrowLeft"))
+						.ColorAndOpacity(FSlateColor::UseForeground())
+					]
+				]
+				// History Forward Button
+				+ SHorizontalBox::Slot()
+				.Padding(2, 0, 0, 0)
+				.AutoWidth()
+				[
+					SNew(SButton)
+					.VAlign(EVerticalAlignment::VAlign_Center)
+					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+					.ToolTipText( this, &SContentBrowser::GetHistoryForwardTooltip )
+					.ContentPadding( FMargin(1, 0) )
+					.OnClicked(this, &SContentBrowser::ForwardClicked)
+					.IsEnabled(this, &SContentBrowser::IsForwardEnabled)
+					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserHistoryForward")))
+					[
+						SNew(SImage)
+						.Image(FAppStyle::Get().GetBrush("Icons.CircleArrowRight"))
+						.ColorAndOpacity(FSlateColor::UseForeground())
+					]
+				]
+
+				// Path
+				+ SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				.HAlign(HAlign_Fill)
+				.FillWidth(1.0f)
+				.Padding(2, 0, 0, 0)
+				[
+					SAssignNew(LegacyContentSourceWidgets->NavigationBar, SNavigationBar)
+					.OnPathClicked(this, &SContentBrowser::OnPathClicked)
+					.GetPathMenuContent(this, &SContentBrowser::OnGetCrumbDelimiterContent)
+					.GetComboOptions(this, &SContentBrowser::GetRecentPaths)
+					.OnNavigateToPath(this, &SContentBrowser::OnNavigateToPath)
+					.OnCompletePrefix(this, &SContentBrowser::OnCompletePathPrefix)
+					.OnCanEditPathAsText(this, &SContentBrowser::OnCanEditPathAsText)
+					.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("ContentBrowserPath")))
+				]
+
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.HAlign(HAlign_Right)
+				.VAlign(VAlign_Center)
+				[
+					CreateLockButton(&InitConfig)
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.HAlign(HAlign_Right)
+				.VAlign(VAlign_Center)
+				[
+					CreateDrawerDockButton(&InitConfig)
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(5.0f, 0.0f, 0.0f, 0.0f)
+				.HAlign(HAlign_Right)
+				.VAlign(VAlign_Center)
+				[
+					ViewOptions
+				]
+			]
+		]
+
+		+SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SSeparator)
+			.Thickness(2.0f)
+		]
+
+		// Assets/tree
+		+ SVerticalBox::Slot()
+		.FillHeight(1.0f)
+		.Padding(0.0f)
+		[
+			// The tree/assets splitter
+			SAssignNew(LegacyContentSourceWidgets->PathAssetSplitterPtr, SSplitter)
+			.PhysicalSplitterHandleSize(2.0f)
+
+			// Sources View
+			+ SSplitter::Slot()
+			.Resizable(true)
+			.SizeRule(SSplitter::SizeToContent)
+			.OnSlotResized(this, &SContentBrowser::OnPathViewBoxColumnResized)
+			[
+				SNew(SBox)
+				.Padding(FMargin(4.f))
+				.Visibility(this, &SContentBrowser::GetSourcesViewVisibility)
+				.WidthOverride(this, &SContentBrowser::GetPathViewBoxWidthOverride)
+				[
+					SNew(SBorder)
+					.Padding(FMargin(0))
+					.BorderImage(FAppStyle::GetBrush("Brushes.Recessed"))
+
+					[
+						SAssignNew(LegacyContentSourceWidgets->PathFavoriteSplitterPtr, SSplitter)
+						.Clipping(EWidgetClipping::ClipToBounds)
+						.PhysicalSplitterHandleSize(2.0f)
+						.HitDetectionSplitterHandleSize(8.0f)
+						.Orientation(EOrientation::Orient_Vertical)
+						.MinimumSlotHeight(26.0f)
+						.Visibility( this, &SContentBrowser::GetSourcesViewVisibility )
+						+SSplitter::Slot()
+						.SizeRule(TAttribute<SSplitter::ESizeRule>(this, &SContentBrowser::GetFavoritesAreaSizeRule))
+						.MinSize(TAttribute<float>(this, &SContentBrowser::GetFavoritesAreaMinSize))
+						.Value(0.2f)
+						[
+							SNew(SBorder)
+							.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
+							.Padding(0.0f, 2.0f, 0.0f, 0.0f)
+							[
+								CreateFavoritesView(&InitConfig)
+							]
+						]
+
+						+SSplitter::Slot()
+						.SizeRule(TAttribute<SSplitter::ESizeRule>(this, &SContentBrowser::GetPathAreaSizeRule))
+						.MinSize(29.0f)
+						.Value(0.8f)
+						[
+							SNew(SBorder)
+							.BorderImage(FAppStyle::Get().GetBrush("Brushes.Header"))
+							.Padding(0.0f, 2.0f, 0.0f, 0.0f)
+							[
+								CreatePathView(&InitConfig)
+							]
+						]
+					]
+				]
+			]
+
+			// Asset View
+			+ SSplitter::Slot()
+			.Value(0.75f)
+			[
+				CreateAssetView(&InitConfig)
+			]
+		];
+
+		LegacyContentSourceWidgets->SourceTreeSplitterNumFixedSlots = LegacyContentSourceWidgets->PathFavoriteSplitterPtr->GetChildren()->NumSlot();
+	}
+
+	LegacyContentSourceWidgets->AssetContextMenu = MakeShared<FAssetContextMenu>(LegacyContentSourceWidgets->AssetViewPtr);
+	LegacyContentSourceWidgets->AssetContextMenu->BindCommands(Commands);
+	LegacyContentSourceWidgets->AssetContextMenu->SetOnShowInPathsViewRequested( FAssetContextMenu::FOnShowInPathsViewRequested::CreateSP(this, &SContentBrowser::OnShowInPathsViewRequested) );
+	LegacyContentSourceWidgets->AssetContextMenu->SetOnRenameRequested( FAssetContextMenu::FOnRenameRequested::CreateSP(this, &SContentBrowser::OnRenameRequested) );
+	LegacyContentSourceWidgets->AssetContextMenu->SetOnDuplicateRequested( FAssetContextMenu::FOnDuplicateRequested::CreateSP(this, &SContentBrowser::OnDuplicateRequested) );
+	LegacyContentSourceWidgets->AssetContextMenu->SetOnAssetViewRefreshRequested( FAssetContextMenu::FOnAssetViewRefreshRequested::CreateSP( this, &SContentBrowser::OnAssetViewRefreshRequested) );
+
+	TOptional<FCollectionRef> SelectedCollection;
+
+	SelectedCollection = InitConfig.SelectedCollection;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// Check for someone using the deprecated SelectedCollectionName instead of SelectedCollection.
+	if (!SelectedCollection.GetValue().IsValid() && InitConfig.SelectedCollectionName.Name != NAME_None)
+	{
+		SelectedCollection = FCollectionRef(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(), InitConfig.SelectedCollectionName);
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	if (SelectedCollection.IsSet() && SelectedCollection.GetValue().IsValid())
+	{
+		// Select the specified collection by default
+		FAssetViewContentSources DefaultContentSources(SelectedCollection.GetValue());
+		LegacyContentSourceWidgets->AssetViewPtr->SetContentSources(DefaultContentSources);
+	}
+	else
+	{
+		// Select /Game by default
+		const FName DefaultInvariantPath(TEXT("/Game"));
+		FName DefaultVirtualPath;
+		IContentBrowserDataModule::Get().GetSubsystem()->ConvertInternalPathToVirtual(DefaultInvariantPath, DefaultVirtualPath);
+
+		FAssetViewContentSources DefaultContentSources(DefaultVirtualPath);
+		LegacyContentSourceWidgets->AssetViewPtr->SetContentSources(DefaultContentSources);
+	}
+
+	if (bHasInitConfig)
+	{
+		// Make sure the sources view is initially visible if we were asked to show it
+		SetSourcesViewExpanded(InitConfig.bExpandSourcesView && InitConfig.bUseSourcesView);
+	}
+	// else
+	{
+		// in case we do not have a config, see what the global default settings are for the Sources Panel
+		bool bSourcesExpanded = true;
+		if (const FContentBrowserInstanceConfig* EditorConfig = GetConstInstanceConfig())
+		{
+			bSourcesExpanded = EditorConfig->bSourcesExpanded;
+		}
+	
+		SetSourcesViewExpanded(bSourcesExpanded);
+	}
+	
+	// Bindings to manage history when items are deleted
+	FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
+
+	TArray<TSharedPtr<ICollectionContainer>> CollectionContainers;
+	CollectionManagerModule.Get().GetCollectionContainers(CollectionContainers);
+
+	int32 InsertIndex = 0;
+	for (const TSharedPtr<ICollectionContainer>& CollectionContainer : CollectionContainers)
+	{
+		if (!CollectionContainer->IsHidden())
+		{
+			AddSlotForCollectionContainer(InsertIndex++, CollectionContainer.ToSharedRef());
+		}
+
+		CollectionContainer->OnIsHiddenChanged().AddSP(this, &SContentBrowser::HandleIsHiddenChanged);
+		CollectionContainer->OnCollectionRenamed().AddSP(this, &SContentBrowser::HandleCollectionRenamed);
+		CollectionContainer->OnCollectionDestroyed().AddSP(this, &SContentBrowser::HandleCollectionRemoved);
+		CollectionContainer->OnCollectionUpdated().AddSP(this, &SContentBrowser::HandleCollectionUpdated);
+	}
+
+	CollectionManagerModule.Get().OnCollectionContainerCreated().AddSP(this, &SContentBrowser::HandleCollectionContainerAdded);
+	CollectionManagerModule.Get().OnCollectionContainerDestroyed().AddSP(this, &SContentBrowser::HandleCollectionContainerRemoved);
+
+	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+	ContentBrowserData->OnItemDataUpdated().AddSP(this, &SContentBrowser::HandleItemDataUpdated);
+
+	LegacyContentSourceWidgets->FavoritePathViewPtr->SetTreeTitle(LOCTEXT("Favorites", "Favorites"));
+
+	// Initialize the search options
+	HandleAssetViewSearchOptionsChanged();
+	
+	return FinalWidget;
+}
+
 FReply SContentBrowser::BackClicked()
 {
 	HistoryManager.GoBack();
@@ -3694,53 +3904,44 @@ FReply SContentBrowser::ForwardClicked()
 	return FReply::Handled();
 }
 
-FReply SContentBrowser::OnAddCollectionClicked()
-{
-	CollectionArea->SetExpanded(true);
-
-	CollectionViewPtr->MakeAddCollectionMenu(AsShared());
-
-	return FReply::Handled();
-}
-
 bool SContentBrowser::HandleRenameCommandCanExecute() const
 {
 	// The order of these conditions are carefully crafted to match the logic of the context menu summoning, as this callback 
 	// is shared between the path and asset views, and is given zero context as to which one is making the request
 	// Change this logic at your peril, lest the the dominoes fall like a house of cards (checkmate)
-	if (PathViewPtr->HasFocusedDescendants())
+	if (LegacyContentSourceWidgets->PathViewPtr->HasFocusedDescendants())
 	{
 		// Prefer the path view if it has focus, which may be the case when using the keyboard to invoke the action,
 		// but will be false when using the context menu (which isn't an issue, as the path view clears the asset view 
 		// selection when invoking its context menu to avoid the selection ambiguity present when using the keyboard)
-		if (PathViewPtr->GetSelectedFolderItems().Num() > 0)
+		if (LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems().Num() > 0)
 		{
-			return PathContextMenu->CanExecuteRename();
+			return LegacyContentSourceWidgets->PathContextMenu->CanExecuteRename();
 		}
 	}
-	else if (AssetViewPtr->HasFocusedDescendants())
+	else if (LegacyContentSourceWidgets->AssetViewPtr->HasFocusedDescendants())
 	{
 		// Prefer the asset menu if the asset view has focus (which may be the case when using the keyboard to invoke
 		// the action), as it is the only thing that is updated with the correct selection context when no context menu 
 		// has been invoked, and can work for both folders and files
-		if (AssetViewPtr->GetSelectedItems().Num() > 0)
+		if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedItems().Num() > 0)
 		{
-			return AssetContextMenu->CanExecuteRename();
+			return LegacyContentSourceWidgets->AssetContextMenu->CanExecuteRename();
 		}
 	}
-	else if (AssetViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
 		// Folder selection takes precedence over file selection for the context menu used...
-		return PathContextMenu->CanExecuteRename();
+		return LegacyContentSourceWidgets->PathContextMenu->CanExecuteRename();
 	}
-	else if (AssetViewPtr->GetSelectedFileItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFileItems().Num() > 0)
 	{
 		// ... but the asset view still takes precedence over an unfocused path view unless it has no selection
-		return AssetContextMenu->CanExecuteRename();
+		return LegacyContentSourceWidgets->AssetContextMenu->CanExecuteRename();
 	}
-	else if (PathViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
-		return PathContextMenu->CanExecuteRename();
+		return LegacyContentSourceWidgets->PathContextMenu->CanExecuteRename();
 	}
 
 	return false;
@@ -3751,47 +3952,47 @@ void SContentBrowser::HandleRenameCommand()
 	// The order of these conditions are carefully crafted to match the logic of the context menu summoning, as this callback 
 	// is shared between the path and asset views, and is given zero context as to which one is making the request
 	// Change this logic at your peril, lest the the dominoes fall like a house of cards (checkmate)
-	if (PathViewPtr->HasFocusedDescendants())
+	if (LegacyContentSourceWidgets->PathViewPtr->HasFocusedDescendants())
 	{
 		// Prefer the path view if it has focus, which may be the case when using the keyboard to invoke the action,
 		// but will be false when using the context menu (which isn't an issue, as the path view clears the asset view 
 		// selection when invoking its context menu to avoid the selection ambiguity present when using the keyboard)
-		if (PathViewPtr->GetSelectedFolderItems().Num() > 0)
+		if (LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems().Num() > 0)
 		{
-			PathContextMenu->ExecuteRename(EContentBrowserViewContext::PathView);
+			LegacyContentSourceWidgets->PathContextMenu->ExecuteRename(EContentBrowserViewContext::PathView);
 		}
 	}
-	else if (AssetViewPtr->HasFocusedDescendants())
+	else if (LegacyContentSourceWidgets->AssetViewPtr->HasFocusedDescendants())
 	{
 		// Prefer the asset menu if the asset view has focus (which may be the case when using the keyboard to invoke
 		// the action), as it is the only thing that is updated with the correct selection context when no context menu 
 		// has been invoked, and can work for both folders and files
-		if (AssetViewPtr->GetSelectedItems().Num() > 0)
+		if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedItems().Num() > 0)
 		{
-			AssetContextMenu->ExecuteRename(EContentBrowserViewContext::AssetView);
+			LegacyContentSourceWidgets->AssetContextMenu->ExecuteRename(EContentBrowserViewContext::AssetView);
 		}
 	}
-	else if (AssetViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
 		// Folder selection takes precedence over file selection for the context menu used...
-		PathContextMenu->ExecuteRename(EContentBrowserViewContext::AssetView);
+		LegacyContentSourceWidgets->PathContextMenu->ExecuteRename(EContentBrowserViewContext::AssetView);
 	}
-	else if (AssetViewPtr->GetSelectedFileItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFileItems().Num() > 0)
 	{
 		// ... but the asset view still takes precedence over an unfocused path view unless it has no selection
-		AssetContextMenu->ExecuteRename(EContentBrowserViewContext::AssetView);
+		LegacyContentSourceWidgets->AssetContextMenu->ExecuteRename(EContentBrowserViewContext::AssetView);
 	}
-	else if (PathViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
-		PathContextMenu->ExecuteRename(EContentBrowserViewContext::PathView);
+		LegacyContentSourceWidgets->PathContextMenu->ExecuteRename(EContentBrowserViewContext::PathView);
 	}
 }
 
 bool SContentBrowser::HandleSaveAssetCommandCanExecute() const
 {
-	if (AssetViewPtr->GetSelectedFileItems().Num() > 0 && !AssetViewPtr->IsRenamingAsset())
+	if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFileItems().Num() > 0 && !LegacyContentSourceWidgets->AssetViewPtr->IsRenamingAsset())
 	{
-		return AssetContextMenu->CanExecuteSaveAsset();
+		return LegacyContentSourceWidgets->AssetContextMenu->CanExecuteSaveAsset();
 	}
 
 	return false;
@@ -3799,25 +4000,25 @@ bool SContentBrowser::HandleSaveAssetCommandCanExecute() const
 
 void SContentBrowser::HandleSaveAssetCommand()
 {
-	if (AssetViewPtr->GetSelectedFileItems().Num() > 0)
+	if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFileItems().Num() > 0)
 	{
-		AssetContextMenu->ExecuteSaveAsset();
+		LegacyContentSourceWidgets->AssetContextMenu->ExecuteSaveAsset();
 	}
 }
 
 void SContentBrowser::HandleSaveAllCurrentFolderCommand() const
 {
-	PathContextMenu->ExecuteSaveFolder();
+	LegacyContentSourceWidgets->PathContextMenu->ExecuteSaveFolder();
 }
 
 void SContentBrowser::HandleResaveAllCurrentFolderCommand() const
 {
-	PathContextMenu->ExecuteResaveFolder();
+	LegacyContentSourceWidgets->PathContextMenu->ExecuteResaveFolder();
 }
 
 void SContentBrowser::CopySelectedAssetPathCommand() const
 {
-	PathContextMenu->CopySelectedFolder();
+	LegacyContentSourceWidgets->PathContextMenu->CopySelectedFolder();
 }
 
 bool SContentBrowser::HandleDeleteCommandCanExecute() const
@@ -3825,43 +4026,43 @@ bool SContentBrowser::HandleDeleteCommandCanExecute() const
 	// The order of these conditions are carefully crafted to match the logic of the context menu summoning, as this callback 
 	// is shared between the path and asset views, and is given zero context as to which one is making the request
 	// Change this logic at your peril, lest the the dominoes fall like a house of cards (checkmate)
-	if (PathViewPtr->HasFocusedDescendants())
+	if (LegacyContentSourceWidgets->PathViewPtr->HasFocusedDescendants())
 	{
 		// Prefer the path view if it has focus, which may be the case when using the keyboard to invoke the action,
 		// but will be false when using the context menu (which isn't an issue, as the path view clears the asset view 
 		// selection when invoking its context menu to avoid the selection ambiguity present when using the keyboard)
-		if (PathViewPtr->GetSelectedFolderItems().Num() > 0)
+		if (LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems().Num() > 0)
 		{
-			return PathContextMenu->CanExecuteDelete();
+			return LegacyContentSourceWidgets->PathContextMenu->CanExecuteDelete();
 		}
 	}
-	else if (AssetViewPtr->HasFocusedDescendants())
+	else if (LegacyContentSourceWidgets->AssetViewPtr->HasFocusedDescendants())
 	{
 		// Prefer the asset menu if the asset view has focus (which may be the case when using the keyboard to invoke
 		// the action), as it is the only thing that is updated with the correct selection context when no context menu 
 		// has been invoked, and can work for both folders and files
-		if (AssetViewPtr->GetSelectedItems().Num() > 0)
+		if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedItems().Num() > 0)
 		{
-			return AssetContextMenu->CanExecuteDelete();
+			return LegacyContentSourceWidgets->AssetContextMenu->CanExecuteDelete();
 		}
 	}
-	else if (AssetViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
 		// Folder selection takes precedence over file selection for the context menu used...
-		return PathContextMenu->CanExecuteDelete();
+		return LegacyContentSourceWidgets->PathContextMenu->CanExecuteDelete();
 	}
-	else if (AssetViewPtr->GetSelectedFileItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFileItems().Num() > 0)
 	{
 		// ... but the asset view still takes precedence over an unfocused path view unless it has no selection
-		return AssetContextMenu->CanExecuteDelete();
+		return LegacyContentSourceWidgets->AssetContextMenu->CanExecuteDelete();
 	}
-	else if (FavoritePathViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->FavoritePathViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
 		return true;
 	}
-	else if (PathViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
-		return PathContextMenu->CanExecuteDelete();
+		return LegacyContentSourceWidgets->PathContextMenu->CanExecuteDelete();
 	}
 
 	return false;
@@ -3872,49 +4073,49 @@ void SContentBrowser::HandleDeleteCommandExecute()
 	// The order of these conditions are carefully crafted to match the logic of the context menu summoning, as this callback 
 	// is shared between the path and asset views, and is given zero context as to which one is making the request
 	// Change this logic at your peril, lest the the dominoes fall like a house of cards (checkmate)
-	if (PathViewPtr->HasFocusedDescendants())
+	if (LegacyContentSourceWidgets->PathViewPtr->HasFocusedDescendants())
 	{
 		// Prefer the path view if it has focus, which may be the case when using the keyboard to invoke the action,
 		// but will be false when using the context menu (which isn't an issue, as the path view clears the asset view 
 		// selection when invoking its context menu to avoid the selection ambiguity present when using the keyboard)
-		if (PathViewPtr->GetSelectedFolderItems().Num() > 0)
+		if (LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems().Num() > 0)
 		{
-			PathContextMenu->ExecuteDelete();
+			LegacyContentSourceWidgets->PathContextMenu->ExecuteDelete();
 		}
 	}
-	else if (AssetViewPtr->HasFocusedDescendants())
+	else if (LegacyContentSourceWidgets->AssetViewPtr->HasFocusedDescendants())
 	{
 		// Prefer the asset menu if the asset view has focus (which may be the case when using the keyboard to invoke
 		// the action), as it is the only thing that is updated with the correct selection context when no context menu 
 		// has been invoked, and can work for both folders and files
-		if (AssetViewPtr->GetSelectedItems().Num() > 0)
+		if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedItems().Num() > 0)
 		{
-			AssetContextMenu->ExecuteDelete();
+			LegacyContentSourceWidgets->AssetContextMenu->ExecuteDelete();
 		}
 	}
-	else if (AssetViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
 		// Folder selection takes precedence over file selection for the context menu used...
-		PathContextMenu->ExecuteDelete();
+		LegacyContentSourceWidgets->PathContextMenu->ExecuteDelete();
 	}
-	else if (AssetViewPtr->GetSelectedFileItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFileItems().Num() > 0)
 	{
 		// ... but the asset view still takes precedence over an unfocused path view unless it has no selection
-		AssetContextMenu->ExecuteDelete();
+		LegacyContentSourceWidgets->AssetContextMenu->ExecuteDelete();
 	}
-	else if (FavoritePathViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->FavoritePathViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
-		HandleDeleteFavorite(PathContextMenu->GetParentContent());
+		HandleDeleteFavorite(LegacyContentSourceWidgets->PathContextMenu->GetParentContent());
 	}
-	else if (PathViewPtr->GetSelectedFolderItems().Num() > 0)
+	else if (LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems().Num() > 0)
 	{
-		PathContextMenu->ExecuteDelete();
+		LegacyContentSourceWidgets->PathContextMenu->ExecuteDelete();
 	}
 }
 
 void SContentBrowser::HandleDeleteFavorite(TSharedPtr<SWidget> ParentWidget)
 {
-	TArray<FContentBrowserItem> SelectedFolders = FavoritePathViewPtr->GetSelectedFolderItems();
+	TArray<FContentBrowserItem> SelectedFolders = LegacyContentSourceWidgets->FavoritePathViewPtr->GetSelectedFolderItems();
 	if (ParentWidget.IsValid() && SelectedFolders.Num() > 0)
 	{
 		FText Prompt;
@@ -3941,7 +4142,7 @@ void SContentBrowser::HandleDeleteFavorite(TSharedPtr<SWidget> ParentWidget)
 				}
 
 				GConfig->Flush(false, GEditorPerProjectIni);
-				FavoritePathViewPtr->Populate();
+				LegacyContentSourceWidgets->FavoritePathViewPtr->Populate();
 
 				return FReply::Handled();
 			})
@@ -3951,17 +4152,17 @@ void SContentBrowser::HandleDeleteFavorite(TSharedPtr<SWidget> ParentWidget)
 
 void SContentBrowser::HandleOpenAssetsOrFoldersCommandExecute()
 {
-	AssetViewPtr->OnOpenAssetsOrFolders();
+	LegacyContentSourceWidgets->AssetViewPtr->OnOpenAssetsOrFolders();
 }
 
 void SContentBrowser::HandlePreviewAssetsCommandExecute()
 {
-	AssetViewPtr->OnPreviewAssets();
+	LegacyContentSourceWidgets->AssetViewPtr->OnPreviewAssets();
 }
 
 void SContentBrowser::HandleCreateNewFolderCommandExecute()
 {
-	TArray<FString> SelectedPaths = PathViewPtr->GetSelectedPaths();
+	TArray<FString> SelectedPaths = LegacyContentSourceWidgets->PathViewPtr->GetSelectedPaths();
 
 	// only create folders when a single path is selected
 	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
@@ -3973,22 +4174,49 @@ void SContentBrowser::HandleCreateNewFolderCommandExecute()
 			SelectedPaths.Num() > 0
 			? SelectedPaths[0]
 			: FString(),
-			FOnCreateNewFolder::CreateSP(AssetViewPtr.Get(), &SAssetView::NewFolderItemRequested));
+			FOnCreateNewFolder::CreateSP(LegacyContentSourceWidgets->AssetViewPtr.Get(), &SAssetView::NewFolderItemRequested));
 	}
+}
+
+void SContentBrowser::HandleGoUpToParentFolder()
+{
+	const FString SelectedPath = LegacyContentSourceWidgets->PathViewPtr->GetSelectedPath();
+	int32 LastSlashIdx = INDEX_NONE;
+	if (ensure(SelectedPath.FindLastChar('/', LastSlashIdx)))
+	{
+		const int32 ChopCount = SelectedPath.Len() - LastSlashIdx;
+		const FString NewPathSelection = SelectedPath.LeftChop(ChopCount);
+		SetSelectedPaths({NewPathSelection}, true);
+	}
+}
+
+bool SContentBrowser::HandleCanGoUpToParentFolder() const
+{
+	// Allow going up if there's one non-root folder selected
+	TArray<FString> SelectedPaths = LegacyContentSourceWidgets->PathViewPtr->GetSelectedPaths();
+	if (SelectedPaths.Num() == 1)
+	{
+		int32 LastSlashIdx = INDEX_NONE;
+		if (SelectedPaths[0].FindLastChar('/', LastSlashIdx))
+		{
+			return LastSlashIdx > 0;
+		}
+	}
+	return false;
 }
 
 void SContentBrowser::GetSelectionState(TArray<FAssetData>& SelectedAssets, TArray<FString>& SelectedPaths)
 {
 	SelectedAssets.Reset();
 	SelectedPaths.Reset();
-	if (AssetViewPtr->HasAnyUserFocusOrFocusedDescendants())
+	if (LegacyContentSourceWidgets->AssetViewPtr->HasAnyUserFocusOrFocusedDescendants())
 	{
-		SelectedAssets = AssetViewPtr->GetSelectedAssets();
-		SelectedPaths = AssetViewPtr->GetSelectedFolders();
+		SelectedAssets = LegacyContentSourceWidgets->AssetViewPtr->GetSelectedAssets();
+		SelectedPaths = LegacyContentSourceWidgets->AssetViewPtr->GetSelectedFolders();
 	}
-	else if (PathViewPtr->HasAnyUserFocusOrFocusedDescendants())
+	else if (LegacyContentSourceWidgets->PathViewPtr->HasAnyUserFocusOrFocusedDescendants())
 	{
-		SelectedPaths = PathViewPtr->GetSelectedPaths();
+		SelectedPaths = LegacyContentSourceWidgets->PathViewPtr->GetSelectedPaths();
 	}
 }
 
@@ -4022,6 +4250,11 @@ FText SContentBrowser::GetHistoryForwardTooltip() const
 
 void SContentBrowser::SyncGlobalSelectionSet()
 {
+	if (!ContentSourcesContainer->IsLegacyContentSourceActive())
+	{
+		return;
+	}
+	
 	USelection* EditorSelection = GEditor->GetSelectedObjects();
 	if ( !ensure( EditorSelection != NULL ) )
 	{
@@ -4029,7 +4262,7 @@ void SContentBrowser::SyncGlobalSelectionSet()
 	}
 
 	// Get the selected assets in the asset view
-	const TArray<FAssetData>& SelectedAssets = AssetViewPtr->GetSelectedAssets();
+	const TArray<FAssetData>& SelectedAssets = LegacyContentSourceWidgets->AssetViewPtr->GetSelectedAssets();
 
 	EditorSelection->BeginBatchSelectOperation();
 	{
@@ -4067,96 +4300,19 @@ void SContentBrowser::SyncGlobalSelectionSet()
 
 void SContentBrowser::UpdatePath()
 {
-	FSourcesData SourcesData = AssetViewPtr->GetSourcesData();
-
-	NavigationBar->ClearPaths();
-
-	int32 NewSourcesWidgetIndex = ActiveSourcesWidgetIndex;
-
-	if ( SourcesData.HasVirtualPaths() )
+	if (ContentSourcesContainer->IsLegacyContentSourceActive())
 	{
-		NewSourcesWidgetIndex = ContentBrowserSourcesWidgetSwitcherIndex::PathView;
-
-		UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
-
-		TArray<FString> Crumbs;
-		SourcesData.VirtualPaths[0].ToString().ParseIntoArray(Crumbs, TEXT("/"), true);
-
-		FContentBrowserDataFilter SubItemsFilter;
-		SubItemsFilter.ItemTypeFilter = EContentBrowserItemTypeFilter::IncludeFolders;
-		SubItemsFilter.bRecursivePaths = false;
-		SubItemsFilter.ItemCategoryFilter = PathViewPtr->GetContentBrowserItemCategoryFilter();
-		SubItemsFilter.ItemAttributeFilter = PathViewPtr->GetContentBrowserItemAttributeFilter();
-
-		FString CrumbPath = TEXT("/");
-		for (const FString& Crumb : Crumbs)
-		{
-			CrumbPath += Crumb;
-
-			bool bHasSubItems = false;
-			ContentBrowserData->EnumerateItemsUnderPath(*CrumbPath, SubItemsFilter, [&bHasSubItems](FContentBrowserItemData&& InSubItem)
-				{
-					bHasSubItems = true;
-					return false;
-				});
-
-			const FContentBrowserItem CrumbFolderItem = ContentBrowserData->GetItemAtPath(*CrumbPath, EContentBrowserItemTypeFilter::IncludeFolders);
-			NavigationBar->PushPath(CrumbFolderItem.IsValid() ? CrumbFolderItem.GetDisplayName() : FText::FromString(Crumb), CrumbPath, bHasSubItems);
-
-			CrumbPath += TEXT("/");
-		}
+		ContentBrowserUtils::UpdateNavigationBar(LegacyContentSourceWidgets->NavigationBar, LegacyContentSourceWidgets->AssetViewPtr, LegacyContentSourceWidgets->PathViewPtr);
+	
+		CachedCanWriteToCurrentPath.Reset();
 	}
-	else if ( SourcesData.HasCollections() )
-	{
-		NewSourcesWidgetIndex = IsCollectionViewDocked() ? ContentBrowserSourcesWidgetSwitcherIndex::PathView : ContentBrowserSourcesWidgetSwitcherIndex::CollectionsView;
-
-		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-		TArray<FCollectionNameType> CollectionPathItems;
-
-		// Walk up the parents of this collection so that we can generate a complete path (this loop also adds the child collection to the array)
-		for (TOptional<FCollectionNameType> CurrentCollection = SourcesData.Collections[0]; 
-			CurrentCollection.IsSet(); 
-			CurrentCollection = CollectionManagerModule.Get().GetParentCollection(CurrentCollection->Name, CurrentCollection->Type)
-			)
-		{
-			CollectionPathItems.Insert(CurrentCollection.GetValue(), 0);
-		}
-
-		// Now add each part of the path to the breadcrumb trail
-		for (const FCollectionNameType& CollectionPathItem : CollectionPathItems)
-		{
-			const FString CrumbData = FString::Printf(TEXT("%s?%s"), *CollectionPathItem.Name.ToString(), *FString::FromInt(CollectionPathItem.Type));
-			
-			TArray<FCollectionNameType> ChildCollections;
-			CollectionManagerModule.Get().GetChildCollections(CollectionPathItem.Name, CollectionPathItem.Type, ChildCollections);
-			const bool bHasChildren = ChildCollections.Num() > 0;
-
-			FFormatNamedArguments Args;
-			Args.Add(TEXT("CollectionName"), FText::FromName(CollectionPathItem.Name));
-			const FText DisplayName = FText::Format(LOCTEXT("CollectionPathIndicator", "{CollectionName} (Collection)"), Args);
-
-			NavigationBar->PushPath(DisplayName, CrumbData, bHasChildren);
-		}
-	}
-	else
-	{
-		NavigationBar->PushPath(LOCTEXT("AllAssets", "All Assets"), TEXT(""), true); 
-	}
-
-	if (ActiveSourcesWidgetIndex != NewSourcesWidgetIndex)
-	{
-		ActiveSourcesWidgetIndex = NewSourcesWidgetIndex;
-		SourcesWidgetSwitcher->SetActiveWidgetIndex(ActiveSourcesWidgetIndex);
-	}
-
-	CachedCanWriteToCurrentPath.Reset();
 }
 
 void SContentBrowser::OnFilterChanged()
 {
 	TArray<TSharedRef<const FPathPermissionList>> CustomPermissionLists;
-	FARFilter Filter = FilterListPtr->GetCombinedBackendFilter(CustomPermissionLists);
-	AssetViewPtr->SetBackendFilter(Filter, &CustomPermissionLists);
+	FARFilter Filter = LegacyContentSourceWidgets->FilterListPtr->GetCombinedBackendFilter(CustomPermissionLists);
+	LegacyContentSourceWidgets->AssetViewPtr->SetBackendFilter(Filter, &CustomPermissionLists);
 
 	// Notify 'filter changed' delegate
 	FContentBrowserModule& ContentBrowserModule = FModuleManager::GetModuleChecked<FContentBrowserModule>( TEXT("ContentBrowser") );
@@ -4169,14 +4325,14 @@ FText SContentBrowser::GetPathText() const
 
 	if ( IsFilteredBySource() )
 	{
-		const FSourcesData& SourcesData = AssetViewPtr->GetSourcesData();
+		const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
 
 		// At least one source is selected
-		const int32 NumSources = SourcesData.VirtualPaths.Num() + SourcesData.Collections.Num();
+		const int32 NumSources = ContentSources.GetVirtualPaths().Num() + ContentSources.GetCollections().Num();
 
 		if (NumSources > 0)
 		{
-			PathLabelText = FText::FromName(SourcesData.HasVirtualPaths() ? SourcesData.VirtualPaths[0] : SourcesData.Collections[0].Name);
+			PathLabelText = FText::FromName(ContentSources.HasVirtualPaths() ? ContentSources.GetVirtualPaths()[0] : ContentSources.GetCollections()[0].Name);
 
 			if (NumSources > 1)
 			{
@@ -4194,8 +4350,8 @@ FText SContentBrowser::GetPathText() const
 
 bool SContentBrowser::IsFilteredBySource() const
 {
-	const FSourcesData& SourcesData = AssetViewPtr->GetSourcesData();
-	return !SourcesData.IsEmpty();
+	const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
+	return !ContentSources.IsEmpty();
 }
 
 void SContentBrowser::OnItemRenameCommitted(TArrayView<const FContentBrowserItem> Items)
@@ -4220,11 +4376,11 @@ void SContentBrowser::OnRenameRequested(const FContentBrowserItem& Item, EConten
 	{
 		if (ViewContext == EContentBrowserViewContext::AssetView)
 		{
-			AssetViewPtr->RenameItem(Item);
+			LegacyContentSourceWidgets->AssetViewPtr->RenameItem(Item);
 		}
 		else
 		{
-			PathViewPtr->RenameFolderItem(Item);
+			LegacyContentSourceWidgets->PathViewPtr->RenameFolderItem(Item);
 		}
 	}
 	else
@@ -4238,7 +4394,7 @@ void SContentBrowser::OnOpenedFolderDeleted()
 	// Since the contents of the asset view have just been deleted, set the selected path to the default "/Game"
 	TArray<FString> DefaultSelectedPaths;
 	DefaultSelectedPaths.Add(TEXT("/Game"));
-	PathViewPtr->SetSelectedPaths(DefaultSelectedPaths);
+	LegacyContentSourceWidgets->PathViewPtr->SetSelectedPaths(DefaultSelectedPaths);
 	PathSelected(TEXT("/Game"));
 }
 
@@ -4256,7 +4412,7 @@ void SContentBrowser::OnDuplicateRequested(TArrayView<const FContentBrowserItem>
 				const FContentBrowserItemDataTemporaryContext NewItemContext = OriginalItem.Duplicate();
 				if (NewItemContext.IsValid())
 				{
-					AssetViewPtr->NewFileItemRequested(NewItemContext);
+					LegacyContentSourceWidgets->AssetViewPtr->NewFileItemRequested(NewItemContext);
 				}
 			}
 			else
@@ -4313,67 +4469,235 @@ void SContentBrowser::OnDuplicateRequested(TArrayView<const FContentBrowserItem>
 
 void SContentBrowser::OnAssetViewRefreshRequested()
 {
-	AssetViewPtr->RequestSlowFullListRefresh();
+	LegacyContentSourceWidgets->AssetViewPtr->RequestSlowFullListRefresh();
 }
 
-void SContentBrowser::HandleCollectionRemoved(const FCollectionNameType& Collection)
+void SContentBrowser::HandleCollectionContainerAdded(const TSharedRef<ICollectionContainer>& CollectionContainer)
 {
-	FSourcesData NewSourcesData = AssetViewPtr->GetSourcesData();
-	if (NewSourcesData.Collections.RemoveSingle(Collection) > 0)
+	if (!CollectionContainer->IsHidden())
 	{
-		AssetViewPtr->SetSourcesData(NewSourcesData);
+		ShowCollectionContainer(CollectionContainer);
 	}
 
-	HistoryManager.RemoveHistoryData([&Collection](const FHistoryData& HistoryData)
-	{
-		return HistoryData.SourcesData.Collections.Num() == 1
-			&& HistoryData.SourcesData.VirtualPaths.Num() == 0
-			&& HistoryData.SourcesData.Collections.Contains(Collection);
-	});
+	CollectionContainer->OnIsHiddenChanged().AddSP(this, &SContentBrowser::HandleIsHiddenChanged);
+	CollectionContainer->OnCollectionRenamed().AddSP(this, &SContentBrowser::HandleCollectionRenamed);
+	CollectionContainer->OnCollectionDestroyed().AddSP(this, &SContentBrowser::HandleCollectionRemoved);
+	CollectionContainer->OnCollectionUpdated().AddSP(this, &SContentBrowser::HandleCollectionUpdated);
 }
 
-void SContentBrowser::HandleCollectionRenamed(const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection)
+void SContentBrowser::ShowCollectionContainer(const TSharedRef<ICollectionContainer>& CollectionContainer)
 {
-	FSourcesData NewSourcesData = AssetViewPtr->GetSourcesData();
-	if (NewSourcesData.Collections.RemoveSingle(OriginalCollection) > 0)
+	TArray<FSoftObjectPath> SelectedCollectionItems;
+	for (const FContentBrowserItem& SelectedAssetItem : LegacyContentSourceWidgets->AssetViewPtr->GetSelectedItems())
 	{
-		NewSourcesData.Collections.Add(NewCollection);
-		AssetViewPtr->SetSourcesData(NewSourcesData);
-	}
-
-	HistoryManager.RewriteHistoryData([&OriginalCollection, &NewCollection](FHistoryData& HistoryData)
-	{
-		if (HistoryData.SourcesData.Collections.RemoveSingle(OriginalCollection) > 0)
+		FSoftObjectPath CollectionItemId;
+		if (SelectedAssetItem.TryGetCollectionId(CollectionItemId))
 		{
-			HistoryData.SourcesData.Collections.Add(NewCollection);
+			SelectedCollectionItems.Add(CollectionItemId);
 		}
-	});
+	}
 
-	HistoryManager.RemoveHistoryData([&OriginalCollection](const FHistoryData& HistoryData)
+	int32 InsertIndex = INDEX_NONE;
+
+	TArray<TSharedPtr<ICollectionContainer>> CollectionContainers;
+	FCollectionManagerModule::GetModule().Get().GetVisibleCollectionContainers(CollectionContainers);
+
+	for (int32 Index = 0; Index < CollectionContainers.Num(); ++Index)
 	{
-		return HistoryData.SourcesData.Collections.Num() == 1
-			&& HistoryData.SourcesData.VirtualPaths.Num() == 0
-			&& HistoryData.SourcesData.Collections.Contains(OriginalCollection);
+		if (CollectionContainer == CollectionContainers[Index])
+		{
+			InsertIndex = Index;
+			break;
+		}
+
+		// Make sure FCollectionManagerModule and CollectionSources maintain the same order.
+		if (!ensure(Index < CollectionSources.Num() && CollectionContainers[Index] == CollectionSources[Index]->GetCollectionContainer()))
+		{
+			break;
+		}
+	}
+
+	AddSlotForCollectionContainer(InsertIndex, CollectionContainer).CollectionViewPtr->SetSelectedAssetPaths(SelectedCollectionItems);
+}
+
+void SContentBrowser::HandleCollectionContainerRemoved(const TSharedRef<ICollectionContainer>& CollectionContainer)
+{
+	CollectionContainer->OnIsHiddenChanged().RemoveAll(this);
+	CollectionContainer->OnCollectionRenamed().RemoveAll(this);
+	CollectionContainer->OnCollectionDestroyed().RemoveAll(this);
+	CollectionContainer->OnCollectionUpdated().RemoveAll(this);
+
+	HideCollectionContainer(CollectionContainer);
+}
+
+void SContentBrowser::HideCollectionContainer(const TSharedRef<ICollectionContainer>& CollectionContainer)
+{
+	RemoveSlotForCollectionContainer(CollectionContainer);
+
+	auto UpdateContentSources = [&CollectionContainer](const FAssetViewContentSources& ContentSources, FAssetViewContentSources& OutNewContentSources)
+		{
+			auto Predicate = [&CollectionContainer](const FCollectionRef& Collection)
+				{
+					return CollectionContainer == Collection.Container;
+				};
+
+			if (ContentSources.GetCollections().ContainsByPredicate(Predicate))
+			{
+				TArray<FCollectionRef> NewCollections = ContentSources.GetCollections();
+				NewCollections.RemoveAll(Predicate);
+
+				OutNewContentSources = ContentSources;
+				OutNewContentSources.SetCollections(NewCollections);
+				return true;
+			}
+			return false;
+		};
+
+	{
+		FAssetViewContentSources NewContentSources;
+		if (UpdateContentSources(LegacyContentSourceWidgets->AssetViewPtr->GetContentSources(), NewContentSources))
+		{
+			LegacyContentSourceWidgets->AssetViewPtr->SetContentSources(NewContentSources);
+		}
+	}
+
+	HistoryManager.RemoveHistoryData([&UpdateContentSources](FHistoryData& HistoryData)
+		{
+			FAssetViewContentSources NewContentSources;
+			if (UpdateContentSources(HistoryData.ContentSources, NewContentSources))
+			{
+				if (!NewContentSources.HasCollections())
+				{
+					// Remove the history if we removed the last collection.
+					return true;
+				}
+
+				HistoryData.ContentSources = MoveTemp(NewContentSources);
+			}
+			return false;
+		});
+}
+
+void SContentBrowser::HandleIsHiddenChanged(ICollectionContainer& CollectionContainer, bool bIsHidden)
+{
+	if (bIsHidden)
+	{
+		HideCollectionContainer(CollectionContainer.AsShared());
+	}
+	else
+	{
+		ShowCollectionContainer(CollectionContainer.AsShared());
+	}
+}
+
+void SContentBrowser::HandleCollectionRemoved(ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection)
+{
+	// Remove Collection from ContentSources.
+	auto UpdateContentSources = [&CollectionContainer, &Collection](const FAssetViewContentSources& ContentSources, FAssetViewContentSources& OutNewContentSources)
+		{
+			const int32 FoundIndex = ContentSources.GetCollections().IndexOfByPredicate([&CollectionContainer, &Collection](const FCollectionRef& CollectionRef)
+				{
+					return &CollectionContainer == CollectionRef.Container.Get() &&
+						Collection.Name == CollectionRef.Name &&
+						Collection.Type == CollectionRef.Type;
+				});
+			if (FoundIndex != INDEX_NONE)
+			{
+				TArray<FCollectionRef> NewCollections = ContentSources.GetCollections();
+				NewCollections.RemoveAt(FoundIndex);
+
+				OutNewContentSources = ContentSources;
+				OutNewContentSources.SetCollections(NewCollections);
+				return true;
+			}
+			return false;
+		};
+
+	{
+		FAssetViewContentSources NewContentSources;
+		if (UpdateContentSources(LegacyContentSourceWidgets->AssetViewPtr->GetContentSources(), NewContentSources))
+		{
+			LegacyContentSourceWidgets->AssetViewPtr->SetContentSources(NewContentSources);
+		}
+	}
+
+	HistoryManager.RemoveHistoryData([&UpdateContentSources](FHistoryData& HistoryData)
+	{
+		FAssetViewContentSources NewContentSources;
+		if (UpdateContentSources(HistoryData.ContentSources, NewContentSources))
+		{
+			if (!NewContentSources.HasCollections())
+			{
+				// Remove the history if we removed the last collection.
+				return true;
+			}
+
+			HistoryData.ContentSources = MoveTemp(NewContentSources);
+		}
+		return false;
 	});
 }
 
-void SContentBrowser::HandleCollectionUpdated(const FCollectionNameType& Collection)
+void SContentBrowser::HandleCollectionRenamed(ICollectionContainer& CollectionContainer, const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection)
 {
-	const FSourcesData& SourcesData = AssetViewPtr->GetSourcesData();
+	// Replaces OriginalCollection with NewCollection in ContentSources.
+	auto UpdateContentSources = [&CollectionContainer, &OriginalCollection, &NewCollection](const FAssetViewContentSources& ContentSources, FAssetViewContentSources& OutNewContentSources)
+		{
+			const int32 FoundIndex = ContentSources.GetCollections().IndexOfByPredicate([&CollectionContainer, &OriginalCollection](const FCollectionRef& Collection)
+				{
+					return &CollectionContainer == Collection.Container.Get() &&
+						OriginalCollection.Name == Collection.Name &&
+						OriginalCollection.Type == Collection.Type;
+				});
+			if (FoundIndex != INDEX_NONE)
+			{
+				TArray<FCollectionRef> NewCollections = ContentSources.GetCollections();
+				NewCollections[FoundIndex] = FCollectionRef(CollectionContainer.AsShared(), NewCollection);
+
+				OutNewContentSources = ContentSources;
+				OutNewContentSources.SetCollections(NewCollections);
+				return true;
+			}
+			return false;
+		};
+
+	{
+		FAssetViewContentSources NewContentSources;
+		if (UpdateContentSources(LegacyContentSourceWidgets->AssetViewPtr->GetContentSources(), NewContentSources))
+		{
+			LegacyContentSourceWidgets->AssetViewPtr->SetContentSources(NewContentSources);
+		}
+	}
+
+	HistoryManager.RewriteHistoryData([&UpdateContentSources](FHistoryData& HistoryData)
+		{
+			FAssetViewContentSources NewContentSources;
+			if (UpdateContentSources(HistoryData.ContentSources, NewContentSources))
+			{
+				HistoryData.ContentSources = MoveTemp(NewContentSources);
+			}
+		});
+}
+
+void SContentBrowser::HandleCollectionUpdated(ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection)
+{
+	const FAssetViewContentSources& ContentSources = LegacyContentSourceWidgets->AssetViewPtr->GetContentSources();
 
 	// If we're currently viewing the dynamic collection that was updated, make sure our active filter text is up-to-date
-	if (SourcesData.IsDynamicCollection() && SourcesData.Collections[0] == Collection)
+	if (ContentSources.IsDynamicCollection())
 	{
-		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
+		const FCollectionRef& DynamicCollection = ContentSources.GetCollections()[0];
+		if (DynamicCollection.Container.Get() == &CollectionContainer &&
+			DynamicCollection.Name == Collection.Name &&
+			DynamicCollection.Type == Collection.Type)
+		{
+			FString DynamicQueryString;
+			DynamicCollection.Container->GetDynamicQueryText(DynamicCollection.Name, DynamicCollection.Type, DynamicQueryString);
 
-		const FCollectionNameType& DynamicCollection = SourcesData.Collections[0];
-
-		FString DynamicQueryString;
-		CollectionManagerModule.Get().GetDynamicQueryText(DynamicCollection.Name, DynamicCollection.Type, DynamicQueryString);
-
-		const FText DynamicQueryText = FText::FromString(DynamicQueryString);
-		SetSearchBoxText(DynamicQueryText);
-		SearchBoxPtr->SetText(DynamicQueryText);
+			const FText DynamicQueryText = FText::FromString(DynamicQueryString);
+			SetSearchBoxText(DynamicQueryText);
+			LegacyContentSourceWidgets->SearchBoxPtr->SetText(DynamicQueryText);
+		}
 	}
 }
 
@@ -4381,9 +4705,8 @@ void SContentBrowser::HandlePathRemoved(const FName Path)
 {
 	HistoryManager.RemoveHistoryData([&Path](const FHistoryData& HistoryData)
 	{
-		return HistoryData.SourcesData.VirtualPaths.Num() == 1
-			&& HistoryData.SourcesData.Collections.Num() == 0
-			&& HistoryData.SourcesData.VirtualPaths.Contains(Path);
+		return HistoryData.ContentSources.GetVirtualPaths().Num() == 1
+			&& HistoryData.ContentSources.GetVirtualPaths().Contains(Path);
 	});
 }
 
@@ -4414,9 +4737,9 @@ void SContentBrowser::HandleItemDataUpdated(TArrayView<const FContentBrowserItem
 
 FText SContentBrowser::GetSearchAssetsHintText() const
 {
-	if (PathViewPtr.IsValid())
+	if (LegacyContentSourceWidgets->PathViewPtr.IsValid())
 	{
-		TArray<FContentBrowserItem> Paths = PathViewPtr->GetSelectedFolderItems();
+		TArray<FContentBrowserItem> Paths = LegacyContentSourceWidgets->PathViewPtr->GetSelectedFolderItems();
 		if (Paths.Num() > 0)
 		{
 			FString SearchHint = NSLOCTEXT( "ContentBrowser", "SearchBoxPartialHint", "Search" ).ToString();
@@ -4539,12 +4862,18 @@ void SContentBrowser::OnAssetSearchSuggestionFilter(const FText& SearchText, TAr
 		return FilterValue.IsEmpty() || InOther.Contains(FilterValue);
 	};
 
+	auto SortPredicate = [](const FAssetSearchBoxSuggestion& A, const FAssetSearchBoxSuggestion& B)
+	{
+		return A.DisplayName.CompareTo(B.DisplayName) < 0;
+	};
+
 	if (FilterKey.IsEmpty() || (FilterKey == TEXT("Type") || FilterKey == TEXT("Class")))
 	{
 		FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools");
 		TArray< TWeakPtr<IAssetTypeActions> > AssetTypeActionsList;
 		AssetToolsModule.Get().GetAssetTypeActionsList(AssetTypeActionsList);
 
+		const int32 StartIndex = PossibleSuggestions.Num();
 		const FText TypesCategoryName = NSLOCTEXT("ContentBrowser", "TypesCategoryName", "Types");
 		for (auto TypeActionsIt = AssetTypeActionsList.CreateConstIterator(); TypeActionsIt; ++TypeActionsIt)
 		{
@@ -4563,31 +4892,52 @@ void SContentBrowser::OnAssetSearchSuggestionFilter(const FText& SearchText, TAr
 				}
 			}
 		}
+
+		Algo::Sort(TArrayView<FAssetSearchBoxSuggestion>(PossibleSuggestions.GetData() + StartIndex, PossibleSuggestions.Num() - StartIndex), SortPredicate);
 	}
 
 	if (FilterKey.IsEmpty() || (FilterKey == TEXT("Collection") || FilterKey == TEXT("Tag")))
 	{
 		ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
 
-		TArray<FCollectionNameType> AllCollections;
-		CollectionManager.GetCollections(AllCollections);
+		TArray<TSharedPtr<ICollectionContainer>> CollectionContainers;
+		CollectionManager.GetVisibleCollectionContainers(CollectionContainers);
 
+		const int32 StartIndex = PossibleSuggestions.Num();
 		const FText CollectionsCategoryName = NSLOCTEXT("ContentBrowser", "CollectionsCategoryName", "Collections");
-		for (const FCollectionNameType& Collection : AllCollections)
+		TArray<FCollectionNameType> AllCollections;
+		for (const TSharedPtr<ICollectionContainer>& CollectionContainer : CollectionContainers)
 		{
-			FString CollectionName = Collection.Name.ToString();
-			FString CollectionSuggestion = FString::Printf(TEXT("Collection=%s"), *CollectionName);
-			if (PassesValueFilter(CollectionSuggestion))
+			AllCollections.Reset();
+			CollectionContainer->GetCollections(AllCollections);
+
+			for (const FCollectionNameType& Collection : AllCollections)
 			{
-				PossibleSuggestions.Add(FAssetSearchBoxSuggestion{ MoveTemp(CollectionSuggestion), FText::FromString(MoveTemp(CollectionName)), CollectionsCategoryName });
+				FString CollectionName = Collection.Name.ToString();
+				FString CollectionSuggestion = FString::Printf(TEXT("Collection=%s"), *CollectionName);
+				if (PassesValueFilter(CollectionSuggestion))
+				{
+					PossibleSuggestions.Add(FAssetSearchBoxSuggestion{ MoveTemp(CollectionSuggestion), FText::FromString(MoveTemp(CollectionName)), CollectionsCategoryName });
+				}
 			}
 		}
+
+		Algo::Sort(TArrayView<FAssetSearchBoxSuggestion>(PossibleSuggestions.GetData() + StartIndex, PossibleSuggestions.Num() - StartIndex), SortPredicate);
+
+		// Remove duplicate collection names (either from different containers or types).
+		PossibleSuggestions.SetNum(StartIndex + Algo::Unique(
+			TArrayView<FAssetSearchBoxSuggestion>(PossibleSuggestions.GetData() + StartIndex, PossibleSuggestions.Num() - StartIndex),
+			[](const FAssetSearchBoxSuggestion& A, const FAssetSearchBoxSuggestion& B)
+			{
+				return A.SuggestionString.Compare(B.SuggestionString) == 0;
+			}));
 	}
 
 	if (FilterKey.IsEmpty())
 	{
 		IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(AssetRegistryConstants::ModuleName).Get();
 
+		const int32 StartIndex = PossibleSuggestions.Num();
 		const FText MetaDataCategoryName = NSLOCTEXT("ContentBrowser", "MetaDataCategoryName", "Meta-Data");
 		FString TagNameStr;
 		AssetRegistry.ReadLockEnumerateAllTagToAssetDatas(
@@ -4601,6 +4951,8 @@ void SContentBrowser::OnAssetSearchSuggestionFilter(const FText& SearchText, TAr
 
 				return true;
 			});
+
+		Algo::Sort(TArrayView<FAssetSearchBoxSuggestion>(PossibleSuggestions.GetData() + StartIndex, PossibleSuggestions.Num() - StartIndex), SortPredicate);
 	}
 
 	SuggestionHighlightText = FText::FromString(FilterValue);
@@ -4630,7 +4982,11 @@ TSharedPtr<SWidget> SContentBrowser::GetItemContextMenu(TArrayView<const FConten
 		}
 	}
 
-	if (SelectedFolders.Num() > 0)
+	const bool bIsControlDown = FSlateApplication::Get().GetModifierKeys().IsControlDown();
+	const bool bIsAssetViewContext = ViewContext == EContentBrowserViewContext::AssetView;
+	const bool bShouldForceAddMenu = bIsControlDown && bIsAssetViewContext;
+
+	if (SelectedFolders.Num() > 0 && !bShouldForceAddMenu)
 	{
 		// Folders selected - show the folder menu
 
@@ -4638,25 +4994,11 @@ TSharedPtr<SWidget> SContentBrowser::GetItemContextMenu(TArrayView<const FConten
 		// This is important for determining which context menu may be open based on the asset selection for rename/delete operations
 		if (ViewContext != EContentBrowserViewContext::AssetView)
 		{
-			AssetViewPtr->ClearSelection();
+			LegacyContentSourceWidgets->AssetViewPtr->ClearSelection();
 		}
 
 		// Ensure the path context menu has the up-to-date list of paths being worked on
-		PathContextMenu->SetSelectedFolders(SelectedFolders);
-
-		if (!UToolMenus::Get()->IsMenuRegistered("ContentBrowser.FolderContextMenu"))
-		{
-			UToolMenu* Menu = UToolMenus::Get()->RegisterMenu("ContentBrowser.FolderContextMenu");
-			Menu->bCloseSelfOnly = true;
-			Menu->AddDynamicSection("Section", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
-			{
-				UContentBrowserFolderContext* Context = InMenu->FindContext<UContentBrowserFolderContext>();
-				if (Context && Context->ContentBrowser.IsValid())
-				{
-					Context->ContentBrowser.Pin()->PopulateFolderContextMenu(InMenu);
-				}
-			}));
-		}
+		LegacyContentSourceWidgets->PathContextMenu->SetSelectedFolders(SelectedFolders);
 
 		TArray<FString> SelectedPackagePaths;
 		bool bPhysicalPathExists = false;
@@ -4687,7 +5029,10 @@ TSharedPtr<SWidget> SContentBrowser::GetItemContextMenu(TArrayView<const FConten
 		UContentBrowserFolderContext* Context = NewObject<UContentBrowserFolderContext>();
 		Context->ContentBrowser = SharedThis(this);
 		// Note: This always uses the path view to manage the temporary folder item, even if the context menu came from the favorites view, as the favorites view can't make folders correctly
-		Context->OnCreateNewFolder = ViewContext == EContentBrowserViewContext::AssetView ? FOnCreateNewFolder::CreateSP(AssetViewPtr.Get(), &SAssetView::NewFolderItemRequested) : FOnCreateNewFolder::CreateSP(PathViewPtr.Get(), &SPathView::NewFolderItemRequested);
+		Context->OnCreateNewFolder = ViewContext == EContentBrowserViewContext::AssetView
+			? FOnCreateNewFolder::CreateSP(LegacyContentSourceWidgets->AssetViewPtr.Get(), &SAssetView::NewFolderItemRequested)
+			: FOnCreateNewFolder::CreateSP(LegacyContentSourceWidgets->PathViewPtr.Get(), &SPathView::NewFolderItemRequested);
+		
 		ContentBrowserUtils::CountPathTypes(SelectedPackagePaths, Context->NumAssetPaths, Context->NumClassPaths);
 
 		FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools");
@@ -4711,7 +5056,12 @@ TSharedPtr<SWidget> SContentBrowser::GetItemContextMenu(TArrayView<const FConten
 			// Include the items that are not folders to help the batch operations operate on these also.
 			DataContextObject->SelectedItems = SelectedItems;
 			DataContextObject->bCanBeModified = Context->bCanBeModified;
-			DataContextObject->ParentWidget = ViewContext == EContentBrowserViewContext::AssetView ? TSharedPtr<SWidget>(AssetViewPtr) : ViewContext == EContentBrowserViewContext::FavoriteView ? TSharedPtr<SWidget>(FavoritePathViewPtr) : TSharedPtr<SWidget>(PathViewPtr);
+			DataContextObject->ParentWidget = ViewContext == EContentBrowserViewContext::AssetView
+				? TSharedPtr<SWidget>(LegacyContentSourceWidgets->AssetViewPtr)
+				: ViewContext == EContentBrowserViewContext::FavoriteView
+						? TSharedPtr<SWidget>(LegacyContentSourceWidgets->FavoritePathViewPtr)
+						: TSharedPtr<SWidget>(LegacyContentSourceWidgets->PathViewPtr);
+			
 			MenuContext.AddObject(DataContextObject);
 		}
 
@@ -4727,13 +5077,13 @@ TSharedPtr<SWidget> SContentBrowser::GetItemContextMenu(TArrayView<const FConten
 		Context->SelectedPackagePaths = MoveTemp(SelectedPackagePaths);
 		return UToolMenus::Get()->GenerateWidget("ContentBrowser.FolderContextMenu", MenuContext);
 	}
-	else if (SelectedItems.Num() > 0)
+	else if (SelectedItems.Num() > 0 && !bShouldForceAddMenu)
 	{
 		// Files selected - show the file menu
 		checkf(ViewContext == EContentBrowserViewContext::AssetView, TEXT("File items were passed from a path view!"));
-		return AssetContextMenu->MakeContextMenu(SelectedItems, AssetViewPtr->GetSourcesData(), Commands);
+		return LegacyContentSourceWidgets->AssetContextMenu->MakeContextMenu(SelectedItems, LegacyContentSourceWidgets->AssetViewPtr->GetContentSources(), Commands);
 	}
-	else if (ViewContext == EContentBrowserViewContext::AssetView)
+	else if (ViewContext == EContentBrowserViewContext::AssetView || bShouldForceAddMenu)
 	{
 		// Nothing selected - show the new asset menu
 		return MakeAddNewContextMenu(EContentBrowserDataMenuContext_AddNewMenuDomain::AssetView, nullptr);
@@ -4747,7 +5097,7 @@ void SContentBrowser::PopulateFolderContextMenu(UToolMenu* Menu)
 	UContentBrowserFolderContext* Context = Menu->FindContext<UContentBrowserFolderContext>();
 	check(Context);
 
-	const TArray<FContentBrowserItem>& SelectedFolders = PathContextMenu->GetSelectedFolders();
+	const TArray<FContentBrowserItem>& SelectedFolders = LegacyContentSourceWidgets->PathContextMenu->GetSelectedFolders();
 
 	// We can only create folders when we have a single path selected
 	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
@@ -4797,7 +5147,7 @@ void SContentBrowser::PopulateFolderContextMenu(UToolMenu* Menu)
 		);
 	}
 
-	PathContextMenu->MakePathViewContextMenu(Menu);
+	LegacyContentSourceWidgets->PathContextMenu->MakePathViewContextMenu(Menu);
 }
 
 void SContentBrowser::CreateNewFolder(FString FolderPath, FOnCreateNewFolder InOnCreateNewFolder)
@@ -4836,13 +5186,13 @@ void SContentBrowser::CreateNewFolder(FString FolderPath, FOnCreateNewFolder InO
 
 void SContentBrowser::OpenNewContentBrowser()
 {
-	const TArray<FContentBrowserItem> SelectedFolders = PathContextMenu->GetSelectedFolders();
+	const TArray<FContentBrowserItem> SelectedFolders = LegacyContentSourceWidgets->PathContextMenu->GetSelectedFolders();
 	FContentBrowserSingleton::Get().SyncBrowserToItems(SelectedFolders, false, true, NAME_None, true);
 }
  
 const FContentBrowserInstanceConfig* SContentBrowser::GetConstInstanceConfig() const
 {
-	return ContentBrowser::GetConstInstanceConfig(InstanceName);
+	return ContentBrowserUtils::GetConstInstanceConfig(InstanceName);
 }
 
 FContentBrowserInstanceConfig* SContentBrowser::GetMutableInstanceConfig()
@@ -4886,7 +5236,6 @@ FContentBrowserInstanceConfig* SContentBrowser::CreateEditorConfigIfRequired()
 	InstanceConfig->bShowFolders = Settings->DisplayFolders;
 	InstanceConfig->bShowEmptyFolders = Settings->DisplayEmptyFolders;
 	InstanceConfig->bShowCppFolders = Settings->GetDisplayCppFolders();
-	InstanceConfig->bCollectionsDocked = Settings->GetDockCollections();
 	InstanceConfig->bFavoritesExpanded = Settings->GetDisplayFavorites();
 	InstanceConfig->bSearchAssetPaths = Settings->GetIncludeAssetPaths();
 	InstanceConfig->bSearchClasses = Settings->GetIncludeClassNames();

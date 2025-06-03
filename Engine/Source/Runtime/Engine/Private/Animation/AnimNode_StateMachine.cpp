@@ -7,6 +7,7 @@
 #include "Animation/AnimNode_TransitionPoseEvaluator.h"
 #include "Animation/AnimNode_Inertialization.h"
 #include "Animation/AnimStats.h"
+#include "Animation/AnimTrace.h"
 #include "Animation/BlendProfile.h"
 #include "Animation/AnimNode_LinkedAnimLayer.h"
 #include "Animation/ActiveStateMachineScope.h"
@@ -415,7 +416,7 @@ void FAnimNode_StateMachine::Update_AnyThread(const FAnimationUpdateContext& Con
 			// Reported as a symptom of a crash in UE-24732 for 4.10. This log message should not appear given changes to
 			// re-instancing in 4.11 (see CL 2823202). If it does appear we need to spot integrate CL 2823202 (and supporting 
 			// anim re-init changes, probably 2799786 & 2801372).
-			UE_LOG(LogAnimation, Warning, TEXT("FAnimNode_StateMachine::Update - Invalid current state, please report. Attempting to use state %d of %d in state machine %d (ptr 0x%x)"), CurrentState, Machine->States.Num(), StateMachineIndexInClass, Machine);
+			UE_LOG(LogAnimation, Warning, TEXT("FAnimNode_StateMachine::Update - Invalid current state, please report. Attempting to use state %d of %d in state machine %d (ptr 0x%" UPTRINT_x_FMT ")"), CurrentState, Machine->States.Num(), StateMachineIndexInClass, Machine);
 			UE_LOG(LogAnimation, Warning, TEXT("\t\tWhen updating AnimInstance: %s"), *Context.AnimInstanceProxy->GetAnimInstanceObject()->GetName())
 
 			return;
@@ -491,17 +492,20 @@ void FAnimNode_StateMachine::Update_AnyThread(const FAnimationUpdateContext& Con
 	if (ActiveTransitionArray.Num() > 0)
 	{
 		// Keep track of states that have blended out to avoid recalling their anim node state functions.
-		TSet<int32> BlendedOutStates;
+		TSet<int32, DefaultKeyFuncs<int32>, TInlineSetAllocator<4>> BlendedOutStates;
+		TArray<bool, TInlineAllocator<4>> FinishedTransitions;
+		FinishedTransitions.Init(false, ActiveTransitionArray.Num());
+
+		// Update the transitions prior to the states to ensure all transition alphas are correct
+		for (int32 Index = 0; Index < ActiveTransitionArray.Num(); ++Index)
+		{
+			ActiveTransitionArray[Index].Update(Context, CurrentState, /*out*/ FinishedTransitions[Index]);
+		}
 		
 		for (int32 Index = 0; Index < ActiveTransitionArray.Num(); ++Index)
 		{
 			// The custom graph will tick the needed states
-			bool bFinishedTrans = false;
-
-			// The custom graph will tick the needed states
-			ActiveTransitionArray[Index].Update(Context, CurrentState, /*out*/ bFinishedTrans);
-			
-			if (bFinishedTrans)
+			if (FinishedTransitions[Index])
 			{
 				// Trigger "Fully Blended Out" of any states that have any weight to them.
 				{
@@ -1028,7 +1032,7 @@ void FAnimNode_StateMachine::EvaluateTransitionStandardBlendInternal(FPoseContex
 
 		// If we have some skeleton remapping and the source data comes from another skeleton.
 		// This is a slightly slower path, so we made two branches, one with remapping and one without.
-		const FSkeletonRemapping& Remapping = UE::Anim::FSkeletonRemappingRegistry::Get().GetRemapping(Transition.BlendProfile->OwningSkeleton, Output.AnimInstanceProxy->GetSkeleton());
+		const FSkeletonRemapping& Remapping = UE::Anim::FSkeletonRemappingRegistry::Get().GetRemapping(Transition.BlendProfile->GetSkeleton(), Output.AnimInstanceProxy->GetSkeleton());
 		if (Remapping.IsValid())
 		{
 			for (const FCompactPoseBoneIndex TargetBoneIndex : Output.Pose.ForEachBoneIndex())
@@ -1071,6 +1075,8 @@ void FAnimNode_StateMachine::EvaluateTransitionStandardBlendInternal(FPoseContex
 	Output.Curve.Override(PreviousStateResult.Curve, 1.0 - Transition.Alpha);
 	Output.Curve.Accumulate(NextStateResult.Curve, Transition.Alpha);
 		
+	// reset attributes container as it can contain a previously handled active transition (and attributes expects blending into an empty container)
+	Output.CustomAttributes.Empty();
 	UE::Anim::Attributes::BlendAttributes({ PreviousStateResult.CustomAttributes, NextStateResult.CustomAttributes }, { 1.0f - Transition.Alpha, Transition.Alpha }, { 0, 1 }, Output.CustomAttributes);
 }
 
@@ -1115,6 +1121,9 @@ void FAnimNode_StateMachine::EvaluateTransitionCustomBlend(FPoseContext& Output,
 
 		// Copy curve over also, replacing current.
 		Output.Curve.CopyFrom(StatePoseResult.Curve);
+
+		// Copy attributes over, replacing current.
+		Output.CustomAttributes.CopyFrom(StatePoseResult.CustomAttributes);
 	}
 }
 

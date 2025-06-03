@@ -22,6 +22,7 @@ public class Engine : ModuleRules
 				"AudioMixer", 
 				"AudioMixerCore",
 				"InputCore",
+				"IoStoreOnDemand",
 				"MovieSceneCapture", 
 				"PacketHandler", 
 				"Renderer",
@@ -109,10 +110,12 @@ public class Engine : ModuleRules
 				"NetworkReplayStreaming",
 				"PhysicsCore",
 				"SignalProcessing",
+				"StateStream",
 				"AudioExtensions",
 				"DeveloperSettings",
 				"AudioLinkCore",
 				"CookOnTheFly",
+				"IoStoreOnDemandCore"
 			}
 		);
 
@@ -121,9 +124,10 @@ public class Engine : ModuleRules
 			PublicDependencyModuleNames.Add("ApplicationCore");
 		}
 
-		if (Target.bCompileIoStoreOnDemand && !Target.bBuildEditor)
+		if (Target.bCompileIoStoreOnDemand)
 		{
 			PrivateDependencyModuleNames.Add("IoStoreOnDemand");
+			PublicDefinitions.Add("UE_WITH_IOSTOREONDEMAND=1");
 		}
 
 		PublicIncludePathModuleNames.AddRange(
@@ -147,6 +151,7 @@ public class Engine : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[] {
 				"AnimationCore",
+				"AutoRTFM",
 				"AppFramework",
 				"BuildSettings",
 				"Networking",
@@ -166,6 +171,8 @@ public class Engine : ModuleRules
 				"Icmp",
 				"UniversalObjectLocator",
 				"XmlParser",
+				"IoStoreOnDemand",
+				"HTTP",
 			}
 		);
 
@@ -233,12 +240,16 @@ public class Engine : ModuleRules
 			);
 		}
 
-		CircularlyReferencedDependentModules.Add("GameplayTags");
-		CircularlyReferencedDependentModules.Add("Landscape");
-		CircularlyReferencedDependentModules.Add("UMG");
-		CircularlyReferencedDependentModules.Add("MaterialShaderQualitySettings");
-		CircularlyReferencedDependentModules.Add("CinematicCamera");
-		CircularlyReferencedDependentModules.Add("AudioMixer");
+		CircularlyReferencedDependentModules.AddRange(
+			[
+				"GameplayTags",
+				"Landscape",
+				"UMG",
+				"MaterialShaderQualitySettings",
+				"CinematicCamera",
+				"AudioMixer",
+				"MaterialUtilities",
+			]);
 		
 
 		if (Target.bCompileAgainstEditor)
@@ -314,6 +325,11 @@ public class Engine : ModuleRules
 
 			PrivateDependencyModuleNames.Add("LogVisualizer");
 			CircularlyReferencedDependentModules.Add("LogVisualizer");
+
+			PrivateIncludePathModuleNames.Add("GraphEditor");
+			PrivateDependencyModuleNames.Add("GraphEditor");
+
+			PrivateDependencyModuleNames.Add("MaterialEditor");
 
 			if (Target.Platform == UnrealTargetPlatform.Win64)
 			{
@@ -425,7 +441,8 @@ public class Engine : ModuleRules
 					"HierarchicalLODUtilities",
 					"LevelInstanceEditor",
 					"NaniteBuilder",
-					"MassEntityEditor"
+					"MassEntityEditor",
+					"SVGDistanceField"
 				}
 			);
 		}

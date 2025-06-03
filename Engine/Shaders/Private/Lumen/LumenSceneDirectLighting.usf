@@ -49,6 +49,8 @@ StructuredBuffer<uint> CardTiles;
 StructuredBuffer<uint> LightTileOffsetNumPerCardTile;
 StructuredBuffer<uint2> LightTilesPerCardTile;
 
+float CachedLightingPreExposure;
+
 #if WAVE_OP_WAVE_SIZE > 0 && COMPILER_SUPPORTS_WAVE_SIZE
 WAVESIZE(WAVE_OP_WAVE_SIZE)
 #endif
@@ -111,8 +113,7 @@ void LumenCardBatchDirectLightingCS(
 	#if WAVE_OP_WAVE_SIZE == 64
 		if (WaveActiveAllTrue(!IsVisibleToLight(ShadowMaskRay.ShadowFactor)) || WaveActiveAllTrue(IsVisibleToLight(ShadowMaskRay.ShadowFactor)))
 		{
-			FLumenLight LumenLight = LoadLumenLight(LightTile.LightIndex, float3(0, 0, 0), 0);
-			SetLumenCardTileShadowDownsampleFactorForLight(TileShadowDownsampleFactorLow, TileShadowDownsampleFactorHigh, LumenLight.PersistentId);
+			SetLumenCardTileShadowDownsampleFactorForLight(TileShadowDownsampleFactorLow, TileShadowDownsampleFactorHigh, LightTile.LightIndex);
 		}
 	#elif WAVE_OP_WAVE_SIZE == 32
 		// TODO: add wave32 support
@@ -128,5 +129,5 @@ void LumenCardBatchDirectLightingCS(
 		WriteLumenCardTileShadowDownsampleFactor(TileShadowDownsampleFactorLow, TileShadowDownsampleFactorHigh, AtlasCoord / CARD_TILE_SIZE, LumenCardScene.PhysicalAtlasSize.x / CARD_TILE_SIZE);
 	}
 
-	RWDirectLightingAtlas[AtlasCoord] = QuantizeForFloatRenderTarget(Irradiance, int3(AtlasCoord, View.StateFrameIndexMod8 + 1));
+	RWDirectLightingAtlas[AtlasCoord] = QuantizeForFloatRenderTarget(Irradiance * CachedLightingPreExposure, int3(AtlasCoord, View.StateFrameIndexMod8 + 1));
 }

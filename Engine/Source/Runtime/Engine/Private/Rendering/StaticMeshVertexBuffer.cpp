@@ -247,6 +247,16 @@ void FStaticMeshVertexBuffer::SerializeMetaData(FArchive& Ar)
 	InitTangentAndTexCoordStrides();
 }
 
+void FStaticMeshVertexBuffer::SetMetaData(uint32 InNumTexCoords, uint32 InNumVertices, bool bInUseFullPrecisionUVs, bool bInUseHighPrecisionTangentBasis)
+{
+	NumTexCoords = InNumTexCoords;
+	NumVertices = InNumVertices;
+	bUseFullPrecisionUVs = bInUseFullPrecisionUVs;
+	bUseHighPrecisionTangentBasis = bInUseHighPrecisionTangentBasis;
+
+	InitTangentAndTexCoordStrides();
+}
+
 void FStaticMeshVertexBuffer::ClearMetaData()
 {
 	NumTexCoords = NumVertices = 0;
@@ -316,7 +326,11 @@ void FStaticMeshVertexBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 	{
 		uint32       Stride = GetUseHighPrecisionTangentBasis() ? 8 : 4;
 		EPixelFormat Format = GetUseHighPrecisionTangentBasis() ? PF_R16G16B16A16_SNORM : PF_R8G8B8A8_SNORM;
-		TangentsSRV = RHICmdList.CreateShaderResourceView(TangentsVertexBuffer.VertexBufferRHI, Stride, Format);
+		TangentsSRV = RHICmdList.CreateShaderResourceView(
+			TangentsVertexBuffer.VertexBufferRHI,
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(Format));
 	}
 
 	const bool bHadTexCoordData = TexcoordData != nullptr;
@@ -326,7 +340,11 @@ void FStaticMeshVertexBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 	{
 		uint32       Stride = GetUseFullPrecisionUVs() ? 8 : 4;
 		EPixelFormat Format = GetUseFullPrecisionUVs() ? PF_G32R32F : PF_G16R16F;
-		TextureCoordinatesSRV = RHICmdList.CreateShaderResourceView(TexCoordVertexBuffer.VertexBufferRHI, Stride, Format);
+		TextureCoordinatesSRV = RHICmdList.CreateShaderResourceView(
+			TexCoordVertexBuffer.VertexBufferRHI,
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(Format));
 	}
 }
 

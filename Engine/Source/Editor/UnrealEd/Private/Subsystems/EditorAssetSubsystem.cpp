@@ -22,6 +22,18 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogEditorAssetSubsystem, Log, All);
 
+namespace UE::Editor::Private
+{
+	int32 AllowSavingAssetsDuringPIE = 0;
+}
+
+static FAutoConsoleVariableRef CVarAllowSavingAssetsDuringPIE(
+	TEXT("Editor.AllowSavingAssetsDuringPIE"),
+	UE::Editor::Private::AllowSavingAssetsDuringPIE,
+	TEXT("Allow assets to get saved during PIE through the EditorAssetSubsystem. Set to 0 (default) to disable and 1 to enable this option."),
+	ECVF_Default
+);
+
 namespace UE::EditorAssetUtils
 {
 	struct ErrorTag{};
@@ -1277,7 +1289,7 @@ bool UEditorAssetSubsystem::SaveLoadedAsset(UObject* AssetToSave, bool bOnlyIfIs
 {
 	TGuardValue<bool> UnattendedScriptGuard(GIsRunningUnattendedScript, true);
 
-	if (!EditorScriptingHelpers::CheckIfInEditorAndPIE() || !UE::EditorAssetUtils::EnsureAssetsLoaded())
+	if ((UE::Editor::Private::AllowSavingAssetsDuringPIE == 0 && !EditorScriptingHelpers::CheckIfInEditorAndPIE()) || !UE::EditorAssetUtils::EnsureAssetsLoaded())
 	{
 		return false;
 	}
@@ -1299,7 +1311,7 @@ bool UEditorAssetSubsystem::SaveLoadedAssets(const TArray<UObject*>& AssetsToSav
 {
 	TGuardValue<bool> UnattendedScriptGuard(GIsRunningUnattendedScript, true);
 
-	if (!EditorScriptingHelpers::CheckIfInEditorAndPIE() || !UE::EditorAssetUtils::EnsureAssetsLoaded())
+	if ((UE::Editor::Private::AllowSavingAssetsDuringPIE == 0 && !EditorScriptingHelpers::CheckIfInEditorAndPIE()) || !UE::EditorAssetUtils::EnsureAssetsLoaded())
 	{
 		return false;
 	}
@@ -1327,7 +1339,7 @@ bool UEditorAssetSubsystem::SaveAsset(const FString& AssetsToSave, bool bOnlyIfI
 {
 	TGuardValue<bool> UnattendedScriptGuard(GIsRunningUnattendedScript, true);
 
-	if (!EditorScriptingHelpers::CheckIfInEditorAndPIE() || !UE::EditorAssetUtils::EnsureAssetsLoaded())
+	if ((UE::Editor::Private::AllowSavingAssetsDuringPIE == 0 && !EditorScriptingHelpers::CheckIfInEditorAndPIE()) || !UE::EditorAssetUtils::EnsureAssetsLoaded())
 	{
 		return false;
 	}
@@ -1366,7 +1378,7 @@ bool UEditorAssetSubsystem::SaveDirectory(const FString& DirectoryPath, bool bOn
 	using UE::EditorAssetUtils::EPackageEnumerationFilter;
 	TGuardValue<bool> UnattendedScriptGuard(GIsRunningUnattendedScript, true);
 
-	if (!EditorScriptingHelpers::CheckIfInEditorAndPIE() || !UE::EditorAssetUtils::EnsureAssetsLoaded())
+	if ((UE::Editor::Private::AllowSavingAssetsDuringPIE == 0 && !EditorScriptingHelpers::CheckIfInEditorAndPIE()) || !UE::EditorAssetUtils::EnsureAssetsLoaded())
 	{
 		return false;
 	}
@@ -1467,7 +1479,7 @@ bool UEditorAssetSubsystem::MakeDirectory(const FString& DirectoryPath)
 	FString DirectoryPackageName = EditorScriptingHelpers::ConvertAnyPathToLongPackagePath(DirectoryPath, FailureReason);
 	if (DirectoryPackageName.IsEmpty())
 	{
-		UE_LOG(LogEditorAssetSubsystem, Error, TEXT("MakeDirectory failed: Could not convert the path. %s"), *DirectoryPath, *FailureReason);
+		UE_LOG(LogEditorAssetSubsystem, Error, TEXT("MakeDirectory failed: Could not convert the path '%s'. %s"), *DirectoryPath, *FailureReason);
 		return false;
 	}
 
@@ -1622,7 +1634,7 @@ TMap<FName, FString> UEditorAssetSubsystem::GetMetadataTagValues(UObject* Object
 #if WITH_EDITORONLY_DATA
 	if (Object)
 	{
-		TMap<FName, FString>* TagValues = UMetaData::GetMapForObject(Object);
+		TMap<FName, FString>* TagValues = FMetaData::GetMapForObject(Object);
 		if (TagValues != nullptr)
 		{
 			return *TagValues;
@@ -1651,7 +1663,7 @@ FString UEditorAssetSubsystem::GetMetadataTag(UObject* Object, FName Tag)
 		UE_LOG(LogEditorAssetSubsystem, Error, TEXT("GetMetadataTag failed: Object is null."));
 		return FString();
 	}
-	return Object->GetPackage()->GetMetaData()->GetValue(Object, Tag);
+	return Object->GetPackage()->GetMetaData().GetValue(Object, Tag);
 #else
 	return FString();
 #endif // WITH_EDITORONLY_DATA
@@ -1673,7 +1685,7 @@ void UEditorAssetSubsystem::SetMetadataTag(UObject* Object, FName Tag, const FSt
 		return;
 	}
 	Object->Modify();
-	Object->GetPackage()->GetMetaData()->SetValue(Object, Tag, *Value);
+	Object->GetPackage()->GetMetaData().SetValue(Object, Tag, *Value);
 #endif // WITH_EDITORONLY_DATA
 }
 
@@ -1693,7 +1705,7 @@ void UEditorAssetSubsystem::RemoveMetadataTag(UObject* Object, FName Tag)
 		return;
 	}
 	Object->Modify();
-	Object->GetPackage()->GetMetaData()->RemoveValue(Object, Tag);
+	Object->GetPackage()->GetMetaData().RemoveValue(Object, Tag);
 #endif // WITH_EDITORONLY_DATA
 }
 

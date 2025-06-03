@@ -147,10 +147,22 @@ public class ScyllaBlobIndex : IBlobIndex
 		await _mapper.DeleteAsync<ScyllaBlobIndexEntry>(new ScyllaBlobIndexEntry(ns.ToString(), id, region));
 	}
 
+	public async Task RemoveBlobFromAllRegionsAsync(NamespaceId ns, BlobId id, CancellationToken cancellationToken = default)
+	{
+		using TelemetrySpan scope = _tracer.BuildScyllaSpan("scylla.remove_blob_index_all_regions").SetAttribute("resource.name", $"{ns}.{id}");
+
+		await _mapper.DeleteAsync<ScyllaBlobIndexEntry>("WHERE namespace = ? AND blob_id = ?", ns.ToString(), id.HashData);
+	}
+	
 	public async Task<bool> BlobExistsInRegionAsync(NamespaceId ns, BlobId blobIdentifier, string? region = null, CancellationToken cancellationToken = default)
 	{
 		region ??= _jupiterSettings.CurrentValue.CurrentSite;
-		ScyllaBlobIndexEntry? entry = await _mapper.SingleOrDefaultAsync<ScyllaBlobIndexEntry>("WHERE namespace = ? AND blob_id = ? AND region = ?", ns.ToString(), blobIdentifier.HashData, region);
+		ScyllaBlobIndexEntry? entry;
+		{
+			using TelemetrySpan scope = _tracer.BuildScyllaSpan("scylla.get_blob_index").SetAttribute("resource.name", $"{ns}.{blobIdentifier}");
+
+			entry = await _mapper.SingleOrDefaultAsync<ScyllaBlobIndexEntry>("WHERE namespace = ? AND blob_id = ? AND region = ?", ns.ToString(), blobIdentifier.HashData, region);
+		}
 
 		bool blobMissing = entry == null;
 		if (blobMissing && _scyllaSettings.CurrentValue.MigrateFromOldBlobIndex)
@@ -193,7 +205,7 @@ public class ScyllaBlobIndex : IBlobIndex
 			regions.Add(blobIndex.Region);
 		}
 
-		if (regions.Any() && _scyllaSettings.CurrentValue.MigrateFromOldBlobIndex)
+		if (regions.Count == 0 && _scyllaSettings.CurrentValue.MigrateFromOldBlobIndex)
 		{
 			List<string>? oldRegions = await GetOldBlobRegionsAsync(ns, blob);
 			if (oldRegions == null)
@@ -208,8 +220,13 @@ public class ScyllaBlobIndex : IBlobIndex
 			}
 
 			// blob has been migrated lets return the old region list
-			return oldRegions;
+			regions = oldRegions;
 		}
+		if (regions.Count == 0)
+		{
+			throw new BlobNotFoundException(ns, blob);
+		}
+
 		return regions;
 	}
 

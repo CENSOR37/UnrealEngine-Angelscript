@@ -111,24 +111,6 @@ namespace Metasound
 
 			virtual ~TVariableOperator() = default;
 
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				checkNoEntry();
-				return FDataReferenceCollection{};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				checkNoEntry();
-				return FDataReferenceCollection{};
-			}
-
-			virtual void Bind(FVertexInterfaceData& InVertexData) const override
-			{
-				const_cast<TVariableOperator<DataType>*>(this)->BindInputs(InVertexData.GetInputs());
-				const_cast<TVariableOperator<DataType>*>(this)->BindOutputs(InVertexData.GetOutputs());
-			}
-
 			virtual void BindInputs(FInputVertexInterfaceData& InVertexData) override
 			{
 			}
@@ -222,24 +204,6 @@ namespace Metasound
 
 			virtual ~TVariableMutatorOperator() = default;
 
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				checkNoEntry();
-				return FDataReferenceCollection{};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				checkNoEntry();
-				return FDataReferenceCollection{};
-			}
-
-			virtual void Bind(FVertexInterfaceData& InVertexData) const override
-			{
-				const_cast<TVariableMutatorOperator<DataType>*>(this)->BindInputs(InVertexData.GetInputs());
-				const_cast<TVariableMutatorOperator<DataType>*>(this)->BindOutputs(InVertexData.GetOutputs());
-			}
-			
 			virtual void BindInputs(FInputVertexInterfaceData& InVertexData) override
 			{
 				using namespace VariableNames; 
@@ -395,24 +359,6 @@ namespace Metasound
 
 			virtual ~TVariableDeferredAccessorOperator() = default;
 
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				checkNoEntry();
-				return FDataReferenceCollection{};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				checkNoEntry();
-				return FDataReferenceCollection{};
-			}
-
-			virtual void Bind(FVertexInterfaceData& InVertexData) const override
-			{
-				const_cast<TVariableDeferredAccessorOperator<DataType>*>(this)->BindInputs(InVertexData.GetInputs());
-				const_cast<TVariableDeferredAccessorOperator<DataType>*>(this)->BindOutputs(InVertexData.GetOutputs());
-			}
-
 			virtual void BindInputs(FInputVertexInterfaceData& InVertexData) override
 			{
 				using namespace VariableNames; 
@@ -427,7 +373,7 @@ namespace Metasound
 				using namespace VariableNames; 
 
 				InVertexData.BindWriteVertex<FVariable>(METASOUND_GET_PARAM_NAME(OutputVariable), Variable);
-				InVertexData.BindReadVertex<DataType>(METASOUND_GET_PARAM_NAME(OutputData), Variable->GetDelayedDataReference());
+				Variable->BindDelayedDataReference(InVertexData, METASOUND_GET_PARAM_NAME(OutputData));
 			}
 
 		private:
@@ -511,24 +457,6 @@ namespace Metasound
 
 			virtual ~TVariableAccessorOperator() = default;
 
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				checkNoEntry();
-				return FDataReferenceCollection{};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				checkNoEntry();
-				return FDataReferenceCollection{};
-			}
-
-			virtual void Bind(FVertexInterfaceData& InVertexData) const override
-			{
-				const_cast<TVariableAccessorOperator<DataType>*>(this)->BindInputs(InVertexData.GetInputs());
-				const_cast<TVariableAccessorOperator<DataType>*>(this)->BindOutputs(InVertexData.GetOutputs());
-			}
-
 			virtual void BindInputs(FInputVertexInterfaceData& InVertexData) override
 			{
 				using namespace VariableNames; 
@@ -542,8 +470,8 @@ namespace Metasound
 			{
 				using namespace VariableNames; 
 
-				InVertexData.BindReadVertex<DataType>(METASOUND_GET_PARAM_NAME(OutputData), Variable->GetDataReference());
 				InVertexData.BindWriteVertex<FVariable>(METASOUND_GET_PARAM_NAME(OutputVariable), Variable);
+				Variable->BindDataReference(InVertexData, METASOUND_GET_PARAM_NAME(OutputData));
 			}
 
 		private:
@@ -556,7 +484,7 @@ namespace Metasound
 	/** Variable nodes initialize variable values. The output of a VariableNode
 	 * is a TVariable.  */
 	template<typename DataType>
-	class TVariableNode : public FNode
+	class TVariableNode : public FBasicNode
 	{
 		using FVariable = TVariable<DataType>;
 
@@ -592,7 +520,20 @@ namespace Metasound
 			);
 		}
 
-		static FNodeClassMetadata GetNodeMetadata()
+
+	public:
+		TVariableNode(const FVertexName& InNodeName, const FGuid& InInstanceID, FLiteral&& InLiteral)
+		: TVariableNode(MoveTemp(InLiteral), FNodeData{InNodeName, InInstanceID, DeclareVertexInterface()}, MakeShared<const FNodeClassMetadata>(CreateNodeClassMetadata()))
+		{
+		}
+
+		TVariableNode(FLiteral InLiteral, FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InClassMetadata)
+		: FBasicNode(MoveTemp(InNodeData), MoveTemp(InClassMetadata))
+		, Factory(MakeShared<FFactory>(MoveTemp(InLiteral)))
+		{
+		}
+
+		static FNodeClassMetadata CreateNodeClassMetadata()
 		{
 			FNodeClassMetadata Info;
 
@@ -613,14 +554,6 @@ namespace Metasound
 		}
 
 
-	public:
-		TVariableNode(const FVertexName& InNodeName, const FGuid& InInstanceID, FLiteral&& InLiteral)
-		: FNode(InNodeName, InInstanceID, GetNodeMetadata())
-		, Interface(DeclareVertexInterface())
-		, Factory(MakeShared<FFactory>(MoveTemp(InLiteral)))
-		{
-		}
-
 		virtual TSharedRef<IOperatorFactory, ESPMode::ThreadSafe> GetDefaultOperatorFactory() const override
 		{
 			return Factory;
@@ -628,25 +561,12 @@ namespace Metasound
 
 	private:
 
-		FVertexInterface Interface;
 		FOperatorFactorySharedRef Factory;
 	};
 
 	/** TVariableMutatorNode allows variable values to be set.  */
 	template<typename DataType>
-	class TVariableMutatorNode : public FNodeFacade
-	{
-
-	public:
-		TVariableMutatorNode(const FVertexName& InNodeName, const FGuid& InInstanceID)
-		: FNodeFacade(InNodeName, InInstanceID, TFacadeOperatorClass<MetasoundVariableNodesPrivate::TVariableMutatorOperator<DataType>>())
-		{
-		}
-
-		TVariableMutatorNode(const FNodeInitData& InInitData)
-		: TVariableMutatorNode(InInitData.InstanceName, InInitData.InstanceID)
-		{}
-	};
+	using TVariableMutatorNode = TNodeFacade<MetasoundVariableNodesPrivate::TVariableMutatorOperator<DataType>>;
 
 
 	/** TVariableDeferredAccessorNode provides access to the prior executions variable value.
@@ -654,35 +574,11 @@ namespace Metasound
 	 * order.
 	 */
 	template<typename DataType>
-	class TVariableDeferredAccessorNode : public FNodeFacade
-	{
-	public:
-
-		TVariableDeferredAccessorNode(const FVertexName& InNodeName, const FGuid& InInstanceID)
-		: FNodeFacade(InNodeName, InInstanceID, TFacadeOperatorClass<MetasoundVariableNodesPrivate::TVariableDeferredAccessorOperator<DataType>>())
-		{
-		}
-
-		TVariableDeferredAccessorNode(const FNodeInitData& InInitData)
-		: TVariableDeferredAccessorNode(InInitData.InstanceName, InInitData.InstanceID)
-		{}
-	};
+	using TVariableDeferredAccessorNode = TNodeFacade<MetasoundVariableNodesPrivate::TVariableDeferredAccessorOperator<DataType>>;
 
 	/** FGetVariable node provides delay free, cpu free access to a set variable. */
 	template<typename DataType>
-	class TVariableAccessorNode : public FNodeFacade
-	{
-	public:
-
-		TVariableAccessorNode(const FVertexName& InNodeName, const FGuid& InInstanceID)
-		: FNodeFacade(InNodeName, InInstanceID, TFacadeOperatorClass<MetasoundVariableNodesPrivate::TVariableAccessorOperator<DataType>>())
-		{
-		}
-
-		TVariableAccessorNode(const FNodeInitData& InInitData)
-		: TVariableAccessorNode(InInitData.InstanceName, InInitData.InstanceID)
-		{}
-	};
+	using TVariableAccessorNode = TNodeFacade<MetasoundVariableNodesPrivate::TVariableAccessorOperator<DataType>>;
 }
 
 #undef LOCTEXT_NAMESPACE // MetasoundGraphCore

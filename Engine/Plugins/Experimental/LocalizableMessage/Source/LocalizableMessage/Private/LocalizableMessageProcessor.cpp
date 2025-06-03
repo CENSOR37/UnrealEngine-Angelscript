@@ -62,8 +62,17 @@ FText FLocalizableMessageProcessor::Localize(const FLocalizableMessage& Message,
 	FText LocalizedText;
 	if (!Message.IsEmpty())
 	{
-		UE_AUTORTFM_OPEN{ LocalizedText = FText::AsLocalizable_Advanced(FTextKey(), Message.Key, Message.DefaultText); };
+		FTextId TextId;
+		if (UE::LocalizableMessageTextInterop::MessageKeyToTextId(Message.Key, TextId))
+		{
+			LocalizedText = FText::AsLocalizable_Advanced(TextId.GetNamespace(), TextId.GetKey(), Message.DefaultText);
+		}
+		else
+		{
+			LocalizedText = FText::AsCultureInvariant(Message.DefaultText);
+		}
 	}
+
 	if (FormatArguments.Num() > 0)
 	{
 		const bool bIsLocalized = !LocalizedText.ToString().Equals(Message.DefaultText);

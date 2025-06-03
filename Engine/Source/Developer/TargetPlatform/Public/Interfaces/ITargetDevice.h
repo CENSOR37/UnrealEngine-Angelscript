@@ -110,6 +110,10 @@ namespace TargetDeviceTypes
 		case ETargetDeviceTypes::Tablet:
 			return FString("Tablet");
 
+		case ETargetDeviceTypes::HMD:
+			return FString("HMD");
+
+		case ETargetDeviceTypes::Indeterminate:
 		default:
 			return FString("Indeterminate");
 		}
@@ -143,6 +147,7 @@ namespace TargetDeviceConnectionTypes
 		case ETargetDeviceConnectionTypes::Proprietary:
 			return FString("Proprietary");
 
+		case ETargetDeviceConnectionTypes::Unknown:
 		default:
 			return FString("Unknown");
 		}
@@ -298,6 +303,16 @@ public:
 	 */
 	virtual FString GetOSVersion() const {return FString();};
 
+	/**
+	 * Gets the device architecture.
+	 *
+	 * @return Device Architecture.
+	 */
+	virtual FStringView GetArchitecture() const
+	{
+		return {};
+	}
+	
 	/**
 	 * Gets the device connection type.
 	 * 

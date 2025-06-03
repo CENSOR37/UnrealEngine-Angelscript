@@ -30,6 +30,7 @@ namespace UnrealBuildTool.Rules
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
 				{
+					"AdvancedPreviewScene",
 					"AppFramework",
 					"ApplicationCore",
 					"AssetDefinition",
@@ -37,6 +38,7 @@ namespace UnrealBuildTool.Rules
 					"AssetRegistry",
 					"BlueprintGraph",
 					"ContentBrowser",
+					"ContentBrowserData",
 					"DesktopWidgets",
 					"DetailCustomizations",
 					"DeveloperSettings",
@@ -52,6 +54,7 @@ namespace UnrealBuildTool.Rules
 					"KismetWidgets",
 					"PCG",
 					"PropertyEditor",
+					"RHI",
 					"RenderCore",
 					"Slate",
 					"SlateCore",

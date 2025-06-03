@@ -6,10 +6,12 @@
 #include "InputTriggers.h"
 #include "EnhancedInputActionDelegateBinding.generated.h"
 
+#define UE_API ENHANCEDINPUT_API
+
 class UInputComponent;
 
 USTRUCT()
-struct ENHANCEDINPUT_API FBlueprintEnhancedInputActionBinding
+struct FBlueprintEnhancedInputActionBinding
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -27,8 +29,8 @@ struct ENHANCEDINPUT_API FBlueprintEnhancedInputActionBinding
 
 
 
-UCLASS()
-class ENHANCEDINPUT_API UEnhancedInputActionDelegateBinding : public UInputDelegateBinding
+UCLASS(MinimalAPI)
+class UEnhancedInputActionDelegateBinding : public UInputDelegateBinding
 {
 	GENERATED_UCLASS_BODY()
 
@@ -36,12 +38,12 @@ class ENHANCEDINPUT_API UEnhancedInputActionDelegateBinding : public UInputDeleg
 	TArray<FBlueprintEnhancedInputActionBinding> InputActionDelegateBindings;
 
 	//~ Begin UInputDelegateBinding Interface
-	virtual void BindToInputComponent(UInputComponent* InputComponent, UObject* ObjectToBindTo) const override;
+	UE_API virtual void BindToInputComponent(UInputComponent* InputComponent, UObject* ObjectToBindTo) const override;
 	//~ End UInputDelegateBinding Interface
 };
 
-UCLASS()
-class ENHANCEDINPUT_API UEnhancedInputActionValueBinding : public UInputDelegateBinding
+UCLASS(MinimalAPI)
+class UEnhancedInputActionValueBinding : public UInputDelegateBinding
 {
 	GENERATED_UCLASS_BODY()
 
@@ -49,12 +51,8 @@ class ENHANCEDINPUT_API UEnhancedInputActionValueBinding : public UInputDelegate
 	TArray<FBlueprintEnhancedInputActionBinding> InputActionValueBindings;
 
 	//~ Begin UInputDelegateBinding Interface
-	virtual void BindToInputComponent(UInputComponent* InputComponent, UObject* ObjectToBindTo) const override;
+	UE_API virtual void BindToInputComponent(UInputComponent* InputComponent, UObject* ObjectToBindTo) const override;
 	//~ End UInputDelegateBinding Interface
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "Engine/EngineBaseTypes.h"
-#include "EnhancedPlayerInput.h"
-#endif
+#undef UE_API

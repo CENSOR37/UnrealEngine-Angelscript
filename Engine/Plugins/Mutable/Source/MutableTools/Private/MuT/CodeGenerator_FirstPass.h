@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "MuR/MutableMemory.h"
 #include "MuR/Ptr.h"
 #include "MuR/RefCounted.h"
 #include "MuT/AST.h"
@@ -24,13 +23,71 @@
 #include "MuT/NodeSurfaceNew.h"
 #include "MuT/NodeSurfaceVariation.h"
 #include "MuT/NodeSurfaceSwitch.h"
+#include "MuT/NodeMeshParameter.h"
 #include "MuT/ASTOpParameter.h"
 #include "MuT/ErrorLog.h"
+#include "Async/Mutex.h"
 
 namespace mu
 {
-	class Layout;
+	class FLayout;
 	struct FObjectState;
+
+	/** */
+	struct FGeneratedLayout
+	{
+		TSharedPtr<const FLayout> Layout;
+		Ptr<const NodeLayout> Source;
+
+		FORCEINLINE bool operator==(const FGeneratedLayout& Other) const
+		{
+			return Layout == Other.Layout
+				&& Source == Other.Source;
+		}
+	};
+
+	/** Store the results of the code generation of a mesh. */
+	struct FMeshGenerationResult
+	{
+		//! Mesh after all code tree is applied
+		Ptr<ASTOp> MeshOp;
+
+		//! Original base mesh before removes, morphs, etc.
+		Ptr<ASTOp> BaseMeshOp;
+
+		/** Generated node layouts with their own block ids. */
+		TArray<FGeneratedLayout> GeneratedLayouts;
+
+		/** TODO: The following members seem related to surface-sharing data and not actual mesh generation result. Maybe they should be moved to a different struct.  */
+		TArray<Ptr<ASTOp>> LayoutOps;
+
+		struct FExtraLayouts
+		{
+			/** Source node layouts to use with these extra mesh. They don't have block ids. */
+			TArray<FGeneratedLayout> GeneratedLayouts;
+			Ptr<ASTOp> Condition;
+			Ptr<ASTOp> MeshFragment;
+		};
+		TArray< FExtraLayouts > ExtraMeshLayouts;
+	};
+
+	using FMeshTask = UE::Tasks::TTask<FMeshGenerationResult>;
+
+	struct FSurfaceGenerationResult
+	{
+		Ptr<ASTOp> SurfaceOp;
+	};
+
+	using FSurfaceTask = UE::Tasks::TTask<FSurfaceGenerationResult>;
+
+
+	struct FGenericGenerationResult
+	{
+		Ptr<ASTOp> Op;
+	};
+
+	using FLODTask = UE::Tasks::TTask<FGenericGenerationResult>;
+	using FComponentTask = UE::Tasks::TTask<FGenericGenerationResult>;
 
 	/** First pass of the code generation process.
 	 * It collects data about the object hierarchy, the conditions for each object and the global modifiers.
@@ -41,7 +98,7 @@ namespace mu
 
 		FirstPassGenerator();
 
-        void Generate(Ptr<ErrorLog>, const Node* Root, bool bIgnoreStates, class CodeGenerator*);
+        void Generate(TSharedPtr<FErrorLog>, const Node* Root, bool bIgnoreStates, class CodeGenerator*);
 
 	private:
 
@@ -134,8 +191,10 @@ namespace mu
             Ptr<ASTOp> FinalCondition;
 
             // This is filled in the final code generation pass
-            Ptr<ASTOp> ResultSurfaceOp;
+			FSurfaceTask ResultSurfaceTask;
             Ptr<ASTOp> ResultMeshOp;
+
+			bool operator==(const FSurface&) const = default;
         };
 		TArray<FSurface> Surfaces;
 
@@ -183,12 +242,23 @@ namespace mu
         };
         TArray<FTag> Tags;
 
-        /** Accumulate the model states found while generating code, with their generated root nodes. */
-        typedef TArray< TPair<FObjectState, const Node*> > StateList;
+        /** Accumulate the model states found while generating code. */
+        typedef TArray< FObjectState > StateList;
         StateList States;
 
-		/** Parameters added for every node. */
-		TMap< Ptr<const Node>, Ptr<ASTOpParameter> > ParameterNodes;
+		/** FParameters added for every node. */
+		struct FSafeParameterNodes
+		{
+			/** Lock this mutex before accessing any data in the struct. */
+			UE::FMutex Mutex;
+
+			/** Cache for generic parameters. */
+			TMap< Ptr<const Node>, Ptr<ASTOpParameter> > GenericParametersCache;
+
+			/** For mesh parameters we generate a different result for each LOD. */
+			TMap< Ptr<const NodeMeshParameter>, TArray<TPair<Ptr<ASTOpParameter>, FMeshGenerationResult>> > MeshParametersCache;
+		};
+		FSafeParameterNodes ParameterNodes;
 
 	private:
 
@@ -215,7 +285,7 @@ namespace mu
 		CodeGenerator* Generator = nullptr;
 
         //!
-        Ptr<ErrorLog> ErrorLog;
+		TSharedPtr<FErrorLog> ErrorLog;
 	};
 
 }

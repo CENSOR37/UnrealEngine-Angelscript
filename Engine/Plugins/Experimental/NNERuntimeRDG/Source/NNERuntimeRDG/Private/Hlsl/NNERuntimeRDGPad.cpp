@@ -6,7 +6,7 @@
 #include "NNEHlslShadersPadCS.h"
 #include "NNERuntimeRDGHlslHelper.h"
 #include "Helper/NNERuntimeRDGOperatorHelper.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 
 namespace UE::NNERuntimeRDG::Private::Hlsl
@@ -32,17 +32,17 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			CheckInputTensorCount(InputTensors.Num());
 			check(OutputTensors.Num() == 1);
 
-			const NNE::Internal::FTensor& X = *InputTensors[0];
+			const FTensor& X = *InputTensors[0];
 			const int32 Rank = X.GetShape().Rank();
 
 			if constexpr (Version >= 11)
 			{
-				const NNE::Internal::FTensorRef PadsTensor = InputTensors[1];
+				const FTensorRef PadsTensor = InputTensors[1];
 				if(!PadsTensor->IsConstant())
 				{
 					UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("Pad: Input 'pads' (name: %s) should be constant."), *PadsTensor->GetName());
@@ -51,7 +51,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 				if (InputTensors.Num() >= 3 && !InputTensors[2]->IsEmpty())
 				{
-					const NNE::Internal::FTensor& ValueTensor = *InputTensors[2];
+					const FTensor& ValueTensor = *InputTensors[2];
 
 					if(!ValueTensor.HasPreparedData())
 					{
@@ -70,7 +70,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 				if (InputTensors.Num() >= 4 && !InputTensors[3]->IsEmpty())
 				{
-					const NNE::Internal::FTensorRef AxesTensor = InputTensors[3];
+					const FTensorRef AxesTensor = InputTensors[3];
 
 					if(!AxesTensor->IsConstant())
 					{
@@ -154,7 +154,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		};
 
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			using namespace UE::NNEHlslShaders::Internal;
 			
@@ -240,16 +240,16 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 	};
 
 	template<int Version>
-	bool ValidatePadOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidatePadOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddOptional(TEXT("mode"), ENNEAttributeDataType::String);
+		AttributeValidator.AddOptional(TEXT("mode"), ENNERuntimeRDGDataAttributeDataType::String);
 		if constexpr (Version < 11)
 		{
-			AttributeValidator.AddRequired(TEXT("pads"), ENNEAttributeDataType::Int32Array);
-			AttributeValidator.AddOptional(TEXT("value"), ENNEAttributeDataType::Float);
+			AttributeValidator.AddRequired(TEXT("pads"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
+			AttributeValidator.AddOptional(TEXT("value"), ENNERuntimeRDGDataAttributeDataType::Float);
 		}
 		bIsValid &= AttributeValidator.Validate(AttributeMap);
 		

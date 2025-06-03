@@ -12,7 +12,6 @@ class FGrid;
 class FIsoNode;
 class FIsoInnerNode;
 class FIsoSegment;
-class FPoint2D;
 
 enum class EConnectionType : uint8
 {
@@ -43,7 +42,7 @@ struct FSegment
 	/**
 	 * WARNING StartPoint, EndPoint must be defined in EGridSpace::UniformScaled
 	 */
-	FSegment(const double Tolerance, const FPoint2D& StartPoint, const FPoint2D& EndPoint)
+	FSegment(const double Tolerance, const FVector2d& StartPoint, const FVector2d& EndPoint)
 		: Segment2D(StartPoint, EndPoint)
 		, Boundary(StartPoint, EndPoint, Tolerance)
 	{
@@ -65,12 +64,12 @@ struct FSegment
 
 	static EConnectionType IsSuperimposed(const FSegment2D& SegmentAB, const FSegment2D& SegmentCD, bool bSameOrientation)
 	{
-		const FPoint2D AB = SegmentAB.GetVector().Normalize();
-		const FPoint2D CD = SegmentCD.GetVector().Normalize();
+		const FVector2d AB = SegmentAB.GetVector().GetSafeNormal();
+		const FVector2d CD = SegmentCD.GetVector().GetSafeNormal();
 		const double ParallelCoef = AB ^ CD;
 		if (FMath::IsNearlyZero(ParallelCoef, DOUBLE_KINDA_SMALL_NUMBER))
 		{
-			const double OrientationCoef = AB * CD;
+			const double OrientationCoef = AB | CD;
 			if ((OrientationCoef >= 0) == bSameOrientation)
 			{
 				return EConnectionType::SuperimposedByOrOn;
@@ -79,7 +78,7 @@ struct FSegment
 		return EConnectionType::StartFrom;
 	};
 
-	EConnectionType DoesItStartFromAndSuperimposed(const FIsoNode* StartNode, const FPoint2D* EndPoint, const FSegment2D& InSegment) const
+	EConnectionType DoesItStartFromAndSuperimposed(const FIsoNode* StartNode, const FVector2d* EndPoint, const FSegment2D& InSegment) const
 	{
 		if (GetFirstNode() == StartNode)
 		{
@@ -95,7 +94,7 @@ struct FSegment
 		return EConnectionType::DoesntStartFrom;
 	}
 
-	EConnectionType DoesItStartFromAndSuperimposed(const FPoint2D* StartPoint, const FPoint2D* EndPoint, const FSegment2D& InSegment) const
+	EConnectionType DoesItStartFromAndSuperimposed(const FVector2d* StartPoint, const FVector2d* EndPoint, const FSegment2D& InSegment) const
 	{
 		return EConnectionType::DoesntStartFrom;
 	}
@@ -183,8 +182,8 @@ struct FSegment : public IntersectionToolBase::FSegment
 
 	FSegment(const FGrid& Grid, const double Tolerance, const FIsoSegment& InSegment);
 	FSegment(const FGrid& Grid, const double Tolerance, const FIsoNode& StartNode, const FIsoNode& EndNode);
-	FSegment(const FGrid& Grid, const double Tolerance, const FIsoNode& StartNode, const FPoint2D& EndPoint);
-	FSegment(const FGrid& Grid, const double Tolerance, const FPoint2D& StartPoint, const FPoint2D& EndPoint)
+	FSegment(const FGrid& Grid, const double Tolerance, const FIsoNode& StartNode, const FVector2d& EndPoint);
+	FSegment(const FGrid& Grid, const double Tolerance, const FVector2d& StartPoint, const FVector2d& EndPoint)
 		: IntersectionToolBase::FSegment(Tolerance, StartPoint, EndPoint)
 		, IsoSegment(nullptr)
 	{
@@ -444,7 +443,7 @@ public:
 		Segments.Emplace(Grid, Tolerance, Segment);
 	}
 
-	void AddSegment(const FPoint2D& StartPoint, const FPoint2D& EndPoint)
+	void AddSegment(const FVector2d& StartPoint, const FVector2d& EndPoint)
 	{
 		bSegmentsAreSorted = false;
 		Segments.Emplace(Grid, Tolerance, StartPoint, EndPoint);
@@ -479,7 +478,7 @@ public:
 	/**
 	 * WARNING StartPoint, EndPoint must be defined in EGridSpace::UniformScaled
 	 */
-	bool DoesIntersect(const FPoint2D& StartPoint, const FPoint2D& EndPoint) const
+	bool DoesIntersect(const FVector2d& StartPoint, const FVector2d& EndPoint) const
 	{
 		return TIntersectionSegmentTool<IntersectionSegmentTool::FSegment>::FindIntersectingSegment(&StartPoint, &EndPoint) != nullptr;
 	}
@@ -488,7 +487,7 @@ public:
 	 * Allow StartNode to be connected to one segment
 	 * WARNING EndPoint must be defined in EGridSpace::UniformScaled
 	 */
-	bool DoesIntersect(const FIsoNode& StartNode, const FPoint2D& EndPoint) const
+	bool DoesIntersect(const FIsoNode& StartNode, const FVector2d& EndPoint) const
 	{
 		return TIntersectionSegmentTool<IntersectionSegmentTool::FSegment>::FindIntersectingSegment(&StartNode, &EndPoint) != nullptr;
 	}

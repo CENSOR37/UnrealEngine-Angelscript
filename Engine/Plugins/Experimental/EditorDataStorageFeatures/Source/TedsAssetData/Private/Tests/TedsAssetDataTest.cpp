@@ -9,7 +9,6 @@
 #include "Containers/UnrealString.h"
 #include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Common/TypedElementHandles.h"
-#include "Elements/Framework/TypedElementIndexHasher.h"
 #include "Elements/Framework/TypedElementRegistry.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Misc/ScopeExit.h"
@@ -67,11 +66,11 @@ bool FTedsAssetDataTest::RunTest(const FString& Parameters)
 
 	// Do a sanity check that the data from the asset registry exist in Teds
 	using namespace UE::Editor::DataStorage;
-	const IEditorDataStorageProvider* Database = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+	const ICoreProvider* Database = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 	
 	for (const TPair<FName, int32>& PathAndAssetCount : AssetRegistryPathsAndAssetCount)
 	{
-		RowHandle Row = Database->FindIndexedRow(GenerateIndexHash(PathAndAssetCount.Key));
+		RowHandle Row = Database->LookupMappedRow(FMapKeyView(PathAndAssetCount.Key));
 		bool bHadError = false;
 		bHadError |= !TestTrue(TEXT("Asset registry folder/path is indexed in TEDS"), Row != InvalidRowHandle);
 
@@ -82,11 +81,6 @@ bool FTedsAssetDataTest::RunTest(const FString& Parameters)
 		}
 
 		bHadError |= !TestEqual(TEXT("Path Stored In TEDS Match Path From Asset Registry"), NameStoredInTeds, PathAndAssetCount.Key);
-
-		if (const FAssetsInPathColumn_Experimental* AssetsInPathColumn = Database->GetColumn<FAssetsInPathColumn_Experimental>(Row))
-		{
-			bHadError |= !TestEqual(TEXT("Teds should have the same assets amount in a path as the asset registry has."), AssetsInPathColumn->AssetsRow.Num(), PathAndAssetCount.Value);
-		}
 
 		if (bHadError)
 		{
@@ -109,30 +103,13 @@ bool FTedsAssetDataTest::RunTest(const FString& Parameters)
 		// Verse package don't emit asset added event so we will ignore those for the test to avoid false errors
 		if (!FPackageName::IsVersePackage(Builder))
 		{ 
-			RowHandle Row = Database->FindIndexedRow(GenerateIndexHash(AssetData.GetSoftObjectPath()));
+			RowHandle Row = Database->LookupMappedRow(FMapKey(AssetData.GetSoftObjectPath()));
 
 			bool bHadError = false;
 
 			bHadError |= !TestTrue(TEXT("Asset registry asset path is indexed in TEDS"), Row != InvalidRowHandle);
 
 			bHadError |= !TestNotNull(TEXT("Teds doesn't have a asset column for an asset of the asset registry"), Database->GetColumn<FAssetDataColumn_Experimental>(Row));
-
-			if (!Database->GetColumn<FUnresolvedAssetsInPathColumn_Experimental>(Row))
-			{
-				RowHandle PathRow = Database->FindIndexedRow(GenerateIndexHash(AssetData.PackagePath));
-			
-				const FAssetsInPathColumn_Experimental* AssetsInPathColumn = Database->GetColumn<FAssetsInPathColumn_Experimental>(PathRow);
-
-				const bool bPassNullTest = TestNotNull(TEXT("Asset in path column does exist for the package path of the asset"), AssetsInPathColumn);
-				if (bPassNullTest)
-				{
-					bHadError |= !TestTrue(TEXT("The asset is stored properly in the assets in path column"), AssetsInPathColumn->AssetsRow.Contains(Row));
-				}
-				else
-				{
-					bHadError = true;
-				}
-			}
 
 			if (bHadError)
 			{

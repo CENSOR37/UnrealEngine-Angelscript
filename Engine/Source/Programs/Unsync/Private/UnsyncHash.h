@@ -49,7 +49,7 @@ enum class EHashType : uint8 {
 	Unknown_256,
 	MD5,		 // Standard 128 bit MD5
 	Blake3_128,	 // Blake3 hash, truncated to 128 bits
-	Blake3_160,	 // Blake3 hash, truncated to 128 bits, AKA Unreal Engine IoHash
+	Blake3_160,	 // Blake3 hash, truncated to 160 bits, AKA Unreal Engine IoHash
 	Blake3_256,	 // Blake3 hash, full 256 bits
 };
 
@@ -297,6 +297,49 @@ HashBlake3String(const std::wstring& Str)
 {
 	return HashBlake3Bytes<HashResultType>((const uint8*)Str.c_str(), Str.length() * sizeof(Str[0]));
 }
+
+class alignas(8) FBlake3Hasher
+{
+public:
+	FBlake3Hasher();
+
+	void	 Update(const void* Data, size_t Size);
+	FHash256 Finalize();
+	void	 Reset();
+
+private:
+	static constexpr size_t STATE_SIZE = 1912;
+	uint8 State[STATE_SIZE];
+};
+
+class alignas(8) FMD5Hasher
+{
+public:
+	FMD5Hasher();
+
+	void	 Update(const void* Data, size_t Size);
+	FHash128 Finalize();
+	void	 Reset();
+
+private:
+	static constexpr size_t STATE_SIZE = 88;
+	uint8					State[STATE_SIZE];
+};
+
+class FStrongHasher
+{
+public:
+	FStrongHasher(EStrongHashAlgorithmID InAlgorithm) : Algorithm(InAlgorithm) {}
+
+	void		 Reset();
+	void		 Update(const void* Data, uint64 Size);
+	FGenericHash Finalize();
+
+private:
+	const EStrongHashAlgorithmID Algorithm;
+	FBlake3Hasher				 Blake3;
+	FMD5Hasher					 MD5;
+};
 
 FHash128 HashMd5Bytes(const uint8* Data, uint64 Size);
 

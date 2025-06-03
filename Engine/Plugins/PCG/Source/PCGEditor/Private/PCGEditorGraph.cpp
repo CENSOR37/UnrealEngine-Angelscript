@@ -3,15 +3,18 @@
 #include "PCGEditorGraph.h"
 
 #include "PCGEdge.h"
-#include "PCGEditorGraphNode.h"
-#include "PCGEditorGraphNodeInput.h"
-#include "PCGEditorGraphNodeOutput.h"
-#include "PCGEditorGraphNodeReroute.h"
+#include "PCGEditorGraphSchemaActions.h"
 #include "PCGEditorModule.h"
 #include "PCGGraph.h"
 #include "PCGPin.h"
 #include "Elements/PCGReroute.h"
 #include "Elements/PCGUserParameterGet.h"
+#include "Nodes/PCGEditorGraphNode.h"
+#include "Nodes/PCGEditorGraphNodeComment.h"
+#include "Nodes/PCGEditorGraphNodeGetUserParameter.h"
+#include "Nodes/PCGEditorGraphNodeInput.h"
+#include "Nodes/PCGEditorGraphNodeOutput.h"
+#include "Nodes/PCGEditorGraphNodeReroute.h"
 
 #include "EdGraph/EdGraphPin.h"
 
@@ -40,6 +43,14 @@ namespace PCGEditorGraphUtils
 				break;
 			}
 		}
+	}
+
+	UPCGPin* GetPCGPinFromEdGraphPin(const UEdGraphPin* Pin)
+	{
+		UEdGraphNode* GraphNode = Pin ? Pin->GetOwningNodeUnchecked() : nullptr;
+		UPCGEditorGraphNodeBase* PCGGraphNode = GraphNode ? CastChecked<UPCGEditorGraphNodeBase>(GraphNode, ECastCheckedType::NullAllowed) : nullptr;
+		UPCGNode* PCGNode = PCGGraphNode ? PCGGraphNode->GetPCGNode() : nullptr;
+		return PCGNode ? (Pin->Direction == EGPD_Input ? PCGNode->GetInputPin(Pin->PinName) : PCGNode->GetOutputPin(Pin->PinName)) : nullptr;
 	}
 }
 
@@ -70,21 +81,28 @@ void UPCGEditorGraph::ReconstructGraph()
 	}
 
 	TMap<UPCGNode*, UPCGEditorGraphNodeBase*> NodeLookup;
-	const bool bSelectNewNode = false;
+	constexpr bool bSelectNewNode = false;
 
-	UPCGNode* InputNode = PCGGraph->GetInputNode();
-	FGraphNodeCreator<UPCGEditorGraphNodeInput> InputNodeCreator(*this);
-	UPCGEditorGraphNodeInput* InputGraphNode = InputNodeCreator.CreateNode(bSelectNewNode);
-	InputGraphNode->Construct(InputNode);
-	InputNodeCreator.Finalize();
-	NodeLookup.Add(InputNode, InputGraphNode);
+	// Create input and output nodes directly.
+	{
+		UPCGNode* InputNode = PCGGraph->GetInputNode();
+		check(InputNode);
+		FGraphNodeCreator<UPCGEditorGraphNodeInput> InputNodeCreator(*this);
+		UPCGEditorGraphNodeInput* InputGraphNode = InputNodeCreator.CreateNode(bSelectNewNode);
+		InputGraphNode->Construct(InputNode);
+		InputNodeCreator.Finalize();
+		NodeLookup.Add(InputNode, InputGraphNode);
+	}
 
-	UPCGNode* OutputNode = PCGGraph->GetOutputNode();
-	FGraphNodeCreator<UPCGEditorGraphNodeOutput> OutputNodeCreator(*this);
-	UPCGEditorGraphNodeOutput* OutputGraphNode = OutputNodeCreator.CreateNode(bSelectNewNode);
-	OutputGraphNode->Construct(OutputNode);
-	OutputNodeCreator.Finalize();
-	NodeLookup.Add(OutputNode, OutputGraphNode);
+	{
+		UPCGNode* OutputNode = PCGGraph->GetOutputNode();
+		check(OutputNode);
+		FGraphNodeCreator<UPCGEditorGraphNodeOutput> OutputNodeCreator(*this);
+		UPCGEditorGraphNodeOutput* OutputGraphNode = OutputNodeCreator.CreateNode(bSelectNewNode);
+		OutputGraphNode->Construct(OutputNode);
+		OutputNodeCreator.Finalize();
+		NodeLookup.Add(OutputNode, OutputGraphNode);
+	}
 
 	for (UPCGNode* PCGNode : PCGGraph->GetNodes())
 	{
@@ -93,44 +111,24 @@ void UPCGEditorGraph::ReconstructGraph()
 			continue;
 		}
 
-		// TODO: replace this with a templated lambda because this is all very similar
-		if (Cast<UPCGNamedRerouteDeclarationSettings>(PCGNode->GetSettings()))
-		{
-			FGraphNodeCreator<UPCGEditorGraphNodeNamedRerouteDeclaration> NodeCreator(*this);
-			UPCGEditorGraphNodeNamedRerouteDeclaration* RerouteGraphNode = NodeCreator.CreateNode(bSelectNewNode);
-			RerouteGraphNode->Construct(PCGNode);
-			NodeCreator.Finalize();
-			NodeLookup.Add(PCGNode, RerouteGraphNode);
-		}
-		else if (Cast<UPCGNamedRerouteUsageSettings>(PCGNode->GetSettings()))
-		{
-			FGraphNodeCreator<UPCGEditorGraphNodeNamedRerouteUsage> NodeCreator(*this);
-			UPCGEditorGraphNodeNamedRerouteUsage* RerouteGraphNode = NodeCreator.CreateNode(bSelectNewNode);
-			RerouteGraphNode->Construct(PCGNode);
-			NodeCreator.Finalize();
-			NodeLookup.Add(PCGNode, RerouteGraphNode);
-		}
-		else if (Cast<UPCGRerouteSettings>(PCGNode->GetSettings()))
-		{
-			FGraphNodeCreator<UPCGEditorGraphNodeReroute> NodeCreator(*this);
-			UPCGEditorGraphNodeReroute* RerouteGraphNode = NodeCreator.CreateNode(bSelectNewNode);
-			RerouteGraphNode->Construct(PCGNode);
-			NodeCreator.Finalize();
-			NodeLookup.Add(PCGNode, RerouteGraphNode);
-		}
-		else
-		{
-			FGraphNodeCreator<UPCGEditorGraphNode> NodeCreator(*this);
-			UPCGEditorGraphNode* GraphNode = NodeCreator.CreateNode(bSelectNewNode);
-			GraphNode->Construct(PCGNode);
-			NodeCreator.Finalize();
-			NodeLookup.Add(PCGNode, GraphNode);
-		}
+		// Create other nodes based on settings.
+		const UPCGSettings* PCGSettings = PCGNode->GetSettings();
+		const TSubclassOf<UPCGEditorGraphNodeBase> PCGGraphNodeClass =
+			PCGSettings
+				? GetGraphNodeClassFromPCGSettings(PCGSettings)
+				: TSubclassOf<UPCGEditorGraphNodeBase>(UPCGEditorGraphNode::StaticClass());
+
+		FGraphNodeCreator<UPCGEditorGraphNodeBase> NodeCreator(*this);
+		check(PCGNode && PCGGraphNodeClass);
+		// No need to select, since its reconstruction.
+		UPCGEditorGraphNodeBase* GraphNode = NodeCreator.CreateNode(bSelectNewNode, PCGGraphNodeClass);
+		GraphNode->Construct(PCGNode);
+		NodeCreator.Finalize();
+		NodeLookup.Add(PCGNode, GraphNode);
 	}
 
 	for (const auto& NodeLookupIt : NodeLookup)
 	{
-		UPCGNode* PCGNode = NodeLookupIt.Key;
 		UPCGEditorGraphNodeBase* GraphNode = NodeLookupIt.Value;
 		CreateLinks(GraphNode, /*bCreateInbound=*/false, /*bCreateOutbound=*/true, NodeLookup);
 	}
@@ -140,13 +138,19 @@ void UPCGEditorGraph::ReconstructGraph()
 		if (const UEdGraphNode* ExtraGraphNode = Cast<UEdGraphNode>(ExtraNode))
 		{
 			UEdGraphNode* NewNode = DuplicateObject(ExtraGraphNode, /*Outer=*/this);
-			const bool bIsUserAction = false;
-			AddNode(NewNode, bIsUserAction, bSelectNewNode);
+			AddNode(NewNode, /*bIsUserAction=*/false, bSelectNewNode);
 		}
+	}
+	
+	for (const FPCGGraphCommentNodeData& CommentData : PCGGraph->GetCommentNodes())
+	{
+		UPCGEditorGraphNodeComment* NewNode = NewObject<UPCGEditorGraphNodeComment>(this, NAME_None, RF_Transactional);
+		NewNode->InitializeFromNodeData(CommentData);
+		AddNode(NewNode, /*bIsUserAction=*/false, bSelectNewNode);
 	}
 
 	// Ensure graph structure visualization is nice and fresh upon opening.
-	UpdateStructuralVisualization(nullptr, nullptr);
+	UpdateVisualizations(nullptr, nullptr);
 }
 
 void UPCGEditorGraph::BeginDestroy()
@@ -158,6 +162,8 @@ void UPCGEditorGraph::BeginDestroy()
 
 void UPCGEditorGraph::OnClose()
 {
+	ReplicateExtraNodes();
+
 	if (PCGGraph)
 	{
 		PCGGraph->OnGraphParametersChangedDelegate.RemoveAll(this);
@@ -182,14 +188,45 @@ void UPCGEditorGraph::CreateLinks(UPCGEditorGraphNodeBase* GraphNode, bool bCrea
 	CreateLinks(GraphNode, bCreateInbound, bCreateOutbound, PCGNodeToPCGEditorNodeMap);
 }
 
-void UPCGEditorGraph::UpdateStructuralVisualization(UPCGComponent* PCGComponentBeingInspected, const FPCGStack* PCGStackBeingInspected)
+void UPCGEditorGraph::ReplicateExtraNodes() const
+{
+	if (PCGGraph)
+	{
+		TArray<TObjectPtr<const UObject>> ExtraNodes;
+		TArray<FPCGGraphCommentNodeData> CommentData;
+		for (const UEdGraphNode* GraphNode : Nodes)
+		{
+			check(GraphNode);
+			if (const UEdGraphNode_Comment* CommentNode = Cast<const UEdGraphNode_Comment>(GraphNode))
+			{
+				CommentData.Emplace_GetRef().InitializeFromCommentNode(*CommentNode);
+			}
+			else if (!GraphNode->IsA<UPCGEditorGraphNodeBase>())
+			{
+				ExtraNodes.Add(GraphNode);
+			}
+
+		}
+
+		PCGGraph->SetExtraEditorNodes(ExtraNodes);
+		PCGGraph->SetCommentNodes(std::move(CommentData));
+	}
+}
+
+void UPCGEditorGraph::UpdateVisualizations(UPCGComponent* PCGComponentBeingInspected, const FPCGStack* PCGStackBeingInspected)
 {
 	for (UEdGraphNode* EditorNode : Nodes)
 	{
-		UPCGEditorGraphNodeBase* PCGEditorNode = Cast<UPCGEditorGraphNodeBase>(EditorNode);
-		if (PCGEditorNode && PCGEditorNode->UpdateStructuralVisualization(PCGComponentBeingInspected, PCGStackBeingInspected) != EPCGChangeType::None)
+		if (UPCGEditorGraphNodeBase* PCGEditorNode = Cast<UPCGEditorGraphNodeBase>(EditorNode))
 		{
-			PCGEditorNode->ReconstructNode();
+			EPCGChangeType ChangeType = EPCGChangeType::None;
+			ChangeType |= PCGEditorNode->UpdateStructuralVisualization(PCGComponentBeingInspected, PCGStackBeingInspected);
+			ChangeType |= PCGEditorNode->UpdateGPUVisualization(PCGComponentBeingInspected, PCGStackBeingInspected);
+
+			if (ChangeType != EPCGChangeType::None)
+			{
+				PCGEditorNode->ReconstructNode();
+			}
 		}
 	}
 }
@@ -211,6 +248,30 @@ const UPCGEditorGraphNodeBase* UPCGEditorGraph::GetEditorNodeFromPCGNode(const U
 	}
 
 	return nullptr;
+}
+
+TSubclassOf<UPCGEditorGraphNodeBase> UPCGEditorGraph::GetGraphNodeClassFromPCGSettings(const UPCGSettings* Settings)
+{
+	if (Settings->IsA<UPCGNamedRerouteDeclarationSettings>())
+	{
+		return UPCGEditorGraphNodeNamedRerouteDeclaration::StaticClass();
+	}
+	else if (Settings->IsA<UPCGNamedRerouteUsageSettings>())
+	{
+		return UPCGEditorGraphNodeNamedRerouteUsage::StaticClass();
+	}
+	else if (Settings->IsA<UPCGRerouteSettings>())
+	{
+		return UPCGEditorGraphNodeReroute::StaticClass();
+	}
+	else if (Settings->IsA<UPCGUserParameterGetSettings>())
+	{
+		return UPCGEditorGraphGetUserParameter::StaticClass();
+	}
+	else // All other settings.
+	{
+		return UPCGEditorGraphNode::StaticClass();
+	}
 }
 
 void UPCGEditorGraph::CreateLinks(UPCGEditorGraphNodeBase* GraphNode, bool bCreateInbound, bool bCreateOutbound, const TMap<UPCGNode*, UPCGEditorGraphNodeBase*>& InPCGNodeToPCGEditorNodeMap)
@@ -252,16 +313,35 @@ void UPCGEditorGraph::CreateLinks(UPCGEditorGraphNodeBase* GraphNode, bool bCrea
 					continue;
 				}
 
-				UPCGEditorGraphNodeBase* const* ConnectedGraphNode = InboundNode ? InPCGNodeToPCGEditorNodeMap.Find(InboundNode) : nullptr;
-				UEdGraphPin* OutPin = ConnectedGraphNode ? (*ConnectedGraphNode)->FindPin(InboundEdge->InputPin->Properties.Label, EEdGraphPinDirection::EGPD_Output) : nullptr;
-				if (OutPin)
+				if (UPCGEditorGraphNodeBase* const* ConnectedGraphNode = InboundNode ? InPCGNodeToPCGEditorNodeMap.Find(InboundNode) : nullptr)
 				{
-					OutPin->MakeLinkTo(InPin);
+					if (UEdGraphPin* OutPin = (*ConnectedGraphNode)->FindPin(InboundEdge->InputPin->Properties.Label, EGPD_Output))
+					{
+						OutPin->MakeLinkTo(InPin);
+					}
+					else
+					{
+						UE_LOG(LogPCGEditor, Error, TEXT("Could not find inbound pin '%s' to link to input pin '%s' from node '%s'"),
+							*InboundEdge->InputPin->Properties.Label.ToString(),
+							*InputPin->Properties.Label.ToString(),
+							*InboundNode->GetFName().ToString());
+						ensure(false);
+					}
 				}
 				else
 				{
-					UE_LOG(LogPCGEditor, Error, TEXT("Could not create link to InputPin %s from Node %s"), *InputPin->Properties.Label.ToString(), *InboundNode->GetFName().ToString());
-					ensure(false);
+					/**
+					 * Note: The ConnectedGraphNode may be in a state where it is not yet in the Nodes list. Ex. The
+					 * graph has been reconstructed after a cancelled generation, but before the reconstruction that
+					 * creates the UEdGraphNode.
+					 * 
+					 * All cases seem to be user driven actions that happen during generation, where a reconstruct is
+					 * invoked as part of a cancelled generation during the user action, but before the user action's
+					 * reconstruction--which then correctly links the edges.
+					 * 
+					 * @todo_pcg: As part of an overall effort to clean up the graph construction process, investigate
+					 * this with better Editor tracing.
+					 */
 				}
 			}
 		}
@@ -300,16 +380,24 @@ void UPCGEditorGraph::CreateLinks(UPCGEditorGraphNodeBase* GraphNode, bool bCrea
 					continue;
 				}
 
-				UPCGEditorGraphNodeBase* const* ConnectedGraphNode = OutboundNode ? InPCGNodeToPCGEditorNodeMap.Find(OutboundNode) : nullptr;
-				UEdGraphPin* InPin = ConnectedGraphNode ? (*ConnectedGraphNode)->FindPin(OutboundEdge->OutputPin->Properties.Label, EEdGraphPinDirection::EGPD_Input) : nullptr;
-				if (InPin)
+				if (UPCGEditorGraphNodeBase* const* ConnectedGraphNode = OutboundNode ? InPCGNodeToPCGEditorNodeMap.Find(OutboundNode) : nullptr)
 				{
-					OutPin->MakeLinkTo(InPin);
+					if (UEdGraphPin* InPin = ConnectedGraphNode ? (*ConnectedGraphNode)->FindPin(OutboundEdge->OutputPin->Properties.Label, EGPD_Input) : nullptr)
+					{
+						OutPin->MakeLinkTo(InPin);
+					}
+					else
+					{
+						UE_LOG(LogPCGEditor, Error, TEXT("Could not find outbound pin '%s' to link to input pin '%s' on node '%s'"),
+							*OutboundEdge->OutputPin->Properties.Label.ToString(),
+							*OutputPin->Properties.Label.ToString(),
+							*OutboundNode->GetFName().ToString());
+						ensure(false);
+					}
 				}
 				else
 				{
-					UE_LOG(LogPCGEditor, Error, TEXT("Could not create link from OutputPin %s to Node %s"), *OutputPin->Properties.Label.ToString(), *OutboundNode->GetFName().ToString());
-					ensure(false);
+					// See above comment in Inbound version
 				}
 			}
 		}
@@ -353,4 +441,52 @@ void UPCGEditorGraph::OnGraphUserParametersChanged(UPCGGraphInterface* InGraph, 
 	{
 		NodeToRemove->DestroyNode();
 	}
+}
+
+bool UPCGEditorGraph::CanReceivePropertyBagDetailsDropOnGraphPin(const UEdGraphPin* Pin) const
+{
+	const UPCGPin* PCGPin = PCGEditorGraphUtils::GetPCGPinFromEdGraphPin(Pin);
+	return PCGPin
+		&& !PCGPin->IsOutputPin()
+		&& (PCGPin->EdgeCount() == 0 || PCGPin->AllowsMultipleConnections())
+		&& PCGPin->IsDownstreamPinTypeCompatible(EPCGDataType::Param);
+}
+
+bool UPCGEditorGraph::CanReceivePropertyBagDetailsDropOnGraphNode(const UEdGraphNode* Node) const
+{
+	// Currently no useful way to interpret dropping a user parameter on a node.
+	return false;
+}
+
+bool UPCGEditorGraph::CanReceivePropertyBagDetailsDropOnGraph(const UEdGraph* Graph) const
+{
+	// Anywhere on the graph panel should be fine for creating a new get user parameter node.
+	return true;
+}
+
+FReply UPCGEditorGraph::OnPropertyBagDetailsDropOnGraphPin(const FPropertyBagPropertyDesc& PropertyDesc, UEdGraphPin* Pin, const FVector2f& GraphPosition) const
+{
+	const UEdGraphNode* Node = Pin ? Pin->GetOwningNode() : nullptr;
+	if (Node && Node->GetGraph() && PropertyDesc.ID.IsValid() && PropertyDesc.CachedProperty)
+	{
+		FPCGEditorGraphSchemaAction_NewGetParameterElement Action;
+		Action.SettingsClass = UPCGUserParameterGetSettings::StaticClass();
+		Action.PropertyDesc = PropertyDesc;
+		Action.PerformAction(Node->GetGraph(), Pin, GraphPosition, /*bSelectNewNode=*/true);
+	}
+
+	return FReply::Handled();
+}
+
+FReply UPCGEditorGraph::OnPropertyBagDetailsDropOnGraph(const FPropertyBagPropertyDesc& PropertyDesc, UEdGraph* Graph, const FVector2f& GraphPosition) const
+{
+	if (Graph && PropertyDesc.ID.IsValid() && PropertyDesc.CachedProperty)
+	{
+		FPCGEditorGraphSchemaAction_NewGetParameterElement Action;
+		Action.SettingsClass = UPCGUserParameterGetSettings::StaticClass();
+		Action.PropertyDesc = PropertyDesc;
+		Action.PerformAction(Graph, nullptr, GraphPosition, /*bSelectNewNode=*/true);
+	}
+
+	return FReply::Handled();
 }

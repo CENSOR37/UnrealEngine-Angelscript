@@ -73,14 +73,11 @@ private:
 	FBoxSphereBounds Bounds = FBoxSphereBounds(EForceInit::ForceInit);
 
 	/** Niagara components spawned for this island. */
-	UPROPERTY()
-	TArray<TObjectPtr<UNiagaraComponent>> NiagaraSystems;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UNiagaraComponent>> SpawnedComponents;
 	
 	/** The underlying storage for this island. */
 	FNiagaraDataChannelDataPtr Data = nullptr;
-	
-	/** Publish requests from game code/BP or other Niagara Systems wishing to write data into the data channel for this island. */
-	TArray<FNiagaraDataChannelPublishRequest> PublishRequests;
 };
 
 template<>

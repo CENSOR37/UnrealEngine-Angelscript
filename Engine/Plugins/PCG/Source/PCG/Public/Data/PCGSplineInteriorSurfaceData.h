@@ -21,7 +21,7 @@ class UPCGSplineInteriorSurfaceData : public UPCGSurfaceData
 
 public:
 	UE_DEPRECATED(5.5, "Call version with FPCGContext parameter")
-	PCG_API void Initialize(const UPCGSplineData* InSplineData) { Initialize(nullptr, InSplineData); }
+	void Initialize(const UPCGSplineData* InSplineData) { Initialize(nullptr, InSplineData); }
 
 	PCG_API void Initialize(FPCGContext* Context, const UPCGSplineData* InSplineData);
 
@@ -47,6 +47,7 @@ protected:
 public:
 	// ~Begin UPCGSpatialDataWithPointCache interface
 	virtual const UPCGPointData* CreatePointData(FPCGContext* Context) const override;
+	virtual const UPCGPointArrayData* CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const override;
 	// ~End UPCGConcreteDataWithPointCache interface
 
 protected:
@@ -55,6 +56,8 @@ protected:
 
 	/** True if the given location falls in the top-down projection of the polygon given by our cached spline points. */
 	bool PointInsidePolygon(const FTransform& InTransform, const FBox& InBounds) const;
+
+	const UPCGBasePointData* CreateBasePointData(FPCGContext* Context, TSubclassOf<UPCGBasePointData> PointDataClass) const;
 
 protected:
 	/** Minimal data needed to replicate the behavior from USplineComponent. */

@@ -112,6 +112,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Level Sequence Editor")
 	TArray<FMovieSceneBindingProxy> AddActors(const TArray<AActor*>& Actors);
 
+	/** Add a new binding to this sequence that will spawn the specified object. */
+	UFUNCTION(BlueprintCallable, Category = "Level Sequence Editor")
+	FMovieSceneBindingProxy AddSpawnableFromInstance(UMovieSceneSequence* Sequence, UObject* ObjectToSpawn);
+
+	/** Add a new binding to this sequence that will spawn the specified class. */
+	UFUNCTION(BlueprintCallable, Category = "Level Sequence Editor")
+	FMovieSceneBindingProxy AddSpawnableFromClass(UMovieSceneSequence* Sequence, UClass* ClassToSpawn);
+
 	/** Create a cine camera actor and add it to Sequencer */
 	UFUNCTION(BlueprintCallable, Category = "Level Sequence Editor")
 	FMovieSceneBindingProxy CreateCamera(bool bSpawnable, ACineCameraActor*& OutActor);
@@ -158,7 +166,10 @@ public:
 	 * folders without relying on a single clipboard. 
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Level Sequence Editor")
-	void CopyFolders(const TArray<UMovieSceneFolder*>& Folders, FString& ExportedText);
+	void CopyFolders(const TArray<UMovieSceneFolder*>& Folders, FString& FoldersExportedText, FString& ObjectsExportedText, FString& TracksExportedText);
+
+	UE_DEPRECATED(5.5, "CopyFolders now gathers objects and tracks within the folders. Please use CopyFolders that outputs ObjectsExportedText and TracksExportedText")
+	void CopyFolders(const TArray<UMovieSceneFolder*>& Folders, FString& FoldersExportedText);
 
 	/** 
 	 * Paste folders 
@@ -228,10 +239,6 @@ public:
 	void SyncSectionsUsingSourceTimecode(const TArray<UMovieSceneSection*>& Sections);
 
 	/** Bake transform */
-	UE_DEPRECATED(5.3, "Use ULevelSequenceEditorSubsystem::BakeTransformWithSettings instead")
-	UFUNCTION(BlueprintCallable, Category = "Level Sequence Editor")
-	void BakeTransform(const TArray<FMovieSceneBindingProxy>& ObjectBindings, const FFrameTime& BakeInTime, const FFrameTime& BakeOutTime, const FFrameTime& BakeInterval, const FMovieSceneScriptingParams& Params = FMovieSceneScriptingParams());
-
 	UFUNCTION(BlueprintCallable, Category = "Level Sequence Editor")
 	bool BakeTransformWithSettings(const TArray<FMovieSceneBindingProxy>& ObjectBindings, const FBakingAnimationKeySettings& InSettings, const FMovieSceneScriptingParams& Params = FMovieSceneScriptingParams());
 
@@ -374,10 +381,3 @@ private:
 
 	friend class FMovieSceneBindingPropertyInfoListCustomization;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "ISequencer.h"
-#include "MovieSceneBindingProxy.h"
-#include "SequencerUtilities.h"
-#endif

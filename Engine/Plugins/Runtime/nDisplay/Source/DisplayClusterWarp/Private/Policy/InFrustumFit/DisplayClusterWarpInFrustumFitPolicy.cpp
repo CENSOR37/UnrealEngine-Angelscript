@@ -45,9 +45,6 @@ void FDisplayClusterWarpInFrustumFitPolicy::HandleNewFrame(const TArray<TSharedP
 	// In the new frame, we have to find a new solution because the viewer's position or geometry may have changed.
 	// The number of viewports can also be changed at runtime. This changes the shape of the united geometry.
 	{
-		// Invalidate geometry cache for the new frame.
-		bGeometryContextsUpdated = false;
-
 		// Reset united geometry AABB
 		OptUnitedGeometryWorldAABB.Reset();
 
@@ -94,7 +91,6 @@ void FDisplayClusterWarpInFrustumFitPolicy::HandleNewFrame(const TArray<TSharedP
 			{
 				return;
 			}
-			bGeometryContextsUpdated = true;
 			OptUnitedGeometryWorldAABB = UnitedGeometryWorldAABBox;
 
 			// in the first iteration, use the center of the united AABB geometry as the view target.
@@ -113,26 +109,21 @@ void FDisplayClusterWarpInFrustumFitPolicy::HandleNewFrame(const TArray<TSharedP
 					break;
 				}
 
-				if (FrustumData.IterationNum == INDEX_NONE)
-				{
-					// The maximum iteration number has been reached.
-					if (FrustumData.NewUnitedSymmetricWarpProjection.IsSet())
+				// If the maximum iteration number has been reached, or new frustum can't be calculated.
+				if (FrustumData.IterationNum == INDEX_NONE
+				|| !FrustumData.NewWorldViewTarget.IsSet())
+				{	
+					// Use the best saved symmetric projection over all iterations.
+					if (FrustumData.BestSymmetricWarpProjection.IsSet())
 					{
-						// Use last valid projection
-						OptUnitedGeometryWarpProjection = *FrustumData.NewUnitedSymmetricWarpProjection;
-						break;
+						check(FrustumData.BestWorldViewTarget.IsSet());
+
+						OptUnitedGeometryWarpProjection = FrustumData.BestSymmetricWarpProjection->Value;
+						OptOverrideWorldViewTarget = *FrustumData.BestWorldViewTarget;
 					}
 
-					// no valid projection found.
 					break;
 				}
-
-				if (!FrustumData.NewWorldViewTarget.IsSet())
-				{
-					// no valid projection found.
-					break;
-				}
-
 
 				// Set the new location of the view target and perform the next iteration.
 				OptOverrideWorldViewTarget = *FrustumData.NewWorldViewTarget;
@@ -149,8 +140,6 @@ void FDisplayClusterWarpInFrustumFitPolicy::HandleNewFrame(const TArray<TSharedP
 		FDisplayClusterWarpProjection UnitedWarpProjection;
 		if (CalcUnitedGeometryFrustum(InViewports, ContextNum, WorldScale, UnitedWarpProjection))
 		{
-			bGeometryContextsUpdated = true;
-
 			// If the view target is set to a fixed value instead of being computed by the group AABB, we do not want to alter the view direction,
 			// but make the frustum symmetric around that fixed direction. This involves expanding the asymmetric frustum so that its left and right,
 			// top and bottom angles are equal

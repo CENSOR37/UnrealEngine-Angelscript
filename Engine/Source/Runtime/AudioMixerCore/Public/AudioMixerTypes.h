@@ -2,9 +2,6 @@
 
 #pragma once
 #include "CoreMinimal.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Misc/ConfigCacheIni.h"
-#endif
 
 namespace Audio {
 
@@ -41,6 +38,9 @@ namespace Audio {
 
 			/** The audio output stream is open and running. */
 			Running,
+
+			/** The audio device hardware is being swapped */
+			SwappingDevice,
 		};
 	}
 

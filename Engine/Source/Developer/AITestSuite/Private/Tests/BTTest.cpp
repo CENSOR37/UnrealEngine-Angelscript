@@ -3,10 +3,12 @@
 #include "AITestsCommon.h"
 #include "BTBuilder.h"
 #include "BehaviorTree/BTCompositeNode.h"
+#include "BehaviorTree/Decorators/BTDecorator_Cooldown.h"
 #include "BehaviorTree/Decorators/BTDecorator_ForceSuccess.h"
 #include "BehaviorTree/Decorators/BTDecorator_TimeLimit.h"
 #include "BehaviorTree/TestBTDecorator_CantExecute.h"
 #include "BehaviorTree/TestBTTask_TimerBasedLatent.h"
+#include "BehaviorTree/TestBTTask_RunBehavior.h"
 #include "Engine/World.h"
 #include "MockAI_BT.h"
 #include "TimerManager.h"
@@ -504,6 +506,50 @@ struct FAITest_BTDecoratorForceSuccessCompositeFailedChild : public FAITest_Simp
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTDecoratorForceSuccessCompositeFailedChild, "System.AI.Behavior Trees.Decorator: force success composite failed child task")
 
+struct FAITest_BTDecoratorForceSuccessCompositeFailedChildFromSubTree : public FAITest_SimpleBT
+{
+	FAITest_BTDecoratorForceSuccessCompositeFailedChildFromSubTree()
+	{
+		enum
+		{
+			ChildTask1Execute = 1,
+			ChildTask2Execute,
+			Task1Execute,
+			Task2Execute,
+		};
+
+		// Subtree that will trigger the abort condition (i.e, Bool1 set) of the composite node in the parent tree
+		UBehaviorTree* ChildAsset1 = &FBTBuilder::CreateBehaviorTree(*BTAsset);
+		if (ChildAsset1)
+		{
+			AddAutoDestroyObject(*ChildAsset1);
+			UBTCompositeNode& CompNode = FBTBuilder::AddSequence(*ChildAsset1);
+			{
+				FBTBuilder::AddTask(CompNode, ChildTask1Execute, EBTNodeResult::Succeeded);
+				FBTBuilder::AddTaskFlagChange(CompNode, true, EBTNodeResult::InProgress, TEXT("Bool1"));
+				FBTBuilder::AddTask(CompNode, ChildTask2Execute, EBTNodeResult::Succeeded);
+			}
+		}
+
+		// Main tree with a composite that aborts on key change but should succeed with ForceSuccess decorator
+		UBTCompositeNode& MainSequence = FBTBuilder::AddSequence(*BTAsset);
+		{
+			FBTBuilder::AddTask(MainSequence, Task1Execute, EBTNodeResult::Succeeded);
+			FBTBuilder::AddTaskSubtree(MainSequence, ChildAsset1);
+			{
+				FBTBuilder::WithDecoratorBlackboard(MainSequence, EBasicKeyOperation::NotSet, EBTFlowAbortMode::Self, TEXT("Bool1"));
+				FBTBuilder::WithDecorator<UBTDecorator_ForceSuccess>(MainSequence);
+			}
+			FBTBuilder::AddTask(MainSequence, Task2Execute, EBTNodeResult::Succeeded);
+		}
+
+		ExpectedResult.Add(Task1Execute);
+		ExpectedResult.Add(ChildTask1Execute);
+		ExpectedResult.Add(Task2Execute);
+	}
+};
+IMPLEMENT_AI_LATENT_TEST(FAITest_BTDecoratorForceSuccessCompositeFailedChildFromSubTree, "System.AI.Behavior Trees.Decorator: force success composite failed from subtree task")
+
 struct FAITest_BTDecoratorForceSuccessTaskFailedSibling : public FAITest_SimpleBT
 {
 	FAITest_BTDecoratorForceSuccessTaskFailedSibling()
@@ -900,7 +946,6 @@ struct FAITest_BTAbortingDuringServiceTick : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTAbortingDuringServiceTick, "System.AI.Behavior Trees.Abort: during service tick")
 
-
 struct FAITest_BTRestartingTheAbortedBranch : public FAITest_SimpleBT
 {
 	FAITest_BTRestartingTheAbortedBranch()
@@ -934,7 +979,6 @@ struct FAITest_BTRestartingTheAbortedBranch : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTRestartingTheAbortedBranch, "System.AI.Behavior Trees.Toggle: restart the aborted branch")
 
-
 struct FAITest_BTAbortingTheRestarted : public FAITest_SimpleBT
 {
 	FAITest_BTAbortingTheRestarted()
@@ -962,7 +1006,6 @@ struct FAITest_BTAbortingTheRestarted : public FAITest_SimpleBT
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTAbortingTheRestarted, "System.AI.Behavior Trees.Toggle: reabort the restarted branch")
-
 
 struct FAITest_BTRestartingTheReaborted : public FAITest_SimpleBT
 {
@@ -996,7 +1039,6 @@ struct FAITest_BTRestartingTheReaborted : public FAITest_SimpleBT
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTRestartingTheReaborted, "System.AI.Behavior Trees.Toggle: restart the reaborted branch")
-
 
 struct FAITest_BTRestartingTheAbortedBranchDuringServiceTick : public FAITest_SimpleBT
 {
@@ -1037,7 +1079,6 @@ struct FAITest_BTRestartingTheAbortedBranchDuringServiceTick : public FAITest_Si
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTRestartingTheAbortedBranchDuringServiceTick, "System.AI.Behavior Trees.Toggle: restart the aborted branch during service tick")
-
 
 struct FAITest_BTRestartTheAbortedBranchDuringServiceCeaseRelevant : public FAITest_SimpleBT
 {
@@ -1578,7 +1619,6 @@ struct FAITest_BTSwitchingHigherPrioDuringTaskServiceTick : public FAITest_Simpl
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTSwitchingHigherPrioDuringTaskServiceTick, "System.AI.Behavior Trees.Switch: higher priority during task service tick")
-
 
 struct FAITest_BTSwitchingHigherPrioDuringTaskServiceBecomeRelevant : public FAITest_SimpleBT
 {
@@ -2202,7 +2242,6 @@ struct FAITest_BTResumingDuringLatentAbort : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTResumingDuringLatentAbort, "System.AI.Behavior Trees.Resume: during latent task abort")
 
-
 struct FAITest_BTAbortDuringInstantAbort : public FAITest_SimpleBT
 {
 	FAITest_BTAbortDuringInstantAbort()
@@ -2471,6 +2510,41 @@ struct FAITest_BTLowPriObserverInLoop : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTLowPriObserverInLoop, "System.AI.Behavior Trees.Other: low priority observer in looped branch")
 
+struct FAITest_BTLoopUntilSuccess : public FAITest_SimpleBT
+{
+	FAITest_BTLoopUntilSuccess()
+	{
+		UBTCompositeNode& CompNode = FBTBuilder::AddSelector(*BTAsset);
+		{
+			// We first set the bool key to false so task number 2 doesn't execute during the first loop
+			FBTBuilder::AddTaskFlagChange(CompNode, false, EBTNodeResult::Failed);
+
+			UBTCompositeNode& CompNode2 = FBTBuilder::AddSelector(CompNode);
+			{
+				// Loop the selector until it succeeds
+				FBTBuilder::WithDecoratorLoopUntil(CompNode, EBTNodeResult::Succeeded);
+
+				// Execute a failed task in the selector so we continue and can verify the looping
+				FBTBuilder::AddTask(CompNode2, 1, EBTNodeResult::Failed);
+
+				// Conditionally execute a succeeding task
+				FBTBuilder::AddTask(CompNode2, 2, EBTNodeResult::Succeeded);
+				{
+					FBTBuilder::WithDecoratorBlackboard(CompNode2, EBasicKeyOperation::Set, EBTFlowAbortMode::None, TEXT("Bool1"));
+				}
+
+				// Set the bool key to true so task number 2 will now execute and make the selector succeed
+				FBTBuilder::AddTaskFlagChange(CompNode2, true, EBTNodeResult::Failed);
+			}
+		}
+
+		ExpectedResult.Add(1);
+		ExpectedResult.Add(1);
+		ExpectedResult.Add(2);
+	}
+};
+IMPLEMENT_AI_LATENT_TEST(FAITest_BTLoopUntilSuccess, "System.AI.Behavior Trees.LoopUntil: Loop until success")
+
 struct FAITest_BTSubtreeSimple : public FAITest_SimpleBT
 {
 	FAITest_BTSubtreeSimple()
@@ -2649,7 +2723,6 @@ struct FAITest_BTSubtreeAbortOutToLowerPrio : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTSubtreeAbortOutToLowerPrio, "System.AI.Behavior Trees.Subtree: abort out lower prio")
 
-
 /* This unittest come from UDN case 00484061 */
 struct FAITest_BTSubtreeAbortOutToLowerPrio2 : public FAITest_SimpleBT
 {
@@ -2783,7 +2856,6 @@ struct FAITest_BTServiceAbortingTask : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTServiceAbortingTask, "System.AI.Behavior Trees.Service: abort task")
 
-
 struct FAITest_BTPostponeDuringSearch : public FAITest_SimpleBT
 {
 	FAITest_BTPostponeDuringSearch()
@@ -2819,7 +2891,6 @@ struct FAITest_BTPostponeDuringSearch : public FAITest_SimpleBT
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTPostponeDuringSearch, "System.AI.Behavior Trees.Service: Postpone during search (high pri)")
-
 
 struct FAITest_BTPostponeDuringSearch2 : public FAITest_SimpleBT
 {
@@ -2864,6 +2935,139 @@ struct FAITest_BTPostponeDuringSearch2 : public FAITest_SimpleBT
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTPostponeDuringSearch2, "System.AI.Behavior Trees.Service: Postpone during search (lower pri)")
+
+// This test is temporarily turned off until we enable CVarApplyAuxNodesFromFailedSearches again
+//struct FAITest_BTTestOberserverAbortLowerPriorityTwoDeep: public FAITest_SimpleBT
+//{
+//	FAITest_BTTestOberserverAbortLowerPriorityTwoDeep()
+//	{
+//		enum
+//		{
+//			MainTaskExecute = 1,
+//			InteruptingTaskExecute,
+//		};
+//
+//		UBTCompositeNode& RootNode = FBTBuilder::AddSelector(*BTAsset);
+//		UBTCompositeNode& CompNode = FBTBuilder::AddSelector(RootNode);
+//
+//		{
+//			UBTCompositeNode& Comp1Node = FBTBuilder::AddSelector(CompNode);
+//			FBTBuilder::WithDecoratorBlackboard(CompNode, EArithmeticKeyOperation::Equal, 1, EBTFlowAbortMode::LowerPriority, EBTBlackboardRestart::ValueChange, TEXT("Int"));
+//
+//			UBTCompositeNode& Comp2Node = FBTBuilder::AddSelector(Comp1Node);
+//			FBTBuilder::WithDecoratorBlackboard(Comp1Node, EArithmeticKeyOperation::Equal, 1, EBTFlowAbortMode::LowerPriority, EBTBlackboardRestart::ValueChange, TEXT("Int2"));
+//
+//			FBTBuilder::AddTask(Comp2Node, InteruptingTaskExecute, EBTNodeResult::Succeeded);
+//		}
+//
+//		{
+//			FBTBuilder::AddTaskValuesChangedWithLogs(/*ParentNode*/ CompNode, /*LogIndex*/ MainTaskExecute, /*NodeResult*/ EBTNodeResult::Succeeded, /*Value1*/1, /*Value2*/ 1, /*IntKeyName2*/ TEXT("Int"), /* IntKeyName2 */ TEXT("Int2"), /*ExecutionTicks1*/ 5, /*ExecutionTicks2*/ 5);
+//		}
+//
+//		ExpectedResult.Add(MainTaskExecute);
+//		ExpectedResult.Add(InteruptingTaskExecute);
+//	}
+//};
+//IMPLEMENT_AI_LATENT_TEST(FAITest_BTTestOberserverAbortLowerPriorityTwoDeep, "System.AI.Behavior Trees.OberserverAbortLowerPriorityTwoDeep: Two nodes in same branch with observer aborts lower priority")
+
+struct FAITest_BTTestTickAuxNodesDeactivateNodes : public FAITest_SimpleBT
+{
+	FAITest_BTTestTickAuxNodesDeactivateNodes()
+	{
+		enum
+		{
+			MainTaskExecute = 1,
+			StartAbortMainTask,
+			SecondaryTask,
+			IncorrectTaskExecute,
+		};
+
+		UBTCompositeNode& RootNode = FBTBuilder::AddSelector(*BTAsset);
+		FBTBuilder::WithServiceLog(/*ParentNode*/ RootNode, /*ActivationIndex*/ INDEX_NONE, /*DeactivationIndex*/ INDEX_NONE, /*TickIndex*/ INDEX_NONE, /*TickBoolKeyName*/ TEXT("Bool1"), /*bCallTickOnSearchStart*/ false, /*BecomeRelevantBoolKeyName*/ NAME_None, /*BecomeRelevantBoolKeyName*/ NAME_None, /*bToggleValue*/ false, /*TicksDelaySetKeyNameTick*/ 4);
+		FBTBuilder::WithServiceLog(/*ParentNode*/ RootNode, /*ActivationIndex*/ INDEX_NONE, /*DeactivationIndex*/ INDEX_NONE, /*TickIndex*/ INDEX_NONE, /*TickBoolKeyName*/ TEXT("Bool3"), /*bCallTickOnSearchStart*/ false, /*BecomeRelevantBoolKeyName*/ NAME_None, /*BecomeRelevantBoolKeyName*/ NAME_None, /*bToggleValue*/ false, /*TicksDelaySetKeyNameTick*/ 2);
+
+		{
+			UBTCompositeNode& CompNode = FBTBuilder::AddSelector(RootNode);
+			FBTBuilder::WithDecoratorBlackboard(/*ParentNode*/ RootNode, /*Condition*/ EBasicKeyOperation::NotSet, /*Observer*/ EBTFlowAbortMode::LowerPriority, /*BoolKeyName*/  TEXT("Bool1"));
+			{
+				UBTCompositeNode& CompNode2 = FBTBuilder::AddSelector(CompNode);
+				FBTBuilder::WithDecoratorBlackboard(/*ParentNode*/ RootNode, /*Condition*/ EBasicKeyOperation::Set, /*Observer*/ EBTFlowAbortMode::LowerPriority, /*BoolKeyName*/ TEXT("Bool2"));
+				{
+					FBTBuilder::AddTaskLogFinish(/*ParentNode*/ CompNode2, /*LogIndex*/ IncorrectTaskExecute, /*FinishIndex*/ INDEX_NONE, EBTNodeResult::Succeeded, /*ExecutionTick*/ 0);
+				}
+			}
+		}
+
+		{
+			UBTCompositeNode& CompNode3 = FBTBuilder::AddSelector(RootNode);
+			FBTBuilder::WithDecoratorBlackboard(/*ParentNode*/ RootNode, /*Condition*/ EBasicKeyOperation::Set, /*Observer*/ EBTFlowAbortMode::LowerPriority, /*BoolKeyName*/ TEXT("Bool3"));
+
+			FBTBuilder::AddTaskLogFinish(/*ParentNode*/ CompNode3, /*LogIndex*/ SecondaryTask, /*FinishIndex*/ INDEX_NONE, EBTNodeResult::Succeeded, /*ExecutionTick*/ 4);
+		}
+
+		{
+			FBTBuilder::AddTaskLatentFlags(RootNode, EBTNodeResult::Succeeded, 3, FName(), MainTaskExecute, INDEX_NONE, 3, NAME_None, 2, INDEX_NONE);
+		}
+
+		ExpectedResult.Add(MainTaskExecute);
+		ExpectedResult.Add(StartAbortMainTask);
+		ExpectedResult.Add(SecondaryTask);
+	}
+};
+IMPLEMENT_AI_LATENT_TEST(FAITest_BTTestTickAuxNodesDeactivateNodes, "System.AI.Behavior Trees.Ticking aux nodes deactivates nodes")
+
+struct FAITest_BTTestAbortNestedSimpleParallel : public FAITest_SimpleBT
+{
+	FAITest_BTTestAbortNestedSimpleParallel()
+	{
+		enum
+		{
+			ChildFirstTaskExecute = 1,
+			ChildSecondTaskExecute,
+			ChildThirdTaskExecute
+		};
+
+		UBehaviorTree* ChildBTAsset = &FBTBuilder::CreateBehaviorTree();
+		AddAutoDestroyObject(*ChildBTAsset);
+
+		// Setup subtree
+		{
+			UBTCompositeNode& RootNode = FBTBuilder::AddSequence(*ChildBTAsset);
+			{
+				UBTCompositeNode& CompNode = FBTBuilder::AddParallel(RootNode, EBTParallelMode::AbortBackground);
+				{
+					FBTBuilder::AddTaskLogFinish(/*ParentNode*/ CompNode, /*LogIndex*/ ChildFirstTaskExecute, /*FinishIndex*/ INDEX_NONE, EBTNodeResult::Succeeded, /*ExecutionTick*/ 500);
+					FBTBuilder::WithDecorator<UBTDecorator_Cooldown>(CompNode);
+
+					UBTCompositeNode& CompNode2 = FBTBuilder::AddSequence(CompNode);
+					{
+						FBTBuilder::AddTaskLogFinish(/*ParentNode*/ CompNode2, /*LogIndex*/ ChildSecondTaskExecute, /*FinishIndex*/ INDEX_NONE, EBTNodeResult::Succeeded, /*ExecutionTick*/ 5);
+						FBTBuilder::WithDecorator<UBTDecorator_Cooldown>(CompNode2);
+
+						FBTBuilder::AddTaskLogFinish(/*ParentNode*/ CompNode2, /*LogIndex*/ ChildThirdTaskExecute, /*FinishIndex*/ INDEX_NONE, EBTNodeResult::Succeeded, /*ExecutionTick*/ 5);
+					}
+				}
+			}
+		}
+
+		// Setup main tree
+		{
+			UBTCompositeNode& RootNode = FBTBuilder::AddSequence(*BTAsset);
+			{
+				constexpr float NumTicks = 4.f;
+				UBTCompositeNode& CompNode = FBTBuilder::AddSelector(RootNode);
+				FBTBuilder::WithDecorator<UBTDecorator_TimeLimit>(RootNode).TimeLimit = NumTicks * FAITestHelpers::TickInterval;
+				{
+					FBTBuilder::AddTask<UTestBTTask_RunBehavior>(CompNode).SetSubtreeAsset(ChildBTAsset);
+				}
+			}
+		}
+
+		ExpectedResult.Add(ChildFirstTaskExecute);
+		ExpectedResult.Add(ChildSecondTaskExecute);
+	}
+};
+IMPLEMENT_AI_LATENT_TEST(FAITest_BTTestAbortNestedSimpleParallel, "System.AI.Behavior Trees.Abort: nested simple parallel")
 
 //////////////////////////////////////////////////////////////////////////////////////////////////
 // Stop tree tests
@@ -2934,7 +3138,6 @@ struct FAITest_BTStopDuringTaskTick : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTStopDuringTaskTick, "System.AI.Behavior Trees.Stop: during task tick")
 
-
 struct FAITest_BTStopDuringTaskAbort : public FAITest_SimpleBT
 {
 	FAITest_BTStopDuringTaskAbort()
@@ -2983,7 +3186,6 @@ struct FAITest_BTStopDuringTaskAbort : public FAITest_SimpleBT
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTStopDuringTaskAbort, "System.AI.Behavior Trees.Stop: during task abort")
-
 
 struct FAITest_BTStopDuringTaskFinished : public FAITest_SimpleBT
 {
@@ -3281,7 +3483,6 @@ struct FAITest_BTStopDuringTaskServiceBecomeRelevant : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTStopDuringTaskServiceBecomeRelevant, "System.AI.Behavior Trees.Stop: during task service become relevant")
 
-
 struct FAITest_BTStopDuringTaskServiceCeaseRelevant : public FAITest_SimpleBT
 {
 	FAITest_BTStopDuringTaskServiceCeaseRelevant()
@@ -3400,7 +3601,6 @@ struct FAITest_BTUninitializeDuringTaskTick : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTUninitializeDuringTaskTick, "System.AI.Behavior Trees.Uninitialize: during task tick")
 
-
 struct FAITest_BTUninitializeDuringTaskAbort : public FAITest_SimpleBT
 {
 	FAITest_BTUninitializeDuringTaskAbort()
@@ -3449,7 +3649,6 @@ struct FAITest_BTUninitializeDuringTaskAbort : public FAITest_SimpleBT
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTUninitializeDuringTaskAbort, "System.AI.Behavior Trees.Uninitialize: during task abort")
-
 
 struct FAITest_BTUninitializeDuringTaskFinished : public FAITest_SimpleBT
 {
@@ -3747,10 +3946,8 @@ struct FAITest_BTUninitializeDuringTaskServiceBecomeRelevant : public FAITest_Si
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTUninitializeDuringTaskServiceBecomeRelevant, "System.AI.Behavior Trees.Uninitialize: during task service become relevant")
 
-
 struct FAITest_BTUninitializeDuringTaskServiceCeaseRelevant : public FAITest_SimpleBT
-{
-	FAITest_BTUninitializeDuringTaskServiceCeaseRelevant()
+{	FAITest_BTUninitializeDuringTaskServiceCeaseRelevant()
 	{
 	    enum
 	    {
@@ -3796,7 +3993,6 @@ struct FAITest_BTUninitializeDuringTaskServiceCeaseRelevant : public FAITest_Sim
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTUninitializeDuringTaskServiceCeaseRelevant, "System.AI.Behavior Trees.Uninitialize: during task service cease relevant")
-
 
 //////////////////////////////////////////////////////////////////////////////////////////////////
 // Cleanup tests
@@ -3867,7 +4063,6 @@ struct FAITest_BTCleanupDuringTaskTick : public FAITest_SimpleBT
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTCleanupDuringTaskTick, "System.AI.Behavior Trees.Cleanup: during task tick")
 
-
 struct FAITest_BTCleanupDuringTaskAbort : public FAITest_SimpleBT
 {
 	FAITest_BTCleanupDuringTaskAbort()
@@ -3916,7 +4111,6 @@ struct FAITest_BTCleanupDuringTaskAbort : public FAITest_SimpleBT
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTCleanupDuringTaskAbort, "System.AI.Behavior Trees.Cleanup: during task abort")
-
 
 struct FAITest_BTCleanupDuringTaskFinished : public FAITest_SimpleBT
 {
@@ -4214,7 +4408,6 @@ struct FAITest_BTCleanupDuringTaskServiceBecomeRelevant : public FAITest_SimpleB
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTCleanupDuringTaskServiceBecomeRelevant, "System.AI.Behavior Trees.Cleanup: during task service become relevant")
 
-
 struct FAITest_BTCleanupDuringTaskServiceCeaseRelevant : public FAITest_SimpleBT
 {
 	FAITest_BTCleanupDuringTaskServiceCeaseRelevant()
@@ -4363,85 +4556,5 @@ struct FAITest_BTCompleteRestartDuringTaskExecute : public FAITest_SimpleBT
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FAITest_BTCompleteRestartDuringTaskExecute, "System.AI.Behavior Trees.Restart: complete during task execute")
-
-// This test is temporarily turned off until we enable CVarApplyAuxNodesFromFailedSearches again
-//struct FAITest_BTTestOberserverAbortLowerPriorityTwoDeep: public FAITest_SimpleBT
-//{
-//	FAITest_BTTestOberserverAbortLowerPriorityTwoDeep()
-//	{
-//		enum
-//		{
-//			MainTaskExecute = 1,
-//			InteruptingTaskExecute,
-//		};
-//
-//		UBTCompositeNode& RootNode = FBTBuilder::AddSelector(*BTAsset);
-//		UBTCompositeNode& CompNode = FBTBuilder::AddSelector(RootNode);
-//
-//		{
-//			UBTCompositeNode& Comp1Node = FBTBuilder::AddSelector(CompNode);
-//			FBTBuilder::WithDecoratorBlackboard(CompNode, EArithmeticKeyOperation::Equal, 1, EBTFlowAbortMode::LowerPriority, EBTBlackboardRestart::ValueChange, TEXT("Int"));
-//
-//			UBTCompositeNode& Comp2Node = FBTBuilder::AddSelector(Comp1Node);
-//			FBTBuilder::WithDecoratorBlackboard(Comp1Node, EArithmeticKeyOperation::Equal, 1, EBTFlowAbortMode::LowerPriority, EBTBlackboardRestart::ValueChange, TEXT("Int2"));
-//
-//			FBTBuilder::AddTask(Comp2Node, InteruptingTaskExecute, EBTNodeResult::Succeeded);
-//		}
-//
-//		{
-//			FBTBuilder::AddTaskValuesChangedWithLogs(/*ParentNode*/ CompNode, /*LogIndex*/ MainTaskExecute, /*NodeResult*/ EBTNodeResult::Succeeded, /*Value1*/1, /*Value2*/ 1, /*IntKeyName2*/ TEXT("Int"), /* IntKeyName2 */ TEXT("Int2"), /*ExecutionTicks1*/ 5, /*ExecutionTicks2*/ 5);
-//		}
-//
-//		ExpectedResult.Add(MainTaskExecute);
-//		ExpectedResult.Add(InteruptingTaskExecute);
-//	}
-//};
-//IMPLEMENT_AI_LATENT_TEST(FAITest_BTTestOberserverAbortLowerPriorityTwoDeep, "System.AI.Behavior Trees.OberserverAbortLowerPriorityTwoDeep: Two nodes in same branch with observer aborts lower priority")
-
-struct FAITest_BTTestTickAuxNodesDeactivateNodes : public FAITest_SimpleBT
-{
-	FAITest_BTTestTickAuxNodesDeactivateNodes()
-	{
-		enum
-		{
-			MainTaskExecute = 1,
-			StartAbortMainTask,
-			SecondaryTask,
-			IncorrectTaskExecute,
-		};
-
-		UBTCompositeNode& RootNode = FBTBuilder::AddSelector(*BTAsset);
-		FBTBuilder::WithServiceLog(/*ParentNode*/ RootNode, /*ActivationIndex*/ INDEX_NONE, /*DeactivationIndex*/ INDEX_NONE, /*TickIndex*/ INDEX_NONE, /*TickBoolKeyName*/ TEXT("Bool1"), /*bCallTickOnSearchStart*/ false, /*BecomeRelevantBoolKeyName*/ NAME_None, /*BecomeRelevantBoolKeyName*/ NAME_None, /*bToggleValue*/ false, /*TicksDelaySetKeyNameTick*/ 4);
-		FBTBuilder::WithServiceLog(/*ParentNode*/ RootNode, /*ActivationIndex*/ INDEX_NONE, /*DeactivationIndex*/ INDEX_NONE, /*TickIndex*/ INDEX_NONE, /*TickBoolKeyName*/ TEXT("Bool3"), /*bCallTickOnSearchStart*/ false, /*BecomeRelevantBoolKeyName*/ NAME_None, /*BecomeRelevantBoolKeyName*/ NAME_None, /*bToggleValue*/ false, /*TicksDelaySetKeyNameTick*/ 2);
-
-		{
-			UBTCompositeNode& CompNode = FBTBuilder::AddSelector(RootNode);
-			FBTBuilder::WithDecoratorBlackboard(/*ParentNode*/ RootNode, /*Condition*/ EBasicKeyOperation::NotSet, /*Observer*/ EBTFlowAbortMode::LowerPriority, /*BoolKeyName*/  TEXT("Bool1"));
-			{
-				UBTCompositeNode& CompNode2 = FBTBuilder::AddSelector(CompNode);
-				FBTBuilder::WithDecoratorBlackboard(/*ParentNode*/ RootNode, /*Condition*/ EBasicKeyOperation::Set, /*Observer*/ EBTFlowAbortMode::LowerPriority, /*BoolKeyName*/ TEXT("Bool2"));
-				{
-					FBTBuilder::AddTaskLogFinish(/*ParentNode*/ CompNode2, /*LogIndex*/ IncorrectTaskExecute, /*FinishIndex*/ INDEX_NONE, EBTNodeResult::Succeeded, /*ExecutionTick*/ 0);
-				}
-			}
-		}
-
-		{
-			UBTCompositeNode& CompNode3 = FBTBuilder::AddSelector(RootNode);
-			FBTBuilder::WithDecoratorBlackboard(/*ParentNode*/ RootNode, /*Condition*/ EBasicKeyOperation::Set, /*Observer*/ EBTFlowAbortMode::LowerPriority, /*BoolKeyName*/ TEXT("Bool3"));
-
-			FBTBuilder::AddTaskLogFinish(/*ParentNode*/ CompNode3, /*LogIndex*/ SecondaryTask, /*FinishIndex*/ INDEX_NONE, EBTNodeResult::Succeeded, /*ExecutionTick*/ 4);
-		}
-
-		{
-			FBTBuilder::AddTaskLatentFlags(RootNode, EBTNodeResult::Succeeded, 3, FName(), MainTaskExecute, INDEX_NONE, 3, NAME_None, 2, INDEX_NONE);
-		}
-
-		ExpectedResult.Add(MainTaskExecute);
-		ExpectedResult.Add(StartAbortMainTask);
-		ExpectedResult.Add(SecondaryTask);
-	}
-};
-IMPLEMENT_AI_LATENT_TEST(FAITest_BTTestTickAuxNodesDeactivateNodes, "System.AI.Behavior Trees.AITest_TickAuxNodesDeactivateNodes: Ticking Aux Nodes Deactivates Nodes")
 
 #undef LOCTEXT_NAMESPACE

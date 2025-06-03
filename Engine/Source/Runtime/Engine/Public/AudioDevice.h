@@ -9,31 +9,13 @@
 #include "HAL/LowLevelMemStats.h"
 #include "Math/Transform.h"
 #include "Math/Vector.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 #include "Sound/AudioVolume.h"
 #include "Sound/SoundClass.h"
 #include "Sound/SoundMix.h"
 #include "Subsystems/AudioEngineSubsystem.h"
 #include "UObject/StrongObjectPtr.h"
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "Audio.h"
-#include "AudioDeviceManager.h"
-#include "AudioMixer.h"
-#include "CoreMinimal.h"
-#include "DSP/MultithreadedPatching.h"
-#include "Engine/Engine.h"
-#include "EngineGlobals.h"
-#include "IAudioExtensionPlugin.h"
-#include "ISubmixBufferListener.h"
-#include "Sound/AudioSettings.h"
-#include "Sound/SoundAttenuation.h"
-#include "Sound/SoundConcurrency.h"
-#include "Sound/SoundModulationDestination.h"
-#include "Sound/SoundSourceBus.h"
-#include "Sound/SoundSubmix.h"
-#include "Sound/SoundSubmixSend.h"
-#include "Subsystems/SubsystemCollection.h"
-#endif
 
 /**
  * Forward declares
@@ -513,6 +495,9 @@ private:
 	void GetSoundClassInfo(TMap<FName, FAudioClassInfo>& AudioClassInfos);
 #endif
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 public:
 
@@ -841,7 +826,7 @@ public:
 
 	struct FAudioVolumeSettings
 	{
-		uint32 AudioVolumeID = INDEX_NONE;
+		uint32 AudioVolumeID = uint32(INDEX_NONE);
 		float Priority = 0.0f;
 		FReverbSettings ReverbSettings;
 		FInteriorSettings InteriorSettings;
@@ -898,16 +883,21 @@ protected:
 	ENGINE_API void NotifySubsystemsVirtualizedSoundDeleting(FActiveSound& ActiveSound) const;
 
 	UE_DEPRECATED(5.5, "NotifyAddActiveSound is deprecated. Use NotifySubsystemsActiveSoundCreated instead.")
-	ENGINE_API void NotifyAddActiveSound(FActiveSound& ActiveSound) const
+	void NotifyAddActiveSound(FActiveSound& ActiveSound) const
 	{
 		NotifySubsystemsActiveSoundCreated(ActiveSound);
 	}
 
 	UE_DEPRECATED(5.5, "NotifyPendingDeleteInternal is deprecated. Use NotifySubsystemsActiveSoundDeleting and/or NotifySubsystemsVirtualizedSoundDeleting instead.")
-	ENGINE_API void NotifyPendingDeleteInternal(FActiveSound& ActiveSound) const
+	void NotifyPendingDeleteInternal(FActiveSound& ActiveSound) const
 	{
 		NotifySubsystemsActiveSoundDeleting(ActiveSound);
 	}
+
+	/**
+	 * Notifies subsystems an owning object has been associated with a sound.
+	 */
+	ENGINE_API void NotifySubsystemsSetOwner(FActiveSound& ActiveSound, const UObject* Owner) const;
 
 public:
 
@@ -1693,6 +1683,11 @@ private:
 	/** Updates audio engine subsystems on this device. */
 	void UpdateAudioEngineSubsystems();
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	/** Notify Audio Insights that an active sound has started playing. */
+	void SendSoundStartedTraceMessage(const FActiveSound& InActiveSound) const;
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 public:
 
 	/**
@@ -2165,8 +2160,11 @@ private:
 	/** Reverb Effects activated without volumes - Game Thread owned */
 	TMap<FName, FActivatedReverb> ActivatedReverbs;
 
+	/** Most recently activated in-flight reverb going from the GT to the AT */
+	TSharedPtr<FActivatedReverb> PendingActivatedReverb;
+
 	/** The activated reverb that currently has the highest priority - Audio Thread owned */
-	FActivatedReverb HighestPriorityActivatedReverb;
+	FActivatedReverb HighestPriorityActivatedReverb_AudioThread;
 
 	/** The current audio volume settings the listener is in. */
 	FAudioVolumeSettings CurrentAudioVolumeSettings;
@@ -2268,7 +2266,7 @@ private:
 
 	void UpdateReferencedSoundWaves();
 	TArray<USoundWave*> ReferencedSoundWaves_AudioThread;
-	FCriticalSection ReferencedSoundWaveCritSec;
+	FCriticalSection AudioThreadReferenceCritSec;
 
 	TArray<USoundWave*> PrecachingSoundWaves;
 

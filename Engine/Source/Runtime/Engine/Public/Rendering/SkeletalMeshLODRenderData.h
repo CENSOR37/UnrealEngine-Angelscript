@@ -116,7 +116,12 @@ struct FSkelMeshRenderSection
 		return NumVertices;
 	}
 
-	friend FArchive& operator<<(FArchive& Ar, FSkelMeshRenderSection& S);
+	FORCEINLINE bool IsValid() const
+	{
+		return NumTriangles > 0 && !bDisabled;
+	}
+
+	ENGINE_API friend FArchive& operator<<(FArchive& Ar, FSkelMeshRenderSection& S);
 };
 
 class FSkeletalMeshLODRenderData : public FRefCountBase
@@ -230,13 +235,13 @@ public:
 	* @param bForceKeepCPUResources - Whether we want to force keeping CPU resources
 	* @return Size of streamed LOD data in bytes
 	*/
-	void SerializeStreamedData(FArchive& Ar, USkinnedAsset* Owner, int32 LODIdx, uint8 ClassStripFlags, bool bNeedsCPUAccess, bool bForceKeepCPUResources);
+	ENGINE_API void SerializeStreamedData(FArchive& Ar, USkinnedAsset* Owner, int32 LODIdx, uint8 ClassStripFlags, bool bNeedsCPUAccess, bool bForceKeepCPUResources);
 
 	void SerializeAvailabilityInfo(FArchive& Ar, int32 LODIdx, bool bHasAdjacencyData, bool bNeedsCPUAccess);
 
 #if WITH_EDITOR
 
-	struct ENGINE_API FBuildSettings
+	struct FBuildSettings
 	{
 		ESkeletalMeshVertexFlags BuildFlags = ESkeletalMeshVertexFlags::None;
 		bool bBuildHalfEdgeBuffers = false;

@@ -10,6 +10,7 @@
 #include "ShaderCompilerCore.h"
 #include "RenderUtils.h"
 #include "DataDrivenShaderPlatformInfo.h"
+#include "RHIResourceUtils.h"
 #if WITH_EDITOR
 #include "Serialization/CompactBinary.h"
 #include "Serialization/CompactBinaryWriter.h"
@@ -73,6 +74,10 @@ void FVertexFactoryType::UpdateReferencedUniformBufferNames(const TMap<FString, 
 {
 	ReferencedUniformBuffers.Empty();
 	GenerateReferencedUniformBuffers(ShaderFilename, Name, ShaderFileToUniformBufferVariables, ReferencedUniformBuffers);
+	if (IncludesFwdShaderFile())
+	{
+		GenerateReferencedUniformBuffers(GetShaderFwdFilename(), Name, ShaderFileToUniformBufferVariables, ReferencedUniformBuffers);
+	}
 }
 #endif
 
@@ -130,6 +135,12 @@ FVertexFactoryType::FVertexFactoryType(
 	checkf(FPaths::GetExtension(InShaderFilename) == TEXT("ush"),
 		TEXT("Incorrect virtual shader path extension for vertex factory shader header '%s': Only .ush files should be included."),
 		InShaderFilename);
+
+	if (IncludesFwdShaderFile())
+	{
+		ShaderFwdFilename = FPaths::GetBaseFilename(InShaderFilename, false) + TEXT("Fwd.ush");
+		check(CheckVirtualShaderFilePath(ShaderFwdFilename));
+	}
 
 	// This will trigger if an IMPLEMENT_VERTEX_FACTORY_TYPE was in a module not loaded before InitializeShaderTypes
 	// Vertex factory types need to be implemented in modules that are loaded before that
@@ -239,6 +250,8 @@ bool LoadFromCompactBinary(FCbFieldView Field, FVertexFactoryTypeDependency& Out
 	return OutValue.TryLoad(Field);
 }
 #endif // WITH_EDITOR
+
+FVertexFactory::~FVertexFactory() = default;
 
 void FVertexFactory::GetStreams(ERHIFeatureLevel::Type InFeatureLevel, EVertexInputStreamType VertexStreamType, FVertexInputStreamArray& OutVertexStreams) const
 {
@@ -403,13 +416,17 @@ void FVertexFactory::InitDeclaration(const FVertexDeclarationElementList& Elemen
 void FPrimitiveIdDummyBuffer::InitRHI(FRHICommandListBase& RHICmdList) 
 {
 	// create a static vertex buffer
-	FRHIResourceCreateInfo CreateInfo(TEXT("FPrimitiveIdDummyBuffer"));
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateVertex(TEXT("FPrimitiveIdDummyBuffer"), sizeof(uint32))
+		.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource)
+		.SetInitialState(ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask);
 
-	VertexBufferRHI = RHICmdList.CreateBuffer(sizeof(uint32), BUF_Static | BUF_VertexBuffer | BUF_ShaderResource, 0, ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
-	uint32* Vertices = (uint32*)RHICmdList.LockBuffer(VertexBufferRHI, 0, sizeof(uint32), RLM_WriteOnly);
-	Vertices[0] = 0;
-	RHICmdList.UnlockBuffer(VertexBufferRHI);
-	VertexBufferSRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(uint32), PF_R32_UINT);
+	VertexBufferRHI = UE::RHIResourceUtils::CreateBufferZeroed(RHICmdList, CreateDesc);
+	VertexBufferSRV = RHICmdList.CreateShaderResourceView(
+		VertexBufferRHI,
+		FRHIViewDesc::CreateBufferSRV()
+			.SetType(FRHIViewDesc::EBufferType::Typed)
+			.SetFormat(PF_R32_UINT));
 }
 
 TGlobalResource<FPrimitiveIdDummyBuffer> GPrimitiveIdDummy;

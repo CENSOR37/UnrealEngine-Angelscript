@@ -3,6 +3,7 @@
 #include "Stack/SNiagaraStackTableRow.h"
 
 #include "NiagaraEditorModule.h"
+#include "NiagaraEditorSettings.h"
 #include "NiagaraEditorStyle.h"
 #include "NiagaraEditorWidgetsStyle.h"
 #include "Styling/AppStyle.h"
@@ -436,64 +437,15 @@ FReply SNiagaraStackTableRow::OnMouseButtonUp(const FGeometry& MyGeometry, const
 			FSlateIcon(),
 			FUIAction(FExecuteAction::CreateSP(this, &SNiagaraStackTableRow::CollapseChildren)));
 
-		if(StackEntry->SupportsStackNotes())
-		{
-			if(StackEntry->HasStackNoteData() == false)
-			{
-				MenuBuilder.AddMenuEntry(
-				LOCTEXT("AddNote", "Add Note"),
-				LOCTEXT("AddNoteTooltip", "Add a note to this row"),
-				FSlateIcon(FNiagaraEditorStyle::Get().GetStyleSetName(), "NiagaraEditor.Message.CustomNote"),
-				FUIAction(FExecuteAction::CreateSP(this, &SNiagaraStackTableRow::AddStackNote))
-				);
-			}
-			else
-			{				
-				MenuBuilder.AddMenuEntry(
-				LOCTEXT("ToggleInlineNote", "Toggle Inline Note Display"),
-				LOCTEXT("ToggleInlineNoteTooltip", "Toggle the inline display for this row's note.\nAn inlined note will show up in the row itself, saving on space"),
-				FSlateIcon(FNiagaraEditorStyle::Get().GetStyleSetName(), "NiagaraEditor.Message.CustomNote"),
-				FUIAction(FExecuteAction::CreateSP(this, &SNiagaraStackTableRow::ToggleStackNoteInlineDisplay))
-				);
-
-				MenuBuilder.AddMenuEntry(
-				LOCTEXT("CopyNote", "Copy Note"),
-			LOCTEXT("CopyNoteTooltip", "Copy the note of this row"),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Copy"),
-				FUIAction(FExecuteAction::CreateSP(this, &SNiagaraStackTableRow::CopyStackNote))
-				);
-			}
-			
-			if(const UNiagaraClipboardContent* ClipboardContent = FNiagaraEditorModule::Get().GetClipboard().GetClipboardContent())
-			{
-				if(ClipboardContent->StackNote.IsValid())
-				{
-					MenuBuilder.AddMenuEntry(
-				LOCTEXT("PasteNote", "Paste Note"),
-				LOCTEXT("TPasteNoteTooltip", "Paste the note copied in the clipboard"),
-					FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Paste"),
-					FUIAction(FExecuteAction::CreateSP(this, &SNiagaraStackTableRow::PasteStackNote))
-					);
-				}
-			}
-
-			if(StackEntry->HasStackNoteData())
-			{
-				MenuBuilder.AddMenuEntry(
-				LOCTEXT("DeleteNote", "Delete Note"),
-				LOCTEXT("DeleteNoteTooltip", "Delete this row's note"),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Delete"),
-				FUIAction(FExecuteAction::CreateSP(this, &SNiagaraStackTableRow::DeleteStackNote))
-				);
-			}
-		}
 		MenuBuilder.EndSection();
-
+		
+		FNiagaraStackEditorWidgetsUtilities::AddStackNoteContextMenuActions(MenuBuilder, *StackEntry);
+		
 		if(StackEntry->GetEmitterViewModel().IsValid() && StackEntry->GetEmitterViewModel())
 		{			
 			if(StackEntry->SupportsSummaryView())
 			{
-				FNiagaraHierarchyIdentity Identity = StackEntry->DetermineSummaryIdentity();
+				FHierarchyElementIdentity Identity = StackEntry->DetermineSummaryIdentity();
 				if(Identity.IsValid())
 				{
 					FUIAction ShowHideSummaryViewAction(
@@ -603,68 +555,6 @@ void SNiagaraStackTableRow::ExpandChildren()
 	SetExpansionStateRecursive(StackEntry, bIsExpanded);
 }
 
-void SNiagaraStackTableRow::AddStackNote() const
-{
-	if(StackEntry->HasStackNoteData() == false)
-	{
-		FScopedTransaction Transaction(LOCTEXT("NewStackNoteAdded", "Added Stack Note"));
-		StackEntry->GetStackEditorData().Modify();
-		
-		FNiagaraStackNoteData NewStackNote;
-		NewStackNote.MessageHeader = LOCTEXT("DefaultStackNoteHeader", "Title");
-		NewStackNote.Message = LOCTEXT("DefaultStackNoteMessage", "Text");
-
-		StackEntry->GetStackEditorData().AddOrReplaceStackNote(StackEntry->GetStackEditorDataKey(), NewStackNote);
-		StackEntry->RefreshChildren();
-		
-		if(UNiagaraStackNote* Note = StackEntry->GetStackNote())
-		{
-			Note->SetIsRenamePending(true);
-		}
-	}
-}
-
-void SNiagaraStackTableRow::DeleteStackNote() const
-{
-	if(StackEntry->HasStackNoteData())
-	{
-		StackEntry->DeleteStackNoteData();
-	}
-}
-
-void SNiagaraStackTableRow::ToggleStackNoteInlineDisplay() const
-{
-	if(StackEntry->GetStackNote() != nullptr)
-	{
-		StackEntry->GetStackNote()->ToggleInlineDisplay();
-	}
-}
-
-void SNiagaraStackTableRow::CopyStackNote() const
-{
-	FNiagaraStackClipboardUtilities::CopyNote(StackEntry);
-}
-
-void SNiagaraStackTableRow::PasteStackNote() const
-{
-	if(const UNiagaraClipboardContent* ClipboardContent = FNiagaraEditorModule::Get().GetClipboard().GetClipboardContent())
-	{
-		if(ClipboardContent->StackNote.IsValid())
-		{
-			FScopedTransaction Transaction(LOCTEXT("PasteNoteTransaction", "Note pasted"));
-			StackEntry->GetStackEditorData().Modify();
-			
-			StackEntry->SetStackNoteData(ClipboardContent->StackNote);
-
-			// if the note we pasted is not inlined, we expand the stack entry in order to show the note
-			if(StackEntry->GetStackNoteData().bInlineNote == false)
-			{
-				StackEntry->SetIsExpanded(true);
-			}
-		}
-	}
-}
-
 EVisibility SNiagaraStackTableRow::GetRowVisibility() const
 {
 	return StackEntry->GetShouldShowInStack()
@@ -762,19 +652,19 @@ void SNiagaraStackTableRow::ToggleShowInSummaryView() const
 {
 	if(StackEntry->GetEmitterViewModel().IsValid())
 	{
-		FNiagaraHierarchyIdentity Identity = StackEntry->DetermineSummaryIdentity();
+		FHierarchyElementIdentity Identity = StackEntry->DetermineSummaryIdentity();
 		if(Identity.IsValid())
 		{
 			bool bItemExistsInHierarchy = StackEntry->GetEmitterViewModel()->GetSummaryHierarchyViewModel()->GetHierarchyRootViewModel()->FindViewModelForChild(Identity, true) != nullptr;
 			if(bItemExistsInHierarchy)
 			{
-				StackEntry->GetEmitterViewModel()->GetSummaryHierarchyViewModel()->DeleteItemWithIdentity(Identity);
+				StackEntry->GetEmitterViewModel()->GetSummaryHierarchyViewModel()->DeleteElementWithIdentity(Identity);
 			}
 			else
 			{
 				UClass* HierarchyClass = DetermineHierarchyClassForSummaryView();
 				check(HierarchyClass);
-				StackEntry->GetEmitterViewModel()->GetSummaryHierarchyViewModel()->AddItem(HierarchyClass, Identity);
+				StackEntry->GetEmitterViewModel()->GetSummaryHierarchyViewModel()->AddElementUnderRoot(HierarchyClass, Identity);
 			}
 		}
 	}
@@ -799,7 +689,7 @@ FText SNiagaraStackTableRow::GetToggleShowSummaryActionTooltip() const
 
 	FString ResultMessage;
 	FText CantToggleMessage = LOCTEXT("CantToggleSummaryViewBaseMessage", "You can not add or remove this item due to:\n");
-	FNiagaraHierarchyIdentity Identity = StackEntry->DetermineSummaryIdentity();
+	FHierarchyElementIdentity Identity = StackEntry->DetermineSummaryIdentity();
 	
 	bool bExistsInParentEmitter = StackEntry->ExistsInParentEmitterSummary();
 	bool bIsAnyParentInSummaryView = StackEntry->IsAnyParentInSummaryView();
@@ -838,10 +728,10 @@ void SNiagaraStackTableRow::NavigateToSummaryView() const
 {
 	StackEntry->GetSystemViewModel()->FocusTab(FName("NiagaraSystemEditor_SummaryViewHierarchyEditor"), true);
 	StackEntry->GetEmitterViewModel()->GetSummaryHierarchyViewModel()->SetActiveHierarchySection(nullptr);
-	StackEntry->GetEmitterViewModel()->GetSummaryHierarchyViewModel()->NavigateToItemInHierarchy(StackEntry->DetermineSummaryIdentity());
+	StackEntry->GetEmitterViewModel()->GetSummaryHierarchyViewModel()->NavigateToElementInHierarchy(StackEntry->DetermineSummaryIdentity());
 }
 
-TSubclassOf<UNiagaraHierarchyItemBase> SNiagaraStackTableRow::DetermineHierarchyClassForSummaryView() const
+TSubclassOf<UHierarchyElement> SNiagaraStackTableRow::DetermineHierarchyClassForSummaryView() const
 {
 	if(UNiagaraStackFunctionInput* FunctionInput = Cast<UNiagaraStackFunctionInput>(StackEntry))
 	{

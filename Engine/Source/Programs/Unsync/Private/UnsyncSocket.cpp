@@ -98,6 +98,25 @@ GetLastSocketError()
 #endif
 }
 
+static void
+ReportSocketError(int32 ErrorCode, ELogLevel LogLevel)
+{
+#if UNSYNC_PLATFORM_WINDOWS
+	ErrorCode = WSAGetLastError();
+#endif
+
+	LogPrintf(LogLevel, L"Socket error: %d", ErrorCode);
+	UNSYNC_BREAK_ON_ERROR_LEVEL(LogLevel);
+}
+
+static void
+ReportSocketError(tls* TlsCtx, ELogLevel LogLevel)
+{
+	const char* ErrorString = tls_error(TlsCtx);
+	LogPrintf(LogLevel, L"TLS error: %hs", ErrorString);
+	UNSYNC_BREAK_ON_ERROR_LEVEL(LogLevel);
+}
+
 FSocketHandle
 SocketListenTcp(const char* Address, uint16 Port)
 {
@@ -233,12 +252,23 @@ int
 SocketSend(FSocketHandle Socket, const void* Data, size_t DataSize)
 {
 	if (DataSize == 0)
+	{
 		return 0;
+	}
 
 	UNSYNC_ASSERT(DataSize < INT_MAX);
 
 	int Result = send(Socket, reinterpret_cast<const char*>(Data), (int)DataSize, 0);
-	return Result;
+
+	if (Result < 0)
+	{
+		ReportSocketError(Result, ELogLevel::Warning);
+		return 0;
+	}
+	else
+	{
+		return Result;
+	}
 }
 
 int
@@ -260,6 +290,10 @@ SocketRecvAll(FSocketHandle Socket, void* Data, size_t DataSize)
 		int	  Res = recv(Socket, BatchPtr, BatchSize, MSG_WAITALL);
 		if (Res <= 0)
 		{
+			if (Res < 0)
+			{
+				ReportSocketError(Res, ELogLevel::Warning);
+			}
 			break;
 		}
 		ProcessedBytes += Res;
@@ -276,7 +310,15 @@ SocketRecvAny(FSocketHandle Socket, void* Data, size_t DataSize)
 
 	UNSYNC_ASSERT(DataSize < INT_MAX);
 
-	return recv(Socket, reinterpret_cast<char*>(Data), (int)DataSize, 0);
+	int Res = recv(Socket, reinterpret_cast<char*>(Data), (int)DataSize, 0);
+
+	if (Res < 0)
+	{
+		ReportSocketError(Res, ELogLevel::Warning);
+		return 0;
+	}
+
+	return Res;
 }
 
 bool
@@ -332,6 +374,20 @@ FSocketRaw::RecvAny(void* Data, size_t DataSize)
 	return SocketRecvAny(Handle, Data, DataSize);
 }
 
+static ssize_t
+TlsReadCallback(struct tls* TlsCtx, void* Buffer, size_t BufferSize, void* UserData)
+{
+	FSocketHandle Socket = reinterpret_cast<FSocketTls*>(UserData)->Handle;
+	return SocketRecvAll(Socket, Buffer, BufferSize);
+}
+
+static ssize_t
+TlsWriteCallback(struct tls* TlsCtx, const void* Buffer, size_t BufferSize, void* UserData)
+{
+	FSocketHandle Socket = reinterpret_cast<FSocketTls*>(UserData)->Handle;
+	return SocketSend(Socket, Buffer, BufferSize);
+}
+
 FSocketTls::FSocketTls(FSocketHandle InHandle, FTlsClientSettings ClientSettings) : FSocketBase(InHandle)
 {
 	Security = ESocketSecurity::Unknown;
@@ -373,12 +429,19 @@ FSocketTls::FSocketTls(FSocketHandle InHandle, FTlsClientSettings ClientSettings
 	{
 		UNSYNC_ASSERT(!ClientSettings.Subject.empty());
 		std::string TlsSubject(ClientSettings.Subject);
-		Err = tls_connect_socket(TlsCtx, (int)Handle, TlsSubject.c_str());
+		Err = tls_connect_cbs(TlsCtx, TlsReadCallback, TlsWriteCallback, this, TlsSubject.c_str());
 	}
 
 	if (Err == 0)
 	{
-		Err = tls_handshake(TlsCtx);
+		for(;;)
+		{
+			Err = tls_handshake(TlsCtx);
+			if (Err != TLS_WANT_POLLIN && Err != TLS_WANT_POLLOUT)
+			{
+				break;
+			}
+		}
 	}
 
 	if (Err)
@@ -416,9 +479,29 @@ FSocketTls::~FSocketTls()
 {
 	if (TlsCtx)
 	{
-		tls_close(TlsCtx);
+		for(;;)
+		{
+			int Err = tls_close(TlsCtx);
+			if (Err != TLS_WANT_POLLIN && Err != TLS_WANT_POLLOUT)
+			{
+				break;
+			}
+		}
 		tls_free(TlsCtx);
 	}
+}
+
+static ssize_t 
+TlsWrite(struct tls* TlsCtx, const char* Buffer, size_t BufferSize)
+{
+	ssize_t ErrorCode;
+	do
+	{
+		ErrorCode = tls_write(TlsCtx, Buffer, BufferSize);
+	} 
+	while(ErrorCode == TLS_WANT_POLLIN || ErrorCode == TLS_WANT_POLLOUT);
+
+	return ErrorCode;
 }
 
 int
@@ -432,15 +515,33 @@ FSocketTls::Send(const void* Data, size_t DataSize)
 	int ProcessedBytes = 0;
 	while (ProcessedBytes < DataSize)
 	{
-		int Res = CheckedNarrow(tls_write(TlsCtx, (const char*)Data + ProcessedBytes, DataSize - ProcessedBytes));
-		if (Res <= 0)
+		ssize_t ErrorCode = TlsWrite(TlsCtx, (const char*)Data + ProcessedBytes, DataSize - ProcessedBytes);
+		if (ErrorCode <= 0)
 		{
+			if (ErrorCode < 0)
+			{
+				ReportSocketError(TlsCtx, ELogLevel::Warning);
+			}
 			break;
 		}
+		int Res = CheckedNarrow(ErrorCode);
 		ProcessedBytes += Res;
 	}
 
 	return ProcessedBytes;
+}
+
+static ssize_t 
+TlsRead(struct tls* TlsCtx, char* Buffer, size_t BufferSize)
+{
+	ssize_t ErrorCode;
+	do
+	{
+		ErrorCode = tls_read(TlsCtx, Buffer, BufferSize);
+	} 
+	while(ErrorCode == TLS_WANT_POLLIN || ErrorCode == TLS_WANT_POLLOUT);
+
+	return ErrorCode;
 }
 
 int
@@ -454,11 +555,16 @@ FSocketTls::RecvAll(void* Data, size_t DataSize)
 	int ProcessedBytes = 0;
 	while (ProcessedBytes < DataSize)
 	{
-		int Res = CheckedNarrow(tls_read(TlsCtx, (char*)Data + ProcessedBytes, DataSize - ProcessedBytes));
-		if (Res <= 0)
+		ssize_t ErrorCode = TlsRead(TlsCtx, (char*)Data + ProcessedBytes, DataSize - ProcessedBytes);
+		if (ErrorCode <= 0)
 		{
+			if (ErrorCode < 0)
+			{
+				ReportSocketError(TlsCtx, ELogLevel::Warning);
+			}
 			break;
 		}
+		int Res = CheckedNarrow(ErrorCode);
 		ProcessedBytes += Res;
 	}
 
@@ -476,11 +582,16 @@ FSocketTls::RecvAny(void* Data, size_t DataSize)
 	int ProcessedBytes = 0;
 	do
 	{
-		int Res = CheckedNarrow(tls_read(TlsCtx, (char*)Data + ProcessedBytes, DataSize - ProcessedBytes));
-		if (Res <= 0)
+		ssize_t ErrorCode = TlsRead(TlsCtx, (char*)Data + ProcessedBytes, DataSize - ProcessedBytes);
+		if (ErrorCode <= 0)
 		{
+			if (ErrorCode < 0)
+			{
+				ReportSocketError(TlsCtx, ELogLevel::Warning);
+			}
 			break;
 		}
+		int Res = CheckedNarrow(ErrorCode);
 		ProcessedBytes += Res;
 	} while (false);
 

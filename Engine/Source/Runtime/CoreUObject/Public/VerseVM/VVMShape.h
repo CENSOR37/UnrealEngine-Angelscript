@@ -66,6 +66,7 @@ struct VShape : VCell
 			: VEntry(Other) {}
 
 		static VEntry Offset() { return {}; }
+		// TODO: (yiliang.siew) Should these initialize to `VRestValue`s? Otherwise `Def` won't work correctly.
 		static VEntry Property(FProperty* InProperty = nullptr) { return {InProperty, EFieldType::FProperty}; }
 		static VEntry PropertyVar(FProperty* InProperty = nullptr) { return {InProperty, EFieldType::FPropertyVar}; }
 		static VEntry Constant(FAccessContext Context, VValue InConstant) { return {Context, InConstant}; }
@@ -105,13 +106,10 @@ struct VShape : VCell
 
 	bool operator==(const VShape& Other) const;
 
-	friend uint32 GetTypeHash(const VShape& Shape);
-
 	VShape& CopyToMeltedShape(FAllocationContext);
 
 	FieldsMap::TIterator CreateFieldsIterator() { return Fields.CreateIterator(); }
 
-private:
 	VShape(FAllocationContext Context, FieldsMap&& InFields);
 
 	/// Mapping of the field names to their data in the layout.
@@ -121,12 +119,6 @@ private:
 	FieldsMap Fields;
 
 	uint64 NumIndexedFields;
-
-	friend class ::FVerseVMEngineEnvironment;
-	friend struct VClass;
-	friend struct VObject;
-	friend struct VValueObject;
-	friend struct VEmergentType;
 };
 
 } // namespace Verse

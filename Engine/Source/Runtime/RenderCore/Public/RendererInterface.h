@@ -17,6 +17,7 @@
 #include "UniformBuffer.h"
 #include "VirtualTexturing.h"
 #include "RenderGraphDefinitions.h"
+#include "PathTracingOutputInvalidateReason.h"
 
 class FCanvas;
 class FCanvasRenderContext;
@@ -41,6 +42,8 @@ template<typename ShaderType, typename PointerTableType> class TShaderRefBase;
 class FSceneUniformBuffer;
 class FBatchedPrimitiveParameters;
 class ISceneRenderer;
+class IStateStreamManager;
+class ISceneRenderBuilder;
 
 namespace Nanite
 {
@@ -57,7 +60,7 @@ struct FSceneRenderingBlockAllocationTag
 	static constexpr bool InlineBlockAllocation = false;  // Inline or Noinline the BlockAllocation which can have an impact on Performance
 	static constexpr const char* TagName = "SceneRenderingAllocator";
 
-	using Allocator = TBlockAllocationLockFreeCache<BlockSize, FOsAllocator>;
+	using Allocator = TBlockAllocationLockFreeCache<BlockSize, FAlignedAllocator>;
 };
 
 using FSceneRenderingBulkObjectAllocator = TConcurrentLinearBulkObjectAllocator<FSceneRenderingBlockAllocationTag>;
@@ -694,6 +697,11 @@ public:
 	
 	virtual void RemoveScene(FSceneInterface* Scene) = 0;
 
+#if WITH_STATE_STREAM
+	virtual IStateStreamManager* AllocateStateStream(UWorld* World) = 0;
+	virtual void FreeStateStream(IStateStreamManager* Manager) = 0;
+#endif
+
 	/**
 	* Updates all static draw lists for each allocated scene.
 	*/
@@ -716,8 +724,10 @@ public:
 	virtual void InitializeSystemTextures(FRHICommandListImmediate& RHICmdList) = 0;
 
 	/** Create a Scene Uniform Buffer containing only the scene representation for a single primitive */
+	virtual FSceneUniformBuffer* CreateSinglePrimitiveSceneUniformBuffer(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, FMeshBatch& Mesh) = 0;
 	virtual FSceneUniformBuffer* CreateSinglePrimitiveSceneUniformBuffer(FRDGBuilder& GraphBuilder, const FViewInfo& SceneView, FMeshBatch& Mesh) = 0;
 	/** Create a Uniform Buffer containing representation for a single primitive. (For platforms that use "UniformView" path) */
+	virtual TRDGUniformBufferRef<FBatchedPrimitiveParameters> CreateSinglePrimitiveUniformView(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, EShaderPlatform ShaderPlatform, FMeshBatch& Mesh) = 0;
 	virtual TRDGUniformBufferRef<FBatchedPrimitiveParameters> CreateSinglePrimitiveUniformView(FRDGBuilder& GraphBuilder, const FViewInfo& SceneView, FMeshBatch& Mesh) = 0;
 
 	/** Draws a tile mesh element with the specified view. */
@@ -824,6 +834,14 @@ public:
 
 	/** Ensure that any tiles requested by 'RequestVirtualTextureTiles' are loaded, must be called from render thread */
 	virtual void LoadPendingVirtualTextureTiles(FRHICommandListImmediate& RHICmdList, ERHIFeatureLevel::Type FeatureLevel) = 0;
+	
+	/** 
+	 * Lock all tiles associated with a producer up to and including a given mip level.
+	 * The mip level is stored on the producer, so that if we call twice then the second call will either lock or unlock tiles to reach the new level.
+	 * Locked tiles should remain resident once loaded, though there is no guarantee over how quickly they will be loaded.
+	 * Also if the virtual texture pools are already oversubscribed then we will not be able to satisfy the loading.
+	 */
+	virtual void LockVirtualTextureTiles(FVirtualTextureProducerHandle ProducerHandle, int32 InMipLevel) = 0;
 
 	/** Allocate a buffer and record all virtual texture page requests until the next call to either SetVirtualTextureRequestRecordBuffer or GetVirtualTextureRequestRecordBuffer. */
 	virtual void SetVirtualTextureRequestRecordBuffer(uint64 Handle) = 0;
@@ -858,10 +876,10 @@ public:
 	virtual IScenePrimitiveRenderingContext* BeginScenePrimitiveRendering(FRDGBuilder& GraphBuilder, FSceneInterface& Scene) = 0;
 
 	/** Mark all the current scenes as needing to restart path tracer accumulation */
-	virtual void InvalidatePathTracedOutput() = 0;
+	virtual void InvalidatePathTracedOutput(PathTracing::EInvalidateReason InvalidateReason = PathTracing::EInvalidateReason::Uncategorized) = 0;
 
 	/** Experimental:  Render multiple view families in a single scene render call.  All families must reference the same FScene.  Scene Capture not yet supported. */
-	virtual void BeginRenderingViewFamilies(FCanvas* Canvas, TArrayView<FSceneViewFamily*> ViewFamilies) = 0;
+	virtual void BeginRenderingViewFamilies(FCanvas* Canvas, TConstArrayView<FSceneViewFamily*> ViewFamilies) = 0;
 
 	/** Resets the scene texture extent history. Call this method after rendering with very large render
 	 *  targets. The next scene render will create them at the requested size.
@@ -872,5 +890,7 @@ public:
 	virtual const FGlobalDistanceFieldParameterData* GetGlobalDistanceFieldParameterData(const FSceneView& View) = 0;
 	virtual void RequestStaticMeshUpdate(FPrimitiveSceneInfo* Info) = 0;
 	virtual void AddMeshBatchToGPUScene(FGPUScenePrimitiveCollector* Collector, FMeshBatch& MeshBatch) = 0;
+
+	virtual TUniquePtr<ISceneRenderBuilder> CreateSceneRenderBuilder(FSceneInterface* Scene) = 0;
 };
 

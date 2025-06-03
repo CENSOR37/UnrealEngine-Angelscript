@@ -321,11 +321,6 @@ public:
 	/** Feature level that the shader map is going to be compiled for.  */
 	LAYOUT_FIELD(ERHIFeatureLevel::Type, FeatureLevel);
 
-	/**
-	* The base id of the subgraph this shader primarily represents.
-	*/
-	LAYOUT_FIELD(FGuid, BaseScriptID_DEPRECATED);
-
 	/** Configuration options */
 	LAYOUT_FIELD(TMemoryImageArray<FMemoryImageString>, AdditionalDefines);
 
@@ -600,12 +595,7 @@ public:
 
 	/** Serializes the shader map. */
 	UE_DEPRECATED(5.5, "Use overload taking a FShaderSerializeContext")
-	NIAGARASHADER_API bool Serialize(FArchive& Ar, bool bInlineShaderResources = true, bool bLoadingCooked = false)
-	{
-		FShaderSerializeContext Ctx(Ar);
-		Ctx.bLoadingCooked = bLoadingCooked;
-		return Serialize(Ctx);
-	}
+	NIAGARASHADER_API bool Serialize(FArchive& Ar, bool bInlineShaderResources = true, bool bLoadingCooked = false);
 
 	NIAGARASHADER_API bool Serialize(FShaderSerializeContext& Ctx);
 
@@ -952,9 +942,6 @@ private:
 	TSharedPtr<FNiagaraShaderScriptParametersMetadata> ScriptParametersMetadata;
 	TSharedPtr<FNiagaraShaderScriptParametersMetadata> ScriptParametersMetadata_RT;
 
-	/** Guid id for base script*/
-	FGuid BaseScriptId_DEPRECATED;
-
 	/** Configuration options */
 	TArray<FString> AdditionalDefines;
 
@@ -1028,12 +1015,3 @@ namespace FNiagaraCVarUtilities
 	NIAGARASHADER_API FNiagaraCompileEventSeverity GetCompileEventSeverityForFailIfNotSet();
 	NIAGARASHADER_API bool GetShouldEmitMessagesForFailIfNotSet();
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "RenderingThread.h"
-#endif
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "CoreMinimal.h"
-#include "UniformBuffer.h"
-#endif

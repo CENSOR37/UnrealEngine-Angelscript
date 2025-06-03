@@ -200,8 +200,6 @@ void FLevelStreamingGCHelper::PrepareStreamedOutLevelForGC(ULevel* InLevel)
 			InLevel->ActorCluster = nullptr; // The actor cluster has been marked garbage so will be dissolved, also drop a reference to it here since it has an internal array of pointers
 #endif
 		}
-
-		InLevel->CleanupReferences();
 	}
 }
 
@@ -264,4 +262,7 @@ void FLevelStreamingGCHelper::TrashPackage(UPackage* InPackage)
 {
 	const FName NewName = MakeUniqueObjectName(nullptr, UPackage::StaticClass(), NAME_TrashedPackage);
 	InPackage->Rename(*NewName.ToString(), nullptr, REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+
+	// Mark it transient to be sure it is not seen as relevant by various systems
+	InPackage->SetFlags(RF_Transient);
 }

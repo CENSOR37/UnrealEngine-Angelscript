@@ -11,6 +11,7 @@
 
 #include "USDStageImportOptions.generated.h"
 
+enum class EUsdCollisionType : uint8;
 struct FAnalyticsEventAttribute;
 
 UENUM(BlueprintType)
@@ -136,6 +137,10 @@ public:
 	UPROPERTY(BlueprintReadWrite, config, EditAnywhere, Category = "USD options", meta = (EditCondition = bImportSkeletalAnimations))
 	EUsdRootMotionHandling RootMotionHandling = EUsdRootMotionHandling::NoAdditionalRootMotion;
 
+	// What type of collision to use for static meshes generated from Prims that don't have physics schemas applied
+	UPROPERTY(BlueprintReadWrite, config, EditAnywhere, Category = "USD options")
+	EUsdCollisionType FallbackCollisionType;
+
 	/** Subdivision level to use for all subdivision meshes on the opened stage. 0 means "don't subdivide" */
 	UPROPERTY(BlueprintReadWrite, config, EditAnywhere, Category = "USD options")
 	int32 SubdivisionLevel;
@@ -215,8 +220,8 @@ public:
 	int32 KindsToCollapse;
 
 	/**
-	 * If enabled, when multiple mesh prims are collapsed into a single static mesh, identical material slots are merged into one slot.
-	 * Otherwise, material slots are simply appended to the list.
+	 * Identical material slots will be combined into a single slot if this is enabled. This is only performed in the context
+	 * of mesh collapsing, or when parsing LOD variant sets (see bInterpretLODs)
 	 */
 	UPROPERTY(BlueprintReadWrite, config, EditAnywhere, Category = "Processing")
 	bool bMergeIdenticalMaterialSlots;
@@ -238,16 +243,33 @@ public:
 		config,
 		EditAnywhere,
 		Category = "Processing",
-		meta = (DisplayName = "Interpret LOD variant sets", EditCondition = bImportGeometry)
+		meta = (DisplayName = "Interpret LOD variant sets", ScriptName="InterpretLods;InterpretLODs", EditCondition = bImportGeometry)
 	)
 	bool bInterpretLODs;
 
 public:
+	UE_DEPRECATED(5.6, "Use FScopedSuppressActorImport instead.")
 	void EnableActorImport(bool bEnable);
+
 	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
 };
 
 namespace UsdUtils
 {
+	struct FScopedSuppressActorImport
+	{
+		FScopedSuppressActorImport(UUsdStageImportOptions* InOptions);
+		~FScopedSuppressActorImport();
+
+		FScopedSuppressActorImport(const FScopedSuppressActorImport& Other) = delete;
+		FScopedSuppressActorImport(FScopedSuppressActorImport&& Other) = delete;
+		FScopedSuppressActorImport& operator=(const FScopedSuppressActorImport& Other) = delete;
+		FScopedSuppressActorImport& operator=(FScopedSuppressActorImport&& Other) = delete;
+
+	private:
+		bool bOldImportActorsValue = true;
+		TWeakObjectPtr<UUsdStageImportOptions> Options;
+	};
+
 	USDSTAGEIMPORTER_API void AddAnalyticsAttributes(const UUsdStageImportOptions& Options, TArray<FAnalyticsEventAttribute>& InOutAttributes);
 }

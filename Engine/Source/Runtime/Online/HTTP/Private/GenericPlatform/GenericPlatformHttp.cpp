@@ -95,7 +95,7 @@ class FGenericPlatformHttpRequest : public FHttpRequestImpl
 {
 public:
 	// IHttpBase
-	virtual FString GetURL() const override { return TEXT(""); }
+	virtual const FString& GetURL() const override { return URL; }
 	virtual FString GetURLParameter(const FString& ParameterName) const override { return TEXT(""); }
 	virtual FString GetHeader(const FString& HeaderName) const override { return TEXT(""); }
 	virtual TArray<FString> GetAllHeaders() const override { return TArray<FString>(); }
@@ -106,7 +106,7 @@ public:
 	// IHttpRequest
 	virtual FString GetVerb() const override { return TEXT(""); }
 	virtual void SetVerb(const FString& Verb) override {}
-	virtual void SetURL(const FString& URL) override {}
+	virtual void SetURL(const FString& InURL) override { URL = InURL; }
 	virtual FString GetOption(const FName Option) const override { return TEXT(""); }
 	virtual void SetOption(const FName Option, const FString& OptionValue) override {}
 	virtual void SetContent(const TArray<uint8>& ContentPayload) override {}
@@ -135,6 +135,7 @@ public:
 	virtual void ProcessRequestUntilComplete() override {}
 
 private:
+	FString URL;
 	FString EffectiveURL;
 };
 
@@ -142,8 +143,15 @@ FDefaultUserAgentBuilder::FDefaultUserAgentBuilder()
 	: ProjectName(FApp::GetProjectName())
 	, ProjectVersion(FApp::GetBuildVersion())
 	, ProjectComments()
+#ifdef OVERRIDE_HEADER_PLATFORM_NAME
+#define _TEXTIFY(T) #T
+	, PlatformName(TEXT(_TEXTIFY(OVERRIDE_HEADER_PLATFORM_NAME)))
+	, PlatformVersion(TEXT(_TEXTIFY(OVERRIDE_HEADER_PLATFORM_VERSION)))
+#undef _TEXTIFY
+#else
 	, PlatformName(FString(FPlatformProperties::IniPlatformName()))
 	, PlatformVersion(FPlatformMisc::GetOSVersion())
+#endif
 	, PlatformComments()
 	, AgentVersion(1)
 {
@@ -560,6 +568,7 @@ FString FGenericPlatformHttp::GetMimeType(const FString& FilePath)
 		// Documents
 		ExtensionMimeTypeMap.Add(TEXT(".xml"), TEXT("application/xml"));
 		ExtensionMimeTypeMap.Add(TEXT(".txt"), TEXT("text/plain"));
+		ExtensionMimeTypeMap.Add(TEXT(".log"), TEXT("text/plain"));
 		ExtensionMimeTypeMap.Add(TEXT(".tsv"), TEXT("text/tab-separated-values"));
 		ExtensionMimeTypeMap.Add(TEXT(".csv"), TEXT("text/csv"));
 		ExtensionMimeTypeMap.Add(TEXT(".json"), TEXT("application/json"));

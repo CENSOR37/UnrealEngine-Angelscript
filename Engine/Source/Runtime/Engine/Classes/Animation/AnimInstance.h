@@ -76,6 +76,8 @@ DECLARE_DELEGATE_OneParam(FOnMontageStarted, UAnimMontage*)
 DECLARE_DELEGATE_TwoParams(FOnMontageEnded, UAnimMontage*, bool /*bInterrupted*/)
 DECLARE_DELEGATE_TwoParams(FOnMontageBlendingOutStarted, UAnimMontage*, bool /*bInterrupted*/)
 DECLARE_DELEGATE_OneParam(FOnMontageBlendedInEnded, UAnimMontage*)
+DECLARE_DELEGATE_ThreeParams(FOnMontageSectionChanged, UAnimMontage*, FName /*SectionName*/ , bool /*bLooped*/)
+
 /**
 * Delegate for when Montage is started
 */
@@ -103,7 +105,10 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnMontageBlendingOutStartedMCDeleg
 /** Delegate for when Montage finished blending in */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMontageBlendedInEndedMCDelegate, UAnimMontage*, Montage);
 
-/** Delegate that native code can hook to to provide additional transition logic */
+/** Delegate for when Montage changes sections */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnMontageSectionChangedMCDelegate, UAnimMontage*, Montage, FName, SectionName, bool, bLooped);
+
+/** Delegate that native code can hook to provide additional transition logic */
 DECLARE_DELEGATE_RetVal(bool, FCanTakeTransition);
 
 /** Delegate that native code can hook into to handle state entry/exit */
@@ -231,6 +236,31 @@ struct FQueuedMontageEndedEvent
 		: Montage(InMontage)
 		, MontageInstanceID(InInstanceID)
 		, bInterrupted(InbInterrupted)
+		, Delegate(InDelegate)
+	{}
+};
+
+/** Helper struct to store a Queued Montage Ended event. */
+struct FQueuedMontageSectionChangedEvent
+{
+	TObjectPtr<class UAnimMontage> Montage;
+	int32 MontageInstanceID;
+	FName SectionName;
+	bool bLooped;
+	FOnMontageSectionChanged Delegate;
+
+	FQueuedMontageSectionChangedEvent()
+		: Montage(nullptr)
+		, MontageInstanceID(INDEX_NONE)
+		, SectionName(NAME_None)
+		, bLooped(false)
+	{}
+
+	FQueuedMontageSectionChangedEvent(class UAnimMontage* InMontage, int32 InInstanceID, FName SectionName, bool InbLooped, FOnMontageSectionChanged InDelegate)
+		: Montage(InMontage)
+		, MontageInstanceID(InInstanceID)
+		, SectionName(SectionName)
+		, bLooped(InbLooped)
 		, Delegate(InDelegate)
 	{}
 };
@@ -468,6 +498,9 @@ public:
 	// Can does this anim instance need an update (parallel or not)?
 	ENGINE_API bool NeedsUpdate() const;
 
+	// Get whether we have initialized our animation instance or not. This will return false if UninitializeAnimation() has been called.
+	ENGINE_API bool IsInitialized() const;
+	
 	/** Get whether to process notifies from any linked anim instances */
 	UFUNCTION(BlueprintPure, Category = "Animation|Notifies")
 	bool GetReceiveNotifiesFromLinkedInstances() const { return bReceiveNotifiesFromLinkedInstances; }
@@ -727,6 +760,10 @@ public:
 	UPROPERTY(BlueprintAssignable)
 	FOnAllMontageInstancesEndedMCDelegate OnAllMontageInstancesEnded;
 
+	/** Called when a montage section changes */
+	UPROPERTY(BlueprintAssignable)
+	FOnMontageSectionChangedMCDelegate OnMontageSectionChanged;
+	
 	/*********************************************************************************************
 	* AnimMontage native C++ interface
 	********************************************************************************************* */
@@ -745,6 +782,12 @@ public:
 	If Montage reference is NULL, it will pick the first active montage found. */
 	ENGINE_API FOnMontageBlendingOutStarted* Montage_GetBlendingOutDelegate(UAnimMontage* Montage = NULL);
 
+	ENGINE_API void Montage_SetSectionChangedDelegate(FOnMontageSectionChanged& InOnMontageSectionChanged, UAnimMontage* Montage = NULL);
+	
+	/** Get pointer to SectionChanged delegate for Montage.
+	If Montage reference is NULL, it will pick the first active montage found. */
+	ENGINE_API FOnMontageSectionChanged* Montage_GetSectionChangedDelegate(UAnimMontage* Montage = NULL);
+	
 	/** Get next sectionID for given section ID */
 	ENGINE_API int32 Montage_GetNextSectionID(const UAnimMontage* Montage, int32 const & CurrentSectionID) const;
 
@@ -907,7 +950,7 @@ protected:
 	ENGINE_API virtual void Montage_Advance(float DeltaSeconds);
 
 	ENGINE_API void Montage_StopInternal(TFunctionRef<FMontageBlendSettings(const FAnimMontageInstance*)> AlphaBlendSelectorFunction, const UAnimMontage* Montage = nullptr);
-	ENGINE_API float Montage_PlayInternal(UAnimMontage* MontageToPlay, const FMontageBlendSettings& BlendInSettings, float InPlayRate = 1.f, EMontagePlayReturnType ReturnValueType = EMontagePlayReturnType::MontageLength, float InTimeToStartMontageAt = 0.f, bool bStopAllMontages = true);
+	ENGINE_API virtual float Montage_PlayInternal(UAnimMontage* MontageToPlay, const FMontageBlendSettings& BlendInSettings, float InPlayRate = 1.f, EMontagePlayReturnType ReturnValueType = EMontagePlayReturnType::MontageLength, float InTimeToStartMontageAt = 0.f, bool bStopAllMontages = true);
 
 public:
 
@@ -934,6 +977,9 @@ public:
 	/** Queue a Montage Ended Event to be triggered. */
 	ENGINE_API void QueueMontageEndedEvent(const FQueuedMontageEndedEvent& MontageEndedEvent);
 
+	/** Queue a Montage Section Changed Event to be triggered. */
+	ENGINE_API void QueueMontageSectionChangedEvent(const FQueuedMontageSectionChangedEvent& MontageSectionChangedEvent);
+	
 private:
 	/** Trigger queued Montage events. */
 	ENGINE_API void TriggerQueuedMontageEvents();
@@ -947,6 +993,9 @@ private:
 	/** Queued Montage Ended Events */
 	TArray<FQueuedMontageEndedEvent> QueuedMontageEndedEvents;
 
+	/** Queued Montage Section Changed Events */
+	TArray<FQueuedMontageSectionChangedEvent> QueuedMontageSectionChangedEvents;
+	
 	/** Trigger a Montage BlendingOut event */
 	ENGINE_API void TriggerMontageBlendingOutEvent(const FQueuedMontageBlendingOutEvent& MontageBlendingOutEvent);
 
@@ -956,6 +1005,9 @@ private:
 	/** Trigger a Montage Ended event */
 	ENGINE_API void TriggerMontageEndedEvent(const FQueuedMontageEndedEvent& MontageEndedEvent);
 
+	/** Trigger a Montage Ended event */
+	ENGINE_API void TriggerMontageSectionChangedEvent(const FQueuedMontageSectionChangedEvent& MontageSectionChangedEvent);
+	
 public:
 
 #if DO_CHECK
@@ -1468,6 +1520,10 @@ private:
 	ENGINE_API bool CheckOnInstanceAndMainInstance(TFunctionRef<bool (FAnimInstanceProxy* )> ProxyLambdaFunc);
 
 public:
+
+	// Gets the last frame any completed montages where flushed. Only important if a.Montage.FlushCompletedMontagesOnPlay is enabled.
+	uint32 GetLastMontageFlushFrame() const;
+
 	/** 
 	 * Recalculate Required Bones [RequiredBones]
 	 * Is called when bRequiredBonesUpToDate = false
@@ -1482,8 +1538,11 @@ public:
 	UE_DEPRECATED(5.3, "Please use RecalcRequiredCurves that takes a FCurveFilterSettings.")
 	ENGINE_API void RecalcRequiredCurves(const FCurveEvaluationOption& CurveEvalOption);
 
-	// @todo document
-	ENGINE_API USkeletalMeshComponent* GetSkelMeshComponent() const;
+	/** Returns the associated skeletal mesh component. This will always be non-NULL. */
+	FORCEINLINE USkeletalMeshComponent* GetSkelMeshComponent() const
+	{
+		return GetSkelMeshComponentChecked();
+	}
 
 	ENGINE_API virtual UWorld* GetWorld() const override;
 
@@ -1524,6 +1583,12 @@ protected:
 
 	/** Implementable custom function to handle notifies */
 	ENGINE_API virtual bool HandleNotify(const FAnimNotifyEvent& AnimNotifyEvent);
+
+	/** Returns the associated skeletal mesh component. Will assert if invalid. */
+	ENGINE_API USkeletalMeshComponent* GetSkelMeshComponentChecked() const;
+
+	/** Returns the associated skeletal mesh component, or NULL if invalid/unset. */
+	ENGINE_API USkeletalMeshComponent* GetSkelMeshComponentUnchecked() const;
 
 	// Root Motion
 public:
@@ -1695,6 +1760,9 @@ public:
 	/** Dispatch AnimEvents (AnimNotifies, Montage Events) queued during UpdateAnimation() */
 	ENGINE_API void DispatchQueuedAnimEvents();
 
+	/** Clear AnimEvents (AnimNotifies, Montage Events) queued. Note this is mainly needed for very specific scenarios where our notify queue is populated more than once per tick, avoid calling it if not needed. */
+	ENGINE_API void ClearQueuedAnimEvents(bool bShouldUpdateActiveAnimNotifiesSinceLastTick);
+	
 #if WITH_EDITOR
 	// Helper function to handle reinstancing in editor
 	ENGINE_API virtual void HandleObjectsReinstanced(const TMap<UObject*, UObject*>& OldToNewInstanceMap);

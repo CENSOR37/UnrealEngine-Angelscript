@@ -4,6 +4,8 @@
 
 #include "Animation/AnimNodeMessages.h"
 
+#define UE_API POSESEARCH_API
+
 struct FAnimNode_PoseSearchHistoryCollector_Base;
 
 namespace UE::PoseSearch
@@ -11,21 +13,21 @@ namespace UE::PoseSearch
 
 struct IPoseHistory;
 
-class POSESEARCH_API FPoseHistoryProvider : public UE::Anim::IGraphMessage
+class FPoseHistoryProvider : public UE::Anim::IGraphMessage
 {
-	DECLARE_ANIMGRAPH_MESSAGE(FPoseHistoryProvider);
+	DECLARE_ANIMGRAPH_MESSAGE_API(FPoseHistoryProvider, UE_API);
 
 public:
-	UE_DEPRECATED(5.4, "Use FPoseHistoryProvider(const FAnimNode_PoseSearchHistoryCollector_Base* HistoryCollector) instead")
-	FPoseHistoryProvider(const IPoseHistory& InPoseHistory) : PoseHistory(&InPoseHistory), HistoryCollector(nullptr) { }
-	FPoseHistoryProvider(const FAnimNode_PoseSearchHistoryCollector_Base* InHistoryCollector) : PoseHistory(nullptr), HistoryCollector(InHistoryCollector) { }
-	const IPoseHistory& GetPoseHistory() const;
+	FPoseHistoryProvider(const FAnimNode_PoseSearchHistoryCollector_Base* InHistoryCollector) : HistoryCollector(InHistoryCollector) { check(HistoryCollector); }
+	UE_API const IPoseHistory& GetPoseHistory() const;
+	
+	UE_DEPRECATED(5.6, "Use GetPoseHistory instead")
 	const FAnimNode_PoseSearchHistoryCollector_Base* GetHistoryCollector() const { return HistoryCollector; }
 
 private:
-	// delete after deleting FPoseHistoryProvider(const IPoseHistory& InPoseHistory)
-	const IPoseHistory* PoseHistory = nullptr;
 	const FAnimNode_PoseSearchHistoryCollector_Base* HistoryCollector = nullptr;
 };
 
 } // namespace UE::PoseSearch
+
+#undef UE_API

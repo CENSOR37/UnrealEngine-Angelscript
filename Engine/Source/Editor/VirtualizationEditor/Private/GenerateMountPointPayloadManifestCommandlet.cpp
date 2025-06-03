@@ -5,6 +5,7 @@
 #include "Async/ParallelFor.h"
 #include "CommandletUtils.h"
 #include "HAL/FileManager.h"
+#include "Logging/StructuredLog.h"
 #include "UObject/PackageTrailer.h"
 #include "VirtualizationExperimentalUtilities.h"
 
@@ -170,89 +171,129 @@ FMountPointStatistics ProcessMountPoint(FStringView Name, const TArray<FString>&
 	return Stats;
 }
 
-bool OutputMountPointStatistics(const TArray<FMountPointStatistics>& Statistics, bool bDetailedFilterReasons)
+FAnsiStringBuilderBase& FormatByteOutput(FAnsiStringBuilderBase& Builder, uint64 Bytes, EByteFormatting ByteFormat)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(OutputMountPointStatistics);
-
-	TStringBuilder<512> OutputFilePath;
-	OutputFilePath << FPaths::ProjectSavedDir() << TEXT("PayloadManifest/mountpoints.csv");
-
-	TUniquePtr<FArchive> Ar = TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(OutputFilePath.ToString()));
-	if (Ar.IsValid())
+	switch (ByteFormat)
 	{
-		{
-			TAnsiStringBuilder<512> Heading;
-			Heading = "Name,NumFiles,NumFilesWithPayloads,PendingPayloadCount,FilteredPayloadCount,VirtualizedPercent,TotalFileSize,StructuredDataSize,PendingPayloadSize,FilteredPayloadSize";
+		case EByteFormatting::Bytes:
+			Builder << Bytes;
+			break;
+		case EByteFormatting::MiB:
+			Builder << (double)Bytes / (1024.0 * 1024.0);
+			break;
+		case EByteFormatting::GiB:
+			Builder << (double)Bytes / (1024.0 * 1024.0 * 1024.0);
+			break;
+		default:
+			checkNoEntry();
 
-			if (bDetailedFilterReasons)
-			{
-				for (uint16 FilterIdx = 1; FilterIdx < UE::Virtualization::NumPayloadFilterReasons; ++FilterIdx)
-				{
-					Heading << ",Filter (" << LexToString((UE::Virtualization::EPayloadFilterReason)(1 << (FilterIdx-1))) << ") Size";
-				}
-			}
+	}
 
-			Heading << "\n";
+	return Builder;
+}
 
-			Ar->Serialize((void*)Heading.GetData(), Heading.Len() * sizeof(FAnsiStringView::ElementType));
-
-			if (Ar->IsError())
-			{
-				UE_LOG(LogVirtualization, Error, TEXT("Failed to write out csv headers to '%s'"), OutputFilePath.ToString());
-				return false;
-			}
-		}
-
-		for (const FMountPointStatistics& Stats : Statistics)
-		{
-			const double VirtualizedPercent = ((double)(Stats.NumFiles - Stats.NumFilesWithPendingPayloads) / (double)Stats.NumFiles) * 100.0;
-			const uint64 StructuredDataSize = Stats.TotalFileSize - (Stats.LocalPendingSize + Stats.LocalFilteredSize);
-
-			TAnsiStringBuilder<256> Line;
-			Line << Stats.Name << ",";
-
-			Line << Stats.NumFiles << ",";
-			Line << Stats.NumFilesWithPayloads << ",";
-
-			Line << Stats.PendingPayloadCount << ",";
-			Line << Stats.FilteredPayloadCount << ",";
-
-			Line.Appendf("%.1f,", VirtualizedPercent);
-
-			Line << UE_OUTPUTBYTES(Stats.TotalFileSize) << ",";
-			Line << UE_OUTPUTBYTES(StructuredDataSize) << ",";
-			Line << UE_OUTPUTBYTES(Stats.LocalPendingSize) << ",";
-			Line << UE_OUTPUTBYTES(Stats.LocalFilteredSize);
-
-			if (bDetailedFilterReasons)
-			{
-				for (uint16 FilterIdx = 1; FilterIdx < UE::Virtualization::NumPayloadFilterReasons; ++FilterIdx)
-				{
-					Line << "," << UE_OUTPUTBYTES(Stats.FilteredDetails.GetTotalSize(FilterIdx));
-				}
-			}
-
-			Line << "\n";
-
-			Ar->Serialize((void*)Line.GetData(), Line.Len() * sizeof(FAnsiStringView::ElementType));
-
-			if (Ar->IsError())
-			{
-				UE_LOG(LogVirtualization, Error, TEXT("Failed to write csv data to '%s'"), OutputFilePath.ToString());
-				return false;
-			}
-		}
-
-		Ar.Reset();
-
-		UE_LOG(LogVirtualization, Display, TEXT("Wrote output to: '%s'"), OutputFilePath.ToString());
+bool TryLexFromString(FStringView String, EByteFormatting& OutFormat)
+{
+	if (String == TEXT("Bytes"))
+	{
+		OutFormat = EByteFormatting::Bytes;
+		return true;
+	}
+	else if (String == TEXT("MiB"))
+	{
+		OutFormat = EByteFormatting::MiB;
+		return true;
+	}
+	else if (String == TEXT("GiB"))
+	{
+		OutFormat = EByteFormatting::GiB;
 		return true;
 	}
 	else
 	{
-		UE_LOG(LogVirtualization, Error, TEXT("Failed to open '%s' for writing"), OutputFilePath.ToString());
 		return false;
 	}
+}
+
+bool OutputMountPointStatistics(const FString& OutputFilePath, const TArray<FMountPointStatistics>& Statistics, bool bDetailedFilterReasons, EByteFormatting ByteFormat)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(OutputMountPointStatistics);
+
+	TUniquePtr<FArchive> Ar = TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(*OutputFilePath));
+	if (!Ar.IsValid())
+	{
+		UE_LOGFMT(LogVirtualization, Error, "Failed to open '{OutputFilePath}' for writing", OutputFilePath);
+		return false;
+	}
+
+	{
+		TAnsiStringBuilder<512> Heading;
+		Heading = "Name,NumFiles,NumFilesWithPayloads,PendingPayloadCount,FilteredPayloadCount,VirtualizedPercent,TotalFileSize,StructuredDataSize,PendingPayloadSize,FilteredPayloadSize";
+
+		if (bDetailedFilterReasons)
+		{
+			for (uint16 FilterIdx = 1; FilterIdx < UE::Virtualization::NumPayloadFilterReasons; ++FilterIdx)
+			{
+				Heading << ",Filter (" << LexToString((UE::Virtualization::EPayloadFilterReason)(1 << (FilterIdx - 1))) << ") Size";
+			}
+		}
+
+		Heading << "\n";
+
+		Ar->Serialize((void*)Heading.GetData(), Heading.Len() * sizeof(FAnsiStringView::ElementType));
+
+		if (Ar->IsError())
+		{
+			UE_LOGFMT(LogVirtualization, Error, "Failed to write out csv headers to '{OutputFilePath}'", OutputFilePath);
+			return false;
+		}
+	}
+
+	for (const FMountPointStatistics& Stats : Statistics)
+	{
+		const double VirtualizedPercent = ((double)(Stats.NumFiles - Stats.NumFilesWithPendingPayloads) / (double)Stats.NumFiles) * 100.0;
+		const uint64 StructuredDataSize = Stats.TotalFileSize - (Stats.LocalPendingSize + Stats.LocalFilteredSize);
+
+		TAnsiStringBuilder<256> Line;
+		Line << Stats.Name << ",";
+
+		Line << Stats.NumFiles << ",";
+		Line << Stats.NumFilesWithPayloads << ",";
+
+		Line << Stats.PendingPayloadCount << ",";
+		Line << Stats.FilteredPayloadCount << ",";
+
+		Line.Appendf("%.1f,", VirtualizedPercent);
+
+		FormatByteOutput(Line, Stats.TotalFileSize, ByteFormat) << ",";
+		FormatByteOutput(Line, StructuredDataSize, ByteFormat) << ",";
+		FormatByteOutput(Line, Stats.LocalPendingSize, ByteFormat) << ",";
+		FormatByteOutput(Line, Stats.LocalFilteredSize, ByteFormat);
+
+		if (bDetailedFilterReasons)
+		{
+			for (uint16 FilterIdx = 1; FilterIdx < UE::Virtualization::NumPayloadFilterReasons; ++FilterIdx)
+			{
+				Line << ",";
+				FormatByteOutput(Line, Stats.FilteredDetails.GetTotalSize(FilterIdx), ByteFormat);
+			}
+		}
+
+		Line << "\n";
+
+		Ar->Serialize((void*)Line.GetData(), Line.Len() * sizeof(FAnsiStringView::ElementType));
+
+		if (Ar->IsError())
+		{
+			UE_LOGFMT(LogVirtualization, Error, "Failed to write csv data to '{OutputFilePath}'", OutputFilePath);
+			return false;
+		}
+	}
+
+	Ar.Reset();
+
+	UE_LOGFMT(LogVirtualization, Display, "Wrote output to : '{OutputFilePath}'", OutputFilePath);
+	return true;
 }
 
 UGenerateMountPointPayloadManifestCommandlet::UGenerateMountPointPayloadManifestCommandlet(const FObjectInitializer& ObjectInitializer)
@@ -264,7 +305,7 @@ int32 UGenerateMountPointPayloadManifestCommandlet::Main(const FString& Params)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(GenerateMountPointPayloadManifestCommandlet);
 
-	if (!ParseCmdline(Params))
+	if (!TryParseCmdline(Params))
 	{
 		UE_LOG(LogVirtualization, Error, TEXT("Failed to parse the command line correctly"));
 		return -1;
@@ -328,7 +369,7 @@ int32 UGenerateMountPointPayloadManifestCommandlet::Main(const FString& Params)
 
 	UE_LOG(LogVirtualization, Display, TEXT("Processing mountpoints completed"), MountPointMap.Num());
 
-	if (!OutputMountPointStatistics(Stats, bDetailedFilterReasons))
+	if (!OutputMountPointStatistics(OutputFilePath, Stats, bDetailedFilterReasons, ByteFormat))
 	{
 		return -1;
 	}
@@ -336,7 +377,7 @@ int32 UGenerateMountPointPayloadManifestCommandlet::Main(const FString& Params)
 	return 0;
 }
 
-bool UGenerateMountPointPayloadManifestCommandlet::ParseCmdline(const FString& Params)
+bool UGenerateMountPointPayloadManifestCommandlet::TryParseCmdline(const FString& Params)
 {
 	TArray<FString> Tokens;
 	TArray<FString> Switches;
@@ -347,6 +388,57 @@ bool UGenerateMountPointPayloadManifestCommandlet::ParseCmdline(const FString& P
 	{
 		bDetailedFilterReasons = true;
 	}
+
+	FString ByteFormatString;
+	if (FParse::Value(*Params, TEXT("ByteFormat="), ByteFormatString))
+	{
+		if (!TryLexFromString(ByteFormatString, ByteFormat))
+		{
+			UE_LOGFMT(LogVirtualization, Error, "'{Arg}' is not a valid value for  -ByteFormat=", ByteFormatString);
+			return false;
+		}
+	}
+
+	if (!TryParseOutputPathFromCmdline(Params))
+	{
+		return false;
+	}
+
+	return true;
+}
+
+bool UGenerateMountPointPayloadManifestCommandlet::TryParseOutputPathFromCmdline(const FString& Params)
+{
+	// First see the entire file path has been provided on the commandline
+	FParse::Value(*Params, TEXT("OutputPath="), OutputFilePath);
+
+	// Now check to see if just the filename has been provided on the commandline
+	FString CustomOutputName;
+	if (FParse::Value(*Params, TEXT("OutputName="), CustomOutputName))
+	{
+		if (!OutputFilePath.IsEmpty() && !CustomOutputName.IsEmpty())
+		{
+			UE_LOGFMT(LogVirtualization, Error, "It is invalid to set both '-OutputPath=' and '-OutputName=' for the same command");
+			return false;
+		}
+
+		TStringBuilder<512> Builder;
+		Builder << FPaths::ProjectSavedDir() << TEXT("PayloadManifest/") << CustomOutputName;
+
+		OutputFilePath = Builder.ToView();
+	}
+
+	if (OutputFilePath.IsEmpty())
+	{
+		TStringBuilder<512> Builder;
+		Builder << FPaths::ProjectSavedDir() << TEXT("PayloadManifest/mountpoints.csv");
+
+		OutputFilePath = Builder.ToView();
+	}
+
+	FPaths::NormalizeFilename(OutputFilePath);
+
+	UE_LOGFMT(LogVirtualization, Display, "Final output will be written to {OutputFilePath}", OutputFilePath);
 
 	return true;
 }

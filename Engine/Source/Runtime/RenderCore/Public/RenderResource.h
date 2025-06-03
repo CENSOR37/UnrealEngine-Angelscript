@@ -12,30 +12,6 @@
 #include "RenderTimer.h"
 #include "CoreGlobals.h"
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Containers/Array.h"
-#include "Containers/ResourceArray.h"
-#include "Containers/DynamicRHIResourceArray.h"
-#include "Containers/EnumAsByte.h"
-#include "Containers/List.h"
-#include "Containers/ResourceArray.h"
-#include "Containers/UnrealString.h"
-#include "CoreMinimal.h"
-#include "HAL/CriticalSection.h"
-#include "Math/Color.h"
-#include "Math/UnrealMathSSE.h"
-#include "Math/Vector.h"
-#include "Misc/AssertionMacros.h"
-#include "PixelFormat.h"
-#include "RenderCore.h"
-#include "RHI.h"
-#include "RHICommandList.h"
-#include "RHIDefinitions.h"
-#include "RenderingThread.h"
-#include "Serialization/MemoryLayout.h"
-#include "DataDrivenShaderPlatformInfo.h"
-#endif
-
 class FRenderCommandPipe;
 class FRDGPooledBuffer;
 class FResourceArrayInterface;
@@ -97,32 +73,11 @@ public:
 	RENDERCORE_API virtual ~FRenderResource();
 
 	/**
-	 * Initializes the dynamic RHI resource and/or RHI render target used by this resource.
-	 * Called when the resource is initialized, or when reseting all RHI resources.
-	 * Resources that need to initialize after a D3D device reset must implement this function.
-	 * This is only called by the rendering thread.
-	 */
-	UE_DEPRECATED(5.3, "InitDynamicRHI is now unified with InitRHI.")
-	virtual void InitDynamicRHI() final {}
-
-	/**
-	 * Releases the dynamic RHI resource and/or RHI render target resources used by this resource.
-	 * Called when the resource is released, or when reseting all RHI resources.
-	 * Resources that need to release before a D3D device reset must implement this function.
-	 * This is only called by the rendering thread.
-	 */
-	UE_DEPRECATED(5.3, "ReleaseDynamicRHI is now unified with ReleaseRHI.")
-	virtual void ReleaseDynamicRHI() final {}
-
-	/**
 	 * Initializes the RHI resources used by this resource.
 	 * Called when entering the state where both the resource and the RHI have been initialized.
 	 * This is only called by the rendering thread.
 	 */
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) {}
-
-	UE_DEPRECATED(5.3, "InitRHI now requires a command list.")
-	virtual void InitRHI() final {}
 
 	/**
 	 * Releases the RHI resources used by this resource.
@@ -137,9 +92,6 @@ public:
 	 */
 	RENDERCORE_API virtual void InitResource(FRHICommandListBase& RHICmdList);
 
-	UE_DEPRECATED(5.3, "InitResource now requires a command list.")
-	virtual void InitResource() final { InitResource(GetImmediateCommandList()); }
-
 	/**
 	 * Prepares the resource for deletion.
 	 * This is only called by the rendering thread.
@@ -150,8 +102,6 @@ public:
 	 * If the resource's RHI resources have been initialized, then release and reinitialize it.  Otherwise, do nothing.
 	 * This is only called by the rendering thread.
 	 */
-	UE_DEPRECATED(5.3, "UpdateRHI now requires a command list.")
-	RENDERCORE_API void UpdateRHI();
 	RENDERCORE_API void UpdateRHI(FRHICommandListBase& RHICmdList);
 
 	/** @return The resource's friendly name.  Typically a UObject name. */
@@ -164,8 +114,37 @@ public:
 	EInitPhase GetInitPhase() const { return InitPhase; }
 
 	/** SetOwnerName should be called before BeginInitResource for the owner name to be successfully tracked. */
-	RENDERCORE_API void SetOwnerName(const FName& InOwnerName);
-	RENDERCORE_API FName GetOwnerName() const;
+	void SetOwnerName(FName InOwnerName)
+	{
+#if RHI_ENABLE_RESOURCE_INFO
+		OwnerName = InOwnerName;
+#endif
+	}
+
+	FName GetOwnerName() const
+	{
+#if RHI_ENABLE_RESOURCE_INFO
+		return OwnerName;
+#else
+		return NAME_None;
+#endif
+	}
+
+	void SetResourceName(FName InResourceName)
+	{
+#if RHI_ENABLE_RESOURCE_INFO
+		ResourceName = InResourceName;
+#endif
+	}
+
+	FName GetResourceName() const
+	{
+#if RHI_ENABLE_RESOURCE_INFO
+		return ResourceName;
+#else
+		return NAME_None;
+#endif
+	}
 
 protected:
 	// This is used during mobile editor preview refactor, this will eventually be replaced with a parameter to InitRHI() etc..
@@ -218,6 +197,7 @@ private:
 
 #if RHI_ENABLE_RESOURCE_INFO
 	FName OwnerName;
+	FName ResourceName;
 #endif
 
 	int32 ListIndex;
@@ -233,6 +213,15 @@ public:
  * This is called in the game thread.
  */
 extern RENDERCORE_API void BeginInitResource(FRenderResource* Resource, FRenderCommandPipe* RenderCommandPipe = nullptr);
+
+inline void BeginInitResource(FName OwnerName, FRenderResource* Resource, FRenderCommandPipe* RenderCommandPipe = nullptr)
+{
+#if RHI_ENABLE_RESOURCE_INFO
+	Resource->SetOwnerName(OwnerName);
+#endif
+
+	BeginInitResource(Resource, RenderCommandPipe);
+}
 
 /**
  * Sends a message to the rendering thread to update a resource.
@@ -607,9 +596,3 @@ private:
 		((ResourceType*)this)->ReleaseResource();
 	}
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "RayTracingGeometry.h"
-#include "RenderUtils.h"
-#include "GlobalRenderResources.h"
-#endif

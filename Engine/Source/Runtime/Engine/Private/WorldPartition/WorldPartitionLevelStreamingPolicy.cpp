@@ -65,13 +65,18 @@ FString UWorldPartitionLevelStreamingPolicy::GetCellPackagePath(const FName& InC
 {
 	if (InWorld->IsGameWorld())
 	{
-		// Set as memory package to avoid wasting time in FPackageName::DoesPackageExist
-		return FString::Printf(TEXT("/Memory/%s"), *InCellName.ToString());
+		if (InWorld->IsPlayInEditor() || InWorld->IsPlayInPreview())
+		{
+			// Set as memory package to avoid wasting time in FPackageName::DoesPackageExist
+			return FString::Printf(TEXT("/Memory/%s_%s"), *FPackageName::GetShortName(InWorld->GetPackage()), *InCellName.ToString());
+		}
+		
+		// This is for non-PIE mode in editor, such as with -game and -server. It kind of mimics OFPAs being
+		// flattened into the level list upon cooking.
+		return FString::Printf(TEXT("%s/%s"), *InWorld->GetPackage()->GetName(), *InCellName.ToString());
 	}
-	else
-	{
-		return FString::Printf(TEXT("/%s"), *InCellName.ToString());
-	}
+
+	return FString::Printf(TEXT("/%s"), *InCellName.ToString());
 }
 
 TSubclassOf<UWorldPartitionRuntimeCell> UWorldPartitionLevelStreamingPolicy::GetRuntimeCellClass() const
@@ -86,30 +91,37 @@ void UWorldPartitionLevelStreamingPolicy::PrepareActorToCellRemapping()
 	SourceWorldAssetPath = FTopLevelAssetPath(SourceWorldPath);
 	
 	// Build Actor-to-Cell remapping
+	// The use cases for remapping are the following:
+	//	- Spatially loaded or Datalayer Actors from the main World Partition map that get moved into
+	//		a Streaming Cell. In this case, an actor path like '/Game/SomePath/WorldName.WorldName:PersistentLevel.ActorA'
+	//		would be mapped to a cell name like 'WorldName_MainGrid_L0_X5_Y-4'.
+	//	- Always loaded Actors from the main World:
+	//		- In PIE they get remapped to the top level Cell 'WorldName_MainGrid_L{MAX}_X0_Y0'.
+	//		- In Cook they don't need remapping as the top level Cell is
+	//			the PersistentLevel (Cell->NeedsActorToCellRemapping() returns false).
 	WorldPartition->RuntimeHash->ForEachStreamingCells([this, &SourceWorldPath](const UWorldPartitionRuntimeCell* Cell)
 	{
 		const UWorldPartitionRuntimeLevelStreamingCell* StreamingCell = Cast<const UWorldPartitionRuntimeLevelStreamingCell>(Cell);
 		check(StreamingCell);
-		for (const FWorldPartitionRuntimeCellObjectMapping& CellObjectMap : StreamingCell->GetPackages())
+
+		if (Cell->NeedsActorToCellRemapping())
 		{
-			// The use cases for remapping are the following:
-			//
-			// - Spatially loaded or Datalayer Actors from the main World Partition map that get moved into a Streaming Cell. In thise case an actor path like:
-			//		- '/Game/SomePath/WorldName.WorldName:PersistentLevel.ActorA' would be mapped to a cell name ex: 'WorldName_MainGrid_L0_X5_Y-4'
-			// - Always loaded Actors from the main World:
-			//		- In PIE they get remapped to the top level Cell 'WorldName_MainGrid_L{MAX}_X0_Y0'
-			//		- In Cook they don't need remapping as the top level Cell is the PersistentLevel (Cell->NeedsActorToCellRemapping() returns false)
-			if (Cell->NeedsActorToCellRemapping())
+			const FName CellName = StreamingCell->GetFName();
+
+			for (const FWorldPartitionRuntimeCellObjectMapping& CellObjectMap : StreamingCell->GetPackages())
 			{
-				const FSoftObjectPath CellActorPath = FWorldPartitionLevelHelper::RemapActorPath(CellObjectMap.ContainerID, SourceWorldPath, FSoftObjectPath(CellObjectMap.Path.ToString()));
-				
-				const FString ActorPath = CellActorPath.ToString();
-				const FName CellName = StreamingCell->GetFName();
-				const int32 LastDotPos = ActorPath.Find(TEXT("."), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
-				check(LastDotPos != INDEX_NONE);
-				SubObjectsToCellRemapping.Add(FName(*ActorPath.Mid(LastDotPos + 1)), CellName);
+				// Avoid remapping from any editor only references of actors that the cells may have. 
+				if (!CellObjectMap.bIsEditorOnly)
+				{
+					const FSoftObjectPath CellActorPath = FWorldPartitionLevelHelper::RemapActorPath(CellObjectMap.ContainerID, SourceWorldPath, FSoftObjectPath(CellObjectMap.Path.ToString()));
+					const FString ActorPath = CellActorPath.ToString();
+					const int32 LastDotPos = ActorPath.Find(TEXT("."), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+					check(LastDotPos != INDEX_NONE);
+					SubObjectsToCellRemapping.Add(FName(*ActorPath.Mid(LastDotPos + 1)), CellName);
+				}
 			}
 		}
+
 		return true;
 	});
 }
@@ -218,7 +230,8 @@ bool UWorldPartitionLevelStreamingPolicy::ConvertEditorPathToRuntimePath(const F
 		{
 			FString OutSubObjectString;
 			const UObject* OutLevelMountPointContext = nullptr;
-			const FName* CellName = FindCellNameForSubObject(SubObjectString, true, OutSubObjectString, OutLevelMountPointContext);
+			UObject* OutCellOuter = nullptr;
+			const FName* CellName = FindCellNameForSubObject(SubObjectString, true, OutSubObjectString, OutLevelMountPointContext, OutCellOuter);
 			FString SubPathString = SubObjectContext + TEXT(".") + OutSubObjectString;
 
 			if (!CellName)
@@ -273,22 +286,21 @@ UObject* UWorldPartitionLevelStreamingPolicy::GetSubObject(const TCHAR* SubObjec
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartitionLevelStreamingPolicy::GetSubObject);
 
-	// Support for subobjects such as Actor.Component
-	FString SubObjectName;
-	FString SubObjectContext;
-	if (!FString(SubObjectPath).Split(TEXT("."), &SubObjectContext, &SubObjectName))
-	{
-		SubObjectContext = SubObjectPath;
-	}
+	const FString SrcPath = UWorld::RemovePIEPrefix(SubObjectPath);
 
-	const FString SrcPath = UWorld::RemovePIEPrefix(*SubObjectContext);
-	if (const UWorldPartitionRuntimeLevelStreamingCell* Cell = FindCellForSubObject(*SrcPath))
+	FString OutSubObjectString;
+	const UObject* OutLevelMountPointContext = nullptr;
+	UObject* OutCellOuter = nullptr;
+	if (const FName* CellName = FindCellNameForSubObject(SrcPath, /*bInResolveContainers=*/true, OutSubObjectString, OutLevelMountPointContext, OutCellOuter))
 	{
-		if (UWorldPartitionLevelStreamingDynamic* LevelStreaming = Cell->GetLevelStreaming())
+		if (const UWorldPartitionRuntimeLevelStreamingCell* Cell = (UWorldPartitionRuntimeLevelStreamingCell*)StaticFindObject(UWorldPartitionRuntimeLevelStreamingCell::StaticClass(), OutCellOuter, *(CellName->ToString())))
 		{
-			if (LevelStreaming->GetLoadedLevel())
+			if (UWorldPartitionLevelStreamingDynamic* LevelStreaming = Cell->GetLevelStreaming())
 			{
-				return StaticFindObject(UObject::StaticClass(), LevelStreaming->GetLoadedLevel(), SubObjectPath);
+				if (LevelStreaming->GetLoadedLevel())
+				{
+					return StaticFindObject(UObject::StaticClass(), LevelStreaming->GetLoadedLevel(), *OutSubObjectString);
+				}
 			}
 		}
 	}
@@ -319,7 +331,18 @@ bool UWorldPartitionLevelStreamingPolicy::RemoveExternalStreamingObject(URuntime
 
 	for (const TPair<FName, FName> Pair : ExternalStreamingObject->SubObjectsToCellRemapping)
 	{
-		verify(SubObjectsToExternalStreamingObjectsRemapping.FindAndRemoveChecked(Pair.Key) == ExternalStreamingObject);
+		if (TWeakObjectPtr<URuntimeHashExternalStreamingObjectBase>* RemovedExternalStreamingObjectPtr = SubObjectsToExternalStreamingObjectsRemapping.Find(Pair.Key))
+		{
+			TWeakObjectPtr<URuntimeHashExternalStreamingObjectBase> RemovedExternalStreamingObject = *RemovedExternalStreamingObjectPtr;
+			UE_CLOG(RemovedExternalStreamingObject != ExternalStreamingObject, LogWorldPartition, Log, TEXT("Mismatch in SubObjectsToExternalStreamingObjectsRemapping map. Found: %s. Expected: %s"),
+				(RemovedExternalStreamingObject.IsValid() && RemovedExternalStreamingObject->GetPackage()) ? *RemovedExternalStreamingObject->GetPackage()->GetName() : TEXT("<Invalid>"),
+				ExternalStreamingObject->GetPackage() ? *ExternalStreamingObject->GetPackage()->GetName() : TEXT("<Invalid>"));
+			SubObjectsToExternalStreamingObjectsRemapping.Remove(Pair.Key);
+		}
+		else
+		{
+			UE_LOG(LogWorldPartition, Log, TEXT("Mismatch in SubObjectsToExternalStreamingObjectsRemapping map. Subobject %s not found"), *Pair.Key.ToString());
+		}
 	}
 
 	ExternalStreamingObjects.RemoveSwap(ExternalStreamingObject);
@@ -402,9 +425,10 @@ void UWorldPartitionLevelStreamingPolicy::DrawRuntimeCellsDetails(UCanvas* Canva
 	Offset.Y = MaxPosY;
 }
 
-const FName* UWorldPartitionLevelStreamingPolicy::FindCellNameForSubObject(const FString& InSubObjectString, bool bInResolveContainers, FString& OutSubPathString, const UObject*& OutLevelMountPointContext) const
+const FName* UWorldPartitionLevelStreamingPolicy::FindCellNameForSubObject(const FString& InSubObjectString, bool bInResolveContainers, FString& OutSubPathString, const UObject*& OutLevelMountPointContext, UObject*& OutCellOuter) const
 {
 	OutLevelMountPointContext = nullptr;
+	OutCellOuter = nullptr;
 
 	FString SubObjectString;
 	FString SubObjectContext(InSubObjectString);
@@ -415,6 +439,7 @@ const FName* UWorldPartitionLevelStreamingPolicy::FindCellNameForSubObject(const
 
 	if (const FName* CellName = SubObjectsToCellRemapping.Find(*SubObjectContext))
 	{
+		OutCellOuter = GetOuterUWorldPartition()->RuntimeHash;
 		return CellName;
 	}
 
@@ -424,6 +449,7 @@ const FName* UWorldPartitionLevelStreamingPolicy::FindCellNameForSubObject(const
 		if (const FName* CellName = ExternalStreamingObjectPtr->SubObjectsToCellRemapping.Find(*SubObjectContext))
 		{
 			OutLevelMountPointContext = ExternalStreamingObjectPtr->GetLevelMountPointContextObject();
+			OutCellOuter = ExternalStreamingObject->Get();
 			return CellName;
 		}
 	}
@@ -433,7 +459,7 @@ const FName* UWorldPartitionLevelStreamingPolicy::FindCellNameForSubObject(const
 	{
 		if (ContainerResolver.ResolveContainerPath(InSubObjectString, OutResolvedSubPathString))
 		{
-			return FindCellNameForSubObject(OutResolvedSubPathString, false, OutSubPathString, OutLevelMountPointContext);
+			return FindCellNameForSubObject(OutResolvedSubPathString, false, OutSubPathString, OutLevelMountPointContext, OutCellOuter);
 		}
 
 		for (const TWeakObjectPtr<URuntimeHashExternalStreamingObjectBase>& ExternalStreamingObject : ExternalStreamingObjects)
@@ -442,42 +468,11 @@ const FName* UWorldPartitionLevelStreamingPolicy::FindCellNameForSubObject(const
 			{
 				if (ExternalStreamingObject.Get()->ContainerResolver.ResolveContainerPath(InSubObjectString, OutResolvedSubPathString))
 				{
-					return FindCellNameForSubObject(OutResolvedSubPathString, false, OutSubPathString, OutLevelMountPointContext);
+					return FindCellNameForSubObject(OutResolvedSubPathString, false, OutSubPathString, OutLevelMountPointContext, OutCellOuter);
 				}
 			}
 		}
 	}
 			
-	return nullptr;
-}
-
-const UWorldPartitionRuntimeLevelStreamingCell* UWorldPartitionLevelStreamingPolicy::FindCellForSubObject(FName SubObjectName) const
-{
-	FName CellName;
-	UObject* CellPackage = nullptr;
-	if (const FName* FoundCell = SubObjectsToCellRemapping.Find(SubObjectName))
-	{
-		CellName = *FoundCell;
-		CellPackage = GetOuterUWorldPartition()->RuntimeHash;
-	}
-
-	if (!CellPackage)
-	{
-		if (const TWeakObjectPtr<URuntimeHashExternalStreamingObjectBase>* ExternalStreamingObject = SubObjectsToExternalStreamingObjectsRemapping.Find(SubObjectName); ExternalStreamingObject && ExternalStreamingObject->IsValid())
-		{
-			if (const FName* FoundCell = ExternalStreamingObject->Get()->SubObjectsToCellRemapping.Find(SubObjectName))
-			{
-				CellName = *FoundCell;
-				CellPackage = ExternalStreamingObject->Get();
-			}
-		}
-	}
-
-	if (CellPackage)
-	{
-		check(CellName.IsValid());
-		return (UWorldPartitionRuntimeLevelStreamingCell*)StaticFindObject(UWorldPartitionRuntimeLevelStreamingCell::StaticClass(), CellPackage, *(CellName.ToString()));
-	}
-
 	return nullptr;
 }

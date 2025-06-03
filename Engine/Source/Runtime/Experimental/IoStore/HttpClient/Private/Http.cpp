@@ -7,8 +7,10 @@
 #include <HAL/CriticalSection.h>
 #include <HAL/IConsoleManager.h>
 #include <IO/IoBuffer.h>
+#include <IO/Http/LaneTrace.h>
 #include <Math/UnrealMathUtility.h>
 #include <Memory/MemoryView.h>
+#include <Misc/ByteSwap.h>
 #include <Misc/ScopeExit.h>
 #include <Misc/ScopeLock.h>
 #include <Misc/StringBuilder.h>
@@ -16,10 +18,6 @@
 #include <Tasks/Task.h>
 #include <Trace/Trace.h>
 #endif
-
-#include <openssl/engine.h>
-#include <openssl/err.h>
-#include <openssl/ssl.h>
 
 #include <atomic>
 

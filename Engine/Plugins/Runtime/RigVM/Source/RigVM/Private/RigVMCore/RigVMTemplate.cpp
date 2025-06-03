@@ -27,7 +27,15 @@ FRigVMTemplateArgumentType::FRigVMTemplateArgumentType(const FName& InCPPType, U
 #if WITH_EDITOR
 	if (CPPType.IsNone())
 	{
-		UE_LOG(LogRigVM, Warning, TEXT("FRigVMTemplateArgumentType(): Input CPPType '%s' could not be resolved."), *InCPPTypeString);
+		if (const UClass* ObjectClass = InCPPTypeObject ? InCPPTypeObject->GetClass() : nullptr)
+		{
+			UE_LOG(LogRigVM, Warning, TEXT("FRigVMTemplateArgumentType(): Input CPPType '%s' (Input Object '%s') could not be resolved."),
+				*InCPPTypeString, *ObjectClass->GetName());
+		}
+		else
+		{
+			UE_LOG(LogRigVM, Warning, TEXT("FRigVMTemplateArgumentType(): Input CPPType '%s' could not be resolved."), *InCPPTypeString);
+		}
 	}
 #endif
 }
@@ -69,6 +77,13 @@ FRigVMTemplateArgument::FRigVMTemplateArgument(FProperty* InProperty, FRigVMRegi
 	{
 		CPPTypeObject = ByteProperty->Enum;
 	}
+	else if (FClassProperty* ClassProperty = CastField<FClassProperty>(InProperty))
+	{
+		if(RigVMCore::SupportsUObjects())
+		{
+			CPPTypeObject = ClassProperty->MetaClass;
+		}
+	}
 	else if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(InProperty))
 	{
 		if(RigVMCore::SupportsUObjects())
@@ -82,7 +97,9 @@ FRigVMTemplateArgument::FRigVMTemplateArgument(FProperty* InProperty, FRigVMRegi
 
 	TypeIndices.Add(TypeIndex);
 	EnsureValidExecuteType_NoLock(InRegistry);
-	UpdateTypeToPermutations();
+#if WITH_EDITOR
+	UpdateTypeToPermutationsSlow();
+#endif
 }
 
 FRigVMTemplateArgument FRigVMTemplateArgument::Make(FProperty* InProperty)
@@ -107,7 +124,9 @@ FRigVMTemplateArgument::FRigVMTemplateArgument(const FName& InName, ERigVMPinDir
 	, TypeIndices({InTypeIndex})
 {
 	EnsureValidExecuteType_NoLock(FRigVMRegistry_RWLock::Get());
-	UpdateTypeToPermutations();
+#if WITH_EDITOR
+	UpdateTypeToPermutationsSlow();
+#endif
 }
 
 FRigVMTemplateArgument::FRigVMTemplateArgument(const FName& InName, ERigVMPinDirection InDirection, const TArray<TRigVMTypeIndex>& InTypeIndices)
@@ -117,7 +136,9 @@ FRigVMTemplateArgument::FRigVMTemplateArgument(const FName& InName, ERigVMPinDir
 {
 	check(TypeIndices.Num() > 0);
 	EnsureValidExecuteType_NoLock(FRigVMRegistry_RWLock::Get());
-	UpdateTypeToPermutations();
+#if WITH_EDITOR
+	UpdateTypeToPermutationsSlow();
+#endif
 }
 
 FRigVMTemplateArgument::FRigVMTemplateArgument(const FName& InName, ERigVMPinDirection InDirection, const TArray<ETypeCategory>& InTypeCategories, TFunction<bool(const TRigVMTypeIndex&)> InFilterType)
@@ -138,10 +159,19 @@ FRigVMTemplateArgument::FRigVMTemplateArgument(const FName& InName, ERigVMPinDir
 		bUseCategories = NumCategories == 1;
 		if (!bUseCategories)
 		{
+			// preallocate AllTypes since it can be a large array
+			{
+				int32 NumTypes = 0;
+				for (const ETypeCategory TypeCategory : TypeCategories)
+				{
+					NumTypes += FRigVMRegistry_NoLock::GetForRead().GetTypesForCategory_NoLock(TypeCategory).Num();
+				}
+				AllTypes.Reserve(NumTypes);
+			}
+
 			for (const ETypeCategory TypeCategory : TypeCategories)
 			{
 				const TArray<TRigVMTypeIndex>& Types = FRigVMRegistry_NoLock::GetForRead().GetTypesForCategory_NoLock(TypeCategory);
-				AllTypes.Reserve(AllTypes.Num() + Types.Num());
 				for (const TRigVMTypeIndex Type: Types)
 				{
 					AllTypes.Add(Type);
@@ -171,7 +201,9 @@ FRigVMTemplateArgument::FRigVMTemplateArgument(const FName& InName, ERigVMPinDir
 			EnsureValidExecuteType_NoLock(FRigVMRegistry_RWLock::Get());
 		}
 
-		UpdateTypeToPermutations();
+#if WITH_EDITOR
+		UpdateTypeToPermutationsSlow();
+#endif
 	}
 }
 
@@ -183,7 +215,9 @@ void FRigVMTemplateArgument::EnsureValidExecuteType_NoLock(FRigVMRegistry_NoLock
 	}
 }
 
-void FRigVMTemplateArgument::UpdateTypeToPermutations()
+#if WITH_EDITOR
+
+void FRigVMTemplateArgument::UpdateTypeToPermutationsSlow()
 {
 	TypeToPermutations.Reset();
 	TypeToPermutations.Reserve(GetNumTypes_NoLock());
@@ -249,6 +283,8 @@ bool FRigVMTemplateArgument::SupportsTypeIndex_NoLock(TRigVMTypeIndex InTypeInde
 	return false;
 }
 
+#endif
+
 bool FRigVMTemplateArgument::IsSingleton(const TArray<int32>& InPermutationIndices, const bool bLockRegistry) const
 {
 	const FRigVMRegistryReadLock _(bLockRegistry);
@@ -257,10 +293,12 @@ bool FRigVMTemplateArgument::IsSingleton(const TArray<int32>& InPermutationIndic
 
 bool FRigVMTemplateArgument::IsSingleton_NoLock(const TArray<int32>& InPermutationIndices) const
 {
+#if WITH_EDITOR
 	if (TypeToPermutations.Num() == 1)
 	{
 		return true;
 	}
+#endif
 
 	// if a type is using categories it can't be singleton
 	// since categories provide more than one type.
@@ -349,6 +387,8 @@ FRigVMTemplateArgument::EArrayType FRigVMTemplateArgument::GetArrayType_NoLock()
 	return EArrayType_Invalid;
 }
 
+#if WITH_EDITOR
+
 const TArray<int32>& FRigVMTemplateArgument::GetPermutations(const TRigVMTypeIndex InType, bool bLockRegistry) const
 {
 	FRigVMRegistryReadLock _(bLockRegistry);
@@ -387,6 +427,8 @@ void FRigVMTemplateArgument::InvalidatePermutations(const TRigVMTypeIndex InType
 {
 	TypeToPermutations.Remove(InType);
 }
+
+#endif
 
 void FRigVMTemplateArgument::GetAllTypes(TArray<TRigVMTypeIndex>& OutTypes, const bool bLockRegistry) const
 {
@@ -809,9 +851,8 @@ FName FRigVMTemplateArgumentInfo::ComputeTemplateNotation(const FName InTemplate
 	{
 		return NAME_None;
 	}
-	
-	const FString NotationStr = FString::Printf(TEXT("%s(%s)"), *InTemplateName.ToString(), *FString::Join(ArgumentNotations, TEXT(",")));
-	return *NotationStr;
+
+	return *RigVMStringUtils::MakeTemplateNotation(InTemplateName.ToString(), ArgumentNotations);
 }
 
 TArray<TRigVMTypeIndex> FRigVMTemplateArgumentInfo::GetTypesFromCategories(
@@ -819,6 +860,17 @@ TArray<TRigVMTypeIndex> FRigVMTemplateArgumentInfo::GetTypesFromCategories(
 	const FRigVMTemplateArgument::FTypeFilter& InTypeFilter)
 {
 	TSet<TRigVMTypeIndex> AllTypes;
+
+	// preallocate AllTypes since it can be a large array
+	{
+		int32 NumTypes = 0;
+		for (const FRigVMTemplateArgument::ETypeCategory TypeCategory : InTypeCategories)
+		{
+			NumTypes += FRigVMRegistry_NoLock::GetForRead().GetTypesForCategory_NoLock(TypeCategory).Num();
+		}
+		AllTypes.Reserve(NumTypes);
+	}
+
 	for (const FRigVMTemplateArgument::ETypeCategory TypeCategory : InTypeCategories)
 	{
 		AllTypes.Append(FRigVMRegistry_NoLock::GetForRead().GetTypesForCategory_NoLock(TypeCategory));
@@ -894,7 +946,7 @@ FRigVMTemplate::FRigVMTemplate(UScriptStruct* InStruct, const FString& InTemplat
 
 	if (ArgumentNotations.Num() > 0)
 	{
-		const FString NotationStr = FString::Printf(TEXT("%s(%s)"), *InTemplateName, *FString::Join(ArgumentNotations, TEXT(",")));
+		const FString NotationStr = RigVMStringUtils::MakeTemplateNotation(InTemplateName, ArgumentNotations);
 		Notation = *NotationStr;
 		if (InFunctionIndex != INDEX_NONE)
 		{
@@ -994,7 +1046,7 @@ const FString& FRigVMTemplate::GetDirectionPrefix(const ERigVMPinDirection InDir
 
 FString FRigVMTemplate::GetArgumentNotation(const FName InName, const ERigVMPinDirection InDirection)
 {
-	return FString::Printf(TEXT("%s%s"), *GetDirectionPrefix(InDirection), *InName.ToString());
+	return GetDirectionPrefix(InDirection) + InName.ToString();
 }
 
 void FRigVMTemplate::ComputeNotationFromArguments(const FString& InTemplateName)
@@ -1008,7 +1060,7 @@ void FRigVMTemplate::ComputeNotationFromArguments(const FString& InTemplateName)
 		}
 	}
 
-	const FString NotationStr = FString::Printf(TEXT("%s(%s)"), *InTemplateName, *FString::Join(ArgumentNotations, TEXT(",")));
+	const FString NotationStr = RigVMStringUtils::MakeTemplateNotation(InTemplateName, ArgumentNotations);
 	Notation = *NotationStr;
 }
 
@@ -1095,10 +1147,17 @@ FString FRigVMTemplate::GetStringFromArgumentTypes(const FTypeMap& InTypes, bool
 	{
 		const FRigVMTemplateArgumentType& Type = Registry.GetType_NoLock(Pair.Value);
 		static constexpr TCHAR Format[] = TEXT("%s:%s");
-		TypePairStrings.Add(FString::Printf(Format, *Pair.Key.ToString(), *Type.CPPType.ToString()));
+		FString PairString;
+		const FString KeyString = Pair.Key.ToString();
+		const FString CPPTypeString = Type.CPPType.ToString();
+		PairString.Reserve(KeyString.Len() + CPPTypeString.Len() + 1);
+		PairString.Append(KeyString);
+		PairString.AppendChar(TEXT(':'));
+		PairString.Append(CPPTypeString);
+		TypePairStrings.Add(PairString);
 	}
 			
-	return FString::Join(TypePairStrings, TEXT(","));
+	return RigVMStringUtils::JoinStrings(TypePairStrings, TEXT(","));
 }
 
 bool FRigVMTemplate::IsValid() const
@@ -1473,6 +1532,7 @@ bool FRigVMTemplate::Merge(const FRigVMTemplate& InOther)
 		{
 			FRigVMTemplateArgument& NewArg = NewArgs.Add_GetRef(Arguments[ArgumentIndex]);
 			const TRigVMTypeIndex OtherTypeIndex = OtherArg.GetTypeIndex_NoLock(0);
+#if WITH_EDITOR
 			const int32 NewPermutationIndex = NewArg.GetNumTypes_NoLock();
 			if (TArray<int32>* ArgTypePermutations = NewArg.TypeToPermutations.Find(OtherTypeIndex))
 			{
@@ -1482,6 +1542,7 @@ bool FRigVMTemplate::Merge(const FRigVMTemplate& InOther)
 			{
 				NewArg.TypeToPermutations.Add(OtherTypeIndex, {NewPermutationIndex});
 			}
+#endif
 			NewArg.TypeIndices.Add(OtherTypeIndex);
 		}
 	}
@@ -1579,6 +1640,8 @@ bool FRigVMTemplate::SupportsExecuteContextStruct(const UScriptStruct* InExecute
 	return InExecuteContextStruct->IsChildOf(GetExecuteContextStruct(true));
 }
 
+#if WITH_EDITOR
+
 bool FRigVMTemplate::ArgumentSupportsTypeIndex(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, TRigVMTypeIndex* OutTypeIndex) const
 {
 	if (const FRigVMTemplateArgument* Argument = FindArgument(InArgumentName))
@@ -1587,6 +1650,8 @@ bool FRigVMTemplate::ArgumentSupportsTypeIndex(const FName& InArgumentName, TRig
 	}
 	return false;
 }
+
+#endif
 
 const FRigVMFunction* FRigVMTemplate::GetPrimaryPermutation(bool bLockRegistry) const
 {
@@ -1899,7 +1964,8 @@ bool FRigVMTemplate::ContainsPermutation_NoLock(const FTypeMap& InTypes) const
 	{
 		return TypesHashToPermutation.Contains(TypesHash);
 	}
-	
+
+#if WITH_EDITOR
 	TArray<int32> PossiblePermutations;
 	for (const TPair<FName, TRigVMTypeIndex>& Pair : InTypes)
 	{
@@ -1940,6 +2006,9 @@ bool FRigVMTemplate::ContainsPermutation_NoLock(const FTypeMap& InTypes) const
 	}
 	
 	return true;
+#else
+	return false;
+#endif
 }
 
 bool FRigVMTemplate::ResolveArgument(const FName& InArgumentName, const TRigVMTypeIndex InTypeIndex,
@@ -2123,12 +2192,12 @@ FString FRigVMTemplate::GetKeywords() const
 		}
 	}
 
-	return FString::Join(KeywordsMetadata, TEXT(","));
+	return RigVMStringUtils::JoinStrings(KeywordsMetadata, TEXT(","));
 }
 
 #endif
 
-bool FRigVMTemplate::UpdateArgumentTypes()
+bool FRigVMTemplate::UpdateAllArgumentTypesSlow()
 {
 	const int32 PrimaryArgumentIndex = Arguments.IndexOfByPredicate([](const FRigVMTemplateArgument& Argument)
 	{
@@ -2152,7 +2221,9 @@ bool FRigVMTemplate::UpdateArgumentTypes()
 		}
 
 		Argument.TypeIndices.Reset();
+#if WITH_EDITOR
 		Argument.TypeToPermutations.Reset();
+#endif
 	}
 
 	const FRigVMRegistry_NoLock& Registry = FRigVMRegistry_NoLock::GetForRead();
@@ -2169,86 +2240,147 @@ bool FRigVMTemplate::UpdateArgumentTypes()
 
 	PrimaryArgument.ForEachType([&](const TRigVMTypeIndex PrimaryTypeIndex)
 	{
-		TypesArray.Reset();
-		if(Factory)
-		{
-			Factory->GetPermutationsFromArgumentType(PrimaryArgument.Name, PrimaryTypeIndex, TypesArray);
-		}
-		else if(OnNewArgumentType().IsBound())
-		{
-			FRigVMTemplateTypeMap Types = OnNewArgumentType().Execute(PrimaryArgument.Name, PrimaryTypeIndex);
-			TypesArray.Add(Types);
-		}
-
-		if (!TypesArray.IsEmpty())
-		{
-			for (FRigVMTemplateTypeMap& Types : TypesArray)
-			{
-				if(Types.Num() == Arguments.Num())
-				{
-					for (TPair<FName, TRigVMTypeIndex>& ArgumentAndType : Types)
-					{
-						// similar to FRigVMTemplateArgument::EnsureValidExecuteType
-						Registry.ConvertExecuteContextToBaseType_NoLock(ArgumentAndType.Value);
-					}
-
-					// Find if these types were already registered
-					if (ContainsPermutation_NoLock(Types))
-					{
-						return true;
-					}
-
-					uint32 TypeHash=0;
-					for(int32 ArgumentIndex = 0; ArgumentIndex < Arguments.Num(); ArgumentIndex++)
-					{
-						FRigVMTemplateArgument& Argument = Arguments[ArgumentIndex];
-
-						const TRigVMTypeIndex* TypeIndexPtr = Types.Find(Argument.Name);
-						if(TypeIndexPtr == nullptr)
-						{
-							bResult = false;
-							return true;
-						}
-						if(*TypeIndexPtr == INDEX_NONE)
-						{
-							bResult = false;
-							return true;
-						}
-
-						const TRigVMTypeIndex& TypeIndex = *TypeIndexPtr;
-						TypeHash = HashCombine(TypeHash, GetTypeHash(TypeIndex));
-
-						if(Argument.bUseCategories || Argument.IsSingleton_NoLock())
-						{
-							continue;
-						}
-					
-						Argument.TypeIndices.Add(TypeIndex);
-						Argument.TypeToPermutations.FindOrAdd(TypeIndex).Add(Permutations.Num());
-					}
-
-					Permutations.Add(INDEX_NONE);
-					TypesHashToPermutation.Add(TypeHash, Permutations.Num()-1);
-				}
-				else
-				{
-					bResult = false;
-				}
-			}
-		}
-		else
+		if(!UpdateArgumentTypes_Impl(PrimaryArgument, PrimaryTypeIndex, Registry, Factory, TypesArray))
 		{
 			bResult = false;
 		}
 		return true;
 	});
 
+#if WITH_EDITOR
 	for(int32 ArgumentIndex = 0; ArgumentIndex < Arguments.Num(); ArgumentIndex++)
 	{
 		FRigVMTemplateArgument& Argument = Arguments[ArgumentIndex];
-		Argument.UpdateTypeToPermutations();
+		if(Argument.bUseCategories)
+		{
+			Argument.UpdateTypeToPermutationsSlow();
+		}
+	}
+#endif
+
+	return bResult;
+}
+
+bool FRigVMTemplate::UpdateArgumentTypes_Impl(
+	const FRigVMTemplateArgument& InPrimaryArgument,
+	const TRigVMTypeIndex InPrimaryTypeIndex,
+	const FRigVMRegistry_NoLock& InRegistry, 
+	const FRigVMDispatchFactory* InFactory,
+	TArray<FRigVMTemplateTypeMap, TInlineAllocator<1>>& InOutTypesArray)
+{
+	InOutTypesArray.Reset();
+	if(InFactory)
+	{
+		InFactory->GetPermutationsFromArgumentType(InPrimaryArgument.Name, InPrimaryTypeIndex, InOutTypesArray);
+	}
+	else if(OnNewArgumentType().IsBound())
+	{
+		FRigVMTemplateTypeMap Types = OnNewArgumentType().Execute(InPrimaryArgument.Name, InPrimaryTypeIndex);
+		InOutTypesArray.Add(Types);
 	}
 
+	if (!InOutTypesArray.IsEmpty())
+	{
+		for (FRigVMTemplateTypeMap& Types : InOutTypesArray)
+		{
+			if(Types.Num() == Arguments.Num())
+			{
+				for (TPair<FName, TRigVMTypeIndex>& ArgumentAndType : Types)
+				{
+					// similar to FRigVMTemplateArgument::EnsureValidExecuteType
+					InRegistry.ConvertExecuteContextToBaseType_NoLock(ArgumentAndType.Value);
+				}
+
+				// Find if these types were already registered
+				if (ContainsPermutation_NoLock(Types))
+				{
+					return true;
+				}
+
+				uint32 TypeHash=0;
+				for(int32 ArgumentIndex = 0; ArgumentIndex < Arguments.Num(); ArgumentIndex++)
+				{
+					FRigVMTemplateArgument& Argument = Arguments[ArgumentIndex];
+
+					const TRigVMTypeIndex* TypeIndexPtr = Types.Find(Argument.Name);
+					if(TypeIndexPtr == nullptr)
+					{
+						return false;
+					}
+					if(*TypeIndexPtr == INDEX_NONE)
+					{
+						return false;
+					}
+
+					const TRigVMTypeIndex& TypeIndex = *TypeIndexPtr;
+					TypeHash = HashCombine(TypeHash, GetTypeHash(TypeIndex));
+
+#if WITH_EDITOR
+					Argument.TypeToPermutations.FindOrAdd(TypeIndex).Add(Permutations.Num());
+#endif
+					if(Argument.bUseCategories || Argument.IsSingleton_NoLock())
+					{
+						continue;
+					}
+					Argument.TypeIndices.Add(TypeIndex);
+				}
+
+				Permutations.Add(INDEX_NONE);
+				TypesHashToPermutation.Add(TypeHash, Permutations.Num()-1);
+			}
+			else
+			{
+				return false;
+			}
+		}
+	}
+	else
+	{
+		return false;
+	}
+	return true;
+}
+
+bool FRigVMTemplate::HandlePropagatedArgumentType(const TRigVMTypeIndex InTypeIndex)
+{
+	const int32 PrimaryArgumentIndex = Arguments.IndexOfByPredicate([](const FRigVMTemplateArgument& Argument)
+	{
+		return Argument.bUseCategories;
+	});
+
+	// this template may not be affected at all by this
+	if(PrimaryArgumentIndex == INDEX_NONE)
+	{
+		return true;
+	}
+
+	InvalidateHash();
+
+	const FRigVMRegistry_NoLock& Registry = FRigVMRegistry_NoLock::GetForRead();
+	const FRigVMTemplateArgument& PrimaryArgument = Arguments[PrimaryArgumentIndex];
+	TArray<FRigVMTemplateTypeMap, TInlineAllocator<1>> TypesArray;
+
+	const FRigVMDispatchFactory* Factory = nullptr;
+	if(Delegates.GetDispatchFactoryDelegate.IsBound())
+	{
+		Factory = Delegates.GetDispatchFactoryDelegate.Execute();
+		ensure(Factory);
+	}
+
+	const bool bResult = UpdateArgumentTypes_Impl(PrimaryArgument, InTypeIndex, Registry, Factory, TypesArray);
+#if WITH_EDITOR
+	if(bResult)
+	{
+		for(int32 ArgumentIndex = 0; ArgumentIndex < Arguments.Num(); ArgumentIndex++)
+		{
+			FRigVMTemplateArgument& Argument = Arguments[ArgumentIndex];
+			if(Argument.bUseCategories)
+			{
+				Argument.UpdateTypeToPermutationsSlow();
+			}
+		}
+	}
+#endif
 	return bResult;
 }
 
@@ -2282,11 +2414,13 @@ void FRigVMTemplate::HandleTypeRemoval(TRigVMTypeIndex InTypeIndex)
 			}
 		}
 	}
-	
+
+#if WITH_EDITOR
 	for (FRigVMTemplateArgument& Argument : Arguments)
 	{
 		Argument.TypeToPermutations.Remove(InTypeIndex);
 	}
+#endif
 }
 
 const FRigVMDispatchFactory* FRigVMTemplate::GetDispatchFactory(const bool bLockRegistry) const
@@ -2297,15 +2431,38 @@ const FRigVMDispatchFactory* FRigVMTemplate::GetDispatchFactory(const bool bLock
 
 void FRigVMTemplate::RecomputeTypesHashToPermutations()
 {
-	TypesHashToPermutation.Reset();
-	for (int32 PermutationIndex=0; PermutationIndex<NumPermutations(); ++PermutationIndex)
+	TArray<FRigVMTypeCacheScope_NoLock> TypeCaches;
+	TypeCaches.SetNum(NumArguments());
+	
+	for(int32 ArgIndex = 0; ArgIndex < NumArguments(); ArgIndex++)
 	{
-		uint32 TypesHash=0;
-		for (int32 ArgIndex=0; ArgIndex<NumArguments(); ++ArgIndex)
+		(void)TypeCaches[ArgIndex].UpdateIfRequired(Arguments[ArgIndex]);
+	}
+	
+	RecomputeTypesHashToPermutations(TypeCaches);
+}
+
+void FRigVMTemplate::RecomputeTypesHashToPermutations(const TArray<FRigVMTypeCacheScope_NoLock>& InTypeCaches)
+{
+	TypesHashToPermutation.Reset();
+
+	bool bAnyArgumentWithZeroTypes = false;
+	for(int32 ArgIndex = 0; ArgIndex < InTypeCaches.Num(); ArgIndex++)
+	{
+		bAnyArgumentWithZeroTypes = bAnyArgumentWithZeroTypes || InTypeCaches[ArgIndex].GetNumTypes_NoLock() == 0;
+	}
+
+	if(!bAnyArgumentWithZeroTypes)
+	{
+		for (int32 PermutationIndex=0; PermutationIndex<NumPermutations(); ++PermutationIndex)
 		{
-			TypesHash = HashCombine(Hash, GetTypeHash(Arguments[ArgIndex].GetTypeIndex_NoLock(PermutationIndex)));
+			uint32 TypesHash=0;
+			for (int32 ArgIndex=0; ArgIndex < InTypeCaches.Num(); ++ArgIndex)
+			{
+				TypesHash = HashCombine(TypesHash, GetTypeHash(InTypeCaches[ArgIndex].GetTypeIndex_NoLock(PermutationIndex)));
+			}
+			TypesHashToPermutation.Add(TypesHash, PermutationIndex);
 		}
-		TypesHashToPermutation.Add(TypesHash, PermutationIndex);
 	}
 }
 
@@ -2430,7 +2587,10 @@ TRigVMTypeIndex FRigVMTypeCacheScope_NoLock::GetTypeIndex_NoLock(int32 InIndex) 
 			return Argument->GetTypeIndex_NoLock(InIndex);
 		}
 	}
-	return Types.GetValue()[InIndex];
+
+	// singleton arguments may have only one type
+	const TArray<TRigVMTypeIndex>& TypeArray = Types.GetValue();
+	return TypeArray.IsValidIndex(InIndex) ? TypeArray[InIndex] : TypeArray[0];
 }
 
 void FRigVMTypeCacheScope_NoLock::UpdateTypesIfRequired() const

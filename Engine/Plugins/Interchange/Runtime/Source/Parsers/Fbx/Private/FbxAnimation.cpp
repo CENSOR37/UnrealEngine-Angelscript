@@ -27,6 +27,35 @@
 
 namespace UE::Interchange::Private
 {
+	bool IsStepCurve(FbxAnimCurveNode* AnimCurveNode)
+	{
+		const uint32 ChannelCount = AnimCurveNode->GetChannelsCount();
+		for (uint32 ChannelIndex = 0; ChannelIndex < ChannelCount; ++ChannelIndex)
+		{
+			const uint32 ChannelCurveCount = AnimCurveNode->GetCurveCount(ChannelIndex);
+			for (uint32 CurveIndex = 0; CurveIndex < ChannelCurveCount; ++CurveIndex)
+			{
+				if (FbxAnimCurve* CurrentAnimCurve = AnimCurveNode->GetCurve(ChannelIndex, CurveIndex))
+				{
+					int32 KeyCount = CurrentAnimCurve->KeyGetCount();
+					for (int32 KeyIndex = 0; KeyIndex < KeyCount; ++KeyIndex)
+					{
+						FbxAnimCurveKey Key = CurrentAnimCurve->KeyGet(KeyIndex);
+
+						FbxAnimCurveDef::EInterpolationType KeyInterpMode = Key.GetInterpolation();
+
+						if (KeyInterpMode != FbxAnimCurveDef::EInterpolationType::eInterpolationConstant)
+						{
+							return false;
+						}
+					}
+				}
+			}
+		}
+
+		return true;
+	}
+
 	bool ImportCurve(const FbxAnimCurve* SourceFloatCurves, const float ScaleValue, TArray<FInterchangeCurveKey>& DestinationFloatCurve)
 	{
 		if (!SourceFloatCurves)
@@ -484,6 +513,8 @@ namespace UE::Interchange::Private
 		if (ParentNode)
 		{
 			FbxAMatrix NodeTransform = FetchPayloadData.Node->EvaluateGlobalTransform(Currenttime);
+			NodeTransform = NodeTransform * Parser.JointOrientationMatrix;
+
 			FTransform GlobalTransform = UE::Interchange::Private::FFbxConvert::ConvertTransform<FTransform, FVector, FQuat>(NodeTransform);
 			if (GlobalTransform.ContainsNaN())
 			{
@@ -492,6 +523,11 @@ namespace UE::Interchange::Private
 			}
 
 			FbxAMatrix ParentTransform = ParentNode->EvaluateGlobalTransform(Currenttime);
+			if (!FetchPayloadData.bIsRootJoint)
+			{
+				ParentTransform = ParentTransform * Parser.JointOrientationMatrix;
+			}
+
 			FTransform ParentGlobalTransform = UE::Interchange::Private::FFbxConvert::ConvertTransform<FTransform, FVector, FQuat>(ParentTransform);
 			if (ParentGlobalTransform.ContainsNaN())
 			{
@@ -503,7 +539,9 @@ namespace UE::Interchange::Private
 		}
 		else
 		{
-			FbxAMatrix& LocalMatrix = FetchPayloadData.Node->EvaluateLocalTransform(Currenttime);
+			FbxAMatrix LocalMatrix = FetchPayloadData.Node->EvaluateLocalTransform(Currenttime);
+			LocalMatrix = LocalMatrix * Parser.JointOrientationMatrix;
+
 			FbxVector4 NewLocalT = LocalMatrix.GetT();
 			FbxVector4 NewLocalS = LocalMatrix.GetS();
 			FbxQuaternion NewLocalQ = LocalMatrix.GetQ();
@@ -648,7 +686,10 @@ namespace UE::Interchange::Private
 					}
 				}
 				
-				if (!bInterchangeCurveAdded) InterchangeCurves.AddDefaulted_GetRef();
+				if (!bInterchangeCurveAdded)
+				{
+					InterchangeCurves.AddDefaulted();
+				}
 			};
 
 			auto ResetPivotsPrePostRotationsAndSetRotationOrder = [](FbxNode* Node, double FrameRate)
@@ -775,7 +816,8 @@ namespace UE::Interchange::Private
 		, UInterchangeSceneNode* SceneNode
 		, TMap<FString, TSharedPtr<FPayloadContextBase>>& PayloadContexts
 		, UInterchangeSkeletalAnimationTrackNode* SkeletalAnimationTrackNode
-		, const int32& AnimationIndex)
+		, const int32& AnimationIndex
+		, bool bIsRootJoint)
 	{
 		FGetFbxTransformCurvesParameters Parameters(SDKScene, Node);
 		GetFbxTransformCurves(Parameters, AnimationIndex);
@@ -813,6 +855,7 @@ namespace UE::Interchange::Private
 				FNodeTransformFetchPayloadData FetchPayloadData;
 				FetchPayloadData.Node = Node;
 				FetchPayloadData.CurrentAnimStack = Parameters.CurrentAnimStack;
+				FetchPayloadData.bIsRootJoint = bIsRootJoint;
 
 				AnimPayload->NodeTransformFetchPayloadData = FetchPayloadData;
 				PayloadContexts.Add(PayLoadKey, AnimPayload);
@@ -830,7 +873,8 @@ namespace UE::Interchange::Private
 		, UInterchangeSceneNode* SceneNode
 		, TMap<FString, TSharedPtr<FPayloadContextBase>>& PayloadContexts
 		, EFbxType PropertyType
-		, TOptional<FString>& OutPayloadKey)
+		, TOptional<FString>& OutPayloadKey
+		, TOptional<bool>& OutIsStepCurve)
 	{
 		const FString PropertyName = Parser.GetFbxHelper()->GetFbxPropertyName(Property);
 		const FString PayLoadKey = Parser.GetFbxHelper()->GetFbxNodeHierarchyName(Node) + PropertyName + TEXT("_AnimationPayloadKey");
@@ -841,8 +885,9 @@ namespace UE::Interchange::Private
 			FetchPayloadData.Node = Node;
 			FetchPayloadData.AnimCurves = AnimCurveNode;
 			
-			//Any property that is not decimal should import with step curve
-			FetchPayloadData.bAttributeTypeIsStepCurveAnimation = !IsFbxPropertyTypeDecimal(PropertyType);
+			//Only curves with Constant interpolation on all keys are deemed as StepCurves.
+			OutIsStepCurve = !IsFbxPropertyTypeDecimal(PropertyType) && IsStepCurve(AnimCurveNode);
+			FetchPayloadData.bAttributeTypeIsStepCurveAnimation = OutIsStepCurve.GetValue();
 			FetchPayloadData.PropertyType = PropertyType;
 			FetchPayloadData.Property = Property;
 			AnimPayload->AttributeFetchPayloadData = FetchPayloadData;

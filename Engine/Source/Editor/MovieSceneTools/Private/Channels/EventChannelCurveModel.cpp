@@ -95,7 +95,7 @@ bool FEventChannelCurveModel::Evaluate(double Time, double& OutValue) const
 	return false;
 }
 
-void FEventChannelCurveModel::RemoveKeys(TArrayView<const FKeyHandle> InKeys)
+void FEventChannelCurveModel::RemoveKeys(TArrayView<const FKeyHandle> InKeys, double InCurrentTime)
 {
 	FMovieSceneEventChannel* Channel = ChannelHandle.Get();
 	UMovieSceneSection*      Section = WeakSection.Get();
@@ -198,7 +198,8 @@ void FEventChannelCurveModel::SetKeyPositions(TArrayView<const FKeyHandle> InKey
 			{
 				FFrameNumber NewTime = (InKeyPositions[Index].InputValue * TickResolution).FloorToFrame();
 
-				KeyIndex = ChannelData.MoveKey(KeyIndex, NewTime);
+				const bool bRemoveDuplicates = ChangeType == EPropertyChangeType::ValueSet;
+				KeyIndex = ChannelData.MoveKey(KeyIndex, NewTime, bRemoveDuplicates);
 				Section->ExpandToFrame(NewTime);
 			}
 		}

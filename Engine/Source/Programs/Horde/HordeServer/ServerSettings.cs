@@ -1,11 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using EpicGames.Horde.Server;
 using EpicGames.Horde.Utilities;
 using HordeServer.Utilities;
+using Microsoft.Extensions.Logging;
 
 namespace HordeServer
 {
@@ -119,6 +121,17 @@ namespace HordeServer
 			get => MongoReadOnlyMode;
 			set => MongoReadOnlyMode = value;
 		}
+		
+		/// <summary>
+		/// Whether database schema migrations are enabled
+		/// </summary>
+		public bool MongoMigrationsEnabled { get; set; } = false;
+		
+		/// <summary>
+		/// Whether database schema should automatically be applied
+		/// Only recommended for dev or test environments
+		/// </summary>
+		public bool MongoMigrationsAutoUpgrade { get; set; } = false;
 
 		/// <summary>
 		/// Shutdown the current server process if memory usage reaches this threshold (specified in MB)
@@ -142,6 +155,7 @@ namespace HordeServer
 		/// Type of authentication (e.g anonymous, OIDC, built-in Horde accounts)
 		/// If "Horde" auth mode is used, be sure to configure "ServerUrl" as well.
 		/// </summary>
+		/// <see cref="ServerUrl"/>
 		public AuthMethod AuthMethod { get; set; } = AuthMethod.Anonymous;
 		
 		/// <summary>
@@ -166,7 +180,10 @@ namespace HordeServer
 		public string? OidcClientId { get; set; }
 
 		/// <summary>
-		/// Client secret for the OIDC authority
+		/// Client secret for authenticating with the OIDC provider.
+		/// Note: If you need authentication support in Unreal Build Tool or Unreal Game Sync,
+		/// configure your OIDC client as a public client (using PKCE flow without a client secret) instead of a confidential client.
+		/// These tools utilize the EpicGames.OIDC library which only supports public clients with authorization code flow + PKCE.
 		/// </summary>
 		public string? OidcClientSecret { get; set; }
 
@@ -191,33 +208,73 @@ namespace HordeServer
 		/// <summary>
 		/// OpenID Connect scopes to request when signing in
 		/// </summary>
-		public string[] OidcRequestedScopes { get; set; } = { "profile", "email", "openid" };
+		public string[] OidcRequestedScopes { get; set; } = [];
 
 		/// <summary>
 		/// List of fields in /userinfo endpoint to try map to the standard name claim (see System.Security.Claims.ClaimTypes.Name)
 		/// </summary>
-		public string[] OidcClaimNameMapping { get; set; } = { "preferred_username", "email" };
+		public string[] OidcClaimNameMapping { get; set; } = [];
 
 		/// <summary>
 		/// List of fields in /userinfo endpoint to try map to the standard email claim (see System.Security.Claims.ClaimTypes.Email)
 		/// </summary>
-		public string[] OidcClaimEmailMapping { get; set; } = { "email" };
+		public string[] OidcClaimEmailMapping { get; set; } = [];
 
 		/// <summary>
 		/// List of fields in /userinfo endpoint to try map to the Horde user claim (see HordeClaimTypes.User)
 		/// </summary>
-		public string[] OidcClaimHordeUserMapping { get; set; } = { "preferred_username", "email" };
+		public string[] OidcClaimHordeUserMapping { get; set; } = [];
 
 		/// <summary>
 		/// List of fields in /userinfo endpoint to try map to the Horde Perforce user claim (see HordeClaimTypes.PerforceUser)
 		/// </summary>
-		public string[] OidcClaimHordePerforceUserMapping { get; set; } = { "preferred_username", "email" };
+		public string[] OidcClaimHordePerforceUserMapping { get; set; } = [];
+		
+		/// <summary>
+		/// API scopes to request when acquiring OIDC access tokens
+		/// </summary>
+		public string[] OidcApiRequestedScopes { get; set; } = [];
+		
+		/// <summary>
+		/// Add common scopes and mappings to above OIDC config fields
+		/// Provided as a workaround since .NET config will only *merge* array entries when combining multiple config sources.
+		/// Due to this unwanted behavior, having hard-coded defaults makes such fields unchangeable.
+		/// See https://github.com/dotnet/runtime/issues/36569 
+		/// <see cref="OidcRequestedScopes" />
+		/// <see cref="OidcClaimNameMapping" />
+		/// <see cref="OidcClaimEmailMapping" />
+		/// <see cref="OidcClaimHordeUserMapping" />
+		/// <see cref="OidcClaimHordePerforceUserMapping" />
+		/// </summary>
+		public bool OidcAddDefaultScopesAndMappings { get; set; } = true;
+		
+		/// <summary>
+		/// Adds default scopes and claim mappings to the OIDC configuration if enabled.
+		/// This method should be called after the initial configuration is loaded.
+		/// </summary>
+		public void AddDefaultOidcScopesAndMappings()
+		{
+			IReadOnlyList<string> defaultScopes = ["profile", "email", "openid"];
+			IReadOnlyList<string> defaultMappings = ["preferred_username", "email"];
+			IReadOnlyList<string> defaultEmailMapping = ["email"];
+			IReadOnlyList<string> defaultApiScopes = ["offline_access", "openid"];
+			
+			if (OidcAddDefaultScopesAndMappings)
+			{
+				OidcRequestedScopes = OidcRequestedScopes.Concat(defaultScopes).ToArray();
+				OidcClaimNameMapping = OidcClaimNameMapping.Concat(defaultMappings).ToArray();
+				OidcClaimEmailMapping = OidcClaimEmailMapping.Concat(defaultEmailMapping).ToArray();
+				OidcClaimHordeUserMapping = OidcClaimHordeUserMapping.Concat(defaultMappings).ToArray();
+				OidcClaimHordePerforceUserMapping = OidcClaimHordePerforceUserMapping.Concat(defaultMappings).ToArray();
+				OidcApiRequestedScopes = OidcApiRequestedScopes.Concat(defaultApiScopes).ToArray();
+			}
+		}
 
 		/// <summary>
 		/// Base URL this Horde server is accessible from
-		/// For example https://horde.mystudio.com
-		/// If not set, a default is used based on current hostname.
-		/// In more advanced setups where a reverse proxy is present in front of Horde, this must manually be set.
+		/// For example https://horde.mystudio.com. If not set, a default is used based on current hostname.
+		/// It's important this URL matches where users and agents access the server as it's used for signing auth tokens etc.
+		/// Must be configured manually when running behind a reverse proxy or load balancer
 		/// </summary>
 		public Uri ServerUrl
 		{
@@ -233,6 +290,8 @@ namespace HordeServer
 			get => _jwtIssuer ?? ServerUrl.ToString();
 			set => _jwtIssuer = value;
 		}
+		
+		internal bool IsDefaultServerUrlUsed() =>_serverUrl == GetDefaultServerUrl();
 
 		Uri? _serverUrl;
 		string? _jwtIssuer;
@@ -424,11 +483,16 @@ namespace HordeServer
 		/// Validate the settings object does not contain any invalid fields
 		/// </summary>
 		/// <exception cref="ArgumentException"></exception>
-		public void Validate()
+		public void Validate(ILogger? logger = null)
 		{
 			if (RunModes != null && IsRunModeActive(RunMode.None))
 			{
 				throw new ArgumentException($"Settings key '{nameof(RunModes)}' contains one or more invalid entries");
+			}
+			
+			if (AuthMethod != AuthMethod.Anonymous && IsDefaultServerUrlUsed() && logger != null)
+			{
+				logger.LogError("Configure {Setting} in server settings when non-anonymous auth method is used", nameof(ServerUrl));
 			}
 		}
 	}

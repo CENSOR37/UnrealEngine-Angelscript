@@ -4,7 +4,7 @@
 #include "Animation/AnimInstance.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Rig/IKRigDefinition.h"
-#include "Rig/Solvers/IKRigSolver.h"
+#include "Rig/Solvers/IKRigSolverBase.h"
 #include "Kismet2/CompilerResultsLog.h"
 #include "AnimationGraphSchema.h"
 #include "ScopedTransaction.h"
@@ -354,7 +354,7 @@ void UAnimGraphNode_IKRig::PostEditChangeProperty(struct FPropertyChangedEvent& 
 			const TArray<UIKRigEffectorGoal*>& AssetGoals = Node.RigDefinitionAsset->GetGoalArray();
 			for (const UIKRigEffectorGoal* AssetGoal: AssetGoals)
 			{
-				const int32 GoalIndex = Node.Goals.Emplace(AssetGoal->GoalName);
+				const int32 GoalIndex = Node.Goals.Emplace(AssetGoal->GoalName, AssetGoal->BoneName);
 				SetupGoal(AssetGoal, Node.Goals[GoalIndex]);
 			}
 
@@ -863,7 +863,7 @@ void UAnimGraphNode_IKRig::UpdateGoalsFromAsset()
 			}
 			else
 			{
-				Node.Goals.Emplace(AssetGoal->GoalName);
+				Node.Goals.Emplace(AssetGoal->GoalName, AssetGoal->BoneName);
 			}
 			
 			SetupGoal(AssetGoal, Node.Goals.Last());

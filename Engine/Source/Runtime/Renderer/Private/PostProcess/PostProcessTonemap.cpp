@@ -72,12 +72,6 @@ static TAutoConsoleVariable<int32> CVarBackbufferQuantizationDitheringOverride(
 	TEXT("Disabled by default. Instead is automatically found out by FSceneViewFamily::RenderTarget's pixel format of the backbuffer."),
 	ECVF_RenderThreadSafe);
 
-static TAutoConsoleVariable<int32> CVarAlphaInvertPass(
-	TEXT("r.AlphaInvertPass"),
-	0,
-	TEXT("Whether to run a render pass to un-invert the alpha value from unreal standard to the much more common standard where alpha 0 is fully transparent and alpha 1 is fully opaque."),
-	ECVF_RenderThreadSafe);
-
 const int32 GTonemapComputeTileSizeX = 8;
 const int32 GTonemapComputeTileSizeY = 8;
 
@@ -320,6 +314,12 @@ BEGIN_SHADER_PARAMETER_STRUCT(FTonemapParameters, )
 	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, ExposureFusionTexture)
 	SHADER_PARAMETER_SAMPLER(SamplerState, ExposureFusionSampler)
 
+	SHADER_PARAMETER(float, FilmSlope)
+	SHADER_PARAMETER(float, FilmToe)
+	SHADER_PARAMETER(float, FilmShoulder)
+	SHADER_PARAMETER(float, FilmBlackClip)
+	SHADER_PARAMETER(float, FilmWhiteClip)
+
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, EyeAdaptationBuffer)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ColorGradingLUT)
 	SHADER_PARAMETER_TEXTURE(Texture2D, BloomDirtMaskTexture)
@@ -535,12 +535,12 @@ FRDGBufferRef BuildFilmGrainConstants(FRDGBuilder& GraphBuilder, const FViewInfo
 	return FilmGrainConstantsBuffer;
 }
 
-bool ShouldWriteAlphaChannel(const FViewInfo& View, const FTonemapInputs& Inputs, const FRDGTextureRef Output)
+bool ShouldWriteAlphaChannel(const FViewInfo& View, const FTonemapInputs& Inputs, EPixelFormat Format)
 {
 	// If this is a stereo view, there's a good chance we need alpha out of the tonemapper
 	// @todo: Remove this once Oculus fix the bug in their runtime that requires alpha here.
 	const bool bIsStereo = IStereoRendering::IsStereoEyeView(View);
-	const bool bFormatNeedsAlphaWrite = Output->Desc.Format == PF_R9G9B9EXP5;
+	const bool bFormatNeedsAlphaWrite = Format == PF_R9G9B9EXP5;
 	return (Inputs.bWriteAlphaChannel || bIsStereo || bFormatNeedsAlphaWrite);
 }
 
@@ -630,13 +630,23 @@ FScreenPassTexture AddTonemapPass(FRDGBuilder& GraphBuilder, const FViewInfo& Vi
 			OutputDesc.Format = PF_A2B10G10R10;
 		}
 
+		if (
+			(OutputDesc.Format == PF_R8G8B8A8 || OutputDesc.Format == PF_B8G8R8A8) && 
+			!ShouldWriteAlphaChannel(View, Inputs, OutputDesc.Format) && 
+			GPixelFormats[PF_R8G8B8].Supported &&
+			!!(GPixelFormats[PF_R8G8B8].Capabilities & EPixelFormatCapabilities::RenderTarget)
+			)
+		{
+			OutputDesc.Format = PF_R8G8B8;
+		}
+
 		Output = FScreenPassRenderTarget(
 			GraphBuilder.CreateTexture(OutputDesc, TEXT("Tonemap")),
 			Inputs.SceneColor.ViewRect,
-			ERenderTargetLoadAction::ENoAction);
+			View.GetOverwriteLoadAction());
 	}
 
-	const bool bShouldWriteAlphaChannel = ShouldWriteAlphaChannel(View, Inputs, Output.Texture);
+	const bool bShouldWriteAlphaChannel = ShouldWriteAlphaChannel(View, Inputs, Output.Texture->Desc.Format);
 	if (ShouldOverrideOutputLoadActionToFastClear(Output, bShouldWriteAlphaChannel))
 	{
 		Output.LoadAction = ERenderTargetLoadAction::EClear;
@@ -709,7 +719,6 @@ FScreenPassTexture AddTonemapPass(FRDGBuilder& GraphBuilder, const FViewInfo& Vi
 		FRHITexture* FilmGrainTextureRHI = View.FilmGrainTexture->GetTexture2DRHI();
 		FRDGTextureRef FilmGrainTexture = RegisterExternalTexture(GraphBuilder, FilmGrainTextureRHI, TEXT("FilmGrain.OriginalTexture"));
 
-
 		FRDGBufferRef FilmGrainConstantsBuffer;
 		if (View.ViewState && View.ViewState->FilmGrainCache.TextureRHI == FilmGrainTextureRHI && CVarFilmGrainCacheTextureConstants.GetValueOnRenderThread() != 0)
 		{
@@ -721,7 +730,6 @@ FScreenPassTexture AddTonemapPass(FRDGBuilder& GraphBuilder, const FViewInfo& Vi
 
 			if (View.ViewState)
 			{
-				View.ViewState->FilmGrainCache.Texture = View.FinalPostProcessSettings.FilmGrainTexture;
 				View.ViewState->FilmGrainCache.TextureRHI = FilmGrainTextureRHI;
 				GraphBuilder.QueueBufferExtraction(FilmGrainConstantsBuffer, &View.ViewState->FilmGrainCache.ConstantsBuffer);
 			}
@@ -824,6 +832,13 @@ FScreenPassTexture AddTonemapPass(FRDGBuilder& GraphBuilder, const FViewInfo& Vi
 	CommonParameters.ChromaticAberrationParams = ChromaticAberrationParams;
 	CommonParameters.TonemapperParams = FVector4f(PostProcessSettings.VignetteIntensity, SharpenDiv6, 0.0f, 0.0f);
 	CommonParameters.EditorNITLevel = EditorNITLevel;
+
+	CommonParameters.FilmSlope = PostProcessSettings.FilmSlope;
+	CommonParameters.FilmToe = PostProcessSettings.FilmToe;
+	CommonParameters.FilmShoulder = PostProcessSettings.FilmShoulder;
+	CommonParameters.FilmBlackClip = PostProcessSettings.FilmBlackClip;
+	CommonParameters.FilmWhiteClip = PostProcessSettings.FilmWhiteClip;
+
 	{
 		const bool bSupportsBackbufferQuantizationDithering = EDisplayOutputFormat(CommonParameters.OutputDevice.OutputDevice) != EDisplayOutputFormat::HDR_LinearNoToneCurve && EDisplayOutputFormat(CommonParameters.OutputDevice.OutputDevice) != EDisplayOutputFormat::HDR_LinearWithToneCurve;
 		const int32 BitdepthOverride = CVarBackbufferQuantizationDitheringOverride.GetValueOnRenderThread();
@@ -1173,84 +1188,3 @@ void AddMobileCustomResolvePass(FRDGBuilder& GraphBuilder, const FViewInfo& View
 		});
 }
 
-// Pixel shader to un-invert the alpha channel for output.
-class FAlphaInvertPS : public FGlobalShader
-{
-	DECLARE_GLOBAL_SHADER(FAlphaInvertPS);
-
-	SHADER_USE_PARAMETER_STRUCT(FAlphaInvertPS, FGlobalShader);
-	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER_STRUCT_INCLUDE(FViewShaderParameters, View)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ColorTexture)
-		SHADER_PARAMETER_SAMPLER(SamplerState, ColorSampler)
-		SHADER_PARAMETER(FVector4f, ColorScale0)
-	END_SHADER_PARAMETER_STRUCT()
-};
-
-IMPLEMENT_GLOBAL_SHADER(FAlphaInvertPS, "/Engine/Private/PostProcessTonemap.usf", "AlphaInvert_MainPS", SF_Pixel);
-
-void RenderAlphaInvertPass(FRHICommandList& RHICmdList, const FViewInfo& View, FSceneTextures& SceneTextures)
-{
-	// Part of scene rendering pass
-	check(RHICmdList.IsInsideRenderPass());
-	SCOPED_DRAW_EVENT(RHICmdList, AlphaInvert);
-
-	const FIntPoint TargetSize = SceneTextures.Color.Resolve->Desc.Extent;
-	
-	TShaderMapRef<FScreenVS> VertexShader(View.ShaderMap);
-	TShaderMapRef<FAlphaInvertPS> PixelShader(View.ShaderMap);
-
-	FAlphaInvertPS::FParameters PSShaderParameters;
-	PSShaderParameters.View = View.GetShaderParameters();
-	PSShaderParameters.ColorTexture = SceneTextures.Color.Resolve;
-	PSShaderParameters.ColorSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-
-	FGraphicsPipelineStateInitializer GraphicsPSOInit;
-	RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
-	GraphicsPSOInit.BlendState = TStaticBlendState<>::GetRHI();
-	GraphicsPSOInit.RasterizerState = TStaticRasterizerState<>::GetRHI();
-	GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
-	GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GFilterVertexDeclaration.VertexDeclarationRHI;
-	GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
-	GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
-	GraphicsPSOInit.PrimitiveType = PT_TriangleList;
-
-	SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
-	SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), PSShaderParameters);
-	RHICmdList.SetViewport(0, 0, 0.0f, TargetSize.X, TargetSize.Y, 1.0f);
-
-	DrawRectangle(
-		RHICmdList,
-		0, 0,
-		TargetSize.X, TargetSize.Y,
-		0, 0,
-		TargetSize.X, TargetSize.Y,
-		TargetSize,
-		TargetSize,
-		VertexShader,
-		EDRF_UseTriangleOptimization,
-		View.GetStereoPassInstanceFactor());
-}
-
-BEGIN_SHADER_PARAMETER_STRUCT(FAlphaInvertParameters, )
-	SHADER_PARAMETER_STRUCT_INCLUDE(FViewShaderParameters, View)
-	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ColorTexture)
-	RENDER_TARGET_BINDING_SLOTS()
-END_SHADER_PARAMETER_STRUCT()
-
-void AddAlphaInvertPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FSceneTextures& SceneTextures)
-{
-	FAlphaInvertParameters* PassParameters = GraphBuilder.AllocParameters<FAlphaInvertParameters>();
-	PassParameters->View = View.GetShaderParameters();
-	PassParameters->ColorTexture = SceneTextures.Color.Resolve;
-	PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneTextures.Color.Resolve, ERenderTargetLoadAction::ELoad);
-
-	GraphBuilder.AddPass(
-		RDG_EVENT_NAME("AlphaInvertPass"),
-		PassParameters,
-		ERDGPassFlags::Raster,
-		[&View, &SceneTextures](FRHICommandListImmediate& RHICmdList)
-		{
-			RenderAlphaInvertPass(RHICmdList, View, SceneTextures);
-		});
-}

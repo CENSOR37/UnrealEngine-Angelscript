@@ -287,7 +287,7 @@ FDeferredLightData GetDirectionalLightData(float4 ScreenPosition, float4 SvPosit
 	half ShadowMap = MobileDirectionalLightCSM(ScreenPosition.xy, ScreenPosition.w, ShadowPositionZ);
 	OutDynamicShadowing = 1.0f;
 
-   #if !MOBILE_DEFERRED_SHADING && DIRECTIONAL_LIGHT_CSM && !MATERIAL_SHADINGMODEL_SINGLELAYERWATER
+   #if !MOBILE_DEFERRED_SHADING && DIRECTIONAL_LIGHT_CSM
 	// Cascaded Shadow Map
 	if (IsCSMEnabled())
 	{		
@@ -360,7 +360,7 @@ half3 GetImageBasedReflectionLighting_Mobile(
 	half3 SpecularIBL = (half3)0.0f;
 
 #if ENABLE_CLUSTERED_REFLECTION
-	FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex, 0);
+	FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex);
 
 	SpecularIBL = CompositeReflectionCapturesAndSkylightTWS(
 		CompositeAlpha,
@@ -484,14 +484,11 @@ void AccumulateReflection(
 
 	half3 TopLayerR = ReflectionVector;
 	half SpecularOcclusion = GBuffer.GBufferAO;
-	if (MOBILE_HIGH_QUALITY_BRDF)
-	{
-		// Point lobe in off-specular peak direction
-		ReflectionVector = GetOffSpecularPeakReflectionDir(N, ReflectionVector, GBuffer.Roughness);
-
-		half RoughnessSq = GBuffer.Roughness * GBuffer.Roughness;
-		SpecularOcclusion = GetSpecularOcclusion(NoV, RoughnessSq, SpecularOcclusion);
-	}
+	
+	// Point lobe in off-specular peak direction
+	ReflectionVector = GetOffSpecularPeakReflectionDir(N, ReflectionVector, GBuffer.Roughness);
+	half RoughnessSq = GBuffer.Roughness * GBuffer.Roughness;
+	SpecularOcclusion = GetSpecularOcclusion(NoV, RoughnessSq, SpecularOcclusion);
 
 	// IBL reflection (primary)
 	half3 SpecularIBL = GetImageBasedReflectionLighting_Mobile(ReflectionVector
@@ -577,19 +574,19 @@ void AccumulateLightGridLocalLighting(const FCulledLightsGridHeader InLightGridH
 #endif
 	, inout FLightAccumulator DirectLighting)
 {
-	// Limit max to ForwardLightData.NumLocalLights.
+	// Limit max to ForwardLightStruct.NumLocalLights.
 	// This prevents GPU hangs when the PS tries to read from uninitialized NumCulledLightsGrid buffer
-	const uint NumLightsInGridCell = min(InLightGridHeader.NumLights, GetMaxLightsPerCell(EyeIndex));
+	const uint NumLightsInGridCell = min(InLightGridHeader.NumLights, GetMaxLightsPerCell());
 
 	LOOP
 	for (uint GridLightListIndex = FirstNonSimpleLightIndex; GridLightListIndex < NumLightsInGridCell; GridLightListIndex++)
 	{
-		const FLocalLightData LocalLight = GetLocalLightData(InLightGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
+		const FLocalLightData LocalLight = GetLocalLightDataFromGrid(InLightGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
 
 #if MOBILE_DEFERRED_LIGHTING
 		// The lights are sorted such that all that support clustered deferred are at the beginning, there might be others
 		// (e.g., lights with dynamic shadows) so we break out when the condition fails.
-		if (!LocalLight.bClusteredDeferredSupported)
+		if (!UnpackIsClusteredDeferredSupported(LocalLight))
 		{
 			break;
 		}
@@ -602,7 +599,7 @@ void AccumulateLightGridLocalLighting(const FCulledLightsGridHeader InLightGridH
 			continue;
 		}
 
-		uint LightTypeAndPackedShadowMapChannelMask = asuint(LocalLight.LightDirectionAndShadowMask.w);
+		uint LightSceneInfoExtraDataPacked = UnpackLightSceneInfoExtraDataPacked(LocalLight);
 
 #if !MOBILE_DEFERRED_LIGHTING
 		// Check lighting channels for mobile forward
@@ -613,13 +610,13 @@ void AccumulateLightGridLocalLighting(const FCulledLightsGridHeader InLightGridH
 #endif
 
 		// bits [17:16] really
-		uint LightType = UnpackLightType(LightTypeAndPackedShadowMapChannelMask);
+		uint LightType = UnpackLightType(LightSceneInfoExtraDataPacked);
 
 		half DynamicShadowing = 1.0f;
 #if USE_SHADOWMASKTEXTURE
 		if (LightType == LIGHT_TYPE_SPOT || LightType == LIGHT_TYPE_POINT)
 		{
-			half4 PreviewShadowMapChannelMask = UnpackShadowMapChannelMask(LightTypeAndPackedShadowMapChannelMask >> 4);
+			half4 PreviewShadowMapChannelMask = UnpackShadowMapChannelMask(LightSceneInfoExtraDataPacked >> 4);
 			DynamicShadowing = dot(PreviewShadowMapChannelMask, DynamicShadowFactors);
 		}
 #endif
@@ -664,17 +661,17 @@ void MergeLocalLights(const FCulledLightsGridHeader InLightGridHeader
 	MergedTotalWeight = 0;
 	MergedSpecularScale = 0.f;
 	
-	uint NumLightsInGridCell = min(InLightGridHeader.NumLights, GetMaxLightsPerCell(EyeIndex));
+	uint NumLightsInGridCell = min(InLightGridHeader.NumLights, GetMaxLightsPerCell());
 
 	LOOP
 	for (uint GridLightListIndex = 0; GridLightListIndex < NumLightsInGridCell; GridLightListIndex++)
 	{
-		const FLocalLightData LocalLight = GetLocalLightData(InLightGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
+		const FLocalLightData LocalLight = GetLocalLightDataFromGrid(InLightGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
 
 		// extra-early out since we know light grid is sloppy and all lights in list are radial (have a range)
 		// appears useless
-		float InvLightRadiusSq = LocalLight.LightPositionAndInvRadius.w * LocalLight.LightPositionAndInvRadius.w;
-		float DistLight = length2(TranslatedWorldPosition - LocalLight.LightPositionAndInvRadius.xyz) * InvLightRadiusSq;
+		float InvLightRadiusSq = UnpackLightInvRadius(LocalLight) * UnpackLightInvRadius(LocalLight);
+		float DistLight = length2(TranslatedWorldPosition - UnpackLightTranslatedWorldPosition(LocalLight)) * InvLightRadiusSq;
 		
 		if (DistLight > 1.0f)
 		{

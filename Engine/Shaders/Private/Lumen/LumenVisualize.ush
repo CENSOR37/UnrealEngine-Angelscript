@@ -4,7 +4,9 @@
 #define EYE_ADAPTATION_LOOSE_PARAMETERS 1
 #include "../EyeAdaptationCommon.ush"
 #include "../TonemapCommon.ush"
+#include "../ShaderPrint.ush"
 #include "LumenReflectionsCombine.ush"
+#include "LumenMaterial.ush"
 
 uint VisualizeHiResSurface;
 uint2 InputViewSize;
@@ -35,6 +37,10 @@ float3 VisualizeTonemap(float3 LinearColor)
 	{
 		OutColor = ColorLookupTable(LinearColor * View.OneOverPreExposure * EyeAdaptationLookup());
 	}
+	else
+	{
+		OutColor = LinearToSrgbBranchless(LinearColor);
+	}
 
 	return OutColor;
 }
@@ -43,35 +49,55 @@ float3 VisualizeTonemap(float3 LinearColor)
  * Common Lumen Visualization part, shared between SWRT and HWRT visualization shaders.
  */
 void LumenVisualizationFinalize(
+	uint2 OutputScreenCoord,
 	float2 ViewportUV,
 	float3 CameraVector,
 	inout float3 FinalColor)
 {
-	// The overview outputs after the tonemapper to overwrite editor primitives and must apply its own tonemapping
-	FinalColor.rgb = VisualizeTonemap(FinalColor.rgb);
+#if ENABLE_VISUALIZE_MODE
+	const int2 DebugScreenCoord = View.CursorPosition.x >= 0 ? View.CursorPosition : View.BufferSizeAndInvSize.xy / 2;
+	FShaderPrintContext DebugContext = InitShaderPrintContext(all(OutputScreenCoord == DebugScreenCoord), float2(0.6, 0.1));
+	if (DebugContext.bIsActive && VisualizeMode == VISUALIZE_MODE_ALBEDO)
+	{
+		Print(DebugContext, TEXT("LinearDiffuseColor: "));
+		Print(DebugContext, FinalColor);
+	}
 
-	// #lumen_todo: Implement Substrate support
-	#if ENABLE_VISUALIZE_MODE == 1
+	if (VisualizeMode == VISUALIZE_MODE_ALBEDO)
+	{
+		FinalColor = LinearToSrgbBranchless(FinalColor);
+	}
+	else if (VisualizeMode == VISUALIZE_MODE_NORMALS
+			|| VisualizeMode == VISUALIZE_MODE_GEOMETRY_NORMALS
+			|| VisualizeMode == VISUALIZE_MODE_OPACITY)
+	{
+		// Don't apply SRGB or tonemapping to material attribute visualizations
+	}
+	else
+	{
+		// The overview outputs after the tonemapper to overwrite editor primitives and must apply its own tonemapping
+		FinalColor = VisualizeTonemap(FinalColor);
+	}
+
 	if (VisualizeMode == VISUALIZE_MODE_DEDICATED_REFLECTION_RAYS)
 	{
 		const float2 GBufferUV = (ViewportUV * View.ViewRectMinAndSize.zw + 0.5f) * View.BufferSizeAndInvSize.zw;
-		const FGBufferData GBuffer = GetGBufferData(GBufferUV);
-
-		FinalColor.rgb = Luminance(sqrt(GBuffer.BaseColor));
-
-		const bool bFoliage = GBuffer.ShadingModelID == SHADINGMODELID_TWOSIDED_FOLIAGE || GBuffer.ShadingModelID == SHADINGMODELID_SUBSURFACE;
-
+		const uint2 PixelPos = ViewportUV * View.BufferSizeAndInvSize.xy;
+		const FLumenMaterialData Material = ReadMaterialDataFromSceneTextures(PixelPos, GBufferUV);
+		FinalColor.rgb = Luminance(sqrt(Material.DiffuseAlbedo));
+			
 		// Mark pixels which require dedicated reflection rays
-		if (LumenCombineReflectionsAlpha(GBuffer.Roughness, bFoliage) > 0.0f || GBuffer.ShadingModelID == SHADINGMODELID_CLEAR_COAT)
+		if (LumenCombineReflectionsAlpha(Material.Roughness, Material.bHasBackfaceDiffuse) > 0.0f ||  IsClearCoat(Material))
 		{
-			FinalColor.rgb = bFoliage ? float3(0, 1, 0) : float3(1, 0, 0);
+			FinalColor.rgb = Material.bHasBackfaceDiffuse ? float3(0, 1, 0) : float3(1, 0, 0);
+			FinalColor.rgb *= (1.0f - Material.Roughness) * 0.8f + 0.2f;
 		}
-	
+		
 		// Add sky as a background
-		if (GBuffer.Depth > 1e6)
+		if (Material.SceneDepth > 1e6)
 		{
 			FinalColor.rgb = VisualizeTonemap(EvaluateSkyRadiance(CameraVector));
 		}
 	}
-	#endif
+#endif
 }

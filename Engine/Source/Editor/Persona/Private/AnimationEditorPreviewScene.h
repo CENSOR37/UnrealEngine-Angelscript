@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "AnimationEditorTypes.h"
 #include "CoreMinimal.h"
 #include "Textures/SlateIcon.h"
 #include "EditorUndoClient.h"
@@ -9,9 +10,12 @@
 #include "Animation/DebugSkelMeshComponent.h"
 #include "Engine/WindDirectionalSource.h"
 
+class FUICommandList_Pinnable;
 class IEditableSkeleton;
 class IPersonaToolkit;
 class UAnimSequence;
+
+
 
 class FAnimationEditorPreviewScene : public IPersonaPreviewScene, public FEditorUndoClient
 {
@@ -42,6 +46,7 @@ public:
 	virtual void ShowReferencePose(bool bShowRefPose, bool bResetBoneTransforms = false) override;
 	virtual bool IsShowReferencePoseEnabled() const override;
 	virtual void SetSelectedBone(const FName& BoneName, ESelectInfo::Type InSelectInfo) override;
+	virtual void SetSelectedBones(const TArray<FName>& InBoneNames, ESelectInfo::Type InSelectInfo) override;
 	virtual void ClearSelectedBone() override;
 	virtual void SetSelectedSocket(const FSelectedSocketInfo& SocketInfo) override;
 	virtual void ClearSelectedSocket() override;
@@ -54,7 +59,7 @@ public:
 		OnAnimChanged.Add(Delegate);
 	}
 
-	virtual void UnregisterOnAnimChanged(void* Thing) override
+	virtual void UnregisterOnAnimChanged(FDelegateUserObject Thing) override
 	{
 		OnAnimChanged.RemoveAll(Thing);
 	}
@@ -64,7 +69,7 @@ public:
 		OnPreviewMeshChanged.Add(Delegate);
 	}
 
-	virtual void UnregisterOnPreviewMeshChanged(void* Thing) override
+	virtual void UnregisterOnPreviewMeshChanged(FDelegateUserObject Thing) override
 	{
 		OnPreviewMeshChanged.RemoveAll(Thing);
 	}
@@ -74,7 +79,7 @@ public:
 		OnLODChanged.Add(Delegate);
 	}
 
-	virtual void UnregisterOnLODChanged(void* Thing) override
+	virtual void UnregisterOnLODChanged(FDelegateUserObject Thing) override
 	{
 		OnLODChanged.RemoveAll(Thing);
 	}
@@ -92,7 +97,7 @@ public:
 		OnMorphTargetsChanged.Add(Delegate);
 	}
 
-	virtual void UnregisterOnMorphTargetsChanged(void* Thing) override
+	virtual void UnregisterOnMorphTargetsChanged(FDelegateUserObject Thing) override
 	{
 		OnMorphTargetsChanged.RemoveAll(Thing);
 	}
@@ -110,7 +115,7 @@ public:
 		OnInvalidateViews.Add(Delegate);
 	}
 
-	virtual void UnregisterOnInvalidateViews(void* Thing) override
+	virtual void UnregisterOnInvalidateViews(FDelegateUserObject Thing) override
 	{
 		OnInvalidateViews.RemoveAll(Thing);
 	}
@@ -120,7 +125,7 @@ public:
 		OnFocusViews.Add(Delegate);
 	}
 
-	virtual void UnregisterOnFocusViews(void* Thing) override
+	virtual void UnregisterOnFocusViews(FDelegateUserObject Thing) override
 	{
 		OnFocusViews.RemoveAll(Thing);
 	}
@@ -130,19 +135,31 @@ public:
 		OnMeshClick.Add(Delegate);
 	}
 
-	virtual void UnregisterOnMeshClick(void* Thing) override
+	virtual void UnregisterOnMeshClick(FDelegateUserObject Thing) override
 	{
 		OnMeshClick.RemoveAll(Thing);
 	}
 
+	UE_DEPRECATED(5.6, "Use RegisterOnSelectedBonesChanged delegate instead.")	
 	virtual FDelegateHandle RegisterOnSelectedBoneChanged(const FOnSelectedBoneChanged& Delegate) override
 	{
-		return OnSelectedBoneChanged.Add(Delegate);
+		return OnSelectedBoneChanged_DEPRECATED.Add(Delegate);
 	}
-
+	
+	UE_DEPRECATED(5.6, "Use UnregisterOnSelectedBonesChanged delegate instead.")
 	virtual void UnregisterOnSelectedBoneChanged(FDelegateHandle InHandle) override
 	{
-		OnSelectedBoneChanged.Remove(InHandle);
+		OnSelectedBoneChanged_DEPRECATED.Remove(InHandle);
+	}
+	
+	virtual FDelegateHandle RegisterOnSelectedBonesChanged(const FOnSelectedBonesChanged& InDelegate) override
+	{
+		return OnSelectedBonesChanged.Add(InDelegate);
+	}
+
+	virtual void UnregisterOnSelectedBonesChanged(FDelegateHandle InHandle) override
+	{
+		OnSelectedBonesChanged.Remove(InHandle);
 	}
 
 	virtual FDelegateHandle RegisterOnSelectedSocketChanged(const FOnSelectedSocketChanged& Delegate) override
@@ -187,7 +204,7 @@ public:
 		OnSelectedLODChanged.Add(Delegate);
 	}
 	
-	virtual void UnRegisterOnSelectedLODChanged(void* Thing) override
+	virtual void UnRegisterOnSelectedLODChanged(FDelegateUserObject Thing) override
 	{
 		OnSelectedLODChanged.RemoveAll(Thing);
 	}
@@ -205,7 +222,7 @@ public:
 		OnCameraOverrideChanged.Add(Delegate);
 	}
 
-	virtual void UnregisterOnCameraOverrideChanged(void* Thing) override
+	virtual void UnregisterOnCameraOverrideChanged(FDelegateUserObject Thing) override
 	{
 		OnCameraOverrideChanged.RemoveAll(Thing);
 	}
@@ -215,7 +232,7 @@ public:
 		OnPreTickDelegate.Add(Delegate);
 	}
 
-	virtual void UnregisterOnPreTick(void* Thing) override
+	virtual void UnregisterOnPreTick(FDelegateUserObject Thing) override
 	{
 		OnPreTickDelegate.RemoveAll(Thing);
 	}
@@ -225,7 +242,7 @@ public:
 		OnPostTickDelegate.Add(Delegate);
 	}
 
-	virtual void UnregisterOnPostTick(void* Thing) override
+	virtual void UnregisterOnPostTick(FDelegateUserObject Thing) override
 	{
 		OnPostTickDelegate.RemoveAll(Thing);
 	}
@@ -357,6 +374,28 @@ public:
 	/** Get the current time of the preview instance for the current animation sequence. */
 	TOptional<float> GetCurrentTime() const;
 
+	/** Set the current custom animation playback speed */
+	virtual void SetCustomAnimationSpeed(float InAnimationSpeed) override;
+
+	/** Get the current custom animation playback speed */
+	virtual float GetCustomAnimationSpeed() const override;
+
+	/** Retrieve the current animation playback speed mode */
+	virtual  EAnimationPlaybackSpeeds::Type GetAnimationPlaybackSpeedMode() const override;
+
+	/** Set the playback speed mode */
+	virtual void SetAnimationPlaybackSpeedMode(EAnimationPlaybackSpeeds::Type InMode) override;
+
+	/** Function to return whether the supplied playback speed is the current active one */
+	virtual bool IsPlaybackSpeedSelected(int32 InPlaybackSpeedMode) const override;
+
+	/** Return the list of commands of the preview scene which are bound to delegates */
+	TSharedPtr<FUICommandList_Pinnable> GetPinnedCommandList() const;
+
+protected:
+	virtual void BindCommands() override;
+	virtual TSharedRef<FUICommandList> CreateCommandList() override;
+
 private:
 	/** Set preview mesh internal use only. The mesh should be verified by now. */
 	void SetPreviewMeshInternal(USkeletalMesh* NewPreviewMesh);
@@ -393,6 +432,9 @@ private:
 			OnRemoveAttachedComponentFilter.Unbind();
 		}
 	}
+
+	void OnSetPlaybackSpeed(int32 InPlaybackSpeedMode);
+
 private:
 	/** The one and only actor we have */
 	TObjectPtr<AActor> Actor;
@@ -483,8 +525,12 @@ private:
 
 	/** The last time we were flagged for ticking */
 	double LastTickTime;
+	
 	/** Bone selection changed delegate */
-	FOnSelectedBoneChangedMulticaster OnSelectedBoneChanged;
+	FOnSelectedBoneChangedMulticaster OnSelectedBoneChanged_DEPRECATED;
+
+	/** Bone selection changed delegate */
+	FOnSelectedBonesChangedMulticaster OnSelectedBonesChanged;
 
 	/** Socket selection changed delegate */
 	FOnSelectedSocketChangedMulticaster OnSelectedSocketChanged;
@@ -509,4 +555,10 @@ private:
 
 	/** Should we display timecode in the preview viewport. */
 	bool bShowTimecode = true;
+
+	/** Custom Animation speed in the viewport. Transient setting. */
+	float CustomAnimationSpeed = 1.0f;
+
+	/** Selected playback speed mode, used for deciding scale */
+	EAnimationPlaybackSpeeds::Type AnimationPlaybackSpeedMode = EAnimationPlaybackSpeeds::Normal;
 };

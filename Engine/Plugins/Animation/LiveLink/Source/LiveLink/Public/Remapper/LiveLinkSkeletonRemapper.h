@@ -14,7 +14,7 @@
 
 #include "LiveLinkSkeletonRemapper.generated.h"
 
-class LIVELINK_API FLiveLinkSkeletonRemapperWorker : public ILiveLinkSubjectRemapperWorker
+class FLiveLinkSkeletonRemapperWorker : public ILiveLinkSubjectRemapperWorker
 {
 public:
 	virtual void RemapStaticData(FLiveLinkStaticDataStruct& InOutStaticData)
@@ -35,6 +35,14 @@ public:
 
 	virtual void RemapSkeletonStaticData(FLiveLinkSkeletonStaticData& InOutSkeletonData)
 	{
+		TArray<FName> SourceBoneNames = InOutSkeletonData.GetBoneNames();
+
+		for (int32 Index = 0; Index < SourceBoneNames.Num(); Index++)
+		{
+			SourceBoneNames[Index] = GetRemappedBoneName(SourceBoneNames[Index]);
+		}
+
+		InOutSkeletonData.SetBoneNames(SourceBoneNames);
 	}
 
 	virtual void RemapSkeletonFrameData(const FLiveLinkSkeletonStaticData& InOutSkeletonData, FLiveLinkAnimationFrameData& InOutFrameData)
@@ -54,8 +62,8 @@ public:
 	TMap<FName, FName> BoneNameMap;
 };
 
-UCLASS(Abstract)
-class LIVELINK_API ULiveLinkSkeletonRemapper : public ULiveLinkSubjectRemapper
+UCLASS(MinimalAPI, EditInlineNew)
+class ULiveLinkSkeletonRemapper : public ULiveLinkSubjectRemapper
 {
 public:
 	GENERATED_BODY()
@@ -91,10 +99,26 @@ public:
 
 	virtual bool IsValidRemapper() const
 	{
-		return ReferenceSkeleton.IsValid();
+		return true;
+	}
+
+	virtual FWorkerSharedPtr GetWorker() const override
+	{
+		return Instance;
+	}
+
+	virtual FWorkerSharedPtr CreateWorker() override
+	{
+		Instance = MakeShared<FLiveLinkSkeletonRemapperWorker>();
+		Instance->BoneNameMap = BoneNameMap;
+		return Instance;
 	}
 
 public:
 	UPROPERTY(EditAnywhere, Category="Remapper", meta=(DisplayThumbnail="false"))
 	TSoftObjectPtr<USkeletalMesh> ReferenceSkeleton;
+
+private:
+	/** Instance of the remapper. */
+	TSharedPtr<FLiveLinkSkeletonRemapperWorker> Instance;
 };

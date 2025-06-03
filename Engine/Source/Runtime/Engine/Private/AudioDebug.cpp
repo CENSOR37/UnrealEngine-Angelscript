@@ -27,6 +27,25 @@
 
 #if ENABLE_AUDIO_DEBUG
 
+namespace Audio
+{
+	FString ExtraTracingSoundWaveFilterCVar;
+
+#if !UE_BUILD_SHIPPING
+	bool MatchesLogFilter(const TCHAR* InName)
+	{
+		return !ExtraTracingSoundWaveFilterCVar.IsEmpty()	// Trivially reject if we have no filter.
+		 && FCString::Stristr(InName, *ExtraTracingSoundWaveFilterCVar);
+	}
+#endif
+}
+
+static FAutoConsoleVariableRef CVarExtraTracingSoundWaveFilter(
+	TEXT("au.debug.extra_logging_filter"),
+	Audio::ExtraTracingSoundWaveFilterCVar,
+	TEXT("Enable extra logging for any sound wave that has this substring in its name."),
+	ECVF_Default);
+
 // Console variables
 static int32 ActiveSoundVisualizeModeCVar = 1;
 FAutoConsoleVariableRef CVarAudioVisualizeActiveSoundsMode(
@@ -1397,7 +1416,7 @@ namespace Audio
 				for (const TPair<UPTRINT, FWaveInstance*>& WaveInstancePair : ActiveSound->GetWaveInstances())
 				{
 					const FWaveInstance* WaveInstance = WaveInstancePair.Value;
-					UE_LOG(LogAudio, Display, TEXT("   %s (%.3g) (%d) - %.3g"),
+					UE_LOG(LogAudio, Display, TEXT("   %s (%.3g) (%" SIZE_T_FMT ") - %.3g"),
 						*WaveInstance->GetName(), WaveInstance->WaveData->GetDuration(),
 						WaveInstance->WaveData->GetResourceSizeBytes(EResourceSizeMode::EstimatedTotal),
 						WaveInstance->GetVolumeWithDistanceAndOcclusionAttenuation() * WaveInstance->GetDynamicVolume());
@@ -1575,7 +1594,7 @@ namespace Audio
 
 						const int32 SoundNameIndex = ActiveSoundCount++;
 						const FString LeadingNumber = FString::Printf(TEXT("%4i. "), SoundNameIndex);
-						const FString Volume = FString::Printf(TEXT("%6.2f "), WaveInstanceInfo.Volume);
+						const FString Volume = FString::Printf(TEXT("%6.3f "), WaveInstanceInfo.Volume);
 						const FString PathAndMuting = FString::Printf(TEXT("Path: %s %s"), *SoundPath, *MuteSoloReason);
 
 						int32 CurrentX = X;

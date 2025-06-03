@@ -55,7 +55,16 @@ public:
 	 *
 	 * @return false if no longer needs ticking
 	 */
-	ENGINE_API void AddThreadedRequest(const TArray<FString>& MaterialsToCompile, const FString& ShaderTypesToLoad, EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel, EMaterialQualityLevel::Type QualityLevel, ODSCRecompileCommand RecompileCommandType, const FString& RequestedMaterialName = FString());
+	ENGINE_API void AddThreadedRequest(
+		const TArray<FString>& MaterialsToCompile,
+		const FString& ShaderTypesToLoad,
+		EShaderPlatform ShaderPlatform,
+		ERHIFeatureLevel::Type FeatureLevel,
+		EMaterialQualityLevel::Type QualityLevel,
+		ODSCRecompileCommand RecompileCommandType,
+		const FString& RequestedMaterialName = FString(),
+		const FShaderCompilerFlags& ExtraCompilerFlags = FShaderCompilerFlags()
+	);
 
 	/**
 	 * Add a request to compile a pipeline of shaders.  The results are submitted and processed in an async manner.
@@ -84,7 +93,7 @@ public:
 	);
 
 	UE_DEPRECATED(5.5, "RequestShaderIds is needed for AddThreadedShaderPipelineRequest and need to match the ones from FMaterialShaderMap::GetShaderList")
-	ENGINE_API void AddThreadedShaderPipelineRequest(
+	void AddThreadedShaderPipelineRequest(
 		EShaderPlatform ShaderPlatform,
 		ERHIFeatureLevel::Type FeatureLevel,
 		EMaterialQualityLevel::Type QualityLevel,
@@ -109,6 +118,7 @@ public:
 	void TryLoadGlobalShaders(EShaderPlatform ShaderPlatform);
 
 	static void ReportODSCError(const FString& InErrorMessage);
+	static bool UseDefaultMaterialOnRecompile();
 
 	bool CheckIfRequestAlreadySent(const TArray<FShaderId>& RequestShaderIds, const FMaterial* Material) const;
 

@@ -6,11 +6,16 @@
 #include "PoseSearch/PoseSearchContext.h"
 #include "PoseSearch/PoseSearchDefines.h"
 #include "PoseSearch/PoseSearchResult.h"
-#include "PoseSearchFeatureChannel_Padding.h"
-#include "PoseSearchFeatureChannel_PermutationTime.h"
-#include "PoseSearchFeatureChannel_Pose.h"
-#include "PoseSearchFeatureChannel_Trajectory.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Padding.h"
+#include "PoseSearch/PoseSearchFeatureChannel_PermutationTime.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Pose.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Trajectory.h"
 #include "UObject/ObjectSaveContext.h"
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+FPoseSearchRoledSkeleton::FPoseSearchRoledSkeleton(const FPoseSearchRoledSkeleton&) = default;
+FPoseSearchRoledSkeleton& FPoseSearchRoledSkeleton::operator=(const FPoseSearchRoledSkeleton&) = default;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void UPoseSearchSchema::AddChannel(UPoseSearchFeatureChannel* Channel)
 {
@@ -87,7 +92,9 @@ void UPoseSearchSchema::InitBoneContainersFromRoledSkeleton(TMap<FName, FBoneCon
 		// Add a curve filter to our bone container to only eval curves actually used by the schema.
 		const UE::Anim::FCurveFilterSettings CurveFilterSettings(UE::Anim::ECurveFilterMode::AllowOnlyFiltered, &RoledSkeleton.RequiredCurves);
 
-		RoledBoneContainer.InitializeTo(RoledSkeleton.BoneIndicesWithParents, CurveFilterSettings, *RoledSkeleton.Skeleton);
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		RoledBoneContainer.InitializeTo(RoledSkeleton.BoneIndicesWithParents_DEPRECATED, CurveFilterSettings, *RoledSkeleton.Skeleton);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 }
 
@@ -127,7 +134,6 @@ FPoseSearchRoledSkeleton* UPoseSearchSchema::GetRoledSkeleton(const UE::PoseSear
 	return nullptr;
 }
 
-#if WITH_EDITOR
 const UE::PoseSearch::FRole UPoseSearchSchema::GetDefaultRole() const
 {
 	if (!Skeletons.IsEmpty())
@@ -136,7 +142,6 @@ const UE::PoseSearch::FRole UPoseSearchSchema::GetDefaultRole() const
 	}
 	return UE::PoseSearch::DefaultRole;
 }
-#endif // WITH_EDITOR
 
 USkeleton* UPoseSearchSchema::GetSkeleton(const UE::PoseSearch::FRole& Role) const
 {
@@ -165,13 +170,18 @@ TConstArrayView<FBoneReference> UPoseSearchSchema::GetBoneReferences(const UE::P
 
 int8 UPoseSearchSchema::AddBoneReference(const FBoneReference& BoneReference, const UE::PoseSearch::FRole& Role)
 {
+	return AddBoneReference(BoneReference, Role, true);
+}
+
+int8 UPoseSearchSchema::AddBoneReference(const FBoneReference& BoneReference, const UE::PoseSearch::FRole& Role, bool bDefaultWithRootBone)
+{
 	using namespace UE::PoseSearch;
 
 	FPoseSearchRoledSkeleton* RoledSkeleton = GetRoledSkeleton(Role);
 	if (!RoledSkeleton)
 	{
 		UE_LOG(LogPoseSearch, Error, TEXT("UPoseSearchSchema::AddBoneReference: couldn't find data for the requested Role '%s' in UPoseSearchSchema '%s'"), *Role.ToString(), *GetNameSafe(this));
-		return -1;
+		return InvalidSchemaBoneIdx;
 	}
 
 	int32 SchemaBoneIdx = 0;
@@ -179,7 +189,7 @@ int8 UPoseSearchSchema::AddBoneReference(const FBoneReference& BoneReference, co
 	if (!Skeleton)
 	{
 		UE_LOG(LogPoseSearch, Error, TEXT("UPoseSearchSchema::AddBoneReference: couldn't find Skeleton with Role '%s' in UPoseSearchSchema '%s'"), *Role.ToString(), *GetNameSafe(this));
-		return -1;
+		return InvalidSchemaBoneIdx;
 	}
 
 	bool bDefaultToRootBone = true;
@@ -191,14 +201,18 @@ int8 UPoseSearchSchema::AddBoneReference(const FBoneReference& BoneReference, co
 		{
 			UE_LOG(LogPoseSearch, Error, TEXT("UPoseSearchSchema::AddBoneReference: couldn't initialize FBoneReference '%s' with Skeleton '%s' with Role '%s' in UPoseSearchSchema '%s'"),
 				*TempBoneReference.BoneName.ToString(), *GetNameSafe(Skeleton), *Role.ToString(), *GetNameSafe(this));
-			return -1;
+			return InvalidSchemaBoneIdx;
 		}
 	}
-	else
+	else if (bDefaultWithRootBone)
 	{
 		TempBoneReference.BoneName = Skeleton->GetReferenceSkeleton().GetBoneName(int32(RootBoneIndexType));
 		TempBoneReference.Initialize(Skeleton);
 		check(TempBoneReference.HasValidSetup());
+	}
+	else
+	{
+		return TrajectorySchemaBoneIdx;
 	}
 
 	SchemaBoneIdx = RoledSkeleton->BoneReferences.AddUnique(TempBoneReference);
@@ -214,15 +228,14 @@ int8 UPoseSearchSchema::AddCurveReference(const FName& CurveReference, const UE:
 	if (!RoledSkeleton)
 	{
 		UE_LOG(LogPoseSearch, Error, TEXT("UPoseSearchSchema::AddCurveReference: couldn't find data for the requested Role '%s' in UPoseSearchSchema '%s'"), *Role.ToString(), *GetNameSafe(this));
-		return -1;
+		return InvalidSchemaCurveIdx;
 	}
 
-	int32 SchemaBoneIdx = 0;
 	const USkeleton* Skeleton = RoledSkeleton->Skeleton;
 	if (!Skeleton)
 	{
 		UE_LOG(LogPoseSearch, Error, TEXT("UPoseSearchSchema::AddCurveReference: couldn't find Skeleton with Role '%s' in UPoseSearchSchema '%s'"), *Role.ToString(), *GetNameSafe(this));
-		return -1;
+		return InvalidSchemaCurveIdx;
 	}
 
 	// Curves are loosely bound, so there's no guarantee this curve will ever exist in any of the assets indexed by the database.
@@ -236,7 +249,9 @@ void UPoseSearchSchema::ResetFinalize()
 	for (FPoseSearchRoledSkeleton& RoledSkeleton : Skeletons)
 	{
 		RoledSkeleton.BoneReferences.Reset();
-		RoledSkeleton.BoneIndicesWithParents.Reset();
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		RoledSkeleton.BoneIndicesWithParents_DEPRECATED.Reset();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	FinalizedChannels.Reset();
@@ -325,13 +340,14 @@ void UPoseSearchSchema::Finalize()
 		}
 	}
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	// Initialize references to obtain bone indices and fill out bone index array
 	for (FPoseSearchRoledSkeleton& RoledSkeleton : Skeletons)
 	{
 		for (FBoneReference& BoneRef : RoledSkeleton.BoneReferences)
 		{
 			check(BoneRef.HasValidSetup());
-			RoledSkeleton.BoneIndicesWithParents.AddUnique(BoneRef.BoneIndex);
+			RoledSkeleton.BoneIndicesWithParents_DEPRECATED.AddUnique(BoneRef.BoneIndex);
 
 			if (RoledSkeleton.MirrorDataTable)
 			{
@@ -340,27 +356,29 @@ void UPoseSearchSchema::Finalize()
 					const FSkeletonPoseBoneIndex MirroredBoneIndex = RoledSkeleton.MirrorDataTable->BoneToMirrorBoneIndex[BoneRef.BoneIndex];
 					if (MirroredBoneIndex.IsValid())
 					{
-						RoledSkeleton.BoneIndicesWithParents.AddUnique(MirroredBoneIndex.GetInt());
+						RoledSkeleton.BoneIndicesWithParents_DEPRECATED.AddUnique(MirroredBoneIndex.GetInt());
 					}
 				}
 				else
 				{
-					UE_LOG(LogPoseSearch, Warning, TEXT("UPoseSearchSchema::Finalize: couldn't Finalize '%s' because bone index doest not exist in mirror table or mirrot table is empty."), *GetNameSafe(this));
+					UE_LOG(LogPoseSearch, Warning, TEXT("UPoseSearchSchema::Finalize: couldn't Finalize '%s' because bone index doest not exist in mirror table or mirror table is empty."), *GetNameSafe(this));
 				}
 			}
 		}
 
 		// Build separate index array with parent indices guaranteed to be present. Sort for EnsureParentsPresent.
-		check(!RoledSkeleton.BoneIndicesWithParents.IsEmpty());
-		RoledSkeleton.BoneIndicesWithParents.Sort();
-		FAnimationRuntime::EnsureParentsPresent(RoledSkeleton.BoneIndicesWithParents, RoledSkeleton.Skeleton->GetReferenceSkeleton());
+		check(!RoledSkeleton.BoneIndicesWithParents_DEPRECATED.IsEmpty());
+		RoledSkeleton.BoneIndicesWithParents_DEPRECATED.Sort();
+		FAnimationRuntime::EnsureParentsPresent(RoledSkeleton.BoneIndicesWithParents_DEPRECATED, RoledSkeleton.Skeleton->GetReferenceSkeleton());
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void UPoseSearchSchema::PostLoad()
 {
 	Super::PostLoad();
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (Skeleton_DEPRECATED)
 	{
 		Skeletons.AddDefaulted_GetRef().Skeleton = Skeleton_DEPRECATED;
@@ -379,6 +397,7 @@ void UPoseSearchSchema::PostLoad()
 		}
 		MirrorDataTable_DEPRECATED = nullptr;
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	for (FPoseSearchRoledSkeleton& Skeleton : Skeletons)
 	{

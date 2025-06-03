@@ -34,16 +34,14 @@ bool FTextureShareCoreObject::FindSkippedSyncStep_RenderThread(const ETextureSha
 bool FTextureShareCoreObject::FindSkippedSyncStepImpl(const ETextureShareSyncStep InSyncStep, bool bIsProxyFrame, ETextureShareSyncStep& OutSkippedSyncStep)
 {
 	// Update sync steps on request
-	if (!SyncSettings.FrameSyncSettings.Steps.Contains(InSyncStep))
-	{
-		AddNewSyncStep(InSyncStep);
-	}
+	AddNewSyncStep(InSyncStep);
 
-	if(const int32 NextStepIndex = SyncSettings.FrameSyncSettings.Steps.Find(CurrentSyncStep) + 1)
+	const TArraySerializable<ETextureShareSyncStep> SyncSteps = GetSyncSettings().FrameSyncSettings.Steps;
+	if(const int32 NextStepIndex = SyncSteps.Find(CurrentSyncStep) + 1)
 	{
 		const ETextureShareSyncStep FrameEndSyncStep = bIsProxyFrame ? ETextureShareSyncStep::FrameProxyEnd : ETextureShareSyncStep::FrameEnd;
 
-		OutSkippedSyncStep = SyncSettings.FrameSyncSettings.Steps[NextStepIndex];
+		OutSkippedSyncStep = SyncSteps[NextStepIndex];
 		if (OutSkippedSyncStep < InSyncStep && OutSkippedSyncStep < FrameEndSyncStep)
 		{
 			return true;
@@ -56,7 +54,7 @@ bool FTextureShareCoreObject::FindSkippedSyncStepImpl(const ETextureShareSyncSte
 //////////////////////////////////////////////////////////////////////////////////////////////
 bool FTextureShareCoreObject::FrameSync(const ETextureShareSyncStep InSyncStep)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(TextureShareCore::FrameSync);
+	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("TextureShareCore::FrameSync(%s, %s)"), *GetName(), GetTEXT(InSyncStep)));
 
 	if (!IsFrameSyncActive())
 	{
@@ -97,7 +95,7 @@ bool FTextureShareCoreObject::FrameSync(const ETextureShareSyncStep InSyncStep)
 
 bool FTextureShareCoreObject::FrameSync_RenderThread(const ETextureShareSyncStep InSyncStep)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(TextureShareCore::FrameSync_RenderThread);
+	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("TextureShareCore::FrameSync_RenderThread(%s, %s)"), *GetName(), GetTEXT(InSyncStep)));
 
 	if (!IsFrameSyncActive_RenderThread())
 	{
@@ -139,6 +137,8 @@ bool FTextureShareCoreObject::FrameSync_RenderThread(const ETextureShareSyncStep
 
 bool FTextureShareCoreObject::BeginFrameSync()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("TextureShareCore::BeginFrameSync(%s)"), *GetName()));
+
 	UE_TS_LOG(LogTextureShareCoreProxyObjectSync, Log, TEXT("%s:BeginFrameSync()"), *GetName());
 
 	if (!IsBeginFrameSyncActive())
@@ -165,6 +165,8 @@ bool FTextureShareCoreObject::BeginFrameSync()
 
 bool FTextureShareCoreObject::BeginFrameSync_RenderThread()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("TextureShareCore::BeginFrameSync_RenderThread(%s)"), *GetName()));
+
 	UE_TS_LOG(LogTextureShareCoreProxyObjectSync, Log, TEXT("%s:BeginFrameSync_RenderThread()"), *GetName());
 
 	if (!IsBeginFrameSyncActive_RenderThread())
@@ -190,6 +192,8 @@ bool FTextureShareCoreObject::BeginFrameSync_RenderThread()
 
 bool FTextureShareCoreObject::EndFrameSync()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("TextureShareCore::EndFrameSync(%s)"), *GetName()));
+
 	if (!IsFrameSyncActive())
 	{
 		UE_TS_LOG(LogTextureShareCoreObjectSync, Error, TEXT("%s:EndFrameSync() failed: no sync for this frame"), *GetName());
@@ -216,6 +220,8 @@ bool FTextureShareCoreObject::EndFrameSync()
 
 bool FTextureShareCoreObject::EndFrameSync_RenderThread()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("TextureShareCore::EndFrameSync_RenderThread(%s)"), *GetName()));
+
 	if (!IsFrameSyncActive_RenderThread())
 	{
 		UE_TS_LOG(LogTextureShareCoreProxyObjectSync, Error, TEXT("%s:EndFrameSync_RenderThread() failed: no sync for this frame"), *GetName());
@@ -251,6 +257,8 @@ bool FTextureShareCoreObject::EndFrameSync_RenderThread()
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 bool FTextureShareCoreObject::DoFrameSync(const ETextureShareSyncStep InSyncStep)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("TextureShareCore::DoFrameSync(%s, %s)"), *GetName(), GetTEXT(InSyncStep)));
+
 	if (InSyncStep == ETextureShareSyncStep::FrameFlush)
 	{
 		// Always skip special flush sync pass
@@ -312,6 +320,8 @@ bool FTextureShareCoreObject::DoFrameSync(const ETextureShareSyncStep InSyncStep
 
 bool FTextureShareCoreObject::DoFrameSync_RenderThread(const ETextureShareSyncStep InSyncStep)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("TextureShareCore::DoFrameSync_RenderThread(%s, %s)"), *GetName(), GetTEXT(InSyncStep)));
+
 	if (InSyncStep == ETextureShareSyncStep::FrameProxyFlush)
 	{
 		// Always skip special flush sync pass
@@ -390,7 +400,7 @@ void FTextureShareCoreObject::SetFrameSyncState(const ETextureShareCoreInterproc
 //////////////////////////////////////////////////////////////////////////////////////////////
 void FTextureShareCoreObject::UpdateLastAccessTime() const
 {
-	if (IsSessionActive() && IsActive() && Owner.LockInterprocessMemory(SyncSettings.TimeoutSettings.MemoryMutexTimeout))
+	if (IsSessionActive() && IsActive() && Owner.LockInterprocessMemory(GetTimeOutSettings().MemoryMutexTimeout))
 	{
 		if (FTextureShareCoreInterprocessMemory* InterprocessMemory = Owner.GetInterprocessMemory())
 		{
@@ -409,10 +419,93 @@ void FTextureShareCoreObject::ReleaseSyncData()
 {
 	UE_TS_LOG(LogTextureShareCoreObject, Log, TEXT("%s:ReleaseSyncData()"), *GetName());
 
-	FrameConnections.Empty();
+	ResetFrameConnections();
 
 	FrameSyncState = ETextureShareCoreInterprocessObjectFrameSyncState::Undefined;
 	CurrentSyncStep = ETextureShareSyncStep::Undefined;
 
 	CachedNotificationEvents.Empty();
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////
+TArraySerializable<FTextureShareCoreObjectDesc> FTextureShareCoreObject::GetConnectedInterprocessObjects() const
+{
+	return GetFrameConnections();
+}
+
+void FTextureShareCoreObject::UpdateFrameConnections(FTextureShareCoreInterprocessMemory& InterprocessMemory)
+{
+	if (LockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT))
+	{
+		InterprocessMemory.UpdateFrameConnections(FrameConnectionsMT);
+
+		UnlockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT);
+	}
+}
+
+int32 FTextureShareCoreObject::FindFrameConnections(FTextureShareCoreInterprocessMemory& InterprocessMemory, FTextureShareCoreInterprocessObject& LocalObject)
+{
+	int32 ProcessNum = 0;
+	if (LockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT))
+	{
+		ProcessNum = InterprocessMemory.FindConnectableObjects(FrameConnectionsMT, LocalObject);
+
+		UnlockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT);
+	}
+
+	return ProcessNum;
+}
+
+void FTextureShareCoreObject::SetFrameConnections(const TArraySerializable<FTextureShareCoreObjectDesc>& InNewFrameConnections)
+{
+	if (LockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT))
+	{
+		FrameConnectionsMT = InNewFrameConnections;
+
+		UnlockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT);
+	}
+}
+
+void FTextureShareCoreObject::ResetFrameConnections()
+{
+	if (!IsSessionActive())
+	{
+		FrameConnectionsMT.Reset();
+	}
+	else if (LockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT))
+	{
+		FrameConnectionsMT.Reset();
+
+		UnlockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT);
+	}
+}
+
+bool FTextureShareCoreObject::IsEmptyFrameConnections() const
+{
+	bool bIsEmptyFrameConnections = true;
+	if (LockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT))
+	{
+		bIsEmptyFrameConnections = FrameConnectionsMT.IsEmpty();
+
+		UnlockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT);
+	}
+	
+	return bIsEmptyFrameConnections;
+}
+
+const TArraySerializable<FTextureShareCoreObjectDesc> FTextureShareCoreObject::GetFrameConnections() const
+{
+	TArraySerializable<FTextureShareCoreObjectDesc> OutFrameConnections;
+	if (!IsSessionActive())
+	{
+		OutFrameConnections = FrameConnectionsMT;
+	}
+	else  if (LockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT))
+	{
+		OutFrameConnections = FrameConnectionsMT;
+
+		UnlockThreadMutex(ETextureShareThreadMutex::InternalFrameConnectionsMT);
+	}
+
+	return OutFrameConnections;
 }

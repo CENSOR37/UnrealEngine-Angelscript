@@ -10,15 +10,29 @@
 namespace PCGMetadataCompareSettings
 {
 	template <typename T>
-	bool ApplyCompare(const T& Input1, const T& Input2, EPCGMetadataCompareOperation Operation, double Tolerance)
+	bool ApplyCompare(const T& Input1, const T& Input2, EPCGMetadataCompareOperation Operation, double Tolerance = UE_DOUBLE_SMALL_NUMBER)
 	{
 		if (Operation == EPCGMetadataCompareOperation::Equal)
 		{
-			return PCG::Private::MetadataTraits<T>::Equal(Input1, Input2);
+			if constexpr (PCG::Private::MetadataTraits<T>::IsFloatingPoint)
+			{
+				return PCG::Private::MetadataTraits<T>::Equal(Input1, Input2, Tolerance);
+			}
+			else
+			{
+				return PCG::Private::MetadataTraits<T>::Equal(Input1, Input2);
+			}
 		}
 		else if (Operation == EPCGMetadataCompareOperation::NotEqual)
 		{
-			return !PCG::Private::MetadataTraits<T>::Equal(Input1, Input2);
+			if constexpr (PCG::Private::MetadataTraits<T>::IsFloatingPoint)
+			{
+				return !PCG::Private::MetadataTraits<T>::Equal(Input1, Input2, Tolerance);
+			}
+			else
+			{
+				return !PCG::Private::MetadataTraits<T>::Equal(Input1, Input2);
+			}
 		}
 
 		if constexpr (PCG::Private::MetadataTraits<T>::CanCompare)
@@ -142,7 +156,7 @@ FText UPCGMetadataCompareSettings::GetDefaultNodeTitle() const
 
 TArray<FPCGPreConfiguredSettingsInfo> UPCGMetadataCompareSettings::GetPreconfiguredInfo() const
 {
-	return PCGMetadataElementCommon::FillPreconfiguredSettingsInfoFromEnum<EPCGMetadataCompareOperation>();
+	return FPCGPreConfiguredSettingsInfo::PopulateFromEnum<EPCGMetadataCompareOperation>();
 }
 #endif // WITH_EDITOR
 
@@ -164,7 +178,7 @@ FPCGElementPtr UPCGMetadataCompareSettings::CreateElement() const
 
 bool FPCGMetadataCompareElement::DoOperation(PCGMetadataOps::FOperationData& OperationData) const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGMetadataTrigElement::Execute);
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGMetadataCompareElement::Execute);
 
 	const UPCGMetadataCompareSettings* Settings = CastChecked<UPCGMetadataCompareSettings>(OperationData.Settings);
 

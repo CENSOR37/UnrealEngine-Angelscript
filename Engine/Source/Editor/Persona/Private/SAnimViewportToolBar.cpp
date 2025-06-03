@@ -16,255 +16,60 @@
 #include "PropertyEditorModule.h"
 #include "IDetailsView.h"
 #include "Framework/Application/SlateApplication.h"
-#include "Widgets/Colors/SColorBlock.h"
 #include "Editor/EditorPerProjectUserSettings.h"
 #include "Preferences/PersonaOptions.h"
 #include "EditorViewportCommands.h"
 #include "AnimViewportMenuCommands.h"
 #include "AnimViewportShowCommands.h"
-#include "AnimViewportLODCommands.h"
 #include "AnimViewportPlaybackCommands.h"
-#include "SAnimPlusMinusSlider.h"
 #include "SEditorViewportToolBarMenu.h"
 #include "STransformViewportToolbar.h"
 #include "SEditorViewportViewMenu.h"
-#include "Widgets/Input/SSpinBox.h"
-#include "Widgets/Colors/SColorPicker.h"
 #include "Widgets/Input/SNumericEntryBox.h"
 #include "Widgets/Input/STextComboBox.h"
 #include "AssetViewerSettings.h"
-#include "PersonaPreviewSceneDescription.h"
-#include "Engine/PreviewMeshCollection.h"
 #include "PreviewSceneCustomizations.h"
-#include "ClothingSimulation.h"
 #include "SimulationEditorExtender.h"
 #include "ClothingSimulationFactory.h"
 #include "ClothingSystemEditorInterfaceModule.h"
 #include "Widgets/SWidget.h"
 #include "Types/ISlateMetaData.h"
 #include "Textures/SlateIcon.h"
-#include "ShowFlagMenuCommands.h"
 #include "BufferVisualizationMenuCommands.h"
 #include "IPinnedCommandList.h"
 #include "UICommandList_Pinnable.h"
-#include "BoneSelectionWidget.h"
-#include "Widgets/Text/SRichTextBlock.h"
 #include "ContentBrowserModule.h"
 #include "IContentBrowserSingleton.h"
 #include "SCommonEditorViewportToolbarBase.h"
 #include "Animation/MirrorDataTable.h"
 #include "ScopedTransaction.h"
-#include "SNameComboBox.h"
+#include "ViewportToolbar/AnimationEditorMenus.h"
+#include "ViewportToolbar/AnimationEditorWidgets.h"
 #include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "AnimViewportToolBar"
 
-//Class definition which represents widget to modify strength of wind for clothing
-class SClothWindSettings : public SCompoundWidget
-{
-public:
-
-	SLATE_BEGIN_ARGS(SClothWindSettings)
-	{}
-
-		SLATE_ARGUMENT(TWeakPtr<SAnimationEditorViewportTabBody>, AnimEditorViewport)
-	SLATE_END_ARGS()
-
-	/** Constructs this widget from its declaration */
-	void Construct(const FArguments& InArgs )
-	{
-		AnimViewportPtr = InArgs._AnimEditorViewport;
-
-		this->ChildSlot
-		[
-			SNew(SBox)
-			.HAlign(HAlign_Right)
-			[
-				SNew(SBox)
-				.Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))
-				.WidthOverride(100.0f)
-				[
-					SNew(SNumericEntryBox<float>)
-					.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
-					.ToolTipText(LOCTEXT("WindStrength_ToolTip", "Change wind strength"))
-					.MinValue(0.f)
-					.AllowSpin(true)
-					.MinSliderValue(0.f)
-					.MaxSliderValue(10.f)
-					.Value(AnimViewportPtr.Pin().ToSharedRef(), &SAnimationEditorViewportTabBody::GetWindStrengthSliderValue)
-					.OnValueChanged(SSpinBox<float>::FOnValueChanged::CreateSP(AnimViewportPtr.Pin().ToSharedRef(), &SAnimationEditorViewportTabBody::SetWindStrength))
-				]
-			]
-		];
-	}
-
-protected:
-
-	/** Callback function which determines whether this widget is enabled */
-	bool IsWindEnabled() const
-	{
-		return AnimViewportPtr.Pin()->IsApplyingClothWind();
-	}
-
-protected:
-	/** The viewport hosting this widget */
-	TWeakPtr<SAnimationEditorViewportTabBody> AnimViewportPtr;
-};
-
-//Class definition which represents widget to modify gravity for preview
-class SGravitySettings : public SCompoundWidget
-{
-public:
-
-	SLATE_BEGIN_ARGS(SGravitySettings)
-	{}
-
-		SLATE_ARGUMENT(TWeakPtr<SAnimationEditorViewportTabBody>, AnimEditorViewport)
-	SLATE_END_ARGS()
-
-	void Construct(const FArguments& InArgs )
-	{
-		AnimViewportPtr = InArgs._AnimEditorViewport;
-
-		this->ChildSlot
-		[
-			SNew(SBox)
-			.HAlign(HAlign_Right)
-			[
-				SNew(SBox)
-				.Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))
-				.WidthOverride(100.0f)
-				[
-					SNew(SSpinBox<float>)
-					.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
-					.ToolTipText(LOCTEXT("GravityScale_ToolTip", "Change gravity scale"))
-					.MinValue(0.f)
-					.MaxValue(4.f)
-					.Value(AnimViewportPtr.Pin().ToSharedRef(), &SAnimationEditorViewportTabBody::GetGravityScaleSliderValue)
-					.OnValueChanged(SSpinBox<float>::FOnValueChanged::CreateSP(AnimViewportPtr.Pin().ToSharedRef(), &SAnimationEditorViewportTabBody::SetGravityScale))
-				]
-			]
-		];
-	}
-
-protected:
-	FReply OnDecreaseGravityScale()
-	{
-		const float DeltaValue = 0.025f;
-		AnimViewportPtr.Pin()->SetGravityScale( AnimViewportPtr.Pin()->GetGravityScaleSliderValue() - DeltaValue );
-		return FReply::Handled();
-	}
-
-	FReply OnIncreaseGravityScale()
-	{
-		const float DeltaValue = 0.025f;
-		AnimViewportPtr.Pin()->SetGravityScale( AnimViewportPtr.Pin()->GetGravityScaleSliderValue() + DeltaValue );
-		return FReply::Handled();
-	}
-
-protected:
-	TWeakPtr<SAnimationEditorViewportTabBody> AnimViewportPtr;
-};
-
-//Class definition which represents widget to modify Bone Draw Size in viewport
-class SBoneDrawSizeSetting : public SCompoundWidget
-{
-	
-public:
-
-	SLATE_BEGIN_ARGS(SBoneDrawSizeSetting) {}
-	SLATE_ARGUMENT(TWeakPtr<SAnimationEditorViewportTabBody>, AnimEditorViewport)
-	SLATE_END_ARGS()
-
-	void Construct(const FArguments& InArgs )
-	{
-		AnimViewportPtr = InArgs._AnimEditorViewport;
-
-		this->ChildSlot
-		[
-			SNew(SBox)
-			.HAlign(HAlign_Right)
-			[
-				SNew(SBox)
-				.Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))
-				.WidthOverride(100.0f)
-				[
-					SNew(SSpinBox<float>)
-					.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
-					.ToolTipText(LOCTEXT("BoneDrawSize_ToolTip", "Change bone size in viewport."))
-					.MinValue(0.f)
-					.MaxSliderValue(10.f)
-					.SupportDynamicSliderMaxValue(true)
-					.Value(AnimViewportPtr.Pin().ToSharedRef(), &SAnimationEditorViewportTabBody::GetBoneDrawSize)
-					.OnValueChanged(SSpinBox<float>::FOnValueChanged::CreateSP(AnimViewportPtr.Pin().ToSharedRef(), &SAnimationEditorViewportTabBody::SetBoneDrawSize))
-				]
-			]
-		];
-	}
-
-protected:
-	TWeakPtr<SAnimationEditorViewportTabBody> AnimViewportPtr;
-};
-
-//Class definition which represents widget to modify Bone Draw Size in viewport
-class SCusttomAnimationSpeedSetting : public SCompoundWidget
-{
-public:
-	/** Notification for numeric value change */
-	DECLARE_DELEGATE_OneParam(FOnCustomSpeedChanged, float);
-
-	SLATE_BEGIN_ARGS(SCusttomAnimationSpeedSetting) {}
-		SLATE_ARGUMENT(TWeakPtr<SAnimationEditorViewportTabBody>, AnimEditorViewport)
-		SLATE_ATTRIBUTE(float, CustomSpeed)
-		SLATE_EVENT(FOnCustomSpeedChanged, OnCustomSpeedChanged)
-	SLATE_END_ARGS()
-
-	void Construct(const FArguments& InArgs )
-	{
-		AnimViewportPtr = InArgs._AnimEditorViewport;
-		CustomSpeed = InArgs._CustomSpeed;
-		OnCustomSpeedChanged = InArgs._OnCustomSpeedChanged;
-
-		this->ChildSlot
-		[
-			SNew(SBox)
-			.HAlign(HAlign_Right)
-			[
-				SNew(SBox)
-				.Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))
-				.WidthOverride(100.0f)
-				[
-					SNew(SSpinBox<float>)
-					.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
-					.ToolTipText(LOCTEXT("AnimationCustomSpeed", "Set Custom Speed."))
-					.MinValue(0.f)
-					.MaxSliderValue(10.f)
-					.SupportDynamicSliderMaxValue(true)
-					.Value(CustomSpeed)
-					.OnValueChanged(OnCustomSpeedChanged)
-				]
-			]
-		];
-	}
-
-protected:
-	TWeakPtr<SAnimationEditorViewportTabBody> AnimViewportPtr;
-	TAttribute<float> CustomSpeed = 1.0f;
-	FOnCustomSpeedChanged OnCustomSpeedChanged;
-};
 ///////////////////////////////////////////////////////////
 // SAnimViewportToolBar
 
-void SAnimViewportToolBar::Construct(const FArguments& InArgs, TSharedPtr<class SAnimationEditorViewportTabBody> InViewport, TSharedPtr<class SEditorViewport> InRealViewport)
+void SAnimViewportToolBar::Construct(
+	const FArguments& InArgs,
+	TSharedPtr<class SAnimationEditorViewportTabBody> InViewport,
+	TSharedPtr<class SEditorViewport> InRealViewport
+)
 {
-	PreviewProfileController = InArgs._PreviewProfileController;
 	bShowShowMenu = InArgs._ShowShowMenu;
-	bShowCharacterMenu= InArgs._ShowCharacterMenu;
+	bShowCharacterMenu = InArgs._ShowCharacterMenu;
 	bShowLODMenu = InArgs._ShowLODMenu;
 	bShowPlaySpeedMenu = InArgs._ShowPlaySpeedMenu;
 	bShowFloorOptions = InArgs._ShowFloorOptions;
 	bShowTurnTable = InArgs._ShowTurnTable;
 	bShowPhysicsMenu = InArgs._ShowPhysicsMenu;
+
+	if (!InRealViewport)
+	{
+		return;
+	}
 
 	CommandList = InRealViewport->GetCommandList();
 	Extenders = InArgs._Extenders;
@@ -279,8 +84,11 @@ void SAnimViewportToolBar::Construct(const FArguments& InArgs, TSharedPtr<class 
 	const FMargin ToolbarSlotPadding(4.0f, 1.0f);
 	const FMargin ToolbarButtonPadding(4.0f, 1.0f);
 
-	TSharedRef<SHorizontalBox> LeftToolbar = SNew(SHorizontalBox)
-		+SHorizontalBox::Slot()
+
+	// clang-format off
+	TSharedRef<SHorizontalBox> LeftToolbar =
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
 		.AutoWidth()
 		.Padding(ToolbarSlotPadding)
 		[
@@ -292,7 +100,7 @@ void SAnimViewportToolBar::Construct(const FArguments& InArgs, TSharedPtr<class 
 			.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("EditorViewportToolBar.MenuDropdown")))
 			.OnGetMenuContent(this, &SAnimViewportToolBar::GenerateViewMenu)
 		]
-		+SHorizontalBox::Slot()
+		+ SHorizontalBox::Slot()
 		.AutoWidth()
 		.Padding(ToolbarSlotPadding)
 		[
@@ -301,7 +109,7 @@ void SAnimViewportToolBar::Construct(const FArguments& InArgs, TSharedPtr<class 
 			.ParentToolBar(SharedThis(this))
 			.Cursor(EMouseCursor::Default)
 			.Label(this, &SAnimViewportToolBar::GetCameraMenuLabel)
-			.LabelIcon( this, &SAnimViewportToolBar::GetCameraMenuLabelIcon )
+			.LabelIcon(this, &SAnimViewportToolBar::GetCameraMenuLabelIcon)
 			.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("EditorViewportToolBar.CameraMenu")))
 			.OnGetMenuContent(this, &SAnimViewportToolBar::GenerateViewportTypeMenu)
 		]
@@ -330,17 +138,23 @@ void SAnimViewportToolBar::Construct(const FArguments& InArgs, TSharedPtr<class 
 		.AutoWidth()
 		.Padding(ToolbarSlotPadding)
 		[
-			SNew(SPreviewSceneProfileSelector).PreviewProfileController(InArgs._PreviewProfileController)
-			.Visibility_Lambda([this]()
-			{
-				// only show this menu if the user has customized it by adding their own profiles
-				// this behavior was requested by UX to match the behavior of the static mesh editor
-				if (PreviewProfileController.IsValid())
+			SNew(SPreviewSceneProfileSelector)
+			.PreviewProfileController(InRealViewport->GetPreviewProfileController())
+			.Visibility_Lambda(
+				[ViewportWidgetWeak = InRealViewport.ToWeakPtr()]()
 				{
-					return PreviewProfileController->HasAnyUserProfiles() ? EVisibility::Visible : EVisibility::Collapsed;
-				}
-				return EVisibility::Hidden;
-			})
+					if (TSharedPtr<SEditorViewport> ViewportWidget = ViewportWidgetWeak.Pin())
+					{
+						// only show this menu if the user has customized it by adding their own profiles
+						// this behavior was requested by UX to match the behavior of the static mesh editor
+						if (TSharedPtr<IPreviewProfileController> PreviewProfileController = ViewportWidget->GetPreviewProfileController())
+						{
+							  return PreviewProfileController->HasAnyUserProfiles() ? EVisibility::Visible
+																					: EVisibility::Collapsed;
+						}
+					}
+					return EVisibility::Hidden;
+				})
 		]
 		+ SHorizontalBox::Slot()
 		.AutoWidth()
@@ -397,18 +211,55 @@ void SAnimViewportToolBar::Construct(const FArguments& InArgs, TSharedPtr<class 
 			.OnCamSpeedChanged(this, &SAnimViewportToolBar::OnCamSpeedChanged)
 			.OnCamSpeedScalarChanged(this, &SAnimViewportToolBar::OnCamSpeedScalarChanged)
 		];
-			
-	
+	// clang-format on
+
+	TWeakPtr<SAnimViewportToolBar> AnimViewportToolbarWeak = SharedThis(this);
+	UE::UnrealEd::OnViewportClientCamSpeedChanged().BindLambda(
+		[AnimViewportToolbarWeak, EditorViewportWeak = InRealViewport.ToWeakPtr()](const TSharedRef<SEditorViewport>& InEditorViewport, int32 InNewValue)
+		{
+			TSharedPtr<SAnimViewportToolBar> AnimViewportToolbar = AnimViewportToolbarWeak.Pin();
+			if (!AnimViewportToolbar)
+			{
+				return;
+			}
+
+			if (TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
+			{
+				if (EditorViewport == InEditorViewport)
+				{
+					AnimViewportToolbar->OnCamSpeedChanged(InNewValue);
+				}
+			}
+		}
+	);
+
+	UE::UnrealEd::OnViewportClientCamSpeedScalarChanged().BindLambda(
+		[AnimViewportToolbarWeak, EditorViewportWeak = InRealViewport.ToWeakPtr()](const TSharedRef<SEditorViewport>& InEditorViewport, float InNewValue)
+		{
+			TSharedPtr<SAnimViewportToolBar> AnimViewportToolbar = AnimViewportToolbarWeak.Pin();
+			if (!AnimViewportToolbar)
+			{
+				return;
+			}
+
+			if (TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
+			{
+				if (EditorViewport == InEditorViewport)
+				{
+					AnimViewportToolbar->OnCamSpeedScalarChanged(InNewValue);
+				}
+			}
+		}
+	);
+
 	//@TODO: Need clipping horizontal box: LeftToolbar->AddWrapButton();
 
-	// Create our pinned commands before we bind commands
-	IPinnedCommandListModule& PinnedCommandListModule = FModuleManager::LoadModuleChecked<IPinnedCommandListModule>(TEXT("PinnedCommandList"));
-	PinnedCommands = PinnedCommandListModule.CreatePinnedCommandList((InArgs._ContextName != NAME_None) ? InArgs._ContextName : TEXT("PersonaViewport"));
-	PinnedCommands->SetStyle(&FAppStyle::Get(), TEXT("ViewportPinnedCommandList"));
+	TSharedPtr<IPinnedCommandList> PinnedCommands = InViewport->GetPinnedCommands();
 
+	// clang-format off
 	ChildSlot
 	[
-		SNew( SVerticalBox )
+		SNew(SVerticalBox)
 		+ SVerticalBox::Slot()
 		.AutoHeight()
 		[
@@ -419,32 +270,27 @@ void SAnimViewportToolBar::Construct(const FArguments& InArgs, TSharedPtr<class 
 				LeftToolbar
 			]
 		]
-		+SVerticalBox::Slot()
-		.AutoHeight()
-		[
-			PinnedCommands.ToSharedRef()
-		]
-		+SVerticalBox::Slot()
-		.Padding(FMargin(4.0f, 3.0f, 0.0f, 0.0f))
-		[
-			// Display text (e.g., item being previewed)
-			SNew(SRichTextBlock)
-			.Visibility(EVisibility::SelfHitTestInvisible)
-			.DecoratorStyleSet(&FAppStyle::Get())
-			.Text(InViewport.Get(), &SAnimationEditorViewportTabBody::GetDisplayString)
-			.TextStyle(&FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("AnimViewport.MessageText"))
-		]
 	];
-	
+	// clang-format on
+
 	SViewportToolBar::Construct(SViewportToolBar::FArguments());
 
-	// Register all the custom widgets we can use here
-	PinnedCommands->RegisterCustomWidget(IPinnedCommandList::FOnGenerateCustomWidget::CreateSP(this, &SAnimViewportToolBar::MakeFloorOffsetWidget), TEXT("FloorOffsetWidget"), LOCTEXT("FloorHeightOffset", "Floor Height Offset"));
-	PinnedCommands->RegisterCustomWidget(IPinnedCommandList::FOnGenerateCustomWidget::CreateSP(this, &SAnimViewportToolBar::MakeFOVWidget), TEXT("FOVWidget"), LOCTEXT("Viewport_FOVLabel", "Field Of View"));
+	if (PinnedCommands)
+	{
+		// Register all the custom widgets we can use here
+		PinnedCommands->RegisterCustomWidget(
+			IPinnedCommandList::FOnGenerateCustomWidget::CreateSP(this, &SAnimViewportToolBar::MakeFloorOffsetWidget),
+			TEXT("FloorOffsetWidget"),
+			LOCTEXT("FloorHeightOffset", "Floor Height Offset")
+		);
+		PinnedCommands->RegisterCustomWidget(
+			IPinnedCommandList::FOnGenerateCustomWidget::CreateSP(this, &SAnimViewportToolBar::MakeFOVWidget),
+			TEXT("FOVWidget"),
+			LOCTEXT("Viewport_FOVLabel", "Field Of View")
+		);
+	}
 
-	PinnedCommands->BindCommandList(InViewport->GetCommandList().ToSharedRef());
-
-	// We assign the viewport pointer here rather than initially, as SViewportToolbar::Construct 
+	// We assign the viewport pointer here rather than initially, as SViewportToolbar::Construct
 	// ends up calling through and attempting to perform operations on the not-yet-full-constructed viewport
 	Viewport = InViewport;
 }
@@ -456,25 +302,7 @@ EVisibility SAnimViewportToolBar::GetTransformToolbarVisibility() const
 
 TSharedRef<SWidget> SAnimViewportToolBar::MakeFloorOffsetWidget() const
 {
-	return
-		SNew(SBox)
-		.HAlign(HAlign_Right)
-		[
-			SNew(SBox)
-			.Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))
-			.WidthOverride(100.0f)
-			[
-				SNew(SSpinBox<float>)
-				.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
-				.MinSliderValue(-100.0f)
-				.MaxSliderValue(100.0f)
-				.Value(this, &SAnimViewportToolBar::OnGetFloorOffset)
-				.OnBeginSliderMovement(const_cast<SAnimViewportToolBar*>(this), &SAnimViewportToolBar::OnBeginSliderMovementFloorOffset)
-				.OnValueChanged(const_cast<SAnimViewportToolBar*>(this), &SAnimViewportToolBar::OnFloorOffsetChanged)
-				.OnValueCommitted(const_cast<SAnimViewportToolBar*>(this), &SAnimViewportToolBar::OnFloorOffsetCommitted)
-				.ToolTipText(LOCTEXT("FloorOffsetToolTip", "Height offset for the floor mesh (stored per-mesh)"))
-			]
-		];
+	return UE::AnimationEditor::MakeFloorOffsetWidget(Viewport);
 }
 
 TSharedRef<SWidget> SAnimViewportToolBar::MakeFOVWidget() const
@@ -528,53 +356,19 @@ TSharedRef<SWidget> SAnimViewportToolBar::MakeFollowBoneComboWidget() const
 		];
 
 	TWeakPtr<SComboButton> WeakComboButton = ComboButton;
-	ComboButton->SetOnGetMenuContent(FOnGetContent::CreateSP(this, &SAnimViewportToolBar::MakeFollowBoneWidget, WeakComboButton));
+	ComboButton->SetOnGetMenuContent(FOnGetContent::CreateLambda(
+		[ViewportWeak = Viewport, WeakComboButton]()
+		{
+			return UE::AnimationEditor::MakeFollowBoneWidget(ViewportWeak, WeakComboButton);
+		}
+	));
 
 	return ComboButton;
 }
 
 TSharedRef<SWidget> SAnimViewportToolBar::MakeFollowBoneWidget() const
 {
-	return MakeFollowBoneWidget(nullptr);
-}
-
-TSharedRef<SWidget> SAnimViewportToolBar::MakeFollowBoneWidget(TWeakPtr<SComboButton> InWeakComboButton) const
-{
-	TSharedPtr<SBoneTreeMenu> BoneTreeMenu;
-
-	TSharedRef<SWidget> MenuWidget =
-		SNew(SBox)
-		.MaxDesiredHeight(400.0f)
-		[
-			SAssignNew(BoneTreeMenu, SBoneTreeMenu)
-			.bShowVirtualBones(true)
-			.OnBoneSelectionChanged_Lambda([this](FName InBoneName)
-			{
-				Viewport.Pin()->SetCameraFollowMode(EAnimationViewportCameraFollowMode::Bone, InBoneName);
-				FSlateApplication::Get().DismissAllMenus();
-
-				PinnedCommands->AddCustomWidget(TEXT("FollowBoneWidget"));
-			})
-			.SelectedBone(Viewport.Pin()->GetCameraFollowBoneName())
-			.OnGetReferenceSkeleton_Lambda([this]() -> const FReferenceSkeleton&
-			{
-				USkeletalMesh* PreviewMesh = Viewport.Pin()->GetPreviewScene()->GetPreviewMesh();
-				if (PreviewMesh)
-				{
-					return PreviewMesh->GetRefSkeleton();
-				}
-
-				static FReferenceSkeleton EmptySkeleton;
-				return EmptySkeleton;
-			})
-		];
-
-	if(InWeakComboButton.IsValid())
-	{
-		InWeakComboButton.Pin()->SetMenuContentWidgetToFocus(BoneTreeMenu->GetFilterTextWidget());
-	}
-
-	return MenuWidget;
+	return UE::AnimationEditor::MakeFollowBoneWidget(Viewport, nullptr);
 }
 
 TSharedRef<SWidget> SAnimViewportToolBar::GenerateViewMenu() const
@@ -603,7 +397,7 @@ TSharedRef<SWidget> SAnimViewportToolBar::GenerateViewMenu() const
 			InMenuBuilder.AddMenuEntry(FAnimViewportShowCommands::Get().AutoAlignFloorToMesh);
 			InMenuBuilder.PopCommandList();
 		}
-			
+
 		if (bShowTurnTable)
 		{
 			InMenuBuilder.AddSubMenu(
@@ -626,58 +420,11 @@ TSharedRef<SWidget> SAnimViewportToolBar::GenerateViewMenu() const
 		InMenuBuilder.AddSubMenu(
 			LOCTEXT("CameraFollowModeLabel", "Follow Mode"),
 			LOCTEXT("CameraFollowModeTooltip", "Set various camera follow modes"),
-			FNewMenuDelegate::CreateLambda([this](FMenuBuilder& InSubMenuBuilder)
+			FNewMenuDelegate::CreateLambda([ViewportWeak = Viewport](FMenuBuilder& InSubMenuBuilder)
 			{
-				InSubMenuBuilder.BeginSection("AnimViewportCameraFollowMode", LOCTEXT("ViewMenu_CameraFollowModeLabel", "Camera Follow Mode"));
+				InSubMenuBuilder.BeginSection(NAME_None, FText());
 				{
-					InSubMenuBuilder.PushCommandList(Viewport.Pin()->GetCommandList().ToSharedRef());
-
-					InSubMenuBuilder.AddMenuEntry(FAnimViewportMenuCommands::Get().CameraFollowNone);
-					InSubMenuBuilder.AddMenuEntry(FAnimViewportMenuCommands::Get().CameraFollowRoot);
-					InSubMenuBuilder.AddMenuEntry(FAnimViewportMenuCommands::Get().CameraFollowBounds);
-					InSubMenuBuilder.AddSubMenu(
-						LOCTEXT("CameraFollowBone_DisplayName", "Orbit Bone"),
-						LOCTEXT("CameraFollowBone_ToolTip", "Select a bone for the camera to follow and orbit around"),
-						FNewMenuDelegate::CreateLambda([this](FMenuBuilder& SubMenuBuilder)
-						{
-							SubMenuBuilder.BeginSection("CameraFollowModeBoneSubmenu", LOCTEXT("CameraFollowModeBoneSubmenu_Label", "Follow Bone Options"));
-							SubMenuBuilder.AddWidget(MakeFollowBoneWidget(), FText());
-							SubMenuBuilder.AddMenuEntry(
-								LOCTEXT("LockRotation_DisplayName", "Lock Rotation"),
-								LOCTEXT("LockRotation_ToolTip", "Keep viewport camera rotation aligned to the orbited bone."),
-								FSlateIcon(),
-								FUIAction(
-									FExecuteAction::CreateLambda([this]() {
-										Viewport.Pin()->ToggleRotateCameraToFollowBone();
-									}),
-									FCanExecuteAction(),
-									FIsActionChecked::CreateLambda([this]()
-									{
-										return Viewport.Pin()->GetShouldRotateCameraToFollowBone();
-									})
-								),
-								NAME_None,
-								EUserInterfaceActionType::ToggleButton
-							);
-							SubMenuBuilder.EndSection();
-						}),
-						FUIAction(
-							FExecuteAction(),
-							FCanExecuteAction::CreateLambda([this]()
-							{
-								return Viewport.Pin()->CanChangeCameraMode();
-							}),
-							FIsActionChecked::CreateLambda([this]()
-							{
-								return Viewport.Pin()->IsCameraFollowEnabled(EAnimationViewportCameraFollowMode::Bone);
-							})
-						),
-						"CameraFollowBone",
-						EUserInterfaceActionType::RadioButton,
-						/* bInOpenSubMenuOnClick = */ false,
-						FSlateIcon()
-					);
-					InSubMenuBuilder.PopCommandList();
+					InSubMenuBuilder.AddWidget(UE::AnimationEditor::CreateFollowModeMenuWidget(ViewportWeak), FText());
 				}
 				InSubMenuBuilder.EndSection();
 			}),
@@ -705,18 +452,7 @@ TSharedRef<SWidget> SAnimViewportToolBar::GenerateViewMenu() const
 
 TSharedRef<SWidget> SAnimViewportToolBar::GeneratePhysicsMenu() const
 {
-	static const FName MenuName("Persona.AnimViewportPhysicsMenu");
-	if (!UToolMenus::Get()->IsMenuRegistered(MenuName))
-	{
-		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(MenuName);
-		Menu->AddSection("AnimViewportPhysicsMenu", LOCTEXT("ViewMenu_AnimViewportPhysicsMenu", "Physics Menu"));
-	}
-
-	TSharedPtr<FExtender> MenuExtender = FExtender::Combine(Extenders);
-	TSharedPtr<SAnimationEditorViewportTabBody> PinnedViewport = Viewport.Pin();
-	FToolMenuContext MenuContext(PinnedViewport->GetCommandList(), MenuExtender);
-	PinnedViewport->GetAssetEditorToolkit()->InitToolMenuContext(MenuContext);
-	return UToolMenus::Get()->GenerateWidget(MenuName, MenuContext);
+	return UE::AnimationEditor::GeneratePhysicsMenuWidget(Viewport, FExtender::Combine(Extenders));
 }
 
 TSharedRef<SWidget> SAnimViewportToolBar::GenerateCharacterMenu() const
@@ -840,7 +576,7 @@ TSharedRef<SWidget> SAnimViewportToolBar::GenerateCharacterMenu() const
 						FToolMenuSection& Section = InSubMenu->AddSection("AnimViewportPreviewHierarchyBoneDraw", LOCTEXT("CharacterMenu_Actions_BoneDrawing", "Bone Drawing"));
 						if (ContextThis)
 						{
-							TSharedPtr<SWidget> BoneSizeWidget = SNew(SBoneDrawSizeSetting).AnimEditorViewport(ContextThis->Viewport);
+							TSharedPtr<SWidget> BoneSizeWidget = SNew(UE::AnimationEditor::SBoneDrawSizeSetting).AnimEditorViewport(ContextThis->Viewport);
 							Section.AddEntry(FToolMenuEntry::InitWidget(TEXT("BoneDrawSize"), BoneSizeWidget.ToSharedRef(), LOCTEXT("CharacterMenu_Actions_BoneDrawSize", "Bone Draw Size:")));
 						}
 						Section.AddMenuEntry(FAnimViewportShowCommands::Get().ShowBoneDrawAll);
@@ -1018,10 +754,10 @@ void SAnimViewportToolBar::FillCharacterClothingMenu(FMenuBuilder& MenuBuilder)
 		MenuBuilder.AddMenuEntry(Actions.EnableClothSimulation);
 		MenuBuilder.AddMenuEntry(Actions.ResetClothSimulation);
 
-		TSharedPtr<SWidget> WindWidget = SNew(SClothWindSettings).AnimEditorViewport(Viewport);
+		TSharedPtr<SWidget> WindWidget = SNew(UE::AnimationEditor::SClothWindSettings).AnimEditorViewport(Viewport);
 		MenuBuilder.AddWidget(WindWidget.ToSharedRef(), LOCTEXT("ClothPreview_WindStrength", "Wind Strength:"));
 
-		TSharedPtr<SWidget> GravityWidget = SNew(SGravitySettings).AnimEditorViewport(Viewport);
+		TSharedPtr<SWidget> GravityWidget = SNew(UE::AnimationEditor::SGravitySettings).AnimEditorViewport(Viewport);
 		MenuBuilder.AddWidget(GravityWidget.ToSharedRef(), LOCTEXT("ClothPreview_GravityScale", "Gravity Scale:"));
 
 		MenuBuilder.AddMenuEntry(Actions.EnableCollisionWithAttachedClothChildren);
@@ -1041,16 +777,19 @@ void SAnimViewportToolBar::FillCharacterClothingMenu(FMenuBuilder& MenuBuilder)
 	TSharedPtr<SAnimationEditorViewportTabBody> SharedViewport = Viewport.Pin();
 	if (SharedViewport.IsValid())
 	{
-		TSharedRef<IPersonaPreviewScene> PreviewScene = SharedViewport->GetAnimationViewportClient()->GetPreviewScene();
-		if (UDebugSkelMeshComponent* PreviewComponent = PreviewScene->GetPreviewMeshComponent())
+		if (const TSharedPtr<FAnimationViewportClient>& AnimationViewportClient = SharedViewport->GetAnimationViewportClient())
 		{
-			if (PreviewComponent->ClothingSimulationFactory)  // The cloth plugin could be disabled, and the factory would be null in this case
+			TSharedRef<IPersonaPreviewScene> PreviewScene = AnimationViewportClient->GetPreviewScene();
+			if (UDebugSkelMeshComponent* PreviewComponent = PreviewScene->GetPreviewMeshComponent())
 			{
-				FClothingSystemEditorInterfaceModule& ClothingEditorModule = FModuleManager::LoadModuleChecked<FClothingSystemEditorInterfaceModule>(TEXT("ClothingSystemEditorInterface"));
-
-				if (ISimulationEditorExtender* Extender = ClothingEditorModule.GetSimulationEditorExtender(PreviewComponent->ClothingSimulationFactory->GetFName()))
+				if (PreviewComponent->ClothingSimulationFactory)  // The cloth plugin could be disabled, and the factory would be null in this case
 				{
-					Extender->ExtendViewportShowMenu(MenuBuilder, PreviewScene);
+					FClothingSystemEditorInterfaceModule& ClothingEditorModule = FModuleManager::LoadModuleChecked<FClothingSystemEditorInterfaceModule>(TEXT("ClothingSystemEditorInterface"));
+
+					if (ISimulationEditorExtender* Extender = ClothingEditorModule.GetSimulationEditorExtender(PreviewComponent->ClothingSimulationFactory->GetFName()))
+					{
+						Extender->ExtendViewportShowMenu(MenuBuilder, PreviewScene);
+					}
 				}
 			}
 		}
@@ -1059,142 +798,29 @@ void SAnimViewportToolBar::FillCharacterClothingMenu(FMenuBuilder& MenuBuilder)
 
 TSharedRef<SWidget> SAnimViewportToolBar::GenerateShowMenu() const
 {
-	static const FName MenuName("Persona.AnimViewportToolBar");
-
-	if (!UToolMenus::Get()->IsMenuRegistered(MenuName))
+	if (TSharedPtr<SAnimationEditorViewportTabBody> ViewportPinned = Viewport.Pin())
 	{
-		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(MenuName);
-		Menu->AddDynamicSection("AnimSection", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
-		{
-			// Only include helpful show flags.
-			static const FShowFlagFilter ShowFlagFilter = FShowFlagFilter(FShowFlagFilter::ExcludeAllFlagsByDefault)
-				// General
-				.IncludeFlag(FEngineShowFlags::SF_AntiAliasing)
-				.IncludeFlag(FEngineShowFlags::SF_Collision)
-				.IncludeFlag(FEngineShowFlags::SF_Grid)
-				.IncludeFlag(FEngineShowFlags::SF_Particles)
-				.IncludeFlag(FEngineShowFlags::SF_Translucency)
-				// Post Processing
-				.IncludeFlag(FEngineShowFlags::SF_Bloom)
-				.IncludeFlag(FEngineShowFlags::SF_DepthOfField)
-				.IncludeFlag(FEngineShowFlags::SF_EyeAdaptation)
-				.IncludeFlag(FEngineShowFlags::SF_HMDDistortion)
-				.IncludeFlag(FEngineShowFlags::SF_MotionBlur)
-				.IncludeFlag(FEngineShowFlags::SF_Tonemapper)
-				// Lighting Components
-				.IncludeGroup(SFG_LightingComponents)
-				// Lighting Features
-				.IncludeFlag(FEngineShowFlags::SF_AmbientCubemap)
-				.IncludeFlag(FEngineShowFlags::SF_DistanceFieldAO)
-				.IncludeFlag(FEngineShowFlags::SF_IndirectLightingCache)
-				.IncludeFlag(FEngineShowFlags::SF_LightFunctions)
-				.IncludeFlag(FEngineShowFlags::SF_LightShafts)
-				.IncludeFlag(FEngineShowFlags::SF_ReflectionEnvironment)
-				.IncludeFlag(FEngineShowFlags::SF_ScreenSpaceAO)
-				.IncludeFlag(FEngineShowFlags::SF_ContactShadows)
-				.IncludeFlag(FEngineShowFlags::SF_ScreenSpaceReflections)
-				.IncludeFlag(FEngineShowFlags::SF_SubsurfaceScattering)
-				.IncludeFlag(FEngineShowFlags::SF_TexturedLightProfiles)
-				// Developer
-				.IncludeFlag(FEngineShowFlags::SF_Refraction)
-				// Advanced
-				.IncludeFlag(FEngineShowFlags::SF_DeferredLighting)
-				.IncludeFlag(FEngineShowFlags::SF_Selection)
-				.IncludeFlag(FEngineShowFlags::SF_SeparateTranslucency)
-				.IncludeFlag(FEngineShowFlags::SF_TemporalAA)
-				.IncludeFlag(FEngineShowFlags::SF_VertexColors)
-				.IncludeFlag(FEngineShowFlags::SF_MeshEdges)
-				;
-
-			FShowFlagMenuCommands::Get().BuildShowFlagsMenu(InMenu, ShowFlagFilter);
-		}));
+		constexpr bool bShowViewportStatsToggle = false;
+		return UE::AnimationEditor::CreateShowMenuWidget(
+			ViewportPinned->GetViewportWidget().ToSharedRef(), Extenders, bShowViewportStatsToggle
+		);
 	}
 
-	TSharedPtr<FExtender> MenuExtender = FExtender::Combine(Extenders);
-	FToolMenuContext MenuContext(CommandList, MenuExtender);
-	return UToolMenus::Get()->GenerateWidget(MenuName, MenuContext);
+	return SNullWidget::NullWidget;
 }
 
 FText SAnimViewportToolBar::GetLODMenuLabel() const
 {
-	FText Label = LOCTEXT("LODMenu_AutoLabel", "LOD Auto");
-	if (Viewport.IsValid())
-	{
-		int32 LODSelectionType = Viewport.Pin()->GetLODSelection();
-
-		if (Viewport.Pin()->IsTrackingAttachedMeshLOD())
-		{
-			Label = FText::Format(LOCTEXT("LODMenu_DebugLabel", "LOD Debug ({0})"), FText::AsNumber(LODSelectionType - 1));
-		}
-		else
-		{
-			if (LODSelectionType > 0)
-			{
-				FString TitleLabel = FString::Printf(TEXT("LOD %d"), LODSelectionType - 1);
-				Label = FText::FromString(TitleLabel);
-			}
-		}
-	}
-	return Label;
+	return UE::AnimationEditor::GetLODMenuLabel(Viewport);
 }
 
 TSharedRef<SWidget> SAnimViewportToolBar::GenerateLODMenu() const
 {
-	const FAnimViewportLODCommands& Actions = FAnimViewportLODCommands::Get();
-
-	TSharedPtr<FExtender> MenuExtender = FExtender::Combine(Extenders);
-
-	const bool bInShouldCloseWindowAfterMenuSelection = true;
-	FMenuBuilder InMenuBuilder(bInShouldCloseWindowAfterMenuSelection, Viewport.Pin()->GetCommandList(), MenuExtender);
-
-	InMenuBuilder.PushCommandList(Viewport.Pin()->GetCommandList().ToSharedRef());
-	InMenuBuilder.PushExtender(MenuExtender.ToSharedRef());
-
-	const USkeletalMesh* PreviewMesh =  Viewport.Pin()->GetPreviewScene()->GetPreviewMesh();
-	auto IsAutoGenerated = [PreviewMesh](const int32 InLODId) -> bool
-	{
-		if (!PreviewMesh || PreviewMesh->IsCompiling())
-		{
-			return false;
-		}
-		return PreviewMesh->IsValidLODIndex(InLODId) && PreviewMesh->GetLODInfo(InLODId)->bHasBeenSimplified;
-	};
-	static const FText LODFormat = LOCTEXT("LODFmt", "LOD {0}");
-	static const FText GeneratedLODFormat = LOCTEXT("GeneratedLODFmt", "LOD {0} (generated)");
-	
-	{
-		// LOD Models
-		InMenuBuilder.BeginSection("AnimViewportPreviewLODs", LOCTEXT("ShowLOD_PreviewLabel", "Preview LODs") );
-		{
-			InMenuBuilder.AddMenuEntry( Actions.LODDebug );
-			InMenuBuilder.AddMenuEntry( Actions.LODAuto );
-			InMenuBuilder.AddMenuEntry( Actions.LOD0 );
-
-			const int32 LODCount = Viewport.Pin()->GetLODModelCount();
-			for (int32 LODId = 1; LODId < LODCount; ++LODId)
-			{
-				const FText LODNumber = FText::AsNumber(LODId);
-				const FText TitleLabel = IsAutoGenerated(LODId) ? FText::Format(GeneratedLODFormat, LODNumber) : FText::Format(LODFormat, LODNumber); 
-
-				FUIAction Action(FExecuteAction::CreateSP(Viewport.Pin().ToSharedRef(), &SAnimationEditorViewportTabBody::OnSetLODModel, LODId + 1),
-					FCanExecuteAction(),
-					FIsActionChecked::CreateSP(Viewport.Pin().ToSharedRef(), &SAnimationEditorViewportTabBody::IsLODModelSelected, LODId + 1));
-
-				InMenuBuilder.AddMenuEntry(TitleLabel, FText::GetEmpty(), FSlateIcon(), Action, NAME_None, EUserInterfaceActionType::RadioButton);
-			}
-		}
-		InMenuBuilder.EndSection();
-	}
-
-	InMenuBuilder.PopCommandList();
-	InMenuBuilder.PopExtender();
-
-	return InMenuBuilder.MakeWidget();
+	return UE::AnimationEditor::GenerateLODMenuWidget(Viewport);
 }
 
 TSharedRef<SWidget> SAnimViewportToolBar::GenerateViewportTypeMenu() const
 {
-
 	TSharedPtr<FExtender> MenuExtender = FExtender::Combine(Extenders);
 
 	const bool bInShouldCloseWindowAfterMenuSelection = true;
@@ -1223,80 +849,23 @@ TSharedRef<SWidget> SAnimViewportToolBar::GenerateViewportTypeMenu() const
 
 TSharedRef<SWidget> SAnimViewportToolBar::GeneratePlaybackMenu() const
 {
-	const FAnimViewportPlaybackCommands& Actions = FAnimViewportPlaybackCommands::Get();
-
-	TSharedPtr<FExtender> MenuExtender = FExtender::Combine(Extenders);
-
-	const bool bInShouldCloseWindowAfterMenuSelection = true;
-	FMenuBuilder InMenuBuilder(bInShouldCloseWindowAfterMenuSelection, Viewport.Pin()->GetCommandList(), MenuExtender);
-
-	InMenuBuilder.PushCommandList(Viewport.Pin()->GetCommandList().ToSharedRef());
-	InMenuBuilder.PushExtender(MenuExtender.ToSharedRef());
+	if (const TSharedPtr<SAnimationEditorViewportTabBody>& ViewportTabPinned = Viewport.Pin())
 	{
-		// View modes
-		{
-			InMenuBuilder.BeginSection("AnimViewportPlaybackSpeed", LOCTEXT("PlaybackMenu_SpeedLabel", "Playback Speed") );
-			{
-				for(int32 PlaybackSpeedIndex = 0; PlaybackSpeedIndex < EAnimationPlaybackSpeeds::NumPlaybackSpeeds; ++PlaybackSpeedIndex)
-				{
-					InMenuBuilder.AddMenuEntry( Actions.PlaybackSpeedCommands[PlaybackSpeedIndex] );
-				}
-				TSharedPtr<SWidget> AnimSpeedWidget = SNew(SCusttomAnimationSpeedSetting)
-														.AnimEditorViewport(Viewport)
-														.CustomSpeed_Lambda([Viewport = Viewport]()
-															{
-																return Viewport.Pin()->GetCustomAnimationSpeed();
-															})
-														.OnCustomSpeedChanged_Lambda([Viewport = Viewport](float CustomSpeed)
-															{
-																return Viewport.Pin()->SetCustomAnimationSpeed(CustomSpeed);
-															});
-				InMenuBuilder.AddWidget(AnimSpeedWidget.ToSharedRef(), LOCTEXT("PlaybackMenu_Speed_Custom", "Custom Speed:"));
-			}
-			InMenuBuilder.EndSection();
-		}
+		return UE::AnimationEditor::GeneratePlaybackMenu(ViewportTabPinned->GetPreviewScene(), Extenders);
 	}
-	InMenuBuilder.PopCommandList();
-	InMenuBuilder.PopExtender();
 
-	return InMenuBuilder.MakeWidget();
+	return SNullWidget::NullWidget;
 }
 
 void SAnimViewportToolBar::GenerateTurnTableMenu(FMenuBuilder& MenuBuilder) const
 {
-	const FAnimViewportPlaybackCommands& Actions = FAnimViewportPlaybackCommands::Get();
-
-	const bool bInShouldCloseWindowAfterMenuSelection = true;
-
-	MenuBuilder.PushCommandList(Viewport.Pin()->GetCommandList().ToSharedRef());
-	MenuBuilder.BeginSection("AnimViewportTurnTableMode", LOCTEXT("TurnTableMenu_ModeLabel", "Turn Table Mode"));
-	{
-		MenuBuilder.AddMenuEntry(Actions.PersonaTurnTablePlay);
-		MenuBuilder.AddMenuEntry(Actions.PersonaTurnTablePause);
-		MenuBuilder.AddMenuEntry(Actions.PersonaTurnTableStop);
-	}
-	MenuBuilder.EndSection();
-
-	MenuBuilder.BeginSection("AnimViewportTurnTableSpeed", LOCTEXT("TurnTableMenu_SpeedLabel", "Turn Table Speed"));
-	{
-		for (int i = 0; i < EAnimationPlaybackSpeeds::NumPlaybackSpeeds; ++i)
-		{
-			MenuBuilder.AddMenuEntry(Actions.TurnTableSpeeds[i]);
-		}
-		TSharedPtr<SWidget> AnimSpeedWidget = SNew(SCusttomAnimationSpeedSetting)
-												.AnimEditorViewport(Viewport)
-												.CustomSpeed_Lambda([Viewport = Viewport]()
-													{
-														return Viewport.Pin()->GetCustomTurnTableSpeed();
-													})
-												.OnCustomSpeedChanged_Lambda([Viewport = Viewport](float CustomSpeed)
-													{
-														Viewport.Pin()->SetCustomTurnTableSpeed(CustomSpeed);
-													});
-		MenuBuilder.AddWidget(AnimSpeedWidget.ToSharedRef(), LOCTEXT("PlaybackMenu_Speed_Custom", "Custom Speed:"));
-	}
-	MenuBuilder.EndSection();
-	MenuBuilder.PopCommandList();
+	MenuBuilder.AddWidget(
+		UE::AnimationEditor::GenerateTurnTableMenu(Viewport),
+		FText(),
+		false,
+		true,
+		LOCTEXT("TurnTableTooltip", "Set up auto-rotation of preview.")
+	);
 }
 
 FSlateColor SAnimViewportToolBar::GetFontColor() const
@@ -1333,21 +902,9 @@ FSlateColor SAnimViewportToolBar::GetFontColor() const
 FText SAnimViewportToolBar::GetPlaybackMenuLabel() const
 {
 	FText Label = LOCTEXT("PlaybackError", "Error");
-	if (Viewport.IsValid())
+	if (const TSharedPtr<SAnimationEditorViewportTabBody>& ViewportTabPinned = Viewport.Pin())
 	{
-		for(int i = 0; i < EAnimationPlaybackSpeeds::NumPlaybackSpeeds; ++i)
-		{
-			if (Viewport.Pin()->IsPlaybackSpeedSelected(i))
-			{
-				const int32 NumFractionalDigits = (i == EAnimationPlaybackSpeeds::Quarter || i == EAnimationPlaybackSpeeds::ThreeQuarters) ? 2 : 1;
-
-				const FNumberFormattingOptions FormatOptions = FNumberFormattingOptions()
-					.SetMinimumFractionalDigits(NumFractionalDigits)
-					.SetMaximumFractionalDigits(NumFractionalDigits);
-
-				Label = FText::Format(LOCTEXT("AnimViewportPlaybackMenuLabel", "x{0}"), FText::AsNumber(EAnimationPlaybackSpeeds::Values[i], &FormatOptions));
-			}
-		}
+		return UE::AnimationEditor::GetPlaybackMenuLabel(ViewportTabPinned->GetPreviewScene());
 	}
 	return Label;
 }
@@ -1395,7 +952,13 @@ void SAnimViewportToolBar::OnFOVValueChanged( float NewValue )
 	ViewportClient.ViewFOV = NewValue;
 	ViewportClient.Invalidate();
 
-	PinnedCommands->AddCustomWidget(TEXT("FOVWidget"));
+	if (TSharedPtr<SAnimationEditorViewportTabBody> ViewportTabPinned = Viewport.Pin())
+	{
+		if (TSharedPtr<IPinnedCommandList> CommandsPinned = ViewportTabPinned->GetPinnedCommands())
+		{
+			CommandsPinned->AddCustomWidget(TEXT("FOVWidget"));
+		}
+	}
 }
 
 void SAnimViewportToolBar::OnFOVValueCommitted( float NewValue, ETextCommit::Type CommitInfo )
@@ -1415,50 +978,6 @@ void SAnimViewportToolBar::OnCamSpeedScalarChanged(float NewValue)
 	FEditorViewportClient& ViewportClient = Viewport.Pin()->GetLevelViewportClient();
 	FAnimationViewportClient& AnimViewportClient = (FAnimationViewportClient&)(ViewportClient);
 	AnimViewportClient.ConfigOption->SetCameraSpeedScalar(AnimViewportClient.GetAssetEditorToolkit()->GetEditorName(), NewValue, AnimViewportClient.GetViewportIndex());
-}
-
-float SAnimViewportToolBar::OnGetFloorOffset() const
-{
-	if(Viewport.IsValid())
-	{
-		FAnimationViewportClient& AnimViewportClient = (FAnimationViewportClient&)Viewport.Pin()->GetLevelViewportClient();
-		return AnimViewportClient.GetFloorOffset();
-	}
-
-	return 0.0f;
-}
-
-void SAnimViewportToolBar::OnBeginSliderMovementFloorOffset()
-{
-	// This value is saved in a UPROPERTY for the floor mesh, so changes are transactional
-	PendingTransaction = MakeUnique<FScopedTransaction>(LOCTEXT("SetFloorOffset", "Set Floor Offset"));
-	PinnedCommands->AddCustomWidget(TEXT("FloorOffsetWidget"));
-}
-
-void SAnimViewportToolBar::OnFloorOffsetChanged( float NewValue )
-{
-	FAnimationViewportClient& AnimViewportClient = (FAnimationViewportClient&)Viewport.Pin()->GetLevelViewportClient();
-
-	AnimViewportClient.SetFloorOffset( NewValue );
-
-	PinnedCommands->AddCustomWidget(TEXT("FloorOffsetWidget"));
-}
-
-void SAnimViewportToolBar::OnFloorOffsetCommitted( float NewValue, ETextCommit::Type CommitType )
-{
-	if (!PendingTransaction)
-	{
-		// Create the transaction here if it doesn't already exist. This can happen when changes come via text entry to the slider.
-		PendingTransaction = MakeUnique<FScopedTransaction>(LOCTEXT("SetFloorOffset", "Set Floor Offset"));
-	}
-
-	FAnimationViewportClient& AnimViewportClient = (FAnimationViewportClient&)Viewport.Pin()->GetLevelViewportClient();
-
-	AnimViewportClient.SetFloorOffset( NewValue );
-
-	PinnedCommands->AddCustomWidget(TEXT("FloorOffsetWidget"));
-
-	PendingTransaction.Reset();
 }
 
 void SAnimViewportToolBar::AddMenuExtender(FName MenuToExtend, FMenuExtensionDelegate MenuBuilderDelegate)

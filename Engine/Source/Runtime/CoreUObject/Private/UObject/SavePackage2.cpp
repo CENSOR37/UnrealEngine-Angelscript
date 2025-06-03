@@ -3,12 +3,13 @@
 
 #include "UObject/SavePackage.h"
 #include "UObject/LinkerLoad.h"
-#include "UObject/PropertyBagRepository.h"
 
 #if UE_WITH_SAVEPACKAGE
 #include "AssetRegistry/AssetData.h"
 #include "Async/ParallelFor.h"
 #include "Blueprint/BlueprintSupport.h"
+#include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
 #include "HAL/FileManager.h"
 #include "Internationalization/TextPackageNamespaceUtil.h"
 #include "Internationalization/PackageLocalizationManager.h"
@@ -18,6 +19,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FeedbackContext.h"
 #include "Misc/MessageDialog.h"
+#include "Misc/PackageAccessTracking.h"
 #include "Misc/PackageName.h"
 #include "Misc/PathViews.h"
 #include "Misc/RedirectCollector.h"
@@ -42,11 +44,22 @@
 #include "UObject/ObjectRedirector.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
+#include "UObject/PropertyBagRepository.h"
 #include "UObject/SavePackage/PackageHarvester.h"
 #include "UObject/SavePackage/SaveContext.h"
 #include "UObject/SavePackage/SavePackageUtilities.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectHash.h"
+#include "UObject/UObjectSerializeContext.h"
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#include "VerseVM/Inline/VVMClassInline.h"
+#include "VerseVM/VVMGlobalProgram.h"
+#include "VerseVM/VVMMap.h"
+#include "VerseVM/VVMPackage.h"
+#include "VerseVM/VVMValueObject.h"
+#include "VerseVM/VVMVerseClass.h"
+#include "VerseVM/VVMVerseStruct.h"
+#endif
 
 #if ENABLE_COOK_STATS
 #include "ProfilingDebugging/ScopedTimers.h"
@@ -105,7 +118,7 @@ ESavePackageResult ValidatePackage(FSaveContext& SaveContext)
 			if (SaveContext.GetPackage()->HasAnyPackageFlags(PKG_EditorOnly))
 			{
 				UE_CLOG(SaveContext.IsGenerateSaveError(), LogSavePackage, Verbose, TEXT("Package marked as editor-only: %s. Package will not be saved."), *SaveContext.GetPackage()->GetName());
-				return ESavePackageResult::ReferencedOnlyByEditorOnlyData;
+				return ESavePackageResult::ContainsEditorOnlyData;
 			}
 		}
 #endif
@@ -270,13 +283,14 @@ ESavePackageResult RoutePresave(FSaveContext& SaveContext)
 	// objects likely to not be export will probably not care about PreSave and should be mainly noop
 	TArray<UObject*> ObjectsInPackage;
 	GetObjectsWithPackage(SaveContext.GetPackage(), ObjectsInPackage);
+
+	FObjectSaveContextData& ObjectSaveContext = SaveContext.GetObjectSaveContext();
 	for (UObject* Object : ObjectsInPackage)
 	{
 		// Do not emit unsaveable warning while routing presave. 
 		// this is to prevent warning on objects which won't be harvested later since they are unreferenced
-		if (!SaveContext.IsUnsaveable(Object, false/*bEmitWarning*/))
+		if (!SaveContext.IsUnsaveable(Object, SaveContext.GetCachedObjectStatus(Object), false/*bEmitWarning*/))
 		{
-			FObjectSaveContextData& ObjectSaveContext = SaveContext.GetObjectSaveContext();
 			ObjectSaveContext.Object = Object;
 			if (SaveContext.IsCooking() && Object->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
 			{
@@ -285,6 +299,9 @@ ESavePackageResult RoutePresave(FSaveContext& SaveContext)
 				FString PathNameBefore = Object->GetPathName();
 				int32 Before = CrcArchive.Crc32(Object);
 				UE::SavePackageUtilities::CallPreSave(Object, ObjectSaveContext);
+#if WITH_EDITOR
+				UE::SavePackageUtilities::CallCookEventPlatformCookDependencies(Object, ObjectSaveContext);
+#endif
 				int32 After = CrcArchive.Crc32(Object);
 
 				if (Before != After)
@@ -319,6 +336,9 @@ ESavePackageResult RoutePresave(FSaveContext& SaveContext)
 			else
 			{
 				UE::SavePackageUtilities::CallPreSave(Object, ObjectSaveContext);
+#if WITH_EDITOR
+				UE::SavePackageUtilities::CallCookEventPlatformCookDependencies(Object, ObjectSaveContext);
+#endif
 			}
 		}
 	}
@@ -338,18 +358,19 @@ ESavePackageResult HarvestPackage(FSaveContext& SaveContext)
 	{
 		// ForEachObjectWithPackage will filter out Transient objects but not objects with the bForceTransient Save Override
 		// Perform one more check to cover this case
-		if (SaveContext.IsTransient(InRoot))
+		UE::SavePackageUtilities::FObjectStatus& ObjectStatus = SaveContext.GetCachedObjectStatus(InRoot);
+		if (SaveContext.IsTransient(InRoot, ObjectStatus))
 		{
 			return;
 		}
 
-		Harvester.TryHarvestExport(InRoot);
+		Harvester.TryHarvestExport(InRoot, ObjectStatus);
 		// if we are automatically generating an optional package output, re-harvest objects with that realm as the default
 		if (SaveContext.IsSaveAutoOptional())
 		{
 			//@todo: FH: the top level might have to be altered to use the editor one when auto harvesting optional data
 			FSaveContext::FSetSaveRealmToSaveScope RealmScope(SaveContext, ESaveRealm::Optional);
-			Harvester.TryHarvestExport(InRoot);
+			Harvester.TryHarvestExport(InRoot, ObjectStatus);
 		}
 	};
 
@@ -370,10 +391,28 @@ ESavePackageResult HarvestPackage(FSaveContext& SaveContext)
 				return true;
 			}, true/*bIncludeNestedObjects */, RF_Transient);
 	}
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
+	if (Verse::VPackage* VersePackage = Verse::GlobalProgram->LookupPackage(Context, SaveContext.GetPackage()))
+	{
+		Harvester.TryHarvestCellExport(VersePackage);
+	}
+#endif
 	// Now process harvested roots
 	while (FPackageHarvester::FExportWithContext ExportContext = Harvester.PopExportToProcess())
 	{
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+		if (ExportContext.Export)
+		{
+			Harvester.ProcessExport(ExportContext);
+		}
+		else if (ExportContext.CellExport)
+		{
+			Harvester.ProcessCellExport(ExportContext);
+		}
+#else
 		Harvester.ProcessExport(ExportContext);
+#endif
 	}
 
 	// If we have a valid optional context and we are saving it,
@@ -439,6 +478,15 @@ ESavePackageResult HarvestPackage(FSaveContext& SaveContext)
 			Harvester.HarvestPackageHeaderName(UE::SavePackageUtilities::NAME_PrestreamPackage);
 		}
 
+#if WITH_METADATA
+		// Harvest package MetaData
+		if (!SaveContext.IsCooking())
+		{
+			FMetaData& PackageMetaData = SaveContext.GetPackage()->GetMetaData();
+			Harvester << PackageMetaData;
+		}
+#endif
+
 		// if we have a WorldTileInfo, we need to harvest its dependencies as well, i.e. Custom Version
 		if (FWorldTileInfo* WorldTileInfo = SaveContext.GetPackage()->GetWorldTileInfo())
 		{
@@ -456,9 +504,14 @@ ESavePackageResult HarvestPackage(FSaveContext& SaveContext)
 	SaveContext.SetCustomVersions(Harvester.GetCustomVersions());
 	SaveContext.SetTransientPropertyOverrides(Harvester.ReleaseTransientPropertyOverrides());
 
-	// Contractually all CookBuildDependencies (which come from PreSave or from Serialize) must be declared by this point.
-	// Copy PackageBuildDependencies from CookBuildDependencies and implement our contract that PackageBuildDependencies
-	// are in the name map.
+	if (SaveContext.IsCooking())
+	{
+		SaveContext.AddExportedClassesToDependencies();
+	}
+
+	// Contractually all BuildResultDependencies (which come from PreSave or from Serialize) must be
+	// declared by this point. Copy PackageBuildDependencies from those lists and implement our contract that
+	// PackageBuildDependencies are in the name map.
 	SaveContext.UpdateEditorRealmPackageBuildDependencies();
 
 	return ReturnSuccessOrCancel();
@@ -557,7 +610,7 @@ ESavePackageResult ValidateExports(FSaveContext& SaveContext)
 
 	/// Export validation for game/editor realm
 	// Check if we gathered any exports
-	if (SaveContext.GetExports().Num() == 0)
+	if (SaveContext.GetExports().Num() == 0 && SaveContext.GetCellExports().Num() == 0)
 	{
 		UE_CLOG(SaveContext.IsGenerateSaveError(), LogSavePackage, Verbose, TEXT("No exports found (or all exports are editor-only) for %s. Package will not be saved."), SaveContext.GetFilename());
 		return SaveContext.IsCooking() ? ESavePackageResult::ContainsEditorOnlyData : ESavePackageResult::Error;
@@ -706,19 +759,6 @@ ESavePackageResult ValidateExports(FSaveContext& SaveContext)
 	}
 #endif
 
-	if (SaveContext.IsCooking())
-	{
-		// Add the exports for the cook checker
-		if (FEDLCookCheckerThreadState* EDLCookChecker = SaveContext.GetEDLCookChecker())
-		{
-			// the package isn't actually in the export map, but that is ok, we add it as export anyway for error checking
-			EDLCookChecker->AddExport(SaveContext.GetPackage());
-			for (const FTaggedExport& Export : SaveContext.GetExports())
-			{
-				EDLCookChecker->AddExport(Export.Obj);
-			}
-		}
-	}
 	return ReturnSuccessOrCancel();
 }
 
@@ -753,6 +793,12 @@ ESavePackageResult ValidateIllegalReferences(FSaveContext& SaveContext, TArray<U
 
 	if (ObjectsToCheck)
 	{
+		// Override GIsSavingPackage because we're no longer saving packages at this point and some serialization code can trigger a
+		// a StaticFindObject during referencing finding, which is disallowed during package saving.
+		// 
+		// This will temporarily override the value of GIsSavingPackage by FScopedSavingFlag in InnerSave.
+		TGuardValue<bool> IsSavingPackageGuard(GIsSavingPackage, false);
+
 		UObject* MostLikelyCulprit = nullptr;
 		UObject* Referencer = nullptr;
 		const FProperty* ReferencerProperty = nullptr;
@@ -894,6 +940,7 @@ ESavePackageResult ValidateImports(FSaveContext& SaveContext)
 	TArray<UObject*> ObjectsInOtherMaps;
 	const TSet<TObjectPtr<UObject>>& Imports = SaveContext.GetImports();
 	const TSet<TObjectPtr<UObject>>& DirectImports = SaveContext.GetDirectImports();
+	UE_COOK_RESULTPROJECTION_SCOPED(UE::Cook::ResultProjection::PackageAndClass);
 	for (const TObjectPtr<UObject>& Import : Imports)
 	{
 		TObjectPtr<UPackage> ImportPackage = Import.GetPackage();
@@ -964,11 +1011,11 @@ ESavePackageResult ValidateImports(FSaveContext& SaveContext)
 		// Enforce that Private content can only be directly referenced by something within the same Mount Point
 		// This only applies to direct imports. Transitive imports (A -> PackageB.B, B -> B.Class -> PackageC) are
 		// allowed even for private content.
-		if (!ImportPackage->IsExternallyReferenceable() && DirectImports.Contains(Import))
+		if ((ImportPackage->GetAssetAccessSpecifier() == EAssetAccessSpecifier::Private) && DirectImports.Contains(Import))
 		{
 			FName MountPointName = FPackageName::GetPackageMountPoint(PackageName);
 
-			FName ImportMountPointName = FPackageName::GetPackageMountPoint(ImportPackage->GetName());
+			FName ImportMountPointName = FPackageName::GetPackageMountPoint(FNameBuilder(ImportPackage->GetFName()).ToView());
 
 			if (!MountPointName.IsNone() && !ImportMountPointName.IsNone())
 			{
@@ -1012,56 +1059,71 @@ ESavePackageResult ValidateImports(FSaveContext& SaveContext)
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	// Cooking checks
-	// Currently do not use the edl checker for the optional context
-	if (SaveContext.IsCooking() && SaveContext.GetCurrentHarvestingRealm() != ESaveRealm::Optional)
-	{
-		// Now that imports are validated add them to the cook checker if available
-		if (FEDLCookCheckerThreadState* EDLCookChecker = SaveContext.GetEDLCookChecker())
-		{
-			for (UObject* Import : SaveContext.GetImports())
-			{
-				check(Import);
-				EDLCookChecker->AddImport(Import, Package);
-			}
-		}
-	}
-
 	return ReturnSuccessOrCancel();
 }
 
 ESavePackageResult CreateLinker(FSaveContext& SaveContext)
 {
+	SCOPED_SAVETIMER(UPackage_Save_CreateLinkerSave);
 	const FString BaseFilename = FPaths::GetBaseFilename(SaveContext.GetFilename());
-	// Make temp file. CreateTempFilename guarantees unique, non-existing filename.
-	// The temp file will be saved in the game save folder to not have to deal with potentially too long paths.
-	// Since the temp filename may include a 32 character GUID as well, limit the user prefix to 32 characters.
+
+	const bool bIsOptionalRealm = SaveContext.GetCurrentHarvestingRealm() == ESaveRealm::Optional;
+	const bool bByteSwapping = SaveContext.IsForceByteSwapping();
+	const bool bSaveUnversioned = SaveContext.IsSaveUnversionedNative();
+	UPackage* const Package = SaveContext.GetPackage();
+	const FName PackageName = Package->GetFName();
+	IPackageWriter* PackageWriter = SaveContext.GetPackageWriter();
+
+	TPimplPtr<FLinkerSave> LinkerSave = MakePimpl<FLinkerSave>(Package);
+	if (SaveContext.IsGenerateSaveError())
 	{
-		SCOPED_SAVETIMER(UPackage_Save_CreateLinkerSave);
+		LinkerSave->SetOutputDevice(SaveContext.GetError());
+	}
+	LinkerSave->SetTransientPropertyOverrides(SaveContext.GetTransientPropertyOverrides());
+	LinkerSave->bUpdatingLoadedPath = SaveContext.IsUpdatingLoadedPath();
+	LinkerSave->bProceduralSave = SaveContext.IsProceduralSave();
+	LinkerSave->bRehydratePayloads = SaveContext.ShouldRehydratePayloads();
 
-		IPackageWriter* PackageWriter = SaveContext.GetPackageWriter();
-		if (PackageWriter || SaveContext.IsSaveToMemory())
+	if (PackageWriter)
+	{
+		check(!SaveContext.IsTextFormat()); // TextFormat not supported with a PackageWriter
+
+		uint16 MultiOutputIndex = bIsOptionalRealm ? 1 : 0;
+		TUniquePtr<FLargeMemoryWriter> ExportsArchive =
+			PackageWriter->CreateLinkerArchive(PackageName, SaveContext.GetAsset(), MultiOutputIndex);
+		LinkerSave->AssignSaver(ExportsArchive.Release(), bByteSwapping, bSaveUnversioned);
+		SaveContext.SetFormatter(MakeUnique<FBinaryArchiveFormatter>(*LinkerSave));
+	}
+	else
+	{
+		check(!SaveContext.IsCooking()); // IsCooking requires a PackageWriter
+		check(!bIsOptionalRealm); // OptionalRealm is only supported when cooking.
+
+		if (SaveContext.IsSaveToMemory())
 		{
-			const bool bIsOptionalRealm = SaveContext.GetCurrentHarvestingRealm() == ESaveRealm::Optional;
+			check(!SaveContext.IsTextFormat()); // TextFormat not supported with SaveToMemory
 
-			// Allocate the linker with a memory writer, forcing byte swapping if wanted.
-			TUniquePtr<FLargeMemoryWriter> ExportsArchive = PackageWriter ?
-				PackageWriter->CreateLinkerArchive(SaveContext.GetPackage()->GetFName(), SaveContext.GetAsset(), bIsOptionalRealm ? 1 : 0) :
-				// The LargeMemoryWriter does not need to be persistent; the LinkerSave wraps it and reports Persistent=true
-				TUniquePtr<FLargeMemoryWriter>(new FLargeMemoryWriter(0, false /* bIsPersistent */, *SaveContext.GetPackage()->GetName()));
-			SaveContext.SetLinker(MakePimpl<FLinkerSave>(SaveContext.GetPackage(), ExportsArchive.Release(),
-				SaveContext.IsForceByteSwapping(), SaveContext.IsSaveUnversionedNative()));
+			TUniquePtr<FLargeMemoryWriter> ExportsArchive(new FLargeMemoryWriter(
+				0 /* PreAllocateBytes */,
+				false /* bPersistent */, // LinkerSave wraps this archive and reports Persistent=true
+				*PackageName.ToString()));
+			LinkerSave->AssignSaver(ExportsArchive.Release(), bByteSwapping, bSaveUnversioned);
+			SaveContext.SetFormatter(MakeUnique<FBinaryArchiveFormatter>(*LinkerSave));
 		}
-		else
+		else if (!SaveContext.IsTextFormat())
 		{
-			// Allocate the linker with a tempfile, forcing byte swapping if wanted.
-			SaveContext.SetTempFilename(FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), *BaseFilename.Left(32)));
-			SaveContext.SetLinker(MakePimpl<FLinkerSave>(SaveContext.GetPackage(), *SaveContext.GetTempFilename().GetValue(), SaveContext.IsForceByteSwapping(), SaveContext.IsSaveUnversionedNative()));
-			if (!SaveContext.GetLinker()->Saver)
+			// Make a temp filename. CreateTempFilename guarantees unique, non-existing filename.
+			// The temp file will be saved in the game save folder to not have to deal with potentially too long paths.
+			// Since the temp filename may include a 32 character GUID as well, limit the user prefix to 32 characters.
+			FString TempFilename = FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), *BaseFilename.Left(32));
+			SaveContext.SetTempFilename(TempFilename);
+			if (!LinkerSave->TryAssignFileSaver(TempFilename, bByteSwapping, bSaveUnversioned))
 			{
 				FFormatNamedArguments Arguments;
-				Arguments.Add(TEXT("Name"), FText::FromString(*SaveContext.GetTempFilename()));
-				FText ErrorText = FText::Format(NSLOCTEXT("SavePackage", "CouldNotCreateSaveFile", "Could not create temporary save filename {Name}."), Arguments);
+				Arguments.Add(TEXT("Name"), FText::FromString(*TempFilename));
+				FText ErrorText = FText::Format(
+					NSLOCTEXT("SavePackage", "CouldNotCreateSaveFile", "Could not create temporary save filename {Name}."),
+					Arguments);
 				UE_LOG(LogSavePackage, Error, TEXT("%s"), *ErrorText.ToString());
 				if (SaveContext.IsGenerateSaveError())
 				{
@@ -1069,58 +1131,57 @@ ESavePackageResult CreateLinker(FSaveContext& SaveContext)
 				}
 				return ESavePackageResult::Error;
 			}
+			SaveContext.SetFormatter(MakeUnique<FBinaryArchiveFormatter>(*LinkerSave));
 		}
-
-		if (SaveContext.IsGenerateSaveError())
+		else // IsTextFormat
 		{
-			SaveContext.GetLinker()->SetOutputDevice(SaveContext.GetError());
-		}
-		SaveContext.GetLinker()->SetTransientPropertyOverrides(SaveContext.GetTransientPropertyOverrides());
-		SaveContext.GetLinker()->bUpdatingLoadedPath = SaveContext.IsUpdatingLoadedPath();
-		SaveContext.GetLinker()->bProceduralSave = SaveContext.IsProceduralSave();
-
-		SaveContext.GetLinker()->bRehydratePayloads = SaveContext.ShouldRehydratePayloads();
-		
-		// The package trailer is not supported for text based assets yet
-		if (!SaveContext.IsTextFormat() && !SaveContext.IsProceduralSave())
-		{
-			SaveContext.GetLinker()->PackageTrailerBuilder = MakeUnique<UE::FPackageTrailerBuilder>(SaveContext.GetPackage()->GetName());
-		}
-		else if ((SaveContext.GetSaveArgs().SaveFlags & SAVE_BulkDataByReference) != 0)
-		{
-			if (const FLinkerLoad* LinkerLoad = FLinkerLoad::FindExistingLinkerForPackage(SaveContext.GetPackage()))
+#if !WITH_TEXT_ARCHIVE_SUPPORT
+			UE_LOG(LogSavePackage, Error, TEXT("Could not save package to text format. Text Archive Support is not compiled into this version of the editor executable."));
+			return ESavePackageResult::Error;
+#else
+			// TODO: Remove the use of the file FArchive in LinkerSave in the text format case; it is unused because
+			// we serialize into the TextFormatArchive instead of into FLinkerSave. But some SavePackage and LinkerSave
+			// functions still expect it to be set.
+			FString TempFilename = FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), *BaseFilename.Left(32));
+			SaveContext.SetTempFilename(TempFilename);
+			if (!LinkerSave->TryAssignFileSaver(TempFilename, bByteSwapping, bSaveUnversioned))
 			{
-				const UE::FPackageTrailer* Trailer = LinkerLoad->GetPackageTrailer();
-				if (Trailer && Trailer->GetNumPayloads(UE::EPayloadStorageType::Any) > 0)
-				{
-					SaveContext.GetLinker()->PackageTrailerBuilder = UE::FPackageTrailerBuilder::CreateReferenceToTrailer(*Trailer, SaveContext.GetPackage()->GetName());
-				}
+				UE_LOG(LogSavePackage, Error, TEXT("Could not create temporary save filename %s."), *TempFilename);
+				return ESavePackageResult::Error;
 			}
-		}
 
-#if WITH_TEXT_ARCHIVE_SUPPORT
-		if (SaveContext.IsTextFormat())
-		{
-			if (SaveContext.GetTempFilename().IsSet())
-			{
-				SaveContext.SetTextFormatTempFilename(SaveContext.GetTempFilename().GetValue() + FPackageName::GetTextAssetPackageExtension());
-			}
-			else
-			{
-				SaveContext.SetTextFormatTempFilename(FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), *BaseFilename.Left(32)) + FPackageName::GetTextAssetPackageExtension());
-			}
-			SaveContext.SetTextFormatArchive(TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(*SaveContext.GetTextFormatTempFilename().GetValue())));
+			FString TextFormatTempFilename = TempFilename + FPackageName::GetTextAssetPackageExtension();
+			SaveContext.SetTextFormatTempFilename(TextFormatTempFilename);
+			SaveContext.SetTextFormatArchive(TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(*TextFormatTempFilename)));
 			TUniquePtr<FJsonArchiveOutputFormatter> OutputFormatter = MakeUnique<FJsonArchiveOutputFormatter>(*SaveContext.GetTextFormatArchive());
-			OutputFormatter->SetObjectIndicesMap(&SaveContext.GetLinker()->ObjectIndicesMap);
+			OutputFormatter->SetObjectIndicesMap(&LinkerSave->ObjectIndicesMap);
 			SaveContext.SetFormatter(MoveTemp(OutputFormatter));
-		}
-		else
 #endif
-		{
-			SaveContext.SetFormatter(MakeUnique<FBinaryArchiveFormatter>(*(FArchive*)SaveContext.GetLinker()));
 		}
 	}
 
+	// Create the PackageTrailer for the Saver types that support it.
+	if ((SaveContext.GetSaveArgs().SaveFlags & SAVE_BulkDataByReference) != 0)
+	{
+		if (const FLinkerLoad* LinkerLoad = FLinkerLoad::FindExistingLinkerForPackage(Package))
+		{
+			const UE::FPackageTrailer* Trailer = LinkerLoad->GetPackageTrailer();
+			if (Trailer && Trailer->GetNumPayloads(UE::EPayloadStorageType::Any) > 0)
+			{
+				LinkerSave->PackageTrailerBuilder = UE::FPackageTrailerBuilder::CreateReferenceToTrailer(
+					*Trailer, PackageName.ToString());
+			}
+		}
+	}
+	// PackageTrailer is not supported yet for cook or other procedural saves, unless using SAVE_BulkDataByReference.
+	// PackageTrailer is not supported for text based assets yet.
+	else if (!SaveContext.IsProceduralSave() && !SaveContext.IsTextFormat())
+	{
+		LinkerSave->PackageTrailerBuilder = MakeUnique<UE::FPackageTrailerBuilder>(PackageName.ToString());
+	}
+
+	// Assign Linker to the SaveContext
+	SaveContext.SetLinker(MoveTemp(LinkerSave));
 	SaveContext.SetStructuredArchive(MakeUnique<FStructuredArchive>(*SaveContext.GetFormatter()));
 	return ReturnSuccessOrCancel();
 }
@@ -1141,51 +1202,52 @@ struct FNameEntryIdSortHelper
 ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 {
 	// Setup Linker 
+	FLinkerSave* Linker = SaveContext.GetLinker();
 	{
 		// Use the custom versions we harvested from the dependency harvesting pass
-		SaveContext.GetLinker()->Summary.SetCustomVersionContainer(SaveContext.GetCustomVersions());
+		Linker->Summary.SetCustomVersionContainer(SaveContext.GetCustomVersions());
 
-		SaveContext.GetLinker()->SetPortFlags(SaveContext.GetPortFlags());
+		Linker->SetPortFlags(UE::SavePackageUtilities::Private::GetSavePackagePortFlags());
 		if (SaveContext.IsSaveAutoOptional() && SaveContext.GetCurrentHarvestingRealm() == ESaveRealm::Optional)
 		{
 			// Do not filter editor only data when automatically creating optional data using full uncooked objects
-			SaveContext.GetLinker()->SetFilterEditorOnly(false);
+			Linker->SetFilterEditorOnly(false);
 		}
 		else
 		{
-			SaveContext.GetLinker()->SetFilterEditorOnly(SaveContext.IsFilterEditorOnly());
+			Linker->SetFilterEditorOnly(SaveContext.IsFilterEditorOnly());
 		}
-		SaveContext.GetLinker()->SetSavePackageData(&SaveContext.GetArchiveSavePackageData());
+		Linker->SetSavePackageData(&SaveContext.GetArchiveSavePackageData());
 
 		bool bUseUnversionedProperties = SaveContext.IsSaveUnversionedProperties();
-		SaveContext.GetLinker()->SetUseUnversionedPropertySerialization(bUseUnversionedProperties);
+		Linker->SetUseUnversionedPropertySerialization(bUseUnversionedProperties);
 
 #if WITH_EDITOR
 		if (SaveContext.IsCooking())
 		{
-			SaveContext.GetLinker()->SetDebugSerializationFlags(DSF_EnableCookerWarnings | SaveContext.GetLinker()->GetDebugSerializationFlags());
-			SaveContext.GetLinker()->SetSaveBulkDataToSeparateFiles(true);
+			Linker->SetDebugSerializationFlags(DSF_EnableCookerWarnings | Linker->GetDebugSerializationFlags());
+			Linker->SetSaveBulkDataToSeparateFiles(true);
 
 			if (const ITargetPlatform* TargetPlatform = SaveContext.GetTargetPlatform())
 			{
 				if (TargetPlatform->SupportsFeature(ETargetPlatformFeatures::MemoryMappedFiles))
 				{
-					SaveContext.GetLinker()->SetMemoryMapAlignment(TargetPlatform->GetMemoryMappingAlignment());
+					Linker->SetMemoryMapAlignment(TargetPlatform->GetMemoryMappingAlignment());
 				}
-				SaveContext.GetLinker()->SetFileRegionsEnabled(TargetPlatform->SupportsFeature(ETargetPlatformFeatures::CookFileRegionMetadata));
+				Linker->SetFileRegionsEnabled(TargetPlatform->SupportsFeature(ETargetPlatformFeatures::CookFileRegionMetadata));
 			}
 		}
 		else if (SaveContext.GetPackageWriter() && SaveContext.GetSavePackageContext() &&
 			SaveContext.GetSavePackageContext()->PackageWriterCapabilities.bDeclareRegionForEachAdditionalFile)
 		{
-			SaveContext.GetLinker()->SetFileRegionsEnabled(true);
-			SaveContext.GetLinker()->SetDeclareRegionForEachAdditionalFile(true);
+			Linker->SetFileRegionsEnabled(true);
+			Linker->SetDeclareRegionForEachAdditionalFile(true);
 		}
 #endif
 		if (SaveContext.IsCooking() == false)
 		{
 			const bool bSaveBulkDataByReference = (SaveContext.GetSaveArgs().SaveFlags & SAVE_BulkDataByReference) != 0;
-			SaveContext.GetLinker()->SetSaveBulkDataByReference(bSaveBulkDataByReference);
+			Linker->SetSaveBulkDataByReference(bSaveBulkDataByReference);
 		}
 
 		// Make sure the package has the same version as the linker
@@ -1193,42 +1255,16 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 	}
 
 #if WITH_EDITORONLY_DATA
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	const FGuid* OutputPackageGuid = SaveContext.GetSaveArgs().OutputPackageGuid.GetPtrOrNull();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-	if (OutputPackageGuid)
-	{
-		FIoHash SavedHash;
-		FMemory::Memcpy(&SavedHash.GetBytes(), OutputPackageGuid,
-			FMath::Min(sizeof(decltype(SavedHash.GetBytes())), sizeof(*OutputPackageGuid)));
-		SaveContext.GetLinker()->Summary.SetSavedHash(SavedHash);
-	}
-	else
-	{
-		if (!SaveContext.IsKeepGuid())
-		{
-			// TODO: Change this to instead be calculated later after the save from a hash of the saved data.
-			// Remove IsKeepGuid and OutputPackageGuid when that occurs.
-			FGuid Guid = FGuid::NewGuid();
-			FIoHash SavedHash;
-			FMemory::Memcpy(&SavedHash.GetBytes(), &Guid,
-				FMath::Min(sizeof(decltype(SavedHash.GetBytes())), sizeof(Guid)));
-			SaveContext.GetPackage()->SetSavedHash(SavedHash);
-		}
-		SaveContext.GetLinker()->Summary.SetSavedHash(SaveContext.GetPackage()->GetSavedHash());
-	}
-	SaveContext.GetLinker()->Summary.PersistentGuid = SaveContext.GetPackage()->GetPersistentGuid();
+	Linker->Summary.PersistentGuid = SaveContext.GetPackage()->GetPersistentGuid();
 #endif
-	SaveContext.GetLinker()->Summary.Generations = TArray<FGenerationInfo>{ FGenerationInfo(0, 0) };
+	Linker->Summary.Generations = TArray<FGenerationInfo>{ FGenerationInfo(0, 0) };
 	if (SaveContext.IsProceduralSave())
 	{
 		// Procedural saves should be deterministic, so we have to clear the EngineVersion fields
 		// to avoid indeterminism when it changes
-		SaveContext.GetLinker()->Summary.SavedByEngineVersion = FEngineVersion();
-		SaveContext.GetLinker()->Summary.CompatibleWithEngineVersion = FEngineVersion();
+		Linker->Summary.SavedByEngineVersion = FEngineVersion();
+		Linker->Summary.CompatibleWithEngineVersion = FEngineVersion();
 	}
-
-	FLinkerSave* Linker = SaveContext.GetLinker();
 
 	// Build Name Map
 	{
@@ -1301,9 +1337,47 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 		}
 	}
 
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	// Gather VersePaths
+	Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
+	TMap<Verse::VCell*, Verse::VUniqueString*> VersePathMap;
+	{
+		TSet<Verse::VPackage*> VersePackages;
+		for (Verse::VCell* Import : SaveContext.GetCellImports())
+		{
+			VersePackages.Add(Context.PackageForCell(Import));
+		}
+		for (Verse::VCell* Export : SaveContext.GetCellExports())
+		{
+			if (Export->GetCppClassInfo()->SerializeIdentity)
+			{
+				VersePackages.Add(Context.PackageForCell(Export));
+			}
+		}
+
+		VersePathMap.Reserve(SaveContext.GetCellImports().Num() + SaveContext.GetCellExports().Num());
+		for (Verse::VPackage* VersePackage : VersePackages)
+		{
+			VersePathMap.Add(VersePackage, &VersePackage->GetRootPath());
+			for (int32 Index = 0; Index < VersePackage->NumDefinitions(); ++Index)
+			{
+				Verse::VUniqueString* VersePath = &VersePackage->GetDefinitionName(Index);
+				Verse::VCell* Cell = VersePackage->GetDefinition(Index).Follow().ExtractCell();
+				VersePathMap.Add(Cell, VersePath);
+			}
+		}
+	}
+
+	auto ProjectVersePath = [](FCellResource& CellResource)
+	{
+		return CellResource.VersePath->AsStringView();
+	};
+#endif
+
 	// Build ImportMap
 	{
 		SCOPED_SAVETIMER(UPackage_Save_BuildImportMap);
+		UE_COOK_RESULTPROJECTION_SCOPED(UE::Cook::ResultProjection::PackageAndClass);
 
 		for (TObjectPtr<UObject> Import : SaveContext.GetImports())
 		{
@@ -1338,6 +1412,17 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 			ImportSortHelper.SortImports(Linker);
 		}
 		Linker->Summary.ImportCount = Linker->ImportMap.Num();
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+		for (Verse::VCell* const& Import : SaveContext.GetCellImports())
+		{
+			FCellImport& CellImport = Linker->CellImportMap.Add_GetRef(FCellImport(Import));
+			ensure(Import->GetCppClassInfo()->SerializeIdentity);
+			CellImport.VersePath = VersePathMap[Import];
+		}
+		Algo::SortBy(Linker->CellImportMap, ProjectVersePath);
+#endif
+		Linker->Summary.CellImportCount = Linker->CellImportMap.Num();
 	}
 
 	// Build ExportMap & Package Netplay data
@@ -1365,6 +1450,24 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 			ExportSortHelper.SortExports(Linker);
 		}
 		Linker->Summary.ExportCount = Linker->ExportMap.Num();
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+		Verse::VUniqueString& EmptyVersePath = Verse::VUniqueString::New(Context, "");
+		for (Verse::VCell* const& Export : SaveContext.GetCellExports())
+		{
+			FCellExport& CellExport = Linker->CellExportMap.Add_GetRef(FCellExport(Export));
+			if (Verse::VUniqueString** VersePath = VersePathMap.Find(Export))
+			{
+				CellExport.VersePath = *VersePath;
+			}
+			else
+			{
+				CellExport.VersePath = &EmptyVersePath;
+			}
+		}
+		Algo::SortBy(Linker->CellExportMap, ProjectVersePath);
+#endif
+		Linker->Summary.CellExportCount = Linker->CellExportMap.Num();
 	}
 
 	// Build Linker Reverse Mapping
@@ -1380,6 +1483,21 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 			UObject* Object = Linker->ImportMap[ImportIndex].XObject;
 			check(Object);
 			Linker->ObjectIndicesMap.Add(Object, FPackageIndex::FromImport(ImportIndex));
+		}
+
+		int32 CellExportOffset = Linker->ExportMap.Num();
+		for (int32 CellExportIndex = 0; CellExportIndex < Linker->CellExportMap.Num(); ++CellExportIndex)
+		{
+			Verse::VCell* Cell = Linker->CellExportMap[CellExportIndex].Cell;
+			check(Cell);
+			Linker->CellIndicesMap.Add(Cell, FPackageIndex::FromExport(CellExportOffset + CellExportIndex));
+		}
+		int32 CellImportOffset = Linker->ImportMap.Num();
+		for (int32 CellImportIndex = 0; CellImportIndex < Linker->CellImportMap.Num(); ++CellImportIndex)
+		{
+			Verse::VCell* Cell = Linker->CellImportMap[CellImportIndex].Cell;
+			check(Cell);
+			Linker->CellIndicesMap.Add(Cell, FPackageIndex::FromImport(CellImportOffset + CellImportIndex));
 		}
 	}
 
@@ -1508,6 +1626,15 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 				checkf(false, TEXT("NULL XObject for import - Object: %s Class: %s"), *Import.ObjectName.ToString(), *Import.ClassName.ToString());
 			}
 		}
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+		for (FCellImport& CellImport : Linker->CellImportMap)
+		{
+			Verse::VPackage* VersePackage = Context.PackageForCell(CellImport.Cell);
+			CellImport.PackageIndex = Linker->MapObject(VersePackage->GetUPackage());
+			ensure(!CellImport.PackageIndex.IsNull());
+		}
+#endif
 	}
 	return ReturnSuccessOrCancel();
 }
@@ -1515,6 +1642,8 @@ ESavePackageResult BuildLinker(FSaveContext& SaveContext)
 void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot, FSaveContext& SaveContext)
 {
 	FLinkerSave* Linker = SaveContext.GetLinker();
+	TArray<UE::SavePackageUtilities::FPreloadDependency>& PreloadDependencies = SaveContext.GetPreloadDependencies();
+
 	auto IncludeObjectAsDependency = [Linker, &SaveContext](int32 CallSite, TSet<FPackageIndex>& AddTo, TObjectPtr<UObject> ToTest, UObject* ForObj, bool bMandatory, bool bOnlyIfInLinkerTable)
 	{
 		// Skip transient, editor only, and excluded client/server objects
@@ -1552,7 +1681,7 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 					AddTo.Add(Index);
 					return;
 				}
-				else if (!SaveContext.IsUnsaveable(ToTest))
+				else if (!SaveContext.IsUnsaveable(ToTest, SaveContext.GetCachedObjectStatus(ToTest)))
 				{
 					UE_CLOG(Outermost->HasAnyPackageFlags(PKG_CompiledIn), LogSavePackage, Verbose, TEXT("A compiled in dependency '%s' of '%s' was not actually in the linker tables and so will be ignored (%d)."), *ToTest->GetFullName(), *ForObj->GetFullName(), CallSite);
 					UE_CLOG(!Outermost->HasAnyPackageFlags(PKG_CompiledIn), LogSavePackage, Fatal, TEXT("A dependency '%s' of '%s' was not actually in the linker tables and so will be ignored (%d)."), *ToTest->GetFullName(), *ForObj->GetFullName(), CallSite);
@@ -1677,6 +1806,24 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 						}
 					}
 				}
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+				// TODO: This may make more sense behind something like GetPreloadCellDependencies
+				Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
+				if (Export.Object->IsA(UVerseClass::StaticClass()) || Export.Object->IsA(UVerseStruct::StaticClass()))
+				{
+					// VClass is used to construct VShape during linking.
+					Verse::VClass* Class = CastChecked<UVerseClass>(Export.Object)->Class.Get();
+					SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Class]);
+
+					// Native members are bound via the VPackage during linking.
+					// Their names are VUniqueStrings, which are fully deserialized at creation time.
+					if (Class->IsNativeBound())
+					{
+						Verse::VPackage* VersePackage = &Class->GetPackage();
+						SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[VersePackage]);
+					}
+				}
+#endif
 			}
 			{
 				CreateBeforeSerializationDependencies.Reset();
@@ -1703,26 +1850,61 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 						}
 					}
 				}
+				{
+					const TSet<Verse::VCell*>& CellDeps = SaveContext.GetCellDependencies()[Export.Object];
+					for (Verse::VCell* Cell : CellDeps)
+					{
+						FPackageIndex Dep = Linker->CellIndicesMap.FindRef(Cell);
+						CreateBeforeSerializationDependencies.Add(Dep);
+					}
+				}
 			}
 			{
 				CreateBeforeCreateDependencies.Reset();
 				IncludeIndexAsDependency(CreateBeforeCreateDependencies, Export.OuterIndex);
 				IncludeIndexAsDependency(CreateBeforeCreateDependencies, Export.SuperIndex);
 			}
-			// Currently do not validate the optional context with the edl checker
-			FEDLCookCheckerThreadState* EDLCookChecker = SaveContext.GetCurrentHarvestingRealm() != ESaveRealm::Optional ? SaveContext.GetEDLCookChecker() : nullptr;
-			auto AddArcForDepChecking = [&Linker, &Export, EDLCookChecker](bool bExportIsSerialize, FPackageIndex Dep, bool bDepIsSerialize)
+			auto AddArcForDepChecking = [&Linker, &Export, &PreloadDependencies](bool bExportIsSerialize, FPackageIndex Dep, bool bDepIsSerialize)
 			{
 				check(Export.Object);
 				check(!Dep.IsNull());
-				UObject* DepObject = Dep.IsExport() ? Linker->Exp(Dep).Object : Linker->Imp(Dep).XObject;
-				check(DepObject);
+				UObject* DepObject = nullptr;
+				if (Dep.IsExport())
+				{
+					if (Linker->ExportMap.IsValidIndex(Dep.ToExport()))
+					{
+						DepObject = Linker->Exp(Dep).Object;
+						check(DepObject);
+					}
+					else
+					{
+						int32 CellExport = Dep.ToExport() - Linker->ExportMap.Num();
+						check(Linker->CellExportMap.IsValidIndex(CellExport));
+						check(Linker->CellExportMap[CellExport].Cell);
+					}
+				}
+				else
+				{
+					if (Linker->ImportMap.IsValidIndex(Dep.ToImport()))
+					{
+						DepObject = Linker->Imp(Dep).XObject;
+						check(DepObject);
+					}
+					else
+					{
+						int32 CellImport = Dep.ToImport() - Linker->ImportMap.Num();
+						check(Linker->CellImportMap.IsValidIndex(CellImport));
+						check(Linker->CellImportMap[CellImport].Cell);
+					}
+				}
 
 				Linker->DepListForErrorChecking.Add(Dep);
-				if (EDLCookChecker)
-				{
-					EDLCookChecker->AddArc(DepObject, bDepIsSerialize, Export.Object, bExportIsSerialize);
-				}
+				PreloadDependencies.Add({
+					.SourceObject = Export.Object,
+					.TargetObject = DepObject,
+					.bSourceIsSerialize = bExportIsSerialize,
+					.bTargetIsSerialize = bDepIsSerialize
+					});
 			};
 
 			for (FPackageIndex Index : SerializationBeforeSerializationDependencies)
@@ -1791,6 +1973,105 @@ void SavePreloadDependencies(FStructuredArchive::FRecord& StructuredArchiveRoot,
 			}
 		}
 		UE_LOG(LogSavePackage, VeryVerbose, TEXT("Saved %d dependencies for %d exports."), Linker->Summary.PreloadDependencyCount, Linker->ExportMap.Num());
+
+		for (int32 CellExportIndex = 0; CellExportIndex < Linker->CellExportMap.Num(); ++CellExportIndex)
+		{
+			FCellExport& Export = Linker->CellExportMap[CellExportIndex];
+			check(Export.Cell);
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+			{
+				// TODO: These may make more sense behind something like GetPreloadCellDependencies
+				SerializationBeforeSerializationDependencies.Reset();
+				if (Verse::VMapBase* Map = Export.Cell->DynamicCast<Verse::VMapBase>())
+				{
+					// Map keys are compared during insertion.
+					for (TPair<Verse::VValue, Verse::VValue> Pair : *Map)
+					{
+						if (Verse::VCell* Key = Pair.Key.ExtractCell())
+						{
+							SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Key]);
+						}
+					}
+				}
+				if (Verse::VClass* Class = Export.Cell->DynamicCast<Verse::VClass>())
+				{
+					// VClass and VArchetype hierarchy is used when constructing VShapes.
+					// This is done both by UVerseClass/UVerseStruct linking and VValueObject serialization.
+					for (Verse::TWriteBarrier<Verse::VClass>& Inherited : Class->GetInherited())
+					{
+						SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Inherited.Get()]);
+					}
+					Verse::VArchetype& Archetype = Class->GetArchetype();
+					SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[&Archetype]);
+					for (int32 Index = 0; Index < Archetype.NumEntries; ++Index)
+					{
+						Verse::VArchetype::VEntry& Entry = Archetype.Entries[Index];
+						// TODO: VTypes also depend on their component types (array element, etc.)
+						if (Verse::VCell* Type = Entry.Type.Get().ExtractCell())
+						{
+							SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Type]);
+						}
+						if (Verse::VCell* Value = Entry.Value.Get().ExtractCell())
+						{
+							SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[Value]);
+						}
+					}
+				}
+				if (Verse::VValueObject* Object = Export.Cell->DynamicCast<Verse::VValueObject>())
+				{
+					Verse::VClass& Class = Object->GetEmergentType()->Type->StaticCast<Verse::VClass>();
+					SerializationBeforeSerializationDependencies.Add(Linker->CellIndicesMap[&Class]);
+				}
+			}
+#endif
+			{
+				CreateBeforeSerializationDependencies.Reset();
+				{
+					const TSet<TObjectPtr<UObject>>& Depends = SaveContext.GetCellObjectDependencies()[Export.Cell];
+					for (TObjectPtr<UObject> Object : Depends)
+					{
+						FPackageIndex Dep = Linker->ObjectIndicesMap.FindRef(Object);
+						IncludeIndexAsDependency(CreateBeforeSerializationDependencies, Dep);
+					}
+				}
+				{
+					const TSet<Verse::VCell*>& CellDeps = SaveContext.GetCellCellDependeices()[Export.Cell];
+					for (Verse::VCell* Cell : CellDeps)
+					{
+						FPackageIndex Dep = Linker->CellIndicesMap.FindRef(Cell);
+						CreateBeforeSerializationDependencies.Add(Dep);
+					}
+				}
+			}
+
+			for (FPackageIndex Index : SerializationBeforeSerializationDependencies)
+			{
+				if (Export.FirstExportDependency == -1)
+				{
+					Export.FirstExportDependency = Linker->Summary.PreloadDependencyCount;
+					check(Export.SerializationBeforeSerializationDependencies == 0 && Export.CreateBeforeSerializationDependencies == 0);
+				}
+				Linker->Summary.PreloadDependencyCount++;
+				Export.SerializationBeforeSerializationDependencies++;
+				DepedenciesStream.EnterElement() << Index;
+			}
+			for (FPackageIndex Index : CreateBeforeSerializationDependencies)
+			{
+				if (SerializationBeforeSerializationDependencies.Contains(Index))
+				{
+					continue;
+				}
+				if (Export.FirstExportDependency == -1)
+				{
+					Export.FirstExportDependency = Linker->Summary.PreloadDependencyCount;
+					check(Export.SerializationBeforeSerializationDependencies == 0 && Export.CreateBeforeSerializationDependencies == 0);
+				}
+				Linker->Summary.PreloadDependencyCount++;
+				Export.CreateBeforeSerializationDependencies++;
+				DepedenciesStream.EnterElement() << Index;
+			}
+		}
 	}
 }
 
@@ -1871,7 +2152,6 @@ ESavePackageResult WritePackageHeader(FStructuredArchive::FRecord& StructuredArc
 #if WITH_EDITOR
 	FArchiveStackTraceIgnoreScope IgnoreDiffScope(SaveContext.IsIgnoringHeaderDiff());
 #endif
-	TGuardValue<bool> Guard(Linker->bIsWritingHeader, true);
 
 	// Write Dummy Summary
 	{
@@ -1892,6 +2172,8 @@ ESavePackageResult WritePackageHeader(FStructuredArchive::FRecord& StructuredArc
 
 	// Write Soft Object Paths
 	{
+		TGuardValue<bool> Guard(Linker->bIsWritingHeaderSoftObjectPaths, true);
+
 		SCOPED_SAVETIMER(UPackage_Save_SaveSoftObjectPaths);
 		// Save soft object paths references
 		Linker->Summary.SoftObjectPathsOffset = (int32)Linker->Tell();
@@ -1909,6 +2191,15 @@ ESavePackageResult WritePackageHeader(FStructuredArchive::FRecord& StructuredArc
 		SCOPED_SAVETIMER(UPackage_Save_WriteGatherableTextData);
 		WriteGatherableText(StructuredArchiveRoot, SaveContext);
 	}
+
+#if WITH_METADATA
+	// Save MetaData
+	if (!SaveContext.IsCooking())
+	{
+		SCOPED_SAVETIMER(UPackage_Save_WriteMetaData);
+		UE::SavePackageUtilities::SaveMetaData(SaveContext.GetPackage(), Linker, StructuredArchiveRoot);
+	}
+#endif
 
 	// Save Dummy Import Map, overwritten later.
 	{
@@ -1931,6 +2222,24 @@ ESavePackageResult WritePackageHeader(FStructuredArchive::FRecord& StructuredArc
 		}
 	}
 	SaveContext.OffsetAfterExportMap = (int32)Linker->Tell();
+
+	// Save Dummy Cell Import Map, overwritten later.
+	{
+		Linker->Summary.CellImportOffset = (int32)Linker->Tell();
+		for (FCellImport& CellImport : Linker->CellImportMap)
+		{
+			*Linker << CellImport;
+		}
+	}
+
+	// Save Dummy Cell Export Map, overwritten later.
+	{
+		Linker->Summary.CellExportOffset = (int32)Linker->Tell();
+		for (FCellExport& CellExport : Linker->CellExportMap)
+		{
+			*Linker << CellExport;
+		}
+	}
 
 	// Save Depend Map
 	{
@@ -2065,11 +2374,20 @@ ESavePackageResult WritePackageTextHeader(FStructuredArchive::FRecord& Structure
 		SCOPED_SAVETIMER(UPackage_Save_SaveThumbnails);
 		UE::SavePackageUtilities::SaveThumbnails(SaveContext.GetPackage(), Linker, StructuredArchiveRoot.EnterField(TEXT("Thumbnails")));
 	}
+
 	// Save level information used by World browser
 	{
 		SCOPED_SAVETIMER(UPackage_Save_WorldLevelData);
 		UE::SavePackageUtilities::SaveWorldLevelInfo(SaveContext.GetPackage(), Linker, StructuredArchiveRoot);
 	}
+
+#if WITH_METADATA
+	// Save meta data information
+	{
+		SCOPED_SAVETIMER(UPackage_Save_WriteMetaData);
+		UE::SavePackageUtilities::SaveMetaData(SaveContext.GetPackage(), Linker, StructuredArchiveRoot);
+	}
+#endif
 
 	return ReturnSuccessOrCancel();
 }
@@ -2116,6 +2434,8 @@ ESavePackageResult WritePackageTextHeader(FStructuredArchive::FRecord& Structure
 		SCOPED_SAVETIMER(UPackage_Save_SaveExport);
 		SCOPED_SAVETIMER_TEXT(*WriteToString<128>(GetClassTraceScope(Export.Object), TEXT("_SaveSerialize")));
 
+		UE::FScopedObjectSerializeContext ObjectSerializeContext(Export.Object, Linker);
+
 		Export.SerialOffset = ExportsArchive.Tell();
 		Linker.CurrentlySavingExport = FPackageIndex::FromExport(ExportIndex);
 		Linker.CurrentlySavingExportObject = Export.Object;
@@ -2129,7 +2449,6 @@ ESavePackageResult WritePackageTextHeader(FStructuredArchive::FRecord& Structure
 		}
 		else
 		{
-			TGuardValue<UObject*> GuardSerializedObject(SerializeContext->SerializedObject, Export.Object);
 			Export.Object->Serialize(Linker);
 #if WITH_EDITOR
 			Export.Object->CookAdditionalFiles(SaveContext.GetFilename(), SaveContext.GetTargetPlatform(),
@@ -2158,6 +2477,35 @@ ESavePackageResult WritePackageTextHeader(FStructuredArchive::FRecord& Structure
 		}
 	}
 
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
+	for (int32 CellExportIndex = 0; CellExportIndex < Linker.CellExportMap.Num(); CellExportIndex++)
+	{
+		FCellExport& Export = Linker.CellExportMap[CellExportIndex];
+
+		Export.SerialOffset = ExportsArchive.Tell();
+
+		FExportProxyArchive Ar(ExportsArchive);
+		TGuardValue<FArchive*> GuardSaver(Linker.Saver, &Ar);
+
+		{
+			FStructuredArchiveFromArchive StructuredArchive(Linker);
+			Verse::FStructuredArchiveVisitor Visitor(Context, StructuredArchive.GetSlot().EnterRecord());
+			Export.CppClassInfo->SerializeLayout(Context, Export.Cell, Visitor);
+		}
+
+		Export.SerialLayoutSize = ExportsArchive.Tell() - Export.SerialOffset;
+
+		{
+			FStructuredArchiveFromArchive StructuredArchive(Linker);
+			Verse::FStructuredArchiveVisitor Visitor(Context, StructuredArchive.GetSlot().EnterRecord());
+			Export.Cell->Serialize(Context, Visitor);
+		}
+
+		Export.SerialSize = ExportsArchive.Tell() - Export.SerialOffset;
+	}
+#endif
+
 	return Linker.IsError() ? ESavePackageResult::Error : ReturnSuccessOrCancel();
 }
 
@@ -2167,8 +2515,6 @@ ESavePackageResult WriteExports(FStructuredArchive::FRecord& StructuredArchiveRo
 	SCOPED_SAVETIMER(UPackage_Save_SaveExports);
 	FLinkerSave* Linker = SaveContext.GetLinker();
 	FScopedSlowTask SlowTask((float)Linker->ExportMap.Num(), FText(), SaveContext.IsUsingSlowTask());
-
-	FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
 
 	FStructuredArchive::FRecord ExportsRecord = StructuredArchiveRoot.EnterRecord(TEXT("Exports"));
 
@@ -2186,6 +2532,8 @@ ESavePackageResult WriteExports(FStructuredArchive::FRecord& StructuredArchiveRo
 		if (Export.Object)
 		{
 			SCOPED_SAVETIMER(UPackage_Save_SaveExport);
+
+			UE::FScopedObjectSerializeContext ObjectSerializeContext(Export.Object, ExportsRecord.GetUnderlyingArchive());
 
 			// Save the object data.
 			Export.SerialOffset = Linker->Tell();
@@ -2217,8 +2565,6 @@ ESavePackageResult WriteExports(FStructuredArchive::FRecord& StructuredArchiveRo
 			}
 			else
 			{
-				TGuardValue<UObject*> GuardSerializedObject(SerializeContext->SerializedObject, Export.Object);
-
 				if (bSupportsText)
 				{
 					FStructuredArchive::FRecord ExportRecord = ExportSlot.EnterRecord();
@@ -2509,6 +2855,29 @@ ESavePackageResult UpdatePackageHeader(FStructuredArchive::FRecord& StructuredAr
 		check(Linker->Tell() == SaveContext.OffsetAfterExportMap);
 	}
 
+	// Write Real Cell Import Map
+	if (!SaveContext.IsTextFormat())
+	{
+		Linker->Seek(Linker->Summary.CellImportOffset);
+		FStructuredArchive::FStream CellExportTableStream = StructuredArchiveRoot.EnterStream(TEXT("CellImportTable"));
+
+		for (FCellImport& CellImport : Linker->CellImportMap)
+		{
+			CellExportTableStream.EnterElement() << CellImport;
+		}
+	}
+	// Write Real Cell Export Map
+	if (!SaveContext.IsTextFormat())
+	{
+		Linker->Seek(Linker->Summary.CellExportOffset);
+		FStructuredArchive::FStream CellExportTableStream = StructuredArchiveRoot.EnterStream(TEXT("CellExportTable"));
+
+		for (FCellExport& CellExport : Linker->CellExportMap)
+		{
+			CellExportTableStream.EnterElement() << CellExport;
+		}
+	}
+
 	// Figure out if at leat one export is marked as an asset
 	bool bContainsAsset = false;
 	for (FObjectExport& Export : Linker->ExportMap)
@@ -2576,7 +2945,25 @@ ESavePackageResult UpdatePackageHeader(FStructuredArchive::FRecord& StructuredAr
 
 		if (!SaveContext.IsTextFormat())
 		{
+			// Seek to beginning of the file to overwrite the previously-written placeholder Summary.
 			Linker->Seek(0);
+			// For the upcoming calculation of the SavedHash, set a placeholder SavedHash of 0.
+			// We overwrite this in FinalizeFile.
+#if WITH_EDITORONLY_DATA
+			Linker->Summary.SetSavedHash(FIoHash());
+#endif
+		}
+		else
+		{
+			// Calculating a SaveHash for text-based format is not yet implemented, and it's not clear what it should
+			// be; should it be a hash of the text file? Should we save the file to binary to calculate the SaveHash
+			// and then save it to text and write in the calculated SaveHash?
+			// For now, just copy the original SaveHash from the package.
+#if WITH_EDITORONLY_DATA
+			FIoHash SavedHash = SaveContext.GetPackage()->GetSavedHash();
+			SaveContext.PackageSavedHash = SavedHash;
+			Linker->Summary.SetSavedHash(SavedHash);
+#endif
 		}
 		{
 			StructuredArchiveRoot.EnterField(TEXT("Summary")) << Linker->Summary;
@@ -2594,44 +2981,157 @@ ESavePackageResult UpdatePackageHeader(FStructuredArchive::FRecord& StructuredAr
 	return ReturnSuccessOrCancel();
 }
 
+static bool TryCalculateSavedHashAndWriteItBackToMemoryWriter(FLargeMemoryWriter* Writer,
+	FPackageFileSummary& Summary, FStringView PackageDebugName, FIoHash& OutSavedHash)
+{
+#if WITH_EDITORONLY_DATA
+	// We only hash the Header+Exports archive up to PayloadTocOffset. The package trailer is written after that point,
+	// and can be stored in other files rather than appended to the end of the Header+Exports file depending on user
+	// settings. The hashes for the contents of the packageheader are embedded in the BulkDatas that store their bytes
+	// in it, so its bytes are incorporated into our hash of the Header+Exports bytes which include those hashes.
+	//
+	// Our SavedHash does not yet include the data in the CreatePayloadSidecarFile file, that feature is not currently
+	// used and we expect to remove it.
+	//
+	// Our SaveHash does not include data in the separate .ubulk file created when cooking; this is okay for the same
+	// reason as the packagetrailer: the hash of the bytes of the bulk data are included in the bulkdata structs that
+	// we do serialize.
+	int64 HashEnd = Summary.PayloadTocOffset > 0 ? Summary.PayloadTocOffset : Writer->TotalSize();
+
+	OutSavedHash = FIoHash::HashBuffer(Writer->GetData(), HashEnd);
+	Summary.SetSavedHash(OutSavedHash);
+
+	int64 SavedHashOffset = Summary.GetSavedHashRelativeOffset();
+	if (SavedHashOffset < 0 
+		|| SavedHashOffset + static_cast<int64>(sizeof(FIoHash)) > Writer->TotalSize())
+	{
+		UE_LOG(LogSavePackage, Error,
+			TEXT("Error writing PackageSaveHash for '%.*s': GetSavedHashRelativeOffset out of range: %" INT64_FMT " not in (0, %" INT64_FMT ")."),
+			PackageDebugName.Len(), PackageDebugName.GetData(), SavedHashOffset, Writer->TotalSize());
+		return false;
+	}
+
+	int64 SavedWriteOffset = Writer->Tell();
+	Writer->Seek(SavedHashOffset);
+	*Writer << OutSavedHash;
+	Writer->Seek(SavedWriteOffset);
+	return true;
+#else
+	OutSavedHash = FIoHash::Zero;
+	return true;
+#endif
+}
+
+static bool TryCalculateSavedHashAndWriteItBackToFile(const FString& Filename,
+	FPackageFileSummary& Summary, bool bByteSwapping, FStringView PackageDebugName, FIoHash& OutSavedHash)
+{
+#if WITH_EDITORONLY_DATA
+	bool bWroteSavedHash = false;
+
+	// See comment on PayloadTocOffset in TryCalculateSavedHashAndWriteItBackToMemoryWriter.
+
+	int64 HashEnd = Summary.PayloadTocOffset > 0 ? Summary.PayloadTocOffset : -1;
+	if (!UE::SavePackageUtilities::TryHashFile(Filename, OutSavedHash, 0 /* RangeStart */, HashEnd))
+	{
+		UE_LOG(LogSavePackage, Error,
+			TEXT("Error writing PackageSaveHash for '%.*s': Could not hash file %s."),
+			PackageDebugName.Len(), PackageDebugName.GetData(), *Filename);
+		return false;
+	}
+	Summary.SetSavedHash(OutSavedHash);
+
+	TUniquePtr<FArchive> ReopenedFile(IFileManager::Get().CreateFileWriter(*Filename, FILEWRITE_Append));
+	if (!ReopenedFile)
+	{
+		UE_LOG(LogSavePackage, Error,
+			TEXT("Error writing PackageSaveHash for '%.*s': Could not open for writing file %s."),
+			PackageDebugName.Len(), PackageDebugName.GetData(), *Filename);
+		return false;
+	}
+
+	int64 SavedHashOffset = Summary.GetSavedHashRelativeOffset();
+	if (SavedHashOffset < 0
+		|| SavedHashOffset + static_cast<int64>(sizeof(FIoHash)) > ReopenedFile->TotalSize())
+	{
+		UE_LOG(LogSavePackage, Error,
+			TEXT("Error writing PackageSaveHash for '%.*s': GetSavedHashRelativeOffset out of range: %" INT64_FMT " not in (0, %" INT64_FMT ")."),
+			PackageDebugName.Len(), PackageDebugName.GetData(), SavedHashOffset, ReopenedFile->TotalSize());
+		return false;
+	}
+
+	ReopenedFile->SetByteSwapping(bByteSwapping);
+	ReopenedFile->Seek(SavedHashOffset);
+	*ReopenedFile << OutSavedHash;
+
+	if (ReopenedFile->IsError())
+	{
+		UE_LOG(LogSavePackage, Error,
+			TEXT("Error writing PackageSaveHash for '%.*s': Write failed to file %s."),
+			PackageDebugName.Len(), PackageDebugName.GetData(), *Filename);
+		return false;
+	}
+
+	return true;
+#else
+	OutSavedHash = FIoHash::Zero;
+	return true;
+#endif
+}
+
 ESavePackageResult FinalizeFile(FStructuredArchive::FRecord& StructuredArchiveRoot, FSaveContext& SaveContext)
 {
 	SCOPED_SAVETIMER(UPackage_Save_FinalizeFile);
 
+	FIoHash SavedHash;
+
 	FSavePackageContext* SavePackageContext = SaveContext.GetSavePackageContext();
 	IPackageWriter* PackageWriter = SavePackageContext ? SavePackageContext->PackageWriter : nullptr;
-	if (PackageWriter || SaveContext.IsSaveToMemory())
+	bool bIsOptionalRealm = SaveContext.GetCurrentHarvestingRealm() == ESaveRealm::Optional;
+	FLinkerSave* Linker = SaveContext.GetLinker();
+	if (PackageWriter)
 	{
-		bool bIsOptionalRealm = SaveContext.GetCurrentHarvestingRealm() == ESaveRealm::Optional;
-		FLinkerSave* Linker = SaveContext.GetLinker();
-		UE_LOG(LogSavePackage, VeryVerbose, TEXT("Async saving from memory to '%s'"), SaveContext.GetFilename());
 		FLargeMemoryWriter* Writer = static_cast<FLargeMemoryWriter*>(Linker->Saver);
-
-		if (PackageWriter)
+		if (!TryCalculateSavedHashAndWriteItBackToMemoryWriter(Writer, Linker->Summary,
+			SaveContext.GetFilename(), SavedHash))
 		{
-			IPackageWriter::FPackageInfo PackageInfo;
-			PackageInfo.PackageName = SaveContext.GetPackage()->GetFName();
-			// Adjust LooseFilePath if needed
-			if (bIsOptionalRealm)
-			{
-				// Optional output have the form PackagePath.o.ext
-				PackageInfo.LooseFilePath = FPathViews::ChangeExtension(SaveContext.GetFilename(), TEXT("o.") + FPaths::GetExtension(SaveContext.GetFilename()));
-				PackageInfo.MultiOutputIndex = 1;
-			}
-			else
-			{
-				PackageInfo.LooseFilePath = SaveContext.GetFilename();
-			}
-			PackageInfo.HeaderSize = Linker->Summary.TotalHeaderSize;
+			return ESavePackageResult::Error;
+		}
 
-			FPackageId PackageId = FPackageId::FromName(PackageInfo.PackageName);
-			PackageInfo.ChunkId = CreateIoChunkId(PackageId.Value(), PackageInfo.MultiOutputIndex, EIoChunkType::ExportBundleData);
-
-			PackageWriter->WritePackageData(PackageInfo, *Writer, Linker->FileRegions);
+		IPackageWriter::FPackageInfo PackageInfo;
+		PackageInfo.PackageName = SaveContext.GetPackage()->GetFName();
+		// Adjust LooseFilePath if needed
+		if (bIsOptionalRealm)
+		{
+			// Optional output have the form PackagePath.o.ext
+			PackageInfo.LooseFilePath = FPathViews::ChangeExtension(SaveContext.GetFilename(), TEXT("o.") + FPaths::GetExtension(SaveContext.GetFilename()));
+			PackageInfo.MultiOutputIndex = 1;
 		}
 		else
 		{
-			checkf(!SaveContext.IsCooking(), TEXT("Cooking requires a PackageWriter"));
+			PackageInfo.LooseFilePath = SaveContext.GetFilename();
+		}
+		PackageInfo.HeaderSize = Linker->Summary.TotalHeaderSize;
+
+		FPackageId PackageId = FPackageId::FromName(PackageInfo.PackageName);
+		PackageInfo.ChunkId = CreateIoChunkId(PackageId.Value(), PackageInfo.MultiOutputIndex, EIoChunkType::ExportBundleData);
+
+		PackageWriter->WritePackageData(PackageInfo, *Writer, Linker->FileRegions);
+		SaveContext.CloseLinkerArchives();
+	}
+	else
+	{
+		check(!SaveContext.IsCooking()); // Cooking requires a PackageWriter
+		check(!bIsOptionalRealm); // OptionalRealm is only supported when cooking.
+
+		if (SaveContext.IsSaveToMemory())
+		{
+			FLargeMemoryWriter* Writer = static_cast<FLargeMemoryWriter*>(Linker->Saver);
+			if (!TryCalculateSavedHashAndWriteItBackToMemoryWriter(Writer, Linker->Summary,
+				SaveContext.GetFilename(), SavedHash))
+			{
+				return ESavePackageResult::Error;
+			}
+
 			EAsyncWriteOptions WriteOptions(EAsyncWriteOptions::None);
 
 			// Add the uasset file to the list of output files
@@ -2643,52 +3143,105 @@ ESavePackageResult FinalizeFile(FStructuredArchive::FRecord& StructuredArchiveRo
 			{
 				UE::SavePackageUtilities::AsyncWriteFile(WriteOptions, Entry);
 			}
+			SaveContext.CloseLinkerArchives();
 		}
-		SaveContext.CloseLinkerArchives();
-	}
-	else
-	{
-		// Destroy archives used for saving, closing file handle.
-		if (SaveContext.CloseLinkerArchives() == false)
+		else if (!SaveContext.IsTextFormat())
 		{
-			UE_LOG(LogSavePackage, Error, TEXT("Error writing temp file '%s' for '%s'"),
-				SaveContext.GetTempFilename().IsSet() ? *SaveContext.GetTempFilename().GetValue() : TEXT("UNKNOWN"), SaveContext.GetFilename());
-			return ESavePackageResult::Error;
+			checkf(SaveContext.GetTempFilename().IsSet(),
+				TEXT("The package should've been saved to a tmp file first! (%s)"), SaveContext.GetFilename());
+			const FString* TempFilename = SaveContext.GetTempFilename().GetPtrOrNull();
+
+			// Destroy archives used for saving, closing file handle.
+			if (SaveContext.CloseLinkerArchives() == false)
+			{
+				UE_LOG(LogSavePackage, Error, TEXT("Error writing temp file '%s' for '%s'"),
+					**TempFilename, SaveContext.GetFilename());
+				return ESavePackageResult::Error;
+			}
+
+			if (!TryCalculateSavedHashAndWriteItBackToFile(*TempFilename, Linker->Summary,
+				Linker->IsByteSwapping(), SaveContext.GetFilename(), SavedHash))
+			{
+				return ESavePackageResult::Error;
+			}
+
+			// Move file to its real destination
+
+			// Add the .uasset file to the list of output files
+			// TODO: Fix the 0 size, it isn't used after this point but needs to be cleaned up.
+			SaveContext.AdditionalPackageFiles.Emplace(SaveContext.GetFilename(), *TempFilename, 0);
+
+			ESavePackageResult FinalizeResult = UE::SavePackageUtilities::FinalizeTempOutputFiles(
+				SaveContext.GetTargetPackagePath(), SaveContext.AdditionalPackageFiles, SaveContext.GetFinalTimestamp());
+
+			SaveContext.SetTempFilename(TOptional<FString>());
+			TempFilename = nullptr;
+
+			if (FinalizeResult != ESavePackageResult::Success)
+			{
+				if (SaveContext.IsGenerateSaveError())
+				{
+					UE_LOG(LogSavePackage, Error, TEXT("%s"),
+						*FString::Printf(TEXT("Error saving '%s'"), SaveContext.GetFilename()));
+					SaveContext.GetError()->Logf(ELogVerbosity::Warning, TEXT("%s"),
+						*FText::Format(NSLOCTEXT("Core", "SaveWarning", "Error saving '{0}'"),
+							FText::FromString(FString(SaveContext.GetFilename()))).ToString());
+				}
+				else
+				{
+					UE_LOG(LogSavePackage, Warning, TEXT("Error saving '%s'"), SaveContext.GetFilename());
+				}
+				return FinalizeResult;
+			}
 		}
-
-		// Move file to its real destination
-		checkf(SaveContext.GetTempFilename().IsSet(), TEXT("The package should've been saved to a tmp file first! (%s)"), SaveContext.GetFilename());
-
-		// When saving in text format we will have two temp files, so we need to manually delete the non-textbased one
-		if (SaveContext.IsTextFormat())
+		else
 		{
+			// Destroy archives used for saving, closing file handle.
+			if (SaveContext.CloseLinkerArchives() == false)
+			{
+				UE_LOG(LogSavePackage, Error, TEXT("Error writing temp file '%s' for '%s'"),
+					SaveContext.GetTempFilename().IsSet() ? *SaveContext.GetTempFilename().GetValue() : TEXT("UNKNOWN"), SaveContext.GetFilename());
+				return ESavePackageResult::Error;
+			}
+
+			// SaveHash was written when writing the PackageSummary in UpdatePackageHeader.
+			SavedHash = SaveContext.PackageSavedHash;
+
+			// When saving in text format we will have two temp files, so we need to manually delete the non-textbased one
+			check(SaveContext.GetTempFilename().IsSet());
 			check(SaveContext.GetTextFormatTempFilename().IsSet());
 			IFileManager::Get().Delete(*SaveContext.GetTempFilename().GetValue());
 			SaveContext.SetTempFilename(SaveContext.GetTextFormatTempFilename());
 			SaveContext.SetTextFormatTempFilename(TOptional<FString>());
-		}
 
-		// Add the .uasset file to the list of output files (TODO: Fix the 0 size, it isn't used after this point but needs to be cleaned up)
-		SaveContext.AdditionalPackageFiles.Emplace(SaveContext.GetFilename(), SaveContext.GetTempFilename().GetValue(), 0);
+			// Add the .utxt file to the list of output files
+			// TODO: Fix the 0 size, it isn't used after this point but needs to be cleaned up.
+			SaveContext.AdditionalPackageFiles.Emplace(SaveContext.GetFilename(), SaveContext.GetTempFilename().GetValue(), 0);
 
-		ESavePackageResult FinalizeResult = UE::SavePackageUtilities::FinalizeTempOutputFiles(SaveContext.GetTargetPackagePath(), SaveContext.AdditionalPackageFiles,
-			SaveContext.GetFinalTimestamp());
-		
-		SaveContext.SetTempFilename(TOptional<FString>());
+			ESavePackageResult FinalizeResult = UE::SavePackageUtilities::FinalizeTempOutputFiles(SaveContext.GetTargetPackagePath(), SaveContext.AdditionalPackageFiles,
+				SaveContext.GetFinalTimestamp());
 
-		if (FinalizeResult != ESavePackageResult::Success)
-		{
-			if (SaveContext.IsGenerateSaveError())
+			SaveContext.SetTempFilename(TOptional<FString>());
+
+			if (FinalizeResult != ESavePackageResult::Success)
 			{
-				UE_LOG(LogSavePackage, Error, TEXT("%s"), *FString::Printf(TEXT("Error saving '%s'"), SaveContext.GetFilename()));
-				SaveContext.GetError()->Logf(ELogVerbosity::Warning, TEXT("%s"), *FText::Format(NSLOCTEXT("Core", "SaveWarning", "Error saving '{0}'"), FText::FromString(FString(SaveContext.GetFilename()))).ToString());
+				if (SaveContext.IsGenerateSaveError())
+				{
+					UE_LOG(LogSavePackage, Error, TEXT("%s"), *FString::Printf(TEXT("Error saving '%s'"), SaveContext.GetFilename()));
+					SaveContext.GetError()->Logf(ELogVerbosity::Warning, TEXT("%s"), *FText::Format(NSLOCTEXT("Core", "SaveWarning", "Error saving '{0}'"), FText::FromString(FString(SaveContext.GetFilename()))).ToString());
+				}
+				else
+				{
+					UE_LOG(LogSavePackage, Warning, TEXT("%s"), *FString::Printf(TEXT("Error saving '%s'"), SaveContext.GetFilename()));
+				}
+				return FinalizeResult;
 			}
-			else
-			{
-				UE_LOG(LogSavePackage, Warning, TEXT("%s"), *FString::Printf(TEXT("Error saving '%s'"), SaveContext.GetFilename()));
-			}
-			return FinalizeResult;
 		}
+	}
+
+	if (SaveContext.GetCurrentHarvestingRealm() != ESaveRealm::Optional)
+	{
+		SaveContext.PackageSavedHash = SavedHash;
 	}
 
 	return ESavePackageResult::Success;
@@ -2710,7 +3263,10 @@ ESavePackageResult BeginCachePlatformCookedData(FSaveContext& SaveContext)
 	TArray<UObject*> ObjectsInPackage;
 	UPackage* Package = SaveContext.GetPackage();
 	GetObjectsWithPackage(Package, ObjectsInPackage);
-	ObjectsInPackage.RemoveAllSwap([&SaveContext](UObject* Object) { return SaveContext.IsUnsaveable(Object); });
+	ObjectsInPackage.RemoveAllSwap([&SaveContext](UObject* Object)
+		{
+			return SaveContext.IsUnsaveable(Object, SaveContext.GetCachedObjectStatus(Object));
+		});
 
 	// Call the PackageWriter to dispatch the BeginCache calls
 	ICookedPackageWriter::FBeginCacheForCookedPlatformDataInfo Info{
@@ -2730,16 +3286,51 @@ ESavePackageResult BeginCachePlatformCookedData(FSaveContext& SaveContext)
 #endif
 }
 
+/** 
+ * Archive used during post save serialization.
+ * It ignores serialization of primitive types. It is just used to provide a callback hook for UStruct::Serialize and UObject::Serialize to execute custom code.
+ */
+class FPostSaveArchive : public UE::SavePackageUtilities::Private::FArchiveSavePackageCollector
+{
+public:
+	FPostSaveArchive(FSaveContext& InContext)
+		: FArchiveSavePackageCollector(InContext.GetArchiveSavePackageData(), InContext.IsFilterEditorOnly(),
+			InContext.IsSaveUnversionedProperties(), InContext.IsCooking())
+	{
+		//disable the delta serialization to make sure the objects are serialized no matter what.
+		ArNoDelta = true;
+		ArNoIntraPropertyDelta = true;
+	}
+};
+
 void PostSavePackage(FSaveContext& SaveContext)
 {
 	UPackage* Package = SaveContext.GetPackage();
 	// restore initial packages flags since the save can currently mutate the package flags in an undesirable fashion, (i.e. clearing/adding editor only filtering)
 	Package->SetPackageFlagsTo(SaveContext.GetInitialPackageFlags());
 
-	// Do not run the rest of post save and send out events if the save wasn't succesful
+	// Call PostSave serialization
+	{
+		FPostSaveArchive PostSaveArchive(SaveContext);
+
+		const TSet<UObject*>& ObjectsToSerialize = SaveContext.GetPostSaveObjectsToSerialize();
+		for (UObject* Object : ObjectsToSerialize)
+		{
+			Object->Serialize(PostSaveArchive);
+		}
+	}
+
+	// If the save wasn't successful, do not run operations that update the in-memory package to match the on-disk package, and do not broadcast
+	// that the package was saved.
 	if (SaveContext.Result != ESavePackageResult::Success)
 	{
 		return;
+	}
+
+	// Clear dirty flag if desired
+	if (!SaveContext.IsKeepDirty())
+	{
+		SaveContext.GetPackage()->SetDirtyFlag(false);
 	}
 
 	// then adjust flags that should be modified at the outcome of a save
@@ -2786,6 +3377,21 @@ void PostSavePackage(FSaveContext& SaveContext)
 	}
 #endif
 
+	// update data on the Package about its disk data (path, savedhash, etc) if we're saving to a valid mounted path
+	// and we aren't currently cooking
+	const FPackagePath& PackagePath = SaveContext.GetTargetPackagePath();
+	if (SaveContext.IsUpdatingLoadedPath())
+	{
+#if WITH_EDITOR
+		Package->SetLoadedPath(PackagePath);
+#endif
+		// Calling a function on SaveContext is required because SetFileSize is private and SaveContext is a friend.
+		SaveContext.UpdatePackageFileSize(SaveContext.PackageHeaderAndExportSize);
+#if WITH_EDITORONLY_DATA
+		Package->SetSavedHash(SaveContext.PackageSavedHash);
+#endif
+	}
+
 	// Send a message that the package was saved
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
 	UPackage::PackageSavedEvent.Broadcast(SaveContext.GetFilename(), Package);
@@ -2793,15 +3399,6 @@ void PostSavePackage(FSaveContext& SaveContext)
 	FObjectSaveContextData& ObjectSaveContext = SaveContext.GetObjectSaveContext();
 	ObjectSaveContext.Object = nullptr;
 	UPackage::PackageSavedWithContextEvent.Broadcast(SaveContext.GetFilename(), Package, FObjectPostSaveContext(ObjectSaveContext));
-
-	// update the internal package filename path if we're saving to a valid mounted path and we aren't currently cooking
-#if WITH_EDITOR
-	const FPackagePath& PackagePath = SaveContext.GetTargetPackagePath();
-	if (SaveContext.IsUpdatingLoadedPath())
-	{
-		Package->SetLoadedPath(PackagePath);
-	}
-#endif
 }
 
 ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContext, ESaveRealm HarvestingContextToSave)
@@ -2857,18 +3454,6 @@ ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContext, ESaveRealm Har
 		return SaveContext.Result;
 	}
 
-	// SHA Generation
-	TArray<uint8>* ScriptSHABytes = nullptr;
-	{
-		// look for this package in the list of packages to generate script SHA for 
-		ScriptSHABytes = FLinkerSave::PackagesToScriptSHAMap.Find(*FPaths::GetBaseFilename(SaveContext.GetFilename()));
-		// if we want to generate the SHA key, start tracking script writes
-		if (ScriptSHABytes)
-		{
-			SaveContext.GetLinker()->StartScriptSHAGeneration();
-		}
-	}
-
 	// Write Exports 
 	{
 		SlowTask.EnterProgressFrame();
@@ -2909,6 +3494,13 @@ ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContext, ESaveRealm Har
 						Export.SerialOffset += Linker.Summary.TotalHeaderSize;
 					}
 				}
+				for (FCellExport& CellExport : Linker.CellExportMap)
+				{
+					if (CellExport.Cell)
+					{
+						CellExport.SerialOffset += Linker.Summary.TotalHeaderSize;
+					}
+				}
 			}
 		}
 		else
@@ -2941,20 +3533,6 @@ ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContext, ESaveRealm Har
 			return SaveContext.Result;
 		}
 		SaveContext.GetLinker()->OnPostSaveBulkData();
-	}
-
-	// Get SHA Key
-	{
-		// if we want to generate the SHA key, get it out now that the package has finished saving
-		if (ScriptSHABytes && SaveContext.GetLinker()->ContainsCode())
-		{
-			// make space for the 20 byte key
-			ScriptSHABytes->Empty(20);
-			ScriptSHABytes->AddUninitialized(20);
-
-			// retrieve it
-			SaveContext.GetLinker()->GetScriptSHAKey(ScriptSHABytes->GetData());
-		}
 	}
 
 	IPackageWriter* PackageWriter = SaveContext.GetPackageWriter();
@@ -3045,10 +3623,6 @@ ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContext, ESaveRealm Har
  */
 ESavePackageResult InnerSave(FSaveContext& SaveContext)
 {
-	SaveContext.SetEDLCookChecker(&FEDLCookCheckerThreadState::Get());
-
-	UE::FScopedIDOSerializationContext IDOSaveContext(!SaveContext.IsCooking());
-
 	// Create slow task dialog if needed
 	const int32 TotalSaveSteps = 3;
 	FScopedSlowTask SlowTask(TotalSaveSteps, FText(), SaveContext.IsUsingSlowTask());
@@ -3071,7 +3645,10 @@ ESavePackageResult InnerSave(FSaveContext& SaveContext)
 	}
 
 	// @todo: Need to adjust GIsSavingPackage to properly prevent generating reference once, package harvesting is done
-	// GIsSavingPackage is too harsh however, since it should be scope only to the current package
+	// GIsSavingPackage is too harsh however, since it should be scope only to the current package.
+	//
+	// Note: ValidateIllegalReferences will temporarily override FScopedSavingFlag's setting of GIsSavingPackage
+	// when illegal references are detected.
 	FScopedSavingFlag IsSavingFlag(SaveContext.IsConcurrent(), SaveContext.GetPackage());
 
 	// Split the save context into its harvested contexts,
@@ -3099,6 +3676,9 @@ ESavePackageResult InnerSave(FSaveContext& SaveContext)
 	// Mark the Package RF_Loaded after its been serialized. 
 	// This was already done for each object in the package in SaveHarvestedRealms
 	SaveContext.GetPackage()->SetFlags(RF_WasLoaded | RF_LoadCompleted);
+#if WITH_EDITORONLY_DATA
+	SaveContext.GetPackage()->SetHasBeenEndLoaded(true);
+#endif // WITH_EDITORONLY_DATA
 
 	return SaveContext.Result;
 }
@@ -3239,23 +3819,6 @@ FSavePackageResultStruct UPackage::Save2(UPackage* InPackage, UObject* InAsset, 
 		// in case of failure or cancellation, do not exit here, still run cleanup (e.g. PostSaveRoot)
 	}
 
-	SlowTask.EnterProgressFrame();
-	// If the save was successful, update dirty flag and file size if desired
-	if (SaveContext.Result == ESavePackageResult::Success)
-	{
-		// Clear dirty flag if desired
-		if (!SaveContext.IsKeepDirty())
-		{
-			SaveContext.GetPackage()->SetDirtyFlag(false);
-		}
-
-		// Update package FileSize value
-		if (SaveContext.IsUpdatingLoadedPath())
-		{
-			SaveContext.UpdatePackageFileSize(SaveContext.PackageHeaderAndExportSize);
-		}
-	}
-
 	// PostSave Asset
 	SlowTask.EnterProgressFrame();
 	if (SaveContext.GetPostSaveRootRequired() && SaveContext.GetAsset())
@@ -3344,22 +3907,6 @@ ESavePackageResult UPackage::SaveConcurrent(TArrayView<FPackageSaveInfo> InPacka
 		SCOPED_SAVETIMER(UPackage_SaveConcurrent_PostSave);
 		for (FSaveContext& SaveContext : PackageSaveContexts)
 		{
-			// If the save was successful, update dirty flag and file size if desired
-			if (SaveContext.Result == ESavePackageResult::Success)
-			{
-				// Clear dirty flag if desired
-				if (!SaveContext.IsKeepDirty())
-				{
-					SaveContext.GetPackage()->SetDirtyFlag(false);
-				}
-
-				// Update package FileSize value
-				if (SaveContext.IsUpdatingLoadedPath())
-				{
-					SaveContext.UpdatePackageFileSize(SaveContext.PackageHeaderAndExportSize);
-				}
-			}
-
 			// PostSave Asset
 			if (SaveContext.GetAsset())
 			{
@@ -3368,10 +3915,7 @@ ESavePackageResult UPackage::SaveConcurrent(TArrayView<FPackageSaveInfo> InPacka
 			}
 
 			// PostSave Package - edit in memory package and send events
-			if (SaveContext.Result == ESavePackageResult::Success)
-			{
-				PostSavePackage(SaveContext);
-			}
+			PostSavePackage(SaveContext);
 			OutResults.Add(SaveContext.GetFinalResult());
 		}
 	}

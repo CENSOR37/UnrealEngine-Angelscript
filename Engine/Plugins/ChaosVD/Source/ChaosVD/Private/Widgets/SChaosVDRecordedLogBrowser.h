@@ -7,12 +7,15 @@
 #include "ChaosVDPlaybackControllerObserver.h"
 #include "ContentBrowserDataMenuContexts.h"
 #include "Async/AsyncWork.h"
+#include "Framework/Docking/TabManager.h"
 #include "Misc/TextFilterExpressionEvaluator.h"
 #include "TraceServices/Model/Log.h"
 #include "Widgets/SCompoundWidget.h"
 
 #include "SChaosVDRecordedLogBrowser.generated.h"
 
+struct FChaosVDTraceSessionDescriptor;
+class FTabManager;
 class FChaosVDEngine;
 class SChaosVDLogBrowserToolbar;
 class SChaosVDRecordedLogBrowser;
@@ -156,6 +159,7 @@ public:
 	void HandleSearchTextChanged(const FText& NewText);
 	void UpdateLogLineSelectionFromGameTrack();
 
+	void SetSessionName(const FString& NewSessionName);
 
 	TSharedPtr<SChaosVDLogBrowserToolbar> GetToolBar()
 	{
@@ -254,7 +258,7 @@ private:
 	TArray<TSharedPtr<FChaosVDLogViewListItem>> SelectedLogItems;
 
 	TArray<TSharedPtr<FChaosVDCachedLogItemEntry>> CachedReadLogData;
-	TMap<int32, TSharedPtr<FChaosVDLogViewListItem>> CachedLogItemsByID;
+	TMap<uint64, TSharedPtr<FChaosVDLogViewListItem>> CachedLogItemsByID;
 	TMap<FName, FCategorizedItemsContainer> CachedLogItemsByCategory;
 
 	TSharedPtr<FChaosVDLogInFlightFilteringTaskWrapper> CurrentFilteringTask;
@@ -271,6 +275,8 @@ private:
 	mutable FRWLock SourceDataCacheLock;
 	mutable FRWLock DirtyFlagsLock;
 	mutable FRWLock VerbosityFlagsLock;
+
+	FString CurrentSessionName;
 
 	friend FChaosVDLogFilteringAsyncTask;
 };

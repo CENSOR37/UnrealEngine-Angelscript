@@ -25,7 +25,13 @@ namespace UE::StateTree::Conditions
 bool FGameplayTagMatchCondition::TestCondition(FStateTreeExecutionContext& Context) const
 {
 	const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
-	
+
+	SET_NODE_CUSTOM_TRACE_TEXT(Context, Override, TEXT("%s'%s' contains '%s%s'")
+		, *UE::StateTree::DescHelpers::GetInvertText(bInvert, EStateTreeNodeFormatting::Text).ToString()
+		, *UE::StateTree::DescHelpers::GetGameplayTagContainerAsText(InstanceData.TagContainer).ToString()
+		, *UE::StateTree::DescHelpers::GetExactMatchText(bExactMatch, EStateTreeNodeFormatting::Text).ToString()
+		, *InstanceData.Tag.ToString());
+
 	return (bExactMatch ? InstanceData.TagContainer.HasTagExact(InstanceData.Tag) : InstanceData.TagContainer.HasTag(InstanceData.Tag)) ^ bInvert;
 }
 
@@ -35,13 +41,13 @@ FText FGameplayTagMatchCondition::GetDescription(const FGuid& ID, FStateTreeData
 	const FInstanceDataType* InstanceData = InstanceDataView.GetPtr<FInstanceDataType>();
 	check(InstanceData);
 
-	FText ContainerValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TagContainer)), Formatting);
+	FText ContainerValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TagContainer)), Formatting);
 	if (ContainerValue.IsEmpty())
 	{
 		ContainerValue = UE::StateTree::DescHelpers::GetGameplayTagContainerAsText(InstanceData->TagContainer);
 	}
 
-	FText TagValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Tag)), Formatting);
+	FText TagValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Tag)), Formatting);
 	if (TagValue.IsEmpty())
 	{
 		TagValue = FText::FromString(InstanceData->Tag.ToString());
@@ -82,7 +88,14 @@ bool FGameplayTagContainerMatchCondition::TestCondition(FStateTreeExecutionConte
 	default:
 		ensureMsgf(false, TEXT("Unhandled match type %s."), *UEnum::GetValueAsString(MatchType));
 	}
-	
+
+	SET_NODE_CUSTOM_TRACE_TEXT(Context, Override, TEXT("%s'%s' contains '%s %s%s'")
+		, *UE::StateTree::DescHelpers::GetInvertText(bInvert, EStateTreeNodeFormatting::Text).ToString()
+		, *UE::StateTree::DescHelpers::GetGameplayTagContainerAsText(InstanceData.TagContainer).ToString()
+		, *UEnum::GetValueAsString(MatchType)
+		, *UE::StateTree::DescHelpers::GetExactMatchText(bExactMatch, EStateTreeNodeFormatting::Text).ToString()
+		, *UE::StateTree::DescHelpers::GetGameplayTagContainerAsText(InstanceData.OtherContainer).ToString());
+
 	return bResult ^ bInvert;
 }
 
@@ -92,13 +105,13 @@ FText FGameplayTagContainerMatchCondition::GetDescription(const FGuid& ID, FStat
 	const FInstanceDataType* InstanceData = InstanceDataView.GetPtr<FInstanceDataType>();
 	check(InstanceData);
 
-	FText ContainerValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TagContainer)), Formatting);
+	FText ContainerValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TagContainer)), Formatting);
 	if (ContainerValue.IsEmpty())
 	{
 		ContainerValue = UE::StateTree::DescHelpers::GetGameplayTagContainerAsText(InstanceData->TagContainer);
 	}
 
-	FText OtherContainerValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, OtherContainer)), Formatting);
+	FText OtherContainerValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, OtherContainer)), Formatting);
 	if (OtherContainerValue.IsEmpty())
 	{
 		OtherContainerValue = UE::StateTree::DescHelpers::GetGameplayTagContainerAsText(InstanceData->OtherContainer);
@@ -129,6 +142,11 @@ bool FGameplayTagQueryCondition::TestCondition(FStateTreeExecutionContext& Conte
 {
 	const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
 
+	SET_NODE_CUSTOM_TRACE_TEXT(Context, Override, TEXT("%s'%s' matches %s")
+		, *UE::StateTree::DescHelpers::GetInvertText(bInvert, EStateTreeNodeFormatting::Text).ToString()
+		, *UE::StateTree::DescHelpers::GetGameplayTagContainerAsText(InstanceData.TagContainer).ToString()
+		, *UE::StateTree::DescHelpers::GetGameplayTagQueryAsText(TagQuery).ToString());
+
 	return TagQuery.Matches(InstanceData.TagContainer) ^ bInvert;
 }
 
@@ -138,7 +156,7 @@ FText FGameplayTagQueryCondition::GetDescription(const FGuid& ID, FStateTreeData
 	const FInstanceDataType* InstanceData = InstanceDataView.GetPtr<FInstanceDataType>();
 	check(InstanceData);
 
-	FText ContainerValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TagContainer)), Formatting);
+	FText ContainerValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TagContainer)), Formatting);
 	if (ContainerValue.IsEmpty())
 	{
 		ContainerValue = UE::StateTree::DescHelpers::GetGameplayTagContainerAsText(InstanceData->TagContainer);

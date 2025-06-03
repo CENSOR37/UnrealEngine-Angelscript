@@ -19,19 +19,19 @@
 
 #include "TypedElementDatabaseCompatibility.generated.h"
 
-class IEditorDataStorageProvider;
 struct FMassActorManager;
 class UTypedElementMementoSystem;
 
 namespace UE::Editor::DataStorage
 {
 	class FEnvironment;
+	class ICoreProvider;
 } // namespace UE::Editor::DataStorage
 
 UCLASS()
 class TEDSCORE_API UEditorDataStorageCompatibility
 	: public UObject
-	, public IEditorDataStorageCompatibilityProvider
+	, public UE::Editor::DataStorage::ICompatibilityProvider
 {
 	GENERATED_BODY()
 
@@ -46,14 +46,14 @@ public:
 
 	void RegisterRegistrationFilter(ObjectRegistrationFilter Filter) override;
 	void RegisterDealiaserCallback(ObjectToRowDealiaser Dealiaser) override;
-	void RegisterTypeTableAssociation(TObjectPtr<UStruct> TypeInfo, UE::Editor::DataStorage::TableHandle Table) override;
+	void RegisterTypeTableAssociation(TWeakObjectPtr<UStruct> TypeInfo, UE::Editor::DataStorage::TableHandle Table) override;
 	FDelegateHandle RegisterObjectAddedCallback(UE::Editor::DataStorage::ObjectAddedCallback&& OnObjectAdded);
 	void UnregisterObjectAddedCallback(FDelegateHandle Handle);
 	FDelegateHandle RegisterObjectRemovedCallback(UE::Editor::DataStorage::ObjectRemovedCallback&& OnObjectRemoved);
 	void UnregisterObjectRemovedCallback(FDelegateHandle Handle);
 	
 	UE::Editor::DataStorage::RowHandle AddCompatibleObjectExplicit(UObject* Object) override;
-	UE::Editor::DataStorage::RowHandle AddCompatibleObjectExplicit(void* Object, TWeakObjectPtr<UScriptStruct> TypeInfo) override;
+	UE::Editor::DataStorage::RowHandle AddCompatibleObjectExplicit(void* Object, TWeakObjectPtr<const UScriptStruct> TypeInfo) override;
 	
 	void RemoveCompatibleObjectExplicit(UObject* Object) override;
 	void RemoveCompatibleObjectExplicit(void* Object) override;
@@ -133,6 +133,7 @@ private:
 	void OnPreWorldFinishDestroy(UWorld* World);
 
 	void OnActorDestroyed(AActor* Actor);
+	void OnActorOuterChanged(AActor* Actor, UObject* Outer);
 
 	struct FPendingTypeInformationUpdate
 	{
@@ -143,7 +144,7 @@ private:
 		void Process(UEditorDataStorageCompatibility& Compatibility);
 
 	private:
-		TOptional<TWeakObjectPtr<UObject>> ProcessResolveTypeRecursively(const TWeakObjectPtr<UObject>& Target);
+		TOptional<TWeakObjectPtr<UObject>> ProcessResolveTypeRecursively(const TWeakObjectPtr<const UObject>& Target);
 
 		struct FTypeInfoEntryKeyFuncs : TDefaultMapHashableKeyFuncs<TWeakObjectPtr<UObject>, TWeakObjectPtr<UObject>, false>
 		{
@@ -163,7 +164,7 @@ private:
 	struct ExternalObjectRegistration
 	{
 		void* Object;
-		TWeakObjectPtr<UScriptStruct> TypeInfo;
+		TWeakObjectPtr<const UScriptStruct> TypeInfo;
 	};
 	
 	template<typename AddressType>
@@ -184,7 +185,7 @@ private:
 		int32 Num() const;
 		
 		void ForEachAddress(const TFunctionRef<void(AddressType&)>& Callback);
-		void ProcessEntries(IEditorDataStorageProvider& Storage, UEditorDataStorageCompatibility& Compatibility,
+		void ProcessEntries(UE::Editor::DataStorage::ICoreProvider& Storage, UEditorDataStorageCompatibility& Compatibility,
 			const TFunctionRef<void(UE::Editor::DataStorage::RowHandle, const AddressType&)>& SetupRowCallback);
 		void Reset();
 	};
@@ -206,7 +207,7 @@ private:
 	UE::Editor::DataStorage::TableHandle StandardActorWithTransformTable{ UE::Editor::DataStorage::InvalidTableHandle };
 	UE::Editor::DataStorage::TableHandle StandardUObjectTable{ UE::Editor::DataStorage::InvalidTableHandle };
 	UE::Editor::DataStorage::TableHandle StandardExternalObjectTable{ UE::Editor::DataStorage::InvalidTableHandle };
-	IEditorDataStorageProvider* Storage{ nullptr };
+	UE::Editor::DataStorage::ICoreProvider* Storage{ nullptr };
 
 	/**
 	 * Reference of objects (UObject and AActor) that need to be fully synced from the world to the database.
@@ -214,7 +215,7 @@ private:
 	 */
 	struct FSyncTagInfo
 	{
-		TWeakObjectPtr<UScriptStruct> ColumnType;
+		TWeakObjectPtr<const UScriptStruct> ColumnType;
 		bool bAddColumn;
 
 		bool operator==(const FSyncTagInfo& Rhs) const = default;
@@ -235,6 +236,7 @@ private:
 	FDelegateHandle PreWorldFinishDestroyDelegateHandle;
 	FDelegateHandle ObjectReinstancedDelegateHandle;
 	FDelegateHandle PostGcUnreachableAnalysisHandle;
+	FDelegateHandle ActorOuterChangedDelegateHandle;
 	
 	TSharedPtr<UE::Editor::DataStorage::FEnvironment> Environment;
 	UE::Editor::DataStorage::QueryHandle ClassTypeInfoQuery;

@@ -13,7 +13,6 @@
 #include "Templates/Function.h"
 #include "Stats/Stats.h"
 #include "CanvasTypes.h"
-#include "Stats/Stats2.h"
 #include "MovieRenderPipelineCoreModule.h"
 #include "OpenColorIODisplayExtension.h"
 
@@ -73,12 +72,45 @@ public:
 
 namespace MoviePipeline
 {
+	/** Describes the data required to clear the letterbox pixels outside the active pixel area */
+	struct FLetterboxData
+	{
+		/** Active pixel area of the full frame within channel plane dimensions. i.e. Region not letterboxed */
+		FIntRect FrameActiveArea;
+
+		/** True if letterboxing is active and drawing the border was deferred */
+		bool bDrawLetterboxBorder;
+
+		/** Left sample pixels already cleared that should therefore not be sampled */
+		int32 LeftSamplePixelsClearedBeforeAccumulation;
+
+		/** Right sample pixels already cleared that should therefore not be sampled */
+		int32 RightSamplePixelsClearedBeforeAccumulation;
+
+		/** Top sample pixels already cleared that should therefore not be sampled */
+		int32 TopSamplePixelsClearedBeforeAccumulation;
+
+		/** Bottom sample pixels already cleared that should therefore not be sampled */
+		int32 BottomSamplePixelsClearedBeforeAccumulation;
+
+		FLetterboxData() :
+			  bDrawLetterboxBorder(false)
+			, LeftSamplePixelsClearedBeforeAccumulation(0)
+			, RightSamplePixelsClearedBeforeAccumulation(0)
+			, TopSamplePixelsClearedBeforeAccumulation(0)
+			, BottomSamplePixelsClearedBeforeAccumulation(0)
+		{};
+	};
+
 	struct FImageSampleAccumulationArgs
 	{
 	public:
 		TWeakPtr<FImageOverlappedAccumulator, ESPMode::ThreadSafe> ImageAccumulator;
 		TWeakPtr<IMoviePipelineOutputMerger, ESPMode::ThreadSafe> OutputMerger;
 		bool bAccumulateAlpha;
+
+		/** Contains the data needed for clearing the letterbox area */
+		FLetterboxData LetterboxData;
 	};
 
 	void MOVIERENDERPIPELINERENDERPASSES_API AccumulateSample_TaskThread(TUniquePtr<FImagePixelData>&& InPixelData, const MoviePipeline::FImageSampleAccumulationArgs& InParams);
@@ -103,6 +135,7 @@ public:
 protected:
 
 	// UMoviePipelineRenderPass API
+	virtual void OnFrameStartImpl() override;
 	virtual void GatherOutputPassesImpl(TArray<FMoviePipelinePassIdentifier>& ExpectedRenderPasses) override;
 	virtual void SetupImpl(const MoviePipeline::FMoviePipelineRenderPassInitSettings& InPassInitSettings) override;
 	virtual void RenderSample_GameThreadImpl(const FMoviePipelineRenderPassMetrics& InSampleState) override;
@@ -117,6 +150,8 @@ protected:
 	FVector4 CalculatePrinciplePointOffsetForTiling(const FMoviePipelineRenderPassMetrics& InSampleState) const;
 	virtual void ModifyProjectionMatrixForTiling(const FMoviePipelineRenderPassMetrics& InSampleState, const bool bInOrthographic, FMatrix& InOutProjectionMatrix, float& OutDoFSensorScale) const;
 
+	virtual FMatrix CalcCubeFaceTransform(ECubeFace Face) const final;
+
 protected:
 	virtual void GetViewShowFlags(FEngineShowFlags& OutShowFlag, EViewModeIndex& OutViewModeIndex) const;
 	virtual TSharedPtr<FSceneViewFamilyContext> CalculateViewFamily(FMoviePipelineRenderPassMetrics& InOutSampleState, IViewCalcPayload* OptPayload = nullptr);
@@ -127,6 +162,7 @@ protected:
 	virtual bool IsAntiAliasingSupported() const { return true; }
 	virtual int32 GetOutputFileSortingOrder() const { return -1; }
 	virtual FSceneViewStateInterface* GetSceneViewStateInterface(IViewCalcPayload* OptPayload = nullptr) { return ViewState.GetReference(); }
+	virtual FSceneViewStateInterface* GetExposureSceneViewStateInterface(IViewCalcPayload* OptPayload = nullptr, int32 CubeFaceIndex = INDEX_NONE) { return nullptr; }
 	virtual void AddViewExtensions(FSceneViewFamilyContext& InContext, FMoviePipelineRenderPassMetrics& InOutSampleState) { }
 	virtual bool IsAutoExposureAllowed(const FMoviePipelineRenderPassMetrics& InSampleState) const { return true; }
 	virtual FSceneView* GetSceneViewForSampleState(FSceneViewFamily* ViewFamily, FMoviePipelineRenderPassMetrics& InOutSampleState, IViewCalcPayload* OptPayload = nullptr);
@@ -185,11 +221,17 @@ struct MOVIERENDERPIPELINERENDERPASSES_API FAccumulatorPool : public TSharedFrom
 		FGraphEventRef TaskPrereq;
 	};
 
+	virtual ~FAccumulatorPool() = default;
+	
 	TArray<TSharedPtr<FAccumulatorInstance, ESPMode::ThreadSafe>> Accumulators;
 	FCriticalSection CriticalSection;
 
 
 	TSharedPtr<FAccumulatorPool::FAccumulatorInstance, ESPMode::ThreadSafe> BlockAndGetAccumulator_GameThread(int32 InFrameNumber, const FMoviePipelinePassIdentifier& InPassIdentifier);
+
+protected:
+	virtual TSharedPtr<FAccumulatorInstance, ESPMode::ThreadSafe> CreateNewAccumulatorInstance() { return nullptr; }
+	virtual FName GetPoolName() const { return NAME_None; }
 };
 
 template<typename AccumulatorType>
@@ -205,6 +247,18 @@ struct TAccumulatorPool : FAccumulatorPool
 			Accumulators.Add(MakeShared<FAccumulatorInstance, ESPMode::ThreadSafe>(Accumulator));
 		}
 
+	}
+
+protected:
+	virtual TSharedPtr<FAccumulatorInstance, ESPMode::ThreadSafe> CreateNewAccumulatorInstance() override
+	{
+		TSharedPtr<MoviePipeline::IMoviePipelineOverlappedAccumulator, ESPMode::ThreadSafe> Accumulator = MakeShared<AccumulatorType, ESPMode::ThreadSafe>();
+		return MakeShared<FAccumulatorInstance, ESPMode::ThreadSafe>(Accumulator);
+	}
+
+	virtual FName GetPoolName() const override
+	{
+		return AccumulatorType::GetName();
 	}
 };
 

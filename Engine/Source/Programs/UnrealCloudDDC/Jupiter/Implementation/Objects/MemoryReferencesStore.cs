@@ -8,17 +8,19 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.Horde.Storage;
+using Jupiter.Common;
 
 namespace Jupiter.Implementation
 {
 	public class MemoryReferencesStore : IReferencesStore
 	{
+		private readonly INamespacePolicyResolver _namespacePolicyResolver;
 		private readonly ConcurrentDictionary<string, MemoryStoreObject> _objects = new ConcurrentDictionary<string, MemoryStoreObject>();
 		private readonly HashSet<NamespaceId> _namespaces = new HashSet<NamespaceId>();
 
-		public MemoryReferencesStore()
+		public MemoryReferencesStore(INamespacePolicyResolver namespacePolicyResolver)
 		{
-
+			_namespacePolicyResolver = namespacePolicyResolver;
 		}
 
 		public Task<RefRecord> GetAsync(NamespaceId ns, BucketId bucket, RefId key, IReferencesStore.FieldFlags fieldFlags, IReferencesStore.OperationFlags opFlags, CancellationToken cancellationToken)
@@ -31,16 +33,35 @@ namespace Jupiter.Implementation
 			throw new RefNotFoundException(ns, bucket, key);
 		}
 
-		public Task PutAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, byte[] blob, bool isFinalized, CancellationToken cancellationToken)
+		public Task PutAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, byte[] blob, bool isFinalized, bool allowOverwrite = false, CancellationToken cancellationToken = default)
 		{
 			lock (_namespaces)
 			{
 				_namespaces.Add(ns);
 			}
 
+			NamespacePolicy policy = _namespacePolicyResolver.GetPoliciesForNs(ns);
+			bool allowOverwrites = policy.AllowOverwritesOfRefs || allowOverwrite;
+
 			MemoryStoreObject o = _objects.AddOrUpdate(BuildKey(ns, bucket, key),
 				s => new MemoryStoreObject(ns, bucket, key, blobHash, blob, isFinalized),
-				(s, o) => new MemoryStoreObject(ns, bucket, key, blobHash, blob, isFinalized));
+				(s, o) =>
+				{
+					if (allowOverwrites)
+					{
+						return new MemoryStoreObject(ns, bucket, key, blobHash, blob, isFinalized);
+					}
+					else
+					{
+						// check to see if we are trying to mutate the ref
+						if (!o.BlobHash.Equals(blobHash))
+						{
+							throw new RefAlreadyExistsException(ns, bucket, key, o.ToRefRecord(IReferencesStore.FieldFlags.All));
+						}
+
+						return o;
+					}
+				});
 
 			return Task.FromResult(o);
 		}
@@ -186,6 +207,12 @@ namespace Jupiter.Implementation
 			}
 
 			return Task.FromResult(removedCount);
+		}
+
+		public Task UpdateTTL(NamespaceId ns, BucketId bucket, RefId refId, uint ttl, CancellationToken cancellationToken = default)
+		{
+			// we do not support ttl in memory stores
+			return Task.CompletedTask;
 		}
 
 		private static string BuildKey(NamespaceId ns, BucketId bucket, RefId name)

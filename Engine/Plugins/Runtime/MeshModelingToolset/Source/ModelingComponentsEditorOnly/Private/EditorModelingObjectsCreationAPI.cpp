@@ -31,6 +31,8 @@
 #include "Components/DynamicMeshComponent.h"
 
 #include "ActorFactories/ActorFactory.h"
+#include "ActorFactories/ActorFactoryEmptyActor.h"
+#include "Kismet2/ComponentEditorUtils.h"
 #include "AssetSelection.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(EditorModelingObjectsCreationAPI)
@@ -112,6 +114,11 @@ FCreateActorResult UEditorModelingObjectsCreationAPI::CreateNewActor(const FCrea
 	return CreateNewActor(MoveTemp(LocalParams));
 }
 
+FCreateComponentResult UEditorModelingObjectsCreationAPI::CreateNewComponentOnActor(const FCreateComponentParams& CreateComponentParams)
+{
+	FCreateComponentParams LocalParams = CreateComponentParams;
+	return CreateNewComponentOnActor(MoveTemp(LocalParams));		
+}
 
 
 FCreateMeshObjectResult UEditorModelingObjectsCreationAPI::CreateMeshObject(FCreateMeshObjectParams&& CreateMeshParams)
@@ -521,6 +528,24 @@ FCreateActorResult UEditorModelingObjectsCreationAPI::CreateNewActor(FCreateActo
 		}
 	}
 
+	// If we don't have an asset template, we're going to just create a blank, empty actor instance.
+	if (GEditor && !CreateActorParams.TemplateAsset)
+	{
+		UActorFactoryEmptyActor* EmptyActorFactory = NewObject<UActorFactoryEmptyActor>();
+		FAssetData AssetData(EmptyActorFactory->GetDefaultActorClass(FAssetData()));
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.Name = FName(CreateActorParams.BaseName);
+		SpawnParams.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
+		NewActor = EmptyActorFactory->CreateActor(AssetData.GetAsset(),
+			CreateActorParams.TargetWorld->GetCurrentLevel(),
+			CreateActorParams.Transform,
+			SpawnParams);
+
+		// This is also editor-only: it's the label that shows up in the hierarchy
+		FActorLabelUtilities::SetActorLabelUnique(NewActor, CreateActorParams.BaseName);
+	}
+
+
 	if (!NewActor)
 	{
 		return FCreateActorResult{ ECreateModelingObjectResult::Failed_ActorCreationFailed };
@@ -535,7 +560,59 @@ FCreateActorResult UEditorModelingObjectsCreationAPI::CreateNewActor(FCreateActo
 	return ResultOut;
 }
 
+FCreateComponentResult UEditorModelingObjectsCreationAPI::CreateNewComponentOnActor(FCreateComponentParams&& CreateComponentParams)
+{
+	FCreateComponentResult Result;
 
+	if (!ensure(CreateComponentParams.HostActor))
+	{
+		Result.ResultCode = ECreateModelingObjectResult::Failed_InvalidActor;
+		return Result;
+	}
+
+	if (CreateComponentParams.bTransact)
+	{
+		CreateComponentParams.HostActor->Modify();
+	}
+
+	FName NewComponentName = *FComponentEditorUtils::GenerateValidVariableName(CreateComponentParams.ComponentClass, CreateComponentParams.HostActor);
+
+	if (!CreateComponentParams.BaseName.IsEmpty())
+	{
+		NewComponentName = FName(CreateComponentParams.BaseName);
+	}
+
+	// Note that the RF_Transactional is important here for the spline to undo/redo properly in the future
+	UActorComponent* Component = NewObject<UActorComponent>(CreateComponentParams.HostActor, CreateComponentParams.ComponentClass, NewComponentName,
+		CreateComponentParams.bTransact ? RF_Transactional : RF_NoFlags);
+	
+	USceneComponent* SceneComponent = StaticCast<USceneComponent*>(Component);
+	if (SceneComponent) {
+		if (CreateComponentParams.bSetAsRoot)
+		{
+			CreateComponentParams.HostActor->SetRootComponent(SceneComponent);
+		}
+		else
+		{
+			SceneComponent->SetupAttachment(CreateComponentParams.HostActor->GetRootComponent());
+		}
+	}
+
+	Component->OnComponentCreated();
+	CreateComponentParams.HostActor->AddInstanceComponent(Component);
+	Component->RegisterComponent();
+	if (SceneComponent) {
+		SceneComponent->ResetRelativeTransform();
+	}
+	CreateComponentParams.HostActor->PostEditChange();
+
+	Result.ResultCode = ECreateModelingObjectResult::Ok;
+	Result.NewComponent = Component;
+
+	OnModelingComponentCreated.Broadcast(Result);
+
+	return Result;
+}
 
 ECreateModelingObjectResult UEditorModelingObjectsCreationAPI::GetNewAssetPath(
 	FString& OutNewAssetPath,

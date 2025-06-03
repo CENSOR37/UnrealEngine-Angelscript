@@ -5,6 +5,7 @@
 #include "Chaos/Math/Poisson.h"
 #include "ChaosFlesh/ChaosFlesh.h"
 #include "ChaosFlesh/TetrahedralCollection.h"
+#include "GeometryCollection/Facades/CollectionMeshFacade.h"
 #include "GeometryCollection/Facades/CollectionMuscleActivationFacade.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosFleshComputeFiberFieldNode)
@@ -16,7 +17,10 @@ void FComputeFiberFieldNode::Evaluate(UE::Dataflow::FContext& Context, const FDa
 		//
 		// Gather inputs
 		//
-
+		if (!IsConnected(&Collection) || !IsConnected(&OriginIndices) || !IsConnected(&InsertionIndices))
+		{
+			return;
+		}
 		FManagedArrayCollection InCollection = GetValue<FManagedArrayCollection>(Context, &Collection);
 		TArray<int32> InOriginIndices = GetValue<TArray<int32>>(Context, &OriginIndices);
 		TArray<int32> InInsertionIndices = GetValue<TArray<int32>>(Context, &InsertionIndices);
@@ -101,6 +105,10 @@ void FComputeFiberFieldNode::Evaluate(UE::Dataflow::FContext& Context, const FDa
 					Out->SetValue(MoveTemp(InCollection), Context);
 					return;
 				}
+				else
+				{
+					InOriginIndices = Origin->GetConstArray();
+				}
 			}
 
 			// Insertion vertices
@@ -121,45 +129,122 @@ void FComputeFiberFieldNode::Evaluate(UE::Dataflow::FContext& Context, const FDa
 					Out->SetValue(MoveTemp(InCollection), Context);
 					return;
 				}
+				else
+				{
+					InInsertionIndices = Insertion->GetConstArray();
+				}
 			}
 		}
+
+		// Only solve for fiber field on muscle geometries
+		TSet<int32> MuscleGeometries;
+		GeometryCollection::Facades::FCollectionMeshFacade MeshFacade(InCollection);
+		TArray<int32> GeometryIndex = MeshFacade.GetGeometryGroupIndexArray();
+		for (int32 OriginIdx : InOriginIndices)
+		{
+			// Verify origins
+			if (!Vertex->IsValidIndex(OriginIdx))
+			{
+				Context.Error(FString::Printf(
+					TEXT("OriginIdx %d is not a valid vertex index for vertex group size %d."),
+					OriginIdx, Vertex->Num()),
+					this);
+				return;
+			}
+			if (GeometryIndex.IsValidIndex(OriginIdx))
+			{
+				MuscleGeometries.Add(GeometryIndex[OriginIdx]);
+			}
+		}
+		for (int32 InsertionIdx : InInsertionIndices)
+		{
+			// Verify insertions
+			if (!Vertex->IsValidIndex(InsertionIdx))
+			{
+				Context.Error(FString::Printf(
+					TEXT("OriginIdx %d is not a valid vertex index for vertex group size %d."),
+					InsertionIdx, Vertex->Num()),
+					this);
+				return;
+			}
+			if (GeometryIndex.IsValidIndex(InsertionIdx))
+			{
+				MuscleGeometries.Add(GeometryIndex[InsertionIdx]);
+			}
+		}
+		TArray<int32> MuscleElementIndices;
+		TArray<FIntVector4> MuscleElements;
+
+		TManagedArray<int32>* TetrahedronStart = InCollection.FindAttribute<int32>(
+			FTetrahedralCollection::TetrahedronStartAttribute, FTetrahedralCollection::GeometryGroup);
+		TManagedArray<int32>* TetrahedronCount = InCollection.FindAttribute<int32>(
+			FTetrahedralCollection::TetrahedronCountAttribute, FTetrahedralCollection::GeometryGroup);
+		TArray<TArray<int32>> MuscleConstraints;
+		if (TetrahedronStart && TetrahedronCount)
+		{
+			for (int32 GeometryIdx : MuscleGeometries)
+			{
+				if (TetrahedronStart->IsValidIndex(GeometryIdx))
+				{
+					for (int32 ElemIdx = (*TetrahedronStart)[GeometryIdx]; ElemIdx < (*TetrahedronStart)[GeometryIdx] + (*TetrahedronCount)[GeometryIdx]; ++ElemIdx)
+					{
+						MuscleElementIndices.Add(ElemIdx);
+						MuscleElements.Add((*Elements)[ElemIdx]);
+					}
+				}
+			}
+		}
+		MuscleConstraints.SetNum(MuscleElements.Num());
+		for (int32 LocalIdx = 0; LocalIdx < MuscleElements.Num(); ++LocalIdx)
+		{
+			for (int32 c = 0; c < 4; ++c)
+			{
+				MuscleConstraints[LocalIdx].Add(MuscleElements[LocalIdx][c]);
+			}
+		}
+		TArray<TArray<int32>> MuscleIncidentElementsLocalIndex;
+		TArray<TArray<int32>> MuscleIncidentElements = Chaos::Utilities::ComputeIncidentElements(MuscleConstraints, &MuscleIncidentElementsLocalIndex);
 
 		//
 		// Do the thing
 		//
-
-		TArray<FVector3f> FiberDirs;
+		TArray<FVector3f> MuscleFiberDirs;
 		TArray<float> MuscleAttachmentScalarFieldTArray; //continuous field where origin = 1, insertion = 2, othernodes = 0
-		ComputeFiberField(*Elements, *Vertex, *IncidentElements, *IncidentElementsLocalIndex, 
-				Origin ? Origin->GetConstArray() : InOriginIndices,
-				Insertion ? Insertion->GetConstArray() : InInsertionIndices, FiberDirs, MuscleAttachmentScalarFieldTArray);
+		Chaos::ComputeFiberField<float>(
+			MuscleElements,
+			Vertex->GetConstArray(),
+			MuscleIncidentElements,
+			MuscleIncidentElementsLocalIndex,
+			InOriginIndices,
+			InInsertionIndices,
+			MuscleFiberDirs,
+			MuscleAttachmentScalarFieldTArray,
+			MaxIterations,
+			Tolerance);
 
 		//
 		// Set output(s)
 		//
 
-		TManagedArray<FVector3f>* FiberDirections =
-			InCollection.FindAttribute<FVector3f>("FiberDirection", FTetrahedralCollection::TetrahedralGroup);
-		if (!FiberDirections)
+		TManagedArray<FVector3f>& FiberDirections =
+			InCollection.AddAttribute<FVector3f>("FiberDirection", FTetrahedralCollection::TetrahedralGroup);
+		FiberDirections.Fill(FVector3f(0, 0, 0));
+		for (int32 LocalIdx = 0; LocalIdx < MuscleElements.Num(); ++LocalIdx)
 		{
-			FiberDirections =
-				&InCollection.AddAttribute<FVector3f>("FiberDirection", FTetrahedralCollection::TetrahedralGroup);
+			FiberDirections[MuscleElementIndices[LocalIdx]] = MuscleFiberDirs[LocalIdx];
 		}
-		(*FiberDirections) = MoveTemp(FiberDirs);
 
-		TManagedArray<FLinearColor>* Color =
-			InCollection.FindAttribute<FLinearColor>("Color", FGeometryCollection::VerticesGroup);
-		if (!Color)
+		if (bShowMuscleColor)
 		{
-			Color =
-				&InCollection.AddAttribute<FLinearColor>("Color", FGeometryCollection::VerticesGroup);
-		}
-		for (int32 i = 0; i < Color->Num(); ++i)
-		{
-			float s = MuscleAttachmentScalarFieldTArray[i];
-			if (s > 0) // 1 <= s <= 2 if muscle
+			TManagedArray<FLinearColor>& Color =
+				InCollection.AddAttribute<FLinearColor>("Color", FGeometryCollection::VerticesGroup);
+			for (int32 i = 0; i < Color.Num(); ++i)
 			{
-				(*Color)[i] = FLinearColor(FVector(s-1, 0, 2 - s));
+				float Value = MuscleAttachmentScalarFieldTArray[i];
+				if (1 <= Value && Value <= 2) // 1 <= Value <= 2 if muscle with origin and insertion
+				{
+					Color[i] = FLinearColor(FVector(Value - 1, 0, 2 - Value));
+				}
 			}
 		}
 		Out->SetValue(MoveTemp(InCollection), Context);
@@ -179,29 +264,6 @@ FComputeFiberFieldNode::GetNonZeroIndices(const TArray<uint8>& Map) const
 		if (Map[i])
 			Indices[Idx++] = i;
 	return Indices;
-}
-
-void FComputeFiberFieldNode::ComputeFiberField(
-	const TManagedArray<FIntVector4>& Elements,
-	const TManagedArray<FVector3f>& Vertex,
-	const TManagedArray<TArray<int32>>& IncidentElements,
-	const TManagedArray<TArray<int32>>& IncidentElementsLocalIndex,
-	const TArray<int32>& Origin,
-	const TArray<int32>& Insertion,
-	TArray<FVector3f>& Directions,
-	TArray<float>& ScalarField) const
-{
-	Chaos::ComputeFiberField<float>(
-		Elements.GetConstArray(),
-		Vertex.GetConstArray(),
-		IncidentElements.GetConstArray(),
-		IncidentElementsLocalIndex.GetConstArray(),
-		Origin,
-		Insertion,
-		Directions,
-		ScalarField,
-		MaxIterations,
-		Tolerance);
 }
 
 void FComputeFiberStreamlineNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const

@@ -21,6 +21,13 @@ FAutoConsoleVariableRef CVarAudioOcclusionEnabled(
 	TEXT("Disables (1) or enables (0) audio occlusion.\n"),
 	ECVF_Default);
 
+static bool bUseAsyncOcclusionTracesCVar = false;
+FAutoConsoleVariableRef CVarUseAsyncOcclusionTraces(
+	TEXT("au.UseAsyncOcclusionTraces"),
+	bUseAsyncOcclusionTracesCVar,
+	TEXT("0: Run sound occlusion traces from the audio device update, 1: Run sound occlusion traces through the gt async trace api."),
+	ECVF_Default);
+
 static int32 GatherInteriorDataFromAudioVolumesCVar = 1;
 FAutoConsoleVariableRef CVarGatherInteriorDataFromAudioVolumes(
 	TEXT("au.InteriorData.UseAudioVolumes"),
@@ -45,6 +52,37 @@ FAutoConsoleVariableRef CVarInitializeFocusFactorOnFirstUpdateCVar(
 	TEXT("0: Disabled, 1: Enabled (default)"),
 	ECVF_Default);
 
+
+static int32 FocusDependsOnSpatializationCVar = 0;
+FAutoConsoleVariableRef CVarFocusDependsOnSpatialization(
+	TEXT("au.FocusData.FocusDependsOnSpatialization"),
+	FocusDependsOnSpatializationCVar,
+	TEXT("When set to 1, focus factor on attenuation settings will not be enabled if spatialization is not enabled on the attenuation setting.\n")
+	TEXT("0: Focus and Spatialization are orthogonal, 1: Focus will be disabled if spatialization is not also enabled"),
+	ECVF_Default);
+
+static int32 IncludeModulationInConcurrencyEvaluationCVar = 0;
+FAutoConsoleVariableRef CVarIncludeModulationInConcurrencyEvaluation(
+	TEXT("au.Concurrency.IncludeVolumeModulation"),
+	IncludeModulationInConcurrencyEvaluationCVar,
+	TEXT("0: Ignore Audio Modulation Volume when evaluating concurrency (Default), 1: Apply Modulation Destination to logical volume for one-shots only, 2: Apply Modulation Destination to logical volume on all sounds."),
+	ECVF_Default);
+
+static int32 bAudioLinkSpatializeAllSoundsCVar = 0;
+FAutoConsoleVariableRef CVarAudioLinkSpatializeAllSounds(
+	TEXT("au.AudioLink.SpatializeAllSounds"),
+	bAudioLinkSpatializeAllSoundsCVar,
+	TEXT("0 (off), !=0 (on)"),
+	ECVF_Default);
+
+static int32 OverrideSeekStartTimeCVar = 0;
+FAutoConsoleVariableRef CVarOverrideSeekStartTime(
+	TEXT("au.Virtualization.OverrideSeekStartTimeMode"),
+	OverrideSeekStartTimeCVar,
+	TEXT("Optionally force all sounds with virtualization mode set to 'Seek Start Time' to another Virtualization Mode.\n")
+	TEXT("0: Leave as-is at 'Seek Start Time', 1: Set to 'Disabled', 2: Set to 'Play When Silent', 3: Set to 'Restart'"),
+	ECVF_Default);
+
 FTraceDelegate FActiveSound::ActiveSoundTraceDelegate;
 TMap<FTraceHandle, FActiveSound::FAsyncTraceDetails> FActiveSound::TraceToActiveSoundMap;
 
@@ -59,6 +97,8 @@ FActiveSound::FActiveSound()
 	, PlayOrder(INDEX_NONE)
 	, AudioDevice(nullptr)
 	, SoundClassOverride(nullptr)
+	, VirtualizationModeOverride(EVirtualizationMode::Restart)
+	, bEnableVirtualizationModeOverride(false)
 	, bHasCheckedOcclusion(false)
 	, bAllowSpatialization(true)
 	, bHasAttenuationSettings(false)
@@ -119,7 +159,7 @@ FActiveSound::FActiveSound()
 	, SubtitlePriority(DEFAULT_SUBTITLE_PRIORITY)
 	, Priority(1.0f)
 	, VolumeConcurrency(0.0f)
-	, OcclusionCheckInterval(0.0f)
+	, MaxSourceModulationValue(-1.0f)
 	, LastOcclusionCheckTime(TNumericLimits<float>::Lowest())
 	, MaxDistance(FAudioDevice::GetMaxWorldDistance())
 	, LastLocation(FVector::ZeroVector)
@@ -143,6 +183,10 @@ FActiveSound::FActiveSound()
 	{
 		ActiveSoundTraceDelegate.BindStatic(&OcclusionTraceDone);
 	}
+
+	const UAudioSettings* AudioSettings = GetDefault<UAudioSettings>();
+	check(AudioSettings);
+	OcclusionCheckInterval = AudioSettings->DefaultOcclusionCheckInterval.GetValue();
 }
 
 FActiveSound::FActiveSound(const FActiveSound&) = default;
@@ -169,7 +213,7 @@ FActiveSound* FActiveSound::CreateVirtualCopy(const FActiveSound& InActiveSoundT
 	// If we are the restart virtual mode, we need to reset our sound cue parse state and our playback time.
 	USoundBase* Sound = InActiveSoundToCopy.GetSound();
 	check(Sound);
-	if (Sound->VirtualizationMode == EVirtualizationMode::Restart)
+	if (InActiveSoundToCopy.GetVirtualizationMode() == EVirtualizationMode::Restart)
 	{
 		ActiveSound->SoundNodeOffsetMap.Reset();
 	}
@@ -244,10 +288,7 @@ void FActiveSound::AddReferencedObjects(FReferenceCollector& Collector)
 
 	if (InstanceTransmitter.IsValid())
 	{
-		for (auto* Object : InstanceTransmitter->GetReferencedObjects())
-		{
-			Collector.AddReferencedObject(const_cast<TObjectPtr<UObject>&>(*Object));
-		}
+		InstanceTransmitter->AddReferencedObjects(Collector);
 	}
 
 	// Adding ref'd objects in AttenuationSettings
@@ -365,8 +406,8 @@ bool FActiveSound::IsPlayWhenSilent() const
 	{
 		return false;
 	}
-
-	return Sound && Sound->IsPlayWhenSilent();
+	
+	return GetVirtualizationMode() == EVirtualizationMode::PlayWhenSilent;
 }
 
 float FActiveSound::GetConcurrencyPriority() const
@@ -379,6 +420,51 @@ float FActiveSound::GetConcurrencyPriority() const
 	{
 		return GetHighestPriority() * Priority;
 	}
+}
+
+EVirtualizationMode FActiveSound::GetVirtualizationMode() const
+{
+	EVirtualizationMode Mode = EVirtualizationMode::Disabled;
+
+	if (Sound)
+	{
+		Mode = Sound->VirtualizationMode;
+	}
+	
+	if (bEnableVirtualizationModeOverride)
+	{
+		Mode = VirtualizationModeOverride;
+	}
+
+	if (Mode == EVirtualizationMode::SeekRestart)
+	{
+		switch (OverrideSeekStartTimeCVar)
+		{
+		case 1:
+			Mode = EVirtualizationMode::Disabled;
+			break;
+		case 2:
+			Mode = EVirtualizationMode::PlayWhenSilent;
+			break;
+		case 3:
+			Mode = EVirtualizationMode::Restart;
+			break;
+		default:
+			break;
+		}
+	}
+	return Mode;
+}
+
+void FActiveSound::OverrideVirtualizationMode(EVirtualizationMode Mode)
+{
+	VirtualizationModeOverride = Mode;
+	bEnableVirtualizationModeOverride = true;
+}
+
+void FActiveSound::ClearVirtualizationModeOverride()
+{
+	bEnableVirtualizationModeOverride = false;
 }
 
 void FActiveSound::ClearAudioComponent()
@@ -573,6 +659,24 @@ void FActiveSound::RemoveModulationRouting(const TSet<TObjectPtr<USoundModulator
 	}
 
 	bModulationRoutingUpdated = true;
+}
+
+TArray<TSet<TObjectPtr<USoundModulatorBase>>> FActiveSound::GetEffectiveVolumeModulators() const
+{
+	TArray<TSet<TObjectPtr<USoundModulatorBase>>> ModulatorSets;
+	for (const TPair<UPTRINT, FWaveInstance*>& Pair : GetWaveInstances())
+	{
+		if (const FWaveInstance* WaveInstance = Pair.Value)
+		{
+			TSet<TObjectPtr<USoundModulatorBase>> VolumeModulators = WaveInstance->GetEffectiveModulationSettings(EModulationDestination::Volume).Modulators;
+			if (!VolumeModulators.IsEmpty())
+			{
+				ModulatorSets.Add(VolumeModulators);
+			}
+		}
+	}
+
+	return ModulatorSets;
 }
 
 void FActiveSound::Stop()
@@ -961,7 +1065,7 @@ void FActiveSound::UpdateWaveInstances(TArray<FWaveInstance*> &InWaveInstances, 
 	if (FadeOut == EFadeOut::None || ComponentVolumeFader.IsActive())
 	{
 		bool bReverbSendLevelWasSet = false;
-		if (bHasAttenuationSettings)
+		if (bHasAttenuationSettings || bAudioLinkSpatializeAllSoundsCVar)
 		{
 			UpdateAttenuation(DeltaTime, ParseParams, ClosestListenerIndex);
 			bReverbSendLevelWasSet = true;
@@ -1037,6 +1141,21 @@ void FActiveSound::UpdateWaveInstances(TArray<FWaveInstance*> &InWaveInstances, 
 				if (WaveInstanceVolume > VolumeConcurrency)
 				{
 					VolumeConcurrency = WaveInstanceVolume;
+				}
+			}
+
+			const bool bUseModulationInConcurrency = (IncludeModulationInConcurrencyEvaluationCVar == 2) || (IncludeModulationInConcurrencyEvaluationCVar == 1 && IsOneShot());
+			if (bUseModulationInConcurrency)
+			{
+				// If there are no modulators set on any wave instance, then MaxSourceModulationValue may still be negative (see line below),
+				// so we take the absolute value in that case (1.0).
+				VolumeConcurrency *= FMath::Abs(MaxSourceModulationValue);
+
+				// We set the value as negative to mark it as "read", so the next place to update this value will always update it.
+				// By Multiplying by -1, we can reset the "read state" while preserving the previous value.
+				if (MaxSourceModulationValue >= 0.0f)
+				{
+					MaxSourceModulationValue *= -1.0f;
 				}
 			}
 
@@ -1352,14 +1471,18 @@ void FActiveSound::CheckOcclusion(const FVector ListenerLocation, const FVector 
 	}
 	else
 	{
-		if (!bAsyncOcclusionPending && (PlaybackTime - LastOcclusionCheckTime) > OcclusionCheckInterval)
+		// If our occlusion check interval is less than 0, we only want to check occlusion once.  Otherwise, retest when the interval passes.
+		const bool bOcclusionCheckDue = OcclusionCheckInterval >= 0.f && (PlaybackTime - LastOcclusionCheckTime) > OcclusionCheckInterval;
+		const bool bNeedsInitialOcclusionCheck = LastOcclusionCheckTime < 0.f;
+
+		if (!bAsyncOcclusionPending && (bNeedsInitialOcclusionCheck || bOcclusionCheckDue))
 		{
 			LastOcclusionCheckTime = PlaybackTime;
 
 			const bool bUseComplexCollisionForOcclusion = AttenuationSettingsPtr->bUseComplexCollisionForOcclusion;
 			const ECollisionChannel OcclusionTraceChannel = AttenuationSettingsPtr->OcclusionTraceChannel;
 
-			if (!bHasCheckedOcclusion)
+			if (!bHasCheckedOcclusion || !bUseAsyncOcclusionTracesCVar)
 			{
 				FCollisionQueryParams Params(SCENE_QUERY_STAT(SoundOcclusion), bUseComplexCollisionForOcclusion);
 				if (OwnerID > 0)
@@ -1717,7 +1840,10 @@ void FActiveSound::UpdateFocusData(float DeltaTime, const FAttenuationListenerDa
 		return;
 	}
 
-	if (!ListenerData.AttenuationSettings->bSpatialize)
+	// This cvar is used to recover the incorrect state of spatialization and focus being dependent on each other
+	// The original design of this system was each attenuation setting category was orthogonal (i.e. focus should be applicable independent of spatialization)
+	// This cvar exists to allow a swap back to the old state if needed
+	if (FocusDependsOnSpatializationCVar == 1 && !ListenerData.AttenuationSettings->bSpatialize)
 	{
 		return;
 	}
@@ -2038,7 +2164,7 @@ void FActiveSound::UpdateAttenuation(float DeltaTime, FSoundParseParameters& Par
 	ParseParams.NonSpatializedRadiusMode = Settings->NonSpatializedRadiusMode;
 	ParseParams.StereoSpread = Settings->StereoSpread;
 	ParseParams.bApplyNormalizationToStereoSounds = Settings->bApplyNormalizationToStereoSounds;
-	ParseParams.bUseSpatialization |= Settings->bSpatialize;
+	ParseParams.bUseSpatialization |= Settings->bSpatialize || bAudioLinkSpatializeAllSoundsCVar;
 	ParseParams.bEnableSourceDataOverride |= Settings->bEnableSourceDataOverride;
 	ParseParams.bEnableSendToAudioLink |= Settings->bEnableSendToAudioLink;
 

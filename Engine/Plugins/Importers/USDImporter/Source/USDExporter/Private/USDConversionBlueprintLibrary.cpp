@@ -7,9 +7,10 @@
 #include "USDAssetUserData.h"
 #include "USDClassesModule.h"
 #include "USDConversionUtils.h"
+#include "USDErrorUtils.h"
 #include "USDExporterModule.h"
+#include "USDExportUtils.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDObjectUtils.h"
 #include "USDValueConversion.h"
 
@@ -32,6 +33,8 @@
 #include "ISequencer.h"
 #include "LevelEditorSequencerIntegration.h"
 #include "UObject/ObjectMacros.h"
+
+#define LOCTEXT_NAMESPACE "USDConversionBlueprintLibrary"
 
 namespace UE::UsdConversionBlueprintLibrary::Private
 {
@@ -403,7 +406,11 @@ FString UUsdConversionBlueprintLibrary::MakePathRelativeToLayer(const FString& A
 	}
 	else
 	{
-		UE_LOG(LogUsd, Error, TEXT("Failed to find a layer with path '%s' to make the path '%s' relative to"), *AnchorLayerPath, *PathToMakeRelative);
+		USD_LOG_USERERROR(FText::Format(
+			LOCTEXT("FailedToFindAnchor", "Failed to find a layer with path '{0}' to make the path '{1}' relative to"),
+			FText::FromString(AnchorLayerPath),
+			FText::FromString(PathToMakeRelative)
+		));
 		return PathToMakeRelative;
 	}
 #else
@@ -425,7 +432,11 @@ void UUsdConversionBlueprintLibrary::InsertSubLayer(const FString& ParentLayerPa
 	}
 	else
 	{
-		UE_LOG(LogUsd, Error, TEXT("Failed to find a parent layer '%s' when trying to insert sublayer '%s'"), *ParentLayerPath, *SubLayerPath);
+		USD_LOG_USERERROR(FText::Format(
+			LOCTEXT("FailedToFindParent", "Failed to find a parent layer '{0}' when trying to insert sublayer '{1}'"),
+			FText::FromString(ParentLayerPath),
+			FText::FromString(SubLayerPath)
+		));
 	}
 #endif	  // USE_USD_SDK
 }
@@ -433,7 +444,12 @@ void UUsdConversionBlueprintLibrary::InsertSubLayer(const FString& ParentLayerPa
 void UUsdConversionBlueprintLibrary::AddReference(
 	const FString& ReferencingStagePath,
 	const FString& ReferencingPrimPath,
-	const FString& TargetStagePath
+	const FString& TargetStagePath,
+	const FString& TargetPrimPath,
+	double TimeCodeOffset,
+	double TimeCodeScale,
+	bool bUseProjectDefaultTypeHandling,
+	EReferencerTypeHandling ReferencerTypeHandling
 )
 {
 #if USE_USD_SDK
@@ -445,7 +461,14 @@ void UUsdConversionBlueprintLibrary::AddReference(
 	{
 		if (UE::FUsdPrim ReferencingPrim = ReferencingStage.GetPrimAtPath(UE::FSdfPath(*ReferencingPrimPath)))
 		{
-			UsdUtils::AddReference(ReferencingPrim, *TargetStagePath);
+			UsdUtils::AddReference(
+				ReferencingPrim,
+				*TargetStagePath,
+				bUseProjectDefaultTypeHandling ? TOptional<EReferencerTypeHandling>{} : ReferencerTypeHandling,
+				TargetPrimPath.IsEmpty() ? UE::FSdfPath{} : UE::FSdfPath{*TargetPrimPath},
+				TimeCodeOffset,
+				TimeCodeScale
+			);
 		}
 	}
 
@@ -460,7 +483,12 @@ void UUsdConversionBlueprintLibrary::AddReference(
 void UUsdConversionBlueprintLibrary::AddPayload(
 	const FString& ReferencingStagePath,
 	const FString& ReferencingPrimPath,
-	const FString& TargetStagePath
+	const FString& TargetStagePath,
+	const FString& TargetPrimPath,
+	double TimeCodeOffset,
+	double TimeCodeScale,
+	bool bUseProjectDefaultTypeHandling,
+	EReferencerTypeHandling ReferencerTypeHandling
 )
 {
 #if USE_USD_SDK
@@ -472,7 +500,14 @@ void UUsdConversionBlueprintLibrary::AddPayload(
 	{
 		if (UE::FUsdPrim ReferencingPrim = ReferencingStage.GetPrimAtPath(UE::FSdfPath(*ReferencingPrimPath)))
 		{
-			UsdUtils::AddPayload(ReferencingPrim, *TargetStagePath);
+			UsdUtils::AddPayload(
+				ReferencingPrim,
+				*TargetStagePath,
+				bUseProjectDefaultTypeHandling ? TOptional<EReferencerTypeHandling>{} : ReferencerTypeHandling,
+				TargetPrimPath.IsEmpty() ? UE::FSdfPath{} : UE::FSdfPath{*TargetPrimPath},
+				TimeCodeOffset,
+				TimeCodeScale
+			);
 		}
 	}
 
@@ -484,10 +519,15 @@ void UUsdConversionBlueprintLibrary::AddPayload(
 #endif	  // USE_USD_SDK
 }
 
-FString UUsdConversionBlueprintLibrary::GetPrimPathForObject(const UObject* ActorOrComponent, const FString& ParentPrimPath, bool bUseActorFolders)
+FString UUsdConversionBlueprintLibrary::GetPrimPathForObject(
+	const UObject* ActorOrComponent,
+	const FString& ParentPrimPath,
+	bool bUseActorFolders,
+	const FString& RootPrimName
+)
 {
 #if USE_USD_SDK
-	return UsdUtils::GetPrimPathForObject(ActorOrComponent, ParentPrimPath, bUseActorFolders);
+	return UsdUtils::GetPrimPathForObject(ActorOrComponent, ParentPrimPath, bUseActorFolders, RootPrimName);
 #else
 	return {};
 #endif	  // USE_USD_SDK
@@ -641,6 +681,21 @@ void UUsdConversionBlueprintLibrary::BlockAnalyticsEvents()
 void UUsdConversionBlueprintLibrary::ResumeAnalyticsEvents()
 {
 	IUsdClassesModule::ResumeAnalyticsEvents();
+}
+
+void UUsdConversionBlueprintLibrary::BeginUniquePathScope()
+{
+	UsdUnreal::ExportUtils::BeginUniquePathScope();
+}
+
+void UUsdConversionBlueprintLibrary::EndUniquePathScope()
+{
+	UsdUnreal::ExportUtils::EndUniquePathScope();
+}
+
+FString UUsdConversionBlueprintLibrary::GetUniqueFilePathForExport(const FString& DesiredPathWithExtension)
+{
+	return UsdUnreal::ExportUtils::GetUniqueFilePathForExport(DesiredPathWithExtension);
 }
 
 void UUsdConversionBlueprintLibrary::RemoveAllPrimSpecs(const FString& StageRootLayer, const FString& PrimPath, const FString& TargetLayer)
@@ -820,7 +875,8 @@ namespace UE::UsdConversionBlueprintLibrary::Private
 		FPropertyChangedEvent PostChangeEvent{
 			FUsdMetadataValue::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FUsdMetadataValue, StringifiedValue)),
 			ChangeType,
-			{TopLevelObject}};
+			{TopLevelObject}
+		};
 		PostChangeEvent.MemberProperty = UUsdAssetUserData::StaticClass()->FindPropertyByName(
 			GET_MEMBER_NAME_CHECKED(UUsdAssetUserData, StageIdentifierToMetadata)
 		);
@@ -850,13 +906,14 @@ bool UUsdConversionBlueprintLibrary::SetMetadataField(
 
 	if (StageIdentifier.IsEmpty() && AssetUserData->StageIdentifierToMetadata.Num() != 1)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
-			TEXT("Failed to set metadata field '%s' on AssetUserData '%s': Please provide a valid value for the StageIdentifier parameter"),
-			*AssetUserData->GetPathName(),
-			*Key
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"InvalidStageIdentifier",
+				"Failed to set metadata field '{0}' on AssetUserData '{1}': Please provide a valid value for the StageIdentifier parameter"
+			),
+			FText::FromString(AssetUserData->GetPathName()),
+			FText::FromString(Key)
+		));
 		return false;
 	}
 
@@ -866,13 +923,14 @@ bool UUsdConversionBlueprintLibrary::SetMetadataField(
 
 	if (PrimPath.IsEmpty() && CombinedPrimMetadata.PrimPathToMetadata.Num() != 1)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
-			TEXT("Failed to set metadata field '%s' on AssetUserData '%s': Please provide a valid value for the PrimPath parameter"),
-			*AssetUserData->GetPathName(),
-			*Key
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"InvalidPrimPath",
+				"Failed to set metadata field '{0}' on AssetUserData '{1}': Please provide a valid value for the PrimPath parameter"
+			),
+			FText::FromString(AssetUserData->GetPathName()),
+			FText::FromString(Key)
+		));
 		return false;
 	}
 
@@ -914,13 +972,14 @@ bool UUsdConversionBlueprintLibrary::ClearMetadataField(
 
 	if (StageIdentifier.IsEmpty() && AssetUserData->StageIdentifierToMetadata.Num() != 1)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
-			TEXT("Failed to clear metadata field '%s' on AssetUserData '%s': Please provide a valid value for the StageIdentifier parameter"),
-			*AssetUserData->GetPathName(),
-			*Key
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"InvalidStageIdentifierClear",
+				"Failed to clear metadata field '{0}' on AssetUserData '{1}': Please provide a valid value for the StageIdentifier parameter"
+			),
+			FText::FromString(AssetUserData->GetPathName()),
+			FText::FromString(Key)
+		));
 		return false;
 	}
 
@@ -930,13 +989,14 @@ bool UUsdConversionBlueprintLibrary::ClearMetadataField(
 
 	if (PrimPath.IsEmpty() && CombinedPrimMetadata.PrimPathToMetadata.Num() != 1)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
-			TEXT("Failed to clear metadata field '%s' on AssetUserData '%s': Please provide a valid value for the PrimPath parameter"),
-			*AssetUserData->GetPathName(),
-			*Key
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"InvalidPrimPathClear",
+				"Failed to clear metadata field '{0}' on AssetUserData '{1}': Please provide a valid value for the PrimPath parameter"
+			),
+			FText::FromString(AssetUserData->GetPathName()),
+			FText::FromString(Key)
+		));
 		return false;
 	}
 
@@ -973,13 +1033,14 @@ bool UUsdConversionBlueprintLibrary::HasMetadataField(
 
 	if (StageIdentifier.IsEmpty() && AssetUserData->StageIdentifierToMetadata.Num() != 1)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
-			TEXT("Failed to check for metadata field '%s' on AssetUserData '%s': Please provide a valid value for the StageIdentifier parameter"),
-			*AssetUserData->GetPathName(),
-			*Key
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"InvalidStageIdentifierCheck",
+				"Failed to check for metadata field '{0}' on AssetUserData '{1}': Please provide a valid value for the StageIdentifier parameter"
+			),
+			FText::FromString(AssetUserData->GetPathName()),
+			FText::FromString(Key)
+		));
 		return false;
 	}
 
@@ -993,13 +1054,14 @@ bool UUsdConversionBlueprintLibrary::HasMetadataField(
 
 	if (PrimPath.IsEmpty() && CombinedPrimMetadata->PrimPathToMetadata.Num() != 1)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
-			TEXT("Failed to clear metadata field '%s' on AssetUserData '%s': Please provide a valid value for the PrimPath parameter"),
-			*AssetUserData->GetPathName(),
-			*Key
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"InvalidPrimPathCheck",
+				"Failed to clear metadata field '{0}' on AssetUserData '{1}': Please provide a valid value for the PrimPath parameter"
+			),
+			FText::FromString(AssetUserData->GetPathName()),
+			FText::FromString(Key)
+		));
 		return false;
 	}
 
@@ -1027,13 +1089,14 @@ FUsdMetadataValue UUsdConversionBlueprintLibrary::GetMetadataField(
 
 	if (StageIdentifier.IsEmpty() && AssetUserData->StageIdentifierToMetadata.Num() != 1)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
-			TEXT("Failed to get metadata field '%s' on AssetUserData '%s': Please provide a valid value for the StageIdentifier parameter"),
-			*AssetUserData->GetPathName(),
-			*Key
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"InvalidStageIdentifierGet",
+				"Failed to get metadata field '{0}' on AssetUserData '{1}': Please provide a valid value for the StageIdentifier parameter"
+			),
+			FText::FromString(AssetUserData->GetPathName()),
+			FText::FromString(Key)
+		));
 		return {};
 	}
 
@@ -1047,13 +1110,14 @@ FUsdMetadataValue UUsdConversionBlueprintLibrary::GetMetadataField(
 
 	if (PrimPath.IsEmpty() && CombinedPrimMetadata->PrimPathToMetadata.Num() != 1)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
-			TEXT("Failed to get metadata field '%s' on AssetUserData '%s': Please provide a valid value for the PrimPath parameter"),
-			*AssetUserData->GetPathName(),
-			*Key
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"InvalidPrimPathGet",
+				"Failed to get metadata field '{0}' on AssetUserData '{1}': Please provide a valid value for the PrimPath parameter"
+			),
+			FText::FromString(AssetUserData->GetPathName()),
+			FText::FromString(Key)
+		));
 		return {};
 	}
 
@@ -1069,15 +1133,13 @@ FUsdMetadataValue UUsdConversionBlueprintLibrary::GetMetadataField(
 		return *FoundValue;
 	}
 
-	UE_LOG(
-		LogUsd,
-		Warning,
-		TEXT("Failed to find a metadata entry in '%s' with stage identifier '%s', prim path '%s' and key '%s'"),
-		*AssetUserData->GetPathName(),
-		*StageIdentifier,
-		*PrimPath,
-		*Key
-	);
+	USD_LOG_USERWARNING(FText::Format(
+		LOCTEXT("FailedToFindMetadata", "Failed to find a metadata entry in '{0}' with stage identifier '{1}', prim path '{2}' and key '{3}'"),
+		FText::FromString(AssetUserData->GetPathName()),
+		FText::FromString(StageIdentifier),
+		FText::FromString(PrimPath),
+		FText::FromString(Key)
+	));
 	return {};
 }
 
@@ -1425,7 +1487,7 @@ namespace UE::UsdConversionLibrary::Private
 		bool bSuccess = Unstringifier(String, Output);
 		if (!bSuccess)
 		{
-			UE_LOG(LogUsd, Warning, TEXT("Failed to unstringify '%s' with the type '%s'!"), *String, *TypeName);
+			USD_LOG_WARNING(TEXT("Failed to unstringify '%s' with the type '%s'!"), *String, *TypeName);
 		}
 
 		return Output;
@@ -1779,3 +1841,5 @@ TArray<FIntVector4> UUsdConversionBlueprintLibrary::UnstringifyAsInt4Array(const
 {
 	return UE::UsdConversionLibrary::Private::UnstringifyOrDefault<TArray<FIntVector4>, UsdUtils::UnstringifyAsInt4Array>(String, TEXT("int4"));
 }
+
+#undef LOCTEXT_NAMESPACE

@@ -12,16 +12,15 @@
 #include "Components/SkeletalMeshComponent.h"
 
 
-bool FCustomizableObjectInstanceUpdateUtility::UpdateInstance(UCustomizableObjectInstance* InInstance)
+bool FCustomizableObjectInstanceUpdateUtility::UpdateInstance(UCustomizableObjectInstance& InInstance)
 {
 	LLM_SCOPE_BYNAME(TEXT("FCustomizableObjectInstanceUpdateUtility/UpdateInstance"));
 	const FScopedLogSection UpdateSection (EMutableLogSection::Update);	
 	
-	check (InInstance);
 	check (ComponentsBeingUpdated.IsEmpty());
 	
 	// Cache the instance being updated for reference once in the update end callback
-	Instance = TStrongObjectPtr(InInstance);
+	Instance = TStrongObjectPtr(&InInstance);
 	
 	// Schedule the update of the COI
 	{
@@ -95,23 +94,32 @@ void FCustomizableObjectInstanceUpdateUtility::OnInstanceUpdateResult(const FUpd
 {
 	LLM_SCOPE_BYNAME(TEXT("FCustomizableObjectInstanceUpdateUtility/OnInstanceUpdated"));
 	
+	check(Instance);
 	const FString InstanceName = Instance->GetName();
 	
 	if (UCustomizableObjectSystem::IsUpdateResultValid(Result.UpdateResult))
 	{
-		UE_LOG(LogMutable, Display, TEXT("Instance %s finished update succesfully."), *InstanceName);
+		UE_LOG(LogMutable, Display, TEXT("Instance %s finished update successfully."), *InstanceName);
 		bInstanceFailedUpdate = false;
 		
 		// Request load all MIPs
-		UE_LOG(LogMutable, Display, TEXT("Instance %s rquesting streaming all MIPs."), *InstanceName);
-
 		check(ComponentsBeingUpdated.IsEmpty());
-		for (int32 Index = 0; Index < Instance->GetNumComponents(); ++Index)
+
+		const TArray<FName> InstanceComponents = Instance->GetComponentNames();
+		
+		// Early out if no components are found in the instance and notify the Utility that the instance finished its update
+		if (InstanceComponents.IsEmpty())
+		{
+			bIsInstanceBeingUpdated = false;
+			return;
+		}
+
+		for (const FName& ComponentName : InstanceComponents)
 		{
 			TStrongObjectPtr<USkeletalMeshComponent> SkeletalComponent = TStrongObjectPtr(NewObject<USkeletalMeshComponent>());
-			SkeletalComponent->SetSkeletalMesh(Instance->GetSkeletalMesh(Index));
-			
-			ComponentsBeingUpdated.Add(SkeletalComponent);            			
+			SkeletalComponent->SetSkeletalMesh(Instance->GetComponentMeshSkeletalMesh(ComponentName));
+
+			ComponentsBeingUpdated.Add(SkeletalComponent);
 		}
 
 		// Request the streaming in of all the components affected by the update
@@ -126,6 +134,8 @@ void FCustomizableObjectInstanceUpdateUtility::OnInstanceUpdateResult(const FUpd
 				Info.RenderAsset->StreamIn(MAX_int32, true);
 			}
 		}
+
+		UE_LOG(LogMutable, Display, TEXT("Instance %s requesting the streaming of all MIPs."), *InstanceName);
 	}
 	else
 	{
@@ -133,7 +143,7 @@ void FCustomizableObjectInstanceUpdateUtility::OnInstanceUpdateResult(const FUpd
 		UE_LOG(LogMutable, Error, TEXT("Instance %s finished update with anomalous state : %s."), *InstanceName, *OutputStatus);
 		bInstanceFailedUpdate = true;
 		
-		// Tell the system the instance finished it's update so we can continue the execution without waitting for the mips to stream in
+		// Tell the system the instance finished its update so we can continue the execution without waiting for the mips to stream in
 		bIsInstanceBeingUpdated = false;
 	}	
 }

@@ -8,7 +8,6 @@
 #include "Logging/LogCategory.h"
 #include "Logging/LogMacros.h"
 #include "Math/IntPoint.h"
-#include "Math/UnrealMathSSE.h"
 #include "Math/UnrealMathUtility.h"
 #include "Math/Vector2D.h"
 #include "Misc/AssertionMacros.h"
@@ -27,18 +26,16 @@
 #include "MuR/OpImageBlend.h"
 #include "MuR/OpImageColourMap.h"
 #include "MuR/OpImageDisplace.h"
-#include "MuR/OpImageGradient.h"
 #include "MuR/OpImageInterpolate.h"
-#include "MuR/OpImageInvert.h"
 #include "MuR/OpImageLuminance.h"
 #include "MuR/OpImageNormalCombine.h"
 #include "MuR/OpImageProject.h"
 #include "MuR/OpImageRasterMesh.h"
-#include "MuR/OpImageSaturate.h"
 #include "MuR/OpImageTransform.h"
 #include "MuR/OpLayoutPack.h"
 #include "MuR/OpLayoutRemoveBlocks.h"
 #include "MuR/OpMeshApplyLayout.h"
+#include "MuR/OpMeshPrepareLayout.h"
 #include "MuR/OpMeshApplyPose.h"
 #include "MuR/OpMeshBind.h"
 #include "MuR/OpMeshClipDeform.h"
@@ -58,11 +55,13 @@
 #include "MuR/Parameters.h"
 #include "MuR/ParametersPrivate.h"
 #include "MuR/PhysicsBody.h"
-#include "MuR/Platform.h"
 #include "MuR/Skeleton.h"
 #include "MuR/SystemPrivate.h"
 #include "Templates/Tuple.h"
-#include "Trace/Detail/Channel.h"
+
+#if MUTABLE_DEBUG_CODERUNNER_TASK_SCHEDULE_CALLSTACK
+#include "GenericPlatform/GenericPlatformStackWalk.h"
+#endif
 
 namespace
 {
@@ -103,15 +102,42 @@ static FAutoConsoleVariableRef CVarUseImageTransformVectorImpl (
 	ECVF_Default);
 }
 
+#if MUTABLE_DEBUG_CODERUNNER_TASK_SCHEDULE_CALLSTACK
+
+#define AddOp(...) Invoke([&](){ AddOp(__VA_ARGS__); });
+
+namespace mu::Private
+{
+	FString DumpItemScheduledCallstack(const FScheduledOp& Item)
+	{
+		constexpr SIZE_T MaxStringSize = 16 * 1024;
+		ANSICHAR StackTrace[MaxStringSize];
+
+		FString OutputString;
+
+		constexpr uint32 EntriesToSkip = 3;
+		for (uint32 Index = EntriesToSkip; Index < Item.StackDepth; ++Index)
+		{
+			StackTrace[0] = 0;
+			FPlatformStackWalk::ProgramCounterToHumanReadableString(Index, Item.ScheduleCallstack[Index], StackTrace, MaxStringSize, nullptr);
+			OutputString += FString::Printf(TEXT("\t\t%d %s\n"), Index - EntriesToSkip, ANSI_TO_TCHAR(StackTrace));
+		}
+
+		return OutputString;
+	}
+}
+
+#endif
+
 namespace mu
 {
 
 	TSharedRef<CodeRunner> CodeRunner::Create(
-		const Ptr<const Settings>& InSettings,
-		class System::Private* InSystem,
+		const FSettings& InSettings,
+		class FSystem::Private* InSystem,
 		EExecutionStrategy InExecutionStrategy,
-		const TSharedPtr<const Model>& InModel,
-		const Parameters* InParams,
+		const TSharedPtr<const FModel>& InModel,
+		const FParameters* InParams,
 		OP::ADDRESS At,
 		uint32 InLODMask, uint8 ExecutionOptions, int32 InImageLOD, FScheduledOp::EType Type)
 	{
@@ -120,28 +146,36 @@ namespace mu
 	}
 
     CodeRunner::CodeRunner(FPrivateToken PrivateToken, 
-		const Ptr<const Settings>& InSettings,
-		class System::Private* InSystem,
+		const FSettings& InSettings,
+		class FSystem::Private* InSystem,
 		EExecutionStrategy InExecutionStrategy,
-		const TSharedPtr<const Model>& InModel,
-		const Parameters* InParams,
-		OP::ADDRESS at,
-		uint32 InLodMask, uint8 executionOptions, int32 InImageLOD, FScheduledOp::EType Type )
-		: m_pSettings(InSettings)
+		const TSharedPtr<const FModel>& InModel,
+		const FParameters* InParams,
+		OP::ADDRESS At,
+		uint32 InLodMask, uint8 ExecutionOptions, int32 InImageLOD, FScheduledOp::EType Type )
+		: Settings(InSettings)
 		, RunnerCompletionEvent(TEXT("CodeRunnerCompletioneEventInit"))
 		, ExecutionStrategy(InExecutionStrategy)
-		, m_pSystem(InSystem)
-		, m_pModel(InModel)
-		, m_pParams(InParams)
-		, m_lodMask(InLodMask)
+		, System(InSystem)
+		, Model(InModel)
+		, Params(InParams)
+		, LODMask(InLodMask)
 	{
-		const FProgram& program = m_pModel->GetPrivate()->m_program;
-		ScheduledStagePerOp.resize(program.m_opAddress.Num());
+		MUTABLE_CPUPROFILER_SCOPE(CodeRunner_Create)
+		const FProgram& Program = Model->GetPrivate()->Program;
+		ScheduledStagePerOp.resize(Program.OpAddress.Num());
 
+		
+		if (Type == FScheduledOp::EType::ImageDesc)
+		{
+			ImageDescResults.Reserve(64);
+			ImageDescConstantImages.Reserve(32);
+		}
+	
 		// We will read this in the end, so make sure we keep it.
    		if (Type == FScheduledOp::EType::Full)
    		{
-			GetMemory().IncreaseHitCount(FCacheAddress(at, 0, executionOptions));
+			GetMemory().IncreaseHitCount(FCacheAddress(At, 0, ExecutionOptions));
 		}
     
 		// Start with a completed Event. This is checked at StartRun() to make sure StartRun is not called while there is 
@@ -151,38 +185,37 @@ namespace mu
 		ImageLOD = InImageLOD;
 	
 		// Push the root operation
-		FScheduledOp rootOp;
-		rootOp.At = at;
-		rootOp.ExecutionOptions = executionOptions;
-		rootOp.Type = Type;
-		AddOp(rootOp);
+		FScheduledOp RootOp;
+		RootOp.At = At;
+		RootOp.ExecutionOptions = ExecutionOptions;
+		RootOp.Type = Type;
+		AddOp(RootOp);
 	}
 
 
-    //---------------------------------------------------------------------------------------------
 	FProgramCache& CodeRunner::GetMemory()
     {
-		return *m_pSystem->WorkingMemoryManager.CurrentInstanceCache;
+		return *System->WorkingMemoryManager.CurrentInstanceCache;
 	}
 
 
-	TTuple<UE::Tasks::FTask, TFunction<void()>> CodeRunner::LoadExternalImageAsync(FExternalResourceId Id, uint8 MipmapsToSkip, TFunction<void(Ptr<Image>)>& ResultCallback)
+	TTuple<UE::Tasks::FTask, TFunction<void()>> CodeRunner::LoadExternalImageAsync(FExternalResourceId Id, uint8 MipmapsToSkip, TFunction<void(TSharedPtr<FImage>)>& ResultCallback)
     {
 		MUTABLE_CPUPROFILER_SCOPE(LoadExternalImageAsync);
 
-		check(m_pSystem);
+		check(System);
 
-		if (m_pSystem->ExternalResourceProvider)
+		if (System->ExternalResourceProvider)
 		{
 			if (Id.ReferenceResourceId < 0)
 			{
 				// It's a parameter image
-				return m_pSystem->ExternalResourceProvider->GetImageAsync(Id.ParameterId, MipmapsToSkip, ResultCallback);
+				return System->ExternalResourceProvider->GetImageAsync(Id.ParameterId, MipmapsToSkip, ResultCallback);
 			}
 			else
 			{
 				// It's an image reference
-				return m_pSystem->ExternalResourceProvider->GetReferencedImageAsync(m_pModel.Get(), Id.ReferenceResourceId, MipmapsToSkip, ResultCallback);
+				return System->ExternalResourceProvider->GetReferencedImageAsync(Model.Get(), Id.ReferenceResourceId, MipmapsToSkip, ResultCallback);
 			}
 		}
 		else
@@ -195,23 +228,23 @@ namespace mu
 	}
 
 
-	TTuple<UE::Tasks::FTask, TFunction<void()>> CodeRunner::LoadExternalMeshAsync(FExternalResourceId Id, TFunction<void(Ptr<Mesh>)>& ResultCallback)
+	TTuple<UE::Tasks::FTask, TFunction<void()>> CodeRunner::LoadExternalMeshAsync(FExternalResourceId Id, int32 LODIndex, int32 SectionIndex, TFunction<void(TSharedPtr<FMesh>)>& ResultCallback)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(LoadExternalImageAsync);
 
-		check(m_pSystem);
+		check(System);
 
-		if (m_pSystem->ExternalResourceProvider)
+		if (System->ExternalResourceProvider)
 		{
 			if (Id.ReferenceResourceId < 0)
 			{
 				// It's a parameter mesh
-				return m_pSystem->ExternalResourceProvider->GetMeshAsync(Id.ParameterId, ResultCallback);
+				return System->ExternalResourceProvider->GetMeshAsync(Id.ParameterId, LODIndex, SectionIndex, ResultCallback);
 			}
 			else
 			{
 				// It's a mesh reference
-				return m_pSystem->ExternalResourceProvider->GetReferencedMeshAsync(m_pModel.Get(), Id.ReferenceResourceId, ResultCallback);
+				check(false);
 			}
 		}
 		else
@@ -224,16 +257,15 @@ namespace mu
 	}
 
 	
-    //---------------------------------------------------------------------------------------------
-	FImageDesc CodeRunner::GetExternalImageDesc(FName Id, uint8 MipmapsToSkip)
+	FExtendedImageDesc CodeRunner::GetExternalImageDesc(FName Id)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(GetExternalImageDesc);
 
-		check(m_pSystem);
+		check(System);
 
-		if (m_pSystem->ExternalResourceProvider)
+		if (System->ExternalResourceProvider)
 		{
-			return m_pSystem->ExternalResourceProvider->GetImageDesc(Id, MipmapsToSkip);
+			return System->ExternalResourceProvider->GetImageDesc(Id);
 		}
 		else
 		{
@@ -241,30 +273,30 @@ namespace mu
 			check(false);
 		}
 
-		return FImageDesc();
+		return FExtendedImageDesc();
 	}
 
 	
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Conditional( const FScheduledOp& item, const Model* pModel )
+    void CodeRunner::RunCode_Conditional( const FScheduledOp& Item, const FModel* InModel )
     {
         MUTABLE_CPUPROFILER_SCOPE(RunCode_Conditional);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
-		OP::ConditionalArgs args = Program.GetOpArgs<OP::ConditionalArgs>(item.At);
+		EOpType type = Program.GetOpType(Item.At);
+		OP::ConditionalArgs Args = Program.GetOpArgs<OP::ConditionalArgs>(Item.At);
 
         // Conditionals have the following execution stages:
         // 0: we need to run the condition
         // 1: we need to run the branch
         // 2: we need to fetch the result and store it in this op
-        switch( item.Stage )
+        switch( Item.Stage )
         {
         case 0:
         {
-            AddOp( FScheduledOp( item.At,item,1 ),
-                   FScheduledOp( args.condition, item ) );
+            AddOp( FScheduledOp( Item.At,Item,1 ),
+                   FScheduledOp( Args.condition, Item ) );
             break;
         }
 
@@ -274,37 +306,37 @@ namespace mu
 
             // If there is no expression, we'll assume true.
             bool value = true;
-            value = LoadBool( FCacheAddress(args.condition, item.ExecutionIndex, item.ExecutionOptions) );
+            value = LoadBool( FCacheAddress(Args.condition, Item.ExecutionIndex, Item.ExecutionOptions) );
 
-            OP::ADDRESS resultAt = value ? args.yes : args.no;
+            OP::ADDRESS resultAt = value ? Args.yes : Args.no;
 
             // Schedule the end of this instruction if necessary
-            AddOp( FScheduledOp( item.At, item, 2, (uint32)value),
-				FScheduledOp( resultAt, item) );
+            AddOp( FScheduledOp( Item.At, Item, 2, (uint32)value),
+				FScheduledOp( resultAt, Item) );
 
             break;
         }
 
         case 2:
         {
-            OP::ADDRESS resultAt = item.CustomState ? args.yes : args.no;
+            OP::ADDRESS resultAt = Item.CustomState ? Args.yes : Args.no;
 
             // Store the final result
-            FCacheAddress cat( item );
-            FCacheAddress rat( resultAt, item );
+            FCacheAddress cat( Item );
+            FCacheAddress rat( resultAt, Item );
             switch (GetOpDataType(type))
             {
-            case DT_BOOL:       StoreBool( cat, LoadBool(rat) ); break;
-            case DT_INT:        StoreInt( cat, LoadInt(rat) ); break;
-            case DT_SCALAR:     StoreScalar( cat, LoadScalar(rat) ); break;
-			case DT_STRING:		StoreString( cat, LoadString( rat ) ); break;
-            case DT_COLOUR:		StoreColor( cat, LoadColor( rat ) ); break;
-            case DT_PROJECTOR:  StoreProjector( cat, LoadProjector(rat) ); break;
-            case DT_MESH:       StoreMesh( cat, LoadMesh(rat) ); break;
-            case DT_IMAGE:      StoreImage( cat, LoadImage(rat) ); break;
-            case DT_LAYOUT:     StoreLayout( cat, LoadLayout(rat) ); break;
-            case DT_INSTANCE:   StoreInstance( cat, LoadInstance(rat) ); break;
-			case DT_EXTENSION_DATA: StoreExtensionData( cat, LoadExtensionData(rat) ); break;
+            case EDataType::Bool:			StoreBool( cat, LoadBool(rat) ); break;
+            case EDataType::Int:			StoreInt( cat, LoadInt(rat) ); break;
+            case EDataType::Scalar:			StoreScalar( cat, LoadScalar(rat) ); break;
+			case EDataType::String:			StoreString( cat, LoadString( rat ) ); break;
+            case EDataType::Color:			StoreColor( cat, LoadColor( rat ) ); break;
+            case EDataType::Projector:		StoreProjector( cat, LoadProjector(rat) ); break;
+            case EDataType::Mesh:			StoreMesh( cat, LoadMesh(rat) ); break;
+            case EDataType::Image:			StoreImage( cat, LoadImage(rat) ); break;
+            case EDataType::Layout:			StoreLayout( cat, LoadLayout(rat) ); break;
+            case EDataType::Instance:		StoreInstance( cat, LoadInstance(rat) ); break;
+			case EDataType::ExtensionData:	StoreExtensionData( cat, LoadExtensionData(rat) ); break;
             default:
                 // Not implemented
                 check( false );
@@ -320,13 +352,13 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	void CodeRunner::RunCode_Switch(const FScheduledOp& item, const Model* pModel )
+	void CodeRunner::RunCode_Switch(const FScheduledOp& Item, const FModel* InModel )
 	{
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
 
-		const uint8* data = Program.GetOpArgsPointer(item.At);
+		const uint8* data = Program.GetOpArgsPointer(Item.At);
 
 		OP::ADDRESS VarAddress;
 		FMemory::Memcpy(&VarAddress, data, sizeof(OP::ADDRESS));
@@ -340,29 +372,29 @@ namespace mu
 		FMemory::Memcpy(&CaseCount, data, sizeof(uint32));
 		data += sizeof(uint32);
 
-		switch (item.Stage)
+		switch (Item.Stage)
 		{
 		case 0:
 		{
 			if (VarAddress)
 			{
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(VarAddress, item));
+				AddOp(FScheduledOp(Item.At, Item, 1), FScheduledOp(VarAddress, Item));
 			}
 			else
 			{
 				switch (GetOpDataType(type))
 				{
-				case DT_BOOL:       StoreBool(item, false); break;
-				case DT_INT:        StoreInt(item, 0); break;
-				case DT_SCALAR:		StoreScalar(item, 0.0f); break;
-				case DT_STRING:		StoreString(item, nullptr); break;
-				case DT_COLOUR:		StoreColor(item, FVector4f()); break;
-				case DT_PROJECTOR:  StoreProjector(item, FProjector()); break;
-				case DT_MESH:       StoreMesh(item, nullptr); break;
-				case DT_IMAGE:      StoreImage(item, nullptr); break;
-				case DT_LAYOUT:     StoreLayout(item, nullptr); break;
-				case DT_INSTANCE:   StoreInstance(item, nullptr); break;
-				case DT_EXTENSION_DATA: StoreExtensionData(item, new ExtensionData); break;
+				case EDataType::Bool:			StoreBool(Item, false); break;
+				case EDataType::Int:			StoreInt(Item, 0); break;
+				case EDataType::Scalar:			StoreScalar(Item, 0.0f); break;
+				case EDataType::String:			StoreString(Item, nullptr); break;
+				case EDataType::Color:			StoreColor(Item, FVector4f()); break;
+				case EDataType::Projector:		StoreProjector(Item, FProjector()); break;
+				case EDataType::Mesh:			StoreMesh(Item, nullptr); break;
+				case EDataType::Image:			StoreImage(Item, nullptr); break;
+				case EDataType::Layout:			StoreLayout(Item, nullptr); break;
+				case EDataType::Instance:		StoreInstance(Item, nullptr); break;
+				case EDataType::ExtensionData:	StoreExtensionData(Item, MakeShared<FExtensionData>()); break;
 				default:
 					// Not implemented
 					check(false);
@@ -374,7 +406,7 @@ namespace mu
 		case 1:
 		{
 			// Get the variable result
-			int var = LoadInt(FCacheAddress(VarAddress, item));
+			int32 var = LoadInt(FCacheAddress(VarAddress, Item));
 
 			OP::ADDRESS valueAt = DefAddress;
 			for (uint32 C = 0; C < CaseCount; ++C)
@@ -387,7 +419,7 @@ namespace mu
 				FMemory::Memcpy(&At, data, sizeof(OP::ADDRESS));
 				data += sizeof(OP::ADDRESS);
 
-				if (At && var == (int)Condition)
+				if (At && var == (int32)Condition)
 				{
 					valueAt = At;
 					break; 
@@ -395,32 +427,32 @@ namespace mu
 			}
 
             // Schedule the end of this instruction if necessary
-            AddOp( FScheduledOp( item.At, item, 2, valueAt ),
-				   FScheduledOp( valueAt, item ) );
+            AddOp( FScheduledOp( Item.At, Item, 2, valueAt ),
+				   FScheduledOp( valueAt, Item ) );
 
             break;
         }
 
         case 2:
         {
-			OP::ADDRESS resultAt = OP::ADDRESS(item.CustomState);
+			OP::ADDRESS resultAt = OP::ADDRESS(Item.CustomState);
 
             // Store the final result
-            FCacheAddress cat( item );
-            FCacheAddress rat( resultAt, item );
+            FCacheAddress cat( Item );
+            FCacheAddress rat( resultAt, Item );
             switch (GetOpDataType(type))
             {
-            case DT_BOOL:       StoreBool( cat, LoadBool(rat) ); break;
-            case DT_INT:        StoreInt( cat, LoadInt(rat) ); break;
-            case DT_SCALAR:     StoreScalar( cat, LoadScalar(rat) ); break;
-            case DT_STRING:		StoreString( cat, LoadString( rat ) ); break;
-            case DT_COLOUR:		StoreColor( cat, LoadColor( rat ) ); break;
-            case DT_PROJECTOR:  StoreProjector( cat, LoadProjector(rat) ); break;
-			case DT_MESH:       StoreMesh( cat, LoadMesh(rat) ); break;
-            case DT_IMAGE:      StoreImage( cat, LoadImage(rat) ); break;
-            case DT_LAYOUT:     StoreLayout( cat, LoadLayout(rat) ); break;
-            case DT_INSTANCE:   StoreInstance( cat, LoadInstance(rat) ); break;
-			case DT_EXTENSION_DATA: StoreExtensionData( cat, LoadExtensionData(rat) ); break;
+            case EDataType::Bool:			StoreBool( cat, LoadBool(rat) ); break;
+            case EDataType::Int:			StoreInt( cat, LoadInt(rat) ); break;
+            case EDataType::Scalar:			StoreScalar( cat, LoadScalar(rat) ); break;
+            case EDataType::String:			StoreString( cat, LoadString( rat ) ); break;
+            case EDataType::Color:			StoreColor( cat, LoadColor( rat ) ); break;
+            case EDataType::Projector:		StoreProjector( cat, LoadProjector(rat) ); break;
+			case EDataType::Mesh:			StoreMesh( cat, LoadMesh(rat) ); break;
+            case EDataType::Image:			StoreImage( cat, LoadImage(rat) ); break;
+            case EDataType::Layout:			StoreLayout( cat, LoadLayout(rat) ); break;
+            case EDataType::Instance:		StoreInstance( cat, LoadInstance(rat) ); break;
+			case EDataType::ExtensionData:	StoreExtensionData( cat, LoadExtensionData(rat) ); break;
             default:
                 // Not implemented
                 check( false );
@@ -436,52 +468,52 @@ namespace mu
 
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Instance(const FScheduledOp& item, const Model* pModel, uint32 lodMask )
+    void CodeRunner::RunCode_Instance(const FScheduledOp& Item, const FModel* InModel, uint32 lodMask )
     {
         MUTABLE_CPUPROFILER_SCOPE(RunCode_Instance);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
         switch (type)
         {
 
-        case OP_TYPE::IN_ADDVECTOR:
+        case EOpType::IN_ADDVECTOR:
         {
-			OP::InstanceAddArgs args = Program.GetOpArgs<OP::InstanceAddArgs>(item.At);
+			OP::InstanceAddArgs Args = Program.GetOpArgs<OP::InstanceAddArgs>(Item.At);
 
-            switch (item.Stage)
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.instance, item),
-                           FScheduledOp( args.value, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.instance, Item),
+                           FScheduledOp( Args.value, Item) );
                 break;
 
             case 1:
             {
-                InstancePtrConst pBase = LoadInstance( FCacheAddress(args.instance,item) );
-                InstancePtr pResult;
-                if (!pBase)
+                TSharedPtr<const FInstance> Base = LoadInstance( FCacheAddress(Args.instance,Item) );
+				TSharedPtr<FInstance> Result;
+                if (!Base)
                 {
-                    pResult = new Instance();
+                    Result = MakeShared<FInstance>();
                 }
                 else
                 {
-					pResult = mu::CloneOrTakeOver<Instance>(pBase.get());
+					Result = mu::CloneOrTakeOver<FInstance>(Base);
                 }
 
-                if ( args.value )
+                if ( Args.value )
                 {
-					FVector4f value = LoadColor( FCacheAddress(args.value,item) );
+					FVector4f value = LoadColor( FCacheAddress(Args.value,Item) );
 
-                    OP::ADDRESS nameAd = args.name;
-                    check(  nameAd < (uint32)Program.m_constantStrings.Num() );
-                    const FString& Name = Program.m_constantStrings[ nameAd ];
+                    OP::ADDRESS nameAd = Args.name;
+                    check(  nameAd < (uint32)Program.ConstantStrings.Num() );
+                    const FString& Name = Program.ConstantStrings[ nameAd ];
 
-                    pResult->GetPrivate()->AddVector( 0, 0, 0, value, FName(Name) );
+                    Result->GetPrivate()->AddVector( 0, 0, 0, value, FName(Name) );
                 }
-                StoreInstance( item, pResult );
+                StoreInstance( Item, Result );
                 break;
             }
 
@@ -492,41 +524,41 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IN_ADDSCALAR:
+        case EOpType::IN_ADDSCALAR:
         {
-			OP::InstanceAddArgs args = Program.GetOpArgs<OP::InstanceAddArgs>(item.At);
-            switch (item.Stage)
+			OP::InstanceAddArgs Args = Program.GetOpArgs<OP::InstanceAddArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.instance, item),
-                           FScheduledOp( args.value, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.instance, Item),
+                           FScheduledOp( Args.value, Item) );
                 break;
 
             case 1:
             {
-                InstancePtrConst pBase = LoadInstance( FCacheAddress(args.instance,item) );
-                InstancePtr pResult;
-                if (!pBase)
+                TSharedPtr<const FInstance> Base = LoadInstance( FCacheAddress(Args.instance,Item) );
+                TSharedPtr<FInstance> Result;
+                if (!Base)
                 {
-                    pResult = new Instance();
+                    Result = MakeShared<FInstance>();
                 }
                 else
                 {
-                    pResult = mu::CloneOrTakeOver<Instance>(pBase.get());
+                    Result = mu::CloneOrTakeOver<FInstance>(Base);
                 }
 
-                if ( args.value )
+                if ( Args.value )
                 {
-                    float value = LoadScalar( FCacheAddress(args.value,item) );
+                    float value = LoadScalar( FCacheAddress(Args.value,Item) );
 
-                    OP::ADDRESS nameAd = args.name;
-                    check(  nameAd < (uint32)Program.m_constantStrings.Num() );
-                    const FString& Name = Program.m_constantStrings[ nameAd ];
+                    OP::ADDRESS nameAd = Args.name;
+                    check(  nameAd < (uint32)Program.ConstantStrings.Num() );
+                    const FString& Name = Program.ConstantStrings[ nameAd ];
 
-                    pResult->GetPrivate()->AddScalar( 0, 0, 0, value, FName(Name));
+                    Result->GetPrivate()->AddScalar( 0, 0, 0, value, FName(Name));
                 }
-                StoreInstance( item, pResult );
+                StoreInstance( Item, Result );
                 break;
             }
 
@@ -537,41 +569,41 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IN_ADDSTRING:
+        case EOpType::IN_ADDSTRING:
         {
-			OP::InstanceAddArgs args = Program.GetOpArgs<OP::InstanceAddArgs>( item.At );
-            switch ( item.Stage )
+			OP::InstanceAddArgs Args = Program.GetOpArgs<OP::InstanceAddArgs>( Item.At );
+            switch ( Item.Stage )
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1 ), FScheduledOp( args.instance, item ),
-                           FScheduledOp( args.value, item ) );
+                    AddOp( FScheduledOp( Item.At, Item, 1 ), FScheduledOp( Args.instance, Item ),
+                           FScheduledOp( Args.value, Item ) );
                 break;
 
             case 1:
             {
-                InstancePtrConst pBase =
-                    LoadInstance( FCacheAddress( args.instance, item ) );
-                InstancePtr pResult;
-                if ( !pBase )
+                TSharedPtr<const FInstance> Base =
+                    LoadInstance( FCacheAddress( Args.instance, Item ) );
+                TSharedPtr<FInstance> Result;
+                if ( !Base )
                 {
-                    pResult = new Instance();
+                    Result = MakeShared<FInstance>();
                 }
                 else
                 {
-					pResult = mu::CloneOrTakeOver<Instance>(pBase.get());
+					Result = mu::CloneOrTakeOver<FInstance>(Base);
 				}
 
-                if ( args.value )
+                if ( Args.value )
                 {
-                    Ptr<const String> value = LoadString( FCacheAddress( args.value, item ) );
+                    TSharedPtr<const String> value = LoadString( FCacheAddress( Args.value, Item ) );
 
-                    OP::ADDRESS nameAd = args.name;
-                    check( nameAd < (uint32)Program.m_constantStrings.Num() );
-                    const FString& Name = Program.m_constantStrings[nameAd];
+                    OP::ADDRESS nameAd = Args.name;
+                    check( nameAd < (uint32)Program.ConstantStrings.Num() );
+                    const FString& Name = Program.ConstantStrings[nameAd];
 
-                    pResult->GetPrivate()->AddString( 0, 0, 0, value->GetValue(), FName(Name) );
+                    Result->GetPrivate()->AddString( 0, 0, 0, value->GetValue(), FName(Name) );
                 }
-                StoreInstance( item, pResult );
+                StoreInstance( Item, Result );
                 break;
             }
 
@@ -582,45 +614,45 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IN_ADDCOMPONENT:
+        case EOpType::IN_ADDCOMPONENT:
         {
-			OP::InstanceAddArgs args = Program.GetOpArgs<OP::InstanceAddArgs>(item.At);
-            switch (item.Stage)
+			OP::InstanceAddArgs Args = Program.GetOpArgs<OP::InstanceAddArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.instance, item),
-                           FScheduledOp( args.value, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.instance, Item),
+                           FScheduledOp( Args.value, Item) );
                 break;
 
             case 1:
             {
-				Ptr<const Instance> pBase = LoadInstance( FCacheAddress(args.instance,item) );
-				Ptr<Instance> pResult;
-                if (!pBase)
+				TSharedPtr<const FInstance> Base = LoadInstance( FCacheAddress(Args.instance,Item) );
+				TSharedPtr<FInstance> Result;
+                if (!Base)
                 {
-                    pResult = new Instance();
+                    Result = MakeShared<FInstance>();
                 }
                 else
                 {
-					pResult = mu::CloneOrTakeOver<Instance>(pBase.get());
+					Result = mu::CloneOrTakeOver<FInstance>(Base);
 				}
 
-                if ( args.value )
+                if ( Args.value )
                 {
-                    Ptr<const Instance> pComp = LoadInstance( FCacheAddress(args.value,item) );
+                    TSharedPtr<const FInstance> pComp = LoadInstance( FCacheAddress(Args.value,Item) );
 
-                    int32 NewComponentIndex = pResult->GetPrivate()->AddComponent();
+                    int32 NewComponentIndex = Result->GetPrivate()->AddComponent();
 
                     if ( !pComp->GetPrivate()->Components.IsEmpty() )
                     {
-                        pResult->GetPrivate()->Components[NewComponentIndex] = pComp->GetPrivate()->Components[0];
+                        Result->GetPrivate()->Components[NewComponentIndex] = pComp->GetPrivate()->Components[0];
 
 						// Id
-                    	pResult->GetPrivate()->Components[NewComponentIndex].Id = args.id;
+                    	Result->GetPrivate()->Components[NewComponentIndex].Id = Args.ExternalId;
                     }
                 }
-                StoreInstance( item, pResult );
+                StoreInstance( Item, Result );
                 break;
             }
 
@@ -631,38 +663,38 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IN_ADDSURFACE:
+        case EOpType::IN_ADDSURFACE:
         {
-			OP::InstanceAddArgs args = Program.GetOpArgs<OP::InstanceAddArgs>(item.At);
-            switch (item.Stage)
+			OP::InstanceAddArgs Args = Program.GetOpArgs<OP::InstanceAddArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.instance, item),
-                           FScheduledOp( args.value, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.instance, Item),
+                           FScheduledOp( Args.value, Item) );
                 break;
 
             case 1:
             {
-				Ptr<const Instance> pBase = LoadInstance( FCacheAddress(args.instance,item) );
+				TSharedPtr<const FInstance> Base = LoadInstance( FCacheAddress(Args.instance,Item) );
 
-				Ptr<Instance> pResult;
-				if (pBase)
+				TSharedPtr<FInstance> Result;
+				if (Base)
 				{
-					pResult = mu::CloneOrTakeOver<Instance>(pBase.get());
+					Result = mu::CloneOrTakeOver<FInstance>(Base);
 				}
 				else
 				{
-					pResult = new Instance();
+					Result = MakeShared<FInstance>();
 				}
 
                 // Empty surfaces are ok, they still need to be created, because they may contain
                 // additional information like internal or external IDs
-                //if ( args.value )
+                //if ( Args.value )
                 {
-					Ptr<const Instance> pSurf = LoadInstance( FCacheAddress(args.value,item) );
+					TSharedPtr<const FInstance> pSurf = LoadInstance( FCacheAddress(Args.value,Item) );
 
-                    int sindex = pResult->GetPrivate()->AddSurface( 0, 0 );
+                    int32 sindex = Result->GetPrivate()->AddSurface( 0, 0 );
 
                     // Surface data
                     if (pSurf
@@ -673,22 +705,22 @@ namespace mu
                             &&
                             pSurf->GetPrivate()->Components[0].LODs[0].Surfaces.Num())
                     {
-                        pResult->GetPrivate()->Components[0].LODs[0].Surfaces[sindex] =
+                        Result->GetPrivate()->Components[0].LODs[0].Surfaces[sindex] =
                             pSurf->GetPrivate()->Components[0].LODs[0].Surfaces[0];
                     }
 
                     // Name
-                    OP::ADDRESS nameAd = args.name;
-                    check( nameAd < (uint32)Program.m_constantStrings.Num() );
-                    const FString& Name = Program.m_constantStrings[ nameAd ];
-                    pResult->GetPrivate()->SetSurfaceName( 0, 0, sindex, FName(Name) );
+                    OP::ADDRESS nameAd = Args.name;
+                    check( nameAd < (uint32)Program.ConstantStrings.Num() );
+                    const FString& Name = Program.ConstantStrings[ nameAd ];
+                    Result->GetPrivate()->SetSurfaceName( 0, 0, sindex, FName(Name) );
 
                     // IDs
-                    pResult->GetPrivate()->Components[0].LODs[0].Surfaces[sindex].InternalId = args.id;
-                    pResult->GetPrivate()->Components[0].LODs[0].Surfaces[sindex].ExternalId = args.ExternalId;
-                    pResult->GetPrivate()->Components[0].LODs[0].Surfaces[sindex].SharedId = args.SharedSurfaceId;
+                    Result->GetPrivate()->Components[0].LODs[0].Surfaces[sindex].InternalId = Args.id;
+                    Result->GetPrivate()->Components[0].LODs[0].Surfaces[sindex].ExternalId = Args.ExternalId;
+                    Result->GetPrivate()->Components[0].LODs[0].Surfaces[sindex].SharedId = Args.SharedSurfaceId;
                 }
-                StoreInstance( item, pResult );
+                StoreInstance( Item, Result );
                 break;
             }
 
@@ -699,15 +731,15 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IN_ADDLOD:
+        case EOpType::IN_ADDLOD:
         {
-			const uint8* Data = Program.GetOpArgsPointer(item.At);
+			const uint8* Data = Program.GetOpArgsPointer(Item.At);
 
 			uint8 LODCount;
 			FMemory::Memcpy(&LODCount, Data, sizeof(uint8));
 			Data += sizeof(uint8);
 
-			switch (item.Stage)
+			switch (Item.Stage)
             {
             case 0:
             {                
@@ -724,12 +756,12 @@ namespace mu
 
                         if (bSelectedLod)
                         {
-                            deps.Emplace(LODAddress, item);
+                            deps.Emplace(LODAddress, Item);
                         }
                     }
                 }
 
-                AddOp( FScheduledOp( item.At, item, 1), deps );
+                AddOp( FScheduledOp( Item.At, Item, 1), deps );
 
                 break;
             }
@@ -737,8 +769,8 @@ namespace mu
             case 1:
             {
                 // Assemble result
-				Ptr<Instance> pResult = new Instance();
-				int32 ComponentIndex = pResult->GetPrivate()->AddComponent();
+				TSharedPtr<FInstance> Result = MakeShared<FInstance>();
+				int32 ComponentIndex = Result->GetPrivate()->AddComponent();
 
                 for (uint8 LODIndex = 0; LODIndex < LODCount; ++LODIndex)
                 {
@@ -751,24 +783,24 @@ namespace mu
 						bool bIsSelectedLod = ( (1<<LODIndex) & lodMask ) != 0;
 
 						// Add an empty LOD even if not selected.
-						int32 InstanceLODIndex = pResult->GetPrivate()->AddLOD(ComponentIndex);
+						int32 InstanceLODIndex = Result->GetPrivate()->AddLOD(ComponentIndex);
 						
 						if (bIsSelectedLod)
                         {
-							Ptr<const Instance> pLOD = LoadInstance( FCacheAddress(LODAddress,item) );
+							TSharedPtr<const FInstance> pLOD = LoadInstance( FCacheAddress(LODAddress,Item) );
 
                             // In a degenerated case, the returned pLOD may not have an LOD inside
  							if (!pLOD->GetPrivate()->Components.IsEmpty()
 								&&
 								!pLOD->GetPrivate()->Components[0].LODs.IsEmpty())
 							{
-								pResult->GetPrivate()->Components[ComponentIndex].LODs[InstanceLODIndex] = pLOD->GetPrivate()->Components[0].LODs[0];
+								Result->GetPrivate()->Components[ComponentIndex].LODs[InstanceLODIndex] = pLOD->GetPrivate()->Components[0].LODs[0];
 							}
 						}
                     }
                 }
 
-                StoreInstance( item, pResult );
+                StoreInstance( Item, Result );
                 break;
             }
 
@@ -779,22 +811,20 @@ namespace mu
             break;
         }
 
-		case OP_TYPE::IN_ADDEXTENSIONDATA:
+		case EOpType::IN_ADDEXTENSIONDATA:
 		{
-			OP::InstanceAddExtensionDataArgs Args = Program.GetOpArgs<OP::InstanceAddExtensionDataArgs>(item.At);
-			switch (item.Stage)
+			OP::InstanceAddExtensionDataArgs Args = Program.GetOpArgs<OP::InstanceAddExtensionDataArgs>(Item.At);
+			switch (Item.Stage)
 			{
 				case 0:
 				{
-					// Must pass in an Instance op and ExtensionData op
+					// Must pass in an Instance op and FExtensionData op
 					check(Args.Instance);
 					check(Args.ExtensionData);
 
-					TArray<FScheduledOp> Dependencies;
-					Dependencies.Emplace(Args.Instance, item);
-					Dependencies.Emplace(Args.ExtensionData, item);
-
-					AddOp(FScheduledOp(item.At, item, 1), Dependencies);
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Instance, Item),
+						FScheduledOp(Args.ExtensionData, Item));
 
 					break;
 				}
@@ -802,20 +832,20 @@ namespace mu
 				case 1:
 				{
 					// Assemble result
-					InstancePtrConst InstanceOpResult = LoadInstance(FCacheAddress(Args.Instance, item));
+					TSharedPtr<const FInstance> InstanceOpResult = LoadInstance(FCacheAddress(Args.Instance, Item));
 
-					InstancePtr Result = mu::CloneOrTakeOver<Instance>(InstanceOpResult.get());
+					TSharedPtr<FInstance> Result = mu::CloneOrTakeOver<FInstance>(InstanceOpResult);
 
-					if (ExtensionDataPtrConst ExtensionData = LoadExtensionData(FCacheAddress(Args.ExtensionData, item)))
+					if (TSharedPtr<const FExtensionData> ExtensionData = LoadExtensionData(FCacheAddress(Args.ExtensionData, Item)))
 					{
 						const OP::ADDRESS NameAddress = Args.ExtensionDataName;
-						check(NameAddress < (uint32)Program.m_constantStrings.Num());
-						const FString& NameString = Program.m_constantStrings[NameAddress];
+						check(NameAddress < (uint32)Program.ConstantStrings.Num());
+						const FString& NameString = Program.ConstantStrings[NameAddress];
 
 						Result->GetPrivate()->AddExtensionData(ExtensionData, FName(NameString) );
 					}
 
-					StoreInstance(item, Result);
+					StoreInstance(Item, Result);
 					break;
 				}
 
@@ -823,6 +853,48 @@ namespace mu
 					check(false);
 			}
 			
+			break;
+		}
+		case EOpType::IN_ADDOVERLAYMATERIAL:
+		{
+			OP::InstanceAddOverlayMaterialArgs Args = Program.GetOpArgs<OP::InstanceAddOverlayMaterialArgs>(Item.At);
+			switch (Item.Stage)
+			{
+			case 0:
+			{
+				// Must pass in a Material op
+				check(Args.OverlayMaterialId);
+
+				AddOp(FScheduledOp(Item.At, Item, 1),
+					FScheduledOp(Args.Instance, Item),
+					FScheduledOp(Args.OverlayMaterialId, Item));
+
+				break;
+			}
+
+			case 1:
+			{
+				TSharedPtr<const FInstance> Base = LoadInstance(FCacheAddress(Args.Instance, Item));
+				TSharedPtr<FInstance> Result;
+				if (!Base)
+				{
+					Result = MakeShared<FInstance>();
+				}
+				else
+				{
+					Result = mu::CloneOrTakeOver<FInstance>(Base);
+				}
+
+				Result->GetPrivate()->AddOverlayMaterial(0, LoadScalar(FCacheAddress(Args.OverlayMaterialId, Item)));
+
+				StoreInstance(Item, Result);
+				break;
+			}
+
+			default:
+				check(false);
+			}
+
 			break;
 		}
 
@@ -833,53 +905,53 @@ namespace mu
 
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_InstanceAddResource(const FScheduledOp& item, const TSharedPtr<const Model>& InModel, const Parameters* InParams )
+    void CodeRunner::RunCode_InstanceAddResource(const FScheduledOp& Item, const TSharedPtr<const FModel>& InModel, const FParameters* InParams )
     {
 		MUTABLE_CPUPROFILER_SCOPE(RunCode_InstanceAddResource);
 
-		if (!InModel || !m_pSystem)
+		if (!InModel || !System)
 		{
 			return;
 		}
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
         switch (type)
         {
 
-        case OP_TYPE::IN_ADDMESH:
+        case EOpType::IN_ADDMESH:
         {
-			OP::InstanceAddArgs args = Program.GetOpArgs<OP::InstanceAddArgs>(item.At);
-            switch (item.Stage)
+			OP::InstanceAddArgs Args = Program.GetOpArgs<OP::InstanceAddArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 				// We don't build the resources when building instance: just store ids for them.
-				AddOp( FScheduledOp( item.At, item, 1), FScheduledOp( args.instance, item) );
+				AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp( Args.instance, Item) );
                 break;
 
             case 1:
             {
-                InstancePtrConst pBase = LoadInstance( FCacheAddress(args.instance,item) );
-                InstancePtr pResult;
-                if (!pBase)
+                TSharedPtr<const FInstance> Base = LoadInstance( FCacheAddress(Args.instance,Item) );
+                TSharedPtr<FInstance> Result;
+                if (!Base)
                 {
-                    pResult = new Instance();
+                    Result = MakeShared<FInstance>();
                 }
                 else
                 {
-					pResult = mu::CloneOrTakeOver<Instance>(pBase.get());
+					Result = mu::CloneOrTakeOver<FInstance>(Base);
 				}
 
-                if ( args.value )
+                if ( Args.value )
                 {
-					FResourceID MeshId = m_pSystem->WorkingMemoryManager.GetResourceKey(InModel,InParams,args.relevantParametersListIndex, args.value);
-					OP::ADDRESS NameAd = args.name;
-					check(NameAd < (uint32)Program.m_constantStrings.Num());
-					const FString& Name = Program.m_constantStrings[NameAd];
-					pResult->GetPrivate()->SetMesh(0, 0, MeshId, FName(Name));
+					FResourceID MeshId = System->WorkingMemoryManager.GetResourceKey(InModel,InParams,Args.relevantParametersListIndex, Args.value);
+					OP::ADDRESS NameAd = Args.name;
+					check(NameAd < (uint32)Program.ConstantStrings.Num());
+					const FString& Name = Program.ConstantStrings[NameAd];
+					Result->GetPrivate()->SetMesh(0, 0, MeshId, FName(Name));
                 }
-                StoreInstance( item, pResult );
+                StoreInstance( Item, Result );
                 break;
             }
 
@@ -889,38 +961,38 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IN_ADDIMAGE:
+        case EOpType::IN_ADDIMAGE:
         {
-			OP::InstanceAddArgs args = Program.GetOpArgs<OP::InstanceAddArgs>(item.At);
-            switch (item.Stage)
+			OP::InstanceAddArgs Args = Program.GetOpArgs<OP::InstanceAddArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 				// We don't build the resources when building instance: just store ids for them.
-				AddOp( FScheduledOp( item.At, item, 1), FScheduledOp( args.instance, item) );
+				AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp( Args.instance, Item) );
                 break;
 
             case 1:
             {
-                InstancePtrConst pBase = LoadInstance( FCacheAddress(args.instance,item) );
-                InstancePtr pResult;
-                if (!pBase)
+                TSharedPtr<const FInstance> Base = LoadInstance( FCacheAddress(Args.instance,Item) );
+                TSharedPtr<FInstance> Result;
+                if (!Base)
                 {
-                    pResult = new Instance();
+                    Result = MakeShared<FInstance>();
                 }
                 else
                 {
-					pResult = mu::CloneOrTakeOver<Instance>(pBase.get());
+					Result = mu::CloneOrTakeOver<FInstance>(Base);
 				}
 
-                if ( args.value )
+                if ( Args.value )
                 {
-					FResourceID ImageId = m_pSystem->WorkingMemoryManager.GetResourceKey(InModel, InParams, args.relevantParametersListIndex, args.value);
-					OP::ADDRESS NameAd = args.name;
-					check(NameAd < (uint32)Program.m_constantStrings.Num());
-					const FString& Name = Program.m_constantStrings[NameAd];
-					pResult->GetPrivate()->AddImage(0, 0, 0, ImageId, FName(Name) );
+					FResourceID ImageId = System->WorkingMemoryManager.GetResourceKey(InModel, InParams, Args.relevantParametersListIndex, Args.value);
+					OP::ADDRESS NameAd = Args.name;
+					check(NameAd < (uint32)Program.ConstantStrings.Num());
+					const FString& Name = Program.ConstantStrings[NameAd];
+					Result->GetPrivate()->AddImage(0, 0, 0, ImageId, FName(Name) );
                 }
-                StoreInstance( item, pResult );
+                StoreInstance( Item, Result );
                 break;
             }
 
@@ -938,59 +1010,43 @@ namespace mu
 
 
     //---------------------------------------------------------------------------------------------
-    bool CodeRunner::RunCode_ConstantResource(const FScheduledOp& item, const Model* pModel )
+    bool CodeRunner::RunCode_ConstantResource(const FScheduledOp& Item, const FModel* InModel)
     {
 		MUTABLE_CPUPROFILER_SCOPE(RunCode_Constant);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
         switch (type)
         {
 
-        case OP_TYPE::ME_CONSTANT:
+        case EOpType::ME_CONSTANT:
         {
-			OP::MeshConstantArgs args = Program.GetOpArgs<OP::MeshConstantArgs>(item.At);
+			OP::MeshConstantArgs Args = Program.GetOpArgs<OP::MeshConstantArgs>(Item.At);
+			EMeshContentFlags MeshContentFlags = (EMeshContentFlags)Item.ExecutionOptions;
 
-            OP::ADDRESS cat = args.value;
-
-            // Assume the ROM has been loaded previously
-            check(Program.ConstantMeshes[cat].Value)
-
-            Ptr<const Mesh> SourceConst;
-			Program.GetConstant(cat, SourceConst);
-
-			check(SourceConst);
-			Ptr<Mesh> Source = CreateMesh(SourceConst->GetDataSize());
-			Source->CopyFrom(*SourceConst);
-
-            // Set the separate skeleton if necessary
-            if (args.skeleton >= 0)
-            {
-                check(Program.m_constantSkeletons.Num() > size_t(args.skeleton));
-                Ptr<const Skeleton> pSkeleton = Program.m_constantSkeletons[args.skeleton];
-                Source->SetSkeleton(pSkeleton);
-            }
-
-			if (args.physicsBody >= 0)
+			TSharedPtr<const FMesh> Source;
+			Program.GetConstant(Args.Value, Args.Skeleton, Args.PhysicsBody, Source, MeshContentFlags, 
+					[this](int32 BudgetReserve){ return CreateMesh(BudgetReserve); });
+			
+			if (!Source)
 			{
-                check(Program.m_constantPhysicsBodies.Num() > size_t(args.physicsBody));
-                Ptr<const PhysicsBody> pPhysicsBody = Program.m_constantPhysicsBodies[args.physicsBody];
-                Source->SetPhysicsBody(pPhysicsBody);
+				return false;
 			}
 
-            StoreMesh(item, Source);
-			//UE_LOG(LogMutableCore, Log, TEXT("Set mesh constant %d."), item.At);
-            break;
+            StoreMesh(Item, Source);
+
+			//UE_LOG(LogMutableCore, Log, TEXT("Set mesh constant %d."), Item.At);
+			break;
         }
 
-        case OP_TYPE::IM_CONSTANT:
+        case EOpType::IM_CONSTANT:
         {
-			OP::ResourceConstantArgs args = Program.GetOpArgs<OP::ResourceConstantArgs>(item.At);
-            OP::ADDRESS cat = args.value;
+			OP::ResourceConstantArgs Args = Program.GetOpArgs<OP::ResourceConstantArgs>(Item.At);
+            OP::ADDRESS cat = Args.value;
 
-			int32 MipsToSkip = item.ExecutionOptions;
-            Ptr<const Image> Source;
+			int32 MipsToSkip = Item.ExecutionOptions;
+            TSharedPtr<const FImage> Source;
 			Program.GetConstant(cat, Source, MipsToSkip, [this](int32 x, int32 y, int32 m, EImageFormat f, EInitializationType i)
 				{
 					return CreateImage(x, y, m, f, i);
@@ -1002,27 +1058,27 @@ namespace mu
 				return false;
 			}
 
-            StoreImage( item, Source );
-			//UE_LOG(LogMutableCore, Log, TEXT("Set image constant %d."), item.At);
+            StoreImage( Item, Source );
+			//UE_LOG(LogMutableCore, Log, TEXT("Set image constant %d."), Item.At);
 			break;
         }
 
-		case OP_TYPE::ED_CONSTANT:
+		case EOpType::ED_CONSTANT:
 		{
-			OP::ResourceConstantArgs Args = Program.GetOpArgs<OP::ResourceConstantArgs>(item.At);
+			OP::ResourceConstantArgs Args = Program.GetOpArgs<OP::ResourceConstantArgs>(Item.At);
 
 			// Assume the ROM has been loaded previously
-			ExtensionDataPtrConst SourceConst;
+			TSharedPtr<const mu::FExtensionData> SourceConst;
 			Program.GetExtensionDataConstant(Args.value, SourceConst);
 
 			check(SourceConst);
 
-            StoreExtensionData(item, SourceConst);
+            StoreExtensionData(Item, SourceConst);
             break;
 		}
 
         default:
-            if (type!=OP_TYPE::NONE)
+            if (type!=EOpType::NONE)
             {
                 // Operation not implemented
                 check( false );
@@ -1034,26 +1090,27 @@ namespace mu
 		return true;
     }
 
-    //---------------------------------------------------------------------------------------------
-	void CodeRunner::RunCode_Mesh(const FScheduledOp& item, const Model* pModel )
+	void CodeRunner::RunCode_Mesh(const FScheduledOp& Item, const FModel* InModel )
     {
 		MUTABLE_CPUPROFILER_SCOPE(RunCode_Mesh);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		check((EMeshContentFlags)Item.ExecutionOptions != EMeshContentFlags::None); 
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		const FProgram& Program = Model->GetPrivate()->Program;
+
+		EOpType type = Program.GetOpType(Item.At);
 
         switch (type)
         {
 
-		case OP_TYPE::ME_REFERENCE:
+		case EOpType::ME_REFERENCE:
 		{
-			OP::ResourceReferenceArgs Args = Program.GetOpArgs<OP::ResourceReferenceArgs>(item.At);
-			switch (item.Stage)
+			OP::ResourceReferenceArgs Args = Program.GetOpArgs<OP::ResourceReferenceArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
-				Ptr<Mesh> Result;
+				TSharedPtr<FMesh> Result;
 				if (Args.ForceLoad)
 				{
 					// This should never be reached because it should have been caught as a Task in IssueOp
@@ -1061,9 +1118,9 @@ namespace mu
 				}
 				else
 				{
-					Result = Mesh::CreateAsReference(Args.ID, false);
+					Result = FMesh::CreateAsReference(Args.ID, false);
 				}
-				StoreMesh(item, Result);
+				StoreMesh(Item, Result);
 				break;
 			}
 
@@ -1074,40 +1131,55 @@ namespace mu
 			break;
 		}
 
-        case OP_TYPE::ME_APPLYLAYOUT:
+        case EOpType::ME_APPLYLAYOUT:
         {
-			OP::MeshApplyLayoutArgs args = Program.GetOpArgs<OP::MeshApplyLayoutArgs>(item.At);
-			switch (item.Stage)
+			OP::MeshApplyLayoutArgs Args = Program.GetOpArgs<OP::MeshApplyLayoutArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
-				AddOp(FScheduledOp(item.At, item, 1),
-					FScheduledOp(args.mesh, item),
-					FScheduledOp(args.layout, item));
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Mesh, Item));
+				}
+				else
+				{
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Mesh, Item),
+						FScheduledOp(Args.Layout, Item));
+				}
 				break;
 			}
             case 1:
             {
            		MUTABLE_CPUPROFILER_SCOPE(ME_APPLYLAYOUT)
             		
-                Ptr<const Mesh> pBase = LoadMesh(FCacheAddress(args.mesh, item));
-
-                if (pBase)
-                {
-					Ptr<Mesh> Result = CloneOrTakeOver(pBase);
-
-                    Ptr<const Layout> pLayout = LoadLayout(FCacheAddress(args.layout, item));
-                    int texCoordsSet = args.channel;
-
-                    MeshApplyLayout(Result.get(), pLayout.get(), texCoordsSet);
-					
-					StoreMesh(item, Result);
-                }
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					TSharedPtr<const FMesh> Base = LoadMesh(FCacheAddress(Args.Mesh, Item));
+					StoreMesh(Item, Base);
+				}
 				else
 				{
-					StoreMesh(item, nullptr);
-				}
+					TSharedPtr<const FMesh> Base = LoadMesh(FCacheAddress(Args.Mesh, Item));
+					TSharedPtr<const FLayout> Layout = LoadLayout(FCacheAddress(Args.Layout, Item));
 
+					if (Base)
+					{
+						TSharedPtr<FMesh> Result = CloneOrTakeOver(Base);
+
+						int32 texCoordsSet = Args.Channel;
+
+						MeshApplyLayout(Result.Get(), Layout.Get(), texCoordsSet);
+						
+						StoreMesh(Item, Result);
+					}
+					else
+					{
+						StoreMesh(Item, nullptr);
+					}
+				}
 
                 break;
             }
@@ -1119,9 +1191,68 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::ME_DIFFERENCE:
+
+		case EOpType::ME_PREPARELAYOUT:
+		{
+			OP::MeshPrepareLayoutArgs Args = Program.GetOpArgs<OP::MeshPrepareLayoutArgs>(Item.At);
+			switch (Item.Stage)
+			{
+			case 0:
+			{
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Mesh, Item));
+				}
+				else
+				{
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Mesh, Item),
+						FScheduledOp(Args.Layout, Item));
+				}
+				break;
+			}
+			case 1:
+			{
+				MUTABLE_CPUPROFILER_SCOPE(ME_PREPARELAYOUT);
+
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					TSharedPtr<const FMesh> Base = LoadMesh(FCacheAddress(Args.Mesh, Item));
+					StoreMesh(Item, Base);
+				}
+				else
+				{
+					TSharedPtr<const FMesh> Base = LoadMesh(FCacheAddress(Args.Mesh, Item));
+					TSharedPtr<const FLayout> Layout = LoadLayout(FCacheAddress(Args.Layout, Item));
+
+					if (Base && Layout)
+					{
+						TSharedPtr<FMesh> Result = CloneOrTakeOver(Base);
+
+						MeshPrepareLayout(*Result, *Layout, Args.LayoutChannel, Args.bNormalizeUVs, Args.bClampUVIslands, Args.bEnsureAllVerticesHaveLayoutBlock, Args.bUseAbsoluteBlockIds);
+
+						StoreMesh(Item, Result);
+					}
+					else
+					{
+						StoreMesh(Item, Base);
+					}
+				}
+
+				break;
+			}
+
+			default:
+				check(false);
+			}
+
+			break;
+		}
+
+        case EOpType::ME_DIFFERENCE:
         {
-			const uint8* data = Program.GetOpArgsPointer(item.At);
+			const uint8* data = Program.GetOpArgsPointer(Item.At);
 
 			OP::ADDRESS BaseAt = 0;
 			FMemory::Memcpy(&BaseAt, data, sizeof(OP::ADDRESS)); 
@@ -1131,19 +1262,27 @@ namespace mu
 			FMemory::Memcpy(&TargetAt, data, sizeof(OP::ADDRESS)); 
 			data += sizeof(OP::ADDRESS);
 
-            switch (item.Stage)
+            switch (Item.Stage)
             {
             case 0:
 			{
-				if (BaseAt && TargetAt)
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(BaseAt, item),
-						FScheduledOp(TargetAt, item));
+                	TSharedPtr<const FMesh> Result = CreateMesh();
+					StoreMesh(Item, Result);
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					if (BaseAt && TargetAt)
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(BaseAt, Item),
+							FScheduledOp(TargetAt, Item));
+					}
+					else
+					{
+						StoreMesh(Item, nullptr);
+					}
 				}
 				break;
 			}
@@ -1151,8 +1290,10 @@ namespace mu
             {
        	        MUTABLE_CPUPROFILER_SCOPE(ME_DIFFERENCE)
 
-                Ptr<const Mesh> pBase = LoadMesh(FCacheAddress(BaseAt,item));
-                Ptr<const Mesh> pTarget = LoadMesh(FCacheAddress(TargetAt,item));
+				check(EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+
+				TSharedPtr<const FMesh> Base = LoadMesh(FCacheAddress(BaseAt,Item));
+				TSharedPtr<const FMesh> pTarget = LoadMesh(FCacheAddress(TargetAt,Item));
 
 				TArray<EMeshBufferSemantic, TInlineAllocator<8>> Semantics;
 				TArray<int32, TInlineAllocator<8>> SemanticIndices;
@@ -1165,8 +1306,8 @@ namespace mu
 				FMemory::Memcpy(&NumChannels, data, sizeof(uint8)); 
 				data += sizeof(uint8);
 
-                for (uint8 i = 0; i < NumChannels; ++i)
-                {
+				for (uint8 i = 0; i < NumChannels; ++i)
+				{
 					uint8 Semantic = 0;
 					FMemory::Memcpy(&Semantic, data, sizeof(uint8)); 
 					data += sizeof(uint8);
@@ -1177,18 +1318,19 @@ namespace mu
 
 					Semantics.Add(EMeshBufferSemantic(Semantic));
 					SemanticIndices.Add(SemanticIndex);
-                }
+				}
 
-				Ptr<Mesh> Result = CreateMesh();
+				TSharedPtr<FMesh> Result = CreateMesh();
 				bool bOutSuccess = false;
-                MeshDifference(Result.get(), pBase.get(), pTarget.get(),
-                               NumChannels, Semantics.GetData(), SemanticIndices.GetData(),
-                               bIgnoreTextureCoords != 0, bOutSuccess);
-				Release(pBase);
+				MeshDifference(Result.Get(), Base.Get(), pTarget.Get(),
+							   NumChannels, Semantics.GetData(), SemanticIndices.GetData(),
+							   bIgnoreTextureCoords != 0, bOutSuccess);
+				Release(Base);
 				Release(pTarget);
 
-                StoreMesh(item, Result);
-                break;
+				StoreMesh(Item, Result);
+
+				break;
             }
 
             default:
@@ -1198,9 +1340,9 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::ME_MORPH:
+        case EOpType::ME_MORPH:
         {
-			const uint8* Data = Program.GetOpArgsPointer(item.At);
+			const uint8* Data = Program.GetOpArgsPointer(Item.At);
 
 			OP::ADDRESS FactorAt = 0;
 			FMemory::Memcpy(&FactorAt, Data, sizeof(OP::ADDRESS)); 
@@ -1214,92 +1356,109 @@ namespace mu
 			FMemory::Memcpy(&TargetAt, Data, sizeof(OP::ADDRESS)); 
 			Data += sizeof(OP::ADDRESS);
 
-			switch (item.Stage)
+			switch (Item.Stage)
             {
             case 0:
-                if (BaseAt)
-                {
-                    AddOp(FScheduledOp(item.At, item, 1),
-                           FScheduledOp(FactorAt, item));
-                }
-                else
-                {
-                    StoreMesh(item, nullptr);
-                }
+			{
+				if (BaseAt)
+				{
+					if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(BaseAt, Item));
+					}
+					else
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(FactorAt, Item));
+					}
+				}
+				else
+				{
+					StoreMesh(Item, nullptr);
+				}
+				
                 break;
-
+			}
             case 1:
             {
                 MUTABLE_CPUPROFILER_SCOPE(ME_MORPH_1)
 
-                float Factor = LoadScalar(FCacheAddress(FactorAt, item));
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+                	TSharedPtr<const FMesh> Base = LoadMesh(FCacheAddress(BaseAt, Item));
+					StoreMesh(Item, Base);
+				}
+				else	
+				{
+					float Factor = LoadScalar(FCacheAddress(FactorAt, Item));
 
-                // Factor goes from -1 to 1 across all targets. [0 - 1] represents positive morphs, while [-1, 0) represent negative morphs.
-				Factor = FMath::Clamp(Factor, -1.0f, 1.0f); // Is the factor not in range [-1, 1], it will index a non existing morph.
+					// Factor goes from -1 to 1 across all targets. [0 - 1] represents positive morphs, while [-1, 0) represent negative morphs.
+					Factor = FMath::Clamp(Factor, -1.0f, 1.0f); // Is the factor not in range [-1, 1], it will index a non existing morph.
 
-                FScheduledOpData HeapData;
-				HeapData.Interpolate.Bifactor = Factor;
-				uint32 DataAddress = uint32(m_heapData.Add(HeapData));
+					FScheduledOpData OpHeapData;
+					OpHeapData.Interpolate.Bifactor = Factor;
+					uint32 DataAddress = uint32(HeapData.Add(OpHeapData));
 
-                // No morph
-				if (FMath::IsNearlyZero(Factor))
-                {                        
-                    AddOp(FScheduledOp(item.At, item, 2, DataAddress),
-						FScheduledOp(BaseAt, item));
-                }
-                // The Morph, partial or full
-                else
-                {
-                    // We will need the base again
-                    AddOp(FScheduledOp(item.At, item, 2, DataAddress),
-						FScheduledOp(BaseAt, item),
-						FScheduledOp(TargetAt, item));
-                }
-
+					// No morph
+					if (FMath::IsNearlyZero(Factor))
+					{                        
+						AddOp(FScheduledOp(Item.At, Item, 2, DataAddress),
+							FScheduledOp(BaseAt, Item));
+					}
+					// The Morph, partial or full
+					else
+					{
+						// We will need the base again
+						AddOp(FScheduledOp(Item.At, Item, 2, DataAddress),
+							FScheduledOp(BaseAt, Item),
+							FScheduledOp(TargetAt, Item));
+					}
+				}
                 break;
             }
 
             case 2:
             {
        		    MUTABLE_CPUPROFILER_SCOPE(ME_MORPH_2)
+				check(EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				
+				TSharedPtr<const FMesh> BaseMesh = LoadMesh(FCacheAddress(BaseAt, Item));
 
-                Ptr<const Mesh> BaseMesh = LoadMesh(FCacheAddress(BaseAt, item));
+				// Factor from 0 to 1 between the two targets
+				const FScheduledOpData& OpHeapData = HeapData[Item.CustomState];
+				float Factor = OpHeapData.Interpolate.Bifactor;
 
-                // Factor from 0 to 1 between the two targets
-                const FScheduledOpData& HeapData = m_heapData[item.CustomState];
-                float Factor = HeapData.Interpolate.Bifactor;
-
-                if (BaseMesh)
-                {
+				if (BaseMesh)
+				{
 					// No morph
 					if (FMath::IsNearlyZero(Factor))
-                    {
-						StoreMesh(item, BaseMesh);
-                    }
+					{
+						StoreMesh(Item, BaseMesh);
+					}
 					// The Morph, partial or full
-                    else 
-                    {
-                        Ptr<const Mesh> MorphMesh = LoadMesh(FCacheAddress(TargetAt, item));
+					else 
+					{
+						TSharedPtr<const FMesh> MorphMesh = LoadMesh(FCacheAddress(TargetAt, Item));
 						
 						if (MorphMesh)
 						{
-							Ptr<Mesh> Result = CloneOrTakeOver(BaseMesh);
-							MeshMorph(Result.get(), MorphMesh.get(), Factor);
+							TSharedPtr<FMesh> Result = CloneOrTakeOver(BaseMesh);
+							MeshMorph(Result.Get(), MorphMesh.Get(), Factor);
 
 							Release(MorphMesh);
-							StoreMesh(item, Result);
+							StoreMesh(Item, Result);
 						}
 						else
 						{
-							StoreMesh(item, BaseMesh);
+							StoreMesh(Item, BaseMesh);
 						}
-                    }
-                }
+					}
+				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
-
                 break;
             }
 
@@ -1310,24 +1469,24 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::ME_MERGE:
+        case EOpType::ME_MERGE:
         {
-			OP::MeshMergeArgs args = Program.GetOpArgs<OP::MeshMergeArgs>(item.At);
-            switch (item.Stage)
+			OP::MeshMergeArgs Args = Program.GetOpArgs<OP::MeshMergeArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 			{
-				AddOp(FScheduledOp(item.At, item, 1),
-					FScheduledOp(args.base, item),
-					FScheduledOp(args.added, item));
+				AddOp(FScheduledOp(Item.At, Item, 1),
+					FScheduledOp(Args.Base, Item),
+					FScheduledOp(Args.Added, Item));
 				break;
 			}
             case 1:
             {
 				MUTABLE_CPUPROFILER_SCOPE(ME_MERGE_1)
 
-                Ptr<const Mesh> pA = LoadMesh(FCacheAddress(args.base, item));
-                Ptr<const Mesh> pB = LoadMesh(FCacheAddress(args.added, item));
+                TSharedPtr<const FMesh> pA = LoadMesh(FCacheAddress(Args.Base, Item));
+                TSharedPtr<const FMesh> pB = LoadMesh(FCacheAddress(Args.Added, Item));
 
                 if (pA && pB && pA->GetVertexCount() && pB->GetVertexCount())
                 {
@@ -1337,47 +1496,47 @@ namespace mu
 					Scratch.FirstReformat = CreateMesh();
 					Scratch.SecondReformat = CreateMesh();
 
-					Ptr<Mesh> Result = CreateMesh(pA->GetDataSize() + pB->GetDataSize());
+					TSharedPtr<FMesh> Result = CreateMesh(pA->GetDataSize() + pB->GetDataSize());
 
-					MeshMerge(Result.get(), pA.get(), pB.get(), !args.newSurfaceID, Scratch);
+					MeshMerge(Result.Get(), pA.Get(), pB.Get(), !Args.NewSurfaceID, Scratch);
 
 					Release(Scratch.FirstReformat);
 					Release(Scratch.SecondReformat);
 
-                    if (args.newSurfaceID)
+                    if (Args.NewSurfaceID)
                     {
 						check(pB->GetSurfaceCount() == 1);
-						Result->Surfaces.Last().Id = args.newSurfaceID;
+						Result->Surfaces.Last().Id = Args.NewSurfaceID;
                     }
 
 					Release(pA);
 					Release(pB);
-					StoreMesh(item, Result);
+					StoreMesh(Item, Result);
                 }
                 else if (pA && (pA->GetVertexCount() || pA->IsReference()))
                 {
 					Release(pB);
-					StoreMesh(item, pA);
+					StoreMesh(Item, pA);
                 }
                 else if (pB && (pB->GetVertexCount() || pB->IsReference()))
                 {
-					Ptr<Mesh> Result = CloneOrTakeOver(pB);
+					TSharedPtr<FMesh> Result = CloneOrTakeOver(pB);
 
                     check(Result->IsReference() || (Result->GetSurfaceCount() == 1) );
 
-                    if (Result->GetSurfaceCount() > 0 && args.newSurfaceID)
+                    if (Result->GetSurfaceCount() > 0 && Args.NewSurfaceID)
                     {
-                        Result->Surfaces.Last().Id = args.newSurfaceID;
+                        Result->Surfaces.Last().Id = Args.NewSurfaceID;
                     }
 
 					Release(pA);
-					StoreMesh(item, Result);
+					StoreMesh(Item, Result);
                 }
                 else
                 {
 					Release(pA);
 					Release(pB);
-					StoreMesh(item, CreateMesh());
+					StoreMesh(Item, CreateMesh());
                 }
 
                 break;
@@ -1390,272 +1549,66 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::ME_INTERPOLATE:
+        case EOpType::ME_MASKCLIPMESH:
         {
-			OP::MeshInterpolateArgs Args = Program.GetOpArgs<OP::MeshInterpolateArgs>(item.At);
-            switch (item.Stage)
+			OP::MeshMaskClipMeshArgs Args = Program.GetOpArgs<OP::MeshMaskClipMeshArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 			{
-				if (Args.base)
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(Args.base, item),
-						FScheduledOp(Args.factor, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.source, Item));
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.source, Item),
+						FScheduledOp(Args.clip, Item));
 				}
-				break;
-			}
-            case 1:
-            {
-            	MUTABLE_CPUPROFILER_SCOPE(ME_INTERPOLATE_1)
-
-                int32 Count = 1;
-                for (int32 TargetIndex = 0; TargetIndex < MUTABLE_OP_MAX_INTERPOLATE_COUNT-1 && Args.targets[TargetIndex]; ++TargetIndex)
-                {
-                    ++Count;
-                }
-
-                // Factor from 0 to 1 across all targets
-                float Factor = LoadScalar(FCacheAddress(Args.factor, item));
-
-                float Delta = 1.0f/(Count-1);
-                int32 Min = FMath::FloorToInt(Factor/Delta);
-                int32 Max = FMath::CeilToInt(Factor/Delta);
-
-                // Factor from 0 to 1 between the two targets
-                float Bifactor = Factor/Delta - Min;
-
-                FScheduledOpData Data;
-                Data.Interpolate.Bifactor = Bifactor;
-				Data.Interpolate.Min = FMath::Clamp(Min, 0, Count - 1);
-				Data.Interpolate.Max = FMath::Clamp(Max, 0, Count - 1);
-				uint32 DataAddress = uint32(m_heapData.Num());
-
-                // Just the first of the targets
-                if (Bifactor < UE_SMALL_NUMBER)
-                {
-                    if (Min == 0)
-                    {
-                        // Just the base
-						Ptr<const Mesh> BaseMesh = LoadMesh(FCacheAddress(Args.base, item));
-						StoreMesh(item, BaseMesh);
-					}
-                    else
-                    {
-                        // Base with one full morph
-                        m_heapData.Add(Data);
-						AddOp(FScheduledOp(item.At, item, 2, DataAddress),
-							FScheduledOp(Args.base, item),
-							FScheduledOp(Args.targets[Min-1], item));
-					}
-				}
-                // Just the second of the targets
-                else if (Bifactor > 1.0f-UE_SMALL_NUMBER)
-                {
-                    m_heapData.Add(Data);
-					AddOp(FScheduledOp(item.At, item, 2, DataAddress),
-						FScheduledOp(Args.base, item),
-						FScheduledOp(Args.targets[Max-1], item));
-				}
-                // Mix the first target on the base
-                else if (Min == 0)
-                {
-                    m_heapData.Add(Data);
-					AddOp(FScheduledOp(item.At, item, 2, DataAddress),
-						FScheduledOp(Args.base, item),
-						FScheduledOp(Args.targets[0], item));
-				}
-                // Mix two targets on the base
-                else
-                {
-                    m_heapData.Add(Data);
-					AddOp(FScheduledOp(item.At, item, 2, DataAddress),
-						FScheduledOp(Args.base, item),
-						FScheduledOp(Args.targets[Min-1], item),
-						FScheduledOp(Args.targets[Max-1], item));
-				}
-
-                break;
-            }
-
-            case 2:
-            {
-				MUTABLE_CPUPROFILER_SCOPE(ME_INTERPOLATE_2)
-
-                int32 Count = 1;
-                for (int32 TargetIndex = 0; TargetIndex < MUTABLE_OP_MAX_INTERPOLATE_COUNT-1 && Args.targets[TargetIndex]; ++TargetIndex)
-                {
-                    ++Count;
-                }
-
-                const FScheduledOpData& Data = m_heapData[ (size_t)item.CustomState ];
-
-                // Factor from 0 to 1 between the two targets
-                float Bifactor = Data.Interpolate.Bifactor;
-                int32 Min = Data.Interpolate.Min;
-                int32 Max = Data.Interpolate.Max;
-
-                Ptr<const Mesh> BaseMesh = LoadMesh(FCacheAddress(Args.base, item));
-
-                if (BaseMesh)
-                {
-                    // Just the first of the targets
-                    if (Bifactor < UE_SMALL_NUMBER)
-                    {
-                        if (Min == 0)
-                        {
-                            // Just the base. It should have been dealt with in the previous stage.
-                            check(false);
-                        }
-                        else
-                        {
-                            // Base with one full morph
-                            Ptr<const Mesh> MorphMesh = LoadMesh(FCacheAddress(Args.targets[Min-1], item));
-						
-							if (MorphMesh)
-							{
-								Ptr<Mesh> Result = CloneOrTakeOver(BaseMesh);
-
-								MeshMorph(Result.get(), MorphMesh.get());
-							
-								StoreMesh(item, Result);
-							}
-							else
-							{
-								StoreMesh(item, BaseMesh);
-							}
-							
-							Release(MorphMesh);
-                        }
-                    }
-                    // Just the second of the targets
-                    else if (Bifactor > 1.0f-UE_SMALL_NUMBER)
-                    {
-                        check(Max > 0);
-                        Ptr<const Mesh> MorphMesh = LoadMesh(FCacheAddress(Args.targets[Max-1], item));
-
-                        if (MorphMesh)
-                        {
-							Ptr<Mesh> Result = CloneOrTakeOver(BaseMesh);
-							
-                            MeshMorph(Result.get(), MorphMesh.get());
-
-							StoreMesh(item, Result);
-                        }
-                        else
-                        {
-							StoreMesh(item, BaseMesh);
-                        }
-						
-						Release(MorphMesh);
-                    }
-                    // Mix the first target on the base
-                    else if (Min == 0)
-                    {
-                        Ptr<const Mesh> MorphMesh = LoadMesh(FCacheAddress(Args.targets[0], item));
-                        if (MorphMesh)
-                        {
-							Ptr<Mesh> Result = CloneOrTakeOver(BaseMesh);
-
-                            MeshMorph(Result.get(), MorphMesh.get(), Bifactor);
-
-							StoreMesh(item, Result);
-                        }
-                        else
-                        {
-							StoreMesh(item, BaseMesh);
-                        }
-						
-						Release(MorphMesh);
-                    }
-                    // Mix two targets on the base
-                    else
-                    {
-                        Ptr<const Mesh> MinMesh = LoadMesh(FCacheAddress(Args.targets[Min-1], item));
-                        Ptr<const Mesh> MaxMesh = LoadMesh(FCacheAddress(Args.targets[Max-1], item));
-
-                        if (MinMesh && MaxMesh)
-                        {
-							Ptr<Mesh> Result = CloneOrTakeOver(BaseMesh);
-
-                            MeshMorph2(Result.get(), MinMesh.get(), MaxMesh.get(), Bifactor);
-
-							StoreMesh(item, Result);
-                        }
-                        else
-                        {
-							StoreMesh(item, BaseMesh);
-                        }
-
-						Release(MinMesh);
-						Release(MaxMesh);
-                    }
-                }
-				else
-				{
-					StoreMesh(item, BaseMesh);
-				}
-
-                break;
-            }
-
-            default:
-                check(false);
-            }
-
-            break;
-        }
-
-        case OP_TYPE::ME_MASKCLIPMESH:
-        {
-			OP::MeshMaskClipMeshArgs args = Program.GetOpArgs<OP::MeshMaskClipMeshArgs>(item.At);
-            switch (item.Stage)
-            {
-            case 0:
-			{
-				AddOp(FScheduledOp(item.At, item, 1),
-					FScheduledOp(args.source, item),
-					FScheduledOp(args.clip, item));
 				break;
 			}
             case 1:
             {
             	MUTABLE_CPUPROFILER_SCOPE(ME_MASKCLIPMESH_1)
-            		
-                Ptr<const Mesh> Source = LoadMesh(FCacheAddress(args.source, item));
-                Ptr<const Mesh> pClip = LoadMesh(FCacheAddress(args.clip, item));
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.source, Item));
+					StoreMesh(Item, Source);
+				}
+				else
+				{
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.source, Item));
+					TSharedPtr<const FMesh> pClip = LoadMesh(FCacheAddress(Args.clip, Item));
 
-                // Only if both are valid.
-                if (Source.get() && pClip.get())
-                {
-					Ptr<Mesh> Result = CreateMesh();
-
-					bool bOutSuccess = false;
-                    MeshMaskClipMesh(Result.get(), Source.get(), pClip.get(), bOutSuccess);
-					
-					Release(Source);
-					Release(pClip);
-					if (!bOutSuccess)
+					// Only if both are valid.
+					if (Source.Get() && pClip.Get())
 					{
-						Release(Result);
-						StoreMesh(item, nullptr);
+						TSharedPtr<FMesh> Result = CreateMesh();
+
+						bool bOutSuccess = false;
+						MeshMaskClipMesh(Result.Get(), Source.Get(), pClip.Get(), bOutSuccess);
+						
+						Release(Source);
+						Release(pClip);
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, nullptr);
+						}
+						else
+						{
+							StoreMesh(Item, Result);
+						}
 					}
 					else
 					{
-						StoreMesh(item, Result);
+						Release(Source);
+						Release(pClip);
+						StoreMesh(Item, nullptr);
 					}
-                }
-				else
-				{
-					Release(Source);
-					Release(pClip);
-					StoreMesh(item, nullptr);
 				}
-
                 break;
             }
 
@@ -1666,78 +1619,93 @@ namespace mu
             break;
         }
 
-		case OP_TYPE::ME_MASKCLIPUVMASK:
+		case EOpType::ME_MASKCLIPUVMASK:
 		{
-			OP::MeshMaskClipUVMaskArgs args = Program.GetOpArgs<OP::MeshMaskClipUVMaskArgs>(item.At);
-			switch (item.Stage)
+			OP::MeshMaskClipUVMaskArgs Args = Program.GetOpArgs<OP::MeshMaskClipUVMaskArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
-				AddOp(FScheduledOp(item.At, item, 1),
-					FScheduledOp(args.Source, item),
-					FScheduledOp(args.UVSource, item),
-					FScheduledOp(args.MaskImage, item),
-					FScheduledOp(args.MaskLayout, item));
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Source, Item));
+				}
+				else
+				{
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Source, Item),
+						FScheduledOp(Args.UVSource, Item),
+						FScheduledOp(Args.MaskImage, Item),
+						FScheduledOp(Args.MaskLayout, Item));
+				}
 				break;
 			}
 			case 1:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_MASKCLIPUVMASK_1);
 
-				Ptr<const Mesh> Source = LoadMesh(FCacheAddress(args.Source, item));
-				Ptr<const Mesh> UVSource = LoadMesh(FCacheAddress(args.UVSource, item));
-				Ptr<const Image> MaskImage = LoadImage(FCacheAddress(args.MaskImage, item));
-				Ptr<const Layout> MaskLayout = LoadLayout(FCacheAddress(args.MaskLayout, item));
-
-				// Only if both are valid.
-				if (Source.get() && MaskImage.get())
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
 				{
-					Ptr<Mesh> Result = CreateMesh();
-
-					bool bOutSuccess = false;
-					MakeMeshMaskFromUVMask(Result.get(), Source.get(), UVSource.get(), MaskImage.get(), args.LayoutIndex, bOutSuccess);
-
-					Release(Source);
-					Release(UVSource);
-					Release(MaskImage);
-					if (!bOutSuccess)
-					{
-						Release(Result);
-						StoreMesh(item, nullptr);
-					}
-					else
-					{
-						StoreMesh(item, Result);
-					}
-				}
-				else if (Source.get() && MaskLayout.get())
-				{					
-					Ptr<Mesh> Result = CreateMesh();
-
-					bool bOutSuccess = false;
-					MakeMeshMaskFromLayout(Result.get(), Source.get(), UVSource.get(), MaskLayout.get(), args.LayoutIndex, bOutSuccess);
-
-					Release(Source);
-					Release(UVSource);
-					Release(MaskImage);
-					if (!bOutSuccess)
-					{
-						Release(Result);
-						StoreMesh(item, nullptr);
-					}
-					else
-					{
-						StoreMesh(item, Result);
-					}
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.Source, Item));
+					StoreMesh(Item, Source);
 				}
 				else
 				{
-					Release(Source);
-					Release(UVSource);
-					Release(MaskImage);
-					StoreMesh(item, nullptr);
-				}
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.Source, Item));
+					TSharedPtr<const FMesh> UVSource = LoadMesh(FCacheAddress(Args.UVSource, Item));
+					TSharedPtr<const FImage> MaskImage = LoadImage(FCacheAddress(Args.MaskImage, Item));
+					TSharedPtr<const FLayout> MaskLayout = LoadLayout(FCacheAddress(Args.MaskLayout, Item));
 
+					// Only if both are valid.
+					if (Source.Get() && MaskImage.Get())
+					{
+						TSharedPtr<FMesh> Result = CreateMesh();
+
+						bool bOutSuccess = false;
+						MakeMeshMaskFromUVMask(Result.Get(), Source.Get(), UVSource.Get(), MaskImage.Get(), Args.LayoutIndex, bOutSuccess);
+
+						Release(Source);
+						Release(UVSource);
+						Release(MaskImage);
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, nullptr);
+						}
+						else
+						{
+							StoreMesh(Item, Result);
+						}
+					}
+					else if (Source.Get() && MaskLayout.Get())
+					{					
+						TSharedPtr<FMesh> Result = CreateMesh();
+
+						bool bOutSuccess = false;
+						MakeMeshMaskFromLayout(Result.Get(), Source.Get(), UVSource.Get(), MaskLayout.Get(), Args.LayoutIndex, bOutSuccess);
+
+						Release(Source);
+						Release(UVSource);
+						Release(MaskImage);
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, nullptr);
+						}
+						else
+						{
+							StoreMesh(Item, Result);
+						}
+					}
+					else
+					{
+						Release(Source);
+						Release(UVSource);
+						Release(MaskImage);
+						StoreMesh(Item, nullptr);
+					}
+				}
 				break;
 			}
 
@@ -1748,53 +1716,68 @@ namespace mu
 			break;
 		}
 
-        case OP_TYPE::ME_MASKDIFF:
-        {
-			OP::MeshMaskDiffArgs args = Program.GetOpArgs<OP::MeshMaskDiffArgs>(item.At);
-            switch (item.Stage)
-            {
-            case 0:
+		case EOpType::ME_MASKDIFF:
+		{
+			OP::MeshMaskDiffArgs Args = Program.GetOpArgs<OP::MeshMaskDiffArgs>(Item.At);
+			switch (Item.Stage)
 			{
-				AddOp(FScheduledOp(item.At, item, 1),
-					FScheduledOp(args.source, item),
-					FScheduledOp(args.fragment, item));
+			case 0:
+			{
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Source, Item));
+				}
+				else
+				{
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Source, Item),
+						FScheduledOp(Args.Fragment, Item));
+				}
+
 				break;
 			}
-            case 1:
-            {
-           		MUTABLE_CPUPROFILER_SCOPE(ME_MASKDIFF_1)
-            		
-                Ptr<const Mesh> Source = LoadMesh(FCacheAddress(args.source, item));
-                Ptr<const Mesh> pClip = LoadMesh(FCacheAddress(args.fragment, item));
+			case 1:
+			{
+				MUTABLE_CPUPROFILER_SCOPE(ME_MASKDIFF_1)
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.Source, Item));
+					StoreMesh(Item, Source);
+				}
+				else
+				{
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.Source, Item));
+					TSharedPtr<const FMesh> pClip = LoadMesh(FCacheAddress(Args.Fragment, Item));
 
-                // Only if both are valid.
-                if (Source.get() && pClip.get())
-                {
-					Ptr<Mesh> Result = CreateMesh();
-
-					bool bOutSuccess = false;
-                    MeshMaskDiff(Result.get(), Source.get(), pClip.get(), bOutSuccess);
-
-					Release(Source);
-					Release(pClip);
-
-					if (!bOutSuccess)
+					// Only if both are valid.
+					if (Source.Get() && pClip.Get())
 					{
-						Release(Result);
-						StoreMesh(item, nullptr);
+						TSharedPtr<FMesh> Result = CreateMesh();
+
+						bool bOutSuccess = false;
+						MeshMaskDiff(Result.Get(), Source.Get(), pClip.Get(), bOutSuccess);
+
+						Release(Source);
+						Release(pClip);
+
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, nullptr);
+						}
+						else
+						{
+							StoreMesh(Item, Result);
+						}
 					}
 					else
 					{
-						StoreMesh(item, Result);
+						Release(Source);
+						Release(pClip);
+						StoreMesh(Item, nullptr);
 					}
-                }
-				else
-				{
-					Release(Source);
-					Release(pClip);
-					StoreMesh(item, nullptr);
 				}
-
                 break;
             }
 
@@ -1805,61 +1788,60 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::ME_FORMAT:
+        case EOpType::ME_FORMAT:
         {
-			OP::MeshFormatArgs args = Program.GetOpArgs<OP::MeshFormatArgs>(item.At);
-            switch (item.Stage)
+			OP::MeshFormatArgs Args = Program.GetOpArgs<OP::MeshFormatArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 			{
-				if (args.source && args.format)
+				if (Args.source && Args.format)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.source, item),
-						FScheduledOp(args.format, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.source, Item),
+						FScheduledOp(Args.format, Item));
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
             case 1:
             {
-            	MUTABLE_CPUPROFILER_SCOPE(ME_FORMAT_1)
-            		
-                Ptr<const Mesh> Source = LoadMesh(FCacheAddress(args.source,item));
-                Ptr<const Mesh> Format = LoadMesh(FCacheAddress(args.format,item));
+				MUTABLE_CPUPROFILER_SCOPE(ME_FORMAT_1)
+				TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.source,Item));
+				TSharedPtr<const FMesh> Format = LoadMesh(FCacheAddress(Args.format,Item));
 
 				if (Source && Source->IsReference())
 				{
 					Release(Format);
-					StoreMesh(item, Source);
+					StoreMesh(Item, Source);
 				}
 				else if (Source)
 				{
-					uint8 Flags = args.Flags;
+					uint8 Flags = Args.Flags;
 					if (!Format && !(Flags & OP::MeshFormatArgs::ResetBufferIndices))
 					{
-						StoreMesh(item, Source);
+						StoreMesh(Item, Source);
 					}
 					else if (!Format)
 					{
-						Ptr<Mesh> Result = CloneOrTakeOver(Source);
+						TSharedPtr<FMesh> Result = CloneOrTakeOver(Source);
 
 						if (Flags & OP::MeshFormatArgs::ResetBufferIndices)
 						{
 							Result->ResetBufferIndices();
 						}
 
-						StoreMesh(item, Result);
+						StoreMesh(Item, Result);
 					}
 					else
 					{
-						Ptr<Mesh> Result = CreateMesh();
+						TSharedPtr<FMesh> Result = CreateMesh();
 
 						bool bOutSuccess = false;
-						MeshFormat(Result.get(), Source.get(), Format.get(),
+						MeshFormat(Result.Get(), Source.Get(), Format.Get(),
 							true,
 							(Flags & OP::MeshFormatArgs::Vertex) != 0,
 							(Flags & OP::MeshFormatArgs::Index) != 0,
@@ -1876,18 +1858,18 @@ namespace mu
 						if (Flags & OP::MeshFormatArgs::OptimizeBuffers)
 						{
 							MUTABLE_CPUPROFILER_SCOPE(MeshOptimizeBuffers)
-							MeshOptimizeBuffers(Result.get());
+							MeshOptimizeBuffers(Result.Get());
 						}
 
 						Release(Source);
 						Release(Format);
-						StoreMesh(item, Result);
+						StoreMesh(Item, Result);
 					}
 				}
 				else
 				{
 					Release(Format);
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
                 break;
             }
@@ -1899,77 +1881,144 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::ME_EXTRACTLAYOUTBLOCK:
+        case EOpType::ME_EXTRACTLAYOUTBLOCK:
         {
-            const uint8* data = Program.GetOpArgsPointer(item.At);
+            const uint8* data = Program.GetOpArgsPointer(Item.At);
 
             OP::ADDRESS source;
             FMemory::Memcpy( &source, data, sizeof(OP::ADDRESS) );
             data += sizeof(OP::ADDRESS);
 
-            uint16 layout;
-			FMemory::Memcpy( &layout, data, sizeof(uint16) );
+            uint16 LayoutIndex;
+			FMemory::Memcpy( &LayoutIndex, data, sizeof(uint16) );
             data += sizeof(uint16);
 
             uint16 blockCount;
 			FMemory::Memcpy( &blockCount, data, sizeof(uint16) );
             data += sizeof(uint16);
 
-            switch (item.Stage)
+            switch (Item.Stage)
             {
             case 0:
 			{
 				if (source)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(source, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(source, Item));
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
-            case 1:
-            {
+			case 1:
+			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_EXTRACTLAYOUTBLOCK_1)
 
-                Ptr<const Mesh> Source = LoadMesh(FCacheAddress(source, item));
-
-                // Access with memcpy necessary for unaligned memory access issues.
-                uint64 blocks[512];
-				check(blockCount< 512);
-				FMemory::Memcpy(blocks, data, sizeof(uint64)*FMath::Min(512,int32(blockCount)));
-
-				if (Source)
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
 				{
-					Ptr<Mesh> Result = CreateMesh();
-					bool bOutSuccess;
+					TSharedPtr<const FMesh> SourceMesh = LoadMesh(FCacheAddress(source, Item));
+					StoreMesh(Item, SourceMesh);
+				}
+				else
+				{
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(source, Item));
 
-					if (blockCount > 0)
+					// Access with memcpy necessary for unaligned memory access issues.
+					uint64 blocks[512];
+					check(blockCount< 512);
+					FMemory::Memcpy(blocks, data, sizeof(uint64)*FMath::Min(512,int32(blockCount)));
+
+					if (Source)
 					{
-						MeshExtractLayoutBlock(Result.get(), Source.get(), layout, blockCount, blocks, bOutSuccess);
+						TSharedPtr<FMesh> Result = CreateMesh();
+						bool bOutSuccess;
+
+						if (blockCount > 0)
+						{
+							MeshExtractLayoutBlock(Result.Get(), Source.Get(), LayoutIndex, blockCount, blocks, bOutSuccess);
+						}
+						else
+						{
+							MeshExtractLayoutBlock(Result.Get(), Source.Get(), LayoutIndex, bOutSuccess);
+						}
+
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, Source);
+						}
+						else
+						{
+							Release(Source);
+							StoreMesh(Item, Result);
+						}
 					}
 					else
 					{
-						MeshExtractLayoutBlock(Result.get(), Source.get(), layout, bOutSuccess);
+						StoreMesh(Item, nullptr);
 					}
+				}
+                break;
+            }
+
+            default:
+                check(false);
+            }
+
+            break;
+        }
+
+        case EOpType::ME_TRANSFORM:
+        {
+			OP::MeshTransformArgs Args = Program.GetOpArgs<OP::MeshTransformArgs>(Item.At);
+            switch (Item.Stage)
+            {
+            case 0:
+			{
+				if (Args.source)
+				{
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.source, Item));
+				}
+				else
+				{
+					StoreMesh(Item, nullptr);
+				}
+				break;
+			}
+			case 1:
+			{
+				MUTABLE_CPUPROFILER_SCOPE(ME_TRANSFORM_1)
+
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+                	TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.source, Item));
+					StoreMesh(Item, Source);
+				}
+				else
+				{
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.source,Item));
+
+					const FMatrix44f& mat = Program.ConstantMatrices[Args.matrix];
+
+					TSharedPtr<FMesh> Result = CreateMesh(Source ? Source->GetDataSize() : 0);
+
+					bool bOutSuccess = false;
+					MeshTransform(Result.Get(), Source.Get(), mat, bOutSuccess);
 
 					if (!bOutSuccess)
 					{
 						Release(Result);
-						StoreMesh(item, Source);
+						StoreMesh(Item, Source);
 					}
 					else
 					{
 						Release(Source);
-						StoreMesh(item, Result);
+						StoreMesh(Item, Result);
 					}
 				}
-				else
-				{
-					StoreMesh(item, nullptr);
-				}
                 break;
             }
 
@@ -1980,162 +2029,120 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::ME_TRANSFORM:
+        case EOpType::ME_CLIPMORPHPLANE:
         {
-			OP::MeshTransformArgs args = Program.GetOpArgs<OP::MeshTransformArgs>(item.At);
-            switch (item.Stage)
+			OP::MeshClipMorphPlaneArgs Args = Program.GetOpArgs<OP::MeshClipMorphPlaneArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 			{
-				if (args.source)
+				if (Args.Source)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.source, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Source, Item));
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
-				break;
-			}
-            case 1:
-            {
-           		MUTABLE_CPUPROFILER_SCOPE(ME_TRANSFORM_1)
-            		
-                Ptr<const Mesh> Source = LoadMesh(FCacheAddress(args.source,item));
 
-                const FMatrix44f& mat = Program.m_constantMatrices[args.matrix];
-
-				Ptr<Mesh> Result = CreateMesh(Source ? Source->GetDataSize() : 0);
-
-				bool bOutSuccess = false;
-                MeshTransform(Result.get(), Source.get(), mat, bOutSuccess);
-
-				if (!bOutSuccess)
-				{
-					Release(Result);
-					StoreMesh(item, Source);
-				}
-				else
-				{
-					Release(Source);
-					StoreMesh(item, Result);
-				}
-                break;
-            }
-
-            default:
-                check(false);
-            }
-
-            break;
-        }
-
-        case OP_TYPE::ME_CLIPMORPHPLANE:
-        {
-			OP::MeshClipMorphPlaneArgs args = Program.GetOpArgs<OP::MeshClipMorphPlaneArgs>(item.At);
-            switch (item.Stage)
-            {
-            case 0:
-			{
-				if (args.source)
-				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.source, item));
-				}
-				else
-				{
-					StoreMesh(item, nullptr);
-				}
 				break;
 			}
             case 1:
             {
            		MUTABLE_CPUPROFILER_SCOPE(ME_CLIPMORPHPLANE_1)
-            		
-                Ptr<const Mesh> Source = LoadMesh(FCacheAddress(args.source, item));
 
-                check(args.morphShape < (uint32)pModel->GetPrivate()->m_program.m_constantShapes.Num());
-
-                // Should be an ellipse
-                const FShape& morphShape = Program.m_constantShapes[args.morphShape];
-
-                const FVector3f& origin = morphShape.position;
-                const FVector3f& normal = morphShape.up;
-
-				bool bRemoveFaceIfAllVerticesCulled = args.FaceCullStrategy==EFaceCullStrategy::AllVerticesCulled;
-
-                if (args.VertexSelectionType == EClipVertexSelectionType::Shape)
-                {
-                    check(args.vertexSelectionShapeOrBone < (uint32)pModel->GetPrivate()->m_program.m_constantShapes.Num());
-
-                    // Should be None or an axis aligned box
-                    const FShape& selectionShape = Program.m_constantShapes[args.vertexSelectionShapeOrBone];
-
-					Ptr<Mesh> Result = CreateMesh(Source ? Source->GetDataSize() : 0);
-
-					bool bOutSuccess = false;
-					MeshClipMorphPlane(Result.get(), Source.get(), origin, normal, args.dist, args.factor, morphShape.size[0], morphShape.size[1], morphShape.size[2], selectionShape, bRemoveFaceIfAllVerticesCulled, bOutSuccess, nullptr, -1);
-					
-					if (!bOutSuccess)
-					{
-						Release(Result);
-						StoreMesh(item, Source);
-					}
-					else
-					{
-						Release(Source);
-						StoreMesh(item, Result);
-					}
-                }
-
-				else if (args.VertexSelectionType == EClipVertexSelectionType::BoneHierarchy)
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
 				{
-					FShape selectionShape;
-					selectionShape.type = (uint8)FShape::Type::None;
+                	TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.Source, Item));
+					StoreMesh(Item, Source);
+				}
+				else
+				{
 
-					Ptr<Mesh> Result = CreateMesh(Source->GetDataSize());
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.Source, Item));
 
-					check(args.vertexSelectionShapeOrBone <= MAX_uint32);
-					const FBoneName Bone(args.vertexSelectionShapeOrBone);
+					check(Args.MorphShape < (uint32)InModel->GetPrivate()->Program.ConstantShapes.Num());
 
-					bool bOutSuccess = false;
-					MeshClipMorphPlane(Result.get(), Source.get(), origin, normal, args.dist, args.factor, morphShape.size[0], morphShape.size[1], morphShape.size[2], selectionShape, bRemoveFaceIfAllVerticesCulled, bOutSuccess, &Bone, args.maxBoneRadius);
+					// Should be an ellipse
+					const FShape& MorphShape = Program.ConstantShapes[Args.MorphShape];
 
-					if (!bOutSuccess)
+					const FVector3f& Origin = MorphShape.position;
+					const FVector3f& Normal = MorphShape.up;
+
+					bool bRemoveFaceIfAllVerticesCulled = Args.FaceCullStrategy==EFaceCullStrategy::AllVerticesCulled;
+
+					if (Args.VertexSelectionType == EClipVertexSelectionType::Shape)
 					{
-						Release(Result);
-						StoreMesh(item, Source);
+						check(Args.VertexSelectionShapeOrBone < (uint32)InModel->GetPrivate()->Program.ConstantShapes.Num());
+
+						// Should be None or an axis aligned box
+						const FShape& SelectionShape = Program.ConstantShapes[Args.VertexSelectionShapeOrBone];
+
+						TSharedPtr<FMesh> Result = CreateMesh(Source ? Source->GetDataSize() : 0);
+
+						bool bOutSuccess = false;
+						MeshClipMorphPlane(Result.Get(), Source.Get(), Origin, Normal, Args.Dist, Args.Factor, MorphShape.size[0], MorphShape.size[1], MorphShape.size[2], SelectionShape, bRemoveFaceIfAllVerticesCulled, bOutSuccess, nullptr, -1);
+						
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, Source);
+						}
+						else
+						{
+							Release(Source);
+							StoreMesh(Item, Result);
+						}
+					}
+
+					else if (Args.VertexSelectionType == EClipVertexSelectionType::BoneHierarchy)
+					{
+						FShape SelectionShape;
+						SelectionShape.type = (uint8)FShape::Type::None;
+
+						TSharedPtr<FMesh> Result = CreateMesh(Source->GetDataSize());
+
+						check(Args.VertexSelectionShapeOrBone <= MAX_uint32);
+						const FBoneName Bone(Args.VertexSelectionShapeOrBone);
+
+						bool bOutSuccess = false;
+						MeshClipMorphPlane(Result.Get(), Source.Get(), Origin, Normal, Args.Dist, Args.Factor, MorphShape.size[0], MorphShape.size[1], MorphShape.size[2], SelectionShape, bRemoveFaceIfAllVerticesCulled, bOutSuccess, &Bone, Args.MaxBoneRadius);
+
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, Source);
+						}
+						else
+						{
+							Release(Source);
+							StoreMesh(Item, Result);
+						}
 					}
 					else
 					{
-						Release(Source);
-						StoreMesh(item, Result);
+						// No vertex selection
+						FShape SelectionShape;
+						SelectionShape.type = (uint8)FShape::Type::None;
+
+						TSharedPtr<FMesh> Result = CreateMesh(Source ? Source->GetDataSize() : 0);
+
+						bool bOutSuccess = false;
+						MeshClipMorphPlane(Result.Get(), Source.Get(), Origin, Normal, Args.Dist, Args.Factor, MorphShape.size[0], MorphShape.size[1], MorphShape.size[2], SelectionShape, bRemoveFaceIfAllVerticesCulled, bOutSuccess, nullptr, -1.0f);
+
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, Source);
+						}
+						else
+						{
+							Release(Source);
+							StoreMesh(Item, Result);
+						}
 					}
-                }
-                else
-                {
-                    // No vertex selection
-                    FShape selectionShape;
-                    selectionShape.type = (uint8)FShape::Type::None;
-
-					Ptr<Mesh> Result = CreateMesh(Source ? Source->GetDataSize() : 0);
-
-					bool bOutSuccess = false;
-					MeshClipMorphPlane(Result.get(), Source.get(), origin, normal, args.dist, args.factor, morphShape.size[0], morphShape.size[1], morphShape.size[2], selectionShape, bRemoveFaceIfAllVerticesCulled, bOutSuccess, nullptr, -1.0f);
-
-					if (!bOutSuccess)
-					{
-						Release(Result);
-						StoreMesh(item, Source);
-					}
-					else
-					{
-						Release(Source);
-						StoreMesh(item, Result);
-					}
-                }
-
+				}
                 break;
             }
 
@@ -2147,22 +2154,30 @@ namespace mu
         }
 
 
-        case OP_TYPE::ME_CLIPWITHMESH:
+        case EOpType::ME_CLIPWITHMESH:
         {
-			OP::MeshClipWithMeshArgs args = Program.GetOpArgs<OP::MeshClipWithMeshArgs>(item.At);
-            switch (item.Stage)
+			OP::MeshClipWithMeshArgs Args = Program.GetOpArgs<OP::MeshClipWithMeshArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 			{
-				if (args.source)
+				if (Args.Source)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.source, item),
-						FScheduledOp(args.clipMesh, item));
+					if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.Source, Item));
+					}
+					else
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.Source, Item),
+							FScheduledOp(Args.ClipMesh, Item));
+					}
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 
 				break;
@@ -2170,36 +2185,44 @@ namespace mu
             case 1:
             {
 				MUTABLE_CPUPROFILER_SCOPE(ME_CLIPWITHMESH_1)
+				
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.Source, Item));
+					StoreMesh(Item, Source);
+				}
+				else
+				{
 
-                Ptr<const Mesh> Source = LoadMesh(FCacheAddress(args.source, item));
-                Ptr<const Mesh> pClip = LoadMesh(FCacheAddress(args.clipMesh, item));
+					TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.Source, Item));
+					TSharedPtr<const FMesh> Clip = LoadMesh(FCacheAddress(Args.ClipMesh, Item));
 
-                // Only if both are valid.
-                if (Source && pClip)
-                {
-					Ptr<Mesh> Result = CreateMesh(Source->GetDataSize());
-
-					bool bOutSuccess = false;
-                    MeshClipWithMesh(Result.get(), Source.get(), pClip.get(), bOutSuccess);
-
-					Release(pClip);
-					if (!bOutSuccess)
+					// Only if both are valid.
+					if (Source && Clip)
 					{
-						Release(Result);
-						StoreMesh(item, Source);
+						TSharedPtr<FMesh> Result = CreateMesh(Source->GetDataSize());
+
+						bool bOutSuccess = false;
+						MeshClipWithMesh(Result.Get(), Source.Get(), Clip.Get(), bOutSuccess);
+
+						Release(Clip);
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, Source);
+						}
+						else
+						{
+							Release(Source);
+							StoreMesh(Item, Result);
+						}
 					}
 					else
 					{
-						Release(Source);
-						StoreMesh(item, Result);
+						Release(Clip);
+						StoreMesh(Item, Source);
 					}
-                }
-                else
-                {
-					Release(pClip);
-					StoreMesh(item, Source);
-                }
-
+				}
                 break;
             }
 
@@ -2209,22 +2232,30 @@ namespace mu
 
             break;
         }
-		case OP_TYPE::ME_CLIPDEFORM:
+		case EOpType::ME_CLIPDEFORM:
 		{
-			OP::MeshClipDeformArgs args = Program.GetOpArgs<OP::MeshClipDeformArgs>(item.At);
-			switch (item.Stage)
+			OP::MeshClipDeformArgs Args = Program.GetOpArgs<OP::MeshClipDeformArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
-				if (args.mesh)
+				if (Args.mesh)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.mesh, item),
-						FScheduledOp(args.clipShape, item));
+					if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.mesh, Item));
+					}
+					else
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.mesh, Item),
+							FScheduledOp(Args.clipShape, Item));
+					}
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
@@ -2232,37 +2263,44 @@ namespace mu
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_CLIPDEFORM_1)
 
-				Ptr<const Mesh> BaseMesh = LoadMesh(FCacheAddress(args.mesh, item));
-				Ptr<const Mesh> ClipShape = LoadMesh(FCacheAddress(args.clipShape, item));
-
-				if (BaseMesh && ClipShape)
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
 				{
-					Ptr<Mesh> Result = CreateMesh(BaseMesh->GetDataSize());
-
-					bool bRemoveIfAllVerticesCulled = args.FaceCullStrategy == EFaceCullStrategy::AllVerticesCulled;
-
-					bool bOutSuccess = false;
-					MeshClipDeform(Result.get(), BaseMesh.get(), ClipShape.get(), args.clipWeightThreshold, bRemoveIfAllVerticesCulled, bOutSuccess);
-
-					Release(ClipShape);
-
-					if (!bOutSuccess)
-					{
-						Release(Result);
-						StoreMesh(item, BaseMesh);
-					}
-					else
-					{
-						Release(BaseMesh);
-						StoreMesh(item, Result);
-					}
+					TSharedPtr<const FMesh> BaseMesh = LoadMesh(FCacheAddress(Args.mesh, Item));
+					StoreMesh(Item, BaseMesh);
 				}
 				else
 				{
-					Release(ClipShape);
-					StoreMesh(item, BaseMesh);
-				}
+					TSharedPtr<const FMesh> BaseMesh = LoadMesh(FCacheAddress(Args.mesh, Item));
+					TSharedPtr<const FMesh> ClipShape = LoadMesh(FCacheAddress(Args.clipShape, Item));
 
+					if (BaseMesh && ClipShape)
+					{
+						TSharedPtr<FMesh> Result = CreateMesh(BaseMesh->GetDataSize());
+
+						bool bRemoveIfAllVerticesCulled = Args.FaceCullStrategy == EFaceCullStrategy::AllVerticesCulled;
+
+						bool bOutSuccess = false;
+						MeshClipDeform(Result.Get(), BaseMesh.Get(), ClipShape.Get(), Args.clipWeightThreshold, bRemoveIfAllVerticesCulled, bOutSuccess);
+
+						Release(ClipShape);
+
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, BaseMesh);
+						}
+						else
+						{
+							Release(BaseMesh);
+							StoreMesh(Item, Result);
+						}
+					}
+					else
+					{
+						Release(ClipShape);
+						StoreMesh(Item, BaseMesh);
+					}
+				}
 				break;
 			}
 
@@ -2273,22 +2311,22 @@ namespace mu
 			break;
 		}
 
-        case OP_TYPE::ME_APPLYPOSE:
+        case EOpType::ME_APPLYPOSE:
         {
-			OP::MeshApplyPoseArgs args = Program.GetOpArgs<OP::MeshApplyPoseArgs>(item.At);
-            switch (item.Stage)
+			OP::MeshApplyPoseArgs Args = Program.GetOpArgs<OP::MeshApplyPoseArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 			{
-				if (args.base)
+				if (Args.base)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.base, item),
-						FScheduledOp(args.pose, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.base, Item),
+						FScheduledOp(Args.pose, Item));
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
@@ -2296,33 +2334,33 @@ namespace mu
             {
           		MUTABLE_CPUPROFILER_SCOPE(ME_APPLYPOSE_1)
 
-                Ptr<const Mesh> pBase = LoadMesh(FCacheAddress(args.base, item));
-                Ptr<const Mesh> pPose = LoadMesh(FCacheAddress(args.pose, item));
+                TSharedPtr<const FMesh> Base = LoadMesh(FCacheAddress(Args.base, Item));
+                TSharedPtr<const FMesh> pPose = LoadMesh(FCacheAddress(Args.pose, Item));
 
                 // Only if both are valid.
-                if (pBase && pPose)
+                if (Base && pPose)
                 {
-					Ptr<Mesh> Result = CreateMesh(pBase->GetSkeleton() ? pBase->GetDataSize() : 0);
+					TSharedPtr<FMesh> Result = CreateMesh(Base->GetSkeleton() ? Base->GetDataSize() : 0);
 
 					bool bOutSuccess = false;
-					MeshApplyPose(Result.get(), pBase.get(), pPose.get(), bOutSuccess);
+					MeshApplyPose(Result.Get(), Base.Get(), pPose.Get(), bOutSuccess);
 
 					Release(pPose);
 					if (!bOutSuccess)
 					{
 						Release(Result);
-						StoreMesh(item, pBase);
+						StoreMesh(Item, Base);
 					}
 					else
 					{
-						Release(pBase);
-						StoreMesh(item, Result);
+						Release(Base);
+						StoreMesh(Item, Result);
 					}
                 }
                 else
                 {
 					Release(pPose);
-					StoreMesh(item, pBase);
+					StoreMesh(Item, Base);
                 }
 
                 break;
@@ -2335,98 +2373,57 @@ namespace mu
             break;
         }
 
-
-		case OP_TYPE::ME_GEOMETRYOPERATION:
+		case EOpType::ME_BINDSHAPE:
 		{
-			OP::MeshGeometryOperationArgs args = Program.GetOpArgs<OP::MeshGeometryOperationArgs>(item.At);
-			switch (item.Stage)
-			{
-			case 0:
-			{
-				if (args.meshA)
-				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.meshA, item),
-						FScheduledOp(args.meshB, item),
-						FScheduledOp(args.scalarA, item),
-						FScheduledOp(args.scalarB, item));
-				}
-				else
-				{
-					StoreMesh(item, nullptr);
-				}
-				break;
-			}
-			case 1:
-			{
-				MUTABLE_CPUPROFILER_SCOPE(ME_GEOMETRYOPERATION_1)
-				
-				Ptr<const Mesh> MeshA = LoadMesh(FCacheAddress(args.meshA, item));
-				Ptr<const Mesh> MeshB = LoadMesh(FCacheAddress(args.meshB, item));
-				float ScalarA = LoadScalar(FCacheAddress(args.scalarA, item));
-				float ScalarB = LoadScalar(FCacheAddress(args.scalarB, item));
+			OP::MeshBindShapeArgs Args = Program.GetOpArgs<OP::MeshBindShapeArgs>(Item.At);
+			const uint8* Data = Program.GetOpArgsPointer(Item.At);
 
-				Ptr<Mesh> Result = CreateMesh(MeshA ? MeshA->GetDataSize() : 0);
+			constexpr uint8 ShapeContentFilter = (uint8)(EMeshContentFlags::GeometryData | EMeshContentFlags::PoseData);
+			const EShapeBindingMethod BindingMethod = static_cast<EShapeBindingMethod>(Args.bindingMethod); 
 
-				bool bOutSuccess = false;
-				MeshGeometryOperation(Result.get(), MeshA.get(), MeshB.get(), ScalarA, ScalarB, bOutSuccess);
-
-				Release(MeshA);
-				Release(MeshB);
-
-				if (!bOutSuccess)
-				{
-					Release(Result);
-					StoreMesh(item, nullptr);
-				}
-				else
-				{
-					StoreMesh(item, Result);
-				}
-
-				break;
-			}
-
-			default:
-				check(false);
-			}
-
-			break;
-		}
-
-
-		case OP_TYPE::ME_BINDSHAPE:
-		{
-			OP::MeshBindShapeArgs Args = Program.GetOpArgs<OP::MeshBindShapeArgs>(item.At);
-			const uint8* Data = Program.GetOpArgsPointer(item.At);
-
-			switch (item.Stage)
+			switch (Item.Stage)
 			{
 			case 0:
 			{
 				if (Args.mesh)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(Args.mesh, item),
-						FScheduledOp(Args.shape, item));
+					if (BindingMethod == EShapeBindingMethod::ReshapeClosestProject)
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.mesh, Item),
+							FScheduledOp::FromOpAndOptions(Args.shape, Item, ShapeContentFilter));
+					}
+					else
+					{
+						if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+						{
+							AddOp(FScheduledOp(Item.At, Item, 1),
+								FScheduledOp(Args.mesh, Item));
+						}
+						else
+						{
+							AddOp(FScheduledOp(Item.At, Item, 1),
+								FScheduledOp(Args.mesh, Item),
+								FScheduledOp::FromOpAndOptions(Args.shape, Item, ShapeContentFilter));
+						}
+					}
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
 			case 1:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_BINDSHAPE_1)
-				Ptr<const Mesh> BaseMesh = LoadMesh(FCacheAddress(Args.mesh, item));
-				Ptr<const Mesh> Shape = LoadMesh(FCacheAddress(Args.shape, item));
 				
-				EShapeBindingMethod BindingMethod = static_cast<EShapeBindingMethod>(Args.bindingMethod); 
-
 				if (BindingMethod == EShapeBindingMethod::ReshapeClosestProject)
-				{ 
-					// Bones are stored after the args
+				{
+					TSharedPtr<const FMesh> BaseMesh = LoadMesh(FCacheAddress(Args.mesh, Item));
+					TSharedPtr<const FMesh> Shape = 
+					LoadMesh(FScheduledOp::FromOpAndOptions(Args.shape, Item, ShapeContentFilter));
+					// Bones are stored after the Args
 					Data += sizeof(Args);
 
 					// Rebuilding array of bone names ----
@@ -2448,59 +2445,90 @@ namespace mu
 					FMemory::Memcpy(PhysicsToDeform.GetData(), Data, NumPhysicsBodies * sizeof(FBoneName));
 					Data += NumPhysicsBodies * sizeof(FBoneName);
 
-					const EMeshBindShapeFlags BindFlags = static_cast<EMeshBindShapeFlags>(Args.flags);
+					EMeshBindShapeFlags BindFlags = static_cast<EMeshBindShapeFlags>(Args.flags);
+					EMeshContentFlags MeshContentFilter = (EMeshContentFlags)Item.ExecutionOptions;
+
+					if (!EnumHasAnyFlags(MeshContentFilter, EMeshContentFlags::GeometryData))
+					{
+						EnumRemoveFlags(BindFlags, 
+								EMeshBindShapeFlags::EnableRigidParts |
+								EMeshBindShapeFlags::ReshapeVertices  |
+								EMeshBindShapeFlags::ApplyLaplacian   |
+								EMeshBindShapeFlags::RecomputeNormals);
+					}
+
+					if (!EnumHasAnyFlags(MeshContentFilter, EMeshContentFlags::PhysicsData))
+					{
+						EnumRemoveFlags(BindFlags, EMeshBindShapeFlags::ReshapePhysicsVolumes);
+					}
+
+					if (!EnumHasAnyFlags(MeshContentFilter, EMeshContentFlags::PoseData))
+					{
+						EnumRemoveFlags(BindFlags, EMeshBindShapeFlags::ReshapeSkeleton);
+					}
 
 					FMeshBindColorChannelUsages ColorChannelUsages;
 					FMemory::Memcpy(&ColorChannelUsages, &Args.ColorUsage, sizeof(ColorChannelUsages));
 					static_assert(sizeof(ColorChannelUsages) == sizeof(Args.ColorUsage));
 
-					Ptr<Mesh> BindMeshResult = CreateMesh();
+					TSharedPtr<FMesh> BindMeshResult = CreateMesh();
 
 					bool bOutSuccess = false;
-					MeshBindShapeReshape(BindMeshResult.get(), BaseMesh.get(), Shape.get(), BonesToDeform, PhysicsToDeform, BindFlags, ColorChannelUsages, bOutSuccess);
+					MeshBindShapeReshape(BindMeshResult.Get(), BaseMesh.Get(), Shape.Get(), BonesToDeform, PhysicsToDeform, BindFlags, ColorChannelUsages, bOutSuccess);
 				
 					Release(Shape);
 					// not success indicates nothing has bond so the base mesh can be reused.
 					if (!bOutSuccess)
 					{
 						Release(BindMeshResult);
-						StoreMesh(item, BaseMesh);
+						StoreMesh(Item, BaseMesh);
 					}
 					else
 					{
 						if (!EnumHasAnyFlags(BindFlags, EMeshBindShapeFlags::ReshapeVertices))
 						{
-							Ptr<Mesh> BindMeshNoVertsResult = CloneOrTakeOver(BaseMesh);
+							TSharedPtr<FMesh> BindMeshNoVertsResult = CloneOrTakeOver(BaseMesh);
 							BindMeshNoVertsResult->AdditionalBuffers = MoveTemp(BindMeshResult->AdditionalBuffers);
-
 							Release(BaseMesh);
 							Release(BindMeshResult);
-							StoreMesh(item, BindMeshNoVertsResult);
+							StoreMesh(Item, BindMeshNoVertsResult);
 						}
 						else
 						{
 							Release(BaseMesh);
-							StoreMesh(item, BindMeshResult);
+							StoreMesh(Item, BindMeshResult);
 						}
 					}
 				}	
 				else
 				{
-					Ptr<Mesh> Result = CreateMesh(BaseMesh ? BaseMesh->GetDataSize() : 0);
-
-					bool bOutSuccess = false;
-					MeshBindShapeClipDeform(Result.get(), BaseMesh.get(), Shape.get(), BindingMethod, bOutSuccess);
-
-					Release(Shape);
-					if (!bOutSuccess)
+					if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
 					{
-						Release(Result);
-						StoreMesh(item, BaseMesh);
+						TSharedPtr<const FMesh> BaseMesh = LoadMesh(FCacheAddress(Args.mesh, Item));
+						StoreMesh(Item, BaseMesh);
 					}
 					else
 					{
-						Release(BaseMesh);
-						StoreMesh(item, Result);
+						TSharedPtr<const FMesh> BaseMesh = LoadMesh(FCacheAddress(Args.mesh, Item));
+						TSharedPtr<const FMesh> Shape = 
+								LoadMesh(FScheduledOp::FromOpAndOptions(Args.shape, Item, ShapeContentFilter));
+
+						TSharedPtr<FMesh> Result = CreateMesh(BaseMesh ? BaseMesh->GetDataSize() : 0);
+
+						bool bOutSuccess = false;
+						MeshBindShapeClipDeform(Result.Get(), BaseMesh.Get(), Shape.Get(), BindingMethod, bOutSuccess);
+
+						Release(Shape);
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, BaseMesh);
+						}
+						else
+						{
+							Release(BaseMesh);
+							StoreMesh(Item, Result);
+						}
 					}
 				}
 
@@ -2515,22 +2543,22 @@ namespace mu
 		}
 
 
-		case OP_TYPE::ME_APPLYSHAPE:
+		case EOpType::ME_APPLYSHAPE:
 		{
-			OP::MeshApplyShapeArgs args = Program.GetOpArgs<OP::MeshApplyShapeArgs>(item.At);
-			switch (item.Stage)
+			OP::MeshApplyShapeArgs Args = Program.GetOpArgs<OP::MeshApplyShapeArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
-				if (args.mesh)
+				if (Args.mesh)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.mesh, item),
-						FScheduledOp(args.shape, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.mesh, Item),
+						FScheduledOp(Args.shape, Item));
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
@@ -2538,23 +2566,44 @@ namespace mu
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_APPLYSHAPE_1)
 					
-				Ptr<const Mesh> BaseMesh = LoadMesh(FCacheAddress(args.mesh, item));
-				Ptr<const Mesh> Shape = LoadMesh(FCacheAddress(args.shape, item));
+				TSharedPtr<const FMesh> BaseMesh = LoadMesh(FCacheAddress(Args.mesh, Item));
+				TSharedPtr<const FMesh> Shape = LoadMesh(FCacheAddress(Args.shape, Item));
 
-				const EMeshBindShapeFlags ReshapeFlags = static_cast<EMeshBindShapeFlags>(args.flags);
+				EMeshBindShapeFlags ReshapeFlags = static_cast<EMeshBindShapeFlags>(Args.flags);
+				const EMeshContentFlags MeshContentFilter = (EMeshContentFlags)Item.ExecutionOptions;
+
+				if (!EnumHasAnyFlags(MeshContentFilter, EMeshContentFlags::GeometryData))
+				{
+					EnumRemoveFlags(ReshapeFlags, 
+							EMeshBindShapeFlags::EnableRigidParts |
+							EMeshBindShapeFlags::ReshapeVertices  |
+							EMeshBindShapeFlags::ApplyLaplacian   |
+							EMeshBindShapeFlags::RecomputeNormals);
+				}
+
+				if (!EnumHasAnyFlags(MeshContentFilter, EMeshContentFlags::PhysicsData))
+				{
+					EnumRemoveFlags(ReshapeFlags, EMeshBindShapeFlags::ReshapePhysicsVolumes);
+				}
+
+				if (!EnumHasAnyFlags(MeshContentFilter, EMeshContentFlags::PoseData))
+				{
+					EnumRemoveFlags(ReshapeFlags, EMeshBindShapeFlags::ReshapeSkeleton);
+				}
+
 				const bool bReshapeVertices = EnumHasAnyFlags(ReshapeFlags, EMeshBindShapeFlags::ReshapeVertices);
 
-				Ptr<Mesh> ReshapedMeshResult = CreateMesh(BaseMesh ? BaseMesh->GetDataSize() : 0);
+				TSharedPtr<FMesh> ReshapedMeshResult = CreateMesh(BaseMesh ? BaseMesh->GetDataSize() : 0);
 
 				bool bOutSuccess = false;
-				MeshApplyShape(ReshapedMeshResult.get(), BaseMesh.get(), Shape.get(), ReshapeFlags, bOutSuccess);
+				MeshApplyShape(ReshapedMeshResult.Get(), BaseMesh.Get(), Shape.Get(), ReshapeFlags, bOutSuccess);
 
 				Release(Shape);
 				
 				if (!bOutSuccess)
 				{
 					Release(ReshapedMeshResult);
-					StoreMesh(item, BaseMesh);
+					StoreMesh(Item, BaseMesh);
 				}
 				else
 				{
@@ -2567,21 +2616,21 @@ namespace mu
 							EMeshCopyFlags::WithAdditionalPhysics |
 							EMeshCopyFlags::WithPoses);
 
-						Ptr<Mesh> NoVerticesReshpedMesh = CloneOrTakeOver(BaseMesh);
+						TSharedPtr<FMesh> NoVerticesReshpedMesh = CloneOrTakeOver(BaseMesh);
 
-						NoVerticesReshpedMesh->SetSkeleton(ReshapedMeshResult->GetSkeleton().get());
-						NoVerticesReshpedMesh->SetPhysicsBody(ReshapedMeshResult->GetPhysicsBody().get());
+						NoVerticesReshpedMesh->SetSkeleton(ReshapedMeshResult->GetSkeleton());
+						NoVerticesReshpedMesh->SetPhysicsBody(ReshapedMeshResult->GetPhysicsBody());
 						NoVerticesReshpedMesh->AdditionalPhysicsBodies = ReshapedMeshResult->AdditionalPhysicsBodies;
 						NoVerticesReshpedMesh->BonePoses = ReshapedMeshResult->BonePoses;
 
 						Release(BaseMesh);
 						Release(ReshapedMeshResult);
-						StoreMesh(item, NoVerticesReshpedMesh);
+						StoreMesh(Item, NoVerticesReshpedMesh);
 					}
 					else
 					{
 						Release(BaseMesh);
-						StoreMesh(item, ReshapedMeshResult);
+						StoreMesh(Item, ReshapedMeshResult);
 					}
 				}
 				break;
@@ -2594,22 +2643,22 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::ME_MORPHRESHAPE:
+		case EOpType::ME_MORPHRESHAPE:
 		{
-			OP::MeshMorphReshapeArgs Args = Program.GetOpArgs<OP::MeshMorphReshapeArgs>(item.At);
-			switch(item.Stage)
+			OP::MeshMorphReshapeArgs Args = Program.GetOpArgs<OP::MeshMorphReshapeArgs>(Item.At);
+			switch(Item.Stage)
 			{
 			case 0:
 			{
 				if (Args.Morph)
 				{
-					AddOp(FScheduledOp(item.At, item, 1), 
-						FScheduledOp(Args.Morph, item),
-						FScheduledOp(Args.Reshape, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Morph, Item),
+						FScheduledOp(Args.Reshape, Item));
 				}
-				else 
+				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
@@ -2617,8 +2666,8 @@ namespace mu
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_MORPHRESHAPE_1)
 					
-				Ptr<const Mesh> MorphedMesh = LoadMesh(FCacheAddress(Args.Morph, item));
-				Ptr<const Mesh> ReshapeMesh = LoadMesh(FCacheAddress(Args.Reshape, item));
+				TSharedPtr<const FMesh> MorphedMesh = LoadMesh(FCacheAddress(Args.Morph, Item));
+				TSharedPtr<const FMesh> ReshapeMesh = LoadMesh(FCacheAddress(Args.Reshape, Item));
 
 				if (ReshapeMesh && MorphedMesh)
 				{
@@ -2628,20 +2677,20 @@ namespace mu
 							EMeshCopyFlags::WithPhysicsBody | 
 							EMeshCopyFlags::WithPoses);
 
-					Ptr<Mesh> Result = CreateMesh(MorphedMesh->GetDataSize());
+					TSharedPtr<FMesh> Result = CreateMesh(MorphedMesh->GetDataSize());
 					Result->CopyFrom(*MorphedMesh, CopyFlags);
 
-					Result->SetSkeleton(ReshapeMesh->GetSkeleton().get());
-					Result->SetPhysicsBody(ReshapeMesh->GetPhysicsBody().get());
+					Result->SetSkeleton(ReshapeMesh->GetSkeleton());
+					Result->SetPhysicsBody(ReshapeMesh->GetPhysicsBody());
 					Result->BonePoses = ReshapeMesh->BonePoses;
 
 					Release(MorphedMesh);
 					Release(ReshapeMesh);
-					StoreMesh(item, Result);
+					StoreMesh(Item, Result);
 				}
 				else
 				{
-					StoreMesh(item, MorphedMesh);
+					StoreMesh(Item, MorphedMesh);
 				}
 
 				break;
@@ -2654,22 +2703,22 @@ namespace mu
 			break;
 		}
 
-        case OP_TYPE::ME_SETSKELETON:
+        case EOpType::ME_SETSKELETON:
         {
-			OP::MeshSetSkeletonArgs args = Program.GetOpArgs<OP::MeshSetSkeletonArgs>(item.At);
-            switch (item.Stage)
+			OP::MeshSetSkeletonArgs Args = Program.GetOpArgs<OP::MeshSetSkeletonArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 			{
-				if (args.source)
+				if (Args.Source)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.source, item),
-						FScheduledOp(args.skeleton, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Source, Item),
+						FScheduledOp(Args.Skeleton, Item));
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
@@ -2677,11 +2726,11 @@ namespace mu
             {
             	MUTABLE_CPUPROFILER_SCOPE(ME_SETSKELETON_1)
             		
-                Ptr<const Mesh> Source = LoadMesh(FCacheAddress(args.source, item));
-                Ptr<const Mesh> pSkeleton = LoadMesh(FCacheAddress(args.skeleton, item));
+                TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.Source, Item));
+                TSharedPtr<const FMesh> Skeleton = LoadMesh(FCacheAddress(Args.Skeleton, Item));
 
                 // Only if both are valid.
-                if (Source && pSkeleton)
+                if (Source && Skeleton)
                 {
                     if ( Source->GetSkeleton()
                          &&
@@ -2693,40 +2742,40 @@ namespace mu
                         // \TODO Be defensive, for now.
                         UE_LOG(LogMutableCore, Warning, TEXT("Performing a MeshRemapSkeleton, instead of MeshSetSkeletonData because source mesh already has some skeleton."));
 
-						Ptr<Mesh> Result = CreateMesh(Source->GetDataSize());
+						TSharedPtr<FMesh> Result = CreateMesh(Source->GetDataSize());
 
 						bool bOutSuccess = false;
-                        MeshRemapSkeleton(Result.get(), Source.get(), pSkeleton->GetSkeleton().get(), bOutSuccess);
+                        MeshRemapSkeleton(Result.Get(), Source.Get(), Skeleton->GetSkeleton(), bOutSuccess);
 
-						Release(pSkeleton);
+						Release(Skeleton);
 
                         if (!bOutSuccess)
                         {
 							Release(Result);
-							StoreMesh(item, Source);
+							StoreMesh(Item, Source);
                         }
 						else
 						{
 							//Result->GetPrivate()->CheckIntegrity();
 							Release(Source);
-							StoreMesh(item, Result);
+							StoreMesh(Item, Result);
 						}
                     }
                     else
                     {
-						Ptr<Mesh> Result = CloneOrTakeOver(Source);
+						TSharedPtr<FMesh> Result = CloneOrTakeOver(Source);
 
-                        Result->SetSkeleton(pSkeleton->GetSkeleton().get());
+                        Result->SetSkeleton(Skeleton->GetSkeleton());
 
 						//Result->GetPrivate()->CheckIntegrity();
-						Release(pSkeleton);
-						StoreMesh(item, Result);
+						Release(Skeleton);
+						StoreMesh(Item, Result);
                     }
                 }
                 else
                 {
-					Release(pSkeleton);
-					StoreMesh(item, Source);
+					Release(Skeleton);
+					StoreMesh(Item, Source);
                 }
 
                 break;
@@ -2739,13 +2788,13 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::ME_REMOVEMASK:
+        case EOpType::ME_REMOVEMASK:
         {
        		MUTABLE_CPUPROFILER_SCOPE(ME_REMOVEMASK)
         		
             // Decode op
             // TODO: Partial decode for each stage
-            const uint8* data = Program.GetOpArgsPointer(item.At);
+            const uint8* data = Program.GetOpArgsPointer(Item.At);
 
             OP::ADDRESS source;
             FMemory::Memcpy(&source,data,sizeof(OP::ADDRESS)); 
@@ -2768,7 +2817,7 @@ namespace mu
 				FMemory::Memcpy(&condition,data,sizeof(OP::ADDRESS)); 
 				data += sizeof(OP::ADDRESS);
                 
-				conditions.Emplace(condition, item);
+				conditions.Emplace(condition, Item);
 
                 OP::ADDRESS mask;
 				FMemory::Memcpy(&mask,data,sizeof(OP::ADDRESS)); 
@@ -2779,18 +2828,26 @@ namespace mu
 
 
             // Schedule next stages
-            switch (item.Stage)
+            switch (Item.Stage)
             {
             case 0:
 			{
 				if (source)
 				{
-					// Request the conditions
-					AddOp(FScheduledOp(item.At, item, 1), conditions);
+					if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1), 
+								FScheduledOp(source, Item));
+					}
+					else
+					{
+						// Request the conditions
+						AddOp(FScheduledOp(Item.At, Item, 1), conditions);
+					}
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
@@ -2798,28 +2855,36 @@ namespace mu
             {
         		MUTABLE_CPUPROFILER_SCOPE(ME_REMOVEMASK_1)
 
-                // Request the source and the necessary masks
-                // \todo: store condition values in heap?
-                TArray<FScheduledOp> deps;
-                deps.Emplace( source, item );
-                for( size_t r=0; source && r<conditions.Num(); ++r )
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
                 {
-                    // If there is no expression, we'll assume true.
-                    bool value = true;
-                    if (conditions[r].At)
-                    {
-                        value = LoadBool(FCacheAddress(conditions[r].At, item));
-                    }
+                	TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(source, Item));
+					StoreMesh(Item, Source);
+				}
+				else
+				{
+					// Request the source and the necessary masks
+					// \todo: store condition values in heap?
+					TArray<FScheduledOp> deps;
+					deps.Emplace( source, Item );
+					for( int32 r=0; source && r<conditions.Num(); ++r )
+					{
+						// If there is no expression, we'll assume true.
+						bool value = true;
+						if (conditions[r].At)
+						{
+							value = LoadBool(FCacheAddress(conditions[r].At, Item));
+						}
 
-                    if (value)
-                    {
-                        deps.Emplace(masks[r], item);
-                    }
-                }
+						if (value)
+						{
+							deps.Emplace(masks[r], Item);
+						}
+					}
 
-                if (source)
-                {
-					AddOp(FScheduledOp(item.At, item, 2), deps);
+					if (source)
+					{
+						AddOp(FScheduledOp(Item.At, Item, 2), deps);
+					}
 				}
                 break;
             }
@@ -2829,14 +2894,11 @@ namespace mu
             	MUTABLE_CPUPROFILER_SCOPE(ME_REMOVEMASK_2)
             	
                 // \todo: single remove operation with all masks?
-                Ptr<const Mesh> Source = LoadMesh(FCacheAddress(source, item));
+                TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(source, Item));
 
 				if (Source)
 				{
-					Ptr<Mesh> Result = CreateMesh(Source->GetDataSize());
-					Result->CopyFrom(*Source);
-
-					Release(Source);
+					TSharedPtr<FMesh> Result = CloneOrTakeOver(Source);
 
 					for (int32 r = 0; r < conditions.Num(); ++r)
 					{
@@ -2844,41 +2906,27 @@ namespace mu
 						bool value = true;
 						if (conditions[r].At)
 						{
-							value = LoadBool(FCacheAddress(conditions[r].At, item));
+							value = LoadBool(FCacheAddress(conditions[r].At, Item));
 						}
 
 						if (value)
 						{
-							Ptr<const Mesh> Mask = LoadMesh(FCacheAddress(masks[r], item));
+							TSharedPtr<const FMesh> Mask = LoadMesh(FCacheAddress(masks[r], Item));
 							if (Mask)
 							{
-								//MeshRemoveMask will make a copy of Result, try to make room for it. 
-								Ptr<Mesh> IterResult = CreateMesh(Result->GetDataSize());
-
-								bool bOutSuccess = false;
 								bool bRemoveIfAllVerticesCulled = FaceCullStrategy == EFaceCullStrategy::AllVerticesCulled;
-								MeshRemoveMask(IterResult.get(), Result.get(), Mask.get(), bRemoveIfAllVerticesCulled, bOutSuccess);
+								MeshRemoveMaskInline(Result.Get(), Mask.Get(), bRemoveIfAllVerticesCulled);
 
 								Release(Mask);
-
-								if (!bOutSuccess)
-								{
-									Release(IterResult);
-								}
-								else
-								{
-									Swap(Result, IterResult);
-									Release(IterResult);
-								}
 							}
 						}
 					}
 
-					StoreMesh(item, Result);
+					StoreMesh(Item, Result);
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 
                 break;
@@ -2891,31 +2939,31 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::ME_ADDTAGS:
+        case EOpType::ME_ADDTAGS:
 		{
 			MUTABLE_CPUPROFILER_SCOPE(ME_ADDTAGS)
 
 			// Decode op
 			// TODO: Partial decode for each stage
-			const uint8* Data = Program.GetOpArgsPointer(item.At);
+			const uint8* Data = Program.GetOpArgsPointer(Item.At);
 
 			OP::ADDRESS Source;
 			FMemory::Memcpy(&Source, Data, sizeof(OP::ADDRESS));
 			Data += sizeof(OP::ADDRESS);
 
 			// Schedule next stages
-			switch (item.Stage)
+			switch (Item.Stage)
 			{
 			case 0:
 			{
 				if (Source)
 				{
 					// Request the source
-					AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(Source, item));
+					AddOp(FScheduledOp(Item.At, Item, 1), FScheduledOp(Source, Item));
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
@@ -2924,37 +2972,44 @@ namespace mu
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_ADDTAGS_2)
 
-				Ptr<const Mesh> SourceMesh = LoadMesh(FCacheAddress(Source, item));
-
-				if (!SourceMesh)
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::MetaData))
 				{
-					StoreMesh(item, nullptr);
+					TSharedPtr<const FMesh> SourceMesh = LoadMesh(FCacheAddress(Source, Item));
+					StoreMesh(Item, SourceMesh);
 				}
 				else
 				{
-					Ptr<Mesh> Result = CloneOrTakeOver(SourceMesh);
+					TSharedPtr<const FMesh> SourceMesh = LoadMesh(FCacheAddress(Source, Item));
 
-					// Decode the tags
-					uint16 TagCount;
-					FMemory::Memcpy(&TagCount, Data, sizeof(uint16));
-					Data += sizeof(uint16);
-
-					int32 FirstMeshTagIndex = Result->Tags.Num();
-					Result->Tags.SetNum(FirstMeshTagIndex+TagCount);
-					for (uint16 TagIndex = 0; TagIndex < TagCount; ++TagIndex)
+					if (!SourceMesh)
 					{
-						OP::ADDRESS TagConstant;
-						FMemory::Memcpy(&TagConstant, Data, sizeof(OP::ADDRESS));
-						Data += sizeof(OP::ADDRESS);
-
-						check(TagConstant < (uint32)pModel->GetPrivate()->m_program.m_constantStrings.Num());
-						const FString& Name = Program.m_constantStrings[TagConstant];
-						Result->Tags[FirstMeshTagIndex+TagIndex] = Name;
+						StoreMesh(Item, nullptr);
 					}
+					else
+					{
+						TSharedPtr<FMesh> Result = CloneOrTakeOver(SourceMesh);
 
-					StoreMesh(item, Result);
+						// Decode the tags
+						uint16 TagCount;
+						FMemory::Memcpy(&TagCount, Data, sizeof(uint16));
+						Data += sizeof(uint16);
+
+						int32 FirstMeshTagIndex = Result->Tags.Num();
+						Result->Tags.SetNum(FirstMeshTagIndex+TagCount);
+						for (uint16 TagIndex = 0; TagIndex < TagCount; ++TagIndex)
+						{
+							OP::ADDRESS TagConstant;
+							FMemory::Memcpy(&TagConstant, Data, sizeof(OP::ADDRESS));
+							Data += sizeof(OP::ADDRESS);
+
+							check(TagConstant < (uint32)InModel->GetPrivate()->Program.ConstantStrings.Num());
+							const FString& Name = Program.ConstantStrings[TagConstant];
+							Result->Tags[FirstMeshTagIndex+TagIndex] = Name;
+						}
+
+						StoreMesh(Item, Result);
+					}
 				}
-
 				break;
 			}
 
@@ -2965,58 +3020,73 @@ namespace mu
 			break;
 		}
 
-        case OP_TYPE::ME_PROJECT:
+        case EOpType::ME_PROJECT:
         {
-			OP::MeshProjectArgs args = Program.GetOpArgs<OP::MeshProjectArgs>(item.At);
-            switch (item.Stage)
+			OP::MeshProjectArgs Args = Program.GetOpArgs<OP::MeshProjectArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
 			{
-				if (args.mesh)
+				if (Args.Mesh)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.mesh, item),
-						FScheduledOp(args.projector, item));
+					if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.Mesh, Item));
+					}
+					else
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.Mesh, Item),
+							FScheduledOp(Args.Projector, Item));
+					}
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
-            case 1:
-            {
+			case 1:
+			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_PROJECT_1)
 
-                Ptr<const Mesh> pMesh = LoadMesh(FCacheAddress(args.mesh,item));
-                const FProjector Projector = LoadProjector(FCacheAddress(args.projector, item));
-
-                // Only if both are valid.
-                if (pMesh && pMesh->GetVertexBuffers().GetBufferCount() > 0)
-                {
-					Ptr<Mesh> Result = CreateMesh();
-
-					bool bOutSuccess = false;
-					MeshProject(Result.get(), pMesh.get(), Projector, bOutSuccess);
-
-					if (!bOutSuccess)
-					{
-						Release(Result);
-						StoreMesh(item, pMesh);
-					}
-					else
-					{	
-//						Result->GetPrivate()->CheckIntegrity();
-						Release(pMesh);
-						StoreMesh(item, Result);
-					}
-                }
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+				{
+					TSharedPtr<const FMesh> Mesh = LoadMesh(FCacheAddress(Args.Mesh, Item));
+					StoreMesh(Item, Mesh);
+				}
 				else
 				{
-					Release(pMesh);
-					StoreMesh(item, nullptr);
-				}
+					TSharedPtr<const FMesh> Mesh = LoadMesh(FCacheAddress(Args.Mesh, Item));
+					const FProjector Projector = LoadProjector(FCacheAddress(Args.Projector, Item));
 
+					// Only if both are valid.
+					if (Mesh && Mesh->GetVertexBuffers().GetBufferCount() > 0)
+					{
+						TSharedPtr<FMesh> Result = CreateMesh();
+
+						bool bOutSuccess = false;
+						MeshProject(Result.Get(), Mesh.Get(), Projector, bOutSuccess);
+
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, Mesh);
+						}
+						else
+						{
+							// Result->GetPrivate()->CheckIntegrity();
+							Release(Mesh);
+							StoreMesh(Item, Result);
+						}
+					}
+					else
+					{
+						Release(Mesh);
+						StoreMesh(Item, nullptr);
+					}
+				}
                 break;
             }
 
@@ -3027,20 +3097,20 @@ namespace mu
             break;
         }
 
-		case OP_TYPE::ME_OPTIMIZESKINNING:
+		case EOpType::ME_OPTIMIZESKINNING:
 		{
-			OP::MeshOptimizeSkinningArgs args = Program.GetOpArgs<OP::MeshOptimizeSkinningArgs>(item.At);
-			switch (item.Stage)
+			OP::MeshOptimizeSkinningArgs Args = Program.GetOpArgs<OP::MeshOptimizeSkinningArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
-				if (args.source)
+				if (Args.source)
 				{
-					AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.source, item));
+					AddOp(FScheduledOp(Item.At, Item, 1), FScheduledOp(Args.source, Item));
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
@@ -3048,27 +3118,27 @@ namespace mu
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_OPTIMIZESKINNING_1)
 
-				Ptr<const Mesh> Source = LoadMesh(FCacheAddress(args.source, item));
+				TSharedPtr<const FMesh> Source = LoadMesh(FCacheAddress(Args.source, Item));
 
 				if (Source && Source->IsReference())
 				{
-					StoreMesh(item, Source);
+					StoreMesh(Item, Source);
 				}
 
-				Ptr<Mesh> Result = CreateMesh();
+				TSharedPtr<FMesh> Result = CreateMesh();
 
 				bool bOutSuccess = false;
-				MeshOptimizeSkinning(Result.get(), Source.get(), bOutSuccess);
+				MeshOptimizeSkinning(Result.Get(), Source.Get(), bOutSuccess);
 
 				if (!bOutSuccess)
 				{
 					Release(Result);
-					StoreMesh(item, Source);
+					StoreMesh(Item, Source);
 				}
 				else
 				{
 					Release(Source);
-					StoreMesh(item, Result);
+					StoreMesh(Item, Result);
 				}
 
 				break;
@@ -3081,57 +3151,73 @@ namespace mu
 			break;
 		}
 
-        case OP_TYPE::ME_TRANSFORMWITHMESH:
+        case EOpType::ME_TRANSFORMWITHMESH:
 		{
-			OP::MeshTransformWithinMeshArgs args = Program.GetOpArgs<OP::MeshTransformWithinMeshArgs>(item.At);
-			switch (item.Stage)
+			OP::MeshTransformWithinMeshArgs Args = Program.GetOpArgs<OP::MeshTransformWithinMeshArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
-				if (args.sourceMesh)
+				if (Args.sourceMesh)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.sourceMesh, item),
-						FScheduledOp(args.boundingMesh, item),
-						FScheduledOp(args.matrix, item));
+					if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.sourceMesh, Item));
+					}
+					else
+					{
+						AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.sourceMesh, Item),
+							FScheduledOp(Args.boundingMesh, Item),
+							FScheduledOp(Args.matrix, Item));
+					}
 				}
 				else
 				{
-					StoreMesh(item, nullptr);
+					StoreMesh(Item, nullptr);
 				}
 				break;
 			}
 			case 1:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ME_TRANSFORMWITHMESH_1)
-            
-				Ptr<const Mesh> SourceMesh = LoadMesh(FCacheAddress(args.sourceMesh,item));
-				Ptr<const Mesh> BoundingMesh = LoadMesh(FCacheAddress(args.boundingMesh, item));
-				const FMatrix44f& Transform = LoadMatrix(FCacheAddress(args.matrix, item));
 
-				if (SourceMesh)
+				if (!EnumHasAnyFlags(EMeshContentFlags(Item.ExecutionOptions), EMeshContentFlags::GeometryData))
 				{
-					Ptr<Mesh> Result = CreateMesh(SourceMesh->GetDataSize());
-
-					bool bOutSuccess = false;
-					MeshTransformWithMesh(Result.get(), SourceMesh.get(), BoundingMesh.get(), Transform, bOutSuccess);
-					Release(BoundingMesh);
-
-					if (!bOutSuccess)
-					{
-						Release(Result);
-						StoreMesh(item, SourceMesh);
-					}
-					else
-					{
-						Release(SourceMesh);
-						StoreMesh(item, Result);
-					}
+					TSharedPtr<const FMesh> SourceMesh = LoadMesh(FCacheAddress(Args.sourceMesh, Item));
+					StoreMesh(Item, SourceMesh);
 				}
 				else
 				{
-					Release(BoundingMesh);
-					StoreMesh(item, SourceMesh);
+					TSharedPtr<const FMesh> SourceMesh = LoadMesh(FCacheAddress(Args.sourceMesh,Item));
+					TSharedPtr<const FMesh> BoundingMesh = LoadMesh(FCacheAddress(Args.boundingMesh, Item));
+					const FMatrix44f& Transform = LoadMatrix(FCacheAddress(Args.matrix, Item));
+
+					if (SourceMesh)
+					{
+						TSharedPtr<FMesh> Result = CreateMesh(SourceMesh->GetDataSize());
+
+						bool bOutSuccess = false;
+						MeshTransformWithMesh(Result.Get(), SourceMesh.Get(), BoundingMesh.Get(), Transform, bOutSuccess);
+						Release(BoundingMesh);
+
+						if (!bOutSuccess)
+						{
+							Release(Result);
+							StoreMesh(Item, SourceMesh);
+						}
+						else
+						{
+							Release(SourceMesh);
+							StoreMesh(Item, Result);
+						}
+					}
+					else
+					{
+						Release(BoundingMesh);
+						StoreMesh(Item, SourceMesh);
+					}
 				}
 				break;
 			}
@@ -3142,39 +3228,39 @@ namespace mu
 			break;
 		}
 
-        default:
-            if (type!=OP_TYPE::NONE)
-            {
-                // Operation not implemented
-                check( false );
-            }
-            break;
-        }
-    }
+		default:
+			if (type!=EOpType::NONE)
+			{
+				// Operation not implemented
+				check( false );
+			}
+			break;
+		}
+	}
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Image(const FScheduledOp& item, const Parameters* pParams, const Model* pModel )
+    void CodeRunner::RunCode_Image(const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel )
     {
 		MUTABLE_CPUPROFILER_SCOPE(RunCode_Image);
 
 		FImageOperator ImOp = MakeImageOperator(this);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
 		switch (type)
         {
 
-        case OP_TYPE::IM_LAYERCOLOUR:
+        case EOpType::IM_LAYERCOLOUR:
         {
-			OP::ImageLayerColourArgs args = Program.GetOpArgs<OP::ImageLayerColourArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageLayerColourArgs Args = Program.GetOpArgs<OP::ImageLayerColourArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.base, item),
-                           FScheduledOp::FromOpAndOptions( args.colour, item, 0),
-                           FScheduledOp( args.mask, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.base, Item),
+                           FScheduledOp::FromOpAndOptions( Args.colour, Item, 0),
+                           FScheduledOp( Args.mask, Item) );
                 break;
 
             case 1:
@@ -3189,24 +3275,24 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_LAYER:
+        case EOpType::IM_LAYER:
         {
-			OP::ImageLayerArgs args = Program.GetOpArgs<OP::ImageLayerArgs>(item.At);
+			OP::ImageLayerArgs Args = Program.GetOpArgs<OP::ImageLayerArgs>(Item.At);
 
 			if (ExecutionStrategy == EExecutionStrategy::MinimizeMemory)
 			{
-				switch (item.Stage)
+				switch (Item.Stage)
 				{
 				case 0:
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.base, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.base, Item));
 					break;
 
 				case 1:
 					// Request the rest of the data.
-					AddOp(FScheduledOp(item.At, item, 2),
-						FScheduledOp(args.blended, item),
-						FScheduledOp(args.mask, item));
+					AddOp(FScheduledOp(Item.At, Item, 2),
+						FScheduledOp(Args.blended, Item),
+						FScheduledOp(Args.mask, Item));
 					break;
 
 				case 2:
@@ -3220,13 +3306,13 @@ namespace mu
 			}
 			else
 			{
-				switch (item.Stage)
+				switch (Item.Stage)
 				{
 				case 0:
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp(args.base, item),
-						FScheduledOp(args.blended, item),
-						FScheduledOp(args.mask, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.base, Item),
+						FScheduledOp(Args.blended, Item),
+						FScheduledOp(Args.mask, Item));
 					break;
 
 				case 1:
@@ -3242,15 +3328,15 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_MULTILAYER:
+        case EOpType::IM_MULTILAYER:
         {
-			OP::ImageMultiLayerArgs args = Program.GetOpArgs<OP::ImageMultiLayerArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageMultiLayerArgs Args = Program.GetOpArgs<OP::ImageMultiLayerArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                       FScheduledOp( args.rangeSize, item ),
-					   FScheduledOp(args.base, item));
+                AddOp( FScheduledOp( Item.At, Item, 1),
+                       FScheduledOp( Args.rangeSize, Item ),
+					   FScheduledOp(Args.base, Item));
                 break;
 
             case 1:
@@ -3259,48 +3345,48 @@ namespace mu
             		
                 // We now know the number of iterations
                 int32 Iterations = 0;
-                if (args.rangeSize)
+                if (Args.rangeSize)
                 {
-                    FCacheAddress RangeAddress(args.rangeSize,item);
+                    FCacheAddress RangeAddress(Args.rangeSize,Item);
 
                     // We support both integers and scalars here, which is not common.
                     // \todo: review if this is necessary or we can enforce it at compile time.
-                    DATATYPE RangeSizeType = GetOpDataType( pModel->GetPrivate()->m_program.GetOpType(args.rangeSize) );
-                    if (RangeSizeType == DT_INT)
+                    EDataType RangeSizeType = GetOpDataType( InModel->GetPrivate()->Program.GetOpType(Args.rangeSize) );
+                    if (RangeSizeType == EDataType::Int)
                     {
 						Iterations = LoadInt(RangeAddress);
                     }
-                    else if (RangeSizeType == DT_SCALAR)
+                    else if (RangeSizeType == EDataType::Scalar)
                     {
 						Iterations = int32( LoadScalar(RangeAddress) );
                     }
                 }
 
-				Ptr<const Image> Base = LoadImage(FCacheAddress(args.base, item));
+				TSharedPtr<const FImage> Base = LoadImage(FCacheAddress(Args.base, Item));
 
 				if (Iterations <= 0)
 				{
 					// There are no layers: return the base
-					StoreImage(item, Base);
+					StoreImage(Item, Base);
 				}
 				else
 				{
 					// Store the base
-					Ptr<Image> New = CloneOrTakeOver(Base);
+					TSharedPtr<FImage> New = CloneOrTakeOver(Base);
 					EImageFormat InitialBaseFormat = New->GetFormat();
 
 					// Reset relevancy map.
-					New->m_flags &= ~Image::EImageFlags::IF_HAS_RELEVANCY_MAP;
+					New->Flags &= ~FImage::EImageFlags::IF_HAS_RELEVANCY_MAP;
 
 					// This shouldn't happen in optimised models, but it could happen in editors, etc.
 					// \todo: raise a performance warning?
 					EImageFormat BaseFormat = GetUncompressedFormat(New->GetFormat());
 					if (New->GetFormat() != BaseFormat)
 					{
-						Ptr<Image> Formatted = CreateImage( New->GetSizeX(), New->GetSizeY(), New->GetLODCount(), BaseFormat, EInitializationType::NotInitialized );
+						TSharedPtr<FImage> Formatted = CreateImage( New->GetSizeX(), New->GetSizeY(), New->GetLODCount(), BaseFormat, EInitializationType::NotInitialized );
 
 						bool bSuccess = false;
-						ImOp.ImagePixelFormat(bSuccess, m_pSettings->ImageCompressionQuality, Formatted.get(), New.get());
+						ImOp.ImagePixelFormat(bSuccess, Settings.ImageCompressionQuality, Formatted.Get(), New.Get());
 						check(bSuccess); // Decompression cannot fail
 
 						Release(New);
@@ -3312,15 +3398,15 @@ namespace mu
 					Data.MultiLayer.Iterations = Iterations;
 					Data.MultiLayer.OriginalBaseFormat = InitialBaseFormat;
 					Data.MultiLayer.bBlendOnlyOneMip = false;
-					int32 DataPos = m_heapData.Add(Data);
+					int32 DataPos = HeapData.Add(Data);
 
 					// Request the first layer
 					int32 CurrentIteration = 0;
-					FScheduledOp ItemCopy = item;
-					ExecutionIndex Index = GetMemory().GetRangeIndex(item.ExecutionIndex);
-					Index.SetFromModelRangeIndex(args.rangeId, CurrentIteration);
+					FScheduledOp ItemCopy = Item;
+					ExecutionIndex Index = GetMemory().GetRangeIndex(Item.ExecutionIndex);
+					Index.SetFromModelRangeIndex(Args.rangeId, CurrentIteration);
 					ItemCopy.ExecutionIndex = GetMemory().GetRangeIndexIndex(Index);
-					AddOp(FScheduledOp(item.At, item, 2, DataPos), FScheduledOp(args.base, item), FScheduledOp(args.blended, ItemCopy), FScheduledOp(args.mask, ItemCopy));
+					AddOp(FScheduledOp(Item.At, Item, 2, DataPos), FScheduledOp(Args.base, Item), FScheduledOp(Args.blended, ItemCopy), FScheduledOp(Args.mask, ItemCopy));
 				}
 
                 break;
@@ -3330,27 +3416,27 @@ namespace mu
             {
             	MUTABLE_CPUPROFILER_SCOPE(IM_MULTILAYER_default)
 
-				FScheduledOpData& Data = m_heapData[item.CustomState];
+				FScheduledOpData& Data = HeapData[Item.CustomState];
 
 				int32 Iterations = Data.MultiLayer.Iterations;
-				int32 CurrentIteration = item.Stage - 2;
+				int32 CurrentIteration = Item.Stage - 2;
 				check(CurrentIteration >= 0 && CurrentIteration < 120);
 
 				TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("Layer %d of %d"), CurrentIteration, Iterations));
 
 				// Process the current layer
 
-				Ptr<Image> Base = static_cast<Image*>(Data.Resource.get());
+				TSharedPtr<FImage> Base = StaticCastSharedPtr<FImage>(ConstCastSharedPtr<FResource>(Data.Resource));
  
-                FScheduledOp itemCopy = item;
-                ExecutionIndex index = GetMemory().GetRangeIndex( item.ExecutionIndex );
+                FScheduledOp itemCopy = Item;
+                ExecutionIndex index = GetMemory().GetRangeIndex( Item.ExecutionIndex );
 				
                 {
-                    index.SetFromModelRangeIndex( args.rangeId, CurrentIteration);
+                    index.SetFromModelRangeIndex( Args.rangeId, CurrentIteration);
                     itemCopy.ExecutionIndex = GetMemory().GetRangeIndexIndex(index);
 					itemCopy.CustomState = 0;
 
-                    Ptr<const Image> Blended = LoadImage( FCacheAddress(args.blended,itemCopy) );
+                    TSharedPtr<const FImage> Blended = LoadImage( FCacheAddress(Args.blended,itemCopy) );
 
                     // This shouldn't happen in optimised models, but it could happen in editors, etc.
                     // \todo: raise a performance warning?
@@ -3358,10 +3444,10 @@ namespace mu
                     {
 						MUTABLE_CPUPROFILER_SCOPE(ImageResize_BlendedReformat);
 
-						Ptr<Image> Formatted = CreateImage(Blended->GetSizeX(), Blended->GetSizeY(), Blended->GetLODCount(), Base->GetFormat(), EInitializationType::NotInitialized);
+						TSharedPtr<FImage> Formatted = CreateImage(Blended->GetSizeX(), Blended->GetSizeY(), Blended->GetLODCount(), Base->GetFormat(), EInitializationType::NotInitialized);
 
 						bool bSuccess = false;
-						ImOp.ImagePixelFormat(bSuccess, m_pSettings->ImageCompressionQuality, Formatted.get(), Blended.get());
+						ImOp.ImagePixelFormat(bSuccess, Settings.ImageCompressionQuality, Formatted.Get(), Blended.Get());
 						check(bSuccess);
 
 						Release(Blended);
@@ -3374,8 +3460,8 @@ namespace mu
 					{
 						MUTABLE_CPUPROFILER_SCOPE(ImageResize_BlendedFixForMultilayer);
 
-						Ptr<Image> Resized = CreateImage(ResultSize[0], ResultSize[1], Blended->GetLODCount(), Blended->GetFormat(), EInitializationType::NotInitialized);
-						ImOp.ImageResizeLinear(Resized.get(), 0, Blended.get());
+						TSharedPtr<FImage> Resized = CreateImage(ResultSize[0], ResultSize[1], Blended->GetLODCount(), Blended->GetFormat(), EInitializationType::NotInitialized);
+						ImOp.ImageResizeLinear(Resized.Get(), 0, Blended.Get());
 						Release(Blended);
 						Blended = Resized;
 					}
@@ -3394,11 +3480,11 @@ namespace mu
 					bool bBlendOnlyOneMip = Data.MultiLayer.bBlendOnlyOneMip;
 					bool bUseBlendSourceFromBlendAlpha = false; // (Args.flags& OP::ImageLayerArgs::F_BLENDED_RGB_FROM_ALPHA) != 0;
 
-					if (!args.mask && args.bUseMaskFromBlended
+					if (!Args.mask && Args.bUseMaskFromBlended
 						&&
-						args.blendType == uint8(EBlendType::BT_BLEND)
+						Args.blendType == uint8(EBlendType::BT_BLEND)
 						&&
-						args.blendTypeAlpha == uint8(EBlendType::BT_LIGHTEN) )
+						Args.blendTypeAlpha == uint8(EBlendType::BT_LIGHTEN) )
 					{
 						// This is a frequent critical-path case because of multilayer projectors.
 						bDone = true;
@@ -3406,25 +3492,25 @@ namespace mu
 						constexpr bool bUseVectorImpl = false;
 						if constexpr (bUseVectorImpl)
 						{
-							BufferLayerCompositeVector<VectorBlendChannelMasked, VectorLightenChannel, false>(Base.get(), Blended.get(), bBlendOnlyOneMip, args.BlendAlphaSourceChannel);
+							BufferLayerCompositeVector<VectorBlendChannelMasked, VectorLightenChannel, false>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, Args.BlendAlphaSourceChannel);
 						}
 						else
 						{
-							BufferLayerComposite<BlendChannelMasked, LightenChannel, false>(Base.get(), Blended.get(), bBlendOnlyOneMip, args.BlendAlphaSourceChannel);
+							BufferLayerComposite<BlendChannelMasked, LightenChannel, false>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, Args.BlendAlphaSourceChannel);
 						}
 					}
 
-                    if (!bDone && args.mask)
+                    if (!bDone && Args.mask)
                     {
-                        Ptr<const Image> Mask = LoadImage( FCacheAddress(args.mask,itemCopy) );
+                        TSharedPtr<const FImage> Mask = LoadImage( FCacheAddress(Args.mask,itemCopy) );
 
 						// TODO: This shouldn't happen, but be defensive.
 						if (Mask && Mask->GetSize() != ResultSize)
 						{
 							MUTABLE_CPUPROFILER_SCOPE(ImageResize_MaskFixForMultilayer);
 
-							Ptr<Image> Resized = CreateImage(ResultSize[0], ResultSize[1], Mask->GetLODCount(), Mask->GetFormat(), EInitializationType::NotInitialized);
-							ImOp.ImageResizeLinear(Resized.get(), 0, Mask.get());
+							TSharedPtr<FImage> Resized = CreateImage(ResultSize[0], ResultSize[1], Mask->GetLODCount(), Mask->GetFormat(), EInitializationType::NotInitialized);
+							ImOp.ImageResizeLinear(Resized.Get(), 0, Mask.Get());
 							Release(Mask);
 							Mask = Resized;
 						}
@@ -3432,76 +3518,76 @@ namespace mu
 						// Not implemented yet
 						check(!bUseBlendSourceFromBlendAlpha);
 
-                        switch (EBlendType(args.blendType))
+                        switch (EBlendType(Args.blendType))
                         {
 						case EBlendType::BT_NORMAL_COMBINE: check(false); break;
-                        case EBlendType::BT_SOFTLIGHT: BufferLayer<SoftLightChannelMasked, SoftLightChannel, false>(Base.get(), Base.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-                        case EBlendType::BT_HARDLIGHT: BufferLayer<HardLightChannelMasked, HardLightChannel, false>(Base.get(), Base.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-                        case EBlendType::BT_BURN: BufferLayer<BurnChannelMasked, BurnChannel, false>(Base.get(), Base.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-                        case EBlendType::BT_DODGE: BufferLayer<DodgeChannelMasked, DodgeChannel, false>(Base.get(), Base.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-                        case EBlendType::BT_SCREEN: BufferLayer<ScreenChannelMasked, ScreenChannel, false>(Base.get(), Base.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-                        case EBlendType::BT_OVERLAY: BufferLayer<OverlayChannelMasked, OverlayChannel, false>(Base.get(), Base.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-                        case EBlendType::BT_LIGHTEN: BufferLayer<LightenChannelMasked, LightenChannel, false>(Base.get(), Base.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-                        case EBlendType::BT_MULTIPLY: BufferLayer<MultiplyChannelMasked, MultiplyChannel, false>(Base.get(), Base.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-                        case EBlendType::BT_BLEND: BufferLayer<BlendChannelMasked, BlendChannel, false>(Base.get(), Base.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+                        case EBlendType::BT_SOFTLIGHT: BufferLayer<SoftLightChannelMasked, SoftLightChannel, false>(Base.Get(), Base.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+                        case EBlendType::BT_HARDLIGHT: BufferLayer<HardLightChannelMasked, HardLightChannel, false>(Base.Get(), Base.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+                        case EBlendType::BT_BURN: BufferLayer<BurnChannelMasked, BurnChannel, false>(Base.Get(), Base.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+                        case EBlendType::BT_DODGE: BufferLayer<DodgeChannelMasked, DodgeChannel, false>(Base.Get(), Base.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+                        case EBlendType::BT_SCREEN: BufferLayer<ScreenChannelMasked, ScreenChannel, false>(Base.Get(), Base.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+                        case EBlendType::BT_OVERLAY: BufferLayer<OverlayChannelMasked, OverlayChannel, false>(Base.Get(), Base.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+                        case EBlendType::BT_LIGHTEN: BufferLayer<LightenChannelMasked, LightenChannel, false>(Base.Get(), Base.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+                        case EBlendType::BT_MULTIPLY: BufferLayer<MultiplyChannelMasked, MultiplyChannel, false>(Base.Get(), Base.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+                        case EBlendType::BT_BLEND: BufferLayer<BlendChannelMasked, BlendChannel, false>(Base.Get(), Base.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
                         default: check(false);
                         }
 
 						Release(Mask);
                     }
-					else if (!bDone && args.bUseMaskFromBlended)
+					else if (!bDone && Args.bUseMaskFromBlended)
 					{
 						// Not implemented yet
 						check(!bUseBlendSourceFromBlendAlpha);
 
-						switch (EBlendType(args.blendType))
+						switch (EBlendType(Args.blendType))
 						{
 						case EBlendType::BT_NORMAL_COMBINE: check(false); break;
-						case EBlendType::BT_SOFTLIGHT: BufferLayerEmbeddedMask<SoftLightChannelMasked, SoftLightChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-						case EBlendType::BT_HARDLIGHT: BufferLayerEmbeddedMask<HardLightChannelMasked, HardLightChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-						case EBlendType::BT_BURN: BufferLayerEmbeddedMask<BurnChannelMasked, BurnChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-						case EBlendType::BT_DODGE: BufferLayerEmbeddedMask<DodgeChannelMasked, DodgeChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-						case EBlendType::BT_SCREEN: BufferLayerEmbeddedMask<ScreenChannelMasked, ScreenChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-						case EBlendType::BT_OVERLAY: BufferLayerEmbeddedMask<OverlayChannelMasked, OverlayChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-						case EBlendType::BT_LIGHTEN: BufferLayerEmbeddedMask<LightenChannelMasked, LightenChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-						case EBlendType::BT_MULTIPLY: BufferLayerEmbeddedMask<MultiplyChannelMasked, MultiplyChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
-						case EBlendType::BT_BLEND: BufferLayerEmbeddedMask<BlendChannelMasked, BlendChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+						case EBlendType::BT_SOFTLIGHT: BufferLayerEmbeddedMask<SoftLightChannelMasked, SoftLightChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+						case EBlendType::BT_HARDLIGHT: BufferLayerEmbeddedMask<HardLightChannelMasked, HardLightChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+						case EBlendType::BT_BURN: BufferLayerEmbeddedMask<BurnChannelMasked, BurnChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+						case EBlendType::BT_DODGE: BufferLayerEmbeddedMask<DodgeChannelMasked, DodgeChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+						case EBlendType::BT_SCREEN: BufferLayerEmbeddedMask<ScreenChannelMasked, ScreenChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+						case EBlendType::BT_OVERLAY: BufferLayerEmbeddedMask<OverlayChannelMasked, OverlayChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+						case EBlendType::BT_LIGHTEN: BufferLayerEmbeddedMask<LightenChannelMasked, LightenChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+						case EBlendType::BT_MULTIPLY: BufferLayerEmbeddedMask<MultiplyChannelMasked, MultiplyChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
+						case EBlendType::BT_BLEND: BufferLayerEmbeddedMask<BlendChannelMasked, BlendChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip); break;
 						default: check(false);
 						}
 					}
                     else if (!bDone)
                     {
-                        switch (EBlendType(args.blendType))
+                        switch (EBlendType(Args.blendType))
                         {
 						case EBlendType::BT_NORMAL_COMBINE: check(false); break;
-                        case EBlendType::BT_SOFTLIGHT: BufferLayer<SoftLightChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-                        case EBlendType::BT_HARDLIGHT: BufferLayer<HardLightChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-                        case EBlendType::BT_BURN: BufferLayer<BurnChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-                        case EBlendType::BT_DODGE: BufferLayer<DodgeChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-                        case EBlendType::BT_SCREEN: BufferLayer<ScreenChannel, false>(Base.get(), Base.get(),  Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-                        case EBlendType::BT_OVERLAY: BufferLayer<OverlayChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-                        case EBlendType::BT_LIGHTEN: BufferLayer<LightenChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-                        case EBlendType::BT_MULTIPLY: BufferLayer<MultiplyChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-                        case EBlendType::BT_BLEND: BufferLayer<BlendChannel, false>(Base.get(), Base.get(), Blended.get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+                        case EBlendType::BT_SOFTLIGHT: BufferLayer<SoftLightChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+                        case EBlendType::BT_HARDLIGHT: BufferLayer<HardLightChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+                        case EBlendType::BT_BURN: BufferLayer<BurnChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+                        case EBlendType::BT_DODGE: BufferLayer<DodgeChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+                        case EBlendType::BT_SCREEN: BufferLayer<ScreenChannel, false>(Base.Get(), Base.Get(),  Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+                        case EBlendType::BT_OVERLAY: BufferLayer<OverlayChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+                        case EBlendType::BT_LIGHTEN: BufferLayer<LightenChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+                        case EBlendType::BT_MULTIPLY: BufferLayer<MultiplyChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+                        case EBlendType::BT_BLEND: BufferLayer<BlendChannel, false>(Base.Get(), Base.Get(), Blended.Get(), bApplyColorBlendToAlpha, bBlendOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
                         default: check(false);
                         }
                     }
 
 					// Apply the separate blend operation for alpha
-					if (!bDone && !bApplyColorBlendToAlpha && args.blendTypeAlpha != uint8(EBlendType::BT_NONE) )
+					if (!bDone && !bApplyColorBlendToAlpha && Args.blendTypeAlpha != uint8(EBlendType::BT_NONE) )
 					{
 						// Separate alpha operation ignores the mask.
-						switch (EBlendType(args.blendTypeAlpha))
+						switch (EBlendType(Args.blendTypeAlpha))
 						{
-						case EBlendType::BT_SOFTLIGHT: BufferLayerInPlace<SoftLightChannel, false, 1>(Base.get(), Blended.get(), bBlendOnlyOneMip, 3, args.BlendAlphaSourceChannel); break;
-						case EBlendType::BT_HARDLIGHT: BufferLayerInPlace<HardLightChannel, false, 1>(Base.get(), Blended.get(), bBlendOnlyOneMip, 3, args.BlendAlphaSourceChannel); break;
-						case EBlendType::BT_BURN: BufferLayerInPlace<BurnChannel, false, 1>(Base.get(), Blended.get(), bBlendOnlyOneMip, 3, args.BlendAlphaSourceChannel); break;
-						case EBlendType::BT_DODGE: BufferLayerInPlace<DodgeChannel, false, 1>(Base.get(), Blended.get(), bBlendOnlyOneMip, 3, args.BlendAlphaSourceChannel); break;
-						case EBlendType::BT_SCREEN: BufferLayerInPlace<ScreenChannel, false, 1>(Base.get(), Blended.get(), bBlendOnlyOneMip, 3, args.BlendAlphaSourceChannel); break;
-						case EBlendType::BT_OVERLAY: BufferLayerInPlace<OverlayChannel, false, 1>(Base.get(), Blended.get(), bBlendOnlyOneMip, 3, args.BlendAlphaSourceChannel); break;
-						case EBlendType::BT_LIGHTEN: BufferLayerInPlace<LightenChannel, false, 1>(Base.get(), Blended.get(), bBlendOnlyOneMip, 3, args.BlendAlphaSourceChannel); break;
-						case EBlendType::BT_MULTIPLY: BufferLayerInPlace<MultiplyChannel, false, 1>(Base.get(), Blended.get(), bBlendOnlyOneMip, 3, args.BlendAlphaSourceChannel); break;
-						case EBlendType::BT_BLEND: BufferLayerInPlace<BlendChannel, false, 1>(Base.get(), Blended.get(), bBlendOnlyOneMip, 3, args.BlendAlphaSourceChannel); break;
+						case EBlendType::BT_SOFTLIGHT: BufferLayerInPlace<SoftLightChannel, false, 1>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+						case EBlendType::BT_HARDLIGHT: BufferLayerInPlace<HardLightChannel, false, 1>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+						case EBlendType::BT_BURN: BufferLayerInPlace<BurnChannel, false, 1>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+						case EBlendType::BT_DODGE: BufferLayerInPlace<DodgeChannel, false, 1>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+						case EBlendType::BT_SCREEN: BufferLayerInPlace<ScreenChannel, false, 1>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+						case EBlendType::BT_OVERLAY: BufferLayerInPlace<OverlayChannel, false, 1>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+						case EBlendType::BT_LIGHTEN: BufferLayerInPlace<LightenChannel, false, 1>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+						case EBlendType::BT_MULTIPLY: BufferLayerInPlace<MultiplyChannel, false, 1>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+						case EBlendType::BT_BLEND: BufferLayerInPlace<BlendChannel, false, 1>(Base.Get(), Blended.Get(), bBlendOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
 						default: check(false);
 						}
 					}
@@ -3516,24 +3602,24 @@ namespace mu
 					{
 						MUTABLE_CPUPROFILER_SCOPE(ImageLayer_MipFix);
 						FMipmapGenerationSettings DummyMipSettings{};
-						ImageMipmapInPlace(m_pSettings->ImageCompressionQuality, Base.get(), DummyMipSettings);
+						ImageMipmapInPlace(Settings.ImageCompressionQuality, Base.Get(), DummyMipSettings);
 					}
 
 					// TODO: Reconvert to OriginalBaseFormat if necessary?
 
 					Data.Resource = nullptr;
-					StoreImage(item, Base);
+					StoreImage(Item, Base);
 					break;
 				}
 				else
 				{
 					// Request a new layer
 					++CurrentIteration;
-					FScheduledOp ItemCopy = item;
-					ExecutionIndex Index = GetMemory().GetRangeIndex(item.ExecutionIndex);
-					Index.SetFromModelRangeIndex(args.rangeId, CurrentIteration);
+					FScheduledOp ItemCopy = Item;
+					ExecutionIndex Index = GetMemory().GetRangeIndex(Item.ExecutionIndex);
+					Index.SetFromModelRangeIndex(Args.rangeId, CurrentIteration);
 					ItemCopy.ExecutionIndex = GetMemory().GetRangeIndexIndex(Index);
-					AddOp(FScheduledOp(item.At, item, 2+CurrentIteration, item.CustomState), FScheduledOp(args.blended, ItemCopy), FScheduledOp(args.mask, ItemCopy));
+					AddOp(FScheduledOp(Item.At, Item, 2+CurrentIteration, Item.CustomState), FScheduledOp(Args.blended, ItemCopy), FScheduledOp(Args.mask, ItemCopy));
 
 				}
 
@@ -3545,21 +3631,21 @@ namespace mu
             break;
         }
 
-		case OP_TYPE::IM_NORMALCOMPOSITE:
+		case EOpType::IM_NORMALCOMPOSITE:
 		{
-			OP::ImageNormalCompositeArgs args = Program.GetOpArgs<OP::ImageNormalCompositeArgs>(item.At);
-			switch (item.Stage)
+			OP::ImageNormalCompositeArgs Args = Program.GetOpArgs<OP::ImageNormalCompositeArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
-				if (args.base && args.normal)
+				if (Args.base && Args.normal)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-							FScheduledOp(args.base, item),
-							FScheduledOp(args.normal, item));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+							FScheduledOp(Args.base, Item),
+							FScheduledOp(Args.normal, Item));
 				}
 				else
 				{
-					StoreImage(item, nullptr);
+					StoreImage(Item, nullptr);
 				}
 				break;
 
@@ -3567,8 +3653,8 @@ namespace mu
 			{
 				MUTABLE_CPUPROFILER_SCOPE(IM_NORMALCOMPOSITE_1)
 
-				Ptr<const Image> Base = LoadImage(FCacheAddress(args.base, item));
-				Ptr<const Image> Normal = LoadImage(FCacheAddress(args.normal, item));
+				TSharedPtr<const FImage> Base = LoadImage(FCacheAddress(Args.base, Item));
+				TSharedPtr<const FImage> Normal = LoadImage(FCacheAddress(Args.normal, Item));
 
 				if (Normal->GetLODCount() < Base->GetLODCount())
 				{
@@ -3577,21 +3663,22 @@ namespace mu
 					int32 StartLevel = Normal->GetLODCount() - 1;
 					int32 LevelCount = Base->GetLODCount();
 					
-					Ptr<Image> NormalFix = CloneOrTakeOver(Normal);
+					TSharedPtr<FImage> NormalFix = CloneOrTakeOver(Normal);
+					NormalFix->DataStorage.SetNumLODs(LevelCount);
 
 					FMipmapGenerationSettings MipSettings{};
-					ImOp.ImageMipmap(m_pSettings->ImageCompressionQuality, NormalFix.get(), NormalFix.get(), StartLevel, LevelCount, MipSettings);
+					ImOp.ImageMipmap(Settings.ImageCompressionQuality, NormalFix.Get(), NormalFix.Get(), StartLevel, LevelCount, MipSettings);
 
 					Normal = NormalFix;
 				}
 
 
-                Ptr<Image> Result = CreateImage(Base->GetSizeX(), Base->GetSizeY(), Base->GetLODCount(), Base->GetFormat(), EInitializationType::NotInitialized);
-				ImageNormalComposite(Result.get(), Base.get(), Normal.get(), args.mode, args.power);
+                TSharedPtr<FImage> Result = CreateImage(Base->GetSizeX(), Base->GetSizeY(), Base->GetLODCount(), Base->GetFormat(), EInitializationType::NotInitialized);
+				ImageNormalComposite(Result.Get(), Base.Get(), Normal.Get(), Args.mode, Args.power);
 
 				Release(Base);
 				Release(Normal);
-				StoreImage(item, Result);
+				StoreImage(Item, Result);
 				break;
 			}
 
@@ -3602,13 +3689,13 @@ namespace mu
 			break;
 		}
 
-        case OP_TYPE::IM_PIXELFORMAT:
+        case EOpType::IM_PIXELFORMAT:
         {
-			OP::ImagePixelFormatArgs args = Program.GetOpArgs<OP::ImagePixelFormatArgs>(item.At);
-            switch (item.Stage)
+			OP::ImagePixelFormatArgs Args = Program.GetOpArgs<OP::ImagePixelFormatArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1), FScheduledOp( args.source, item) );
+                AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp( Args.source, Item) );
                 break;
 
             case 1:
@@ -3625,13 +3712,13 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_MIPMAP:
+        case EOpType::IM_MIPMAP:
         {
-			OP::ImageMipmapArgs args = Program.GetOpArgs<OP::ImageMipmapArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageMipmapArgs Args = Program.GetOpArgs<OP::ImageMipmapArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-				AddOp( FScheduledOp( item.At, item, 1), FScheduledOp( args.source, item) );
+				AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp( Args.source, Item) );
                 break;
 
             case 1:
@@ -3646,13 +3733,13 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_RESIZE:
+        case EOpType::IM_RESIZE:
         {
-			OP::ImageResizeArgs args = Program.GetOpArgs<OP::ImageResizeArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageResizeArgs Args = Program.GetOpArgs<OP::ImageResizeArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1), FScheduledOp( args.source, item) );
+                AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp( Args.Source, Item) );
                 break;
 
             case 1:
@@ -3668,31 +3755,31 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_RESIZELIKE:
+        case EOpType::IM_RESIZELIKE:
         {
-			OP::ImageResizeLikeArgs args = Program.GetOpArgs<OP::ImageResizeLikeArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageResizeLikeArgs Args = Program.GetOpArgs<OP::ImageResizeLikeArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp(FScheduledOp(item.At, item, 1),
-                      	FScheduledOp(args.source, item),
-                        FScheduledOp(args.sizeSource, item));
+                AddOp(FScheduledOp(Item.At, Item, 1),
+                      	FScheduledOp(Args.Source, Item),
+                        FScheduledOp(Args.SizeSource, Item));
                 break;
 
             case 1:
             {
             	MUTABLE_CPUPROFILER_SCOPE(IM_RESIZELIKE_1)
             	
-                Ptr<const Image> Base = LoadImage( FCacheAddress(args.source,item) );
-                Ptr<const Image> SizeBase = LoadImage( FCacheAddress(args.sizeSource,item) );
+                TSharedPtr<const FImage> Base = LoadImage( FCacheAddress(Args.Source,Item) );
+                TSharedPtr<const FImage> SizeBase = LoadImage( FCacheAddress(Args.SizeSource,Item) );
 				FImageSize DestSize = SizeBase->GetSize();
 				Release(SizeBase);
 
                 if (Base->GetSize() != DestSize)
                 {
 					int32 BaseLODCount = Base->GetLODCount();
-					Ptr<Image> Result = CreateImage(DestSize[0], DestSize[1], BaseLODCount, Base->GetFormat(), EInitializationType::NotInitialized);
-					ImOp.ImageResizeLinear(Result.get(), m_pSettings->ImageCompressionQuality, Base.get());
+					TSharedPtr<FImage> Result = CreateImage(DestSize[0], DestSize[1], BaseLODCount, Base->GetFormat(), EInitializationType::NotInitialized);
+					ImOp.ImageResizeLinear(Result.Get(), Settings.ImageCompressionQuality, Base.Get());
 					Release(Base);
 
                     // If the source image had mips, generate them as well for the resized image.
@@ -3703,18 +3790,18 @@ namespace mu
                     
 					if (bSourceHasMips)
                     {
-						int32 LevelCount = Image::GetMipmapCount(Result->GetSizeX(), Result->GetSizeY());	
+						int32 LevelCount = FImage::GetMipmapCount(Result->GetSizeX(), Result->GetSizeY());	
 						Result->DataStorage.SetNumLODs(LevelCount);
 
 						FMipmapGenerationSettings MipSettings{};
-						ImOp.ImageMipmap(m_pSettings->ImageCompressionQuality, Result.get(), Result.get(), 0, LevelCount, MipSettings);
+						ImOp.ImageMipmap(Settings.ImageCompressionQuality, Result.Get(), Result.Get(), 0, LevelCount, MipSettings);
                     }				
 
-					StoreImage(item, Result);
+					StoreImage(Item, Result);
 				}
                 else
                 {
-					StoreImage(item, Base);
+					StoreImage(Item, Base);
 				}
 				
                 break;
@@ -3727,13 +3814,13 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_RESIZEREL:
+        case EOpType::IM_RESIZEREL:
         {
-			OP::ImageResizeRelArgs args = Program.GetOpArgs<OP::ImageResizeRelArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageResizeRelArgs Args = Program.GetOpArgs<OP::ImageResizeRelArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1), FScheduledOp( args.source, item) );
+                AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp( Args.Source, Item) );
                 break;
 
             case 1:
@@ -3749,31 +3836,31 @@ namespace mu
 
             break;
         }
-        case OP_TYPE::IM_BLANKLAYOUT:
+        case EOpType::IM_BLANKLAYOUT:
         {
-			OP::ImageBlankLayoutArgs Args = Program.GetOpArgs<OP::ImageBlankLayoutArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageBlankLayoutArgs Args = Program.GetOpArgs<OP::ImageBlankLayoutArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1), FScheduledOp::FromOpAndOptions(Args.layout, item, 0));
+                AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp::FromOpAndOptions(Args.Layout, Item, 0));
                 break;
 
             case 1:
             {
             	MUTABLE_CPUPROFILER_SCOPE(IM_BLANKLAYOUT_1)
             		
-                Ptr<const Layout> pLayout = LoadLayout(FScheduledOp::FromOpAndOptions(Args.layout, item, 0));
+                TSharedPtr<const FLayout> pLayout = LoadLayout(FScheduledOp::FromOpAndOptions(Args.Layout, Item, 0));
 
                 FIntPoint SizeInBlocks = pLayout->GetGridSize();
 
-				FIntPoint BlockSizeInPixels(Args.blockSize[0], Args.blockSize[1]);
+				FIntPoint BlockSizeInPixels(Args.BlockSize[0], Args.BlockSize[1]);
 
 				// Image size if we don't skip any mipmap
 				FIntPoint FullImageSizeInPixels = SizeInBlocks * BlockSizeInPixels;
-				int32 FullImageMipCount = Image::GetMipmapCount(FullImageSizeInPixels.X, FullImageSizeInPixels.Y);
+				int32 FullImageMipCount = FImage::GetMipmapCount(FullImageSizeInPixels.X, FullImageSizeInPixels.Y);
 
 				FIntPoint ImageSizeInPixels = FullImageSizeInPixels;
-				int32 MipsToSkip = item.ExecutionOptions;
+				int32 MipsToSkip = Item.ExecutionOptions;
 				MipsToSkip = FMath::Min(MipsToSkip, FullImageMipCount);
 				if (MipsToSkip > 0)
 				{
@@ -3783,8 +3870,8 @@ namespace mu
 					// If we want to generate only a subset of mipmaps, reduce the layout block size accordingly.
 					//ReducedBlockSizeInPixels.X = BlockSizeInPixels.X >> MipsToSkip;
 					//ReducedBlockSizeInPixels.Y = BlockSizeInPixels.Y >> MipsToSkip;
-					//const FImageFormatData& FormatData = GetImageFormatData((EImageFormat)args.format);
-					//int MinBlockSize = FMath::Max(FormatData.PixelsPerBlockX, FormatData.PixelsPerBlockY);
+					//const FImageFormatData& FormatData = GetImageFormatData((EImageFormat)Args.format);
+					//int32 MinBlockSize = FMath::Max(FormatData.PixelsPerBlockX, FormatData.PixelsPerBlockY);
 					//ReducedBlockSizeInPixels.X = FMath::Max<int32>(ReducedBlockSizeInPixels.X, FormatData.PixelsPerBlockX);
 					//ReducedBlockSizeInPixels.Y = FMath::Max<int32>(ReducedBlockSizeInPixels.Y, FormatData.PixelsPerBlockY);
 					//FIntPoint ReducedImageSizeInPixels = SizeInBlocks * ReducedBlockSizeInPixels;
@@ -3799,21 +3886,21 @@ namespace mu
 				}
 
                 int32 MipsToGenerate = 1;
-                if (Args.generateMipmaps)
+                if (Args.GenerateMipmaps)
                 {
-                    if (Args.mipmapCount == 0)
+                    if (Args.MipmapCount == 0)
                     {
-						MipsToGenerate = Image::GetMipmapCount(ImageSizeInPixels.X, ImageSizeInPixels.Y);
+						MipsToGenerate = FImage::GetMipmapCount(ImageSizeInPixels.X, ImageSizeInPixels.Y);
                     }
                     else
                     {
-						MipsToGenerate = FMath::Max(Args.mipmapCount - MipsToSkip, 1);
+						MipsToGenerate = FMath::Max(Args.MipmapCount - MipsToSkip, 1);
                     }
                 }
 
 				// It needs to be initialized in case it has gaps.
-                Ptr<Image> New = CreateImage(ImageSizeInPixels.X, ImageSizeInPixels.Y, MipsToGenerate, EImageFormat(Args.format), EInitializationType::Black );
-                StoreImage(item, New);
+                TSharedPtr<FImage> New = CreateImage(ImageSizeInPixels.X, ImageSizeInPixels.Y, MipsToGenerate, EImageFormat(Args.Format), EInitializationType::Black );
+                StoreImage(Item, New);
                 break;
             }
 
@@ -3825,45 +3912,45 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_COMPOSE:
+        case EOpType::IM_COMPOSE:
         {
-			OP::ImageComposeArgs Args = Program.GetOpArgs<OP::ImageComposeArgs>(item.At);
+			OP::ImageComposeArgs Args = Program.GetOpArgs<OP::ImageComposeArgs>(Item.At);
 
 			if (ExecutionStrategy == EExecutionStrategy::MinimizeMemory)
 			{
-            	switch (item.Stage)
+            	switch (Item.Stage)
 				{
 				case 0:
-					AddOp(FScheduledOp(item.At, item, 1), FScheduledOp::FromOpAndOptions(Args.layout, item, 0));
+					AddOp(FScheduledOp(Item.At, Item, 1), FScheduledOp::FromOpAndOptions(Args.layout, Item, 0));
 					break;
 				case 1:
 				{
-					Ptr<const Layout> ComposeLayout = 
-							LoadLayout(FCacheAddress(Args.layout, FScheduledOp::FromOpAndOptions(Args.layout, item, 0)));
+					TSharedPtr<const FLayout> ComposeLayout = 
+							LoadLayout(FCacheAddress(Args.layout, FScheduledOp::FromOpAndOptions(Args.layout, Item, 0)));
 
 					FScheduledOpData Data;
-					Data.Resource = const_cast<Layout*>(ComposeLayout.get());
-					int32 DataPos = m_heapData.Add(Data);
+					Data.Resource = ComposeLayout;
+					int32 DataPos = HeapData.Add(Data);
 
 					int32 RelBlockIndex = ComposeLayout->FindBlock(Args.BlockId);
 
 					if (RelBlockIndex >= 0)
 					{
-						AddOp(FScheduledOp(item.At, item, 2, DataPos), FScheduledOp(Args.base, item));
+						AddOp(FScheduledOp(Item.At, Item, 2, DataPos), FScheduledOp(Args.base, Item));
 					}
 					else
 					{
 						// Jump directly to stage 3, no need to load mask or blockImage.
-						AddOp(FScheduledOp(item.At, item, 3, DataPos), FScheduledOp(Args.base, item));
+						AddOp(FScheduledOp(Item.At, Item, 3, DataPos), FScheduledOp(Args.base, Item));
 					}
 
 					break;
 				}
 				case 2:
 				{
-					AddOp(FScheduledOp(item.At, item, 3, item.CustomState),
-						  FScheduledOp(Args.blockImage, item),
-						  FScheduledOp(Args.mask, item));
+					AddOp(FScheduledOp(Item.At, Item, 3, Item.CustomState),
+						  FScheduledOp(Args.blockImage, Item),
+						  FScheduledOp(Args.mask, Item));
 					break;
 				}
 
@@ -3878,32 +3965,32 @@ namespace mu
 			}
 			else
 			{
-            	switch (item.Stage)
+            	switch (Item.Stage)
 				{
 				case 0:
-					AddOp(FScheduledOp(item.At, item, 1), FScheduledOp::FromOpAndOptions(Args.layout, item, 0));
+					AddOp(FScheduledOp(Item.At, Item, 1), FScheduledOp::FromOpAndOptions(Args.layout, Item, 0));
 					break;
 
 				case 1:
 				{	
-					Ptr<const Layout> ComposeLayout = 
-							LoadLayout(FCacheAddress(Args.layout, FScheduledOp::FromOpAndOptions(Args.layout, item, 0)));
+					TSharedPtr<const FLayout> ComposeLayout = 
+							LoadLayout(FCacheAddress(Args.layout, FScheduledOp::FromOpAndOptions(Args.layout, Item, 0)));
 
 					FScheduledOpData Data;
-					Data.Resource = const_cast<Layout*>(ComposeLayout.get());
-					int32 DataPos = m_heapData.Add(Data);
+					Data.Resource = ComposeLayout;
+					int32 DataPos = HeapData.Add(Data);
 
 					int32 RelBlockIndex = ComposeLayout->FindBlock(Args.BlockId);
 					if (RelBlockIndex >= 0)
 					{
-						AddOp(FScheduledOp(item.At, item, 2, DataPos),
-							  FScheduledOp(Args.base, item),
-							  FScheduledOp(Args.blockImage, item),
-							  FScheduledOp(Args.mask, item));
+						AddOp(FScheduledOp(Item.At, Item, 2, DataPos),
+							  FScheduledOp(Args.base, Item),
+							  FScheduledOp(Args.blockImage, Item),
+							  FScheduledOp(Args.mask, Item));
 					}
 					else
 					{
-						AddOp(FScheduledOp(item.At, item, 2, DataPos), FScheduledOp(Args.base, item));
+						AddOp(FScheduledOp(Item.At, Item, 2, DataPos), FScheduledOp(Args.base, Item));
 					}
 					break;
 				}
@@ -3921,14 +4008,14 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_INTERPOLATE:
+        case EOpType::IM_INTERPOLATE:
         {
-			OP::ImageInterpolateArgs args = Program.GetOpArgs<OP::ImageInterpolateArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageInterpolateArgs Args = Program.GetOpArgs<OP::ImageInterpolateArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                       FScheduledOp( args.factor, item) );
+                AddOp( FScheduledOp( Item.At, Item, 1),
+                       FScheduledOp( Args.Factor, Item) );
                 break;
 
             case 1:
@@ -3936,19 +4023,19 @@ namespace mu
            		MUTABLE_CPUPROFILER_SCOPE(IM_INTERPOLATE_1)
             	
                 // Targets must be consecutive
-                int count = 0;
-                for ( int i=0
-                    ; i<MUTABLE_OP_MAX_INTERPOLATE_COUNT && args.targets[i]
+                int32 count = 0;
+                for ( int32 i=0
+                    ; i<MUTABLE_OP_MAX_INTERPOLATE_COUNT && Args.Targets[i]
                     ; ++i )
                 {
                     count++;
                 }
 
-                float factor = LoadScalar( FCacheAddress(args.factor,item) );
+                float factor = LoadScalar( FCacheAddress(Args.Factor,Item) );
 
                 float delta = 1.0f/(count-1);
-                int min = (int)floorf( factor/delta );
-                int max = (int)ceilf( factor/delta );
+                int32 min = (int32)floorf( factor/delta );
+                int32 max = (int32)ceilf( factor/delta );
 
                 float bifactor = factor/delta - min;
 
@@ -3956,23 +4043,23 @@ namespace mu
                 data.Interpolate.Bifactor = bifactor;
 				data.Interpolate.Min = FMath::Clamp(min, 0, count - 1);
 				data.Interpolate.Max = FMath::Clamp(max, 0, count - 1);
-				uint32 dataPos = uint32(m_heapData.Add(data));
+				uint32 dataPos = uint32(HeapData.Add(data));
 
                 if ( bifactor < UE_SMALL_NUMBER )
                 {
-                    AddOp( FScheduledOp( item.At, item, 2, dataPos),
-                            FScheduledOp( args.targets[min], item) );
+                    AddOp( FScheduledOp( Item.At, Item, 2, dataPos),
+                            FScheduledOp( Args.Targets[min], Item) );
                 }
                 else if ( bifactor > 1.0f-UE_SMALL_NUMBER )
                 {
-                    AddOp( FScheduledOp( item.At, item, 2, dataPos),
-                            FScheduledOp( args.targets[max], item) );
+                    AddOp( FScheduledOp( Item.At, Item, 2, dataPos),
+                            FScheduledOp( Args.Targets[max], Item) );
                 }
                 else
                 {
-                    AddOp( FScheduledOp( item.At, item, 2, dataPos),
-                            FScheduledOp( args.targets[min], item),
-                            FScheduledOp( args.targets[max], item) );
+                    AddOp( FScheduledOp( Item.At, Item, 2, dataPos),
+                            FScheduledOp( Args.Targets[min], Item),
+                            FScheduledOp( Args.Targets[max], Item) );
                 }
                 break;
             }
@@ -3982,45 +4069,45 @@ namespace mu
            		MUTABLE_CPUPROFILER_SCOPE(IM_INTERPOLATE_2)
             		
                 // Targets must be consecutive
-                int count = 0;
-                for ( int i=0
-                    ; i<MUTABLE_OP_MAX_INTERPOLATE_COUNT && args.targets[i]
+                int32 count = 0;
+                for ( int32 i=0
+                    ; i<MUTABLE_OP_MAX_INTERPOLATE_COUNT && Args.Targets[i]
                     ; ++i )
                 {
                     count++;
                 }
 
                 // Factor from 0 to 1 between the two targets
-                const FScheduledOpData& Data = m_heapData[(size_t)item.CustomState];
+                const FScheduledOpData& Data = HeapData[Item.CustomState];
                 float Bifactor = Data.Interpolate.Bifactor;
                 int32 Min = Data.Interpolate.Min;
                 int32 Max = Data.Interpolate.Max;
 
                 if (Bifactor < UE_SMALL_NUMBER)
                 {
-                    Ptr<const Image> Source = LoadImage(FCacheAddress(args.targets[Min], item));
-					StoreImage(item, Source);
+                    TSharedPtr<const FImage> Source = LoadImage(FCacheAddress(Args.Targets[Min], Item));
+					StoreImage(Item, Source);
 				}
                 else if (Bifactor > 1.0f - UE_SMALL_NUMBER)
                 {
-                    Ptr<const Image> Source = LoadImage(FCacheAddress(args.targets[Max], item));
-					StoreImage(item, Source);
+                    TSharedPtr<const FImage> Source = LoadImage(FCacheAddress(Args.Targets[Max], Item));
+					StoreImage(Item, Source);
 				}
                 else
                 {
-					Ptr<const Image> pMin = LoadImage(FCacheAddress(args.targets[Min], item));
-                    Ptr<const Image> pMax = LoadImage(FCacheAddress(args.targets[Max], item));
+					TSharedPtr<const FImage> pMin = LoadImage(FCacheAddress(Args.Targets[Min], Item));
+                    TSharedPtr<const FImage> pMax = LoadImage(FCacheAddress(Args.Targets[Max], Item));
 
                     if (pMin && pMax)
                     {						
-						Ptr<Image> pNew = CloneOrTakeOver(pMin);
+						TSharedPtr<FImage> pNew = CloneOrTakeOver(pMin);
 
 						// Be defensive: ensure image sizes match.
 						if (pNew->GetSize() != pMax->GetSize())
 						{
 							MUTABLE_CPUPROFILER_SCOPE(ImageResize_ForInterpolate);
-							Ptr<Image> Resized = CreateImage(pNew->GetSizeX(), pNew->GetSizeY(), pMax->GetLODCount(), pMax->GetFormat(), EInitializationType::NotInitialized);
-							ImOp.ImageResizeLinear(Resized.get(), 0, pMax.get());
+							TSharedPtr<FImage> Resized = CreateImage(pNew->GetSizeX(), pNew->GetSizeY(), pMax->GetLODCount(), pMax->GetFormat(), EInitializationType::NotInitialized);
+							ImOp.ImageResizeLinear(Resized.Get(), 0, pMax.Get());
 							Release(pMax);
 							pMax = Resized;
 						}
@@ -4030,10 +4117,10 @@ namespace mu
 						{
 							MUTABLE_CPUPROFILER_SCOPE(Format_ForInterpolate);
 
-							Ptr<Image> Formatted = CreateImage(pMax->GetSizeX(), pMax->GetSizeY(), pMax->GetLODCount(), pNew->GetFormat(), EInitializationType::NotInitialized);
+							TSharedPtr<FImage> Formatted = CreateImage(pMax->GetSizeX(), pMax->GetSizeY(), pMax->GetLODCount(), pNew->GetFormat(), EInitializationType::NotInitialized);
 							
 							bool bSuccess = false;
-							ImOp.ImagePixelFormat(bSuccess, m_pSettings->ImageCompressionQuality, Formatted.get(), pMax.get());
+							ImOp.ImagePixelFormat(bSuccess, Settings.ImageCompressionQuality, Formatted.Get(), pMax.Get());
 							check(bSuccess);
 							
 							Release(pMax);
@@ -4050,8 +4137,8 @@ namespace mu
 							// pNew is local owned, no need to CloneOrTakeOver.
 							pNew->DataStorage.SetNumLODs(LevelCount);
 
-							FMipmapGenerationSettings Settings{};
-							ImOp.ImageMipmap(m_pSettings->ImageCompressionQuality, pNew.get(), pNew.get(), StartLevel, LevelCount, Settings);
+							FMipmapGenerationSettings MipSettings{};
+							ImOp.ImageMipmap(Settings.ImageCompressionQuality, pNew.Get(), pNew.Get(), StartLevel, LevelCount, MipSettings);
 
 						}
 
@@ -4061,27 +4148,27 @@ namespace mu
 
 							int32 StartLevel = pMax->GetLODCount() - 1;
 
-							Ptr<Image> MaxFix = CloneOrTakeOver(pMax);
+							TSharedPtr<FImage> MaxFix = CloneOrTakeOver(pMax);
 							MaxFix->DataStorage.SetNumLODs(LevelCount);
 							
-							FMipmapGenerationSettings Settings{};
-							ImOp.ImageMipmap(m_pSettings->ImageCompressionQuality, MaxFix.get(), MaxFix.get(), StartLevel, LevelCount, Settings);
+							FMipmapGenerationSettings MipSettings{};
+							ImOp.ImageMipmap(Settings.ImageCompressionQuality, MaxFix.Get(), MaxFix.Get(), StartLevel, LevelCount, MipSettings);
 
 							pMax = MaxFix;
 						}
 
-                        ImageInterpolate(pNew.get(), pMax.get(), Bifactor);
+                        ImageInterpolate(pNew.Get(), pMax.Get(), Bifactor);
 
 						Release(pMax);
-						StoreImage(item, pNew);
+						StoreImage(Item, pNew);
 					}
                     else if (pMin)
                     {
-						StoreImage(item, pMin);
+						StoreImage(Item, pMin);
 					}
                     else if (pMax)
                     {
-						StoreImage(item, pMax);
+						StoreImage(Item, pMax);
 					}
 				}
 
@@ -4095,15 +4182,15 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_SATURATE:
+        case EOpType::IM_SATURATE:
         {
-			OP::ImageSaturateArgs args = Program.GetOpArgs<OP::ImageSaturateArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageSaturateArgs Args = Program.GetOpArgs<OP::ImageSaturateArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                        FScheduledOp( args.base, item ),
-                        FScheduledOp::FromOpAndOptions( args.factor, item, 0 ));
+                AddOp( FScheduledOp( Item.At, Item, 1),
+                        FScheduledOp( Args.Base, Item ),
+                        FScheduledOp::FromOpAndOptions( Args.Factor, Item, 0 ));
                 break;
 
             case 1:
@@ -4119,27 +4206,27 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_LUMINANCE:
+        case EOpType::IM_LUMINANCE:
         {
-			OP::ImageLuminanceArgs args = Program.GetOpArgs<OP::ImageLuminanceArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageLuminanceArgs Args = Program.GetOpArgs<OP::ImageLuminanceArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                        FScheduledOp( args.base, item ) );
+                AddOp( FScheduledOp( Item.At, Item, 1),
+                        FScheduledOp( Args.Base, Item ) );
                 break;
 
             case 1:
             {
            		MUTABLE_CPUPROFILER_SCOPE(IM_LUMINANCE_1)
             		
-                Ptr<const Image> Base = LoadImage( FCacheAddress(args.base,item) );
+                TSharedPtr<const FImage> Base = LoadImage( FCacheAddress(Args.Base,Item) );
 
-				Ptr<Image> Result = CreateImage(Base->GetSizeX(), Base->GetSizeY(), Base->GetLODCount(), EImageFormat::IF_L_UBYTE, EInitializationType::NotInitialized);
-                ImageLuminance( Result.get(),Base.get() );
+				TSharedPtr<FImage> Result = CreateImage(Base->GetSizeX(), Base->GetSizeY(), Base->GetLODCount(), EImageFormat::L_UByte, EInitializationType::NotInitialized);
+                ImageLuminance( Result.Get(),Base.Get() );
 
 				Release(Base);
-				StoreImage( item, Result );
+				StoreImage( Item, Result );
                 break;
             }
 
@@ -4150,17 +4237,17 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_SWIZZLE:
+        case EOpType::IM_SWIZZLE:
         {
-			OP::ImageSwizzleArgs args = Program.GetOpArgs<OP::ImageSwizzleArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageSwizzleArgs Args = Program.GetOpArgs<OP::ImageSwizzleArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                        FScheduledOp( args.sources[0], item ),
-                        FScheduledOp( args.sources[1], item ),
-                        FScheduledOp( args.sources[2], item ),
-                        FScheduledOp( args.sources[3], item ) );
+                AddOp( FScheduledOp( Item.At, Item, 1),
+                        FScheduledOp( Args.sources[0], Item ),
+                        FScheduledOp( Args.sources[1], Item ),
+                        FScheduledOp( Args.sources[2], Item ),
+                        FScheduledOp( Args.sources[3], Item ) );
                 break;
 
             case 1:
@@ -4175,25 +4262,25 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_COLOURMAP:
+        case EOpType::IM_COLOURMAP:
         {
-			OP::ImageColourMapArgs args = Program.GetOpArgs<OP::ImageColourMapArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageColourMapArgs Args = Program.GetOpArgs<OP::ImageColourMapArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.base, item ),
-                           FScheduledOp( args.mask, item ),
-                           FScheduledOp( args.map, item ) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.Base, Item ),
+                           FScheduledOp( Args.Mask, Item ),
+                           FScheduledOp( Args.Map, Item ) );
                 break;
 
             case 1:
             {
             	MUTABLE_CPUPROFILER_SCOPE(IM_COLOURMAP_1)
             		
-                Ptr<const Image> Source = LoadImage( FCacheAddress(args.base,item) );
-                Ptr<const Image> Mask = LoadImage( FCacheAddress(args.mask,item) );
-                Ptr<const Image> Map = LoadImage( FCacheAddress(args.map,item) );
+                TSharedPtr<const FImage> Source = LoadImage( FCacheAddress(Args.Base,Item) );
+                TSharedPtr<const FImage> Mask = LoadImage( FCacheAddress(Args.Mask,Item) );
+                TSharedPtr<const FImage> Map = LoadImage( FCacheAddress(Args.Map,Item) );
 
 				bool bOnlyOneMip = (Mask->GetLODCount() < Source->GetLODCount());
 
@@ -4201,26 +4288,26 @@ namespace mu
 				if (Mask->GetSize() != Source->GetSize())
 				{
 					MUTABLE_CPUPROFILER_SCOPE(ImageResize_ForColourmap);
-					Ptr<Image> Resized = CreateImage(Source->GetSizeX(), Source->GetSizeY(), 1, Mask->GetFormat(), EInitializationType::NotInitialized);
-					ImOp.ImageResizeLinear(Resized.get(), 0, Mask.get());
+					TSharedPtr<FImage> Resized = CreateImage(Source->GetSizeX(), Source->GetSizeY(), 1, Mask->GetFormat(), EInitializationType::NotInitialized);
+					ImOp.ImageResizeLinear(Resized.Get(), 0, Mask.Get());
 					Release(Mask);
 					Mask = Resized;
 				}
 
-				Ptr<Image> Result = CreateImage(Source->GetSizeX(), Source->GetSizeY(), Source->GetLODCount(), Source->GetFormat(), EInitializationType::NotInitialized);
-				ImageColourMap( Result.get(), Source.get(), Mask.get(), Map.get(), bOnlyOneMip);
+				TSharedPtr<FImage> Result = CreateImage(Source->GetSizeX(), Source->GetSizeY(), Source->GetLODCount(), Source->GetFormat(), EInitializationType::NotInitialized);
+				ImageColourMap( Result.Get(), Source.Get(), Mask.Get(), Map.Get(), bOnlyOneMip);
 
 				if (bOnlyOneMip)
 				{
 					MUTABLE_CPUPROFILER_SCOPE(ImageColourMap_MipFix);
 					FMipmapGenerationSettings DummyMipSettings{};
-					ImageMipmapInPlace(m_pSettings->ImageCompressionQuality, Result.get(), DummyMipSettings);
+					ImageMipmapInPlace(Settings.ImageCompressionQuality, Result.Get(), DummyMipSettings);
 				}
 
 				Release(Source);
 				Release(Mask);
 				Release(Map);
-				StoreImage( item, Result );
+				StoreImage( Item, Result );
                 break;
             }
 
@@ -4231,62 +4318,30 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_GRADIENT:
+        case EOpType::IM_BINARISE:
         {
-			OP::ImageGradientArgs args = Program.GetOpArgs<OP::ImageGradientArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageBinariseArgs Args = Program.GetOpArgs<OP::ImageBinariseArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                        FScheduledOp::FromOpAndOptions( args.colour0, item, 0 ),
-                        FScheduledOp::FromOpAndOptions( args.colour1, item, 0 ) );
-                break;
-
-            case 1:
-            {
-				MUTABLE_CPUPROFILER_SCOPE(IM_GRADIENT_1)
-            		
-				FVector4f colour0 = LoadColor(FScheduledOp::FromOpAndOptions(args.colour0, item, 0));
-				FVector4f colour1 = LoadColor(FScheduledOp::FromOpAndOptions(args.colour1, item, 0));
-
-				ImagePtr pResult = CreateImage(args.size[0], args.size[1], 1, EImageFormat::IF_RGB_UBYTE, EInitializationType::NotInitialized);
-                ImageGradient( pResult.get(), colour0, colour1 );
-
-				StoreImage( item, pResult );
-                break;
-            }
-
-            default:
-                check(false);
-            }
-
-            break;
-        }
-
-        case OP_TYPE::IM_BINARISE:
-        {
-			OP::ImageBinariseArgs args = Program.GetOpArgs<OP::ImageBinariseArgs>(item.At);
-            switch (item.Stage)
-            {
-            case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                        FScheduledOp( args.base, item ),
-                        FScheduledOp::FromOpAndOptions( args.threshold, item, 0 ) );
+                AddOp( FScheduledOp( Item.At, Item, 1),
+                        FScheduledOp( Args.Base, Item ),
+                        FScheduledOp::FromOpAndOptions( Args.Threshold, Item, 0 ) );
                 break;
 
             case 1:
             {
             	MUTABLE_CPUPROFILER_SCOPE(IM_BINARISE_1)
             		
-                Ptr<const Image> pA = LoadImage( FCacheAddress(args.base,item) );
+                TSharedPtr<const FImage> pA = LoadImage( FCacheAddress(Args.Base,Item) );
 
-                float c = LoadScalar(FScheduledOp::FromOpAndOptions(args.threshold, item, 0));
+                float c = LoadScalar(FScheduledOp::FromOpAndOptions(Args.Threshold, Item, 0));
 
-                Ptr<Image> Result = CreateImage(pA->GetSizeX(), pA->GetSizeY(), pA->GetLODCount(), EImageFormat::IF_L_UBYTE, EInitializationType::NotInitialized);
-				ImageBinarise( Result.get(), pA.get(), c );
+                TSharedPtr<FImage> Result = CreateImage(pA->GetSizeX(), pA->GetSizeY(), pA->GetLODCount(), EImageFormat::L_UByte, EInitializationType::NotInitialized);
+				ImageBinarise( Result.Get(), pA.Get(), c );
 
 				Release(pA);
-				StoreImage( item, Result );
+				StoreImage( Item, Result );
                 break;
             }
 
@@ -4297,13 +4352,13 @@ namespace mu
             break;
         }
 
-		case OP_TYPE::IM_INVERT:
+		case EOpType::IM_INVERT:
 		{
-			OP::ImageInvertArgs args = Program.GetOpArgs<OP::ImageInvertArgs>(item.At);
-			switch (item.Stage)
+			OP::ImageInvertArgs Args = Program.GetOpArgs<OP::ImageInvertArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item));
+				AddOp(FScheduledOp(Item.At, Item, 1), FScheduledOp(Args.Base, Item));
 				break;
 
 			case 1:
@@ -4319,24 +4374,24 @@ namespace mu
 			break;
 		}
 
-        case OP_TYPE::IM_PLAINCOLOUR:
+        case EOpType::IM_PLAINCOLOUR:
         {
-			OP::ImagePlainColourArgs args = Program.GetOpArgs<OP::ImagePlainColourArgs>(item.At);
-            switch (item.Stage)
+			OP::ImagePlainColorArgs Args = Program.GetOpArgs<OP::ImagePlainColorArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-				AddOp( FScheduledOp( item.At, item, 1), FScheduledOp::FromOpAndOptions( args.colour, item, 0 ) );
+				AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp::FromOpAndOptions( Args.Color, Item, 0 ) );
                 break;
 
             case 1:
             {
             	MUTABLE_CPUPROFILER_SCOPE(IM_PLAINCOLOUR_1)
             		
-				FVector4f c = LoadColor(FScheduledOp::FromOpAndOptions(args.colour, item, 0));
+				FVector4f c = LoadColor(FScheduledOp::FromOpAndOptions(Args.Color, Item, 0));
 
-				uint16 SizeX = args.size[0];
-				uint16 SizeY = args.size[1];
-				int32 LODs = args.LODs;
+				uint16 SizeX = Args.Size[0];
+				uint16 SizeY = Args.Size[1];
+				int32 LODs = Args.LODs;
 				
 				// This means all the mip chain
 				if (LODs == 0)
@@ -4344,18 +4399,18 @@ namespace mu
 					LODs = FMath::CeilLogTwo(FMath::Max(SizeX,SizeY));
 				}
 
-				for (int l=0; l<item.ExecutionOptions; ++l)
+				for (int32 l=0; l<Item.ExecutionOptions; ++l)
 				{
 					SizeX = FMath::Max(uint16(1), FMath::DivideAndRoundUp(SizeX, uint16(2)));
 					SizeY = FMath::Max(uint16(1), FMath::DivideAndRoundUp(SizeY, uint16(2)));
 					--LODs;
 				}
 
-                ImagePtr pA = CreateImage( SizeX, SizeY, FMath::Max(LODs,1), EImageFormat(args.format), EInitializationType::NotInitialized );
+                TSharedPtr<FImage> pA = CreateImage( SizeX, SizeY, FMath::Max(LODs,1), EImageFormat(Args.Format), EInitializationType::NotInitialized );
 
-				ImOp.FillColor(pA.get(), c);
+				ImOp.FillColor(pA.Get(), c);
 
-				StoreImage( item, pA );
+				StoreImage( Item, pA );
                 break;
             }
 
@@ -4366,14 +4421,14 @@ namespace mu
             break;
         }
 
-		case OP_TYPE::IM_REFERENCE:
+		case EOpType::IM_REFERENCE:
 		{
-			OP::ResourceReferenceArgs Args = Program.GetOpArgs<OP::ResourceReferenceArgs>(item.At);
-			switch (item.Stage)
+			OP::ResourceReferenceArgs Args = Program.GetOpArgs<OP::ResourceReferenceArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
-				Ptr<Image> Result;
+				TSharedPtr<FImage> Result;
 				if (Args.ForceLoad)
 				{
 					// This should never be reached because it should have been caught as a Task in IssueOp
@@ -4381,9 +4436,9 @@ namespace mu
 				}
 				else
 				{
-					Result = Image::CreateAsReference(Args.ID, Args.ImageDesc, false);
+					Result = FImage::CreateAsReference(Args.ID, Args.ImageDesc, false);
 				}
-				StoreImage(item, Result);
+				StoreImage(Item, Result);
 				break;
 			}
 
@@ -4394,29 +4449,29 @@ namespace mu
 			break;
 		}
 
-        case OP_TYPE::IM_CROP:
+        case EOpType::IM_CROP:
         {
-			OP::ImageCropArgs args = Program.GetOpArgs<OP::ImageCropArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageCropArgs Args = Program.GetOpArgs<OP::ImageCropArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1), FScheduledOp( args.source, item ) );
+                AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp( Args.source, Item ) );
                 break;
 
             case 1:
             {
             	MUTABLE_CPUPROFILER_SCOPE(IM_CROP_1)
             		
-                Ptr<const Image> pA = LoadImage( FCacheAddress(args.source,item) );
+                TSharedPtr<const FImage> pA = LoadImage( FCacheAddress(Args.source,Item) );
 
                 box< UE::Math::TIntVector2<int32> > rect;
-                rect.min[0] = args.minX;
-                rect.min[1] = args.minY;
-                rect.size[0] = args.sizeX;
-                rect.size[1] = args.sizeY;
+                rect.min[0] = Args.minX;
+                rect.min[1] = Args.minY;
+                rect.size[0] = Args.sizeX;
+                rect.size[1] = Args.sizeY;
 
 				// Apply ther mipmap reduction to the crop rectangle.
-				int32 MipsToSkip = item.ExecutionOptions;
+				int32 MipsToSkip = Item.ExecutionOptions;
 				while ( MipsToSkip>0 && rect.size[0]>0 && rect.size[1]>0 )
 				{
 					rect.min[0] /= 2;
@@ -4426,15 +4481,15 @@ namespace mu
 					MipsToSkip--;
 				}
 
-				ImagePtr pResult;
+				TSharedPtr<FImage> Result;
 				if (!rect.IsEmpty())
 				{
-					pResult = CreateImage( rect.size[0], rect.size[1], 1, pA->GetFormat(), EInitializationType::NotInitialized);
-					ImOp.ImageCrop(pResult.get(), m_pSettings->ImageCompressionQuality, pA.get(), rect);
+					Result = CreateImage( rect.size[0], rect.size[1], 1, pA->GetFormat(), EInitializationType::NotInitialized);
+					ImOp.ImageCrop(Result, Settings.ImageCompressionQuality, pA.Get(), rect);
 				}
 
 				Release(pA);
-				StoreImage( item, pResult );
+				StoreImage( Item, Result );
                 break;
             }
 
@@ -4445,55 +4500,55 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_PATCH:
+        case EOpType::IM_PATCH:
         {
 			// TODO: This is optimized for memory-usage but base and patch could be requested at the same time
-			OP::ImagePatchArgs args = Program.GetOpArgs<OP::ImagePatchArgs>(item.At);
-            switch (item.Stage)
+			OP::ImagePatchArgs Args = Program.GetOpArgs<OP::ImagePatchArgs>(Item.At);
+            switch (Item.Stage)
             {
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item));
+				AddOp(FScheduledOp(Item.At, Item, 1), FScheduledOp(Args.base, Item));
 				break;
 
 			case 1:
-				AddOp(FScheduledOp(item.At, item, 2), FScheduledOp(args.patch, item));
+				AddOp(FScheduledOp(Item.At, Item, 2), FScheduledOp(Args.patch, Item));
 				break;
 
 			case 2:
             {
                 MUTABLE_CPUPROFILER_SCOPE(IM_PATCH_1)
 
-                Ptr<const Image> pA = LoadImage( FCacheAddress(args.base,item) );
-                Ptr<const Image> pB = LoadImage( FCacheAddress(args.patch,item) );
+                TSharedPtr<const FImage> pA = LoadImage( FCacheAddress(Args.base,Item) );
+                TSharedPtr<const FImage> pB = LoadImage( FCacheAddress(Args.patch,Item) );
 
 				// Failsafe
 				if (!pA || !pB)
 				{
 					Release(pB);
-					StoreImage(item, pA);
+					StoreImage(Item, pA);
 					break;
 				}
 
 				// Apply the mipmap reduction to the crop rectangle.
-				int32 MipsToSkip = item.ExecutionOptions;
+				int32 MipsToSkip = Item.ExecutionOptions;
 				box<FIntVector2> rect;
-				rect.min[0] = args.minX / (1 << MipsToSkip);
-				rect.min[1] = args.minY / (1 << MipsToSkip);
+				rect.min[0] = Args.minX / (1 << MipsToSkip);
+				rect.min[1] = Args.minY / (1 << MipsToSkip);
 				rect.size[0] = pB->GetSizeX();
 				rect.size[1] = pB->GetSizeY();
 
-                ImagePtr pResult = CloneOrTakeOver(pA);
+                TSharedPtr<FImage> Result = CloneOrTakeOver(pA);
 
 				bool bApplyPatch = !rect.IsEmpty();
 				if (bApplyPatch)
 				{
 					// Change the block image format if it doesn't match the composed image
 					// This is usually enforced at object compilation time.
-					if (pResult->GetFormat() != pB->GetFormat())
+					if (Result->GetFormat() != pB->GetFormat())
 					{
 						MUTABLE_CPUPROFILER_SCOPE(ImagPatchReformat);
 
-						EImageFormat format = GetMostGenericFormat(pResult->GetFormat(), pB->GetFormat());
+						EImageFormat format = GetMostGenericFormat(Result->GetFormat(), pB->GetFormat());
 
 						const FImageFormatData& finfo = GetImageFormatData(format);
 						if (finfo.PixelsPerBlockX == 0)
@@ -4501,20 +4556,20 @@ namespace mu
 							format = GetUncompressedFormat(format);
 						}
 
-						if (pResult->GetFormat() != format)
+						if (Result->GetFormat() != format)
 						{
-							Ptr<Image> Formatted = CreateImage(pResult->GetSizeX(), pResult->GetSizeY(), pResult->GetLODCount(), format, EInitializationType::NotInitialized);
+							TSharedPtr<FImage> Formatted = CreateImage(Result->GetSizeX(), Result->GetSizeY(), Result->GetLODCount(), format, EInitializationType::NotInitialized);
 							bool bSuccess = false;
-							ImOp.ImagePixelFormat(bSuccess, m_pSettings->ImageCompressionQuality, Formatted.get(), pResult.get());
+							ImOp.ImagePixelFormat(bSuccess, Settings.ImageCompressionQuality, Formatted.Get(), Result.Get());
 							check(bSuccess);
-							Release(pResult);
-							pResult = Formatted;
+							Release(Result);
+							Result = Formatted;
 						}
 						if (pB->GetFormat() != format)
 						{
-							Ptr<Image> Formatted = CreateImage(pB->GetSizeX(), pB->GetSizeY(), pB->GetLODCount(), format, EInitializationType::NotInitialized);
+							TSharedPtr<FImage> Formatted = CreateImage(pB->GetSizeX(), pB->GetSizeY(), pB->GetLODCount(), format, EInitializationType::NotInitialized);
 							bool bSuccess = false;
-							ImOp.ImagePixelFormat(bSuccess, m_pSettings->ImageCompressionQuality, Formatted.get(), pB.get());
+							ImOp.ImagePixelFormat(bSuccess, Settings.ImageCompressionQuality, Formatted.Get(), pB.Get());
 							check(bSuccess);
 							Release(pB);
 							pB = Formatted;
@@ -4522,31 +4577,31 @@ namespace mu
 					}
 
 					// Don't patch if below the image compression block size.
-					const FImageFormatData& finfo = GetImageFormatData(pResult->GetFormat());
+					const FImageFormatData& finfo = GetImageFormatData(Result->GetFormat());
 					bApplyPatch =
 						(rect.min[0] % finfo.PixelsPerBlockX == 0) &&
 						(rect.min[1] % finfo.PixelsPerBlockY == 0) &&
 						(rect.size[0] % finfo.PixelsPerBlockX == 0) &&
 						(rect.size[1] % finfo.PixelsPerBlockY == 0) &&
-						(rect.min[0] + rect.size[0]) <= pResult->GetSizeX() &&
-						(rect.min[1] + rect.size[1]) <= pResult->GetSizeY()
+						(rect.min[0] + rect.size[0]) <= Result->GetSizeX() &&
+						(rect.min[1] + rect.size[1]) <= Result->GetSizeY()
 						;
 				}
 
 				if (bApplyPatch)
 				{
-					ImOp.ImageCompose(pResult.get(), pB.get(), rect);
-					pResult->m_flags = 0;
+					ImOp.ImageCompose(Result.Get(), pB.Get(), rect);
+					Result->Flags = 0;
 				}
 				else
 				{
 					// This happens very often when skipping mips, and floods the log.
 					//UE_LOG( LogMutableCore, Verbose, TEXT("Skipped patch operation for image not fitting the block compression size. Small image? Patch rect is (%d, %d), (%d, %d), base is (%d, %d)"),
-					//	rect.min[0], rect.min[1], rect.size[0], rect.size[1], pResult->GetSizeX(), pResult->GetSizeY());
+					//	rect.min[0], rect.min[1], rect.size[0], rect.size[1], Result->GetSizeX(), Result->GetSizeY());
 				}
 
 				Release(pB);
-				StoreImage( item, pResult );
+				StoreImage( Item, Result );
                 break;
             }
 
@@ -4557,22 +4612,24 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_RASTERMESH:
+        case EOpType::IM_RASTERMESH:
         {
-			OP::ImageRasterMeshArgs args = Program.GetOpArgs<OP::ImageRasterMeshArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageRasterMeshArgs Args = Program.GetOpArgs<OP::ImageRasterMeshArgs>(Item.At);
+
+			constexpr uint8 MeshContentFilter = (uint8)(EMeshContentFlags::GeometryData | EMeshContentFlags::PoseData);
+            switch (Item.Stage)
             {
             case 0:
-				if (args.image)
+				if (Args.image)
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp::FromOpAndOptions(args.mesh, item, 0),
-						FScheduledOp::FromOpAndOptions(args.projector, item, 0));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp::FromOpAndOptions(Args.mesh, Item, MeshContentFilter),
+						FScheduledOp::FromOpAndOptions(Args.projector, Item, 0));
 				}
 				else
 				{
-					AddOp(FScheduledOp(item.At, item, 1),
-						FScheduledOp::FromOpAndOptions(args.mesh, item, 0));
+					AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp::FromOpAndOptions(Args.mesh, Item, MeshContentFilter));
 				}
                 break;
 
@@ -4580,18 +4637,20 @@ namespace mu
 			{
 				MUTABLE_CPUPROFILER_SCOPE(IM_RASTERMESH_1)
 
-				Ptr<const Mesh> pMesh = LoadMesh(FScheduledOp::FromOpAndOptions(args.mesh, item, 0));
+				
+				TSharedPtr<const FMesh> Mesh = 
+						LoadMesh(FScheduledOp::FromOpAndOptions(Args.mesh, Item, MeshContentFilter));
 
 				// If no image, we are generating a flat mesh UV raster. This is the final stage in this case.
-				if (!args.image)
+				if (!Args.image)
 				{
-					uint16 SizeX = args.sizeX;
-					uint16 SizeY = args.sizeY;
-					UE::Math::TIntVector2<uint16> CropMin(args.CropMinX, args.CropMinY);
-					UE::Math::TIntVector2<uint16> UncroppedSize(args.UncroppedSizeX, args.UncroppedSizeY);
+					uint16 SizeX = Args.sizeX;
+					uint16 SizeY = Args.sizeY;
+					UE::Math::TIntVector2<uint16> CropMin(Args.CropMinX, Args.CropMinY);
+					UE::Math::TIntVector2<uint16> UncroppedSize(Args.UncroppedSizeX, Args.UncroppedSizeY);
 
 					// Drop mips while possible
-					int32 MipsToDrop = item.ExecutionOptions;
+					int32 MipsToDrop = Item.ExecutionOptions;
 					bool bUseCrop = UncroppedSize[0] > 0;
 					while (MipsToDrop && !(SizeX % 2) && !(SizeY % 2))
 					{
@@ -4608,25 +4667,25 @@ namespace mu
 					}
 
                     // Flat mesh UV raster
-					Ptr<Image> ResultImage = CreateImage(SizeX, SizeY, 1, EImageFormat::IF_L_UBYTE, EInitializationType::Black);
-					if (pMesh)
+					TSharedPtr<FImage> ResultImage = CreateImage(SizeX, SizeY, 1, EImageFormat::L_UByte, EInitializationType::Black);
+					if (Mesh)
 					{
-						ImageRasterMesh(pMesh.get(), ResultImage.get(), args.LayoutIndex, args.BlockId, CropMin, UncroppedSize);
-						Release(pMesh);
+						ImageRasterMesh(Mesh.Get(), ResultImage.Get(), Args.LayoutIndex, Args.BlockId, CropMin, UncroppedSize);
+						Release(Mesh);
 					}
 
 					// Stop execution.
-					StoreImage(item, ResultImage);
+					StoreImage(Item, ResultImage);
 					break;
 				}
 
-				const int32 MipsToSkip = item.ExecutionOptions;
+				const int32 MipsToSkip = Item.ExecutionOptions;
 				int32 ProjectionMip = MipsToSkip;
 
 				FScheduledOpData Data;
 				Data.RasterMesh.Mip = ProjectionMip;
 				Data.RasterMesh.MipValue = static_cast<float>(ProjectionMip);
-				FProjector Projector = LoadProjector(FScheduledOp::FromOpAndOptions(args.projector, item, 0));
+				FProjector Projector = LoadProjector(FScheduledOp::FromOpAndOptions(Args.projector, Item, 0));
 
 				EMinFilterMethod MinFilterMethod = Invoke([&]() -> EMinFilterMethod
 				{
@@ -4639,35 +4698,35 @@ namespace mu
 						return EMinFilterMethod::TotalAreaHeuristic;
 					}
 						
-					return static_cast<EMinFilterMethod>(args.MinFilterMethod);
+					return static_cast<EMinFilterMethod>(Args.MinFilterMethod);
 				});
 
 				if (MinFilterMethod == EMinFilterMethod::TotalAreaHeuristic)
 				{
 					FVector2f TargetImageSizeF = FVector2f(
-						FMath::Max(args.sizeX >> MipsToSkip, 1),
-						FMath::Max(args.sizeY >> MipsToSkip, 1));
-					FVector2f SourceImageSizeF = FVector2f(args.SourceSizeX, args.SourceSizeY);
+						FMath::Max(Args.sizeX >> MipsToSkip, 1),
+						FMath::Max(Args.sizeY >> MipsToSkip, 1));
+					FVector2f SourceImageSizeF = FVector2f(Args.SourceSizeX, Args.SourceSizeY);
 						
-					if (pMesh)
+					if (Mesh)
 					{ 
-						const float ComputedMip = ComputeProjectedFootprintBestMip(pMesh.get(), Projector, TargetImageSizeF, SourceImageSizeF);
+						const float ComputedMip = ComputeProjectedFootprintBestMip(Mesh.Get(), Projector, TargetImageSizeF, SourceImageSizeF);
 
 						Data.RasterMesh.MipValue = FMath::Max(0.0f, ComputedMip + GlobalProjectionLodBias);
 						Data.RasterMesh.Mip = static_cast<uint8>(FMath::FloorToInt32(Data.RasterMesh.MipValue));
 					}
 				}
 		
-				const int32 DataHeapAddress = m_heapData.Add(Data);
+				const int32 DataHeapAddress = HeapData.Add(Data);
 
-				// pMesh is need again in the next stage, store it in the heap.
-				m_heapData[DataHeapAddress].Resource = const_cast<Mesh*>(pMesh.get());
+				// Mesh is need again in the next stage, store it in the heap.
+				HeapData[DataHeapAddress].Resource = Mesh;
 
-				AddOp(FScheduledOp(item.At, item, 2, DataHeapAddress),
-					FScheduledOp::FromOpAndOptions(args.projector, item, 0),
-					FScheduledOp::FromOpAndOptions(args.image, item, Data.RasterMesh.Mip),
-					FScheduledOp(args.mask, item),
-					FScheduledOp::FromOpAndOptions(args.angleFadeProperties, item, 0));
+				AddOp(FScheduledOp(Item.At, Item, 2, DataHeapAddress),
+					FScheduledOp::FromOpAndOptions(Args.projector, Item, 0),
+					FScheduledOp::FromOpAndOptions(Args.image, Item, Data.RasterMesh.Mip),
+					FScheduledOp(Args.mask, Item),
+					FScheduledOp::FromOpAndOptions(Args.angleFadeProperties, Item, 0));
 
 				break;
 			}
@@ -4676,34 +4735,34 @@ namespace mu
             {
 				MUTABLE_CPUPROFILER_SCOPE(IM_RASTERMESH_2)
 
-				if (!args.image)
+				if (!Args.image)
 				{
 					// This case is treated at the previous stage.
 					check(false);
-					StoreImage(item, nullptr);
+					StoreImage(Item, nullptr);
 					break;
 				}
 
-				FScheduledOpData& Data = m_heapData[item.CustomState];
+				FScheduledOpData& Data = HeapData[Item.CustomState];
 
 				// Unsafe downcast, should be fine as it is known to be a Mesh.
-				Ptr<const Mesh> pMesh = static_cast<Mesh*>(Data.Resource.get());
+				TSharedPtr<const FMesh> Mesh = StaticCastSharedPtr<FMesh>(ConstCastSharedPtr<FResource>(Data.Resource));
 				Data.Resource = nullptr;
 
-				if (!pMesh)
+				if (!Mesh)
 				{
 					check(false);
-					StoreImage(item, nullptr);
+					StoreImage(Item, nullptr);
 					break;
 				}
 
-				uint16 SizeX = args.sizeX;
-				uint16 SizeY = args.sizeY;
-				UE::Math::TIntVector2<uint16> CropMin(args.CropMinX, args.CropMinY);
-				UE::Math::TIntVector2<uint16> UncroppedSize(args.UncroppedSizeX, args.UncroppedSizeY);
+				uint16 SizeX = Args.sizeX;
+				uint16 SizeY = Args.sizeY;
+				UE::Math::TIntVector2<uint16> CropMin(Args.CropMinX, Args.CropMinY);
+				UE::Math::TIntVector2<uint16> UncroppedSize(Args.UncroppedSizeX, Args.UncroppedSizeY);
 
 				// Drop mips while possible
-				int32 MipsToDrop = item.ExecutionOptions;
+				int32 MipsToDrop = Item.ExecutionOptions;
 				bool bUseCrop = UncroppedSize[0] > 0;
 				while (MipsToDrop && !(SizeX % 2) && !(SizeY % 2))
 				{
@@ -4720,12 +4779,12 @@ namespace mu
 				}
 
 				// Raster with projection
-				Ptr<const Image> Source = LoadImage(FCacheAddress(args.image, item.ExecutionIndex, Data.RasterMesh.Mip));
+				TSharedPtr<const FImage> Source = LoadImage(FCacheAddress(Args.image, Item.ExecutionIndex, Data.RasterMesh.Mip));
 
-				Ptr<const Image> Mask = nullptr;
-				if (args.mask)
+				TSharedPtr<const FImage> Mask = nullptr;
+				if (Args.mask)
 				{
-					Mask = LoadImage(FCacheAddress(args.mask, item));
+					Mask = LoadImage(FCacheAddress(Args.mask, Item));
 
 					// TODO: This shouldn't happen, but be defensive.
 					FImageSize ResultSize(SizeX, SizeY);
@@ -4733,8 +4792,8 @@ namespace mu
 					{
 						MUTABLE_CPUPROFILER_SCOPE(ImageResize_MaskFixForProjection);
 
-						Ptr<Image> Resized = CreateImage(SizeX, SizeY, Mask->GetLODCount(), Mask->GetFormat(), EInitializationType::NotInitialized);
-						ImOp.ImageResizeLinear(Resized.get(), 0, Mask.get());
+						TSharedPtr<FImage> Resized = CreateImage(SizeX, SizeY, Mask->GetLODCount(), Mask->GetFormat(), EInitializationType::NotInitialized);
+						ImOp.ImageResizeLinear(Resized.Get(), 0, Mask.Get());
 						Release(Mask);
 						Mask = Resized;
 					}
@@ -4742,23 +4801,23 @@ namespace mu
 
 				float fadeStart = 180.0f;
 				float fadeEnd = 180.0f;
-				if ( args.angleFadeProperties )
+				if ( Args.angleFadeProperties )
 				{
-					FVector4f fadeProperties = LoadColor(FScheduledOp::FromOpAndOptions(args.angleFadeProperties, item, 0));
+					FVector4f fadeProperties = LoadColor(FScheduledOp::FromOpAndOptions(Args.angleFadeProperties, Item, 0));
 					fadeStart = fadeProperties[0];
 					fadeEnd = fadeProperties[1];
 				}
 				const float FadeStartRad = FMath::DegreesToRadians(fadeStart);
 				const float FadeEndRad = FMath::DegreesToRadians(fadeEnd);
 
-				EImageFormat Format = Source ? GetUncompressedFormat(Source->GetFormat()) : EImageFormat::IF_L_UBYTE;
+				EImageFormat Format = Source ? GetUncompressedFormat(Source->GetFormat()) : EImageFormat::L_UByte;
 
 				if (Source && Source->GetFormat()!=Format)
 				{
 					MUTABLE_CPUPROFILER_SCOPE(RunCode_RasterMesh_ReformatSource);
-					Ptr<Image> Formatted = CreateImage(Source->GetSizeX(), Source->GetSizeY(), Source->GetLODCount(), Format, EInitializationType::NotInitialized);
+					TSharedPtr<FImage> Formatted = CreateImage(Source->GetSizeX(), Source->GetSizeY(), Source->GetLODCount(), Format, EInitializationType::NotInitialized);
 					bool bSuccess = false;
-					ImOp.ImagePixelFormat(bSuccess, m_pSettings->ImageCompressionQuality, Formatted.get(), Source.get());
+					ImOp.ImagePixelFormat(bSuccess, Settings.ImageCompressionQuality, Formatted.Get(), Source.Get());
 					check(bSuccess); 
 					Release(Source);
 					Source = Formatted;
@@ -4775,22 +4834,22 @@ namespace mu
 						return EMinFilterMethod::TotalAreaHeuristic;
 					}
 						
-					return static_cast<EMinFilterMethod>(args.MinFilterMethod);
+					return static_cast<EMinFilterMethod>(Args.MinFilterMethod);
 				});
 
 				if (MinFilterMethod == EMinFilterMethod::TotalAreaHeuristic)
 				{
 					const uint16 Mip = Data.RasterMesh.Mip;
 					const FImageSize ExpectedSourceSize = FImageSize(
-							FMath::Max<uint16>(args.SourceSizeX >> Mip, 1), 
-							FMath::Max<uint16>(args.SourceSizeY >> Mip, 1));
+							FMath::Max<uint16>(Args.SourceSizeX >> Mip, 1), 
+							FMath::Max<uint16>(Args.SourceSizeY >> Mip, 1));
 
 					if (Source->GetSize() != ExpectedSourceSize)
 					{
 						MUTABLE_CPUPROFILER_SCOPE(RunCode_ImageRasterMesh_SizeFixup);	
 						
-						Ptr<Image> Resized = CreateImage(ExpectedSourceSize.X, ExpectedSourceSize.Y, 1, Format, EInitializationType::NotInitialized);
-						ImOp.ImageResizeLinear(Resized.get(), m_pSettings->ImageCompressionQuality, Source.get());
+						TSharedPtr<FImage> Resized = CreateImage(ExpectedSourceSize.X, ExpectedSourceSize.Y, 1, Format, EInitializationType::NotInitialized);
+						ImOp.ImageResizeLinear(Resized.Get(), Settings.ImageCompressionQuality, Source.Get());
 						
 						Release(Source);
 						Source = Resized;	
@@ -4799,8 +4858,8 @@ namespace mu
 
 				// Allocate memory for the temporary buffers
 				FScratchImageProject Scratch;
-				Scratch.Vertices.SetNum(pMesh->GetVertexCount());
-				Scratch.CulledVertex.SetNum(pMesh->GetVertexCount());
+				Scratch.Vertices.SetNum(Mesh->GetVertexCount());
+				Scratch.CulledVertex.SetNum(Mesh->GetVertexCount());
 
 				ESamplingMethod SamplingMethod = Invoke([&]() -> ESamplingMethod
 				{
@@ -4813,7 +4872,7 @@ namespace mu
 						return ESamplingMethod::BiLinear;
 					}
 					
-					return static_cast<ESamplingMethod>(args.SamplingMethod);
+					return static_cast<ESamplingMethod>(Args.SamplingMethod);
 				});
 
 				if (SamplingMethod == ESamplingMethod::BiLinear)
@@ -4822,53 +4881,53 @@ namespace mu
 					{
 						MUTABLE_CPUPROFILER_SCOPE(RunCode_RasterMesh_BilinearMipGen);
 
-						Ptr<Image> OwnedSource = CloneOrTakeOver(Source);
+						TSharedPtr<FImage> OwnedSource = CloneOrTakeOver(Source);
 
 						OwnedSource->DataStorage.SetNumLODs(2);
-						ImageMipmapInPlace(0, OwnedSource.get(), FMipmapGenerationSettings{});
+						ImageMipmapInPlace(0, OwnedSource.Get(), FMipmapGenerationSettings{});
 
 						Source = OwnedSource;
 					}
 				}
 
 				// Allocate new image after bilinear mip generation to reduce operation memory peak.
-				Ptr<Image> New = CreateImage(SizeX, SizeY, 1, Format, EInitializationType::Black);
+				TSharedPtr<FImage> New = CreateImage(SizeX, SizeY, 1, Format, EInitializationType::Black);
 
-				if (args.projector && Source && Source->GetSizeX() > 0 && Source->GetSizeY() > 0)
+				if (Args.projector && Source && Source->GetSizeX() > 0 && Source->GetSizeY() > 0)
 				{
-					FProjector Projector = LoadProjector(FScheduledOp::FromOpAndOptions(args.projector, item, 0));
+					FProjector Projector = LoadProjector(FScheduledOp::FromOpAndOptions(Args.projector, Item, 0));
 
 					switch (Projector.type)
 					{
-					case PROJECTOR_TYPE::PLANAR:
-						ImageRasterProjectedPlanar(pMesh.get(), New.get(),
-							Source.get(), Mask.get(),
-							args.bIsRGBFadingEnabled, args.bIsAlphaFadingEnabled,
+					case EProjectorType::Planar:
+						ImageRasterProjectedPlanar(Mesh.Get(), New.Get(),
+							Source.Get(), Mask.Get(),
+							Args.bIsRGBFadingEnabled, Args.bIsAlphaFadingEnabled,
 							SamplingMethod,
 							FadeStartRad, FadeEndRad, FMath::Frac(Data.RasterMesh.MipValue),
-							args.LayoutIndex, args.BlockId,
+							Args.LayoutIndex, Args.BlockId,
 							CropMin, UncroppedSize,
 							&Scratch, bUseProjectionVectorImpl);
 						break;
 
-					case PROJECTOR_TYPE::WRAPPING:
-						ImageRasterProjectedWrapping(pMesh.get(), New.get(),
-							Source.get(), Mask.get(),
-							args.bIsRGBFadingEnabled, args.bIsAlphaFadingEnabled,
+					case EProjectorType::Wrapping:
+						ImageRasterProjectedWrapping(Mesh.Get(), New.Get(),
+							Source.Get(), Mask.Get(),
+							Args.bIsRGBFadingEnabled, Args.bIsAlphaFadingEnabled,
 							SamplingMethod,
 							FadeStartRad, FadeEndRad, FMath::Frac(Data.RasterMesh.MipValue),
-							args.LayoutIndex, args.BlockId,
+							Args.LayoutIndex, Args.BlockId,
 							CropMin, UncroppedSize,
 							&Scratch, bUseProjectionVectorImpl);
 						break;
 
-					case PROJECTOR_TYPE::CYLINDRICAL:
-						ImageRasterProjectedCylindrical(pMesh.get(), New.get(),
-							Source.get(), Mask.get(),
-							args.bIsRGBFadingEnabled, args.bIsAlphaFadingEnabled,
+					case EProjectorType::Cylindrical:
+						ImageRasterProjectedCylindrical(Mesh.Get(), New.Get(),
+							Source.Get(), Mask.Get(),
+							Args.bIsRGBFadingEnabled, Args.bIsAlphaFadingEnabled,
 							SamplingMethod,
 							FadeStartRad, FadeEndRad, FMath::Frac(Data.RasterMesh.MipValue),
-							args.LayoutIndex,
+							Args.LayoutIndex,
 							Projector.projectionAngle,
 							CropMin, UncroppedSize,
 							&Scratch, bUseProjectionVectorImpl);
@@ -4880,10 +4939,10 @@ namespace mu
 					}
 				}
 
-				Release(pMesh);
+				Release(Mesh);
 				Release(Source);
 				Release(Mask);
-				StoreImage(item, New);
+				StoreImage(Item, New);
 
                 break;
             }
@@ -4895,28 +4954,28 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_MAKEGROWMAP:
+        case EOpType::IM_MAKEGROWMAP:
         {
-			OP::ImageMakeGrowMapArgs args = Program.GetOpArgs<OP::ImageMakeGrowMapArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageMakeGrowMapArgs Args = Program.GetOpArgs<OP::ImageMakeGrowMapArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1), FScheduledOp( args.mask, item) );
+                AddOp( FScheduledOp( Item.At, Item, 1), FScheduledOp( Args.mask, Item) );
                 break;
 
             case 1:
             {
                 MUTABLE_CPUPROFILER_SCOPE(IM_MAKEGROWMAP_1)
 
-                Ptr<const Image> Mask = LoadImage( FCacheAddress(args.mask,item) );
+                TSharedPtr<const FImage> Mask = LoadImage( FCacheAddress(Args.mask,Item) );
 
-                Ptr<Image> Result = CreateImage( Mask->GetSizeX(), Mask->GetSizeY(), Mask->GetLODCount(), EImageFormat::IF_L_UBYTE, EInitializationType::NotInitialized);
+                TSharedPtr<FImage> Result = CreateImage( Mask->GetSizeX(), Mask->GetSizeY(), Mask->GetLODCount(), EImageFormat::L_UByte, EInitializationType::NotInitialized);
 
-                ImageMakeGrowMap(Result.get(), Mask.get(), args.border );
-				Result->m_flags |= Image::IF_CANNOT_BE_SCALED;
+                ImageMakeGrowMap(Result.Get(), Mask.Get(), Args.border );
+				Result->Flags |= FImage::IF_CANNOT_BE_SCALED;
 
 				Release(Mask);
-                StoreImage( item, Result);
+                StoreImage( Item, Result);
                 break;
             }
 
@@ -4927,28 +4986,28 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_DISPLACE:
+        case EOpType::IM_DISPLACE:
         {
-			OP::ImageDisplaceArgs args = Program.GetOpArgs<OP::ImageDisplaceArgs>(item.At);
-            switch (item.Stage)
+			OP::ImageDisplaceArgs Args = Program.GetOpArgs<OP::ImageDisplaceArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                        FScheduledOp( args.source, item ),
-                        FScheduledOp( args.displacementMap, item ) );
+                AddOp( FScheduledOp( Item.At, Item, 1),
+                        FScheduledOp( Args.Source, Item ),
+                        FScheduledOp( Args.DisplacementMap, Item ) );
 				break;
 
             case 1:
             {
                 MUTABLE_CPUPROFILER_SCOPE(IM_DISPLACE_1)
 
-                Ptr<const Image> Source = LoadImage( FCacheAddress(args.source,item) );
-                Ptr<const Image> pMap = LoadImage( FCacheAddress(args.displacementMap,item) );
+                TSharedPtr<const FImage> Source = LoadImage( FCacheAddress(Args.Source,Item) );
+                TSharedPtr<const FImage> pMap = LoadImage( FCacheAddress(Args.DisplacementMap,Item) );
 
 				if (!Source)
 				{
 					Release(pMap);
-					StoreImage(item, nullptr);
+					StoreImage(Item, nullptr);
 					break;
 				}
 
@@ -4960,32 +5019,32 @@ namespace mu
 				{
 					MUTABLE_CPUPROFILER_SCOPE(ImageResize_EmergencyHackForDisplacementStep1);
 
-					Ptr<Image> Resized = CreateImage(pMap->GetSizeX(), pMap->GetSizeY(), Source->GetLODCount(), Source->GetFormat(), EInitializationType::NotInitialized);
-					ImOp.ImageResizeLinear(Resized.get(), 0, Source.get());
+					TSharedPtr<FImage> Resized = CreateImage(pMap->GetSizeX(), pMap->GetSizeY(), Source->GetLODCount(), Source->GetFormat(), EInitializationType::NotInitialized);
+					ImOp.ImageResizeLinear(Resized.Get(), 0, Source.Get());
 					Release(Source);
 					Source = Resized;
 				}
 
 				// This works based on the assumption that displacement maps never read from a position they actually write to.
 				// Since they are used for UV border expansion, this should always be the case.
-				Ptr<Image> Result = CloneOrTakeOver(Source);
+				TSharedPtr<FImage> Result = CloneOrTakeOver(Source);
 
 				if (OriginalSourceScale[0] > 0 && OriginalSourceScale[1] > 0)
 				{
-					ImageDisplace(Result.get(), Result.get(), pMap.get());
+					ImageDisplace(Result.Get(), Result.Get(), pMap.Get());
 
 					if (OriginalSourceScale != Result->GetSize())
 					{
 						MUTABLE_CPUPROFILER_SCOPE(ImageResize_EmergencyHackForDisplacementStep2);
-						Ptr<Image> Resized = CreateImage(OriginalSourceScale[0], OriginalSourceScale[1], Result->GetLODCount(), Result->GetFormat(), EInitializationType::NotInitialized);
-						ImOp.ImageResizeLinear(Resized.get(), 0, Result.get());
+						TSharedPtr<FImage> Resized = CreateImage(OriginalSourceScale[0], OriginalSourceScale[1], Result->GetLODCount(), Result->GetFormat(), EInitializationType::NotInitialized);
+						ImOp.ImageResizeLinear(Resized.Get(), 0, Result.Get());
 						Release(Result);
 						Result = Resized;
 					}
 				}
 
 				Release(pMap);
-                StoreImage( item, Result);
+                StoreImage( Item, Result);
                 break;
             }
 
@@ -4996,21 +5055,21 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::IM_TRANSFORM:
+        case EOpType::IM_TRANSFORM:
         {
-            const OP::ImageTransformArgs Args = Program.GetOpArgs<OP::ImageTransformArgs>(item.At);
+            const OP::ImageTransformArgs Args = Program.GetOpArgs<OP::ImageTransformArgs>(Item.At);
 
-            switch (item.Stage)
+            switch (Item.Stage)
             {
             case 0:
 			{
 				const TArray<FScheduledOp, TFixedAllocator<2>> Deps = 
 				{
-					FScheduledOp(Args.ScaleX, item),
-					FScheduledOp(Args.ScaleY, item),
+					FScheduledOp(Args.ScaleX, Item),
+					FScheduledOp(Args.ScaleY, Item),
 				};
 
-                AddOp(FScheduledOp(item.At, item, 1), Deps);
+                AddOp(FScheduledOp(Item.At, Item, 1), Deps);
 
 				break;
 			}
@@ -5019,13 +5078,13 @@ namespace mu
             	MUTABLE_CPUPROFILER_SCOPE(IM_TRANSFORM_1)
 
 				FVector2f Scale = FVector2f(
-                        Args.ScaleX ? LoadScalar(FCacheAddress(Args.ScaleX, item)) : 1.0f,
-                        Args.ScaleY ? LoadScalar(FCacheAddress(Args.ScaleY, item)) : 1.0f);
+                        Args.ScaleX ? LoadScalar(FCacheAddress(Args.ScaleX, Item)) : 1.0f,
+                        Args.ScaleY ? LoadScalar(FCacheAddress(Args.ScaleY, Item)) : 1.0f);
 	
 				using FUint16Vector2 = UE::Math::TIntVector2<uint16>;
 				const FUint16Vector2 DestSizeI = Invoke([&]() 
 				{
-					int32 MipsToDrop = item.ExecutionOptions;
+					int32 MipsToDrop = Item.ExecutionOptions;
 					
 					FUint16Vector2 Size = FUint16Vector2(
 							Args.SizeX > 0 ? Args.SizeX : Args.SourceSizeX, 
@@ -5071,25 +5130,25 @@ namespace mu
 					FMath::Log2(FMath::Max(1.0f, FMath::Square(SourceSize.GetMin()))) * 0.5f - 
 				    FMath::Log2(FMath::Max(1.0f, FMath::Square(ScaledSourceSize.GetMin()))) * 0.5f;
 
-				FScheduledOpData HeapData;
-				HeapData.ImageTransform.SizeX = DestSizeI.X;
-				HeapData.ImageTransform.SizeY = DestSizeI.Y;
-				FPlatformMath::StoreHalf(&HeapData.ImageTransform.ScaleXEncodedHalf, Scale.X);
-				FPlatformMath::StoreHalf(&HeapData.ImageTransform.ScaleYEncodedHalf, Scale.Y);
-				HeapData.ImageTransform.MipValue = BestMip + GlobalImageTransformLodBias;
+				FScheduledOpData OpHeapData;
+				OpHeapData.ImageTransform.SizeX = DestSizeI.X;
+				OpHeapData.ImageTransform.SizeY = DestSizeI.Y;
+				FPlatformMath::StoreHalf(&OpHeapData.ImageTransform.ScaleXEncodedHalf, Scale.X);
+				FPlatformMath::StoreHalf(&OpHeapData.ImageTransform.ScaleYEncodedHalf, Scale.Y);
+				OpHeapData.ImageTransform.MipValue = BestMip + GlobalImageTransformLodBias;
 
-				const int32 HeapDataAddress = m_heapData.Add(HeapData);
+				const int32 HeapDataAddress = HeapData.Add(OpHeapData);
 
-				const uint8 Mip = static_cast<uint8>(FMath::Max(0, FMath::FloorToInt(HeapData.ImageTransform.MipValue)));
+				const uint8 Mip = static_cast<uint8>(FMath::Max(0, FMath::FloorToInt(OpHeapData.ImageTransform.MipValue)));
 				const TArray<FScheduledOp, TFixedAllocator<4>> Deps = 
 				{
-					FScheduledOp::FromOpAndOptions(Args.Base, item, Mip),
-					FScheduledOp(Args.OffsetX,  item),
-					FScheduledOp(Args.OffsetY,  item),
-					FScheduledOp(Args.Rotation, item) 
+					FScheduledOp::FromOpAndOptions(Args.Base, Item, Mip),
+					FScheduledOp(Args.OffsetX,  Item),
+					FScheduledOp(Args.OffsetY,  Item),
+					FScheduledOp(Args.Rotation, Item) 
 				};
 				
-                AddOp(FScheduledOp(item.At, item, 2, HeapDataAddress), Deps);
+                AddOp(FScheduledOp(Item.At, Item, 2, HeapDataAddress), Deps);
 
 				break;
 			}
@@ -5097,23 +5156,23 @@ namespace mu
             {
 				MUTABLE_CPUPROFILER_SCOPE(IM_TRANSFORM_2);
 			
-				const FScheduledOpData HeapData = m_heapData[item.CustomState];
+				const FScheduledOpData OpHeapData = HeapData[Item.CustomState];
 
-				const uint8 Mip = static_cast<uint8>(FMath::Max(0, FMath::FloorToInt(HeapData.ImageTransform.MipValue)));
-				Ptr<const Image> Source = LoadImage(FCacheAddress(Args.Base, item.ExecutionIndex, Mip));
+				const uint8 Mip = static_cast<uint8>(FMath::Max(0, FMath::FloorToInt(OpHeapData.ImageTransform.MipValue)));
+				TSharedPtr<const FImage> Source = LoadImage(FCacheAddress(Args.Base, Item.ExecutionIndex, Mip));
 
 				const FVector2f Offset = FVector2f(
-                        Args.OffsetX ? LoadScalar(FCacheAddress(Args.OffsetX, item)) : 0.0f,
-                        Args.OffsetY ? LoadScalar(FCacheAddress(Args.OffsetY, item)) : 0.0f);
+                        Args.OffsetX ? LoadScalar(FCacheAddress(Args.OffsetX, Item)) : 0.0f,
+                        Args.OffsetY ? LoadScalar(FCacheAddress(Args.OffsetY, Item)) : 0.0f);
 
                 FVector2f Scale = FVector2f(
-						FPlatformMath::LoadHalf(&HeapData.ImageTransform.ScaleXEncodedHalf),
-						FPlatformMath::LoadHalf(&HeapData.ImageTransform.ScaleYEncodedHalf));
+						FPlatformMath::LoadHalf(&OpHeapData.ImageTransform.ScaleXEncodedHalf),
+						FPlatformMath::LoadHalf(&OpHeapData.ImageTransform.ScaleYEncodedHalf));
 
 				FVector2f AspectCorrectionScale = FVector2f(1.0f, 1.0f);
 				if (Args.bKeepAspectRatio)
 				{
-					const FVector2f DestSize   = FVector2f(HeapData.ImageTransform.SizeX, HeapData.ImageTransform.SizeY);
+					const FVector2f DestSize   = FVector2f(OpHeapData.ImageTransform.SizeX, OpHeapData.ImageTransform.SizeY);
 					const FVector2f SourceSize = FVector2f(FMath::Max(Args.SourceSizeX, uint16(1)), FMath::Max(Args.SourceSizeY, uint16(1)));
 					
 					const float DestAspectOverSrcAspect = (DestSize.X * SourceSize.Y) / (DestSize.Y * SourceSize.X);
@@ -5124,7 +5183,7 @@ namespace mu
 				}
 
 				// Map Range [0..1] to a full rotation
-                const float RotationRad = LoadScalar(FCacheAddress(Args.Rotation, item)) * UE_TWO_PI;
+                const float RotationRad = LoadScalar(FCacheAddress(Args.Rotation, Item)) * UE_TWO_PI;
 	
 				EImageFormat SourceFormat = Source->GetFormat();
 				EImageFormat Format = GetUncompressedFormat(SourceFormat);
@@ -5132,9 +5191,9 @@ namespace mu
 				if (Format != SourceFormat)
 				{
 					MUTABLE_CPUPROFILER_SCOPE(RunCode_ImageTransform_FormatFixup);	
-					Ptr<Image> Formatted = CreateImage(Source->GetSizeX(), Source->GetSizeY(), Source->GetLODCount(), Format, EInitializationType::NotInitialized);
+					TSharedPtr<FImage> Formatted = CreateImage(Source->GetSizeX(), Source->GetSizeY(), Source->GetLODCount(), Format, EInitializationType::NotInitialized);
 					bool bSuccess = false;
-					ImOp.ImagePixelFormat(bSuccess, m_pSettings->ImageCompressionQuality, Formatted.get(), Source.get());
+					ImOp.ImagePixelFormat(bSuccess, Settings.ImageCompressionQuality, Formatted.Get(), Source.Get());
 					check(bSuccess); 
 
 					Release(Source);
@@ -5148,8 +5207,8 @@ namespace mu
 				{
 					MUTABLE_CPUPROFILER_SCOPE(RunCode_ImageTransform_SizeFixup);	
 					
-					Ptr<Image> Resized = CreateImage(ExpectedSourceSize.X, ExpectedSourceSize.Y, 1, Format, EInitializationType::NotInitialized);
-					ImOp.ImageResizeLinear(Resized.get(), m_pSettings->ImageCompressionQuality, Source.get());
+					TSharedPtr<FImage> Resized = CreateImage(ExpectedSourceSize.X, ExpectedSourceSize.Y, 1, Format, EInitializationType::NotInitialized);
+					ImOp.ImageResizeLinear(Resized.Get(), Settings.ImageCompressionQuality, Source.Get());
 					
 					Release(Source);
 					Source = Resized;	
@@ -5159,10 +5218,10 @@ namespace mu
 				{
 					MUTABLE_CPUPROFILER_SCOPE(RunCode_ImageTransform_BilinearMipGen);
 
-					Ptr<Image> OwnedSource = CloneOrTakeOver(Source);
+					TSharedPtr<FImage> OwnedSource = CloneOrTakeOver(Source);
 					OwnedSource->DataStorage.SetNumLODs(2);
 
-					ImageMipmapInPlace(0, OwnedSource.get(), FMipmapGenerationSettings{});
+					ImageMipmapInPlace(0, OwnedSource.Get(), FMipmapGenerationSettings{});
 
 					Source = OwnedSource;
 				}
@@ -5190,14 +5249,14 @@ namespace mu
 											       ? EInitializationType::Black
 											       : EInitializationType::NotInitialized;
 
-				Ptr<Image> Result = CreateImage(
-						HeapData.ImageTransform.SizeX, HeapData.ImageTransform.SizeY, 1, Format, InitType);
+				TSharedPtr<FImage> Result = CreateImage(
+						OpHeapData.ImageTransform.SizeX, OpHeapData.ImageTransform.SizeY, 1, Format, InitType);
 
-				const float MipFactor = FMath::Frac(FMath::Max(0.0f, HeapData.ImageTransform.MipValue));
-				ImageTransform(Result.get(), Source.get(), Transform, MipFactor, AddressMode, bUseImageTransformVectorImpl);
+				const float MipFactor = FMath::Frac(FMath::Max(0.0f, OpHeapData.ImageTransform.MipValue));
+				ImageTransform(Result.Get(), Source.Get(), Transform, MipFactor, AddressMode, bUseImageTransformVectorImpl);
 
 				Release(Source);
-				StoreImage(item, Result);
+				StoreImage(Item, Result);
 
                 break;
             }
@@ -5210,7 +5269,7 @@ namespace mu
 		}
 
         default:
-            if (type!=OP_TYPE::NONE)
+            if (type!=EOpType::NONE)
             {
                 // Operation not implemented
                 check( false );
@@ -5220,140 +5279,113 @@ namespace mu
     }	
 	
 	//---------------------------------------------------------------------------------------------
-    Ptr<RangeIndex> CodeRunner::BuildCurrentOpRangeIndex( const FScheduledOp& item, const Parameters* pParams, const Model* pModel, int32 parameterIndex )
+    TSharedPtr<FRangeIndex> CodeRunner::BuildCurrentOpRangeIndex( const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel, int32 parameterIndex )
     {
-        if (!item.ExecutionIndex)
+        if (!Item.ExecutionIndex)
         {
             return nullptr;
         }
 
         // \todo: optimise to avoid allocating the index here, we could access internal
         // data directly.
-		Ptr<RangeIndex> index = pParams->NewRangeIndex( parameterIndex );
-        if (!index)
+		TSharedPtr<FRangeIndex> Index = pParams->NewRangeIndex( parameterIndex );
+        if (!Index)
         {
             return nullptr;
         }
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
-		const FParameterDesc& paramDesc = Program.m_parameters[ parameterIndex ];
-        for( size_t rangeIndexInParam=0;
-             rangeIndexInParam<paramDesc.m_ranges.Num();
+		const FProgram& Program = Model->GetPrivate()->Program;
+		const FParameterDesc& paramDesc = Program.Parameters[ parameterIndex ];
+        for( int32 rangeIndexInParam=0;
+             rangeIndexInParam<paramDesc.Ranges.Num();
              ++rangeIndexInParam )
         {
-            uint32 rangeIndexInModel = paramDesc.m_ranges[rangeIndexInParam];
-            const ExecutionIndex& currentIndex = GetMemory().GetRangeIndex( item.ExecutionIndex );
-            int position = currentIndex.GetFromModelRangeIndex(rangeIndexInModel);
-            index->GetPrivate()->m_values[rangeIndexInParam] = position;
+            uint32 rangeIndexInModel = paramDesc.Ranges[rangeIndexInParam];
+            const ExecutionIndex& currentIndex = GetMemory().GetRangeIndex( Item.ExecutionIndex );
+            int32 Position = currentIndex.GetFromModelRangeIndex(rangeIndexInModel);
+			Index->Values[rangeIndexInParam] = Position;
         }
 
-        return index;
+        return Index;
     }
 
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Bool(const FScheduledOp& item, const Parameters* pParams, const Model* pModel )
+    void CodeRunner::RunCode_Bool(const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel )
     {
         MUTABLE_CPUPROFILER_SCOPE(RunCode_Bool);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
-		OP_TYPE type = Program.GetOpType(item.At);
+		const FProgram& Program = Model->GetPrivate()->Program;
+		EOpType type = Program.GetOpType(Item.At);
         switch (type)
         {
 
-        case OP_TYPE::BO_CONSTANT:
+        case EOpType::BO_CONSTANT:
         {
-			OP::BoolConstantArgs args = Program.GetOpArgs<OP::BoolConstantArgs>(item.At);
-            bool result = args.value;
-            StoreBool( item, result );
+			OP::BoolConstantArgs Args = Program.GetOpArgs<OP::BoolConstantArgs>(Item.At);
+            bool result = Args.bValue;
+            StoreBool( Item, result );
             break;
         }
 
-        case OP_TYPE::BO_PARAMETER:
+        case EOpType::BO_PARAMETER:
         {
-			OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>(item.At);
+			OP::ParameterArgs Args = Program.GetOpArgs<OP::ParameterArgs>(Item.At);
             bool result = false;
-			Ptr<RangeIndex> index = BuildCurrentOpRangeIndex( item, pParams, pModel, args.variable );
-            result = pParams->GetBoolValue( args.variable, index );
-            StoreBool( item, result );
+			TSharedPtr<FRangeIndex> Index = BuildCurrentOpRangeIndex( Item, pParams, InModel, Args.variable );
+            result = pParams->GetBoolValue( Args.variable, Index.Get() );
+            StoreBool( Item, result );
             break;
         }
 
-        case OP_TYPE::BO_LESS:
+        case EOpType::BO_AND:
         {
-			OP::BoolLessArgs args = Program.GetOpArgs<OP::BoolLessArgs>(item.At);
-            switch (item.Stage)
-            {
-            case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                        FScheduledOp( args.a, item),
-                        FScheduledOp( args.b, item) );
-                break;
-
-            case 1:
-            {
-                float a = LoadScalar( FCacheAddress(args.a,item) );
-                float b = LoadScalar( FCacheAddress(args.b,item) );
-                bool result = a<b;
-                StoreBool( item, result );
-                break;
-            }
-
-            default:
-                check(false);
-            }
-
-            break;
-        }
-
-        case OP_TYPE::BO_AND:
-        {
-			OP::BoolBinaryArgs args = Program.GetOpArgs<OP::BoolBinaryArgs>(item.At);
-            switch (item.Stage)
+			OP::BoolBinaryArgs Args = Program.GetOpArgs<OP::BoolBinaryArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
                 {
                     // Try to avoid the op entirely if we have some children cached
                     bool skip = false;
-                    if ( args.a && GetMemory().IsValid( FCacheAddress(args.a,item) ) )
+                    if ( Args.A && GetMemory().IsValid( FCacheAddress(Args.A,Item) ) )
                     {
-                         bool a = LoadBool( FCacheAddress(args.a,item) );
+                         bool a = LoadBool( FCacheAddress(Args.A,Item) );
                          if (!a)
                          {
-                            StoreBool( item, false );
+                            StoreBool( Item, false );
                             skip=true;
                          }
                     }
 
-                    if ( !skip && args.b && GetMemory().IsValid( FCacheAddress(args.b,item) ) )
+                    if ( !skip && Args.B && GetMemory().IsValid( FCacheAddress(Args.B,Item) ) )
                     {
-                         bool b = LoadBool( FCacheAddress(args.b,item) );
+                         bool b = LoadBool( FCacheAddress(Args.B,Item) );
                          if (!b)
                          {
-                            StoreBool( item, false );
+                            StoreBool( Item, false );
                             skip=true;
                          }
                     }
 
                     if (!skip)
                     {
-                        AddOp( FScheduledOp( item.At, item, 1),
-                               FScheduledOp( args.a, item));
+                        AddOp( FScheduledOp( Item.At, Item, 1),
+                               FScheduledOp( Args.A, Item));
                     }
 				break;
                 }
 
             case 1:
             {
-                bool a = args.a ? LoadBool( FCacheAddress(args.a,item) ) : true;
+                bool a = Args.A ? LoadBool( FCacheAddress(Args.A,Item) ) : true;
                 if (!a)
                 {
-                    StoreBool( item, false );
+                    StoreBool( Item, false );
                 }
                 else
                 {
-                    AddOp( FScheduledOp( item.At, item, 2),
-                           FScheduledOp( args.b, item));
+                    AddOp( FScheduledOp( Item.At, Item, 2),
+                           FScheduledOp( Args.B, Item));
                 }
                 break;
             }
@@ -5361,8 +5393,8 @@ namespace mu
             case 2:
             {
                 // We arrived here because a is true
-                bool b = args.b ? LoadBool( FCacheAddress(args.b,item) ) : true;
-                StoreBool( item, b );
+                bool b = Args.B ? LoadBool( FCacheAddress(Args.B,Item) ) : true;
+                StoreBool( Item, b );
                 break;
             }
 
@@ -5372,54 +5404,54 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::BO_OR:
+        case EOpType::BO_OR:
         {
-			OP::BoolBinaryArgs args = Program.GetOpArgs<OP::BoolBinaryArgs>(item.At);
-            switch (item.Stage)
+			OP::BoolBinaryArgs Args = Program.GetOpArgs<OP::BoolBinaryArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
                 {
                     // Try to avoid the op entirely if we have some children cached
                     bool skip = false;
-                    if ( args.a && GetMemory().IsValid( FCacheAddress(args.a,item) ) )
+                    if ( Args.A && GetMemory().IsValid( FCacheAddress(Args.A,Item) ) )
                     {
-                         bool a = LoadBool( FCacheAddress(args.a,item) );
+                         bool a = LoadBool( FCacheAddress(Args.A,Item) );
                          if (a)
                          {
-                            StoreBool( item, true );
+                            StoreBool( Item, true );
                             skip=true;
                          }
                     }
 
-                    if ( !skip && args.b && GetMemory().IsValid( FCacheAddress(args.b,item) ) )
+                    if ( !skip && Args.B && GetMemory().IsValid( FCacheAddress(Args.B,Item) ) )
                     {
-                         bool b = LoadBool( FCacheAddress(args.b,item) );
+                         bool b = LoadBool( FCacheAddress(Args.B,Item) );
                          if (b)
                          {
-                            StoreBool( item, true );
+                            StoreBool( Item, true );
                             skip=true;
                          }
                     }
 
                     if (!skip)
                     {
-                        AddOp( FScheduledOp( item.At, item, 1),
-                               FScheduledOp( args.a, item));
+                        AddOp( FScheduledOp( Item.At, Item, 1),
+                               FScheduledOp( Args.A, Item));
                     }
 				break;
                 }
 
             case 1:
             {
-                bool a = args.a ? LoadBool( FCacheAddress(args.a,item) ) : false;
+                bool a = Args.A ? LoadBool( FCacheAddress(Args.A,Item) ) : false;
                 if (a)
                 {
-                    StoreBool( item, true );
+                    StoreBool( Item, true );
                 }
                 else
                 {
-                    AddOp( FScheduledOp( item.At, item, 2),
-                           FScheduledOp( args.b, item));
+                    AddOp( FScheduledOp( Item.At, Item, 2),
+                           FScheduledOp( Args.B, Item));
                 }
                 break;
             }
@@ -5427,8 +5459,8 @@ namespace mu
             case 2:
             {
                 // We arrived here because a is false
-                bool b = args.b ? LoadBool( FCacheAddress(args.b,item) ) : false;
-                StoreBool( item, b );
+                bool b = Args.B ? LoadBool( FCacheAddress(Args.B,Item) ) : false;
+                StoreBool( Item, b );
                 break;
             }
 
@@ -5438,20 +5470,20 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::BO_NOT:
+        case EOpType::BO_NOT:
         {
-			OP::BoolNotArgs args = Program.GetOpArgs<OP::BoolNotArgs>(item.At);
-            switch (item.Stage)
+			OP::BoolNotArgs Args = Program.GetOpArgs<OP::BoolNotArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.source, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.A, Item) );
                 break;
 
             case 1:
             {
-                bool result = !LoadBool( FCacheAddress(args.source,item) );
-                StoreBool( item, result );
+                bool result = !LoadBool( FCacheAddress(Args.A,Item) );
+                StoreBool( Item, result );
                 break;
             }
 
@@ -5461,21 +5493,21 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::BO_EQUAL_INT_CONST:
+        case EOpType::BO_EQUAL_INT_CONST:
         {
-			OP::BoolEqualScalarConstArgs args = Program.GetOpArgs<OP::BoolEqualScalarConstArgs>(item.At);
-            switch (item.Stage)
+			OP::BoolEqualScalarConstArgs Args = Program.GetOpArgs<OP::BoolEqualScalarConstArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.value, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.Value, Item) );
                 break;
 
             case 1:
             {
-                int a = LoadInt( FCacheAddress(args.value,item) );
-                bool result = a == args.constant;
-                StoreBool( item, result );
+                int32 a = LoadInt( FCacheAddress(Args.Value,Item) );
+                bool result = a == Args.Constant;
+                StoreBool( Item, result );
                 break;
             }
 
@@ -5492,39 +5524,39 @@ namespace mu
     }
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Int(const FScheduledOp& item, const Parameters* pParams, const Model* pModel )
+    void CodeRunner::RunCode_Int(const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel )
     {
         MUTABLE_CPUPROFILER_SCOPE(RunCode_Int);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
         switch (type)
         {
 
-        case OP_TYPE::NU_CONSTANT:
+        case EOpType::NU_CONSTANT:
         {
-			OP::IntConstantArgs args = Program.GetOpArgs<OP::IntConstantArgs>(item.At);
-            int result = args.value;
-            StoreInt( item, result );
+			OP::IntConstantArgs Args = Program.GetOpArgs<OP::IntConstantArgs>(Item.At);
+            int32 result = Args.Value;
+            StoreInt( Item, result );
             break;
         }
 
-        case OP_TYPE::NU_PARAMETER:
+        case EOpType::NU_PARAMETER:
         {
-			OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>(item.At);
-			Ptr<RangeIndex> index = BuildCurrentOpRangeIndex( item, pParams, pModel, args.variable );
-            int result = pParams->GetIntValue( args.variable, index );
+			OP::ParameterArgs Args = Program.GetOpArgs<OP::ParameterArgs>(Item.At);
+			TSharedPtr<FRangeIndex> Index = BuildCurrentOpRangeIndex( Item, pParams, InModel, Args.variable );
+            int32 result = pParams->GetIntValue( Args.variable, Index.Get());
 
             // Check that the value is actually valid. Otherwise set the default.
-            if ( pParams->GetIntPossibleValueCount( args.variable ) )
+            if ( pParams->GetIntPossibleValueCount( Args.variable ) )
             {
                 bool valid = false;
-                for ( int i=0;
-                      (!valid) && i<pParams->GetIntPossibleValueCount( args.variable );
+                for ( int32 i=0;
+                      (!valid) && i<pParams->GetIntPossibleValueCount( Args.variable );
                       ++i )
                 {
-                    if ( result == pParams->GetIntPossibleValue( args.variable, i ) )
+                    if ( result == pParams->GetIntPossibleValue( Args.variable, i ) )
                     {
                         valid = true;
                     }
@@ -5532,11 +5564,11 @@ namespace mu
 
                 if (!valid)
                 {
-                    result = pParams->GetIntPossibleValue( args.variable, 0 );
+                    result = pParams->GetIntPossibleValue( Args.variable, 0 );
                 }
             }
 
-            StoreInt( item, result );
+            StoreInt( Item, result );
             break;
         }
 
@@ -5547,51 +5579,51 @@ namespace mu
     }
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Scalar(const FScheduledOp& item, const Parameters* pParams, const Model* pModel )
+    void CodeRunner::RunCode_Scalar(const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel )
     {
         MUTABLE_CPUPROFILER_SCOPE(RunCode_Scalar);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
         switch (type)
         {
 
-        case OP_TYPE::SC_CONSTANT:
+        case EOpType::SC_CONSTANT:
         {
-			OP::ScalarConstantArgs args = Program.GetOpArgs<OP::ScalarConstantArgs>(item.At);
-            float result = args.value;
-            StoreScalar( item, result );
+			OP::ScalarConstantArgs Args = Program.GetOpArgs<OP::ScalarConstantArgs>(Item.At);
+            float result = Args.Value;
+            StoreScalar( Item, result );
             break;
         }
 
-        case OP_TYPE::SC_PARAMETER:
+        case EOpType::SC_PARAMETER:
         {
-			OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>(item.At);
-			Ptr<RangeIndex> index = BuildCurrentOpRangeIndex( item, pParams, pModel, args.variable );
-            float result = pParams->GetFloatValue( args.variable, index );
-            StoreScalar( item, result );
+			OP::ParameterArgs Args = Program.GetOpArgs<OP::ParameterArgs>(Item.At);
+			TSharedPtr<FRangeIndex> Index = BuildCurrentOpRangeIndex( Item, pParams, InModel, Args.variable );
+            float result = pParams->GetFloatValue( Args.variable, Index.Get());
+            StoreScalar( Item, result );
             break;
         }
 
-        case OP_TYPE::SC_CURVE:
+        case EOpType::SC_CURVE:
         {
-			OP::ScalarCurveArgs args = Program.GetOpArgs<OP::ScalarCurveArgs>(item.At);
-            switch (item.Stage)
+			OP::ScalarCurveArgs Args = Program.GetOpArgs<OP::ScalarCurveArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                AddOp( FScheduledOp( item.At, item, 1),
-                        FScheduledOp( args.time, item) );
+                AddOp( FScheduledOp( Item.At, Item, 1),
+                        FScheduledOp( Args.time, Item) );
                 break;
 
             case 1:
             {
-                float time = LoadScalar( FCacheAddress(args.time,item) );
+                float time = LoadScalar( FCacheAddress(Args.time,Item) );
 
-                const FRichCurve& Curve = Program.ConstantCurves[args.curve];
+                const FRichCurve& Curve = Program.ConstantCurves[Args.curve];
                 float Result = Curve.Eval(time);
 
-                StoreScalar( item, Result );
+                StoreScalar( Item, Result );
                 break;
             }
 
@@ -5601,29 +5633,24 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::SC_MULTIPLYADD:
-            // \TODO
-            check( false );
-            break;
-
-        case OP_TYPE::SC_ARITHMETIC:
+        case EOpType::SC_ARITHMETIC:
         {
-			OP::ArithmeticArgs args = Program.GetOpArgs<OP::ArithmeticArgs>(item.At);
-            switch (item.Stage)
+			OP::ArithmeticArgs Args = Program.GetOpArgs<OP::ArithmeticArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.a, item),
-                           FScheduledOp( args.b, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.A, Item),
+                           FScheduledOp( Args.B, Item) );
                 break;
 
             case 1:
             {
-                float a = LoadScalar( FCacheAddress(args.a,item) );
-                float b = LoadScalar( FCacheAddress(args.b,item) );
+                float a = LoadScalar( FCacheAddress(Args.A,Item) );
+                float b = LoadScalar( FCacheAddress(Args.B,Item) );
 
                 float result = 1.0f;
-                switch (args.operation)
+                switch (Args.Operation)
                 {
                 case OP::ArithmeticArgs::ADD:
                     result = a + b;
@@ -5646,7 +5673,7 @@ namespace mu
                     break;
                 }
 
-                StoreScalar( item, result );
+                StoreScalar( Item, result );
                 break;
             }
 
@@ -5663,34 +5690,34 @@ namespace mu
     }
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_String(const FScheduledOp& item, const Parameters* pParams, const Model* pModel )
+    void CodeRunner::RunCode_String(const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel )
     {
         MUTABLE_CPUPROFILER_SCOPE(RunCode_String );
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType( item.At );
+		EOpType type = Program.GetOpType( Item.At );
         switch ( type )
         {
 
-        case OP_TYPE::ST_CONSTANT:
+        case EOpType::ST_CONSTANT:
         {
-			OP::ResourceConstantArgs args = Program.GetOpArgs<OP::ResourceConstantArgs>( item.At );
-            check( args.value < (uint32)pModel->GetPrivate()->m_program.m_constantStrings.Num() );
+			OP::ResourceConstantArgs Args = Program.GetOpArgs<OP::ResourceConstantArgs>( Item.At );
+            check( Args.value < (uint32)InModel->GetPrivate()->Program.ConstantStrings.Num() );
 
-            const FString& result = Program.m_constantStrings[args.value];
-            StoreString( item, new String(result) );
+            const FString& result = Program.ConstantStrings[Args.value];
+            StoreString( Item, MakeShared<String>(result) );
 
             break;
         }
 
-        case OP_TYPE::ST_PARAMETER:
+        case EOpType::ST_PARAMETER:
         {
-			OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>( item.At );
-			Ptr<RangeIndex> index = BuildCurrentOpRangeIndex( item, pParams, pModel, args.variable );
+			OP::ParameterArgs Args = Program.GetOpArgs<OP::ParameterArgs>( Item.At );
+			TSharedPtr<FRangeIndex> Index = BuildCurrentOpRangeIndex( Item, pParams, InModel, Args.variable );
 			FString result;
-			pParams->GetStringValue(args.variable, result, index);
-            StoreString( item, new String(result) );
+			pParams->GetStringValue(Args.variable, result, Index.Get());
+            StoreString( Item, MakeShared<String>(result) );
             break;
         }
 
@@ -5702,66 +5729,58 @@ namespace mu
 
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Colour(const FScheduledOp& item, const Parameters* pParams, const Model* pModel )
+    void CodeRunner::RunCode_Colour(const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel )
     {
 		MUTABLE_CPUPROFILER_SCOPE(RunCode_Colour);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
 
         switch ( type )
         {
 
-        case OP_TYPE::CO_CONSTANT:
+        case EOpType::CO_CONSTANT:
         {
-			OP::ColourConstantArgs args = Program.GetOpArgs<OP::ColourConstantArgs>(item.At);
-			FVector4f result;
-            result[0] = args.value[0];
-            result[1] = args.value[1];
-            result[2] = args.value[2];
-            result[3] = args.value[3];
-            StoreColor( item, result );
+			OP::ColorConstantArgs Args = Program.GetOpArgs<OP::ColorConstantArgs>(Item.At);
+            StoreColor( Item, Args.Value );
             break;
         }
 
-        case OP_TYPE::CO_PARAMETER:
+        case EOpType::CO_PARAMETER:
         {
-			OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>(item.At);
-			Ptr<RangeIndex> index = BuildCurrentOpRangeIndex( item, pParams, pModel, args.variable );
-            float R = 0.f;
-            float G = 0.f;
-			float B = 0.f;
-			float A = 0.f;
-            pParams->GetColourValue( args.variable, &R, &G, &B, &A, index );
-            StoreColor( item, FVector4f(R, G, B, A) );
+			OP::ParameterArgs Args = Program.GetOpArgs<OP::ParameterArgs>(Item.At);
+			TSharedPtr<FRangeIndex> Index = BuildCurrentOpRangeIndex( Item, pParams, InModel, Args.variable );
+            FVector4f V;
+            pParams->GetColourValue( Args.variable, V, Index.Get());
+            StoreColor( Item, V );
             break;
         }
 
-        case OP_TYPE::CO_SAMPLEIMAGE:
+        case EOpType::CO_SAMPLEIMAGE:
         {
-			OP::ColourSampleImageArgs args = Program.GetOpArgs<OP::ColourSampleImageArgs>(item.At);
-            switch (item.Stage)
+			OP::ColourSampleImageArgs Args = Program.GetOpArgs<OP::ColourSampleImageArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.x, item),
-                           FScheduledOp( args.y, item),
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.X, Item),
+                           FScheduledOp( Args.Y, Item),
 						   // Don't skip mips for the texture to sample
-                           FScheduledOp::FromOpAndOptions( args.image, item, 0) );
+                           FScheduledOp::FromOpAndOptions( Args.Image, Item, 0) );
                 break;
 
             case 1:
             {
-                float x = args.x ? LoadScalar( FCacheAddress(args.x,item) ) : 0.5f;
-                float y = args.y ? LoadScalar( FCacheAddress(args.y,item) ) : 0.5f;
+                float x = Args.X ? LoadScalar( FCacheAddress(Args.X,Item) ) : 0.5f;
+                float y = Args.Y ? LoadScalar( FCacheAddress(Args.Y,Item) ) : 0.5f;
 
-                Ptr<const Image> pImage = LoadImage(FScheduledOp::FromOpAndOptions(args.image, item, 0));
+                TSharedPtr<const FImage> pImage = LoadImage(FScheduledOp::FromOpAndOptions(Args.Image, Item, 0));
 
 				FVector4f result;
                 if (pImage)
                 {
-                    if (args.filter)
+                    if (Args.Filter)
                     {
                         // TODO
                         result = pImage->Sample(FVector2f(x, y));
@@ -5777,7 +5796,7 @@ namespace mu
                 }
 
 				Release(pImage);
-                StoreColor( item, result );
+                StoreColor( Item, result );
                 break;
             }
 
@@ -5788,33 +5807,33 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::CO_SWIZZLE:
+        case EOpType::CO_SWIZZLE:
         {
-			OP::ColourSwizzleArgs args = Program.GetOpArgs<OP::ColourSwizzleArgs>(item.At);
-            switch (item.Stage)
+			OP::ColourSwizzleArgs Args = Program.GetOpArgs<OP::ColourSwizzleArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.sources[0], item),
-                           FScheduledOp( args.sources[1], item),
-                           FScheduledOp( args.sources[2], item),
-                           FScheduledOp( args.sources[3], item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.sources[0], Item),
+                           FScheduledOp( Args.sources[1], Item),
+                           FScheduledOp( Args.sources[2], Item),
+                           FScheduledOp( Args.sources[3], Item) );
                 break;
 
             case 1:
             {
 				FVector4f result;
 
-                for (int t=0;t<MUTABLE_OP_MAX_SWIZZLE_CHANNELS;++t)
+                for (int32 t=0;t<MUTABLE_OP_MAX_SWIZZLE_CHANNELS;++t)
                 {
-                    if ( args.sources[t] )
+                    if ( Args.sources[t] )
                     {
-                        FVector4f p = LoadColor( FCacheAddress(args.sources[t],item) );
-                        result[t] = p[ args.sourceChannels[t] ];
+                        FVector4f p = LoadColor( FCacheAddress(Args.sources[t],Item) );
+                        result[t] = p[ Args.sourceChannels[t] ];
                     }
                 }
 
-                StoreColor( item, result );
+                StoreColor( Item, result );
                 break;
             }
 
@@ -5825,17 +5844,17 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::CO_FROMSCALARS:
+        case EOpType::CO_FROMSCALARS:
         {
-			OP::ColourFromScalarsArgs args = Program.GetOpArgs<OP::ColourFromScalarsArgs>(item.At);
-            switch (item.Stage)
+			OP::ColourFromScalarsArgs Args = Program.GetOpArgs<OP::ColourFromScalarsArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.v[0], item),
-                           FScheduledOp( args.v[1], item),
-                           FScheduledOp( args.v[2], item),
-                           FScheduledOp( args.v[3], item));
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.V[0], Item),
+                           FScheduledOp( Args.V[1], Item),
+                           FScheduledOp( Args.V[2], Item),
+                           FScheduledOp( Args.V[3], Item));
                 break;
 
             case 1:
@@ -5844,13 +5863,13 @@ namespace mu
 
 				for (int32 t = 0; t < MUTABLE_OP_MAX_SWIZZLE_CHANNELS; ++t)
 				{
-					if (args.v[t])
+					if (Args.V[t])
 					{
-						Result[t] = LoadScalar(FCacheAddress(args.v[t], item));
+						Result[t] = LoadScalar(FCacheAddress(Args.V[t], Item));
 					}
 				}
 
-                StoreColor( item, Result );
+                StoreColor( Item, Result );
                 break;
             }
 
@@ -5861,32 +5880,32 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::CO_ARITHMETIC:
+        case EOpType::CO_ARITHMETIC:
         {
-			OP::ArithmeticArgs args = Program.GetOpArgs<OP::ArithmeticArgs>(item.At);
-            switch (item.Stage)
+			OP::ArithmeticArgs Args = Program.GetOpArgs<OP::ArithmeticArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.a, item),
-                           FScheduledOp( args.b, item));
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.A, Item),
+                           FScheduledOp( Args.B, Item));
                 break;
 
             case 1:
             {
-				OP_TYPE otype = Program.GetOpType( args.a );
-                DATATYPE dtype = GetOpDataType( otype );
-                check( dtype == DT_COLOUR );
-                otype = Program.GetOpType( args.b );
+				EOpType otype = Program.GetOpType( Args.A );
+                EDataType dtype = GetOpDataType( otype );
+                check( dtype == EDataType::Color );
+                otype = Program.GetOpType( Args.B );
                 dtype = GetOpDataType( otype );
-                check( dtype == DT_COLOUR );
-				FVector4f a = args.a ? LoadColor( FCacheAddress( args.a, item ) )
+                check( dtype == EDataType::Color );
+				FVector4f a = Args.A ? LoadColor( FCacheAddress( Args.A, Item ) )
                                  : FVector4f( 0, 0, 0, 0 );
-				FVector4f b = args.b ? LoadColor( FCacheAddress( args.b, item ) )
+				FVector4f b = Args.B ? LoadColor( FCacheAddress( Args.B, Item ) )
                                  : FVector4f( 0, 0, 0, 0 );
 
 				FVector4f result = FVector4f(0,0,0,0);
-                switch (args.operation)
+                switch (Args.Operation)
                 {
                 case OP::ArithmeticArgs::ADD:
                     result = a + b;
@@ -5909,7 +5928,7 @@ namespace mu
                     break;
                 }
 
-                StoreColor( item, result );
+                StoreColor( Item, result );
                 break;
             }
 
@@ -5928,35 +5947,35 @@ namespace mu
 
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Projector(const FScheduledOp& item, const Parameters* pParams, const Model* pModel )
+    void CodeRunner::RunCode_Projector(const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel )
     {
         MUTABLE_CPUPROFILER_SCOPE(RunCode_Projector);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
         switch (type)
         {
 
-        case OP_TYPE::PR_CONSTANT:
+        case EOpType::PR_CONSTANT:
         {
-			OP::ResourceConstantArgs args = Program.GetOpArgs<OP::ResourceConstantArgs>(item.At);
-            FProjector Result = Program.m_constantProjectors[args.value];
-            StoreProjector( item, Result );
+			OP::ResourceConstantArgs Args = Program.GetOpArgs<OP::ResourceConstantArgs>(Item.At);
+            FProjector Result = Program.ConstantProjectors[Args.value];
+            StoreProjector( Item, Result );
             break;
         }
 
-        case OP_TYPE::PR_PARAMETER:
+        case EOpType::PR_PARAMETER:
         {
-			OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>(item.At);
-			Ptr<RangeIndex> index = BuildCurrentOpRangeIndex( item, pParams, pModel, args.variable );
-            FProjector Result = pParams->GetPrivate()->GetProjectorValue(args.variable,index);
+			OP::ParameterArgs Args = Program.GetOpArgs<OP::ParameterArgs>(Item.At);
+			TSharedPtr<FRangeIndex> Index = BuildCurrentOpRangeIndex( Item, pParams, InModel, Args.variable );
+            FProjector Result = pParams->GetPrivate()->GetProjectorValue(Args.variable,Index.Get());
 
             // The type cannot be changed, take it from the default value
-            const FProjector& def = Program.m_parameters[args.variable].m_defaultValue.Get<ParamProjectorType>();
+            const FProjector& def = Program.Parameters[Args.variable].DefaultValue.Get<FParamProjectorType>();
             Result.type = def.type;
 
-            StoreProjector( item, Result );
+            StoreProjector( Item, Result );
             break;
         }
 
@@ -5967,30 +5986,30 @@ namespace mu
     }
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Matrix(const FScheduledOp& item, const Parameters* pParams, const Model* pModel )
+    void CodeRunner::RunCode_Matrix(const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel )
     {
 		MUTABLE_CPUPROFILER_SCOPE(RunCode_Transform);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
 
 		switch ( type )
 		{
-		case OP_TYPE::MA_CONSTANT:
+		case EOpType::MA_CONSTANT:
 			{
-				OP::MatrixConstantArgs args = Program.GetOpArgs<OP::MatrixConstantArgs>(item.At);
-				StoreMatrix( item, Program.m_constantMatrices[args.value] );
+				OP::MatrixConstantArgs Args = Program.GetOpArgs<OP::MatrixConstantArgs>(Item.At);
+				StoreMatrix( Item, Program.ConstantMatrices[Args.value] );
 				break;
 			}
 
-		case OP_TYPE::MA_PARAMETER:
+		case EOpType::MA_PARAMETER:
 			{
-				OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>(item.At);
-				Ptr<RangeIndex> index = BuildCurrentOpRangeIndex( item, pParams, pModel, args.variable );
+				OP::ParameterArgs Args = Program.GetOpArgs<OP::ParameterArgs>(Item.At);
+				TSharedPtr<FRangeIndex> Index = BuildCurrentOpRangeIndex( Item, pParams, InModel, Args.variable );
 				FMatrix44f Value;
-				pParams->GetMatrixValue( args.variable, Value, index );
-				StoreMatrix( item, Value );
+				pParams->GetMatrixValue( Args.variable, Value, Index.Get());
+				StoreMatrix( Item, Value );
 				break;
 			}
 		}
@@ -5998,59 +6017,59 @@ namespace mu
 
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode_Layout(const FScheduledOp& item, const Model* pModel )
+    void CodeRunner::RunCode_Layout(const FScheduledOp& Item, const FModel* InModel )
     {
         //MUTABLE_CPUPROFILER_SCOPE(RunCode_Layout);
 
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(Item.At);
         switch (type)
         {
 
-        case OP_TYPE::LA_CONSTANT:
+        case EOpType::LA_CONSTANT:
         {
-			OP::ResourceConstantArgs args = Program.GetOpArgs<OP::ResourceConstantArgs>(item.At);
-            check( args.value < (uint32)pModel->GetPrivate()->m_program.m_constantLayouts.Num() );
+			OP::ResourceConstantArgs Args = Program.GetOpArgs<OP::ResourceConstantArgs>(Item.At);
+            check( Args.value < (uint32)InModel->GetPrivate()->Program.ConstantLayouts.Num() );
 
-            Ptr<const Layout> pResult = Program.m_constantLayouts
-                    [ args.value ];
-            StoreLayout( item, pResult );
+            TSharedPtr<const FLayout> Result = Program.ConstantLayouts
+                    [ Args.value ];
+            StoreLayout( Item, Result );
             break;
         }
 
-        case OP_TYPE::LA_MERGE:
+        case EOpType::LA_MERGE:
         {
-			OP::LayoutMergeArgs args = Program.GetOpArgs<OP::LayoutMergeArgs>(item.At);
-            switch (item.Stage)
+			OP::LayoutMergeArgs Args = Program.GetOpArgs<OP::LayoutMergeArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.Base, item),
-                           FScheduledOp( args.Added, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.Base, Item),
+                           FScheduledOp( Args.Added, Item) );
                 break;
 
             case 1:
             {
-                Ptr<const Layout> pA = LoadLayout( FCacheAddress(args.Base,item) );
-                Ptr<const Layout> pB = LoadLayout( FCacheAddress(args.Added,item) );
+                TSharedPtr<const FLayout> pA = LoadLayout( FCacheAddress(Args.Base,Item) );
+                TSharedPtr<const FLayout> pB = LoadLayout( FCacheAddress(Args.Added,Item) );
 
-                Ptr<const Layout> pResult;
+                TSharedPtr<const FLayout> Result;
 
                 if (pA && pB)
                 {
-					pResult = LayoutMerge(pA.get(),pB.get());
+					Result = LayoutMerge(pA.Get(),pB.Get());
                 }
                 else if (pA)
                 {
-                    pResult = pA->Clone();
+                    Result = pA->Clone();
                 }
                 else if (pB)
                 {
-                    pResult = pB->Clone();
+                    Result = pB->Clone();
                 }
 
-                StoreLayout( item, pResult );
+                StoreLayout( Item, Result );
                 break;
             }
 
@@ -6061,30 +6080,30 @@ namespace mu
             break;
         }
 
-        case OP_TYPE::LA_PACK:
+        case EOpType::LA_PACK:
         {
-			OP::LayoutPackArgs args = Program.GetOpArgs<OP::LayoutPackArgs>(item.At);
-            switch (item.Stage)
+			OP::LayoutPackArgs Args = Program.GetOpArgs<OP::LayoutPackArgs>(Item.At);
+            switch (Item.Stage)
             {
             case 0:
-                    AddOp( FScheduledOp( item.At, item, 1),
-                           FScheduledOp( args.Source, item) );
+                    AddOp( FScheduledOp( Item.At, Item, 1),
+                           FScheduledOp( Args.Source, Item) );
                 break;
 
             case 1:
             {
-                Ptr<const Layout> Source = LoadLayout( FCacheAddress(args.Source,item) );
+                TSharedPtr<const FLayout> Source = LoadLayout( FCacheAddress(Args.Source,Item) );
 
-				Ptr<Layout> Result;
+				TSharedPtr<FLayout> Result;
 
 				if (Source)
 				{
 					Result = Source->Clone();
 
-					LayoutPack3(Result.get(), Source.get() );
+					LayoutPack3(Result.Get(), Source.Get() );
 				}
 
-                StoreLayout( item, Result );
+                StoreLayout( Item, Result );
                 break;
             }
 
@@ -6095,24 +6114,27 @@ namespace mu
             break;
         }
 
-		case OP_TYPE::LA_FROMMESH:
+		case EOpType::LA_FROMMESH:
 		{
-			OP::LayoutFromMeshArgs args = Program.GetOpArgs<OP::LayoutFromMeshArgs>(item.At);
-			switch (item.Stage)
+			OP::LayoutFromMeshArgs Args = Program.GetOpArgs<OP::LayoutFromMeshArgs>(Item.At);
+
+			constexpr uint8 MeshContentFilter = (uint8)(EMeshContentFlags::AllFlags);
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1),
-					FScheduledOp(args.Mesh, item));
+				AddOp(FScheduledOp(Item.At, Item, 1),
+					FScheduledOp::FromOpAndOptions(Args.Mesh, Item, MeshContentFilter));
 				break;
 
 			case 1:
 			{
-				Ptr<const Mesh> Mesh = LoadMesh(FCacheAddress(args.Mesh, item));
+				TSharedPtr<const FMesh> Mesh = LoadMesh(
+						FScheduledOp::FromOpAndOptions(Args.Mesh, Item, MeshContentFilter));
 
-				Ptr<const Layout> Result = LayoutFromMesh_RemoveBlocks(Mesh.get(), args.LayoutIndex);
+				TSharedPtr<const FLayout> Result = LayoutFromMesh_RemoveBlocks(Mesh.Get(), Args.LayoutIndex);
 
 				Release(Mesh);
-				StoreLayout(item, Result);
+				StoreLayout(Item, Result);
 				break;
 			}
 
@@ -6123,34 +6145,34 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::LA_REMOVEBLOCKS:
+		case EOpType::LA_REMOVEBLOCKS:
 		{
-			OP::LayoutRemoveBlocksArgs args = Program.GetOpArgs<OP::LayoutRemoveBlocksArgs>(item.At);
-			switch (item.Stage)
+			OP::LayoutRemoveBlocksArgs Args = Program.GetOpArgs<OP::LayoutRemoveBlocksArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1),
-					FScheduledOp(args.Source, item),
-					FScheduledOp(args.ReferenceLayout, item));
+				AddOp(FScheduledOp(Item.At, Item, 1),
+					FScheduledOp(Args.Source, Item),
+					FScheduledOp(Args.ReferenceLayout, Item));
 				break;
 
 			case 1:
 			{
-				Ptr<const Layout> Source = LoadLayout(FCacheAddress(args.Source, item));
-				Ptr<const Layout> ReferenceLayout = LoadLayout(FCacheAddress(args.ReferenceLayout, item));
+				TSharedPtr<const FLayout> Source = LoadLayout(FCacheAddress(Args.Source, Item));
+				TSharedPtr<const FLayout> ReferenceLayout = LoadLayout(FCacheAddress(Args.ReferenceLayout, Item));
 
-				Ptr<const Layout> pResult;
+				TSharedPtr<const FLayout> Result;
 
 				if (Source && ReferenceLayout)
 				{
-					pResult = LayoutRemoveBlocks(Source.get(), ReferenceLayout.get());
+					Result = LayoutRemoveBlocks(Source.Get(), ReferenceLayout.Get());
 				}
 				else if (Source)
 				{
-					pResult = Source;
+					Result = Source;
 				}
 
-				StoreLayout(item, pResult);
+				StoreLayout(Item, Result);
 				break;
 			}
 
@@ -6170,109 +6192,107 @@ namespace mu
 
 
     //---------------------------------------------------------------------------------------------
-    void CodeRunner::RunCode( const FScheduledOp& item, const Parameters* pParams, const TSharedPtr<const Model>& InModel, uint32 lodMask)
+    void CodeRunner::RunCode( const FScheduledOp& Item, const FParameters* pParams, const TSharedPtr<const FModel>& InModel, uint32 LodMask)
     {
-		//UE_LOG( LogMutableCore, Log, TEXT("Running :%5d , %d "), item.At, item.Stage );
-		check( item.Type == FScheduledOp::EType::Full );
-
-		const Model* pModel = InModel.Get();
+		//UE_LOG( LogMutableCore, Log, TEXT("Running :%5d , %d "), Item.At, Item.Stage );
+		check( Item.Type == FScheduledOp::EType::Full );
 		
-		const FProgram& Program = pModel->GetPrivate()->m_program;
+		const FProgram& Program = InModel->GetPrivate()->Program;
 
-		OP_TYPE type = Program.GetOpType(item.At);
-		//UE_LOG(LogMutableCore, Log, TEXT("Running :%5d , %d, of type %d "), item.At, item.Stage, type);
+		EOpType type = Program.GetOpType(Item.At);
+		//UE_LOG(LogMutableCore, Log, TEXT("Running :%5d , %d, of type %d "), Item.At, Item.Stage, type);
 
 		// Very spammy, for debugging purposes.
-		//if (m_pSystem)
+		//if (System)
 		//{
-		//	m_pSystem->WorkingMemoryManager.LogWorkingMemory( this );
+		//	System->WorkingMemoryManager.LogWorkingMemory( this );
 		//}
 
 		switch ( type )
         {
-        case OP_TYPE::NONE:
+        case EOpType::NONE:
             break;
 
-        case OP_TYPE::NU_CONDITIONAL:
-        case OP_TYPE::SC_CONDITIONAL:
-        case OP_TYPE::CO_CONDITIONAL:
-        case OP_TYPE::IM_CONDITIONAL:
-        case OP_TYPE::ME_CONDITIONAL:
-        case OP_TYPE::LA_CONDITIONAL:
-        case OP_TYPE::IN_CONDITIONAL:
-		case OP_TYPE::ED_CONDITIONAL:
-            RunCode_Conditional(item, pModel);
+        case EOpType::NU_CONDITIONAL:
+        case EOpType::SC_CONDITIONAL:
+        case EOpType::CO_CONDITIONAL:
+        case EOpType::IM_CONDITIONAL:
+        case EOpType::ME_CONDITIONAL:
+        case EOpType::LA_CONDITIONAL:
+        case EOpType::IN_CONDITIONAL:
+		case EOpType::ED_CONDITIONAL:
+            RunCode_Conditional(Item, InModel.Get());
             break;
 
-        case OP_TYPE::ME_CONSTANT:
-		case OP_TYPE::IM_CONSTANT:
-		case OP_TYPE::ED_CONSTANT:
-            RunCode_ConstantResource(item, pModel);
+        case EOpType::ME_CONSTANT:
+		case EOpType::IM_CONSTANT:
+		case EOpType::ED_CONSTANT:
+            RunCode_ConstantResource(Item, InModel.Get());
             break;
 
-        case OP_TYPE::NU_SWITCH:
-        case OP_TYPE::SC_SWITCH:
-        case OP_TYPE::CO_SWITCH:
-        case OP_TYPE::IM_SWITCH:
-        case OP_TYPE::ME_SWITCH:
-        case OP_TYPE::LA_SWITCH:
-        case OP_TYPE::IN_SWITCH:
-		case OP_TYPE::ED_SWITCH:
-            RunCode_Switch(item, pModel);
+        case EOpType::NU_SWITCH:
+        case EOpType::SC_SWITCH:
+        case EOpType::CO_SWITCH:
+        case EOpType::IM_SWITCH:
+        case EOpType::ME_SWITCH:
+        case EOpType::LA_SWITCH:
+        case EOpType::IN_SWITCH:
+		case EOpType::ED_SWITCH:
+            RunCode_Switch(Item, InModel.Get());
             break;
 
-        case OP_TYPE::IN_ADDMESH:
-        case OP_TYPE::IN_ADDIMAGE:
-            RunCode_InstanceAddResource(item, InModel, pParams);
+        case EOpType::IN_ADDMESH:
+        case EOpType::IN_ADDIMAGE:
+            RunCode_InstanceAddResource(Item, InModel, pParams);
             break;
 
 		default:
 		{
-			DATATYPE DataType = GetOpDataType(type);
+			EDataType DataType = GetOpDataType(type);
 			switch (DataType)
 			{
-			case DT_INSTANCE:
-				RunCode_Instance(item, pModel, lodMask);
+			case EDataType::Instance:
+				RunCode_Instance(Item, InModel.Get(), LodMask);
 				break;
 
-			case DT_MESH:
-				RunCode_Mesh(item, pModel);
+			case EDataType::Mesh:
+				RunCode_Mesh(Item, InModel.Get());
 				break;
 
-			case DT_IMAGE:
-				RunCode_Image(item, pParams, pModel);
+			case EDataType::Image:
+				RunCode_Image(Item, pParams, InModel.Get());
 				break;
 
-			case DT_LAYOUT:
-				RunCode_Layout(item, pModel);
+			case EDataType::Layout:
+				RunCode_Layout(Item, InModel.Get());
 				break;
 
-			case DT_BOOL:
-				RunCode_Bool(item, pParams, pModel);
+			case EDataType::Bool:
+				RunCode_Bool(Item, pParams, InModel.Get());
 				break;
 
-			case DT_SCALAR:
-				RunCode_Scalar(item, pParams, pModel);
+			case EDataType::Scalar:
+				RunCode_Scalar(Item, pParams, InModel.Get());
 				break;
 
-			case DT_STRING:
-				RunCode_String(item, pParams, pModel);
+			case EDataType::String:
+				RunCode_String(Item, pParams, InModel.Get());
 				break;
 
-			case DT_INT:
-				RunCode_Int(item, pParams, pModel);
+			case EDataType::Int:
+				RunCode_Int(Item, pParams, InModel.Get());
 				break;
 
-			case DT_PROJECTOR:
-				RunCode_Projector(item, pParams, pModel);
+			case EDataType::Projector:
+				RunCode_Projector(Item, pParams, InModel.Get());
 				break;
 
-			case DT_COLOUR:
-				RunCode_Colour(item, pParams, pModel);
+			case EDataType::Color:
+				RunCode_Colour(Item, pParams, InModel.Get());
 				break;
 
-			case DT_MATRIX:
-				RunCode_Matrix(item, pParams, pModel);
+			case EDataType::Matrix:
+				RunCode_Matrix(Item, pParams, InModel.Get());
 				break;
 				
 			default:
@@ -6285,120 +6305,166 @@ namespace mu
         }
     }
 
-	//---------------------------------------------------------------------------------------------
-	void CodeRunner::RunCodeImageDesc(const FScheduledOp& item, const Parameters* pParams, const Model* pModel,  uint32 lodMask )
+	/** */
+	void CodeRunner::RunCodeImageDesc(const FScheduledOp& Item, const FParameters* pParams, const FModel* InModel,  uint32 LodMask )
 	{
 		MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc);
+		check(Item.Type == FScheduledOp::EType::ImageDesc);
 
-		check(item.Type == FScheduledOp::EType::ImageDesc);
+		const FProgram& Program = Model->GetPrivate()->Program;
 
-		// Ensure there is room for the result in the heap.
-		if (item.CustomState >= uint32(m_heapData.Num()))
-		{
-			m_heapImageDesc.SetNum(item.CustomState+1);
-		}
-
-
-		const FProgram& Program = m_pModel->GetPrivate()->m_program;
-
-		OP_TYPE type = Program.GetOpType(item.At);
-		switch (type)
+		EOpType Type = Program.GetOpType(Item.At);
+		switch (Type)
 		{
 
-		case OP_TYPE::IM_CONSTANT:
+		case EOpType::IM_CONSTANT:
 		{
-			check(item.Stage == 0);
-			OP::ResourceConstantArgs args = Program.GetOpArgs<OP::ResourceConstantArgs>(item.At);
-			int32 ImageIndex = args.value;
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_CONSTANT);
 
-			FImageDesc& Result = m_heapImageDesc[item.CustomState];
+			check(Item.Stage == 0);
+			OP::ResourceConstantArgs Args = Program.GetOpArgs<OP::ResourceConstantArgs>(Item.At);
+			int32 ImageIndex = Args.value;
+
+			FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+
 			Result.m_format = Program.ConstantImages[ImageIndex].ImageFormat;
 			Result.m_size[0] = Program.ConstantImages[ImageIndex].ImageSizeX;
 			Result.m_size[1] = Program.ConstantImages[ImageIndex].ImageSizeY;
 			Result.m_lods = Program.ConstantImages[ImageIndex].LODCount;
-			StoreValidDesc(item);
+
+			int32 LODIndexIndex = Program.ConstantImages[ImageIndex].FirstIndex;
+			{
+				int32 LODIndex = 0;
+				for (; LODIndex < Result.m_lods; ++LODIndex)
+				{
+					const int32 CurrentIndexIndex = LODIndexIndex + LODIndex;
+					const FConstantResourceIndex CurrentIndex = Program.ConstantImageLODIndices[CurrentIndexIndex];
+
+					bool bIsLODAvailable = false;
+					if (!CurrentIndex.Streamable)
+					{
+						bIsLODAvailable = true;
+					}
+					else
+					{
+						uint32 RomId = CurrentIndex.Index;
+						bIsLODAvailable = System->StreamInterface->DoesBlockExist(Model.Get(), RomId);
+					}
+
+					if (bIsLODAvailable)
+					{
+						break;
+					}
+				}
+
+				Result.FirstLODAvailable = LODIndex;
+			}
+			ImageDescConstantImages.Add(ImageIndex);
+
+			StoreValidDesc(Item);
 			break;
 		}
 
-		case OP_TYPE::IM_PARAMETER:
+		case EOpType::IM_PARAMETER:
 		{
-			check(item.Stage == 0);
-			OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>(item.At);
-			FName Id = pParams->GetImageValue(args.variable);
-			uint8 MipsToSkip = item.ExecutionOptions;
-			m_heapImageDesc[item.CustomState] = GetExternalImageDesc(Id, MipsToSkip);
-			StoreValidDesc(item);
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_PARAMETER);
+			check(Item.Stage == 0);
+
+			OP::ParameterArgs Args = Program.GetOpArgs<OP::ParameterArgs>(Item.At);
+			FName Id = pParams->GetImageValue(Args.variable);
+
+			FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+			Result = GetExternalImageDesc(Id);
+
+			StoreValidDesc(Item);
 			break;
 		}
 
-		case OP_TYPE::IM_REFERENCE:
+		case EOpType::IM_REFERENCE:
 		{
-			check(item.Stage == 0);
-			OP::ResourceReferenceArgs Args = Program.GetOpArgs<OP::ResourceReferenceArgs>(item.At);
-			FImageDesc& Result = m_heapImageDesc[item.CustomState];
-			Result = Args.ImageDesc;
-			StoreValidDesc(item);
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_REFERENCE);
+			check(Item.Stage == 0);
+
+			OP::ResourceReferenceArgs Args = Program.GetOpArgs<OP::ResourceReferenceArgs>(Item.At);
+			FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+			
+			Result = FExtendedImageDesc{ Args.ImageDesc, 0 };
+
+			StoreValidDesc(Item);
 			break;
 		}
 
-		case OP_TYPE::IM_CONDITIONAL:
+		case EOpType::IM_CONDITIONAL:
 		{
-			OP::ConditionalArgs args = Program.GetOpArgs<OP::ConditionalArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_CONDITIONAL);
+			OP::ConditionalArgs Args = Program.GetOpArgs<OP::ConditionalArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
 				// We need to run the full condition result
-				FScheduledOp FullConditionOp(args.condition, item);
+				FScheduledOp FullConditionOp(Args.condition, Item);
 				FullConditionOp.Type = FScheduledOp::EType::Full;
-				AddOp(FScheduledOp(item.At, item, 1), FullConditionOp);
+
+				AddOp(FScheduledOp(Item.At, Item, 1), FullConditionOp);
 				break;
 			}
 
 			case 1:
 			{
-				bool value = LoadBool(FCacheAddress(args.condition, item.ExecutionIndex, item.ExecutionOptions));
-				OP::ADDRESS resultAt = value ? args.yes : args.no;
-				AddOp(FScheduledOp(item.At, item, 2), FScheduledOp(resultAt, item));
+				bool bValue = LoadBool(FCacheAddress(Args.condition, Item.ExecutionIndex, Item.ExecutionOptions));
+				OP::ADDRESS ResultAt = bValue ? Args.yes : Args.no;
+
+				AddOp(FScheduledOp(Item.At, Item, 2, ResultAt), 
+						FScheduledOp(ResultAt, Item, 0));
 				break;
 			}
 
-			case 2: StoreValidDesc(item); break;
+			case 2: 
+			{
+				FExtendedImageDesc& Result =  ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Item.CustomState);
+
+				StoreValidDesc(Item); 
+				break;
+			}
 			default: check(false);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_SWITCH:
+		case EOpType::IM_SWITCH:
 		{
-			const uint8* data = Program.GetOpArgsPointer(item.At);
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_SWITCH);
+			const uint8* Data = Program.GetOpArgsPointer(Item.At);
 		
 			OP::ADDRESS VarAddress;
-			FMemory::Memcpy( &VarAddress, data, sizeof(OP::ADDRESS));
-			data += sizeof(OP::ADDRESS);
+			FMemory::Memcpy(&VarAddress, Data, sizeof(OP::ADDRESS));
+			Data += sizeof(OP::ADDRESS);
 
 			OP::ADDRESS DefAddress;
-			FMemory::Memcpy( &DefAddress, data, sizeof(OP::ADDRESS));
-			data += sizeof(OP::ADDRESS);
+			FMemory::Memcpy(&DefAddress, Data, sizeof(OP::ADDRESS));
+			Data += sizeof(OP::ADDRESS);
 
 			uint32 CaseCount;
-			FMemory::Memcpy( &CaseCount, data, sizeof(uint32));
-			data += sizeof(uint32);
+			FMemory::Memcpy(&CaseCount, Data, sizeof(uint32));
+			Data += sizeof(uint32);
 	
-			switch (item.Stage)
+			switch (Item.Stage)
 			{
 			case 0:
 			{
 				if (VarAddress)
 				{
 					// We need to run the full condition result
-					FScheduledOp FullVariableOp(VarAddress, item);
+					FScheduledOp FullVariableOp(VarAddress, Item);
 					FullVariableOp.Type = FScheduledOp::EType::Full;
-					AddOp(FScheduledOp(item.At, item, 1), FullVariableOp);
+					AddOp(FScheduledOp(Item.At, Item, 1), FullVariableOp);
 				}
 				else
 				{
-					StoreValidDesc(item);
+					ImageDescResults.FindOrAdd(Item.At);
+					StoreValidDesc(Item);
 				}
 				break;
 			}
@@ -6406,108 +6472,208 @@ namespace mu
 			case 1:
 			{
 				// Get the variable result
-				int var = LoadInt(FCacheAddress(VarAddress, item));
+				int32 Var = LoadInt(FCacheAddress(VarAddress, Item.ExecutionIndex, Item.ExecutionOptions, FScheduledOp::EType::Full));
 
-				OP::ADDRESS valueAt = DefAddress;
+				OP::ADDRESS ValueAt = DefAddress;
 				for (uint32 C = 0; C < CaseCount; ++C)
 				{
 					int32 Condition;
-					FMemory::Memcpy( &Condition, data, sizeof(int32) );
-					data += sizeof(int32);
+					FMemory::Memcpy(&Condition, Data, sizeof(int32));
+					Data += sizeof(int32);
 					
 					OP::ADDRESS At;
-					FMemory::Memcpy( &At, data, sizeof(OP::ADDRESS) );
-					data += sizeof(OP::ADDRESS);
+					FMemory::Memcpy(&At, Data, sizeof(OP::ADDRESS));
+					Data += sizeof(OP::ADDRESS);
 
-					if (At && var == (int)Condition)
+					if (At && Var == (int32)Condition)
 					{
-						valueAt = At;
+						ValueAt = At;
 						break;
 					}
 				}
 
-				AddOp(FScheduledOp(item.At, item, 2, valueAt),
-					  FScheduledOp(valueAt, item));
-
+				if (ValueAt)
+				{
+					AddOp(FScheduledOp(Item.At, Item, 2, ValueAt),
+							FScheduledOp(ValueAt, Item, 0));
+				}
+				else
+				{
+					ImageDescResults.FindOrAdd(Item.At);
+					StoreValidDesc(Item); 
+				}
 				break;
 			}
 
-			case 2: StoreValidDesc(item); break;
+			case 2: 
+			{
+				check(Item.CustomState);
+
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Item.CustomState);
+
+				StoreValidDesc(Item); 
+				break;
+			}
 			default: check(false); break;
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_LAYERCOLOUR:
+		case EOpType::IM_LAYERCOLOUR:
 		{
-			OP::ImageLayerColourArgs args = Program.GetOpArgs<OP::ImageLayerColourArgs>(item.At);
-			switch (item.Stage)
-			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item)); break;
-			case 1: StoreValidDesc(item); break;
-			default: check(false);
-			}
-			break;
-		}
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_LAYERCOLOUR);
+			OP::ImageLayerColourArgs Args = Program.GetOpArgs<OP::ImageLayerColourArgs>(Item.At);
 
-		case OP_TYPE::IM_LAYER:
-		{
-			OP::ImageLayerArgs args = Program.GetOpArgs<OP::ImageLayerArgs>(item.At);
-			switch (item.Stage)
-			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item)); break;
-			case 1: StoreValidDesc(item); break;
-			default: check(false);
-			}
-			break;
-		}
-
-		case OP_TYPE::IM_MULTILAYER:
-		{
-			OP::ImageMultiLayerArgs args = Program.GetOpArgs<OP::ImageMultiLayerArgs>(item.At);
-			switch (item.Stage)
-			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item)); break;
-			case 1: StoreValidDesc(item); break;
-			default: check(false);
-			}
-			break;
-		}
-
-		case OP_TYPE::IM_NORMALCOMPOSITE:
-		{
-			OP::ImageNormalCompositeArgs args = Program.GetOpArgs<OP::ImageNormalCompositeArgs>(item.At);
-			switch (item.Stage)
-			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item)); break;
-			case 1: StoreValidDesc(item); break;
-			default: check(false);
-			}
-			break;
-		}
-
-		case OP_TYPE::IM_PIXELFORMAT:
-		{
-			OP::ImagePixelFormatArgs args = Program.GetOpArgs<OP::ImagePixelFormatArgs>(item.At);
-			switch (item.Stage)
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.source, item));
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.base, Item, 0), 
+						FScheduledOp(Args.mask, Item, 0));
+
+				break;
+			}
+			case 1:
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At); 
+				Result = ImageDescResults.FindChecked(Args.base);
+
+				if (Args.mask)
+				{
+					const FExtendedImageDesc& MaskResult = ImageDescResults.FindChecked(Args.mask);
+					Result.FirstLODAvailable = FMath::Max(Result.FirstLODAvailable, MaskResult.FirstLODAvailable);
+				}
+
+				StoreValidDesc(Item); 
+
+				break;
+			}
+			default: check(false);
+			}
+			break;
+		}
+
+		case EOpType::IM_LAYER:
+		{
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_LAYER);
+			OP::ImageLayerArgs Args = Program.GetOpArgs<OP::ImageLayerArgs>(Item.At);	
+			switch (Item.Stage)
+			{
+			case 0:
+			{	
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.base, Item, 0),
+						FScheduledOp(Args.mask, Item, 0),
+						FScheduledOp(Args.blended, Item, 0));
+
+				break;
+			}
+			case 1:
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At); 
+				Result = ImageDescResults.FindChecked(Args.base);
+
+				if (Args.mask)
+				{
+					const FExtendedImageDesc& MaskResult = ImageDescResults.FindChecked(Args.mask);
+					Result.FirstLODAvailable = FMath::Max(Result.FirstLODAvailable, MaskResult.FirstLODAvailable);
+				}
+
+				if (Args.blended)
+				{
+					const FExtendedImageDesc& BlendedResult = ImageDescResults.FindChecked(Args.blended);
+					Result.FirstLODAvailable = FMath::Max(Result.FirstLODAvailable, BlendedResult.FirstLODAvailable);
+				}
+		
+				StoreValidDesc(Item); 
+				break;
+			}
+			default: check(false);
+			}
+			break;
+		}
+
+		case EOpType::IM_MULTILAYER:
+		{
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_MULTILAYER);
+			OP::ImageMultiLayerArgs Args = Program.GetOpArgs<OP::ImageMultiLayerArgs>(Item.At);
+			switch (Item.Stage)
+			{
+			case 0:
+			{
+				//TODO: For now multilayer operations will only check the base to get the descriptor.
+				// but all iterations should be checked for available mips. 
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.base, Item, 0));
+				break;
+			}
+			case 1: 
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At); 
+				Result = ImageDescResults.FindChecked(Args.base);
+
+				StoreValidDesc(Item); 
+				break;
+			}
+			default: check(false);
+			}
+			break;
+		}
+
+		case EOpType::IM_NORMALCOMPOSITE:
+		{
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_NORMALCOMPOSITE);
+			OP::ImageNormalCompositeArgs Args = Program.GetOpArgs<OP::ImageNormalCompositeArgs>(Item.At);
+			switch (Item.Stage)
+			{
+			case 0: 
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.base, Item, 0)); 
+				break;
+			}
+			case 1: 
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At); 
+				Result = ImageDescResults.FindChecked(Args.base);
+				
+				StoreValidDesc(Item); 
+				break;
+			}
+			default: check(false);
+			}
+			break;
+		}
+
+		case EOpType::IM_PIXELFORMAT:
+		{
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_PIXELFORMAT);
+			OP::ImagePixelFormatArgs Args = Program.GetOpArgs<OP::ImagePixelFormatArgs>(Item.At);
+			switch (Item.Stage)
+			{
+			case 0:
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.source, Item, 0));
 				break;
 
 			case 1:
 			{
-				// Update directly in the heap
-				EImageFormat OldFormat = m_heapImageDesc[item.CustomState].m_format;
-				EImageFormat NewFormat = args.format;
-				if (args.formatIfAlpha != EImageFormat::IF_NONE
-					&&
-					GetImageFormatData(OldFormat).Channels > 3)
+
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At); 
+				Result = ImageDescResults.FindChecked(Args.source);
+
+				EImageFormat OldFormat = Result.m_format;
+				EImageFormat NewFormat = Args.format;
+				if (Args.formatIfAlpha != EImageFormat::None && GetImageFormatData(OldFormat).Channels > 3)
 				{
-					NewFormat = args.formatIfAlpha;
+					NewFormat = Args.formatIfAlpha;
 				}
-				m_heapImageDesc[item.CustomState].m_format = NewFormat;				
-				StoreValidDesc(item);
+
+				Result.m_format = NewFormat;
+
+				StoreValidDesc(Item);
 				break;
 			}
 
@@ -6518,21 +6684,25 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_MIPMAP:
+		case EOpType::IM_MIPMAP:
 		{
-			OP::ImageMipmapArgs args = Program.GetOpArgs<OP::ImageMipmapArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_MIPMAP);
+			OP::ImageMipmapArgs Args = Program.GetOpArgs<OP::ImageMipmapArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.source, item));
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.source, Item, 0));
 				break;
 
 			case 1:
 			{
 				// Somewhat synched with Full op execution code.
-				FImageDesc BaseDesc = m_heapImageDesc[item.CustomState];
-				int32 LevelCount = args.levels;
-				int32 MaxLevelCount = Image::GetMipmapCount(BaseDesc.m_size[0], BaseDesc.m_size[1]);
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.source);
+
+				int32 LevelCount = Args.levels;
+				int32 MaxLevelCount = FImage::GetMipmapCount(Result.m_size[0], Result.m_size[1]);
 				if (LevelCount == 0)
 				{
 					LevelCount = MaxLevelCount;
@@ -6545,12 +6715,13 @@ namespace mu
 				}
 
 				// At least keep the levels we already have.
-				int32 StartLevel = BaseDesc.m_lods;
+				int32 StartLevel = Result.m_lods;
 				LevelCount = FMath::Max(StartLevel, LevelCount);
 
 				// Update result.
-				m_heapImageDesc[item.CustomState].m_lods = LevelCount;
-				StoreValidDesc(item);
+				Result.m_lods = LevelCount;
+
+				StoreValidDesc(Item);
 				break;
 			}
 
@@ -6560,80 +6731,63 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_RESIZE:
+		case EOpType::IM_RESIZE:
 		{
-			OP::ImageResizeArgs args = Program.GetOpArgs<OP::ImageResizeArgs>(item.At);
-			switch (item.Stage)
-			{
-			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.source, item));
-				break;
-
-			case 1:
-				m_heapImageDesc[item.CustomState].m_size[0] = args.size[0];
-				m_heapImageDesc[item.CustomState].m_size[1] = args.size[1];
-				StoreValidDesc(item);
-				break;
-
-			default:
-				check(false);
-			}
-			break;
-		}
-
-		case OP_TYPE::IM_RESIZELIKE:
-		{
-			OP::ImageResizeLikeArgs args = Program.GetOpArgs<OP::ImageResizeLikeArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_RESIZE);
+			OP::ImageResizeArgs Args = Program.GetOpArgs<OP::ImageResizeArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
-				int32 ResultAndBaseDesc = item.CustomState;
-				int32 SourceDescAddress = m_heapImageDesc.Add({});
-				FScheduledOpData Data;
-				Data.ResizeLike.ResultDescAt = ResultAndBaseDesc;
-				Data.ResizeLike.SourceDescAt = SourceDescAddress;
-				int32 SecondStageData = m_heapData.Add(Data);
-				AddOp(FScheduledOp(item.At, item, 1, SecondStageData),
-					FScheduledOp(args.source, item, 0, ResultAndBaseDesc),
-					FScheduledOp(args.sizeSource, item, 0, SourceDescAddress));
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Source, Item, 0));
 				break;
 			}
-
 			case 1:
 			{
-				const FScheduledOpData& SecondStageData = m_heapData[ item.CustomState ];
-				FImageDesc& ResultAndBaseDesc = m_heapImageDesc[SecondStageData.ResizeLike.ResultDescAt];
-				const FImageDesc& SourceDesc = m_heapImageDesc[SecondStageData.ResizeLike.SourceDescAt];
-				ResultAndBaseDesc.m_size = SourceDesc.m_size;
-				StoreValidDesc(item);
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.Source);
+
+				Result.m_size[0] = Args.Size[0];
+				Result.m_size[1] = Args.Size[1];
+
+				StoreValidDesc(Item);
+
 				break;
 			}
-
 			default:
 				check(false);
 			}
-
 			break;
 		}
 
-		case OP_TYPE::IM_RESIZEREL:
+		case EOpType::IM_RESIZELIKE:
 		{
-			OP::ImageResizeRelArgs args = Program.GetOpArgs<OP::ImageResizeRelArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_RESIZELIKE);
+			OP::ImageResizeLikeArgs Args = Program.GetOpArgs<OP::ImageResizeLikeArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.source, item));
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Source, Item, 0), 
+						FScheduledOp(Args.SizeSource, Item, 0));
+
 				break;
+			}
 
 			case 1:
 			{
-				FImageDesc& ResultAndBaseDesc = m_heapImageDesc[item.CustomState];
-				FImageSize destSize(
-					uint16(ResultAndBaseDesc.m_size[0] * args.factor[0] + 0.5f),
-					uint16(ResultAndBaseDesc.m_size[1] * args.factor[1] + 0.5f));
-				ResultAndBaseDesc.m_size = destSize;
-				StoreValidDesc(item);
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.Source);
+	
+				if (Args.SizeSource)
+				{
+					const FExtendedImageDesc& SizeSourceResult = ImageDescResults.FindChecked(Args.SizeSource);
+					Result.m_size = SizeSourceResult.m_size;
+				}
+
+				StoreValidDesc(Item);
 				break;
 			}
 
@@ -6644,45 +6798,82 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_BLANKLAYOUT:
+		case EOpType::IM_RESIZEREL:
 		{
-			OP::ImageBlankLayoutArgs args = Program.GetOpArgs<OP::ImageBlankLayoutArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_RESIZEREL);
+			OP::ImageResizeRelArgs Args = Program.GetOpArgs<OP::ImageResizeRelArgs>(Item.At);
+			switch (Item.Stage)
+			{
+			case 0:
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Source, Item, 0));
+				break;
+
+			case 1:
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.Source);
+				
+				FImageSize DestSize(
+					uint16(Result.m_size[0] * Args.Factor[0] + 0.5f),
+					uint16(Result.m_size[1] * Args.Factor[1] + 0.5f));
+
+				Result.m_size = DestSize;
+
+				StoreValidDesc(Item);
+				break;
+			}
+
+			default:
+				check(false);
+			}
+
+			break;
+		}
+
+		case EOpType::IM_BLANKLAYOUT:
+		{
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_BLANKLAYOUT);
+			OP::ImageBlankLayoutArgs Args = Program.GetOpArgs<OP::ImageBlankLayoutArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
 			{
 				// We need to run the full layout
-				FScheduledOp FullLayoutOp(args.layout, item);
+				FScheduledOp FullLayoutOp(Args.Layout, Item);
 				FullLayoutOp.Type = FScheduledOp::EType::Full;
-				AddOp(FScheduledOp(item.At, item, 1), FullLayoutOp);
+				AddOp(FScheduledOp(Item.At, Item, 1), FullLayoutOp);
 				break;
 			}
 
 			case 1:
 			{
-				Ptr<const Layout> pLayout = LoadLayout(FCacheAddress(args.layout, item));
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				
+				TSharedPtr<const FLayout> Layout = LoadLayout(FCacheAddress(Args.Layout, Item.ExecutionIndex, Item.ExecutionOptions, FScheduledOp::EType::Full));
 
-				FIntPoint SizeInBlocks = pLayout->GetGridSize();
-				FIntPoint BlockSizeInPixels(args.blockSize[0], args.blockSize[1]);
+				FIntPoint SizeInBlocks = Layout->GetGridSize();
+				FIntPoint BlockSizeInPixels(Args.BlockSize[0], Args.BlockSize[1]);
 				FIntPoint ImageSizeInPixels = SizeInBlocks * BlockSizeInPixels;
 
-				FImageDesc& ResultAndBaseDesc = m_heapImageDesc[item.CustomState];
-				FImageSize destSize(uint16(ImageSizeInPixels.X), uint16(ImageSizeInPixels.Y));
-				ResultAndBaseDesc.m_size = destSize;
-				ResultAndBaseDesc.m_format = args.format;
 				
-				if (args.generateMipmaps)
+				FImageSize DestSize(uint16(ImageSizeInPixels.X), uint16(ImageSizeInPixels.Y));
+				Result.m_size = DestSize;
+				Result.m_format = Args.Format;
+				
+				if (Args.GenerateMipmaps)
 				{
-					if (args.mipmapCount == 0)
+					if (Args.MipmapCount == 0)
 					{
-						ResultAndBaseDesc.m_lods = Image::GetMipmapCount(ImageSizeInPixels.X, ImageSizeInPixels.Y);
+						Result.m_lods = FImage::GetMipmapCount(ImageSizeInPixels.X, ImageSizeInPixels.Y);
 					}
 					else
 					{
-						ResultAndBaseDesc.m_lods = args.mipmapCount;
+						Result.m_lods = Args.MipmapCount;
 					}
 				}
-				StoreValidDesc(item);
+
+				StoreValidDesc(Item);
 				break;
 			}
 
@@ -6693,56 +6884,132 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_COMPOSE:
+		case EOpType::IM_COMPOSE:
 		{
-			OP::ImageComposeArgs args = Program.GetOpArgs<OP::ImageComposeArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_COMPOSE);
+			OP::ImageComposeArgs Args = Program.GetOpArgs<OP::ImageComposeArgs>(Item.At);
+			switch (Item.Stage)
 			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item)); break;
-			case 1: StoreValidDesc(item); break;
+			case 0: 
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.base, Item, 0),
+						FScheduledOp(Args.blockImage, Item, 0)); 
+				break;
+			} 
+			case 1:
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At); 
+				Result = ImageDescResults.FindChecked(Args.base);
+
+				if (Args.blockImage)
+				{
+					const FExtendedImageDesc& BlockResult = ImageDescResults.FindChecked(Args.blockImage);
+					Result.FirstLODAvailable = FMath::Max(Result.FirstLODAvailable, BlockResult.FirstLODAvailable);
+				}
+
+				StoreValidDesc(Item); 
+				break;
+			}
 			default: check(false);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_INTERPOLATE:
+		case EOpType::IM_INTERPOLATE:
 		{
-			OP::ImageInterpolateArgs args = Program.GetOpArgs<OP::ImageInterpolateArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_INTERPOLATE);
+			OP::ImageInterpolateArgs Args = Program.GetOpArgs<OP::ImageInterpolateArgs>(Item.At);
+
+			int32 NumImages = 0;
+			for (; NumImages < MUTABLE_OP_MAX_INTERPOLATE_COUNT; ++NumImages)
 			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.targets[0], item)); break;
-			case 1: StoreValidDesc(item); break;
+				if (!Args.Targets[NumImages])
+				{
+					break;
+				}
+			}
+
+			switch (Item.Stage)
+			{
+			case 0: 
+			{
+				TArray<FScheduledOp, TFixedAllocator<MUTABLE_OP_MAX_INTERPOLATE_COUNT>> Deps;
+				for (int32 ImageIndex = 0; ImageIndex < NumImages; ++ImageIndex)
+				{
+					Deps.Add(FScheduledOp(Args.Targets[ImageIndex], Item, 0));
+				}
+
+				AddOp(FScheduledOp(Item.At, Item, 1), Deps); 
+				break;
+			}
+			case 1: 
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+
+				check(Args.Targets[0]);
+
+				Result = ImageDescResults.FindChecked(Args.Targets[0]);
+				
+				for (int32 ImageIndex = 1; ImageIndex < NumImages; ++ImageIndex)
+				{
+					const FExtendedImageDesc& TargetResult = ImageDescResults.FindChecked(Args.Targets[ImageIndex]);
+					Result.FirstLODAvailable = FMath::Max(Result.FirstLODAvailable, TargetResult.FirstLODAvailable);
+				}
+
+				StoreValidDesc(Item); break;
+			}
 			default: check(false);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_SATURATE:
+		case EOpType::IM_SATURATE:
 		{
-			OP::ImageSaturateArgs args = Program.GetOpArgs<OP::ImageSaturateArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_SATURATE);
+			OP::ImageSaturateArgs Args = Program.GetOpArgs<OP::ImageSaturateArgs>(Item.At);
+			switch (Item.Stage)
 			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item)); break;
-			case 1: StoreValidDesc(item); break;
+			case 0: 
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Base, Item, 0)); 
+				break;
+			}
+			case 1: 
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.Base);
+
+				StoreValidDesc(Item); 
+				break;
+			}
 			default: check(false);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_LUMINANCE:
+		case EOpType::IM_LUMINANCE:
 		{
-			OP::ImageLuminanceArgs args = Program.GetOpArgs<OP::ImageLuminanceArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_LUMINANCE);
+			OP::ImageLuminanceArgs Args = Program.GetOpArgs<OP::ImageLuminanceArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item));
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Base, Item, 0));
 				break;
-
+			}
 			case 1:
-				m_heapImageDesc[item.CustomState].m_format = EImageFormat::IF_L_UBYTE;
-				StoreValidDesc(item);
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.Base);
+				Result.m_format = EImageFormat::L_UByte;
+				
+				StoreValidDesc(Item);
 				break;
-
+			}
 			default:
 				check(false);
 			}
@@ -6750,20 +7017,52 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_SWIZZLE:
+		case EOpType::IM_SWIZZLE:
 		{
-			OP::ImageSwizzleArgs args = Program.GetOpArgs<OP::ImageSwizzleArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_SWIZZLE);
+			OP::ImageSwizzleArgs Args = Program.GetOpArgs<OP::ImageSwizzleArgs>(Item.At);
+			
+			TArray<OP::ADDRESS, TFixedAllocator<4>> ValidArgs;
+			for (int32 SourceIndex = 0; SourceIndex < 4; ++SourceIndex)
+			{
+				if (Args.sources[SourceIndex])
+				{
+					ValidArgs.AddUnique(Args.sources[SourceIndex]);
+				}
+			}
+
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.sources[0], item));
-				break;
+			{
+				TArray<FScheduledOp, TFixedAllocator<4>> Deps;
+				for (int32 ArgIndex = 0; ArgIndex < ValidArgs.Num(); ++ArgIndex)
+				{
+					Deps.Add(FScheduledOp(ValidArgs[ArgIndex], Item, 0));
+				}
 
+				AddOp(FScheduledOp(Item.At, Item, 1), Deps);
+
+				break;
+			}
 			case 1:
-				m_heapImageDesc[item.CustomState].m_format = args.format;
-				StoreValidDesc(item);
-				break;
+			{	
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
 
+				check(ValidArgs.Num() > 0);
+
+				Result = ImageDescResults.FindChecked(ValidArgs[0]);
+				Result.m_format = Args.format;
+				
+				for (int32 ArgIndex = 1; ArgIndex < ValidArgs.Num(); ++ArgIndex)
+				{
+					const FExtendedImageDesc& SourceResult = ImageDescResults.FindOrAdd(ValidArgs[ArgIndex]); 
+					Result.FirstLODAvailable = FMath::Max(Result.FirstLODAvailable, SourceResult.FirstLODAvailable);
+				}
+
+				StoreValidDesc(Item);
+				break;
+			}
 			default:
 				check(false);
 			}
@@ -6771,132 +7070,197 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_COLOURMAP:
+		case EOpType::IM_COLOURMAP:
 		{
-			OP::ImageColourMapArgs args = Program.GetOpArgs<OP::ImageColourMapArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_COLOURMAP);
+			OP::ImageColourMapArgs Args = Program.GetOpArgs<OP::ImageColourMapArgs>(Item.At);
+			switch (Item.Stage)
 			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item)); break;
-			case 1: StoreValidDesc(item); break;
+			case 0: 
+			{	
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Base, Item, 0));
+				break;
+			}
+			case 1: 
+			{	
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.Base);
+
+				StoreValidDesc(Item); 
+				break;
+			}
 			default: check(false);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_GRADIENT:
+		case EOpType::IM_BINARISE:
 		{
-			OP::ImageGradientArgs args = Program.GetOpArgs<OP::ImageGradientArgs>(item.At);
-			m_heapImageDesc[item.CustomState].m_size[0] = args.size[0];
-			m_heapImageDesc[item.CustomState].m_size[1] = args.size[1];
-			m_heapImageDesc[item.CustomState].m_lods = 1;
-			m_heapImageDesc[item.CustomState].m_format = EImageFormat::IF_RGB_UBYTE;
-			StoreValidDesc(item);
-			break;
-		}
-
-		case OP_TYPE::IM_BINARISE:
-		{
-			OP::ImageBinariseArgs args = Program.GetOpArgs<OP::ImageBinariseArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_BINARIZE);
+			OP::ImageBinariseArgs Args = Program.GetOpArgs<OP::ImageBinariseArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item));
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Base, Item, 0));
 				break;
-
+			}
 			case 1:
-				m_heapImageDesc[item.CustomState].m_format = EImageFormat::IF_L_UBYTE;
-				StoreValidDesc(item);
-				break;
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result.m_format = EImageFormat::L_UByte;
 
+				StoreValidDesc(Item);
+				break;
+			}
 			default:
 				check(false);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_INVERT:
+		case EOpType::IM_INVERT:
 		{
-			OP::ImageInvertArgs args = Program.GetOpArgs<OP::ImageInvertArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_INVERT);
+			OP::ImageInvertArgs Args = Program.GetOpArgs<OP::ImageInvertArgs>(Item.At);
+			switch (Item.Stage)
 			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item)); break;
-			case 1: StoreValidDesc(item); break;
+			case 0: 
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Base, Item, 0)); 
+				break;
+			}
+			case 1: 
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.Base);
+
+				StoreValidDesc(Item);
+				break;
+			}
 			default: check(false);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_PLAINCOLOUR:
+		case EOpType::IM_PLAINCOLOUR:
 		{
-			OP::ImagePlainColourArgs args = Program.GetOpArgs<OP::ImagePlainColourArgs>(item.At);
-			m_heapImageDesc[item.CustomState].m_size[0] = args.size[0];
-			m_heapImageDesc[item.CustomState].m_size[1] = args.size[1];
-			m_heapImageDesc[item.CustomState].m_lods = args.LODs;
-			m_heapImageDesc[item.CustomState].m_format = args.format;
-			StoreValidDesc(item);
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_PLAINCOLOUR);
+			OP::ImagePlainColorArgs Args = Program.GetOpArgs<OP::ImagePlainColorArgs>(Item.At);
+			FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+			
+			Result.m_size[0] = Args.Size[0];
+			Result.m_size[1] = Args.Size[1];
+			Result.m_lods = Args.LODs;
+			Result.m_format = Args.Format;
+
+			StoreValidDesc(Item);
 			break;
 		}
 
-		case OP_TYPE::IM_CROP:
+		case EOpType::IM_CROP:
 		{
-			OP::ImageCropArgs args = Program.GetOpArgs<OP::ImageCropArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_CROP);
+			OP::ImageCropArgs Args = Program.GetOpArgs<OP::ImageCropArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.source, item));
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.source, Item, 0));
 				break;
-
+			}
 			case 1:
-				m_heapImageDesc[item.CustomState].m_size[0] = args.sizeX;
-				m_heapImageDesc[item.CustomState].m_size[1] = args.sizeY;
-				m_heapImageDesc[item.CustomState].m_lods = 1;
-				StoreValidDesc(item);
-				break;
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.source);
+				
+				Result.m_size[0] = Args.sizeX;
+				Result.m_size[1] = Args.sizeY;
+				Result.m_lods = 1;
 
+				StoreValidDesc(Item);
+				break;
+			}
 			default:
 				check(false);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_PATCH:
+		case EOpType::IM_PATCH:
 		{
-			OP::ImagePatchArgs args = Program.GetOpArgs<OP::ImagePatchArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_PATCH);
+			OP::ImagePatchArgs Args = Program.GetOpArgs<OP::ImagePatchArgs>(Item.At);
+			switch (Item.Stage)
 			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.base, item)); break;
-			case 1: StoreValidDesc(item); break;
+			case 0: 
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.base, Item, 0),
+						FScheduledOp(Args.patch, Item, 0)); 
+				break;
+			}
+			case 1: 
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.base);
+
+				if (Args.patch)
+				{
+					FExtendedImageDesc& PatchImageDesc = ImageDescResults.FindChecked(Args.patch);
+					Result.FirstLODAvailable = FMath::Max(Result.FirstLODAvailable, PatchImageDesc.FirstLODAvailable);
+				}
+
+				StoreValidDesc(Item); 
+				break;
+			}
 			default: check(false);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_RASTERMESH:
+		case EOpType::IM_RASTERMESH:
 		{
-			OP::ImageRasterMeshArgs args = Program.GetOpArgs<OP::ImageRasterMeshArgs>(item.At);
-			m_heapImageDesc[item.CustomState].m_size[0] = args.sizeX;
-			m_heapImageDesc[item.CustomState].m_size[1] = args.sizeY;
-			m_heapImageDesc[item.CustomState].m_lods = 1;
-			m_heapImageDesc[item.CustomState].m_format = EImageFormat::IF_L_UBYTE;
-			StoreValidDesc(item);
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_RASTERMESH);
+			OP::ImageRasterMeshArgs Args = Program.GetOpArgs<OP::ImageRasterMeshArgs>(Item.At);
+			FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+			
+			Result.m_size[0] = Args.sizeX;
+			Result.m_size[1] = Args.sizeY;
+			Result.m_lods = 1;
+			Result.m_format = EImageFormat::L_UByte;
+
+			StoreValidDesc(Item);
 			break;
 		}
 
-		case OP_TYPE::IM_MAKEGROWMAP:
+		case EOpType::IM_MAKEGROWMAP:
 		{
-			OP::ImageMakeGrowMapArgs args = Program.GetOpArgs<OP::ImageMakeGrowMapArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_MAKEGROWMAP);
+			OP::ImageMakeGrowMapArgs Args = Program.GetOpArgs<OP::ImageMakeGrowMapArgs>(Item.At);
+			switch (Item.Stage)
 			{
 			case 0:
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.mask, item));
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.mask, Item, 0));
 				break;
-
+			}
 			case 1:
-				m_heapImageDesc[item.CustomState].m_format = EImageFormat::IF_L_UBYTE;
-				m_heapImageDesc[item.CustomState].m_lods = 1;
-				StoreValidDesc(item);
-				break;
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.mask);
 
+				Result.m_format = EImageFormat::L_UByte;
+				Result.m_lods = 1;
+
+				StoreValidDesc(Item);
+				break;
+			}
 			default:
 				check(false);
 			}
@@ -6904,42 +7268,59 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_DISPLACE:
+		case EOpType::IM_DISPLACE:
 		{
-			OP::ImageDisplaceArgs args = Program.GetOpArgs<OP::ImageDisplaceArgs>(item.At);
-			switch (item.Stage)
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_DISPLACE);
+			OP::ImageDisplaceArgs Args = Program.GetOpArgs<OP::ImageDisplaceArgs>(Item.At);
+			switch (Item.Stage)
 			{
-			case 0: AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(args.source, item)); break;
-			case 1: StoreValidDesc(item); break;
+			case 0: 
+			{
+				AddOp(FScheduledOp(Item.At, Item, 1),
+						FScheduledOp(Args.Source, Item, 0));
+				break;
+			}
+			case 1: 
+			{
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.Source);
+
+				StoreValidDesc(Item); 
+				break;
+			}
 			default: check(false);
 			}
 			break;
 		}
 
-        case OP_TYPE::IM_TRANSFORM:
+        case EOpType::IM_TRANSFORM:
         {
+			MUTABLE_CPUPROFILER_SCOPE(RunCodeImageDesc_IM_TRANSFORM);
+			OP::ImageTransformArgs Args = Program.GetOpArgs<OP::ImageTransformArgs>(Item.At);
 
-			OP::ImageTransformArgs Args = Program.GetOpArgs<OP::ImageTransformArgs>(item.At);
-
-            switch (item.Stage)
+            switch (Item.Stage)
             {
             case 0:
 			{
-				AddOp(FScheduledOp(item.At, item, 1), FScheduledOp(Args.Base, item));	
+				AddOp(FScheduledOp(Item.At, Item, 1), 
+						FScheduledOp(Args.Base, Item, 0));	
                 break;
 			}
             case 1:
             {
-				m_heapImageDesc[item.CustomState].m_lods = 1;
-				m_heapImageDesc[item.CustomState].m_format = GetUncompressedFormat(m_heapImageDesc[item.CustomState].m_format);
+				FExtendedImageDesc& Result = ImageDescResults.FindOrAdd(Item.At);
+				Result = ImageDescResults.FindChecked(Args.Base);
+			
+				Result.m_lods = 1;
+				Result.m_format = GetUncompressedFormat(Result.m_format);
 				
 				if (!(Args.SizeX == 0 && Args.SizeY == 0))
 				{
-					m_heapImageDesc[item.CustomState].m_size[0] = Args.SizeX;
-					m_heapImageDesc[item.CustomState].m_size[1] = Args.SizeY;
+					Result.m_size[0] = Args.SizeX;
+					Result.m_size[1] = Args.SizeY;
 				}
 
-				StoreValidDesc(item);
+				StoreValidDesc(Item);
                 break;
             }
 
@@ -6951,13 +7332,47 @@ namespace mu
 		}
 
 		default:
-			if (type != OP_TYPE::NONE)
+			if (Type != EOpType::NONE)
 			{
 				// Operation not implemented
 				check(false);
-				m_heapImageDesc[item.CustomState] = FImageDesc();
+
+				ImageDescResults.FindOrAdd(Item.At);
 			}
 			break;
 		}
 	}
+
+	FImageOperator MakeImageOperator(CodeRunner* Runner)
+	{
+		return FImageOperator(
+			// Create
+			[Runner](int32 x, int32 y, int32 m, EImageFormat f, EInitializationType i)
+			{
+				return Runner->CreateImage(x, y, m, f, i);
+			},
+
+			// Release
+			[Runner](TSharedPtr<FImage>& Image)
+			{
+				Runner->Release(Image);
+			},
+
+			// Clone
+			[Runner](const FImage* Image)
+			{
+				TSharedPtr<FImage> New = Runner->CreateImage(Image->GetSizeX(), Image->GetSizeY(), Image->GetLODCount(), Image->GetFormat(), EInitializationType::NotInitialized);
+				New->Copy(Image);
+				return New;
+			},
+
+			Runner->System->ImagePixelFormatOverride
+		);
+	}
 }
+
+#if MUTABLE_DEBUG_CODERUNNER_TASK_SCHEDULE_CALLSTACK
+
+#undef AddOp
+
+#endif

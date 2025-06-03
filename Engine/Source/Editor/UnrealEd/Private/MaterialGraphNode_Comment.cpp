@@ -8,6 +8,7 @@
 #include "ToolMenus.h"
 #include "MaterialGraph/MaterialGraphSchema.h"
 #include "Materials/MaterialExpressionComment.h"
+#include "MaterialNodes/SGraphNodeMaterialComment.h"
 #include "Materials/MaterialFunction.h"
 #include "Framework/Commands/GenericCommands.h"
 #include "GraphEditorActions.h"
@@ -60,6 +61,11 @@ void UMaterialGraphNode_Comment::PostDuplicate(bool bDuplicateForPIE)
 	{
 		CreateNewGuid();
 	}
+}
+
+TSharedPtr<SGraphNode> UMaterialGraphNode_Comment::CreateVisualWidget()
+{
+	return SNew(SGraphNodeMaterialComment, this);
 }
 
 void UMaterialGraphNode_Comment::PrepareForCopying()
@@ -157,7 +163,7 @@ void UMaterialGraphNode_Comment::OnRenameNode(const FString& NewName)
 	}
 }
 
-void UMaterialGraphNode_Comment::ResizeNode(const FVector2D& NewSize)
+void UMaterialGraphNode_Comment::ResizeNode(const FVector2f& NewSize)
 {
 	Super::ResizeNode(NewSize);
 

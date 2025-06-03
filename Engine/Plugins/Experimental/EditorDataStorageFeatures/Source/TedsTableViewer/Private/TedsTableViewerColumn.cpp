@@ -2,7 +2,7 @@
 
 #include "TedsTableViewerColumn.h"
 
-#include "Columns/UIPropertiesColumns.h"
+#include "Columns/SlateHeaderColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSlateWidgetColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
@@ -28,9 +28,9 @@ namespace UE::Editor::DataStorage
 		, MatchedColumns(InMatchedColumns)
 		, WidgetMetaData(InWidgetMetaData)
 	{
-		Storage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
-		StorageUi = GetMutableDataStorageFeature<IEditorDataStorageUiProvider>(UiFeatureName);
-		StorageCompatibility = GetMutableDataStorageFeature<IEditorDataStorageCompatibilityProvider>(CompatibilityFeatureName);
+		Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+		StorageUi = GetMutableDataStorageFeature<IUiProvider>(UiFeatureName);
+		StorageCompatibility = GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName);
 
 		// Store the matched columns as a query condition that requires all of them (i.e AND's them)
 		for(const TWeakObjectPtr<const UScriptStruct>& Column : MatchedColumns)
@@ -47,7 +47,7 @@ namespace UE::Editor::DataStorage
 		UnRegisterQueries();
 	}
 
-	TSharedPtr<SWidget> FTedsTableViewerColumn::ConstructRowWidget(RowHandle InRowHandle) const
+	TSharedPtr<SWidget> FTedsTableViewerColumn::ConstructRowWidget(RowHandle InRowHandle, TFunction<void(ICoreProvider&, const RowHandle&)> WidgetRowSetupDelegate/* = nullptr*/) const
 	{
 		TSharedPtr<SWidget> RowWidget;
 		
@@ -69,6 +69,11 @@ namespace UE::Editor::DataStorage
 			if(FTypedElementSlateWidgetReferenceColumn* WidgetReferenceColumn = Storage->GetColumn<FTypedElementSlateWidgetReferenceColumn>(UiRowHandle))
 			{
 				WidgetReferenceColumn->WidgetConstructor = CellWidgetConstructor;
+			}
+
+			if (WidgetRowSetupDelegate)
+			{
+				WidgetRowSetupDelegate(*Storage, UiRowHandle);
 			}
 
 			RowWidget = StorageUi->ConstructWidget(UiRowHandle, *CellWidgetConstructor, WidgetMetaData);
@@ -110,8 +115,15 @@ namespace UE::Editor::DataStorage
 		}
 		if (!Widget.IsValid())
 		{
+			FText DefaultHeaderText = CellWidgetConstructor ? CellWidgetConstructor->CreateWidgetDisplayNameText(Storage) : FText::GetEmpty();
+
+			if (DefaultHeaderText.IsEmpty())
+			{
+				DefaultHeaderText = FText::FromString(ColumnName.ToString());
+			}
+			
 			Widget = SNew(STextBlock)
-				.Text(FText::FromString(ColumnName.ToString()));
+				.Text(DefaultHeaderText);
 		}
 		
 		SHeaderRow::FColumn::FArguments Column = SHeaderRow::Column(ColumnName)
@@ -129,7 +141,7 @@ namespace UE::Editor::DataStorage
 					]
 			];
 		
-		if (const FUIHeaderPropertiesColumn* HeaderProperties = Storage->GetColumn<FUIHeaderPropertiesColumn>(UiRowHandle))
+		if (const FHeaderWidgetSizeColumn* HeaderProperties = Storage->GetColumn<FHeaderWidgetSizeColumn>(UiRowHandle))
 		{
 			float Width = HeaderProperties->Width;
 			switch (HeaderProperties->ColumnSizeMode)
@@ -211,18 +223,10 @@ namespace UE::Editor::DataStorage
 		// We are looking for widgets that have a row reference
 		TArray<const UScriptStruct*> SelectionColumns({FTypedElementSlateWidgetReferenceColumn::StaticStruct(), FTypedElementRowReferenceColumn::StaticStruct()});
 
-		// We need to remove duplicates because TEDS/Mass does not handle having the same column in Select() and Where()
-		TArray<const UScriptStruct*> AdditionalWidgetColumns = CellWidgetConstructor->GetAdditionalColumnsList().FilterByPredicate([&SelectionColumns](const UScriptStruct* Column)
-		{
-			return !SelectionColumns.Contains(Column);
-		});
-		
 		// Query to get all widgets that were created by this column
 		WidgetQuery = Storage->RegisterQuery(
 			Select()
 				.ReadOnly(SelectionColumns)
-			.Where()
-				.All(AdditionalWidgetColumns)
 			.Compile());
 	}
 
@@ -264,7 +268,7 @@ namespace UE::Editor::DataStorage
 			bool bMatchesQueryConditions = true;
 
 			// First we try to match against the conditions provided by the widget constructor if possible
-			const Queries::FConditions* WidgetConstructorConditions = CellWidgetConstructor->GetQueryConditions();
+			const Queries::FConditions* WidgetConstructorConditions = CellWidgetConstructor->GetQueryConditions(Storage);
 			if(WidgetConstructorConditions && WidgetConstructorConditions->IsCompiled())
 			{
 				bMatchesQueryConditions = bMatchesQueryConditions && Storage->MatchesColumns(Pair.Key, *WidgetConstructorConditions);
@@ -282,58 +286,65 @@ namespace UE::Editor::DataStorage
 
 		using namespace UE::Editor::DataStorage::Queries;
 
-		// Query to find all widgets that belong to the row handles that need updates
-		DirectQueryCallback RowCollector = CreateDirectQueryCallbackBinding(
-		[this](const IDirectQueryContext& Context, const FTypedElementSlateWidgetReferenceColumn* ContainerWidgetReferenceColumns, const FTypedElementRowReferenceColumn* RowReferenceColumns)
+		TArray<RowHandle> MatchedWidgetRows;
+		DirectQueryCallback RowCollector = CreateDirectQueryCallbackBinding([&MatchedWidgetRows](const IDirectQueryContext& Context, const RowHandle*)
 		{
-			const FTypedElementSlateWidgetReferenceColumn* WidgetsIt = ContainerWidgetReferenceColumns;
-			const FTypedElementRowReferenceColumn* RowRefsIt = RowReferenceColumns;
-			const TConstArrayView<RowHandle> Rows = Context.GetRowHandles();
-
-			for(unsigned RowIndex = 0; RowIndex < Context.GetRowCount(); ++RowIndex, ++WidgetsIt, ++RowRefsIt)
-			{
-				// Check if this widget's owning row is in our rows to update
-				bool* bColumnAddedPtr = RowsToUpdate.Find(RowRefsIt->Row);
-				// If not, skip it
-				if(!bColumnAddedPtr)
-				{
-					continue;
-				}
-
-				// Check if the container TEDSWidget exists, if not we cannot update this widget
-				const TSharedPtr<STedsWidget> TedsWidget = WidgetsIt->TedsWidget.Pin();
-				if(!TedsWidget)
-				{
-					continue;
-				}
-
-				// A row has numerous widgets, make sure we only update the one that was created by our column by checking the constructor
-				if(WidgetsIt->WidgetConstructor != CellWidgetConstructor)
-				{
-					continue;
-				}
-
-				// If a column was added and we are here, we need to re-create the widget
-				// TEDS-Outliner TODO: Do we need to create the widget only if it doesn't exist? Or should we also update it to automatically respond
-				// to column changes even if it was already created
-				if(*bColumnAddedPtr)
-				{
-					const TSharedPtr<SWidget> RowWidget = CellWidgetConstructor->Construct(Rows[RowIndex], Storage, StorageUi, WidgetMetaData);
-
-					if(RowWidget)
-					{
-						TedsWidget->SetContent(RowWidget.ToSharedRef());
-					}
-				}
-				// If a column was removed (and we don't match anymore) delete the internal widget
-				else
-				{
-					TedsWidget->SetContent(SNullWidget::NullWidget);
-				}
-			}
+			MatchedWidgetRows.Append(Context.GetRowHandles());
 		});
 
+		// Run query to gather all widget rows
 		Storage->RunQuery(WidgetQuery, RowCollector);
+
+		// Run the actual logic outside the query because updating the widget can add/remove columns through the DataStorage which is invalid
+		// when you are inside a query callback
+		for(RowHandle Row : MatchedWidgetRows)
+		{
+			const FTypedElementSlateWidgetReferenceColumn* WidgetColumn = Storage->GetColumn<FTypedElementSlateWidgetReferenceColumn>(Row);
+			const FTypedElementRowReferenceColumn* RowReferenceColumn = Storage->GetColumn<FTypedElementRowReferenceColumn>(Row);
+
+			if(!ensureMsgf(WidgetColumn && RowReferenceColumn,
+				TEXT("Expected to have the widget reference and row reference columns since we queried for them")))
+			{
+				continue;
+			}
+
+			// Check if this widget's owning row is in our rows to update
+			bool* bColumnAddedPtr = RowsToUpdate.Find(RowReferenceColumn->Row);
+			// If not, skip it
+			if(!bColumnAddedPtr)
+			{
+				continue;
+			}
+
+			// Check if the container TEDSWidget exists, if not we cannot update this widget
+			const TSharedPtr<ITedsWidget> TedsWidget = WidgetColumn->TedsWidget.Pin();
+			if(!TedsWidget)
+			{
+				continue;
+			}
+
+			// A row has numerous widgets, make sure we only update the one that was created by our column by checking the constructor
+			if(WidgetColumn->WidgetConstructor != CellWidgetConstructor)
+			{
+				continue;
+			}
+
+			// If a column was added and we are here, we need to re-create the widget
+			// TEDS-Outliner TODO: Do we need to create the widget only if it doesn't exist? Or should we also update it to automatically respond
+			// to column changes even if it was already created
+			if(*bColumnAddedPtr)
+			{
+				if(const TSharedPtr<SWidget> RowWidget = CellWidgetConstructor->Construct(Row, Storage, StorageUi, WidgetMetaData))
+				{
+					TedsWidget->SetContent(RowWidget.ToSharedRef());
+				}
+			}
+			// If a column was removed (and we don't match anymore) delete the internal widget
+			else
+			{
+				TedsWidget->SetContent(SNullWidget::NullWidget);
+			}
+		}
 	}
 	
 	FName FTedsTableViewerColumn::GetColumnName() const
@@ -344,6 +355,11 @@ namespace UE::Editor::DataStorage
 	TConstArrayView<TWeakObjectPtr<const UScriptStruct>> FTedsTableViewerColumn::GetMatchedColumns() const
 	{
 		return MatchedColumns;
+	}
+
+	ICoreProvider* FTedsTableViewerColumn::GetStorage() const
+	{
+		return Storage;
 	}
 }
 

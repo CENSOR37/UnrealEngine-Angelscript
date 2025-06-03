@@ -9,7 +9,7 @@
 #include "UObject/UObjectThreadContext.h"
 
 #if WITH_EDITORONLY_DATA
-#include "UObject/PropertyBagRepository.h"
+#include "UObject/PropertyStateTracking.h"
 #endif
 
 namespace UE::CoreUObject::Private
@@ -49,43 +49,50 @@ namespace UE::CoreUObject::Private
 
 	const TCHAR* ImportEnumFromBuffer(UEnum* Enum, const FProperty* PropertyToSet, const FNumericProperty* UnderlyingProp, const TCHAR* PropertyClassName, const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, FOutputDevice* ErrorText)
 	{
+		if (!Buffer)
+		{
+			return nullptr;
+		}
+
 		bool    bIsEnumOfFlags = Enum->HasAnyEnumFlags(EEnumFlags::Flags);
 		int64   EnumValue      = 0;
 		FString Temp;
 		for (;;)
 		{
-			Buffer = FPropertyHelpers::ReadToken(Buffer, Temp, true);
-			if (Buffer)
+			SkipWhitespace(Buffer);
+			Buffer = FPropertyHelpers::ReadToken(Buffer, Temp, /*bDottedNames=*/true);
+			if (!Buffer)
 			{
-				int32 EnumIndex = Enum->GetIndexByName(*Temp, EGetByNameFlags::CheckAuthoredName);
-				if (!bIsEnumOfFlags && EnumIndex == INDEX_NONE && (Temp.IsNumeric() && !Algo::Find(Temp, TEXT('.'))))
-				{
-					int64 LexedEnumValue = INDEX_NONE;
-					LexFromString(LexedEnumValue, *Temp);
-					EnumIndex = Enum->GetIndexByValue(LexedEnumValue);
-				}
-				if (EnumIndex == INDEX_NONE)
-				{
-					Buffer = nullptr;
-					break;
-				}
-
-				EnumValue |= Enum->GetValueByIndex(EnumIndex);
-
-				if (!bIsEnumOfFlags)
-				{
-					break;
-				}
-
-				Temp.Reset();
-				SkipWhitespace(Buffer);
-				if (*Buffer != TEXT('|'))
-				{
-					break;
-				}
-				++Buffer;
-				SkipWhitespace(Buffer);
+				break;
 			}
+
+			int32 EnumIndex = Enum->GetIndexByName(*Temp, EGetByNameFlags::CheckAuthoredName);
+			if (!bIsEnumOfFlags && EnumIndex == INDEX_NONE && (Temp.IsNumeric() && !Algo::Find(Temp, TEXT('.'))))
+			{
+				int64 LexedEnumValue = INDEX_NONE;
+				LexFromString(LexedEnumValue, *Temp);
+				EnumIndex = Enum->GetIndexByValue(LexedEnumValue);
+			}
+			if (EnumIndex == INDEX_NONE)
+			{
+				Buffer = nullptr;
+				break;
+			}
+
+			EnumValue |= Enum->GetValueByIndex(EnumIndex);
+
+			if (!bIsEnumOfFlags)
+			{
+				break;
+			}
+
+			Temp.Reset();
+			SkipWhitespace(Buffer);
+			if (*Buffer != TEXT('|'))
+			{
+				break;
+			}
+			++Buffer;
 		}
 
 		if (!Buffer)
@@ -298,7 +305,7 @@ void FEnumProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, v
 			FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
 			if (UNLIKELY(SerializeContext->bTrackUnknownEnumNames))
 			{
-				UE::FPropertyBagRepository::Get().AddUnknownEnumName(SerializeContext->SerializedObject, Enum, UE::FindOriginalType(this), EnumValueName);
+				UE::FUnknownEnumNames(SerializeContext->SerializedObject).Add(Enum, UE::FindOriginalType(this), EnumValueName);
 			}
 		#endif
 		}
@@ -445,14 +452,6 @@ FString FEnumProperty::GetCPPMacroType(FString& ExtendedTypeText) const
 {
 	ExtendedTypeText = Enum->GetName();
 	return TEXT("ENUM");
-}
-
-FString FEnumProperty::GetCPPTypeForwardDeclaration() const
-{
-	check(Enum);
-	check(Enum->GetCppForm() == UEnum::ECppForm::EnumClass);
-
-	return FString::Printf(TEXT("enum class %s : %s;"), *Enum->GetName(), *UnderlyingProp->GetCPPType());
 }
 
 void FEnumProperty::GetPreloadDependencies(TArray<UObject*>& OutDeps)
@@ -643,13 +642,13 @@ bool FEnumProperty::LoadTypeName(UE::FPropertyTypeName Type, const FPropertyTag*
 		return false;
 	}
 
-	const FName EnumName = Type.GetParameterName(0);
-	UEnum* LocalEnum = FindFirstObject<UEnum>(*WriteToString<256>(EnumName), EFindFirstObjectOptions::NativeFirst);
+	const UE::FPropertyTypeName TypePath = Type.GetParameter(0);
+	UEnum* LocalEnum = UE::FindObjectByTypePath<UEnum>(TypePath);
 	if (!LocalEnum)
 	{
 	#if WITH_EDITORONLY_DATA
 		LocalEnum = StaticEnum<EFallbackEnum>();
-		SetMetaData(UE::NAME_OriginalType, *WriteToString<256>(Type.GetParameter(0)));
+		SetMetaData(UE::NAME_OriginalType, *WriteToString<256>(TypePath));
 	#else
 		return false;
 	#endif

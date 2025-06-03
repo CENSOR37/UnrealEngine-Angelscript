@@ -24,7 +24,8 @@ FTakeRecorderUserParameters::FTakeRecorderUserParameters()
 }
 
 FTakeRecorderProjectParameters::FTakeRecorderProjectParameters()
-	: RecordingClockSource(EUpdateClockSource::RelativeTimecode)
+	: SubSequenceDirectory(TEXT("{takeName}_Subscenes"))
+	, RecordingClockSource(EUpdateClockSource::RelativeTimecode)
 	, bStartAtCurrentTimecode(true)
 	, bRecordTimecode(false)
 	, bRecordSourcesIntoSubSequences(false)
@@ -41,3 +42,20 @@ FTakeRecorderParameters::FTakeRecorderParameters()
 	: TakeRecorderMode(ETakeRecorderMode::RecordNewSequence)
 {}
 
+bool FTakeRecorderSequenceParameters::IsValid() const
+{
+	return *this != FTakeRecorderSequenceParameters();
+}
+
+bool FTakeRecorderSequenceParameters::operator==(const FTakeRecorderSequenceParameters& Other) const
+{
+	return BasePreset == Other.BasePreset
+		&& BaseSequence == Other.BaseSequence
+		&& RecordIntoSequence == Other.RecordIntoSequence
+		&& SequenceToView == Other.SequenceToView;
+}
+
+bool FTakeRecorderSequenceParameters::operator!=(const FTakeRecorderSequenceParameters& Other) const
+{
+	return !(*this == Other);
+}

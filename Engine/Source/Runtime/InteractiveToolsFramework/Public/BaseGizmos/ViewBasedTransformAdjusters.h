@@ -2,7 +2,8 @@
 
 #pragma once
 
-#include "Math/Transform.h" // Compiler will complain with just MathFwd here due to the inline with FTransform return
+#include "Math/BoxSphereBounds.h"
+#include "Math/Transform.h"
 #include "Templates/SharedPointer.h"
 
 class USceneComponent;
@@ -21,6 +22,8 @@ namespace UE::GizmoRenderingUtil
 	class IViewBasedTransformAdjuster
 	{
 	public:
+		virtual ~IViewBasedTransformAdjuster() {}
+
 		/**
 		 * Given the component location and the view information, gives the desired transform of the component.
 		 */
@@ -47,6 +50,20 @@ namespace UE::GizmoRenderingUtil
 		 *  caring about the type of adjuster.
 		 */
 		virtual void UpdateWorldLocalState(bool bWorldIn) {}
+
+		/**
+		 * Returns the transform that should be returned by a USceneComponent CalcBounds method, which
+		 *  can't know about the view. Although the default is to return the original bounds, any adjuster
+		 *  that scales the mesh arbitrarily large will probably need to return infinite bounds, whereas
+		 *  an adjuster that only changes orienation must account for any possible orientation.
+		 * Note that returning infinite bounds causes the relevant components to no longer be frustum-culled,
+		 *  but this is acceptible for gizmos, which are typically few and on-screen.
+		 */
+		virtual FBoxSphereBounds GetViewIndependentBounds(const FTransform& LocalToWorld,
+			const FBoxSphereBounds& OriginalBounds)
+		{
+			return OriginalBounds;
+		}
 	};
 
 	/**
@@ -61,6 +78,9 @@ namespace UE::GizmoRenderingUtil
 		INTERACTIVETOOLSFRAMEWORK_API virtual FTransform GetAdjustedComponentToWorld(
 			const ISceneViewInterface& View,
 			const FTransform& CurrentComponentToWorld) override;
+
+		INTERACTIVETOOLSFRAMEWORK_API virtual FBoxSphereBounds GetViewIndependentBounds(const FTransform& LocalToWorld,
+			const FBoxSphereBounds& OriginalBounds) override;
 	private:
 	};
 
@@ -68,7 +88,9 @@ namespace UE::GizmoRenderingUtil
 	 * An adjuster that can do various transformations common for sub gizmos, which are based off
 	 *  of the parent gizmo transform (in addition to the actual component transform).
 	 */
-	class FSubGizmoTransformAdjuster : public IViewBasedTransformAdjuster
+	class FSubGizmoTransformAdjuster : public IViewBasedTransformAdjuster,
+		// Used for getting a weak pointer to itself when enqueuing state change on the render thread (in SetGizmoOriginTransform)
+		public TSharedFromThis<FSubGizmoTransformAdjuster, ESPMode::ThreadSafe>
 	{
 	public:
 		struct FSettings
@@ -85,6 +107,9 @@ namespace UE::GizmoRenderingUtil
 			//  This is frequently not necessary to set because code upstream will typically update it every tick anyway
 			//  via UViewAdjustedStaticMeshGizmoComponent's UpdateWorldLocalState implementation.
 			bool bUseWorldAxesForGizmo = false;
+			// If positive, keeps the component a given distance in front of the ortho camera, to avoid
+			//  clipping it. Applied before bKeepConstantViewSize.
+			double DistanceInFrontOfCameraInOrtho = 0;
 		};
 
 		FSubGizmoTransformAdjuster(
@@ -100,6 +125,10 @@ namespace UE::GizmoRenderingUtil
 		 */
 		INTERACTIVETOOLSFRAMEWORK_API void SetGizmoOriginTransform(const FTransform& GizmoOriginToComponent);
 
+		void SetMirrorBasedOnOctant(bool bOn) 
+		{
+			Settings.bMirrorBasedOnOctant = bOn;
+		}
 		void SetSettings(const FSettings& SettingsIn)
 		{
 			Settings = SettingsIn;
@@ -109,12 +138,18 @@ namespace UE::GizmoRenderingUtil
 		 * Static helper method to create and add this adjuster to a gizmo component for the common case of keeping a 
 		 *  constant size gizmo.
 		 * 
+		 * @param GizmoRootComponent The distance relative to this component is kept constant, and this is the component whose rotation
+		 *  is considered to be 0 when using global mode.
 		 * @param bMirrorBasedOnOctant If true, mirrors the component around the ComponentToKeepDistanceConstantTo
 		 *  depending on which octant of that component the view is located in.
 		 */
 		INTERACTIVETOOLSFRAMEWORK_API static TSharedPtr<FSubGizmoTransformAdjuster> AddTransformAdjuster(
-			UViewAdjustedStaticMeshGizmoComponent* ComponentIn, USceneComponent* ComponentToKeepDistanceConstantTo, 
+			UViewAdjustedStaticMeshGizmoComponent* ComponentIn, USceneComponent* GizmoRootComponent, 
 			bool bMirrorBasedOnOctant);
+
+		INTERACTIVETOOLSFRAMEWORK_API static TSharedPtr<FSubGizmoTransformAdjuster> AddTransformAdjuster(
+			UViewAdjustedStaticMeshGizmoComponent* ComponentIn, USceneComponent* GizmoRootComponent,
+			TFunction<bool()> ShouldMirrorBasedOnOctant);
 
 
 		// IGizmoViewTransformAdjuster
@@ -129,6 +164,9 @@ namespace UE::GizmoRenderingUtil
 		{
 			Settings.bUseWorldAxesForGizmo = bWorldIn;
 		}
+
+		INTERACTIVETOOLSFRAMEWORK_API virtual FBoxSphereBounds GetViewIndependentBounds(const FTransform& LocalToWorld,
+			const FBoxSphereBounds& OriginalBounds) override;
 	private:
 		FTransform GizmoOriginToComponent_GameThread = FTransform::Identity;
 		FTransform GizmoOriginToComponent_RenderThread = FTransform::Identity;
@@ -160,6 +198,9 @@ namespace UE::GizmoRenderingUtil
 		INTERACTIVETOOLSFRAMEWORK_API virtual FTransform GetAdjustedComponentToWorld(
 			const UE::GizmoRenderingUtil::ISceneViewInterface& View,
 			const FTransform& CurrentComponentToWorld) override;
+
+		INTERACTIVETOOLSFRAMEWORK_API virtual FBoxSphereBounds GetViewIndependentBounds(const FTransform& LocalToWorld,
+			const FBoxSphereBounds& OriginalBounds) override;
 	private:
 		FTransform ViewRelativeTransform = FTransform::Identity;
 		bool bKeepConstantViewSize = true;

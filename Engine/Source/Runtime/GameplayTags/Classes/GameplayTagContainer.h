@@ -144,7 +144,7 @@ struct FGameplayTag
 	 *
 	 * @return True if this tag matches ANY of the tags of in ContainerToCheck exactly
 	 */
-	GAMEPLAYTAGS_API bool MatchesAnyExact(const FGameplayTagContainer& ContainerToCheck) const;
+	bool MatchesAnyExact(const FGameplayTagContainer& ContainerToCheck) const;
 
 	/** Returns whether the tag is valid or not; Invalid tags are set to NAME_None and do not exist in the game-specific global dictionary */
 	FORCEINLINE bool IsValid() const
@@ -169,6 +169,12 @@ struct FGameplayTag
 	 * For example, calling this on x.y.z would add x.y and x to UniqueParentTags if they were not already in the array
 	 */
 	GAMEPLAYTAGS_API void ParseParentTags(TArray<FGameplayTag>& UniqueParentTags) const;
+
+	/**
+	 * Parses the tag name and returns the name of the leaf.
+	 * For example, calling this on x.y.z would return the z component.
+	 */
+	GAMEPLAYTAGS_API FName GetTagLeafName() const;
 
 	/** Used so we can have a TMap of this struct */
 	FORCEINLINE friend uint32 GetTypeHash(const FGameplayTag& Tag)

@@ -12,18 +12,39 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeSourceNode)
 
 
-namespace UE::Interchange::SourceNode
+namespace UE::Interchange
 {
-	FString GetSourceNodeUniqueID()
+	const FString& FSourceNodeExtraInfoStaticData::GetApplicationVendorExtraInfoKey()
 	{
-		static FString StaticUid = TEXT("__SourceNode__");
-		return StaticUid;
+		static FString ApplicationVendorExtraInfoKey = TEXT("Application Vendor");
+		return ApplicationVendorExtraInfoKey;
 	}
 
-	const FString& GetExtraInformationKey()
+	const FString& FSourceNodeExtraInfoStaticData::GetApplicationNameExtraInfoKey()
 	{
-		static FString ExtraInformationKey(TEXT("__ExtraInformation__Key"));
-		return ExtraInformationKey;
+		static FString ApplicationNameExtraInfoKey = TEXT("Application Name");
+		return ApplicationNameExtraInfoKey;
+	}
+
+	const FString& FSourceNodeExtraInfoStaticData::GetApplicationVersionExtraInfoKey()
+	{
+		static FString ApplicationVersionExtraInfoKey = TEXT("Application Version");
+		return ApplicationVersionExtraInfoKey;
+	}
+
+	namespace SourceNode
+	{
+		FString GetSourceNodeUniqueID()
+		{
+			static FString StaticUid = TEXT("__SourceNode__");
+			return StaticUid;
+		}
+
+		const FString& GetExtraInformationKey()
+		{
+			static FString ExtraInformationKey(TEXT("__ExtraInformation__Key"));
+			return ExtraInformationKey;
+		}
 	}
 }
 
@@ -32,9 +53,9 @@ UInterchangeSourceNode::UInterchangeSourceNode()
 	ExtraInformation.Initialize(Attributes.ToSharedRef(), UE::Interchange::SourceNode::GetExtraInformationKey());
 }
 
-void UInterchangeSourceNode::InitializeSourceNode(const FString& UniqueID, const FString& DisplayLabel)
+void UInterchangeSourceNode::InitializeSourceNode(const FString& UniqueID, const FString& DisplayLabel, UInterchangeBaseNodeContainer* NodeContainer)
 {
-	InitializeNode(UniqueID, DisplayLabel, EInterchangeNodeContainerType::TranslatedAsset);
+	NodeContainer->SetupNode(this, UniqueID, DisplayLabel, EInterchangeNodeContainerType::TranslatedAsset);
 }
 
 FString UInterchangeSourceNode::GetTypeName() const
@@ -51,8 +72,7 @@ UInterchangeSourceNode* UInterchangeSourceNode::FindOrCreateUniqueInstance(UInte
 	if (!SourceNode)
 	{
 		SourceNode = NewObject<UInterchangeSourceNode>(NodeContainer, NAME_None);
-		SourceNode->InitializeNode(StaticUid, StaticUid, EInterchangeNodeContainerType::FactoryData);
-		NodeContainer->AddNode(SourceNode);
+		NodeContainer->SetupNode(SourceNode, StaticUid, StaticUid, EInterchangeNodeContainerType::FactoryData);
 	}
 
 	return SourceNode;
@@ -156,5 +176,42 @@ bool UInterchangeSourceNode::GetCustomAxisConversionInverseTransform(FTransform&
 bool UInterchangeSourceNode::SetCustomAxisConversionInverseTransform(const FTransform& AttributeValue)
 {
 	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(AxisConversionInverseTransform, FTransform);
+}
+
+bool UInterchangeSourceNode::GetCustomUseLegacySkeletalMeshBakeTransform(bool& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(UseLegacySkeletalMeshBakeTransform, bool);
+}
+bool UInterchangeSourceNode::SetCustomUseLegacySkeletalMeshBakeTransform(const bool& AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(UseLegacySkeletalMeshBakeTransform, bool);
+}
+
+bool UInterchangeSourceNode::GetCustomSubPathPrefix(FString& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(SubPathPrefix, FString);
+}
+bool UInterchangeSourceNode::SetCustomSubPathPrefix(const FString& AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(SubPathPrefix, FString);
+}
+
+bool UInterchangeSourceNode::GetCustomUseAssetTypeSubPathSuffix(bool& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(UseAssetTypeSubPathSuffix, bool);
+}
+bool UInterchangeSourceNode::SetCustomUseAssetTypeSubPathSuffix(const bool& AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(UseAssetTypeSubPathSuffix, bool);
+}
+
+INTERCHANGECORE_API bool UInterchangeSourceNode::GetCustomReimportStrategyFlags(uint8& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(ReimportStrategyFlags, uint8);
+}
+
+INTERCHANGECORE_API bool UInterchangeSourceNode::SetCustomReimportStrategyFlags(uint8 AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(ReimportStrategyFlags, uint8)
 }
 

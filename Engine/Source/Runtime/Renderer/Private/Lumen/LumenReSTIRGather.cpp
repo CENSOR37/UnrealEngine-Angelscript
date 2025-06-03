@@ -1018,14 +1018,17 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenReSTIRGather(
 			PermutationVector.Set<FLumenValidateReservoirsRGS::FHitLighting>(bUseHitLighting);
 			TShaderRef<FLumenValidateReservoirsRGS> RayGenerationShader = View.ShaderMap->GetShader<FLumenValidateReservoirsRGS>(PermutationVector);
 
-			AddLumenRayTraceDispatchPass(
+			AddStochasticLightingRayTraceDispatchPass(
 				GraphBuilder,
 				RDG_EVENT_NAME("ValidateReservoirs"),
 				RayGenerationShader,
 				Parameters,
+				Parameters->SharedParameters.TracingParameters.Scene,
+				Parameters->SharedParameters.NaniteRayTracing,
 				TemporalResamplingState.HistoryReservoirViewSize,
 				View,
-				bUseMinimalPayload);
+				bUseMinimalPayload,
+				ERDGPassFlags::Compute);
 		}
 	}
 
@@ -1057,14 +1060,17 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenReSTIRGather(
 		PermutationVector.Set<FLumenInitialSamplingRGS::FHitLighting>(bUseHitLighting);
 		TShaderRef<FLumenInitialSamplingRGS> RayGenerationShader = View.ShaderMap->GetShader<FLumenInitialSamplingRGS>(PermutationVector);
 
-		AddLumenRayTraceDispatchPass(
+		AddStochasticLightingRayTraceDispatchPass(
 			GraphBuilder,
 			RDG_EVENT_NAME("InitialSampling %ux%u", ReSTIRParameters.ReservoirViewSize.X, ReSTIRParameters.ReservoirViewSize.Y),
 			RayGenerationShader,
 			Parameters,
+			Parameters->SharedParameters.TracingParameters.Scene,
+			Parameters->SharedParameters.NaniteRayTracing,
 			ReSTIRParameters.ReservoirViewSize,
 			View,
-			bUseMinimalPayload);
+			bUseMinimalPayload,
+			ERDGPassFlags::Compute);
 	}
 
 	const bool bUseTemporalResampling = GLumenReSTIRTemporalResampling != 0 && View.ViewState;

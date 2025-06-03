@@ -12,18 +12,20 @@
 #include "InstanceDataSceneProxy.h"
 #include "InstancedStaticMeshSceneProxyDesc.h"
 #include "NaniteSceneProxy.h"
+#include "PrimitiveSceneDesc.h"
+#include "PrimitiveSceneProxyDesc.h"
 #include "SceneInterface.h"
 #include "StaticMeshSceneProxyDesc.h"
 #include "Engine/StaticMesh.h"
 #include "Serialization/ArchiveCrc32.h"
 #include "VT/RuntimeVirtualTexture.h"
 
-UPCGManagedProceduralISMComponent* PCGManagedProceduralISMComponent::GetOrCreateManagedProceduralISMC(AActor* InTargetActor, UPCGComponent* InSourceComponent, uint64 InSettingsUID, const FPCGProceduralISMCBuilderParameters& InParams)
+UPCGManagedProceduralISMComponent* PCGManagedProceduralISMComponent::GetOrCreateManagedProceduralISMC(AActor* InTargetActor, UPCGComponent* InSourceComponent, uint64 InSettingsUID, const FPCGProceduralISMCBuilderParameters& InParams, FPCGContext* OptionalContext)
 {
 	check(InTargetActor && InSourceComponent);
 
-	const UStaticMesh* StaticMesh = InParams.Descriptor.StaticMesh;
-	if (!StaticMesh)
+	const UStaticMesh* StaticMesh = InParams.Descriptor.StaticMesh.Get();
+	if (!ensure(StaticMesh))
 	{
 		return nullptr;
 	}
@@ -89,7 +91,10 @@ UPCGManagedProceduralISMComponent* PCGManagedProceduralISMComponent::GetOrCreate
 	ISMC->RegisterComponent();
 	InTargetActor->AddInstanceComponent(ISMC);
 
-	ISMC->AttachToComponent(InTargetActor->GetRootComponent(), FAttachmentTransformRules(EAttachmentRule::KeepRelative, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, false));
+	if (!ISMC->AttachToComponent(InTargetActor->GetRootComponent(), FAttachmentTransformRules(EAttachmentRule::KeepRelative, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, false)))
+	{
+		PCGLog::Component::LogComponentAttachmentFailedWarning(OptionalContext);
+	}
 
 	// Create managed resource on source component
 	UPCGManagedProceduralISMComponent* Resource = NewObject<UPCGManagedProceduralISMComponent>(InSourceComponent);
@@ -118,10 +123,11 @@ FPCGProceduralISMComponentDescriptor::FPCGProceduralISMComponentDescriptor()
 
 FPCGProceduralISMComponentDescriptor& FPCGProceduralISMComponentDescriptor::operator=(const FPCGSoftISMComponentDescriptor& Other)
 {
+	InstanceMinDrawDistance = Other.InstanceMinDrawDistance;
 	InstanceStartCullDistance = Other.InstanceStartCullDistance;
 	InstanceEndCullDistance = Other.InstanceEndCullDistance;
 	OverlayMaterial = Other.OverlayMaterial.LoadSynchronous();
-	StaticMesh = Other.StaticMesh.LoadSynchronous();
+	StaticMesh = Other.StaticMesh;
 	ComponentTags = Other.ComponentTags;
 	Mobility = Other.Mobility;
 	VirtualTextureRenderPassType = Other.VirtualTextureRenderPassType;
@@ -145,6 +151,9 @@ FPCGProceduralISMComponentDescriptor& FPCGProceduralISMComponentDescriptor::oper
 	WorldPositionOffsetDisableDistance = Other.WorldPositionOffsetDisableDistance;
 	ShadowCacheInvalidationBehavior = Other.ShadowCacheInvalidationBehavior;
 	DetailMode = Other.DetailMode;
+	bVisibleInRayTracing = Other.bVisibleInRayTracing;
+	RayTracingGroupId = Other.RayTracingGroupId;
+	RayTracingGroupCullingPriority = Other.RayTracingGroupCullingPriority;
 
 	Algo::Transform(Other.OverrideMaterials, OverrideMaterials, [](const TSoftObjectPtr<UMaterialInterface>& OverrideMaterial)
 	{
@@ -161,13 +170,14 @@ FPCGProceduralISMComponentDescriptor& FPCGProceduralISMComponentDescriptor::oper
 
 void FPCGProceduralISMComponentDescriptor::InitComponent(UPCGProceduralISMComponent* InProceduralISMComponent) const
 {
-	InProceduralISMComponent->SetStaticMesh(StaticMesh);
+	InProceduralISMComponent->SetStaticMesh(StaticMesh.Get());
 	InProceduralISMComponent->OverrideMaterials = OverrideMaterials;
 	InProceduralISMComponent->OverlayMaterial = OverlayMaterial;
 	InProceduralISMComponent->RuntimeVirtualTextures = RuntimeVirtualTextures;
 	InProceduralISMComponent->SetNumInstances(NumInstances);
 	InProceduralISMComponent->SetNumCustomDataFloats(NumCustomFloats);
-	InProceduralISMComponent->SetLocalBounds(LocalBounds);
+	InProceduralISMComponent->SetBounds(WorldBounds);
+	InProceduralISMComponent->SetMinDrawDistance(InstanceMinDrawDistance);
 	InProceduralISMComponent->SetCullDistances(InstanceStartCullDistance, InstanceEndCullDistance);
 	InProceduralISMComponent->ComponentTags = ComponentTags;
 	InProceduralISMComponent->Mobility = Mobility;
@@ -192,6 +202,9 @@ void FPCGProceduralISMComponentDescriptor::InitComponent(UPCGProceduralISMCompon
 	InProceduralISMComponent->WorldPositionOffsetDisableDistance = WorldPositionOffsetDisableDistance;
 	InProceduralISMComponent->ShadowCacheInvalidationBehavior = ShadowCacheInvalidationBehavior;
 	InProceduralISMComponent->DetailMode = DetailMode;
+	InProceduralISMComponent->bVisibleInRayTracing = bVisibleInRayTracing;
+	InProceduralISMComponent->RayTracingGroupId = RayTracingGroupId;
+	InProceduralISMComponent->RayTracingGroupCullingPriority = RayTracingGroupCullingPriority;
 }
 
 void FPCGProceduralISMComponentDescriptor::InitFrom(UPCGProceduralISMComponent* InProceduralISMComponent)
@@ -202,7 +215,8 @@ void FPCGProceduralISMComponentDescriptor::InitFrom(UPCGProceduralISMComponent* 
 	RuntimeVirtualTextures = InProceduralISMComponent->RuntimeVirtualTextures;
 	NumInstances = InProceduralISMComponent->GetNumInstances();
 	NumCustomFloats = InProceduralISMComponent->GetNumCustomDataFloats();
-	InProceduralISMComponent->GetLocalBounds(LocalBounds);
+	InProceduralISMComponent->GetBounds(WorldBounds);
+	InstanceMinDrawDistance = InProceduralISMComponent->MinDrawDistance;
 	InProceduralISMComponent->GetCullDistances(InstanceStartCullDistance, InstanceEndCullDistance);
 	ComponentTags = InProceduralISMComponent->ComponentTags;
 	Mobility = InProceduralISMComponent->Mobility;
@@ -227,6 +241,9 @@ void FPCGProceduralISMComponentDescriptor::InitFrom(UPCGProceduralISMComponent* 
 	WorldPositionOffsetDisableDistance = InProceduralISMComponent->WorldPositionOffsetDisableDistance;
 	ShadowCacheInvalidationBehavior = InProceduralISMComponent->ShadowCacheInvalidationBehavior;
 	DetailMode = InProceduralISMComponent->DetailMode;
+	bVisibleInRayTracing = InProceduralISMComponent->bVisibleInRayTracing;
+	RayTracingGroupId = InProceduralISMComponent->RayTracingGroupId;
+	RayTracingGroupCullingPriority = InProceduralISMComponent->RayTracingGroupCullingPriority;
 }
 
 uint32 FPCGProceduralISMComponentDescriptor::ComputeHash() const
@@ -253,7 +270,8 @@ bool FPCGProceduralISMComponentDescriptor::operator==(const FPCGProceduralISMCom
 		&& RuntimeVirtualTextures == Other.RuntimeVirtualTextures
 		&& NumInstances == Other.NumInstances
 		&& NumCustomFloats == Other.NumCustomFloats
-		&& LocalBounds == Other.LocalBounds
+		&& WorldBounds == Other.WorldBounds
+		&& InstanceMinDrawDistance == Other.InstanceMinDrawDistance
 		&& InstanceStartCullDistance == Other.InstanceStartCullDistance
 		&& InstanceEndCullDistance == Other.InstanceEndCullDistance
 		&& ComponentTags == Other.ComponentTags
@@ -278,7 +296,10 @@ bool FPCGProceduralISMComponentDescriptor::operator==(const FPCGProceduralISMCom
 		&& bReverseCulling == Other.bReverseCulling
 		&& WorldPositionOffsetDisableDistance == Other.WorldPositionOffsetDisableDistance
 		&& ShadowCacheInvalidationBehavior == Other.ShadowCacheInvalidationBehavior
-		&& DetailMode == Other.DetailMode;
+		&& DetailMode == Other.DetailMode
+		&& bVisibleInRayTracing == Other.bVisibleInRayTracing
+		&& RayTracingGroupId == Other.RayTracingGroupId
+		&& RayTracingGroupCullingPriority == Other.RayTracingGroupCullingPriority;
 }
 
 UPCGProceduralISMComponent::UPCGProceduralISMComponent(const FObjectInitializer& ObjectInitializer)
@@ -287,7 +308,6 @@ UPCGProceduralISMComponent::UPCGProceduralISMComponent(const FObjectInitializer&
 	// Disable unsupported rendering features (currently require instance data on CPU).
 	bAffectDynamicIndirectLighting = false;
 	bAffectDistanceFieldLighting = false;
-	bVisibleInRayTracing = false;
 
 	BodyInstance.bSimulatePhysics = false;
 	SetGenerateOverlapEvents(false);
@@ -311,6 +331,18 @@ UPCGProceduralISMComponent::UPCGProceduralISMComponent(const FObjectInitializer&
 		StatId = StatObject->GetStatID(true);
 	}
 #endif
+}
+
+void UPCGProceduralISMComponent::PostLoad()
+{
+	Super::PostLoad();
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (LocalBounds.IsValid)
+	{
+		WorldBounds = LocalBounds.TransformBy(GetComponentTransform());
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 #if WITH_EDITOR
@@ -351,30 +383,8 @@ FPrimitiveSceneProxy* UPCGProceduralISMComponent::CreateStaticMeshSceneProxy(Nan
 		return nullptr;
 	}
 
-	FInstanceSceneDataBuffers InstanceSceneDataBuffers(/*InbInstanceDataIsGPUOnly=*/true);
-	{
-		FInstanceSceneDataBuffers::FAccessTag AccessTag(PointerHash(this));
-		FInstanceSceneDataBuffers::FWriteView ProxyData = InstanceSceneDataBuffers.BeginWriteAccess(AccessTag);
-
-		InstanceSceneDataBuffers.SetPrimitiveLocalToWorld(GetRenderMatrix(), AccessTag);
-
-		ProxyData.NumInstancesGPUOnly = GetNumInstances();
-		ProxyData.NumCustomDataFloats = GetNumCustomDataFloats();
-		ProxyData.InstanceLocalBounds.SetNum(1);
-		ProxyData.InstanceLocalBounds[0] = GetStaticMesh()->GetBounds();
-
-		ProxyData.Flags.bHasPerInstanceCustomData = ProxyData.NumCustomDataFloats > 0;
-
-		InstanceSceneDataBuffers.EndWriteAccess(AccessTag);
-		InstanceSceneDataBuffers.ValidateData();
-	}
-
 	FInstancedStaticMeshSceneProxyDesc Desc;
-	Desc.InitializeFromStaticMeshComponent(this);
-	Desc.InstanceDataSceneProxy = MakeShared<FInstanceDataSceneProxy, ESPMode::ThreadSafe>(MoveTemp(InstanceSceneDataBuffers));
-	Desc.InstanceStartCullDistance = InstanceStartCullDistance;
-	Desc.InstanceEndCullDistance = InstanceEndCullDistance;
-	Desc.bUseGpuLodSelection = true;
+	GetSceneProxyDesc(Desc);
 
 	if (bCreateNanite)
 	{
@@ -388,14 +398,7 @@ FPrimitiveSceneProxy* UPCGProceduralISMComponent::CreateStaticMeshSceneProxy(Nan
 
 FPrimitiveSceneProxy* UPCGProceduralISMComponent::CreateSceneProxy()
 {
-	// Verify that both mesh and instance data is valid before using it.
-	const bool bIsMeshAndInstanceDataValid =
-		NumInstances > 0 &&
-		GetStaticMesh() &&
-		GetStaticMesh()->IsCompiling() == false &&
-		GetStaticMesh()->HasValidRenderData();
-
-	if (!bIsMeshAndInstanceDataValid)
+	if (NumInstances <= 0)
 	{
 		return nullptr;
 	}
@@ -413,7 +416,7 @@ FMatrix UPCGProceduralISMComponent::GetRenderMatrix() const
 
 FBoxSphereBounds UPCGProceduralISMComponent::CalcBounds(const FTransform& BoundTransform) const
 {
-	return LocalBounds.TransformBy(BoundTransform);
+	return WorldBounds.InverseTransformBy(GetComponentTransform().Inverse() * BoundTransform);
 }
 
 #if WITH_EDITOR
@@ -469,6 +472,61 @@ void UPCGProceduralISMComponent::SetCullDistances(int32 InStartCullDistance, int
 	}
 }
 
+void UPCGProceduralISMComponent::SetMinDrawDistance(int32 InMinDrawDistance)
+{
+	if (InstanceMinDrawDistance != InMinDrawDistance)
+	{
+		InstanceMinDrawDistance = InMinDrawDistance;
+
+		if (GetScene() && SceneProxy)
+		{
+			GetScene()->UpdatePrimitiveDrawDistance(this, InMinDrawDistance, /*MaxDrawDistance=*/0, /*VirtualTextureMaxDrawDistance=*/0);
+		}
+	}
+}
+
+void UPCGProceduralISMComponent::GetSceneProxyDesc(FInstancedStaticMeshSceneProxyDesc& OutSceneProxyDesc) const
+{
+	FInstanceSceneDataBuffers InstanceSceneDataBuffers(/*InbInstanceDataIsGPUOnly=*/true);
+	{
+		FInstanceSceneDataBuffers::FAccessTag AccessTag(PointerHash(this));
+		FInstanceSceneDataBuffers::FWriteView ProxyData = InstanceSceneDataBuffers.BeginWriteAccess(AccessTag);
+
+		InstanceSceneDataBuffers.SetPrimitiveLocalToWorld(GetRenderMatrix(), AccessTag);
+
+		ProxyData.NumInstancesGPUOnly = GetNumInstances();
+		ProxyData.NumCustomDataFloats = GetNumCustomDataFloats();
+		ProxyData.InstanceLocalBounds.SetNum(1);
+		ProxyData.InstanceLocalBounds[0] = GetStaticMesh()->GetBounds();
+
+		ProxyData.Flags.bHasPerInstanceCustomData = ProxyData.NumCustomDataFloats > 0;
+
+		InstanceSceneDataBuffers.EndWriteAccess(AccessTag);
+		InstanceSceneDataBuffers.ValidateData();
+	}
+
+	OutSceneProxyDesc.InitializeFromStaticMeshComponent(this);
+	OutSceneProxyDesc.InstanceDataSceneProxy = MakeShared<FInstanceDataSceneProxy, ESPMode::ThreadSafe>(MoveTemp(InstanceSceneDataBuffers));
+	OutSceneProxyDesc.InstanceMinDrawDistance = InstanceMinDrawDistance;
+	OutSceneProxyDesc.InstanceStartCullDistance = InstanceStartCullDistance;
+	OutSceneProxyDesc.InstanceEndCullDistance = InstanceEndCullDistance;
+	OutSceneProxyDesc.bUseGpuLodSelection = true;
+}
+
+void UPCGProceduralISMComponent::BuildSceneDesc(FPrimitiveSceneProxyDesc* InSceneProxyDesc, FPrimitiveSceneDesc& OutPrimitiveSceneDesc)
+{
+	check(InSceneProxyDesc);
+
+	OutPrimitiveSceneDesc.SceneProxy = GetSceneProxy();
+	OutPrimitiveSceneDesc.ProxyDesc = InSceneProxyDesc;
+	OutPrimitiveSceneDesc.PrimitiveSceneData = &GetSceneData();
+	OutPrimitiveSceneDesc.RenderMatrix = GetRenderMatrix();
+	OutPrimitiveSceneDesc.AttachmentRootPosition = GetComponentLocation();
+	OutPrimitiveSceneDesc.Bounds = WorldBounds;
+	OutPrimitiveSceneDesc.LocalBounds = GetLocalBounds();
+	OutPrimitiveSceneDesc.Mobility = InSceneProxyDesc->Mobility;
+}
+
 void UPCGProceduralISMComponent::ValidateComponentSetup()
 {
 	if (bAffectDynamicIndirectLighting)
@@ -481,12 +539,6 @@ void UPCGProceduralISMComponent::ValidateComponentSetup()
 	{
 		UE_LOG(LogPCG, Warning, TEXT("Affecting distance field lighting is not currently supported by PCGProceduralISMComponent, disabling."));
 		bAffectDistanceFieldLighting = false;
-	}
-
-	if (bVisibleInRayTracing)
-	{
-		UE_LOG(LogPCG, Warning, TEXT("Ray tracing is not currently supported by PCGProceduralISMComponent, disabling."));
-		bVisibleInRayTracing = false;
 	}
 }
 
@@ -512,7 +564,7 @@ void UPCGProceduralISMComponent::OnRenderStateDirty(UActorComponent& InComponent
 	{
 		bool bManagesThis = false;
 
-		if (InComponent->bGenerated && InComponent->AreProceduralInstancesInUse())
+		if (InComponent->bGenerated && InComponent->AreProceduralInstancesInUse() && InComponent->AreManagedResourcesAccessible())
 		{
 			InComponent->ForEachManagedResource([this, InComponent, &bManagesThis](UPCGManagedResource* InResource)
 			{
@@ -579,11 +631,21 @@ void UPCGProceduralISMComponent::SetNumCustomDataFloats(int32 InNumCustomDataFlo
 	}
 }
 
-void UPCGProceduralISMComponent::SetLocalBounds(const FBox& InLocalBounds)
+FBox UPCGProceduralISMComponent::GetLocalBounds()
 {
-	if (InLocalBounds != LocalBounds)
+	return WorldBounds.InverseTransformBy(GetComponentTransform());
+}
+
+void UPCGProceduralISMComponent::GetBounds(FBox& OutWorldBounds)
+{
+	OutWorldBounds = WorldBounds;
+}
+
+void UPCGProceduralISMComponent::SetBounds(const FBox& InWorldBounds)
+{
+	if (InWorldBounds != WorldBounds)
 	{
-		LocalBounds = InLocalBounds;
+		WorldBounds = InWorldBounds;
 		MarkRenderStateDirty();
 	}
 }
@@ -603,12 +665,6 @@ void UPCGManagedProceduralISMComponent::PostLoad()
 
 	// Cache raw ptr
 	GetComponent();
-}
-
-void UPCGManagedProceduralISMComponent::ForgetComponent()
-{
-	Super::ForgetComponent();
-	CachedRawComponentPtr = nullptr;
 }
 
 void UPCGManagedProceduralISMComponent::SetDescriptor(const FPCGProceduralISMComponentDescriptor& InDescriptor)
@@ -706,25 +762,11 @@ void UPCGManagedProceduralISMComponent::SetRootLocation(const FVector& InRootLoc
 
 UPCGProceduralISMComponent* UPCGManagedProceduralISMComponent::GetComponent() const
 {
-	if (!CachedRawComponentPtr)
-	{
-		UPCGProceduralISMComponent* GeneratedComponentPtr = Cast<UPCGProceduralISMComponent>(GeneratedComponent.Get());
-
-		// Implementation note:
-		// There is no surefire way to make sure that we can use the raw pointer UNLESS it is from the same owner
-		if (GeneratedComponentPtr && Cast<UPCGComponent>(GetOuter()) && GeneratedComponentPtr->GetOwner() == Cast<UPCGComponent>(GetOuter())->GetOwner())
-		{
-			CachedRawComponentPtr = GeneratedComponentPtr;
-		}
-
-		return GeneratedComponentPtr;
-	}
-
-	return CachedRawComponentPtr;
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGManagedProceduralISMComponent::GetComponent);
+	return Cast<UPCGProceduralISMComponent>(GeneratedComponent.Get());
 }
 
 void UPCGManagedProceduralISMComponent::SetComponent(UPCGProceduralISMComponent* InComponent)
 {
 	GeneratedComponent = InComponent;
-	CachedRawComponentPtr = InComponent;
 }

@@ -47,7 +47,7 @@ namespace mu
 	}
 
 	template< unsigned (*BLEND_FUNC)(unsigned,unsigned), bool CLAMP >
-    inline void BufferLayerColour(Image* ResultImage, const Image* BaseImage, FVector4f Color)
+    inline void BufferLayerColour(FImage* ResultImage, const FImage* BaseImage, FVector4f Color)
 	{
         check(ResultImage->GetFormat() == BaseImage->GetFormat());
         check(ResultImage->GetSizeX() == BaseImage->GetSizeX());
@@ -73,25 +73,25 @@ namespace mu
 
 			switch (BaseFormat)
 			{
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
 				check(BytesPerElem == 1);
 				Private::BufferLayerColourGenericChannel<1, BLEND_FUNC, CLAMP>(ResultView.GetData(), BaseView.GetData(), NumElems, ColorValue);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				check(BytesPerElem == 3);
 				Private::BufferLayerColourGenericChannel<3, BLEND_FUNC, CLAMP>(ResultView.GetData(), BaseView.GetData(), NumElems, ColorValue);
 				break;
 			}
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				check(BytesPerElem == 4);
 				Private::BufferLayerColourGenericChannel<4, BLEND_FUNC, CLAMP>(ResultView.GetData(), BaseView.GetData(), NumElems, ColorValue);
 				break;
 			}
-			case EImageFormat::IF_BGRA_UBYTE:
+			case EImageFormat::BGRA_UByte:
 			{
 				check(BytesPerElem == 4);
 				FIntVector BGRAColorValue = FIntVector(ColorValue.Z, ColorValue.Y, ColorValue.X);
@@ -118,7 +118,7 @@ namespace mu
 
 
 	template< uint32 (*BLEND_FUNC)(uint32, uint32) >
-	inline void BufferLayerColour(Image* ResultImage, const Image* BaseImage, FVector4f Color)
+	inline void BufferLayerColour(FImage* ResultImage, const FImage* BaseImage, FVector4f Color)
 	{
 		bool bIsClampNeeded = IsAnyComponentLargerThan1(Color);
 		if (bIsClampNeeded)
@@ -171,7 +171,7 @@ namespace mu
 	template<
 		uint32 (*BLEND_FUNC)(uint32, uint32), 
 		bool CLAMP>
-    inline void BufferLayerColourFromAlpha(Image* ResultImage, const Image* BaseImage, FVector4f Color)
+    inline void BufferLayerColourFromAlpha(FImage* ResultImage, const FImage* BaseImage, FVector4f Color)
 	{
         check(ResultImage->GetFormat() == BaseImage->GetFormat());
         check(ResultImage->GetSizeX() == BaseImage->GetSizeX());
@@ -197,25 +197,25 @@ namespace mu
 			const int32 NumElems = ResultView.Num() / BytesPerElem;
 			switch (BaseFormat)
 			{
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
 				check(BytesPerElem == 1);
 				Private::BufferLayerColourFromAlphaGenericChannel<1, BLEND_FUNC, CLAMP>(ResultView.GetData(), BaseView.GetData(), NumElems, ColorValue);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				check(BytesPerElem == 3);
 				Private::BufferLayerColourFromAlphaGenericChannel<3, BLEND_FUNC, CLAMP>(ResultView.GetData(), BaseView.GetData(), NumElems, ColorValue);
 				break;
 			}
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				check(BytesPerElem == 4);
 				Private::BufferLayerColourFromAlphaGenericChannel<4, BLEND_FUNC, CLAMP>(ResultView.GetData(), BaseView.GetData(), NumElems, ColorValue);
 				break;
 			}
-			case EImageFormat::IF_BGRA_UBYTE:
+			case EImageFormat::BGRA_UByte:
 			{
 				check(BytesPerElem == 4);
 				FIntVector BGRAColorValues = FIntVector(ColorValue.Z, ColorValue.Y, ColorValue.X);
@@ -242,7 +242,7 @@ namespace mu
 
 
 	template<uint32 (*BLEND_FUNC)(uint32, uint32)>
-	inline void BufferLayerColourFromAlpha(Image* ResultImage, const Image* BaseImage, FVector4f Color)
+	inline void BufferLayerColourFromAlpha(FImage* ResultImage, const FImage* BaseImage, FVector4f Color)
 	{
 		bool bIsClampNeeded = IsAnyComponentLargerThan1(Color);
 		if (bIsClampNeeded)
@@ -264,7 +264,7 @@ namespace mu
 		uint32 CHANNELS_TO_BLEND,
 		// Number of total channels in the base image
 		int32 BASE_CHANNEL_STRIDE>
-    inline void BufferLayerColourFormat(Image* DestImage, const Image* BaseImage, const Image* MaskImage, FVector4f Col, uint32 BaseChannelOffset, uint8 ColorChannelOffset, bool bOnlyFirstLOD)
+    inline void BufferLayerColourFormat(FImage* DestImage, const FImage* BaseImage, const FImage* MaskImage, FVector4f Col, uint32 BaseChannelOffset, uint8 ColorChannelOffset, bool bOnlyFirstLOD)
 	{
 		check(CHANNELS_TO_BLEND + BaseChannelOffset <= BASE_CHANNEL_STRIDE);
 		check(DestImage->GetLODCount() <= BaseImage->GetLODCount());
@@ -276,7 +276,7 @@ namespace mu
 
 		int32 NumLODs = bOnlyFirstLOD ? 1 : BaseImage->GetLODCount();
 
-        const bool bIsMaskUncompressed = (MaskFormat == EImageFormat::IF_L_UBYTE);
+        const bool bIsMaskUncompressed = (MaskFormat == EImageFormat::L_UByte);
 
 		constexpr uint32 NumColorChannels = FMath::Min(CHANNELS_TO_BLEND, 3u);
 		check(NumColorChannels + ColorChannelOffset < 4);
@@ -313,6 +313,12 @@ namespace mu
 				const uint8* BaseBuf = BaseBatchView.GetData() + BaseChannelOffset;
 				const uint8* MaskBuf = MaskBatchView.GetData();
 				uint8* DestBuf = DestBatchView.GetData() + BaseChannelOffset;
+
+				// This could happen in case of missing data files.
+				if (!BaseBatchView.GetData() || !MaskBuf || !DestBatchView.GetData())
+				{
+					return;
+				}
 
 				const int32 NumElems = BaseBatchView.Num() / BytesPerElem;
 				check(NumElems == MaskBatchView.Num());
@@ -352,7 +358,7 @@ namespace mu
 				ParallelFor(NumBatches, ProcessBatch);
 			}
         }
-        else if (MaskFormat == EImageFormat::IF_L_UBYTE_RLE)
+        else if (MaskFormat == EImageFormat::L_UByteRLE)
         {
             int32 Rows = BaseImage->GetSizeY();
             int32 Width = BaseImage->GetSizeX();
@@ -362,6 +368,12 @@ namespace mu
                 const uint8* BaseBuf = BaseImage->GetLODData(Lod);
                 const uint8* MaskBuf = MaskImage->GetLODData(Lod);
 				uint8* DestBuf = DestImage->GetLODData(Lod);
+
+				// This could happen in case of missing data files.
+				if (!BaseBuf || !MaskBuf || !DestBuf)
+				{
+					continue;
+				}
 
 				// Remove RLE header, mip size and row sizes.
 				MaskBuf += sizeof(uint32);
@@ -497,38 +509,38 @@ namespace mu
 		uint32 (*BLEND_FUNC_MASKED)(uint32,uint32,uint32),
 		uint32 (*BLEND_FUNC)(uint32,uint32),
 		bool CLAMP>
-    inline void BufferLayerColour(Image* ResultImage, const Image* BaseImage, const Image* MaskImage, FVector4f Col)
+    inline void BufferLayerColour(FImage* ResultImage, const FImage* BaseImage, const FImage* MaskImage, FVector4f Col)
 	{
 		check(BaseImage->GetSizeX() == MaskImage->GetSizeX());
 		check(BaseImage->GetSizeY() == MaskImage->GetSizeY());
-		check(MaskImage->GetFormat() == EImageFormat::IF_L_UBYTE ||
-			  MaskImage->GetFormat() == EImageFormat::IF_L_UBYTE_RLE);
+		check(MaskImage->GetFormat() == EImageFormat::L_UByte ||
+			  MaskImage->GetFormat() == EImageFormat::L_UByteRLE);
 
 		const bool bValid = (BaseImage->GetSizeX() == MaskImage->GetSizeX()) &&
 						    (BaseImage->GetSizeY() == MaskImage->GetSizeY()) &&
-							(MaskImage->GetFormat() == EImageFormat::IF_L_UBYTE || MaskImage->GetFormat() == EImageFormat::IF_L_UBYTE_RLE);
+							(MaskImage->GetFormat() == EImageFormat::L_UByte || MaskImage->GetFormat() == EImageFormat::L_UByteRLE);
 		if (!bValid)
 		{
 			return;
 		}
 
 		EImageFormat BaseFormat = BaseImage->GetFormat();
-		if (BaseFormat == EImageFormat::IF_RGB_UBYTE)
+		if (BaseFormat == EImageFormat::RGB_UByte)
 		{
 			BufferLayerColourFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, 3, 3>(ResultImage, BaseImage, MaskImage, Col, 0, 0, false);
 		}
-        else if (BaseFormat == EImageFormat::IF_RGBA_UBYTE)
+        else if (BaseFormat == EImageFormat::RGBA_UByte)
         {
             BufferLayerColourFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, 3, 4>(ResultImage, BaseImage, MaskImage, Col, 0, 0, false);
         }
-        else if (BaseFormat == EImageFormat::IF_BGRA_UBYTE)
+        else if (BaseFormat == EImageFormat::BGRA_UByte)
         {
             float Temp = Col[0];
             Col[0] = Col[2];
             Col[2] = Temp;
             BufferLayerColourFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, 3, 4>(ResultImage, BaseImage, MaskImage, Col, 0, 0, false);
         }
-        else if (BaseFormat == EImageFormat::IF_L_UBYTE)
+        else if (BaseFormat == EImageFormat::L_UByte)
 		{
 			BufferLayerColourFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, 1, 1>(ResultImage, BaseImage, MaskImage, Col, 0, 0, false);
 		}
@@ -542,7 +554,7 @@ namespace mu
 	template< 
 		uint32 (*BLEND_FUNC_MASKED)(uint32, uint32, uint32),
 		uint32 (*BLEND_FUNC)(uint32, uint32)>
-	inline void BufferLayerColour(Image* DestImage, const Image* BaseImage, const Image* MaskImage, FVector4f Col)
+	inline void BufferLayerColour(FImage* DestImage, const FImage* BaseImage, const FImage* MaskImage, FVector4f Col)
 	{
 		bool bIsClampNeeded = IsAnyComponentLargerThan1(Col);
 		if (bIsClampNeeded)
@@ -566,7 +578,7 @@ namespace mu
 		uint32 CHANNELS_TO_BLEND,
 		// Number of total channels in the base image
 		int32 BASE_CHANNEL_STRIDE>
-	inline void BufferLayerColourFormatInPlace(Image* BaseImage, FVector4f Color, uint32 BaseChannelOffset, uint8 ColorChannelOffset, bool bOnlyFirstLOD)
+	inline void BufferLayerColourFormatInPlace(FImage* BaseImage, FVector4f Color, uint32 BaseChannelOffset, uint8 ColorChannelOffset, bool bOnlyFirstLOD)
 	{
 		FUintVector4 TopColor = FUintVector4(Color.X * 255.0f, Color.Y * 255.0f, Color.Z * 255.0f, Color.W * 255.0f);
 
@@ -623,23 +635,23 @@ namespace mu
 		uint32 (*BLEND_FUNC)(uint32, uint32), 
 		bool CLAMP, 
 		uint32 CHANNEL_COUNT>
-	inline void BufferLayerColourInPlace(Image* BaseImage, FVector4f Col, bool bOnlyOneMip, uint32 BaseOffset, uint8 ColOffset)
+	inline void BufferLayerColourInPlace(FImage* BaseImage, FVector4f Col, bool bOnlyOneMip, uint32 BaseOffset, uint8 ColOffset)
 	{
 		EImageFormat BaseFormat = BaseImage->GetFormat();
 
-		if (BaseFormat == EImageFormat::IF_RGB_UBYTE)
+		if (BaseFormat == EImageFormat::RGB_UByte)
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 3);
 			BufferLayerColourFormatInPlace<BLEND_FUNC, CLAMP, CHANNEL_COUNT, 3>
 					(BaseImage, Col, BaseOffset, ColOffset, bOnlyOneMip);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGBA_UBYTE)
+		else if (BaseFormat == EImageFormat::RGBA_UByte)
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 4);
 			BufferLayerColourFormatInPlace<BLEND_FUNC, CLAMP, CHANNEL_COUNT, 4>
 					(BaseImage, Col, BaseOffset, ColOffset, bOnlyOneMip);
 		}
-		else if (BaseFormat == EImageFormat::IF_BGRA_UBYTE)
+		else if (BaseFormat == EImageFormat::BGRA_UByte)
 		{
 			float Temp = Col[0];
 			Col[0] = Col[2];
@@ -648,7 +660,7 @@ namespace mu
 					(BaseImage, Col, BaseOffset, ColOffset, bOnlyOneMip);
 		}
 
-		else if (BaseFormat == EImageFormat::IF_L_UBYTE)
+		else if (BaseFormat == EImageFormat::L_UByte)
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 1);
 			BufferLayerColourFormatInPlace< BLEND_FUNC, CLAMP, CHANNEL_COUNT, 1>
@@ -664,7 +676,7 @@ namespace mu
 	template< 
 		uint32 (*BLEND_FUNC)(uint32, uint32), 
 		uint32 CHANNEL_COUNT>
-	inline void BufferLayerColourInPlace(Image* BaseImage, FVector4f Color, bool bOnlyOneMip, uint32 BaseOffset, uint8 ColorOffset)
+	inline void BufferLayerColourInPlace(FImage* BaseImage, FVector4f Color, bool bOnlyOneMip, uint32 BaseOffset, uint8 ColorOffset)
 	{
 		bool bIsClampNeeded = IsAnyComponentLargerThan1(Color);
 		if (bIsClampNeeded)
@@ -683,26 +695,26 @@ namespace mu
 		uint32 (*BLEND_FUNC)(uint32, uint32), 
 		bool CLAMP, 
 		int32 CHANNEL_COUNT>
-	inline void BufferLayerColourInPlace(Image* BaseImage, const Image* MaskImage, FVector4f Color, bool bOnlyOneMip, uint32 BaseOffset, uint8 ColorOffset)
+	inline void BufferLayerColourInPlace(FImage* BaseImage, const FImage* MaskImage, FVector4f Color, bool bOnlyOneMip, uint32 BaseOffset, uint8 ColorOffset)
 	{
 		check(BaseImage->GetSizeX() == MaskImage->GetSizeX());
 		check(BaseImage->GetSizeY() == MaskImage->GetSizeY());
 
 		EImageFormat BaseFormat = BaseImage->GetFormat();
 
-		if (BaseFormat == EImageFormat::IF_RGB_UBYTE)
+		if (BaseFormat == EImageFormat::RGB_UByte)
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 3);
 			BufferLayerColourFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, CHANNEL_COUNT, 3>
 					(BaseImage, BaseImage, MaskImage, Color, BaseOffset, ColorOffset, bOnlyOneMip);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGBA_UBYTE)
+		else if (BaseFormat == EImageFormat::RGBA_UByte)
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 4);
 			BufferLayerColourFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, CHANNEL_COUNT, 4>
 					(BaseImage, BaseImage, MaskImage, Color, BaseOffset, ColorOffset, bOnlyOneMip);
 		}
-		else if (BaseFormat == EImageFormat::IF_BGRA_UBYTE)
+		else if (BaseFormat == EImageFormat::BGRA_UByte)
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 4);
 			float Temp = Color[0];
@@ -712,7 +724,7 @@ namespace mu
 			BufferLayerColourFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, CHANNEL_COUNT, 4>
 					(BaseImage, BaseImage, MaskImage, Color, BaseOffset, ColorOffset, bOnlyOneMip);
 		}
-		else if (BaseFormat == EImageFormat::IF_L_UBYTE)
+		else if (BaseFormat == EImageFormat::L_UByte)
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 1);
 			BufferLayerColourFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, CHANNEL_COUNT, 1>
@@ -727,7 +739,7 @@ namespace mu
 	template< 
 		uint32 (*BLEND_FUNC_MASKED)(uint32, uint32, uint32), 
 		uint32 (*BLEND_FUNC)(uint32, uint32), uint32 CHANNEL_COUNT>
-	inline void BufferLayerColourInPlace(Image* BaseImage, const Image* MaskImage, FVector4f Color, bool bOnlyOneMip, uint32 BaseOffset, uint8 ColorOffset)
+	inline void BufferLayerColourInPlace(FImage* BaseImage, const FImage* MaskImage, FVector4f Color, bool bOnlyOneMip, uint32 BaseOffset, uint8 ColorOffset)
 	{
 		bool bIsClampNeeded = IsAnyComponentLargerThan1(Color);
 		if (bIsClampNeeded)
@@ -754,8 +766,8 @@ namespace mu
 		// Number of total channels in the blend image
 		int32 BLENDED_CHANNEL_STRIDE>
     inline void BufferLayerFormatInPlace(
-		Image* BaseImage, 
-		const Image* BlendedImage,
+		FImage* BaseImage, 
+		const FImage* BlendedImage,
 		uint32 BaseChannelOffset,
 		uint32 BlendedChannelOffset,
 		bool bOnlyFirstLOD)
@@ -842,7 +854,7 @@ namespace mu
 		// Number of total channels in the blend image
 		int32 BLENDED_CHANNEL_STRIDE,
 		int32 BLENDED_CHANNEL_OFFSET>
-	inline void BufferLayerFormat(Image* DestImage, const Image* BaseImage, const Image* BlendedImage, bool bOnlyFirstLOD)
+	inline void BufferLayerFormat(FImage* DestImage, const FImage* BaseImage, const FImage* BlendedImage, bool bOnlyFirstLOD)
 	{
 		check(BaseImage->GetSizeX() == BlendedImage->GetSizeX());
 		check(BaseImage->GetSizeY() == BlendedImage->GetSizeY());
@@ -934,7 +946,7 @@ namespace mu
 	* Apply a blending function to an image with another image as blending layer
 	*/
 	template< uint32 (*BLEND_FUNC)(uint32, uint32), bool CLAMP >
-	inline void BufferLayer(Image* ResultImage, const Image* BaseImage, const Image* BlendedImage, bool bApplyToAlpha, bool bOnlyOneMip, bool bUseBlendSourceFromBlendAlpha)
+	inline void BufferLayer(FImage* ResultImage, const FImage* BaseImage, const FImage* BlendedImage, bool bApplyToAlpha, bool bOnlyOneMip, bool bUseBlendSourceFromBlendAlpha)
 	{
 		check(ResultImage->GetFormat() == BaseImage->GetFormat());
 		check(ResultImage->GetSizeX() == BaseImage->GetSizeX());
@@ -949,9 +961,9 @@ namespace mu
 
 		if (bUseBlendSourceFromBlendAlpha)
 		{
-			if (BlendedFormat == EImageFormat::IF_RGBA_UBYTE || BlendedFormat == EImageFormat::IF_BGRA_UBYTE)
+			if (BlendedFormat == EImageFormat::RGBA_UByte || BlendedFormat == EImageFormat::BGRA_UByte)
 			{
-				if (BaseFormat == EImageFormat::IF_L_UBYTE)
+				if (BaseFormat == EImageFormat::L_UByte)
 				{
 					BufferLayerFormat<BLEND_FUNC, CLAMP, 1, 1, 4, 3>(ResultImage, BaseImage, BlendedImage, bOnlyOneMip);
 				}
@@ -960,7 +972,7 @@ namespace mu
 					checkf(false, TEXT("Unsupported format."));
 				}
 			}
-			else if (BlendedFormat == EImageFormat::IF_L_UBYTE)
+			else if (BlendedFormat == EImageFormat::L_UByte)
 			{
 				BufferLayerFormat<BLEND_FUNC, CLAMP, 1, 1, 1, 0>(ResultImage, BaseImage, BlendedImage, bOnlyOneMip);
 			}
@@ -968,12 +980,12 @@ namespace mu
 		else
 		{
 			check(BaseFormat == BlendedFormat);
-			if (BaseFormat == EImageFormat::IF_RGB_UBYTE)
+			if (BaseFormat == EImageFormat::RGB_UByte)
 			{
 				check(!bUseBlendSourceFromBlendAlpha);
 				BufferLayerFormat<BLEND_FUNC, CLAMP, 3, 3, 3, 0>(ResultImage, BaseImage, BlendedImage, bOnlyOneMip);
 			}
-			else if (BaseFormat == EImageFormat::IF_RGBA_UBYTE || BaseFormat == EImageFormat::IF_BGRA_UBYTE)
+			else if (BaseFormat == EImageFormat::RGBA_UByte || BaseFormat == EImageFormat::BGRA_UByte)
 			{
 				check(!bUseBlendSourceFromBlendAlpha);
 				if (bApplyToAlpha)
@@ -985,7 +997,7 @@ namespace mu
 					BufferLayerFormat<BLEND_FUNC, CLAMP, 3, 4, 4, 0>(ResultImage, BaseImage, BlendedImage, bOnlyOneMip);
 				}
 			}
-			else if (BaseFormat == EImageFormat::IF_L_UBYTE)
+			else if (BaseFormat == EImageFormat::L_UByte)
 			{
 				BufferLayerFormat<BLEND_FUNC, CLAMP, 1, 1, 1, 0>(ResultImage, BaseImage, BlendedImage, bOnlyOneMip);
 			}
@@ -998,7 +1010,7 @@ namespace mu
 
 
 	template< uint32 (*BLEND_FUNC)(uint32, uint32), bool CLAMP, int32 CHANNEL_COUNT >
-	inline void BufferLayerInPlace(Image* BaseImage, const Image* BlendedImage, bool bOnlyOneMip, uint32 BaseOffset, uint32 BlendedOffset)
+	inline void BufferLayerInPlace(FImage* BaseImage, const FImage* BlendedImage, bool bOnlyOneMip, uint32 BaseOffset, uint32 BlendedOffset)
 	{
 		check(BaseImage->GetSizeX() == BlendedImage->GetSizeX());
 		check(BaseImage->GetSizeY() == BlendedImage->GetSizeY());
@@ -1008,29 +1020,29 @@ namespace mu
 		EImageFormat BaseFormat = BaseImage->GetFormat();
 		EImageFormat BlendFormat = BlendedImage->GetFormat();
 
-		if (BaseFormat == EImageFormat::IF_RGB_UBYTE && BlendFormat==EImageFormat::IF_RGB_UBYTE)
+		if (BaseFormat == EImageFormat::RGB_UByte && BlendFormat==EImageFormat::RGB_UByte)
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 3);
 			check(BlendedOffset + CHANNEL_COUNT <= 3);
 			BufferLayerFormatInPlace<BLEND_FUNC, CLAMP, CHANNEL_COUNT, 3, 3>(BaseImage, BlendedImage, BaseOffset, BlendedOffset, bOnlyOneMip);
 		}
-		else if ((BaseFormat == EImageFormat::IF_RGBA_UBYTE || BaseFormat == EImageFormat::IF_BGRA_UBYTE) &&
-				 (BlendFormat == EImageFormat::IF_RGBA_UBYTE || BlendFormat == EImageFormat::IF_BGRA_UBYTE) )
+		else if ((BaseFormat == EImageFormat::RGBA_UByte || BaseFormat == EImageFormat::BGRA_UByte) &&
+				 (BlendFormat == EImageFormat::RGBA_UByte || BlendFormat == EImageFormat::BGRA_UByte) )
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 4);
 			check(BlendedOffset + CHANNEL_COUNT <= 4);
 			BufferLayerFormatInPlace< BLEND_FUNC, CLAMP, CHANNEL_COUNT, 4, 4>
 					(BaseImage, BlendedImage, BaseOffset, BlendedOffset, bOnlyOneMip);
 		}
-		else if ((BaseFormat == EImageFormat::IF_RGBA_UBYTE || BaseFormat == EImageFormat::IF_BGRA_UBYTE) &&
-				 BlendFormat == EImageFormat::IF_L_UBYTE )
+		else if ((BaseFormat == EImageFormat::RGBA_UByte || BaseFormat == EImageFormat::BGRA_UByte) &&
+				 BlendFormat == EImageFormat::L_UByte )
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 4);
 			check(BlendedOffset + CHANNEL_COUNT <= 1);
 			BufferLayerFormatInPlace< BLEND_FUNC, CLAMP, CHANNEL_COUNT, 4, 1>
 					(BaseImage, BlendedImage, BaseOffset, BlendedOffset, bOnlyOneMip);
 		}
-		else if (BaseFormat == EImageFormat::IF_L_UBYTE && BlendFormat==EImageFormat::IF_L_UBYTE)
+		else if (BaseFormat == EImageFormat::L_UByte && BlendFormat==EImageFormat::L_UByte)
 		{
 			check(BaseOffset + CHANNEL_COUNT <= 1);
 			BufferLayerFormatInPlace< BLEND_FUNC, CLAMP, CHANNEL_COUNT, 1, 1>
@@ -1053,10 +1065,10 @@ namespace mu
 		// Number of total channels in the blend image
 		int32 BLENDED_CHANNEL_STRIDE>
 	inline void BufferLayerFormat(
-		Image* DestImage,
-		const Image* BaseImage,
-		const Image* MaskImage,
-		const Image* BlendImage,
+		FImage* DestImage,
+		const FImage* BaseImage,
+		const FImage* MaskImage,
+		const FImage* BlendImage,
 		uint32 DestOffset,
 		uint32 BaseChannelOffset,
 		uint32 BlendedChannelOffset,
@@ -1067,8 +1079,8 @@ namespace mu
 		check(bOnlyFirstLOD || BaseImage->GetLODCount() <= MaskImage->GetLODCount());
 		check(bOnlyFirstLOD || BaseImage->GetLODCount() <= BlendImage->GetLODCount());
 		check(BaseImage->GetFormat() == BlendImage->GetFormat());
-		check(MaskImage->GetFormat() == EImageFormat::IF_L_UBYTE ||
-			  MaskImage->GetFormat() == EImageFormat::IF_L_UBYTE_RLE);
+		check(MaskImage->GetFormat() == EImageFormat::L_UByte ||
+			  MaskImage->GetFormat() == EImageFormat::L_UByteRLE);
 
 		const EImageFormat MaskFormat = MaskImage->GetFormat();
 
@@ -1077,7 +1089,7 @@ namespace mu
 
 		const int32 NumLODs = bOnlyFirstLOD ? 1 : BaseImage->GetLODCount();
 
-		const bool bIsMaskUncompressed = MaskFormat == EImageFormat::IF_L_UBYTE;
+		const bool bIsMaskUncompressed = MaskFormat == EImageFormat::L_UByte;
 		constexpr int32 UnblendedChannels = BASE_CHANNEL_STRIDE - CHANNELS_TO_BLEND;
 
 		if (bIsMaskUncompressed)
@@ -1112,6 +1124,12 @@ namespace mu
 				const uint8* BlendedBuf = BlendBatchView.GetData();
 				const uint8* MaskBuf = MaskBatchView.GetData();
 				uint8* DestBuf = DestBatchView.GetData();
+
+				// This could happen in case of missing data files.
+				if (!BaseBuf || !BlendedBuf || !MaskBuf || !DestBuf)
+				{
+					return;
+				}
 
 				const int32 NumElems = BaseBatchView.Num() / BaseBytesPerElem;
 				check(NumElems == BlendBatchView.Num() / BlendBytesPerElem);
@@ -1156,7 +1174,7 @@ namespace mu
 				ParallelFor(NumBatches, ProcessBatch);
 			}
 		}
-		else if (MaskFormat == EImageFormat::IF_L_UBYTE_RLE)
+		else if (MaskFormat == EImageFormat::L_UByteRLE)
 		{
 			int32 Rows = BaseImage->GetSizeY();
 			int32 Width = BaseImage->GetSizeX();
@@ -1167,6 +1185,12 @@ namespace mu
 				uint8* DestBuf = DestImage->GetLODData(LOD);
 				const uint8* BlendedBuf = BlendImage->GetLODData(LOD);
 				const uint8* MaskBuf = MaskImage->GetLODData(LOD);
+
+				// This could happen in case of missing data files.
+				if (!BaseBuf || !BlendedBuf || !MaskBuf || !DestBuf)
+				{
+					continue;
+				}
 
 				// Remove RLE header, mip size and row sizes.
 				MaskBuf += sizeof(uint32) + Rows * sizeof(uint32);
@@ -1321,9 +1345,9 @@ namespace mu
 		// Number of total channels in the blend image
 		int32 BLENDED_CHANNEL_STRIDE>
 	inline void BufferLayerFormatEmbeddedMask(
-		Image* DestImage,
-		const Image* BaseImage,
-		const Image* BlendImage,
+		FImage* DestImage,
+		const FImage* BaseImage,
+		const FImage* BlendImage,
 		uint32 DestOffset,
 		uint32 BaseChannelOffset,
 		bool bOnlyFirstLOD)
@@ -1364,11 +1388,17 @@ namespace mu
 			uint8 const * const BlendedBuf = BlendedView.GetData();
 			uint8 const * const BaseBuf = BaseView.GetData(); 
 
+			// This could happen in case of missing data files.
+			if (!BaseBuf || !BlendedBuf)
+			{
+				return;
+			}
+
 			const int32 NumElems = BaseView.Num() / BytesPerElem;
 			check(NumElems == DestView.Num() / BytesPerElem);
 			check(NumElems == BlendedView.Num() / BytesPerElem);
 
-			if (BlendImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE)
+			if (BlendImage->GetFormat() == EImageFormat::RGBA_UByte)
 			{
 				const uint8* MaskBuf = BlendedBuf + 3;
 
@@ -1446,18 +1476,24 @@ namespace mu
 		bool CLAMP,
 		uint32 NC>
     inline void BufferLayerFormatStrideNoAlpha(
-		Image* DestImage,
+		FImage* DestImage,
 		int32 DestOffset,
 		int32 Stride,
-		const Image* MaskImage,
-		const Image* BlendImage/*, int32 LODCount*/)
+		const FImage* MaskImage,
+		const FImage* BlendImage/*, int32 LODCount*/)
 	{
         const uint8* MaskBuf = MaskImage->GetLODData(0);
         const uint8* BlendedBuf = BlendImage->GetLODData(0);
 		uint8* DestBuf = DestImage->GetLODData(0) + DestOffset;
 
+		// This could happen in case of missing data files.
+		if (!BlendedBuf || !MaskBuf || !DestImage->GetLODData(0))
+		{
+			return;
+		}
+
 		EImageFormat MaskFormat = MaskImage->GetFormat();
-        bool bIsUncompressed = (MaskFormat == EImageFormat::IF_L_UBYTE);
+        bool bIsUncompressed = (MaskFormat == EImageFormat::L_UByte);
 
         if (bIsUncompressed)
 		{
@@ -1498,7 +1534,7 @@ namespace mu
 				DestBuf += Stride;
 			}
 		}
-        else if (MaskFormat == EImageFormat::IF_L_UBIT_RLE)
+        else if (MaskFormat == EImageFormat::L_UBitRLE)
 		{
 			int32 Rows = MaskImage->GetSizeY();
 			int32 Width = MaskImage->GetSizeX();
@@ -1547,20 +1583,20 @@ namespace mu
 	template<uint32(*BLEND_FUNC_MASKED)(uint32, uint32, uint32),
 			 uint32(*BLEND_FUNC)(uint32, uint32),
 			 bool CLAMP>
-    inline void BufferLayer(Image* DestImage,
-							const Image* BaseImage,
-							const Image* MaskImage,
-                            const Image* BlendImage,
+    inline void BufferLayer(FImage* DestImage,
+							const FImage* BaseImage,
+							const FImage* MaskImage,
+                            const FImage* BlendImage,
                             bool bApplyToAlpha,
 							bool bOnlyFirstLOD)
 	{
-		if (BaseImage->GetFormat() == EImageFormat::IF_RGB_UBYTE)
+		if (BaseImage->GetFormat() == EImageFormat::RGB_UByte)
 		{
             BufferLayerFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, 3, 3, 3>
                     (DestImage, BaseImage, MaskImage, BlendImage, 0, 0, 0, bOnlyFirstLOD);
 		}
-        else if (BaseImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE || 
-				 BaseImage->GetFormat() == EImageFormat::IF_BGRA_UBYTE)
+        else if (BaseImage->GetFormat() == EImageFormat::RGBA_UByte || 
+				 BaseImage->GetFormat() == EImageFormat::BGRA_UByte)
 		{
 			if (bApplyToAlpha)
 			{
@@ -1573,7 +1609,7 @@ namespace mu
 					(DestImage, BaseImage, MaskImage, BlendImage, 0, 0, 0, bOnlyFirstLOD);
 			}
 		}
-		else if (BaseImage->GetFormat() == EImageFormat::IF_L_UBYTE)
+		else if (BaseImage->GetFormat() == EImageFormat::L_UByte)
 		{
             BufferLayerFormat<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, 1, 1, 1>
                     (DestImage, BaseImage, MaskImage, BlendImage, 0, 0, 0, bOnlyFirstLOD);
@@ -1589,19 +1625,19 @@ namespace mu
 		uint32 (*BLEND_FUNC)(uint32, uint32),
 		bool CLAMP >
 	inline void BufferLayerEmbeddedMask(
-		Image* DestImage,
-		const Image* BaseImage,
-		const Image* BlendImage,
+		FImage* DestImage,
+		const FImage* BaseImage,
+		const FImage* BlendImage,
 		bool bApplyToAlpha,
 		bool bOnlyFirstLOD)
 	{
-		if (BaseImage->GetFormat() == EImageFormat::IF_RGB_UBYTE)
+		if (BaseImage->GetFormat() == EImageFormat::RGB_UByte)
 		{
 			BufferLayerFormatEmbeddedMask<BLEND_FUNC_MASKED, BLEND_FUNC, CLAMP, 3, 3, 3>
 				(DestImage, BaseImage, BlendImage, 0, 0, bOnlyFirstLOD);
 		}
-		else if (BaseImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE || 
-				 BaseImage->GetFormat() == EImageFormat::IF_BGRA_UBYTE)
+		else if (BaseImage->GetFormat() == EImageFormat::RGBA_UByte || 
+				 BaseImage->GetFormat() == EImageFormat::BGRA_UByte)
 		{
 			if (bApplyToAlpha)
 			{
@@ -1626,13 +1662,13 @@ namespace mu
 		uint32 (*A_FUNC)(uint32, uint32),
 		bool CLAMP >
 	inline void BufferLayerComposite(
-		Image* BaseImage,
-		const Image* BlendImage,
+		FImage* BaseImage,
+		const FImage* BlendImage,
 		bool bOnlyFirstLOD,
 		uint8 BlendAlphaSourceChannel)
 	{
-		check(BaseImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE);
-		check(BlendImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE);
+		check(BaseImage->GetFormat() == EImageFormat::RGBA_UByte);
+		check(BlendImage->GetFormat() == EImageFormat::RGBA_UByte);
 		check(BaseImage->GetSizeX() == BlendImage->GetSizeX() && BaseImage->GetSizeY() == BlendImage->GetSizeY());
 		check(bOnlyFirstLOD || BaseImage->GetLODCount() <= BlendImage->GetLODCount());
 
@@ -1641,7 +1677,7 @@ namespace mu
 		int32 FirstLODDataOffset = 0;	
 		int32 NumRelevantElems = -1;
 
-		if (BlendImage->m_flags & Image::IF_HAS_RELEVANCY_MAP && bOnlyFirstLOD)
+		if (BlendImage->Flags & FImage::IF_HAS_RELEVANCY_MAP && bOnlyFirstLOD)
 		{
 			check(BlendImage->RelevancyMaxY < BaseImage->GetSizeY());
 			check(BlendImage->RelevancyMaxY >= BlendImage->RelevancyMinY);
@@ -1743,13 +1779,13 @@ namespace mu
 	template<>
 	inline void BufferLayerComposite<BlendChannelMasked, LightenChannel, false>
 	(
-		Image* BaseImage,
-		const Image* BlendImage,
+		FImage* BaseImage,
+		const FImage* BlendImage,
 		bool bOnlyFirstLOD,
 		uint8 BlendAlphaSourceChannel)
 	{
-		check(BaseImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE);
-		check(BlendImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE);
+		check(BaseImage->GetFormat() == EImageFormat::RGBA_UByte);
+		check(BlendImage->GetFormat() == EImageFormat::RGBA_UByte);
 		check(BaseImage->GetSizeX() == BlendImage->GetSizeX() && BaseImage->GetSizeY() == BlendImage->GetSizeY());
 		check(bOnlyFirstLOD || BaseImage->GetLODCount() <= BlendImage->GetLODCount());
 		check(BlendAlphaSourceChannel == 3);
@@ -1758,7 +1794,7 @@ namespace mu
 
 		int32 FirstLODDataOffset = 0;
 		int32 NumRelevantElems = -1;
-		if (BlendImage->m_flags & Image::IF_HAS_RELEVANCY_MAP && bOnlyFirstLOD)
+		if (BlendImage->Flags & FImage::IF_HAS_RELEVANCY_MAP && bOnlyFirstLOD)
 		{
 			check(BlendImage->RelevancyMaxY < BaseImage->GetSizeY());
 			check(BlendImage->RelevancyMaxY >= BlendImage->RelevancyMinY);
@@ -1842,13 +1878,13 @@ namespace mu
 		int32 (*A_FUNC)(int32, int32),
 		bool CLAMP >
 	inline void BufferLayerCompositeVector(
-		Image* BaseImage,
-		const Image* BlendImage,
+		FImage* BaseImage,
+		const FImage* BlendImage,
 		bool bOnlyFirstLOD,
 		uint8 BlendAlphaSourceChannel)
 	{
-		check(BaseImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE);
-		check(BlendImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE);
+		check(BaseImage->GetFormat() == EImageFormat::RGBA_UByte);
+		check(BlendImage->GetFormat() == EImageFormat::RGBA_UByte);
 		check(BaseImage->GetSizeX() == BlendImage->GetSizeX() && BaseImage->GetSizeY() == BlendImage->GetSizeY());
 		check(bOnlyFirstLOD || BaseImage->GetLODCount() <= BlendImage->GetLODCount());
 
@@ -1940,20 +1976,20 @@ namespace mu
 
 	template<uint32 (*BLEND_FUNC)(uint32,uint32),
 			 bool CLAMP>
-    inline void BufferLayerStrideNoAlpha(Image* DestImage, int32 DestOffset, int32 Stride, const Image* MaskImage, const Image* BlendImage/*, int32 LODCount*/)
+    inline void BufferLayerStrideNoAlpha(FImage* DestImage, int32 DestOffset, int32 Stride, const FImage* MaskImage, const FImage* BlendImage/*, int32 LODCount*/)
 	{
-		if (BlendImage->GetFormat() == EImageFormat::IF_RGB_UBYTE)
+		if (BlendImage->GetFormat() == EImageFormat::RGB_UByte)
 		{
 			BufferLayerFormatStrideNoAlpha<BLEND_FUNC, CLAMP, 3>
 					(DestImage, DestOffset, Stride, MaskImage, BlendImage/*, LODCount*/);
 		}
-        else if (BlendImage->GetFormat() == EImageFormat::IF_RGBA_UBYTE || 
-				 BlendImage->GetFormat() == EImageFormat::IF_BGRA_UBYTE)
+        else if (BlendImage->GetFormat() == EImageFormat::RGBA_UByte || 
+				 BlendImage->GetFormat() == EImageFormat::BGRA_UByte)
 		{
 			BufferLayerFormatStrideNoAlpha<BLEND_FUNC, CLAMP, 4>
 					(DestImage, DestOffset, Stride, MaskImage, BlendImage/*, LODCount*/);
 		}
-		else if (BlendImage->GetFormat() == EImageFormat::IF_L_UBYTE)
+		else if (BlendImage->GetFormat() == EImageFormat::L_UByte)
 		{
 			BufferLayerFormatStrideNoAlpha<BLEND_FUNC, CLAMP, 1>
 					(DestImage, DestOffset, Stride, MaskImage, BlendImage/*, LODCount*/);
@@ -1973,9 +2009,9 @@ namespace mu
 	*/
 	template<uint32 (*BLEND_FUNC)(uint32, uint32), bool CLAMP>
 	inline void ImageLayerOnBaseNoAlpha(
-			Image* BaseImage,
-			const Image* MaskImage,
-			const Image* BlendedImage,
+			FImage* BaseImage,
+			const FImage* MaskImage,
+			const FImage* BlendedImage,
 			const box<FIntVector2>& Rect)
 	{
 		check(BaseImage->GetSizeX() >= Rect.min[0] + Rect.size[0]);
@@ -1983,10 +2019,10 @@ namespace mu
 		check(MaskImage->GetSizeX() == BlendedImage->GetSizeX());
 		check(MaskImage->GetSizeY() == BlendedImage->GetSizeY());
 		check(BaseImage->GetFormat() == BlendedImage->GetFormat());
-		check(MaskImage->GetFormat() == EImageFormat::IF_L_UBYTE ||
+		check(MaskImage->GetFormat() == EImageFormat::L_UByte ||
 			  //UBYTE_RLE does not look to be supported.
-			  //MaskImage->GetFormat() == EImageFormat::IF_L_UBYTE_RLE || 
-			  MaskImage->GetFormat() == EImageFormat::IF_L_UBIT_RLE);
+			  //MaskImage->GetFormat() == EImageFormat::L_UByteRLE || 
+			  MaskImage->GetFormat() == EImageFormat::L_UBitRLE);
         check(BaseImage->GetLODCount() <= MaskImage->GetLODCount());
         check(BaseImage->GetLODCount() <= BlendedImage->GetLODCount());
 
@@ -2025,7 +2061,7 @@ namespace mu
 	template< 
 		uint32 (*BLEND_FUNC)(uint32, uint32), 
 		uint32 NC>
-	inline void BufferLayerCombineColour(Image* ResultImage, const Image* BaseImage, FVector4f Color, bool bOnlyFirstLOD = false)
+	inline void BufferLayerCombineColour(FImage* ResultImage, const FImage* BaseImage, FVector4f Color, bool bOnlyFirstLOD = false)
 	{
 		static_assert(NC > 0 && NC <= 4);
 
@@ -2081,7 +2117,7 @@ namespace mu
 	template< 
 		uint32 (*BLEND_FUNC)(uint32, uint32), 
 		uint32 NC>
-	inline void BufferLayerCombine(Image* ResultImage, const Image* BaseImage, const Image* BlendImage, bool bOnlyFirstLOD)
+	inline void BufferLayerCombine(FImage* ResultImage, const FImage* BaseImage, const FImage* BlendImage, bool bOnlyFirstLOD)
 	{
 		static_assert(NC > 0 && NC <= 4);
 
@@ -2142,7 +2178,7 @@ namespace mu
 	template< 
 		uint32 (*BLEND_FUNC_MASKED)(uint32, uint32, uint32), 
 		uint32 NC>
-	inline void BufferLayerCombine(Image* ResultImage, const Image* BaseImage, const Image* MaskImage, const Image* BlendImage, bool bOnlyFirstLOD)
+	inline void BufferLayerCombine(FImage* ResultImage, const FImage* BaseImage, const FImage* MaskImage, const FImage* BlendImage, bool bOnlyFirstLOD)
 	{
 		static_assert(NC > 0 && NC <= 4);
 
@@ -2186,6 +2222,12 @@ namespace mu
 			const uint8* MaskBuf = MaskBatchView.GetData();
 			uint8* ResultBuf = ResultBatchView.GetData();
 			
+			// This could happen in case of missing data files.
+			if (!BaseBuf || !BlendBuf || !MaskBuf)
+			{
+				return;
+			}
+
 			for (int32 I = 0; I < NumElems; ++I)
 			{
 				const uint32 Base = PackPixel<NC>(&BaseBuf[NC * I]);
@@ -2210,7 +2252,7 @@ namespace mu
 	template< 
 		uint32 (*BLEND_FUNC_MASKED)(uint32, uint32, uint32), 
 		uint32 NC>
-	inline void BufferLayerCombineColour(Image* ResultImage, const Image* BaseImage, const Image* MaskImage, FVector4f Color)
+	inline void BufferLayerCombineColour(FImage* ResultImage, const FImage* BaseImage, const FImage* MaskImage, FVector4f Color)
 	{
 		static_assert(NC > 0 && NC <= 4);
 
@@ -2242,7 +2284,13 @@ namespace mu
 			const uint8* BaseBuf = BaseBatchView.GetData();
 			const uint8* MaskBuf = MaskBatchView.GetData();
 			uint8* ResultBuf = ResultBatchView.GetData();
-			
+
+			// This could happen in case of missing data files.
+			if (!BaseBuf || !MaskBuf)
+			{
+				return;
+			}
+
 			for (int32 I = 0; I < NumElems; ++I)
 			{
 				const uint32 Base = PackPixel<NC>(&BaseBuf[NC * I]);
@@ -2264,7 +2312,7 @@ namespace mu
 	}
 
 	template<uint32 (*BLEND_FUNC)(uint32, uint32)>
-	inline void ImageLayerCombine(Image* ResultImage, const Image* BaseImage, const Image* BlendedImage, bool bOnlyFirstLOD)
+	inline void ImageLayerCombine(FImage* ResultImage, const FImage* BaseImage, const FImage* BlendedImage, bool bOnlyFirstLOD)
 	{
 		check(ResultImage->GetFormat() == BaseImage->GetFormat());
 		check(ResultImage->GetSizeX() == BaseImage->GetSizeX());
@@ -2277,15 +2325,15 @@ namespace mu
 
 		const EImageFormat BaseFormat = BaseImage->GetFormat();
 
-		if (BaseFormat == EImageFormat::IF_L_UBYTE)
+		if (BaseFormat == EImageFormat::L_UByte)
 		{
 			BufferLayerCombine<BLEND_FUNC, 1>(ResultImage, BaseImage, BlendedImage, bOnlyFirstLOD);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGB_UBYTE)
+		else if (BaseFormat == EImageFormat::RGB_UByte)
 		{
 			BufferLayerCombine<BLEND_FUNC, 3>(ResultImage, BaseImage, BlendedImage, bOnlyFirstLOD);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGBA_UBYTE || BaseFormat == EImageFormat::IF_BGRA_UBYTE)
+		else if (BaseFormat == EImageFormat::RGBA_UByte || BaseFormat == EImageFormat::BGRA_UByte)
 		{
 			// \todo: pass swizzle template argument if BGRA_UBYTE, not yet supported.
 			BufferLayerCombine<BLEND_FUNC, 4>(ResultImage, BaseImage, BlendedImage, bOnlyFirstLOD);
@@ -2299,7 +2347,7 @@ namespace mu
 	template< 
 		uint32 (*BLEND_FUNC)(uint32, uint32), 
 		uint32 (*BLEND_FUNC_MASKED)(uint32, uint32, uint32)>
-	inline void ImageLayerCombine(Image* ResultImage, const Image* BaseImage, const Image* MaskImage, const Image* BlendedImage, bool bOnlyFirstLOD)
+	inline void ImageLayerCombine(FImage* ResultImage, const FImage* BaseImage, const FImage* MaskImage, const FImage* BlendedImage, bool bOnlyFirstLOD)
 	{
 		check(ResultImage->GetFormat() == BaseImage->GetFormat());
 		check(ResultImage->GetSizeX() == BaseImage->GetSizeX());
@@ -2312,26 +2360,26 @@ namespace mu
 
 		const EImageFormat BaseFormat = BaseImage->GetFormat();
 
-		Ptr<Image> TempMaskImage;
-		if (MaskImage->GetFormat() != EImageFormat::IF_L_UBYTE)
+		TSharedPtr<FImage> TempMaskImage;
+		if (MaskImage->GetFormat() != EImageFormat::L_UByte)
 		{
 			UE_LOG(LogMutableCore, Log, TEXT("Image layer format not supported. A generic one will be used. "));
 
 			FImageOperator ImOp = FImageOperator::GetDefault(nullptr);
 			constexpr int32 Quality = 4;
-			TempMaskImage = ImOp.ImagePixelFormat( Quality, MaskImage, EImageFormat::IF_L_UBYTE );
-			MaskImage = TempMaskImage.get();
+			TempMaskImage = ImOp.ImagePixelFormat( Quality, MaskImage, EImageFormat::L_UByte );
+			MaskImage = TempMaskImage.Get();
 		}
 
-		if (BaseFormat == EImageFormat::IF_L_UBYTE)
+		if (BaseFormat == EImageFormat::L_UByte)
 		{
 			BufferLayerCombine<BLEND_FUNC_MASKED, 1>(ResultImage, BaseImage, MaskImage, BlendedImage, bOnlyFirstLOD);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGB_UBYTE)
+		else if (BaseFormat == EImageFormat::RGB_UByte)
 		{
 			BufferLayerCombine<BLEND_FUNC_MASKED, 3>(ResultImage, BaseImage, MaskImage, BlendedImage, bOnlyFirstLOD);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGBA_UBYTE || BaseFormat == EImageFormat::IF_BGRA_UBYTE)
+		else if (BaseFormat == EImageFormat::RGBA_UByte || BaseFormat == EImageFormat::BGRA_UByte)
 		{
 			// \todo: pass swizzle template argument if BGRA_UBYTE, not yet supported.
 			BufferLayerCombine<BLEND_FUNC_MASKED, 4>(ResultImage, BaseImage, MaskImage, BlendedImage, bOnlyFirstLOD);
@@ -2342,14 +2390,14 @@ namespace mu
 
 			FImageOperator ImOp = FImageOperator::GetDefault(nullptr);
 			constexpr int32 Quality = 4;
-			Ptr<Image> TempBaseImage = ImOp.ImagePixelFormat(Quality, BaseImage, EImageFormat::IF_RGBA_UBYTE);
-			Ptr<Image> TempBlededImage = ImOp.ImagePixelFormat(Quality, BlendedImage, EImageFormat::IF_RGBA_UBYTE);
-			BufferLayerCombine<BLEND_FUNC_MASKED, 4>(ResultImage, TempBaseImage.get(), MaskImage, TempBlededImage.get(), bOnlyFirstLOD);
+			TSharedPtr<FImage> TempBaseImage = ImOp.ImagePixelFormat(Quality, BaseImage, EImageFormat::RGBA_UByte);
+			TSharedPtr<FImage> TempBlededImage = ImOp.ImagePixelFormat(Quality, BlendedImage, EImageFormat::RGBA_UByte);
+			BufferLayerCombine<BLEND_FUNC_MASKED, 4>(ResultImage, TempBaseImage.Get(), MaskImage, TempBlededImage.Get(), bOnlyFirstLOD);
 		}
 	}
 
 	template<uint32 (*BLEND_FUNC)(uint32, uint32)>
-	inline void ImageLayerCombineColour(Image* ResultImage, const Image* BaseImage, FVector4f Color)
+	inline void ImageLayerCombineColour(FImage* ResultImage, const FImage* BaseImage, FVector4f Color)
 	{
 		check(ResultImage->GetFormat() == BaseImage->GetFormat());
 		check(ResultImage->GetSizeX() == BaseImage->GetSizeX());
@@ -2358,15 +2406,15 @@ namespace mu
 
 		const EImageFormat BaseFormat = BaseImage->GetFormat();
 
-		if (BaseFormat == EImageFormat::IF_L_UBYTE)
+		if (BaseFormat == EImageFormat::L_UByte)
 		{
 			BufferLayerCombineColour<BLEND_FUNC, 1>(ResultImage, BaseImage, Color);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGB_UBYTE)
+		else if (BaseFormat == EImageFormat::RGB_UByte)
 		{
 			BufferLayerCombineColour<BLEND_FUNC, 3>(ResultImage, BaseImage, Color);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGBA_UBYTE || BaseFormat == EImageFormat::IF_BGRA_UBYTE)
+		else if (BaseFormat == EImageFormat::RGBA_UByte || BaseFormat == EImageFormat::BGRA_UByte)
 		{
 			// \todo: pass swizzle template argument if BGRA_UBYTE, not yet supported.
  			BufferLayerCombineColour<BLEND_FUNC, 4>(ResultImage, BaseImage, Color);
@@ -2380,7 +2428,7 @@ namespace mu
 	template< 
 		uint32 (*BLEND_FUNC)(uint32, uint32),
 		uint32 (*BLEND_FUNC_MASKED)(uint32, uint32, uint32)>
-	inline void ImageLayerCombineColour(Image* ResultImage, const Image* BaseImage, const Image* MaskImage, FVector4f Color)
+	inline void ImageLayerCombineColour(FImage* ResultImage, const FImage* BaseImage, const FImage* MaskImage, FVector4f Color)
 	{
 		check(ResultImage->GetFormat() == BaseImage->GetFormat());
 		check(ResultImage->GetSizeX() == BaseImage->GetSizeX());
@@ -2389,22 +2437,22 @@ namespace mu
 
 		const EImageFormat BaseFormat = BaseImage->GetFormat();
 
-		if (MaskImage->GetFormat() != EImageFormat::IF_L_UBYTE)
+		if (MaskImage->GetFormat() != EImageFormat::L_UByte)
 		{
 			checkf(false, TEXT("Unsupported mask format."));
 
 			BufferLayerCombineColour<BLEND_FUNC, 1>(ResultImage, BaseImage, Color);
 		}
 
-		if (BaseFormat == EImageFormat::IF_L_UBYTE)
+		if (BaseFormat == EImageFormat::L_UByte)
 		{
 			BufferLayerCombineColour<BLEND_FUNC_MASKED, 1>(ResultImage, BaseImage, MaskImage, Color);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGB_UBYTE)
+		else if (BaseFormat == EImageFormat::RGB_UByte)
 		{
 			BufferLayerCombineColour<BLEND_FUNC_MASKED, 3>(ResultImage, BaseImage, MaskImage, Color);
 		}
-		else if (BaseFormat == EImageFormat::IF_RGBA_UBYTE || BaseFormat == EImageFormat::IF_BGRA_UBYTE)
+		else if (BaseFormat == EImageFormat::RGBA_UByte || BaseFormat == EImageFormat::BGRA_UByte)
 		{
 			// \todo: pass swizzle template argument if BGRA_UBYTE, not yet supported.
  			BufferLayerCombineColour<BLEND_FUNC_MASKED, 4>(ResultImage, BaseImage, MaskImage, Color);
@@ -2416,7 +2464,7 @@ namespace mu
 	}
 
 	template<uint32 NCBase, uint32 NCBlend, class ImageCombineFn>
-	inline void BufferLayerCombineFunctor(Image* DestImage, const Image* BaseImage, const Image* BlendImage, ImageCombineFn&& ImageCombine)
+	inline void BufferLayerCombineFunctor(FImage* DestImage, const FImage* BaseImage, const FImage* BlendImage, ImageCombineFn&& ImageCombine)
 	{
 		static_assert(NCBase > 0 && NCBase <= 4);
 		static_assert(NCBlend > 0 && NCBlend <= 4);
@@ -2472,7 +2520,7 @@ namespace mu
 
 	// Same functionality as above, in this case we use a functor which allows to pass user data. 
 	template<class ImageCombineFn>
-	inline void ImageLayerCombineFunctor(Image* ResultImage, const Image* BaseImage, const Image* BlendedImage, ImageCombineFn&& ImageCombine)
+	inline void ImageLayerCombineFunctor(FImage* ResultImage, const FImage* BaseImage, const FImage* BlendedImage, ImageCombineFn&& ImageCombine)
 	{
 		check(ResultImage->GetFormat() == BaseImage->GetFormat());
 		check(ResultImage->GetSizeX() == BaseImage->GetSizeX());
@@ -2485,17 +2533,17 @@ namespace mu
 		const EImageFormat BaseFormat = BaseImage->GetFormat();
 		const EImageFormat BlendFormat = BlendedImage->GetFormat();
 
-		if (BaseFormat == EImageFormat::IF_L_UBYTE )
+		if (BaseFormat == EImageFormat::L_UByte )
 		{
-			if (BlendFormat == EImageFormat::IF_L_UBYTE )
+			if (BlendFormat == EImageFormat::L_UByte )
 			{
 				BufferLayerCombineFunctor<1, 1>(ResultImage, BaseImage, BlendedImage, Forward<ImageCombineFn>(ImageCombine));
 			}
-			else if (BlendFormat == EImageFormat::IF_RGB_UBYTE )
+			else if (BlendFormat == EImageFormat::RGB_UByte )
 			{
 				BufferLayerCombineFunctor<1, 3>(ResultImage, BaseImage, BlendedImage, Forward<ImageCombineFn>(ImageCombine));
 			}
-			else if (BlendFormat == EImageFormat::IF_RGBA_UBYTE || BlendFormat == EImageFormat::IF_BGRA_UBYTE)
+			else if (BlendFormat == EImageFormat::RGBA_UByte || BlendFormat == EImageFormat::BGRA_UByte)
 			{
 				BufferLayerCombineFunctor<1, 4>(ResultImage, BaseImage, BlendedImage, Forward<ImageCombineFn>(ImageCombine));
 			}
@@ -2504,17 +2552,17 @@ namespace mu
 				checkf(false, TEXT("Unsupported format."));
 			}
 		}
-		else if (BaseFormat == EImageFormat::IF_RGB_UBYTE)
+		else if (BaseFormat == EImageFormat::RGB_UByte)
 		{
-			if (BlendFormat == EImageFormat::IF_L_UBYTE )
+			if (BlendFormat == EImageFormat::L_UByte )
 			{
 				BufferLayerCombineFunctor<3, 1>(ResultImage, BaseImage, BlendedImage, Forward<ImageCombineFn>(ImageCombine));
 			}
-			else if (BlendFormat == EImageFormat::IF_RGB_UBYTE )
+			else if (BlendFormat == EImageFormat::RGB_UByte )
 			{
 				BufferLayerCombineFunctor<3, 3>(ResultImage, BaseImage, BlendedImage, Forward<ImageCombineFn>(ImageCombine));
 			}
-			else if (BlendFormat == EImageFormat::IF_RGBA_UBYTE || BlendFormat == EImageFormat::IF_BGRA_UBYTE )
+			else if (BlendFormat == EImageFormat::RGBA_UByte || BlendFormat == EImageFormat::BGRA_UByte )
 			{
 				BufferLayerCombineFunctor<3, 4>(ResultImage, BaseImage, BlendedImage, Forward<ImageCombineFn>(ImageCombine));
 			}
@@ -2523,17 +2571,17 @@ namespace mu
 				checkf(false, TEXT("Unsupported format."));
 			}
 		}
-		else if (BaseFormat == EImageFormat::IF_RGBA_UBYTE || BaseFormat == EImageFormat::IF_BGRA_UBYTE)
+		else if (BaseFormat == EImageFormat::RGBA_UByte || BaseFormat == EImageFormat::BGRA_UByte)
 		{
-			if (BlendFormat == EImageFormat::IF_L_UBYTE )
+			if (BlendFormat == EImageFormat::L_UByte )
 			{
 				BufferLayerCombineFunctor<4, 1>(ResultImage, BaseImage, BlendedImage, Forward<ImageCombineFn>(ImageCombine));
 			}
-			else if (BlendFormat == EImageFormat::IF_RGB_UBYTE )
+			else if (BlendFormat == EImageFormat::RGB_UByte )
 			{
 				BufferLayerCombineFunctor<4, 3>(ResultImage, BaseImage, BlendedImage, Forward<ImageCombineFn>(ImageCombine));
 			}
-			else if (BlendFormat == EImageFormat::IF_RGBA_UBYTE || BlendFormat == EImageFormat::IF_BGRA_UBYTE )
+			else if (BlendFormat == EImageFormat::RGBA_UByte || BlendFormat == EImageFormat::BGRA_UByte )
 			{
 				BufferLayerCombineFunctor<4, 4>(ResultImage, BaseImage, BlendedImage, Forward<ImageCombineFn>(ImageCombine));
 			}
@@ -2550,9 +2598,9 @@ namespace mu
 
 
 	//! Blend a subimage on the base using a mask.
-	inline void ImageBlendOnBaseNoAlpha(Image* BaseImage,
-		const Image* MaskImage,
-		const Image* BlendedImage,
+	inline void ImageBlendOnBaseNoAlpha(FImage* BaseImage,
+		const FImage* MaskImage,
+		const FImage* BlendedImage,
 		const box<FIntVector2>& Rect)
 	{
 		ImageLayerOnBaseNoAlpha<BlendChannel, false>(BaseImage, MaskImage, BlendedImage, Rect);

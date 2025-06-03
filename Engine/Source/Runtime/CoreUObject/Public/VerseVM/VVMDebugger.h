@@ -19,8 +19,9 @@ struct VUniqueString;
 struct FDebugger
 {
 	virtual ~FDebugger() = default;
-	virtual void Notify(FRunningContext, VFrame&, const FOp&) = 0;
+	virtual void Notify(FRunningContext, const FOp&, VFrame&, VTask&) = 0;
 	virtual void AddLocation(FAllocationContext, VUniqueString& FilePath, const FLocation&) = 0;
+	virtual void AddTask(FAccessContext, VTask&) = 0;
 };
 
 COREUOBJECT_API FDebugger* GetDebugger();
@@ -33,6 +34,11 @@ using FRegisters = TArray<TTuple<TWriteBarrier<VUniqueString>, VValue>>;
 
 struct FFrame
 {
+	explicit FFrame(FAccessContext Context, VUniqueString& Name)
+		: Name{Context, &Name}
+	{
+	}
+
 	explicit FFrame(FAccessContext Context, VUniqueString& Name, VUniqueString& FilePath, FRegisters Registers)
 		: Name{Context, &Name}
 		, FilePath{Context, &FilePath}
@@ -40,24 +46,26 @@ struct FFrame
 	{
 	}
 
+	template <typename TVisitor>
+	friend void Visit(TVisitor& Visitor, FFrame& Value)
+	{
+		Visitor.Visit(Value.Name, TEXT("Name"));
+		Visitor.Visit(Value.FilePath, TEXT("FilePath"));
+		Visitor.Visit(Value.Registers, TEXT("Registers"));
+	}
+
 	TWriteBarrier<VUniqueString> Name;
 	TWriteBarrier<VUniqueString> FilePath;
 	FRegisters Registers;
 };
 
-template <typename TVisitor>
-void Visit(TVisitor& Visitor, FFrame& Frame, const TCHAR* ElementName)
-{
-	Visit(Visitor, Frame.Name, TEXT("Name"));
-	Visit(Visitor, Frame.FilePath, TEXT("FilePath"));
-	for (auto&& [Name, Value] : Frame.Registers)
-	{
-		Visit(Visitor, Name, TEXT("RegisterName"));
-		Visit(Visitor, Value, TEXT("RegisterValue"));
-	}
-}
-
-COREUOBJECT_API void ForEachStackFrame(FRunningContext, VFrame&, const FOp&, TFunctionRef<void(FFrame, const FLocation*)>);
+COREUOBJECT_API void ForEachStackFrame(
+	FRunningContext,
+	const FOp&,
+	VFrame&,
+	VTask&,
+	const FNativeFrame*,
+	TFunctionRef<void(const FLocation*, FFrame)>);
 } // namespace Debugger
 } // namespace Verse
 

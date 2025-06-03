@@ -10,11 +10,13 @@
 #include "NiagaraConstants.h"
 #include "NiagaraModule.h"
 #include "NiagaraRendererProperties.h"
+#include "NiagaraRenderThreadDeletor.h"
 #include "NiagaraSettings.h"
 #include "NiagaraSystem.h"
 
 #include "Algo/Copy.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
 
 namespace NiagaraStatelessInternal
@@ -58,12 +60,6 @@ namespace NiagaraStatelessInternal
 			return false;
 		}
 
-		// Lifetime is not valid so we have nothing to every render with
-		if ((EmitterData.LifetimeRange.Min <= 0.0f) && (EmitterData.LifetimeRange.Max <= 0.0f))
-		{
-			return false;
-		}
-
 		// Validate we have output components if we don't there's no point simulating the emitter
 		if (!EmitterData.ParticleDataSetCompiledData.Get() || !EmitterData.ParticleDataSetCompiledData->Variables.Num())
 		{
@@ -99,14 +95,50 @@ namespace NiagaraStatelessInternal
 	}
 }
 
+void UNiagaraStatelessEmitter::Serialize(FArchive& Ar)
+{
+#if WITH_EDITORONLY_DATA
+	// When cooking we will remove any modules that are not enabled as we can replace with the CDO at runtime saving memory
+	TOptional<TGuardValue<TArray<TObjectPtr<UNiagaraStatelessModule>>>> ModulesGuard;
+	if (Ar.IsCooking() && Ar.CookingTarget()->RequiresCookedData())
+	{
+		TArray<TObjectPtr<UNiagaraStatelessModule>> TrimmedModules;
+		TrimmedModules.Reserve(Modules.Num());
+		for (UNiagaraStatelessModule* Module : Modules)
+		{
+			TrimmedModules.Add(Module->IsModuleEnabled() ? Module : nullptr);
+		}
+		ModulesGuard.Emplace(Modules, TrimmedModules);
+	}
+#endif
+
+	Super::Serialize(Ar);
+
+	// On cooked make sure any null modules are replaced with the CDO
+	if (Ar.IsLoading() && FPlatformProperties::RequiresCookedData())
+	{
+		if (const UNiagaraStatelessEmitterTemplate* EmitterTemplate = GetEmitterTemplate())
+		{
+			TConstArrayView<TObjectPtr<UClass>> ModuleClass = EmitterTemplate->GetModules();
+			for (int32 i = 0; i < Modules.Num(); ++i)
+			{
+				if (Modules[i] == nullptr)
+				{
+					Modules[i] = CastChecked<UNiagaraStatelessModule>(ModuleClass[i]->GetDefaultObject());
+				}
+			}
+		}
+	}
+}
+
 void UNiagaraStatelessEmitter::PostLoad()
 {
 	Super::PostLoad();
 
 #if WITH_EDITOR
 	// Ensure our module list is up to date
-	OnEmitterTemplateChanged();
-	//OnCacheParameterCollectionReferences();
+	PostTemplateChanged();
+	//CacheParameterCollectionReferences();
 #endif
 }
 
@@ -162,15 +194,16 @@ void UNiagaraStatelessEmitter::PostEditChangeProperty(FPropertyChangedEvent& Pro
 		FNiagaraSystemUpdateContext UpdateContext(NiagaraSystem, true);
 
 		// Ensure our template is up to date, right not it's easy to remove things by accident and cause a crash
-		//if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UNiagaraStatelessEmitter, EmitterTemplateClass))
+		if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UNiagaraStatelessEmitter, EmitterTemplateClass))
 		{
-			OnEmitterTemplateChanged();
-			OnCacheParameterCollectionReferences();
+			PostTemplateChanged();
+			OnTemplateChanged.Broadcast();
 		}
+		CacheParameterCollectionReferences();
 	}
 }
 
-void UNiagaraStatelessEmitter::OnEmitterTemplateChanged()
+void UNiagaraStatelessEmitter::PostTemplateChanged()
 {
 	// No template nothing to do
 	const UNiagaraStatelessEmitterTemplate* EmitterTemplate = GetEmitterTemplate();
@@ -208,7 +241,7 @@ void UNiagaraStatelessEmitter::OnEmitterTemplateChanged()
 	Modules = MoveTemp(NewModules);
 }
 
-void UNiagaraStatelessEmitter::OnCacheParameterCollectionReferences()
+void UNiagaraStatelessEmitter::CacheParameterCollectionReferences()
 {
 	TArray<TObjectPtr<UNiagaraParameterCollection>> OriginalReferences;
 	Swap(OriginalReferences, CachedParameterCollectionReferences);
@@ -224,26 +257,23 @@ void UNiagaraStatelessEmitter::OnCacheParameterCollectionReferences()
 			}
 
 			const FNiagaraDistributionBase* DistributionBase = StructProp->ContainerPtrToValuePtr<const FNiagaraDistributionBase>(Module);
-			if (!DistributionBase->IsBinding())
-			{
-				continue;
-			}
-
-
-			if (!DistributionBase->ParameterBinding.IsInNameSpace(FNiagaraConstants::ParameterCollectionNamespaceString))
-			{
-				continue;
-			}
-
-			for (TObjectIterator<UNiagaraParameterCollection> NPCIt; NPCIt; ++NPCIt)
-			{
-				UNiagaraParameterCollection* NPC = *NPCIt;
-				if (NPC->GetParameters().Contains(DistributionBase->ParameterBinding))
+			DistributionBase->ForEachParameterBinding(
+				[this](const FNiagaraVariableBase& Variable)
 				{
-					CachedParameterCollectionReferences.AddUnique(NPC);
-					break;
+					if (Variable.IsInNameSpace(FNiagaraConstants::ParameterCollectionNamespaceString))
+					{
+						for (TObjectIterator<UNiagaraParameterCollection> NPCIt; NPCIt; ++NPCIt)
+						{
+							UNiagaraParameterCollection* NPC = *NPCIt;
+							if (NPC->GetParameters().Contains(Variable))
+							{
+								CachedParameterCollectionReferences.AddUnique(NPC);
+								break;
+							}
+						}
+					}
 				}
-			}
+			);
 		}
 	}
 	
@@ -266,8 +296,34 @@ const UNiagaraStatelessEmitterTemplate* UNiagaraStatelessEmitter::GetEmitterTemp
 
 void UNiagaraStatelessEmitter::CacheFromCompiledData()
 {
-	StatelessEmitterData = MakeShareable(new FNiagaraStatelessEmitterData(), FNiagaraStatelessEmitterData::FDeleter());
+	StatelessEmitterData = MakeShareable(new FNiagaraStatelessEmitterData(), FNiagaraRenderThreadDeletor<FNiagaraStatelessEmitterData>());
+	StatelessEmitterData->bCanEverExecute = true;
+
+#if WITH_NIAGARA_DEBUG_EMITTER_NAME
+	StatelessEmitterData->DebugSimulationName = GetPackage()->GetFName();
+	StatelessEmitterData->DebugEmitterName = GetFName();
+#endif
 	StatelessEmitterData->EmitterTemplate = GetEmitterTemplate();
+
+	// Determine feature mask (needed before we build the data set)
+	// Determine our supported feature set mask
+	// If we can not execute on any enabled units then the emitter is considered disabled
+	StatelessEmitterData->FeatureMask = FNiagaraStatelessGlobals::Get().FeatureMask;
+	StatelessEmitterData->FeatureMask &= ENiagaraStatelessFeatureMask(AllowedFeatureMask);
+
+	for (const UNiagaraStatelessModule* Module : Modules)
+	{
+		if (Module->IsModuleEnabled())
+		{
+			StatelessEmitterData->FeatureMask &= Module->GetFeatureMask();
+		}
+	}
+
+	if (StatelessEmitterData->FeatureMask == ENiagaraStatelessFeatureMask::None)
+	{
+		StatelessEmitterData->bCanEverExecute = false;
+		UE_LOG(LogNiagara, Log, TEXT("Stateless Emitter (%s) can not execute on any available path and will be disabled."), *GetFullName());
+	}
 
 	// Build data set
 	BuildCompiledDataSet();
@@ -282,18 +338,6 @@ void UNiagaraStatelessEmitter::CacheFromCompiledData()
 
 	StatelessEmitterData->EmitterState.LoopDuration.Min = FMath::Max(StatelessEmitterData->EmitterState.LoopDuration.Min, UE_KINDA_SMALL_NUMBER);
 	StatelessEmitterData->EmitterState.LoopDuration.Max = FMath::Max(StatelessEmitterData->EmitterState.LoopDuration.Max, UE_KINDA_SMALL_NUMBER);
-
-	// Find lifetime values
-	//-Note: We could abstact this out to be a more general modules implements Lifetime but this mirrors core Niagara where you always have Initialize Particle in 99% of cases
-	if (StatelessEmitterData->EmitterTemplate)
-	{
-		UNiagaraStatelessModule_InitializeParticle* InitializeParticleModule = nullptr;
-		Modules.FindItemByClass(&InitializeParticleModule);
-		if (ensure(InitializeParticleModule))
-		{
-			StatelessEmitterData->LifetimeRange = InitializeParticleModule->LifetimeDistribution.CalculateRange();
-		}
-	}
 
 	// Fill in common data, removing any spawn infos that are invalid to the simulation
 	StatelessEmitterData->bDeterministic = bDeterministic;
@@ -320,33 +364,14 @@ void UNiagaraStatelessEmitter::CacheFromCompiledData()
 		}
 	}
 
-	StatelessEmitterData->bCanEverExecute = NiagaraStatelessInternal::IsValid(*StatelessEmitterData);
+	StatelessEmitterData->bCanEverExecute &= NiagaraStatelessInternal::IsValid(*StatelessEmitterData);
 	StatelessEmitterData->bCanEverExecute &= IsAllowedByScalability();
-
-	// Determine our supported feature set mask
-	// If we can not execute on any enabled units then the emitter is considered disabled
-	if (StatelessEmitterData->bCanEverExecute)
-	{
-		StatelessEmitterData->FeatureMask = FNiagaraStatelessGlobals::Get().FeatureMask;
-		StatelessEmitterData->FeatureMask &= ENiagaraStatelessFeatureMask(AllowedFeatureMask);
-
-		for (const UNiagaraStatelessModule* Module : Modules)
-		{
-			if (Module->IsModuleEnabled())
-			{
-				StatelessEmitterData->FeatureMask &= Module->GetFeatureMask();
-			}
-		}
-
-		if (StatelessEmitterData->FeatureMask == ENiagaraStatelessFeatureMask::None)
-		{
-			StatelessEmitterData->bCanEverExecute = false;
-			UE_LOG(LogNiagara, Verbose, TEXT("Stateless Emitter (%s) can not execute on any available path and will be disabled."), *GetFullName());
-		}
-	}
 
 	// Resolve scalability settings
 	ResolveScalabilitySettings();
+
+	// Compute the simulation target, this must always be done to ensure we filter renderers correctly
+	StatelessEmitterData->SimTarget = ComputeSimTarget();
 
 	// Build buffers that are shared across all instances
 	//-OPT: We should be able to build and serialize this data as part of the UNiagaraStatelessEmitter, potentially all of this data even since it's immutable and does not change at runtime
@@ -360,6 +385,7 @@ void UNiagaraStatelessEmitter::CacheFromCompiledData()
 		FNiagaraStatelessEmitterDataBuildContext EmitterBuildContext(
 			*StatelessEmitterData->ParticleDataSetCompiledData.Get(),
 			StatelessEmitterData->RendererBindings,
+			StatelessEmitterData->Expressions,
 			StatelessEmitterData->BuiltData,
 			StatelessEmitterData->StaticFloatData,
 			StatelessEmitterData->ParticleSimExecData
@@ -386,7 +412,7 @@ void UNiagaraStatelessEmitter::CacheFromCompiledData()
 	#if WITH_EDITOR
 		// UNiagaraStatelessEmitter does not get a notification when bindings change.
 		//-OPT: Shift this to be when distributions change mode in / out of binding + binding changed
-		OnCacheParameterCollectionReferences();
+		CacheParameterCollectionReferences();
 	#endif
 		StatelessEmitterData->BoundParameterCollections.Reset(CachedParameterCollectionReferences.Num());
 		for (UNiagaraParameterCollection* ParameterCollection : CachedParameterCollectionReferences)
@@ -394,6 +420,23 @@ void UNiagaraStatelessEmitter::CacheFromCompiledData()
 			if (ParameterCollection)
 			{
 				StatelessEmitterData->BoundParameterCollections.Add(ParameterCollection);
+			}
+		}
+
+		// Find lifetime values
+		//-Note: We could abstact this out to be a more general modules implements Lifetime but this mirrors core Niagara where you always have Initialize Particle in 99% of cases
+		UNiagaraStatelessModule_InitializeParticle* InitializeParticleModule = nullptr;
+		if (StatelessEmitterData->EmitterTemplate)
+		{
+			Modules.FindItemByClass(&InitializeParticleModule);
+			if (ensure(InitializeParticleModule))
+			{
+				StatelessEmitterData->LifetimeRange = EmitterBuildContext.ConvertDistributionToRange(InitializeParticleModule->LifetimeDistribution, 0.0f);
+
+				if ((StatelessEmitterData->LifetimeRange.Min <= 0.0f) && (StatelessEmitterData->LifetimeRange.Max <= 0.0f) && StatelessEmitterData->LifetimeRange.ParameterOffset == INDEX_NONE)
+				{
+					StatelessEmitterData->bCanEverExecute = false;
+				}
 			}
 		}
 
@@ -411,6 +454,7 @@ void UNiagaraStatelessEmitter::CacheFromCompiledData()
 				EmitterBuildContext.ConvertDistributionToRange(SpawnInfo.Amount, 0);
 			}
 			EmitterBuildContext.ConvertDistributionToRange(SpawnInfo.SpawnProbability, 0.0f);
+			EmitterBuildContext.ConvertDistributionToRange(SpawnInfo.LoopCountLimit, 0);
 		}
 
 		// Prepare renderer bindings this avoids having to do this per instance spawned
@@ -422,7 +466,28 @@ void UNiagaraStatelessEmitter::CacheFromCompiledData()
 				Renderer->PopulateRequiredBindings(StatelessEmitterData->RendererBindings);
 			}
 		}
+
+		// If the simulation target was modified to CPU then we might not be able to execute
+		if (StatelessEmitterData->SimTarget == ENiagaraSimTarget::CPUSim && !EnumHasAnyFlags(StatelessEmitterData->FeatureMask, ENiagaraStatelessFeatureMask::ExecuteCPU))
+		{
+			StatelessEmitterData->bCanEverExecute = false;
+		}
 	}
+}
+
+ENiagaraSimTarget UNiagaraStatelessEmitter::ComputeSimTarget() const
+{
+	for (UNiagaraRendererProperties* Renderer : RendererProperties)
+	{
+		if (Renderer && Renderer->GetIsEnabled())
+		{
+			if (Renderer->IsSimTargetSupported(ENiagaraSimTarget::GPUComputeSim) == false)
+			{
+				return ENiagaraSimTarget::CPUSim;
+			}
+		}
+	}
+	return ENiagaraSimTarget::GPUComputeSim;
 }
 
 void UNiagaraStatelessEmitter::BuildCompiledDataSet()
@@ -435,6 +500,19 @@ void UNiagaraStatelessEmitter::BuildCompiledDataSet()
 	{
 		// Gather a list of all the output variables from the modules, this can change based on what is enabled / disabled
 		TArray<FNiagaraVariableBase> AvailableVariables;
+
+		// Implicitly defined variables
+		const FNiagaraStatelessGlobals& StatelessGlobals = FNiagaraStatelessGlobals::Get();
+		if ( EmitterTemplate->GetOututputComponents().Contains(StatelessGlobals.UniqueIDVariable) )
+		{
+			AvailableVariables.AddUnique(StatelessGlobals.UniqueIDVariable);
+		}
+		if (EmitterTemplate->GetOututputComponents().Contains(StatelessGlobals.MaterialRandomVariable))
+		{
+			AvailableVariables.AddUnique(StatelessGlobals.MaterialRandomVariable);
+		}
+
+		// Module based variables
 		for (UNiagaraStatelessModule* Module : Modules)
 		{
 			if (Module->IsModuleEnabled())
@@ -444,12 +522,17 @@ void UNiagaraStatelessEmitter::BuildCompiledDataSet()
 		}
 
 		// Remove any variables we don't output
+		// Note: We only need to do this for GPU path as it can't vary the outputs
 		TConstArrayView<FNiagaraVariableBase> OutputComponents = EmitterTemplate->GetOututputComponents();
-		for (auto it=AvailableVariables.CreateIterator(); it; ++it)
+		if (EnumHasAnyFlags(StatelessEmitterData->FeatureMask, ENiagaraStatelessFeatureMask::ExecuteGPU))
 		{
-			if (!OutputComponents.Contains(*it))
+			for (auto it = AvailableVariables.CreateIterator(); it; ++it)
 			{
-				it.RemoveCurrent();
+				if (!OutputComponents.Contains(*it))
+				{
+					UE_LOG(LogNiagara, Log, TEXT("Removed variable '%s' for emitter '%s' as it's not part of the output components"), *it->GetName().ToString(), *GetFullName());
+					it.RemoveCurrent();
+				}
 			}
 		}
 
@@ -597,7 +680,6 @@ NiagaraStateless::FCommonShaderParameters* UNiagaraStatelessEmitter::AllocateSha
 	);
 
 	NiagaraStateless::FCommonShaderParameters* CommonParameters = SetShaderParametersContext.GetParameterNestedStruct<NiagaraStateless::FCommonShaderParameters>();
-	CommonParameters->Common_LifetimeScaleBias	= FVector2f(StatelessEmitterData->LifetimeRange.Max - StatelessEmitterData->LifetimeRange.Min, StatelessEmitterData->LifetimeRange.Min);
 
 	for (UNiagaraStatelessModule* Module : Modules)
 	{
@@ -624,7 +706,7 @@ void UNiagaraStatelessEmitter::SetEmitterTemplateClass(UClass* TemplateClass)
 	}
 
 	EmitterTemplateClass = TemplateClass;
-	OnEmitterTemplateChanged();
+	PostTemplateChanged();
 }
 
 void UNiagaraStatelessEmitter::AddRenderer(UNiagaraRendererProperties* Renderer, FGuid EmitterVersion)

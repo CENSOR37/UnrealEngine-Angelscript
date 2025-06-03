@@ -7,6 +7,7 @@ DynamicRHI.h: Dynamically bound Render Hardware Interface definitions.
 #pragma once
 
 #include "CoreTypes.h"
+#include "RHIBufferInitializer.h"
 #include "RHIContext.h"
 #include "RHIFeatureLevel.h"
 #include "RHIShaderLibrary.h"
@@ -28,6 +29,7 @@ class IRHITransientResourceAllocator;
 struct FDepthStencilStateInitializerRHI;
 struct FDisplayInformation;
 struct FRasterizerStateInitializerRHI;
+struct FRHIBufferCreateDesc;
 struct FRHIResourceCollectionMember;
 struct FRHIResourceCreateInfo;
 struct FRHIResourceInfo;
@@ -36,6 +38,7 @@ struct FSamplerStateInitializerRHI;
 struct FTextureMemoryStats;
 struct FRHIGPUMask;
 struct FUpdateTexture3DData;
+struct FResourceArrayUploadInterface;
 
 typedef TArray<FScreenResolutionRHI> FScreenResolutionArray;
 using FDisplayInformationArray = TArray<FDisplayInformation>;
@@ -121,6 +124,82 @@ struct FRHICalcTextureSizeResult
 	uint32 Align;
 };
 
+struct FRHILockedTextureDesc
+{
+	FRHITexture* Texture = nullptr;
+	uint32       FaceIndex = 0;
+	uint32       ArrayIndex = 0;
+	uint32       MipIndex = 0;
+
+	bool operator==(const FRHILockedTextureDesc& Other) const
+	{
+		return Texture    == Other.Texture
+			&& FaceIndex  == Other.FaceIndex
+			&& ArrayIndex == Other.ArrayIndex
+			&& MipIndex   == Other.MipIndex;
+	}
+	bool operator!=(const FRHILockedTextureDesc& Other) const
+	{
+		return !(*this == Other);
+	}
+};
+
+struct FRHILockTextureArgs : public FRHILockedTextureDesc
+{
+	static inline FRHILockTextureArgs Lock2D(FRHITexture* InTexture, uint32 InMipIndex, EResourceLockMode InLockMode, bool bInLockWithinMiptail, bool bFlushRHIThread = true)
+	{
+		FRHILockTextureArgs Result;
+
+		Result.Texture = InTexture;
+		Result.LockMode = InLockMode;
+		Result.MipIndex = InMipIndex;
+		Result.bLockWithinMiptail = bInLockWithinMiptail;
+		Result.bNeedsDefaultRHIFlush = bFlushRHIThread;
+
+		return Result;
+	}
+	static inline FRHILockTextureArgs Lock2DArray(FRHITexture* InTexture, uint32 InArrayIndex, uint32 InMipIndex, EResourceLockMode InLockMode, bool bInLockWithinMiptail)
+	{
+		FRHILockTextureArgs Result;
+
+		Result.Texture = InTexture;
+		Result.LockMode = InLockMode;
+		Result.ArrayIndex = InArrayIndex;
+		Result.MipIndex = InMipIndex;
+		Result.bLockWithinMiptail = bInLockWithinMiptail;
+
+		return Result;
+	}
+	static inline FRHILockTextureArgs LockCubeFace(FRHITexture* InTexture, uint32 InFaceIndex, uint32 InArrayIndex, uint32 InMipIndex, EResourceLockMode InLockMode, bool bInLockWithinMiptail)
+	{
+		FRHILockTextureArgs Result;
+
+		Result.Texture = InTexture;
+		Result.LockMode = InLockMode;
+		Result.FaceIndex = InFaceIndex;
+		Result.ArrayIndex = InArrayIndex;
+		Result.MipIndex = InMipIndex;
+		Result.bLockWithinMiptail = bInLockWithinMiptail;
+
+		return Result;
+	}
+
+	EResourceLockMode LockMode = RLM_Num;
+	bool              bLockWithinMiptail = false;
+	bool              bNeedsDefaultRHIFlush = false;
+
+protected:
+	// Default constructor restricted to use in static functions
+	FRHILockTextureArgs() = default;
+};
+
+struct FRHILockTextureResult
+{
+	void*  Data      = nullptr;
+	uint64 ByteCount = 0;
+	uint32 Stride    = 0;
+};
+
 /** The interface which is implemented by the dynamically bound RHI. */
 class FDynamicRHI
 {
@@ -159,9 +238,12 @@ public:
 		// Increments once per call to RHIEndFrame
 		uint32 FrameNumber;
 
-#if WITH_RHI_BREADCRUMBS
+	#if WITH_RHI_BREADCRUMBS
 		const TRHIPipelineArray<FRHIBreadcrumbNode*>& GPUBreadcrumbs;
-#endif
+	#endif
+	#if STATS
+		TOptional<int64> StatsFrame;
+	#endif
 	};
 	virtual void RHIEndFrame(const FRHIEndFrameArgs& Args) = 0;
 
@@ -226,10 +308,7 @@ public:
 		return nullptr;
 	}
 
-	virtual FGPUFenceRHIRef RHICreateGPUFence(const FName &Name)
-	{
-		return new FGenericRHIGPUFence(Name);
-	}
+	virtual FGPUFenceRHIRef RHICreateGPUFence(const FName &Name) = 0;
 
 	//
 	// Called by the thread recording an RHI command list (via RHICmdList.WriteGPUFence()).
@@ -309,6 +388,19 @@ public:
 	// FlushType: Thread safe, but varies depending on the RHI
 	virtual FBoundShaderStateRHIRef RHICreateBoundShaderState(FRHIVertexDeclaration* VertexDeclaration, FRHIVertexShader* VertexShader, FRHIPixelShader* PixelShader, FRHIGeometryShader* GeometryShader) = 0;
 
+#if PLATFORM_SUPPORTS_MESH_SHADERS && PLATFORM_USE_FALLBACK_PSO
+	/**
+	* Creates a bound shader state instance which encapsulates an amplification shader, a mesh shader, and pixel shader
+	* CAUTION: Even though this is marked as threadsafe, it is only valid to call from the render thread or the RHI thread. It need not be threadsafe unless the RHI support parallel translation.
+	* CAUTION: Platforms that support RHIThread but don't actually have a threadsafe implementation must flush internally with FScopedRHIThreadStaller StallRHIThread(FRHICommandListExecutor::GetImmediateCommandList()); when the call is from the render thread
+	* @param AmplificationShader - existing amplification shader
+	* @param MeshShader - existing mesh shader
+	* @param PixelShader - existing pixel shader
+	*/
+	// FlushType: Thread safe, but varies depending on the RHI
+	virtual FBoundShaderStateRHIRef RHICreateBoundShaderState(FRHIAmplificationShader* AmplificationShader, FRHIMeshShader* MeshShader, FRHIPixelShader* PixelShader) = 0;
+#endif
+
 	/**
 	* Creates a graphics pipeline state object (PSO) that represents a complete gpu pipeline for rendering.
 	* This function should be considered expensive to call at runtime and may cause hitches as pipelines are compiled.
@@ -322,16 +414,16 @@ public:
 	virtual FGraphicsPipelineStateRHIRef RHICreateGraphicsPipelineState(const FGraphicsPipelineStateInitializer& Initializer) = 0;
 
 	// FlushType: Thread safe
-	virtual FComputePipelineStateRHIRef RHICreateComputePipelineState(FRHIComputeShader * ComputeShader) = 0;
+	virtual FComputePipelineStateRHIRef RHICreateComputePipelineState(const FComputePipelineStateInitializer& Initializer) = 0;
 
 	virtual FGraphicsPipelineStateRHIRef RHICreateGraphicsPipelineState(const FGraphicsPipelineStateInitializer& Initializer, FRHIPipelineBinaryLibrary* PipelineBinary)
 	{
 		return RHICreateGraphicsPipelineState(Initializer);
 	}
 
-	virtual FComputePipelineStateRHIRef RHICreateComputePipelineState(FRHIComputeShader* ComputeShader, FRHIPipelineBinaryLibrary* PipelineBinary)
+	virtual FComputePipelineStateRHIRef RHICreateComputePipelineState(const FComputePipelineStateInitializer& Initializer, FRHIPipelineBinaryLibrary* PipelineBinary)
 	{
-		return RHICreateComputePipelineState(ComputeShader);
+		return RHICreateComputePipelineState(Initializer);
 	}
 
 	virtual FWorkGraphPipelineStateRHIRef RHICreateWorkGraphPipelineState(const FWorkGraphPipelineStateInitializer& Initializer)
@@ -359,10 +451,7 @@ public:
 	 */
 	virtual void RHIReplaceResources(FRHICommandListBase& RHICmdList, TArray<FRHIResourceReplaceInfo>&& ReplaceInfos) = 0;
 
-	/**
-	* @param ResourceArray - An optional pointer to a resource array containing the resource's data.
-	*/
-	virtual FBufferRHIRef RHICreateBuffer(FRHICommandListBase& RHICmdList, FRHIBufferDesc const& Desc, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo) = 0;
+	[[nodiscard]] virtual FRHIBufferInitializer RHICreateBufferInitializer(FRHICommandListBase& RHICmdList, const FRHIBufferCreateDesc& CreateDesc) = 0;
 
 	RHI_API virtual void* RHILockBuffer(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, uint32 Offset, uint32 Size, EResourceLockMode LockMode);
 	RHI_API virtual void* RHILockBufferMGPU(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, uint32 GPUIndex, uint32 Offset, uint32 Size, EResourceLockMode LockMode);
@@ -373,6 +462,9 @@ public:
 
 	RHI_API virtual void RHIUpdateTextureReference(FRHICommandListBase& RHICmdList, FRHITextureReference* TextureRef, FRHITexture* NewTexture);
 
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+	virtual void RHIUpdateAllocationTags(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer) = 0;
+#endif
 
 	/**
 	* Computes the total GPU memory a texture resource with the specified parameters will occupy on the current RHI platform.
@@ -482,72 +574,8 @@ public:
 	// NP: Note that no RHI currently implements this as an async call, we should simplify the API.
 	virtual FTextureRHIRef RHIAsyncReallocateTexture2D(FRHITexture* Texture2D, int32 NewMipCount, int32 NewSizeX, int32 NewSizeY, FThreadSafeCounter* RequestStatus) = 0;
 
-	/**
-	* Finalizes an async reallocation request.
-	* If bBlockUntilCompleted is false, it will only poll the status and finalize if the reallocation has completed.
-	*
-	* @param Texture2D				- Texture to finalize the reallocation for
-	* @param bBlockUntilCompleted	- Whether the function should block until the reallocation has completed
-	* @return						- Current reallocation status:
-	*	TexRealloc_Succeeded	Reallocation succeeded
-	*	TexRealloc_Failed		Reallocation failed
-	*	TexRealloc_InProgress	Reallocation is still in progress, try again later
-	*/
-	// FlushType: Wait RHI Thread
-	virtual ETextureReallocationStatus RHIFinalizeAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted) = 0;
-
-	/**
-	* Cancels an async reallocation for the specified texture.
-	* This should be called for the new texture, not the original.
-	*
-	* @param Texture				Texture to cancel
-	* @param bBlockUntilCompleted	If true, blocks until the cancellation is fully completed
-	* @return						Reallocation status
-	*/
-	// FlushType: Wait RHI Thread
-	virtual ETextureReallocationStatus RHICancelAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted) = 0;
-
-	/**
-	* Locks an RHI texture's mip-map for read/write operations on the CPU
-	* @param Texture - the RHI texture resource to lock, must not be 0
-	* @param MipIndex - index of the mip level to lock
-	* @param LockMode - Whether to lock the texture read-only instead of write-only
-	* @param DestStride - output to retrieve the textures row stride (pitch)
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	* @return pointer to the CPU accessible resource data
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void* RHILockTexture2D(FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, uint64* OutLockedByteCount = nullptr) = 0;
-
-	/**
-	* Unlocks a previously locked RHI texture resource
-	* @param Texture - the RHI texture resource to unlock, must not be 0
-	* @param MipIndex - index of the mip level to unlock
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void RHIUnlockTexture2D(FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail) = 0;
-
-	/**
-	* Locks an RHI texture's mip-map for read/write operations on the CPU
-	* @param Texture - the RHI texture resource to lock
-	* @param MipIndex - index of the mip level to lock
-	* @param LockMode - Whether to lock the texture read-only instead of write-only
-	* @param DestStride - output to retrieve the textures row stride (pitch)
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	* @return pointer to the CPU accessible resource data
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void* RHILockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) = 0;
-
-	/**
-	* Unlocks a previously locked RHI texture resource
-	* @param Texture - the RHI texture resource to unlock
-	* @param MipIndex - index of the mip level to unlock
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void RHIUnlockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, bool bLockWithinMiptail) = 0;
+	virtual FRHILockTextureResult RHILockTexture  (FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments) = 0;
+	virtual void                  RHIUnlockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments) = 0;
 
 	/**
 	* Updates a region of a 2D texture from system memory
@@ -583,26 +611,6 @@ public:
 	*/
 	virtual void RHIUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion, uint32 SourceRowPitch, uint32 SourceDepthPitch, const uint8* SourceData) = 0;
 
-	/**
-	* Locks an RHI texture's mip-map for read/write operations on the CPU
-	* @param Texture - the RHI texture resource to lock
-	* @param MipIndex - index of the mip level to lock
-	* @param LockMode - Whether to lock the texture read-only instead of write-only.
-	* @param DestStride - output to retrieve the textures row stride (pitch)
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	* @return pointer to the CPU accessible resource data
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void* RHILockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) = 0;
-
-	/**
-	* Unlocks a previously locked RHI texture resource
-	* @param Texture - the RHI texture resource to unlock
-	* @param MipIndex - index of the mip level to unlock
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void RHIUnlockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail) = 0;
 
 	// FlushType: Thread safe
 	virtual void RHIBindDebugLabelName(FRHICommandListBase& RHICmdList,FRHITexture* Texture, const TCHAR* Name) = 0;
@@ -618,6 +626,15 @@ public:
 
 	// Default fallback; will not work for non-8-bit surfaces and it's extremely slow.
 	RHI_API virtual void RHIReadSurfaceData(FRHITexture* Texture, FIntRect Rect, TArray<FLinearColor>& OutData, FReadSurfaceDataFlags InFlags);
+
+	/** 
+	* Implemented by the platform to read directly from the texture. 
+	* Useful for getting the last back buffer content after a crash.
+	* As the RHIReadSurfaceData implementation will copy the texture's content to a new temporary buffer, that won't work for an unknown crash state.
+	*/
+#if PLATFORM_IOS
+	virtual void RHIReadSurfaceDataDirect(FRHITexture* Texture, FIntRect Rect, TArray<FColor>& OutData) {}
+#endif // PLATFORM_IOS
 
 	/** Watch out for OutData to be 0 (can happen on DXGI_ERROR_DEVICE_REMOVED), don't call RHIUnmapStagingSurface in that case. */
 	// FlushType: Flush Immediate (seems wrong)
@@ -710,12 +727,6 @@ public:
 	// Flush driver resources. Typically called when switching contexts/threads
 	// FlushType: Flush RHI Thread
 	virtual void RHIFlushResources() = 0;
-
-	/*
-	* Returns the total GPU time taken to render the last frame. Same metric as FPlatformTime::Cycles().
-	*/
-	// FlushType: Thread safe
-	virtual uint32 RHIGetGPUFrameCycles(uint32 GPUIndex = 0) = 0;
 
 	//  must be called from the main thread.
 	// FlushType: Thread safe
@@ -860,7 +871,21 @@ public:
 	// Called by parallel worker threads, and the render thread. Platform implementations must be thread safe.
 	//
 	virtual IRHIComputeContext* RHIGetCommandContext(ERHIPipeline Pipeline, FRHIGPUMask GPUMask) = 0;
-
+	
+	//
+	// Retrieves a new command context to begin the recording of a new platform command list.
+	// The returned context is only for graphics pipelines and is used in conjunction with SubCommandList
+	// The returned context is expected to be in a state to execute draw commands immediately, i.e. renderpasses must be created and state set.
+	//
+	// Called by parallel worker threads, and the render thread. Platform implementations must be thread safe.
+	//
+	virtual IRHIComputeContext* RHIGetParallelCommandContext(FRHIParallelRenderPassInfo const& ParallelRenderPass, FRHIGPUMask GPUMask)
+	{
+		IRHICommandContext* Context = static_cast<IRHICommandContext*>(RHIGetCommandContext(ERHIPipeline::Graphics, GPUMask));
+		Context->RHIBeginRenderPass(ParallelRenderPass, ParallelRenderPass.PassName);
+		
+		return Context;
+	}
 	
 	virtual IRHIUploadContext* RHIGetUploadContext()
 	{
@@ -881,7 +906,34 @@ public:
 		IRHIUploadContext* UploadContext;
 	};
 	
+	//
+	// Close the current translate chain or ignore if we are not finalizing
+	//
+	#if ENABLE_RHI_VALIDATION
+	virtual
+	#endif
+	void RHICloseTranslateChain(FRHIFinalizeContextArgs&& Args, TRHIPipelineArray<IRHIPlatformCommandList*>& Output, bool bShouldFinalize)
+	{
+		if(bShouldFinalize)
+		{
+			RHIFinalizeContext(MoveTemp(Args), Output);
+		}
+	}
+
 	virtual void RHIFinalizeContext(FRHIFinalizeContextArgs&& Args, TRHIPipelineArray<IRHIPlatformCommandList*>& Output) = 0;
+	
+	virtual IRHIPlatformCommandList* RHIFinalizeParallelContext(IRHIComputeContext* Context)
+	{
+		FRHIFinalizeContextArgs Args;
+		static_cast<IRHICommandContext*>(Context)->RHIEndRenderPass();
+		
+		Args.Contexts.Add(Context);
+		
+		TRHIPipelineArray<IRHIPlatformCommandList*> Output {nullptr, nullptr};
+		RHIFinalizeContext(MoveTemp(Args), Output);
+		
+		return Output[ERHIPipeline::Graphics];
+	}
 
 	//
 	// Submits a batch of previously recorded/finalized command lists to the GPU. 
@@ -903,14 +955,6 @@ public:
 	virtual void RHIProcessDeleteQueue() {}
 
 	RHI_API virtual FTextureRHIRef AsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, int32 NewMipCount, int32 NewSizeX, int32 NewSizeY, FThreadSafeCounter* RequestStatus);
-	RHI_API virtual ETextureReallocationStatus FinalizeAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted);
-	RHI_API virtual ETextureReallocationStatus CancelAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted);
-
-	RHI_API virtual void* LockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush = true, uint64* OutLockedByteCount = nullptr);
-	RHI_API virtual void UnlockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush = true);
-
-	RHI_API virtual void* LockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail);
-	RHI_API virtual void UnlockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail);
 
 	RHI_API virtual FUpdateTexture3DData RHIBeginUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion);
 	RHI_API virtual void RHIEndUpdateTexture3D(FRHICommandListBase& RHICmdList, FUpdateTexture3DData& UpdateData);
@@ -918,9 +962,6 @@ public:
 	RHI_API virtual void RHIEndMultiUpdateTexture3D(FRHICommandListBase& RHICmdList, TArray<FUpdateTexture3DData>& UpdateDataArray);
 
 	RHI_API virtual FRHIShaderLibraryRef RHICreateShaderLibrary_RenderThread(class FRHICommandListImmediate& RHICmdList, EShaderPlatform Platform, FString FilePath, FString Name);
-
-	RHI_API virtual void* RHILockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail);
-	RHI_API virtual void RHIUnlockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail);
 
 	RHI_API virtual void RHIMapStagingSurface_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 GPUIndex, FRHIGPUFence* Fence, void*& OutData, int32& OutWidth, int32& OutHeight);
 	RHI_API virtual void RHIUnmapStagingSurface_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 GPUIndex);
@@ -962,6 +1003,12 @@ public:
 		return {};
 	}
 
+	virtual FRayTracingAccelerationStructureOfflineMetadata RHIGetRayTracingGeometryOfflineMetadata(const FRayTracingGeometryOfflineDataHeader& OfflineDataHeader)
+	{
+		checkNoEntry();
+		return {};
+	}
+
 	virtual FRayTracingGeometryRHIRef RHICreateRayTracingGeometry(FRHICommandListBase& RHICmdList, const FRayTracingGeometryInitializer& Initializer)
 	{
 		checkNoEntry();
@@ -992,6 +1039,13 @@ public:
 		return nullptr;
 	}
 
+#if !UE_BUILD_SHIPPING
+	virtual void RHISerializeAccelerationStructure(FRHICommandListImmediate& RHICmdList, FRHIRayTracingScene* Scene, const TCHAR* Path)
+	{
+		checkNoEntry();
+	}
+#endif
+
 	virtual FShaderBundleRHIRef RHICreateShaderBundle(const FShaderBundleCreateInfo& CreateInfo)
 	{
 		checkNoEntry();
@@ -1015,9 +1069,9 @@ public:
 		return new FRHIGraphicsPipelineStateFallBack(Initializer);
 	}
 
-	virtual FComputePipelineStateRHIRef RHICreateComputePipelineState(FRHIComputeShader* ComputeShader) override
+	virtual FComputePipelineStateRHIRef RHICreateComputePipelineState(const FComputePipelineStateInitializer& Initializer) override
 	{
-		return new FRHIComputePipelineStateFallback(ComputeShader);
+		return new FRHIComputePipelineStateFallback(Initializer.ComputeShader);
 	}
 };
 
@@ -1120,6 +1174,14 @@ FORCEINLINE FBoundShaderStateRHIRef RHICreateBoundShaderState(FRHIVertexDeclarat
 	return GDynamicRHI->RHICreateBoundShaderState(VertexDeclaration, VertexShader, PixelShader, GeometryShader);
 }
 
+#if PLATFORM_SUPPORTS_MESH_SHADERS && PLATFORM_USE_FALLBACK_PSO
+FORCEINLINE FBoundShaderStateRHIRef RHICreateBoundShaderState(FRHIAmplificationShader* AmplificationShader, FRHIMeshShader* MeshShader, FRHIPixelShader* PixelShader)
+{
+	LLM_SCOPE(ELLMTag::Shaders);
+	return GDynamicRHI->RHICreateBoundShaderState(AmplificationShader, MeshShader, PixelShader);
+}
+#endif
+
 /** Before using this directly go through PipelineStateCache::GetAndOrCreateGraphicsPipelineState() */
 FORCEINLINE FGraphicsPipelineStateRHIRef RHICreateGraphicsPipelineState(const FGraphicsPipelineStateInitializer& Initializer)
 {
@@ -1133,10 +1195,17 @@ FORCEINLINE FVertexDeclarationRHIRef RHICreateVertexDeclaration(const FVertexDec
 	return GDynamicRHI->RHICreateVertexDeclaration(Elements);
 }
 
+UE_DEPRECATED(5.6, "Creating a compute pipeline state with a pointer to a FRHIComputeShader is deprecated, please pass a FComputePipelineStateInitializer instead.")
 FORCEINLINE FComputePipelineStateRHIRef RHICreateComputePipelineState(FRHIComputeShader* ComputeShader)
 {
+	FComputePipelineStateInitializer Initializer = { ComputeShader, 0 };
+	return GDynamicRHI->RHICreateComputePipelineState(Initializer);
+}
+
+FORCEINLINE FComputePipelineStateRHIRef RHICreateComputePipelineState(const FComputePipelineStateInitializer& Initializer)
+{
 	LLM_SCOPE(ELLMTag::Shaders);
-	return GDynamicRHI->RHICreateComputePipelineState(ComputeShader);
+	return GDynamicRHI->RHICreateComputePipelineState(Initializer);
 }
 
 FORCEINLINE TRefCountPtr<FRHIWorkGraphPipelineState> RHICreateWorkGraphPipelineState(const FWorkGraphPipelineStateInitializer& Initializer)
@@ -1179,13 +1248,14 @@ FORCEINLINE FRHICalcTextureSizeResult RHICalcTexturePlatformSize(FRHITextureDesc
 	return GDynamicRHI->RHICalcTexturePlatformSize(Desc, FirstMipIndex);
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 UE_DEPRECATED(5.5, "The separate RHICalcTexture... functions for each texture type are deprecated. Use RHICalcTexturePlatformSize instead.")
 FORCEINLINE uint64 RHICalcTexture2DPlatformSize(uint32 SizeX, uint32 SizeY, uint8 Format, uint32 NumMips, uint32 NumSamples, ETextureCreateFlags Flags, const FRHIResourceCreateInfo& CreateInfo, uint32& OutAlign)
 {
 	const uint16 Depth = 1;
 	const uint16 ArraySize = 1;
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FRHITextureDesc Desc(
 		ETextureDimension::Texture2D,
 		Flags,
@@ -1198,7 +1268,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		(uint8)NumSamples,
 		CreateInfo.ExtData
 	);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FRHICalcTextureSizeResult Result = RHICalcTexturePlatformSize(Desc, 0);
 	OutAlign = Result.Align;
@@ -1210,7 +1279,6 @@ FORCEINLINE uint64 RHICalcTexture2DArrayPlatformSize(uint32 SizeX, uint32 SizeY,
 {
 	const uint16 Depth = 1;
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FRHITextureDesc Desc(
 		ETextureDimension::Texture2DArray,
 		Flags,
@@ -1223,7 +1291,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		(uint8)NumSamples,
 		CreateInfo.ExtData
 	);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FRHICalcTextureSizeResult Result = RHICalcTexturePlatformSize(Desc, 0);
 	OutAlign = Result.Align;
@@ -1261,7 +1328,6 @@ FORCEINLINE uint64 RHICalcTexture3DPlatformSize(uint32 SizeX, uint32 SizeY, uint
 	const uint16 ArraySize  = 1;
 	const uint8 NumSamples = 1;
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FRHITextureDesc Desc(
 		ETextureDimension::Texture3D,
 		Flags,
@@ -1274,7 +1340,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		NumSamples,
 		CreateInfo.ExtData
 	);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FRHICalcTextureSizeResult Result = RHICalcTexturePlatformSize(Desc, 0);
 	OutAlign = Result.Align;
@@ -1288,7 +1353,6 @@ FORCEINLINE uint64 RHICalcTextureCubePlatformSize(uint32 Size, uint8 Format, uin
 	const uint16 ArraySize  = 1;
 	const uint8 NumSamples = 1;
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FRHITextureDesc Desc(
 		ETextureDimension::TextureCube,
 		Flags,
@@ -1301,12 +1365,12 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		NumSamples,
 		CreateInfo.ExtData
 	);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FRHICalcTextureSizeResult Result = RHICalcTexturePlatformSize(Desc, 0);
 	OutAlign = Result.Align;
 	return Result.Size;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 FORCEINLINE uint64 RHIGetMinimumAlignmentForBufferBackedSRV(EPixelFormat Format)
 {
@@ -1353,10 +1417,7 @@ FORCEINLINE void RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport)
 	return GDynamicRHI->RHIAdvanceFrameForGetViewportBackBuffer(Viewport);
 }
 
-FORCEINLINE uint32 RHIGetGPUFrameCycles(uint32 GPUIndex = 0)
-{
-	return GDynamicRHI->RHIGetGPUFrameCycles(GPUIndex);
-}
+RHI_API uint32 RHIGetGPUFrameCycles(uint32 GPUIndex = 0);
 
 FORCEINLINE FViewportRHIRef RHICreateViewport(void* WindowHandle, uint32 SizeX, uint32 SizeY, bool bIsFullscreen, EPixelFormat PreferredPixelFormat)
 {
@@ -1430,13 +1491,7 @@ FORCEINLINE class IRHICommandContext* RHIGetDefaultContext()
 
 RHI_API FRenderQueryPoolRHIRef RHICreateRenderQueryPool(ERenderQueryType QueryType, uint32 NumQueries = UINT32_MAX);
 
-FORCEINLINE const FRHITransition* RHICreateTransition(const FRHITransitionCreateInfo& CreateInfo)
-{
-	// Placement create the transition on the heap.
-	FRHITransition* Transition = new (FConcurrentLinearAllocator::Malloc(FRHITransition::GetTotalAllocationSize(), (uint32)FRHITransition::GetAlignment())) FRHITransition(CreateInfo.SrcPipelines, CreateInfo.DstPipelines);
-	GDynamicRHI->RHICreateTransition(Transition, CreateInfo);
-	return Transition;
-}
+RHI_API FRHITransition* RHICreateTransition(const FRHITransitionCreateInfo& CreateInfo);
 
 FORCEINLINE void RHIReleaseTransition(FRHITransition* Transition)
 {

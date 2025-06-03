@@ -2,6 +2,7 @@
 
 #include "Components/TextRenderComponent.h"
 #include "Internationalization/TextLocalizationManager.h"
+#include "SceneView.h"
 #include "UObject/ConstructorHelpers.h"
 #include "PrimitiveViewRelevance.h"
 #include "MaterialDomain.h"
@@ -14,7 +15,7 @@
 #include "SceneInterface.h"
 #include "UObject/UObjectIterator.h"
 #include "Engine/Texture2D.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "DynamicMeshBuilder.h"
 #include "Engine/TextRenderActor.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -738,6 +739,9 @@ void FTextRenderSceneProxy::CreateRenderThreadResources(FRHICommandListBase& RHI
 		VertexBuffers.SetOwnerName(Name);
 		IndexBuffer.SetOwnerName(Name);
 #endif
+#if RHI_RAYTRACING
+		EnumAddFlags(IndexBuffer.UsageFlags, EBufferUsageFlags::ShaderResource);
+#endif
 		VertexBuffers.InitFromDynamicVertex(RHICmdList, &VertexFactory, OutVertices);
 		// Enqueue initialization of render resources
 		IndexBuffer.InitResource(RHICmdList);
@@ -909,23 +913,24 @@ void FTextRenderSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 		for (int32 BatchIndex = 0; BatchIndex < NumBatches; BatchIndex++)
 		{
 			const FTextBatch& TextBatch = TextBatches[BatchIndex];
-			FMeshBatch& Mesh = CachedRayTracingMaterials.AddDefaulted_GetRef();
-			FMeshBatchElement& BatchElement = Mesh.Elements[0];
+			FMeshBatch& MeshBatch = CachedRayTracingMaterials.AddDefaulted_GetRef();
+			FMeshBatchElement& BatchElement = MeshBatch.Elements[0];
 			BatchElement.IndexBuffer = &IndexBuffer;
-			Mesh.VertexFactory = &VertexFactory;
+			MeshBatch.VertexFactory = &VertexFactory;
 			BatchElement.FirstIndex = TextBatch.IndexBufferOffset;
 			BatchElement.NumPrimitives = TextBatch.IndexBufferCount / 3;
 			BatchElement.MinVertexIndex = TextBatch.VertexBufferOffset;
 			BatchElement.MaxVertexIndex = TextBatch.VertexBufferOffset + TextBatch.VertexBufferCount - 1;
-			Mesh.bDisableBackfaceCulling = false;
-			Mesh.Type = PT_TriangleList;
-			Mesh.DepthPriorityGroup = SDPG_World;
-			Mesh.MaterialRenderProxy = TextBatch.Material->GetRenderProxy();
-			Mesh.bCanApplyViewModeOverrides = !bAlwaysRenderAsText;
-			Mesh.LODIndex = 0;
-			Mesh.bUseWireframeSelectionColoring = IsSelected() ? 1 : 0;
-			Mesh.SegmentIndex = BatchIndex;
-			Mesh.MeshIdInPrimitive = 0;
+			MeshBatch.bDisableBackfaceCulling = false;
+			MeshBatch.Type = PT_TriangleList;
+			MeshBatch.DepthPriorityGroup = SDPG_World;
+			MeshBatch.MaterialRenderProxy = TextBatch.Material->GetRenderProxy();
+			MeshBatch.bCanApplyViewModeOverrides = !bAlwaysRenderAsText;
+			MeshBatch.CastRayTracedShadow = IsShadowCast(Collector.GetReferenceView());
+			MeshBatch.LODIndex = 0;
+			MeshBatch.bUseWireframeSelectionColoring = IsSelected() ? 1 : 0;
+			MeshBatch.SegmentIndex = BatchIndex;
+			MeshBatch.MeshIdInPrimitive = 0;
 		}
 		bNeedsToUpdateRayTracingCache = false;
 	}

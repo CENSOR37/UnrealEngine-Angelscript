@@ -25,6 +25,16 @@ CDefinition::~CDefinition()
     //ULANG_ASSERTF(!GetIrNode(true), "Expected %s definition IR node link to be cleared before definition is destroyed", DefinitionKindAsCString(GetKind()));
 }
 
+const CDefinition& CDefinition::GetBaseClassOverriddenDefinition() const 
+{
+    const CDefinition* BaseOverriddenDefinition = this;
+    while (BaseOverriddenDefinition->GetOverriddenDefinition() != nullptr && BaseOverriddenDefinition->GetOverriddenDefinition()->_EnclosingScope.GetKind() != CScope::EKind::Interface)
+    {
+        BaseOverriddenDefinition = BaseOverriddenDefinition->GetOverriddenDefinition();
+    }
+    return *BaseOverriddenDefinition;
+}
+
 SAccessLevel CDefinition::DerivedAccessLevel() const
 {
     const CDefinition& DefinitionAccessibilityRoot = GetDefinitionAccessibilityRoot();
@@ -77,6 +87,18 @@ bool CDefinition::IsBuiltIn() const
 CUTF8String GetQualifiedNameString(const CDefinition& Definition)
 {
     return CUTF8String("(%s:)%s", Definition._EnclosingScope.GetScopePath('/', CScope::EPathMode::PrefixSeparator).AsCString(), Definition.AsNameCString());
+}
+
+CUTF8String GetCrcNameString(const CDefinition& Definition)
+{
+    if (Definition.GetKind() == CDefinition::EKind::Data && Definition._EnclosingScope.GetKind() == uLang::CScope::EKind::Interface)
+    {
+        return GetQualifiedNameString(Definition);
+    }
+    else
+    {
+        return Definition.AsNameCString();
+    }
 }
 
 const char* DefinitionKindAsCString(CDefinition::EKind Kind)

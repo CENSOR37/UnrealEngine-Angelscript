@@ -10,6 +10,7 @@
 #include "Editors/SCameraVariableCollectionEditor.h"
 #include "Framework/Docking/LayoutExtender.h"
 #include "Framework/Docking/TabManager.h"
+#include "Helpers/AssetTypeMenuOverlayHelper.h"
 #include "IContentBrowserSingleton.h"
 #include "Modules/ModuleManager.h"
 #include "ObjectTools.h"
@@ -226,6 +227,13 @@ void FCameraVariableCollectionEditorToolkit::PostInitAssetEditor()
 		Commands.DeleteVariable,
 		FExecuteAction::CreateSP(this, &FCameraVariableCollectionEditorToolkit::OnDeleteVariable),
 		FCanExecuteAction::CreateSP(this, &FCameraVariableCollectionEditorToolkit::CanDeleteVariable));
+
+	RegenerateMenusAndToolbars();
+}
+
+void FCameraVariableCollectionEditorToolkit::PostRegenerateMenusAndToolbars()
+{
+	SetMenuOverlay(FAssetTypeMenuOverlayHelper::CreateMenuOverlay(UCameraVariableCollection::StaticClass()));
 }
 
 FText FCameraVariableCollectionEditorToolkit::GetBaseToolkitName() const
@@ -335,6 +343,16 @@ bool FCameraVariableCollectionEditorToolkit::CanDeleteVariable()
 	TArray<UCameraVariableAsset*> Selection;
 	VariableCollectionEditorWidget->GetSelectedVariables(Selection);
 	return !Selection.IsEmpty();
+}
+
+void FCameraVariableCollectionEditorToolkit::FocusWindow(UObject* ObjectToFocusOn)
+{
+	FBaseAssetToolkit::FocusWindow(ObjectToFocusOn);
+
+	if (UCameraVariableAsset* VariableToFocusOn = Cast<UCameraVariableAsset>(ObjectToFocusOn))
+	{
+		VariableCollectionEditorWidget->SelectVariable(VariableToFocusOn);
+	}
 }
 
 void FCameraVariableCollectionEditorToolkit::PostUndo(bool bSuccess)

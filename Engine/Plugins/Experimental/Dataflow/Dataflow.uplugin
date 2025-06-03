@@ -22,7 +22,7 @@
 		},
 		{
 			"Name": "DataflowAssetTools",
-			"Type": "Editor",
+			"Type": "Runtime",
 			"LoadingPhase": "Default"
 		},
 		{
@@ -52,7 +52,8 @@
 		},
 		{
 			"Name": "MeshModelingToolsetExp",
-			"Enabled": true
+			"Enabled": true,
+			"TargetAllowList": [ "Editor" ]
 		},
 		{
 			"Name": "ChaosCaching",
@@ -60,6 +61,14 @@
 		},
 		{
 			"Name": "GeometryCache",
+			"Enabled": true
+		},
+		{
+			"Name": "EditorDataStorage",
+			"Enabled": true
+		},
+		{
+			"Name": "EditorDataStorageFeatures",
 			"Enabled": true
 		}
 	]

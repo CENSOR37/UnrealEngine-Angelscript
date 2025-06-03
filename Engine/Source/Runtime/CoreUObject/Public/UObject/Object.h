@@ -18,6 +18,8 @@ struct FAssetData;
 class FAssetRegistryTagsContext;
 namespace UE::AssetRegistry { class FAssetRegistryImpl; }
 namespace UE::ConfigAccessTracking { struct FConfigAccessData; }
+namespace UE::Cook { class FCookEventContext; }
+namespace UE::Cook { enum class ECookEvent : uint32; }
 class FConfigCacheIni;
 class FCustomPropertyConditionState;
 class FEditPropertyChain;
@@ -258,9 +260,6 @@ public:
 	}
 #endif
 
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	COREUOBJECT_API virtual bool PreSaveRoot(const TCHAR* Filename);
-
 	/**
 	 * Called from within SavePackage on the passed in base/root object. The return value of this function will be passed to PostSaveRoot. 
 	 * This is used to allow objects used as a base to perform required actions before saving and cleanup afterwards.
@@ -270,9 +269,6 @@ public:
 	 */
 	COREUOBJECT_API virtual void PreSaveRoot(FObjectPreSaveRootContext ObjectSaveContext);
 
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPostSaveContext instead.")
-	COREUOBJECT_API virtual void PostSaveRoot(bool bCleanupIsRequired);
-
 	/**
 	 * Called from within SavePackage on the passed in base/root object. 
 	 * This function is called after the package has been saved and can perform cleanup.
@@ -280,9 +276,6 @@ public:
 	 * @param	ObjectSaveContext Context providing access to parameters of the save and to values from PreSaveRoot
 	 */
 	COREUOBJECT_API virtual void PostSaveRoot(FObjectPostSaveRootContext ObjectSaveContext);
-
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	COREUOBJECT_API virtual void PreSave(const class ITargetPlatform* TargetPlatform);
 
 	/**
 	 * Presave function. Gets called once before an object gets serialized for saving. This function is necessary
@@ -298,6 +291,14 @@ public:
 	COREUOBJECT_API virtual void CollectSaveOverrides(FObjectCollectSaveOverridesContext SaveContext);
 
 #if WITH_EDITOR
+	/**
+	 * Called during cooking for various events that happen on each UObject in a package during load/transform/save.
+	 * @see UE::Cook::ECookEvent for the possible events.
+	 */
+	virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& Context)
+	{
+	}
+
 	/**
 	 * Note that the object will be modified.  If we are currently recording into the 
 	 * transaction buffer (undo/redo), save a copy of this object into the buffer and 
@@ -521,7 +522,7 @@ public:
 #endif // WITH_EDITOR
 
 	/** Called at the end of Rename(), but only if the rename was actually carried out */
-	virtual void PostRename(UObject* OldOuter, const FName OldName) {}
+	COREUOBJECT_API virtual void PostRename(UObject* OldOuter, const FName OldName);
 
 	/**
 	 * Called before duplication.
@@ -541,6 +542,15 @@ public:
 	{
 		PostDuplicate(DuplicateMode == EDuplicateMode::PIE);
 	}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	/**
+	 * Called when an object is about to be migrated and after it's been migrated to another process.
+	 */
+	virtual void PostMigrate(const struct FUObjectMigrationContext& MigrationContext) {}
+
+	virtual bool IsMigrationRoot() const { return false; }
+#endif
 
 	/**
 	 * Called during saving to determine the load flags to save with the object.
@@ -684,7 +694,7 @@ public:
 
 	/** 
 	 * Rename this object to a unique name, or change its outer.
-	 * @warning Unless ForceNoResetLoaders is passed in, this will cause a flush of all level streaming.
+     * @remark A unique name will be generated if NewName is null and if either is true: NewOuter is null or NewOuter equals the current outer.
 	 * 
 	 * @param	NewName		The new name of the object, if null then NewOuter should be set
 	 * @param	NewOuter	New Outer this object will be placed within, if null it will use the current outer
@@ -922,7 +932,7 @@ public:
 	UE_DEPRECATED(5.5, "This function is no longer called. If you require this functionality, please implement ThreadedPostLoadAssetRegistryTagsOverride. \
 Note that this function MUST be safe to call on a background thread. If you have functionality that doesn't meet that requirement, \
 consider using the AssetRegistry's AssetAddedEvent which fires on the game thread.")
-	COREUOBJECT_API virtual void PostLoadAssetRegistryTags(const FAssetData& InAssetData, TArray<FAssetRegistryTag>& OutTagsAndValuesToUpdate) const final {}
+	virtual void PostLoadAssetRegistryTags(const FAssetData& InAssetData, TArray<FAssetRegistryTag>& OutTagsAndValuesToUpdate) const final {}
 
 	/** Contains an AssetData referencing the asset to be processed and an array of tags and values to be updated on that asset */
 	struct FPostLoadAssetRegistryTagsContext
@@ -951,7 +961,7 @@ protected:
 	 * the asset data is not available.
 	 * @param Context Contains input and receives output from the function. @see FPostloadAssetRegistryTagsContext
 	 */
-	COREUOBJECT_API virtual void ThreadedPostLoadAssetRegistryTagsOverride(FPostLoadAssetRegistryTagsContext& Context) const {}
+	virtual void ThreadedPostLoadAssetRegistryTagsOverride(FPostLoadAssetRegistryTagsContext& Context) const {}
 
 public:
 
@@ -1000,7 +1010,7 @@ public:
 	/** Gathers a collection of asset registry tag metadata */
 	COREUOBJECT_API virtual void GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMetadata>& OutMetadata) const;
 
-	/** The metadata tags to be transferred from the UMetaData to the Asset Registry */
+	/** The metadata tags to be transferred from the FMetaData to the Asset Registry */
 	static COREUOBJECT_API TSet<FName>& GetMetaDataTagsForAssetRegistry();
 
 #endif
@@ -1479,8 +1489,10 @@ public:
 	 * Call the actor's function remotely
 	 *
 	 * @param Function function to call
-	 * @param Parameters arguments to the function call
+	 * @param Parms arguments to the function call
+	 * @param OutParms out parameter information (irrelevant for RPC's)
 	 * @param Stack stack frame for the function call
+	 * @return returns true if the function was processed by a NetDriver
 	 */
 	virtual bool CallRemoteFunction( UFunction* Function, void* Parms, struct FOutParmRec* OutParms, FFrame* Stack )
 	{
@@ -1783,6 +1795,9 @@ private:
 		checkf(false, TEXT("REPLICATED_BASE_CLASS macro is not implemented in %s. Something went very wrong."), *GetFullName());
 	}
 
+	// Here for UHT to be happy
+	friend COREUOBJECT_API UClass* Z_Construct_UClass_UObject_NoRegister();
+
 public:
 
 	/** Should only ever be used by internal systems. */
@@ -1884,8 +1899,4 @@ const T* GetValid(const T* Test)
 #if WITH_EDITOR
 /** Callback for editor object selection. This must be in core instead of editor for UObject::IsSelectedInEditor to work */
 extern COREUOBJECT_API TFunction<bool(const UObject*)> GIsObjectSelectedInEditor;
-#endif
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
 #endif

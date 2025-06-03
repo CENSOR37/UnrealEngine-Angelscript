@@ -31,6 +31,16 @@ void UPersonaPreviewSceneSkelMeshInstanceController::UninitializeView(
 	UPersonaPreviewSceneDescription* SceneDescription,
 	IPersonaPreviewScene* PreviewScene) const
 {
+	if (UDebugSkelMeshComponent* PreviewMeshComponent = PreviewScene->GetPreviewMeshComponent())
+	{
+        PreviewMeshComponent->bTrackAttachedInstanceLOD = false;
+		
+		if (UAnimPreviewInstance* PreviewAnimInstance = PreviewMeshComponent->PreviewInstance)
+		{
+			PreviewAnimInstance->SetDebugSkeletalMeshComponent(nullptr);
+		}
+	}
+
 	PreviewScene->ShowDefaultMode();
 }
 
@@ -164,7 +174,7 @@ void SSkeletalMeshDebugSelectionWidget::Refresh()
 			UWorld* World = *It;
 			// include only PIE and worlds that own the persistent level (i.e. non-streaming levels).
 			const bool bIsValidDebugWorld = (World != nullptr)
-				&& (World->WorldType == EWorldType::PIE || World->WorldType == EWorldType::EditorPreview)
+				&& (World->WorldType == EWorldType::PIE || World->WorldType == EWorldType::Editor || World->WorldType == EWorldType::EditorPreview)
 				&& World->PersistentLevel != nullptr
 				&& World->PersistentLevel->OwningWorld == World;
 			if (!bIsValidDebugWorld)
@@ -210,7 +220,7 @@ void SSkeletalMeshDebugSelectionWidget::Refresh()
 					TSharedPtr<FSkeletalMeshDebugInstance> NewInstance = MakeShared<FSkeletalMeshDebugInstance>();
 					NewInstance->SkeletalMeshComponent = Component;
 					AActor* Actor = NewInstance->GetActor();
-					NewInstance->DisplayName = IsValid(Actor) ? FText::FromString(Actor->GetName()) : FText();
+					NewInstance->DisplayName = IsValid(Actor) ? FText::FromString(Actor->GetActorNameOrLabel()) : FText();
 					AllMeshInstances.Emplace(NewInstance);
 				}
 			});
@@ -277,6 +287,12 @@ void SSkeletalMeshDebugSelectionWidget::Refresh()
 			ItemToActivate = Instance;
 			break;
 		}
+
+		if (PreviewComponent->PreviewInstance && PreviewComponent->PreviewInstance->GetDebugSkeletalMeshComponent() == Instance->SkeletalMeshComponent)
+		{
+			ItemToActivate = Instance;
+			break;
+		}
 	}
 
 	// assign selection to combobox
@@ -288,7 +304,7 @@ TSharedRef<SWidget> SSkeletalMeshDebugSelectionWidget::OnGenerateComboBoxItemWid
 	// If we have the first item in the actor list, generate a special widget.
 	const TWeakObjectPtr<USkeletalMeshComponent> Component = Item.IsValid() ? Item->SkeletalMeshComponent : nullptr;
 	const AActor* Actor = Component.IsValid() ? Component->GetOwner() : nullptr;
-	FText ActorName = Actor ? FText::FromString(Actor->GetName()) : LOCTEXT("DestroyedActorText", "<Destroyed>");
+	FText ActorName = Actor ? FText::FromString(Actor->GetActorNameOrLabel()) : LOCTEXT("DestroyedActorText", "<Destroyed>");
 
 	const UWorld* World = Actor ? Actor->GetWorld() : nullptr;
 	FText WorldName = World ? FText::FromString(GetDebugStringForWorld(World)) : LOCTEXT("DestroyedWorldText", "<Destroyed>");

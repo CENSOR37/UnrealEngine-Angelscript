@@ -1,9 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "UbaControllerModule.h"
-
+#include "HttpModule.h"
 #include "Misc/ConfigCacheIni.h"
 #include "UbaJobProcessor.h"
+#include "UbaHordeConfig.h"
 #include "Features/IModularFeatures.h"
 #include "HAL/FileManager.h"
 #include "Misc/CommandLine.h"
@@ -46,12 +47,12 @@ namespace UbaControllerModule
 		return AbsoluteDebugInfoDirectory;
 	}
 
-	FString GetTempDir()
+	static const FString GetTempDir()
 	{
-		const FString HordeSharedDir = FPlatformMisc::GetEnvironmentVariable(TEXT("UE_HORDE_SHARED_DIR"));
-		if (!HordeSharedDir.IsEmpty())
-			return HordeSharedDir;
-		return FPlatformProcess::UserTempDir();
+		static FString HordeSharedDir = FPlatformMisc::GetEnvironmentVariable(TEXT("UE_HORDE_SHARED_DIR"));
+		if (HordeSharedDir.IsEmpty())
+			HordeSharedDir = FPlatformProcess::UserTempDir();
+		return HordeSharedDir;
 	}
 
 };
@@ -65,6 +66,11 @@ FUbaControllerModule::FUbaControllerModule()
 	, NextFileID(0)
 	, NextTaskID(0)
 {
+}
+
+FString FUbaControllerModule::GetTempDir()
+{
+	return UbaControllerModule::GetTempDir();
 }
 
 FUbaControllerModule::~FUbaControllerModule()
@@ -81,36 +87,27 @@ FUbaControllerModule::~FUbaControllerModule()
 
 static bool IsUbaControllerEnabled()
 {
-	if (FParse::Param(FCommandLine::Get(), TEXT("NoUbaController")))
+#if PLATFORM_MAC
+	// Currently disabled for Mac due to shadermap hangs and UBA detour issues on Mac.
+	return false;
+#endif
+
+	if (FParse::Param(FCommandLine::Get(), TEXT("NoUbaController")) || // Compatibility to old terminology
+		FParse::Param(FCommandLine::Get(), TEXT("NoUbaShaderCompile")) || // Same terminology as other shader controllers
+		FParse::Param(FCommandLine::Get(), TEXT("NoShaderWorker")))
 	{
 		return false;
 	}
 
 	// Check if UbaController is enabled via command line argument
-	if (FParse::Param(FCommandLine::Get(), TEXT("Uba")))
+	if (FParse::Param(FCommandLine::Get(), TEXT("UBA")) ||
+		FParse::Param(FCommandLine::Get(), TEXT("UBAEnableHorde")))
 	{
 		return true;
 	}
 
 	// Check if UbaController is enabled via INI configuration in [UbaController] section.
-	FString EnabledState;
-	GConfig->GetString(TEXT("UbaController"), TEXT("Enabled"), EnabledState, GEngineIni);
-
-	// This "Enabled" parameter is a tri-state so we have to parse it as a string.
-	// Those strings can include the comments (starting with ';') from the INI file, so we have to trim that section from the string.
-	const int32 EnabledStateCommentPosition = EnabledState.Find(TEXT(";"));
-	if (EnabledStateCommentPosition != INDEX_NONE)
-	{
-		EnabledState.RemoveAt(EnabledStateCommentPosition, EnabledState.Len() - EnabledStateCommentPosition);
-		EnabledState.RemoveSpacesInline();
-	}
-
-	if (EnabledState.Equals(TEXT("True"), ESearchCase::IgnoreCase) || (EnabledState.Equals(TEXT("BuildMachineOnly"), ESearchCase::IgnoreCase) && GIsBuildMachine))
-	{
-		return true;
-	}
-
-	return false;
+	return FUbaHordeConfig::Get().bIsProviderEnabled;
 }
 
 bool FUbaControllerModule::IsSupported()
@@ -144,11 +141,6 @@ void FUbaControllerModule::CleanWorkingDirectory() const
 	}
 }
 
-bool FUbaControllerModule::HasTasksDispatchedOrPending() const
-{
-	return !PendingRequestedCompilationTasks.IsEmpty() || (JobDispatcherThread.IsValid() && JobDispatcherThread->HasJobsInFlight());
-}
-
 FString GetUbaBinariesPath()
 {
 #if PLATFORM_WINDOWS
@@ -171,7 +163,11 @@ void FUbaControllerModule::LoadDependencies()
 {
 	const FString UbaBinariesPath = GetUbaBinariesPath();
 	FPlatformProcess::AddDllDirectory(*UbaBinariesPath);
+	#if PLATFORM_WINDOWS
 	FPlatformProcess::GetDllHandle(*(FPaths::Combine(UbaBinariesPath, "UbaHost.dll")));
+	#elif PLATFORM_LINUX
+	FPlatformProcess::GetDllHandle(*(FPaths::Combine(UbaBinariesPath, "libUbaHost.so")));
+	#endif
 }
 
 void FUbaControllerModule::StartupModule()
@@ -211,13 +207,10 @@ void FUbaControllerModule::ShutdownModule()
 			FPlatformProcess::ConditionalSleep([&](){ return JobDispatcherThread && JobDispatcherThread->IsWorkDone(); },0.1f);
 		}
 
-		FTask* Task;
+		FDistributedBuildTask* Task;
 		while (PendingRequestedCompilationTasks.Dequeue(Task))
 		{
-			FDistributedBuildTaskResult Result;
-			Result.ReturnCode = 0;
-			Result.bCompleted = false;
-			Task->Promise.SetValue(Result);
+			Task->Cancel();
 			delete Task;
 		}
 
@@ -241,16 +234,17 @@ void FUbaControllerModule::InitializeController()
 			IFileManager::Get().MakeDirectory(*WorkingDirectory, true);
 
 			// Pre-create the directories so we don't have to explicitly register them to uba later
-			for (int32 It = 0; It != UbaControllerModule::SubFolderCount; ++It)
+			for (int32 FolderIndex = 0; FolderIndex < UbaControllerModule::SubFolderCount; ++FolderIndex)
 			{
-				IFileManager::Get().MakeDirectory(*FString::Printf(TEXT("%s/%d"), *WorkingDirectory, It));
+				IFileManager::Get().MakeDirectory(*FPaths::Combine(WorkingDirectory, FString::FromInt(FolderIndex)));
 			}
 
 			if (UbaControllerModule::bDumpTraceFiles)
 			{
 				DebugInfoPath = UbaControllerModule::MakeAndGetDebugInfoPath();
 			}
-
+            // Make sure http module is loaded in game thread before launch UBA client
+			FModuleManager::LoadModuleChecked<FHttpModule>("HTTP");
 			JobDispatcherThread = MakeShared<FUbaJobProcessor>(*this);
 			JobDispatcherThread->StartThread();
 		}
@@ -259,12 +253,19 @@ void FUbaControllerModule::InitializeController()
 	}
 }
 
+bool FUbaControllerModule::SupportsLocalWorkers()
+{
+	// UbaController supports local workers if the maximum number of local cores is greater than zero or -1 (special value to use all available cores)
+	const int32 MaxLocalCores = FUbaHordeConfig::Get().MaxParallelActions;
+	return MaxLocalCores > 0 || MaxLocalCores == -1;
+}
+
 FString FUbaControllerModule::CreateUniqueFilePath()
 {
 	check(bSupported);
-	int32 ID = NextFileID++;
-	int32 FolderID = ID % UbaControllerModule::SubFolderCount; // We use sub folders to be nicer to file system (we can end up with 20000 files in one folder otherwise)
-	return FString::Printf(TEXT("%s/%d/%d.uba"), *WorkingDirectory, FolderID, ID);
+	const int32 FileID = NextFileID++;
+	const int32 FolderID = FileID % UbaControllerModule::SubFolderCount; // We use sub folders to be nicer to file system (we can end up with 20000 files in one folder otherwise)
+	return FPaths::Combine(WorkingDirectory, FString::FromInt(FolderID), FString::Printf(TEXT("%d.uba"), FileID));
 }
 
 TFuture<FDistributedBuildTaskResult> FUbaControllerModule::EnqueueTask(const FTaskCommandData& CommandData)
@@ -275,12 +276,10 @@ TFuture<FDistributedBuildTaskResult> FUbaControllerModule::EnqueueTask(const FTa
 	TFuture<FDistributedBuildTaskResult> Future = Promise.GetFuture();
 
 	// Enqueue the new task
-	FTask* Task = new FTask(NextTaskID++, CommandData, MoveTemp(Promise));
+	FDistributedBuildTask* Task = new FDistributedBuildTask(NextTaskID++, CommandData, MoveTemp(Promise));
 	{
 		PendingRequestedCompilationTasks.Enqueue(Task);
 	}
-
-	JobDispatcherThread->HandleTaskQueueUpdated(CommandData.InputFileName);
 
 	return MoveTemp(Future);
 }
@@ -290,14 +289,11 @@ bool FUbaControllerModule::PollStats(FDistributedBuildStats& OutStats)
 	return JobDispatcherThread != nullptr && JobDispatcherThread->PollStats(OutStats);
 }
 
-void FUbaControllerModule::ReportJobProcessed(const FTaskResponse& InTaskResponse, FTask* CompileTask)
+void FUbaControllerModule::ReportJobProcessed(const FTaskResponse& InTaskResponse, FDistributedBuildTask* CompileTask)
 {
 	if (CompileTask)
 	{
-		FDistributedBuildTaskResult Result;
-		Result.ReturnCode = InTaskResponse.ReturnCode;
-		Result.bCompleted = true;
-		CompileTask->Promise.SetValue(Result);
+		CompileTask->Finalize(InTaskResponse.ReturnCode);
 		delete CompileTask;
 	}
 }

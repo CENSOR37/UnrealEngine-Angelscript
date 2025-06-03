@@ -9,13 +9,16 @@
 #include "PCGSubsystem.h"
 #include "Compute/PCGComputeCommon.h"
 #include "Compute/PCGDataBinding.h"
+#include "Compute/Data/PCGProxyForGPUData.h"
 #include "Compute/Elements/PCGComputeGraphElement.h"
+#include "Helpers/PCGHelpers.h"
 
-#include "ComputeFramework/ShaderParamTypeDefinition.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphResources.h"
 #include "ShaderCompilerCore.h"
 #include "ShaderParameterMetadataBuilder.h"
+#include "ComputeFramework/ComputeKernelPermutationSet.h"
+#include "ComputeFramework/ShaderParamTypeDefinition.h"
 
 #define LOCTEXT_NAMESPACE "PCGDataCollectionDataInterface"
 
@@ -49,6 +52,12 @@ void UPCGDataCollectionDataInterface::GetSupportedInputs(TArray<FShaderFunctionD
 			.SetName(TEXT("GetNumElements"))
 			.AddReturnType(EShaderFundamentalType::Uint)
 			.AddParam(EShaderFundamentalType::Uint); // InDataIndex
+
+		OutFunctions.AddDefaulted_GetRef()
+			.SetName(TEXT("AddToElementCounterInternal"))
+			.AddReturnType(EShaderFundamentalType::Int) // Value before increment. Returns -1 if counters disabled.
+			.AddParam(EShaderFundamentalType::Uint) // InDataIndex
+			.AddParam(EShaderFundamentalType::Uint); // InElementCount
 
 		OutFunctions.AddDefaulted_GetRef()
 			.SetName(TEXT("GetThreadData"))
@@ -241,6 +250,17 @@ void UPCGDataCollectionDataInterface::GetSupportedInputs(TArray<FShaderFunctionD
 			.AddParam(EShaderFundamentalType::Uint, 2); // Name represented by 2 uints
 	}
 
+	// Atomics
+	{
+		OutFunctions.AddDefaulted_GetRef()
+			.SetName(TEXT("AtomicAddInt"))
+			.AddReturnType(EShaderFundamentalType::Int) // Value before it was incremented
+			.AddParam(EShaderFundamentalType::Uint) // DataIndex
+			.AddParam(EShaderFundamentalType::Uint) // ElementIndex
+			.AddParam(EShaderFundamentalType::Int) // AttributeId
+			.AddParam(EShaderFundamentalType::Int); // ValueToAdd
+	}
+
 	// Point Attribute Getters
 	{
 		OutFunctions.AddDefaulted_GetRef()
@@ -371,7 +391,10 @@ void UPCGDataCollectionDataInterface::GetSupportedInputs(TArray<FShaderFunctionD
 			.AddParam(EShaderFundamentalType::Uint)
 			.AddParam(EShaderFundamentalType::Uint)
 			.AddParam(EShaderFundamentalType::Float, 4, 4);
+	}
 
+	// Misc
+	{
 		OutFunctions.AddDefaulted_GetRef()
 			.SetName(TEXT("RemovePoint"))
 			.AddParam(EShaderFundamentalType::Uint) // DataIndex
@@ -381,11 +404,18 @@ void UPCGDataCollectionDataInterface::GetSupportedInputs(TArray<FShaderFunctionD
 			.SetName(TEXT("InitializePoint"))
 			.AddParam(EShaderFundamentalType::Uint)
 			.AddParam(EShaderFundamentalType::Uint);
+
+		OutFunctions.AddDefaulted_GetRef()
+			.SetName(TEXT("GetElementCountMultiplier"))
+			.AddReturnType(EShaderFundamentalType::Uint);
 	}
 }
 
 BEGIN_SHADER_PARAMETER_STRUCT(FPCGDataCollectionDataInterfaceParameters, )
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, DataCollectionBuffer)
+	SHADER_PARAMETER(uint32, ElementCountMultiplier)
+	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint32>, ElementCountersBuffer)
+	SHADER_PARAMETER(uint32, ElementCountersPresent)
 END_SHADER_PARAMETER_STRUCT()
 
 void UPCGDataCollectionDataInterface::GetShaderParameters(TCHAR const* UID, FShaderParametersMetadataBuilder& InOutBuilder, FShaderParametersMetadataAllocations& InOutAllocations) const
@@ -403,9 +433,6 @@ TCHAR const* UPCGDataCollectionDataInterface::GetShaderVirtualPath() const
 void UPCGDataCollectionDataInterface::GetShaderHash(FString& InOutKey) const
 {
 	GetShaderFileHash(TemplateFilePath, EShaderPlatform::SP_PCD3D_SM5).AppendString(InOutKey);
-
-	// Quaternion library
-	GetShaderFileHash(TEXT("/Engine/Private/Quaternion.ush"), EShaderPlatform::SP_PCD3D_SM5).AppendString(InOutKey);
 }
 
 void UPCGDataCollectionDataInterface::GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const
@@ -422,199 +449,165 @@ void UPCGDataCollectionDataInterface::GetHLSL(FString& OutHLSL, FString const& I
 	}
 }
 
-UComputeDataProvider* UPCGDataCollectionDataInterface::CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const
+void UPCGDataCollectionDataInterface::GetDefines(FComputeKernelDefinitionSet& OutDefinitionSet) const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataCollectionDataInterface::CreateDataProvider);
-	check(ProducerSettings);
-	UPCGDataBinding* Binding = CastChecked<UPCGDataBinding>(InBinding);
+	Super::GetDefines(OutDefinitionSet);
 
-	FPCGDataCollectionDesc PinDataDesc;
-	ensure(ProducerSettings->ComputeOutputPinDataDesc(OutputPinLabel, Binding, PinDataDesc));
+	// Point property IDs
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_POINT_POSITION_ID"),   FString::FromInt(PCGComputeConstants::POINT_POSITION_ATTRIBUTE_ID)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_POINT_ROTATION_ID"),   FString::FromInt(PCGComputeConstants::POINT_ROTATION_ATTRIBUTE_ID)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_POINT_SCALE_ID"),      FString::FromInt(PCGComputeConstants::POINT_SCALE_ATTRIBUTE_ID)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_POINT_BOUNDS_MIN_ID"), FString::FromInt(PCGComputeConstants::POINT_BOUNDS_MIN_ATTRIBUTE_ID)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_POINT_BOUNDS_MAX_ID"), FString::FromInt(PCGComputeConstants::POINT_BOUNDS_MAX_ATTRIBUTE_ID)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_POINT_COLOR_ID"),      FString::FromInt(PCGComputeConstants::POINT_COLOR_ATTRIBUTE_ID)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_POINT_DENSITY_ID"),    FString::FromInt(PCGComputeConstants::POINT_DENSITY_ATTRIBUTE_ID)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_POINT_SEED_ID"),       FString::FromInt(PCGComputeConstants::POINT_SEED_ATTRIBUTE_ID)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_POINT_STEEPNESS_ID"),  FString::FromInt(PCGComputeConstants::POINT_STEEPNESS_ATTRIBUTE_ID)));
 
-	if (PCGComputeHelpers::IsBufferSizeTooLarge(PinDataDesc.ComputePackedSizeBytes()))
-	{
-		return nullptr;
-	}
+	// Header sizes
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_DATA_COLLECTION_HEADER_SIZE_BYTES"), FString::FromInt(PCGComputeConstants::DATA_COLLECTION_HEADER_SIZE_BYTES)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_DATA_HEADER_SIZE_BYTES"),            FString::FromInt(PCGComputeConstants::DATA_HEADER_SIZE_BYTES)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_ATTRIBUTE_HEADER_SIZE_BYTES"),       FString::FromInt(PCGComputeConstants::ATTRIBUTE_HEADER_SIZE_BYTES)));
 
-	UPCGDataCollectionDataProvider* Provider = NewObject<UPCGDataCollectionDataProvider>();
-	Provider->Binding = Binding;
-	Provider->ProducerSettings = ProducerSettings;
-	Provider->PinDesc = MoveTemp(PinDataDesc);
-
-	Provider->ReadbackMode = bRequiresReadback ? EPCGReadbackMode::GraphOutput : EPCGReadbackMode::None;
-
-#if WITH_EDITOR
-	if (Binding->SourceComponent->IsInspecting())
-	{
-		Provider->ReadbackMode |= EPCGReadbackMode::Inspection;
-	}
-
-	if (ProducerSettings->bDebug)
-	{
-		Provider->ReadbackMode |= EPCGReadbackMode::DebugVisualization;
-	}
-#endif
-
-	// Use the aliased label for normal data output as this is the output from the compute graph.
-	Provider->OutputPinLabelAlias = OutputPinLabelAlias;
-
-	// The original label is needed to store inspection data.
-	Provider->OutputPinLabel = OutputPinLabel;
-
-	return Provider;
+	// Misc
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_KERNEL_EXECUTED_FLAG"), FString::FromInt(PCGComputeConstants::KernelExecutedFlag)));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_INVALID_DENSITY"),      FString::Printf(TEXT("%f"), PCGComputeConstants::INVALID_DENSITY)));
 }
 
-bool UPCGDataCollectionDataInterface::GetRequiresReadback() const
+UComputeDataProvider* UPCGDataCollectionDataInterface::CreateDataProvider() const
 {
-#if WITH_EDITOR
-	// In editor DIs are always flagged as requiring readback, and decision whether to actually readback data or not
-	// is made at execution time (in GetReadbackData) based on inspection state.
+	return NewObject<UPCGDataCollectionDataProvider>();
+}
+
+void UPCGDataCollectionDataProvider::Initialize(const UComputeDataInterface* InDataInterface, UObject* InBinding, uint64 InInputMask, uint64 InOutputMask)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataCollectionDataProvider::Initialize);
+
+	Super::Initialize(InDataInterface, InBinding, InInputMask, InOutputMask);
+
+	const UPCGDataCollectionDataInterface* DataInterface = CastChecked<UPCGDataCollectionDataInterface>(InDataInterface);
+
+	bRequiresZeroInitialization = DataInterface->bRequiresZeroInitialization;
+
+	ElementCountMultiplier = DataInterface->ElementCountMultiplier;
+
+	bExposeElementCounters = DataInterface->bExposeElementCounters;
+}
+
+bool UPCGDataCollectionDataProvider::PrepareForExecute_GameThread(UPCGDataBinding* InBinding)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataCollectionDataProvider::PrepareForExecute_GameThread);
+	check(InBinding);
+
+	if (!Super::PrepareForExecute_GameThread(InBinding))
+	{
+		return false;
+	}
+
+	check(PinDesc);
+
+	if (PCGComputeHelpers::IsBufferSizeTooLarge(PinDesc->ComputePackedSizeBytes()))
+	{
+		PinDesc = nullptr;
+	}
+
 	return true;
-#else
-	return bRequiresReadback;
-#endif
 }
 
 FComputeDataProviderRenderProxy* UPCGDataCollectionDataProvider::GetRenderProxy()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataCollectionDataProvider::GetRenderProxy);
-	FPCGDataCollectionDataProviderProxy* Proxy = new FPCGDataCollectionDataProviderProxy(PinDesc, ReadbackMode);
 
-#if WITH_EDITOR
-	if (const UPCGNode* Node = Cast<UPCGNode>(ProducerSettings ? ProducerSettings->GetOuter() : nullptr))
-	{
-		Proxy->SetBufferName(FString::Format(TEXT("PCG_DC_{0}_{1}"), { Node->GetNodeTitle(EPCGNodeTitleType::ListView).ToString(), OutputPinLabel.ToString()}));
-	}
-	else
-	{
-		Proxy->SetBufferName(TEXT("PCG_DC"));
-	}
-#endif
+	FPCGDataCollectionDataProviderProxy* Proxy = new FPCGDataCollectionDataProviderProxy(this, PinDesc, ExportMode, bRequiresZeroInitialization, ElementCountMultiplier, bExposeElementCounters, OutputPinLabel, OutputPinLabelAlias);
 
-	if (ReadbackMode != EPCGReadbackMode::None)
+	if (bExposeElementCounters)
 	{
-		TWeakObjectPtr<UPCGDataCollectionDataProvider> ThisWeakPtr(this);
+		const uint64 GenerationCount = GenerationCounter;
 
-		Proxy->AsyncReadbackCallback_RenderThread = [ThisWeakPtr](const void* InData, int InNumBytes)
+		Proxy->AsyncReadbackCallback_RenderThread = [ThisWeak=TWeakObjectPtr<UPCGDataCollectionDataProvider>(this), /*InitStack=InitStack, ProviderName,*/ GenerationCount](const void* InData, int InNumBytes)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataCollectionDataProvider::ProcessReadbackData_RenderThread);
-
-			if (!ThisWeakPtr.IsValid() || !ThisWeakPtr.Get())
+			TStrongObjectPtr<UPCGDataCollectionDataProvider> This = ThisWeak.Pin();
+			if (!This)
 			{
 				return;
 			}
 
-			UPCGDataCollectionDataProvider* ThisDataProvider = ThisWeakPtr.Get();
-			check(ThisDataProvider);
+			if (This->GenerationCounter != GenerationCount)
+			{
+				return;
+			}
 
 			// We should never find ourselves stomping existing data.
-			check(ThisDataProvider->RawReadbackData.IsEmpty());
+			check(This->ReadbackCounters.IsEmpty());
 
-			if (InData && InNumBytes > 0)
+			if (ensure(InData && InNumBytes > 0))
 			{
 				// Copy the data to temp storage for the game thread to pick up.
-				ThisDataProvider->RawReadbackData.SetNumUninitialized(InNumBytes);
-				FMemory::Memcpy(ThisDataProvider->RawReadbackData.GetData(), InData, InNumBytes);
+				This->ReadbackCounters.SetNumUninitialized(InNumBytes / This->ReadbackCounters.GetTypeSize());
+				FMemory::Memcpy(This->ReadbackCounters.GetData(), InData, InNumBytes);
 			}
-			else
+
+			This->bReadbackComplete = true;
+
+			ExecuteOnGameThread(UE_SOURCE_LOCATION, [ThisWeak=ThisWeak, OutputPinLabelAlias=This->OutputPinLabelAlias, GenerationCount]()
 			{
-				// Can happen currently if no threads dispatched.
-				ThisDataProvider->RawReadbackData.Reset();
-			}
+				TStrongObjectPtr<UPCGDataCollectionDataProvider> This = ThisWeak.Pin();
+				if (This && This->GenerationCounter == GenerationCount)
+				{
+					if (This->Binding.IsValid())
+					{
+						This->Binding->ReceiveElementCountsFromGPU_GameThread(OutputPinLabelAlias, This->ReadbackCounters);
+					}
 
-			ThisDataProvider->bReadbackComplete = true;
-
-			ThisDataProvider->OnReadbackComplete.Broadcast();
+					This->OnCountersReadBack.Broadcast();
+				}
+			});
 		};
 	}
 
 	return Proxy;
 }
 
-bool UPCGDataCollectionDataProvider::ProcessReadBackData(FPCGComputeGraphContext* InContext)
+void UPCGDataCollectionDataProvider::Reset()
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataCollectionDataProvider::ProcessReadBackData);
-	check(InContext);
-	check(ProducerSettings);
+	Super::Reset();
 
-	if (!ensure(bReadbackComplete))
-	{
-		// This should not be called until readback has been done.
-		return false;
-	}
-
-	if (RawReadbackData.IsEmpty())
-	{
-		// If there's no data, we leave an empty data collection and we're done.
-		return true;
-	}
-
-	FPCGDataCollection DataFromGPU;
-	const EPCGUnpackDataCollectionResult Result = PinDesc.UnpackDataCollection(InContext, RawReadbackData, OutputPinLabelAlias, InContext->DataBinding->GetStringTable(), DataFromGPU);
-
-	if (Result == EPCGUnpackDataCollectionResult::DataMismatch)
-	{
-		PCG_KERNEL_VALIDATION_WARN(InContext, ProducerSettings, /*bQuiet=*/false, FText::Format(
-			LOCTEXT("UnpackDataCollectionDataMismatch", "Mismatch in expected data while unpacking GPU data collection on pin '{0}'. Static analysis does not match the received data. Data collection will be ignored."),
-			FText::FromName(OutputPinLabel)));
-	}
-
-	RawReadbackData.Reset();
-
-	// Store data in output collection.
-	if (!!(ReadbackMode & EPCGReadbackMode::GraphOutput) && ensure(Binding.IsValid()))
-	{
-		Binding->OutputDataCollection.TaggedData.Append(DataFromGPU.TaggedData);
-	}
-
-	// Store data for Inspection.
-#if WITH_EDITOR
-	if (!!(ReadbackMode & EPCGReadbackMode::Inspection))
-	{
-		const UPCGNode* Node = Cast<UPCGNode>(ProducerSettings->GetOuter());
-		UPCGComponent* Component = InContext->SourceComponent.Get();
-		if (Component && InContext->Stack && Node)
-		{
-			// Virtual pin labels confuse inspection. Apply the original output label before storing.
-			for (FPCGTaggedData& Data : DataFromGPU.TaggedData)
-			{
-				Data.Pin = OutputPinLabel;
-			}
-
-			// Required by inspection code.
-			DataFromGPU.ComputeCrcs(/*bFullDataCrc=*/false);
-
-			// Input data not yet supported.
-			Component->StoreInspectionData(InContext->Stack, Node, /*InTimer=*/nullptr, /*InInputData=*/{}, DataFromGPU, /*bUsedCache*/false);
-		}
-	}
-
-	if (!!(ReadbackMode & EPCGReadbackMode::DebugVisualization))
-	{
-		const FPCGDataVisualizationRegistry& DataVisRegistry = FPCGModule::GetConstPCGDataVisualizationRegistry();
-
-		for (const FPCGTaggedData& Output : DataFromGPU.TaggedData)
-		{
-			if (!Output.Data)
-			{
-				continue;
-			}
-
-			if (const IPCGDataVisualization* DataVis = DataVisRegistry.GetDataVisualization(Output.Data->GetClass()))
-			{
-				DataVis->ExecuteDebugDisplay(InContext, ProducerSettings, Output.Data, InContext->GetTargetActor(nullptr));
-			}
-		}
-	}
-#endif // WITH_EDITOR
-
-	return true;
+	OnCountersReadBack = {};
+	ElementCountMultiplier = 0;
+	bExposeElementCounters = false;
+	bReadbackComplete = false;
+	ReadbackCounters.Empty();
+	bRequiresZeroInitialization = false;
 }
 
-FPCGDataCollectionDataProviderProxy::FPCGDataCollectionDataProviderProxy(const FPCGDataCollectionDesc& InPinDesc, EPCGReadbackMode InReadbackMode)
-	: ReadbackMode(InReadbackMode)
-	, PinDesc(InPinDesc)
+FPCGDataCollectionDataProviderProxy::FPCGDataCollectionDataProviderProxy(
+	TWeakObjectPtr<UPCGDataCollectionDataProvider> InDataProvider,
+	const FPCGDataCollectionDesc* InPinDesc,
+	EPCGExportMode InExportMode,
+	bool bInZeroInitialize,
+	uint32 InElementCountMultiplier,
+	bool bInExposeElementCounters,
+	FName InOutputPinLabel,
+	FName InOutputPinLabelAlias)
+	: ExportMode(InExportMode)
+	, bZeroInitialize(bInZeroInitialize)
+	, ElementCountMultiplier(InElementCountMultiplier)
+	, bExposeElementCounters(bInExposeElementCounters)
+	, DataProviderWeakPtr(InDataProvider)
+	, OutputPinLabel(InOutputPinLabel)
+	, OutputPinLabelAlias(InOutputPinLabelAlias)
 {
+	OriginatingGenerationCount = InDataProvider->GenerationCounter;
+
+	if (InPinDesc)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(CopyDataDescription);
+
+		// @todo_pcg: Avoid costly copy of data description.
+		PinDesc = *InPinDesc;
+	}
+
 	SizeBytes = PinDesc.ComputePackedSizeBytes();
 }
 
@@ -637,12 +630,16 @@ bool FPCGDataCollectionDataProviderProxy::IsValid(FValidationData const& InValid
 void FPCGDataCollectionDataProviderProxy::GatherDispatchData(FDispatchData const& InDispatchData)
 {
 	check(BufferUAV);
+	check(CountersUAV);
 
 	const TStridedView<FParameters> ParameterArray = MakeStridedParameterView<FParameters>(InDispatchData);
 	for (int32 InvocationIndex = 0; InvocationIndex < ParameterArray.Num(); ++InvocationIndex)
 	{
 		FParameters& Parameters = ParameterArray[InvocationIndex];
 		Parameters.DataCollectionBuffer = BufferUAV;
+		Parameters.ElementCountMultiplier = ElementCountMultiplier;
+		Parameters.ElementCountersBuffer = CountersUAV;
+		Parameters.ElementCountersPresent = bExposeElementCounters ? 1 : 0;
 	}
 }
 
@@ -651,43 +648,114 @@ void FPCGDataCollectionDataProviderProxy::AllocateResources(FRDGBuilder& GraphBu
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGDataCollectionDataProviderProxy::AllocateResources);
 	check(SizeBytes > 0);
 
-	const TCHAR* DebugName =
-#if WITH_EDITOR
-		*BufferName;
-#else
-		TEXT("PCGDataCollectionBuffer");
-#endif
+	{
+		// Ensure we always allocate at least 1 element so we have something to bind.
+		const uint32 NumCounters = bExposeElementCounters ? FMath::Max(PinDesc.DataDescs.Num(), 1) : 1;
 
-	FRDGBufferDesc Desc = FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), SizeBytes >> 2);
-	Buffer = GraphBuilder.CreateBuffer(Desc, DebugName);
+		FRDGBufferDesc CountersDesc = FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), NumCounters);
+		CountersDesc.Usage |= BUF_SourceCopy;
+
+		Counters = GraphBuilder.CreateBuffer(CountersDesc, TEXT("PCGDataCollection_Counters"));
+		CountersUAV = GraphBuilder.CreateUAV(Counters);
+
+		// A single counter, or a small number of counters, will be a very common case.
+		if (NumCounters <= 4)
+		{
+			GraphBuilder.QueueBufferUpload(Counters, &FUintVector4::ZeroValue, NumCounters * sizeof(uint32));
+		}
+		else
+		{
+			TArray<uint32> Zeroes;
+			Zeroes.SetNumZeroed(NumCounters);
+
+			GraphBuilder.QueueBufferUpload(Counters, Zeroes.GetData(), Zeroes.Num() * Zeroes.GetTypeSize());
+		}
+	}
+
+	FRDGBufferDesc Desc = FRDGBufferDesc::CreateByteAddressDesc(SizeBytes);
+	if (ExportMode != EPCGExportMode::NoExport)
+	{
+		// We don't know for sure whether buffer will be read back or not, so need to flag the possibility if the buffer will be passed downstream.
+		Desc.Usage |= BUF_SourceCopy;
+	}
+
+	Buffer = GraphBuilder.CreateBuffer(Desc, TEXT("PCGDataCollection"));
 	BufferUAV = GraphBuilder.CreateUAV(Buffer);
 
-	// Initialize with an empty data collection. The kernel may not run, for example if indirect dispatch args end up being 0. Ensure
+	// Initialize with an empty data collection. The kernel may not run, for example if indirect dispatch args end up being 0. This ensures
 	// there is something meaningful to readback.
 	TArray<uint32> PackedDataCollection;
-	PinDesc.WriteHeader(PackedDataCollection);
+	PackedDataCollection.Reserve(bZeroInitialize ? (SizeBytes / PackedDataCollection.GetTypeSize()) : PinDesc.ComputePackedHeaderSizeBytes());
+
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGDataCollectionDataProviderProxy::AllocateResources::WriteHeader);
+		PinDesc.WriteHeader(PackedDataCollection);
+	}
+
+	if (bZeroInitialize)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGDataCollectionDataProviderProxy::AllocateResources::ZeroInitialize);
+
+		// Fill remaining part of full buffer with 0s.
+		PackedDataCollection.SetNumZeroed(SizeBytes / PackedDataCollection.GetTypeSize());
+	}
 
 	GraphBuilder.QueueBufferUpload(Buffer, PackedDataCollection.GetData(), PackedDataCollection.Num() * PackedDataCollection.GetTypeSize(), ERDGInitialDataFlags::None);
+
+	// If buffer needs to be exported, can do it now. Pass back a reference to the main thread where it can be picked up by the compute graph element.
+	if (ExportMode != EPCGExportMode::NoExport)
+	{
+		const TRefCountPtr<FRDGPooledBuffer> ExportedPooledBuffer = GraphBuilder.ConvertToExternalBuffer(Buffer);
+		GraphBuilder.SetBufferAccessFinal(Buffer, ERHIAccess::CopySrc);
+
+		ExecuteOnGameThread(UE_SOURCE_LOCATION, [ExportedPooledBuffer, DataProviderWeakPtr=DataProviderWeakPtr, PinDesc=PinDesc, OutputPinLabel=OutputPinLabel, SizeBytes=SizeBytes, ExportMode=ExportMode, OutputPinLabelAlias=OutputPinLabelAlias, GenerationCount=OriginatingGenerationCount]()
+		{
+			// Obtain objects. No ensures added because a graph cancellation could feasibly destroy some or all of these.
+			UPCGDataCollectionDataProvider* DataProvider = DataProviderWeakPtr.Get();
+			if (!DataProvider)
+			{
+				UE_LOG(LogPCG, Error, TEXT("Could not resolve UPCGDataCollectionDataProvider object to pass back buffer handle."));
+				return;
+			}
+
+			if (DataProvider->GenerationCounter != GenerationCount)
+			{
+				return;
+			}
+
+			UPCGDataBinding* Binding = DataProvider ? DataProvider->GetDataBinding() : nullptr;
+			UPCGSubsystem* Subsystem = UPCGSubsystem::GetSubsystemForCurrentWorld();
+
+			if (Binding && Subsystem)
+			{
+				TSharedPtr<FPCGProxyForGPUDataCollection> DataCollectionOnGPU = MakeShared<FPCGProxyForGPUDataCollection>(ExportedPooledBuffer, SizeBytes, PinDesc, Binding->GetStringTable());
+
+				for (int DataIndex = 0; DataIndex < PinDesc.DataDescs.Num(); ++DataIndex)
+				{
+					UPCGProxyForGPUData* Proxy = NewObject<UPCGProxyForGPUData>();
+					Proxy->Initialize(DataCollectionOnGPU, DataIndex);
+
+					// TODO - binding is doing a lot of work. Could store a context handle in the data provider instead?
+					Binding->ReceiveDataFromGPU_GameThread(Proxy, DataProvider->GetProducerSettings(), ExportMode, OutputPinLabel, OutputPinLabelAlias);
+				}
+
+				DataProvider->OnDataExported_GameThread().Broadcast();
+			}
+		});
+	}
 }
 
 void FPCGDataCollectionDataProviderProxy::GetReadbackData(TArray<FReadbackData>& OutReadbackData) const
 {
-	if (ReadbackMode != EPCGReadbackMode::None)
+	if (bExposeElementCounters)
 	{
 		FReadbackData Data;
-		Data.Buffer = Buffer;
-		Data.NumBytes = SizeBytes;
+		Data.Buffer = Counters;
+		Data.NumBytes = PinDesc.DataDescs.Num() * sizeof(uint32);
 		Data.ReadbackCallback_RenderThread = &AsyncReadbackCallback_RenderThread;
 
 		OutReadbackData.Add(MoveTemp(Data));
 	}
 }
-
-#if WITH_EDITOR
-void FPCGDataCollectionDataProviderProxy::SetBufferName(const FString& InBufferName)
-{
-	BufferName = InBufferName;
-}
-#endif
 
 #undef LOCTEXT_NAMESPACE

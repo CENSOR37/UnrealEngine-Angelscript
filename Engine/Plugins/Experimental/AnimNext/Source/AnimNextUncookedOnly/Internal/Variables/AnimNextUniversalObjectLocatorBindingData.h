@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -12,8 +12,13 @@
 UENUM()
 enum class FAnimNextUniversalObjectLocatorBindingType : uint8
 {
+	// Binding resolves via the result of the UOL (only valid for object type bindings)
+	UOL,
+	// Binding resolves via resolving a property on the UOL's resolved object
 	Property,
+	// Binding resolves via calling a function on the UOL's resolved object
 	Function,
+	// Binding resolves via calling a hoisted function on a BP function library with the UOL's resolved object
 	HoistedFunction,
 };
 
@@ -32,7 +37,7 @@ struct FAnimNextUniversalObjectLocatorBindingData : public FAnimNextVariableBind
 	TSoftObjectPtr<UFunction> Function;
 
 	// Object locator
-	UPROPERTY(EditAnywhere, Category = "Binding", meta = (LocatorContext="AnimNextContext"))
+	UPROPERTY(EditAnywhere, Category = "Binding", meta = (LocatorContext="UAFContext"))
 	FUniversalObjectLocator Locator;
 
 	UPROPERTY(EditAnywhere, Category = "Binding")
@@ -42,8 +47,14 @@ struct FAnimNextUniversalObjectLocatorBindingData : public FAnimNextVariableBind
 	virtual bool IsValid() const override
 	{
 		const bool bValidLocator = !Locator.IsEmpty();
+		const bool bValidUOL = Type == FAnimNextUniversalObjectLocatorBindingType::UOL;
 		const bool bValidProperty = (Type == FAnimNextUniversalObjectLocatorBindingType::Property && !Property.IsPathToFieldEmpty());
 		const bool bValidFunction = ((Type == FAnimNextUniversalObjectLocatorBindingType::Function || Type == FAnimNextUniversalObjectLocatorBindingType::HoistedFunction) && !Function.IsNull());
-		return bValidLocator && (bValidProperty || bValidFunction);
+		return bValidLocator && (bValidUOL || bValidProperty || bValidFunction);
 	}
+
+#if WITH_EDITORONLY_DATA
+	// Check if this binding data is safe to execute on a worker thread
+	virtual bool IsThreadSafe() const override;
+#endif
 };

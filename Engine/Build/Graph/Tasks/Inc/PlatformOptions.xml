@@ -34,6 +34,10 @@
 <Option Name="TargetPlatforms" DefaultValue="" Description="Alternative to 'WithFoo', a list of Platforms to build and test. Android+IOS etc"/>
 <Option Name="CookedEditorPlatforms" DefaultValue="" Description="Alternative to 'WithFooCookedEditor', a list of editors to build and cooked. Win64+Mac etc"/>
 
+<Option Name="EditorPlatformWin64AgentOverride" DefaultValue="Win64" Restrict="Win64|Linux|Mac" Description="Platform to use to build an editor for Win64 target"/>
+<Option Name="EditorPlatformLinuxAgentOverride" DefaultValue="Linux" Restrict="Win64|Linux|Mac" Description="Platform to use to build an editor for Linux target"/>
+<Option Name="EditorPlatformMacAgentOverride" DefaultValue="Mac" Restrict="Win64|Linux|Mac" Description="Platform to use to build an editor for Mac target"/>
+
 <!-- Support simple One+Two+Three style -->
 <Option Name="TargetConfigurations" DefaultValue="" Description="Configuration(s) to build"/>
 <Option Name="PackageConfigurations" DefaultValue="$(TargetConfigurations)" Description="Configuration to package"/>
@@ -46,12 +50,20 @@
 <Option Name="CookedEditorPlatformsToSkipTests" DefaultValue="" Restrict=".*" Description="List of editor cooked platforms that editor tests won't be run on" />
 <Option Name="PlatformsToSkipTests" DefaultValue="" Restrict=".*" Description="List of platforms that all tests won't be run on. Overrides Editor/TargetPlatformsToSkipTests when non-empty." />
 
-<Macro Name="AddPlatform" Arguments="Platform;IsConsole;IsEnabled" OptionalArguments="IsVirtualized">
+<!-- Packaging isn't supported by Gauntlet yet :( )-->
+<Property Name="PlatformsToSkipPackaging" Value="Win64+Linux" />
+
+<!-- These platforms can't run from loose staged content-->
+<Property Name="PlatformsThatRequirePackaging" Value="Android+IOS" />
+
+<Macro Name="AddPlatform" Arguments="Platform;IsConsole;IsEnabled" OptionalArguments="IsVirtualized;TestWithStageBuildOnly">
 	<Property Name="IsVirtualized" Value="('$(IsVirtualized)' != '' and '$(IsVirtualized)' != 'false')"/>
+	<Property Name="TestWithStageBuildOnly" Value="('$(TestWithStageBuildOnly)' != '' and '$(TestWithStageBuildOnly)' != 'false')"/>
 	<Property Name="AllTargetPlatforms" Value="$(AllTargetPlatforms)+$(Platform)" If="!ContainsItem('$(AllTargetPlatforms)', '$(Platform)', '+')"/>
 	<Property Name="AllConsolePlatforms" Value="$(AllConsolePlatforms)+$(Platform)" If="$(IsConsole) and !ContainsItem('$(AllConsolePlatforms)', '$(Platform)', '+')"/>
 	<Property Name="AllVirtualizedPlatforms" Value="$(AllVirtualizedPlatforms)+$(Platform)" If="$(IsVirtualized) And !ContainsItem('$(AllVirtualizedPlatforms)', '$(Platform)', '+')"/>
 	<Property Name="TargetPlatforms" Value="$(TargetPlatforms)+$(Platform)" If="$(IsEnabled) and !ContainsItem('$(TargetPlatforms)', '$(Platform)', '+')"/>
+	<Property Name="PlatformsToSkipPackaging" Value="$(PlatformsToSkipPackaging)+$(Platform)" If="$(TestWithStageBuildOnly) and !ContainsItem('$(PlatformsToSkipPackaging)', '$(Platform)', '+')"/>
 </Macro>
 	
 <!-- Include any scripts from platform extensions -->
@@ -71,6 +83,8 @@
 <Option Name="WithMac" DefaultValue="false" Description="Build and test Mac"/>
 <Option Name="WithTVOS" DefaultValue="false" Description="Build and test TVOS"/>
 <Option Name="WithWin64" DefaultValue="false" Description="Build and test Win64"/>
+
+<Option Name="AndroidCookFlavor" DefaultValue="ETC2" Description="Cook flavor to use for build/cook/run when target platform is Android"/>
 
 <Do If="'$(EditorPlatforms)' == ''" >
 	<Property Name="EditorPlatforms" Value="" />
@@ -136,9 +150,9 @@
 		<Error Message="Platform $(TargetPlatform) is not a recognized platform!" />
 	</Do>
 	<!-- Declare type of host required to build & cook this platform-->
-	<Property Name="HostAgentType" Value="Win64" />
-	<Property Name="HostAgentType" Value="Mac" If="'$(TargetPlatform)' == 'Mac' or '$(TargetPlatform)' == 'IOS' or '$(TargetPlatform)' == 'TVOS'"/>
-	<Property Name="HostAgentType" Value="Linux" If="'$(TargetPlatform)' == 'Linux'"/>
+	<Property Name="HostAgentType" Value="$(EditorPlatformWin64AgentOverride)" />
+	<Property Name="HostAgentType" Value="$(EditorPlatformMacAgentOverride)" If="'$(TargetPlatform)' == 'Mac' or '$(TargetPlatform)' == 'IOS' or '$(TargetPlatform)' == 'TVOS'"/>
+	<Property Name="HostAgentType" Value="$(EditorPlatformLinuxAgentOverride)" If="'$(TargetPlatform)' == 'Linux'"/>
 
 	<Do If="!ContainsItem('$(RequiredEditorPlatforms)','$(HostAgentType)', '+')">
 		<Property Name="RequiredEditorPlatforms" Value="$(RequiredEditorPlatforms)+$(HostAgentType)" />
@@ -154,12 +168,6 @@
 		<Property Name="RequiredEditorPlatforms" Value="$(RequiredEditorPlatforms)+$(CookedEditorPlatform)" />
 	</Do>
 </ForEach>
-
-<!-- Packaging isn't supported by Gauntlet yet :( )-->
-<Property Name="PlatformsToSkipPackaging" Value="Win64+Linux" />
-
-<!-- These platforms can't run from loose staged content-->
-<Property Name="PlatformsThatRequirePackaging" Value="Android+IOS" />
 
 <Option Name="WithDebugTargets" DefaultValue="false" Description="Build Debug configurations"/>
 <Option Name="WithDevelopmentTargets" DefaultValue="false" Description="Build Development configurations"/>

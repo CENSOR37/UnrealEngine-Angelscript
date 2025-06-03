@@ -48,10 +48,11 @@ struct FTranslucencyLightingVolumeTextures
 };
 
 BEGIN_SHADER_PARAMETER_STRUCT(FTranslucencyLightingVolumeParameters, )
-SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeAmbientInner)
-SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeAmbientOuter)
-SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeDirectionalInner)
-SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeDirectionalOuter)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeAmbientInner)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeAmbientOuter)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeDirectionalInner)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeDirectionalOuter)
+	SHADER_PARAMETER(float, TranslucencyLightingRandomPositionOffsetRadius)
 END_SHADER_PARAMETER_STRUCT()
 
 /** Utility for batching together multiple lighting injections */
@@ -107,40 +108,14 @@ public:
 		const FLightSceneInfo& LightSceneInfo,
 		const FProjectedShadowInfo* InProjectedShadowInfo = nullptr);
 
+private:
 	bool bCollectorSupportsBatching = false;
 };
 
 /** Initializes translucency volume lighting shader parameters from an optional textures struct. If null or uninitialized, fallback textures are used. */
 FTranslucencyLightingVolumeParameters GetTranslucencyLightingVolumeParameters(FRDGBuilder& GraphBuilder, const FTranslucencyLightingVolumeTextures& Textures, const FViewInfo& View);
 
-void InjectTranslucencyLightingVolume(
-	FRDGBuilder& GraphBuilder,
-	const FViewInfo& View,
-	const uint32 ViewIndex,
-	const FScene* Scene,
-	const FSceneRenderer& Renderer,
-	const FTranslucencyLightingVolumeTextures& Textures,
-	const FTranslucentLightInjectionCollector& Collector);
+bool IsTranslucencyLightingVolumeUsingVoxelMarkingSupported();
+bool IsTranslucencyLightingVolumeUsingVoxelMarking();
 
-void InjectSimpleTranslucencyLightingVolumeArray(
-	FRDGBuilder& GraphBuilder,
-	const FViewInfo& View,
-	const uint32 ViewIndex,
-	const uint32 ViewCount,
-	const FTranslucencyLightingVolumeTextures& Textures,
-	const FSimpleLightArray& SimpleLights);
-
-void FinalizeTranslucencyLightingVolume(
-	FRDGBuilder& GraphBuilder,
-	const TArrayView<const FViewInfo> Views,
-	FTranslucencyLightingVolumeTextures& Textures);
-
-void InjectTranslucencyLightingVolumeAmbientCubemap(
-	FRDGBuilder& GraphBuilder,
-	const TArrayView<const FViewInfo> Views,
-	const FTranslucencyLightingVolumeTextures& Textures);
-
-void FilterTranslucencyLightingVolume(
-	FRDGBuilder& GraphBuilder,
-	const TArrayView<const FViewInfo> Views,
-	FTranslucencyLightingVolumeTextures& Textures);
+bool IsTranslucencyLightingVolumeUsingBlueNoise();

@@ -42,7 +42,7 @@
 #include "IHeadMountedDisplay.h"
 #include "IXRTrackingSystem.h"
 #include "IXRCamera.h"
-#include "IXRInput.h"
+#include "LegacyIXRInput.h"
 #include "GameFramework/TouchInterface.h"
 #include "DisplayDebugHelpers.h"
 #include "MoviePlayerProxy.h"
@@ -74,6 +74,10 @@
 #include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #endif // UE_WITH_IRIS
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+#include "UObject/UObjectMigrationContext.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PlayerController)
 
@@ -116,33 +120,11 @@ namespace UE::Gameplay::CVars
 
 namespace NetworkPhysicsCvars
 {
-		/* DEPRECATED 5.4 */
-		int32 NumRedundantCmds = 3;
-		FAutoConsoleVariableRef CVarNumRedundantCmds(TEXT("np2.NumRedundantCmds"), NumRedundantCmds, TEXT("(DEPRECATED 5.4, only part of the legacy physics frame offset logic) Number of redundant user cmds to send per frame"));
-
 #if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
 		int32 EnableDebugRPC = 0;
 #else
 		int32 EnableDebugRPC = 1;
 #endif
-		/* DEPRECATED 5.4 */
-		FAutoConsoleVariableRef CVarEnableDebugRPC(TEXT("np2.EnableDebugRPC"), EnableDebugRPC, TEXT("(DEPRECATED 5.4, only part of the legacy physics frame offset logic) Sends extra debug information to clients about server side input buffering"));
-
-		/* DEPRECATED 5.4 */
-		int32 NetworkPhysicsPredictionFrameOffset = 4;
-		FAutoConsoleVariableRef CVarNetworkPhysicsPredictionFrameOffset(TEXT("np2.NetworkPhysicsPredictionFrameOffset"), NetworkPhysicsPredictionFrameOffset, TEXT("(DEPRECATED 5.4, use np2.PredictionAsyncFrameBuffer instead) Additional frame offset to be added to the local to server offset used by network prediction"));
-
-		/* DEPRECATED 5.5 */
-		int32 PredictionAsyncFrameBuffer = 3;
-		FAutoConsoleVariableRef CVarPredictionAsyncFrameBuffer(TEXT("np2.PredictionAsyncFrameBuffer"), PredictionAsyncFrameBuffer, TEXT("(DEPRECATED 5.5, Use np2.TickOffsetBufferTime instead) Additional frame offset to be added to the local to server offset used by network prediction"));
-
-		/* DEPRECATED 5.5 */
-		int32 TickOffsetUpdateInterval = 10;
-		FAutoConsoleVariableRef CVarTickOffsetUpdateInterval(TEXT("np2.TickOffsetUpdateInterval"), TickOffsetUpdateInterval, TEXT("(DEPRECATED 5.5, Use np2.TickOffsetUpdateIntervalTime instead) How many physics ticks to wait between each tick offset update. Lowest viable value = 1, which means update each tick. Deactivate physics offset updates by setting to 0 or negative value."));
-
-		/* DEPRECATED 5.5 */
-		int32 TickOffsetCorrectionLimit = 10;
-		FAutoConsoleVariableRef CVarTickOffsetCorrectionLimit(TEXT("np2.TickOffsetCorrectionLimit"), TickOffsetCorrectionLimit, TEXT("(DEPRECATED 5.5, Use np2.TickOffsetCorrectionSizeTimeLimit instead) If the client gets out of sync with physics ticks more than this limit, cut the losses and reset the offset."));
 
 	int32 TickOffsetUpdateIntervalTime = 100;
 	FAutoConsoleVariableRef CVarTickOffsetUpdateIntervalTime(TEXT("np2.TickOffsetUpdateIntervalTime"), TickOffsetUpdateIntervalTime, TEXT("Value in milliseconds, default 100. How long time between syncing the tick offset between client and server. Deactivate syncing by setting value 0."));
@@ -204,11 +186,6 @@ struct FForceFeedbackEffectHistoryEntry
 
 APlayerController::APlayerController(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	, InputBuffer_DEPRECATED(FInputCmdBuffer())
-	, ClientFrameInfo_DEPRECATED(FClientFrameInfo())
-	, ServerFrameInfo_DEPRECATED(FServerFrameInfo())
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 {
 	NetPriority = 3.0f;
 	CheatClass = UCheatManager::StaticClass();
@@ -281,6 +258,11 @@ const AActor* APlayerController::GetNetOwner() const
 }
 
 UPlayer* APlayerController::GetNetOwningPlayer() 
+{
+	return Player;
+}
+
+class UPlayer* APlayerController::GetNetOwningPlayerAnyRole()
 {
 	return Player;
 }
@@ -785,10 +767,10 @@ void APlayerController::ClientRetryClientRestart_Implementation(APawn* NewPawn)
 	UE_LOG(LogPlayerController, Verbose, TEXT("ClientRetryClientRestart_Implementation %s, AcknowledgedPawn: %s"), *GetNameSafe(NewPawn), *GetNameSafe(AcknowledgedPawn));
 
 	// Avoid calling ClientRestart if we have already accepted this pawn
-	if( (GetPawn() != NewPawn) || (NewPawn->Controller != this) || (NewPawn != AcknowledgedPawn) )
+	if( (GetPawn() != NewPawn) || (NewPawn->GetController() != this) || (NewPawn != AcknowledgedPawn) )
 	{
 		SetPawn(NewPawn);
-		NewPawn->Controller = this;
+		NewPawn->SetController(this);
 		NewPawn->OnRep_Controller();
 		ClientRestart(GetPawn());
 	}
@@ -821,8 +803,8 @@ void APlayerController::ClientRestart_Implementation(APawn* NewPawn)
 	// but we may receive the function call before Pawn is replicated over, so it will resolve to NULL.
 	AcknowledgePossession(GetPawn());
 
-	AController* OldController = GetPawn()->Controller;
-	GetPawn()->Controller = this;
+	AController* OldController = GetPawn()->GetController();
+	GetPawn()->SetController(this);
 	if (OldController != this)
 	{
 		// In case this is received before APawn::OnRep_Controller is called
@@ -863,9 +845,9 @@ void APlayerController::OnPossess(APawn* PawnToPossess)
 			UnPossess();
 		}
 
-		if (PawnToPossess->Controller != NULL)
+		if (PawnToPossess->GetController() != NULL)
 		{
-			PawnToPossess->Controller->UnPossess();
+			PawnToPossess->GetController()->UnPossess();
 		}
 
 		PawnToPossess->PossessedBy(this);
@@ -1051,7 +1033,7 @@ void APlayerController::PostInitializeComponents()
 {
 	Super::PostInitializeComponents();
 
-	if ( IsValid(this) && (GetNetMode() != NM_Client) )
+	if (IsValidChecked(this) && (GetNetMode() != NM_Client) )
 	{
 		// create a new player replication info
 		InitPlayerState();
@@ -1386,27 +1368,40 @@ void APlayerController::OnActorChannelOpen(FInBunch& InBunch, UNetConnection* Co
 
 	// Attempt to match the player controller to a local viewport (client side)
 	InBunch << NetPlayerIndex;
+
+	if (InBunch.EngineNetVer() >= FEngineNetworkCustomVersion::ClientHandshakeId)
+	{
+		InBunch << ClientHandshakeId;
+	}
+	
 	if (Connection->Driver != NULL && Connection == Connection->Driver->ServerConnection)
 	{
-		if (NetPlayerIndex == 0)
+		const bool bIsParentConnection = 
+			(NetPlayerIndex == 0) ||
+			(GetGameInstance() && GetGameInstance()->GetNumLocalPlayers() == 1);
+
+		if (bIsParentConnection)
 		{
 			// main connection PlayerController
 			Connection->HandleClientPlayer(this, Connection); 
 		}
 		else
 		{
+			ensure(NetPlayerIndex > 0);
+			
 			int32 ChildIndex = int32(NetPlayerIndex) - 1;
-			if (Connection->Children.IsValidIndex(ChildIndex))
+
+			// NetPlayerIndex represents an index UNetConnection::Children on both the client
+			// and server. This loop will support cases where two player controllers are processed
+			// by the client out of order (e.g. NetPlayerIndex=2 before NetPlayerIndex=1).
+			for (int32 Index = Connection->Children.Num(); Index < (ChildIndex + 1); Index++)
 			{
-				// received a new PlayerController for an already existing child
-				Connection->Children[ChildIndex]->HandleClientPlayer(this, Connection);
+				Connection->Driver->CreateChild(Connection);
 			}
-			else
+
+			if (ensure(Connection->Children.IsValidIndex(ChildIndex)))
 			{
-				// create a split connection on the client
-				UChildConnection* Child = Connection->Driver->CreateChild(Connection); 
-				Child->HandleClientPlayer(this, Connection);
-				UE_LOG(LogNet, Verbose, TEXT("Client received PlayerController=%s. Num child connections=%i."), *GetName(), Connection->Children.Num());
+				Connection->Children[ChildIndex]->HandleClientPlayer(this, Connection);
 			}
 		}
 	}
@@ -1421,6 +1416,7 @@ void APlayerController::OnSerializeNewActor(FOutBunch& OutBunch)
 {
 	// serialize PlayerIndex as part of the initial bunch for PlayerControllers so they can be matched to the correct client-side viewport
 	OutBunch << NetPlayerIndex;
+	OutBunch << ClientHandshakeId;
 }
 
 void APlayerController::OnNetCleanup(UNetConnection* Connection)
@@ -1726,34 +1722,6 @@ void APlayerController::ClientSetCameraFade_Implementation(bool bEnableFading, F
 
 void APlayerController::SendClientAdjustment()
 {
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (ServerFrameInfo_DEPRECATED.LastProcessedInputFrame != INDEX_NONE && ServerFrameInfo_DEPRECATED.LastProcessedInputFrame != ServerFrameInfo_DEPRECATED.LastSentLocalFrame)
-	{
-		ServerFrameInfo_DEPRECATED.LastSentLocalFrame = ServerFrameInfo_DEPRECATED.LastProcessedInputFrame;
-		ClientRecvServerAckFrame(ServerFrameInfo_DEPRECATED.LastProcessedInputFrame, ServerFrameInfo_DEPRECATED.LastLocalFrame, ServerFrameInfo_DEPRECATED.QuantizedTimeDilation);
-		
-		if (NetworkPhysicsCvars::EnableDebugRPC)
-		{
-			ClientRecvServerAckFrameDebug(InputBuffer_DEPRECATED.HeadFrame() - ServerFrameInfo_DEPRECATED.LastProcessedInputFrame, ServerFrameInfo_DEPRECATED.TargetNumBufferedCmds);
-		}
-	}
-
-	if (UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction)
-	{
-		if (ServerLatestTimestampToCorrect_DEPRECATED.ServerFrame != INDEX_NONE)
-		{
-			ClientCorrectionAsyncPhysicsTimestamp(ServerLatestTimestampToCorrect_DEPRECATED);
-			ServerLatestTimestampToCorrect_DEPRECATED.ServerFrame = INDEX_NONE;
-		}
-
-		if (AcknowledgedPawn != GetPawn() && !GetSpectatorPawn())
-		{
-			return;
-		}
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-
 	// Server sends updates.
 	// Note: we do this for both the pawn and spectator in case an implementation has a networked spectator.
 	APawn* RemotePawn = GetPawnOrSpectator();
@@ -1765,70 +1733,6 @@ void APlayerController::SendClientAdjustment()
 			NetworkPredictionInterface->SendClientAdjustment();
 		}
 	}
-}
-
-void APlayerController::PushClientInput(int32 InRecvClientInputFrame, TArray<uint8>& Data)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	InputBuffer_DEPRECATED.Write(InRecvClientInputFrame) = MoveTemp(Data);
-	
-	// Do the RPC right here, including the redundant send. This should probably be time based and managed somewhere else like in Tick eventually
-	for (int32 Frame = FMath::Max(1, InRecvClientInputFrame - NetworkPhysicsCvars::NumRedundantCmds + 1); Frame <= InRecvClientInputFrame; ++Frame)
-	{
-		ServerRecvClientInputFrame(Frame, InputBuffer_DEPRECATED.Get(Frame));
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
-void APlayerController::ServerRecvClientInputFrame_Implementation(int32 InRecvClientInputFrame, const TArray<uint8>& Data)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (InRecvClientInputFrame < 0)
-	{
-		return;
-	}
-	
-	int32 ClampDroppedFrames = 30; // Temporary clamp to guard the for-loop from locking the thread on large discrepancies, function is deprecated and will get removed in UE 5.6
-	for (int32 DroppedFrame = InputBuffer_DEPRECATED.HeadFrame() + 1; DroppedFrame < InRecvClientInputFrame && DroppedFrame > 0; ++DroppedFrame)
-	{
-		UE_LOG(LogPlayerController, Warning, TEXT("ClientInput Gap in frames (Dropped). %s [%s]. DroppedFrame: %d. RecvFrame: %d. LastProcessInputFrame: %d"), *GetName(), PlayerState ? *PlayerState->GetPlayerName() : TEXT("???"), DroppedFrame, InRecvClientInputFrame, ServerFrameInfo_DEPRECATED.LastProcessedInputFrame);
-		//ServerFrameInfo.LastProcessedInputFrame++; // Ehh lets try this for now
-		InputBuffer_DEPRECATED.Write(DroppedFrame) = InputBuffer_DEPRECATED.Get(DroppedFrame - 1);
-	
-		if (--ClampDroppedFrames <= 0)
-		{
-			UE_LOG(LogPlayerController, Warning, TEXT("ClientInput Gap in frames (Dropped) reached max dropped frames, leaving a gap in the InputBuffer."));
-			break;
-		}
-	}
-	
-	InputBuffer_DEPRECATED.Write(InRecvClientInputFrame) = MoveTemp(const_cast<TArray<uint8>&>(Data));
-	
-	if (ServerFrameInfo_DEPRECATED.LastProcessedInputFrame < InputBuffer_DEPRECATED.TailFrame())
-	{
-		// At this point, things are pretty bad and we are going to drop commands. 
-		// We still need guards client side to not send too many commands
-		UE_LOG(LogPlayerController, Warning, TEXT("ClientInput buffer overflow. %s [%s]. RecvFrame: %d. LastProcessInputFrame: %d."), *GetName(), PlayerState ? *PlayerState->GetPlayerName() : TEXT("???"), InRecvClientInputFrame, ServerFrameInfo_DEPRECATED.LastProcessedInputFrame);
-		ServerFrameInfo_DEPRECATED.LastProcessedInputFrame = (InputBuffer_DEPRECATED.TailFrame() + InputBuffer_DEPRECATED.HeadFrame()) / 2;
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
-void APlayerController::ClientRecvServerAckFrame_Implementation(int32 LastProcessedInputFrame, int32 RecvServerFrameNumber, int8 TimeDilation)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	ClientFrameInfo_DEPRECATED.LastRecvServerFrame = RecvServerFrameNumber;
-	ClientFrameInfo_DEPRECATED.LastProcessedInputFrame = LastProcessedInputFrame;
-	ClientFrameInfo_DEPRECATED.QuantizedTimeDilation = TimeDilation;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
-void APlayerController::ClientRecvServerAckFrameDebug_Implementation(uint8 NumBuffered, float TargetNumBufferedCmds)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	ClientFrameInfo_DEPRECATED.LastRecvInputFrame = ClientFrameInfo_DEPRECATED.LastProcessedInputFrame + NumBuffered;
-	ClientFrameInfo_DEPRECATED.TargetNumBufferedCmds = TargetNumBufferedCmds;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 /// @cond DOXYGEN_WARNINGS
@@ -2075,14 +1979,13 @@ void APlayerController::NotifyLoadedWorld(FName WorldPackageName, bool bFinalDes
 	// place the camera at the first playerstart we can find
 	SetViewTarget(this);
 	
-	for( TActorIterator<APlayerStart> It(GetWorld()); It; ++It )
+	if (TActorIterator<APlayerStart> It(GetWorld()); It)
 	{
 		APlayerStart* P = *It;
 
 		FRotator SpawnRotation(ForceInit);
 		SpawnRotation.Yaw = P->GetActorRotation().Yaw;
 		SetInitialLocationAndRotation(P->GetActorLocation(), SpawnRotation);
-		break;
 	}
 }
 
@@ -2433,18 +2336,30 @@ TSubclassOf<UPlayerInput> APlayerController::GetOverridePlayerInputClass() const
 	return OverridePlayerInputClass;
 }
 
-bool APlayerController::InputKey(FKey Key, EInputEvent EventType, float AmountDepressed, bool bGamepad)
-{
-	FInputKeyParams Params;
-	Params.Key = Key;
-	Params.Event = EventType;
-	Params.Delta.X = AmountDepressed;
-	Params.bIsGamepadOverride = bGamepad;
-	
-	return InputKey(Params);
-}
-
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool APlayerController::InputKey(const FInputKeyParams& Params)
+{
+	if (Params.Delta.Y != 0.0 || Params.Delta.Z != 0.0)
+	{
+		UE_LOG(LogPlayerInput, Warning, TEXT("Call to the deprecated version of UPlayerInput::InputKey will no longer consider the YZ components of the input delta. Use paired key axis instead."));
+	}
+	
+	FInputKeyEventArgs NewArgs(
+		/*Viewport*/ nullptr,
+		Params.InputDevice,
+		Params.Key,
+		/*Delta*/Params.Delta.X,
+		Params.DeltaTime,
+		Params.NumSamples,
+		/*timestamp*/0u);
+
+	NewArgs.Event = Params.Event;
+	
+	return InputKey(NewArgs);
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+bool APlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
 	bool bResult = false;
 
@@ -2466,14 +2381,16 @@ bool APlayerController::InputKey(const FInputKeyParams& Params)
 	// But we need special case XR handling for non-analog values...
 	else
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		if (GEngine->XRSystem.IsValid())
 		{
-			auto XRInput = GEngine->XRSystem->GetXRInput();
-			if (XRInput && XRInput->HandleInputKey(PlayerInput, Params.Key, Params.Event, Params.Delta.X, Params.IsGamepad()))
+			IXRInput* XRInput = GEngine->XRSystem->GetXRInput();
+			if (XRInput && XRInput->HandleInputKey(PlayerInput, Params.Key, Params.Event, Params.AmountDepressed, Params.IsGamepad()))
 			{
 				return true;
 			}
 		}
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		if (PlayerInput)
 		{
@@ -2534,111 +2451,140 @@ bool APlayerController::InputKey(const FInputKeyParams& Params)
 	return bResult;
 }
 
-bool APlayerController::InputAxis(FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
-{
-	FInputKeyParams Params;
-	Params.Key = Key;
-	Params.Delta = FVector(static_cast<double>(Delta), 0.0, 0.0);
-	Params.NumSamples = NumSamples;
-	Params.DeltaTime = DeltaTime;
-	Params.bIsGamepadOverride = bGamepad;
-
-	return InputKey(Params);
-}
-
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool APlayerController::InputTouch(uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex)
 {
+	// Use the primary input device id for this player controller. The deprecated code path doesnt have any other way to grab it
+	// and this is a sensible default
+	const FInputDeviceId DeviceId = IPlatformInputDeviceMapper::Get().GetPrimaryInputDeviceForUser(GetPlatformUserId());
+
+	// A timestamp of 0 is invalid because we don't have any way to accurately get one here from deprecated callsites.
+	constexpr uint64 Timestamp = 0u;
+	
+	return InputTouch(DeviceId, Handle, Type, TouchLocation, Force, TouchpadIndex, Timestamp);
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+bool APlayerController::InputTouch(
+	const FInputDeviceId DeviceId,
+	uint32 Handle,
+	ETouchType::Type Type,
+	const FVector2D& TouchLocation,
+	float Force,		
+	uint32 TouchpadIndex,
+	const uint64 Timestamp)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (GEngine->XRSystem.IsValid())
 	{
-		auto XRInput = GEngine->XRSystem->GetXRInput();
-		if(XRInput && XRInput->HandleInputTouch(Handle, Type, TouchLocation, DeviceTimestamp, TouchpadIndex))
+		IXRInput* XRInput = GEngine->XRSystem->GetXRInput();
+		if(XRInput && XRInput->HandleInputTouch(Handle, Type, TouchLocation, Timestamp, TouchpadIndex))
 		{
 			return true;
 		}
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	bool bResult = false;
 	if (PlayerInput)
 	{
-		bResult = PlayerInput->InputTouch(Handle, Type, TouchLocation, Force, DeviceTimestamp, TouchpadIndex);
+		bResult = PlayerInput->InputTouch(DeviceId, Handle, Type, TouchLocation, Force, TouchpadIndex, Timestamp);
 
 		if (bEnableTouchEvents || bEnableTouchOverEvents)
 		{
-			const ETouchIndex::Type FingerIndex = ETouchIndex::Type(Handle);
-
 			FHitResult HitResult;
 			const bool bHit = GetHitResultAtScreenPosition(TouchLocation, CurrentClickTraceChannel, true, HitResult);
 
-			UPrimitiveComponent* PreviousComponent = CurrentTouchablePrimitives[Handle].Get();
-			UPrimitiveComponent* CurrentComponent = (bHit ? HitResult.Component.Get() : NULL);
-
-			if (GetHUD())
-			{
-				if (Type == ETouchType::Began || Type == ETouchType::Ended)
-				{
-					if (GetHUD()->UpdateAndDispatchHitBoxClickEvents(TouchLocation, (Type == ETouchType::Began ? EInputEvent::IE_Pressed : EInputEvent::IE_Released)))
-					{
-						CurrentComponent = NULL;
-					}
-				}
-			}
-
-			switch(Type)
-			{
-			case ETouchType::Began:
-				// Give it a begin touch
-				if (bEnableTouchEvents && (CurrentComponent != NULL))
-				{
-					CurrentComponent->DispatchOnInputTouchBegin(FingerIndex);
-				}
-
-				// Give a touch enter event
-				if (bEnableTouchOverEvents)
-				{
-					UPrimitiveComponent::DispatchTouchOverEvents(FingerIndex, PreviousComponent, CurrentComponent);
-					CurrentTouchablePrimitives[Handle] = CurrentComponent;
-				}
-				break;
-			case ETouchType::Ended:
-				// Give it a touch exit
-				if (bEnableTouchEvents && (CurrentComponent != NULL))
-				{
-					CurrentComponent->DispatchOnInputTouchEnd(FingerIndex);
-				}
-
-				// Give it a end touch
-				if (bEnableTouchOverEvents)
-				{
-					// Handle the case where the finger moved faster than tick, and is being released over a different component than it was last dragged over
-					if ((PreviousComponent != CurrentComponent) && (PreviousComponent != NULL))
-					{
-						// First notify the old component that the touch left it to go to the current component
-						UPrimitiveComponent::DispatchTouchOverEvents(FingerIndex, PreviousComponent, CurrentComponent);
-					}
-
-					// Now notify that the current component is being released and thus the touch is leaving it
-					PreviousComponent = CurrentComponent;
-					CurrentComponent = NULL;
-					UPrimitiveComponent::DispatchTouchOverEvents(FingerIndex, PreviousComponent, CurrentComponent);
-					CurrentTouchablePrimitives[Handle] = CurrentComponent;
-				}
-				break;
-			default:
-				break;
-			};
+			ProcessTouchHitResult(DeviceId, Handle, Type, TouchLocation, HitResult, bHit);
 		}
 	}
 
 	return bResult;
 }
 
+void APlayerController::ProcessTouchHitResult(const FInputDeviceId DeviceId, uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, const FHitResult& HitResult, const bool bHit)
+{
+	const ETouchIndex::Type FingerIndex = ETouchIndex::Type(Handle);
+	UPrimitiveComponent* PreviousComponent = CurrentTouchablePrimitives[Handle].Get();
+	UPrimitiveComponent* CurrentComponent = (bHit ? HitResult.Component.Get() : NULL);
+
+	if (GetHUD())
+	{
+		if (Type == ETouchType::Began || Type == ETouchType::Ended)
+		{
+			if (GetHUD()->UpdateAndDispatchHitBoxClickEvents(TouchLocation, (Type == ETouchType::Began ? EInputEvent::IE_Pressed : EInputEvent::IE_Released)))
+			{
+				CurrentComponent = NULL;
+			}
+		}
+	}
+
+	switch (Type)
+	{
+	case ETouchType::Began:
+		// Give it a begin touch
+		if (bEnableTouchEvents && (CurrentComponent != NULL))
+		{
+			CurrentComponent->DispatchOnInputTouchBegin(FingerIndex);
+		}
+
+		// Give a touch enter event
+		if (bEnableTouchOverEvents)
+		{
+			UPrimitiveComponent::DispatchTouchOverEvents(FingerIndex, PreviousComponent, CurrentComponent);
+			CurrentTouchablePrimitives[Handle] = CurrentComponent;
+		}
+		break;
+	case ETouchType::Ended:
+		// Give it a touch exit
+		if (bEnableTouchEvents && (CurrentComponent != NULL))
+		{
+			CurrentComponent->DispatchOnInputTouchEnd(FingerIndex);
+		}
+
+		// Give it a end touch
+		if (bEnableTouchOverEvents)
+		{
+			// Handle the case where the finger moved faster than tick, and is being released over a different component than it was last dragged over
+			if ((PreviousComponent != CurrentComponent) && (PreviousComponent != NULL))
+			{
+				// First notify the old component that the touch left it to go to the current component
+				UPrimitiveComponent::DispatchTouchOverEvents(FingerIndex, PreviousComponent, CurrentComponent);
+			}
+
+			// Now notify that the current component is being released and thus the touch is leaving it
+			PreviousComponent = CurrentComponent;
+			CurrentComponent = NULL;
+			UPrimitiveComponent::DispatchTouchOverEvents(FingerIndex, PreviousComponent, CurrentComponent);
+			CurrentTouchablePrimitives[Handle] = CurrentComponent;
+		}
+		break;
+	default:
+		break;
+	};
+}
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool APlayerController::InputMotion(const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration)
+{
+	// Use the primary input device id for this player controller. The deprecated code path doesnt have any other way to grab it
+	// and this is a sensible default
+	const FInputDeviceId DeviceId = IPlatformInputDeviceMapper::Get().GetPrimaryInputDeviceForUser(GetPlatformUserId());
+
+	// A timestamp of 0 is invalid because we don't have any way to accurately get one here from deprecated callsites.
+	constexpr uint64 Timestamp = 0u;
+
+	return InputMotion(DeviceId, Tilt, RotationRate, Gravity, Acceleration, Timestamp);
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+bool APlayerController::InputMotion(const FInputDeviceId DeviceId, const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration, const uint64 Timestamp)
 {
 	bool bResult = false;
 
 	if (PlayerInput && bEnableMotionControls)
 	{
-		bResult = PlayerInput->InputMotion(Tilt, RotationRate, Gravity, Acceleration);
+		bResult = PlayerInput->InputMotion(DeviceId, Tilt, RotationRate, Gravity, Acceleration, Timestamp);
 	}
 
 	return bResult;
@@ -2690,7 +2636,9 @@ void APlayerController::SetupInputComponent()
 		InputComponent->RegisterComponent();
 	}
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (UInputDelegateBinding::SupportsInputDelegate(GetClass()))
+PRAGMA_ENABLE_DEPRECATION_WARNINGS		
 	{
 		InputComponent->bBlockInput = bBlockInput;		
 		UInputDelegateBinding::BindInputDelegatesWithSubojects(this, InputComponent);
@@ -4647,6 +4595,65 @@ void APlayerController::ResetControllerDeadZones()
 	}
 }
 
+void APlayerController::SetControllerTriggerReleaseThresholds(const float LeftThreshold, const float RightThreshold)
+{
+	if (Player == nullptr)
+	{
+		return;
+	}
+
+	if (FSlateApplication::IsInitialized())
+	{
+		IInputInterface* InputInterface = FSlateApplication::Get().GetInputInterface();
+		if (InputInterface)
+		{
+			const int32 ControllerId = CastChecked<ULocalPlayer>(Player)->GetControllerId();
+			FInputDeviceTriggerDynamicReleaseDeadZoneProperty ReleaseThresholdLeft(EInputDeviceTriggerMask::Left, LeftThreshold);
+			InputInterface->SetDeviceProperty(ControllerId, &ReleaseThresholdLeft);
+			FInputDeviceTriggerDynamicReleaseDeadZoneProperty ReleaseThresholdRight(EInputDeviceTriggerMask::Right, RightThreshold);
+			InputInterface->SetDeviceProperty(ControllerId, &ReleaseThresholdRight);
+		}
+	}
+}
+
+void APlayerController::ResetControllerTriggerReleaseThresholds()
+{
+	if (Player == nullptr)
+	{
+		return;
+	}
+
+	if (FSlateApplication::IsInitialized())
+	{
+		IInputInterface* InputInterface = FSlateApplication::Get().GetInputInterface();
+		if (InputInterface)
+		{
+			const int32 ControllerId = CastChecked<ULocalPlayer>(Player)->GetControllerId();
+			FInputDeviceTriggerDynamicReleaseDeadZoneProperty ReleaseThreshold(EInputDeviceTriggerMask::All, 1.0f);
+			InputInterface->SetDeviceProperty(ControllerId, &ReleaseThreshold);
+		}
+	}
+}
+
+void APlayerController::SetControllerGyroAutoCalibration(bool bEnabled)
+{
+	if (Player == nullptr)
+	{
+		return;
+	}
+
+	if (FSlateApplication::IsInitialized())
+	{
+		IInputInterface* InputInterface = FSlateApplication::Get().GetInputInterface();
+		if (InputInterface)
+		{
+			const int32 ControllerId = CastChecked<ULocalPlayer>(Player)->GetControllerId();
+			FInputDeviceGyroAutoCalibrationProperty GyroCalibration(bEnabled);
+			InputInterface->SetDeviceProperty(ControllerId, &GyroCalibration);
+		}
+	}
+}
+
 void APlayerController::ProcessForceFeedbackAndHaptics(const float DeltaTime, const bool bGamePaused)
 {
 	if (Player == nullptr)
@@ -4960,6 +4967,226 @@ void APlayerController::GetLifetimeReplicatedProps(TArray< FLifetimeProperty > &
 	DOREPLIFETIME_WITH_PARAMS_FAST(APlayerController, SpawnLocation, Params);
 }
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+void APlayerController::PostMigrate(const FUObjectMigrationContext& MigrationContext)
+{
+	// The ANoPawnPlayerController is server specific and should never be migrated between servers.
+	ensure(!IsA(ANoPawnPlayerController::StaticClass()));
+
+	auto GetNetPlayerIndex = [](UNetConnection* Connection)
+	{
+		if (UChildConnection* ChildConnection = Cast<UChildConnection>(Connection))
+		{
+			if (UNetConnection* ParentConnection = ChildConnection->GetParentConnection())
+			{
+				int32 ConnectionNetPlayerIndex = ParentConnection->Children.Find(ChildConnection);
+				if (ensure(ConnectionNetPlayerIndex != INDEX_NONE))
+				{
+					return ConnectionNetPlayerIndex + 1;
+				}
+			}
+		}
+
+		return 0;
+	};
+
+	auto GetConnectionWithPlayerController = [](UNetDriver* Driver, APlayerController* PlayerController)
+	{
+		UNetConnection* OutConnection = nullptr;
+		Driver->ForEachClientConnection([&OutConnection, PlayerController](UNetConnection* Connection)
+		{
+			if (Connection->PlayerController == PlayerController)
+			{
+				OutConnection = Connection;
+				return true;
+			}
+
+			return false;
+		});
+
+		return OutConnection;
+	};
+	
+	Super::PostMigrate(MigrationContext);
+	
+	const bool bHasOwnership = UE::RemoteObject::Handle::IsOwned(this);
+	
+	if (MigrationContext.MigrationSide == EObjectMigrationSide::Receive)
+	{
+		EObjectMigrationRecvType MigrationRecvType = MigrationContext.GetObjectMigrationRecvType(this);
+
+		UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: %s bHasOwnership=%d MigrationSide=Receive RecvType=%s"), 
+			   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetName(), bHasOwnership, ToString(MigrationRecvType));
+
+		ensure(NetConnection == nullptr);
+
+		const bool bAttachControllerToConnection = true;
+		const bool bRegisterWithWorld = (MigrationRecvType == EObjectMigrationRecvType::AssignedOwnership);
+
+		if (bAttachControllerToConnection)
+		{
+			NetConnection = GetWorld()->GetNetDriver()->FindConnection(CachedConnectionPlayerId);
+			if (ensure(NetConnection))
+			{
+				ensure(NetConnection->PlayerController);
+				ensure(NetConnection->PlayerController->IsA(ANoPawnPlayerController::StaticClass()));
+				const int32 PrevNetPlayerIndex = NetConnection->PlayerController->NetPlayerIndex;
+				const int32 PrevHandshakeTransactionId = NetConnection->PlayerController->GetClientHandshakeId();
+				NetConnection->PlayerController = this;
+				NetConnection->OwningActor = this;
+				Player = NetConnection;
+				NetPlayerIndex = GetNetPlayerIndex(NetConnection);
+				SetClientHandshakeId(NetConnection->GetClientHandshakeId());
+				ensure(PrevNetPlayerIndex == NetPlayerIndex);
+				ensure(PrevHandshakeTransactionId == GetClientHandshakeId());
+
+				UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: Binding %s to connection %s"), 
+					   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), 
+					   *GetName(), *NetConnection->GetName());
+			}
+		}
+
+		if (bRegisterWithWorld)
+		{
+			bSendClientRestartRPC = true;
+			GetWorld()->AddController(this);
+		}
+	}
+	else if (MigrationContext.MigrationSide == EObjectMigrationSide::Send)
+	{
+		EObjectMigrationSendType MigrationSendType = MigrationContext.GetObjectMigrationSendType(this);
+
+		UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: %s bHasOwnership=%d MigrationSide=Send SendType=%s"), 
+			   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetName(), bHasOwnership, ToString(MigrationSendType));
+
+		const bool bDetachControllerFromConnection = true;
+		const bool bDeregisterFromWorld = (MigrationSendType == EObjectMigrationSendType::ReassignOwnership);
+
+		if (bDetachControllerFromConnection)
+		{
+			UNetConnection* PrevNetConnection = GetConnectionWithPlayerController(GetWorld()->GetNetDriver(), this);
+			if (ensure(PrevNetConnection))
+			{
+				ensure(PrevNetConnection->PlayerController == this);
+				ensure(PrevNetConnection->PlayerController);
+				ensure(PrevNetConnection->OwningActor);
+
+				PrevNetConnection->PlayerController = nullptr;
+				PrevNetConnection->OwningActor = nullptr;
+
+				// Look for a instance of ANoPawnPlayerController with the matching player id to attach to the connection.
+				for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+				{
+					const TWeakObjectPtr<APlayerController>& Ptr = *It;
+					if (!Ptr.IsRemote())
+					{
+						APlayerController* OtherPlayerController = It->Get();
+						if (OtherPlayerController->IsA(ANoPawnPlayerController::StaticClass()) &&
+							OtherPlayerController->CachedConnectionPlayerId == CachedConnectionPlayerId)
+						{
+							PrevNetConnection->PlayerController = OtherPlayerController;
+							PrevNetConnection->OwningActor = OtherPlayerController;
+						}
+					}
+				}
+
+				if (PrevNetConnection->PlayerController == nullptr)
+				{
+					FActorSpawnParameters SpawnInfo;
+					SpawnInfo.ObjectFlags |= RF_Transient;
+					SpawnInfo.bDeferConstruction = true;
+
+					PrevNetConnection->PlayerController = GetWorld()->SpawnActor<APlayerController>(ANoPawnPlayerController::StaticClass(), FVector(), FRotator(), SpawnInfo);
+					PrevNetConnection->PlayerController->SetRole(ROLE_Authority);
+					PrevNetConnection->PlayerController->SetReplicates(true);
+					PrevNetConnection->PlayerController->SetAutonomousProxy(true);
+					PrevNetConnection->PlayerController->FinishSpawning(FTransform());
+					PrevNetConnection->PlayerController->CachedConnectionPlayerId = CachedConnectionPlayerId;
+					PrevNetConnection->PlayerController->NetPlayerIndex = NetPlayerIndex;
+					PrevNetConnection->PlayerController->SetClientHandshakeId(PrevNetConnection->GetClientHandshakeId());
+					PrevNetConnection->PlayerController->NetConnection = PrevNetConnection;
+
+					PrevNetConnection->OwningActor = PrevNetConnection->PlayerController;
+					
+					UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: Replacing %s with new player controller %s on connection %s"), 
+						   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), 
+						   *GetName(), *PrevNetConnection->PlayerController->GetName(), *PrevNetConnection->GetName());
+
+					GetWorld()->AddController(PrevNetConnection->PlayerController);
+				}
+				else
+				{
+					UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: Replacing %s with existing player controller %s on connection %s"),
+						   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), 
+						   *GetName(), *PrevNetConnection->PlayerController->GetName(), *PrevNetConnection->GetName());
+				}
+
+				ensure(PrevNetConnection->PlayerController);
+				ensure(PrevNetConnection->OwningActor);
+			}
+		}
+
+		if (bDeregisterFromWorld)
+		{
+			UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::PostMigrate [%s]: Removing %s from the world"), 
+				   *UE::RemoteObject::GetGlobalServerId().ToString(), *FRemoteObjectId(this).ToString(), *GetName());
+
+			GetWorld()->RemoveController(this);
+		}
+	}
+}
+#endif
+
+void APlayerController::Serialize(FArchive& Ar)
+{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	if (Ar.IsMigratingRemoteObjects())
+	{
+		if (Ar.IsLoading() || Ar.IsSaving())
+		{
+			if (NetConnection)
+			{
+				CachedConnectionPlayerId = NetConnection->PlayerId;
+			}
+
+			Ar << CachedConnectionPlayerId;
+
+			// The these properties must be nulled out here because they are server specific. This must happen here
+			// so they are serialized as null in Super::Serialize().
+			NetConnection = nullptr;
+			Player = nullptr;
+		}
+	}
+		
+	Super::Serialize(Ar);
+#else
+	Super::Serialize(Ar);
+#endif
+}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+void APlayerController::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+
+	if (bSendClientRestartRPC)
+	{
+		if (!GetPawn().IsRemote())
+		{
+			UE_LOG(LogPlayerController, Log, TEXT("[%s] APlayerController::Tick [%s]: Repossessing pawn %s after migration."), 
+				   *UE::RemoteObject::GetGlobalServerId().ToString(),
+				   *FRemoteObjectId(this).ToString(),
+				   *GetPawn()->GetName());
+
+			GetPawn()->OnDestroyed.Clear();
+			Possess(GetPawn());
+			
+			bSendClientRestartRPC = false;
+		}
+	}
+}
+#endif
+
 void APlayerController::SetTargetViewRotation(const FRotator& InRotation)
 {
 	if (UE::Gameplay::CVars::bIsPlayerControllerPushBased)
@@ -5140,7 +5367,7 @@ void APlayerController::TickActor( float DeltaSeconds, ELevelTick TickType, FAct
 		// Clear axis inputs from previous frame.
 		RotationInput = FRotator::ZeroRotator;
 
-		if (IsValid(this))
+		if (IsValidChecked(this))
 		{
 			Tick(DeltaSeconds);	// perform any tick functions unique to an actor subclass
 		}
@@ -5276,7 +5503,7 @@ void APlayerController::TickActor( float DeltaSeconds, ELevelTick TickType, FAct
 			PlayerTick(DeltaSeconds);
 		}
 
-		if (!IsValid(this))
+		if (!IsValidChecked(this))
 		{
 			return;
 		}
@@ -5307,7 +5534,7 @@ void APlayerController::TickActor( float DeltaSeconds, ELevelTick TickType, FAct
 		}
 	}
 
-	if (IsValid(this))
+	if (IsValidChecked(this))
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(Tick);
 		Tick(DeltaSeconds);	// perform any tick functions unique to an actor subclass
@@ -5616,9 +5843,9 @@ void APlayerController::EndSpectatingState()
 
 void APlayerController::BeginInactiveState()
 {
-	if ( (GetPawn() != nullptr) && (GetPawn()->Controller == this) )
+	if ( (GetPawn() != nullptr) && (GetPawn()->GetController() == this) )
 	{
-		GetPawn()->Controller = nullptr;
+		GetPawn()->SetController(nullptr);
 		if (UE::Gameplay::CVars::bAlwaysNotifyClientOnControllerChange)
 		{
 			if (HasAuthority())
@@ -5961,6 +6188,8 @@ const FString& FInputModeDataBase::GetDebugDisplayName() const
 }
 #endif	// UE_ENABLE_DEBUG_DRAWING
 
+FInputModeUIOnly::~FInputModeUIOnly() = default;
+
 FInputModeUIOnly& FInputModeUIOnly::SetWidgetToFocus(TSharedPtr<SWidget> InWidgetToFocus)
 {
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -5971,6 +6200,12 @@ FInputModeUIOnly& FInputModeUIOnly::SetWidgetToFocus(TSharedPtr<SWidget> InWidge
 #endif
 	WidgetToFocus = InWidgetToFocus;
 	return *this;
+}
+
+FInputModeUIOnly::FInputModeUIOnly()
+	: WidgetToFocus()
+	, MouseLockMode(EMouseLockMode::LockInFullscreen)
+{
 }
 
 FInputModeUIOnly& FInputModeUIOnly::SetLockMouseToViewportBehavior(EMouseLockMode InMouseLockMode)
@@ -6004,6 +6239,15 @@ void FInputModeUIOnly::ApplyInputMode(FReply& SlateOperations, class UGameViewpo
 	}
 }
 
+FInputModeGameAndUI::FInputModeGameAndUI()
+	: WidgetToFocus()
+	, MouseLockMode(EMouseLockMode::DoNotLock)
+	, bHideCursorDuringCapture(true)
+{
+}
+
+FInputModeGameAndUI::~FInputModeGameAndUI() = default;
+
 void FInputModeGameAndUI::ApplyInputMode(FReply& SlateOperations, class UGameViewportClient& GameViewportClient) const
 {
 	TSharedPtr<SViewport> ViewportWidget = GameViewportClient.GetGameViewportWidget();
@@ -6029,6 +6273,13 @@ const FString& FInputModeGameAndUI::GetDebugDisplayName() const
 	return DisplayName;
 }
 #endif	// UE_ENABLE_DEBUG_DRAWING
+
+FInputModeGameOnly::FInputModeGameOnly()
+	: bConsumeCaptureMouseDown(true)
+{
+}
+
+FInputModeGameOnly::~FInputModeGameOnly() = default;
 
 #if UE_ENABLE_DEBUG_DRAWING
 const FString& FInputModeGameOnly::GetDebugDisplayName() const
@@ -6242,22 +6493,6 @@ void APlayerController::ExecuteAsyncPhysicsCommand(const FAsyncPhysicsTimestamp&
 	}
 }
 
-FAsyncPhysicsTimestamp APlayerController::GetAsyncPhysicsTimestamp(float DeltaSeconds)
-{
-	using namespace Chaos;
-
-	FAsyncPhysicsTimestamp Timestamp = GetPhysicsTimestamp(DeltaSeconds);
-	
-	// Handle deprecated flow using LocalToServerAsyncPhysicsTickOffset_DEPRECATED
-	if (Timestamp.IsValid() && IsLocalController())
-	{
-		Timestamp.ServerFrame -= NetworkPhysicsTickOffset;
-		Timestamp.ServerFrame += LocalToServerAsyncPhysicsTickOffset_DEPRECATED;
-	}
-
-	return Timestamp;
-}
-
 FAsyncPhysicsTimestamp APlayerController::GetPhysicsTimestamp(float DeltaSeconds)
 {
 	using namespace Chaos;
@@ -6291,9 +6526,19 @@ FAsyncPhysicsTimestamp APlayerController::GetPhysicsTimestamp(float DeltaSeconds
 	return Timestamp;
 }
 
+uint32 APlayerController::GetClientHandshakeId() const
+{
+	return ClientHandshakeId;
+}
+
+void APlayerController::SetClientHandshakeId(uint32 InClientHandshakeId)
+{
+	ClientHandshakeId = InClientHandshakeId;
+}
+
 void APlayerController::UpdateServerAsyncPhysicsTickOffset()
 {
-	if (NetworkPhysicsCvars::TickOffsetUpdateIntervalTime <= 0 || TickOffsetSyncCountdown < (NetworkPhysicsCvars::TickOffsetUpdateIntervalTime / 1000.0f))
+	if (NetworkPhysicsCvars::TickOffsetUpdateIntervalTime <= 0 || TickOffsetSyncCountdown < (NetworkPhysicsCvars::TickOffsetUpdateIntervalTime * 0.001f))
 	{
 		return;
 	}
@@ -6307,14 +6552,6 @@ void APlayerController::UpdateServerAsyncPhysicsTickOffset()
 void APlayerController::ServerSendLatestAsyncPhysicsTimestamp_Implementation(FAsyncPhysicsTimestamp Timestamp)
 {
 	ensure(UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction);
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	// Only cache the most up to date timestamp based on LocalFrame
-	if (Timestamp.LocalFrame > ServerPendingTimestamp_DEPRECATED.LocalFrame)
-	{
-		ServerPendingTimestamp_DEPRECATED = Timestamp;
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// Get the fixed timestep from project settings
 	float AsyncFixedTimeStepSize = UPhysicsSettings::Get()->AsyncFixedTimeStepSize;
@@ -6333,7 +6570,7 @@ void APlayerController::ServerSendLatestAsyncPhysicsTimestamp_Implementation(FAs
 
 	// Get current server timestamp and add the frame buffer to the ServerFrame
 	FAsyncPhysicsTimestamp ActualTimestamp = GetPhysicsTimestamp();
-	const int32 BufferTickSize = FMath::CeilToInt((NetworkPhysicsCvars::TickOffsetBufferTime / 1000.f) / AsyncFixedTimeStepSize);
+	const int32 BufferTickSize = FMath::CeilToInt((NetworkPhysicsCvars::TickOffsetBufferTime * 0.001f) / AsyncFixedTimeStepSize);
 	ActualTimestamp.ServerFrame += BufferTickSize;
 
 	// Mark offset as assigned when we get a valid predicted server frame.
@@ -6348,8 +6585,8 @@ void APlayerController::ServerSendLatestAsyncPhysicsTimestamp_Implementation(FAs
 	// Send update to client if offset is not assigned or over correction limits
 	// Note that we are sending the current ServerFrame along with the frame buffer added, to the client.
 	if (!bNetworkPhysicsTickOffsetAssigned
-		|| TimestampTimeDiff > (NetworkPhysicsCvars::TickOffsetCorrectionSizeTimeLimit / 1000.f)
-		|| CurrentTime - NetworkPhysicsTickOffsetDesyncAccumulatedTime > (NetworkPhysicsCvars::TickOffsetCorrectionTimeLimit / 1000.0f))
+		|| TimestampTimeDiff > (NetworkPhysicsCvars::TickOffsetCorrectionSizeTimeLimit * 0.001f)
+		|| CurrentTime - NetworkPhysicsTickOffsetDesyncAccumulatedTime > (NetworkPhysicsCvars::TickOffsetCorrectionTimeLimit * 0.001f))
 	{
 		Timestamp.ServerFrame = ActualTimestamp.ServerFrame;
 		NetworkPhysicsTickOffsetDesyncAccumulatedTime = CurrentTime;
@@ -6388,43 +6625,6 @@ void APlayerController::ServerSendLatestAsyncPhysicsTimestamp_Implementation(FAs
 	
 }
 
-void APlayerController::ClientCorrectionAsyncPhysicsTimestamp_Implementation(FAsyncPhysicsTimestamp Timestamp)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-
-	//This tells the client that a timestamp it sent out was wrong (for example we ran locally on step 5 and expected server to run on step 10, but it actually ran on step 11).
-	//The error can only be later. That is, it can never be that we expect to run on server step 10 but actually ran on sever step 9
-	//Once a timestamp has been corrected, any earlier timestamps can be ignored (these can be out of order because of networking)
-	if (Timestamp.ServerFrame <= ClientLatestCorrectedOffsetServerStep_DEPRECATED)
-	{
-		//already corrected after this so do nothing
-		return;
-	}
-	ClientLatestCorrectedOffsetServerStep_DEPRECATED = Timestamp.ServerFrame;
-
-	if (UWorld* World = GetWorld())
-	{
-		if (FPhysScene* PhysScene = World->GetPhysicsScene())
-		{
-			if (PhysScene->GetSolver()->GetEvolution()->IsResimming())
-			{
-				return;
-			}
-		}
-	}
-
-	FAsyncPhysicsTimestamp CurrentTimestamp = GetAsyncPhysicsTimestamp();
-	// We need to avoid changing this offset as much as possible since it will invalidate histories and will trigger resim
-	// To deal with that we compute a safe margin based on a user cvar + half the RTT
-	// This margin will only be applied the first time we will compute the offset 
-	const int32 FrameOffset = LocalToServerAsyncPhysicsTickOffset_DEPRECATED == 0 ? (NetworkPhysicsCvars::NetworkPhysicsPredictionFrameOffset + (CurrentTimestamp.LocalFrame - Timestamp.LocalFrame) / 2) : 0;
-
-	const int32 NewOffset = FMath::Max(LocalToServerAsyncPhysicsTickOffset_DEPRECATED, Timestamp.ServerFrame - Timestamp.LocalFrame + FrameOffset); //The new offset as reported by the server
-	LocalToServerAsyncPhysicsTickOffset_DEPRECATED = NewOffset;
-
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
 void APlayerController::ClientSetupNetworkPhysicsTimestamp_Implementation(FAsyncPhysicsTimestamp Timestamp)
 {
 	ensure(UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction);
@@ -6445,21 +6645,6 @@ void APlayerController::ClientAckTimeDilation_Implementation(float TimeDilation,
 	{
 		World->GetPhysicsScene()->SetNetworkDeltaTimeScale(TimeDilation);
 	}
-}
-
-void APlayerController::UpdateServerTimestampToCorrect()
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	// If the client has not sent the correct estimate of which server frame its local frame would correspond to, send back which server frame that local frame actually corresponded to
-	const FAsyncPhysicsTimestamp ActualTimestamp = GetAsyncPhysicsTimestamp();
-
-	if (ServerPendingTimestamp_DEPRECATED.ServerFrame != INDEX_NONE && ServerPendingTimestamp_DEPRECATED.ServerFrame != ActualTimestamp.ServerFrame)
-	{
-		ServerLatestTimestampToCorrect_DEPRECATED.ServerFrame = ActualTimestamp.ServerFrame;
-		ServerLatestTimestampToCorrect_DEPRECATED.LocalFrame = ServerPendingTimestamp_DEPRECATED.LocalFrame;
-		ServerPendingTimestamp_DEPRECATED.ServerFrame = INDEX_NONE;
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 #undef LOCTEXT_NAMESPACE

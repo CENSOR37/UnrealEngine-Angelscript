@@ -11,6 +11,7 @@
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Framework/MVVMConversionFunctionLibrary.h"
+#include "Framework/MVVMConversionHelper.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "K2Node_BreakStruct.h"
@@ -27,6 +28,9 @@
 #include "MVVMSubsystem.h"
 #include "MVVMWidgetBlueprintExtension_View.h"
 #include "ScopedTransaction.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "Misc/MessageDialog.h"
+#include "Misc/ScopedSlowTask.h"
 #include "Types/MVVMAvailableBinding.h"
 #include "Types/MVVMBindingSource.h"
 
@@ -157,6 +161,62 @@ namespace UE::MVVM::Private
 		return ConversionNode;
 	}
 
+	bool LoadBlueprintReferencersForViewModelRename(const UBlueprint* Blueprint)
+	{
+		if (Blueprint)
+		{
+			FARFilter Filter;
+			Filter.bIncludeOnlyOnDiskAssets = true;
+			Filter.bRecursiveClasses = true;
+			Filter.ClassPaths.Add(UBlueprint::StaticClass()->GetClassPathName());
+
+			IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+			AssetRegistry.GetReferencers(Blueprint->GetPackage()->GetFName(), Filter.PackageNames, UE::AssetRegistry::EDependencyCategory::Package);
+
+			TArray<FAssetData> BlueprintReferencers;
+			if (Filter.PackageNames.IsEmpty())
+			{
+				// Nothing references the blueprint
+				return true;
+			}
+			
+			AssetRegistry.GetAssets(Filter, BlueprintReferencers);
+
+			BlueprintReferencers = BlueprintReferencers.FilterByPredicate([](const FAssetData& Asset)
+			{
+				constexpr bool bLoad = false;
+				return Asset.FastGetAsset(bLoad) == nullptr;
+			});
+
+			if (!BlueprintReferencers.IsEmpty())
+			{
+				static const FTextFormat LoadingWarningFormat = LOCTEXT("LoadingBlueprintReferencersWarningFormat", "There {0}|plural(one=is,other=are) {0} unloaded {0}|plural(one=asset,other=assets) that might reference this view model.\nDo you want to load the assets to automatically update them now?");
+				const EAppReturnType::Type DialogResult = FMessageDialog::Open(EAppMsgType::YesNoCancel, FText::Format(LoadingWarningFormat, BlueprintReferencers.Num()));
+				if (DialogResult == EAppReturnType::Cancel)
+				{
+					return false;
+				}
+
+				if (DialogResult == EAppReturnType::Yes)
+				{
+					FScopedSlowTask LoadReferencersSlowTask = FScopedSlowTask(BlueprintReferencers.Num(), LOCTEXT("LoadingRenamedViewModelBindings", "Loading Dependent Blueprints"));
+				
+					constexpr float TimeBeforeDialog = 1.f;
+					LoadReferencersSlowTask.MakeDialogDelayed(TimeBeforeDialog);
+					for (const FAssetData& Asset : BlueprintReferencers)
+					{
+						LoadReferencersSlowTask.EnterProgressFrame(1.0f, FText::Format(LOCTEXT("LoadingBlueprintReferencerFormat", "Loading {0}"), FText::FromName(Asset.AssetName)));
+					
+						constexpr bool bLoad = true;
+						Asset.FastGetAsset(bLoad);
+					}
+				}
+			}
+		}
+
+		return true;
+	}
+
 } //namespace Private
 
 
@@ -191,27 +251,40 @@ FGuid UMVVMEditorSubsystem::AddViewModel(UWidgetBlueprint* WidgetBlueprint, cons
 	{
 		if (UMVVMBlueprintView* View = GetView(WidgetBlueprint))
 		{
-			FString ClassName = ViewModelClass->ClassGeneratedBy != nullptr ? ViewModelClass->ClassGeneratedBy->GetName() : ViewModelClass->GetAuthoredName();
-			if (Cast<UBlueprintGeneratedClass>(ViewModelClass) && ClassName.EndsWith(TEXT("_C")))
-			{
-				ClassName.RemoveAt(ClassName.Len() - 2, 2);
-			}
-			FString ViewModelName = ClassName;
+			FString DefaultViewModelName = GetDefaultViewModelName(ViewModelClass);
+			FString ViewModelName = DefaultViewModelName;
 			FKismetNameValidator NameValidator(WidgetBlueprint);
+
+			bool bHasInterfaceOfSameType = false;
+			const TArrayView<const FMVVMBlueprintViewModelContext> ViewModels = View->GetViewModels();
+			if (const FMVVMBlueprintViewModelContext* ViewModel = ViewModels.FindByPredicate([&ViewModelClass](FMVVMBlueprintViewModelContext ViewModel) { return ViewModel.GetViewModelClass() == ViewModelClass && ViewModel.bUseAsInterface; }))
+			{
+				bHasInterfaceOfSameType = true;
+			}
 
 			int32 Index = 1;
 			while (NameValidator.IsValid(ViewModelName) != EValidatorResult::Ok)
 			{
-				ViewModelName = ClassName + "_";
+				ViewModelName = DefaultViewModelName + "_";
 				ViewModelName.AppendInt(Index);
 
 				++Index;
 			}
+			const bool bHasViewModelWithDefaultName = ViewModelName != DefaultViewModelName;
+
+			bool bSupportUseAsInterfaceSetting = false;
+			IConsoleVariable* CVarSupportUseAsInterfaceSetting = IConsoleManager::Get().FindConsoleVariable(TEXT("MVVM.SupportUseAsInterfaceSetting")); ensure(CVarSupportUseAsInterfaceSetting);
+			if (CVarSupportUseAsInterfaceSetting)
+			{
+				bSupportUseAsInterfaceSetting = CVarSupportUseAsInterfaceSetting->GetBool();
+			}
+			const bool bCanAddAsInterface = bSupportUseAsInterfaceSetting && !bHasInterfaceOfSameType && !bHasViewModelWithDefaultName;
 
 			FMVVMBlueprintViewModelContext Context = FMVVMBlueprintViewModelContext(ViewModelClass, *ViewModelName);
 			if (Context.IsValid())
 			{
 				Context.Resolver = Context.CreateDefaultResolver(WidgetBlueprint->GetPackage());
+				Context.bUseAsInterface = bCanAddAsInterface;
 
 				const FScopedTransaction Transaction(LOCTEXT("AddViewModel", "Add viewmodel"));
 				View->Modify();
@@ -221,6 +294,22 @@ FGuid UMVVMEditorSubsystem::AddViewModel(UWidgetBlueprint* WidgetBlueprint, cons
 		}
 	}
 	return Result;
+}
+
+FString UMVVMEditorSubsystem::GetDefaultViewModelName(const UClass* ViewModelClass)
+{
+	if (ViewModelClass == nullptr)
+	{
+		return "";
+	}
+
+	FString ClassName = ViewModelClass->ClassGeneratedBy != nullptr ? ViewModelClass->ClassGeneratedBy->GetName() : ViewModelClass->GetAuthoredName();
+	if (Cast<UBlueprintGeneratedClass>(ViewModelClass) && ClassName.EndsWith(TEXT("_C")))
+	{
+		ClassName.RemoveAt(ClassName.Len() - 2, 2);
+	}
+
+	return ClassName;
 }
 
 FGuid UMVVMEditorSubsystem::AddInstancedViewModel(UWidgetBlueprint* WidgetBlueprint)
@@ -315,10 +404,17 @@ bool UMVVMEditorSubsystem::RenameViewModel(UWidgetBlueprint* WidgetBlueprint, FN
 	const FMVVMBlueprintViewModelContext* ViewModelContext = View->FindViewModel(ViewModel);
 	if (ViewModelContext && ViewModelContext->bCanRename)
 	{
-		const FScopedTransaction Transaction(LOCTEXT("RenameViewModel", "Rename Viewmodel"));
-		View->Modify();
-		return View->RenameViewModel(ViewModel, NewViewModel);
+		// Load any dependent BPs so that they can update any bindings that include the renamed view model
+		// This is required because FMVVMBlueprintFieldPath::BindingReference did not always serialize the GUID for the generated view model properties, so it could not resolve the field if it was renamed
+		// Do this before starting the transaction so that any changes during load are excluded
+		if (UE::MVVM::Private::LoadBlueprintReferencersForViewModelRename(WidgetBlueprint))
+		{
+			const FScopedTransaction Transaction(LOCTEXT("RenameViewModel", "Rename Viewmodel"));
+			View->Modify();
+			return View->RenameViewModel(ViewModel, NewViewModel);
+		}
 	}
+
 	return false;
 }
 
@@ -338,6 +434,10 @@ bool UMVVMEditorSubsystem::ReparentViewModel(UWidgetBlueprint* WidgetBlueprint, 
 FMVVMBlueprintViewBinding& UMVVMEditorSubsystem::AddBinding(UWidgetBlueprint* WidgetBlueprint)
 {
 	UMVVMBlueprintView* View = RequestView(WidgetBlueprint);
+
+	FScopedTransaction Transaction(LOCTEXT("MVVMAddBinding", "MVVM Add Binding"));
+	View->Modify();
+
 	return View->AddDefaultBinding();
 }
 
@@ -345,6 +445,9 @@ void UMVVMEditorSubsystem::RemoveBinding(UWidgetBlueprint* WidgetBlueprint, cons
 {
 	if (UMVVMBlueprintView* View = GetView(WidgetBlueprint))
 	{
+		FScopedTransaction Transaction(LOCTEXT("MVVMRemoveBinding", "MVVM Remove Binding"));
+		View->Modify();
+
 		View->RemoveBinding(&Binding);
 	}
 }
@@ -354,6 +457,10 @@ UMVVMBlueprintViewEvent* UMVVMEditorSubsystem::AddEvent(UWidgetBlueprint* Widget
 	if (GetDefault<UMVVMDeveloperProjectSettings>()->bAllowBindingEvent)
 	{
 		UMVVMBlueprintView* View = RequestView(WidgetBlueprint);
+
+		FScopedTransaction Transaction(LOCTEXT("MVVMAddEvent", "MVVM Add Event"));
+		View->Modify();
+
 		return View->AddDefaultEvent();
 	}
 	return nullptr;
@@ -363,6 +470,9 @@ void UMVVMEditorSubsystem::RemoveEvent(UWidgetBlueprint* WidgetBlueprint, UMVVMB
 {
 	if (UMVVMBlueprintView* View = GetView(WidgetBlueprint))
 	{
+		FScopedTransaction Transaction(LOCTEXT("MVVMRemoveEvent", "MVVM Remove Event"));
+		View->Modify();
+
 		View->RemoveEvent(Event);
 	}
 }
@@ -373,7 +483,12 @@ UMVVMBlueprintViewCondition* UMVVMEditorSubsystem::AddCondition(UWidgetBlueprint
 	{
 		return nullptr;
 	}
+
 	UMVVMBlueprintView* View = RequestView(WidgetBlueprint);
+
+	FScopedTransaction Transaction(LOCTEXT("MVVMAddCondition", "MVVM Add Condition"));
+	View->Modify();
+
 	return View->AddDefaultCondition();
 }
 
@@ -381,6 +496,9 @@ void UMVVMEditorSubsystem::RemoveCondition(UWidgetBlueprint* WidgetBlueprint, UM
 {
 	if (UMVVMBlueprintView* View = GetView(WidgetBlueprint))
 	{
+		FScopedTransaction Transaction(LOCTEXT("MVVMRemoveCondition", "MVVM Remove Condition"));
+		View->Modify();
+
 		View->RemoveCondition(Condition);
 	}
 }
@@ -685,13 +803,10 @@ void UMVVMEditorSubsystem::GenerateBindToDestinationPathsForBinding(UWidgetBluep
 {
 	if (UMVVMBlueprintViewConversionFunction* ConversionFunction = Binding.Conversion.GetConversionFunction(UE::MVVM::IsForwardBinding(Binding.BindingType)))
 	{
-		if (const UFunction* Function = ConversionFunction->GetConversionFunction().GetFunction(WidgetBlueprint))
+		FString MVVMBindToDestinationString = UE::MVVM::FConversionHelper::GetBindToDestinationStringFromConversionFunction(WidgetBlueprint,ConversionFunction);
+		if (!MVVMBindToDestinationString.IsEmpty())
 		{
-			static const FName NAME_MVVMBindToDestination(TEXT("MVVMBindToDestination"));
-			const FString& MVVMBindToDestinationString = Function->GetMetaData(NAME_MVVMBindToDestination);
-			if (!MVVMBindToDestinationString.IsEmpty())
-			{
-				auto GetPinId = [&](const FString& InParamName)
+			auto GetPinId = [&](const FString& InParamName)
 				{
 					for (const FMVVMBlueprintPin& Pin : Binding.Conversion.SourceToDestinationConversion->GetPins())
 					{
@@ -704,12 +819,11 @@ void UMVVMEditorSubsystem::GenerateBindToDestinationPathsForBinding(UWidgetBluep
 					return FMVVMBlueprintPinId();
 				};
 
-				FMVVMBlueprintPinId MVVMBindToDestinationPinId = GetPinId(MVVMBindToDestinationString);
-				if (MVVMBindToDestinationPinId.IsValid())
-				{
-					const UMVVMEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
-					Subsystem->SetPathForConversionFunctionArgument(WidgetBlueprint, Binding, MVVMBindToDestinationPinId, Binding.DestinationPath, true);
-				}
+			FMVVMBlueprintPinId MVVMBindToDestinationPinId = GetPinId(MVVMBindToDestinationString);
+			if (MVVMBindToDestinationPinId.IsValid())
+			{
+				const UMVVMEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
+				Subsystem->SetPathForConversionFunctionArgument(WidgetBlueprint, Binding, MVVMBindToDestinationPinId, Binding.DestinationPath, true);
 			}
 		}
 	}

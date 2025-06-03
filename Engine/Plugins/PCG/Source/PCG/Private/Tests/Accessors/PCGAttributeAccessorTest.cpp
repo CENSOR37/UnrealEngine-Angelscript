@@ -5,6 +5,7 @@
 #include "Data/PCGPointData.h"
 #include "Metadata/Accessors/IPCGAttributeAccessorTpl.h"
 #include "Metadata/Accessors/PCGAttributeAccessor.h"
+#include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 
 #include "UObject/Package.h"
 
@@ -21,27 +22,27 @@ namespace FPCGAttributeAccessorTestHelpers
 	struct AttributeData
 	{
 		AttributeData()
-			: PointData(NewObject<UPCGPointData>(GetTransientPackage(), NAME_None, RF_Transient))
-			, FloatAttribute(PointData->Metadata, TEXT("FloatAttribute"), nullptr, 0.0f, true)
-			, VectorAttribute(PointData->Metadata, TEXT("VectorAttribute"), nullptr, FVector::ZeroVector, true)
-			, StringAttribute(PointData->Metadata, TEXT("StringAttribute"), nullptr, FString(), true)
+			: PointData(PCGTestsCommon::CreateEmptyBasePointData())
+			, FloatAttribute(PointData->Metadata->CreateAttribute<float>(TEXT("FloatAttribute"), 0.0f, true, false))
+			, VectorAttribute(PointData->Metadata->CreateAttribute<FVector>(TEXT("VectorAttribute"), FVector::ZeroVector, false, false))
+			, StringAttribute(PointData->Metadata->CreateAttribute<FString>(TEXT("StringAttribute"), FString(), false, false))
 		{
 			// All points will point to a given entry, in reverse order, except the last one, that will point to DefaultValue
-			TArray<FPCGPoint>& Points = PointData->GetMutablePoints();
-			Points.SetNum(ValuesSize + 1);
+			PointData->SetNumPoints(ValuesSize + 1);
+			TPCGValueRange<int64> MetadataEntryRange = PointData->GetMetadataEntryValueRange();
 
 			for (int32 i = 0; i < ValuesSize; ++i)
 			{
 				PCGMetadataEntryKey EntryKey = PointData->Metadata->AddEntry();
-				FloatAttribute.SetValue(EntryKey, FloatValues[i]);
-				VectorAttribute.SetValue(EntryKey, VectorValues[i]);
-				StringAttribute.SetValue(EntryKey, StringValues[i]);
-				Points[ValuesSize - i - 1].MetadataEntry = EntryKey;
+				FloatAttribute->SetValue(EntryKey, FloatValues[i]);
+				VectorAttribute->SetValue(EntryKey, VectorValues[i]);
+				StringAttribute->SetValue(EntryKey, StringValues[i]);
+				MetadataEntryRange[ValuesSize - i - 1] = EntryKey;
 			}
 
-			FloatAccessor = MakeUnique<FPCGAttributeAccessor<float>>(&FloatAttribute, PointData->Metadata);
-			VectorAccessor = MakeUnique<FPCGAttributeAccessor<FVector>>(&VectorAttribute, PointData->Metadata);
-			StringAccessor = MakeUnique<FPCGAttributeAccessor<FString>>(&StringAttribute, PointData->Metadata);
+			FloatAccessor = PCGAttributeAccessorHelpers::CreateAccessor(FloatAttribute, PointData->Metadata);
+			VectorAccessor = PCGAttributeAccessorHelpers::CreateAccessor(VectorAttribute, PointData->Metadata);
+			StringAccessor = PCGAttributeAccessorHelpers::CreateAccessor(StringAttribute, PointData->Metadata);
 		}
 
 		void ResetTempFloats()
@@ -51,10 +52,10 @@ namespace FPCGAttributeAccessorTestHelpers
 			TempFloats[2] = 3.0f;
 		}
 
-		TObjectPtr<UPCGPointData> PointData;
-		FPCGMetadataAttribute<float> FloatAttribute;
-		FPCGMetadataAttribute<FVector> VectorAttribute;
-		FPCGMetadataAttribute<FString> StringAttribute;
+		TObjectPtr<UPCGBasePointData> PointData;
+		FPCGMetadataAttribute<float>* FloatAttribute;
+		FPCGMetadataAttribute<FVector>* VectorAttribute;
+		FPCGMetadataAttribute<FString>* StringAttribute;
 
 		TUniquePtr<IPCGAttributeAccessor> FloatAccessor;
 		TUniquePtr<IPCGAttributeAccessor> VectorAccessor;
@@ -141,7 +142,7 @@ bool FPCGAttributeAccessorSingleGetDefaultTest::RunTest(const FString& Parameter
 bool FPCGAttributeAccessorSingleGetTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute.GetMetadata());
+	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute->GetMetadata());
 
 	if (!TestEqual("Right number of entries", Keys.GetNum(), FPCGAttributeAccessorTestHelpers::ValuesSize))
 	{
@@ -181,7 +182,7 @@ bool FPCGAttributeAccessorSingleGetTest::RunTest(const FString& Parameters)
 bool FPCGAttributeAccessorSingleGetOutsideRangeTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute.GetMetadata());
+	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute->GetMetadata());
 
 	float DefaultFloat = 1.0f;
 
@@ -255,7 +256,7 @@ bool FPCGAttributeAccessorGetRangeDefaultTest::RunTest(const FString& Parameters
 bool FPCGAttributeAccessorGetRangeTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute.GetMetadata());
+	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute->GetMetadata());
 
 	int32 Index = 0;
 
@@ -309,7 +310,7 @@ bool FPCGAttributeAccessorGetRangeTest::RunTest(const FString& Parameters)
 bool FPCGAttributeAccessorGetRangeOutsideRangeTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute.GetMetadata());
+	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute->GetMetadata());
 
 	int32 OutsideRangeIndex = FPCGAttributeAccessorTestHelpers::ValuesSize;
 
@@ -369,19 +370,19 @@ bool FPCGAttributeAccessorSingleSetDefaultTest::RunTest(const FString& Parameter
 	FString NewDefaultString(TEXT("AAA"));
 
 	if (!TestTrue("Set new float default value, with flag", AttributeData.FloatAccessor->Set(NewDefaultFloat, DefaultEntry, EPCGAttributeAccessorFlags::AllowSetDefaultValue)
-		|| !TestEqual("New default float", AttributeData.FloatAttribute.GetValue(PCGDefaultValueKey), NewDefaultFloat)))
+		|| !TestEqual("New default float", AttributeData.FloatAttribute->GetValue(PCGDefaultValueKey), NewDefaultFloat)))
 	{
 		return false;
 	}
 
 	if (!TestTrue("Set new vector default value, with flag", AttributeData.VectorAccessor->Set(NewDefaultVector, DefaultEntry, EPCGAttributeAccessorFlags::AllowSetDefaultValue)
-		|| !TestEqual("New default vector", AttributeData.VectorAttribute.GetValue(PCGDefaultValueKey), NewDefaultVector)))
+		|| !TestEqual("New default vector", AttributeData.VectorAttribute->GetValue(PCGDefaultValueKey), NewDefaultVector)))
 	{
 		return false;
 	}
 
 	if (!TestTrue("Set new string default value, with flag", AttributeData.StringAccessor->Set(NewDefaultString, DefaultEntry, EPCGAttributeAccessorFlags::AllowSetDefaultValue)
-		|| !TestEqual("New default string", AttributeData.StringAttribute.GetValue(PCGDefaultValueKey), NewDefaultString)))
+		|| !TestEqual("New default string", AttributeData.StringAttribute->GetValue(PCGDefaultValueKey), NewDefaultString)))
 	{
 		return false;
 	}
@@ -392,22 +393,22 @@ bool FPCGAttributeAccessorSingleSetDefaultTest::RunTest(const FString& Parameter
 bool FPCGAttributeAccessorSingleSetTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	FPCGAttributeAccessorKeysEntries Keys(const_cast<UPCGMetadata*>(AttributeData.FloatAttribute.GetMetadata()));
+	FPCGAttributeAccessorKeysEntries Keys(const_cast<FPCGMetadataDomain*>(AttributeData.FloatAttribute->GetMetadataDomain()));
 
 	if (!TestTrue("Set float attribute", AttributeData.FloatAccessor->Set(*AttributeData.TempFloats, Keys))
-		|| !TestEqual("float value 0", AttributeData.FloatAttribute.GetValueFromItemKey(0), *AttributeData.TempFloats))
+		|| !TestEqual("float value 0", AttributeData.FloatAttribute->GetValueFromItemKey(0), *AttributeData.TempFloats))
 	{
 		return false;
 	}
 
 	if (!TestTrue("Set vector attribute", AttributeData.VectorAccessor->Set(*AttributeData.TempVectors, /*Index=*/ 1, Keys))
-		|| !TestEqual("vector value 1", AttributeData.VectorAttribute.GetValueFromItemKey(1), *AttributeData.TempVectors))
+		|| !TestEqual("vector value 1", AttributeData.VectorAttribute->GetValueFromItemKey(1), *AttributeData.TempVectors))
 	{
 		return false;
 	}
 
 	if (!TestTrue("Set string attribute", AttributeData.StringAccessor->Set(*AttributeData.TempStrings, /*Index=*/ 2, Keys))
-		|| !TestEqual("string value 2", AttributeData.StringAttribute.GetValueFromItemKey(2), *AttributeData.TempStrings))
+		|| !TestEqual("string value 2", AttributeData.StringAttribute->GetValueFromItemKey(2), *AttributeData.TempStrings))
 	{
 		return false;
 	}
@@ -430,9 +431,9 @@ bool FPCGAttributeAccessorSingleInvalidKeySetTest::RunTest(const FString& Parame
 	float NewDefaultFloat = 0.5f;
 
 	if (!TestTrue("Set new float default value, without flag", AttributeData.FloatAccessor->Set(NewDefaultFloat, DefaultEntry)
-		|| !TestEqual("Default float still default", AttributeData.FloatAttribute.GetValue(PCGDefaultValueKey), 0.0f))
+		|| !TestEqual("Default float still default", AttributeData.FloatAttribute->GetValue(PCGDefaultValueKey), 0.0f))
 		|| !TestEqual("New entry added", AttributeData.PointData->Metadata->GetItemCountForChild(), FPCGAttributeAccessorTestHelpers::ValuesSize + 1)
-		|| !TestEqual("New float value", AttributeData.FloatAttribute.GetValueFromItemKey(FPCGAttributeAccessorTestHelpers::ValuesSize), NewDefaultFloat))
+		|| !TestEqual("New float value", AttributeData.FloatAttribute->GetValueFromItemKey(FPCGAttributeAccessorTestHelpers::ValuesSize), NewDefaultFloat))
 	{
 		return false;
 	}
@@ -443,30 +444,30 @@ bool FPCGAttributeAccessorSingleInvalidKeySetTest::RunTest(const FString& Parame
 bool FPCGAttributeAccessorSetRangeTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	FPCGAttributeAccessorKeysEntries Keys(const_cast<UPCGMetadata*>(AttributeData.FloatAttribute.GetMetadata()));
+	FPCGAttributeAccessorKeysEntries Keys(const_cast<FPCGMetadataDomain*>(AttributeData.FloatAttribute->GetMetadataDomain()));
 
 	const int32 Index = 0;
 
 	if (!TestTrue("Set float attribute", AttributeData.FloatAccessor->SetRange(FPCGAttributeAccessorTestHelpers::MakeConstArrayView(AttributeData.TempFloats), Index, Keys))
-		|| !TestEqual("float value 0", AttributeData.FloatAttribute.GetValueFromItemKey(0), AttributeData.TempFloats[0])
-		|| !TestEqual("float value 1", AttributeData.FloatAttribute.GetValueFromItemKey(1), AttributeData.TempFloats[1])
-		|| !TestEqual("float value 2", AttributeData.FloatAttribute.GetValueFromItemKey(2), AttributeData.TempFloats[2]))
+		|| !TestEqual("float value 0", AttributeData.FloatAttribute->GetValueFromItemKey(0), AttributeData.TempFloats[0])
+		|| !TestEqual("float value 1", AttributeData.FloatAttribute->GetValueFromItemKey(1), AttributeData.TempFloats[1])
+		|| !TestEqual("float value 2", AttributeData.FloatAttribute->GetValueFromItemKey(2), AttributeData.TempFloats[2]))
 	{
 		return false;
 	}
 
 	if (!TestTrue("Set vector attribute", AttributeData.VectorAccessor->SetRange(FPCGAttributeAccessorTestHelpers::MakeConstArrayView(AttributeData.TempVectors), Index, Keys))
-		|| !TestEqual("vector value 0", AttributeData.VectorAttribute.GetValueFromItemKey(0), AttributeData.TempVectors[0])
-		|| !TestEqual("vector value 1", AttributeData.VectorAttribute.GetValueFromItemKey(1), AttributeData.TempVectors[1])
-		|| !TestEqual("vector value 2", AttributeData.VectorAttribute.GetValueFromItemKey(2), AttributeData.TempVectors[2]))
+		|| !TestEqual("vector value 0", AttributeData.VectorAttribute->GetValueFromItemKey(0), AttributeData.TempVectors[0])
+		|| !TestEqual("vector value 1", AttributeData.VectorAttribute->GetValueFromItemKey(1), AttributeData.TempVectors[1])
+		|| !TestEqual("vector value 2", AttributeData.VectorAttribute->GetValueFromItemKey(2), AttributeData.TempVectors[2]))
 	{
 		return false;
 	}
 
 	if (!TestTrue("Set string attribute", AttributeData.StringAccessor->SetRange(FPCGAttributeAccessorTestHelpers::MakeConstArrayView(AttributeData.TempStrings), Index, Keys))
-		|| !TestEqual("string value 0", AttributeData.StringAttribute.GetValueFromItemKey(0), AttributeData.TempStrings[0])
-		|| !TestEqual("string value 1", AttributeData.StringAttribute.GetValueFromItemKey(1), AttributeData.TempStrings[1])
-		|| !TestEqual("string value 2", AttributeData.StringAttribute.GetValueFromItemKey(2), AttributeData.TempStrings[2]))
+		|| !TestEqual("string value 0", AttributeData.StringAttribute->GetValueFromItemKey(0), AttributeData.TempStrings[0])
+		|| !TestEqual("string value 1", AttributeData.StringAttribute->GetValueFromItemKey(1), AttributeData.TempStrings[1])
+		|| !TestEqual("string value 2", AttributeData.StringAttribute->GetValueFromItemKey(2), AttributeData.TempStrings[2]))
 	{
 		return false;
 	}
@@ -477,7 +478,7 @@ bool FPCGAttributeAccessorSetRangeTest::RunTest(const FString& Parameters)
 bool FPCGAttributeAccessorSetRangeOutsideRangeTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute.GetMetadata());
+	FPCGAttributeAccessorKeysEntries Keys(AttributeData.FloatAttribute->GetMetadata());
 
 	const int32 Index = 0;
 
@@ -506,23 +507,24 @@ bool FPCGAttributeAccessorSetRangeOutsideRangeTest::RunTest(const FString& Param
 bool FPCGAttributeAccessorSingleGetPointsTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	const TArray<FPCGPoint>& Points = AttributeData.PointData->GetPoints();
-	FPCGAttributeAccessorKeysPoints Keys(Points);
 
-	if (!TestEqual("Right number of keys", Keys.GetNum(), Points.Num()))
+	const TConstPCGValueRange<int64> MetadataEntryRange = AttributeData.PointData->GetConstMetadataEntryValueRange();
+	TUniquePtr<const IPCGAttributeAccessorKeys> Keys = PCGAttributeAccessorHelpers::CreateConstKeys(AttributeData.PointData, FPCGAttributePropertySelector());
+
+	if (!TestEqual("Right number of keys", Keys->GetNum(), AttributeData.PointData->GetNumPoints()))
 	{
 		return false;
 	}
 
-	if (!TestTrue("Keys are read only", Keys.IsReadOnly()))
+	if (!TestTrue("Keys are read only", Keys->IsReadOnly()))
 	{
 		return false;
 	}
 
 	for (int32 i = 0; i < 4; ++i)
 	{
-		if (!TestTrue(FString::Printf(TEXT("Get Float value %d"), i), AttributeData.FloatAccessor->Get(*AttributeData.TempFloats, i, Keys))
-			|| !TestEqual(FString::Printf(TEXT("Float value %d"), i), *AttributeData.TempFloats, AttributeData.FloatAttribute.GetValueFromItemKey(Points[i].MetadataEntry)))
+		if (!TestTrue(FString::Printf(TEXT("Get Float value %d"), i), AttributeData.FloatAccessor->Get(*AttributeData.TempFloats, i, *Keys))
+			|| !TestEqual(FString::Printf(TEXT("Float value %d"), i), *AttributeData.TempFloats, AttributeData.FloatAttribute->GetValueFromItemKey(MetadataEntryRange[i])))
 		{
 			return false;
 		}
@@ -534,10 +536,11 @@ bool FPCGAttributeAccessorSingleGetPointsTest::RunTest(const FString& Parameters
 bool FPCGAttributeAccessorGetRangePointsTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	const TArray<FPCGPoint>& Points = AttributeData.PointData->GetPoints();
-	FPCGAttributeAccessorKeysPoints Keys(Points);
 
-	if (!TestTrue("Keys are read only", Keys.IsReadOnly()))
+	const TConstPCGValueRange<int64> MetadataEntryRange = AttributeData.PointData->GetConstMetadataEntryValueRange();
+	TUniquePtr<const IPCGAttributeAccessorKeys> Keys = PCGAttributeAccessorHelpers::CreateConstKeys(AttributeData.PointData, FPCGAttributePropertySelector());
+
+	if (!TestTrue("Keys are read only", Keys->IsReadOnly()))
 	{
 		return false;
 	}
@@ -546,7 +549,7 @@ bool FPCGAttributeAccessorGetRangePointsTest::RunTest(const FString& Parameters)
 	const int32 Index = 0;
 
 	// Points entry are in reverse order, and last one is the default value.
-	if (!TestTrue("Get float attribute full range", AttributeData.FloatAccessor->GetRange(FPCGAttributeAccessorTestHelpers::MakeArrayView(TempFloats), Index, Keys))
+	if (!TestTrue("Get float attribute full range", AttributeData.FloatAccessor->GetRange(FPCGAttributeAccessorTestHelpers::MakeArrayView(TempFloats), Index, *Keys))
 		|| !TestEqual("float value 0", TempFloats[0], FPCGAttributeAccessorTestHelpers::FloatValues[2])
 		|| !TestEqual("float value 1", TempFloats[1], FPCGAttributeAccessorTestHelpers::FloatValues[1])
 		|| !TestEqual("float value 2", TempFloats[2], FPCGAttributeAccessorTestHelpers::FloatValues[0])
@@ -561,15 +564,16 @@ bool FPCGAttributeAccessorGetRangePointsTest::RunTest(const FString& Parameters)
 bool FPCGAttributeAccessorSingleSetPointsTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	TArray<FPCGPoint>& Points = AttributeData.PointData->GetMutablePoints();
-	FPCGAttributeAccessorKeysPoints Keys(TArrayView<FPCGPoint>(Points.GetData(), Points.Num()));
 
-	if (!TestEqual("Right number of keys", Keys.GetNum(), Points.Num()))
+	const TConstPCGValueRange<int64> MetadataEntryRange = AttributeData.PointData->GetConstMetadataEntryValueRange();
+	TUniquePtr<IPCGAttributeAccessorKeys> Keys = PCGAttributeAccessorHelpers::CreateKeys(AttributeData.PointData, FPCGAttributePropertySelector());
+
+	if (!TestEqual("Right number of keys", Keys->GetNum(), AttributeData.PointData->GetNumPoints()))
 	{
 		return false;
 	}
 
-	if (!TestFalse("Keys are not read only", Keys.IsReadOnly()))
+	if (!TestFalse("Keys are not read only", Keys->IsReadOnly()))
 	{
 		return false;
 	}
@@ -579,17 +583,17 @@ bool FPCGAttributeAccessorSingleSetPointsTest::RunTest(const FString& Parameters
 
 	for (int32 i = 0; i < 4; ++i)
 	{
-		if (!TestTrue(FString::Printf(TEXT("Set Float value %d"), i), AttributeData.FloatAccessor->Set(TempFloats[i], i, Keys))
-			|| !TestEqual(FString::Printf(TEXT("Float value %d"), i), AttributeData.FloatAttribute.GetValueFromItemKey(Points[i].MetadataEntry), TempFloats[i]))
+		if (!TestTrue(FString::Printf(TEXT("Set Float value %d"), i), AttributeData.FloatAccessor->Set(TempFloats[i], i, *Keys))
+			|| !TestEqual(FString::Printf(TEXT("Float value %d"), i), AttributeData.FloatAttribute->GetValueFromItemKey(MetadataEntryRange[i]), TempFloats[i]))
 		{
 			return false;
 		}
 	}
 
 	// Points should not have a different entry key, if it was not invalid in the first place
-	if (!TestEqual("Point 0 should have entry 2", Points[0].MetadataEntry, PCGMetadataEntryKey(2))
-		|| !TestEqual("Point 1 should have entry 1", Points[1].MetadataEntry, PCGMetadataEntryKey(1))
-		|| !TestEqual("Point 2 should have entry 0", Points[2].MetadataEntry, PCGMetadataEntryKey(0)))
+	if (!TestEqual("Point 0 should have entry 2", MetadataEntryRange[0], PCGMetadataEntryKey(2))
+		|| !TestEqual("Point 1 should have entry 1", MetadataEntryRange[1], PCGMetadataEntryKey(1))
+		|| !TestEqual("Point 2 should have entry 0", MetadataEntryRange[2], PCGFirstEntryKey))
 	{
 		return false;
 	}
@@ -600,7 +604,7 @@ bool FPCGAttributeAccessorSingleSetPointsTest::RunTest(const FString& Parameters
 		return false;
 	}
 
-	if (!TestEqual("Last point should have a valid entry", Points[3].MetadataEntry, PCGMetadataEntryKey(3)))
+	if (!TestEqual("Last point should have a valid entry", MetadataEntryRange[3], PCGMetadataEntryKey(3)))
 	{
 		return false;
 	}
@@ -611,25 +615,26 @@ bool FPCGAttributeAccessorSingleSetPointsTest::RunTest(const FString& Parameters
 bool FPCGAttributeAccessorSetRangePointsTest::RunTest(const FString& Parameters)
 {
 	FPCGAttributeAccessorTestHelpers::AttributeData AttributeData;
-	TArray<FPCGPoint>& Points = AttributeData.PointData->GetMutablePoints();
-	FPCGAttributeAccessorKeysPoints Keys(TArrayView<FPCGPoint>(Points.GetData(), Points.Num()));
 
+	const TConstPCGValueRange<int64> MetadataEntryRange = AttributeData.PointData->GetConstMetadataEntryValueRange();
+	TUniquePtr<IPCGAttributeAccessorKeys> Keys = PCGAttributeAccessorHelpers::CreateKeys(AttributeData.PointData, FPCGAttributePropertySelector());
+	
 	float TempFloats[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
 	const int32 Index = 0;
 
-	if (!TestTrue("Set Float attribute full range", AttributeData.FloatAccessor->SetRange(FPCGAttributeAccessorTestHelpers::MakeConstArrayView(TempFloats), Index, Keys))
-		|| !TestEqual("Float value 0", AttributeData.FloatAttribute.GetValueFromItemKey(Points[0].MetadataEntry), TempFloats[0])
-		|| !TestEqual("Float value 1", AttributeData.FloatAttribute.GetValueFromItemKey(Points[1].MetadataEntry), TempFloats[1])
-		|| !TestEqual("Float value 2", AttributeData.FloatAttribute.GetValueFromItemKey(Points[2].MetadataEntry), TempFloats[2])
-		|| !TestEqual("Float value 3", AttributeData.FloatAttribute.GetValueFromItemKey(Points[3].MetadataEntry), TempFloats[3]))
+	if (!TestTrue("Set Float attribute full range", AttributeData.FloatAccessor->SetRange(FPCGAttributeAccessorTestHelpers::MakeConstArrayView(TempFloats), Index, *Keys))
+		|| !TestEqual("Float value 0", AttributeData.FloatAttribute->GetValueFromItemKey(MetadataEntryRange[0]), TempFloats[0])
+		|| !TestEqual("Float value 1", AttributeData.FloatAttribute->GetValueFromItemKey(MetadataEntryRange[1]), TempFloats[1])
+		|| !TestEqual("Float value 2", AttributeData.FloatAttribute->GetValueFromItemKey(MetadataEntryRange[2]), TempFloats[2])
+		|| !TestEqual("Float value 3", AttributeData.FloatAttribute->GetValueFromItemKey(MetadataEntryRange[3]), TempFloats[3]))
 	{
 		return false;
 	}
 
 	// Points should not have a different entry key, if it was not invalid in the first place
-	if (!TestEqual("Point 0 should have entry 2", Points[0].MetadataEntry, PCGMetadataEntryKey(2))
-		|| !TestEqual("Point 1 should have entry 1", Points[1].MetadataEntry, PCGMetadataEntryKey(1))
-		|| !TestEqual("Point 2 should have entry 0", Points[2].MetadataEntry, PCGMetadataEntryKey(0)))
+	if (!TestEqual("Point 0 should have entry 2", MetadataEntryRange[0], PCGMetadataEntryKey(2))
+		|| !TestEqual("Point 1 should have entry 1", MetadataEntryRange[1], PCGMetadataEntryKey(1))
+		|| !TestEqual("Point 2 should have entry 0", MetadataEntryRange[2], PCGFirstEntryKey))
 	{
 		return false;
 	}
@@ -640,7 +645,7 @@ bool FPCGAttributeAccessorSetRangePointsTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	if (!TestEqual("Last point should have a valid entry", Points[3].MetadataEntry, PCGMetadataEntryKey(3)))
+	if (!TestEqual("Last point should have a valid entry", MetadataEntryRange[3], PCGMetadataEntryKey(3)))
 	{
 		return false;
 	}

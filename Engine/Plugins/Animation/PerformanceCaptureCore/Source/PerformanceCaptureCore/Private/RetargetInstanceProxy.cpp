@@ -70,11 +70,11 @@ void FRetargetAnimInstanceProxy::UpdateAnimationNode(const FAnimationUpdateConte
 void FRetargetAnimInstanceProxy::ConfigureAnimInstanceProxy(UIKRetargeter* InIKRetargetAsset, TWeakObjectPtr<USkeletalMeshComponent> InSourceMeshComponent, FRetargetProfile &InRetargetProfile)
 {
 	RetargetNode->IKRetargeterAsset = InIKRetargetAsset;
-	RetargetNode->bUseAttachedParent = false;
+	RetargetNode->RetargetFrom = ERetargetSourceMode::CustomSkeletalMeshComponent;
 	RetargetNode->SourceMeshComponent = InSourceMeshComponent;
 	RetargetNode->CustomRetargetProfile = InRetargetProfile;
 	
-	if (UIKRetargetProcessor* Processor = RetargetNode->GetRetargetProcessor())
+	if (FIKRetargetProcessor* Processor = RetargetNode->GetRetargetProcessor())
 	{
 		Processor->SetNeedsInitialized();
 	}

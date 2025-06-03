@@ -27,7 +27,6 @@
 
 #define LOCTEXT_NAMESPACE "Landscape"
 
-template<class ToolTarget>
 class FLandscapeToolBlueprintBrush : public FLandscapeTool
 {
 protected:
@@ -53,11 +52,6 @@ public:
 
 	virtual void SetEditRenderType() override { GLandscapeEditRenderMode = ELandscapeEditRenderMode::None | (GLandscapeEditRenderMode & ELandscapeEditRenderMode::BitMaskForMask); }
 	virtual bool SupportsMask() override { return false; }
-
-	virtual ELandscapeToolTargetTypeMask::Type GetSupportedTargetTypes() override
-	{
-		return ELandscapeToolTargetTypeMask::FromType(ToolTarget::TargetType);
-	}
 
 	virtual void EnterTool() override
 	{
@@ -87,10 +81,9 @@ public:
 			return false;
 		}
 
-		// Only allow placing brushes that would affect our target type
-		if ((DefaultObject->CanAffectHeightmap() && Target.TargetType == ELandscapeToolTargetType::Heightmap) 
-			|| (DefaultObject->CanAffectWeightmap() && Target.TargetType == ELandscapeToolTargetType::Weightmap)
-			|| (DefaultObject->CanAffectVisibilityLayer() && Target.TargetType == ELandscapeToolTargetType::Visibility))
+		const ULandscapeEditLayerBase* EditLayer = EdMode->GetCurrentEditLayerConst();
+		// Brushes can only be placed if the BP Brush can affect the landscape and the current edit layer supports BP brushes
+		if ((EditLayer && EditLayer->SupportsBlueprintBrushes()) && (DefaultObject->CanAffectHeightmap() || DefaultObject->CanAffectWeightmap() || DefaultObject->CanAffectVisibilityLayer()))
 		{
 			ULandscapeInfo* Info = EdMode->CurrentToolTarget.LandscapeInfo.Get();
 			check(Info);
@@ -105,6 +98,12 @@ public:
 			SpawnInfo.bNoFail = true;
 			SpawnInfo.OverrideLevel = Info->LandscapeActor.Get()->GetLevel(); // always spawn in the same level as the one containing the ALandscape
 			SpawnInfo.Name = BrushActorName;
+
+			// If brush overrides default behavior do not create one from the BP brush tool 
+			if (!DefaultObject->SupportsBlueprintBrushTool())
+			{
+				return false;
+			}
 
 			FScopedTransaction Transaction(LOCTEXT("LandscapeEdModeBlueprintToolSpawn", "Create landscape brush"));
 
@@ -174,13 +173,9 @@ public:
 //
 void FEdModeLandscape::InitializeTool_BlueprintBrush()
 {
-	auto Sculpt_Tool_BlueprintBrush = MakeUnique<FLandscapeToolBlueprintBrush<FHeightmapToolTarget>>(this);
-	Sculpt_Tool_BlueprintBrush->ValidBrushes.Add("BrushSet_Dummy");
-	LandscapeTools.Add(MoveTemp(Sculpt_Tool_BlueprintBrush));
-
-	auto Paint_Tool_BlueprintBrush = MakeUnique<FLandscapeToolBlueprintBrush<FWeightmapToolTarget>>(this);
-	Paint_Tool_BlueprintBrush->ValidBrushes.Add("BrushSet_Dummy");
-	LandscapeTools.Add(MoveTemp(Paint_Tool_BlueprintBrush));
+	auto Tool_BlueprintBrush = MakeUnique<FLandscapeToolBlueprintBrush>(this);
+	Tool_BlueprintBrush->ValidBrushes.Add("BrushSet_Dummy");
+	LandscapeTools.Add(MoveTemp(Tool_BlueprintBrush));
 }
 
 #undef LOCTEXT_NAMESPACE

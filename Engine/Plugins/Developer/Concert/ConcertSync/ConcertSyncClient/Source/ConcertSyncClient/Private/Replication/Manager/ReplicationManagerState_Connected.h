@@ -12,7 +12,10 @@
 #include "Replication/Processing/ObjectReplicationReceiver.h"
 #include "Replication/Processing/ObjectReplicationSender.h"
 #include "Replication/Processing/Proxy/ObjectProcessorProxy_Frequency.h"
+#include "Utils/AuthorityRemovalPrediction.h"
 #include "Utils/LocalSyncControl.h"
+
+#include <type_traits>
 
 class IConcertClientSession;
 
@@ -20,6 +23,12 @@ namespace UE::ConcertSyncCore { class FObjectReplicationReceiver; }
 
 namespace UE::ConcertSyncClient::Replication
 {
+	struct FChangeStreamPredictedChange
+	{
+		TMap<FSoftObjectPath, TArray<FGuid>> ObjectsRemovedFromStream;
+		TMap<FSoftObjectPath, TArray<FGuid>> AuthorityRemovedFromStreams;
+	};
+	
 	/**
 	 * State for when the client has successfully completed a replication handshake.
 	 *
@@ -52,6 +61,7 @@ namespace UE::ConcertSyncClient::Replication
 		virtual TFuture<FConcertReplication_ChangeStream_Response> ChangeStream(FConcertReplication_ChangeStream_Request Args) override;
 		virtual EAuthorityEnumerationResult ForEachClientOwnedObject(TFunctionRef<EBreakBehavior(const FSoftObjectPath& Object, TSet<FGuid>&& OwningStreams)> Callback) const override;
 		virtual TSet<FGuid> GetClientOwnedStreamsForObject(const FSoftObjectPath& ObjectPath) const override;
+		virtual bool HasAuthorityOver(const FSoftObjectPath& ObjectPath) const override;
 		virtual ESyncControlEnumerationResult ForEachSyncControlledObject(TFunctionRef<EBreakBehavior(const FConcertObjectInStreamID& Object)> Callback) const override;
 		virtual uint32 NumSyncControlledObjects() const override { return SyncControl.Num(); }
 		virtual bool HasSyncControl(const FConcertObjectInStreamID& Object) const override { return SyncControl.IsObjectAllowed(Object); }
@@ -116,23 +126,29 @@ namespace UE::ConcertSyncClient::Replication
 		void HandleChangeClientEvent(const FConcertSessionContext& Context, const FConcertReplication_ChangeClientEvent& Event);
 
 		/** Changes the local state assuming that Request will succeed. */
-		TMap<FSoftObjectPath, TArray<FGuid>> PredictAndApplyStreamChangeRemovedObjects(const FConcertReplication_ChangeStream_Request& Request);
-		void ApplyStreamChangeRemovedObjects(const TMap<FSoftObjectPath, TArray<FGuid>>& PredicatedRemovedObjects);
+		FChangeStreamPredictedChange PredictAndApplyStreamChangeRemovedObjects(const FConcertReplication_ChangeStream_Request& Request);
 		/** Reverts changes previously made by PredictStreamChangeRemovedObjects. */
-		void RevertPredictedStreamChangeRemovedObjects(const TMap<FSoftObjectPath, TArray<FGuid>>& PredictedChange);
+		void RevertPredictedStreamChangeRemovedObjects(const FChangeStreamPredictedChange& PredictedChange);
 		/** Applies stream changes that we previously predicted using PredictStreamChangeRemovedObjects. */
 		void FinalizePredictedStreamChange(const FConcertReplication_ChangeStream_Request& StreamChange);
 		/** Updates replicated objects affected by the change request. */
 		void UpdateReplicatedObjectsAfterStreamChange(const FConcertReplication_ChangeStream_Request& Request);
 		
 		/** Changes the local state assuming that Request will succeed. */
-		void ApplyAuthorityChangeRemovedObjects(const FConcertReplication_ChangeAuthority_Request& Request);
+		TMap<FSoftObjectPath, TArray<FGuid>> ApplyAuthorityChangeRemovedObjects(const FConcertReplication_ChangeAuthority_Request& Request);
 		/** Reverts changes previously made by PredictAuthorityChangeReleasedObjects. */
-		void RevertAuthorityChangeReleasedObjects(const FConcertReplication_ChangeAuthority_Request& Request);
+		void RevertAuthorityChangeReleasedObjects(const TMap<FSoftObjectPath, TArray<FGuid>>& PredictedChange);
 		/** Applies authority changes that we previously predicted using PredictAuthorityChangeReleasedObjects. */
 		void FinalizePredictedAuthorityChange(const FConcertReplication_ChangeAuthority_Request& AuthorityChange, const TMap<FSoftObjectPath, FConcertStreamArray>& RejectedObjects, const FConcertReplication_ChangeSyncControl& SyncControlChange);
 		/** Updates the objects which should be replicated after changing authority. */
 		void UpdateReplicatedObjectsAfterAuthorityChange(const FConcertReplication_ChangeAuthority_Request& Request, const TMap<FSoftObjectPath, FConcertStreamArray>& RejectedObjects);
+
+		/**
+		 * Shared logic for removing objects from authority.
+		 * @return The objects that were actually removed (so it can be reverted).
+		 */
+		template<typename TStreamIdArray> requires std::is_same_v<TStreamIdArray, TArray<FGuid>> || std::is_same_v<TStreamIdArray, FConcertStreamArray>
+		TMap<FSoftObjectPath, TArray<FGuid>> RemoveObjectsFromAuthority(const TMap<FSoftObjectPath, TStreamIdArray>& PredicatedObjects); 
 
 		/** Updates the objects which should be replicated after they have been reset to a completely new state (e.g. when restoring session content manually). */
 		void UpdateReplicatedObjectAfterServerSideChange(const FConcertQueriedClientInfo& NewState);
@@ -140,4 +156,22 @@ namespace UE::ConcertSyncClient::Replication
 		/** Callback to Sender for obtaining an object's frequency settings. */
 		FConcertObjectReplicationSettings GetObjectFrequencySettings(const FConcertReplicatedObjectId& Object) const;
 	};
+}
+
+namespace UE::ConcertSyncClient::Replication
+{
+	template <typename TStreamIdArray> requires std::is_same_v<TStreamIdArray, TArray<FGuid>> || std::is_same_v<TStreamIdArray, FConcertStreamArray>
+	TMap<FSoftObjectPath, TArray<FGuid>> FReplicationManagerState_Connected::RemoveObjectsFromAuthority(
+		const TMap<FSoftObjectPath, TStreamIdArray>& PredicatedObjects
+	)
+	{
+		if (!HasAuthorityChanges(ReplicationDataSource, PredicatedObjects))
+		{
+			return {};
+		}
+		
+		OnPreAuthorityChangedDelegate.Broadcast();
+		ON_SCOPE_EXIT{ OnPostAuthorityChangedDelegate.Broadcast(); };
+		return RemoveObjectsAndTrackRemovedAuthority(ReplicationDataSource, PredicatedObjects);
+	}
 }

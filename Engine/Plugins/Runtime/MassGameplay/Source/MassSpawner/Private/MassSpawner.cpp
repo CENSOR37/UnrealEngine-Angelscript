@@ -9,7 +9,6 @@
 #include "MassSpawnerTypes.h"
 #include "MassSpawnerSubsystem.h"
 #include "MassSimulationSubsystem.h"
-#include "EnvironmentQuery/EnvQuery.h"
 #include "VisualLogger/VisualLogger.h"
 #include "MassEntityConfigAsset.h"
 #include "MassEntityManager.h"
@@ -19,6 +18,7 @@
 #include "MassSpawnLocationProcessor.h"
 #include "MassExecutor.h"
 #include "MassEntityUtils.h"
+#include "MassProcessingContext.h"
 #if WITH_EDITOR
 #include "Engine/Texture2D.h"
 #endif
@@ -356,7 +356,7 @@ void AMassSpawner::DoSpawning()
 	if (AssetsToLoad.Num())
 	{
 		FStreamableManager& StreamableManager = UAssetManager::GetStreamableManager();
-		StreamingHandle = StreamableManager.RequestAsyncLoad(AssetsToLoad, GenerateSpawningPoints);
+		StreamingHandle = StreamableManager.RequestAsyncLoad(AssetsToLoad, FStreamableDelegate::CreateWeakLambda(this, GenerateSpawningPoints));
 	}
 	else
 	{
@@ -410,15 +410,21 @@ UMassProcessor* AMassSpawner::GetPostSpawnProcessor(TSubclassOf<UMassProcessor> 
 		}
 	);
 
-	if (Initializer == nullptr)
+	if (Initializer)
 	{
-		UMassProcessor* NewInitializer = NewObject<UMassProcessor>(this, ProcessorClass);
-		NewInitializer->Initialize(*this);
+		return *Initializer;
+	}
+
+	UMassProcessor* NewInitializer = NewObject<UMassProcessor>(this, ProcessorClass);
+	FMassEntityManager* EntityManager = UE::Mass::Utils::GetEntityManager(this);
+	if (ensureMsgf(EntityManager, TEXT("Unable to determine the current MassEntityManager")))
+	{
+		NewInitializer->CallInitialize(this, EntityManager->AsShared());
 		PostSpawnProcessors.Add(NewInitializer);
 		return NewInitializer;
 	}
 
-	return *Initializer;
+	return nullptr;
 }
 
 void AMassSpawner::SpawnGeneratedEntities(TConstArrayView<FMassEntitySpawnDataGeneratorResult> Results)

@@ -15,7 +15,7 @@
 #include "HAL/ExceptionHandling.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 #include <link.h>
 #include <signal.h>
@@ -464,7 +464,10 @@ namespace
 							}
 						}
 
-						Reader.ReadOffsetIntoMemory(out_SymbolInfo.Filename, sizeof(out_SymbolInfo.Filename), Current.FileRelativeOffset);
+						ANSICHAR TempFileName[sizeof(out_SymbolInfo.Filename)];
+						Reader.ReadOffsetIntoMemory(TempFileName, sizeof(TempFileName), Current.FileRelativeOffset);
+						FUnixPlatformStackWalk::CopyVirtualPathToLocal(out_SymbolInfo.Filename, sizeof(out_SymbolInfo.Filename), TempFileName);
+
 						Reader.ReadOffsetIntoMemory(out_SymbolInfo.FunctionName, sizeof(out_SymbolInfo.FunctionName), Current.SymbolRelativeOffset);
 						out_SymbolInfo.LineNumber = Current.LineNumber;
 
@@ -560,7 +563,7 @@ bool FUnixPlatformStackWalk::ProgramCounterToHumanReadableString( int32 CurrentC
 			{
 				FCStringAnsi::Sprintf(TempArray, "0x%08x ", (uint32) ProgramCounter);
 			}
-			FCStringAnsi::Strncat(HumanReadableString, TempArray, HumanReadableStringSize);
+			FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, TempArray);
 
 			// won't be able to display names here
 		}
@@ -574,7 +577,7 @@ bool FUnixPlatformStackWalk::ProgramCounterToHumanReadableString( int32 CurrentC
 			{
 				FCStringAnsi::Sprintf(TempArray, "0x%08x ", (uint32) ProgramCounter);
 			}
-			FCStringAnsi::Strncat(HumanReadableString, TempArray, HumanReadableStringSize);
+			FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, TempArray);
 
 			// Get filename, source file and line number
 			FUnixCrashContext* UnixContext = static_cast< FUnixCrashContext* >( Context );
@@ -600,19 +603,19 @@ bool FUnixPlatformStackWalk::ProgramCounterToHumanReadableString( int32 CurrentC
 			if (bAddDetailedInfo)
 			{
 				// append Module!FunctionName() [Source.cpp:X] to HumanReadableString
-				FCStringAnsi::Strncat(HumanReadableString, TempSymbolInfo.ModuleName, HumanReadableStringSize);
-				FCStringAnsi::Strncat(HumanReadableString, "!", HumanReadableStringSize);
-				FCStringAnsi::Strncat(HumanReadableString, TempSymbolInfo.FunctionName, HumanReadableStringSize);
+				FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, TempSymbolInfo.ModuleName);
+				FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, "!");
+				FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, TempSymbolInfo.FunctionName);
 				FCStringAnsi::Sprintf(TempArray, " [%s:%d]", TempSymbolInfo.Filename, TempSymbolInfo.LineNumber);
-				FCStringAnsi::Strncat(HumanReadableString, TempArray, HumanReadableStringSize);
+				FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, TempArray);
 
 				if (UnixContext)
 				{
 					// append Module!FunctioName [Source.cpp:X] to MinidumpCallstackInfo
-					FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, TempSymbolInfo.ModuleName, UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
-					FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, "!", UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
-					FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, TempSymbolInfo.FunctionName, UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
-					FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, TempArray, UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
+					FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), TempSymbolInfo.ModuleName);
+					FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), "!");
+					FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), TempSymbolInfo.FunctionName);
+					FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), TempArray);
 				}
 			}
 			else
@@ -631,41 +634,41 @@ bool FUnixPlatformStackWalk::ProgramCounterToHumanReadableString( int32 CurrentC
 					FunctionName = TempSymbolInfo.FunctionName;
 				}
 
-				FCStringAnsi::Strncat(HumanReadableString, ModuleName != nullptr ? ModuleName : "", HumanReadableStringSize);
-				FCStringAnsi::Strncat(HumanReadableString, "!", HumanReadableStringSize);
-				FCStringAnsi::Strncat(HumanReadableString, FunctionName != nullptr ? FunctionName : "UnknownFunction", HumanReadableStringSize);
-				FCStringAnsi::Strncat(HumanReadableString, FunctionName && TempSymbolInfo.SymbolDisplacement ? "(+": "(", HumanReadableStringSize);
+				FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, ModuleName != nullptr ? ModuleName : "");
+				FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, "!");
+				FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, FunctionName != nullptr ? FunctionName : "UnknownFunction");
+				FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, FunctionName && TempSymbolInfo.SymbolDisplacement ? "(+": "(");
 
 				if (UnixContext)
 				{
-					FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, ModuleName != nullptr ? ModuleName : "Unknown", UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
-					FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, "!", UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
-					FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, FunctionName != nullptr ? FunctionName : "UnknownFunction", UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
-					FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, FunctionName && TempSymbolInfo.SymbolDisplacement ? "(+": "(", UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
+					FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), ModuleName != nullptr ? ModuleName : "Unknown");
+					FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), "!");
+					FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), FunctionName != nullptr ? FunctionName : "UnknownFunction");
+					FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), FunctionName && TempSymbolInfo.SymbolDisplacement ? "(+": "(");
 				}
 
 				if (TempSymbolInfo.SymbolDisplacement > 0x0)
 				{
 					FCStringAnsi::Sprintf(TempArray, "%p", TempSymbolInfo.SymbolDisplacement);
-					FCStringAnsi::Strncat(HumanReadableString, TempArray, HumanReadableStringSize);
+					FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, TempArray);
 
 					if (UnixContext)
 					{
-						FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, TempArray, UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
+						FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), TempArray);
 					}
 				}
 
-				FCStringAnsi::Strncat(HumanReadableString, ")", HumanReadableStringSize);
+				FCStringAnsi::StrncatTruncateDest(HumanReadableString, HumanReadableStringSize, ")");
 
 				if (UnixContext)
 				{
-					FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, ")", UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);
+					FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), ")");
 				}
 			}
 
 			if (UnixContext)
 			{
-				FCStringAnsi::Strncat(UnixContext->MinidumpCallstackInfo, "\r\n", UE_ARRAY_COUNT( UnixContext->MinidumpCallstackInfo ) - 1);	// this one always uses Windows line terminators
+				FCStringAnsi::StrncatTruncateDest(UnixContext->MinidumpCallstackInfo, UE_ARRAY_COUNT(UnixContext->MinidumpCallstackInfo), "\r\n");	// this one always uses Windows line terminators
 			}
 		}
 		return true;

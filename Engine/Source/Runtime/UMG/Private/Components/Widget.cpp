@@ -39,6 +39,7 @@
 #include "Components/NamedSlotInterface.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "HAL/LowLevelMemStats.h"
+#include "Types/InvisibleToWidgetReflectorMetaData.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(Widget)
 
@@ -416,10 +417,10 @@ void UWidget::SetVisibility(ESlateVisibility InVisibility)
 
 void UWidget::SetVisibilityInternal(ESlateVisibility InVisibility)
 {
-	if (Visibility != InVisibility)
+	const bool bVisibilityChanged = Visibility != InVisibility;
+	if (bVisibilityChanged)
 	{
 		Visibility = InVisibility;
-		BroadcastFieldValueChanged(FFieldNotificationClassDescriptor::Visibility);
 	}
 
 	TSharedPtr<SWidget> SafeWidget = GetCachedWidget();
@@ -427,6 +428,11 @@ void UWidget::SetVisibilityInternal(ESlateVisibility InVisibility)
 	{
 		EVisibility SlateVisibility = UWidget::ConvertSerializedVisibilityToRuntime(InVisibility);
 		SafeWidget->SetVisibility(SlateVisibility);
+	}
+
+	if (bVisibilityChanged)
+	{
+		BroadcastFieldValueChanged(FFieldNotificationClassDescriptor::Visibility);
 	}
 }
 
@@ -1103,6 +1109,7 @@ TSharedRef<SWidget> UWidget::CreateDesignerOutline(TSharedRef<SWidget> Content) 
 		.VAlign(VAlign_Fill)
 		[
 			SNew(SBorder)
+			.AddMetaData<FInvisibleToWidgetReflectorMetaData>(FInvisibleToWidgetReflectorMetaData())
 			.DesiredSizeScale(FVector2D(0.0f, 0.0f))
 			.Visibility(HasAnyDesignerFlags(EWidgetDesignFlags::ShowOutline) ? EVisibility::HitTestInvisible : EVisibility::Collapsed)
 			.BorderImage(FUMGStyle::Get().GetBrush("MarchingAnts"))
@@ -1961,7 +1968,7 @@ void UWidget::K2_RemoveFieldValueChangedDelegate(FFieldNotificationId InFieldId,
 	}
 }
 
-int32 UWidget::RemoveAllFieldValueChangedDelegates(const void* InUserObject)
+int32 UWidget::RemoveAllFieldValueChangedDelegates(FDelegateUserObjectConst InUserObject)
 {
 	int32 bResult = 0;
 	if (InUserObject)
@@ -1976,7 +1983,7 @@ int32 UWidget::RemoveAllFieldValueChangedDelegates(const void* InUserObject)
 	return bResult;
 }
 
-int32 UWidget::RemoveAllFieldValueChangedDelegates(UE::FieldNotification::FFieldId InFieldId, const void* InUserObject)
+int32 UWidget::RemoveAllFieldValueChangedDelegates(UE::FieldNotification::FFieldId InFieldId, FDelegateUserObjectConst InUserObject)
 {
 	int32 bResult = 0;
 	if (InUserObject)

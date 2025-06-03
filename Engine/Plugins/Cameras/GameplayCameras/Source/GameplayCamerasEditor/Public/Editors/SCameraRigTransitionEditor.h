@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Compat/EditorCompat.h"
 #include "CoreTypes.h"
 #include "Editors/CameraRigTransitionGraphSchema.h"
 #include "Editors/ObjectTreeGraphConfig.h"
@@ -69,7 +70,7 @@ public:
 	/** Removes a previous added callback. */
 	void RemoveOnGraphChanged(FDelegateHandle InDelegateHandle);
 	/** Removes a previous added callback. */
-	void RemoveOnGraphChanged(const void* InUserObject);
+	void RemoveOnGraphChanged(FDelegateUserObjectConst InUserObject);
 
 protected:
 

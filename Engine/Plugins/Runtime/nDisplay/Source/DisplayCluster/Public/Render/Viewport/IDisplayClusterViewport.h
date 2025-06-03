@@ -48,6 +48,12 @@ public:
 	/** [const] Get viewport manager configuration interface. */
 	virtual const IDisplayClusterViewportConfiguration& GetConfiguration() const = 0;
 
+	/** Get viewport manager configuration interface reference. */
+	virtual const TSharedRef<IDisplayClusterViewportConfiguration, ESPMode::ThreadSafe> GetConfigurationRef() = 0;
+
+	/** [const] Get viewport manager configuration interface reference. */
+	virtual const TSharedRef<const IDisplayClusterViewportConfiguration, ESPMode::ThreadSafe>  GetConfigurationRef() const = 0;
+
 	/** Get viewport preview API */
 	virtual IDisplayClusterViewportPreview& GetViewportPreview() const = 0;
 
@@ -59,6 +65,9 @@ public:
 
 	/** Get post-render settings. */
 	virtual const FDisplayClusterViewport_PostRenderSettings&  GetPostRenderSettings() const = 0;
+
+	/** Returns true if both viewports use the same OCIO. */
+	virtual bool UseSameOCIO(const IDisplayClusterViewport* InViewport) const = 0;
 
 	/** Calculate projection matrices for viewport context
 	 * (also created overscan matrices, etc)

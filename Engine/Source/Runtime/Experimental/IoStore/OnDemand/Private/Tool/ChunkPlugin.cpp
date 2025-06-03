@@ -175,7 +175,7 @@ public:
 
 		if (TUniquePtr<FArchive> Ar(IFileManager::Get().CreateFileWriter(Sb.ToString())); Ar.IsValid())
 		{
-			UE_LOG(LogIoStore, Display, TEXT("Writing file '%s' (%.2lf KiB)"),
+			UE_LOG(LogIoStoreOnDemand, Display, TEXT("Writing file '%s' (%.2lf KiB)"),
 				Sb.ToString(), double(Chunk.GetView().GetSize()) / 1024.0);
 			Ar->Serialize((void*)Chunk.GetView().GetData(), Chunk.GetView().GetSize());
 
@@ -218,7 +218,7 @@ static FIoStatus WriteChunk(const FString& Directory, FMemoryView Chunk, const F
 
 	if (TUniquePtr<FArchive> Ar(IFileManager::Get().CreateFileWriter(Sb.ToString())); Ar.IsValid())
 	{
-		UE_LOG(LogIoStore, Display, TEXT("Writing file '%s' (%.2lf KiB)"),
+		UE_LOG(LogIoStoreOnDemand, Display, TEXT("Writing file '%s' (%.2lf KiB)"),
 			Sb.ToString(), double(Chunk.GetSize()) / 1024.0);
 		Ar->Serialize((void*)Chunk.GetData(), Chunk.GetSize());
 
@@ -247,7 +247,28 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 	const FString IntermediateFolder	= FString(Context.Get<FStringView>(TEXT("-IntermediateFolder"), FString()));
 	FString SettingsFile				= FString(Context.Get<FStringView>(TEXT("-SettingsFile"), FString()));
 	FString OutputStatsJson				= FString(Context.Get<FStringView>(TEXT("-OutputStatsJson"), FString()));
-	
+	const FString HostGroupName			= FString(Context.Get<FStringView>(TEXT("-HostGroupName"), FString()));
+
+	const bool bIgnoreContainerHeader	= Context.Get<bool>(TEXT("-IgnoreContainerHeader"), false);
+	const bool bStreamOnDemand			= Context.Get<bool>(TEXT("-StreamOnDemand"), false);
+	const bool bInstallOnDemand			= Context.Get<bool>(TEXT("-InstallOnDemand"), false);
+
+	EOnDemandTocFlags TocFlags = EOnDemandTocFlags::None;
+	if (bStreamOnDemand)
+	{
+		TocFlags |= EOnDemandTocFlags::StreamOnDemand;
+	}
+	else if (bInstallOnDemand)
+	{
+		TocFlags |= EOnDemandTocFlags::InstallOnDemand;
+	}
+	else
+	{
+		const EOnDemandTocFlags FallbackFlags = EOnDemandTocFlags::InstallOnDemand;
+		UE_LOG(LogIoStoreOnDemand, Warning, TEXT("No TOC flags was specified, falling back to '%s'"), *LexToString(FallbackFlags));
+		TocFlags = FallbackFlags;
+	}
+
 	FS3Params S3Params(Context);
 
 	const bool bIncludeSigPak			= Context.Get<bool>(TEXT("-IncludeSigPak"), false);
@@ -262,18 +283,20 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 	FPaths::NormalizeFilename(SettingsFile);
 	FPaths::NormalizeFilename(OutputStatsJson);
 
-	UE_LOG(LogIoStore, Display, TEXT("I/O store chunk plugin:"));
-	UE_LOG(LogIoStore, Display, TEXT("----------------------------------------"));
-	UE_LOG(LogIoStore, Display, TEXT("\tBuildVersion: %s"), *BuildVersion);
-	UE_LOG(LogIoStore, Display, TEXT("\tPlatform: %s"), *Platform);
-	UE_LOG(LogIoStore, Display, TEXT("\tOnDemandTocName: %s"), *OnDemandTocName);
-	UE_LOG(LogIoStore, Display, TEXT("\tInputFolder: %s"), *InputFolder);
-	UE_LOG(LogIoStore, Display, TEXT("\tOutputFolder: %s"), *OutputFolder);
-	UE_LOG(LogIoStore, Display, TEXT("\tIntermediateFolder: %s"), *IntermediateFolder);
-	UE_LOG(LogIoStore, Display, TEXT("\tSettingsFile: %s"), *SettingsFile);
-	UE_LOG(LogIoStore, Display, TEXT("\tOutputStatsJson: %s"), *OutputStatsJson);
-	UE_LOG(LogIoStore, Display, TEXT("\tIncludeSigPak: %s"), bIncludeSigPak ? TEXT("true") : TEXT("false"));
-	UE_LOG(LogIoStore, Display, TEXT("\tDeleteContainerFiles: %s"), bDeleteContainerFiles ? TEXT("true") : TEXT("false"));
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("I/O store chunk plugin:"));
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("----------------------------------------"));
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tBuildVersion: %s"), *BuildVersion);
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tPlatform: %s"), *Platform);
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tOnDemandTocName: %s"), *OnDemandTocName);
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tInputFolder: %s"), *InputFolder);
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tOutputFolder: %s"), *OutputFolder);
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tIntermediateFolder: %s"), *IntermediateFolder);
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tSettingsFile: %s"), *SettingsFile);
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tOutputStatsJson: %s"), *OutputStatsJson);
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tIncludeSigPak: %s"), bIncludeSigPak ? TEXT("true") : TEXT("false"));
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tDeleteContainerFiles: %s"), bDeleteContainerFiles ? TEXT("true") : TEXT("false"));
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tIgnoreContainerHeader: %s"), bIgnoreContainerHeader ? TEXT("true") : TEXT("false"));
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("\tTOC flags: '%s'"), *LexToString(TocFlags));
 
 	IFileManager& FileMgr = IFileManager::Get();
 
@@ -295,7 +318,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 		TUniquePtr<FArchive> Ar(FileMgr.CreateFileReader(*SettingsFile));
 		if (!Ar || Ar->IsError())
 		{
-			UE_LOG(LogIoStore, Error, TEXT("Failed to open settings file '%s'"), *SettingsFile);
+			UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to open settings file '%s'"), *SettingsFile);
 			return -1;
 		}
 
@@ -304,14 +327,14 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 		TSharedPtr<FJsonValue> JsonSettings;
 		if (!FJsonSerializer::Deserialize(*JsonReader, JsonSettings))
 		{
-			UE_LOG(LogIoStore, Error, TEXT("Failed to read settings file '%s'"), *SettingsFile);
+			UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to read settings file '%s'"), *SettingsFile);
 			return -1;
 		}
 
 		TSharedPtr<FJsonObject> JsonSettingsObject = JsonSettings->AsObject();
 		if (!JsonSettingsObject)
 		{
-			UE_LOG(LogIoStore, Error, TEXT("Bad settings file '%s'"), *SettingsFile);
+			UE_LOG(LogIoStoreOnDemand, Error, TEXT("Bad settings file '%s'"), *SettingsFile);
 			return -1;
 		}
 
@@ -320,7 +343,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			TSharedPtr<FJsonObject> PackageSetsObject = PackageSets->AsObject();
 			if (!PackageSetsObject)
 			{
-				UE_LOG(LogIoStore, Error, TEXT("Bad settings file '%s'"), *SettingsFile);
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("Bad settings file '%s'"), *SettingsFile);
 				return -1;
 			}
 
@@ -329,14 +352,14 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 				TArray<FString> Packages;
 				if (!PackageSetsObject->TryGetStringArrayField(Pair.Key, Packages))
 				{
-					UE_LOG(LogIoStore, Error, TEXT("Bad settings file '%s'"), *SettingsFile);
+					UE_LOG(LogIoStoreOnDemand, Error, TEXT("Bad settings file '%s'"), *SettingsFile);
 					return -1;
 				}
 
-				UE_LOG(LogIoStore, Display, TEXT("Found Package Set '%s'"), *Pair.Key);
+				UE_LOG(LogIoStoreOnDemand, Display, TEXT("Found Package Set '%s'"), *Pair.Key);
 				for (const FString& Package : Packages)
 				{
-					UE_LOG(LogIoStore, Display, TEXT("-> \t'%s'"), *Package);
+					UE_LOG(LogIoStoreOnDemand, Display, TEXT("-> \t'%s'"), *Package);
 				}
 
 				Settings.PackageSets.Add(Pair.Key, MoveTemp(Packages));
@@ -349,15 +372,17 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 	TMap<FGuid, FAES::FAESKey> EncryptionKeys;
 	if (FileMgr.DirectoryExists(*ContainerFolder) == false)
 	{
-		UE_LOG(LogIoStore, Error, TEXT("Directory '%s' does not exist"), *ContainerFolder);
+		UE_LOG(LogIoStoreOnDemand, Error, TEXT("Directory '%s' does not exist"), *ContainerFolder);
 		return -1;
 	}
 
 	TArray<FString> ContainerFilenames;
 	FileMgr.FindFiles(ContainerFilenames, *ContainerFolder, TEXT("*.utoc"));
-	UE_LOG(LogIoStore, Display, TEXT("Found %d container files(s)"), ContainerFilenames.Num());
+	UE_LOG(LogIoStoreOnDemand, Display, TEXT("Found %d container files(s)"), ContainerFilenames.Num());
 
 	FOnDemandToc OnDemandToc;
+	OnDemandToc.Header.Flags = static_cast<uint32>(TocFlags);
+	OnDemandToc.Header.HostGroupName = HostGroupName;
 	//OnDemandToc.Header.ChunksDirectory = TODO 
 	OnDemandToc.Containers.Reserve(ContainerFilenames.Num());
 
@@ -374,18 +399,18 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			FIoStatus Status = ContainerFileReader.Initialize(*FPaths::ChangeExtension(FullPath, TEXT("")), EncryptionKeys);
 			if (!Status.IsOk())
 			{
-				UE_LOG(LogIoStore, Error, TEXT("Failed to open container '%s' for reading"), *FullPath);
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to open container '%s' for reading"), *FullPath);
 				continue;
 			}
 		}
 
-		UE_LOG(LogIoStore, Display, TEXT("Processing container '%s'"), *FullPath);
+		UE_LOG(LogIoStoreOnDemand, Display, TEXT("Processing container '%s'"), *FullPath);
 
 		/*TArray<FString> ContainerFileList;
 		ContainerFileReader.GetFilenames(ContainerFileList);
 		for (const FString& File : ContainerFileList)
 		{
-			UE_LOG(LogIoStore, Display, TEXT("Found file in container '%s'"), *File);
+			UE_LOG(LogIoStoreOnDemand, Display, TEXT("Found file in container '%s'"), *File);
 		}*/
 
 		const uint32 BlockSize = ContainerFileReader.GetCompressionBlockSize();
@@ -414,11 +439,11 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			{
 				if (Status.Status().GetErrorCode() == EIoErrorCode::NotFound)
 				{
-					UE_LOG(LogIoStore, Display, TEXT("No header chunk for container '%s'"), *FullPath);
+					UE_LOG(LogIoStoreOnDemand, Display, TEXT("No header chunk for container '%s'"), *FullPath);
 				}
 				else
 				{
-					UE_LOG(LogIoStore, Error, TEXT("Failed to read header chunk for container '%s'"), *FullPath);
+					UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to read header chunk for container '%s'"), *FullPath);
 					return -1;
 				}
 			}
@@ -430,7 +455,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 				Ar.Close();
 				if (Ar.IsError() || Ar.IsCriticalError())
 				{
-					UE_LOG(LogIoStore, Error, TEXT("Failed to deserialize header chunk for container '%s'"), *FullPath);
+					UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to deserialize header chunk for container '%s'"), *FullPath);
 					return -1;
 				}
 
@@ -447,7 +472,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 						int32 PackageIndex = INDEX_NONE;
 						if (ContainerHeader.PackageIds.Find(PackageId, PackageIndex))
 						{
-							UE_LOG(LogIoStore, Display, TEXT("Found package %s for tag %s in container %s"), *Package, *Tag, *Filename)
+							UE_LOG(LogIoStoreOnDemand, Display, TEXT("Found package %s for tag %s in container %s"), *Package, *Tag, *Filename)
 							TagSetPackageList.PackageIndicies.Add(PackageIndex);
 						}
 					}
@@ -467,7 +492,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			return true;
 		});
 
-		UE_LOG(LogIoStore, Display, TEXT("Serializing %d chunks"), ChunkInfos.Num());
+		UE_LOG(LogIoStoreOnDemand, Display, TEXT("Serializing %d chunks"), ChunkInfos.Num());
 
 		for (const FIoStoreTocChunkInfo& ChunkInfo : ChunkInfos)
 		{
@@ -475,7 +500,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			TIoStatusOr<FIoStoreCompressedReadResult> Status = ContainerFileReader.ReadCompressed(ChunkInfo.Id, FIoReadOptions(), bDecrypt);
 			if (!Status.IsOk())
 			{
-				UE_LOG(LogIoStore, Error, TEXT("Failed to read container chunk, Container='%s', Reason='%s'"),
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to read container chunk, Container='%s', Reason='%s'"),
 					*FullPath, *Status.Status().ToString());
 				return -1;
 			}
@@ -511,7 +536,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 
 			if (EncodedChunkSize != ReadResult.IoBuffer.GetSize())
 			{
-				UE_LOG(LogIoStore, Error, TEXT("Chunk size mismatch, Container='%s', ChunkId='%s'"),
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("Chunk size mismatch, Container='%s', ChunkId='%s'"),
 					*FullPath, *LexToString(ChunkInfo.Id));
 				return -1;
 			}
@@ -519,7 +544,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			FIoStatus WriteStatus = ChunkWriter->WriteChunk(ChunksRelativeFolder, ReadResult.IoBuffer, ChunkHash);
 			if (WriteStatus.IsOk() == false)
 			{
-				UE_LOG(LogIoStore, Error, TEXT("%s"), *WriteStatus.ToString());
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("%s"), *WriteStatus.ToString());
 				return -1;
 			}
 
@@ -532,6 +557,32 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			TocEntry.BlockCount = BlockCount;
 
 			Stats.TotalChunksSizeKb += (double)EncodedChunkSize / 1024.0;
+		}
+
+
+		if (bIgnoreContainerHeader)
+		{
+			UE_LOG(LogIoStoreOnDemand, Display, TEXT("Ignoring container header for '%s'"), *Filename)
+		}
+		else
+		{
+			const bool bDecrypt = false;
+			const FIoChunkId ChunkId = CreateContainerHeaderChunkId(ContainerFileReader.GetContainerId());
+			TIoStatusOr<FIoStoreCompressedReadResult> ReadResult = ContainerFileReader.ReadCompressed(ChunkId, FIoReadOptions(), bDecrypt);
+			if (ReadResult.IsOk())
+			{
+				const FIoBuffer& Chunk = ReadResult.ValueOrDie().IoBuffer;
+				ContainerEntry.Header = MakeArrayView<const uint8>(Chunk.GetData(), static_cast<int32>(Chunk.GetSize()));
+			}
+			else
+			{
+				const EIoErrorCode Err = ReadResult.Status().GetErrorCode();
+				if (Err != EIoErrorCode::UnknownChunkID && Err != EIoErrorCode::NotFound)
+				{
+					UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to read container header, reason '%s'"), *ReadResult.Status().ToString())
+					return -1; 
+				}
+			}
 		}
 
 		if (bDeleteContainerFiles)
@@ -551,13 +602,12 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 
 	for (const FString& Path : FilesToDelete)
 	{
-		//UE_LOG(LogIas, Display, TEXT("Attempt Deleting '%s'"), *Path);
 		if (FileMgr.FileExists(*Path))
 		{
-			UE_LOG(LogIas, Display, TEXT("Deleting '%s'"), *Path);
+			UE_LOG(LogIoStoreOnDemand, Display, TEXT("Deleting '%s'"), *Path);
 			if (!FileMgr.Delete(*Path, /*RequireExists*/true))
 			{
-				UE_LOG(LogIas, Error, TEXT("Failed to delete '%s'"), *Path);
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to delete '%s'"), *Path);
 			}
 		}
 	}
@@ -575,7 +625,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 		TArray<FString> AdditionalFiles;
 		FileMgr.FindFiles(AdditionalFiles, *ContainerFolder, TEXT("*.*"));
 
-		UE_LOG(LogIoStore, Display, TEXT("Serializing %d additional file(s)"), AdditionalFiles.Num());
+		UE_LOG(LogIoStoreOnDemand, Display, TEXT("Serializing %d additional file(s)"), AdditionalFiles.Num());
 		for (const FString& Filename : AdditionalFiles)
 		{
 			const bool bIncludeDot = false;
@@ -592,7 +642,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			TArray<uint8> FileData;
 			if (!FFileHelper::LoadFileToArray(FileData, *FullPath))
 			{
-				UE_LOG(LogIoStore, Error, TEXT("Failed reading file '%s'"), *FullPath);
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed reading file '%s'"), *FullPath);
 				return -1;
 			}
 
@@ -605,11 +655,11 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 
 			if (WriteStatus.IsOk() == false)
 			{
-				UE_LOG(LogIoStore, Error, TEXT("%s"), *WriteStatus.ToString());
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("%s"), *WriteStatus.ToString());
 				return -1;
 			}
 
-			UE_LOG(LogIoStore, Display, TEXT("Adding additional file '%s'"), *Filename);
+			UE_LOG(LogIoStoreOnDemand, Display, TEXT("Adding additional file '%s'"), *Filename);
 			OnDemandToc.AdditionalFiles.Add(FOnDemandTocAdditionalFile
 			{
 				.Hash = ChunkHash,
@@ -635,19 +685,19 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			Ar->Close();
 			if (Ar->IsError())
 			{
-				UE_LOG(LogIoStore, Error, TEXT("Failed to serialize TOC '%s'"), *TocPath);
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to serialize TOC '%s'"), *TocPath);
 				return -1;
 			}
 			else
 			{
 				const int64 TocSize = Ar->Tell();
-				UE_LOG(LogIoStore, Display, TEXT("Writing file '%s' (%.2lf KiB)"),
+				UE_LOG(LogIoStoreOnDemand, Display, TEXT("Writing file '%s' (%.2lf KiB)"),
 					*TocPath, double(TocSize) / 1024);
 			}
 		}
 		else
 		{
-			UE_LOG(LogIoStore, Display, TEXT("Failed writing file '%s'"), *TocPath );
+			UE_LOG(LogIoStoreOnDemand, Display, TEXT("Failed writing file '%s'"), *TocPath );
 			return -1;
 		}
 	}
@@ -689,18 +739,18 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 			TIoStatusOr<uint64> Status = FIoStoreTocResource::Write(*FullPath, Toc, 0, 0, ContainerSettings);
 			if (!Status.IsOk())
 			{
-				UE_LOG(LogIoStore, Error, TEXT("Failed to write dummy container '%s' (%s)"), *FullPath, *Status.Status().ToString());
+				UE_LOG(LogIoStoreOnDemand, Error, TEXT("Failed to write dummy container '%s' (%s)"), *FullPath, *Status.Status().ToString());
 				return -1;
 			}
 
-			UE_LOG(LogIoStore, Display, TEXT("Wrote dummy file '%s' (%.2lf KiB)"), *FullPath, double(Status.ValueOrDie()) / 1024);
+			UE_LOG(LogIoStoreOnDemand, Display, TEXT("Wrote dummy file '%s' (%.2lf KiB)"), *FullPath, double(Status.ValueOrDie()) / 1024);
 		}
 	}
 
 
 	if (!ChunkWriter->Flush())
 	{
-		UE_LOG(LogIoStore, Error, TEXT("Writer error: Failed to upload chunk(s)"));
+		UE_LOG(LogIoStoreOnDemand, Error, TEXT("Writer error: Failed to upload chunk(s)"));
 		return -1; 
 	}
 
@@ -709,7 +759,7 @@ static int32 ChunkPluginCommandEntry(const FContext& Context)
 		TUniquePtr<FArchive> FileWriter(FileMgr.CreateFileWriter(*OutputStatsJson));
 		if (!FileWriter)
 		{
-			UE_LOG(LogIoStore, Display, TEXT("Failed writing stats file '%s'"), *OutputStatsJson);
+			UE_LOG(LogIoStoreOnDemand, Display, TEXT("Failed writing stats file '%s'"), *OutputStatsJson);
 			return -1;
 		}
 		TSharedRef<TJsonWriter<UTF8CHAR>> JsonWriter = TJsonWriterFactory<UTF8CHAR>::Create(FileWriter.Get());
@@ -735,8 +785,11 @@ static FCommand ChunkPluginCommand(
 		TArgument<FStringView>(TEXT("-IntermediateFolder"),	TEXT("Intermediate folder.")),
 		TArgument<FStringView>(TEXT("-SettingsFile"),		TEXT("Optional settings file.")),
 		TArgument<FStringView>(TEXT("-OutputStatsJson"),	TEXT("Path to write a json file with statistics.")),
+		TArgument<FStringView>(TEXT("-HostGroupName"),		TEXT("Host group name or URL")),
 		TArgument<bool>(TEXT("-IncludeSigPak"),				TEXT("Include .sig and .pak file in the uondemandtoc")),
 		TArgument<bool>(TEXT("-KeepContainerFiles"),		TEXT("Should we keep the container files after processing them.")),
+		TArgument<bool>(TEXT("-StreamOnDemand"),			TEXT("Set the content to be streamed on-demand")),
+		TArgument<bool>(TEXT("-InstallOnDemand"),			TEXT("Set the content to be installed on-demand")),
 		TArgument<FStringView>(TEXT("-BucketPrefix"),		TEXT("Path to prefix to bucket objects")),
 		TArgument<int32>(TEXT("-MaxConcurrentUploads"),		TEXT("Number of simultaneous uploads")),
 		S3Arguments,

@@ -18,9 +18,11 @@
 #include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
 
+#include "IAssetTools.h"
 #include "ISourceControlProvider.h"
 #include "ISourceControlModule.h"
 #include "ISourceControlWindowsModule.h"
+#include "Interfaces/IPluginManager.h"
 #include "UncontrolledChangelistsModule.h"
 #include "SourceControlOperations.h"
 #include "SSourceControlChangelistRows.h"
@@ -51,8 +53,8 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "Framework/Docking/TabManager.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
-#include "Misc/ComparisonUtility.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "RevisionControlStyle/RevisionControlStyle.h"
 
 #define LOCTEXT_NAMESPACE "SourceControlChangelist"
 
@@ -350,6 +352,8 @@ void SSourceControlChangelistsWidget::FAsyncTimestampUpdater::DoWork()
 
 void SSourceControlChangelistsWidget::Construct(const FArguments& InArgs)
 {
+	bShowingContentVersePath = FAssetToolsModule::GetModule().Get().ShowingContentVersePath();
+
 	// Register delegates
 	ISourceControlModule& SCCModule = ISourceControlModule::Get();
 	FUncontrolledChangelistsModule& UncontrolledChangelistModule = FUncontrolledChangelistsModule::Get();
@@ -360,6 +364,8 @@ void SSourceControlChangelistsWidget::Construct(const FArguments& InArgs)
 
 	// Monitor when packages are saved to update the timestamps.
 	UPackage::PackageSavedWithContextEvent.AddSP(this, &SSourceControlChangelistsWidget::OnPackageSaved);
+
+	IPluginManager::Get().OnPluginEdited().AddSP(this, &SSourceControlChangelistsWidget::OnPluginEdited);
 
 	// No default sorting, sorting make the view slower, just pay the cost if user wants it.
 	PrimarySortedColumn = FName();
@@ -598,7 +604,7 @@ TSharedRef<SWidget> SSourceControlChangelistsWidget::MakeToolBar()
 			NAME_None,
 			LOCTEXT("SourceControl_RefreshButton", "Refresh"),
 			LOCTEXT("SourceControl_RefreshButton_Tooltip", "Refreshes changelists from revision control provider."),
-			FSlateIcon(FAppStyle::GetAppStyleSetName(), "SourceControl.Actions.Refresh"));
+			FSlateIcon(FRevisionControlStyleManager::GetStyleSetName(), "RevisionControl.Actions.Refresh"));
 
 	return ToolBarBuilder.MakeWidget();
 }
@@ -659,6 +665,8 @@ void SSourceControlChangelistsWidget::Tick(const FGeometry& AllottedGeometry, co
 		bSourceControlAvailable = true;
 		bShouldRefresh = true;
 	}
+
+	bool bSortFileView = false;
 
 	if (bShouldRefresh)
 	{
@@ -725,6 +733,26 @@ void SSourceControlChangelistsWidget::Tick(const FGeometry& AllottedGeometry, co
 		}
 	}
 
+	{
+		const bool bNewShowingContentVersePath = FAssetToolsModule::GetModule().Get().ShowingContentVersePath();
+		if (bShowingContentVersePath != bNewShowingContentVersePath)
+		{
+			bShowingContentVersePath = bNewShowingContentVersePath;
+			bSortFileView = true;
+		}
+	}
+
+	if (bShouldRefreshVersePaths && bShowingContentVersePath)
+	{
+		bShouldRefreshVersePaths = false;
+
+		for (const TSharedPtr<IChangelistTreeItem>& Item : FileListNodes)
+		{
+			// Resort of any of the Verse paths change.
+			bSortFileView |= static_cast<IFileViewTreeItem*>(Item.Get())->RefreshVersePath();
+		}
+	}
+
 	// If requested timestamps were gathered in background.
 	if (TimestampUpdateTask && TimestampUpdateTask->IsDone())
 	{
@@ -768,10 +796,16 @@ void SSourceControlChangelistsWidget::Tick(const FGeometry& AllottedGeometry, co
 
 		if (bUpdatedItemInView && IsFileViewSortedByLastModifiedTimestamp())
 		{
-			SortFileView();
-			GetActiveFileListView().RequestListRefresh();
+			bSortFileView = true;
 		}
 	}
+
+	if (bSortFileView)
+	{
+		SortFileView();
+		GetActiveFileListView().RequestListRefresh();
+	}
+
 	if (!TimestampUpdateTask && OutdatedTimestampFiles.Num()) // Should be sufficient to run only one async task at the time.
 	{
 		// Query the timestamps asynchronously.
@@ -1152,7 +1186,7 @@ void SSourceControlChangelistsWidget::OnRefreshSourceControlWidgets(int64 CurrUp
 				OnNewSourceControlItemCreated(ShelvedFileState, ShelvedFileItem);
 			}
 
-			if (bChangelistPassedFilter && bShelvedChangelistPassesFilter && FileTextFilter->PassesFilter(*ShelvedFileItem))
+			if (bChangelistPassedFilter && bShelvedChangelistPassesFilter && FileTextFilter->PassesFilter(*ShelvedFileItem) && !DuplicateItems.Contains(ShelvedFileItem.Get()))
 			{
 				ShelvedChangelistTreeItem->AddChild(ShelvedFileItem.ToSharedRef());
 				if (bShelvedChangeslistSelected)
@@ -1178,6 +1212,7 @@ void SSourceControlChangelistsWidget::OnRefreshUncontrolledChangelistWidgets(int
 	const int64 PrevUpdateNum = CurrUpdateNum - 1;
 	int32 DisplayedItemCount = 0;
 	int32 VisitedItemCount = 0;
+	TArray<IChangelistTreeItem*> DuplicateItems;
 
 	TSharedPtr<IChangelistTreeItem> SelectedChangelistItem = UncontrolledChangelistTreeView->GetNumItemsSelected() > 0 ? UncontrolledChangelistTreeView->GetSelectedItems()[0] : TSharedPtr<IChangelistTreeItem>();
 
@@ -1186,11 +1221,19 @@ void SSourceControlChangelistsWidget::OnRefreshUncontrolledChangelistWidgets(int
 		return SelectedChangelistItem && SelectedChangelistItem->GetTreeItemType() == IChangelistTreeItem::UncontrolledChangelist;
 	};
 
-	auto OnUncontrolledChangelistCachedItemVisited = [CurrUpdateNum, &VisitedItemCount](IChangelistTreeItem* Item)
+	auto OnUncontrolledChangelistCachedItemVisited = [CurrUpdateNum, &VisitedItemCount, &DuplicateItems](IChangelistTreeItem* Item)
 	{
-		checkf(Item->VisitedUpdateNum < CurrUpdateNum, TEXT("The same uncontrolled item was visited twice. It is likely present in more than one uncontrolled changelist"));
-		Item->VisitedUpdateNum = CurrUpdateNum;
-		++VisitedItemCount;
+		if (Item->VisitedUpdateNum < CurrUpdateNum)
+		{
+			Item->VisitedUpdateNum = CurrUpdateNum;
+			++VisitedItemCount;
+		}
+		else
+		{
+			// The same uncontrolled item was visited twice. It is likely present in more than one uncontrolled changelist
+			// Handle it gracefully by ignoring the duplicate and then request a full changelists refresh for next tick
+			DuplicateItems.Emplace(Item);
+		}
 	};
 
 	auto OnNewUncontrolledChangelistItemCreated = [this, &OnUncontrolledChangelistCachedItemVisited](TSharedPtr<void> Key, TSharedPtr<IChangelistTreeItem> Item)
@@ -1294,7 +1337,7 @@ void SSourceControlChangelistsWidget::OnRefreshUncontrolledChangelistWidgets(int
 				OnNewUncontrolledChangelistItemCreated(FileState, UncontrolledFileItem);
 			}
 
-			if (bChangelistPassedFilter && FileTextFilter->PassesFilter(*UncontrolledFileItem))
+			if (bChangelistPassedFilter && FileTextFilter->PassesFilter(*UncontrolledFileItem) && !DuplicateItems.Contains(UncontrolledFileItem.Get()))
 			{
 				UncontrolledChangelistNode->AddChild(UncontrolledFileItem.ToSharedRef());
 				if (bUncontrolledChangelistSelected)
@@ -1319,7 +1362,7 @@ void SSourceControlChangelistsWidget::OnRefreshUncontrolledChangelistWidgets(int
 				OnNewOfflineFileCreated(Filename, OfflineFileItem);
 			}
 
-			if (bChangelistPassedFilter && FileTextFilter->PassesFilter(*OfflineFileItem))
+			if (bChangelistPassedFilter && FileTextFilter->PassesFilter(*OfflineFileItem) && !DuplicateItems.Contains(OfflineFileItem.Get()))
 			{
 				UncontrolledChangelistNode->AddChild(OfflineFileItem.ToSharedRef());
 				if (bUncontrolledChangelistSelected)
@@ -1332,6 +1375,9 @@ void SSourceControlChangelistsWidget::OnRefreshUncontrolledChangelistWidgets(int
 
 	RemoveDiscardedUncontrolledChangelistItems();
 	UncontrolledChangelistTreeView->RequestTreeRefresh();
+
+	// If a duplicate item was detected then request a changelists refresh in the next tick 
+	bShouldRefresh |= !DuplicateItems.IsEmpty();
 }
 
 void SSourceControlChangelistsWidget::OnRefreshUI(ERefreshFlags RefreshFlag)
@@ -1760,7 +1806,7 @@ void SSourceControlChangelistsWidget::GetSelectedFiles(TArray<FString>& OutContr
 
 void SSourceControlChangelistsWidget::GetSelectedFileStates(TArray<FSourceControlStateRef>& OutControlledFileStates, TArray<FSourceControlStateRef>& OutUncontrolledFileStates)
 {
-	TArray<TSharedPtr<IChangelistTreeItem>> SelectedItems = FileListView->GetSelectedItems();
+	TArray<TSharedPtr<IChangelistTreeItem>> SelectedItems = GetActiveFileListView().GetSelectedItems();
 
 	for (const TSharedPtr<IChangelistTreeItem>& Item : SelectedItems)
 	{
@@ -2152,7 +2198,14 @@ void SSourceControlChangelistsWidget::OnRevert()
 		{
 			ExecuteUncontrolledChangelistOperation(LOCTEXT("Reverting_Uncontrolled_Files", "Reverting uncontrolled files..."), [&SelectedUncontrolledFiles]()
 			{
-				FUncontrolledChangelistsModule::Get().OnRevert(SelectedUncontrolledFiles);
+				if (FUncontrolledChangelistsModule::Get().OnRevert(SelectedUncontrolledFiles))
+				{
+					SSourceControlCommon::DisplaySourceControlOperationNotification(LOCTEXT("Revert_Uncontrolled_Files_Succeeded", "The selected uncontrolled file(s) were reverted."), SNotificationItem::CS_Success);
+				}
+				else
+				{
+					SSourceControlCommon::DisplaySourceControlOperationNotification(LOCTEXT("Revert_Uncontrolled_Files_Failed", "Failed to revert the selected uncontrolled file(s)."), SNotificationItem::CS_Fail);
+				}
 			});
 		}
 	}
@@ -2312,15 +2365,9 @@ static bool GetChangelistValidationResult(FSourceControlChangelistPtr InChangeli
 static bool GetOnPresubmitResult(FSourceControlChangelistStatePtr Changelist, FChangeListDescription& Description)
 {
 	const TArray<FSourceControlStateRef>& FileStates = Changelist->GetFilesStates();
-	TArray<FString> LocalFilepathList;
-	LocalFilepathList.Reserve(FileStates.Num());
-	for (const FSourceControlStateRef& State : FileStates)
-	{
-		LocalFilepathList.Add(State->GetFilename());
-	}
 
 	FText FailureMsg;
-	if (!TryToVirtualizeFilesToSubmit(LocalFilepathList, Description.Description, FailureMsg))
+	if (!TryToVirtualizeFilesToSubmit(FileStates, Description.Description, FailureMsg))
 	{
 		// Setup the notification for operation feedback
 		FNotificationInfo Info(FailureMsg);
@@ -2478,7 +2525,13 @@ void SSourceControlChangelistsWidget::OnSubmitChangelist()
 				{
 					if (InResult == ECommandResult::Succeeded)
 					{
-						SSourceControlCommon::DisplaySourceControlOperationNotification(SubmitChangelistOperation->GetSuccessMessage(), SNotificationItem::CS_Success);
+						TOptional<FNotificationInfo> NotificationInfo = SSourceControlCommon::ConstructSourceControlOperationNotification(SubmitChangelistOperation->GetSuccessMessage());
+						if (NotificationInfo)
+						{
+							NotificationInfo->bUseCopyToClipboard = true;
+							SSourceControlCommon::DisplaySourceControlOperationNotification(NotificationInfo.GetValue(), SNotificationItem::CS_Success);
+						}
+
 						bCheckinSuccess = true;
 					}
 					else if (InResult == ECommandResult::Failed)
@@ -2783,6 +2836,11 @@ TValueOrError<void, void> SSourceControlChangelistsWidget::TryMoveFiles()
 			{
 				UncontrolledChangelistsModule.MoveFilesToUncontrolledChangelist(SelectedControlledFileStates, SelectedUnControlledFileStates, NewUncontrolledChangelist.GetValue());
 			}
+			// SelectedControlledFiles can contain UnsavedAssets when offline even if both sets of states are empty.
+			else if (!SelectedControlledFiles.IsEmpty())
+			{
+				UncontrolledChangelistsModule.MoveFilesToUncontrolledChangelist(SelectedControlledFiles, NewUncontrolledChangelist.GetValue());
+			}
 		});
 	}
 	else // Move files to an existing changelist or uncontrolled changelist.
@@ -2844,13 +2902,18 @@ TValueOrError<void, void> SSourceControlChangelistsWidget::TryMoveFiles()
 
 			GetSelectedFileStates(SelectedControlledFileStates, SelectedUnControlledFileStates);
 
-			if ((!SelectedControlledFileStates.IsEmpty()) || (!SelectedUnControlledFileStates.IsEmpty()))
+			ExecuteUncontrolledChangelistOperation(LOCTEXT("Moving_Uncontrolled_Changelist_To", "Moving uncontrolled files..."), [&]()
 			{
-				ExecuteUncontrolledChangelistOperation(LOCTEXT("Moving_Uncontrolled_Changelist_To", "Moving uncontrolled files..."), [&]()
+				if ((!SelectedControlledFileStates.IsEmpty()) || (!SelectedUnControlledFileStates.IsEmpty()))
 				{
 					FUncontrolledChangelistsModule::Get().MoveFilesToUncontrolledChangelist(SelectedControlledFileStates, SelectedUnControlledFileStates, UncontrolledChangelist);
-				});
-			}
+				}
+				// SelectedControlledFiles can contain UnsavedAssets when offline even if both sets of states are empty.
+				else if (!SelectedControlledFiles.IsEmpty())
+				{
+					FUncontrolledChangelistsModule::Get().MoveFilesToUncontrolledChangelist(SelectedControlledFiles, UncontrolledChangelist);
+				}
+			});
 		}
 	}
 	if (bFailed)
@@ -2950,16 +3013,29 @@ TSharedPtr<SWidget> SSourceControlChangelistsWidget::OnOpenContextMenu()
 				TArray<UPackage*> Packages;
 				Packages.Reserve(SelectedFiles.Num());
 				{
-					// Reregister here because otherwise LoadPackage will do it once per call and it can be very slow
-					FGlobalComponentReregisterContext ReregisterContext;
 					for (const FString& Filename : SelectedFiles)
 					{
 						FString PackageName = UPackageTools::FilenameToPackageName(Filename);
-						Packages.Add(UPackageTools::LoadPackage(PackageName));
+						UPackage* Package = FindPackage(nullptr, *PackageName);
+						if (ensure(Package))
+						{
+							Packages.Add(Package);
+						}
+						else
+						{
+							Packages.Add(UPackageTools::LoadPackage(PackageName));
+						}
 					}
 				}
 				const bool bOnlyDirty = false;
 				UEditorLoadingAndSavingUtils::SavePackages(Packages, bOnlyDirty);
+
+				// Request a changelists refresh in the next tick
+				bShouldRefresh = true;
+
+			}), FCanExecuteAction::CreateLambda([this]
+			{
+				return HasFilesSelected();
 			})));
 
 		Section.AddMenuEntry(
@@ -2972,6 +3048,7 @@ TSharedPtr<SWidget> SSourceControlChangelistsWidget::OnOpenContextMenu()
 				
 				TArray<FString> SelectedFiles;
 				GetSelectedFiles(SelectedFiles, SelectedFiles);
+				
 				TArray<FString> PackageNames;
 				for (const FString& Filename : SelectedFiles)
 				{
@@ -2983,26 +3060,36 @@ TSharedPtr<SWidget> SSourceControlChangelistsWidget::OnOpenContextMenu()
 					return;
 				}
 				
-				// Handles almost everything else
-				if (TryMoveFiles().HasError())
-				{
-					return;
-				}
-
 				// Actually save the assets
 				TArray<UPackage*> Packages;
 				Packages.Reserve(PackageNames.Num());
 				{
-					// Reregister here because otherwise LoadPackage will do it once per call and it can be very slow
-					FGlobalComponentReregisterContext ReregisterContext;
-
 					for (const FString& PackageName : PackageNames)
 					{
-						Packages.Add(UPackageTools::LoadPackage(PackageName));
+						UPackage* Package = FindPackage(nullptr, *PackageName);
+						if (ensure(Package))
+						{
+							Packages.Add(Package);
+						}
+						else
+						{
+							Packages.Add(UPackageTools::LoadPackage(PackageName));
+						}
 					}
 				}
 				const bool bOnlyDirty = false;
 				UEditorLoadingAndSavingUtils::SavePackages(Packages, bOnlyDirty);
+
+				// Move the files only after saving the packages.
+				// If we are moving files to an uncontrolled changelist, they will be reverted from source control during the move.
+				TryMoveFiles();
+				
+				// Request a changelists refresh in the next tick
+				bShouldRefresh = true;
+
+			}), FCanExecuteAction::CreateLambda([this]
+			{
+				return HasFilesSelected();
 			})));
 
 		Section.AddSeparator("ActionSeparator");
@@ -3248,7 +3335,35 @@ TSharedRef<SListView<FChangelistTreeItemPtr>> SSourceControlChangelistsWidget::C
 					.Visibility_Lambda([this](){ return GetColumnSortMode(SourceControlFileViewColumn::Icon::Id()) == EColumnSortMode::None ? EVisibility::Visible : EVisibility::Collapsed; })
 					[
 						SNew(SImage)
-						.Image(FAppStyle::Get().GetBrush("SourceControl.ChangelistsTab"))
+						.Image(FRevisionControlStyleManager::Get().GetBrush("RevisionControl.ChangelistsTab"))
+						.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					]
+				]
+			]
+
+			+SHeaderRow::Column(SourceControlFileViewColumn::Shelve::Id())
+			.DefaultLabel(SourceControlFileViewColumn::Shelve::GetDisplayText()) // Displayed in the drop down menu to show/hide columns
+			.DefaultTooltip(SourceControlFileViewColumn::Shelve::GetToolTipText())
+			.ShouldGenerateWidget(true) // Ensure the column cannot be hidden (grayed out in the show/hide drop down menu)
+			.FillSized(18)
+			.HeaderContentPadding(FMargin(0))
+			.SortPriority(this, &SSourceControlChangelistsWidget::GetColumnSortPriority, SourceControlFileViewColumn::Shelve::Id())
+			.SortMode(this, &SSourceControlChangelistsWidget::GetColumnSortMode, SourceControlFileViewColumn::Shelve::Id())
+			.OnSort(this, &SSourceControlChangelistsWidget::OnColumnSortModeChanged)
+			[
+				SNew(SHorizontalBox)
+				+SHorizontalBox::Slot()
+				.Padding(1, 0)
+				[
+					SNew(SBox)
+					.WidthOverride(16)
+					.HeightOverride(16)
+					.HAlign(HAlign_Center)
+					.VAlign(VAlign_Center)
+					.Visibility_Lambda([this](){ return GetColumnSortMode(SourceControlFileViewColumn::Shelve::Id()) == EColumnSortMode::None ? EVisibility::Visible : EVisibility::Collapsed; })
+					[
+						SNew(SImage)
+						.Image(FRevisionControlStyleManager::Get().GetBrush("RevisionControl.Shelved"))
 						.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 					]
 				]
@@ -3404,6 +3519,7 @@ TSharedRef<ITableRow> SSourceControlChangelistsWidget::OnGenerateRow(TSharedPtr<
 		return SNew(SFileTableRow, OwnerTable)
 			.TreeItemToVisualize(InTreeItem)
 			.HighlightText_Lambda([this]() { return FileSearchBox->GetText(); })
+			.PathFlags_Lambda([this]() { return bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default; })
 			.OnDragDetected(this, &SSourceControlChangelistsWidget::OnFilesDragged);
 
 	case IChangelistTreeItem::OfflineFile:
@@ -3411,6 +3527,7 @@ TSharedRef<ITableRow> SSourceControlChangelistsWidget::OnGenerateRow(TSharedPtr<
 		return SNew(SOfflineFileTableRow, OwnerTable)
 			.TreeItemToVisualize(InTreeItem)
 			.HighlightText_Lambda([this]() { return FileSearchBox->GetText(); })
+			.PathFlags_Lambda([this]() { return bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default; })
 			.OnDragDetected(this, &SSourceControlChangelistsWidget::OnUnsavedAssetsDragged);
 
 	case IChangelistTreeItem::ShelvedChangelist:
@@ -3422,7 +3539,8 @@ TSharedRef<ITableRow> SSourceControlChangelistsWidget::OnGenerateRow(TSharedPtr<
 		bUpdateMonitoredFileStatusList = true;
 		return SNew(SFileTableRow, OwnerTable)
 			.TreeItemToVisualize(InTreeItem)
-			.HighlightText_Lambda([this]() { return FileSearchBox->GetText(); });
+			.HighlightText_Lambda([this]() { return FileSearchBox->GetText(); })
+			.PathFlags_Lambda([this]() { return bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default; });
 
 	case IChangelistTreeItem::UnsavedAssets:
 		return SNew(SUnsavedAssetsTableRow, OwnerTable);
@@ -3626,7 +3744,7 @@ void SSourceControlChangelistsWidget::OnColumnSortModeChanged(const EColumnSortP
 		SecondarySortMode = InSortMode;
 	}
 
-	if (IsFileViewSortedByFileStatusIcon())
+	if (IsFileViewSortedByFileStatusIcon() || IsFileViewSortedByFileShelveIcon())
 	{
 		bUpdateMonitoredFileStatusList = true;
 	}
@@ -3638,6 +3756,11 @@ void SSourceControlChangelistsWidget::OnColumnSortModeChanged(const EColumnSortP
 bool SSourceControlChangelistsWidget::IsFileViewSortedByFileStatusIcon() const
 {
 	return PrimarySortedColumn == SourceControlFileViewColumn::Icon::Id() || SecondarySortedColumn == SourceControlFileViewColumn::Icon::Id();
+};
+
+bool SSourceControlChangelistsWidget::IsFileViewSortedByFileShelveIcon() const
+{
+	return PrimarySortedColumn == SourceControlFileViewColumn::Shelve::Id() || SecondarySortedColumn == SourceControlFileViewColumn::Shelve::Id();
 };
 
 bool SSourceControlChangelistsWidget::IsFileViewSortedByLastModifiedTimestamp() const
@@ -3654,78 +3777,14 @@ void SSourceControlChangelistsWidget::SortFileView()
 		return; // No column selected for sorting or nothing to sort.
 	}
 
-	auto CompareIcons = [](const IFileViewTreeItem* Lhs, const IFileViewTreeItem* Rhs)
-	{
-		int32 LhsVal = Lhs->GetIconSortingPriority();
-		int32 RhsVal = Rhs->GetIconSortingPriority();
-		return LhsVal < RhsVal ? -1 : ( LhsVal == RhsVal ? 0 : 1);
-	};
+	const SourceControlFileViewColumn::EPathFlags PathFlags =
+		bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default;
 
-	auto CompareNames = [](const IFileViewTreeItem* Lhs, const IFileViewTreeItem* Rhs)
-	{
-		return UE::ComparisonUtility::CompareNaturalOrder(*Lhs->GetName(), *Rhs->GetName());
-	};
-
-	auto ComparePaths = [](const IFileViewTreeItem* Lhs, const IFileViewTreeItem* Rhs)
-	{
-		return FCString::Stricmp(*Lhs->GetPath(), *Rhs->GetPath());
-	};
-
-	auto CompareTypes = [](const IFileViewTreeItem* Lhs, const IFileViewTreeItem* Rhs)
-	{
-		return FCString::Stricmp(*Lhs->GetType(), *Rhs->GetType());
-	};
-
-	auto CompareLastModified = [](const IFileViewTreeItem* Lhs, const IFileViewTreeItem* Rhs)
-	{
-		const FDateTime& LhsVal = Lhs->GetLastModifiedDateTime();
-		const FDateTime& RhsVal = Rhs->GetLastModifiedDateTime();
-		return LhsVal < RhsVal ? -1 : ( LhsVal == RhsVal ? 0 : 1);
-	};
-
-	auto CompareCheckedOutBy = [](const IFileViewTreeItem* Lhs, const IFileViewTreeItem* Rhs)
-	{
-		return FCString::Stricmp(*Lhs->GetCheckedOutBy(), *Rhs->GetCheckedOutBy());
-	};
-
-	auto GetCompareFunc = [&](const FName& ColumnId)
-	{
-		if (ColumnId == SourceControlFileViewColumn::Icon::Id())
-		{
-			return TFunction<int32(const IFileViewTreeItem*, const IFileViewTreeItem*)>(CompareIcons);
-		}
-		else if (ColumnId == SourceControlFileViewColumn::Name::Id())
-		{
-			return TFunction<int32(const IFileViewTreeItem*, const IFileViewTreeItem*)>(CompareNames);
-		}
-		else if (ColumnId == SourceControlFileViewColumn::Path::Id())
-		{
-			return TFunction<int32(const IFileViewTreeItem*, const IFileViewTreeItem*)>(ComparePaths);
-		}
-		else if (ColumnId == SourceControlFileViewColumn::Type::Id())
-		{
-			return TFunction<int32(const IFileViewTreeItem*, const IFileViewTreeItem*)>(CompareTypes);
-		}
-		else if (ColumnId == SourceControlFileViewColumn::LastModifiedTimestamp::Id())
-		{
-			return TFunction<int32(const IFileViewTreeItem*, const IFileViewTreeItem*)>(CompareLastModified);
-		}
-		else if (ColumnId == SourceControlFileViewColumn::CheckedOutByUser::Id())
-		{
-			return TFunction<int32(const IFileViewTreeItem*, const IFileViewTreeItem*)>(CompareCheckedOutBy);
-		}
-		else
-		{
-			checkNoEntry();
-			return TFunction<int32(const IFileViewTreeItem*, const IFileViewTreeItem*)>();
-		};
-	};
-
-	TFunction<int32(const IFileViewTreeItem*, const IFileViewTreeItem*)> PrimaryCompare = GetCompareFunc(PrimarySortedColumn);
-	TFunction<int32(const IFileViewTreeItem*, const IFileViewTreeItem*)> SecondaryCompare;
+	TFunction<int32(const IFileViewTreeItem&, const IFileViewTreeItem&)> PrimaryCompare = SourceControlFileViewColumn::GetColumnComparer(PrimarySortedColumn, PathFlags);
+	TFunction<int32(const IFileViewTreeItem&, const IFileViewTreeItem&)> SecondaryCompare;
 	if (!SecondarySortedColumn.IsNone())
 	{
-		SecondaryCompare = GetCompareFunc(SecondarySortedColumn);
+		SecondaryCompare = SourceControlFileViewColumn::GetColumnComparer(SecondarySortedColumn, PathFlags);
 	}
 
 	if (PrimarySortMode == EColumnSortMode::Ascending)
@@ -3735,7 +3794,7 @@ void SSourceControlChangelistsWidget::SortFileView()
 		//       thread and can be invoked a lot, the trade off went if favor of speed.
 		FileListNodes.Sort([this, &PrimaryCompare, &SecondaryCompare](const TSharedPtr<IChangelistTreeItem>& Lhs, const TSharedPtr<IChangelistTreeItem>& Rhs)
 		{
-			int32 Result = PrimaryCompare(static_cast<IFileViewTreeItem*>(Lhs.Get()), static_cast<IFileViewTreeItem*>(Rhs.Get()));
+			int32 Result = PrimaryCompare(static_cast<IFileViewTreeItem&>(*Lhs), static_cast<IFileViewTreeItem&>(*Rhs));
 			if (Result < 0)
 			{
 				return true;
@@ -3746,11 +3805,11 @@ void SSourceControlChangelistsWidget::SortFileView()
 			}
 			else if (SecondarySortMode == EColumnSortMode::Ascending)
 			{
-				return SecondaryCompare(static_cast<IFileViewTreeItem*>(Lhs.Get()), static_cast<IFileViewTreeItem*>(Rhs.Get())) < 0;
+				return SecondaryCompare(static_cast<IFileViewTreeItem&>(*Lhs), static_cast<IFileViewTreeItem&>(*Rhs)) < 0;
 			}
 			else
 			{
-				return SecondaryCompare(static_cast<IFileViewTreeItem*>(Lhs.Get()), static_cast<IFileViewTreeItem*>(Rhs.Get())) > 0;
+				return SecondaryCompare(static_cast<IFileViewTreeItem&>(*Lhs), static_cast<IFileViewTreeItem&>(*Rhs)) > 0;
 			}
 		});
 	}
@@ -3758,7 +3817,7 @@ void SSourceControlChangelistsWidget::SortFileView()
 	{
 		FileListNodes.Sort([this, &PrimaryCompare, &SecondaryCompare](const TSharedPtr<IChangelistTreeItem>& Lhs, const TSharedPtr<IChangelistTreeItem>& Rhs)
 		{
-			int32 Result = PrimaryCompare(static_cast<IFileViewTreeItem*>(Lhs.Get()), static_cast<IFileViewTreeItem*>(Rhs.Get()));
+			int32 Result = PrimaryCompare(static_cast<IFileViewTreeItem&>(*Lhs), static_cast<IFileViewTreeItem&>(*Rhs));
 			if (Result > 0)
 			{
 				return true;
@@ -3769,11 +3828,11 @@ void SSourceControlChangelistsWidget::SortFileView()
 			}
 			else if (SecondarySortMode == EColumnSortMode::Ascending)
 			{
-				return SecondaryCompare(static_cast<IFileViewTreeItem*>(Lhs.Get()), static_cast<IFileViewTreeItem*>(Rhs.Get())) < 0;
+				return SecondaryCompare(static_cast<IFileViewTreeItem&>(*Lhs), static_cast<IFileViewTreeItem&>(*Rhs)) < 0;
 			}
 			else
 			{
-				return SecondaryCompare(static_cast<IFileViewTreeItem*>(Lhs.Get()), static_cast<IFileViewTreeItem*>(Rhs.Get())) > 0;
+				return SecondaryCompare(static_cast<IFileViewTreeItem&>(*Lhs), static_cast<IFileViewTreeItem&>(*Rhs)) > 0;
 			}
 		});
 	}
@@ -3815,11 +3874,17 @@ void SSourceControlChangelistsWidget::PopulateItemSearchStrings(const IChangelis
 
 	case IChangelistTreeItem::File:
 	case IChangelistTreeItem::ShelvedFile:
-		SFileTableRow::PopulateSearchString(static_cast<const FFileTreeItem&>(Item), OutStrings);
+		SFileTableRow::PopulateSearchString(
+			static_cast<const FFileTreeItem&>(Item),
+			bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default,
+			OutStrings);
 		break;
 
 	case IChangelistTreeItem::OfflineFile:
-		SOfflineFileTableRow::PopulateSearchString(static_cast<const FOfflineFileTreeItem&>(Item), OutStrings);
+		SOfflineFileTableRow::PopulateSearchString(
+			static_cast<const FOfflineFileTreeItem&>(Item),
+			bShowingContentVersePath ? SourceControlFileViewColumn::EPathFlags::ShowingVersePath : SourceControlFileViewColumn::EPathFlags::Default,
+			OutStrings);
 		break;
 
 	default:
@@ -3835,6 +3900,12 @@ void SSourceControlChangelistsWidget::OnUnsavedAssetChanged(const FString& /*Fil
 void SSourceControlChangelistsWidget::OnPackageSaved(const FString& PackageFilename, UPackage* Package, FObjectPostSaveContext ObjectSaveContext)
 {
 	OutdatedTimestampFiles.Emplace(PackageFilename); // The background task will convert relative to absolute path.
+}
+
+void SSourceControlChangelistsWidget::OnPluginEdited(IPlugin& InPlugin)
+{
+	// The plugin's Verse path may have changed.  Recompute all Verse paths.
+	bShouldRefreshVersePaths = true;
 }
 
 SListView<FChangelistTreeItemPtr>& SSourceControlChangelistsWidget::GetActiveFileListView() const

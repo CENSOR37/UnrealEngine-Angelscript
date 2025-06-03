@@ -4,6 +4,7 @@
 #include "AssetEditorModeManager.h"
 #include "Dataflow/DataflowObject.h"
 #include "Dataflow/DataflowEditorMode.h"
+#include "Dataflow/DataflowEditorOptions.h"
 #include "Dataflow/DataflowEditorToolkit.h"
 #include "Dataflow/DataflowEditorCollectionComponent.h"
 #include "Dataflow/DataflowEngineSceneHitProxies.h"
@@ -13,28 +14,88 @@
 #include "Dataflow/DataflowEditorPreviewSceneBase.h"
 #include "Dataflow/DataflowRenderingViewMode.h"
 #include "EditorModeManager.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "GraphEditor.h"
 #include "PreviewScene.h"
 #include "Selection.h"
 #include "SGraphPanel.h"
 #include "SNodePanel.h"
+#include "BaseBehaviors/ClickDragBehavior.h"
+#include "Behaviors/2DViewportBehaviorTargets.h"
 
 #define LOCTEXT_NAMESPACE "DataflowConstructionViewportClient"
 
 FDataflowConstructionViewportClient::FDataflowConstructionViewportClient(FEditorModeTools* InModeTools,
                                                              FPreviewScene* InPreviewScene,  const bool bCouldTickScene,
                                                              const TWeakPtr<SEditorViewport> InEditorViewportWidget)
-	: FEditorViewportClient(InModeTools, InPreviewScene, InEditorViewportWidget)
+	: FDataflowEditorViewportClientBase(InModeTools, InPreviewScene, bCouldTickScene, InEditorViewportWidget)
 {
 	// We want our near clip plane to be quite close so that we can zoom in further.
 	OverrideNearClipPlane(KINDA_SMALL_NUMBER);
+
+	// Allow focusing on small objects
+	MinimumFocusRadius = 0.1f;
 
 	EngineShowFlags.SetSelectionOutline(true);
 	EngineShowFlags.EnableAdvancedFeatures();
 
 	PreviewScene = static_cast<FDataflowPreviewSceneBase*>(InPreviewScene);
 	bEnableSceneTicking = bCouldTickScene;
+
+	bool bUseRightMouseButton = true;
+	bool bUseMiddleMouseButton = true;
+	if (const UDataflowEditorOptions* const Options = GetDefault<UDataflowEditorOptions>())
+	{
+		bUseRightMouseButton = (Options->ConstructionViewportMousePanButton == EDataflowConstructionViewportMousePanButton::Right || Options->ConstructionViewportMousePanButton == EDataflowConstructionViewportMousePanButton::RightOrMiddle);
+		bUseMiddleMouseButton = (Options->ConstructionViewportMousePanButton == EDataflowConstructionViewportMousePanButton::Middle || Options->ConstructionViewportMousePanButton == EDataflowConstructionViewportMousePanButton::RightOrMiddle);
+	}
+
+	if (!bUseRightMouseButton)
+	{
+		// Intercept right mouse drag with a do-nothing ClickDragInputBehavior
+		const TObjectPtr<ULocalClickDragInputBehavior> RightMouseClickDragBehavior = NewObject<ULocalClickDragInputBehavior>();
+		RightMouseClickDragBehavior->Initialize();
+
+		// We'll have the priority of our viewport behaviors be lower (i.e. higher numerically) than both the gizmo default and the tool default
+		constexpr int ViewportBehaviorPriority = FMath::Max(FInputCapturePriority::DEFAULT_GIZMO_PRIORITY, FInputCapturePriority::DEFAULT_TOOL_PRIORITY) + 2;
+		RightMouseClickDragBehavior->SetDefaultPriority(ViewportBehaviorPriority);
+		RightMouseClickDragBehavior->SetUseRightMouseButton();
+		RightMouseClickDragBehavior->CanBeginClickDragFunc = [](const FInputDeviceRay& InputDeviceRay)
+		{
+			return FInputRayHit(TNumericLimits<float>::Max()); // bHit is true. Depth is max to lose the standard tiebreaker.
+		};
+		BehaviorsFor2DMode.Add(RightMouseClickDragBehavior);
+	}
+
+	if (bUseMiddleMouseButton)
+	{
+		OrthoScrollBehaviorTarget = MakeUnique<FEditor2DScrollBehaviorTarget>(this);
+		UClickDragInputBehavior* const MiddleMouseClickDragInputBehavior = NewObject<UClickDragInputBehavior>();
+		MiddleMouseClickDragInputBehavior->Initialize(OrthoScrollBehaviorTarget.Get());
+
+		// We'll have the priority of our viewport behaviors be lower (i.e. higher numerically) than both the gizmo default and the tool default
+		constexpr int ViewportBehaviorPriority = FMath::Max(FInputCapturePriority::DEFAULT_GIZMO_PRIORITY, FInputCapturePriority::DEFAULT_TOOL_PRIORITY) + 3;
+		MiddleMouseClickDragInputBehavior->SetDefaultPriority(ViewportBehaviorPriority);
+		MiddleMouseClickDragInputBehavior->SetUseMiddleMouseButton();
+		BehaviorsFor2DMode.Add(MiddleMouseClickDragInputBehavior);
+	}
+
+	if (const UDataflowEditorOptions* const Options = UDataflowEditorOptions::StaticClass()->GetDefaultObject<UDataflowEditorOptions>())
+	{
+		FOVAngle = Options->ConstructionViewFOV;
+		ViewFOV = FOVAngle;
+		ExposureSettings.bFixed = Options->bConstructionViewFixedExposure;
+	}
+}
+
+FDataflowConstructionViewportClient::~FDataflowConstructionViewportClient()
+{
+	if (UDataflowEditorOptions* const Options = UDataflowEditorOptions::StaticClass()->GetDefaultObject<UDataflowEditorOptions>())
+	{
+		Options->ConstructionViewFOV = FOVAngle;
+		Options->bConstructionViewFixedExposure = ExposureSettings.bFixed;
+		Options->SaveConfig();
+	}
 }
 
 void FDataflowConstructionViewportClient::SetDataflowEditorToolkit(TWeakPtr<FDataflowEditorToolkit> InDataflowEditorToolkitPtr)
@@ -47,11 +108,6 @@ void FDataflowConstructionViewportClient::SetToolCommandList(TWeakPtr<FUICommand
 	ToolCommandList = InToolCommandList;
 }
 
-//const UInputBehaviorSet* FDataflowConstructionViewportClient::GetInputBehaviors() const
-//{
-//	return BehaviorSet;
-//}
-
 void FDataflowConstructionViewportClient::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -62,8 +118,9 @@ void FDataflowConstructionViewportClient::Tick(float DeltaSeconds)
 }
 
 USelection* FDataflowConstructionViewportClient::GetSelectedComponents() 
-{ 
-	return ModeTools->GetSelectedComponents(); 
+{
+	USelection* SceneSelection = FDataflowPreviewSceneBase::GetSelectedComponents(PreviewScene);
+	return SceneSelection ? SceneSelection : ModeTools->GetSelectedComponents(); 
 }
 
 bool FDataflowConstructionViewportClient::InputKey(const FInputKeyEventArgs& EventArgs)
@@ -86,7 +143,11 @@ bool FDataflowConstructionViewportClient::InputKey(const FInputKeyEventArgs& Eve
 void FDataflowConstructionViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy, FKey Key, EInputEvent Event, uint32 HitX, uint32 HitY)
 {
 	Super::ProcessClick(View, HitProxy, Key, Event, HitX, HitY);
+	OnViewportClicked(HitProxy);
+}
 
+void FDataflowConstructionViewportClient::OnViewportClicked(HHitProxy* HitProxy)
+{
 	auto EnableToolForSelectedNode = [&](USelection* SelectedComponents)
 	{
 		if (TSharedPtr<FDataflowEditorToolkit> DataflowEditorToolkit = DataflowEditorToolkitPtr.Pin())
@@ -101,24 +162,13 @@ void FDataflowConstructionViewportClient::ProcessClick(FSceneView& View, HHitPro
 						{
 							if (SelectedComponents && SelectedComponents->Num() == 1)
 							{
-								if (UDataflowEditorCollectionComponent* CollectionComponent =
-									Cast< UDataflowEditorCollectionComponent>(SelectedComponents->GetSelectedObject(0)))
-								{
-									if (CollectionComponent->Node == SelectedNode)
-									{
-										// Start the corresponding tool
-										DataflowMode->StartToolForSelectedNode(SelectedNode);
-
-										return CollectionComponent;
-									}
-								}
+								DataflowMode->StartToolForSelectedNode(SelectedNode);
 							}
 						}
 					}
 				}
 			}
 		}
-		return (UDataflowEditorCollectionComponent*)nullptr;
 	};
 
 	auto UpdateSelectedComponentInViewport = [&](USelection* SelectedComponents)
@@ -174,19 +224,10 @@ void FDataflowConstructionViewportClient::ProcessClick(FSceneView& View, HHitPro
 		return false;
 	};
 
-	auto IsolateComponent = [&](UDataflowEditorCollectionComponent* SelectedComponent)
-	{
-		if( FDataflowConstructionScene* Scene = static_cast<FDataflowConstructionScene*>(PreviewScene) )
-		{ 
-			Scene->SetVisibility(false);
-			Scene->SetVisibility(true,SelectedComponent);
-		}
-	};
-
 	TArray<UPrimitiveComponent*> CurrentlySelectedComponents;
 	if (!IsInteractiveToolActive())
 	{
-		if (USelection* SelectedComponents = ModeTools->GetSelectedComponents())
+		if (USelection* SelectedComponents = GetSelectedComponents())
 		{
 			UpdateSelectedComponentInViewport(SelectedComponents);
 
@@ -204,7 +245,12 @@ void FDataflowConstructionViewportClient::ProcessClick(FSceneView& View, HHitPro
 			SelectedComponents->GetSelectedObjects<UPrimitiveComponent>(CurrentlySelectedComponents);
 		}
 	}
-	OnSelectionChangedMulticast.Broadcast(CurrentlySelectedComponents);
+	
+	// Get all the scene selected elements 
+	TArray<FDataflowBaseElement*> DataflowElements;
+	GetSelectedElements(HitProxy, DataflowElements);
+	
+	OnSelectionChangedMulticast.Broadcast(CurrentlySelectedComponents, DataflowElements);
 }
 
 void FDataflowConstructionViewportClient::SetConstructionViewMode(const UE::Dataflow::IDataflowConstructionViewMode* InViewMode)
@@ -217,6 +263,29 @@ void FDataflowConstructionViewportClient::SetConstructionViewMode(const UE::Data
 	}
 
 	ConstructionViewMode = InViewMode;
+
+	//
+	// Update input behaviors
+	//
+
+	BehaviorSet->RemoveAll();
+
+	for (UInputBehavior* const Behavior : BaseBehaviors)
+	{
+		BehaviorSet->Add(Behavior);
+	}
+
+	if (!InViewMode->IsPerspective())
+	{
+		for (UInputBehavior* const Behavior : BehaviorsFor2DMode)
+		{
+			BehaviorSet->Add(Behavior);
+		}
+	}
+
+	ModeTools->GetInteractiveToolsContext()->InputRouter->DeregisterSource(this);
+	ModeTools->GetInteractiveToolsContext()->InputRouter->RegisterSource(this);
+
 
 	SetViewportType((ELevelViewportType)ConstructionViewMode->GetViewportType());
 
@@ -241,20 +310,14 @@ void FDataflowConstructionViewportClient::SetConstructionViewMode(const UE::Data
 }
 
 
-void FDataflowConstructionViewportClient::AddReferencedObjects(FReferenceCollector& Collector)
-{
-	Super::AddReferencedObjects(Collector);
-	Collector.AddReferencedObject(BehaviorSet);
-}
-
 void FDataflowConstructionViewportClient::Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI)
 {
-	FEditorViewportClient::Draw(View, PDI);
+	FDataflowEditorViewportClientBase::Draw(View, PDI);
 
 	using namespace UE::Dataflow;
 	for (const TPair<FName, TUniquePtr<IDataflowConstructionVisualization>>& Visualization : FDataflowConstructionVisualizationRegistry::GetInstance().GetVisualizations())
 	{
-		Visualization.Value->Draw(static_cast<FDataflowConstructionScene*>(PreviewScene), PDI);
+		Visualization.Value->Draw(static_cast<FDataflowConstructionScene*>(PreviewScene), PDI, View);
 	}
 }
 
@@ -267,6 +330,28 @@ void FDataflowConstructionViewportClient::DrawCanvas(FViewport& InViewport, FSce
 	{
 		Visualization.Value->DrawCanvas(static_cast<FDataflowConstructionScene*>(PreviewScene), &Canvas, &View);
 	}
+}
+
+float FDataflowConstructionViewportClient::GetMinimumOrthoZoom() const
+{
+	// Ignore ULevelEditorViewportSettings::MinimumOrthographicZoom in this viewport client
+	return 1.0f;
+}
+
+void FDataflowConstructionViewportClient::AddReferencedObjects(FReferenceCollector& Collector)
+{
+	FDataflowEditorViewportClientBase::AddReferencedObjects(Collector);
+	Collector.AddReferencedObjects(BehaviorsFor2DMode);
+}
+
+FString FDataflowConstructionViewportClient::GetOverlayString() const
+{
+	if (TSharedPtr<FDataflowEditorToolkit> DataflowEditorToolkit = DataflowEditorToolkitPtr.Pin())
+	{
+		return DataflowEditorToolkit->GetDebugDrawOverlayString();
+	}
+
+	return {};
 }
 
 #undef LOCTEXT_NAMESPACE 

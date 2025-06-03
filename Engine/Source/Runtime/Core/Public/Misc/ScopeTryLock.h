@@ -4,7 +4,65 @@
 
 #include "CoreTypes.h"
 #include "Misc/AssertionMacros.h"
+#include "Misc/NotNull.h"
 #include "HAL/CriticalSection.h"
+
+namespace UE
+{
+	/**
+	 * RAII-style scope locking of a synchronization primitive using TryLock.
+	 * `MutexType` must be a type like `UE::FMutex` or `FCriticalSection`
+	 * which implements `TryLock` and `Unlock` methods.
+	 * 
+	 * <code>
+	 *	{
+	 *		// Try to acquire a lock on Mutex for the current scope.
+	 *		UE::TScopeTryLock ScopeTryLock(Mutex);
+	 *		
+	 *		// Check that the lock was acquired.
+	 *		if (ScopeTryLock.IsLocked())
+	 *		{
+	 *			// If the lock was acquired, we can safely access resources protected
+	 *			// by the mutex.
+	 *		}
+	 *		
+	 *		// When ScopeTryLock goes out of scope, the mutex will be released if it was
+	 *		// ever acquired.
+	 *	}
+	 * </code>
+	 */
+	template <typename MutexType>
+	class TScopeTryLock
+	{
+	public:
+		[[nodiscard]] explicit TScopeTryLock(MutexType& InMutex)
+		{
+			if (InMutex.TryLock())
+			{
+				HeldMutex = &InMutex;
+			}
+		}
+
+		~TScopeTryLock()
+		{
+			if (HeldMutex)
+			{
+				HeldMutex->Unlock();
+			}
+		}
+
+		FORCEINLINE bool IsLocked()
+		{
+			return HeldMutex != nullptr;
+		}
+
+	private:
+		TScopeTryLock(const TScopeTryLock&) = delete;
+		TScopeTryLock& operator=(TScopeTryLock&) = delete;
+
+		MutexType* HeldMutex = nullptr;
+	};
+}
 
 /**
  * Implements a scope lock using TryLock.
@@ -28,38 +86,14 @@
  *	}
  * </code>
  */
-class FScopeTryLock
+class FScopeTryLock : private UE::TScopeTryLock<FCriticalSection>
 {
 public:
-	// Constructor that tries to lock the critical section. Note that you must
-	// call IsLocked to test that the lock was acquired.
-	FScopeTryLock(FCriticalSection *InCriticalSection)
-		: CriticalSection(InCriticalSection)
+	// Constructor that tries to lock the critical section.
+	[[nodiscard]] explicit FScopeTryLock(TNotNull<FCriticalSection*> InCriticalSection) : UE::TScopeTryLock<FCriticalSection>(*InCriticalSection)
 	{
-		check(CriticalSection);
-		if (!CriticalSection->TryLock())
-		{
-			CriticalSection = nullptr;
-		}
 	}
 
-	// Destructor that will release the lock if it was ever acquired.
-	~FScopeTryLock()
-	{
-		if (CriticalSection)
-		{
-			CriticalSection->Unlock();
-		}
-	}
-
-	FORCEINLINE bool IsLocked() const
-	{
-		return nullptr != CriticalSection;
-	}
-
-private:
-	FScopeTryLock(FScopeTryLock const &InScopeLock) = delete;
-	FScopeTryLock &operator=(FScopeTryLock &Rhs) = delete;
-
-	FCriticalSection *CriticalSection;
+	// You must call IsLocked to test that the lock was acquired.
+	using UE::TScopeTryLock<FCriticalSection>::IsLocked;
 };

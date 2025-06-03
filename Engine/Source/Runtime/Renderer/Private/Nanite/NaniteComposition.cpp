@@ -100,6 +100,7 @@ class FEmitSceneDepthPS : public FNaniteGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FNaniteRasterBinMeta>, RasterBinMeta)
 		SHADER_PARAMETER(FIntVector4, PageConstants)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, ClusterPageData)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, HierarchyBuffer)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<UlongType>, VisBuffer64)
 		SHADER_PARAMETER(uint32, MeshPassIndex)
 		SHADER_PARAMETER(uint32, RegularMaterialRasterBinCount)
@@ -131,6 +132,7 @@ class FEmitSceneStencilPS : public FNaniteGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, VisibleClustersSWHW)
 		SHADER_PARAMETER(FIntVector4, PageConstants)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, ClusterPageData)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, HierarchyBuffer)
 
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, ShadingMask)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<UlongType>, VisBuffer64)
@@ -170,6 +172,7 @@ class FEmitCustomDepthStencilPS : public FNaniteGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, VisibleClustersSWHW)
 		SHADER_PARAMETER(FIntVector4, PageConstants)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, ClusterPageData)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, HierarchyBuffer)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<UlongType>, VisBuffer64)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float>, CustomDepth)
 		SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D<uint2>, CustomStencil)
@@ -216,6 +219,7 @@ class FDepthExportCS : public FNaniteGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FNaniteRasterBinMeta>, RasterBinMeta)
 		SHADER_PARAMETER(FIntVector4, PageConstants)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, ClusterPageData)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, HierarchyBuffer)
 		SHADER_PARAMETER(FIntVector4, DepthExportConfig)
 		SHADER_PARAMETER(FUint32Vector4, ViewRect)
 		SHADER_PARAMETER(uint32, bWriteCustomStencil)
@@ -251,7 +255,8 @@ void EmitDepthTargets(
 	bool bDrawSceneViewsInOneNanitePass,
 	FRasterResults& RasterResults,
 	FRDGTextureRef SceneDepth,
-	FRDGTextureRef VelocityBuffer
+	FRDGTextureRef VelocityBuffer,
+	FRDGTextureRef FirstStageDepthBuffer
 )
 {
 	LLM_SCOPE_BYTAG(Nanite);
@@ -335,6 +340,7 @@ void EmitDepthTargets(
 		PassParameters->RasterBinMeta					= GraphBuilder.CreateSRV(RasterResults.RasterBinMeta);
 		PassParameters->PageConstants					= RasterResults.PageConstants;
 		PassParameters->ClusterPageData					= Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
+		PassParameters->HierarchyBuffer					= Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 		PassParameters->DepthExportConfig				= FIntVector4(PlatformConfig, SceneTexturesExtent.X, StencilDecalMask, Nanite::FGlobalResources::GetMaxVisibleClusters());
 		PassParameters->ViewRect						= FUint32Vector4((uint32)ViewRect.Min.X, (uint32)ViewRect.Min.Y, (uint32)ViewRect.Max.X, (uint32)ViewRect.Max.Y);
 		PassParameters->bWriteCustomStencil				= false;
@@ -382,6 +388,7 @@ void EmitDepthTargets(
 			PassParameters->PageConstants					= RasterResults.PageConstants;
 			PassParameters->VisBuffer64						= VisBuffer64;
 			PassParameters->ClusterPageData					= Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
+			PassParameters->HierarchyBuffer					= Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 			PassParameters->MeshPassIndex					= ENaniteMeshPass::BasePass;
 			PassParameters->RegularMaterialRasterBinCount	= Scene.NaniteRasterPipelines[ENaniteMeshPass::BasePass].GetRegularBinCount();
 			PassParameters->RenderTargets[0]				= FRenderTargetBinding(RasterResults.ShadingMask, ERenderTargetLoadAction::ELoad);
@@ -411,6 +418,7 @@ void EmitDepthTargets(
 			PassParameters->VisibleClustersSWHW			= GraphBuilder.CreateSRV(RasterResults.VisibleClustersSWHW);
 			PassParameters->PageConstants				= RasterResults.PageConstants;
 			PassParameters->ClusterPageData				= Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
+			PassParameters->HierarchyBuffer				= Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 			PassParameters->ShadingMask					= RasterResults.ShadingMask;
 			PassParameters->VisBuffer64					= VisBuffer64;
 			PassParameters->RenderTargets.DepthStencil	= FDepthStencilBinding
@@ -440,6 +448,52 @@ void EmitDepthTargets(
 			AddResummarizeHTilePass(GraphBuilder, SceneDepth);
 		}
 	}
+
+	// Also emit Nanite to first stage depth buffer, only if necessary for this frame.
+	// It is not perfect, nanite cluster will have been HZB culled against Niagara opaque meshes that are not in the FirstStage depth buffer, so there will be holes.
+	// Still an improvement for Niagara opaque particles colliding with depth buffer, and validated by artists.
+	// Only using the PS path right now until we can optimise for platforms supporting write through UAV.
+	if (FirstStageDepthBuffer)
+	{
+		FEmitSceneDepthPS::FPermutationDomain PermutationVectorPS;
+		PermutationVectorPS.Set<FEmitSceneDepthPS::FVelocityExportDim>(false);
+		PermutationVectorPS.Set<FEmitSceneDepthPS::FShadingMaskExportDim>(false);
+		PermutationVectorPS.Set<FEmitSceneDepthPS::FSkinningDim>(false);
+		auto  PixelShader = View.ShaderMap->GetShader<FEmitSceneDepthPS>(PermutationVectorPS);
+
+		auto* PassParameters = GraphBuilder.AllocParameters<FEmitSceneDepthPS::FParameters>();
+
+		PassParameters->View = View.GetShaderParameters();
+		PassParameters->Scene = View.GetSceneUniforms().GetBuffer(GraphBuilder);
+		PassParameters->InViews = GraphBuilder.CreateSRV(RasterResults.ViewsBuffer);
+		PassParameters->VisibleClustersSWHW = GraphBuilder.CreateSRV(RasterResults.VisibleClustersSWHW);
+		PassParameters->RasterBinMeta = GraphBuilder.CreateSRV(RasterResults.RasterBinMeta);
+		PassParameters->PageConstants = RasterResults.PageConstants;
+		PassParameters->VisBuffer64 = VisBuffer64;
+		PassParameters->ClusterPageData = Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
+		PassParameters->HierarchyBuffer = Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
+		PassParameters->MeshPassIndex = ENaniteMeshPass::BasePass;
+		PassParameters->RegularMaterialRasterBinCount = Scene.NaniteRasterPipelines[ENaniteMeshPass::BasePass].GetRegularBinCount();
+		PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(FirstStageDepthBuffer, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthWrite_StencilNop);
+
+		FPixelShaderUtils::AddFullscreenPass(
+			GraphBuilder,
+			View.ShaderMap,
+			RDG_EVENT_NAME("Emit Scene First Stage Depth"),
+			PixelShader,
+			PassParameters,
+			bDrawSceneViewsInOneNanitePass ? View.GetFamilyViewRect() : View.ViewRect,
+			TStaticBlendState<>::GetRHI(),
+			TStaticRasterizerState<>::GetRHI(),
+			TStaticDepthStencilState<true, CF_DepthNearOrEqual>::GetRHI()
+		);
+
+		if (GRHISupportsResummarizeHTile && GNaniteResummarizeHTile != 0)
+		{
+			// Resummarize HTile meta data if the RHI supports it
+			AddResummarizeHTilePass(GraphBuilder, FirstStageDepthBuffer);
+		}
+	}
 }
 
 FCustomDepthContext InitCustomDepthStencilContext(
@@ -456,24 +510,43 @@ FCustomDepthContext InitCustomDepthStencilContext(
 
 	check(CustomDepthTextures.IsValid());
 
-	const FIntPoint CustomDepthExtent = CustomDepthTextures.Depth->Desc.Extent;
-
 	FCustomDepthContext Output;
-	Output.InputDepth = CustomDepthTextures.Depth;
-	Output.InputStencilSRV = GraphBuilder.CreateSRV(FRDGTextureSRVDesc::CreateWithPixelFormat(CustomDepthTextures.Depth, PF_X24_G8));
 	Output.bComputeExport = UseComputeDepthExport() && GNaniteCustomDepthExportMethod == DepthExportCS;
 
 	if (Output.bComputeExport)
 	{
+		if (!CustomDepthTextures.Depth->HasBeenProduced())
+		{
+			AddClearDepthStencilPass(GraphBuilder, CustomDepthTextures.Depth, CustomDepthTextures.DepthAction, CustomDepthTextures.StencilAction);
+		}
+
+		Output.InputDepth = CustomDepthTextures.Depth;
+		Output.InputStencilSRV = GraphBuilder.CreateSRV(FRDGTextureSRVDesc::CreateWithPixelFormat(CustomDepthTextures.Depth, PF_X24_G8));
+
 		// We can output directly to the depth target using compute
 		Output.DepthTarget = CustomDepthTextures.Depth;
 		Output.StencilTarget = bWriteCustomStencil ? CustomDepthTextures.Depth : nullptr;
 	}
 	else
 	{
+		if (CustomDepthTextures.Depth->HasBeenProduced())
+		{
+			Output.InputDepth = CustomDepthTextures.Depth;
+			Output.InputStencilSRV = GraphBuilder.CreateSRV(FRDGTextureSRVDesc::CreateWithPixelFormat(CustomDepthTextures.Depth, PF_X24_G8));
+		}
+		else
+		{
+			// Custom depth buffer hasn't been produced (because no non-Nanite has been rendered to it), so just composite Nanite
+			// custom depth with blank 1x1 textures
+			const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
+			Output.InputDepth = SystemTextures.DepthDummy;
+			Output.InputStencilSRV = SystemTextures.StencilDummySRV;
+		}
+
 		// Since we cannot output the stencil ref from the pixel shader, we'll combine Nanite and non-Nanite custom depth/stencil
 		// into new, separate targets. Note that stencil test using custom stencil from this point will require tests to be
 		// performed manually in the pixel shader (see PostProcess materials, for example).
+		const FIntPoint CustomDepthExtent = CustomDepthTextures.Depth->Desc.Extent;
 		FRDGTextureDesc OutCustomDepthDesc = FRDGTextureDesc::Create2D(
 			CustomDepthExtent,
 			PF_DepthStencil,
@@ -513,7 +586,6 @@ void EmitCustomDepthStencilTargets(
 
 	FRDGTextureRef CustomDepth = CustomDepthContext.InputDepth;
 	FRDGTextureSRVRef CustomStencilSRV = CustomDepthContext.InputStencilSRV;
-	const FIntPoint CustomDepthExtent = CustomDepth->Desc.Extent;
 	const bool bWriteCustomStencil = CustomDepthContext.StencilTarget != nullptr;
 
 	if (CustomDepthContext.bComputeExport)
@@ -539,6 +611,7 @@ void EmitCustomDepthStencilTargets(
 
 		// Export depth
 		{
+			const FIntPoint CustomDepthExtent = CustomDepth->Desc.Extent;
 			const FIntVector DispatchDim = FComputeShaderUtils::GetGroupCount(ViewRect.Size(), kHTileSize);
 			const uint32 PlatformConfig = RHIGetHTilePlatformConfig(CustomDepthExtent.X, CustomDepthExtent.Y);
 
@@ -554,6 +627,7 @@ void EmitCustomDepthStencilTargets(
 			PassParameters->VisibleClustersSWHW		= GraphBuilder.CreateSRV(VisibleClustersSWHW);
 			PassParameters->PageConstants			= PageConstants;
 			PassParameters->ClusterPageData			= Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
+			PassParameters->HierarchyBuffer			= Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 			PassParameters->DepthExportConfig		= FIntVector4(PlatformConfig, CustomDepthExtent.X, 0, Nanite::FGlobalResources::GetMaxVisibleClusters());
 			PassParameters->ViewRect				= FUint32Vector4((uint32)ViewRect.Min.X, (uint32)ViewRect.Min.Y, (uint32)ViewRect.Max.X, (uint32)ViewRect.Max.Y);
 			PassParameters->bWriteCustomStencil		= bWriteCustomStencil;
@@ -601,6 +675,7 @@ void EmitCustomDepthStencilTargets(
 		PassParameters->PageConstants				= PageConstants;
 		PassParameters->VisBuffer64					= VisBuffer64;
 		PassParameters->ClusterPageData				= Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
+		PassParameters->HierarchyBuffer				= Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 		PassParameters->CustomDepth					= CustomDepth;
 		PassParameters->CustomStencil				= CustomStencilSRV;
 		PassParameters->RenderTargets[0]			= OutCustomStencil ? FRenderTargetBinding(OutCustomStencil, ERenderTargetLoadAction::ENoAction) : FRenderTargetBinding();

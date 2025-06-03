@@ -47,10 +47,21 @@ TConstArrayView<FAssetCategoryPath> UAssetDefinition_SoundWave::GetAssetCategori
 EAssetCommandResult UAssetDefinition_SoundWave::OpenAssets(const FAssetOpenArgs& OpenArgs) const
 {
 	IAudioEditorModule& AudioEditorModule = FModuleManager::LoadModuleChecked<IAudioEditorModule>( "AudioEditor" );
-	for (USoundWave* SoundWave : OpenArgs.LoadObjects<USoundWave>())
+
+	// Use a custom editor for soundwaves if one is registered except in restricted mode
+	// which currently does not support custom soundwave editors
+	if (AudioEditorModule.SoundWaveEditorOpen.IsBound() && !AudioEditorModule.IsRestrictedMode())
 	{
-		FSimpleAssetEditor::CreateEditor(EToolkitMode::Standalone, OpenArgs.ToolkitHost, SoundWave);
+		AudioEditorModule.SoundWaveEditorOpen.Execute(OpenArgs.LoadObjects<USoundWave>());
 	}
+	else // Otherwise open a default editor
+	{
+		for (USoundWave* SoundWave : OpenArgs.LoadObjects<USoundWave>())
+		{
+			FSimpleAssetEditor::CreateEditor(EToolkitMode::Standalone, OpenArgs.ToolkitHost, SoundWave);
+		}
+	}
+
 	return EAssetCommandResult::Handled;
 }
 

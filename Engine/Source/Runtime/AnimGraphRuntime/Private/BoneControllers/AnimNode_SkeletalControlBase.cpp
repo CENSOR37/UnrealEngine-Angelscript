@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "BoneControllers/AnimNode_SkeletalControlBase.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimTrace.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimStats.h"
@@ -16,14 +18,6 @@
 	DECLARE_LOG_CATEGORY_EXTERN(LogSkeletalControlBase, Log, All);
 #endif
 DEFINE_LOG_CATEGORY(LogSkeletalControlBase);
-
-// Macro to disable inlining of function calls within the statement that follows
-// e.g: UE_DONT_INLINE_CALL ThisFunctionCallWontBeInlined(Foo->ThisIsntInlinedEither());
-#if defined(__clang__) && defined(__has_cpp_attribute) && __has_cpp_attribute(clang::noinline)
-#define UE_DONT_INLINE_CALL [[clang::noinline]]
-#else
-#define UE_DONT_INLINE_CALL
-#endif
 
 /////////////////////////////////////////////////////
 // FAnimNode_SkeletalControlBase

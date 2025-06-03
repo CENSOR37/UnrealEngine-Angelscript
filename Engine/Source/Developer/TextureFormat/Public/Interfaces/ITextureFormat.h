@@ -6,6 +6,7 @@
 #include "PixelFormat.h"
 #include "Serialization/CompactBinary.h"
 
+class ITargetPlatformSettings;
 struct FTextureBuildSettings;
 class FChildTextureFormat;
 
@@ -64,24 +65,37 @@ static bool GetStreamingDisabledForNonVirtualTextureProperties(bool bInCubeMap, 
 
 
 
-// Extra data for an encoded texture. For "normal" textures (i.e. linear, without a packed mip tail), this must be
-// all zeroes.
+// Extra data for an encoded texture.
+// This is filled out by platform "child" formats that can potentially tile or otherwise
+// reorganize the mip data for use on the target platform. For platforms that use bog standard
+// "linear" texture data, this is mostly zeroes, but must still be "Valid" data returned by the
+// GetExtendedDataForTexture - notably the MipSizesInBytes.
 struct FEncodedTextureExtendedData
 {
 	// Copied from RHIDefinitions.h - we expose here to avoid the include.
 	static constexpr int32 MAX_TEXTURE_MIP_COUNT=15;
 
+	// Some platforms group the smallest mips in to a single bulk chunk of data. This is nonzero
+	// in such cases and the MipSizesInBytes array is truncated.
 	int32 NumMipsInTail = 0;
+
+	// ExtData is metadata the tiler passes through to the runtime.
 	uint32 ExtData = 0;
 	
+	// If true, the mip data can't be assumed to be linear.
+	bool bIsTiled = false;
+
 	// If true, this texture might change layouts if top mips are striped (i.e. LODBias is not zero).
 	bool bSensitiveToLODBias = false;
 	
 	// If bSensitiveToLODBias is set, this is the LODBias for this layout.
 	int8 LODBiasIfSensitive = 0;
 
-	// With packing/tiling, mip sizes are not trivially computable. Not that these sizes must NOT be
-	// used for mips prior to tiling. For those, FEncodedTextureDescription::GetMipSizeInBytes().
+	// All generators of this structure are required to fill this structure out even if they are
+	// default linear sizes. For non linear textures these are not trivially calculatable.
+	// Also note that if the texture is sensitive to LODBias with respect to tiling, the indeces in this
+	// array that are for mips that would be stripped are present but should be ignored as they don't 
+	// represent anything we can accurately calculate.
 	TArray<uint64, TInlineAllocator<MAX_TEXTURE_MIP_COUNT>> MipSizesInBytes;
 };
 
@@ -95,6 +109,9 @@ struct FEncodedTextureExtendedData
 * "Inline" textures are loaded with the texture asset, and streaming textures are loaded on demand.
 * Generally, 7 of the smallest mips are inlined, however some platforms pack a lot of mips in to a single
 * allocation ("packed mip tail" = NumMipsInTail). Those mips must all be inlined.
+*
+* This function is used primarily for determining where to put mips in the DDC. Runtime inlining is subject
+* to further constraints and must use the GetNumNonStreamingMipsDirect() function.
 * 
 * InNumMips			    The total mips that the texture contains.
 * InExtendedData	    If the texture is being built for a platform that provides extended data, pass it
@@ -127,6 +144,56 @@ static int32 GetNumStreamingMipsDirect(int32 InNumMips, bool bInCubeMap, bool bI
 	}
 	return NumStreamingMips;
 }
+
+/**
+	Return how many mips need to be inlined for the given texture properties. This pays attention to runtime
+	size restrictions and should be used for serializing cooked data.
+
+	InNumMips, InTopMipSizeX, InTopMipSizeY must all be sizes _before_ any LOD stripping during cook, with the expectation
+	that the returned value is verified against the remaining mip count after LOD stripping.
+
+	This function is not valid if streaming is disabled for the texture.
+*/
+static int32 GetNumNonStreamingMipsDirect(int32 InNumMips, int32 InTopMipSizeX, int32 InTopMipSizeY, EPixelFormat InPixelFormat, int32 InNumMipsInTail, int32 InNumInlineDerivedMips)
+{
+	if (InNumMips <= 1)
+	{
+		return InNumMips;
+	}
+
+	int32 NumNonStreamingMips = 1;
+
+	// Take the min resident limit into account.
+	if (InNumMipsInTail)
+	{
+		// If we have a tail, it can't be broken up so the whole thing must be non streaming.
+		NumNonStreamingMips = FMath::Max(NumNonStreamingMips, InNumMipsInTail);
+	}
+	NumNonStreamingMips = FMath::Max(NumNonStreamingMips, InNumInlineDerivedMips);
+	NumNonStreamingMips = FMath::Min(NumNonStreamingMips, InNumMips);
+
+	if ( RequiresBlock4Alignment(InPixelFormat) )
+	{
+		// ensure the top non-streamed mip (and all streamed mips) size is >= BlockSize (and a multiple of block size!)
+			
+		// note: this is not right for non pow 2; NeverStream should set !bIsStreamingPossible in that case
+		if ( FMath::IsPowerOfTwo(InTopMipSizeX) && FMath::IsPowerOfTwo(InTopMipSizeY) )
+		{
+			// This is not right for textures smaller than 4x4, however such textures are already non-streaming due to
+			// NumInlineDerivedMips (which is functionally hard coded to 7).
+			NumNonStreamingMips = FMath::Max<int32>(NumNonStreamingMips, InNumMips - FPlatformMath::FloorLog2(InTopMipSizeX / 4));
+			NumNonStreamingMips = FMath::Max<int32>(NumNonStreamingMips, InNumMips - FPlatformMath::FloorLog2(InTopMipSizeY / 4));
+		}
+		else
+		{
+			// should never get here as streaming should be disabled in this case, so we should not hit this branch, but it's not reliable
+			NumNonStreamingMips = InNumMips;
+		}
+	}
+
+	return NumNonStreamingMips;
+}
+
 
 // Everything necessary to know the memory layout for an encoded untiled unpacked texture (i.e. enough information
 // to describe the texture entirely to a PC hardware API).
@@ -267,9 +334,29 @@ struct FEncodedTextureDescription
 		return WidthInBlocks * GPixelFormats[PixelFormat].BlockBytes;
 	}
 
+	// This is the number of streaming mips without any restrictions associated with block size alignment. It's used
+	// primarily for where mips go in the DDC.
 	int32 GetNumStreamingMips(const FEncodedTextureExtendedData* InExtendedData, const FTextureEngineParameters& InEngineParameters) const
 	{
 		return GetNumStreamingMipsDirect(NumMips, bCubeMap, bVolumeTexture, bTextureArray, InExtendedData, InEngineParameters);
+	}
+
+	// This is the number of nonstreaming mips that works for cooking and thus is aware of block alignment concerns for runtime use.
+	// Only call this if streaming is possible.
+	int32 GetNumNonStreamingMips(const FEncodedTextureExtendedData* InExtendedData, const FTextureEngineParameters& InEngineParameters)
+	{
+		return GetNumNonStreamingMipsDirect(NumMips, TopMipSizeX, TopMipSizeY, PixelFormat, InExtendedData ? InExtendedData->NumMipsInTail : 0, InEngineParameters.NumInlineDerivedMips);
+	}
+
+	// Fills out the given array with linear mip sizes for the number of mips this texture has. These sizes are only valid
+	// if the texture is linear and has no packed mip tail (i.e. no associated FEncodedTextureExtendedData).
+	void GetLinearMipSizesInBytes(TArray<uint64, TInlineAllocator<FEncodedTextureExtendedData::MAX_TEXTURE_MIP_COUNT>>& OutMipSizesInBytes) const
+	{
+		OutMipSizesInBytes.SetNumUninitialized(NumMips);
+		for (int32 MipIndex = 0; MipIndex < NumMips; MipIndex++)
+		{
+			OutMipSizesInBytes[MipIndex] = GetMipSizeInBytes(MipIndex);
+		}
 	}
 
 	// Convenience function for iterating over the encoded mips when you need to know how many mips are represented. Use as:
@@ -422,7 +509,7 @@ public:
 		Exposes whether the format supports the fast/final encode speed switching in project settings. 
 		Needs the Format so that we can thunk through the child texture formats correctly.
 	*/
-	virtual bool SupportsEncodeSpeed(FName Format) const
+	virtual bool SupportsEncodeSpeed(FName Format, const ITargetPlatformSettings* TargetPlatform) const
 	{
 		return false;
 	}
@@ -518,9 +605,11 @@ public:
 	* for textures that have been transformed in some way for a platform. LODBias is needed because in some cases the tiling
 	* changes based on the top mip actually given to the hardware.
 	*/
-	virtual FEncodedTextureExtendedData GetExtendedDataForTexture(const FEncodedTextureDescription& InTextureDescription, int8 InLODBias) const
+	[[nodiscard]] virtual FEncodedTextureExtendedData GetExtendedDataForTexture(const FEncodedTextureDescription& InTextureDescription, int8 InLODBias) const
 	{
-		return FEncodedTextureExtendedData();
+		FEncodedTextureExtendedData ExtendedData;
+		InTextureDescription.GetLinearMipSizesInBytes(ExtendedData.MipSizesInBytes);
+		return ExtendedData;
 	}
 
 	// Return true if this format can decode the given pixel format to one of the ERawImageFormats.
@@ -602,6 +691,7 @@ public:
 	 * An object produced by PrepareTiling and used by SetTiling and CompressImageTiled.
 	 * This is used as an inheritance base for tiling formats to add their own information.
 	 */
+	
 	struct FTilerSettings
 	{
 	};
@@ -617,6 +707,7 @@ public:
 	 * @param Tiler The tiler settings.
 	 * @returns true on success, false otherwise.
 	 */
+	UE_DEPRECATED(5.6, "Tiling compressors will no longer be supported; compress the mip entirely via CompressImage(Ex) and UE will tile the image afterwards")
 	virtual bool CompressImageTiled(
 		const FImage* Images,
 		uint32 NumImages,
@@ -637,6 +728,7 @@ public:
 	 * @returns true if tiling is supported, false if it must be done by the caller
 	 *
 	 */
+	UE_DEPRECATED(5.6, "Tiling compressors will no longer be supported; compress the mip entirely via CompressImage(Ex) and UE will tile the image afterwards")
 	virtual bool SupportsTiling() const
 	{
 		return false;
@@ -652,6 +744,7 @@ public:
 	 * @param OutCompressedImage The image to tile.
 	 * @returns true on success, false otherwise.
 	 */
+	UE_DEPRECATED(5.6, "Tiling compressors will no longer be supported; compress the mip entirely via CompressImage(Ex) and UE will tile the image afterwards")
 	virtual bool PrepareTiling(
 		const FImage* Images,
 		const uint32 NumImages,
@@ -674,6 +767,7 @@ public:
 	 * @param NumBlocks The number of blocks.
 	 * @returns true on success, false otherwise.
 	 */
+	UE_DEPRECATED(5.6, "Tiling compressors will no longer be supported; compress the mip entirely via CompressImage(Ex) and UE will tile the image afterwards")
 	virtual bool SetTiling(
 		const FTextureBuildSettings& BuildSettings,
 		TSharedPtr<FTilerSettings>& TilerSettings,
@@ -691,6 +785,7 @@ public:
 	 * @param BuildSettings Build settings.
 	 * @param TilerSettings The tiler settings object to release.
 	 */
+	UE_DEPRECATED(5.6, "Tiling compressors will no longer be supported; compress the mip entirely via CompressImage(Ex) and UE will tile the image afterwards")
 	virtual void ReleaseTiling(const FTextureBuildSettings& BuildSettings, TSharedPtr<FTilerSettings>& TilerSettings) const
 	{
 		unimplemented();

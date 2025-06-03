@@ -7,6 +7,7 @@
 #include <android/api-level.h>
 #include "GenericPlatform/ICursor.h"
 #include "GenericPlatform/IInputInterface.h"
+#include "GenericPlatform/GenericInputDeviceMap.h"
 #include "Math/Vector.h"
 #include "Math/Vector2D.h"
 #include "Math/Color.h"
@@ -73,6 +74,12 @@ enum
 };
 #endif // __ANDROID_API__ < 13
 
+enum InputDeviceType
+{
+	UnknownInputDeviceType,
+	TouchScreen,
+	GameController,
+};
 
 enum TouchType
 {
@@ -81,9 +88,17 @@ enum TouchType
 	TouchEnded,
 };
 
+enum class InputDeviceStateEvent
+{
+	Added = 0,
+	Removed,
+	Changed
+};
+
 enum MappingState
 {
 	Unassigned = 0,
+	ToActivate,
 	ToValidate,
 	Valid
 };
@@ -105,54 +120,25 @@ enum ButtonRemapType
 	PS5New
 };
 
-struct FAndroidInputDeviceInfo {
-	int32 DeviceId;
-	int32 VendorId;
-	int32 ProductId;
-	int32 ControllerId;
-	FString Name;
-	FString Descriptor;
-	int32 FeedbackMotorCount;
-};
-
-struct FAndroidGamepadDeviceMapping
+struct FAndroidInputDeviceInfo 
 {
-	// Information for this mapped device
-	FAndroidInputDeviceInfo DeviceInfo;
+	FAndroidInputDeviceInfo()
+	{
+		Descriptor.Empty();
+	}
 
-	// State of mapping
-	MappingState DeviceState;
+	int32 DeviceId = 0;
+	int32 VendorId = 0;
+	int32 ProductId = 0;
+	int32 ControllerId = 0;
+	FName Name;
+	FString Descriptor;
+	int32 FeedbackMotorCount = 0;
+	bool IsExternal = false;
 
-	// Type of controller
-	ControllerClassType ControllerClass;
-
-	// Type of button remapping to use
-	ButtonRemapType ButtonRemapping;
-
-	// Sets the analog range of the trigger minimum (normally 0).  Final value is mapped as (input - Minimum) / (1 - Minimum) to [0,1] output.
-	float LTAnalogRangeMinimum;
-	float RTAnalogRangeMinimum;
-
-	// Device supports hat as dpad
-	bool bSupportsHat;
-
-	// Device uses threshold to send button pressed events.
-	bool bTriggersUseThresholdForClick;
-
-	// Map L1 and R1 to LTRIGGER and RTRIGGER
-	bool bMapL1R1ToTriggers;
-
-	// Map Z and RZ to LTAnalog and RTAnalog
-	bool bMapZRZToTriggers;
-
-	// Right stick on Z/RZ
-	bool bRightStickZRZ;
-
-	// Right stick on RX/RY
-	bool bRightStickRXRY;
-
-	// Map RX and RY to LTAnalog and RTAnalog
-	bool bMapRXRYToTriggers;
+	InputDeviceType DeviceType = InputDeviceType::UnknownInputDeviceType;
+	MappingState DeviceState = MappingState::Unassigned;
+	int32 DataIndex = -1; // -1 = invalid
 };
 
 struct TouchInput
@@ -196,6 +182,63 @@ struct FAndroidControllerVibeState
 	double LastVibeUpdateTime;
 };
 
+struct FAndroidGamepadDeviceMapping
+{
+	FAndroidGamepadDeviceMapping()
+	{
+		ResetRuntimeData();
+	}
+
+	FAndroidGamepadDeviceMapping(const FName DeviceName)
+	{
+		Init(DeviceName);
+	}
+
+	void Init(const FName DeviceName);
+
+	void ResetRuntimeData()
+	{
+		FMemory::Memset(OldControllerData, 0);
+		FMemory::Memset(NewControllerData, 0);
+		FMemory::Memset(ControllerVibeState, 0);
+	}
+
+	// Type of controller
+	ControllerClassType ControllerClass = ControllerClassType::Generic;
+
+	// Type of button remapping to use
+	ButtonRemapType ButtonRemapping = ButtonRemapType::Normal;
+
+	// Sets the analog range of the trigger minimum (normally 0).  Final value is mapped as (input - Minimum) / (1 - Minimum) to [0,1] output.
+	float LTAnalogRangeMinimum = .0f;
+	float RTAnalogRangeMinimum = .0f;
+
+	// Device supports hat as dpad
+	bool SupportsHat = true;
+
+	// Device uses threshold to send button pressed events.
+	bool TriggersUseThresholdForClick = false;
+
+	// Map L1 and R1 to LTRIGGER and RTRIGGER
+	bool MapL1R1ToTriggers = false;
+
+	// Map Z and RZ to LTAnalog and RTAnalog
+	bool MapZRZToTriggers = false;
+
+	// Right stick on Z/RZ
+	bool RightStickZRZ = true;
+
+	// Right stick on RX/RY
+	bool RightStickRXRY = false;
+
+	// Map RX and RY to LTAnalog and RTAnalog
+	bool MapRXRYToTriggers = false;
+
+	FAndroidControllerData OldControllerData;
+	FAndroidControllerData NewControllerData;
+	FAndroidControllerVibeState ControllerVibeState;
+};
+
 enum FAndroidMessageType
 {
 	MessageType_KeyDown,
@@ -211,12 +254,12 @@ struct FDeferredAndroidMessage
 	{
 		struct
 		{
-			int32 keyId;
-			int32 unichar;
-			uint32 modifier;
-			bool  isRepeat;
+			int32 keyId{};
+			int32 unichar{};
+			uint32 modifier{};
+			bool isRepeat{};
 		}
-		KeyEventData;
+		KeyEventData{};
 
 	};
 };
@@ -250,12 +293,15 @@ public:
 	static void ResetGamepadAssignments();
 	static void ResetGamepadAssignmentToController(int32 ControllerId);
 	static bool IsControllerAssignedToGamepad(int32 ControllerId);
-	static FString GetGamepadControllerName(int32 ControllerId);
+	static const FInputDeviceId GetMappedInputDeviceId(int32 ControllerId);
+	static const FName GetGamepadControllerName(int32 ControllerId);
+
+	static void HandleInputDeviceStateEvent(int32 DeviceId, InputDeviceStateEvent StateEvent, InputDeviceType DeviceType);
 
 	static void JoystickAxisEvent(int32 deviceId, int32 axisId, float axisValue);
 	static void JoystickButtonEvent(int32 deviceId, int32 buttonId, bool buttonDown);
 
-	static int32 GetAlternateKeyEventForMouse(int32 deviceID, int32 buttonID);
+	static int32 GetAlternateKeyEventForMouse(int32 deviceId, int32 buttonId);
 	static void MouseMoveEvent(int32 deviceId, float absoluteX, float absoluteY, float deltaX, float deltaY);
 	static void MouseWheelEvent(int32 deviceId, float wheelDelta);
 	static void MouseButtonEvent(int32 deviceId, int32 buttonId, bool buttonDown);
@@ -287,23 +333,28 @@ private:
 
 	FAndroidInputInterface( const TSharedRef< FGenericApplicationMessageHandler >& InMessageHandler, const TSharedPtr< ICursor >& InCursor);
 
+	static bool GetInputDeviceByDeviceId(int32 DeviceId, FAndroidInputDeviceInfo** OutDeviceInfo, FAndroidGamepadDeviceMapping** OutDeviceData = nullptr);
+	static bool GetInputDeviceByControllerId(int32 ControllerId, FAndroidInputDeviceInfo** OutDeviceInfo, FAndroidGamepadDeviceMapping** OutDeviceData = nullptr);
+	
+	static void MapControllerToPlayer(const FString& ControllerDesciptor, EInputDeviceConnectionState State);
+	static void AddPendingInputDevice(int32 DeviceId, InputDeviceType DeviceType);
+	static void RemoveInputDevice(int32 DeviceId);
+	static void DumpInputDevices();
+
 public:
 
-	FAndroidGamepadDeviceMapping* GetDeviceMapping(int32 ControllerId);
+	ControllerClassType GetControllerClass(int32 ControllerId) const;
 
 private:
 
-	/** Get controller index corresponding to deviceId (assigns and queries type if new) */
-	static int32 GetControllerIndex(int32 deviceId);
-
-	/** Find controller index corresponding to validated deviceId (returns -1 if not found) */
-	static int32 FindExistingDevice(int32 deviceId);
+	/** Find controller ID(index) corresponding to validated deviceId (returns -1 if not found) */
+	static int32 FindControllerId(int32 DeviceId);
 
 	/** Push Vibration changes to the main device */
 	void UpdateVibeMotors();
 
 	/** Push Vibration changes to the controller */
-	void UpdateControllerVibeMotors(int32 ControllerId);
+	void UpdateControllerVibeMotors(int32 DeviceId, ControllerClassType ControllerClass, FAndroidControllerVibeState& State);
 
 	struct MotionData
 	{
@@ -353,11 +404,16 @@ private:
 	// should we allow controllers to send Android_Back and Android_Menu events
 	static bool bBlockAndroidKeysOnControllers;
 
-	static FAndroidGamepadDeviceMapping DeviceMapping[MAX_NUM_CONTROLLERS];
-
-	static FAndroidControllerData OldControllerData[MAX_NUM_CONTROLLERS];
-	static FAndroidControllerData NewControllerData[MAX_NUM_CONTROLLERS];
-	static FAndroidControllerVibeState ControllerVibeState[MAX_NUM_CONTROLLERS];
+	static TInputDeviceMap<FString> InternalDeviceIdMappings;
+	static TArray<int32/*Android DeviceId*/> GameControllerIdMapping;
+	static TMap<int32/*Android deviceId*/, FAndroidInputDeviceInfo> InputDeviceInfoMap;
+	static TMap<FInputDeviceId, FAndroidGamepadDeviceMapping> GameControllerDataMap;
+	
+	static FName InputClassName_DefaultMobileTouch;
+	static FName InputClassName_DefaultGamepad;
+	// The following two vars should be FName. Waiting for a refactoring of the FInputDeviceScope's ctor
+	static FString HardwareDeviceIdentifier_DefaultMobileTouch;
+	static FString HardwareDeviceIdentifier_DefaultGamepad;
 
 	static FGamepadKeyNames::Type ButtonMapping[MAX_NUM_CONTROLLER_BUTTONS];
 

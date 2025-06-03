@@ -546,7 +546,7 @@ template <typename T> struct TRemovePointer<T*> { typedef T Type; };
  * const object, because we would prefer to be informed when MoveTemp will have no effect.
  */
 template <typename T>
-UE_INTRINSIC_CAST FORCEINLINE constexpr std::remove_reference_t<T>&& MoveTemp(T&& Obj) noexcept
+UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr std::remove_reference_t<T>&& MoveTemp(T&& Obj) noexcept
 {
 	using CastType = std::remove_reference_t<T>;
 
@@ -564,7 +564,7 @@ UE_INTRINSIC_CAST FORCEINLINE constexpr std::remove_reference_t<T>&& MoveTemp(T&
  * where you can but not stop compilation.
  */
 template <typename T>
-UE_INTRINSIC_CAST FORCEINLINE constexpr std::remove_reference_t<T>&& MoveTempIfPossible(T&& Obj) noexcept
+UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr std::remove_reference_t<T>&& MoveTempIfPossible(T&& Obj) noexcept
 {
 	using CastType = std::remove_reference_t<T>;
 	return (CastType&&)Obj;
@@ -610,13 +610,13 @@ FORCEINLINE constexpr std::decay_t<T> CopyTempIfNecessary(T&& Val)
  * This is UE's equivalent of std::forward.
  */
 template <typename T>
-UE_INTRINSIC_CAST FORCEINLINE constexpr T&& Forward(std::remove_reference_t<T>& Obj) noexcept
+UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr T&& Forward(std::remove_reference_t<T>& Obj) noexcept
 {
 	return (T&&)Obj;
 }
 
 template <typename T>
-UE_INTRINSIC_CAST FORCEINLINE constexpr T&& Forward(std::remove_reference_t<T>&& Obj) noexcept
+UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE constexpr T&& Forward(std::remove_reference_t<T>&& Obj) noexcept
 {
 	return (T&&)Obj;
 }
@@ -625,14 +625,24 @@ UE_INTRINSIC_CAST FORCEINLINE constexpr T&& Forward(std::remove_reference_t<T>&&
  * Swap two values.  Assumes the types are trivially relocatable.
  */
 template <typename T>
-inline void Swap(T& A, T& B)
+constexpr inline void Swap(T& A, T& B)
 {
+	// std::is_swappable isn't correct here, because we allow bitwise swapping of types containing e.g. const and reference members,
+	// but we don't want to allow swapping of types which are UE_NONCOPYABLE or equivalent.  We also allow bitwise swapping of arrays, so
+	// extents should be removed first.
+	static_assert(std::is_move_constructible_v<std::remove_all_extents_t<T>>, "Cannot swap non-movable types");
+
 	if constexpr (TUseBitwiseSwap<T>::Value)
 	{
-		TTypeCompatibleBytes<T> Temp;
-		*(TTypeCompatibleBytes<T>*)&Temp = *(TTypeCompatibleBytes<T>*)&A;
-		*(TTypeCompatibleBytes<T>*)&A    = *(TTypeCompatibleBytes<T>*)&B;
-		*(TTypeCompatibleBytes<T>*)&B    = *(TTypeCompatibleBytes<T>*)&Temp;
+		struct FAlignedBytes
+		{
+			alignas(T) char Bytes[sizeof(T)];
+		};
+
+		FAlignedBytes Temp;
+		*(FAlignedBytes*)&Temp = *(FAlignedBytes*)&A;
+		*(FAlignedBytes*)&A    = *(FAlignedBytes*)&B;
+		*(FAlignedBytes*)&B    = *(FAlignedBytes*)&Temp;
 	}
 	else
 	{
@@ -643,7 +653,7 @@ inline void Swap(T& A, T& B)
 }
 
 template <typename T>
-inline void Exchange(T& A, T& B)
+constexpr void Exchange(T& A, T& B)
 {
 	Swap(A, B);
 }
@@ -773,7 +783,7 @@ template <
 	typename Base
 	UE_REQUIRES(std::is_convertible_v<std::remove_reference_t<T>*, const volatile Base*>)
 >
-UE_INTRINSIC_CAST FORCEINLINE decltype(auto) ForwardAsBase(std::remove_reference_t<T>& Obj)
+UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE decltype(auto) ForwardAsBase(std::remove_reference_t<T>& Obj)
 {
 	return (TCopyQualifiersAndRefsFromTo_T<T&&, Base>)Obj;
 }
@@ -783,7 +793,7 @@ template <
 	typename Base
 	UE_REQUIRES(std::is_convertible_v<std::remove_reference_t<T>*, const volatile Base*>)
 >
-UE_INTRINSIC_CAST FORCEINLINE decltype(auto) ForwardAsBase(std::remove_reference_t<T>&& Obj)
+UE_INTRINSIC_CAST UE_NODEBUG FORCEINLINE decltype(auto) ForwardAsBase(std::remove_reference_t<T>&& Obj)
 {
 	return (TCopyQualifiersAndRefsFromTo_T<T&&, Base>)Obj;
 }

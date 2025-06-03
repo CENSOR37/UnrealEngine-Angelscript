@@ -12,6 +12,7 @@ namespace UnrealBuildTool.Rules
 				new string[]
 				{
 					"Chaos",
+					"ComputeFramework",
 					"Core",
 					"CoreUObject",
 					"DeveloperSettings",
@@ -27,10 +28,10 @@ namespace UnrealBuildTool.Rules
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
 				{
-					"ComputeFramework",
 					"PCGCompute",
 					"Renderer",
 					"Voronoi",
+					"Json"
 				});
 
 			if (Target.bBuildEditor == true)
@@ -44,7 +45,6 @@ namespace UnrealBuildTool.Rules
 					});
 			}
 
-			bDisableAutoRTFMInstrumentation = true;
 		}
 	}
 }

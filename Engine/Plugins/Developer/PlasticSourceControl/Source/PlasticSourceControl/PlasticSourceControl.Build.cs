@@ -11,12 +11,15 @@ public class PlasticSourceControl : ModuleRules
 			{
 				"Core",
 				"CoreUObject",
+				"Engine",
 				"Slate",
 				"SlateCore",
 				"InputCore",
 				"UnrealEd",
 				"LevelEditor",
+				"DesktopPlatform",
 				"SourceControl",
+				"SourceControlWindows",
 				"XmlParser",
 				"Projects",
 				"AssetRegistry",
@@ -26,6 +29,6 @@ public class PlasticSourceControl : ModuleRules
 			}
 		);
 
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 	}
 }

@@ -8,22 +8,27 @@
 #include "Iris/Core/IrisProfiler.h"
 #include "Iris/Core/NetObjectReference.h"
 
-#include "Net/Core/Trace/NetTrace.h"
-#include "Net/Core/Misc/NetConditionGroupManager.h"
 #include "Net/Core/Connection/NetEnums.h"
+#include "Net/Core/Misc/NetConditionGroupManager.h"
 #include "Net/Core/NetToken/NetToken.h"
+#include "Net/Core/Trace/NetTrace.h"
 
 #include "Iris/ReplicationState/ReplicationStateUtil.h"
+
 #include "Iris/ReplicationSystem/ChangeMaskCache.h"
-#include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
-#include "Iris/ReplicationSystem/Filtering/ReplicationFiltering.h"
 #include "Iris/ReplicationSystem/ReplicationBridge.h"
 #include "Iris/ReplicationSystem/ReplicationOperationsInternal.h"
 #include "Iris/ReplicationSystem/ReplicationReader.h"
+#include "Iris/ReplicationSystem/ReplicationSystemDelegates.h"
 #include "Iris/ReplicationSystem/ReplicationSystemInternal.h"
 #include "Iris/ReplicationSystem/ReplicationSystemTypes.h"
 #include "Iris/ReplicationSystem/ReplicationTypes.h"
 #include "Iris/ReplicationSystem/ReplicationWriter.h"
+
+#include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
+#include "Iris/ReplicationSystem/Filtering/ReplicationFiltering.h"
+
+#include "Iris/DataStream/DataStreamManager.h"
 #include "Iris/Serialization/InternalNetSerializationContext.h"
 #include "Iris/Serialization/NetBitStreamWriter.h"
 #include "Iris/Serialization/NetSerializer.h"
@@ -59,6 +64,7 @@ public:
 	UReplicationSystem* ReplicationSystem;
 	FNetTokenStore* NetTokenStore;
 	FReplicationSystemInternal ReplicationSystemInternal;
+	FReplicationSystemDelegates Delegates;
 	uint64 IrisDebugHelperDummy = 0U;
 	FNetObjectGroupHandle NotReplicatedNetObjectGroupHandle;
 	FNetObjectGroupHandle NetGroupOwnerNetObjectGroupHandle;
@@ -68,6 +74,12 @@ public:
 
 	FName MetricNameTotalRootObjects;
 	FName MetricNameTotalSubObjects;
+	FName MetricNameAvgPendingObjectCount;
+	FName MetricNameMaxPendingObjectCount;
+	FName MetricNameAvgPendingDependentObjectCount;
+	FName MetricNameMaxPendingDependentObjectCount;
+	FName MetricNameAvgHugeObjectSendQueue;
+	FName MetricNameMaxHugeObjectSendQueue;
 
 	explicit FReplicationSystemImpl(UReplicationSystem* InReplicationSystem, const UReplicationSystem::FReplicationSystemParams& Params)
 	: ReplicationSystem(InReplicationSystem)
@@ -83,6 +95,12 @@ public:
 	{
 		MetricNameTotalRootObjects = TEXT("TotalSubObjects");
 		MetricNameTotalSubObjects = TEXT("TotalRootObjects");
+		MetricNameAvgPendingObjectCount = TEXT("AvgPendingObjectCount");
+		MetricNameMaxPendingObjectCount = TEXT("MaxPendingObjectCount");
+		MetricNameAvgPendingDependentObjectCount = TEXT("AvgPendingDependentObjectCount");
+		MetricNameMaxPendingDependentObjectCount = TEXT("MaxPendingDependentObjectCount");
+		MetricNameAvgHugeObjectSendQueue = TEXT("AvgHugeObjectSendQueue");
+		MetricNameMaxHugeObjectSendQueue = TEXT("MaxHugeObjectSendQueue");
 	}
 
 	~FReplicationSystemImpl()
@@ -111,9 +129,9 @@ public:
 		const uint32 ReplicationSystemId = ReplicationSystem->GetId();
 
 		// Verify that we got a NetTokenStore and that it is configured as we expect.
-		bool bHasValidNetTokenStore = ensureAlwaysMsgf(Params.NetTokenStore, TEXT("ReplicationSystem cannot be initialized without a valid NetTokenStore"));
-		bHasValidNetTokenStore = bHasValidNetTokenStore && ensureAlwaysMsgf(Params.NetTokenStore->GetDataStore<FStringTokenStore>(), TEXT("ReplicationSystem cannot be initialized without a StringTokenStore"));
-		bHasValidNetTokenStore = bHasValidNetTokenStore && ensureAlwaysMsgf(Params.NetTokenStore->GetDataStore<FNameTokenStore>(), TEXT("ReplicationSystem cannot be initialized without a NameTokenStore"));
+		bool bHasValidNetTokenStore = ensureMsgf(Params.NetTokenStore, TEXT("ReplicationSystem cannot be initialized without a valid NetTokenStore"));
+		bHasValidNetTokenStore = bHasValidNetTokenStore && ensureMsgf(Params.NetTokenStore->GetDataStore<FStringTokenStore>(), TEXT("ReplicationSystem cannot be initialized without a StringTokenStore"));
+		bHasValidNetTokenStore = bHasValidNetTokenStore && ensureMsgf(Params.NetTokenStore->GetDataStore<FNameTokenStore>(), TEXT("ReplicationSystem cannot be initialized without a NameTokenStore"));
 
 		if (!bHasValidNetTokenStore)
 		{
@@ -132,6 +150,7 @@ public:
 			NetRefHandleManager.Init(NetRefHandleManagerInitParams);
 
 			NetRefHandleManager.GetOnMaxInternalNetRefIndexIncreasedDelegate().AddRaw(this, &FReplicationSystemImpl::OnMaxInternalNetRefIndexIncreased);
+			NetRefHandleManager.GetOnInternalNetRefIndicesFreedDelegate().AddRaw(this, &FReplicationSystemImpl::OnInternalNetRefIndicesFreed);
 		}
 
 		// Note that Params.MaxReplicatedObjectCount was just a suggestion for the NetRefHandleManager.
@@ -183,16 +202,10 @@ public:
 		}		
 
 		{
-			FNetCullDistanceOverrides& NetCullDistanceOverrides = ReplicationSystemInternal.GetNetCullDistanceOverrides();
-			FNetCullDistanceOverridesInitParams InitParams;
-			InitParams.MaxInternalNetRefIndex = CurrentMaxInternalNetRefIndex;
-			NetCullDistanceOverrides.Init(InitParams);
-		}
-
-		{
 			FWorldLocations& WorldLocations = ReplicationSystemInternal.GetWorldLocations();
 			FWorldLocationsInitParams InitParams;
 			InitParams.MaxInternalNetRefIndex = CurrentMaxInternalNetRefIndex;
+			InitParams.ReplicationSystem = ReplicationSystem;
 			WorldLocations.Init(InitParams);
 		}
 	
@@ -316,6 +329,7 @@ public:
 		}
 
 		ReplicationSystemInternal.GetNetRefHandleManager().GetOnMaxInternalNetRefIndexIncreasedDelegate().RemoveAll(this);
+		ReplicationSystemInternal.GetNetRefHandleManager().GetOnInternalNetRefIndicesFreedDelegate().RemoveAll(this);
 		ReplicationSystemInternal.GetNetRefHandleManager().Deinit();
 	}
 
@@ -323,13 +337,18 @@ public:
 	{
 		ReplicationSystemInternal.GetReplicationStateStorage().OnMaxInternalNetRefIndexIncreased(NewMaxInternalIndex);
 		ReplicationSystemInternal.GetGroups().OnMaxInternalNetRefIndexIncreased(NewMaxInternalIndex);
-		ReplicationSystemInternal.GetNetCullDistanceOverrides().OnMaxInternalNetRefIndexIncreased(NewMaxInternalIndex);
 		ReplicationSystemInternal.GetWorldLocations().OnMaxInternalNetRefIndexIncreased(NewMaxInternalIndex);
 		ReplicationSystemInternal.GetDeltaCompressionBaselineInvalidationTracker().OnMaxInternalNetRefIndexIncreased(NewMaxInternalIndex);
 		ReplicationSystemInternal.GetDeltaCompressionBaselineManager().OnMaxInternalNetRefIndexIncreased(NewMaxInternalIndex);
 		ReplicationSystemInternal.GetFiltering().OnMaxInternalNetRefIndexIncreased(NewMaxInternalIndex);
 		ReplicationSystemInternal.GetConditionals().OnMaxInternalNetRefIndexIncreased(NewMaxInternalIndex);
 		ReplicationSystemInternal.GetPrioritization().OnMaxInternalNetRefIndexIncreased(NewMaxInternalIndex);
+	}
+
+	void OnInternalNetRefIndicesFreed(const TConstArrayView<FInternalNetRefIndex>& FreedIndices)
+	{
+		ReplicationSystemInternal.GetFiltering().OnInternalNetRefIndicesFreed(FreedIndices);
+		ReplicationSystemInternal.GetConditionals().OnInternalNetRefIndicesFreed(FreedIndices);
 	}
 
 	void StartPreSendUpdate()
@@ -365,6 +384,9 @@ public:
 		// Reset baseline invalidation
 		ReplicationSystemInternal.GetDeltaCompressionBaselineInvalidationTracker().PostSendUpdate();
 
+		// Reset dirty info list for the next frame
+		ReplicationSystemInternal.GetWorldLocations().PostSendUpdate();
+
 		// Tell systems we finished PostSendUpdate
 		ReplicationSystemInternal.GetReplicationBridge()->OnPostSendUpdate();
 	}
@@ -376,17 +398,15 @@ public:
 
 	void UpdateDirtyListPostPoll()
 	{
+		// From here there shouldn't be any user code that calls public API functions.
+		ReplicationSystemInternal.GetWorldLocations().LockDirtyInfoList(true);
+
 		ReplicationSystemInternal.GetDirtyNetObjectTracker().UpdateAccumulatedDirtyList();
 	}
 
 	void UpdateWorldLocations()
 	{
 		IRIS_CSV_PROFILER_SCOPE(Iris, ReplicationSystem_UpdateWorldLocations);
-
-		// Reset dirty object info before updating.
-		FWorldLocations& WorldLocations = ReplicationSystemInternal.GetWorldLocations();
-		WorldLocations.ResetObjectsWithDirtyInfo();
-
 		ReplicationSystemInternal.GetReplicationBridge()->CallUpdateInstancesWorldLocation();
 	}
 
@@ -561,6 +581,16 @@ public:
 		NetBlobManager.ProcessOOBNetObjectAttachmentSendQueue(ConnectionsPendingPostTickDispatchSend);
 	}
 
+	void PreReceiveUpdate()
+	{
+		ReplicationSystemInternal.GetReplicationBridge()->PreReceiveUpdate();
+	}
+
+	void PostReceiveUpdate()
+	{
+		ReplicationSystemInternal.GetReplicationBridge()->PostReceiveUpdate();
+	}
+
 	void ResetNetObjectAttachmentSendQueue()
 	{
 		FNetBlobManager& NetBlobManager = ReplicationSystemInternal.GetNetBlobManager();
@@ -572,6 +602,20 @@ public:
 		LLM_SCOPE_BYTAG(IrisConnection);
 
 		FReplicationConnections& Connections = ReplicationSystemInternal.GetConnections();
+		// Invalid or out of bounds ID?
+		if (ConnectionId == UE::Net::InvalidConnectionId || ConnectionId >= Connections.GetMaxConnectionCount())
+		{
+			UE_LOG(LogIris, Error, TEXT("UReplicationSystem::AddConnection called with a bad connection Id: %u. Max connection count: %u."), ConnectionId, Connections.GetMaxConnectionCount());
+			return;
+		}
+
+		// Already registered?
+		if (Connections.IsValidConnection(ConnectionId))
+		{
+			UE_LOG(LogIris, Error, TEXT("UReplicationSystem::AddConnection called with already added connection Id: %u."), ConnectionId);
+			return;
+		}
+
 		{
 			Connections.AddConnection(ConnectionId);
 
@@ -621,10 +665,19 @@ public:
 			FDeltaCompressionBaselineManager& DC = ReplicationSystemInternal.GetDeltaCompressionBaselineManager();
 			DC.AddConnection(ConnectionId);
 		}
+
+		FConnectionHandle ConnectionHandle(ConnectionId);
+		Delegates.ConnectionAddedDelegate.Broadcast(ConnectionHandle);
 	}
 
 	void RemoveConnection(uint32 ConnectionId)
 	{
+		FReplicationConnections& Connections = ReplicationSystemInternal.GetConnections();
+		if (!Connections.IsValidConnection(ConnectionId))
+		{
+			UE_LOG(LogIris, Error, TEXT("UReplicationSystem::RemoveConnection called for connection ID that isn't added: %u."), ConnectionId);
+		}
+
 		{
 			FDeltaCompressionBaselineManager& DC = ReplicationSystemInternal.GetDeltaCompressionBaselineManager();
 			DC.RemoveConnection(ConnectionId);
@@ -646,9 +699,28 @@ public:
 		}
 
 		{
-			FReplicationConnections& Connections = ReplicationSystemInternal.GetConnections();
 			Connections.RemoveConnection(ConnectionId);
 		}
+
+		FConnectionHandle ConnectionHandle(ConnectionId);
+		Delegates.ConnectionRemovedDelegate.Broadcast(ConnectionHandle);
+	}
+
+	void UpdateDataStreams(UDataStream::FUpdateParameters& UpdateParameters)
+	{
+		IRIS_CSV_PROFILER_SCOPE(Iris, ReplicationSystem_UpdateDataStreams);
+
+		FReplicationConnections& Connections = ReplicationSystemInternal.GetConnections();
+		auto UpdateDataStreamsForConnection = [&Connections, &UpdateParameters](uint32 ConnectionId)
+		{
+			FReplicationConnection* Conn = Connections.GetConnection(ConnectionId);
+			if (UDataStreamManager* DataStreamManager = Conn->DataStreamManager.Get())
+			{
+				Conn->DataStreamManager->Update(UpdateParameters);
+			}
+		};
+		const FNetBitArray& ValidConnections = Connections.GetValidConnections();
+		ValidConnections.ForAllSetBits(UpdateDataStreamsForConnection);
 	}
 
 	void UpdateUnresolvableReferenceTracking()
@@ -678,6 +750,36 @@ public:
 		// Collect stats on total replicated objects
 		OutNetMetrics.EmplaceMetric(MetricNameTotalRootObjects, FNetMetric(TotalNetObjects-TotalSubObjects));
 		OutNetMetrics.EmplaceMetric(MetricNameTotalSubObjects, FNetMetric(TotalSubObjects));
+
+		// Pending object and huge object stats
+		const FReplicationStats& ReplicationStats = ReplicationSystemInternal.GetAccumulatedReplicationStats();
+		double AvgPendingObjectCount;
+		double AvgPendingDependentObjectCount;
+		double AvgHugeObjectSendQueue;
+		if (ReplicationStats.SampleCount)
+		{
+			double SampleCount = (double)ReplicationStats.SampleCount;
+			AvgPendingObjectCount = (double)ReplicationStats.PendingObjectCount / SampleCount;
+			AvgPendingDependentObjectCount = (double)ReplicationStats.PendingDependentObjectCount / SampleCount;
+			AvgHugeObjectSendQueue = (double)ReplicationStats.HugeObjectSendQueue / SampleCount;
+		}
+		else
+		{
+			AvgPendingObjectCount = 0.0f;
+			AvgPendingDependentObjectCount = 0.0f;
+			AvgHugeObjectSendQueue = 0.0f;
+		}
+		OutNetMetrics.EmplaceMetric(MetricNameAvgPendingObjectCount, AvgPendingObjectCount);
+		OutNetMetrics.EmplaceMetric(MetricNameMaxPendingObjectCount, ReplicationStats.MaxPendingObjectCount);
+		OutNetMetrics.EmplaceMetric(MetricNameAvgPendingDependentObjectCount, AvgPendingDependentObjectCount);
+		OutNetMetrics.EmplaceMetric(MetricNameMaxPendingDependentObjectCount, ReplicationStats.MaxPendingDependentObjectCount);
+		OutNetMetrics.EmplaceMetric(MetricNameAvgHugeObjectSendQueue, AvgHugeObjectSendQueue);
+		OutNetMetrics.EmplaceMetric(MetricNameMaxHugeObjectSendQueue, ReplicationStats.MaxHugeObjectSendQueue);
+	}
+
+	void ResetNetMetrics()
+	{
+		ReplicationSystemInternal.GetAccumulatedReplicationStats() = {};
 	}
 }; // end class FReplicationSystemImpl
 
@@ -735,111 +837,117 @@ const UE::Net::Private::FReplicationSystemInternal* UReplicationSystem::GetRepli
 	return &Impl->ReplicationSystemInternal;
 }
 
-void UReplicationSystem::PreSendUpdate(const FSendUpdateParams& Params)
+void UReplicationSystem::NetUpdate(float DeltaSeconds)
 {
 	using namespace UE::Net;
 	using namespace UE::Net::Private;
 
-	IRIS_CSV_PROFILER_SCOPE(Iris, ReplicationSystem_PreSendUpdate);
-
-	ensureAlways(Impl->CurrentSendPass == EReplicationSystemSendPass::Invalid);
-	Impl->CurrentSendPass = Params.SendPass;
+	IRIS_CSV_PROFILER_SCOPE(Iris, ReplicationSystem_NetUpdate);
 
 	FReplicationSystemInternal& InternalSys = Impl->ReplicationSystemInternal;
 
-	// Most systems are only updated during the normal TickFlush
-	if (Impl->CurrentSendPass ==  EReplicationSystemSendPass::TickFlush)
+	ElapsedTime += DeltaSeconds;
+
+	ensureMsgf(Impl->CurrentSendPass == EReplicationSystemSendPass::Invalid, TEXT("PostSendUpdate was not called after the last Tick."));
+	Impl->CurrentSendPass = EReplicationSystemSendPass::TickFlush;
+
+	// $IRIS TODO. There may be some throttling of connections to tick that we should take into account.
+	const FNetBitArrayView& ReplicatingConnections = MakeNetBitArrayView(Impl->ReplicationSystemInternal.GetConnections().GetValidConnections());
+
+	#if UE_NET_IRIS_CSV_STATS
 	{
-		ElapsedTime += Params.DeltaSeconds;
-
-		// $IRIS TODO. There may be some throttling of connections to tick that we should take into account.
-		const FNetBitArrayView& ReplicatingConnections = MakeNetBitArrayView(Impl->ReplicationSystemInternal.GetConnections().GetValidConnections());
-
-#if UE_NET_IRIS_CSV_STATS
-		{
-			FNetSendStats& SendStats = InternalSys.GetSendStats();
-			SendStats.Reset();
-			SendStats.SetNumberOfReplicatingConnections(ReplicatingConnections.CountSetBits());
-		}
-#endif
+		FNetSendStats& SendStats = InternalSys.GetSendStats();
+		SendStats.Reset();
+		SendStats.SetNumberOfReplicatingConnections(ReplicatingConnections.CountSetBits());
+	}
+	#endif
+	InternalSys.GetAccumulatedReplicationStats().Accumulate(InternalSys.GetTickReplicationStats());
+	InternalSys.GetTickReplicationStats() = {};
 	
-		// Force a integrity check of all replicated instances
-		if (bDoCollectGarbage || ReplicationSystemCVars::bForcePruneBeforeUpdate)
+	// Force a integrity check of all replicated instances
+	if (bDoCollectGarbage || ReplicationSystemCVars::bForcePruneBeforeUpdate)
+	{
+		CollectGarbage();
+	}
+
+	// DataStream presend update, this is similar to channel tick()
+	UDataStream::FUpdateParameters DataStreamUpdateParams = { .UpdateType = UDataStream::EUpdateType::PreSendUpdate };
+	Impl->UpdateDataStreams(DataStreamUpdateParams);
+
+	if (bAllowObjectReplication)
+	{
+		UE_NET_TRACE_FRAME_STATSCOUNTER(GetId(), ReplicationSystem.ReplicatedObjectCount, InternalSys.GetNetRefHandleManager().GetActiveObjectCount(), ENetTraceVerbosity::Verbose);
+
+		// Tell systems we are starting PreSendUpdate
+		Impl->StartPreSendUpdate();
+
+		// Refresh the dirty objects we were told about.
+		Impl->UpdateDirtyObjectList();
+
+		// Update world locations. We need this to happen before both filtering and prioritization.
+		Impl->UpdateWorldLocations();
+
+		// Update filters, reduce the top-level scoped object list and set each connection's scope.
+		Impl->UpdateFiltering();
+
+		// Invoke any operations we need to do before copying state data
+		Impl->CallPreSendUpdate(DeltaSeconds);
+
+		// Finalize the dirty list with objects set dirty during the poll phase
+		Impl->UpdateDirtyListPostPoll();
+
+		// Update conditionals
+		Impl->UpdateConditionals();
+
+		// Quantize dirty state data. We need this to happen before both filtering and prioritization
+		Impl->QuantizeDirtyStateData();
+
+		// We must process all attachments to objects going out of scope before we update the scope
+		Impl->ProcessNetObjectAttachmentSendQueue(FNetBlobManager::EProcessMode::ProcessObjectsGoingOutOfScope);
+
+		// Update scope for all connections
+		Impl->UpdateObjectScopes();
+
+		// Propagate dirty changes to all connections
+		Impl->PropagateDirtyChanges();
+	}
+
+	// Forward attachments to the connections after scope update
+	Impl->ProcessNetObjectAttachmentSendQueue(FNetBlobManager::EProcessMode::ProcessObjectsInScope);
+	Impl->ResetNetObjectAttachmentSendQueue();
+
+	if (bAllowObjectReplication)
+	{
+		// Update object priorities
+		Impl->UpdatePrioritization(ReplicatingConnections);
+
+		// Delta compression preparations before send
 		{
-			CollectGarbage();
-		}
-
-		if (bAllowObjectReplication)
-		{
-			UE_NET_TRACE_FRAME_STATSCOUNTER(GetId(), ReplicationSystem.ReplicatedObjectCount, InternalSys.GetNetRefHandleManager().GetActiveObjectCount(), ENetTraceVerbosity::Verbose);
-
-			// Tell systems we are starting PreSendUpdate
-			Impl->StartPreSendUpdate();
-
-			// Refresh the dirty objects we were told about.
-			Impl->UpdateDirtyObjectList();
-
-			// Update world locations. We need this to happen before both filtering and prioritization.
-			Impl->UpdateWorldLocations();
-
-			// Update filters, reduce the top-level scoped object list and set each connection's scope.
-			Impl->UpdateFiltering();
-
-			// Invoke any operations we need to do before copying state data
-			Impl->CallPreSendUpdate(Params.DeltaSeconds);
-
-			// Finalize the dirty list with objects set dirty during the poll phase
-			Impl->UpdateDirtyListPostPoll();
-
-			// Update conditionals
-			Impl->UpdateConditionals();
-
-			// Quantize dirty state data. We need this to happen before both filtering and prioritization
-			Impl->QuantizeDirtyStateData();
-
-			// We must process all attachments to objects going out of scope before we update the scope
-			Impl->ProcessNetObjectAttachmentSendQueue(FNetBlobManager::EProcessMode::ProcessObjectsGoingOutOfScope);
-
-			// Update scope for all connections
-			Impl->UpdateObjectScopes();
-
-			// Propagate dirty changes to all connections
-			Impl->PropagateDirtyChanges();
-		}
-
-		// Forward attachments to the connections after scope update
-		Impl->ProcessNetObjectAttachmentSendQueue(FNetBlobManager::EProcessMode::ProcessObjectsInScope);
-		Impl->ResetNetObjectAttachmentSendQueue();
-
-		if (bAllowObjectReplication)
-		{
-			// Update object priorities
-			Impl->UpdatePrioritization(ReplicatingConnections);
-
-			// Delta compression preparations before send
-			{
-				FDeltaCompressionBaselineManagerPreSendUpdateParams UpdateParams;
-				UpdateParams.ChangeMaskCache = &InternalSys.GetChangeMaskCache();
-				InternalSys.GetDeltaCompressionBaselineManager().PreSendUpdate(UpdateParams);
-			}
-		}
-
-		// Destroy objects pending destroy
-		{
-			Impl->UpdateUnresolvableReferenceTracking();
-			InternalSys.GetNetRefHandleManager().DestroyObjectsPendingDestroy();
+			FDeltaCompressionBaselineManagerPreSendUpdateParams UpdateParams;
+			UpdateParams.ChangeMaskCache = &InternalSys.GetChangeMaskCache();
+			InternalSys.GetDeltaCompressionBaselineManager().PreSendUpdate(UpdateParams);
 		}
 	}
-	else if (Impl->CurrentSendPass == EReplicationSystemSendPass::PostTickDispatch)
+
+	// Destroy objects pending destroy
 	{
-		// Forward attachments scheduled to use the OOBChannel and mark connetions needing immediate send
-		Impl->ProcessOOBNetObjectAttachmentSendQueue();
+		Impl->UpdateUnresolvableReferenceTracking();
+		InternalSys.GetNetRefHandleManager().DestroyObjectsPendingDestroy();
 	}
 }
 
-void UReplicationSystem::PreSendUpdate(float DeltaSeconds)
+void UReplicationSystem::TickPostReceive()
 {
-	PreSendUpdate(FSendUpdateParams {.SendPass = UE::Net::EReplicationSystemSendPass::TickFlush, .DeltaSeconds = DeltaSeconds });
+	using namespace UE::Net;
+	using namespace UE::Net::Private;
+
+	IRIS_CSV_PROFILER_SCOPE(Iris, ReplicationSystem_TickPostReceive);
+
+	ensureMsgf(Impl->CurrentSendPass == EReplicationSystemSendPass::Invalid, TEXT("PostSendUpdate was not called after the last Tick."));
+	Impl->CurrentSendPass = EReplicationSystemSendPass::PostTickDispatch;
+
+	// Forward attachments scheduled to use the OOBChannel and mark connections needing immediate send
+	Impl->ProcessOOBNetObjectAttachmentSendQueue();
 }
 
 IRISCORE_API void UReplicationSystem::SendUpdate(TFunctionRef<void(TArrayView<uint32>)> SendFunction)
@@ -868,7 +976,10 @@ IRISCORE_API void UReplicationSystem::SendUpdate(TFunctionRef<void(TArrayView<ui
 	{
 		// We only need to send data to connections that has data to send in PostTickDispatch
 
-		FNetBitArray::ForAllSetBits(Impl->ConnectionsPendingPostTickDispatchSend, ReplicatingConnections, FNetBitArray::AndOp, [&ConnectionToUpdate](uint32 ConnId) { ConnectionToUpdate.Add(ConnId);});
+		FNetBitArray::ForAllSetBits(Impl->ConnectionsPendingPostTickDispatchSend, ReplicatingConnections, FNetBitArray::AndOp, [&ConnectionToUpdate](uint32 ConnId)
+		{ 
+			ConnectionToUpdate.Add(ConnId);
+		});
 		Impl->ConnectionsPendingPostTickDispatchSend.ClearAllBits();
 	}
 
@@ -887,7 +998,7 @@ void UReplicationSystem::PostSendUpdate()
 		return;
 	}
 
-	// Most systems are only updated during the normal TickFlush
+	// Most systems are only updated during the normal NetUpdate
 	if (Impl->CurrentSendPass == EReplicationSystemSendPass::TickFlush)
 	{
 		if (bAllowObjectReplication)
@@ -903,6 +1014,10 @@ void UReplicationSystem::PostSendUpdate()
 			Impl->ReplicationSystemInternal.GetDeltaCompressionBaselineManager().PostSendUpdate(UpdateParams);
 		}
 
+		// Allow data streams to do end of tick work.
+		UDataStream::FUpdateParameters DataStreamUpdateParams = { .UpdateType = UDataStream::EUpdateType::PostTickFlush };
+		Impl->UpdateDataStreams(DataStreamUpdateParams);
+
 #if UE_NET_IRIS_CSV_STATS
 		{
 			FNetSendStats& SendStats = Impl->ReplicationSystemInternal.GetSendStats();
@@ -910,6 +1025,9 @@ void UReplicationSystem::PostSendUpdate()
 
 			FNetTypeStats& TypeStats = Impl->ReplicationSystemInternal.GetNetTypeStats();
 			TypeStats.ReportCSVStats();
+
+			FReplicationStats& ReplicationStats = Impl->ReplicationSystemInternal.GetTickReplicationStats();
+			ReplicationStats.ReportCSVStats();
 
 			if (Impl->ReplicationSystemInternal.IsDirtyNetObjectTrackerInitialized())
 			{
@@ -921,6 +1039,16 @@ void UReplicationSystem::PostSendUpdate()
 	}
 
 	Impl->CurrentSendPass = EReplicationSystemSendPass::Invalid;
+}
+
+void UReplicationSystem::PreReceiveUpdate()
+{
+	Impl->PreReceiveUpdate();
+}
+
+void UReplicationSystem::PostReceiveUpdate()
+{
+	Impl->PostReceiveUpdate();
 }
 
 void UReplicationSystem::PostGarbageCollection()
@@ -1001,7 +1129,7 @@ void UReplicationSystem::SetStaticPriority(FNetRefHandle Handle, float Priority)
 	return Impl->ReplicationSystemInternal.GetPrioritization().SetStaticPriority(ObjectInternalIndex, Priority);
 }
 
-bool UReplicationSystem::SetPrioritizer(FNetRefHandle Handle, FNetObjectPrioritizerHandle Prioritizer)
+bool UReplicationSystem::SetPrioritizer(FNetRefHandle Handle, UE::Net::FNetObjectPrioritizerHandle Prioritizer)
 {
 	using namespace UE::Net::Private;
 
@@ -1020,7 +1148,7 @@ bool UReplicationSystem::SetPrioritizer(FNetRefHandle Handle, FNetObjectPrioriti
 	return ReplicationSystemInternal.GetPrioritization().SetPrioritizer(ObjectInternalIndex, Prioritizer);
 }
 
-FNetObjectPrioritizerHandle UReplicationSystem::GetPrioritizerHandle(const FName PrioritizerName) const
+UE::Net::FNetObjectPrioritizerHandle UReplicationSystem::GetPrioritizerHandle(const FName PrioritizerName) const
 {
 	return Impl->ReplicationSystemInternal.GetPrioritization().GetPrioritizerHandle(PrioritizerName);
 }
@@ -1056,6 +1184,93 @@ bool UReplicationSystem::RegisterNetBlobHandler(UNetBlobHandler* Handler)
 {
 	UE::Net::Private::FNetBlobManager& NetBlobManager = Impl->ReplicationSystemInternal.GetNetBlobManager();
 	return NetBlobManager.RegisterNetBlobHandler(Handler);
+}
+
+/** Returns true if there exists a DataStreamDefinition for the provided Name */
+bool UReplicationSystem::IsKnownDataStreamDefinition(FName Name) const
+{
+	return UDataStreamManager::IsKnownStreamDefinition(Name);
+}
+
+UDataStream* UReplicationSystem::OpenDataStream(uint32 ConnectionId, FName Name)
+{
+	if (!IsServer())
+	{
+		UE_LOG(LogIris, Error, TEXT("DataStream %s can only be opened from server"), *Name.ToString());
+		return nullptr;
+	}
+
+	UE::Net::Private::FReplicationConnections& Connections = Impl->ReplicationSystemInternal.GetConnections();
+	if (!ensureMsgf(Connections.IsValidConnection(ConnectionId), TEXT("Invalid ConnectionId %u passed to UReplicationSystem::GetDataStream."), ConnectionId))
+	{
+		return nullptr;
+	}
+
+	UE::Net::Private::FReplicationConnection* Connection = Connections.GetConnection(ConnectionId);
+	UDataStreamManager* DataStreamManager = Connection ? Connection->DataStreamManager.Get() : nullptr;
+	if (ensureMsgf(DataStreamManager, TEXT("UReplicationSystem::OpenDataStream Trying to open datastream for not yet initialized connection %u"), ConnectionId))
+	{
+		ECreateDataStreamResult Result = DataStreamManager->CreateStream(Name);
+		if (Result == ECreateDataStreamResult::Success)
+		{
+			return DataStreamManager->GetStream(Name);
+		}
+	}
+
+	return nullptr;
+}
+
+UDataStream* UReplicationSystem::GetDataStream(uint32 ConnectionId, FName Name)
+{
+	UE::Net::Private::FReplicationConnections& Connections = Impl->ReplicationSystemInternal.GetConnections();
+	if (!ensureMsgf(Connections.IsValidConnection(ConnectionId), TEXT("Invalid ConnectionId %u passed to UReplicationSystem::GetDataStream."), ConnectionId))
+	{
+		return nullptr;
+	}
+
+	UE::Net::Private::FReplicationConnection* Connection = Connections.GetConnection(ConnectionId);
+	UDataStreamManager* DataStreamManager = Connection ? Connection->DataStreamManager.Get() : nullptr;
+	if (ensureMsgf(DataStreamManager, TEXT("UReplicationSystem::GetDataStream Trying to get datastream for not yet initialized connection %u"), ConnectionId))
+	{
+		return DataStreamManager->GetStream(Name);
+	}
+
+	return nullptr;
+}
+
+const UDataStream* UReplicationSystem::GetDataStream(uint32 ConnectionId, FName Name) const
+{
+	const UE::Net::Private::FReplicationConnections& Connections = Impl->ReplicationSystemInternal.GetConnections();
+	if (!ensureMsgf(Connections.IsValidConnection(ConnectionId), TEXT("Invalid ConnectionId %u passed to UReplicationSystem::GetDataStream."), ConnectionId))
+	{
+		return nullptr;
+	}
+
+	const UE::Net::Private::FReplicationConnection* Connection = Connections.GetConnection(ConnectionId);
+	const UDataStreamManager* DataStreamManager = Connection ? Connection->DataStreamManager.Get() : nullptr;
+	if (ensureMsgf(DataStreamManager, TEXT("UReplicationSystem::GetDataStream Trying to get datastream for not yet initialized connection %u"), ConnectionId))
+	{
+		return DataStreamManager->GetStream(Name);
+	}
+
+	return nullptr;
+}
+
+void UReplicationSystem::CloseDataStream(uint32 ConnectionId, FName Name)
+{
+	UE::Net::Private::FReplicationConnections& Connections = Impl->ReplicationSystemInternal.GetConnections();
+	if (!ensureMsgf(Connections.IsValidConnection(ConnectionId), TEXT("Invalid ConnectionId %u passed to UReplicationSystem::CloseDataStream."), ConnectionId))
+	{
+		return;
+	}
+
+	UE::Net::Private::FReplicationConnection* Connection = Connections.GetConnection(ConnectionId);
+	UDataStreamManager* DataStreamManager = Connection ? Connection->DataStreamManager.Get() : nullptr;
+	if (ensureMsgf(DataStreamManager, TEXT("UReplicationSystem::CloseDataStream Trying to get datastream for not yet initialized connection %u"), ConnectionId))
+	{
+		DataStreamManager->CloseStream(Name);
+		return;
+	}
 }
 
 bool UReplicationSystem::QueueNetObjectAttachment(uint32 ConnectionId, const UE::Net::FNetObjectReference& TargetRef, const TRefCountPtr<UE::Net::FNetObjectAttachment>& Attachment)
@@ -1099,14 +1314,8 @@ bool UReplicationSystem::SetRPCSendPolicyFlags(const UFunction* Function, UE::Ne
 		return false;
 	}
 
-	if (EnumHasAnyFlags(SendFlags, UE::Net::ENetObjectAttachmentSendPolicyFlags::SendImmediate) && (Function->FunctionFlags & FUNC_NetReliable))
-	{
-		ensureMsgf(false, TEXT("ENetObjectAttachmentSendPolicyFlags::SendImmediate is not allowed to use on Reliable RPC: %s"), *GetNameSafe(Function));
-		return false;
-	}
-
 	UE_LOG(LogIris, Verbose, TEXT("SetRPCSendPolicyFlags %s::%s => %s "), *GetNameSafe(Function->GetOuterUClass()), *GetNameSafe(Function), LexToString(SendFlags));
-		
+
 	Impl->AttachmentSendPolicyFlags.Add(FObjectKey(Function), SendFlags);
 	return true;
 }
@@ -1116,10 +1325,10 @@ void UReplicationSystem::ResetRPCSendPolicyFlags()
 	Impl->AttachmentSendPolicyFlags.Reset();
 }
 
-void UReplicationSystem::InitDataStreams(uint32 ConnectionId, UDataStreamManager* DataStreamManager)
+void UReplicationSystem::InitDataStreamManager(uint32 ConnectionId, UDataStreamManager* DataStreamManager)
 {
 	UE::Net::Private::FReplicationConnections& Connections = Impl->ReplicationSystemInternal.GetConnections();
-	Connections.InitDataStreams(GetId(), ConnectionId, DataStreamManager);
+	Connections.InitDataStreamManager(GetId(), ConnectionId, DataStreamManager);
 }
 
 void UReplicationSystem::SetConnectionUserData(uint32 ConnectionId, UObject* InUserData)
@@ -1750,17 +1959,12 @@ void UReplicationSystem::AddReferencedObjects(UObject* InThis, FReferenceCollect
 	Super::AddReferencedObjects(InThis, Collector);
 }
 
-const UE::Net::FNetCullDistanceOverrides& UReplicationSystem::GetNetCullDistanceOverrides() const
-{
-	return Impl->ReplicationSystemInternal.GetNetCullDistanceOverrides();
-}
-
 const UE::Net::FWorldLocations& UReplicationSystem::GetWorldLocations() const
 {
 	return Impl->ReplicationSystemInternal.GetWorldLocations();
 }
 
-void UReplicationSystem::SetCullDistanceSqrOverride(FNetRefHandle Handle, float DistSqr)
+void UReplicationSystem::SetCullDistanceOverride(FNetRefHandle Handle, float CullDistance)
 {
 	const UE::Net::Private::FInternalNetRefIndex ObjectInternalIndex = Impl->ReplicationSystemInternal.GetNetRefHandleManager().GetInternalIndex(Handle);
 	if (ObjectInternalIndex == UE::Net::Private::FNetRefHandleManager::InvalidInternalIndex)
@@ -1768,24 +1972,33 @@ void UReplicationSystem::SetCullDistanceSqrOverride(FNetRefHandle Handle, float 
 		return;
 	}
 
-	UE_LOG(LogIris, Verbose, TEXT("UReplicationSystem::SetCullDistanceSqrOverride: %s is now overridden to %f"), *Impl->ReplicationSystemInternal.GetNetRefHandleManager().PrintObjectFromNetRefHandle(Handle), FMath::Sqrt(DistSqr));
+	UE_LOG(LogIrisNetCull, Verbose, TEXT("UReplicationSystem::SetCullDistanceOverride: %s will be overridden to %f. Previous cull distance: %f"),
+		*Impl->ReplicationSystemInternal.GetNetRefHandleManager().PrintObjectFromIndex(ObjectInternalIndex),
+		CullDistance,
+		Impl->ReplicationSystemInternal.GetWorldLocations().GetCullDistance(ObjectInternalIndex));
+
+	const bool bSuccess = Impl->ReplicationSystemInternal.GetWorldLocations().SetCullDistanceOverride(ObjectInternalIndex, CullDistance);
+
+	ensureMsgf(bSuccess, TEXT("SetCullDistanceOverride failed for %s (cull distance: %f). The object does not use the world location cache."), 
+		*Impl->ReplicationSystemInternal.GetNetRefHandleManager().PrintObjectFromIndex(ObjectInternalIndex), CullDistance);
+}
+
+void UReplicationSystem::ClearCullDistanceOverride(FNetRefHandle Handle)
+{
+	const UE::Net::Private::FInternalNetRefIndex ObjectInternalIndex = Impl->ReplicationSystemInternal.GetNetRefHandleManager().GetInternalIndex(Handle);
+	if (ObjectInternalIndex == UE::Net::Private::FNetRefHandleManager::InvalidInternalIndex)
+	{
+		return;
+	}
+
+	const bool bWasCullDistanceOverriden = Impl->ReplicationSystemInternal.GetWorldLocations().ClearCullDistanceOverride(ObjectInternalIndex);
 	
-	return Impl->ReplicationSystemInternal.GetNetCullDistanceOverrides().SetCullDistanceSqr(ObjectInternalIndex, DistSqr);
+	UE_CLOG(bWasCullDistanceOverriden, LogIrisNetCull, Verbose, TEXT("UReplicationSystem::ClearCullDistanceOverride: %s is no longer overridden. Now using cull distance: %f"),
+		*Impl->ReplicationSystemInternal.GetNetRefHandleManager().PrintObjectFromNetRefHandle(Handle),
+		Impl->ReplicationSystemInternal.GetWorldLocations().GetCullDistance(ObjectInternalIndex));
 }
 
-void UReplicationSystem::ClearCullDistanceSqrOverride(FNetRefHandle Handle)
-{
-	const UE::Net::Private::FInternalNetRefIndex ObjectInternalIndex = Impl->ReplicationSystemInternal.GetNetRefHandleManager().GetInternalIndex(Handle);
-	if (ObjectInternalIndex == UE::Net::Private::FNetRefHandleManager::InvalidInternalIndex)
-	{
-		return;
-	}
-
-	const bool bWasCullDistanceOverriden = Impl->ReplicationSystemInternal.GetNetCullDistanceOverrides().ClearCullDistanceSqr(ObjectInternalIndex);
-	UE_CLOG(bWasCullDistanceOverriden, LogIris, Verbose, TEXT("UReplicationSystem::ClearCullDistanceSqrOverride: %s is no longer overridden."), *Impl->ReplicationSystemInternal.GetNetRefHandleManager().PrintObjectFromNetRefHandle(Handle));
-}
-
-float UReplicationSystem::GetCullDistanceSqrOverride(FNetRefHandle Handle, float DefaultValue) const
+float UReplicationSystem::GetCullDistance(FNetRefHandle Handle, float DefaultValue) const
 {
 	const UE::Net::Private::FInternalNetRefIndex ObjectInternalIndex = Impl->ReplicationSystemInternal.GetNetRefHandleManager().GetInternalIndex(Handle);
 	if (ObjectInternalIndex == UE::Net::Private::FNetRefHandleManager::InvalidInternalIndex)
@@ -1793,7 +2006,13 @@ float UReplicationSystem::GetCullDistanceSqrOverride(FNetRefHandle Handle, float
 		return DefaultValue;
 	}
 
-	return Impl->ReplicationSystemInternal.GetNetCullDistanceOverrides().GetCullDistanceSqr(ObjectInternalIndex, DefaultValue);
+	if (!Impl->ReplicationSystemInternal.GetWorldLocations().HasInfoForObject(ObjectInternalIndex))
+	{
+		// This replicated object did not register world information
+		return DefaultValue;
+	}
+
+	return Impl->ReplicationSystemInternal.GetWorldLocations().GetCullDistance(ObjectInternalIndex);
 }
 
 void UReplicationSystem::ReportProtocolMismatch(uint64 NetRefHandleId, uint32 ConnectionId)
@@ -1812,11 +2031,34 @@ void UReplicationSystem::ReportErrorWithNetRefHandle(UE::Net::ENetRefHandleError
 	Impl->ReplicationSystemInternal.GetReplicationBridge()->OnErrorWithNetRefHandleReported(ErrorType, NetRefHandle, ConnectionId);
 }
 
+void UReplicationSystem::ReportErrorWithNetRefHandle(UE::Net::ENetRefHandleError ErrorType, uint64 NetRefHandleId, uint32 ConnectionId, const TArray<uint64>& ExtraNetRefHandles)
+{
+	using namespace UE::Net::Private;
+	const FNetRefHandle NetRefHandle = FNetRefHandleManager::MakeNetRefHandle(NetRefHandleId, GetId());
+	TArray<FNetRefHandle> ExtraHandles;
+	ExtraHandles.Reserve(ExtraNetRefHandles.Num());
+	for (uint64 HandleId : ExtraNetRefHandles)
+	{
+		ExtraHandles.Emplace(FNetRefHandleManager::MakeNetRefHandle(HandleId, GetId()));
+	}
+
+	Impl->ReplicationSystemInternal.GetReplicationBridge()->OnErrorWithNetRefHandleReported(ErrorType, NetRefHandle, ConnectionId, ExtraHandles);
+}
+
 void UReplicationSystem::CollectNetMetrics(UE::Net::FNetMetrics& OutNetMetrics) const
 {
 	Impl->CollectNetMetrics(OutNetMetrics);
 }
 
+void UReplicationSystem::ResetNetMetrics()
+{
+	Impl->ResetNetMetrics();
+}
+
+UE::Net::FReplicationSystemDelegates& UReplicationSystem::GetDelegates()
+{
+	return Impl->Delegates;
+}
 
 #pragma region ReplicationSystemFactory
 

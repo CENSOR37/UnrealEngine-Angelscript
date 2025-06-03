@@ -2,8 +2,11 @@
 
 #include "SPluginReferenceViewer.h"
 
+#include "ContentBrowserModule.h"
 #include "EdGraphNode_PluginReference.h"
 #include "EdGraph_PluginReferenceViewer.h"
+#include "IContentBrowserDataModule.h"
+#include "IContentBrowserSingleton.h"
 #include "Features/EditorFeatures.h"
 #include "Features/IModularFeatures.h"
 #include "Features/IPluginsEditorFeature.h"
@@ -183,6 +186,53 @@ void SPluginReferenceViewer::OnOpenPluginProperties()
 	}
 }
 
+void SPluginReferenceViewer::OnShowPluginInContentBrowser()
+{
+	TSharedPtr<const IPlugin> Plugin;
+
+	const FGraphPanelSelectionSet& SelectedNodes = GraphEditorPtr->GetSelectedNodes();
+	if (!SelectedNodes.IsEmpty())
+	{
+		for (UObject* Node : SelectedNodes)
+		{
+			UEdGraphNode_PluginReference* PluginReferenceNode = Cast<UEdGraphNode_PluginReference>(Node);
+			if (PluginReferenceNode)
+			{
+				Plugin = PluginReferenceNode->GetPlugin();
+				break;
+			}
+		}
+	}
+
+	if (Plugin != nullptr)
+	{
+		UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+
+		FString MountedPath = Plugin->GetMountedAssetPath();
+		FStringView MountedPathView(MountedPath);
+		
+		// Remove any trailing slashes
+		if (MountedPathView.EndsWith('/'))
+		{
+			MountedPathView.LeftChopInline(1);
+		}
+
+		FName VirtualPath;
+		ContentBrowserData->ConvertInternalPathToVirtual(MountedPathView, VirtualPath);
+
+		if (!VirtualPath.IsNone())
+		{
+			FContentBrowserItem Item = ContentBrowserData->GetItemAtPath(VirtualPath, EContentBrowserItemTypeFilter::IncludeAll);
+			if (Item.IsValid())
+			{
+				TArray<FContentBrowserItem> Items = { Item };
+				IContentBrowserSingleton& ContentBrowser = FModuleManager::Get().GetModuleChecked<FContentBrowserModule>("ContentBrowser").Get();
+				ContentBrowser.SyncBrowserToItems(Items);
+			}	
+		}
+	}
+}
+
 void SPluginReferenceViewer::OnApplyHistoryData(const FPluginReferenceViewerHistoryData& History)
 {
 	if (GraphObj)
@@ -351,12 +401,17 @@ FText SPluginReferenceViewer::GetPluginStatsText() const
 		return FText(LOCTEXT("PluginSelectionError", "Invalid number of nodes selected. Please select a single node!"));
 	}
 
-	FText PluginName = SelectedNode->GetNodeTitle(ENodeTitleType::FullTitle);
+	const UEdGraphNode_PluginReference* PluginReferenceNode = Cast<const UEdGraphNode_PluginReference>(SelectedNode);
 
-	const FPluginStats & PluginStats = GraphObj->GetPluginStats(FPluginIdentifier(FName(PluginName.ToString())));
+	if (PluginReferenceNode == nullptr)
+	{
+		return FText::GetEmpty();
+	}
+
+	const FPluginStats & PluginStats = GraphObj->GetPluginStats(PluginReferenceNode->GetIdentifier());
 
 	return FText::Format(LOCTEXT("PluginInfoText", "Name: {0}\nContent Size: {1}\nTotal Content Size With Dependencies: {2}\nDependencies: {3}\nReferencers: {4}"), 
-		{ PluginName, GetSizeInBytesAsBiggerUnits(PluginStats.Size), GetSizeInBytesAsBiggerUnits(PluginStats.SizeWithDependencies), PluginStats.Dependencies, PluginStats.Referencers });
+		{ FText::FromString(PluginReferenceNode->GetIdentifier().ToString()), GetSizeInBytesAsBiggerUnits(PluginStats.Size), GetSizeInBytesAsBiggerUnits(PluginStats.SizeWithDependencies), PluginStats.Dependencies, PluginStats.Referencers });
 }
 
 FText SPluginReferenceViewer::GetAddressBarText() const
@@ -501,6 +556,11 @@ void SPluginReferenceViewer::RegisterActions()
 	PluginReferenceViewerActions->MapAction(
 		FPluginReferenceViewerCommands::Get().OpenPluginProperties,
 		FExecuteAction::CreateSP(this, &SPluginReferenceViewer::OnOpenPluginProperties),
+		FCanExecuteAction::CreateSP(this, &SPluginReferenceViewer::HasAtLeastOneRealNodeSelected));
+	
+	PluginReferenceViewerActions->MapAction(
+		FPluginReferenceViewerCommands::Get().ShowInContentBrowser,
+		FExecuteAction::CreateSP(this, &SPluginReferenceViewer::OnShowPluginInContentBrowser),
 		FCanExecuteAction::CreateSP(this, &SPluginReferenceViewer::HasAtLeastOneRealNodeSelected));
 
 	PluginReferenceViewerActions->MapAction(

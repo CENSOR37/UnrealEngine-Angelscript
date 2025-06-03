@@ -23,6 +23,7 @@
 #include "EnhancedInputEditorSettings.h"
 #include "WidgetBlueprint.h"
 #include "Blueprint/UserWidget.h"
+#include "BlueprintNodeTemplateCache.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_EnhancedInputAction)
 
@@ -48,16 +49,74 @@ UK2Node_EnhancedInputAction::UK2Node_EnhancedInputAction(const FObjectInitialize
 {
 }
 
-void ForEachEventPinName(TFunctionRef<void(ETriggerEvent Event, FName PinName)> PinLambda)
+void ForEachEventPinName(TFunctionRef<bool(ETriggerEvent Event, FName PinName)> PinLambda)
 {
 	UEnum* EventEnum = StaticEnum<ETriggerEvent>();
 	for (int32 i = 0; i < EventEnum->NumEnums() - 1; ++i)
 	{
 		if (!EventEnum->HasMetaData(TEXT("Hidden"), i))
 		{
-			PinLambda(ETriggerEvent(EventEnum->GetValueByIndex(i)), *EventEnum->GetNameStringByIndex(i));
+			if (!PinLambda(ETriggerEvent(EventEnum->GetValueByIndex(i)), *EventEnum->GetNameStringByIndex(i)))
+			{
+				break;
+			}
 		}
 	}
+}
+
+UInputActionEventNodeSpawner* UInputActionEventNodeSpawner::Create(TSubclassOf<UEdGraphNode> const NodeClass, TObjectPtr<const UInputAction> InAction)
+{
+	check(NodeClass != nullptr);
+	check(NodeClass->IsChildOf<UEdGraphNode>());
+	check(InAction != nullptr);
+	
+	UInputActionEventNodeSpawner* NodeSpawner = NewObject<UInputActionEventNodeSpawner>(GetTransientPackage());
+	NodeSpawner->NodeClass = NodeClass;
+	NodeSpawner->WeakActionPtr = InAction;
+	
+	return NodeSpawner;
+}
+
+UEdGraphNode* UInputActionEventNodeSpawner::Invoke(UEdGraph* ParentGraph, FBindingSet const& Bindings, FVector2D const Location) const
+{
+	check(ParentGraph != nullptr);
+	UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraphChecked(ParentGraph);
+	
+	if (!FBlueprintNodeTemplateCache::IsTemplateOuter(ParentGraph))
+	{
+		// Look to see if a node for this input action already exists. If it does, just return that
+		// which will jump the focus to it.
+		if (UK2Node* PreExistingNode = FindExistingNode(Blueprint))
+		{
+			return PreExistingNode;
+		}		
+	}
+	
+	return Super::Invoke(ParentGraph, Bindings, Location);
+}
+
+UK2Node* UInputActionEventNodeSpawner::FindExistingNode(const UBlueprint* Blueprint) const
+{
+	// We don't want references to node spawners to be keeping any input action assets from GC
+	// if you unload a plugin for example, so we keep it as a weak pointer.
+	TStrongObjectPtr<const UInputAction> ActionPtr = WeakActionPtr.Pin();
+	if (!ActionPtr)
+	{
+		return nullptr;
+	}
+	
+	TArray<UK2Node_EnhancedInputAction*> AllInputActionNodes;
+	FBlueprintEditorUtils::GetAllNodesOfClass<UK2Node_EnhancedInputAction>(Blueprint, AllInputActionNodes);
+
+	for (UK2Node_EnhancedInputAction* Node : AllInputActionNodes)
+	{
+		if (Node->InputAction == ActionPtr)
+		{
+			return Node;
+		}
+	}
+	
+	return nullptr;
 }
 
 void UK2Node_EnhancedInputAction::AllocateDefaultPins()
@@ -85,6 +144,9 @@ void UK2Node_EnhancedInputAction::AllocateDefaultPins()
 			NewPin->PinToolTip += UnsuportedTooltip.ToString();
 			NewPin->PinFriendlyName = FText::Format(LOCTEXT("UnsupportedPinFriendlyName", "(Unsupported) {0}"), FText::FromName(NewPin->GetFName()));
 		}
+
+		// Continue iterating
+		return true;
 	});
 	
 	HideEventPins(nullptr);
@@ -125,6 +187,9 @@ void UK2Node_EnhancedInputAction::HideEventPins(UEdGraphPin* RetainPin)
 			
 			Pin->bAdvancedView = !(GetDefault<UEnhancedInputEditorSettings>()->VisibleEventPinsByDefault & static_cast<uint8>(Event)) || !bIsSupported;
 		}
+
+		// Continue iterating
+		return true;
 	});
 }
 
@@ -294,20 +359,19 @@ void UK2Node_EnhancedInputAction::ExpandNode(FKismetCompilerContext& CompilerCon
 	};
 
 	const ETriggerEventsSupported SupportedTriggerEvents = GetDefault<UBlueprintEditorSettings>()->bEnableInputTriggerSupportWarnings ? InputAction->GetSupportedTriggerEvents() : ETriggerEventsSupported::All;
-	
+		
 	TArray<ActivePinData> ActivePins;
-	ForEachEventPinName([this, &ActivePins, &SupportedTriggerEvents, &CompilerContext](ETriggerEvent Event, FName PinName) 
+	ForEachActiveEventPin([this, &ActivePins, &SupportedTriggerEvents, &CompilerContext](ETriggerEvent Event, UEdGraphPin& InputActionPin)
 	{
-		UEdGraphPin* InputActionPin = FindPin(PinName, EEdGraphPinDirection::EGPD_Output);
-		if (InputActionPin && InputActionPin->LinkedTo.Num() > 0)
+		ActivePins.Add(ActivePinData(&InputActionPin, Event));
+		// Check if this exec pin is supported!
+		if (UE::Input::bShouldWarnOnUnsupportedInputPin && !UInputTrigger::IsSupportedTriggerEvent(SupportedTriggerEvents, Event))
 		{
-			ActivePins.Add(ActivePinData(InputActionPin, Event));
-			// Check if this exec pin is supported!
-			if (UE::Input::bShouldWarnOnUnsupportedInputPin && !UInputTrigger::IsSupportedTriggerEvent(SupportedTriggerEvents, Event))
-			{
-				CompilerContext.MessageLog.Warning(*FText::Format(LOCTEXT("UnsuportedEventTypeOnAction", "'{0}'on @@ may not be executed because it is not a supported trigger on this action!"), InputActionPin->GetDisplayName()).ToString(), this);
-			}
+			CompilerContext.MessageLog.Warning(*FText::Format(LOCTEXT("UnsuportedEventTypeOnAction", "'{0}'on @@ may not be executed because it is not a supported trigger on this action!"), InputActionPin.GetDisplayName()).ToString(), this);
 		}
+
+		// Continue iterating
+		return true;
 	});
 
 	if (ActivePins.Num() == 0)
@@ -442,13 +506,13 @@ void UK2Node_EnhancedInputAction::GetMenuActions(FBlueprintActionDatabaseRegistr
 		AssetRegistry.GetAssetsByClass(UInputAction::StaticClass()->GetClassPathName(), ActionAssets, true);
 		for (const FAssetData& ActionAsset : ActionAssets)
 		{
-			UBlueprintNodeSpawner* NodeSpawner = UBlueprintNodeSpawner::Create(GetClass());
-			check(NodeSpawner != nullptr);
-
 			if (FPackageName::GetPackageMountPoint(ActionAsset.PackageName.ToString()) != NAME_None)
 			{
 				if (const UInputAction* Action = Cast<const UInputAction>(ActionAsset.GetAsset()))
 				{
+					UBlueprintNodeSpawner* NodeSpawner = UInputActionEventNodeSpawner::Create(GetClass(), Action);
+					check(NodeSpawner != nullptr);
+					
 					NodeSpawner->CustomizeNodeDelegate = UBlueprintNodeSpawner::FCustomizeNodeDelegate::CreateStatic(CustomizeInputNodeLambda, TWeakObjectPtr<const UInputAction>(Action));
 					ActionRegistrar.AddBlueprintAction(Action, NodeSpawner);
 				}
@@ -491,6 +555,32 @@ TSharedPtr<FEdGraphSchemaAction> UK2Node_EnhancedInputAction::GetEventNodeAction
 	TSharedPtr<FEdGraphSchemaAction_K2InputAction> EventNodeAction = MakeShareable(new FEdGraphSchemaAction_K2InputAction(ActionCategory, GetNodeTitle(ENodeTitleType::EditableTitle), GetTooltipText(), 0));
 	EventNodeAction->NodeTemplate = this;
 	return EventNodeAction;
+}
+
+bool UK2Node_EnhancedInputAction::HasAnyConnectedEventPins() const
+{
+	bool bHasAnyConnectedEventPins = false;
+	ForEachActiveEventPin([&bHasAnyConnectedEventPins](ETriggerEvent, UEdGraphPin& Pin)
+	{
+		// Stop iterating on the first active pin
+		bHasAnyConnectedEventPins = true;
+		return false;
+	});
+
+	return bHasAnyConnectedEventPins;
+}
+
+void UK2Node_EnhancedInputAction::ForEachActiveEventPin(TFunctionRef<bool(ETriggerEvent, UEdGraphPin&)> Predicate) const
+{
+	ForEachEventPinName([this, Predicate](ETriggerEvent Event, FName PinName) 
+	{
+		UEdGraphPin* InputActionPin = FindPin(PinName, EEdGraphPinDirection::EGPD_Output);
+		if (InputActionPin && InputActionPin->LinkedTo.Num() > 0)
+		{
+			return Predicate(Event, *InputActionPin);
+		}
+		return true;
+	});
 }
 
 #undef LOCTEXT_NAMESPACE

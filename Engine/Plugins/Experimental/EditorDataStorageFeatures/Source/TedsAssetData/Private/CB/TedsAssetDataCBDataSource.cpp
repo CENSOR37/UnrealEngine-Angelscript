@@ -6,8 +6,11 @@
 
 #include "AssetDefinitionRegistry.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "AssetViewTypes.h"
+#include "AssetViewUtils.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "ContentBrowserDataUtils.h"
+#include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Common/TypedElementQueryTypes.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
@@ -18,7 +21,6 @@
 #include "Internationalization/Text.h"
 #include "Misc/PathViews.h"
 #include "PluginDescriptor.h"
-#include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Settings/ContentBrowserSettings.h"
 #include "TedsAssetDataModule.h"
 #include "Templates/Function.h"
@@ -47,7 +49,7 @@ TAutoConsoleVariable<bool> CVarTEDSAssetDataCBSourceIncludeTagsAndValues(TEXT("T
 		}
 	}));
 
-FTedsAssetDataCBDataSource::FTedsAssetDataCBDataSource(IEditorDataStorageProvider& InDatabase)
+FTedsAssetDataCBDataSource::FTedsAssetDataCBDataSource(UE::Editor::DataStorage::ICoreProvider& InDatabase)
 	: Database(InDatabase)
 {
 	using namespace UE::Editor::DataStorage;
@@ -68,7 +70,8 @@ FTedsAssetDataCBDataSource::FTedsAssetDataCBDataSource(IEditorDataStorageProvide
 	ProcessPathQuery = Database.RegisterQuery(
 		Select(
 			TEXT("FTedsAssetDataCBDataSource: Process Path updates"),
-			FProcessor(EQueryTickPhase::DuringPhysics, Database.GetQueryTickGroupName(EQueryTickGroups::Update)),
+			FProcessor(EQueryTickPhase::DuringPhysics, Database.GetQueryTickGroupName(EQueryTickGroups::Update))
+				.BatchModifications(true),
 			[DataSource = const_cast<const FTedsAssetDataCBDataSource*>(this)](IQueryContext& Context, const RowHandle* Rows, const FAssetPathColumn_Experimental* PathColumn)
 			{
 				DataSource->ProcessPathQueryCallback(Context, Rows, PathColumn);
@@ -80,7 +83,8 @@ FTedsAssetDataCBDataSource::FTedsAssetDataCBDataSource(IEditorDataStorageProvide
 	ProcessAssetDataPathUpdateQuery = Database.RegisterQuery(
 		Select(
 			TEXT("FTedsAssetDataCBDataSource:: Process Asset Data Path Update"),
-			FProcessor(EQueryTickPhase::DuringPhysics, Database.GetQueryTickGroupName(EQueryTickGroups::Update)),
+			FProcessor(EQueryTickPhase::DuringPhysics, Database.GetQueryTickGroupName(EQueryTickGroups::Update))
+				.BatchModifications(true),
 			[DataSource = const_cast<const FTedsAssetDataCBDataSource*>(this)](IQueryContext& Context, const RowHandle* Row, const FAssetDataColumn_Experimental* AssetDataColumn)
 			{
 				DataSource->ProcessAssetDataPathUpdateQueryCallback(Context, Row, AssetDataColumn);
@@ -93,7 +97,8 @@ FTedsAssetDataCBDataSource::FTedsAssetDataCBDataSource(IEditorDataStorageProvide
 	ProcessAssetDataAndPathUpdateQuery = Database.RegisterQuery(
 		Select(
 			TEXT("FTedsAssetDataCBDataSource: Process Asset Data and Path Updates"),
-			FProcessor(EQueryTickPhase::DuringPhysics, Database.GetQueryTickGroupName(EQueryTickGroups::Update)),
+			FProcessor(EQueryTickPhase::DuringPhysics, Database.GetQueryTickGroupName(EQueryTickGroups::Update))
+				.BatchModifications(true),
 			[DataSource = const_cast<const FTedsAssetDataCBDataSource*>(this)](IQueryContext& Context, const RowHandle* Rows, const FAssetDataColumn_Experimental* AssetDataColumn)
 			{
 				DataSource->ProcessAssetDataAndPathUpdateQueryCallback(Context, Rows, AssetDataColumn);
@@ -105,7 +110,8 @@ FTedsAssetDataCBDataSource::FTedsAssetDataCBDataSource(IEditorDataStorageProvide
 	ProcessAssetDataUpdateQuery = Database.RegisterQuery(
 		Select(
 			TEXT("FTedsAssetDataCBDataSource: Process Asset Data updates"),
-			FProcessor(EQueryTickPhase::DuringPhysics, Database.GetQueryTickGroupName(EQueryTickGroups::Update)),
+			FProcessor(EQueryTickPhase::DuringPhysics, Database.GetQueryTickGroupName(EQueryTickGroups::Update))
+				.BatchModifications(true),
 			[DataSource = const_cast<const FTedsAssetDataCBDataSource*>(this)](IQueryContext& Context, const RowHandle* Rows, const FAssetDataColumn_Experimental* AssetDataColumn)
 			{
 				DataSource->ProcessAssetDataUpdateQueryCallback(Context, Rows, AssetDataColumn);
@@ -229,14 +235,18 @@ void FTedsAssetDataCBDataSource::AddAssetDataColumns(UE::Editor::DataStorage::IQ
 {
 	// For now just add the columns one by one but this should be rework to work in batch
 	// Not optimized at all but we would like to have the data in sooner for testing purposes.
-	if (AssetData.HasAnyPackageFlags(PKG_NotExternallyReferenceable))
+	const EAssetAccessSpecifier AssetAccessSpecifier = AssetData.GetAssetAccessSpecifier();
+	if (AssetAccessSpecifier == EAssetAccessSpecifier::Public)
 	{
-		// Private Asset
-		Context.AddColumns<FAssetTag, FPrivateAssetTag>(Row);
+		Context.AddColumns<FAssetTag, FPublicAssetTag>(Row);
+	}
+	else if (AssetAccessSpecifier == EAssetAccessSpecifier::EpicInternal)
+	{
+		Context.AddColumns<FAssetTag, FEpicInternalAssetTag>(Row);
 	}
 	else
 	{
-		Context.AddColumns<FAssetTag, FPublicAssetTag>(Row);
+		Context.AddColumns<FAssetTag, FPrivateAssetTag>(Row);
 	}
 
 	if (OptionalPackageData)
@@ -244,6 +254,10 @@ void FTedsAssetDataCBDataSource::AddAssetDataColumns(UE::Editor::DataStorage::IQ
 		FDiskSizeColumn DiskSizeColumn;
 		DiskSizeColumn.DiskSize = OptionalPackageData->DiskSize;
 		Context.AddColumn(Row, MoveTemp(DiskSizeColumn));
+	}
+	else
+	{
+		Context.RemoveColumns<FDiskSizeColumn>(Row);
 	}
 
 	FAssetClassColumn AssetClassColumn;
@@ -349,6 +363,27 @@ void FTedsAssetDataCBDataSource::ProcessPathQueryCallback(DataStorage::IQueryCon
 			VirtualPathColumn.VirtualPath = *VirtualPath;
 			// Todo investigate for a batch add Maybe?
 			Context.AddColumn(Rows[Index], MoveTemp(VirtualPathColumn));
+
+
+			FString Path = PathColumn->Path.ToString();
+			FFolderTypeColumn_Experimental FolderType;
+
+			if (AssetViewUtils::IsPluginFolder(Path))
+			{
+				FolderType.FolderType = EFolderType::PluginRoot;
+			}
+			else if (AssetViewUtils::IsDevelopersFolder(Path))
+			{
+				FolderType.FolderType = EFolderType::Developer;
+			}
+			// TODO: Missing CPP Folders, need further change and conversion from the old CBClassDataSource (see FNativeClassHierarchy)
+			// TODO: Missing Virtual Folders, need further change and conversion from the old CBAssetDataCore (see GetItemAttribute)
+			else
+			{
+				FolderType.FolderType = EFolderType::Normal;
+			}
+
+			Context.AddColumn(Rows[Index], MoveTemp(FolderType));
 		}
 	}
 }
@@ -451,7 +486,6 @@ void FTedsAssetDataCBDataSource::PrepopulateTagsMetadataCache()
 
 		TArray<UClass*> ChildrenClasses;
 
-		ClassesWithAssetDefinition.Contains(TSoftClassPtr<UObject>(FSoftObjectPath(TEXT("/Script/Engine.UserDefinedStruct"))));
 		for (const TSoftClassPtr<UObject>& SoftClass : ClassesWithAssetDefinition)
 		{
 			// Check 

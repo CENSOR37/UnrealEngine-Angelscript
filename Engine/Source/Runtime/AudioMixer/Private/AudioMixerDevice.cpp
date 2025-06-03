@@ -36,6 +36,7 @@
 
 #if WITH_EDITOR
 #include "AudioEditorModule.h"
+#include "AudioEditorSettings.h"
 #endif // WITH_EDITOR
 
 #ifndef CASE_ENUM_TO_TEXT
@@ -114,14 +115,13 @@ FAutoConsoleVariableRef CVarAudioMixerPatchBufferBlocks(
 	TEXT("Determines the number of blocks that fit in a patch buffer."),
 	ECVF_Default);
 
-static int32 UpdateModulatorsOnAudioThread = 1;
-FAutoConsoleVariableRef CVarUpdateModulatorsOnAudioThread(
-	TEXT("au.sh.UpdateModulatorsOnAudioThread"),
-	UpdateModulatorsOnAudioThread,
-	TEXT("Allows submix modulators to be update on the audio thread instead of the audio render thread. (Default 1).\n")
-	TEXT("0: Disabled, 1: Enabled"),
-	ECVF_Default);
-
+static int32 bMuteAudioCVar = 0;
+FAutoConsoleVariableRef CVarMuteAudio(
+	TEXT("au.MuteAudio"),
+	bMuteAudioCVar,
+	TEXT("Mutes the audio output in the final output without effecting audio engine behavior.\n")
+	TEXT("1: Mutes the final submix. 0: Does not mute the final submix."),
+	ECVF_Cheat);
 
 // Link to "Audio" profiling category
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(AUDIOMIXERCORE_API, Audio);
@@ -526,6 +526,14 @@ namespace Audio
 		{
 			UE_LOG(LogAudioMixer, Display, TEXT("Initializing audio mixer using platform API: '%s'"), *AudioMixerPlatform->GetPlatformApi());
 
+			// Issue a log if the audio engine will be muted.
+#if !UE_BUILD_SHIPPING
+			if (bMuteAudioCVar || FApp::IsAudioMuted())
+			{
+				UE_LOG(LogAudioMixer, Display, TEXT("Audio output will be muted. If this not intentional, check for au.MuteAudio cvar or -muteaudio command line."));
+			}
+#endif // !UE_BUILD_SHIPPING
+
 			const UAudioSettings* AudioSettings = GetDefault<UAudioSettings>();
 			MonoChannelUpmixMethod = AudioSettings->MonoChannelUpmixMethod;
 			PanningMethod = AudioSettings->PanningMethod;
@@ -546,6 +554,17 @@ namespace Audio
 			OpenStreamParams.SampleRate = SampleRate;
 			OpenStreamParams.AudioMixer = this;
 			OpenStreamParams.MaxSources = GetMaxSources();
+#if WITH_EDITOR
+			{
+				IAudioEditorModule& AudioEditorModule = FModuleManager::LoadModuleChecked<IAudioEditorModule>("AudioEditor");
+				TOptional<FAudioEditorDeviceSettings> DeviceSettings = AudioEditorModule.GetAudioEditorDeviceSettings();
+				if (DeviceSettings.IsSet())
+				{
+					OpenStreamParams.bUseSystemAudioDevice = DeviceSettings->bUseSystemDevice;
+					OpenStreamParams.AudioDeviceId = DeviceSettings->DeviceId;
+				}
+			}
+#endif //WITH_EDITOR
 
 			FString DefaultDeviceName = AudioMixerPlatform->GetDefaultDeviceName();
 
@@ -555,7 +574,13 @@ namespace Audio
 				DefaultDeviceName = IHeadMountedDisplayModule::Get().GetAudioOutputDevice();
 			}
 
-			if (!DefaultDeviceName.IsEmpty())
+			FString DeviceToOpen = DefaultDeviceName;
+			if (!OpenStreamParams.bUseSystemAudioDevice)
+			{
+				DeviceToOpen = OpenStreamParams.AudioDeviceId;
+			}
+			
+			if (!DeviceToOpen.IsEmpty())
 			{
 				uint32 NumOutputDevices = 0;
 				AudioMixerPlatform->GetNumOutputDevices(NumOutputDevices);
@@ -565,7 +590,7 @@ namespace Audio
 					FAudioPlatformDeviceInfo DeviceInfo;
 					AudioMixerPlatform->GetOutputDeviceInfo(i, DeviceInfo);
 
-					if (DeviceInfo.Name == DefaultDeviceName || DeviceInfo.DeviceId == DefaultDeviceName)
+					if (DeviceInfo.Name == DeviceToOpen || DeviceInfo.DeviceId == DeviceToOpen)
 					{
 						OpenStreamParams.OutputDeviceIndex = i;
 
@@ -958,8 +983,19 @@ namespace Audio
 			{
 				// Process the audio output from the master submix
 				MainSubmixPtr->ProcessAudio(Output);
+
+#if !UE_BUILD_SHIPPING
+				// This is done at the very end here to avoid changing the behavior in any other way (analysis, profiling, etc)
+				if ((bMuteAudioCVar || FApp::IsAudioMuted()))
+				{
+					FMemory::Memzero((void*)Output.GetData(), sizeof(float) * Output.Num());
+				}
+#endif // !UE_BUILD_SHIPPING
 			}
 		}
+
+		// Only after submixes have finished rendering audio, update the source state in the source manager to reflect sound-doneness, etc
+		SourceManager->UpdateSourceState();
 
 		{
 			CSV_SCOPED_TIMING_STAT(Audio, EndpointSubmixes);
@@ -1718,31 +1754,10 @@ namespace Audio
 
 			if (SubmixWeakPtr.IsValid())
 			{
-				// Originally this use the codepath where `MixerSubmixPtr->UpdateModulationSettings(...)`
-				// was called on the AudioRenderThread. Looking at other implementations of modulation
-				// updating, it looks like the proper call of that function should happen on the Audio
-				// Thread. This is being put in as a fix to FORT-842951 shortly before
-				// release and so it is enable by default via cvar. Assuming there are not more crashes
-				// in this callstack, this cvar disablement should be removed. 
-				if (UpdateModulatorsOnAudioThread)
+				FMixerSubmixPtr MixerSubmixPtr = MixerSubmixWeakPtr.Pin();
+				if (MixerSubmixPtr.IsValid())
 				{
-					FMixerSubmixPtr MixerSubmixPtr = MixerSubmixWeakPtr.Pin();
-				    if (MixerSubmixPtr.IsValid())
-				    {
-						MixerSubmixPtr->UpdateModulationSettings(InOutputModulation, InWetLevelModulation, InDryLevelModulation);
-					}
-
-				}
-				else
-				{
-					AudioRenderThreadCommand([MixerSubmixWeakPtr, VolumeMod = InOutputModulation, WetMod = InWetLevelModulation, DryMod = InDryLevelModulation]()
-					{
-						FMixerSubmixPtr MixerSubmixPtr = MixerSubmixWeakPtr.Pin();
-					    if (MixerSubmixPtr.IsValid())
-					    {
-							MixerSubmixPtr->UpdateModulationSettings(VolumeMod, WetMod, DryMod);
-						}
-					});
+					MixerSubmixPtr->UpdateModulationSettings(InOutputModulation, InWetLevelModulation, InDryLevelModulation);
 				}
 			}
 		}
@@ -2293,6 +2308,10 @@ namespace Audio
 					if (MappedOmniPanFactor)
 					{
 						OmniPanFactor = *MappedOmniPanFactor;
+					}
+					else
+					{
+						OmniPanFactor = 0.0f;
 					}
 				}
 

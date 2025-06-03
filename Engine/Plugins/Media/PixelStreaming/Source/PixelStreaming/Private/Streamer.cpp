@@ -100,7 +100,7 @@ namespace UE::PixelStreaming
 		Players->Apply([this](FPixelStreamingPlayerId PlayerId, FPlayerContext& PlayerContext) {
 			if (PlayerContext.PeerConnection)
 			{
-				PlayerContext.PeerConnection->SetVideoSource(VideoSourceGroup->CreateVideoSource([this, PlayerId]() { return ShouldPeerGenerateFrames(PlayerId); }));
+				PlayerContext.PeerConnection->SetVideoSource(VideoSourceGroup->CreateVideoSource(PlayerContext.Config.IsSFU, [this, PlayerId]() { return ShouldPeerGenerateFrames(PlayerId); }));
 			}
 		});
 	}
@@ -484,7 +484,7 @@ namespace UE::PixelStreaming
 			{
 				const bool AllowSimulcast = PlayerContext->Config.IsSFU;
 
-				PlayerContext->PeerConnection->SetVideoSource(VideoSourceGroup->CreateVideoSource([this, PlayerId]() { return ShouldPeerGenerateFrames(PlayerId); }));
+				PlayerContext->PeerConnection->SetVideoSource(VideoSourceGroup->CreateVideoSource(PlayerContext->Config.IsSFU, [this, PlayerId]() { return ShouldPeerGenerateFrames(PlayerId); }));
 				PlayerContext->PeerConnection->SetAudioSource(FPixelStreamingPeerConnection::GetApplicationAudioSource());
 				PlayerContext->PeerConnection->SetAudioSink(MakeShared<FAudioSink>());
 			}
@@ -769,8 +769,7 @@ namespace UE::PixelStreaming
 	{
 		if (Type == FPixelStreamingInputProtocol::ToStreamerProtocol.Find("RequestQualityControl")->GetID())
 		{
-			UE_LOG(LogPixelStreaming, Log, TEXT("Player %s has requested quality control through the data channel."), *PlayerId);
-			SetQualityController(PlayerId);
+			HandleSetQualityControllerRequest(PlayerId);
 		}
 		else if (Type == FPixelStreamingInputProtocol::ToStreamerProtocol.Find("LatencyTest")->GetID())
 		{
@@ -985,11 +984,9 @@ namespace UE::PixelStreaming
 				case EPixelStreamingCodec::H264:
 				case EPixelStreamingCodec::AV1:
 					return (PlayerId == QualityControllingId || PlayerId == SFUPlayerId);
-					break;
 				case EPixelStreamingCodec::VP8:
 				case EPixelStreamingCodec::VP9:
 					return true;
-					break;
 				default:
 					// There should be a case for every Codec type, so this should never happen.
 					checkNoEntry();
@@ -997,6 +994,29 @@ namespace UE::PixelStreaming
 			}
 		}
 		return false;
+	}
+
+	void FStreamer::HandleSetQualityControllerRequest(const FPixelStreamingPlayerId& PlayerId)
+	{
+		const Settings::EQualityControllerMode QualityControlMode = static_cast<Settings::EQualityControllerMode>(
+			Settings::CVarPixelStreamingQualityControllerMode.GetValueOnAnyThread()
+			);
+		UE_LOG(LogPixelStreaming, Verbose, TEXT("Player %s has requested quality control through the data channel."), *PlayerId);
+		
+		switch (QualityControlMode)
+		{
+		case Settings::GrantAllRequested: SetQualityController(PlayerId); break;
+		case Settings::GrantOnlyFirst:
+			if (QualityControllingId == INVALID_PLAYER_ID || QualityControllingId == PlayerId)
+			{
+				SetQualityController(PlayerId);
+			}
+			else
+			{
+				UE_LOG(LogPixelStreaming, Verbose, TEXT("Dropped quality control request from player %s."), *PlayerId);
+			}
+			break;
+		}
 	}
 
 	void FStreamer::SetQualityController(FPixelStreamingPlayerId PlayerId)

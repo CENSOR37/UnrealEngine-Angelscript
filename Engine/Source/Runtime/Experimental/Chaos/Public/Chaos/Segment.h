@@ -31,7 +31,7 @@ namespace Chaos
 
 		FORCEINLINE const TVec3<T>& GetAxis() const { return MAxis; }
 
-		FORCEINLINE FReal GetLength() const { return MLength; }
+		FORCEINLINE T GetLength() const { return MLength; }
 
 		TVec3<T> Support(const TVec3<T>& Direction, const T Thickness, int32& VertexIndex) const
 		{
@@ -46,7 +46,7 @@ namespace Chaos
 			{
 				return FarthestCap;
 			}
-			const TVec3<T> NormalizedDirection = Direction / sqrt(SizeSqr);
+			const TVec3<T> NormalizedDirection = Direction / FMath::Sqrt(SizeSqr);
 			return FarthestCap + (NormalizedDirection * Thickness);
 		}
 
@@ -63,7 +63,7 @@ namespace Chaos
 		{
 			Ar << MPoint << MAxis;
 			
-			FRealSingle LengthFloat = (FRealSingle)MLength; // LWC_TODO : potential precision loss, to be changed when we can serialize FReal as double
+			FRealSingle LengthFloat = (FRealSingle)MLength;
 			Ar << LengthFloat;
 			MLength = (T)LengthFloat;
 		}

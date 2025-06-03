@@ -23,6 +23,7 @@
 #include "GeometryCollection/Facades/CollectionHierarchyFacade.h"
 #include "GeometryCollection/GeometryCollectionSimulationTypes.h"
 #include "PhysicsProxy/GeometryCollectionPhysicsProxy.h"
+#include "Dataflow/DataflowSettings.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SGeometryCollectionOutliner)
 
@@ -104,15 +105,10 @@ void FGeometryCollectionTreeItem::GenerateContextMenu(UToolMenu* Menu, SGeometry
 
 FColor FGeometryCollectionTreeItem::GetColorPerDepth(uint32 Depth)
 {
-	const FColor ColorsPerDepth[] =
-	{
-		FColor::Cyan,
-		FColor::Orange,
-		FColor::Emerald,
-		FColor::Yellow,
-	};
-	const uint32 ColorPerDepthCount = sizeof(ColorsPerDepth) / sizeof(FColor);
-	return ColorsPerDepth[Depth % ColorPerDepthCount];
+	const UDataflowSettings* DataflowSettings = GetDefault<UDataflowSettings>();
+
+	const uint32 ColorPerDepthCount = DataflowSettings->TransformLevelColors.LevelColors.Num();
+	return DataflowSettings->TransformLevelColors.LevelColors[Depth % ColorPerDepthCount].ToFColor(true);
 }
 
 void FGeometryCollectionTreeItemBone::OnDragEnter(FDragDropEvent const& InDragDropEvent)
@@ -189,7 +185,7 @@ FReply FGeometryCollectionTreeItemBone::OnDrop(const FDragDropEvent& DragDropEve
 
 UOutlinerSettings::UOutlinerSettings(const FObjectInitializer& ObjInit)
 	: Super(ObjInit)
-	, ColorByLevel(false)
+	, ColorByLevel(true)
 	, ColumnMode(EOutlinerColumnMode::State)
 {}
 
@@ -389,7 +385,7 @@ void SGeometryCollectionOutliner::RegenerateHeader()
 		HeaderRowWidget->AddColumn(
 			SHeaderRow::Column(SGeometryCollectionOutlinerColumnID::Volume)
 			.DefaultLabel(LOCTEXT("GCOutliner_Column_Volume", "Size"))
-			.DefaultTooltip(LOCTEXT("GCOutliner_Column_Volume_ToolTip", "Side length of the bounding cube (in cm)"))
+			.DefaultTooltip(LOCTEXT("GCOutliner_Column_Volume_ToolTip", "Cube root of bone volume (in cm)"))
 			.HAlignHeader(EHorizontalAlignment::HAlign_Center)
 			.FillWidth(CustomFillWidth)
 		);
@@ -548,6 +544,11 @@ void SGeometryCollectionOutliner::SetHistogramSelection(UGeometryCollectionCompo
 int32 SGeometryCollectionOutliner::GetBoneSelectionCount() const
 {
 	return TreeView->GetSelectedItems().Num();
+}
+
+int32 SGeometryCollectionOutliner::GetBoneDisplayedCount() const
+{
+	return TreeView->GetNumGeneratedChildren();
 }
 
 void SGeometryCollectionOutliner::SetBoneSelection(UGeometryCollectionComponent* RootComponent, const TArray<int32>& InSelection, bool bClearCurrentSelection, int32 FocusBoneIdx)

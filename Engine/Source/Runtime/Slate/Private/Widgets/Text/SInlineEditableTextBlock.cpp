@@ -1,8 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Widgets/Text/SInlineEditableTextBlock.h"
-#include "Widgets/SBoxPanel.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Framework/Text/TextEditHelper.h"
+#include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
@@ -15,10 +16,14 @@ void SInlineEditableTextBlock::Construct( const FArguments& InArgs )
 	OnBeginTextEditDelegate = InArgs._OnBeginTextEdit;
 	OnTextCommittedDelegate = InArgs._OnTextCommitted;
 	IsSelected = InArgs._IsSelected;
-	OnVerifyTextChanged= InArgs._OnVerifyTextChanged;
+	OnVerifyTextChanged = InArgs._OnVerifyTextChanged;
 	Text = InArgs._Text;
+	HintText = InArgs._HintText;
 	bIsReadOnly = InArgs._IsReadOnly;
+	MaximumLength = InArgs._MaximumLength;
+
 	bIsMultiLine = InArgs._MultiLine;
+	bDelayedLeftClickEntersEditMode = InArgs._DelayedLeftClickEntersEditMode;
 	DoubleSelectDelay = 0.0f;
 
 	OnEnterEditingMode = InArgs._OnEnterEditingMode;
@@ -53,6 +58,7 @@ void SInlineEditableTextBlock::Construct( const FArguments& InArgs )
 	{
 		SAssignNew(MultiLineTextBox, SMultiLineEditableTextBox)
 			.Text(InArgs._Text)
+			.HintText(InArgs._HintText)
 			.Style(&InArgs._Style->EditableTextBoxStyle)
 			.Font(InArgs._Font)
 			.ToolTipText(InArgs._ToolTipText)
@@ -72,6 +78,7 @@ void SInlineEditableTextBlock::Construct( const FArguments& InArgs )
 	{
 		SAssignNew(TextBox, SEditableTextBox)
 			.Text(InArgs._Text)
+			.HintText(InArgs._HintText)
 			.Style(&InArgs._Style->EditableTextBoxStyle)
 			.Font(InArgs._Font)
 			.ToolTipText(InArgs._ToolTipText)
@@ -173,6 +180,11 @@ void SInlineEditableTextBlock::SetReadOnly(const TAttribute<bool>& bInIsReadOnly
 	bIsReadOnly = bInIsReadOnly;
 }
 
+void SInlineEditableTextBlock::SetMaximumLength(const TAttribute<int32>& InMaximumLength)
+{
+	MaximumLength = InMaximumLength;
+}
+
 void SInlineEditableTextBlock::SetText( const TAttribute< FText >& InText )
 {
 	Text = InText;
@@ -211,9 +223,39 @@ void SInlineEditableTextBlock::SetOverflowPolicy(TOptional<ETextOverflowPolicy> 
 	TextBlock->SetOverflowPolicy(InOverflowPolicy);
 }
 
+void SInlineEditableTextBlock::SetOnBeginTextEdit(FOnBeginTextEdit InOnBeginTextEdit)
+{
+	OnBeginTextEditDelegate = MoveTemp(InOnBeginTextEdit);
+}
+
+void SInlineEditableTextBlock::SetOnTextCommitted(FOnTextCommitted InOnTextCommitted)
+{
+	OnTextCommittedDelegate = MoveTemp(InOnTextCommitted);
+}
+
+void SInlineEditableTextBlock::SetOnEnterEditingMode(FSimpleDelegate InOnEnterEditingMode)
+{
+	OnEnterEditingMode = MoveTemp(InOnEnterEditingMode);
+}
+
+void SInlineEditableTextBlock::SetOnExitEditingMode(FSimpleDelegate InOnExitEditingMode)
+{
+	OnExitEditingMode = MoveTemp(InOnExitEditingMode);
+}
+
+void SInlineEditableTextBlock::SetOnExitEditingMode(FIsSelected InIsSelected)
+{
+	IsSelected = MoveTemp(InIsSelected);
+}
+
+void SInlineEditableTextBlock::SetOnVerifyTextChanged(FOnVerifyTextChanged InOnVerifyTextChanged)
+{
+	OnVerifyTextChanged = MoveTemp(InOnVerifyTextChanged);
+}
+
 FReply SInlineEditableTextBlock::OnMouseButtonDown( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )
 {
-	if( !MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) || MouseEvent.IsControlDown() || MouseEvent.IsShiftDown())
+	if (!bDelayedLeftClickEntersEditMode || !MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) || MouseEvent.IsControlDown() || MouseEvent.IsShiftDown())
 	{
 		return FReply::Unhandled();
 	}
@@ -291,8 +333,8 @@ void SInlineEditableTextBlock::OnTextChanged(const FText& InText)
 	if(IsInEditMode())
 	{
 		FText OutErrorMessage;
-
-		if(OnVerifyTextChanged.IsBound() && !OnVerifyTextChanged.Execute(InText, OutErrorMessage))
+		if(!FTextEditHelper::VerifyTextLength(InText, OutErrorMessage, MaximumLength.Get()) ||
+			(OnVerifyTextChanged.IsBound() && !OnVerifyTextChanged.Execute(InText, OutErrorMessage)))
 		{
 			SetTextBoxError( OutErrorMessage );
 		}
@@ -314,39 +356,38 @@ void SInlineEditableTextBlock::OnTextBoxCommitted(const FText& InText, ETextComm
 	}
 	else if(IsInEditMode())
 	{
-		if(OnVerifyTextChanged.IsBound())
+		if(InCommitType == ETextCommit::OnEnter)
 		{
-			if(InCommitType == ETextCommit::OnEnter)
+			FText OutErrorMessage;
+			if (!FTextEditHelper::VerifyTextLength(InText, OutErrorMessage, MaximumLength.Get()) ||
+				(OnVerifyTextChanged.IsBound() && !OnVerifyTextChanged.Execute(InText, OutErrorMessage)))
 			{
-				FText OutErrorMessage;
-				if(!OnVerifyTextChanged.Execute(InText, OutErrorMessage))
-				{
-					// Display as an error.
-					SetTextBoxError( OutErrorMessage );
-					return;
-				}
+				// Display as an error.
+				SetTextBoxError( OutErrorMessage );
+				return;
 			}
-			else if(InCommitType == ETextCommit::OnUserMovedFocus || InCommitType == ETextCommit::Default)
-			{
-				FText OutErrorMessage;
-				if(!OnVerifyTextChanged.Execute(InText, OutErrorMessage))
-				{
-					CancelEditMode();
-
-					// Commit the name, certain actions might need to be taken by the bound function
-					OnTextCommittedDelegate.ExecuteIfBound(Text.Get(), InCommitType);
-				
-					return;
-				}
-			}
-			else // When the user removes all focus from the window, revert the name
+		}
+		else if(InCommitType == ETextCommit::OnUserMovedFocus || InCommitType == ETextCommit::Default)
+		{
+			FText OutErrorMessage;
+			if (!FTextEditHelper::VerifyTextLength(InText, OutErrorMessage, MaximumLength.Get()) ||
+				(OnVerifyTextChanged.IsBound() && !OnVerifyTextChanged.Execute(InText, OutErrorMessage)))
 			{
 				CancelEditMode();
 
 				// Commit the name, certain actions might need to be taken by the bound function
 				OnTextCommittedDelegate.ExecuteIfBound(Text.Get(), InCommitType);
+				
 				return;
 			}
+		}
+		else // When the user removes all focus from the window, revert the name
+		{
+			CancelEditMode();
+
+			// Commit the name, certain actions might need to be taken by the bound function
+			OnTextCommittedDelegate.ExecuteIfBound(Text.Get(), InCommitType);
+			return;
 		}
 		
 		ExitEditingMode();
@@ -373,6 +414,16 @@ TSharedPtr<SWidget> SInlineEditableTextBlock::GetEditableTextWidget() const
 		return TextBox;
 	}
 }
+
+void SInlineEditableTextBlock::SetHintText( const TAttribute< FText >& InHintText )
+{
+	HintText = InHintText;
+#if WITH_FANCY_TEXT
+	bIsMultiLine ? MultiLineTextBox->SetHintText(InHintText) :
+#endif //WITH_FANCY_TEXT
+	TextBox->SetHintText(InHintText);
+}
+
 
 void SInlineEditableTextBlock::SetEditableText( const TAttribute< FText >& InNewText )
 {

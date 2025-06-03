@@ -12,6 +12,7 @@ using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Collections.Generic;
 using System.Linq;
+using UnrealBuildBase;
 
 namespace Gauntlet
 {
@@ -20,6 +21,12 @@ namespace Gauntlet
 	/// </summary>
 	public class TargetDeviceWindows : TargetDeviceDesktopCommon
 	{
+		/// <summary>
+		/// Optional executable that bootstraps the build
+		/// </summary>
+		[AutoParam]
+		public string Bootstrap { get; protected set; }
+		
 		public TargetDeviceWindows(string InName, string InCacheDir)
 			: base(InName, InCacheDir)
 		{
@@ -61,7 +68,6 @@ namespace Gauntlet
 					throw new AutomationException("{0} is an invalid build type for {1}!", Build.GetType().Name, Platform);
 			}
 
-			InstallCache = Install;
 			return Install;
 		}
 
@@ -71,12 +77,12 @@ namespace Gauntlet
 
 			if (WinApp == null)
 			{
-				throw new DeviceException("AppInstance is of incorrect type!");
+				throw new AutomationException("AppInstance is of incorrect type!");
 			}
 
 			if (File.Exists(WinApp.ExecutablePath) == false)
 			{
-				throw new DeviceException("Specified path {0} not found!", WinApp.ExecutablePath);
+				throw new AutomationException("Specified path {0} not found!", WinApp.ExecutablePath);
 			}
 
 			ILongProcessResult Result = null;
@@ -130,13 +136,7 @@ namespace Gauntlet
 
 		protected override IAppInstall CreateStagedInstall(UnrealAppConfig AppConfig, StagedBuild Build)
 		{
-			string BuildDir = Build.BuildPath;
-			if (SystemHelpers.IsNetworkPath(BuildDir))
-			{
-				string SubDir = string.IsNullOrEmpty(AppConfig.Sandbox) ? AppConfig.ProjectName : AppConfig.Sandbox;
-				string InstallDir = Path.Combine(InstallRoot, SubDir, AppConfig.ProcessType.ToString());
-				BuildDir = InstallDir;
-			}
+			string BuildDir = GetStagedBuildDirectory(AppConfig, Build);
 
 			PopulateDirectoryMappings(Path.Combine(BuildDir, AppConfig.ProjectName));
 
@@ -172,11 +172,6 @@ namespace Gauntlet
 			return WinApp;
 		}
 
-		protected override string GetInstallArtifactPath()
-		{
-			return (InstallCache as DesktopCommonAppInstall<TargetDeviceWindows>).ArtifactPath;
-		}
-
 		#region Legacy Implementations
 		public override IAppInstall InstallApplication(UnrealAppConfig AppConfig)
 		{
@@ -199,12 +194,37 @@ namespace Gauntlet
 			}
 		}
 
+		protected void BootstrapInstall(WindowsAppInstall Install)
+		{
+			if (string.IsNullOrEmpty(Bootstrap))
+			{
+				return;
+			}
+
+			string[] SearchPaths =
+			[
+				Path.GetDirectoryName(Install.ExecutablePath),
+				Path.Combine(Unreal.RootDirectory.FullName, "Engine", "Binaries", Platform.ToString())
+			];
+
+			if (SearchPaths.Select(x => Path.Combine(x, Bootstrap)).FirstOrDefault(File.Exists) is not { } BootstrapCandidate)
+			{
+				Log.Error("Failed to find bootstrapper '{0}'", Bootstrap);
+				return;
+			}
+			
+			Install.CommandArguments += " -BootstrapTarget=\"" + Install.ExecutablePath + "\"";
+			Install.ExecutablePath = BootstrapCandidate;
+		}
+
 		protected override IAppInstall InstallNativeStagedBuild(UnrealAppConfig AppConfig, NativeStagedBuild InBuild)
 		{
 			WindowsAppInstall WinApp = new WindowsAppInstall(AppConfig.Name, AppConfig.ProjectName, this);
 			WinApp.WorkingDirectory = InBuild.BuildPath;
 			WinApp.SetDefaultCommandLineArguments(AppConfig, RunOptions, InBuild.BuildPath);
 			WinApp.ExecutablePath = Path.Combine(InBuild.BuildPath, InBuild.ExecutablePath);
+
+			BootstrapInstall(WinApp);
 
 			CopyAdditionalFiles(AppConfig.FilesToCopy);
 
@@ -275,6 +295,8 @@ namespace Gauntlet
 				WinApp.ExecutablePath = BinaryPath;
 			}
 
+			BootstrapInstall(WinApp);
+
 			return WinApp;
 		}
 
@@ -291,6 +313,8 @@ namespace Gauntlet
 				PopulateDirectoryMappings(AppConfig.ProjectFile.Directory.FullName);
 			}
 
+			BootstrapInstall(WinApp);
+
 			CopyAdditionalFiles(AppConfig.FilesToCopy);
 
 			return WinApp;
@@ -303,6 +327,8 @@ namespace Gauntlet
 			WindowsAppInstall WinApp = Build.CreateAppInstall(this, AppConfig, out string BasePath);
 
 			PopulateDirectoryMappings(Path.Combine(BasePath, AppConfig.ProjectName));
+
+			BootstrapInstall(WinApp);
 
 			CopyAdditionalFiles(AppConfig.FilesToCopy);
 			return WinApp;
@@ -388,7 +414,7 @@ namespace Gauntlet
 			}
 			else
 			{
-				Log.Warning(KnownLogEvents.Gauntlet, "Wrote minidump to {FileName}", DumpName);
+				Log.Error(KnownLogEvents.Gauntlet_TestEvent, "Wrote minidump to {FileName}", DumpName);
 
 				if (CommandUtils.IsBuildMachine)
 				{
@@ -414,7 +440,7 @@ namespace Gauntlet
 						}
 						if (Stack.Any())
 						{
-							Log.Warning(KnownLogEvents.Gauntlet, "Stack analysis produced with 'cdb {Args}':\n{Callstack}", Args, string.Join('\n', Stack));
+							Log.Error(KnownLogEvents.Gauntlet_TestEvent, "Stack analysis produced with 'cdb {Args}':\n{StackTrace}", Args, string.Join('\n', Stack));
 						}
 						else
 						{
@@ -457,5 +483,12 @@ namespace Gauntlet
 		{
 			return new TargetDeviceWindows(InRef, InCachePath);
 		}
+	}
+
+	public class WindowsPlatformSupport : TargetPlatformSupportBase
+	{
+		public override UnrealTargetPlatform? Platform => UnrealTargetPlatform.Win64;
+		public override bool IsHostMountingSupported() => true;
+		public override string GetHostMountedPath(string Path) => Path;
 	}
 }

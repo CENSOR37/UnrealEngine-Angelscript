@@ -39,8 +39,6 @@ bool NeedsVelocityDepth(EShaderPlatform TargetPlatform)
 
 #define SET_COMPILE_BOOL_IF_TRUE(X) { if (DerivedDefines.X) { OutEnvironment.SetDefine(TEXT(#X), 1); } }
 
-// disable deprecation warnings due to FShaderCompilerDefinitions moving to internal. This can be removed when the move is complete.
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 #define FETCH_COMPILE_BOOL(X) {																\
 	static FShaderCompilerDefineNameCache Cache_##X(TEXT(#X));								\
 	SrcDefines.X = Container.GetIntegerValue(Cache_##X, SrcDefines.X) != 0 ? 1 : 0; }
@@ -220,6 +218,7 @@ void ApplyFetchEnvironmentInternal(FShaderMaterialPropertyDefines& SrcDefines, c
 	FETCH_COMPILE_BOOL(IS_MATERIAL_SHADER);
 
 	FETCH_COMPILE_BOOL(SUBSTRATE_ENABLED);
+	FETCH_COMPILE_INT(SUBTRATE_GBUFFER_FORMAT);
 	FETCH_COMPILE_BOOL(MATERIAL_IS_SUBSTRATE);
 
 	FETCH_COMPILE_BOOL(PROJECT_OIT);
@@ -248,8 +247,6 @@ void ApplyFetchEnvironmentInternal(FShaderCompilerDefines& SrcDefines, const Con
 
 	FETCH_COMPILE_BOOL(PLATFORM_SUPPORTS_DEVELOPMENT_SHADERS);
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 
 void FShaderCompileUtilities::ApplyFetchEnvironment(FShaderGlobalDefines& SrcDefines, const FShaderCompilerEnvironment& Environment, const EShaderPlatform Platform)
 {
@@ -303,8 +300,6 @@ struct FShaderInitialDefinesInitializer
 		ApplyFetchEnvironmentInternal(LightmapDefines, GatherNames);
 		ApplyFetchEnvironmentInternal(CompilerDefines, GatherNames);
 
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
-
 		FShaderCompilerDefinitions InitialDefines;
 		for (FName DefineKey : GatherNames.Names)
 		{
@@ -312,8 +307,6 @@ struct FShaderInitialDefinesInitializer
 			InitialDefines.FindOrAddMapIndex(DefineKey);
 		}
 		FShaderCompilerDefinitions::InitializeInitialDefines(InitialDefines);
-
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 };
 static FShaderInitialDefinesInitializer GInitialDefinesInitializer;
@@ -1772,11 +1765,12 @@ static void SetStandardGBufferSlots(
 	bool bHasVelocity,
 	bool bWritesVelocity,
 	bool bHasStaticLighting,
-	bool bIsSubstrateMaterial)
+	bool bIsSubstrateMaterial,
+	bool bIsSubstrateMaterialNewGBuffer)
 {
-	auto GetUsageIfNotSubstrate = [bIsSubstrateMaterial](bool bWritten, bool bForceUsed = false)
+	auto GetUsageIfNotSubstrate = [bIsSubstrateMaterial, bIsSubstrateMaterialNewGBuffer](bool bWritten, bool bForceUsed = false)
 	{
-		return GetGBufferSlotUsage(bWritten && !bIsSubstrateMaterial, bForceUsed && !bIsSubstrateMaterial);
+		return GetGBufferSlotUsage(bWritten && (!bIsSubstrateMaterial || !bIsSubstrateMaterialNewGBuffer), bForceUsed && (!bIsSubstrateMaterial || !bIsSubstrateMaterialNewGBuffer));
 	};
 
 	Slots[GBS_SceneColor]				= GetGBufferSlotUsage(bWriteEmissive);
@@ -1814,9 +1808,10 @@ static void DetermineUsedMaterialSlots(
 	bool bWritesVelocity = Dst.WRITES_VELOCITY_TO_GBUFFER;
 	bool bHasStaticLighting = Dst.GBUFFER_HAS_PRECSHADOWFACTOR || Dst.WRITES_PRECSHADOWFACTOR_TO_GBUFFER;
 	bool bIsSubstrateMaterial = Mat.SUBSTRATE_ENABLED; // Similarly to FetchFullGBufferInfo, we do not check for MATERIAL_IS_SUBSTRATE as this is decided per project.
+	bool bIsSubstrateNewGBuffer = Mat.SUBTRATE_GBUFFER_FORMAT==1; // Similarly to FetchFullGBufferInfo, we do not check for MATERIAL_IS_SUBSTRATE as this is decided per project.
 
 	// Substrate doesn't use gbuffer, and thus doesn't need CustomData
-	const bool bUseCustomData = !bIsSubstrateMaterial;
+	const bool bUseCustomData = !bIsSubstrateMaterial || !bIsSubstrateNewGBuffer;
 
 	// we have to use if statements, not switch or if/else statements because we can have multiple shader model ids.
 	if (Mat.MATERIAL_SHADINGMODEL_UNLIT)
@@ -1824,66 +1819,66 @@ static void DetermineUsedMaterialSlots(
 		// With Substrate, we still need to write to the GBufferE when static lighting is used to maintain the correct offset for SubstrateFirstMRT (and match the bound render targets).
 		// Without Substrate, the buffer is always bound and written to. It is just not used and a default value was used.
 		const bool bHasStaticLightingWritten = bIsSubstrateMaterial ? bHasStaticLighting : false;
-		SetStandardGBufferSlots(Slots, true, false, bHasVelocity, bWritesVelocity, bHasStaticLightingWritten, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, true, false, bHasVelocity, bWritesVelocity, bHasStaticLightingWritten, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_DEFAULT_LIT)
 	{
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_SUBSURFACE)
 	{
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 		Slots[GBS_CustomData] = GetGBufferSlotUsage(bUseCustomData);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_PREINTEGRATED_SKIN)
 	{
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 		Slots[GBS_CustomData] = GetGBufferSlotUsage(bUseCustomData);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_SUBSURFACE_PROFILE)
 	{
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 		Slots[GBS_CustomData] = GetGBufferSlotUsage(bUseCustomData);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_CLEAR_COAT)
 	{
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 		Slots[GBS_CustomData] = GetGBufferSlotUsage(bUseCustomData);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_TWOSIDED_FOLIAGE)
 	{
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 		Slots[GBS_CustomData] = GetGBufferSlotUsage(bUseCustomData);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_HAIR)
 	{
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 		Slots[GBS_CustomData] = GetGBufferSlotUsage(bUseCustomData);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_CLOTH)
 	{
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 		Slots[GBS_CustomData] = GetGBufferSlotUsage(bUseCustomData);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_EYE)
 	{
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 		Slots[GBS_CustomData] = GetGBufferSlotUsage(bUseCustomData);
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_SINGLELAYERWATER)
 	{
 		// single layer water uses standard slots
-		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial);
+		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
 		if (Mat.SINGLE_LAYER_WATER_SEPARATED_MAIN_LIGHT)
 		{
 			Slots[GBS_SeparatedMainDirLight] = EGBufferSlotUsage::Written;
@@ -2049,7 +2044,7 @@ void FShaderCompileUtilities::ApplyDerivedDefines(FShaderCompilerEnvironment& Ou
 		}
 	}
 
-	if (MaterialDefines.MATERIAL_IS_SUBSTRATE && SubstrateFirstMRT > 0)
+	if (MaterialDefines.MATERIAL_IS_SUBSTRATE && MaterialDefines.SUBTRATE_GBUFFER_FORMAT==1 && SubstrateFirstMRT > 0)
 	{
 		OutEnvironment.SetDefine(TEXT("SUBSTRATE_FIRST_MRT_INDEX"), SubstrateFirstMRT);
 	}

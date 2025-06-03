@@ -3,13 +3,14 @@
 #pragma once
 
 #include "MassCommonTypes.h"
-#include "MassLODSubsystem.h"
 #include "IndexedHandle.h"
 #include "MassEntityTemplate.h"
-#include "MassObserverProcessor.h"
 #include "MassLODLogic.h"
 #include "HierarchicalHashGrid2D.h"
-
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassLODSubsystem.h"
+#include "MassObserverProcessor.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassReplicationTypes.generated.h"
 
 
@@ -70,7 +71,7 @@ DECLARE_LOG_CATEGORY_EXTERN(LogMassReplication, Log, All);
  *	TODO: in the long run we can probably use a non serial number handle here, I'd like to stick with the serial number for now though
  */
 USTRUCT()
-struct MASSREPLICATION_API FMassReplicatedAgentHandle : public FCompactIndexedHandleBase
+struct FMassReplicatedAgentHandle : public FCompactIndexedHandleBase
 {
 	GENERATED_BODY()
 
@@ -86,7 +87,7 @@ typedef FCompactIndexedHandleManager<FMassReplicatedAgentHandle> FMassReplicated
 
 //Handle of each Client on the server. A Client is defined as a player controller with a non nullptr parent NetConnection
 USTRUCT()
-struct MASSREPLICATION_API FMassClientHandle : public FIndexedHandleBase
+struct FMassClientHandle : public FIndexedHandleBase
 {
 	GENERATED_BODY()
 
@@ -101,7 +102,7 @@ struct MASSREPLICATION_API FMassClientHandle : public FIndexedHandleBase
 typedef FIndexedHandleManager<FMassClientHandle> FMassClientHandleManager;
 
 USTRUCT()
-struct MASSREPLICATION_API FMassBubbleInfoClassHandle : public FSimpleIndexedHandleBase
+struct FMassBubbleInfoClassHandle : public FSimpleIndexedHandleBase
 {
 	GENERATED_BODY()
 

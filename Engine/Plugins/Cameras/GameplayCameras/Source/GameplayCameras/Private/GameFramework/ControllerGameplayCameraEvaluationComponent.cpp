@@ -6,7 +6,7 @@
 #include "Core/CameraRigAsset.h"
 #include "Core/CameraSystemEvaluator.h"
 #include "Core/RootCameraNode.h"
-#include "GameFramework/GameplayCameraSystemHost.h"
+#include "GameFramework/IGameplayCameraSystemHost.h"
 #include "GameFramework/PlayerController.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ControllerGameplayCameraEvaluationComponent)
@@ -15,6 +15,35 @@ UControllerGameplayCameraEvaluationComponent::UControllerGameplayCameraEvaluatio
 	: Super(ObjectInitializer)
 {
 	bAutoActivate = true;
+}
+
+void UControllerGameplayCameraEvaluationComponent::Initialize(TScriptInterface<IGameplayCameraSystemHost> InCameraSystemHost, APlayerController* InPlayerController)
+{
+	using namespace UE::Cameras;
+
+	if (!ensureMsgf(
+				CameraSystemHost == nullptr,
+				TEXT("This component has already been initialized!")))
+	{
+		return;
+	}
+
+	ensure(InCameraSystemHost);
+	CameraSystemHost = InCameraSystemHost;
+
+	APlayerController* PlayerController = InPlayerController;
+	if (!PlayerController)
+	{
+		PlayerController = GetOwner<APlayerController>();
+	}
+
+	FCameraEvaluationContextInitializeParams InitParams;
+	InitParams.Owner = this;
+	InitParams.PlayerController = PlayerController;
+	EvaluationContext = MakeShared<FCameraEvaluationContext>(InitParams);
+	EvaluationContext->GetInitialResult().bIsValid = true;	
+	
+	RegisterComponent();
 }
 
 void UControllerGameplayCameraEvaluationComponent::ActivateCameraRig(UCameraRigAsset* CameraRig, ECameraRigLayer EvaluationLayer)
@@ -50,14 +79,9 @@ void UControllerGameplayCameraEvaluationComponent::ActivateCameraRigs()
 {
 	using namespace UE::Cameras;
 
-	EnsureCameraSystemHost();
-	if (!CameraSystemHost)
-	{
-		return;
-	}
-	
-	EnsureEvaluationContext();
-	if (!EvaluationContext)
+	if (!ensureMsgf(
+				CameraSystemHost && EvaluationContext,
+				TEXT("This component hasn't been initialized!")))
 	{
 		return;
 	}
@@ -80,64 +104,23 @@ void UControllerGameplayCameraEvaluationComponent::ActivateCameraRigs()
 	}
 }
 
-void UControllerGameplayCameraEvaluationComponent::EnsureEvaluationContext()
+UControllerGameplayCameraEvaluationComponent* UControllerGameplayCameraEvaluationComponent::FindComponent(AActor* OwnerActor)
 {
-	using namespace UE::Cameras;
-
-	if (!EvaluationContext.IsValid())
-	{
-		APlayerController* PlayerController = GetOwner<APlayerController>();
-
-		FCameraEvaluationContextInitializeParams InitParams;
-		InitParams.Owner = this;
-		InitParams.PlayerController = PlayerController;
-		EvaluationContext = MakeShared<FCameraEvaluationContext>(InitParams);
-		EvaluationContext->GetInitialResult().bIsValid = true;	
-	}
+	return OwnerActor->FindComponentByClass<UControllerGameplayCameraEvaluationComponent>();
 }
 
-void UControllerGameplayCameraEvaluationComponent::EnsureCameraSystemHost()
+UControllerGameplayCameraEvaluationComponent* UControllerGameplayCameraEvaluationComponent::FindOrAddComponent(AActor* OwnerActor, bool* bOutCreated)
 {
-	if (!CameraSystemHost)
-	{
-		APlayerController* PlayerController = GetOwner<APlayerController>();
-
-		CameraSystemHost = UGameplayCameraSystemHost::FindOrCreateHost(PlayerController);
-	}
-}
-
-UControllerGameplayCameraEvaluationComponent* UControllerGameplayCameraEvaluationComponent::FindComponent(APlayerController* PlayerController)
-{
-	return PlayerController->FindComponentByClass<UControllerGameplayCameraEvaluationComponent>();
-}
-
-UControllerGameplayCameraEvaluationComponent* UControllerGameplayCameraEvaluationComponent::FindOrAddComponent(APlayerController* PlayerController)
-{
-	UControllerGameplayCameraEvaluationComponent* ControllerComponent = FindComponent(PlayerController);
+	UControllerGameplayCameraEvaluationComponent* ControllerComponent = FindComponent(OwnerActor);
 	if (!ControllerComponent)
 	{
 		ControllerComponent = NewObject<UControllerGameplayCameraEvaluationComponent>(
-				PlayerController, TEXT("ControllerGameplayCameraEvaluationComponent"), RF_Transient);
-		ControllerComponent->RegisterComponent();
+				OwnerActor, TEXT("ControllerGameplayCameraEvaluationComponent"), RF_Transient);
+		if (bOutCreated)
+		{
+			*bOutCreated = true;
+		}
 	}
 	return ControllerComponent;
-}
-
-TSharedPtr<UE::Cameras::FCameraEvaluationContext> UControllerGameplayCameraEvaluationComponent::FindEvaluationContext(APlayerController* PlayerController)
-{
-	if (UControllerGameplayCameraEvaluationComponent* ControllerComponent = FindComponent(PlayerController))
-	{
-		ControllerComponent->EnsureEvaluationContext();
-		return ControllerComponent->EvaluationContext;
-	}
-	return nullptr;
-}
-
-TSharedRef<UE::Cameras::FCameraEvaluationContext> UControllerGameplayCameraEvaluationComponent::FindOrAddEvaluationContext(APlayerController* PlayerController)
-{
-	UControllerGameplayCameraEvaluationComponent* ControllerComponent = FindOrAddComponent(PlayerController);
-	check(ControllerComponent);
-	ControllerComponent->EnsureEvaluationContext();
-	return ControllerComponent->EvaluationContext.ToSharedRef();
 }
 

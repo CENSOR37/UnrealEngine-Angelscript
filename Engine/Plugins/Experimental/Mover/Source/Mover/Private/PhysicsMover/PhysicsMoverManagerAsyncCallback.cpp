@@ -2,7 +2,7 @@
 
 #include "PhysicsMover/PhysicsMoverManagerAsyncCallback.h"
 
-#include "Backends/MoverNetworkPhysicsLiaison.h"
+#include "Backends/MoverNetworkPhysicsLiaisonBase.h"
 #include "Chaos/Character/CharacterGroundConstraint.h"
 #include "Chaos/Framework/Parallel.h"
 
@@ -37,7 +37,7 @@ void FPhysicsMoverManagerAsyncCallback::ProcessInputs_Internal(int32 PhysicsStep
 		}
 	};
 
-	bool ForceSingleThread = GPhysicsDrivenMotionDebugParams.EnableMultithreading;
+	bool ForceSingleThread = !GPhysicsDrivenMotionDebugParams.EnableMultithreading;
 	Chaos::PhysicsParallelFor(InputDataArray.Num(), LambdaParallelUpdate, ForceSingleThread);
 }
 
@@ -65,12 +65,12 @@ void FPhysicsMoverManagerAsyncCallback::OnPreSimulate_Internal()
 		if (AsyncInput.IsValid())
 		{
 			TUniquePtr<FPhysicsMoverAsyncOutput> AsyncOutput = MakeUnique<FPhysicsMoverAsyncOutput>();
-			AsyncInput.MoverSimulation->OnPreSimulate_Internal(TickParams, AsyncInput, *AsyncOutput);
+			AsyncInput.MoverSimulation->PreSimulate_Internal(TickParams, AsyncInput, *AsyncOutput);
 			ManagerAsyncOutput.PhysicsMoverToAsyncOutput.Add(AsyncInput.MoverIdx, MoveTemp(AsyncOutput));
 		}
 	};
 
-	bool ForceSingleThread = GPhysicsDrivenMotionDebugParams.EnableMultithreading;
+	bool ForceSingleThread = !GPhysicsDrivenMotionDebugParams.EnableMultithreading;
 	Chaos::PhysicsParallelFor(InputDataArray.Num(), LambdaParallelUpdate, ForceSingleThread);
 }
 
@@ -99,6 +99,6 @@ void FPhysicsMoverManagerAsyncCallback::OnContactModification_Internal(Chaos::FC
 		}
 	};
 
-	bool ForceSingleThread = GPhysicsDrivenMotionDebugParams.EnableMultithreading;
+	bool ForceSingleThread = !GPhysicsDrivenMotionDebugParams.EnableMultithreading;
 	Chaos::PhysicsParallelFor(InputDataArray.Num(), LambdaParallelUpdate, ForceSingleThread);
 }

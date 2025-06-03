@@ -44,9 +44,14 @@ public:
 	void RequestNavigateToBinding(FGuid BindingId);
 	void RequestNavigateToEvent(UMVVMBlueprintViewEvent* Event);
 	void RequestNavigateToCondition(UMVVMBlueprintViewCondition* Condition);
+	
+	void SetRootGroupsExpansion(bool InIsExpanded);
+	void SetBindingsExpansion(bool InIsExpanded);
+
+	void SetSelection(TConstArrayView<const TSharedPtr<FBindingEntry>> InEntries);
 
 private:
-	TSharedRef<ITableRow> GenerateEntryRow(TSharedPtr<FBindingEntry> Entry, const TSharedRef<STableViewBase>& OwnerTable) const;
+	TSharedRef<ITableRow> GenerateEntryRow(TSharedPtr<FBindingEntry> Entry, const TSharedRef<STableViewBase>& OwnerTable);
 	void OnSourceListSelectionChanged(TSharedPtr<FBindingEntry> Entry, ESelectInfo::Type SelectionType) const;
 	void GetChildrenOfEntry(TSharedPtr<FBindingEntry> Entry, TArray<TSharedPtr<FBindingEntry>>& OutChildren) const;
 

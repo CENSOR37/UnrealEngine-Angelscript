@@ -93,11 +93,13 @@ public:
 		, _MaxSliderValue(NumericType(100))
 		, _SliderExponent(1.f)
 		, _AllowWheel(true)
+		, _PreventThrottling(false)
 		, _BroadcastValueChangesPerKey(false)
 		, _MinDesiredValueWidth(0.f)
 		, _DisplayToggle(false)
 		, _ToggleChecked(ECheckBoxState::Checked)
 		, _TogglePadding(FMargin(1.f,0.f,1.f,0.f) )
+		, _ToolTipTextFormat(TOptional<FTextFormat>())
 	{}
 
 		/** Style to use for the editable text box within this widget */
@@ -163,6 +165,8 @@ public:
 		SLATE_ATTRIBUTE(NumericType, SliderExponentNeutralValue )
 		/** Whether this spin box should have mouse wheel feature enabled, defaults to true */
 		SLATE_ARGUMENT( bool, AllowWheel )
+		/** If refresh requests for the viewport should happen for all value changes **/
+		SLATE_ARGUMENT(bool, PreventThrottling)
 		/** True to broadcast every time we type */
 		SLATE_ARGUMENT( bool, BroadcastValueChangesPerKey)
 		/** Step to increment or decrement the value by when scrolling the mouse wheel. If not specified will determine automatically */
@@ -195,6 +199,8 @@ public:
 		SLATE_EVENT( FOnCheckStateChanged, OnToggleChanged )
 		/** Padding around the toggle checkbox */
 		SLATE_ARGUMENT( FMargin, TogglePadding )
+		/** An optional format pattern that is used to format the ToolTipText. If set, this is used with a single argument ({0} = the display value). */
+		SLATE_ATTRIBUTE(TOptional<FTextFormat>, ToolTipTextFormat)
 
 	SLATE_END_ARGS()
 	SNumericEntryBox()
@@ -226,6 +232,8 @@ public:
 		MaxFractionalDigits = (InArgs._MaxFractionalDigits.Get().IsSet()) ? InArgs._MaxFractionalDigits : DefaultMaxFractionalDigits;
 		SetMinFractionalDigits(MinFractionalDigits);
 		SetMaxFractionalDigits(MaxFractionalDigits);
+
+		ToolTipTextFormat = InArgs._ToolTipTextFormat;
 
 		CachedExternalValue = ValueAttribute.Get();
 		if (CachedExternalValue.IsSet())
@@ -268,22 +276,24 @@ public:
 				.MaxSliderValue(InArgs._MaxSliderValue)
 				.MaxValue(InArgs._MaxValue)
 				.MinValue(InArgs._MinValue)
+				.ContextMenuExtender(InArgs._ContextMenuExtender)
 				.SliderExponent(InArgs._SliderExponent)
 				.SliderExponentNeutralValue(InArgs._SliderExponentNeutralValue)
 				.EnableWheel(InArgs._AllowWheel)
+				.PreventThrottling(InArgs._PreventThrottling)
 				.BroadcastValueChangesPerKey(InArgs._BroadcastValueChangesPerKey)
 				.WheelStep(InArgs._WheelStep)
 				.OnBeginSliderMovement(InArgs._OnBeginSliderMovement)
 				.OnEndSliderMovement(InArgs._OnEndSliderMovement)
 				.MinDesiredWidth(InArgs._MinDesiredValueWidth)
 				.TypeInterface(Interface)
-				.ToolTipText(this, &SNumericEntryBox<NumericType>::GetValueAsText);
+				.ToolTipText(this, &SNumericEntryBox<NumericType>::GetToolTipText);
 		}
 
 		// Always create an editable text box.  In the case of an undetermined value being passed in, we cant use the spinbox.
 		SAssignNew(EditableText, SEditableText)
 			.Text(this, &SNumericEntryBox<NumericType>::OnGetValueForTextBox)
-			.ToolTipText(this, &SNumericEntryBox<NumericType>::GetValueAsText)
+			.ToolTipText(this, &SNumericEntryBox<NumericType>::GetToolTipText)
 			.ColorAndOpacity(InArgs._EditableTextBoxStyle->ForegroundColor)
 			.Visibility(bAllowSpin ? EVisibility::Collapsed : EVisibility::Visible)
 			.Font(InArgs._Font.IsSet() ? InArgs._Font : InArgs._EditableTextBoxStyle->TextStyle.Font)
@@ -564,15 +574,43 @@ private:
 		return bUseCachedString ? CachedValueString : Interface->ToString(CurrentValue);  
 	}
 
-	/** @return the value being observed by the Numeric Entry Box as a FText */
-	FText GetValueAsText() const
+	FText GetToolTipText() const
 	{
 		const TOptional<NumericType>& Value = ValueAttribute.Get();
+
+#if WITH_EDITOR
+		if constexpr (std::is_floating_point_v<NumericType>)
+		{
+			if (Value.IsSet() && CachedValueString.Contains(TEXT("...")))
+			{
+				NumericType NumericValue = Value.GetValue();
+				FString ValueScientificStr = FString::Printf(TEXT("%e"), NumericValue);
+
+				// Dev Note: If you are seeing this message when not expected it can mean the following:
+				// 1. Simple content / value change is needed assuming the ~1e-16 off value is not desired.
+				// 2. If the above doesn't fix the issue, then there probably is an editor customization / some data writer that needs fixing
+				// 3. If the value is a true denorm, smaller than 1.175e-38 / 2.225e-307 for floats / doubles respectively. There is a larger issue.
+				//    In this case, it is possible that you may be reading from garbage / random memory not intended for floating point types.
+
+				return FText::Format(NSLOCTEXT("SNumericEntryBox", "NearZeroWarning_ToolTip", "Exact value: {0}. Set value or reimport after updating source content to change."), FText::FromString(ValueScientificStr));
+			}
+		}
+#endif // WITH_EDITOR
+
 		if (Value.IsSet() == true)
 		{
 			NumericType CurrentValue = Value.GetValue();
-			return FText::FromString(GetCachedString(CurrentValue));
+
+			FText CurrentValueText = FText::FromString(GetCachedString(CurrentValue));
+
+			if (ToolTipTextFormat.Get().IsSet())
+			{
+				return FText::Format(ToolTipTextFormat.Get().GetValue(), CurrentValueText);
+			}
+
+			return CurrentValueText;
 		}
+
 		return FText::GetEmpty();
 	}
 
@@ -699,6 +737,22 @@ private:
 	virtual void Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime ) override
 	{
 		// Update the cached value, if needed.
+#if WITH_EDITOR
+		if constexpr (std::is_floating_point_v<NumericType>)
+		{
+			if (!GetPersistentState().bIsInGameLayer && !Interface->GetIndicateNearlyInteger())
+			{
+				Interface->SetIndicateNearlyInteger(true);
+				bCachedValueStringDirty = true;
+
+				if (SpinBox.IsValid())
+				{
+					SpinBox->ResetCachedValueString();
+				}
+			}
+		}
+#endif // WITH_EDITOR
+
 		const TOptional<NumericType>& Value = ValueAttribute.Get();
 		if (Value.IsSet() == true)
 		{
@@ -775,7 +829,7 @@ private:
 	/** Toggle checkbox */
 	TSharedPtr<SCheckBox> ToggleCheckBox;
 	/** Spinbox widget */
-	TSharedPtr<SWidget> SpinBox;
+	TSharedPtr<SSpinBox<NumericType>> SpinBox;
 	/** Editable widget */
 	TSharedPtr<SEditableText> EditableText;
 	/** Delegate to call when the value changes */
@@ -806,6 +860,7 @@ private:
 	bool bCachedValueStringDirty;
 	TAttribute< TOptional<int32> > MinFractionalDigits;
 	TAttribute< TOptional<int32> > MaxFractionalDigits;
+	TAttribute< TOptional<FTextFormat> > ToolTipTextFormat;
 };
 
 

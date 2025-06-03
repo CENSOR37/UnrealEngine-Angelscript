@@ -7,7 +7,7 @@
 #include "PrimitiveSceneInfo.h"
 #include "PrimitiveSceneProxy.h"
 #include "Components/PrimitiveComponent.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "SceneCore.h"
 #include "VelocityRendering.h"
 #include "ScenePrivate.h"
@@ -40,6 +40,8 @@
 #include "DecalRenderingCommon.h"
 #include "RendererPrivateUtils.h"
 #include "ODSC/ODSCManager.h"
+#include "VirtualTextureEnum.h"
+#include "MaterialCache/MaterialCacheMeshProcessor.h"
 
 extern int32 GGPUSceneInstanceClearList;
 
@@ -296,28 +298,33 @@ FPrimitiveSceneInfo::FPrimitiveSceneInfo(const FPrimitiveSceneInfoAdapter& InAda
 	SceneData(InAdapter.SceneData),	
 	bNeedsUniformBufferUpdate(false),
 	bIndirectLightingCacheBufferDirty(false),
-	bRegisteredVirtualTextureProducerCallback(false),
+	bRegisteredLightmapVirtualTextureProducerCallback(false),
 	bRegisteredWithVelocityData(false),
 	bCacheShadowAsStatic((InAdapter.Mobility != EComponentMobility::Movable && InAdapter.SceneProxy->GetShadowCacheInvalidationBehavior() != EShadowCacheInvalidationBehavior::Always) || InAdapter.SceneProxy->GetShadowCacheInvalidationBehavior() == EShadowCacheInvalidationBehavior::Static),
 	bNaniteRasterBinsRenderCustomDepth(false),
 	bPendingAddToScene(false),
 	bPendingAddStaticMeshes(false),
-	bPendingFlushVirtualTexture(false),
+	bPendingFlushRuntimeVirtualTexture(false),
 	bNeedsCachedReflectionCaptureUpdate(true),
 	bShouldRenderInMainPass(InAdapter.SceneProxy->ShouldRenderInMainPass()),
 	bVisibleInRealTimeSkyCapture(InAdapter.SceneProxy->IsVisibleInRealTimeSkyCaptures()),
+	bWritesRuntimeVirtualTexture(InAdapter.SceneProxy->WritesVirtualTexture()),
 #if RHI_RAYTRACING
 	bDrawInGame(Proxy->IsDrawnInGame()),
 	bRayTracingFarField(Proxy->IsRayTracingFarField()),
+	bCastHiddenShadow(InAdapter.SceneProxy->CastsHiddenShadow()),
+	bAffectIndirectLightingWhileHidden(InAdapter.SceneProxy->AffectsIndirectLightingWhileHidden()),
 	bIsVisibleInSceneCaptures(!InAdapter.SceneProxy->IsHiddenInSceneCapture()),
 	bIsVisibleInSceneCapturesOnly(InAdapter.SceneProxy->IsVisibleInSceneCaptureOnly()),
 	bIsRayTracingRelevant(InAdapter.SceneProxy->IsRayTracingRelevant()),
 	bIsRayTracingStaticRelevant(InAdapter.SceneProxy->IsRayTracingStaticRelevant()),
 	bIsVisibleInRayTracing(InAdapter.SceneProxy->IsVisibleInRayTracing()),
+	bUsesLightingChannels(InAdapter.SceneProxy->GetLightingChannelMask() != GetDefaultLightingChannelMask()),
 	bCachedRaytracingDataDirty(true),
 	bCachedRayTracingInstanceMaskAndFlagsDirty(true),
 	bCachedRayTracingInstanceAnySegmentsDecal(false),
 	bCachedRayTracingInstanceAllSegmentsDecal(false),
+	bCachedRayTracingInstanceAllSegmentsTranslucent(false),
 	CoarseMeshStreamingHandle(InAdapter.SceneProxy->GetCoarseMeshStreamingHandle()),
 	RayTracingGeometryGroupHandle(INDEX_NONE),
 #endif
@@ -430,6 +437,7 @@ void FPrimitiveSceneInfo::AllocateRayTracingSBT()
 		if (RayTracingGeometry && SegmentCount > 0)
 		{
 			LODData.SBTAllocation = Scene->RayTracingSBT.AllocateStaticRange(SegmentCount, RayTracingGeometry, LODData.CachedMeshCommandFlags);
+			LODData.SBTAllocationSegmentCount = LODData.SBTAllocation ? LODData.SBTAllocation->GetSegmentCount() : 0;
 		}
 	}
 }
@@ -539,6 +547,9 @@ void FPrimitiveSceneInfo::CacheMeshDrawCommands(FScene* Scene, TArrayView<FPrimi
 			}
 		}
 
+		const int32 NumCommonPassesExpected = 4;	// to avoid reserving too much, account only for heuristically likely passes like depth / velocity / base / something
+		DrawListContext.ReserveMemoryForCommands(NumCommonPassesExpected * MeshBatches.Num());
+
 		for (int32 PassIndex = 0; PassIndex < EMeshPass::Num; PassIndex++)
 		{
 			const EShadingPath ShadingPath = GetFeatureLevelShadingPath(Scene->GetFeatureLevel());
@@ -640,7 +651,7 @@ void FPrimitiveSceneInfo::CacheMeshDrawCommands(FScene* Scene, TArrayView<FPrimi
 	bool bAnyLooseParameterBuffers = false;
 	if (GMeshDrawCommandsCacheMultithreaded && FApp::ShouldUseThreadingForPerformance())
 	{
-		TArray<FCachedPassMeshDrawListContextDeferred, SceneRenderingAllocator> DrawListContexts;
+		TArray<FCachedPassMeshDrawListContextDeferred> DrawListContexts;
 		DrawListContexts.Reserve(NumBatches);
 		for(int32 ContextIndex = 0; ContextIndex < NumBatches; ++ContextIndex)
 		{
@@ -651,7 +662,7 @@ void FPrimitiveSceneInfo::CacheMeshDrawCommands(FScene* Scene, TArrayView<FPrimi
 			NumBatches, 
 			[&DrawListContexts, &DoWorkLambda](int32 Index)
 			{
-				FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+				FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 				DoWorkLambda(DrawListContexts[Index], Index);
 			},
 			EParallelForFlags::Unbalanced
@@ -771,7 +782,7 @@ void FPrimitiveSceneInfo::CacheNaniteMaterialBins(FScene* Scene, const TArrayVie
 				SceneInfos.Num(),
 				[Scene, &SceneInfos, bLumenEnabled](FNaniteMaterialListContext& Context, int32 Index)
 				{
-					FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+					FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 					BuildNaniteMaterialBins(Scene, SceneInfos[Index], bLumenEnabled, Context);
 				}
 			);
@@ -802,6 +813,7 @@ void FPrimitiveSceneInfo::CacheNaniteMaterialBins(FScene* Scene, const TArrayVie
 
 		Scene->NaniteShadingPipelines[ENaniteMeshPass::BasePass].bBuildCommands = true;
 		Scene->NaniteShadingPipelines[ENaniteMeshPass::LumenCardCapture].bBuildCommands = true;
+		Scene->NaniteShadingPipelines[ENaniteMeshPass::MaterialCache].bBuildCommands = true;
 	}
 }
 
@@ -820,11 +832,23 @@ void BuildNaniteMaterialBins(FScene* Scene, FPrimitiveSceneInfo* PrimitiveSceneI
 		{
 			for (int32 MeshPassIndex = 0; MeshPassIndex < ENaniteMeshPass::Num; ++MeshPassIndex)
 			{
-				if (MeshPassIndex == ENaniteMeshPass::LumenCardCapture)
+				switch (MeshPassIndex)
 				{
-					if (!LumenScene::HasPrimitiveNaniteMeshBatches(Proxy) || !bLumenEnabled)
+					case ENaniteMeshPass::LumenCardCapture:
 					{
-						continue;
+						if (!LumenScene::HasPrimitiveNaniteMeshBatches(Proxy) || !bLumenEnabled)
+						{
+							continue;
+						}
+						break;
+					}
+					case ENaniteMeshPass::MaterialCache:
+					{
+						if (!Proxy->SupportsMaterialCache())
+						{
+							continue;
+						}
+						break;
 					}
 				}
 
@@ -875,15 +899,26 @@ void BuildNaniteMaterialBins(FScene* Scene, FPrimitiveSceneInfo* PrimitiveSceneI
 						NaniteProxy->GetMaterialDisplacementFadeOutSize() > 0.0f;
 
 					FNaniteShadingPipeline& ShadingPipeline = PipelinesCommand.ShadingPipelines.Emplace_GetRef();
-					if (MeshPassIndex == ENaniteMeshPass::LumenCardCapture)
+					switch (MeshPassIndex)
 					{
-						bool bLoaded = LoadLumenCardPipeline(*Scene, NaniteProxy, MaterialSection, ShadingPipeline);
-						check(bLoaded);
-					}
-					else
-					{
-						bool bLoaded = LoadBasePassPipeline(*Scene, NaniteProxy, MaterialSection, ShadingPipeline);
-						check(bLoaded);
+						case ENaniteMeshPass::BasePass:
+						{
+							bool bLoaded = LoadBasePassPipeline(*Scene, NaniteProxy, MaterialSection, ShadingPipeline);
+							check(bLoaded);
+							break;
+						}
+						case ENaniteMeshPass::LumenCardCapture:
+						{
+							bool bLoaded = LoadLumenCardPipeline(*Scene, NaniteProxy, MaterialSection, ShadingPipeline);
+							check(bLoaded);
+							break;
+						}
+						case ENaniteMeshPass::MaterialCache:
+						{
+							bool bLoaded = LoadMaterialCacheNaniteShadingPipeline(*Scene, NaniteProxy, MaterialSection, ShadingPipeline);
+							check(bLoaded);
+							break;
+						}
 					}
 				}
 			}
@@ -957,41 +992,12 @@ void FScene::RefreshRayTracingMeshCommandCache()
 
 void FScene::RefreshRayTracingInstances()
 {
-	// Re-cache all current primitives
-	FPrimitiveSceneInfo::UpdateCachedRayTracingInstances(this, Primitives);
-}
-
-void FScene::UpdateRayTracedLights(const FSceneViewFamily& ViewFamily)
-{
-	// Whether a light can use ray traced shadows depends on CVars that may be changed at runtime.
-	// It is not enough to check the light shadow mode when light is added to the scene. This must be done during rendering.
-
-	bHasLightsWithRayTracedShadows = false;
-
-	if (!IsRayTracingEnabled())
-	{
-		return;
-	}
-
-	// We currently don't need a full list of RT lights, only whether there are any RT lights at all.
-	for (const FLightSceneInfoCompact& LightSceneInfoCompact : Lights)
-	{
-		if (GetLightOcclusionType(LightSceneInfoCompact, ViewFamily) == FLightOcclusionType::Raytraced)
-		{
-			bHasLightsWithRayTracedShadows = true;
-			break;
-		}
-	}
-}
-
-void FPrimitiveSceneInfo::UpdateCachedRayTracingInstances(FScene* Scene, const TArrayView<FPrimitiveSceneInfo*>& SceneInfos)
-{
 	if (IsRayTracingEnabled())
 	{
 		SCOPED_NAMED_EVENT(FPrimitiveSceneInfo_UpdateCachedRayTracingInstances, FColor::Turquoise);
 		checkf(GRHISupportsMultithreadedShaderCreation, TEXT("Raytracing code needs the ability to create shaders from task threads."));
 
-		for (FPrimitiveSceneInfo* SceneInfo : SceneInfos)
+		for (FPrimitiveSceneInfo* SceneInfo : Primitives)
 		{
 			const int32 PrimitiveIndex = SceneInfo->GetIndex();
 
@@ -1001,20 +1007,20 @@ void FPrimitiveSceneInfo::UpdateCachedRayTracingInstances(FScene* Scene, const T
 				const int32 RayTracingGroupId = SceneInfo->Proxy->GetRayTracingGroupId();
 				if (RayTracingGroupId != -1)
 				{
-					SceneRayTracingGroupId = Scene->PrimitiveRayTracingGroups.FindId(RayTracingGroupId);
+					SceneRayTracingGroupId = PrimitiveRayTracingGroups.FindId(RayTracingGroupId);
 				}
 
-				check(Scene->PrimitiveRayTracingGroupIds[PrimitiveIndex] == SceneRayTracingGroupId);
+				check(PrimitiveRayTracingGroupIds[PrimitiveIndex] == SceneRayTracingGroupId);
 				check(SceneInfo->CoarseMeshStreamingHandle == SceneInfo->Proxy->GetCoarseMeshStreamingHandle());
 			}
 #endif
 
 			FRayTracingInstance CachedRayTracingInstance;
-			ERayTracingPrimitiveFlags& Flags = Scene->PrimitiveRayTracingFlags[PrimitiveIndex];
+			ERayTracingPrimitiveFlags& Flags = PrimitiveRayTracingFlags[PrimitiveIndex];
 
 			// Write flags
 			Flags = SceneInfo->Proxy->GetCachedRayTracingInstance(CachedRayTracingInstance);
-			UpdateCachedRayTracingInstance(SceneInfo, CachedRayTracingInstance, Flags);
+			FPrimitiveSceneInfo::UpdateCachedRayTracingInstance(SceneInfo, CachedRayTracingInstance, Flags);
 		}
 	}
 }
@@ -1033,7 +1039,7 @@ class FCacheRayTracingPrimitivesContext
 public:
 	FCacheRayTracingPrimitivesContext(FScene* Scene)
 		: CommandContext(Commands)
-		, RayTracingMeshProcessor(&CommandContext, Scene, nullptr, Scene->CachedRayTracingMeshCommandsMode)
+		, RayTracingMeshProcessor(&CommandContext, Scene, nullptr, Scene->CachedRayTracingMeshCommandsType)
 	{ }
 
 	FTempRayTracingMeshCommandStorage Commands;
@@ -1077,6 +1083,10 @@ void CacheRayTracingMeshBatch(
 		//       but GetDynamicInstancingHash is currently a public function, so changing the return type would be an API change
 		uint32 ShaderHash = Shader != nullptr ? GetTypeHash(Shader->GetHash()) : 0;
 		uint32 ShaderBindingsHash = RTMeshCommand.ShaderBindings.GetDynamicInstancingHash();
+
+		// Also add the material shader index to the hash because it's used to deduplicate SBT allocations and the 
+		// material shader index is stored in the user data of the SBT binding data (same shader hash can be moved to another material shader index value)
+		ShaderHash = HashCombine(ShaderHash, RTMeshCommand.MaterialShaderIndex);
 
 		Hash <<= 1; // TODO: It would probably be better to use some kind of proper 64 bit mix here?
 		Hash ^= (uint64(ShaderBindingsHash) << 32) | uint64(ShaderHash);
@@ -1172,20 +1182,9 @@ void CacheRayTracingPrimitive(
 		else
 		{
 			const bool bMustEmitCommand = false;
-			for (const FStaticMeshBatch& Mesh : SceneInfo->StaticMeshes)
+			for (const FStaticMeshBatch& Mesh : SceneInfo->StaticMeshes) // TODO: Handle !RayTracingProxy->bUsingRenderingLODs
 			{
 				CacheRayTracingMeshBatch<bDeferLODCommandIndices>(Mesh, SceneInfo, RayTracingLODData, Commands, CommandContext, RayTracingMeshProcessor, DeferredMeshCommandData, bMustEmitCommand);
-			}
-		}
-		
-		// Setup the instance mask on the LOD data
-		const ERayTracingViewMaskMode MaskMode = static_cast<ERayTracingViewMaskMode>(Scene->CachedRayTracingMeshCommandsMode);
-		if (EnumHasAllFlags(OutFlags, ERayTracingPrimitiveFlags::FarField))
-		{
-			for (int32 LODIndex = 0; LODIndex < LODCount; ++LODIndex)
-			{
-				FPrimitiveSceneInfo::FRayTracingLODData& LODData = RayTracingLODData[LODIndex];
-				LODData.CachedMeshCommandFlags.InstanceMask = ComputeRayTracingInstanceMask(ERayTracingInstanceMaskType::FarField, MaskMode);
 			}
 		}
 
@@ -1214,7 +1213,7 @@ void FPrimitiveSceneInfo::CacheRayTracingPrimitives(FScene* Scene, const TArrayV
 				[Scene](int32 ContextIndex, int32 NumContexts) { return Scene; },
 				[Scene, &SceneInfos](FCacheRayTracingPrimitivesContext<FTempRayTracingMeshCommandStorage>& Context, int32 Index)
 				{
-					FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+					FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 
 					FPrimitiveSceneInfo* SceneInfo = SceneInfos[Index];
 					FRayTracingInstance RayTracingInstance;
@@ -1256,7 +1255,7 @@ void FPrimitiveSceneInfo::CacheRayTracingPrimitives(FScene* Scene, const TArrayV
 		else
 		{
 			FCachedRayTracingMeshCommandContext CommandContext(CachedRayTracingMeshCommands);
-			FRayTracingMeshProcessor RayTracingMeshProcessor(&CommandContext, Scene, nullptr, Scene->CachedRayTracingMeshCommandsMode);
+			FRayTracingMeshProcessor RayTracingMeshProcessor(&CommandContext, Scene, nullptr, Scene->CachedRayTracingMeshCommandsType);
 
 			for (FPrimitiveSceneInfo* SceneInfo : SceneInfos)
 			{
@@ -1331,6 +1330,7 @@ void FPrimitiveSceneInfo::UpdateCachedRayTracingInstance(FPrimitiveSceneInfo* Sc
 		SceneInfo->CachedRayTracingInstance.Flags = ERayTracingInstanceFlags::None;
 		SceneInfo->bCachedRayTracingInstanceAnySegmentsDecal = false;
 		SceneInfo->bCachedRayTracingInstanceAllSegmentsDecal = false;
+		SceneInfo->bCachedRayTracingInstanceAllSegmentsTranslucent = false;
 
 		SceneInfo->bCachedRayTracingInstanceMaskAndFlagsDirty = true;
 	}
@@ -1381,6 +1381,7 @@ void FPrimitiveSceneInfo::UpdateCachedRayTracingInstanceMaskAndFlags(FRayTracing
 
 	bCachedRayTracingInstanceAnySegmentsDecal = InstanceMaskAndFlags.bAnySegmentsDecal;
 	bCachedRayTracingInstanceAllSegmentsDecal = InstanceMaskAndFlags.bAllSegmentsDecal;
+	bCachedRayTracingInstanceAllSegmentsTranslucent = InstanceMaskAndFlags.bAllSegmentsTranslucent;
 
 	bCachedRayTracingInstanceMaskAndFlagsDirty = false;
 }
@@ -1411,6 +1412,46 @@ void FPrimitiveSceneInfo::RemoveCachedRayTracingPrimitives()
 }
 #endif
 
+static bool GetRuntimeVirtualTextureLODRange(TArray<class FStaticMeshBatchRelevance> const& MeshRelevances, int8& OutMinLOD, int8& OutMaxLOD)
+{
+	OutMinLOD = MAX_int8;
+	OutMaxLOD = 0;
+
+	for (int32 MeshIndex = 0; MeshIndex < MeshRelevances.Num(); ++MeshIndex)
+	{
+		const FStaticMeshBatchRelevance& MeshRelevance = MeshRelevances[MeshIndex];
+		if (MeshRelevance.bRenderToVirtualTexture)
+		{
+			OutMinLOD = FMath::Min(OutMinLOD, MeshRelevance.GetLODIndex());
+			OutMaxLOD = FMath::Max(OutMaxLOD, MeshRelevance.GetLODIndex());
+		}
+	}
+
+	return OutMinLOD <= OutMaxLOD;
+}
+
+static FPrimitiveRuntimeVirtualTextureLodInfo BuildRuntimeVirtualTextureLodInfo(FPrimitiveSceneInfo const& InPrimitveSceneInfo)
+{
+	FPrimitiveRuntimeVirtualTextureLodInfo LodInfo;
+
+	if (InPrimitveSceneInfo.bWritesRuntimeVirtualTexture)
+	{
+		int8 MinLod, MaxLod;
+		if (GetRuntimeVirtualTextureLODRange(InPrimitveSceneInfo.StaticMeshRelevances, MinLod, MaxLod))
+		{
+			FPrimitiveSceneProxy* Proxy = InPrimitveSceneInfo.Proxy;
+
+			LodInfo.MinLod = FMath::Clamp((int32)MinLod, 0, 15);
+			LodInfo.MaxLod = FMath::Clamp((int32)MaxLod, 0, 15);
+			LodInfo.LodBias = FMath::Clamp(Proxy->GetVirtualTextureLodBias() + FPrimitiveRuntimeVirtualTextureLodInfo::LodBiasOffset, 0, 15);
+			LodInfo.CullMethod = Proxy->GetVirtualTextureMinCoverage() == 0 ? 0 : 1;
+			LodInfo.CullValue = LodInfo.CullMethod == 0 ? Proxy->GetVirtualTextureCullMips() : Proxy->GetVirtualTextureMinCoverage();
+		}
+	}
+
+	return LodInfo;
+}
+
 void FPrimitiveSceneInfo::AddStaticMeshes(FRHICommandListBase& RHICmdList, FScene* Scene, TArrayView<FPrimitiveSceneInfo*> SceneInfos, bool bCacheMeshDrawCommands)
 {
 	LLM_SCOPE(ELLMTag::StaticMesh);
@@ -1418,7 +1459,7 @@ void FPrimitiveSceneInfo::AddStaticMeshes(FRHICommandListBase& RHICmdList, FScen
 	{
 		ParallelForTemplate(SceneInfos.Num(), [Scene, &SceneInfos](int32 Index)
 		{
-			FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+			FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 			SCOPED_NAMED_EVENT(FPrimitiveSceneInfo_AddStaticMeshes_DrawStaticElements, FColor::Magenta);
 			FPrimitiveSceneInfo* SceneInfo = SceneInfos[Index];
 			// Cache the primitive's static mesh elements.
@@ -1427,6 +1468,7 @@ void FPrimitiveSceneInfo::AddStaticMeshes(FRHICommandListBase& RHICmdList, FScen
 			SceneInfo->Proxy->DrawStaticElements(&BatchingSPDI);
 			SceneInfo->StaticMeshes.Shrink();
 			SceneInfo->StaticMeshRelevances.Shrink();
+			SceneInfo->RuntimeVirtualTextureLodInfo = BuildRuntimeVirtualTextureLodInfo(*SceneInfo);
 			SceneInfo->bPendingAddStaticMeshes = false;
 
 			check(SceneInfo->StaticMeshRelevances.Num() == SceneInfo->StaticMeshes.Num());
@@ -1471,7 +1513,7 @@ void FPrimitiveSceneInfo::AddStaticMeshes(FRHICommandListBase& RHICmdList, FScen
 	}
 }
 
-static void OnVirtualTextureDestroyed(const FVirtualTextureProducerHandle& InHandle, void* Baton)
+static void OnLightmapVirtualTextureDestroyed(const FVirtualTextureProducerHandle& InHandle, void* Baton)
 {
 	FPrimitiveSceneInfo* PrimitiveSceneInfo = static_cast<FPrimitiveSceneInfo*>(Baton);
 
@@ -1482,33 +1524,15 @@ static void OnVirtualTextureDestroyed(const FVirtualTextureProducerHandle& InHan
 	PrimitiveSceneInfo->Scene->GPUScene.AddPrimitiveToUpdate(PrimitiveSceneInfo->GetPersistentIndex(), EPrimitiveDirtyState::ChangedStaticLighting);
 }
 
-static void GetRuntimeVirtualTextureLODRange(TArray<class FStaticMeshBatchRelevance> const& MeshRelevances, int8& OutMinLOD, int8& OutMaxLOD)
-{
-	OutMinLOD = MAX_int8;
-	OutMaxLOD = 0;
-
-	for (int32 MeshIndex = 0; MeshIndex < MeshRelevances.Num(); ++MeshIndex)
-	{
-		const FStaticMeshBatchRelevance& MeshRelevance = MeshRelevances[MeshIndex];
-		if (MeshRelevance.bRenderToVirtualTexture)
-		{
-			OutMinLOD = FMath::Min(OutMinLOD, MeshRelevance.GetLODIndex());
-			OutMaxLOD = FMath::Max(OutMaxLOD, MeshRelevance.GetLODIndex());
-		}
-	}
-
-	check(OutMinLOD <= OutMaxLOD);
-}
-
 int32 FPrimitiveSceneInfo::UpdateStaticLightingBuffer()
 {
 	checkSlow(IsInRenderingThread());
 
-	if (bRegisteredVirtualTextureProducerCallback)
+	if (bRegisteredLightmapVirtualTextureProducerCallback)
 	{
 		// Remove any previous VT callbacks
 		FVirtualTextureSystem::Get().RemoveAllProducerDestroyedCallbacks(this);
-		bRegisteredVirtualTextureProducerCallback = false;
+		bRegisteredLightmapVirtualTextureProducerCallback = false;
 	}
 
 	FPrimitiveSceneProxy::FLCIArray LCIs;
@@ -1526,8 +1550,8 @@ int32 FPrimitiveSceneInfo::UpdateStaticLightingBuffer()
 			FVirtualTextureProducerHandle VTProducerHandle;
 			if (LCI->GetVirtualTextureLightmapProducer(Scene->GetFeatureLevel(), VTProducerHandle))
 			{
-				FVirtualTextureSystem::Get().AddProducerDestroyedCallback(VTProducerHandle, &OnVirtualTextureDestroyed, this);
-				bRegisteredVirtualTextureProducerCallback = true;
+				FVirtualTextureSystem::Get().AddProducerDestroyedCallback(VTProducerHandle, &OnLightmapVirtualTextureDestroyed, this);
+				bRegisteredLightmapVirtualTextureProducerCallback = true;
 			}
 		}
 	}
@@ -1624,6 +1648,40 @@ void FPrimitiveSceneInfo::FreeGPUSceneInstances()
 
 		OnGPUSceneInstancesFreed.Broadcast();
 	}
+}
+
+void FPrimitiveSceneInfo::UpdateOcclusionFlags()
+{
+	if (IsIndexValid())
+	{
+		uint8 OcclusionFlags = EOcclusionFlags::None;
+		// First person primitives potentially deform the geometry outside of its bounds in a view dependent way. They are very unlikely to be occluded anyways,
+		// so to avoid falsely culling them, it is better to simply don't occlusion cull them at all.
+		if (Proxy->CanBeOccluded() && !Proxy->IsFirstPerson())
+		{
+			OcclusionFlags |= EOcclusionFlags::CanBeOccluded;
+		}
+		if (Proxy->HasSubprimitiveOcclusionQueries())
+		{
+			OcclusionFlags |= EOcclusionFlags::HasSubprimitiveQueries;
+		}
+		if (Proxy->AllowApproximateOcclusion()
+			// Allow approximate occlusion if attached, even if the parent does not have bLightAttachmentsAsGroup enabled
+			|| LightingAttachmentRoot.IsValid())
+		{
+			OcclusionFlags |= EOcclusionFlags::AllowApproximateOcclusion;
+		}
+		if (Proxy->GetVisibilityId() >= 0)
+		{
+			OcclusionFlags |= EOcclusionFlags::HasPrecomputedVisibility;
+		}
+		if (Proxy->IsForceHidden())
+		{
+			OcclusionFlags |= EOcclusionFlags::IsForceHidden;
+		}
+
+		Scene->PrimitiveOcclusionFlags[PackedIndex] = OcclusionFlags;
+	}	
 }
 
 void FPrimitiveSceneInfo::AddToScene(FScene* Scene, TArrayView<FPrimitiveSceneInfo*> SceneInfos)
@@ -1771,28 +1829,7 @@ void FPrimitiveSceneInfo::AddToScene(FScene* Scene, TArrayView<FPrimitiveSceneIn
 			VisibilityId.BitMask = (1 << (VisibilityBitIndex & 0x7));
 
 			// Store occlusion flags.
-			uint8 OcclusionFlags = EOcclusionFlags::None;
-			// First person primitives potentially deform the geometry outside of its bounds in a view dependent way. They are very unlikely to be occluded anyways,
-			// so to avoid falsely culling them, it is better to simply don't occlusion cull them at all.
-			if (Proxy->CanBeOccluded() && !Proxy->IsFirstPerson())
-			{
-				OcclusionFlags |= EOcclusionFlags::CanBeOccluded;
-			}
-			if (Proxy->HasSubprimitiveOcclusionQueries())
-			{
-				OcclusionFlags |= EOcclusionFlags::HasSubprimitiveQueries;
-			}
-			if (Proxy->AllowApproximateOcclusion()
-				// Allow approximate occlusion if attached, even if the parent does not have bLightAttachmentsAsGroup enabled
-				|| SceneInfo->LightingAttachmentRoot.IsValid())
-			{
-				OcclusionFlags |= EOcclusionFlags::AllowApproximateOcclusion;
-			}
-			if (VisibilityBitIndex >= 0)
-			{
-				OcclusionFlags |= EOcclusionFlags::HasPrecomputedVisibility;
-			}
-			Scene->PrimitiveOcclusionFlags[PackedIndex] = OcclusionFlags;
+			SceneInfo->UpdateOcclusionFlags();
 
 			// Store occlusion bounds.
 			FBoxSphereBounds OcclusionBounds = BoxSphereBounds;
@@ -1832,32 +1869,6 @@ void FPrimitiveSceneInfo::AddToScene(FScene* Scene, TArrayView<FPrimitiveSceneIn
 				SceneInfo->LevelUpdateNotificationIndex = LevelNotifyPrimitives.Num();
 				LevelNotifyPrimitives.Add(SceneInfo);
 			}
-		}
-	}
-}
-
-void FPrimitiveSceneInfo::UpdateVirtualTextures(FScene* Scene, TArrayView<FPrimitiveSceneInfo*> SceneInfos)
-{
-	SCOPED_NAMED_EVENT(FPrimitiveSceneInfo_AddToScene_UpdateVirtualTexture, FColor::Emerald);
-	for (FPrimitiveSceneInfo* SceneInfo : SceneInfos)
-	{
-		FPrimitiveSceneProxy* Proxy = SceneInfo->Proxy;
-		// Store the runtime virtual texture flags.
-		SceneInfo->UpdateRuntimeVirtualTextureFlags();
-		Scene->PrimitiveVirtualTextureFlags[SceneInfo->PackedIndex] = SceneInfo->RuntimeVirtualTextureFlags;
-
-		// Store the runtime virtual texture Lod info.
-		if (SceneInfo->RuntimeVirtualTextureFlags.bRenderToVirtualTexture)
-		{
-			int8 MinLod, MaxLod;
-			GetRuntimeVirtualTextureLODRange(SceneInfo->StaticMeshRelevances, MinLod, MaxLod);
-
-			FPrimitiveVirtualTextureLodInfo& LodInfo = Scene->PrimitiveVirtualTextureLod[SceneInfo->PackedIndex];
-			LodInfo.MinLod = FMath::Clamp((int32)MinLod, 0, 15);
-			LodInfo.MaxLod = FMath::Clamp((int32)MaxLod, 0, 15);
-			LodInfo.LodBias = FMath::Clamp(Proxy->GetVirtualTextureLodBias() + FPrimitiveVirtualTextureLodInfo::LodBiasOffset, 0, 15);
-			LodInfo.CullMethod = Proxy->GetVirtualTextureMinCoverage() == 0 ? 0 : 1;
-			LodInfo.CullValue = LodInfo.CullMethod == 0 ? Proxy->GetVirtualTextureCullMips() : Proxy->GetVirtualTextureMinCoverage();
 		}
 	}
 }
@@ -1939,10 +1950,10 @@ void FPrimitiveSceneInfo::RemoveFromScene(bool bUpdateStaticDrawLists)
 		RemoveStaticMeshes();
 	}
 
-	if (bRegisteredVirtualTextureProducerCallback)
+	if (bRegisteredLightmapVirtualTextureProducerCallback)
 	{
 		FVirtualTextureSystem::Get().RemoveAllProducerDestroyedCallbacks(this);
-		bRegisteredVirtualTextureProducerCallback = false;
+		bRegisteredLightmapVirtualTextureProducerCallback = false;
 	}
 
 	if (Proxy->ShouldNotifyOnWorldAddRemove())
@@ -1960,38 +1971,6 @@ void FPrimitiveSceneInfo::RemoveFromScene(bool bUpdateStaticDrawLists)
 			{
 				// Update swapped element's LevelUpdateNotificationIndex
 				((*LevelNotifyPrimitives)[LevelUpdateNotificationIndex])->LevelUpdateNotificationIndex = LevelUpdateNotificationIndex;
-			}
-		}
-	}
-}
-
-void FPrimitiveSceneInfo::UpdateRuntimeVirtualTextureFlags()
-{
-	RuntimeVirtualTextureFlags.bRenderToVirtualTexture = false;
-	RuntimeVirtualTextureFlags.RuntimeVirtualTextureMask = 0;
-
-	if (Proxy->WritesVirtualTexture())
-	{
-		if (Proxy->IsNaniteMesh())
-		{
-			UE_LOG(LogRenderer, Warning, TEXT("Rendering a nanite mesh to a runtime virtual texture isn't yet supported. Please disable this option on primitive component : %s"), *Proxy->GetOwnerName().ToString());
-		}
-		else if (StaticMeshes.Num() > 0)
-		{
-			RuntimeVirtualTextureFlags.bRenderToVirtualTexture = true;
-
-			// Performance assumption: The arrays of runtime virtual textures are small (less that 5?) so that O(n^2) scan isn't expensive
-			for (TSparseArray<FRuntimeVirtualTextureSceneProxy*>::TConstIterator It(Scene->RuntimeVirtualTextures); It; ++It)
-			{
-				int32 SceneIndex = It.GetIndex();
-				if (SceneIndex < FPrimitiveVirtualTextureFlags::RuntimeVirtualTexture_BitCount)
-				{
-					URuntimeVirtualTexture* SceneVirtualTexture = (*It)->VirtualTexture;
-					if (Proxy->WritesVirtualTexture(SceneVirtualTexture))
-					{
-						RuntimeVirtualTextureFlags.RuntimeVirtualTextureMask |= 1 << SceneIndex;
-					}
-				}
 			}
 		}
 	}
@@ -2119,18 +2098,14 @@ FInstanceDataBufferHeader FPrimitiveSceneInfo::GetInstanceDataHeader() const
 
 void FPrimitiveSceneInfo::FlushRuntimeVirtualTexture()
 {
-	if (RuntimeVirtualTextureFlags.bRenderToVirtualTexture)
+	if (bWritesRuntimeVirtualTexture)
 	{
-		uint32 RuntimeVirtualTextureIndex = 0;
-		uint32 Mask = RuntimeVirtualTextureFlags.RuntimeVirtualTextureMask;
-		while (Mask != 0)
+		for (TSparseArray<FRuntimeVirtualTextureSceneProxy*>::TIterator It(Scene->RuntimeVirtualTextures); It; ++It)
 		{
-			if (Mask & 1)
+			if (Proxy->GetRuntimeVirtualTextureIds().Contains((*It)->RuntimeVirtualTextureId))
 			{
-				Scene->RuntimeVirtualTextures[RuntimeVirtualTextureIndex]->Dirty(Proxy->GetBounds());
+				(*It)->Dirty(Proxy->GetBounds(), EVTInvalidatePriority::Normal);
 			}
-			Mask >>= 1;
-			RuntimeVirtualTextureIndex++;
 		}
 	}
 }
@@ -2514,9 +2489,14 @@ FString FPrimitiveSceneInfo::GetOwnerActorNameOrLabelForDebuggingOnly() const
 	return FString(TEXT("Unknown Object"));
 }
 
-UPrimitiveComponent* FPrimitiveSceneInfo::GetComponentForDebugOnly() const 
-{ 
-	return Cast<UPrimitiveComponent>(PrimitiveComponentInterfaceForDebuggingOnly->GetUObject()); 
+UPrimitiveComponent* FPrimitiveSceneInfo::GetComponentForDebugOnly() const
+{
+	if (PrimitiveComponentInterfaceForDebuggingOnly)
+	{
+		return Cast<UPrimitiveComponent>(PrimitiveComponentInterfaceForDebuggingOnly->GetUObject());
+	}
+
+	return nullptr;
 }
 
 IPrimitiveComponent* FPrimitiveSceneInfo::GetComponentInterfaceForDebugOnly() const 

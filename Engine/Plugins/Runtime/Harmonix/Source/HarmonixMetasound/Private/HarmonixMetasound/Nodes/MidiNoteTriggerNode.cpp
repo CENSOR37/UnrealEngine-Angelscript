@@ -96,7 +96,7 @@ namespace HarmonixMetasound::Nodes::MidiNoteTriggerNode
 
 			const FInputVertexInterfaceData& InputData = InParams.InputData;
 			FBoolReadRef InEnabled          = InputData.GetOrCreateDefaultDataReadReference<bool>(METASOUND_GET_PARAM_NAME(Inputs::Enable), InParams.OperatorSettings);
-			FMidiStreamReadRef InMidiStream = InputData.GetOrConstructDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(Inputs::MidiStream));
+			FMidiStreamReadRef InMidiStream = InputData.GetOrCreateDefaultDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(Inputs::MidiStream), InParams.OperatorSettings);
 
 			return MakeUnique<FMidiNoteTriggerOperator_V1>(InParams, MoveTemp(InEnabled), MoveTemp(InMidiStream));
 		}
@@ -237,15 +237,7 @@ namespace HarmonixMetasound::Nodes::MidiNoteTriggerNode
 		Harmonix::Midi::Ops::FStuckNoteGuard StuckNoteGuard;
 	};
 
-	class FMidiNoteTriggerNode_V1 final : public FNodeFacade
-	{
-	public:
-		explicit FMidiNoteTriggerNode_V1(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FMidiNoteTriggerOperator_V1>())
-		{}
-		virtual ~FMidiNoteTriggerNode_V1() override = default;
-	};
-
+	using FMidiNoteTriggerNode_V1 = Metasound::TNodeFacade<FMidiNoteTriggerOperator_V1>;
 	METASOUND_REGISTER_NODE(FMidiNoteTriggerNode_V1)
 }
 

@@ -8,6 +8,8 @@
 #include "RenderCommandFence.h"
 #include "SceneComponent.h"
 #include "SceneTypes.h"
+#include "VT/RuntimeVirtualTextureEnum.h"
+#include "VirtualTextureEnum.h"
 #include "RuntimeVirtualTextureComponent.generated.h"
 
 class URuntimeVirtualTexture;
@@ -25,11 +27,21 @@ enum class ERuntimeVirtualTextureMaterialQuality : uint8
 	Epic = 3,
 };
 
+UENUM()
+enum class ERuntimeVirtualTextureUseStreamingMipsInEditorMode : uint8
+{
+	Never UMETA(ToolTip = "Never show the streaming low mips in the editor"),
+	PIEOnly UMETA(ToolTip = "Only show the streaming low mips when Play In Editor is active"),
+	Always UMETA(ToolTip = "Always show the streaming low mips in the editor"),
+};
+
 /** Component used to place a URuntimeVirtualTexture in the world. */
 UCLASS(Blueprintable, ClassGroup = Rendering, HideCategories = (Activation, Collision, Cooking, HLOD, Mobility, LOD, Navigation, Object, Physics), MinimalAPI)
 class URuntimeVirtualTextureComponent : public USceneComponent
 {
 	GENERATED_UCLASS_BODY()
+
+	friend class FRuntimeVirtualTextureComponentDetailsCustomization;
 
 protected:
 	/** Actor to align rotation to. If set this actor is always included in the bounds calculation. */
@@ -112,9 +124,15 @@ protected:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = StreamingVirtualTexture, meta = (DisplayName = "Use Only Streaming Texture"))
 	bool bUseStreamingMipsOnly = false;
 
-	/** Use streaming low mips when rendering in editor. Set true to view and debug the baked streaming low mips. */
+	/** 
+	 * Use streaming low mips when rendering this runtime virtual texture in the editor. Allows to visualize the baked streaming low mips. 
+	 * r.VT.RVT.StreamingMips.UseInEditor can also be used to allow this across all RVT components (for debugging purposes)
+	*/
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = StreamingVirtualTexture, meta = (DisplayName = "View in Editor"))
-	bool bUseStreamingMipsInEditor = false;
+	ERuntimeVirtualTextureUseStreamingMipsInEditorMode UseStreamingMipsInEditorMode = ERuntimeVirtualTextureUseStreamingMipsInEditorMode::Never;
+
+	UPROPERTY()
+	bool bUseStreamingMipsInEditor_DEPRECATED = false;
 
 #if WITH_EDITOR
 	/** Delegate handle for our function called on PIE end. */
@@ -132,9 +150,19 @@ public:
 	/**
 	 * This function marks an area of the runtime virtual texture as dirty.
 	 * @param WorldBounds : The world space bounds of the pages to invalidate.
+	 * @param InvalidatePriority Allows the pages affected by this area to get processed in priority. 
+	 * This allows increased responsiveness when there are more pages being updated than can be handled in a given frame (throttling) 
 	 */
 	UFUNCTION(BlueprintCallable, Category = VirtualTexture)
-	ENGINE_API void Invalidate(FBoxSphereBounds const& WorldBounds);
+	ENGINE_API void Invalidate(FBoxSphereBounds const& WorldBounds, EVTInvalidatePriority InvalidatePriority = EVTInvalidatePriority::High);
+
+	/** 
+	 * Request preload of an area of the runtime virtual texture at a given mip level. 
+	 * @param WorldBounds : The world space bounds of the pages to preload.
+	 * @param Level : The mip map level to preload.
+	 */
+	UFUNCTION(BlueprintCallable, Category = VirtualTexture)
+	ENGINE_API void RequestPreload(FBoxSphereBounds const& WorldBounds, int32 Level);
 
 	/** Set the runtime virtual texture object on this component. */
 	ENGINE_API void SetVirtualTexture(URuntimeVirtualTexture* InVirtualTexture);
@@ -144,6 +172,9 @@ public:
 
 	/** Get if the runtime virtual texture should be fully instantiated by it's render proxy. */
 	ENGINE_API bool IsEnabledInScene() const;
+
+	/** Public getter for the custom material data on this component. */
+	ENGINE_API FVector4f GetCustomMaterialData() const;
 
 	/** Get if scalability settings are enabled. */
 	bool IsScalable() const { return bEnableScalability; }
@@ -175,12 +206,28 @@ public:
 	/** Public getter for lossy compression setting. */
 	TEnumAsByte<ETextureLossyCompressionAmount> GetLossyCompressionAmount() const { return LossyCompressionAmount; }
 
-	/** Returns true if there are StreamingTexure contents but they are not valid for use. */
+	/** Returns whether the StreamingTexure contents is valid for use for the specified shading path */
 	ENGINE_API bool IsStreamingTextureInvalid(EShadingPath ShadingPath) const;
 
+	/** Public getter for priority setting. */
+	ENGINE_API EVTProducerPriority GetPriority() const;
+
+	enum class EStreamingTextureStatusFlags : uint8
+	{
+		None = 0,
+		HasVirtualTexture = (1 << 0),
+		HasStreamingTexture = (1 << 1),
+		InvalidStreamingTexture = (1 << 2),
+		NonMatchingStreamingTextureSettings = (1 << 3),
+	};
+	/** Returns the status of the StreamingTexure contents for the specified shading path */
+	ENGINE_API EStreamingTextureStatusFlags GetStreamingTextureStatus(EShadingPath ShadingPath) const;
+
 #if WITH_EDITOR
-	/** Returns true if there are StreamingTexure contents but they are not valid for use, taking into account all rendering modes */
+	/** Returns whether the StreamingTexure contents is valid for use, taking into account all rendering modes */
 	ENGINE_API bool IsStreamingTextureInvalid() const;
+	/**  Returns the status of the StreamingTexure contents, taking into account all rendering modes */
+	ENGINE_API EStreamingTextureStatusFlags GetStreamingTextureStatus() const;
 	/** Set a new asset to hold the low mip streaming texture. This should only be called directly before setting data to the new asset. */
 	void SetStreamingTexture(UVirtualTextureBuilder* InTexture) { StreamingTexture = InTexture; }
 	/** Initialize the low mip streaming texture with the passed in size and data. */
@@ -204,6 +251,7 @@ protected:
 	//~ Begin UObject Interface
 	ENGINE_API virtual void BeginDestroy() override;
 	ENGINE_API virtual bool IsReadyForFinishDestroy() override;
+	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 #if WITH_EDITOR
 	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
 #endif
@@ -239,3 +287,5 @@ public:
 	/** Scene proxy object. Managed by the scene but stored here. */
 	class FRuntimeVirtualTextureSceneProxy* SceneProxy;
 };
+
+ENUM_CLASS_FLAGS(URuntimeVirtualTextureComponent::EStreamingTextureStatusFlags);

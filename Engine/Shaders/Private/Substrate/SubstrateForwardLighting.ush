@@ -24,11 +24,11 @@ void GetVolumeLightingDirectional(float4 AmbientLightingVector, float3 Direction
 float3 GetWorldBentNormalZero(in FMaterialPixelParameters MaterialParameters);
 
 FShadingOcclusion ApplyBentNormal(
-	in float3 CameraVector,
-	in float3 WorldNormal,
+	in half3 CameraVector,
+	in half3 WorldNormal,
 	in float3 WorldBentNormal0,
-	in float Roughness,
-	in float MaterialAO);
+	in half Roughness,
+	in half MaterialAO);
 
 void GetPrecomputedIndirectLightingAndSkyLight(
 	FMaterialPixelParameters MaterialParameters,
@@ -87,7 +87,7 @@ float3 SubstrateForwardLighting(
 
 #if FORWARD_PER_PIXEL_SHADING
 	// Create the common directional light data use for all layers
-	const FDirectionalLightData DirectionalLightData = GetDirectionalLightData(EyeIndex);
+	const FDirectionalLightData DirectionalLightData = GetDirectionalLightData();
 	
 	float4 PreviewShadowMapChannelMask = 1;
 	uint DirLightingChannelMask = LIGHTING_CHANNEL_MASK;
@@ -114,7 +114,7 @@ float3 SubstrateForwardLighting(
 			
 #if VIRTUAL_SHADOW_MAP
 	BRANCH
-	if ( ForwardLightData.DirectionalLightVSM != INDEX_NONE )
+	if ( ForwardLightStruct.DirectionalLightVSM != INDEX_NONE )
 	{
 		#if SUPPORT_VSM_FOWARD_QUALITY == 1
 		{
@@ -127,7 +127,7 @@ float3 SubstrateForwardLighting(
 			const half3 WorldNormal = normalize(MaterialParameters.TangentToWorld[2]);
 
 			FVirtualShadowMapSampleResult VirtualShadowMapSample = TraceDirectional(
-				ForwardLightData.DirectionalLightVSM,
+				ForwardLightStruct.DirectionalLightVSM,
 				DirectionalLight,
 				PixelPos,
 				SceneDepth,
@@ -142,7 +142,7 @@ float3 SubstrateForwardLighting(
 		}
 		#else
 		{
-			FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapDirectional(ForwardLightData.DirectionalLightVSM, TranslatedWorldPosition);
+			FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapDirectional(ForwardLightStruct.DirectionalLightVSM, TranslatedWorldPosition);
 			DirLightDynamicShadowFactor *= VirtualShadowMapSample.ShadowFactor;
 		}
 		#endif
@@ -291,14 +291,14 @@ float3 SubstrateForwardLighting(
 					if (any(SubstrateEnvLight.SpecularWeight > 0.0f))
 					{
 						int SingleCaptureIndex = GetPrimitiveData(MaterialParameters).SingleCaptureIndex;
-						Color += GetImageBasedReflectionSpecular(MaterialParameters, SubstrateEnvLight.SpecularDirection, SubstrateEnvLight.SpecularSafeRoughness, IndirectIrradiance, GridIndex, SingleCaptureIndex, EyeIndex) *
+						Color += GetImageBasedReflectionSpecular(MaterialParameters, SubstrateEnvLight.SpecularDirection, SubstrateEnvLight.SpecularSafeRoughness, IndirectIrradiance, GridIndex, SingleCaptureIndex) *
 								SubstrateEnvLight.SpecularWeight * IndirectOcclusion * LuminanceWeight(SubstrateBSDFContext, CurrentBSDF) * AOMultiBounce(SubstrateEnvLight.SpecularColor, ShadingOcclusion.SpecOcclusion);
 					}
 					// And for the second lobe if needed
 					if (any(SubstrateEnvLight.SpecularHazeWeight > 0.0f))
 					{
 						int SingleCaptureIndex = GetPrimitiveData(MaterialParameters).SingleCaptureIndex;
-						Color += GetImageBasedReflectionSpecular(MaterialParameters, SubstrateEnvLight.SpecularHazeDirection, SubstrateEnvLight.SpecularHazeSafeRoughness, IndirectIrradiance, GridIndex, SingleCaptureIndex, EyeIndex) *
+						Color += GetImageBasedReflectionSpecular(MaterialParameters, SubstrateEnvLight.SpecularHazeDirection, SubstrateEnvLight.SpecularHazeSafeRoughness, IndirectIrradiance, GridIndex, SingleCaptureIndex) *
 							SubstrateEnvLight.SpecularHazeWeight * IndirectOcclusion * LuminanceWeight(SubstrateBSDFContext, CurrentBSDF) * AOMultiBounce(SubstrateEnvLight.SpecularColor, ShadingOcclusion.SpecOcclusion);
 					}
 				}
@@ -367,7 +367,7 @@ float3 SubstrateForwardLighting(
 				{
 					// Determine the shadow space position
 					// Apply a stable offset to the world position used for shadowing, which blurs out high frequency details in the shadowmap with many layers
-					float4 HomogeneousShadowPosition = mul(float4(AbsoluteWorldPosition + LightingPositionOffset, 1), TranslucentSelfShadow.WorldToShadowMatrix);
+					float4 HomogeneousShadowPosition = mul(float4(AbsoluteWorldPosition + LightingPositionOffset * View.TranslucencyLightingVolumeInvSize[0].w, 1), TranslucentSelfShadow.WorldToShadowMatrix);
 					float2 ShadowUVs = HomogeneousShadowPosition.xy / HomogeneousShadowPosition.w;
 					float ShadowZ = 1 - HomogeneousShadowPosition.z;
 					// Lookup the shadow density at the point being shaded
@@ -459,16 +459,16 @@ float3 SubstrateForwardLighting(
 
 			#if !DISABLE_FORWARD_LOCAL_LIGHTS && (FORWARD_SHADING || TRANSLUCENCY_LIGHTING_SURFACE_FORWARDSHADING) // Forbidden for Single Layer Water
 				// Basic implementation for FORWARD_LOCAL_LIGHTS where local lights are reloaded per BSDF layer. It is fast by default when layer==1.
-				const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex, EyeIndex);
+				const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex);
 
-				// Limit max to ForwardLightData.NumLocalLights.
+				// Limit max to ForwardLightStruct.NumLocalLights.
 				// This prevents GPU hangs when the PS tries to read from uninitialized NumCulledLightsGrid buffer
-				const uint NumLightsInGridCell = min(CulledLightsGridHeader.NumLights, GetMaxLightsPerCell(EyeIndex));
+				const uint NumLightsInGridCell = min(CulledLightsGridHeader.NumLights, GetMaxLightsPerCell());
 
 				LOOP
 				for (uint GridLightListIndex = 0; GridLightListIndex < NumLightsInGridCell; GridLightListIndex++)
 				{
-					const FLocalLightData LocalLight = GetLocalLightData(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
+					const FLocalLightData LocalLight = GetLocalLightDataFromGrid(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
 		
 				#if MATERIALBLENDING_ANY_TRANSLUCENT
 					if(UnpackAffectsTranslucentLighting(LocalLight) == 0)
@@ -509,6 +509,47 @@ float3 SubstrateForwardLighting(
 					{
 						LightMask = GetLocalLightAttenuation(TranslatedWorldPosition, LightData, ToLight, L);
 					}
+
+					#if VIRTUAL_SHADOW_MAP && SUPPORT_SHADOWED_LOCAL_LIGHT_ON_FORWARD_LIT_TRANSLUCENT
+					BRANCH
+					if (LocalLight.Internal.VirtualShadowMapId != INDEX_NONE)
+					{
+						float DynamicShadowFactor = 1.f;
+						LightData.ShadowedBits = 1;
+						#if SUPPORT_VSM_FOWARD_QUALITY == 1
+						{
+							const FLightShaderParameters LocalLightShaderParameters = ConvertToLightShaderParameters(LightData);
+
+							const float ScreenRayLengthWorld = VirtualShadowMap.ScreenRayLength * View.ClipToView[1][1] * Depth;
+							float SMRTRayOffset = ScreenRayLengthWorld;
+
+							// Use the surface normal instead of the layer's normal, for a single evaluation before runing throught the SubstrateTree
+							const half3 WorldNormal = normalize(MaterialParameters.TangentToWorld[2]);
+
+							FVirtualShadowMapSampleResult VirtualShadowMapSample = TraceLocalLight(
+								LocalLight.VirtualShadowMapId,
+								LocalLightShaderParameters,
+								PixelPos,
+								SceneDepth,
+								TranslatedWorldPosition,
+								SMRTRayOffset,
+								Dither,
+								WorldNormal);
+
+							FilterVirtualShadowMapSampleResult(PixelPos, VirtualShadowMapSample);
+
+							DynamicShadowFactor *= VirtualShadowMapSample.ShadowFactor;
+						}
+						#else
+						{
+							FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapLocal(LocalLight.Internal.VirtualShadowMapId, TranslatedWorldPosition);
+							DynamicShadowFactor *= VirtualShadowMapSample.ShadowFactor;
+						}
+						#endif
+
+						LightAttenuation = DynamicShadowFactor;
+					}
+					#endif
 
 					// Update the Substrate BSDF context accordgin to the new L
 					SubstrateBSDFContext.SubstrateUpdateBSDFContext(ToLight);

@@ -13,6 +13,8 @@
 #include "Containers/SpscQueue.h"
 #include "IpNetDriver.generated.h"
 
+#define UE_API ONLINESUBSYSTEMUTILS_API
+
 struct FPacketBufferView;
 struct FReceivedPacketView;
 struct FURL;
@@ -59,8 +61,8 @@ namespace UE::Net::Private
 }
 
 
-UCLASS(transient, config=Engine)
-class ONLINESUBSYSTEMUTILS_API UIpNetDriver : public UNetDriver
+UCLASS(MinimalAPI, transient, config=Engine)
+class UIpNetDriver : public UNetDriver
 {
 	friend class FPacketIterator;
 
@@ -87,18 +89,18 @@ public:
 	float PauseReceiveEnd;
 
 	/** Base constructor */
-	UIpNetDriver(const FObjectInitializer& ObjectInitializer);
+	UE_API UIpNetDriver(const FObjectInitializer& ObjectInitializer);
 
 	//~ Begin UNetDriver Interface.
-	virtual bool IsAvailable() const override;
-	virtual bool InitBase(bool bInitAsClient, FNetworkNotify* InNotify, const FURL& URL, bool bReuseAddressAndPort, FString& Error) override;
-	virtual bool InitConnect( FNetworkNotify* InNotify, const FURL& ConnectURL, FString& Error ) override;
-	virtual bool InitListen( FNetworkNotify* InNotify, FURL& LocalURL, bool bReuseAddressAndPort, FString& Error ) override;
-	virtual void TickDispatch( float DeltaTime ) override;
-	virtual void LowLevelSend(TSharedPtr<const FInternetAddr> Address, void* Data, int32 CountBits, FOutPacketTraits& Traits) override;
-	virtual FString LowLevelGetNetworkNumber() override;
-	virtual void LowLevelDestroy() override;
-	virtual class ISocketSubsystem* GetSocketSubsystem() override;
+	UE_API virtual bool IsAvailable() const override;
+	UE_API virtual bool InitBase(bool bInitAsClient, FNetworkNotify* InNotify, const FURL& URL, bool bReuseAddressAndPort, FString& Error) override;
+	UE_API virtual bool InitConnect( FNetworkNotify* InNotify, const FURL& ConnectURL, FString& Error ) override;
+	UE_API virtual bool InitListen( FNetworkNotify* InNotify, FURL& LocalURL, bool bReuseAddressAndPort, FString& Error ) override;
+	UE_API virtual void TickDispatch( float DeltaTime ) override;
+	UE_API virtual void LowLevelSend(TSharedPtr<const FInternetAddr> Address, void* Data, int32 CountBits, FOutPacketTraits& Traits) override;
+	UE_API virtual FString LowLevelGetNetworkNumber() override;
+	UE_API virtual void LowLevelDestroy() override;
+	UE_API virtual class ISocketSubsystem* GetSocketSubsystem() override;
 	virtual bool IsNetResourceValid(void) override
 	{
 		return GetSocket() != nullptr;
@@ -113,10 +115,10 @@ private:
 	 * @param WorkingBuffer		A buffer for storing processed packet data (may be the buffer the input ReceivedPacketRef points to)
 	 * @return					If a new NetConnection is created, returns the net connection
 	 */
-	UNetConnection* ProcessConnectionlessPacket(FReceivedPacketView& PacketRef, const FPacketBufferView& WorkingBuffer);
+	UE_API UNetConnection* ProcessConnectionlessPacket(FReceivedPacketView& PacketRef, const FPacketBufferView& WorkingBuffer);
 
 	/** Clears all references to sockets held by this net driver. */
-	void ClearSockets();
+	UE_API void ClearSockets();
 
 public:
 	//~ Begin UIpNetDriver Interface.
@@ -127,7 +129,7 @@ public:
 	 *
 	 * @return a pointer to the socket to use.
 	 */
-	virtual FSocket* GetSocket();
+	UE_API virtual FSocket* GetSocket();
 
 	/**
 	* Set the current NetDriver's Socket/LocalAddr to the given socket (typically after Net Address Resolution).
@@ -135,16 +137,7 @@ public:
 	*
 	* @param NewSocket	The socket pointer to set this NetDriver's socket to
 	*/
-	UE_DEPRECATED(5.1, "Use the version of SetSocketAndLocalAddress which takes a TSharedPtr")
-	void SetSocketAndLocalAddress(FSocket* NewSocket);
-
-	/**
-	* Set the current NetDriver's Socket/LocalAddr to the given socket (typically after Net Address Resolution).
-	* This will automatically pass the socket back through all NetConnection's, and trigger safe/deferred cleanup of the old socket.
-	*
-	* @param NewSocket	The socket pointer to set this NetDriver's socket to
-	*/
-	void SetSocketAndLocalAddress(const TSharedPtr<FSocket>& SharedSocket);
+	UE_API void SetSocketAndLocalAddress(const TSharedPtr<FSocket>& SharedSocket);
 
 	/**
 	 * Returns the port number to use when a client is creating a socket.
@@ -153,7 +146,7 @@ public:
 	 *
 	 * @return The port number to use for client sockets. Base implementation returns 0.
 	 */
-	virtual int GetClientPort();
+	UE_API virtual int GetClientPort();
 
 	/**
 	 * Creates a new Socket for the NetDriver/NetConnection's, based on the address/binding of the existing socket, with a new ephemeral port.
@@ -165,7 +158,7 @@ public:
 	 * 
 	 * @return	Returns the action taken (e.g. successfully kicked off recreation, or whether this failed or is already in progress etc.)
 	 */
-	UE::Net::ERecreateSocketResult RecreateSocket(int32 OverridePort = INDEX_NONE);
+	UE_API UE::Net::ERecreateSocketResult RecreateSocket(int32 OverridePort = INDEX_NONE);
 
 	/** Returns the last time socket recreation was kicked off or completed */
 	double GetLastRecreateSocketTime() const
@@ -180,7 +173,7 @@ protected:
 	 * @param ProtocolType	an FName that represents the protocol to allocate the new socket under. Typically set to None or a value in FNetworkProtocolTypes
 	 * @return				an FSocket if creation succeeded, nullptr if creation failed.
 	 */
-	virtual FUniqueSocket CreateSocketForProtocol(const FName& ProtocolType);
+	UE_API virtual FUniqueSocket CreateSocketForProtocol(const FName& ProtocolType);
 
 	/**
 	 * Creates, initializes and binds a socket using the given bind address information.
@@ -194,7 +187,7 @@ protected:
 	 *
 	 * @return if the socket could be created and bound with all the appropriate options, a pointer to the new socket is given, otherwise null
 	 */
-	virtual FUniqueSocket CreateAndBindSocket(TSharedRef<FInternetAddr> BindAddr, int32 Port, bool bReuseAddressAndPort, int32 DesiredRecvSize, int32 DesiredSendSize, FString& Error);
+	UE_API virtual FUniqueSocket CreateAndBindSocket(TSharedRef<FInternetAddr> BindAddr, int32 Port, bool bReuseAddressAndPort, int32 DesiredRecvSize, int32 DesiredSendSize, FString& Error);
 	//~ End UIpNetDriver Interface.
 
 	/** Called by NetDriver subclasses, to specify whether or not they support recreating the active socket */
@@ -206,16 +199,16 @@ protected:
 public:
 	//~ Begin FExec Interface
 #if UE_ALLOW_EXEC_COMMANDS
-	virtual bool Exec( UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar=*GLog ) override;
+	UE_API virtual bool Exec( UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar=*GLog ) override;
 #endif
 	//~ End FExec Interface
 
 
 	/** Exec command handlers */
 
-	bool HandleSocketsCommand(const TCHAR* Cmd, FOutputDevice& Ar, UWorld* InWorld);
-	bool HandlePauseReceiveCommand(const TCHAR* Cmd, FOutputDevice& Ar, UWorld* InWorld);
-	bool HandleRecreateSocketCommand(const TCHAR* Cmd, FOutputDevice& Ar, UWorld* InWorld);
+	UE_API bool HandleSocketsCommand(const TCHAR* Cmd, FOutputDevice& Ar, UWorld* InWorld);
+	UE_API bool HandlePauseReceiveCommand(const TCHAR* Cmd, FOutputDevice& Ar, UWorld* InWorld);
+	UE_API bool HandleRecreateSocketCommand(const TCHAR* Cmd, FOutputDevice& Ar, UWorld* InWorld);
 
 #if !UE_BUILD_SHIPPING
 	/**
@@ -224,12 +217,12 @@ public:
 	*
 	* @param NumConnections - number of connections to test sending traffic on a different port.
 	*/
-	void TestSuddenPortChange(uint32 NumConnections);
+	UE_API void TestSuddenPortChange(uint32 NumConnections);
 #endif
 
 
 	/** @return IP connection to server */
-	class UIpConnection* GetServerConnection();
+	UE_API class UIpConnection* GetServerConnection();
 
 	/** @return The address resolution timeout value */
 	float GetResolutionTimeoutValue() const { return ResolutionConnectionTimeout; }
@@ -249,26 +242,26 @@ private:
 	 *
 	 * @param InAddr	The IP address to log/track
 	 */
-	void TrackAndLogNewIP(const FInternetAddr& InAddr);
+	UE_API void TrackAndLogNewIP(const FInternetAddr& InAddr);
 
 	/**
 	 * Removes an IP from new IP tracking, after successful connection.
 	 *
 	 * @param InAddr	The IP address to remove from tracking
 	 */
-	void RemoveFromNewIPTracking(const FInternetAddr& InAddr);
+	UE_API void RemoveFromNewIPTracking(const FInternetAddr& InAddr);
 
 	/**
 	 * Resets new pre-connection IP tracking and timers.
 	 */
-	void ResetNewIPTracking();
+	UE_API void ResetNewIPTracking();
 
 	/**
 	 * When new pre-connection IP tracking is enabled, ticks the tracking
 	 *
 	 * @param DeltaTime		The time since the last global tick
 	 */
-	void TickNewIPTracking(float DeltaTime);
+	UE_API void TickNewIPTracking(float DeltaTime);
 
 
 	/**
@@ -293,7 +286,7 @@ private:
 	/**
 	 * Triggered when socket recreation completes (which may occur after a delay, due to e.g. updating the Receive Thread socket)
 	 */
-	void OnRecreateSocketComplete();
+	UE_API void OnRecreateSocketComplete();
 
 	/**
 	 * Internal function for setting a socket and propagating it to all NetConnection's and the Receive Thread etc..
@@ -301,14 +294,14 @@ private:
 	 * @param InSocket			The new socket
 	 * @param InSetCallback		Callback triggered when the new socket is fully set
 	 */
-	void SetSocket_Internal(const TSharedPtr<FSocket>& InSocket, UE::Net::Private::FSetSocketComplete InSetCallback=nullptr);
+	UE_API void SetSocket_Internal(const TSharedPtr<FSocket>& InSocket, UE::Net::Private::FSetSocketComplete InSetCallback=nullptr);
 
 
 public:
 	// Callback for platform handling when networking is taking a long time in a single frame (by default over 1 second).
 	// It may get called multiple times in a single frame if additional processing after a previous alert exceeds the threshold again
 	DECLARE_MULTICAST_DELEGATE(FOnNetworkProcessingCausingSlowFrame);
-	static FOnNetworkProcessingCausingSlowFrame OnNetworkProcessingCausingSlowFrame;
+	static UE_API FOnNetworkProcessingCausingSlowFrame OnNetworkProcessingCausingSlowFrame;
 
 private:
 	/** Number of bytes that will be passed to FSocket::SetReceiveBufferSize when initializing a server. */
@@ -473,6 +466,4 @@ private:
 	TPimplPtr<UE::Net::Private::FNetDriverAddressResolution> Resolver;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "HAL/RunnableThread.h"
-#endif
+#undef UE_API

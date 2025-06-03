@@ -116,21 +116,26 @@ FPCGElementPtr UPCGAddComponentSettings::CreateElement() const
 }
 
 #if WITH_EDITOR
-void UPCGAddComponentSettings::OnBlueprintChanged(UBlueprint* InBlueprint)
+void UPCGAddComponentSettings::OnObjectsReplaced(const TMap<UObject*, UObject*>& InOldToNewInstances)
 {
-	RefreshTemplateComponent();
-	DirtyCache();
-	OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Settings);
+	if (!TemplateComponent)
+	{
+		return;
+	}
+
+	if (UObject* NewObject = InOldToNewInstances.FindRef(TemplateComponent))
+	{
+		TemplateComponent = Cast<UActorComponent>(NewObject);
+		DirtyCache();
+		OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Settings);
+	}
 }
 
 void UPCGAddComponentSettings::SetupOnBlueprintChangedEvent()
 {
 	if (UBlueprintGeneratedClass* BlueprintClass = Cast<UBlueprintGeneratedClass>(TemplateComponentClass))
 	{
-		if (UBlueprint* Blueprint = Cast<UBlueprint>(BlueprintClass->ClassGeneratedBy))
-		{
-			Blueprint->OnChanged().AddUObject(this, &UPCGAddComponentSettings::OnBlueprintChanged);
-		}
+		FCoreUObjectDelegates::OnObjectsReplaced.AddUObject(this, &UPCGAddComponentSettings::OnObjectsReplaced);
 	}
 }
 
@@ -138,10 +143,7 @@ void UPCGAddComponentSettings::TeardownOnBlueprintChangedEvent()
 {
 	if (UBlueprintGeneratedClass* BlueprintClass = Cast<UBlueprintGeneratedClass>(TemplateComponentClass))
 	{
-		if (UBlueprint* Blueprint = Cast<UBlueprint>(BlueprintClass->ClassGeneratedBy))
-		{
-			Blueprint->OnChanged().RemoveAll(this);
-		}
+		FCoreUObjectDelegates::OnObjectsReplaced.RemoveAll(this);
 	}
 }
 
@@ -233,7 +235,8 @@ bool FPCGAddComponentElement::ExecuteInternal(FPCGContext* InContext) const
 	TArray<FPCGTaggedData> TargetActors = Context->InputData.GetInputsByPin(PCGAddComponentConstants::TargetActorPinLabel);
 
 	// Early outs & validation
-	if (Inputs.Num() == 0 || !Context->SourceComponent.Get())
+	const UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
+	if (Inputs.Num() == 0 || !SourceComponent)
 	{
 		return true;
 	}
@@ -340,7 +343,7 @@ bool FPCGAddComponentElement::ExecuteInternal(FPCGContext* InContext) const
 		else
 		{
 			// Wrap on default actor namely the owner of the PCG component.
-			TargetActorAccessor = MakeUnique<FPCGConstantValueAccessor<FSoftObjectPath>>(FSoftObjectPath(Context->SourceComponent->GetOwner()));
+			TargetActorAccessor = MakeUnique<FPCGConstantValueAccessor<FSoftObjectPath>>(FSoftObjectPath(SourceComponent->GetOwner()));
 			TargetActorKeys = MakeUnique<FPCGAttributeAccessorKeysSingleObjectPtr<void>>();
 		}
 
@@ -404,7 +407,7 @@ void FPCGAddComponentElement::AddComponents(FPCGAddComponentContext* Context,
 	check(OutputComponentAccessor && OutputComponentKeys);
 
 	// TODO: implement component reuse
-	UPCGComponent* SourceComponent = Context->SourceComponent.Get();
+	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
 	check(SourceComponent);
 	const bool bIsInPreviewMode = SourceComponent->IsInPreviewMode();
 	const EObjectFlags ObjectFlags = bIsInPreviewMode ? RF_Transient : RF_NoFlags;
@@ -458,19 +461,19 @@ void FPCGAddComponentElement::AddComponents(FPCGAddComponentContext* Context,
 			ComponentReferencesView[j] = FSoftObjectPath();
 
 			const FTransform& Transform = TransformsView[j];
-			AActor* TargetActor = TSoftObjectPtr<AActor>(TargetActorsView[j]).LoadSynchronous();
+			AActor* TargetActor = TSoftObjectPtr<AActor>(TargetActorsView[j]).Get();
 			const FSoftObjectPath& ClassOrTemplatePath = ComponentsClassOrTemplateView[j];
 
 			TSubclassOf<UActorComponent> ComponentClass;
 			UActorComponent* ComponentTemplate = nullptr;
 
 			TSoftClassPtr<UActorComponent> ComponentClassPtr(ClassOrTemplatePath);
-			ComponentClass = ComponentClassPtr.LoadSynchronous();
+			ComponentClass = ComponentClassPtr.Get();
 
 			if (!ComponentClass)
 			{
 				TSoftObjectPtr<UActorComponent> ComponentObjectPtr(ClassOrTemplatePath);
-				ComponentTemplate = ComponentObjectPtr.LoadSynchronous();
+				ComponentTemplate = ComponentObjectPtr.Get();
 				ComponentClass = ComponentTemplate ? ComponentTemplate->GetClass() : nullptr;
 			}
 			
@@ -488,7 +491,11 @@ void FPCGAddComponentElement::AddComponents(FPCGAddComponentContext* Context,
 
 				if (USceneComponent* SceneComponent = Cast<USceneComponent>(Component))
 				{
-					SceneComponent->AttachToComponent(TargetActor->GetRootComponent(), FAttachmentTransformRules(EAttachmentRule::KeepRelative, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, false));
+					if (!SceneComponent->AttachToComponent(TargetActor->GetRootComponent(), FAttachmentTransformRules(EAttachmentRule::KeepRelative, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, false)))
+					{
+						PCGLog::Component::LogComponentAttachmentFailedWarning(Context);
+					}
+
 					SceneComponent->SetWorldTransform(Transform);
 				}
 

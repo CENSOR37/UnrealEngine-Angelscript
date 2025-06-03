@@ -114,7 +114,6 @@ static void SetUniformBufferInternal(FMetalStateCache& StateCache, FMetalShaderD
     if ((Bindings.ConstantBuffers) & (1 << BufferIndex))
     {
         FMetalUniformBuffer* UB = ResourceCast(UBRHI);
-        UB->PrepareToBind();
 #if METAL_USE_METAL_SHADER_CONVERTER
         if (IsMetalBindlessEnabled())
         {
@@ -197,12 +196,9 @@ void FMetalRHICommandContext::RHISetComputePipelineState(FRHIComputePipelineStat
 {
     MTL_SCOPED_AUTORELEASE_POOL;
 	
-#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	if(!bWithinRenderPass && IsMetalBindlessEnabled())
-	{
-		Device.GetBindlessDescriptorManager()->UpdateDescriptorsWithGPU(this);
-	}
-#endif
+	check(!bWithinRenderPass);
+	
+	PushDescriptorUpdates();
     
     FMetalComputeShader* ComputeShader = ResourceCast(ComputePipelineState->GetComputeShader());
 	
@@ -269,6 +265,8 @@ static IRRuntimeDrawInfo IRRuntimeCalculateDrawInfoForGSEmulation(IRRuntimePrimi
 
 void FMetalRHICommandContext::RHIDispatchComputeShader(uint32 ThreadGroupCountX, uint32 ThreadGroupCountY, uint32 ThreadGroupCountZ)
 {
+	RHI_DISPATCH_CALL_INC();
+
     MTL_SCOPED_AUTORELEASE_POOL;
     
 	ThreadGroupCountX = FMath::Max(ThreadGroupCountX, 1u);
@@ -311,6 +309,8 @@ void FMetalRHICommandContext::RHIDispatchComputeShader(uint32 ThreadGroupCountX,
 
 void FMetalRHICommandContext::RHIDispatchIndirectComputeShader(FRHIBuffer* ArgumentBufferRHI, uint32 ArgumentOffset)
 {
+	RHI_DISPATCH_CALL_INC();
+
     MTL_SCOPED_AUTORELEASE_POOL;
     
 	if (Device.SupportsFeature(EMetalFeaturesIndirectBuffer))
@@ -470,6 +470,11 @@ void FMetalRHICommandContext::RHISetStaticUniformBuffers(const FUniformBufferSta
 	{
 		GlobalUniformBuffers[InUniformBuffers.GetSlot(Index)] = InUniformBuffers.GetUniformBuffer(Index);
 	}
+}
+
+void FMetalRHICommandContext::RHISetStaticUniformBuffer(FUniformBufferStaticSlot InSlot, FRHIUniformBuffer* InBuffer)
+{
+	GlobalUniformBuffers[InSlot] = InBuffer;
 }
 
 struct FMetalShaderBinder
@@ -844,7 +849,6 @@ void FMetalRHICommandContext::PrepareToRender(uint32 PrimitiveType)
 {
 	SCOPE_CYCLE_COUNTER(STAT_MetalPrepareToRenderTime);
 	
-	check(CurrentEncoder.GetCommandBuffer());
 	check(CurrentEncoder.IsRenderCommandEncoderActive());
 	
 	// Set raster state
@@ -901,16 +905,13 @@ void FMetalRHICommandContext::RHIDrawPrimitive(uint32 BaseVertexIndex, uint32 Nu
 	SCOPE_CYCLE_COUNTER(STAT_MetalDrawCallTime);
    
 	EPrimitiveType PrimitiveType = StateCache.GetPrimitiveType();
-	
-	NumInstances = FMath::Max(NumInstances,1u);
-	
-	RHI_DRAW_CALL_STATS(PrimitiveType,NumInstances*NumPrimitives);
 
 	// how many verts to render
 	uint32 NumVertices = GetVertexCountForPrimitiveCount(NumPrimitives, PrimitiveType);
-	uint32 VertexCount = GetVertexCountForPrimitiveCount(NumPrimitives, PrimitiveType);
 	
-	NumInstances = FMath::Max(NumInstances,1u);
+	RHI_DRAW_CALL_STATS(PrimitiveType, NumVertices, NumPrimitives, NumInstances);
+
+	NumInstances = FMath::Max(NumInstances, 1u);
 	
 #if PLATFORM_SUPPORTS_GEOMETRY_SHADERS
 	if (IsValidRef(StateCache.GetGraphicsPSO()->GeometryShader))
@@ -988,13 +989,12 @@ void FMetalRHICommandContext::RHIDrawPrimitiveIndirect(FRHIBuffer* ArgumentBuffe
     
     if (Device.SupportsFeature(EMetalFeaturesIndirectBuffer))
     {
-		check(CurrentEncoder.GetCommandBuffer());
 		check(CurrentEncoder.IsRenderCommandEncoderActive());
 		
         SCOPE_CYCLE_COUNTER(STAT_MetalDrawCallTime);
         EPrimitiveType PrimitiveType = StateCache.GetPrimitiveType();
         
-        RHI_DRAW_CALL_STATS(PrimitiveType,1);
+        RHI_DRAW_CALL_INC();
         FMetalRHIBuffer* ArgumentBuffer = ResourceCast(ArgumentBufferRHI);
 		
 		FMetalBufferPtr TheBackingBuffer = ArgumentBuffer->GetCurrentBuffer();
@@ -1031,6 +1031,8 @@ void FMetalRHICommandContext::RHIDispatchMeshShader(uint32 ThreadGroupCountX, ui
 {
     MTL_SCOPED_AUTORELEASE_POOL;
 
+	RHI_DRAW_CALL_INC();
+
 #if METAL_USE_METAL_SHADER_CONVERTER
 	checkNoEntry();
 #else
@@ -1041,6 +1043,8 @@ void FMetalRHICommandContext::RHIDispatchMeshShader(uint32 ThreadGroupCountX, ui
 void FMetalRHICommandContext::RHIDispatchIndirectMeshShader(FRHIBuffer* ArgumentBufferRHI, uint32 ArgumentOffset)
 {
     MTL_SCOPED_AUTORELEASE_POOL;
+
+	RHI_DRAW_CALL_INC();
 
 #if METAL_USE_METAL_SHADER_CONVERTER
 	uint32 PrimitiveType = StateCache.GetPrimitiveType();
@@ -1078,12 +1082,11 @@ void FMetalRHICommandContext::RHIDrawIndexedPrimitive(FRHIBuffer* IndexBufferRHI
 	SCOPE_CYCLE_COUNTER(STAT_MetalDrawCallTime);
 	checkf(GRHISupportsBaseVertexIndex || BaseVertexIndex == 0, TEXT("BaseVertexIndex must be 0, see GRHISupportsBaseVertexIndex"));
 	checkf(GRHISupportsFirstInstance || FirstInstance == 0, TEXT("FirstInstance must be 0, see GRHISupportsFirstInstance"));
-	check(CurrentEncoder.GetCommandBuffer());
 	check(CurrentEncoder.IsRenderCommandEncoderActive());
 	
 	EPrimitiveType PrimitiveType = StateCache.GetPrimitiveType();
 	
-	RHI_DRAW_CALL_STATS(PrimitiveType,FMath::Max(NumInstances,1u)*NumPrimitives);
+	RHI_DRAW_CALL_STATS(PrimitiveType, NumVertices, NumPrimitives, NumInstances);
 
 	FMetalRHIBuffer* IndexBuffer = ResourceCast(IndexBufferRHI);
 	
@@ -1184,12 +1187,11 @@ void FMetalRHICommandContext::RHIDrawIndexedIndirect(FRHIBuffer* IndexBufferRHI,
 	if (Device.SupportsFeature(EMetalFeaturesIndirectBuffer))
 	{
 		SCOPE_CYCLE_COUNTER(STAT_MetalDrawCallTime);
-		check(CurrentEncoder.GetCommandBuffer());
 		check(CurrentEncoder.IsRenderCommandEncoderActive());
 		
 		EPrimitiveType PrimitiveType = StateCache.GetPrimitiveType();
 		
-		RHI_DRAW_CALL_STATS(PrimitiveType,1);
+		RHI_DRAW_CALL_INC();
 		FMetalRHIBuffer* IndexBuffer = ResourceCast(IndexBufferRHI);
 		FMetalRHIBuffer* ArgumentsBuffer = ResourceCast(ArgumentsBufferRHI);
 		
@@ -1252,7 +1254,6 @@ void FMetalRHICommandContext::RHIDrawIndexedPrimitiveIndirect(FRHIBuffer* IndexB
 	if (Device.SupportsFeature(EMetalFeaturesIndirectBuffer))
 	{
 		SCOPE_CYCLE_COUNTER(STAT_MetalDrawCallTime);
-		check(CurrentEncoder.GetCommandBuffer());
 		check(CurrentEncoder.IsRenderCommandEncoderActive());
 		
 		EPrimitiveType PrimitiveType = StateCache.GetPrimitiveType();
@@ -1262,7 +1263,7 @@ void FMetalRHICommandContext::RHIDrawIndexedPrimitiveIndirect(FRHIBuffer* IndexB
 			return;
 		}
 		
-		RHI_DRAW_CALL_STATS(PrimitiveType,1);
+		RHI_DRAW_CALL_INC();
 		FMetalRHIBuffer* IndexBuffer = ResourceCast(IndexBufferRHI);
 		FMetalRHIBuffer* ArgumentsBuffer = ResourceCast(ArgumentBufferRHI);
 		

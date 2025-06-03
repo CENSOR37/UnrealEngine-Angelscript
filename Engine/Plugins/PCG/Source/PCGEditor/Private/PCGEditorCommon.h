@@ -46,9 +46,11 @@ namespace FPCGEditorCommon
 	const FName BaseTextureDataType = FName(TEXT("Base Texture Data"));
 	const FName TextureDataType = FName(TEXT("Texture Data"));
 	const FName RenderTargetDataType = FName(TEXT("Render Target Data"));
+	const FName VirtualTextureDataType = FName(TEXT("Virtual Texture Data"));
 	const FName VolumeDataType = FName(TEXT("Volume Data"));
 	const FName PrimitiveDataType = FName(TEXT("Primitive Data"));
 	const FName DynamicMeshDataType = FName(TEXT("Dynamic Mesh Data"));
+	const FName StaticMeshResourceDataType = FName(TEXT("Static Mesh Resource Data"));
 
 	extern TAutoConsoleVariable<bool> CVarShowAdvancedAttributesFields;
 

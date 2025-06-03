@@ -10,7 +10,7 @@
 #include "Player/PlayerLicenseKey.h"
 #include "Player/AdaptivePlayerOptionKeynames.h"
 #include "Utilities/Utilities.h"
-#include "Utilities/ISO639-Map.h"
+#include "Utilities/BCP47-Helpers.h"
 #include "Player/DRM/DRMManager.h"
 
 #include "HAL/LowLevelMemTracker.h"
@@ -202,7 +202,6 @@ void FAdaptiveStreamingPlayer::GetStreamBufferUtilization(FAccessUnitBufferInfo&
 			{
 				FAccessUnitBufferInfo info;
 				Buffer->GetStats(info);
-				OutInfo.PushedDuration += info.PushedDuration;
 				OutInfo.PlayableDuration += info.PlayableDuration;
 				OutInfo.CurrentMemInUse += info.CurrentMemInUse;
 				OutInfo.NumCurrentAccessUnits += info.NumCurrentAccessUnits;
@@ -396,8 +395,8 @@ void FAdaptiveStreamingPlayer::FireSyncEvent(TSharedPtrTS<FMetricEvent> Event)
 			case FMetricEvent::EType::OpenSource:
 				Listeners[i]->ReportOpenSource(Event->Param.URL);
 				break;
-			case FMetricEvent::EType::ReceivedMasterPlaylist:
-				Listeners[i]->ReportReceivedMasterPlaylist(Event->Param.URL);
+			case FMetricEvent::EType::ReceivedMainPlaylist:
+				Listeners[i]->ReportReceivedMainPlaylist(Event->Param.URL);
 				break;
 			case FMetricEvent::EType::ReceivedPlaylists:
 				Listeners[i]->ReportReceivedPlaylists();
@@ -696,17 +695,6 @@ void FAdaptiveStreamingPlayer::GetSeekableRange(FTimeRange& OutRange) const
 
 //-----------------------------------------------------------------------------
 /**
- * Fills the provided array with time values that can be seeked to. These are segment start times from the video (or audio if there is no video) track.
- *
- * @param OutPositions
- */
-void FAdaptiveStreamingPlayer::GetSeekablePositions(TArray<FTimespan>& OutPositions) const
-{
-	PlaybackState.GetSeekablePositions(OutPositions);
-}
-
-//-----------------------------------------------------------------------------
-/**
  * Returns the timeline range.
  *
  * @param OutRange
@@ -845,7 +833,15 @@ void FAdaptiveStreamingPlayer::GetSelectedTrackAttributes(FStreamSelectionAttrib
 		if (BufferInfo.IsValid())
 		{
 			OutAttributes.Kind = BufferInfo->Kind;
-			OutAttributes.Language_ISO639 = BufferInfo->Language;
+			FString Lang = BufferInfo->LanguageTag.Get();
+			if (!Lang.IsEmpty())
+			{
+				OutAttributes.Language_RFC4647 = MoveTemp(Lang);
+			}
+			else
+			{
+				OutAttributes.Language_RFC4647.Reset();
+			}
 			OutAttributes.Codec = BufferInfo->Codec;
 			OutAttributes.OverrideIndex = BufferInfo->HardIndex;
 		}
@@ -908,9 +904,45 @@ void FAdaptiveStreamingPlayer::SetMaxResolution(int32 MaxWidth, int32 MaxHeight)
 }
 
 
-void FAdaptiveStreamingPlayer::SetInitialStreamAttributes(EStreamType StreamType, const FStreamSelectionAttributes& InitialSelection)
+void FAdaptiveStreamingPlayer::SetInitialStreamAttributes(EStreamType StreamType, FStreamSelectionAttributes InitialSelection)
 {
-	WorkerThread.SendInitialStreamAttributeMessage(StreamType, InitialSelection);
+	bool bInitiallyDisabled = InitialSelection.OverrideIndex.IsSet() && InitialSelection.OverrideIndex.GetValue() < 0;
+	if (bInitiallyDisabled)
+	{
+		InitialSelection.ClearOverrideIndex();
+	}
+	switch(StreamType)
+	{
+		case EStreamType::Video:
+		{
+			StreamSelectionAttributesVid = InitialSelection;
+			break;
+		}
+		case EStreamType::Audio:
+		{
+			StreamSelectionAttributesAud = InitialSelection;
+			break;
+		}
+		case EStreamType::Subtitle:
+		{
+			StreamSelectionAttributesTxt = InitialSelection;
+			// If there is an initial subtitle selection (whether it can be fulfilled or not)
+			// we enable them. They were turned off implicitly in the constructor.
+			if (StreamSelectionAttributesTxt.IsSet())
+			{
+				SelectedStreamAttributesTxt.Select();
+			}
+			break;
+		}
+		default:
+		{
+			break;
+		}
+	}
+	if (bInitiallyDisabled)
+	{
+		InternalDeselectStream(StreamType);
+	}
 }
 
 #if 0
@@ -994,7 +1026,6 @@ void FAdaptiveStreamingPlayer::QueryStreamBufferInfo(FStreamBufferInfo& OutStrea
 					}
 				};
 
-#if 0
 				// Ask the renderers what they know they have released into the media sample queue.
 				TArray<IAdaptiveStreamingWrappedRenderer::FEnqueuedSampleInfo> Enqueued;
 				if (InStreamType == EStreamType::Video && VideoRender.Renderer.IsValid())
@@ -1013,7 +1044,6 @@ void FAdaptiveStreamingPlayer::QueryStreamBufferInfo(FStreamBufferInfo& OutStrea
 					tr.End = Enqueued.Last().PTS + Enqueued.Last().Duration;
 					OutStreamBufferInfo.TimeEnqueued.Emplace(MoveTemp(tr));
 				}
-#endif
 
 				// Get the time range of the access units the respective decoder has in its internal pipeline
 				// These AUs are not in the player buffer any more.
@@ -1103,7 +1133,6 @@ void FAdaptiveStreamingPlayer::StopRendering()
  */
 int32 FAdaptiveStreamingPlayer::CreateRenderers()
 {
-	bool bAlwaysEmitSamplesWhenPaused = PlayerOptions.GetValue(OptionKeyAlwaysEmitSamplesWhenPaused).SafeGetBool(false);
 	double CurrentRate = PlaybackState.GetCurrentPlayRate();
 	double IntendedRate = PlaybackState.GetDesiredPlayRate();
 	const bool bCurrentlyPaused = PlaybackState.GetIsPaused();
@@ -1113,19 +1142,14 @@ int32 FAdaptiveStreamingPlayer::CreateRenderers()
 	{
 		VideoRender.Renderer->SetRenderClock(RenderClock);
 		VideoRender.Renderer->SetPlaybackRate(CurrentRate, IntendedRate, bCurrentlyPaused);
-		VideoRender.Renderer->AlwaysEmitSamplesWhenPaused(bAlwaysEmitSamplesWhenPaused);
 		// Hold back all video frames during preroll or emit the first frame for scrubbing?
-		if (PlayerOptions.HaveKey(OptionKeyDoNotHoldBackFirstVideoFrame))
-		{
-			bool bDoNotHoldBackFirstVideoFrame = PlayerOptions.GetValue(OptionKeyDoNotHoldBackFirstVideoFrame).SafeGetBool(false);
-			VideoRender.Renderer->DisableHoldbackOfFirstRenderableVideoFrame(bDoNotHoldBackFirstVideoFrame);
-		}
+		bool bHoldBackFirstVideoFrame = PlayerOptions.GetValue(OptionKeyHoldBackFirstVideoFrame).SafeGetBool(false);
+		VideoRender.Renderer->EnableHoldbackOfFirstRenderableVideoFrame(bHoldBackFirstVideoFrame);
 	}
 	if (AudioRender.Renderer)
 	{
 		AudioRender.Renderer->SetRenderClock(RenderClock);
 		AudioRender.Renderer->SetPlaybackRate(CurrentRate, IntendedRate, bCurrentlyPaused);
-		AudioRender.Renderer->AlwaysEmitSamplesWhenPaused(bAlwaysEmitSamplesWhenPaused);
 	}
 
 	return 0;
@@ -1204,6 +1228,11 @@ TSharedPtrTS<IAdaptiveStreamSelector> FAdaptiveStreamingPlayer::GetStreamSelecto
 TSharedPtrTS<IPlaylistReader> FAdaptiveStreamingPlayer::GetManifestReader()
 {
 	return ManifestReader;
+}
+
+TSharedPtrTS<FContentSteeringHandler> FAdaptiveStreamingPlayer::GetContentSteeringHandler()
+{
+	return ContentSteeringHandler;
 }
 
 TSharedPtrTS<IPlayerEntityCache> FAdaptiveStreamingPlayer::GetEntityCache()
@@ -1422,6 +1451,11 @@ void FAdaptiveStreamingPlayer::InternalHandleOnce()
 				InternalStartoverAtLiveEdge();
 			}
 		}
+		// Handle content steering
+		if (ContentSteeringHandler.IsValid())
+		{
+			ContentSteeringHandler->PeriodicHandle();
+		}
 	}
 }
 
@@ -1550,50 +1584,11 @@ bool FAdaptiveStreamingPlayer::InternalHandleThreadMessages()
 				break;
 			}
 
-			case FWorkerThreadMessages::FMessage::EType::InitialStreamAttributes:
-			{
-				FWorkerThreadMessages::FMessage::FInitialStreamSelect& ev = msg.Data.Get<FWorkerThreadMessages::FMessage::FInitialStreamSelect>();
-				// Map the language in case it is not yet.
-				if (ev.InitialSelection.Language_ISO639.IsSet())
-				{
-					ev.InitialSelection.Language_ISO639 = ISO639::MapTo639_1(ev.InitialSelection.Language_ISO639.GetValue());
-				}
-				bool bInitiallyDisabled = ev.InitialSelection.OverrideIndex.IsSet() && ev.InitialSelection.OverrideIndex.GetValue() < 0;
-				if (bInitiallyDisabled)
-				{
-					ev.InitialSelection.ClearOverrideIndex();
-				}
-				switch(ev.StreamType)
-				{
-					case EStreamType::Video:
-						StreamSelectionAttributesVid = ev.InitialSelection;
-						break;
-					case EStreamType::Audio:
-						StreamSelectionAttributesAud = ev.InitialSelection;
-						break;
-					case EStreamType::Subtitle:
-						StreamSelectionAttributesTxt = ev.InitialSelection;
-						break;
-					default:
-						break;
-				}
-				if (bInitiallyDisabled)
-				{
-					InternalDeselectStream(ev.StreamType);
-				}
-				break;
-			}
-
 			case FWorkerThreadMessages::FMessage::EType::SelectTrackByAttributes:
 			{
 				if (!bIsClosing)
 				{
 					FWorkerThreadMessages::FMessage::FMetadataTrackSelection& ev = msg.Data.Get<FWorkerThreadMessages::FMessage::FMetadataTrackSelection>();
-					// Map the language in case it is not yet.
-					if (ev.TrackAttributes.Language_ISO639.IsSet())
-					{
-						ev.TrackAttributes.Language_ISO639 = ISO639::MapTo639_1(ev.TrackAttributes.Language_ISO639.GetValue());
-					}
 					switch(ev.StreamType)
 					{
 						case EStreamType::Video:
@@ -1688,8 +1683,18 @@ bool FAdaptiveStreamingPlayer::InternalHandleThreadMessages()
 				{
 					PlaybackState.ClearCurrentDownloadRequestTimeRange(reqType);
 
+					Metrics::FSegmentDownloadStats stats;
+					pRequest->GetDownloadStats(stats);
+
+					// Inform content steering
+					FContentSteeringHandler::FStreamParams streamParams;
+					streamParams.bActiveVideo = IsExpectedToStreamNow(EStreamType::Video);
+					streamParams.bActiveAudio = IsExpectedToStreamNow(EStreamType::Audio);
+					streamParams.bActiveSubtitles = IsExpectedToStreamNow(EStreamType::Subtitle);
+					GetContentSteeringHandler()->FinishedDownloadRequestOn(stats, streamParams);
+
 					// Dispatch download event
-					DispatchSegmentDownloadedEvent(pRequest);
+					DispatchEvent(FMetricEvent::ReportSegmentDownload(stats));
 
 					// Dispatch buffer utilization
 					DispatchBufferUtilizationEvent(reqType);
@@ -1703,7 +1708,7 @@ bool FAdaptiveStreamingPlayer::InternalHandleThreadMessages()
 					// Add to the list of completed requests for which we need to find the next or retry segment to fetch.
 					FPendingSegmentRequest NextReq;
 					NextReq.Request = pRequest;
-					NextPendingSegmentRequests.Enqueue(MoveTemp(NextReq));
+					NextPendingSegmentRequests->Enqueue(MoveTemp(NextReq));
 				}
 				break;
 			}
@@ -1875,9 +1880,6 @@ void FAdaptiveStreamingPlayer::HandleSeeking()
 			CurrentState = EPlayerState::eState_Seeking;
 			SeekVars.Lock.Lock();
 
-			bool bIsForScrubbing = SeekParam.bOptimizeForScrubbing.Get(PlayerOptions.GetValue(OptionKeyFrameOptimizeSeekForScrubbing).SafeGetBool(false));
-			SeekVars.bForScrubbing = bIsForScrubbing;
-
 			// When seeking (other than the initial playstart seek) any default end time that
 			// was set via the URL #t,e parameter no longer applies.
 			if (Manifest.IsValid())
@@ -2041,12 +2043,14 @@ void FAdaptiveStreamingPlayer::HandleSessionMessage(TSharedPtrTS<IPlayerMessage>
 		IPlaylistReader::PlaylistDownloadMessage* pMsg = static_cast<IPlaylistReader::PlaylistDownloadMessage *>(SessionMessage.Get());
 		Metrics::FPlaylistDownloadStats stats;
 		stats.bWasSuccessful = !pMsg->GetConnectionInfo().StatusInfo.ErrorDetail.IsSet();
-		stats.ListType  	 = pMsg->GetListType();
-		stats.LoadType  	 = pMsg->GetLoadType();
-		stats.URL   		 = pMsg->GetConnectionInfo().EffectiveURL;
-		stats.FailureReason  = pMsg->GetConnectionInfo().StatusInfo.ErrorDetail.GetMessage();
+		stats.bWasAborted = pMsg->GetConnectionInfo().bWasAborted;
+		stats.bDidTimeout = pMsg->GetConnectionInfo().StatusInfo.ErrorCode == HTTP::EStatusErrorCode::ERRCODE_HTTP_CONNECTION_TIMEOUT;
+		stats.ListType = pMsg->GetListType();
+		stats.LoadType = pMsg->GetLoadType();
+		stats.Url.URL = pMsg->GetConnectionInfo().EffectiveURL;
+		stats.FailureReason = pMsg->GetConnectionInfo().StatusInfo.ErrorDetail.GetMessage();
 		stats.HTTPStatusCode = pMsg->GetConnectionInfo().StatusInfo.HTTPStatus;
-		stats.RetryNumber    = pMsg->GetConnectionInfo().RetryInfo.IsValid() ? pMsg->GetConnectionInfo().RetryInfo->AttemptNumber : 0;
+		stats.RetryNumber = Utils::Max(pMsg->GetAttempts() - 1, 0);
 		DispatchEvent(FMetricEvent::ReportPlaylistDownload(stats));
 	}
 	// Playlist fetched & parsed?
@@ -2063,7 +2067,7 @@ void FAdaptiveStreamingPlayer::HandleSessionMessage(TSharedPtrTS<IPlayerMessage>
 				{
 					if (pMsg->GetListType() == Playlist::EListType::Main && pMsg->GetLoadType() == Playlist::ELoadType::Initial)
 					{
-						DispatchEvent(FMetricEvent::ReportReceivedMasterPlaylist(pMsg->GetConnectionInfo().EffectiveURL));
+						DispatchEvent(FMetricEvent::ReportReceivedMainPlaylist(pMsg->GetConnectionInfo().EffectiveURL));
 					}
 					else if (pMsg->GetLoadType() == Playlist::ELoadType::Initial)
 					{
@@ -2143,7 +2147,7 @@ double FAdaptiveStreamingPlayer::GetMinBufferTimeBeforePlayback()
 
 	FTimeValue mbtAbr = StreamSelector.IsValid() ? StreamSelector->GetMinBufferTimeForPlayback(LastBufferingState == EPlayerState::eState_Seeking ? IAdaptiveStreamSelector::EMinBufferType::Seeking
 																							 : LastBufferingState == EPlayerState::eState_Rebuffering ? IAdaptiveStreamSelector::EMinBufferType::Rebuffering
-																							 :	IAdaptiveStreamSelector::EMinBufferType::Initial, Manifest->GetMinBufferTime()) : FTimeValue();
+																							 : IAdaptiveStreamSelector::EMinBufferType::Initial, Manifest->GetMinBufferTime()) : FTimeValue();
 	kMinBufferBeforePlayback = mbtAbr.IsValid() ? mbtAbr.GetAsSeconds() : kMinBufferBeforePlayback;
 	return kMinBufferBeforePlayback;
 }
@@ -2297,69 +2301,29 @@ void FAdaptiveStreamingPlayer::HandleNewBufferedData()
 	// Are we in buffering state? (this includes rebuffering)
 	if (bStreamingHasStarted && CurrentState == EPlayerState::eState_Buffering && DecoderState == EDecoderState::eDecoder_Paused)
 	{
-		if (!SeekVars.bForScrubbing)
+		// Seek for scrubbing is not possible at playstart so we can skip a few things here.
+		if (!SeekVars.bPrerollDone)
 		{
-			check(LastBufferingState == EPlayerState::eState_Buffering || LastBufferingState == EPlayerState::eState_Rebuffering || LastBufferingState == EPlayerState::eState_Seeking);
-			// Check if we have enough data buffered up to begin handing off data to the decoders.
-			bool bHaveEnoughData = HaveEnoughBufferedDataToStartPlayback();
-			if (bHaveEnoughData)
+			DataBuffersCriticalSection.Lock();
+			if (!ActiveDataOutputBuffers.IsValid())
 			{
-				PlaybackState.SetIsBuffering(false);
-				PlaybackState.SetIsSeeking(false);
-
-				// Activate the stream buffers from which to feed the decoders.
-				DataBuffersCriticalSection.Lock();
-				if (!ActiveDataOutputBuffers.IsValid())
+				TSharedPtrTS<FStreamDataBuffers> NewOutputBuffers;
+				if (NextDataBuffers.Num())
 				{
-					TSharedPtrTS<FStreamDataBuffers> NewOutputBuffers;
-					check(NextDataBuffers.Num());
-					if (NextDataBuffers.Num())
-					{
-						NewOutputBuffers = NextDataBuffers[0];
-						NextDataBuffers.RemoveAt(0);
-					}
-					ActiveDataOutputBuffers = MoveTemp(NewOutputBuffers);
+					NewOutputBuffers = NextDataBuffers[0];
+					NextDataBuffers.RemoveAt(0);
 				}
-				DataBuffersCriticalSection.Unlock();
-
+				ActiveDataOutputBuffers = MoveTemp(NewOutputBuffers);
+			}
+			bool bHaveActiveOutputBuffer = ActiveDataOutputBuffers.IsValid();
+			DataBuffersCriticalSection.Unlock();
+			if (bHaveActiveOutputBuffer)
+			{
 				PrepareForPrerolling();
 				PipelineState = EPipelineState::ePipeline_Prerolling;
 				DecoderState = EDecoderState::eDecoder_Running;
-
 				PostrollVars.Clear();
-
-				// Send buffering end event
-				DispatchBufferingEvent(false, LastBufferingState);
-				// Send pre-roll begin event.
 				DispatchEvent(FMetricEvent::ReportPrerollStart());
-			}
-		}
-		else
-		{
-			// Optimized seek for scrubbing is not possible at playstart so we can skip a few things here.
-			if (!SeekVars.bScrubPrerollDone)
-			{
-				DataBuffersCriticalSection.Lock();
-				if (!ActiveDataOutputBuffers.IsValid())
-				{
-					TSharedPtrTS<FStreamDataBuffers> NewOutputBuffers;
-					if (NextDataBuffers.Num())
-					{
-						NewOutputBuffers = NextDataBuffers[0];
-						NextDataBuffers.RemoveAt(0);
-					}
-					ActiveDataOutputBuffers = MoveTemp(NewOutputBuffers);
-				}
-				bool bHaveActiveOutputBuffer = ActiveDataOutputBuffers.IsValid();
-				DataBuffersCriticalSection.Unlock();
-				if (bHaveActiveOutputBuffer)
-				{
-					PrepareForPrerolling();
-					PipelineState = EPipelineState::ePipeline_Prerolling;
-					DecoderState = EDecoderState::eDecoder_Running;
-					PostrollVars.Clear();
-					DispatchEvent(FMetricEvent::ReportPrerollStart());
-				}
 			}
 		}
 	}
@@ -2501,54 +2465,33 @@ void FAdaptiveStreamingPlayer::HandleNewOutputData()
 		// Ready to go?
 		if (bHaveEnoughVideo && bHaveEnoughAudio)
 		{
-			if (!SeekVars.bForScrubbing)
+			// The first time around we send the seek complete event and stop the feeding of the decoders
+			// to prevent them consuming and sending output to the renderers while we await the buffers
+			// to fill to the amount we need.
+			if (!SeekVars.bPrerollDone)
 			{
-				if (!PrerollVars.bIsMidSequencePreroll)
-				{
-					PipelineState = EPipelineState::ePipeline_Stopped;
-					CurrentState = EPlayerState::eState_Paused;
-					PrerollVars.Clear();
-					SeekVars.ClearWorkVars();
-					SeekVars.SetFinished();
-					if (LastBufferingState == EPlayerState::eState_Seeking)
-					{
-						DispatchEvent(FMetricEvent::ReportSeekCompleted());
-					}
-					DispatchEvent(FMetricEvent::ReportPrerollEnd());
-				}
-				else
-				{
-					PrerollVars.Clear();
-					StartRendering();
-					PipelineState = EPipelineState::ePipeline_Running;
-				}
+				SeekVars.bPrerollDone = true;
+				SeekVars.SetFinished();
+				DispatchEvent(FMetricEvent::ReportSeekCompleted());
+				// Pause feeding the decoder to stop draining buffers we want to fill.
+				DecoderState = EDecoderState::eDecoder_Paused;
 			}
-			else
+
+			if (HaveEnoughBufferedDataToStartPlayback())
 			{
-				// The first time around we send the seek complete event and stop the feeding of the decoders
-				// to prevent them consuming and sending output to the renderers while we await the buffers
-				// to fill to the amount we need.
-				if (!SeekVars.bScrubPrerollDone)
-				{
-					SeekVars.bScrubPrerollDone = true;
-					SeekVars.SetFinished();
-					DispatchEvent(FMetricEvent::ReportSeekCompleted());
-					// Pause feeding the decoder to stop draining buffers we want to fill.
-					DecoderState = EDecoderState::eDecoder_Paused;
-				}
+				PlaybackState.SetIsBuffering(false);
+				PlaybackState.SetIsSeeking(false);
 
-				if (HaveEnoughBufferedDataToStartPlayback())
+				SeekVars.ClearWorkVars();
+				PipelineState = EPipelineState::ePipeline_Stopped;
+				CurrentState = EPlayerState::eState_Paused;
+				DecoderState = EDecoderState::eDecoder_Running;
+				PrerollVars.Clear();
+				DispatchBufferingEvent(false, LastBufferingState);
+				DispatchEvent(FMetricEvent::ReportPrerollEnd());
+				if (Manifest.IsValid())
 				{
-					PlaybackState.SetIsBuffering(false);
-					PlaybackState.SetIsSeeking(false);
-
-					SeekVars.ClearWorkVars();
-					PipelineState = EPipelineState::ePipeline_Stopped;
-					CurrentState = EPlayerState::eState_Paused;
-					DecoderState = EDecoderState::eDecoder_Running;
-					PrerollVars.Clear();
-					DispatchBufferingEvent(false, LastBufferingState);
-					DispatchEvent(FMetricEvent::ReportPrerollEnd());
+					Manifest->ReachedStableBuffer();
 				}
 			}
 		}
@@ -2797,26 +2740,26 @@ void FAdaptiveStreamingPlayer::InternalHandlePendingStartRequest(const FTimeValu
 						TSharedPtrTS<FBufferSourceInfo> BufferSourceInfoTxt = CurrentPlayPeriodText->GetSelectedStreamBufferSourceInfo(EStreamType::Subtitle);
 						if (BufferSourceInfoVid.IsValid())
 						{
-							SelectedStreamAttributesVid.UpdateWith(BufferSourceInfoVid->Kind, BufferSourceInfoVid->Language, BufferSourceInfoVid->Codec, BufferSourceInfoVid->HardIndex);
+							SelectedStreamAttributesVid.UpdateWith(BufferSourceInfoVid->Kind, BufferSourceInfoVid->LanguageTag, BufferSourceInfoVid->Codec, BufferSourceInfoVid->HardIndex);
 							if (ManifestType != EMediaFormatType::ISOBMFF && ManifestType != EMediaFormatType::MKV)
 							{
-								StreamSelectionAttributesVid.UpdateIfOverrideSet(BufferSourceInfoVid->Kind, BufferSourceInfoVid->Language, BufferSourceInfoVid->Codec);
+								StreamSelectionAttributesVid.UpdateIfOverrideSet(BufferSourceInfoVid->Kind, BufferSourceInfoVid->LanguageTag, BufferSourceInfoVid->Codec);
 							}
 						}
 						if (BufferSourceInfoAud.IsValid())
 						{
-							SelectedStreamAttributesAud.UpdateWith(BufferSourceInfoAud->Kind, BufferSourceInfoAud->Language, BufferSourceInfoAud->Codec, BufferSourceInfoAud->HardIndex);
+							SelectedStreamAttributesAud.UpdateWith(BufferSourceInfoAud->Kind, BufferSourceInfoAud->LanguageTag, BufferSourceInfoAud->Codec, BufferSourceInfoAud->HardIndex);
 							if (ManifestType != EMediaFormatType::ISOBMFF && ManifestType != EMediaFormatType::MKV)
 							{
-								StreamSelectionAttributesAud.UpdateIfOverrideSet(BufferSourceInfoAud->Kind, BufferSourceInfoAud->Language, BufferSourceInfoAud->Codec);
+								StreamSelectionAttributesAud.UpdateIfOverrideSet(BufferSourceInfoAud->Kind, BufferSourceInfoAud->LanguageTag, BufferSourceInfoAud->Codec);
 							}
 						}
 						if (BufferSourceInfoTxt.IsValid())
 						{
-							SelectedStreamAttributesTxt.UpdateWith(BufferSourceInfoTxt->Kind, BufferSourceInfoTxt->Language, BufferSourceInfoTxt->Codec, BufferSourceInfoTxt->HardIndex);
+							SelectedStreamAttributesTxt.UpdateWith(BufferSourceInfoTxt->Kind, BufferSourceInfoTxt->LanguageTag, BufferSourceInfoTxt->Codec, BufferSourceInfoTxt->HardIndex);
 							if (ManifestType != EMediaFormatType::ISOBMFF && ManifestType != EMediaFormatType::MKV)
 							{
-								StreamSelectionAttributesTxt.UpdateIfOverrideSet(BufferSourceInfoTxt->Kind, BufferSourceInfoTxt->Language, BufferSourceInfoTxt->Codec);
+								StreamSelectionAttributesTxt.UpdateIfOverrideSet(BufferSourceInfoTxt->Kind, BufferSourceInfoTxt->LanguageTag, BufferSourceInfoTxt->Codec);
 							}
 						}
 
@@ -3107,7 +3050,7 @@ void FAdaptiveStreamingPlayer::InternalHandlePendingFirstSegmentRequest(const FT
 			PendingFirstSegmentRequest->GetRequestedStreams(RequestedStreams);
 			for(auto &RequestedStream : RequestedStreams)
 			{
-				ReadyWaitingSegmentRequests.Enqueue(RequestedStream);
+				ReadyWaitingSegmentRequests->Enqueue(RequestedStream);
 			}
 		}
 		PendingFirstSegmentRequest.Reset();
@@ -3198,7 +3141,7 @@ void FAdaptiveStreamingPlayer::RequestNewPeriodStreams(EStreamType InType, FPend
 				SetPlaystartOptions(NextReq.StartoverPosition.Options);
 				NextReq.bStartOver = true;
 				NextReq.bDidRequestNewPeriodStreams = true;
-				NextPendingSegmentRequests.Enqueue(MoveTemp(NextReq));
+				NextPendingSegmentRequests->Enqueue(MoveTemp(NextReq));
 			}
 		};
 
@@ -3241,12 +3184,12 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 	FTimeValue CurrentPlaybackPos = GetPlayPosition();
 
 	// Are there completed downloads for which we need to find the next segment?
-	TQueue<FPendingSegmentRequest> pendingRequests;
+	TUniqueObj<TQueue<FPendingSegmentRequest>> pendingRequests;
 	Swap(pendingRequests, NextPendingSegmentRequests);
-	while(!pendingRequests.IsEmpty())
+	while(!pendingRequests->IsEmpty())
 	{
 		FPendingSegmentRequest FinishedReq;
-		pendingRequests.Dequeue(FinishedReq);
+		pendingRequests->Dequeue(FinishedReq);
 
 		TSharedPtrTS<IManifest::IPlayPeriod> SegmentPlayPeriod;
 
@@ -3277,7 +3220,7 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 		// If not yet ready to check again put the request back into the list.
 		if (FinishedReq.AtTime.IsValid() && FinishedReq.AtTime > CurrentTime)
 		{
-			NextPendingSegmentRequests.Enqueue(MoveTemp(FinishedReq));
+			NextPendingSegmentRequests->Enqueue(MoveTemp(FinishedReq));
 		}
 		else if (SegmentPlayPeriod.IsValid())
 		{
@@ -3318,12 +3261,12 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 					FinishedReq.Period->SetStreamPreferences(EStreamType::Audio, StreamSelectionAttributesAud);
 					FinishedReq.Period->SetStreamPreferences(EStreamType::Subtitle, StreamSelectionAttributesTxt);
 					FinishedReq.Period->Load();
-					NextPendingSegmentRequests.Enqueue(MoveTemp(FinishedReq));
+					NextPendingSegmentRequests->Enqueue(MoveTemp(FinishedReq));
 					continue;
 				}
 				else if (PeriodState == IManifest::IPlayPeriod::EReadyState::Loading)
 				{
-					NextPendingSegmentRequests.Enqueue(MoveTemp(FinishedReq));
+					NextPendingSegmentRequests->Enqueue(MoveTemp(FinishedReq));
 					continue;
 				}
 				else if (PeriodState == IManifest::IPlayPeriod::EReadyState::Loaded)
@@ -3331,12 +3274,12 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 					// Set the current average video bitrate in the player options for the period to retrieve if necessary.
 					PlayerOptions.Set(OptionKeyCurrentAvgStartingVideoBitrate, FVariantValue(StreamSelector->GetAverageBandwidth()));
 					FinishedReq.Period->PrepareForPlay();
-					NextPendingSegmentRequests.Enqueue(MoveTemp(FinishedReq));
+					NextPendingSegmentRequests->Enqueue(MoveTemp(FinishedReq));
 					continue;
 				}
 				else if (PeriodState == IManifest::IPlayPeriod::EReadyState::Preparing)
 				{
-					NextPendingSegmentRequests.Enqueue(MoveTemp(FinishedReq));
+					NextPendingSegmentRequests->Enqueue(MoveTemp(FinishedReq));
 					continue;
 				}
 				else if (PeriodState == IManifest::IPlayPeriod::EReadyState::IsReady)
@@ -3410,7 +3353,7 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 				case IManifest::FResult::EType::TryAgainLater:
 				{
 					FinishedReq.AtTime = Result.GetRetryAgainAtTime();
-					NextPendingSegmentRequests.Enqueue(MoveTemp(FinishedReq));
+					NextPendingSegmentRequests->Enqueue(MoveTemp(FinishedReq));
 					break;
 				}
 				case IManifest::FResult::EType::Found:
@@ -3431,8 +3374,8 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 							{
 								case EStreamType::Video:
 								{
-									SelectedStreamAttributesVid.UpdateWith(BufferSourceInfo->Kind, BufferSourceInfo->Language, BufferSourceInfo->Codec, BufferSourceInfo->HardIndex);
-									if (ManifestType != EMediaFormatType::ISOBMFF && ManifestType != EMediaFormatType::MKV)
+									SelectedStreamAttributesVid.UpdateWith(BufferSourceInfo->Kind, BufferSourceInfo->LanguageTag, BufferSourceInfo->Codec, BufferSourceInfo->HardIndex);
+									if (ManifestType == EMediaFormatType::DASH)
 									{
 										StreamSelectionAttributesVid.ClearOverrideIndex();
 									}
@@ -3440,8 +3383,8 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 								}
 								case EStreamType::Audio:
 								{
-									SelectedStreamAttributesAud.UpdateWith(BufferSourceInfo->Kind, BufferSourceInfo->Language, BufferSourceInfo->Codec, BufferSourceInfo->HardIndex);
-									if (ManifestType != EMediaFormatType::ISOBMFF && ManifestType != EMediaFormatType::MKV)
+									SelectedStreamAttributesAud.UpdateWith(BufferSourceInfo->Kind, BufferSourceInfo->LanguageTag, BufferSourceInfo->Codec, BufferSourceInfo->HardIndex);
+									if (ManifestType == EMediaFormatType::DASH)
 									{
 										StreamSelectionAttributesAud.ClearOverrideIndex();
 									}
@@ -3449,8 +3392,8 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 								}
 								case EStreamType::Subtitle:
 								{
-									SelectedStreamAttributesTxt.UpdateWith(BufferSourceInfo->Kind, BufferSourceInfo->Language, BufferSourceInfo->Codec, BufferSourceInfo->HardIndex);
-									if (ManifestType != EMediaFormatType::ISOBMFF && ManifestType != EMediaFormatType::MKV)
+									SelectedStreamAttributesTxt.UpdateWith(BufferSourceInfo->Kind, BufferSourceInfo->LanguageTag, BufferSourceInfo->Codec, BufferSourceInfo->HardIndex);
+									if (ManifestType == EMediaFormatType::DASH)
 									{
 										StreamSelectionAttributesTxt.ClearOverrideIndex();
 									}
@@ -3466,7 +3409,7 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 					}
 
 					NextSegment->SetExecutionDelay(UTCNow, ActionDelay);
-					ReadyWaitingSegmentRequests.Enqueue(NextSegment);
+					ReadyWaitingSegmentRequests->Enqueue(NextSegment);
 					break;
 				}
 				case IManifest::FResult::EType::PastEOS:
@@ -3479,14 +3422,14 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 						{
 							// Next period is either not there yet or is being resolved right now.
 							FinishedReq.AtTime = Result.GetRetryAgainAtTime();
-							NextPendingSegmentRequests.Enqueue(MoveTemp(FinishedReq));
+							NextPendingSegmentRequests->Enqueue(MoveTemp(FinishedReq));
 							break;
 						}
 						case IManifest::FResult::EType::Found:
 						{
 							// Get the next period ready for playback. Put it back into the queue.
 							FinishedReq.Period = NextPeriod;
-							NextPendingSegmentRequests.Enqueue(MoveTemp(FinishedReq));
+							NextPendingSegmentRequests->Enqueue(MoveTemp(FinishedReq));
 							break;
 						}
 						case IManifest::FResult::EType::PastEOS:
@@ -3547,12 +3490,12 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 
 
 	// Go through the queue of ready-to-fetch segments to see if they should be fetched now.
-	TQueue<TSharedPtrTS<IStreamSegment>> readyRequests;
+	TUniqueObj<TQueue<TSharedPtrTS<IStreamSegment>>> readyRequests;
 	Swap(readyRequests, ReadyWaitingSegmentRequests);
-	while(!readyRequests.IsEmpty())
+	while(!readyRequests->IsEmpty())
 	{
 		TSharedPtrTS<IStreamSegment> ReadyReq;
-		readyRequests.Dequeue(ReadyReq);
+		readyRequests->Dequeue(ReadyReq);
 
 		bool bExecuteNow = true;
 		bool bSkipOver = false;
@@ -3599,12 +3542,12 @@ void FAdaptiveStreamingPlayer::HandlePendingMediaSegmentRequests()
 				// Skip over this segment. Add to the list of completed requests for which we need to find the next segment to fetch.
 				FPendingSegmentRequest NextReq;
 				NextReq.Request = ReadyReq;
-				NextPendingSegmentRequests.Enqueue(MoveTemp(NextReq));
+				NextPendingSegmentRequests->Enqueue(MoveTemp(NextReq));
 			}
 		}
 		else
 		{
-			ReadyWaitingSegmentRequests.Enqueue(ReadyReq);
+			ReadyWaitingSegmentRequests->Enqueue(ReadyReq);
 		}
 	}
 
@@ -3618,27 +3561,27 @@ void FAdaptiveStreamingPlayer::CancelPendingMediaSegmentRequests(EStreamType Str
 		StreamReaderHandler->CancelRequest(StreamType, true);
 	}
 	// Go through the queue of ready-to-fetch segments and remove those that are to be canceled.
-	TQueue<TSharedPtrTS<IStreamSegment>> readyRequests;
+	TUniqueObj<TQueue<TSharedPtrTS<IStreamSegment>>> readyRequests;
 	Swap(readyRequests, ReadyWaitingSegmentRequests);
-	while(!readyRequests.IsEmpty())
+	while(!readyRequests->IsEmpty())
 	{
 		TSharedPtrTS<IStreamSegment> ReadyReq;
-		readyRequests.Dequeue(ReadyReq);
+		readyRequests->Dequeue(ReadyReq);
 		if (ReadyReq->GetType() != StreamType)
 		{
-			ReadyWaitingSegmentRequests.Enqueue(ReadyReq);
+			ReadyWaitingSegmentRequests->Enqueue(ReadyReq);
 		}
 	}
 	// Likewise for pending segments that hadn't been made ready yet.
-	TQueue<FPendingSegmentRequest> pendingRequests;
+	TUniqueObj<TQueue<FPendingSegmentRequest>> pendingRequests;
 	Swap(pendingRequests, NextPendingSegmentRequests);
-	while(!pendingRequests.IsEmpty())
+	while(!pendingRequests->IsEmpty())
 	{
 		FPendingSegmentRequest PendingReq;
-		pendingRequests.Dequeue(PendingReq);
+		pendingRequests->Dequeue(PendingReq);
 		if (PendingReq.StreamType != StreamType)
 		{
-			NextPendingSegmentRequests.Enqueue(PendingReq);
+			NextPendingSegmentRequests->Enqueue(PendingReq);
 		}
 	}
 }
@@ -3734,7 +3677,7 @@ void FAdaptiveStreamingPlayer::InternalHandleSegmentTrackChanges(const FTimeValu
 					OutSelectionAttributes = *InPendingSelection;
 					bChangeMade = true;
 				}
-				InOutSelectedAttributes.UpdateWith(BufferSourceInfo->Kind, BufferSourceInfo->Language, BufferSourceInfo->Codec, BufferSourceInfo->HardIndex);
+				InOutSelectedAttributes.UpdateWith(BufferSourceInfo->Kind, BufferSourceInfo->LanguageTag, BufferSourceInfo->Codec, BufferSourceInfo->HardIndex);
 				InOutSelectedAttributes.Select();
 				InPendingSelection.Reset();
 			}
@@ -3774,7 +3717,7 @@ void FAdaptiveStreamingPlayer::InternalHandleSegmentTrackChanges(const FTimeValu
 						NextReq.StartoverPosition.Time = PlaybackState.GetPlayPosition();
 						SetPlaystartOptions(NextReq.StartoverPosition.Options);
 						NextReq.StreamType = InType;
-						NextPendingSegmentRequests.Enqueue(MoveTemp(NextReq));
+						NextPendingSegmentRequests->Enqueue(MoveTemp(NextReq));
 
 						bChangeMade = true;
 					}
@@ -3791,12 +3734,9 @@ void FAdaptiveStreamingPlayer::InternalHandleSegmentTrackChanges(const FTimeValu
 			}
 		};
 
-		PendingTrackSelectionVid.Reset();	// Ignore video changes for now.
+		HandleElementaryStreamTrackSelection(StreamSelectionAttributesVid, SelectedStreamAttributesVid, EStreamType::Video, PendingTrackSelectionVid, CurrentPlayPeriodVideo);
 		HandleElementaryStreamTrackSelection(StreamSelectionAttributesAud, SelectedStreamAttributesAud, EStreamType::Audio, PendingTrackSelectionAud, CurrentPlayPeriodAudio);
-		if (ManifestType == EMediaFormatType::DASH)
-		{
-			HandleElementaryStreamTrackSelection(StreamSelectionAttributesTxt, SelectedStreamAttributesTxt, EStreamType::Subtitle, PendingTrackSelectionTxt, CurrentPlayPeriodText);
-		}
+		HandleElementaryStreamTrackSelection(StreamSelectionAttributesTxt, SelectedStreamAttributesTxt, EStreamType::Subtitle, PendingTrackSelectionTxt, CurrentPlayPeriodText);
 	}
 	else
 	{
@@ -3923,16 +3863,24 @@ void FAdaptiveStreamingPlayer::UpdatePeriodStreamBufferSourceInfo(TSharedPtrTS<I
 					switch(InStreamType)
 					{
 						case EStreamType::Video:
+						{
 							P.BufferSourceInfoVid = InBufferSourceInfo;
 							break;
+						}
 						case EStreamType::Audio:
+						{
 							P.BufferSourceInfoAud = InBufferSourceInfo;
 							break;
+						}
 						case EStreamType::Subtitle:
+						{
 							P.BufferSourceInfoTxt = InBufferSourceInfo;
 							break;
+						}
 						default:
+						{
 							break;
+						}
 					}
 				}
 			}
@@ -3965,16 +3913,24 @@ TSharedPtrTS<FBufferSourceInfo> FAdaptiveStreamingPlayer::GetStreamBufferInfoAtT
 			switch(InStreamType)
 			{
 				case EStreamType::Video:
+				{
 					BufferSourceInfo = ActivePeriods[i].BufferSourceInfoVid;
 					break;
+				}
 				case EStreamType::Audio:
+				{
 					BufferSourceInfo = ActivePeriods[i].BufferSourceInfoAud;
 					break;
+				}
 				case EStreamType::Subtitle:
+				{
 					BufferSourceInfo = ActivePeriods[i].BufferSourceInfoTxt;
 					break;
+				}
 				default:
+				{
 					break;
+				}
 			}
 		}
 	}
@@ -4354,11 +4310,11 @@ void FAdaptiveStreamingPlayer::InternalStartAt(const FSeekParam& NewPosition, co
 	check(!PendingStartRequest.IsValid());
 	check(!InitialPlayPeriod.IsValid());
 	check(!PendingFirstSegmentRequest.IsValid());
-	check(NextPendingSegmentRequests.IsEmpty());
-	check(ReadyWaitingSegmentRequests.IsEmpty());
+	check(NextPendingSegmentRequests->IsEmpty());
+	check(ReadyWaitingSegmentRequests->IsEmpty());
 	check(CompletedSegmentRequests.Num() == 0);
-	NextPendingSegmentRequests.Empty();
-	ReadyWaitingSegmentRequests.Empty();
+	NextPendingSegmentRequests->Empty();
+	ReadyWaitingSegmentRequests->Empty();
 	PendingFirstSegmentRequest.Reset();
 	CompletedSegmentRequests.Empty();
 	InitialPlayPeriod.Reset();
@@ -4536,8 +4492,8 @@ void FAdaptiveStreamingPlayer::InternalStop(bool bHoldCurrentFrame)
 	// Release any pending segment requests.
 	PendingStartRequest.Reset();
 	PendingFirstSegmentRequest.Reset();
-	NextPendingSegmentRequests.Empty();
-	ReadyWaitingSegmentRequests.Empty();
+	NextPendingSegmentRequests->Empty();
+	ReadyWaitingSegmentRequests->Empty();
 	CompletedSegmentRequests.Empty();
 	InitialPlayPeriod.Reset();
 	CurrentPlayPeriodVideo.Reset();
@@ -4605,6 +4561,9 @@ void FAdaptiveStreamingPlayer::InternalInitialize()
 		ExternalDataReader = MakeSharedTS<FExternalDataReader>(this);
 	}
 
+	// Create the content steering handler.
+	ContentSteeringHandler = MakeSharedTS<FContentSteeringHandler>(this);
+
 	// Create the ABR stream selector.
 	StreamSelector = IAdaptiveStreamSelector::Create(this, this);
 	AddMetricsReceiver(StreamSelector.Get());
@@ -4652,6 +4611,16 @@ void FAdaptiveStreamingPlayer::InternalInitialize()
 		PlayerOptions.Set(OptionKeyFrameAccurateSeek, FVariantValue(true));
 	}
 
+	// Get the custom attributes to extract from the main playlist, if any.
+	if (PlayerOptions.HaveKey(OptionKeyPlaylistProperties))
+	{
+		if (!PlaylistPropertyHandler.ConfigureFromJSON(PlayerOptions.GetValue(OptionKeyPlaylistProperties).GetFString()))
+		{
+			PostLog(Facility::EFacility::Player, IInfoLog::ELevel::Warning, FString::Printf(TEXT("Failed to parse playlist property JSON configuration, ignoring.")));
+		}
+	}
+
+
 	// Initialize decoder limits.
 	// NOTE: This is to be deprecated as soon as possible.
 	Deprecate_InternalInitializeDecoderLimits();
@@ -4681,6 +4650,7 @@ void FAdaptiveStreamingPlayer::InternalClose()
 
 	RemoveMetricsReceiver(StreamSelector.Get());
 	StreamSelector.Reset();
+	ContentSteeringHandler.Reset();
 
 	HttpManager.Reset();
 	EntityCache.Reset();
@@ -5019,6 +4989,11 @@ void FAdaptiveStreamingPlayer::DebugPrint(void* pPlayer, void (*pPrintFN)(void* 
 	pPrintFN(pPlayer, "Pipeline state: %s", GetPipelineStateName(PipelineState));
 	pPrintFN(pPlayer, "Stream state  : %s", GetStreamStateName(StreamState));
 	pPrintFN(pPlayer, "-----------------------------------");
+	if (auto csh = ContentSteeringHandler)
+	{
+		pPrintFN(pPlayer, "CDN priority: %s", (ANSICHAR*)StringCast<ANSICHAR>(static_cast<const TCHAR*>( *ContentSteeringHandler->GetCurrentCDNListForDisplay() )).Get());
+		pPrintFN(pPlayer, "CDN access  : %s", (ANSICHAR*)StringCast<ANSICHAR>(static_cast<const TCHAR*>( *ContentSteeringHandler->GetRecentlyAccessedCDNListForDisplay() )).Get());
+	}
 	FTimeRange ActiveRange = PlaybackState.GetActivePlayRange();
 	FTimeRange seekable, timeline;
 	GetSeekableRange(seekable);
@@ -5035,7 +5010,7 @@ void FAdaptiveStreamingPlayer::DebugPrint(void* pPlayer, void (*pPrintFN)(void* 
 	pPrintFN(pPlayer, "    is seeking: %s", IsSeeking() ? "Yes" : "No");
 	pPrintFN(pPlayer, "     has ended: %s", HasEnded() ? "Yes" : "No");
 #endif
-	if (StreamSelector.IsValid())
+	if (auto strstel = StreamSelector)
 	{
 		StreamSelector->DebugPrint(pPlayer, pPrintFN);
 	}

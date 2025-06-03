@@ -43,7 +43,7 @@ public:
 	TActorDescList& operator=(const TActorDescList&) = delete;
 		
 	bool IsEmpty() const { return GetActorsByGuid().Num() == 0; }
-	ENGINE_API void Empty()
+	void Empty()
 	{
 		check(!bIsProxy || ActorsByGuid.IsEmpty());
 		ActorsByGuid.Empty();
@@ -226,7 +226,11 @@ void TActorDescList<DescType>::RemoveActorDescriptor(DescType* ActorDesc)
 {
 	check(!bIsProxy);
 	check(ActorDesc);
-	verify(ActorsByGuid.Remove(ActorDesc->GetGuid()));
+	
+	if (!ensure((ActorsByGuid.Remove(ActorDesc->GetGuid()))))
+	{
+		UE_LOG(LogWorldPartition, Error, TEXT("Removing unknown actor descriptor: %s"), *ActorDesc->ToString(FWorldPartitionActorDesc::EToStringMode::Full));
+	}
 }
 
 template<class DescType>

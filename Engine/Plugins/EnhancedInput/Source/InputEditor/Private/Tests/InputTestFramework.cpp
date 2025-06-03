@@ -36,10 +36,13 @@ void UMockedEnhancedInputSubsystem::InitalizeUserSettings()
 void UMockInputUserSettings::Initialize(ULocalPlayer* LP)
 {
 	// Create a default key mapping profile in the case where one doesn't exist
-	if (!GetCurrentKeyProfile())
+	if (!GetActiveKeyProfile())
 	{
+		const FString Profile_Default_Requested_ID = TEXT("input.test.profile.default");
+
 		FPlayerMappableKeyProfileCreationArgs Args = {};
 		Args.bSetAsCurrentProfile = true;
+		Args.ProfileStringIdentifier = Profile_Default_Requested_ID;
 	
 		CreateNewKeyProfile(Args);
 	}
@@ -80,6 +83,45 @@ UInputMappingContext* AnInputContextIsAppliedToAPlayer(UControllablePlayer& Play
 {
 	UInputMappingContext* Context = PlayerData.InputContext.Emplace(ContextName, NewObject<UInputMappingContext>(PlayerData.Player, ContextName));
 	PlayerData.Subsystem->AddMappingContext(Context, WithPriority);
+	return Context;
+}
+
+UInputMappingContext* AnInputContextWithTrackingModeIsAppliedToAPlayer(UControllablePlayer& PlayerData, FName ContextName, int32 WithPriority, EMappingContextRegistrationTrackingMode TrackingMode)
+{
+	// IMC Extension that allows simulating a user setting a tracking mode in the editor
+	class UInputMappingContextWithTrackingSetter : public UInputMappingContext
+	{
+	public:
+		void SetTrackingMode(EMappingContextRegistrationTrackingMode InTrackingMode)
+		{
+			RegistrationTrackingMode = InTrackingMode;
+		}
+	};
+	
+	UInputMappingContextWithTrackingSetter* Context = NewObject<UInputMappingContextWithTrackingSetter>(PlayerData.Player, ContextName);
+	Context->SetTrackingMode(TrackingMode);
+	PlayerData.InputContext.Emplace(ContextName, Context);
+	PlayerData.Subsystem->AddMappingContext(Context, WithPriority);
+	return Context;
+}
+
+UInputMappingContext* AnInputContextIsReappliedToAPlayer(UControllablePlayer& PlayerData, FName ContextName, int32 WithPriority)
+{
+	UInputMappingContext* Context = PlayerData.InputContext.FindRef(ContextName);
+	if (ensureMsgf(Context, TEXT("For an IMC to be reapplied, it must already exist")))
+	{
+		PlayerData.Subsystem->AddMappingContext(Context, WithPriority);
+	}
+	return Context;
+}
+
+UInputMappingContext* AnInputContextIsRemovedFromAPlayer(UControllablePlayer& PlayerData, FName ContextName)
+{
+	UInputMappingContext* Context = PlayerData.InputContext.FindRef(ContextName);
+	if (ensureMsgf(Context, TEXT("For an IMC to be removed, it must already exist")))
+	{
+		PlayerData.Subsystem->RemoveMappingContext(Context);
+	}
 	return Context;
 }
 
@@ -226,11 +268,11 @@ void AKeyIsActuated(UControllablePlayer& PlayerData, FKey Key, float Delta)
 {
 	if (Key.IsAnalog())
 	{
-		PlayerData.Player->InputKey(FInputKeyParams(Key, Delta, 1 / 60.f, 1));
+		PlayerData.Player->InputKey(FInputKeyEventArgs::CreateSimulated(Key, IE_Axis, Delta));
 	}
 	else
 	{
-		PlayerData.Player->InputKey(FInputKeyParams(Key, EInputEvent::IE_Pressed, 1.0));
+		PlayerData.Player->InputKey(FInputKeyEventArgs::CreateSimulated(Key, IE_Pressed, 1.0f));
 	}
 }
 
@@ -238,11 +280,11 @@ void AKeyIsReleased(UControllablePlayer& PlayerData, FKey Key)
 {
 	if (Key.IsAnalog())
 	{
-		PlayerData.Player->InputKey(FInputKeyParams(Key, 0.f, 1 / 60.f, 1, Key.IsGamepadKey()));
+		PlayerData.Player->InputKey(FInputKeyEventArgs::CreateSimulated(Key, IE_Axis, 0.0f));
 	}
 	else
 	{
-		PlayerData.Player->InputKey(FInputKeyParams(Key, EInputEvent::IE_Released, 0.0));
+		PlayerData.Player->InputKey(FInputKeyEventArgs::CreateSimulated(Key, IE_Released, 0.0f));
 	}
 }
 
@@ -313,4 +355,9 @@ const FInputActionInstance& FInputTestHelper::GetActionData(UControllablePlayer&
 
 	static FInputActionInstance NoActionData;
 	return NoActionData;
+}
+
+bool FInputTestHelper::HasAppliedInputMappingContext(UControllablePlayer& Data, FName ContextName)
+{
+	return Data.PlayerInput->GetAppliedInputContextData().Contains(FInputTestHelper::FindContext(Data, ContextName));
 }

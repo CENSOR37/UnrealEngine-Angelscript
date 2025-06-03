@@ -12,6 +12,9 @@
 
 #include "PCGSelfPruning.generated.h"
 
+class UPCGBasePointData;
+class UPCGPointData;
+
 UENUM()
 enum class EPCGSelfPruningType : uint8
 {
@@ -69,18 +72,25 @@ namespace PCGSelfPruningElement
 	struct FPointBitSet
 	{
 		TArray<uint32> Bits;
-		const FPCGPoint* FirstPoint = nullptr;
 
-		void Initialize(const TArray<FPCGPoint>& Points);
-		void Add(const FPCGPoint* Point);
-		bool Contains(const FPCGPoint* Point);
+		void Initialize(int32 NumPoints);
+		void Add(int32 Index);
+		bool Contains(int32 Index);
+
+		UE_DEPRECATED(5.6, "Use int32 param version")
+		void Initialize(const TArray<FPCGPoint>& Points) {}
+		UE_DEPRECATED(5.6, "Use int32 param version")
+		void Add(const FPCGPoint* Point) {}
+		UE_DEPRECATED(5.6, "Use int32 param version")
+		bool Contains(const FPCGPoint* Point) { return false; }
 	};
 
 	struct FIterationState
 	{
-		const UPCGPointData* InputPointData = nullptr;
-		UPCGPointData* OutputPointData = nullptr;
-		TArray<FPCGPointRef> SortedPoints;
+		const UPCGBasePointData* InputData = nullptr;
+		UPCGBasePointData* OutputData = nullptr;
+
+		TArray<PCGPointOctree::FPointRef> SortedPointRefs;
 		FPointBitSet ExcludedPoints;
 		FPointBitSet ExclusionPoints;
 		int32 CurrentPointIndex = 0;
@@ -90,6 +100,17 @@ namespace PCGSelfPruningElement
 		// Additionally, in the cases where two points to compare use the same instance, we'll have to do a temporary copy.
 		FPCGCollisionWrapper CollisionWrapper;
 		TMap<FBodyInstance*, FBodyInstance*> TemporaryBodyInstances;
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		UE_DEPRECATED(5.6, "Use SortedPointRefs instead")
+		TArray<FPCGPointRef> SortedPoints;
+
+		UE_DEPRECATED(5.6, "Use InputData instead")
+		const UPCGPointData* InputPointData = nullptr;
+
+		UE_DEPRECATED(5.6, "Use OutputData instead")
+		UPCGPointData* OutputPointData = nullptr;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	};
 
 	/** Will do the self pruning on all inputs in the context. Blocking call (no time slicing). Be careful, it can be very costly. */
@@ -151,4 +172,5 @@ protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
 	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override;
 	virtual EPCGElementExecutionLoopMode ExecutionLoopMode(const UPCGSettings* Settings) const override { return EPCGElementExecutionLoopMode::SinglePrimaryPin; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };

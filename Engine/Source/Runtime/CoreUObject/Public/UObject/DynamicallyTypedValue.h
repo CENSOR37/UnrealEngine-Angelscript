@@ -10,7 +10,7 @@
 #include "Templates/UnrealTemplate.h"
 #include "UObject/Object.h"
 #include "UObject/UObjectGlobals.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 class FReferenceCollector;
 
@@ -49,7 +49,7 @@ namespace UE
 
 		SIZE_T GetNumBytes() const { return NumBytes; }
 		uint8 GetMinAlignmentLogTwo() const { return MinAlignmentLogTwo; }
-		uint32 GetMinAlignment() const { return 1 << MinAlignmentLogTwo; }
+		uint32 GetMinAlignment() const { return 1u << MinAlignmentLogTwo; }
 		EContainsReferences GetContainsReferences() const { return ContainsReferences; }
 
 	private:
@@ -63,9 +63,22 @@ namespace UE
 	{
 		static COREUOBJECT_API FDynamicallyTypedValueType& NullType();
 
-		FDynamicallyTypedValue() { UE_AUTORTFM_OPEN{ InitializeToNull(); }; }
-		FDynamicallyTypedValue(const FDynamicallyTypedValue& Copyee) { UE_AUTORTFM_OPEN{ InitializeFromCopy(Copyee); }; }
-		FDynamicallyTypedValue(FDynamicallyTypedValue&& Movee) { UE_AUTORTFM_OPEN{ InitializeFromMove(MoveTemp(Movee)); }; }
+		FDynamicallyTypedValue()
+		{
+			// We need `this` to be in a special state such that if we've created this within a transaction
+			// the GC will be able to destroy the value. To do that it needs a very specific null state,
+			// which is what `InitializeToNull` gives us. So run this in the open, but disable any memory
+			// validation on the value as its fine if we've written to this in the open, then write to it in
+			// the closed. Those closed writes will be undone, reverting the value back to the specific null
+			// state, which the GC can handle.
+			UE_AUTORTFM_OPEN_NO_VALIDATION { InitializeToNull(); };
+		}
+
+		// Use a delegated constructor so that the value is nulled correctly before initialized from the copy.
+		FDynamicallyTypedValue(const FDynamicallyTypedValue& Copyee) : FDynamicallyTypedValue() { InitializeFromCopy(Copyee); }
+
+		// Use a delegated constructor so that the value is nulled correctly before initialized from the move.
+		FDynamicallyTypedValue(FDynamicallyTypedValue&& Movee) : FDynamicallyTypedValue() { InitializeFromMove(MoveTemp(Movee)); }
 
 		~FDynamicallyTypedValue() { Deinit(); }
 
@@ -218,6 +231,18 @@ namespace UE
 			{
 				FMemory::Free(HeapData);
 				HeapData = nullptr;
+			}
+			else if (::AutoRTFM::IsClosed())
+			{
+				// Assign to InlineData if we're in a closed transaction.
+				// This is done to ensure that the value of InlineData is
+				// recorded in the transaction. This is important as some
+				// code paths destruct then re-construct the 
+				// FDynamicallyTypedValue, and the constructor calls
+				// InitializeToNull() in the open (without recording the initial
+				// values). This can result in the FDynamicallyTypedValue being
+				// nulled without a write record to restore the original value.
+				InlineData = 0;
 			}
 		}
 	};

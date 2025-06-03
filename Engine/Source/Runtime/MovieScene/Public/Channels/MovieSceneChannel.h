@@ -20,6 +20,11 @@ struct FFrameRate;
 struct FKeyDataOptimizationParams;
 struct FMovieSceneChannel;
 
+namespace UE::MovieScene
+{
+	struct IRetimingInterface;
+}
+
 /*
 *  Events that are fired when adding, deleting or moving keys
 */
@@ -108,6 +113,7 @@ struct FMovieSceneChannel
 	GENERATED_BODY()
 
 	FMovieSceneChannel() {}
+
 	virtual ~FMovieSceneChannel() {}
 
 	/**
@@ -186,7 +192,13 @@ struct FMovieSceneChannel
 	 * @param SourceRate      The previous frame resolution that the channel is currently in
 	 * @param DestinationRate The desired new frame resolution. All keys should be transformed into this time-base.
 	 */
-	virtual void ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate)
+	UE_DEPRECATED(5.6, "Please use RemapTimes")
+	MOVIESCENE_API virtual void ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate);
+
+	/**
+	 * Remap the times contained within this channel using a custom remapper
+	 */
+	virtual void RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer)
 	{}
 
 	/**
@@ -238,7 +250,7 @@ struct FMovieSceneChannel
 	{}
 
 	/**
-	 * Perfor a possibly heavy operation after an edit change 
+	 * Perform a possibly heavy operation after an edit change 
 	 *
 	 */
 	virtual void PostEditChange() {}

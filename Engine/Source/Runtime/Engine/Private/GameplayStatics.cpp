@@ -6,6 +6,8 @@
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/OverlapResult.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "EngineLogs.h"
 #include "Misc/PackageName.h"
@@ -200,7 +202,7 @@ void FSaveGameHeader::Read(FMemoryReader& MemoryReader)
 		{
 			MemoryReader << CustomVersionFormat;
 
-			CustomVersions.Serialize(MemoryReader, static_cast<ECustomVersionSerializationFormat::Type>(CustomVersionFormat));
+			CustomVersions.Serialize(MemoryReader, static_cast<ECustomVersionSerializationFormat>(CustomVersionFormat));
 			MemoryReader.SetCustomVersions(CustomVersions);
 		}
 
@@ -228,7 +230,7 @@ void FSaveGameHeader::Write(FMemoryWriter& MemoryWriter)
 
 	// Write out custom version data
 	MemoryWriter << CustomVersionFormat;
-	CustomVersions.Serialize(MemoryWriter, static_cast<ECustomVersionSerializationFormat::Type>(CustomVersionFormat));
+	CustomVersions.Serialize(MemoryWriter, static_cast<ECustomVersionSerializationFormat>(CustomVersionFormat));
 
 	// Write the class name so we know what class to load to
 	MemoryWriter << SaveGameClassName;
@@ -1080,7 +1082,7 @@ AActor* UGameplayStatics::GetActorOfClass(const UObject* WorldContextObject, TSu
 	{
 		if (UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull))
 		{
-			for (TActorIterator<AActor> It(World, ActorClass); It; ++It)
+			if (TActorIterator<AActor> It(World, ActorClass); It)
 			{
 				AActor* Actor = *It;
 				return Actor;
@@ -1230,7 +1232,7 @@ UParticleSystemComponent* CreateParticleSystem(UParticleSystem* EmitterTemplate,
 		}
 		else
 		{
-			PSC = NewObject<UParticleSystemComponent>((Actor ? Actor : (UObject*)World));
+			PSC = NewObject<UParticleSystemComponent>((Actor ? Actor : (UObject*)World), NAME_None, RF_Transient);
 			PSC->bAutoDestroy = bAutoDestroy;
 			PSC->bAllowAnyoneToDestroyMe = true;
 			PSC->SecondsBeforeInactive = 0.0f;
@@ -1590,6 +1592,8 @@ void UGameplayStatics::SetGlobalListenerFocusParameters(const UObject* WorldCont
 
 void UGameplayStatics::PlaySound2D(const UObject* WorldContextObject, USoundBase* Sound, float VolumeMultiplier, float PitchMultiplier, float StartTime, USoundConcurrency* ConcurrencySettings, const AActor* OwningActor, bool bIsUISound)
 {
+	QUICK_SCOPE_CYCLE_COUNTER(UGameplayStatics_PlaySound2D);
+
 	if (!Sound || !GEngine || !GEngine->UseSound())
 	{
 		return;
@@ -1637,6 +1641,8 @@ void UGameplayStatics::PlaySound2D(const UObject* WorldContextObject, USoundBase
 
 UAudioComponent* UGameplayStatics::CreateSound2D(const UObject* WorldContextObject, USoundBase* Sound, float VolumeMultiplier, float PitchMultiplier, float StartTime, USoundConcurrency* ConcurrencySettings, bool bPersistAcrossLevelTransition, bool bAutoDestroy)
 {
+	QUICK_SCOPE_CYCLE_COUNTER(UGameplayStatics_CreateSound2D);
+
 	if (!Sound || !GEngine || !GEngine->UseSound())
 	{
 		return nullptr;
@@ -1687,6 +1693,8 @@ UAudioComponent* UGameplayStatics::SpawnSound2D(const UObject* WorldContextObjec
 
 void UGameplayStatics::PlaySoundAtLocation(const UObject* WorldContextObject, class USoundBase* Sound, FVector Location, FRotator Rotation, float VolumeMultiplier, float PitchMultiplier, float StartTime, class USoundAttenuation* AttenuationSettings, class USoundConcurrency* ConcurrencySettings, const AActor* OwningActor, const UInitialActiveSoundParams* InitialParams)
 {
+	QUICK_SCOPE_CYCLE_COUNTER(UGameplayStatics_PlaySoundAtLocation);
+
 	if (!Sound || !GEngine || !GEngine->UseSound())
 	{
 		return;
@@ -1716,6 +1724,8 @@ void UGameplayStatics::PlaySoundAtLocation(const UObject* WorldContextObject, cl
 
 UAudioComponent* UGameplayStatics::SpawnSoundAtLocation(const UObject* WorldContextObject, USoundBase* Sound, FVector Location, FRotator Rotation, float VolumeMultiplier, float PitchMultiplier, float StartTime, USoundAttenuation* AttenuationSettings, USoundConcurrency* ConcurrencySettings, bool bAutoDestroy)
 {
+	QUICK_SCOPE_CYCLE_COUNTER(UGameplayStatics_SpawnSoundAtLocation);
+
 	if (!Sound || !GEngine || !GEngine->UseSound())
 	{
 		return nullptr;
@@ -1761,6 +1771,8 @@ UAudioComponent* UGameplayStatics::SpawnSoundAtLocation(const UObject* WorldCont
 
 UAudioComponent* UGameplayStatics::SpawnSoundAttached(USoundBase* Sound, USceneComponent* AttachToComponent, FName AttachPointName, FVector Location, FRotator Rotation, EAttachLocation::Type LocationType, bool bStopWhenAttachedToDestroyed, float VolumeMultiplier, float PitchMultiplier, float StartTime, USoundAttenuation* AttenuationSettings, USoundConcurrency* ConcurrencySettings, bool bAutoDestroy)
 {
+	QUICK_SCOPE_CYCLE_COUNTER(UGameplayStatics_SpawnSoundAttached);
+
 	if (!Sound)
 	{
 		return nullptr;

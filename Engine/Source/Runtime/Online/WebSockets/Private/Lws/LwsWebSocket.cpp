@@ -154,13 +154,13 @@ void FLwsWebSocket::Close(int32 Code, const FString& Reason)
 	// We are doing this conversion here so we don't have to do it on the ws thread
 	FTCHARToUTF8 Convert(*Reason);
 	ANSICHAR* ANSIReason = static_cast<ANSICHAR*>(FMemory::Malloc(Convert.Length() + 1));
-	FCStringAnsi::Strcpy(ANSIReason, Convert.Length(), (const ANSICHAR*)Convert.Get());
+	FCStringAnsi::Strncpy(ANSIReason, (const ANSICHAR*)Convert.Get(), Convert.Length() + 1);
 	ANSIReason[Convert.Length()] = 0;
 
 	UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::Close: Close queued with code=%d reason=%s"), Identifier, Code, *Reason);
 
 	{
-		FScopeLock ScopeLock(&StateLock);
+		UE::TScopeLock ScopeLock(StateLock);
 		CloseRequest.Code = Code;
 		CloseRequest.Reason = ANSIReason;
 	}
@@ -169,6 +169,8 @@ void FLwsWebSocket::Close(int32 Code, const FString& Reason)
 void FLwsWebSocket::Send(const void* Data, SIZE_T Size, bool bIsBinary)
 {
 	SendQueue.Enqueue(new FLwsSendBuffer(static_cast<const uint8*>(Data), Size, bIsBinary));
+	FLwsWebSocketsManager& WebSocketsManager = FLwsWebSocketsManager::Get();
+	WebSocketsManager.WakeService();
 }
 
 void FLwsWebSocket::Send(const FString& Data)
@@ -283,7 +285,7 @@ int FLwsWebSocket::LwsCallback(lws* Instance, lws_callback_reasons Reason, void*
 		// No lock because we are the only thread that writes to State
 		EState PreviousState = State;
 		{
-			FScopeLock ScopeLock(&StateLock);
+			UE::TScopeLock ScopeLock(StateLock);
 			State = EState::Connected;
 		}
 		UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::LwsCallback: Received LWS_CALLBACK_CLIENT_ESTABLISHED, setting State=%s PreviousState=%s"), Identifier, ToString(State), ToString(PreviousState));
@@ -301,7 +303,7 @@ int FLwsWebSocket::LwsCallback(lws* Instance, lws_callback_reasons Reason, void*
 		const SIZE_T BytesLeft = lws_remaining_packet_payload(Instance);
 		bool bIsFinalFragment = (bool)lws_is_final_fragment(Instance);
 		bool bIsBinary = (bool)lws_frame_is_binary(Instance);
-		UE_LOG(LogWebSockets, VeryVerbose, TEXT("FLwsWebSocket[%d]::LwsCallback: Received LWS_CALLBACK_CLIENT_RECEIVE Length=%d BytesLeftInFragment=%d IsFinalFragment=%s"), Identifier, Length, BytesLeft, bIsFinalFragment ? TEXT("true") : TEXT("false"));
+		UE_LOG(LogWebSockets, VeryVerbose, TEXT("FLwsWebSocket[%d]::LwsCallback: Received LWS_CALLBACK_CLIENT_RECEIVE Length=%" SIZE_T_FMT " BytesLeftInFragment=%" SIZE_T_FMT " IsFinalFragment=%s"), Identifier, Length, BytesLeft, bIsFinalFragment ? TEXT("true") : TEXT("false"));
 		bool bWakeGameThread = false;
 		if (bWantsMessageEvents && !bIsBinary)
 		{
@@ -370,7 +372,7 @@ int FLwsWebSocket::LwsCallback(lws* Instance, lws_callback_reasons Reason, void*
 			UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::LwsCallback: Received LWS_CALLBACK_WS_PEER_INITIATED_CLOSE, setting State=%s CloseStatus=%d Reason=%s bPeerSpecifiedReason=%d PreviousState=%s"),
 				Identifier, ToString(EState::Closed), (int32)CloseStatus, *CloseReasonString, (int32)bPeerSpecifiedReason, ToString(State));
 			{
-				FScopeLock ScopeLock(&StateLock);
+				UE::TScopeLock ScopeLock(StateLock);
 				State = EState::Closed;
 				ClosedReason.Reason = MoveTemp(CloseReasonString);
 				ClosedReason.CloseStatus = CloseStatus;
@@ -394,7 +396,7 @@ int FLwsWebSocket::LwsCallback(lws* Instance, lws_callback_reasons Reason, void*
 			UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::LwsCallback: Received LWS_CALLBACK_WSI_DESTROY, setting State=%s PreviousState=%s"), Identifier, ToString(EState::Error), ToString(State));
 		
 			{
-				FScopeLock ScopeLock(&StateLock);
+				UE::TScopeLock ScopeLock(StateLock);
 				State = EState::Error;
 				ClosedReason.Reason = MoveTemp(CloseReasonString);
 			}
@@ -405,7 +407,7 @@ int FLwsWebSocket::LwsCallback(lws* Instance, lws_callback_reasons Reason, void*
 			if (State == EState::Connected)
 			{
 				{
-					FScopeLock ScopeLock(&StateLock);
+					UE::TScopeLock ScopeLock(StateLock);
 					State = EState::Closed;
 					ClosedReason.bWasClean = false;
 					ClosedReason.CloseStatus = LWS_CLOSE_STATUS_ABNORMAL_CLOSE;
@@ -429,7 +431,7 @@ int FLwsWebSocket::LwsCallback(lws* Instance, lws_callback_reasons Reason, void*
 				}
 
 				{
-					FScopeLock ScopeLock(&StateLock);
+					UE::TScopeLock ScopeLock(StateLock);
 					State = EState::Closed;
 					ClosedReason.Reason = MoveTemp(ClosedReasonString);
 					ClosedReason.CloseStatus = ClosedStatus;
@@ -456,7 +458,7 @@ int FLwsWebSocket::LwsCallback(lws* Instance, lws_callback_reasons Reason, void*
 			UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::LwsCallback: Received LWS_CALLBACK_CLOSED, setting State=%s CloseReason=%s PreviousState=%s"),
 				Identifier, ToString(EState::Closed), *CloseReasonString, ToString(State));
 			{
-				FScopeLock ScopeLock(&StateLock);
+				UE::TScopeLock ScopeLock(StateLock);
 				State = EState::Closed;
 				ClosedReason.Reason = MoveTemp(CloseReasonString);
 				ClosedReason.CloseStatus = LWS_CLOSE_STATUS_NORMAL;
@@ -481,7 +483,7 @@ int FLwsWebSocket::LwsCallback(lws* Instance, lws_callback_reasons Reason, void*
 		UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::LwsCallback: Received LWS_CALLBACK_CLIENT_CONNECTION_ERROR, setting State=%s CloseReason=%s PreviousState=%s"),
 			Identifier, ToString(EState::Error), *CloseReasonString, ToString(State));
 		{
-			FScopeLock ScopeLock(&StateLock);
+			UE::TScopeLock ScopeLock(StateLock);
 			if (State == EState::Connected ||
 				State == EState::ClosingByRequest)
 			{
@@ -517,7 +519,7 @@ int FLwsWebSocket::LwsCallback(lws* Instance, lws_callback_reasons Reason, void*
 			ANSICHAR* CloseReasonCopy;
 			{
 				// TODO:  Is this scope lock necessary?  We only got here because we recognized CloseRequest.Code was valid, and we do not allow it to be modified afer being set on the game thread, so shouldn't this thread have the correct value?
-				FScopeLock ScopeLock(&StateLock);
+				UE::TScopeLock ScopeLock(StateLock);
 				CloseCodeCopy = CloseRequest.Code;
 				CloseReasonCopy = CloseRequest.Reason;
 			}
@@ -579,7 +581,7 @@ void FLwsWebSocket::GameThreadTick()
 {
 	EState CurrentState;
 	{
-		FScopeLock ScopeLock(&StateLock);
+		UE::TScopeLock ScopeLock(StateLock);
 		CurrentState = State;
 	}
 	if (CurrentState != LastGameThreadState)
@@ -624,7 +626,7 @@ void FLwsWebSocket::GameThreadFinalize()
 
 	{
 		// TODO:  The contract requires the libwebsockets be done with this object prior to this being called.  Is there a better way to ensure we get the last set value by the libwebsockets thread?  FPlatformMisc::MemoryBarrier maybe?
-		FScopeLock ScopeLock(&StateLock);
+		UE::TScopeLock ScopeLock(StateLock);
 		PreviousState = State;
 		State = EState::None; // Will be re-usable on final delegate triggering
 		LastGameThreadState = State;
@@ -660,7 +662,7 @@ void FLwsWebSocket::LwsThreadTick()
 		check(LwsConnection);
 		{
 			// Check if we want to close
-			FScopeLock ScopeLock(&StateLock);
+			UE::TScopeLock ScopeLock(StateLock);
 			if (CloseRequest.Code != 0)
 			{
 				State = EState::ClosingByRequest;
@@ -697,7 +699,7 @@ void FLwsWebSocket::ConnectInternal(struct lws_context &LwsContext)
 	UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::ConnectInternal: setting State=%s PreviousState=%s"),
 		Identifier, ToString(EState::Connecting), ToString(EState::StartConnecting));
 	{
-		FScopeLock ScopeLock(&StateLock);
+		UE::TScopeLock ScopeLock(StateLock);
 		State = EState::Connecting;
 	}
 
@@ -713,7 +715,7 @@ void FLwsWebSocket::ConnectInternal(struct lws_context &LwsContext)
 		UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::ConnectInternal: setting State=%s PreviousState=%s Reason=%s"),
 			Identifier, ToString(EState::Error), ToString(EState::Connecting), *Reason);
 		{
-			FScopeLock ScopeLock(&StateLock);
+			UE::TScopeLock ScopeLock(StateLock);
 			State = EState::Error;
 			ClosedReason.Reason = MoveTemp(Reason);
 		}
@@ -732,12 +734,18 @@ void FLwsWebSocket::ConnectInternal(struct lws_context &LwsContext)
 	// Use SSL and require a valid cerver cert
 	if (FCStringAnsi::Stricmp(UrlProtocol, "wss") == 0)
 	{
-		SslConnection = 1;
+		SslConnection = 1; // LCCSCF_USE_SSL
+
+		// Use ssl, and allow self-signed certs with bDisableCertValidation.
+		if (FLwsWebSocketsManager::Get().bDisableCertValidation)
+		{
+			SslConnection = 3; // LCCSCF_USE_SSL | LCCSCF_ALLOW_SELFSIGNED;
+		}
 	}
 	// Use SSL, and allow self-signed certs
 	else if (FCStringAnsi::Stricmp(UrlProtocol, "wss+insecure") == 0)
 	{
-		SslConnection = 2;
+		SslConnection = 3; // LCCSCF_USE_SSL | LCCSCF_ALLOW_SELFSIGNED;
 	}
 	// No encryption
 	else if (FCStringAnsi::Stricmp(UrlProtocol, "ws") == 0)
@@ -752,7 +760,7 @@ void FLwsWebSocket::ConnectInternal(struct lws_context &LwsContext)
 		UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::ConnectInternal: setting State=%s PreviousState=%s Reason=%s"),
 			Identifier, ToString(EState::Error), ToString(EState::Connecting), *Reason);
 		{
-			FScopeLock ScopeLock(&StateLock);
+			UE::TScopeLock ScopeLock(StateLock);
 			State = EState::Error;
 			ClosedReason.Reason = MoveTemp(Reason);
 		}
@@ -808,7 +816,7 @@ void FLwsWebSocket::ConnectInternal(struct lws_context &LwsContext)
 		UE_LOG(LogWebSockets, Verbose, TEXT("FLwsWebSocket[%d]::ConnectInternal: setting State=%s PreviousState=%s Reason=%s"),
 			Identifier, ToString(EState::Error), ToString(EState::Connecting), *Reason);
 		{
-			FScopeLock ScopeLock(&StateLock);
+			UE::TScopeLock ScopeLock(StateLock);
 			State = EState::Error;
 			ClosedReason.Reason = MoveTemp(Reason);
 		}

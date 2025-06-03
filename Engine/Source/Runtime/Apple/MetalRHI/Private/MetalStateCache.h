@@ -40,6 +40,7 @@ enum EMetalRenderFlags
     EMetalRenderFlagMask = 0x3FF
 };
 
+struct FMetalDescriptorHeap;
 class FMetalStateCache
 {
 public:
@@ -125,8 +126,6 @@ public:
 	 */
 	FMetalBufferPtr IRSideUploadToBuffer(void const* Content, uint64 Size);
 	
-	FMetalBufferPtr GetOrCreateBackingBufferCopy(FMetalUniformBuffer* UB);
-
     template<class ShaderType, EMetalShaderStages Frequency, MTL::FunctionType FunctionType>
     void IRBindResourcesToEncoder(ShaderType Shader, FMetalCommandEncoder* Encoder);
 
@@ -149,26 +148,18 @@ public:
 	 * @param Index The index to modify.
 	 */
 	void SetShaderSamplerState(EMetalShaderStages const Frequency, FMetalSamplerState* const Sampler, NS::UInteger const Index);
-
+	
 	void SetShaderResourceView(EMetalShaderStages ShaderStage, uint32 BindIndex, FMetalShaderResourceView* SRV);
-	
 	void SetShaderUnorderedAccessView(EMetalShaderStages ShaderStage, uint32 BindIndex, FMetalUnorderedAccessView* UAV);
-
 	void SetStateDirty(void);
-	
 	void SetShaderBufferDirty(EMetalShaderStages const Frequency, NS::UInteger const Index);
-	
-	void SetRenderStoreActions(FMetalCommandEncoder& CommandEncoder, bool const bConditionalSwitch);
-	
+	void SetRenderStoreActions(FMetalCommandEncoder& CommandEncoder, bool const bConditionalSwitch = false);
 	void SetRenderState(FMetalCommandEncoder& CommandEncoder);
-
 	void CommitRenderResources(FMetalCommandEncoder* Raster);
-
 	void CommitComputeResources(FMetalCommandEncoder* Compute);
-	
 	void CommitResourceTable(EMetalShaderStages const Frequency, MTL::FunctionType const Type, FMetalCommandEncoder& CommandEncoder);
-	
-	bool StartRenderPass(const FRHIRenderPassInfo& Info, FMetalQueryBuffer* QueryBuffer);
+	void StartRenderPass(const FRHIRenderPassInfo& Info, FMetalQueryBuffer* QueryBuffer, MTL::RenderPassDescriptor* InDesc, bool bInIsParallelContext);
+	void EndRenderPass();
 	
 	FMetalShaderParameterCache& GetShaderParameters(EMetalShaderStages const Stage) { return ShaderParameters[Stage]; }
 	FLinearColor const& GetBlendFactor() const { return BlendFactor; }
@@ -190,6 +181,7 @@ public:
 	bool HasValidDepthStencilSurface() const { return IsValidRef(DepthStencilSurface); }
 
 	MTL::RenderPassDescriptor* GetRenderPassDescriptor(void) const { return RenderPassDesc; }
+	
 	uint32 GetSampleCount(void) const { return SampleCount; }
 	FMetalShaderPipeline* GetPipelineState() const;
 	EPrimitiveType GetPrimitiveType();
@@ -204,6 +196,12 @@ public:
 	
 	void ReleaseDescriptor(MTL::RenderPassDescriptor* Desc);
 	void ClearPreviousComputeState();
+	
+	FMetalDescriptorHeap* OverriddenDescriptorHeap = nullptr;
+	void SetOverriddenDescriptorHeap(FMetalDescriptorHeap* InHeap) 
+	{ 
+		OverriddenDescriptorHeap = InHeap;
+	}
 	
 private:
 	void ConditionalUpdateBackBuffer(FMetalSurface& Surface);
@@ -310,17 +308,13 @@ private:
 		
 #if METAL_USE_METAL_SHADER_CONVERTER
     static constexpr uint32 TopLevelABNumEntry = 16;
-	TMap<FMetalBuffer*, FMetalBufferPtr>  UniformBufferVAs;
-	
-    uint64                 CBVTable[EMetalShaderStages::Num][TopLevelABNumEntry];
+    uint64 CBVTable[EMetalShaderStages::Num][TopLevelABNumEntry];
 	
 	IRRuntimeVertexBuffer VertexBufferVAs[31];
 	
 	TStaticArray<TSet<MTL::Heap*>, EMetalShaderStages::Num> HeapsUsedByStage;
 	TStaticArray<TSet<MTL::Resource*>, EMetalShaderStages::Num> RWResourcesByStage;
 	TStaticArray<TSet<MTL::Resource*>, EMetalShaderStages::Num> ROResourcesByStage;
-	
-	TArray<FMetalBufferPtr> TemporaryBuffers;
 #endif
 
 	FMetalQueryBuffer* VisibilityResults;
@@ -360,6 +354,7 @@ private:
 	bool bHasValidRenderTarget;
 	bool bHasValidColorTarget;
     bool bImmediate;
+	bool bIsParallelContext = false;
 };
 
 class FMetalRenderPassDescriptorPool

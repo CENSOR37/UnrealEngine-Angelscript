@@ -30,10 +30,103 @@
 #include "GraphEditorActions.h"
 #include "EditorFontGlyphs.h"
 #include "NiagaraEditorSettings.h"
+#include "SGraphPanel.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Widgets/SNiagaraGraphActionMenu.h"
 
 #define LOCTEXT_NAMESPACE "NiagaraScriptGraph"
+
+struct FNiagaraScriptZoomLevelsContainer : public FZoomLevelsContainer
+{
+	struct FZoomLevelEntry
+	{
+	public:
+		FZoomLevelEntry(float InZoomAmount, const FText& InDisplayText, EGraphRenderingLOD::Type InLOD)
+			: DisplayText(FText::Format(LOCTEXT("Zoom", "Zoom {0}"), InDisplayText))
+			, ZoomAmount(InZoomAmount)
+			, LOD(InLOD)
+		{
+		}
+
+	public:
+		FText DisplayText;
+		float ZoomAmount;
+		EGraphRenderingLOD::Type LOD;
+	};
+	
+	FNiagaraScriptZoomLevelsContainer()
+	{
+		ZoomLevels.Reserve(20);
+		ZoomLevels.Add(FZoomLevelEntry(0.100f, FText::FromString(TEXT("-12")), EGraphRenderingLOD::LowestDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.125f, FText::FromString(TEXT("-11")), EGraphRenderingLOD::LowestDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.150f, FText::FromString(TEXT("-10")), EGraphRenderingLOD::LowestDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.175f, FText::FromString(TEXT("-9")), EGraphRenderingLOD::LowestDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.200f, FText::FromString(TEXT("-8")), EGraphRenderingLOD::LowestDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.225f, FText::FromString(TEXT("-7")), EGraphRenderingLOD::LowDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.250f, FText::FromString(TEXT("-6")), EGraphRenderingLOD::LowDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.375f, FText::FromString(TEXT("-5")), EGraphRenderingLOD::MediumDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.500f, FText::FromString(TEXT("-4")), EGraphRenderingLOD::MediumDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.675f, FText::FromString(TEXT("-3")), EGraphRenderingLOD::MediumDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.750f, FText::FromString(TEXT("-2")), EGraphRenderingLOD::DefaultDetail));
+		ZoomLevels.Add(FZoomLevelEntry(0.875f, FText::FromString(TEXT("-1")), EGraphRenderingLOD::DefaultDetail));
+		ZoomLevels.Add(FZoomLevelEntry(1.000f, FText::FromString(TEXT("1:1")), EGraphRenderingLOD::DefaultDetail));
+		ZoomLevels.Add(FZoomLevelEntry(1.250f, FText::FromString(TEXT("+1")), EGraphRenderingLOD::DefaultDetail));
+		ZoomLevels.Add(FZoomLevelEntry(1.375f, FText::FromString(TEXT("+2")), EGraphRenderingLOD::DefaultDetail));
+		ZoomLevels.Add(FZoomLevelEntry(1.500f, FText::FromString(TEXT("+3")), EGraphRenderingLOD::FullyZoomedIn));
+		ZoomLevels.Add(FZoomLevelEntry(1.675f, FText::FromString(TEXT("+4")), EGraphRenderingLOD::FullyZoomedIn));
+		ZoomLevels.Add(FZoomLevelEntry(1.750f, FText::FromString(TEXT("+5")), EGraphRenderingLOD::FullyZoomedIn));
+		ZoomLevels.Add(FZoomLevelEntry(1.875f, FText::FromString(TEXT("+6")), EGraphRenderingLOD::FullyZoomedIn));
+		ZoomLevels.Add(FZoomLevelEntry(2.000f, FText::FromString(TEXT("+7")), EGraphRenderingLOD::FullyZoomedIn));
+	}
+
+	float GetZoomAmount(int32 InZoomLevel) const override
+	{
+		checkSlow(ZoomLevels.IsValidIndex(InZoomLevel));
+		return ZoomLevels[InZoomLevel].ZoomAmount;
+	}
+
+	int32 GetNearestZoomLevel(float InZoomAmount) const override
+	{
+		for (int32 ZoomLevelIndex=0; ZoomLevelIndex < GetNumZoomLevels(); ++ZoomLevelIndex)
+		{
+			if (InZoomAmount <= GetZoomAmount(ZoomLevelIndex))
+			{
+				return ZoomLevelIndex;
+			}
+		}
+
+		return GetDefaultZoomLevel();
+	}
+	
+	FText GetZoomText(int32 InZoomLevel) const override
+	{
+		checkSlow(ZoomLevels.IsValidIndex(InZoomLevel));
+		return ZoomLevels[InZoomLevel].DisplayText;
+	}
+	
+	int32 GetNumZoomLevels() const override
+	{
+		return ZoomLevels.Num();
+	}
+	
+	int32 GetDefaultZoomLevel() const override
+	{
+		return 12;
+	}
+
+	EGraphRenderingLOD::Type GetLOD(int32 InZoomLevel) const override
+	{
+		checkSlow(ZoomLevels.IsValidIndex(InZoomLevel));
+		return ZoomLevels[InZoomLevel].LOD;
+	}
+
+	virtual EGraphZoomLimitHandling GetZoomLimitHandling() const override
+	{
+		return GetDefault<UNiagaraEditorSettings>()->GetScriptEditorZoomLimitHandling();
+	}
+	
+	TArray<FZoomLevelEntry> ZoomLevels;
+};
 
 void SNiagaraScriptGraph::Construct(const FArguments& InArgs, TSharedRef<FNiagaraScriptGraphViewModel> InViewModel, const FAssetData& InEditedAsset)
 {
@@ -72,7 +165,7 @@ SNiagaraScriptGraph::~SNiagaraScriptGraph()
 void SNiagaraScriptGraph::UpdateViewModel(TSharedRef<FNiagaraScriptGraphViewModel> InNewModel)
 {
 	bool bKeepOldGraphView = false;
-	FVector2D Location;
+	FVector2f Location;
 	float ZoomAmount =1.0f;
 	FGuid BookmarkId = FGuid();
 
@@ -173,52 +266,48 @@ TSharedRef<SGraphEditor> SNiagaraScriptGraph::ConstructGraphEditor()
 			// Search Box
 			+SOverlay::Slot()
 			.HAlign(HAlign_Right)
-			.VAlign(VAlign_Fill)
+			.VAlign(VAlign_Top)
+			.Padding(3)
 			[
-				SNew(SBorder)
-				.BorderImage(FAppStyle::GetBrush("WhiteBrush"))
-				.BorderBackgroundColor(FNiagaraEditorStyle::Get().GetColor("NiagaraEditor.ScriptGraph.SearchBorderColor"))
+				SNew(SHorizontalBox)
 				.Visibility(this, &SNiagaraScriptGraph::GetGraphSearchBoxVisibility)
-				.Padding(5)
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Fill)
+				.VAlign(VAlign_Fill)
+				.AutoWidth()
 				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot()
-					.HAlign(HAlign_Fill)
-					.VAlign(VAlign_Fill)
-					.AutoWidth()
+					SNew(SBox)
+					.WidthOverride(250)
 					[
-						SNew(SBox)
-						.WidthOverride(200)
-						[
-							SAssignNew(SearchBox, SSearchBox)
-							.HintText(LOCTEXT("GraphSearchBoxHint", "Search Nodes and Pins in Graph"))
-							.SearchResultData(this, &SNiagaraScriptGraph::GetSearchResultData)
-							.OnTextChanged(this, &SNiagaraScriptGraph::OnSearchTextChanged)
-							.OnTextCommitted(this, &SNiagaraScriptGraph::OnSearchBoxTextCommitted)
-							.DelayChangeNotificationsWhileTyping(true)
-							.OnSearch(this, &SNiagaraScriptGraph::OnSearchBoxSearch)
-							.OnKeyDownHandler(this, &SNiagaraScriptGraph::HandleGraphSearchBoxKeyDown)
-						]
+						SAssignNew(SearchBox, SSearchBox)
+						.Style(FNiagaraEditorStyle::Get(), "NiagaraEditor.ScriptGraph.SearchBoxStyle")
+						.HintText(LOCTEXT("GraphSearchBoxHint", "Search Nodes and Pins in Graph"))
+						.SearchResultData(this, &SNiagaraScriptGraph::GetSearchResultData)
+						.OnTextChanged(this, &SNiagaraScriptGraph::OnSearchTextChanged)
+						.OnTextCommitted(this, &SNiagaraScriptGraph::OnSearchBoxTextCommitted)
+						.DelayChangeNotificationsWhileTyping(true)
+						.OnSearch(this, &SNiagaraScriptGraph::OnSearchBoxSearch)
+						.OnKeyDownHandler(this, &SNiagaraScriptGraph::HandleGraphSearchBoxKeyDown)
 					]
-					+SHorizontalBox::Slot()
-					.HAlign(HAlign_Center)
-					.VAlign(VAlign_Center)
-					.AutoWidth()
-					.Padding(2.0f, 0.0f, 0.0f, 0.0f)
+				]
+				+SHorizontalBox::Slot()
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(2.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(SButton)
+					.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
+					.IsFocusable(false)
+					.ForegroundColor(FNiagaraEditorStyle::Get().GetColor("NiagaraEditor.Stack.FlatButtonColor"))
+					.ToolTipText(LOCTEXT("CloseGraphSearchBox", "Close Graph search box"))
+					.OnClicked(this, &SNiagaraScriptGraph::CloseGraphSearchBoxPressed)
+					.ContentPadding(3)
+					.Content()
 					[
-						SNew(SButton)
-						.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
-						.IsFocusable(false)
-						.ForegroundColor(FNiagaraEditorStyle::Get().GetColor("NiagaraEditor.Stack.FlatButtonColor"))
-						.ToolTipText(LOCTEXT("CloseGraphSearchBox", "Close Graph search box"))
-						.OnClicked(this, &SNiagaraScriptGraph::CloseGraphSearchBoxPressed)
-						.ContentPadding(3)
-						.Content()
-						[
-							SNew(STextBlock)
-							.Font(FAppStyle::Get().GetFontStyle("FontAwesome.10"))
-							.Text(FEditorFontGlyphs::Times)
-						]
+						SNew(STextBlock)
+						.Font(FAppStyle::Get().GetFontStyle("FontAwesome.10"))
+						.Text(FEditorFontGlyphs::Times)
 					]
 				]
 			]
@@ -229,8 +318,8 @@ TSharedRef<SGraphEditor> SNiagaraScriptGraph::ConstructGraphEditor()
 	Events.OnNodeDoubleClicked = FSingleNodeEvent::CreateSP(this, &SNiagaraScriptGraph::OnNodeDoubleClicked);
 	Events.OnTextCommitted = FOnNodeTextCommitted::CreateSP(this, &SNiagaraScriptGraph::OnNodeTitleCommitted);
 	Events.OnVerifyTextCommit = FOnNodeVerifyTextCommit::CreateSP(this, &SNiagaraScriptGraph::OnVerifyNodeTextCommit);
-	Events.OnSpawnNodeByShortcut = SGraphEditor::FOnSpawnNodeByShortcut::CreateSP(this, &SNiagaraScriptGraph::OnSpawnGraphNodeByShortcut);
-	Events.OnCreateActionMenu = SGraphEditor::FOnCreateActionMenu::CreateSP(this, &SNiagaraScriptGraph::OnCreateActionMenu);
+	Events.OnSpawnNodeByShortcutAtLocation = SGraphEditor::FOnSpawnNodeByShortcutAtLocation::CreateSP(this, &SNiagaraScriptGraph::OnSpawnGraphNodeByShortcut);
+	Events.OnCreateActionMenuAtLocation = SGraphEditor::FOnCreateActionMenuAtLocation::CreateSP(this, &SNiagaraScriptGraph::OnCreateActionMenu);
 
 	Commands = MakeShared<FUICommandList>();
 	Commands->Append(ViewModel->GetCommands());
@@ -290,11 +379,11 @@ TSharedRef<SGraphEditor> SNiagaraScriptGraph::ConstructGraphEditor()
 
 	// Set a niagara node factory.
 	CreatedGraphEditor->SetNodeFactory(MakeShareable(new FNiagaraNodeFactory()));
+	CreatedGraphEditor->GetGraphPanel()->SetZoomLevelsContainer<FNiagaraScriptZoomLevelsContainer>();
 	CreatedGraphEditor->ZoomToFit(false);
 
 	return CreatedGraphEditor;
 }
-
 
 void SNiagaraScriptGraph::ViewModelSelectedNodesChanged()
 {
@@ -379,7 +468,7 @@ bool SNiagaraScriptGraph::OnVerifyNodeTextCommit(const FText& NewText, UEdGraphN
 	return bValid;
 }
 
-FReply SNiagaraScriptGraph::OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2D& InPosition)
+FReply SNiagaraScriptGraph::OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2f& InPosition)
 {
 	if (ViewModel.Get() == nullptr)
 	{
@@ -440,7 +529,7 @@ FReply SNiagaraScriptGraph::OnSpawnGraphNodeByShortcut(FInputChord InChord, cons
 				{
 					FScopedTransaction Transaction(LOCTEXT("AddNode", "Add Node"));
 					TArray<UEdGraphPin*> Pins;
-					NiagaraAction->CreateNode(Graph, Pins, InPosition);
+					NiagaraAction->CreateNode(Graph, Pins, FDeprecateSlateVector2D(InPosition));
 					return FReply::Handled();
 				}					
 			}
@@ -482,7 +571,7 @@ FReply SNiagaraScriptGraph::OnSpawnGraphNodeByShortcut(FInputChord InChord, cons
 	*/
 }
 
-FActionMenuContent SNiagaraScriptGraph::OnCreateActionMenu(UEdGraph* Graph, const FVector2D& Position, const TArray<UEdGraphPin*>& DraggedPins, bool bAutoExpandActionMenu, SGraphEditor::FActionMenuClosed OnClosed)
+FActionMenuContent SNiagaraScriptGraph::OnCreateActionMenu(UEdGraph* Graph, const FVector2f& Position, const TArray<UEdGraphPin*>& DraggedPins, bool bAutoExpandActionMenu, SGraphEditor::FActionMenuClosed OnClosed)
 {
 	FActionMenuContent Content;
 	
@@ -510,7 +599,7 @@ void SNiagaraScriptGraph::NodesPasted(const TSet<UEdGraphNode*>& PastedNodes)
 
 void SNiagaraScriptGraph::PositionPastedNodes(const TSet<UEdGraphNode*>& PastedNodes)
 {
-	FVector2D AvgNodePosition(0.0f, 0.0f);
+	FVector2f AvgNodePosition(0.0f, 0.0f);
 
 	for (UEdGraphNode* PastedNode : PastedNodes)
 	{
@@ -522,7 +611,7 @@ void SNiagaraScriptGraph::PositionPastedNodes(const TSet<UEdGraphNode*>& PastedN
 	AvgNodePosition.X *= InvNumNodes;
 	AvgNodePosition.Y *= InvNumNodes;
 
-	FVector2D PasteLocation = GraphEditor->GetPasteLocation();
+	FVector2f PasteLocation = GraphEditor->GetPasteLocation2f();
 	for (UEdGraphNode* PastedNode : PastedNodes)
 	{
 		PastedNode->NodePosX = (PastedNode->NodePosX - AvgNodePosition.X) + PasteLocation.X;
@@ -900,7 +989,7 @@ void SNiagaraScriptGraph::FocusGraphSearchBox()
 void SNiagaraScriptGraph::OnCreateComment()
 {
 	FNiagaraSchemaAction_NewComment CommentAction = FNiagaraSchemaAction_NewComment(GraphEditor);
-	if (CommentAction.PerformAction(ViewModel->GetGraph(), nullptr, GraphEditor->GetPasteLocation(), false))
+	if (CommentAction.PerformAction(ViewModel->GetGraph(), nullptr, GraphEditor->GetPasteLocation2f(), false))
 	{
 		ViewModel->GetGraph()->NotifyGraphNeedsRecompile();
 	}

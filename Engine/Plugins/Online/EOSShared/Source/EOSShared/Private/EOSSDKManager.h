@@ -63,9 +63,11 @@ public:
 	virtual void LogConnectInfo(const EOS_HPlatform Platform, const EOS_ProductUserId LoggedInAccount, int32 Indent = 0) const override;
 
 	virtual void AddCallbackObject(TUniquePtr<class FCallbackBase> CallbackObj) override;
+
+	virtual TSharedRef<IEOSFastTickLock> GetFastTickLock() override;
 	// End IEOSSDKManager
 
-	EOS_EResult Initialize();
+	virtual EOS_EResult Initialize();
 	void Shutdown();
 
 protected:
@@ -105,15 +107,17 @@ protected:
 	EOS_EApplicationStatus CachedApplicationStatus = EOS_EApplicationStatus::EOS_AS_Foreground;
 
 	friend struct FEOSPlatformHandle;
+	friend struct FEOSFastTickLock;
 
 	void OnConfigSectionsChanged(const FString& IniFilename, const TSet<FString>& SectionName);
 	void LoadConfig();
 	void ReleasePlatform(EOS_HPlatform PlatformHandle);
 	void ReleaseReleasedPlatforms();
-	void SetupTicker(bool bIgnoreConfigTickInterval = false);
+	void SetupTicker();
 	void OnLogVerbosityChanged(const FLogCategoryName& CategoryName, ELogVerbosity::Type OldVerbosity, ELogVerbosity::Type NewVerbosity);
 
 #if EOSSDK_RUNTIME_LOAD_REQUIRED
+	void LoadSDKHandle();
 	void* SDKHandle = nullptr;
 #endif
 
@@ -122,6 +126,8 @@ protected:
 
 	/** Are we currently initialized */
 	bool bInitialized = false;
+	/** Tracks if the render init has completed. */
+	bool bRenderReady = false;
 	/** Index of the last ticked platform, used for round-robin ticking when ConfigTickIntervalSeconds > 0 */
 	uint8 PlatformTickIdx = 0;
 	/** Created platforms actively ticking */
@@ -139,22 +145,25 @@ protected:
 	FString DefaultPlatformConfigName;
 	/** Cache of named platform handles that have been created. */
 	TMap<FString, TMap<FName, IEOSPlatformHandleWeakPtr>> PlatformHandles;
+	/** If this is set, then we should ignore the config tick rate and tick at full speed. */
+	TWeakPtr<IEOSFastTickLock> FastTickLock;
 
-	// Config
+	/** Begin Config */
 	/** Interval between platform ticks. 0 means we tick every frame. */
 	double ConfigTickIntervalSeconds = 0.f;
 
-	/** Tracks if the render init has completed. */
-	bool bRenderReady = false;
-
 	/** Whether or not the integrated platform options container will be set at platform creation time */
 	bool bEnablePlatformIntegration = false;
+
+	/** Whether or not to integrate with the overlay (forward inputs, set up renderer callbacks etc) */
+	bool bEnableOverlayIntegration = false;
 
 	/** Button combination to bring up the overlay (only used in certain platforms) */
 	EOS_UI_EInputStateButtonFlags InvokeOverlayButtonCombination;
 
 	/** Management flags passed on as options in integrated platform setup */
 	EOS_EIntegratedPlatformManagementFlags IntegratedPlatformManagementFlags = {};
+	/** End Config */
 };
 
 struct FEOSPlatformHandle : public IEOSPlatformHandle
@@ -166,6 +175,7 @@ struct FEOSPlatformHandle : public IEOSPlatformHandle
 
 	virtual ~FEOSPlatformHandle();
 	virtual void Tick() override;
+	virtual TSharedRef<IEOSFastTickLock> GetFastTickLock() override;
 
 	virtual FString GetConfigName() const override;
 	virtual FString GetOverrideCountryCode() const override;
@@ -183,6 +193,11 @@ struct FEOSPlatformHandle : public IEOSPlatformHandle
 
 	/* The name of the config used to instantiate this handle */
 	FString ConfigName;
+};
+
+struct FEOSFastTickLock : public IEOSFastTickLock
+{
+	virtual ~FEOSFastTickLock();
 };
 
 #endif // WITH_EOS_SDK

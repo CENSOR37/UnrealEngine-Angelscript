@@ -34,6 +34,7 @@
 #include "LegacyScreenPercentageDriver.h"
 #include "ScreenPass.h"
 #include "PostProcess/TemporalAA.h"
+#include "SceneRenderBuilder.h"
 
 class FComposeMeshEdgesPS : public FGlobalShader
 {
@@ -124,6 +125,19 @@ private:
 class FMeshEdgesViewFamilyData : public ISceneViewFamilyExtentionData
 {
 public:
+	~FMeshEdgesViewFamilyData()
+	{
+		if (WireframeColor)
+		{
+			WireframeColor->ReleaseResource();
+		}
+
+		if (WireframeDepth)
+		{
+			WireframeDepth->ReleaseResource();
+		}
+	}
+
 	inline static const TCHAR* const GSubclassIdentifier = TEXT("FMeshEdgesViewFamilyData");
 	virtual const TCHAR* GetSubclassIdentifier() const override
 	{
@@ -212,9 +226,6 @@ public:
 	: FSceneViewExtensionBase( AutoRegister )
 	{}
 
-	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) override {}
-	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override {}
-	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override {}
 	virtual void PostCreateSceneRenderer(const FSceneViewFamily& InViewFamily, ISceneRenderer* Renderer) override
 	{
 		RenderMeshEdges(static_cast<FSceneRenderer*>(Renderer)->ViewFamily);
@@ -265,42 +276,6 @@ void CopyViewFamily(const FSceneViewFamily& SrcViewFamily, FSceneViewFamily& Vie
 	}
 }
 
-void RenderMeshEdges_RenderThread(
-	FRHICommandListImmediate& RHICmdList,
-	FSceneRenderer* SceneRenderer,
-	FMeshEdgesViewFamilyData& MeshEdgesData,
-	bool bUseSceneColorTexture)
-{
-	MeshEdgesData.WireframeColor->InitResource(RHICmdList);
-	MeshEdgesData.WireframeDepth->InitResource(RHICmdList);
-
-	SceneRenderer->RenderThreadBegin(RHICmdList);
-
-	FUniformExpressionCacheAsyncUpdateScope AsyncUpdateScope;
-
-	// update any resources that needed a deferred update
-	FDeferredUpdateResource::UpdateResources(RHICmdList);
-
-	FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("MeshEdges"), ERDGBuilderFlags::Parallel);
-	{
-		RDG_EVENT_SCOPE(GraphBuilder, "RenderMeshEdges_RenderThread");
-
-		// Render the scene normally
-		{
-			RDG_RHI_EVENT_SCOPE(GraphBuilder, RenderScene);
-			SceneRenderer->Render(GraphBuilder);
-		}
-	}
-	GraphBuilder.Execute();
-	
-	for (const FViewInfo& ViewInfo : SceneRenderer->Views)
-	{
-		MeshEdgesData.ViewRects.Emplace(ViewInfo.ViewRect);
-	}
-
-	SceneRenderer->RenderThreadEnd(RHICmdList);
-}
-
 void RenderMeshEdges(FSceneViewFamily& ViewFamily)
 {
 	if (!ViewFamily.EngineShowFlags.MeshEdges || ViewFamily.EngineShowFlags.HitProxies)
@@ -339,6 +314,7 @@ void RenderMeshEdges(FSceneViewFamily& ViewFamily)
 		WireframeShowFlags.SetDecals(false);
 		WireframeShowFlags.SetAtmosphere(false);
 		WireframeShowFlags.SetPostProcessing(false);
+		WireframeShowFlags.SetCompositeDebugPrimitives(false);
 		WireframeShowFlags.SetCompositeEditorPrimitives(false);
 		WireframeShowFlags.SetGrid(false);
 		WireframeShowFlags.SetShaderPrint(false);
@@ -369,7 +345,9 @@ void RenderMeshEdges(FSceneViewFamily& ViewFamily)
 
 	Settings.OnBeforeWireframeRender(CaptureViewFamily);
 
-	FSceneRenderer* SceneRenderer = FSceneRenderer::CreateSceneRenderer(&CaptureViewFamily, nullptr);
+	FSceneRenderBuilder SceneRenderBuilder(ViewFamily.Scene);
+
+	FSceneRenderer* SceneRenderer = SceneRenderBuilder.CreateSceneRenderer(&CaptureViewFamily);
 
 	for (const FSceneViewExtensionRef& Extension : CaptureViewFamily.ViewExtensions)
 	{
@@ -388,10 +366,25 @@ void RenderMeshEdges(FSceneViewFamily& ViewFamily)
 		}
 	}
 
-	ENQUEUE_RENDER_COMMAND(CaptureCommand)(
-		[SceneRenderer, ViewFamilyData](FRHICommandListImmediate& RHICmdList)
+	ON_SCOPE_EXIT
 	{
-		RenderMeshEdges_RenderThread(RHICmdList, SceneRenderer, *ViewFamilyData, true);
+		SceneRenderBuilder.Execute();
+	};
+
+	SceneRenderBuilder.AddRenderer(SceneRenderer, TEXT("RenderMeshEdges"),
+		[ViewFamilyData] (FRDGBuilder& GraphBuilder, const FSceneRenderFunctionInputs& Inputs)
+	{
+		ViewFamilyData->WireframeColor->InitResource(GraphBuilder.RHICmdList);
+		ViewFamilyData->WireframeDepth->InitResource(GraphBuilder.RHICmdList);
+
+		Inputs.Renderer->Render(GraphBuilder, Inputs.SceneUpdateInputs);
+
+		for (const FViewInfo& ViewInfo : Inputs.Renderer->Views)
+		{
+			ViewFamilyData->ViewRects.Emplace(ViewInfo.ViewRect);
+		}
+
+		return true;
 	});
 }
 
@@ -459,14 +452,5 @@ void ComposeMeshEdges(FRDGBuilder& GraphBuilder,
 	FRHIDepthStencilState* DepthStencilState = TStaticDepthStencilState<true, CF_DepthNearOrEqual>::GetRHI();
 
 	FPixelShaderUtils::AddFullscreenPass(GraphBuilder, View.ShaderMap, RDG_EVENT_NAME("ComposeMeshEdges"), PixelShader, PassParameters, Viewport, BlendState, nullptr, DepthStencilState);
-	
-	if (View.IsLastInFamily())
-	{
-		GraphBuilder.AddPostExecuteCallback([&WireframeTextureColor, &WireframeTextureDepth]
-			{
-				WireframeTextureColor.ReleaseResource();
-				WireframeTextureDepth.ReleaseResource();
-			});
-	}
 }
 

@@ -5,15 +5,12 @@
 using SHGetKnownFolderPathFunc = HRESULT(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE hToken, PWSTR* ppszPath);
 SHGetKnownFolderPathFunc* True_SHGetKnownFolderPath;
 
-BOOL Detoured_SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE hToken, PWSTR* ppszPath)
+HRESULT Detoured_SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE hToken, PWSTR* ppszPath)
 {
 	if (g_runningRemote)
 	{
 		UBA_ASSERT(hToken == NULL);
-		TimerScope ts(g_stats.getFullFileName);
-		SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-		BinaryWriter writer;
-		writer.WriteByte(MessageType_SHGetKnownFolderPath);
+		RPC_MESSAGE(SHGetKnownFolderPath, getFullFileName)
 		writer.WriteBytes(&rfid, sizeof(KNOWNFOLDERID));
 		writer.WriteU32(dwFlags);
 		writer.Flush();
@@ -26,6 +23,9 @@ BOOL Detoured_SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE 
 			reader.ReadString(path);
 			u32 memSize = (path.count+1)*2;
 			void* mem = CoTaskMemAlloc(memSize);
+			UBA_ASSERT(mem);
+			if (!mem)
+				return E_FAIL;
 			memcpy(mem, path.data, memSize);
 			*ppszPath = (PWSTR)mem;
 		}

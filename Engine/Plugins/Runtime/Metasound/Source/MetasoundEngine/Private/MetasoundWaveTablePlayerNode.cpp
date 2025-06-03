@@ -111,8 +111,8 @@ namespace Metasound
 			
 			const FInputVertexInterfaceData& InputData = InParams.InputData;
 
-			FWaveTableBankAssetReadRef InWaveTableBankReadRef = InputData.GetOrConstructDataReadReference<FWaveTableBankAsset>("WaveTableBank");
-			FInt32ReadRef InIndexReadRef = InputData.GetOrConstructDataReadReference<int32>("Index");
+			FWaveTableBankAssetReadRef InWaveTableBankReadRef = InputData.GetOrCreateDefaultDataReadReference<FWaveTableBankAsset>("WaveTableBank", InParams.OperatorSettings);
+			FInt32ReadRef InIndexReadRef = InputData.GetOrCreateDefaultDataReadReference<int32>("Index", InParams.OperatorSettings);
 			FTriggerReadRef InPlayReadRef = InputData.GetOrCreateDefaultDataReadReference<FTrigger>("Play", InParams.OperatorSettings);
 			FTriggerReadRef InStopReadRef = InputData.GetOrCreateDefaultDataReadReference<FTrigger>("Stop", InParams.OperatorSettings);
 			FTriggerReadRef InSyncReadRef = InputData.GetOrCreateDefaultDataReadReference<FTrigger>("Sync", InParams.OperatorSettings);
@@ -178,24 +178,8 @@ namespace Metasound
 
 		virtual void BindOutputs(FOutputVertexInterfaceData& InOutVertexData) override
 		{
-			InOutVertexData.BindReadVertex("MonoOut", TDataReadReference<FAudioBuffer>(OutBufferWriteRef));
-			InOutVertexData.BindReadVertex("OnFinished", TDataReadReference<FTrigger>(OutOnFinishedRef));
-		}
-
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
+			InOutVertexData.BindReadVertex("MonoOut", OutBufferWriteRef);
+			InOutVertexData.BindReadVertex("OnFinished", OutOnFinishedRef);
 		}
 
 		void Execute()
@@ -347,17 +331,7 @@ namespace Metasound
 		TDataWriteReference<FTrigger> OutOnFinishedRef;
 	};
 
-	class FMetaSoundWaveTablePlayerNode : public FNodeFacade
-	{
-	public:
-		FMetaSoundWaveTablePlayerNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FMetaSoundWaveTablePlayerNodeOperator>())
-		{
-		}
-
-		virtual ~FMetaSoundWaveTablePlayerNode() = default;
-	};
-
+	using FMetaSoundWaveTablePlayerNode = TNodeFacade<FMetaSoundWaveTablePlayerNodeOperator>;
 	METASOUND_REGISTER_NODE(FMetaSoundWaveTablePlayerNode)
 } // namespace Metasound
 

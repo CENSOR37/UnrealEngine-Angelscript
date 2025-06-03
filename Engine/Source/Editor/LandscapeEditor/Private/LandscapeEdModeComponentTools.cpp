@@ -331,6 +331,9 @@ public:
 
 			Cache.SetCachedData(X1, Y1, X2, Y2, Data);
 			Cache.Flush();
+
+			// Dirty any runtime virtual textures that our landscape components write to.
+			LandscapeInfo->DirtyRuntimeVirtualTextureForLandscapeArea(X1, Y1, X2, Y2);
 		}
 	}
 
@@ -533,104 +536,6 @@ public:
 // FLandscapeToolAddComponent
 //
 
-namespace
-{
-	void AddComponents(ULandscapeInfo* LandscapeInfo, ULandscapeSubsystem* LandscapeSubsystem, const TArray<FIntPoint>& ComponentCoordinates)
-	{
-		TArray<ULandscapeComponent*> NewComponents;
-		LandscapeInfo->Modify();
-		for (const auto& ComponentCoordinate : ComponentCoordinates)
-		{
-			ULandscapeComponent* LandscapeComponent = LandscapeInfo->XYtoComponentMap.FindRef(ComponentCoordinate);
-			if (LandscapeComponent)
-			{
-				continue;
-			}
-
-			// Add New component...
-			FIntPoint ComponentBase = ComponentCoordinate * LandscapeInfo->ComponentSizeQuads;
-
-			ALandscapeProxy* LandscapeProxy = LandscapeSubsystem->FindOrAddLandscapeProxy(LandscapeInfo, ComponentBase);
-			if (!LandscapeProxy)
-			{
-				continue;
-			}
-
-			LandscapeComponent = NewObject<ULandscapeComponent>(LandscapeProxy, NAME_None, RF_Transactional);
-			NewComponents.Add(LandscapeComponent);
-			LandscapeComponent->Init(
-				ComponentBase.X, ComponentBase.Y,
-				LandscapeProxy->ComponentSizeQuads,
-				LandscapeProxy->NumSubsections,
-				LandscapeProxy->SubsectionSizeQuads
-			);
-
-			TArray<FColor> HeightData;
-			const int32 ComponentVerts = (LandscapeComponent->SubsectionSizeQuads + 1) * LandscapeComponent->NumSubsections;
-			HeightData.Empty(FMath::Square(ComponentVerts));
-			HeightData.AddZeroed(FMath::Square(ComponentVerts));
-			LandscapeComponent->InitHeightmapData(HeightData, true);
-			LandscapeComponent->UpdateMaterialInstances();
-
-			LandscapeInfo->XYtoComponentMap.Add(ComponentCoordinate, LandscapeComponent);
-			LandscapeInfo->XYtoAddCollisionMap.Remove(ComponentCoordinate);
-		}
-
-		// Need to register to use general height/xyoffset data update
-		for (int32 Idx = 0; Idx < NewComponents.Num(); Idx++)
-		{
-			NewComponents[Idx]->RegisterComponent();
-		}
-
-		const bool bHasXYOffset = false;
-		ALandscape* Landscape = LandscapeInfo->LandscapeActor.Get();
-
-		bool bHasLandscapeLayersContent = Landscape && Landscape->HasLayersContent();
-
-		if (bHasLandscapeLayersContent)
-		{
-			Landscape->RequestLayersInitialization();
-		}
-
-		for (ULandscapeComponent* NewComponent : NewComponents)
-		{
-			if (bHasLandscapeLayersContent)
-			{
-				TArray<ULandscapeComponent*> ComponentsUsingHeightmap;
-				ComponentsUsingHeightmap.Add(NewComponent);
-
-				for (const FLandscapeLayer& Layer : Landscape->GetLayers())
-				{
-					// Since we do not share heightmap when adding new component, we will provided the required array, but they will only be used for 1 component
-					TMap<UTexture2D*, UTexture2D*> CreatedHeightmapTextures;
-					NewComponent->AddDefaultLayerData(Layer.Guid, ComponentsUsingHeightmap, CreatedHeightmapTextures);
-				}
-			}
-
-			// Update Collision
-			NewComponent->UpdateCachedBounds();
-			NewComponent->UpdateBounds();
-			NewComponent->MarkRenderStateDirty();
-
-			if (!bHasLandscapeLayersContent)
-			{
-				ULandscapeHeightfieldCollisionComponent* CollisionComp = NewComponent->GetCollisionComponent();
-				if (CollisionComp && !bHasXYOffset)
-				{
-					CollisionComp->MarkRenderStateDirty();
-					CollisionComp->RecreateCollision();
-				}
-			}
-		}
-
-		if (Landscape)
-		{
-			GEngine->BroadcastOnActorMoved(Landscape);
-		}
-
-	}
-}
-
 class FLandscapeToolStrokeAddComponent : public FLandscapeToolStrokeBase
 {
 	using Super = FLandscapeToolStrokeBase;
@@ -688,6 +593,7 @@ public:
 
 			UWorld* World = ViewportClient->GetScene()->GetWorld();
 			
+			TArray<ALandscapeProxy*> ModifiedProxies;
 			TArray<ULandscapeComponent*> NewComponents;
 			LandscapeInfo->Modify();
 			ULandscapeSubsystem* LandscapeSubsystem = World->GetSubsystem<ULandscapeSubsystem>();
@@ -701,8 +607,7 @@ public:
 						// Add New component...
 						FIntPoint ComponentBase = FIntPoint(ComponentIndexX, ComponentIndexY)* LandscapeInfo->ComponentSizeQuads;
 
-						ALandscapeProxy* LandscapeProxy = LandscapeSubsystem->FindOrAddLandscapeProxy(LandscapeInfo, ComponentBase);
-						if (LandscapeProxy)
+						if (ALandscapeProxy* LandscapeProxy = LandscapeSubsystem->FindOrAddLandscapeProxy(LandscapeInfo, ComponentBase))
 						{
 							LandscapeComponent = NewObject<ULandscapeComponent>(LandscapeProxy, NAME_None, RF_Transactional);
 							NewComponents.Add(LandscapeComponent);
@@ -722,6 +627,8 @@ public:
 
 							LandscapeInfo->XYtoComponentMap.Add(FIntPoint(ComponentIndexX, ComponentIndexY), LandscapeComponent);
 							LandscapeInfo->XYtoAddCollisionMap.Remove(FIntPoint(ComponentIndexX, ComponentIndexY));
+
+							ModifiedProxies.AddUnique(LandscapeProxy);
 						}
 					}
 				}
@@ -760,11 +667,11 @@ public:
 					TArray<ULandscapeComponent*> ComponentsUsingHeightmap;
 					ComponentsUsingHeightmap.Add(NewComponent);
 
-					for (const FLandscapeLayer& Layer : Landscape->GetLayers())
+					for (const ULandscapeEditLayerBase* EditLayer : Landscape->GetEditLayersConst())
 					{
-						// Since we do not share heightmap when adding new component, we will provided the required array, but they will only be used for 1 component
+						// Since we do not share heightmap when adding new component, we will provide the required array, but they will only be used for 1 component
 						TMap<UTexture2D*, UTexture2D*> CreatedHeightmapTextures;
-						NewComponent->AddDefaultLayerData(Layer.Guid, ComponentsUsingHeightmap, CreatedHeightmapTextures);
+						NewComponent->AddDefaultLayerData(EditLayer->GetGuid(), ComponentsUsingHeightmap, CreatedHeightmapTextures);
 					}
 				}
 
@@ -782,73 +689,6 @@ public:
 						CollisionComp->RecreateCollision();
 					}
 				}
-
-				TMap<ULandscapeLayerInfoObject*, int32> NeighbourLayerInfoObjectCount;
-
-				{
-					const FLandscapeLayer* LandscapeLayer = Landscape ? Landscape->GetLayerConst(0) : nullptr;
-					FScopedSetLandscapeEditingLayer Scope(Landscape, LandscapeLayer ? LandscapeLayer->Guid : FGuid(), [=] { });
-
-					// Cover 9 tiles around us to determine which object should we use by default
-					for (int32 ComponentIndexX = ComponentIndexX1 - 1; ComponentIndexX <= ComponentIndexX2 + 1; ++ComponentIndexX)
-					{
-						for (int32 ComponentIndexY = ComponentIndexY1 - 1; ComponentIndexY <= ComponentIndexY2 + 1; ++ComponentIndexY)
-						{
-							ULandscapeComponent* NeighbourComponent = LandscapeInfo->XYtoComponentMap.FindRef(FIntPoint(ComponentIndexX, ComponentIndexY));
-
-							if (NeighbourComponent != nullptr && NeighbourComponent != NewComponent)
-							{
-								ULandscapeInfo* NeighbourLandscapeInfo = NeighbourComponent->GetLandscapeInfo();
-
-								for (int32 i = 0; i < NeighbourLandscapeInfo->Layers.Num(); ++i)
-								{
-									ULandscapeLayerInfoObject* NeighbourLayerInfo = NeighbourLandscapeInfo->Layers[i].LayerInfoObj;
-
-									if (NeighbourLayerInfo != nullptr)
-									{
-										TArray<uint8> WeightmapTextureData;
-
-										FLandscapeComponentDataInterface DataInterface(NeighbourComponent);
-										DataInterface.GetWeightmapTextureData(NeighbourLayerInfo, WeightmapTextureData, true);
-
-										if (WeightmapTextureData.Num() > 0)
-										{
-											int32* Count = NeighbourLayerInfoObjectCount.Find(NeighbourLayerInfo);
-
-											if (Count == nullptr)
-											{
-												Count = &NeighbourLayerInfoObjectCount.Add(NeighbourLayerInfo, 1);
-											}
-
-											for (uint8 Value : WeightmapTextureData)
-											{
-												(*Count) += Value;
-											}
-										}
-									}
-								}
-							}
-						}
-					}
-
-					int32 BestLayerInfoObjectCount = 0;
-					ULandscapeLayerInfoObject* BestLayerInfoObject = nullptr;
-
-					for (auto& LayerInfoObjectCount : NeighbourLayerInfoObjectCount)
-					{
-						if (LayerInfoObjectCount.Value > BestLayerInfoObjectCount)
-						{
-							BestLayerInfoObjectCount = LayerInfoObjectCount.Value;
-							BestLayerInfoObject = LayerInfoObjectCount.Key;
-						}
-					}
-
-					if (BestLayerInfoObject != nullptr)
-					{
-						FLandscapeEditDataInterface LandscapeEdit(LandscapeInfo);
-						NewComponent->FillLayer(BestLayerInfoObject, LandscapeEdit);
-					}
-				}				
 			}
 
 			// Add/update "add collision" around the newly added components
@@ -891,6 +731,12 @@ public:
 						LandscapeInfo->UpdateAddCollision(FIntPoint(ComponentIndexX, ComponentIndexY));
 					}
 				}
+			}
+
+			for (ALandscapeProxy* ModifiedProxy : ModifiedProxies)
+			{
+				// Make sure the proxy has an appropriate value for bHasLayersContent after this component creation : 
+				ModifiedProxy->UpdateCachedHasLayersContent();
 			}
 
 			if (Landscape)
@@ -1556,7 +1402,6 @@ public:
 						{
 							LayerSettings.Owner = LandscapeInfo->GetLandscapeProxy(); // this isn't strictly accurate, but close enough
 							LayerSettings.LayerInfoObj = LayerInfo;
-							LayerSettings.bValid = true;
 						}
 					}
 				}
@@ -1771,6 +1616,9 @@ public:
 				Cache.SetCachedData(X1, Y1, X2, Y2, Data);
 				Cache.Flush();
 			}
+
+			// Dirty any runtime virtual textures that our landscape components write to.
+			LandscapeInfo->DirtyRuntimeVirtualTextureForLandscapeArea(X1, Y1, X2, Y2);
 
 			GEngine->BroadcastLevelActorListChanged();
 		}

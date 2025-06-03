@@ -229,7 +229,19 @@ bool UGeometryCacheTrackStreamable::EndCoding()
 				FVisibilitySample Sample(ImportVisibilitySamples[SampleIndex].Value);
 				Sample.Range = VisibilityRange;
 				VisibilitySamples.Add(Sample);
+
+				bVisible = ImportVisibilitySamples[SampleIndex].Value;
+				RangeStart = VisibilityRange.GetUpperBoundValue();	
 			}
+		}
+
+		// Make sure the range of all visibility samples covers the entire track duration
+		if (RangeStart < Samples.Last().SampleTime)
+		{
+			TRange<float> VisibilityRange(RangeStart, Samples.Last().SampleTime);
+			FVisibilitySample Sample(bVisible);
+			Sample.Range = VisibilityRange;
+			VisibilitySamples.Add(Sample);	
 		}
 	}
 	else
@@ -623,7 +635,6 @@ void FGeometryCacheTrackStreamableRenderResource::ReleaseRHI()
 bool FGeometryCacheTrackStreamableRenderResource::UpdateMeshData(float Time, bool bLooping, int32& InOutMeshSampleIndex, FGeometryCacheMeshData& OutMeshData)
 {
 	int32 InMeshIndex = InOutMeshSampleIndex;
-	float TimeNonLooping = (bLooping) ? GeometyCacheHelpers::WrapAnimationTime(Time, Track->Duration) : Time;
 	int32 SampleIndexToDecode = Track->FindSampleIndexFromTime(Time, bLooping);
 	if (SampleIndexToDecode == InOutMeshSampleIndex)
 	{

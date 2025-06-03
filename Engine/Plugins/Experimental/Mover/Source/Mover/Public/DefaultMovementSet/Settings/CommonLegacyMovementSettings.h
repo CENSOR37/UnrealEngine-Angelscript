@@ -9,14 +9,20 @@
 /**
  * CommonLegacyMovementSettings: collection of settings that are shared between several of the legacy movement modes
  */ 
-UCLASS(BlueprintType)
-class MOVER_API UCommonLegacyMovementSettings : public UObject, public IMovementSettingsInterface
+UCLASS(MinimalAPI, BlueprintType)
+class UCommonLegacyMovementSettings : public UObject, public IMovementSettingsInterface
 {
 	GENERATED_BODY()
 
 	virtual FString GetDisplayName() const override { return GetName(); }
 
 public:
+	/**
+	 * If true, the actor will remain upright with gravity despite any rotation applied to the actor
+	 */
+	UPROPERTY(Category="General", EditAnywhere, BlueprintReadWrite)
+	bool bShouldRemainVertical = true;
+	
 	// What movement mode to use when on the ground.
 	UPROPERTY(Category="General", EditAnywhere, BlueprintReadWrite)
 	FName GroundMovementModeName = DefaultModeNames::Walking;
@@ -45,6 +51,14 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="General", meta = (ClampMin = "0", UIMin = "0", ForceUnits = "cm/s"))
 	float MaxSpeed = 800.f;
 
+	/**
+	 * Should use acceleration for velocity based movement intent?
+	 * If true, acceleration is applied when using velocity input to reach the target velocity.
+	 * If false, velocity is set directly, disregarding acceleration.
+	 */
+	UPROPERTY(Category="General", EditAnywhere, BlueprintReadWrite, AdvancedDisplay)
+	bool bUseAccelerationForVelocityMove = true;
+	
 	/**
 	 * Setting that affects movement control. Higher values allow faster changes in direction. This can be used to simulate slippery
 	 * surfaces such as ice or oil by lowering the value (possibly based on the material the actor is standing on).

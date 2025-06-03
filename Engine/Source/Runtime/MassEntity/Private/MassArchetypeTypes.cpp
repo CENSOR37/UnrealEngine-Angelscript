@@ -3,19 +3,58 @@
 #include "MassArchetypeTypes.h"
 #include "MassEntityManager.h"
 #include "MassArchetypeData.h"
-#include "MassCommandBuffer.h"
 #include "MassEntityUtils.h"
+#include "Containers/StridedView.h"
+#include "MassTestableEnsures.h"
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // FMassArchetypeHandle
-
+//-----------------------------------------------------------------------------
 uint32 GetTypeHash(const FMassArchetypeHandle& Instance)
 {
 	return GetTypeHash(Instance.DataPtr.Get());
 }
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
+// FMassArchetypeVersionedHandle
+//-----------------------------------------------------------------------------
+FMassArchetypeVersionedHandle::FMassArchetypeVersionedHandle(const FMassArchetypeHandle& InHandle)
+	: ArchetypeHandle(InHandle)
+	, HandleVersion(ArchetypeHandle.IsValid() ? ArchetypeHandle.DataPtr->GetEntityOrderVersion() : 0)
+{
+}
+
+FMassArchetypeVersionedHandle::FMassArchetypeVersionedHandle(FMassArchetypeHandle&& InHandle)
+	: ArchetypeHandle(Forward<FMassArchetypeHandle>(InHandle))
+	, HandleVersion(ArchetypeHandle.IsValid() ? ArchetypeHandle.DataPtr->GetEntityOrderVersion() : 0)
+{
+}
+
+bool FMassArchetypeVersionedHandle::IsUpToDate() const
+{
+	return ArchetypeHandle.IsValid() && (ArchetypeHandle.DataPtr->GetEntityOrderVersion() == HandleVersion);
+}
+
+//-----------------------------------------------------------------------------
 // FMassArchetypeEntityCollection 
+//-----------------------------------------------------------------------------
+FORCEINLINE FMassArchetypeEntityCollection::FArchetypeEntityRange FMassArchetypeEntityCollection::CreateRangeForEntity(const FMassArchetypeHandle& InArchetype, const FMassEntityHandle EntityHandle)
+{
+	if (const FMassArchetypeData* ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandle(InArchetype))
+	{
+		const int32* TrueIndexPtr = ArchetypeData->GetInternalIndexForEntity(EntityHandle.Index);
+		check(TrueIndexPtr);
+		const int32 TrueIndex = *TrueIndexPtr;
+		checkf(TrueIndex >= 0, TEXT("Negative values are unexpected here"));
+
+		const int32 NumEntitiesPerChunk = ArchetypeData->GetNumEntitiesPerChunk();
+		const int32 ChunkIndex = TrueIndex / NumEntitiesPerChunk;
+		const int32 SubchunkStart = TrueIndex % NumEntitiesPerChunk;
+		return FArchetypeEntityRange(ChunkIndex, SubchunkStart, 1);
+	}
+
+	return FArchetypeEntityRange(0, EntityHandle.Index, 1);
+}
 
 FMassArchetypeEntityCollection::FMassArchetypeEntityCollection(const FMassArchetypeHandle& InArchetype, TConstArrayView<FMassEntityHandle> InEntities, EDuplicatesHandling DuplicatesHandling)
 	: Archetype(InArchetype)
@@ -24,9 +63,13 @@ FMassArchetypeEntityCollection::FMassArchetypeEntityCollection(const FMassArchet
 	{
 		return;
 	}
+	if (InEntities.Num() == 1)
+	{
+		Ranges.Add(CreateRangeForEntity(InArchetype, InEntities[0]));
+		return;
+	}
 
 	const FMassArchetypeData* ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandle(InArchetype);
-	const int32 NumEntitiesPerChunk = ArchetypeData ? ArchetypeData->GetNumEntitiesPerChunk() : MAX_int32;
 
 	// InEntities has a real chance of not being sorted by AbsoluteIndex. We gotta fix that to optimize how we process the data 
 	TArray<int32> TrueIndices;
@@ -101,6 +144,18 @@ FMassArchetypeEntityCollection::FMassArchetypeEntityCollection(const FMassArchet
 	}
 
 	BuildEntityRanges(MakeStridedView<const int32>(TrueIndices));
+}
+
+FMassArchetypeEntityCollection::FMassArchetypeEntityCollection(const FMassArchetypeHandle& InArchetype, const FMassEntityHandle EntityHandle)
+	: Ranges({CreateRangeForEntity(InArchetype, EntityHandle)})
+	, Archetype(InArchetype)
+{	
+}
+
+FMassArchetypeEntityCollection::FMassArchetypeEntityCollection(FMassArchetypeHandle&& InArchetype, const FMassEntityHandle EntityHandle)
+	: Ranges({CreateRangeForEntity(InArchetype, EntityHandle)})
+	, Archetype(MoveTemp(InArchetype))
+{	
 }
 
 void FMassArchetypeEntityCollection::BuildEntityRanges(TStridedView<const int32> TrueIndices)
@@ -188,9 +243,66 @@ bool FMassArchetypeEntityCollection::IsSame(const FMassArchetypeEntityCollection
 	return true;
 }
 
-//////////////////////////////////////////////////////////////////////
-// FMassArchetypeEntityCollectionWithPayload
+bool FMassArchetypeEntityCollection::ExportEntityHandles(TArray<FMassEntityHandle>& InOutHandles) const
+{
+	if (Ranges.IsEmpty())
+	{
+		return false;
+	}
 
+	const int32 InOutHandlesStartingNum = InOutHandles.Num();
+	const FMassArchetypeData* ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandle(Archetype);
+	if (testableEnsureMsgf(ArchetypeData, TEXT("This operation is supported only for collections containing created entities (i.e. not 'reserved'")))
+	{
+		testableCheckfReturn(IsUpToDate(), return false, TEXT("The entity collection is out of date. Unable to reliably generate handle list."));
+
+		ArchetypeData->ExportEntityHandles(Ranges, InOutHandles);
+		ensureMsgf(InOutHandlesStartingNum != InOutHandles.Num(), TEXT("Exporting non-empty ranges resulted in no entity handles"));
+	}
+
+	return InOutHandlesStartingNum != InOutHandles.Num();
+}
+
+bool FMassArchetypeEntityCollection::DoesContainOverlappingRanges(FConstEntityRangeArrayView Ranges)
+{
+	for (int RangeIndex = 1; RangeIndex < Ranges.Num(); ++RangeIndex) 
+	{
+		if (Ranges[RangeIndex-1].IsOverlapping(Ranges[RangeIndex]))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+#if WITH_MASSENTITY_DEBUG
+int32 FMassArchetypeEntityCollection::DebugCountEntities() const
+{
+	int32 EntitiesCount = 0;
+
+	if (const FMassArchetypeData* ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandle(Archetype))
+	{
+		for (const FArchetypeEntityRange& Range : Ranges)
+		{
+			EntitiesCount += ArchetypeData->CalculateRangeLength(Range);
+		}
+	}
+	else
+	{
+		for (const FArchetypeEntityRange& Range : Ranges)
+		{
+			ensureAlwaysMsgf(Range.Length > 0, TEXT("Empty range length in archetype-less collection is unexpected. There's no way to determine what it means"));
+			EntitiesCount += Range.Length;
+		}
+	}
+
+	return EntitiesCount;
+}
+#endif // WITH_MASSENTITY_DEBUG
+
+//-----------------------------------------------------------------------------
+// FMassArchetypeEntityCollectionWithPayload
+//-----------------------------------------------------------------------------
 void FMassArchetypeEntityCollectionWithPayload::CreateEntityRangesWithPayload(const FMassEntityManager& EntityManager, const TConstArrayView<FMassEntityHandle> Entities
 	, const FMassArchetypeEntityCollection::EDuplicatesHandling DuplicatesHandling, FMassGenericPayloadView Payload
 	, TArray<FMassArchetypeEntityCollectionWithPayload>& OutEntityCollections)
@@ -362,4 +474,18 @@ FMassArchetypeEntityCollectionWithPayload::FMassArchetypeEntityCollectionWithPay
 	, PayloadSlice(InPayloadSlice)
 {
 	Entities.BuildEntityRanges(TrueIndices);
+}
+
+//-----------------------------------------------------------------------------
+// FMassEntityInChunkDataHandle
+//-----------------------------------------------------------------------------
+bool FMassEntityInChunkDataHandle::IsValid(const FMassArchetypeData* ArchetypeData) const
+{
+	return ArchetypeData != nullptr
+		&& ArchetypeData->IsValidHandle(*this);
+}
+
+bool FMassEntityInChunkDataHandle::IsValid(const FMassArchetypeHandle& ArchetypeHandle) const
+{
+	return IsValid(FMassArchetypeHelper::ArchetypeDataFromHandle(ArchetypeHandle));
 }

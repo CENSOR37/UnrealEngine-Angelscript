@@ -48,6 +48,7 @@
 #include "PropertyEditorModule.h"
 #include "NiagaraSettings.h"
 #include "NiagaraShaderModule.h"
+#include "NiagaraSystemEmitterState.h"
 
 #include "NiagaraDataInterfaceArray.h"
 #include "NiagaraDataInterfaceCurve.h"
@@ -57,8 +58,10 @@
 #include "NiagaraDataInterfaceColorCurve.h"
 #include "DataInterface/NiagaraDataInterfaceDataChannelRead.h"
 #include "DataInterface/NiagaraDataInterfaceDataChannelWrite.h"
+#include "DataInterface/NiagaraDataInterfaceDataTable.h"
 #include "DataInterface/NiagaraDataInterfaceMemoryBuffer.h"
 #include "DataInterface/NiagaraDataInterfaceSimpleCounter.h"
+#include "NiagaraDataInterfaceRenderTarget2D.h"
 #include "NiagaraDataInterfaceRenderTargetVolume.h"
 
 #include "ViewModels/NiagaraScriptViewModel.h"
@@ -122,6 +125,7 @@
 #include "Customizations/SimCache/NiagaraArraySimCacheVisualizer.h"
 #include "Customizations/SimCache/FNiagaraDataChannelSimCacheVisualizer.h"
 #include "Customizations/SimCache/NiagaraMemoryBufferSimCacheVisualizer.h"
+#include "Customizations/SimCache/NiagaraRenderTargetSimCacheVisualizer.h"
 #include "Customizations/SimCache/NiagaraRenderTargetVolumeSimCacheVisualizer.h"
 #include "Customizations/SimCache/NiagaraSimpleCounterSimCacheVisualizer.h"
 
@@ -178,10 +182,14 @@
 #include "NiagaraVolumeRendererProperties.h"
 
 #include "Engine/AssetManager.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyCommands.h"
 #include "Widgets/AssetBrowser/SNiagaraSelectedAssetDetails.h"
 #include "NiagaraRecentAndFavoritesManager.h"
+#include "Customizations/Stack/NiagaraStackObjectPropertyCustomization_StatelessModule_DynamicMaterialParameters.h"
+#include "Stateless/Modules/NiagaraStatelessModule_DynamicMaterialParameters.h"
 #include "Widgets/DataChannel/NiagaraDataChannelWizard.h"
+
+#include "TraversalCache/TraversalBuilder.h"
+#include "TraversalCache/TraversalCache.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraEditorModule)
 
@@ -219,6 +227,13 @@ static FAutoConsoleVariableRef CVarEnableCustomInlineDynamicInputFormats(
 	TEXT("fx.Niagara.EnableCustomInlineDynamicInputFormats"),
 	GbEnableCustomInlineDynamicInputFormats,
 	TEXT("If > 0 and experimental inline editors for dynamic input trees are enabled, custom formats which are defined on scripts will be applied.\n"),
+	ECVF_Default);
+
+int32 GbEnableTraversalCache = 0;
+static FAutoConsoleVariableRef CVarEnableTraversalCache(
+	TEXT("fx.Niagara.EnableTraversalCache"),
+	GbEnableTraversalCache,
+	TEXT("If > 0 the new traversal cache will be used to speed up utilities like GetStackFunctionInputs.\n"),
 	ECVF_Default);
 
 // this is required for gpu script compilation ticks
@@ -301,7 +316,7 @@ class FNiagaraEditorOnlyDataUtilities : public INiagaraEditorOnlyDataUtilities
 		return FNiagaraEditorUtilities::GetResolvedRuntimeInstanceForEditorDataInterfaceInstance(OwningSystem, EditorDataInterfaceInstance);
 	}
 
-	virtual FNiagaraSystemStateData GetSystemStateData(const UNiagaraSystem& System) const override
+	virtual TOptional<FNiagaraSystemStateData> GetSystemStateData(const UNiagaraSystem& System) const override
 	{
 		// All emitters must be stateless currently
 		// We can perhaps look at this again, but we always write Emitter.RandomSeed currently even with an empty script
@@ -309,7 +324,7 @@ class FNiagaraEditorOnlyDataUtilities : public INiagaraEditorOnlyDataUtilities
 		{
 			if ( EmitterHandle.GetIsEnabled() && EmitterHandle.GetEmitterMode() != ENiagaraEmitterMode::Stateless )
 			{
-				return FNiagaraSystemStateData();
+				return TOptional<FNiagaraSystemStateData>();
 			}
 		}
 
@@ -318,7 +333,7 @@ class FNiagaraEditorOnlyDataUtilities : public INiagaraEditorOnlyDataUtilities
 		const UNiagaraScriptSource* ScriptSource = Script ? Cast<UNiagaraScriptSource>(Script->GetLatestSource()) : nullptr;
 		if (!ScriptSource || !ScriptSource->NodeGraph)
 		{
-			return FNiagaraSystemStateData();
+			return TOptional<FNiagaraSystemStateData>();
 		}
 
 		// Look for update script nodes to see if it's possible to avoid running the update script
@@ -444,6 +459,26 @@ private:
 	TMap<const UScriptStruct*, FCreateGraphPin> TypeToCreatePinDelegateMap;
 	TMap<FName, FCreateGraphPin> MiscSubCategoryToCreatePinDelegateMap;
 };
+
+void FNiagaraStackObjectCustomizationRegistry::RegisterStackObjectCustomization(UClass& Class, FOnGetStackObjectCustomizationInstance CustomizationFactory)
+{
+	Customizations.Add(&Class) = CustomizationFactory.Execute();
+}
+
+void FNiagaraStackObjectCustomizationRegistry::UnregisterStackObjectCustomization(UClass& Class)
+{
+	Customizations.Remove(&Class);
+}
+
+TSharedPtr<const FNiagaraStackObjectPropertyCustomization> FNiagaraStackObjectCustomizationRegistry::GetCustomizationForStackObject(UNiagaraStackObject& StackObject)
+{
+	if(Customizations.Contains(StackObject.GetObject()->GetClass()))
+	{
+		return Customizations[StackObject.GetObject()->GetClass()];
+	}
+
+	return nullptr;
+}
 
 FNiagaraEditorModule::FNiagaraEditorModule() 
 	: SequencerSettings(nullptr)
@@ -1066,6 +1101,12 @@ void FNiagaraEditorModule::StartupModule()
 
 	UNiagaraAssetBrowserConfig::Initialize();
 
+	// We have to call shutdown before the exit actually happens to be able to save to disk
+	FEditorDelegates::OnEditorPreExit.AddLambda([]()
+	{
+		UNiagaraFavoriteActionsConfig::Shutdown();
+	});
+	
 	FNiagaraAssetDetailDatabase::Init();
 
 	TempPackage = NewObject<UPackage>(nullptr, TEXT("/Temp/NiagaraEditor"), RF_Transient);
@@ -1292,6 +1333,8 @@ void FNiagaraEditorModule::StartupModule()
 	//Register Stack Object Issue Generators.
 	RegisterStackIssueGenerator(FNiagaraPlatformSet::StaticStruct()->GetFName(), new FNiagaraPlatformSetIssueGenerator());
 
+	RegisterDefaultStackObjectCustomizations();
+	
 	NiagaraEditorMenuHelpers::RegisterToolMenus();
 	NiagaraEditorMenuHelpers::RegisterMenuExtensions();
 
@@ -1302,7 +1345,6 @@ void FNiagaraEditorModule::StartupModule()
 		FConsoleCommandDelegate::CreateRaw(this, &FNiagaraEditorModule::ReinitializeStyle));
 
 	FNiagaraEditorCommands::Register();
-	FNiagaraHierarchyEditorCommands::Register();
 
 	NiagaraComponentBroker = MakeShareable(new FNiagaraComponentBroker);
 	FComponentAssetBrokerage::RegisterBroker(NiagaraComponentBroker, UNiagaraComponent::StaticClass(), true, true);
@@ -1551,6 +1593,7 @@ void FNiagaraEditorModule::StartupModule()
 	// Register sim cache visualizers
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceDataChannelWrite::StaticClass(), MakeShared<FNiagaraDataChannelSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceMemoryBuffer::StaticClass(), MakeShared<FNiagaraMemoryBufferSimCacheVisualizer>());
+	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceRenderTarget2D::StaticClass(), MakeShared<FNiagaraRenderTargetSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceRenderTargetVolume::StaticClass(), MakeShared<FNiagaraRenderTargetVolumeSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceSimpleCounter::StaticClass(), MakeShared<FNiagaraSimpleCounterSimCacheVisualizer>());
 	for (TObjectIterator<UClass> It; It; ++It)
@@ -1572,10 +1615,14 @@ void FNiagaraEditorModule::StartupModule()
 	//Register node action providers for data interface functions.
 	INiagaraDataInterfaceNodeActionProvider::Register<UNiagaraDataInterfaceDataChannelWrite, FNiagaraDataInterfaceNodeActionProvider_DataChannelWrite>();
 	INiagaraDataInterfaceNodeActionProvider::Register<UNiagaraDataInterfaceDataChannelRead, FNiagaraDataInterfaceNodeActionProvider_DataChannelRead>();
+	INiagaraDataInterfaceNodeActionProvider::Register<UNiagaraDataInterfaceDataTable, FNiagaraDataInterfaceNodeActionProvider_DataTable>();
 
 	FAssetCompilingManager::Get().RegisterManager(&FNiagaraSystemCompilingManager::Get());
 	ILevelSequenceModule& LevelSequenceModule = FModuleManager::LoadModuleChecked<ILevelSequenceModule>("LevelSequence");
 	DefaultTrackHandle = LevelSequenceModule.OnNewActorTrackAdded().AddStatic(&FNiagaraSystemTrackEditor::AddDefaultSystemTracks);
+
+	TraversalCache = MakeShared<UE::Niagara::TraversalCache::FTraversalCache>();
+	TraversalCache->Initialize();
 }
 
 void FNiagaraEditorModule::ShutdownModule()
@@ -1706,6 +1753,8 @@ void FNiagaraEditorModule::ShutdownModule()
 	GraphDataCache.Reset();
 
 	FAssetCompilingManager::Get().UnregisterManager(&FNiagaraSystemCompilingManager::Get());
+
+	TraversalCache.Reset();
 }
 
 void FNiagaraEditorModule::OnPostEngineInit()
@@ -2156,11 +2205,12 @@ void FNiagaraEditorModule::RegisterDefaultRendererFactories()
 		FNiagaraRendererCreationInfo::FRendererFactory::CreateLambda([](UObject* OuterEmitter)
 		{
 			UNiagaraMeshRendererProperties* NewRenderer = NewObject<UNiagaraMeshRendererProperties>(OuterEmitter, NAME_None, RF_Transactional);
+
 			// we have an empty entry in the constructor. Due to CDO default value propagation being unwanted, we have to keep it in there
 			if(ensure(NewRenderer->Meshes.Num() == 1))
 			{
-				FSoftObjectPath DefaultMesh(TEXT("StaticMesh'/Niagara/DefaultAssets/S_Gnomon.S_Gnomon'"));
-				NewRenderer->Meshes[0].Mesh = Cast<UStaticMesh>(DefaultMesh.TryLoad());
+				const UNiagaraEditorSettings* NiagaraEditorSettings = GetDefault<UNiagaraEditorSettings>();
+				NewRenderer->Meshes[0].Mesh = Cast<UStaticMesh>(NiagaraEditorSettings->DefaultMeshRendererMesh.TryLoad());
 			}
 			return NewRenderer;
 		})));
@@ -2172,8 +2222,8 @@ void FNiagaraEditorModule::RegisterDefaultRendererFactories()
 		FNiagaraRendererCreationInfo::FRendererFactory::CreateLambda([](UObject* OuterEmitter)
 		{
 			UNiagaraSpriteRendererProperties* NewRenderer = NewObject<UNiagaraSpriteRendererProperties>(OuterEmitter, NAME_None, RF_Transactional);
-			FSoftObjectPath DefaultMaterial(TEXT("Material'/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial'"));
-			NewRenderer->Material = Cast<UMaterialInterface>(DefaultMaterial.TryLoad());
+			const UNiagaraEditorSettings* NiagaraEditorSettings = GetDefault<UNiagaraEditorSettings>();
+			NewRenderer->Material = Cast<UMaterialInterface>(NiagaraEditorSettings->DefaultSpriteRendererMaterial.TryLoad());
 			return NewRenderer;
 		})));
 	
@@ -2184,8 +2234,8 @@ void FNiagaraEditorModule::RegisterDefaultRendererFactories()
 		FNiagaraRendererCreationInfo::FRendererFactory::CreateLambda([](UObject* OuterEmitter)
 		{
 			UNiagaraRibbonRendererProperties* NewRenderer = NewObject<UNiagaraRibbonRendererProperties>(OuterEmitter, NAME_None, RF_Transactional);
-			FSoftObjectPath DefaultMaterial(TEXT("Material'/Niagara/DefaultAssets/DefaultRibbonMaterial.DefaultRibbonMaterial'"));
-			NewRenderer->Material = Cast<UMaterialInterface>(DefaultMaterial.TryLoad());
+			const UNiagaraEditorSettings* NiagaraEditorSettings = GetDefault<UNiagaraEditorSettings>();
+			NewRenderer->Material = Cast<UMaterialInterface>(NiagaraEditorSettings->DefaultRibbonRendererMaterial.TryLoad());
 			return NewRenderer;
 		})));
 
@@ -2216,8 +2266,8 @@ void FNiagaraEditorModule::RegisterDefaultRendererFactories()
 		FNiagaraRendererCreationInfo::FRendererFactory::CreateLambda([](UObject* OuterEmitter)
 		{
 			UNiagaraDecalRendererProperties* NewRenderer = NewObject<UNiagaraDecalRendererProperties>(OuterEmitter, NAME_None, RF_Transactional);
-			FSoftObjectPath DefaultMaterial(TEXT("Material'/Niagara/DefaultAssets/DefaultDecalMaterial.DefaultDecalMaterial'"));
-			NewRenderer->Material = Cast<UMaterialInterface>(DefaultMaterial.TryLoad());
+			const UNiagaraEditorSettings* NiagaraEditorSettings = GetDefault<UNiagaraEditorSettings>();
+			NewRenderer->Material = Cast<UMaterialInterface>(NiagaraEditorSettings->DefaultDecalRendererMaterial.TryLoad());
 			return NewRenderer;
 		})));
 
@@ -2228,8 +2278,6 @@ void FNiagaraEditorModule::RegisterDefaultRendererFactories()
 		FNiagaraRendererCreationInfo::FRendererFactory::CreateLambda([](UObject* OuterEmitter)
 		{
 			UNiagaraVolumeRendererProperties* NewRenderer = NewObject<UNiagaraVolumeRendererProperties>(OuterEmitter, NAME_None, RF_Transactional);
-			//FSoftObjectPath DefaultMaterial(TEXT("Material'/Niagara/DefaultAssets/DefaultDecalMaterial.DefaultDecalMaterial'"));
-			//NewRenderer->Material = Cast<UMaterialInterface>(DefaultMaterial.TryLoad());
 			return NewRenderer;
 		})));
 }
@@ -2353,6 +2401,12 @@ bool FNiagaraEditorModule::DeferredDestructObjects(float InDeltaTime)
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FNiagaraEditorModule_DeferredDestructObjects);
 	EnqueuedForDeferredDestruction.Empty();
 	return false;
+}
+
+void FNiagaraEditorModule::RegisterDefaultStackObjectCustomizations()
+{
+	StackObjectCustomizationRegistry.RegisterStackObjectCustomization(*UNiagaraStatelessModule_DynamicMaterialParameters::StaticClass(),
+		FNiagaraStackObjectCustomizationRegistry::FOnGetStackObjectCustomizationInstance::CreateStatic(&FNiagaraStackObjectPropertyCustomization_StatelessModule_DynamicMaterialParameters::MakeInstance));
 }
 
 void FNiagaraEditorModule::OnAssetRegistryLoadComplete()

@@ -49,10 +49,9 @@ UInterchangeSkeletonFactoryNode* UInterchangeGenericCommonSkeletalMeshesAndAnima
 		{
 			return nullptr;
 		}
-		SkeletonFactoryNode->InitializeSkeletonNode(SkeletonUid, DisplayLabel, USkeleton::StaticClass()->GetName());
+		SkeletonFactoryNode->InitializeSkeletonNode(SkeletonUid, DisplayLabel, USkeleton::StaticClass()->GetName(), BaseNodeContainer);
 		SkeletonFactoryNode->SetCustomRootJointUid(RootJointNode->GetUniqueID());
 		SkeletonFactoryNode->SetCustomUseTimeZeroForBindPose(bUseT0AsRefPose);
-		BaseNodeContainer->AddNode(SkeletonFactoryNode);
 	}
 
 	//If we have a specified skeleton
@@ -63,7 +62,10 @@ UInterchangeSkeletonFactoryNode* UInterchangeGenericCommonSkeletalMeshesAndAnima
 	}
 #if WITH_EDITOR
 	//Iterate all joints to set the meta data value in the skeleton node
-	BaseNodeContainer->ComputeChildrenCache();
+	
+	//Note: We shouldn't be able to get to this point without the ChildrenCache already set, so there is no need to call ComputeChildrenCache.
+	// (Also trying to avoid recreating the ChildrenCache for every SkeletonFactoryNode creation call.)
+
 	UE::Interchange::Private::FSkeletonHelper::RecursiveAddSkeletonMetaDataValues(BaseNodeContainer, SkeletonFactoryNode, RootJointUid);
 #endif //WITH_EDITOR
 

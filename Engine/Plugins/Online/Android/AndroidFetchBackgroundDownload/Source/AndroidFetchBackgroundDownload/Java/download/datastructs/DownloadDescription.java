@@ -142,7 +142,7 @@ public class DownloadDescription
 		
 		return bSucceeded;
 	}
-	
+
 	//Parses the supplied filename to try and get a JSON String output of the contents of the file.
 	public static String GetDownloadDescriptionJSONArrayFromFile(String FileName)
 	{
@@ -179,7 +179,7 @@ public class DownloadDescription
 		
 		return JSONOutputString;
 	}
-	
+
 	//Returns a new IndividualDownloadDescroption based on the JSONString. Returns null if error
 	public static DownloadDescription FromJSON(String JSONString)
 	{

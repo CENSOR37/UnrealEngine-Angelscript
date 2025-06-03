@@ -62,6 +62,7 @@ static const FName GetParticleIndexFromIDTableName("Get Particle Index From ID T
 
 static const FName ParticleReadIDName(TEXT("ID"));
 
+static const TCHAR* IsLocalSpaceName = TEXT("_IsLocalSpace");
 static const TCHAR* NumSpawnedParticlesName = TEXT("_NumSpawnedParticles");
 static const TCHAR* SpawnedParticlesAcquireTagName = TEXT("_SpawnedParticlesAcquireTag");
 static const TCHAR* InstanceCountOffsetName = TEXT("_InstanceCountOffset");
@@ -216,6 +217,7 @@ struct FNDIParticleRead_RenderInstanceData
 	const FNiagaraDataSet* CachedDataSet = nullptr;
 	TArray<int32> AttributeIndices;
 	TArray<int32> AttributeCompressed;
+	uint32 IsLocalSpace = 0;
 	int32 AcquireTagRegisterIndex = -1;
 	uint32 bSourceEmitterNotGPUErrorShown : 1;
 	uint32 bWarnFailedToFindAcquireTag : 1;
@@ -248,11 +250,12 @@ struct FNiagaraDataInterfaceProxyParticleRead : public FNiagaraDataInterfaceProx
 		return sizeof(FNDIParticleRead_GameToRenderData);
 	}
 
-	void CreateRenderThreadSystemData(const FNiagaraSystemInstanceID& InstanceID, FString InDebugSourceName)
+	void CreateRenderThreadSystemData(const FNiagaraSystemInstanceID& InstanceID, bool bIsLocalSpace, FString InDebugSourceName)
 	{
 		check(IsInRenderingThread());
 		check(!SystemsRenderData.Contains(InstanceID));
 		FNDIParticleRead_RenderInstanceData& RTInstanceData = SystemsRenderData.Add(InstanceID);
+		RTInstanceData.IsLocalSpace = bIsLocalSpace ? 1 : 0;
 		RTInstanceData.DebugSourceName = InDebugSourceName;
 	}
 
@@ -468,10 +471,11 @@ bool UNiagaraDataInterfaceParticleRead::InitPerInstanceData(void* PerInstanceDat
 	}
 
 	FNiagaraDataInterfaceProxyParticleRead* ThisProxy = GetProxyAs<FNiagaraDataInterfaceProxyParticleRead>();
+	const bool bIsLocalSpace = PIData->EmitterInstance ? PIData->EmitterInstance->IsLocalSpace() : false;
 	ENQUEUE_RENDER_COMMAND(FNDIParticleReadCreateRTInstance)(
-		[ThisProxy, InstanceID = SystemInstance->GetId(), RT_DebugSourceName=MoveTemp(DebugSourceName)](FRHICommandList& CmdList)
+		[ThisProxy, InstanceID = SystemInstance->GetId(), bIsLocalSpace, RT_DebugSourceName=MoveTemp(DebugSourceName)](FRHICommandList& CmdList)
 		{
-			ThisProxy->CreateRenderThreadSystemData(InstanceID, RT_DebugSourceName);
+			ThisProxy->CreateRenderThreadSystemData(InstanceID, bIsLocalSpace, RT_DebugSourceName);
 		}
 	);
 
@@ -507,7 +511,6 @@ void UNiagaraDataInterfaceParticleRead::GetFunctionsInternal(TArray<FNiagaraFunc
 		Sig.Inputs.Emplace(FNiagaraTypeDefinition(GetClass()), TEXT("Particle Reader"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("IsLocalSpace"));
 		Sig.SetDescription(LOCTEXT("GetEmitterLocalSpace", "Returns if the emitter is using local space or world space."));
 	}
@@ -522,7 +525,6 @@ void UNiagaraDataInterfaceParticleRead::GetFunctionsInternal(TArray<FNiagaraFunc
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("Num Spawned")));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetNumSpawnedDesc", "Returns the current number of spawned particles this frame.  Note: This is the request spawn amount, when killing particles during spawn it will not be accurate.");
 		OutFunctions.Add(Sig);
 	}
@@ -536,7 +538,6 @@ void UNiagaraDataInterfaceParticleRead::GetFunctionsInternal(TArray<FNiagaraFunc
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIDDef(), TEXT("ID")));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetSpawnedIDAtIndexDesc", "Returns the Niagara ID for the particle spawned at Index.");
 		OutFunctions.Add(Sig);
 	}
@@ -571,7 +572,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("Index")));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetParticleIndex", "Returns the particle index from the NiagaraID or -1 if not valid.");
 #endif
@@ -587,7 +587,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("Particle Index")));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetParticleIndexFromIDTable", "Returns the particle index from the ID table, or -1 if that index or particle is not valid.\nThe ID to Index table is guaranteed to give a stable particle index over a range should the source emitter only ever spawn and not kill particles.");
 #endif
@@ -609,7 +608,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetIntByIDDesc", "Returns an Int value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -626,7 +624,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetBoolByIDDesc", "Returns a Bool value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -643,7 +640,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetFloatByIDDesc", "Returns a Float value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -660,7 +656,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetVector2ByIDDesc", "Returns a Vector2 value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -677,7 +672,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetVector3ByIDDesc", "Returns a Vector3 value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -694,7 +688,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetPositionByIDDesc", "Returns a Position value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -711,7 +704,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetVector4ByIDDesc", "Returns a Vector4 value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -728,7 +720,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetColorByIDDesc", "Returns a Color value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -745,7 +736,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetQuatByIDDesc", "Returns a Quat value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -762,7 +752,6 @@ void UNiagaraDataInterfaceParticleRead::GetPersistentIDFunctions(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetIDByIDDesc", "Returns a NiagaraID value from a particle by NiagaraID.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -788,7 +777,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetIntByIndexDesc", "Returns an Int value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -805,7 +793,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetBoolByIndexDesc", "Returns a Bool value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -822,7 +809,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetFloatByIndexDesc", "Returns a Float value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -839,7 +825,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetVector2ByIndexDesc", "Returns a Vector2 value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -856,7 +841,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetVector3ByIndexDesc", "Returns a Vector3 value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -873,7 +857,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetVector4ByIndexDesc", "Returns a Vector4 value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -890,7 +873,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetPositionByIndexDesc", "Returns a position value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -907,7 +889,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetColorByIndexDesc", "Returns a Color value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -924,7 +905,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetQuatByIndexDesc", "Returns a Quat value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -941,7 +921,6 @@ void UNiagaraDataInterfaceParticleRead::GetIndexFunctions(TArray<FNiagaraFunctio
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 #if WITH_EDITORONLY_DATA
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceParticleRead_GetIDByIndexDesc", "Returns a NiagaraID value from a particle by index.  Note: When reading from self this will be the previous frames data.");
 #endif
@@ -1229,26 +1208,6 @@ static const int32* GetSpawnedIDs(FVectorVMExternalFunctionContext& Context, FNi
 
 	const FNiagaraDataSet& DataSet = EmitterInstance->GetParticleData();
 
-#if VECTORVM_SUPPORTS_EXPERIMENTAL && VECTORVM_SUPPORTS_LEGACY
-	if (Context.UsingExperimentalVM)
-	{
-		const int32* SpawnedIDs = DataSet.GetFreeIDTable().GetData() + DataSet.GetFreeIDTable().Max();
-		NumSpawned = DataSet.NumSpawnedIDs;
-		if (SpawnedIDs)
-		{
-			SpawnedIDs -= NumSpawned;
-		}
-
-		return SpawnedIDs;
-	}
-	else
-	{
-		const TArray<int32>& SpawnedIDsTable = DataSet.GetSpawnedIDsTable();
-		NumSpawned = SpawnedIDsTable.Num();
-		return SpawnedIDsTable.GetData();
-	}
-#elif VECTORVM_SUPPORTS_EXPERIMENTAL
-
 	const int32* SpawnedIDs = DataSet.GetFreeIDTable().GetData() + DataSet.GetFreeIDTable().Max();
 	NumSpawned = DataSet.NumSpawnedIDs;
 	if (SpawnedIDs)
@@ -1257,14 +1216,6 @@ static const int32* GetSpawnedIDs(FVectorVMExternalFunctionContext& Context, FNi
 	}
 
 	return SpawnedIDs;
-
-#elif VECTORVM_SUPPORTS_LEGACY
-
-	const TArray<int32>& SpawnedIDsTable = DataSet.GetSpawnedIDsTable();
-	NumSpawned = SpawnedIDsTable.Num();
-	return SpawnedIDsTable.GetData();
-
-#endif
 }
 
 void UNiagaraDataInterfaceParticleRead::GetSpawnedIDAtIndex(FVectorVMExternalFunctionContext& Context)
@@ -1706,7 +1657,7 @@ void UNiagaraDataInterfaceParticleRead::GetParameterDefinitionHLSL(const FNiagar
 	// which is a hassle. Instead, use int4 explicitly, and access individual components in the generated code.
 	// Note that we have to have at least one here because hlsl doesn't support arrays of size 0.
 	const int AttributeInt4Count = FMath::Max(1, FMath::DivideAndRoundUp(ParamInfo.GeneratedFunctions.Num(), 4));
-
+	OutHLSL.Appendf(TEXT("uint			%s%s;"), *ParamInfo.DataInterfaceHLSLSymbol, IsLocalSpaceName);
 	OutHLSL.Appendf(TEXT("int			%s%s;"), *ParamInfo.DataInterfaceHLSLSymbol, NumSpawnedParticlesName);
 	OutHLSL.Appendf(TEXT("int			%s%s;"), *ParamInfo.DataInterfaceHLSLSymbol, SpawnedParticlesAcquireTagName);
 	OutHLSL.Appendf(TEXT("uint			%s%s;"), *ParamInfo.DataInterfaceHLSLSymbol, InstanceCountOffsetName);
@@ -1887,6 +1838,23 @@ static bool GenerateGetFunctionHLSL(const FNiagaraDataInterfaceGPUParamInfo& Par
 
 bool UNiagaraDataInterfaceParticleRead::GetFunctionHLSL(const FNiagaraDataInterfaceGPUParamInfo& ParamInfo, const FNiagaraDataInterfaceGeneratedFunction& FunctionInfo, int FunctionInstanceIndex, FString& OutHLSL)
 {
+	if (FunctionInfo.DefinitionName == GetLocalSpaceName)
+	{
+		static const TCHAR* FuncTemplate = TEXT(
+			"void {FunctionName}(out bool Out_LocalSpace)\n"
+			"{\n"
+			"    Out_LocalSpace = {IsLocalSpace} != 0;\n"
+			"}\n\n"
+		);
+
+		TMap<FString, FStringFormatArg> FuncTemplateArgs;
+		FuncTemplateArgs.Add(TEXT("FunctionName"), FunctionInfo.InstanceName);
+		FuncTemplateArgs.Add(TEXT("IsLocalSpace"), ParamInfo.DataInterfaceHLSLSymbol + IsLocalSpaceName);
+
+		OutHLSL += FString::Format(FuncTemplate, FuncTemplateArgs);
+		return true;
+	}
+
 	//
 	// Spawn info and particle count
 	//
@@ -2145,7 +2113,6 @@ void UNiagaraDataInterfaceParticleRead::SetShaderParameters(const FNiagaraDataIn
 				ShaderParameters->SpawnedParticlesAcquireTag	= 0;
 				ShaderParameters->SpawnedIDsBuffer				= FNiagaraRenderer::GetDummyIntBuffer();
 			}
-
 			ShaderParameters->InstanceCountOffset		= INDEX_NONE;
 			ShaderParameters->ParticleStrideFloat		= 0;
 			ShaderParameters->ParticleStrideInt			= 0;
@@ -2163,10 +2130,12 @@ void UNiagaraDataInterfaceParticleRead::SetShaderParameters(const FNiagaraDataIn
 	FNDIParticleRead_RenderInstanceData* InstanceData = DIProxy.GetRenderDataForSystem(Context.GetSystemInstanceID());
 	if (InstanceData == nullptr)
 	{
+		ShaderParameters->IsLocalSpace = 0;
 		SetErrorParams(true);
 		return;
 	}
 
+	ShaderParameters->IsLocalSpace = InstanceData->IsLocalSpace;
 	if (InstanceData->SourceEmitterGPUContext == nullptr)
 	{
 		if (!InstanceData->bSourceEmitterNotGPUErrorShown)

@@ -8,6 +8,7 @@
 FHairSolverSettings::FHairSolverSettings()
 {
 	EnableSimulation = false;
+	bEnableDeformation = false;
 	NiagaraSolver = EGroomNiagaraSolvers::AngularSprings;
 	SubSteps = 5;
 	IterationCount = 5;
@@ -84,10 +85,17 @@ FHairGroupsPhysics::FHairGroupsPhysics()
 	StrandsParameters = FHairStrandsParameters();
 }
 
+void FHairGroupsPhysics::BuildDDCKey(FArchive& Ar)
+{
+	// This is used to know if curve/point mapping needs to be built for a particular groom/group
+	Ar << SolverSettings.bEnableDeformation;
+}
+
 bool FHairSolverSettings::operator==(const FHairSolverSettings& A) const
 {
 	return 
 		EnableSimulation == A.EnableSimulation &&
+		bEnableDeformation == A.bEnableDeformation &&
 		NiagaraSolver == A.NiagaraSolver &&
 		SubSteps == A.SubSteps &&
 		IterationCount == A.IterationCount &&

@@ -24,6 +24,14 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGWorldActor)
 
+namespace PCGWorldActor
+{
+	static TAutoConsoleVariable<bool> CVarForceLandscapeCacheToNeverSerialize(
+		TEXT("pcg.ForceLandscapeCacheNeverSerialized"),
+		false,
+		TEXT("Changes the landscape serialization mode to Never Serialize on load."));
+}
+
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool FPCGPartitionActorRecord::operator==(const FPCGPartitionActorRecord& InOther) const
 {
@@ -51,6 +59,43 @@ APCGWorldActor::APCGWorldActor(const FObjectInitializer& ObjectInitializer)
 }
 
 #if WITH_EDITOR
+bool APCGWorldActor::IsEditorOnly() const
+{
+	// We still have runtime dependencies on this actor in PCGActorAndComponentMapping::RegisterPartitionActor
+	// @todo_pcg: eventually remove this dependency
+	return false;
+}
+
+void APCGWorldActor::PostLoad()
+{
+	Super::PostLoad();
+
+	// Even if value is not used by APCGWorldActor::IsEditorOnly, this value can show as read-only in the actor's details panel
+	// to avoid confusion we set it to false here.
+	bIsEditorOnlyActor = false;
+
+	if (PCGWorldActor::CVarForceLandscapeCacheToNeverSerialize.GetValueOnAnyThread())
+	{
+		// LandscapeCacheObject->Modify(); // can't modify in PostLoad.
+		LandscapeCacheObject->SerializationMode = EPCGLandscapeCacheSerializationMode::NeverSerialize;
+	}
+}
+
+bool APCGWorldActor::CanEditChange(const FProperty* InProperty) const
+{
+	if (!Super::CanEditChange(InProperty))
+	{
+		return false;
+	}
+
+	if (InProperty && InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(AActor, bIsEditorOnlyActor))
+	{
+		return false;
+	}
+
+	return true;
+}
+
 void APCGWorldActor::BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform)
 {
 	Super::BeginCacheForCookedPlatformData(TargetPlatform);
@@ -251,7 +296,7 @@ void APCGWorldActor::OnPartitionGridSizeChanged()
 	{
 		check(PCGComponent);
 		PCGComponent->DirtyGenerated();
-		PCGComponent->Refresh();
+		PCGComponent->Refresh(EPCGChangeType::GenerationGrid, /*bCancelExistingRefresh=*/true);
 	}
 }
 

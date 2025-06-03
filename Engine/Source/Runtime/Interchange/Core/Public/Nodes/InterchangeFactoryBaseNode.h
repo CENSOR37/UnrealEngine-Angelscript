@@ -38,6 +38,7 @@ struct FFrame;
 		if(bAddApplyDelegate)																														\
 		{																																			\
 			FName AttributeNameImpl = TEXT(""#AttributeName);																						\
+			AttributesAppliedThroughDelegates.AddItem(Macro_Custom##AttributeName##Key.Key);														\
 			AddApplyAndFillDelegates<AttributeType>(Macro_Custom##AttributeName##Key.Key, AssetType::StaticClass(), AttributeNameImpl);				\
 		}																																			\
 		return true;																																\
@@ -60,6 +61,7 @@ struct FFrame;
 		if(bAddApplyDelegate)																														\
 		{																																			\
 			check(NodeClassName::StaticClass()->IsChildOf<UInterchangeFactoryBaseNode>());															\
+			AttributesAppliedThroughDelegates.AddItem(Macro_Custom##AttributeName##Key.Key);														\
 			UClass* AssetClass = AssetType::StaticClass();																							\
 			TArray<UE::Interchange::FApplyAttributeToAsset>& Delegates = ApplyCustomAttributeDelegates.FindOrAdd(AssetClass);						\
 			Delegates.Add(UE::Interchange::FApplyAttributeToAsset::CreateUObject(this, &NodeClassName::ApplyCustom##AttributeName##ToAsset));		\
@@ -81,6 +83,7 @@ struct FFrame;
 		if(bAddApplyDelegate)																														\
 		{																																			\
 			check(NodeClassName::StaticClass()->IsChildOf<UInterchangeFactoryBaseNode>());															\
+			AttributesAppliedThroughDelegates.AddItem(Macro_Custom##AttributeName##Key.Key);														\
 			TArray<UE::Interchange::FApplyAttributeToAsset>& Delegates = ApplyCustomAttributeDelegates.FindOrAdd(GetObjectClass());					\
 			Delegates.Add(UE::Interchange::FApplyAttributeToAsset::CreateUObject(this, &NodeClassName::ApplyCustom##AttributeName##ToAsset));		\
 			TArray<UE::Interchange::FFillAttributeToAsset>& FillDelegates = FillCustomAttributeDelegates.FindOrAdd(GetObjectClass());				\
@@ -124,6 +127,29 @@ struct FFrame;
 	}																																			\
 }
 
+#define REFILL_CUSTOM_ATTRIBUTE_APPLY_DELEGATE(AttributeName, AttributeType)																	\
+if(AttributesAppliedThroughDelegatesKeySet.Contains(Macro_Custom##AttributeName##Key.Key))														\
+{																																				\
+	AttributeType ValueData;																													\
+	if(GetCustom##AttributeName(ValueData))																										\
+	{																																			\
+		constexpr const bool bAddApplyDelegate = true;																							\
+		SetCustom##AttributeName(ValueData, bAddApplyDelegate);																					\
+	}																																			\
+}																																				\
+
+#define REFILL_CUSTOM_ATTRIBUTE_APPLY_DELEGATE_EXPLICIT(AttributeKey, Getter, Setter, AttributeType)																	\
+if(AttributesAppliedThroughDelegatesKeySet.Contains(AttributeKey))																				\
+{																																				\
+	AttributeType ValueData;																													\
+	if(Getter(ValueData))																														\
+	{																																			\
+		constexpr const bool bAddApplyDelegate = true;																							\
+		Setter(ValueData, bAddApplyDelegate);																									\
+	}																																			\
+}
+
+
 namespace UE::Interchange
 {
 
@@ -133,6 +159,7 @@ namespace UE::Interchange
 	struct FFactoryBaseNodeStaticData : public FBaseNodeStaticData
 	{
 		static INTERCHANGECORE_API const FString& FactoryDependenciesBaseKey();
+		static INTERCHANGECORE_API const FString& AttributesAppliedThroughDelegatesBaseKey();
 		static INTERCHANGECORE_API const FAttributeKey& ReimportStrategyFlagsKey();
 		static INTERCHANGECORE_API const FAttributeKey& SkipNodeImportKey();
 		static INTERCHANGECORE_API const FAttributeKey& ForceNodeReimportKey();
@@ -148,7 +175,7 @@ enum class EReimportStrategyFlags : uint8
 	//Always apply all properties specified by the pipeline.
 	ApplyPipelineProperties,
 	//Always apply all properties specified by the pipeline, but leave the properties that were modified in the editor since the last import.
-	ApplyEditorChangedProperties
+	ApplyEditorChangedProperties UMETA(DisplayName = "Preserve Editor Changed Properties")
 };
 
 /**
@@ -209,6 +236,7 @@ public:
 	/**
 	 * Return the UClass of the object we represent, so we can find the factory/writer.
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node")
 	INTERCHANGECORE_API virtual class UClass* GetObjectClass() const;
 
 	/**
@@ -278,6 +306,7 @@ public:
 	INTERCHANGECORE_API bool SetCustomReferenceObject(const FSoftObjectPath& AttributeValue);
 
 	static INTERCHANGECORE_API FString BuildFactoryNodeUid(const FString& TranslatedNodeUid);
+	static INTERCHANGECORE_API FString BuildTranslatedNodeUid(const FString& InFactoryNodeUid);
 
 	/**
 	 * Adds the delegates that will read and write the attribute value to a UObject.
@@ -329,10 +358,20 @@ public:
 	INTERCHANGECORE_API void FillAllCustomAttributeFromObject(UObject* Object) const;
 
 	/**
+	 * Adds apply and fill delegates for attributes again that were using custom delegates.
+	 */
+	INTERCHANGECORE_API void RestoreAllCustomAttributeDelegates();
+
+	/**
 	 * Removes all custom attribute delegates registered for the provided class.
 	 * @param Class				The class used to pick which delegates to remove.
 	 */
 	INTERCHANGECORE_API void RemoveCustomAttributesForClass(UClass* Class);
+
+	/**
+	 * Removes all custom attribute delegates that are currently added.
+	 */
+	INTERCHANGECORE_API void RemoveAllCustomAttributeDelegates();
 
 	/**
 	 * Copies all the custom attributes from SourceNode to this node, and
@@ -366,10 +405,16 @@ public:
 	 *
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node")
-	INTERCHANGECORE_API virtual bool IsRuntimeImportAllowed() const
+	virtual bool IsRuntimeImportAllowed() const
 	{
 		return true;
 	}
+
+protected:
+	/**
+	 * Adds apply and fill delegates for attributes again that were using custom delegates.
+	 */
+	INTERCHANGECORE_API virtual void OnRestoreAllCustomAttributeDelegates();
 
 protected:
 	/**
@@ -382,6 +427,11 @@ protected:
 	TMap<UClass*, TArray<UE::Interchange::FApplyAttributeToAsset>> ApplyCustomAttributeDelegates;
 
 	TMap<UClass*, TArray<UE::Interchange::FFillAttributeToAsset>> FillCustomAttributeDelegates;
+
+	UE::Interchange::TArrayAttributeHelper<FString> AttributesAppliedThroughDelegates;
+
+	UPROPERTY(Transient)
+	TSet<FString> AttributesAppliedThroughDelegatesKeySet;
 
 private:
 

@@ -3,6 +3,7 @@
 #include "/Engine/Shared/RayTracingTypes.h"
 #include "../Common.ush"
 #include "../BlueNoise.ush"
+#include "../IntersectionUtils.ush"
 #include "../RayTracing/RayTracingCommon.ush"
 #include "../SceneTexturesCommon.ush"
 #include "MegaLights.ush"
@@ -21,16 +22,23 @@ uint DebugMode;
 uint MaxTraversalIterations;
 uint MeshSectionVisibilityTest;
 RaytracingAccelerationStructure TLAS;
+RaytracingAccelerationStructure FarFieldTLAS;
+
+float NearFieldSceneRadius;
+float NearFieldMaxTraceDistance;
+float NearFieldMaxTraceDistanceDitherScale;
+float FarFieldBias;
+float FarFieldMaxTraceDistance;
 
 #if LUMEN_HARDWARE_INLINE_RAYTRACING
 	StructuredBuffer<FHitGroupRootConstants> HitGroupData;
 	StructuredBuffer<FRayTracingSceneMetadataRecord> RayTracingSceneMetadata;
+	RWStructuredBuffer<uint> RWInstanceHitCountBuffer;
 #endif
 
 RWTexture2D<uint> RWLightSamples;
-Texture2D<uint> LightSampleUVTexture;
+RWTexture2D<uint> RWLightSampleRays;
 
-Texture2D<float> LightSampleRayDistance;
 Buffer<uint> CompactedTraceTexelData;
 Buffer<uint> CompactedTraceTexelAllocator;
 Texture2D<float> DownsampledSceneDepth;
@@ -48,11 +56,7 @@ RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(HardwareRayTraceLightSamples)
 		uint2 ScreenCoord = SampleCoordToScreenCoord(SampleCoord);
 		uint2 DownsampledScreenCoord = SampleCoordToDownsampledScreenCoord(SampleCoord);
 
-#if DEBUG_MODE
-		FShaderPrintContext Context = InitShaderPrintContext(true, float2(0.55, 0.45));
-		int2 DebugScreenCoord = GetDebugScreenCoord();
-		bool bDebug = all(DebugScreenCoord / DOWNSAMPLE_FACTOR == DownsampledScreenCoord);
-#endif
+		FShaderPrintContext DebugContext = InitDebugContext(DownsampledScreenCoord, /*bDownsampled*/ true, float2(0.55, 0.45));
 
 		float2 ScreenUV = (ScreenCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
 		float SceneDepth = DownsampledSceneDepth[DownsampledScreenCoord];
@@ -60,17 +64,32 @@ RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(HardwareRayTraceLightSamples)
 		float3 TranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(ScreenUV, SceneDepth);
 
 		FLightSample LightSample = UnpackLightSample(RWLightSamples[SampleCoord]);
-		float2 LightSampleUV = UnpackLightSampleUV(LightSampleUVTexture[SampleCoord]);
-		FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, LightSampleUV);
-		const float LightSampleRayMinT = LightSampleRayDistance[SampleCoord];
+		FLightSampleRay LightSampleRay = UnpackLightSampleRay(RWLightSampleRays[SampleCoord]);
+		FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, LightSampleRay.UV);
+
+		const float ClippedNearFieldMaxTraceDistance = ClipAndDitherNearFieldMaxTraceDistance(
+			TranslatedWorldPosition,
+			LightSampleTrace.Direction,
+			ScreenCoord,
+			NearFieldSceneRadius,
+			NearFieldMaxTraceDistance,
+			NearFieldMaxTraceDistanceDitherScale);
+
+		const float MaxTraceDistance = LightSampleTrace.Distance - RayTracingEndBias;
 
 		FRayDesc Ray = (FRayDesc)0;
 		Ray.Origin = TranslatedWorldPosition;
 		Ray.Direction = LightSampleTrace.Direction;
-		Ray.TMin = max(LightSampleRayMinT - RayTracingPullbackBias, RayTracingBias);
-		Ray.TMax = max(Ray.TMin, LightSampleTrace.Distance - RayTracingEndBias);
+		Ray.TMin = max(LightSampleRay.RayDistance - RayTracingPullbackBias, RayTracingBias);
+		Ray.TMax = max(Ray.TMin, min(MaxTraceDistance, ClippedNearFieldMaxTraceDistance));
 
-		ApplyPositionBias(Ray.Origin, Ray.Direction, SceneWorldNormal, RayTracingNormalBias);
+		bool bFlipNormalBiasDirection = false;
+		if (LightSampleRay.bBackfaceDiffuse && dot(LightSampleTrace.Direction, SceneWorldNormal) < 0.0f)
+		{
+			bFlipNormalBiasDirection = true;
+		}
+
+		ApplyPositionBias(Ray.Origin, Ray.Direction, bFlipNormalBiasDirection ? -SceneWorldNormal : SceneWorldNormal, RayTracingNormalBias);
 
 		FRayCone RayCone = (FRayCone)0;
 		FRayTracedLightingContext LightingContext = CreateRayTracedLightingContext(
@@ -79,7 +98,10 @@ RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(HardwareRayTraceLightSamples)
 			0, // dummy coordinate
 			/*CullingMode*/ RAY_FLAG_CULL_FRONT_FACING_TRIANGLES,
 			MaxTraversalIterations,
-			MeshSectionVisibilityTest != 0);
+			MeshSectionVisibilityTest != 0 || MEGA_LIGHTS_LIGHTING_CHANNELS);
+
+		const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
+		LightingContext.LightingChannelMask = UnpackLightingChannelMask(ForwardLightData);
 
 		// Shadows don't need closest hit distance
 		LightingContext.bAcceptFirstHitAndEndSearch = true;
@@ -87,31 +109,31 @@ RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(HardwareRayTraceLightSamples)
 #if LUMEN_HARDWARE_INLINE_RAYTRACING
 		LightingContext.HitGroupData = HitGroupData;
 		LightingContext.RayTracingSceneMetadata = RayTracingSceneMetadata;
+		LightingContext.RWInstanceHitCountBuffer = RWInstanceHitCountBuffer;
 #endif // LUMEN_HARDWARE_INLINE_RAYTRACING
 
 		LightingContext.InstanceMask = RAY_TRACING_MASK_OPAQUE_SHADOW;
 		LightingContext.bIsShadowRay = true;
 
-#if DEBUG_MODE
 		// by default bIsShadowRay causes RAY_FLAG_SKIP_CLOSEST_HIT_SHADER to be used, but for visualizations we need CHS to run to get hit data such as HitT
-		if (bDebug && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
+		if (DebugContext.bIsActive && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
 		{
 			LightingContext.bForceClosestHitShader = true;
 		}
-#endif
 
 #if SUPPORT_CONTINUATION
 		// Need to evaluate CHS as this pass depends on TraceResult.bAlphaMasked
 		LightingContext.bForceClosestHitShader = true;
 #endif
 
-#if MANY_LIGHTS_EVALUATE_MATERIALS
+#if MEGA_LIGHTS_EVALUATE_MATERIALS
 		FLumenMinimalRayResult TraceResult = (FLumenMinimalRayResult)0;
 		{
 			FPackedMaterialClosestHitPayload Payload = (FPackedMaterialClosestHitPayload)0;
 			Payload.SetLumenPayload();
 			Payload.SetIgnoreTranslucentMaterials();
 			Payload.SetMinimalPayloadMode();
+			Payload.SetRandom(0.5f); // Is an actual random number needed?
 
 			uint RayFlags = RAY_FLAG_SKIP_CLOSEST_HIT_SHADER;
 			RayFlags |= LightingContext.CullingMode;
@@ -124,9 +146,46 @@ RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(HardwareRayTraceLightSamples)
 			{
 				TraceResult.HitT = Payload.HitT;
 			}
+			#if ENABLE_FAR_FIELD_TRACING
+			else if(Ray.TMax < MaxTraceDistance)
+			{
+				FRayDesc FarFieldRay = Ray;
+				FarFieldRay.TMin = max(Ray.TMax, FarFieldBias);
+				FarFieldRay.TMax = max(FarFieldRay.TMin, min(MaxTraceDistance, FarFieldMaxTraceDistance));
+				LightingContext.bIsFarFieldRay = true;
+
+				FPackedMaterialClosestHitPayload FarFieldPayload = (FPackedMaterialClosestHitPayload)0;
+				FarFieldPayload.SetLumenPayload();
+				FarFieldPayload.SetIgnoreTranslucentMaterials();
+				FarFieldPayload.SetMinimalPayloadMode();
+				FarFieldPayload.SetRandom(0.5f); // Is an actual random number needed?
+
+				TraceLumenShadingRay(FarFieldTLAS, RayFlags, LightingContext.InstanceMask, RAY_TRACING_SHADER_SLOT_SHADOW, RAY_TRACING_NUM_SHADER_SLOTS, 0, FarFieldRay.GetNativeDesc(), FarFieldPayload);
+
+				TraceResult.bHit = FarFieldPayload.IsHit();
+				if (TraceResult.bHit)
+				{
+					TraceResult.HitT = FarFieldPayload.HitT;
+				}
+			}
+			#endif
 		}
 #else
 		FLumenMinimalRayResult TraceResult = TraceLumenMinimalRay(TLAS, Ray, LightingContext);
+
+		#if ENABLE_FAR_FIELD_TRACING
+		{
+			if (!TraceResult.bHit && Ray.TMax < MaxTraceDistance)
+			{
+				FRayDesc FarFieldRay = Ray;
+				FarFieldRay.TMin = max(Ray.TMax, FarFieldBias);
+				FarFieldRay.TMax = max(FarFieldRay.TMin, min(MaxTraceDistance, FarFieldMaxTraceDistance));
+				LightingContext.bIsFarFieldRay = true;
+
+				TraceResult = TraceLumenMinimalRay(FarFieldTLAS, FarFieldRay, LightingContext);
+			}
+		}
+		#endif
 #endif
 
 		#if HAIR_VOXEL_TRACES
@@ -144,17 +203,16 @@ RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(HardwareRayTraceLightSamples)
 		}
 		#endif
 
-		#if DEBUG_MODE
-		if (bDebug && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
+		if (DebugContext.bIsActive && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
 		{
-			const FLocalLightData LocalLightData = GetLocalLightDataNonStereo(LightSample.LocalLightIndex);
-			const FDeferredLightData LightData = ConvertToDeferredLight(LocalLightData);
+			const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
+			const FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
 
 			float3 RayStart = Ray.Origin + Ray.Direction * Ray.TMin;
 			float3 RayEnd = Ray.Origin + Ray.Direction * (TraceResult.bHit ? TraceResult.HitT : Ray.TMax);
 			float4 RayColor = float4(LightData.Color.xyz / Luminance(LightData.Color.xyz), 1.0f);
 
-#if MANY_LIGHTS_EVALUATE_MATERIALS
+#if MEGA_LIGHTS_EVALUATE_MATERIALS
 			RayColor = ColorRed;
 #endif
 
@@ -163,10 +221,9 @@ RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(HardwareRayTraceLightSamples)
 				RayColor.xyz = 0.0f;
 			}
 
-			AddLineTWS(Context, RayStart, RayEnd, RayColor);
-			AddCrossTWS(Context, RayEnd, 2.0f, RayColor);
+			AddLineTWS(DebugContext, RayStart, RayEnd, RayColor);
+			AddCrossTWS(DebugContext, RayEnd, 2.0f, RayColor);
 		}
-		#endif
 
 #if SUPPORT_CONTINUATION
 		if (TraceResult.bAlphaMasked)
@@ -176,7 +233,10 @@ RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(HardwareRayTraceLightSamples)
 		}
 		else
 		{
-			LightSample.bCompleted = true; // mark sample as complete to skip continuation
+			// Mark sample as complete to skip continuation
+			LightSampleRay.bCompleted = true;
+			RWLightSampleRays[SampleCoord] = PackLightSampleRay(LightSampleRay);
+
 			if (TraceResult.bHit)
 			{
 				LightSample.bVisible = false;
@@ -186,7 +246,6 @@ RAY_TRACING_ENTRY_RAYGEN_OR_INLINE(HardwareRayTraceLightSamples)
 #else
 		if (TraceResult.bHit) // if not using continuation, only need to write to RWLightSamples on hits
 		{
-			LightSample.bCompleted = true;
 			LightSample.bVisible = false;
 			RWLightSamples[SampleCoord] = PackLightSample(LightSample);
 		}

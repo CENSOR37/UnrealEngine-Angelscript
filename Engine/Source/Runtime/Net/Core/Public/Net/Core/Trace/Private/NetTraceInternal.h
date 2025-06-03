@@ -3,6 +3,25 @@
 #pragma once
 
 #include "Net/Core/Trace/NetTraceConfig.h"
+#include "HAL/PlatformTime.h"
+
+namespace UE::Net::Private
+{
+	class FNetTimer
+	{
+	public:
+		FNetTimer(bool bEnabled)
+		: StartCycle(bEnabled ? FPlatformTime::Cycles64() : uint64(0)) 
+		{
+		}
+
+		uint64 GetCyclesSinceStart() const { return FPlatformTime::Cycles64() - StartCycle; }
+	
+	private:
+		uint64 StartCycle;
+	};
+}
+
 
 #if UE_NET_TRACE_ENABLED
 
@@ -13,6 +32,7 @@
 #include "Misc/NetworkGuid.h"
 #include "Net/Core/Trace/NetDebugName.h"
 #include "UObject/NameTypes.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 
 class FNetTraceCollector;
 
@@ -166,6 +186,16 @@ struct FNetTrace
 	/** Sets the runtime trace verbosity level, Verbosity == 0 means that it is disabled */
 	NETCORE_API static void SetTraceVerbosity(uint32 Verbosity);
 
+	static void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
+
+	static void OnTraceStopped(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
+
+	DECLARE_TS_MULTICAST_DELEGATE(FOnResetPersistentNetDebugNames);
+	static NETCORE_API FOnResetPersistentNetDebugNames OnResetPersistentNetDebugNames;
+
+	DECLARE_TS_MULTICAST_DELEGATE(FOnNetTraceStarted);
+	static NETCORE_API FOnNetTraceStarted OnNetTraceStarted;
+
 	/** Trace end of session for a GameInstance */
 	NETCORE_API static void TraceEndSession(uint32 GameInstanceId);
 
@@ -185,7 +215,7 @@ struct FNetTrace
 	NETCORE_API static void DestroyTraceCollector(FNetTraceCollector* Collector);
 
 	/** Folds events into DstCollector */
-	NETCORE_API static void FoldTraceCollector(FNetTraceCollector* DstCollector, const FNetTraceCollector* SrcCollector, uint32 Offset);
+	NETCORE_API static void FoldTraceCollector(FNetTraceCollector* DstCollector, const FNetTraceCollector* SrcCollector, uint32 Offset, uint32 LevelOffset = 0U);
 	
 	/** Folds bunch into DstCollector, if the src and dst are the same bunch it is assumed that a bunch already is open and that it will be closed */
 	NETCORE_API static void FoldBunchCollector(FNetTraceCollector* DstCollector, const FNetTraceCollector* SrcCollector);
@@ -253,8 +283,10 @@ struct FNetTrace
 
 	/** Trace stats counters for networking */
 	NETCORE_API static void TracePacketStatsCounter(uint32 GameInstanceId, uint32 ConnectionId, UE::Net::FNetDebugNameId CounterNameId, uint32 StatValue);
+	NETCORE_API static void TracePacketStatsCounter(uint32 GameInstanceId, uint32 ConnectionId, const UE::Net::FNetDebugName* CounterName, uint32 StatValue);
 	NETCORE_API static void TraceFrameStatsCounter(uint32 GameInstanceId, UE::Net::FNetDebugNameId CounterNameId,  uint32 StatValue);
-
+	NETCORE_API static void TraceFrameStatsCounter(uint32 GameInstanceId, const UE::Net::FNetDebugName* CounterNameId,  uint32 StatValue);
+	
 	/** Trace the name */
 	NETCORE_API static UE::Net::FNetDebugNameId TraceName(const TCHAR* Name);
 
@@ -266,6 +298,14 @@ struct FNetTrace
 
 	/** Trace */
 	inline static UE::Net::FNetDebugNameId TraceName(const FString& Name) { return TraceName(ToCStr(Name)); };
+
+	NETCORE_API static void TraceObjectPolled(uint32 GameInstanceId, uint64 NetObjectId, uint64 Cycles, bool bIsDirty);
+
+	NETCORE_API static void TraceObjectQuantized(uint32 GameInstanceId, uint64 NetObjectId, uint64 Cycles);
+
+	NETCORE_API static void TraceObjectWritten(uint32 GameInstanceId, uint64 NetObjectId, uint64 Cycles);
+
+	NETCORE_API static void TraceSubObject(uint32 GameInstanceId, uint64 ParentNetObjectId, uint64 SubObjectNetObjectId);
 
 	static bool constexpr GetNetTraceVerbosityEnabled(const uint32 V) { return (uint32)UE_NET_TRACE_COMPILETIME_VERBOSITY >= V; }
 
@@ -323,6 +363,7 @@ public:
 	// constants
 	enum { MaxNestingLevel = 32 };
 	enum { InlinedEventCount = 256 };
+	enum { InlinedObjectIdCount = 128 };
 
 	explicit FNetTraceCollector(uint32 InitialEventCount) { Events.SetNumUninitialized(InitialEventCount); Reset(); }
 	FNetTraceCollector() : FNetTraceCollector(InlinedEventCount) {}; 
@@ -331,6 +372,7 @@ public:
 
 	inline FNetTracePacketContentEvent& EditEvent(uint32 Index) { return Events[Index]; }
 	inline FNetTracePacketContentEvent& EditEventNoCheck(uint32 Index) { return Events.GetData()[Index]; }
+	inline void AddReferencedObjectId(uint64 ObjectId) { ReferencedObjectIds.Add(ObjectId); }
 	
 private:
 	friend struct FNetTrace;
@@ -350,6 +392,9 @@ private:
 	// Events
 	typedef TArray<FNetTracePacketContentEvent, TInlineAllocator<InlinedEventCount> > FEventArray;
 	FEventArray Events;
+
+	// Object Ids referenced by events
+	TArray<uint64, TInlineAllocator<InlinedObjectIdCount>> ReferencedObjectIds;
 };
 
 /**
@@ -382,6 +427,66 @@ public:
 
 private:
 	FNetTraceCollector* Collector;
+};
+
+struct FNetTraceObjectTimer
+{
+	FNetTraceObjectTimer(const UE::Net::Private::FNetTimer& InTimer, uint32 InGameInstanceId, uint64 InNetObjectId)
+	: Timer(InTimer)
+	, NetObjectId(InNetObjectId)
+	, GameInstanceId(InGameInstanceId)
+	{}
+
+	const UE::Net::Private::FNetTimer& Timer;
+	uint64 NetObjectId;
+	uint32 GameInstanceId;
+};
+
+struct FNetTraceObjectPollTimer : public FNetTraceObjectTimer
+{
+	FNetTraceObjectPollTimer(const UE::Net::Private::FNetTimer& InTimer, uint32 InGameInstanceId, uint64 InNetObjectId) 
+	: FNetTraceObjectTimer(InTimer, InGameInstanceId, InNetObjectId)
+	, bIsWaste(false) {}
+
+	~FNetTraceObjectPollTimer() 
+	{ 
+		if (GameInstanceId != -1)
+		{
+			FNetTrace::TraceObjectPolled(GameInstanceId, NetObjectId, Timer.GetCyclesSinceStart(), bIsWaste);
+		}
+	}
+	
+	bool bIsWaste;
+};
+
+struct FNetTraceObjectQuantizeTimer : public FNetTraceObjectTimer
+{
+	FNetTraceObjectQuantizeTimer(const UE::Net::Private::FNetTimer& InTimer, uint32 InGameInstanceId, uint64 InNetObjectId) 
+	: FNetTraceObjectTimer(InTimer, InGameInstanceId, InNetObjectId)
+	{}
+
+	~FNetTraceObjectQuantizeTimer() 
+	{ 
+		if (GameInstanceId != -1)
+		{
+			FNetTrace::TraceObjectQuantized(GameInstanceId, NetObjectId, Timer.GetCyclesSinceStart());
+		}
+	}
+};
+
+struct FNetTraceObjectWriteTimer : public FNetTraceObjectTimer
+{
+	FNetTraceObjectWriteTimer(const UE::Net::Private::FNetTimer& InTimer, uint32 InGameInstanceId, uint64 InNetObjectId) 
+	: FNetTraceObjectTimer(InTimer, InGameInstanceId, InNetObjectId)
+	{}
+
+	~FNetTraceObjectWriteTimer()
+	{
+		if (GameInstanceId != -1)
+		{
+			FNetTrace::TraceObjectWritten(GameInstanceId, NetObjectId, Timer.GetCyclesSinceStart());
+		}
+	}
 };
 
 // FNetTrace implementation
@@ -420,6 +525,10 @@ FNetTraceEventScope<T>::FNetTraceEventScope(uint64 InObjectId, T& InStream, FNet
 	{
 		EventIndex = FNetTrace::BeginPacketContentEvent(*Collector, ENetTracePacketContentEventType::Object, GetBitStreamPositionForNetTrace(Stream));
 		Collector->EditEventNoCheck(EventIndex).ObjectId = InObjectId;
+		if (InObjectId != 0)
+		{
+			Collector->AddReferencedObjectId(InObjectId);
+		}
 	}
 }
 
@@ -471,6 +580,7 @@ void FNetTraceEventScope<T>::SetEventObjectId(uint64 ObjectId)
 	if (EventIndex != FNetTrace::InvalidEventIndex)
 	{
 		Collector->EditEventNoCheck(EventIndex).ObjectId = ObjectId;
+		Collector->AddReferencedObjectId(ObjectId);
 	}
 }
 
@@ -532,6 +642,7 @@ void FNetTraceCollector::Reset()
 	PendingBunchEventIndex = ~0U;
 	OffsetStackLevel = 0U;
 	OffsetStack[0] = 0U;
+	ReferencedObjectIds.Reset();
 }
 
 #define UE_NET_TRACE_DO_IF(Cond, x) do { if (Cond) { x; } } while (0)
@@ -548,7 +659,7 @@ void FNetTraceCollector::Reset()
 #define UE_NET_TRACE_INTERNAL_BUNCH_SCOPE(Collector, Bunch, ...) FNetTraceBunchScope<decltype(Bunch)> PREPROCESSOR_JOIN(NetTraceBunchScope, __LINE__)(Bunch, __VA_ARGS__, Collector)
 
 #define UE_NET_TRACE_INTERNAL_SCOPE(Name, Stream, Collector, Verbosity) \
-	auto PREPROCESSOR_JOIN(NetTraceNameFunc_, __LINE__) = []() { static uint16 NameId = FNetTrace::TraceName(TEXT(#Name)); return NameId; }; \
+	auto PREPROCESSOR_JOIN(NetTraceNameFunc_, __LINE__) = []() { static const UE::Net::FNetDebugName* Name = UE::Net::CreatePersistentNetDebugName(TEXT(#Name)); return FNetTrace::TraceName(Name); }; \
 	FNetTrace::TChooseTraceEventScope<Verbosity, decltype(Stream)>::Type PREPROCESSOR_JOIN(NetTraceScope, __LINE__)(PREPROCESSOR_JOIN(NetTraceNameFunc_, __LINE__), Stream, Collector, Verbosity)
 
 #define UE_NET_TRACE_INTERNAL_OBJECT_SCOPE(HandleOrNetGUID, Stream, Collector, Verbosity) \
@@ -559,14 +670,14 @@ void FNetTraceCollector::Reset()
 	FNetTrace::TChooseTraceEventScope<Verbosity, decltype(Stream)>::Type PREPROCESSOR_JOIN(NetTraceScope, __LINE__)(PREPROCESSOR_JOIN(NetTraceDynamicNameFunc_, __LINE__), Stream, Collector, Verbosity)
 
 #define UE_NET_TRACE_INTERNAL_NAMED_SCOPE(ScopeName, EventName, Stream, Collector, Verbosity) \
-	auto PREPROCESSOR_JOIN(NetTraceNameFunc_, __LINE__) = []() { static uint16 NameId = FNetTrace::TraceName(TEXT(#EventName)); return NameId; }; \
+	auto PREPROCESSOR_JOIN(NetTraceNameFunc_, __LINE__) = []() { static const UE::Net::FNetDebugName* Name = UE::Net::CreatePersistentNetDebugName(TEXT(#EventName)); return FNetTrace::TraceName(Name); }; \
 	FNetTrace::TChooseTraceEventScope<Verbosity, decltype(Stream)>::Type ScopeName(PREPROCESSOR_JOIN(NetTraceNameFunc_, __LINE__), Stream, Collector, Verbosity)
 
 #define UE_NET_TRACE_INTERNAL_NAMED_OBJECT_SCOPE(ScopeName, HandleOrNetGUID, Stream, Collector, Verbosity) \
 	FNetTrace::TChooseTraceEventScope<Verbosity, decltype(Stream)>::Type ScopeName(GetObjectIdForNetTrace(HandleOrNetGUID), Stream, Collector, Verbosity)
 
 #define UE_NET_TRACE_INTERNAL_NAMED_DYNAMIC_NAME_SCOPE(ScopeName, EventName, Stream, Collector, Verbosity) \
-	auto PREPROCESSOR_JOIN(NetTraceDynamicNameFunc_, __LINE__) = [&]() { uint16 NameId = FNetTrace::TraceName(EventName); return NameId; }; \
+	auto PREPROCESSOR_JOIN(NetTraceDynamicNameFunc_, __LINE__) = [&]() { UE::Net::FNetDebugNameId NameId = FNetTrace::TraceName(EventName); return NameId; }; \
 	FNetTrace::TChooseTraceEventScope<Verbosity, decltype(Stream)>::Type ScopeName(PREPROCESSOR_JOIN(NetTraceDynamicNameFunc_, __LINE__), Stream, Collector, Verbosity)
 
 #define UE_NET_TRACE_INTERNAL_SET_SCOPE_NAME(ScopeName, EventName) UE_NET_TRACE_DO_IF(ScopeName.IsValid(), ScopeName.SetEventName(FNetTrace::TraceName(EventName)))
@@ -576,8 +687,8 @@ void FNetTraceCollector::Reset()
 
 #define UE_NET_TRACE_INTERNAL(Name, Collector, StartPos, EndPos, Verbosity) \
 	do { if (FNetTrace::GetCollectorAtVerbosity(Collector, Verbosity)) { \
-			static uint16 PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__) = FNetTrace::TraceName(TEXT(#Name)); \
-			FNetTrace::TracePacketContentEvent(*Collector, PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__), StartPos, EndPos, Verbosity); \
+			static const UE::Net::FNetDebugName* PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__) = UE::Net::CreatePersistentNetDebugName(TEXT(#Name)); \
+			FNetTrace::TracePacketContentEvent(*Collector, FNetTrace::TraceName(PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__)), StartPos, EndPos, Verbosity); \
 	} } while (0)
 
 #define UE_NET_TRACE_INTERNAL_DYNAMIC_NAME(Name, Collector, StartPos, EndPos, Verbosity) UE_NET_TRACE_DO_IF(FNetTrace::GetCollectorAtVerbosity(Collector, Verbosity), FNetTrace::TracePacketContentEvent(*Collector, FNetTrace::TraceName(Name), StartPos, EndPos, Verbosity))
@@ -594,17 +705,24 @@ void FNetTraceCollector::Reset()
 
 #define UE_NET_TRACE_INTERNAL_PACKET_STATSCOUNTER(GameInstanceId, ConnectionId, Name, StatValue, Verbosity) \
 	do { if (FNetTrace::GetNetTraceVerbosityEnabled(Verbosity)) { \
-			static uint16 PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__) = FNetTrace::TraceName(TEXT(#Name)); \
-			FNetTrace::TracePacketStatsCounter(GameInstanceId, ConnectionId, PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__), StatValue); \
+			static const UE::Net::FNetDebugName* PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__) = UE::Net::CreatePersistentNetDebugName(TEXT(#Name)); \
+			FNetTrace::TracePacketStatsCounter(GameInstanceId, ConnectionId, FNetTrace::TraceName(PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__)), StatValue); \
 	} } while (0)
 
 #define UE_NET_TRACE_INTERNAL_FRAME_STATSCOUNTER(GameInstanceId, Name, StatValue, Verbosity) \
 	do { if (FNetTrace::GetNetTraceVerbosityEnabled(Verbosity)) { \
-			static uint16 PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__) = FNetTrace::TraceName(TEXT(#Name)); \
-			FNetTrace::TraceFrameStatsCounter(GameInstanceId, PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__), StatValue); \
+			static const UE::Net::FNetDebugName* PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__) = UE::Net::CreatePersistentNetDebugName(TEXT(#Name)); \
+			FNetTrace::TraceFrameStatsCounter(GameInstanceId, FNetTrace::TraceName(PREPROCESSOR_JOIN(NetTraceNameId_, __LINE__)), StatValue); \
 	} } while (0)
 
 #define UE_NET_TRACE_INTERNAL_END_SESSION(GameInstanceId) FNetTrace::TraceEndSession(GameInstanceId);
 #define UE_NET_TRACE_INTERNAL_UPDATE_INSTANCE(...) FNetTrace::TraceInstanceUpdated(__VA_ARGS__)
+
+	#define UE_NET_TRACE_INTERNAL_POLL_OBJECT_SCOPE(Handle, Timer) FNetTraceObjectPollTimer __NetTracePollTimer(Timer, (GNetTraceRuntimeVerbosity >= ENetTraceVerbosity::VeryVerbose && Handle.IsValid()) ? Handle.GetReplicationSystemId() : -1, Handle.GetId());
+#define UE_NET_TRACE_INTERNAL_POLL_OBJECT_IS_WASTE __NetTracePollTimer.bIsWaste = true;
+#define UE_NET_TRACE_INTERNAL_QUANTIZE_OBJECT_SCOPE(Handle, Timer) FNetTraceObjectQuantizeTimer PREPROCESSOR_JOIN(__NetTraceQuantizeTimer, __LINE__)(Timer, (GNetTraceRuntimeVerbosity >= ENetTraceVerbosity::VeryVerbose && Handle.IsValid()) ? Handle.GetReplicationSystemId() : -1, Handle.GetId());
+#define UE_NET_TRACE_INTERNAL_WRITE_OBJECT_SCOPE(Handle, Timer) FNetTraceObjectWriteTimer PREPROCESSOR_JOIN(__NetTraceWriteTimer, __LINE__)(Timer, (GNetTraceRuntimeVerbosity >= ENetTraceVerbosity::VeryVerbose && Handle.IsValid()) ? Handle.GetReplicationSystemId() : -1, Handle.GetId());	
+	
+#define UE_NET_TRACE_INTERNAL_SUBOBJECT(ParentHandle, SubObjectHandle) FNetTrace::TraceSubObject(ParentHandle.GetReplicationSystemId(), GetObjectIdForNetTrace(ParentHandle), GetObjectIdForNetTrace(SubObjectHandle))
 					
 #endif // UE_NET_TRACE_ENABLED

@@ -12,8 +12,9 @@
 #include "HAL/PlatformMath.h"
 #include "Misc/AsciiSet.h"
 #include "Misc/AssetRegistryInterface.h"
+#include "Misc/Paths.h"
 #include "Misc/PathViews.h"
-#include "Misc/ScopeRWLock.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "Serialization/CompactBinary.h"
 #include "Serialization/CompactBinarySerialization.h"
 #include "Serialization/CompactBinaryWriter.h"
@@ -22,6 +23,8 @@
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/LinkerLoad.h"
 #include "UObject/PropertyPortFlags.h"
+#include "UObject/UObjectHash.h"
+#include "VerseVM/VVMVerseClass.h"
 
 DEFINE_LOG_CATEGORY(LogAssetData);
 
@@ -134,6 +137,55 @@ namespace UE::AssetRegistry::Private
 
 		Builder << Delimiter << ObjectName;
 	}
+
+	class FVersePathHelper
+	{
+	public:
+		FVersePathHelper() = default;
+		FVersePathHelper(const FVersePathHelper&) = delete;
+
+		FVersePathHelper& operator=(const FVersePathHelper&) = delete;
+
+		bool IsGeneratedBlueprintClass(const FTopLevelAssetPath& AssetClassPath)
+		{
+			// The Asset Registry already has a threadsafe list of blueprint generated classes internally,
+			// we'd like to expose that through the IAssetRegistryInterface so we can query it.
+			check(IsInGameThread());
+
+			const uint64 ExpectedVersionNumber = GetRegisteredNativeClassesVersionNumber();
+			if (!VersionNumber.IsSet() || VersionNumber.GetValue() != ExpectedVersionNumber)
+			{
+				VersionNumber = ExpectedVersionNumber;
+				GeneratedBlueprintClassPaths.Reset();
+
+				const UClass* BlueprintGeneratedClass = FindObject<UClass>(GetClassPathBlueprintGeneratedClass());
+				if (BlueprintGeneratedClass != nullptr)
+				{
+					TArray<UClass*> DerivedClasses;
+					GetDerivedClasses(BlueprintGeneratedClass, DerivedClasses, true);
+
+					GeneratedBlueprintClassPaths.Reserve(1 + DerivedClasses.Num());
+					if (!BlueprintGeneratedClass->HasAnyClassFlags(CLASS_Abstract))
+					{
+						GeneratedBlueprintClassPaths.Add(BlueprintGeneratedClass->GetClassPathName());
+					}
+					for (const UClass* DerivedClass : DerivedClasses)
+					{
+						if (!DerivedClass->HasAnyClassFlags(CLASS_Abstract))
+						{
+							GeneratedBlueprintClassPaths.Add(DerivedClass->GetClassPathName());
+						}
+					}
+				}
+			}
+
+			return GeneratedBlueprintClassPaths.Contains(AssetClassPath);
+		}
+
+	private:
+		TOptional<uint64> VersionNumber;
+		TSet<FTopLevelAssetPath> GeneratedBlueprintClassPaths;
+	} GVersePathHelper;
 }
 
 const FName GAssetBundleDataName("AssetBundleData");
@@ -236,7 +288,7 @@ public:
 			FChunkArrayRegistryEntry Entry(MoveTemp(InChunkIDs));
 			const uint32 Hash = GetTypeHash(Entry);
 			{
-				const FReadScopeLock ReadLock(Lock);
+				const UE::TReadScopeLock _(Lock);
 				Index = ChunkArrays.FindIdByHash(Hash, Entry);
 			}
 
@@ -245,7 +297,7 @@ public:
 				// Two threads may hit this point simultaneously and race to insert, and if we just emplace, the second thread will
 				// replace the array inserted by the first. We never want this to happen since that would invalidate array views produced
 				// since, so we have to do the look-up again. Insertions should be rare in general, so the cost shouldn't be noticeable.
-				const FWriteScopeLock WriteLock(Lock);
+				const UE::TWriteScopeLock _(Lock);
 				Index = ChunkArrays.FindIdByHash(Hash, Entry);
 				if (!Index.IsValidId())
 				{
@@ -261,7 +313,7 @@ public:
 		FAssetData::FChunkArrayView ChunkIDs;
 		if (ChunkArrayRegistryHandle.IsValidId())
 		{
-			FReadScopeLock ReadLock(Lock);
+			const UE::TReadScopeLock _(Lock);
 			ChunkIDs = ChunkArrays[ChunkArrayRegistryHandle].GetChunkIDs();
 		}
 		return ChunkIDs;
@@ -281,7 +333,7 @@ public:
 private:
 	// We will only ever add elements to this set, so we can return persistent indices
 	TSet<FChunkArrayRegistryEntry> ChunkArrays;
-	mutable FRWLock Lock;
+	mutable FTransactionallySafeRWLock Lock;
 } GChunkArrayRegistry;
 
 } // namespace UE::AssetRegistry
@@ -398,7 +450,7 @@ FSoftObjectPath FAssetData::GetSoftObjectPath() const
 {
 	if (IsTopLevelAsset())
 	{
-		return FSoftObjectPath::ConstructFromPackageAsset(PackageName, AssetName);
+		return FSoftObjectPath::ConstructFromAssetPath(FTopLevelAssetPath(PackageName, AssetName));
 	}
 	else
 	{
@@ -463,7 +515,48 @@ bool FAssetData::IsTopLevelAsset(UObject* Object)
 
 UE::Core::FVersePath FAssetData::GetVersePath() const
 {
-	return FPackageName::GetVersePath(GetSoftObjectPath());
+	if (!IsValid() || !IsTopLevelAsset())
+	{
+		return {};
+	}
+
+	if (AssetClassPath == UVerseClass::StaticClass()->GetClassPathName())
+	{
+		FName PackageVersePath;
+		FName PackageRelativeVersePath;
+		if (GetTagValue(UVerseClass::PackageVersePathTagName, PackageVersePath) && GetTagValue(UVerseClass::PackageRelativeVersePathTagName, PackageRelativeVersePath))
+		{
+			FNameBuilder PackageVersePathBuilder;
+			PackageVersePath.ToString(PackageVersePathBuilder);
+
+			FNameBuilder PackageRelativeVersePathBuilder;
+			PackageRelativeVersePath.ToString(PackageRelativeVersePathBuilder);
+
+			UE::Core::FVersePath Result;
+			if (UE::Core::FVersePath::TryMake(Result, FPaths::Combine(PackageVersePathBuilder, PackageRelativeVersePathBuilder)))
+			{
+				return Result;
+			}
+		}
+
+		return {};
+	}
+
+	FName VerseAssetName = AssetName;
+
+	if (UE::AssetRegistry::Private::GVersePathHelper.IsGeneratedBlueprintClass(AssetClassPath))
+	{
+		FNameBuilder AssetNameBuilder(AssetName);
+		FStringView AssetNameView(AssetNameBuilder);
+		if (AssetNameView.EndsWith(TEXT("_C"), ESearchCase::CaseSensitive))
+		{
+			AssetNameView.LeftChopInline(2);
+
+			VerseAssetName = FName(AssetNameView);
+		}
+	}
+
+	return FPackageName::GetVersePath(FTopLevelAssetPath(PackageName, VerseAssetName));
 }
 
 UClass* FAssetData::GetClass(EResolveClass ResolveClass) const
@@ -930,9 +1023,33 @@ bool FPackageCustomVersion::TryRead(const FCbFieldView& Field)
 void FAssetPackageData::SerializeForCacheInternal(FArchive& Ar, FAssetPackageData& PackageData, FAssetRegistryVersion::Type Version)
 {
 	Ar << PackageData.DiskSize;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	Ar << PackageData.PackageGuid;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	// The serialization format for FAssetPackageData is shared between editor and runtime, so that PackageDatas
+	// written by one can be read by the other. But the PackageSavedHash is excluded from the runtime data and API to
+	// save memory. Whenever serializing an AssetPackageData at runtime, we read a placeholder and write zeroes.
+	// Caveat: this means a round trip from editor -> runtime -> editor will lose the PackageSavedHash data and replace
+	// it with zeroes.
+	if (Version < FAssetRegistryVersion::PackageSavedHash)
+	{
+		FGuid LegacyGuid;
+		Ar << LegacyGuid;
+#if WITH_EDITORONLY_DATA
+		if (Ar.IsLoading())
+		{
+			FMemory::Memcpy(&PackageData.PackageSavedHash, &LegacyGuid,
+				FMath::Min(sizeof(decltype(PackageData.PackageSavedHash.GetBytes())), sizeof(LegacyGuid)));
+		}
+#endif
+	}
+	else
+	{
+#if WITH_EDITORONLY_DATA
+		Ar << PackageData.PackageSavedHash;
+#else
+		FIoHash PlaceholderSavedHash;
+		Ar << PlaceholderSavedHash;
+#endif
+	}
 	if (Version >= FAssetRegistryVersion::AddedCookedMD5Hash)
 	{
 		Ar << PackageData.CookedHash;
@@ -1000,21 +1117,18 @@ void FAssetPackageData::SerializeForCacheOldVersion(FArchive& Ar, FAssetRegistry
 
 FIoHash FAssetPackageData::GetPackageSavedHash() const
 {
-	FIoHash Result;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	FMemory::Memcpy(&Result.GetBytes(), &this->PackageGuid,
-		FMath::Min(sizeof(decltype(Result.GetBytes())), sizeof(PackageGuid)));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-	return Result;
+#if WITH_EDITORONLY_DATA
+	return PackageSavedHash;
+#else
+	return FIoHash();
+#endif
 }
 
 void FAssetPackageData::SetPackageSavedHash(const FIoHash& InHash)
 {
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	PackageGuid = FGuid();
-	FMemory::Memcpy(&PackageGuid, &InHash.GetBytes(),
-		FMath::Min(sizeof(PackageGuid), sizeof(decltype(InHash.GetBytes()))));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+#if WITH_EDITORONLY_DATA
+	PackageSavedHash = InHash;
+#endif
 }
 
 inline FCbWriter& operator<<(FCbWriter& Writer, const TPair<FIoChunkId, FIoHash>& Value)
@@ -1042,13 +1156,20 @@ void FAssetPackageData::NetworkWrite(FCbWriter& Writer) const
 	{
 		Writer << CookedHash;
 	}
-	FIoHash PackageSavedHash = GetPackageSavedHash();
+
+	// The network serialization format for FAssetPackageData is shared between editor and runtime for robustness
+	// just like the persistent format; see the comment in SerializeForCacheInternal for notes.
+#if WITH_EDITORONLY_DATA
 	bool bPackageSavedHash = !PackageSavedHash.IsZero();
 	Writer << bPackageSavedHash;
 	if (bPackageSavedHash)
 	{
 		Writer << PackageSavedHash;
 	}
+#else
+	bool bPackageSavedHash = false;
+	Writer << bPackageSavedHash;
+#endif
 	Writer << ChunkHashes.Array();
 	Writer << ImportedClasses;
 	Writer << DiskSize;
@@ -1076,13 +1197,23 @@ bool FAssetPackageData::TryNetworkRead(FCbFieldView Field)
 		CookedHash = FMD5Hash();
 	}
 	bool bPackageSavedHash = false;
-	FIoHash PackageSavedHash;
 	bOk = LoadFromCompactBinary(*Iter++, bPackageSavedHash) & bOk;
+#if WITH_EDITORONLY_DATA
 	if (bPackageSavedHash)
 	{
 		bOk = LoadFromCompactBinary(*Iter++, PackageSavedHash) & bOk;
 	}
-	SetPackageSavedHash(PackageSavedHash);
+	else
+	{
+		PackageSavedHash = FIoHash::Zero;
+	}
+#else
+	if (bPackageSavedHash)
+	{
+		FIoHash UnusedPackageSavedHash;
+		bOk = LoadFromCompactBinary(*Iter++, UnusedPackageSavedHash) & bOk;
+	}
+#endif
 	TArray<TPair<FIoChunkId, FIoHash>> ChunkHashesArray;
 	if (LoadFromCompactBinary(*Iter++, ChunkHashesArray))
 	{
@@ -1179,7 +1310,7 @@ public:
 		Algo::Sort(InVersions);
 		uint32 Hash = GetTypeHash(InVersions);
 		{
-			FReadScopeLock ScopeLock(Lock);
+			const UE::TReadScopeLock _(Lock);
 			TArray<FPackageCustomVersion>* Existing = RegisteredValues.FindByHash(Hash, InVersions);
 			if (Existing)
 			{
@@ -1192,7 +1323,7 @@ public:
 			}
 		}
 		{
-			FWriteScopeLock ScopeLock(Lock);
+			const UE::TWriteScopeLock _(Lock);
 			TArray<FPackageCustomVersion>& Existing = RegisteredValues.FindOrAddByHash(Hash, MoveTemp(InVersions));
 			Result.Ptr = TConstArrayView<FPackageCustomVersion>(Existing);
 			return Result;
@@ -1201,7 +1332,7 @@ public:
 
 private:
 	TSet<TArray<FPackageCustomVersion>> RegisteredValues;
-	FRWLock Lock;
+	FTransactionallySafeRWLock Lock;
 } GFPackageCustomVersionRegistry;
 
 FPackageCustomVersionsHandle FPackageCustomVersionsHandle::FindOrAdd(TConstArrayView<FCustomVersion> InVersions)

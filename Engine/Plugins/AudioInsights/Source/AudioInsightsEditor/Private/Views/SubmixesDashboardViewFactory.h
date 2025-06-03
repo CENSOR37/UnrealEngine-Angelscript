@@ -3,7 +3,6 @@
 
 #include "Delegates/Delegate.h"
 #include "Templates/SharedPointer.h"
-#include "Views/SoundSubmixAssetDashboardEntry.h"
 #include "Views/TableDashboardViewFactory.h"
 #include "Widgets/Input/SCheckBox.h"
 
@@ -11,6 +10,8 @@ class USoundSubmix;
 
 namespace UE::Audio::Insights
 {
+	class FSoundSubmixProvider;
+
 	class FSubmixesDashboardViewFactory : public FTraceObjectTableDashboardViewFactory
 	{
 	public:
@@ -21,9 +22,12 @@ namespace UE::Audio::Insights
 		virtual FText GetDisplayName() const override;
 		virtual FSlateIcon GetIcon() const override;
 		virtual EDefaultDashboardTabStack GetDefaultTabStack() const override;
-		virtual TSharedRef<SWidget> MakeWidget() override;
+		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
 
-		DECLARE_MULTICAST_DELEGATE_TwoParams(FOnSubmixAssetChecked, const bool /*bIsChecked*/, TWeakObjectPtr<USoundSubmix> /*SoundSubmix*/);
+		DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnSubmixAssetInit, const bool /*bIsChecked*/, const uint32 /*SubmixId*/, const FString& /*SubmixName*/);
+		inline static FOnSubmixAssetInit OnSubmixAssetInit;
+
+		DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnSubmixAssetChecked, const bool /*bIsChecked*/, const uint32 /*SubmixId*/, const FString& /*SubmixName*/);
 		inline static FOnSubmixAssetChecked OnSubmixAssetChecked;
 
 		DECLARE_MULTICAST_DELEGATE_OneParam(FOnSubmixSelectionChanged, const TWeakObjectPtr<USoundSubmix> /*SoundSubmix*/);
@@ -40,8 +44,9 @@ namespace UE::Audio::Insights
 
 		void RequestListRefresh();
 
-		void HandleOnSubmixAssetListUpdated(const TWeakObjectPtr<UObject> InAsset);
+		void HandleOnSubmixAssetListUpdated(const uint32 InSubmixId);
 
-		TMap<const TWeakObjectPtr<USoundSubmix>, bool> SubmixCheckboxCheckedStates;
+		TSharedPtr<FSoundSubmixProvider> SoundSubmixProvider;
+		TMap<uint32, bool> SubmixCheckboxCheckedStates;
 	};
 } // namespace UE::Audio::Insights

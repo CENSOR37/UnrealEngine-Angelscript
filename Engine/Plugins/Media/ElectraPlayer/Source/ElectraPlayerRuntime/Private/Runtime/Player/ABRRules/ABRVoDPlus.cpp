@@ -573,8 +573,7 @@ void FABROnDemandPlus::RepresentationsChanged(EStreamType InStreamType, TSharedP
 		WorkVars->NumQualities = Representations.Num();
 		if (Representations.Num())
 		{
-			TArray<IManifest::IPlayPeriod::FSegmentInformation> NextSegments;
-			InCurrentPlayPeriod->GetSegmentInformation(NextSegments, WorkVars->AverageSegmentDuration, nullptr, FTimeValue(FTimeValue::MillisecondsToHNS(1000)), Representations[0]->AdaptationSetUniqueID, Representations[0]->RepresentationUniqueID);
+			InCurrentPlayPeriod->GetAverageSegmentDuration(WorkVars->AverageSegmentDuration, Representations[0]->AdaptationSetUniqueID, Representations[0]->RepresentationUniqueID);
 			for(auto &Rep : Representations)
 			{
 				if (Rep->Bitrate > WorkVars->HighestQualityStreamBitrate)
@@ -654,6 +653,10 @@ IAdaptiveStreamSelector::ESegmentAction FABROnDemandPlus::EvaluateForError(TArra
 			{
 				if (Stats.bWaitingForRemoteRetryElement)
 				{
+					// Switching to another representation that needs to be made ready resets the consecutive errors so we get
+					// a chance to switch to a different representation if several are being blocked by the CDN to force
+					// multiple downswitches.
+					WorkVars->NumConsecutiveSegmentErrors = 0;
 					return IAdaptiveStreamSelector::ESegmentAction::Retry;
 				}
 

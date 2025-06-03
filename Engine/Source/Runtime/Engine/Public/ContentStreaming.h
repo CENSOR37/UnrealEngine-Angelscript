@@ -72,7 +72,7 @@ enum ERemoveStreamingViews
  */
 struct FStreamingViewInfo
 {
-	FStreamingViewInfo( const FVector& InViewOrigin, float InScreenSize, float InFOVScreenSize, float InBoostFactor, bool bInOverrideLocation, float InDuration, TWeakObjectPtr<AActor> InActorToBoost )
+	FStreamingViewInfo( const FVector& InViewOrigin, float InScreenSize, float InFOVScreenSize, float InBoostFactor, bool bInOverrideLocation, float InDuration, TWeakObjectPtr<AActor> InActorToBoost, TWeakObjectPtr<UWorld> InWorld)
 	:	ViewOrigin( InViewOrigin )
 	,	ScreenSize( InScreenSize )
 	,	FOVScreenSize( InFOVScreenSize )
@@ -80,6 +80,7 @@ struct FStreamingViewInfo
 	,	Duration( InDuration )
 	,	bOverrideLocation( bInOverrideLocation )
 	,	ActorToBoost( InActorToBoost )
+	,	World( InWorld )
 	{
 	}
 	/** View origin */
@@ -96,6 +97,8 @@ struct FStreamingViewInfo
 	bool	bOverrideLocation;
 	/** Optional pointer to an actor who's textures should have their streaming priority boosted */
 	TWeakObjectPtr<AActor> ActorToBoost;
+	/** Optional pointer to the world the view is located into */
+	TWeakObjectPtr<UWorld> World;
 };
 
 /**
@@ -234,8 +237,9 @@ struct IStreamingManager
 	 * @param bOverrideLocation		Whether this is an override location, which forces the streaming system to ignore all other regular locations
 	 * @param Duration				How long the streaming system should keep checking this location, in seconds. 0 means just for the next Tick.
 	 * @param InActorToBoost		Optional pointer to an actor who's textures should have their streaming priority boosted
+	 * @param InWorld				The world this view is located in
 	 */
-	ENGINE_API void AddViewInformation(const FVector& ViewOrigin, float ScreenSize, float FOVScreenSize, float BoostFactor = 1.0f, bool bOverrideLocation = false, float Duration = 0.0f, TWeakObjectPtr<AActor> InActorToBoost = NULL);
+	ENGINE_API void AddViewInformation(const FVector& ViewOrigin, float ScreenSize, float FOVScreenSize, float BoostFactor = 1.0f, bool bOverrideLocation = false, float Duration = 0.0f, TWeakObjectPtr<AActor> InActorToBoost = NULL, TWeakObjectPtr<UWorld> InWorld = NULL);
 
 	/**
 	 * Queue up view locations to the streaming system. These locations will be added properly at the next call to AddViewInformation,
@@ -360,8 +364,9 @@ protected:
 	 * @param bOverrideLocation		Whether this is an override location, which forces the streaming system to ignore all other regular locations
 	 * @param Duration				How long the streaming system should keep checking this location (in seconds). 0 means just for the next Tick.
 	 * @param InActorToBoost		Optional pointer to an actor who's textures should have their streaming priority boosted
+	 * @param InWorld				The world this view is located in
 	 */
-	static void AddViewInfoToArray( TArray<FStreamingViewInfo> &ViewInfos, const FVector& ViewOrigin, float ScreenSize, float FOVScreenSize, float BoostFactor, bool bOverrideLocation, float Duration, TWeakObjectPtr<AActor> InActorToBoost );
+	static void AddViewInfoToArray( TArray<FStreamingViewInfo> &ViewInfos, const FVector& ViewOrigin, float ScreenSize, float FOVScreenSize, float BoostFactor, bool bOverrideLocation, float Duration, TWeakObjectPtr<AActor> InActorToBoost, TWeakObjectPtr<UWorld> InWorld);
 
 	/**
 	 * Remove view infos with the same location from the given array.
@@ -477,11 +482,13 @@ struct IRenderAssetStreamingManager : public IStreamingManager
 	/** Return all bounds related to the ref object */
 	virtual void GetObjectReferenceBounds(const UObject* RefObject, TArray<FBox>& AssetBoxes) = 0;
 
+	constexpr static auto ShouldChooseDefault = [](const UPrimitiveComponent*) { return true; };
+
 	/** Return all components referencing the asset */
 	virtual void GetAssetComponents(
 		const UStreamableRenderAsset* RenderAsset,
 		TArray<const UPrimitiveComponent*>& OutComps,
-		TFunction<bool(const UPrimitiveComponent*)> ShouldChoose = [](const UPrimitiveComponent*) { return true; }) = 0;
+		TFunction<bool(const UPrimitiveComponent*)> ShouldChoose = ShouldChooseDefault) = 0;
 
 	//BEGIN: APIs for backward compatibility
 	ENGINE_API void UpdateIndividualTexture(UTexture2D* Texture);
@@ -525,7 +532,8 @@ struct IAudioStreamingManager : public IStreamingManager
 	 * @param ThreadToCallOnLoadCompleteOn. Optional specifier for which thread OnLoadCompleted should be called on.
 	 * @param bForImmediatePlaybac if true, this will optionally reprioritize this chunk's load request.
 	 */
-	virtual bool RequestChunk(const FSoundWaveProxyPtr& SoundWave, uint32 ChunkIndex, TFunction<void(EAudioChunkLoadResult)> OnLoadCompleted = [](EAudioChunkLoadResult) {}, ENamedThreads::Type ThreadToCallOnLoadCompletedOn = ENamedThreads::AnyThread, bool bForImmediatePlayback = false) = 0;
+	constexpr static auto LoadCompletedDefault = [](EAudioChunkLoadResult) {};
+	virtual bool RequestChunk(const FSoundWaveProxyPtr& SoundWave, uint32 ChunkIndex, TFunction<void(EAudioChunkLoadResult)> OnLoadCompleted = LoadCompletedDefault, ENamedThreads::Type ThreadToCallOnLoadCompletedOn = ENamedThreads::AnyThread, bool bForImmediatePlayback = false) = 0;
 
 	/**
 	 * Gets a pointer to a chunk of audio data
@@ -560,6 +568,12 @@ struct IAudioStreamingManager : public IStreamingManager
 	 * Whether to toggle a performance intensive profiling mode the streaming manager.
 	 */
 	virtual void SetProfilingMode(bool bEnabled) = 0;
+
+	/**
+	 * In the event that the decoder playing back the chunks is in a starvation state due
+	 * to an outstanding chunk load, handle that here.
+	 */
+	virtual void HandleStarvation(const FSoundWaveProxyPtr& SoundWave, const uint32 ChunkIndex, const uint32 InBytesProduced, const uint32 InBytesExpected ) {}
 
 protected:
 	friend FAudioChunkHandle;
@@ -650,7 +664,7 @@ struct FDummyAudioStreamingManager final : public IAudioStreamingManager
 
 	virtual void AddMemoryCountedFeature(const FAudioStreamCacheMemoryHandle& Feature) override {}
 	virtual void RemoveMemoryCountedFeature(const FAudioStreamCacheMemoryHandle& Feature) override {}
-	virtual bool RequestChunk(const FSoundWaveProxyPtr& SoundWave, uint32 ChunkIndex, TFunction<void(EAudioChunkLoadResult)> OnLoadCompleted = [](EAudioChunkLoadResult) {}, ENamedThreads::Type ThreadToCallOnLoadCompletedOn = ENamedThreads::AnyThread, bool bForImmediatePlayback = false) override { return false; }
+	virtual bool RequestChunk(const FSoundWaveProxyPtr& SoundWave, uint32 ChunkIndex, TFunction<void(EAudioChunkLoadResult)> OnLoadCompleted = LoadCompletedDefault, ENamedThreads::Type ThreadToCallOnLoadCompletedOn = ENamedThreads::AnyThread, bool bForImmediatePlayback = false) override { return false; }
 	virtual FAudioChunkHandle GetLoadedChunk(const FSoundWaveProxyPtr& SoundWave, uint32 ChunkIndex, bool bBlockForLoad = false, bool bForImmediatePlayback = false) const override { return FAudioChunkHandle(); }
 	virtual uint64 TrimMemory(uint64 NumBytesToFree) override { return 0; }
 	virtual int32 RenderStatAudioStreaming(UWorld* World, FViewport* Viewport, FCanvas* Canvas, int32 X, int32 Y, const FVector* ViewLocation, const FRotator* ViewRotation) override { return 0; }

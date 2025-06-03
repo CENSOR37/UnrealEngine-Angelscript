@@ -12,8 +12,9 @@
 	<Property Name="PlatformsBuiltFromLinux" Value="Linux;LinuxArm64"/>
 
 	<Property Name="AlternateDevicePoolPlatformsProperty" Value=""/>
-
 	<Property Name="AdbKeysPath" Value=""/>
+	
+	<Option Name="UseCompileAgents" DefaultValue="false" Description="Targets compile agents instead of regular agents for Build Platforms"/>
 
 	<Macro Name="SelectAdbKeysPath" Arguments="BuildPlatform">
 		<!-- Extend this macro and set AdbKeysPath -->
@@ -31,10 +32,12 @@
 		</Do>
 		<Do If="'$(Platform)' == 'Mac' Or '$(Platform)' == 'iOS'">
 			<Property Name="AgentType" Value="Mac"/>
+			<Property Name="AgentType" Value="MacCompile" If="$(UseCompileAgents)"/>
 			<Property Name="BuildPlatform" Value="Mac"/>
 		</Do>
 		<Do If="'$(Platform)' == 'Win64' Or '$(Platform)' == 'Android'">
 			<Property Name="AgentType" Value="Win64"/>
+			<Property Name="AgentType" Value="Win64Compile" If="$(UseCompileAgents)"/>
 			<Property Name="BuildPlatform" Value="Win64"/>
 		</Do>
 	</Macro>
@@ -58,7 +61,7 @@
 	</Macro>
 
 	<Macro Name="RunAllTests"/>
-	
+		
 	<Option Name="BuildCatch2Libs" DefaultValue="false" Description="True if building Catch2 static libraries"/>
 	<Option Name="TestCatch2Libs" DefaultValue="false" Description="True if additionally building Catch2 with extras and tests"/>
 	<Option Name="Catch2LibVariation" DefaultValue="VS2019" Description="Catch2 library variation, e.g. VS2022"/>
@@ -88,6 +91,8 @@
 	<Option Name="TestPlatformMac" DefaultValue="false" Description="Test Platform Mac"/>
 	<Option Name="TestPlatformAndroid" DefaultValue="false" Description="Test Platform Android"/>
 	<Option Name="TestPlatformIOS" DefaultValue="false" Description="Test Platform IOS"/>
+	
+	<Option Name="ArchitectureWin64" DefaultValue="x64" Description="Architecture to use for Win64. x64 or arm64"/>
 	
 	<!-- If we set one of the TestPlatform* option we don't want to run on all the platforms, just the selected ones. -->
 	<Property Name="TestsAllSupportedPlatforms" Value="$(TestAllSupportedPlatforms)"/>
@@ -141,11 +146,13 @@
 		<Property Name="LocalAchiveDirectory" Value="$(RootDir)/$(TargetName)"/>
 		<Property Name="ExtraCompilationArgsFinal" Value="$(ExtraCompilationArgs)"/>
 		<Do If="'$(StagesWithProjectFile)' == 'True'">
-		<Property Name="ExtraCompilationArgsFinal" Value="$(ExtraCompilationArgsFinal) -ubtargs=&quot;-UBA &quot;" If="$(WithUBA)"/>
 			<Do If="'$(BuildProject)' != ''">
 				<Property Name="ExtraCompilationArgsFinal" Value="$(ExtraCompilationArgs) -projectprogramoverride=$(RootDir)/$(BuildProject)"/>
 			</Do>
-			<Command Name="BuildCookRun" Arguments="-Build -NoBootstrapExe -NoCodeSign -SkipCook -SkipBuildEditor=True -Stage -NoSubmit -Archive -ArchiveDirectory=$(LocalAchiveDirectory) -project=$(TargetName) -configuration=$(Configuration) -platform=$(Platform) $(ExtraCompilationArgsFinal)" If="!$(DryRun)"/>
+			<Property Name="ExtraCompilationArgsFinal" Value="$(ExtraCompilationArgsFinal) -ubtargs=&quot;-UBA &quot;" If="$(WithUBA)"/>
+            <Property Name="BuildCookRunArgs" Value="-Build -NoBootstrapExe -NoCodeSign -SkipCook -SkipBuildEditor=True -Stage -NoSubmit -Archive -ArchiveDirectory=$(LocalAchiveDirectory) -project=$(TargetName) -configuration=$(Configuration) -platform=$(Platform) $(ExtraCompilationArgsFinal)"/>
+            <Property Name="BuildCookRunArgs" Value="$(BuildCookRunArgs) -package" If="'$(BuildPlatform)' == 'Mac'"/>
+			<Command Name="BuildCookRun" Arguments="$(BuildCookRunArgs)" If="!$(DryRun)"/>
 		</Do>
 		<Do If="'$(StagesWithProjectFile)' != 'True'">
 		<Property Name="ExtraCompilationArgsFinal" Value="$(ExtraCompilationArgsFinal) -UBA" If="$(WithUBA)"/>
@@ -241,7 +248,7 @@
 					</Do>
 				</Do>
 			</Node>
-			<Label Category="Test" Name="$(ShortName) $(Platform)" Requires="$(ShortName) Tests $(Platform)"/>
+			<Label Category="Tests" Name="$(ShortName) $(Platform)" Requires="$(ShortName) Tests $(Platform)"/>
 			<Trace Message="$(ShortName) runs because $(TestRuns)" If="$(TestRuns) and $(DryRun)"/>
 			<Do If="$(TestRuns)">
 				<Property Name="TestNodes" Value="$(TestNodes);$(ShortName) Tests $(Platform)"/>
@@ -281,7 +288,7 @@
 						<Do If="'$(Catch2LibVariation)' == 'VS2022'">
 							<Property Name="Generator" Value="VS2022"/>
 						</Do>
-						<Property Name="ExtraCMakeArgs" Value="$(ExtraCMakeArgs) -TargetArchitecture=x64"/>
+						<Property Name="ExtraCMakeArgs" Value="$(ExtraCMakeArgs) -TargetArchitecture=$(ArchitectureWin64)"/>
 					</Do>
 					<Expand Name="Catch2BuildAppendExtraCMakeArgsPlatform" Platform="$(Platform)"/>
 					<Do If="'$(BuildPlatform)' == 'Mac'">

@@ -4,109 +4,52 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
-namespace EpicGames.UBA
+namespace EpicGames.UBA.Impl
 {
-	internal class RootPathsImpl : IRootPaths
-	{
-		IntPtr _handle = IntPtr.Zero;
-		readonly ILogger _logger;
-
-		#region DllImport
-		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr RootPaths_Create(IntPtr logWriter);
-
-		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void RootPaths_Destroy(IntPtr rootPaths);
-
-		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern bool RootPaths_RegisterRoot(IntPtr rootPaths, string root, bool includeInKey, byte id);
-
-		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern bool RootPaths_RegisterSystemRoots(IntPtr rootPaths, byte id);
-		#endregion
-
-		#region IDisposable
-		~RootPathsImpl() => Dispose(false);
-
-		public void Dispose()
-		{
-			Dispose(true);
-			GC.SuppressFinalize(this);
-		}
-
-		protected virtual void Dispose(bool disposing)
-		{
-			if (disposing)
-			{
-			}
-
-			if (_handle != IntPtr.Zero)
-			{
-				RootPaths_Destroy(_handle);
-				_handle = IntPtr.Zero;
-			}
-		}
-		#endregion
-
-		public RootPathsImpl(ILogger logger)
-		{
-			_logger = logger;
-			_handle = RootPaths_Create(_logger.GetHandle());
-		}
-
-		public bool RegisterRoot(string path, bool includeInKey, byte id)
-		{
-			return RootPaths_RegisterRoot(_handle, path, includeInKey, id);
-		}
-
-		public bool RegisterSystemRoots(byte startId)
-		{
-			return RootPaths_RegisterSystemRoots(_handle, startId);
-		}
-
-		public IntPtr GetHandle() => _handle;
-	}
-
 	internal class CacheClientImpl : ICacheClient
 	{
-		IntPtr _handle = IntPtr.Zero;
+		nint _handle = IntPtr.Zero;
 		readonly ISessionServer _sessionServer;
 
-		public delegate void ExitCallback(IntPtr userData, IntPtr handle);
+		public delegate void ExitCallback(nint userData, nint handle);
 
 		#region DllImport
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr ProcessStartInfo_Create(string application, string arguments, string workingDir, string description, uint priorityClass, ulong outputStatsThresholdMs, bool trackInputs, string logFile, ExitCallback? exit);
+		static extern nint ProcessStartInfo_Create2(string application, string arguments, string workingDir, string description, uint priorityClass, ulong rootsHandle, byte trackInputs, string logFile, ExitCallback? exit);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void ProcessStartInfo_Destroy(IntPtr server);
+		static extern void ProcessStartInfo_Destroy(nint server);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr CacheClient_Create(IntPtr session, bool reportMissReason, string crypto);
+		static extern nint CacheClient_Create(nint session, byte reportMissReason, string crypto, string hint);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern bool CacheClient_Connect(IntPtr cacheClient, string host, int port);
+		static extern byte CacheClient_Connect(nint cacheClient, string host, int port);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern bool CacheClient_WriteToCache(IntPtr cacheClient, IntPtr rootPaths, uint bucket, IntPtr info, byte[] inputs, uint inputsSize, byte[] outputs, uint outputsSize);
+		static extern byte CacheClient_WriteToCache2(nint cacheClient, uint bucket, nint info, byte[] inputs, uint inputsSize, byte[] outputs, uint outputsSize);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr CacheClient_FetchFromCache2(IntPtr cacheClient, IntPtr rootPaths, uint bucket, IntPtr info);
+		static extern nint CacheClient_FetchFromCache3(nint cacheClient, ulong rootsHandle, uint bucket, nint info);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr CacheResult_GetLogLine(IntPtr result, uint index);
+		static extern nint CacheResult_GetLogLine(nint result, uint index);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern uint CacheResult_GetLogLineType(IntPtr result, uint index);
+		static extern uint CacheResult_GetLogLineType(nint result, uint index);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void CacheResult_Delete(IntPtr result);
+		static extern void CacheResult_Delete(nint result);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void CacheClient_RequestServerShutdown(IntPtr cacheClient, string reason);
+		static extern void CacheClient_RequestServerShutdown(nint cacheClient, string reason);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void CacheClient_Destroy(IntPtr cacheClient);
+		static extern void CacheClient_Destroy(nint cacheClient);
+
+		[DllImport("UbaHost", CharSet = CharSet.Auto)]
+		static extern byte CacheClient_RegisterPathHash(nint cacheClient, string path, string hashString);
+
 		#endregion
 
 		#region IDisposable
@@ -132,46 +75,60 @@ namespace EpicGames.UBA
 		}
 		#endregion
 
-		public CacheClientImpl(ISessionServer server, bool reportMissReason, string crypto)
+		public CacheClientImpl(ISessionServer server, bool reportMissReason, string crypto, string hint)
 		{
 			_sessionServer = server;
-			_handle = CacheClient_Create(_sessionServer.GetHandle(), reportMissReason, crypto);
+			_handle = CacheClient_Create(_sessionServer.GetHandle(), (byte)(reportMissReason?1:0), crypto, hint);
 		}
 
 		public bool Connect(string host, int port)
 		{
-			return CacheClient_Connect(_handle, host, port);
+			if (CacheClient_Connect(_handle, host, port) == 0)
+			{
+				return false;
+			}
+
+			foreach (KeyValuePair<string, string> item in Utils.PathHashes)
+			{
+				CacheClient_RegisterPathHash(_handle, item.Key, item.Value);
+			}
+
+			return true;
 		}
 
-		public bool WriteToCache(IRootPaths rootPaths, uint bucket, IProcess process, byte[] inputs, uint inputsSize, byte[] outputs, uint outputsSize)
+		public bool RegisterPathHash(string path, string hash)
 		{
-			return CacheClient_WriteToCache(_handle, rootPaths.GetHandle(), bucket, process.GetHandle(), inputs, inputsSize, outputs, outputsSize);
+			return CacheClient_RegisterPathHash(_handle, path, hash) != 0;
 		}
 
-		public FetchFromCacheResult FetchFromCache(IRootPaths rootPaths, uint bucket, ProcessStartInfo info)
+		public bool WriteToCache(uint bucket, IProcess process, byte[] inputs, uint inputsSize, byte[] outputs, uint outputsSize)
 		{
-			IntPtr si = ProcessStartInfo_Create(info.Application, info.Arguments, info.WorkingDirectory, info.Description, (uint)info.Priority, info.OutputStatsThresholdMs, info.TrackInputs, info.LogFile ?? String.Empty, null);
-			IntPtr result = CacheClient_FetchFromCache2(_handle, rootPaths.GetHandle(), bucket, si);
+			return CacheClient_WriteToCache2(_handle, bucket, process.GetHandle(), inputs, inputsSize, outputs, outputsSize) != 0;
+		}
+
+		public FetchFromCacheResult FetchFromCache(ulong rootsHandle, uint bucket, ProcessStartInfo info)
+		{
+			nint si = ProcessStartInfo_Create2(info.Application, info.Arguments, info.WorkingDirectory, info.Description, (uint)info.Priority, rootsHandle, (byte)(info.TrackInputs?1:0), info.LogFile ?? String.Empty, null);
+			nint result = CacheClient_FetchFromCache3(_handle, rootsHandle, bucket, si);
 			ProcessStartInfo_Destroy(si);
 
 			if (result == IntPtr.Zero)
 			{
-				return new FetchFromCacheResult(false, new List<string>());
+				return new FetchFromCacheResult(false, []);
 			}
 
 			string? line = Marshal.PtrToStringAuto(CacheResult_GetLogLine(result, 0));
 			if (line == null)
 			{
-				return new FetchFromCacheResult(true, new List<string>());
+				return new FetchFromCacheResult(true, []);
 			}
 
-			List<string> logLines = new();
+			List<string> logLines = [];
 			while (line != null)
 			{
 				logLines.Add(line);
 				line = Marshal.PtrToStringAuto(CacheResult_GetLogLine(result, (uint)logLines.Count));
 			}
-
 
 			return new FetchFromCacheResult(true, logLines);
 		}
@@ -181,6 +138,6 @@ namespace EpicGames.UBA
 			CacheClient_RequestServerShutdown(_handle, reason);
 		}
 
-		public IntPtr GetHandle() => _handle;
+		public nint GetHandle() => _handle;
 	}
 }

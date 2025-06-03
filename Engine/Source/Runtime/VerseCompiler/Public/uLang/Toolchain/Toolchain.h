@@ -15,7 +15,10 @@
 #include "uLang/Semantics/SemanticProgram.h"
 #include "uLang/Syntax/VstNode.h" // for Vst::Node
 #include "uLang/SourceProject/SourceProject.h"
+#include "uLang/SourceProject/VerseVersion.h"
 #include "uLang/VerseLocalizationGen.h"
+
+#define UE_API VERSECOMPILER_API
 
 namespace uLang
 {
@@ -143,13 +146,13 @@ namespace uLang
      * the user mix in various optimizing passes (post-Vst filters), or bytecode packing
      * (post-expression filters) from any source.
      */
-    class VERSECOMPILER_API CToolchain : public CSharedMix
+    class CToolchain : public CSharedMix
     {
     public:
         /**
          * Compile and link all text snippets in the given project
          */
-        SBuildResults BuildProject(const CSourceProject& SourceProject, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
+        UE_API SBuildResults BuildProject(const CSourceProject& SourceProject, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
 
         /**
          * Parse a snippet of text and return the resulting Vst snippet
@@ -159,12 +162,16 @@ namespace uLang
          * 3. Post Vst filters
          * 4. Post parse injections (from both toolchain and build context)
          */
-        ECompilerResult ParseSnippet(const uLang::TSRef<Verse::Vst::Snippet>& OutVst, const CUTF8StringView& TextSnippet, const SBuildContext& BuildContext);
+        UE_API ECompilerResult ParseSnippet(const uLang::TSRef<Verse::Vst::Snippet>& OutVst,
+                                     const CUTF8StringView& TextSnippet,
+                                     const SBuildContext& BuildContext,
+                                     const uint32_t VerseVersion = Verse::Version::Default,
+                                     const uint32_t UploadedAtFNVersion = VerseFN::UploadedAtFNVersion::Latest);
 
         /**
          * Run SemanticAnalyzeVst and AssembleProgram on an Vst.
          */
-        ECompilerResult CompileVst(const TSRef<Verse::Vst::Project>& Vst, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
+        UE_API ECompilerResult CompileVst(const TSRef<Verse::Vst::Project>& Vst, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
 
         /**
          * Run semantic analysis on a given Vst snippet
@@ -174,12 +181,12 @@ namespace uLang
          * 3. Post expression filters
          * 4. Post semantic analysis injections (from both toolchain and build context)
          */
-        ECompilerResult SemanticAnalyzeVst(TOptional<TSRef<CSemanticProgram>>& OutProgram, const TSRef<Verse::Vst::Project>& Vst, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
+        UE_API ECompilerResult SemanticAnalyzeVst(TOptional<TSRef<CSemanticProgram>>& OutProgram, const TSRef<Verse::Vst::Project>& Vst, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
 
         /**
         * Extract localization information.
         */
-        ECompilerResult ExtractLocalization(const TSRef<CSemanticProgram>& Program, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
+        UE_API ECompilerResult ExtractLocalization(const TSRef<CSemanticProgram>& Program, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
 
         /**
         * Run IR generation on a given Ast snippet.
@@ -187,7 +194,7 @@ namespace uLang
         * 1. IR generation
         * 2. (future lenient analysis)
         */
-        ECompilerResult IrGenerateProgram(const TSRef<CSemanticProgram>& Program, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
+        UE_API ECompilerResult IrGenerateProgram(const TSRef<CSemanticProgram>& Program, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
 
         /**
          * Run semantic analysis and code generation on a given Vst snippet
@@ -195,12 +202,12 @@ namespace uLang
          * 1. Pre translate injections
          * 2. Assembler (code generation)
          */
-        ECompilerResult AssembleProgram(const TSRef<CSemanticProgram>& Program, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
+        UE_API ECompilerResult AssembleProgram(const TSRef<CSemanticProgram>& Program, const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
 
         /**
          * Run linker (not currently used)
          */
-        ELinkerResult Link(const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
+        UE_API ELinkerResult Link(const SBuildContext& BuildContext, const SProgramContext& ProgramContext);
 
         /**
          * Accessors for the various stages of the compiler.  Most users will never actually need
@@ -231,15 +238,15 @@ namespace uLang
         }
 
         // Take localization information, i.e, it removes it from this object.
-        TArray<FSolLocalizationInfo> TakeLocalizationInfo();
+        UE_API TArray<FSolLocalizationInfo> TakeLocalizationInfo();
 
         // Take string information, i.e, it removes it from this object.
-        TArray<FSolLocalizationInfo> TakeStringInfo();
+        UE_API TArray<FSolLocalizationInfo> TakeStringInfo();
 
     private:
         friend VERSECOMPILER_API TSRef<CToolchain> CreateToolchain(const SToolchainParams& Params);
         friend TSRef<CToolchain>;
-        CToolchain(const SToolchainParams& Params); // use CreateToolchain() to construct
+        UE_API CToolchain(const SToolchainParams& Params); // use CreateToolchain() to construct
 
         struct SOrderedPackage
         {
@@ -249,7 +256,7 @@ namespace uLang
 
         // Build a list of packages ordered by dependency depth
         // Returns true if successful, or false if glitches were encountered
-        bool BuildOrderedPackageList(const CSourceProject& SourceProject, const SBuildContext& BuildContext, TArray<SOrderedPackage>& OutOrderedPackageList) const;
+        UE_API bool BuildOrderedPackageList(const CSourceProject& SourceProject, const SBuildContext& BuildContext, TArray<SOrderedPackage>& OutOrderedPackageList) const;
 
         SToolchainParams _Params;
 
@@ -260,3 +267,5 @@ namespace uLang
         TArray<FSolLocalizationInfo> _StringInfo;
     };
 }
+
+#undef UE_API

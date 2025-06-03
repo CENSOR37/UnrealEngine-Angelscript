@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -14,7 +15,6 @@ using System.Threading.Tasks;
 using Blake3;
 using EpicGames.AspNet;
 using EpicGames.Core;
-using Jupiter.FunctionalTests.Storage;
 using Jupiter.Implementation;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -165,10 +165,25 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 			}
 			result.EnsureSuccessStatusCode();
 
-			InsertResponse? response = await result.Content.ReadFromJsonAsync<InsertResponse>();
+			BlobUploadResponse? response = await result.Content.ReadFromJsonAsync<BlobUploadResponse>();
 			Assert.IsNotNull(response);
 			Assert.AreNotEqual(compressedPayloadIdentifier, response.Identifier);
 			Assert.AreEqual(uncompressedPayloadIdentifier, response.Identifier);
+		}
+
+		[TestMethod]
+		public async Task PutPayloadToLargeAsync()
+		{
+			byte[] texturePayload = await File.ReadAllBytesAsync($"ContentId/Payloads/7835c353d7dc67e8a0531c88fbc75ddfda10dee4");
+			BlobId uncompressedPayloadIdentifier = new BlobId("7835c353d7dc67e8a0531c88fbc75ddfda10dee4");
+
+			// add a extra 100 bytes of 0 at the end, this should fail
+			byte[] payload = new byte [texturePayload.Length + 100];
+			Array.Copy(texturePayload, 0, payload, 0, texturePayload.Length);
+			using ByteArrayContent content = new(payload);
+			content.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompressedBuffer);
+			HttpResponseMessage result = await Client!.PutAsync(new Uri($"api/v1/compressed-blobs/{TestNamespace}/{uncompressedPayloadIdentifier}", UriKind.Relative), content);
+			Assert.AreEqual(HttpStatusCode.InternalServerError, result.StatusCode);
 		}
 
 		[TestMethod]
@@ -184,7 +199,7 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 				HttpResponseMessage result = await Client!.PutAsync(new Uri($"api/v1/compressed-blobs/{TestNamespace}/{uncompressedPayloadIdentifier}", UriKind.Relative), content);
 				result.EnsureSuccessStatusCode();
 
-				InsertResponse? response = await result.Content.ReadFromJsonAsync<InsertResponse>();
+				BlobUploadResponse? response = await result.Content.ReadFromJsonAsync<BlobUploadResponse>();
 				Assert.IsNotNull(response);
 				Assert.IsNotNull(response.Identifier);
 				Assert.AreNotEqual(compressedPayloadIdentifier, response.Identifier);
@@ -198,6 +213,9 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 
 				byte[] blobContent = await result.Content.ReadAsByteArrayAsync();
 				CollectionAssert.AreEqual(texturePayload, blobContent);
+
+				Assert.IsTrue(result.Headers.Contains(CommonHeaders.HashHeaderName));
+				Assert.AreEqual(compressedPayloadIdentifier, new BlobId(result.Headers.GetValues(CommonHeaders.HashHeaderName).First()));
 			}
 
 			{
@@ -286,7 +304,7 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 					HttpResponseMessage result = await Client!.PutAsync(new Uri($"api/v1/compressed-blobs/{TestNamespace}/{blobIdentifier}", UriKind.Relative), content);
 					result.EnsureSuccessStatusCode();
 
-					InsertResponse? response = await result.Content.ReadFromJsonAsync<InsertResponse>();
+					BlobUploadResponse? response = await result.Content.ReadFromJsonAsync<BlobUploadResponse>();
 					Assert.IsNotNull(response);
 					Assert.AreEqual(blobIdentifier, response.Identifier);
 				}
@@ -311,6 +329,9 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 
 					BlobId downloadedBlobIdentifier = await BlobId.FromStreamAsync(downloadedFile);
 					Assert.AreEqual(compressedContentHash, downloadedBlobIdentifier);
+
+					Assert.IsTrue(result.Headers.Contains(CommonHeaders.HashHeaderName));
+					Assert.AreEqual(compressedContentHash, new BlobId(result.Headers.GetValues(CommonHeaders.HashHeaderName).First()));
 				}
 
 				logger.Information("Download completed");
@@ -341,7 +362,7 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 				HttpResponseMessage result = await Client!.PutAsync(new Uri($"api/v1/compressed-blobs/{TestNamespace}/{uncompressedPayloadIdentifier}", UriKind.Relative), content);
 				result.EnsureSuccessStatusCode();
 
-				InsertResponse response = await result.Content.ReadAsAsync<InsertResponse>();
+				BlobUploadResponse response = await result.Content.ReadAsAsync<BlobUploadResponse>();
 				Assert.IsNotNull(response.Identifier);
 				Assert.AreNotEqual(compressedPayloadIdentifierSmaller, response.Identifier);
 				Assert.AreEqual(uncompressedPayloadIdentifier, ContentId.FromBlobIdentifier(response.Identifier));
@@ -356,7 +377,7 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 				HttpResponseMessage result = await Client!.PutAsync(new Uri($"api/v1/compressed-blobs/{TestNamespace}/{uncompressedPayloadIdentifier}", UriKind.Relative), content);
 				result.EnsureSuccessStatusCode();
 
-				InsertResponse response = await result.Content.ReadAsAsync<InsertResponse>();
+				BlobUploadResponse response = await result.Content.ReadAsAsync<BlobUploadResponse>();
 				Assert.IsNotNull(response.Identifier);
 				Assert.AreNotEqual(compressedPayloadIdentifierLarger, response.Identifier);
 				Assert.AreEqual(uncompressedPayloadIdentifier, ContentId.FromBlobIdentifier(response.Identifier));
@@ -371,6 +392,9 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 				byte[] blobContent = await result.Content.ReadAsByteArrayAsync();
 				Assert.AreEqual(compressedPayloadIdentifierSmaller, BlobId.FromBlob(blobContent));
 				CollectionAssert.AreEqual(texturePayloadSmaller, blobContent);
+
+				Assert.IsTrue(result.Headers.Contains(CommonHeaders.HashHeaderName));
+				Assert.AreEqual(compressedPayloadIdentifierSmaller, new BlobId(result.Headers.GetValues(CommonHeaders.HashHeaderName).First()));
 			}
 		}
 
@@ -404,7 +428,7 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 
 				result.EnsureSuccessStatusCode();
 
-				InsertResponse? response = await result.Content.ReadFromJsonAsync<InsertResponse>();
+				BlobUploadResponse? response = await result.Content.ReadFromJsonAsync<BlobUploadResponse>();
 				Assert.IsNotNull(response);
 				Assert.IsNotNull(response.Identifier);
 				Assert.AreEqual(uncompressedPayloadIdentifier, response.Identifier);
@@ -435,6 +459,9 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 				byte[] blobContent = await result.Content.ReadAsByteArrayAsync();
 				Assert.AreEqual(MediaTypeNames.Application.Octet, result.Content.Headers.ContentType!.MediaType);
 				CollectionAssert.AreEqual(payload, blobContent);
+
+				Assert.IsTrue(result.Headers.Contains(CommonHeaders.HashHeaderName));
+				Assert.AreEqual(blobIdentifier, new BlobId(result.Headers.GetValues(CommonHeaders.HashHeaderName).First()));
 			}
 		}
 
@@ -474,6 +501,9 @@ namespace Jupiter.FunctionalTests.CompressedBlobs
 
 				byte[] blobContent = await result.Content.ReadAsByteArrayAsync();
 				CollectionAssert.AreEqual(payload, blobContent);
+
+				Assert.IsTrue(result.Headers.Contains(CommonHeaders.HashHeaderName));
+				Assert.AreEqual(blobIdentifier, new BlobId(result.Headers.GetValues(CommonHeaders.HashHeaderName).First()));
 			}
 		}
 

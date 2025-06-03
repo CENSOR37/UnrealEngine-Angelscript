@@ -43,15 +43,6 @@ namespace HordeAgent.Services
 		}
 
 		/// <summary>
-		/// Create a GRPC channel with a default token
-		/// </summary>
-		/// <returns>New grpc channel</returns>
-		public Task<GrpcChannel> CreateGrpcChannelAsync(CancellationToken cancellationToken)
-		{
-			return CreateGrpcChannelAsync(_serverProfile.Token, cancellationToken);
-		}
-
-		/// <summary>
 		/// Create a GRPC channel with the given bearer token
 		/// </summary>
 		/// <returns>New grpc channel</returns>
@@ -136,7 +127,7 @@ namespace HordeAgent.Services
 			}
 
 			// Create the channel
-			_logger.LogInformation("Connecting to rpc server {BaseUrl}", serverUri);
+			_logger.LogInformation("gRPC channel connecting to {BaseUrl} ...", serverUri);
 			return GrpcChannel.ForAddress(serverUri, channelOptions);
 		}
 

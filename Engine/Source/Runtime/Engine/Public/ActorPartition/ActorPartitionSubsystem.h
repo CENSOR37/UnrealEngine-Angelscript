@@ -13,12 +13,15 @@ class FBaseActorPartition;
 class UWorldPartition;
 
 #if WITH_EDITOR
+
+static inline constexpr auto DefaultPartitionActorCreated = [](APartitionActor*) {};
+
 /**
  * FActorPartitionGetParam
  */
 struct FActorPartitionGetParams
 {
-	ENGINE_API FActorPartitionGetParams(const TSubclassOf<APartitionActor>& InActorClass, bool bInCreate, ULevel* InLevelHint, const FVector& InLocationHint, uint32 InGridSize = 0, const FGuid& InGuidHint = FGuid(), bool bInBoundsSearch = true, TFunctionRef<void(APartitionActor*)> InActorCreated = [](APartitionActor*) {});
+	ENGINE_API FActorPartitionGetParams(const TSubclassOf<APartitionActor>& InActorClass, bool bInCreate, ULevel* InLevelHint, const FVector& InLocationHint, uint32 InGridSize = 0, const FGuid& InGuidHint = FGuid(), bool bInBoundsSearch = true, TFunctionRef<void(APartitionActor*)> InActorCreated = DefaultPartitionActorCreated);
 
 	/* Class of Actor we are getting from the subsystem. */
 	TSubclassOf<APartitionActor> ActorClass;
@@ -166,12 +169,18 @@ public:
 	 * @param InGridSize Optional, if not provided the InActorClass CDO will be used to determine GridSize.
 	 * @param bInBoundsSearch Optional, if not specified existing actors will be searched in the cell bounds only.
 	 */
-	ENGINE_API APartitionActor* GetActor(const TSubclassOf<APartitionActor>& InActorClass, const FCellCoord& InCellCoords, bool bInCreate, const FGuid& InGuid = FGuid(), uint32 InGridSize = 0, bool bInBoundsSearch = true, TFunctionRef<void(APartitionActor*)> InActorCreated = [](APartitionActor*) {});
+	ENGINE_API APartitionActor* GetActor(const TSubclassOf<APartitionActor>& InActorClass, const FCellCoord& InCellCoords, bool bInCreate, const FGuid& InGuid = FGuid(), uint32 InGridSize = 0, bool bInBoundsSearch = true, TFunctionRef<void(APartitionActor*)> InActorCreated = DefaultPartitionActorCreated);
 
 	ENGINE_API virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	ENGINE_API virtual void Deinitialize() override;
 
 	ENGINE_API void ForEachRelevantActor(const TSubclassOf<APartitionActor>& InActorClass, const FBox& IntersectionBounds, TFunctionRef<bool(APartitionActor*)>InOperation) const;
+
+	/**
+	 * Updates the partition actor data layers to match the provided ones.
+	 * The partition actor name and its external package will change accordingly.
+	 */
+	ENGINE_API bool MoveActorToDataLayers(APartitionActor* InActor, const TArray<UDataLayerInstance*>& InDataLayerInstances);
 #endif
 	ENGINE_API bool IsLevelPartition() const;
 
@@ -181,6 +190,8 @@ protected:
 private:
 
 #if WITH_EDITOR
+	APartitionActor* GetActor(const FActorPartitionIdentifier& InActorPartitionId, const FCellCoord& InCellCoords, bool bInCreate, uint32 InGridSize, bool bInBoundsSearch, TFunctionRef<void(APartitionActor*)> InActorCreated = DefaultPartitionActorCreated);
+
 	void OnActorPartitionHashInvalidated(const FCellCoord& Hash);
 	void OnWorldPartitionInitialized(UWorldPartition* InWorldPartition);
 

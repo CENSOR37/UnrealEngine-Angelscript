@@ -13,13 +13,22 @@
 #include "Misc/OutputDeviceRedirector.h"
 #include "RHIContext.h"
 #include "RHIStrings.h"
+#include "RHIUniformBufferUtilities.h"
 #include "Algo/BinarySearch.h"
+#include "Async/ParallelFor.h"
+#include "RHIResources.h"
 
 #if ENABLE_RHI_VALIDATION
 
 bool GRHIValidationEnabled = false;
 
 bool GRHIValidateBufferSourceCopy = true;
+
+bool GRHIValidationPrintHumanReadableCallStack = false;
+
+// Define the number of stack frames to capture
+const int32 NumStackFrames = 30;
+const uint32 IgnoreStackCount = 2; // Ignore the call to the function itself and the log
 
 // When set to 1, callstack for each uniform buffer allocation will be tracked 
 // (slow and leaks memory, but can be handy to find the location where an invalid
@@ -45,6 +54,7 @@ namespace RHIValidation
 	// Returns an array of resource names parsed from the "-RHIValidationLog" command line switch.
 	// RHI validation logging is automatically enabled for resources whose debug names match those in this list.
 	// Multiple values are comma separated, e.g. -RHIValidationLog="SceneDepthZ,GBufferA"
+	// Use the additional -RHIValidationLogStack arg to enable printing the resolved symbols of the callstack in the log
 	static TArray<FString> const& GetAutoLogResourceNames()
 	{
 		struct FInit
@@ -67,6 +77,8 @@ namespace RHIValidation
 					ResourceNames.TrimStartAndEndInline();
 					Strings.Add(ResourceNames);
 				}
+				
+				GRHIValidationPrintHumanReadableCallStack = FParse::Param(FCommandLine::Get(), TEXT("RHIValidationLogStack"));
 			}
 		} static Init;
 
@@ -293,8 +305,7 @@ namespace RHIValidation
 		// The barrier tracking expects us to call Assert() only once per unique resource.
 		// However, multiple UAVs may be bound, all referencing the same resource.
 		// Find the unique resources to ensure we only do the tracking once per resource.
-		uint32 NumUniqueIdentities = 0;
-		FResourceIdentity UniqueIdentities[MaxSimultaneousUAVs];
+		TArray<FResourceIdentity, TInlineAllocator<FRHIGlobals::MinGuaranteedSimultaneousUAVs>> UniqueIdentities;
 
 		for (int32 UAVIndex = 0; UAVIndex < UAVs.Num(); ++UAVIndex)
 		{
@@ -304,15 +315,15 @@ namespace RHIValidation
 
 				// Check if we've already seen this resource.
 				bool bFound = false;
-				for (uint32 Index = 0; !bFound && Index < NumUniqueIdentities; ++Index)
+				for (int32 Index = 0; !bFound && Index < UniqueIdentities.Num(); ++Index)
 				{
 					bFound = UniqueIdentities[Index] == Identity;
 				}
 
 				if (!bFound)
 				{
-					check(NumUniqueIdentities < UE_ARRAY_COUNT(UniqueIdentities));
-					UniqueIdentities[NumUniqueIdentities++] = Identity;
+					check(UniqueIdentities.Num() < GRHIGlobals.MaxSimultaneousUAVs);
+					UniqueIdentities.Add(Identity);
 
 					// Assert unique resources have the required state.
 					BarrierTracker->AddOp(FOperation::Assert(Identity, RequiredState));
@@ -320,7 +331,231 @@ namespace RHIValidation
 			}
 		}
 	}
+			
+	FRayTracingPipelineState::FRayTracingPipelineState(const FRayTracingPipelineStateInitializer& Initializer)
+	{		
+		HitGroupShaders = Initializer.GetHitGroupTable();
+		MissShaders = Initializer.GetMissTable();
+		CallableShaders = Initializer.GetCallableTable();
+	}
+
+	FRHIRayTracingShader* FRayTracingPipelineState::GetShader(ERayTracingBindingType BindingType, uint32 Index) const
+	{
+		switch (BindingType)
+		{
+			case ERayTracingBindingType::HitGroup:
+				return HitGroupShaders[Index];
+			case ERayTracingBindingType::CallableShader:
+				return CallableShaders[Index];
+			case ERayTracingBindingType::MissShader:
+				return MissShaders[Index];
+		}
+
+		return nullptr;
+	}
+
+	FShaderBindingTable::FShaderBindingTable(const FRayTracingShaderBindingTableInitializer& InInitializer)
+	{
+		LifeTime = InInitializer.Lifetime;
+		ShaderBindingMode = InInitializer.ShaderBindingMode;
+		HitGroupIndexingMode = InInitializer.HitGroupIndexingMode;
+	}
+
+	void FShaderBindingTable::Clear()
+	{
+		WorkerData[0].SRVs.Empty();
+		WorkerData[0].UAVs.Empty();
+
+		bIsDirty = true;
+	}
+	
+	static void CollectShaderBindingTableResources(FRayTracingPipelineState* RayTracingPipelineState, FShaderBindingTable* ShaderTable, const FRayTracingLocalShaderBindings& LocalShaderBinding, ERayTracingBindingType BindingType, uint32 WorkerIndex)
+	{
+		FRHIRayTracingShader* Shader = RayTracingPipelineState->GetShader(BindingType, LocalShaderBinding.ShaderIndexInPipeline);
+		ensure(Shader);
+
+		struct FResourceBinder
+		{
+			FResourceBinder(FShaderBindingTable* InShaderTable, FRHIRayTracingShader* InShader, uint32 InWorkerIndex, uint32 InRecordIndex) :
+			ShaderBindingTable(InShaderTable), RHIShader(InShader), WorkerIndex(InWorkerIndex), RecordIndex(InRecordIndex)
+			{					
+			}
+
+			void SetUAV(FRHIUnorderedAccessView* UAV, uint8 Index)
+			{
+				if (GRHIValidationEnabled)
+				{
+					RHIValidation::ValidateUnorderedAccessView(RHIShader, Index, UAV);
+				}
+				ShaderBindingTable->AddUAV(UAV, Index, WorkerIndex);
+			}
+
+			void SetSRV(FRHIShaderResourceView* SRV, uint8 Index)
+			{
+				if (GRHIValidationEnabled)
+				{
+					RHIValidation::ValidateShaderResourceView(RHIShader, Index, SRV);
+				}
+				ShaderBindingTable->AddSRV(SRV->GetViewIdentity(), WorkerIndex);
+			}
+
+			void SetTexture(FRHITexture* Texture, uint8 Index)
+			{
+				if (GRHIValidationEnabled)
+				{
+					RHIValidation::ValidateShaderResourceView(RHIShader, Index, Texture);
+				}				
+				ShaderBindingTable->AddSRV(Texture->GetWholeResourceIdentitySRV(), WorkerIndex);
+			}
+
+			void SetResourceCollection(FRHIResourceCollection* ResourceCollection, uint8 Index)
+			{
+				for (const FRHIResourceCollectionMember& Member : ResourceCollection->Members)
+				{
+					switch (Member.Type)
+					{
+						case FRHIResourceCollectionMember::EType::Texture:
+							if (FRHITexture* Texture = static_cast<FRHITexture*>(Member.Resource))
+							{
+								ShaderBindingTable->AddSRV(Texture->GetWholeResourceIdentitySRV(), WorkerIndex);
+							}
+							break;
+						case FRHIResourceCollectionMember::EType::TextureReference:
+							if (FRHITextureReference* Texture = static_cast<FRHITextureReference*>(Member.Resource))
+							{
+								ShaderBindingTable->AddSRV(Texture->GetWholeResourceIdentitySRV(), WorkerIndex);
+							}
+							break;
+						case FRHIResourceCollectionMember::EType::ShaderResourceView:
+							if (FRHIShaderResourceView* SRV = static_cast<FRHIShaderResourceView*>(Member.Resource))
+							{
+								ShaderBindingTable->AddSRV(SRV->GetViewIdentity(), WorkerIndex);
+							}
+							break;
+						default:
+							break;
+					}
+				}
+			}
+
+			void SetSampler(FRHISamplerState* RHISampler, uint8 Index)
+			{				
+				// nothing to validate
+			}
+
+			FShaderBindingTable* ShaderBindingTable;
+			FRHIRayTracingShader* RHIShader;
+			uint32 WorkerIndex;
+			uint32 RecordIndex;
+		};
+		FResourceBinder Binder(ShaderTable, Shader, WorkerIndex, LocalShaderBinding.RecordIndex);
+		
+		// Don't need to perform the state validation now because they can still change before the actual ray dispatch
+		RHIValidation::FTracker* ValidationTracker = nullptr; 
+
+		// Use rhi core function to find all the used RHI resources in the uniform buffers
+		uint32 DirtyUniformBuffers = ~(0u);
+		UE::RHI::Private::SetUniformBufferResourcesFromTables(Binder, *Shader, DirtyUniformBuffers, LocalShaderBinding.UniformBuffers, ValidationTracker);
+	}		
+
+	void FShaderBindingTable::SetBindingsOnShaderBindingTable(FRayTracingPipelineState* RayTracingPipelineState, uint32 NumBindings, const FRayTracingLocalShaderBindings* Bindings, ERayTracingBindingType BindingType)
+	{		
+		TRACE_CPUPROFILER_EVENT_SCOPE(RHIValidation-SetBindingsOnShaderBindingTable);
+
+		// Disable tracking for persistent SBTs until per record tracking is implemented otherwise
+		// it might end up with dangling SVR/UAV pointers 
+		if (LifeTime != ERayTracingShaderBindingTableLifetime::Persistent)
+		{
+			FGraphEventArray TaskList;
+
+			const uint32 NumWorkerThreads = FTaskGraphInterface::Get().GetNumWorkerThreads();
+			const uint32 MaxTasks = FApp::ShouldUseThreadingForPerformance() ? FMath::Min<uint32>(NumWorkerThreads, MaxBindingWorkers) : 1;
+
+			struct FTaskContext
+			{
+				uint32 WorkerIndex = 0;
+			};
+
+			TArray<FTaskContext, TInlineAllocator<MaxBindingWorkers>> TaskContexts;
+			for (uint32 WorkerIndex = 0; WorkerIndex < MaxTasks; ++WorkerIndex)
+			{
+				TaskContexts.Add(FTaskContext{ WorkerIndex });
+			}
+
+			auto BindingTask = [this, RayTracingPipelineState, Bindings, BindingType](const FTaskContext& Context, int32 CurrentIndex)
+				{
+					const FRayTracingLocalShaderBindings& Binding = Bindings[CurrentIndex];
+
+					// only collect shader binding data if RTPSO & hit group indexing mode
+					bool bValidBinding = (Binding.BindingType == ERayTracingLocalShaderBindingType::Persistent || Binding.BindingType == ERayTracingLocalShaderBindingType::Validation);
+					if (HitGroupIndexingMode == ERayTracingHitGroupIndexingMode::Allow && bValidBinding)
+					{
+						if (EnumHasAnyFlags(ShaderBindingMode, ERayTracingShaderBindingMode::RTPSO))
+						{
+							CollectShaderBindingTableResources(RayTracingPipelineState, this, Binding, BindingType, Context.WorkerIndex);
+
+							// Also add SRV view requirement for all index and vertex buffers used in the SBT
+							const FRayTracingGeometryInitializer& BLASInitializer = Binding.Geometry->GetInitializer();
+							if (BLASInitializer.IndexBuffer)
+							{
+								AddSRV(BLASInitializer.IndexBuffer->GetWholeResourceIdentity(), Context.WorkerIndex);
+							}
+							for (int32 SegmentIndex = 0; SegmentIndex < BLASInitializer.Segments.Num(); ++SegmentIndex)
+							{
+								AddSRV(BLASInitializer.Segments[SegmentIndex].VertexBuffer->GetWholeResourceIdentity(), Context.WorkerIndex);
+							}
+						}
+					}
+				};
+
+			const int32 ItemsPerTask = 1024;
+			ParallelForWithExistingTaskContext(TEXT("SetRayTracingBindings"), MakeArrayView(TaskContexts), NumBindings, ItemsPerTask, BindingTask);
+		}
+		
+		// Mark dirty
+		bIsDirty = true;
+	}
+
+	void FShaderBindingTable::Commit()
+	{				
+		// Merge all data from worker threads into the main set
+		for (uint32 WorkerIndex = 1; WorkerIndex < MaxBindingWorkers; ++WorkerIndex)
+		{
+			for (const FResourceIdentity& ResourceIdentity : WorkerData[WorkerIndex].SRVs)
+			{
+				AddSRV(ResourceIdentity, 0);
+			}
+
+			for (const FUAVBinding& UAVBinding : WorkerData[WorkerIndex].UAVs)
+			{
+				AddUAV(UAVBinding.UAV, UAVBinding.Slot, 0);
+			}
+
+			WorkerData[WorkerIndex].SRVs.Empty();
+			WorkerData[WorkerIndex].UAVs.Empty();
+		}
+
+		bIsDirty = false;
+	}
+
+	void FShaderBindingTable::ValidateStateForDispatch(RHIValidation::FTracker* Tracker) const
+	{
+		ensureMsgf(!bIsDirty, TEXT("RayTracing bindings have not been committed. You must call CommitRayTracingBindings first."));
+
+		// Validate all used SRVs
+		for (const FResourceIdentity& SRV : WorkerData[0].SRVs)
+		{
+			Tracker->Assert(SRV, ERHIAccess::SRVCompute);
+		}
+
+		// Validate all used UAVs
+		for (const FUAVBinding& UAVBinding : WorkerData[0].UAVs)
+		{
+			Tracker->AssertUAV(UAVBinding.UAV, ERHIAccess::UAVCompute, UAVBinding.Slot);
+		}
+	}
 }
+
 
 TSet<uint32> FValidationRHI::SeenFailureHashes;
 FCriticalSection FValidationRHI::SeenFailureHashesMutex;
@@ -449,6 +684,84 @@ void FValidationRHI::RHIFinalizeContext(FRHIFinalizeContextArgs&& Args, TRHIPipe
 		ValidationCmdList->InnerCommandLists = FinalizedCommandLists[ValidationCmdList->Pipeline];
 		Output[ValidationCmdList->Pipeline] = ValidationCmdList;
 	}
+}
+
+IRHIComputeContext* FValidationRHI::RHIGetParallelCommandContext(FRHIParallelRenderPassInfo const& ParallelRenderPass, FRHIGPUMask GPUMask)
+{
+	// If a platform has a ChildWait or ParentWait it is expected that they will override RHIGetParallelCommandContext
+	// otherwise, we need to manually call RHIGetCommandContext and RHIBeginRenderPass seperately, because the default implementation
+	// calls one after another potentially crasing in GetHightestLevelContext (FRHICommandList_RecursiveHazardous)
+	// TODO: Remove this after implementing RHISetupParallelPass
+	if (GRHIParallelRHIExecuteChildWait || GRHIParallelRHIExecuteParentWait)
+	{
+		IRHIComputeContext* InnerContext = RHI->RHIGetParallelCommandContext(ParallelRenderPass, GPUMask);
+		check(InnerContext);
+
+		FValidationContext* OuterContext = new FValidationContext(FValidationContext::EType::Parallel);
+		OuterContext->LinkToContext(static_cast<IRHICommandContext*>(InnerContext));
+
+		// Parallel contexts are always inside a renderpass
+		OuterContext->State.bInsideBeginRenderPass = true;
+		OuterContext->State.RenderPassInfo = ParallelRenderPass;
+		if (ParallelRenderPass.PassName)
+		{
+			OuterContext->State.RenderPassName = ParallelRenderPass.PassName;
+		}
+
+		return OuterContext;
+	}
+	else
+	{
+		IRHICommandContext* Context = static_cast<IRHICommandContext*>(RHIGetCommandContext(ERHIPipeline::Graphics, GPUMask));
+		Context->RHIBeginRenderPass(ParallelRenderPass, ParallelRenderPass.PassName);
+		return Context;
+	}
+}
+
+void FValidationRHI::RHICloseTranslateChain(FRHIFinalizeContextArgs&& Args, TRHIPipelineArray<IRHIPlatformCommandList*>& Output, bool bShouldFinalize)
+{
+	// If we aren't finalizing the context we need to finalize the tracking
+	if(!bShouldFinalize)
+	{
+		for(IRHIComputeContext* Context : Args.Contexts)
+		{
+			if(Context)
+			{
+				check(Context->GetPipeline() == ERHIPipeline::Graphics);
+				
+				IRHIComputeContext& InnerContext = Context->GetLowestLevelContext();
+				
+				FValidationCommandList* OuterCommandList = new FValidationCommandList();
+				OuterCommandList->CompletedOpList = InnerContext.Tracker->Finalize();
+				OuterCommandList->Pipeline = ERHIPipeline::Graphics;
+				
+				Output[ERHIPipeline::Graphics] = OuterCommandList;
+			}
+		}
+		
+		return;
+	}
+
+	FDynamicRHI::RHICloseTranslateChain(MoveTemp(Args), Output, bShouldFinalize);
+}
+
+IRHIPlatformCommandList* FValidationRHI::RHIFinalizeParallelContext(IRHIComputeContext* Context)
+{
+	check(Context->GetPipeline() == ERHIPipeline::Graphics);
+
+	IRHIComputeContext& InnerContext = Context->GetLowestLevelContext();
+
+	FValidationCommandList* OuterCommandList = new FValidationCommandList();
+	OuterCommandList->CompletedOpList = InnerContext.Tracker->Finalize();
+	OuterCommandList->Pipeline = ERHIPipeline::Graphics;
+
+	IRHIPlatformCommandList* InnerCommandList = RHI->RHIFinalizeParallelContext(&InnerContext);
+	OuterCommandList->InnerCommandLists[ERHIPipeline::Graphics] = InnerCommandList;
+
+	check(static_cast<FValidationContext*>(Context)->Type == FValidationContext::EType::Parallel);
+	delete Context;
+
+	return OuterCommandList;
 }
 
 void FValidationRHI::RHISubmitCommandLists(FRHISubmitCommandListsArgs&& Args)
@@ -624,7 +937,8 @@ void FValidationRHI::RHICreateTransition(FRHITransition* Transition, const FRHIT
 		if (!Info.Resource)
 			continue;
 
-		checkf(Info.AccessAfter != ERHIAccess::Unknown, TEXT("FRHITransitionInfo::AccessAfter cannot be Unknown when creating a resource transition."));
+		RHI_VALIDATION_CHECK(Info.AccessAfter != ERHIAccess::Unknown || SrcPipelines == DstPipelines && DstPipelines != ERHIPipeline::All, TEXT("Cannot use Unknown after state when transitioning between pipelines."));
+
 		checkf(Info.Type != FRHITransitionInfo::EType::Unknown, TEXT("FRHITransitionInfo::Type cannot be Unknown when creating a resource transition."));
 
 		if (const FRHICommitResourceInfo* CommitInfo = Info.CommitInfo.GetPtrOrNull())
@@ -671,7 +985,7 @@ void FValidationRHI::RHICreateTransition(FRHITransition* Transition, const FRHIT
 		FState NextState = FState(Info.AccessAfter, DstPipelines);
 
 		BeginOps.Emplace(FOperation::BeginTransitionResource(Identity, PreviousState, NextState, Info.Flags, CreateInfo.Flags, nullptr));
-		EndOps  .Emplace(FOperation::EndTransitionResource(Identity, PreviousState, NextState, nullptr));
+		EndOps.Emplace(FOperation::EndTransitionResource(Identity, PreviousState, NextState, Info.Flags, nullptr));
 	}
 
 	if (bDoTrace)
@@ -722,8 +1036,9 @@ void FValidationRHI::LockBufferValidate(class FRHICommandListBase& RHICmdList, F
 	using namespace RHIValidation;
 
 	check(GRHISupportsMultithreadedResources || RHICmdList.IsImmediate());
+	check(LockMode != RLM_WriteOnly_NoOverwrite || GRHIGlobals.SupportsMapWriteNoOverwrite)
 
-	if (!EnumHasAnyFlags(Buffer->GetUsage(), BUF_Volatile) && LockMode == RLM_WriteOnly)
+	if (RHICmdList.IsGraphics() && !EnumHasAnyFlags(Buffer->GetUsage(), BUF_Volatile) && LockMode == RLM_WriteOnly)
 	{
 		bool bIsInsideRenderPass;
 		if (RHICmdList.IsTopOfPipe())
@@ -751,6 +1066,84 @@ void* FValidationRHI::RHILockBufferMGPU(class FRHICommandListBase& RHICmdList, F
 	LockBufferValidate(RHICmdList, Buffer, LockMode);
 
 	return RHI->RHILockBufferMGPU(RHICmdList, Buffer, GPUIndex, Offset, SizeRHI, LockMode);
+}
+
+static void ValidateViewForBufferType(const FRHIViewDesc::FBuffer::FViewInfo& ViewInfo, FRHIBuffer* Buffer)
+{
+	if (ViewInfo.BufferType == FRHIViewDesc::EBufferType::Typed)
+	{
+		const uint64 MaxViewDimensionForTypedBuffer = GRHIGlobals.MaxViewDimensionForTypedBuffer;
+		RHI_VALIDATION_CHECK(uint64(ViewInfo.NumElements) <= MaxViewDimensionForTypedBuffer, *FString::Printf(TEXT("Creating a View with Buffer Type = %s , BuferName(Pointer) = %s(%p) with Number of elements = %d which is greater than the Max Number of elements for this Type: %llu"), FRHIViewDesc::GetBufferTypeString(ViewInfo.BufferType), *Buffer->GetName().ToString(), Buffer, ViewInfo.NumElements, MaxViewDimensionForTypedBuffer));
+	}
+	else
+	{
+		const uint64 MaxViewSizeBytesForNonTypedBuffer = GRHIGlobals.MaxViewSizeBytesForNonTypedBuffer;
+		RHI_VALIDATION_CHECK(uint64(ViewInfo.SizeInBytes) <= MaxViewSizeBytesForNonTypedBuffer, *FString::Printf(TEXT("Creating a View  with Buffer Type = %s , BuferName(Pointer) = %s(%p) with Size = %d which is greater than the Max Size for this Type: %llu"), FRHIViewDesc::GetBufferTypeString(ViewInfo.BufferType), *Buffer->GetName().ToString(), Buffer, ViewInfo.SizeInBytes, MaxViewSizeBytesForNonTypedBuffer));
+	}
+} 
+
+FShaderResourceViewRHIRef FValidationRHI::RHICreateShaderResourceView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc)
+{
+	if (ViewDesc.IsBuffer())
+	{
+		FRHIBuffer* Buffer = static_cast<FRHIBuffer*>(Resource);
+		const FRHIViewDesc::FBufferSRV::FViewInfo Info = ViewDesc.Buffer.SRV.GetViewInfo(Buffer);
+		ValidateViewForBufferType(Info, Buffer);
+	}
+	return RHI->RHICreateShaderResourceView(RHICmdList, Resource, ViewDesc);
+}
+
+FUnorderedAccessViewRHIRef FValidationRHI::RHICreateUnorderedAccessView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc)
+{
+	if (ViewDesc.IsBuffer())
+	{
+		FRHIBuffer* Buffer = static_cast<FRHIBuffer*>(Resource);
+		const FRHIViewDesc::FBufferUAV::FViewInfo Info = ViewDesc.Buffer.UAV.GetViewInfo(Buffer);
+		ValidateViewForBufferType(Info, Buffer);
+	}
+	return RHI->RHICreateUnorderedAccessView(RHICmdList, Resource, ViewDesc);
+}
+
+FRHILockTextureResult FValidationRHI::RHILockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments)
+{
+	FRHITexture* Texture = Arguments.Texture;
+	const FRHITextureDesc& Desc = Arguments.Texture->GetDesc();
+
+	RHI_VALIDATION_CHECK(Arguments.MipIndex < Desc.NumMips, TEXT("Out of bounds MipIndex"));
+
+	switch (Desc.Dimension)
+	{
+	case ETextureDimension::Texture2D:
+		RHI_VALIDATION_CHECK(Arguments.ArrayIndex == 0, TEXT("Texture2D locks do not support array indexing"));
+		RHI_VALIDATION_CHECK(Arguments.FaceIndex == 0, TEXT("Texture2D locks do not support face indexing"));
+		break;
+	case ETextureDimension::Texture2DArray:
+		RHI_VALIDATION_CHECK(Arguments.ArrayIndex < Desc.ArraySize, TEXT("Texture2DArray lock out of bounds ArrayIndex"));
+		RHI_VALIDATION_CHECK(Arguments.FaceIndex == 0, TEXT("Texture2DArray locks do not support face indexing"));
+		break;
+	case ETextureDimension::Texture3D:
+		RHI_VALIDATION_CHECK(false, TEXT("Texture3D locks have not been fully tested"));
+		RHI_VALIDATION_CHECK(Arguments.FaceIndex == 0, TEXT("Texture3D locks do not support face indexing"));
+		break;
+	case ETextureDimension::TextureCube:
+		RHI_VALIDATION_CHECK(Arguments.ArrayIndex == 0, TEXT("TextureCube locks do not support array indexing"));
+		RHI_VALIDATION_CHECK(Arguments.FaceIndex < 6, TEXT("TextureCube lock out of bounds FaceIndex"));
+		break;
+	case ETextureDimension::TextureCubeArray:
+		RHI_VALIDATION_CHECK(Arguments.ArrayIndex < Desc.ArraySize, TEXT("Out of bounds ArrayIndex"));
+		RHI_VALIDATION_CHECK(Arguments.FaceIndex < 6, TEXT("TextureCubeArray lock out of bounds Face Index"));
+		break;
+	default:
+		checkNoEntry();
+		break;
+	}
+
+	return RHI->RHILockTexture(RHICmdList, Arguments);
+}
+
+void FValidationRHI::RHIUnlockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments)
+{
+	return RHI->RHIUnlockTexture(RHICmdList, Arguments);
 }
 
 class FRHIValidationQueueScope
@@ -799,7 +1192,7 @@ void FValidationRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHI
 	FString NameCopyRT = Name;
 	RHICmdList.EnqueueLambda([Texture, NameCopyRHIT = MoveTemp(NameCopyRT)](FRHICommandListBase& RHICmdList)
 	{
-		((FValidationContext&)RHICmdList.GetContext()).Tracker->Rename(Texture->GetTrackerResource(), *NameCopyRHIT);
+		((FValidationContext&)RHICmdList.GetComputeContext()).Tracker->Rename(Texture->GetTrackerResource(), *NameCopyRHIT);
 	});
 
 	RHI->RHIBindDebugLabelName(RHICmdList, Texture, Name);
@@ -810,7 +1203,7 @@ void FValidationRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHI
 	FString NameCopyRT = Name;
 	RHICmdList.EnqueueLambda([Buffer, NameCopyRHIT = MoveTemp(NameCopyRT)](FRHICommandListBase& RHICmdList)
 	{
-		((FValidationContext&)RHICmdList.GetContext()).Tracker->Rename(Buffer, *NameCopyRHIT);
+		((FValidationContext&)RHICmdList.GetComputeContext()).Tracker->Rename(Buffer, *NameCopyRHIT);
 	});
 
 	RHI->RHIBindDebugLabelName(RHICmdList, Buffer, Name);
@@ -822,7 +1215,7 @@ void FValidationRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHI
 	FString NameCopyRT = Name;
 	RHICmdList.EnqueueLambda([Resource, NameCopyRHIT = MoveTemp(NameCopyRT)](FRHICommandListBase& RHICmdList)
 	{
-		((FValidationContext&)RHICmdList.GetContext()).Tracker->Rename(Resource, *NameCopyRHIT);
+		((FValidationContext&)RHICmdList.GetComputeContext()).Tracker->Rename(Resource, *NameCopyRHIT);
 	});
 
 	RHI->RHIBindDebugLabelName(RHICmdList, UnorderedAccessViewRHI, Name);
@@ -1219,7 +1612,7 @@ namespace RHIValidation
 			*GetRHIPipelineName(RequiredState.Pipelines));
 	}
 
-	static inline FString GetReasonString_IncorrectTrackedAccess(
+	static inline FString GetReasonString_IncorrectSetTrackedAccess(
 		FResource* Resource, FSubresourceIndex const& SubresourceIndex,
 		const FState& CurrentState,
 		const FState& TrackedState)
@@ -1229,24 +1622,102 @@ namespace RHIValidation
 			BARRIER_TRACKER_LOG_PREFIX_RESNAME
 			TEXT("Attempted to assign resource %s a tracked access that does not match its validation tracked access.\n\n")
 			TEXT("    --- Actual access states:                    %s\n")
+			TEXT("    --- Actual pipelines:                        %s\n")
 			TEXT("    --- Assigned access states:                  %s\n")
+			TEXT("    --- Assigned pipelines:                      %s\n")
 			BARRIER_TRACKER_LOG_SUFFIX,
 			*DebugName,
 			*DebugName,
 			*GetRHIAccessName(CurrentState.Access),
-			*GetRHIAccessName(TrackedState.Access));
+			*GetRHIPipelineName(CurrentState.Pipelines),
+			*GetRHIAccessName(TrackedState.Access),
+			*GetRHIPipelineName(TrackedState.Pipelines));
 	}
+	
+	static inline FString GetReasonString_IncorrectGetTrackedAccess(
+		FResource* Resource, FSubresourceIndex const& SubresourceIndex,
+		const FState& CurrentState,
+		const FState& TrackedState)
+	{
+		FString DebugName = GetResourceDebugName(Resource, SubresourceIndex);
+		return FString::Printf(
+			BARRIER_TRACKER_LOG_PREFIX_RESNAME
+			TEXT("Attempted to resolve ERHIAccess::Unknown for resource %s but its tracked access that does match its validation tracked access.\n\n")
+			TEXT("    --- Validation actual access states:        %s\n")
+			TEXT("    --- Validation actual pipelines:            %s\n")
+			TEXT("    --- Tracked access states:                  %s\n")
+			TEXT("    --- Tracked pipelines:                      %s\n")
+			BARRIER_TRACKER_LOG_SUFFIX,
+			*DebugName,
+			*DebugName,
+			*GetRHIAccessName(CurrentState.Access),
+			*GetRHIPipelineName(CurrentState.Pipelines),
+			*GetRHIAccessName(TrackedState.Access),
+			*GetRHIPipelineName(TrackedState.Pipelines));
+	}
+
+	static FString ResolveAndFormatCallstack (uint64* Trace)
+	{
+		FString Callstack;
+		ANSICHAR Buffer[1024];
+
+		for (uint32 Idx = IgnoreStackCount; Idx < NumStackFrames; Idx++)
+		{
+			Buffer[0] = '\0'; // Clear the buffer
+			const ANSICHAR* TrimmedBuffer = Buffer;
+
+			// Resolve the program counter to a human-readable string
+			const bool bFoundSymbol = FPlatformStackWalk::ProgramCounterToHumanReadableString(
+				Idx,
+				Trace[Idx],
+				Buffer,
+				sizeof(Buffer)
+			);
+
+			if (bFoundSymbol)
+			{
+				// Find the "!" delimiter to trim the module and address
+				const ANSICHAR* BufferAfterModuleAndAddress = FCStringAnsi::Strstr(Buffer, "!");
+				if (BufferAfterModuleAndAddress)
+				{
+					TrimmedBuffer = BufferAfterModuleAndAddress + 1;
+				}
+			}
+
+			if (FCStringAnsi::Strstr(Buffer, "UnknownFunction") == nullptr)
+			{
+				// Append the trimmed symbol information to the call stack string
+				Callstack += FString(TrimmedBuffer) + TEXT("\r\n");
+			}
+		}
+
+		return Callstack;
+	}
+
 
 	static inline FString GetReasonString_BeginBacktrace(void* CreateTrace, void* BeginTrace)
 	{
 		if (CreateTrace || BeginTrace)
 		{
-			return FString::Printf(
+			if (GRHIValidationPrintHumanReadableCallStack)
+			{
+				return FString::Printf(
+					TEXT("    --- Callstack backtraces for the transition which has not been completed:\n")
+					TEXT("        RHICreateTransition: %s\n")
+					TEXT("        RHIBeginTransitions: %s\n"),
+					*ResolveAndFormatCallstack((uint64*)CreateTrace),
+					*ResolveAndFormatCallstack((uint64*)BeginTrace));
+
+			}
+			else
+			{
+				return FString::Printf(
 				TEXT("    --- Callstack backtraces for the transition which has not been completed (resolve in the Watch window):\n")
 				TEXT("        RHICreateTransition: (void**)0x%p,32\n")
 				TEXT("        RHIBeginTransitions: (void**)0x%p,32\n"),
 				CreateTrace,
 				BeginTrace);
+			}
 		}
 		else
 		{
@@ -1258,12 +1729,25 @@ namespace RHIValidation
 	{
 		if (Trace)
 		{
-			return FString::Printf(
-				TEXT("    --- Callstack backtrace for %s operation (resolve in the Watch window):\n")
-				TEXT("        %s: (void**)0x%p,32\n"),
-				OperationPrefix,
-				TracePrefix,
-				Trace);
+			if (GRHIValidationPrintHumanReadableCallStack)
+			{
+				return FString::Printf(
+					TEXT("    --- Callstack backtrace for %s operation:\n")
+					TEXT("        %s: %s\n"),
+					OperationPrefix,
+					TracePrefix,
+					*ResolveAndFormatCallstack((uint64*)Trace));
+			}
+			else
+			{
+				return FString::Printf(
+					TEXT("    --- Callstack backtrace for %s operation (resolve in the Watch window):\n")
+					TEXT("        %s: (void**)0x%p,32\n"),
+					OperationPrefix,
+					TracePrefix,
+					Trace);
+
+			}
 		}
 		else
 		{
@@ -1517,7 +2001,7 @@ namespace RHIValidation
 			TEXT("    --- ERHIAccess::Unknown. RHICmdList.SetTrackedAccess applies to whole resources.\n")
 			BARRIER_TRACKER_LOG_SUFFIX,
 			*DebugName,
-			*GetRHIAccessName(Resource->GetTrackedAccess()),
+			*GetRHIAccessName(Resource->GetTrackedState().Access),
 			*GetRHIAccessName(CurrentState.Access),
 			*DebugName,
 			*GetRHIPipelineName(CurrentState.Pipelines),
@@ -1607,6 +2091,50 @@ namespace RHIValidation
 			*GetRHIPipelineName(RequiredState.Pipelines));
 	}
 
+	static inline FString GetReasonString_IgnoreAfterStateAllPipes(
+		FResource* Resource, FSubresourceIndex const& SubresourceIndex,
+		const FState& PendingState,
+		const FState& TargetState)
+	{
+		FString DebugName = GetResourceDebugName(Resource, SubresourceIndex);
+		return FString::Printf(
+			BARRIER_TRACKER_LOG_PREFIX_RESNAME
+			TEXT("Attempted to begin a resource transition for resource %s on All pipes. Transition with EResourceTransitionFlags::IgnoreAfterState on All pipes are not supported.\n\n")
+			TEXT("    --- Pending access states for this resource are:              %s\n")
+			TEXT("    --- Attempted access states for the current transition are: %s\n")
+			TEXT("    --- Pending pipelines for this resource are:                  %s\n")
+			TEXT("    --- Attempted pipelines for the current transition are:     %s\n")
+			BARRIER_TRACKER_LOG_SUFFIX,
+			*DebugName,
+			*DebugName,
+			*GetRHIAccessName(PendingState.Access),
+			*GetRHIAccessName(TargetState.Access),
+			*GetRHIPipelineName(PendingState.Pipelines),
+			*GetRHIPipelineName(TargetState.Pipelines));
+	}
+
+	static inline FString GetReasonString_MismatchedIgnoreAfterState(
+			FResource* Resource, FSubresourceIndex const& SubresourceIndex,
+			const FState& PendingState,
+			const FState& TargetState)
+	{
+		FString DebugName = GetResourceDebugName(Resource, SubresourceIndex);
+		return FString::Printf(
+			BARRIER_TRACKER_LOG_PREFIX_RESNAME
+			TEXT("Attempted to begin a resource transition for resource %s whilst not having the flag EResourceTransitionFlags::IgnoreAfterState matching the previous transiton. Transition with EResourceTransitionFlags::IgnoreAfterState always needs to be done in pairs.\n\n")
+			TEXT("    --- Pending access states for this resource are:              %s\n")
+			TEXT("    --- Attempted access states for the current transition are: %s\n")
+			TEXT("    --- Pending pipelines for this resource are:                  %s\n")
+			TEXT("    --- Attempted pipelines for the current transition are:     %s\n")
+			BARRIER_TRACKER_LOG_SUFFIX,
+			*DebugName,
+			*DebugName,
+			*GetRHIAccessName(PendingState.Access),
+			*GetRHIAccessName(TargetState.Access),
+			*GetRHIPipelineName(PendingState.Pipelines),
+			*GetRHIPipelineName(TargetState.Pipelines));
+	}
+
 	static inline void* Log(FResource* Resource, FSubresourceIndex const& SubresourceIndex, void* CreateTrace, const TCHAR* TracePrefix, const TCHAR* Type, const TCHAR* LogStr)
 	{
 		void* Trace = CaptureBacktrace();
@@ -1615,29 +2143,55 @@ namespace RHIValidation
 
 		if (CreateTrace)
 		{
-			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("\n%s: Type: %s, %s, CreateTrace: 0x%p, %sTrace: 0x%p, %s\n"),
-				*GetResourceDebugName(Resource, SubresourceIndex),
-				Type,
-				LogStr,
-				CreateTrace,
-				TracePrefix,
-				Trace,
-				*BreadcrumbMessage);
+			if (GRHIValidationPrintHumanReadableCallStack)
+			{
+				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("\n%s: Type: %s, %s, \nCreateTrace: %s\n, %sTrace: %s\n, %s\n"),
+					*GetResourceDebugName(Resource, SubresourceIndex),
+					Type,
+					LogStr,
+					*ResolveAndFormatCallstack((uint64*)CreateTrace),
+					TracePrefix,
+					*ResolveAndFormatCallstack((uint64*)Trace),
+					*BreadcrumbMessage);
+			}
+			else
+			{
+				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("\n%s: Type: %s, %s, CreateTrace: 0x%p, %sTrace: 0x%p, %s\n"),
+					*GetResourceDebugName(Resource, SubresourceIndex),
+					Type,
+					LogStr,
+					CreateTrace,
+					TracePrefix,
+					Trace,
+					*BreadcrumbMessage);
+			}
 		}
 		else
 		{
-			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("\n%s: Type: %s, %s, Trace: 0x%p, %s\n"),
-				*GetResourceDebugName(Resource, SubresourceIndex),
-				Type,
-				LogStr,
-				Trace,
-				*BreadcrumbMessage);
+			if (GRHIValidationPrintHumanReadableCallStack)
+			{
+				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("\n%s: Type: %s, %s, \nTrace: %s\n, %s\n"),
+					*GetResourceDebugName(Resource, SubresourceIndex),
+					Type,
+					LogStr,
+					*ResolveAndFormatCallstack((uint64*)Trace),
+					*BreadcrumbMessage);
+			}
+			else
+			{
+				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("\n%s: Type: %s, %s, Trace: 0x%p, %s\n"),
+					*GetResourceDebugName(Resource, SubresourceIndex),
+					Type,
+					LogStr,
+					Trace,
+					*BreadcrumbMessage);
+			}
 		}
 
 		return Trace;
 	}
 
-	void FTransientState::Acquire(FResource* Resource, void* CreateTrace)
+	void FTransientState::Acquire(FResource* Resource, void* CreateTrace, ERHIPipeline ExecutingPipeline)
 	{
 		RHI_VALIDATION_CHECK(bTransient, *GetReasonString_AcquireNonTransient(Resource));
 		RHI_VALIDATION_CHECK(Status == EStatus::None, *GetReasonString_DuplicateAcquireTransient(Resource, AcquireBacktrace, CreateTrace));
@@ -1652,11 +2206,11 @@ namespace RHIValidation
 
 		if (Resource->LoggingMode != ELoggingMode::None)
 		{
-			Log(Resource, {}, CreateTrace, TEXT("Acquire"), TEXT("Acquire"), TEXT("Transient Acquire"));
+			Log(Resource, {}, CreateTrace, TEXT("Acquire"), TEXT("Acquire"), *FString::Printf(TEXT("Transient Acquire, Executing Pipeline : %s"), *GetRHIPipelineName(ExecutingPipeline)));
 		}
 	}
 
-	void FTransientState::Discard(FResource* Resource, void* CreateTrace, ERHIPipeline DiscardPipelines)
+	void FTransientState::Discard(FResource* Resource, void* CreateTrace, ERHIPipeline DiscardPipelines, ERHIPipeline ExecutingPipeline)
 	{
 		RHI_VALIDATION_CHECK(bTransient, *GetReasonString_DiscardNonTransient(Resource));
 		RHI_VALIDATION_CHECK(Status != EStatus::None, *GetReasonString_DiscardWithoutAcquireTransient(Resource, CreateTrace));
@@ -1673,7 +2227,7 @@ namespace RHIValidation
 
 			if (Resource->LoggingMode != ELoggingMode::None)
 			{
-				Log(Resource, {}, CreateTrace, TEXT("Discard"), TEXT("Discard"), TEXT("Transient Discard"));
+				Log(Resource, {}, CreateTrace, TEXT("Discard"), TEXT("Discard"), *FString::Printf(TEXT("Transient Discard, Executing Pipeline : %s"), *GetRHIPipelineName(ExecutingPipeline)) );
 			}
 		}
 	}
@@ -1724,9 +2278,59 @@ namespace RHIValidation
 		}
 	}
 
-	void FSubresourceState::BeginTransition(FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& CurrentStateFromRHI, const FState& TargetState, EResourceTransitionFlags NewFlags, ERHITransitionCreateFlags CreateFlags, ERHIPipeline ExecutingPipeline, const TRHIPipelineArray<uint64>& PipelineMaxAwaitedFenceValues, void* CreateTrace)
+	void FResource::InitTransient(const TCHAR* InDebugName)
+	{
+		check(TransientState.bTransient && TransientState.Status != FTransientState::EStatus::Acquired);
+		TransientState.Status = FTransientState::EStatus::None;
+		DebugName = InDebugName;
+
+		for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
+		{
+			auto& State = WholeResourceState.States[Pipeline];
+
+			State.Current.Access = ERHIAccess::Discard;
+			State.Current.Pipelines = Pipeline;
+			State.Previous = State.Current;
+		}
+		SubresourceStates.Reset();
+	}
+
+	void FResource::InitBarrierTracking(int32 InNumMips, int32 InNumArraySlices, int32 InNumPlanes, ERHIAccess InResourceState, const TCHAR* InDebugName)
+	{
+		checkSlow(InNumMips > 0 && InNumArraySlices > 0 && InNumPlanes > 0);
+		check(InResourceState != ERHIAccess::Unknown);
+
+		NumMips = InNumMips;
+		NumArraySlices = InNumArraySlices;
+		NumPlanes = InNumPlanes;
+		TransientState = FTransientState(InResourceState);
+		TrackedState = FState(InResourceState, ERHIPipeline::None);
+
+		for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
+		{
+			auto& State = WholeResourceState.States[Pipeline];
+
+			State.Current.Access = InResourceState;
+			State.Current.Pipelines = Pipeline;
+			State.Previous = State.Current;
+		}
+
+		if (InDebugName != nullptr)
+		{
+			SetDebugName(InDebugName);
+		}
+	}
+
+	void FSubresourceState::BeginTransition(FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& CurrentStateFromRHI, const FState& InTargetState, EResourceTransitionFlags NewFlags, ERHITransitionCreateFlags CreateFlags, ERHIPipeline ExecutingPipeline, const TRHIPipelineArray<uint64>& PipelineMaxAwaitedFenceValues, void* CreateTrace)
 	{
 		FPipelineState& State = States[ExecutingPipeline];
+
+		FState TargetState = InTargetState;
+
+		if (TargetState.Access == ERHIAccess::Unknown)
+		{
+			TargetState.Access = Resource->GetTrackedState().Access;
+		}
 
 		void* BeginTrace = nullptr;
 		if (Resource->LoggingMode != ELoggingMode::None 
@@ -1735,21 +2339,35 @@ namespace RHIValidation
 #endif
 			)
 		{
-			BeginTrace = Log(Resource, SubresourceIndex, CreateTrace, TEXT("Begin"), TEXT("BeginTransition"), *FString::Printf(TEXT("Current: (%s) New: (%s), Flags: %s, Executing Pipeline: %s"),
+			const TCHAR* PulledFromTracked = TEXT("");
+
+			if (InTargetState.Access == ERHIAccess::Unknown)
+			{
+				PulledFromTracked = TEXT(" (Pulled From SetTrackedAccess)");
+			}
+
+			BeginTrace = Log(Resource, SubresourceIndex, CreateTrace, TEXT("Begin"), TEXT("BeginTransition"), *FString::Printf(TEXT("Current: (%s) -> Before(%s) New: (%s)%s, Flags: %s, Executing Pipeline: %s"),
 				*State.Current.ToString(),
+				*CurrentStateFromRHI.ToString(),
 				*TargetState.ToString(),
+				PulledFromTracked,
 				*GetResourceTransitionFlagsName(NewFlags),
 				*GetRHIPipelineName(ExecutingPipeline)
 			));
+		}
+
+		if (CurrentStateFromRHI.Access == ERHIAccess::Unknown)
+		{
+			RHI_VALIDATION_CHECK(Resource->GetTrackedState().Access == State.Previous.Access, *GetReasonString_IncorrectGetTrackedAccess(Resource, SubresourceIndex, State.Previous, Resource->GetTrackedState()));
 		}
 
 		if (Resource->TransientState.bTransient)
 		{
 			RHI_VALIDATION_CHECK(Resource->TransientState.IsAcquired(), *GetReasonString_TransitionWithoutAcquire(Resource));
 
-			if (TargetState.Access == ERHIAccess::Discard)
+			if (EnumHasAnyFlags(TargetState.Access, ERHIAccess::Discard))
 			{
-				Resource->TransientState.Discard(Resource, CreateTrace, CurrentStateFromRHI.Pipelines);
+				Resource->TransientState.Discard(Resource, CreateTrace, CurrentStateFromRHI.Pipelines, ExecutingPipeline);
 			}
 		}
 
@@ -1771,66 +2389,111 @@ namespace RHIValidation
 			// Check for the correct pipeline
 			RHI_VALIDATION_CHECK(EnumHasAllFlags(CurrentStateFromRHI.Pipelines, ExecutingPipeline), *GetReasonString_WrongPipeline(Resource, SubresourceIndex, State.Current, TargetState));
 
-			const auto HasMatchingPipelines = [CreateFlags] (ERHIPipeline Previous, ERHIPipeline Next)
+			const auto HasMatchingPipelines = [CreateFlags, Resource] (ERHIPipeline PreviousFromState, ERHIPipeline PreviousFromRHI)
 			{
-				// If no fence is being issued we only need to validate that the transition is happening from one of the previous pipes.
-				if (EnumHasAnyFlags(CreateFlags, ERHITransitionCreateFlags::NoFence))
+				if (PreviousFromState == PreviousFromRHI)
 				{
-					return EnumHasAllFlags(Previous, Next);
+					return true;
 				}
-				return Previous == Next;
+
+				// We allow collapsing pipes from All -> Single only if the flag is explicitly provided.
+				if (EnumHasAnyFlags(CreateFlags, ERHITransitionCreateFlags::AllowDecayPipelines))
+				{
+					return EnumHasAnyFlags(PreviousFromState, PreviousFromRHI) && PreviousFromState == Resource->GetTrackedState().Pipelines;
+				}
+
+				return false;
 			};
+
+
+			bool bHasMatchingPipelines = true;
+
+			// We do not check pipelines for IgnoreAfterState since we do not replicate those transition on all pipelines.
+			if (EnumHasAnyFlags(NewFlags, EResourceTransitionFlags::IgnoreAfterState) == false)
+			{
+				bHasMatchingPipelines = HasMatchingPipelines(State.Previous.Pipelines, CurrentStateFromRHI.Pipelines);
+			}
 
 			if (CurrentStateFromRHI.Access == ERHIAccess::Unknown)
 			{
-				RHI_VALIDATION_CHECK(Resource->TrackedAccess == State.Previous.Access && HasMatchingPipelines(State.Previous.Pipelines, CurrentStateFromRHI.Pipelines),
+				RHI_VALIDATION_CHECK(Resource->TrackedState.Access == State.Previous.Access && bHasMatchingPipelines,
 					*GetReasonString_IncorrectPreviousTrackedState(Resource, SubresourceIndex, State.Previous, CurrentStateFromRHI.Pipelines));
 			}
 			else
 			{
 				// Check the current RHI state passed in matches the tracked state for the resource.
-				RHI_VALIDATION_CHECK(CurrentStateFromRHI.Access == State.Previous.Access && HasMatchingPipelines(State.Previous.Pipelines, CurrentStateFromRHI.Pipelines),
+				RHI_VALIDATION_CHECK(CurrentStateFromRHI.Access == State.Previous.Access && bHasMatchingPipelines,
 					*GetReasonString_IncorrectPreviousExplicitState(Resource, SubresourceIndex, State.Previous, CurrentStateFromRHI));
 			}
 		}
 
-		// Check for unnecessary transitions
-		// @todo: this check is not particularly useful at the moment, as there are many unnecessary resource transitions.
-		//RHI_VALIDATION_CHECK(CurrentState != TargetState, *GetReasonString_UnnecessaryTransition(Resource, SubresourceIndex, CurrentState));
+		const bool bIgnoreAfterStateAllPipes = ((EnumHasAnyFlags(NewFlags, EResourceTransitionFlags::IgnoreAfterState)) && (CurrentStateFromRHI.Pipelines == ERHIPipeline::All));
+		RHI_VALIDATION_CHECK(bIgnoreAfterStateAllPipes == false,
+			*GetReasonString_IgnoreAfterStateAllPipes(Resource, SubresourceIndex, State.Current, TargetState));
 
+		const bool bRegularTransitionWhileIgnoring = (State.bIgnoringAfterState && (EnumHasAnyFlags(NewFlags, EResourceTransitionFlags::IgnoreAfterState) == false));
+
+		RHI_VALIDATION_CHECK(bRegularTransitionWhileIgnoring == false,
+				*GetReasonString_MismatchedIgnoreAfterState(Resource, SubresourceIndex, State.Current, TargetState));
+
+		State.bTransitioning = true;
+		State.Flags = NewFlags;
+		State.BeginTransitionBacktrace = BeginTrace;
 		// Update the tracked state once all pipes have begun.
 		State.Previous = TargetState;
 		State.Current = TargetState;
-		State.Flags = NewFlags;
 		State.CreateTransitionBacktrace = CreateTrace;
-		State.BeginTransitionBacktrace = BeginTrace;
 		State.bUsedWithAllUAVsOverlap = false;
 		State.bUsedWithExplicitUAVsOverlap = false;
-		State.bTransitioning = true;
 
-		// Replicate the state to other pipes that are not part of the begin pipe mask.
-		for (ERHIPipeline OtherPipeline : MakeFlagsRange(ERHIPipeline::All & ~CurrentStateFromRHI.Pipelines))
+		// Do not replicate the state for EResourceTransitionFlags::IgnoreAfterState transition
+		if (EnumHasAnyFlags(NewFlags, EResourceTransitionFlags::IgnoreAfterState) == false)
 		{
-			States[OtherPipeline] = State;
+			// Replicate the state to other pipes that are not part of the begin pipe mask.
+			for (ERHIPipeline OtherPipeline : MakeFlagsRange(ERHIPipeline::All & ~CurrentStateFromRHI.Pipelines))
+			{
+				States[OtherPipeline] = State;
+			}
 		}
 	}
 
-	void FSubresourceState::EndTransition(FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& CurrentStateFromRHI, const FState& TargetState, ERHIPipeline ExecutingPipeline, uint64 ExecutingPipelineFenceValue, void* CreateTrace)
+	void FSubresourceState::EndTransition(FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& CurrentStateFromRHI, const FState& InTargetState, EResourceTransitionFlags NewFlags, ERHIPipeline ExecutingPipeline, uint64 ExecutingPipelineFenceValue, void* CreateTrace)
 	{
+		FPipelineState& State = States[ExecutingPipeline];
+
+		FState TargetState = InTargetState;
+
+		if (TargetState.Access == ERHIAccess::Unknown)
+		{
+			TargetState.Access = Resource->GetTrackedState().Access;
+		}
+		
 		if (Resource->LoggingMode != ELoggingMode::None
 #if LOG_UNNAMED_RESOURCES
 			|| Resource->GetDebugName() == nullptr
 #endif
 			)
 		{
-			Log(Resource, SubresourceIndex, CreateTrace, TEXT("End"), TEXT("EndTransition"), *FString::Printf(TEXT("Access: %s, Pipeline: %s, Executing Pipeline: %s"),
+			const TCHAR* PulledFromTracked = TEXT("");
+
+			if (InTargetState.Access == ERHIAccess::Unknown)
+			{
+				PulledFromTracked = TEXT(" (Pulled From SetTrackedAccess)");
+			}
+
+			Log(Resource, SubresourceIndex, CreateTrace, TEXT("End"), TEXT("EndTransition"), *FString::Printf(TEXT("Access: %s%s, Pipeline: %s, Executing Pipeline: %s"),
 				*GetRHIAccessName(TargetState.Access),
+				PulledFromTracked,
 				*GetRHIPipelineName(TargetState.Pipelines),
 				*GetRHIPipelineName(ExecutingPipeline)
 			));
 		}
 
-		FPipelineState& State = States[ExecutingPipeline];
+		// Set bIgnoringAfterState to true in case of EResourceTransitionFlags::IgnoreAfterState so on the next transition we can check that EResourceTransitionFlags::IgnoreAfterState is used as well
+		if (EnumHasAnyFlags(NewFlags, EResourceTransitionFlags::IgnoreAfterState))
+		{
+			State.bIgnoringAfterState = !State.bIgnoringAfterState;
+		}
 
 		// Check that we aren't ending a transition that never began.
 		RHI_VALIDATION_CHECK(State.bTransitioning, TEXT("Unsolicited resource end transition call."));
@@ -1840,12 +2503,16 @@ namespace RHIValidation
 		// Check that the end matches the begin.
 		RHI_VALIDATION_CHECK(TargetState == State.Current, *GetReasonString_MismatchedEndTransition(Resource, SubresourceIndex, State.Current, TargetState));
 
-		// Replicate the state to other pipes that are not part of the end pipe mask.
-		for (ERHIPipeline OtherPipeline : MakeFlagsRange(ERHIPipeline::All))
+		// Do not replicate the state for EResourceTransitionFlags::IgnoreAfterState transitions
+		if (EnumHasAnyFlags(NewFlags, EResourceTransitionFlags::IgnoreAfterState) == false)
 		{
-			if (!EnumHasAnyFlags(TargetState.Pipelines, OtherPipeline))
+			// Replicate the state to other pipes that are not part of the end pipe mask.
+			for (ERHIPipeline OtherPipeline : MakeFlagsRange(ERHIPipeline::All))
 			{
-				States[OtherPipeline] = State;
+				if (!EnumHasAnyFlags(TargetState.Pipelines, OtherPipeline))
+				{
+					States[OtherPipeline] = State;
+				}
 			}
 		}
 
@@ -1888,7 +2555,7 @@ namespace RHIValidation
 		State.Current.Access = DecayResourceAccess(State.Current.Access, RequiredState.Access, bAllowAllUAVsOverlap || State.bExplicitAllowUAVOverlap);
 	}
 
-	void FSubresourceState::AssertTracked(FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& RequiredState)
+	void FSubresourceState::AssertTracked(FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& RequiredState, ERHIPipeline ExecutingPipeline)
 	{
 		if (Resource->LoggingMode != ELoggingMode::None
 #if LOG_UNNAMED_RESOURCES
@@ -1896,16 +2563,22 @@ namespace RHIValidation
 #endif
 			)
 		{
-			Log(Resource, SubresourceIndex, nullptr, nullptr, TEXT("AssertTracked"), *FString::Printf(TEXT("Access: %s, Pipeline %s"), *GetRHIAccessName(RequiredState.Access), *GetRHIPipelineName(RequiredState.Pipelines)));
+			Log(Resource, SubresourceIndex, nullptr, nullptr, TEXT("AssertTracked"), *FString::Printf(TEXT("Access: %s, Pipelines %s"), *GetRHIAccessName(RequiredState.Access), *GetRHIPipelineName(RequiredState.Pipelines)));
 		}
 
-		FPipelineState& State = States[RequiredState.Pipelines];
+		for (ERHIPipeline Pipeline : MakeFlagsRange(RequiredState.Pipelines))
+		{
+			FPipelineState& State = States[Pipeline];
 
-		// Check we're not trying to access the resource whilst a pending resource transition is in progress.
-		RHI_VALIDATION_CHECK(!State.bTransitioning, *GetReasonString_AccessDuringTransition(Resource, SubresourceIndex, State.Current, RequiredState, State.CreateTransitionBacktrace, State.BeginTransitionBacktrace));
+			// Check we're not trying to access the resource whilst a pending resource transition is in progress (can only do this on the executing pipeline).
+			if (State.Current.Pipelines == ExecutingPipeline)
+			{
+				RHI_VALIDATION_CHECK(!State.bTransitioning, *GetReasonString_AccessDuringTransition(Resource, SubresourceIndex, State.Current, RequiredState, State.CreateTransitionBacktrace, State.BeginTransitionBacktrace));
+			}
 
-		// Ensure the resource is in the required state for this operation
-		RHI_VALIDATION_CHECK(State.Current.Access == RequiredState.Access, *GetReasonString_IncorrectTrackedAccess(Resource, SubresourceIndex, State.Current, RequiredState));
+			// Ensure the resource is in the required state for this operation (ignore the Discard state which always resets).
+			RHI_VALIDATION_CHECK(State.Current.Access == ERHIAccess::Discard || State.Current == RequiredState, *GetReasonString_IncorrectSetTrackedAccess(Resource, SubresourceIndex, State.Current, RequiredState));
+		}
 	}
 
 	void FSubresourceState::SpecificUAVOverlap(FResource* Resource, FSubresourceIndex const& SubresourceIndex, ERHIPipeline Pipeline, bool bAllow)
@@ -1945,18 +2618,21 @@ namespace RHIValidation
 				}
 			}
 
-			uint32 LastMip = SubresourceRange.MipIndex + SubresourceRange.NumMips;
-			uint32 LastArraySlice = SubresourceRange.ArraySlice + SubresourceRange.NumArraySlices;
-			uint32 LastPlaneIndex = SubresourceRange.PlaneIndex + SubresourceRange.NumPlanes;
-
-			for (uint32 PlaneIndex = SubresourceRange.PlaneIndex; PlaneIndex < LastPlaneIndex; ++PlaneIndex)
+			if (SubresourceStates.Num() != 0)
 			{
-				for (uint32 MipIndex = SubresourceRange.MipIndex; MipIndex < LastMip; ++MipIndex)
+				uint32 LastMip = SubresourceRange.MipIndex + SubresourceRange.NumMips;
+				uint32 LastArraySlice = SubresourceRange.ArraySlice + SubresourceRange.NumArraySlices;
+				uint32 LastPlaneIndex = SubresourceRange.PlaneIndex + SubresourceRange.NumPlanes;
+
+				for (uint32 PlaneIndex = SubresourceRange.PlaneIndex; PlaneIndex < LastPlaneIndex; ++PlaneIndex)
 				{
-					for (uint32 ArraySlice = SubresourceRange.ArraySlice; ArraySlice < LastArraySlice; ++ArraySlice)
+					for (uint32 MipIndex = SubresourceRange.MipIndex; MipIndex < LastMip; ++MipIndex)
 					{
-						uint32 SubresourceIndex = PlaneIndex + (MipIndex + ArraySlice * NumMips) * NumPlanes;
-						Callback(SubresourceStates[SubresourceIndex], FSubresourceIndex(MipIndex, ArraySlice, PlaneIndex));
+						for (uint32 ArraySlice = SubresourceRange.ArraySlice; ArraySlice < LastArraySlice; ++ArraySlice)
+						{
+							uint32 SubresourceIndex = PlaneIndex + (MipIndex + ArraySlice * NumMips) * NumPlanes;
+							Callback(SubresourceStates[SubresourceIndex], FSubresourceIndex(MipIndex, ArraySlice, PlaneIndex));
+						}
 					}
 				}
 			}
@@ -2020,11 +2696,11 @@ namespace RHIValidation
 				Output += TEXT("\t");
 			}
 			FRHIBreadcrumb::FBuffer Buffer;
-			const TCHAR* Str = Node->Name.GetTCHAR(Buffer);
+			const TCHAR* Str = Node->GetTCHAR(Buffer);
 			Output += Str;
 			UE_LOG(LogRHI, Display, TEXT(" ## BC (0x%016p, 0x%08x) [%12s] [%s]: %s")
 				, Node
-				, Node->Name.ID
+				, Node->ID
 				, *GetRHIPipelineName(Pipeline)
 				, bBegin ? TEXT("BEGIN") : TEXT(" END ")
 				, *Output
@@ -2145,6 +2821,7 @@ namespace RHIValidation
 					SubresourceIndex,
 					Data_EndTransition.PreviousState,
 					Data_EndTransition.NextState,
+					Data_EndTransition.Flags,
 					Queue.Pipeline,
 					Queue.FenceValue,
 					Data_EndTransition.CreateBacktrace);
@@ -2159,19 +2836,26 @@ namespace RHIValidation
 			break;
 
 		case EOpType::SetTrackedAccess:
+		{
 			Data_Assert.Identity.Resource->EnumerateSubresources(Data_SetTrackedAccess.Resource->GetWholeResourceRange(), [this, &Queue](FSubresourceState& State, FSubresourceIndex const& SubresourceIndex)
 			{
 				State.AssertTracked(
 					Data_SetTrackedAccess.Resource,
 					SubresourceIndex,
-					FState(Data_SetTrackedAccess.Access, Queue.Pipeline));
+					Data_SetTrackedAccess.State,
+					Queue.Pipeline);
 			});
-			Data_SetTrackedAccess.Resource->TrackedAccess = Data_SetTrackedAccess.Access;
-			Data_SetTrackedAccess.Resource->ReleaseOpRef();
+			FResource* Resource = Data_SetTrackedAccess.Resource;
+			if (Resource->LoggingMode != ELoggingMode::None)
+			{
+				Log(Resource, {}, nullptr, TEXT("SetTrackedAccess"), TEXT("SetTrackedAccess"), *FString::Printf(TEXT("Access: (%s), Pipelines: (%s), Executing Pipeline: (%s)"), *GetRHIAccessName(Data_SetTrackedAccess.State.Access), *GetRHIPipelineName(Data_SetTrackedAccess.State.Pipelines), *GetRHIPipelineName(Queue.Pipeline)) );
+			}
+			Resource->TrackedState = Data_SetTrackedAccess.State;
+			Resource->ReleaseOpRef();
 			break;
-
+		}
 		case EOpType::AcquireTransient:
-			Data_AcquireTransient.Resource->TransientState.Acquire(Data_AcquireTransient.Resource, Data_AcquireTransient.CreateBacktrace);
+			Data_AcquireTransient.Resource->TransientState.Acquire(Data_AcquireTransient.Resource, Data_AcquireTransient.CreateBacktrace, Queue.Pipeline);
 			Data_AcquireTransient.Resource->ReleaseOpRef();
 			break;
 
@@ -2369,9 +3053,8 @@ namespace RHIValidation
 	void* CaptureBacktrace()
 	{
 		// Back traces will leak. Don't leave this turned on.
-		const uint32 MaxDepth = 32;
-		uint64* Backtrace = new uint64[MaxDepth];
-		FPlatformStackWalk::CaptureStackBackTrace(Backtrace, MaxDepth);
+		uint64* Backtrace = new uint64[NumStackFrames];
+		FPlatformStackWalk::CaptureStackBackTrace(Backtrace, NumStackFrames);
 
 		return Backtrace;
 	}
@@ -2989,7 +3672,7 @@ void ValidateShaderParameters(FRHIShader* RHIShader, RHIValidation::FTracker* Tr
 						}
 						break;
 					case FRHIResourceCollectionMember::EType::ShaderResourceView:
-						if (FRHIShaderResourceView* SRV = static_cast<FRHIShaderResourceView*>(Parameter.Resource))
+						if (FRHIShaderResourceView* SRV = static_cast<FRHIShaderResourceView*>(Member.Resource))
 						{
 							Tracker->Assert(SRV->GetViewIdentity(), InRequiredAccess);
 						}

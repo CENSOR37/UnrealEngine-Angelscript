@@ -48,7 +48,7 @@ namespace HordeServer.Tests.Jobs
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddBuildConfig(buildConfig);
 
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			CreateJobOptions options = new CreateJobOptions();
 			options.PreflightCommitId = CommitId.FromPerforceChange(999);
@@ -91,7 +91,7 @@ namespace HordeServer.Tests.Jobs
 
 			GlobalConfig config = new GlobalConfig();
 			config.Plugins.AddBuildConfig(buildConfig);
-			SetConfig(config);
+			await SetConfigAsync(config);
 
 			IUser user = await UserCollection.FindOrAddUserByLoginAsync("Bob");
 
@@ -241,11 +241,11 @@ namespace HordeServer.Tests.Jobs
 
 			GlobalConfig globalConfig = new();
 			globalConfig.Plugins.AddBuildConfig(buildConfig);
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			// ----
 
-			IAgent? agent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("TestAgent"), false, ""));
+			IAgent? agent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("TestAgent"), AgentMode.Dedicated, false, ""));
 			Assert.IsNotNull(agent);
 
 			agent = await agent.TryUpdateAsync(new UpdateAgentOptions { Enabled = true, ExplicitPools = new List<PoolId> { new PoolId("win") } });

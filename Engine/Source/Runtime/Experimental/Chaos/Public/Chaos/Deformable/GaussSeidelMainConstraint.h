@@ -152,7 +152,8 @@ namespace Chaos::Softs
 				ComputeNewtonResiduals(Particles, Dt, Write2File);
 			}
 			
-			
+			std::atomic<int32> ParticleFailureCounter(0);
+
 			for (int32 i = 0; i < ParticlesPerColor.Num(); i++)
 			{
 				int32 NumBatch = ParticlesPerColor[i].Num() / CorotatedParams.XPBDCorotatedBatchSize;
@@ -170,7 +171,10 @@ namespace Chaos::Softs
 								if (Particles.InvM(ParticlesPerColor[i][TaskIndex]) != T(0))
 								{
 									int32 ParticleIndex = ParticlesPerColor[i][TaskIndex];
-									ApplySingleParticle(ParticleIndex, Dt, Particles);
+									if (!ApplySingleParticle(ParticleIndex, Dt, Particles))
+									{
+										ParticleFailureCounter.fetch_add(1, std::memory_order_relaxed);
+									}
 								}
 							}
 						}
@@ -196,6 +200,11 @@ namespace Chaos::Softs
 			}
 			
 			CurrentIt ++;
+
+			if (ParticleFailureCounter.load(std::memory_order_relaxed) > 0)
+			{
+				UE_LOG(LogDeformableGaussSeidelMainConstraint, Warning, TEXT("%d Particle(s) are skipped because of too large dx size"), ParticleFailureCounter.load(std::memory_order_relaxed));
+			}
 		}
 
 		void InitStaticColor(const ParticleType& Particles, const TPBDActiveView<FSolverParticles>* InParticleActiveView = nullptr)
@@ -276,9 +285,14 @@ namespace Chaos::Softs
 		
 		CHAOS_API void ApplyCG(ParticleType& Particles, const T Dt);
 
+		/* Adds external acceleration, e.g. gravity (0,0,-980) cm/s^2 */
+		void AddExternalAcceleration(const TVec3<T>& Acceleration) { ExternalAcceleration += Acceleration; };
+
+		void ResetExternalAcceleration() { ExternalAcceleration = TVec3<T>((T)0.); };
+
 	private:
 
-		void ApplySingleParticle(const int32 p, const T Dt, ParticleType& Particles)
+		bool ApplySingleParticle(const int32 p, const T Dt, ParticleType& Particles)
 		{
 			int32 ConstraintIndex = 0;
 			Chaos::TVector<T, 3> ParticleResidual((T)0.);
@@ -325,23 +339,52 @@ namespace Chaos::Softs
 				AddPerNodeHessian[i](p, Dt, ParticleHessian);
 			}
 
-
+			T HessianScale = (T)1.;
 			T HessianDet = ParticleHessian.Determinant();
-			if (HessianDet > UE_SMALL_NUMBER && ParticleResidual.Size() > UE_SMALL_NUMBER)
+			auto IsIllConditioned = [](T HessianDet)
 			{
-				Chaos::PMatrix<T, 3, 3> HessianInv = ParticleHessian.SymmetricCofactorMatrix();
-				HessianInv *= T(1) / HessianDet;
-				Chaos::TVector<T, 3> Dx = HessianInv.GetTransposed() * (-ParticleResidual);
-
-				if (Dx.Size() < MaxDxSize)
+				return FMath::Abs(HessianDet) < TMathUtilConstants<T>::Epsilon ||
+					FMath::Abs(HessianDet) > TMathUtilConstants<T>::MaxReal;
+			};
+			if (IsIllConditioned(HessianDet))
+			{
+				// scale the hessian so that the determinant (~HessianScale^3) falls into the normal range.
+				HessianScale = (T)0.;
+				for (int32 RowIdx = 0; RowIdx < 3; ++RowIdx)
 				{
-					Particles.P(p) += Dx;
+					for (int32 ColIdx = 0; ColIdx < 3; ++ColIdx)
+					{
+						HessianScale = FMath::Max(FMath::Abs(ParticleHessian.GetAt(RowIdx, ColIdx)), HessianScale);
+					}
+				}
+				if (IsIllConditioned(HessianScale))
+				{
+					return false;
 				}
 				else
 				{
-					UE_LOG(LogDeformableGaussSeidelMainConstraint, Warning, TEXT("Following Particle is skipped because of too large dx size: %d"), p);
+					ParticleHessian *= 1 / HessianScale;
+					HessianDet = ParticleHessian.Determinant();
+					if (IsIllConditioned(HessianDet))
+					{
+						return false;
+					}
 				}
 			}
+
+			Chaos::PMatrix<T, 3, 3> HessianInv = ParticleHessian.SymmetricCofactorMatrix();
+			HessianInv *= T(1) / HessianDet;
+			Chaos::TVector<T, 3> Dx = HessianInv.GetTransposed() * (-ParticleResidual) / HessianScale; // add back HessianScale
+
+			if (Dx.Size() < MaxDxSize)
+			{
+				Particles.P(p) += Dx;
+			}
+			else
+			{
+				return false;
+			}
+			return true;
 		}
 		
 		void InitializeLambdas()
@@ -359,7 +402,7 @@ namespace Chaos::Softs
 				else
 				{
 					for (int32 alpha = 0; alpha < 3; alpha++) {
-						ParticleResidual[alpha] = -Dt * Dt * ExternalForce[alpha] * Particles.M(p);
+						ParticleResidual[alpha] = -Dt * Dt * ExternalAcceleration[alpha] * Particles.M(p);
 					}
 				}
 			};
@@ -438,7 +481,7 @@ namespace Chaos::Softs
 		bool IsFirstFrame = true;
 		int32 PassedIters = 0;
 
-		TVec3<T> ExternalForce = TVec3<T>((T)0.);
+		TVec3<T> ExternalAcceleration = TVec3<T>((T)0.);
 
 	};
 

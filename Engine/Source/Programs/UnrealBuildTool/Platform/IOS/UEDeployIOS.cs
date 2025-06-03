@@ -29,6 +29,8 @@ namespace UnrealBuildTool
 		}
 		bool bForDistribution = false;
 
+		private static readonly DirectoryReference MobileProvisionDirRef = AppleExports.GetProvisionDirectory();
+
 		protected class VersionUtilities
 		{
 			public static string? BuildDirectory
@@ -216,7 +218,7 @@ namespace UnrealBuildTool
 			return MinVersionToReturn;
 		}
 
-		public static void WritePlistFile(FileReference PlistFile, DirectoryReference? ProjectLocation, UnrealPluginLanguage? UPL, string GameName, bool bIsUnrealGame, string ProjectName, ILogger Logger)
+		public static void WritePlistFile(FileReference PlistFile, DirectoryReference? ProjectLocation, UnrealPluginLanguage? UPL, UnrealTargetConfiguration Config, string GameName, bool bIsUnrealGame, string ProjectName, ILogger Logger)
 		{
 			ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, ProjectLocation, UnrealTargetPlatform.IOS);
 			// required capabilities
@@ -275,6 +277,13 @@ namespace UnrealBuildTool
 			// disable https requirement
 			bool bDisableHTTPS;
 			Ini.GetBool("/Script/IOSRuntimeSettings.IOSRuntimeSettings", "bDisableHTTPS", out bDisableHTTPS);
+
+			bool bUseZenStore = false;
+			if (Config != UnrealTargetConfiguration.Shipping)
+			{
+				ConfigHierarchy PlatformGameConfig = ConfigCache.ReadHierarchy(ConfigHierarchyType.Game, ProjectLocation, UnrealTargetPlatform.IOS);
+				PlatformGameConfig.GetBool("/Script/UnrealEd.ProjectPackagingSettings", "bUseZenStore", out bUseZenStore);
+			}
 
 			// bundle display name
 			string BundleDisplayName;
@@ -407,11 +416,25 @@ namespace UnrealBuildTool
 				Text.AppendLine(String.Format("\t<string>{0}</string>", LocationWhenInUseDescription));
 			}
 			// disable HTTPS requirement
-			if (bDisableHTTPS)
+			if (bDisableHTTPS || bUseZenStore)
 			{
 				Text.AppendLine("\t<key>NSAppTransportSecurity</key>");
 				Text.AppendLine("\t\t<dict>");
 				Text.AppendLine("\t\t\t<key>NSAllowsArbitraryLoads</key><true/>");
+				Text.AppendLine("\t\t\t<key>NSAllowsArbitraryLoadsInWebContent</key><true/>");
+				Text.AppendLine("\t\t\t<key>NSAllowsLocalNetworking</key><true/>");
+				
+				if (bUseZenStore)
+				{
+					Text.AppendLine("\t\t\t<key>NSExceptionDomains</key>");
+					Text.AppendLine("\t\t\t<dict>");
+					Text.AppendLine("\t\t\t\t<key>169.245.0.0/16</key>");
+					Text.AppendLine("\t\t\t\t<dict>");
+					Text.AppendLine("\t\t\t\t\t<key>NSIncludesSubdomains</key><true/>");
+					Text.AppendLine("\t\t\t\t\t<key>NSExceptionAllowsInsecureHTTPLoads</key><true/>");
+					Text.AppendLine("\t\t\t\t</dict>");
+					Text.AppendLine("\t\t\t</dict>");
+				}
 				Text.AppendLine("\t\t</dict>");
 			}
 
@@ -504,13 +527,13 @@ namespace UnrealBuildTool
 			VersionUtilities.BuildDirectory = BuildDirectory;
 			VersionUtilities.GameName = GameName;
 
-			WritePlistFile(new FileReference(PListFile), DirRef, UPL, GameName, bIsUnrealGame, ProjectName, Logger);
+			WritePlistFile(new FileReference(PListFile), DirRef, UPL, Config, GameName, bIsUnrealGame, ProjectName, Logger);
 
 			if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac && !bBuildAsFramework)
 			{
 				// need to make sure touching this plist is in the same lock as FinalizeAppWithXcode()
-				string MutexName = SingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_XcodeBuild", Unreal.RootDirectory.FullName);
-				using (new SingleInstanceMutex(MutexName, true))
+				string MutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_XcodeBuild", Unreal.RootDirectory);
+				using (new GlobalSingleInstanceMutex(MutexName, true))
 				{
 					FileReference FinalPlistFile;
 					FinalPlistFile = new FileReference($"{ProjectDirectory}/Build/IOS/UBTGenerated/Info.Template.plist");
@@ -612,7 +635,7 @@ namespace UnrealBuildTool
 			// disable https requirement
 			bool bDisableHTTPS;
 			Ini.GetBool("/Script/IOSRuntimeSettings.IOSRuntimeSettings", "bDisableHTTPS", out bDisableHTTPS);
-
+			
 			// short version string
 			string BundleShortVersion;
 			Ini.GetString("/Script/IOSRuntimeSettings.IOSRuntimeSettings", "VersionInfo", out BundleShortVersion);
@@ -806,7 +829,7 @@ namespace UnrealBuildTool
 
 			Text.AppendLine("\t<key>CFBundleSupportedPlatforms</key>");
 			Text.AppendLine("\t<array>");
-			Text.AppendLine("\t\t<string>iPhoneOS iPhoneSimulator</string>");
+			Text.AppendLine("\t\t<string>iPhoneOS</string>");
 			Text.AppendLine("\t</array>");
 			Text.AppendLine("\t<key>MinimumOSVersion</key>");
 			Text.AppendLine(String.Format("\t<string>{0}</string>", MinVersion));
@@ -966,8 +989,7 @@ namespace UnrealBuildTool
 			// strip out the markup
 			GameName = GameName.Split("-".ToCharArray())[0];
 
-			List<string> ProjectArches = new List<string>();
-			ProjectArches.Add("None");
+			List<(string UEArch, string NativeArch)> ProjectArches = new() { ("None", "None") };
 
 			string BundlePath;
 
@@ -988,7 +1010,7 @@ namespace UnrealBuildTool
 			UnrealPluginLanguage UPL = new UnrealPluginLanguage(ProjectFile, UPLScripts, ProjectArches, null, UnrealTargetPlatform.IOS, Logger);
 
 			// Passing in true for distribution is not ideal here but given the way that ios packaging happens and this call chain it seems unavoidable for now, maybe there is a way to correctly pass it in that I can't find?
-			UPL.Init(ProjectArches, true, RelativeEnginePath, BundlePath, ProjectDirectory, Config.ToString(), false);
+			UPL.Init(ProjectArches.Select(x => x.NativeArch), true, RelativeEnginePath, BundlePath, ProjectDirectory, Config.ToString(), false);
 
 			return GenerateIOSPList(ProjectFile, Config, ProjectDirectory, bIsUnrealGame, GameName, bIsClient, ProjectName, InEngineDir, AppDirectory, UPL, BundleID, bBuildAsFramework, Logger);
 		}
@@ -1061,7 +1083,7 @@ namespace UnrealBuildTool
 					throw new DirectoryNotFoundException(String.Format("Provision Directory {0} not found.", ProvisionDir), null);
 				}
 
-				string LocalProvisionFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Personal), "Library/MobileDevice/Provisioning Profiles");
+				string LocalProvisionFolder = MobileProvisionDirRef.FullName;
 				if (!Directory.Exists(LocalProvisionFolder))
 				{
 					Logger.LogDebug("Local Provision Folder {LocalProvisionFolder} not found, attempting to create...", LocalProvisionFolder);
@@ -1150,7 +1172,7 @@ namespace UnrealBuildTool
 			Directory.CreateDirectory(PayloadDirectory);
 			Directory.CreateDirectory(AppDirectory);
 			Directory.CreateDirectory(BuildDirectory);
-			Directory.CreateDirectory(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles");
+			Directory.CreateDirectory(MobileProvisionDirRef.FullName);
 
 			// create the entitlements file
 
@@ -1195,14 +1217,16 @@ namespace UnrealBuildTool
 			}
 			if (File.Exists(ProvisionWithPrefix))
 			{
-				Directory.CreateDirectory(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/");
-				if (File.Exists(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + ProjectProvision))
+				Directory.CreateDirectory(MobileProvisionDirRef.FullName);
+
+				string ProjectProvisionPath = DirectoryReference.Combine(MobileProvisionDirRef, ProjectProvision).FullName;
+				if (File.Exists(ProjectProvisionPath))
 				{
-					DestFileInfo = new FileInfo(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + ProjectProvision);
+					DestFileInfo = new FileInfo(ProjectProvisionPath);
 					DestFileInfo.Attributes &= ~FileAttributes.ReadOnly;
 				}
-				File.Copy(ProvisionWithPrefix, Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + ProjectProvision, true);
-				DestFileInfo = new FileInfo(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + ProjectProvision);
+				File.Copy(ProvisionWithPrefix, ProjectProvisionPath, true);
+				DestFileInfo = new FileInfo(ProjectProvisionPath);
 				DestFileInfo.Attributes &= ~FileAttributes.ReadOnly;
 			}
 			if (!File.Exists(ProvisionWithPrefix) || Unreal.IsBuildMachine())
@@ -1237,13 +1261,16 @@ namespace UnrealBuildTool
 			}
 			if (File.Exists(ProvisionWithPrefix))
 			{
-				if (File.Exists(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + InProjectName + "_Distro.mobileprovision"))
+				Directory.CreateDirectory(MobileProvisionDirRef.FullName);
+				
+				string InProjectProvisionPath = DirectoryReference.Combine(MobileProvisionDirRef, InProjectName, "_Distro.mobileprovision").FullName;
+				if (File.Exists(InProjectProvisionPath))
 				{
-					DestFileInfo = new FileInfo(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + InProjectName + "_Distro.mobileprovision");
+					DestFileInfo = new FileInfo(InProjectProvisionPath);
 					DestFileInfo.Attributes &= ~FileAttributes.ReadOnly;
 				}
-				File.Copy(ProvisionWithPrefix, Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + InProjectName + "_Distro.mobileprovision", true);
-				DestFileInfo = new FileInfo(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + InProjectName + "_Distro.mobileprovision");
+				File.Copy(ProvisionWithPrefix, InProjectProvisionPath, true);
+				DestFileInfo = new FileInfo(InProjectProvisionPath);
 				DestFileInfo.Attributes &= ~FileAttributes.ReadOnly;
 			}
 

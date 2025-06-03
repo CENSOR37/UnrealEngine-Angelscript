@@ -15,12 +15,12 @@ bool CollectExternalData(const FStateTreeExecutionContext& Context, const UState
 {
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(StateTreeProcessorCollectExternalData);
 	
-	const FMassStateTreeExecutionContext& MassContext = static_cast<const FMassStateTreeExecutionContext&>(Context); 
-	const FMassEntityManager& EntityManager = MassContext.GetEntityManager();
-	const UWorld* World = MassContext.GetWorld();
+	const FMassStateTreeExecutionContext& MassStateTreeContext = static_cast<const FMassStateTreeExecutionContext&>(Context); 
+	const FMassEntityManager& EntityManager = MassStateTreeContext.GetEntityManager();
+	const UWorld* World = MassStateTreeContext.GetWorld();
 	
 	bool bFoundAll = true;
-	const FMassEntityView EntityView(EntityManager, MassContext.GetEntity());
+	const FMassEntityView EntityView(EntityManager, MassStateTreeContext.GetEntity());
 
 	check(ExternalDataDescs.Num() == OutDataViews.Num());
 
@@ -31,8 +31,8 @@ bool CollectExternalData(const FStateTreeExecutionContext& Context, const UState
 		{
 			continue;
 		}
-		
-		if (DataDesc.Struct->IsChildOf(FMassFragment::StaticStruct()))
+
+		if (UE::Mass::IsA<FMassFragment>(DataDesc.Struct))
 		{
 			const UScriptStruct* ScriptStruct = Cast<const UScriptStruct>(DataDesc.Struct);
 			FStructView Fragment = EntityView.GetFragmentDataStruct(ScriptStruct);
@@ -51,7 +51,7 @@ bool CollectExternalData(const FStateTreeExecutionContext& Context, const UState
 				}
 			}
 		}
-		else if (DataDesc.Struct->IsChildOf(FMassSharedFragment::StaticStruct()))
+		else if (UE::Mass::IsA<FMassSharedFragment>(DataDesc.Struct))
 		{
 			const UScriptStruct* ScriptStruct = Cast<const UScriptStruct>(DataDesc.Struct);
 			FStructView Fragment = EntityView.GetSharedFragmentDataStruct(ScriptStruct);
@@ -70,7 +70,7 @@ bool CollectExternalData(const FStateTreeExecutionContext& Context, const UState
 				}
 			}
 		}
-		else if (DataDesc.Struct->IsChildOf(FMassConstSharedFragment::StaticStruct()))
+		else if (UE::Mass::IsA<FMassConstSharedFragment>(DataDesc.Struct))
 		{
 			const UScriptStruct* ScriptStruct = Cast<const UScriptStruct>(DataDesc.Struct);
 			FConstStructView Fragment = EntityView.GetConstSharedFragmentDataStruct(ScriptStruct);
@@ -115,20 +115,75 @@ bool CollectExternalData(const FStateTreeExecutionContext& Context, const UState
 
 }; // UE::MassBehavior
 
-FMassStateTreeExecutionContext::FMassStateTreeExecutionContext(UObject& InOwner, const UStateTree& InStateTree, FStateTreeInstanceData& InInstanceData,
-															   FMassEntityManager& InEntityManager, UMassSignalSubsystem& InSignalSubsystem, FMassExecutionContext& InContext)
+FMassStateTreeExecutionContext::FMassStateTreeExecutionContext(UObject& InOwner, const UStateTree& InStateTree, FStateTreeInstanceData& InInstanceData, FMassExecutionContext& InContext)
 	: FStateTreeExecutionContext(InOwner, InStateTree, InInstanceData, FOnCollectStateTreeExternalData::CreateStatic(UE::MassBehavior::CollectExternalData))
-	, EntityManager(&InEntityManager)
-	, SignalSubsystem(&InSignalSubsystem)
-	, EntitySubsystemExecutionContext(&InContext)
+	, MassEntityExecutionContext(&InContext)
 {
+}
+
+EStateTreeRunStatus FMassStateTreeExecutionContext::Start()
+{
+	ensureMsgf(Entity.IsValid(), TEXT("The entity is not valid before starting the state tree instance."));
+
+	FMassExecutionExtension Extension;
+	Extension.Entity = Entity;
+	return FStateTreeExecutionContext::Start(FStateTreeExecutionContext::FStartParameters
+		{
+			.ExecutionExtension = TInstancedStruct<FMassExecutionExtension>::Make(MoveTemp(Extension))
+		});
+}
+
+EStateTreeRunStatus FMassStateTreeExecutionContext::Start(const FInstancedPropertyBag* InitialParameters, int32 RandomSeed)
+{
+	ensureMsgf(Entity.IsValid(), TEXT("The entity is not valid before starting the state tree instance."));
+
+	const TOptional<int32> ParamRandomSeed = RandomSeed == -1 ? TOptional<int32>() : RandomSeed;
+
+	FMassExecutionExtension Extension;
+	Extension.Entity = Entity;
+	return FStateTreeExecutionContext::Start(FStateTreeExecutionContext::FStartParameters
+		{
+			.GlobalParameters = InitialParameters,
+			.ExecutionExtension = TInstancedStruct<FMassExecutionExtension>::Make(MoveTemp(Extension)),
+			.RandomSeed = ParamRandomSeed
+		});
+}
+
+void FMassStateTreeExecutionContext::SetEntity(const FMassEntityHandle InEntity)
+{
+	Entity = InEntity;
+
+#if WITH_STATETREE_DEBUG
+	const TInstancedStruct<FStateTreeExecutionExtension>& ExecutionExtension = Storage.GetExecutionState().ExecutionExtension;
+	if (ExecutionExtension.IsValid())
+	{
+		const FMassExecutionExtension* Extension = ExecutionExtension.GetPtr<const FMassExecutionExtension>();
+		ensureMsgf(Extension && Extension->Entity == Entity, TEXT("Incorrect extension type or the entity handle is different from previous execution."));
+	}
+#endif
+}
+
+FString FMassExecutionExtension::GetInstanceDescription(const FContextParameters& Context) const
+{
+	return FString::Printf(TEXT("Entity [%s]"), *Entity.DebugGetDescription());
+}
+
+void FMassExecutionExtension::OnLinkedStateTreeOverridesSet(const FContextParameters& Context, const FStateTreeReferenceOverrides& Overrides)
+{
+	const uint32 NewLinkedStateTreeOverridesHash = GetTypeHash(Overrides);
+	if (NewLinkedStateTreeOverridesHash != LinkedStateTreeOverridesHash)
+	{
+		LinkedStateTreeOverridesHash = NewLinkedStateTreeOverridesHash;
+		//@todo update mass dependencies
+	}
 }
 
 void FMassStateTreeExecutionContext::BeginDelayedTransition(const FStateTreeTransitionDelayedState& DelayedState)
 {
+	UMassSignalSubsystem* SignalSubsystem = MassEntityExecutionContext->GetMutableSubsystem<UMassSignalSubsystem>();
 	if (SignalSubsystem != nullptr && Entity.IsSet())
 	{
 		// Tick again after the games time has passed to see if the condition still holds true.
-		SignalSubsystem->DelaySignalEntity(UE::Mass::Signals::DelayedTransitionWakeup, Entity, DelayedState.TimeLeft + KINDA_SMALL_NUMBER);
+		SignalSubsystem->DelaySignalEntityDeferred(GetMassEntityExecutionContext(), UE::Mass::Signals::DelayedTransitionWakeup, Entity, DelayedState.TimeLeft + KINDA_SMALL_NUMBER);
 	}
 }

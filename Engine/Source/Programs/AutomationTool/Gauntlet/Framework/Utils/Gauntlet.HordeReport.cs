@@ -8,7 +8,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Text.Json.Serialization;
 using AutomationTool;
-using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 using EpicGames.Core;
 using Logging = Microsoft.Extensions.Logging;
@@ -1239,12 +1238,15 @@ namespace Gauntlet
 			public class TestDevice
 			{
 				public string name { get; set; }
+				[JsonIgnore]
+				public string key { get; private set; }
 				public string appInstanceLogPath { get; set; }
 				public Dictionary<string, string> metadata { get; set; }
 
-				public TestDevice(string InName)
+				public TestDevice(string InName, string InKey)
 				{
 					name = InName;
+					key = InKey;
 					metadata = new Dictionary<string, string>();
 				}
 			}
@@ -1289,9 +1291,10 @@ namespace Gauntlet
 				public string dateTime { get; set; }
 				public float timeElapseSec { get; set; }
 				public TestPhaseOutcome outcome { get; set; }
-				public bool hasError { get; set; }
-				public bool hasWarning { get; set; }
-				public List<string> deviceKeys { get; set; }
+				public string errorFingerprint { get; set; }
+				public bool? hasWarning { get; set; }
+				public HashSet<string> tags { get; set; }
+				public HashSet<string> deviceKeys { get; set; }
 				public string eventStreamPath { get; set; }
 
 				private TestSession session { get; set; }
@@ -1302,8 +1305,10 @@ namespace Gauntlet
 				{
 					key = string.IsNullOrEmpty(InKey) ? GenerateKey(InName) : ValidateKey(InKey);
 					name = InName;
-					deviceKeys = new List<string>();
+					deviceKeys = new HashSet<string>();
 					outcome = TestPhaseOutcome.Unknown;
+					tags = null;
+					errorFingerprint = null;
 					eventStream = new TestEventStream(session?.report, this);
 					AttachToSession(InSession);
 				}
@@ -1392,6 +1397,30 @@ namespace Gauntlet
 				}
 
 				/// <summary>
+				/// Compile the aggregate errors
+				/// </summary>
+				public void CompileErrorFingerprint()
+				{
+					if (!string.IsNullOrEmpty(errorFingerprint) && errorFingerprint.Length > 8)
+					{
+						errorFingerprint = Hasher.ComputeHash(errorFingerprint, Hasher.DefaultAlgo, 8);
+					}
+				}
+
+				/// <summary>
+				/// Add tags to the phase
+				/// </summary>
+				/// <param name="NewTags"></param>
+				public void AddTags(IEnumerable<string> NewTags)
+				{
+					if (tags == null)
+					{
+						tags = new();
+					}
+					tags.UnionWith(NewTags);
+				}
+
+				/// <summary>
 				/// Get the event stream associated with this phase
 				/// </summary>
 				/// <returns></returns>
@@ -1412,6 +1441,7 @@ namespace Gauntlet
 				public Dictionary<string, TestDevice> devices { get; set; }
 				public int version { get { return report.Version; } }
 				public Dictionary<string, string> metadata { get { return report.Metadata; } }
+				public HashSet<string> tags { get; set; }
 
 				[JsonIgnore]
 				// back pointer
@@ -1423,6 +1453,7 @@ namespace Gauntlet
 					phases = new List<TestPhase>();
 					devices = new Dictionary<string, TestDevice>();
 					report = InReport;
+					tags = null;
 				}
 			}
 
@@ -1452,7 +1483,7 @@ namespace Gauntlet
 					Data.devices.Remove(Key);
 					Log.Verbose("Device (Key) '{Name}' already exists in the report. It is being replaced.", InName, Key);
 				}
-				TestDevice Device = new TestDevice(InName);
+				TestDevice Device = new TestDevice(InName, Key);
 				Data.devices.Add(Key, Device);
 				return Device;
 			}
@@ -1550,10 +1581,30 @@ namespace Gauntlet
 			}
 
 			/// <summary>
+			/// Add tags to the test
+			/// </summary>
+			/// <param name="NewTags"></param>
+			public virtual void AddTestTags(IEnumerable<string> NewTags)
+			{
+				if (Data.tags == null)
+				{
+					Data.tags = new();
+				}
+				Data.tags.UnionWith(NewTags);
+			}
+
+			/// <summary>
 			/// Represent the event stream of a phase
 			/// </summary>
 			public class TestEventStream
 			{
+				// Redact numbers and timestamp like things
+				static Regex Regex_numbertimestampstring = new Regex(@"\d[\d.,:]*", RegexOptions.Compiled);
+				// Redact path
+				static Regex Regex_pathstring = new Regex(@"(?:(?<![A-Z])|HTTPS*:)(?:[A-Z]:|[/\\])[\w/\\.:+?=%-]+", RegexOptions.Compiled);
+				// Redact hex strings
+				static Regex Regex_hexstring = new Regex(@"(?:0X|#)[0-9A-F]+", RegexOptions.Compiled);
+
 				private AutomatedTestSessionData report { get; set; }
 				private TestPhase phase { get; set; }
 				private List<LogEvent> stream { get; set; }
@@ -1602,13 +1653,27 @@ namespace Gauntlet
 					switch (Event.Level)
 					{
 						case Logging.LogLevel.Error:
-							phase.hasError = true;
+							phase.errorFingerprint = (phase.errorFingerprint ?? "") + GenerateHash(Event.Message);
 							break;
 
 						case Logging.LogLevel.Warning:
 							phase.hasWarning = true;
 							break;
 					}
+				}
+
+				private string FilterEvent(string Text)
+				{
+					Text = Text.Trim().ToUpperInvariant();
+					Text = Regex_pathstring.Replace(Text, "");
+					Text = Regex_hexstring.Replace(Text, "H");
+					Text = Regex_numbertimestampstring.Replace(Text, "n");
+
+					return Text;
+				}
+				private string GenerateHash(string InText)
+				{
+					return Hasher.ComputeHash(FilterEvent(InText), Hasher.DefaultAlgo, 8);
 				}
 
 				/// <summary>
@@ -2101,7 +2166,8 @@ namespace Gauntlet
 				return Phase.GetStream();
 			}
 
-			public override Dictionary<string, object> GetReportDependencies()
+			/// <inheritdoc/>
+			public override void FinalizeReport()
 			{
 				// store the event streams
 				string OutputDir = Path.Combine(OutputArtifactPath, "EventStreams");
@@ -2129,12 +2195,21 @@ namespace Gauntlet
 						{
 							Log.Error("Failed to save Event Stream for '{0}'. {1}", Phase.key, Ex);
 						}
+						// finalize error fingerprint
+						Phase.CompileErrorFingerprint();
 					}
 					// update phase
 					Phase.eventStreamPath = OutputFilePath;
+					if (Phase.outcome == TestPhaseOutcome.Unknown)
+					{
+						Phase.SetOutcome(Phase.errorFingerprint == null ? TestStateType.Success : TestStateType.Fail);
+					}
+					// propagate phase tags to test tags
+					if (Phase.tags != null)
+					{
+						AddTestTags(Phase.tags);
+					}
 				}
-
-				return base.GetReportDependencies();
 			}
 
 			private static DateTime ConvertUETimeStringToDateTime(string StringTime)
@@ -2146,20 +2221,21 @@ namespace Gauntlet
 			/// Convert UnrealAutomatedTestPassResults to Horde data model
 			/// </summary>
 			/// <param name="InTestPassResults"></param>
-			/// <param name="InKey"></param>
-			/// <param name="InName"></param>
 			/// <param name="InReportPath"></param>
-			/// <param name="InHordeArtifactPath"></param>
 			/// <returns></returns>
-			public static AutomatedTestSessionData FromUnrealAutomatedTests(UnrealAutomatedTestPassResults InTestPassResults, string InKey, string InName, string InReportPath, string InHordeArtifactPath)
+			public void PopulateFromUnrealAutomatedTests(UnrealAutomatedTestPassResults InTestPassResults, string InReportPath)
 			{
-				AutomatedTestSessionData OutTestPassResults = new AutomatedTestSessionData(InKey, InName);
-				OutTestPassResults.SetOutputArtifactPath(InHordeArtifactPath);
+				if (string.IsNullOrEmpty(Data.summary.dateTime))
+				{
+					DateTime SessionTime = ConvertUETimeStringToDateTime(InTestPassResults.ReportCreatedOn);
+					SetSessionTiming(SessionTime, InTestPassResults.TotalDuration);
+				}
+
 				if (InTestPassResults.Devices != null)
 				{
 					foreach (UnrealAutomationDevice InDevice in InTestPassResults.Devices)
 					{
-						TestDevice ConvertedDevice = OutTestPassResults.AddDevice(InDevice.DeviceName, InDevice.Instance);
+						TestDevice ConvertedDevice = AddDevice(InDevice.DeviceName, InDevice.Instance);
 						ConvertedDevice.appInstanceLogPath = InDevice.AppInstanceLog;
 						ConvertedDevice.metadata.Add("platform", InDevice.Platform);
 						ConvertedDevice.metadata.Add("os_version", InDevice.OSVersion);
@@ -2171,14 +2247,12 @@ namespace Gauntlet
 						ConvertedDevice.metadata.Add("rhi", InDevice.RHI);
 					}
 				}
-				DateTime SessionTime = ConvertUETimeStringToDateTime(InTestPassResults.ReportCreatedOn);
-				OutTestPassResults.SetSessionTiming(SessionTime, InTestPassResults.TotalDuration);
 				if (InTestPassResults.Tests != null)
 				{
 					foreach (UnrealAutomatedTestResult InTestResult in InTestPassResults.Tests)
 					{
-						TestPhase Phase = OutTestPassResults.AddPhase(InTestResult.FullTestPath);
-						Phase.deviceKeys = InTestResult.DeviceInstance;
+						TestPhase Phase = AddPhase(InTestResult.FullTestPath);
+						Phase.deviceKeys = InTestResult.DeviceInstance.ToHashSet();
 						string TestDateTime = InTestResult.DateTime;
 						DateTime PhaseTime = ConvertUETimeStringToDateTime(TestDateTime);
 						Phase.SetTiming(PhaseTime, InTestResult.Duration);
@@ -2216,7 +2290,6 @@ namespace Gauntlet
 						}
 					}
 				}
-				return OutTestPassResults;
 			}
 		}
 
@@ -2245,6 +2318,7 @@ namespace Gauntlet
 				Dictionary<string, object> ExtraItems = null;
 				if (InData is BaseHordeReport InHordeReport)
 				{
+					InHordeReport.FinalizeReport();
 					ExtraItems = InHordeReport.GetReportDependencies();
 					InKey = InHordeReport.GetTestDataKey(InKey);
 					InData = InHordeReport.GetTestData();
@@ -2321,14 +2395,12 @@ namespace Gauntlet
 		}
 		private static JsonSerializerOptions GetDefaultJsonOptions()
 		{
-			if (CommandUtils.IsBuildMachine)
-			{
-				return new JsonSerializerOptions { };
-			}
-			// Pretty print when running locally
 			return new JsonSerializerOptions
 			{
-				WriteIndented = true
+				// Pretty print when running locally
+				WriteIndented = !CommandUtils.IsBuildMachine,
+				// Keep file size small by ignoring null value
+				DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
 			};
 		}
 

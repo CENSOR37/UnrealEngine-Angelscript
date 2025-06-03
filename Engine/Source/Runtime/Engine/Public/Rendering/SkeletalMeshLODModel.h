@@ -1,64 +1,20 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
-#include "Animation/SkeletalMeshVertexAttribute.h"
 
 #if WITH_EDITOR
 
-#include "CoreMinimal.h"
-#include "Engine/EngineTypes.h"
-#include "PackedNormal.h"
-#include "Components.h"
-#include "GPUSkinPublicDefs.h"
-#include "BoneIndices.h"
-#include "Serialization/BulkData.h"
-#include "SkeletalMeshTypes.h"
-#include "Rendering/SkeletalMeshLODImporterData.h"
+#include "Animation/SkeletalMeshVertexAttribute.h"
 #include "Animation/SkinWeightProfile.h"
-#include "CoreTypes.h"
 #include "Async/Mutex.h"
 #include "Async/UniqueLock.h"
+#include "BoneIndices.h"
+#include "Components.h"
+#include "GPUSkinPublicDefs.h"
 #include "HAL/CriticalSection.h"
-
-//
-//	FSoftSkinVertex
-//
-
-struct FSoftSkinVertex
-{
-	FVector3f			Position;
-
-	// Tangent, U-direction
-	FVector3f			TangentX;
-	// Binormal, V-direction
-	FVector3f			TangentY;
-	// Normal
-	FVector4f			TangentZ;
-
-	// UVs
-	FVector2f		UVs[MAX_TEXCOORDS];
-	// VertexColor
-	FColor			Color;
-	FBoneIndexType	InfluenceBones[MAX_TOTAL_INFLUENCES];
-	uint16			InfluenceWeights[MAX_TOTAL_INFLUENCES];
-
-	/** If this vert is rigidly weighted to a bone, return true and the bone index. Otherwise return false. */
-	ENGINE_API bool GetRigidWeightBone(FBoneIndexType& OutBoneIndex) const;
-
-	/** Returns the maximum weight of any bone that influences this vertex. */
-	ENGINE_API uint16 GetMaximumWeight() const;
-
-	/**
-	* Serializer
-	*
-	* @param Ar - archive to serialize with
-	* @param V - vertex to serialize
-	* @return archive that was used
-	*/
-	friend FArchive& operator<<(FArchive& Ar, FSoftSkinVertex& V);
-};
-
-
+#include "Rendering/SkeletalMeshLODImporterData.h"
+#include "Serialization/BulkData.h"
+#include "SkeletalMeshTypes.h"
 
 /**
 * A set of skeletal mesh triangles which use the same material
@@ -238,6 +194,13 @@ struct FSkelMeshSection
 	static void DeclareCustomVersions(FArchive& Ar);
 };
 
+class FSkelMeshSectionArray : public TArray<FSkelMeshSection, TInlineAllocator<1>>
+{
+	using Super = TArray<FSkelMeshSection, TInlineAllocator<1>>;
+public:
+	using Super::Super;
+};
+
 /**
 * Structure containing all the section data a user can change.
 *
@@ -367,8 +330,11 @@ public:
 	/** Set of vertex attributes identified by an FName */
 	TMap<FName, FSkeletalMeshModelVertexAttribute> VertexAttributes;
 
-	/** Mapping from final mesh vertex index to raw import vertex index. Needed for vertex animation, which only stores positions for import verts. */
+	/** For each point in this LOD model that maps to its source point in the FMeshDescription that produced it.
+	 *  I.e. a linear map mapping the result of GetVertices() to its matching FVertexId entry in the original FMeshDescription.
+	 */
 	TArray<int32>				MeshToImportVertexMap;
+	
 	/** The max index in MeshToImportVertexMap, ie. the number of imported (raw) verts. */
 	int32						MaxImportVertex;
 
@@ -421,6 +387,29 @@ public:
 		}
 	}
 
+	FSkeletalMeshLODModel(FSkeletalMeshLODModel&& InOther)
+	{
+		Sections = MoveTemp(InOther.Sections);
+		UserSectionsData = MoveTemp(InOther.UserSectionsData);
+		NumVertices = InOther.NumVertices;
+		NumTexCoords = InOther.NumTexCoords;
+		IndexBuffer = MoveTemp(InOther.IndexBuffer);
+		ActiveBoneIndices = MoveTemp(InOther.ActiveBoneIndices);
+		RequiredBones = MoveTemp(InOther.RequiredBones);
+		SkinWeightProfiles = MoveTemp(InOther.SkinWeightProfiles);
+		VertexAttributes = MoveTemp(InOther.VertexAttributes);
+		MeshToImportVertexMap = MoveTemp(InOther.MeshToImportVertexMap);
+		MaxImportVertex = InOther.MaxImportVertex;
+		RawSkeletalMeshBulkDataID = MoveTemp(InOther.RawSkeletalMeshBulkDataID);
+		bIsBuildDataAvailable = InOther.bIsBuildDataAvailable;
+		bIsRawSkeletalMeshBulkDataEmpty = InOther.bIsRawSkeletalMeshBulkDataEmpty;
+		ImportedMeshInfos = MoveTemp(InOther.ImportedMeshInfos);
+		RawPointIndices2 = MoveTemp(InOther.RawPointIndices2);
+		BulkDataReadMutex = InOther.BulkDataReadMutex;
+		InOther.BulkDataReadMutex = nullptr;
+		BuildStringID = InOther.BuildStringID;
+	}
+
 	/*Empty the skeletal mesh LOD model. Empty copy a default constructed FSkeletalMeshLODModel but will not copy the BulkDataReadMutex which will be the same after*/
 	void Empty()
 	{
@@ -453,7 +442,10 @@ private:
 
 	TArray<FSkelMeshImportedMeshInfo> ImportedMeshInfos;
 
-	/** Editor only data: array of the original point (wedge) indices for each of the vertices in a FSkeletalMeshLODModel */
+	/** For each point in this LOD model that maps to its source point in FSkeletalMeshImportData.
+	 *  I.e. a linear map mapping the result of GetVertices() to its matching FSkeletalMeshImportData::Points entry.
+	 *  This can be used to map back to alternative skin weight profiles and vertex attributes on the import data.
+	 */
 	TArray<uint32>				RawPointIndices2;
 
 	FIntBulkData				RawPointIndices_DEPRECATED;

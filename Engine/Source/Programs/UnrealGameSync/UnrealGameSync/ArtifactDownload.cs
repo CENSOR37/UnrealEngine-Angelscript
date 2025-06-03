@@ -45,7 +45,11 @@ namespace UnrealGameSync
 				Uri serverUrl = new Uri(baseUri.GetLeftPart(UriPartial.Authority));
 
 				ServiceCollection services = new ServiceCollection();
-				services.AddLogging(builder => builder.AddProvider(loggerProvider));
+				services.AddLogging(builder =>
+				{
+					builder.AddProvider(loggerProvider);
+					builder.SetMinimumLevel(LogLevel.Trace);
+				});
 				services.AddHorde(options =>
 				{
 					options.ServerUrl = serverUrl;
@@ -71,6 +75,39 @@ namespace UnrealGameSync
 				await blobRef.ExtractAsync(outputDir.ToDirectoryInfo(), options, serviceProvider.GetRequiredService<ILogger<ArtifactDownload>>(), cancellationToken);
 
 				logger.LogInformation("Download complete");
+			}
+		}
+
+		static async Task DoSyncZenAsync(Uri baseUri, DirectoryReference outputDir, IProgress<string> progress, CancellationToken cancellationToken)
+		{
+			DirectoryReference stateFolder = DirectoryReference.Combine(outputDir, ".ugs");
+			DirectoryReference.CreateDirectory(stateFolder);
+
+			using (ILoggerProvider loggerProvider = Logging.CreateLoggerProvider(FileReference.Combine(stateFolder, "sync.log")))
+			{
+				ServiceCollection services = new ServiceCollection();
+				services.AddLogging(builder =>
+				{
+					builder.AddProvider(loggerProvider);
+					builder.SetMinimumLevel(LogLevel.Trace);
+				});
+				services.AddCloudStorage();
+
+				await using ServiceProvider serviceProvider = services.BuildServiceProvider();
+
+				ICloudStorage cloudStorage = serviceProvider.GetRequiredService<ICloudStorage>();
+				ILogger logger = serviceProvider.GetRequiredService<ILogger<ArtifactDownload>>();
+				progress.Report("Connecting to server...");
+				bool failure = await cloudStorage.DownloadBuildFromUriAsync(baseUri, outputDir, progress, cancellationToken);
+
+				if (!failure)
+				{
+					logger.LogInformation("Download complete");
+				}
+				else
+				{
+					logger.LogError("Failed to delete from {Url} to {OutputDirectory}", baseUri, outputDir);
+				}
 			}
 		}
 
@@ -144,7 +181,21 @@ namespace UnrealGameSync
 
 			try
 			{
-				DownloadProgressWindow.Execute((p, ctx) => DoSyncAsync(descriptor.BaseUrl, descriptor.RefName, outputDir, p, ctx), CancellationToken.None);
+				DownloadProgressWindow.Execute((p, ctx) =>
+				{
+					if (descriptor.Backend.Type == ArtifactBackend.BackendTypeEnum.Horde)
+					{
+						return DoSyncAsync(descriptor.BaseUrl, descriptor.RefName, outputDir, p, ctx);
+					}
+					else if (descriptor.Backend.Type == ArtifactBackend.BackendTypeEnum.Zen)
+					{
+						return DoSyncZenAsync(descriptor.BaseUrl, outputDir, p, ctx);
+					}
+					else
+					{
+						throw new NotImplementedException($"Unknown backend type {descriptor.Backend.Type}");
+					}
+				}, CancellationToken.None);
 			}
 			catch (OperationCanceledException)
 			{

@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NavMesh/RecastNavMeshGenerator.h"
+
+#include "DynamicMeshBuilder.h"
 #include "AI/Navigation/NavRelevantInterface.h"
 #include "Compression/OodleDataCompression.h"
 #include "Engine/Level.h"
@@ -273,6 +275,25 @@ FRecastGeometryCache::FRecastGeometryCache(const uint8* Memory)
 	Header = *((FHeader*)Memory);
 	Verts = (FVector::FReal*)(Memory + sizeof(FRecastGeometryCache));
 	Indices = (int32*)(Memory + sizeof(FRecastGeometryCache) + (sizeof(FVector::FReal) * Header.NumVerts * 3));
+}
+
+rcRasterizationFlags FRecastRawGeometryElement::GetRasterizationFlags(const FCompositeNavModifier& InModifier)
+{
+	int32 Flags = 0;
+	if (InModifier.GetFillCollisionUnderneathForNavmesh())
+	{
+		// To prevent navmesh generation under the geometry, set the RC_PROJECT_TO_BOTTOM flag to true.
+		// This rasterize triangles as filled columns down to the HF lower bound.
+		Flags |= RC_PROJECT_TO_BOTTOM;
+	}
+	if (InModifier.GetRasterizeAsFilledConvexVolume())
+	{
+		// To rasterized as filled convex volume, set RC_RASTERIZE_AS_FILLED_CONVEX flag to true.
+		// It will rasterize all the triangles of an ElementData into a 2d grid of 1 span per cell thus making sure that the interior is full
+		Flags |= RC_RASTERIZE_AS_FILLED_CONVEX;
+	}
+
+	return rcRasterizationFlags(Flags);
 }
 
 namespace RecastGeometryExport {
@@ -1402,7 +1423,8 @@ struct FOffMeshData
 			});
 		}
 	}
-	
+
+#if WITH_NAVMESH_SEGMENT_LINKS	
 	void AddSegmentLinks(const TArray<FNavigationSegmentLink>& Links, const FTransform& LocalToWorld, int32 AgentIndex, float DefaultSnapHeight)
 	{
 		for (int32 LinkIndex = 0; LinkIndex < Links.Num(); ++LinkIndex)
@@ -1442,6 +1464,7 @@ struct FOffMeshData
 			LinkParams.Add(NewInfo);
 		}
 	}
+#endif // WITH_NAVMESH_SEGMENT_LINKS
 
 protected:
 
@@ -1638,9 +1661,10 @@ struct FVoxelCacheRasterizeContext
 		if (RasterizeHF == NULL)
 		{
 			const FVector::FReal DummyBounds[3] = { 0 };
+			const bool bAllocateTempSpanColumns = true;	// we can't know here if at some point a NavElementData will need it, so we need to allocate it
 
 			RasterizeHF = rcAllocHeightfield();
-			rcCreateHeightfield(NULL, *RasterizeHF, FieldSize, FieldSize, DummyBounds, DummyBounds, CellSize, CellHeight);
+			rcCreateHeightfield(NULL, *RasterizeHF, FieldSize, FieldSize, DummyBounds, DummyBounds, CellSize, CellHeight, bAllocateTempSpanColumns);
 		}
 	}
 
@@ -1684,9 +1708,11 @@ uint32 GetTileCacheSizeHelper(TArray<FNavMeshTileData>& CompressedTiles)
 
 FRecastTileGenerator::FRecastTileGenerator(FRecastNavMeshGenerator& ParentGenerator, const FIntPoint& Location, const double PendingTileCreationTime)
 	: TimeSliceManager(ParentGenerator.GetTimeSliceManager())
+	, RasterizeGeometryWorldRecastCoordsBounds(ForceInit)
 {
 	bUpdateGeometry = true;
 	bHasLowAreaModifiers = false;
+	bHasGeometryToRasterizeAsFilledConvexVolume = false;
 
 	TileX = Location.X;
 	TileY = Location.Y;
@@ -1878,7 +1904,6 @@ ETimeSliceWorkResult FRecastTileGenerator::DoWorkTimeSliced()
 			ensureMsgf(false, TEXT("Invalid EDoWorkTimeSlicedState, has this function been called when its already finished processing?"));
 			return ETimeSliceWorkResult::Failed;
 		}
-		break;
 		case EDoWorkTimeSlicedState::GatherGeometryFromSources:
 		{
 			if (InclusionBounds.Num())
@@ -2180,7 +2205,7 @@ void FRecastTileGenerator::GatherNavigationDataGeometry(const TSharedRef<FNaviga
 			{
 
 				// rasterize
-				PrepareVoxelCache(ElementData.CollisionData, ModifierInstance, SpanData);
+				PrepareVoxelCache(ElementData.CollisionData, Unreal2RecastBox(ElementData.Bounds), ModifierInstance, SpanData);
 				CachedVoxels = SpanData.GetData();
 				NumCachedVoxels = SpanData.Num();
 
@@ -2361,7 +2386,13 @@ void FRecastTileGenerator::InitRasterizationMaskArray(const rcHeightfield* InSol
 	FMemory::Memset(OutRasterizationMasks.GetData(), AllowAllFlags, CellCount*sizeof(TInlineMaskArray::ElementType));
 }
 
+// Deprecated
 void FRecastTileGenerator::PrepareVoxelCache(const TNavStatArray<uint8>& RawCollisionCache, const FCompositeNavModifier& InModifier, TNavStatArray<rcSpanCache>& SpanData)
+{
+	return PrepareVoxelCache(RawCollisionCache, FBox(ForceInit), InModifier, SpanData);
+}
+
+void FRecastTileGenerator::PrepareVoxelCache(const TNavStatArray<uint8>& RawCollisionCache, const FBox& RecastBounds, const FCompositeNavModifier& InModifier, TNavStatArray<rcSpanCache>& SpanData)
 {
 	// tile's geometry: voxel cache (only for synchronous rebuilds)
 	const int32 WalkableClimbVX = TileConfig.walkableClimb;
@@ -2395,14 +2426,14 @@ void FRecastTileGenerator::PrepareVoxelCache(const TNavStatArray<uint8>& RawColl
 		}
 	}
 
-	// To prevent navmesh generation under the triangles, set the RC_PROJECT_TO_BOTTOM flag to true.
-	// This rasterize triangles as filled columns down to the HF lower bound.
-	const rcRasterizationFlags Flags = InModifier.GetFillCollisionUnderneathForNavmesh() ? RC_PROJECT_TO_BOTTOM : rcRasterizationFlags(0);
+	const rcRasterizationFlags Flags = FRecastRawGeometryElement::GetRasterizationFlags(InModifier);
 
+	const FVector::FReal* BoundsMin = RecastBounds.IsValid ? &RecastBounds.Min.X : nullptr;
+	const FVector::FReal* BoundsMax = RecastBounds.IsValid ? &RecastBounds.Max.X : nullptr;
 	TInlineMaskArray::ElementType* MaskArray = RasterizationMasks.Num() > 0 ? RasterizationMasks.GetData() : nullptr;
 	rcRasterizeTriangles(0, CachedCollisions.Verts, CachedCollisions.Header.NumVerts,
 		CachedCollisions.Indices, TriAreas.GetData(), CachedCollisions.Header.NumFaces,
-		*VoxelCacheContext.RasterizeHF, WalkableClimbVX, Flags, MaskArray);
+		*VoxelCacheContext.RasterizeHF, WalkableClimbVX, Flags, MaskArray, BoundsMin, BoundsMax);
 
 	const int32 NumSpans = rcCountSpans(0, *VoxelCacheContext.RasterizeHF);
 	if (NumSpans > 0)
@@ -2465,6 +2496,8 @@ void FRecastTileGenerator::AppendModifier(const FCompositeNavModifier& Modifier,
 		OffmeshLinks.Add(SimpleLinkCollection);
 	}
 
+	bHasGeometryToRasterizeAsFilledConvexVolume = bHasGeometryToRasterizeAsFilledConvexVolume || Modifier.GetRasterizeAsFilledConvexVolume();
+
 	// Navmesh resolutions is a modifier without area, if present, it must not be skipped.
 	if (Modifier.GetAreas().Num() == 0 && Modifier.GetNavMeshResolution() == ENavigationDataResolution::Invalid)
 	{
@@ -2515,10 +2548,7 @@ void FRecastTileGenerator::AppendGeometry(const FNavigationRelevantData& Element
 	}
 	
 	FRecastRawGeometryElement GeometryElement;
-
-	// To prevent navmesh generation under the geometry, set the RC_PROJECT_TO_BOTTOM flag to true.
-	// This rasterize triangles as filled columns down to the HF lower bound.
-	GeometryElement.RasterizationFlags = InModifier.GetFillCollisionUnderneathForNavmesh() ? RC_PROJECT_TO_BOTTOM : rcRasterizationFlags(0);
+	GeometryElement.RasterizationFlags = FRecastRawGeometryElement::GetRasterizationFlags(InModifier);
 
 	FRecastGeometryCache CollisionCache(RawCollisionCache.GetData());
 	
@@ -2545,6 +2575,8 @@ void FRecastTileGenerator::AppendGeometry(const FNavigationRelevantData& Element
 		FMemory::Memcpy(GeometryElement.GeomCoords.GetData(), CollisionCache.Verts, sizeof(FVector::FReal) * NumCoords);
 		FMemory::Memcpy(GeometryElement.GeomIndices.GetData(), CollisionCache.Indices, sizeof(int32) * NumIndices);
 
+		GeometryElement.GeomCoordsBounds = Unreal2RecastBox(ElementData.Bounds); 
+
 		RawGeometry.Add(MoveTemp(GeometryElement));
 	}	
 }
@@ -2568,7 +2600,6 @@ ETimeSliceWorkResult FRecastTileGenerator::GenerateTileTimeSliced()
 		ensureMsgf(false, TEXT("Invalid EGenerateTileTimeSlicedState, has this function been called when its already finished time processong?"));
 		return ETimeSliceWorkResult::Failed;
 	}
-	break;
 	case EGenerateTileTimeSlicedState::GenerateCompressedLayers:
 	{
 		if (bRegenerateCompressedLayers)
@@ -2724,7 +2755,7 @@ bool FRecastTileGenerator::CreateHeightField(FNavMeshBuildContext& BuildContext)
 			BuildContext.log(RC_LOG_ERROR, "CreateHeightField: Out of memory 'SolidHF'.");
 			return false;
 		}
-		if (!rcCreateHeightfield(&BuildContext, *SolidHF, TileConfig.width, TileConfig.height, TileConfig.bmin, TileConfig.bmax, TileConfig.cs, TileConfig.ch))
+		if (!rcCreateHeightfield(&BuildContext, *SolidHF, TileConfig.width, TileConfig.height, TileConfig.bmin, TileConfig.bmax, TileConfig.cs, TileConfig.ch, bHasGeometryToRasterizeAsFilledConvexVolume))
 		{
 			BuildContext.log(RC_LOG_ERROR, "CreateHeightField: Could not create solid heightfield.");
 			return false;
@@ -2733,7 +2764,13 @@ bool FRecastTileGenerator::CreateHeightField(FNavMeshBuildContext& BuildContext)
 	return true;
 }
 
+// Deprecated
 ETimeSliceWorkResult FRecastTileGenerator::RasterizeGeometryRecastTimeSliced(FNavMeshBuildContext& BuildContext, const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const rcRasterizationFlags RasterizationFlags, FTileRasterizationContext& RasterContext)
+{
+	return RasterizeGeometryRecastTimeSliced(BuildContext, Coords, Indices, FBox(ForceInit), RasterizationFlags, RasterContext);
+}
+
+ETimeSliceWorkResult FRecastTileGenerator::RasterizeGeometryRecastTimeSliced(FNavMeshBuildContext& BuildContext, const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const FBox& CoordsBounds, const rcRasterizationFlags RasterizationFlags, FTileRasterizationContext& RasterContext)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_Navigation_RasterizeGeometryRecast);
 
@@ -2769,11 +2806,13 @@ ETimeSliceWorkResult FRecastTileGenerator::RasterizeGeometryRecastTimeSliced(FNa
 
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_Navigation_RasterizeGeomRecastRasterizeTriangles);
 
+		const FVector::FReal* BoundsMin = CoordsBounds.IsValid ? &CoordsBounds.Min.X : nullptr;
+		const FVector::FReal* BoundsMax = CoordsBounds.IsValid ? &CoordsBounds.Max.X : nullptr;
 		const TInlineMaskArray::ElementType* MaskArray = RasterContext.RasterizationMasks.Num() > 0 ? RasterContext.RasterizationMasks.GetData() : nullptr;
 		rcRasterizeTriangles(&BuildContext,
 			Coords.GetData(), NumVerts,
 			Indices.GetData(), RasterizeGeomRecastTriAreas.GetData(), NumFaces,
-			*SolidHF, TileConfig.walkableClimb, RasterizationFlags, MaskArray);
+			*SolidHF, TileConfig.walkableClimb, RasterizationFlags, MaskArray, BoundsMin, BoundsMax);
 
 #if RECAST_INTERNAL_DEBUG_DATA	
 		BuildContext.InternalDebugData.TriangleCount += NumFaces;
@@ -2798,7 +2837,13 @@ ETimeSliceWorkResult FRecastTileGenerator::RasterizeGeometryRecastTimeSliced(FNa
 	return ETimeSliceWorkResult::Succeeded;
 }
 
+// Deprecated
 void FRecastTileGenerator::RasterizeGeometryRecast(FNavMeshBuildContext& BuildContext, const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const rcRasterizationFlags RasterizationFlags, FTileRasterizationContext& RasterContext)
+{
+	return RasterizeGeometryRecast(BuildContext, Coords, Indices, FBox(ForceInit), RasterizationFlags, RasterContext);
+}
+
+void FRecastTileGenerator::RasterizeGeometryRecast(FNavMeshBuildContext& BuildContext, const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const FBox& CoordsBounds, const rcRasterizationFlags RasterizationFlags, FTileRasterizationContext& RasterContext)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_Navigation_RasterizeGeometryRecast);
 
@@ -2818,11 +2863,13 @@ void FRecastTileGenerator::RasterizeGeometryRecast(FNavMeshBuildContext& BuildCo
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_Navigation_RasterizeGeomRecastRasterizeTriangles);
 
+		const FVector::FReal* BoundsMin = CoordsBounds.IsValid ? &CoordsBounds.Min.X : nullptr;
+		const FVector::FReal* BoundsMax = CoordsBounds.IsValid ? &CoordsBounds.Max.X : nullptr;
 		const TInlineMaskArray::ElementType* MaskArray = RasterContext.RasterizationMasks.Num() > 0 ? RasterContext.RasterizationMasks.GetData() : nullptr;
 		rcRasterizeTriangles(&BuildContext,
 			Coords.GetData(), NumVerts,
 			Indices.GetData(), RasterizeGeomRecastTriAreas.GetData(), NumFaces,
-			*SolidHF, TileConfig.walkableClimb, RasterizationFlags, MaskArray);
+			*SolidHF, TileConfig.walkableClimb, RasterizationFlags, MaskArray, BoundsMin, BoundsMax);
 	}
 
 #if RECAST_INTERNAL_DEBUG_DATA
@@ -2845,11 +2892,18 @@ void FRecastTileGenerator::RasterizeGeometryRecast(FNavMeshBuildContext& BuildCo
 	RasterizeGeomRecastTriAreas.Reset();
 }
 
+// Deprecated
 void FRecastTileGenerator::RasterizeGeometryTransformCoordsAndFlipIndices(const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const FTransform& LocalToWorld)
+{
+	return RasterizeGeometryTransformCoordsAndFlipIndices(Coords, Indices, FBox(ForceInit), LocalToWorld);
+}
+
+void FRecastTileGenerator::RasterizeGeometryTransformCoordsAndFlipIndices(const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const FBox& CoordsBounds, const FTransform& LocalToWorld)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_Navigation_RasterizeGeometryTransformCoordsAndFlipIndices);
 
 	RasterizeGeometryWorldRecastCoords.SetNumUninitialized(Coords.Num(), EAllowShrinking::No);
+	RasterizeGeometryWorldRecastCoordsBounds = FBox(ForceInit);
 
 	FMatrix LocalToRecastWorld = LocalToWorld.ToMatrixWithScale() * Unreal2RecastMatrix();
 
@@ -2878,13 +2932,20 @@ void FRecastTileGenerator::RasterizeGeometryTransformCoordsAndFlipIndices(const 
 			RasterizeGeometryFlippedIndices[i + 2] = Indices[i];
 		}
 	}
+
+	if (CoordsBounds.IsValid)
+	{
+		RasterizeGeometryWorldRecastCoordsBounds = Recast2UnrealBox(CoordsBounds).TransformBy(LocalToRecastWorld);
+	}
 }
 
+// Deprecated
 void FRecastTileGenerator::RasterizeGeometryTransformCoords(const TArray<FVector::FReal>& Coords, const FTransform& LocalToWorld)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_Navigation_RasterizeGeometryTransformCoords);
 
 	RasterizeGeometryWorldRecastCoords.SetNumUninitialized(Coords.Num(), EAllowShrinking::No);
+	RasterizeGeometryWorldRecastCoordsBounds = FBox(ForceInit);
 
 	FMatrix LocalToRecastWorld = LocalToWorld.ToMatrixWithScale()*Unreal2RecastMatrix();
 
@@ -2900,7 +2961,13 @@ void FRecastTileGenerator::RasterizeGeometryTransformCoords(const TArray<FVector
 	}
 }
 
+// Deprecated
 ETimeSliceWorkResult FRecastTileGenerator::RasterizeGeometryTimeSliced(FNavMeshBuildContext& BuildContext, const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const FTransform& LocalToWorld, const rcRasterizationFlags RasterizationFlags, FTileRasterizationContext& RasterContext)
+{
+	return RasterizeGeometryTimeSliced(BuildContext, Coords, Indices, FBox(ForceInit), LocalToWorld, RasterizationFlags, RasterContext);
+}
+
+ETimeSliceWorkResult FRecastTileGenerator::RasterizeGeometryTimeSliced(FNavMeshBuildContext& BuildContext, const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const FBox& CoordsBounds, const FTransform& LocalToWorld, const rcRasterizationFlags RasterizationFlags, FTileRasterizationContext& RasterContext)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_Navigation_RasterizeGeometry);
 
@@ -2912,7 +2979,7 @@ ETimeSliceWorkResult FRecastTileGenerator::RasterizeGeometryTimeSliced(FNavMeshB
 	{
 	case ERasterizeGeomTimeSlicedState::RasterizeGeometryTransformCoordsAndFlipIndices:
 	{
-		RasterizeGeometryTransformCoordsAndFlipIndices(Coords, Indices, LocalToWorld);
+		RasterizeGeometryTransformCoordsAndFlipIndices(Coords, Indices, CoordsBounds, LocalToWorld);
 
 		RasterizeGeomState = ERasterizeGeomTimeSlicedState::RasterizeGeometryRecast;
 
@@ -2926,7 +2993,7 @@ ETimeSliceWorkResult FRecastTileGenerator::RasterizeGeometryTimeSliced(FNavMeshB
 	case ERasterizeGeomTimeSlicedState::RasterizeGeometryRecast:
 	{
 		const TArray<int32>& RasterizeGeometryIndices = bRasterizeGeometryUseFlippedIndices ? RasterizeGeometryFlippedIndices : Indices;
-		WorkResult = RasterizeGeometryRecastTimeSliced(BuildContext, RasterizeGeometryWorldRecastCoords, RasterizeGeometryIndices, RasterizationFlags, RasterContext);
+		WorkResult = RasterizeGeometryRecastTimeSliced(BuildContext, RasterizeGeometryWorldRecastCoords, RasterizeGeometryIndices, RasterizeGeometryWorldRecastCoordsBounds, RasterizationFlags, RasterContext);
 
 		if (WorkResult != ETimeSliceWorkResult::CallAgainNextTimeSlice)
 		{
@@ -2946,11 +3013,16 @@ ETimeSliceWorkResult FRecastTileGenerator::RasterizeGeometryTimeSliced(FNavMeshB
 
 void FRecastTileGenerator::RasterizeGeometry(FNavMeshBuildContext& BuildContext, const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const FTransform& LocalToWorld, const rcRasterizationFlags RasterizationFlags, FTileRasterizationContext& RasterContext)
 {
+	return RasterizeGeometry(BuildContext, Coords, Indices, FBox(ForceInit), LocalToWorld, RasterizationFlags, RasterContext);
+}
+
+void FRecastTileGenerator::RasterizeGeometry(FNavMeshBuildContext& BuildContext, const TArray<FVector::FReal>& Coords, const TArray<int32>& Indices, const FBox& CoordsBounds, const FTransform& LocalToWorld, const rcRasterizationFlags RasterizationFlags, FTileRasterizationContext& RasterContext)
+{
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_Navigation_RasterizeGeometry);
 
-	RasterizeGeometryTransformCoordsAndFlipIndices(Coords, Indices, LocalToWorld);
+	RasterizeGeometryTransformCoordsAndFlipIndices(Coords, Indices, CoordsBounds, LocalToWorld);
 	const TArray<int32>& RasterizeGeometryIndices = bRasterizeGeometryUseFlippedIndices ? RasterizeGeometryFlippedIndices : Indices;
-	RasterizeGeometryRecast(BuildContext, RasterizeGeometryWorldRecastCoords, RasterizeGeometryIndices, RasterizationFlags, RasterContext);
+	RasterizeGeometryRecast(BuildContext, RasterizeGeometryWorldRecastCoords, RasterizeGeometryIndices, RasterizeGeometryWorldRecastCoordsBounds, RasterizationFlags, RasterContext);
 }
 
 ETimeSliceWorkResult FRecastTileGenerator::RasterizeTrianglesTimeSliced(FNavMeshBuildContext& BuildContext, FTileRasterizationContext& RasterContext)
@@ -2968,7 +3040,7 @@ ETimeSliceWorkResult FRecastTileGenerator::RasterizeTrianglesTimeSliced(FNavMesh
 			while (RasterizeTrianglesTimeSlicedInstTransformIdx < Element.PerInstanceTransform.Num())
 			{
 				const FTransform& InstanceTransform = Element.PerInstanceTransform[RasterizeTrianglesTimeSlicedInstTransformIdx];
-				const ETimeSliceWorkResult WorkResult = RasterizeGeometryTimeSliced(BuildContext, Element.GeomCoords, Element.GeomIndices, InstanceTransform, Element.RasterizationFlags, RasterContext);
+				const ETimeSliceWorkResult WorkResult = RasterizeGeometryTimeSliced(BuildContext, Element.GeomCoords, Element.GeomIndices, Element.GeomCoordsBounds, InstanceTransform, Element.RasterizationFlags, RasterContext);
 			
 				//the original code just kept calling the RasterizeGeometry() functions and had no return type, 
 				//so we will process the next layer (if we are not needing to process this layer again next time slice) 
@@ -2989,7 +3061,7 @@ ETimeSliceWorkResult FRecastTileGenerator::RasterizeTrianglesTimeSliced(FNavMesh
 		}
 		else
 		{
-			const ETimeSliceWorkResult WorkResult = RasterizeGeometryRecastTimeSliced(BuildContext, Element.GeomCoords, Element.GeomIndices, Element.RasterizationFlags, RasterContext);
+			const ETimeSliceWorkResult WorkResult = RasterizeGeometryRecastTimeSliced(BuildContext, Element.GeomCoords, Element.GeomIndices, Element.GeomCoordsBounds, Element.RasterizationFlags, RasterContext);
 	
 			if (TimeSliceManager->GetTimeSlicer().IsTimeSliceFinishedCached())
 			{
@@ -3019,12 +3091,12 @@ void FRecastTileGenerator::RasterizeTriangles(FNavMeshBuildContext& BuildContext
 		{
 			for (const FTransform& InstanceTransform : Element.PerInstanceTransform)
 			{
-				RasterizeGeometry(BuildContext, Element.GeomCoords, Element.GeomIndices, InstanceTransform, Element.RasterizationFlags, RasterContext);
+				RasterizeGeometry(BuildContext, Element.GeomCoords, Element.GeomIndices, Element.GeomCoordsBounds, InstanceTransform, Element.RasterizationFlags, RasterContext);
 			}
 		}
 		else
 		{
-			RasterizeGeometryRecast(BuildContext, Element.GeomCoords, Element.GeomIndices, Element.RasterizationFlags, RasterContext);
+			RasterizeGeometryRecast(BuildContext, Element.GeomCoords, Element.GeomIndices, Element.GeomCoordsBounds, Element.RasterizationFlags, RasterContext);
 		}
 	}
 }
@@ -3366,7 +3438,6 @@ ETimeSliceWorkResult FRecastTileGenerator::GenerateCompressedLayersTimeSliced(FN
 		ensureMsgf(false, TEXT("Invalid EGenerateCompressedLayersTimeSliced, has this function been called when its already finished processing?"));
 		return ETimeSliceWorkResult::Failed;
 	}
-	break;
 
 	case EGenerateCompressedLayersTimeSliced::Init:
 	{
@@ -3796,7 +3867,10 @@ dtStatus FRecastTileGenerator::BuildTileCacheLinks(FNavMeshBuildContext& BuildCo
 
 	dtLinkBuilderConfig linkBuilderConfig;
 	linkBuilderConfig.jumpDownConfig = TileConfig.JumpDownConfig;
-	linkBuilderConfig.jumpDownConfig.init();
+	if (linkBuilderConfig.jumpDownConfig.enabled)
+	{
+		linkBuilderConfig.jumpDownConfig.init();
+	}
 	
 	linkBuilderConfig.jumpOverConfig = TileConfig.JumpOverConfig;
 	
@@ -3861,60 +3935,107 @@ dtStatus FRecastTileGenerator::BuildTileCacheLinks(FNavMeshBuildContext& BuildCo
 #endif // RECAST_INTERNAL_DEBUG_DATA		
 	}
 
-	auto AddLinkLambda = [&OutGeneratedLinks](const dtNavLinkBuilderJumpDownConfig& config, const dtReal* posA, const dtReal* posB)
+	if (linkBuilderConfig.jumpDownConfig.enabled)
 	{
-		FGeneratedNavigationLink& NewLink = OutGeneratedLinks.Emplace_GetRef();
-		NewLink.bIsGenerated = true;
-		NewLink.NavLinkId = FNavLinkId(config.linkUserId);
-		NewLink.generatedLinkArea = config.area;
-		NewLink.generatedLinkPolyFlag = config.polyFlag;
-		NewLink.Left = Recast2UnrealPoint(posA);
-		NewLink.Right = Recast2UnrealPoint(posB);	
-	};
-
-	// Make FGeneratedNavigationLinks
-	for (const dtNavLinkBuilder::JumpLink& link : linkBuilder.m_links)
-	{
-		if (link.flags == dtNavLinkBuilder::FILTERED)
-			continue;
-
-		// Only "JumpDownConfig are expected for now
-		if (link.action != DT_LINK_ACTION_JUMP_DOWN)
+		auto AddLinkSharedLambda = [&OutGeneratedLinks](const dtNavLinkBuilderJumpDownConfig& config) -> FGeneratedNavigationLink&
 		{
-			continue;
-		}
+			FGeneratedNavigationLink& NewLink = OutGeneratedLinks.Emplace_GetRef();
+			NewLink.bIsGenerated = true;
+			NewLink.NavLinkId = FNavLinkId(config.linkUserId);
+			return NewLink;
+		};
 
-		if (TileConfig.JumpDownConfig.linkBuilderFlags & DT_NAVLINK_CREATE_CENTER_POINT_LINK)
+		// Used when we're provided with identical up and down areas. In this situation, a single bidirectional link is sufficient for our needs
+		auto AddBidirectionalLinkLambda = [&AddLinkSharedLambda](const dtNavLinkBuilderJumpDownConfig& config, const dtReal* posA, const dtReal* posB)
 		{
-			// Make a link using the center of the range.
-			dtReal midA[3];
-			dtVlerp(midA, &link.spine0[0], &link.spine1[0], 0.5);
-			dtReal midB[3];
-			dtVlerp(midB, &link.spine0[(link.nspine-1)*3], &link.spine1[(link.nspine-1)*3], 0.5);
-			// Since trajectory validation starts at agentClimb height to ignore small bumps, remove the offset for the actual link height.
-			midA[1] -= linkBuilderConfig.agentClimb;
-			midB[1] -= linkBuilderConfig.agentClimb;
-			AddLinkLambda(linkBuilderConfig.jumpDownConfig, midA, midB);
-		}
+			FGeneratedNavigationLink& NewLink = AddLinkSharedLambda(config);
+			NewLink.generatedLinkArea = config.downDirArea;
+			NewLink.generatedLinkPolyFlag = config.downDirPolyFlag;
+			NewLink.Left = Recast2UnrealPoint(posA);
+			NewLink.Right = Recast2UnrealPoint(posB);
+		};
 
-		if (TileConfig.JumpDownConfig.linkBuilderFlags & DT_NAVLINK_CREATE_EXTREMITY_LINKS)
+		// Used when we're provided with different up and down areas. In this situation, we need to create two different one-way link representations in order to meet our needs
+		auto AddDirectionalLinksLambda = [&AddLinkSharedLambda](const dtNavLinkBuilderJumpDownConfig& config, const dtReal* posA, const dtReal* posB)
 		{
-			dtReal posA[3];
-			dtReal posB[3];
-			dtVcopy(posA, &link.spine0[0]);
-			dtVcopy(posB, &link.spine0[(link.nspine-1)*3]);
-			posA[1] -= linkBuilderConfig.agentClimb;
-			posB[1] -= linkBuilderConfig.agentClimb;
-			AddLinkLambda(linkBuilderConfig.jumpDownConfig, posA, posB);
+			const FVector UnrealPosA = Recast2UnrealPoint(posA);
+			const FVector UnrealPosB = Recast2UnrealPoint(posB);
 
-			dtVcopy(posA, &link.spine1[0]);
-			dtVcopy(posB, &link.spine1[(link.nspine-1)*3]);
-			posA[1] -= linkBuilderConfig.agentClimb;
-			posB[1] -= linkBuilderConfig.agentClimb;
-			AddLinkLambda(linkBuilderConfig.jumpDownConfig, posA, posB);
+			const bool bABDown = UnrealPosA.Z > UnrealPosB.Z;
+
+			const FVector DownLinkLeft = bABDown ? UnrealPosA : UnrealPosB;
+			const FVector DownLinkRight = bABDown ? UnrealPosB : UnrealPosA;
+
+
+			if (config.downDirArea != RECAST_NULL_AREA)
+			{
+				FGeneratedNavigationLink& DownLink = AddLinkSharedLambda(config);
+				DownLink.generatedLinkArea = config.downDirArea;
+				DownLink.generatedLinkPolyFlag = config.downDirPolyFlag;
+				DownLink.Left = DownLinkLeft;
+				DownLink.Right = DownLinkRight;
+				DownLink.Direction = ENavLinkDirection::LeftToRight;
+			}
+
+			if (config.upDirArea != RECAST_NULL_AREA)
+			{
+				// Note that in order for this link to be recognized by the navigation system, it needs to have unique left/right points, which is why the left and right points are flipped and we're marking this link as left-to-right
+				FGeneratedNavigationLink& UpLink = AddLinkSharedLambda(config);
+				UpLink.generatedLinkArea = config.upDirArea;
+				UpLink.generatedLinkPolyFlag = config.upDirPolyFlag;
+				UpLink.Left = DownLinkRight;
+				UpLink.Right = DownLinkLeft;
+				UpLink.Direction = ENavLinkDirection::LeftToRight;
+			}
+		};
+
+		const bool bBidirectionalJumpDownLinks = linkBuilderConfig.jumpDownConfig.downDirArea == linkBuilderConfig.jumpDownConfig.upDirArea;
+		TFunctionRef<void(const dtNavLinkBuilderJumpDownConfig&, const dtReal*, const dtReal*)> AddLinkLambda = bBidirectionalJumpDownLinks ? TFunctionRef<void(const dtNavLinkBuilderJumpDownConfig&, const dtReal*, const dtReal*)>(AddBidirectionalLinkLambda) : TFunctionRef<void(const dtNavLinkBuilderJumpDownConfig&, const dtReal*, const dtReal*)>(AddDirectionalLinksLambda);
+
+		// Make FGeneratedNavigationLinks
+		for (const dtNavLinkBuilder::JumpLink& link : linkBuilder.m_links)
+		{
+			if (link.flags == dtNavLinkBuilder::FILTERED)
+				continue;
+
+			// Only "JumpDownConfig are expected for now
+			if (link.action != DT_LINK_ACTION_JUMP_DOWN)
+			{
+				continue;
+			}
+
+			if (TileConfig.JumpDownConfig.linkBuilderFlags & DT_NAVLINK_CREATE_CENTER_POINT_LINK)
+			{
+				// Make a link using the center of the range.
+				dtReal midA[3];
+				dtVlerp(midA, &link.spine0[0], &link.spine1[0], 0.5);
+				dtReal midB[3];
+				dtVlerp(midB, &link.spine0[(link.nspine-1)*3], &link.spine1[(link.nspine-1)*3], 0.5);
+				// Since trajectory validation starts at agentClimb height to ignore small bumps, remove the offset for the actual link height.
+				midA[1] -= linkBuilderConfig.agentClimb;
+				midB[1] -= linkBuilderConfig.agentClimb;
+				AddLinkLambda(linkBuilderConfig.jumpDownConfig, midA, midB);
+			}
+
+			if (TileConfig.JumpDownConfig.linkBuilderFlags & DT_NAVLINK_CREATE_EXTREMITY_LINKS)
+			{
+				dtReal posA[3];
+				dtReal posB[3];
+				dtVcopy(posA, &link.spine0[0]);
+				dtVcopy(posB, &link.spine0[(link.nspine-1)*3]);
+				posA[1] -= linkBuilderConfig.agentClimb;
+				posB[1] -= linkBuilderConfig.agentClimb;
+				AddLinkLambda(linkBuilderConfig.jumpDownConfig, posA, posB);
+
+				dtVcopy(posA, &link.spine1[0]);
+				dtVcopy(posB, &link.spine1[(link.nspine-1)*3]);
+				posA[1] -= linkBuilderConfig.agentClimb;
+				posB[1] -= linkBuilderConfig.agentClimb;
+				AddLinkLambda(linkBuilderConfig.jumpDownConfig, posA, posB);
+			}
 		}
 	}
-	
+
 	LogOnExit();
 	return DT_SUCCESS;
 }
@@ -4251,7 +4372,6 @@ ETimeSliceWorkResult FRecastTileGenerator::GenerateNavigationDataTimeSliced(FNav
 		ensureMsgf(false, TEXT("Invalid EGenerateNavDataTimeSlicedState, has this function been called when its already finished processing?"));
 		return ETimeSliceWorkResult::Failed;
 	}
-	break;
 
 	case EGenerateNavDataTimeSlicedState::Init:
 	{
@@ -4830,7 +4950,10 @@ void FRecastTileGenerator::AddReferencedObjects(FReferenceCollector& Collector)
 	{
 		// Local variable since 'AddReferencedObject' requires a non-const& parameter
 		TWeakObjectPtr<const UObject> WeakObject = RelevantData->SourceElement->GetWeakUObject();
-		Collector.AddReferencedObject(WeakObject);
+		if (WeakObject.IsValid())
+		{
+			Collector.AddReferencedObject(WeakObject);
+		}
 	}
 }
 
@@ -5022,7 +5145,7 @@ void FRecastNavMeshGenerator::ConfigureBuildProperties(FRecastBuildConfig& OutCo
 		if (WalkableClimbVx < RequiredClimbVx)
 		{
 			// This is a log since we need to let the user decide which one of the parameters needs to be changed (if any).
-			UE_LOG(LogNavigationDataBuild, Log, TEXT("%s: AgentMaxStepHeight (%f) for resolution %i is not high enough in steep slopes (AgentMaxSlope is %f). "
+			UE_LOG(LogNavigationDataBuild, Log, TEXT("%s: AgentMaxStepHeight (%f) for resolution %s is not high enough in steep slopes (AgentMaxSlope is %f). "
 				"Use AgentMaxStepHeight bigger than %f or a smaller AgentMaxSlope to avoid undesirable navmesh holes in steep slopes. "
 				"This can also be avoided by using smaller CellSize and CellHeight."),
 				*GetNameSafe(DestNavMesh), MaxStepHeight,
@@ -5366,19 +5489,31 @@ void FRecastNavMeshGenerator::ResolveGeneratedLinkAreas(FRecastBuildConfig& OutC
 {
 	if (IsGeneratingLinks())
 	{
-		const FNavLinkGenerationJumpDownConfig& JumpDown = DestNavMesh->NavLinkJumpDownConfig;
-		if (JumpDown.AreaClass)
+		auto GetAreaIDAndPolyFlags = [this](const TSubclassOf<UNavAreaBase>& AreaClass, unsigned char& OutAreaID, ARecastNavMesh::FNavPolyFlags& OutPolyFlags)
 		{
-			const int32* AreaIDPtr = AdditionalCachedData.AreaClassToIdMap.Find(JumpDown.AreaClass);
-			if (AreaIDPtr != nullptr)
+			if (AreaClass)
 			{
-				OutConfig.JumpDownConfig.area = IntCastChecked<unsigned char>(*AreaIDPtr);
-				OutConfig.JumpDownConfig.polyFlag = AdditionalCachedData.FlagsPerArea[*AreaIDPtr];
+				const int32* AreaIDPtr = AdditionalCachedData.AreaClassToIdMap.Find(AreaClass);
+				if (AreaIDPtr != nullptr)
+				{
+					OutAreaID = IntCastChecked<unsigned char>(*AreaIDPtr);
+					OutPolyFlags = AdditionalCachedData.FlagsPerArea[*AreaIDPtr];
+				}
+				else
+				{
+					UE_LOG(LogNavigation, Warning, TEXT("FRecastTileGenerator: Trying to use undefined area class while resolving generated links areas. (%s)"), *GetNameSafe(AreaClass));
+				}
 			}
-			else
-			{
-				UE_LOG(LogNavigation, Warning, TEXT("FRecastTileGenerator: Trying to use undefined area class while resolving generated links areas. (%s)"), *GetNameSafe(JumpDown.AreaClass));
-			}
+		};
+
+		const FNavLinkGenerationJumpDownConfig& JumpDown = DestNavMesh->NavLinkJumpDownConfig;
+		GetAreaIDAndPolyFlags(JumpDown.DownDirectionAreaClass, OutConfig.JumpDownConfig.downDirArea, OutConfig.JumpDownConfig.downDirPolyFlag);
+		GetAreaIDAndPolyFlags(JumpDown.UpDirectionAreaClass, OutConfig.JumpDownConfig.upDirArea, OutConfig.JumpDownConfig.upDirPolyFlag);
+
+		if (OutConfig.JumpDownConfig.downDirArea == RECAST_NULL_AREA && OutConfig.JumpDownConfig.upDirArea == RECAST_NULL_AREA)
+		{
+			UE_LOG(LogNavigation, Warning, TEXT("FRecastTileGenerator: no area class has been defined for the jump down links. Disabling them"));
+			OutConfig.JumpDownConfig.enabled = false;
 		}
 	}
 }
@@ -7201,6 +7336,18 @@ TArray<FNavTileRef> FRecastNavMeshGenerator::ProcessTileTasksAndGetUpdatedTiles(
 	}
 #endif
 
+#if WITH_NAVMESH_SEGMENT_LINKS
+	const dtNavMesh* DetourMesh = DestNavMesh->GetRecastNavMeshImpl()->GetRecastMesh();
+	if (DetourMesh)
+	{
+		TilesPendingSegmentLinkConnections.Reserve(TilesPendingSegmentLinkConnections.Num() + UpdatedTiles.Num());
+		for (FNavTileRef TileRef : UpdatedTiles)
+		{
+			TilesPendingSegmentLinkConnections.Add(TileRef);
+		}
+	}
+#endif
+
 	// Notify owner in case all tasks has been completed
 	const bool bHasTasksAtEnd = GetNumRemaningBuildTasks() > 0;
 	if (bHasTasksAtStart && !bHasTasksAtEnd)
@@ -7212,7 +7359,12 @@ TArray<FNavTileRef> FRecastNavMeshGenerator::ProcessTileTasksAndGetUpdatedTiles(
 			UE_LOG(LogNavigationDataBuild, Display, TEXT("   %hs build time: %.2fs"), __FUNCTION__, (FPlatformTime::Seconds() - RebuildAllStartTime));
 			RebuildAllStartTime = 0;
 		}
-		
+
+#if WITH_NAVMESH_SEGMENT_LINKS
+		DestNavMesh->CreateSegmentLinkConnections(TilesPendingSegmentLinkConnections);
+		TilesPendingSegmentLinkConnections.Empty();
+#endif
+
 		DestNavMesh->OnNavMeshGenerationFinished();
 	}
 
@@ -7977,16 +8129,15 @@ protected:
 #if RECAST_INTERNAL_DEBUG_DATA
 bool FRecastTileGenerator::IsTileDebugActive() const
 {
-	const FIntVector& Coord = TileDebugSettings.TileCoordinate;
-	return (TileDebugSettings.bEnabled && TileX == Coord.X && TileY == Coord.Y) || (TileX == GNavmeshDebugTileX && TileY == GNavmeshDebugTileY);
+	return (TileDebugSettings.bEnabled && TileDebugSettings.IsWithinTileCoordinates(TileX, TileY))
+		|| (TileX == GNavmeshDebugTileX && TileY == GNavmeshDebugTileY);
 }
 
 bool FRecastTileGenerator::IsTileDebugAllowingGeneration() const
 {
-	const FIntVector& Coord = TileDebugSettings.TileCoordinate;
 	if (TileDebugSettings.bEnabled && TileDebugSettings.bGenerateDebugTileOnly)
 	{
-		return TileX == Coord.X && TileY == Coord.Y;
+		return TileDebugSettings.IsWithinTileCoordinates(TileX, TileY);
 	}
 	else if (GNavmeshGenerateDebugTileOnly)
 	{

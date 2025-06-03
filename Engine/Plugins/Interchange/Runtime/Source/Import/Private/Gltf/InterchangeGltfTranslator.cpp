@@ -11,6 +11,7 @@
 #include "GLTFReader.h"
 #include "GLTFTexture.h"
 
+#include "InterchangeAnalyticsHelper.h"
 #include "InterchangeAnimationTrackSetNode.h"
 #include "InterchangeCameraNode.h"
 #include "InterchangeImportLog.h"
@@ -23,6 +24,7 @@
 #include "InterchangeTexture2DNode.h"
 #include "InterchangeTranslatorHelper.h"
 #include "InterchangeVariantSetNode.h"
+#include "InterchangeTextureLightProfileNode.h"
 #include "Nodes/InterchangeSourceNode.h"
 #include "Nodes/InterchangeUserDefinedAttribute.h"
 
@@ -45,6 +47,9 @@
 #include "EngineAnalytics.h"
 #include "Engine/RendererSettings.h"
 
+#include "IESConverter.h"
+#include "Texture/TextureTranslatorUtilities.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeGltfTranslator)
 
 #define LOCTEXT_NAMESPACE "InterchangeGLTFTranslator"
@@ -53,6 +58,7 @@ static const TArray<FString> ImporterSupportedExtensions = {
 	/* Lights */
 	GLTF::ToString(GLTF::EExtension::KHR_LightsPunctual),
 	GLTF::ToString(GLTF::EExtension::KHR_Lights),
+	GLTF::ToString(GLTF::EExtension::EXT_LightsIES),
 	/* Variants */
 	GLTF::ToString(GLTF::EExtension::KHR_MaterialsVariants),
 	/* Materials */
@@ -147,68 +153,71 @@ namespace UE::Interchange::Gltf::Private
 		GLTFREADER_FAILED,
 		NOTSUPPORTED_EXTENSION_FOUND
 	};
-	void SendAnalytics(const TranslationResult& TranslationResult,
+	void AddAnalytics(const TranslationResult& TranslationResult,
+		TSharedPtr<UE::Interchange::FAnalyticsHelper> AnalyticsHelper,
 		const GLTF::FAsset& Asset = GLTF::FAsset(),
 		const FText& GLTFReaderLogMessage = FText::GetEmpty())
 	{
-		if (FEngineAnalytics::IsAvailable())
+		if (!AnalyticsHelper.IsValid())
 		{
-			TMap<FString, FString> MetadataExtras;
-			for (GLTF::FMetadata::FExtraData ExtraData : Asset.Metadata.Extras)
-			{
-				MetadataExtras.Add(ExtraData.Name, ExtraData.Value);
-			}
-
-			TSet<FString> AllExtensions;
-			AllExtensions.Append(Asset.ExtensionsUsed);
-			AllExtensions.Append(Asset.ExtensionsRequired);
-
-			TArray<FString> ExtensionsSupported;
-			TArray<FString> ExtensionsUnsupported;
-
-			for (const FString& Extension : AllExtensions)
-			{
-				if (ImporterSupportedExtensions.Find(Extension) == INDEX_NONE)
-				{
-					ExtensionsUnsupported.Add(Extension);
-				}
-				else
-				{
-					ExtensionsSupported.Add(Extension);
-				}
-			}
-
-			TArray<FAnalyticsEventAttribute> GLTFAnalytics;
-			if (Asset.ExtensionsUsed.Num() > 0)				GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("ExtensionsUsed"), Asset.ExtensionsUsed));
-			if (Asset.ExtensionsRequired.Num() > 0)			GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("ExtensionsRequired"), Asset.ExtensionsRequired));
-			if (ExtensionsSupported.Num() > 0)				GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("ExtensionsSupported"), ExtensionsSupported));
-			if (ExtensionsUnsupported.Num() > 0)			GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("ExtensionsUnsupported"), ExtensionsUnsupported));
-			if (Asset.Metadata.GeneratorName.Len() > 0)		GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("MetaData.GeneratorName"), Asset.Metadata.GeneratorName));
-			if (MetadataExtras.Num() > 0)					GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("MetaData.Extras"), MetadataExtras));
-			/*Version is always set at this point.*/		GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("MetaData.Version"), Asset.Metadata.Version));
-			if (Asset.HasAbnormalInverseBindMatrices)		GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("HasAbnormalInverseBindMatrices"), true));
-
-			switch (TranslationResult)
-			{
-			case SUCCESSFULL:
-				GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "Successful."));
-				break;
-			case INPUT_FILE_NOTFOUND:
-				GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Input File Not Found."));
-				break;
-			case GLTFREADER_FAILED:
-				GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Parsing error."));
-				break;
-			case NOTSUPPORTED_EXTENSION_FOUND:
-				GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Unsupported Extension Found."));
-				break;
-			default:
-				break;
-			}
-
-			//Send Analytics
-			FEngineAnalytics::GetProvider().RecordEvent(TEXT("Interchange.Usage.Import.GLTF"), GLTFAnalytics);
+			return;
 		}
+
+		TMap<FString, FString> MetadataExtras;
+		for (GLTF::FMetadata::FExtraData ExtraData : Asset.Metadata.Extras)
+		{
+			MetadataExtras.Add(ExtraData.Name, ExtraData.Value);
+		}
+
+		TSet<FString> AllExtensions;
+		AllExtensions.Append(Asset.ExtensionsUsed);
+		AllExtensions.Append(Asset.ExtensionsRequired);
+
+		TArray<FString> ExtensionsSupported;
+		TArray<FString> ExtensionsUnsupported;
+
+		for (const FString& Extension : AllExtensions)
+		{
+			if (ImporterSupportedExtensions.Find(Extension) == INDEX_NONE)
+			{
+				ExtensionsUnsupported.Add(Extension);
+			}
+			else
+			{
+				ExtensionsSupported.Add(Extension);
+			}
+		}
+
+		const FString GLTFAnalyticsIdentifier = TEXT("Interchange.Usage.Import.GLTF");
+		TArray<FAnalyticsEventAttribute> GLTFAnalytics;
+		if (Asset.ExtensionsUsed.Num() > 0)				GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("ExtensionsUsed"), Asset.ExtensionsUsed));
+		if (Asset.ExtensionsRequired.Num() > 0)			GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("ExtensionsRequired"), Asset.ExtensionsRequired));
+		if (ExtensionsSupported.Num() > 0)				GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("ExtensionsSupported"), ExtensionsSupported));
+		if (ExtensionsUnsupported.Num() > 0)			GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("ExtensionsUnsupported"), ExtensionsUnsupported));
+		if (Asset.Metadata.GeneratorName.Len() > 0)		GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("MetaData.GeneratorName"), Asset.Metadata.GeneratorName));
+		if (MetadataExtras.Num() > 0)					GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("MetaData.Extras"), MetadataExtras));
+		/*Version is always set at this point.*/		GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("MetaData.Version"), Asset.Metadata.Version));
+		if (Asset.HasAbnormalInverseBindMatrices)		GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("HasAbnormalInverseBindMatrices"), true));
+
+		switch (TranslationResult)
+		{
+		case SUCCESSFULL:
+			GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "Successful."));
+			break;
+		case INPUT_FILE_NOTFOUND:
+			GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Input File Not Found."));
+			break;
+		case GLTFREADER_FAILED:
+			GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Parsing error."));
+			break;
+		case NOTSUPPORTED_EXTENSION_FOUND:
+			GLTFAnalytics.Add(FAnalyticsEventAttribute(TEXT("TranslationStatus"), "[Failed] Unsupported Extension Found."));
+			break;
+		default:
+			break;
+		}
+
+		AnalyticsHelper->AppendThreadSafe(GLTFAnalyticsIdentifier, GLTFAnalytics);
 	};
 }
 
@@ -223,9 +232,9 @@ void UInterchangeGLTFTranslator::HandleGltfNode( UInterchangeBaseNodeContainer& 
 	const UInterchangeSceneNode* ParentSceneNode = Cast< UInterchangeSceneNode >( NodeContainer.GetNode( ParentNodeUid ) );
 
 	UInterchangeSceneNode* InterchangeSceneNode = NewObject< UInterchangeSceneNode >( &NodeContainer );
-	InterchangeSceneNode->InitializeNode( NodeUid, GltfNode.Name, EInterchangeNodeContainerType::TranslatedScene );
+	const FString ParentNodeUIDToUse = (GltfNode.Type == GLTF::FNode::EType::MeshSkinned) ? SceneNodeUid : ParentNodeUid;
+	NodeContainer.SetupNode(InterchangeSceneNode, NodeUid, GltfNode.Name, EInterchangeNodeContainerType::TranslatedScene, ParentNodeUIDToUse);
 	InterchangeSceneNode->SetAssetName(GltfNode.UniqueId);
-	NodeContainer.AddNode( InterchangeSceneNode );
 
 	for (const TPair<FString, FString>& Extra : GltfNode.Extras)
 	{
@@ -268,7 +277,7 @@ void UInterchangeGLTFTranslator::HandleGltfNode( UInterchangeBaseNodeContainer& 
 				}
 				else
 				{
-					UE_LOG(LogInterchangeImport, Warning, TEXT("glTF Node [%d] Import Warning: The glTF node's MorphTargetNames count does not match its MorphTargetWeights count."), *GltfNode.UniqueId);
+					UE_LOG(LogInterchangeImport, Warning, TEXT("glTF Node [%s] Import Warning: The glTF node's MorphTargetNames count does not match its MorphTargetWeights count."), *GltfNode.UniqueId);
 				}
 			}
 
@@ -317,7 +326,7 @@ void UInterchangeGLTFTranslator::HandleGltfNode( UInterchangeBaseNodeContainer& 
 					}
 					else
 					{
-						UE_LOG(LogInterchangeImport, Warning, TEXT("glTF Node [%d] Import Warning: The glTF node's MorphTargetNames count does not match its MorphTargetWeights count."), *GltfNode.UniqueId);
+						UE_LOG(LogInterchangeImport, Warning, TEXT("glTF Node [%s] Import Warning: The glTF node's MorphTargetNames count does not match its MorphTargetWeights count."), *GltfNode.UniqueId);
 					}
 				}
 
@@ -351,7 +360,72 @@ void UInterchangeGLTFTranslator::HandleGltfNode( UInterchangeBaseNodeContainer& 
 		{
 			Transform.ConcatenateRotation(FRotator(0, -90, 0).Quaternion());
 
-			if ( GltfAsset.Lights.IsValidIndex( GltfNode.LightIndex ) )
+			if (GltfAsset.LightsIES.IsValidIndex(GltfNode.LightIES.Index))
+			{
+				FString LightIESInstanceHash = GltfNode.LightIES.GetHash();
+				const GLTF::FLightIES& LightIES = GltfAsset.LightsIES[GltfNode.LightIES.Index];
+				//As LightIES values can be instance specific, we create LightIES on Demand
+
+				const FString LightIESUid = TEXT("\\LightIES\\") + GltfAsset.LightsIES[GltfNode.LightIES.Index].UniqueId;
+
+				auto SetupLightIESInstanceNode = [&GltfNode, &LightIESUid, &NodeContainer](UInterchangeLightNode* LightNode, const FString& LightIESInstanceUid, const FString& DisplayLabel, const EInterchangeNodeContainerType& ContainerType)
+					{
+						NodeContainer.SetupNode(LightNode, LightIESInstanceUid, DisplayLabel, ContainerType);
+
+						if (GltfNode.LightIES.bHasColor)
+						{
+							LightNode->SetCustomLightColor(FLinearColor(GltfNode.LightIES.Color));
+						}
+
+						if (GltfNode.LightIES.bHasIntensityMultiplier)
+						{
+							LightNode->SetCustomUseIESBrightness(true);
+							LightNode->SetCustomIESBrightnessScale(GltfNode.LightIES.IntensityMultipler);
+						}
+
+						LightNode->SetCustomIESTexture(LightIESUid);
+					};
+
+				if (!GltfAsset.Lights.IsValidIndex(GltfNode.LightIndex))
+				{//No Base Light
+					const FString LightIESInstanceUid = TEXT("\\LightIESInstance\\LightIES-") + LightIES.UniqueId + TEXT("\\") + LightIESInstanceHash;
+				
+					if (!NodeContainer.GetNode(LightIESInstanceUid))
+					{
+						UInterchangePointLightNode* LightIESInstanceNode = NewObject< UInterchangePointLightNode >(&NodeContainer);
+						SetupLightIESInstanceNode(LightIESInstanceNode, LightIESInstanceUid, GltfAsset.LightsIES[GltfNode.LightIES.Index].Name, EInterchangeNodeContainerType::TranslatedAsset);
+
+						//Default is Candelas with 1 intensity:
+						LightIESInstanceNode->SetCustomIntensityUnits(EInterchangeLightUnits::Candelas);
+						LightIESInstanceNode->SetCustomIntensity(1.f);
+					}
+
+					InterchangeSceneNode->SetCustomAssetInstanceUid(LightIESInstanceUid);
+				}
+				else
+				{//Base Light defined, needs duplication in order to be able to set the IES Instance.
+					const FString LightIESInstanceUid = TEXT("\\LightIESInstance\\Light-") + GltfAsset.Lights[GltfNode.LightIndex].UniqueId + TEXT("_LightIES-") + LightIES.UniqueId + TEXT("\\") + LightIESInstanceHash;
+
+					if (!NodeContainer.GetNode(LightIESInstanceUid))
+					{
+						const FString LightNodeUid = TEXT("\\Light\\") + GltfAsset.Lights[GltfNode.LightIndex].UniqueId;
+
+						const UInterchangeBaseNode* OriginalLightBaseNode = NodeContainer.GetNode(LightNodeUid);
+						if (const UInterchangeLightNode* OriginalLightNode = Cast<UInterchangeLightNode>(OriginalLightBaseNode))
+						{
+
+							//Duplicate the originalLightNode so we can set the LightProfile on it:
+							if (UInterchangeLightNode* DuplicatedObject = Cast<UInterchangeLightNode>(StaticDuplicateObject(OriginalLightNode, &NodeContainer)))
+							{
+								SetupLightIESInstanceNode(DuplicatedObject, LightIESInstanceUid, DuplicatedObject->GetDisplayLabel(), DuplicatedObject->GetNodeContainerType());
+							}
+						}
+					}
+
+					InterchangeSceneNode->SetCustomAssetInstanceUid(LightIESInstanceUid);
+				}
+			}
+			else if ( GltfAsset.Lights.IsValidIndex( GltfNode.LightIndex ) )
 			{
 				const FString LightNodeUid = TEXT("\\Light\\") + GltfAsset.Lights[ GltfNode.LightIndex ].UniqueId;
 				InterchangeSceneNode->SetCustomAssetInstanceUid( LightNodeUid );
@@ -368,15 +442,6 @@ void UInterchangeGLTFTranslator::HandleGltfNode( UInterchangeBaseNodeContainer& 
 	constexpr bool bResetCache = false;
 
 	InterchangeSceneNode->SetCustomLocalTransform(&NodeContainer, Transform, bResetCache);
-
-	if (GltfNode.Type == GLTF::FNode::EType::MeshSkinned)
-	{
-		NodeContainer.SetNodeParentUid(NodeUid, SceneNodeUid);
-	}
-	else if ( !ParentNodeUid.IsEmpty() )
-	{
-		NodeContainer.SetNodeParentUid( NodeUid, ParentNodeUid );
-	}
 
 	for ( const int32 ChildIndex : GltfNode.Children )
 	{
@@ -400,11 +465,24 @@ EInterchangeTranslatorAssetType UInterchangeGLTFTranslator::GetSupportedAssetTyp
 
 TArray<FString> UInterchangeGLTFTranslator::GetSupportedFormats() const
 {
-	TArray<FString> GltfExtensions;
+	if (IsInGameThread())
+	{
+		static bool bRequiredPackageLoaded = []() -> bool
+			{
+				if (!UE::Interchange::GLTFMaterials::AreRequiredPackagesLoaded())
+				{
+					UE_LOG(LogInterchangeImport, Warning, TEXT("UInterchangeGLTFPipeline: Some required packages are missing. Material import might be wrong."));
+					return false;
+				}
 
-	GltfExtensions.Reserve(2);
-	GltfExtensions.Add(TEXT("gltf;GL Transmission Format"));
-	GltfExtensions.Add(TEXT("glb;GL Transmission Format (Binary)"));
+				return true;
+			}();
+	}
+
+	static TArray<FString> GltfExtensions{
+		TEXT("gltf;GL Transmission Format"),
+		TEXT("glb;GL Transmission Format (Binary)")
+	};
 
 	return GltfExtensions;
 }
@@ -416,7 +494,7 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 	FString FilePath = GetSourceData()->GetFilename();
 	if ( !FPaths::FileExists( FilePath ) )
 	{
-		SendAnalytics(TranslationResult::INPUT_FILE_NOTFOUND);
+		AddAnalytics(TranslationResult::INPUT_FILE_NOTFOUND, AnalyticsHelper);
 		return false;
 	}
 
@@ -432,6 +510,28 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 	if (GltfAsset.Metadata.GeneratorName.Len() > 0)
 	{
 		SourceNode->SetExtraInformation(TEXT("Generator Name"), GltfAsset.Metadata.GeneratorName);
+
+		bool bVersionStringFound = false;
+		int32 CharSpaceIndex = -1;
+		if (GltfAsset.Metadata.GeneratorName.FindLastChar(' ', CharSpaceIndex))
+		{
+			if ((CharSpaceIndex < GltfAsset.Metadata.GeneratorName.Len() - 1) && GltfAsset.Metadata.GeneratorName[CharSpaceIndex + 1] == 'v')
+			{
+				const int32 VersionStringCount = GltfAsset.Metadata.GeneratorName.Len() - (CharSpaceIndex + 1);
+				const FString ApplicationVersionString = GltfAsset.Metadata.GeneratorName.Right(VersionStringCount);
+				const FString ApplicationNameString = GltfAsset.Metadata.GeneratorName.Left(CharSpaceIndex);
+
+				// To achieve uniformity across all translators.
+				SourceNode->SetExtraInformation(UE::Interchange::FSourceNodeExtraInfoStaticData::GetApplicationNameExtraInfoKey(), ApplicationNameString);
+				SourceNode->SetExtraInformation(UE::Interchange::FSourceNodeExtraInfoStaticData::GetApplicationVersionExtraInfoKey(), ApplicationVersionString);
+				bVersionStringFound = true;
+			}
+		}
+		
+		if (!bVersionStringFound)
+		{
+			SourceNode->SetExtraInformation(UE::Interchange::FSourceNodeExtraInfoStaticData::GetApplicationNameExtraInfoKey(), GltfAsset.Metadata.GeneratorName);
+		}
 	}
 	for (const GLTF::FMetadata::FExtraData& Extra : GltfAsset.Metadata.Extras)
 	{
@@ -476,7 +576,7 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 			ErrorResult->SourceAssetName = FileName;
 			ErrorResult->Text = LogMessage.Value;
 
-			SendAnalytics(TranslationResult::GLTFREADER_FAILED, GltfAsset, LogMessage.Value);
+			AddAnalytics(TranslationResult::GLTFREADER_FAILED, AnalyticsHelper, GltfAsset, LogMessage.Value);
 			return false;
 		}
 	}
@@ -500,7 +600,7 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 			LOCTEXT("UnsupportedRequiredExtensions", "Not all required extensions are supported. (Unsupported extensions: {0})"),
 			FText::FromString(NotSupportedRequiredExtensionsStringified));
 
-		SendAnalytics(TranslationResult::NOTSUPPORTED_EXTENSION_FOUND, GltfAsset);
+		AddAnalytics(TranslationResult::NOTSUPPORTED_EXTENSION_FOUND, AnalyticsHelper, GltfAsset);
 		return false;
 	}
 
@@ -521,6 +621,7 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 		{
 			AddTextureIndex(GltfMaterial.Normal.TextureIndex);
 			AddTextureIndex(GltfMaterial.ClearCoat.NormalMap.TextureIndex);
+			AddTextureIndex(GltfMaterial.Packing.NormalMap.TextureIndex);
 		}
 	}
 
@@ -580,6 +681,20 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 			{
 				UInterchangeUserDefinedAttributesAPI::CreateUserDefinedAttribute(TextureNode, Extra.Key, Extra.Value, TOptional<FString>());
 			}
+		}
+	}
+
+	//IES
+	{
+		for (const GLTF::FLightIES& LightIES : GltfAsset.LightsIES)
+		{
+			UInterchangeTextureLightProfileNode* TextureLightProfileNode = NewObject< UInterchangeTextureLightProfileNode>(&NodeContainer, UInterchangeTextureLightProfileNode::StaticClass());
+
+			FString LightIESUid = TEXT("\\LightIES\\") + LightIES.UniqueId;
+
+			NodeContainer.SetupNode(TextureLightProfileNode, LightIESUid, LightIES.Name, EInterchangeNodeContainerType::TranslatedAsset);
+			TextureLightProfileNode->SetPayLoadKey(FString::FromInt(LightIES.Index));
+
 		}
 	}
 
@@ -650,7 +765,8 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 		{
 			UInterchangeStandardCameraNode* CameraNode = NewObject< UInterchangeStandardCameraNode >(&NodeContainer);
 			FString CameraNodeUid = TEXT("\\Camera\\") + GltfCamera.UniqueId;
-			CameraNode->InitializeNode(CameraNodeUid, GltfCamera.Name, EInterchangeNodeContainerType::TranslatedAsset);
+
+			NodeContainer.SetupNode(CameraNode, CameraNodeUid, GltfCamera.Name, EInterchangeNodeContainerType::TranslatedAsset);
 
 			if (GltfCamera.bIsPerspective)
 			{
@@ -670,7 +786,6 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 				CameraNode->SetCustomAspectRatio(GltfCamera.Orthographic.XMagnification / GltfCamera.Orthographic.YMagnification);
 			}
 
-			NodeContainer.AddNode(CameraNode);
 			++CameraIndex;
 		}
 	}
@@ -687,19 +802,18 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 			case GLTF::FLight::EType::Directional:
 			{
 				UInterchangeDirectionalLightNode* LightNode = NewObject< UInterchangeDirectionalLightNode >(&NodeContainer);
-				LightNode->InitializeNode(LightNodeUid, GltfLight.Name, EInterchangeNodeContainerType::TranslatedAsset);
+				NodeContainer.SetupNode(LightNode, LightNodeUid, GltfLight.Name, EInterchangeNodeContainerType::TranslatedAsset);
 
 				LightNode->SetCustomLightColor(FLinearColor(GltfLight.Color));
 				LightNode->SetCustomIntensity(GltfLight.Intensity);
 
-				NodeContainer.AddNode(LightNode);
 				++LightIndex;
 			}
 				break;
 			case GLTF::FLight::EType::Point:
 			{
 				UInterchangePointLightNode* LightNode = NewObject< UInterchangePointLightNode >(&NodeContainer);
-				LightNode->InitializeNode(LightNodeUid, GltfLight.Name, EInterchangeNodeContainerType::TranslatedAsset);
+				NodeContainer.SetupNode(LightNode, LightNodeUid, GltfLight.Name, EInterchangeNodeContainerType::TranslatedAsset);
 				
 				LightNode->SetCustomIntensityUnits(EInterchangeLightUnits::Candelas);
 				LightNode->SetCustomLightColor(FLinearColor(GltfLight.Color));
@@ -707,14 +821,13 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 				
 				LightNode->SetCustomAttenuationRadius(GltfLight.Range * GltfUnitConversionMultiplier);
 
-				NodeContainer.AddNode(LightNode);
 				++LightIndex;
 			}
 				break;
 			case GLTF::FLight::EType::Spot:
 			{
 				UInterchangeSpotLightNode* LightNode = NewObject< UInterchangeSpotLightNode >(&NodeContainer);
-				LightNode->InitializeNode(LightNodeUid, GltfLight.Name, EInterchangeNodeContainerType::TranslatedAsset);
+				NodeContainer.SetupNode(LightNode, LightNodeUid, GltfLight.Name, EInterchangeNodeContainerType::TranslatedAsset);
 
 				LightNode->SetCustomIntensityUnits(EInterchangeLightUnits::Candelas);
 				LightNode->SetCustomLightColor(FLinearColor(GltfLight.Color));
@@ -723,7 +836,6 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 				LightNode->SetCustomInnerConeAngle(FMath::RadiansToDegrees(GltfLight.Spot.InnerConeAngle));
 				LightNode->SetCustomOuterConeAngle(FMath::RadiansToDegrees(GltfLight.Spot.OuterConeAngle));
 				
-				NodeContainer.AddNode(LightNode);
 				++LightIndex;
 			}
 				break;
@@ -773,8 +885,8 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 			FString SceneName = GltfScene.Name;
 
 			FString SceneNodeUid = TEXT("\\Scene\\") + GltfScene.UniqueId;
-			SceneNode->InitializeNode( SceneNodeUid, SceneName, EInterchangeNodeContainerType::TranslatedScene );
-			NodeContainer.AddNode( SceneNode );
+
+			NodeContainer.SetupNode(SceneNode, SceneNodeUid, SceneName, EInterchangeNodeContainerType::TranslatedScene);
 
 			for (const TPair<FString, FString>& Extra : GltfScene.Extras)
 			{
@@ -800,7 +912,7 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 
 	// Animations
 	{
-		UE::Interchange::Gltf::Private::HandleGLTFAnimations(NodeContainer, GltfAsset.Animations, GltfAsset.Nodes, NodeUidMap);
+		UE::Interchange::Gltf::Private::HandleGLTFAnimations(NodeContainer, GltfAsset.Animations, GltfAsset.Nodes, GltfAsset.Skins, NodeUidMap);
 	}
 
 	// Variants
@@ -860,7 +972,7 @@ bool UInterchangeGLTFTranslator::Translate( UInterchangeBaseNodeContainer& NodeC
 		UE_LOG(LogInterchangeImport, Warning, TEXT("glTF Mesh Import Warning: glTF mesh usage expectations are not met."));
 	}
 
-	SendAnalytics(TranslationResult::SUCCESSFULL, GltfAsset);
+	AddAnalytics(TranslationResult::SUCCESSFULL, AnalyticsHelper, GltfAsset);
 	return true;
 }
 
@@ -898,7 +1010,7 @@ TOptional< UE::Interchange::FImportImage > UInterchangeGLTFTranslator::GetTextur
 	else
 	{
 		const FString TextureFilePath = FPaths::ConvertRelativePathToFull(GltfTexture.Source.FilePath);
-		UE::Interchange::Private::FScopedTranslator ScopedTranslator(TextureFilePath, Results);
+		UE::Interchange::Private::FScopedTranslator ScopedTranslator(TextureFilePath, Results, AnalyticsHelper);
 		const IInterchangeTexturePayloadInterface* TextureTranslator = ScopedTranslator.GetPayLoadInterface<IInterchangeTexturePayloadInterface>();
 		if (!ensure(TextureTranslator))
 		{
@@ -1061,8 +1173,7 @@ void UInterchangeGLTFTranslator::HandleGltfVariants(UInterchangeBaseNodeContaine
 	VariantSetNode = NewObject<UInterchangeVariantSetNode>(&NodeContainer);
 
 	FString VariantSetNodeUid = TEXT("\\VariantSet\\") + FileName;
-	VariantSetNode->InitializeNode(VariantSetNodeUid, FileName, EInterchangeNodeContainerType::TranslatedScene);
-	NodeContainer.AddNode(VariantSetNode);
+	NodeContainer.SetupNode(VariantSetNode, VariantSetNodeUid, FileName, EInterchangeNodeContainerType::TranslatedScene);
 
 	VariantSetNode->SetCustomDisplayText(FileName);
 
@@ -1132,8 +1243,8 @@ void UInterchangeGLTFTranslator::HandleGltfVariants(UInterchangeBaseNodeContaine
 	UInterchangeSceneVariantSetsNode* SceneVariantSetsNode = NewObject<UInterchangeSceneVariantSetsNode>(&NodeContainer);
 
 	FString SceneVariantSetsNodeUid = TEXT("\\SceneVariantSets\\") + FileName;
-	SceneVariantSetsNode->InitializeNode(SceneVariantSetsNodeUid, FileName, EInterchangeNodeContainerType::TranslatedScene);
-	NodeContainer.AddNode(SceneVariantSetsNode);
+
+	NodeContainer.SetupNode(SceneVariantSetsNode, SceneVariantSetsNodeUid, FileName, EInterchangeNodeContainerType::TranslatedScene);
 
 	SceneVariantSetsNode->AddCustomVariantSetUid(VariantSetNodeUid);
 }
@@ -1232,8 +1343,12 @@ bool UInterchangeGLTFTranslator::GetVariantSetPayloadData(UE::Interchange::FVari
 	return true;
 }
 
-TOptional< UE::Interchange::FMeshPayloadData > UInterchangeGLTFTranslator::GetMeshPayloadData(const FInterchangeMeshPayLoadKey& PayLoadKey, const FTransform& MeshGlobalTransform) const
+TOptional<UE::Interchange::FMeshPayloadData> UInterchangeGLTFTranslator::GetMeshPayloadData(const FInterchangeMeshPayLoadKey& PayLoadKey, const UE::Interchange::FAttributeStorage& PayloadAttributes) const
 {
+	using namespace UE::Interchange;
+	FTransform MeshGlobalTransform;
+	PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{ MeshPayload::Attributes::MeshGlobalTransform }, MeshGlobalTransform);
+
 	UE::Interchange::FMeshPayloadData MeshPayloadData;
 	bool bSuccessfullAcquisition = false;
 
@@ -1370,8 +1485,6 @@ void UInterchangeGLTFTranslator::HandleGltfSkeletons(UInterchangeBaseNodeContain
 					SceneMeshNode->SetCustomAssetInstanceUid(SkeletalMeshNode->GetUniqueID());
 				}
 			}
-
-			NodeContainer.AddNode(SkeletalMeshNode);
 		}
 	}
 }
@@ -1400,7 +1513,7 @@ UInterchangeMeshNode* UInterchangeGLTFTranslator::HandleGltfMesh(UInterchangeBas
 
 	//Create Mesh Node:
 	UInterchangeMeshNode* MeshNode = NewObject< UInterchangeMeshNode >(&NodeContainer);
-	MeshNode->InitializeNode(MeshNodeUid, MeshName, EInterchangeNodeContainerType::TranslatedAsset);
+	NodeContainer.SetupNode(MeshNode, MeshNodeUid, MeshName, EInterchangeNodeContainerType::TranslatedAsset);
 
 	int32 PrimitiveIndex = 0;
 	for (const GLTF::FPrimitive& Primitive : GltfMesh.Primitives)
@@ -1421,8 +1534,6 @@ UInterchangeMeshNode* UInterchangeGLTFTranslator::HandleGltfMesh(UInterchangeBas
 	//Generate Mesh Payload:
 	FString PayloadKey = LexToString(MeshIndex);
 	MeshNode->SetPayLoadKey(PayloadKey, EInterchangeMeshPayLoadType::STATIC);
-
-	NodeContainer.AddNode(MeshNode);
 
 	//Set Slot Material Dependencies:
 	for (int32 PrimitiveCounter = 0; PrimitiveCounter < GltfMesh.Primitives.Num(); PrimitiveCounter++)
@@ -1457,7 +1568,7 @@ UInterchangeMeshNode* UInterchangeGLTFTranslator::HandleGltfMesh(UInterchangeBas
 
 			//create MorphTargetMeshNode:
 			UInterchangeMeshNode* MorphTargetMeshNode = NewObject< UInterchangeMeshNode >(&NodeContainer);
-			MorphTargetMeshNode->InitializeNode(MorphTargetName, MorphTargetName, EInterchangeNodeContainerType::TranslatedAsset);
+			NodeContainer.SetupNode(MorphTargetMeshNode, MorphTargetName, MorphTargetName, EInterchangeNodeContainerType::TranslatedAsset);
 
 			//Generate Payload:
 			FString MorphTargetPayLoadKey = LexToString(MeshIndex) + TEXT(":") + LexToString(MorphTargetIndex);
@@ -1466,8 +1577,6 @@ UInterchangeMeshNode* UInterchangeGLTFTranslator::HandleGltfMesh(UInterchangeBas
 			//set mesh as a morph target:
 			MorphTargetMeshNode->SetMorphTarget(true);
 			MorphTargetMeshNode->SetMorphTargetName(MorphTargetName);
-
-			NodeContainer.AddNode(MorphTargetMeshNode);
 
 			//Set Slot Material Dependencies:
 			for (int32 PrimitiveCounter = 0; PrimitiveCounter < GltfMesh.Primitives.Num(); PrimitiveCounter++)
@@ -1494,11 +1603,46 @@ UInterchangeGLTFTranslator::UInterchangeGLTFTranslator()
 	{
 		bRenderSettingsClearCoatEnableSecondNormal = GetDefault<URendererSettings>()->bClearCoatEnableSecondNormal != 0;
 	}
+}
 
-	if (!UE::Interchange::GLTFMaterials::AreRequiredPackagesLoaded())
+TOptional<UE::Interchange::FImportLightProfile> UInterchangeGLTFTranslator::GetLightProfilePayloadData(const FString& PayloadKey, TOptional<FString>& AlternateTexturePath) const
+{
+	using namespace UE::Interchange;
+
+	int32 IndexLightIES = INDEX_NONE;
+	LexFromString(IndexLightIES, *PayloadKey);
+
+	if (!GltfAsset.LightsIES.IsValidIndex(IndexLightIES))
 	{
-		UE_LOG(LogInterchangeImport, Warning, TEXT("UInterchangeGLTFPipeline: Some required packages are missing. Material import might be wrong."));
+		return {};
 	}
+	
+	const bool bUseBuffer = GltfAsset.LightsIES[IndexLightIES].BufferViewIndex != INDEX_NONE;
+	
+	//faking the filepath for buffered version
+	const FString FilePath = bUseBuffer ? TEXT("FakeFor_glTF_IES_Buffer_Import.ies") : FPaths::ConvertRelativePathToFull(GltfAsset.LightsIES[IndexLightIES].FilePath);
+
+	UInterchangeSourceData* PayloadSourceData = UInterchangeManager::GetInterchangeManager().CreateSourceData(FilePath);
+	FGCObjectScopeGuard ScopedSourceData(PayloadSourceData);
+	if (!PayloadSourceData)
+	{
+		return TOptional<UE::Interchange::FImportLightProfile>();
+	}
+
+	PayloadSourceData->ClearInternalFlags(EInternalObjectFlags::Async);
+
+	UInterchangeTranslatorBase* SourceTranslator = UInterchangeManager::GetInterchangeManager().GetTranslatorForSourceData(PayloadSourceData);
+	FGCObjectScopeGuard ScopedSourceTranslator(SourceTranslator);
+	const IInterchangeTextureLightProfilePayloadInterface* TextureTranslator = Cast< IInterchangeTextureLightProfilePayloadInterface >(SourceTranslator);
+	if (!ensure(TextureTranslator))
+	{
+		return TOptional<UE::Interchange::FImportLightProfile>();
+	}
+
+	SourceTranslator->ClearInternalFlags(EInternalObjectFlags::Async);
+	SourceTranslator->SetResultsContainer(Results);
+
+	return bUseBuffer ? TextureTranslator->GetLightProfilePayloadData(GltfAsset.LightsIES[IndexLightIES].Data, GltfAsset.LightsIES[IndexLightIES].DataByteLength) : TextureTranslator->GetLightProfilePayloadData(FilePath, AlternateTexturePath);
 }
 
 #undef LOCTEXT_NAMESPACE

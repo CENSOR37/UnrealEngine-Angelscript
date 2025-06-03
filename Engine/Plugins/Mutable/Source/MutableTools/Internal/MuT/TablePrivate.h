@@ -3,8 +3,6 @@
 #pragma once
 
 #include "MuT/Table.h"
-
-#include "MuT/ErrorLogPrivate.h"
 #include "MuR/MutableMath.h"
 
 
@@ -26,8 +24,8 @@ namespace mu
 		// TODO: Union
 		float Scalar;
 		FVector4f Color;
-		Ptr<ResourceProxy<Image>> ProxyImage;
-		Ptr<Mesh> Mesh;
+		Ptr<TResourceProxy<FImage>> ProxyImage;
+		TSharedPtr<FMesh> Mesh;
 		FString String;
 
 		const void* ErrorContext;
@@ -42,7 +40,7 @@ namespace mu
 
 
 	//!
-	class Table::Private
+	class FTable::Private
 	{
 	public:
 

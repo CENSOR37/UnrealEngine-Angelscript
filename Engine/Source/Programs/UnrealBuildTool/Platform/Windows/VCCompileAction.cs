@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
@@ -115,6 +116,16 @@ namespace UnrealBuildTool
 		public FileItem? PchThroughHeaderFile { get; set; }
 
 		/// <summary>
+		/// Response file for the compiler
+		/// </summary>
+		public FileItem? VfsOverlayFile { get; set; }
+
+		/// <summary>
+		/// List of additional response paths
+		/// </summary>
+		public List<FileItem> AdditionalResponseFiles { get; } = new List<FileItem>();
+
+		/// <summary>
 		/// List of include paths
 		/// </summary>
 		public List<DirectoryReference> IncludePaths { get; } = new List<DirectoryReference>();
@@ -169,6 +180,8 @@ namespace UnrealBuildTool
 		/// </summary>
 		public bool bIsAnalyzing { get; set; }
 
+		public bool bWarningsAsErrors { get; set; }
+
 		#region Public IAction implementation
 
 		/// <summary>
@@ -179,7 +192,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Root paths for this action (generally engine root project root, toolchain root, sdk root)
 		/// </summary>
-		public List<DirectoryItem> RootPaths { get; } = new List<DirectoryItem>();
+		public CppRootPaths RootPaths { get; set; }
 
 		/// <inheritdoc/>
 		public bool bCanExecuteRemotely { get; set; }
@@ -194,6 +207,9 @@ namespace UnrealBuildTool
 		public bool bCanExecuteInUBA { get; set; } = true;
 
 		/// <inheritdoc/>
+		public bool bCanExecuteInUBACrossArchitecture { get; set; } = true;
+
+		/// <inheritdoc/>
 		public bool bUseActionHistory => true;
 
 		/// <inheritdoc/>
@@ -203,13 +219,15 @@ namespace UnrealBuildTool
 		public double Weight { get; set; } = 1.0;
 
 		/// <inheritdoc/>
+		public uint CacheBucket { get; set; }
+
+		/// <inheritdoc/>
 		public bool bShouldOutputLog { get; set; } = true;
 		#endregion
 
 		#region Implementation of IAction
 
 		IEnumerable<FileItem> IExternalAction.DeleteItems => DeleteItems;
-		IEnumerable<DirectoryItem> IExternalAction.RootPaths => RootPaths;
 		public DirectoryReference WorkingDirectory => Unreal.EngineSourceDirectory;
 		string IExternalAction.CommandDescription
 		{
@@ -227,6 +245,8 @@ namespace UnrealBuildTool
 			}
 		}
 		bool IExternalAction.bIsGCCCompiler => false;
+		bool IExternalAction.bDeleteProducedItemsOnError => CompilerType.IsClang() && bIsAnalyzing && bWarningsAsErrors;
+		bool IExternalAction.bForceWarningsAsError => CompilerType.IsClang() && bIsAnalyzing && bWarningsAsErrors;
 		bool IExternalAction.bProducesImportLibrary => false;
 		string IExternalAction.StatusDescription => (SourceFile == null) ? "Compiling" : SourceFile.Location.GetFileName();
 		bool IExternalAction.bShouldOutputStatusDescription => CompilerType.IsClang();
@@ -247,6 +267,18 @@ namespace UnrealBuildTool
 				if (UsingPchFile != null)
 				{
 					yield return UsingPchFile;
+				}
+				if (VfsOverlayFile != null)
+				{
+					yield return VfsOverlayFile;
+				}
+				foreach (FileItem AdditionalResponseFile in AdditionalResponseFiles)
+				{
+					yield return AdditionalResponseFile;
+				}
+				foreach (FileItem ForceIncludeFile in ForceIncludeFiles)
+				{
+					yield return ForceIncludeFile;
 				}
 				foreach (FileItem AdditionalPrerequisiteItem in AdditionalPrerequisiteItems)
 				{
@@ -350,6 +382,8 @@ namespace UnrealBuildTool
 			CompilerExe = FileItem.GetItemByFileReference(Environment.CompilerPath);
 			CompilerType = Environment.Compiler;
 			ToolChainVersion = Environment.ToolChainVersion.ToString();
+
+			RootPaths = new();
 		}
 
 		/// <summary>
@@ -376,6 +410,8 @@ namespace UnrealBuildTool
 			CreatePchFile = InAction.CreatePchFile;
 			UsingPchFile = InAction.UsingPchFile;
 			PchThroughHeaderFile = InAction.PchThroughHeaderFile;
+			VfsOverlayFile = InAction.VfsOverlayFile;
+			AdditionalResponseFiles = new List<FileItem>(InAction.AdditionalResponseFiles);
 			IncludePaths = new List<DirectoryReference>(InAction.IncludePaths);
 			SystemIncludePaths = new List<DirectoryReference>(InAction.SystemIncludePaths);
 			Definitions = new List<string>(InAction.Definitions);
@@ -387,12 +423,14 @@ namespace UnrealBuildTool
 			bCanExecuteRemotelyWithXGE = InAction.bCanExecuteRemotelyWithXGE;
 			Architecture = InAction.Architecture;
 			bIsAnalyzing = InAction.bIsAnalyzing;
+			bWarningsAsErrors = InAction.bWarningsAsErrors;
 			Weight = InAction.Weight;
+			CacheBucket = InAction.CacheBucket;
 
 			AdditionalPrerequisiteItems = new List<FileItem>(InAction.AdditionalPrerequisiteItems);
 			AdditionalProducedItems = new List<FileItem>(InAction.AdditionalProducedItems);
 			DeleteItems = new List<FileItem>(InAction.DeleteItems);
-			RootPaths = new List<DirectoryItem>(InAction.RootPaths);
+			RootPaths = new(InAction.RootPaths);
 		}
 
 		/// <summary>
@@ -419,6 +457,8 @@ namespace UnrealBuildTool
 			CreatePchFile = Reader.ReadFileItem();
 			UsingPchFile = Reader.ReadFileItem();
 			PchThroughHeaderFile = Reader.ReadFileItem();
+			VfsOverlayFile = Reader.ReadFileItem();
+			AdditionalResponseFiles = Reader.ReadList(() => Reader.ReadFileItem())!;
 			IncludePaths = Reader.ReadList(() => Reader.ReadCompactDirectoryReference())!;
 			SystemIncludePaths = Reader.ReadList(() => Reader.ReadCompactDirectoryReference())!;
 			Definitions = Reader.ReadList(() => Reader.ReadString())!;
@@ -429,14 +469,17 @@ namespace UnrealBuildTool
 			bCanExecuteRemotelyWithSNDBS = Reader.ReadBool();
 			bCanExecuteRemotelyWithXGE = Reader.ReadBool();
 			bCanExecuteInUBA = Reader.ReadBool();
+			bCanExecuteInUBACrossArchitecture = Reader.ReadBool();
 			Architecture = UnrealArch.Parse(Reader.ReadString()!);
 			bIsAnalyzing = Reader.ReadBool();
+			bWarningsAsErrors = Reader.ReadBool();
 			Weight = Reader.ReadDouble();
+			CacheBucket = Reader.ReadUnsignedInt();
 
 			AdditionalPrerequisiteItems = Reader.ReadList(() => Reader.ReadFileItem())!;
 			AdditionalProducedItems = Reader.ReadList(() => Reader.ReadFileItem())!;
 			DeleteItems = Reader.ReadList(() => Reader.ReadFileItem())!;
-			RootPaths = Reader.ReadList(() => Reader.ReadDirectoryItem())!;
+			RootPaths = new(Reader);
 		}
 
 		/// <inheritdoc/>
@@ -460,6 +503,8 @@ namespace UnrealBuildTool
 			Writer.WriteFileItem(CreatePchFile);
 			Writer.WriteFileItem(UsingPchFile);
 			Writer.WriteFileItem(PchThroughHeaderFile);
+			Writer.WriteFileItem(VfsOverlayFile);
+			Writer.WriteList(AdditionalResponseFiles, Item => Writer.WriteFileItem(Item));
 			Writer.WriteList(IncludePaths, Item => Writer.WriteCompactDirectoryReference(Item));
 			Writer.WriteList(SystemIncludePaths, Item => Writer.WriteCompactDirectoryReference(Item));
 			Writer.WriteList(Definitions, Item => Writer.WriteString(Item));
@@ -470,14 +515,17 @@ namespace UnrealBuildTool
 			Writer.WriteBool(bCanExecuteRemotelyWithSNDBS);
 			Writer.WriteBool(bCanExecuteRemotelyWithXGE);
 			Writer.WriteBool(bCanExecuteInUBA);
+			Writer.WriteBool(bCanExecuteInUBACrossArchitecture);
 			Writer.WriteString(Architecture.ToString());
 			Writer.WriteBool(bIsAnalyzing);
+			Writer.WriteBool(bWarningsAsErrors);
 			Writer.WriteDouble(Weight);
+			Writer.WriteUnsignedInt(CacheBucket);
 
 			Writer.WriteList(AdditionalPrerequisiteItems, Item => Writer.WriteFileItem(Item));
 			Writer.WriteList(AdditionalProducedItems, Item => Writer.WriteFileItem(Item));
 			Writer.WriteList(DeleteItems, Item => Writer.WriteFileItem(Item));
-			Writer.WriteList(RootPaths, Item => Writer.WriteDirectoryItem(Item));
+			RootPaths.Write(Writer);
 		}
 
 		/// <summary>
@@ -497,19 +545,25 @@ namespace UnrealBuildTool
 		public List<string> GetCompilerArguments(ILogger Logger)
 		{
 			List<string> Arguments = new List<string>();
+
 			if (SourceFile != null)
 			{
-				VCToolChain.AddSourceFile(Arguments, SourceFile);
+				VCToolChain.AddSourceFile(Arguments, SourceFile, RootPaths);
+			}
+
+			foreach (FileItem AdditionalRsp in AdditionalResponseFiles)
+			{
+				VCToolChain.AddResponseFile(Arguments, AdditionalRsp, RootPaths);
 			}
 
 			foreach (DirectoryReference IncludePath in IncludePaths)
 			{
-				VCToolChain.AddIncludePath(Arguments, IncludePath, CompilerType);
+				VCToolChain.AddIncludePath(Arguments, IncludePath, CompilerType, RootPaths);
 			}
 
 			foreach (DirectoryReference SystemIncludePath in SystemIncludePaths)
 			{
-				VCToolChain.AddSystemIncludePath(Arguments, SystemIncludePath, CompilerType);
+				VCToolChain.AddSystemIncludePath(Arguments, SystemIncludePath, CompilerType, RootPaths);
 			}
 
 			foreach (string Definition in Definitions)
@@ -521,53 +575,53 @@ namespace UnrealBuildTool
 
 			foreach (FileItem ForceIncludeFile in ForceIncludeFiles)
 			{
-				VCToolChain.AddForceIncludeFile(Arguments, ForceIncludeFile);
+				VCToolChain.AddForceIncludeFile(Arguments, ForceIncludeFile, RootPaths);
 			}
 
 			if (CreatePchFile != null)
 			{
-				VCToolChain.AddCreatePchFile(Arguments, PchThroughHeaderFile!, CreatePchFile);
+				VCToolChain.AddCreatePchFile(Arguments, PchThroughHeaderFile!, CreatePchFile, RootPaths);
 			}
 
 			if (UsingPchFile != null && CompilerType.IsMSVC())
 			{
-				VCToolChain.AddUsingPchFile(Arguments, PchThroughHeaderFile!, UsingPchFile);
+				VCToolChain.AddUsingPchFile(Arguments, PchThroughHeaderFile!, UsingPchFile, RootPaths);
 			}
 
 			if (PreprocessedFile != null)
 			{
-				VCToolChain.AddPreprocessedFile(Arguments, PreprocessedFile, Logger);
+				VCToolChain.AddPreprocessedFile(Arguments, PreprocessedFile, RootPaths);
 			}
 
 			if (ObjectFile != null)
 			{
-				VCToolChain.AddObjectFile(Arguments, ObjectFile);
+				VCToolChain.AddObjectFile(Arguments, ObjectFile, RootPaths);
 			}
 
 			if (AssemblyFile != null)
 			{
-				VCToolChain.AddAssemblyFile(Arguments, AssemblyFile);
+				VCToolChain.AddAssemblyFile(Arguments, AssemblyFile, RootPaths);
 			}
 
 			if (AnalyzeLogFile != null)
 			{
-				VCToolChain.AddAnalyzeLogFile(Arguments, AnalyzeLogFile);
+				VCToolChain.AddAnalyzeLogFile(Arguments, AnalyzeLogFile, RootPaths);
 			}
 
 			if (ExperimentalLogFile != null)
 			{
-				VCToolChain.AddExperimentalLogFile(Arguments, ExperimentalLogFile);
+				VCToolChain.AddExperimentalLogFile(Arguments, ExperimentalLogFile, RootPaths);
 			}
 
 			// A better way to express this? .json is used as output for /sourceDependencies), but .md.json is used as output for /sourceDependencies:directives)
 			if (DependencyListFile != null && DependencyListFile.HasExtension(".json") && !DependencyListFile.HasExtension(".md.json"))
 			{
-				VCToolChain.AddSourceDependenciesFile(Arguments, DependencyListFile);
+				VCToolChain.AddSourceDependenciesFile(Arguments, DependencyListFile, RootPaths);
 			}
 
 			if (DependencyListFile != null && DependencyListFile.HasExtension(".d"))
 			{
-				VCToolChain.AddSourceDependsFile(Arguments, DependencyListFile);
+				VCToolChain.AddSourceDependsFile(Arguments, DependencyListFile, RootPaths);
 			}
 
 			Arguments.AddRange(this.Arguments);
@@ -578,30 +632,28 @@ namespace UnrealBuildTool
 		{
 			if (ResponseFile == null)
 			{
-				return String.Join(" ", Arguments);
+				return String.Join(' ', Arguments);
 			}
-			else
-			{
-				string ResponseFileString = VCToolChain.NormalizeCommandLinePath(ResponseFile);
 
-				// cl.exe can't handle response files with a path longer than 260 characters, and relative paths can push it over the limit
-				if (!System.IO.Path.IsPathRooted(ResponseFileString) && System.IO.Path.Combine(WorkingDirectory.FullName, ResponseFileString).Length > 260)
-				{
-					ResponseFileString = ResponseFile.FullName;
-				}
-				return String.Format("@{0} {1}", Utils.MakePathSafeToUseWithCommandLine(ResponseFileString), String.Join(" ", Arguments));
+			string ResponseFileString = VCToolChain.NormalizeCommandLinePath(ResponseFile, RootPaths);
+
+			// cl.exe can't handle response files with a path longer than 260 characters, and relative paths can push it over the limit
+			if (!System.IO.Path.IsPathRooted(ResponseFileString) && System.IO.Path.Combine(WorkingDirectory.FullName, ResponseFileString).Length > 260)
+			{
+				ResponseFileString = ResponseFile.FullName;
 			}
+			return String.Format("@{0} {1}", Utils.MakePathSafeToUseWithCommandLine(ResponseFileString), String.Join(' ', Arguments));
 		}
 
 		string GetClFilterArguments()
 		{
 			List<string> Arguments = new List<string>();
-			string DependencyListFileString = VCToolChain.NormalizeCommandLinePath(DependencyListFile!);
+			string DependencyListFileString = VCToolChain.NormalizeCommandLinePath(DependencyListFile!, RootPaths);
 			Arguments.Add(String.Format("-dependencies={0}", Utils.MakePathSafeToUseWithCommandLine(DependencyListFileString)));
 
 			if (TimingFile != null)
 			{
-				string TimingFileString = VCToolChain.NormalizeCommandLinePath(TimingFile);
+				string TimingFileString = VCToolChain.NormalizeCommandLinePath(TimingFile, RootPaths);
 				Arguments.Add(String.Format("-timing={0}", Utils.MakePathSafeToUseWithCommandLine(TimingFileString)));
 			}
 			if (bShowIncludes)
@@ -615,7 +667,7 @@ namespace UnrealBuildTool
 			Arguments.Add(GetClArguments());
 			Arguments.Add("/showIncludes");
 
-			return String.Join(" ", Arguments);
+			return String.Join(' ', Arguments);
 		}
 	}
 

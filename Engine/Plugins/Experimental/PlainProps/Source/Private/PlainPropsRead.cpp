@@ -2,6 +2,7 @@
 
 #include "PlainPropsRead.h"
 #include "PlainPropsInternalRead.h"
+#include "PlainPropsVisualize.h"
 #include "Misc/Optional.h"
 
 #include <atomic>
@@ -9,6 +10,8 @@
 
 namespace PlainProps
 {
+
+static_assert(sizeof(FMemberType) == 1);
 
 void FSchemaBatch::ValidateBounds(uint64 NumBytes) const
 {
@@ -36,24 +39,6 @@ void FSchemaBatch::ValidateBounds(uint64 NumBytes) const
 	check(ExpectedEnd == ActualEnd);
 }
 
-template<class SchemaType>
-const SchemaType& ResolveSchema(const FSchemaBatch& Batch, FSchemaId Id)
-{
-	check(Id.Idx < Batch.NumSchemas);
-	return *reinterpret_cast<const SchemaType*>(reinterpret_cast<const uint8*>(&Batch) + Batch.SchemaOffsets[Id.Idx]);
-}
-	
-static FNestedScope ResolveNestedScope(const FSchemaBatch& Batch, FNestedScopeId Id)
-{
-	return Batch.GetNestedScopes()[Id.Idx];
-}
-	
-static FParametricTypeView ResolveParametricType(const FSchemaBatch& Batch, FParametricTypeId Id)
-{
-	FParametricType Type = Batch.GetParametricTypes()[Id.Idx];
-	return {Type.Name, IntCastChecked<uint8>(Type.Parameters.NumParameters), Batch.GetFirstParameter() + Type.Parameters.Idx};
-}
-
 
 class FReadSchemaRegistry
 {
@@ -62,7 +47,12 @@ class FReadSchemaRegistry
 	std::atomic<uint32> Counter{};
 
 public:
-	FReadBatchId Mount(const FSchemaBatch* Batch)
+	FReadSchemaRegistry()
+	{
+		DbgVis::AssignReadSchemasDebuggingState(reinterpret_cast<DbgVis::FSchemaBatch**>(Slots));
+	}
+
+	FSchemaBatchId Mount(const FSchemaBatch* Batch)
 	{
 		const uint32 Count = Counter.fetch_add(1, std::memory_order_relaxed);
 		for (uint32 BaseIdx = 0; BaseIdx < FReadSchemaRegistry::Capacity; ++BaseIdx)
@@ -72,7 +62,7 @@ public:
 			if (Slots[Idx].load(std::memory_order_relaxed) == nullptr &&
 				Slots[Idx].compare_exchange_strong(Null, Batch, std::memory_order_acq_rel))
 			{
-				FReadBatchId Out;
+				FSchemaBatchId Out;
 				Out.Idx = static_cast<uint16>(Idx);
 				return Out;
 			}
@@ -82,14 +72,14 @@ public:
 		while (true);
 	}
 
-	const FSchemaBatch* Unmount(FReadBatchId Id)
+	const FSchemaBatch* Unmount(FSchemaBatchId Id)
 	{
 		const FSchemaBatch* Batch = &Get(Id);
 		verify(Slots[Id.Idx].compare_exchange_strong(Batch, nullptr, std::memory_order_acq_rel));
 		return Batch;
 	}
 
-	const FSchemaBatch& Get(FReadBatchId Id) const
+	const FSchemaBatch& Get(FSchemaBatchId Id) const
 	{
 		const FSchemaBatch* Batch = Slots[Id.Idx].load(std::memory_order_relaxed);
 		check(Batch);
@@ -105,37 +95,42 @@ const FSchemaBatch*	ValidateSchemas(FMemoryView Schemas)
 	return Batch;
 }
 
-FReadBatchId MountReadSchemas(const FSchemaBatch* Batch)
+FSchemaBatchId MountReadSchemas(const FSchemaBatch* Batch)
 {
 	return GReadSchemas.Mount(Batch);
 }
 
-const FSchemaBatch* UnmountReadSchemas(FReadBatchId Id)
+const FSchemaBatch* UnmountReadSchemas(FSchemaBatchId Id)
 {
 	return GReadSchemas.Unmount(Id);
 }
 
-uint32 NumStructSchemas(FReadBatchId Batch)
+uint32 NumStructSchemas(FSchemaBatchId Batch)
 {
 	return GReadSchemas.Get(Batch).NumStructSchemas;
 }
 
-const FStructSchema& ResolveStructSchema(FReadBatchId Batch, FStructSchemaId Schema)
+const FSchemaBatch& GetReadSchemas(FSchemaBatchId Batch)
 {
-	return ResolveSchema<FStructSchema>(GReadSchemas.Get(Batch), Schema);
+	return GReadSchemas.Get(Batch);
 }
 
-const FEnumSchema& ResolveEnumSchema(FReadBatchId Batch, FEnumSchemaId Schema)
+const FStructSchema& ResolveStructSchema(FSchemaBatchId Batch, FStructSchemaId Schema)
 {
-	return ResolveSchema<FEnumSchema>(GReadSchemas.Get(Batch), Schema);
+	return ResolveStructSchema(GReadSchemas.Get(Batch), Schema);
 }
 
-FNestedScope ResolveUntranslatedNestedScope(FReadBatchId Batch, FNestedScopeId Id)
+const FEnumSchema& ResolveEnumSchema(FSchemaBatchId Batch, FEnumSchemaId Schema)
+{
+	return ResolveEnumSchema(GReadSchemas.Get(Batch), Schema);
+}
+
+FNestedScope ResolveUntranslatedNestedScope(FSchemaBatchId Batch, FNestedScopeId Id)
 {
 	return ResolveNestedScope(GReadSchemas.Get(Batch), Id);
 }
 
-FParametricTypeView ResolveUntranslatedParametricType(FReadBatchId Batch, FParametricTypeId Id)
+FParametricTypeView ResolveUntranslatedParametricType(FSchemaBatchId Batch, FParametricTypeId Id)
 {
 	return ResolveParametricType(GReadSchemas.Get(Batch), Id);
 }
@@ -145,62 +140,25 @@ FParametricTypeView ResolveUntranslatedParametricType(FReadBatchId Batch, FParam
 FLeafRangeView FRangeView::AsLeaves() const
 {
 	FUnpackedLeafType Leaf = Schema.ItemType.AsLeaf();
-
-	FLeafRangeView Out;
-	Out.Type = Leaf.Type;
-	Out.Width = Leaf.Width;
-	Out.Batch = Schema.Batch;
-	Out.Enum = static_cast<FOptionalEnumSchemaId>(Schema.InnermostSchema);
-	Out.NumItems = NumItems;
-	Out.Values = static_cast<const uint8*>(Values.GetData());
-
-	return Out;
+	FOptionalEnumSchemaId EnumId = static_cast<FOptionalEnumSchemaId>(Schema.InnermostSchema);
+	const uint8* Data = static_cast<const uint8*>(Values.GetData());
+	return {Leaf, Schema.Batch, EnumId, NumItems, Data };
 }
 
 FStructRangeView FRangeView::AsStructs() const
 {
 	check(IsStructRange());
-
-	FStructRangeView Out;
-	Out.NumItems = NumItems;
-	Out.Data = Values;
-	Out.Schema.Id = static_cast<FStructSchemaId>(Schema.InnermostSchema.Get());
-	Out.Schema.Batch = Schema.Batch;
-
-	return Out;
+	FStructSchemaId Id = static_cast<FStructSchemaId>(Schema.InnermostSchema.Get());
+	return {NumItems, Values, {Id, Schema.Batch}};
 }
 
 FNestedRangeView FRangeView::AsRanges() const
 {
 	check(IsNestedRange());
-
-	FNestedRangeView Out;
-	Out.NumItems = NumItems;
-	Out.Data = Values;
-	Out.Schema = Schema;
-	return Out;
+	return {NumItems, Values, Schema};
 }
 
 //////////////////////////////////////////////////////////////////////////
-
-const FStructSchema& FStructSchemaHandle::ResolveSuper() const
-{
-	return ResolveStructSchema(Batch, Resolve().GetSuperSchema().Get());
-}
-
-//////////////////////////////////////////////////////////////////////////
-
-static FMemoryView GrabRangeValues(uint64 Num, FMemberType InnerType, /* in-out */ FByteReader& ByteIt)
-{
-	if (Num == 0)
-	{
-		return FMemoryView();
-	}
-
-	uint64 NumBytes = InnerType.GetKind() == EMemberKind::Leaf ? GetLeafRangeSize(Num, InnerType.AsLeaf()) : ByteIt.GrabVarIntU();
-
-	return ByteIt.GrabSlice(NumBytes);
-}
 
 FRangeView FNestedRangeIterator::operator*() const 
 {
@@ -228,12 +186,7 @@ const FMemberType*	FMemberReader::GetRangeTypes() const	{ return FStructSchema::
 const FSchemaId*	FMemberReader::GetInnerSchemas() const	{ return FStructSchema::GetInnerSchemas(Footer, NumMembers, NumRangeTypes, NumMembers - HasSuper); }
 const FMemberId*	FMemberReader::GetMemberNames() const	{ return FStructSchema::GetMemberNames(Footer, NumMembers, NumRangeTypes); }
 
-static bool SkipDeclaredSuperSchema(ESuper Inheritance)
-{
-	return Inheritance == ESuper::Unused || Inheritance == ESuper::Used;
-}
-
-FMemberReader::FMemberReader(const FStructSchema& Schema, FByteReader Values, FReadBatchId InBatch)
+FMemberReader::FMemberReader(const FStructSchema& Schema, FByteReader Values, FSchemaBatchId InBatch)
 : Footer(Schema.Footer)
 , Batch(InBatch)
 , IsSparse(!Schema.IsDense)
@@ -246,7 +199,9 @@ FMemberReader::FMemberReader(const FStructSchema& Schema, FByteReader Values, FR
 , NumInnerSchemas(Schema.NumInnerSchemas)
 #endif
 {
+#if DO_CHECK
 	check(InnerSchemaIdx <= NumInnerSchemas);
+#endif
 	checkf(NumRangeTypes != 0xFFFFu, TEXT("GrabRangeTypes() doesn't check for wrap-around"));
 
 	if (IsSparse)
@@ -303,26 +258,23 @@ inline void FMemberReader::SkipSchema(FMemberType InnermostType)
 {
 	if (InnermostType.IsStruct())
 	{
-		if (InnermostType.AsStruct().IsDynamic)
-		{
-			(void)ValueIt.Grab<uint32>();
-		}
-		else
-		{
-			++InnerSchemaIdx;
-		}
+		InnerSchemaIdx += !InnermostType.AsStruct().IsDynamic;
 	}
 	else
 	{
 		InnerSchemaIdx += InnermostType.AsLeaf().Type == ELeafType::Enum;
 	}
 
+#if DO_CHECK
 	check(InnerSchemaIdx <= NumInnerSchemas);
+#endif
 }
 
 FSchemaId FMemberReader::GrabInnerSchema()
 {
+#if DO_CHECK
 	check(InnerSchemaIdx < NumInnerSchemas);
+#endif
 	uint32 Idx = InnerSchemaIdx++;
 	return GetInnerSchemas()[Idx];
 }
@@ -470,5 +422,18 @@ FFlatMemberReader::FFlatMemberReader(FStructView Struct)
 	}
 	It = &Lineage.Last();
 }
+
+//////////////////////////////////////////////////////////////////////////
+
+FBatchIds::FBatchIds(FSchemaBatchId Batch) : Schemas(GReadSchemas.Get(Batch)), BatchId(Batch) {}
+uint32 FBatchIds::NumEnums() const { return Schemas.NumSchemas - Schemas.NumStructSchemas; }
+uint32 FBatchIds::NumStructs() const { return Schemas.NumStructSchemas; }
+FType FBatchIds::Resolve(FEnumSchemaId Id) const { return ResolveEnumSchema(Schemas, Id).Type; }
+FType FBatchIds::Resolve(FStructSchemaId Id) const	{ return ResolveStructSchema(Schemas, Id).Type; }
+
+uint32 FStableBatchIds::NumNestedScopes() const { return Schemas.NumNestedScopes; }
+uint32 FStableBatchIds::NumParametricTypes() const { return Schemas.NumParametricTypes; }
+FNestedScope FStableBatchIds::Resolve(FNestedScopeId Id) const { return ResolveNestedScope(Schemas, Id); }
+FParametricTypeView FStableBatchIds::Resolve(FParametricTypeId Id) const { return ResolveParametricType(Schemas, Id); }
 
 } // namespace PlainProps

@@ -101,7 +101,17 @@ namespace HordeServer.Devices
 		/// <param name="newProblem">Whether to set or clear problem state</param>
 		/// <param name="newMaintenance">Whether to set or clear maintenance state</param>
 		/// <param name="modifiedByUserId">The user who is updating the device</param>
-		Task UpdateDeviceAsync(DeviceId deviceId, DevicePoolId? newPoolId, string? newName, string? newAddress, string? newModelId, string? newNotes, bool? newEnabled, bool? newProblem, bool? newMaintenance, UserId? modifiedByUserId = null);
+		/// <param name="message">Attached a message to the log of the device</param>
+		Task UpdateDeviceAsync(DeviceId deviceId, DevicePoolId? newPoolId, string? newName, string? newAddress, string? newModelId, string? newNotes, bool? newEnabled, bool? newProblem, bool? newMaintenance, UserId? modifiedByUserId = null, string? message = null);
+
+		/// <summary>
+		/// Updates a device's cleaning status
+		/// </summary>
+		/// <param name="deviceId">The device id to update</param>
+		/// <param name="cleaning">Whether the device is actively being cleaned</param>
+		/// <param name="cleanRequired">Whetner the device requires cleaning, for example after being checked in</param>
+		/// <returns></returns>
+		Task UpdateDeviceCleaningAsync(DeviceId deviceId, bool? cleaning = null, bool? cleanRequired = null);
 
 		/// <summary>
 		/// Delete a device from the collection

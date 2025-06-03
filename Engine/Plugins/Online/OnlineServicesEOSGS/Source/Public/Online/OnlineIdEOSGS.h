@@ -15,6 +15,7 @@ namespace UE::Online {
 class IOnlineAccountIdRegistryEOSGS : public IOnlineAccountIdRegistry
 {
 public:
+	virtual FAccountId FindOrAddAccountId(const EOS_ProductUserId ProductUserId) = 0;
 	virtual FAccountId FindAccountId(EOS_ProductUserId ProductUserId) const = 0;
 	virtual EOS_ProductUserId GetProductUserId(const FAccountId& AccountId) const = 0;
 };
@@ -26,42 +27,50 @@ class FOnlineAccountIdRegistryEOSGS
 	: public IOnlineAccountIdRegistryEOSGS
 {
 public:
-	FOnlineAccountIdRegistryEOSGS();
+	UE_DEPRECATED(5.6, "This method is deprecated, please use the new version taking a EOnlineServices parameter")
+	ONLINESERVICESEOSGS_API FOnlineAccountIdRegistryEOSGS();
+	ONLINESERVICESEOSGS_API FOnlineAccountIdRegistryEOSGS(EOnlineServices Services);
+
 	virtual ~FOnlineAccountIdRegistryEOSGS() = default;
 
 	// Begin IOnlineAccountIdRegistryEOSGS
-	virtual FAccountId FindAccountId(const EOS_ProductUserId ProductUserId) const override;
-	virtual EOS_ProductUserId GetProductUserId(const FAccountId& AccountId) const override;
+	ONLINESERVICESEOSGS_API virtual FAccountId FindOrAddAccountId(const EOS_ProductUserId ProductUserId) override;
+	ONLINESERVICESEOSGS_API virtual FAccountId FindAccountId(const EOS_ProductUserId ProductUserId) const override;
+	ONLINESERVICESEOSGS_API virtual EOS_ProductUserId GetProductUserId(const FAccountId& AccountId) const override;
 	// End IOnlineAccountIdRegistryEOSGS
 
 	// Begin IOnlineAccountIdRegistry
-	virtual FString ToString(const FAccountId& AccountId) const override;
-	virtual FString ToLogString(const FAccountId& AccountId) const override;
-	virtual TArray<uint8> ToReplicationData(const FAccountId& AccountId) const override;
-	virtual FAccountId FromReplicationData(const TArray<uint8>& ReplicationData) override;
+	ONLINESERVICESEOSGS_API virtual FString ToString(const FAccountId& AccountId) const override;
+	ONLINESERVICESEOSGS_API virtual FString ToLogString(const FAccountId& AccountId) const override;
+	ONLINESERVICESEOSGS_API virtual TArray<uint8> ToReplicationData(const FAccountId& AccountId) const override;
+	ONLINESERVICESEOSGS_API virtual FAccountId FromReplicationData(const TArray<uint8>& ReplicationData) override;
 	// End IOnlineAccountIdRegistry
 
-	static IOnlineAccountIdRegistryEOSGS& GetRegistered();
+	UE_DEPRECATED(5.6, "This method is deprecated, please use the new version taking a EOnlineServices parameter")
+	static ONLINESERVICESEOSGS_API IOnlineAccountIdRegistryEOSGS& GetRegistered();
+
+	static ONLINESERVICESEOSGS_API IOnlineAccountIdRegistryEOSGS& GetRegistered(EOnlineServices Services);
 
 private:
-	// FAuthEOSGS is the only thing that should be able to create PUID-only net ids in this registry, in its resolve methods.
-	friend class FAuthEOSGS;
-	friend class FOnlineServicesEOSGSModule;
-	static FOnlineAccountIdRegistryEOSGS& Get();
-	FAccountId FindOrAddAccountId(const EOS_ProductUserId ProductUserId);
-
 	TOnlineBasicAccountIdRegistry<EOS_ProductUserId> Registry;
 };
 
 EOS_ProductUserId ONLINESERVICESEOSGS_API GetProductUserId(const FAccountId& AccountId);
 EOS_ProductUserId ONLINESERVICESEOSGS_API GetProductUserIdChecked(const FAccountId& AccountId);
-FAccountId ONLINESERVICESEOSGS_API FindAccountId(const EOS_ProductUserId EpicAccountId);
-FAccountId ONLINESERVICESEOSGS_API FindAccountIdChecked(const EOS_ProductUserId EpicAccountId);
+
+UE_DEPRECATED(5.6, "This method is deprecated, please use the new version taking a EOnlineServices parameter")
+FAccountId ONLINESERVICESEOSGS_API FindAccountId(const EOS_ProductUserId ProductUserId);
+FAccountId ONLINESERVICESEOSGS_API FindAccountId(EOnlineServices Services, const EOS_ProductUserId ProductUserId);
+
+UE_DEPRECATED(5.6, "This method is deprecated, please use the new version taking a EOnlineServices parameter")
+FAccountId ONLINESERVICESEOSGS_API FindAccountIdChecked(const EOS_ProductUserId ProductUserId);
+FAccountId ONLINESERVICESEOSGS_API FindAccountIdChecked(EOnlineServices Services, const EOS_ProductUserId ProductUserId);
 
 template<typename IdType>
+UE_DEPRECATED(5.6, "This method is deprecated, please add an equivalent method or perform the relevant checks in your calling code")
 inline bool ValidateOnlineId(const TOnlineId<IdType> OnlineId)
 {
-	return OnlineId.GetOnlineServicesType() == EOnlineServices::Epic && OnlineId.IsValid();
+	return OnlineId.IsValid() && (OnlineId.GetOnlineServicesType() == EOnlineServices::Epic);
 }
 
 } /* namespace UE::Online */

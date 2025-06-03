@@ -6,6 +6,7 @@
 #include "MeshCardBuild.h"
 #include "ComponentRecreateRenderStateContext.h"
 #include "InstanceDataSceneProxy.h"
+#include "Hash/xxhash.h"
 
 int32 GLumenSceneGlobalDFResolution = 252;
 FAutoConsoleVariableRef CVarLumenSceneGlobalDFResolution(
@@ -24,13 +25,25 @@ FAutoConsoleVariableRef CVarLumenSceneGlobalDFClipmapExtent(
 );
 
 static TAutoConsoleVariable<int32> CVarLumenFarField(
-	TEXT("r.LumenScene.FarField"), 0,
+	TEXT("r.LumenScene.FarField"),
+	0,
 	TEXT("Enable/Disable Lumen far-field ray tracing."),
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* InVariable)
 	{
 		// Recreate proxies so that FPrimitiveSceneProxy::UpdateVisibleInLumenScene() can pick up any changed state
 		FGlobalComponentRecreateRenderStateContext Context;
 	}),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarLumenFarFieldOcclusionOnly(
+	TEXT("r.LumenScene.FarField.OcclusionOnly"),
+	0,
+	TEXT("Whether to speedup Far Field traces by only calculating occlusion."),
+	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* InVariable)
+		{
+			// Recreate proxies so that FPrimitiveSceneProxy::UpdateVisibleInLumenScene() can pick up any changed state
+			FGlobalComponentRecreateRenderStateContext Context;
+		}),
 	ECVF_Scalability | ECVF_RenderThreadSafe);
 
 static TAutoConsoleVariable<float> CVarLumenFarFieldMaxTraceDistance(
@@ -44,13 +57,6 @@ static TAutoConsoleVariable<float> CVarLumenFarFieldDitherScale(
 	200.0f,
 	TEXT("Dither region between near and far field in world space units."),
 	ECVF_Scalability | ECVF_RenderThreadSafe);
-
-static TAutoConsoleVariable<float> CVarLumenFarFieldReferencePosZ(
-	TEXT("r.LumenScene.FarField.ReferencePos.Z"),
-	100000.0f,
-	TEXT("Far-field reference position in Z (default = 100000.0)"),
-	ECVF_Scalability | ECVF_RenderThreadSafe
-);
 
 TAutoConsoleVariable<int32> CVarLumenSceneUpdateViewOrigin(
 	TEXT("r.LumenScene.UpdateViewOrigin"),
@@ -74,6 +80,11 @@ namespace Lumen
 			&& ViewFamily.EngineShowFlags.LumenFarFieldTraces;
 	}
 
+	bool UseFarFieldOcclusionOnly()
+	{
+		return CVarLumenFarFieldOcclusionOnly.GetValueOnRenderThread() != 0;
+	}
+
 	float GetFarFieldMaxTraceDistance()
 	{
 		return CVarLumenFarFieldMaxTraceDistance.GetValueOnRenderThread();
@@ -94,11 +105,6 @@ namespace Lumen
 		}
 
 		return SceneRadius;
-	}
-
-	FVector GetFarFieldReferencePos()
-	{
-		return FVector(0.0f, 0.0f, CVarLumenFarFieldReferencePosZ.GetValueOnRenderThread());
 	}
 }
 
@@ -265,7 +271,15 @@ void FLumenSurfaceCacheAllocator::Init(const FIntPoint& InPageAtlasSizeInPages)
 	PageAtlasSizeInPages = InPageAtlasSizeInPages;
 	PhysicalPageFreeCount = InPageAtlasSizeInPages.X * InPageAtlasSizeInPages.Y;
 	PhysicalPageList.Init(false, PhysicalPageFreeCount);
-	PageBinLookup = FPageBinLookup(InPlace, 0xFF /*InvalidPageBinIndex*/);
+	
+	// Init() can be calls several time if Lumen is enabled/disabled several time during a session
+	// PageBinLookup needs to be initialized only once. After that, its data needs to be kept as the PageBins 
+	// are never deallocated, and PageBinLookup holds the lookup towards these PageBins.
+	if (bInitPageBinLookup)
+	{
+		PageBinLookup = FPageBinLookup(InPlace, 0xFF /*InvalidPageBinIndex*/);
+		bInitPageBinLookup = false;
+	}
 }
 
 FIntPoint FLumenSurfaceCacheAllocator::AllocatePhysicalAtlasPage()
@@ -324,6 +338,7 @@ void FLumenSurfaceCacheAllocator::Free(const FLumenPageTableEntry& Page)
 	{
 		FPageBin* MatchingBin = GetBin(Page.SubAllocationSize);
 		check(MatchingBin);
+		checkSlow(Page.SubAllocationSize == MatchingBin->ElementSize);
 
 		if (MatchingBin->RemoveBinAllocation(Page))
 		{
@@ -413,7 +428,7 @@ void FLumenSurfaceCacheAllocator::GetStats(FStats& Stats) const
 	Stats.Bins.Sort(FSortBySize());
 }
 
-void FLumenSceneData::UploadPageTable(FRDGBuilder& GraphBuilder, FLumenSceneFrameTemporaries& FrameTemporaries)
+void FLumenSceneData::UploadPageTable(FRDGBuilder& GraphBuilder, FRDGScatterUploadBuilder& UploadBuilder, FLumenSceneFrameTemporaries& FrameTemporaries)
 {
 	RDG_EVENT_SCOPE(GraphBuilder, "LumenUploadPageTable");
 	RDG_GPU_MASK_SCOPE(GraphBuilder, FRHIGPUMask::All());
@@ -439,38 +454,42 @@ void FLumenSceneData::UploadPageTable(FRDGBuilder& GraphBuilder, FLumenSceneFram
 
 		if (NumElementsToUpload > 0)
 		{
-			PageTableUploadBuffer.Init(GraphBuilder, NumElementsToUpload, NumBytesPerElement, false, TEXT("Lumen.PageTableUpload"));
-
-			for (int32 PageIndex : PageTableIndicesToUpdateInBuffer)
+			UploadBuilder.AddPass(
+				GraphBuilder,
+				PageTableUploadBuffer,
+				PageTableBufferRDG,
+				NumElementsToUpload,
+				NumBytesPerElement,
+				TEXT("Lumen.PageTableUpload"),
+				[this] (FRDGScatterUploader& Uploader)
 			{
-				if (PageIndex < PageTable.Num())
+				for (int32 PageIndex : PageTableIndicesToUpdateInBuffer)
 				{
-					uint32 PackedData[2] = { 0, 0 };
-
-					if (PageTable.IsAllocated(PageIndex))
+					if (PageIndex < PageTable.Num())
 					{
-						const FLumenPageTableEntry& Page = PageTable[PageIndex];
+						uint32 PackedData[2] = { 0, 0 };
 
-						PackedData[0] |= ((Page.SampleAtlasBiasX & 0xFFF) << 0);
-						PackedData[0] |= ((Page.SampleAtlasBiasY & 0xFFF) << 12);
-						PackedData[0] |= ((Page.SampleCardResLevelX & 0xF) << 24);
-						PackedData[0] |= ((Page.SampleCardResLevelY & 0xF) << 28);
+						if (PageTable.IsAllocated(PageIndex))
+						{
+							const FLumenPageTableEntry& Page = PageTable[PageIndex];
 
-						PackedData[1] = Page.SamplePageIndex;
+							PackedData[0] |= ((Page.SampleAtlasBiasX & 0xFFF) << 0);
+							PackedData[0] |= ((Page.SampleAtlasBiasY & 0xFFF) << 12);
+							PackedData[0] |= ((Page.SampleCardResLevelX & 0xF) << 24);
+							PackedData[0] |= ((Page.SampleCardResLevelY & 0xF) << 28);
+
+							PackedData[1] = Page.SamplePageIndex;
+						}
+
+						Uploader.Add(PageIndex, PackedData);
 					}
-
-					PageTableUploadBuffer.Add(PageIndex, PackedData);
 				}
-			}
-
-			PageTableUploadBuffer.ResourceUploadTo(GraphBuilder, PageTableBufferRDG);
+			});
 		}
 	}
 
 	// CardPageBuffer
 	{
-		const FVector2D InvPhysicalAtlasSize = FVector2D(1.0f) / GetPhysicalAtlasSize();
-
 		TRefCountPtr<FRDGPooledBuffer> CardPageBufferOld = CardPageBuffer;
 
 		const int32 NumBytesPerElement = FLumenCardPageGPUData::DataStrideInFloat4s * sizeof(FVector4f);
@@ -480,43 +499,51 @@ void FLumenSceneData::UploadPageTable(FRDGBuilder& GraphBuilder, FLumenSceneFram
 
 		if (NumElementsToUpload > 0)
 		{
-			FLumenPageTableEntry NullPageTableEntry;
-
-			CardPageUploadBuffer.Init(GraphBuilder, NumElementsToUpload, FLumenCardPageGPUData::DataStrideInBytes, true, TEXT("Lumen.CardPageUploadBuffer"));
-
-			for (int32 PageIndex : PageTableIndicesToUpdateInBuffer)
+			UploadBuilder.AddPass(
+				GraphBuilder,
+				CardPageUploadBuffer,
+				CardPageBufferRDG,
+				NumElementsToUpload,
+				NumBytesPerElement,
+				TEXT("Lumen.CardPageUploadBuffer"),
+				[this] (FRDGScatterUploader& Uploader)
 			{
-				if (PageIndex < PageTable.Num())
+				const FVector2D InvPhysicalAtlasSize = FVector2D(1.0f) / GetPhysicalAtlasSize();
+
+				FLumenPageTableEntry NullPageTableEntry;
+
+				for (int32 PageIndex : PageTableIndicesToUpdateInBuffer)
 				{
-					uint32 ResLevelPageTableOffset = 0;
-					FIntPoint ResLevelSizeInTiles = FIntPoint(0, 0);
-
-					FVector4f* Data = (FVector4f*)CardPageUploadBuffer.Add_GetRef(PageIndex);
-
-					if (PageTable.IsAllocated(PageIndex) && PageTable[PageIndex].IsMapped())
+					if (PageIndex < PageTable.Num())
 					{
-						const FLumenPageTableEntry& PageTableEntry = PageTable[PageIndex];
-						const FLumenCard& Card = Cards[PageTableEntry.CardIndex];
-						const FLumenSurfaceMipMap& MipMap = Card.GetMipMap(PageTableEntry.ResLevel);
+						uint32 ResLevelPageTableOffset = 0;
+						FIntPoint ResLevelSizeInTiles = FIntPoint(0, 0);
 
-						ResLevelPageTableOffset = MipMap.PageTableSpanOffset;
-						ResLevelSizeInTiles = MipMap.GetSizeInPages() * (Lumen::PhysicalPageSize / Lumen::CardTileSize);
+						FVector4f* Data = (FVector4f*)Uploader.Add_GetRef(PageIndex);
 
-						if (PageTableEntry.IsSubAllocation())
+						if (PageTable.IsAllocated(PageIndex) && PageTable[PageIndex].IsMapped())
 						{
-							ResLevelSizeInTiles = PageTableEntry.SubAllocationSize / Lumen::CardTileSize;
-						}
+							const FLumenPageTableEntry& PageTableEntry = PageTable[PageIndex];
+							const FLumenCard& Card = Cards[PageTableEntry.CardIndex];
+							const FLumenSurfaceMipMap& MipMap = Card.GetMipMap(PageTableEntry.ResLevel);
 
-						FLumenCardPageGPUData::FillData(PageTableEntry, ResLevelPageTableOffset, ResLevelSizeInTiles, InvPhysicalAtlasSize, Data);
-					}
-					else
-					{
-						FLumenCardPageGPUData::FillData(NullPageTableEntry, ResLevelPageTableOffset, ResLevelSizeInTiles, InvPhysicalAtlasSize, Data);
+							ResLevelPageTableOffset = MipMap.PageTableSpanOffset;
+							ResLevelSizeInTiles = MipMap.GetSizeInPages() * (Lumen::PhysicalPageSize / Lumen::CardTileSize);
+
+							if (PageTableEntry.IsSubAllocation())
+							{
+								ResLevelSizeInTiles = PageTableEntry.SubAllocationSize / Lumen::CardTileSize;
+							}
+
+							FLumenCardPageGPUData::FillData(PageTableEntry, ResLevelPageTableOffset, ResLevelSizeInTiles, InvPhysicalAtlasSize, Data);
+						}
+						else
+						{
+							FLumenCardPageGPUData::FillData(NullPageTableEntry, ResLevelPageTableOffset, ResLevelSizeInTiles, InvPhysicalAtlasSize, Data);
+						}
 					}
 				}
-			}
-
-			CardPageUploadBuffer.ResourceUploadTo(GraphBuilder, CardPageBufferRDG);
+			});
 		}
 
 		// Resize also the CardPageLastUsedBuffers
@@ -535,9 +562,6 @@ void FLumenSceneData::UploadPageTable(FRDGBuilder& GraphBuilder, FLumenSceneFram
 			CardPageHighResLastUsedBuffer = GraphBuilder.ConvertToExternalBuffer(CardPageHighResLastUsedBufferRDG);
 		}
 	}
-
-	// Reset arrays, but keep allocated memory for 1024 elements
-	PageTableIndicesToUpdateInBuffer.Empty(1024);
 }
 
 FLumenSceneData::FLumenSceneData(EShaderPlatform ShaderPlatform, EWorldType::Type WorldType) :
@@ -607,6 +631,17 @@ void FScene::LumenAddPrimitive(FPrimitiveSceneInfo* InPrimitive)
 				LumenSceneData->PendingAddOperations.Add(InPrimitive);
 			}
 		}
+
+		if (Proxy->IsLandscapeNaniteProxy())
+		{
+			for (FPrimitiveComponentId SourceComponentId : Proxy->GetSourceLandscapeComponentIds())
+			{
+				if (SourceComponentId.IsValid())
+				{
+					LandscapeToNaniteProxyMap.Add(SourceComponentId, InPrimitive);
+				}
+			}
+		}
 	}
 }
 
@@ -671,6 +706,21 @@ void FScene::LumenRemovePrimitive(FPrimitiveSceneInfo* InPrimitive, int32 Primit
 
 		InPrimitive->LumenPrimitiveGroupIndices.Reset();
 	}
+
+	if (DefaultLumenSceneData->bTrackAllPrimitives && Proxy->IsLandscapeNaniteProxy())
+	{
+		for (FPrimitiveComponentId SourceComponentId : Proxy->GetSourceLandscapeComponentIds())
+		{
+			LandscapeToNaniteProxyMap.Remove(SourceComponentId);
+		}
+
+#if DO_CHECK
+		for (const auto& Pair : LandscapeToNaniteProxyMap)
+		{
+			check(Pair.Value != InPrimitive);
+		}
+#endif
+	}
 }
 
 FLumenSceneDataIterator::FLumenSceneDataIterator(const FScene* InScene)
@@ -716,6 +766,8 @@ void FLumenSceneData::ResetAndConsolidate()
 
 	// Batch consolidate SparseSpanArrays
 	PrimitiveGroups.Consolidate();
+	PrimitiveCullingInfos.Shrink();
+	InstanceCullingInfos.Consolidate();
 	Heightfields.Consolidate();
 	MeshCards.Consolidate();
 	Cards.Consolidate();
@@ -774,7 +826,7 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 		{
 			FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData->PrimitiveGroups[PrimitiveGroupIndex];
 
-			LumenSceneData->RemoveMeshCards(PrimitiveGroupIndex);
+			LumenSceneData->RemoveMeshCards(PrimitiveGroupIndex, /*bUpdateCullingInfo*/ false);
 
 			if (PrimitiveGroup.RayTracingGroupMapElementId.IsValid())
 			{
@@ -792,12 +844,17 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 					{
 						WorldSpaceBoundingBox += Primitive->Proxy->GetBounds().GetBox();
 					}
-					PrimitiveGroup.WorldSpaceBoundingBox = WorldSpaceBoundingBox;
+					LumenSceneData->UpdatePrimitiveGroupCullingInfo(PrimitiveGroup, WorldSpaceBoundingBox);
 				}
+			}
+			else
+			{
+				check(PrimitiveGroup.Primitives.Num() == 0);
 			}
 
 			if (PrimitiveGroup.Primitives.Num() == 0)
 			{
+				LumenSceneData->RemovePrimitiveGroupCullingInfo(PrimitiveGroup);
 				LumenSceneData->PrimitiveGroups.RemoveSpan(PrimitiveGroupIndex, 1);
 			}
 
@@ -848,6 +905,32 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 
 			if (bAnyInstanceValid)
 			{
+				auto GetCustomId = [ScenePrimitiveInfo, SceneProxy]()
+				{
+					uint32 CustomId = UINT32_MAX;
+					if (SceneProxy->IsCompatibleWithLumenCardSharing())
+					{
+						FXxHash64Builder Hasher;
+
+						uint32 RuntimeResourceID;
+						uint32 HierarchyOffset;
+						uint32 AssemblyTransformOffset;
+						uint32 ImposterIndex;
+						SceneProxy->GetNaniteResourceInfo(RuntimeResourceID, HierarchyOffset, AssemblyTransformOffset, ImposterIndex);
+						check(RuntimeResourceID != INDEX_NONE);
+
+						Hasher.Update(&RuntimeResourceID, sizeof(RuntimeResourceID));
+						for (const FNaniteShadingBin& ShadingBin : ScenePrimitiveInfo->NaniteShadingBins[ENaniteMeshPass::LumenCardCapture])
+						{
+							Hasher.Update(&ShadingBin, sizeof(ShadingBin));
+						}
+
+						const FXxHash64 Hash = Hasher.Finalize();
+						CustomId = GetTypeHash(Hash);
+					}
+					return CustomId;
+				};
+
 				// First try to merge components
 				extern int32 GLumenMeshCardsMergeComponents;
 				if (GLumenMeshCardsMergeComponents != 0 
@@ -863,9 +946,9 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 						ScenePrimitiveInfo->LumenPrimitiveGroupIndices.Add(PrimitiveGroupIndex);
 
 						FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData->PrimitiveGroups[PrimitiveGroupIndex];
-						ensure(PrimitiveGroup.RayTracingGroupMapElementId == RayTracingGroupMapElementId);
+						ensure(PrimitiveGroup.RayTracingGroupMapElementId == RayTracingGroupMapElementId && PrimitiveGroup.CustomId == UINT32_MAX);
 
-						LumenSceneData->RemoveMeshCards(PrimitiveGroupIndex);
+						LumenSceneData->RemoveMeshCards(PrimitiveGroupIndex, /*bUpdateCullingInfo*/ false);
 						PrimitiveGroup.bValidMeshCards = true;
 						PrimitiveGroup.Primitives.Add(ScenePrimitiveInfo);
 
@@ -875,7 +958,8 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 						{
 							WorldSpaceBoundingBox += PrimitiveInfoInGroup->Proxy->GetBounds().GetBox();
 						}
-						PrimitiveGroup.WorldSpaceBoundingBox = WorldSpaceBoundingBox;
+
+						LumenSceneData->UpdatePrimitiveGroupCullingInfo(PrimitiveGroup, WorldSpaceBoundingBox);
 					}
 					else
 					{
@@ -887,7 +971,6 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 						PrimitiveGroup.RayTracingGroupMapElementId = RayTracingGroupMapElementId;
 						PrimitiveGroup.PrimitiveInstanceIndex = -1;
 						PrimitiveGroup.CardResolutionScale = 1.0f;
-						PrimitiveGroup.WorldSpaceBoundingBox = SceneProxy->GetBounds().GetBox();
 						PrimitiveGroup.MeshCardsIndex = -1;
 						PrimitiveGroup.bValidMeshCards = true;
 						PrimitiveGroup.bFarField = SceneProxy->IsRayTracingFarField();
@@ -896,6 +979,11 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 						PrimitiveGroup.LightingChannelMask = SceneProxy->GetLightingChannelMask();
 						PrimitiveGroup.Primitives.Reset();
 						PrimitiveGroup.Primitives.Add(ScenePrimitiveInfo);
+
+						const FRenderBounds WorldSpaceBoundingBox = SceneProxy->GetBounds().GetBox();
+						const FSparseArrayAllocationInfo AllocInfo = LumenSceneData->PrimitiveCullingInfos.AddUninitialized();
+						PrimitiveGroup.PrimitiveCullingInfoIndex = AllocInfo.Index;
+						new (AllocInfo.Pointer) FLumenPrimitiveGroupCullingInfo(WorldSpaceBoundingBox, PrimitiveGroup, PrimitiveGroupIndex);
 					}
 				}
 				else
@@ -943,7 +1031,6 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 								FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData->PrimitiveGroups[PrimitiveGroupIndex];
 								PrimitiveGroup.PrimitiveInstanceIndex = -1;
 								PrimitiveGroup.CardResolutionScale = FMath::Sqrt(1.0f / SurfaceAreaRatio) * GLumenMeshCardsMergedResolutionScale;
-								PrimitiveGroup.WorldSpaceBoundingBox = PrimitiveRelativeBounds.ToBox().ShiftBy(InstanceData->GetPrimitiveWorldSpaceOffset());
 								PrimitiveGroup.MeshCardsIndex = -1;
 								PrimitiveGroup.HeightfieldIndex = -1;
 								PrimitiveGroup.bValidMeshCards = true;
@@ -954,6 +1041,11 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 								PrimitiveGroup.bOpaqueOrMasked = SceneProxy->IsOpaqueOrMasked();
 								PrimitiveGroup.Primitives.Reset();
 								PrimitiveGroup.Primitives.Add(ScenePrimitiveInfo);
+
+								const FRenderBounds WorldSpaceBoundingBox = PrimitiveRelativeBounds.ToBox().ShiftBy(InstanceData->GetPrimitiveWorldSpaceOffset());
+								const FSparseArrayAllocationInfo AllocInfo = LumenSceneData->PrimitiveCullingInfos.AddUninitialized();
+								PrimitiveGroup.PrimitiveCullingInfoIndex = AllocInfo.Index;
+								new (AllocInfo.Pointer) FLumenPrimitiveGroupCullingInfo(WorldSpaceBoundingBox, PrimitiveGroup, PrimitiveGroupIndex);
 
 								bMergedInstances = true;
 							}
@@ -972,6 +1064,12 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 
 						if (!bMergedInstances)
 						{
+							const int32 InstanceCullingInfoOffset = LumenSceneData->InstanceCullingInfos.AddSpan(NumInstances);
+
+							const FSparseArrayAllocationInfo AllocInfo = LumenSceneData->PrimitiveCullingInfos.AddUninitialized();
+							const int32 PrimitiveCullingInfoIndex = AllocInfo.Index;
+							FRenderBounds WorldSpaceBoundingBox;
+
 							const uint32 PrimitiveGroupOffset = ScenePrimitiveInfo->LumenPrimitiveGroupIndices.AddDefaulted(NumInstances);
 
 							for (int32 InstanceIndex = 0; InstanceIndex < NumInstances; ++InstanceIndex)
@@ -983,9 +1081,10 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 								FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData->PrimitiveGroups[PrimitiveGroupIndex];
 								PrimitiveGroup.PrimitiveInstanceIndex = InstanceIndex;
 								PrimitiveGroup.CardResolutionScale = 1.0f;
-								PrimitiveGroup.WorldSpaceBoundingBox = InstanceData->GetInstanceWorldBounds(InstanceIndex);
 								PrimitiveGroup.MeshCardsIndex = -1;
 								PrimitiveGroup.HeightfieldIndex = -1;
+								PrimitiveGroup.PrimitiveCullingInfoIndex = PrimitiveCullingInfoIndex;
+								PrimitiveGroup.InstanceCullingInfoIndex = InstanceCullingInfoOffset + InstanceIndex;
 								PrimitiveGroup.bValidMeshCards = true;
 								PrimitiveGroup.bFarField = SceneProxy->IsRayTracingFarField();
 								PrimitiveGroup.bHeightfield = false;
@@ -994,7 +1093,14 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 								PrimitiveGroup.bOpaqueOrMasked = SceneProxy->IsOpaqueOrMasked();
 								PrimitiveGroup.Primitives.Reset();
 								PrimitiveGroup.Primitives.Add(ScenePrimitiveInfo);
+								PrimitiveGroup.CustomId = GetCustomId();
+
+								const FRenderBounds InstanceBounds = InstanceData->GetInstanceWorldBounds(InstanceIndex);
+								WorldSpaceBoundingBox += InstanceBounds;
+								new (&LumenSceneData->InstanceCullingInfos[InstanceCullingInfoOffset + InstanceIndex]) FLumenPrimitiveGroupCullingInfo(InstanceBounds, PrimitiveGroup, PrimitiveGroupIndex);
 							}
+
+							new (AllocInfo.Pointer) FLumenPrimitiveGroupCullingInfo(WorldSpaceBoundingBox, InstanceCullingInfoOffset, NumInstances, SceneProxy->IsRayTracingFarField());
 						}
 					}
 					else
@@ -1006,7 +1112,6 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 						FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData->PrimitiveGroups[PrimitiveGroupIndex];
 						PrimitiveGroup.PrimitiveInstanceIndex = 0;
 						PrimitiveGroup.CardResolutionScale = 1.0f;
-						PrimitiveGroup.WorldSpaceBoundingBox = SceneProxy->GetBounds().GetBox();
 						PrimitiveGroup.MeshCardsIndex = -1;
 						PrimitiveGroup.HeightfieldIndex = -1;
 						PrimitiveGroup.bValidMeshCards = true;
@@ -1017,6 +1122,12 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 						PrimitiveGroup.bOpaqueOrMasked = SceneProxy->IsOpaqueOrMasked();
 						PrimitiveGroup.Primitives.Reset();
 						PrimitiveGroup.Primitives.Add(ScenePrimitiveInfo);
+						PrimitiveGroup.CustomId = GetCustomId();
+
+						const FRenderBounds WorldSpaceBoundingBox = SceneProxy->GetBounds().GetBox();
+						const FSparseArrayAllocationInfo AllocInfo = LumenSceneData->PrimitiveCullingInfos.AddUninitialized();
+						PrimitiveGroup.PrimitiveCullingInfoIndex = AllocInfo.Index;
+						new (AllocInfo.Pointer) FLumenPrimitiveGroupCullingInfo(WorldSpaceBoundingBox, PrimitiveGroup, PrimitiveGroupIndex);
 
 						if (PrimitiveGroup.bHeightfield)
 						{
@@ -1043,6 +1154,10 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 				const FMatrix& PrimitiveToWorld = PrimitiveSceneInfo->Proxy->GetLocalToWorld();
 
 				const FInstanceSceneDataBuffers *InstanceData = PrimitiveSceneInfo->GetInstanceSceneDataBuffers();
+				const int32 NumInstances = PrimitiveSceneInfo->GetNumInstanceSceneDataEntries();
+				bool bUpdatePrimitiveBounds = NumInstances > 1;
+				int32 PrimitiveCullingInfoIndex = INDEX_NONE;
+				FRenderBounds PrimitiveWorldBounds;
 
 				// Instance data must be available on CPU.
 				check(!InstanceData || !InstanceData->IsInstanceDataGPUOnly());
@@ -1058,13 +1173,34 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 						if (InstanceData)
 						{
 							WorldSpaceBoundingBox = InstanceData->GetInstanceWorldBounds(PrimitiveGroup.PrimitiveInstanceIndex).GetBox();
+
+							check(bUpdatePrimitiveBounds || NumInstances == 1);
+							if (bUpdatePrimitiveBounds)
+							{
+								check(PrimitiveCullingInfoIndex == INDEX_NONE || PrimitiveCullingInfoIndex == PrimitiveGroup.PrimitiveCullingInfoIndex);
+								PrimitiveCullingInfoIndex = PrimitiveGroup.PrimitiveCullingInfoIndex;
+								PrimitiveWorldBounds += WorldSpaceBoundingBox;
+							}
 						}
 
-						PrimitiveGroup.WorldSpaceBoundingBox = WorldSpaceBoundingBox;
 						LumenSceneData->UpdateMeshCards(PrimitiveToWorld, PrimitiveGroup.MeshCardsIndex, CardRepresentationData->MeshCardsBuildData);
+						LumenSceneData->UpdatePrimitiveGroupCullingInfo(PrimitiveGroup, WorldSpaceBoundingBox);
 
 						LumenSceneData->PrimitiveGroupIndicesToUpdateInBuffer.Add(PrimitiveGroupIndex);
 					}
+					else
+					{
+						// Primitive group is merged from multiple instances or components. In either case, there is no separate primitive bounds to update
+						bUpdatePrimitiveBounds = false;
+					}
+				}
+
+				if (bUpdatePrimitiveBounds)
+				{
+					const int32 PrimitiveGroupIndex = PrimitiveSceneInfo->LumenPrimitiveGroupIndices.Last();
+					const FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData->PrimitiveGroups[PrimitiveGroupIndex];
+					check(PrimitiveCullingInfoIndex == PrimitiveGroup.PrimitiveCullingInfoIndex);
+					LumenSceneData->UpdatePrimitiveGroupCullingInfo(PrimitiveGroup, PrimitiveWorldBounds, /*bForcePrimitiveLevel*/ true);
 				}
 			}
 		}
@@ -1142,25 +1278,20 @@ void FLumenSceneData::RemoveAllMeshCards()
 			RemoveMeshCards(PrimitiveGroupIndex);
 		}
 	}
+
+	CardSharingInfoMap.Empty();
+	PendingRemoveCardSharingInfos.Empty();
+	PendingAddCardSharingInfos.Empty();
 }
 
 bool FLumenSceneData::UpdateAtlasSize()
 {
-	extern int32 GLumenSurfaceCacheCompress;
-
-	ESurfaceCacheCompression NewCompression = ESurfaceCacheCompression::Disabled;
-	if (GLumenSurfaceCacheCompress == 1 && GRHISupportsUAVFormatAliasing)
-	{
-		NewCompression = ESurfaceCacheCompression::UAVAliasing;
-	}
-	else if (GLumenSurfaceCacheCompress == 2)
-	{
-		NewCompression = ESurfaceCacheCompression::CopyTextureRegion;
-	}
+	const ESurfaceCacheCompression NewCompression = GetSurfaceCacheCompression();
 
 	if (PhysicalAtlasSize != GetDesiredPhysicalAtlasSize(SurfaceCacheResolution)
 		|| PhysicalAtlasCompression != NewCompression
-		|| CurrentLightingDataFormat != Lumen::GetLightingDataFormat())
+		|| CurrentLightingDataFormat != Lumen::GetLightingDataFormat()
+		|| CurrentCachedLightingPreExposure != Lumen::GetCachedLightingPreExposure())
 	{
 		RemoveAllMeshCards();
 
@@ -1168,6 +1299,7 @@ bool FLumenSceneData::UpdateAtlasSize()
 		SurfaceCacheAllocator.Init(GetDesiredPhysicalAtlasSizeInPages(SurfaceCacheResolution));
 		PhysicalAtlasCompression = NewCompression;
 		CurrentLightingDataFormat = Lumen::GetLightingDataFormat();
+		CurrentCachedLightingPreExposure = Lumen::GetCachedLightingPreExposure();
 
 		return true;
 	}
@@ -1239,6 +1371,77 @@ void FLumenSceneData::UnmapSurfaceCachePage(bool bLocked, FLumenPageTableEntry& 
 		Page.SampleCardResLevelX = 0;
 		Page.SampleCardResLevelY = 0;
 	}
+}
+
+const FLumenCardSharingInfo* FLumenSceneData::FindMatchingCardForCopy(const FLumenCardId& CardId, uint32 ResLevel) const
+{
+	if (bAllowCardSharing && CardId.IsValid())
+	{
+		const TSparseArray<FLumenCardSharingInfo>* CardInfos = CardSharingInfoMap.Find(CardId);
+
+		if (CardInfos)
+		{
+			for (const FLumenCardSharingInfo& CardInfo : *CardInfos)
+			{
+				if (ResLevel <= CardInfo.MinAllocatedResLevel)
+				{
+					return &CardInfo;
+				}
+			}
+		}
+	}
+
+	return nullptr;
+}
+
+void FLumenSceneData::FlushPendingCardSharingInfos()
+{
+	if (!bAllowCardSharing)
+	{
+		return;
+	}
+
+	TArray<FLumenCardSharingInfoPendingRemove>& PendingRemoves = PendingRemoveCardSharingInfos;
+	TArray<FLumenCardSharingInfoPendingAdd>& PendingAdds = PendingAddCardSharingInfos;
+
+	Algo::Sort(PendingRemoves);
+	Algo::Sort(PendingAdds);
+
+	const int32 NumRemoves = PendingRemoves.Num();
+	const int32 NumAdds = PendingAdds.Num();
+	int32 RemoveIndex = 0;
+	int32 AddIndex = 0;
+
+	while (RemoveIndex < NumRemoves || AddIndex < NumAdds)
+	{
+		while (RemoveIndex < NumRemoves && (AddIndex >= NumAdds || PendingRemoves[RemoveIndex].CardId <= PendingAdds[AddIndex].CardId))
+		{
+			const FLumenCardSharingInfoPendingRemove& Info = PendingRemoves[RemoveIndex];
+			const FSetElementId Id = CardSharingInfoMap.FindId(Info.CardId);
+			TSparseArray<FLumenCardSharingInfo>& CardInfos = CardSharingInfoMap.Get(Id).Value;
+
+			CardInfos.RemoveAt(Info.CardSharingListIndex);
+			if (CardInfos.IsEmpty() && (AddIndex >= NumAdds || Info.CardId < PendingAdds[AddIndex].CardId))
+			{
+				CardSharingInfoMap.Remove(Id);
+			}
+			++RemoveIndex;
+		}
+
+		while (AddIndex < NumAdds && (RemoveIndex >= NumRemoves || PendingAdds[AddIndex].CardId < PendingRemoves[RemoveIndex].CardId))
+		{
+			const FLumenCardSharingInfoPendingAdd& Info = PendingAdds[AddIndex];
+			TSparseArray<FLumenCardSharingInfo>& CardInfos = CardSharingInfoMap.FindOrAdd(Info.CardId);
+			FLumenCard& Card = Cards[Info.CardIndex];
+
+			check(Info.CardId == Card.CardSharingId && Info.MinAllocatedResLevel == Card.MinAllocatedResLevel && Info.bAxisXFlipped == Card.bAxisXFlipped); //-V1013
+			Card.CardSharingListIndex = CardInfos.Add(FLumenCardSharingInfo(Info.CardIndex, Info.MinAllocatedResLevel, Info.bAxisXFlipped));
+			++AddIndex;
+		}
+	}
+
+	PendingRemoves.Reset();
+	PendingAdds.Reset();
 }
 
 void FLumenSceneData::ReallocVirtualSurface(FLumenCard& Card, int32 CardIndex, int32 ResLevel, bool bLockPages)
@@ -1351,6 +1554,12 @@ void FLumenSceneData::ReallocVirtualSurface(FLumenCard& Card, int32 CardIndex, i
 		Card.UpdateMinMaxAllocatedLevel();
 		CardIndicesToUpdateInBuffer.Add(CardIndex);
 	}
+
+	if (bAllowCardSharing && bLockPages && Card.CardSharingId.IsValid())
+	{
+		check(ResLevel == Card.MinAllocatedResLevel && Card.CardSharingListIndex == INDEX_NONE);
+		PendingAddCardSharingInfos.Add(FLumenCardSharingInfoPendingAdd(Card.CardSharingId, CardIndex, Card.MinAllocatedResLevel, Card.bAxisXFlipped));
+	}
 }
 
 void FLumenSceneData::FreeVirtualSurface(FLumenCard& Card, uint8 FromResLevel, uint8 ToResLevel)
@@ -1363,6 +1572,13 @@ void FLumenSceneData::FreeVirtualSurface(FLumenCard& Card, uint8 FromResLevel, u
 
 			if (MipMap.IsAllocated())
 			{
+				if (bAllowCardSharing && ResLevel == Card.MinAllocatedResLevel && Card.CardSharingId.IsValid() && Card.CardSharingListIndex >= 0)
+				{
+					check(MipMap.bLocked);
+					PendingRemoveCardSharingInfos.Add(FLumenCardSharingInfoPendingRemove(Card.CardSharingId, Card.CardSharingListIndex));
+					Card.CardSharingListIndex = INDEX_NONE;
+				}
+
 				// Unmap pages
 				for (int32 LocalPageIndex = 0; LocalPageIndex < MipMap.SizeInPagesX * MipMap.SizeInPagesY; ++LocalPageIndex)
 				{
@@ -1474,6 +1690,8 @@ void FLumenSceneData::CopyInitialData(const FLumenSceneData& SourceSceneData)
 	bTrackAllPrimitives = SourceSceneData.bTrackAllPrimitives;
 
 	PrimitiveGroups = SourceSceneData.PrimitiveGroups;
+	PrimitiveCullingInfos = SourceSceneData.PrimitiveCullingInfos;
+	InstanceCullingInfos = SourceSceneData.InstanceCullingInfos;
 	RayTracingGroups = SourceSceneData.RayTracingGroups;
 	LandscapePrimitives = SourceSceneData.LandscapePrimitives;
 	PendingAddOperations = SourceSceneData.PendingAddOperations;
@@ -1484,6 +1702,16 @@ void FLumenSceneData::CopyInitialData(const FLumenSceneData& SourceSceneData)
 	for (FLumenPrimitiveGroup& PrimitiveGroup : PrimitiveGroups)
 	{
 		PrimitiveGroup.MeshCardsIndex = -1;
+	}
+
+	for (FLumenPrimitiveGroupCullingInfo& CullingInfo : PrimitiveCullingInfos)
+	{
+		CullingInfo.bVisible = false;
+	}
+
+	for (FLumenPrimitiveGroupCullingInfo& CullingInfo : InstanceCullingInfos)
+	{
+		CullingInfo.bVisible = false;
 	}
 }
 
@@ -1693,6 +1921,9 @@ void FLumenSceneData::DumpStats(const FDistanceFieldSceneData& DistanceFieldScen
 	uint32 NumFarFieldCards = 0;
 	FLumenCard::FSurfaceStats FarFieldSurfaceStats;
 	SIZE_T PrimitiveGroupsAllocatedMemory = PrimitiveGroups.GetAllocatedSize();
+
+	PrimitiveGroupsAllocatedMemory += PrimitiveCullingInfos.GetAllocatedSize();
+	PrimitiveGroupsAllocatedMemory += InstanceCullingInfos.GetAllocatedSize();
 
 	for (const FLumenPrimitiveGroup& PrimitiveGroup : PrimitiveGroups)
 	{

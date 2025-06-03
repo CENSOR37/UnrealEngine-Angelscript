@@ -21,6 +21,7 @@
 #include "AnimNotifyDetails.h"
 #include "AnimGraphNodeDetails.h"
 #include "BlendProfileCustomization.h"
+#include "BlendProfileInterfaceWrapperDetailsCustomization.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "AnimInstanceDetails.h"
 #include "IEditableSkeleton.h"
@@ -103,6 +104,7 @@
 #include "SAssetView.h"
 #include "ToolMenus.h"
 #include "SAnimAssetFindReplace.h"
+#include "SMorphTargetViewer.h"
 
 IMPLEMENT_MODULE( FPersonaModule, Persona );
 
@@ -134,6 +136,7 @@ void FPersonaModule::StartupModule()
 		PropertyModule.RegisterCustomClassLayout("BlendSpace", FOnGetDetailCustomizationInstance::CreateStatic(&FBlendSpaceDetails::MakeInstance));	
 
 		PropertyModule.RegisterCustomPropertyTypeLayout("BlendProfile", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FBlendProfileCustomization::MakeInstance));
+		PropertyModule.RegisterCustomPropertyTypeLayout("BlendProfileInterfaceWrapper", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FBlendProfileInterfaceWrapperCustomization::MakeInstance));
 		PropertyModule.RegisterCustomPropertyTypeLayout( "InputScaleBias", FOnGetPropertyTypeCustomizationInstance::CreateStatic( &FInputScaleBiasCustomization::MakeInstance ) );
 		PropertyModule.RegisterCustomPropertyTypeLayout( "BoneReference", FOnGetPropertyTypeCustomizationInstance::CreateStatic( &FBoneReferenceCustomization::MakeInstance ) );
 		PropertyModule.RegisterCustomPropertyTypeLayout("BoneSocketTarget", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FBoneSocketTargetCustomization::MakeInstance));
@@ -317,7 +320,21 @@ TSharedRef<class FWorkflowTabFactory> FPersonaModule::CreateAssetDetailsTabFacto
 
 TSharedRef<class FWorkflowTabFactory> FPersonaModule::CreateMorphTargetTabFactory(const TSharedRef<class FWorkflowCentricApplication>& InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene, FSimpleMulticastDelegate& OnPostUndo) const
 {
-	return MakeShareable(new FMorphTargetTabSummoner(InHostingApp, InPreviewScene, OnPostUndo));
+	TSharedRef<IMorphTargetViewer> ViewerWidget = CreateDefaultMorphTargetViewerWidget(InPreviewScene, OnPostUndo);
+	return MakeShareable(new FMorphTargetTabSummoner(InHostingApp, ViewerWidget));
+}
+
+TSharedRef<FWorkflowTabFactory> FPersonaModule::CreateMorphTargetTabFactory(
+	const TSharedRef<class FWorkflowCentricApplication>& InHostingApp, TSharedRef<IMorphTargetViewer> InViewerWidget) const
+{
+	return MakeShareable(new FMorphTargetTabSummoner(InHostingApp, InViewerWidget));
+}
+
+TSharedRef<IMorphTargetViewer> FPersonaModule::CreateDefaultMorphTargetViewerWidget(
+	const TSharedRef<IPersonaPreviewScene>& InPreviewScene,
+	FSimpleMulticastDelegate& OnPostUndo) const
+{
+	return SNew(SMorphTargetViewer, InPreviewScene, OnPostUndo);	
 }
 
 TSharedRef<class FWorkflowTabFactory> FPersonaModule::CreateAnimBlueprintPreviewTabFactory(const TSharedRef<class FBlueprintEditor>& InBlueprintEditor, const TSharedRef<IPersonaPreviewScene>& InPreviewScene) const
@@ -362,6 +379,11 @@ TSharedRef<SWidget> FPersonaModule::CreateBlendSpacePreviewWidget(const FBlendSp
 TSharedRef<FWorkflowTabFactory> FPersonaModule::CreatePersonaToolboxTabFactory(const TSharedRef<FPersonaAssetEditorToolkit>& InHostingApp) const
 {
 	return MakeShareable(new FToolBoxSummoner(InHostingApp));
+}
+
+TSharedRef<FWorkflowTabFactory> FPersonaModule::CreateAttributeViewerTabFactory(const TSharedRef<FWorkflowCentricApplication>& InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene) const
+{
+	return MakeShareable(new FAnimAttributeViewerTabSummoner(InHostingApp, InPreviewScene));
 }
 
 TSharedRef<SWidget> FPersonaModule::CreateBlendSpacePreviewWidget(TAttribute<const UBlendSpace*> InBlendSpace, TAttribute<FVector> InPosition, TAttribute<FVector> InFilteredPosition) const
@@ -1121,15 +1143,81 @@ void FPersonaModule::AddCommonToolbarExtensions(FToolBarBuilder& InToolbarBuilde
 TSharedRef<SWidget> FPersonaModule::CreateCurvePicker(TSharedRef<IEditableSkeleton> InEditableSkeleton, FOnCurvePicked InOnCurvePicked, FIsCurveNameMarkedForExclusion InIsCurveNameMarkedForExclusion)
 {
 	return SNew(SAnimCurvePicker, &InEditableSkeleton->GetSkeleton())
-		.OnCurvePicked(InOnCurvePicked)
+		.OnCurvesPicked_Lambda([InOnCurvePicked](const TConstArrayView<FName> InCurves)
+		{
+			check(InCurves.Num() == 1);
+			InOnCurvePicked.ExecuteIfBound(InCurves[0]);
+		})
+		.IsCurveNameMarkedForExclusion(InIsCurveNameMarkedForExclusion);
+}
+
+TSharedRef<SWidget> FPersonaModule::CreateMultiCurvePicker(const USkeleton* InSkeleton, FOnCurvesPicked InOnCurvesPicked, FIsCurveNameMarkedForExclusion InIsCurveNameMarkedForExclusion)
+{
+	return SNew(SAnimCurvePicker, InSkeleton)
+		.bEnableMultiselect(true)
+		.OnCurvesPicked(InOnCurvesPicked)
 		.IsCurveNameMarkedForExclusion(InIsCurveNameMarkedForExclusion);
 }
 
 TSharedRef<SWidget> FPersonaModule::CreateCurvePicker(const USkeleton* InSkeleton, FOnCurvePicked InOnCurvePicked, FIsCurveNameMarkedForExclusion InIsCurveNameMarkedForExclusion)
 {
 	return SNew(SAnimCurvePicker, InSkeleton)
-		.OnCurvePicked(InOnCurvePicked)
+		.OnCurvesPicked_Lambda([InOnCurvePicked](const TConstArrayView<FName> InCurves)
+		{
+			check(InCurves.Num() == 1);
+			InOnCurvePicked.ExecuteIfBound(InCurves[0]);
+		})
 		.IsCurveNameMarkedForExclusion(InIsCurveNameMarkedForExclusion);
+}
+
+TSharedRef<SWidget> FPersonaModule::CreateSkeletonNotifyPicker(FOnNotifyPicked InOnNotifyPicked, TSharedPtr<IEditableSkeleton> InEditableSkeleton, TSharedPtr<FAssetEditorToolkit> InHostingApp, bool bInShowSyncMarkers, bool bInShowNotifies, bool bInShowCompatibleSkeletonAssets, bool bInShowOtherAssets)
+{
+	return SNew(SSkeletonAnimNotifies, InHostingApp)
+		.OnItemSelected(InOnNotifyPicked)
+		.EditableSkeleton(InEditableSkeleton)
+		.ShowSyncMarkers(bInShowSyncMarkers)
+		.ShowNotifies(bInShowNotifies)
+		.ShowCompatibleSkeletonAssets(bInShowCompatibleSkeletonAssets)
+		.ShowOtherAssets(bInShowOtherAssets);
+}
+
+void FPersonaModule::RegisterNotifyHostAsset(const FTopLevelAssetPath& InAssetClassPath, const FNotifyHostAssetParameters& InParameters)
+{
+	NotifyHostParameters.Add(InAssetClassPath, InParameters);
+	NotifyHostAssetVersion++;
+}
+
+void FPersonaModule::UnregisterNotifyHostAsset(const FTopLevelAssetPath& InAssetClassPath)
+{
+	NotifyHostParameters.Remove(InAssetClassPath);
+}
+
+const FPersonaModule::FNotifyHostAssetParameters* FPersonaModule::FindNotifyHostAsset(UObject* InAsset)
+{
+	check(InAsset);
+	UClass* AssetClass = InAsset->GetClass();
+	while(AssetClass)
+	{
+		if(const FNotifyHostAssetParameters* FoundParameters = NotifyHostParameters.Find(AssetClass->GetClassPathName()))
+		{
+			return FoundParameters;
+		}
+		AssetClass = AssetClass->GetSuperClass();
+	}
+
+	return nullptr;
+}
+
+TArray<FTopLevelAssetPath> FPersonaModule::GetAllNotifyHostAssetClassPaths() const
+{
+	TArray<FTopLevelAssetPath> AssetClassPaths;
+	NotifyHostParameters.GenerateKeyArray(AssetClassPaths);
+	return AssetClassPaths;
+}
+
+uint32 FPersonaModule::GetNotifyHostAssetVersion() const
+{
+	return NotifyHostAssetVersion;
 }
 
 void FPersonaModule::AddCommonMenuExtensions(UToolMenu* InToolMenu, const FCommonToolMenuExtensionArgs& InArgs)
@@ -1746,6 +1834,24 @@ void FPersonaModule::RegisterToolMenuExtensions()
 			}
 		}
 	}));
+}
+
+void FPersonaModule::RegisterBlendProfilePickerExtender(TSharedPtr<IBlendProfilePickerExtender> Extender)
+{
+	CustomBlendProfiles.Add(Extender);
+}
+
+void FPersonaModule::UnregisterBlendProfilePickerExtender(const FName ExtenderId)
+{
+	CustomBlendProfiles.RemoveAll([ExtenderId](const TSharedPtr<IBlendProfilePickerExtender>& Extender)
+		{
+			return Extender->GetId() == ExtenderId;
+		});
+}
+
+const TArray<TSharedPtr<IBlendProfilePickerExtender>>& FPersonaModule::GetCustomBlendProfiles() const
+{
+	return CustomBlendProfiles;
 }
 
 #undef LOCTEXT_NAMESPACE

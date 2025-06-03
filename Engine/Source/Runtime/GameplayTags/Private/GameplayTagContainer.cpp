@@ -3,6 +3,7 @@
 #include "GameplayTagContainer.h"
 #include "HAL/IConsoleManager.h"
 #include "UObject/CoreNet.h"
+#include "UObject/ObjectSaveContext.h"
 #include "UObject/UnrealType.h"
 #include "Engine/PackageMapClient.h"
 #include "UObject/Package.h"
@@ -513,7 +514,7 @@ bool FQueryEvaluator::EvalExpr(FGameplayTagContainer const& Tags, bool bSkip)
 		return EvalNoExprMatch(Tags, bSkip);
 	}
 
-	ensureAlwaysMsgf(false, TEXT("Encounted invalid query expression type: %d"), *UEnum::GetValueAsString(ExprType));
+	ensureAlwaysMsgf(false, TEXT("Encountered invalid query expression type: %s"), *UEnum::GetValueAsString(ExprType));
 	return false;
 }
 
@@ -875,6 +876,18 @@ bool FGameplayTagContainer::Serialize(FStructuredArchive::FSlot Slot)
 		{
 			UnderlyingArchive.MarkSearchableName(FGameplayTag::StaticStruct(), Tag.TagName);
 		}
+
+#if WITH_EDITOR
+		if (UnderlyingArchive.IsCooking())
+		{
+			check(UnderlyingArchive.GetSavePackageData());
+			FObjectSavePackageSerializeContext& SaveContext = UnderlyingArchive.GetSavePackageData()->SavePackageContext;
+			if (SaveContext.IsHarvestingCookDependencies())
+			{
+				SaveContext.AddCookLoadDependency(UGameplayTagsManager::Get().CreateCookDependency());
+			}
+		}
+#endif
 	}
 
 	return true;
@@ -1124,6 +1137,26 @@ void FGameplayTag::ParseParentTags(TArray<FGameplayTag>& UniqueParentTags) const
 	}
 }
 
+FName FGameplayTag::GetTagLeafName() const
+{
+	FName RawTag = GetTagName();
+	if (RawTag.IsNone())
+	{
+		return RawTag;
+	}
+
+	const TStringBuilder<FName::StringBufferSize> TagBuffer(InPlace, RawTag);
+	FStringView TagView = TagBuffer.ToView();
+	const int32 DotIndex = UE::String::FindLastChar(TagView, TEXT('.'));
+	if (DotIndex == INDEX_NONE)
+	{
+		return RawTag;
+	}
+
+	TagView.RightChopInline(DotIndex + 1);
+	return FName(TagView);
+}
+
 bool FGameplayTag::MatchesTag(const FGameplayTag& TagToCheck) const
 {
 	CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_FGameplayTag_MatchesTag, GEnableGameplayTagDetailedStats);
@@ -1340,7 +1373,7 @@ namespace UE::GameplayTags::GameplayTagDynamicSerialization
 				if (!NetFieldExport.bExported)
 				{
 					NetFieldExport = FNetFieldExport(TagTokenIndex, 0, GameplayTag.GetTagName());
-					UE_LOG(LogGameplayTags, Log, TEXT("Replay> Exported Tag %s as NetFieldIndex %u"), *NetFieldExport.ExportName.ToString(), TagTokenIndex);
+					UE_LOG(LogGameplayTags, Verbose, TEXT("Replay> Exported Tag %s as NetFieldIndex %u"), *NetFieldExport.ExportName.ToString(), TagTokenIndex);
 				}
 
 				// Track the export so that it gets added to the replay index
@@ -1538,10 +1571,25 @@ void FGameplayTag::PostSerialize(const FArchive& Ar)
 		UGameplayTagsManager::Get().SingleGameplayTagLoaded(*this, Ar.GetSerializedProperty());
 	}
 
-	if (Ar.IsSaving() && IsValid())
+	if (Ar.IsSaving())
 	{
-		// This marks the saved name for later searching
-		Ar.MarkSearchableName(FGameplayTag::StaticStruct(), TagName);
+		if (IsValid())
+		{
+			// This marks the saved name for later searching
+			Ar.MarkSearchableName(FGameplayTag::StaticStruct(), TagName);
+		}
+#if WITH_EDITOR
+		if (Ar.IsCooking())
+		{
+			check(const_cast<FArchive&>(Ar).GetSavePackageData());
+			FObjectSavePackageSerializeContext& SaveContext =
+				const_cast<FArchive&>(Ar).GetSavePackageData()->SavePackageContext;
+			if (SaveContext.IsHarvestingCookDependencies())
+			{
+				SaveContext.AddCookLoadDependency(UGameplayTagsManager::Get().CreateCookDependency());
+			}
+		}
+#endif
 	}
 }
 

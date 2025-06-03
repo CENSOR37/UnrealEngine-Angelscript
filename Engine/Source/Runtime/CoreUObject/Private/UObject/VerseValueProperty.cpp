@@ -2,63 +2,26 @@
 
 #include "UObject/VerseValueProperty.h"
 #include "UObject/GarbageCollectionSchema.h"
-#include "UObject/VerseTypes.h"
+#include "VerseVM/Inline/VVMEnterVMInline.h"
+#include "VerseVM/Inline/VVMValueInline.h"
 #include "VerseVM/VVMAbstractVisitor.h"
 #include "VerseVM/VVMCell.h"
 #include "VerseVM/VVMRestValue.h"
 #include "VerseVM/VVMStructuredArchiveVisitor.h"
-#include "VerseVM/Inline/VVMValueInline.h"
+#include "VerseVM/VVMValue.h"
+#include "VerseVM/VVMValuePrinting.h"
+#include "VerseVM/VVMWriteBarrier.h"
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
-namespace UE::Private
+FVCellProperty::FVCellProperty(FFieldVariant InOwner, const FName& InName, EObjectFlags InObjectFlags)
+	: Super(InOwner, InName, InObjectFlags)
 {
-	struct FVerseObjectReferenceScan : public Verse::FAbstractVisitor
-	{
-		UE_NONCOPYABLE(FVerseObjectReferenceScan);
+}
 
-		FVerseObjectReferenceScan(FArchive& InAr)
-			: Ar(InAr)
-		{
-		}
-
-		virtual void VisitNonNull(Verse::VCell*& InCell, const TCHAR* ElementName) override
-		{
-			AddCell(InCell);
-		}
-
-		virtual void VisitNonNull(UObject*& InObject, const TCHAR* ElementName) override
-		{
-			Ar << InObject;
-		}
-
-		template<typename VValueType>
-		static void Scan(FArchive& InAr, VValueType& Value)
-		{
-			FVerseObjectReferenceScan Scanner(InAr);
-			Scanner.Visit(Value, TEXT(""));
-			while (!Scanner.Stack.IsEmpty())
-			{
-				Verse::VCell* CurrentCell = Scanner.Stack.Pop();
-				CurrentCell->VisitReferences(Scanner);
-			}
-		}
-
-	private:
-		void AddCell(Verse::VCell* InCell)
-		{
-			bool bIsAlreadyInSet;
-			Scanned.Add(InCell, &bIsAlreadyInSet);
-			if (!bIsAlreadyInSet)
-			{
-				Stack.Add(InCell);
-			}
-		}
-
-		FArchive& Ar;
-		TSet<Verse::VCell*> Scanned;
-		TArray<Verse::VCell*> Stack;
-	};
+FVCellProperty::FVCellProperty(FFieldVariant InOwner, const UECodeGen_Private::FVerseValuePropertyParams& Prop)
+	: Super(InOwner, Prop)
+{
 }
 
 FVValueProperty::FVValueProperty(FFieldVariant InOwner, const FName& InName, EObjectFlags InObjectFlags)
@@ -82,14 +45,14 @@ FVRestValueProperty::FVRestValueProperty(FFieldVariant InOwner, const UECodeGen_
 }
 
 template <typename T>
-FString TProperty_Verse<T>::GetCPPMacroType(FString& ExtendedTypeText) const
+FString TFVersePropertyBase<T>::GetCPPMacroType(FString& ExtendedTypeText) const
 {
 	ExtendedTypeText = FString();
 	return FString();
 }
 
 template <typename T>
-bool TProperty_Verse<T>::Identical(const void* A, const void* B, uint32 PortFlags) const
+bool TFVersePropertyBase<T>::Identical(const void* A, const void* B, uint32 PortFlags) const
 {
 	check(A);
 
@@ -104,43 +67,35 @@ bool TProperty_Verse<T>::Identical(const void* A, const void* B, uint32 PortFlag
 }
 
 template <typename T>
-void TProperty_Verse<T>::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, void const* Defaults) const
+void TFVersePropertyBase<T>::SerializeItem(FStructuredArchive::FSlot Slot, void* Value, void const* Defaults) const
 {
-	TCppType& LocalValue = *reinterpret_cast<TCppType*>(Value);
-	FArchive& Ar = Slot.GetUnderlyingArchive();
-	if (Ar.IsSaving() || Ar.IsLoading())
-	{
-		Verse::FStructuredArchiveVisitor::Serialize(Slot, LocalValue);
-	}
-	else
-	{
-		UE::Private::FVerseObjectReferenceScan::Scan(Ar, LocalValue); 
-		Slot.EnterStream();
-	}
+	Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+	Verse::FStructuredArchiveVisitor Visitor(Context, Slot);
+	Visitor.Visit(*static_cast<TCppType*>(Value), TEXT(""));
 }
 
 template <typename T>
-void TProperty_Verse<T>::ExportText_Internal(FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope) const
+void TFVersePropertyBase<T>::ExportText_Internal(FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope) const
 {
 	check(false);
 	return;
 }
 
 template <typename T>
-const TCHAR* TProperty_Verse<T>::ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const
+const TCHAR* TFVersePropertyBase<T>::ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const
 {
 	check(false);
 	return TEXT("");
 }
 
 template <typename T>
-bool TProperty_Verse<T>::ContainsObjectReference(TArray<const FStructProperty*>& EncounteredStructProps, EPropertyObjectReferenceType InReferenceType/* = EPropertyObjectReferenceType::Strong*/) const
+bool TFVersePropertyBase<T>::ContainsObjectReference(TArray<const FStructProperty*>& EncounteredStructProps, EPropertyObjectReferenceType InReferenceType/* = EPropertyObjectReferenceType::Strong*/) const
 {
 	return true;
 }
 
 template <typename T>
-void TProperty_Verse<T>::EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, int32 BaseOffset, TArray<const FStructProperty*>& EncounteredStructProps, UE::GC::FPropertyStack& DebugPath)
+void TFVersePropertyBase<T>::EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, int32 BaseOffset, TArray<const FStructProperty*>& EncounteredStructProps, UE::GC::FPropertyStack& DebugPath)
 {
 	for (int32 Idx = 0, Num = FProperty::ArrayDim; Idx < Num; ++Idx)
 	{
@@ -148,6 +103,35 @@ void TProperty_Verse<T>::EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, int32
 	}
 }
 
+void VersePropertyToJSON(FUtf8StringBuilderBase& OutJSON, const FProperty* Property, const void* InValue, const uint32 RecursionDepth)
+{
+	Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+	AutoRTFM::Open([&] {
+		Context.EnterVM([&] {
+			if (const FVRestValueProperty* VRestValueProp = CastField<FVRestValueProperty>(Property))
+			{
+				const Verse::VRestValue* RestValue = static_cast<const Verse::VRestValue*>(InValue);
+				RestValue->AppendToString(OutJSON, Context, Verse::EValueStringFormat::JSON, RecursionDepth + 1);
+			}
+			else if (const FVValueProperty* VValueProp = CastField<FVValueProperty>(Property))
+			{
+				const Verse::TWriteBarrier<Verse::VValue>* Value = static_cast<const Verse::TWriteBarrier<Verse::VValue>*>(InValue);
+				Value->Get().AppendToString(OutJSON, Context, Verse::EValueStringFormat::JSON, RecursionDepth + 1);
+			}
+			else if (const FVCellProperty* VCellProp = CastField<FVCellProperty>(Property))
+			{
+				const Verse::TWriteBarrier<Verse::VCell>* Cell = static_cast<const Verse::TWriteBarrier<Verse::VCell>*>(InValue);
+				Cell->Get()->AppendToString(OutJSON, Context, Verse::EValueStringFormat::JSON, RecursionDepth + 1);
+			}
+			else
+			{
+				V_DIE("Could not convert Verse property to string - Unknown property type!");
+			}
+		});
+	});
+}
+
+IMPLEMENT_FIELD(FVCellProperty)
 IMPLEMENT_FIELD(FVValueProperty)
 IMPLEMENT_FIELD(FVRestValueProperty)
 

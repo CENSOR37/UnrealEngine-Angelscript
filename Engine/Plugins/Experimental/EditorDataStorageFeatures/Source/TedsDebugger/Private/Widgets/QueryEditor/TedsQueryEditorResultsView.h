@@ -4,6 +4,7 @@
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Widgets/SCompoundWidget.h"
 
+
 class ISceneOutliner;
 class SSceneOutliner;
 class SHorizontalBox;
@@ -12,9 +13,14 @@ struct FTypedElementWidgetConstructor;
 namespace UE::Editor::DataStorage
 {
 	class STedsTableViewer;
-	class FQueryStackNode_RowView;
 	class FTedsTableViewerColumn;
 	class SRowDetails;
+	class IUiProvider;
+
+	namespace QueryStack
+	{
+		class FRowViewNode;
+	}
 
 	namespace Debug::QueryEditor
 	{
@@ -44,16 +50,18 @@ namespace UE::Editor::DataStorage
 			QueryHandle TableViewerQueryHandle = InvalidQueryHandle;
 
 			TArray<RowHandle> TableViewerRows;
-			// We have to keep a TSet copy because queries return duplicate rows sometimes and to have some form of sorted order for the rows for now
+			// We have to keep a TSet copy to have a sorted order for the rows for now
 			TSet<RowHandle> TableViewerRows_Set;
 			TSharedPtr<STedsTableViewer> TableViewer;
-			TSharedPtr<FQueryStackNode_RowView> RowQueryStack;
+			TSharedPtr<QueryStack::FRowViewNode> RowQueryStack;
 
 			// Custom column for the table viewer to display row handles
 			TSharedPtr<FTedsTableViewerColumn> RowHandleColumn;
 
 			// Widget that displays details of a row
 			TSharedPtr<SRowDetails> RowDetailsWidget;
+			
+			IUiProvider* UiProvider = nullptr;
 		};
 
 	} // namespace Debug::QueryEditor

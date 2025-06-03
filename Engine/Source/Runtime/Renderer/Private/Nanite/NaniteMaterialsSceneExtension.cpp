@@ -88,8 +88,6 @@ bool FMaterialsSceneExtension::ShouldCreateExtension(FScene& InScene)
 
 void FMaterialsSceneExtension::InitExtension(FScene& InScene)
 {
-	Scene = &InScene;
-
 	// Determine if we want to be initially enabled or disabled
 	const bool bNaniteEnabled = UseNanite(GetFeatureLevelShaderPlatform(InScene.GetFeatureLevel()));
 	SetEnabled(bNaniteEnabled);
@@ -100,7 +98,7 @@ ISceneExtensionUpdater* FMaterialsSceneExtension::CreateUpdater()
 	return new FUpdater(*this);
 }
 
-ISceneExtensionRenderer* FMaterialsSceneExtension::CreateRenderer()
+ISceneExtensionRenderer* FMaterialsSceneExtension::CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags)
 {
 	// We only need to create renderers when we're enabled
 	if (!IsEnabled())
@@ -108,7 +106,7 @@ ISceneExtensionRenderer* FMaterialsSceneExtension::CreateRenderer()
 		return nullptr;
 	}
 
-	return new FRenderer(*this);
+	return new FRenderer(InSceneRenderer, *this);
 }
 
 #if WITH_EDITOR
@@ -212,6 +210,8 @@ void FMaterialsSceneExtension::FinishMaterialBufferUpload(
 
 	const uint32 MinPrimitiveDataSize = PrimitiveData.GetMaxIndex() + 1;
 	const uint32 MinMaterialDataSize = MaterialBufferAllocator.GetMaxSize();
+
+	RDG_GPU_MASK_SCOPE(GraphBuilder, FRHIGPUMask::All());
 
 	if (MaterialUploader.IsValid())
 	{
@@ -322,7 +322,7 @@ void FMaterialsSceneExtension::PostBuildNaniteShadingCommands(
 	TaskHandles[UpdateDebugViewModeTask] = GraphBuilder.AddSetupTask(
 		[this, BuildDependency]
 		{
-			const FNaniteShadingCommands& ShadingCommands = Scene->NaniteShadingCommands[ENaniteMeshPass::BasePass];
+			const FNaniteShadingCommands& ShadingCommands = Scene.NaniteShadingCommands[ENaniteMeshPass::BasePass];
 			check(BuildDependency.IsCompleted());
 
 			DebugViewData.SetNumZeroed(ShadingCommands.MaxShadingBin + 1u);
@@ -380,7 +380,7 @@ void FMaterialsSceneExtension::FUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilde
 	SceneData->FinishMaterialBufferUpload(GraphBuilder);
 
 	// Update whether or not we are enabled based on in Nanite is enabled
-	const bool bNaniteEnabled = UseNanite(GetFeatureLevelShaderPlatform(SceneData->Scene->GetFeatureLevel()));
+	const bool bNaniteEnabled = UseNanite(GetFeatureLevelShaderPlatform(SceneData->Scene.GetFeatureLevel()));
 	SceneData->SetEnabled(bNaniteEnabled);
 
 	if (!SceneData->IsEnabled())
@@ -629,7 +629,7 @@ void FMaterialsSceneExtension::FUpdater::PostCacheNaniteMaterialBins(
 			{
 				SceneData->TaskHandles[FreeBufferSpaceTask],
 				SceneData->TaskHandles[InitPrimitiveDataTask],
-				SceneData->Scene->GetCacheNaniteMaterialBinsTask()
+				SceneData->Scene.GetCacheNaniteMaterialBinsTask()
 			}
 		),
 		UE::Tasks::ETaskPriority::Normal,

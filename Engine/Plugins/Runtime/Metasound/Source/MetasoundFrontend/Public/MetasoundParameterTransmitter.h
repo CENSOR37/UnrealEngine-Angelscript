@@ -11,6 +11,8 @@
 #include "MetasoundPrimitives.h"
 #include "MetasoundRouter.h"
 
+#define UE_API METASOUNDFRONTEND_API
+
 struct FMetasoundFrontendLiteral;
 
 namespace Metasound
@@ -33,7 +35,7 @@ namespace Metasound
 	 * be safely ushered across thread boundaries in scenarios where the instance
 	 * transmitter and metasound instance live on different threads. 
 	 */
-	class METASOUNDFRONTEND_API FMetaSoundParameterTransmitter : public Audio::FParameterTransmitterBase
+	class FMetaSoundParameterTransmitter : public Audio::FParameterTransmitterBase
 	{
 		FMetaSoundParameterTransmitter(const FMetaSoundParameterTransmitter&) = delete;
 		FMetaSoundParameterTransmitter& operator=(const FMetaSoundParameterTransmitter&) = delete;
@@ -86,18 +88,6 @@ namespace Metasound
 			/** Shared queue used to communicate with running MetaSound instance. */
 			TSharedPtr<TSpscQueue<FParameter>> DataChannel;
 
-			UE_DEPRECATED(5.3, "This constructor is deprecated and will be removed.")
-			FInitParams(const FOperatorSettings& InSettings, uint64 InInstanceID, TArray<FAudioParameter>&& InDefaultParams, const TArray<FSendInfo>& InInfos=TArray<FSendInfo>())
-			: OperatorSettings(InSettings)
-			, InstanceID(InInstanceID)
-			, DefaultParams(MoveTemp(InDefaultParams))
-			{
-				for (const FSendInfo& SendInfo : InInfos)
-				{
-					ValidParameterNames.Add(SendInfo.ParameterName);
-				}
-			}
-
 			FInitParams(const FOperatorSettings& InSettings, uint64 InInstanceID, TArray<FAudioParameter>&& InDefaultParams, TArray<FName>&& InValidParameterNames, TSharedPtr<TSpscQueue<FParameter>> InDataChannel)
 			: OperatorSettings(InSettings)
 			, InstanceID(InInstanceID)
@@ -110,27 +100,23 @@ namespace Metasound
 
 		/** Creates a unique send address using the given MetaSound environment. */
 		UE_DEPRECATED(5.3, "This function is no longer used. Send addresses are no longer used when communicating with MetaSound inputs")
-		static FSendAddress CreateSendAddressFromEnvironment(const FMetasoundEnvironment& InEnvironment, const FVertexName& InVertexName, const FName& InTypeName);
+		static UE_API FSendAddress CreateSendAddressFromEnvironment(const FMetasoundEnvironment& InEnvironment, const FVertexName& InVertexName, const FName& InTypeName);
 		
 		/** Creates a unique send address using the given InstanceID. */
 		UE_DEPRECATED(5.3, "This function is no longer used. Send addresses are no longer used when communicating with MetaSound inputs")
-		static FSendAddress CreateSendAddressFromInstanceID(uint64 InInstanceID, const FVertexName& InVertexName, const FName& InTypeName);
+		static UE_API FSendAddress CreateSendAddressFromInstanceID(uint64 InInstanceID, const FVertexName& InVertexName, const FName& InTypeName);
 
-		FMetaSoundParameterTransmitter(FMetaSoundParameterTransmitter::FInitParams&& InInitParams);
+		UE_API FMetaSoundParameterTransmitter(FMetaSoundParameterTransmitter::FInitParams&& InInitParams);
 		virtual ~FMetaSoundParameterTransmitter() = default;
 
-
-		UE_DEPRECATED(5.2, "Use ResetParameters() or OnDeleteActiveSound() instead depending on use case.")
-		bool Reset() override;
-		
-		void AddAvailableParameter(FName InName);
-		void RemoveAvailableParameter(FName InName);
+		UE_API void AddAvailableParameter(FName InName);
+		UE_API void RemoveAvailableParameter(FName InName);
 
 		/** Sets parameters using array of AudioParameter structs
 		 *
 		 * @param InParameter - Parameter to set.
 		 */
-		virtual bool SetParameters(TArray<FAudioParameter>&& InParameters) override;
+		UE_API virtual bool SetParameters(TArray<FAudioParameter>&& InParameters) override;
 
 		/** Set a parameter using a literal.
 		 *
@@ -139,7 +125,7 @@ namespace Metasound
 		 *
 		 * @return true on success, false on failure. 
 		 */
-		bool SetParameterWithLiteral(FName InParameterName, const FLiteral& InValue);
+		UE_API bool SetParameterWithLiteral(FName InParameterName, const FLiteral& InValue);
 
 	private:
 		/** Set parameters when virtualized
@@ -148,7 +134,7 @@ namespace Metasound
 		 *	(trigger parameters are removed on virtualized sounds 
 		 *	and parameters are not actually set on the MetaSound until realization)
 		 */
-		bool SetVirtualizedParameters(TArray<FAudioParameter>&& InParameters);
+		UE_API bool SetVirtualizedParameters(TArray<FAudioParameter>&& InParameters);
 
 		uint64 InstanceID;
 		FName DebugMetaSoundName;
@@ -156,3 +142,5 @@ namespace Metasound
 		TSharedPtr<TSpscQueue<FParameter>> DataChannel;
 	};
 }
+
+#undef UE_API

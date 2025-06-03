@@ -24,15 +24,11 @@ struct FNormalMapImage
 
 
 // declares FDataNormalMapImage, FNormalMapImageInput, FNormalMapImageOutput, FNormalMapImageSourceNode
-GEOMETRYFLOW_DECLARE_BASIC_TYPES(NormalMapImage, FNormalMapImage, (int)EMeshProcessingDataTypes::NormalMapImage)
-
+// @todo - serialize, or reconsider this node as just being some form of graph output.
+GEOMETRYFLOW_DECLARE_BASIC_TYPES_NULL_SERIALIZE(NormalMapImage, FNormalMapImage, (int)EMeshProcessingDataTypes::NormalMapImage, 1)
 
 
 
 
 }	// end namespace GeometryFlow
 }	// end namespace UE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "GeometryFlowMovableData.h"
-#endif

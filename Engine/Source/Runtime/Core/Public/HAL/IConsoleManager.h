@@ -129,6 +129,9 @@ enum EConsoleVariableFlags
 	// Similar to ECVF_Set_NoSinkCall_Unsafe, but this will do nothing but set the cvar, and push updates to render thread, no changing flags, no sinks, etc
 	ECVF_Set_SetOnly_Unsafe = 		0x00020000,
 
+	// When this is set, this will stomp on existing tagged array type values in place, instead of adding to the end of the array
+	ECVF_Set_ReplaceExistingTag =	0x00040000,
+
 	// ------------------------------------------------
 
 	/* to get some history of where the last value was set by ( useful for track down why a cvar is in a specific state */
@@ -138,7 +141,7 @@ enum EConsoleVariableFlags
 
 	// Lowest priority (default after console variable creation)
 	ECVF_SetByConstructor =			0x00000000,
-	// Set by scalability groups from Scalability.ini (lower priority than game settings so it's easier to override partially)
+	// Set by scalability groups from Scalability.ini (lower priority than game settings so it's easier to override partially). THIS IS AN ARRAY TYPE
 	ECVF_SetByScalability =			0x01000000,
 	// Default priority for engine-level game user settings, platform-specific settings will override this
 	ECVF_SetByGameSetting =			0x02000000,
@@ -148,7 +151,7 @@ enum EConsoleVariableFlags
 	ECVF_SetBySystemSettingsIni =	0x04000000,
 	// Dyanmically loaded/unloaded plugins, used with the History concept to restore cvars on plugin unload. THIS IS AN ARRAY TYPE meaning multiple vales with this SetBy are stored in the history.
 	ECVF_SetByPluginLowPriority =	0x05000000,
-	// Per device settings using the DeviceProfiles.ini hierarchy (e.g. specific iOS device, higher priority than per project to do device specific settings)
+	// Per device settings using the DeviceProfiles.ini hierarchy (e.g. specific iOS device, higher priority than per project to do device specific settings). THIS IS AN ARRAY TYPE
 	ECVF_SetByDeviceProfile =		0x06000000,
 	// Dyanmically loaded/unloaded plugins, used with the History concept to restore cvars on plugin unload. THIS IS AN ARRAY TYPE meaning multiple vales with this SetBy are stored in the history.
 	ECVF_SetByPluginHighPriority =	0x07000000,
@@ -196,6 +199,20 @@ extern CORE_API const TCHAR* GetConsoleVariableSetByName(EConsoleVariableFlags C
 /** Inverse of GetConsoleVariableSetByName() */
 extern CORE_API EConsoleVariableFlags GetConsoleVariableSetByValue(const TCHAR* SetByName);
 
+namespace ConsoleVariablePlatformMapping
+{
+	// Store a mapping from EShaderPlatform (as int) to a Platform that is currently cooking for that ShaderPlatform
+	CORE_API void RegisterShaderPlatformToPlatformMapping(int ShaderPlatform, FName PlatformName);
+	// Store a mapping from Platform to a DevicveProfile that is currently being used when cooking for that Platform
+	CORE_API void RegisterPlatformToDeviceProfileMapping(FName PlatformName, FName DeviceProfileName);
+
+	// Receives the mapping previously set with RegisterShaderPlatformToPlatformMapping
+	// Returns NAME_None if no mapping exists
+	CORE_API FName GetShaderPlatformToPlatformMapping(int ShaderPlatform);
+	// Receives the mapping previously set with RegisterPlatformToDeviceProfileMapping
+	// Returns NAME_None if no mapping exists
+	CORE_API FName GetPlatformToDeviceProfileMapping(FName PlatformName);
+}
 
 class IConsoleVariable;
 
@@ -500,6 +517,20 @@ public:
 		return false;
 	}
 
+	/**
+	 * If IsShadowObject() returns true, this function will return the "real" variable the shadow cvar is shadowing. Generally not needed,
+	 * as most functions (like GetInt, Set, etc) will operate on the real variable already
+	 */
+	virtual IConsoleObject* GetShadowedObject() const
+	{
+		return nullptr;
+	}
+
+	virtual bool IsDeprecated() const
+	{
+		return false;
+	}
+
 private: // -----------------------------------------
 
 #if TRACK_CONSOLE_FIND_COUNT
@@ -553,19 +584,19 @@ public:
 	virtual FString GetString() const = 0;
 
 	/** Generic versions for templated code */
-	void GetValue(int32& OutIntValue)
+	void GetValue(int32& OutIntValue) const
 	{
 		OutIntValue = GetInt();
 	}
-	void GetValue(bool& OutBoolValue)
+	void GetValue(bool& OutBoolValue) const
 	{
 		OutBoolValue = GetBool();
 	}
-	void GetValue(float& OutFloatValue)
+	void GetValue(float& OutFloatValue) const
 	{
 		OutFloatValue = GetFloat();
 	}
-	void GetValue(FString& OutStringValue)
+	void GetValue(FString& OutStringValue) const
 	{
 		OutStringValue = GetString();
 	}
@@ -703,6 +734,7 @@ struct IConsoleThreadPropagation
 	virtual void OnCVarChange(float& Dest, float NewValue) = 0;
 	virtual void OnCVarChange(bool& Dest, bool NewValue) = 0;
 	virtual void OnCVarChange(FString& Dest, const FString& NewValue) = 0;
+	virtual void OnCVarChange(FName& Dest, const FName& NewValue) = 0;
 };
 
 /**
@@ -911,6 +943,13 @@ struct IConsoleManager
 	*/
 	virtual IConsoleVariable* RegisterConsoleVariableRef(const TCHAR* Name, FString& RefValue, const TCHAR* Help, uint32 Flags = ECVF_Default) = 0;
 	/**
+	* Create a reference to a name console variable
+	* @param Name must not be 0
+	* @param Help must not be 0
+	* @param Flags bitmask combined from EConsoleVariableFlags
+	*/
+	virtual IConsoleVariable* RegisterConsoleVariableRef(const TCHAR* Name, FName& RefValue, const TCHAR* Help, uint32 Flags = ECVF_Default) = 0;
+	/**
 	 * Create a reference to a show flag variable
 	 * @param CVarName must not be 0, e.g. "Show.PostProcessing"
 	 * @param FlagName must not be 0, e.g. "PostProcessing"
@@ -1059,7 +1098,7 @@ struct IConsoleManager
 
 	/**
 	 * Lookup the name of a console object by its pointer 
-	 * @param Object to lookup
+	 * @param Object to lookup. Must not be null.
 	 * @return Name of the object, or an empty string if the object can't be found
 	 */
 	virtual FString FindConsoleObjectName(const IConsoleObject* Obj) const = 0;
@@ -1183,6 +1222,12 @@ struct IConsoleManager
 	virtual void PreviewPlatformCVars(FName PlatformName, const FString& DeviceProfileName, FName PreviewModeTag) = 0;
 
 	/**
+	 * Applies the cvars from the platform/DeviceProfile pair (can be blank to use the platform's named DP) and sets at the given SetBy priority, with the PreviewModeTag
+	 * to be unset later. RequiredFlags must be present ont he CVar to be set, unless DisallowedFlags is present, then it will not set it
+	 */
+	virtual void StompPlatformCVars(FName PlatformName, const FString& DeviceProfileName, FName Tag, EConsoleVariableFlags SetBy, EConsoleVariableFlags RequiredFlags, EConsoleVariableFlags DisallowedFlags) = 0;
+
+	/**
 	 * Empties the cache for the given Platform/DP for all CVars. If using NAME_None for Platofrm, this will wipe every cached platform/DP value. If DeviceProfileName
 	 * is empty, it will use the PlatfomName as the DeviceProfile name
 	 */
@@ -1196,7 +1241,12 @@ struct IConsoleManager
 	  * @param Priority If set, then the internal search for CVars is restricted to this SetBy. This is an optimization, only to be used if you _know_ that all CVars set with this tag were set at this priority. Any other priorites cannot be unset
 	 */
 	virtual void UnsetAllConsoleVariablesWithTag(FName Tag, EConsoleVariableFlags Priority=ECVF_SetByMask) = 0;
-	
+
+	/**
+	* Add, replace, or remove cvars to match the passed in cvars
+	*/
+	virtual void BatchUpdateTag(FName Tag, const TMap<FName, FString>& CVarsAndValues) = 0;
+
 	virtual FConsoleVariableMulticastDelegate& OnCVarUnregistered() = 0;
 	virtual FConsoleObjectWithNameMulticastDelegate& OnConsoleObjectUnregistered() = 0;
 
@@ -1211,6 +1261,34 @@ private:
 	static CORE_API void SetupSingleton();
 };
 
+
+/**
+ * Utility class to modify a console variable's value for a certain scope and restore it to its previous value afterwards.
+ * Type parameter may be any supported by IConsoleVariable::GetValue, i.e. bool, int32, float, FString.
+ */
+template <typename T>
+struct TGuardConsoleVariable
+{
+	T PreviousValue;
+	IConsoleVariable* ConsoleVariable;
+
+	TGuardConsoleVariable(const TCHAR* ConsoleVariableName, const T& NewValue)
+		: ConsoleVariable(IConsoleManager::Get().FindConsoleVariable(ConsoleVariableName))
+	{
+		if (ensureMsgf(ConsoleVariable, TEXT("TGuardConsoleVariable: Trying to set console variable \"%s\" but it doesn't exist"), ConsoleVariableName))
+		{
+			ConsoleVariable->GetValue(PreviousValue);
+			ConsoleVariable->Set(NewValue);
+		}
+	}
+	~TGuardConsoleVariable()
+	{
+		if (ConsoleVariable)
+		{
+			ConsoleVariable->Set(PreviousValue);
+		}
+	}
+};
 
 /**
  * auto registering console variable sinks (register a callback function that is called when ever a cvar is changes by the user, changes are grouped and happen in specific engine spots during the frame/main loop)
@@ -1474,6 +1552,17 @@ public:
 	}
 
 	/**
+	 * Create a reference to a FName console variable
+	 * @param Name must not be 0
+	 * @param Help must not be 0
+	 * @param Flags bitmask combined from EConsoleVariableFlags
+	 */
+	FAutoConsoleVariableRef(const TCHAR* Name, FName& RefValue, const TCHAR* Help, uint32 Flags = ECVF_Default)
+		: FAutoConsoleObject(IConsoleManager::Get().RegisterConsoleVariableRef(Name, RefValue, Help, Flags))
+	{
+	}
+
+	/**
 	 * Create a reference to a int console variable
 	 * @param Name must not be 0
 	 * @param Help must not be 0
@@ -1664,14 +1753,9 @@ template <class T>
 class TAutoConsoleVariable : public FAutoConsoleObject
 {
 public:
-	/**
-	 * Create a float, int or string console variable
-	 * @param Name must not be 0
-	 * @param Help must not be 0
-	 * @param Flags bitmask combined from EConsoleVariableFlags
-	 */
-	TAutoConsoleVariable(const TCHAR* Name, const T& DefaultValue, const TCHAR* Help, uint32 Flags = ECVF_Default)
-		: FAutoConsoleObject(IConsoleManager::Get().RegisterConsoleVariable(Name, DefaultValue, Help, Flags)) 
+
+	TAutoConsoleVariable(IConsoleVariable* ExistingObject)
+		: FAutoConsoleObject(ExistingObject)
 	{
 		if constexpr (std::is_same_v<T, bool>)
 		{
@@ -1693,6 +1777,17 @@ public:
 		{
 			static_assert(sizeof(T) == 0, "Not supported");
 		}
+	}
+
+	/**
+	 * Create a float, int or string console variable
+	 * @param Name must not be 0
+	 * @param Help must not be 0
+	 * @param Flags bitmask combined from EConsoleVariableFlags
+	 */
+	TAutoConsoleVariable(const TCHAR* Name, const T& DefaultValue, const TCHAR* Help, uint32 Flags = ECVF_Default)
+		: TAutoConsoleVariable(IConsoleManager::Get().RegisterConsoleVariable(Name, DefaultValue, Help, Flags))
+	{
 	}
 
 	/**
@@ -2141,29 +2236,31 @@ enum class EShadowCVarBehavior : uint8
 };
 
 /**
- * A class that can be used to shadow a CVar, where both are valid to use. To deprecate a CVar, it's suggested to use the FAutoConsoleVariableDeprecated class below
+ * A class that can be used to shadow (alias) a CVar, where both names are valid to use.
+ * To deprecate a CVar, use FAutoConsoleVariableDeprecated.
+ * To deprecate a CCmd, use FAutoConsoleCommandDeprecated.
  * 
- * FAutoConsoleVariableShadow ShadowCVar(TEXT("r.newname"), TEXT("r.oldname"));
+ * FAutoConsoleVariableShadow ShadowCVar(TEXT("r.oldname"), TEXT("r.newname"));
  * 
  */
 class FAutoConsoleVariableShadow
 {
 public:
 
-		/**
-		 * @param Name The name of this cvar
-		 * @param CVarToShadow The name of the existing cvar that this one will shadow
-		 * @param LookupFailureBehavior How to handle failure of looking up the CVarToShadow name - defaults to ensure
-		 */
-		CORE_API FAutoConsoleVariableShadow(const TCHAR* Name, const TCHAR* CVarToShadow, EShadowCVarBehavior LookupFailureBehavior=EShadowCVarBehavior::Ensure);
+	/**
+	 * @param Name The name of this cvar
+	 * @param CVarToShadow The name of the existing cvar that this one will shadow
+	 * @param LookupFailureBehavior How to handle failure of looking up the CVarToShadow name - defaults to ensure
+	 */
+	CORE_API FAutoConsoleVariableShadow(const TCHAR* Name, const TCHAR* CVarToShadow, EShadowCVarBehavior LookupFailureBehavior = EShadowCVarBehavior::Ensure);
 };
 
 /**
  * A class that can be used to deprecate a CVar - rename your existing CVar to the new name, then
  * create a shadow of it with the old name with something like this:
  *
- * FAutoConsoleVariableDeprecated ShadowCVar(TEXT("r.newname"), TEXT("r.oldname"), TEXT("5.5"));
- * FAutoConsoleVariableDeprecated ShadowCVar(TEXT("r.newname"), TEXT("r.oldname"), TEXT("5.5"), EShadowCVarBehavior::Assert);
+ * FAutoConsoleVariableDeprecated ShadowCVar(TEXT("r.oldname"), TEXT("r.newname"), TEXT("5.5"));
+ * FAutoConsoleVariableDeprecated ShadowCVar(TEXT("r.oldname"), TEXT("r.newname"), TEXT("5.5"), EShadowCVarBehavior::Assert);
  *
  */
 class FAutoConsoleVariableDeprecated
@@ -2175,8 +2272,9 @@ public:
 	 * @param DeprecatedAtVersion THe first UE version when this was deprecated
 	 * @param UsageBehavior How to handle uses of the shadowed cvar by the deprecated name - defaults to ensure
 	 * @param LookupFailureBehavior How to handle failure of looking up the CVarToShadow name - defaults to ensure
+	 * @param DeprecationMessage Optional deprecation message - defaults to empty, auto-generated.
 	 */
-	CORE_API FAutoConsoleVariableDeprecated(const TCHAR* Name, const TCHAR* CVarToShadow, const TCHAR* DeprecatedAtVersion, EShadowCVarBehavior UsageBehavior=EShadowCVarBehavior::Ensure, EShadowCVarBehavior LookupFailureBehavior = EShadowCVarBehavior::Ensure);
+	CORE_API FAutoConsoleVariableDeprecated(const TCHAR* Name, const TCHAR* CVarToShadow, const TCHAR* DeprecatedAtVersion, EShadowCVarBehavior UsageBehavior=EShadowCVarBehavior::Ensure, EShadowCVarBehavior LookupFailureBehavior = EShadowCVarBehavior::Ensure, const TCHAR* DeprecationMessage = TEXT(""));
 };
 
 /**
@@ -2191,9 +2289,22 @@ public:
 	 * @param DeprecatedAtVersion THe first UE version when this was deprecated
 	 * @param UsageBehavior How to handle uses of the shadowed cvar by the deprecated name - defaults to ensure
 	 * @param LookupFailureBehavior How to handle failure of looking up the CVarToShadow name - defaults to ensure
+	 * @param DeprecationMessage Optional deprecation message - defaults to empty, auto-generated.
 	 */
-	CORE_API FAutoConsoleCommandDeprecated(const TCHAR* Name, const TCHAR* CVarToShadow, const TCHAR* DeprecatedAtVersion, EShadowCVarBehavior UsageBehavior = EShadowCVarBehavior::Ensure, EShadowCVarBehavior LookupFailureBehavior = EShadowCVarBehavior::Ensure);
+	CORE_API FAutoConsoleCommandDeprecated(const TCHAR* Name, const TCHAR* CVarToShadow, const TCHAR* DeprecatedAtVersion, EShadowCVarBehavior UsageBehavior = EShadowCVarBehavior::Ensure, EShadowCVarBehavior LookupFailureBehavior = EShadowCVarBehavior::Ensure, const TCHAR* DeprecationMessage = TEXT(""));
 };
+
+
+/**
+ * A class to create a ranged console variable. The min and max can be changed with <name>.min and <name.max>
+ */
+template<typename T>
+class TAutoRangedConsoleVariable : public TAutoConsoleVariable<T>
+{
+public:
+	CORE_API TAutoRangedConsoleVariable(const TCHAR* Name, T DefaultValue, T MinValue, T MaxValue, const TCHAR* Help, uint32 Flags = ECVF_Default, IConsoleVariable* Parent = nullptr);
+};
+
 
 CORE_API DECLARE_LOG_CATEGORY_EXTERN(LogConsoleResponse, Log, All);
 

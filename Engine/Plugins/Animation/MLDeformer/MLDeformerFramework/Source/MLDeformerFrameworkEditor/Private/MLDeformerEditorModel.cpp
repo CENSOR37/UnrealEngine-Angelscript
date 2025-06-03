@@ -52,6 +52,7 @@
 #include "Slate/SceneViewport.h"
 #include "Rendering/SkeletalMeshLODModel.h"
 #include "Async/ParallelFor.h"
+#include "Misc/TransactionObjectEvent.h"
 
 #define LOCTEXT_NAMESPACE "MLDeformerEditorModel"
 
@@ -72,6 +73,21 @@ namespace UE::MLDeformer
 		if (PostEditPropertyDelegateHandle.IsValid())
 		{
 			Model->OnPostEditChangeProperty().Remove(PostEditPropertyDelegateHandle);
+		}
+
+		if (PreEditUndoDelegateHandle.IsValid())
+		{
+			Model->OnPreEditUndo().Remove(PreEditUndoDelegateHandle);
+		}
+
+		if (PostEditUndoDelegateHandle.IsValid())
+		{
+			Model->OnPostEditUndo().Remove(PostEditUndoDelegateHandle);
+		}
+
+		if (PostTransactedDelegateHandle.IsValid())
+		{
+			Model->OnPostTransacted().Remove(PostTransactedDelegateHandle);
 		}
 
 		ClearWorld();
@@ -106,8 +122,11 @@ namespace UE::MLDeformer
 		WorkingRange = TRange<double>(0.0, 100.0);
 		PlaybackRange = TRange<double>(0.0, 100.0);
 
-		// Start listening to property changes in the ML Deformer model.
+		// Start listening to property changes and transactions to the ML Deformer model.
 		PostEditPropertyDelegateHandle = Model->OnPostEditChangeProperty().AddRaw(this, &FMLDeformerEditorModel::OnPostEditChangeProperty);
+		PostTransactedDelegateHandle = Model->OnPostTransacted().AddRaw(this, &FMLDeformerEditorModel::OnPostTransacted);
+		PreEditUndoDelegateHandle = Model->OnPreEditUndo().AddRaw(this, &FMLDeformerEditorModel::OnPreEditUndo);
+		PostEditUndoDelegateHandle = Model->OnPostEditUndo().AddRaw(this, &FMLDeformerEditorModel::OnPostEditUndo);
 
 		// Start listening for object modified and object property changed events.
 		// We use this to trigger reinits of the UI and components, when one of our input assets got modified (by property changes, or reimports, etc).
@@ -126,6 +145,7 @@ namespace UE::MLDeformer
 
 		UpdateLODMappings();
 		UpdateTrainingDeviceList();
+		UpdateEditorInputInfo();
 	}
 
 	void FMLDeformerEditorModel::UpdateVertexAttributeNames()
@@ -969,13 +989,17 @@ namespace UE::MLDeformer
 	{
 		CurrentTrainingFrame = -1;
 		UpdateTimelineTrainingAnimList();
+
 		Editor->UpdateTimeSliderRange();
 		Model->UpdateCachedNumVertices();
+
 		UpdateActorVisibility();
 		UpdateNumTrainingFrames();
 		UpdateDeformerGraph();
 		RefreshMLDeformerComponents();
+		
 		CreateSamplers();
+		UpdateEditorInputInfo();
 		UpdateIsReadyForTrainingState();
 
 		const int32 TrainingFrame = Model->GetVizSettings()->GetTrainingFrameNumber();
@@ -984,7 +1008,6 @@ namespace UE::MLDeformer
 		const int32 TestFrame = Model->GetVizSettings()->GetTestingFrameNumber();
 		SetTestFrame(TestFrame, false);
 
-		UpdateEditorInputInfo();
 		CheckTrainingDataFrameChanged();
 	}
 
@@ -1162,6 +1185,8 @@ namespace UE::MLDeformer
 			return;
 		}
 
+		const bool bPropertyValueSetOrResetToDefault = (PropertyChangedEvent.ChangeType & EPropertyChangeType::ValueSet) || (PropertyChangedEvent.ChangeType & EPropertyChangeType::ResetToDefault);
+
 		// When we change one of these properties below, restart animations etc.
 		if (Property->GetFName() == UMLDeformerModel::GetSkeletalMeshPropertyName())
 		{
@@ -1170,7 +1195,7 @@ namespace UE::MLDeformer
 			SetResamplingInputOutputsNeeded(true);
 			Model->InitVertexMap();
 			Model->InitGPUData();
-			UpdateDeformerGraph();
+			SampleDeltas();
 			if (GetEditor())
 			{
 				GetEditor()->ZoomOnActors();
@@ -1219,7 +1244,7 @@ namespace UE::MLDeformer
 		}
 		else if (Property->GetFName() == GET_MEMBER_NAME_CHECKED(FMLDeformerCompareActor, DeformerAsset))
 		{
-			if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ValueSet)
+			if (bPropertyValueSetOrResetToDefault)
 			{
 				TriggerInputAssetChanged(true);
 				UpdateActorVisibility();
@@ -1228,7 +1253,7 @@ namespace UE::MLDeformer
 		}
 		else if (Property->GetFName() == GET_MEMBER_NAME_CHECKED(FMLDeformerCompareActor, Name))
 		{
-			if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ValueSet)
+			if (bPropertyValueSetOrResetToDefault)
 			{
 				UpdateCompareActorLabels();
 			}
@@ -1236,7 +1261,7 @@ namespace UE::MLDeformer
 		else
 		if (Property->GetFName() == UMLDeformerModel::GetAlignmentTransformPropertyName())
 		{
-			if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ValueSet)
+			if (bPropertyValueSetOrResetToDefault)
 			{
 				SetResamplingInputOutputsNeeded(true);
 				SampleDeltas();
@@ -1244,8 +1269,9 @@ namespace UE::MLDeformer
 		}
 		else if (Property->GetFName() == UMLDeformerModel::GetMaxTrainingFramesPropertyName())
 		{
-			TriggerInputAssetChanged();
+			UpdateNumTrainingFrames();
 			SetResamplingInputOutputsNeeded(true);
+			GetEditor()->GetModelDetailsView()->ForceRefresh();
 		}
 		else
 		if (Property->GetFName() == UMLDeformerModel::GetBoneIncludeListPropertyName() ||
@@ -1257,7 +1283,7 @@ namespace UE::MLDeformer
 		}
 		else if (Property->GetFName() == UMLDeformerModel::GetMaxNumLODsPropertyName())
 		{
-			if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ValueSet)
+			if (bPropertyValueSetOrResetToDefault)
 			{
 				OnMaxNumLODsChanged();
 			}
@@ -1307,6 +1333,18 @@ namespace UE::MLDeformer
 			UpdateDeformerGraph();
 			GetEditor()->GetVizSettingsDetailsView()->ForceRefresh();
 			GetEditor()->GetModelDetailsView()->ForceRefresh();
+		}
+	}
+
+	void FMLDeformerEditorModel::OnPostTransacted(const FTransactionObjectEvent& Event)
+	{
+		const TArray<FName>& PropertiesChanged = Event.GetChangedProperties();
+		for (const FName Name : PropertiesChanged)
+		{
+			if (Event.GetEventType() == ETransactionObjectEventType::UndoRedo)
+			{
+				BroadcastPropertyChanged(Name);
+			}
 		}
 	}
 
@@ -1729,13 +1767,29 @@ namespace UE::MLDeformer
 		}
 
 		check(Model->GetSkeletalMesh());
-		USkeleton* Skeleton = Model->GetSkeletalMesh()->GetSkeleton();
+
+		TArray<FName> CurveList;
+		if (Model->GetSkeletalMesh()->GetSkeleton())
+		{
+			Model->GetSkeletalMesh()->GetSkeleton()->GetCurveMetaDataNames(CurveList);
+		}
+
+		const UAnimCurveMetaData* SkelMeshCurveData = Model->GetSkeletalMesh()->GetAssetUserData<UAnimCurveMetaData>();
+		if (SkelMeshCurveData)
+		{
+			TArray<FName> SkelMeshCurveNames;
+			SkelMeshCurveData->GetCurveMetaDataNames(SkelMeshCurveNames);
+			for (const FName CurveName : SkelMeshCurveNames)
+			{
+				CurveList.AddUnique(CurveName);
+			}
+		}
+		
+		const USkeleton* Skeleton = Model->GetSkeletalMesh()->GetSkeleton();
 		check(Skeleton);
 
 		TArray<FName> AnimatedCurveList;
-		TArray<FName> SkeletonCurveNames;
-		Skeleton->GetCurveMetaDataNames(SkeletonCurveNames);
-		for (const FName SkeletonCurveName : SkeletonCurveNames)
+		for (const FName SkeletonCurveName : CurveList)
 		{
 			const TArray<FFloatCurve>& AnimCurves = DataModel->GetFloatCurves();
 			for (const FFloatCurve& AnimCurve : AnimCurves)
@@ -1762,10 +1816,10 @@ namespace UE::MLDeformer
 			}
 		}
 
-		TArray<FMLDeformerCurveReference>& CurveList = Model->GetCurveIncludeList();
+		TArray<FMLDeformerCurveReference>& CurveIncludeList = Model->GetCurveIncludeList();
 		for (const FName CurveName : AnimatedCurveList)
 		{
-			CurveList.AddUnique(FMLDeformerCurveReference(CurveName));
+			CurveIncludeList.AddUnique(FMLDeformerCurveReference(CurveName));
 		}
 	}
 
@@ -1903,7 +1957,7 @@ namespace UE::MLDeformer
 		{
 			const TArray<float>& VertexDeltas = Sampler->GetVertexDeltas();
 			const TArray<FVector3f>& LinearSkinnedPositions = Sampler->GetSkinnedVertexPositions();
-			bool bDrawDeltas = (VizSettings->GetDrawVertexDeltas() && (VertexDeltas.Num() / 3) == LinearSkinnedPositions.Num());
+			bool bDrawDeltas = VizSettings->GetDrawVertexDeltas();
 
 			// Disable drawing deltas when we're playing the training anim sequence, as that can get too slow.
 			const FMLDeformerEditorActor* BaseActor = FindEditorActor(ActorID_Train_Base);
@@ -1912,8 +1966,15 @@ namespace UE::MLDeformer
 				bDrawDeltas &= !BaseActor->IsPlaying();
 			}
 
-			// Draw the deltas for the current frame.
 			USkeletalMesh* SkelMesh = Model->GetSkeletalMesh();
+			if (bDrawDeltas && Sampler->GetVertexDeltas().IsEmpty() && Model->GetSkeletalMesh() && SkelMesh->GetImportedModel())
+			{
+				SampleDeltas();
+			}
+
+			bDrawDeltas &= ((VertexDeltas.Num() / 3) == LinearSkinnedPositions.Num());
+
+			// Draw the deltas for the current frame.
 			if (bDrawDeltas && Model->GetSkeletalMesh() && SkelMesh->GetImportedModel() && !IsScrubbingTimeline())
 			{
 				const FLinearColor DeltasColor = FMLDeformerEditorStyle::Get().GetColor("MLDeformer.Deltas.Color");
@@ -2109,14 +2170,37 @@ namespace UE::MLDeformer
 	void FMLDeformerEditorModel::CreateHeatMapDeformerGraph()
 	{
 		const FString HeatMapDeformerPath = GetHeatMapDeformerGraphPath();
-		UObject* DeformerObject = StaticLoadObject(UMeshDeformer::StaticClass(), nullptr, *HeatMapDeformerPath);
-		HeatMapDeformerGraph = Cast<UMeshDeformer>(DeformerObject);
+		if (!HeatMapDeformerPath.IsEmpty())
+		{
+			UObject* DeformerObject = StaticLoadObject(UMeshDeformer::StaticClass(), nullptr, *HeatMapDeformerPath);
+			HeatMapDeformerGraph = Cast<UMeshDeformer>(DeformerObject);
+		}
+		else
+		{
+			HeatMapDeformerGraph = nullptr;
+		}
+
+		const FString HeatMapDeformerDualQuatPath = GetHeatMapDeformerGraphDualQuatPath();
+		if (!HeatMapDeformerDualQuatPath.IsEmpty())
+		{
+			UObject* DeformerObjectDualQuat = StaticLoadObject(UMeshDeformer::StaticClass(), nullptr, *HeatMapDeformerDualQuatPath);
+			HeatMapDeformerGraphDualQuat = Cast<UMeshDeformer>(DeformerObjectDualQuat);
+		}
+		else
+		{
+			HeatMapDeformerGraphDualQuat = nullptr;
+		}
 	}
 
 	void FMLDeformerEditorModel::CreateHeatMapAssets()
 	{
 		CreateHeatMapMaterial();
 		CreateHeatMapDeformerGraph();
+	}
+
+	UMeshDeformer* FMLDeformerEditorModel::GetActiveHeatMapDeformer() const
+	{
+		return HeatMapDeformerGraph;
 	}
 
 	void FMLDeformerEditorModel::SetHeatMapMaterialEnabled(bool bEnabled)
@@ -2209,7 +2293,7 @@ namespace UE::MLDeformer
 			{
 				UMeshDeformer* MeshDeformer = IsTrained() ? VizSettings->GetDeformerGraph() : nullptr;	
 				const bool bUseHeatMapDeformer = VizSettings->GetShowHeatMap();
-				SkelMeshComponent->SetMeshDeformer(bUseHeatMapDeformer ? HeatMapDeformerGraph.Get() : MeshDeformer);
+				SkelMeshComponent->SetMeshDeformer(bUseHeatMapDeformer ? GetActiveHeatMapDeformer() : MeshDeformer);
 			}
 		}
 
@@ -2234,6 +2318,10 @@ namespace UE::MLDeformer
 					{
 						UMeshDeformer* MeshDeformer = Asset->GetModel()->GetVizSettings()->GetDeformerGraph();	
 						const bool bUseHeatMapDeformer = VizSettings->GetShowHeatMap();
+
+						// NOTE: Even though we use a HeatMapDeformerGraph here, it is not entirely correct, as if we want to be fully correct
+						// we should be using the active heat map deformer from an editor model that fits the compare model.
+						// So right now we assume a linear skinned heatmap, but if the compare model uses dual quaternion skinning then it's heatmap would appear incorrect.
 						SkelMeshComponent->SetMeshDeformer(bUseHeatMapDeformer ? HeatMapDeformerGraph.Get() : MeshDeformer);
 					}
 				}
@@ -2291,12 +2379,10 @@ namespace UE::MLDeformer
 			Model->GetSkeletalMesh() == nullptr ||
 			GetNumTrainingFrames() == 0)
 		{
-			UpdateEditorInputInfo();
 			return false;
 		}
 
 		// Make sure we have inputs.
-		UpdateEditorInputInfo();
 		if (GetEditorInputInfo()->IsEmpty())
 		{
 			return false;
@@ -2329,7 +2415,7 @@ namespace UE::MLDeformer
 		OnInputAssetsChanged();
 		OnPostInputAssetChanged();
 		UpdateMemoryUsage();
-
+		
 		if (Editor->GetModelDetailsView())
 		{
 			Editor->GetModelDetailsView()->ForceRefresh();
@@ -2459,7 +2545,7 @@ namespace UE::MLDeformer
 		check(!Model->GetVertexMap().IsEmpty());
 
 		FScopedSlowTask Task(NumMorphTargets, LOCTEXT("CreateEngineMorphTargetProgress", "Creating morph targets"));
-		Task.MakeDialog(false);	
+		Task.MakeDialogDelayed(2.0f, false);	
 
 		USkeletalMesh* SkelMesh = Model->GetSkeletalMesh();
 		FSkeletalMeshRenderData* RenderData = SkelMesh->GetResourceForRendering();
@@ -2573,7 +2659,7 @@ namespace UE::MLDeformer
 	void FMLDeformerEditorModel::CompressEngineMorphTargets(FMorphTargetVertexInfoBuffers& OutMorphBuffers, const TArray<UMorphTarget*>& MorphTargets, int32 LOD, float MorphErrorTolerance)
 	{
 		FScopedSlowTask Task(2, LOCTEXT("CompressEngineMorphTargetProgress", "Compressing morph targets"));
-		Task.MakeDialog(false);	
+		Task.MakeDialogDelayed(2.0f, false);	
 
 		USkeletalMesh* SkelMesh = Model->GetSkeletalMesh();
 		FSkeletalMeshRenderData* RenderData = SkelMesh->GetResourceForRendering();
@@ -2687,6 +2773,11 @@ namespace UE::MLDeformer
 	FString FMLDeformerEditorModel::GetHeatMapDeformerGraphPath() const
 	{
 		return FString(TEXT("/MLDeformerFramework/Deformers/DG_MLDeformerModel_HeatMap.DG_MLDeformerModel_HeatMap"));
+	}
+
+	FString FMLDeformerEditorModel::GetHeatMapDeformerGraphDualQuatPath() const
+	{
+		return FString();
 	}
 
 	void FMLDeformerEditorModel::RefreshInputWidget()
@@ -3328,6 +3419,18 @@ namespace UE::MLDeformer
 		return TVertexAttributesConstRef<float>();
 	}
 
+	void FMLDeformerEditorModel::BroadcastPropertyChanged(const FName PropertyName)
+	{
+		FProperty* Property = Model->GetClass()->FindPropertyByName(PropertyName);
+		if (Property == nullptr)
+		{
+			UE_LOG(LogMLDeformer, Error, TEXT("Failed to find property '%s' in class '%s'"), *PropertyName.ToString(), *Model->GetName());
+			return;
+		}
+
+		FPropertyChangedEvent Event(Property, EPropertyChangeType::ValueSet);
+		Model->PostEditChangeProperty(Event);
+	}
 }	// namespace UE::MLDeformer
 
 #undef LOCTEXT_NAMESPACE

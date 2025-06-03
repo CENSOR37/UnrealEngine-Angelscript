@@ -403,6 +403,9 @@ namespace UnrealBuildTool
 							.Where(x => UEBuildPlatform.TryGetBuildPlatform(x, out _)).ToArray(),
 						CreateRulesDelegate: (Platform, Configuration) =>
 							RulesAssembly.CreateTargetRules(TargetName, Platform, Configuration, null, CheckProjectFile,
+								null, Logger),
+						CreateRulesDelegateWithArch: (Platform, Configuration, Arch) =>
+							RulesAssembly.CreateTargetRules(TargetName, Platform, Configuration, new(Arch), CheckProjectFile,
 								null, Logger)
 					);
 
@@ -429,8 +432,7 @@ namespace UnrealBuildTool
 			SetupSupportedPlatformsAndConfigurations(true, Logger, out SupportedPlatformNames);
 		}
 
-		public override bool GenerateProjectFiles(PlatformProjectGeneratorCollection PlatformProjectGenerators,
-			string[] arguments, bool bCacheDataForEditor, ILogger Logger)
+		public override bool GenerateProjectFiles(PlatformProjectGeneratorCollection PlatformProjectGenerators, string[] arguments, ILogger Logger)
 		{
 			ConfigureProjectFileGeneration();
 

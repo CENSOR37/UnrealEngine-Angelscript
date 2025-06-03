@@ -15,11 +15,11 @@
 
 #include "Logging/SubmitToolLog.h"
 
-FSwarmService::FSwarmService(TSharedRef<FSubmitToolServiceProvider> InServiceProvider) :
+FSwarmService::FSwarmService(TWeakPtr<FSubmitToolServiceProvider> InServiceProvider) :
 	ServiceProvider(InServiceProvider)
 {
 	GetSwarmURL();
-	ServiceProvider->GetService<ISTSourceControlService>()->GetUsersAndGroups(FOnUsersAndGroupsGet::FDelegate::CreateLambda([this](TArray<TSharedPtr<FUserData>>& InUsers, TArray<TSharedPtr<FString>>& InGroups) {
+	ServiceProvider.Pin()->GetService<ISTSourceControlService>()->GetUsersAndGroups(FOnUsersAndGroupsGet::FDelegate::CreateLambda([this](TArray<TSharedPtr<FUserData>>& InUsers, TArray<TSharedPtr<FString>>& InGroups) {
 		Users = &InUsers;
 		Groups = &InGroups;
 	}));
@@ -32,7 +32,7 @@ void FSwarmService::FetchReview(const OnGetReviewComplete& OnComplete)
 		return;
 	}
 
-	FString Changelist = ServiceProvider->GetService<FChangelistService>()->GetCLID();
+	FString Changelist = ServiceProvider.Pin()->GetService<FChangelistService>()->GetCLID();
 
 	if (Changelist.IsEmpty())
 	{
@@ -41,7 +41,7 @@ void FSwarmService::FetchReview(const OnGetReviewComplete& OnComplete)
 
 	const TSharedRef<IHttpRequest> HttpRequest = FHttpModule::Get().CreateRequest();
 	HttpRequest->SetHeader(TEXT("Content-Type"), TEXT("application/json; charset=utf-8"));
-	HttpRequest->SetHeader(TEXT("Authorization"), *ServiceProvider->GetService<ISTSourceControlService>()->GetAuthTicket().ToString());
+	HttpRequest->SetHeader(TEXT("Authorization"), *ServiceProvider.Pin()->GetService<ISTSourceControlService>()->GetAuthTicket().ToString());
 
 	HttpRequest->SetURL(FString::Format(TEXT("{0}?change={1}&max={2}"),
 		{
@@ -91,7 +91,7 @@ void FSwarmService::FetchReview(const OnGetReviewComplete& OnComplete)
 	HttpRequest->ProcessRequest();
 }
 
-void FSwarmService::CreateReview(const OnCreateReviewComplete& OnComplete)
+void FSwarmService::CreateReview(const TArray<FString>& InReviewers, const OnCreateReviewComplete& OnComplete)
 {
 	if(!bCanConnect)
 	{
@@ -99,7 +99,7 @@ void FSwarmService::CreateReview(const OnCreateReviewComplete& OnComplete)
 		return;
 	}
 
-	FString Changelist = ServiceProvider->GetService<FChangelistService>()->GetCLID();
+	FString Changelist = ServiceProvider.Pin()->GetService<FChangelistService>()->GetCLID();
 
 	if(Changelist.IsEmpty())
 	{
@@ -113,7 +113,7 @@ void FSwarmService::CreateReview(const OnCreateReviewComplete& OnComplete)
 
 	CreateSwarmRequest = FHttpModule::Get().CreateRequest();
 	CreateSwarmRequest->SetHeader(TEXT("Content-Type"), TEXT("application/json; charset=utf-8"));
-	CreateSwarmRequest->SetHeader(TEXT("Authorization"), *ServiceProvider->GetService<ISTSourceControlService>()->GetAuthTicket().ToString());
+	CreateSwarmRequest->SetHeader(TEXT("Authorization"), *ServiceProvider.Pin()->GetService<ISTSourceControlService>()->GetAuthTicket().ToString());
 
 	CreateSwarmRequest->SetURL(ReviewsURL());
 	CreateSwarmRequest->SetVerb(TEXT("POST"));
@@ -124,34 +124,28 @@ void FSwarmService::CreateReview(const OnCreateReviewComplete& OnComplete)
 	TArray<TSharedPtr<FJsonValue>> ReviewersObject;
 	TArray<TSharedPtr<FJsonValue>> GroupsObject;
 
-	for (const FTag* Tag : ServiceProvider->GetService<FTagService>()->GetTagsArray())
+	for (const FString& value : InReviewers)
 	{
-		if (Tag->Definition.InputSubType.Equals(TEXT("Swarm"), ESearchCase::IgnoreCase))
+		if (Users != nullptr)
 		{
-			for (const FString& value : Tag->GetValues())
+			TSharedPtr<FUserData>* FoundUser = Users->FindByPredicate([value = value.TrimChar(TCHAR('@'))](TSharedPtr<FUserData>& InUserData) { return InUserData->Username == value; });
+			if (FoundUser != nullptr)
 			{
-				if (Users != nullptr)
-				{
-					TSharedPtr<FUserData>* FoundUser = Users->FindByPredicate([value = value.TrimChar(TCHAR('@'))](TSharedPtr<FUserData>& InUserData) { return InUserData->Username == value; });
-					if (FoundUser != nullptr)
-					{
-						ReviewersObject.Add(MakeShared<FJsonValueString>((*FoundUser)->Username));
-					}
-					continue;
-				}
+				ReviewersObject.Add(MakeShared<FJsonValueString>((*FoundUser)->Username));
+			}
+			continue;
+		}
 
-				if (Groups != nullptr)
-				{
-					TSharedPtr<FString>* FoundGroup = Groups->FindByPredicate([&value](TSharedPtr<FString>& InGroupData) { return *InGroupData == value; });
-					if (FoundGroup != nullptr)
-					{
-						TSharedPtr<FJsonObject> GroupObject = MakeShared<FJsonObject>();
-						TSharedPtr<FJsonObject> GroupDetails = MakeShared<FJsonObject>();
-						GroupDetails->SetStringField(TEXT("required"), TEXT("false"));
-						GroupObject->SetObjectField(*(*FoundGroup), GroupDetails);
-						GroupsObject.Add(MakeShared<FJsonValueObject>(GroupObject));
-					}
-				}
+		if (Groups != nullptr)
+		{
+			TSharedPtr<FString>* FoundGroup = Groups->FindByPredicate([&value](TSharedPtr<FString>& InGroupData) { return *InGroupData == value; });
+			if (FoundGroup != nullptr)
+			{
+				TSharedPtr<FJsonObject> GroupObject = MakeShared<FJsonObject>();
+				TSharedPtr<FJsonObject> GroupDetails = MakeShared<FJsonObject>();
+				GroupDetails->SetStringField(TEXT("required"), TEXT("false"));
+				GroupObject->SetObjectField(*(*FoundGroup), GroupDetails);
+				GroupsObject.Add(MakeShared<FJsonValueObject>(GroupObject));
 			}
 		}
 	}
@@ -163,10 +157,10 @@ void FSwarmService::CreateReview(const OnCreateReviewComplete& OnComplete)
 
 	if(!GroupsObject.IsEmpty())
 	{
-		RequestJson->SetArrayField(TEXT("requiredGroups"), GroupsObject);
+		RequestJson->SetArrayField(TEXT("reviewerGroups"), GroupsObject);
 	}
 
-	RequestJson->SetStringField(TEXT("description"), ServiceProvider->GetService<FChangelistService>()->GetCLDescription());
+	RequestJson->SetStringField(TEXT("description"), ServiceProvider.Pin()->GetService<FChangelistService>()->GetCLDescription());
 
 	FString BodyString;
 	TSharedRef<TJsonWriter<TCHAR>> JsonWriter = TJsonWriterFactory<>::Create(&BodyString);
@@ -246,7 +240,7 @@ void FSwarmService::UpdateReviewDescription(const TDelegate<void(bool)>& OnCompl
 
 	UpdateSwarmRequest = FHttpModule::Get().CreateRequest();
 	UpdateSwarmRequest->SetHeader(TEXT("Content-Type"), TEXT("application/json; charset=utf-8"));
-	UpdateSwarmRequest->SetHeader(TEXT("Authorization"), *ServiceProvider->GetService<ISTSourceControlService>()->GetAuthTicket().ToString());
+	UpdateSwarmRequest->SetHeader(TEXT("Authorization"), *ServiceProvider.Pin()->GetService<ISTSourceControlService>()->GetAuthTicket().ToString());
 
 	FString URL = ReviewsURL() / FString::FromInt(Review->Id);
 	UpdateSwarmRequest->SetURL(URL);
@@ -303,7 +297,7 @@ const FString& FSwarmService::GetSwarmURL()
 {
 	if(SwarmURL.IsEmpty())
 	{
-		ServiceProvider->GetService<ISTSourceControlService>()->RunCommand(TEXT("property"), { "-l", "-n", "P4.Swarm.URL" }, FOnSCCCommandComplete::CreateLambda(
+		ServiceProvider.Pin()->GetService<ISTSourceControlService>()->RunCommand(TEXT("property"), { "-l", "-n", "P4.Swarm.URL" }, FOnSCCCommandComplete::CreateLambda(
 			[this](bool bSuccess, const FSCCRecordSet& InResultValues, const FSourceControlResultInfo& InResultsInfo)
 			{
 				if(bSuccess && InResultValues.Num() > 0 && InResultValues[0].Contains(TEXT("value")))
@@ -319,4 +313,18 @@ const FString& FSwarmService::GetSwarmURL()
 FString FSwarmService::ReviewsURL() const
 {
 	return SwarmURL.IsEmpty() ? FString{} : SwarmURL / TEXT("api/v9/reviews");
+}
+
+const TArray<FString> FSwarmService::GetUsersInSwarmTag() const
+{
+	TArray<FString> Reviewers;
+	
+	for (const FTag* Tag : ServiceProvider.Pin()->GetService<FTagService>()->GetTagsArray())
+	{
+		if (Tag->Definition.InputSubType.Equals(TEXT("Swarm"), ESearchCase::IgnoreCase))
+		{
+			return Tag->GetValues();
+		}
+	}
+	return TArray<FString>();
 }

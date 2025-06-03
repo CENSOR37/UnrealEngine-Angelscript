@@ -78,6 +78,7 @@ struct FIESTextureManager : public FRenderResource
 	TQueue<uint32> FreeSlots;
 	TQueue<uint32> FreeSlices;
 
+	uint32 RequestedSliceCountWhenTextureAllocated = 0;
 	bool bHasPendingAdds = false;
 	bool bHasPendingRefreshes = false;
 
@@ -452,7 +453,8 @@ float GetAtlasSlot(uint32 InSlotId)
 {
 	if (InSlotId < uint32(GIESTextureManager.Slots.Num()) && GIESTextureManager.AtlasTexture)
 	{
-		return float(GIESTextureManager.Slots[InSlotId].SliceIndex);
+		uint32 SlotSliceIndex = GIESTextureManager.Slots[InSlotId].SliceIndex;
+		return (SlotSliceIndex != InvalidSliceIndex) ? float(SlotSliceIndex) : float(INDEX_NONE);
 	}
 	else
 	{
@@ -496,22 +498,22 @@ void UpdateAtlasTexture(FRDGBuilder& GraphBuilder, const FStaticShaderPlatform S
 	static uint32 CachedAtlasResolution = CVarIESTextureResolution.GetValueOnRenderThread();
 	static uint32 CachedAtlasMaxSlice = CVarIESTextureMaxProfileCount.GetValueOnRenderThread();
 	const bool bHasSettingChanged = CachedAtlasResolution != CVarIESTextureResolution.GetValueOnRenderThread() || CachedAtlasMaxSlice != CVarIESTextureMaxProfileCount.GetValueOnRenderThread();
+	const bool bForceUpdate = CVarIESForceUpdate.GetValueOnRenderThread() > 0;
 
 	// 1. Determine if a new atlas texture allocation is needed: If there are new entries, ensure it can fit into the atlas
 	bool bForceRecreate = false;
 	uint32 RequestedSliceCount = 0;
-	if (GIESTextureManager.bHasPendingAdds)
+	if (GIESTextureManager.bHasPendingAdds || bForceUpdate)
 	{
 		RequestedSliceCount = FMath::Min(CachedAtlasMaxSlice, GetRequestedSlotCount(GIESTextureManager));
-		bForceRecreate = GIESTextureManager.AtlasTexture == nullptr || (GIESTextureManager.AtlasTexture != nullptr && GIESTextureManager.AtlasTexture->GetDesc().ArraySize < RequestedSliceCount);
+		bForceRecreate = (GIESTextureManager.AtlasTexture == nullptr) || (GIESTextureManager.RequestedSliceCountWhenTextureAllocated < RequestedSliceCount);
 	}
 	bForceRecreate = bForceRecreate || bHasSettingChanged;
 
 	// 2. Invalid slots 
 	// * If a global update is requested, invalid all slots
 	// * Otherwise invalid slots which have new texture data (e.g., streamed in)
-	const bool bForceUpdate = CVarIESForceUpdate.GetValueOnRenderThread() > 0 || bForceRecreate;
-	if (bForceUpdate)
+	if (bForceUpdate || bForceRecreate)
 	{
 		CachedAtlasResolution = CVarIESTextureResolution.GetValueOnRenderThread();
 		CachedAtlasMaxSlice = CVarIESTextureMaxProfileCount.GetValueOnRenderThread();
@@ -568,6 +570,7 @@ void UpdateAtlasTexture(FRDGBuilder& GraphBuilder, const FStaticShaderPlatform S
 			{
 				AtlasTexture = CreateAtlasTexture(GraphBuilder, ShaderPlatform, CachedAtlasResolution, RequestedSliceCount);
 				bNeedExtraction = true;
+				GIESTextureManager.RequestedSliceCountWhenTextureAllocated = RequestedSliceCount;
 			}
 			else
 			{

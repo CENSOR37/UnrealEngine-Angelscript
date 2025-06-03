@@ -83,22 +83,29 @@ mu::Ptr<mu::NodeLayout> CreateMutableLayoutNode(FMutableGraphGenerationContext& 
 	else
 	{
 		// Convert the UE mesh in the layout into a Mutable mesh.
-		mu::Ptr<mu::Mesh> MutableMesh = nullptr;
+		TSharedPtr<mu::FMesh> MutableMesh;
 
-		if (USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(UnrealLayout->GetMesh()))
+		// TODO: Don't force load the mesh by moving the creation of automatic blocks to the core compilation stage.
+		if (USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(GenerationContext.LoadObject(UnrealLayout->GetMesh())))
 		{
 			// We don't need all the data to generate the blocks
 			const EMutableMeshConversionFlags ShapeFlags =
 				EMutableMeshConversionFlags::IgnoreSkinning |
-				EMutableMeshConversionFlags::IgnorePhysics;
+				EMutableMeshConversionFlags::IgnorePhysics |
+				EMutableMeshConversionFlags::IgnoreMorphs |
+				EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 
 			GenerationContext.MeshGenerationFlags.Push(ShapeFlags);
 
-			MutableMesh = ConvertSkeletalMeshToMutable(SkeletalMesh, TSoftClassPtr<UAnimInstance>(), UnrealLayout->GetLOD(), UnrealLayout->GetMaterial(), UnrealLayout->GetLOD(), UnrealLayout->GetMaterial(), 0, GenerationContext, nullptr, nullptr);
+			bool bMeshMustExist = true;
+			bool bForceImmediateConversion = true;
+			FMutableSourceMeshData Source;
+			Source.Mesh = SkeletalMesh;
+			MutableMesh = ConvertSkeletalMeshToMutable(Source, bMeshMustExist, UnrealLayout->GetLOD(), UnrealLayout->GetMaterial(), GenerationContext, nullptr, bForceImmediateConversion);
 
 			GenerationContext.MeshGenerationFlags.Pop();
 		}
-		else if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(UnrealLayout->GetMesh()))
+		else if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(GenerationContext.LoadObject(UnrealLayout->GetMesh())))
 		{
 			MutableMesh = ConvertStaticMeshToMutable(StaticMesh, UnrealLayout->GetLOD(), UnrealLayout->GetMaterial(), GenerationContext, nullptr);
 		}
@@ -141,13 +148,11 @@ mu::FSourceLayoutBlock ToMutable(FMutableGraphGenerationContext& GenerationConte
 
 	if (UnrealBlock.Mask)
 	{
-		GenerationContext.AddParticipatingObject(*UnrealBlock.Mask);
-
 		// In the editor the src data can be directly accessed
-		mu::Ptr<mu::Image> MaskImage = new mu::Image();
+		TSharedPtr<mu::FImage> MaskImage = MakeShared<mu::FImage>();
 
 		FMutableSourceTextureData Tex(*UnrealBlock.Mask);
-		EUnrealToMutableConversionError Error = ConvertTextureUnrealSourceToMutable(MaskImage.get(), Tex, 0);
+		EUnrealToMutableConversionError Error = ConvertTextureUnrealSourceToMutable(MaskImage.Get(), Tex, 0);
 		if (Error != EUnrealToMutableConversionError::Success)
 		{
 			// This should never happen, so details are not necessary.

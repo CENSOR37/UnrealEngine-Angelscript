@@ -21,17 +21,21 @@
 #include "GeometryCollection/GeometryCollection.h"
 #include "GeometryCollection/GeometryCollectionUtility.h"
 #include "GeometryCollection/GeometryCollectionClusteringUtility.h"
+#include "GeometryCollection/Facades/CollectionTransformSelectionFacade.h"
+#include "GeometryCollection/Facades/CollectionBoundsFacade.h"
 #include "FractureSelectionTools.h"
 #include "EditorViewportClient.h"
 #include "Misc/ITransaction.h"
 #include "ScopedTransaction.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "GeometryCollection/GeometryCollectionAlgo.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "BaseGizmos/TransformGizmoUtil.h"
 #include "Snapping/ModelingSceneSnappingManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "PrimitiveSceneProxy.h"
 #include "SLevelViewport.h"
+#include "FractureSettings.h"
 
 #include "UnrealEdGlobals.h"
 #include "EditorModeManager.h"
@@ -223,7 +227,24 @@ void UFractureEditorMode::Render(const FSceneView* View, FViewport* Viewport, FP
 		FractureTool->Render(View, Viewport, PDI);
 	}
 
+	RenderSelectionAsBoxes(View, Viewport, PDI);
 
+	// if highlight is not selected disable them
+	// technically we should prevent the highlight to be set originally but too many calling site, will need some refactor
+	if (const UFractureSettings* FractureSettings = GetDefault<UFractureSettings>())
+	{
+		if (FractureSettings->SelectionDisplayMode != EFractureSelectionDisplayMode::Highlight)
+		{
+			for (TWeakObjectPtr<UGeometryCollectionComponent> SelectedCompWeakPtr : SelectedGeometryComponents)
+			{
+				if (UGeometryCollectionComponent* SelectedComp = SelectedCompWeakPtr.Get())
+				{
+					FScopedColorEdit EditBoneColor = SelectedComp->EditBoneSelection();
+					EditBoneColor.ResetHighlightedBones();
+				}
+			}
+		}
+	}
 }
 
 void UFractureEditorMode::DrawHUD(FEditorViewportClient* ViewportClient, FViewport* Viewport, const FSceneView* View, FCanvas* Canvas)
@@ -237,6 +258,105 @@ void UFractureEditorMode::DrawHUD(FEditorViewportClient* ViewportClient, FViewpo
 	}
 }
 
+void UFractureEditorMode::RenderSelectionAsBoxes(const FSceneView* View, FViewport* Viewport, FPrimitiveDrawInterface* PDI)
+{
+	// this is a uggestion has nanite based geometry collection may want to override it 
+	bool bShouldDisplayBounds = false;
+	if (const UFractureSettings* FractureSettings = GetDefault<UFractureSettings>())
+	{
+		bShouldDisplayBounds = (FractureSettings->SelectionDisplayMode == EFractureSelectionDisplayMode::BoundingBox);
+	}
+
+	for (TWeakObjectPtr<UGeometryCollectionComponent> SelectedCompWeakPtr : SelectedGeometryComponents)
+	{
+		if (UGeometryCollectionComponent* SelectedComp = SelectedCompWeakPtr.Get())
+		{
+			TSharedPtr<const FGeometryCollection> Collection = (SelectedComp->GetRestCollection()) ? SelectedComp->GetRestCollection()->GetGeometryCollection() : nullptr;
+			if (!Collection)
+			{
+				continue;
+			}
+
+			const bool bUsesNanite = SelectedComp->GetSceneProxy() && SelectedComp->GetSceneProxy()->IsNaniteMesh();
+			if (!bShouldDisplayBounds && !bUsesNanite)
+			{
+				continue;
+			}
+
+			const GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformFacade(*Collection);
+			const GeometryCollection::Facades::FBoundsFacade BoundsFacade(*Collection);
+			if (!TransformFacade.IsValid() || !BoundsFacade.IsValid())
+			{
+				continue;
+			}
+
+			const FTransform& WorldTransform = SelectedComp->GetComponentToWorld();
+			const TArray<FTransform3f>& ComponentSpaceTransforms = SelectedComp->GetComponentSpaceTransforms3f();
+
+			const int32 NumTransforms = Collection->NumElements(FGeometryCollection::TransformGroup);
+			const TManagedArray<FBox>& GeometryBounds = BoundsFacade.GetBoundingBoxes();
+			const TManagedArray<int32>& TransformToGeometry = BoundsFacade.GetTransformToGeometryIndex();
+
+			for (int32 SelectedBone : SelectedComp->GetSelectedBones())
+			{
+				if (SelectedBone < 0 || SelectedBone >= NumTransforms)
+				{
+					continue;
+				}
+
+				FBox BoneExtent;
+
+				// only leaf bones have geometry bounds we need to aggregate them 
+				TArray<int32> LeafBoneIndices;
+				TransformFacade.ConvertSelectionToRigidNodes(SelectedBone, LeafBoneIndices);
+				for (const int32 LeafBoneIndex : LeafBoneIndices)
+				{
+					const int32 GeometryIndex = TransformToGeometry[LeafBoneIndex];
+					if (GeometryBounds.IsValidIndex(GeometryIndex) && ComponentSpaceTransforms.IsValidIndex(LeafBoneIndex))
+					{
+						BoneExtent += GeometryBounds[GeometryIndex].TransformBy(FTransform(ComponentSpaceTransforms[LeafBoneIndex]));
+					}
+				}
+
+				if (!BoneExtent.IsValid)
+				{
+					continue;
+				}
+
+				const FVector BoxCenter = BoneExtent.GetCenter();// +FVector(Offset);
+				const FVector BoxHalfSize = BoneExtent.GetExtent();
+				const FVector Corners[] =
+				{
+					WorldTransform.TransformPosition(BoxCenter + FVector(-BoxHalfSize.X, -BoxHalfSize.Y, -BoxHalfSize.Z)),
+					WorldTransform.TransformPosition(BoxCenter + FVector(+BoxHalfSize.X, -BoxHalfSize.Y, -BoxHalfSize.Z)),
+					WorldTransform.TransformPosition(BoxCenter + FVector(-BoxHalfSize.X, +BoxHalfSize.Y, -BoxHalfSize.Z)),
+					WorldTransform.TransformPosition(BoxCenter + FVector(+BoxHalfSize.X, +BoxHalfSize.Y, -BoxHalfSize.Z)),
+					WorldTransform.TransformPosition(BoxCenter + FVector(-BoxHalfSize.X, -BoxHalfSize.Y, +BoxHalfSize.Z)),
+					WorldTransform.TransformPosition(BoxCenter + FVector(+BoxHalfSize.X, -BoxHalfSize.Y, +BoxHalfSize.Z)),
+					WorldTransform.TransformPosition(BoxCenter + FVector(-BoxHalfSize.X, +BoxHalfSize.Y, +BoxHalfSize.Z)),
+					WorldTransform.TransformPosition(BoxCenter + FVector(+BoxHalfSize.X, +BoxHalfSize.Y, +BoxHalfSize.Z)),
+				};
+				// bottom 
+				PDI->DrawLine(Corners[0], Corners[1], FLinearColor::Yellow, 1.f, 0.0f);
+				PDI->DrawLine(Corners[1], Corners[3], FLinearColor::Yellow, 1.f, 0.0f);
+				PDI->DrawLine(Corners[3], Corners[2], FLinearColor::Yellow, 1.f, 0.0f);
+				PDI->DrawLine(Corners[2], Corners[0], FLinearColor::Yellow, 1.f, 0.0f);
+
+				// top 
+				PDI->DrawLine(Corners[4], Corners[5], FLinearColor::Yellow, 1.f, 0.0f);
+				PDI->DrawLine(Corners[5], Corners[7], FLinearColor::Yellow, 1.f, 0.0f);
+				PDI->DrawLine(Corners[7], Corners[6], FLinearColor::Yellow, 1.f, 0.0f);
+				PDI->DrawLine(Corners[6], Corners[4], FLinearColor::Yellow, 1.f, 0.0f);
+
+				// vertical edges
+				PDI->DrawLine(Corners[0], Corners[4], FLinearColor::Yellow, 1.f, 0.0f);
+				PDI->DrawLine(Corners[1], Corners[5], FLinearColor::Yellow, 1.f, 0.0f);
+				PDI->DrawLine(Corners[2], Corners[6], FLinearColor::Yellow, 1.f, 0.0f);
+				PDI->DrawLine(Corners[3], Corners[7], FLinearColor::Yellow, 1.f, 0.0f);
+			}
+		}
+	}
+}
 
 void UFractureEditorMode::CreateToolkit()
 {

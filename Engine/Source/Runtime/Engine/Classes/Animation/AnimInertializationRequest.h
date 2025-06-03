@@ -39,7 +39,8 @@ struct FInertializationRequest
 			(A.BlendProfile == B.BlendProfile) &&
 			(A.bUseBlendMode == B.bUseBlendMode) &&
 			(A.BlendMode == B.BlendMode) &&
-			(A.CustomBlendCurve == B.CustomBlendCurve);
+			(A.CustomBlendCurve == B.CustomBlendCurve) &&
+			(A.Tag == B.Tag);
 	}
 
 	friend bool operator!=(const FInertializationRequest& A, const FInertializationRequest& B)
@@ -66,6 +67,10 @@ struct FInertializationRequest
 	// Custom blend curve to use when use of the blend mode is active.
 	UPROPERTY(Transient)
 	TObjectPtr<UCurveFloat> CustomBlendCurve = nullptr;
+
+	// Inertialization / Dead blend node tag to force a particular node to handle the request.
+	UPROPERTY(Transient)
+	FName Tag = NAME_None;
 
 // if ANIM_TRACE_ENABLED - these properties are only used for debugging when ANIM_TRACE_ENABLED == 1
 	

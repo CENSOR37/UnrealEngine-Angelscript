@@ -124,6 +124,36 @@ UTickableConstraint* UTickableConstraint::Duplicate(UObject* NewOuter) const
 	return DuplicateObject<UTickableConstraint>(this, NewOuter, GetFName());
 }
 
+void UTickableConstraint::PostDuplicate(bool bDuplicateForPIE)
+{
+	Super::PostDuplicate(bDuplicateForPIE);
+
+	if (!bDuplicateForPIE) //doing actually copy then give unique id
+	{
+		ConstraintID = FGuid::NewGuid();
+	}
+}
+
+void UTickableConstraint::PostLoad()
+{
+	Super::PostLoad();
+	
+	if (!ConstraintID.IsValid())
+	{
+		ConstraintID = FGuid::NewGuid();
+	}
+}
+
+void UTickableConstraint::PostInitProperties()
+{
+	Super::PostInitProperties();
+	
+	if (!HasAnyFlags(RF_ClassDefaultObject | RF_NeedLoad) && !ConstraintID.IsValid())
+	{
+		ConstraintID = FGuid::NewGuid();
+	}
+}
+
 #if WITH_EDITOR
 
 FString UTickableConstraint::GetLabel() const
@@ -139,32 +169,6 @@ FString UTickableConstraint::GetFullLabel() const
 FString UTickableConstraint::GetTypeLabel() const
 {
 	return GetLabel();
-}
-
-void UTickableConstraint::PostDuplicate(bool bDuplicateForPIE)
-{
-	Super::PostDuplicate(bDuplicateForPIE);
-	if (bDuplicateForPIE == false) //doing actually copy then give unique id
-	{
-		ConstraintID = FGuid::NewGuid();
-	}
-}
-void UTickableConstraint::PostLoad()
-{
-	Super::PostLoad();
-	if (ConstraintID.IsValid() == false)
-	{
-		ConstraintID = FGuid::NewGuid();
-	}
-}
-
-void UTickableConstraint::PostInitProperties()
-{
-	Super::PostInitProperties();
-	if (HasAnyFlags(RF_ClassDefaultObject | RF_NeedLoad) == false)
-	{
-		ConstraintID = FGuid::NewGuid();
-	}
 }
 
 void UTickableConstraint::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
@@ -193,7 +197,7 @@ void UTickableConstraint::PostEditUndo()
 	Super::PostEditUndo();
 
 	// make sure we update ticking when undone
-	const bool bActiveTick = ::IsValid(this);
+	const bool bActiveTick = ::IsValidChecked(this);
 	for (TPair<TWeakObjectPtr<ULevel>, FConstraintTickFunction>& Pair : ConstraintTicks)
 	{
 		if (Pair.Key.IsValid())
@@ -556,6 +560,28 @@ bool FConstraintsManagerController::RemoveConstraint(UTickableConstraint* InCons
 	return RemoveConstraint(Index, bDoNotCompensate);
 }
 
+bool FConstraintsManagerController::UnregisterConstraint(UTickableConstraint* InConstraint)
+{
+	if (!InConstraint)
+	{
+		return false;
+	}
+	
+	UConstraintSubsystem* Subsystem = UConstraintSubsystem::Get();
+	if (!Subsystem)
+	{
+		return false;
+	}
+
+	static constexpr bool bDoNotCompensate = true;
+	if (Subsystem->HasConstraint(World, InConstraint))
+	{
+		Subsystem->RemoveConstraint(World, InConstraint, bDoNotCompensate);
+		return true;
+	}
+	return false;
+}
+
 bool FConstraintsManagerController::RemoveConstraint(const int32 InConstraintIndex,bool bDoNotCompensate) 
 {
 	UConstraintSubsystem* Subsystem = UConstraintSubsystem::Get();
@@ -857,6 +883,10 @@ void FConstraintsManagerController::Notify(EConstraintsManagerNotifyType InNotif
 		case EConstraintsManagerNotifyType::ManagerUpdated:
 			checkSlow(Cast<UConstraintSubsystem>(InObject) != nullptr);
 			break;
+		
+		case EConstraintsManagerNotifyType::GraphUpdated:
+			break;
+		
 		default:
 			checkfSlow(false, TEXT("Unchecked EConstraintsManagerNotifyType!"));
 			break;
@@ -882,7 +912,9 @@ void FConstraintsManagerController::InvalidateEvaluationGraph() const
 	{
 		return;
 	}
+	
 	SubSystem->GetEvaluationGraph(World).InvalidateData();
+	Notify(EConstraintsManagerNotifyType::GraphUpdated, nullptr);
 }
 
 void FConstraintsManagerController::FlushEvaluationGraph() const

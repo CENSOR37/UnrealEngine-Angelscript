@@ -7,14 +7,14 @@
 #include "MetalFence.h"
 #include "MetalPipeline.h"
 #include "MetalProfiler.h"
+#include "MetalCounterSampler.h"
 
 class FMetalCommandList;
 class FMetalCommandQueue;
 class FMetalGraphicsPipelineState;
-class FMetalCommandBufferFence;
 class FMetalDevice;
 struct FMetalCommandBufferStats;
-
+class FMetalRHICommandContext;
 class FMetalShaderPipeline;
 typedef TSharedPtr<FMetalShaderPipeline, ESPMode::ThreadSafe> FMetalShaderPipelinePtr;
 
@@ -173,12 +173,7 @@ public:
 	/**
 	 * Will deprecate in 5.6, splits the command buffer into chunks, required for profiling until we switch to encoder counter buffers
 	 */
-	void EndCommandBuffer();
-	
-	/**
-	 * Commit the existing command buffer if there is one & optionally waiting for completion, if there isn't a current command buffer this is a no-op.
- 	 */
-	TArray<FMetalCommandBuffer*> Finalize();
+	void EndCommandBuffer(FMetalRHICommandContext* Context);
 
 #pragma mark - Public Command Buffer Accessors -
 	
@@ -189,6 +184,12 @@ public:
 	uint32 GetCommandBufferIndex() const { return CmdBufIndex; }
 
 #pragma mark - Public Command Encoder Accessors -
+	
+	/** @returns True if and only if there is an active parallel render command encoder, otherwise false. */
+	inline bool IsParallelRenderCommandEncoderActive(void) const
+	{
+		return ParallelRenderCommandEncoder.get() != nullptr;
+	}
 	
 	/** @returns True if and only if there is an active render command encoder, otherwise false. */
 	inline bool IsRenderCommandEncoderActive(void) const
@@ -211,12 +212,18 @@ public:
 	/** @returns True if any encoder is active, otherwise false. */
 	inline bool IsAnyCommandEncoderActive(void) const
 	{
-		return IsRenderCommandEncoderActive() || 
+		return IsRenderCommandEncoderActive() ||
 				IsComputeCommandEncoderActive() ||
 #if METAL_RHI_RAYTRACING
 				IsAccelerationStructureCommandEncoderActive() ||
 #endif
-				IsBlitCommandEncoderActive();
+				IsBlitCommandEncoderActive() ||
+				IsParallelRenderCommandEncoderActive();
+	}
+	
+	inline bool IsParallelEncoding()
+	{
+		return bIsParallelEncoding;
 	}
 	
 #if METAL_RHI_RAYTRACING
@@ -253,12 +260,22 @@ public:
 #pragma mark - Public Command Encoder Mutators -
 
 	/**
+	 * Begins encoding for parallel rendering commands into the current command buffer. No other encoder may be active
+	 */
+	MTLParallelRenderCommandEncoderPtr BeginParallelRenderCommandEncoding(FMetalCounterSampler* Sampler);
+	
+	/**
  	 * Begins encoding rendering commands into the current command buffer. No other encoder may be active
 	 */
-	void BeginRenderCommandEncoding(void);
+	void BeginRenderCommandEncoding(FMetalCounterSampler* Sampler);
+	
+	/**
+	 * Begins encoding rendering commands into the parallel render encoder (no command buffer required)
+	 */
+	void BeginRenderCommandEncoding(MTL::RenderPassDescriptor* RenderPassDesc, MTLParallelRenderCommandEncoderPtr ParallelEncoder);
 	
 	/** Begins encoding compute commands into the current command buffer. No other encoder may be active. */
-	void BeginComputeCommandEncoding(MTL::DispatchType Type = MTL::DispatchTypeSerial);
+	void BeginComputeCommandEncoding(MTL::DispatchType Type = MTL::DispatchTypeSerial, FMetalCounterSampler* Sampler = nullptr);
 
 #if METAL_RHI_RAYTRACING
 	/** Begins encoding acceleration structure commands into the current command buffer. No other encoder may be active. */
@@ -266,16 +283,10 @@ public:
 #endif // METAL_RHI_RAYTRACING
 	
 	/** Begins encoding blit commands into the current command buffer. No other encoder may be active. */
-	void BeginBlitCommandEncoding(void);
+	void BeginBlitCommandEncoding(FMetalCounterSampler* Sampler);
 	
 	/** Declare that all command generation from this encoder is complete, and detach from the MTLCommandBuffer if there is an encoder active or does nothing if there isn't. */
-	TRefCountPtr<FMetalFence> EndEncoding(void);
-	
-	/** Initialises a fence for the current command-buffer optionally adding a command-buffer completion handler to the command-buffer */
-	void InsertCommandBufferFence(TSharedPtr<FMetalCommandBufferFence, ESPMode::ThreadSafe>& Fence, FMetalCommandBufferCompletionHandler Handler);
-	
-	/** Adds a command-buffer completion handler to the command-buffer */
-	void AddCompletionHandler(FMetalCommandBufferCompletionHandler& Handler);
+	TRefCountPtr<FMetalFence> EndEncoding();
 	
 	/** Update the event to capture all GPU work so far enqueued by this encoder. */
 	void UpdateFence(FMetalFence* Fence);
@@ -510,11 +521,6 @@ public:
 	 */
 	FMetalSubBufferRing& GetRingBuffer(void);
 	
-	/**
-	 * Splits the current command buffer
-	 */
-	void SplitCommandBuffers();
-	
 #pragma mark - Public Resource query Access -
 	
 private:
@@ -606,8 +612,8 @@ public:
     MTL::RenderPassDescriptor* RenderPassDesc = nullptr;
 	
     FMetalCommandBuffer* CommandBuffer = nullptr;
-	TArray<FMetalCommandBuffer*> CommandBuffers;
 	
+	MTLParallelRenderCommandEncoderPtr ParallelRenderCommandEncoder;
     MTLRenderCommandEncoderPtr RenderCommandEncoder;
     MTLComputeCommandEncoderPtr ComputeCommandEncoder;
     MTLBlitCommandEncoderPtr BlitCommandEncoder;
@@ -620,7 +626,6 @@ public:
 	FMetalCommandBufferStats* CommandBufferStats;
 #endif
 
-	TArray<FMetalCommandBufferCompletionHandler> CompletionHandlers;
 	TArray<NS::String*> DebugGroups;
     
     TSet<FMetalBufferPtr> ActiveBuffers;
@@ -631,4 +636,5 @@ public:
 	FMetalCommandEncoderFence CommandEncoderFence;
 	uint32 EncoderNum;
 	uint32 CmdBufIndex;
+	bool bIsParallelEncoding = false;
 };

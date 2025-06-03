@@ -29,6 +29,7 @@
 // We are capped to 4 because the geometry cache and skeletal mesh + morph target shaders have a hard-coded limit of 4 texture coordinates, so our
 // material instances can't cross that limit or else they wouldn't compile when assigned to those meshes
 #define USD_PREVIEW_SURFACE_MAX_UV_SETS 4
+#define UNUSED_UV_INDEX USD_PREVIEW_SURFACE_MAX_UV_SETS
 
 #if USE_USD_SDK
 PXR_NAMESPACE_OPEN_SCOPE
@@ -55,7 +56,6 @@ PXR_NAMESPACE_CLOSE_SCOPE
 #endif	  // #if USE_USD_SDK
 
 class IUsdPrim;
-class FUsdDiagnosticDelegate;
 
 namespace UE
 {
@@ -148,6 +148,19 @@ enum class EUsdRootMotionHandling : uint8
 	// Use the transform animation from the Skeleton prim in addition to the root bone joint animation as
 	// described on the SkelAnimation prim.
 	UseMotionFromSkeleton
+};
+
+UENUM()
+enum class EUsdCollisionType : uint8
+{
+	None,	 // no approximation so equivalent to CTF_UseComplexAsSimple
+	ConvexDecomposition,
+	ConvexHull,
+	Sphere,
+	Cube,
+	MeshSimplification,
+	Capsule,
+	CustomMesh
 };
 
 /** Stage option on how to handle geometry caches in stage workflow */
@@ -358,13 +371,12 @@ public:
 	UNREALUSDWRAPPER_API static void SetDefaultResolverDefaultSearchPath(const TArray<FDirectoryPath>& SearchPath);
 
 	/** Starts listening to error/warning/log messages emitted by USD */
+	UE_DEPRECATED(5.6, "Use RegisterDiagnosticDelegate from USDErrorUtils.h.")
 	UNREALUSDWRAPPER_API static void SetupDiagnosticDelegate();
 
 	/** Stops listening to error/warning/log messages emitted by USD */
+	UE_DEPRECATED(5.6, "Use UnregisterDiagnosticDelegate from USDErrorUtils.h.")
 	UNREALUSDWRAPPER_API static void ClearDiagnosticDelegate();
-
-private:
-	static TUniquePtr<FUsdDiagnosticDelegate> Delegate;
 };
 
 class IUsdPrim
@@ -401,6 +413,8 @@ namespace UnrealIdentifiers
 {
 #if USE_USD_SDK
 	extern UNREALUSDWRAPPER_API const pxr::TfToken LOD;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken LodSubtreeAPI;
+	extern UNREALUSDWRAPPER_API const pxr::TfToken UnrealLodSubtreeLevels;
 
 	/* Attribute name when assigning Unreal materials to UsdGeomMeshes */
 	extern UNREALUSDWRAPPER_API const pxr::TfToken MaterialAssignment;
@@ -440,6 +454,8 @@ namespace UnrealIdentifiers
 	extern UNREALUSDWRAPPER_API const pxr::TfToken SubsurfaceColor;
 	extern UNREALUSDWRAPPER_API const pxr::TfToken Occlusion;
 	extern UNREALUSDWRAPPER_API const pxr::TfToken Refraction;
+
+	extern UNREALUSDWRAPPER_API const pxr::TfToken Xform;
 
 	// Tokens used mostly for shade material conversion
 	extern UNREALUSDWRAPPER_API const pxr::TfToken Surface;
@@ -515,6 +531,13 @@ namespace UnrealIdentifiers
 	extern UNREALUSDWRAPPER_API FName CurrentAperturePropertyName;
 	extern UNREALUSDWRAPPER_API FName SensorWidthPropertyName;
 	extern UNREALUSDWRAPPER_API FName SensorHeightPropertyName;
+	extern UNREALUSDWRAPPER_API FName SensorHorizontalOffsetPropertyName;
+	extern UNREALUSDWRAPPER_API FName SensorVerticalOffsetPropertyName;
+	extern UNREALUSDWRAPPER_API FName ExposureCompensationPropertyName;
+	extern UNREALUSDWRAPPER_API FName ProjectionModePropertyName;
+	extern UNREALUSDWRAPPER_API FName OrthoFarClipPlanePropertyName;
+	extern UNREALUSDWRAPPER_API FName OrthoNearClipPlanePropertyName;
+	extern UNREALUSDWRAPPER_API FName CustomNearClipppingPlanePropertyName;
 
 	// LightComponentBase properties
 	extern UNREALUSDWRAPPER_API FName IntensityPropertyName;
@@ -555,12 +578,16 @@ namespace UnrealIdentifiers
 	// The character used to separate property namespaces (usually just ':')
 	extern UNREALUSDWRAPPER_API FString UsdNamespaceDelimiter;
 
-	extern UNREALUSDWRAPPER_API const FName UniversalRenderContext; // Likely the empty string
+	extern UNREALUSDWRAPPER_API const FName UniversalRenderContext;	   // Likely the empty string
 	extern UNREALUSDWRAPPER_API const FName UnrealRenderContext;
 	extern UNREALUSDWRAPPER_API const FName MaterialXRenderContext;
 	extern UNREALUSDWRAPPER_API const FName MdlRenderContext;
 
-	extern UNREALUSDWRAPPER_API const FString UniversalRenderContextDisplayString; // "universal"
+	extern UNREALUSDWRAPPER_API const FString UniversalRenderContextDisplayString;	  // "universal"
+
+	// This marks a generated scene component as corresponding to a PointInstancer prim.
+	// It is mainly used to let us know to cleanup any ISM/HISM child component whenever we're cleaning up the scene component
+	extern UNREALUSDWRAPPER_API const FName PointInstancerTag;
 
 }	 // namespace UnrealIdentifiers
 

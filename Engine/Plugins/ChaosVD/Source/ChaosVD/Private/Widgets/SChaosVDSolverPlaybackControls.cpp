@@ -61,6 +61,8 @@ void SChaosVDSolverPlaybackControls::Construct(const FArguments& InArgs, const T
 					.CurrentFrame_Raw(this, &SChaosVDSolverPlaybackControls::GetCurrentFrame)
 					.OnFrameChanged_Raw(this, &SChaosVDSolverPlaybackControls::OnFrameSelectionUpdated)
 					.OnButtonClicked_Raw(this, &SChaosVDSolverPlaybackControls::HandleFramePlaybackButtonClicked)
+					.OnTimelineScrubStart(this, &SChaosVDSolverPlaybackControls::HandleTimelineScrubStart)
+					.OnTimelineScrubEnd(this, &SChaosVDSolverPlaybackControls::HandleTimelineScrubEnd)
 				]
 				+SHorizontalBox::Slot()
 				.Padding(6.0f,0.0f)
@@ -109,6 +111,8 @@ void SChaosVDSolverPlaybackControls::Construct(const FArguments& InArgs, const T
 					.MinFrames_Raw(this, &SChaosVDSolverPlaybackControls::GetMinSolverStage)
 					.CurrentFrame_Raw(this, &SChaosVDSolverPlaybackControls::GetCurrentSolverStage)
 					.OnButtonClicked_Raw(this, &SChaosVDSolverPlaybackControls::HandleSolverStagePlaybackButtonClicked)
+					.OnTimelineScrubStart(this, &SChaosVDSolverPlaybackControls::HandleTimelineScrubStart)
+					.OnTimelineScrubEnd(this, &SChaosVDSolverPlaybackControls::HandleTimelineScrubEnd)
 				]
 				+SHorizontalBox::Slot()
 				.AutoWidth()
@@ -138,27 +142,43 @@ SChaosVDSolverPlaybackControls::~SChaosVDSolverPlaybackControls()
 	}
 }
 
+void SChaosVDSolverPlaybackControls::HandleTimelineScrubStart()
+{
+	if (const TSharedPtr<FChaosVDPlaybackController> PlaybackControllerPtr = PlaybackController.Pin())
+	{
+		PlaybackControllerPtr->SetScrubbingTimeline(true);
+	}
+}
+
+void SChaosVDSolverPlaybackControls::HandleTimelineScrubEnd()
+{
+	if (const TSharedPtr<FChaosVDPlaybackController> PlaybackControllerPtr = PlaybackController.Pin())
+	{
+		PlaybackControllerPtr->SetScrubbingTimeline(false);
+	}
+}
+
 bool SChaosVDSolverPlaybackControls::CanPlayback() const
 {
 	bool bCanControlPlayback = false;
 
 	if (const TSharedPtr<FChaosVDPlaybackController> CurrentPlaybackControllerPtr = PlaybackController.Pin())
 	{
-
-		bCanControlPlayback = !CurrentPlaybackControllerPtr->IsPlayingLiveSession();
+		TSharedRef<FChaosVDTrackInfo> ActivePlaybackTrack = CurrentPlaybackControllerPtr->GetActiveTrackInfo();
+		bCanControlPlayback = CurrentPlaybackControllerPtr->IsPlayingLiveSession() ? !ActivePlaybackTrack->bIsPlaying : true;
 
 		// When it is not a live session, the Game Frames timeline follows the same rule as other timelines. The controls are locked unless we are who started a Play action
 		if (bCanControlPlayback)
 		{
-			bool bIsCompatibleSyncMode = CurrentPlaybackControllerPtr->GetTimelineSyncMode() == EChaosVDSyncTimelinesMode::NetworkTick ? SolverTrackInfoRef->bHasNetworkSyncData : true;
+			const bool bIsCompatibleSyncMode = CurrentPlaybackControllerPtr->IsCompatibleWithSyncMode(SolverTrackInfoRef, CurrentPlaybackControllerPtr->GetTimelineSyncMode());
 
-			if(!bIsCompatibleSyncMode)
+			if (!bIsCompatibleSyncMode)
 			{
 				return false;
 			}
 
-			TSharedPtr<FChaosVDTrackInfo> CurrentTrackBeingPlayed = CurrentPlaybackControllerPtr->GetCurrentPlayingTrackInfo();
-			bCanControlPlayback = !CurrentTrackBeingPlayed || (CurrentTrackBeingPlayed && CurrentTrackBeingPlayed->TrackType == EChaosVDTrackType::Solver && CurrentTrackBeingPlayed->TrackID == SolverTrackInfoRef->TrackID);
+			bool bActiveTrackIsThisTrack = FChaosVDTrackInfo::AreSameTrack(ActivePlaybackTrack, SolverTrackInfoRef);
+			bCanControlPlayback =  bActiveTrackIsThisTrack || (!bActiveTrackIsThisTrack && !ActivePlaybackTrack->bIsPlaying);
 		}
 	}
 
@@ -193,6 +213,11 @@ FReply SChaosVDSolverPlaybackControls::ToggleSolverSyncLink() const
 	}
 	
 	return FReply::Handled();
+}
+
+bool SChaosVDSolverPlaybackControls::CanChangeVisibility() const
+{
+	return SolverTrackInfoRef->bSupportsVisibilityChange;
 }
 
 const FSlateBrush* SChaosVDSolverPlaybackControls::GetBrushForCurrentVisibility() const
@@ -243,12 +268,13 @@ TSharedPtr<SWidget> SChaosVDSolverPlaybackControls::CreateVisibilityWidget()
 	return SNew(SButton)
 			.OnClicked_Raw(this, &SChaosVDSolverPlaybackControls::ToggleSolverVisibility)
 			.ToolTipText_Raw(this, &SChaosVDSolverPlaybackControls::GetVisibilityButtonToolTipText)
+			.IsEnabled_Raw(this,&SChaosVDSolverPlaybackControls::CanChangeVisibility)
 			[
 				SNew(SImage)
 				.Image_Raw(this,&SChaosVDSolverPlaybackControls::GetBrushForCurrentVisibility)
 				.DesiredSizeOverride(FVector2D(16.0f,16.0f))
 				.ColorAndOpacity(FSlateColor::UseForeground())
-			];	
+			];
 }
 
 TSharedPtr<SWidget> SChaosVDSolverPlaybackControls::CreateSyncLinkWidget()
@@ -266,6 +292,11 @@ TSharedPtr<SWidget> SChaosVDSolverPlaybackControls::CreateSyncLinkWidget()
 
 FText SChaosVDSolverPlaybackControls::GetVisibilityButtonToolTipText() const
 {
+	if (SolverTrackInfoRef->bSupportsVisibilityChange)
+	{
+		return LOCTEXT("VisibilityControlDisabledButtonToolTipText", "This track does not support visibility changes");
+	}
+
 	return bIsVisible ? LOCTEXT("HideVisibilityButtonToolTipText", "Click to hide all the visualization data corresponding to this solver track") : LOCTEXT("ShowVisibilityButtonToolTipText", "Click to show all the visualization data corresponding to this solver track");
 }
 
@@ -315,6 +346,7 @@ void SChaosVDSolverPlaybackControls::OnFrameSelectionUpdated(int32 NewFrameIndex
 	{
 		// By default we always playback frames at the last recorded stage as that represents the end of frame state
 		constexpr int32 LastStepNumber = INDEX_NONE;
+		PlaybackControllerPtr->TrySetActiveTrack(SolverTrackInfoRef);
 		PlaybackControllerPtr->GoToTrackFrameAndSync(GetInstigatorID(), EChaosVDTrackType::Solver, SolverTrackInfoRef->TrackID, NewFrameIndex, LastStepNumber);
 	}
 }
@@ -344,6 +376,7 @@ void SChaosVDSolverPlaybackControls::RegisterNewController(TWeakPtr<FChaosVDPlay
 	{
 		if (TSharedPtr<FChaosVDScene> Scene = NewPlaybackControllerPtr->GetControllerScene().Pin())
 		{
+			bIsVisible = NewPlaybackControllerPtr->IsTrackVisible(SolverTrackInfoRef->TrackType, SolverTrackInfoRef->TrackID);
 			Scene->OnSolverVisibilityUpdated().AddRaw(this, &SChaosVDSolverPlaybackControls::HandleSolverVisibilityChanged);
 		}
 	}

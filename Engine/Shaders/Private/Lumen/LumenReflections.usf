@@ -23,6 +23,7 @@ RWBuffer<uint> RWReflectionClearTileIndirectArgs;
 RWBuffer<uint> RWReflectionResolveTileIndirectArgs;
 RWBuffer<uint> RWReflectionTracingTileIndirectArgs;
 RWTexture2DArray<float> RWDownsampledDepth;
+RWTexture2D<float> RWDownsampledClosureIndex;
 
 groupshared uint SharedTileNeedsResolve[4][4];
 groupshared uint SharedTileNeedsTracing;
@@ -61,13 +62,13 @@ void ReflectionTileClassificationMarkCS(
 
 	bool bIsValid = all(DispatchThreadId.xy < View.ViewRectMinAndSize.zw);
 	bool bIsAnyValid = bIsValid;
-	const FLumenMaterialCoord Coord = GetLumenMaterialCoord(DispatchThreadId.xy + View.ViewRectMinAndSize.xy, SUBSTRATE_ENABLED ? DispatchThreadId.z : 0);
+	const FLumenMaterialCoord Coord = GetLumenMaterialCoord(DispatchThreadId.xy + View.ViewRectMinAndSize.xy, DispatchThreadId.z);
 	const uint3 FlattenTileCoord = uint3(GroupId, Coord.ClosureIndex);
 
-	const uint2 DownSampleDepthCoord = DispatchThreadId.xy / ReflectionDownsampleFactor;
-	const bool bIsDownSampleDepthCoordValid = all(DownSampleDepthCoord < ReflectionTracingViewSize);
+	const uint2 DownSampleDepthCoord = DispatchThreadId.xy / ReflectionDownsampleFactorXY + ReflectionTracingViewMin;
+	const bool bIsDownSampleDepthCoordValid = all(DownSampleDepthCoord < ReflectionTracingViewMin + ReflectionTracingViewSize);
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1 && SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1
 	if (bIsValid && Coord.ClosureIndex > 0)
 	{
 		FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(Coord.SvPosition, uint2(View.BufferSizeAndInvSize.xy), Substrate.MaxBytesPerPixel);
@@ -97,6 +98,9 @@ void ReflectionTileClassificationMarkCS(
 	if (SharedTileClassification == 0 && bIsDownSampleDepthCoordValid)
 	{
 		RWDownsampledDepth[uint3(DownSampleDepthCoord, Coord.ClosureIndex)] = -1.0f;
+		#if SUBTRATE_GBUFFER_FORMAT==1 && SUBSTRATE_STOCHASTIC_LIGHTING_ALLOWED && !FRONT_LAYER_TRANSLUCENCY
+		RWDownsampledClosureIndex[DownSampleDepthCoord] = SubstratePackClosureIndex(0);
+		#endif
 	}
 }
 
@@ -130,14 +134,14 @@ void ReflectionTileClassificationBuildListsCS(
 
 	uint  TileUsed = 0;
 	uint2 TileCoordinate = GroupId.xy * THREADGROUP_SIZE + GroupThreadId;
-	uint  ClosureIndex = SUBSTRATE_ENABLED ? GroupId.z : 0;
+	uint  ClosureIndex = SUBTRATE_GBUFFER_FORMAT == 1 && SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1 ? GroupId.z : 0;
 
 	// Gather whether any of the resolve tiles corresponding to this tracing tile were used
-	for (uint Y = 0; Y < ReflectionDownsampleFactor; Y++)
+	for (uint Y = 0; Y < ReflectionDownsampleFactorXY.y; Y++)
 	{
-		for (uint X = 0; X < ReflectionDownsampleFactor; X++)
+		for (uint X = 0; X < ReflectionDownsampleFactorXY.x; X++)
 		{
-			uint2 ResolveTileCoordinate = TileCoordinate * ReflectionDownsampleFactor + uint2(X, Y);
+			uint2 ResolveTileCoordinate = TileCoordinate * ReflectionDownsampleFactorXY + uint2(X, Y);
 
 			if (all(ResolveTileCoordinate < ResolveTileViewportDimensions))
 			{
@@ -161,7 +165,7 @@ void ReflectionTileClassificationBuildListsCS(
 		{
 			const uint2 ThreadOffset = ZOrder2D(x, log2(THREADGROUP_SIZE));
 
-			#if PERMUTATION_OVERFLOW_TILE && SUBSTRATE_ENABLED
+			#if PERMUTATION_OVERFLOW_TILE && SUBTRATE_GBUFFER_FORMAT==1
 			const uint LinearIndex = GroupId.x * THREADGROUP_SIZE * THREADGROUP_SIZE + x;
 			const bool bIsTileValid = LinearIndex < Substrate.ClosureTileCountBuffer[0];
 			FReflectionTileData TileData = (FReflectionTileData)0;
@@ -177,7 +181,7 @@ void ReflectionTileClassificationBuildListsCS(
 			// The tile locality ultimately affects trace coherency, since trace compaction pulls from neighboring tiles
 			FReflectionTileData TileData;
 			TileData.Coord        = GroupId.xy * THREADGROUP_SIZE + ThreadOffset;
-			TileData.ClosureIndex = SUBSTRATE_ENABLED ? GroupId.z : 0;
+			TileData.ClosureIndex = SUBTRATE_GBUFFER_FORMAT == 1 && SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1 ? GroupId.z : 0;
 			const bool bIsValid   = all(TileData.Coord < TileViewportDimensions);
 			#endif
 
@@ -250,7 +254,11 @@ void ReflectionTileClassificationBuildListsCS(
 
 float GGXSamplingBias;
 float MaxTraceDistance;
-float RadianceCacheAngleThresholdScale;
+float RadianceCacheMinRoughness;
+float RadianceCacheMaxRoughness;
+float RadianceCacheMinTraceDistance;
+float RadianceCacheMaxTraceDistance;
+float RadianceCacheRoughnessFadeLength;
 
 RWTexture2DArray<uint> RWRayTraceDistance;
 RWTexture2DArray<float4> RWRayBuffer;
@@ -268,6 +276,11 @@ float2 GenerateRandom(uint2 InReflectionTracingCoord)
 	return E;
 }
 
+float LinearStep(float Edge0, float Edge1, float X)
+{
+	return saturate((X - Edge0) / (Edge1 - Edge0));
+}
+
 [numthreads(REFLECTION_THREADGROUP_SIZE_1D, 1, 1)]
 void ReflectionGenerateRaysCS(
 	uint GroupId : SV_GroupID,
@@ -275,11 +288,11 @@ void ReflectionGenerateRaysCS(
 {
 	FReflectionTileData TileData;
 	uint3 ReflectionTracingCoord = GetReflectionTracingScreenCoord(GroupId, GroupThreadId, TileData);
-	bool bIsValid = all(ReflectionTracingCoord.xy < ReflectionTracingViewSize);
+	bool bIsValid = all(ReflectionTracingCoord.xy < ReflectionTracingViewMin + ReflectionTracingViewSize);
 
 	// SvPositionForMaterialCoord is the SvPosition for primary sample, but is PixelCoord for overflow sample
-	float2 ScreenJitter = GetScreenTileJitter();
-	uint2 SvPositionForMaterialCoord = min(ReflectionTracingCoord.xy * ReflectionDownsampleFactor + uint2(ScreenJitter + .5f) + View.ViewRectMinAndSize.xy, View.ViewRectMinAndSize.xy + View.ViewRectMinAndSize.zw - 1);
+	float2 ScreenJitter = GetScreenTileJitter(ReflectionTracingCoord.xy);
+	uint2 SvPositionForMaterialCoord = min(ReflectionTracingCoord.xy * ReflectionDownsampleFactorXY + uint2(ScreenJitter + .5f), View.ViewRectMinAndSize.xy + View.ViewRectMinAndSize.zw - 1);
 
 	if (bIsValid)
 	{
@@ -301,17 +314,20 @@ void ReflectionGenerateRaysCS(
 
 			// Use Substrate sampling routine only for opaque surface. 
 			// When FontLayerTranslucency is enable, LumenMaterial is built from custom packed data (i.e., non-Substrate)
-		#if SUBSTRATE_ENABLED && !FRONT_LAYER_TRANSLUCENCY
+		#if SUBTRATE_GBUFFER_FORMAT==1 && !FRONT_LAYER_TRANSLUCENCY
+			if (!Substrate.bStochasticLighting)
 			{
 				FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(Coord.SvPosition, uint2(View.BufferSizeAndInvSize.xy), Substrate.MaxBytesPerPixel);
 				const FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(Substrate.MaterialTextureArray, SubstrateAddressing, Substrate.TopLayerTexture);
 				const FSubstrateIntegrationSettings Settings = InitSubstrateIntegrationSettings(false /*bForceFullyRough*/, Substrate.bRoughDiffuse, Substrate.PeelLayersAboveDepth, Substrate.bRoughnessTracking);
 
+				#if SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1
 				if (Coord.ClosureIndex > 0)
 				{
 					const uint OffsetAddress = UnpackClosureOffsetAtIndex(Substrate.ClosureOffsetTexture[Coord.SvPosition], Coord.ClosureIndex, SubstratePixelHeader.ClosureCount);
 					SubstrateSeekClosure(SubstrateAddressing, OffsetAddress);
 				}
+				#endif
 				FSubstrateBSDF BSDF = UnpackSubstrateBSDF(Substrate.MaterialTextureArray, SubstrateAddressing, SubstratePixelHeader);
 
 				// We set slabs BSDFs as having a single specular lob without haziness.
@@ -325,11 +341,11 @@ void ReflectionGenerateRaysCS(
 				const FSubstrateBSDFContext Context = SubstrateCreateBSDFContext(SubstratePixelHeader, BSDF, SubstrateAddressing, V);
 				const float2 E = GenerateRandom(ReflectionTracingCoord.xy);
 				const FBxDFSample Sample = SubstrateImportanceSampleBSDF(Context, E, SHADING_TERM_SPECULAR, Settings);
-
 				RayDirection = normalize(Sample.L);
 				ConeAngle = 1.0f / max(Sample.PDF, 0.0001f);
 			}
-		#else
+			else
+		#endif
 			if (Material.TopLayerRoughness < 0.001f || bMirrorReflectionDebug)
 			{
 				RayDirection = reflect(CameraVector, Material.WorldNormal);
@@ -353,28 +369,33 @@ void ReflectionGenerateRaysCS(
 				RayDirection = reflect(CameraVector, WorldH);
 				ConeAngle = 1.0f / max(GGXSample.w, 0.0001f);
 			}
-		#endif
 
 			ConeAngle = max(ConeAngle, MinReflectionConeAngle);
-			RWRayBuffer[ReflectionTracingCoord] = float4(RayDirection, ConeAngle);
+
+			// Encode first person-ness in the sign bit of ConeAngle/RayBuffer.w
+			float PackedConeAngle = Material.bIsFirstPerson ? -ConeAngle : ConeAngle;
+			RWRayBuffer[ReflectionTracingCoord] = float4(RayDirection, PackedConeAngle);
 
 			float TraceDistance = MaxTraceDistance;
 			bool bUseRadianceCache = false;
-		#if RADIANCE_CACHE
-			float RadianceCacheConeHalfAngle = RadianceCacheAngleThresholdScale * acosFast(1.0f - 1 / (float)(RadianceProbeResolution * RadianceProbeResolution));
-
-			if (ConeAngle > RadianceCacheConeHalfAngle)
+			#if RADIANCE_CACHE
 			{
-				float3 WorldPosition = TranslatedWorldPosition - DFHackToFloat(PrimaryView.PreViewTranslation); // LUMEN_LWC_TODO
-				FRadianceCacheCoverage Coverage = GetRadianceCacheCoverageWithUncertainCoverage(WorldPosition, RayDirection, InterleavedGradientNoise(ReflectionTracingCoord.xy, ReflectionsStateFrameIndexMod8));
-				bUseRadianceCache = Coverage.bValid;
-				if (bUseRadianceCache)
+				const float RadianceCacheRoughness = Material.TopLayerRoughness + BlueNoiseScalar(ReflectionTracingCoord.xy, ReflectionsStateFrameIndex) * RadianceCacheRoughnessFadeLength;
+
+				if (RadianceCacheRoughness > RadianceCacheMinRoughness)
 				{
-					float FadeAlpha = saturate((ConeAngle - RadianceCacheConeHalfAngle) / RadianceCacheConeHalfAngle);
-					TraceDistance = lerp(.99f * MaxTraceDistance, min(Coverage.MinTraceDistanceBeforeInterpolation, .99f * MaxTraceDistance), FadeAlpha);
+					float3 WorldPosition = TranslatedWorldPosition - DFHackToFloat(PrimaryView.PreViewTranslation); // LUMEN_LWC_TODO
+					FRadianceCacheCoverage Coverage = GetRadianceCacheCoverageWithUncertainCoverage(WorldPosition, RayDirection, InterleavedGradientNoise(ReflectionTracingCoord.xy, ReflectionsStateFrameIndexMod8));
+					bUseRadianceCache = Coverage.bValid;
+					if (Coverage.bValid)
+					{
+						float RadianceCacheAlpha = LinearStep(RadianceCacheMinRoughness, RadianceCacheMaxRoughness, RadianceCacheRoughness);
+						TraceDistance = lerp(RadianceCacheMaxTraceDistance, RadianceCacheMinTraceDistance, RadianceCacheAlpha);
+						TraceDistance = clamp(TraceDistance, Coverage.MinTraceDistanceBeforeInterpolation, MaxTraceDistance);
+					}
 				}
 			}
-		#endif
+			#endif
 
 			RWRayTraceDistance[ReflectionTracingCoord] = PackRayTraceDistance(TraceDistance, bUseRadianceCache);
 		}
@@ -385,8 +406,11 @@ void ReflectionGenerateRaysCS(
 		}
 
 		RWDownsampledDepth[ReflectionTracingCoord] = DownsampledDepth;
+		#if SUBTRATE_GBUFFER_FORMAT==1 && SUBSTRATE_STOCHASTIC_LIGHTING_ALLOWED && !FRONT_LAYER_TRANSLUCENCY
+		RWDownsampledClosureIndex[ReflectionTracingCoord.xy] = SubstratePackClosureIndex(Material.ClosureIndex);
+		#endif
 	}
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1 && SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1
 	// Check at the tile level if there are several BSDFs
 	else if (TileData.ClosureIndex > 0)
 	{
@@ -394,3 +418,58 @@ void ReflectionGenerateRaysCS(
 	}
 #endif
 }
+
+
+#ifdef ReflectionClearNeighborTileCS
+
+RWTexture2DArray<float4> RWSpecularAndSecondMoment;
+RWTexture2DArray<float3> RWSpecularIndirect;
+uint KernelRadiusInTiles;
+
+groupshared uint SharedbIsTileUsed;
+
+#include "LumenReflectionDenoiserCommon.ush"
+
+[numthreads(THREADGROUP_SIZE, THREADGROUP_SIZE, 1)] 
+void ReflectionClearNeighborTileCS(uint3 GroupId : SV_GroupID, uint2 GroupThreadId : SV_GroupThreadID, uint GroupThread1D : SV_GroupIndex)
+{
+	const uint2 TileCoord  = GroupId.xy;
+	const uint2 PixelCoord = GroupId.xy * THREADGROUP_SIZE + GroupThreadId;
+	const uint LayerIndex = GroupId.z + 1; // Layer0 is correctly cleared by previous passes. This pass only process layers [1..N]
+
+	// If the tile is used, no need to clear it.
+	const bool bCurrentTileUsed = ResolveTileUsed[uint3(TileCoord, LayerIndex)] > 0;
+	if (bCurrentTileUsed)
+	{
+		return;
+	}
+
+	if (all(GroupThreadId == 0))
+	{
+		SharedbIsTileUsed = 0;
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	// If the current tile is used by any tile in a neighborhood of 'KernelRadiusInTiles' radius, mark the tile to be cleared
+	const uint NeighborTileCount1D = KernelRadiusInTiles*2 + 1;
+	if (all(GroupThreadId < NeighborTileCount1D))
+	{
+		const int2 Offset = int2(GroupThreadId) - KernelRadiusInTiles;
+		const uint2 Coord = int2(TileCoord) + Offset;
+		if (all(Coord < ResolveTileViewportDimensions))
+		{
+			const uint bUsed = ResolveTileUsed[uint3(Coord, LayerIndex)] > 0 ? 1u : 0u;
+			InterlockedMax(SharedbIsTileUsed, bUsed);
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	// Clear all the tile's output pixels
+	if (SharedbIsTileUsed)
+	{
+		RWSpecularAndSecondMoment[uint3(PixelCoord, LayerIndex)] = float4(INVALID_LIGHTING, 0);
+		RWSpecularIndirect[uint3(PixelCoord, LayerIndex)] = INVALID_LIGHTING;
+	}
+}
+
+#endif // ReflectionClearNeighborTileCS

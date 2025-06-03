@@ -96,14 +96,16 @@ public:
 	ENGINE_API void SetIsInitiallyVisible(bool bIsInitiallyVisible);
 	ENGINE_API void SetIsLoadedInEditor(bool bIsLoadedInEditor, bool bFromUserChange);
 	void SetIsLocked(bool bInIsLocked) { bIsLocked = bInIsLocked; }
+	ENGINE_API void SetInitialRuntimeState(EDataLayerRuntimeState InInitialRuntimeState);
 
 	ENGINE_API bool IsEffectiveLoadedInEditor() const;
-	ENGINE_API bool IsInitiallyLoadedInEditor() const { return bIsInitiallyLoadedInEditor; }
-	ENGINE_API bool IsLoadedInEditor() const { return bIsLoadedInEditor; }
-	ENGINE_API bool IsLoadedInEditorChangedByUserOperation() const { return bIsLoadedInEditorChangedByUserOperation; }
+	bool IsInitiallyLoadedInEditor() const { return bIsInitiallyLoadedInEditor; }
+	bool IsLoadedInEditor() const { return bIsLoadedInEditor; }
+	bool IsLoadedInEditorChangedByUserOperation() const { return bIsLoadedInEditorChangedByUserOperation; }
 	ENGINE_API virtual bool IsReadOnly(FText* OutReason = nullptr) const;
 	virtual bool IsIncludedInActorFilterDefault() const { return false; }
-	ENGINE_API EOverrideBlockOnSlowStreaming GetOverrideBlockOnSlowStreaming() const { return OverrideBlockOnSlowStreaming; }
+	EOverrideBlockOnSlowStreaming GetOverrideBlockOnSlowStreaming() const { return OverrideBlockOnSlowStreaming; }
+	int32 GetStreamingPriority() const { return StreamingPriority; }
 
 	// Data Layer Instance features support
 	ENGINE_API bool CanBeChildOf(const UDataLayerInstance* InParent, FText* OutReason = nullptr) const;
@@ -144,7 +146,7 @@ public:
 	ENGINE_API void SetChildParent(UDataLayerInstance* InParent);
 
 	UE_DEPRECATED(5.4, "Use IsReadOnly instead")
-	ENGINE_API virtual bool IsLocked() const { FText Reason; return IsLocked(&Reason); }
+	virtual bool IsLocked() const { FText Reason; return IsLocked(&Reason); }
 
 	UE_DEPRECATED(5.3, "Use CanEditShortName instead")
 	virtual bool SupportRelabeling() const { return false; }
@@ -257,6 +259,10 @@ protected:
 
 	UPROPERTY(Category = "Runtime|Advanced", EditAnywhere)
 	EOverrideBlockOnSlowStreaming OverrideBlockOnSlowStreaming;
+
+	/** Determines the streaming priority (lower value means higher priority), relative to target grid cells. Priority 0 means the same priority as target grid cells. */
+	UPROPERTY(Category = "Runtime|Advanced", EditAnywhere)
+	int32 StreamingPriority;
 #endif
 
 	/** Initial runtime state of this data layer instance. Only supported if it's runtime and not client/server only. */

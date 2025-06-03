@@ -2,13 +2,17 @@
 
 #pragma once
 
+#include "MassEntityHandle.h"
 #include "MassEntityTypes.h"
 #include "Engine/ActorInstanceHandle.h"
 #include "MassCommonFragments.h"
 #include "Misc/MTAccessDetector.h"
 #include "UObject/ObjectKey.h"
 #include "MassSubsystemBase.h"
+#include "MassExternalSubsystemTraits.h"
 #include "MassActorSubsystem.generated.h"
+
+#define UE_API MASSACTORS_API
 
 struct FMassEntityHandle;
 class AActor;
@@ -16,7 +20,7 @@ struct FMassEntityManager;
 class UMassActorSubsystem;
 
 USTRUCT()
-struct MASSACTORS_API FMassGuidFragment : public FObjectWrapperFragment
+struct FMassGuidFragment : public FObjectWrapperFragment
 {
 	GENERATED_BODY()
 
@@ -27,7 +31,7 @@ struct MASSACTORS_API FMassGuidFragment : public FObjectWrapperFragment
  * Fragment to store the instanced actor handle of a mass entity if it needs one.
  */
 USTRUCT()
-struct MASSACTORS_API FMassActorInstanceFragment : public FMassFragment
+struct FMassActorInstanceFragment : public FMassFragment
 {
 	GENERATED_BODY();
 
@@ -51,7 +55,7 @@ namespace UE::Mass::Signals
  * Fragment to save the actor pointer of a mass entity if it exists
  */
 USTRUCT()
-struct MASSACTORS_API FMassActorFragment : public FObjectWrapperFragment
+struct FMassActorFragment : public FObjectWrapperFragment
 {
 	GENERATED_BODY()
 
@@ -68,14 +72,14 @@ struct MASSACTORS_API FMassActorFragment : public FObjectWrapperFragment
 	 * @param InActor the actor associated with the mass agent
 	 * @param bInIsOwnedByMass tell whether the actors was spawned by mass(MassVisualization) or externally(ReplicatedActors)
 	 */
-	void SetAndUpdateHandleMap(const FMassEntityHandle MassAgent, AActor* InActor, const bool bInIsOwnedByMass);
+	UE_API void SetAndUpdateHandleMap(const FMassEntityHandle MassAgent, AActor* InActor, const bool bInIsOwnedByMass);
 
 	/** 
 	 * Resets the actor pointed by this fragment, will also keep the map back in UMassActorSubsystem up to date 
 	 * @param CachedActorSubsystem if provided will be used directly, otherwise an instance of UMassActorSubsystem will 
 	 *	be deduced from Actor's world (at additional runtime cost)
 	 */
-	void ResetAndUpdateHandleMap(UMassActorSubsystem* CachedActorSubsystem = nullptr);
+	UE_API void ResetAndUpdateHandleMap(UMassActorSubsystem* CachedActorSubsystem = nullptr);
 
 	/**
 	 * Set the actor associated to a mass agent, will NOT keep map back in MassActorSubsystem up to date.
@@ -85,25 +89,25 @@ struct MASSACTORS_API FMassActorFragment : public FObjectWrapperFragment
 	 * @param InActor the actor associated with the mass agent
 	 * @param bInIsOwnedByMass tell whether the actors was spawned by mass(MassVisualization) or externally(ReplicatedActors)
 	 */
-	void SetNoHandleMapUpdate(const FMassEntityHandle MassAgent, AActor* InActor, const bool bInIsOwnedByMass);
+	UE_API void SetNoHandleMapUpdate(const FMassEntityHandle MassAgent, AActor* InActor, const bool bInIsOwnedByMass);
 
 	/** Resets the actor pointed by this fragment, will NOT keep map back in MassActorSubsystem up to date.
 	 * The user needs to do the map update by hand.
 	 * Useful in multithreaded environment, to queue the update of the map inside a deferred command
 	 */
-	void ResetNoHandleMapUpdate();
+	UE_API void ResetNoHandleMapUpdate();
 
 
 	/** @return none const pointer to the actor	*/
 	FORCEINLINE AActor* GetMutable() { return Actor.Get(); }
-	AActor* GetMutable(EActorAccess Access);
+	UE_API AActor* GetMutable(EActorAccess Access);
 
 	/** @return none const pointer to the actor	only if owned by mass */
 	FORCEINLINE AActor* GetOwnedByMassMutable() { return bIsOwnedByMass ? Actor.Get() : nullptr; }
 
 	/** @return none const pointer to the actor	only if owned by mass */
 	FORCEINLINE const AActor* Get() const { return Actor.Get(); }
-	const AActor* Get(EActorAccess Access) const;
+	UE_API const AActor* Get(EActorAccess Access) const;
 
 	/** @return if the actor is owned by mass */
 	FORCEINLINE bool IsOwnedByMass() const { return bIsOwnedByMass; }
@@ -120,29 +124,36 @@ private:
 	bool bIsOwnedByMass = false;
 };
 
-struct MASSACTORS_API FMassActorManager : public TSharedFromThis<FMassActorManager>
+struct FMassActorManager : public TSharedFromThis<FMassActorManager>
 {
 public:
-	explicit FMassActorManager(const TSharedPtr<FMassEntityManager>& EntityManager, UObject* InOwner = nullptr);
+	UE_API explicit FMassActorManager(const TSharedPtr<FMassEntityManager>& EntityManager, UObject* InOwner = nullptr);
 
 	/** Get mass handle from an actor */
-	FMassEntityHandle GetEntityHandleFromActor(const TObjectKey<const AActor> Actor);
+	UE_API FMassEntityHandle GetEntityHandleFromActor(const TObjectKey<const AActor> Actor);
 
 	/** Set the mass handle associated to an actor */
-	void SetHandleForActor(const TObjectKey<const AActor> Actor, const FMassEntityHandle Handle);
+	UE_API void SetHandleForActor(const TObjectKey<const AActor> Actor, const FMassEntityHandle Handle);
 
 	/** Remove entry associated to an actor */
-	void RemoveHandleForActor(const TObjectKey<const AActor> Actor);
+	UE_API void RemoveHandleForActor(const TObjectKey<const AActor> Actor);
 
 	/** Get an actor pointer from a mass handle */
-	AActor* GetActorFromHandle(const FMassEntityHandle Handle, 
+	UE_API AActor* GetActorFromHandle(const FMassEntityHandle Handle, 
 		FMassActorFragment::EActorAccess Access = FMassActorFragment::EActorAccess::OnlyWhenAlive) const;
 
 	/** 
 	 *  Removes the connection between Actor and the given entity. Does all the required book keeping 
 	 *  (as opposed to straight up RemoveHandleForActor call). If the Handle doesn't match Actor no action is taken.
 	 */
-	void DisconnectActor(const TObjectKey<const AActor> Actor, const FMassEntityHandle Handle);
+	UE_API void DisconnectActor(const TObjectKey<const AActor> Actor, const FMassEntityHandle Handle);
+
+	/** @return The number of actors with their associated entity registered in the manager */
+	int32 DebugGetRegisteredActorCount() const
+	{
+		UE_MT_SCOPED_READ_ACCESS(ActorHandleMapDetector);
+		return ActorHandleMap.Num();
+	}
 
 protected:
 
@@ -158,8 +169,8 @@ protected:
 /**
  * A subsystem managing communication between Actors and Mass
  */
-UCLASS()
-class MASSACTORS_API UMassActorSubsystem : public UMassSubsystemBase
+UCLASS(MinimalAPI)
+class UMassActorSubsystem : public UMassSubsystemBase
 {
 	GENERATED_BODY()
 
@@ -183,10 +194,13 @@ public:
 	 */
 	inline void DisconnectActor(const TObjectKey<const AActor> Actor, const FMassEntityHandle Handle);
 
+	/** @return The number of actors with their associated entity registered in the subsystem */
+	inline int32 DebugGetRegisteredActorCount() const;
+
 protected:
 	// USubsystem BEGIN
-	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
-	virtual void Deinitialize() override;
+	UE_API virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	UE_API virtual void Deinitialize() override;
 	// USubsystem END
 	
 	TSharedPtr<FMassActorManager> ActorManager;
@@ -197,13 +211,14 @@ struct TMassExternalSubsystemTraits<UMassActorSubsystem> final
 {
 	enum
 	{
-		GameThreadOnly = false
+		GameThreadOnly = false,
+		ThreadSafeWrite = false
 	};
 };
 
-/**
- * UMassActorSubsystem's inlines
- */
+//----------------------------------------------------------------------//
+//  INLINES
+//----------------------------------------------------------------------//
 FMassEntityHandle UMassActorSubsystem::GetEntityHandleFromActor(const TObjectKey<const AActor> Actor)
 {
 	return ActorManager->GetEntityHandleFromActor(Actor);
@@ -227,6 +242,12 @@ AActor* UMassActorSubsystem::GetActorFromHandle(const FMassEntityHandle Handle,
 
 void UMassActorSubsystem::DisconnectActor(const TObjectKey<const AActor> Actor, const FMassEntityHandle Handle) 
 { 
-	return ActorManager->DisconnectActor(Actor, Handle); 
+	return ActorManager->DisconnectActor(Actor, Handle);
 }
 
+int32 UMassActorSubsystem::DebugGetRegisteredActorCount() const
+{
+	return ActorManager->DebugGetRegisteredActorCount();
+}
+
+#undef UE_API

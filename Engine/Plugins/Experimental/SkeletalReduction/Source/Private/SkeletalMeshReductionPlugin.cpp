@@ -76,33 +76,27 @@ public:
 			{
 				return ReductionSettings.NumOfTrianglesPercentage < Threshold_One || ReductionSettings.MaxNumOfTrianglesPercentage < NumTriangles;
 			}
-			break;
 			case SkeletalMeshTerminationCriterion::SMTC_NumOfVerts:
 			{
 				return ReductionSettings.NumOfVertPercentage < Threshold_One || ReductionSettings.MaxNumOfVertsPercentage < NumVertices;
 			}
-			break;
 			case SkeletalMeshTerminationCriterion::SMTC_TriangleOrVert:
 			{
 				return ReductionSettings.NumOfTrianglesPercentage < Threshold_One || ReductionSettings.NumOfVertPercentage < Threshold_One;
 			}
-			break;
 			//Absolute count is consider has being always reduced
 			case SkeletalMeshTerminationCriterion::SMTC_AbsNumOfVerts:
 			{
 				return ReductionSettings.MaxNumOfVerts < NumVertices;
 			}
-			break;
 			case SkeletalMeshTerminationCriterion::SMTC_AbsNumOfTriangles:
 			{
 				return ReductionSettings.MaxNumOfTriangles < NumTriangles;
 			}
-			break;
 			case SkeletalMeshTerminationCriterion::SMTC_AbsTriangleOrVert:
 			{
 				return ReductionSettings.MaxNumOfVerts < NumVertices || ReductionSettings.MaxNumOfTriangles < NumTriangles;
 			}
-			break;
 		}
 
 		return false;
@@ -1539,13 +1533,11 @@ void  FQuadricSkeletalMeshReduction::AddSourceModelInfluences( const FSkeletalMe
 						FBoneIndexType LocalBoneId = SrcRawSkinWeight.InfluenceBones[b];
 						uint16 Weight = SrcRawSkinWeight.InfluenceWeights[b];
 
-						checkSlow(LocalBoneId < BoneMap.Num());
-
-						// decode the bone weight
-						int32 BoneId = BoneMap[LocalBoneId];
-
-						if (Weight > 0)
+						if (Weight > 0 && ensure(BoneMap.IsValidIndex(LocalBoneId)))
 						{
+							// decode the bone weight
+							int32 BoneId = BoneMap[LocalBoneId];
+							
 							SkeletalMeshImportData::FRawBoneInfluence RawBoneInfluence = { (float)Weight / UE::AnimationCore::MaxRawBoneWeightFloat,  VIdx, BoneId };
 
 							RawBoneInfluences.Add(RawBoneInfluence);
@@ -1636,7 +1628,7 @@ void  FQuadricSkeletalMeshReduction::AddSourceModelInfluences( const FSkeletalMe
 			SkinWeights.AddUninitialized(LODModel.NumVertices);
 
 			// map the verts in the LOD model to the input order.
-			const TArray<int32>& ImportVertexMap = LODModel.MeshToImportVertexMap;
+			const TArray<uint32>& ImportVertexMap = LODModel.GetRawPointIndices();
 			check(ImportVertexMap.Num() == (int32)LODModel.NumVertices);
 			int32 MaxNumInfluences = 0;
 			for (int32 VertexIndex = 0; VertexIndex < (int32)LODModel.NumVertices; ++VertexIndex)
@@ -1786,7 +1778,7 @@ void FQuadricSkeletalMeshReduction::ConvertToFSkeletalMeshLODModel(
 
 		for (int32 Index = 0; Index < SkinnedMesh.NumVertices(); Index++)
 		{
-			const int32 OriginalIndex = NewModel.MeshToImportVertexMap[Index];
+			const int32 OriginalIndex = NewModel.GetRawPointIndices()[Index];
 			const auto& Vertex = SkinnedMesh.VertexBuffer[OriginalIndex];
 			for (int32 Component = 0; Component < VertexAttribute.ComponentCount; Component++)
 			{

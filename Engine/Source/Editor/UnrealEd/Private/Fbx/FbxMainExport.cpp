@@ -973,8 +973,8 @@ void FFbxExporter::ExportStaticMesh(AActor* Actor, UStaticMeshComponent* StaticM
 	}
 	else
 	{
-		const int32 LODIndex = (StaticMeshComponent->ForcedLodModel > 0 ? StaticMeshComponent->ForcedLodModel - 1 : /* auto-select*/ 0);
-		if (LODIndex != INDEX_NONE && LODIndex < StaticMeshComponent->LODData.Num())
+		const int32 LODIndex = (StaticMeshComponent->ForcedLodModel > 0 ? FMath::Min(StaticMesh->GetNumLODs(), StaticMeshComponent->ForcedLodModel) - 1 : /* auto-select*/ 0);
+		if (StaticMeshComponent->LODData.IsValidIndex(LODIndex))
 		{
 			ColorBuffer = StaticMeshComponent->LODData[LODIndex].OverrideVertexColors;
 		}
@@ -1795,6 +1795,19 @@ FbxNode* FFbxExporter::FLevelSequenceNodeNameAdapter::GetFbxNode(UObject* InObje
 	return nullptr;
 }
 
+FLevelSequenceAnimTrackAdapter::FLevelSequenceAnimTrackAdapter(const FAnimTrackSettings& Settings)
+{
+	MovieScenePlayer = Settings.MovieScenePlayer;
+	MovieSceneSequence = Settings.MovieSceneSequence;
+	RootMovieSceneSequence = Settings.RootMovieSceneSequence;
+	MovieScene = Settings.MovieSceneSequence->GetMovieScene();
+	RootToLocalTransform = Settings.RootToLocalTransform;
+	AnimTrack = Settings.AnimTrack;
+	bForceUseOfMovieScenePlaybackRange = Settings.bForceUseOfMovieScenePlaybackRange;
+}
+
+
+//5.6 deprecrated
 FLevelSequenceAnimTrackAdapter::FLevelSequenceAnimTrackAdapter(IMovieScenePlayer* InMovieScenePlayer, UMovieSceneSequence* InMovieSceneSequence, UMovieSceneSequence* InRootMovieSceneSequence, const FMovieSceneSequenceTransform& InRootToLocalTransform, UMovieSceneSkeletalAnimationTrack* InAnimTrack)
 {
 	MovieScenePlayer = InMovieScenePlayer;
@@ -1803,6 +1816,7 @@ FLevelSequenceAnimTrackAdapter::FLevelSequenceAnimTrackAdapter(IMovieScenePlayer
 	MovieScene = MovieSceneSequence->GetMovieScene();
 	RootToLocalTransform = InRootToLocalTransform;
 	AnimTrack = InAnimTrack;
+	bForceUseOfMovieScenePlaybackRange = false;
 }
 
 //5.5 deprecrated
@@ -1822,6 +1836,7 @@ FLevelSequenceAnimTrackAdapter::FLevelSequenceAnimTrackAdapter(IMovieScenePlayer
 			RootMovieSceneSequence = OwnerSceneSequence;
 		}
 	}
+	bForceUseOfMovieScenePlaybackRange = false;
 }
 
 void FLevelSequenceAnimTrackAdapter::SetRange(const FFrameNumber& StartFrame, const FFrameNumber& EndFrame)
@@ -1837,17 +1852,19 @@ TRange<FFrameNumber> FLevelSequenceAnimTrackAdapter::GetSequenceRange() const
 		TRange<FFrameNumber> SetRange(OptionalRange.GetValue().Key, (OptionalRange.GetValue().Value));
 		return SetRange;
 	}
-	MovieScenePlayer->State.AssignSequence(MovieSceneSequenceID::Root, *RootMovieSceneSequence, *MovieScenePlayer);
-	FMovieSceneSequenceIDRef Template = MovieScenePlayer->State.FindSequenceId(MovieSceneSequence);
+
+	FMovieSceneEvaluationState* State = MovieScenePlayer->GetEvaluationState();
+	State->AssignSequence(MovieSceneSequenceID::Root, *RootMovieSceneSequence, *MovieScenePlayer);
+	FMovieSceneSequenceIDRef Template = State->FindSequenceId(MovieSceneSequence);
 
 	FMovieSceneSequenceHierarchy Hierarchy = FMovieSceneSequenceHierarchy();
 	UMovieSceneCompiledDataManager::CompileHierarchy(RootMovieSceneSequence, &Hierarchy,EMovieSceneServerClientMask::All);
 
 	const FMovieSceneSubSequenceData* SubSequenceData = Hierarchy.FindSubData(Template);
 	TRange<FFrameNumber> Range = MovieScene->GetPlaybackRange();
-	FFrameTime StartTime = FFrameRate::TransformTime(UE::MovieScene::DiscreteInclusiveLower(MovieScene->GetPlaybackRange()).Value, MovieScene->GetTickResolution(), MovieScene->GetDisplayRate());
+	FFrameTime StartTime = FFrameRate::TransformTime(UE::MovieScene::DiscreteInclusiveLower(MovieScene->GetPlaybackRange()).Value, MovieScene->GetTickResolution(), GetDisplayRate());
 
-	if (SubSequenceData)
+	if (SubSequenceData && bForceUseOfMovieScenePlaybackRange == false)
 	{
 		Range = SubSequenceData->PlayRange.Value;
 	}
@@ -1858,7 +1875,7 @@ int32 FLevelSequenceAnimTrackAdapter::GetLocalStartFrame() const
 	TRange<FFrameNumber> Range = GetSequenceRange();
 
 	FFrameRate TickResolution = MovieScene->GetTickResolution();
-	FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	FFrameRate DisplayRate = GetDisplayRate();
 	return FFrameRate::TransformTime(FFrameTime(UE::MovieScene::DiscreteInclusiveLower(Range)), TickResolution, DisplayRate).RoundToFrame().Value;
 }
 
@@ -1866,7 +1883,7 @@ int32 FLevelSequenceAnimTrackAdapter::GetStartFrame() const
 {
 	TRange<FFrameNumber> Range = GetSequenceRange();
 	FFrameRate TickResolution = MovieScene->GetTickResolution();
-	FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	FFrameRate DisplayRate = GetDisplayRate();
 	FFrameNumber StartFrame = UE::MovieScene::DiscreteInclusiveLower(Range);
 
 	FMovieSceneInverseSequenceTransform Inverse = RootToLocalTransform.Inverse();
@@ -1879,7 +1896,7 @@ int32 FLevelSequenceAnimTrackAdapter::GetLength() const
 {
 	TRange<FFrameNumber> Range = GetSequenceRange();
 	FFrameRate TickResolution = MovieScene->GetTickResolution();
-	FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	FFrameRate DisplayRate = GetDisplayRate();
 
 	return FFrameRate::TransformTime(FFrameTime(UE::MovieScene::DiscreteSize(Range)), TickResolution, DisplayRate).RoundToFrame().Value;
 }
@@ -1887,7 +1904,7 @@ int32 FLevelSequenceAnimTrackAdapter::GetLength() const
 void FLevelSequenceAnimTrackAdapter::UpdateAnimation( int32 LocalFrame )
 {	
 	FFrameRate TickResolution = MovieScene->GetTickResolution();
-	FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	FFrameRate DisplayRate = GetDisplayRate();
 
 	FFrameTime LocalTime = FFrameRate::TransformTime(FFrameTime(LocalFrame), DisplayRate, TickResolution);
 	TOptional<FFrameTime> GlobalTime = RootToLocalTransform.Inverse().TryTransformTime(LocalTime);
@@ -1899,9 +1916,19 @@ void FLevelSequenceAnimTrackAdapter::UpdateAnimation( int32 LocalFrame )
 	}
 }
 
+void FLevelSequenceAnimTrackAdapter::SetFrameRate(FFrameRate InFrameRate)
+{
+	OptionalFrameRate = InFrameRate;
+}
+
 double FLevelSequenceAnimTrackAdapter::GetFrameRate() const
 {
-	return MovieScene->GetDisplayRate().AsDecimal();
+	return OptionalFrameRate.IsSet() ? OptionalFrameRate.GetValue().AsDecimal() : MovieScene->GetDisplayRate().AsDecimal();
+}
+
+FFrameRate FLevelSequenceAnimTrackAdapter::GetDisplayRate() const
+{
+	return OptionalFrameRate.IsSet() ? OptionalFrameRate.GetValue() : MovieScene->GetDisplayRate();
 }
 		
 UAnimSequence* FLevelSequenceAnimTrackAdapter::GetAnimSequence(int32 LocalFrame) const
@@ -1912,7 +1939,7 @@ UAnimSequence* FLevelSequenceAnimTrackAdapter::GetAnimSequence(int32 LocalFrame)
 	}
 
 	FFrameRate TickResolution = MovieScene->GetTickResolution();
-	FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	FFrameRate DisplayRate = GetDisplayRate();
 
 	FFrameTime LocalTime = FFrameRate::TransformTime(FFrameTime(LocalFrame), DisplayRate, TickResolution);
 
@@ -1935,7 +1962,7 @@ float FLevelSequenceAnimTrackAdapter::GetAnimTime(int32 LocalFrame) const
 	}
 
 	FFrameRate TickResolution = MovieScene->GetTickResolution();
-	FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	FFrameRate DisplayRate = GetDisplayRate();
 
 	FFrameTime LocalTime = FFrameRate::TransformTime(FFrameTime(LocalFrame), DisplayRate, TickResolution);
 
@@ -2082,7 +2109,13 @@ bool FFbxExporter::ExportLevelSequenceTracks(UMovieSceneSequence* MovieSceneSequ
 	{
 		if (!bSkip3DTransformTrack)
 		{
-			FLevelSequenceAnimTrackAdapter AnimTrackAdapter(MovieScenePlayer, MovieSceneSequence, RootMovieSceneSequence, RootToLocalTransform, nullptr);
+			UnFbx::FLevelSequenceAnimTrackAdapter::FAnimTrackSettings Settings;
+			Settings.MovieScenePlayer = MovieScenePlayer;
+			Settings.MovieSceneSequence = MovieSceneSequence;
+			Settings.RootMovieSceneSequence = RootMovieSceneSequence;
+			Settings.RootToLocalTransform = RootToLocalTransform;
+			Settings.bForceUseOfMovieScenePlaybackRange = false;
+			FLevelSequenceAnimTrackAdapter AnimTrackAdapter(Settings);
 			ExportLevelSequenceBaked3DTransformTrack(AnimTrackAdapter, FbxActor, MovieScenePlayer, InSequenceID, TransformTracks, BoundObject, MovieScene->GetPlaybackRange(), RootToLocalTransform);
 		}
 
@@ -2138,9 +2171,16 @@ bool FFbxExporter::ExportLevelSequenceTracks(UMovieSceneSequence* MovieSceneSequ
 	{
 		TArray<USkeletalMeshComponent*> SkeletalMeshComponents;
 		SkeletalMeshComp->GetOwner()->GetComponents(SkeletalMeshComponents);
+		UnFbx::FLevelSequenceAnimTrackAdapter::FAnimTrackSettings Settings;
+		Settings.MovieScenePlayer = MovieScenePlayer;
+		Settings.MovieSceneSequence = MovieSceneSequence;
+		Settings.RootMovieSceneSequence = RootMovieSceneSequence;
+		Settings.RootToLocalTransform = RootToLocalTransform;
+		Settings.bForceUseOfMovieScenePlaybackRange = false;
 		for (USkeletalMeshComponent* SkeletalMeshComponent : SkeletalMeshComponents)
 		{
-			FLevelSequenceAnimTrackAdapter AnimTrackAdapter(MovieScenePlayer, MovieSceneSequence,RootMovieSceneSequence, RootToLocalTransform, SkeletalAnimationTrack);
+			Settings.AnimTrack = SkeletalAnimationTrack;
+			FLevelSequenceAnimTrackAdapter AnimTrackAdapter(Settings);
 			ExportAnimTrack(AnimTrackAdapter, Actor, SkeletalMeshComponent, 1.0 / DisplayRate.AsDecimal());
 		}
 	}
@@ -2842,19 +2882,19 @@ FbxNode* FFbxExporter::ExportActor(AActor* Actor, bool bExportComponents, INodeN
 
 				if (StaticMeshComp && StaticMeshComp->GetStaticMesh())
 				{
+					const int32 LODIndex = (StaticMeshComp->ForcedLodModel > 0 ? FMath::Min(StaticMeshComp->GetStaticMesh()->GetNumLODs(), StaticMeshComp->ForcedLodModel) - 1 : /* auto-select*/ 0);
 					if (USplineMeshComponent* SplineMeshComp = Cast<USplineMeshComponent>(StaticMeshComp))
 					{
 						//TODO: Validate Spline material baking
 						//(Spline mesh staticmesh does not take into account the Spline transforms, might not be accurate/enough to use Spline->StaticMesh for material baking.)
-						ExportSplineMeshToFbx(SplineMeshComp, *SplineMeshComp->GetName(), ExportNode, FFbxMaterialBakingMeshData(SplineMeshComp->GetStaticMesh(), SplineMeshComp, (SplineMeshComp->ForcedLodModel > 0 ? SplineMeshComp->ForcedLodModel - 1 : /* auto-select*/ 0)));
+						ExportSplineMeshToFbx(SplineMeshComp, *SplineMeshComp->GetName(), ExportNode, FFbxMaterialBakingMeshData(SplineMeshComp->GetStaticMesh(), SplineMeshComp, LODIndex));
 					}
 					else if (UInstancedStaticMeshComponent* InstancedMeshComp = Cast<UInstancedStaticMeshComponent>(StaticMeshComp))
 					{
-						ExportInstancedMeshToFbx(InstancedMeshComp, *InstancedMeshComp->GetName(), ExportNode, FFbxMaterialBakingMeshData(InstancedMeshComp->GetStaticMesh(), InstancedMeshComp, (InstancedMeshComp->ForcedLodModel > 0 ? InstancedMeshComp->ForcedLodModel - 1 : /* auto-select*/ 0)));
+						ExportInstancedMeshToFbx(InstancedMeshComp, *InstancedMeshComp->GetName(), ExportNode, FFbxMaterialBakingMeshData(InstancedMeshComp->GetStaticMesh(), InstancedMeshComp, LODIndex));
 					}
 					else
 					{
-						const int32 LODIndex = (StaticMeshComp->ForcedLodModel > 0 ? StaticMeshComp->ForcedLodModel - 1 : /* auto-select*/ 0);
 						const int32 LightmapUVChannel = -1;
 						const TArray<FStaticMaterial>* MaterialOrderOverride = nullptr;
 						const FColorVertexBuffer* ColorBuffer = nullptr;
@@ -4762,7 +4802,7 @@ void FFbxExporter::ExportObjectMetadata(const UObject* ObjectToExport, FbxNode* 
 	if (ObjectToExport && Node)
 	{
 		// Retrieve the metadata map without creating it
-		const TMap<FName, FString>* MetadataMap = UMetaData::GetMapForObject(ObjectToExport);
+		const TMap<FName, FString>* MetadataMap = FMetaData::GetMapForObject(ObjectToExport);
 		if (MetadataMap)
 		{
 			static const FString MetadataPrefix(FBX_METADATA_PREFIX);
@@ -5515,7 +5555,12 @@ void FFbxExporter::ExportSplineMeshToFbx(const USplineMeshComponent* SplineMeshC
 	const UStaticMesh* StaticMesh = SplineMeshComp->GetStaticMesh();
 	check(StaticMesh);
 
-	const int32 LODIndex = (SplineMeshComp->ForcedLodModel > 0 ? SplineMeshComp->ForcedLodModel - 1 : /* auto-select*/ 0);
+	const int32 LODIndex = (SplineMeshComp->ForcedLodModel > 0 ? FMath::Min(StaticMesh->GetNumLODs(), SplineMeshComp->ForcedLodModel) - 1 : /* auto-select*/ 0);
+	if (!SplineMeshComp->LODData.IsValidIndex(LODIndex))
+	{
+		return;
+	}
+
 	const FStaticMeshLODResources& RenderMesh = StaticMesh->GetLODForExport(LODIndex);
 
 	// Verify the integrity of the static mesh.
@@ -5754,7 +5799,7 @@ void FFbxExporter::ExportInstancedMeshToFbx(const UInstancedStaticMeshComponent*
 	const UStaticMesh* StaticMesh = InstancedMeshComp->GetStaticMesh();
 	check(StaticMesh);
 
-	const int32 LODIndex = (InstancedMeshComp->ForcedLodModel > 0 ? InstancedMeshComp->ForcedLodModel - 1 : /* auto-select*/ 0);
+	const int32 LODIndex = (InstancedMeshComp->ForcedLodModel > 0 ? FMath::Min(StaticMesh->GetNumLODs(), InstancedMeshComp->ForcedLodModel) - 1 : /* auto-select*/ 0);
 	const int32 NumInstances = InstancedMeshComp->GetInstanceCount();
 	for (int32 InstanceIndex = 0; InstanceIndex < NumInstances; ++InstanceIndex)
 	{

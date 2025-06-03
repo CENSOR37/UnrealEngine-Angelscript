@@ -24,6 +24,7 @@
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Widgets/Layout/SScrollBar.h"
 #include "Widgets/Views/SListView.h"
+#include "UObject/UObjectIterator.h"
 
 #define LOCTEXT_NAMESPACE "DaySequenceConditionSetPicker"
 
@@ -182,39 +183,66 @@ void SDaySequenceConditionSetPicker::PopulateVisibleClasses()
 {
 	const IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
 	const FTopLevelAssetPath BaseAssetPath = UDaySequenceConditionTag::StaticClass()->GetClassPathName();
+	TArray<FTopLevelAssetPath> NativeAssetPaths;
+	NativeAssetPaths.AddUnique(BaseAssetPath);
 
 	AllConditionTags.Reset();
 
-	// Scan for BP assets to get generated classes
+	// Scan for native classes
 	{
-		FARFilter Filter;
-		Filter.ClassPaths.Add(UBlueprint::StaticClass()->GetClassPathName());
-		Filter.ClassPaths.Add(UBlueprintGeneratedClass::StaticClass()->GetClassPathName());
-		Filter.bRecursiveClasses = true;
-		Filter.TagsAndValues.Add(FBlueprintTags::NativeParentClassPath);
-	
-		AssetRegistry.EnumerateAssets(Filter, [this, BaseAssetPath](const FAssetData& Data)
+		const UClass* ParentClass = UDaySequenceConditionTag::StaticClass();
+
+		auto IsNativeSubclass = [ParentClass](const UClass* InClass)
 		{
-			if (Data.TagsAndValues.FindTag(FBlueprintTags::NativeParentClassPath).AsExportPath().ToTopLevelAssetPath() == BaseAssetPath)
+			return InClass->IsChildOf(ParentClass)
+				&& InClass != ParentClass
+				&& (InClass->ClassFlags & CLASS_Native) != CLASS_None;
+		};
+		
+		for (TObjectIterator<UClass> It; It; ++It)
+		{
+			if (UClass* CurrentClass = *It; CurrentClass && IsNativeSubclass(CurrentClass))
 			{
-				if (const UBlueprint* AssetAsBlueprint = Cast<UBlueprint>(Data.GetAsset()))
-				{
-					if (const TSubclassOf<UDaySequenceConditionTag> GeneratedClassAsConditionClass = *AssetAsBlueprint->GeneratedClass)
-					{
-						AllConditionTags.AddUnique(GeneratedClassAsConditionClass);
-					}
-				}
-				else if (UBlueprintGeneratedClass* AssetAsBlueprintGeneratedClass = Cast<UBlueprintGeneratedClass>(Data.GetAsset()))
-				{
-					if (AssetAsBlueprintGeneratedClass->IsChildOf(UDaySequenceConditionTag::StaticClass()))
-					{
-						AllConditionTags.Add(AssetAsBlueprintGeneratedClass);
-					}
-				}
+				AllConditionTags.Add(CurrentClass);
+				const FTopLevelAssetPath CurrentClassPath(CurrentClass->GetPathName());
+				NativeAssetPaths.Add(CurrentClassPath);
 			}
-			return true;	// Returning false will halt the enumeration
-		});
+		}
 	}
+	
+	// Scan for BP assets to get generated classes
+    {
+    	FARFilter Filter;
+    	Filter.ClassPaths.Add(UBlueprint::StaticClass()->GetClassPathName());
+    	Filter.ClassPaths.Add(UBlueprintGeneratedClass::StaticClass()->GetClassPathName());
+    	Filter.bRecursiveClasses = true;
+    	Filter.TagsAndValues.Add(FBlueprintTags::NativeParentClassPath);
+    
+    	AssetRegistry.EnumerateAssets(Filter, [this, NativeAssetPaths](const FAssetData& Data)
+    	{
+    		for (auto CurrentAssetPath : NativeAssetPaths)
+    		{
+    			if (Data.TagsAndValues.FindTag(FBlueprintTags::NativeParentClassPath).AsExportPath().ToTopLevelAssetPath() == CurrentAssetPath)
+    			{
+					if (const UBlueprint* AssetAsBlueprint = Cast<UBlueprint>(Data.GetAsset()))
+					{
+						if (const TSubclassOf<UDaySequenceConditionTag> GeneratedClassAsConditionClass = *AssetAsBlueprint->GeneratedClass)
+						{
+							AllConditionTags.AddUnique(GeneratedClassAsConditionClass);
+						}
+					}
+					else if (UBlueprintGeneratedClass* AssetAsBlueprintGeneratedClass = Cast<UBlueprintGeneratedClass>(Data.GetAsset()))
+					{
+						if (AssetAsBlueprintGeneratedClass->IsChildOf(UDaySequenceConditionTag::StaticClass()))
+						{
+							AllConditionTags.Add(AssetAsBlueprintGeneratedClass);
+						}
+					}
+				}
+    		}
+    		return true;	// Returning false will halt the enumeration
+    	});
+    }
 }
 
 void SDaySequenceConditionSetPicker::PopulateCheckedTags()

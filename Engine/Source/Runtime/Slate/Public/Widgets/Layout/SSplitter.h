@@ -17,6 +17,8 @@
 #include "Widgets/SPanel.h"
 #include "Styling/SlateTypes.h"
 
+#define UE_API SLATE_API
+
 class FArrangedChildren;
 class FPaintArgs;
 class FSlateWindowElementList;
@@ -60,7 +62,7 @@ public:
 	DECLARE_DELEGATE_RetVal_OneParam(FVector2D, FOnGetMaxSlotSize, int32);
 
 public:
-	class SLATE_API FSlot : public TSlotBase<FSlot>
+	class FSlot : public TSlotBase<FSlot>
 	{
 	public:		
 		FSlot()
@@ -84,7 +86,7 @@ public:
 			SLATE_EVENT(FOnSlotResized, OnSlotResized)
 		SLATE_SLOT_END_ARGS()
 
-		void Construct(const FChildren& SlotOwner, FSlotArguments&& InArgs);
+		UE_API void Construct(const FChildren& SlotOwner, FSlotArguments&& InArgs);
 
 		/** When the RuleSize is set to FractionOfParent, the size of the slot is the Value percentage of its parent size. */
 		void SetSizeValue( TAttribute<float> InValue )
@@ -144,7 +146,7 @@ public:
 
 	public:
 		/** A slot can be resize if bIsResizable and the SizeRule is a FractionOfParent or the OnSlotResized delegate is set. */
-		bool CanBeResized() const;
+		UE_API bool CanBeResized() const;
 
 	private:
 		TAttribute<ESizeRule> SizingRule;
@@ -228,6 +230,12 @@ public:
 	 */
 	SLATE_API SSplitter::FSlot& SlotAt( int32 SlotIndex );
 
+	/** Removes a slot from this splitter panel which contains the specified SWidget
+	 *
+	 * @param SlotWidget The widget to match when searching through the slots
+	 * @returns The index in the children array where the slot was removed and -1 if no slot was found matching the widget
+	 */
+	SLATE_API int32 RemoveSlot( const TSharedRef<SWidget>& SlotWidget );
 
 	/**
 	 * Remove the child at IndexToRemove
@@ -235,6 +243,15 @@ public:
 	 * @param IndexToRemove     Remove the slot and child at this index.
 	 */
 	SLATE_API void RemoveAt( int32 IndexToRemove );
+
+	/** Removes all children from the splitter. */
+	SLATE_API void ClearChildren();
+
+	/** @return the number of slots. */
+	SLATE_API int32 NumSlots() const;
+
+	/** @return if it's a valid index slot index. */
+	SLATE_API bool IsValidSlotIndex(int32 Index) const;
 
 public:
 
@@ -598,3 +615,5 @@ private:
 
 	float MinSplitterChildLength;
 };
+
+#undef UE_API

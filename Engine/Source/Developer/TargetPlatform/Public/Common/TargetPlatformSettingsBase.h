@@ -25,19 +25,24 @@ public:
 	TARGETPLATFORM_API virtual bool UsesBasePassVelocity() const override;
 	TARGETPLATFORM_API virtual bool VelocityEncodeDepth() const override;
 	TARGETPLATFORM_API virtual bool UsesSelectiveBasePassOutputs() const override;
+	TARGETPLATFORM_API virtual bool ShouldStripNaniteFallbackMeshes() const override;
 	TARGETPLATFORM_API virtual bool UsesDistanceFields() const override;
 	TARGETPLATFORM_API virtual bool UsesRayTracing() const override;
 	TARGETPLATFORM_API virtual ERayTracingRuntimeMode GetRayTracingMode() const override;
 	TARGETPLATFORM_API virtual uint32 GetSupportedHardwareMask() const override;
 	TARGETPLATFORM_API virtual EOfflineBVHMode GetStaticMeshOfflineBVHMode() const override;
 	TARGETPLATFORM_API virtual bool GetStaticMeshOfflineBVHCompression() const override;
+	TARGETPLATFORM_API virtual EOfflineBVHMode GetSkeletalMeshOfflineBVHMode() const override;
 	TARGETPLATFORM_API virtual bool ForcesSimpleSkyDiffuse() const override;
 	TARGETPLATFORM_API virtual float GetDownSampleMeshDistanceFieldDivider() const override;
 	TARGETPLATFORM_API virtual int32 GetHeightFogModeForOpaque() const override;
 	TARGETPLATFORM_API virtual bool UsesMobileAmbientOcclusion() const override;
 	TARGETPLATFORM_API virtual bool UsesMobileDBuffer() const override;
 	TARGETPLATFORM_API virtual bool UsesASTCHDR() const override;
+	TARGETPLATFORM_API virtual FName GetFallbackASTCHDR() const override;
 	TARGETPLATFORM_API virtual void GetRayTracingShaderFormats(TArray<FName>& OutFormats) const override;
+	TARGETPLATFORM_API virtual void GetPossibleArchitectures(TArray<FString>& OutArchitectures) const override;
+	TARGETPLATFORM_API virtual FString GetHostArchitecture() const override;
 
 #if WITH_ENGINE
 	virtual void GetShaderFormatModuleHints(TArray<FName>& OutModuleNames) const override
@@ -64,7 +69,7 @@ public:
 	}
 
 protected:
-	TARGETPLATFORM_API FTargetPlatformSettingsBase() {};
+	FTargetPlatformSettingsBase() {};
 };
 
 template<typename TPlatformProperties>
@@ -81,6 +86,15 @@ public:
 	virtual FString IniPlatformName() const override
 	{
 		return IniPlatformNameValue;
+	}
+
+	virtual bool UsesRayTracing() const override
+	{
+		if (TPlatformProperties::SupportsRayTracing())
+		{
+			return FTargetPlatformSettingsBase::UsesRayTracing();
+		}
+		return false;
 	}
 
 	virtual bool SupportsFeature(ETargetPlatformFeatures Feature) const override
@@ -129,9 +143,6 @@ public:
 			return TPlatformProperties::SupportsMemoryMappedAudio();
 		case ETargetPlatformFeatures::MemoryMappedAnimation:
 			return TPlatformProperties::SupportsMemoryMappedAnimation();
-
-		case ETargetPlatformFeatures::VirtualTextureStreaming:
-			return TPlatformProperties::SupportsVirtualTextureStreaming();
 
 		case ETargetPlatformFeatures::SdkConnectDisconnect:
 		case ETargetPlatformFeatures::UserCredentials:

@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Containers/StringFwd.h"
+#include "Containers/StringFwd.h" // IWYU pragma: export
 #include "Containers/StringView.h"
 #include "CoreTypes.h"
 #include "HAL/PlatformString.h"
@@ -99,13 +99,35 @@ public:
 		Initialize(BufferPointer, BufferCapacity);
 	}
 
-	inline int32 Len() const { return int32(CurPos - Base); }
+	inline int32 Len() const
+	{
+		return int32(CurPos - Base);
+	}
 
 	/** Returns a pointer to Len() code units that are not necessarily null-terminated. */
-	inline CharType* GetData() UE_LIFETIMEBOUND { return Base; }
-	inline const CharType* GetData() const UE_LIFETIMEBOUND { return Base; }
+	inline CharType* GetData() UE_LIFETIMEBOUND
+	{
+		return Base;
+	}
 
-	/** Returns a pointer to a null-terminated string that is valid until the builder is mutated. */
+	inline const CharType* GetData() const UE_LIFETIMEBOUND
+	{
+		return Base;
+	}
+
+	/**
+	 * Prefer operator*() for a pointer to a null-terminated string.
+	 *
+	 * Construct FString and other string types directly from the string builder: FString Str(Builder).
+	 */
+	inline const CharType* ToString() UE_LIFETIMEBOUND
+	{
+		EnsureNulTerminated();
+		return Base;
+	}
+
+	/** Prefer operator*() for a pointer to a null-terminated string. */
+	UE_DEPRECATED(5.6, "Call the non-const operator*().")
 	inline const CharType* ToString() const UE_LIFETIMEBOUND
 	{
 		EnsureNulTerminated();
@@ -113,6 +135,14 @@ public:
 	}
 
 	/** Returns a pointer to a null-terminated string that is valid until the builder is mutated. */
+	inline const CharType* operator*() UE_LIFETIMEBOUND
+	{
+		EnsureNulTerminated();
+		return Base;
+	}
+
+	/** Returns a pointer to a null-terminated string that is valid until the builder is mutated. */
+	UE_DEPRECATED(5.6, "Call the non-const operator*().")
 	inline const CharType* operator*() const UE_LIFETIMEBOUND
 	{
 		EnsureNulTerminated();
@@ -126,7 +156,7 @@ public:
 	}
 
 	/** Returns the last character, technically the last code unit. */
-	inline const CharType LastChar() const
+	inline CharType LastChar() const
 	{
 		return *(CurPos - 1);
 	}
@@ -166,6 +196,23 @@ public:
 	}
 
 	/**
+	 * Reserves memory such that the string builder can contain at least the given number of characters.
+	 *
+	 * @note: Unlike AddUninitialized, this will not advance CurPos, and thus the various Append calls
+	 * will start at the end of the string builder (from prior to this Reserve call).
+	 * @param InNewCapacity The total number of characters the string builder can contain.
+	 */
+	inline void Reserve(int32 InNewCapacity)
+	{
+		checkSlow(InNewCapacity >= 0);
+		const int32 CurrentCapacity = (int32)(End - Base);
+		if (CurrentCapacity < InNewCapacity)
+		{
+			Extend(InNewCapacity - CurrentCapacity);
+		}
+	}
+
+	/**
 	 * Modifies the string builder to remove the given number of characters from the end.
 	 */
 	inline void RemoveSuffix(int32 InCount)
@@ -201,8 +248,8 @@ public:
 	inline BuilderType& AppendChar(AppendedCharType Char)
 	{
 		if constexpr (TIsCharEncodingSimplyConvertibleTo_V<AppendedCharType, CharType>)
-	{
-		EnsureAdditionalCapacity(1);
+		{
+			EnsureAdditionalCapacity(1);
 			*CurPos++ = (CharType)Char;
 		}
 		else
@@ -211,12 +258,8 @@ public:
 			EnsureAdditionalCapacity(ConvertedLength);
 			CurPos = FPlatformString::Convert(CurPos, ConvertedLength, &Char, 1);
 		}
-
 		return *this;
 	}
-
-	UE_DEPRECATED(5.3, "Use Append instead of AppendAnsi.")
-	inline BuilderType& AppendAnsi(const FAnsiStringView String) { return Append(String); }
 
 	/** Replace characters at given position and length with substring */
 	void ReplaceAt(int32 Pos, int32 RemoveLen, ViewType Str)
@@ -248,7 +291,7 @@ public:
 		
 		if (Str.Len())
 		{
-			FMemory::Memcpy(Base + Pos, Str.GetData(), Str.Len() * sizeof(CharType));
+			Str.CopyString(Base + Pos, Str.Len());
 		}
 	}
 
@@ -268,6 +311,13 @@ public:
 	void Prepend(ViewType Str)
 	{
 		ReplaceAt(0, 0, Str);
+	}
+
+	/** Prefer AppendChar. Appends one character to the string. Supports this being the output for Algo::... */
+	template <typename AppendedCharType>
+	inline auto Add(AppendedCharType Char) -> decltype(AppendChar(Char), (void)0)
+	{
+		AppendChar(Char);
 	}
 
 	/**
@@ -361,6 +411,11 @@ public:
 
 private:
 	CORE_API static BuilderType& VARARGS AppendfImpl(BuilderType& Self, const CharType* Fmt, ...);
+
+	friend inline       CharType* begin(      TStringBuilderBase& Builder) { return Builder.GetData(); }
+	friend inline const CharType* begin(const TStringBuilderBase& Builder) { return Builder.GetData(); }
+	friend inline       CharType* end  (      TStringBuilderBase& Builder) { return Builder.GetData() + Builder.Len(); }
+	friend inline const CharType* end  (const TStringBuilderBase& Builder) { return Builder.GetData() + Builder.Len(); }
 
 protected:
 	inline void Initialize(CharType* InBase, int32 InCapacity)
@@ -465,6 +520,8 @@ inline FWideStringBuilderBase&		operator<<(FWideStringBuilderBase& Builder, WIDE
 inline FUtf8StringBuilderBase&		operator<<(FUtf8StringBuilderBase& Builder, ANSICHAR Char)							{ return Builder.AppendChar(UTF8CHAR(Char)); }
 inline FUtf8StringBuilderBase&		operator<<(FUtf8StringBuilderBase& Builder, UTF8CHAR Char)							{ return Builder.AppendChar(Char); }
 inline FUtf8StringBuilderBase&		operator<<(FUtf8StringBuilderBase& Builder, WIDECHAR Char) = delete;
+inline FWideStringBuilderBase&		operator<<(FWideStringBuilderBase& Builder, UTF32CHAR Char)							{ return Builder.AppendChar(Char); }
+inline FUtf8StringBuilderBase&		operator<<(FUtf8StringBuilderBase& Builder, UTF32CHAR Char)							{ return Builder.AppendChar(Char); }
 
 // Prefer using << instead of += as operator+= is only intended for mechanical FString -> FStringView replacement.
 inline FStringBuilderBase&			operator+=(FStringBuilderBase& Builder, ANSICHAR Char)								{ return Builder.AppendChar(Char); }

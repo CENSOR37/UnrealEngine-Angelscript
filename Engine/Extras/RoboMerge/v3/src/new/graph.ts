@@ -16,7 +16,7 @@ type Success = 'failed' | 'succeeded'
 
 // deliberately not much in here - assuming stream for the moment
 export class Node {
-	constructor(public stream: Stream) // of form //x[/x]*
+	constructor(public stream: Stream, public serverID?: string) // of form //x[/x]*
 	{}
 
 	offerDebugName(name: string) {
@@ -126,12 +126,23 @@ export class Graph {
 
 	findOrCreateStreamNode(depotPath: string | Branch) {
 		const branchId = makeBranchId(depotPath)
-		return setDefault(this.streamNodes, branchId, new Node(branchId))
+		const server = (depotPath as Branch).config?.streamServer
+		return setDefault(this.streamNodes, branchId, new Node(branchId, server))
 	}
 
-	findNodeForStream(depotPath: string | Branch) {
+	findNodeForStream(depotPath: string | Branch, allowPartialMatch?: boolean) {
 		const branchId = makeBranchId(depotPath)
-		return this.streamNodes.get(branchId)
+		let nodeForStream = this.streamNodes.get(branchId)
+		if (!nodeForStream && allowPartialMatch) {
+			const partialMatchbranchId = (branchId as string) + '/'
+			for (const [stream, node] of this.streamNodes) {
+				if (stream.startsWith(partialMatchbranchId)) {
+					nodeForStream = node
+					break
+				}
+			}
+		}
+		return nodeForStream
 	}
 
 	findNodeForBranch(branch: Branch) {
@@ -749,7 +760,7 @@ export function parseTargetsAndFlags(graph: Graph, botname: BotName, tokens: str
 // kind of odd to do this before computing implicit, but shouldn't do any harm
 	for (const auto of automaticTargets) {
 		if (!targets.has(auto)) {
-			targets.set(auto, 'normal' || forcedMode)
+			targets.set(auto, forcedMode ?? 'normal')
 		}
 	}
 
@@ -813,7 +824,7 @@ export class Trace {
 	constructor(private graph: Graph, parentLogger: ContextualLogger)
 	{
 		this.traceLogger = parentLogger.createChild('Trace')
-		this.p4 = new PerforceContext(this.traceLogger)
+		this.p4 = PerforceContext.getServerContext(this.traceLogger)
 	}
 
 	async traceRoute(cl: number, sourceNodeStr: string, targetNodeStr: string) {

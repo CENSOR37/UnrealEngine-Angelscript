@@ -1,6 +1,6 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "SequencerTrackFilter_HideIsolate.h"
+#include "Filters/Filters/SequencerTrackFilter_HideIsolate.h"
 #include "Filters/SequencerTrackFilterCommands.h"
 #include "MVVM/ViewModels/CategoryModel.h"
 #include "MVVM/ViewModels/TrackModel.h"
@@ -22,19 +22,19 @@ FSequencerTrackFilter_HideIsolate::FSequencerTrackFilter_HideIsolate(ISequencerT
 void FSequencerTrackFilter_HideIsolate::BindCommands()
 {
 	const FSequencerTrackFilterCommands& TrackFilterCommands = FSequencerTrackFilterCommands::Get();
-
-	const TSharedPtr<FUICommandList>& FilterBarBindings = FilterInterface.GetCommandList();
+	ISequencerTrackFilters& TrackFiltersInterface = GetFilterInterface();
+	const TSharedPtr<FUICommandList>& FilterBarBindings = TrackFiltersInterface.GetCommandList();
 
 	FilterBarBindings->MapAction(TrackFilterCommands.HideSelectedTracks,
 		FUIAction(
-			FExecuteAction::CreateRaw(&FilterInterface, &ISequencerTrackFilters::HideSelectedTracks),
-			FCanExecuteAction::CreateRaw(&FilterInterface, &ISequencerTrackFilters::HasSelectedTracks)
+			FExecuteAction::CreateRaw(&TrackFiltersInterface, &ISequencerTrackFilters::HideSelectedTracks),
+			FCanExecuteAction::CreateRaw(&TrackFiltersInterface, &ISequencerTrackFilters::HasSelectedTracks)
 		));
 
 	FilterBarBindings->MapAction(TrackFilterCommands.IsolateSelectedTracks,
 		FUIAction(
-			FExecuteAction::CreateRaw(&FilterInterface, &ISequencerTrackFilters::IsolateSelectedTracks),
-			FCanExecuteAction::CreateRaw(&FilterInterface, &ISequencerTrackFilters::HasSelectedTracks)
+			FExecuteAction::CreateRaw(&TrackFiltersInterface, &ISequencerTrackFilters::IsolateSelectedTracks),
+			FCanExecuteAction::CreateRaw(&TrackFiltersInterface, &ISequencerTrackFilters::HasSelectedTracks)
 		));
 
 	FilterBarBindings->MapAction(TrackFilterCommands.ClearHiddenTracks,
@@ -55,9 +55,9 @@ void FSequencerTrackFilter_HideIsolate::BindCommands()
 			FCanExecuteAction::CreateSP(this, &FSequencerTrackFilter_HideIsolate::HasHiddenOrIsolatedTracks)
 		));
 
-	FilterBarBindings->MapAction(TrackFilterCommands.ShowLocationCategoryGroups, FExecuteAction::CreateRaw(&FilterInterface, &ISequencerTrackFilters::ShowOnlyLocationCategoryGroups));
-	FilterBarBindings->MapAction(TrackFilterCommands.ShowRotationCategoryGroups, FExecuteAction::CreateRaw(&FilterInterface, &ISequencerTrackFilters::ShowOnlyRotationCategoryGroups));
-	FilterBarBindings->MapAction(TrackFilterCommands.ShowScaleCategoryGroups, FExecuteAction::CreateRaw(&FilterInterface, &ISequencerTrackFilters::ShowOnlyScaleCategoryGroups));
+	FilterBarBindings->MapAction(TrackFilterCommands.ShowLocationCategoryGroups, FExecuteAction::CreateRaw(&TrackFiltersInterface, &ISequencerTrackFilters::ShowOnlyLocationCategoryGroups));
+	FilterBarBindings->MapAction(TrackFilterCommands.ShowRotationCategoryGroups, FExecuteAction::CreateRaw(&TrackFiltersInterface, &ISequencerTrackFilters::ShowOnlyRotationCategoryGroups));
+	FilterBarBindings->MapAction(TrackFilterCommands.ShowScaleCategoryGroups, FExecuteAction::CreateRaw(&TrackFiltersInterface, &ISequencerTrackFilters::ShowOnlyScaleCategoryGroups));
 }
 
 void FSequencerTrackFilter_HideIsolate::ResetFilter()
@@ -306,7 +306,7 @@ FSlateIcon FSequencerTrackFilter_HideIsolate::GetIcon() const
 
 FString FSequencerTrackFilter_HideIsolate::GetName() const
 {
-	return TEXT("HideIsolate");
+	return StaticName();
 }
 
 bool FSequencerTrackFilter_HideIsolate::PassesFilter(FSequencerTrackFilterType InItem) const

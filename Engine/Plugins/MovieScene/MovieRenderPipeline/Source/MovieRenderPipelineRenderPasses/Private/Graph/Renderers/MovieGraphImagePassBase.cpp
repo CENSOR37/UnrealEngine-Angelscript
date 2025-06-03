@@ -1,21 +1,28 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Graph/Renderers/MovieGraphImagePassBase.h"
+
 #include "Graph/MovieGraphDataTypes.h"
 #include "Graph/MovieGraphPipeline.h"
+#include "Graph/Nodes/MovieGraphApplyViewportLookNode.h"
 #include "SceneView.h"
 #include "MoviePipelineUtils.h"
 #include "LegacyScreenPercentageDriver.h"
 #include "MoviePipelineSurfaceReader.h"
 #include "CanvasTypes.h"
 #include "MovieRenderOverlappedImage.h"
-#include "OpenColorIORendering.h"
+#include "Engine/TextureRenderTarget.h"
 #include "Engine/RendererSettings.h"
 #include "UnrealClient.h"
 #include "SceneViewExtensionContext.h"
 #include "SceneViewExtension.h"
 #include "Engine/Engine.h"
 #include "ImageUtils.h"
+
+#if WITH_EDITOR
+#include "EditorViewportClient.h"
+#include "LevelEditorViewport.h"
+#endif
 
 
 namespace UE::MovieGraph::Rendering
@@ -28,6 +35,11 @@ void FMovieGraphImagePassBase::Setup(TWeakObjectPtr<UMovieGraphDefaultRenderer> 
 }
 
 FSceneViewInitOptions FMovieGraphImagePassBase::CreateViewInitOptions(const UE::MovieGraph::DefaultRenderer::FCameraInfo& InCameraInfo, FSceneViewFamilyContext* InViewFamily, FSceneViewStateReference& InViewStateRef) const
+{
+	return CreateViewInitOptions(InCameraInfo, InViewFamily, InViewStateRef.GetReference());
+}
+
+FSceneViewInitOptions FMovieGraphImagePassBase::CreateViewInitOptions(const UE::MovieGraph::DefaultRenderer::FCameraInfo& InCameraInfo, FSceneViewFamilyContext* InViewFamily, FSceneViewStateInterface* InViewStateInterface) const
 {
 	check(InViewFamily);
 
@@ -49,14 +61,12 @@ FSceneViewInitOptions FMovieGraphImagePassBase::CreateViewInitOptions(const UE::
 		FPlane(0, 1, 0, 0),
 		FPlane(0, 0, 0, 1));
 
-	ViewInitOptions.SceneViewStateInterface = InViewStateRef.GetReference();
+	ViewInitOptions.SceneViewStateInterface = InViewStateInterface;
 	ViewInitOptions.FOV = InCameraInfo.ViewInfo.FOV;
 	ViewInitOptions.DesiredFOV = InCameraInfo.ViewInfo.FOV;
 	
 	return ViewInitOptions;
 }
-
-
 
 FSceneView* FMovieGraphImagePassBase::CreateSceneView(const FSceneViewInitOptions& InInitOptions, TSharedRef<FSceneViewFamilyContext> InViewFamily, const UE::MovieGraph::DefaultRenderer::FCameraInfo& InCameraInfo) const
 {
@@ -93,7 +103,7 @@ DefaultRenderer::FRenderTargetInitParams FMovieGraphImagePassBase::GetRenderTarg
 	// OCIO: Since this is a manually created Render target we don't need Gamma to be applied.
 	// We use this render target to render to via a display extension that utilizes Display Gamma
 	// which has a default value of 2.2 (DefaultDisplayGamma), therefore we need to set Gamma on this render target to 2.2 to cancel out any unwanted effects.
-	InitParams.TargetGamma = FOpenColorIORendering::DefaultDisplayGamma;
+	InitParams.TargetGamma = UTextureRenderTarget::GetDefaultDisplayGamma();
 	InitParams.PixelFormat = PF_FloatRGBA;
 
 	return InitParams;
@@ -151,6 +161,41 @@ TSharedRef<FSceneViewFamilyContext> FMovieGraphImagePassBase::CreateSceneViewFam
 	EViewModeIndex ViewModeIndex = InInitData.ViewModeIndex;
 	FEngineShowFlags ShowFlags = InInitData.ShowFlags;
 
+	// Viewport rendering mode may need to customize the show flags, view mode index, and exposure
+	bool bIsViewportLook = false;
+	TOptional<FExposureSettings> ExposureSettings;
+#if WITH_EDITOR
+	if (InInitData.TimeData.EvaluatedConfig)
+	{
+		constexpr bool bIncludeCDOs = false;
+		constexpr bool bExactMatch = true;
+		if (const UMovieGraphApplyViewportLookNode* ViewportLookNode = InInitData.TimeData.EvaluatedConfig->GetSettingForBranch<UMovieGraphApplyViewportLookNode>(UMovieGraphNode::GlobalsPinName, bIncludeCDOs, bExactMatch))
+		{
+			EViewModeIndex ViewportViewModeIndex;
+			FEngineShowFlags ViewportShowFlags(ESFIM_Editor);
+			bIsViewportLook = true;
+			
+			if (ViewportLookNode->GetViewportInfo(ViewportShowFlags, ViewportViewModeIndex))
+			{
+				if (ViewportLookNode->bOverride_bViewMode && ViewportLookNode->bViewMode)
+				{
+					ViewModeIndex = ViewportViewModeIndex;
+				}
+
+				if (ViewportLookNode->bOverride_bShowFlags && ViewportLookNode->bShowFlags)
+				{
+					ShowFlags = ViewportShowFlags;
+				}
+			}
+
+			if (const FLevelEditorViewportClient* ViewportClient = UMovieGraphApplyViewportLookNode::GetViewportClient())
+			{
+				ExposureSettings = ViewportClient->ExposureSettings;
+			}
+		}
+	}
+#endif	// WITH_EDITOR
+
 	const bool bIsPerspective = InInitData.ProjectionMode == ECameraProjectionMode::Type::Perspective;
 
 	// Allow the Engine Showflag system to override our engine showflags, based on our view mode index.
@@ -158,7 +203,7 @@ TSharedRef<FSceneViewFamilyContext> FMovieGraphImagePassBase::CreateSceneViewFam
 	ApplyViewMode(/*In*/ ViewModeIndex, bIsPerspective, /*InOut*/ShowFlags);
 
 	// And then we have to let another system override them again (based on cvars, etc.)
-	EngineShowFlagOverride(ESFIM_Game, ViewModeIndex, ShowFlags, false);
+	EngineShowFlagOverride(bIsViewportLook ? ESFIM_Editor : ESFIM_Game, ViewModeIndex, ShowFlags, false);
 
 	TSharedRef<FSceneViewFamilyContext> OutViewFamily = MakeShared<FSceneViewFamilyContext>(FSceneViewFamily::ConstructionValues(
 		InInitData.RenderTarget,
@@ -166,6 +211,11 @@ TSharedRef<FSceneViewFamilyContext> FMovieGraphImagePassBase::CreateSceneViewFam
 		ShowFlags)
 		.SetTime(FGameTime::CreateUndilated(InInitData.TimeData.WorldSeconds, InInitData.TimeData.FrameDeltaTime))
 		.SetRealtimeUpdate(true));
+
+	if (ExposureSettings.IsSet())
+	{
+		OutViewFamily->ExposureSettings = ExposureSettings.GetValue();
+	}
 
 	// Need to add the engine-wide view extensions, as rendering code may depend on them (ie: landscapes)
 	OutViewFamily->ViewExtensions.Append(GEngine->ViewExtensions->GatherActiveExtensions(FSceneViewExtensionContext(InInitData.World->Scene)));
@@ -175,10 +225,11 @@ TSharedRef<FSceneViewFamilyContext> FMovieGraphImagePassBase::CreateSceneViewFam
 		ViewExt->SetupViewFamily(*OutViewFamily);
 	}
 
+	// Support scene captures with the "bMainViewFamily" flag set
+	OutViewFamily->bIsMainViewFamily = true;
+
 	return OutViewFamily;
 }
-
-
 
 void FMovieGraphImagePassBase::ApplyMovieGraphOverridesToViewFamily(TSharedRef<FSceneViewFamilyContext> InOutFamily, const FViewFamilyInitData& InInitData) const
 {
@@ -206,8 +257,6 @@ void FMovieGraphImagePassBase::ApplyMovieGraphOverridesToViewFamily(TSharedRef<F
 			InOutFamily->bIsFirstViewInMultipleViewFamily = false;
 			InOutFamily->bAdditionalViewFamily = true;
 		}
-
-		InOutFamily->bIsMultipleViewFamily = true;
 	}
 	
 	// Skip the whole pass if they don't want motion blur.
@@ -448,17 +497,20 @@ void FMovieGraphImagePassBase::PostRendererSubmission(
 	TSharedRef<FMovieGraphRenderDataAccumulationArgs> AccumulationArgs =
 		StaticCastSharedRef<FMovieGraphRenderDataAccumulationArgs>(GetOrCreateAccumulator(GraphRenderer, InSampleState));
 
-	auto OnSurfaceReadbackFinished = [this, InSampleState, AccumulationArgs](TUniquePtr<FImagePixelData>&& InPixelData)
+	// Panoramic renders need sample state to be polymorphic, so we don't want to capture the parameter by value.
+	TSharedRef<UE::MovieGraph::FMovieGraphSampleState> SampleStateCopy = InSampleState.Copy();
+
+	auto OnSurfaceReadbackFinished = [this, SampleStateCopy, AccumulationArgs](TUniquePtr<FImagePixelData>&& InPixelData)
 	{
 		FAccumulatorSampleFunc AccumulateFunction = GetAccumulateSampleFunction();
 		
-		const UE::Tasks::TTask<void> Task = UE::Tasks::Launch(UE_SOURCE_LOCATION, [PixelData = MoveTemp(InPixelData), InSampleState, AccumulationArgs, AccumulateFunction]() mutable
+		const UE::Tasks::TTask<void> Task = UE::Tasks::Launch(UE_SOURCE_LOCATION, [PixelData = MoveTemp(InPixelData), SampleStateCopy, AccumulationArgs, AccumulateFunction]() mutable
 		{
 			// Enqueue a encode for this frame onto our worker thread.
-			AccumulateFunction(MoveTemp(PixelData), InSampleState, AccumulationArgs);
+			AccumulateFunction(MoveTemp(PixelData), SampleStateCopy, AccumulationArgs);
 
 			// We have to defer clearing the accumulator until after sample accumulation has finished
-			if (AccumulationArgs->bIsLastSample)
+			if (SampleStateCopy->bFetchFromAccumulator)
 			{
 				// Final sample has now been executed, free the accumulator for reuse.
 				AccumulationArgs->AccumulatorInstance->SetIsActive(false);
@@ -510,11 +562,12 @@ TFunction<void(TUniquePtr<FImagePixelData>&&)> FMovieGraphImagePassBase::MakeFor
 	// TODO: Is this correct? The prior code is *slightly* different.
 	TSharedRef<FMovieGraphRenderDataAccumulationArgs> AccumulationArgs =
 		StaticCastSharedRef<FMovieGraphRenderDataAccumulationArgs>(GetOrCreateAccumulator(GraphRenderer, InSampleState));
+	TSharedRef<FMovieGraphSampleState> SampleStateCopy = InSampleState.Copy();
 
 	// The legacy surface reader takes the payload just so it can shuffle it into our callback, but we can just include the data
 	// directly in the callback, so this is just a dummy payload.
 	TSharedRef<FImagePixelDataPayload, ESPMode::ThreadSafe> FramePayload = MakeShared<FImagePixelDataPayload, ESPMode::ThreadSafe>();
-	auto Callback = [this, InSampleState, FramePayload, AccumulationArgs](TUniquePtr<FImagePixelData>&& InPixelData)
+	auto Callback = [this, SampleStateCopy, FramePayload, AccumulationArgs](TUniquePtr<FImagePixelData>&& InPixelData)
 	{
 		// Transfer the framePayload to the returned data
 		TUniquePtr<FImagePixelData> PixelDataWithPayload = nullptr;
@@ -544,13 +597,13 @@ TFunction<void(TUniquePtr<FImagePixelData>&&)> FMovieGraphImagePassBase::MakeFor
 
 		FAccumulatorSampleFunc AccumulateFunction = GetAccumulateSampleFunction();
 
-		UE::Tasks::TTask<void> Task = UE::Tasks::Launch(UE_SOURCE_LOCATION, [PixelData = MoveTemp(PixelDataWithPayload), InSampleState, AccumulationArgs, AccumulateFunction]() mutable
+		UE::Tasks::TTask<void> Task = UE::Tasks::Launch(UE_SOURCE_LOCATION, [PixelData = MoveTemp(PixelDataWithPayload), SampleStateCopy, AccumulationArgs, AccumulateFunction]() mutable
 		{
 			// Enqueue a encode for this frame onto our worker thread.
-			AccumulateFunction(MoveTemp(PixelData), InSampleState, AccumulationArgs);
+			AccumulateFunction(MoveTemp(PixelData), SampleStateCopy, AccumulationArgs);
 
 			// We have to defer clearing the accumulator until after sample accumulation has finished
-			if (AccumulationArgs->bIsLastSample)
+			if (SampleStateCopy->bFetchFromAccumulator)
 			{
 				// Final sample has now been executed, free the accumulator for reuse.
 				AccumulationArgs->AccumulatorInstance->SetIsActive(false);
@@ -573,11 +626,6 @@ TSharedRef<::MoviePipeline::IMoviePipelineAccumulationArgs> FMovieGraphImagePass
 	AccumulationArgs->OutputMerger = InGraphRenderer->GetOwningGraph()->GetOutputMerger();
 	AccumulationArgs->ImageAccumulator = StaticCastSharedPtr<FImageOverlappedAccumulator>(AccumulatorInstance->Accumulator);
 	AccumulationArgs->AccumulatorInstance = SampleAccumulatorPool->GetAccumulatorInstance_GameThread<FImageOverlappedAccumulator>(InSampleState.TraversalContext.Time.OutputFrameNumber, InSampleState.TraversalContext.RenderDataIdentifier);
-	
-	const bool bFirstSpatialSample = InSampleState.TraversalContext.Time.SpatialSampleIndex == 0;
-	const bool bLastSpatialSample = InSampleState.TraversalContext.Time.SpatialSampleIndex == InSampleState.TraversalContext.Time.SpatialSampleCount - 1;
-	AccumulationArgs->bIsFirstSample = InSampleState.TraversalContext.Time.bIsFirstTemporalSampleForFrame && bFirstSpatialSample;
-	AccumulationArgs->bIsLastSample = InSampleState.TraversalContext.Time.bIsLastTemporalSampleForFrame && bLastSpatialSample;
 
 	return AccumulationArgs;
 }
@@ -587,7 +635,7 @@ FMovieGraphImagePassBase::FAccumulatorSampleFunc FMovieGraphImagePassBase::GetAc
 	return AccumulateSample_TaskThread;
 }
 
-void AccumulateSample_TaskThread(TUniquePtr<FImagePixelData>&& InPixelData, const ::UE::MovieGraph::FMovieGraphSampleState InSampleState, const TSharedRef<::MoviePipeline::IMoviePipelineAccumulationArgs> InAccumulatorArgs)
+void AccumulateSample_TaskThread(TUniquePtr<FImagePixelData>&& InPixelData, const TSharedRef<::UE::MovieGraph::FMovieGraphSampleState> InSampleState, const TSharedRef<::MoviePipeline::IMoviePipelineAccumulationArgs> InAccumulatorArgs)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(MoviePipeline_AccumulateSample);
 		
@@ -595,7 +643,7 @@ void AccumulateSample_TaskThread(TUniquePtr<FImagePixelData>&& InPixelData, cons
 
 	// Associate the sample state with the image as payload data, this allows downstream systems to fetch the values without us having to store the data
 	// separately and ensure they stay paired the whole way down.
-	TSharedPtr<FMovieGraphSampleState> SampleStatePayload = MakeShared<FMovieGraphSampleState>(InSampleState);
+	TSharedPtr<FMovieGraphSampleState> SampleStatePayload = InSampleState->Copy();
 	SamplePixelData->SetPayload(StaticCastSharedPtr<IImagePixelDataPayload>(SampleStatePayload));
 
 	const TSharedRef<FMovieGraphRenderDataAccumulationArgs, ESPMode::ThreadSafe> AccumulatorArgs = StaticCastSharedRef<FMovieGraphRenderDataAccumulationArgs>(InAccumulatorArgs);
@@ -721,7 +769,7 @@ void AccumulateSample_TaskThread(TUniquePtr<FImagePixelData>&& InPixelData, cons
 			));
 		}
 				
-		const FIntPoint TileSize = SampleStatePayload->BackbufferResolution;
+		const FIntPoint TileSize = SampleStatePayload->UnpaddedTileSize;
 		const FIntPoint OverlappedPad = SampleStatePayload->OverlappedPad;
 		const FIntPoint OverlappedOffset = SampleStatePayload->OverlappedOffset;
 		const FVector2D OverlappedSubpixelShift = SampleStatePayload->OverlappedSubpixelShift;

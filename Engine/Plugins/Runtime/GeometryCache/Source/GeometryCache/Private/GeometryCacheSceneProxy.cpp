@@ -21,6 +21,8 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "PrimitiveUniformShaderParametersBuilder.h"
 
+#include "SceneView.h"
+
 #if INTEL_ISPC
 #include "GeometryCacheSceneProxy.ispc.generated.h"
 #endif
@@ -110,6 +112,19 @@ FGeometryCacheSceneProxy::FGeometryCacheSceneProxy(UGeometryCacheComponent* Comp
 
 	bCanSkipRedundantTransformUpdates = false;
 
+	// All tracks use the same array of materials since the MaterialIndex in FGeometryCacheMeshBatchInfo 
+	// is an index into the global material array UGeometryCache::Materials
+	TArray<UMaterialInterface*> Materials;
+	for (UMaterialInterface* Material : Component->GetMaterials())
+	{
+		if (Material == nullptr || !Material->CheckMaterialUsage_Concurrent(EMaterialUsage::MATUSAGE_GeometryCache))
+		{
+			Material = UMaterial::GetDefaultMaterial(MD_Surface);
+		}
+
+		Materials.Add(Material);
+	}	
+	
 	// Copy each section
 	const int32 NumTracks = Component->TrackSections.Num();
 	Tracks.Reserve(NumTracks);
@@ -149,28 +164,7 @@ FGeometryCacheSceneProxy::FGeometryCacheSceneProxy(UGeometryCacheComponent* Comp
 		NewSection->NextFrameMeshData = new FGeometryCacheMeshData();
 		NewSection->bNextFrameMeshDataSelected = false;
 
-		// Some basic sanity checks
-		for (FGeometryCacheMeshBatchInfo& BatchInfo : NewSection->MeshData->BatchesInfo)
-		{
-			UMaterialInterface* Material = Component->GetMaterial(BatchInfo.MaterialIndex);
-			if (Material == nullptr || !Material->CheckMaterialUsage_Concurrent(EMaterialUsage::MATUSAGE_GeometryCache))
-			{
-				Material = UMaterial::GetDefaultMaterial(MD_Surface);
-			}
-
-			NewSection->Materials.Add(Material);
-		}
-
-		if (NumTracks == 1)
-		{
-			// When there's only one track, it means there's one mesh (that might have been merged from other meshes and made up of multiple sections)
-			if (NewSection->Materials.Num() != Component->GetMaterials().Num())
-			{
-				// This means that the first frame does not contain all the materials used during the animation
-				// (eg. non-constant topology with increasing number of sections)
-				NewSection->Materials = Component->GetMaterials();
-			}
-		}
+		NewSection->Materials = Materials;
 
 		// Save ref to new section
 		Tracks.Add(NewSection);
@@ -189,46 +183,11 @@ FGeometryCacheSceneProxy::FGeometryCacheSceneProxy(UGeometryCacheComponent* Comp
 	{
 #if RHI_RAYTRACING
 		{
+			RayTracingDebugName = Component->GetFName();
 			ENQUEUE_RENDER_COMMAND(FGeometryCacheInitRayTracingGeometry)(
-				[SceneProxy, DebugName = Component->GetFName()](FRHICommandListImmediate& RHICmdList)
+			[SceneProxy](FRHICommandListImmediate& RHICmdList)
 			{
-				for (FGeomCacheTrackProxy* Section : SceneProxy->Tracks)
-				{
-					if (Section != nullptr)
-					{
-						FRayTracingGeometryInitializer Initializer;
-						Initializer.DebugName = DebugName;
-						const int PositionBufferIndex = Section->CurrentPositionBufferIndex != -1 ? Section->CurrentPositionBufferIndex % 2 : 0;
-						Initializer.TotalPrimitiveCount = 0;
-						Initializer.GeometryType = RTGT_Triangles;
-						Initializer.bFastBuild = false;
-						Initializer.bAllowCompaction = false;
-
-						TArray<FRayTracingGeometrySegment> Segments;
-						const FGeometryCacheMeshData* MeshData = Section->bNextFrameMeshDataSelected ? Section->NextFrameMeshData : Section->MeshData;
-						for (const FGeometryCacheMeshBatchInfo& BatchInfo : MeshData->BatchesInfo)
-						{
-							FRayTracingGeometrySegment Segment;
-							Segment.FirstPrimitive = BatchInfo.StartIndex / 3;
-							Segment.NumPrimitives = BatchInfo.NumTriangles;
-							Segment.VertexBuffer = Section->PositionBuffers[PositionBufferIndex].VertexBufferRHI;
-							Segment.MaxVertices = Section->PositionBuffers[PositionBufferIndex].GetSizeInBytes() / Segment.VertexBufferStride; // conservative estimate
-							Segments.Add(Segment);
-							Initializer.TotalPrimitiveCount += BatchInfo.NumTriangles;
-						}
-
-						Initializer.Segments = Segments;
-
-						// The geometry is not considered valid for initialization unless it has any triangles
-						if (Initializer.TotalPrimitiveCount > 0)
-						{
-							Initializer.IndexBuffer = Section->IndexBuffer.IndexBufferRHI;
-						}
-
-						Section->RayTracingGeometry.SetInitializer(Initializer);
-						Section->RayTracingGeometry.InitResource(RHICmdList);
-					}
-				}
+				SceneProxy->InitRayTracing(RHICmdList);
 			});
 		}
 #endif
@@ -499,7 +458,9 @@ void FGeometryCacheSceneProxy::GetDynamicMeshElements(const TArray<const FSceneV
 						// Apply view mode material overrides
 						const int32 MaterialIndex = TrackProxy->Materials.IsValidIndex(BatchInfo.MaterialIndex) ? BatchInfo.MaterialIndex :
 													TrackProxy->Materials.IsValidIndex(BatchIndex) ? BatchIndex : 0; // extra precaution in case of bad data
-						FMaterialRenderProxy* MaterialProxy = bWireframe ? WireframeMaterialInstance : TrackProxy->Materials[MaterialIndex]->GetRenderProxy();
+						FMaterialRenderProxy* MaterialProxy = bWireframe ? WireframeMaterialInstance :
+															  TrackProxy->Materials[MaterialIndex] != nullptr ?
+															  TrackProxy->Materials[MaterialIndex]->GetRenderProxy() : nullptr;
 						MeshBatch.bWireframe = bWireframe;
 						MeshBatch.MaterialRenderProxy = MaterialProxy;
 
@@ -527,8 +488,6 @@ void FGeometryCacheSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstance
 		return;
 	}
 
-	FRHICommandListBase& RHICmdList = FRHICommandListImmediate::Get();
-
 	for (FGeomCacheTrackProxy* TrackProxy : Tracks)
 	{
 		const FVisibilitySample& VisibilitySample = TrackProxy->GetVisibilitySample(Time, bLooping);
@@ -549,7 +508,7 @@ void FGeometryCacheSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstance
 
 			FGeometryCacheVertexFactoryUserDataWrapper& UserDataWrapper = Collector.AllocateOneFrameResource<FGeometryCacheVertexFactoryUserDataWrapper>();
 			FDynamicPrimitiveUniformBuffer& DynamicPrimitiveUniformBuffer = Collector.AllocateOneFrameResource<FDynamicPrimitiveUniformBuffer>();
-			CreateMeshBatch(RHICmdList, TrackProxy, BatchInfo, UserDataWrapper, DynamicPrimitiveUniformBuffer, MeshBatch);
+			CreateMeshBatch(Collector.GetRHICommandList(), TrackProxy, BatchInfo, UserDataWrapper, DynamicPrimitiveUniformBuffer, MeshBatch);
 
 			const int32 MaterialIndex = TrackProxy->Materials.IsValidIndex(BatchInfo.MaterialIndex) ? BatchInfo.MaterialIndex : SegmentIndex;
 			MeshBatch.MaterialRenderProxy = TrackProxy->Materials[MaterialIndex]->GetRenderProxy();
@@ -621,6 +580,17 @@ void FGeometryCacheSceneProxy::UpdateAnimation(FRHICommandListBase& RHICmdList, 
 		{
 			if (Section != nullptr)
 			{
+				const FVisibilitySample& VisibilitySample = Section->GetVisibilitySample(Time, bLooping);
+				if (!VisibilitySample.bVisibilityState)
+				{
+					continue;
+				}
+
+				if (!Section->bInitializedRayTracing)
+				{
+					InitRayTracing(RHICmdList);
+				}
+			
 				const int PositionBufferIndex = Section->CurrentPositionBufferIndex != -1 ? Section->CurrentPositionBufferIndex % 2 : 0;
 				const FGeometryCacheMeshData* MeshData = Section->bNextFrameMeshDataSelected ? Section->NextFrameMeshData : Section->MeshData;
 				const uint32 IndexBufferNumTriangles = Section->IndexBuffer.NumValidIndices / 3;
@@ -1376,6 +1346,58 @@ void FGeometryCacheSceneProxy::FrameUpdate(FRHICommandListBase& RHICmdList) cons
 	}
 }
 
+#if RHI_RAYTRACING
+void FGeometryCacheSceneProxy::InitRayTracing(FRHICommandListBase& RHICmdList)
+{
+	for (FGeomCacheTrackProxy* Section : Tracks)
+	{
+		if (Section != nullptr)
+		{
+			const FVisibilitySample& VisibilitySample = Section->GetVisibilitySample(Time, bLooping);
+			if (!VisibilitySample.bVisibilityState)
+			{
+				continue;
+			}
+
+			FRayTracingGeometryInitializer Initializer;
+			Initializer.DebugName = RayTracingDebugName;
+			const int PositionBufferIndex = Section->CurrentPositionBufferIndex != -1 ? Section->CurrentPositionBufferIndex % 2 : 0;
+			Initializer.TotalPrimitiveCount = 0;
+			Initializer.GeometryType = RTGT_Triangles;
+			Initializer.bFastBuild = false;
+			Initializer.bAllowCompaction = false;
+
+			TArray<FRayTracingGeometrySegment> Segments;
+			const FGeometryCacheMeshData* MeshData = Section->bNextFrameMeshDataSelected ? Section->NextFrameMeshData : Section->MeshData;
+			for (const FGeometryCacheMeshBatchInfo& BatchInfo : MeshData->BatchesInfo)
+			{
+				FRayTracingGeometrySegment Segment;
+				Segment.FirstPrimitive = BatchInfo.StartIndex / 3;
+				Segment.NumPrimitives = BatchInfo.NumTriangles;
+				Segment.VertexBuffer = Section->PositionBuffers[PositionBufferIndex].VertexBufferRHI;
+				Segment.MaxVertices = Section->PositionBuffers[PositionBufferIndex].GetSizeInBytes() / Segment.VertexBufferStride; // conservative estimate
+				Segments.Add(Segment);
+				Initializer.TotalPrimitiveCount += BatchInfo.NumTriangles;
+			}
+
+			Initializer.Segments = Segments;
+
+			// The geometry is not considered valid for initialization unless it has any triangles
+			if (Initializer.TotalPrimitiveCount > 0)
+			{
+				Initializer.IndexBuffer = Section->IndexBuffer.IndexBufferRHI;
+			}
+
+			Section->RayTracingGeometry.SetInitializer(Initializer);
+			Section->RayTracingGeometry.InitResource(RHICmdList);
+			
+			Section->bInitializedRayTracing = true;
+		}
+	}
+
+}
+#endif
+
 void FGeometryCacheSceneProxy::UpdateSectionWorldMatrix(const int32 SectionIndex, const FMatrix& WorldMatrix)
 {
 	check(SectionIndex < Tracks.Num() && "Section Index out of range");
@@ -1490,15 +1512,28 @@ void FGeomCacheVertexFactory::Init(FRHICommandListBase& RHICmdList, const FVerte
 	SetData(RHICmdList, NewData);
 }
 
+static FBufferRHIRef CreateGeomCacheIndexBuffer(FRHICommandListBase& RHICmdList, int32 NumAllocatedIndices)
+{
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateIndex<uint32>(TEXT("FGeomCacheIndexBuffer"), NumAllocatedIndices)
+		.AddUsage(EBufferUsageFlags::Dynamic | EBufferUsageFlags::ShaderResource)
+		.SetInitialState(ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask);
+
+	return RHICmdList.CreateBuffer(CreateDesc);
+}
+
 void FGeomCacheIndexBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 {
-	FRHIResourceCreateInfo CreateInfo(TEXT("FGeomCacheIndexBuffer"));
-	IndexBufferRHI = RHICmdList.CreateBuffer(NumAllocatedIndices * sizeof(uint32), BUF_Dynamic | BUF_IndexBuffer | BUF_ShaderResource, sizeof(uint32), ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+	IndexBufferRHI = CreateGeomCacheIndexBuffer(RHICmdList, NumAllocatedIndices);
 	NumValidIndices = 0;
 
 	if (IndexBufferRHI && NumAllocatedIndices)
 	{
-		BufferSRV = RHICmdList.CreateShaderResourceView(IndexBufferRHI, sizeof(uint32), PF_R32_UINT);
+		BufferSRV = RHICmdList.CreateShaderResourceView(
+			IndexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_UINT));
 	}
 }
 
@@ -1521,8 +1556,7 @@ void FGeomCacheIndexBuffer::Update(FRHICommandListBase& RHICmdList, const TArray
 	if (Indices.Num() > NumAllocatedIndices)
 	{
 		NumAllocatedIndices = Indices.Num();
-		FRHIResourceCreateInfo CreateInfo(TEXT("FGeomCacheIndexBuffer"));
-		IndexBufferRHI = RHICmdList.CreateBuffer(NumAllocatedIndices * sizeof(uint32), BUF_Dynamic | BUF_IndexBuffer | BUF_ShaderResource, sizeof(uint32), ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+		IndexBufferRHI = CreateGeomCacheIndexBuffer(RHICmdList, NumAllocatedIndices);
 		bReallocate = true;
 	}
 
@@ -1552,7 +1586,11 @@ void FGeomCacheIndexBuffer::Update(FRHICommandListBase& RHICmdList, const TArray
 
 	if (bReallocate && IndexBufferRHI && NumAllocatedIndices)
 	{
-		BufferSRV = RHICmdList.CreateShaderResourceView(IndexBufferRHI, sizeof(uint32), PF_R32_UINT);
+		BufferSRV = RHICmdList.CreateShaderResourceView(
+			IndexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_UINT));
 	}
 }
 
@@ -1562,8 +1600,7 @@ void FGeomCacheIndexBuffer::UpdateSizeOnly(FRHICommandListBase& RHICmdList, int3
 	bool bReallocate = false;
 	if (NewNumIndices > NumAllocatedIndices)
 	{
-		FRHIResourceCreateInfo CreateInfo(TEXT("FGeomCacheIndexBuffer"));
-		IndexBufferRHI = RHICmdList.CreateBuffer(NewNumIndices * sizeof(uint32), BUF_Dynamic | BUF_IndexBuffer | BUF_ShaderResource, sizeof(uint32), ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+		IndexBufferRHI = CreateGeomCacheIndexBuffer(RHICmdList, NewNumIndices);
 		NumAllocatedIndices = NewNumIndices;
 		NumValidIndices = 0;
 		bReallocate = true;
@@ -1571,18 +1608,35 @@ void FGeomCacheIndexBuffer::UpdateSizeOnly(FRHICommandListBase& RHICmdList, int3
 
 	if (bReallocate && IndexBufferRHI && NumAllocatedIndices)
 	{
-		BufferSRV = RHICmdList.CreateShaderResourceView(IndexBufferRHI, sizeof(uint32), PF_R32_UINT);
+		BufferSRV = RHICmdList.CreateShaderResourceView(
+			IndexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_UINT));
 	}
+}
+
+static FBufferRHIRef CreateGeomCacheVertexBuffer(FRHICommandListBase& RHICmdList, const TCHAR* Name, int32 SizeInBytes)
+{
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateVertex(TEXT("FGeomCacheVertexBuffer"), SizeInBytes)
+		.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource)
+		.SetInitialState(ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask);
+
+	return RHICmdList.CreateBuffer(CreateDesc);
 }
 
 void FGeomCacheVertexBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 {
-	FRHIResourceCreateInfo CreateInfo(TEXT("FGeomCacheVertexBuffer"));
-	VertexBufferRHI = RHICmdList.CreateBuffer(SizeInBytes, BUF_Static | BUF_VertexBuffer | BUF_ShaderResource, 0, ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+	VertexBufferRHI = CreateGeomCacheVertexBuffer(RHICmdList, TEXT("FGeomCacheVertexBuffer"), SizeInBytes);
 
 	if (VertexBufferRHI && RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
 	{
-		BufferSRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(float), PF_R32_FLOAT);
+		BufferSRV = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_FLOAT));
 	}
 }
 
@@ -1594,23 +1648,29 @@ void FGeomCacheVertexBuffer::ReleaseRHI()
 
 void FGeomCacheTangentBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 {
-	FRHIResourceCreateInfo CreateInfo(TEXT("FGeomCacheTangentBuffer"));
-	VertexBufferRHI = RHICmdList.CreateBuffer(SizeInBytes, BUF_Static | BUF_VertexBuffer | BUF_ShaderResource, 0, ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+	VertexBufferRHI = CreateGeomCacheVertexBuffer(RHICmdList, TEXT("FGeomCacheTangentBuffer"), SizeInBytes);
 
 	if (VertexBufferRHI && RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
 	{
-		BufferSRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(FPackedNormal), PF_R8G8B8A8_SNORM);
+		BufferSRV = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R8G8B8A8_SNORM));
 	}
 }
 
 void FGeomCacheColorBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 {
-	FRHIResourceCreateInfo CreateInfo(TEXT("FGeomCacheColorBuffer"));
-	VertexBufferRHI = RHICmdList.CreateBuffer(SizeInBytes, BUF_Static | BUF_VertexBuffer | BUF_ShaderResource, 0, ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+	VertexBufferRHI = CreateGeomCacheVertexBuffer(RHICmdList, TEXT("FGeomCacheColorBuffer"), SizeInBytes);
 
 	if (VertexBufferRHI && RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
 	{
-		BufferSRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(FColor), PF_B8G8R8A8);
+		BufferSRV = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_B8G8R8A8));
 	}
 }
 
@@ -1624,8 +1684,7 @@ void FGeomCacheVertexBuffer::UpdateRaw(FRHICommandListBase& RHICmdList, const vo
 	if (NewSizeInBytes > SizeInBytes)
 	{
 		SizeInBytes = NewSizeInBytes;
-		FRHIResourceCreateInfo CreateInfo(TEXT("FGeomCacheVertexBuffer"));
-		VertexBufferRHI = RHICmdList.CreateBuffer(SizeInBytes, BUF_Static | BUF_VertexBuffer | BUF_ShaderResource, 0, ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+		VertexBufferRHI = CreateGeomCacheVertexBuffer(RHICmdList, TEXT("FGeomCacheVertexBuffer"), SizeInBytes);
 		bReallocate = true;
 	}
 
@@ -1651,7 +1710,11 @@ void FGeomCacheVertexBuffer::UpdateRaw(FRHICommandListBase& RHICmdList, const vo
 
 	if (bReallocate && VertexBufferRHI && RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
 	{
-		BufferSRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(float), PF_R32_FLOAT);
+		BufferSRV = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_FLOAT));
 	}
 }
 
@@ -1661,13 +1724,16 @@ void FGeomCacheVertexBuffer::UpdateSize(FRHICommandListBase& RHICmdList, int32 N
 	if (NewSizeInBytes > SizeInBytes)
 	{
 		SizeInBytes = NewSizeInBytes;
-		FRHIResourceCreateInfo CreateInfo(TEXT("FGeomCacheVertexBuffer"));
-		VertexBufferRHI = RHICmdList.CreateBuffer(SizeInBytes, BUF_Static | BUF_VertexBuffer | BUF_ShaderResource, 0, ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+		VertexBufferRHI = CreateGeomCacheVertexBuffer(RHICmdList, TEXT("FGeomCacheVertexBuffer"), SizeInBytes);
 		bReallocate = true;
 	}
 
 	if (bReallocate && VertexBufferRHI && RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
 	{
-		BufferSRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(float), PF_R32_FLOAT);
+		BufferSRV = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_FLOAT));
 	}
 }

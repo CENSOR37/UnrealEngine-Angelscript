@@ -16,6 +16,8 @@
 #include "AnimatedPropertyKey.h"
 #include "Tracks/MovieScenePropertyTrack.h"
 
+#define LOCTEXT_NAMESPACE "PropertyTrackEditor"
+
 /**
 * Tools for animatable property types such as floats ands vectors
 */
@@ -65,6 +67,11 @@ public:
 
 	//~ ISequencerTrackEditor interface
 
+	virtual FText GetDisplayName() const override
+	{
+		return LOCTEXT("PropertyTrackEditor_DisplayName", "Property");
+	}
+
     virtual bool SupportsSequence(UMovieSceneSequence* InSequence) const override
     {
         return true;
@@ -99,22 +106,25 @@ protected:
 		const FProperty* ChangedProperty = PropertyChangedParams.PropertyPath.GetLeafMostProperty().Property.Get();
 		if (ChangedProperty)
 		{
-			NewTrack->SetPropertyNameAndPath( ChangedProperty->GetFName(), PropertyChangedParams.GetPropertyPathString() );
-#if WITH_EDITORONLY_DATA
+			NewTrack->SetPropertyNameAndPath(ChangedProperty->GetFName(), PropertyChangedParams.GetPropertyPathString());
 
+#if WITH_EDITORONLY_DATA
 			FText DisplayText;
+			const FPropertyPath NamingPropertyPath = BuildNamingPropertyPath(PropertyChangedParams.PropertyPath);
+			const FProperty* LeafNameProperty = NamingPropertyPath.GetLeafMostProperty().Property.Get();
+			const int32 NumProperties = NamingPropertyPath.GetNumProperties();
 
 			// Set up the appropriate name for the track from an array/nested struct index if necessary
-			for (int32 PropertyIndex = PropertyChangedParams.PropertyPath.GetNumProperties() - 1; PropertyIndex >= 0; --PropertyIndex)
+			for (int32 PropertyIndex = NumProperties - 1; PropertyIndex >= 0; --PropertyIndex)
 			{
-				const FPropertyInfo& Info = PropertyChangedParams.PropertyPath.GetPropertyInfo(PropertyIndex);
-				const FArrayProperty* ParentArrayProperty = PropertyIndex > 0 ? CastField<FArrayProperty>(PropertyChangedParams.PropertyPath.GetPropertyInfo(PropertyIndex - 1).Property.Get()) : nullptr;
+				const FPropertyInfo& Info = NamingPropertyPath.GetPropertyInfo(PropertyIndex);
+				const FArrayProperty* ParentArrayProperty = PropertyIndex > 0 ? CastField<FArrayProperty>(NamingPropertyPath.GetPropertyInfo(PropertyIndex - 1).Property.Get()) : nullptr;
 
 				const FProperty* ArrayInnerProperty = Info.Property.Get();
 				if (ArrayInnerProperty && Info.ArrayIndex != INDEX_NONE)
 				{
-					DisplayText = FText::Format(NSLOCTEXT("PropertyTrackEditor", "DisplayTextArrayFormat", "{0} ({1}[{2}])"),
-						ChangedProperty->GetDisplayNameText(),
+					DisplayText = FText::Format(LOCTEXT("DisplayTextArrayFormat", "{0} ({1}[{2}])"),
+						LeafNameProperty->GetDisplayNameText(),
 						(ParentArrayProperty ? ParentArrayProperty : ArrayInnerProperty)->GetDisplayNameText(),
 						FText::AsNumber(Info.ArrayIndex)
 					);
@@ -124,13 +134,13 @@ protected:
 
 			if (DisplayText.IsEmpty())
 			{
-				for (int32 PropertyIndex = PropertyChangedParams.PropertyPath.GetNumProperties() - 1; PropertyIndex >= 0; --PropertyIndex)
+				for (int32 PropertyIndex = NumProperties - 1; PropertyIndex >= 0; --PropertyIndex)
 				{
 					const FStructProperty* ParentStructProperty = PropertyIndex > 0 ? CastField<FStructProperty>(PropertyChangedParams.PropertyPath.GetPropertyInfo(PropertyIndex - 1).Property.Get()) : nullptr;
 					if (ParentStructProperty)
 					{
-						DisplayText = FText::Format(NSLOCTEXT("PropertyTrackEditor", "DisplayTextStructFormat", "{0} ({1})"),
-							ChangedProperty->GetDisplayNameText(),
+						DisplayText = FText::Format(LOCTEXT("DisplayTextStructFormat", "{0} ({1})"),
+							LeafNameProperty->GetDisplayNameText(),
 							ParentStructProperty->GetDisplayNameText()
 						);
 						break;
@@ -140,7 +150,7 @@ protected:
 
 			if (DisplayText.IsEmpty())
 			{
-				DisplayText = ChangedProperty->GetDisplayNameText();
+				DisplayText = LeafNameProperty->GetDisplayNameText();
 			}
 
 			NewTrack->SetDisplayName(DisplayText);
@@ -150,11 +160,7 @@ protected:
 
 	virtual UMovieSceneTrack* AddTrack(UMovieScene* FocusedMovieScene, const FGuid& ObjectHandle, TSubclassOf<class UMovieSceneTrack> TrackClass, FName UniqueTypeName) override
 	{
-		UMovieSceneTrack* Track = FocusedMovieScene->AddTrack(TrackClass, ObjectHandle);
-		if (UMovieScenePropertyTrack* PropertyTrack = Cast<UMovieScenePropertyTrack>(Track))
-		{
-			PropertyTrack->UniqueTrackName = UniqueTypeName;
-		}
+		UMovieSceneTrack* Track = FocusedMovieScene->AddTrack(TrackClass, ObjectHandle); 
 		return Track;
 	}
 
@@ -184,6 +190,28 @@ private:
 	void AddWatchedPropertyType( FName WatchedPropertyTypeName )
 	{
 		AddWatchedProperty(FAnimatedPropertyKey::FromPropertyTypeName(WatchedPropertyTypeName));
+	}
+
+	/** 
+	 * Builds a property path that omits properties that are "insignificant" for computing track names. 
+	 * IMPORTANT: the result path is only for looking up names, and is non functional!
+	 */
+	FPropertyPath BuildNamingPropertyPath(const FPropertyPath& InPropertyPath)
+	{
+		FPropertyPath Result;
+		for (int32 Index = 0; Index < InPropertyPath.GetNumProperties(); ++Index)
+		{
+			const FPropertyInfo& Info = InPropertyPath.GetPropertyInfo(Index);
+			if (const FProperty* Property = Info.Property.Get())
+			{
+				if (Info.ArrayIndex == INDEX_NONE && Property->GetBoolMetaData(TEXT("SequencerUseParentPropertyName")))
+				{
+					continue;
+				}
+			}
+			Result.AddProperty(Info);
+		}
+		return Result;
 	}
 
 	/** Get a customized track class from the property if there is one, otherwise return nullptr. */
@@ -258,3 +286,5 @@ private:
 	/** An array of property type names which are being watched for changes. */
 	TArray<FAnimatedPropertyKey> WatchedProperties;
 };
+
+#undef LOCTEXT_NAMESPACE

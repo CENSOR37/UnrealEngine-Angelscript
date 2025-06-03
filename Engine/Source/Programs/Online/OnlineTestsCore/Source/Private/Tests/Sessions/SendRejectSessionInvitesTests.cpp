@@ -10,12 +10,11 @@
 #define SESSIONS_TAG "[suite_sessions]"
 #define EG_SESSIONS_SENDREJECTSESSIONINVITE_TAG SESSIONS_TAG "[sendrejectsesssioninvite]"
 #define EG_SESSIONS_SENDREJECTSESSIONINVITEEOS_TAG SESSIONS_TAG "[sendrejectsesssioninvite][.EOS]"
+#define EG_SESSIONS_SENDREJECTSESSIONINVITE_MULTIACCOUNT_TAG SESSIONS_TAG "[sendrejectsesssioninvite][MultiAccount]"
 #define SESSIONS_TEST_CASE(x, ...) ONLINE_TEST_CASE(x, SESSIONS_TAG __VA_ARGS__)
 
 SESSIONS_TEST_CASE("If I call SendSessionInvite with an invalid account id, I get an error", EG_SESSIONS_SENDREJECTSESSIONINVITE_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FSendSessionInvite::Params OpSendInviteParams;
 	FSendSessionInviteHelper::FHelperParams SendSessionInviteHelperParams;
 	SendSessionInviteHelperParams.OpParams = &OpSendInviteParams;
@@ -49,7 +48,7 @@ SESSIONS_TEST_CASE("If I call SendSessionInvite with an empty session name, I ge
 	RunToCompletion();
 }
 
-SESSIONS_TEST_CASE("If I call SendSessionInvite with a valid session name but unregistered, I get an error", EG_SESSIONS_SENDREJECTSESSIONINVITE_TAG)
+SESSIONS_TEST_CASE("If I call SendSessionInvite with a valid session name but unregistered, I get an error", EG_SESSIONS_SENDREJECTSESSIONINVITE_MULTIACCOUNT_TAG)
 {
 	FAccountId FirstAccountId, SecondAccountId;
 
@@ -70,11 +69,9 @@ SESSIONS_TEST_CASE("If I call SendSessionInvite with a valid session name but un
 	RunToCompletion();
 }
 
-SESSIONS_TEST_CASE("If I call SendSessionInvite with an empty target users, I get an error", EG_SESSIONS_SENDREJECTSESSIONINVITE_TAG)
+SESSIONS_TEST_CASE("If I call SendSessionInvite with an empty target users, I get an error", EG_SESSIONS_SENDREJECTSESSIONINVITE_MULTIACCOUNT_TAG)
 {
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -97,7 +94,7 @@ SESSIONS_TEST_CASE("If I call SendSessionInvite with an empty target users, I ge
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("SessionSendInviteEmptyName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 	SendSessionInviteHelperParams.OpParams->LocalAccountId = FirstAccountId;
@@ -111,11 +108,9 @@ SESSIONS_TEST_CASE("If I call SendSessionInvite with an empty target users, I ge
 	RunToCompletion();
 }
 
-SESSIONS_TEST_CASE("If I call SendSessionInvite with an invalid target users, I get an error", EG_SESSIONS_SENDREJECTSESSIONINVITE_TAG)
+SESSIONS_TEST_CASE("If I call SendSessionInvite with an invalid target users, I get an error", EG_SESSIONS_SENDREJECTSESSIONINVITE_MULTIACCOUNT_TAG)
 {
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 		
 	FCreateSession::Params OpCreateParams;
@@ -139,7 +134,7 @@ SESSIONS_TEST_CASE("If I call SendSessionInvite with an invalid target users, I 
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("SessionSendInviteInvalidUsersName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 	SendSessionInviteHelperParams.OpParams->LocalAccountId = FirstAccountId;
@@ -155,9 +150,7 @@ SESSIONS_TEST_CASE("If I call SendSessionInvite with an invalid target users, I 
 
 SESSIONS_TEST_CASE("If I call SendSessionInvite with valid data, the operation completes successfully", EG_SESSIONS_SENDREJECTSESSIONINVITEEOS_TAG)
 {
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -181,7 +174,7 @@ SESSIONS_TEST_CASE("If I call SendSessionInvite with valid data, the operation c
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("SessionSendInviteValidName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	OpGetAllSessionInvitesParams.LocalAccountId = SecondAccountId;
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
@@ -189,12 +182,12 @@ SESSIONS_TEST_CASE("If I call SendSessionInvite with valid data, the operation c
 	SendSessionInviteHelperParams.OpParams->TargetUsers.Add(SecondAccountId);
 	LeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 
-	const uint32_t ExpectedSessionInvitesNum = 1;
+	constexpr uint32_t ExpectedSessionInvitesNum = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
 		.EmplaceStep<FTickForTime>(FTimespan::FromMilliseconds(1000))
-		.EmplaceLambda([&OpGetAllSessionInvitesParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetAllSessionInvitesParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetAllSessionInvites> Result = SessionsInterface->GetAllSessionInvites(MoveTemp(OpGetAllSessionInvitesParams));
@@ -202,7 +195,7 @@ SESSIONS_TEST_CASE("If I call SendSessionInvite with valid data, the operation c
 			})
 		.EmplaceStep<FSendSessionInviteHelper>(MoveTemp(SendSessionInviteHelperParams))
 		.EmplaceStep<FTickForTime>(FTimespan::FromMilliseconds(1000))
-		.EmplaceLambda([&OpGetAllSessionInvitesParams, &ExpectedSessionInvitesNum](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetAllSessionInvitesParams, &ExpectedSessionInvitesNum](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetAllSessionInvites> Result = SessionsInterface->GetAllSessionInvites(MoveTemp(OpGetAllSessionInvitesParams));
@@ -251,9 +244,7 @@ SESSIONS_TEST_CASE("If I call RejectSessionInvite with valid data, the operation
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
 
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -281,7 +272,7 @@ SESSIONS_TEST_CASE("If I call RejectSessionInvite with valid data, the operation
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("SessionRejectInviteValidName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	OpGetAllSessionInvitesParams.LocalAccountId = SecondAccountId;
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
@@ -292,7 +283,7 @@ SESSIONS_TEST_CASE("If I call RejectSessionInvite with valid data, the operation
 
 	LeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 
-	const uint32_t ExpectedSessionInvitesNum = 1;
+	constexpr uint32_t ExpectedSessionInvitesNum = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
@@ -302,7 +293,7 @@ SESSIONS_TEST_CASE("If I call RejectSessionInvite with valid data, the operation
 				RejectSessionInviteHelperParams.OpParams->SessionInviteId = InSessionInviteId;
 			})
 		.EmplaceStep<FTickForTime>(FTimespan::FromMilliseconds(1000))
-		.EmplaceLambda([&OpGetAllSessionInvitesParams, &ExpectedSessionInvitesNum](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetAllSessionInvitesParams, &ExpectedSessionInvitesNum](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetAllSessionInvites> Result = SessionsInterface->GetAllSessionInvites(MoveTemp(OpGetAllSessionInvitesParams));
@@ -310,7 +301,7 @@ SESSIONS_TEST_CASE("If I call RejectSessionInvite with valid data, the operation
 			})
 		.EmplaceStep<FRejectSessionInviteHelper>(MoveTemp(RejectSessionInviteHelperParams))
 		.EmplaceStep<FTickForTime>(FTimespan::FromMilliseconds(1000))
-		.EmplaceLambda([&OpGetAllSessionInvitesParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetAllSessionInvitesParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetAllSessionInvites> Result = SessionsInterface->GetAllSessionInvites(MoveTemp(OpGetAllSessionInvitesParams));

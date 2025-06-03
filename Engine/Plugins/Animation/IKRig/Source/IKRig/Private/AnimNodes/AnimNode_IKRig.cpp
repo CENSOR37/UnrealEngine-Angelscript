@@ -2,17 +2,19 @@
 
 #include "AnimNodes/AnimNode_IKRig.h"
 
+#include "Engine/SkeletalMesh.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimTrace.h"
+#include "Animation/AnimInstanceProxy.h"
+#include "Animation/AnimStats.h"
+
 #include "Rig/IKRigProcessor.h"
 #include "Rig/IKRigDefinition.h"
-#include "Rig/Solvers/IKRigSolver.h"
 
 #include "Components/SkeletalMeshComponent.h"
 #include "ActorComponents/IKRigInterface.h"
-#include "Animation/AnimInstanceProxy.h"
-#include "Animation/AnimStats.h"
-#include "Algo/ForEach.h"
-#include "SceneManagement.h"
-#include "Engine/SkeletalMesh.h"
+
+#include "PrimitiveDrawingUtils.h"
 #include "Logging/LogVerbosity.h"
 #include "VisualLogger/VisualLogger.h"
 
@@ -38,29 +40,31 @@ void FAnimNode_IKRig::Evaluate_AnyThread(FPoseContext& Output)
 	{
 		Source.Evaluate(Output);
 	}
-
-	if (!(RigDefinitionAsset && IKRigProcessor))
-	{
-		return;
-	}
-
-	if (!IKRigProcessor->IsInitialized())
-	{
-		return;
-	}
-
+	
 	if (!FAnimWeight::IsRelevant(ActualAlpha))
 	{
 		return;
 	}
+	
+	// initialize the IK Rig (will only try once on the current version of the rig asset)
+	if (!IKRigProcessor.IsInitialized())
+	{
+		IKRigProcessor.Initialize(RigDefinitionAsset, Output.AnimInstanceProxy->GetSkelMeshComponent()->GetSkeletalMeshAsset(),FIKRigGoalContainer());
+	}
 
+	// bail out if uninitialized
+	if (!IKRigProcessor.IsInitialized())
+	{
+		return;
+	}
+	
 	// copy input pose to solver stack
 	CopyInputPoseToSolver(Output.Pose);
 	// update target goal transforms
 	AssignGoalTargets();
 	// run stack of solvers,
 	const FTransform WorldToComponent =  Output.AnimInstanceProxy->GetComponentTransform().Inverse();
-	IKRigProcessor->Solve(WorldToComponent);
+	IKRigProcessor.Solve(WorldToComponent);
 	// updates transforms with new pose
 	CopyOutputPoseToAnimGraph(Output.Pose);
 }
@@ -70,13 +74,13 @@ void FAnimNode_IKRig::CopyInputPoseToSolver(FCompactPose& InputPose)
 	// start Solve() from REFERENCE pose
 	if (bStartFromRefPose)
 	{
-		IKRigProcessor->SetInputPoseToRefPose();
+		IKRigProcessor.SetInputPoseToRefPose();
 		return;
 	}
 	
 	// start Solve() from INPUT pose
 	// copy local bone transforms into IKRigProcessor skeleton
-	FIKRigSkeleton& IKRigSkeleton = IKRigProcessor->GetSkeletonWriteable();
+	FIKRigSkeleton& IKRigSkeleton = IKRigProcessor.GetSkeletonWriteable();
 	for (FCompactPoseBoneIndex CPIndex : InputPose.ForEachBoneIndex())
 	{
 		if (int32* Index = CompactPoseToRigIndices.Find(CPIndex))
@@ -105,10 +109,9 @@ void FAnimNode_IKRig::AssignGoalTargets()
 	// NOTE: as the transaction when undoing/redoing can be called on the preview scene before the editor, the processor
 	// might not have been reinitialized, resulting in data being desynchronized. Thus, we must wait until the
 	// transaction has been fully processed.
-
 	if (bDriveWithSourceAsset && !GIsTransacting)
 	{
-		IKRigProcessor->CopyAllInputsFromSourceAssetAtRuntime(RigDefinitionAsset);
+		IKRigProcessor.CopyAllSettingsFromAsset(RigDefinitionAsset);
 		return;
 	}
 	#endif
@@ -116,19 +119,19 @@ void FAnimNode_IKRig::AssignGoalTargets()
 	// copy transforms from this anim node's goal pins from blueprint
 	for (const FIKRigGoal& Goal : Goals)
 	{
-		IKRigProcessor->SetIKGoal(Goal);
+		IKRigProcessor.SetIKGoal(Goal);
 	}
 
 	// override any goals that were manually set with goals from goal creator components (they take precedence)
 	for (const TPair<FName, FIKRigGoal>& GoalPair : GoalsFromGoalCreators)
 	{
-		IKRigProcessor->SetIKGoal(GoalPair.Value);
+		IKRigProcessor.SetIKGoal(GoalPair.Value);
 	}
 }
 
 void FAnimNode_IKRig::CopyOutputPoseToAnimGraph(FCompactPose& OutputPose)
 {
-	FIKRigSkeleton& IKRigSkeleton = IKRigProcessor->GetSkeletonWriteable();
+	FIKRigSkeleton& IKRigSkeleton = IKRigProcessor.GetSkeletonWriteable();
 	
 	// update local transforms of current IKRig pose
 	IKRigSkeleton.UpdateAllLocalTransformFromGlobal();
@@ -182,37 +185,40 @@ void FAnimNode_IKRig::Initialize_AnyThread(const FAnimationInitializeContext& Co
 
 	// Initial update of the node, so we dont have a frame-delay on setup
 	GetEvaluateGraphExposedInputs().Execute(Context);
-	
-	CreateIKRigProcessorIfNeeded(Context.AnimInstanceProxy->GetSkelMeshComponent());
 
+	// initialize all the FProperty pointers to copy dynamic anim node inputs
 	InitializeProperties(Context.GetAnimInstanceObject(), GetTargetClass());
+
+	// trigger another search for goal creators on the main thread
+	bSearchedForGoalCreators = false;
 }
 
 void FAnimNode_IKRig::Update_AnyThread(const FAnimationUpdateContext& Context)
 {
-	ActualAlpha = 0.f;
-
 	GetEvaluateGraphExposedInputs().Execute(Context);
 
-	// alpha handlers
-	switch (AlphaInputType)
+	// update actual alpha
 	{
-	case EAnimAlphaInputType::Float:
-		ActualAlpha = AlphaScaleBias.ApplyTo(AlphaScaleBiasClamp.ApplyTo(Alpha, Context.GetDeltaTime()));
-		break;
-	case EAnimAlphaInputType::Bool:
-		ActualAlpha = AlphaBoolBlend.ApplyTo(bAlphaBoolEnabled, Context.GetDeltaTime());
-		break;
-	case EAnimAlphaInputType::Curve:
-		if (UAnimInstance* AnimInstance = Cast<UAnimInstance>(Context.AnimInstanceProxy->GetAnimInstanceObject()))
-		{
-			ActualAlpha = AlphaScaleBiasClamp.ApplyTo(AnimInstance->GetCurveValue(AlphaCurveName), Context.GetDeltaTime());
-		}
-		break;
-	};
+		ActualAlpha = 0.f;
 
-	// Make sure Alpha is clamped between 0 and 1.
-	ActualAlpha = FMath::Clamp<float>(ActualAlpha, 0.f, 1.f);
+		switch (AlphaInputType)
+		{
+		case EAnimAlphaInputType::Float:
+			ActualAlpha = AlphaScaleBias.ApplyTo(AlphaScaleBiasClamp.ApplyTo(Alpha, Context.GetDeltaTime()));
+			break;
+		case EAnimAlphaInputType::Bool:
+			ActualAlpha = AlphaBoolBlend.ApplyTo(bAlphaBoolEnabled, Context.GetDeltaTime());
+			break;
+		case EAnimAlphaInputType::Curve:
+			if (UAnimInstance* AnimInstance = Cast<UAnimInstance>(Context.AnimInstanceProxy->GetAnimInstanceObject()))
+			{
+				ActualAlpha = AlphaScaleBiasClamp.ApplyTo(AnimInstance->GetCurveValue(AlphaCurveName), Context.GetDeltaTime());
+			}
+			break;
+		};
+		
+		ActualAlpha = FMath::Clamp<float>(ActualAlpha, 0.f, 1.f);
+	}
 
 	PropagateInputProperties(Context.AnimInstanceProxy->GetAnimInstanceObject());
 
@@ -222,17 +228,17 @@ void FAnimNode_IKRig::Update_AnyThread(const FAnimationUpdateContext& Context)
 #if ENABLE_VISUAL_LOG
 #if WITH_EDITORONLY_DATA
 	// is node setup?
-	if (IKRigProcessor && IKRigProcessor->IsInitialized() && FVisualLogger::IsRecording())
+	if (IKRigProcessor.IsInitialized() && FVisualLogger::IsRecording())
 	{
 		static const FBox UnitBox(FVector(-1, -1, -1), FVector(1, 1, 1));
 
-		const TArray<FIKRigGoal>& ProcessorGoals = IKRigProcessor->GetGoalContainer().GetGoalArray();
+		const TArray<FIKRigGoal>& ProcessorGoals = IKRigProcessor.GetGoalContainer().GetGoalArray();
 		for (const FIKRigGoal& Goal : ProcessorGoals)
 		{
 			FTransform GoalTransform(Goal.FinalBlendedRotation, Goal.FinalBlendedPosition, FVector(DebugScale, DebugScale, DebugScale));
 			GoalTransform = GoalTransform * Context.AnimInstanceProxy->GetComponentTransform();
 			UE_VLOG_OBOX(Context.AnimInstanceProxy->GetAnimInstanceObject(), "IKRig", Display, UnitBox, GoalTransform.ToMatrixWithScale(), FColor::Yellow, TEXT(""));
-			UE_VLOG_LOCATION(Context.AnimInstanceProxy->GetAnimInstanceObject(), "IKRig", Verbose, GoalTransform.GetTranslation(), 0.f, FColor::White, TEXT("%ls"), ToCStr(Goal.Name.ToString()));
+			UE_VLOG_LOCATION(Context.AnimInstanceProxy->GetAnimInstanceObject(), "IKRig", Verbose, GoalTransform.GetTranslation(), 0, FColor::White, TEXT("%ls"), ToCStr(Goal.Name.ToString()));
 		}
 	}
 #endif
@@ -244,45 +250,34 @@ void FAnimNode_IKRig::Update_AnyThread(const FAnimationUpdateContext& Context)
 
 void FAnimNode_IKRig::PreUpdate(const UAnimInstance* InAnimInstance)
 {
-	if (!IsValid(RigDefinitionAsset))
+	// cache list of goal creator components on the actor (this is only done once)
+	// NOTE: tried doing this in Initialize_AnyThread but it would miss some GoalCreator components
+	// so it was moved here to be more robust
+	if (!bSearchedForGoalCreators)
 	{
-		return;
-	}
-	
-	if (!IsValid(IKRigProcessor))
-	{
-		CreateIKRigProcessorIfNeeded(InAnimInstance->GetOwningComponent());
-	}
-	
-	// initialize the IK Rig (will only try once on the current version of the rig asset)
-	if (!IKRigProcessor->IsInitialized())
-	{
- 		IKRigProcessor->Initialize(RigDefinitionAsset, InAnimInstance->GetSkelMeshComponent()->GetSkeletalMeshAsset());
-	}
-	
-	// cache list of goal creator components on the actor
-	// TODO tried doing this in Initialize_AnyThread but it would miss some GoalCreator components
-	// so it was moved here to be more robust, but we need to profile this and make sure it's not hurting perf
-	// (it may be enough to run this once and then never again...needs testing)
-	GoalCreators.Reset();
-	USkeletalMeshComponent* SkelMeshComponent = InAnimInstance->GetSkelMeshComponent();
-	AActor* OwningActor = SkelMeshComponent->GetOwner();
-	TArray<UActorComponent*> GoalCreatorComponents =  OwningActor->GetComponentsByInterface( UIKGoalCreatorInterface::StaticClass() );
-	for (UActorComponent* GoalCreatorComponent : GoalCreatorComponents)
-	{
-		IIKGoalCreatorInterface* GoalCreator = Cast<IIKGoalCreatorInterface>(GoalCreatorComponent);
-		if (!ensureMsgf(GoalCreator, TEXT("Goal creator component failed cast to IIKGoalCreatorInterface.")))
+		bSearchedForGoalCreators = true;
+
+		GoalCreators.Reset();
+		USkeletalMeshComponent* SkelMeshComponent = InAnimInstance->GetSkelMeshComponent();
+		AActor* OwningActor = SkelMeshComponent->GetOwner();
+		TArray<UActorComponent*> GoalCreatorComponents =  OwningActor->GetComponentsByInterface( UIKGoalCreatorInterface::StaticClass() );
+		for (UActorComponent* GoalCreatorComponent : GoalCreatorComponents)
 		{
-			continue;
+			IIKGoalCreatorInterface* GoalCreator = Cast<IIKGoalCreatorInterface>(GoalCreatorComponent);
+			if (!ensureMsgf(GoalCreator, TEXT("Goal creator component failed cast to IIKGoalCreatorInterface.")))
+			{
+				continue;
+			}
+			GoalCreators.Add(GoalCreatorComponent);
 		}
-		GoalCreators.Add(GoalCreator);
 	}
 	
 	// pull all the goals out of any goal creators on the owning actor
 	// this is done on the main thread because we're talking to actor components here
 	GoalsFromGoalCreators.Reset();
-	for (IIKGoalCreatorInterface* GoalCreator : GoalCreators)
+	for (UActorComponent* GoalCreatorComponent : GoalCreators)
 	{
+		IIKGoalCreatorInterface* GoalCreator = Cast<IIKGoalCreatorInterface>(GoalCreatorComponent);
 		GoalCreator->AddIKGoals_Implementation(GoalsFromGoalCreators);
 	}
 }
@@ -296,24 +291,12 @@ void FAnimNode_IKRig::OnInitializeAnimInstance(const FAnimInstanceProxy* InProxy
 
 void FAnimNode_IKRig::SetProcessorNeedsInitialized()
 {
-	if (IKRigProcessor)
-	{
-		IKRigProcessor->SetNeedsInitialized();
-	}
+	IKRigProcessor.SetNeedsInitialized();
 }
 
-void FAnimNode_IKRig::CreateIKRigProcessorIfNeeded(UObject* Outer)
+FIKRigProcessor* FAnimNode_IKRig::GetIKRigProcessor()
 {
-	// ensure there is always a processor available
-	if (!IKRigProcessor && IsInGameThread())
-	{
-		IKRigProcessor = NewObject<UIKRigProcessor>(Outer);	
-	}
-}
-
-UIKRigProcessor* FAnimNode_IKRig::GetIKRigProcessor()
-{
-	return IKRigProcessor;
+	return &IKRigProcessor;
 }
 
 void FAnimNode_IKRig::CacheBones_AnyThread(const FAnimationCacheBonesContext& Context)
@@ -351,7 +334,7 @@ void FAnimNode_IKRig::CacheBones_AnyThread(const FAnimationCacheBonesContext& Co
 	}
 
 	// must reinitialize if bone count changes
-	IKRigProcessor->SetNeedsInitialized();
+	IKRigProcessor.SetNeedsInitialized();
 }
 
 void FAnimNode_IKRig::InitializeProperties(const UObject* InSourceInstance, UClass* InTargetClass)
@@ -406,22 +389,25 @@ void FAnimNode_IKRig::InitializeProperties(const UObject* InSourceInstance, UCla
 		{
 			UpdateFunctions.Add([&Goal, SourceProperty](const UObject* InSourceInstance)
 			{
+				static_assert(std::is_same_v<decltype(FIKRigGoal::PositionAlpha), float>);
 				const double* AlphaValue = SourceProperty->ContainerPtrToValuePtr<double>(InSourceInstance);
-				Goal.PositionAlpha = FMath::Clamp<float>(*AlphaValue, 0.f, 1.f);
+				Goal.PositionAlpha = FMath::Clamp<float>(static_cast<float>(*AlphaValue), 0.f, 1.f);
 			});
 		}
 		else if (GoalPropStr.StartsWith(AlphaRotPropStr))
 		{
 			UpdateFunctions.Add([&Goal, SourceProperty](const UObject* InSourceInstance)
 			{
+				static_assert(std::is_same_v<decltype(FIKRigGoal::RotationAlpha), float>);
 				const double* AlphaValue = SourceProperty->ContainerPtrToValuePtr<double>(InSourceInstance);
-				Goal.RotationAlpha = FMath::Clamp<float>(*AlphaValue, 0.f, 1.f);
+				Goal.RotationAlpha = FMath::Clamp<float>(static_cast<float>(*AlphaValue), 0.f, 1.f);
 			});
 		}
 		else if (GoalPropStr.StartsWith(PositionPropStr))
 		{
 			UpdateFunctions.Add([&Goal, SourceProperty](const UObject* InSourceInstance)
 			{
+				static_assert(std::is_same_v<decltype(FIKRigGoal::Position), FVector>);
 				Goal.Position = *SourceProperty->ContainerPtrToValuePtr<FVector>(InSourceInstance);
 			});
 		}
@@ -429,6 +415,7 @@ void FAnimNode_IKRig::InitializeProperties(const UObject* InSourceInstance, UCla
 		{
 			UpdateFunctions.Add([&Goal, SourceProperty](const UObject* InSourceInstance)
 			{
+				static_assert(std::is_same_v<decltype(FIKRigGoal::Rotation), FRotator>);
 				Goal.Rotation = *SourceProperty->ContainerPtrToValuePtr<FRotator>(InSourceInstance);
 			});
 		}
@@ -441,36 +428,36 @@ void FAnimNode_IKRig::PropagateInputProperties(const UObject* InSourceInstance)
 	{
 		return;
 	}
-	
-	Algo::ForEach(UpdateFunctions, [InSourceInstance](const PropertyUpdateFunction& InFunc)
+
+	for (const TFunction<void(const UObject*)>& UpdateFunc : UpdateFunctions)
 	{
-		InFunc(InSourceInstance);
-	});
+		UpdateFunc(InSourceInstance);
+	}
 }
 
+#if WITH_EDITOR
 void FAnimNode_IKRig::ConditionalDebugDraw(
 	FPrimitiveDrawInterface* PDI,
 	USkeletalMeshComponent* PreviewSkelMeshComp) const
 {
-#if WITH_EDITOR
-
 	// is anim graph setup?
 	if (!(bEnableDebugDraw && PreviewSkelMeshComp && PreviewSkelMeshComp->GetWorld()))
 	{
 		return;
 	}
 
-	// is node setup?
-	if (!(RigDefinitionAsset && IKRigProcessor && IKRigProcessor->IsInitialized()))
+	// is processor running?
+	if (!IKRigProcessor.IsInitialized())
 	{
 		return;
 	}
 
-	const TArray<FIKRigGoal>& ProcessorGoals = IKRigProcessor->GetGoalContainer().GetGoalArray();
+	// draw oriented box for each goal
+	const TArray<FIKRigGoal>& ProcessorGoals = IKRigProcessor.GetGoalContainer().GetGoalArray();
 	for (const FIKRigGoal& Goal : ProcessorGoals)
 	{
 		DrawOrientedWireBox(PDI, Goal.FinalBlendedPosition, FVector::XAxisVector, FVector::YAxisVector, FVector::ZAxisVector, FVector::One() * DebugScale, FLinearColor::Yellow, SDPG_World);
 		DrawCoordinateSystem(PDI, Goal.Position, Goal.FinalBlendedRotation.Rotator(), DebugScale, SDPG_World);
 	}
-#endif
 }
+#endif

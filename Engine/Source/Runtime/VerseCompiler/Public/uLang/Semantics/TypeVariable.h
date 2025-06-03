@@ -17,7 +17,7 @@ namespace uLang
 class CDataDefinition;
 class CExprDefinition;
 
-class VERSECOMPILER_API CTypeVariable : public CDefinition, public CNominalType
+class CTypeVariable : public CDefinition, public CNominalType
 {
 public:
     static const CDefinition::EKind StaticDefinitionKind = CDefinition::EKind::TypeVariable;
@@ -55,6 +55,8 @@ public:
     const CTypeBase* GetType() const { return _Type; }
     void SetType(const CTypeBase* Type) { _Type = Type; }
 
+    virtual bool RequiresCastable() const override { return _Type->RequiresCastable(); }
+
     virtual EComparability GetComparability() const override
     {
         const CTypeType* TypeType = GetType() ? GetType()->GetNormalType().AsNullable<CTypeType>() : nullptr;
@@ -65,7 +67,7 @@ public:
     virtual const CDefinition* Definition() const override { return this; }
 
     // CTypeBase interface.
-    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const override
+    virtual CUTF8String AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const override
     {
         return _ExplicitParam ? _ExplicitParam->_ImplicitParam->AsNameStringView() : AsNameStringView();
     }

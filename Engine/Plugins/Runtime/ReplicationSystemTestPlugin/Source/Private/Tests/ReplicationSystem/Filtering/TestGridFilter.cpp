@@ -6,6 +6,7 @@
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilterDefinitions.h"
 #include "Iris/ReplicationSystem/Filtering/NetObjectGridFilter.h"
+#include "Iris/ReplicationSystem/WorldLocations.h"
 
 #include "Tests/ReplicationSystem/Filtering/MockNetObjectFilter.h"
 #include "Tests/ReplicationSystem/Filtering/TestFilteringObject.h"
@@ -53,6 +54,21 @@ private:
 		}
 
 		DefinitionsProperty->CopyCompleteValue((void*)(UPTRINT(FilterDefinitions) + DefinitionsProperty->GetOffset_ForInternal()), &NewFilterDefinitions);
+
+		// Setup custom filter configs via the CDO. Ugly! We need to support non-CDO engine configs in Iris
+		UNetObjectGridFilterConfig* GridFilterConfig = GetMutableDefault<UNetObjectGridFilterConfig>();
+		
+		// Save original CDO state
+		OriginalFilterProfiles = GridFilterConfig->FilterProfiles;
+
+		// Add unique profiles
+		GridFilterConfig->FilterProfiles.Add(
+			// This profile disables the culling histerisis so that filtering out an object has impact on the current tick.
+			FNetObjectGridFilterProfile
+			{ 
+				.FilterProfileName = TEXT("CullDistanceTest"),
+				.FrameCountBeforeCulling = 1,
+			});
 	}
 
 	void RestoreFilterDefinitions()
@@ -66,6 +82,9 @@ private:
 
 		WorldLocFilterHandle = InvalidNetObjectFilterHandle;
 		WorldLocFilter = nullptr;
+
+		UNetObjectGridFilterConfig* GridFilterConfig = GetMutableDefault<UNetObjectGridFilterConfig>();
+		GridFilterConfig->FilterProfiles = OriginalFilterProfiles;
 	}
 
 	void InitFilterHandles()
@@ -74,57 +93,94 @@ private:
 		WorldLocFilterHandle = Server->GetReplicationSystem()->GetFilterHandle("NetObjectGridWorldLocFilter");
 	}
 
+
+public:
+
+	// Array that preemptively registers the world info so it is assigned to an object during his creation.
+	struct FObjectWorldInfo
+	{
+		FVector Loc = FVector::ZeroVector;
+		float CullDistance = 1500.f;
+	};
+	TArray<FObjectWorldInfo> WorldInfoToBeAssigned;
+	TMap<const UObject*, FObjectWorldInfo> ObjectWorldInfoMap;
+
+	FObjectWorldInfo GetWorldInfo(const UObject* ReplicatedObject)
+	{
+		if (ObjectWorldInfoMap.Find(ReplicatedObject) == nullptr)
+		{
+			checkf(!WorldInfoToBeAssigned.IsEmpty(), TEXT("No info was pushed for assignation"));
+			FObjectWorldInfo NewInfo = WorldInfoToBeAssigned[0];
+			WorldInfoToBeAssigned.RemoveAt(0);
+
+			ObjectWorldInfoMap.Add(ReplicatedObject, NewInfo);
+		}
+
+		return ObjectWorldInfoMap[ReplicatedObject];
+	}
+
+	void SetWorldInfo(const UObject* ReplicatedObject, const FObjectWorldInfo& WorldInfo)
+	{
+		ObjectWorldInfoMap[ReplicatedObject] = WorldInfo;
+	}
+
 protected:
 	UNetObjectGridWorldLocFilter* WorldLocFilter;
 	FNetObjectFilterHandle WorldLocFilterHandle;
 private:
 	TArray<FNetObjectFilterDefinition> OriginalFilterDefinitions;
+	TArray<FNetObjectGridFilterProfile> OriginalFilterProfiles;
 };
 
-// Test world loc filter
 UE_NET_TEST_FIXTURE(FTestGridFilterFixture, TestWorldLocGridFilter)
 {
+	Server->GetReplicationBridge()->SetExternalWorldLocationUpdateFunctor([&](FNetRefHandle NetHandle, const UObject* ReplicatedObject, FVector& OutLocation, float& OutCullDistance)
+	{
+		const FObjectWorldInfo& Info = GetWorldInfo(ReplicatedObject);
+		OutLocation = Info.Loc;
+		OutCullDistance = Info.CullDistance;
+	});
+
+	const UNetObjectGridFilterConfig* DefaultGridConfig = GetDefault<UNetObjectGridFilterConfig>();
+
 	// Spawn object with WorldLocation's on server
 	UObjectReplicationBridge::FRootObjectReplicationParams Params;
 	Params.bNeedsWorldLocationUpdate = true;
 	Params.bUseClassConfigDynamicFilter = true;
-
+	
+	// Relevant objects
+	WorldInfoToBeAssigned.Add(FObjectWorldInfo{ .Loc = FVector::ZeroVector, .CullDistance = 1500.f });
 	UReplicatedTestObject* ServerObjectZero = Server->CreateObject(Params);
+
+	WorldInfoToBeAssigned.Add(FObjectWorldInfo{ .Loc = FVector(100.f, 100.f, 100.f), .CullDistance = 1500.f });
 	UReplicatedTestObject* ServerObjectNear = Server->CreateObject(Params);
+
+	// Make a location for an object that sits right in the limit of a grid cell
+	const FVector CellLimitPos(DefaultGridConfig->CellSizeX, DefaultGridConfig->CellSizeY, 0.0f);
+	WorldInfoToBeAssigned.Add(FObjectWorldInfo{ .Loc = CellLimitPos, .CullDistance = (float)CellLimitPos.Size() });
 	UReplicatedTestObject* ServerObjectLimit = Server->CreateObject(Params);
-	UReplicatedTestObject* ServerObjectCulled = Server->CreateObject(Params);
-	UReplicatedTestObject* ServerObjectVeryFar = Server->CreateObject(Params);
-
-	const UNetObjectGridFilterConfig* DefaultGridConfig = GetDefault<UNetObjectGridFilterConfig>();
-
-	struct FObjectLoc 
-	{
-		FVector Loc;
-		float CullDistance;
-	};
-	TMap<const UObject*, FObjectLoc> ObjectLocs;
-
-	// Visible objects
-	ObjectLocs.Add(ServerObjectZero,	FObjectLoc{ FVector::ZeroVector, 1500.f} );
-	ObjectLocs.Add(ServerObjectNear,	FObjectLoc{ FVector(100.f, 100.f, 100.f), 1500.f} );
-	ObjectLocs.Add(ServerObjectLimit,	FObjectLoc{ FVector(DefaultGridConfig->CellSizeX, DefaultGridConfig->CellSizeY, 1500.f), DefaultGridConfig->MaxCullDistance});
 
 	// Culled objects
-	ObjectLocs.Add(ServerObjectCulled,	FObjectLoc{ FVector(DefaultGridConfig->CellSizeX + 100.f, DefaultGridConfig->CellSizeY + 100.f, 100.f), 1500.f });
-	ObjectLocs.Add(ServerObjectVeryFar, FObjectLoc{ FVector(DefaultGridConfig->CellSizeX + 99999.f, DefaultGridConfig->CellSizeY + 99999.f, 99999.f), 1500.f });
+	WorldInfoToBeAssigned.Add(FObjectWorldInfo{ .Loc = FVector(DefaultGridConfig->CellSizeX + 100.f, DefaultGridConfig->CellSizeY + 100.f, 100.f), .CullDistance = 1500.f });
+	UReplicatedTestObject* ServerObjectCulled = Server->CreateObject(Params);
 
-	Server->GetReplicationBridge()->SetExternalWorldLocationUpdateFunctor([&](FNetRefHandle NetHandle, const UObject* ReplicatedObject, FVector& OutLocation, float& OutCullDistance)
+	WorldInfoToBeAssigned.Add(FObjectWorldInfo{ .Loc = FVector(DefaultGridConfig->CellSizeX + 99999.f, DefaultGridConfig->CellSizeY + 99999.f, 99999.f), .CullDistance = 1500.f });
+	UReplicatedTestObject* ServerObjectVeryFar = Server->CreateObject(Params);
+
+	TArray<UReplicatedTestObject*> ServerReplicatedObjects;
 	{
-		const FObjectLoc& ObjectLoc = ObjectLocs[ReplicatedObject];
-		OutLocation = ObjectLoc.Loc;
-		OutCullDistance = ObjectLoc.CullDistance;
-	});
+		ServerReplicatedObjects.Add(ServerObjectZero);
+		ServerReplicatedObjects.Add(ServerObjectNear);
+		ServerReplicatedObjects.Add(ServerObjectLimit);
+		ServerReplicatedObjects.Add(ServerObjectCulled);
+		ServerReplicatedObjects.Add(ServerObjectVeryFar);
+	}
 
 	// Apply grid filter
-	Server->ReplicationSystem->SetFilter(ServerObjectZero->NetRefHandle, WorldLocFilterHandle);
-	Server->ReplicationSystem->SetFilter(ServerObjectLimit->NetRefHandle, WorldLocFilterHandle);
-	Server->ReplicationSystem->SetFilter(ServerObjectCulled->NetRefHandle, WorldLocFilterHandle);
-	Server->ReplicationSystem->SetFilter(ServerObjectVeryFar->NetRefHandle, WorldLocFilterHandle);
+	for (auto It : ServerReplicatedObjects)
+	{
+		Server->ReplicationSystem->SetFilter(It->NetRefHandle, WorldLocFilterHandle);
+	}
 
 	// Add client
 	FReplicationSystemTestClient* Client = CreateClient();
@@ -136,42 +192,78 @@ UE_NET_TEST_FIXTURE(FTestGridFilterFixture, TestWorldLocGridFilter)
 	Server->ReplicationSystem->SetReplicationView(Client->ConnectionIdOnServer, ReplicationView);
 
 	// Send and deliver packet
-	Server->PreSendUpdate();
+	Server->NetUpdate();
 	Server->SendAndDeliverTo(Client, DeliverPacket);
 	Server->PostSendUpdate();
 
 	// Test visible objects
 	UE_NET_ASSERT_NE(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectZero->NetRefHandle), nullptr);
 	UE_NET_ASSERT_NE(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectNear->NetRefHandle), nullptr);
+	UE_NET_ASSERT_NE(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectLimit->NetRefHandle), nullptr);
 
 	// Test culled objects
-	UE_NET_ASSERT_EQ(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectLimit->NetRefHandle), nullptr);
 	UE_NET_ASSERT_EQ(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectCulled->NetRefHandle), nullptr);
 	UE_NET_ASSERT_EQ(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectVeryFar->NetRefHandle), nullptr);
 
-	Server->DestroyObject(ServerObjectZero);
-	Server->DestroyObject(ServerObjectLimit);
-	Server->DestroyObject(ServerObjectCulled);
-	Server->DestroyObject(ServerObjectVeryFar);
+	for (auto It : ServerReplicatedObjects)
+	{
+		Server->DestroyObject(It);
+	}
 }
 
-// Test world loc filter
+UE_NET_TEST_FIXTURE(FTestGridFilterFixture, TestWorldLocGridFilterWithHugeCullDistance)
+{
+	Server->GetReplicationBridge()->SetExternalWorldLocationUpdateFunctor([&](FNetRefHandle NetHandle, const UObject* ReplicatedObject, FVector& OutLocation, float& OutCullDistance)
+	{
+		const FObjectWorldInfo& Info = GetWorldInfo(ReplicatedObject);
+		OutLocation = Info.Loc;
+		OutCullDistance = Info.CullDistance;
+	});
+
+	const UNetObjectGridFilterConfig* DefaultGridConfig = GetDefault<UNetObjectGridFilterConfig>();
+	const UWorldLocationsConfig* DefaultWorldLocFonfig = GetDefault<UWorldLocationsConfig>();
+
+	// Spawn object with WorldLocation's on server
+	UObjectReplicationBridge::FRootObjectReplicationParams Params;
+	Params.bNeedsWorldLocationUpdate = true;
+	Params.bUseClassConfigDynamicFilter = true;
+
+	// We do expect and ensure
+	FTestEnsureScope SuppressEnsureScope;
+	
+	// Relevant objects
+	WorldInfoToBeAssigned.Add(FObjectWorldInfo{ .Loc = FVector::ZeroVector, .CullDistance = DefaultWorldLocFonfig->MaxNetCullDistance-SMALL_NUMBER });
+	UReplicatedTestObject* ServerObjectHugeCullDistance = Server->CreateObject(Params);
+
+	// Apply grid filter
+	Server->ReplicationSystem->SetFilter(ServerObjectHugeCullDistance->NetRefHandle, WorldLocFilterHandle);
+
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Set the view location of the client to (0,0,0)
+	FReplicationView ReplicationView;
+	FReplicationView::FView View = ReplicationView.Views.Emplace_GetRef();
+	View.Pos = FVector(0.0f, 0.0f, 0.0f);
+	Server->ReplicationSystem->SetReplicationView(Client->ConnectionIdOnServer, ReplicationView);
+
+	// Send and deliver packet
+	Server->NetUpdate();
+	Server->SendAndDeliverTo(Client, DeliverPacket);
+	Server->PostSendUpdate();
+
+	// Test that the object is relevant
+	UE_NET_ASSERT_NE(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectHugeCullDistance->NetRefHandle), nullptr);
+}
+
 UE_NET_TEST_FIXTURE(FTestGridFilterFixture, TestWorldLocationIsFrequentlyUpdatedForNonDormantObject)
 {
-	struct FObjectLoc
-	{
-		FVector Loc;
-		float CullDistance;
-	};
-	
-	TMap<const UObject*, FObjectLoc> ObjectLocs;
-
 	Server->GetReplicationBridge()->SetExternalWorldLocationUpdateFunctor([&](FNetRefHandle NetHandle, const UObject* ReplicatedObject, FVector& OutLocation, float& OutCullDistance)
-		{
-			const FObjectLoc& ObjectLoc = ObjectLocs[ReplicatedObject];
-			OutLocation = ObjectLoc.Loc;
-			OutCullDistance = ObjectLoc.CullDistance;
-		});
+	{
+		const FObjectWorldInfo& Info = GetWorldInfo(ReplicatedObject);
+		OutLocation = Info.Loc;
+		OutCullDistance = Info.CullDistance;
+	});
 
 	// Add client
 	FReplicationSystemTestClient* Client = CreateClient();
@@ -183,6 +275,9 @@ UE_NET_TEST_FIXTURE(FTestGridFilterFixture, TestWorldLocationIsFrequentlyUpdated
 	Server->ReplicationSystem->SetReplicationView(Client->ConnectionIdOnServer, ReplicationView);
 
 	// Spawn object with WorldLocation's on server
+	const UNetObjectGridFilterConfig* DefaultGridConfig = GetDefault<UNetObjectGridFilterConfig>();
+	WorldInfoToBeAssigned.Add(FObjectWorldInfo{ .Loc = FVector::ZeroVector, .CullDistance = 1500.f });
+
 	UObjectReplicationBridge::FRootObjectReplicationParams Params;
 	Params.bNeedsWorldLocationUpdate = true;
 	Params.bIsDormant = false;
@@ -192,19 +287,14 @@ UE_NET_TEST_FIXTURE(FTestGridFilterFixture, TestWorldLocationIsFrequentlyUpdated
 
 	UReplicatedTestObject* ServerObject = Server->CreateObject(Params);
 
-	// Visible objects
-	ObjectLocs.Add(ServerObject, FObjectLoc{ FVector::ZeroVector, 1500.f });
-
 	// Send and deliver packet
 	Server->UpdateAndSend({ Client });
 
 	// Verify objects has been created
 	UE_NET_ASSERT_NE(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle), nullptr);
 
-	const UNetObjectGridFilterConfig* DefaultGridConfig = GetDefault<UNetObjectGridFilterConfig>();
-
 	// Update the world location to a cell the object shouldn't previously have been touching, without marking the object dirty
-	ObjectLocs.Emplace(ServerObject, FObjectLoc{ FVector(DefaultGridConfig->CellSizeX + 1600.0f,DefaultGridConfig->CellSizeY + 1600.0f, 0), 1500.f });
+	SetWorldInfo(ServerObject, FObjectWorldInfo{ .Loc = FVector(DefaultGridConfig->CellSizeX + 1600.0f,DefaultGridConfig->CellSizeY + 1600.0f, 0), .CullDistance = 1500.f});
 
 	// Send and deliver packet
 	for (uint32 LoopIt = 0, LoopEndIt = DefaultGridConfig->ViewPosRelevancyFrameCount + DefaultGridConfig->DefaultFrameCountBeforeCulling; LoopIt <= LoopEndIt; ++LoopIt)
@@ -216,13 +306,86 @@ UE_NET_TEST_FIXTURE(FTestGridFilterFixture, TestWorldLocationIsFrequentlyUpdated
 	UE_NET_ASSERT_EQ(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle), nullptr);
 
 	// Return object to origin.
-	ObjectLocs.Emplace(ServerObject, FObjectLoc{ FVector::ZeroVector, 1500.f });
+	SetWorldInfo(ServerObject, FObjectWorldInfo{ .Loc = FVector::ZeroVector, .CullDistance = 1500.f });
 
 	// Send and deliver packet
 	Server->UpdateAndSend({ Client });
 
 	// Object should have been re-created
 	UE_NET_ASSERT_NE(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle), nullptr);
+}
+
+UE_NET_TEST_FIXTURE(FTestGridFilterFixture, TestWorldLocCullDistance)
+{
+	Server->GetReplicationBridge()->SetExternalWorldLocationUpdateFunctor([&](FNetRefHandle NetHandle, const UObject* ReplicatedObject, FVector& OutLocation, float& OutCullDistance)
+	{
+		const FObjectWorldInfo& Info = GetWorldInfo(ReplicatedObject);
+		OutLocation = Info.Loc;
+		OutCullDistance = Info.CullDistance;
+	});
+
+	// Spawn an object that resides at the exact limit of it's culldistance and at the boundary of a grid cell.
+	const UNetObjectGridFilterConfig* DefaultGridConfig = GetDefault<UNetObjectGridFilterConfig>();
+	const float DefaultCullDistance = DefaultGridConfig->CellSizeX;
+	FObjectWorldInfo ObjectWorldInfo{ .Loc = FVector(DefaultCullDistance, 0.0f, 0.0f), .CullDistance = DefaultCullDistance };
+	WorldInfoToBeAssigned.Add(ObjectWorldInfo);
+
+	UObjectReplicationBridge::FRootObjectReplicationParams Params;
+	Params.bNeedsWorldLocationUpdate = true;
+	Params.bUseClassConfigDynamicFilter = true;
+	UReplicatedTestObject* ServerObjectTest = Server->CreateObject(Params);
+
+	// Apply grid filter
+	// Use the CullDistanceTest profile that disables the FrameCountBeforeCulling feature
+	Server->ReplicationSystem->SetFilter(ServerObjectTest->NetRefHandle, WorldLocFilterHandle, TEXT("CullDistanceTest"));
+
+	// Add client
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Set the view location of the client to (0,0,0)
+	FReplicationView ReplicationView;
+	FReplicationView::FView View = ReplicationView.Views.Emplace_GetRef();
+	View.Pos = FVector(0.0f, 0.0f, 0.0f);
+	Server->ReplicationSystem->SetReplicationView(Client->ConnectionIdOnServer, ReplicationView);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({ Client });
+	
+	// Object should be relevant
+	UE_NET_ASSERT_NE(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectTest->NetRefHandle), nullptr);
+
+	// Reduce his culldistance via override
+	Server->ReplicationSystem->SetCullDistanceOverride(ServerObjectTest->NetRefHandle, DefaultCullDistance-1.0f);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({ Client });
+
+	// Object should be filtered out
+	UE_NET_ASSERT_EQ(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectTest->NetRefHandle), nullptr);
+
+	// Go back to the initial cull distance
+	Server->ReplicationSystem->ClearCullDistanceOverride(ServerObjectTest->NetRefHandle);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({ Client });
+
+	// Object should be relevant again
+	UE_NET_ASSERT_NE(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectTest->NetRefHandle), nullptr);
+
+	// Change the object's internal cull distance
+	ObjectWorldInfo.CullDistance = DefaultCullDistance - 100.f;
+	SetWorldInfo(ServerObjectTest, ObjectWorldInfo);
+
+	// The object needs to be dirty for the cull distance update to be picked up
+	Server->ReplicationSystem->MarkDirty(ServerObjectTest->NetRefHandle);
+
+	// Send and deliver packet
+	Server->UpdateAndSend({ Client });
+
+	// Object should be filtered out
+	UE_NET_ASSERT_EQ(Client->GetReplicationBridge()->GetReplicatedObject(ServerObjectTest->NetRefHandle), nullptr);
+
+	Server->DestroyObject(ServerObjectTest);
 }
 
 #if 0

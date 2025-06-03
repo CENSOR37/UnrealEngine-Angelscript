@@ -8,6 +8,7 @@
 
 namespace uba
 {
+	class Config;
     class NetworkClient;
 	class NetworkServer;
 	class StorageImpl;
@@ -15,22 +16,48 @@ namespace uba
 	struct BinaryWriter;
 	struct ConnectionInfo;
 	struct MessageInfo;
+	struct WorkContext;
+
+	struct StorageProxyCreateInfo
+	{
+		NetworkServer& server;
+		NetworkClient& client;
+		Guid storageServerUid;
+		const tchar* name = TC("");
+		StorageImpl* localStorage = nullptr;
+		bool useLocalStorage = false; // Use local storage to populate proxy
+
+		void Apply(Config& config, const tchar* tableName = TC("StorageProxy"));
+	};
 
 	class StorageProxy
 	{
 	public:
-		StorageProxy(NetworkServer& server, NetworkClient& client, const Guid& storageServerUid, const tchar* name, StorageImpl* localStorage = nullptr);
+		StorageProxy(const StorageProxyCreateInfo& info);
 		~StorageProxy();
 		void PrintSummary();
+
+		u32 GetActiveFetchCount();
 
 	protected:
 		u16 PopId();
 		void PushId(u16 id);
-		bool HandleMessage(const ConnectionInfo& connectionInfo, MessageInfo& messageInfo, BinaryReader& reader, BinaryWriter& writer);
+		bool HandleMessage(const ConnectionInfo& connectionInfo, const WorkContext& workContext, MessageInfo& messageInfo, BinaryReader& reader, BinaryWriter& writer);
+		bool HandleConnect(const ConnectionInfo& connectionInfo, BinaryReader& reader, BinaryWriter& writer);
 
-		struct MessageInFlight;
-		void HandleReceivedData(MessageInFlight& mif);
+		struct BeginMessage;
+		bool HandleFetchBegin(const ConnectionInfo& connectionInfo, const WorkContext& workContext, MessageInfo& messageInfo, BinaryReader& reader, BinaryWriter& writer);
+		void HandleFetchBeginReceived(BeginMessage& m, bool error);
 
+		struct SegmentMessage;
+		bool HandleFetchSegment(const ConnectionInfo& connectionInfo, const WorkContext& workContext, MessageInfo& messageInfo, BinaryReader& reader, BinaryWriter& writer);
+		void HandleFetchSegmentReceived(SegmentMessage& mif);
+
+		bool HandleDefault(MessageInfo& messageInfo, BinaryReader& reader, BinaryWriter& writer);
+
+		struct FileEntry;
+		bool GetFileFromLocalStorage(u32 clientId, const CasKey& casKey, FileEntry& file, ScopedFutex& fileLock);
+		bool SendFetchBeginResponse(u32 clientId, FileEntry& file, BinaryWriter& writer, bool writeData = true);
 		bool UpdateFetch(u32 clientId, u16 fetchId, u64 segmentSize);
 		bool SendEnd(const CasKey& key);
 
@@ -50,7 +77,7 @@ namespace uba
 
 		struct FileEntry
 		{
-			ReaderWriterLock lock;
+			Futex lock;
 			u8* memory = nullptr;
 			u64 size = 0;
 			Atomic<u64> received;
@@ -60,11 +87,13 @@ namespace uba
 			bool storeCompressed = false;
 			bool sendEnd = false;
 			bool error = false;
+			bool disallowed = false;
 			bool available = false;
-			Vector<MessageInFlight*> messagesInFlight;
+			BeginMessage* beginMessage = nullptr;
+			Vector<SegmentMessage*> segmentMessages;
 		};
 
-		ReaderWriterLock m_filesLock;
+		Futex m_filesLock;
 		UnorderedMap<CasKey, FileEntry> m_files;
 
 		struct ActiveFetch
@@ -82,5 +111,7 @@ namespace uba
 
 		Vector<u16> m_availableIds;
 		u16 m_availableIdsHigh = 1;
+
+		bool m_useLocalStorage;
 	};
 }

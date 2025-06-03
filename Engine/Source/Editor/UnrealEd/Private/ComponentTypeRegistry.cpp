@@ -619,7 +619,8 @@ void FComponentTypeRegistryData::ForceRefreshComponentList()
 		AssetRegistry.GetAssetsByClass(UBlueprint::StaticClass()->GetClassPathName(), Assets, true);
 		for (FAssetData& BPAsset : Assets)
 		{
-			FTopLevelAssetPath ClassPath(FEditorClassUtils::GetClassPathNameFromAssetTag(BPAsset));
+			constexpr bool bGenerateClassPathIfMissing = true;
+			FTopLevelAssetPath ClassPath(FEditorClassUtils::GetClassPathNameFromAsset(BPAsset, bGenerateClassPathIfMissing));
 			FSoftObjectPath SoftClassPath(ClassPath);
 			if (SoftClassPath.FixupCoreRedirects() && SoftClassPath.GetSubPathString().IsEmpty())
 			{

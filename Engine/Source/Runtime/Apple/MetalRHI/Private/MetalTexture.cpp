@@ -15,6 +15,9 @@
 #include "RHILockTracker.h"
 #include "RHICoreStats.h"
 #include "MetalBindlessDescriptors.h"
+#include "HAL/LowLevelMemStats.h"
+#include "ProfilingDebugging/AssetMetadataTrace.h"
+#include "RHICoreTexture.h"
 #include <CoreVideo/CVMetalTexture.h>
 
 volatile int64 FMetalSurface::ActiveUploads = 0;
@@ -218,13 +221,6 @@ MTL::PixelFormat UEToMetalFormat(FMetalDevice& Device, EPixelFormat UEFormat, bo
 	}
 
 	return MTLFormat;
-}
-
-static inline uint32 ComputeLockIndex(uint32 MipIndex, uint32 ArrayIndex)
-{
-	check(MipIndex < MAX_uint16);
-	check(ArrayIndex < MAX_uint16);
-	return (MipIndex & MAX_uint16) | ((ArrayIndex & MAX_uint16) << 16);
 }
 
 MTLTexturePtr FMetalSurface::Reallocate(MTLTexturePtr InTexture, MTL::TextureUsage UsageModifier)
@@ -663,7 +659,6 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
 			// Backing buffer resource options must match the texture we are going to create from it
 			FMetalPooledBufferArgs Args(&Device, BytesPerRow * NewCreateDesc.Desc->height(), BUF_Dynamic, NewCreateDesc.Desc->storageMode(), NewCreateDesc.Desc->cpuCacheMode());
 			BackingBuffer = Device.CreatePooledBuffer(Args);
-
 			Texture = NS::TransferPtr(BackingBuffer->GetMTLBuffer()->newTexture(NewCreateDesc.Desc.get(), BackingBuffer->GetOffset(), BytesPerRow));
 		}
         else if (bTextureArrayWithAtomics)
@@ -709,11 +704,12 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
 		FRHICommandListImmediate& RHICmdListImmediate = RHICmdList->GetAsImmediate();
 
 		// lock, copy, unlock
-		uint32 Stride;
-		void* LockedData = FMetalDynamicRHI::Get().LockTexture2D_RenderThread(RHICmdListImmediate, this, 0, RLM_WriteOnly, Stride, false);
-		check(LockedData);
-		FMemory::Memcpy(LockedData, BulkData->GetResourceBulkData(), BulkData->GetResourceBulkDataSize());
-		FMetalDynamicRHI::Get().UnlockTexture2D_RenderThread(RHICmdListImmediate, this, 0, false);
+		const FRHILockTextureArgs LockArgs = FRHILockTextureArgs::Lock2D(this, 0, RLM_WriteOnly, false);
+
+		FRHILockTextureResult LockResult = RHICmdListImmediate.LockTexture(LockArgs);
+		check(LockResult.Data);
+		FMemory::Memcpy(LockResult.Data, BulkData->GetResourceBulkData(), BulkData->GetResourceBulkDataSize());
+		RHICmdListImmediate.UnlockTexture(LockArgs);
 
 		// bulk data can be unloaded now
 		BulkData->Discard();
@@ -817,8 +813,8 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
 	}
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-    FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-    check(BindlessDescriptorManager);
+	FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+	check(BindlessDescriptorManager);
 	
 	if(IsMetalBindlessEnabled())
 	{
@@ -827,7 +823,7 @@ FMetalSurface::FMetalSurface(FMetalDevice& MetalDevice, FRHICommandListBase* RHI
 		// NOTE: Might be updated later (using RHIUpdateTextureReference).
 		if (Texture)
 		{
-			BindlessDescriptorManager->BindTexture(*RHICmdList, BindlessHandle, Texture.get(), EDescriptorUpdateType_Immediate);
+			BindlessDescriptorManager->BindTexture(RHICmdList, BindlessHandle, Texture.get(), EDescriptorUpdateType_Immediate);
 		}
 	}
 #endif
@@ -902,12 +898,9 @@ FMetalSurface::~FMetalSurface()
 	ImageSurfaceRef = nullptr;
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-    FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-    check(BindlessDescriptorManager);
-
 	if(IsMetalBindlessEnabled())
 	{
-		if (!(GetDesc().Flags & TexCreate_Presentable))
+		if(BindlessHandle.IsValid())
 		{
 			FMetalDynamicRHI::Get().DeferredDelete(BindlessHandle);
 		}
@@ -923,13 +916,10 @@ void FMetalSurface::SafeRelease(MTLTexturePtr InTexture)
 	}
 }
 
-MTL::Buffer* FMetalSurface::AllocSurface(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode LockMode, uint32& DestStride, bool SingleLayer /*= false*/)
+MTL::Buffer* FMetalSurface::AllocSurface(const FRHILockTextureArgs& Arguments, uint32 MipBytes, uint32 DestStride)
 {
 	check(IsInRenderingThread());
 
-	// get size and stride
-	uint32 MipBytes = GetMipSize(MipIndex, &DestStride, SingleLayer);
-	
 	// allocate some temporary memory
 	// This should really be pooled and texture transfers should be their own pool
 	MTL::Device* MTLDevice = Device.GetDevice();
@@ -937,18 +927,17 @@ MTL::Buffer* FMetalSurface::AllocSurface(uint32 MipIndex, uint32 ArrayIndex, ERe
 	Buffer->setLabel(NS::String::string("Temporary Surface Backing", NS::UTF8StringEncoding));
 	
 	// Note: while the lock is active, this map owns the backing store.
-	const uint32 LockIndex = ComputeLockIndex(MipIndex, ArrayIndex);
-	GRHILockTracker.Lock(this, Buffer, LockIndex, MipBytes, LockMode, false);
+	GRHILockTracker.Lock(Arguments, Buffer, false);
 	
 #if PLATFORM_MAC
 	// Expand R8_sRGB into RGBA8_sRGB for non Apple Silicon Mac.
 	if (GetDesc().Format == PF_G8 
 		&& EnumHasAnyFlags(GetDesc().Flags, TexCreate_SRGB) 
-		&& LockMode == RLM_WriteOnly 
+		&& Arguments.LockMode == RLM_WriteOnly
 		&& Texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm_sRGB)
 	{
 		check(GetDesc().Dimension == ETextureDimension::Texture2D || GetDesc().Dimension == ETextureDimension::Texture3D);
-		DestStride = FMath::Max<uint32>(GetDesc().Extent.X >> MipIndex, 1);
+		DestStride = FMath::Max<uint32>(GetDesc().Extent.X >> Arguments.MipIndex, 1);
 	}
 #endif
 	
@@ -1042,13 +1031,10 @@ void FMetalSurface::UpdateSurfaceAndDestroySourceBuffer(FMetalRHICommandContext*
 #endif
 		Context->CopyFromBufferToTexture(Source, 0, Stride, BytesPerImage, Region.size, Texture.get(), ArrayIndex, MipIndex, Region.origin, Options);
 		
-		FMetalCommandBufferCompletionHandler CompletionHandler;
-		CompletionHandler.BindLambda([TempBuffer = SourceBuffer, Size](MTL::CommandBuffer *)
+		Context->GetContextSyncPoint()->OnCompletionCallback([Size]()
 		{
 			FPlatformAtomics::InterlockedAdd(&ActiveUploads, -Size);
 		});
-		
-		Context->AddCompletionHandler(CompletionHandler);
 		
 		INC_DWORD_STAT_BY(STAT_MetalTextureMemUpdate, Size);
 	}
@@ -1077,19 +1063,20 @@ void FMetalSurface::UpdateSurfaceAndDestroySourceBuffer(FMetalRHICommandContext*
 #endif
 }
 
-void* FMetalSurface::Lock(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode LockMode, uint32& DestStride, bool SingleLayer /*= false*/, uint64* OutLockedByteCount /* =nullptr */)
+FRHILockTextureResult FMetalSurface::Lock(const FRHILockTextureArgs& Arguments, bool bSingleLayer)
 {
+	const uint32 ResourceIndex = UE::RHICore::GetLockArrayIndex(GetDesc(), Arguments);
+
+	FRHILockTextureResult Result;
+
 	// get size and stride
-	uint32 MipBytes = GetMipSize(MipIndex, &DestStride, false);
-	if (OutLockedByteCount)
-	{
-		*OutLockedByteCount = (uint64)MipBytes;
-	}
-	
+	uint32 MipBytes = GetMipSize(Arguments.MipIndex, &Result.Stride, bSingleLayer);
+	Result.ByteCount = MipBytes;
+
 	// allocate some temporary memory
-	MTL::Buffer* SourceData = AllocSurface(MipIndex, ArrayIndex, LockMode, DestStride, SingleLayer);
-	
-	switch(LockMode)
+	MTL::Buffer* SourceData = AllocSurface(Arguments, MipBytes, Result.Stride);
+
+	switch(Arguments.LockMode)
 	{
 		case RLM_ReadOnly:
 		{
@@ -1103,50 +1090,46 @@ void* FMetalSurface::Lock(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode 
 				// upload the texture to the texture slice
 				Region = MTL::Region(
 					0, 0, 0,
-					FMath::Max<uint32>(GetDesc().Extent.X >> MipIndex, 1),
-					FMath::Max<uint32>(GetDesc().Extent.Y >> MipIndex, 1),
-					FMath::Max<uint32>(GetDesc().Depth    >> MipIndex, 1));
+					FMath::Max<uint32>(GetDesc().Extent.X >> Arguments.MipIndex, 1),
+					FMath::Max<uint32>(GetDesc().Extent.Y >> Arguments.MipIndex, 1),
+					FMath::Max<uint32>(GetDesc().Depth    >> Arguments.MipIndex, 1));
 			}
 			else
 			{
 				// upload the texture to the texture slice
 				Region = MTL::Region(
 					0, 0,
-					FMath::Max<uint32>(GetDesc().Extent.X >> MipIndex, 1),
-					FMath::Max<uint32>(GetDesc().Extent.Y >> MipIndex, 1)
+					FMath::Max<uint32>(GetDesc().Extent.X >> Arguments.MipIndex, 1),
+					FMath::Max<uint32>(GetDesc().Extent.Y >> Arguments.MipIndex, 1)
 				);
 			}
 			
 			if (Texture->storageMode() == MTL::StorageModePrivate)
 			{
 				// If we are running with command lists or the RHI thread is enabled we have to execute GFX commands in that context.
-				auto CopyTexToBuf =
-				[this, ArrayIndex, MipIndex, Region, SourceData, DestStride, MipBytes](FRHICommandListImmediate& RHICmdList)
-				{
-                    FMetalBufferPtr Source = FMetalBufferPtr(new FMetalBuffer(SourceData, FMetalBuffer::FreePolicy::Temporary));
-                                        
-					FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(RHICmdList);
-					Context.CopyFromTextureToBuffer(this->Texture.get(), ArrayIndex, MipIndex, Region.origin, Region.size, Source, 0, DestStride, MipBytes, MTL::BlitOptionNone);
-				};
-				
-				RHICmdList.EnqueueLambda(MoveTemp(CopyTexToBuf));
-				RHICmdList.GetAsImmediate().SubmitAndBlockUntilGPUIdle();
+				RHICmdList.EnqueueLambda(
+					[this, ResourceIndex, MipIndex = Arguments.MipIndex, Region, SourceData, Stride = Result.Stride, MipBytes](FRHICommandListImmediate& RHICmdList)
+					{
+						FMetalBufferPtr Source = FMetalBufferPtr(new FMetalBuffer(SourceData, FMetalBuffer::FreePolicy::Temporary));
+
+						FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(RHICmdList);
+						Context.CopyFromTextureToBuffer(this->Texture.get(), ResourceIndex, MipIndex, Region.origin, Region.size, Source, 0, Stride, MipBytes, MTL::BlitOptionNone);
+					});
+				RHICmdList.SubmitAndBlockUntilGPUIdle();
 			}
 			else
 			{
 #if PLATFORM_MAC
-				if(this->Texture->storageMode() == MTL::StorageModeManaged)
+				if (this->Texture->storageMode() == MTL::StorageModeManaged)
 				{
 					// Managed texture - need to sync GPU -> CPU before access as it could have been written to by the GPU
-					auto SyncReadbackToCPU =
-					[this, ArrayIndex, MipIndex](FRHICommandListImmediate& RHICmdList)
-					{
-						FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(RHICmdList);
-						Context.SynchronizeTexture(this->Texture.get(), ArrayIndex, MipIndex);
-					};
-					
-					RHICmdList.EnqueueLambda(MoveTemp(SyncReadbackToCPU));
-					RHICmdList.GetAsImmediate().SubmitAndBlockUntilGPUIdle();
+					RHICmdList.EnqueueLambda(
+						[this, ResourceIndex, MipIndex = Arguments.MipIndex](FRHICommandListImmediate& RHICmdList)
+						{
+							FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(RHICmdList);
+							Context.SynchronizeTexture(this->Texture.get(), ResourceIndex, MipIndex);
+						});
+					RHICmdList.SubmitAndBlockUntilGPUIdle();
 				}
 #endif
 				
@@ -1155,11 +1138,11 @@ void* FMetalSurface::Lock(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode 
 				if (GetDesc().Format == PF_PVRTC2 || GetDesc().Format == PF_PVRTC4)
 				{
 					// for compressed textures metal debug RT expects 0 for rowBytes and imageBytes.
-					DestStride = 0;
+					Result.Stride = 0;
 					MipBytes = 0;
 				}
 #endif
-				uint32 BytesPerRow = DestStride;
+				uint32 BytesPerRow = Result.Stride;
 				if (GetDesc().Format == PF_PVRTC2 || GetDesc().Format == PF_PVRTC4)
 				{
 					// for compressed textures metal debug RT expects 0 for rowBytes and imageBytes.
@@ -1172,7 +1155,7 @@ void* FMetalSurface::Lock(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode 
 				
 				void * Contents = SourceData->contents();
 				
-				Texture->getBytes(Contents, BytesPerRow, BytesPerImage, Region, MipIndex, ArrayIndex);
+				Texture->getBytes(Contents, BytesPerRow, BytesPerImage, Region, Arguments.MipIndex, ResourceIndex);
 			}
 			
 #if PLATFORM_MAC
@@ -1185,16 +1168,16 @@ void* FMetalSurface::Lock(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode 
 				TArray<uint8> Data;
 				uint8* ExpandedMem = (uint8*)SourceData->contents();
 				Data.Append(ExpandedMem, MipBytes);
-				uint32 SrcStride = DestStride;
-				DestStride = FMath::Max<uint32>(GetDesc().Extent.X >> MipIndex, 1);
-				for(uint y = 0; y < FMath::Max<uint32>(GetDesc().Extent.Y >> MipIndex, 1); y++)
+				uint32 SrcStride = Result.Stride;
+				Result.Stride = FMath::Max<uint32>(GetDesc().Extent.X >> Arguments.MipIndex, 1);
+				for(uint y = 0; y < FMath::Max<uint32>(GetDesc().Extent.Y >> Arguments.MipIndex, 1); y++)
 				{
 					uint8* RowDest = ExpandedMem;
-					for(uint x = 0; x < FMath::Max<uint32>(GetDesc().Extent.X >> MipIndex, 1); x++)
+					for(uint x = 0; x < FMath::Max<uint32>(GetDesc().Extent.X >> Arguments.MipIndex, 1); x++)
 					{
 						*(RowDest++) = Data[(y * SrcStride) + (x * 4)];
 					}
-					ExpandedMem = (ExpandedMem + DestStride);
+					ExpandedMem = (ExpandedMem + Result.Stride);
 				}
 			}
 #endif
@@ -1210,50 +1193,46 @@ void* FMetalSurface::Lock(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode 
 			break;
 	}
 	
-	return SourceData->contents();
+	Result.Data = SourceData->contents();
+
+	return Result;
 }
 
-void FMetalSurface::Unlock(uint32 MipIndex, uint32 ArrayIndex, bool bTryAsync)
+void FMetalSurface::Unlock(const FRHILockTextureArgs& Arguments)
 {
 	check(IsInRenderingThread());
-	
-	const uint32 LockIndex = ComputeLockIndex(MipIndex, ArrayIndex);
-	FRHILockTracker::FLockParams Params = GRHILockTracker.Unlock(this, LockIndex);
-	
-	MTL::Buffer* SourceData = (MTL::Buffer*) Params.Buffer;
-	
+
+	FRHILockTracker::FTextureLockParams Params = GRHILockTracker.Unlock(Arguments);
+	MTL::Buffer* SourceData = reinterpret_cast<MTL::Buffer*>(Params.Data);
+
+	const uint32 ResourceIndex = UE::RHICore::GetLockArrayIndex(GetDesc(), Arguments);
+
 	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
-	
-	RHICmdList.EnqueueLambda([
-		Surface = this,
-		MipIndex,
-		ArrayIndex,
-		SourceData](FRHICommandListBase& ExecutingCmdList)
-	{
-		FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(ExecutingCmdList);
-		Surface->UpdateSurfaceAndDestroySourceBuffer(&Context, SourceData, MipIndex, ArrayIndex);
-	});
+	RHICmdList.EnqueueLambda(
+		[Surface = this, SourceData, MipIndex = Arguments.MipIndex, ResourceIndex](FRHICommandListBase& ExecutingCmdList)
+		{
+			FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(ExecutingCmdList);
+			Surface->UpdateSurfaceAndDestroySourceBuffer(&Context, SourceData, MipIndex, ResourceIndex);
+		});
 }
 
-void* FMetalSurface::AsyncLock(class FRHICommandListImmediate& RHICmdList, uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode LockMode, uint32& DestStride, bool bNeedsDefaultRHIFlush, uint64* OutLockedByteCount)
+FRHILockTextureResult FMetalSurface::AsyncLock(FRHICommandListBase& RHICmdList, const FRHILockTextureArgs& Arguments)
 {
-	bool bDirectLock = (LockMode == RLM_ReadOnly || !GIsRHIInitialized);
-	
-	void* BufferData = nullptr;
+	bool bDirectLock = (Arguments.LockMode == RLM_ReadOnly || !GIsRHIInitialized);
 	
 	// Never flush for writing, it is unnecessary
-	if (bDirectLock && bNeedsDefaultRHIFlush)
+	if (bDirectLock && Arguments.bNeedsDefaultRHIFlush)
     {
         // @todo Not all read locks need to flush either, but that'll require resource use tracking
-        QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_LockTexture2D_Flush);
-        RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+        QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_LockTexture_Flush);
+        RHICmdList.GetAsImmediate().ImmediateFlush(EImmediateFlushType::FlushRHIThread);
     }
     
-    BufferData = Lock(MipIndex, ArrayIndex, LockMode, DestStride, false, OutLockedByteCount);
+	const FRHILockTextureResult Result = Lock(Arguments, false);
 	
-	check(BufferData);
+	check(Result.Data);
 	
-	return BufferData;
+	return Result;
 }
 
 uint32 FMetalSurface::GetMipSize(uint32 MipIndex, uint32* Stride, bool bSingleLayer)
@@ -1334,12 +1313,40 @@ uint32 FMetalSurface::GetNumFaces()
 
 MTLTexturePtr FMetalSurface::GetDrawableTexture()
 {
+	FScopeLock Lock(&DrawableMutex);
 	if (!Texture && EnumHasAnyFlags(GetDesc().Flags, TexCreate_Presentable))
 	{
 		check(Viewport);
 		Texture = NS::RetainPtr(Viewport->GetDrawableTexture(EMetalViewportAccessRHI));
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		if(IsMetalBindlessEnabled())
+		{
+			FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+			check(BindlessDescriptorManager);
+			
+			BindlessHandle = BindlessDescriptorManager->ReserveDescriptor(ERHIDescriptorHeapType::Standard);
+
+			BindlessDescriptorManager->BindTexture(nullptr, BindlessHandle, Texture.get(), EDescriptorUpdateType_Immediate);
+		}
+#endif
 	}
 	return Texture;
+}
+
+void FMetalSurface::ReleaseDrawableTexture()
+{
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	if(IsMetalBindlessEnabled())
+	{
+		if(BindlessHandle.IsValid())
+		{
+			FMetalDynamicRHI::Get().DeferredDelete(BindlessHandle);
+			BindlessHandle = {};
+		}
+	}
+#endif
+
+	Texture.reset();
 }
 
 MTLTexturePtr FMetalSurface::GetCurrentTexture()
@@ -1397,6 +1404,9 @@ uint32 FMetalDynamicRHI::RHIComputeMemorySize(FRHITexture* TextureRHI)
 FTextureRHIRef FMetalDynamicRHI::RHICreateTexture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc)
 {
     MTL_SCOPED_AUTORELEASE_POOL;
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.OwnerName, ELLMTagSet::Assets);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
+	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
     return new FMetalSurface(*Device, &RHICmdList, FMetalTextureCreateDesc(*Device, CreateDesc));
 }
 
@@ -1409,18 +1419,6 @@ FTextureRHIRef FMetalDynamicRHI::RHIAsyncCreateTexture2D(uint32 SizeX, uint32 Si
 FTextureRHIRef FMetalDynamicRHI::AsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, int32 NewMipCount, int32 NewSizeX, int32 NewSizeY, FThreadSafeCounter* RequestStatus)
 {
 	return this->RHIAsyncReallocateTexture2D(Texture2D, NewMipCount, NewSizeX, NewSizeY, RequestStatus);
-}
-
-ETextureReallocationStatus FMetalDynamicRHI::FinalizeAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted)
-{
-	// No need to flush - does nothing
-	return this->RHIFinalizeAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
-}
-
-ETextureReallocationStatus FMetalDynamicRHI::CancelAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted)
-{
-	// No need to flush - does nothing
-	return this->RHICancelAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
 }
 
 FTextureRHIRef FMetalDynamicRHI::RHIAsyncReallocateTexture2D(FRHITexture* OldTextureRHI, int32 NewMipCount, int32 NewSizeX, int32 NewSizeY, FThreadSafeCounter* RequestStatus)
@@ -1440,7 +1438,12 @@ FTextureRHIRef FMetalDynamicRHI::RHIAsyncReallocateTexture2D(FRHITexture* OldTex
         RHIGetDefaultResourceState(Desc.Flags, false),
         TEXT("RHIAsyncReallocateTexture2D")
     );
-    
+	CreateDesc.SetOwnerName(OldTexture->GetOwnerName());
+
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.OwnerName, ELLMTagSet::Assets);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
+	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
+
     FMetalSurface* NewTexture = new FMetalSurface(*Device, &RHICmdList, FMetalTextureCreateDesc(*Device, CreateDesc));
 
     // Copy shared mips
@@ -1483,64 +1486,28 @@ FTextureRHIRef FMetalDynamicRHI::RHIAsyncReallocateTexture2D(FRHITexture* OldTex
     return NewTexture;
 }
 
-ETextureReallocationStatus FMetalDynamicRHI::RHIFinalizeAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted )
+FRHILockTextureResult FMetalDynamicRHI::RHILockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments)
 {
-	return TexRealloc_Succeeded;
+	MTL_SCOPED_AUTORELEASE_POOL;
+
+	FMetalSurface* Texture = ResourceCast(Arguments.Texture);
+	const uint32 ResourceIndex = UE::RHICore::GetLockArrayIndex(Texture->GetDesc(), Arguments);
+
+	if (Texture->GetDesc().Dimension == ETextureDimension::Texture2D)
+	{
+		return Texture->AsyncLock(RHICmdList, Arguments);
+	}
+
+	return Texture->Lock(Arguments, false);
 }
 
-ETextureReallocationStatus FMetalDynamicRHI::RHICancelAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted )
+void FMetalDynamicRHI::RHIUnlockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments)
 {
-	return TexRealloc_Failed;
-}
+	MTL_SCOPED_AUTORELEASE_POOL;
 
-void* FMetalDynamicRHI::LockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush, uint64* OutLockedByteCount)
-{
-    MTL_SCOPED_AUTORELEASE_POOL;
-    
-    check(IsInRenderingThread());
-    
-    FMetalSurface* TextureMTL = ResourceCast(Texture);
-    void* BufferData = TextureMTL->AsyncLock(RHICmdList, MipIndex, 0, LockMode, DestStride, bNeedsDefaultRHIFlush, OutLockedByteCount);
-    return BufferData;
-}
+	FMetalSurface* Texture = ResourceCast(Arguments.Texture);
 
-void FMetalDynamicRHI::UnlockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush)
-{
-    MTL_SCOPED_AUTORELEASE_POOL;
-
-    check(IsInRenderingThread());
-    
-    FMetalSurface* TextureMTL = ResourceCast(Texture);
-    TextureMTL->Unlock(MipIndex, 0, true);
-}
-
-
-void* FMetalDynamicRHI::RHILockTexture2D(FRHITexture* TextureRHI,uint32 MipIndex,EResourceLockMode LockMode,uint32& DestStride,bool bLockWithinMiptail, uint64* OutLockedByteCount)
-{
-    MTL_SCOPED_AUTORELEASE_POOL;
-    FMetalSurface* Texture = ResourceCast(TextureRHI);
-	return Texture->Lock(MipIndex, 0, LockMode, DestStride, OutLockedByteCount);
-}
-
-void FMetalDynamicRHI::RHIUnlockTexture2D(FRHITexture* TextureRHI,uint32 MipIndex,bool bLockWithinMiptail)
-{
-    MTL_SCOPED_AUTORELEASE_POOL;
-    FMetalSurface* Texture = ResourceCast(TextureRHI);
-	Texture->Unlock(MipIndex, 0, false);
-}
-
-void* FMetalDynamicRHI::RHILockTexture2DArray(FRHITexture* TextureRHI,uint32 TextureIndex,uint32 MipIndex,EResourceLockMode LockMode,uint32& DestStride,bool bLockWithinMiptail)
-{
-    MTL_SCOPED_AUTORELEASE_POOL;
-    FMetalSurface* Texture = ResourceCast(TextureRHI);
-	return Texture->Lock(MipIndex, TextureIndex, LockMode, DestStride);
-}
-
-void FMetalDynamicRHI::RHIUnlockTexture2DArray(FRHITexture* TextureRHI,uint32 TextureIndex,uint32 MipIndex,bool bLockWithinMiptail)
-{
-    MTL_SCOPED_AUTORELEASE_POOL;
-    FMetalSurface* Texture = ResourceCast(TextureRHI);
-	Texture->Unlock(MipIndex, TextureIndex, false);
+	Texture->Unlock(Arguments);
 }
 
 #if PLATFORM_MAC
@@ -1602,7 +1569,7 @@ static FMetalBufferPtr Internal_CreateBufferAndCopyTexture2DUpdateRegionData(FMe
 	const uint32 WidthInBlocks  = FMath::DivideAndRoundUp<uint32>(UpdateRegion.Width,  FormatInfo.BlockSizeX);
 	const uint32 HeightInBlocks = FMath::DivideAndRoundUp<uint32>(UpdateRegion.Height, FormatInfo.BlockSizeY);
 
-	const uint8* OffsetSourceData = SourceData + FormatInfo.BlockBytes * SrcXInBlocks + InOutSourcePitch * SrcYInBlocks * FormatInfo.BlockSizeY;
+	const uint8* OffsetSourceData = SourceData + FormatInfo.BlockBytes * SrcXInBlocks + InOutSourcePitch * SrcYInBlocks;
 	uint32 UpdatePitch = InOutSourcePitch;
 
 	FMetalBufferPtr OutBuffer;
@@ -1625,7 +1592,9 @@ static FMetalBufferPtr Internal_CreateBufferAndCopyTexture2DUpdateRegionData(FMe
 		const uint32 SourcePitch = InOutSourcePitch;
 		const uint32 StagingPitch = static_cast<size_t>(WidthInBlocks) * FormatInfo.BlockBytes;
 
-		const uint32 BufferSize = UpdateRegion.Height * InOutSourcePitch;
+		const uint32 BufferSize = HeightInBlocks * StagingPitch;
+		
+		check(BufferSize >= StagingPitch*HeightInBlocks);
 		OutBuffer = Device.CreatePooledBuffer(FMetalPooledBufferArgs(&Device, BufferSize, BUF_Static, MTL::StorageModeShared));
 
 		uint8* pDestRow = (uint8*)OutBuffer->Contents();
@@ -1714,8 +1683,8 @@ static FMetalBufferPtr Internal_CreateBufferAndCopyTexture3DUpdateRegionData(FMe
 		const uint32 SrcZInBlocks   = FMath::DivideAndRoundUp<uint32>(UpdateRegion.SrcZ,   	FormatInfo.BlockSizeZ);
 
 		const uint8* OffsetSourceData = SourceData + FormatInfo.BlockBytes * SrcXInBlocks +
-										SourceRowPitch * SrcYInBlocks * FormatInfo.BlockSizeY +
-										SourceDepthPitch * SrcZInBlocks * FormatInfo.BlockSizeZ;
+										SourceRowPitch * SrcYInBlocks +
+										SourceDepthPitch * SrcZInBlocks;
 		
 		OutBuffer = Device.CreatePooledBuffer(FMetalPooledBufferArgs(&Device, ExpandedBufferSize, BUF_Static, MTL::StorageModeShared));
 		InternalExpandR8ToStandardRGBA3D((uint32*)OutBuffer->Contents(), UpdateRegion, SourceRowPitch, SourceDepthPitch, OffsetSourceData);
@@ -1822,22 +1791,6 @@ void FMetalDynamicRHI::RHIUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHIT
 /*-----------------------------------------------------------------------------
  Cubemap texture support.
  -----------------------------------------------------------------------------*/
-void* FMetalDynamicRHI::RHILockTextureCubeFace(FRHITexture* TextureCubeRHI,uint32 FaceIndex,uint32 ArrayIndex,uint32 MipIndex,EResourceLockMode LockMode,uint32& DestStride,bool bLockWithinMiptail)
-{
-    MTL_SCOPED_AUTORELEASE_POOL;
-    
-    FMetalSurface* TextureCube = ResourceCast(TextureCubeRHI);
-    uint32 MetalFace = GetMetalCubeFace((ECubeFace)FaceIndex);
-    return TextureCube->Lock(MipIndex, MetalFace + (6 * ArrayIndex), LockMode, DestStride, true);
-}
-
-void FMetalDynamicRHI::RHIUnlockTextureCubeFace(FRHITexture* TextureCubeRHI,uint32 FaceIndex,uint32 ArrayIndex,uint32 MipIndex,bool bLockWithinMiptail)
-{
-    MTL_SCOPED_AUTORELEASE_POOL;
-    FMetalSurface* TextureCube = ResourceCast(TextureCubeRHI);
-    uint32 MetalFace = GetMetalCubeFace((ECubeFace)FaceIndex);
-    TextureCube->Unlock(MipIndex, MetalFace + (ArrayIndex * 6), false);
-}
 
 void FMetalDynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHITexture* TextureRHI, const TCHAR* Name)
 {
@@ -2036,7 +1989,11 @@ FTextureReferenceRHIRef FMetalDynamicRHI::RHICreateTextureReference(FRHICommandL
 		// If the referenced texture is configured for bindless, make sure we also create an SRV to use for bindless.
 		if (ReferencedTexture && ReferencedTexture->GetDefaultBindlessHandle().IsValid())
 		{
-			FShaderResourceViewRHIRef BindlessView = RHICmdList.CreateShaderResourceView(ReferencedTexture, 0u);
+			FShaderResourceViewRHIRef BindlessView = RHICmdList.CreateShaderResourceView(
+				ReferencedTexture,
+				FRHIViewDesc::CreateTextureSRV()
+					.SetDimensionFromTexture(ReferencedTexture)
+					.SetMipRange(0, 1));
 			return new FMetalTextureReference(ReferencedTexture, ResourceCast(BindlessView.GetReference()));
 		}
 	}
@@ -2063,10 +2020,8 @@ void FMetalDynamicRHI::RHIUpdateTextureReference(FRHICommandListBase& RHICmdList
 				FMetalSurface* NewSurface = GetMetalSurfaceFromRHITexture(NewTexture);
 				
 				MetalTextureRefSRV->SurfaceOverride = NewSurface;
-				MetalTextureRefSRV->UpdateView();
-				
-				FMetalBindlessDescriptorManager* BindlessDescriptorManager = InDevice->GetBindlessDescriptorManager();
-				BindlessDescriptorManager->BindResource(DestHandle, MetalTextureRefSRV);
+				FMetalRHICommandContext& Context = FMetalRHICommandContext::Get(ExecutingCmdList);
+				MetalTextureRefSRV->UpdateView(&Context, false);
 			}
 		});
 	}

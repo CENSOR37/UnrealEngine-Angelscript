@@ -13,7 +13,7 @@ class FVariantData;
 #define ONLINE_JSON_SERIALIZE_ARRAY(JsonName, JsonArray)											JSON_SERIALIZE_ARRAY(JsonName, JsonArray) 
 #define ONLINE_JSON_SERIALIZE_MAP(JsonName, JsonMap)												JSON_SERIALIZE_MAP(JsonName, JsonMap)
 #define ONLINE_JSON_SERIALIZE_SIMPLE_COPY(JsonMap)													JSON_SERIALIZE_SIMPLECOPY(JsonMap)
-#define ONLINE_JSON_SERIALIZE_SERIALIZABLE(JsonName, JsonValue)										JSON_SERIALIZE_SERIALIZABLE(JsonName, JsonValue) 
+#define ONLINE_JSON_SERIALIZE_SERIALIZABLE(JsonName, JsonValue)	UE_DEPRECATED_MACRO(5.6, "ONLINE_JSON_SERIALIZE_SERIALIZABLE has been deprecated, use JSON_SERIALIZE_MEMBERS_OF instead") JSON_SERIALIZE_MEMBERS_OF(JsonValue) 
 #define ONLINE_JSON_SERIALIZE_RAW_JSON_STRING(JsonName, JsonValue)									JSON_SERIALIZE_RAW_JSON_STRING(JsonName, JsonValue)
 #define ONLINE_JSON_SERIALIZE_ARRAY_SERIALIZABLE(JsonName, JsonArray, ElementType)					JSON_SERIALIZE_ARRAY_SERIALIZABLE(JsonName, JsonArray, ElementType)
 #define ONLINE_JSON_SERIALIZE_OPTIONAL_ARRAY_SERIALIZABLE(JsonName, OptionalJsonArray, ElementType)	JSON_SERIALIZE_OPTIONAL_ARRAY_SERIALIZABLE(JsonName, OptionalJsonArray, ElementType)
@@ -28,9 +28,3 @@ typedef FJsonSerializable FOnlineJsonSerializable;
 typedef FJsonSerializerWriter<> FOnlineJsonSerializerWriter;
 
 typedef TMap<FString, FVariantData> FJsonSerializeableKeyValueMapVariant;
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "OnlineKeyValuePair.h"
-#endif

@@ -1247,49 +1247,6 @@ void SProjectBrowser::HandleProjectViewSelectionChanged(TSharedPtr<FProjectItem>
 	ProjectSelectionChangedDelegate.ExecuteIfBound(ProjectFile);
 }
 
-
-FReply SProjectBrowser::OnOpenMarketplace()
-{
-	ILauncherPlatform* LauncherPlatform = FLauncherPlatformModule::Get();
-
-	if (LauncherPlatform != nullptr)
-	{
-		TArray<FAnalyticsEventAttribute> EventAttributes;
-
-		FOpenLauncherOptions OpenOptions(TEXT("ue/marketplace"));
-		if (LauncherPlatform->OpenLauncher(OpenOptions) )
-		{
-			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("OpenSucceeded"), TEXT("TRUE")));
-		}
-		else
-		{
-			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("OpenSucceeded"), TEXT("FALSE")));
-
-			if (EAppReturnType::Yes == FMessageDialog::Open(EAppMsgType::YesNo, LOCTEXT("InstallMarketplacePrompt", "The Marketplace requires the Epic Games Launcher, which does not seem to be installed on your computer. Would you like to install it now?")))
-			{
-				FOpenLauncherOptions InstallOptions(true, TEXT("ue/marketplace"));
-				if (!LauncherPlatform->OpenLauncher(InstallOptions))
-				{
-					EventAttributes.Add(FAnalyticsEventAttribute(TEXT("InstallSucceeded"), TEXT("FALSE")));
-					FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(TEXT("Sorry, there was a problem installing the Launcher.\nPlease try to install it manually!")));
-				}
-				else
-				{
-					EventAttributes.Add(FAnalyticsEventAttribute(TEXT("InstallSucceeded"), TEXT("TRUE")));
-				}
-			}
-		}
-
-		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("Source"), TEXT("ProjectBrowser")));
-		if( FEngineAnalytics::IsAvailable() )
-		{
-			FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.OpenMarketplace"), EventAttributes);
-		}
-	}
-
-	return FReply::Handled();
-}
-
 void SProjectBrowser::OnFilterTextChanged(const FText& InText)
 {
 	ProjectItemFilter.SetRawFilterText(InText);
@@ -1339,7 +1296,7 @@ void SProjectBrowser::SortProjectTiles(EProjectSortOption NewSortOption)
 		break;
 	case EProjectSortOption::LastAccessTime:
 	default:
-		ProjectItemsSource.StableSort([](auto& A, auto& B) { return A->LastAccessTime < B->LastAccessTime; });
+		ProjectItemsSource.StableSort([](auto& A, auto& B) { return A->LastAccessTime > B->LastAccessTime; });
 		break;
 	}
 

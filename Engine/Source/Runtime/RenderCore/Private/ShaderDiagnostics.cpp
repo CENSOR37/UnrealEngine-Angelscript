@@ -70,6 +70,13 @@ int32 FShaderDiagnosticInfo::AddAndProcessErrorsForFailedJobFiltered(FShaderComp
 				check(CurrentJob.Key.VFType);
 				CurrentError.ErrorVirtualFilePath = FString(CurrentJob.Key.VFType->GetShaderFilename());
 			}
+			else if (CurrentError.ErrorVirtualFilePath == TEXT("/Engine/Generated/VertexFactoryFwd.ush"))
+			{
+				// VertexFactoryFwd.usf is dynamically included from whichever vertex factory the shader was compiled with.
+				check(CurrentJob.Key.VFType);
+				check(CurrentJob.Key.VFType->IncludesFwdShaderFile());
+				CurrentError.ErrorVirtualFilePath = FString(CurrentJob.Key.VFType->GetShaderFwdFilename());
+			}
 			else if (CurrentError.ErrorVirtualFilePath == TEXT("") && CurrentJob.Key.ShaderType)
 			{
 				// Some shader compiler errors won't have a file and line number, so we just assume the error happened in file containing the entrypoint function.
@@ -90,7 +97,8 @@ int32 FShaderDiagnosticInfo::AddAndProcessErrorsForFailedJobFiltered(FShaderComp
 					bReportedDebugInfo = true;
 				}
 
-				const FString ShaderFilePath = ConvertToNativePlatformAbsolutePath(*CurrentError.GetShaderSourceFilePath());
+				TArray<FShaderCompilerError> SecondaryErrorsFromFilePath;
+				const FString ShaderFilePath = ConvertToNativePlatformAbsolutePath(*CurrentError.GetShaderSourceFilePath(&SecondaryErrorsFromFilePath));
 				const FString ShaderErrorLineString = CurrentError.ErrorLineString.IsEmpty() ? TEXT("0") : *CurrentError.ErrorLineString;
 				if (CurrentJob.Key.ShaderType)
 				{
@@ -109,8 +117,15 @@ int32 FShaderDiagnosticInfo::AddAndProcessErrorsForFailedJobFiltered(FShaderComp
 						*ShaderErrorLineString);
 				}
 
-				UniqueErrorHashes.Add(ErrorHash);
+				// Append secondary errors resulting from invalid file path
+				for (const FShaderCompilerError& SecondaryError : SecondaryErrorsFromFilePath)
+				{
+					FString SecondaryErrorString = SecondaryError.GetErrorString();
+					CurrentErrorString.AppendChar(TEXT('\n'));
+					CurrentErrorString.Append(SecondaryErrorString);
+				}
 
+				UniqueErrorHashes.Add(ErrorHash);
 				UniqueErrors.Add(UniqueErrorPrefix + CurrentErrorString);
 				ErrorJobs.AddUnique(&CurrentJob);
 			}

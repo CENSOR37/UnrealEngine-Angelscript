@@ -28,7 +28,7 @@ class UGameFeatureStateChangeObserver : public UInterface
  * If you do use these, create them in your UGameFeaturesProjectPolicies subclass and register them via
  * AddObserver / RemoveObserver on UGameFeaturesSubsystem
  */
-class GAMEFEATURES_API IGameFeatureStateChangeObserver
+class IGameFeatureStateChangeObserver
 {
 	GENERATED_BODY()
 
@@ -42,6 +42,9 @@ public:
 
 	// Invoked when content begins installing via predownload
 	virtual void OnGameFeaturePredownloading(const FString& PluginName, const FGameFeaturePluginIdentifier& PluginIdentifier) {}
+
+	// Invoked when pre-downloading content has finished.
+	virtual void OnGameFeaturePostPredownloading(const FString& PluginName, const FGameFeaturePluginIdentifier& PluginIdentifier) {}
 
 	// Invoked when content begins installing
 	virtual void OnGameFeatureDownloading(const FString& PluginName, const FGameFeaturePluginIdentifier& PluginIdentifier) {}
@@ -81,7 +84,3 @@ public:
 		may not yet transition to a download error, but want a way to observe this behavior. */
 	virtual void OnGameFeaturePauseChange(const FString& PluginURL, const FString& PluginName, FGameFeaturePauseStateChangeContext& Context) {}
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

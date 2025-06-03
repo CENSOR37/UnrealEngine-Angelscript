@@ -3,9 +3,25 @@
 #include "Elements/IO/PCGLoadAssetElement.h"
 
 #include "PCGModule.h"
-#include "Helpers/PCGDynamicTrackingHelpers.h"
+#include "PCGData.h"
+#include "PCGParamData.h"
+#include "Helpers/PCGHelpers.h"
+#include "Metadata/Accessors/PCGAttributeAccessor.h"
+#include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 
+#if WITH_EDITOR
+#include "Helpers/PCGDynamicTrackingHelpers.h"
+#endif // WITH_EDITOR
+
+#include "Algo/Transform.h"
 #include "AssetRegistry/AssetData.h"
+
+#define LOCTEXT_NAMESPACE "PCGLoadDataAssetElement"
+
+namespace PCGLoadDataAsset
+{
+	const FName DefaultProviderPinLabel = TEXT("DefaultAttributeOverridesIn");
+}
 
 UPCGLoadDataAssetSettings::UPCGLoadDataAssetSettings()
 {
@@ -16,7 +32,7 @@ UPCGLoadDataAssetSettings::UPCGLoadDataAssetSettings()
 #if WITH_EDITOR
 void UPCGLoadDataAssetSettings::GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const
 {
-	if (Asset.IsNull())
+	if (Asset.IsNull() || IsPropertyOverriddenByPin(GET_MEMBER_NAME_CHECKED(UPCGLoadDataAssetSettings, Asset)))
 	{
 		return;
 	}
@@ -40,7 +56,8 @@ EPCGChangeType UPCGLoadDataAssetSettings::GetChangeTypeForProperty(const FName& 
 {
 	EPCGChangeType ChangeType = Super::GetChangeTypeForProperty(InPropertyName) | EPCGChangeType::Cosmetic;
 
-	if (InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGLoadDataAssetSettings, bLoadFromInput))
+	if (InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGLoadDataAssetSettings, bLoadFromInput) ||
+		InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGLoadDataAssetSettings, bSetDefaultAttributeOverridesFromInput))
 	{
 		ChangeType |= EPCGChangeType::Structural;
 	}
@@ -62,6 +79,12 @@ TArray<FPCGPinProperties> UPCGLoadDataAssetSettings::InputPinProperties() const
 	{
 		FPCGPinProperties& InputPin = PinProperties.Emplace_GetRef(PCGPinConstants::DefaultInputLabel, EPCGDataType::Param);
 		InputPin.SetRequiredPin();
+	}
+
+	if (bSetDefaultAttributeOverridesFromInput)
+	{
+		FPCGPinProperties& DefaultsPin = PinProperties.Emplace_GetRef(PCGLoadDataAsset::DefaultProviderPinLabel, EPCGDataType::Param);
+		DefaultsPin.SetNormalPin();
 	}
 	
 	return PinProperties;
@@ -125,7 +148,7 @@ void UPCGLoadDataAssetSettings::UpdateFromData()
 
 			if (!MatchingPin)
 			{
-				NewPins.Emplace_GetRef(TaggedData.Pin, TaggedData.Data->GetDataType());
+				NewPins.Emplace(TaggedData.Pin, TaggedData.Data->GetDataType());
 			}
 			else
 			{
@@ -166,6 +189,46 @@ bool FPCGLoadDataAssetElement::PrepareDataInternal(FPCGContext* InContext) const
 	const UPCGLoadDataAssetSettings* Settings = Context->GetInputSettings<UPCGLoadDataAssetSettings>();
 	check(Settings);
 
+	// Additional validation when we're asking to set default from the default pin -
+	// Basically we want that the number of data on the pin is either 0, 1 or the same cardinality as the actual input.
+	if (Settings->bSetDefaultAttributeOverridesFromInput)
+	{
+		const TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
+		const TArray<FPCGTaggedData> DefaultProviders = Context->InputData.GetInputsByPin(PCGLoadDataAsset::DefaultProviderPinLabel);
+
+		if (DefaultProviders.Num() != 0 && DefaultProviders.Num() != 1 && DefaultProviders.Num() != Inputs.Num())
+		{
+			PCGLog::InputOutput::LogInvalidCardinalityError(PCGPinConstants::DefaultInputLabel, PCGLoadDataAsset::DefaultProviderPinLabel, Context);
+			return true;
+		}
+
+		if (!DefaultProviders.IsEmpty())
+		{
+			Algo::Transform(DefaultProviders, Context->DefaultProviders, [](const FPCGTaggedData& TaggedData) { return Cast<UPCGParamData>(TaggedData.Data); });
+		}
+	}
+	else if(!Settings->CommaSeparatedDefaultAttributeOverrides.IsEmpty() || !Settings->DefaultAttributeOverrides.IsEmpty())
+	{
+		TArray<FString> OverriddenDefaultValues;
+		const TArray<FString>* DefaultValues = nullptr;
+
+		if (!Settings->CommaSeparatedDefaultAttributeOverrides.IsEmpty())
+		{
+			OverriddenDefaultValues = PCGHelpers::GetStringArrayFromCommaSeparatedList(Settings->CommaSeparatedDefaultAttributeOverrides);
+			DefaultValues = &OverriddenDefaultValues;
+		}
+		else
+		{
+			DefaultValues = &Settings->DefaultAttributeOverrides;
+		}
+
+		check(DefaultValues);
+		Context->DefaultValueTags.Reserve(DefaultValues->Num());
+		Algo::Transform(*DefaultValues, Context->DefaultValueTags, [](const FString& InTagValue) { return PCG::Private::FParseTagResult(InTagValue); });
+	}
+
+	Context->bDefaultsMatchInput = true;
+
 	return Context->InitializeAndRequestLoad(PCGPinConstants::DefaultInputLabel,
 		Settings->AssetReferenceSelector,
 		{ Settings->Asset.ToSoftObjectPath() },
@@ -183,17 +246,18 @@ bool FPCGLoadDataAssetElement::ExecuteInternal(FPCGContext* InContext) const
 	const UPCGLoadDataAssetSettings* Settings = Context->GetInputSettings<UPCGLoadDataAssetSettings>();
 	check(Settings);
 
-#if WITH_EDITOR
-	if (Context->IsValueOverriden(GET_MEMBER_NAME_CHECKED(UPCGLoadDataAssetSettings, Asset)) || (Settings->bLoadFromInput && !Context->PathsToObjectsAndDataIndex.IsEmpty()))
+	// Early out if we have a data matching issue
+	if (!Context->bDefaultsMatchInput)
 	{
-		FPCGDynamicTrackingHelper DynamicTracking;
-		DynamicTracking.EnableAndInitialize(Context, Context->PathsToObjectsAndDataIndex.Num());
-		for(const TTuple<FSoftObjectPath, int32, int32>& Path : Context->PathsToObjectsAndDataIndex)
-		{
-			DynamicTracking.AddToTracking(FPCGSelectionKey::CreateFromPath(Path.Get<0>()), /*bIsCulled=*/false);
-		}
+		return true;
+	}
 
-		DynamicTracking.Finalize(Context);
+#if WITH_EDITOR
+	FPCGDynamicTrackingHelper DynamicTracking;
+	const bool bRequiresDynamicTracking = Context->IsValueOverriden(GET_MEMBER_NAME_CHECKED(UPCGLoadDataAssetSettings, Asset)) || (Settings->bLoadFromInput && !Context->PathsToObjectsAndDataIndex.IsEmpty());
+	if (bRequiresDynamicTracking)
+	{
+		DynamicTracking.EnableAndInitialize(Context, Context->PathsToObjectsAndDataIndex.Num());
 	}
 #endif
 
@@ -206,6 +270,98 @@ bool FPCGLoadDataAssetElement::ExecuteInternal(FPCGContext* InContext) const
 		{
 			const int TaggedDataOffset = Context->OutputData.TaggedData.Num();
 			Context->OutputData.TaggedData.Append(AssetData->Data.TaggedData);
+
+			// Apply defaults if needed
+			if (!Context->DefaultProviders.IsEmpty())
+			{
+				// Get matching param data based on input index (AssetPath.Get<1>())
+				const int32 InputIndex = AssetPath.Get<1>();
+				TObjectPtr<const UPCGParamData> DefaultProvider = Context->DefaultProviders[InputIndex % Context->DefaultProviders.Num()];
+				const UPCGMetadata* DefaultMetadata = DefaultProvider ? DefaultProvider->ConstMetadata() : nullptr;
+
+				// Skip applying defaults if the provider isn't valid or has no entries.
+				if (DefaultProvider && DefaultMetadata && DefaultMetadata->GetItemCountForChild() > 0)
+				{
+					TArray<FPCGAttributeIdentifier> DefaultAttributesNames;
+					TArray<EPCGMetadataTypes> DefaultAttributesTypes;
+					DefaultMetadata->GetAllAttributes(DefaultAttributesNames, DefaultAttributesTypes);
+
+					for (int TaggedDataIndex = TaggedDataOffset; TaggedDataIndex < Context->OutputData.TaggedData.Num(); ++TaggedDataIndex)
+					{
+						const UPCGData* OriginalData = Context->OutputData.TaggedData[TaggedDataIndex].Data.Get();
+						if (!OriginalData)
+						{
+							continue;
+						}
+
+						UPCGData* DuplicateData = OriginalData->DuplicateData(Context);
+						UPCGMetadata* Metadata = DuplicateData->MutableMetadata();
+
+						Context->OutputData.TaggedData[TaggedDataIndex].Data = DuplicateData;
+
+						for (const FPCGAttributeIdentifier& DefaultAttributeName : DefaultAttributesNames)
+						{
+							const FPCGMetadataAttributeBase* DefaultAttribute = DefaultMetadata->GetConstAttribute(DefaultAttributeName);
+							check(DefaultAttribute);
+
+							FPCGMetadataAttributeBase* Attribute = Metadata->GetMutableAttribute(DefaultAttributeName);
+							if (!Attribute)
+							{
+								// This already sets up the default value, so we will have nothing else to do.
+								Metadata->AddAttribute(DefaultMetadata, DefaultAttributeName);
+								Attribute = Metadata->GetMutableAttribute(DefaultAttributeName);
+							}
+							else
+							{
+								if (!PCG::Private::IsBroadcastableOrConstructible(DefaultAttribute->GetTypeId(), Attribute->GetTypeId()))
+								{
+									PCGLog::LogWarningOnGraph(FText::Format(LOCTEXT("DefaultTypeDoesNotMatchAssetType", "Default value '{0}' does not have a compatible type ('{1}') to its original type ('{2}') in the asset. Will be skipped."), FText::FromName(DefaultAttributeName.Name), PCG::Private::GetTypeNameText(DefaultAttribute->GetTypeId()), PCG::Private::GetTypeNameText(Attribute->GetTypeId())), Context);
+									continue;
+								}
+
+								// Create accessor on mutable metadata for the current attribute
+								TUniquePtr<IPCGAttributeAccessor> Accessor = PCGAttributeAccessorHelpers::CreateAccessor(Attribute, Metadata);
+								auto SetDefaultValueOperation = [&Accessor, DefaultMetadata, DefaultAttribute](auto Dummy)
+								{
+									using AttributeType = decltype(Dummy);
+									const FPCGMetadataAttribute<AttributeType>* TypedDefaultAttribute = static_cast<const FPCGMetadataAttribute<AttributeType>*>(DefaultAttribute);
+									const AttributeType DefaultValue = TypedDefaultAttribute->GetValueFromItemKey(0); // first key should always be zero.
+									FPCGAttributeAccessorKeysEntries DefaultEntry(PCGInvalidEntryKey);
+
+									Accessor->Set(DefaultValue, DefaultEntry, EPCGAttributeAccessorFlags::AllowSetDefaultValue | EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible);
+								};
+
+								PCGMetadataAttribute::CallbackWithRightType(DefaultAttribute->GetTypeId(), SetDefaultValueOperation);
+							}
+						}
+					}
+				}
+			}
+			// Otherwise, normal Tag:Value case
+			else if (!Context->DefaultValueTags.IsEmpty())
+			{
+				for (int TaggedDataIndex = TaggedDataOffset; TaggedDataIndex < Context->OutputData.TaggedData.Num(); ++TaggedDataIndex)
+				{
+					const UPCGData* OriginalData = Context->OutputData.TaggedData[TaggedDataIndex].Data.Get();
+					if (!OriginalData)
+					{
+						continue;
+					}
+
+					UPCGData* DuplicateData = OriginalData->DuplicateData(Context);
+					UPCGMetadata* Metadata = DuplicateData->MutableMetadata();
+
+					Context->OutputData.TaggedData[TaggedDataIndex].Data = DuplicateData;
+
+					for (const PCG::Private::FParseTagResult& TagData : Context->DefaultValueTags)
+					{
+						if (!PCG::Private::SetAttributeFromTag(TagData, Metadata, PCGInvalidEntryKey, PCG::Private::ESetAttributeFromTagFlags::CreateAttribute | PCG::Private::ESetAttributeFromTagFlags::SetDefaultValue))
+						{
+							PCGLog::LogWarningOnGraph(FText::Format(LOCTEXT("TagFailedToSetDefaultValue", "Default Tag Value '{0}' failed to set its value to the target asset data, most likely due to type mismatch."), FText::FromString(TagData.GetOriginalAttribute())), Context);
+						}
+					}
+				}
+			}
 
 			if (Settings->bTagOutputsBasedOnOutputPins || Settings->InputIndexTag != NAME_None || Settings->DataIndexTag != NAME_None)
 			{
@@ -229,8 +385,24 @@ bool FPCGLoadDataAssetElement::ExecuteInternal(FPCGContext* InContext) const
 					}
 				}
 			}
+
+#if WITH_EDITOR
+			if (bRequiresDynamicTracking)
+			{
+				DynamicTracking.AddToTracking(FPCGSelectionKey::CreateFromPath(AssetPath.Get<0>()), /*bIsCulled=*/false);
+			}
+#endif
 		}
 	}
 
+#if WITH_EDITOR
+	if (bRequiresDynamicTracking)
+	{
+		DynamicTracking.Finalize(Context);
+	}
+#endif
+
 	return true;
 }
+
+#undef LOCTEXT_NAMESPACE

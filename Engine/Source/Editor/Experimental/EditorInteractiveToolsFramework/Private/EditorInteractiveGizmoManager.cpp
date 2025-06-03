@@ -9,6 +9,7 @@
 #include "EditorInteractiveGizmoSelectionBuilder.h"
 #include "EditorInteractiveGizmoSubsystem.h"
 #include "EditorModeManager.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/Platform.h"
 #include "HAL/PlatformCrt.h"
@@ -18,8 +19,10 @@
 #include "Misc/AssertionMacros.h"
 #include "SceneView.h"
 #include "ShowFlags.h"
+#include "Snapping/EditorSnappingManager.h"
 #include "Templates/Casts.h"
 #include "ToolContextInterfaces.h"
+#include "TransformGizmoEditorSettings.h"
 #include "EditorGizmos/TransformGizmo.h"
 
 class FCanvas;
@@ -28,7 +31,6 @@ class FCanvas;
 
 namespace GizmoManagerLocals
 {
-	static bool UseNewTRSWidget = false;
 	static TOptional<FGizmosParameters> OptDefaultParameters;
 	static UEditorInteractiveGizmoManager::FOnUsesNewTRSGizmosChanged OnUsesNewTRSGizmosChanged;
 	static UEditorInteractiveGizmoManager::FOnGizmosParametersChanged OnGizmosParametersChanged;
@@ -36,15 +38,22 @@ namespace GizmoManagerLocals
 
 bool UEditorInteractiveGizmoManager::UsesNewTRSGizmos()
 {
-	return GizmoManagerLocals::UseNewTRSWidget;
+	if (const UTransformGizmoEditorSettings* TransformGizmoEditorSettings = GetDefault<UTransformGizmoEditorSettings>())
+	{
+		return TransformGizmoEditorSettings->UsesNewTRSGizmo();
+	}
+
+	return false;
 }
 
 void UEditorInteractiveGizmoManager::SetUsesNewTRSGizmos(const bool bUseNewTRSGizmos)
 {
-	if (bUseNewTRSGizmos != GizmoManagerLocals::UseNewTRSWidget)
+	if (UTransformGizmoEditorSettings* const TransformGizmoEditorSettings = GetMutableDefault<UTransformGizmoEditorSettings>())
 	{
-		GizmoManagerLocals::UseNewTRSWidget = bUseNewTRSGizmos;
-		GizmoManagerLocals::OnUsesNewTRSGizmosChanged.Broadcast(GizmoManagerLocals::UseNewTRSWidget);
+		if (bUseNewTRSGizmos != TransformGizmoEditorSettings->UsesNewTRSGizmo())
+		{
+			TransformGizmoEditorSettings->SetUseExperimentalGizmo(bUseNewTRSGizmos);
+		}
 	}
 }
 
@@ -55,8 +64,10 @@ UEditorInteractiveGizmoManager::FOnUsesNewTRSGizmosChanged& UEditorInteractiveGi
 
 void UEditorInteractiveGizmoManager::SetGizmosParameters(const FGizmosParameters& InParameters)
 {
-	GizmoManagerLocals::OptDefaultParameters = InParameters;
-	GizmoManagerLocals::OnGizmosParametersChanged.Broadcast(InParameters);
+	if (UTransformGizmoEditorSettings* const TransformGizmoEditorSettings = GetMutableDefault<UTransformGizmoEditorSettings>())
+	{
+		TransformGizmoEditorSettings->SetGizmosParameters(InParameters);
+	}
 }
 
 UEditorInteractiveGizmoManager::FOnGizmosParametersChanged& UEditorInteractiveGizmoManager::OnGizmosParametersChangedDelegate()
@@ -66,8 +77,18 @@ UEditorInteractiveGizmoManager::FOnGizmosParametersChanged& UEditorInteractiveGi
 
 const TOptional<FGizmosParameters>& UEditorInteractiveGizmoManager::GetDefaultGizmosParameters()
 {
+	if (const UTransformGizmoEditorSettings* TransformGizmoEditorSettings = GetDefault<UTransformGizmoEditorSettings>())
+	{
+		GizmoManagerLocals::OptDefaultParameters = TransformGizmoEditorSettings->GizmosParameters;
+	}
+
 	static const TOptional<FGizmosParameters> Invalid;
 	return GizmoManagerLocals::OptDefaultParameters.IsSet() ? GizmoManagerLocals::OptDefaultParameters : Invalid;
+}
+
+bool UEditorInteractiveGizmoManager::IsExplicitModeEnabled()
+{
+	return GetDefaultGizmosParameters().IsSet() ? GetDefaultGizmosParameters()->bEnableExplicit : false;
 }
 
 UEditorInteractiveGizmoManager::UEditorInteractiveGizmoManager() :
@@ -82,11 +103,25 @@ void UEditorInteractiveGizmoManager::InitializeWithEditorModeManager(IToolsConte
 {
 	Super::Initialize(QueriesAPIIn, TransactionsAPIIn, InputRouterIn);
 	EditorModeManager = InEditorModeManager;
-}
 
+	UModeManagerInteractiveToolsContext* InteractiveToolsContext = EditorModeManager->GetInteractiveToolsContext();
+	check(InteractiveToolsContext);
+
+	EditorModeManager->OnEditorModeIDChanged().AddUObject(this, &UEditorInteractiveGizmoManager::OnEditorModeChanged);
+
+	if (InteractiveToolsContext)
+	{
+		UE::Editor::Gizmos::RegisterSceneSnappingManager(InteractiveToolsContext);
+	}
+}
 
 void UEditorInteractiveGizmoManager::Shutdown()
 {
+	if (EditorModeManager)
+	{
+		EditorModeManager->OnEditorModeIDChanged().RemoveAll(this);
+	}
+
 	Registry->Shutdown();
 	Super::Shutdown();
 }
@@ -123,6 +158,22 @@ void UEditorInteractiveGizmoManager::GetQualifiedEditorGizmoBuilders(EEditorGizm
 UTransformGizmo* UEditorInteractiveGizmoManager::FindDefaultTransformGizmo() const
 {
 	return Cast<UTransformGizmo>( FindGizmoByInstanceIdentifier(TransformInstanceIdentifier()) );
+}
+
+void UEditorInteractiveGizmoManager::OnEditorModeChanged(const FName& InModeID, bool bInIsEnteringMode)
+{
+	// When a mode is switched, shutdown is called after initializing the other mode.
+	// When the system is shared between modes (ie. snapping), this can de-register the snapping AFTER being registered in init
+	// This callback allows us to de-register things before the other mode registers
+
+	// Only execute on exit (not enter)
+	if (!bInIsEnteringMode && EditorModeManager)
+	{
+		if (const UModeManagerInteractiveToolsContext* InteractiveToolsContext = EditorModeManager->GetInteractiveToolsContext())
+		{
+			UE::Editor::Gizmos::DeregisterSceneSnappingManager(InteractiveToolsContext);
+		}
+	}
 }
 
 bool UEditorInteractiveGizmoManager::DestroyEditorGizmo(UInteractiveGizmo* Gizmo)

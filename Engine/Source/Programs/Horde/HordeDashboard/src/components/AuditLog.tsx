@@ -38,7 +38,15 @@ const getAuditStyleNormal = () => {
                '&:hover': { background: theme.palette.neutralLight }
             },
          }
-      ]
+      ],
+      container: {
+         selectors: {
+            '.ms-List-cell': {
+               height: "auto",
+            }
+         }
+      }
+
    });
 
    _auditStyleNormal = auditStyleNormal;
@@ -67,6 +75,7 @@ class AuditLogHandler {
       this.issueId = undefined;
       this.deviceId = undefined;
       this.templateAudit = undefined;
+      this.jobId = undefined;
 
       this.timeSelectKey = "time_live_tail";
 
@@ -132,6 +141,21 @@ class AuditLogHandler {
       this.update();
    }
 
+   setJob(jobId?: string) {
+
+      if (!jobId) {
+         this.clear();
+         return;
+      }
+
+      if (this.jobId === jobId) {
+         return;
+      }
+
+      this.jobId = jobId;
+      this.update();
+   }
+
    setTemplateAudit(templateAudit?: TemplateAudit) {
 
       if (!templateAudit) {
@@ -159,6 +183,10 @@ class AuditLogHandler {
       return !!this.deviceId;
    }
 
+   get isJobLog(): boolean {
+      return !!this.jobId;
+   }
+
    get isTemplateAuditLog(): boolean {
       return !!this.templateAudit;
    }
@@ -182,7 +210,7 @@ class AuditLogHandler {
          this.canceled.add(i);
       }
 
-      if (!this.agentId && !this.issueId && !this.templateAudit && !this.deviceId) {
+      if (!this.agentId && !this.issueId && !this.templateAudit && !this.deviceId && !this.jobId) {
          return;
       }
 
@@ -229,6 +257,10 @@ class AuditLogHandler {
 
          if (this.templateAudit) {
             entries = await backend.getTemplateHistory(this.templateAudit.streamId, this.templateAudit.templateId, { minTime: minTime?.toISOString(), maxTime: maxTime?.toISOString(), count: 8192 * 2 });
+         }
+
+         if (this.jobId) {
+            entries = await backend.getJobHistory(this.jobId, { minTime: minTime?.toISOString(), maxTime: maxTime?.toISOString(), count: 8192 * 2 });
          }
 
          // check for canceled during graph request
@@ -298,6 +330,7 @@ class AuditLogHandler {
    agentId?: string;
    issueId?: string;
    deviceId?: string;
+   jobId?: string;
    templateAudit?: TemplateAudit;
 
    timeSelectKey?: string;
@@ -369,7 +402,7 @@ const timeSelections: TimeSelection[] = [
 
 const selection = new Selection({ selectionMode: SelectionMode.multiple });
 
-export const AuditLogPanel: React.FC<{ agentId?: string, deviceId?: string, issueId?: string, templateAudit?: TemplateAudit }> = observer(({ agentId, deviceId, issueId, templateAudit }) => {
+export const AuditLogPanel: React.FC<{ agentId?: string, deviceId?: string, jobId?: string, issueId?: string, templateAudit?: TemplateAudit }> = observer(({ agentId, deviceId, jobId, issueId, templateAudit }) => {
 
    const windowSize = useWindowSize();
    const [showDatePicker, setShowDatePicker] = useState(false);
@@ -401,6 +434,10 @@ export const AuditLogPanel: React.FC<{ agentId?: string, deviceId?: string, issu
       handler.setDevice(deviceId);
    }
 
+   if (jobId && handler.jobId !== jobId) {
+      handler.setJob(jobId);
+   }
+
    if (issueId && handler.issueId !== issueId) {
       handler.setIssue(issueId);
    }
@@ -409,7 +446,7 @@ export const AuditLogPanel: React.FC<{ agentId?: string, deviceId?: string, issu
       handler.setTemplateAudit(templateAudit);
    }
 
-   if (!agentId && !deviceId && !issueId && !templateAudit) {
+   if (!agentId && !deviceId && !issueId && !templateAudit && !jobId) {
       return null;
    }
 
@@ -463,7 +500,7 @@ export const AuditLogPanel: React.FC<{ agentId?: string, deviceId?: string, issu
 
    });
 
-   if (issueId) {
+   if (issueId || jobId) {
       logItems.reverse();
    }
 
@@ -502,6 +539,19 @@ export const AuditLogPanel: React.FC<{ agentId?: string, deviceId?: string, issu
          {
             text: `Device Audit - ${deviceId.toUpperCase()}`,
             link: `/devices?deviceId=${encodeURIComponent(deviceId)}`
+         }
+      ];
+   }
+
+   if (jobId) {
+      crumbItems = [
+         {
+            text: `Job`,
+            link: `/job/${jobId}`
+         },
+         {
+            text: `Audit - ${jobId}`,
+            link: `/job/${jobId}`
          }
       ];
    }
@@ -546,7 +596,7 @@ export const AuditLogPanel: React.FC<{ agentId?: string, deviceId?: string, issu
       let timestamp = `[${tm.format(format)}]`;
 
       return (
-         <Stack className={auditStyleNormal.logLine} key={`key_log_line_${item?.entry.time}`} style={{ width: "100%", height: logMetricNormal.lineHeight }}>
+         <Stack className={auditStyleNormal.logLine} key={`key_log_line_${item?.entry.time}`} style={{ width: "100%" }}>
             <div style={{ position: "relative" }}>
                <Stack tokens={{ childrenGap: 8 }} horizontal disableShrink={true}>
                   <Stack horizontal disableShrink={true} >
@@ -708,7 +758,7 @@ export const AuditLogView: React.FC = () => {
 
    const { hordeClasses } = getHordeStyling();
 
-   const { agentId, deviceId, issueId, streamId, templateId } = useParams<{ agentId: string, deviceId: string, issueId: string, streamId: string, templateId: string }>();
+   const { agentId, deviceId, jobId, issueId, streamId, templateId } = useParams<{ agentId: string, deviceId: string, jobId, issueId: string, streamId: string, templateId: string }>();
 
    let templateAudit: TemplateAudit | undefined;
    if (!!streamId && !!templateId) {
@@ -724,6 +774,7 @@ export const AuditLogView: React.FC = () => {
          {!!agentId && <AuditLogPanel agentId={agentId} />}
          {!!deviceId && <AuditLogPanel deviceId={deviceId} />}
          {!!issueId && <AuditLogPanel issueId={issueId} />}
+         {!!jobId && <AuditLogPanel jobId={jobId} />}
          {!!templateAudit && <AuditLogPanel templateAudit={templateAudit} />}
       </Stack>
    </Stack>
@@ -739,6 +790,7 @@ enum AuditLogType {
    Unknown,
    Agent,
    Device,
+   Job,
    Issue,
    Template
 }
@@ -776,6 +828,10 @@ class AuditLine {
 
       if (logType === AuditLogType.Device) {
          instance = new DeviceAuditLine(logType, entry);
+      }
+
+      if (logType === AuditLogType.Job) {
+         instance = new JobAuditLine(logType, entry);
       }
 
       if (instance) {
@@ -917,6 +973,19 @@ class AuditLine {
 
          }
 
+         // StepId
+         if (tag === "StepId") {
+
+            const stepId = property.value as string;
+            const jobId = this.properties.get("JobId")?.value;
+
+            if (stepId && jobId) {
+               let to = `/job/${jobId}?step=${stepId}`;
+               element = <Link to={to} >{this.highlight(key, stepId)}</Link>
+            }
+
+         }
+
          // BatchId
          if (tag === "BatchId") {
 
@@ -940,6 +1009,14 @@ class AuditLine {
                element = <a href={to} rel="noreferrer" target="_blank" >{this.highlight(key, change)}</a>
             }
 
+         }
+
+         // Message
+         if (tag === "Message") {
+            const message = property.value?.toString();
+            if (message && message.includes("\n")) {
+               element = <pre style={{margin: 0}}>{this.highlight(key, message)}</pre>;
+            }
          }
 
          if (element) {
@@ -1020,6 +1097,10 @@ class DeviceAuditLine extends AuditLine {
 
 }
 
+class JobAuditLine extends AuditLine {
+
+}
+
 // Line Rendering -------------------------------------------------------------------------------------------------------------------
 
 
@@ -1041,6 +1122,10 @@ const renderAuditEntry = (entry: AuditLogEntry, search?: string) => {
 
    if (handler.isDeviceLog) {
       type = AuditLogType.Device;
+   }
+
+   if (handler.isJobLog) {
+      type = AuditLogType.Job;
    }
 
    if (type === AuditLogType.Unknown) {

@@ -2,17 +2,16 @@
 
 #include "Editors/SCameraRigAssetEditor.h"
 
-#include "Core/CameraNode.h"
 #include "Core/CameraRigAsset.h"
 #include "Core/CameraRigTransition.h"
-#include "EdGraph/EdGraphPin.h"
-#include "Editors/CameraNodeGraphSchema.h"
+#include "Editors/CameraObjectInterfaceParameterGraphNode.h"
+#include "Editors/CameraRigCameraNodeGraphSchema.h"
 #include "Editors/CameraRigTransitionGraphSchema.h"
 #include "Editors/ObjectTreeGraph.h"
 #include "Editors/ObjectTreeGraphConfig.h"
 #include "Editors/ObjectTreeGraphNode.h"
+#include "Editors/SCameraNodeGraphEditor.h"
 #include "Editors/SObjectTreeGraphEditor.h"
-#include "ObjectEditorUtils.h"
 #include "Widgets/Layout/SBox.h"
 
 #define LOCTEXT_NAMESPACE "SCameraRigAssetEditor"
@@ -29,6 +28,8 @@ void SCameraRigAssetEditor::Construct(const FArguments& InArgs)
 	CurrentMode = ECameraRigAssetEditorMode::NodeGraph;
 
 	CreateGraphEditors();
+
+	CameraRigAsset->UBaseCameraObject::EventHandlers.Register(EventHandler, this);
 
 	ChildSlot
 	[
@@ -51,6 +52,8 @@ void SCameraRigAssetEditor::SetCameraRigAsset(UCameraRigAsset* InCameraRig)
 {
 	if (CameraRigAsset != InCameraRig)
 	{
+		EventHandler.Unlink();
+
 		DiscardGraphEditors();
 
 		CameraRigAsset = InCameraRig;
@@ -58,6 +61,8 @@ void SCameraRigAssetEditor::SetCameraRigAsset(UCameraRigAsset* InCameraRig)
 		CreateGraphEditors();
 
 		SetEditorModeImpl(CurrentMode, true);
+
+		CameraRigAsset->UBaseCameraObject::EventHandlers.Register(EventHandler, this);
 	}
 }
 
@@ -69,8 +74,8 @@ void SCameraRigAssetEditor::CreateGraphEditors()
 
 void SCameraRigAssetEditor::CreateNodeGraphEditor()
 {
-	UClass* SchemaClass = UCameraNodeGraphSchema::StaticClass();
-	UCameraNodeGraphSchema* DefaultSchemaObject = Cast<UCameraNodeGraphSchema>(SchemaClass->GetDefaultObject());
+	UClass* SchemaClass = UCameraRigCameraNodeGraphSchema::StaticClass();
+	UCameraRigCameraNodeGraphSchema* DefaultSchemaObject = Cast<UCameraRigCameraNodeGraphSchema>(SchemaClass->GetDefaultObject());
 	FObjectTreeGraphConfig GraphConfig = DefaultSchemaObject->BuildGraphConfig();
 
 	NodeGraph = NewObject<UObjectTreeGraph>(GetTransientPackage(), NAME_None, RF_Transactional | RF_Standalone);
@@ -83,13 +88,14 @@ void SCameraRigAssetEditor::CreateNodeGraphEditor()
 	FGraphAppearanceInfo Appearance;
 	Appearance.CornerText = LOCTEXT("CameraRigGraphText", "CAMERA NODES");
 
-	NodeGraphEditor = SNew(SObjectTreeGraphEditor)
+	NodeGraphEditor = SNew(SCameraNodeGraphEditor)
 		.Appearance(Appearance)
 		.DetailsView(DetailsView)
 		.GraphTitle(this, &SCameraRigAssetEditor::GetCameraRigAssetName, NodeGraph.Get())
 		.IsEnabled(this, &SCameraRigAssetEditor::IsGraphEditorEnabled)
 		.GraphToEdit(NodeGraph)
 		.AssetEditorToolkit(AssetEditorToolkit);
+	NodeGraphEditor->RegisterEditor();
 }
 
 void SCameraRigAssetEditor::CreateTransitionGraphEditor()
@@ -115,6 +121,7 @@ void SCameraRigAssetEditor::CreateTransitionGraphEditor()
 		.IsEnabled(this, &SCameraRigAssetEditor::IsGraphEditorEnabled)
 		.GraphToEdit(TransitionGraph)
 		.AssetEditorToolkit(AssetEditorToolkit);
+	TransitionGraphEditor->RegisterEditor();
 }
 
 void SCameraRigAssetEditor::DiscardGraphEditors()
@@ -138,6 +145,9 @@ void SCameraRigAssetEditor::DiscardGraphEditors()
 			}
 		}
 	}
+
+	NodeGraphEditor->UnregisterEditor();
+	TransitionGraphEditor->UnregisterEditor();
 
 	NodeGraphChangedHandle.Reset();
 	TransitionGraphChangedHandle.Reset();
@@ -221,39 +231,47 @@ const FObjectTreeGraphConfig& SCameraRigAssetEditor::GetFocusedGraphConfig() con
 
 void SCameraRigAssetEditor::FocusHome()
 {
-	UObjectTreeGraph* Graph = nullptr;
-	TSharedPtr<SObjectTreeGraphEditor> GraphEditor = nullptr;
-
-	switch (CurrentMode)
-	{
-		case ECameraRigAssetEditorMode::NodeGraph:
-			Graph = NodeGraph;
-			GraphEditor = NodeGraphEditor;
-			break;
-		case ECameraRigAssetEditorMode::TransitionGraph:
-			Graph = TransitionGraph;
-			GraphEditor = TransitionGraphEditor;
-	}
-
-	if (Graph && GraphEditor)
-	{
-		FindAndJumpToObjectNode(CameraRigAsset);
-	}
+	FindAndJumpToObjectNode(CameraRigAsset, CurrentMode);
 }
 
 bool SCameraRigAssetEditor::FindAndJumpToObjectNode(UObject* InObject)
 {
-	if (UObjectTreeGraphNode* NodeGraphObjectNode = NodeGraph->FindObjectNode(InObject))
+	if (FindAndJumpToObjectNode(InObject, ECameraRigAssetEditorMode::NodeGraph))
 	{
 		SetEditorMode(ECameraRigAssetEditorMode::NodeGraph);
-		NodeGraphEditor->JumpToNode(NodeGraphObjectNode);
 		return true;
 	}
-	if (UObjectTreeGraphNode* TransitionGraphObjectNode = TransitionGraph->FindObjectNode(InObject))
+	if (FindAndJumpToObjectNode(InObject, ECameraRigAssetEditorMode::TransitionGraph))
 	{
 		SetEditorMode(ECameraRigAssetEditorMode::TransitionGraph);
-		TransitionGraphEditor->JumpToNode(TransitionGraphObjectNode);
 		return true;
+	}
+	return false;
+}
+
+bool SCameraRigAssetEditor::FindAndJumpToObjectNode(UObject* InObject, ECameraRigAssetEditorMode InEditorMode)
+{
+	UObjectTreeGraph* FocusGraph = nullptr;
+	TSharedPtr<SObjectTreeGraphEditor> FocusGraphEditor = nullptr;
+
+	switch (InEditorMode)
+	{
+		case ECameraRigAssetEditorMode::NodeGraph:
+			FocusGraph = NodeGraph;
+			FocusGraphEditor = NodeGraphEditor;
+			break;
+		case ECameraRigAssetEditorMode::TransitionGraph:
+			FocusGraph = TransitionGraph;
+			FocusGraphEditor = TransitionGraphEditor;
+	}
+
+	if (FocusGraph && FocusGraphEditor)
+	{
+		if (UObjectTreeGraphNode* NodeGraphObjectNode = FocusGraph->FindObjectNode(InObject))
+		{
+			FocusGraphEditor->JumpToNode(NodeGraphObjectNode);
+			return true;
+		}
 	}
 	return false;
 }
@@ -291,9 +309,56 @@ void SCameraRigAssetEditor::RemoveOnAnyGraphChanged(FDelegateHandle InDelegateHa
 	}
 }
 
-void SCameraRigAssetEditor::RemoveOnAnyGraphChanged(const void* InUserObject)
+void SCameraRigAssetEditor::RemoveOnAnyGraphChanged(FDelegateUserObjectConst InUserObject)
 {
 	OnAnyGraphChanged.RemoveAll(InUserObject);
+}
+
+void SCameraRigAssetEditor::OnCameraObjectInterfaceChanged()
+{
+	// List all the interface parameters that want a node.
+	TSet<UCameraObjectInterfaceParameterBase*> InterfaceParametersWithNodes;
+	for (UCameraObjectInterfaceParameterBase* InterfaceParameter : CameraRigAsset->Interface.BlendableParameters)
+	{
+		if (InterfaceParameter->bHasGraphNode)
+		{
+			InterfaceParametersWithNodes.Add(InterfaceParameter);
+		}
+	}
+	for (UCameraObjectInterfaceParameterBase* InterfaceParameter : CameraRigAsset->Interface.DataParameters)
+	{
+		if (InterfaceParameter->bHasGraphNode)
+		{
+			InterfaceParametersWithNodes.Add(InterfaceParameter);
+		}
+	}
+
+	// Find all the interface parameter nodes that already exist.
+	TArray<UCameraObjectInterfaceParameterGraphNode*> InterfaceParameterNodes;
+	NodeGraph->GetNodesOfClass(InterfaceParameterNodes);
+	TMap<UCameraObjectInterfaceParameterBase*, UCameraObjectInterfaceParameterGraphNode*> InterfaceParameterToNodeMap;
+
+	// Remove nodes that aren't needed anymore.
+	for (UCameraObjectInterfaceParameterGraphNode* InterfaceParameterNode : InterfaceParameterNodes)
+	{
+		InterfaceParameterToNodeMap.Add(InterfaceParameterNode->GetInterfaceParameter(), InterfaceParameterNode);
+		if (!InterfaceParametersWithNodes.Contains(InterfaceParameterNode->GetInterfaceParameter()))
+		{
+			NodeGraph->Modify();
+			NodeGraph->RemoveNode(InterfaceParameterNode);
+		}
+	}
+
+	// Add nodes that are newly needed.
+	const UCameraRigCameraNodeGraphSchema* Schema = CastChecked<UCameraRigCameraNodeGraphSchema>(NodeGraph->GetSchema());
+	for (UCameraObjectInterfaceParameterBase* InterfaceParameter : InterfaceParametersWithNodes)
+	{
+		if (!InterfaceParameterToNodeMap.Contains(InterfaceParameter))
+		{
+			NodeGraph->Modify();
+			Schema->CreateInterfaceParameterNode(NodeGraph, InterfaceParameter);
+		}
+	}
 }
 
 }  // namespace UE::Cameras

@@ -6,8 +6,9 @@
 #include "MassEntityView.h"
 #include "MassClientBubbleHandler.h"
 #include "MassCommonFragments.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "AIHelpers.h"
-
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassReplicationTransformHandlers.generated.h"
 
 struct FMassEntityQuery;
@@ -18,14 +19,15 @@ namespace UE::Mass::Replication
 	constexpr float YawReplicateTolerance = 0.004363323f;
 }; //namespace UE::Mass::Replication
 
-
-//////////////////////////////////////////////////////////////////////////// FReplicatedAgentPositionYawData ////////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
+// FReplicatedAgentPositionYawData
+//-----------------------------------------------------------------------------
 /**
  * To replicate position and yaw make a member variable of this class in your FReplicatedAgentBase derived class. In the FReplicatedAgentBase derived class you must also provide an accessor function
  * FReplicatedAgentPathData& GetReplicatedPositionYawDataMutable().
  */
 USTRUCT()
-struct MASSREPLICATION_API FReplicatedAgentPositionYawData
+struct FReplicatedAgentPositionYawData
 {
 	GENERATED_BODY()
 public:
@@ -50,7 +52,10 @@ private:
 	float Yaw = 0;
 };
 
-//////////////////////////////////////////////////////////////////////////// TMassClientBubbleTransformHandler ////////////////////////////////////////////////////////////////////////////
+
+//-----------------------------------------------------------------------------
+// TMassClientBubbleTransformHandler
+//-----------------------------------------------------------------------------
 /**
  * To replicate Transforms make a member variable of this class in your TClientBubbleHandlerBase derived class. This class is a friend of TMassClientBubblePathHandler.
  * It is meant to have access to the protected data declared there.
@@ -192,27 +197,30 @@ void TMassClientBubbleTransformHandler<AgentArrayItem>::SetEntityData(FTransform
 }
 #endif // UE_REPLICATION_COMPILE_CLIENT_CODE
 
-//////////////////////////////////////////////////////////////////////////// FMassReplicationProcessorTransformHandlerBase ////////////////////////////////////////////////////////////////////////////
-
-class MASSREPLICATION_API FMassReplicationProcessorTransformHandlerBase
+//-----------------------------------------------------------------------------
+// FMassReplicationProcessorTransformHandlerBase
+//----------------------------------------------------------------------------- 
+class FMassReplicationProcessorTransformHandlerBase
 {
 public:
-	static void AddRequirements(FMassEntityQuery& InQuery);
-	void CacheFragmentViews(FMassExecutionContext& ExecContext);
+	static MASSREPLICATION_API void AddRequirements(FMassEntityQuery& InQuery);
+	MASSREPLICATION_API void CacheFragmentViews(FMassExecutionContext& ExecContext);
 
 protected:
 	TArrayView<FTransformFragment> TransformList;
 };
 
-//////////////////////////////////////////////////////////////////////////// FMassReplicationProcessorPositionYawHandler ////////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
+// FMassReplicationProcessorPositionYawHandler
+//----------------------------------------------------------------------------- 
 /**
  * Used to replicate position and yaw by your UMassReplicationProcessorBase derived class. This class should only get used on the server.
  * @todo add #if UE_REPLICATION_COMPILE_SERVER_CODE
  */
-class MASSREPLICATION_API FMassReplicationProcessorPositionYawHandler : public FMassReplicationProcessorTransformHandlerBase
+class FMassReplicationProcessorPositionYawHandler : public FMassReplicationProcessorTransformHandlerBase
 {
 public:
-	void AddEntity(const int32 EntityIdx, FReplicatedAgentPositionYawData& InOUtReplicatedPathData) const;
+	MASSREPLICATION_API void AddEntity(const int32 EntityIdx, FReplicatedAgentPositionYawData& InOUtReplicatedPathData) const;
 
 	template<typename AgentArrayItem>
 	void ModifyEntity(const FMassReplicatedAgentHandle Handle, const int32 EntityIdx, TMassClientBubbleTransformHandler<AgentArrayItem>& BubblePathHandler);

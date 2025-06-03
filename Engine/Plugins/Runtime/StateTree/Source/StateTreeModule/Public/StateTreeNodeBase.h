@@ -5,10 +5,36 @@
 #include "StateTreeTypes.h"
 #include "StateTreeNodeBase.generated.h"
 
+struct FStateTreeBindableStructDesc;
 struct FStateTreeLinker;
-struct FStateTreeEditorPropertyPath;
+struct FPropertyBindingPath;
 struct FStateTreePropertyPath;
 struct IStateTreeBindingLookup;
+
+#if WITH_STATETREE_TRACE
+#define SET_NODE_CUSTOM_TRACE_TEXT(Context, MergePolicy, Format, ...) \
+	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(StateTreeDebugChannel)) \
+	{ \
+		Context.SetNodeCustomDebugTraceData( \
+			UE::StateTreeTrace::FNodeCustomDebugData(FString::Printf(Format, ##__VA_ARGS__) \
+													, ::UE::StateTreeTrace::FNodeCustomDebugData::EMergePolicy::MergePolicy)); \
+	}
+#else
+#define SET_NODE_CUSTOM_TRACE_TEXT(...)
+#endif //WITH_STATETREE_TRACE
+
+#if WITH_EDITOR
+namespace UE::StateTree
+{
+	struct ICompileNodeContext
+	{
+		virtual ~ICompileNodeContext() {}
+		virtual void AddValidationError(const FText& Message) = 0;
+		virtual FStateTreeDataView GetInstanceDataView() const = 0;
+		virtual bool HasBindingForProperty(const FName PropertyName) const = 0;
+	};
+}
+#endif
 
 /**
  * Enum describing in what format a text is expected to be returned.
@@ -18,7 +44,7 @@ struct IStateTreeBindingLookup;
  * - Subdued should be generally used for secondary/structural information, like "{Left} <s>equals</> {Right}".
  */
 UENUM(BlueprintType)
-enum EStateTreeNodeFormatting : uint8
+enum class EStateTreeNodeFormatting : uint8
 {
 	/**
 	 * The returned text can contain following right text formatting (no nesting)
@@ -34,7 +60,7 @@ enum EStateTreeNodeFormatting : uint8
  * Base struct of StateTree Conditions, Considerations, Evaluators, and Tasks.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeNodeBase
+struct FStateTreeNodeBase
 {
 	GENERATED_BODY()
 
@@ -59,6 +85,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 */
 	[[nodiscard]] virtual bool Link(FStateTreeLinker& Linker) { return true; }
 
+#if WITH_EDITOR
+	/**
+	 * Called during State Tree compilation, allows to modify and validate the node and instance data.
+	 * The method is called with node and instance that is duplicated during compilation and used at runtime (it's different than the data used in editor).
+	 * @param ValidationMessages Any messages to report during validation. Displayed as errors if the validation result is Invalid, else as warnings.
+	 * @param CompileContext
+	 * @return Validation result based on if the validation succeeded or not. Returning Invalid will fail compilation and messages will be displayed as errors.
+	 */
+	virtual EDataValidationResult Compile(UE::StateTree::ICompileNodeContext& CompileContext)
+	{
+		return EDataValidationResult::NotValidated;
+	}
+
 	/**
 	 * Called during State Tree compilation, allows to modify and validate the node and instance data.
 	 * The method is called with node and instance that is duplicated during compilation and used at runtime (it's different than the data used in editor).  
@@ -66,13 +105,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param ValidationMessages Any messages to report during validation. Displayed as errors if the validation result is Invalid, else as warnings.
 	 * @return Validation result based on if the validation succeeded or not. Returning Invalid will fail compilation and messages will be displayed as errors.
 	 */
-	virtual EDataValidationResult Compile(FStateTreeDataView InstanceDataView, TArray<FText>& ValidationMessages) { return EDataValidationResult::NotValidated; }
-	
-#if WITH_EDITOR
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.3, "Use version with FStateTreePropertyPath instead.")
-	virtual void OnBindingChanged(const FGuid& ID, FStateTreeDataView InstanceData, const FStateTreeEditorPropertyPath& SourcePath, const FStateTreeEditorPropertyPath& TargetPath, const IStateTreeBindingLookup& BindingLookup) final {}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.6, "Use the version with Binding infos instead")
+	virtual EDataValidationResult Compile(FStateTreeDataView InstanceDataView, TArray<FText>& ValidationMessages) final { return EDataValidationResult::NotValidated; }
 
 	/**
 	 * Returns description for the node, use in the UI.
@@ -115,7 +149,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param TargetPath Target path of the new binding (the property in the condition).
 	 * @param BindingLookup Reference to binding lookup which can be used to reason about property paths.
 	 */
-	virtual void OnBindingChanged(const FGuid& ID, FStateTreeDataView InstanceDataView, const FStateTreePropertyPath& SourcePath, const FStateTreePropertyPath& TargetPath, const IStateTreeBindingLookup& BindingLookup) {}
+	virtual void OnBindingChanged(const FGuid& ID, FStateTreeDataView InstanceDataView, const FPropertyBindingPath& SourcePath, const FPropertyBindingPath& TargetPath, const IStateTreeBindingLookup& BindingLookup) {}
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPath instead")
+	virtual void OnBindingChanged(const FGuid& ID, FStateTreeDataView InstanceDataView, const FStateTreePropertyPath& SourcePath, const FStateTreePropertyPath& TargetPath, const IStateTreeBindingLookup& BindingLookup) final {}
 
 	/**
 	 * Called when a property of the node has been modified externally
@@ -152,19 +188,5 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Data handle to access the instance data. */
 	UPROPERTY()
-	FStateTreeDataHandle InstanceDataHandle = FStateTreeDataHandle::Invalid; 
-
-#if WITH_EDITORONLY_DATA
-	UE_DEPRECATED(5.4, "InstanceDataHandle is used instead to reference to the instance data.")
-	UPROPERTY()
-	FStateTreeIndex16 DataViewIndex_DEPRECATED = FStateTreeIndex16::Invalid;
-
-	UE_DEPRECATED(5.4, "InstanceDataHandle is used instead to reference to the instance data.")
-	UPROPERTY()
-	FStateTreeIndex16 InstanceIndex_DEPRECATED = FStateTreeIndex16::Invalid;
-	
-	UE_DEPRECATED(5.4, "InstanceDataHandle is used to determine if the node has object data.")
-	UPROPERTY()
-	uint8 bInstanceIsObject_DEPRECATED : 1;
-#endif
+	FStateTreeDataHandle InstanceDataHandle = FStateTreeDataHandle::Invalid;
 };

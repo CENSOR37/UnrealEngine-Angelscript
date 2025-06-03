@@ -145,7 +145,7 @@ void FVisualLoggerDatabase::AddItem(const FVisualLogDevice::FVisualLogEntryItem&
 
 	if (bCreateNew)
 	{
-		RowIndex = Rows.Add(FVisualLoggerDBRow(DBEvents, NewItem.OwnerName, NewItem.OwnerClassName));
+		RowIndex = Rows.Add(FVisualLoggerDBRow(DBEvents, NewItem.OwnerName, NewItem.OwnerDisplayName, NewItem.OwnerClassName));
 		RowNameToIndex.Add(NewItem.OwnerName, RowIndex);
 		CurrentRow = &Rows[RowIndex];
 		DBEvents.OnNewRow.Broadcast(*CurrentRow);
@@ -460,7 +460,7 @@ AActor* FVisualLoggerEditorInterface::GetHelperActor(UWorld* InWorld) const
 		return nullptr;
 	}
 
-	for (TActorIterator<AVisualLoggerRenderingActor> It(World); It; ++It)
+	if (TActorIterator<AVisualLoggerRenderingActor> It(World); It)
 	{
 		return *It;
 	}
@@ -481,5 +481,5 @@ AActor* FVisualLoggerEditorInterface::GetHelperActor(UWorld* InWorld) const
 
 bool FVisualLoggerEditorInterface::MatchCategoryFilters(const FString& String, ELogVerbosity::Type Verbosity)
 {
-	return FVisualLoggerFilters::Get().MatchCategoryFilters(String, Verbosity);
+	return FVisualLoggerFilters::Get().ShouldDisplayCategoryByString(String, Verbosity);
 }

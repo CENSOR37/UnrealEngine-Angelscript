@@ -46,7 +46,7 @@ namespace EpicGames.UHT.Types
 
 			ValueProperty.SourceName = SourceName;
 			ValueProperty.EngineName = EngineName;
-			ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToSetElement;
+			ValueProperty.PropertyFlags = (ValueProperty.PropertyFlags & EPropertyFlags.PropagateKeepInInner) | (PropertyFlags & EPropertyFlags.PropagateToSetElement);
 // AS FIX(LV): Angelscript-specific property flags
 			ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
 // END AS FIX
@@ -64,7 +64,7 @@ namespace EpicGames.UHT.Types
 					PropertyFlags |= ResolveAndReturnNewFlags(ValueProperty, phase);
 					MetaData.Add(ValueProperty.MetaData);
 					ValueProperty.MetaData.Clear();
-					ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToSetElement;
+					ValueProperty.PropertyFlags = (ValueProperty.PropertyFlags & EPropertyFlags.PropagateKeepInInner) | (PropertyFlags & EPropertyFlags.PropagateToSetElement);
 // AS FIX(LV): Angelscript-specific property flags
 					ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
 // END AS FIX
@@ -116,17 +116,11 @@ namespace EpicGames.UHT.Types
 					break;
 
 				case UhtPropertyTextType.FunctionThunkParameterArgType:
-					builder.AppendFunctionThunkParameterArrayType(ValueProperty);
+					builder.AppendFunctionThunkParameterArrayType(ValueProperty, true);
 					break;
 
 				default:
-					builder.Append("TSet<").AppendPropertyText(ValueProperty, textType, true);
-					if (builder[^1] == '>')
-					{
-						// if our internal property type is a template class, add a space between the closing brackets b/c VS.NET cannot parse this correctly
-						builder.Append(' ');
-					}
-					builder.Append('>');
+					builder.Append("TSet<").AppendPropertyText(ValueProperty, textType, true).Append('>');
 					break;
 			}
 			return builder;
@@ -232,17 +226,20 @@ namespace EpicGames.UHT.Types
 		#region Keyword
 		[UhtPropertyType(Keyword = "TSet")]
 		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
-		private static UhtProperty? SetProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken)
+		private static UhtProperty? SetProperty(UhtPropertyResolveArgs args)
 		{
+			UhtPropertySettings propertySettings = args.PropertySettings;
+			IUhtTokenReader tokenReader = args.TokenReader;
+
 			using UhtMessageContext tokenContext = new("TSet");
-			if (!tokenReader.SkipExpectedType(matchedToken.Value, propertySettings.PropertyCategory == UhtPropertyCategory.Member))
+			if (!args.SkipExpectedType())
 			{
 				return null;
 			}
 			tokenReader.Require('<');
 
 			// Parse the value type
-			UhtProperty? value = UhtPropertyParser.ParseTemplateParam(resolvePhase, propertySettings, "Value", tokenReader);
+			UhtProperty? value = args.ParseTemplateParam("Value");
 			if (value == null)
 			{
 				return null;

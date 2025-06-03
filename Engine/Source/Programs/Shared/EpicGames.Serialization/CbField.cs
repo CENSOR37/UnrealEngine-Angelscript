@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using EpicGames.Core;
 
 #pragma warning disable CA1721 // Property names should not match get methods
@@ -191,10 +192,11 @@ namespace EpicGames.Serialization
 	/// <summary>
 	/// A binary attachment, referenced by <see cref="IoHash"/>
 	/// </summary>
+	/// <param name="hash">Hash of the referenced object</param>
 	[DebuggerDisplay("{Hash}")]
 	[JsonConverter(typeof(CbBinaryAttachmentJsonConverter))]
 	[TypeConverter(typeof(CbBinaryAttachmentTypeConverter))]
-	public readonly struct CbBinaryAttachment : IEquatable<CbBinaryAttachment>
+	public readonly struct CbBinaryAttachment(IoHash hash) : IEquatable<CbBinaryAttachment>
 	{
 		/// <summary>
 		/// Attachment with a hash of zero
@@ -204,16 +206,7 @@ namespace EpicGames.Serialization
 		/// <summary>
 		/// Hash of the referenced object
 		/// </summary>
-		public IoHash Hash { get; }
-
-		/// <summary>
-		/// Constructor
-		/// </summary>
-		/// <param name="hash">Hash of the referenced object</param>
-		public CbBinaryAttachment(IoHash hash)
-		{
-			Hash = hash;
-		}
+		public IoHash Hash { get; } = hash;
 
 		/// <inheritdoc/>
 		public override string ToString() => Hash.ToString();
@@ -273,10 +266,11 @@ namespace EpicGames.Serialization
 	/// <summary>
 	/// An object attachment, referenced by <see cref="IoHash"/>
 	/// </summary>
+	/// <param name="hash">Hash of the referenced object</param>
 	[DebuggerDisplay("{Hash}")]
 	[JsonConverter(typeof(CbObjectAttachmentJsonConverter))]
 	[TypeConverter(typeof(CbObjectAttachmentTypeConverter))]
-	public readonly struct CbObjectAttachment : IEquatable<CbObjectAttachment>
+	public readonly struct CbObjectAttachment(IoHash hash) : IEquatable<CbObjectAttachment>
 	{
 		/// <summary>
 		/// Attachment with a hash of zero
@@ -286,16 +280,7 @@ namespace EpicGames.Serialization
 		/// <summary>
 		/// Hash of the referenced object
 		/// </summary>
-		public IoHash Hash { get; }
-
-		/// <summary>
-		/// Constructor
-		/// </summary>
-		/// <param name="hash">Hash of the referenced object</param>
-		public CbObjectAttachment(IoHash hash)
-		{
-			Hash = hash;
-		}
+		public IoHash Hash { get; } = hash;
 
 		/// <inheritdoc/>
 		public override string ToString() => Hash.ToString();
@@ -915,7 +900,7 @@ namespace EpicGames.Serialization
 		/// <returns></returns>
 		public byte[] AsBinaryArray()
 		{
-			return AsBinaryArray(Array.Empty<byte>());
+			return AsBinaryArray([]);
 		}
 
 		/// <summary>
@@ -1401,15 +1386,21 @@ namespace EpicGames.Serialization
 		/// <summary>
 		/// Access the field as a object id
 		/// </summary>
+		/// <returns></returns>
+		public CbObjectId AsObjectId() => AsObjectId(CbObjectId.Zero);
+
+		/// <summary>
+		/// Access the field as a object id
+		/// </summary>
 		/// <param name="defaultValue"></param>
 		/// <returns></returns>
-		public ReadOnlyMemory<byte> AsObjectId(ReadOnlyMemory<byte> defaultValue = default)
+		public CbObjectId AsObjectId(CbObjectId defaultValue)
 		{
 			if (CbFieldUtils.IsObjectId(TypeWithFlags))
 			{
 				Error = CbFieldError.None;
 
-				return Payload;
+				return new CbObjectId(Payload.Span);
 			}
 			else
 			{
@@ -1520,8 +1511,7 @@ namespace EpicGames.Serialization
 		/// <param name="hasher"></param>
 		void AppendHash(Blake3.Hasher hasher)
 		{
-			Span<byte> data = stackalloc byte[1];
-			data[0] = (byte)CbFieldUtils.GetSerializedType(TypeWithFlags);
+			Span<byte> data = [(byte)CbFieldUtils.GetSerializedType(TypeWithFlags)];
 			hasher.Update(data);
 
 			hasher.Update(GetViewNoType().Span);
@@ -1735,6 +1725,16 @@ namespace EpicGames.Serialization
 					return 0;
 			}
 		}
+
+		/// <summary>
+		/// Verifies if type and value is equal between two fields, ignoring the name
+		/// </summary>
+		/// <param name="other"></param>
+		/// <returns></returns>
+		public bool ValueEquals(CbField? other)
+		{
+			return other != null && CbFieldUtils.GetType(TypeWithFlags) == CbFieldUtils.GetType(other.TypeWithFlags) && GetPayloadView().Span.SequenceEqual(other.GetPayloadView().Span);
+		}
 	}
 
 	/// <summary>
@@ -1750,6 +1750,18 @@ namespace EpicGames.Serialization
 
 		/// <inheritdoc/>
 		public override void Write(Utf8JsonWriter writer, CbField field, JsonSerializerOptions options)
+		{
+			WriteField(writer, field, options);
+		}
+
+		/// <summary>
+		/// Writes a CbField to a Jtf8JsonWriter
+		/// </summary>
+		/// <param name="writer">The json writer</param>
+		/// <param name="field">The field to write</param>
+		/// <param name="options">Serialization options</param>
+		/// <exception cref="NotImplementedException"></exception>
+		public static void WriteField(Utf8JsonWriter writer, CbField field, JsonSerializerOptions options)
 		{
 			switch (field.GetType())
 			{
@@ -1776,7 +1788,7 @@ namespace EpicGames.Serialization
 
 					foreach (CbField member in field.AsObject())
 					{
-						Write(writer, member, options);
+						WriteField(writer, member, options);
 					}
 					writer.WriteEndObject();
 					break;
@@ -1793,7 +1805,7 @@ namespace EpicGames.Serialization
 
 					foreach (CbField element in field.AsArray())
 					{
-						Write(writer, element, options);
+						WriteField(writer, element, options);
 					}
 					writer.WriteEndArray();
 					break;
@@ -1872,6 +1884,7 @@ namespace EpicGames.Serialization
 					}
 					break;
 				case CbFieldType.Uuid:
+				case CbFieldType.ObjectId:
 					if (field.HasName())
 					{
 						writer.WriteString(field.Name.Span, field.AsUuid().ToString());
@@ -1902,42 +1915,47 @@ namespace EpicGames.Serialization
 					}
 					break;
 				default:
-					throw new NotImplementedException($"Unhandled type in cb-json converter");
+					throw new NotImplementedException($"Unhandled type '{field.GetType().ToString()}' in cb-json converter");
 			}
 		}
 	}
 
 	/// <summary>
+	/// Converter to and from JSON objects
+	/// </summary>
+	public class CbObjectJsonConverter : JsonConverter<CbObject>
+	{
+		/// <inheritdoc/>
+		public override CbObject Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+		{
+			throw new NotImplementedException();
+		}
+
+		/// <inheritdoc/>
+		public override void Write(Utf8JsonWriter writer, CbObject o, JsonSerializerOptions options)
+		{
+			writer.WriteStartObject();
+
+			foreach (CbField member in o)
+			{
+				CbFieldJsonConverter.WriteField(writer, member, options);
+			}
+			writer.WriteEndObject();
+		}
+	}
+	/// <summary>
 	/// Enumerator for contents of a field
 	/// </summary>
-	public sealed class CbFieldEnumerator : IEnumerator<CbField>
+	/// <param name="data"></param>
+	/// <param name="uniformType"></param>
+	public sealed class CbFieldEnumerator(ReadOnlyMemory<byte> data, CbFieldType uniformType) : IEnumerator<CbField>
 	{
-		/// <summary>
-		/// The underlying buffer
-		/// </summary>
-		readonly ReadOnlyMemory<byte> _data;
-
-		/// <summary>
-		/// Type for all fields
-		/// </summary>
-		CbFieldType UniformType { get; }
 
 		/// <inheritdoc/>
 		public CbField Current { get; private set; } = null!;
 
 		/// <inheritdoc/>
 		object? IEnumerator.Current => Current;
-
-		/// <summary>
-		/// Constructor
-		/// </summary>
-		/// <param name="data"></param>
-		/// <param name="uniformType"></param>
-		public CbFieldEnumerator(ReadOnlyMemory<byte> data, CbFieldType uniformType)
-		{
-			_data = data;
-			UniformType = uniformType;
-		}
 
 		/// <inheritdoc/>
 		public void Dispose()
@@ -1953,9 +1971,9 @@ namespace EpicGames.Serialization
 		/// <inheritdoc/>
 		public bool MoveNext()
 		{
-			if (_data.Length > 0)
+			if (data.Length > 0)
 			{
-				Current = new CbField(_data, UniformType);
+				Current = new CbField(data, uniformType);
 				return true;
 			}
 			else
@@ -1971,7 +1989,7 @@ namespace EpicGames.Serialization
 		/// <returns></returns>
 		public CbFieldEnumerator Clone()
 		{
-			return new CbFieldEnumerator(_data, UniformType);
+			return new CbFieldEnumerator(data, uniformType);
 		}
 	}
 
@@ -2172,14 +2190,10 @@ namespace EpicGames.Serialization
 	/// <summary>
 	/// Simplified view of <see cref="CbArray"/> for display in the debugger
 	/// </summary>
-	class CbArrayDebugView
+	class CbArrayDebugView(CbArray array)
 	{
-		readonly CbArray _array;
-
-		public CbArrayDebugView(CbArray array) => _array = array;
-
 		[DebuggerBrowsable(DebuggerBrowsableState.RootHidden)]
-		public object?[] Value => _array.Select(x => x.Value).ToArray();
+		public object?[] Value => array.Select(x => x.Value).ToArray();
 	}
 
 	/// <summary>
@@ -2286,7 +2300,7 @@ namespace EpicGames.Serialization
 		/// </summary>
 		public void AppendHash(Blake3.Hasher hasher)
 		{
-			byte[] serializedType = new byte[] { (byte)_innerField.GetType() };
+			byte[] serializedType = [(byte)_innerField.GetType()];
 			hasher.Update(serializedType);
 			hasher.Update(_innerField.Payload.Span);
 		}
@@ -2365,7 +2379,7 @@ namespace EpicGames.Serialization
 	/// <summary>
 	/// Simplified view of <see cref="CbObject"/> for display in the debugger
 	/// </summary>
-	class CbObjectDebugView
+	class CbObjectDebugView(CbObject obj)
 	{
 		[DebuggerDisplay("{Name}: {Value}")]
 		public class Property
@@ -2374,12 +2388,8 @@ namespace EpicGames.Serialization
 			public object? Value { get; set; }
 		}
 
-		readonly CbObject _object;
-
-		public CbObjectDebugView(CbObject obj) => _object = obj;
-
 		[DebuggerBrowsable(DebuggerBrowsableState.RootHidden)]
-		public Property[] Properties => _object.Select(x => new Property { Name = x.Name.ToString(), Value = x.Value }).ToArray();
+		public Property[] Properties => obj.Select(x => new Property { Name = x.Name.ToString(), Value = x.Value }).ToArray();
 	}
 
 	/// <summary>
@@ -2391,6 +2401,7 @@ namespace EpicGames.Serialization
 	/// attempting to access the empty field is also safe, as described by FCbFieldView.
 	/// </summary>
 	[DebuggerTypeProxy(typeof(CbObjectDebugView))]
+	[JsonConverter(typeof(CbObjectJsonConverter))]
 	public class CbObject : IEnumerable<CbField>
 	{
 		/// <summary>
@@ -2507,7 +2518,7 @@ namespace EpicGames.Serialization
 		/// <param name="hasher"></param>
 		public void AppendHash(Blake3.Hasher hasher)
 		{
-			byte[] temp = new byte[] { (byte)_innerField.GetType() };
+			byte[] temp = [(byte)_innerField.GetType()];
 			hasher.Update(temp);
 			hasher.Update(_innerField.Payload.Span);
 		}
@@ -2630,6 +2641,15 @@ namespace EpicGames.Serialization
 		}
 
 		/// <summary>
+		/// Converts a json object into a CbObject
+		/// </summary>
+		/// <returns></returns>
+		public static CbObject FromJson(string json)
+		{
+			return CbJsonReader.FromJson(json);
+		}
+
+		/// <summary>
 		/// Write a single field to a writer
 		/// </summary>
 		/// <param name="field"></param>
@@ -2656,7 +2676,15 @@ namespace EpicGames.Serialization
 			}
 			else if (field.IsArray())
 			{
-				writer.WriteStartArray(field.Name.Span);
+				if (field._nameLen != 0)
+				{
+					writer.WriteStartArray(field.Name.Span);
+				}
+				else
+				{
+					writer.WriteStartArray();
+				}
+
 				CbArray array = field.AsArray();
 				foreach (CbField objectField in array)
 				{
@@ -2668,36 +2696,98 @@ namespace EpicGames.Serialization
 			{
 				if (field.GetType() == CbFieldType.IntegerNegative)
 				{
-					writer.WriteNumber(field.Name.Span, -field.AsInt64());
+					if (field._nameLen != 0)
+					{
+						writer.WriteNumber(field.Name.Span, -field.AsInt64());
+					}
+					else
+					{
+						
+						writer.WriteNumberValue(-field.AsInt64());
+					}
 				}
 				else
 				{
-					writer.WriteNumber(field.Name.Span, field.AsUInt64());
+					if (field._nameLen != 0)
+					{
+						writer.WriteNumber(field.Name.Span, field.AsUInt64());
+					}
+					else
+					{
+						
+						writer.WriteNumberValue(field.AsUInt64());
+					}
 				}
 			}
 			else if (field.IsBool())
 			{
-				writer.WriteBoolean(field.Name.Span, field.AsBool());
+				if (field._nameLen != 0)
+				{
+					writer.WriteBoolean(field.Name.Span, field.AsBool());
+				}
+				else
+				{
+						
+					writer.WriteBooleanValue(field.AsBool());
+				}
 			}
 			else if (field.IsNull())
 			{
-				writer.WriteNullValue();
+				if (field._nameLen != 0)
+				{
+					writer.WriteNull(field.Name.Span);
+				}
+				else
+				{
+					writer.WriteNullValue();	
+				}
 			}
 			else if (field.IsDateTime())
 			{
-				writer.WriteString(field.Name.Span, field.AsDateTime());
+				if (field._nameLen != 0)
+				{
+					writer.WriteString(field.Name.Span, field.AsDateTime());
+				}
+				else
+				{
+					writer.WriteStringValue(field.AsDateTime());
+				}
 			}
 			else if (field.IsHash())
 			{
-				writer.WriteString(field.Name.Span, field.AsHash().ToUtf8String().Span);
+				ReadOnlySpan<byte> stringValue = field.AsHash().ToUtf8String().Span;
+				if (field._nameLen != 0)
+				{
+					writer.WriteString(field.Name.Span, stringValue);
+				}
+				else
+				{
+					writer.WriteStringValue(stringValue);
+				}
 			}
 			else if (field.IsString())
 			{
-				writer.WriteString(field.Name.Span, field.AsUtf8String().Span);
+				ReadOnlySpan<byte> stringValue = field.AsUtf8String().Span;
+				if (field._nameLen != 0)
+				{
+					writer.WriteString(field.Name.Span, stringValue);
+				}
+				else
+				{
+					writer.WriteStringValue(stringValue);
+				}
 			}
 			else if (field.IsObjectId())
 			{
-				writer.WriteString(field.Name.Span, StringUtils.FormatUtf8HexString(field.AsObjectId().Span).Span);
+				ReadOnlySpan<byte> stringValue = field.AsObjectId().ToUtf8String().Span;
+				if (field._nameLen != 0)
+				{
+					writer.WriteString(field.Name.Span, stringValue);
+				}
+				else
+				{
+					writer.WriteStringValue(stringValue);
+				}
 			}
 			else
 			{
@@ -2705,5 +2795,170 @@ namespace EpicGames.Serialization
 			}
 		}
 		#endregion
+	}
+
+	/// <summary>
+	/// ObjectId used within compact binary, similar to an uuid type 4
+	/// </summary>
+	/// <param name="a">time component</param>
+	/// <param name="b">serial component</param>
+	/// <param name="c">run component</param>
+	[JsonConverter(typeof(CbObjectIdJsonConverter))]
+	[TypeConverter(typeof(CbObjectIdTypeConverter))]
+	public readonly struct CbObjectId(uint a, uint b, uint c) : IEquatable<CbObjectId>
+	{
+		readonly uint _a = a;
+		readonly uint _b = b;
+		readonly uint _c = c;
+
+		// initialize the serial to a random integer
+		private static uint s_objectIdSerial = CalculateRunId();
+
+		/// <summary>
+		/// The zero value of an object id
+		/// </summary>
+		public static CbObjectId Zero { get; } = new CbObjectId(0u, 0u, 0u);
+
+		/// <summary>
+		/// Constructor
+		/// </summary>
+		/// <param name="payload"></param>
+		public CbObjectId(ReadOnlySpan<byte> payload) : this(BinaryPrimitives.ReadUInt32BigEndian(payload[0..4]), BinaryPrimitives.ReadUInt32BigEndian(payload[4..8]), BinaryPrimitives.ReadUInt32BigEndian(payload[8..12]))
+		{
+		}
+
+		/// <summary>
+		/// Parses a object id from the given hex string
+		/// </summary>
+		/// <param name="text"></param>
+		/// <returns></returns>
+		public static CbObjectId Parse(string text)
+		{
+			byte[] bytes = StringUtils.ParseHexString(text);
+			return new CbObjectId(bytes);
+		}
+
+		/// <summary>
+		/// Parses a digest from the given hex string
+		/// </summary>
+		/// <param name="text"></param>
+		/// <param name="objectId">Receives the object id if successful</param>
+		/// <returns></returns>
+		public static bool TryParse(string text, out CbObjectId objectId)
+		{
+			if (!StringUtils.TryParseHexString(text, out byte[]? bytes))
+			{
+				objectId = CbObjectId.Zero;
+				return false;
+			}
+			if (bytes.Length != 12)
+			{
+				objectId = CbObjectId.Zero;
+				return false;
+			}
+			objectId = new CbObjectId(bytes);
+			return true;
+		}
+		
+		/// <summary>
+		/// Generates a new object id
+		/// </summary>
+		/// <returns></returns>
+		public static CbObjectId NewObjectId()
+		{
+			const long Offset = 1_609_459_200; // Seconds from 1970 -> 2021
+			long longTime = DateTimeOffset.Now.ToUnixTimeSeconds() - Offset;
+			uint time = (uint)longTime;
+			uint serial = Interlocked.Increment(ref s_objectIdSerial);
+			uint runId = RunId;
+			return new CbObjectId(time, serial, runId);
+		}
+
+		private static uint RunId { get; } = CalculateRunId();
+
+		private static uint CalculateRunId()
+		{
+			Guid g = Guid.NewGuid();
+			return (uint)g.GetHashCode();
+		}
+
+		/// <summary>
+		/// Copies this objectid into a span
+		/// </summary>
+		/// <param name="span"></param>
+		public void CopyTo(Span<byte> span)
+		{
+			BinaryPrimitives.WriteUInt32BigEndian(span, _a);
+			BinaryPrimitives.WriteUInt32BigEndian(span[4..], _b);
+			BinaryPrimitives.WriteUInt32BigEndian(span[8..], _c);
+		}
+
+		/// <summary>
+		/// Converts this object id to a byte array
+		/// </summary>
+		/// <returns></returns>
+		public byte[] ToByteArray()
+		{
+			byte[] b = new byte[12];
+			CopyTo(b);
+			return b;
+		}
+
+		/// <summary>
+		/// Creates a utf8string of the object id
+		/// </summary>
+		/// <returns></returns>
+		public Utf8String ToUtf8String()
+		{
+			return StringUtils.FormatUtf8HexString(ToByteArray());
+		}
+
+		/// <inheritdoc/>
+		public override string ToString()
+		{
+			return StringUtils.FormatHexString(ToByteArray());
+		}
+
+		/// <inheritdoc/>
+		public bool Equals(CbObjectId other) => _a == other._a && _b == other._b && _c == other._c;
+
+		/// <inheritdoc/>
+		public override bool Equals(object? obj) => (obj is CbObjectId cid) && Equals(cid);
+
+		/// <inheritdoc/>
+		public override int GetHashCode() => (int)_a;
+
+		/// <summary>
+		/// Test two object ids for equality
+		/// </summary>
+		public static bool operator ==(CbObjectId a, CbObjectId b) => a.Equals(b);
+
+		/// <summary>
+		/// Test two object ids for equality
+		/// </summary>
+		public static bool operator !=(CbObjectId a, CbObjectId b) => !(a == b);
+	}
+
+	/// <summary>
+	/// Type converter for CbObjectId to and from JSON
+	/// </summary>
+	sealed class CbObjectIdJsonConverter : JsonConverter<CbObjectId>
+	{
+		/// <inheritdoc/>
+		public override CbObjectId Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => CbObjectId.Parse(reader.GetString()!);
+
+		/// <inheritdoc/>
+		public override void Write(Utf8JsonWriter writer, CbObjectId value, JsonSerializerOptions options) => writer.WriteStringValue(value.ToString());
+	}
+
+	/// <summary>
+	/// Type converter for CbObjectId
+	/// </summary>
+	sealed class CbObjectIdTypeConverter : TypeConverter
+	{
+		public override bool CanConvertFrom(ITypeDescriptorContext? context, Type sourceType) => sourceType == typeof(string);
+
+		/// <inheritdoc/>
+		public override object ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value) => CbObjectId.Parse((string)value);
 	}
 }

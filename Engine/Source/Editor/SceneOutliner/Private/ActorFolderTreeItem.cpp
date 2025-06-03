@@ -16,6 +16,7 @@
 #include "WorldPersistentFolders.h"
 #include "Engine/Level.h"
 #include "LevelUtils.h"
+#include "SceneOutlinerHelpers.h"
 #include "LevelInstance/LevelInstanceInterface.h"
 #include "LevelInstance/LevelInstanceSubsystem.h"
 
@@ -62,12 +63,11 @@ struct SActorFolderTreeLabel : FSceneOutlinerCommonLabelData, public SCompoundWi
 				.Padding(FSceneOutlinerDefaultTreeItemMetrics::IconPadding())
 				[
 					SNew(SBox)
-					.WidthOverride(FSceneOutlinerDefaultTreeItemMetrics::IconSize())
-					.HeightOverride(FSceneOutlinerDefaultTreeItemMetrics::IconSize())
+					.WidthOverride(static_cast<float>(FSceneOutlinerDefaultTreeItemMetrics::IconSize()))
+					.HeightOverride(static_cast<float>(FSceneOutlinerDefaultTreeItemMetrics::IconSize()))
 					[
 						SNew(SImage)
 						.Image(this, &SActorFolderTreeLabel::GetIcon)
-						.ColorAndOpacity(FSlateColor::UseForeground())
 					]
 				]
 				+ SHorizontalBox::Slot()
@@ -86,8 +86,13 @@ private:
 	bool IsInActorEditorContext() const
 	{
 		auto Folder = TreeItemPtr.Pin();
-		const bool bIsCurrentFolder = (Folder.IsValid() && Folder->World.IsValid()) ? (FActorFolders::Get().GetActorEditorContextFolder(*Folder->World) == Folder->GetFolder()) : false;
-		return bIsCurrentFolder;
+
+		if(Folder->IsValid())
+		{
+			return SceneOutliner::FSceneOutlinerHelpers::IsFolderCurrent(Folder->GetFolder(), Folder->World.Get());
+		}
+
+		return false;
 	}
 
 	FText GetDisplayText() const
@@ -158,55 +163,7 @@ private:
 			return false;
 		}
 
-		const FText TrimmedLabel = FText::TrimPrecedingAndTrailing(InLabel);
-
-		if (TrimmedLabel.IsEmpty())
-		{
-			OutErrorMessage = LOCTEXT("RenameFailed_LeftBlank", "Names cannot be left blank");
-			return false;
-		}
-
-		if (TrimmedLabel.ToString().Len() >= NAME_SIZE)
-		{
-			FFormatNamedArguments Arguments;
-			Arguments.Add(TEXT("CharCount"), NAME_SIZE);
-			OutErrorMessage = FText::Format(LOCTEXT("RenameFailed_TooLong", "Names must be less than {CharCount} characters long."), Arguments);
-			return false;
-		}
-
-		const FString LabelString = TrimmedLabel.ToString();
-		if (TreeItem->GetLeafName().ToString() == LabelString)
-		{
-			return true;
-		}
-
-		int32 Dummy = 0;
-		if (LabelString.FindChar('/', Dummy) || LabelString.FindChar('\\', Dummy))
-		{
-			OutErrorMessage = LOCTEXT("RenameFailed_InvalidChar", "Folder names cannot contain / or \\.");
-			return false;
-		}
-
-		// Validate that this folder doesn't exist already
-		FFolder Folder = TreeItem->GetFolder();
-		FName NewPath = Folder.GetParent().GetPath();
-		if (NewPath.IsNone())
-		{
-			NewPath = FName(*LabelString);
-		}
-		else
-		{
-			NewPath = FName(*(NewPath.ToString() / LabelString));
-		}
-		FFolder NewFolder(Folder.GetRootObject(), NewPath);
-
-		if (FActorFolders::Get().ContainsFolder(*TreeItem->World.Get(), NewFolder))
-		{
-			OutErrorMessage = LOCTEXT("RenameFailed_AlreadyExists", "A folder with this name already exists at this level");
-			return false;
-		}
-
-		return true;
+		return SceneOutliner::FSceneOutlinerHelpers::ValidateFolderName(TreeItem->GetFolder(), TreeItem->World.Get(), InLabel, OutErrorMessage);
 	}
 
 	void OnLabelCommitted(const FText& InLabel, ETextCommit::Type InCommitInfo)
@@ -218,19 +175,7 @@ private:
 			if (!TrimmedLabel.ToString().Equals(TreeItem->GetLeafName().ToString(), ESearchCase::CaseSensitive))
 			{
 				// Rename the item
-				FFolder Folder = TreeItem->GetFolder();
-				FName NewPath = Folder.GetParent().GetPath();
-				if (NewPath.IsNone())
-				{
-					NewPath = FName(*TrimmedLabel.ToString());
-				}
-				else
-				{
-					NewPath = FName(*(NewPath.ToString() / TrimmedLabel.ToString()));
-				}
-				FFolder TreeItemNewFolder(Folder.GetRootObject(), NewPath);
-
-				FActorFolders::Get().RenameFolderInWorld(*TreeItem->World.Get(), Folder, TreeItemNewFolder);
+				SceneOutliner::FSceneOutlinerHelpers::RenameFolder(TreeItem->GetFolder(), TrimmedLabel, TreeItem->World.Get());
 
 				auto Outliner = WeakSceneOutliner.Pin();
 				if (Outliner.IsValid())

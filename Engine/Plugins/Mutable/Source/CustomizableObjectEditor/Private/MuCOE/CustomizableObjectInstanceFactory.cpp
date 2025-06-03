@@ -5,15 +5,13 @@
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Components/SkeletalMeshComponent.h"
-#include "MuCO/CustomizableSkeletalComponentPrivate.h"
 #include "Engine/SkeletalMesh.h"
 #include "Modules/ModuleManager.h"
 #include "MuCO/CustomizableObjectInstance.h"
-#include "MuCO/CustomizableObjectPrivate.h"
 #include "MuCO/CustomizableSkeletalComponent.h"
 #include "MuCO/CustomizableSkeletalMeshActor.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeObject.h"
-#include "MuCO/UnrealPortabilityHelpers.h"
+#include "MuCO/CustomizableSkeletalMeshActorPrivate.h"
+#include "MuCO/LoadUtils.h"
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectInstanceFactory"
 
@@ -48,61 +46,25 @@ void UCustomizableObjectInstanceFactory::PostSpawnActor(UObject* Asset, AActor* 
 	{
 		return;
 	}
-	
-	for (int32 ComponentIndex = 0; ComponentIndex < Instance->GetNumComponents(); ++ComponentIndex)
-	{
-		const FName& ComponentName = Object->GetComponentName(ComponentIndex);
-		
-		USkeletalMesh* SkeletalMesh = Instance->GetComponentMeshSkeletalMesh(ComponentName);
-		if (!SkeletalMesh)
-		{
-			SkeletalMesh = Object->GetComponentMeshReferenceSkeletalMesh(ComponentName);
-		}
-		
-		if (ComponentIndex > 0 && ComponentIndex > NewCSMActor->GetNumComponents() - 1)
-		{
-			NewCSMActor->AttachNewComponent();
-		}
 
-		if (USkeletalMeshComponent* SkeletalMeshComp = NewCSMActor->GetSkeletalMeshComponentAt(ComponentIndex))
-		{
-			SkeletalMeshComp->UnregisterComponent();
-			UE_MUTABLE_SETSKINNEDASSET(SkeletalMeshComp, SkeletalMesh);
-
-			if (ComponentIndex == 0 && NewCSMActor->GetWorld()->IsGameWorld())
-			{
-				NewCSMActor->ReplicatedMesh = SkeletalMesh;
-			}
-
-			if (UCustomizableSkeletalComponent* CustomSkeletalComp = NewCSMActor->GetCustomizableSkeletalComponent(ComponentIndex))
-			{
-				CustomSkeletalComp->UnregisterComponent();
-				CustomSkeletalComp->CustomizableObjectInstance = Instance;
-				CustomSkeletalComp->SetComponentName(ComponentName);
-				CustomSkeletalComp->GetPrivate()->SetSkeletalMesh(SkeletalMesh);
-				CustomSkeletalComp->UpdateSkeletalMeshAsync();
-				CustomSkeletalComp->RegisterComponent();
-			}
-
-			SkeletalMeshComp->RegisterComponent();
-		}
-	}
+	NewCSMActor->GetPrivate()->Init(Instance);
 }
+
 
 UObject* UCustomizableObjectInstanceFactory::GetAssetFromActorInstance(AActor* ActorInstance)
 {
 	if (ACustomizableSkeletalMeshActor* CSMActor = CastChecked<ACustomizableSkeletalMeshActor>(ActorInstance))
 	{
-		if (CSMActor->GetNumComponents() > 0)
+		const TArray<TObjectPtr<UCustomizableSkeletalComponent>>& Components = CSMActor->GetPrivate()->GetComponents();
+		if (Components.IsValidIndex(0))
 		{
-			if (UCustomizableSkeletalComponent* CustomSkeletalComp = CSMActor->GetCustomizableSkeletalComponent(0))
-			{
-				return CustomSkeletalComp->CustomizableObjectInstance;
-			}
+			return Components[0]; 
 		}
 	}
+	
 	return nullptr;
 }
+
 
 bool UCustomizableObjectInstanceFactory::CanCreateActorFrom(const FAssetData& AssetData, FText& OutErrorMsg)
 {
@@ -118,14 +80,21 @@ bool UCustomizableObjectInstanceFactory::CanCreateActorFrom(const FAssetData& As
 
     if (AssetData.GetClass()->IsChildOf(UCustomizableObjectInstance::StaticClass()))
     {
-        if (UCustomizableObjectInstance* CustomizableObjectInstance = Cast<UCustomizableObjectInstance>(AssetData.GetAsset()))
+        if (UCustomizableObjectInstance* CustomizableObjectInstance = Cast<UCustomizableObjectInstance>(MutablePrivate::LoadObject(AssetData)))
         {
-            if (USkeletalMesh* SkeletalMesh = CustomizableObjectInstance->GetSkeletalMesh())
+			TArray<FName> ComponentNames = CustomizableObjectInstance->GetComponentNames();
+
+			// If there is a valid component with skeletal mesh
+			// TODO: This is not accurate in the future, if we have components that have grooms or clothing instead.
+            for (FName ComponentName : ComponentNames)
             {
-                return true;
+				if (USkeletalMesh* SkeletalMesh = CustomizableObjectInstance->GetComponentMeshSkeletalMesh(ComponentName))
+				{
+					return true;
+				}
             }
-            else
-            {
+
+			{
                 if (UCustomizableObject* CustomizableObject = CustomizableObjectInstance->GetCustomizableObject())
                 {
                     return true;

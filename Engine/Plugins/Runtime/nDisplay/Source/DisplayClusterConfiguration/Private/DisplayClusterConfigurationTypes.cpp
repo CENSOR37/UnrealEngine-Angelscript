@@ -45,6 +45,26 @@ UDisplayClusterConfigurationData::UDisplayClusterConfigurationData()
 {
 }
 
+UDisplayClusterConfigurationClusterNode* UDisplayClusterConfigurationData::GetPrimaryNode() const
+{
+	if (Cluster)
+	{
+		return Cluster->GetNode(Cluster->PrimaryNode.Id);
+	}
+
+	return nullptr;
+}
+
+UDisplayClusterConfigurationClusterNode* UDisplayClusterConfigurationData::GetNode(const FString& NodeId) const
+{
+	if (Cluster)
+	{
+		return Cluster->GetNode(NodeId);
+	}
+
+	return nullptr;
+}
+
 UDisplayClusterConfigurationViewport* UDisplayClusterConfigurationData::GetViewport(const FString& NodeId, const FString& ViewportId) const
 {
 	UDisplayClusterConfigurationClusterNode* Node = Cluster->GetNode(NodeId);
@@ -172,6 +192,7 @@ const TSet<FString> UDisplayClusterConfigurationData::ProjectionPolicies =
 	TEXT("DomeProjection"),
 	TEXT("VIOSO"),
 	TEXT("Manual"),
+	TEXT("Reference"),
 };
 
 #endif
@@ -179,6 +200,13 @@ const TSet<FString> UDisplayClusterConfigurationData::ProjectionPolicies =
 FDisplayClusterConfigurationProjection::FDisplayClusterConfigurationProjection()
 {
 	Type = TEXT("simple");
+}
+
+bool FDisplayClusterConfigurationProjection::ShouldDisplayICVFXCategory() const
+{
+	return Type.Equals(DisplayClusterProjectionStrings::projection::Mesh, ESearchCase::IgnoreCase)
+		|| Type.Equals(DisplayClusterProjectionStrings::projection::MPCDI, ESearchCase::IgnoreCase)
+		|| Type.Equals(DisplayClusterProjectionStrings::projection::Reference, ESearchCase::IgnoreCase);
 }
 
 constexpr float UDisplayClusterConfigurationViewport::ViewportMinimumSize = 1.0f;
@@ -372,6 +400,20 @@ void UDisplayClusterConfigurationClusterNode::GetObjectsToExport(TArray<UObject*
 	SAVE_MAP(Viewports);
 }
 
+void UDisplayClusterConfigurationCluster::PostLoad()
+{
+	Super::PostLoad();
+
+#if WITH_EDITOR
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (Failover.FailoverPolicy == EDisplayClusterConfigurationFailoverPolicy::DropSecondaryNodesOnly)
+	{
+		Failover.bEnabled = true;
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif // WITH_EDITOR
+}
+
 void UDisplayClusterConfigurationCluster::GetObjectsToExport(TArray<UObject*>& OutObjects)
 {
 	Super::GetObjectsToExport(OutObjects);
@@ -425,7 +467,7 @@ void UDisplayClusterConfigurationScene::GetObjectsToExport(TArray<UObject*>& Out
 }
 
 FDisplayClusterConfigurationPrimaryNodePorts::FDisplayClusterConfigurationPrimaryNodePorts()
-	: ClusterSync(41001)
+	: ClusterSync        (41001)
 	, ClusterEventsJson  (41003)
 	, ClusterEventsBinary(41004)
 {
@@ -436,6 +478,21 @@ FDisplayClusterConfigurationClusterSync::FDisplayClusterConfigurationClusterSync
 	using namespace DisplayClusterConfigurationStrings::config;
 	RenderSyncPolicy.Type = cluster::render_sync::Ethernet;
 	InputSyncPolicy.Type  = cluster::input_sync::InputSyncPolicyReplicatePrimary;
+}
+
+FDisplayClusterConfigurationNetworkSettings::FDisplayClusterConfigurationNetworkSettings()
+	: ConnectRetriesAmount     (300)
+	, ConnectRetryDelay        (1000) // 1 second between attempts
+	, GameStartBarrierTimeout  (1000 * 60 * 60) // 1 hour
+	, FrameStartBarrierTimeout (1000 * 60 * 30) // 30 minutes
+	, FrameEndBarrierTimeout   (1000 * 60 * 30) // 30 minutes
+	, RenderSyncBarrierTimeout (1000 * 60 * 30) // 30 minutes
+{
+}
+
+FDisplayClusterConfigurationFailoverSettings::FDisplayClusterConfigurationFailoverSettings()
+	: bEnabled(false)
+{
 }
 
 void UDisplayClusterConfigurationViewport::GetReferencedMeshNames(TArray<FString>& OutMeshNames) const
@@ -541,3 +598,67 @@ UDisplayClusterConfigurationData* UDisplayClusterConfigurationData::CreateNewCon
 
 	return NewConfigData;
 }
+
+#if WITH_EDITOR
+void UDisplayClusterConfigurationData::PostEditChangeChainProperty(struct FPropertyChangedChainEvent& PropertyChangedEvent)
+{
+	auto ChainContainsProperty = [&PropertyChangedEvent](const FName& InPropertyName)
+	{
+		TDoubleLinkedList<FProperty*>::TDoubleLinkedListNode* CurrentNode = PropertyChangedEvent.PropertyChain.GetActiveNode();
+		while (CurrentNode)
+		{
+			if (FProperty* Property = CurrentNode->GetValue())
+			{
+				if (Property->GetFName() == InPropertyName)
+				{
+					return  true;
+				}
+			}
+
+			CurrentNode = CurrentNode->GetPrevNode();
+		}
+
+		return false;
+	};
+	
+	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
+	if (PropertyName == GET_MEMBER_NAME_CHECKED(FDisplayClusterConfigurationUpscalerSettings, MethodName)
+		&& ChainContainsProperty(GET_MEMBER_NAME_CHECKED(FDisplayClusterConfigurationICVFX_StageSettings, OuterViewportUpscalerSettings)))
+	{
+		Modify();
+		
+		// All viewport upscaling methods should match the global outer viewport upscaling method
+		for (TTuple<FString, TObjectPtr<UDisplayClusterConfigurationClusterNode>>& Node : Cluster->Nodes)
+		{
+			for (TTuple<FString, TObjectPtr<UDisplayClusterConfigurationViewport>>& Viewport : Node.Value->Viewports)
+			{
+				Viewport.Value->Modify();
+				
+				Viewport.Value->RenderSettings.UpscalerSettings.MethodName = StageSettings.OuterViewportUpscalerSettings.MethodName;
+				Viewport.Value->RenderSettings.UpscalerSettings.EditingData = StageSettings.OuterViewportUpscalerSettings.EditingData;
+				Viewport.Value->RenderSettings.UpscalerSettings.ParameterOverrideGuids.Empty();
+			}
+		}
+	}
+	else if (ChainContainsProperty(GET_MEMBER_NAME_CHECKED(FDisplayClusterConfigurationUpscalerSettings, EditingData))
+		&& ChainContainsProperty(GET_MEMBER_NAME_CHECKED(FDisplayClusterConfigurationICVFX_StageSettings, OuterViewportUpscalerSettings)))
+	{
+		Modify();
+		
+		// A property in the upscaler settings property bag has changed. Propagate the global property bag values to the viewports, considering viewport overrides
+		for (TTuple<FString, TObjectPtr<UDisplayClusterConfigurationClusterNode>>& Node : Cluster->Nodes)
+		{
+			for (TTuple<FString, TObjectPtr<UDisplayClusterConfigurationViewport>>& Viewport : Node.Value->Viewports)
+			{
+				Viewport.Value->Modify();
+				
+				Viewport.Value->RenderSettings.UpscalerSettings.EditingData.MigrateToNewBagInstanceWithOverrides(
+					StageSettings.OuterViewportUpscalerSettings.EditingData,
+					Viewport.Value->RenderSettings.UpscalerSettings.ParameterOverrideGuids);
+			}
+		}
+	}
+	
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+}
+#endif

@@ -23,14 +23,20 @@ public:
 	/** Toggles hiding all manipulators on active control rig in the viewport */
 	TSharedPtr< FUICommandInfo > ToggleManipulators;
 
+	/** Toggles hiding all manipulators belonging to the selected module on active control rig in the viewport */
+    TSharedPtr< FUICommandInfo > ToggleModuleManipulators;
+
 	/** Toggles hiding all manipulators on all control rigs in the viewport */
 	TSharedPtr< FUICommandInfo > ToggleAllManipulators;
 
-	/** Drag Anim Slider Tool*/
-	TSharedPtr< FUICommandInfo > DragAnimSliderTool;
+	/** Toggles show controls as an overlay in the viewport */
+	TSharedPtr< FUICommandInfo > ToggleControlsAsOverlay;
 
-	/**  Change current Anim Slider Tool */
-	TSharedPtr< FUICommandInfo > ChangeAnimSliderTool;
+	/** Invert Transforms and channels to Rest Pose */
+	TSharedPtr< FUICommandInfo > InvertTransformsAndChannels;
+
+	/** Invert All Transforms and channels  to Rest Pose */
+	TSharedPtr< FUICommandInfo > InvertAllTransformsAndChannels;
 
 	/** Invert Transforms to Rest Pose */
 	TSharedPtr< FUICommandInfo > InvertTransforms;
@@ -64,6 +70,38 @@ public:
 
 	/** Sets Passthrough Key on selected anim layers */
 	TSharedPtr< FUICommandInfo > SetAnimLayerPassthroughKey;
+
+	/** Select mirrored Controls on current selection*/
+	TSharedPtr< FUICommandInfo > SelectMirroredControls;
+
+	/** Select mirrored Controls on current selection, keeping current selection*/
+	TSharedPtr< FUICommandInfo > AddMirroredControlsToSelection;
+
+	/** Put selected Controls to mirrored Pose*/
+	TSharedPtr< FUICommandInfo > MirrorSelectedControls;
+
+	/** Put unselected Controls to mirrored selected Controls*/
+	TSharedPtr< FUICommandInfo > MirrorUnselectedControls;
+
+	/** Select all Controls*/
+	TSharedPtr< FUICommandInfo > SelectAllControls;
+
+	/** Save a pose of selected Controls*/
+	TSharedPtr< FUICommandInfo > SavePose;
+
+	/** Select Controls in saved Pose*/
+	TSharedPtr< FUICommandInfo > SelectPose;
+
+	/** Paste saved Pose */
+	TSharedPtr< FUICommandInfo > PastePose;
+
+	/** Select Controls in saved Pose*/
+	TSharedPtr< FUICommandInfo > SelectMirrorPose;
+
+	/** Paste saved mirror Pose */
+	TSharedPtr< FUICommandInfo > PasteMirrorPose;
+
+
 
 	/** Opens up the space picker widget */
 	TSharedPtr< FUICommandInfo > OpenSpacePickerWidget;

@@ -11,9 +11,6 @@
 #include "Internationalization/Text.h"
 #include "Logging/LogMacros.h"
 #include "Logging/LogVerbosity.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Misc/ConfigCacheIni.h"
-#endif
 #include "Misc/EnumClassFlags.h"
 #include "Misc/Optional.h"
 #include "Templates/SharedPointer.h"
@@ -38,7 +35,11 @@ struct FInstallBundleProgress
 
 	EInstallBundlePauseFlags PauseFlags = EInstallBundlePauseFlags::None;
 
-	float Install_Percent = 0;
+	float BackgroundDownload_Percent = 0;
+	float InstallOnly_Percent = 0;
+	float Install_Percent = 0; // Download and Install progress combined
+	
+	TArray<FBuildInstallerStat> Stats; // Used for additional information about the install
 
 	float Finishing_Percent = 0;
 };
@@ -49,6 +50,7 @@ struct FInstallBundleRequestResultInfo
 	EInstallBundleResult Result = EInstallBundleResult::OK;
 	bool bIsStartup = false;
 	bool bContainsChunks = false;
+	bool bContainsIoStoreOnDemand = false;
 	bool bContentWasInstalled = false;
 
 	// Currently, these just forward BPT Error info
@@ -138,7 +140,7 @@ public:
 	virtual FDelegateHandle PushInitErrorCallback(FInstallBundleManagerInitErrorHandler Callback) = 0;
 	virtual void PopInitErrorCallback() = 0;
 	virtual void PopInitErrorCallback(FDelegateHandle Handle) = 0;
-	virtual void PopInitErrorCallback(const void* InUserObject) = 0;
+	virtual void PopInitErrorCallback(FDelegateUserObjectConst InUserObject) = 0;
 
 	virtual EInstallBundleManagerInitState GetInitState() const = 0;
 
@@ -165,14 +167,23 @@ public:
 	INSTALLBUNDLEMANAGER_API EInstallBundleResult FlushCache(FInstallBundleManagerFlushCacheCompleteDelegate Callback, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging);
 	virtual EInstallBundleResult FlushCache(FInstallBundleSourceOrCache SourceOrCache, FInstallBundleManagerFlushCacheCompleteDelegate Callback, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) = 0;
 
-	virtual TArray<FInstallBundleCacheStats> GetCacheStats(EInstallBundleCacheDumpToLog DumpToLog = EInstallBundleCacheDumpToLog::None, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) = 0;
-	virtual TOptional<FInstallBundleCacheStats> GetCacheStats(FInstallBundleSourceOrCache SourceOrCache, EInstallBundleCacheDumpToLog DumpToLog = EInstallBundleCacheDumpToLog::None, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) = 0;
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.7, "Use overload with EInstallBundleCacheStatsFlags")
+	INSTALLBUNDLEMANAGER_API virtual TArray<FInstallBundleCacheStats> GetCacheStats(EInstallBundleCacheDumpToLog DumpToLog, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging);
+	UE_DEPRECATED(5.7, "Use overload with EInstallBundleCacheStatsFlags")
+	INSTALLBUNDLEMANAGER_API virtual TOptional<FInstallBundleCacheStats> GetCacheStats(FInstallBundleSourceOrCache SourceOrCache, EInstallBundleCacheDumpToLog DumpToLog, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	virtual TArray<FInstallBundleCacheStats> GetCacheStats(EInstallBundleCacheStatsFlags Flags = EInstallBundleCacheStatsFlags::None, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) = 0;
+	virtual TOptional<FInstallBundleCacheStats> GetCacheStats(FInstallBundleSourceOrCache SourceOrCache, EInstallBundleCacheStatsFlags Flags = EInstallBundleCacheStatsFlags::None, ELogVerbosity::Type LogVerbosityOverride = ELogVerbosity::NoLogging) = 0;
 
 	INSTALLBUNDLEMANAGER_API void RequestRemoveContentOnNextInit(FName RemoveName, TArrayView<const FName> KeepNames = TArrayView<const FName>());
 	virtual void RequestRemoveContentOnNextInit(TArrayView<const FName> RemoveNames, TArrayView<const FName> KeepNames = TArrayView<const FName>()) = 0;
 
 	INSTALLBUNDLEMANAGER_API void CancelRequestRemoveContentOnNextInit(FName BundleName);
 	virtual void CancelRequestRemoveContentOnNextInit(TArrayView<const FName> BundleNames) = 0;
+
+	virtual TArray<FName> GetRequestedRemoveContentOnNextInit() const = 0;
 
 	INSTALLBUNDLEMANAGER_API void CancelUpdateContent(FName BundleName);
 	virtual void CancelUpdateContent(TArrayView<const FName> BundleNames) = 0;
@@ -191,6 +202,14 @@ public:
 	INSTALLBUNDLEMANAGER_API void UpdateContentRequestFlags(FName BundleName, EInstallBundleRequestFlags AddFlags, EInstallBundleRequestFlags RemoveFlags);
 	virtual void UpdateContentRequestFlags(TArrayView<const FName> BundleNames, EInstallBundleRequestFlags AddFlags, EInstallBundleRequestFlags RemoveFlags) = 0;
 	virtual void SetCellularPreference(int32 Value) = 0;
+	// Unblocks any pending downloads that are waiting for opting into using cellular data.
+	// Semantic wrapper until we get a better API. 
+	virtual void UnblockAnyDownloadsWaitingForCellularOptIn()
+	{
+		// Some platforms like Android clears cellular preference internally after some time,
+		// we need to constantly set it per request to unblock any pending downloads.
+		SetCellularPreference(1);
+	}
 
 	virtual void SetCacheSize(FName CacheName, uint64 CacheSize) = 0;
 
@@ -211,5 +230,7 @@ public:
 #if !UE_BUILD_SHIPPING
 	virtual void GetDebugText(TArray<FString>& Output) {}
 #endif
+
+	virtual bool HasEverUpdatedContent() const { return true; }
 };
 

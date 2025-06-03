@@ -77,10 +77,18 @@ namespace EPropertyNodeFlags
 
 	inline const Type	ShouldShowInViewport			= 1 << 25;	/** true if the property should be shown in the viewport context menu */
 
-// HAZE FIX(LV): Runtime generated classes (angelscript)
-	inline const Type	NoCacheAddress					= 1 << 26;
-// END HAZE FIX
+	inline const Type   ResolveInstanceDataObjects      = 1 << 26;  /** Object properties will resolve to the instance data objects if they exist */
 
+	inline const Type   SupportsDynamicInstancing 		= 1 << 27;  /** This property could be point to a reference, an instance or null */
+	
+	inline const Type   DynamicInstance					= 1 << 28;  /** This property is pointing to an instance object.
+																		Convenience and optimization without requiring inspecting the outer of the child Objects
+																		*/
+
+// HAZE FIX(LV): Runtime generated classes (angelscript)
+	inline const Type	NoCacheAddress					= 1 << 29;
+// END HAZE FIX
+	
 	inline const Type 	NoFlags							= 0;
 
 };
@@ -243,6 +251,9 @@ struct FPropertyNodeInitParams
 	bool bCreateCategoryNodes;
 	/** Whether or not to create nodes for properties marked CPF_DisableEditOnInstance */
 	bool bCreateDisableEditOnInstanceNodes;
+	/** Resolve Objects to their IDOs */
+	bool bResolveInstanceDataObjects;
+	
 	/** Whether or not this property is sparse data */
 	EIsSparseDataProperty IsSparseProperty;
 
@@ -255,6 +266,7 @@ struct FPropertyNodeInitParams
 		, bForceHiddenPropertyVisibility( false )
 		, bCreateCategoryNodes( true )
 		, bCreateDisableEditOnInstanceNodes( true )
+		, bResolveInstanceDataObjects(false)
 		, IsSparseProperty( EIsSparseDataProperty::Inherit )
 	{}
 };
@@ -396,6 +408,11 @@ public:
 	 * For derived windows to be able to add their nodes to the child array
 	 */
 	void AddChildNode(TSharedPtr<FPropertyNode> InNode);
+
+	/**
+	 * Destroys all child nodes under this node
+	 */
+	void RemoveAllChildNodes();
 
 	/**
 	 * Clears cached read address data
@@ -1033,6 +1050,11 @@ public:
 	bool ParentOrSelfHasMetaData(const FName& MetaDataKey) const;
 
 	/**
+	 * Gets the property we should use to read meta-data
+	 */
+	FProperty* GetMetaDataProperty();
+
+	/**
 	 * Invalidates the cached state of this node in all children;
 	 */
 	void InvalidateCachedState();
@@ -1103,23 +1125,6 @@ public:
 	 * Sets bIsDestroyed on all nodes within the hierarchy
 	 */
 	void MarkDestroyedRecursive();
-
-	TSharedPtr<FPropertyNode>& GetOptionalValueNode() { return OptionalValueNode; }
-
-	/**
-	 * Interface function for getting an optionals ValueNode (May construct it if needed).
-	 * @return The optional's value OR null if this is a non-optional/unset-optional.
-	 * 
-	 * Note: This is currently the only method by which an optional's Value FPropertyNode is created (If you change this please update this documentation).
-	 */
-	virtual TSharedPtr<FPropertyNode>& GetOrCreateOptionalValueNode() { return OptionalValueNode; }
-
-	virtual bool IsOptionalValueNode() 
-	{ 
-		return ParentNodeWeakPtr.IsValid() 
-			&& ParentNodeWeakPtr.Pin()->GetOptionalValueNode().IsValid()
-			&& ParentNodeWeakPtr.Pin()->GetOptionalValueNode().Get() == this;
-	}
 
 	TSharedRef<FEditPropertyChain> BuildPropertyChain( FProperty* PropertyAboutToChange ) const;
 	
@@ -1232,9 +1237,6 @@ protected:
 
 	/**	The property node, if any, that serves as the key value for this node */
 	TSharedPtr<FPropertyNode> PropertyKeyNode;
-
-	/**	The property node, if any, is this nodes optional value */
-	TSharedPtr<FPropertyNode> OptionalValueNode;
 
 	/** Cached read addresses for this property node */
 	mutable FReadAddressListData CachedReadAddresses;

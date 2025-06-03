@@ -15,6 +15,7 @@
 #include "Engine/SkinnedAssetCommon.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/Material.h"
+#include "Misc/MessageDialog.h"
 
 #define LOCTEXT_NAMESPACE "MLDeformerMorphModelDetails"
 
@@ -37,7 +38,7 @@ namespace UE::MLDeformer
 	void FMLDeformerMorphModelDetails::CreateCategories()
 	{
 		FMLDeformerGeomCacheModelDetails::CreateCategories();
-		MorphTargetCategoryBuilder = &DetailLayoutBuilder->EditCategory("Morph Targets", FText::GetEmpty(), ECategoryPriority::Important);
+		MorphTargetCategoryBuilder = &DetailLayoutBuilder->EditCategory("Morph Targets", FText::GetEmpty(), ECategoryPriority::Default);
 	}
 
 	bool FMLDeformerMorphModelDetails::ShouldShowShadingError() const
@@ -174,7 +175,7 @@ namespace UE::MLDeformer
 
 		MorphTargetCategoryBuilder->AddProperty(DetailLayoutBuilder->GetProperty(UMLDeformerMorphModel::GetIncludeMorphTargetNormalsPropertyName(), UMLDeformerMorphModel::StaticClass()));
 
-		IDetailGroup& CompressionGroup = MorphTargetCategoryBuilder->AddGroup("Compression", LOCTEXT("MorphCompressionGroupLabel", "Compression"), false, true);
+		IDetailGroup& CompressionGroup = MorphTargetCategoryBuilder->AddGroup("Compression", LOCTEXT("MorphCompressionGroupLabel", "Compression"), false, false);
 		CompressionGroup.AddPropertyRow(DetailLayoutBuilder->GetProperty(UMLDeformerMorphModel::GetMorphDeltaZeroThresholdPropertyName(), UMLDeformerMorphModel::StaticClass()));
 		CompressionGroup.AddPropertyRow(DetailLayoutBuilder->GetProperty(UMLDeformerMorphModel::GetMorphCompressionLevelPropertyName(), UMLDeformerMorphModel::StaticClass()));
 
@@ -231,9 +232,25 @@ namespace UE::MLDeformer
 					.IsEnabled_Lambda([this]() { return MorphModel && !MorphModel->GetMorphTargetDeltas().IsEmpty(); })
 					.OnClicked_Lambda([this]() -> FReply
 					{
-						if (MorphModel)
+						const EAppReturnType::Type Result = FMessageDialog::Open(
+							EAppMsgType::YesNo,
+							LOCTEXT("FinalizeMorphsWarningMessage",
+									"This will remove the raw uncompressed trained morph target deltas, just like when cooking the asset. "
+									"Doing this will make the uncooked asset that you submit to source control a lot smaller.\n\n"
+									"However, after doing this, changing settings in the morph target category will not have an effect until "
+									"you retrain the model again. It does not impact how the deformation performs at runtime.\n\n"
+									"If you proceed, you cannot undo this operation. To get the uncompressed deltas back you have to train the "
+									"model again.\n"
+									"\n"
+									"Would you like to continue?"),
+							LOCTEXT("FinalizeMorphsWarningDialogTitle", "Finalize morph targets?"));
+
+						if (Result == EAppReturnType::Yes)
 						{
-							MorphModel->FinalizeMorphTargets();
+							if (MorphModel)
+							{
+								MorphModel->FinalizeMorphTargets();
+							}
 						}
 						return FReply::Handled();
 					})

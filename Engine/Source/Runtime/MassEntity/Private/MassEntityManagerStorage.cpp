@@ -1,8 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MassEntityManagerStorage.h"
-
 #include "MassEntityManagerConstants.h"
+#include "MassEntityHandle.h"
 #include "MassEntityTypes.h"
 #include "Templates/SharedPointer.h"
 
@@ -93,6 +93,12 @@ namespace UE::Mass
 		return Entities.IsValidIndex(Index);
 	}
 
+	bool FSingleThreadedEntityStorage::IsValidHandle(FMassEntityHandle EntityHandle) const
+	{
+		return Entities.IsValidIndex(EntityHandle.Index)
+			&& Entities[EntityHandle.Index].SerialNumber == EntityHandle.SerialNumber;
+	}
+
 	SIZE_T FSingleThreadedEntityStorage::GetAllocatedSize() const
 	{
 		return Entities.GetAllocatedSize() + EntityFreeIndexList.GetAllocatedSize();
@@ -105,6 +111,7 @@ namespace UE::Mass
 
 	FMassEntityHandle FSingleThreadedEntityStorage::AcquireOne()
 	{
+		LLM_SCOPE_BYNAME(TEXT("Mass/SingleThreadedStorage"));
 		const int32 SerialNumber = SerialNumberGenerator.fetch_add(1);
 		const int32 Index = (EntityFreeIndexList.Num() > 0) ? EntityFreeIndexList.Pop(EAllowShrinking::No) : Entities.Add();
 		Entities[Index].SerialNumber = SerialNumber;
@@ -117,6 +124,7 @@ namespace UE::Mass
 
 	int32 FSingleThreadedEntityStorage::Acquire(TArrayView<FMassEntityHandle> OutEntityHandles)
 	{
+		LLM_SCOPE_BYNAME(TEXT("Mass/SingleThreadedStorage"));
 		const int32 NumToAdd = OutEntityHandles.Num();
 
 		const int32 SerialNumber = SerialNumberGenerator.fetch_add(1);
@@ -156,6 +164,7 @@ namespace UE::Mass
 
 	int32 FSingleThreadedEntityStorage::Release(TConstArrayView<FMassEntityHandle> Handles)
 	{
+		LLM_SCOPE_BYNAME(TEXT("Mass/SingleThreadedStorage"));
 		int DeallocateCount = 0;
 
 		EntityFreeIndexList.Reserve(EntityFreeIndexList.Num() + Handles.Num());
@@ -181,6 +190,7 @@ namespace UE::Mass
 
 	int32 FSingleThreadedEntityStorage::ForceRelease(TConstArrayView<FMassEntityHandle> Handles)
 	{
+		LLM_SCOPE_BYNAME(TEXT("Mass/SingleThreadedStorage"));
 		EntityFreeIndexList.Reserve(EntityFreeIndexList.Num() + Handles.Num());
 		for (const FMassEntityHandle& Handle : Handles)
 		{
@@ -229,6 +239,7 @@ namespace UE::Mass
 
 	void FConcurrentEntityStorage::Initialize(const FMassEntityManager_InitParams_Concurrent& InInitializationParams)
 	{
+		LLM_SCOPE_BYNAME(TEXT("Mass/ConcurrentStorage"));
 		// Compute number of pages required
 		check(FMath::IsPowerOfTwo(InInitializationParams.MaxEntitiesPerPage));
 		check(FMath::IsPowerOfTwo(InInitializationParams.MaxEntityCount));
@@ -322,6 +333,12 @@ namespace UE::Mass
 		return false;
 	}
 
+	bool FConcurrentEntityStorage::IsValidHandle(FMassEntityHandle EntityHandle) const
+	{
+		return IsValidIndex(EntityHandle.Index)
+			&& LookupEntity(EntityHandle.Index).GetSerialNumber() == EntityHandle.SerialNumber;
+	}
+
 	SIZE_T FConcurrentEntityStorage::GetAllocatedSize() const
 	{
 		const SIZE_T EntityFreeListSizeBytes = EntityFreeIndexList.GetAllocatedSize();
@@ -345,6 +362,7 @@ namespace UE::Mass
 
 	bool FConcurrentEntityStorage::AddPage()
 	{
+		LLM_SCOPE_BYNAME(TEXT("Mass/ConcurrentStorage"));
 		check(FreeListMutex.IsLocked());
 		UE::TUniqueLock PageAllocateLock(PageAllocateMutex);
 
@@ -412,6 +430,8 @@ namespace UE::Mass
 			}
 
 			EntityIndex = EntityFreeIndexList.Pop(EAllowShrinking::No);
+
+			++EntityCount;
 		}
 
 		FEntityData& EntityData = LookupEntity(EntityIndex);
@@ -422,8 +442,6 @@ namespace UE::Mass
 		EntityData.bIsAllocated = 1;
 		int32 SerialNumber = EntityData.GetSerialNumber();
 
-		EntityCount.fetch_add(1llu);
-	
 		FMassEntityHandle Handle;
 		Handle.SerialNumber = SerialNumber;
 		Handle.Index = EntityIndex;
@@ -468,16 +486,16 @@ namespace UE::Mass
 			}
 			
 			CountAdded += CountToProcess;
+			EntityCount += CountToProcess;
 			CountLeft -= CountToProcess;
 		}
-
-		EntityCount.fetch_add(CountAdded);
 
 		return CountAdded;
 	}
 
 	int32 FConcurrentEntityStorage::Release(TConstArrayView<FMassEntityHandle> Handles)
 	{
+		LLM_SCOPE_BYNAME(TEXT("Mass/ConcurrentStorage"));
 		int32 DeallocateCount = 0;
 	
 		int32 BeginHandlesIndexToFree = 0;
@@ -526,7 +544,10 @@ namespace UE::Mass
 		// Free any remaining handles
 		FreeRunOfHandles();
 
-		EntityCount.fetch_sub(DeallocateCount);
+		{
+			UE::TUniqueLock FreeListLock(FreeListMutex);
+			EntityCount -= DeallocateCount;
+		}
 	
 		return DeallocateCount;
 	}
@@ -538,6 +559,7 @@ namespace UE::Mass
 
 	int32 FConcurrentEntityStorage::ForceRelease(TConstArrayView<FMassEntityHandle> Handles)
 	{
+		LLM_SCOPE_BYNAME(TEXT("Mass/ConcurrentStorage"));
 		// ForceRelease assumes the caller knows all handles are allocated
 		// no need to have complexity of tracking "runs" of handles 
 		for (const FMassEntityHandle& Handle : Handles)
@@ -556,10 +578,10 @@ namespace UE::Mass
 			{
 				EntityFreeIndexList.Add(Handle.Index);
 			}
+
+			EntityCount -= Handles.Num();
 		}
 
-		EntityCount.fetch_sub(Handles.Num());
-	
 		return Handles.Num();
 	}
 

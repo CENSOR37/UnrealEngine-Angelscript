@@ -5,6 +5,8 @@
 #include "PCGContext.h"
 #include "Data/PCGSplineData.h"
 
+#include "UObject/FortniteMainBranchObjectVersion.h"
+
 #define LOCTEXT_NAMESPACE "PCGSplineDirectionElement"
 
 namespace PCGSplineDirection
@@ -13,35 +15,49 @@ namespace PCGSplineDirection
 	{
 		check(InputSplineData);
 
-		double CumulativeAngle = 0.0;
-		int NumPoints = InputSplineData->SplineStruct.SplineCurves.Position.Points.Num();
-		if (!InputSplineData->IsClosed())
+		double CumulativeArea = 0.0;
+		const int NumPoints = InputSplineData->SplineStruct.GetSplinePointsPosition().Points.Num();
+
+		if (NumPoints <= 1)
 		{
-			NumPoints--;
+			return true;
 		}
 
-		for (int32 Index = 0; Index < NumPoints; ++Index)
+		if (NumPoints == 2)
 		{
-			FVector ArriveTangent{}, LeaveTangent{};
-
-			InputSplineData->GetTangentsAtSegmentStart(Index, ArriveTangent, LeaveTangent);
+			FVector ArriveTangent{}, LeaveTangent{}, DummyTangent;
+			InputSplineData->GetTangentsAtSegmentStart(0, DummyTangent, LeaveTangent);
+			InputSplineData->GetTangentsAtSegmentStart(1, ArriveTangent, DummyTangent);
 			const double CrossProduct = (ArriveTangent.X * LeaveTangent.Y - ArriveTangent.Y * LeaveTangent.X);
-			const double AbsAngle = FMath::Acos(ArriveTangent.CosineAngle2D(LeaveTangent));
-			const double Angle = FMath::Sign(CrossProduct) * AbsAngle;
-
-			CumulativeAngle += Angle;
+			return CrossProduct <= 0;
 		}
 
-		return CumulativeAngle <= 0;
+		// Shoelace formula - https://en.wikipedia.org/wiki/Shoelace_formula.
+		// It's not clear the algorithm gives the right answer if we consider the spline not closed, so always consider the spline is
+		// closed for this.
+		int NumIter = NumPoints;
+
+		for (int32 Index = 0; Index < NumIter; ++Index)
+		{
+			const FVector& ThisPoint = InputSplineData->SplineStruct.GetSplinePointsPosition().Points[Index % NumPoints].OutVal;
+			const FVector& NextPoint = InputSplineData->SplineStruct.GetSplinePointsPosition().Points[(Index + 1) % NumPoints].OutVal;
+
+			const double CrossProduct = (NextPoint.X * ThisPoint.Y - ThisPoint.X * NextPoint.Y);
+
+			CumulativeArea += CrossProduct;
+		}
+
+		return CumulativeArea <= 0;
 	}
 
 	UPCGSplineData* Reverse(const UPCGSplineData* InputSplineData, FPCGContext* Context)
 	{
 		check(InputSplineData);
 
-		const FInterpCurveVector& ControlPointsPosition = InputSplineData->SplineStruct.SplineCurves.Position;
-		const FInterpCurveQuat& ControlPointsRotation = InputSplineData->SplineStruct.SplineCurves.Rotation;
-		const FInterpCurveVector& ControlPointsScale = InputSplineData->SplineStruct.SplineCurves.Scale;
+		const FInterpCurveVector& ControlPointsPosition = InputSplineData->SplineStruct.GetSplinePointsPosition();
+		const FInterpCurveQuat& ControlPointsRotation = InputSplineData->SplineStruct.GetSplinePointsRotation();
+		const FInterpCurveVector& ControlPointsScale = InputSplineData->SplineStruct.GetSplinePointsScale();
+		TArray<PCGMetadataEntryKey> ControlPointKeys(InputSplineData->SplineStruct.GetConstControlPointsEntryKeys());
 
 		TArray<FSplinePoint> NewControlPoints;
 		NewControlPoints.Reserve(ControlPointsPosition.Points.Num());
@@ -66,10 +82,23 @@ namespace PCGSplineDirection
 
 		UPCGSplineData* NewSplineData = FPCGContext::NewObject_AnyThread<UPCGSplineData>(Context);
 		NewSplineData->InitializeFromData(InputSplineData);
-		NewSplineData->Initialize(NewControlPoints, InputSplineData->IsClosed(), InputSplineData->GetTransform());
+		NewSplineData->Initialize(NewControlPoints, InputSplineData->IsClosed(), InputSplineData->GetTransform(), std::move(ControlPointKeys));
 
 		return NewSplineData;
 	}
+}
+
+void UPCGReverseSplineSettings::PostLoad()
+{
+	Super::PostLoad();
+	
+#if WITH_EDITOR
+	// UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID) is located in parent class UPCGSettings::Serialize
+	if (GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::PCGSplineDirectionClockwiseFix)
+	{
+		bFlipClockwiseComputationResult = true;
+	}
+#endif // WITH_EDITOR
 }
 
 #if WITH_EDITOR
@@ -133,6 +162,9 @@ bool FPCGSplineDirectionElement::ExecuteInternal(FPCGContext* InContext) const
 	const UPCGReverseSplineSettings* Settings = InContext->GetInputSettings<UPCGReverseSplineSettings>();
 	check(Settings);
 
+	// Only warn for the deprecated algorithm once.
+	bool bHasWarned = false;
+
 	for (const FPCGTaggedData& InputData : InContext->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel))
 	{
 		FPCGTaggedData& Output = InContext->OutputData.TaggedData.Emplace_GetRef(InputData);
@@ -144,18 +176,22 @@ bool FPCGSplineDirectionElement::ExecuteInternal(FPCGContext* InContext) const
 		}
 
 		bool bShouldReverse = true;
-		switch (Settings->Operation)
+
+		if (Settings->Operation == EPCGReverseSplineOperation::ForceClockwise || Settings->Operation == EPCGReverseSplineOperation::ForceCounterClockwise)
 		{
-		case EPCGReverseSplineOperation::ForceClockwise:
-			bShouldReverse = !PCGSplineDirection::IsClockwiseXY(InputSplineData);
-			break;
-		case EPCGReverseSplineOperation::ForceCounterClockwise:
-			bShouldReverse = PCGSplineDirection::IsClockwiseXY(InputSplineData);
-			break;
-		case EPCGReverseSplineOperation::Reverse:
-			bShouldReverse = true;
-			break;
-		default:
+			bShouldReverse = PCGSplineDirection::IsClockwiseXY(InputSplineData) != (Settings->Operation == EPCGReverseSplineOperation::ForceClockwise);
+			if (Settings->bFlipClockwiseComputationResult)
+			{
+				bShouldReverse = !bShouldReverse;
+				if (!bHasWarned)
+				{
+					PCGLog::LogWarningOnGraph(LOCTEXT("WarningUpdateClockwiseAlgorithm", "The clockwise detecting algorithm has been updated. Replace with a new copy of the node to remove this warning."), InContext);
+					bHasWarned = true;
+				}
+			}
+		}
+		else if (Settings->Operation != EPCGReverseSplineOperation::Reverse)
+		{
 			PCGLog::LogErrorOnGraph(LOCTEXT("InvalidOperation", "Invalid operation enum value"), InContext);
 			return true;
 		}

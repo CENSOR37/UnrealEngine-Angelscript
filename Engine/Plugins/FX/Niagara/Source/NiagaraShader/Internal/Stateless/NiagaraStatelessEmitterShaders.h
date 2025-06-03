@@ -36,6 +36,7 @@ namespace NiagaraStateless
 			ADD_STATELESS_MODULE(FMeshIndexModule_ShaderParameters)
 			ADD_STATELESS_MODULE(FMeshRotationRateModule_ShaderParameters)
 			ADD_STATELESS_MODULE(FScaleColorModule_ShaderParameters)
+			ADD_STATELESS_MODULE(FScaleRibbonWidthModule_ShaderParameters)
 			ADD_STATELESS_MODULE(FScaleSpriteSizeModule_ShaderParameters)
 			ADD_STATELESS_MODULE(FScaleSpriteSizeBySpeedModule_ShaderParameters)
 			ADD_STATELESS_MODULE(FScaleMeshSizeModule_ShaderParameters)
@@ -44,7 +45,8 @@ namespace NiagaraStateless
 			ADD_STATELESS_MODULE(FSpriteRotationRateModule_ShaderParameters)
 			ADD_STATELESS_MODULE(FSubUVAnimationModule_ShaderParameters)
 
-			SHADER_PARAMETER(int, Permutation_UniqueIDComponent)
+			SHADER_PARAMETER(int, Permutation_UniqueIndexComponent)
+			SHADER_PARAMETER(int, Permutation_MaterialRandomComponent)
 			SHADER_PARAMETER(int, Permutation_PositionComponent)
 			SHADER_PARAMETER(int, Permutation_CameraOffsetComponent)
 			SHADER_PARAMETER(int, Permutation_ColorComponent)
@@ -70,38 +72,6 @@ namespace NiagaraStateless
 			SHADER_PARAMETER(int, Permutation_PreviousSpriteSizeComponent)
 			SHADER_PARAMETER(int, Permutation_PreviousSpriteFacingComponent)
 			SHADER_PARAMETER(int, Permutation_PreviousSpriteAlignmentComponent)
-			SHADER_PARAMETER(int, Permutation_PreviousSpriteRotationComponent)
-			SHADER_PARAMETER(int, Permutation_PreviousVelocityComponent)
-		END_SHADER_PARAMETER_STRUCT()
-	};
-
-	class FSimulationShaderExample1CS : public FSimulationShader
-	{
-	public:
-		DECLARE_EXPORTED_GLOBAL_SHADER(FSimulationShaderExample1CS, NIAGARASHADER_API);
-		SHADER_USE_PARAMETER_STRUCT(FSimulationShaderExample1CS, FSimulationShader);
-
-		BEGIN_SHADER_PARAMETER_STRUCT(FParameters, NIAGARASHADER_API)
-			SHADER_PARAMETER_STRUCT_INCLUDE(FCommonShaderParameters, CommonParameters)
-			ADD_STATELESS_MODULE(FInitializeParticleModule_ShaderParameters)
-			ADD_STATELESS_MODULE(FShapeLocationModule_ShaderParameters)
-			ADD_STATELESS_MODULE(FScaleColorModule_ShaderParameters)
-			ADD_STATELESS_MODULE(FScaleSpriteSizeModule_ShaderParameters)
-			ADD_STATELESS_MODULE(FRotateAroundPointModule_ShaderParameters)
-			ADD_STATELESS_MODULE(FSolveVelocitiesAndForcesModule_ShaderParameters)
-
-			SHADER_PARAMETER(int, Permutation_UniqueIDComponent)
-			SHADER_PARAMETER(int, Permutation_PositionComponent)
-			SHADER_PARAMETER(int, Permutation_ColorComponent)
-			SHADER_PARAMETER(int, Permutation_ScaleComponent)
-			SHADER_PARAMETER(int, Permutation_RibbonWidthComponent)
-			SHADER_PARAMETER(int, Permutation_SpriteSizeComponent)
-			SHADER_PARAMETER(int, Permutation_SpriteRotationComponent)
-			SHADER_PARAMETER(int, Permutation_VelocityComponent)
-			SHADER_PARAMETER(int, Permutation_PreviousPositionComponent)
-			SHADER_PARAMETER(int, Permutation_PreviousRibbonWidthComponent)
-			SHADER_PARAMETER(int, Permutation_PreviousScaleComponent)
-			SHADER_PARAMETER(int, Permutation_PreviousSpriteSizeComponent)
 			SHADER_PARAMETER(int, Permutation_PreviousSpriteRotationComponent)
 			SHADER_PARAMETER(int, Permutation_PreviousVelocityComponent)
 		END_SHADER_PARAMETER_STRUCT()

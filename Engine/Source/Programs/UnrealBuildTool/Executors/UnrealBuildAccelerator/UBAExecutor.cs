@@ -1,5 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using EpicGames.Core;
+using EpicGames.Horde.Projects;
+using EpicGames.UBA;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -10,9 +14,6 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
-using EpicGames.Core;
-using EpicGames.UBA;
-using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
 using UnrealBuildTool.Artifacts;
 
@@ -26,7 +27,8 @@ namespace UnrealBuildTool
 		public IServer? Server { get; private set; }
 		ISessionServer? _session;
 		object _sessionLock = new();
-		ICacheClient? _cacheClient;
+		IEnumerable<UnrealBuildAcceleratorCacheConfig> _cacheConfigs = [];
+		Dictionary<UnrealBuildAcceleratorCacheConfig, ICacheClient> _cacheClients = [];
 		EpicGames.UBA.ILogger? _ubaLogger;
 		readonly List<IUBAAgentCoordinator> _agentCoordinators = new();
 		DirectoryReference? _rootDirRef;
@@ -56,6 +58,8 @@ namespace UnrealBuildTool
 		// Tracking for all actions processed remotely
 		int _remoteProcessedActions = 0;
 
+		int _cacheableActionsLeft = 0;
+
 		// Tracking for remote connection mode
 		string _remoteConnectionMode = "Local";
 
@@ -63,8 +67,11 @@ namespace UnrealBuildTool
 		{
 			if (disposing)
 			{
-				_cacheClient?.Dispose();
-				_cacheClient = null;
+				foreach (KeyValuePair<UnrealBuildAcceleratorCacheConfig, ICacheClient> item in _cacheClients)
+				{
+					item.Value.Dispose();
+				}
+				_cacheClients.Clear();
 				_session?.Dispose();
 				_session = null;
 				_threadedLogger.Dispose();
@@ -74,12 +81,17 @@ namespace UnrealBuildTool
 			base.Dispose(disposing);
 		}
 
-		public override string Name => "Unreal Build Accelerator";
+		public override string Name => !UBAConfig.bDisableRemote && _agentCoordinators.Count > 0 ? "Unreal Build Accelerator" : "Unreal Build Accelerator local";
 
 		public static new bool IsAvailable()
 		{
 			return EpicGames.UBA.Utils.IsAvailable();
 		}
+
+		public delegate void SessionCreatedDelegate(ISessionServer Session);
+
+		// Event invoked when ISessionServer is created. Can be used to for example register virtual files etc
+		public event SessionCreatedDelegate? OnSessionCreated;
 
 		public static DirectoryReference UbaBinariesDir
 		{
@@ -117,20 +129,62 @@ namespace UnrealBuildTool
 			XmlConfig.ApplyTo(UBAConfig);
 			CommandLine.ParseArguments(Environment.GetCommandLineArgs(), this, logger);
 
-			List<UBAAgentCoordinatorHorde> hordeAgentCoordinators = new();
+			bool bAnyHotReload = false;
 			foreach (TargetDescriptor targetDescriptor in targetDescriptors)
 			{
-				if (targetDescriptor.HotReloadMode != HotReloadMode.Disabled)
-					UBAConfig.bStoreObjFilesCompressed = false;
+				ConfigCache.ReadSettings(targetDescriptor.ProjectFile?.Directory, BuildHostPlatform.Current.Platform, UBAConfig);
+				bAnyHotReload = bAnyHotReload || targetDescriptor.HotReloadMode != HotReloadMode.Disabled;
 				targetDescriptor.AdditionalArguments.ApplyTo(this);
 				targetDescriptor.AdditionalArguments.ApplyTo(UBAConfig);
-				hordeAgentCoordinators.Add(new UBAAgentCoordinatorHorde(logger, UBAConfig, targetDescriptor.AdditionalArguments, targetDescriptor.ProjectFile?.Directory));
 			}
-			hordeAgentCoordinators.RemoveAll(x => !x.Enabled);
-			_remoteConnectionMode = hordeAgentCoordinators.FirstOrDefault()?.ConnectionModeString ?? "Local";
-			_agentCoordinators.AddRange(hordeAgentCoordinators.DistinctBy(x => x.Server));
 
+			// Disable cache server when using hot reload path (there would likely never be any cache hits anyway
+			if (!bAnyHotReload)
+			{
+				LoadCacheConfigs(targetDescriptors, logger);
+			}
+
+			if (UBAConfig.bUseCrypto)
+			{
+				Crypto = CreateCrypto();
+			}
+
+			_agentCoordinators.AddRange(UBAAgentCoordinatorHorde.Init(logger, this, targetDescriptors, UBAConfig, ref _remoteConnectionMode));
 			_threadedLogger = new ThreadedLogger(logger);
+		}
+
+		private void LoadCacheConfigs(IEnumerable<TargetDescriptor> targetDescriptors, Microsoft.Extensions.Logging.ILogger logger)
+		{
+			const string ProviderPrefix = "Uba.CacheProvider";
+
+			IEnumerable<string> providers = Unreal.IsBuildMachine()
+			? [.. UBAConfig.BuildMachineCacheProviders, .. UBAConfig.IniBuildMachineCacheProviders]
+			: [.. UBAConfig.CacheProviders, .. UBAConfig.IniCacheProviders];
+
+			if (!providers.Any())
+			{
+				providers = [ProviderPrefix];
+			}
+
+			List<UnrealBuildAcceleratorCacheConfig> configs = [];
+			foreach (string provider in providers.Distinct().Where(x => x.StartsWith(ProviderPrefix)))
+			{
+				foreach (TargetDescriptor targetDescriptor in targetDescriptors)
+				{
+					UnrealBuildAcceleratorCacheConfig config = new UnrealBuildAcceleratorCacheConfig();
+					if (provider == ProviderPrefix)
+					{
+						XmlConfig.ApplyTo(config);
+						CommandLine.ParseArguments(Environment.GetCommandLineArgs(), this, logger);
+					}
+					ConfigHierarchy engineIni = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, targetDescriptor.ProjectFile?.Directory, BuildHostPlatform.Current.Platform);
+					config.LoadConfigProvider(engineIni, provider);
+					targetDescriptor.AdditionalArguments.ApplyTo(config);
+					configs.Add(config);
+				}
+			}
+
+			_cacheConfigs = configs.DistinctBy(x => x.CacheServer).Where(x => !String.IsNullOrEmpty(x.CacheServer));
 		}
 
 		public void UpdateStatus(uint statusRow, uint statusColumn, string statusText, LogEntryType statusType, string? statusLink)
@@ -148,6 +202,7 @@ namespace UnrealBuildTool
 			{
 				_threadedLogger.LogInformation("  Object Compression Allowed");
 			}
+			_threadedLogger.LogDebug($"  RootDir {_rootDirRef}");
 		}
 
 		private async Task WriteActionOutputFileAsync(IEnumerable<LinkedAction> inputActions)
@@ -234,7 +289,10 @@ namespace UnrealBuildTool
 
 		private static void RemoveLogLineSpam(List<string> logLines)
 		{
-			logLines.RemoveAll((line) => (line.StartsWith("   Creating library ", StringComparison.OrdinalIgnoreCase) && line.EndsWith(".exp", StringComparison.OrdinalIgnoreCase)) || line.EndsWith("file(s) copied.", StringComparison.OrdinalIgnoreCase));
+			logLines.RemoveAll(line => 
+				line.StartsWith("   Creating library ", StringComparison.Ordinal) ||
+				line.StartsWith("   Creating object ", StringComparison.Ordinal) ||
+				line.EndsWith("file(s) copied.", StringComparison.Ordinal));
 		}
 
 		class UBAActionArtifactCache : IActionArtifactCache
@@ -252,14 +310,45 @@ namespace UnrealBuildTool
 			{
 				return Task.Factory.StartNew(() =>
 				{
-					ProcessStartInfo startInfo = _executor.GetActionStartInfo(action, out FileItem? pchItem);
-					uint bucket = UBAExecutor.GetActionCacheBucket(action);
-					using (IRootPaths rootPaths = _executor.GetActionRootPaths(action))
+					ProcessStartInfo startInfo = _executor.GetActionStartInfo(action);
+					uint bucket = _executor.GetCacheBucket(action);
+					ulong rootsHandle = _executor.GetActionRootsHandle(action);
+
+					IEnumerable<KeyValuePair<UnrealBuildAcceleratorCacheConfig, ICacheClient>> cacheClients;
+					if (_executor.UBAConfig.bCacheShuffle && _executor._cacheClients.Count > 1)
 					{
-						FetchFromCacheResult result = _executor._cacheClient!.FetchFromCache(rootPaths, bucket, startInfo);
-						RemoveLogLineSpam(result.LogLines);
-						return new ActionArtifactResult(result.Success, result.LogLines);
+						KeyValuePair<UnrealBuildAcceleratorCacheConfig, ICacheClient>[] array = [.. _executor._cacheClients];
+						Random r = new Random();
+						r.Shuffle(array);
+						cacheClients = array;
 					}
+					else
+					{
+						cacheClients = _executor._cacheClients;
+					}
+
+					foreach (KeyValuePair<UnrealBuildAcceleratorCacheConfig, ICacheClient> item in cacheClients)
+					{
+						if (item.Key.bRequireVfs && !action.RootPaths.bUseVfs)
+						{
+							continue;
+						}
+						FetchFromCacheResult result = item.Value.FetchFromCache(rootsHandle, bucket, startInfo);
+						int exitCode = 0;
+						RemoveLogLineSpam(result.LogLines);
+						if (result.Success && action.bForceWarningsAsError && result.LogLines.Any(x => x.Contains("): warning: ")))
+						{
+							result = new(true, result.LogLines.Select(x => x.Replace("): warning: ", "): error: ", StringComparison.OrdinalIgnoreCase)).ToList());
+							exitCode = 1;
+							++_executor._errorCount;
+						}
+						if (result.Success)
+						{
+							_executor.DecrementCacheableAction();
+							return new ActionArtifactResult(result.Success, result.LogLines, exitCode);
+						}
+					}
+					return new ActionArtifactResult(false, [], 0);
 				}, cancellationToken, TaskCreationOptions.LongRunning | TaskCreationOptions.PreferFairness, TaskScheduler.Default);
 			}
 
@@ -269,8 +358,8 @@ namespace UnrealBuildTool
 
 		private void ActionQueueCanceled(IStorageServer? ubaStorage)
 		{
-			Server?.StopServer(); // Make sure all remove processes are returned. We can't have any callbacks after this
 			_bIsCancelled = true;
+			Server?.StopServer(); // Make sure all remove processes are returned. We can't have any callbacks after this
 			_session?.CancelAll(); // Cancel all processes native side
 			ubaStorage?.SaveCasTable();
 
@@ -294,18 +383,23 @@ namespace UnrealBuildTool
 			if (inputActions.Count() < NumParallelProcesses && !UBAConfig.bForceBuildAllRemote)
 			{
 				UBAConfig.bDisableRemote = true;
+			}
+
+			if (UBAConfig.bDisableRemote)
+			{
 				UBAConfig.Zone = "local";
 			}
 
-			PrintConfiguration();
+			if (UBAConfig.bForcedRetry)
+			{
+				UBAConfig.bAllowRetry = true;
+			}
+
+			_cacheableActionsLeft = inputActions.Count(x => x.ArtifactMode.HasFlag(ArtifactMode.Enabled));
+
 			await WriteActionOutputFileAsync(inputActions);
 
 			logger = _threadedLogger;
-
-			if (UBAConfig.bUseCrypto)
-			{
-				Crypto = CreateCrypto();
-			}
 
 			if (!String.IsNullOrEmpty(UBAConfig.RootDir))
 			{
@@ -316,18 +410,11 @@ namespace UnrealBuildTool
 				_rootDirRef = DirectoryReference.FromString(Environment.GetEnvironmentVariable("UBA_ROOT") ?? Environment.GetEnvironmentVariable("BOX_ROOT"));
 			}
 
-			List<Task> coordinatorInitTasks = new();
-			if (!UBAConfig.bDisableRemote)
+			if (_rootDirRef == null)
 			{
 				foreach (IUBAAgentCoordinator coordinator in _agentCoordinators)
 				{
-					// Do not await here, it will block local tasks from running
-					coordinatorInitTasks.Add(coordinator.InitAsync(this));
-
-					if (_rootDirRef == null)
-					{
-						_rootDirRef = coordinator.GetUBARootDir();
-					}
+					_rootDirRef = _rootDirRef == null ? coordinator.GetUBARootDir() : _rootDirRef;
 				}
 			}
 
@@ -342,6 +429,18 @@ namespace UnrealBuildTool
 					_rootDirRef = DirectoryReference.Combine(DirectoryReference.GetSpecialFolder(Environment.SpecialFolder.UserProfile)!, ".epic", "UnrealBuildAccelerator");
 				}
 			}
+
+			List<Task> coordinatorInitTasks = new();
+			if (!UBAConfig.bDisableRemote)
+			{
+				foreach (IUBAAgentCoordinator coordinator in _agentCoordinators)
+				{
+					// Do not await here, it will block local tasks from running
+					coordinatorInitTasks.Add(coordinator.InitAsync(this));
+				}
+			}
+
+			PrintConfiguration();
 
 			DirectoryReference.CreateDirectory(_rootDirRef);
 
@@ -377,7 +476,11 @@ namespace UnrealBuildTool
 
 				string arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
 				FileReference configFile = FileReference.Combine(UbaBinariesDir, "UbaHost.toml");
-				EpicGames.UBA.IConfig.LoadConfig(configFile.FullName);
+				IConfig config = EpicGames.UBA.IConfig.LoadConfig(configFile.FullName);
+				if (!String.IsNullOrEmpty(UBAConfig.CompressionLevel))
+				{
+					config.AddValue("Storage", "CompressionLevel", UBAConfig.CompressionLevel);
+				}
 
 				using EpicGames.UBA.ILogger ubaLogger = EpicGames.UBA.ILogger.CreateLogger(logger);
 				using (Server = IServer.CreateServer(UBAConfig.MaxWorkers, UBAConfig.SendSize, ubaLogger, UBAConfig.bUseQuic))
@@ -389,33 +492,40 @@ namespace UnrealBuildTool
 						try
 						{
 							_session = ISessionServer.CreateSessionServer(serverCreateInfo);
-							_cacheClient = ICacheClient.CreateCacheClient(_session, UBAConfig.bReportCacheMissReason);
-							if (!String.IsNullOrEmpty(UBAConfig.CacheServer))
-							{
-								string[] nameAndPort = UBAConfig.CacheServer.Split(':');
-								int port = 1347;
-								if (nameAndPort.Length > 1)
-								{
-									port = Int32.Parse(nameAndPort[1]);
-								}
 
+							OnSessionCreated?.Invoke(_session);
+
+							if (_cacheableActionsLeft != 0 && _cacheConfigs.Any())
+							{
 								_session.UpdateStatus(1, 1, "Cache", LogEntryType.Info, null);
 								_session.UpdateStatus(1, 6, "Connecting...", LogEntryType.Info);
 
-								System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
-								bool cacheSuccess = _cacheClient.Connect(nameAndPort[0], port);
-								long totalMs = stopwatch.ElapsedMilliseconds;
-								string successText = cacheSuccess ? "Connected to" : "Failed to connect to";
-								logger.LogInformation("UbaCache - {SuccessText} {Name}:{Port} ({Seconds}.{Milliseconds}s)", successText, nameAndPort[0], port, totalMs / 1000, totalMs % 1000);
-								if (cacheSuccess)
+								foreach (UnrealBuildAcceleratorCacheConfig cacheConfig in _cacheConfigs)
 								{
-									_session.UpdateStatus(1, 6, "Connected", LogEntryType.Info);
-									actionArtifactCache = new UBAActionArtifactCache(this);
+									ICacheClient cacheClient = ICacheClient.CreateCacheClient(_session, UBAConfig.bReportCacheMissReason, "", _cacheableActionsLeft != 0 ? GetCacheClientHint() : "");
+									string[] nameAndPort = cacheConfig.CacheServer.Split(':');
+									int port = 1347;
+									if (nameAndPort.Length > 1)
+									{
+										port = Int32.Parse(nameAndPort[1]);
+									}
+
+									System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+									bool cacheSuccess = cacheClient.Connect(nameAndPort[0], port);
+									long totalMs = stopwatch.ElapsedMilliseconds;
+									string successText = cacheSuccess ? "Connected to" : "Failed to connect to";
+									logger.LogInformation("UbaCache - {SuccessText} {Name}:{Port} ({Seconds}.{Milliseconds}s)", successText, nameAndPort[0], port, totalMs / 1000, totalMs % 1000);
+									if (cacheSuccess)
+									{
+										_cacheClients.Add(cacheConfig, cacheClient);
+										actionArtifactCache ??= new UBAActionArtifactCache(this);
+									}
+									else
+									{
+										cacheClient.Dispose();
+									}
 								}
-								else
-								{
-									_session.UpdateStatus(1, 6, "Not connected", LogEntryType.Info);
-								}
+								_session.UpdateStatus(1, 6, _cacheClients.Any() ? "Connected" : "Failed to connect", LogEntryType.Info);
 							}
 
 							ubaStorage = ubaStorageServer;
@@ -445,8 +555,11 @@ namespace UnrealBuildTool
 						}
 						finally
 						{
-							_cacheClient?.Dispose();
-							_cacheClient = null;
+							foreach (KeyValuePair<UnrealBuildAcceleratorCacheConfig, ICacheClient> item in _cacheClients)
+							{
+								item.Value.Dispose();
+							}
+							_cacheClients.Clear();
 							lock (_sessionLock)
 							{
 								_agentCoordinators.ForEach(ac => ac.Done());
@@ -523,11 +636,15 @@ namespace UnrealBuildTool
 			using ImmediateActionQueue queue = CreateActionQueue(inputActions, actionArtifactCache, UBAConfig.CacheMaxWorkers, logger);
 			int actionLimit = Math.Min(NumParallelProcesses, queue.TotalActions);
 			queue.CreateAutomaticRunner(action => RunActionLocal(queue, action), bUseActionWeights, actionLimit, NumParallelProcesses);
-			ImmediateActionQueueRunner remoteRunner = queue.CreateManualRunner(action => RunActionRemote(queue, action));
+			ImmediateActionQueueRunner remoteRunner = queue.CreateManualRunner(action => RunActionRemote(queue, action, false));
+			ImmediateActionQueueRunner crossArchitectureRemoteRunner = queue.CreateManualRunner(action => RunActionRemote(queue, action, true));
 			queue.CancellationToken.Register(onCancel);
 
-			queue.OnArtifactsRead += (action) => { UpdateCacheProgress(queue); UpdateProgress(queue); };
-			queue.OnArtifactsMiss += (action) => UpdateCacheProgress(queue);
+			if (actionArtifactCache != null)
+			{
+				queue.OnArtifactsRead += (action) => { UpdateCacheProgress(queue); UpdateProgress(queue); };
+				queue.OnArtifactsMiss += (action) => UpdateCacheProgress(queue);
+			}
 
 			UpdateProgress(queue);
 
@@ -537,7 +654,8 @@ namespace UnrealBuildTool
 			// Handle process available from remote
 			session!.RemoteProcessSlotAvailable += (sender, args) =>
 			{
-				if (!queue.TryStartOneAction(remoteRunner) && (_bIsRemoteActionsAllowed && !UBAConfig.bForceBuildAllRemote))
+				ImmediateActionQueueRunner runner = args.IsCrossArchitecture ? crossArchitectureRemoteRunner : remoteRunner;
+				if (!queue.TryStartOneAction(runner) && (_bIsRemoteActionsAllowed && !UBAConfig.bForceBuildAllRemote))
 				{
 					uint count = ActionsLeftThatCanRunRemotely(queue);
 
@@ -604,8 +722,13 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <param name="action">The action to check</param>
 		/// <returns>If this action must be local, non-detoured</returns>
-		static bool ForceLocalNoDetour(LinkedAction action)
+		bool ForceLocalNoDetour(LinkedAction action)
 		{
+			if (!UBAConfig.bAllowDetour)
+			{
+				return true;
+			}
+
 			if (!OperatingSystem.IsMacOS()) // Below code is slow, so early out
 			{
 				return false;
@@ -614,10 +737,8 @@ namespace UnrealBuildTool
 			// the shell results in dyld errors about no matching architecture.
 			// The shell is used to run various commands during a build like copy/ditto.
 			// So for these actions we need to make sure UBA is not used.
-			// Linking is similarly currently not working in Uba on Mac
 			bool bIsShellAction = action.CommandPath == BuildHostPlatform.Current.Shell;
-			bool bIsLinkAction = action.ActionType == ActionType.Link;
-			return (bIsShellAction || bIsLinkAction);
+			return bIsShellAction;
 		}
 
 		/// <summary>
@@ -633,101 +754,131 @@ namespace UnrealBuildTool
 			!_forcedRetryActions.ContainsKey(action) &&
 			!ForceLocalNoDetour(action);
 
-		ProcessStartInfo GetActionStartInfo(LinkedAction action, out FileItem? pchItem)
+		ProcessStartInfo GetActionStartInfo(LinkedAction action)
 		{
 			string description = action.StatusDescription;
 			if (!String.IsNullOrEmpty(action.CommandDescription))
 				description = $"{action.StatusDescription} ({action.CommandDescription})";
 
+			// Let pch compile at higher priority
+			System.Diagnostics.ProcessPriorityClass priority = ProcessPriority;
+			if (ProcessPriority == System.Diagnostics.ProcessPriorityClass.BelowNormal)
+			{
+				if (action.StatusDescription.Contains("PCH."))
+				{
+					priority = System.Diagnostics.ProcessPriorityClass.Normal;
+				}
+			}
+				
 			ProcessStartInfo startInfo = new()
 			{
 				Application = action.CommandPath.FullName,
 				WorkingDirectory = action.WorkingDirectory.FullName,
 				Arguments = action.CommandArguments,
-				Priority = ProcessPriority,
-				OutputStatsThresholdMs = (uint)UBAConfig.OutputStatsThresholdMs,
+				Priority = priority,
 				UserData = action,
 				Description = description,
 				Configuration = action.bIsGCCCompiler ? EpicGames.UBA.ProcessStartInfo.CommonProcessConfigs.CompileClang : EpicGames.UBA.ProcessStartInfo.CommonProcessConfigs.CompileMsvc,
 				LogFile = UBAConfig.bLogEnabled ? (action.Inner.ProducedItems.First().Location.GetFileName() + ".log") : null,
 			};
 
-			pchItem = null;
-
-			// This is not used. Should probably be deleted.
-			/*
-			if (_cacheClient != null && UBAConfig.bWriteCache && action.ArtifactMode.HasFlag(ArtifactMode.Enabled))
-			{
-				startInfo.TrackInputs = true;
-			}
-			else
-			{
-				// TODO: Revisit this code. This was added to make non-deterministic pch deterministic from a caskey perspective
-				// It is not used atm.
-
-				bool usingLtcg = true; // ltcg linking checks what pch was used and it seems like it needs to be identical in other ways than timestamp
-				pchItem = action.Inner.ProducedItems.FirstOrDefault(item => item.Name.EndsWith(".pch", StringComparison.OrdinalIgnoreCase));
-				if (pchItem != null)
-				{
-					startInfo.Priority = System.Diagnostics.ProcessPriorityClass.AboveNormal;
-					if (!usingLtcg && action.ArtifactMode.HasFlag(ArtifactMode.PropagateInputs))
-					{
-						startInfo.TrackInputs = true;
-					}
-					else
-					{
-						pchItem = null;
-					}
-				}
-			}
-			*/
-
 			return startInfo;
 		}
 
-		static uint GetActionCacheBucket(LinkedAction action)
+		void DecrementCacheableAction()
 		{
-			if (action.Target == null)
+			if (Interlocked.Decrement(ref _cacheableActionsLeft) == 0)
 			{
-				return 0;
-			}
-
-			using (Blake3.Hasher hasher = Blake3.Hasher.New())
-			{
-				// Use platform and config to chose bucket since there will never be any cache hits between platforms or configs
-				hasher.Update(System.Text.Encoding.UTF8.GetBytes(action.Target.Platform.ToString()));
-				hasher.Update(new byte[] { (byte)action.Target.Configuration });
-
-				// Absolute path is set for actions that uses pch.
-				// And since pch contains absolute paths we unfortunately can't share cache data between machines that have different paths
-				if (action.ArtifactMode.HasFlag(ArtifactMode.AbsolutePath))
+				foreach (KeyValuePair<UnrealBuildAcceleratorCacheConfig, ICacheClient> item in _cacheClients)
 				{
-					foreach (DirectoryItem root in action.RootPaths)
-					{
-						hasher.Update(System.Text.Encoding.UTF8.GetBytes(root.FullName));
-					}
+					item.Value.Dispose();
 				}
-
-				return (uint)IoHash.FromBlake3(hasher).GetHashCode();
+				_cacheClients.Clear();
 			}
 		}
 
-		IRootPaths GetActionRootPaths(LinkedAction action)
+		string GetCacheClientHint()
 		{
-			IRootPaths rootPaths = IRootPaths.Create(_ubaLogger!);
-			foreach (DirectoryItem root in action.RootPaths)
+			// This is extra information sent to cache server when fetching stuff. This way it will be possible to backtrack from cache server log to who connected
+			// These environment variables are set when UBT is running on a horde machine.
+			string? jobId = Environment.GetEnvironmentVariable("UE_HORDE_JOBID");
+			if (jobId == null)
 			{
-				rootPaths.RegisterRoot(root.FullName, true);
+				return Environment.MachineName;
+			}
+			string hordeUrl = Environment.GetEnvironmentVariable("UE_HORDE_URL")??"";
+			string stepId = Environment.GetEnvironmentVariable("UE_HORDE_STEPID")??"unknown";
+			string streamId = Environment.GetEnvironmentVariable("UE_HORDE_STREAMID")??"unknown-stream";
+			return $"{hordeUrl}job/{jobId}?step={stepId} ({streamId})";
+		}
+
+		HashSet<uint> _usedBuckets = new();
+
+		uint GetCacheBucket(LinkedAction action)
+		{
+			uint bucket = 0;
+			if (action.CacheBucket != 0)
+			{
+				bucket = action.CacheBucket;
+			}
+			else if (action.Target == null)
+			{
+				bucket = 0;
+			}
+			else
+			{
+				using (Blake3.Hasher hasher = Blake3.Hasher.New())
+				{
+					// Use platform and config to chose bucket since there will never be any cache hits between platforms or configs
+					hasher.Update(System.Text.Encoding.UTF8.GetBytes(action.Target.Platform.ToString()));
+					hasher.Update(new byte[] { (byte)action.Target.Configuration });
+
+					// Absolute path is set for actions that uses pch.
+					// And since pch contains absolute paths we unfortunately can't share cache data between machines that have different paths
+					if (action.ArtifactMode.HasFlag(ArtifactMode.AbsolutePath))
+					{
+						foreach ((uint id, DirectoryReference vfs, DirectoryReference local) in action.RootPaths)
+						{
+							hasher.Update(System.Text.Encoding.UTF8.GetBytes(local.FullName));
+						}
+					}
+
+					bucket = (uint)IoHash.FromBlake3(hasher).GetHashCode();
+				}
 			}
 
-			DirectoryReference? autoSdkDir;
-			if (UEBuildPlatformSDK.TryGetHostPlatformAutoSDKDir(out autoSdkDir))
+			lock (_usedBuckets)
 			{
-				rootPaths.RegisterRoot(autoSdkDir.FullName, true);
+				if (_usedBuckets.Add(bucket))
+				{
+					_threadedLogger.LogDebug($"Cache bucket {bucket} used. Action: {action.CommandDescription} {action.StatusDescription} ({String.Join(" + ", action.GroupNames)})");
+				}
 			}
 
-			rootPaths.RegisterSystemRoots();
-			return rootPaths;
+			return bucket;
+		}
+
+		ulong GetActionRootsHandle(LinkedAction action)
+		{
+			using MemoryStream outputsMemory = new(1024);
+			using (BinaryWriter writer = new(outputsMemory, System.Text.Encoding.UTF8, true))
+			{
+				bool useVfs = action.RootPaths.bUseVfs;
+				foreach ((uint id, DirectoryReference vfs, DirectoryReference local) in action.RootPaths)
+				{
+					writer.Write((byte)id);
+					if (useVfs)
+					{
+						writer.Write(vfs.FullName);
+					}
+					else
+					{
+						writer.Write("");
+					}
+					writer.Write(local.FullName);
+				}
+			}
+			return _session!.RegisterRoots(outputsMemory.GetBuffer(), (uint)outputsMemory.Position);
 		}
 
 		public class DepsFile
@@ -744,7 +895,7 @@ namespace UnrealBuildTool
 
 		bool WriteToCache(LinkedAction action, IProcess process)
 		{
-			if (!UBAConfig.bWriteCache || process.ExitCode != 0 || _cacheClient == null || !action.ArtifactMode.HasFlag(ArtifactMode.Enabled))
+			if (process.ExitCode != 0 || !action.ArtifactMode.HasFlag(ArtifactMode.Enabled) || !_cacheClients.Any(x => x.Key.CanWrite))
 			{
 				return true;
 			}
@@ -775,10 +926,18 @@ namespace UnrealBuildTool
 
 				if (action.DependencyListFile != null)
 				{
-					CppDependencyCache.DependencyInfo info = CppDependencyCache.ReadDependencyInfo(action.DependencyListFile);
-					foreach (FileItem f in info.Files)
+					try
 					{
-						writer.Write(f.FullName);
+						CppDependencyCache.DependencyInfo info = CppDependencyCache.ReadDependencyInfo(action.DependencyListFile);
+						foreach (FileItem f in info.Files)
+						{
+							writer.Write(f.FullName);
+						}
+					}
+					catch (Exception)
+					{
+						_threadedLogger.LogInformation("{Description} {StatusDescription}: Failed to read dependency file {DependencyFile} for WriteCache", action.CommandDescription, action.StatusDescription, action.DependencyListFile);
+						return false;
 					}
 				}
 			}
@@ -794,10 +953,22 @@ namespace UnrealBuildTool
 				}
 			}
 
-			uint bucket = GetActionCacheBucket(action);
-			using IRootPaths rootPaths = GetActionRootPaths(action);
+			uint bucket = GetCacheBucket(action);
 
-			return _cacheClient!.WriteToCache(rootPaths, bucket, process, inputsMemory.GetBuffer(), (uint)inputsMemory.Position, outputsMemory.GetBuffer(), (uint)outputsMemory.Position);
+			bool success = true;
+			foreach (KeyValuePair<UnrealBuildAcceleratorCacheConfig, ICacheClient> item in _cacheClients.Where(x => x.Key.CanWrite))
+			{
+				if (item.Key.bRequireVfs && !action.RootPaths.bUseVfs)
+				{
+					continue;
+				}
+
+				success = item.Value.WriteToCache(bucket, process, inputsMemory.GetBuffer(), (uint)inputsMemory.Position, outputsMemory.GetBuffer(), (uint)outputsMemory.Position) || success;
+			}
+
+			DecrementCacheableAction();
+
+			return success;
 		}
 
 		Func<Task>? RunActionLocal(ImmediateActionQueue queue, LinkedAction action)
@@ -816,18 +987,28 @@ namespace UnrealBuildTool
 				}
 				bool enableDetour = !ForceLocalNoDetour(action) && action.bCanExecuteInUBA && !_forcedRetryActions.ContainsKey(action);
 
-				ProcessStartInfo startInfo = GetActionStartInfo(action, out FileItem? pchItem);
+				ProcessStartInfo startInfo = GetActionStartInfo(action);
+				startInfo.RootsHandle = GetActionRootsHandle(action);
+
 				using (IProcess process = _session!.RunProcess(startInfo, false, null, enableDetour))
 				{
 					Interlocked.Add(ref _localProcessedActions, 1);
-					if (!UBAConfig.bStoreObjFilesCompressed && (process.ExitCode != 0 && UBAConfig.bForcedRetry || (process.ExitCode >= 9000 && process.ExitCode < 10000)))
+					if (!_bIsCancelled && (UBAConfig.bAllowRetry && (process.ExitCode != 0 && UBAConfig.bForcedRetry || (process.ExitCode >= 9000 && process.ExitCode < 10000))))
 					{
-						_threadedLogger.LogInformation("{Description} {StatusDescription}: Exited with error code {ExitCode}. This action will retry without UBA", action.CommandDescription, action.StatusDescription, process.ExitCode);
-						_forcedRetryActions.AddOrUpdate(action, false, (k, v) => false);
+						if (UBAConfig.bStoreObjFilesCompressed)
+						{
+							_threadedLogger.LogInformation("{Description} {StatusDescription}: Exited with error code {ExitCode}. This action will retry", action.CommandDescription, action.StatusDescription, process.ExitCode);
+						}
+						else
+						{
+							_threadedLogger.LogInformation("{Description} {StatusDescription}: Exited with error code {ExitCode}. This action will retry without UBA", action.CommandDescription, action.StatusDescription, process.ExitCode);
+							_forcedRetryActions.AddOrUpdate(action, false, (k, v) => false);
+						}
 						queue.RequeueAction(action);
 						return Task.CompletedTask;
 					}
 
+					// If not detoured we manually have to report created files
 					if (!enableDetour && process.ExitCode == 0)
 					{
 						_session!.RegisterNewFiles(action.ProducedItems.Where(x => FileReference.Exists(x.Location)).Select(x => x.FullName).ToArray());
@@ -843,15 +1024,20 @@ namespace UnrealBuildTool
 					List<string> logLines = process.LogLines;
 					RemoveLogLineSpam(logLines);
 					string? additionalDescription = !enableDetour ? "(UBA disabled)" : null;
-					ActionFinished(queue, new ExecuteResults(logLines, process.ExitCode, executionTime, processorTime, additionalDescription), action, pchItem, process);
+					ActionFinished(queue, new ExecuteResults(logLines, process.ExitCode, executionTime, processorTime, additionalDescription), action, process);
 				}
 				return Task.CompletedTask;
 			};
 		}
 
-		Func<Task>? RunActionRemote(ImmediateActionQueue queue, LinkedAction action)
+		Func<Task>? RunActionRemote(ImmediateActionQueue queue, LinkedAction action, bool isCrossArchitecture)
 		{
 			if (!CanRunRemotely(action))
+			{
+				return null;
+			}
+
+			if (isCrossArchitecture && !action.bCanExecuteInUBACrossArchitecture)
 			{
 				return null;
 			}
@@ -901,7 +1087,9 @@ namespace UnrealBuildTool
 					}
 				}
 
-				ProcessStartInfo startInfo = GetActionStartInfo(action, out FileItem? pchItem);
+				ProcessStartInfo startInfo = GetActionStartInfo(action);
+				startInfo.RootsHandle = GetActionRootsHandle(action);
+
 				_session!.RunProcessRemote(startInfo, (s, e) =>
 				{
 					if (e.ExitCode == 99999) // Process was cancelled by executor
@@ -917,27 +1105,32 @@ namespace UnrealBuildTool
 					}
 					else if ((uint)e.ExitCode == 0xC0000005)
 					{
-						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "Access violation");
+						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "Access violation", e.LogLines);
 						return;
 					}
 					else if ((uint)e.ExitCode == 0xC0000409)
 					{
-						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "Stack buffer overflow");
+						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "Stack buffer overflow", e.LogLines);
+						return;
+					}
+					else if ((uint)e.ExitCode == 0xC0000602)
+					{
+						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "Fail Fast Exception", e.LogLines);
 						return;
 					}
 					else if (e.ExitCode != 0 && e.LogLines.Any(x => x.Contains(" C1001: ", StringComparison.Ordinal)))
 					{
-						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "C1001");
+						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "C1001", e.LogLines);
 						return;
 					}
 					else if (e.ExitCode >= 9000 && e.ExitCode < 10000)
 					{
-						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "UBA error");
+						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "UBA error", e.LogLines);
 						return;
 					}
 					else if (e.ExitCode != 0 && UBAConfig.bForcedRetryRemote)
 					{
-						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "Force local retry");
+						RemoteActionFailedCrash(queue, action, e.ExitCode, e.ExecutingHost ?? "Unknown", "Force local retry", e.LogLines);
 						return;
 					}
 
@@ -949,9 +1142,9 @@ namespace UnrealBuildTool
 					TimeSpan processorTime = e.TotalProcessorTime;
 					TimeSpan executionTime = e.TotalWallTime;
 					List<string> logLines = e.LogLines;
-					logLines.RemoveAll((line) => line.StartsWith("   Creating library ", StringComparison.OrdinalIgnoreCase) && line.EndsWith(".exp", StringComparison.OrdinalIgnoreCase));
-					ActionFinished(queue, new ExecuteResults(logLines, e.ExitCode, executionTime, processorTime, additionalDescription), action, pchItem, process);
-				}, action.Weight, knownInputs, knownInputsCount);
+					RemoveLogLineSpam(logLines);
+					ActionFinished(queue, new ExecuteResults(logLines, e.ExitCode, executionTime, processorTime, additionalDescription), action, process);
+				}, action.Weight, knownInputs, knownInputsCount, action.bCanExecuteInUBACrossArchitecture);
 				return Task.CompletedTask;
 			};
 		}
@@ -975,7 +1168,7 @@ namespace UnrealBuildTool
 			queue.OnActionCompleted(action, false, cancelResults);
 		}
 
-		protected void ActionFinished(ImmediateActionQueue queue, ExecuteResults results, LinkedAction action, FileItem? pchItem = null, IProcess? process = null)
+		protected void ActionFinished(ImmediateActionQueue queue, ExecuteResults results, LinkedAction action, IProcess? process = null)
 		{
 			if (_bIsCancelled)
 			{
@@ -984,9 +1177,11 @@ namespace UnrealBuildTool
 			}
 
 			bool success = results.ExitCode == 0;
-			if (pchItem != null && process != null && success)
+
+			if (results.ExitCode == 0 && action.bForceWarningsAsError && results.LogLines.Any(x => x.Contains("): warning: ")))
 			{
-				_session!.SetCustomCasKeyFromTrackedInputs(pchItem.FullName, action.WorkingDirectory.FullName, process);
+				results = new(results.LogLines.Select(x => x.Replace("): warning: ", "): error: ", StringComparison.OrdinalIgnoreCase)).ToList(), 1, results.ExecutionTime, results.ProcessorTime, results.AdditionalDescription);
+				success = false;
 			}
 
 			queue.OnActionCompleted(action, success, results);
@@ -1031,7 +1226,7 @@ namespace UnrealBuildTool
 			}
 		}
 
-		void RemoteActionFailedCrash(ImmediateActionQueue queue, LinkedAction action, int exitCode, string executingHost, string error)
+		void RemoteActionFailedCrash(ImmediateActionQueue queue, LinkedAction action, int exitCode, string executingHost, string error, List<string> logLines)
 		{
 			if (_bIsCancelled)
 			{
@@ -1040,6 +1235,11 @@ namespace UnrealBuildTool
 			}
 
 			_threadedLogger.LogInformation("{Description} {StatusDescription} [RemoteExecutor: {ExecutingHost}]: Exited with error code {ExitCode} ({Error}). This action will retry locally", action.CommandDescription, action.StatusDescription, executingHost, exitCode, error);
+			foreach (string line in logLines)
+			{
+				_threadedLogger.LogInformation(line);
+			}
+
 			_localRetryActions.AddOrUpdate(action, false, (k, v) => false);
 			queue.RequeueAction(action);
 
@@ -1047,27 +1247,6 @@ namespace UnrealBuildTool
 			{
 				_bActionsChanged = true;
 			}
-		}
-	}
-
-	/// <summary>
-	/// UBAExecutor, but force local only compiles regardless of other settings
-	/// </summary>
-	class UBALocalExecutor : UBAExecutor
-	{
-		public override string Name => "Unreal Build Accelerator local";
-
-		public static new bool IsAvailable()
-		{
-			return EpicGames.UBA.Utils.IsAvailable();
-		}
-
-		public UBALocalExecutor(int maxLocalActions, bool bAllCores, bool bCompactOutput, Microsoft.Extensions.Logging.ILogger logger, IEnumerable<TargetDescriptor> targetDescriptors)
-			: base(maxLocalActions, bAllCores, bCompactOutput, logger, targetDescriptors)
-		{
-			UBAConfig.bDisableRemote = true;
-			UBAConfig.bForceBuildAllRemote = false;
-			UBAConfig.Zone = "local";
 		}
 	}
 }

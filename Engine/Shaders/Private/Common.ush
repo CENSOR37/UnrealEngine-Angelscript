@@ -100,6 +100,7 @@ FloatDeriv4 ConstructFloatDeriv4(float4 InValue, float4 InDdx, float4 InDdy)
 }
 
 
+#define FLOAT_MAX         (asfloat(0x7F7FFFFF)) // Largest representable finite float (~3.4028235e38)
 #define POSITIVE_INFINITY (asfloat(0x7F800000))
 #define NEGATIVE_INFINITY (asfloat(0xFF800000))
 
@@ -240,7 +241,7 @@ float VectorSum(float4 V) { return V.x + V.y + V.z + V.w; }
 	#define VELOCITY_ENCODE_GAMMA 0
 #endif
 
-#if COMPILER_GLSL_ES3_1
+#if OPENGL_PROFILE
 	#define ENCODED_VELOCITY_TYPE uint4
 #else
 	#define ENCODED_VELOCITY_TYPE float4
@@ -428,13 +429,65 @@ MaterialFloat4 TextureExternalSampleLevel(TextureExternal Tex, SamplerState Samp
 {
 	return Tex.SampleLevel(Sampler, UV, Mip);
 }
+MaterialFloat4 Texture2DGatherRed(Texture2D Tex, SamplerState Sampler, float2 UV)
+{
+	return Tex.GatherRed(Sampler, UV);
+}
+MaterialFloat4 Texture2DGatherGreen(Texture2D Tex, SamplerState Sampler, float2 UV)
+{
+	return Tex.GatherGreen(Sampler, UV);
+}
+MaterialFloat4 Texture2DGatherBlue(Texture2D Tex, SamplerState Sampler, float2 UV)
+{
+	return Tex.GatherBlue(Sampler, UV);
+}
+MaterialFloat4 Texture2DGatherAlpha(Texture2D Tex, SamplerState Sampler, float2 UV)
+{
+	return Tex.GatherAlpha(Sampler, UV);
+}
+MaterialFloat4 TextureCubeGatherRed(TextureCube Tex, SamplerState Sampler, float3 UV)
+{
+	uint StatusIgnored;
+	return Tex.GatherRed(Sampler, UV, StatusIgnored);
+}
+MaterialFloat4 TextureCubeGatherGreen(TextureCube Tex, SamplerState Sampler, float3 UV)
+{
+	uint StatusIgnored;
+	return Tex.GatherGreen(Sampler, UV, StatusIgnored);
+}
+MaterialFloat4 TextureCubeGatherBlue(TextureCube Tex, SamplerState Sampler, float3 UV)
+{
+	uint StatusIgnored;
+	return Tex.GatherBlue(Sampler, UV, StatusIgnored);
+}
+MaterialFloat4 TextureCubeGatherAlpha(TextureCube Tex, SamplerState Sampler, float3 UV)
+{
+	uint StatusIgnored;
+	return Tex.GatherAlpha(Sampler, UV, StatusIgnored);
+}
+MaterialFloat4 Texture2DArrayGatherRed(Texture2DArray Tex, SamplerState Sampler, float3 UV)
+{
+	return Tex.GatherRed(Sampler, UV);
+}
+MaterialFloat4 Texture2DArrayGatherGreen(Texture2DArray Tex, SamplerState Sampler, float3 UV)
+{
+	return Tex.GatherGreen(Sampler, UV);
+}
+MaterialFloat4 Texture2DArrayGatherBlue(Texture2DArray Tex, SamplerState Sampler, float3 UV)
+{
+	return Tex.GatherBlue(Sampler, UV);
+}
+MaterialFloat4 Texture2DArrayGatherAlpha(Texture2DArray Tex, SamplerState Sampler, float3 UV)
+{
+	return Tex.GatherAlpha(Sampler, UV);
+}
 
 // Re-routed texture sampling for decals
 // On iOS and Android MALI devices decal UVs has issues with deriavatives on polygon edges resulting in 'wireframe' rendering artifacts (UE-50971)
 // to workaround we always sample top mip level
 MaterialFloat4 Texture1DSample_Decal(Texture1D Tex, SamplerState Sampler, float UV)
 {
-#if METAL_PROFILE || COMPILER_GLSL_ES3_1	
+#if METAL_ES3_1_PROFILE || COMPILER_GLSL_ES3_1	
 	return Texture1DSampleLevel(Tex, Sampler, UV, 0);
 #else
 	return Texture1DSample(Tex, Sampler, UV);
@@ -442,7 +495,7 @@ MaterialFloat4 Texture1DSample_Decal(Texture1D Tex, SamplerState Sampler, float 
 }
 MaterialFloat4 Texture2DSample_Decal(Texture2D Tex, SamplerState Sampler, float2 UV)
 {
-#if METAL_PROFILE || COMPILER_GLSL_ES3_1
+#if METAL_ES3_1_PROFILE || COMPILER_GLSL_ES3_1
 	return Texture2DSampleLevel(Tex, Sampler, UV, 0);
 #else
 	return Texture2DSample(Tex, Sampler, UV);
@@ -450,7 +503,7 @@ MaterialFloat4 Texture2DSample_Decal(Texture2D Tex, SamplerState Sampler, float2
 }
 MaterialFloat4 Texture3DSample_Decal(Texture3D Tex, SamplerState Sampler, float3 UV)
 {
-#if METAL_PROFILE || COMPILER_GLSL_ES3_1
+#if METAL_ES3_1_PROFILE || COMPILER_GLSL_ES3_1
 	return Texture3DSampleLevel(Tex, Sampler, UV, 0);
 #else
 	return Texture3DSample(Tex, Sampler, UV);
@@ -458,7 +511,7 @@ MaterialFloat4 Texture3DSample_Decal(Texture3D Tex, SamplerState Sampler, float3
 }
 MaterialFloat4 Texture2DArraySample_Decal(Texture2DArray Tex, SamplerState Sampler, float3 UV)
 {
-#if METAL_PROFILE || COMPILER_GLSL_ES3_1
+#if METAL_ES3_1_PROFILE || COMPILER_GLSL_ES3_1
 	return Texture2DArraySampleLevel(Tex, Sampler, UV, 0);
 #else
 	return Texture2DArraySample(Tex, Sampler, UV);
@@ -466,7 +519,7 @@ MaterialFloat4 Texture2DArraySample_Decal(Texture2DArray Tex, SamplerState Sampl
 }
 MaterialFloat4 TextureCubeSample_Decal(TextureCube Tex, SamplerState Sampler, float3 UV)
 {
-#if METAL_PROFILE || COMPILER_GLSL_ES3_1
+#if METAL_ES3_1_PROFILE || COMPILER_GLSL_ES3_1
 	return TextureCubeSampleLevel(Tex, Sampler, UV, 0);
 #else
 	return TextureCubeSample(Tex, Sampler, UV);
@@ -474,7 +527,7 @@ MaterialFloat4 TextureCubeSample_Decal(TextureCube Tex, SamplerState Sampler, fl
 }
 MaterialFloat4 TextureExternalSample_Decal(TextureExternal Tex, SamplerState Sampler, float2 UV)
 {
-#if METAL_PROFILE || COMPILER_GLSL_ES3_1
+#if METAL_ES3_1_PROFILE || COMPILER_GLSL_ES3_1
 	return TextureExternalSampleLevel(Tex, Sampler, UV, 0);
 #else
 	return TextureExternalSample(Tex, Sampler, UV);
@@ -515,46 +568,84 @@ float2 Tile1Dto2D(float xsize, float idx)
 // @param mipmode      = Sampling mode: 0 = use miplevel, 1 = use UV computed gradients, 2 = Use gradients (default=0)
 // @param miplevel     = MIP level to use in mipmode=0 (default 0)
 // @param InDDX, InDDY = Texture gradients in mipmode=2
-float4 PseudoVolumeTexture(Texture2D Tex, SamplerState TexSampler, float3 inPos, float2 xysize, float numframes,
-	uint mipmode = 0, float miplevel = 0, float2 InDDX = 0, float2 InDDY = 0)
+float4 PseudoVolumeTexture(Texture2D Tex, SamplerState TexSampler, float3 InPos, float2 XYSize, float NumFrames,
+	uint MipMode = 0, float MipLevel = 0, float2 InDDX = 0, float2 InDDY = 0)
 {
-	float z = inPos.z - 0.5f / numframes;	// This offset is needed to have a behavior consistent with hardware sampling (voxel value is at their center)
-	float zframe = floor(z * numframes);
-	float zphase = frac(z * numframes);
+	float Z = InPos.z - 0.5f / NumFrames;	// This offset is needed to have a behavior consistent with hardware sampling (voxel value is at their center)
+	float ZFrame = floor(Z * NumFrames);
+	float ZPhase = frac(Z * NumFrames);
 
-	float2 uv = frac(inPos.xy) / xysize;
+	float2 UV = frac(InPos.xy) / XYSize;
 
-	float2 curframe = Tile1Dto2D(xysize.x, zframe) / xysize;
-	float2 nextframe = Tile1Dto2D(xysize.x, zframe + 1) / xysize;
+	float2 CurFrame = Tile1Dto2D(XYSize.x, ZFrame) / XYSize;
+	float2 NextFrame = Tile1Dto2D(XYSize.x, ZFrame + 1) / XYSize;
 
-	float2 uvCurFrame = uv + curframe;
-	float2 uvNextFrame = uv + nextframe;
+	float2 UVCurFrame = UV + CurFrame;
+	float2 UVNextFrame = UV + NextFrame;
 
-	#if COMPILER_GLSL_ES3_1
-	uvCurFrame.y = 1.0 - uvCurFrame.y;
-	uvNextFrame.y = 1.0 - uvNextFrame.y;
-	#endif
-
-	float4 sampleA = 0, sampleB = 0;
-	switch (mipmode)
+	float4 SampleA = 0, SampleB = 0;
+	switch (MipMode)
 	{
 	case 0: // Mip level
-		sampleA = Tex.SampleLevel(TexSampler, uvCurFrame, miplevel);
-		sampleB = Tex.SampleLevel(TexSampler, uvNextFrame, miplevel);
+		SampleA = Tex.SampleLevel(TexSampler, UVCurFrame, MipLevel);
+		SampleB = Tex.SampleLevel(TexSampler, UVNextFrame, MipLevel);
 		break;
 	case 1: // Gradients automatic from UV
-		sampleA = Texture2DSample(Tex, TexSampler, uvCurFrame);
-		sampleB = Texture2DSample(Tex, TexSampler, uvNextFrame);
+		SampleA = Texture2DSample(Tex, TexSampler, UVCurFrame);
+		SampleB = Texture2DSample(Tex, TexSampler, UVNextFrame);
 		break;
 	case 2: // Deriviatives provided
-		sampleA = Tex.SampleGrad(TexSampler, uvCurFrame,  InDDX, InDDY);
-		sampleB = Tex.SampleGrad(TexSampler, uvNextFrame, InDDX, InDDY);
+		SampleA = Tex.SampleGrad(TexSampler, UVCurFrame,  InDDX, InDDY);
+		SampleB = Tex.SampleGrad(TexSampler, UVNextFrame, InDDX, InDDY);
 		break;
 	default:
 		break;
 	}
 
-	return lerp(sampleA, sampleB, zphase);
+	return lerp(SampleA, SampleB, ZPhase);
+}
+
+// return a pseudovolume texture sample where the input is a 4 channel packed texure that has neighbour slices.
+// useful for simulating 3D texturing with a 2D texture or as a texture flipbook with lerped transitions
+// treats 2d layout of frames a 3d texture and performs bilinear filtering by blending with an offset Z frame.
+// Wrap repeat mode along XY is not seamless. This is however enough for current sampling use cases all in [0,1].
+// @param Tex          = Input Texture Object storing Volume Data
+// @param inPos        = Input float3 for Position, 0-1
+// @param xysize       = Input float for num frames in x,y directions
+// @param numframes    = Input float for num total frames
+// @param mipmode      = Sampling mode: 0 = use miplevel, 1 = use UV computed gradients, 2 = Use gradients (default=0)
+// @param miplevel     = MIP level to use in mipmode=0 (default 0)
+// @param InDDX, InDDY = Texture gradients in mipmode=2
+float2 PseudoVolumeTexture2ChannelPacked(Texture2D Tex, SamplerState TexSampler, float3 InPos, float2 XYSize, float NumFrames,
+	uint MipMode = 0, float MipLevel = 0, float2 InDDX = 0, float2 InDDY = 0)
+{
+	float Z = InPos.z - 0.5f / NumFrames;	// This offset is needed to have a behavior consistent with hardware sampling (voxel value is at their center)
+	float ZFrame = floor(Z * NumFrames);
+	float ZPhase = frac(Z * NumFrames);
+
+	float2 UV = frac(InPos.xy) / XYSize;
+
+	float2 CurFrame = Tile1Dto2D(XYSize.x, ZFrame) / XYSize;
+
+	float2 UVCurFrame = UV + CurFrame;
+
+	float4 Sample = 0;
+	switch (MipMode)
+	{
+	case 0: // Mip level
+		Sample = Tex.SampleLevel(TexSampler, UVCurFrame, MipLevel);
+		break;
+	case 1: // Gradients automatic from UV
+		Sample = Texture2DSample(Tex, TexSampler, UVCurFrame);
+		break;
+	case 2: // Deriviatives provided
+		Sample = Tex.SampleGrad(TexSampler, UVCurFrame,  InDDX, InDDY);
+		break;
+	default:
+		break;
+	}
+
+	return lerp(Sample.rb, Sample.ga, ZPhase);
 }
 
 #if FEATURE_LEVEL >= FEATURE_LEVEL_SM5 // Cubemap arrays are not supported in SM4 feature level
@@ -586,6 +677,27 @@ MaterialFloat4 TextureCubeArraySampleGrad(TextureCubeArray Tex, SamplerState Sam
 MaterialFloat4 TextureCubeArraySampleLevel(TextureCubeArray Tex, SamplerState Sampler, float3 UV, float ArrayIndex, MaterialFloat Mip)
 {
 	return TextureCubeArraySampleLevel(Tex, Sampler, float4(UV, ArrayIndex), Mip);
+}
+
+MaterialFloat4 TextureCubeArrayGatherRed(TextureCubeArray Tex, SamplerState Sampler, float4 UV)
+{
+	uint StatusIgnored;
+	return Tex.GatherRed(Sampler, UV, StatusIgnored);
+}
+MaterialFloat4 TextureCubeArrayGatherGreen(TextureCubeArray Tex, SamplerState Sampler, float4 UV)
+{
+	uint StatusIgnored;
+	return Tex.GatherGreen(Sampler, UV, StatusIgnored);
+}
+MaterialFloat4 TextureCubeArrayGatherBlue(TextureCubeArray Tex, SamplerState Sampler, float4 UV)
+{
+	uint StatusIgnored;
+	return Tex.GatherBlue(Sampler, UV, StatusIgnored);
+}
+MaterialFloat4 TextureCubeArrayGatherAlpha(TextureCubeArray Tex, SamplerState Sampler, float4 UV)
+{
+	uint StatusIgnored;
+	return Tex.GatherAlpha(Sampler, UV, StatusIgnored);
 }
 #endif // FEATURE_LEVEL >= FEATURE_LEVEL_SM5
 
@@ -1363,6 +1475,14 @@ float3 ScreenVectorFromScreenRect(float4 Position)
 	return select(IsOrthoProjection(), View.ViewForward, mul(Position,View.ScreenToTranslatedWorld).xyz);
 }
 
+float3 ScreenVectorFromScreenRect(float4 Position, ViewState InView)
+{
+	//Screen rect does not include scene depth. Perspective projection requires ScreenToTranslated world matrix
+	//Ortho Screen does not need the calculation as the screenvector is always the camera direction, so uses ViewForward
+
+	return select(IsOrthoProjection(), InView.ViewForward, mul(Position, InView.ScreenToTranslatedWorld).xyz);
+}
+
 // Returns the screen position for projection matrix calculations depending on the type of projection the view is using
 float2 GetScreenPositionForProjectionType(float2 ScreenPosition, float SceneDepth)
 {
@@ -1493,6 +1613,14 @@ FDFVector3 GetWorldCameraPosFromView(ViewState InView, float2 SvPosition, bool b
 float3 GetTranslatedWorldCameraPosFromView(float2 SvPosition, bool bForceAddOrthoHeight = false)
 {
 	return GetTranslatedWorldCameraPosFromView(PrimaryView, SvPosition, bForceAddOrthoHeight);
+}
+
+float3 GetScreenWorldDir(in float4 SVPos)
+{
+	float2 ScreenPosition = SvPositionToScreenPosition(SVPos).xy;
+	const float Depth = 1000000.0f;
+	float4 TranslatedWorldPos = mul(float4(GetScreenPositionForProjectionType(ScreenPosition, Depth), Depth, 1), PrimaryView.ScreenToTranslatedWorld);
+	return GetCameraVectorFromTranslatedWorldPosition(TranslatedWorldPos.xyz);
 }
 
 float2 SvPositionToViewportUV(float4 SvPosition)
@@ -2026,17 +2154,6 @@ bool GetLightmassReplaceState()
 #endif
 }
 
-// Used for the RuntimeVirtualTextureReplace material expression
-// Returns true if rendering to a runtime virtual texture page
-bool GetRuntimeVirtualTextureOutputSwitch()
-{
-#if VIRTUAL_TEXTURE_PAGE_RENDER
-	return true;
-#else
-	return false;
-#endif
-}
-
 struct FWriteToSliceGeometryOutput
 {
 	FScreenVertexOutput Vertex;
@@ -2241,6 +2358,7 @@ uint DivideAndRoundUp(uint Dividend, uint Divisor, uint DivisorAsBitShift)
 	return (Dividend + Divisor - 1) >> DivisorAsBitShift;
 }
 
+#define DivideAndRoundUp4(Dividend) DivideAndRoundUp((Dividend),    4u,  2u)
 #define DivideAndRoundUp8(Dividend) DivideAndRoundUp((Dividend),    8u,  3u)
 #define DivideAndRoundUp16(Dividend) DivideAndRoundUp((Dividend),  16u,  4u)
 #define DivideAndRoundUp32(Dividend) DivideAndRoundUp((Dividend),  32u,  5u)

@@ -26,11 +26,6 @@ MaterialFloat StoreTexSample(in out FTexCoordScalesParams Params, float4 C, int 
 	return 1.f;
 }
 
-MaterialFloat StoreVTSampleInfo(in out FTexCoordScalesParams Params, VTPageTableResult PageTableResult, uint LayerIndex, int TextureReferenceIndex)
-{
-	return 1.f;
-}
-
 #include "/Engine/Generated/Material.ush"
 #include "/Engine/Generated/VertexFactory.ush"
 
@@ -47,16 +42,9 @@ void Main(
 #if USE_GLOBAL_CLIP_PLANE
 	, out float OutGlobalClipPlaneDistance : SV_ClipDistance
 #endif
-#if INSTANCED_STEREO
-	, out uint ViewportIndex : SV_ViewPortArrayIndex
-#endif
 	)
 {
-#if INSTANCED_STEREO
-	const uint EyeIndex = GetEyeIndexFromVF(Input);
-	ViewportIndex = EyeIndex;
-#endif
-	ResolvedView = ResolveViewFromVF(Input);
+	StereoSetupVF(Input, Output.StereoOutput);
 
 	FVertexFactoryIntermediates VFIntermediates = GetVertexFactoryIntermediates(Input);
 	float4 WorldPos = VertexFactoryGetWorldPosition(Input, VFIntermediates);
@@ -69,6 +57,7 @@ void Main(
 	// This is only necessary for shaders used in passes that have depth testing enabled.
 	{
 		WorldPos.xyz += GetMaterialWorldPositionOffset(VertexParameters);
+		ApplyMaterialFirstPersonTransform(VertexParameters, WorldPos.xyz);
 	}
 
 	{
@@ -99,10 +88,6 @@ void Main(
 #endif
 #if NUM_MATERIAL_TEXCOORDS_VERTEX > 3
 		Output.TexCoord23.zw = VertexParameters.TexCoords[3];
-#endif
-
-#if INSTANCED_STEREO
-	Output.EyeIndex = EyeIndex;
 #endif
 }
 

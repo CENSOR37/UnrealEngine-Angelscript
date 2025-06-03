@@ -4,6 +4,8 @@
 
 #include "CoreMinimal.h"
 
+#include "Async/ParallelFor.h"
+
 #include "Components/BaseDynamicMeshComponent.h"
 #include "Components/DynamicMeshComponent.h"
 #include "DynamicMeshBuilder.h"
@@ -97,6 +99,11 @@ public:
 	{
 		StaticMeshVertexBuffer.SetUseFullPrecisionUVs(true);
 		StaticMeshVertexBuffer.SetUseHighPrecisionTangentBasis(true);
+
+#if RHI_RAYTRACING
+		EnumAddFlags(IndexBuffer.UsageFlags, EBufferUsageFlags::ShaderResource);
+		EnumAddFlags(SecondaryIndexBuffer.UsageFlags, EBufferUsageFlags::ShaderResource);
+#endif // RHI_RAYTRACING
 	}
 
 	virtual ~FMeshRenderBufferSet()
@@ -350,17 +357,18 @@ struct FMeshRenderBufferSetConversionUtil
 	void InitializeBuffersFromOverlays(
 										FMeshRenderBufferSet* RenderBuffers,
 										const FDynamicMesh3* Mesh,
-										int NumTriangles, TriangleEnumerable Enumerable,
+										int NumTriangles, const TriangleEnumerable& Enumerable,
 										const FDynamicMeshUVOverlay* UVOverlay,
 										const FDynamicMeshNormalOverlay* NormalOverlay,
 										const FDynamicMeshColorOverlay* ColorOverlay,
 										TFunctionRef<void(int, int, int, const FVector3f&, FVector3f&, FVector3f&)> TangentsFunc,
-										bool bTrackTriangles = false)
+										bool bTrackTriangles = false,
+										bool bParallel = false)
 	{
 		TArray<const FDynamicMeshUVOverlay*> UVOverlays;
 		UVOverlays.Add(UVOverlay);
 		InitializeBuffersFromOverlays(RenderBuffers, Mesh, NumTriangles, Enumerable,
-			UVOverlays, NormalOverlay, ColorOverlay, TangentsFunc, bTrackTriangles);
+			UVOverlays, NormalOverlay, ColorOverlay, TangentsFunc, bTrackTriangles, bParallel);
 	}
 
 
@@ -372,12 +380,13 @@ struct FMeshRenderBufferSetConversionUtil
 	void InitializeBuffersFromOverlays( FMeshRenderBufferSet* RenderBuffers,
 										const FDynamicMesh3* Mesh,
 										int NumTriangles, 
-										TriangleEnumerable Enumerable,
+										const TriangleEnumerable& Enumerable,
 										const TArray<const FDynamicMeshUVOverlay*, UVOverlayListAllocator>& UVOverlays,
 										const FDynamicMeshNormalOverlay* NormalOverlay,
 										const FDynamicMeshColorOverlay* ColorOverlay,
 										TFunctionRef<void(int, int, int, const FVector3f&, FVector3f&, FVector3f&)> TangentsFunc,
-										bool bTrackTriangles = false);
+										bool bTrackTriangles = false,
+										bool bParallel = false);
 												
 
 
@@ -407,7 +416,7 @@ struct FMeshRenderBufferSetConversionUtil
 	template<typename TriangleEnumerable>
 	void UpdateVertexBuffersFromOverlays( FMeshRenderBufferSet* RenderBuffers,
 										  const FDynamicMesh3* Mesh,
-										  int NumTriangles, TriangleEnumerable Enumerable,
+										  int NumTriangles, const TriangleEnumerable& Enumerable,
 										  const FDynamicMeshNormalOverlay* NormalOverlay,
 										  const FDynamicMeshColorOverlay* ColorOverlay,
 										  TFunctionRef<void(int, int, int, const FVector3f&, FVector3f&, FVector3f&)> TangentsFunc,
@@ -423,14 +432,14 @@ struct FMeshRenderBufferSetConversionUtil
 	template<typename TriangleEnumerable, typename UVOverlayListAllocator>
 	void UpdateVertexUVBufferFromOverlays( FMeshRenderBufferSet* RenderBuffers,
 										   const FDynamicMesh3* Mesh,
-										   int32 NumTriangles, TriangleEnumerable Enumerable,
+										   int32 NumTriangles, const TriangleEnumerable& Enumerable,
 										   const TArray<const FDynamicMeshUVOverlay*, UVOverlayListAllocator>& UVOverlays);
 
 
 	/**
 	* Get the overlay color the FColor,  respecting the ColorSpaceTransformMode utilizing the VertexColorRemappingFunc if requested. 
 	*/ 
-	GEOMETRYFRAMEWORK_API FColor GetOverlayColorAsFColor( const FDynamicMeshColorOverlay* ColorOverlay,
+	FColor GetOverlayColorAsFColor( const FDynamicMeshColorOverlay* ColorOverlay,
 		                                                  int32 ElementID)
 	{
 		checkSlow(ColorOverlay);
@@ -495,12 +504,13 @@ template<typename TriangleEnumerable, typename UVOverlayListAllocator>
 void FMeshRenderBufferSetConversionUtil::InitializeBuffersFromOverlays( FMeshRenderBufferSet* RenderBuffers,
 																	    const FDynamicMesh3* Mesh,
 																		int NumTriangles,
-																		TriangleEnumerable Enumerable,
+																		const TriangleEnumerable& Enumerable,
 																	    const TArray<const FDynamicMeshUVOverlay*, UVOverlayListAllocator>& UVOverlays,
 																		const FDynamicMeshNormalOverlay* NormalOverlay,
 																		const FDynamicMeshColorOverlay* ColorOverlay,
 																		TFunctionRef<void(int, int, int, const FVector3f&, FVector3f&, FVector3f&)> TangentsFunc,
-																		bool bTrackTriangles)
+																		bool bTrackTriangles,
+																		bool bParallel)
 
 {
 	RenderBuffers->TriangleCount = NumTriangles;
@@ -511,11 +521,9 @@ void FMeshRenderBufferSetConversionUtil::InitializeBuffersFromOverlays( FMeshRen
 
 	bool bHaveColors = (ColorOverlay != nullptr) && (bIgnoreVertexColors == false);
 
-	int NumVertices = NumTriangles * 3;
-	int NumUVOverlays = UVOverlays.Num();
-	int NumTexCoords = FMath::Max(1, NumUVOverlays);		// must have at least one tex coord
-	TArray<FIndex3i, TFixedAllocator<MAX_STATIC_TEXCOORDS>> UVTriangles;
-	UVTriangles.SetNum(NumTexCoords);
+	const int NumVertices = NumTriangles * 3;
+	const int NumUVOverlays = UVOverlays.Num();
+	const int NumTexCoords = FMath::Max(1, NumUVOverlays);		// must have at least one tex coord
 
 	{
 		RenderBuffers->PositionVertexBuffer.Init(NumVertices);
@@ -525,21 +533,34 @@ void FMeshRenderBufferSetConversionUtil::InitializeBuffersFromOverlays( FMeshRen
 	}
 
 	// build triangle list if requested, or if we are using secondary buffers in which case we need it to filter later
-	bool bBuildTriangleList = bTrackTriangles || bUseSecondaryTriBuffers;
-	if (bBuildTriangleList)
+	const bool bBuildTriangleList = bTrackTriangles || bUseSecondaryTriBuffers;
+
+	// populate the triangle array.  we use this for parallelism. 
+	TArray<int32> TriangleArray;
 	{
-		RenderBuffers->Triangles = TArray<int32>();
+		TriangleArray.Reserve(NumTriangles);
+		for (int TriangleID : Enumerable)
+		{
+			TriangleArray.Add(TriangleID);
+		}
 	}
 
-	int TriIdx = 0, VertIdx = 0;
-	FVector3f TangentX, TangentY;
-	for (int TriangleID : Enumerable)
+	TArray<uint32>& IndexBuffer = RenderBuffers->IndexBuffer.Indices;
 	{
-		FIndex3i Tri = Mesh->GetTriangle(TriangleID);
-		for (int32 k = 0; k < NumTexCoords; ++k)
+		// populate the index buffer.
+		for (int idx = 0, IdxMax = 3 * NumTriangles; idx < IdxMax; ++idx)
 		{
-			UVTriangles[k] = (k < NumUVOverlays && UVOverlays[k] != nullptr) ? UVOverlays[k]->GetTriangle(TriangleID) : FIndex3i::Invalid();
+			IndexBuffer[idx] = idx;
 		}
+	}
+
+
+	ParallelFor(TriangleArray.Num(), [&](int idx)
+	{
+		int32 TriangleID = TriangleArray[idx];
+		FIndex3i Tri = Mesh->GetTriangle(TriangleID);
+
+	
 		FIndex3i TriNormal = (NormalOverlay != nullptr) ? NormalOverlay->GetTriangle(TriangleID) : FIndex3i::Zero();
 		FIndex3i TriColor = (ColorOverlay != nullptr) ? ColorOverlay->GetTriangle(TriangleID) : FIndex3i::Zero();
 
@@ -550,6 +571,7 @@ void FMeshRenderBufferSetConversionUtil::InitializeBuffersFromOverlays( FMeshRen
 			bHaveColors = false;
 		}
 
+		int32 VertIdx = idx * 3;
 		for (int j = 0; j < 3; ++j)
 		{
 			RenderBuffers->PositionVertexBuffer.VertexPosition(VertIdx) = (FVector3f)Mesh->GetVertex(Tri[j]);
@@ -566,30 +588,36 @@ void FMeshRenderBufferSetConversionUtil::InitializeBuffersFromOverlays( FMeshRen
 			}
 
 			// get tangents
+			FVector3f TangentX, TangentY;
 			TangentsFunc(Tri[j], TriangleID, j, Normal, TangentX, TangentY);
 
 			RenderBuffers->StaticMeshVertexBuffer.SetVertexTangents(VertIdx, TangentX, TangentY, Normal);
-
-			for (int32 k = 0; k < NumTexCoords; ++k)
-			{
-				FVector2f UV = (UVTriangles[k][j] != FDynamicMesh3::InvalidID) ?
-					UVOverlays[k]->GetElement(UVTriangles[k][j]) : FVector2f::Zero();
-				RenderBuffers->StaticMeshVertexBuffer.SetVertexUV(VertIdx, k, UV);
-			}
 
 			FColor VertexFColor = (bHaveColors && TriColor[j] != FDynamicMesh3::InvalidID) ?
 				GetOverlayColorAsFColor(ColorOverlay, TriColor[j]) : UniformTriColor;
 
 			RenderBuffers->ColorVertexBuffer.VertexColor(VertIdx) = VertexFColor;
 
-			RenderBuffers->IndexBuffer.Indices[TriIdx++] = VertIdx;		// currently TriIdx == VertIdx so we don't really need both...
 			VertIdx++;
 		}
 
-		if (bBuildTriangleList)
+		for (int32 k = 0; k < NumTexCoords; ++k)
 		{
-			RenderBuffers->Triangles->Add(TriangleID);
+			VertIdx = idx * 3;
+			FIndex3i UVTriangle = (k < NumUVOverlays && UVOverlays[k] != nullptr) ? UVOverlays[k]->GetTriangle(TriangleID) : FIndex3i::Invalid();
+			for (int j = 0; j < 3; ++j)
+			{
+				FVector2f UV = (UVTriangle[j] != FDynamicMesh3::InvalidID) ?
+					UVOverlays[k]->GetElement(UVTriangle[j]) : FVector2f::Zero();
+				RenderBuffers->StaticMeshVertexBuffer.SetVertexUV(VertIdx, k, UV);
+				VertIdx++;
+			}
 		}
+	}, !bParallel);
+
+	if (bBuildTriangleList)
+	{
+		RenderBuffers->Triangles = MoveTemp(TriangleArray);
 	}
 
 	// split triangles into secondary buffer (at bit redundant since we just built IndexBuffer, but we may optionally duplicate triangles in the future)
@@ -608,7 +636,7 @@ void FMeshRenderBufferSetConversionUtil::InitializeBuffersFromOverlays( FMeshRen
 template<typename TriangleEnumerable>
 void FMeshRenderBufferSetConversionUtil::UpdateVertexBuffersFromOverlays(  FMeshRenderBufferSet* RenderBuffers,
 																		   const FDynamicMesh3* Mesh,
-																		   int NumTriangles, TriangleEnumerable Enumerable,
+																		   int NumTriangles, const TriangleEnumerable& Enumerable,
 																		   const FDynamicMeshNormalOverlay* NormalOverlay,
 																		   const FDynamicMeshColorOverlay* ColorOverlay,
 																		   TFunctionRef<void(int, int, int, const FVector3f&, FVector3f&, FVector3f&)> TangentsFunc,
@@ -688,7 +716,7 @@ void FMeshRenderBufferSetConversionUtil::UpdateVertexBuffersFromOverlays(  FMesh
 template<typename TriangleEnumerable, typename UVOverlayListAllocator>
 void FMeshRenderBufferSetConversionUtil::UpdateVertexUVBufferFromOverlays( FMeshRenderBufferSet* RenderBuffers,
 																	       const FDynamicMesh3* Mesh,
-																	       int32 NumTriangles, TriangleEnumerable Enumerable,
+																	       int32 NumTriangles, const TriangleEnumerable& Enumerable,
 																	       const TArray<const FDynamicMeshUVOverlay*, UVOverlayListAllocator>& UVOverlays)
 {
 	// We align the update to the way we set UV's in InitializeBuffersFromOverlays.

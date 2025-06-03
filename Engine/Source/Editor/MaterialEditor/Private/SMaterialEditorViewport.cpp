@@ -49,7 +49,10 @@
 #include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "MaterialEditor"
+#include "AdvancedPreviewSceneMenus.h"
+#include "MaterialEditorTabs.h"
 #include "PreviewProfileController.h"
+#include "SMaterialEditorTopologyWidget.h"
 #include "UnrealWidget.h"
 
 /** Viewport Client for the preview viewport */
@@ -60,7 +63,7 @@ public:
 
 	// FEditorViewportClient interface
 	virtual bool InputKey(const FInputKeyEventArgs& EventArgs) override;
-	virtual bool InputAxis(FViewport* InViewport, FInputDeviceId DeviceId, FKey Key, float Delta, float DeltaTime, int32 NumSamples/* =1 */, bool bGamepad/* =false */) override;
+	virtual bool InputAxis(const FInputKeyEventArgs& Args) override;
 	virtual FLinearColor GetBackgroundColor() const override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void Draw(FViewport* Viewport,FCanvas* Canvas) override;
@@ -152,20 +155,20 @@ bool FMaterialEditorViewportClient::InputKey(const FInputKeyEventArgs& EventArgs
 	return bHandled;
 }
 
-bool FMaterialEditorViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId DeviceId, FKey Key, float Delta, float DeltaTime, int32 NumSamples/* =1 */, bool bGamepad/* =false */)
+bool FMaterialEditorViewportClient::InputAxis(const FInputKeyEventArgs& Args)
 {
 	bool bResult = true;
 
 	if (!bDisableInput)
 	{
-		bResult = AdvancedPreviewScene->HandleViewportInput(InViewport, DeviceId, Key, Delta, DeltaTime, NumSamples, bGamepad);
+		bResult = AdvancedPreviewScene->HandleViewportInput(Args.Viewport, Args.InputDevice, Args.Key, Args.AmountDepressed, Args.DeltaTime, Args.NumSamples, Args.IsGamepad());
 		if (bResult)
 		{
 			Invalidate();
 		}
 		else
 		{
-			bResult = FEditorViewportClient::InputAxis(InViewport, DeviceId, Key, Delta, DeltaTime, NumSamples, bGamepad);
+			bResult = FEditorViewportClient::InputAxis(Args);
 		}
 	}
 
@@ -282,22 +285,16 @@ void SMaterialEditor3DPreviewViewport::Construct(const FArguments& InArgs)
 
 	SetPreviewAsset( GUnrealEd->GetThumbnailManager()->EditorSphere );
 
-	UAssetViewerSettings* Settings = UAssetViewerSettings::Get();
-	const int32 ProfileIndex = AdvancedPreviewScene->GetCurrentProfileIndex();
-	if (Settings->Profiles.IsValidIndex(ProfileIndex))
-	{
-		AdvancedPreviewScene->SetEnvironmentVisibility(Settings->Profiles[ProfileIndex].bShowEnvironment, true);
-	}
-
 	OnPropertyChangedHandle = FCoreUObjectDelegates::FOnObjectPropertyChanged::FDelegate::CreateRaw(this, &SMaterialEditor3DPreviewViewport::OnPropertyChanged);
 	OnPropertyChangedHandleDelegateHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.Add(OnPropertyChangedHandle);
+	
+	UE::AdvancedPreviewScene::BindDefaultOnSettingsChangedHandler(AdvancedPreviewScene, EditorViewportClient);
 }
 
 SMaterialEditor3DPreviewViewport::~SMaterialEditor3DPreviewViewport()
 {
 	CastChecked<UEditorEngine>(GEngine)->OnPreviewFeatureLevelChanged().Remove(PreviewFeatureLevelChangedHandle);
 	
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().RemoveAll(this);
 	if (PreviewMeshComponent != nullptr)
 	{
 		PreviewMeshComponent->OverrideMaterials.Empty();
@@ -342,6 +339,11 @@ void SMaterialEditor3DPreviewViewport::RefreshViewport()
 			}
 		}
 	}
+
+	// Also request to update the Substrate slab.
+	if (SubstrateWidget)
+		SubstrateWidget->UpdateFromMaterial();
+
 }
 
 bool SMaterialEditor3DPreviewViewport::SetPreviewAsset(UObject* InAsset)
@@ -890,22 +892,6 @@ bool SMaterialEditor3DPreviewViewport::IsTogglePreviewBackgroundChecked() const
 	return false;
 }
 
-
-void SMaterialEditor3DPreviewViewport::OnAssetViewerSettingsChanged(const FName& InPropertyName)
-{
-	if (InPropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bRotateLightingRig) || InPropertyName == NAME_None)
-	{
-		UAssetViewerSettings* Settings = UAssetViewerSettings::Get();
-		const int32 ProfileIndex = AdvancedPreviewScene->GetCurrentProfileIndex();
-		if (Settings->Profiles.IsValidIndex(ProfileIndex) &&
-			Settings->Profiles[ProfileIndex].bRotateLightingRig
-			&& !EditorViewportClient->IsRealtime())
-		{
-			EditorViewportClient->SetRealtime(true);
-		}
-	}
-}
-
 TSharedRef<class SEditorViewport> SMaterialEditor3DPreviewViewport::GetViewportWidget()
 {
 	return SharedThis(this);
@@ -924,7 +910,6 @@ void SMaterialEditor3DPreviewViewport::OnFloatingButtonClicked()
 TSharedRef<FEditorViewportClient> SMaterialEditor3DPreviewViewport::MakeEditorViewportClient() 
 {
 	EditorViewportClient = MakeShareable( new FMaterialEditorViewportClient(MaterialEditorPtr, *AdvancedPreviewScene.Get(), SharedThis(this)) );
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().AddRaw(this, &SMaterialEditor3DPreviewViewport::OnAssetViewerSettingsChanged);
 	EditorViewportClient->SetViewLocation( FVector::ZeroVector );
 	EditorViewportClient->SetViewRotation( FRotator(-15.0f, -90.0f, 0.0f) );
 	EditorViewportClient->SetViewLocationForOrbiting( FVector::ZeroVector );
@@ -941,139 +926,111 @@ TSharedRef<FEditorViewportClient> SMaterialEditor3DPreviewViewport::MakeEditorVi
 
 TSharedPtr<SWidget> SMaterialEditor3DPreviewViewport::BuildViewportToolbar()
 {
-	const FName MaterialEditorViewportToolbarName = "MaterialEditor.ViewportToolbar";
+	const FName ViewportToolbarName = "MaterialEditor.ViewportToolbar";
 
 	// Register the viewport toolbar if another viewport hasn't already (it's shared).
+	if (!UToolMenus::Get()->IsMenuRegistered(ViewportToolbarName))
 	{
-		if (!UToolMenus::Get()->IsMenuRegistered(MaterialEditorViewportToolbarName))
+		UToolMenu* const ViewportToolbarMenu = UToolMenus::Get()->RegisterMenu(
+			ViewportToolbarName, NAME_None /* parent */, EMultiBoxType::SlimHorizontalToolBar
+		);
+
+		ViewportToolbarMenu->StyleName = "ViewportToolbar";
+
+		// Add the left-aligned part of the viewport toolbar.
 		{
-			UToolMenu* const ViewportToolbarMenu = UToolMenus::Get()->RegisterMenu(
-				MaterialEditorViewportToolbarName, NAME_None /* parent */, EMultiBoxType::SlimHorizontalToolBar
-			);
+			FToolMenuSection& LeftSection = ViewportToolbarMenu->AddSection("Left");
+		}
 
-			ViewportToolbarMenu->StyleName = "ViewportToolbar";
+		// Add the right-aligned part of the viewport toolbar.
+		{
+			FToolMenuSection& RightSection = ViewportToolbarMenu->AddSection("Right");
+			RightSection.Alignment = EToolMenuSectionAlign::Last;
 
-			// Add the Left-aligned part of the viewport toolbar.
+			// Add the "Camera" submenu.
+			RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(UE::UnrealEd::FViewportCameraMenuOptions().ShowLensControls()));
+
+			RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
+			RightSection.AddEntry(UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu());
+
+			// Add Preview Scene Submenu
 			{
-				// Adding it even if empty in order to keep proper toolbar layout
-				ViewportToolbarMenu->FindOrAddSection("Left");
-			}
-
-			// Add the right-aligned part of the viewport toolbar.
-			{
-				FToolMenuSection& RightSection = ViewportToolbarMenu->FindOrAddSection("Right");
-				RightSection.Alignment = EToolMenuSectionAlign::Last;
-
-				// Add the "Camera" submenu.
-				{
-					// Create our grandparent menu.
-					if (!UToolMenus::Get()->IsMenuRegistered("UnrealEd.ViewportToolbar.Camera"))
-					{
-						UToolMenus::Get()->RegisterMenu("UnrealEd.ViewportToolbar.Camera");
-					}
-
-					// Create our parent menu.
-					if (!UToolMenus::Get()->IsMenuRegistered("MaterialEditor.ViewportToolbar.Camera"))
-					{
-						UToolMenus::Get()->RegisterMenu(
-							"MaterialEditor.ViewportToolbar.Camera", "UnrealEd.ViewportToolbar.Camera"
-						);
-					}
-
-					// Create our menu.
-					UToolMenus::Get()->RegisterMenu(
-						"MaterialEditor.ViewportToolbar.CameraOptions", "MaterialEditor.ViewportToolbar.Camera"
-					);
-
-					UE::UnrealEd::ExtendCameraSubmenu("MaterialEditor.ViewportToolbar.CameraOptions");
-
-					FToolMenuEntry CameraSubmenu = UE::UnrealEd::CreateViewportToolbarCameraSubmenu();
-					CameraSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-					RightSection.AddEntry(CameraSubmenu);
-				}
-
-				// Add the View Modes submenu.
-				{
-					FToolMenuEntry ViewModesSubmenu = UE::UnrealEd::CreateViewportToolbarViewModesSubmenu();
-					ViewModesSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-					RightSection.AddEntry(ViewModesSubmenu);
-				}
-
-				// Add the Show submenu.
-				{
-					FToolMenuEntry ShowSubmenu = UE::MaterialEditor::CreateShowSubmenu();
-					ShowSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-					RightSection.AddEntry(ShowSubmenu);
-				}
-
-				// Add the Performance and Scalability submenu.
-				{
-					FToolMenuEntry PerformanceAndScalabilitySubmenu =
-						UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu();
-					PerformanceAndScalabilitySubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-					RightSection.AddEntry(PerformanceAndScalabilitySubmenu);
-				}
-
-				// Add the "Preview Profile" sub menu.
-				{
-					PreviewProfileController = MakeShared<FPreviewProfileController>();
-					FToolMenuEntry PreviewProfileSubmenu =
-						UE::UnrealEd::CreateViewportToolbarAssetViewerProfileSubmenu(PreviewProfileController);
-					PreviewProfileSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-					RightSection.AddEntry(PreviewProfileSubmenu);
-				}
+				const FName AssetViewerProfileMenuName = "MaterialEditor.ViewportToolbar.AssetViewerProfile";
+				RightSection.AddEntry(UE::UnrealEd::CreateAssetViewerProfileSubmenu());
+				UE::MaterialEditor::ExtendPreviewSceneSettingsSubmenu(AssetViewerProfileMenuName);
+				UE::AdvancedPreviewScene::Menus::ExtendAdvancedPreviewSceneSettings(
+					AssetViewerProfileMenuName,
+					UE::AdvancedPreviewScene::Menus::FSettingsOptions().ShowToggleGrid(false)
+				);
+				UE::UnrealEd::ExtendPreviewSceneSettingsWithTabEntry(AssetViewerProfileMenuName);
 			}
 		}
 	}
 
 	FToolMenuContext ViewportToolbarContext;
 	{
+		ViewportToolbarContext.AppendCommandList(AdvancedPreviewScene->GetCommandList());
 		ViewportToolbarContext.AppendCommandList(GetCommandList());
-
+		
 		// Add the UnrealEd viewport toolbar context.
 		{
 			UUnrealEdViewportToolbarContext* const ContextObject =
 				UE::UnrealEd::CreateViewportToolbarDefaultContext(SharedThis(this));
 
+			if (TSharedPtr<IMaterialEditor> MaterialEditorPinned = MaterialEditorPtr.Pin())
+			{
+				if (Cast<UMaterial>(MaterialEditorPinned->GetMaterialInterface()))
+				{
+					ContextObject->PreviewSettingsTabId = FMaterialEditorTabs::PreviewSettingsTabId;
+				}
+				else if (Cast<UMaterialInstance>(MaterialEditorPinned->GetMaterialInterface()))
+				{
+					ContextObject->PreviewSettingsTabId = FMaterialInstanceEditorTabs::PreviewSettingsTabId;
+				}
+
+				ContextObject->AssetEditorToolkit = MaterialEditorPinned;
+			}
+
 			ViewportToolbarContext.AddObject(ContextObject);
 		}
 	}
-		const TSharedRef<SWidget> NewViewportToolbar = SNew(SBox)
-		// clang-format off
-		.Visibility_Lambda(
-			[this]() -> EVisibility
-			{
-				if (!UE::UnrealEd::ShowNewViewportToolbars())
-				{
-					return EVisibility::Collapsed;
-				}
 
-				return EVisibility::Visible;
-			}
-		)
+	// clang-format off
+	const TSharedRef<SWidget> NewViewportToolbar =
+		SNew(SBox)
+		// We need this visibility override because the material editor doesn't return its old viewport toolbar
+		// via the MakeViewportToolbar override, but adds it manually to the viewport overlay.
+		// Therefore, the central code that controls visibility of the old and new viewport toolbars get confused,
+		// and we must set the visibility override here.
+		.Visibility_Lambda(
+		[this]() -> EVisibility
+		{
+			return UE::UnrealEd::ShowNewViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
+
+		})
 		[
-			UToolMenus::Get()->GenerateWidget(MaterialEditorViewportToolbarName, ViewportToolbarContext)
+			UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext)
 		];
-		// clang-format on
+	// clang-format on
 
 	return NewViewportToolbar;
+}
+
+TSharedPtr<IPreviewProfileController> SMaterialEditor3DPreviewViewport::CreatePreviewProfileController()
+{
+	return MakeShared<FPreviewProfileController>();
 }
 
 void SMaterialEditor3DPreviewViewport::PopulateViewportOverlays(TSharedRef<class SOverlay> Overlay)
 {
 	const TSharedRef<SMaterialEditorViewportToolBar> OldViewportToolbar =
-		// clang-format off
 		SNew(SMaterialEditorViewportToolBar, SharedThis(this))
-			.Visibility_Lambda([this]() -> EVisibility
-			{
-				if (!UE::UnrealEd::ShowOldViewportToolbars())
+			.Visibility_Lambda(
+				[this]() -> EVisibility
 				{
-					return EVisibility::Collapsed;
+					return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
 				}
-
-				return EVisibility::Visible;
-			});
-	// clang-format on
+			);
 
 	Overlay->AddSlot()
 		// clang-format off
@@ -1096,9 +1053,30 @@ void SMaterialEditor3DPreviewViewport::PopulateViewportOverlays(TSharedRef<class
 		.VAlign(VAlign_Bottom)
 		[
 			SNew(SMaterialEditorViewportPreviewShapeToolBar, SharedThis(this))
+			.Visibility_Lambda(
+				[this]() -> EVisibility
+				{
+					return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
+				}
+			)
 		];
 		// clang-format on
 
+	// only show topology widget for material instances
+	if (Substrate::IsMaterialLayeringSupportEnabled() && Cast<UMaterialInstance>(MaterialEditorPtr.Pin()->GetMaterialInterface()))
+	{
+		Overlay->AddSlot()
+			// clang-format off
+			.VAlign(VAlign_Top)
+			.HAlign(HAlign_Right)
+			.Padding(FMargin(5.0f, 5.0f, 50.0f, 5.0f))
+			[
+				SAssignNew(SubstrateWidget, SMaterialEditorTopologyWidget, MaterialEditorPtr)
+			];
+		// clang-format on
+	}
+
+	// clang-format on
 	// add the feature level display widget
 	Overlay->AddSlot()
 		// clang-format off

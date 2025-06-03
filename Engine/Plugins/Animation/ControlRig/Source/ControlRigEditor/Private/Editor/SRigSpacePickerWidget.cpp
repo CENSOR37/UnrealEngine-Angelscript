@@ -234,6 +234,8 @@ void SRigSpacePickerWidget::Construct(const FArguments& InArgs)
 
 SRigSpacePickerWidget::~SRigSpacePickerWidget()
 {
+	UnregisterPendingSelection();
+	
 	GEditor->UnregisterForUndo(this);
 
 	if(HierarchyModifiedHandle.IsValid())
@@ -246,25 +248,52 @@ SRigSpacePickerWidget::~SRigSpacePickerWidget()
 	}
 }
 
-void SRigSpacePickerWidget::SetControls(
-	URigHierarchy* InHierarchy,
-	const TArray<FRigElementKey>& InControls)
+void SRigSpacePickerWidget::SetControls(URigHierarchy* InHierarchy, const TArray<FRigElementKey>& InControls)
 {
-	if(Hierarchy.IsValid())
+	UnregisterPendingSelection();
+	
+	PendingSelectionHandle = RegisterActiveTimer(0.f,
+		FWidgetActiveTimerDelegate::CreateLambda([this, WeakHierarchy = TWeakObjectPtr<URigHierarchy>(InHierarchy), InControls](double, float)
+		{
+			if(URigHierarchy* HierarchyToUpdate = WeakHierarchy.Get())
+			{
+				UpdateSelection(HierarchyToUpdate, InControls);
+			}
+			return EActiveTimerReturnType::Stop;
+		})
+	);
+}
+
+void SRigSpacePickerWidget::UnregisterPendingSelection()
+{
+	if (PendingSelectionHandle.IsValid())
+	{
+		if (TSharedPtr<FActiveTimerHandle> ActiveTimerHandle = PendingSelectionHandle.Pin())
+		{
+			UnRegisterActiveTimer(ActiveTimerHandle.ToSharedRef());
+		}
+		PendingSelectionHandle.Reset();
+	}
+}
+
+void SRigSpacePickerWidget::UpdateSelection(URigHierarchy* InHierarchy, const TArray<FRigElementKey>& InControls)
+{
+	if (Hierarchy.IsValid())
 	{
 		URigHierarchy* StrongHierarchy = Hierarchy.Get();
 		if (StrongHierarchy != InHierarchy)
 		{
-			if(HierarchyModifiedHandle.IsValid())
+			if (HierarchyModifiedHandle.IsValid())
 			{
 				StrongHierarchy->OnModified().Remove(HierarchyModifiedHandle);
 				HierarchyModifiedHandle.Reset();
 			}
 		}
 	}
-	
+		
 	Hierarchy = InHierarchy;
 	ControlKeys.SetNum(0);
+		
 	for (const FRigElementKey& Key : InControls)
 	{
 		if (const FRigControlElement* ControlElement = Hierarchy->FindChecked<FRigControlElement>(Key))
@@ -288,10 +317,12 @@ void SRigSpacePickerWidget::SetControls(
 		}
 		ControlKeys.Add(Key);
 	}
+			
 	if (Hierarchy.IsValid() && HierarchyModifiedHandle.IsValid() == false)
 	{
 		HierarchyModifiedHandle = InHierarchy->OnModified().AddSP(this, &SRigSpacePickerWidget::OnHierarchyModified);
 	}
+			
 	UpdateActiveSpaces();
 	RepopulateItemSpaces();
 }
@@ -401,7 +432,7 @@ void SRigSpacePickerWidget::Tick(const FGeometry& AllottedGeometry, const double
 		if (Hierarchy.IsValid())
 		{
 			URigHierarchy* StrongHierarchy = Hierarchy.Get();
-			TArray<FRigElementKey> CurrentAdditionalSpaces;
+			TArray<FRigElementKeyWithLabel> CurrentAdditionalSpaces;
 			for(const FRigElementKey& ControlKey: ControlKeys)
 			{
 				CurrentAdditionalSpaces.Append(GetAdditionalSpacesDelegate.Execute(StrongHierarchy, ControlKey));
@@ -420,19 +451,20 @@ const TArray<FRigElementKey>& SRigSpacePickerWidget::GetActiveSpaces() const
 	return ActiveSpaceKeys;
 }
 
-TArray<FRigElementKey> SRigSpacePickerWidget::GetDefaultSpaces() const
+const TArray<FRigElementKeyWithLabel>& SRigSpacePickerWidget::GetDefaultSpaces() const
 {
-	TArray<FRigElementKey> DefaultSpaces;
-	DefaultSpaces.Add(URigHierarchy::GetDefaultParentKey());
-	DefaultSpaces.Add(URigHierarchy::GetWorldSpaceReferenceKey());
+	static const TArray<FRigElementKeyWithLabel> DefaultSpaces = {
+		FRigElementKeyWithLabel(URigHierarchy::GetDefaultParentKey(), URigHierarchy::DefaultParentKeyLabel),
+		FRigElementKeyWithLabel(URigHierarchy::GetWorldSpaceReferenceKey(), URigHierarchy::WorldSpaceKeyLabel)
+	};
 	return DefaultSpaces;
 }
 
-TArray<FRigElementKey> SRigSpacePickerWidget::GetSpaceList(bool bIncludeDefaultSpaces) const
+TArray<FRigElementKeyWithLabel> SRigSpacePickerWidget::GetSpaceList(bool bIncludeDefaultSpaces) const
 {
 	if(bIncludeDefaultSpaces && bShowDefaultSpaces)
 	{
-		TArray<FRigElementKey> Spaces;
+		TArray<FRigElementKeyWithLabel> Spaces;
 		Spaces.Append(GetDefaultSpaces());
 		Spaces.Append(CurrentSpaceKeys);
 		return Spaces;
@@ -503,6 +535,7 @@ void SRigSpacePickerWidget::AddSpacePickerRow(
 						SNew( STextBlock )
 						.Text( InTitle )
 						.Font( IDetailLayoutBuilder::GetDetailFont() )
+						.ToolTipText(FText::FromName(InKey.Name))
 					]
 
 					+ SHorizontalBox::Slot()
@@ -628,12 +661,12 @@ FReply SRigSpacePickerWidget::HandleSpaceMoveUp(FRigElementKey InKey)
 {
 	if(CurrentSpaceKeys.Num() > 1)
 	{
-		const int32 Index = CurrentSpaceKeys.Find(InKey);
+		const int32 Index = CurrentSpaceKeys.IndexOfByKey(InKey);
 		if(CurrentSpaceKeys.IsValidIndex(Index))
 		{
 			if(Index > 0)
 			{
-				TArray<FRigElementKey> ChangedSpaceKeys = CurrentSpaceKeys;
+				TArray<FRigElementKeyWithLabel> ChangedSpaceKeys = CurrentSpaceKeys;
 				ChangedSpaceKeys.Swap(Index, Index - 1);
 
 				if (Hierarchy.IsValid())
@@ -656,12 +689,12 @@ FReply SRigSpacePickerWidget::HandleSpaceMoveDown(FRigElementKey InKey)
 {
 	if(CurrentSpaceKeys.Num() > 1)
 	{
-		const int32 Index = CurrentSpaceKeys.Find(InKey);
+		const int32 Index = CurrentSpaceKeys.IndexOfByKey(InKey);
 		if(CurrentSpaceKeys.IsValidIndex(Index))
 		{
 			if(Index < CurrentSpaceKeys.Num() - 1)
 			{
-				TArray<FRigElementKey> ChangedSpaceKeys = CurrentSpaceKeys;
+				TArray<FRigElementKeyWithLabel> ChangedSpaceKeys = CurrentSpaceKeys;
 				ChangedSpaceKeys.Swap(Index, Index + 1);
 
 				if (Hierarchy.IsValid())
@@ -682,9 +715,11 @@ FReply SRigSpacePickerWidget::HandleSpaceMoveDown(FRigElementKey InKey)
 
 void SRigSpacePickerWidget::HandleSpaceDelete(FRigElementKey InKey)
 {
-	TArray<FRigElementKey> ChangedSpaceKeys = CurrentSpaceKeys;
-	if(ChangedSpaceKeys.Remove(InKey) > 0)
+	TArray<FRigElementKeyWithLabel> ChangedSpaceKeys = CurrentSpaceKeys;
+	const int32 ExistingSpaceIndex = ChangedSpaceKeys.IndexOfByKey(InKey);
+	if(ExistingSpaceIndex != INDEX_NONE)
 	{
+		ChangedSpaceKeys.RemoveAt(ExistingSpaceIndex);
 		if (Hierarchy.IsValid())
 		{
 			URigHierarchy* StrongHierarchy = Hierarchy.Get();
@@ -700,7 +735,7 @@ FReply SRigSpacePickerWidget::HandleAddElementClicked()
 {
 	HierarchyDisplaySettings.bShowConnectors = false;
 	HierarchyDisplaySettings.bShowSockets = false;
-	HierarchyDisplaySettings.bShowPhysics = false;
+	HierarchyDisplaySettings.bShowComponents = false;
 	
 	FRigTreeDelegates TreeDelegates;
 	TreeDelegates.OnGetDisplaySettings = FOnGetRigTreeDisplaySettings::CreateSP(this, &SRigSpacePickerWidget::GetHierarchyDisplaySettings); 
@@ -709,7 +744,7 @@ FReply SRigSpacePickerWidget::HandleAddElementClicked()
 	{
 		if(InItem.IsValid())
 		{
-			const FRigElementKey Key = InItem->Key;
+			const FRigElementKey Key = InItem->Key.GetElement();
 			if(!IsDefaultSpace(Key) && IsValidKey(Key))
 			{
 				if (Hierarchy.IsValid())
@@ -717,22 +752,22 @@ FReply SRigSpacePickerWidget::HandleAddElementClicked()
 					URigHierarchy* StrongHierarchy = Hierarchy.Get();
 					for(const FRigElementKey& ControlKey : ControlKeys)
 					{
-						URigHierarchy::TElementDependencyMap DependencyMap;
+						FRigVMDependenciesProvider DependencyProvider;
 						FString FailureReason;
 
 						if(UControlRig* ControlRig = StrongHierarchy->GetTypedOuter<UControlRig>())
 						{
-							DependencyMap = StrongHierarchy->GetDependenciesForVM(ControlRig->GetVM()); 
+							DependencyProvider = FRigVMDependenciesProvider(StrongHierarchy, ControlRig->GetVM()); 
 						}
 						else if(UControlRigBlueprint* RigBlueprint = StrongHierarchy->GetTypedOuter<UControlRigBlueprint>())
 						{
 							if(UControlRig* CDO = Cast<UControlRig>(RigBlueprint->GetRigVMBlueprintGeneratedClass()->GetDefaultObject()))
 							{
-								DependencyMap = StrongHierarchy->GetDependenciesForVM(CDO->GetVM()); 
+								DependencyProvider = FRigVMDependenciesProvider(StrongHierarchy, CDO->GetVM()); 
 							}
 						}
 						
-						if(!StrongHierarchy->CanSwitchToParent(ControlKey, Key, DependencyMap, &FailureReason))
+						if(!StrongHierarchy->CanSwitchToParent(ControlKey, Key, DependencyProvider, &FailureReason))
 						{
 							// notification
 							FNotificationInfo Info(FText::FromString(FailureReason));
@@ -746,8 +781,18 @@ FReply SRigSpacePickerWidget::HandleAddElementClicked()
 						}
 					}
 					
-					TArray<FRigElementKey> ChangedSpaceKeys = CurrentSpaceKeys;
-					ChangedSpaceKeys.AddUnique(Key);
+					TArray<FRigElementKeyWithLabel> ChangedSpaceKeys = CurrentSpaceKeys;
+					if(ChangedSpaceKeys.FindByKey(Key) == nullptr)
+					{
+						if(ControlKeys.IsEmpty())
+						{
+							ChangedSpaceKeys.Emplace(Key);
+						}
+						else
+						{
+							ChangedSpaceKeys.Emplace(Key, StrongHierarchy->GetDisplayLabelForParent(ControlKeys[0], Key));
+						}
+					}
 
 					for(const FRigElementKey& ControlKey : ControlKeys)
 					{
@@ -764,16 +809,28 @@ FReply SRigSpacePickerWidget::HandleAddElementClicked()
 		}
 	});
 
-	TreeDelegates.OnCompareKeys = FOnRigTreeCompareKeys::CreateLambda([](const FRigElementKey& A, const FRigElementKey& B) -> bool
+	TreeDelegates.OnCompareKeys = FOnRigTreeCompareKeys::CreateLambda([](const FRigHierarchyKey& A, const FRigHierarchyKey& B) -> bool
 	{
-		// controls should always show up first - so we'll sort them to the start of the list
-		if(A.Type == ERigElementType::Control && B.Type != ERigElementType::Control)
+		if(A.IsElement() && B.IsComponent())
 		{
 			return true;
 		}
-		if(B.Type == ERigElementType::Control && A.Type != ERigElementType::Control)
+		if(B.IsElement() && A.IsComponent())
 		{
 			return false;
+		}
+
+		// controls should always show up first - so we'll sort them to the start of the list
+		if(A.IsElement() && B.IsElement())
+		{
+			if(A.GetElement().Type == ERigElementType::Control && B.GetElement().Type != ERigElementType::Control)
+			{
+				return true;
+			}
+			if(B.GetElement().Type == ERigElementType::Control && A.GetElement().Type != ERigElementType::Control)
+			{
+				return false;
+			}
 		}
 		return A < B;
 	});
@@ -841,7 +898,7 @@ bool SRigSpacePickerWidget::IsSpaceMoveUpEnabled(FRigElementKey InKey) const
 	{
 		return false;
 	}
-	return CurrentSpaceKeys[0] != InKey;
+	return CurrentSpaceKeys[0].Key != InKey;
 }
 
 bool SRigSpacePickerWidget::IsSpaceMoveDownEnabled(FRigElementKey InKey) const
@@ -850,12 +907,15 @@ bool SRigSpacePickerWidget::IsSpaceMoveDownEnabled(FRigElementKey InKey) const
 	{
 		return false;
 	}
-	return CurrentSpaceKeys.Last( )!= InKey;
+	return CurrentSpaceKeys.Last().Key != InKey;
 }
 
 void SRigSpacePickerWidget::OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy,
-                                                const FRigBaseElement* InElement)
+                                                const FRigNotificationSubject& InSubject)
 {
+	const FRigBaseElement* InElement = InSubject.Element;
+	const FRigBaseComponent* InComponent = InSubject.Component;
+
 	if(InElement == nullptr)
 	{
 		return;
@@ -928,16 +988,17 @@ FRigElementKey SRigSpacePickerWidget::GetActiveSpace_Private(URigHierarchy* InHi
 	return URigHierarchy::GetDefaultParentKey();
 }
 
-TArray<FRigElementKey> SRigSpacePickerWidget::GetCurrentParents_Private(URigHierarchy* InHierarchy,
+TArray<FRigElementKeyWithLabel> SRigSpacePickerWidget::GetCurrentParents_Private(URigHierarchy* InHierarchy,
                                                                 const FRigElementKey& InControlKey) const
 {
 	if(!InControlKey.IsValid() || InHierarchy == nullptr)
 	{
-		return TArray<FRigElementKey>();
+		return TArray<FRigElementKeyWithLabel>();
 	}
 
 	check(ControlKeys.Contains(InControlKey));
 	TArray<FRigElementKey> Parents = InHierarchy->GetParents(InControlKey);
+	TArray<FRigElementKeyWithLabel> ParentSpaces;
 	if(Parents.Num() > 0)
 	{
 		if(!IsDefaultSpace(Parents[0]))
@@ -945,7 +1006,12 @@ TArray<FRigElementKey> SRigSpacePickerWidget::GetCurrentParents_Private(URigHier
 			Parents[0] = URigHierarchy::GetDefaultParentKey();
 		}
 	}
-	return Parents;
+	ParentSpaces.Reserve(Parents.Num());
+	for(const FRigElementKey& ParentKey : Parents)
+	{
+		ParentSpaces.Emplace(ParentKey, InHierarchy->GetDisplayLabelForParent(InControlKey, ParentKey));
+	}
+	return ParentSpaces;
 }
 
 void SRigSpacePickerWidget::RepopulateItemSpaces()
@@ -961,7 +1027,7 @@ void SRigSpacePickerWidget::RepopulateItemSpaces()
 
 	URigHierarchy* StrongHierarchy = Hierarchy.Get();
 	
-	TArray<FRigElementKey> FavoriteKeys, SpacesFromDelegate;
+	TArray<FRigElementKeyWithLabel> FavoriteKeys, SpacesFromDelegate;
 
 	if(bShowFavoriteSpaces)
 	{
@@ -975,13 +1041,13 @@ void SRigSpacePickerWidget::RepopulateItemSpaces()
 
 			if(Customization)
 			{
-				for(const FRigElementKey& Key : Customization->AvailableSpaces)
+				for(const FRigElementKeyWithLabel& AvailableSpace : Customization->AvailableSpaces)
 				{
-					if(IsDefaultSpace(Key) || !IsValidKey(Key))
+					if(IsDefaultSpace(AvailableSpace.Key) || !IsValidKey(AvailableSpace.Key))
 					{
 						continue;
 					}
-					FavoriteKeys.AddUnique(Key);
+					FavoriteKeys.AddUnique(AvailableSpace);
 				}
 			}
 			
@@ -990,25 +1056,25 @@ void SRigSpacePickerWidget::RepopulateItemSpaces()
 			{
 				if(Customization != &ControlElement->Settings.Customization)
 				{
-					for(const FRigElementKey& Key : ControlElement->Settings.Customization.AvailableSpaces)
+					for(const FRigElementKeyWithLabel& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
 					{
-						if(IsDefaultSpace(Key) || !IsValidKey(Key))
+						if(IsDefaultSpace(AvailableSpace.Key) || !IsValidKey(AvailableSpace.Key))
 						{
 							continue;
 						}
 
 						if(Customization)
 						{
-							if(Customization->AvailableSpaces.Contains(Key))
+							if(Customization->AvailableSpaces.FindByKey(AvailableSpace.Key) != nullptr)
 							{
 								continue;
 							}
-							if(Customization->RemovedSpaces.Contains(Key))
+							if(Customization->RemovedSpaces.Contains(AvailableSpace.Key))
 							{
 								continue;
 							}
 						}
-						FavoriteKeys.AddUnique(Key);
+						FavoriteKeys.AddUnique(AvailableSpace);
 					}
 				}
 			}
@@ -1024,13 +1090,13 @@ void SRigSpacePickerWidget::RepopulateItemSpaces()
 			AdditionalSpaces.Append(GetAdditionalSpacesDelegate.Execute(StrongHierarchy, ControlKey));
 		}
 		
-		for(const FRigElementKey& Key : AdditionalSpaces)
+		for(const FRigElementKeyWithLabel& AdditionalSpace : AdditionalSpaces)
 		{
-			if(IsDefaultSpace(Key)  || !IsValidKey(Key))
+			if(IsDefaultSpace(AdditionalSpace.Key)  || !IsValidKey(AdditionalSpace.Key))
 			{
 				continue;
 			}
-			SpacesFromDelegate.AddUnique(Key);
+			SpacesFromDelegate.AddUnique(AdditionalSpace);
 		}
 	}
 
@@ -1062,35 +1128,38 @@ void SRigSpacePickerWidget::RepopulateItemSpaces()
 	SpacesFromDelegate.Sort(FKeySortPredicate());
 	*/
 
-	TArray<FRigElementKey> Keys = FavoriteKeys;
-	for(const FRigElementKey& Key : SpacesFromDelegate)
+	TArray<FRigElementKeyWithLabel> CombinedSpaces = FavoriteKeys;
+	for(const FRigElementKeyWithLabel& Space : SpacesFromDelegate)
 	{
-		Keys.AddUnique(Key);
+		if(CombinedSpaces.FindByKey(Space.Key) == nullptr)
+		{
+			CombinedSpaces.AddUnique(Space);
+		}
 	}
 
-	if(Keys == CurrentSpaceKeys)
+	if(CombinedSpaces == CurrentSpaceKeys)
 	{
 		return;
 	}
 
 	ClearListBox(ItemSpacesListBox);
 
-	for(const FRigElementKey& Key : Keys)
+	for(const FRigElementKeyWithLabel& Space : CombinedSpaces)
 	{
-		TPair<const FSlateBrush*, FSlateColor> IconAndColor = SRigHierarchyItem::GetBrushForElementType(StrongHierarchy, Key);
+		TPair<const FSlateBrush*, FSlateColor> IconAndColor = SRigHierarchyItem::GetBrushForElementType(StrongHierarchy, Space.Key);
 		
 		AddSpacePickerRow(
 			ItemSpacesListBox,
 			ESpacePickerType_Item,
-			Key,
+			Space.Key,
 			IconAndColor.Key,
 			IconAndColor.Value,
-			FText::FromName(Key.Name),
-			FOnClicked::CreateSP(this, &SRigSpacePickerWidget::HandleElementSpaceClicked, Key)
+			FText::FromName(Space.GetLabel()),
+			FOnClicked::CreateSP(this, &SRigSpacePickerWidget::HandleElementSpaceClicked, Space.Key)
 		);
 	}
 
-	CurrentSpaceKeys = Keys;
+	CurrentSpaceKeys = CombinedSpaces;
 }
 
 void SRigSpacePickerWidget::ClearListBox(TSharedPtr<SVerticalBox> InListBox)
@@ -1182,9 +1251,9 @@ void SRigSpacePickerBakeWidget::Construct(const FArguments& InArgs)
 	FPropertyEditorModule& PropertyEditor = FModuleManager::Get().LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
 
 	DetailsView = PropertyEditor.CreateStructureDetailView(ViewArgs, StructureViewArgs, TSharedPtr<FStructOnScope>());
-	TSharedPtr<INumericTypeInterface<double>> NumericTypeInterface = Sequencer->GetNumericTypeInterface();
+
 	DetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("FrameNumber",
-		FOnGetPropertyTypeCustomizationInstance::CreateLambda([=]() {return MakeShared<FFrameNumberDetailsCustomization>(NumericTypeInterface); }));
+		FOnGetPropertyTypeCustomizationInstance::CreateSP(Sequencer, &ISequencer::MakeFrameNumberDetailsCustomization));
 	DetailsView->SetStructureData(Settings);
 
 	ChildSlot
@@ -1208,7 +1277,7 @@ void SRigSpacePickerBakeWidget::Construct(const FArguments& InArgs)
 				{
 					return &Customization;
 				})
-				.OnSpaceListChanged_Lambda([this](URigHierarchy*, const FRigElementKey&, const TArray<FRigElementKey>& InSpaceList)
+				.OnSpaceListChanged_Lambda([this](URigHierarchy*, const FRigElementKey&, const TArray<FRigElementKeyWithLabel>& InSpaceList)
 				{
 					if(Customization.AvailableSpaces != InSpaceList)
 					{

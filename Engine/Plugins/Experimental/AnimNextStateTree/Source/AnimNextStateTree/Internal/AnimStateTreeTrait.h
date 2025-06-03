@@ -10,6 +10,7 @@
 #include "TraitInterfaces/IUpdate.h"
 
 #include "StateTree.h"
+#include "StateTreeExecutionContext.h"
 #include "StateTreeReference.h"
 
 #include "AnimStateTreeTrait.generated.h"
@@ -19,7 +20,7 @@ struct FAnimNextStateTreeTraitSharedData : public FAnimNextTraitSharedData
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, Category = "Default")
+	UPROPERTY(EditAnywhere, Category = "Default", meta=(ExportAsReference="true"))
 	FStateTreeReference StateTreeReference;
 	
 	UPROPERTY(EditAnywhere, Category = "Default")
@@ -38,7 +39,7 @@ namespace UE::AnimNext
 {
 struct FStateTreeTrait : FAdditiveTrait, IUpdate, IGarbageCollection
 {
-	DECLARE_ANIM_TRAIT(FStateTreeTrait, 0x7a0dc697, FAdditiveTrait)
+	DECLARE_ANIM_TRAIT(FStateTreeTrait, FAdditiveTrait)
 
 	using FSharedData = FAnimNextStateTreeTraitSharedData;
 
@@ -46,6 +47,7 @@ struct FStateTreeTrait : FAdditiveTrait, IUpdate, IGarbageCollection
 	{
 		TObjectPtr<const UStateTree> StateTree;
 		FStateTreeInstanceData InstanceData;
+		FStateTreeExecutionContext::FExternalGlobalParameters StateTreeExternalParameters;
 
 		void Construct(const FExecutionContext& Context, const FTraitBinding& Binding);
 		void Destruct(const FExecutionContext& Context, const FTraitBinding& Binding);

@@ -93,10 +93,17 @@
 #include "LauncherPlatformModule.h"
 #include "ILauncherServicesModule.h"
 #include "HAL/PlatformTime.h"
-#include "StudioAnalytics.h"
 #include "DeveloperToolSettingsDelegates.h"
 #include "Cooker/CookConfigAccessTracker.h"
 #include "Cooker/PackageBuildDependencyTracker.h"
+#include "EditorAxisDisplayInfo.h"
+#include "ThumbnailRendering/SceneThumbnailInfo.h"
+#include "Factories/FbxAnimSequenceImportData.h"
+#include "Factories/FbxAssetImportData.h"
+#include "Factories/FbxSkeletalMeshImportData.h"
+#include "Factories/FbxStaticMeshImportData.h"
+#include "OutputLogModule.h"
+
 
 #define USE_UNIT_TESTS 0
 
@@ -211,7 +218,6 @@ namespace UnrealEdMiscDefs
 FUnrealEdMisc::FUnrealEdMisc() :
 	bCancelBuild( false ),
 	bInitialized( false ),
-	bSaveLayoutOnClose( true ),
 	bDeletePreferences( false ),
 	bIsAssetAnalyticsPending( false ),
 	PerformanceAnalyticsStats(new FPerformanceAnalyticsStats()),
@@ -230,6 +236,36 @@ FUnrealEdMisc::FUnrealEdMisc() :
 #endif
 	}
 #endif
+
+	// Register the EditorAxisDisplayInfo modular feature
+	if (!IModularFeatures::Get().IsModularFeatureAvailable(IAxisDisplayInfo::GetModularFeatureName()))
+	{
+		EditorAxisDisplayInfo = MakeUnique<FEditorAxisDisplayInfo>();
+		IModularFeatures::Get().RegisterModularFeature(IAxisDisplayInfo::GetModularFeatureName(), EditorAxisDisplayInfo.Get());
+
+		const bool bUsingLUFCoordinateSysem = AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward;
+
+		if (bUsingLUFCoordinateSysem)
+		{
+			// Adjust the default SceneThumbnailInfo to look down the forward axis
+			USceneThumbnailInfo::StaticClass()->GetDefaultObject<USceneThumbnailInfo>()->OrbitYaw += 90.f;
+			
+			// Adjust the default FbxAssetImportData's properties related to character orientation to look down the forward axis
+			auto AdjustDefaultProperties = [](UFbxAssetImportData* FbxAssetImportData)
+				{
+					if (FbxAssetImportData)
+					{
+						FbxAssetImportData->bUsingLUFCoordinateSysem = true;
+						FbxAssetImportData->bConvertScene = true;
+						FbxAssetImportData->bForceFrontXAxis = true;
+					}
+				};
+
+			AdjustDefaultProperties(UFbxStaticMeshImportData::StaticClass()->GetDefaultObject<UFbxStaticMeshImportData>());
+			AdjustDefaultProperties(UFbxSkeletalMeshImportData::StaticClass()->GetDefaultObject<UFbxSkeletalMeshImportData>());
+			AdjustDefaultProperties(UFbxAnimSequenceImportData::StaticClass()->GetDefaultObject<UFbxAnimSequenceImportData>());
+		}
+	}
 }
 
 FUnrealEdMisc::~FUnrealEdMisc()
@@ -369,10 +405,16 @@ void FUnrealEdMisc::OnInit()
 		{
 			if (!bMapLoaded && GEditor)
 			{
-				if (GetDefault<UEditorLoadingSavingSettings>()->LoadLevelAtStartup != ELoadLevelAtStartup::None)
+				FCanLoadMap CanLoadDefaultStartupMap;
+				FEditorDelegates::OnEditorLoadDefaultStartupMap.Broadcast(CanLoadDefaultStartupMap);
+
+				if (CanLoadDefaultStartupMap.Get())
 				{
-					FEditorFileUtils::LoadDefaultMapAtStartup();
-					BeginPerformanceSurvey();
+					if (GetDefault<UEditorLoadingSavingSettings>()->LoadLevelAtStartup != ELoadLevelAtStartup::None)
+					{
+						FEditorFileUtils::LoadDefaultMapAtStartup();
+						BeginPerformanceSurvey();
+					}
 				}
 			}
 		}
@@ -556,6 +598,14 @@ void FUnrealEdMisc::OnInit()
 	FEditorDelegates::OnEditorInitialized.Broadcast(TotalEditorStartupTime);
 	
 	GShaderCompilingManager->PrintStats();
+
+#if RHI_NEW_GPU_PROFILER
+	OnProfileGPUHandle = UE::RHI::GPUProfiler::OnProfileGPU.AddLambda([this]()
+	{
+		FOutputLogModule& OutputLogModule = FModuleManager::Get().LoadModuleChecked<FOutputLogModule>("OutputLog");
+		OutputLogModule.FocusOutputLogAndScrollToEnd();
+	});
+#endif
 }
 
 FString FUnrealEdMisc::FindMapFileFromPartialName(const FString& PartialMapName)
@@ -1011,6 +1061,13 @@ void FUnrealEdMisc::OnExit()
 		NavigationBuildingNotificationHandler = NULL;
 	}
 
+#if RHI_NEW_GPU_PROFILER
+	if (OnProfileGPUHandle.IsValid())
+	{
+		UE::RHI::GPUProfiler::OnProfileGPU.Remove(OnProfileGPUHandle);
+	}
+#endif
+
 	// Report session maximum window and tab counts to engine analytics, if available
 	if (FEngineAnalytics::IsAvailable())
 	{
@@ -1132,6 +1189,13 @@ void FUnrealEdMisc::OnExit()
 
 			return;
 		}
+	}
+
+	// Unregister the EditorAxisDisplayInfo modular feature
+	if (EditorAxisDisplayInfo)
+	{
+		IModularFeatures::Get().UnregisterModularFeature(IAxisDisplayInfo::GetModularFeatureName(), EditorAxisDisplayInfo.Get());
+		EditorAxisDisplayInfo.Reset();
 	}
 
 	// Unregister the command executor
@@ -1773,6 +1837,16 @@ void FUnrealEdMisc::LogAssetUpdate(UObject* UpdatedAsset, FObjectPreSaveContext 
 		uint32& NumUpdates = NumUpdatesByAssetName.FindOrAdd(UpdatedAsset->GetClass()->GetFName());
 		NumUpdates++;
 	}
+}
+
+void FUnrealEdMisc::AllowSavingLayoutOnClose(bool bIsEnabled)
+{
+	FGlobalTabmanager::Get()->SetCanSavePersistentLayouts(bIsEnabled);
+}
+
+bool FUnrealEdMisc::IsSavingLayoutOnClosedAllowed()
+{
+	return FGlobalTabmanager::Get()->CanSavePersistentLayouts();
 }
 
 void FUnrealEdMisc::SwitchProject(const FString& GameOrProjectFileName, bool bWarn, const TOptional<FString>& NewCommandLine)

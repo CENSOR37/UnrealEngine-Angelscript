@@ -1,6 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using EpicGames.Core;
 using EpicGames.UHT.Tables;
@@ -74,8 +73,8 @@ namespace EpicGames.UHT.Parsers
 					topScope.AddFormattedCommentsAsTooltipMetaData();
 
 					// Consume the class specifier
+					topScope.TokenReader.OptionalAttributes(false);
 					topScope.TokenReader.Require("class");
-
 					topScope.TokenReader.OptionalAttributes(true);
 
 					// Read the class name and possible API macro name
@@ -99,9 +98,11 @@ namespace EpicGames.UHT.Parsers
 					topScope.TokenReader.Optional("final");
 
 					// Parse the inheritance
-					UhtParserHelpers.ParseInheritance(parentScope.HeaderParser, topScope.Session.Config!, out UhtToken superIdentifier, out List<UhtToken[]>? baseIdentifiers);
-					classObj.SuperIdentifier = superIdentifier;
-					classObj.BaseIdentifiers = baseIdentifiers;
+					UhtParserHelpers.ParseInheritance(parentScope.HeaderParser, topScope.Session.Config!, out UhtInheritance inheritance);
+					classObj.SuperIdentifier = inheritance.SuperIdentifier;
+					classObj.BaseIdentifiers = inheritance.BaseIdentifiers;
+					classObj.VerseInterfaceIdentifiers = inheritance.VerseInterfaceIdentifiers;
+					classObj.VerseInterfacesLine = inheritance.VerseInterfacesLine;
 
 					if (apiMacroToken)
 					{
@@ -109,6 +110,20 @@ namespace EpicGames.UHT.Parsers
 					}
 
 					specifiers.ParseDeferred();
+
+					// Handle verse default settings
+					if (classObj.IsVerseField)
+					{
+						classObj.MetaData.Add(UhtNames.IsBlueprintBase, "false");
+						classObj.MetaData.Add(UhtNames.DisplayName, classObj.VerseName!);
+						classObj.ClassFlags |= EClassFlags.EditInlineNew | EClassFlags.HasInstancedReference;
+					}
+
+					UhtCompilerDirective compilerDirective = topScope.HeaderParser.GetCurrentCompositeCompilerDirective();
+					if ((compilerDirective & UhtCompilerDirective.WithTests) != 0)
+					{
+						classObj.DefineScope |= UhtDefineScope.Tests;
+					}
 
 					classObj.Outer?.AddChild(classObj);
 

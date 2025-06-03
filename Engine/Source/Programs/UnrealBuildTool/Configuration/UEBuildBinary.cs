@@ -170,6 +170,8 @@ namespace UnrealBuildTool
 			this.PrimaryModule = PrimaryModule;
 			this.bUsePrecompiled = bUsePrecompiled;
 
+			PrimaryModule.bCreatePerModuleFile = true;
+
 			Modules.Add(PrimaryModule);
 		}
 
@@ -396,20 +398,12 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// Called to allow the binary to find game modules.
+		/// Called to allow the binary to find hot reloadable modules.
 		/// </summary>
-		/// <returns>The OnlyModule if found, null if not</returns>
-		public List<UEBuildModule> FindHotReloadModules()
+		/// <returns>Enumerable of modules</returns>
+		public IEnumerable<UEBuildModule> FindHotReloadModules()
 		{
-			List<UEBuildModule> GameModules = new List<UEBuildModule>();
-			foreach (UEBuildModule Module in Modules)
-			{
-				if (Module.Rules.Context.bCanHotReload)
-				{
-					GameModules.Add(Module);
-				}
-			}
-			return GameModules;
+			return Modules.Where(x => x.Rules.Context.bCanHotReload);
 		}
 
 		/// <summary>
@@ -778,9 +772,6 @@ namespace UnrealBuildTool
 
 			HashSet<FileItem> InputFilesLookup = new();
 
-			int KeepLevel = 0;
-			FileItem? PerModuleItemToKeep = null;
-
 			foreach (UEBuildModule Module in UEBuildModule.StableTopologicalSort(Modules))
 			{
 				if (Module.Binary == null || Module.Binary == this)
@@ -788,57 +779,6 @@ namespace UnrealBuildTool
 					// Compile each module.
 					Logger.LogDebug("Compile module: {ModuleName}", Module.Name);
 					List<FileItem> LinkInputFiles = Module.Compile(Target, ToolChain, BinaryCompileEnvironment, WorkingSet, Graph, Logger);
-
-					// If modules are merged we will have multiple PerModuleInline which will cause duplicated symbols. So let's only keep one of those
-					// The used PerModuleInline file should be picked in order "Any", "Core", "If owning module is in project", "If module has define set"
-					// Ideally it should be "Any", "Core", "If module has define set" but unfortunately define is not set for depending modules at this point
-					// so we can have merged binaries that has 10 modules where all depends on the module that has the define... and in that case any of them would work to pick the PerModuleInline file
-					// This code is very inefficient and need to be improved.
-					if (Target.bMergeModules)
-					{
-						FileItem? PerModuleItem = LinkInputFiles.FirstOrDefault(x => x!.Name.Contains("PerModuleInline.gen.cpp"), null);
-						if (PerModuleItem != null)
-						{
-							// If we don't have a PerModuleItem, use any
-							if (KeepLevel == 0)
-							{
-								if (PerModuleItemToKeep == null)
-								{
-									PerModuleItemToKeep = PerModuleItem;
-									KeepLevel = 1;
-								}
-							}
-							else if (KeepLevel == 1 && Module.Name == "Core") // If we have one we look for Core
-							{
-								PerModuleItemToKeep = PerModuleItem;
-								KeepLevel = 2;
-
-							}
-							else if (KeepLevel <= 2) 
-							{
-								if (Target.ProjectFile != null && Module.RulesFile.IsUnderDirectory(Target.ProjectFile.Directory))  // TODO: THIS IS WRONG AND CAN EASILY GO WRONG
-								{
-									PerModuleItemToKeep = PerModuleItem;
-									KeepLevel = 3;
-								}
-							}
-							else if (KeepLevel <= 3)
-							{
-								foreach (string Def in Module.PublicDefinitions)
-								{
-									if (Def.StartsWith("PER_MODULE_INLINE_FILE"))
-									{
-										PerModuleItemToKeep = PerModuleItem;
-										KeepLevel = 4;
-										break;
-									}
-								}
-							}
-
-							LinkInputFiles.Remove(PerModuleItem);
-						}
-					}
-
 					InputObjects.UnionWith(LinkInputFiles.Where(x => x.HasExtension(".obj") || x.HasExtension(".o")));
 
 					// Save the module outputs. In monolithic builds, this is just the object files.
@@ -856,6 +796,12 @@ namespace UnrealBuildTool
 						}
 					}
 
+					// Project root path should only be added if the binary needs it, to prevent violating shared environment actions
+					if (Target.ProjectFile != null && BinaryLinkEnvironment.InputFiles.Any(x => x.Location.IsUnderDirectory(Target.ProjectFile.Directory)))
+					{
+						BinaryLinkEnvironment.RootPaths[CppRootPathFolder.Project] = Target.ProjectFile.Directory;
+					}
+
 					// Force a reference to initialize module for this binary
 					if (Module.Rules.bRequiresImplementModule ?? true)
 					{
@@ -868,13 +814,7 @@ namespace UnrealBuildTool
 				}
 
 				// Allow the module to modify the link environment for the binary.
-				Module.SetupPrivateLinkEnvironment(this, BinaryLinkEnvironment, BinaryDependencies, LinkEnvironmentVisitedModules, ExeDir);
-			}
-
-			if (PerModuleItemToKeep != null)
-			{
-				BinaryLinkEnvironment.InputFiles.Add(PerModuleItemToKeep);
-				InputObjects.Add(PerModuleItemToKeep);
+				Module.SetupPrivateLinkEnvironment(this, BinaryLinkEnvironment, BinaryDependencies, LinkEnvironmentVisitedModules, ExeDir, Logger);
 			}
 
 			// Allow the binary dependencies to modify the link environment.
@@ -915,7 +855,7 @@ namespace UnrealBuildTool
 
 				string Name = OutputFilePaths.First().GetFileNameWithoutExtension();
 				string Ext = ToolChain.GetExtraLinkFileExtension();
-				FileReference extraObj = FileReference.Combine(IntermediateDirectory!, $"{Name}.extra.{Ext}");
+				FileReference extraObj = FileReference.Combine(IntermediateDirectory!, $"{Name}.exports.{Ext}");
 				BinaryLinkEnvironment.InputFiles.Add(FileItem.GetItemByFileReference(extraObj));
 			}
 

@@ -16,9 +16,12 @@ UMassCapsuleTransformToMassTranslator::UMassCapsuleTransformToMassTranslator()
 	ExecutionFlags = (int32)EProcessorExecutionFlags::AllNetModes;
 	RequiredTags.Add<FMassCapsuleTransformCopyToMassTag>();
 	ExecutionOrder.ExecuteInGroup = UE::Mass::ProcessorGroupNames::SyncWorldToMass;
+	// @todo won't be required anymore once component ticking is run through Mass, or Mass has a way to synchronize with that.
+	// Same comment to all the component translators
+	bRequiresGameThreadExecution = true;
 }
 
-void UMassCapsuleTransformToMassTranslator::ConfigureQueries()
+void UMassCapsuleTransformToMassTranslator::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	AddRequiredTagsToQuery(EntityQuery);
 	EntityQuery.AddRequirement<FCapsuleComponentWrapperFragment>(EMassFragmentAccess::ReadOnly);
@@ -27,7 +30,7 @@ void UMassCapsuleTransformToMassTranslator::ConfigureQueries()
 
 void UMassCapsuleTransformToMassTranslator::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 		{
 			const TConstArrayView<FCapsuleComponentWrapperFragment> CapsuleComponentList = Context.GetFragmentView<FCapsuleComponentWrapperFragment>();
 			const TArrayView<FTransformFragment> LocationList = Context.GetMutableFragmentView<FTransformFragment>();
@@ -54,7 +57,7 @@ UMassTransformToActorCapsuleTranslator::UMassTransformToActorCapsuleTranslator()
 	bRequiresGameThreadExecution = true;
 }
 
-void UMassTransformToActorCapsuleTranslator::ConfigureQueries()
+void UMassTransformToActorCapsuleTranslator::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	AddRequiredTagsToQuery(EntityQuery);
 	EntityQuery.AddRequirement<FCapsuleComponentWrapperFragment>(EMassFragmentAccess::ReadWrite);
@@ -64,7 +67,7 @@ void UMassTransformToActorCapsuleTranslator::ConfigureQueries()
 
 void UMassTransformToActorCapsuleTranslator::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 		{
 			const TArrayView<FCapsuleComponentWrapperFragment> CapsuleComponentList = Context.GetMutableFragmentView<FCapsuleComponentWrapperFragment>();
 			const TConstArrayView<FTransformFragment> LocationList = Context.GetFragmentView<FTransformFragment>();

@@ -13,6 +13,9 @@
 #include "ContentBrowserDataSource.h"
 #include "ContentBrowserDataSubsystem.h"
 #include "ContentBrowserDataUtils.h"
+#include "ContentBrowserItemPath.h"
+#include "ContentBrowserMenuContexts.h"
+#include "ContentBrowserModule.h"
 #include "Editor.h"
 #include "Editor/UnrealEdTypes.h"
 #include "Engine/Level.h"
@@ -880,7 +883,7 @@ bool DeleteItems(IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, con
 	return bDidDelete;
 }
 
-bool PrivatizeItems(IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, const UContentBrowserDataSource* InOwnerDataSource, TArrayView<const FContentBrowserItemData> InItems)
+bool PrivatizeItems(IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, const UContentBrowserDataSource* InOwnerDataSource, TArrayView<const FContentBrowserItemData> InItems, const EAssetAccessSpecifier InAssetAccessSpecifier)
 {
 	TArray<TSharedRef<const FContentBrowserAssetFileItemDataPayload>, TInlineAllocator<16>> AssetPayloads;
 
@@ -912,17 +915,24 @@ bool PrivatizeItems(IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, 
 		AssetsToPrivatize.Add(AssetPayload->GetAssetData());
 	}
 
-	return ObjectTools::PrivatizeAssets(AssetsToPrivatize) > 0;
+	return ObjectTools::PrivatizeAssets(AssetsToPrivatize, /*bShowConfirmation*/true, InAssetAccessSpecifier) > 0;
 }
 
 bool DeleteAssetFolderItems(TArrayView<const TSharedRef<const FContentBrowserAssetFolderItemDataPayload>> InFolderPayloads)
 {
-	TArray<FString> FoldersToDelete;
+	TArray<FContentBrowserItemPath> ItemPathsToDelete;
+	ItemPathsToDelete.Reserve(InFolderPayloads.Num());
 
 	for (const TSharedRef<const FContentBrowserAssetFolderItemDataPayload>& FolderPayload : InFolderPayloads)
 	{
-		FoldersToDelete.Add(FolderPayload->GetInternalPath().ToString());
+		ItemPathsToDelete.Add(FContentBrowserItemPath(FolderPayload->GetInternalPath(), EContentBrowserPathType::Internal));
 	}
+
+	FContentBrowserModule& ContentBrowserModule = FModuleManager::Get().GetModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
+	ContentBrowserModule.GetOnDeleteFolders().Broadcast(ItemPathsToDelete);
+
+	TArray<FString> FoldersToDelete;
+	Algo::Transform(ItemPathsToDelete, FoldersToDelete, [](FContentBrowserItemPath ItemPath) { return ItemPath.GetInternalPathString(); });
 
 	return FoldersToDelete.Num() > 0
 		&& AssetViewUtils::DeleteFolders(FoldersToDelete);
@@ -959,20 +969,32 @@ bool DeleteUnsupportedAssetFileItems(TArrayView<const TSharedRef<const FContentB
 
 bool CanRenameItem(IAssetTools* InAssetTools, const UContentBrowserDataSource* InOwnerDataSource, const FContentBrowserItemData& InItem, const FString* InNewName, FText* OutErrorMsg)
 {
+	constexpr bool bCheckUniqueName = true;
+	return CanRenameItem(InAssetTools, InOwnerDataSource, InItem, bCheckUniqueName, InNewName, OutErrorMsg);
+}
+
+bool CanRenameItem(IAssetTools* InAssetTools, const UContentBrowserDataSource* InOwnerDataSource, const FContentBrowserItemData& InItem, const bool bCheckUniqueName, const FString* InNewName, FText* OutErrorMsg)
+{
 	if (TSharedPtr<const FContentBrowserAssetFolderItemDataPayload> FolderPayload = GetAssetFolderItemPayload(InOwnerDataSource, InItem))
 	{
-		return CanRenameAssetFolderItem(InAssetTools, *FolderPayload, InNewName, OutErrorMsg);
+		return CanRenameAssetFolderItem(InAssetTools, *FolderPayload, bCheckUniqueName, InNewName, OutErrorMsg);
 	}
 
 	if (TSharedPtr<const FContentBrowserAssetFileItemDataPayload> AssetPayload = GetAssetFileItemPayload(InOwnerDataSource, InItem))
 	{
-		return CanRenameAssetFileItem(InAssetTools, *AssetPayload, InNewName, InItem.IsTemporary(), OutErrorMsg);
+		return CanRenameAssetFileItem(InAssetTools, *AssetPayload, bCheckUniqueName, InNewName, InItem.IsTemporary(), OutErrorMsg);
 	}
 
 	return false;
 }
 
 bool CanRenameAssetFolderItem(IAssetTools* InAssetTools, const FContentBrowserAssetFolderItemDataPayload& InFolderPayload, const FString* InNewName, FText* OutErrorMsg)
+{
+	constexpr bool bCheckUniqueName = true;
+	return CanRenameAssetFolderItem(InAssetTools, InFolderPayload, bCheckUniqueName, InNewName, OutErrorMsg);
+}
+
+bool CanRenameAssetFolderItem(IAssetTools* InAssetTools, const FContentBrowserAssetFolderItemDataPayload& InFolderPayload, const bool bCheckUniqueName, const FString* InNewName, FText* OutErrorMsg)
 {
 	if (!CanModifyAssetFolderItem(InAssetTools, InFolderPayload, OutErrorMsg))
 	{
@@ -990,7 +1012,8 @@ bool CanRenameAssetFolderItem(IAssetTools* InAssetTools, const FContentBrowserAs
 		const FString FolderPath = FPaths::GetPath(InFolderPayload.GetInternalPath().ToString());
 
 		FText ValidationErrorMsg;
-		if (!AssetViewUtils::IsValidFolderPathForCreate(FolderPath, *InNewName, ValidationErrorMsg))
+		const bool bAllowExistingFolder = !bCheckUniqueName;
+		if (!AssetViewUtils::IsValidFolderPathForCreate(FolderPath, *InNewName, ValidationErrorMsg, bAllowExistingFolder))
 		{
 			ContentBrowserAssetData::SetOptionalErrorMessage(OutErrorMsg, ValidationErrorMsg);
 			return false;
@@ -1001,6 +1024,12 @@ bool CanRenameAssetFolderItem(IAssetTools* InAssetTools, const FContentBrowserAs
 }
 
 bool CanRenameAssetFileItem(IAssetTools* InAssetTools, const FContentBrowserAssetFileItemDataPayload& InAssetPayload, const FString* InNewName, const bool InIsTempoarary, FText* OutErrorMsg)
+{
+	constexpr bool bCheckUniqueName = true;
+	return CanRenameAssetFileItem(InAssetTools, InAssetPayload, bCheckUniqueName, InNewName, InIsTempoarary, OutErrorMsg);
+}
+
+bool CanRenameAssetFileItem(IAssetTools* InAssetTools, const FContentBrowserAssetFileItemDataPayload& InAssetPayload, const bool bCheckUniqueName, const FString* InNewName, const bool InIsTempoarary, FText* OutErrorMsg)
 {
 	if (!CanModifyAssetFileItem(InAssetTools, InAssetPayload, OutErrorMsg))
 	{
@@ -1025,7 +1054,8 @@ bool CanRenameAssetFileItem(IAssetTools* InAssetTools, const FContentBrowserAsse
 		const FString ObjectPath = FString::Printf(TEXT("%s.%s"), *PackageName, **InNewName);
 
 		FText ValidationErrorMsg;
-		if (!AssetViewUtils::IsValidObjectPathForCreate(ObjectPath, ValidationErrorMsg))
+		const bool bAllowExistingAsset = !bCheckUniqueName;
+		if (!AssetViewUtils::IsValidObjectPathForCreate(ObjectPath, ValidationErrorMsg, bAllowExistingAsset))
 		{
 			SetOptionalErrorMessage(OutErrorMsg, ValidationErrorMsg);
 			return false;
@@ -1045,9 +1075,11 @@ bool CanRenameAssetFileItem(IAssetTools* InAssetTools, const FContentBrowserAsse
 
 bool RenameItem(IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, const UContentBrowserDataSource* InOwnerDataSource, const FContentBrowserItemData& InItem, const FString& InNewName)
 {
+	constexpr bool bCheckUniqueName = false;
+
 	if (TSharedPtr<const FContentBrowserAssetFolderItemDataPayload> FolderPayload = GetAssetFolderItemPayload(InOwnerDataSource, InItem))
 	{
-		if (CanRenameAssetFolderItem(InAssetTools, *FolderPayload, &InNewName, nullptr))
+		if (CanRenameAssetFolderItem(InAssetTools, *FolderPayload, bCheckUniqueName, &InNewName, nullptr))
 		{
 			return RenameAssetFolderItem(InAssetRegistry, *FolderPayload, InNewName);
 		}
@@ -1055,7 +1087,7 @@ bool RenameItem(IAssetTools* InAssetTools, IAssetRegistry* InAssetRegistry, cons
 
 	if (TSharedPtr<const FContentBrowserAssetFileItemDataPayload> AssetPayload = GetAssetFileItemPayload(InOwnerDataSource, InItem))
 	{
-		if (CanRenameAssetFileItem(InAssetTools, *AssetPayload, &InNewName, InItem.IsTemporary(), nullptr))
+		if (CanRenameAssetFileItem(InAssetTools, *AssetPayload, bCheckUniqueName, &InNewName, InItem.IsTemporary(), nullptr))
 		{
 			return RenameAssetFileItem(InAssetTools, *AssetPayload, InNewName);
 		}
@@ -1073,7 +1105,8 @@ bool RenameAssetFolderItem(IAssetRegistry* InAssetRegistry, const FContentBrowse
 	FString NewPathOnDisk;
 	if (FPackageName::TryConvertLongPackageNameToFilename(NewPath, NewPathOnDisk) && IFileManager::Get().MakeDirectory(*NewPathOnDisk, true))
 	{
-		if (InAssetRegistry->AddPath(NewPath) && AssetViewUtils::RenameFolder(NewPath, OldPath))
+		InAssetRegistry->AddPath(NewPath);
+		if (AssetViewUtils::RenameFolder(NewPath, OldPath))
 		{
 			return true;
 		}
@@ -2063,18 +2096,8 @@ void PopulateAssetFileContextMenu(UContentBrowserDataSource* InOwnerDataSource, 
 	const UContentBrowserDataMenuContext_FileMenu* ContextObject = InMenu->FindContext<UContentBrowserDataMenuContext_FileMenu>();
 	checkf(ContextObject, TEXT("Required context UContentBrowserDataMenuContext_FileMenu was missing!"));
 
-	// Extract the internal asset data that belong to this data source from the full list of selected items given in the context
-	TArray<FAssetData> SelectedAssets;
-	for (const FContentBrowserItem& SelectedItem : ContextObject->SelectedItems)
-	{
-		if (const FContentBrowserItemData* SelectedItemData = SelectedItem.GetPrimaryInternalItem())
-		{
-			if (TSharedPtr<const FContentBrowserAssetFileItemDataPayload> AssetPayload = GetAssetFileItemPayload(InOwnerDataSource, *SelectedItemData))
-			{
-				SelectedAssets.Add(AssetPayload->GetAssetData());
-			}
-		}
-	}
+	const UContentBrowserAssetContextMenuContext* AssetContextMenu = InMenu->FindContext<UContentBrowserAssetContextMenuContext>();
+	checkf(AssetContextMenu, TEXT("Required context UContentBrowserAssetContextMenuContext was missing!"));
 
 	FAssetFileContextMenu::FOnShowAssetsInPathsView OnShowAssetsInPathsView = FAssetFileContextMenu::FOnShowAssetsInPathsView::CreateLambda([OwnerDataSource = TWeakObjectPtr<UContentBrowserDataSource>(InOwnerDataSource), OnShowInPathsView = ContextObject->OnShowInPathsView](const TArray<FAssetData>& InAssetsToShow)
 	{
@@ -2099,7 +2122,7 @@ void PopulateAssetFileContextMenu(UContentBrowserDataSource* InOwnerDataSource, 
 
 	InAssetFileContextMenu.MakeContextMenu(
 		InMenu,
-		SelectedAssets,
+		AssetContextMenu->SelectedAssets,
 		OnShowAssetsInPathsView
 	);
 }

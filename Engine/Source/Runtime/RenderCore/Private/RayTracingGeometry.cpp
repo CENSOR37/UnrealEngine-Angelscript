@@ -15,14 +15,49 @@ IRayTracingGeometryManager* GRayTracingGeometryManager = nullptr;
 #endif
 
 static TAutoConsoleVariable<int32> CVarDebugForceRuntimeBLAS(
-	TEXT("r.Raytracing.DebugForceRuntimeBLAS"),
+	TEXT("r.Raytracing.Debug.ForceRuntimeBLAS"),
 	0,
 	TEXT("Force building BLAS at runtime."),
 	ECVF_ReadOnly);
 
+bool RayTracing::ShouldForceRuntimeBLAS()
+{
+	static const bool bDebugForceRuntimeBLAS = CVarDebugForceRuntimeBLAS.GetValueOnAnyThread() != 0;
+	return bDebugForceRuntimeBLAS;
+}
+
 PRAGMA_DISABLE_DEPRECATION_WARNINGS // Remove this in UE 5.6 once RayTracingGeometryRHI is made private
 
 #if RHI_RAYTRACING
+
+bool FRayTracingGeometry::HasValidInitializer() const
+{
+	if (Initializer.OfflineData != nullptr)
+	{
+		return true;
+	}
+
+	bool bAllSegmentsAreValid = Initializer.Segments.Num() > 0;
+	for (const FRayTracingGeometrySegment& Segment : Initializer.Segments)
+	{
+		if (!Segment.VertexBuffer)
+		{
+			bAllSegmentsAreValid = false;
+			break;
+		}
+	}
+	return bAllSegmentsAreValid;
+}
+
+void FRayTracingGeometry::SetInitializer(FRayTracingGeometryInitializer InInitializer)
+{
+	Initializer = MoveTemp(InInitializer);
+
+	if (!CVarDebugForceRuntimeBLAS.GetValueOnAnyThread())
+	{
+		Initializer.OfflineDataHeader = RawDataHeader;
+	}
+}
 
 void FRayTracingGeometry::InitRHIForStreaming(FRHIRayTracingGeometry* IntermediateGeometry, FRHIResourceReplaceBatcher& Batcher)
 {
@@ -63,7 +98,7 @@ void FRayTracingGeometry::RequestBuildIfNeeded(FRHICommandListBase& RHICmdList, 
 {
 	if (GetRequiresBuild())
 	{
-		RayTracingBuildRequestIndex = GRayTracingGeometryManager->RequestBuildAccelerationStructure(this, InBuildPriority);
+		GRayTracingGeometryManager->RequestBuildAccelerationStructure(this, InBuildPriority);
 		SetRequiresBuild(false);
 	}
 }
@@ -91,18 +126,11 @@ void FRayTracingGeometry::MakeResident(FRHICommandList& RHICmdList)
 void FRayTracingGeometry::Evict()
 {
 	check(!EnumHasAllFlags(GeometryState, EGeometryStateFlags::Evicted) && RayTracingGeometryRHI != nullptr);
+	checkf(!EnumHasAllFlags(GeometryState, EGeometryStateFlags::StreamedIn), TEXT("Ray tracing geometry must be streamed out before it can be evicted."));
 
 	RemoveBuildRequest();
 	RayTracingGeometryRHI.SafeRelease();
 	EnumAddFlags(GeometryState, EGeometryStateFlags::Evicted);
-
-	if (EnumHasAllFlags(GeometryState, EGeometryStateFlags::StreamedIn))
-	{
-		EnumRemoveFlags(GeometryState, EGeometryStateFlags::StreamedIn);
-		EnumRemoveFlags(GeometryState, EGeometryStateFlags::Valid);
-
-		Initializer.Type = ERayTracingGeometryInitializerType::StreamingDestination;
-	}
 	
 	GRayTracingGeometryManager->RefreshRegisteredGeometry(RayTracingGeometryHandle);
 	
@@ -119,27 +147,12 @@ void FRayTracingGeometry::CreateRayTracingGeometry(FRHICommandListBase& RHICmdLi
 
 	if (RawData.Num())
 	{
+		check(!RayTracing::ShouldForceRuntimeBLAS());
 		check(Initializer.OfflineData == nullptr);
 		Initializer.OfflineData = &RawData;
 	}
 
-	if (CVarDebugForceRuntimeBLAS.GetValueOnAnyThread() && Initializer.OfflineData != nullptr)
-	{
-		Initializer.OfflineData->Discard();
-		Initializer.OfflineData = nullptr;
-	}
-
-	bool bAllSegmentsAreValid = Initializer.Segments.Num() > 0 || Initializer.OfflineData;
-	for (const FRayTracingGeometrySegment& Segment : Initializer.Segments)
-	{
-		if (!Segment.VertexBuffer)
-		{
-			bAllSegmentsAreValid = false;
-			break;
-		}
-	}
-
-	if (bAllSegmentsAreValid)
+	if (HasValidInitializer())
 	{
 		// Geometries with StreamingDestination type are initially created in invalid state until they are streamed in (see InitRHIForStreaming).
 		const bool bWithNativeResource = Initializer.Type != ERayTracingGeometryInitializerType::StreamingDestination;
@@ -148,23 +161,29 @@ void FRayTracingGeometry::CreateRayTracingGeometry(FRHICommandListBase& RHICmdLi
 			EnumAddFlags(GeometryState, EGeometryStateFlags::Valid);
 		}
 
+		const bool bWithOfflineData = Initializer.OfflineData != nullptr;
+
 		if (IsRayTracingEnabled())
 		{
 			RayTracingGeometryRHI = RHICmdList.CreateRayTracingGeometry(Initializer);
+
+			// Offline data ownership is transferred to the RHI, which discards it after use.
+			// It is no longer valid to use it after this point.
+			Initializer.OfflineData = nullptr;
 		}
 		else
 		{
 			EnumAddFlags(GeometryState, EGeometryStateFlags::Evicted);
 		}
 
-		if (Initializer.OfflineData == nullptr)
+		if (!bWithOfflineData)
 		{
 			// Request build if not skip
 			if (InBuildPriority != ERTAccelerationStructureBuildPriority::Skip)
 			{
 				if (RayTracingGeometryRHI)
 				{
-					RayTracingBuildRequestIndex = GRayTracingGeometryManager->RequestBuildAccelerationStructure(this, InBuildPriority);
+					GRayTracingGeometryManager->RequestBuildAccelerationStructure(this, InBuildPriority);
 				}
 				SetRequiresBuild(false);
 			}
@@ -175,16 +194,12 @@ void FRayTracingGeometry::CreateRayTracingGeometry(FRHICommandListBase& RHICmdLi
 		}
 		else
 		{
-			if (RayTracingGeometryRHI && RayTracingGeometryRHI->IsCompressed())
+			if (RayTracingGeometryRHI && RayTracingGeometryRHI->IsCompressed() && !Initializer.bTemplate)
 			{
-				RayTracingBuildRequestIndex = GRayTracingGeometryManager->RequestBuildAccelerationStructure(this, InBuildPriority);
+				GRayTracingGeometryManager->RequestBuildAccelerationStructure(this, InBuildPriority);
 			}
 
 			SetRequiresBuild(false);
-
-			// Offline data ownership is transferred to the RHI, which discards it after use.
-			// It is no longer valid to use it after this point.
-			Initializer.OfflineData = nullptr;
 		}
 	}
 
@@ -227,7 +242,7 @@ void FRayTracingGeometry::InitRHI(FRHICommandListBase& RHICmdList)
 	if (!IsRayTracingAllowed())
 		return;
 
-	ERTAccelerationStructureBuildPriority BuildPriority = Initializer.Type != ERayTracingGeometryInitializerType::Rendering
+	ERTAccelerationStructureBuildPriority BuildPriority = (Initializer.Type != ERayTracingGeometryInitializerType::Rendering || Initializer.bTemplate)
 		? ERTAccelerationStructureBuildPriority::Skip
 		: ERTAccelerationStructureBuildPriority::Normal;
 	CreateRayTracingGeometry(RHICmdList, BuildPriority);

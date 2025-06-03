@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Niagara/NiagaraDataInterfaceHairStrands.h"
+#include "NiagaraCompileHashVisitor.h"
 #include "NiagaraShader.h"
 #include "NiagaraComponent.h"
 #include "NiagaraGpuComputeDispatchInterface.h"
@@ -22,6 +23,7 @@
 
 #include "GroomComponent.h"
 #include "GroomAsset.h"
+#include "GroomBindingBuilder.h"
 #include "SystemTextures.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraDataInterfaceHairStrands)
@@ -57,9 +59,11 @@ BEGIN_SHADER_PARAMETER_STRUCT(FShaderParameters,)
 	SHADER_PARAMETER(uint32,							RestUpdate)
 	SHADER_PARAMETER(uint32,							LocalSimulation)
 	SHADER_PARAMETER(int,								SampleCount)
+	SHADER_PARAMETER(int,								RBFLocalSpace)
 	SHADER_PARAMETER(FIntVector4,						BoundingBoxOffsets)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, RestSamplePositionsBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, MeshSampleWeightsBuffer)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, DeformedSamplePositionsBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<float>,		ParamsScaleBuffer)
 	SHADER_PARAMETER(FVector3f,							BoneLinearVelocity)
 	SHADER_PARAMETER(FVector3f,							BoneAngularVelocity)
@@ -276,9 +280,14 @@ struct FHairGroupInstanceRDG
 	FVector3f RestPositionOffsetValue = FVector3f::ZeroVector;
 	FRDGBufferSRVRef RestPositionBuffer = nullptr;
 	FRDGBufferUAVRef DeformedPositionBufferUAV = nullptr;
-	FRDGBufferSRVRef DeformedPositionOffset = nullptr;
+	FRDGBufferSRVRef DeformedPositionOffsetSRV = nullptr;
 	FRDGBufferSRVRef CurvesOffsetsBuffer = nullptr;
 	FRDGBufferSRVRef PointToCurveIndexBuffer = nullptr;
+
+	FRDGBufferRef DeformedPositionBuffer = nullptr;
+	FRDGBufferRef DeformedPositionOffset = nullptr;
+	FRDGBufferRef PreviousDeformedPositionBuffer = nullptr;
+	FRDGBufferRef PreviousDeformedPositionOffset = nullptr;
 
 	// Skinning
 	FRDGBufferSRVRef RestTrianglePositionBuffer = nullptr;
@@ -289,6 +298,7 @@ struct FHairGroupInstanceRDG
 	// RBF
 	FRDGBufferSRVRef RestSamplePositionsBuffer = nullptr;
 	FRDGBufferSRVRef MeshSampleWeightsBuffer = nullptr;
+	FRDGBufferSRVRef DeformedSamplePositionsBuffer = nullptr;
 
 	bool IsValid() const 		{ return bIsValid && GeometryType != EHairGeometryType::NoneGeometry; }
 	bool IsDeformedValid() const{ return bIsDeformedValid && GeometryType != EHairGeometryType::NoneGeometry; }
@@ -318,8 +328,19 @@ static FHairGroupInstanceRDG Convert(FRDGBuilder& GraphBuilder, const TRefCountP
 
 		if (FHairStrandsDeformedResource* DeformedResource = In->Guides.DeformedResource)
 		{
-			Out.DeformedPositionBufferUAV	= RegisterAsUAV(GraphBuilder, DeformedResource->GetBuffer(FHairStrandsDeformedResource::EFrameType::Current));
-			Out.DeformedPositionOffset		= RegisterAsSRV(GraphBuilder, DeformedResource->GetPositionOffsetBuffer(FHairStrandsDeformedResource::EFrameType::Current));
+			FRDGImportedBuffer CurrDeformedPositionBuffer = Register(GraphBuilder, DeformedResource->GetBuffer(FHairStrandsDeformedResource::EFrameType::Current), ERDGImportedBufferFlags::CreateUAV);
+			FRDGImportedBuffer PrevDeformedPositionBuffer = Register(GraphBuilder, DeformedResource->GetBuffer(FHairStrandsDeformedResource::EFrameType::Previous), ERDGImportedBufferFlags::None);
+
+			FRDGImportedBuffer CurrDeformedPositionOffset = Register(GraphBuilder, DeformedResource->GetPositionOffsetBuffer(FHairStrandsDeformedResource::EFrameType::Current), ERDGImportedBufferFlags::CreateSRV);
+			FRDGImportedBuffer PrevDeformedPositionOffset = Register(GraphBuilder, DeformedResource->GetPositionOffsetBuffer(FHairStrandsDeformedResource::EFrameType::Previous), ERDGImportedBufferFlags::None);
+
+			Out.DeformedPositionBufferUAV = CurrDeformedPositionBuffer.UAV;
+			Out.DeformedPositionBuffer    = CurrDeformedPositionBuffer.Buffer;
+			Out.DeformedPositionOffsetSRV = CurrDeformedPositionOffset.SRV;
+			Out.DeformedPositionOffset    = CurrDeformedPositionOffset.Buffer;
+
+			Out.PreviousDeformedPositionBuffer = PrevDeformedPositionBuffer.Buffer;
+			Out.PreviousDeformedPositionOffset = PrevDeformedPositionOffset.Buffer;
 		}
 
 		const bool bHasSkinnedInterpolation = In->Guides.DeformedRootResource && In->Guides.DeformedRootResource->IsValid(MeshLODIndex);
@@ -338,6 +359,7 @@ static FHairGroupInstanceRDG Convert(FRDGBuilder& GraphBuilder, const TRefCountP
 			{
 				Out.DeformedTrianglePositionBuffer	= RegisterAsSRV(GraphBuilder, RootResource->GetDeformedUniqueTrianglePositionBuffer(FHairStrandsLODDeformedRootResource::Current));
 				Out.MeshSampleWeightsBuffer			= RegisterAsSRV(GraphBuilder, RootResource->GetMeshSampleWeightsBuffer((FHairStrandsLODDeformedRootResource::Current)));
+				Out.DeformedSamplePositionsBuffer	= RegisterAsSRV(GraphBuilder, RootResource->GetDeformedSamplePositionsBuffer((FHairStrandsLODDeformedRootResource::Current)));
 				Out.bIsRootValid					= Out.BindingType == EHairBindingType::Skinning;
 			}
 		}
@@ -359,7 +381,7 @@ static FHairGroupInstanceRDG Convert(FRDGBuilder& GraphBuilder, const TRefCountP
 	// Fallback
 	if (!Out.RestPositionBuffer) 				{ Out.RestPositionBuffer 				= DummyByteAddressBuffer; };
 	if (!Out.DeformedPositionBufferUAV)			{ Out.DeformedPositionBufferUAV 		= GraphBuilder.CreateUAV(GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateByteAddressDesc(16u), TEXT("Niagara.Hair.DummyUAV")), ERDGUnorderedAccessViewFlags::SkipBarrier); };
-	if (!Out.DeformedPositionOffset)			{ Out.DeformedPositionOffset			= DummyStructuredBuffer; };
+	if (!Out.DeformedPositionOffsetSRV)			{ Out.DeformedPositionOffsetSRV			= DummyStructuredBuffer; };
 	if (!Out.CurvesOffsetsBuffer)				{ Out.CurvesOffsetsBuffer 				= DummyByteAddressBuffer; };
 	if (!Out.RestTrianglePositionBuffer)		{ Out.RestTrianglePositionBuffer 		= DummyVertexBuffer16byte; };
 	if (!Out.DeformedTrianglePositionBuffer)	{ Out.DeformedTrianglePositionBuffer 	= DummyVertexBuffer16byte; };
@@ -367,7 +389,7 @@ static FHairGroupInstanceRDG Convert(FRDGBuilder& GraphBuilder, const TRefCountP
 	if (!Out.RootToUniqueTriangleIndexBuffer)	{ Out.RootToUniqueTriangleIndexBuffer 	= DummyVertexBuffer4byte; };
 	if (!Out.RestSamplePositionsBuffer)			{ Out.RestSamplePositionsBuffer 		= DummyStructuredBuffer; };
 	if (!Out.MeshSampleWeightsBuffer)			{ Out.MeshSampleWeightsBuffer 			= DummyStructuredBuffer; };
-
+	if (!Out.DeformedSamplePositionsBuffer)		{ Out.DeformedSamplePositionsBuffer 	= DummyStructuredBuffer; };
 	return Out;
 }
 
@@ -1025,7 +1047,7 @@ static void InterpolateGroomGuides(
 		PassParameters->RestPositionComponent = RestPositionComponent;
 		PassParameters->WorldToLocal = WorldToLocal;
 
-		PassParameters->DeformedPositionOffset = InstanceRDG.DeformedPositionOffset;
+		PassParameters->DeformedPositionOffset = InstanceRDG.DeformedPositionOffsetSRV;
 		PassParameters->RestPositionOffset = InstanceRDG.RestPositionOffsetValue;
 		PassParameters->DeformedPositionBuffer = InstanceRDG.DeformedPositionBufferUAV;
 		PassParameters->RestPositionBuffer = InstanceRDG.RestPositionBuffer;
@@ -1048,6 +1070,12 @@ static void InterpolateGroomGuides(
 			PassParameters,
 			FIntVector(DispatchCount, 1, 1)
 		);
+
+		if (InstanceRDG.DeformedPositionBuffer && InstanceRDG.PreviousDeformedPositionBuffer)
+		{
+			AddCopyBufferPass(GraphBuilder, InstanceRDG.PreviousDeformedPositionBuffer, InstanceRDG.DeformedPositionBuffer);
+			AddCopyBufferPass(GraphBuilder, InstanceRDG.PreviousDeformedPositionOffset, InstanceRDG.DeformedPositionOffset);
+		}
 	}
 }
 
@@ -3541,15 +3569,17 @@ void UNiagaraDataInterfaceHairStrands::SetShaderParameters(const FNiagaraDataInt
 		ShaderParameters->DeformedRootOffset = FVector3f::ZeroVector;
 		ShaderParameters->RestPositionOffset = InstanceRDG.RestPositionOffsetValue;
 		ShaderParameters->SampleCount = InstanceRDG.SampleCount;
+		ShaderParameters->RBFLocalSpace = UE::Groom::IsRBFLocalSpaceEnabled();
 
 		ShaderParameters->DeformedPositionBuffer = InstanceRDG.DeformedPositionBufferUAV;
 		ShaderParameters->CurvesOffsetsBuffer = InstanceRDG.CurvesOffsetsBuffer;
 		ShaderParameters->RestPositionBuffer = InstanceRDG.RestPositionBuffer;
-		ShaderParameters->DeformedPositionOffset = InstanceRDG.DeformedPositionOffset;
+		ShaderParameters->DeformedPositionOffset = InstanceRDG.DeformedPositionOffsetSRV;
 		ShaderParameters->RestTrianglePositionBuffer = InstanceRDG.RestTrianglePositionBuffer;
 		ShaderParameters->DeformedTrianglePositionBuffer = InstanceRDG.DeformedTrianglePositionBuffer;
 		ShaderParameters->RestSamplePositionsBuffer = InstanceRDG.RestSamplePositionsBuffer;
 		ShaderParameters->MeshSampleWeightsBuffer = InstanceRDG.MeshSampleWeightsBuffer;
+		ShaderParameters->DeformedSamplePositionsBuffer = InstanceRDG.DeformedSamplePositionsBuffer;
 		ShaderParameters->RootBarycentricCoordinatesBuffer = InstanceRDG.RootBarycentricCoordinatesBuffer;
 		ShaderParameters->RootToUniqueTriangleIndexBuffer = InstanceRDG.RootToUniqueTriangleIndexBuffer;
 
@@ -3584,15 +3614,17 @@ void UNiagaraDataInterfaceHairStrands::SetShaderParameters(const FNiagaraDataInt
 		ShaderParameters->DeformedRootOffset = FVector3f::ZeroVector;
 		ShaderParameters->RestPositionOffset = FVector3f::ZeroVector;
 		ShaderParameters->SampleCount = 0;
+		ShaderParameters->RBFLocalSpace = 0;
 
 		ShaderParameters->DeformedPositionBuffer = InstanceRDG.DeformedPositionBufferUAV;
 		ShaderParameters->CurvesOffsetsBuffer = InstanceRDG.CurvesOffsetsBuffer;
 		ShaderParameters->RestPositionBuffer = InstanceRDG.RestPositionBuffer;
-		ShaderParameters->DeformedPositionOffset = InstanceRDG.DeformedPositionOffset;
+		ShaderParameters->DeformedPositionOffset = InstanceRDG.DeformedPositionOffsetSRV;
 		ShaderParameters->RestTrianglePositionBuffer = InstanceRDG.RestTrianglePositionBuffer;
 		ShaderParameters->DeformedTrianglePositionBuffer = InstanceRDG.DeformedTrianglePositionBuffer;
 		ShaderParameters->RestSamplePositionsBuffer = InstanceRDG.RestSamplePositionsBuffer;
 		ShaderParameters->MeshSampleWeightsBuffer = InstanceRDG.MeshSampleWeightsBuffer;
+		ShaderParameters->DeformedSamplePositionsBuffer = InstanceRDG.DeformedSamplePositionsBuffer;
 		ShaderParameters->RootBarycentricCoordinatesBuffer = InstanceRDG.RootBarycentricCoordinatesBuffer;
 		ShaderParameters->RootToUniqueTriangleIndexBuffer = InstanceRDG.RootToUniqueTriangleIndexBuffer;
 

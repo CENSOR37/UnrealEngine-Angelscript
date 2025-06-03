@@ -5,10 +5,12 @@
 #include "CoreTypes.h"
 
 #include "Layout/Visibility.h"
+#include "Misc/Optional.h"
 
 #include "InsightsCore/Table/ViewModels/TableCellValue.h"
 
 class IToolTip;
+class SWidget;
 
 namespace UE::Insights
 {
@@ -31,6 +33,7 @@ public:
 	virtual FText CopyValue(const FTableColumn& Column, const FBaseTreeNode& Node) const = 0;
 	virtual FText CopyTooltip(const FTableColumn& Column, const FBaseTreeNode& Node) const = 0;
 
+	virtual TSharedPtr<SWidget> GenerateCustomWidget(const FTableColumn& Column, const FBaseTreeNode& Node) const = 0;
 	virtual TSharedPtr<IToolTip> GetCustomTooltip(const FTableColumn& Column, const FBaseTreeNode& Node) const = 0;
 };
 
@@ -52,6 +55,7 @@ public:
 	virtual FText CopyValue(const FTableColumn& Column, const FBaseTreeNode& Node) const override; // { return FormatValue(Column, Node); }
 	virtual FText CopyTooltip(const FTableColumn& Column, const FBaseTreeNode& Node) const override; // { return FormatValueForTooltip(Column, Node); }
 
+	virtual TSharedPtr<SWidget> GenerateCustomWidget(const FTableColumn& Column, const FBaseTreeNode& Node) const override { return nullptr; }
 	virtual TSharedPtr<IToolTip> GetCustomTooltip(const FTableColumn& Column, const FBaseTreeNode& Node) const override;
 
 	static EVisibility GetTooltipVisibility();
@@ -150,8 +154,22 @@ public:
 class TRACEINSIGHTSCORE_API FInt64ValueFormatterAsMemory : public FTableCellValueFormatter
 {
 public:
+	FInt64ValueFormatterAsMemory()
+	{
+		FormattingOptions.MaximumFractionalDigits = 1;
+	}
+	virtual ~FInt64ValueFormatterAsMemory() {}
+
+	const FNumberFormattingOptions& GetFormattingOptions() const { return FormattingOptions; }
+	FNumberFormattingOptions& GetFormattingOptions() { return FormattingOptions; }
+
 	virtual FText FormatValue(const TOptional<FTableCellValue>& InValue) const override;
 	virtual FText FormatValueForTooltip(const TOptional<FTableCellValue>& InValue) const override;
+
+	static FText FormatForTooltip(int64 InValue);
+
+private:
+	FNumberFormattingOptions FormattingOptions;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

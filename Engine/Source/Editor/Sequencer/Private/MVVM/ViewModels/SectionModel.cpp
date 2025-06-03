@@ -5,6 +5,7 @@
 #include "MVVM/ViewModels/ViewModelIterators.h"
 #include "MVVM/ViewModels/SequencerEditorViewModel.h"
 #include "MVVM/Extensions/ITrackExtension.h"
+#include "MVVM/Extensions/IViewSpaceClientExtension.h"
 #include "IKeyArea.h"
 #include "Sequencer.h"
 #include "SSequencerSection.h"
@@ -37,15 +38,9 @@ struct FSectionModel_StretchParams : IDynamicExtension
 
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(FSectionModel_StretchParams);
 
-FSectionModel::FSectionModel(UMovieSceneSection* InSection, TSharedPtr<ISequencerSection> InSectionInterface)
+FSectionModel::FSectionModel()
 	: ChannelList(FTrackModel::GetTopLevelChannelType() | EViewModelListType::Generic)
-	, SectionInterface(InSectionInterface)
-	, WeakSection(InSection)
 {
-	InSection->EventHandlers.Link(this);
-	InSection->UMovieSceneSignedObject::EventHandlers.Link(this);
-
-	UpdateCachedData();
 	RegisterChildList(&ChannelList);
 }
 
@@ -56,6 +51,28 @@ FSectionModel::~FSectionModel()
 	WeakSection.Reset();
 }
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+void FSectionModel::InitializeSection(TSharedPtr<ISequencerSection> InSectionInterface)
+{
+	SectionInterface = InSectionInterface;
+}
+
+void FSectionModel::InitializeObject(TWeakObjectPtr<> InWeakObject)
+{
+	UMovieSceneSection* Section = CastChecked<UMovieSceneSection>(InWeakObject.Get());
+
+	WeakSection = Section;
+
+	Section->EventHandlers.Link(this);
+	Section->UMovieSceneSignedObject::EventHandlers.Link(this);
+
+	UpdateCachedData();
+}
+
+UObject* FSectionModel::GetObject() const
+{
+	return WeakSection.Get();
+}
 
 TRange<FFrameNumber> FSectionModel::GetRange() const
 {
@@ -111,7 +128,11 @@ FTrackLaneVirtualAlignment FSectionModel::ArrangeVirtualTrackLaneView() const
 {
 	using namespace UE::MovieScene;
 
-	return FTrackLaneVirtualAlignment::Proportional(SectionRange, 1.f);
+	// Use CastThisShared to ensure that we cast both native and dynamic extensions
+	TSharedPtr<const IViewSpaceClientExtension> ViewSpaceClient = CastThisShared<const IViewSpaceClientExtension>();
+
+	FGuid ViewSpaceID = ViewSpaceClient ? ViewSpaceClient->GetViewSpaceID() : FGuid();
+	return FTrackLaneVirtualAlignment::Proportional(SectionRange, 1.f, VAlign_Center, ViewSpaceID);
 }
 
 TRange<FFrameNumber> FSectionModel::GetLayerBarRange() const

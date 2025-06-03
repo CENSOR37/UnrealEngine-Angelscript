@@ -37,9 +37,9 @@ namespace CommonBlackboard
  * Filled out by a MovementMode during simulation tick to indicate its ending state, allowing for a residual time step and switching modes mid-tick
  */
 USTRUCT(BlueprintType)
-struct MOVER_API FMovementModeTickEndState
+struct FMovementModeTickEndState
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 	
 	FMovementModeTickEndState() 
 	{ 
@@ -68,19 +68,13 @@ struct MOVER_API FMovementModeTickEndState
  * of controls, or more abstract data. It is composed of a collection of typed structs that can be customized per project.
  */
 USTRUCT(BlueprintType)
-struct MOVER_API FMoverInputCmdContext
+struct FMoverInputCmdContext
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 public:
 	UPROPERTY(BlueprintReadWrite, Category = Mover)
 	FMoverDataCollection InputCollection;
-
-	FMoverInputCmdContext()
-	{
-		// TODO: Consider eliminating this default input, considering non-character / non-controlled Mover actors (like platforms)
-		InputCollection.FindOrAddDataByType<FCharacterDefaultInputs>();
-	}
 
 	UScriptStruct* GetStruct() const { return StaticStruct(); }
 
@@ -94,6 +88,16 @@ public:
 	{
 		InputCollection.ToString(Out);
 	}
+
+	void Interpolate(const FMoverInputCmdContext* From, const FMoverInputCmdContext* To, float Pct)
+	{
+		InputCollection.Interpolate(From->InputCollection, To->InputCollection, Pct);
+	}
+
+	void Reset()
+	{
+		InputCollection.Empty();
+	}
 };
 
 
@@ -101,9 +105,9 @@ public:
  *  that can be customized per project. Mover actors are required to have FMoverDefaultSyncState as one of these structs.
  */
 USTRUCT(BlueprintType)
-struct MOVER_API FMoverSyncState
+struct FMoverSyncState
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 public:
 
@@ -125,7 +129,6 @@ public:
 	FMoverSyncState()
 	{
 		MovementMode = NAME_None;
-		SyncStateCollection.FindOrAddDataByType<FMoverDefaultSyncState>();
 	}
 
 	UScriptStruct* GetStruct() const { return StaticStruct(); }
@@ -163,33 +166,85 @@ public:
 		SyncStateCollection.Interpolate(From->SyncStateCollection, To->SyncStateCollection, Pct);
 	}
 
+	// Resets the sync state to its default configuration and removes any
+	// active or queued layered modes and modifiers
+	void Reset()
+	{
+		MovementMode = NAME_None;
+		SyncStateCollection.Empty();
+		LayeredMoves.Reset();
+		MovementModifiers.Reset();
+	}
+};
+
+/** 
+ *  Double Buffer struct for various Mover data. 
+ */
+template<typename T>
+struct FMoverDoubleBuffer
+{
+	// Sets all buffered data - usually used for initializing data
+	void SetBufferedData(const T& InDataToCopy)
+	{
+		Buffer[0] = InDataToCopy;
+		Buffer[1] = InDataToCopy;
+	}
+	
+	// Gets data that is safe to read and is not being written to
+	const T& GetReadable() const
+	{
+		return Buffer[ReadIndex];
+	}
+
+	// Gets data that is being written to and is expected to change
+	T& GetWritable()
+	{
+		return Buffer[(ReadIndex + 1) % 2];
+	}
+
+	// Flips which data in the buffer we return for reading and writing
+	void Flip()
+	{
+		ReadIndex = (ReadIndex + 1) % 2;
+	}
+	
+private:
+	uint32 ReadIndex = 0;
+	T Buffer[2];
 };
 
 // Auxiliary state that is input into the simulation (changes rarely)
 USTRUCT(BlueprintType)
-struct MOVER_API FMoverAuxStateContext
+struct FMoverAuxStateContext
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 public:
 	UScriptStruct* GetStruct() const { return StaticStruct(); }
 
 	bool ShouldReconcile(const FMoverAuxStateContext& AuthorityState) const
 	{ 
-		return false; 
+		return AuxStateCollection.ShouldReconcile(AuthorityState.AuxStateCollection); 
 	}
 
 	void NetSerialize(const FNetSerializeParams& P)
 	{
+		bool bIgnoredResult(false);
+		AuxStateCollection.NetSerialize(P.Ar, nullptr, bIgnoredResult);
 	}
 
 	void ToString(FAnsiStringBuilderBase& Out) const
 	{
+		AuxStateCollection.ToString(Out);
 	}
 
-	void Interpolate(const FMoverAuxStateContext* From, const FMoverAuxStateContext* To, float PCT)
+	void Interpolate(const FMoverAuxStateContext* From, const FMoverAuxStateContext* To, float Pct)
 	{
+		AuxStateCollection.Interpolate(From->AuxStateCollection, To->AuxStateCollection, Pct);
 	}
+
+	UPROPERTY(BlueprintReadWrite, Category = Mover)
+	FMoverDataCollection AuxStateCollection;
 };
 
 
@@ -197,9 +252,9 @@ public:
  * Contains all state data for the start of a simulation tick
  */
 USTRUCT(BlueprintType)
-struct MOVER_API FMoverTickStartData
+struct FMoverTickStartData
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 	FMoverTickStartData() {}
 	FMoverTickStartData(
@@ -222,9 +277,9 @@ struct MOVER_API FMoverTickStartData
  * Contains all state data produced by a simulation tick, including new simulation state
  */
 USTRUCT(BlueprintType)
-struct MOVER_API FMoverTickEndData
+struct FMoverTickEndData
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 	FMoverTickEndData() {}
 	FMoverTickEndData(
@@ -247,13 +302,18 @@ struct MOVER_API FMoverTickEndData
 
 // Input parameters to provide context for SimulationTick functions
 USTRUCT(BlueprintType)
-struct MOVER_API FSimulationTickParams
+struct FSimulationTickParams
 {
 	GENERATED_BODY()
 
 	// Components involved in movement by the simulation
+	// This will be empty when the simulation is ticked asynchronously
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
 	FMovingComponentSet MovingComps;
+
+	// Blackboard
+	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	TObjectPtr<UMoverBlackboard> SimBlackboard;
 
 	// Simulation state data at the start of the tick, including Input Cmd
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
@@ -268,9 +328,8 @@ struct MOVER_API FSimulationTickParams
 	FProposedMove ProposedMove;
 };
 
-
-UINTERFACE(BlueprintType)
-class MOVER_API UMoverInputProducerInterface : public UInterface
+UINTERFACE(MinimalAPI, BlueprintType)
+class UMoverInputProducerInterface : public UInterface
 {
 	GENERATED_BODY()
 };
@@ -287,3 +346,134 @@ public:
 	UFUNCTION(BlueprintNativeEvent)
 	void ProduceInput(int32 SimTimeMs, FMoverInputCmdContext& InputCmdResult);
 };
+
+
+/** 
+ * FMoverPredictTrajectoryParams: parameter block for querying future trajectory samples based on a starting state
+ * See UMoverComponent::GetPredictedTrajectory
+ */
+USTRUCT(BlueprintType)
+struct FMoverPredictTrajectoryParams
+{
+	GENERATED_BODY()
+
+	/** How many samples to predict into the future, including the first sample, which is always a snapshot of the
+	 *  starting state with 0 accumulated time. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover, meta = (ClampMin = 1))
+	int32 NumPredictionSamples = 1;
+
+	/* How much time between predicted samples */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover, meta = (ClampMin = 0.00001))
+	float SecondsPerSample = 0.333f;
+
+	/** If true, samples are based on the visual component transform, rather than the 'updated' movement root.
+	 *  Typically, this is a mesh with its component location at the bottom of the collision primitive.
+	 *  If false, samples are from the movement root. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
+	bool bUseVisualComponentRoot = false;
+
+	/** If true, gravity will not taken into account during prediction */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
+	bool bDisableGravity = false;
+
+ 	/** Optional starting sync state. If not set, prediction will begin from the current state. */
+ 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
+ 	TOptional<FMoverSyncState> OptionalStartSyncState;
+ 
+ 	/** Optional starting aux state. If not set, prediction will begin from the current state. */
+ 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
+ 	TOptional<FMoverAuxStateContext> OptionalStartAuxState;
+
+ 	/** Optional input cmds to use, one per sample. If none are specified, prediction will begin with last-used inputs. 
+ 	 *  If too few are specified for the number of samples, the final input in the array will be used repeatedly to cover remaining samples. */
+ 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
+ 	TArray<FMoverInputCmdContext> OptionalInputCmds;
+
+};
+
+USTRUCT()
+struct FMoverSimulationEventData
+{
+	GENERATED_BODY()
+
+	FMoverSimulationEventData(float InEventTimeMs)
+		: EventTimeMs(InEventTimeMs)
+	{
+	}
+	FMoverSimulationEventData() {}
+
+	// User must override
+	MOVER_API virtual UScriptStruct* GetScriptStruct() const;
+
+	template<typename T>
+	T* CastTo_Mutable()
+	{
+		return T::StaticStruct() == GetScriptStruct() ? static_cast<T*>(this) : nullptr;
+	}
+
+	template<typename T>
+	const T* CastTo() const
+	{
+		return const_cast<const T*>(const_cast<FMoverSimulationEventData*>(this)->CastTo_Mutable<T>());
+	}
+
+	float EventTimeMs = 0.0f;
+};
+
+USTRUCT()
+struct FMovementModeChangedEventData : public FMoverSimulationEventData
+{
+	GENERATED_BODY()
+
+	FMovementModeChangedEventData(float InEventTimeMs, const FName InPreviousModeName, const FName InNewModeName)
+		: FMoverSimulationEventData(InEventTimeMs)
+		, PreviousModeName(InPreviousModeName)
+		, NewModeName(InNewModeName)
+	{
+	}
+	FMovementModeChangedEventData() {}
+
+	virtual UScriptStruct* GetScriptStruct() const override
+	{
+		return FMovementModeChangedEventData::StaticStruct();
+	}
+
+	FName PreviousModeName = NAME_None;
+	FName NewModeName = NAME_None;
+};
+
+namespace UE::Mover
+{
+	struct FSimulationOutputData
+	{
+		MOVER_API void Reset();
+		MOVER_API void Interpolate(const FSimulationOutputData& From, const FSimulationOutputData& To, float Alpha, float SimTimeMs);
+
+		FMoverSyncState SyncState;
+		FMoverInputCmdContext LastUsedInputCmd;
+		FMoverDataCollection AdditionalOutputData;
+		TArray<TSharedPtr<FMoverSimulationEventData>> Events;
+	};
+
+	class FSimulationOutputRecord
+	{
+	public:
+		struct FData
+		{
+			MOVER_API void Reset();
+
+			FMoverTimeStep TimeStep;
+			FSimulationOutputData SimOutputData;
+		};
+
+		MOVER_API void Add(const FMoverTimeStep& InTimeStep, const FSimulationOutputData& InData);
+		MOVER_API const FSimulationOutputData& GetLatest() const;
+		MOVER_API void GetInterpolated(float AtBaseTimeMs, FMoverTimeStep& OutTimeStep, FSimulationOutputData& OutData) const;
+		MOVER_API void Clear();
+
+	private:
+		FData Data[2];
+		uint8 CurrentIndex = 1;
+	};
+
+} // namespace UE::Mover

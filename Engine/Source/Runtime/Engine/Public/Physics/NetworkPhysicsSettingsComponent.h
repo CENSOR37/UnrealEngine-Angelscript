@@ -9,6 +9,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Chaos/SimCallbackObject.h"
+#include "Curves/CurveFloat.h"
 
 #include "NetworkPhysicsSettingsComponent.generated.h"
 
@@ -19,10 +20,7 @@ class FNetworkPhysicsSettingsComponentAsync;
 using FDefaultReplicationSettings		= FNetworkPhysicsSettingsDefaultReplication;
 using FPredictiveInterpolationSettings	= FNetworkPhysicsSettingsPredictiveInterpolation;
 using FResimulationSettings				= FNetworkPhysicsSettingsResimulation;
-/*
-using FRewindSettings					= FNetworkPhysicsSettingsRewindData;
-using FRenderInterpolationSettings		= FNetworkPhysicsSettingsRenderInterpolation;
-*/
+using FRenderInterpolationSettings		= FNetworkPhysicsSettingsResimulationErrorCorrection;
 
 namespace PhysicsReplicationCVars
 {
@@ -68,9 +66,13 @@ namespace PhysicsReplicationCVars
 		extern bool bAllowInputExtrapolation;
 		extern bool bValidateDataOnGameThread;
 		extern int32 RedundantInputs;
+		extern int32 RedundantRemoteInputs;
 		extern int32 RedundantStates;
 		extern bool bCompareStateToTriggerRewind;
+		extern bool bCompareStateToTriggerRewindIncludeSimProxies;
 		extern bool bCompareInputToTriggerRewind;
+		extern bool bApplySimProxyStateAtRuntime;
+		extern bool bApplySimProxyInputAtRuntime;
 	}
 }
 
@@ -85,6 +87,10 @@ struct FNetworkPhysicsSettings
 	// Override the EPhysicsReplicationMode for Actors with ENetRole::ROLE_SimulatedProxy.
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideSimProxyRepMode"))
 	EPhysicsReplicationMode SimProxyRepMode = EPhysicsReplicationMode::PredictiveInterpolation;
+	
+	// Register this actors Autonomous Proxy as a focal point / focal particle in Physics Replication LOD.
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides")
+	bool bFocalParticleInPhysicsReplicationLOD = false;
 };
 
 USTRUCT()
@@ -241,11 +247,51 @@ struct FNetworkPhysicsSettingsPredictiveInterpolation
 };
 
 USTRUCT()
+struct FNetworkPhysicsSettingsResimulationErrorCorrection
+{
+	FNetworkPhysicsSettingsResimulationErrorCorrection()
+	: bOverrideResimErrorInterpolationSettings(0)
+	, ResimErrorCorrectionDuration(0.3f)
+	, ResimErrorMaximumDistanceBeforeSnapping(250.0f)
+	, ResimErrorMaximumDesyncTimeBeforeSnapping(0.6f)
+	, ResimErrorDirectionalDecayMultiplier(0.0f)
+	{};
+
+	GENERATED_BODY()
+
+	/** Apply these settings to Physics Object */
+	void ApplySettings_External(Chaos::FPhysicsObjectHandle PhysicsObject);
+
+	/** Enable override for post-resimulation error correction settings during render interpolation
+	* NOTE: This currently does not work if the experimental p.RenderInterp.ErrorVelocityCorrection CVar is set to true (false by default) */
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides")
+	uint32 bOverrideResimErrorInterpolationSettings : 1;
+
+	/** Overrides CVar: p.RenderInterp.ErrorCorrectionDuration -- How long in seconds to apply error correction over */
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideResimErrorInterpolationSettings", ClampMin = "0.0", UIMin = "0.0"))
+	float ResimErrorCorrectionDuration;
+
+	/** Overrides CVar : p.RenderInterp.MaximumErrorCorrectionBeforeSnapping -- Maximum error correction in cm before we stop interpolating and snap to target */
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideResimErrorInterpolationSettings", ClampMin = "0.0", UIMin = "0.0"))
+	float ResimErrorMaximumDistanceBeforeSnapping;
+
+	/** Overrides CVar: p.RenderInterp.MaximumErrorCorrectionDesyncTimeBeforeSnapping -- Time multiplied by the particles velocity to get the distance that error correction will be performed within without snapping, disable by setting a negative value
+	* NOTE: ResimErrorMaximumDistanceBeforeSnapping will act as a lowest distance clamp. */
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideResimErrorInterpolationSettings", ClampMin = "-1.0", UIMin = "-1.0"))
+	float ResimErrorMaximumDesyncTimeBeforeSnapping;
+
+	/** Overrides CVar: p.RenderInterp.DirectionalDecayMultiplier -- Decay error offset in the direction that the physics object is moving, value is multiplier of projected offset direction, 0.25 means a 25 % decay of the magnitude in the direction of physics travel.Deactivate by setting to 0 */
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideResimErrorInterpolationSettings", ClampMin = "0.0", UIMin = "0.0", ClampMax = "1.0", UIMax = "1.0"))
+	float ResimErrorDirectionalDecayMultiplier;
+};
+
+USTRUCT()
 struct FNetworkPhysicsSettingsResimulation
 {
 	FNetworkPhysicsSettingsResimulation()
 	: bOverrideResimulationErrorThreshold_DEPRECATED(0)
-	, ResimulationErrorThreshold_DEPRECATED(10.0f)
+	, ResimulationErrorThreshold_DEPRECATED(10)
+	, ResimulationErrorCorrectionSettings()
 	{};
 
 	GENERATED_BODY()
@@ -259,7 +305,7 @@ struct FNetworkPhysicsSettingsResimulation
 	uint32 ResimulationErrorThreshold_DEPRECATED;
 
 	UE_DEPRECATED(5.5, "GetResimulationErrorThreshold has been renamed, please use GetResimulationErrorPositionThreshold.")
-	uint32 GetResimulationErrorThreshold(uint32 DefaultValue) { return GetResimulationErrorPositionThreshold(DefaultValue); }
+	uint32 GetResimulationErrorThreshold(uint32 DefaultValue) { return (uint32)FMath::CeilToInt(GetResimulationErrorPositionThreshold(DefaultValue)); }
 
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
 	uint32 bOverrideResimulationErrorPositionThreshold : 1;
@@ -337,40 +383,70 @@ struct FNetworkPhysicsSettingsResimulation
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideAngVelStabilityMultiplier"))
 	float AngVelStabilityMultiplier = PhysicsReplicationCVars::ResimulationCVars::AngVelStabilityMultiplier;
 	float GetAngVelStabilityMultiplier() { return bOverrideAngVelStabilityMultiplier ? AngVelStabilityMultiplier : PhysicsReplicationCVars::ResimulationCVars::AngVelStabilityMultiplier; }
+
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", meta = (DisplayName = "Post-Resimulation Error Correction Render Interpolation Settings"))
+	FNetworkPhysicsSettingsResimulationErrorCorrection ResimulationErrorCorrectionSettings;
 };
 
 USTRUCT()
 struct FNetworkPhysicsSettingsNetworkPhysicsComponent
 {
+	FNetworkPhysicsSettingsNetworkPhysicsComponent()
+	: InputDecayCurve()
+	{
+		InputDecayCurve.GetRichCurve()->AddKey(0.0f, 0.0f);
+		InputDecayCurve.GetRichCurve()->AddKey(0.5f, 1.0f);
+		InputDecayCurve.GetRichCurve()->AddKey(1.0f, 1.0f);
+	};
+
 	GENERATED_BODY()
 
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
 	uint32 bOverrideRedundantInputs : 1;
-	// Overrides CVar: np2.Resim.RedundantInputs -- How many extra inputs to send with each unreliable network message, to account for packetloss.
+	/* Overrides CVar : np2.Resim.RedundantInputs -- How many extra inputs to send with each unreliable network message, to account for packetloss.From owning client to server and server to owning client.
+	 * NOTE: This is disabled while np2.Resim.DynamicInputScaling.Enabled is enabled. */
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideRedundantInputs"))
-	uint16 RedundantInputs = PhysicsReplicationCVars::ResimulationCVars::RedundantInputs;
-	const uint16 GetRedundantInputs() const { return bOverrideRedundantInputs ? RedundantInputs : PhysicsReplicationCVars::ResimulationCVars::RedundantInputs; }
+	uint16 RedundantInputs = (uint16)PhysicsReplicationCVars::ResimulationCVars::RedundantInputs;
+	const uint16 GetRedundantInputs() const { return bOverrideRedundantInputs ? RedundantInputs : (uint16)PhysicsReplicationCVars::ResimulationCVars::RedundantInputs; }
+
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
+	uint32 bOverrideRedundantRemoteInputs : 1;
+	// Overrides CVar: np2.Resim.RedundantRemoteInputs -- How many extra inputs to send with each unreliable network message, to account for packetloss. From Server to remote clients.
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideRedundantRemoteInputs"))
+	uint16 RedundantRemoteInputs = (uint16)PhysicsReplicationCVars::ResimulationCVars::RedundantRemoteInputs;
+	const uint16 GetRedundantRemoteInputs() const { return bOverrideRedundantRemoteInputs ? RedundantRemoteInputs : (uint16)PhysicsReplicationCVars::ResimulationCVars::RedundantRemoteInputs; }
 
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
 	uint32 bOverrideRedundantStates : 1;
-	// Overrides CVar: np2.Resim.RedundantStates -- How many extra states to send with each unreliable network message, to account for packetloss.
+	// Overrides CVar: np2.Resim.RedundantStates -- How many extra states to send with each unreliable network message, to account for packetloss. From Server to remote clients.
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideRedundantStates"))
-	uint16 RedundantStates = PhysicsReplicationCVars::ResimulationCVars::RedundantStates;
-	const uint16 GetRedundantStates() const { return bOverrideRedundantStates ? RedundantStates : PhysicsReplicationCVars::ResimulationCVars::RedundantStates; }
+	uint16 RedundantStates = (uint16)PhysicsReplicationCVars::ResimulationCVars::RedundantStates;
+	const uint16 GetRedundantStates() const { return bOverrideRedundantStates ? RedundantStates : (uint16)PhysicsReplicationCVars::ResimulationCVars::RedundantStates; }
 
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
 	uint32 bOverrideCompareStateToTriggerRewind : 1;
-	// Overrides CVar: np2.Resim.CompareStateToTriggerRewind -- When true, cache local players custom state struct in rewind history and compare the predicted state with incoming server state to trigger resimulations if they differ, comparison done through FNetworkPhysicsData::CompareData.
+	// Overrides CVar: np2.Resim.CompareStateToTriggerRewind -- When true, cache local FNetworkPhysicsData state in rewind history and compare the predicted state with incoming server state to trigger resimulations if they differ, comparison done through FNetworkPhysicsData::CompareData.
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideCompareStateToTriggerRewind"))
 	bool bCompareStateToTriggerRewind = PhysicsReplicationCVars::ResimulationCVars::bCompareStateToTriggerRewind;
-	const bool GetCompareStateToTriggerRewind() const { return bOverrideCompareStateToTriggerRewind ? bCompareStateToTriggerRewind : PhysicsReplicationCVars::ResimulationCVars::bCompareStateToTriggerRewind; }
+	const bool GetCompareStateToTriggerRewind(const bool bDefaultValue) const { return bOverrideCompareStateToTriggerRewind ? bCompareStateToTriggerRewind : bDefaultValue; }
+	UE_DEPRECATED(5.5, "Deprecated, use GetCompareStateToTriggerRewind(const bool bDefaultValue) instead and pass in the value that should apply if not overridden.")
+		const bool GetCompareStateToTriggerRewind() const { return bOverrideCompareStateToTriggerRewind ? bCompareStateToTriggerRewind : PhysicsReplicationCVars::ResimulationCVars::bCompareStateToTriggerRewind; }
+
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
+	uint32 bOverridebCompareStateToTriggerRewindIncludeSimProxies : 1;
+	// Overrides CVar: np2.Resim.CompareStateToTriggerRewind.IncludeSimProxies -- When true, include simulated proxies when np2.Resim.CompareStateToTriggerRewind is enabled.
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverridebCompareStateToTriggerRewindIncludeSimProxies"))
+	bool bCompareStateToTriggerRewindIncludeSimProxies = PhysicsReplicationCVars::ResimulationCVars::bCompareStateToTriggerRewindIncludeSimProxies;
+	const bool GetCompareStateToTriggerRewindIncludeSimProxies(const bool bDefaultValue) const { return bOverridebCompareStateToTriggerRewindIncludeSimProxies ? bCompareStateToTriggerRewindIncludeSimProxies : bDefaultValue; }
 
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
 	uint32 bOverrideCompareInputToTriggerRewind : 1;
-	// Overrides CVar: np2.Resim.CompareInputToTriggerRewind -- When true, compare local players predicted inputs with incoming server inputs to trigger resimulations if they differ, comparison done through FNetworkPhysicsData::CompareData.
+	// Overrides CVar: np2.Resim.CompareInputToTriggerRewind -- When true, compare local predicted FNetworkPhysicsData input with incoming server input to trigger resimulations if they differ, comparison done through FNetworkPhysicsData::CompareData.
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideCompareInputToTriggerRewind"))
 	bool bCompareInputToTriggerRewind = PhysicsReplicationCVars::ResimulationCVars::bCompareInputToTriggerRewind;
-	const bool GetCompareInputToTriggerRewind() const { return bOverrideCompareInputToTriggerRewind ? bCompareInputToTriggerRewind : PhysicsReplicationCVars::ResimulationCVars::bCompareInputToTriggerRewind; }
+	const bool GetCompareInputToTriggerRewind(const bool bDefaultValue) const { return bOverrideCompareInputToTriggerRewind ? bCompareInputToTriggerRewind : bDefaultValue; }
+	UE_DEPRECATED(5.5, "Deprecated, use GetCompareInputToTriggerRewind(const bool bDefaultValue) instead and pass in the value that should apply if not overridden.")
+		const bool GetCompareInputToTriggerRewind() const { return bOverrideCompareInputToTriggerRewind ? bCompareInputToTriggerRewind : PhysicsReplicationCVars::ResimulationCVars::bCompareInputToTriggerRewind; }
 
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
 	uint32 bOverrideEnableUnreliableFlow : 1;
@@ -406,6 +482,27 @@ struct FNetworkPhysicsSettingsNetworkPhysicsComponent
 	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideValidateDataOnGameThread"))
 	bool bValidateDataOnGameThread = PhysicsReplicationCVars::ResimulationCVars::bValidateDataOnGameThread;
 	const bool GetValidateDataOnGameThread() const { return bOverrideValidateDataOnGameThread ? bValidateDataOnGameThread : PhysicsReplicationCVars::ResimulationCVars::bValidateDataOnGameThread; }
+
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
+	uint32 bOverrideApplySimProxyStateAtRuntime : 1;
+	// Overrides CVar: np2.Resim.ApplySimProxyStateAtRuntime -- When true, call ApplyData on received states for simulated proxies at runtime.
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideApplySimProxyStateAtRuntime"))
+	bool bApplySimProxyStateAtRuntime = PhysicsReplicationCVars::ResimulationCVars::bApplySimProxyStateAtRuntime;
+	const bool GetApplySimProxyStateAtRuntime() const { return bOverrideApplySimProxyStateAtRuntime ? bApplySimProxyStateAtRuntime : PhysicsReplicationCVars::ResimulationCVars::bApplySimProxyStateAtRuntime; }
+
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (InlineEditConditionToggle))
+	uint32 bOverrideApplySimProxyInputAtRuntime : 1;
+	// Overrides CVar: np2.Resim.ApplySimProxyInputAtRuntime -- When true, call ApplyData on received inputs for simulated proxies at runtime.
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (EditCondition = "bOverrideApplySimProxyInputAtRuntime"))
+	bool bApplySimProxyInputAtRuntime = PhysicsReplicationCVars::ResimulationCVars::bApplySimProxyInputAtRuntime;
+	const bool GetApplySimProxyInputAtRuntime() const { return bOverrideApplySimProxyInputAtRuntime ? bApplySimProxyInputAtRuntime : PhysicsReplicationCVars::ResimulationCVars::bApplySimProxyInputAtRuntime; }
+
+	/* Curve for input decay during resimulation if input is being reused. 
+	* XAxis = Alpha value from 0.0 to 1.0 where 0 is the start of reusing input and 1 is the last time we will reuse the input this resimulation.
+	* YAxis = The Input Decay value from 0.0 to 1.0 (as a percentage where 1.0 = 100% decay) for the given Alpha. */
+	UPROPERTY(config, EditDefaultsOnly, Category = "Overrides", Meta = (XAxisName="LerpAlpha", YAxisName="DecayValue"))
+	FRuntimeFloatCurve InputDecayCurve;
+	const FRuntimeFloatCurve& GetInputDecayCurve() const { return InputDecayCurve; }
 };
 
 /*
@@ -432,6 +529,8 @@ class UNetworkPhysicsSettingsComponent : public UActorComponent
 public:
 	ENGINE_API UNetworkPhysicsSettingsComponent();
 
+	virtual void OnRegister() override;
+	virtual void OnUnregister() override;
 	virtual void InitializeComponent() override;
 	virtual void UninitializeComponent() override;
 
@@ -439,6 +538,13 @@ public:
 
 	/** Get the settings internal to the PhysicsThread (Only access construct on the Physics Thread) */
 	FNetworkPhysicsSettingsComponentAsync* GetNetworkPhysicsSettings_Internal() const { return NetworkPhysicsSettings_Internal; };
+
+private:
+	UFUNCTION()
+	void OnComponentPhysicsStateChanged(UPrimitiveComponent* ChangedComponent, EComponentPhysicsStateChange StateChange);
+	
+	/** Perform logic to register this actor into physics replication LOD, depending on settings */
+	void RegisterInPhysicsReplicationLOD();
 
 public:
 	UPROPERTY(EditDefaultsOnly, Category = "Networked Physics Settings")
@@ -467,11 +573,12 @@ public:
 private:
 	FNetworkPhysicsSettingsComponentAsync* NetworkPhysicsSettings_Internal;
 
+
+	/* --- Static API --- */
+private:
 	// Game Thread map of settings component per actor
 	static TMap<AActor*, UNetworkPhysicsSettingsComponent*> ObjectToSettings_External;
 
-
-	/* --- Static API --- */
 public:
 	/** Get the settings component for a specified actor  */
 	static UNetworkPhysicsSettingsComponent* GetSettingsForActor(AActor* Owner);
@@ -495,23 +602,33 @@ struct FNetworkPhysicsSettingsAsync
 
 struct FNetworkPhysicsSettingsAsyncInput : public Chaos::FSimCallbackInput
 {
-	Chaos::FConstPhysicsObjectHandle PhysicsObject;
-	FNetworkPhysicsSettingsAsync Settings;
+	TOptional<Chaos::FConstPhysicsObjectHandle> PhysicsObject;
+	TOptional<FNetworkPhysicsSettingsAsync> Settings;
 
 	void Reset()
 	{
-		Settings = FNetworkPhysicsSettingsAsync();
+		PhysicsObject.Reset();
+		Settings.Reset();
 	}
 };
 
-class FNetworkPhysicsSettingsComponentAsync : public Chaos::TSimCallbackObject<FNetworkPhysicsSettingsAsyncInput>
+class FNetworkPhysicsSettingsComponentAsync : public Chaos::TSimCallbackObject<FNetworkPhysicsSettingsAsyncInput, Chaos::FSimCallbackNoOutput, Chaos::ESimCallbackOptions::Presimulate>
 {
 public:
-	virtual void OnPostInitialize_Internal() override;
-	virtual void OnPreSimulate_Internal() override { };
+	FNetworkPhysicsSettingsComponentAsync();
+	~FNetworkPhysicsSettingsComponentAsync() {};
+
+	virtual void OnPreSimulate_Internal() override;
+
+private:
+	void ConsumeAsyncInput();
+	void RegisterSettingsInPhysicsReplication();
 
 public:
 	FNetworkPhysicsSettingsAsync Settings;
+
+private:
+	Chaos::FConstPhysicsObjectHandle PhysicsObject;
 };
 
 #pragma endregion // FNetworkPhysicsSettingsComponentAsync

@@ -10,12 +10,16 @@
 #include "CustomizableObjectNode.generated.h"
 
 class FArchive;
+class FCustomizableObjectGraphEditorToolkit;
 class SWidget;
+class UCustomizableObjectNodeMacroInstance;
 class UCustomizableObjectNodeObject;
 class UCustomizableObjectNodeRemapPins;
 class UCustomizableObjectNodeRemapPinsByName;
 class UCustomizableObjectNodeRemapPinsByPosition;
 class IDetailsView;
+class ICustomizableObjectEditor;
+
 struct FPropertyChangedEvent;
 
 /** Abstract base class for all pin data. */
@@ -150,7 +154,7 @@ public:
 	// Used to replace Ids of referenced nodes by their new ids after duplicating the CustomizableObject.
 	virtual void UpdateReferencedNodeId(const FGuid& NewGuid) {};
 
-	TSharedPtr<class ICustomizableObjectEditor> GetGraphEditor() const;
+	TSharedPtr<FCustomizableObjectGraphEditorToolkit> GetGraphEditor() const;
 
 	virtual bool ProvidesCustomPinRelevancyTest() const { return false; } // Override and return true if IsPinRelevant is overridden.
 	virtual bool IsPinRelevant(const UEdGraphPin*) const { return true; } // Override if default pins allocated with AllocateDefaultPins do not provide enough information.
@@ -174,8 +178,11 @@ public:
 	// Used during compilation process to cache the node for all LODs, or generate it specifically for each of them.
 	virtual bool IsAffectedByLOD() const;
 
-	/** Return an array of tags that this node will enable and apply to its data. Null if none, or of it doesn't apply. */
-	virtual TArray<FString>* GetEnableTags();
+	/** Return an array of tags that this node will enable and apply to its data. This tags can come from the node details or string nodes linked to the "Enable tags" pin. */
+	virtual TArray<FString> GetEnableTags(TArray<const UCustomizableObjectNodeMacroInstance*>* MacroContext = nullptr);
+
+	/** Return an array with all tags defined in the node's details panel. Null if none, or of it doesn't apply. */
+	virtual TArray<FString>* GetEnableTagsArray();
 
 	/** Return the unique internal tag that can identify this node across all objects.
 	* Internal tags are automatically added to some nodes that can be then referred to from other nodes.
@@ -204,6 +211,9 @@ public:
 	/** If returns true, only a single link can go out of every output pin. False by default. */
 	virtual bool IsSingleOutputNode() const;
 
+	/** Wrapper of the pin creation method. Will use the PinName and PinFriendlyname returned by the "UEdGraphSchema_CustomizableObject" */
+	UEdGraphPin* CustomCreatePinSimple( EEdGraphPinDirection Direction, const FName& Category, bool bIsArray=false );
+	
 	// Wrapper of the pin creation method, to cope with multiple Unreal Engine versions
 	UEdGraphPin* CustomCreatePin( EEdGraphPinDirection Direction, const FName& Type, const FName& Name, bool bIsArray=false );
 
@@ -223,14 +233,7 @@ public:
 	 */
 	virtual bool ShouldBreakExistingConnections(const UEdGraphPin* InputPin, const UEdGraphPin* OutputPin) const;
 
-	/** Called when a new connection is perform. Used to break an specific existing connectoin. Empty default implementation. This method can be overridden.
-	 *
-	 * @param	InputPin	New connection input pin.
-	 * @param	OutputPin	New connection output pin.
-	 */
-	virtual void BreakExistingConnectionsPostConnection(UEdGraphPin* InputPin, UEdGraphPin* OutputPin) {};
-
-	void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 
 	/** Custom post duplicate function. Called at the beginning of duplication, before the nodes have their Guid updated. */
 	virtual void BeginPostDuplicate(bool bDuplicateForPIE) {};
@@ -283,6 +286,15 @@ public:
 	{
 		return *CastChecked<T>(PinsDataId[Pin.PinId]);
 	}
+
+	/** returs true if this node can be added to a COMacro Graph */
+	virtual bool IsNodeSupportedInMacros() const;
+
+	/** Returns true if this node is inside a Macro Graph */
+	bool IsInMacro() const;
+
+	/** If a node has a static string pin, this function determines if it should construct an input text widget next to the pin or not. */
+	virtual bool CreateStaticStringPinWidget() const;
 	
 	UPROPERTY()
 	FPostEditChangePropertyDelegate PostEditChangePropertyDelegate;

@@ -9,7 +9,6 @@
 #include "StateTreeEditorData.generated.h"
 
 struct FStateTreeBindableStructDesc;
-struct FStateTreeEditorPropertyPath;
 
 class UStateTreeSchema;
 
@@ -54,7 +53,7 @@ enum class EStateTreeVisitor : uint8
 /**
  * Edit time data for StateTree asset. This data gets baked into runtime format before being used by the StateTreeInstance.
  */
-UCLASS(BlueprintType, EditInlineNew, CollapseCategories)
+UCLASS(BlueprintType, EditInlineNew, CollapseCategories, Within = "StateTree")
 class STATETREEEDITORMODULE_API UStateTreeEditorData : public UObject, public IStateTreeEditorPropertyBindingsOwner
 {
 	GENERATED_BODY()
@@ -63,20 +62,39 @@ public:
 	UStateTreeEditorData();
 
 	virtual void PostInitProperties() override;
+	virtual void Serialize(FArchive& Ar) override;
 	
-	// IStateTreeEditorPropertyBindingsOwner
-	virtual void GetAccessibleStructs(const FGuid TargetStructID, TArray<FStateTreeBindableStructDesc>& OutStructDescs) const override;
-	virtual bool GetStructByID(const FGuid StructID, FStateTreeBindableStructDesc& OutStructDesc) const override;
-	virtual bool GetDataViewByID(const FGuid StructID, FStateTreeDataView& OutDataView) const override;
-	virtual FStateTreeEditorPropertyBindings* GetPropertyEditorBindings() override { return &EditorBindings; }
-	virtual const FStateTreeEditorPropertyBindings* GetPropertyEditorBindings() const override { return &EditorBindings; }
+	//~ Begin IStateTreeEditorPropertyBindingsOwner interface
+	virtual void GetBindableStructs(const FGuid TargetStructID, TArray<TInstancedStruct<FPropertyBindingBindableStructDescriptor>>& OutStructDescs) const override;
+	virtual bool GetBindableStructByID(const FGuid StructID, TInstancedStruct<FPropertyBindingBindableStructDescriptor>& OutStructDesc) const override;
+	virtual bool GetBindingDataViewByID(const FGuid StructID, FPropertyBindingDataView& OutDataView) const override;
+	virtual const FStateTreeEditorPropertyBindings* GetPropertyEditorBindings() const override
+	{
+		return &EditorBindings;
+	}
+
+	virtual FPropertyBindingBindingCollection* GetEditorPropertyBindings() override
+	{
+		return &EditorBindings;
+	}
+
+	virtual const FPropertyBindingBindingCollection* GetEditorPropertyBindings() const override
+	{
+		return &EditorBindings;
+	}
+
+	virtual FStateTreeEditorPropertyBindings* GetPropertyEditorBindings() override
+	{
+		return &EditorBindings;
+	}
+
 	virtual FStateTreeBindableStructDesc FindContextData(const UStruct* ObjectType, const FString ObjectNameHint) const override;
 
-	virtual EStateTreeVisitor EnumerateBindablePropertyFunctionNodes(TFunctionRef<EStateTreeVisitor(const UScriptStruct* NodeStruct, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)> InFunc) const;
-
-	virtual bool CanCreateParameter(const FGuid StructID) const override;
-	virtual void CreateParameters(const FGuid StructID, TArrayView<FStateTreeEditorPropertyCreationDesc> InOutCreationDescs) override;
-	// ~IStateTreeEditorPropertyBindingsOwner
+	virtual bool CanCreateParameter(const FGuid InStructID) const override;
+	virtual void CreateParametersForStruct(const FGuid InStructID, TArrayView<UE::PropertyBinding::FPropertyCreationDescriptor> InOutCreationDescs) override;
+	virtual void OnPropertyBindingChanged(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath) override;
+	virtual void AppendBindablePropertyFunctionStructs(TArray<TInstancedStruct<FPropertyBindingBindableStructDescriptor>>& InOutStructs) const override;
+	//~ End IStateTreeEditorPropertyBindingsOwner interface
 
 	/**
 	 * Returns the description for the node for UI.
@@ -94,7 +112,20 @@ public:
 	virtual void BeginDestroy() override;
 	virtual void PostLoad() override;
 	virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	virtual void PostDuplicate(EDuplicateMode::Type DuplicateMode) override;
 #endif
+
+	/** @return the public parameters ID that could be used for bindings within the Tree. */
+	FGuid GetRootParametersGuid() const
+	{
+		return RootParametersGuid;
+	}
+
+	/** @return the public parameters that could be used for bindings within the Tree. */
+	virtual const FInstancedPropertyBag& GetRootParametersPropertyBag() const
+	{
+		return RootParameterPropertyBag;
+	}
 
 	/** @returns parent state of a struct, or nullptr if not found. */
 	const UStateTreeState* GetStateByStructID(const FGuid TargetStructID) const;
@@ -106,7 +137,10 @@ public:
 	UStateTreeState* GetMutableStateByID(const FGuid StateID);
 
 	/** @returns the IDs and instance values of all bindable structs in the StateTree. */
-	void GetAllStructValues(TMap<FGuid, const FStateTreeDataView>& AllValues) const;
+	void GetAllStructValues(TMap<FGuid, const FStateTreeDataView>& OutAllValues) const;
+
+	/** @returns the IDs and instance values of all bindable structs in the StateTree. */
+	void GetAllStructValues(TMap<FGuid, const FPropertyBindingDataView>& OutAllValues) const;
 
 	/**
 	* Iterates over all structs that are related to binding
@@ -148,18 +182,15 @@ public:
 	 * Returns array of nodes along the execution path, up to the TargetStruct.
 	 * @param Path The states to visit during the check
 	 * @param TargetStructID The ID of the node where to stop.
-	 * @param OutStructDescs Array of nodes accessible on the given path.  
+	 * @param OutStructDescs Array of nodes accessible on the given path.
 	 */
-	void GetAccessibleStructs(const TConstArrayView<const UStateTreeState*> Path, const FGuid TargetStructID, TArray<FStateTreeBindableStructDesc>& OutStructDescs) const;
+	void GetAccessibleStructsInExecutionPath(const TConstArrayView<const UStateTreeState*> Path, const FGuid TargetStructID, TArray<TInstancedStruct<FPropertyBindingBindableStructDescriptor>>& OutStructDescs) const;
 
-	UE_DEPRECATED(5.3, "Use VisitHierarchyNodes with State, Desc, Value instead.")
-	void VisitHierarchyNodes(TFunctionRef<EStateTreeVisitor(const UStateTreeState* State, const FGuid& ID, const FName& Name, const EStateTreeNodeType NodeType, const UScriptStruct* NodeStruct, const UStruct* InstanceStruct)> InFunc) const;
-
-	UE_DEPRECATED(5.3, "Use VisitStateNodes with State, Desc, Value instead.")
-	EStateTreeVisitor VisitStateNodes(const UStateTreeState& State, TFunctionRef<EStateTreeVisitor(const UStateTreeState* State, const FGuid& ID, const FName& Name, const EStateTreeNodeType NodeType, const UScriptStruct* NodeStruct, const UStruct* InstanceStruct)> InFunc) const;
-
-	UE_DEPRECATED(5.3, "Use GetAllStructValues with values instead.")
-	void GetAllStructIDs(TMap<FGuid, const UStruct*>& AllStructs) const;
+	UE_DEPRECATED(5.6, "Use GetAccessibleStructsInExecutionPath instead")
+	void GetAccessibleStruct(const TConstArrayView<const UStateTreeState*> Path, const FGuid TargetStructID, TArray<TInstancedStruct<FPropertyBindingBindableStructDescriptor>>& OutStructDescs) const
+	{
+		GetAccessibleStructsInExecutionPath(Path, TargetStructID, OutStructDescs);
+	}
 
 	void ReparentStates();
 	
@@ -215,7 +246,7 @@ public:
 		FStateTreeEditorNode& EditorNode = GlobalTasks.AddDefaulted_GetRef();
 		EditorNode.ID = FGuid::NewGuid();
 		EditorNode.Node.InitializeAs<T>(Forward<TArgs>(InArgs)...);
-		T& Task = EditorNode.Node.GetMutable<T>();
+		const FStateTreeNodeBase& Task = EditorNode.Node.Get<FStateTreeNodeBase>();
 		if (const UScriptStruct* InstanceType = Cast<const UScriptStruct>(Task.GetInstanceDataType()))
 		{
 			EditorNode.Instance.InitializeAs(InstanceType);
@@ -226,22 +257,31 @@ public:
 	/**
 	 * Adds property binding between two structs.
 	 */
-	void AddPropertyBinding(const FStateTreePropertyPath& SourcePath, const FStateTreePropertyPath& TargetPath)
+	void AddPropertyBinding(const FPropertyBindingPath& SourcePath, const FPropertyBindingPath& TargetPath)
 	{
-		EditorBindings.AddPropertyBinding(SourcePath, TargetPath);
+		EditorBindings.AddBinding(SourcePath, TargetPath);
 	}
 
 	/**
 	 * Adds property binding to PropertyFunction of provided type.
 	 */
-	void AddPropertyBinding(const UScriptStruct* PropertyFunctionNodeStruct, TConstArrayView<FStateTreePropertyPathSegment> SourcePathSegments, const FStateTreePropertyPath& TargetPath)
+	void AddPropertyBinding(const UScriptStruct* PropertyFunctionNodeStruct, TConstArrayView<FPropertyBindingPathSegment> SourcePathSegments, const FPropertyBindingPath& TargetPath)
 	{
-		EditorBindings.AddFunctionPropertyBinding(PropertyFunctionNodeStruct, SourcePathSegments, TargetPath);
+		EditorBindings.AddFunctionBinding(PropertyFunctionNodeStruct, SourcePathSegments, TargetPath);
 	}
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.3, "Use version with FStateTreePropertyPath instead.")
-	void AddPropertyBinding(const FStateTreeEditorPropertyPath& SourcePath, const FStateTreeEditorPropertyPath& TargetPath);
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPath instead")
+	void AddPropertyBinding(const FStateTreePropertyPath& SourcePath, const FStateTreePropertyPath& TargetPath)
+	{
+		EditorBindings.AddBinding(SourcePath, TargetPath);
+	}
+
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPath instead")
+	void AddPropertyBinding(const UScriptStruct* PropertyFunctionNodeStruct, TConstArrayView<FPropertyBindingPathSegment> SourcePathSegments, const FStateTreePropertyPath& TargetPath)
+	{
+		EditorBindings.AddFunctionBinding(PropertyFunctionNodeStruct, SourcePathSegments, TargetPath);
+	}
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/**
@@ -249,13 +289,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 */
 	bool AddPropertyBinding(const FStateTreeEditorNode& SourceNode, const FString SourcePathStr, const FStateTreeEditorNode& TargetNode, const FString TargetPathStr)
 	{
-		FStateTreePropertyPath SourcePath;
-		FStateTreePropertyPath TargetPath;
+		FPropertyBindingPath SourcePath;
+		FPropertyBindingPath TargetPath;
 		SourcePath.SetStructID(SourceNode.ID);
 		TargetPath.SetStructID(TargetNode.ID);
 		if (SourcePath.FromString(SourcePathStr) && TargetPath.FromString(TargetPathStr))
 		{
-			EditorBindings.AddPropertyBinding(SourcePath, TargetPath);
+			EditorBindings.AddBinding(SourcePath, TargetPath);
 			return true;
 		}
 		return false;
@@ -279,10 +319,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return Colors.Find(FStateTreeEditorColor(ColorRef));
 	}
 
+	virtual void CreateRootProperties(TArrayView<UE::PropertyBinding::FPropertyCreationDescriptor> InOutCreationDescs) { UE::PropertyBinding::CreateUniquelyNamedPropertiesInPropertyBag(InOutCreationDescs, RootParameterPropertyBag); }
+
 private:
+	virtual EStateTreeVisitor EnumerateBindablePropertyFunctionNodes(TFunctionRef<EStateTreeVisitor(const UScriptStruct* NodeStruct, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)> InFunc) const override;
+
 	void FixObjectInstance(TSet<UObject*>& SeenObjects, UObject& Outer, FStateTreeEditorNode& Node);
 	void FixObjectNodes();
 	void FixDuplicateIDs();
+	void DuplicateIDs();
 	void UpdateBindingsInstanceStructs();
 	void CallPostLoadOnNodes();
 
@@ -295,20 +340,34 @@ private:
 
 public:
 	/** Schema describing which inputs, evaluators, and tasks a StateTree can contain */	
-	UPROPERTY(EditDefaultsOnly, Category = Common, Instanced)
+	UPROPERTY(EditDefaultsOnly, Instanced, Category = Common)
 	TObjectPtr<UStateTreeSchema> Schema = nullptr;
 
 	/** Public parameters that could be used for bindings within the Tree. */
-	UPROPERTY(EditDefaultsOnly, Category = Parameters)
+	UE_DEPRECATED(5.6, "Public access to RootParameters is deprecated. Use GetRootParametersPropertyBag")
+	UPROPERTY(meta = (DeprecatedProperty))
 	FStateTreeStateParameters RootParameters;
 
+private:
+	/** Public parameters ID that could be used for bindings within the Tree. */
+	UPROPERTY()
+	FGuid RootParametersGuid;
+
+	/** Public parameters property bag that could be used for bindings within the Tree. */
+	UPROPERTY(EditDefaultsOnly, Category = Parameters)
+	FInstancedPropertyBag RootParameterPropertyBag;
+
+public:
 	UPROPERTY(EditDefaultsOnly, Category = "Evaluators", meta = (BaseStruct = "/Script/StateTreeModule.StateTreeEvaluatorBase", BaseClass = "/Script/StateTreeModule.StateTreeEvaluatorBlueprintBase"))
 	TArray<FStateTreeEditorNode> Evaluators;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Global Tasks", meta = (BaseStruct = "/Script/StateTreeModule.StateTreeTaskBase", BaseClass = "/Script/StateTreeModule.StateTreeTaskBlueprintBase"))
 	TArray<FStateTreeEditorNode> GlobalTasks;
 
-	UPROPERTY(meta = (ExcludeFromHash))
+	UPROPERTY(EditDefaultsOnly, Category = "Global Tasks")
+	EStateTreeTaskCompletionType GlobalTasksCompletion = EStateTreeTaskCompletionType::Any;
+
+	UPROPERTY()
 	FStateTreeEditorPropertyBindings EditorBindings;
 
 	/** Color Options to assign to a State */
@@ -316,15 +375,31 @@ public:
 	TSet<FStateTreeEditorColor> Colors;
 
 	/** Top level States. */
-	UPROPERTY()
+	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UStateTreeState>> SubTrees;
 
 	/**
 	 * Transient list of breakpoints added in the debugging session.
 	 * These will be lost if the asset gets reloaded.
 	 * If there is eventually a change to make those persist with the asset
-	 * we need to prune all dangling breakpoints after states/tasks got removed. (see RemoveUnusedBindings)
+	 * we need to prune all dangling breakpoints after states/tasks got removed.
 	 */
 	UPROPERTY(Transient)
 	TArray<FStateTreeEditorBreakpoint> Breakpoints;
+
+	/**
+	 * List of the previous compiled delegate dispatchers.
+	 * Saved in the editor data to be duplicated transient.
+	 */
+	UPROPERTY(DuplicateTransient)
+	TArray<FStateTreeEditorDelegateDispatcherCompiledBinding> CompiledDispatchers;
+
+	friend class FStateTreeEditorDataDetails;
+};
+
+
+UCLASS()
+class UQAStateTreeEditorData : public UStateTreeEditorData
+{
+	GENERATED_BODY()
 };

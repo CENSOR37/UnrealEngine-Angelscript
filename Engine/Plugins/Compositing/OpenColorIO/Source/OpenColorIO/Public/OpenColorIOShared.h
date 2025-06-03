@@ -10,9 +10,6 @@
 #include "Misc/Guid.h"
 #include "Misc/SecureHash.h"
 #include "RenderResource.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "RenderingThread.h"
-#endif
 #include "RenderDeferredCleanup.h"
 #include "RHIFeatureLevel.h"
 #include "SceneTypes.h"
@@ -338,6 +335,9 @@ public:
 	bool CacheShaders(EShaderPlatform InPlatform, const ITargetPlatform* TargetPlatform, bool bApplyCompletedShaderMapForRendering, bool bSynchronous);
 	bool CacheShaders(const FOpenColorIOShaderMapId& InShaderMapId, EShaderPlatform InPlatform, bool bApplyCompletedShaderMapForRendering, bool bSynchronous);
 
+	/** Returns the shader parameter metadata for the generated shader (built-in FOpenColorIOPixelShaderParameters, followed by dynamic textures & samplers). */
+	TSharedPtr<const FShaderParametersMetadata, ESPMode::ThreadSafe> GetShaderParamMetadata() const;
+
 	/**
 	 * Should the shader for this color transform with the given platform, shader type and vertex
 	 * factory type combination be compiled
@@ -455,17 +455,7 @@ public:
 
 	const FString& GetFriendlyName()	const { return FriendlyName; }
 
-	UE_DEPRECATED(5.4, "SetupResource with EOpenColorIOWorkingColorSpaceTransform deprecated.")
-	void SetupResource(
-		ERHIFeatureLevel::Type InFeatureLevel,
-		const FString& InShaderCodeHash,
-		const FString& InShadercode,
-		const FString& InRawConfigHash,
-		const FString& InFriendlyName,
-		const FName& InAssetPath,
-		EOpenColorIOWorkingColorSpaceTransform InWorkingColorSpaceTransformType
-	);
-
+	UE_DEPRECATED(5.6, "This method is deprecated, please use the one with a shader parameter metadata instead.")
 	void SetupResource(
 		ERHIFeatureLevel::Type InFeatureLevel,
 		const FString& InShaderCodeHash,
@@ -473,6 +463,17 @@ public:
 		const FString& InRawConfigHash,
 		const FString& InFriendlyName,
 		const FName& InAssetPath
+	) { }
+
+	// Note: Takes ownership of the shader parameter metadata.
+	void SetupResource(
+		ERHIFeatureLevel::Type InFeatureLevel,
+		const FString& InShaderCodeHash,
+		const FString& InShadercode,
+		const FString& InRawConfigHash,
+		const FString& InFriendlyName,
+		const FName& InAssetPath,
+		FShaderParametersMetadata* InShaderParameterMetadata
 	);
 
 	void SetCompileErrors(TArray<FString> &InErrors)
@@ -508,8 +509,6 @@ public:
 	
 	bool IsSame(const FOpenColorIOShaderMapId& InId) const;
 
-	UE_DEPRECATED(5.4, "GetWorkingColorSpaceTransformType is deprecated.")
-	EOpenColorIOWorkingColorSpaceTransform GetWorkingColorSpaceTransformType() const { return EOpenColorIOWorkingColorSpaceTransform::None; }
 protected:
 #if WITH_EDITOR
 	/**
@@ -534,6 +533,11 @@ private:
 	 * During an async compile, this will be NULL and will not contain the actual shader map until compilation is complete.
 	 */
 	TRefCountPtr<FOpenColorIOShaderMap> GameThreadShaderMap;
+
+	/**
+	 * The shader parameter metadata for the generated shader (built-in FOpenColorIOPixelShaderParameters, followed by dynamic textures & samplers).
+	 */
+	TSharedPtr<const FShaderParametersMetadata, ESPMode::ThreadSafe> ShaderParametersMetadata;
 
 	/** 
 	 * Shader map for this FOpenColorIOTransformResource which is accessible by the rendering thread. 

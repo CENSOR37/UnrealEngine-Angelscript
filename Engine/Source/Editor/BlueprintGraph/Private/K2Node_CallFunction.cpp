@@ -3483,6 +3483,12 @@ bool UK2Node_CallFunction::HasExternalDependencies(TArray<class UStruct*>* Optio
 	return bSuperResult || bResult;
 }
 
+bool UK2Node_CallFunction::IsLatentForMacros() const
+{
+	UFunction* TargetFunction = GetTargetFunction();
+	return (TargetFunction && TargetFunction->HasMetaData(FBlueprintMetadata::MD_Latent));
+}
+
 UEdGraph* UK2Node_CallFunction::GetFunctionGraph(const UEdGraphNode*& OutGraphNode) const
 {
 	OutGraphNode = nullptr;
@@ -3745,7 +3751,7 @@ void UK2Node_CallFunction::GetNodeContextMenuActions(class UToolMenu* Menu, clas
 		);
 	}
 
-	if (CanToggleNodePurity())
+	if (CanToggleNodePurity() && !Context->bIsDebugging)
 	{
 		const FText HideExecPinsTitle = LOCTEXT("HideExecPins", "Hide Exec pins");
 		const FText ShowExecPinsTitle = LOCTEXT("ShowExecPins", "Show Exec pins");

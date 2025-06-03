@@ -8,6 +8,7 @@
 #include "AssetRegistry/AssetData.h"
 #include "Rendering/RenderingCommon.h"
 #include "Widgets/SWidget.h"
+#include "Widgets/SNullWidget.h"
 #include "TickableEditorObject.h"
 
 class AActor;
@@ -59,42 +60,74 @@ struct FAssetThumbnailConfig
 		, bForceGenericThumbnail( false )
 		, bAllowHintText( true )
 		, bAllowRealTimeOnHovered( true )
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		, bAllowAssetSpecificThumbnailOverlay( false )
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		, AllowAssetSpecificThumbnailOverlay( false )
+		, AllowAssetSpecificThumbnailOverlayIndicator()
 		, ClassThumbnailBrushOverride( NAME_None )
 		, ThumbnailLabel( EThumbnailLabel::ClassName )
 		, HighlightedText( FText::GetEmpty() )
 		, HintColorAndOpacity( FLinearColor( 0.0f, 0.0f, 0.0f, 0.0f ) )
 		, AssetTypeColorOverride()
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		, Padding(0)
-#if UE_CONTENTBROWSER_NEW_STYLE
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		, BorderPadding(2.f)
 		, AssetSystemInfoProvider(nullptr)
-		, bAllowAssetStatusThumbnailOverlay( false )
-		, bShowAssetChip(false)
-		, AssetChipBorderImageOverride()
-#endif
+		, AdditionalTooltipInSmallView(SNullWidget::NullWidget)
+		, AllowAssetStatusThumbnailOverlay( false )
+		, ShowAssetColor(true)
+		, AssetBorderImageOverride()
+		, ShowAssetBorder(false)
+		, bCanDisplayEditModePrimitiveTools(false)
+		, IsEditModeVisible()
+		, AlwaysExpandTooltip(false)
 	{
 	}
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FAssetThumbnailConfig(const FAssetThumbnailConfig&) = default;
+	FAssetThumbnailConfig& operator=(const FAssetThumbnailConfig&) = default;
+	FAssetThumbnailConfig(FAssetThumbnailConfig&&) = default;
+	FAssetThumbnailConfig& operator=(FAssetThumbnailConfig&&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	bool bAllowFadeIn;
 	bool bForceGenericThumbnail;
 	bool bAllowHintText;
 	bool bAllowRealTimeOnHovered;
+	UE_DEPRECATED(5.6, "Use the TAttribute version to have the visibility dynamic")
 	bool bAllowAssetSpecificThumbnailOverlay;
+	/** Whether to show the asset play button or not */
+	TAttribute< bool > AllowAssetSpecificThumbnailOverlay;
+	/** Whether to show the play indicator or not, by default it will match the AllowAssetSpecificThumbnailOverlay one */
+	TAttribute< bool > AllowAssetSpecificThumbnailOverlayIndicator;
 	FName ClassThumbnailBrushOverride;
 	EThumbnailLabel::Type ThumbnailLabel;
 	TAttribute< FText > HighlightedText;
 	TAttribute< FLinearColor > HintColorAndOpacity;
 	TOptional< FLinearColor > AssetTypeColorOverride;
+	UE_DEPRECATED(5.6, "Use the TAttribute version \"BorderPadding\" to have the padding dynamic")
 	FMargin Padding;
+	/** Border padding for the thumbnail should match the thickness of the OverrideBorder, the default border size and padding is 2px */
+	TAttribute<FMargin> BorderPadding;
 	TAttribute<int32> GenericThumbnailSize = 64;
 	EThumbnailColorStripOrientation ColorStripOrientation = EThumbnailColorStripOrientation::HorizontalBottomEdge;
-#if UE_CONTENTBROWSER_NEW_STYLE
 	TSharedPtr<IAssetSystemInfoProvider> AssetSystemInfoProvider;
-	TAttribute<TSharedPtr<IToolTip>> TooltipOverride;
-	bool bAllowAssetStatusThumbnailOverlay;
-	bool bShowAssetChip;
-	TAttribute<const FSlateBrush*> AssetChipBorderImageOverride;
-#endif
+	/** Additional tooltip placed between AssetType and Status */
+	TAttribute<TSharedPtr<SWidget>> AdditionalTooltipInSmallView;
+	/** Whether to show the asset status or not */
+	TAttribute< bool > AllowAssetStatusThumbnailOverlay;
+	/** Whether to show the asset color or not */
+	TAttribute< bool > ShowAssetColor;
+	/** Border override brush, will be used if set, otherwise if ShowAssetBorder is true the default border will be used, do not assign both if no border is wanted */
+	TAttribute<const FSlateBrush*> AssetBorderImageOverride;
+	/** If true will create a default border for the Thumbnail, overridden by AssetBorderImageOverride, if this is false and no override is given no border will be created */
+	bool ShowAssetBorder;
+	bool bCanDisplayEditModePrimitiveTools;
+	TAttribute<EVisibility> IsEditModeVisible;
+	TAttribute<bool> AlwaysExpandTooltip;
 };
 
 

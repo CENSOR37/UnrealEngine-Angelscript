@@ -88,6 +88,7 @@ public:
 	virtual void HandlePreloadObjectsForCompilation(UBlueprint* OwningBlueprint) override;
 	virtual void HandleBeginCompilation(FWidgetBlueprintCompilerContext& InCreationContext) override;
 	virtual void HandleCleanAndSanitizeClass(UWidgetBlueprintGeneratedClass* ClassToClean, UObject* OldCDO) override;
+	virtual void HandlePopulateGeneratedVariables(const FWidgetBlueprintCompilerContext::FPopulateGeneratedVariablesContext& Context) override;
 	virtual void HandleCreateClassVariablesFromBlueprint(const FWidgetBlueprintCompilerContext::FCreateVariableContext& Context) override;
 	virtual void HandleCreateFunctionList(const FWidgetBlueprintCompilerContext::FCreateFunctionContext& Context) override;
 	virtual void HandleFinishCompilingClass(UWidgetBlueprintGeneratedClass* Class) override;
@@ -96,7 +97,8 @@ public:
 	//~ End UWidgetBlueprintExtension interface
 
 	void VerifyWidgetExtensions();
-	void RenameWidgetExtensions(FName OldName, FName NewName);
+	void OnFieldRenamed(UClass* FieldOwnerClass, FName OldName, FName NewName);
+	void RenameWidgetExtensions(FName OldWidgetName, FName NewWidgetName);
 	UMVVMBlueprintViewExtension* CreateBlueprintWidgetExtension(TSubclassOf<UMVVMBlueprintViewExtension> ExtensionClass, FName WidgetName);
 	void RemoveBlueprintWidgetExtension(UMVVMBlueprintViewExtension* ExtensionToRemove, FName WidgetName);
 	TArray<UMVVMBlueprintViewExtension*> GetBlueprintExtensionsForWidget(FName WidgetName) const;
@@ -130,7 +132,3 @@ private:
 	friend UE::MVVM::Private::FMVVMViewBlueprintCompiler;
 	friend UE::MVVM::FClipboardExtension;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

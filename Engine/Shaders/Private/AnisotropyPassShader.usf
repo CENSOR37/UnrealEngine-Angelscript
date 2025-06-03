@@ -32,16 +32,10 @@ void MainVertexShader(
 #if USE_GLOBAL_CLIP_PLANE
 	, out float OutGlobalClipPlaneDistance : SV_ClipDistance
 #endif
-#if INSTANCED_STEREO
-	, out uint ViewportIndex : SV_ViewPortArrayIndex
-#endif
+	, out FStereoVSOutput StereoOutput
 	)
 {
-#if INSTANCED_STEREO
-	const uint EyeIndex = GetEyeIndexFromVF(Input);
-	ViewportIndex = EyeIndex;
-#endif
-	ResolvedView = ResolveViewFromVF(Input);
+	StereoSetupVF(Input, StereoOutput);
 	
 	FVertexFactoryIntermediates VFIntermediates = GetVertexFactoryIntermediates(Input);
 	float4 WorldPos = VertexFactoryGetWorldPosition(Input, VFIntermediates);
@@ -55,6 +49,7 @@ void MainVertexShader(
 	// This is only necessary for shaders used in passes that have depth testing enabled.
 	{
 		WorldPos.xyz += GetMaterialWorldPositionOffset(VertexParameters);
+		ApplyMaterialFirstPersonTransform(VertexParameters, WorldPos.xyz);
 	}
 
 	{
@@ -75,10 +70,6 @@ void MainVertexShader(
 
 	Output.Interps = VertexFactoryGetInterpolants(Input, VFIntermediates, VertexParameters);
 
-#if INSTANCED_STEREO
-	Output.Interps.EyeIndex = EyeIndex;
-#endif
-
 #if USE_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS
 	Output.PixelPositionExcludingWPO = WorldPositionExcludingWPO.xyz;
 #endif	
@@ -95,6 +86,7 @@ void MainPixelShader(
 #if USE_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS
 	, float3 PixelPositionExcludingWPO : TEXCOORD7
 #endif
+	, in FStereoPSInput StereoInput
 	OPTIONAL_IsFrontFace
 	OPTIONAL_OutDepthConservative
 	, out float4 GBufferF : SV_Target0
@@ -103,11 +95,7 @@ void MainPixelShader(
 #endif
 	)
 {
-#if INSTANCED_STEREO
-	ResolvedView = ResolveView(Input.EyeIndex);
-#else
-	ResolvedView = ResolveView();
-#endif
+	StereoSetupPS(StereoInput);
 
 	// Manual clipping here (alpha-test, etc)
 	FMaterialPixelParameters MaterialParameters = GetMaterialPixelParameters(Input, SvPosition);

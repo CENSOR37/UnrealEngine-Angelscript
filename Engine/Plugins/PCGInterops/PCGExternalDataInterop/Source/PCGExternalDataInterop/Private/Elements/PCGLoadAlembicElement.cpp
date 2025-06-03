@@ -3,6 +3,7 @@
 #include "Elements/PCGLoadAlembicElement.h"
 
 #include "Alembic/PCGAlembicInterop.h"
+#include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 
 #define LOCTEXT_NAMESPACE "PCGLoadAlembic"
@@ -73,6 +74,23 @@ void UPCGLoadAlembicSettings::SetupFromStandard(EPCGLoadAlembicStandardSetup InS
 	}
 }
 
+void FPCGLoadAlembicElement::GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const
+{
+	FPCGCrc Crc;
+	FPCGExternalDataElement::GetDependenciesCrc(InParams, Crc);
+
+	if (const UPCGLoadAlembicSettings* Settings = Cast<UPCGLoadAlembicSettings>(InParams.Settings))
+	{
+		const FDateTime FileTimeStamp = IFileManager::Get().GetTimeStamp(*Settings->AlembicFilePath.FilePath);
+		if (FileTimeStamp != FDateTime::MinValue())
+		{
+			Crc.Combine(GetTypeHash(FileTimeStamp));
+		}
+	}
+
+	OutCrc = Crc;
+}
+
 FPCGContext* FPCGLoadAlembicElement::CreateContext()
 {
 	return new FPCGLoadAlembicContext();
@@ -131,24 +149,24 @@ bool FPCGLoadAlembicElement::ExecuteLoad(FPCGExternalDataContext* InContext) con
 	{
 		for (const FPCGExternalDataContext::FPointDataAccessorsMapping& DataMapping : Context->PointDataAccessorsMapping)
 		{
-			UPCGPointData* PointData = Cast<UPCGPointData>(DataMapping.Data);
+			UPCGBasePointData* PointData = Cast<UPCGBasePointData>(DataMapping.Data);
 
 			if (!PointData)
 			{
 				continue;
 			}
 
-			TArray<FPCGPoint>& Points = PointData->GetMutablePoints();
+			TPCGValueRange<FTransform> TransformRange = PointData->GetTransformValueRange(/*bAllocate=*/true);
 
-			for (FPCGPoint& Point : Points)
+			for (int32 PointIndex = 0; PointIndex < PointData->GetNumPoints(); ++PointIndex)
 			{
-				Point.Transform = Point.Transform * ConversionTransform;
+				TransformRange[PointIndex] = TransformRange[PointIndex] * ConversionTransform;
 
 				if (bFlipRotationW)
 				{
-					FQuat Rotation = Point.Transform.GetRotation();
+					FQuat Rotation = TransformRange[PointIndex].GetRotation();
 					Rotation.W *= -1;
-					Point.Transform.SetRotation(Rotation);
+					TransformRange[PointIndex].SetRotation(Rotation);
 				}
 			}
 		}

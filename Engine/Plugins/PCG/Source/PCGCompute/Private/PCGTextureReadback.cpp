@@ -17,10 +17,11 @@ public:
 	SHADER_USE_PARAMETER_STRUCT(FPCGTextureReadbackCS, FGlobalShader);
  
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_TEXTURE(Texture2D<float4>, SourceTexture)
 		SHADER_PARAMETER_TEXTURE(Texture2DArray<float4>, SourceTextureArray)
 		SHADER_PARAMETER_SAMPLER(SamplerState, SourceSampler)
 		SHADER_PARAMETER(FVector2f, SourceDimensions)
-		SHADER_PARAMETER(uint32, SourceTextureIndex)
+		SHADER_PARAMETER(int32, SourceTextureIndex)
 		SHADER_PARAMETER_UAV(RWTexture2D<float4>, OutputTexture)
 	END_SHADER_PARAMETER_STRUCT()
  
@@ -41,17 +42,55 @@ void FPCGTextureReadbackInterface::Dispatch_RenderThread(FRHICommandListImmediat
 {
 	check(Params.SourceTexture && Params.SourceSampler);
 
+	const bool bIsTextureArray = Params.SourceTexture->GetDesc().Dimension == ETextureDimension::Texture2DArray;
+
 	FPCGTextureReadbackCS::FParameters PassParameters;
-	PassParameters.SourceTextureArray = Params.SourceTexture;
 	PassParameters.SourceSampler = Params.SourceSampler;
 	PassParameters.SourceDimensions = { (float)Params.SourceDimensions.X, (float)Params.SourceDimensions.Y };
-	PassParameters.SourceTextureIndex = Params.SourceTextureIndex;
+
+	if (bIsTextureArray)
+	{
+		const FRHITextureCreateDesc DummyTextureDesc =
+			FRHITextureCreateDesc::Create2D(TEXT("PCGDummyTexture"), 1, 1, PF_G8)
+			.SetFlags(ETextureCreateFlags::ShaderResource);
+
+		FTextureRHIRef DummyTexture = RHICreateTexture(DummyTextureDesc);
+
+		{
+			uint32 DestStride;
+			uint8* DestBuffer = (uint8*)RHICmdList.LockTexture2D(DummyTexture, 0, RLM_WriteOnly, DestStride, false);
+			*DestBuffer = 0;
+			RHICmdList.UnlockTexture2D(DummyTexture, 0, false);
+		}
+
+		PassParameters.SourceTexture = MoveTemp(DummyTexture);
+		PassParameters.SourceTextureArray = Params.SourceTexture;
+		PassParameters.SourceTextureIndex = Params.SourceTextureIndex;
+	}
+	else
+	{
+		const FRHITextureCreateDesc DummyTextureDesc =
+			FRHITextureCreateDesc::Create2DArray(TEXT("PCGDummyTextureArray"), 1, 1, 1, PF_G8)
+			.SetFlags(ETextureCreateFlags::ShaderResource);
+
+		FTextureRHIRef DummyTexture = RHICreateTexture(DummyTextureDesc);
+
+		{
+			uint32 DestStride;
+			uint8* DestBuffer = (uint8*)RHICmdList.LockTexture2DArray(DummyTexture, 0, 0, RLM_WriteOnly, DestStride, false);
+			*DestBuffer = 0;
+			RHICmdList.UnlockTexture2DArray(DummyTexture, 0, 0, false);
+		}
+
+		PassParameters.SourceTexture = Params.SourceTexture;
+		PassParameters.SourceTextureArray = MoveTemp(DummyTexture);
+		PassParameters.SourceTextureIndex = -1;
+	}
 
 	FRHITextureCreateDesc TargetTextureDesc =
 		FRHITextureCreateDesc::Create2D(TEXT("PCGTexture Readback Compute Target"), Params.SourceDimensions.X, Params.SourceDimensions.Y, EPixelFormat::PF_B8G8R8A8)
 			.SetClearValue(FClearValueBinding::None)
 			.SetFlags(ETextureCreateFlags::UAV |
-				ETextureCreateFlags::RenderTargetable |
 				ETextureCreateFlags::ShaderResource |
 				ETextureCreateFlags::NoTiling
 			)
@@ -61,13 +100,7 @@ void FPCGTextureReadbackInterface::Dispatch_RenderThread(FRHICommandListImmediat
 	
 	// Create temporary output texture
 	FTextureRHIRef OutputTexture = RHICreateTexture(TargetTextureDesc);
-	PassParameters.OutputTexture = RHICmdList.CreateUnorderedAccessView(OutputTexture,
-		FRHIViewDesc::CreateTextureUAV()
-			.SetDimensionFromTexture(OutputTexture)
-			.SetMipLevel(0)
-			.SetFormat(TargetTextureDesc.Format)
-			.SetArrayRange(0, 0)
-		);
+	PassParameters.OutputTexture = RHICmdList.CreateUnorderedAccessView(OutputTexture, FRHIViewDesc::CreateTextureUAV().SetDimensionFromTexture(OutputTexture));
 
 	TShaderMapRef<FPCGTextureReadbackCS> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
 	FComputeShaderUtils::Dispatch(RHICmdList, ComputeShader, PassParameters,
@@ -77,34 +110,51 @@ void FPCGTextureReadbackInterface::Dispatch_RenderThread(FRHICommandListImmediat
 	// Prepare OutputTexture to be copied
 	RHICmdList.Transition(FRHITransitionInfo(OutputTexture, ERHIAccess::UAVCompute, ERHIAccess::CopySrc));
 
-	FRHIGPUTextureReadback* GPUTextureReadback = new FRHIGPUTextureReadback(TEXT("PCGTextureReadbackCopy"));
+	TUniquePtr<FRHIGPUTextureReadback> GPUTextureReadback = MakeUnique<FRHIGPUTextureReadback>(TEXT("PCGTextureReadbackCopy"));
 	GPUTextureReadback->EnqueueCopy(RHICmdList, PassParameters.OutputTexture->GetTexture());
 
-	auto RunnerFunc = [GPUTextureReadback, AsyncCallback](auto&& RunnerFunc) -> void
+	auto ExecuteAsync = [](auto&& RunnerFunc) -> void
 	{
-		if (GPUTextureReadback->IsReady())
-		{
-			int32 ReadbackWidth = 0, ReadbackHeight = 0;
-			void* OutBuffer = GPUTextureReadback->Lock(ReadbackWidth, &ReadbackHeight);
-
-			AsyncCallback(OutBuffer, ReadbackWidth, ReadbackHeight);
-
-			GPUTextureReadback->Unlock();
-			delete GPUTextureReadback;
-		}
-		else
+		if(IsInActualRenderingThread())
 		{
 			AsyncTask(ENamedThreads::ActualRenderingThread, [RunnerFunc]()
 			{
 				RunnerFunc(RunnerFunc);
 			});
 		}
+		else
+		{
+			// In specific cases (Server, -onethread, etc) the RenderingThread is actually the same as the GameThread.
+			// When this happens we want to avoid calling AsyncTask which could put us in a infinite task execution loop. 
+			// The reason is that if we are running this callback through the task graph we might stay in an executing loop until it has no tasks to execute,
+			// since we are pushing a new task as long as our data isn't ready and we are not advancing the GameThread as we are already on the GameThread this causes a infinite task execution.
+			// Instead delay to GameThread with ExecuteOnGameThread
+			ExecuteOnGameThread(UE_SOURCE_LOCATION, [RunnerFunc]()
+			{
+				RunnerFunc(RunnerFunc);
+			});
+		}
 	};
 
-	AsyncTask(ENamedThreads::ActualRenderingThread, [RunnerFunc]()
+	auto RunnerFunc = [GPUTextureReadBackPtr = GPUTextureReadback.Release(), AsyncCallback, ExecuteAsync](auto&& RunnerFunc) -> void
 	{
-		RunnerFunc(RunnerFunc);
-	});
+		if (GPUTextureReadBackPtr->IsReady())
+		{
+			int32 ReadbackWidth = 0, ReadbackHeight = 0;
+			void* OutBuffer = GPUTextureReadBackPtr->Lock(ReadbackWidth, &ReadbackHeight);
+
+			AsyncCallback(OutBuffer, ReadbackWidth, ReadbackHeight);
+
+			GPUTextureReadBackPtr->Unlock();
+			delete GPUTextureReadBackPtr;
+		}
+		else
+		{
+			ExecuteAsync(RunnerFunc);
+		}
+	};
+
+	ExecuteAsync(RunnerFunc);
 }
 
 void FPCGTextureReadbackInterface::Dispatch_GameThread(const FPCGTextureReadbackDispatchParams& Params, const TFunction<void(void* OutBuffer, int32 ReadbackWidth, int32 ReadbackHeight)>& AsyncCallback)

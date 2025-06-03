@@ -4,35 +4,36 @@
 
 #include "Animation/AnimNode_CustomProperty.h"
 #include "Graph/AnimNextAnimationGraph.h"
-#include "Graph/AnimNextGraphInstancePtr.h"
-#include "TraitCore/TraitPtr.h"
+#include "Graph/AnimNextGraphInstance.h"
 #include "AnimNode_AnimNextGraph.generated.h"
+
+#define UE_API ANIMNEXTANIMGRAPH_API
 
 /**
  * Animation node that allows a AnimNextGraph output to be used in an animation graph
  */
 USTRUCT()
-struct ANIMNEXTANIMGRAPH_API FAnimNode_AnimNextGraph : public FAnimNode_CustomProperty
+struct FAnimNode_AnimNextGraph : public FAnimNode_CustomProperty
 {
 	GENERATED_BODY()
 
-	FAnimNode_AnimNextGraph();
+	UE_API FAnimNode_AnimNextGraph();
 
 	// FAnimNode_Base interface
-	virtual void OnInitializeAnimInstance(const FAnimInstanceProxy* InProxy, const UAnimInstance* InAnimInstance) override;
-	virtual void Initialize_AnyThread(const FAnimationInitializeContext& Context) override;
-	virtual void GatherDebugData(FNodeDebugData& DebugData) override;
-	virtual void Update_AnyThread(const FAnimationUpdateContext& Context) override;
-	virtual void CacheBones_AnyThread(const FAnimationCacheBonesContext& Context) override;
-	virtual void Evaluate_AnyThread(FPoseContext & Output) override;
+	UE_API virtual void OnInitializeAnimInstance(const FAnimInstanceProxy* InProxy, const UAnimInstance* InAnimInstance) override;
+	UE_API virtual void Initialize_AnyThread(const FAnimationInitializeContext& Context) override;
+	UE_API virtual void GatherDebugData(FNodeDebugData& DebugData) override;
+	UE_API virtual void Update_AnyThread(const FAnimationUpdateContext& Context) override;
+	UE_API virtual void CacheBones_AnyThread(const FAnimationCacheBonesContext& Context) override;
+	UE_API virtual void Evaluate_AnyThread(FPoseContext & Output) override;
 	virtual int32 GetLODThreshold() const override { return LODThreshold; }
 
-	virtual void InitializeProperties(const UObject* InSourceInstance, UClass* InTargetClass) override;
-	virtual void PropagateInputProperties(const UObject* InSourceInstance) override;
+	UE_API virtual void InitializeProperties(const UObject* InSourceInstance, UClass* InTargetClass) override;
+	UE_API virtual void PropagateInputProperties(const UObject* InSourceInstance) override;
 
 private:
 #if WITH_EDITOR
-	virtual void HandleObjectsReinstanced_Impl(UObject* InSourceObject, UObject* InTargetObject, const TMap<UObject*, UObject*>& OldToNewInstanceMap) override;
+	UE_API virtual void HandleObjectsReinstanced_Impl(UObject* InSourceObject, UObject* InTargetObject, const TMap<UObject*, UObject*>& OldToNewInstanceMap) override;
 #endif
 private:
 
@@ -44,8 +45,7 @@ private:
 	TObjectPtr<UAnimNextAnimationGraph> AnimationGraph;
 
 	// Our graph instance, we own it
-	UPROPERTY()
-	FAnimNextGraphInstancePtr GraphInstance;
+	TSharedPtr<FAnimNextGraphInstance> GraphInstance;
 
 	/*
 	 * Max LOD that this node is allowed to run
@@ -61,7 +61,8 @@ protected:
 	
 public:
 
-	void PostSerialize(const FArchive& Ar);
+	UE_API void PostSerialize(const FArchive& Ar);
+	UE_API void AddStructReferencedObjects(class FReferenceCollector& Collector);
 
 	friend class UAnimGraphNode_AnimNextGraph;
 };
@@ -73,5 +74,8 @@ struct TStructOpsTypeTraits<FAnimNode_AnimNextGraph> : public TStructOpsTypeTrai
 	{
 		WithCopy = false,
 		WithPostSerialize = true,
+		WithAddStructReferencedObjects = true,
 	};
 };
+
+#undef UE_API

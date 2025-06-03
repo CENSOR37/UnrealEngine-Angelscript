@@ -294,6 +294,39 @@ SortBlockRequestsByFileName(std::vector<RequestType>& Requests)
 			  });
 }
 
+// Log any diagnostic messages. Return true if block download request can be retried.
+bool
+ProcessBlockPacketErrorJson(std::string_view DiagnosticViewJson)
+{
+	std::string DiagnosticStringJson(DiagnosticViewJson);
+
+	using namespace json11;
+
+	std::string JsonErrorString;
+	Json		JsonObject = Json::parse(DiagnosticStringJson, JsonErrorString);
+
+	if (!JsonErrorString.empty())
+	{
+		UNSYNC_ERROR(L"Failed to parse diagnostic message from UNSYNC server: %hs", JsonErrorString.c_str());
+		return false;
+	}
+
+	if (auto& Field = JsonObject["message"]; Field.is_string())
+	{
+		const std::string& FieldVal = Field.string_value();
+		UNSYNC_ERROR(L"Server error: %hs", FieldVal.c_str());
+	}
+
+	if (auto& Field = JsonObject["can_retry"]; Field.is_bool())
+	{
+		bool FieldVal = Field.bool_value();
+		return FieldVal;
+	}
+
+	// Allow retrying the request by default
+	return true;
+}
+
 FDownloadResult
 FUnsyncProtocolImpl::Download(const TArrayView<FNeedBlock> NeedBlocks, const FBlockDownloadCallback& CompletionCallback)
 {
@@ -431,11 +464,26 @@ FUnsyncProtocolImpl::Download(const TArrayView<FNeedBlock> NeedBlocks, const FBl
 			break;
 		}
 
-		static const FHash128 TerminatorHash = FHash128{};	// response is always terminated with an empty packet
-
-		if (BlockPacket.Hash == TerminatorHash)
+		if (BlockPacket.Hash == TERMINATOR_BLOCK_HASH)
 		{
-			// TODO: Termination packet payload may contain diagnostic messages that can be reported to the user
+			// If we received the terminator packet before the last expected block, it likely indicates an error of some kind.
+			if (I < Requests.size())
+			{
+				std::string_view DiagnosticView = AsStringView(BlockPacket.Data);
+				if (DiagnosticView.starts_with('{'))
+				{
+					bool bCanRetry = ProcessBlockPacketErrorJson(DiagnosticView);
+					if (!bCanRetry)
+					{
+						return FDownloadError(EDownloadRetryMode::Abort);
+					}
+				}
+				else
+				{
+					UNSYNC_WARNING(L"Received early stream termination packet without diagnostics");
+				}
+			}
+
 			break;
 		}
 
@@ -908,7 +956,8 @@ FUnsyncProtocolImpl::QueryListDirectory(FHttpConnection& Connection, const FAuth
 
 	if (!Response.Success())
 	{
-		return HttpError(Response.Code);
+		std::string ErrorContext = fmt::format("Listing server directory: {}", Path);
+		return HttpError(std::move(ErrorContext), Response.Code);
 	}
 
 	Response.Buffer.PushBack(0);

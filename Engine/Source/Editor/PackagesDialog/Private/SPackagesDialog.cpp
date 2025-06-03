@@ -103,6 +103,13 @@ bool FPackageItem::HasMultipleAssets() const
 
 bool FPackageItem::GetTypeNameAndColor(FText& OutName, FColor& OutColor) const
 {
+	if(HasMultipleAssets())
+	{
+		OutColor = FColor::White;
+		OutName = LOCTEXT("MultipleAssets", "Multiple Assets");
+		return true;
+	}
+
 	// Resolve the object belonging to the package and cache.
 	if (!Object.IsValid())
 	{
@@ -113,37 +120,39 @@ bool FPackageItem::GetTypeNameAndColor(FText& OutName, FColor& OutColor) const
 	{
 		// Load the asset tools module to get access to the class color
 		UObject* ObjectPtr = Object.Get(/*bEvenIfPendingKill*/true);
-		const FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
-		const TSharedPtr<IAssetTypeActions> AssetTypeActions = AssetToolsModule.Get().GetAssetTypeActionsForClass(ObjectPtr->GetClass()).Pin();
-		if ( AssetTypeActions.IsValid() )
+
+		FAssetData AssetData(ObjectPtr);
+		OutName = FText::FromString(AssetData.AssetClassPath.ToString());
+
+		if (!IsValidChecked(ObjectPtr) || UPackage::IsEmptyPackage(GetPackage()))
 		{
-			if(HasMultipleAssets())
+			OutColor = FColor::Red;
+		}
+		else
+		{
+			const FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
+			const TSharedPtr<IAssetTypeActions> AssetTypeActions = AssetToolsModule.Get().GetAssetTypeActionsForClass(ObjectPtr->GetClass()).Pin();
+			if ( AssetTypeActions.IsValid() )
+			{
+				OutColor = AssetTypeActions->GetTypeColor();
+			}
+			else
 			{
 				OutColor = FColor::White;
-				OutName = LOCTEXT("MultipleAssets", "Multiple Assets");
 			}
-			else // Just one asset in the package.
-			{
-				OutColor = !IsValidChecked(ObjectPtr) ? FColor::Red : AssetTypeActions->GetTypeColor();
-
-				FAssetData AssetData(ObjectPtr);
-				OutName = FText::FromString(AssetData.AssetClassPath.ToString());
-			}
-			return true;
 		}
-	}
-	// if we do not find any package object, consider the package empty, return a red `Empty Package`
-	else
-	{
-		OutName = LOCTEXT("NoAssets", "Empty Package");
-		OutColor = FColor(					// Copied from ContentBrowserCLR.cpp
-			127 + FColor::Red.R / 2,		// Desaturate the colors a bit (GB colors were too.. much)
-			127 + FColor::Red.G / 2,
-			127 + FColor::Red.B / 2,
-			200);		// Opacity
 		return true;
 	}
-	return false;
+
+	// if we do not find any package object, consider the package empty, return a red `Empty Package`
+	OutName = LOCTEXT("NoAssets", "Empty Package");
+	OutColor = FColor(					// Copied from ContentBrowserCLR.cpp
+		127 + FColor::Red.R / 2,		// Desaturate the colors a bit (GB colors were too.. much)
+		127 + FColor::Red.G / 2,
+		127 + FColor::Red.B / 2,
+		200);		// Opacity
+
+	return true;
 }
 
 /**
@@ -185,6 +194,7 @@ void SPackagesDialog::Construct(const FArguments& InArgs)
 
 	if (!bReadOnly)
 	{
+		// clang-format off
 		HeaderRowWidget->AddColumn(
 			SHeaderRow::Column( SPackagesDialogDefs::ColumnID_CheckBoxLabel )
 			[
@@ -192,13 +202,68 @@ void SPackagesDialog::Construct(const FArguments& InArgs)
 				.Padding(FMargin(6,3,6,3))
 				.HAlign(HAlign_Center)
 				[
-					SAssignNew( ToggleSelectedCheckBox, SCheckBox )
-					.IsChecked(this, &SPackagesDialog::GetToggleSelectedState)
-					.OnCheckStateChanged(this, &SPackagesDialog::OnToggleSelectedCheckBox)
+					SNew(SCheckBox)
+					.IsChecked_Lambda(
+						[this]()
+						{
+							bool bAllChecked = true;
+							bool bAllUnchecked = true;
+							for (const TSharedPtr<FPackageItem>& Item : Items)
+							{
+								if (Item->GetState() != ECheckBoxState::Checked)
+								{
+									bAllChecked = false;
+								}
+								if (Item->GetState() != ECheckBoxState::Unchecked)
+								{
+									bAllUnchecked = false;
+								}
+							}
+
+							if (bAllChecked)
+							{
+								return ECheckBoxState::Checked;
+							}
+							else if (bAllUnchecked)
+							{
+								return ECheckBoxState::Unchecked;
+							}
+							else
+							{
+								return ECheckBoxState::Undetermined;
+							}
+						}
+					)
+					.OnCheckStateChanged_Lambda(
+						[this](ECheckBoxState InNewState)
+						{
+							for (const TSharedPtr<FPackageItem>& Item : Items)
+							{
+								if (InNewState == ECheckBoxState::Checked)
+								{
+									if (Item->IsDisabled())
+									{
+										Item->SetState(ECheckBoxState::Undetermined);
+									}
+									else
+									{
+										Item->SetState(ECheckBoxState::Checked);
+									}
+								}
+								else
+								{
+									Item->SetState(ECheckBoxState::Unchecked);
+								}
+							}
+
+							ItemListView->RequestListRefresh();
+						}
+					)
 				]
 			]
 			.FixedWidth( SPackagesDialogDefs::CheckBoxColumnWidth )
 		);
+		// clang-format on
 	}
 
 	HeaderRowWidget->AddColumn(
@@ -256,6 +321,7 @@ void SPackagesDialog::Construct(const FArguments& InArgs)
 			);
 	}
 
+	// clang-format off
 	this->ChildSlot
 	[
 		SNew(SBorder)
@@ -280,7 +346,7 @@ void SPackagesDialog::Construct(const FArguments& InArgs)
 					.OnGenerateRow(this, &SPackagesDialog::MakePackageListItemWidget)
 					.OnContextMenuOpening(this, &SPackagesDialog::MakePackageListContextMenu)
 					.HeaderRow( HeaderRowWidget )
-					.SelectionMode( ESelectionMode::Single )
+					.SelectionMode( ESelectionMode::Multi )
 			]
 			+ SVerticalBox::Slot()
 			.Padding(0, 16.0f, 0, 0)
@@ -300,6 +366,7 @@ void SPackagesDialog::Construct(const FArguments& InArgs)
 			]
 		]
 	];
+	// clang-format on
 }
 
 /**
@@ -497,36 +564,52 @@ TSharedRef<SWidget> SPackagesDialog::GenerateWidgetForItemAndColumn( TSharedPtr<
 {
 	check(Item.IsValid());
 
-	// Choose the icon based on the severity
-	const FSlateBrush* IconBrush = Item->GetIconName().IsEmpty() ? FStyleDefaults::GetNoBrush() : FAppStyle::GetBrush(*(Item->GetIconName()));
-
 	const FMargin RowPadding(3, 3, 3, 3);
-
-	// Extract the type and color for the package
-	FColor PackageColor;
-	FText PackageType;
-	Item->GetTypeNameAndColor(PackageType, PackageColor);
-
-	const FString AssetName = Item->GetAssetName();
-	const FString OwnerName = Item->GetOwnerName();
-	const FString PackageName = Item->GetPackageName();
-	const FString FileName = Item->GetFileName();
 
 	TSharedPtr<SWidget> ItemContentWidget;
 
 	if (ColumnID == SPackagesDialogDefs::ColumnID_CheckBoxLabel)
 	{
+		// clang-format off
 		ItemContentWidget = SNew(SHorizontalBox)
 			+SHorizontalBox::Slot()
 			.Padding(FMargin(10, 3, 6, 3))
 			[
 				SNew(SCheckBox)
 				.IsChecked(Item.Get(), &FPackageItem::OnGetDisplayCheckState)
-				.OnCheckStateChanged(Item.Get(), &FPackageItem::OnDisplayCheckStateChanged)
+				.OnCheckStateChanged_Lambda(
+					[this, WeakItem = Item.ToWeakPtr()](ECheckBoxState InNewState)
+					{
+						if (TSharedPtr<FPackageItem> PinnedItem = WeakItem.Pin())
+						{
+							const bool bAllIfNone = false;
+							const TArray<TSharedPtr<FPackageItem>> SelectedItems = this->GetSelectedItems(bAllIfNone);
+							const bool bItemIsSelected = SelectedItems.Contains(PinnedItem);
+
+							// If this item is selected, check/uncheck it together with all other checked items.
+							if (bItemIsSelected)
+							{
+								for (const TSharedPtr<FPackageItem>& SelectedItem : SelectedItems)
+								{
+									SelectedItem->SetState(InNewState);
+								}
+							}
+							// If this item is NOT in the current selection, just check/uncheck the current item.
+							else
+							{
+								PinnedItem->SetState(InNewState);
+							}
+						}
+					}
+				)
 			];
+		// clang-format on
 	}
 	else if (ColumnID == SPackagesDialogDefs::ColumnID_IconLabel)
 	{
+		// Choose the icon based on the severity
+		const FSlateBrush* IconBrush = Item->GetIconName().IsEmpty() ? FStyleDefaults::GetNoBrush() : FAppStyle::GetBrush(*(Item->GetIconName()));
+
 		ItemContentWidget = SNew(SHorizontalBox)
 			+SHorizontalBox::Slot()
 			.HAlign(HAlign_Center)
@@ -540,17 +623,21 @@ TSharedRef<SWidget> SPackagesDialog::GenerateWidgetForItemAndColumn( TSharedPtr<
 	}
 	else if (ColumnID == SPackagesDialogDefs::ColumnID_AssetLabel)
 	{
+		const FString& AssetDisplayName = Item->GetAssetDisplayName();
+
 		ItemContentWidget = SNew(SHorizontalBox)
 			+SHorizontalBox::Slot()
 			.Padding(RowPadding)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(AssetName))
+				.Text(FText::FromString(AssetDisplayName))
 				.IsEnabled(!Item->IsDisabled())
 			];
 	}
 	else if (ColumnID == SPackagesDialogDefs::ColumnID_OwnerLabel)
 	{
+		const FString& OwnerName = Item->GetOwnerName();
+
 		ItemContentWidget = SNew(SHorizontalBox)
 			+SHorizontalBox::Slot()
 			.Padding(RowPadding)
@@ -563,18 +650,28 @@ TSharedRef<SWidget> SPackagesDialog::GenerateWidgetForItemAndColumn( TSharedPtr<
 	}
 	else if (ColumnID == SPackagesDialogDefs::ColumnID_PackageLabel)
 	{
+		const FString& PackageName = Item->GetPackageName();
+		const FString& FileName = Item->GetFileName();
+		const UE::Core::FVersePath& VersePath = Item->GetVersePath();
+
+		// Prefer the Verse path if valid.  It will be invalid if we are not showing Verse paths.
 		ItemContentWidget = SNew(SHorizontalBox)
 			+SHorizontalBox::Slot()
 			.Padding(RowPadding)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(PackageName))
+				.Text(FText::FromString(VersePath.IsValid() ? VersePath.ToString() : PackageName))
 				.ToolTipText(FText::FromString(FileName))
 				.IsEnabled(!Item->IsDisabled())
 			];
 	}
 	else if (ColumnID == SPackagesDialogDefs::ColumnID_TypeLabel)
 	{
+		// Extract the type and color for the package
+		FColor PackageColor;
+		FText PackageType;
+		Item->GetTypeNameAndColor(PackageType, PackageColor);
+
 		ItemContentWidget = SNew(SHorizontalBox)
 			+SHorizontalBox::Slot()
 			.Padding(RowPadding)
@@ -632,6 +729,7 @@ TSharedPtr<SWidget> SPackagesDialog::MakePackageListContextMenu() const
 					FExecuteAction::CreateLambda( [SelectedItems] ()
 					{
 						TArray<FString> Paths;
+						Paths.Reserve(SelectedItems.Num());
 						for (const TSharedPtr<FPackageItem>& PackageItem: SelectedItems)
 						{
 							if (!PackageItem->GetFileName().IsEmpty())
@@ -639,7 +737,7 @@ TSharedPtr<SWidget> SPackagesDialog::MakePackageListContextMenu() const
 								Paths.Add(PackageItem->GetFileName());
 							}
 						}
-						FPlatformApplicationMisc::ClipboardCopy(*FString::Join(Paths, TEXT("\n")));
+						FPlatformApplicationMisc::ClipboardCopy(*FString::Join(Paths, LINE_TERMINATOR));
 					} ),
 					FCanExecuteAction::CreateLambda( [SelectedItems] ()
 					{
@@ -658,6 +756,7 @@ TSharedPtr<SWidget> SPackagesDialog::MakePackageListContextMenu() const
 					FExecuteAction::CreateLambda( [SelectedItems] ()
 					{
 						TArray<FString> Paths;
+						Paths.Reserve(SelectedItems.Num());
 						for (const TSharedPtr<FPackageItem>& PackageItem: SelectedItems)
 						{
 							if (!PackageItem->GetFileName().IsEmpty())
@@ -665,10 +764,42 @@ TSharedPtr<SWidget> SPackagesDialog::MakePackageListContextMenu() const
 								Paths.Add(PackageItem->GetPackageName());
 							}
 						}
-						FPlatformApplicationMisc::ClipboardCopy(*FString::Join(Paths, TEXT("\n")));
+						FPlatformApplicationMisc::ClipboardCopy(*FString::Join(Paths, LINE_TERMINATOR));
 					} )
 				)
 			);	
+
+			const FAssetToolsModule& AssetToolsModule = FAssetToolsModule::GetModule();
+			if (AssetToolsModule.Get().ShowingContentVersePath())
+			{
+				MenuBuilder.AddMenuEntry(
+					LOCTEXT("SCCCopyVersePathToClipboard", "Copy Verse Path"),
+					LOCTEXT("SCCCopyVersePathToClipboardTooltip", "Copies the Verse path to the clipboard."),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([SelectedItems]()
+						{
+							TArray<FString> VersePaths;
+							VersePaths.Reserve(SelectedItems.Num());
+							for (const TSharedPtr<FPackageItem>& PackageItem: SelectedItems)
+							{
+								if (PackageItem->GetVersePath().IsValid())
+								{
+									VersePaths.Add(PackageItem->GetVersePath().ToString());
+								}
+							}
+							FPlatformApplicationMisc::ClipboardCopy(*FString::Join(VersePaths, LINE_TERMINATOR));
+						} ),
+						FCanExecuteAction::CreateLambda([SelectedItems]()
+						{
+							return Algo::AnyOf(SelectedItems, [](const TSharedPtr<FPackageItem>& PackageItem)
+							{
+								return PackageItem->GetVersePath().IsValid();
+							});
+						})
+					)
+				);
+			}
 		}
 		MenuBuilder.EndSection();
 	}
@@ -712,54 +843,6 @@ TArray< TSharedPtr<FPackageItem> > SPackagesDialog::GetSelectedItems( bool bAllI
 	}
 
 	return SelectedItems;
-}
-
-ECheckBoxState SPackagesDialog::GetToggleSelectedState() const
-{
-	//default to a Checked state
-	ECheckBoxState PendingState = ECheckBoxState::Checked;
-
-	TArray< TSharedPtr<FPackageItem> > SelectedItems = GetSelectedItems( true );
-
-	//Iterate through the list of selected packages
-	for ( auto SelectedItem = SelectedItems.CreateConstIterator(); SelectedItem; ++SelectedItem )
-	{
-		if ( SelectedItem->Get()->GetState() == ECheckBoxState::Unchecked )
-		{
-			//if any package in the selection is Unchecked, then represent the entire set of highlighted packages as Unchecked,
-			//so that the first (user) toggle of ToggleSelectedCheckBox consistently Checks all highlighted packages
-			PendingState = ECheckBoxState::Unchecked;
-		}
-	}
-
-	return PendingState;
-}
-
-void SPackagesDialog::OnToggleSelectedCheckBox(ECheckBoxState InNewState)
-{
-	TArray< TSharedPtr<FPackageItem> > SelectedItems = GetSelectedItems( true );
-
-	for ( auto SelectedItem = SelectedItems.CreateConstIterator(); SelectedItem; ++SelectedItem )
-	{
-		FPackageItem *item = (*SelectedItem).Get();
-		if (InNewState == ECheckBoxState::Checked)
-		{
-			if(item->IsDisabled())
-			{
-				item->SetState(ECheckBoxState::Undetermined);
-			}
-			else
-			{
-				item->SetState(ECheckBoxState::Checked);
-			}
-		}
-		else
-		{
-			item->SetState(ECheckBoxState::Unchecked);
-		}
-	}
-
-	ItemListView->RequestListRefresh();
 }
 
 void SPackagesDialog::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
@@ -893,84 +976,113 @@ void SPackagesDialog::RequestSort()
 
 void SPackagesDialog::SortTree()
 {
+	int32 Sign;
+	if (SortMode == EColumnSortMode::Ascending)
+	{
+		Sign = 1;
+	}
+	else if (SortMode == EColumnSortMode::Descending)
+	{
+		Sign = -1;
+	}
+	else
+	{
+		return;
+	}
+
+	constexpr int32 MaxComparers = 3;
+	TArray<TFunction<int32(const TSharedPtr<FPackageItem>&, const TSharedPtr<FPackageItem>&)>, TInlineAllocator<MaxComparers>> CompareColumns;
+	CompareColumns.Reserve(MaxComparers);
+
+	auto CompareAssetColumn = [](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B)
+	{
+		return A->GetAssetDisplayName().Compare(B->GetAssetDisplayName());
+	};
+
+	// Prefer the Verse path if valid.  It will be invalid if we are not showing Verse paths.
+	auto ComparePackageColumn = [](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B)
+	{
+		if (A->GetVersePath().IsValid() && B->GetVersePath().IsValid())
+		{
+			return A->GetVersePath().Compare(B->GetVersePath());
+		}
+		else if (A->GetVersePath().IsValid())
+		{
+			return A->GetVersePath().ToString().Compare(B->GetPackageName());
+		}
+		else if (B->GetVersePath().IsValid())
+		{
+			return A->GetPackageName().Compare(B->GetVersePath().ToString());
+		}
+		else
+		{
+			return A->GetPackageName().Compare(B->GetPackageName());
+		}
+	};
+
 	if (SortByColumn == SPackagesDialogDefs::ColumnID_AssetLabel)
 	{
-		if (SortMode == EColumnSortMode::Ascending)
-		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetAssetName() < B->GetAssetName(); } );
-		}
-		else if (SortMode == EColumnSortMode::Descending)
-		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetAssetName() >= B->GetAssetName(); } );
-		}
-	}
-	else if (SortByColumn == SPackagesDialogDefs::ColumnID_OwnerLabel)
-	{
-		if (SortMode == EColumnSortMode::Ascending)
-		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetOwnerName() < B->GetOwnerName(); } );
-		}
-		else if (SortMode == EColumnSortMode::Descending)
-		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetOwnerName() >= B->GetOwnerName(); } );
-		}
+		CompareColumns.Emplace(MoveTemp(CompareAssetColumn));
+
+		// Use package path as tie breaker.
+		CompareColumns.Emplace(MoveTemp(ComparePackageColumn));
 	}
 	else if (SortByColumn == SPackagesDialogDefs::ColumnID_PackageLabel)
 	{
-		if (SortMode == EColumnSortMode::Ascending)
-		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetPackageName() < B->GetPackageName(); } );
-		}
-		else if (SortMode == EColumnSortMode::Descending)
-		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetPackageName() >= B->GetPackageName(); } );
-		}
+		CompareColumns.Emplace(MoveTemp(ComparePackageColumn));
 	}
-	else if (SortByColumn == SPackagesDialogDefs::ColumnID_TypeLabel)
+	else
 	{
-		if (SortMode == EColumnSortMode::Ascending)
+		if (SortByColumn == SPackagesDialogDefs::ColumnID_IconLabel)
 		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetTypeName().CompareTo(B->GetTypeName()) < 0; } );
+			CompareColumns.Emplace([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B)
+			{
+				return A->GetIconName().Compare(B->GetIconName());
+			});
 		}
-		else if (SortMode == EColumnSortMode::Descending)
+		else if (SortByColumn == SPackagesDialogDefs::ColumnID_OwnerLabel)
 		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetTypeName().CompareTo(B->GetTypeName()) >= 0; } );
+			CompareColumns.Emplace([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B)
+			{
+				return A->GetOwnerName().Compare(B->GetOwnerName());
+			});
 		}
+		else if (SortByColumn == SPackagesDialogDefs::ColumnID_TypeLabel)
+		{
+			CompareColumns.Emplace([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B)
+			{
+				return A->GetTypeName().CompareTo(B->GetTypeName());
+			});
+		}
+		else if (SortByColumn == SPackagesDialogDefs::ColumnID_CheckedOutByLabel)
+		{
+			CompareColumns.Emplace([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B)
+			{
+				return A->GetCheckedOutByString().Compare(B->GetCheckedOutByString());
+			});
+		}
+		else
+		{
+			return;
+		}
+
+		// Use asset name and package path as tie breakers.
+		CompareColumns.Emplace(MoveTemp(CompareAssetColumn));
+		CompareColumns.Emplace(MoveTemp(ComparePackageColumn));
 	}
-	else if (SortByColumn == SPackagesDialogDefs::ColumnID_IconLabel)
+
+	Items.Sort([&CompareColumns, Sign](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B)
 	{
-		if (SortMode == EColumnSortMode::Ascending)
+		for (const TFunction<int32(const TSharedPtr<FPackageItem>&, const TSharedPtr<FPackageItem>&)>& CompareColumn : CompareColumns)
 		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetIconName() < B->GetIconName(); } );
+			const int32 Result = CompareColumn(A, B);
+			if (Result != 0)
+			{
+				return Sign * Result < 0;
+			}
 		}
-		else if (SortMode == EColumnSortMode::Descending)
-		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetIconName() >= B->GetIconName(); } );
-		}
-	}
-	else if (SortByColumn == SPackagesDialogDefs::ColumnID_CheckedOutByLabel)
-	{
-		if (SortMode == EColumnSortMode::Ascending)
-		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetCheckedOutByString() < B->GetCheckedOutByString(); });
-		}
-		else if (SortMode == EColumnSortMode::Descending)
-		{
-			Items.Sort([](const TSharedPtr<FPackageItem>& A, const TSharedPtr<FPackageItem>& B) {
-				return A->GetCheckedOutByString() >= B->GetCheckedOutByString(); });
-		}
-	}
+		return false;
+	});
 }
 
 void SPackageItemsListRow::Construct( const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTableView )

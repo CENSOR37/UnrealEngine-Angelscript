@@ -251,6 +251,12 @@ public:
 	/** Set the visibility override for this block. */
 	void SetVisibilityOverride(TAttribute<EVisibility> InVisibilityOverride);
 
+	/** Get the resize parameters which determine how this block behaves during toolbar resizing.*/
+	const TAttribute<FMenuEntryResizeParams>& GetResizeParams() const;
+
+	/** Set the resize parameters which determine how this block behaves during toolbar resizing.*/
+	void SetResizeParams(const TAttribute<FMenuEntryResizeParams>& InResizeParams);
+
 private:
 	/**
 	 * Allocates a widget for this type of MultiBlock.  Override this in derived classes.
@@ -310,6 +316,9 @@ private:
 
 	/** Visibility override which, if set and returning anything but Visible, takes priority over other methods of determining visibility. */
 	TAttribute<EVisibility> VisibilityOverride;
+
+	/** Resize parameters which determine how this block behaves during toolbar resizing. */
+	TAttribute<FMenuEntryResizeParams> ResizeParams;
 };
 
 
@@ -470,6 +479,9 @@ public:
 	/** Whether the MultiBox can be focused. */
 	bool bIsFocusable;
 
+	/** Whether the WrapButton/Overflow can be shown (if applicable). Defaults to the style. */
+	TOptional<bool> bAllowWrapButton;
+
 	/* Returns the last command list used */
 	const TSharedPtr<const FUICommandList> GetLastCommandList() const { return CommandLists.Num() > 0 ? CommandLists.Last() : nullptr; }
 
@@ -581,7 +593,13 @@ public:
 	/**
 	 * Returns this MultiBlocks location
 	 */
+	UE_DEPRECATED(5.6, "Use the const version of GetMultiBlockLocation")
 	virtual EMultiBlockLocation::Type GetMultiBlockLocation() = 0;
+	
+	/**
+	 * Returns this MultiBlocks location
+	 */
+	virtual EMultiBlockLocation::Type GetMultiBlockLocation() const = 0;
 
 	/**
 	 * Returns true if editing this widget
@@ -609,7 +627,9 @@ public:
 	SLATE_API virtual void SetMultiBlock(TSharedRef<const FMultiBlock> InMultiBlock) override;
 	SLATE_API virtual void SetOptionsBlockWidget(TSharedPtr<SWidget> InOptionsBlock) override;
 	SLATE_API virtual void SetMultiBlockLocation(EMultiBlockLocation::Type InLocation, bool bInSectionContainsIcons) override;
+	UE_DEPRECATED(5.6, "Use the const version of GetMultiBlockLocation")
 	SLATE_API virtual EMultiBlockLocation::Type GetMultiBlockLocation() override;
+	SLATE_API virtual EMultiBlockLocation::Type GetMultiBlockLocation() const override;
 	SLATE_API virtual bool IsInEditMode() const override;
 
 	/** SWidget Interface */
@@ -716,6 +736,9 @@ public:
 	 * Builds this MultiBox widget up from the MultiBox associated with it
 	 */
 	SLATE_API void BuildMultiBoxWidget();
+
+	/** Rebuilds this MultiBox widget using the input MultiBox */
+	SLATE_API void UpdateMultiBoxWidget(TSharedRef<FMultiBox> InMultiBox);
 
 	/** Generates the tiles for an STileView for button rows */
 	SLATE_API TSharedRef<ITableRow> GenerateTiles(TSharedPtr<SWidget> Item, const TSharedRef<STableViewBase>& OwnerTable);
@@ -845,11 +868,11 @@ public:
 	SLATE_API double GetSummonedMenuTime() const;
 
 	UE_DEPRECATED_FORGAME(5.5, "This function will be made private in the future.")
-	bool ShouldShowMenuSearchField();
+	bool ShouldShowMenuSearchField() const;
 
 private:
 	/** Adds a block Widget to this widget */
-	SLATE_API void AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHorizontalBox> HorizontalBox, TSharedPtr<SVerticalBox> VerticalBox, EMultiBlockLocation::Type InLocation, bool bSectionContainsIcons, TSharedPtr<const FToolBarComboButtonBlock> OptionsBlock);
+	SLATE_API void AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHorizontalBox> HorizontalBox, TSharedPtr<SVerticalBox> VerticalBox, TSharedPtr<SPanel> Panel, EMultiBlockLocation::Type InLocation, bool bSectionContainsIcons, TSharedPtr<const FToolBarComboButtonBlock> OptionsBlock);
 
 	/**
 	 * Updates the preview block being dragged.  The drag area is where the users dragged block will be dropped
@@ -858,6 +881,8 @@ private:
 
 	/** Creates the SearchTextWidget if the MultiBox has requested one */
 	SLATE_API void CreateSearchTextWidget();
+
+	SLATE_API EVisibility GetSearchBoxVisibility() const;
 
 	/** Called when the search field text is committed (such as pressing ESC). */
 	SLATE_API void OnFilterTextCommitted(const FText& InFilterText, ETextCommit::Type CommitType);
@@ -934,6 +959,9 @@ private:
 	/** Box panel used for vertically-oriented boxes, e.g., vertical toolbar or menu */
 	TSharedPtr<SVerticalBox> MainVerticalBox;
 
+	/** Box panel used for other boxes, e.g., horizontal wrapping toolbar */
+	TSharedPtr<SPanel> MainPanelBox;
+
 	/** Specialized box widget to handle clipping of toolbars and menubars */
 	TSharedPtr<class SClippingHorizontalBox> ClippedHorizontalBox;
 	
@@ -948,6 +976,9 @@ private:
 
 	/** The multibox widgets that are contained, linked to their searchable text hierarchies. */
 	TMap<TSharedPtr<SWidget>, TArray<FText>> MultiBoxWidgets;
+
+	/** The final multibox widgets as they were added to the UI, linked to their original MultiBlocks. */
+	TMap<TSharedPtr<SWidget>, TSharedPtr<const FMultiBlock>> FinalMultiBoxWidgets;
 
 	/** The set of searchable blocks found in this multibox sub-menus that were collected and flatten in this multibox to support recursively searching this multibox hierarchy. */
 	TMap<TSharedPtr<const FMultiBlock>, TSharedPtr<FFlattenSearchableBlockInfo>> FlattenSearchableBlocks;

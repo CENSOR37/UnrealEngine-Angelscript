@@ -6,6 +6,9 @@ public class TedsSettings : ModuleRules
 {
 	public TedsSettings(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Enable truncation warnings in this module
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		if (Target.bBuildEditor)
@@ -19,6 +22,8 @@ public class TedsSettings : ModuleRules
 					"Core",
 					"CoreUObject",
 					"Engine",
+					"Slate",
+					"SlateCore",
 					"UnrealEd",
 				});
 

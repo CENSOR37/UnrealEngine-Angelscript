@@ -2,37 +2,56 @@
 
 #include "AnimNextStateTreeContext.h"
 
+#include "AnimNextAnimGraphSettings.h"
 #include "TraitCore/TraitStackBinding.h"
 #include "TraitInterfaces/IBlendStack.h"
+#include "TraitInterfaces/IGraphFactory.h"
 #include "TraitInterfaces/ISmoothBlend.h"
+#include "TraitInterfaces/ITimeline.h"
 
-bool FAnimNextStateTreeTraitContext::PushAnimationGraphOntoBlendStack(TNonNullPtr<UAnimNextAnimationGraph> InAnimationGraph, const FAlphaBlendArgs& InBlendArguments) const
-{		
+bool FAnimNextStateTreeTraitContext::PushAssetOntoBlendStack(TNonNullPtr<UObject> InAsset, const FAlphaBlendArgs& InBlendArguments, FAnimNextDataInterfacePayload&& InPayload) const
+{
+	using namespace UE::AnimNext;
+
+	if (Binding == nullptr || Context == nullptr)
+	{
+		return false;
+	}
+
+	TTraitBinding<IBlendStack> BlendStackBinding;
+	if(!Binding->GetStackInterface<IBlendStack>(BlendStackBinding))
+	{
+		return false;
+	}
+
+	// Get a graph to instantiate
+	const UAnimNextAnimationGraph* AnimationGraph = IGraphFactory::GetGraphFromObjectWithFallback(*Context, *Binding, InAsset, InPayload);
+	if(AnimationGraph == nullptr)
+	{
+		return false;
+	}
+
+	IBlendStack::FGraphRequest NewGraphRequest;
+	NewGraphRequest.BlendArgs = InBlendArguments;
+	NewGraphRequest.FactoryObject = InAsset;
+	NewGraphRequest.AnimationGraph = AnimationGraph;
+	NewGraphRequest.GraphPayload = MoveTemp(InPayload);
+
+	BlendStackBinding.PushGraph(*Context, MoveTemp(NewGraphRequest));
+
+	return true;
+}
+
+float FAnimNextStateTreeTraitContext::QueryPlaybackRatio(TNonNullPtr<UObject> InAsset) const
+{
 	if (Binding && Context)
 	{
-		UE::AnimNext::TTraitBinding<UE::AnimNext::IBlendStack> BlendStackBinding;
-		if(Binding->GetInterface<UE::AnimNext::IBlendStack>(BlendStackBinding))
+		UE::AnimNext::TTraitBinding<UE::AnimNext::ITimeline> Timeline;
+		if (Binding->GetStackInterface<UE::AnimNext::ITimeline>(Timeline))
 		{
-			UE::AnimNext::IBlendStack::FGraphRequest CurrentRequest;			
-			BlendStackBinding.GetActiveGraphRequest(*Context, CurrentRequest);
-
-			if (CurrentRequest.AnimationGraph != nullptr)
-			{
-				if (CurrentRequest.AnimationGraph == InAnimationGraph)
-				{
-					return true;
-				}
-			}
-			
-			FAnimNextGraphInstancePtr GraphPtr;
-			UE::AnimNext::IBlendStack::FGraphRequest GraphRequest;
-			GraphRequest.BlendArgs = InBlendArguments;
-			GraphRequest.AnimationGraph = InAnimationGraph.Get();
-			BlendStackBinding.PushGraph(*Context, GraphRequest, GraphPtr);
-
-			return true;
+			return Timeline.GetState(*Context).GetPositionRatio();
 		}
 	}
 
-	return false;
+	return 1.0f;
 }

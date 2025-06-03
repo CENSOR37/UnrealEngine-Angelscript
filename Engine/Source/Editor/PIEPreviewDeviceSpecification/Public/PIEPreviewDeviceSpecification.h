@@ -23,8 +23,8 @@ enum class EPIEPreviewDeviceType : uint8
 	MAX,
 };
 
-UCLASS()
-class PIEPREVIEWDEVICESPECIFICATION_API UPIEPreviewDeviceSpecification : public UObject
+UCLASS(MinimalAPI)
+class UPIEPreviewDeviceSpecification : public UObject
 {
 	GENERATED_UCLASS_BODY()
 public:
@@ -182,6 +182,18 @@ struct FPIEPreviewDeviceSpecifications
 	int32 ResolutionY = 0;
 	UPROPERTY()
 	int32 ResolutionYImmersiveMode = 0;
+
+	UPROPERTY()
+	float InsetsLeft = 0.0f;
+	
+	UPROPERTY()
+	float InsetsTop = 0.0f;
+	
+	UPROPERTY()
+	float InsetsRight = 0.0f;
+	
+	UPROPERTY()
+	float InsetsBottom = 0.0f;
 
 	UPROPERTY()
 	int32 PPI = 0;

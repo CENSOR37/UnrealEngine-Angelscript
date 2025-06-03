@@ -35,7 +35,7 @@ enum class EMLDeformerHeatMapMode : uint8
 
 /** A comparison actor. */
 USTRUCT()
-struct MLDEFORMERFRAMEWORK_API FMLDeformerCompareActor
+struct FMLDeformerCompareActor
 {
 	GENERATED_BODY()
 
@@ -49,10 +49,10 @@ struct MLDEFORMERFRAMEWORK_API FMLDeformerCompareActor
 };
 
 /**
- * The vizualization settings.
+ * The visualization settings.
  */
-UCLASS()
-class MLDEFORMERFRAMEWORK_API UMLDeformerVizSettings
+UCLASS(MinimalAPI)
+class UMLDeformerVizSettings
 	: public UObject
 {
 	GENERATED_BODY()

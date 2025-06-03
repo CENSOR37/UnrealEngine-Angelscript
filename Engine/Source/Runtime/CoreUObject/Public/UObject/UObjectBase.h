@@ -13,13 +13,13 @@
 #include "HAL/PlatformMath.h"
 #include "Misc/AssertionMacros.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "UObject/NameTypes.h"
+#include "UObject/RemoteObjectTypes.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealNames.h"
 #include "UObject/ObjectPtr.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 class UClass;
 class UEnum;
@@ -36,6 +36,11 @@ struct FDebugValue
 };
 #endif
 // END HAZE FIX
+
+namespace UE::CoreUObject::Private
+{
+	struct FObjectHandleUtils;
+}
 
 // If FName is 4 bytes than we can use padding after it to store internal object list index and use array instead of a hash map for lookup in UObjectHash.cpp
 // This might change the each UClass' object list iteration order
@@ -55,14 +60,29 @@ class UObjectBase
 	friend class FUObjectArray; // for access to InternalIndex without revealing it to anyone else
 	friend class FUObjectAllocator; // for access to destructor without revealing it to anyone else
 	friend struct FInternalUObjectBaseUtilityIsValidFlagsChecker; // for access to InternalIndex
+	friend struct UE::CoreUObject::Private::FObjectHandleUtils; // for access to OuterPrivate
 	friend COREUOBJECT_API void UObjectForceRegistration(UObjectBase* Object, bool bCheckForModuleRelease);
 	friend COREUOBJECT_API void InitializePrivateStaticClass(
+		class UClass* (*TClass_StaticClassFn)(),
 		class UClass* TClass_Super_StaticClass,
 		class UClass* TClass_PrivateStaticClass,
 		class UClass* TClass_WithinClass_StaticClass,
 		const TCHAR* PackageName,
 		const TCHAR* Name
 		);
+	friend COREUOBJECT_API UObject* StaticAllocateObject( // for access to ObjectListInternalIndex
+		const UClass*,
+		UObject*,
+		FName,
+		EObjectFlags,
+		EInternalObjectFlags,
+		bool,
+		bool*,
+		UPackage*,
+		int32,
+		FRemoteObjectId,
+		class FGCReconstructionGuard*);
+
 protected:
 	UObjectBase() :
 		ClassPrivate(NoInit),
@@ -94,7 +114,8 @@ public:
 			UObject *InOuter,
 			FName InName,
 			int32 InInternalIndex = -1,
-			int32 InSerialNumber = 0);
+			int32 InSerialNumber = 0,
+			FRemoteObjectId InRemoteId = FRemoteObjectId());
 
 	/**
 	 * Final destructor, removes the object from the object array, and indirectly, from any annotations
@@ -114,14 +135,20 @@ protected:
 	virtual void RegisterDependencies() {}
 
 	/** Enqueue the registration for this object. */
-	COREUOBJECT_API void Register(const TCHAR* PackageName,const TCHAR* Name);
-	
+	COREUOBJECT_API void Register(class UClass* (*StaticClassFn)(), const TCHAR* PackageName, const TCHAR* Name);
+	UE_DEPRECATED(5.6, "Use the new method above and specify UClass::StaticClass as the first argument")
+	COREUOBJECT_API void Register(const TCHAR* PackageName, const TCHAR* Name);
+
 	/**
 	 * Convert a boot-strap registered class into a real one, add to uobject array, etc
 	 *
 	 * @param UClassStaticClass Now that it is known, fill in UClass::StaticClass() as the class
 	 */
-	COREUOBJECT_API virtual void DeferredRegister(UClass *UClassStaticClass,const TCHAR* PackageName,const TCHAR* Name);
+	COREUOBJECT_API virtual void DeferredRegister(UClass* UClassStaticClass, const TCHAR* PackageName, const TCHAR* Name
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		, FRemoteObjectId InRemoteId
+#endif
+	);
 
 private:
 	/**
@@ -132,13 +159,17 @@ private:
 	 * @param InInternalIndex already allocated internal index to use, negative value means allocate a new index
 	 * @param InSerialNumber already allocated serial number to re-use
 	 */
-	COREUOBJECT_API void AddObject(FName Name, EInternalObjectFlags InSetInternalFlags, int32 InInternalIndex = -1, int32 InSerialNumber = 0);
+	COREUOBJECT_API void AddObject(FName Name, EInternalObjectFlags InSetInternalFlags, int32 InInternalIndex = -1, int32 InSerialNumber = 0, FRemoteObjectId InRemoteId = FRemoteObjectId());
 
 	/**
 	 * Checks to see if the object appears to be valid when being destroyed
 	 * @return true if this appears to be a valid object
 	 */
 	COREUOBJECT_API bool IsValidLowLevelForDestruction() const;
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	FRemoteObjectId GetPendingRegistrantRemoteId() const;
+#endif
 
 public:
 	/**
@@ -174,7 +205,11 @@ public:
 	/** Returns the UObject this object resides in */
 	FORCEINLINE UObject* GetOuter() const
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		return ObjectPtr_Private::Friend::NoAccessTrackingGetNoResolve(OuterPrivate.GetAccessTrackedObjectPtr());
+#else
 		return OuterPrivate;
+#endif
 	}
 
 	/** Returns the logical name of this object */
@@ -388,18 +423,6 @@ struct TRegistrationInfo
 };
 
 /**
- * Helper class to perform registration of object information.  It blindly forwards a call to RegisterCompiledInInfo
- */
-struct FRegisterCompiledInInfo
-{
-	template <typename ... Args>
-	FRegisterCompiledInInfo(Args&& ... args)
-	{
-		RegisterCompiledInInfo(std::forward<Args>(args)...);
-	}
-};
-
-/**
  * Reload version information for classes
  */
 struct FClassReloadVersionInfo
@@ -527,17 +550,28 @@ using FPackageRegistrationInfo = TRegistrationInfo<UPackage, FPackageReloadVersi
  */
 COREUOBJECT_API void RegisterCompiledInInfo(UPackage* (*InOuterRegister)(), const TCHAR* InPackageName, FPackageRegistrationInfo& InInfo, const FPackageReloadVersionInfo& InVersionInfo);
 
-
 /**
  * Register compiled in information for multiple classes, structures, and enumerations
  */
 COREUOBJECT_API void RegisterCompiledInInfo(const TCHAR* PackageName, const FClassRegisterCompiledInInfo* ClassInfo, size_t NumClassInfo, const FStructRegisterCompiledInInfo* StructInfo, size_t NumStructInfo, const FEnumRegisterCompiledInInfo* EnumInfo, size_t NumEnumInfo);
 
-/** Must be called to register ProcessNewlyLoadedUObjects with the module manager */
-COREUOBJECT_API void RegisterProcessNewlyLoadedUObjects();
+/** Must be called to register UObject-related callbacks with the module manager */
+COREUOBJECT_API void RegisterModularObjectsProcessing();
 
 /** Must be called after a module has been loaded that contains UObject classes */
-COREUOBJECT_API void ProcessNewlyLoadedUObjects(FName Package = NAME_None, bool bCanProcessNewlyLoadedObjects = true);
+COREUOBJECT_API void ProcessNewlyLoadedUObjects(FName InModuleName = NAME_None, bool bCanProcessNewlyLoadedObjects = true);
+
+/**
+ * Helper class to perform registration of object information.  It blindly forwards a call to RegisterCompiledInInfo
+ */
+struct FRegisterCompiledInInfo
+{
+	template <typename... ArgTypes>
+	FRegisterCompiledInInfo(ArgTypes&&... Args)
+	{
+		RegisterCompiledInInfo(Forward<ArgTypes>(Args)...);
+	}
+};
 
 /**
  * Final phase of UObject initialization. all auto register objects are added to the main data structures.
@@ -548,7 +582,3 @@ void UObjectBaseInit();
  * Final phase of UObject shutdown
  */
 void UObjectBaseShutdown();
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

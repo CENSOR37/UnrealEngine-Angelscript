@@ -6,6 +6,10 @@
 #include "Internationalization/TextNamespaceFwd.h"
 #include "Serialization/Archive.h"
 
+class FBulkData;
+struct FBulkDataSerializationParams;
+struct FCompressedChunk;
+
 /**
  * Base class for archive proxies.
  *
@@ -82,6 +86,14 @@ public:
 		return *this;
 	}
 
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	virtual FArchive& operator<<(Verse::VCell*& Value)
+	{
+		InnerArchive << Value;
+		return *this;
+	}
+#endif
+
 	virtual void Serialize(void* V, int64 Length) override
 	{
 		InnerArchive.Serialize(V, Length);
@@ -154,7 +166,7 @@ public:
 		InnerArchive.DetachBulkData(BulkData, bEnsureBulkDataIsLoaded);
 	}
 
-	virtual bool SerializeBulkData(class FBulkData& BulkData, const struct FBulkDataSerializationParams& Params) override
+	virtual bool SerializeBulkData(FBulkData& BulkData, const FBulkDataSerializationParams& Params) override
 	{
 		return InnerArchive.SerializeBulkData(BulkData, Params);
 	}
@@ -237,6 +249,12 @@ public:
 	virtual void ForceBlueprintFinalization() override
 	{
 		InnerArchive.ForceBlueprintFinalization();
+	}
+
+	virtual void SetDebugSerializationFlags(uint32 InCustomFlags) override
+	{
+		FArchive::SetDebugSerializationFlags(InCustomFlags);
+		InnerArchive.SetDebugSerializationFlags(InCustomFlags);
 	}
 
 	virtual void SetFilterEditorOnly(bool InFilterEditorOnly) override

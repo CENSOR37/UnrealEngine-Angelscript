@@ -34,6 +34,15 @@ void SMediaPlayerEditorMediaDetails::Construct(const FArguments& InArgs,
 						[
 							SNew(SVerticalBox)
 
+							// Player name.
+							+ SVerticalBox::Slot()
+								.AutoHeight()
+								.VAlign(VAlign_Center)
+								.Padding(4.0f)
+								[
+									SAssignNew(MediaPlayerName, STextBlock)
+								]
+
 							// Resolution.
 							+ SVerticalBox::Slot()
 								.AutoHeight()
@@ -119,6 +128,14 @@ void SMediaPlayerEditorMediaDetails::Construct(const FArguments& InArgs,
 								[
 									SAssignNew(StartTimecodeText, STextBlock)
 								]
+							// Seek Performance
+							+ SVerticalBox::Slot()
+								.AutoHeight()
+								.VAlign(VAlign_Center)
+								.Padding(4.0f)
+								[
+									SAssignNew(SeekPerformance, STextBlock)
+								]
 						]
 				]
 
@@ -138,6 +155,7 @@ void SMediaPlayerEditorMediaDetails::Tick(const FGeometry& AllottedGeometry, con
 
 void SMediaPlayerEditorMediaDetails::UpdateDetails()
 {
+	FName PlayerName;
 	FString Format;
 	float FrameRate = 0.0f;
 	int32 LODBias = 0;
@@ -148,16 +166,19 @@ void SMediaPlayerEditorMediaDetails::UpdateDetails()
 	int32 SurfaceWidth = 0;
 	int32 SurfaceHeight = 0;
 	FString StartTimecode;
+	int32 KeyframeInterval = -1;
 
 	// Get player info.
 	if (MediaPlayer != nullptr)
 	{
+		PlayerName = MediaPlayer->GetPlayerName();
 		FrameRate = MediaPlayer->GetVideoTrackFrameRate(INDEX_NONE, INDEX_NONE);
 		Format = MediaPlayer->GetVideoTrackType(INDEX_NONE, INDEX_NONE);
 		FIntPoint NumTiles(EForceInit::ForceInitToZero);
 		MediaPlayer->GetMediaInfo<FIntPoint>(NumTiles, UMediaPlayer::MediaInfoNameSourceNumTiles.Resolve());
 		NumTotalTiles = NumTiles.X * NumTiles.Y;
 		MediaPlayer->GetMediaInfo<FString>(StartTimecode, UMediaPlayer::MediaInfoNameStartTimecodeValue.Resolve());
+		MediaPlayer->GetMediaInfo<int32>(KeyframeInterval, UMediaPlayer::MediaInfoNameKeyframeInterval.Resolve());
 	}
 
 	// Get texture info,
@@ -175,9 +196,11 @@ void SMediaPlayerEditorMediaDetails::UpdateDetails()
 	}
 
 	// Update text.
+	MediaPlayerName->SetText(FText::Format(LOCTEXT("Player", "Player: {0}"),
+		FText::FromName(PlayerName)));
 	FormatText->SetText(FText::Format(LOCTEXT("Format", "Format: {0}"),
 		FText::FromString(Format)));
-	FrameRateText->SetText(FText::Format(LOCTEXT("FrameRate", "Frame Rate: {0}"), 
+	FrameRateText->SetText(FText::Format(LOCTEXT("FrameRate", "Frame Rate: {0}"),
 		FText::AsNumber(FrameRate)));
 	LODBiasText->SetText(FText::Format(LOCTEXT("LODBias", "Combined LOD Bias: {0}"),
 		FText::AsNumber(LODBias)));
@@ -190,12 +213,29 @@ void SMediaPlayerEditorMediaDetails::UpdateDetails()
 		FText::AsNumber(SurfaceWidth), FText::AsNumber(SurfaceHeight)));
 	ResourceSizeText->SetText(FText::Format(LOCTEXT("ResourceSize", "Resource Size: {0} KB"),
 		FText::AsNumber(ResourceSize)));
-	
+
 	if (!StartTimecode.IsEmpty())
 	{
 		StartTimecodeText->SetText(FText::Format(LOCTEXT("StartTimecode", "Start Timecode: {0}"), FText::FromString(StartTimecode)));
 	}
 	StartTimecodeText->SetVisibility(!StartTimecode.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed);
+
+	/*
+		The keyframe interval is one of:
+		  -1 : no information returned (unknown)
+		   0 : unknown keyframe spacing, not every frame is a keyframe but the spacing is variable or cannot be determined
+		   1 : every frame is a keyframe
+		  >1 : every n'th frame is a keyframe
+	*/
+	if (KeyframeInterval >= 0)
+	{
+		SeekPerformance->SetText(FText::Format(LOCTEXT("SeekPerformance", "Seek Performance: {0}"), KeyframeInterval == 1 ? LOCTEXT("SeekPerformanceF", "Fast") : LOCTEXT("SeekPerformanceS", "Slow (GOP codec)")));
+		SeekPerformance->SetVisibility(EVisibility::Visible);
+	}
+	else
+	{
+		SeekPerformance->SetVisibility(EVisibility::Collapsed);
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

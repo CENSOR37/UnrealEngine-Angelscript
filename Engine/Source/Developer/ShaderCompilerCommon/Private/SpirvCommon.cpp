@@ -73,8 +73,36 @@ SHADERCOMPILERCOMMON_API const TCHAR* SpirvBuiltinToString(const SpvBuiltIn Buil
 	case SpvBuiltInHitKindKHR:					return TEXT("gl_HitKindEXT");
 	case SpvBuiltInObjectToWorldKHR:			return TEXT("gl_ObjectToWorldEXT");
 	case SpvBuiltInWorldToObjectKHR:			return TEXT("gl_WorldToObjectEXT");
+	
+	// SPV_NV_mesh_shader
+	case SpvBuiltInPrimitiveIndicesNV:			return TEXT("gl_PrimitiveIndicesNV");
+	case SpvBuiltInPrimitiveCountNV:			return TEXT("gl_PrimitiveCountNV");
+
+	// SPV_EXT_mesh_shader
+	case SpvBuiltInPrimitiveTriangleIndicesEXT:	return TEXT("gl_PrimitiveTriangleIndicesEXT");
 	}
 	return nullptr;
+}
+
+static int32 FindOffsetToFirstSpirvEntryPoint(const FSpirv& Spirv)
+{
+	// Iterate over all SPIR-V instructions until we have what we need
+	for (FSpirvConstIterator Iter = Spirv.begin(); Iter != Spirv.end(); ++Iter)
+	{
+		switch (Iter.Opcode())
+		{
+		case SpvOpEntryPoint:
+		{
+			// Check if we found our entry point.
+			// With RayTracing, there can be multiple entry point declarations in a single SPIR-V module.
+			const ANSICHAR* Name = Iter.OperandAsString(3);
+			// Return word offset to OpEntryPoint instruction
+			return (int32)Spirv.GetWordOffset(Iter, 3);
+		}
+		}
+	}
+
+	return -1;
 }
 
 SHADERCOMPILERCOMMON_API void FindOffsetToSpirvEntryPoint(const FSpirv& Spirv, const ANSICHAR* EntryPointName, uint32& OutWordOffsetToEntryPoint, uint32& OutWordOffsetToMainName)
@@ -133,6 +161,17 @@ static void RenameFixedSizeSpirvString(FSpirv& Spirv, uint32 WordOffsetToString,
 	FCStringAnsi::Sprintf(TargetString, "main_%0.8x_%0.8x", SpirvByteSize, CRC);
 };
 
+
+SHADERCOMPILERCOMMON_API const ANSICHAR* FindSpirvEntryPoint(const FSpirv& Spirv)
+{
+	int32 OffsetToEntryPoint = FindOffsetToFirstSpirvEntryPoint(Spirv);
+	if (OffsetToEntryPoint == -1)
+	{
+		return nullptr;
+	}
+	return reinterpret_cast<const ANSICHAR*>(Spirv.Data.GetData() + OffsetToEntryPoint);
+}
+
 SHADERCOMPILERCOMMON_API const ANSICHAR* PatchSpirvEntryPointWithCRC(FSpirv& Spirv, uint32& OutCRC)
 {
 	// Find offsets to entry point strings and generate CRC over the module
@@ -179,7 +218,6 @@ static void ParseSpirvVariableIDs(const FSpirv& Spirv, SpvStorageClass StorageCl
 			// Early exit with first function declaration
 			return;
 		}
-		break;
 		}
 	}
 }
@@ -230,7 +268,6 @@ static void ParseSpirvVariableNames(const FSpirv& Spirv, TArray<FSpirvVariableId
 			// Early exit with first function declaration
 			return;
 		}
-		break;
 		}
 	}
 }

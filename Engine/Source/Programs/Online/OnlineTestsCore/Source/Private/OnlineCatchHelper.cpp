@@ -19,15 +19,14 @@
 
 // Make sure there are registered input devices for N users and fire
 // OnInputDeviceConnectionChange delegate for interested online service code.
-void EnsureLocalUserCount(uint32 UserNumToLogin, uint32 NumUsers)
+void EnsureLocalUserCount(uint32 NumUsers)
 {
 	TArray<FPlatformUserId> Users;
 	IPlatformInputDeviceMapper::Get().GetAllActiveUsers(Users);
 
-	int32 Index = UserNumToLogin * 10;
-	const int32 EndIndex = NumUsers + Index;
+	const uint32 ActiveUserCount = Users.Num();
 
-	for (; Index < EndIndex; ++Index)
+	for (uint32 Index = ActiveUserCount; Index < NumUsers; ++Index)
 	{
 		int32 Result = Users.Find(FPlatformMisc::GetPlatformUserForUserIndex(Index));
 		if (Result < 0)
@@ -74,15 +73,15 @@ EOnlineServices OnlineTestBase::GetServiceType() const
 	return ServiceType;
 }
 
-SubsystemType OnlineTestBase::GetSubsystem() const
+IOnlineServicesPtr OnlineTestBase::GetSubsystem() const
 {
 	return UE::Online::FOnlineServicesRegistry::Get().GetNamedServicesInstance(ServiceType, NAME_None, NAME_None);
 }
 
-bool OnlineTestBase::DeleteAccounts(int32 TemplateRequestedNum) const
+bool OnlineTestBase::DeleteAccounts(int32 TestAccountIndex) const
 {
 #if ONLINETESTS_USEEXTERNAUTH
-	return CustomDeleteAccounts(TemplateRequestedNum);
+	return CustomDeleteAccounts(TestAccountIndex);
 #else // ONLINETESTS_USEEXTERNAUTH
 	return false;
 #endif // ONLINETESTS_USEEXTERNAUTH
@@ -93,10 +92,10 @@ void OnlineTestBase::DestroyCurrentServiceModule() const
 	UE::Online::FOnlineServicesRegistry::Get().DestroyNamedServicesInstance(ServiceType, NAME_None, NAME_None);
 }
 
-bool OnlineTestBase::ResetAccountStatus(int32 TemplateRequestedNum) const
+bool OnlineTestBase::ResetAccountStatus(int32 TestAccountIndex) const
 {
 #if ONLINETESTS_USEEXTERNAUTH
-	return CustomResetAccounts(TemplateRequestedNum);
+	return CustomResetAccounts(TestAccountIndex);
 #else // ONLINETESTS_USEEXTERNAUTH
 	return false;
 #endif // ONLINETESTS_USEEXTERNAUTH
@@ -138,23 +137,23 @@ void OnlineTestBase::UnloadServiceModules()
 	}
 }
 
-TArray<UE::Online::FAuthLogin::Params> OnlineTestBase::GetIniCredentials(int32 LocalUserNum) const
+TArray<UE::Online::FAuthLogin::Params> OnlineTestBase::GetIniCredentials(int32 TestAccountIndex) const
 {
 	FString LoginCredentialCategory = GetLoginCredentialCategory();
 	TArray<FString> LoginCredentialsRaw;
 	GConfig->GetArray(*LoginCredentialCategory, TEXT("Credentials"), LoginCredentialsRaw, GEngineIni);
 
-	if (LocalUserNum >= LoginCredentialsRaw.Num())
+	if (TestAccountIndex >= LoginCredentialsRaw.Num())
 	{
 		UE_LOG_ONLINETESTS(Error, TEXT("Attempted to GetCredentials for more than we have stored! Add more credentials to the DefaultEngine.ini for OnlineTests"));
-		REQUIRE(LocalUserNum >= LoginCredentialsRaw.Num());
+		REQUIRE(TestAccountIndex >= LoginCredentialsRaw.Num());
 		return TArray<UE::Online::FAuthLogin::Params>();
 	}
 
 	TArray<UE::Online::FAuthLogin::Params> AuthLoginParams;
 
 	TArray<FString> LoginCredentialSplit;
-	LoginCredentialsRaw[LocalUserNum].ParseIntoArray(LoginCredentialSplit, TEXT(","), true);
+	LoginCredentialsRaw[TestAccountIndex].ParseIntoArray(LoginCredentialSplit, TEXT(","), true);
 
 	INFO(*FString::Printf(TEXT("Logging in with type %s, id %s, password %s"), *LoginCredentialSplit[0], LoginCredentialSplit.Num() > 1 ? *LoginCredentialSplit[1] : TEXT("UNSET"), LoginCredentialSplit.Num() > 2 ? *LoginCredentialSplit[2] : TEXT("UNSET")));
 	FAuthLogin::Params Params;
@@ -167,19 +166,19 @@ TArray<UE::Online::FAuthLogin::Params> OnlineTestBase::GetIniCredentials(int32 L
 	{
 		Params.CredentialsToken.Set<FString>(LoginCredentialSplit[2]);
 	}
-	Params.PlatformUserId = FPlatformMisc::GetPlatformUserForUserIndex(LocalUserNum);
+	Params.PlatformUserId = FPlatformMisc::GetPlatformUserForUserIndex(AuthLoginParams.Num());
 
 	AuthLoginParams.Add(Params);
 
 	return AuthLoginParams;
 }
 
-TArray<UE::Online::FAuthLogin::Params> OnlineTestBase::GetCredentials(int32 LocalUserNum, int32 NumUsers) const
+TArray<UE::Online::FAuthLogin::Params> OnlineTestBase::GetCredentials(int32 TestAccountIndex, int32 NumUsers) const
 {
 #if ONLINETESTS_USEEXTERNAUTH
-	return CustomCredentials(LocalUserNum, NumUsers);
+	return CustomCredentials(TestAccountIndex, NumUsers);
 #else // ONLINETESTS_USEEXTERNAUTH
-	return GetIniCredentials(LocalUserNum);
+	return GetIniCredentials(TestAccountIndex);
 #endif // ONLINETESTS_USEEXTERNAUTH
 }
 
@@ -190,8 +189,8 @@ FString OnlineTestBase::GetLoginCredentialCategory() const
 
 void OnlineTestBase::AssignLoginUsers(int32 LocalUserId, FAccountId& OutAccountId) const
 {
-	SubsystemType OnlineSubsystem = GetSubsystem();
-	UE::Online::TOnlineResult<UE::Online::FAuthGetLocalOnlineUserByPlatformUserId> UserId = OnlineSubsystem->GetAuthInterface()->GetLocalOnlineUserByPlatformUserId({ FPlatformMisc::GetPlatformUserForUserIndex(LocalUserId) });
+	IOnlineServicesPtr OnlineServices = GetSubsystem();
+	UE::Online::TOnlineResult<UE::Online::FAuthGetLocalOnlineUserByPlatformUserId> UserId = OnlineServices->GetAuthInterface()->GetLocalOnlineUserByPlatformUserId({ FPlatformMisc::GetPlatformUserForUserIndex(LocalUserId) });
 	REQUIRE(UserId.IsOk());
 	CHECK(UserId.TryGetOkValue() != nullptr);
 	OutAccountId = UserId.TryGetOkValue()->AccountInfo->AccountId;
@@ -202,7 +201,7 @@ FTestPipeline& OnlineTestBase::GetLoginPipeline(std::initializer_list<std::refer
 	return GetLoginPipeline(0, AccountIds);
 }
 
-FTestPipeline& OnlineTestBase::GetLoginPipeline(uint32 UserNumToLogin, std::initializer_list<std::reference_wrapper<FAccountId>> AccountIds) const
+FTestPipeline& OnlineTestBase::GetLoginPipeline(uint32 TestAccountIndex, std::initializer_list<std::reference_wrapper<FAccountId>> AccountIds) const
 {
 	// Don't call GetLoginPipeline more than once per test
 	REQUIRE(NumLocalUsers == -1);
@@ -215,7 +214,7 @@ FTestPipeline& OnlineTestBase::GetLoginPipeline(uint32 UserNumToLogin, std::init
 	GConfig->GetBool(*LoginCredentialCategory, TEXT("UseImplicitLogin"), bUseImplicitLogin, GEngineIni);
 	
 	// Make sure input delegates are fired for adding the required user count.
-	EnsureLocalUserCount(UserNumToLogin, NumLocalUsers);
+	EnsureLocalUserCount(NumLocalUsers);
 
 	if (bUseImplicitLogin)
 	{
@@ -235,9 +234,9 @@ FTestPipeline& OnlineTestBase::GetLoginPipeline(uint32 UserNumToLogin, std::init
 	}
 	else if (NumLocalUsers > 0)
 	{
-		UserNumToLogout = UserNumToLogin;
+		TestAccountID = TestAccountIndex;
 
-		TArray<UE::Online::FAuthLogin::Params> AuthLoginParams = GetCredentials(UserNumToLogin, NumLocalUsers);
+		TArray<UE::Online::FAuthLogin::Params> AuthLoginParams = GetCredentials(TestAccountIndex, NumLocalUsers);
 		for (UE::Online::FAuthLogin::Params AuthLoginParam : AuthLoginParams)
 		{
 			Pipeline->EmplaceStep<FAuthLoginStep>(MoveTemp(AuthLoginParam));
@@ -286,7 +285,8 @@ void OnlineTestBase::RunToCompletion(bool bLogout) const
 		}
 		else if(NumLocalUsers > 0)
 		{
-			for(UE::Online::FAuthLogin::Params AuthLoginParam : GetCredentials(UserNumToLogout, NumLocalUsers))
+			TArray<UE::Online::FAuthLogin::Params> AuthLoginParams = GetCredentials(TestAccountID, NumLocalUsers);
+			for (UE::Online::FAuthLogin::Params AuthLoginParam : AuthLoginParams)
 			{
 				Pipeline->EmplaceStep<FAuthLogoutStep>(AuthLoginParam.PlatformUserId);
 			}
@@ -297,6 +297,13 @@ void OnlineTestBase::RunToCompletion(bool bLogout) const
 	REQUIRE(Driver.AddPipeline(MoveTemp(*Pipeline), TestContext)); // If this fails, we were unable to find the subsystem that is being passed by GetService
 	Pipeline = nullptr;
 	Driver.RunToCompletion();
+
+	if (bLogout)
+	{
+		// This is to fix "XXX online services is still been referenced after shutting down". Also need to 
+		// make sure to not cache online services shared ptr or interface ptr in your test case scope
+		DestroyCurrentServiceModule();
+	}
 }
 
 TArray<OnlineAutoReg::FApplicableServicesConfig> OnlineAutoReg::GetApplicableServices()

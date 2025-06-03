@@ -16,6 +16,8 @@
 #include "Misc/DateTime.h"
 
 DECLARE_LOG_CATEGORY_EXTERN(LogSparseVolumeTextureStreamingManager, Log, All);
+DECLARE_STATS_GROUP(TEXT("SparseVolumeTexture Memory"), STATGROUP_SparseVolumeTextureMemory, STATCAT_Advanced);
+DECLARE_MEMORY_STAT_POOL_EXTERN(TEXT("Total GPU Memory"), STAT_SVTGPUMemoryTotal, STATGROUP_SparseVolumeTextureMemory, FPlatformMemory::MCR_GPU, );
 
 class UStreamableSparseVolumeTexture;
 class USparseVolumeTextureFrame;
@@ -79,6 +81,9 @@ public:
 	// Frees a given tile. Expects the output of Allocate(), i.e. a packed 8|8|8 coordinate. Freed tiles are placed at the front of the priority queue for tile reuse.
 	void Free(uint32 TileCoord);
 
+	// Returns the size of the memory allocated for bookkeeping.
+	SIZE_T GetAllocatedSize() const;
+
 private:
 	FBinaryHeap<uint64, uint32> FreeHeap;
 	TArray<FAllocation> Allocations; // One entry for every slot in the tile data texture. Maps to the current SVT frame occupying that tile
@@ -127,6 +132,8 @@ private:
 		TBitArray<> StreamingTiles; // Tiles that have logically been streamed in but may not actually be resident in GPU memory yet because the IO request hasn't finished
 		TMap<uint32, uint32> TileIndexToPendingRequestIndex;
 		TRefCountPtr<IPooledRenderTarget> PageTableTexture;
+
+		SIZE_T GetAllocatedSize() const;
 	};
 
 	// Streaming manager internal data for each SVT
@@ -150,6 +157,8 @@ private:
 
 		// Tries to look up an existing FStreamingInstance, creates a new one if it can't find one and finally updates it with the new request.
 		FStreamingInstance* GetAndUpdateStreamingInstance(uint64 StreamingInstanceKey, const FStreamingInstanceRequest& Request);
+
+		SIZE_T GetAllocatedSize() const;
 	};
 
 	// Represents an IO request for tile(s)
@@ -317,7 +326,6 @@ private:
 	TSet<FFrameInfo*> InvalidatedSVTFrames; // Set of SVT frames where tiles have been streamed in or out. Used in PatchPageTable().
 	TArray<FTileRange> TileRangesToStream; // Output of FilterRequests(), consumed in IssueRequests().
 	TArray<FTileDataTask> UploadTasks; // Accessed on the async thread
-	TArray<int32> RequestsToCleanUp; // Accessed on the async thread. Stores indices into PendingRequests.
 	TBitArray<> ResidentPagesNew; // Used as temporary memory in PatchPageTable()
 	TBitArray<> ResidentPagesDiff; // Used as temporary memory in PatchPageTable()
 
@@ -339,6 +347,8 @@ private:
 	UE::DerivedData::FCacheGetChunkRequest BuildDDCRequest(const FResources& Resources, uint32 FirstTileIndex, uint32 NumTiles, uint32 PendingRequestIndex, int32 ChunkIndex);
 	void RequestDDCData(TConstArrayView<UE::DerivedData::FCacheGetChunkRequest> DDCRequests, bool bBlocking);
 #endif
+
+	SIZE_T GetAllocatedSize() const;
 };
 
 }

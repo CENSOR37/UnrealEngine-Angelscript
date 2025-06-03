@@ -21,6 +21,9 @@ void FLoadingTestsScope::CreateObjects()
 
 	Package2 = CreatePackage();
 	Object2 = NewObject<UAsyncLoadingTests_Shared>(Package2, ObjectName, RF_Public | RF_Standalone);
+	
+	Package3 = CreatePackage();
+	Object3 = NewObject<UAsyncLoadingTests_Shared>(Package3, ObjectName, RF_Public | RF_Standalone);
 }
 
 void FLoadingTestsScope::DefaultMutateObjects()
@@ -64,7 +67,6 @@ void FLoadingTestsScope::GarbageCollect(const TArray<FString>& PackageNames, FAu
 	{
 		if (UPackage* Package = FindObject<UPackage>(nullptr, *PackageName))
 		{
-			Package->GetMetaData()->ClearFlags(RF_Standalone);
 			ObjectPaths.Add(PackageName);
 
 			ForEachObjectWithPackage(Package,

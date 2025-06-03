@@ -26,7 +26,7 @@ namespace EpicGames.UHT.Types
 		protected override string CppTypeText => "TOptional";
 
 		/// <inheritdoc/>
-		protected override string PGetMacroText => "TOptional";
+		protected override string PGetMacroText => "TOPTIONAL";
 
 		/// <inheritdoc/>
 		protected override UhtPGetArgumentType PGetTypeArgument => UhtPGetArgumentType.TypeText;
@@ -39,7 +39,7 @@ namespace EpicGames.UHT.Types
 		public UhtOptionalProperty(UhtPropertySettings propertySettings, UhtProperty value) : base(propertySettings, value)
 		{
 			// If the creation of the value property set more flags, then copy those flags to ourselves
-			PropertyFlags |= ValueProperty.PropertyFlags & EPropertyFlags.UObjectWrapper;
+			PropertyFlags |= ValueProperty.PropertyFlags & (EPropertyFlags.UObjectWrapper | EPropertyFlags.TObjectPtr);
 
 			if (ValueProperty.MetaData.ContainsKey(UhtNames.NativeConst))
 			{
@@ -48,12 +48,12 @@ namespace EpicGames.UHT.Types
 			}
 
 			PropertyCaps |= UhtPropertyCaps.PassCppArgsByRef;
-			PropertyCaps &= ~(UhtPropertyCaps.CanBeContainerValue | UhtPropertyCaps.CanBeContainerKey);
+			PropertyCaps &= ~(UhtPropertyCaps.CanBeContainerKey);
 			UpdateCaps();
 
 			ValueProperty.SourceName = SourceName;
 			ValueProperty.EngineName = EngineName;
-			ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToOptionalInner;
+			ValueProperty.PropertyFlags = (ValueProperty.PropertyFlags & EPropertyFlags.PropagateKeepInInner) | (PropertyFlags & EPropertyFlags.PropagateToOptionalInner);
 // AS FIX(LV): Angelscript-specific property flags
 			ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
 // END AS FIX
@@ -70,7 +70,7 @@ namespace EpicGames.UHT.Types
 				case UhtResolvePhase.Final:
 					PropertyFlags |= ResolveAndReturnNewFlags(ValueProperty, phase);
 					MetaData.Add(ValueProperty.MetaData);
-					ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToOptionalInner;
+					ValueProperty.PropertyFlags = (ValueProperty.PropertyFlags & EPropertyFlags.PropagateKeepInInner) | (PropertyFlags & EPropertyFlags.PropagateToOptionalInner);
 // AS FIX(LV): Angelscript-specific property flags
 					ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
 // END AS FIX
@@ -123,17 +123,16 @@ namespace EpicGames.UHT.Types
 					break;
 
 				case UhtPropertyTextType.FunctionThunkParameterArgType:
-					builder.AppendFunctionThunkParameterArrayType(ValueProperty);
+					builder.AppendFunctionThunkParameterArrayType(ValueProperty, true);
+					break;
+
+				case UhtPropertyTextType.VerseMangledType:
+					builder.Append('?');
+					builder.AppendPropertyVerseMangledType(ValueProperty);
 					break;
 
 				default:
-					builder.Append("TOptional<").AppendPropertyText(ValueProperty, textType, true);
-					if (builder[^1] == '>')
-					{
-						// if our internal property type is a template class, add a space between the closing brackets b/c VS.NET cannot parse this correctly
-						builder.Append(' ');
-					}
-					builder.Append('>');
+					builder.Append("TOptional<").AppendPropertyText(ValueProperty, textType, true).Append('>');
 					break;
 			}
 			return builder;
@@ -238,23 +237,26 @@ namespace EpicGames.UHT.Types
 		#region Keyword
 		[UhtPropertyType(Keyword = "TOptional")]
 		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
-		private static UhtProperty? OptionalProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken)
+		private static UhtProperty? OptionalProperty(UhtPropertyResolveArgs args)
 		{
+			UhtPropertySettings propertySettings = args.PropertySettings;
+			IUhtTokenReader tokenReader = args.TokenReader;
+
 			using UhtMessageContext tokenContext = new("TOptional");
-			if (!tokenReader.SkipExpectedType(matchedToken.Value, propertySettings.PropertyCategory == UhtPropertyCategory.Member))
+			if (!args.SkipExpectedType())
 			{
 				return null;
 			}
 			tokenReader.Require('<');
 
 			// Parse the value type
-			UhtProperty? value = UhtPropertyParser.ParseTemplateParam(resolvePhase, propertySettings, propertySettings.SourceName, tokenReader);
+			UhtProperty? value = args.ParseTemplateParam(propertySettings.SourceName);
 			if (value == null)
 			{
 				return null;
 			}
 
-			if (!value.PropertyCaps.HasAnyFlags(UhtPropertyCaps.CanBeContainerValue))
+			if (!value.PropertyCaps.HasAnyFlags(UhtPropertyCaps.CanBeOptionalValue))
 			{
 				tokenReader.LogError($"The type \'{value.GetUserFacingDecl()}\' can not be used as a value in a TOptional");
 			}

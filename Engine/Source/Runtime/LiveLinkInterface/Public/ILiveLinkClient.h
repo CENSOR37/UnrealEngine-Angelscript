@@ -12,6 +12,8 @@
 #include "Templates/SubclassOf.h"
 #include "ILiveLinkClient.generated.h"
 
+#define UE_API LIVELINKINTERFACE_API
+
 
 class ILiveLinkSource;
 class ULiveLinkRole;
@@ -21,7 +23,7 @@ class ULiveLinkSourceSettings;
 
 
 /** Describes the state of a live link subject */
-UENUM()
+UENUM(BlueprintType)
 enum class ELiveLinkSubjectState : uint8
 {
 	/** The input is connected. */
@@ -32,6 +34,8 @@ enum class ELiveLinkSubjectState : uint8
 	Disconnected,
 	/** The subject is invalid or disabled */
 	InvalidOrDisabled,
+	/** The subject is currently paused. */
+	Paused,
 	/** The state of the subject is unknown. e.g. It cannot be queried */
 	Unknown
 };
@@ -44,86 +48,7 @@ DECLARE_TS_MULTICAST_DELEGATE_OneParam(FOnLiveLinkSubjectFrameDataReceived, cons
 DECLARE_TS_MULTICAST_DELEGATE_ThreeParams(FOnLiveLinkSubjectStaticDataAdded, FLiveLinkSubjectKey /*InSubjectKey*/, TSubclassOf<ULiveLinkRole> /*SubjectRole*/, const FLiveLinkStaticDataStruct& /*InStaticData*/)
 DECLARE_TS_MULTICAST_DELEGATE_ThreeParams(FOnLiveLinkSubjectFrameDataAdded, FLiveLinkSubjectKey /*InSubjectKey*/, TSubclassOf<ULiveLinkRole> /*SubjectRole*/, const FLiveLinkFrameDataStruct& /*InFrameData*/)
 DECLARE_TS_MULTICAST_DELEGATE_FiveParams(FOnLiveLinkSubjectEvaluated, FLiveLinkSubjectKey /*InSubjectKey*/, TSubclassOf<ULiveLinkRole> /*RequestedRole*/, const FLiveLinkTime& /*RequestedTime*/, bool /*bResult*/, const FLiveLinkTime& /*EvaluatedFrameTime*/)
-
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-class ILiveLinkClient_Base_DEPRECATED : public IModularFeature
-{
-public:
-	UE_DEPRECATED(4.23, "ILiveLinkClient::PushSubjectSkeleton is deprecated. Please use ILiveLinkClient::PushSubjectStaticData with the proper LiveLinkRole's static data structure instead!")
-	virtual void PushSubjectSkeleton(FGuid SourceGuid, FName SubjectName, const FLiveLinkRefSkeleton& RefSkeleton) {}
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::PushSubjectData is deprecated. Please use ILiveLinkClient::PushSubjectFrameData with the proper LiveLinkRole's frame data structure instead!")
-	virtual void PushSubjectData(FGuid SourceGuid, FName SubjectName, const FLiveLinkFrameData& FrameData) {}
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::ClearSubject is deprecated. Please use ILiveLinkClient::RemoveSubject instead!")
-	virtual void ClearSubject(FName SubjectName) {}
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::GetSubjectNames is deprecated. Please use ILiveLinkClient::GetSubjects instead!")
-	virtual void GetSubjectNames(TArray<FName>& SubjectNames) {}
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::GetActiveSubjects is deprecated. Please use ILiveLinkClient::GetSubjects instead!")
-	virtual TArray<FLiveLinkSubjectKey> GetActiveSubjects() { return TArray<FLiveLinkSubjectKey>(); }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::GetSubjectData is deprecated. Please use ILiveLinkClient::EvaluateFrame with the desired LiveLinkRole instead!")
-	virtual const FLiveLinkSubjectFrame* GetSubjectData(FName SubjectName) { return nullptr; }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::GetSubjectDataAtWorldTime is deprecated. Please use ILiveLinkClient::EvaluateFrameAtWorldTime with the desired LiveLinkRole instead!")
-	virtual const FLiveLinkSubjectFrame* GetSubjectDataAtWorldTime(FName SubjectName, double WorldTime) { return nullptr; }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::GetSubjectDataAtSceneTime is deprecated. Please use ILiveLinkClient::EvaluateFrameAtSceneTime with the desired LiveLinkRole instead!")
-	virtual const FLiveLinkSubjectFrame* GetSubjectDataAtSceneTime(FName SubjectName, const FTimecode& SceneTime) { return nullptr; }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::GetSubjectRawFrames is deprecated. It is no longer supported.")
-	virtual const TArray<FLiveLinkFrame>* GetSubjectRawFrames(FName SubjectName) { return nullptr; }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::ClearSubjectsFrames is deprecated. Please use ILiveLinkClient::ClearSubjectsFrames_AnyThread with the desired LiveLinkRole instead!")
-	virtual void ClearSubjectsFrames(FName SubjectName) {}
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::ClearAllSubjectsFrames is deprecated. Please use ILiveLinkClient::ClearAllSubjectsFrames_AnyThread with the desired LiveLinkRole instead!")
-	virtual void ClearAllSubjectsFrames() {}
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::GetSaveFrames is deprecated. Please register using RegisterForSubjectFrames to start receiving subject frames instead!")
-	virtual bool GetSaveFrames() const { return false; }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::SetSaveFrames is deprecated. Please register using RegisterForSubjectFrames to start receiving subject frames instead!")
-	virtual bool SetSaveFrames(bool InSave) { return false; }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::StartRecordingLiveLink is deprecated. Please register using RegisterForSubjectFrames to start receiving subject frames instead!")
-	virtual FGuid StartRecordingLiveLink(const TArray<FName>& SubjectNames) { return FGuid(); }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::StartRecordingLiveLink is deprecated. Please register using RegisterForSubjectFrames to start receiving subject frames instead!")
-	virtual FGuid StartRecordingLiveLink(const FName& SubjectName) { return FGuid(); }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::StopRecordingLiveLinkData is deprecated. Please unregister using UnregisterSubjectFramesHandle to stop receiving subject frames instead!")
-	virtual void StopRecordingLiveLinkData(const FGuid &InGuid, const TArray<FName>& SubjectNames) {}
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::StopRecordingLiveLinkData is deprecated. Please unregister using UnregisterSubjectFramesHandle to stop receiving subject frames instead!")
-	virtual void StopRecordingLiveLinkData(const FGuid &InGuid, const FName& SubjectName) {}
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::GetAndFreeLastRecordedFrames is deprecated. Please register using RegisterForSubjectFrames to receive subject frames instead!")
-	virtual void GetAndFreeLastRecordedFrames(const FGuid& InHandlerGuid, FName SubjectName, TArray<FLiveLinkFrame> &OutFrames) {}
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::RegisterSubjectsChangedHandle is deprecated. Please register using OnLiveLinkSubjectAdded and OnLiveLinkSubjectRemoved instead!")
-	virtual FDelegateHandle RegisterSubjectsChangedHandle(const FSimpleMulticastDelegate::FDelegate& SubjectsChanged) { return FDelegateHandle(); }
-
-	UE_DEPRECATED(4.23, "ILiveLinkClient::UnregisterSubjectsChangedHandle is deprecated. Please unregister using OnLiveLinkSubjectAdded and OnLiveLinkSubjectRemoved instead!")
-	virtual void UnregisterSubjectsChangedHandle(FDelegateHandle Handle) {}
-
-	UE_DEPRECATED(5.0, "ILiveLinkClient::GetSubjectRole is deprecated. Please use GetSubjectRole_AnyThread instead!")
-	virtual TSubclassOf<ULiveLinkRole> GetSubjectRole(const FLiveLinkSubjectKey& SubjectKey) const = 0;
-
-	UE_DEPRECATED(5.0, "ILiveLinkClient::GetSubjectRole is deprecated. Please use GetSubjectRole_AnyThread instead!")
-	virtual TSubclassOf<ULiveLinkRole> GetSubjectRole(FLiveLinkSubjectName SubjectName) const = 0;
-
-	UE_DEPRECATED(5.0, "ILiveLinkClient::DoesSubjectSupportsRole is deprecated. Please use DoesSubjectSupportsRole_AnyThread instead!")
-	virtual bool DoesSubjectSupportsRole(const FLiveLinkSubjectKey& SubjectKey, TSubclassOf<ULiveLinkRole> SupportedRole) const = 0;
-
-	UE_DEPRECATED(5.0, "ILiveLinkClient::DoesSubjectSupportsRole is deprecated. Please use DoesSubjectSupportsRole_AnyThread instead!")
-	virtual bool DoesSubjectSupportsRole(FLiveLinkSubjectName SubjectName, TSubclassOf<ULiveLinkRole> SupportedRole) const = 0;
-
-};
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+DECLARE_TS_MULTICAST_DELEGATE_TwoParams(FOnLiveLinkSubjectStateChanged, FLiveLinkSubjectKey /*InSubjectKey*/, ELiveLinkSubjectState /*NewState*/);
 
 
 /**
@@ -132,14 +57,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
  * Pushing and evaluating data can be executed on any thread. The other functions must be executed on the Game Thread.
  * Subject may shared name between sources, but only 1 of those subjects may be enabled.
  */
-class LIVELINKINTERFACE_API ILiveLinkClient : public ILiveLinkClient_Base_DEPRECATED
+class ILiveLinkClient : public IModularFeature
 {
 public:
 	static const int32 LIVELINK_VERSION = 2;
 
 	virtual ~ILiveLinkClient() {}
 
-	static FName ModularFeatureName;
+	static UE_API FName ModularFeatureName;
 
 	/** Add a new live link source to the client */
 	virtual FGuid AddSource(TSharedPtr<ILiveLinkSource> Source) = 0;
@@ -182,6 +107,9 @@ public:
 	/** Get the status of a source */
 	virtual FText GetSourceStatus(FGuid EntryGuid) const = 0;
 
+	/** Get the tooltip of a source */
+	virtual FText GetSourceToolTip(FGuid EntryGuid) const = 0;
+
 	/** Get the machine name of the source. */
 	virtual FText GetSourceMachineName(FGuid EntryGuid) const = 0;
 
@@ -205,6 +133,12 @@ public:
 
 	/** Clear the subject from the specific source */
 	virtual void RemoveSubject_AnyThread(const FLiveLinkSubjectKey& SubjectName) = 0;
+
+	/** Pause a subject. It will keep its subject snapshot until it's unpaused. */
+	virtual void PauseSubject_AnyThread(FLiveLinkSubjectName SubjectName) = 0;
+
+	/** Unpause a subject, resuming its normal operation. */
+	virtual void UnpauseSubject_AnyThread(FLiveLinkSubjectName SubjectName) = 0;
 
 	/** Clear the stored frames associated with the enabled subject */
 	virtual void ClearSubjectsFrames_AnyThread(FLiveLinkSubjectName SubjectName) = 0;
@@ -387,6 +321,9 @@ public:
 	/** Notify when a subject has been removed */
 	virtual FOnLiveLinkSubjectChangedDelegate& OnLiveLinkSubjectRemoved() = 0;
 
+	/** Notify when a subject's state has changed. */
+	virtual FOnLiveLinkSubjectStateChanged& OnLiveLinkSubjectStateChanged() = 0;
+
 #if WITH_EDITOR
 	/** Notify the debug interface when a subject has been evaluated. Only available in editor and used for debugging purpose. */
 	virtual FOnLiveLinkSubjectEvaluated& OnLiveLinkSubjectEvaluated() = 0;
@@ -414,3 +351,5 @@ public:
 	virtual void UnregisterSubjectFramesHandle(FLiveLinkSubjectName SubjectName, FDelegateHandle StaticDataAddedHandle, FDelegateHandle FrameDataAddedHandle) = 0;
 
 };
+
+#undef UE_API

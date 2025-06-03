@@ -38,6 +38,16 @@ static TAutoConsoleVariable<bool> CVarDetailsPanelEnableCardLayout(
 	TEXT("Specifies whether the card layout is in effect for the Details View."),
 	ECVF_Default);
 
+namespace UE::PropertyEditor
+{
+	bool GPanelResolveInstanceDataObjectsDefault = false;
+	static FAutoConsoleVariableRef CVarDetailsPanelResolveInstanceDataObjectsDefault(
+	TEXT("DetailsPanel.ResolveInstanceDataObjects.Default"),
+		GPanelResolveInstanceDataObjectsDefault,
+		TEXT("Default value for the ResolveInstanceDataObjects DetailsView init parameter if not specified.  Will only apply to newly created details panels"),
+		ECVF_Default);
+}
+
 SDetailsView::~SDetailsView()
 {
 	const FRootPropertyNodeList& RootNodes = GetRootNodes();
@@ -449,12 +459,13 @@ void SDetailsView::Construct(const FArguments& InArgs, const FDetailsViewArgs& I
 			]
 		]
 		+ SOverlay::Slot()
-		.HAlign(HAlign_Center)
+		.HAlign(HAlign_Fill)
 		.Padding(2.0f, 24.0f, 2.0f, 2.0f)
 		[
 			SNew(STextBlock)
-			.Text(LOCTEXT("AllItemsFiltered", "All results have been filtered. Try changing your active filters above."))
+			.Text(LOCTEXT("AllItemsFiltered", "All results have been filtered.\nTry changing your active filters above."))
 			.AutoWrapText(true)
+			.Justification(ETextJustify::Center)
 			.Visibility_Lambda([this]() { return ((this->GetFilterBoxVisibility() == EVisibility::Visible) && !this->CurrentFilter.IsEmptyFilter() && RootTreeNodes.Num() == 0) ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
 		]
 		+ SOverlay::Slot()
@@ -462,6 +473,15 @@ void SDetailsView::Construct(const FArguments& InArgs, const FDetailsViewArgs& I
 			SNew(SImage)
 			.Image(FAppStyle::GetBrush("Searching.SearchActiveBorder"))
 			.Visibility_Lambda([this]() { return (this->GetFilterBoxVisibility() == EVisibility::Visible) && this->HasActiveSearch() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+		]
+		+ SOverlay::Slot()
+		[
+			SAssignNew(ExternalOverlayContainer, SBox)
+			.Visibility(DisplayManager.IsValid() && DisplayManager->SupportsDetailTreeOverlay() ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed)
+			.Content()
+			[
+				DisplayManager.IsValid() && DisplayManager->SupportsDetailTreeOverlay() ? DisplayManager->ConstructDetailTreeOverlay() : SNullWidget::NullWidget
+			]
 		]
 	];
 
@@ -968,19 +988,6 @@ void SDetailsView::PreSetObject(int32 InNewNumObjects)
 	SelectedObjects.Empty();
 }
 
-
-void SDetailsView::GetExpansionState(UStruct* BaseStruct, FStringPrefixTree& OutPrefixTree) const
-{
-	//while a valid class, and we're either the same as the base class (for multiple actors being selected and base class is AActor) OR we're not down to AActor yet)
-	TArray<FString> DetailPropertyExpansionStrings;
-	for (UStruct* Struct = BaseStruct; Struct && ((BaseStruct == Struct) || (Struct != AActor::StaticClass())); Struct = Struct->GetSuperStruct())
-	{
-		GConfig->GetSingleLineArray(TEXT("DetailPropertyExpansion"), *Struct->GetName(), DetailPropertyExpansionStrings, GEditorPerProjectIni);
-	}
-
-	OutPrefixTree.InsertAll(DetailPropertyExpansionStrings);
-}
-
 /** Called at the end of SetObjectArray after we change the objects being observed */
 void SDetailsView::PostSetObject(const TArray<FDetailsViewObjectRoot>& Roots)
 {
@@ -1026,10 +1033,15 @@ void SDetailsView::PostSetObject(const TArray<FDetailsViewObjectRoot>& Roots)
 	InitParams.ArrayOffset = 0;
 	InitParams.ArrayIndex = INDEX_NONE;
 	InitParams.bAllowChildren = true;
+	if (DisplayManager && DisplayManager->OverrideCreateCategoryNodes().IsSet())
+	{
+		InitParams.bCreateCategoryNodes = DisplayManager->OverrideCreateCategoryNodes().GetValue();
+	}
 	InitParams.bForceHiddenPropertyVisibility = 
 		FPropertySettings::Get().ShowHiddenProperties() || 
 		bShowHiddenPropertiesWhilePlaying ||
 		DetailsViewArgs.bForceHiddenPropertyVisibility;
+	InitParams.bResolveInstanceDataObjects = DetailsViewArgs.bResolveInstanceDataObjects.Get(UE::PropertyEditor::GPanelResolveInstanceDataObjectsDefault);
 
 	switch ( DetailsViewArgs.DefaultsOnlyVisibility )
 	{
@@ -1053,39 +1065,7 @@ void SDetailsView::PostSetObject(const TArray<FDetailsViewObjectRoot>& Roots)
 		RootPropertyNode->InitNode( InitParams );
 	}
 
-	// Restore expanded items is called twice. The first time handles the existing property nodes,
-	// and second time after handling property customization as it might add new items that need to be expanded too.
-
-	// Collect the expansion states here, since the first call to RestoreAllExpandedItems() might overwrite the values and that may prevent some customization expansions to be saved.
-	TMap<UStruct*, FStringPrefixTree> ExpansionStates;
-	for (TSharedPtr<FComplexPropertyNode>& RootPropertyNode : GetRootNodes())
-	{
-		check(RootPropertyNode.IsValid());
-		UStruct* BaseStruct = RootPropertyNode->FindComplexParent()->GetBaseStructure();
-		FStringPrefixTree& PrefixTree = ExpansionStates.Add(BaseStruct);
-		GetExpansionState(BaseStruct, PrefixTree);
-	}
-
-	for (FDetailLayoutData& LayoutData : DetailLayouts)
-	{
-		FRootPropertyNodeList& ExternalRootPropertyNodes = LayoutData.DetailLayout->GetExternalRootPropertyNodes();
-		for (TSharedPtr<FComplexPropertyNode>& ExternalRootPropertyNode : ExternalRootPropertyNodes)
-		{
-			check(ExternalRootPropertyNode.IsValid());
-			UStruct* BaseStruct = ExternalRootPropertyNode->FindComplexParent()->GetBaseStructure();
-			FStringPrefixTree& PrefixTree = ExpansionStates.Add(BaseStruct);
-			GetExpansionState(BaseStruct, PrefixTree);
-		}
-	}
-
-	// Restore existing nodes
-	RestoreAllExpandedItems(&ExpansionStates);
-
-	UpdatePropertyMaps();
-
-	// Restore nodes generated by property customization
-	RestoreAllExpandedItems(&ExpansionStates);
-
+	UpdatePropertyMapsWithItemExpansions();
 	UpdateFilteredDetails();
 }
 
@@ -1593,6 +1573,7 @@ const FDetailsViewStyleKey& SDetailsView::GetStyleKey()
 
 void SDetailsView::RefreshDisplayManager()
 {
+	TSharedPtr<FDetailsDisplayManager> OldDisplayManager = DisplayManager;
 	if (ObjectFilter.IsValid())
 	{
 		DisplayManager = ObjectFilter->GetDisplayManager();
@@ -1600,6 +1581,19 @@ void SDetailsView::RefreshDisplayManager()
 	if (!DisplayManager.IsValid())
 	{
 		DisplayManager = MakeShared<FDetailsDisplayManager>();
+	}
+	if (OldDisplayManager != DisplayManager && ExternalOverlayContainer.IsValid())
+	{
+		if (DisplayManager->SupportsDetailTreeOverlay())
+		{
+			ExternalOverlayContainer->SetVisibility(EVisibility::SelfHitTestInvisible);
+			ExternalOverlayContainer->SetContent(DisplayManager->ConstructDetailTreeOverlay());
+		}
+		else
+		{
+			ExternalOverlayContainer->SetVisibility(EVisibility::Collapsed);
+			ExternalOverlayContainer->SetContent(SNullWidget::NullWidget);
+		}
 	}
 }
 

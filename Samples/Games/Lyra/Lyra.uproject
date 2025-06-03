@@ -205,6 +205,11 @@
 			]
 		},
 		{
+			"Name": "EOSReservedHooks",
+			"Enabled": true,
+			"Optional": true
+		},
+		{
 			"Name": "OnlineSubsystemEOS",
 			"Enabled": true
 		},
@@ -222,6 +227,10 @@
 		},
 		{
 			"Name": "OnlineSubsystemSteam",
+			"Enabled": true
+		},
+		{
+			"Name": "SocketSubsystemSteamIP",
 			"Enabled": true
 		},
 		{
@@ -270,11 +279,17 @@
 		},
 		{
 			"Name": "MovieRenderPipeline",
-			"Enabled": true
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
 		},
 		{
 			"Name": "MoviePipelineMaskRenderPass",
-			"Enabled": true
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
 		},
 		{
 			"Name": "AssetSearch",
@@ -346,6 +361,14 @@
 		},
 		{
 			"Name": "RuntimeTests",
+			"Enabled": true
+		},
+		{
+			"Name": "AutomatedPerfTesting",
+			"Enabled": true
+		},
+		{
+			"Name": "Reflex",
 			"Enabled": true
 		}
 	]

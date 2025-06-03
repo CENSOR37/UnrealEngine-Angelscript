@@ -16,11 +16,19 @@
 #include "Templates/UnrealTypeTraits.h"
 #include "UObject/Class.h"
 #include "UObject/ObjectMacros.h"
+#include "IMovieSceneRetimingInterface.h"
 
 #include "MovieSceneChannelData.generated.h"
 
 struct FFrameRate;
 struct FKeyDataOptimizationParams;
+
+namespace UE::MovieScene
+{
+	template<typename ValueType>
+	void OnRemapChannelKeyTime(const FMovieSceneChannel* Channel, const IRetimingInterface& Retimer, FFrameNumber PreviousTime, FFrameNumber CurrentTime, ValueType& InOutValue)
+	{}
+}
 
 /** A map of key handles that is copyable, but does not copy data on copy */
 USTRUCT()
@@ -164,6 +172,7 @@ struct FMovieSceneChannelData
 	 * @param SourceRate      The frame rate the channel is currently in
 	 * @param DestinationRate The new frame rate to convert the channel to
 	 */
+	UE_DEPRECATED(5.6, "Please use RemapTimes")
 	MOVIESCENE_API void ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate);
 
 	/**
@@ -326,8 +335,31 @@ struct TMovieSceneChannelData : FMovieSceneChannelData
 	 * @param NewTime        The time to move the key to
 	 * @return The index of the key in its new position
 	 */
-	int32 MoveKey(int32 KeyIndex, FFrameNumber NewTime)
+
+	int32 MoveKey(int32 KeyIndex, FFrameNumber NewTime, bool bRemoveDuplicateKeys = false)
 	{
+		if (bRemoveDuplicateKeys)
+		{
+			FKeyHandle KeyHandle = GetHandle(KeyIndex);
+
+			TArray<FKeyHandle> KeysToRemove;
+			TArray<FFrameNumber> DummyTimes;
+			GetKeys(TRange<FFrameNumber>(NewTime, NewTime), &DummyTimes, &KeysToRemove);
+			KeysToRemove.Remove(KeyHandle);
+
+			if (KeysToRemove.Num() > 0)
+			{
+				DeleteKeys(KeysToRemove);
+			}
+
+			KeyIndex = GetIndex(KeyHandle);
+		}
+
+		if (KeyIndex == INDEX_NONE)
+		{
+			return KeyIndex;
+		}
+
 		int32 NewIndex = MoveKeyInternal(KeyIndex, NewTime);
 		if (NewIndex != KeyIndex)
 		{
@@ -337,6 +369,7 @@ struct TMovieSceneChannelData : FMovieSceneChannelData
 			Values->RemoveAt(KeyIndex, EAllowShrinking::No);
 			Values->Insert(OldValue, NewIndex);
 		}
+
 		return NewIndex;
 	}
 
@@ -350,6 +383,83 @@ struct TMovieSceneChannelData : FMovieSceneChannelData
 	int32 SetKeyTime(int32 KeyIndex, FFrameNumber InNewTime)
 	{
 		return MoveKey(KeyIndex, InNewTime);
+	}
+
+
+
+	/**
+	 * Remap the times of all the keys in this channel using an abstract retimer
+	 *
+	 * @param Retimer         Custom retimer object that can convert from an old time to a new time
+	 */
+	void RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer)
+	{
+		using namespace UE::MovieScene;
+
+		const int32 Num = Times->Num();
+		if (Num == 0)
+		{
+			return;
+		}
+
+		bool bIsSorted = true;
+		{
+			int32 Index = 0;
+
+			// Remap the first time
+			{
+				FFrameNumber& NewTime  = (*Times)[Index];
+				FFrameNumber  OldTime  = NewTime;
+
+				NewTime = Retimer.RemapTime(OldTime);
+				OnRemapChannelKeyTime(OwningChannel, Retimer, OldTime, NewTime, (*Values)[Index]);
+			}
+			++Index;
+
+			// Remap others keeping track of whether we need resorting
+			for ( ; Index < Num; ++Index)
+			{
+				FFrameNumber& NewTime  = (*Times)[Index];
+				FFrameNumber  OldTime  = NewTime;
+				FFrameNumber  Previous = (*Times)[Index-1];
+
+				NewTime = Retimer.RemapTime(OldTime);
+				bIsSorted &= NewTime >= Previous;
+
+				OnRemapChannelKeyTime(OwningChannel, Retimer, OldTime, NewTime, (*Values)[Index]);
+			}
+		}
+
+		if (!bIsSorted)
+		{
+			// Have to re-sort all the keys...
+			TArray<int32, TInlineAllocator<128>> Indices;
+			for (int32 Index = 0; Index < Num; ++Index)
+			{
+				Indices.Add(Index);
+			}
+
+			Algo::Sort(Indices, [this](int32 A, int32 B){
+				return (*Times)[A] < (*Times)[B];
+			});
+
+			for (int32 Index = 0; Index < Num; ++Index)
+			{
+				KeyHandles->MoveHandle(Index, Indices[Index]);
+			}
+
+			// Move all the keys by repeatedly swapping until we get the correct index
+			for (int32 Index = 0; Index < Num; ++Index)
+			{
+				while (Indices[Index] != Index)
+				{
+					const int32 DestIndex = Indices[Index];
+					Swap((*Times)[Index], (*Times)[DestIndex]);
+					Swap((*Values)[Index], (*Values)[DestIndex]);
+					Swap(Indices[Index], Indices[DestIndex]);
+				}
+			}
+		}
 	}
 
 	/**
@@ -396,6 +506,66 @@ struct TMovieSceneChannelData : FMovieSceneChannelData
 		}
 
 		return GetHandle(ExistingKey);
+	}
+
+	/**
+	 * Updates keys with these times in the channel. Will add or insert any missing keys, and replace values of existing keys.
+	 * This assumes that the InTimes array is sorted, as it performs a tape merge to efficiently update the keys.
+	 * 
+	 * @param InTimes Times to update
+	 * @param InValues Values to update
+	 */
+	void UpdateOrAddKeys(const TArrayView<const FFrameNumber> InTimes, const TArrayView<ValueType> InValues)
+	{
+		check(InTimes.Num() == InValues.Num());
+		const int32 UpdateNum = InTimes.Num();
+		int32 CurrIdx = 0;
+		int32 UpdateIdx = 0;
+
+		while (true)
+		{
+			if (UpdateIdx == UpdateNum)
+			{
+				// No more keys to insert
+				break;
+			}
+
+			if (CurrIdx == Times->Num())
+			{
+				// Append the rest of the keys to the end
+				Times->Append(InTimes.RightChop(UpdateIdx));
+				Values->Append(InValues.RightChop(UpdateIdx));
+				break;
+			}
+			if ((*Times)[CurrIdx] == InTimes[UpdateIdx])
+			{
+				// Replace value at the associated time
+				(*Values)[CurrIdx] = InValues[UpdateIdx];
+				CurrIdx++;
+				UpdateIdx++;
+				continue;
+			}
+			if ((*Times)[CurrIdx] > InTimes[UpdateIdx])
+			{
+				// Insert new time value pair
+				Times->Insert(InTimes[UpdateIdx], CurrIdx);
+				Values->Insert(InValues[UpdateIdx], CurrIdx);
+				CurrIdx++;
+				UpdateIdx++;
+				continue;
+			}
+			if ((*Times)[CurrIdx] < InTimes[UpdateIdx])
+			{
+				// Not found insertion slot yet
+				CurrIdx++;
+				continue;
+			}
+		}
+		KeyHandles->Reset();
+		for (int32 Index = 0; Index < Times->Num(); ++Index)
+		{
+			KeyHandles->AllocateHandle(Index);
+		}
 	}
 
 	/**

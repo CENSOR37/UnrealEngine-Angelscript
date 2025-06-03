@@ -4,9 +4,7 @@
 
 #include "Algo/AnyOf.h"
 #include "HAL/IConsoleManager.h"
-#include "NNEAttributeMap.h"
-#include "NNETensor.h"
-#include "NNETypes.h"
+#include "Helper/NNERuntimeRDGHelperTranspose.h"
 #include "NNEHlslShadersConvCS.h"
 #include "NNEHlslShadersConvMatmulCS.h"
 #include "NNEHlslShadersConvWinogradInputCS.h"
@@ -15,8 +13,10 @@
 #include "NNEHlslShadersConvWinogradWeightsCS.h"
 #include "NNEHlslShadersLog.h"
 #include "NNEHlslShadersTypeHelper.h"
-#include "NNERuntimeRDGHelperTranspose.h"
+#include "NNERuntimeRDGDataAttributeMap.h"
 #include "NNERuntimeRDGHlslHelper.h"
+#include "NNERuntimeRDGTensor.h"
+#include "NNETypes.h"
 
 namespace UE::NNERuntimeRDG::Private::Hlsl
 {
@@ -86,7 +86,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			using namespace UE::NNEHlslShaders::Internal;
 
@@ -115,7 +115,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		};
 
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
             using namespace UE::NNEHlslShaders::Internal;
 
@@ -573,7 +573,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 				return;
 
 			//Transpose from CwCiHwWw to HwWwCiCw
-			if (Internal::CPUHelper::Transpose::TransposePreparedData(*Weights, {2,3,1,0} ))
+			if (CPUHelper::Transpose::TransposePreparedData(*Weights, {2,3,1,0} ))
 			{
 				bAreWeightsTransposed = true;
 			}
@@ -587,18 +587,18 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		}
 	};
 
-	bool ValidateConvOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateConvOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddOptional(TEXT("auto_pad"), ENNEAttributeDataType::String);
-		AttributeValidator.AddOptional(TEXT("dilations"), ENNEAttributeDataType::Int32Array);
-		AttributeValidator.AddOptional(TEXT("group"), ENNEAttributeDataType::Int32);
-		AttributeValidator.AddOptional(TEXT("kernel_shape"), ENNEAttributeDataType::Int32Array); // idea: cross check input weight shape with this attribute if present
-		AttributeValidator.AddOptional(TEXT("pads"), ENNEAttributeDataType::Int32Array);
-		AttributeValidator.AddOptional(TEXT("strides"), ENNEAttributeDataType::Int32Array);
-		AttributeValidator.AddOptional(TEXT("__UE__WinogradPrecision"), ENNEAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("auto_pad"), ENNERuntimeRDGDataAttributeDataType::String);
+		AttributeValidator.AddOptional(TEXT("dilations"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
+		AttributeValidator.AddOptional(TEXT("group"), ENNERuntimeRDGDataAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("kernel_shape"), ENNERuntimeRDGDataAttributeDataType::Int32Array); // idea: cross check input weight shape with this attribute if present
+		AttributeValidator.AddOptional(TEXT("pads"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
+		AttributeValidator.AddOptional(TEXT("strides"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
+		AttributeValidator.AddOptional(TEXT("__UE__WinogradPrecision"), ENNERuntimeRDGDataAttributeDataType::Int32);
 
 		bIsValid &= AttributeValidator.Validate(AttributeMap);
 

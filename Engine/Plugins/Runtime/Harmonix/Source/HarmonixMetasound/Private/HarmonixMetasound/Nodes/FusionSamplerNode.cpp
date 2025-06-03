@@ -30,6 +30,7 @@ namespace HarmonixMetasound
 
 	namespace FusionSamplerNodePinNames
 	{
+		METASOUND_PARAM(MidiTrackNumber, "Track Number", "Track number (1 based). 0 will play all tracks (track-omni).")
 		METASOUND_PARAM(Lfo0DepthOverride, "LFO 0 Depth Override", "Overrides the patch's lfo0 depth setting if connected AND if the value is >= 0.")
 		METASOUND_PARAM(Lfo0FrequencyOverride, "LFO 0 Frequency Override", "Overrides the patch's lfo0 frequency setting if connected AND if the vaue is > 0.")
 		METASOUND_PARAM(Lfo1DepthOverride, "LFO 1 Depth Override", "Overrides the patch's lfo1 depth setting if connected AND if the value is >= 0..")
@@ -38,12 +39,13 @@ namespace HarmonixMetasound
 		METASOUND_PARAM(EnableMTFusion, "Multithreaded Rendering", "Turn on to allow Fusion rendering to be done across multiple tasks. NOTE: YOU MUST then connect this node's "
 		                                 "Audio Output AND Render Sync Output to a Fusion Synchronizer Node, and reference THAT NODE'S audio outputs elsewhere in the graph!")
 		METASOUND_PARAM(VoicePoolName, "Voice Pool Name", "The name of a specific voice pool for this node to use. Uses the default pool if the named pool does not exist, or if the name is \"None\"")
+		METASOUND_PARAM(UsePitchShifters, "Use Pitch Shifters", "Set whether to use pitch shifters. If Disabled, pitch shifting will be disabled, and voices that are set to \"Maintain Time\" won't play.")
 		METASOUND_PARAM(RenderSync, "Render Sync", "YOU MUST connect this AND this node's audio output to a Fusion Synchronizer Node if you have enabled Multithreaded Rendering for this node!")
 	}
 
 	bool bDisableMultithreadedRender = false;
 	FAutoConsoleVariableRef CVarMetaSoundProfileAllEnabled(
-		TEXT("au.Fusion.DisbaleThreadedRender"),
+		TEXT("au.Fusion.DisableThreadedRender"),
 		bDisableMultithreadedRender,
 		TEXT("Disable Multithreaded Rendering of Fusion Sampler Nodes."),
 		ECVF_Default);
@@ -74,24 +76,26 @@ namespace HarmonixMetasound
 			FBoolReadRef             InClockSpeedToPitch;
 			bool		             InMTRenderingEnable;
 			FString					 InVoicePoolName;
+			bool                     InUsePitchShifters;
 			EAudioBufferChannelLayout InOutputChannelLayout;
 
 			FConstructionArgs(const FBuildOperatorParams& InParams, EAudioBufferChannelLayout OutputChannelLayout)
 				: Params(InParams)
 				, InSettings(& InParams.OperatorSettings)
 				, InEnabled(InParams.InputData.GetOrCreateDefaultDataReadReference<bool>(METASOUND_GET_PARAM_NAME(CommonPinNames::Inputs::Enable), InParams.OperatorSettings))
-				, InMidiStream(InParams.InputData.GetOrConstructDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(CommonPinNames::Inputs::MidiStream)))
-				, InTrackNumber(InParams.InputData.GetOrCreateDefaultDataReadReference<int32>(METASOUND_GET_PARAM_NAME(CommonPinNames::Inputs::MidiTrackNumber), InParams.OperatorSettings))
+				, InMidiStream(InParams.InputData.GetOrCreateDefaultDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(CommonPinNames::Inputs::MidiStream), InParams.OperatorSettings))
+				, InTrackNumber(InParams.InputData.GetOrCreateDefaultDataReadReference<int32>(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::MidiTrackNumber), InParams.OperatorSettings))
 				, InTransposition(InParams.InputData.GetOrCreateDefaultDataReadReference<int32>(METASOUND_GET_PARAM_NAME(CommonPinNames::Inputs::Transposition), InParams.OperatorSettings))
 				, InLfo0RateOverride(InParams.InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::Lfo0FrequencyOverride), InParams.OperatorSettings))
 				, InLfo0DepthOverride(InParams.InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::Lfo0DepthOverride), InParams.OperatorSettings))
 				, InLfo1RateOverride(InParams.InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::Lfo1FrequencyOverride), InParams.OperatorSettings))
 				, InLfo1DepthOverride(InParams.InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::Lfo1DepthOverride), InParams.OperatorSettings))
 				, InFineTuneCents(InParams.InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::FineTuneCents), InParams.OperatorSettings))
-				, InPatch(InParams.InputData.GetOrConstructDataReadReference<FFusionPatchAsset>(METASOUND_GET_PARAM_NAME(CommonPinNames::Inputs::SynthPatch)))
+				, InPatch(InParams.InputData.GetOrCreateDefaultDataReadReference<FFusionPatchAsset>(METASOUND_GET_PARAM_NAME(CommonPinNames::Inputs::SynthPatch), InParams.OperatorSettings))
 				, InClockSpeedToPitch(InParams.InputData.GetOrCreateDefaultDataReadReference<bool>(METASOUND_GET_PARAM_NAME(CommonPinNames::Inputs::ClockSpeedToPitch), InParams.OperatorSettings))
 				, InMTRenderingEnable(InParams.InputData.GetOrCreateDefaultValue<bool>(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::EnableMTFusion), InParams.OperatorSettings))
 				, InVoicePoolName(InParams.InputData.GetOrCreateDefaultValue<FString>(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::VoicePoolName), InParams.OperatorSettings))
+			    , InUsePitchShifters(InParams.InputData.GetOrCreateDefaultValue<bool>(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::UsePitchShifters), InParams.OperatorSettings))
 				, InOutputChannelLayout(OutputChannelLayout)
 			{
 			}
@@ -104,7 +108,7 @@ namespace HarmonixMetasound
 			static const FInputVertexInterface InputInterface = FInputVertexInterface(
 				TInputDataVertex<bool>(METASOUND_GET_PARAM_NAME_AND_METADATA(Inputs::Enable), true),
 				TInputDataVertex<FMidiStream>(METASOUND_GET_PARAM_NAME_AND_METADATA(Inputs::MidiStream)),
-				TInputDataVertex<int32>(METASOUND_GET_PARAM_NAME_AND_METADATA(Inputs::MidiTrackNumber), 1),
+				TInputDataVertex<int32>(METASOUND_GET_PARAM_NAME_AND_METADATA(FusionSamplerNodePinNames::MidiTrackNumber), 1),
 				TInputDataVertex<int32>(METASOUND_GET_PARAM_NAME_AND_METADATA(Inputs::Transposition), 0),
 				TInputDataVertex<FFusionPatchAsset>(METASOUND_GET_PARAM_NAME_AND_METADATA(Inputs::SynthPatch)),
 				TInputDataVertex<float>(METASOUND_GET_PARAM_NAME_AND_METADATA(FusionSamplerNodePinNames::Lfo0FrequencyOverride), 0.0f),
@@ -114,14 +118,16 @@ namespace HarmonixMetasound
 				TInputDataVertex<float>(METASOUND_GET_PARAM_NAME_AND_METADATA(FusionSamplerNodePinNames::FineTuneCents), -1200.0f),
 				TInputDataVertex<bool>(METASOUND_GET_PARAM_NAME_AND_METADATA(Inputs::ClockSpeedToPitch), true),
 				TInputConstructorVertex<bool>(METASOUND_GET_PARAM_NAME_AND_METADATA_ADVANCED(FusionSamplerNodePinNames::EnableMTFusion), false),
-				TInputConstructorVertex<FString>(METASOUND_GET_PARAM_NAME_AND_METADATA_ADVANCED(FusionSamplerNodePinNames::VoicePoolName), FString(TEXT("")))
+				TInputConstructorVertex<FString>(METASOUND_GET_PARAM_NAME_AND_METADATA_ADVANCED(FusionSamplerNodePinNames::VoicePoolName), FString(TEXT(""))),
+				TInputConstructorVertex<bool>(METASOUND_GET_PARAM_NAME_AND_METADATA_ADVANCED(FusionSamplerNodePinNames::UsePitchShifters), false)
 			);
 
 			return InputInterface;
 		}
 
 		FFusionSamplerOperatorBase(const FConstructionArgs& Args)
-			: SyncLinkOutPin(FFusionSyncLinkWriteRef::CreateNew())
+			: FFusionSampler(Args.Params.OperatorSettings.GetSampleRate(), Args.InUsePitchShifters)
+		    , SyncLinkOutPin(FFusionSyncLinkWriteRef::CreateNew())
 			, EnableInPin(Args.InEnabled)
 			, MidiStreamInPin(Args.InMidiStream)
 			, TrackNumberInPin(Args.InTrackNumber)
@@ -135,6 +141,7 @@ namespace HarmonixMetasound
 			, ClockSpeedAffectsPitchInPin(Args.InClockSpeedToPitch)
 			, EnableMTRenderingInPin(Args.InMTRenderingEnable)
 			, VoicePoolName(Args.InVoicePoolName)
+			, UsePitchShifters(Args.InUsePitchShifters)
 			, OutputChannelLayout(Args.InOutputChannelLayout)
 		{
 			Reset(Args.Params);
@@ -158,7 +165,7 @@ namespace HarmonixMetasound
 			using namespace CommonPinNames;
 			InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Inputs::Enable), EnableInPin);
 			InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Inputs::MidiStream), MidiStreamInPin);
-			InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Inputs::MidiTrackNumber), TrackNumberInPin);
+			InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::MidiTrackNumber), TrackNumberInPin);
 			InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Inputs::Transposition), TranspositionInPin);
 			InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::Lfo0FrequencyOverride), Lfo0RateInPin);
 			InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::Lfo0DepthOverride), Lfo0DepthInPin);
@@ -169,7 +176,7 @@ namespace HarmonixMetasound
 			InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Inputs::ClockSpeedToPitch), ClockSpeedAffectsPitchInPin);
 			InVertexData.SetValue(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::EnableMTFusion), EnableMTRenderingInPin);
 			InVertexData.SetValue(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::VoicePoolName), VoicePoolName);
-
+			InVertexData.SetValue(METASOUND_GET_PARAM_NAME(FusionSamplerNodePinNames::UsePitchShifters), UsePitchShifters);
 			Init();
 		}
 
@@ -219,6 +226,7 @@ namespace HarmonixMetasound
 		FBoolReadRef ClockSpeedAffectsPitchInPin;
 		bool EnableMTRenderingInPin;
 		FString VoicePoolName;
+		const bool UsePitchShifters;
 
 		//** DATA
 		int32 FramesPerBlock = 0;
@@ -228,6 +236,8 @@ namespace HarmonixMetasound
 		int32 SliceIndex = 0;
 		EAudioBufferChannelLayout OutputChannelLayout = EAudioBufferChannelLayout::Mono;
 		Harmonix::Midi::Ops::FStuckNoteGuard StuckNoteGuard;
+
+		TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> MidiClock;
 
 		void SetPatchAndOverrides(FFusionPatchDataProxy::NodePtr NewPatch)
 		{
@@ -320,8 +330,6 @@ namespace HarmonixMetasound
 		}
 	};
 
-	template <int32 NUM_CHANNELS> class FFusionSamplerNode;
-
 	/**********************************************************************************************************
 	***********************************************************************************************************
 	* TEMPLATE FFusionSamplerOperator
@@ -368,7 +376,7 @@ namespace HarmonixMetasound
 			}
 			check (OutputChannelLayout != EAudioBufferChannelLayout::Raw);
 
-			const FFusionSamplerNode<NUM_CHANNELS>& PlayerNode = static_cast<const FFusionSamplerNode<NUM_CHANNELS>&>(InParams.Node);
+			const TNodeFacade<FFusionSamplerOperator<NUM_CHANNELS>>& PlayerNode = static_cast<const TNodeFacade<FFusionSamplerOperator<NUM_CHANNELS>>&>(InParams.Node);
 			FFusionSamplerOperatorBase::FConstructionArgs ConstructionArgs(InParams, OutputChannelLayout);
 			return MakeUnique<FFusionSamplerOperator<NUM_CHANNELS>>(ConstructionArgs);
 		}
@@ -512,28 +520,13 @@ namespace HarmonixMetasound
 
 	/**********************************************************************************************************
 	***********************************************************************************************************
-	* TEMPLATE FFusionSamplerNode
-	***********************************************************************************************************
-	*********************************************************************************************************/
-	template <int32 NUM_CHANNELS>
-	class FFusionSamplerNode : public FNodeFacade
-	{
-	public: 
-		FFusionSamplerNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FFusionSamplerOperator<NUM_CHANNELS>>())
-		{}
-		virtual ~FFusionSamplerNode() = default;
-	};
-
-	/**********************************************************************************************************
-	***********************************************************************************************************
 	* TEMPLATE FFusionSamplerOperator & FFusionSamplerNode EXPLICIT INSTANTIATIONS
 	***********************************************************************************************************
 	*********************************************************************************************************/
 	template class FFusionSamplerOperator<1>;
 	template class FFusionSamplerOperator<2>;
-	using FFusionSamplerNodeMono   = FFusionSamplerNode<1>;
-	using FFusionSamplerNodeStereo = FFusionSamplerNode<2>;
+	using FFusionSamplerNodeMono   = TNodeFacade<FFusionSamplerOperator<1>>;
+	using FFusionSamplerNodeStereo = TNodeFacade<FFusionSamplerOperator<2>>;
 	METASOUND_REGISTER_NODE(FFusionSamplerNodeMono)
 	METASOUND_REGISTER_NODE(FFusionSamplerNodeStereo)
 
@@ -580,7 +573,9 @@ namespace HarmonixMetasound
 		UpdatePatchOverrides();
 
 		SetRawTransposition(*TranspositionInPin);
-
+		
+		MidiClock = MidiStreamInPin->GetClock();
+		
 		if (EnableMTRenderingInPin && !bDisableMultithreadedRender)
 		{
 			SyncLinkOutPin->KickAsyncRender([this]()
@@ -619,9 +614,6 @@ namespace HarmonixMetasound
 		// create an iterator for midi events in the block
 		const TArray<FMidiStreamEvent>& MidiEvents = MidiStreamInPin->GetEventsInBlock();
 		auto MidiEventIterator = MidiEvents.begin();
-
-		// create an iterator for the midi clock 
-		const TSharedPtr<const FMidiClock, ESPMode::NotThreadSafe> MidiClock = MidiStreamInPin->GetClock();
 		
 		while (FramesRequired > 0)
 		{
@@ -630,8 +622,12 @@ namespace HarmonixMetasound
 				if ((*MidiEventIterator).BlockSampleFrameIndex <= CurrentBlockFrameIndex)
 				{
 					const FMidiMsg& MidiMessage = (*MidiEventIterator).MidiMessage;
-					if (MidiMessage.IsStd() && (*MidiEventIterator).TrackIndex == CurrentTrackNumber)
+					if (MidiMessage.IsStd() && (CurrentTrackNumber == 0 || (*MidiEventIterator).TrackIndex == CurrentTrackNumber))
 					{
+						// If using -1 for the track number to play all tracks, There's currently an issue
+						// With voice IDs that playing the same note and channel from the same source but with different tracks
+						// Will create the same ID. This means that notes with the same pitch and data will have the same ID,
+						// So they won't play as separate fusion voices.
 						HandleMidiMessage(
 							(*MidiEventIterator).GetVoiceId(),
 							MidiMessage.GetStdStatus(),
@@ -705,7 +701,7 @@ namespace HarmonixMetasound
 		while (MidiEventIterator != MidiEvents.end())
 		{
 			const FMidiMsg& MidiMessage = (*MidiEventIterator).MidiMessage;
-			if (MidiMessage.IsStd() && (*MidiEventIterator).TrackIndex == CurrentTrackNumber)
+			if (MidiMessage.IsStd() && (CurrentTrackNumber == 0 || (*MidiEventIterator).TrackIndex == CurrentTrackNumber))
 			{
 				HandleMidiMessage(
 					(*MidiEventIterator).GetVoiceId(),

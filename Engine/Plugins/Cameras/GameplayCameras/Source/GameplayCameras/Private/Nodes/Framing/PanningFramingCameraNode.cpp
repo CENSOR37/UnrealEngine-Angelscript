@@ -69,17 +69,24 @@ void FPanningFramingCameraNodeEvaluator::OnInitialize(const FCameraNodeEvaluator
 
 void FPanningFramingCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult)
 {
-	TOptional<FVector3d> OptTargetLocation = AcquireTargetLocation(Params, OutResult);
-	if (!OptTargetLocation.IsSet())
+	// If this is the first frame, we may want to help frame the targets dead-on.
+	if (Params.bIsFirstFrame)
 	{
-		return;
+		TOptional<FVector3d> ApproximatedWorldTarget = GetInitialDesiredWorldTarget(Params, OutResult);
+		if (ApproximatedWorldTarget.IsSet())
+		{
+			const FVector3d InitialDesiredAim = ApproximatedWorldTarget.GetValue() - OutResult.CameraPose.GetLocation();
+			if (!InitialDesiredAim.IsNearlyZero())
+			{
+				const FVector3d InitialPoseAim = OutResult.CameraPose.GetAimDir();
+				PanningRotation = InitialDesiredAim.Rotation() - InitialPoseAim.Rotation();
+			}
+		}
 	}
 
 	// Let the base class figure out all the screen-space framing stuff.
-	const FVector3d TargetLocation = OptTargetLocation.GetValue();
 	const FTransform3d LastShotTransform = BuildPanningShotTransform(OutResult.CameraPose);
-	UpdateFramingState(Params, OutResult, TargetLocation, LastShotTransform);
-	ComputeDesiredState(Params.DeltaTime);
+	UpdateFramingState(Params, OutResult, LastShotTransform);
 
 	// If we need to reframe the target this tick, figure out how much we need to rotate the camera
 	// to accomplish that.
@@ -88,8 +95,7 @@ void FPanningFramingCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams
 		FCameraPose LastShotPose(OutResult.CameraPose);
 		LastShotPose.SetTransform(LastShotTransform);
 
-		APlayerController* PlayerController = Params.EvaluationContext->GetPlayerController();
-		const float AspectRatio = FCameraPoseMath::GetEffectiveAspectRatio(LastShotPose, PlayerController);
+		const float AspectRatio = FCameraPoseMath::GetEffectiveAspectRatio(LastShotPose, Params.EvaluationContext);
 		const FCameraFieldsOfView FOVs(FCameraPoseMath::GetEffectiveFieldsOfView(LastShotPose, AspectRatio));
 
 		// Get yaw/pitch angles for where the target is currently at, and where we want it to be at.
@@ -117,6 +123,8 @@ void FPanningFramingCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams
 
 	const FTransform3d NewShotTransform = BuildPanningShotTransform(OutResult.CameraPose);
 	OutResult.CameraPose.SetTransform(NewShotTransform);
+
+	EndFramingUpdate(Params, OutResult);
 }
 
 FTransform3d FPanningFramingCameraNodeEvaluator::BuildPanningShotTransform(const FCameraPose& CameraPose) const

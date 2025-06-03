@@ -2,6 +2,7 @@
 
 #include "EvaluationVM/Tasks/DeadBlending.h"
 
+#include "Animation/AnimTrace.h"
 #include "EvaluationVM/EvaluationVM.h"
 #include "EvaluationVM/KeyframeState.h"
 
@@ -207,25 +208,25 @@ namespace UE::AnimNext::DeadBlending::Private
 
 #if UE_ANIM_NEXT_DEAD_BLENDING_ISPC
 		ispc::AnimNextDeadBlendingTransition(
-			(ispc::FVector4f*)BoneRotationDirections.GetData(),
-			(ispc::FVector*)Source.Translations.GetData(),
-			(ispc::FVector4*)Source.Rotations.GetData(),
-			(ispc::FVector*)Source.Scales3D.GetData(),
-			(ispc::FVector3f*)SourceBoneTranslationVelocities.GetData(),
-			(ispc::FVector3f*)SourceBoneRotationVelocities.GetData(),
-			(ispc::FVector3f*)SourceBoneScaleVelocities.GetData(),
-			(ispc::FVector3f*)SourceBoneTranslationDecayHalfLives.GetData(),
-			(ispc::FVector3f*)SourceBoneRotationDecayHalfLives.GetData(),
-			(ispc::FVector3f*)SourceBoneScaleDecayHalfLives.GetData(),
-			(ispc::FVector*)Dest.Translations.GetData(),
-			(ispc::FVector4*)Dest.Rotations.GetData(),
-			(ispc::FVector*)Dest.Scales3D.GetData(),
-			(ispc::FVector*)Curr.Translations.GetData(),
-			(ispc::FVector4*)Curr.Rotations.GetData(),
-			(ispc::FVector*)Curr.Scales3D.GetData(),
-			(ispc::FVector*)Prev.Translations.GetData(),
-			(ispc::FVector4*)Prev.Rotations.GetData(),
-			(ispc::FVector*)Prev.Scales3D.GetData(),
+			(float*)BoneRotationDirections.GetData(),
+			(double*)Source.Translations.GetData(),
+			(double*)Source.Rotations.GetData(),
+			(double*)Source.Scales3D.GetData(),
+			(float*)SourceBoneTranslationVelocities.GetData(),
+			(float*)SourceBoneRotationVelocities.GetData(),
+			(float*)SourceBoneScaleVelocities.GetData(),
+			(float*)SourceBoneTranslationDecayHalfLives.GetData(),
+			(float*)SourceBoneRotationDecayHalfLives.GetData(),
+			(float*)SourceBoneScaleDecayHalfLives.GetData(),
+			(double*)Dest.Translations.GetData(),
+			(double*)Dest.Rotations.GetData(),
+			(double*)Dest.Scales3D.GetData(),
+			(double*)Curr.Translations.GetData(),
+			(double*)Curr.Rotations.GetData(),
+			(double*)Curr.Scales3D.GetData(),
+			(double*)Prev.Translations.GetData(),
+			(double*)Prev.Rotations.GetData(),
+			(double*)Prev.Scales3D.GetData(),
 			LODBoneNum,
 			DeltaTime,
 			Parameters.ExtrapolationHalfLife,
@@ -257,9 +258,7 @@ namespace UE::AnimNext::DeadBlending::Private
 
 			const FVector TranslationDiff = SrcTranslationCurr - SrcTranslationPrev;
 
-			FQuat RotationDiff = SrcRotationCurr * SrcRotationPrev.Inverse();
-			RotationDiff.EnforceShortestArcWith(FQuat::Identity);
-
+			const FQuat RotationDiff = (SrcRotationCurr * SrcRotationPrev.Inverse()).GetShortestArcWith(FQuat::Identity);
 			const FVector ScaleDiff = Private::VectorDivMax(SrcScaleCurr, SrcScalePrev);
 
 			SourceBoneTranslationVelocities[LODBoneIdx] = (FVector3f)(TranslationDiff / DeltaTime).GetClampedToMaxSize(Parameters.MaximumTranslationVelocity);
@@ -274,9 +273,7 @@ namespace UE::AnimNext::DeadBlending::Private
 
 			const FVector TranslationSrcDstDiff = DstTranslation - SrcTranslationCurr;
 
-			FQuat RotationSrcDstDiff = DstRotation * SrcRotationCurr.Inverse();
-			RotationSrcDstDiff.EnforceShortestArcWith(FQuat::Identity);
-
+			const FQuat RotationSrcDstDiff = DstRotation * SrcRotationCurr.Inverse().GetShortestArcWith(FQuat::Identity);
 			const FVector ScaleSrcDstDiff = Private::VectorDivMax(DstScale, SrcScaleCurr);
 
 			SourceBoneTranslationDecayHalfLives[LODBoneIdx] = Private::ComputeDecayHalfLifeFromDiffAndVelocity(
@@ -323,19 +320,19 @@ namespace UE::AnimNext::DeadBlending::Private
 
 #if UE_ANIM_NEXT_DEAD_BLENDING_ISPC
 		ispc::AnimNextDeadBlendingTransitionStatic(
-			(ispc::FVector4f*)BoneRotationDirections.GetData(),
-			(ispc::FVector*)Source.Translations.GetData(),
-			(ispc::FVector4*)Source.Rotations.GetData(),
-			(ispc::FVector*)Source.Scales3D.GetData(),
-			(ispc::FVector3f*)SourceBoneTranslationVelocities.GetData(),
-			(ispc::FVector3f*)SourceBoneRotationVelocities.GetData(),
-			(ispc::FVector3f*)SourceBoneScaleVelocities.GetData(),
-			(ispc::FVector3f*)SourceBoneTranslationDecayHalfLives.GetData(),
-			(ispc::FVector3f*)SourceBoneRotationDecayHalfLives.GetData(),
-			(ispc::FVector3f*)SourceBoneScaleDecayHalfLives.GetData(),
-			(ispc::FVector*)Curr.Translations.GetData(),
-			(ispc::FVector4*)Curr.Rotations.GetData(),
-			(ispc::FVector*)Curr.Scales3D.GetData(),
+			(float*)BoneRotationDirections.GetData(),
+			(double*)Source.Translations.GetData(),
+			(double*)Source.Rotations.GetData(),
+			(double*)Source.Scales3D.GetData(),
+			(float*)SourceBoneTranslationVelocities.GetData(),
+			(float*)SourceBoneRotationVelocities.GetData(),
+			(float*)SourceBoneScaleVelocities.GetData(),
+			(float*)SourceBoneTranslationDecayHalfLives.GetData(),
+			(float*)SourceBoneRotationDecayHalfLives.GetData(),
+			(float*)SourceBoneScaleDecayHalfLives.GetData(),
+			(double*)Curr.Translations.GetData(),
+			(double*)Curr.Rotations.GetData(),
+			(double*)Curr.Scales3D.GetData(),
 			LODBoneNum,
 			Parameters.ExtrapolationHalfLifeMin);
 #else
@@ -388,19 +385,19 @@ namespace UE::AnimNext::DeadBlending::Private
 
 #if UE_ANIM_NEXT_DEAD_BLENDING_ISPC
 		ispc::AnimNextDeadBlendingApply(
-			(ispc::FVector*)Dest.Translations.GetData(),
-			(ispc::FVector4*)Dest.Rotations.GetData(),
-			(ispc::FVector*)Dest.Scales3D.GetData(),
-			(ispc::FVector4f*)BoneRotationDirections.GetData(),
-			(ispc::FVector*)Source.Translations.GetData(),
-			(ispc::FVector4*)Source.Rotations.GetData(),
-			(ispc::FVector*)Source.Scales3D.GetData(),
-			(ispc::FVector3f*)SourceBoneTranslationVelocities.GetData(),
-			(ispc::FVector3f*)SourceBoneRotationVelocities.GetData(),
-			(ispc::FVector3f*)SourceBoneScaleVelocities.GetData(),
-			(ispc::FVector3f*)SourceBoneTranslationDecayHalfLives.GetData(),
-			(ispc::FVector3f*)SourceBoneRotationDecayHalfLives.GetData(),
-			(ispc::FVector3f*)SourceBoneScaleDecayHalfLives.GetData(),
+			(double*)Dest.Translations.GetData(),
+			(double*)Dest.Rotations.GetData(),
+			(double*)Dest.Scales3D.GetData(),
+			(float*)BoneRotationDirections.GetData(),
+			(double*)Source.Translations.GetData(),
+			(double*)Source.Rotations.GetData(),
+			(double*)Source.Scales3D.GetData(),
+			(float*)SourceBoneTranslationVelocities.GetData(),
+			(float*)SourceBoneRotationVelocities.GetData(),
+			(float*)SourceBoneScaleVelocities.GetData(),
+			(float*)SourceBoneTranslationDecayHalfLives.GetData(),
+			(float*)SourceBoneRotationDecayHalfLives.GetData(),
+			(float*)SourceBoneScaleDecayHalfLives.GetData(),
 			LODBoneNum,
 			Alpha,
 			TimeSinceTransition);

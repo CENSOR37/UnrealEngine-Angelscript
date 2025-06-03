@@ -27,9 +27,26 @@ enum
 	MIN_ALIGNMENT = 8,
 };
 
+	
+/** 
+ * The global memory allocator.
+ * Most callers should use FMemory::Malloc instead of accessing GMalloc directly.
+ * FMemory wraps GMalloc but also provides low-level memory tracking and AutoRTFM support.
+ */
+namespace UE::Private
+{
+	CORE_API extern class FMalloc* GMalloc;
+}
 
-/** The global memory allocator. */
-CORE_API extern class FMalloc* GMalloc;
+/** 
+ * Un-namespaced GMalloc remains exposed for backwards compatibility.
+ * Most callers should use FMemory::Malloc instead of accessing GMalloc directly.
+ * FMemory wraps GMalloc but also provides low-level memory tracking and AutoRTFM support.
+ */
+UE_DEPRECATED(5.6, "Consider using FMemory::Malloc instead of accessing GMalloc directly.")
+CORE_API extern class FMalloc* const& GMalloc;
+
+/** Memory allocator pointer location when PLATFORM_USES_FIXED_GMalloc_CLASS is true. */
 CORE_API extern class FMalloc** GFixedMallocLocationPtr;
 
 /** Holds generic memory stats, internally implemented as a map. */
@@ -251,7 +268,17 @@ public:
 	/**
 	 * Returns the amount of free memory cached by the allocator that can be returned to the system in case of a memory shortage
 	 */
-	virtual uint64 GetFreeCachedMemorySize() const
+	virtual uint64 GetImmediatelyFreeableCachedMemorySize() const
+	{
+		return 0;
+	}
+
+	/**
+	 * Returns the amount of total free memory cached by the allocator.
+	 * This includes memory that can be returned to the system in case of a memory shortage, see GetImmediatelyFreeableCachedMemorySize()
+	 * as well as any memory that can't be returned back to the kernel, but can be used to satisfy some of the allocation requirements.
+	 */
+	virtual uint64 GetTotalFreeCachedMemorySize() const
 	{
 		return 0;
 	}

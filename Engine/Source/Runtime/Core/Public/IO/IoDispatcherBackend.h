@@ -2,13 +2,15 @@
 
 #pragma once
 
-#include "IO/IoContainers.h"
-#include "IO/IoOffsetLength.h"
 #include "IoDispatcher.h"
 #include "Async/InheritedContext.h"
 #include "Misc/Optional.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+
+// TODO: Internal headers should not be included
+#include "Runtime/Core/Internal/IO/IoContainers.h"
+#include "Runtime/Core/Internal/IO/IoOffsetLength.h"
 
 #define UE_IODISPATCHER_STATS_ENABLED (COUNTERSTRACE_ENABLED || CSV_PROFILER_STATS)
 
@@ -40,13 +42,32 @@ public:
 	/** Returns whether the request has been cancelled. */
 	bool IsCancelled() const
 	{
-		return bCancelled;
+		return LastBackendError == EIoErrorCode::Cancelled;
 	}
 
-	/** Mark the request as failed. */
+	/** Returns whether the request failed. */
+	bool IsFailed() const
+	{
+		return 
+			LastBackendError != EIoErrorCode::Ok &&
+			LastBackendError != EIoErrorCode::Cancelled;
+	}
+
+	/** Mark the request as failed (EIoErrorCode::ReadError). */
 	void SetFailed()
 	{
-		bFailed = true;
+		if (!IsCancelled())
+		{
+			LastBackendError = EIoErrorCode::ReadError;
+		}
+	}
+
+	void SetLastBackendError(EIoErrorCode InError)
+	{
+		if (!IsCancelled())
+		{
+			LastBackendError = InError;
+		}
 	}
 
 	/** Returns whether request has a valid buffer. */
@@ -110,8 +131,7 @@ private:
 	FIoReadCallback Callback;
 	TAtomic<uint32> RefCount{ 0 };
 	TAtomic<EIoErrorCode> ErrorCode{ EIoErrorCode::Unknown };
-	bool bCancelled = false;
-	bool bFailed = false;
+	EIoErrorCode LastBackendError = EIoErrorCode::Ok;
 };
 
 namespace UE::Private
@@ -134,7 +154,7 @@ struct FIoRequestListTraits
 
 } // namespace UE::Private
 
-using FIoRequestList = TInstrusiveList<UE::Private::FIoRequestListTraits>;
+using FIoRequestList = TIntrusiveList<UE::Private::FIoRequestListTraits>;
 
 DECLARE_DELEGATE(FWakeUpIoDispatcherThreadDelegate);
 
@@ -213,4 +233,7 @@ struct IIoDispatcherBackend
 
 	/** Read the chunk as a memory mapped file. */
 	virtual TIoStatusOr<FIoMappedRegion> OpenMapped(const FIoChunkId& ChunkId, const FIoReadOptions& Options) = 0;
+
+	/** Returns the name of this backend, for logging purposes */
+	virtual const TCHAR* GetName() const = 0;
 };

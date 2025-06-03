@@ -6,6 +6,7 @@
 #include "Layout/WidgetPath.h"
 #include "SlateOptMacros.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Text/STextBlock.h"
@@ -19,6 +20,7 @@
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Input/SSlider.h"
+#include "Widgets/Colors/SColorSlider.h"
 #include "Widgets/Colors/SComplexGradient.h"
 #include "Widgets/Colors/SSimpleGradient.h"
 #include "Widgets/Colors/SEyeDropperButton.h"
@@ -32,12 +34,10 @@
 
 
 /** A default window size for the color picker which looks nice */
-const FVector2D SColorPicker::DEFAULT_WINDOW_SIZE = FVector2D(441, 537);
+const FVector2D SColorPicker::DEFAULT_WINDOW_SIZE = FVector2D(462, 446);
 
 /** The max time allowed for updating before we shut off auto-updating */
 const double SColorPicker::MAX_ALLOWED_UPDATE_TIME = 0.1;
-
-TWeakPtr<SColorThemesViewer> SColorPicker::ColorThemesViewer;
 
 
 /* SColorPicker structors
@@ -45,12 +45,6 @@ TWeakPtr<SColorThemesViewer> SColorPicker::ColorThemesViewer;
 
 SColorPicker::~SColorPicker()
 {
-	TSharedPtr<SColorThemesViewer> ThemesViewer = ColorThemesViewer.Pin();
-
-	if (ThemesViewer.IsValid())
-	{
-		ThemesViewer->OnCurrentThemeChanged().RemoveAll(this);
-	}
 }
 
 
@@ -78,12 +72,6 @@ void SColorPicker::Construct( const FArguments& InArgs )
 	bClampValue = InArgs._ClampValue;
 	OptionalOwningDetailsView = InArgs._OptionalOwningDetailsView.Get().IsValid() ? InArgs._OptionalOwningDetailsView.Get() : nullptr;
 
-	if ( InArgs._sRGBOverride.IsSet() )
-	{
-		OriginalSRGBOption = SColorThemesViewer::bSRGBEnabled;
-		SColorThemesViewer::bSRGBEnabled = InArgs._sRGBOverride.GetValue();
-	}
-
 	RegisterActiveTimer( 0.f, FWidgetActiveTimerDelegate::CreateSP( this, &SColorPicker::AnimatePostConstruct ) );
 
 	// We need a parent window to set the close callback
@@ -95,23 +83,31 @@ void SColorPicker::Construct( const FArguments& InArgs )
 	bColorPickerIsInlineVersion = InArgs._DisplayInlineVersion;
 	bIsInteractive = false;
 	bPerfIsTooSlowToUpdate = false;
+	bIsThemePanelVisible = true;
+
+	NewColorPreviewImageVisibility = EVisibility::Hidden;
+	OldColorPreviewImageVisibility = EVisibility::Hidden;
 
 	BeginAnimation(FLinearColor(ForceInit), CurrentColorHSV);
-
-	bool bAdvancedSectionExpanded = false;
 
 	if (FPaths::FileExists(GEditorPerProjectIni))
 	{
 		bool WheelMode = true;
+		bool bHexSRGB = true;
 
 		GConfig->GetBool(TEXT("ColorPickerUI"), TEXT("bWheelMode"), WheelMode, GEditorPerProjectIni);
-		GConfig->GetBool(TEXT("ColorPickerUI"), TEXT("bAdvancedSectionExpanded"), bAdvancedSectionExpanded, GEditorPerProjectIni);
-		GConfig->GetBool(TEXT("ColorPickerUI"), TEXT("bSRGBEnabled"), SColorThemesViewer::bSRGBEnabled, GEditorPerProjectIni);
-
+		GConfig->GetBool(TEXT("ColorPickerUI"), TEXT("bSRGBEnabled"), bUseSRGB, GEditorPerProjectIni);
+		GConfig->GetBool(TEXT("ColorPickerUI"), TEXT("bHexSRGB"), bHexSRGB, GEditorPerProjectIni);
+		GConfig->GetBool(TEXT("ColorPickerUI"), TEXT("bIsThemePanelVisible"), bIsThemePanelVisible, GEditorPerProjectIni);
+		
 		CurrentMode = WheelMode ? EColorPickerModes::Wheel : EColorPickerModes::Spectrum;
+		HexMode = bHexSRGB ? EColorPickerHexMode::SRGB : EColorPickerHexMode::Linear;
 	}
 
-	bAdvancedSectionExpanded |= InArgs._ExpandAdvancedSection;
+	if (InArgs._sRGBOverride.IsSet())
+	{
+		bUseSRGB = InArgs._sRGBOverride.GetValue();
+	}
 
 	if (bColorPickerIsInlineVersion)
 	{
@@ -119,7 +115,7 @@ void SColorPicker::Construct( const FArguments& InArgs )
 	}
 	else
 	{
-		GenerateDefaultColorPickerContent(bAdvancedSectionExpanded);
+		GenerateDefaultColorPickerContent(true /*bAdvancedSectionExpanded*/);
 	}
 }
 
@@ -132,103 +128,21 @@ BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 void SColorPicker::GenerateDefaultColorPickerContent( bool bAdvancedSectionExpanded )
 {	
 	// The height of the gradient bars beneath the sliders
-	const FSlateFontInfo SmallLayoutFont = FAppStyle::Get().GetFontStyle("ColorPicker.Font");
+	const FSlateFontInfo SmallFont = FAppStyle::Get().GetFontStyle("ColorPicker.SmallFont");
 
-	TSharedPtr<SColorThemesViewer> ThemesViewer = ColorThemesViewer.Pin();
-
-	if (!ThemesViewer.IsValid())
-	{
-		ThemesViewer = SNew(SColorThemesViewer);
-		ColorThemesViewer = ThemesViewer;
-	}
-
-	ThemesViewer->OnCurrentThemeChanged().AddSP(this, &SColorPicker::HandleThemesViewerThemeChanged);
-	ThemesViewer->SetUseAlpha(bUseAlpha);
-	ThemesViewer->MenuToStandardNoReturn();
-
-	// The standard button to open the color themes can temporarily become a trash for colors
-	ColorThemeComboButton = SNew(SComboButton)
-		.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
-		.VAlign(VAlign_Center)
-		.ButtonContent()
-		[
-			SNew(SImage)
-			.Image(FAppStyle::Get().GetBrush("ColorPicker.ColorThemes"))
-		];
-
-	ColorThemeComboButton->SetMenuContent(ThemesViewer.ToSharedRef());
-
-	SmallTrash = SNew(SHorizontalBox)
-	+ SHorizontalBox::Slot()
-		.AutoWidth()
-		[
-			SNew(SColorTrash)
-				.UsesSmallIcon(true)
-		];
-	
 	this->ChildSlot
 	[
 		SNew(SVerticalBox)
 
+		// Top Panel, with Color Wheel / Spectrum, Old/New color swatches, and color picker buttons
 		+ SVerticalBox::Slot()
 			.AutoHeight()
 			[
-				SNew(SGridPanel)
-					.FillColumn(0, 1.0f)
+				SNew(SHorizontalBox)
 
-				+ SGridPanel::Slot(0, 0)
-					.Padding(0.0f, 1.0f, 20.0f, 1.0f)
-					[
-						SNew(SHorizontalBox)
-						
-						+ SHorizontalBox::Slot()
-							.FillWidth(0.91f)
-							.Padding(0.0f, 1.0f)
-							[
-								SNew(SOverlay)
-
-								+ SOverlay::Slot()
-									[
-										// color theme bar
-										SAssignNew(CurrentThemeBar, SThemeColorBlocksBar)
-											.ColorTheme(this, &SColorPicker::HandleThemeBarColorTheme)
-											.EmptyText(LOCTEXT("EmptyBarHint", "Drag & drop colors here to save"))
-											.HideTrashCallback(this, &SColorPicker::HideSmallTrash)
-											.ShowTrashCallback(this, &SColorPicker::ShowSmallTrash)
-											.ToolTipText(LOCTEXT("CurrentThemeBarToolTip", "Current Color Theme"))
-											.UseAlpha(SharedThis(this), &SColorPicker::HandleThemeBarUseAlpha)
-											.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB)
-											.OnSelectColor(this, &SColorPicker::HandleThemeBarColorSelected)
-									]
-							]
-
-						+ SHorizontalBox::Slot()
-							.FillWidth(0.09f)
-							[
-								// color theme selector
-								SAssignNew(ColorThemeButtonOrSmallTrash, SBorder)
-									.BorderImage(FStyleDefaults::GetNoBrush())
-									.Padding(0.0f)
-							]
-					]
-
-				+ SGridPanel::Slot(1, 0)
-					.HAlign(HAlign_Right)
-					.VAlign(VAlign_Center)
-					[
-						// sRGB check box
-						SNew(SCheckBox)
-							.ToolTipText(LOCTEXT("SRGBCheckboxToolTip", "Toggle gamma corrected sRGB previewing"))
-							.IsChecked(this, &SColorPicker::HandleSRGBCheckBoxIsChecked)
-							.OnCheckStateChanged(this, &SColorPicker::HandleSRGBCheckBoxCheckStateChanged)
-							[
-								SNew(STextBlock)
-									.Text(LOCTEXT("SRGBCheckboxLabel", "sRGB Preview"))
-							]
-					]
-
-				+ SGridPanel::Slot(0, 1)
-					.Padding(0.0f, 8.0f, 20.0f, 0.0f)
+				// Overlay displaying either the Color Wheel with Saturation and Value vertical sliders, or just the Color Spectrum widget
+				+ SHorizontalBox::Slot()
+					.AutoWidth()
 					[
 						SNew(SBorder)
 							.BorderImage(FAppStyle::Get().GetBrush("NoBorder"))
@@ -243,20 +157,20 @@ void SColorPicker::GenerateDefaultColorPickerContent( bool bAdvancedSectionExpan
 										SNew(SHorizontalBox)
 
 										+ SHorizontalBox::Slot()
-											.FillWidth(1.0f)
-											.HAlign(HAlign_Center)
+											.MinWidth(200.0f)
+											.MaxWidth(200.0f)
 											[
 												SNew(SColorWheel)
 													.SelectedColor(this, &SColorPicker::GetCurrentColor)
 													.Visibility(this, &SColorPicker::HandleColorPickerModeVisibility, EColorPickerModes::Wheel)
-													.OnValueChanged(this, &SColorPicker::HandleColorSpectrumValueChanged)
+													.OnValueChanged(this, &SColorPicker::HandleColorWheelValueChanged)
 													.OnMouseCaptureBegin(this, &SColorPicker::HandleInteractiveChangeBegin)
 													.OnMouseCaptureEnd(this, &SColorPicker::HandleInteractiveChangeEnd)
 											]
 
 										+ SHorizontalBox::Slot()
 											.AutoWidth()
-											.Padding(4.0f, 0.0f)
+											.Padding(20.0f, 0.0f, 0.0f, 0.0f)
 											[
 												// saturation slider
 												MakeColorSlider(EColorPickerChannels::Saturation)
@@ -264,6 +178,7 @@ void SColorPicker::GenerateDefaultColorPickerContent( bool bAdvancedSectionExpan
 
 										+ SHorizontalBox::Slot()
 											.AutoWidth()
+											.Padding(20.0f, 0.0f, 0.0f, 0.0f)
 											[
 												// value slider
 												MakeColorSlider(EColorPickerChannels::Value)
@@ -275,7 +190,7 @@ void SColorPicker::GenerateDefaultColorPickerContent( bool bAdvancedSectionExpan
 									[
 										SNew(SBox)
 											.HeightOverride(200.0f)
-											.WidthOverride(292.0f)
+											.WidthOverride(304.0f)
 											[
 												SNew(SColorSpectrum)
 													.SelectedColor(this, &SColorPicker::GetCurrentColor)
@@ -288,46 +203,75 @@ void SColorPicker::GenerateDefaultColorPickerContent( bool bAdvancedSectionExpan
 							]
 					]
 
-				+ SGridPanel::Slot(1, 1)
-					.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+				+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.Padding(20.0f, 0.0f, 0.0f, 0.0f)
 					[
 						SNew(SVerticalBox)
 
 						+ SVerticalBox::Slot()
 							.AutoHeight()
 							[
-								SNew(SBox)
-									.HeightOverride(100.0f)
-									.WidthOverride(70.0f)
-									[
-										// color preview
-										MakeColorPreviewBox()
-									]
+								// color preview
+								MakeColorPreviewBox()
 							]
 
 						+ SVerticalBox::Slot()
 							.AutoHeight()
-							.Padding(0.0f, 16.0f, 0.0f, 0.0f)
-							.VAlign(VAlign_Top)
+							.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+							[
+								// sRGB check box
+								SNew(SCheckBox)
+									.ToolTipText(LOCTEXT("SRGBCheckboxToolTip", "When enabled, the preview swatch uses sRGB encoding to correct the colors for display.\n"
+										"When disabled, the preview shows uncorrected linear colors."))
+									.IsChecked(this, &SColorPicker::HandleSRGBCheckBoxIsChecked)
+									.OnCheckStateChanged(this, &SColorPicker::HandleSRGBCheckBoxCheckStateChanged)
+									[
+										SNew(STextBlock)
+											.Text(LOCTEXT("SRGBCheckboxLabel", "sRGB Preview"))
+									]
+							]
+
+						+ SVerticalBox::Slot()
+							.MinHeight(28.0f)
+							.MaxHeight(28.0f)
+							.Padding(0.0f, 8.0f, 0.0f, 0.0f)
 							[
 								SNew(SHorizontalBox)
 
 								+ SHorizontalBox::Slot()
-									.HAlign(HAlign_Left)
+									.MinWidth(48.0f)
+									.MaxWidth(48.0f)
 									[
 										// mode selector
 										SNew(SButton)
 											.OnClicked(this, &SColorPicker::HandleColorPickerModeButtonClicked)
+											.ContentPadding(FMargin(2.0f, 2.5f))
 											.Content()
 											[
-												SNew(SImage)
-													.Image(FAppStyle::Get().GetBrush("ColorPicker.Mode"))
+												SNew(SOverlay)
 													.ToolTipText(LOCTEXT("ColorPickerModeEToolTip", "Toggle between color wheel and color spectrum."))
-											]									
+
+												+ SOverlay::Slot()
+													[
+														SNew(SImage)
+															.Image(FAppStyle::Get().GetBrush("ColorPicker.ModeWheel"))
+															.Visibility(this, &SColorPicker::HandleColorPickerModeVisibility, EColorPickerModes::Spectrum)
+													]
+
+												+ SOverlay::Slot()
+													[
+														SNew(SImage)
+															.Image(FAppStyle::Get().GetBrush("ColorPicker.ModeSpectrum"))
+															.Visibility(this, &SColorPicker::HandleColorPickerModeVisibility, EColorPickerModes::Wheel)
+													]
+											]
 									]
 
 								+ SHorizontalBox::Slot()
-									.HAlign(HAlign_Right)
+									.MinWidth(48.0f)
+									.MaxWidth(48.0f)
+									.Padding(10.0f, 0.0f, 0.0f, 0.0f)
 									[
 										// eye dropper
 										SNew(SEyeDropperButton)
@@ -338,150 +282,165 @@ void SColorPicker::GenerateDefaultColorPickerContent( bool bAdvancedSectionExpan
 											.Visibility(bValidCreationOverrideExists ? EVisibility::Collapsed : EVisibility::Visible)
 									]
 							]
+
+						+ SVerticalBox::Slot()
+							.MinHeight(28.0f)
+							.MaxHeight(28.0f)
+							.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+							[
+								SNew(SHorizontalBox)
+
+								+ SHorizontalBox::Slot()
+									.MinWidth(48.0f)
+									.MaxWidth(48.0f)
+									[
+										// Show/Hide Themes Panel
+										SNew(SButton)
+											.OnClicked(this, &SColorPicker::ToggleThemePanelVisibility)
+											.ContentPadding(FMargin(2.0f, 2.5f))
+											.ToolTipText(LOCTEXT("ShowHideThemesButtonTooltip", "Toggle visibility of color themes"))
+											.Content()
+											[
+												SNew(SImage)
+													.Image(this, &SColorPicker::HandleThemePanelButtonImageBrush)
+											]
+									]
+							]
 					]
 			]
 
-		// advanced settings
+		// Color Sliders Panel
 		+ SVerticalBox::Slot()
 			.AutoHeight()
-			.Padding(0.0f, 4.0f, 0.0f, 0.0f)
+			.Padding(0.0f, 16.0f, 0.0f, 0.0f)
 			[
-				SNew(SExpandableArea)
-					.AreaTitle(LOCTEXT("AdvancedAreaTitle", "Advanced"))
-					.BorderBackgroundColor(FLinearColor::Transparent)
-					.InitiallyCollapsed(!bAdvancedSectionExpanded)
-					.OnAreaExpansionChanged(this, &SColorPicker::HandleAdvancedAreaExpansionChanged)
-					.Padding(FMargin(0.0f, 1.0f, 0.0f, 8.0f))
-					.BodyContent()
+				SNew(SHorizontalBox)
+
+				// RGBA Color Sliders
+				+ SHorizontalBox::Slot()
 					[
-						SNew(SHorizontalBox)
+						SNew(SVerticalBox)
 
-						// RGBA inputs
-						+ SHorizontalBox::Slot()
-							.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+						+ SVerticalBox::Slot()
+							.AutoHeight()
 							[
-								SNew(SVerticalBox)
-
-								// Red
-								+ SVerticalBox::Slot()
-									[
-										MakeColorSpinBox(EColorPickerChannels::Red)
-									]
-
-								// Green
-								+ SVerticalBox::Slot()
-									.Padding(0.0f, 8.0f, 0.0f, 0.0f)
-									[
-										MakeColorSpinBox(EColorPickerChannels::Green)
-									]
-
-								// Blue
-								+ SVerticalBox::Slot()
-									.Padding(0.0f, 8.0f, 0.0f, 0.0f)
-									[
-										MakeColorSpinBox(EColorPickerChannels::Blue)
-									]
-
-								// Alpha
-								+ SVerticalBox::Slot()
-									.Padding(0.0f, 8.0f, 0.0f, 0.0f)
-									[
-										MakeColorSpinBox(EColorPickerChannels::Alpha)
-									]
+								MakeColorSpinBox(EColorPickerChannels::Red)
 							]
 
-						// HSV & Hex inputs
-						+ SHorizontalBox::Slot()
-							.Padding(4.0f, 0.0f, 0.0f, 0.0f)
+						+ SVerticalBox::Slot()
+							.AutoHeight()
+							.Padding(0.0f, 8.0f, 0.0f, 0.0f)
 							[
-								SNew(SVerticalBox)
+								MakeColorSpinBox(EColorPickerChannels::Green)
+							]
+
+						+ SVerticalBox::Slot()
+							.AutoHeight()
+							.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+							[
+								MakeColorSpinBox(EColorPickerChannels::Blue)
+							]
+
+						+ SVerticalBox::Slot()
+							.AutoHeight()
+							.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+							[
+								MakeColorSpinBox(EColorPickerChannels::Alpha)
+							]
+					]
+
+				// HSV Color Sliders and & Hexadecimal TextBoxes
+				+ SHorizontalBox::Slot()
+					.Padding(16.0f, 0.0f, 0.0f, 0.0f)
+					[
+						SNew(SVerticalBox)
 							
-								// Hue
-								+ SVerticalBox::Slot()
-								[
-									MakeColorSpinBox(EColorPickerChannels::Hue)
-								]
+						+ SVerticalBox::Slot()
+							.AutoHeight()
+							[
+								MakeColorSpinBox(EColorPickerChannels::Hue)
+							]
 
-								// Saturation
-								+ SVerticalBox::Slot()
-								.Padding(0.0f, 8.0f, 0.0f, 0.0f)
-								[
-									MakeColorSpinBox(EColorPickerChannels::Saturation)
-								]
+						+ SVerticalBox::Slot()
+							.AutoHeight()
+							.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+							[
+								MakeColorSpinBox(EColorPickerChannels::Saturation)
+							]
 
-								// Value
-								+ SVerticalBox::Slot()
-								.Padding(0.0f, 8.0f, 0.0f, 0.0f)
-								[
-									MakeColorSpinBox(EColorPickerChannels::Value)
-								]
+						+ SVerticalBox::Slot()
+							.AutoHeight()
+							.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+							[
+								MakeColorSpinBox(EColorPickerChannels::Value)
+							]
 
-								// Hex linear
-								+ SVerticalBox::Slot()
-									.HAlign(HAlign_Right)
-									.VAlign(VAlign_Top)
-									.Padding(0.0f, 12.0f, 0.0f, 0.0f)
+						// Hexadecimal Dropdown and TextBox
+						+ SVerticalBox::Slot()
+							.MinHeight(20)
+							.MaxHeight(20)
+							.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+							[
+								SNew(SHorizontalBox)
+
+								+ SHorizontalBox::Slot()
+									.HAlign(HAlign_Left)
+									.VAlign(VAlign_Center)
 									[
-										SNew(SHorizontalBox)
-											.ToolTipText(LOCTEXT("HexLinearSliderToolTip", "Hexadecimal Linear Value"))
-
-										+ SHorizontalBox::Slot()
-											.AutoWidth()
-											.Padding(0.0f, 0.0f, 4.0f, 0.0f)
-											.VAlign(VAlign_Center)
+										SNew(SComboButton)
+											.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("ColorPicker.HexMode"))
+											.MenuContent()
+											[
+												MakeHexModeMenu()
+											]
+											.ButtonContent()
 											[
 												SNew(STextBlock)
-													.Text(LOCTEXT("HexLinearInputLabel", "Hex Linear"))
+													.Font(SmallFont)
+													.Text(this, &SColorPicker::HandleHexModeButtonText)
 											]
+									]
 
-										+ SHorizontalBox::Slot()
-											.AutoWidth()
-											.MaxWidth(90.0f)
-											[
-												SNew(SEditableTextBox)
-													.MinDesiredWidth(90.0f)
-													.Text(this, &SColorPicker::HandleHexLinearBoxText)
-													.OnTextCommitted(this, &SColorPicker::HandleHexLinearInputTextCommitted)
-											]
-								]
-
-								// Hex sRGB
-								+ SVerticalBox::Slot()
+								+ SHorizontalBox::Slot()
+									.AutoWidth()
 									.HAlign(HAlign_Right)
-									.VAlign(VAlign_Top)
-									.Padding(0.0f, 8.0f, 0.0f, 0.0f)
 									[
-										SNew(SHorizontalBox)
-										.ToolTipText(LOCTEXT("HexSRGBSliderToolTip", "Hexadecimal sRGB Value"))
-
-										+ SHorizontalBox::Slot()
-											.AutoWidth()
-											.Padding(0.0f, 0.0f, 4.0f, 0.0f)
-											.VAlign(VAlign_Center)
-											[
-												SNew(STextBlock)
-												.Text(LOCTEXT("HexSRGBInputLabel", "Hex sRGB"))
-											]
-
-										+ SHorizontalBox::Slot()
-											.AutoWidth()
-											.MaxWidth(90.0f)
-											[
-												SNew(SEditableTextBox)
-												.MinDesiredWidth(90.0f)
-												.Text(this, &SColorPicker::HandleHexSRGBBoxText)
-												.OnTextCommitted(this, &SColorPicker::HandleHexSRGBInputTextCommitted)
-											]
-								]
-						]
-				]
+										SNew(SEditableTextBox)
+											.MinDesiredWidth(109.0f)
+											.Text(this, &SColorPicker::HandleHexBoxText)
+											.Font(SmallFont)
+											.Padding(FMargin(8.0f, 4.0f, 8.0f, 4.0f))
+											.OnTextCommitted(this, &SColorPicker::HandleHexInputTextCommitted)
+									]
+							]
+					]
 			]
 
+		// Color Themes Panel
+		+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 16.0f, 0.0f, 0.0f)
+			[
+ 				SNew(SBorder)
+ 					.BorderImage(FAppStyle::Get().GetBrush("ColorPicker.RecessedBackground"))
+ 					.Padding(FMargin(8.0f, 8.0f))
+					.Visibility(this, &SColorPicker::HandleThemesPanelVisibility)
+ 					[
+						// color theme bar
+						SAssignNew(CurrentThemeBar, SThemeColorBlocksBar)
+							.ToolTipText(this, &SColorPicker::GetColorThemePanelToolTipText)
+							.UseAlpha(bUseAlpha.Get())
+							.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB)
+							.OnSelectColor(this, &SColorPicker::HandleThemeBarColorSelected)
+							.OnGetActiveColor(this, &SColorPicker::GetCurrentColor)
+					]
+			]
+			
 		// dialog buttons
 		+ SVerticalBox::Slot()
 			.AutoHeight()
 			.HAlign(HAlign_Right)
-			.Padding(0.0f, 12.0f, 0.0f, 0.0f)
+			.Padding(0.0f, 16.0f, 0.0f, 0.0f)
 			[
 				SNew(SUniformGridPanel)
 					.MinDesiredSlotHeight(FAppStyle::Get().GetFloat("StandardDialog.MinDesiredSlotHeight"))
@@ -510,8 +469,6 @@ void SColorPicker::GenerateDefaultColorPickerContent( bool bAdvancedSectionExpan
 					]
 			]
 	];
-	
-	HideSmallTrash();
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
@@ -558,20 +515,19 @@ void SColorPicker::GenerateInlineColorPickerContent()
 		SNew(SHorizontalBox)
 
 		+ SHorizontalBox::Slot()
-			.FillWidth(1.0f)
-			.HAlign(HAlign_Center)
+			.AutoWidth()
 			[
 				SNew(SColorWheel)
 					.SelectedColor(this, &SColorPicker::GetCurrentColor)
 					.Visibility(this, &SColorPicker::HandleColorPickerModeVisibility, EColorPickerModes::Wheel)
-					.OnValueChanged(this, &SColorPicker::HandleColorSpectrumValueChanged)
+					.OnValueChanged(this, &SColorPicker::HandleColorWheelValueChanged)
 					.OnMouseCaptureBegin(this, &SColorPicker::HandleInteractiveChangeBegin)
 					.OnMouseCaptureEnd(this, &SColorPicker::HandleInteractiveChangeEnd)
 			]
 
 		+ SHorizontalBox::Slot()
 			.AutoWidth()
-			.Padding(4.0f, 0.0f)
+			.Padding(8.0f, 0.0f, 0.0f, 0.0f)
 			[
 				// saturation slider
 				MakeColorSlider(EColorPickerChannels::Saturation)
@@ -579,6 +535,7 @@ void SColorPicker::GenerateInlineColorPickerContent()
 
 		+ SHorizontalBox::Slot()
 			.AutoWidth()
+			.Padding(8.0f, 0.0f, 0.0f, 0.0f)
 			[
 				// value slider
 				MakeColorSlider(EColorPickerChannels::Value)
@@ -586,6 +543,7 @@ void SColorPicker::GenerateInlineColorPickerContent()
 
 		+ SHorizontalBox::Slot()
 			.AutoWidth()
+			.Padding(8.0f, 0.0f, 0.0f, 0.0f)
 			[
 				// Alpha slider
 				AlphaSlider
@@ -614,7 +572,7 @@ void SColorPicker::DiscardColor()
 bool SColorPicker::SetNewTargetColorHSV( const FLinearColor& NewValue, bool bForceUpdate /*= false*/ )
 {
 	CurrentColorHSV = NewValue;
-	CurrentColorRGB = NewValue.HSVToLinearRGB();
+	CurrentColorRGB = NewValue.HSVToLinearRGB().GetClamped(0.0f, FLT_MAX);
 
 	return ApplyNewTargetColor(bForceUpdate);
 }
@@ -622,7 +580,7 @@ bool SColorPicker::SetNewTargetColorHSV( const FLinearColor& NewValue, bool bFor
 
 bool SColorPicker::SetNewTargetColorRGB( const FLinearColor& NewValue, bool bForceUpdate /*= false*/ )
 {
-	CurrentColorRGB = NewValue;
+	CurrentColorRGB = NewValue.GetClamped(0.0f, FLT_MAX);
 	CurrentColorHSV = NewValue.LinearRGBToHSV();
 
 	return ApplyNewTargetColor(bForceUpdate);
@@ -693,27 +651,13 @@ void SColorPicker::BeginAnimation( FLinearColor Start, FLinearColor End )
 
 void SColorPicker::HideSmallTrash()
 {
-	if (ColorThemeComboButton.IsValid())
-	{
-		ColorThemeButtonOrSmallTrash->SetContent(ColorThemeComboButton.ToSharedRef());
-	}
-	else
-	{
-		ColorThemeButtonOrSmallTrash->ClearContent();
-	}
+	// Deprecated function
 }
 
 
 void SColorPicker::ShowSmallTrash()
 {
-	if ( SmallTrash.IsValid() )
-	{
-		ColorThemeButtonOrSmallTrash->SetContent(SmallTrash.ToSharedRef());
-	}
-	else
-	{
-		ColorThemeButtonOrSmallTrash->ClearContent();
-	}
+	// Deprecated function
 }
 
 
@@ -751,31 +695,21 @@ TSharedRef<SWidget> SColorPicker::MakeColorSlider( EColorPickerChannels Channel 
 		return SNullWidget::NullWidget;
 	}
 
-	return SNew(SOverlay)
+	return SNew(SColorSlider)
+		.Orientation(Orient_Vertical)
 		.ToolTipText(SliderTooltip)
-
-	+ SOverlay::Slot()
-		.Padding(FMargin(4.0f, 0.0f))
-		[
-			SNew(SSimpleGradient)
-				.EndColor(this, &SColorPicker::HandleColorSliderEndColor, Channel)
-				.StartColor(this, &SColorPicker::HandleColorSliderStartColor, Channel)
-				.Orientation(Orient_Horizontal)
-				//.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB)
-		]
-
-	+ SOverlay::Slot()
-		[
-			SNew(SSlider)
-				.IndentHandle(false)
-				.Orientation(Orient_Vertical)
-				.SliderBarColor(FLinearColor::Transparent)
-				.Style(&FAppStyle::Get().GetWidgetStyle<FSliderStyle>("ColorPicker.Slider"))
-				.Value(this, &SColorPicker::HandleColorSpinBoxValue, Channel)
-				.OnMouseCaptureBegin(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeBegin)
-				.OnMouseCaptureEnd(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeEnd)
-				.OnValueChanged(const_cast<SColorPicker*>(this), &SColorPicker::HandleColorSpinBoxValueChanged, Channel)
-		];
+		.MinSliderValue(0.0f)
+		.MaxSliderValue(Channel == EColorPickerChannels::Hue ? 359.999f : 1.0f)
+		.Delta(Channel == EColorPickerChannels::Hue ? 1.0f : 0.001f)
+		.SupportDynamicSliderMaxValue(Channel == EColorPickerChannels::Hue ? false : true)
+		.HasAlphaBackground(Channel == EColorPickerChannels::Alpha)
+		.UseSRGB(this, &SColorPicker::HandleColorPickerUseSRGB)
+		.GradientColors(this, &SColorPicker::GetGradientColors, Channel)
+		.Value(this, &SColorPicker::HandleColorSpinBoxValue, Channel)
+		.Visibility(this, &SColorPicker::HandleColorPickerModeVisibility, EColorPickerModes::Wheel)
+		.OnBeginSliderMovement(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeBegin)
+		.OnEndSliderMovement(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeEnd)
+		.OnValueChanged(const_cast<SColorPicker*>(this), &SColorPicker::HandleColorSpinBoxValueChanged, Channel);
 }
 
 
@@ -786,35 +720,8 @@ TSharedRef<SWidget> SColorPicker::MakeColorSpinBox( EColorPickerChannels Channel
 		return SNullWidget::NullWidget;
 	}
 
-	const int32 GradientHeight = 6;
 	const float HDRMaxValue = bClampValue ? 1.f : FLT_MAX;
-	const FSlateFontInfo SmallLayoutFont = FAppStyle::Get().GetFontStyle("ColorPicker.Font");
 
-	// create gradient widget
-	TSharedPtr<SWidget> GradientWidget;
-	
-	if (Channel == EColorPickerChannels::Hue)
-	{
-		TArray<FLinearColor> HueGradientColors;
-
-		for (int32 i = 0; i < 7; ++i)
-		{
-			HueGradientColors.Add( FLinearColor((i % 6) * 60.f, 1.f, 1.f).HSVToLinearRGB() );
-		}
-
-		GradientWidget = SNew(SComplexGradient)
-			.GradientColors(HueGradientColors);
-	}
-	else
-	{
-		GradientWidget = SNew(SSimpleGradient)
-			.StartColor(this, &SColorPicker::GetGradientStartColor, Channel)
-			.EndColor(this, &SColorPicker::GetGradientEndColor, Channel)
-			.HasAlphaBackground(Channel == EColorPickerChannels::Alpha);
-			//.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB);
-	}
-	
-	// create spin box
 	float MaxValue;
 	FText SliderLabel;
 	FText SliderTooltip;
@@ -846,13 +753,13 @@ TSharedRef<SWidget> SColorPicker::MakeColorSpinBox( EColorPickerChannels Channel
 		break;
 		
 	case EColorPickerChannels::Hue:
-		MaxValue = 359.0f;
+		MaxValue = HDRMaxValue;
 		SliderLabel = LOCTEXT("HueSliderLabel", "H");
 		SliderTooltip = LOCTEXT("HueSliderToolTip", "Hue");
 		break;
 		
 	case EColorPickerChannels::Saturation:
-		MaxValue = 1.0f;
+		MaxValue = HDRMaxValue;
 		SliderLabel = LOCTEXT("SaturationSliderLabel", "S");
 		SliderTooltip = LOCTEXT("SaturationSliderToolTip", "Saturation");
 		break;
@@ -867,175 +774,106 @@ TSharedRef<SWidget> SColorPicker::MakeColorSpinBox( EColorPickerChannels Channel
 		return SNullWidget::NullWidget;
 	}
 
-	// Define a maximum size for the spin box containers to prevent them from stretching out the color picker window
-	static const float MaxSpinBoxSize = 192.0f;
-
-	return SNew(SHorizontalBox)
-
-	+ SHorizontalBox::Slot()
-		.AutoWidth()
-		.Padding(0.0f, 0.0f, 4.0f, 0.0f)
-		.VAlign(VAlign_Center)
-		[
-			SNew(STextBlock)
-				.Text(SliderLabel)
-		]
-
-	+ SHorizontalBox::Slot()
-		.FillWidth(1.0f)
-		.MaxWidth(MaxSpinBoxSize)
-		[
-			SNew(SVerticalBox)
-				.ToolTipText(SliderTooltip)
-
-			+ SVerticalBox::Slot()
-				.AutoHeight()
-				[
-					SNew(SSpinBox<float>)
-						.MinValue(0.0f)
-						.MaxValue(MaxValue)
-						.MinSliderValue(0.0f)
-						.MaxSliderValue(Channel == EColorPickerChannels::Hue ? 359.0f : 1.0f)
-						.Delta(Channel == EColorPickerChannels::Hue ? 1.0f : 0.001f)
-						.Font(SmallLayoutFont)
-						.Value(this, &SColorPicker::HandleColorSpinBoxValue, Channel)
-						.OnBeginSliderMovement(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeBegin)
-						.OnEndSliderMovement(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeEnd)
-						.OnValueChanged(const_cast<SColorPicker*>(this), &SColorPicker::HandleColorSpinBoxValueChanged, Channel)
-				]
-
-			+ SVerticalBox::Slot()
-				.AutoHeight()
-				[
-					SNew(SBox)
-						.HeightOverride(GradientHeight)
-						[
-							GradientWidget.ToSharedRef()
-						]
-				]
-		];
+	return SNew(SColorSlider)
+		.Label(SliderLabel)
+		.ToolTipText(SliderTooltip)
+		.MinSpinBoxValue(0.0f)
+		.MaxSpinBoxValue(MaxValue)
+		.MinSliderValue(0.0f)
+		.MaxSliderValue(Channel == EColorPickerChannels::Hue ? 359.999f : 1.0f)
+		.Delta(Channel == EColorPickerChannels::Hue ? 1.0f : 0.001f)
+		.SupportDynamicSliderMaxValue(Channel == EColorPickerChannels::Hue ? false : true)
+		.HasAlphaBackground(Channel == EColorPickerChannels::Alpha)
+		.UseSRGB(this, &SColorPicker::HandleColorPickerUseSRGB)
+		.GradientColors(this, &SColorPicker::GetGradientColors, Channel)
+		.Value(this, &SColorPicker::HandleColorSpinBoxValue, Channel)
+		.OnBeginSliderMovement(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeBegin)
+		.OnEndSliderMovement(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeEnd)
+		.OnBeginSpinBoxMovement(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeBegin)
+		.OnEndSpinBoxMovement(const_cast<SColorPicker*>(this), &SColorPicker::HandleInteractiveChangeEnd)
+		.OnValueChanged(const_cast<SColorPicker*>(this), &SColorPicker::HandleColorSpinBoxValueChanged, Channel);
 }
 
 
 TSharedRef<SWidget> SColorPicker::MakeColorPreviewBox() const
 {
-	return SNew(SOverlay)
+	return SNew(SVerticalBox)
 
-	+ SOverlay::Slot()
+	+ SVerticalBox::Slot()
+		.AutoHeight()
 		[
-			// preview blocks
-			SNew(SVerticalBox)
+			SNew(SOverlay)
 
-			+ SVerticalBox::Slot()
-				.AutoHeight()
+			+ SOverlay::Slot()
 				[
-					SNew(STextBlock)
-						.Text(LOCTEXT("OldColorLabel", "Old"))
+					// new color (alpha)
+					SNew(SColorBlock)
+						.ColorIsHSV(true)
+						.ShowBackgroundForAlpha(true)
+						.AlphaDisplayMode(SharedThis(this), &SColorPicker::HandleColorPreviewAlphaMode)
+						.Color(this, &SColorPicker::GetCurrentColor)
+						.ToolTipText(LOCTEXT("NewColorBlockToolTip", "Preview of the currently selected color"))
+						.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB)
+						.Size(FVector2D(106.0, 32.0))
+						.CornerRadius(FVector4(4.0, 4.0, 4.0, 4.0))
 				]
 
-			+ SVerticalBox::Slot()
+			+ SOverlay::Slot()
 				[
-					SNew(SHorizontalBox)
-
-					+ SHorizontalBox::Slot()
+					SNew(SButton)
+						.ButtonStyle(FAppStyle::Get(), "ColorPicker.ColorPreviewButton")
+						.OnClicked(const_cast<SColorPicker*>(this), &SColorPicker::HandleNewColorPreviewClicked)
+						.HAlign(HAlign_Center)
+						.VAlign(VAlign_Center)
+						.ToolTipText(LOCTEXT("NewColorButtonToolTip", "Add the currently selected color to the current color theme"))
+						.Visibility(this, &SColorPicker::HandleColorPreviewButtonVisibility)
+						.OnHovered(const_cast<SColorPicker*>(this), &SColorPicker::SetNewColorPreviewImageVisibility, EVisibility::Visible)
+						.OnUnhovered(const_cast<SColorPicker*>(this), &SColorPicker::SetNewColorPreviewImageVisibility, EVisibility::Hidden)
+						.Content()
 						[
-							// old color
-							SNew(SColorBlock) 
-								.ColorIsHSV(true) 
-								.AlphaDisplayMode(EColorBlockAlphaDisplayMode::Ignore)
-								.ToolTipText(LOCTEXT("OldColorToolTip", "Old color without alpha (drag to theme bar to save)"))
-								.Color(OldColor) 
-								.OnMouseButtonDown(const_cast<SColorPicker*>(this), &SColorPicker::HandleOldColorBlockMouseButtonDown, false)
-								.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB)
-								.Cursor(EMouseCursor::GrabHand)
+							SNew(SImage)
+								.Image(FAppStyle::Get().GetBrush("Icons.Plus"))
+								.Visibility(const_cast<SColorPicker*>(this), &SColorPicker::GetNewColorPreviewImageVisibility)
 						]
-
-					+ SHorizontalBox::Slot()
-						[
-							// old color (alpha)
-							SNew(SColorBlock) 
-								.ColorIsHSV(true) 
-								.ShowBackgroundForAlpha(true)
-								.ToolTipText(LOCTEXT("OldColorAlphaToolTip", "Old color with alpha (drag to theme bar to save)"))
-								.Color(OldColor) 
-								.Visibility(SharedThis(this), &SColorPicker::HandleAlphaColorBlockVisibility)
-								.OnMouseButtonDown(const_cast<SColorPicker*>(this), &SColorPicker::HandleOldColorBlockMouseButtonDown, true)
-								.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB)
-								.Cursor(EMouseCursor::GrabHand)
-						]
-				]
-
-			+ SVerticalBox::Slot()
-				[
-					SNew(SHorizontalBox)
-
-					+ SHorizontalBox::Slot()
-						[
-							// new color
-							SNew(SColorBlock) 
-								.ColorIsHSV(true) 
-								.AlphaDisplayMode(EColorBlockAlphaDisplayMode::Ignore)
-								.ToolTipText(LOCTEXT("NewColorToolTip", "New color without alpha (drag to theme bar to save)"))
-								.Color(this, &SColorPicker::GetCurrentColor)
-								.OnMouseButtonDown(const_cast<SColorPicker*>(this), &SColorPicker::HandleNewColorBlockMouseButtonDown, false)
-								.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB)
-								.Cursor(EMouseCursor::GrabHand)
-						]
-
-					+ SHorizontalBox::Slot()
-						[
-							// new color (alpha)
-							SNew(SColorBlock) 
-								.ColorIsHSV(true) 
-								.ShowBackgroundForAlpha(true)
-								.ToolTipText(LOCTEXT("NewColorAlphaToolTip", "New color with alpha (drag to theme bar to save)"))
-								.Color(this, &SColorPicker::GetCurrentColor)
-								.Visibility(SharedThis(this), &SColorPicker::HandleAlphaColorBlockVisibility)
-								.OnMouseButtonDown(const_cast<SColorPicker*>(this), &SColorPicker::HandleNewColorBlockMouseButtonDown, true)
-								.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB)
-								.Cursor(EMouseCursor::GrabHand)
-						]
-				]
-
-			+ SVerticalBox::Slot()
-				.AutoHeight()
-				[
-					SNew(STextBlock)
-						.Text(LOCTEXT("NewColorLabel", "New"))
 				]
 		]
 
-	+ SOverlay::Slot()
-		.VAlign(VAlign_Center)
+	+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(0.0f, 2.0f, 0.0f, 0.0f)
 		[
-			// block separators
-			SNew(SHorizontalBox)
+			SNew(SOverlay)
 
-			+ SHorizontalBox::Slot()
-				.FillWidth(0.5f)
-				.HAlign(HAlign_Left)
+			+ SOverlay::Slot()
 				[
-					SNew(SBox)
-						.HeightOverride(2.0f)
-						.WidthOverride(4.0f)
-						[
-							SNew(SBorder)
-								.BorderImage(FAppStyle::Get().GetBrush("ColorPicker.Separator"))
-								.Padding(0.0f)
-						]
+					// Old color
+					SNew(SColorBlock)
+						.ColorIsHSV(true)
+						.ShowBackgroundForAlpha(true)
+						.AlphaDisplayMode(SharedThis(this), &SColorPicker::HandleColorPreviewAlphaMode)
+						.Color(OldColor)
+						.ToolTipText(LOCTEXT("OldColorBlockToolTip", "Preview of the previously selected color"))
+						.UseSRGB(SharedThis(this), &SColorPicker::HandleColorPickerUseSRGB)
+						.Size(FVector2D(106.0, 32.0))
+						.CornerRadius(FVector4(4.0, 4.0, 4.0, 4.0))
 				]
 
-			+ SHorizontalBox::Slot()
-				.FillWidth(0.5f)
-				.HAlign(HAlign_Right)
+			+ SOverlay::Slot()
 				[
-					SNew(SBox)
-						.HeightOverride(2.0f)
-						.WidthOverride(4.0f)
+					SNew(SButton)
+						.ButtonStyle(FAppStyle::Get(), "ColorPicker.ColorPreviewButton")
+						.OnClicked(const_cast<SColorPicker*>(this), &SColorPicker::HandleOldColorPreviewClicked)
+						.HAlign(HAlign_Center)
+						.VAlign(VAlign_Center)
+						.ToolTipText(LOCTEXT("OldColorButtonToolTip", "Add the previously selected color to the current color theme"))
+						.Visibility(this, &SColorPicker::HandleColorPreviewButtonVisibility)
+						.OnHovered(const_cast<SColorPicker*>(this), &SColorPicker::SetOldColorPreviewImageVisibility, EVisibility::Visible)
+						.OnUnhovered(const_cast<SColorPicker*>(this), &SColorPicker::SetOldColorPreviewImageVisibility, EVisibility::Hidden)
+						.Content()
 						[
-							SNew(SBorder)
-								.BorderImage(FAppStyle::Get().GetBrush("ColorPicker.Separator"))
-								.Padding(0.0f)
+							SNew(SImage)
+								.Image(FAppStyle::Get().GetBrush("Icons.Plus"))
+								.Visibility(const_cast<SColorPicker*>(this), &SColorPicker::GetOldColorPreviewImageVisibility)
 						]
 				]
 		];
@@ -1050,11 +888,11 @@ FLinearColor SColorPicker::GetGradientEndColor( EColorPickerChannels Channel ) c
 {
 	switch (Channel)
 	{
-	case EColorPickerChannels::Red:			return FLinearColor(1.0f, CurrentColorRGB.G, CurrentColorRGB.B, 1.0f);
-	case EColorPickerChannels::Green:		return FLinearColor(CurrentColorRGB.R, 1.0f, CurrentColorRGB.B, 1.0f);
-	case EColorPickerChannels::Blue:		return FLinearColor(CurrentColorRGB.R, CurrentColorRGB.G, 1.0f, 1.0f);
-	case EColorPickerChannels::Alpha:		return FLinearColor(CurrentColorRGB.R, CurrentColorRGB.G, CurrentColorRGB.B, 1.0f);
-	case EColorPickerChannels::Saturation:	return FLinearColor(CurrentColorHSV.R, 1.0f, CurrentColorHSV.B, 1.0f).HSVToLinearRGB();
+	case EColorPickerChannels::Red:			return FLinearColor::Red;
+	case EColorPickerChannels::Green:		return FLinearColor::Green;
+	case EColorPickerChannels::Blue:		return FLinearColor::Blue;
+	case EColorPickerChannels::Alpha:		return FLinearColor(CurrentColorHSV.R, CurrentColorHSV.G, CurrentColorHSV.B, 1.0f).HSVToLinearRGB();
+	case EColorPickerChannels::Saturation:	return FLinearColor(CurrentColorHSV.R, 1.0f, 1.0f, 1.0f).HSVToLinearRGB();
 	case EColorPickerChannels::Value:		return FLinearColor(CurrentColorHSV.R, CurrentColorHSV.G, 1.0f, 1.0f).HSVToLinearRGB();
 	default:								return FLinearColor();
 	}
@@ -1065,29 +903,46 @@ FLinearColor SColorPicker::GetGradientStartColor( EColorPickerChannels Channel )
 {
 	switch (Channel)
 	{
-	case EColorPickerChannels::Red:			return FLinearColor(0.0f, CurrentColorRGB.G, CurrentColorRGB.B, 1.0f);
-	case EColorPickerChannels::Green:		return FLinearColor(CurrentColorRGB.R, 0.0f, CurrentColorRGB.B, 1.0f);
-	case EColorPickerChannels::Blue:		return FLinearColor(CurrentColorRGB.R, CurrentColorRGB.G, 0.0f, 1.0f);
-	case EColorPickerChannels::Alpha:		return FLinearColor(CurrentColorRGB.R, CurrentColorRGB.G, CurrentColorRGB.B, 0.0f);
-	case EColorPickerChannels::Saturation:	return FLinearColor(CurrentColorHSV.R, 0.0f, CurrentColorHSV.B, 1.0f).HSVToLinearRGB();
+	case EColorPickerChannels::Red:			return FLinearColor::Black;
+	case EColorPickerChannels::Green:		return FLinearColor::Black;
+	case EColorPickerChannels::Blue:		return FLinearColor::Black;
+	case EColorPickerChannels::Alpha:		return FLinearColor::Transparent;
+	case EColorPickerChannels::Saturation:	return FLinearColor(CurrentColorHSV.R, 0.0f, 1.0f, 1.0f).HSVToLinearRGB();
 	case EColorPickerChannels::Value:		return FLinearColor(CurrentColorHSV.R, CurrentColorHSV.G, 0.0f, 1.0f).HSVToLinearRGB();
 	default:								return FLinearColor();
 	}
 }
 
-
-void SColorPicker::HandleAdvancedAreaExpansionChanged( bool Expanded )
+TArray<FLinearColor> SColorPicker::GetGradientColors( EColorPickerChannels Channel ) const
 {
-	if (FPaths::FileExists(GEditorPerProjectIni))
+	TArray<FLinearColor> Colors;
+	if (Channel == EColorPickerChannels::Hue)
 	{
-		GConfig->SetBool(TEXT("ColorPickerUI"), TEXT("bAdvancedSectionExpanded"), Expanded, GEditorPerProjectIni);
+		for (int32 i = 0; i < 10; ++i)
+		{
+			Colors.Add(FLinearColor((i % 9) * 40.f, 1.f, 1.f).HSVToLinearRGB());
+		}
 	}
+	else
+	{
+		const FLinearColor StartColor = GetGradientStartColor(Channel);
+		const FLinearColor EndColor = GetGradientEndColor(Channel);
+
+		constexpr int32 NumSteps = 10;
+		constexpr float StepSize = 1.0f / NumSteps;
+		for (int32 Step = 0; Step <= NumSteps; ++Step)
+		{
+			const float Alpha = Step * StepSize;
+			Colors.Add(FMath::Lerp(StartColor, EndColor, Alpha));
+		}
+	}
+	return Colors;
 }
 
 
-EVisibility SColorPicker::HandleAlphaColorBlockVisibility() const
+EColorBlockAlphaDisplayMode SColorPicker::HandleColorPreviewAlphaMode() const
 {
-	return bUseAlpha.Get() ? EVisibility::Visible : EVisibility::Collapsed;
+	return bUseAlpha.Get() ? EColorBlockAlphaDisplayMode::SeparateReverse : EColorBlockAlphaDisplayMode::Ignore;
 }
 
 
@@ -1112,6 +967,34 @@ FReply SColorPicker::HandleCancelButtonClicked()
 EVisibility SColorPicker::HandleColorPickerModeVisibility( EColorPickerModes Mode ) const
 {
 	return (CurrentMode == Mode) ? EVisibility::Visible : EVisibility::Hidden;
+}
+
+
+EVisibility SColorPicker::HandleThemesPanelVisibility() const
+{
+	return bIsThemePanelVisible ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+FText SColorPicker::GetColorThemePanelToolTipText() const
+{
+	return (CurrentThemeBar->IsRecentsThemeActive()) ? LOCTEXT("RecentsThemeToolTipText", "Recently used colors") : LOCTEXT("ColorThemeToolTipText", "Current Color Theme");
+}
+
+const FSlateBrush* SColorPicker::HandleThemePanelButtonImageBrush() const
+{
+	return bIsThemePanelVisible ? FAppStyle::Get().GetBrush("ColorPicker.ColorThemes") : FAppStyle::Get().GetBrush("ColorPicker.ColorThemesOff");
+}
+
+void SColorPicker::HandleThemeBarColorSelected(FLinearColor NewValue)
+{
+	// Force the alpha component to 1 when we don't care about the alpha
+	if (!bUseAlpha.Get())
+	{
+		NewValue.A = 1.0f;
+	}
+
+	BeginAnimation(CurrentColorHSV, NewValue);
+	SetNewTargetColorHSV(NewValue, true);
 }
 
 
@@ -1145,7 +1028,7 @@ FLinearColor SColorPicker::HandleColorSliderStartColor( EColorPickerChannels Cha
 }
 
 
-void SColorPicker::HandleColorSpectrumValueChanged( FLinearColor NewValue )
+void SColorPicker::HandleColorWheelValueChanged(FLinearColor NewValue)
 {
 	// In this color, R = H, G = S, B = V
 	if (FMath::IsNearlyZero(NewValue.B))
@@ -1156,6 +1039,12 @@ void SColorPicker::HandleColorSpectrumValueChanged( FLinearColor NewValue )
 	{
 		NewValue.A = 1.0f;
 	}
+	SetNewTargetColorHSV(NewValue);
+}
+
+
+void SColorPicker::HandleColorSpectrumValueChanged(FLinearColor NewValue)
+{
 	SetNewTargetColorHSV(NewValue);
 }
 
@@ -1187,7 +1076,7 @@ void SColorPicker::HandleColorSpinBoxValueChanged( float NewValue, EColorPickerC
 	case EColorPickerChannels::Green:		ComponentIndex = 1; break;
 	case EColorPickerChannels::Blue:		ComponentIndex = 2; break;
 	case EColorPickerChannels::Alpha:		ComponentIndex = 3; break;
-	case EColorPickerChannels::Hue:			ComponentIndex = 0; IsHSV = true; break;
+	case EColorPickerChannels::Hue:			ComponentIndex = 0; IsHSV = true; NewValue = FMath::Modulo(NewValue, 360.0f); break;
 	case EColorPickerChannels::Saturation:	ComponentIndex = 1; IsHSV = true; break;
 	case EColorPickerChannels::Value:		ComponentIndex = 2; IsHSV = true; break;
 	default:								
@@ -1232,42 +1121,91 @@ void SColorPicker::HandleEyeDropperButtonComplete(bool bCancelled)
 }
 
 
-FText SColorPicker::HandleHexLinearBoxText() const
+FText SColorPicker::HandleHexBoxText() const
 {
-	return FText::FromString(CurrentColorRGB.ToFColor(false).ToHex());
+	const bool bSRGB = (HexMode == EColorPickerHexMode::SRGB);
+	return FText::FromString(CurrentColorRGB.ToFColor(bSRGB).ToHex());
 }
 
 
-FText SColorPicker::HandleHexSRGBBoxText() const
-{
-	return FText::FromString(CurrentColorRGB.ToFColor(true).ToHex());
-}
-
-
-void SColorPicker::HandleHexLinearInputTextCommitted(const FText& Text, ETextCommit::Type CommitType)
+void SColorPicker::HandleHexInputTextCommitted(const FText& Text, ETextCommit::Type CommitType)
 {
 	if (!Text.IsEmpty() && ((CommitType == ETextCommit::OnEnter) || (CommitType == ETextCommit::OnUserMovedFocus)))
 	{
 		FColor Color = FColor::FromHex(Text.ToString());
-		SetNewTargetColorRGB(FLinearColor(Color.R / 255.0f, Color.G / 255.0f, Color.B / 255.0f, Color.A / 255.0f), false);
-	}	
+		float Red = Color.R / 255.0f;
+		float Green = Color.G / 255.0f;
+		float Blue = Color.B / 255.0f;
+		float Alpha = Color.A / 255.0f;
+
+		if (HexMode == EColorPickerHexMode::SRGB)
+		{
+			Red = Red <= 0.04045f ? Red / 12.92f : FMath::Pow((Red + 0.055f) / 1.055f, 2.4f);
+			Green = Green <= 0.04045f ? Green / 12.92f : FMath::Pow((Green + 0.055f) / 1.055f, 2.4f);
+			Blue = Blue <= 0.04045f ? Blue / 12.92f : FMath::Pow((Blue + 0.055f) / 1.055f, 2.4f);
+		}
+
+		SetNewTargetColorRGB(FLinearColor(Red, Green, Blue, Alpha), false);
+	}
 }
 
-void SColorPicker::HandleHexSRGBInputTextCommitted(const FText& Text, ETextCommit::Type CommitType)
-{
-	if (!Text.IsEmpty() && ((CommitType == ETextCommit::OnEnter) || (CommitType == ETextCommit::OnUserMovedFocus)))
-	{
-		FColor Color = FColor::FromHex(Text.ToString());
-		float red = Color.R / 255.0f;
-		float green = Color.G / 255.0f;
-		float blue = Color.B / 255.0f;
-		float alpha = Color.A / 255.0f;
 
-		red = red <= 0.04045f ? red / 12.92f : FMath::Pow((red + 0.055f) / 1.055f, 2.4f);
-		green = green <= 0.04045f ? green / 12.92f : FMath::Pow((green + 0.055f) / 1.055f, 2.4f);
-		blue = blue <= 0.04045f ? blue / 12.92f : FMath::Pow((blue + 0.055f) / 1.055f, 2.4f);
-		
-		SetNewTargetColorRGB(FLinearColor(red, green, blue, alpha), false);
+TSharedRef<SWidget> SColorPicker::MakeHexModeMenu()
+{
+	FMenuBuilder MenuBuilder(true, nullptr);
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("HexMenuText_SRGB", "Hex sRGB"),
+		LOCTEXT("HexMenuToolTip_SRGB", "Represents the color being created using sRGB encoding.\n"
+			"This format matches the hex color values typically used in web development and image editing software."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateSP(this, &SColorPicker::OnHexModeSelected, EColorPickerHexMode::SRGB),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([this]() { return HexMode == EColorPickerHexMode::SRGB; })
+		),
+		NAME_None,
+		EUserInterfaceActionType::RadioButton
+	);
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("HexMenuText_Linear", "Hex Linear"),
+		LOCTEXT("HexMenuToolTip_Linear", "Represents the color being created using linear color values.\n"
+			"Note that linear hex values have less precision for darker colors."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateSP(this, &SColorPicker::OnHexModeSelected, EColorPickerHexMode::Linear),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([this]() { return HexMode == EColorPickerHexMode::Linear; })
+		),
+		NAME_None,
+		EUserInterfaceActionType::RadioButton
+	);
+
+	return MenuBuilder.MakeWidget();
+}
+
+FText SColorPicker::HandleHexModeButtonText() const
+{
+	if (HexMode == EColorPickerHexMode::SRGB)
+	{
+		return LOCTEXT("HexMenuText_SRGB", "Hex sRGB");
+	}
+	else if (HexMode == EColorPickerHexMode::Linear)
+	{
+		return LOCTEXT("HexMenuText_Linear", "Hex Linear");
+	}
+
+	return FText::GetEmpty();
+}
+
+void SColorPicker::OnHexModeSelected(EColorPickerHexMode InHexMode)
+{
+	HexMode = InHexMode;
+
+	if (FPaths::FileExists(GEditorPerProjectIni))
+	{
+		GConfig->SetBool(TEXT("ColorPickerUI"), TEXT("bHexSRGB"), HexMode == EColorPickerHexMode::SRGB, GEditorPerProjectIni);
 	}
 }
 
@@ -1331,22 +1269,60 @@ FReply SColorPicker::HandleColorPickerModeButtonClicked()
 }
 
 
-FReply SColorPicker::HandleNewColorBlockMouseButtonDown( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, bool bCheckAlpha )
+EVisibility SColorPicker::HandleColorPreviewButtonVisibility() const
 {
-	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
-	{
-		TSharedRef<FColorDragDrop> Operation = FColorDragDrop::New(
-			CurrentColorHSV,
-			SColorThemesViewer::bSRGBEnabled,
-			bCheckAlpha ? bUseAlpha.Get() : false,
-			FSimpleDelegate::CreateSP(this, &SColorPicker::ShowSmallTrash),
-			FSimpleDelegate::CreateSP(this, &SColorPicker::HideSmallTrash)
-		);
+	return CurrentThemeBar->IsRecentsThemeActive() ? EVisibility::Hidden : EVisibility::Visible;
+}
 
-		return FReply::Handled().BeginDragDrop(Operation);
+
+void SColorPicker::SetNewColorPreviewImageVisibility(EVisibility InButtonVisibility)
+{
+	NewColorPreviewImageVisibility = InButtonVisibility;
+}
+
+
+void SColorPicker::SetOldColorPreviewImageVisibility(EVisibility InButtonVisibility)
+{
+	OldColorPreviewImageVisibility = InButtonVisibility;
+}
+
+
+EVisibility SColorPicker::GetNewColorPreviewImageVisibility() const
+{
+	return NewColorPreviewImageVisibility;
+}
+
+
+EVisibility SColorPicker::GetOldColorPreviewImageVisibility() const
+{
+	return OldColorPreviewImageVisibility;
+}
+
+
+FReply SColorPicker::HandleNewColorPreviewClicked()
+{
+	CurrentThemeBar->AddNewColorBlock(CurrentColorHSV, 0);
+	return FReply::Handled();
+}
+
+
+FReply SColorPicker::HandleOldColorPreviewClicked()
+{
+	CurrentThemeBar->AddNewColorBlock(OldColor, 0);
+	return FReply::Handled();
+}
+
+
+FReply SColorPicker::ToggleThemePanelVisibility()
+{
+	bIsThemePanelVisible = !bIsThemePanelVisible;
+
+	if (FPaths::FileExists(GEditorPerProjectIni))
+	{
+		GConfig->SetBool(TEXT("ColorPickerUI"), TEXT("bIsThemePanelVisible"), bIsThemePanelVisible, GEditorPerProjectIni);
 	}
 
-	return FReply::Unhandled();
+	return FReply::Handled();
 }
 
 
@@ -1355,6 +1331,11 @@ FReply SColorPicker::HandleOkButtonClicked()
 	bClosedViaOkOrCancel = true;
 
 	UpdateColorPick();
+
+	if (OldColor != CurrentColorHSV)
+	{
+		CurrentThemeBar->AddToRecents(CurrentColorHSV);
+	}
 
 	if (SColorPicker::OnColorPickerDestroyOverride.IsBound())
 	{
@@ -1368,28 +1349,9 @@ FReply SColorPicker::HandleOkButtonClicked()
 }
 
 
-FReply SColorPicker::HandleOldColorBlockMouseButtonDown( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, bool bCheckAlpha )
-{
-	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
-	{
-		TSharedRef<FColorDragDrop> Operation = FColorDragDrop::New(
-			OldColor,
-			SColorThemesViewer::bSRGBEnabled,
-			bCheckAlpha ? bUseAlpha.Get() : false,
-			FSimpleDelegate::CreateSP(this, &SColorPicker::ShowSmallTrash),
-			FSimpleDelegate::CreateSP(this, &SColorPicker::HideSmallTrash)
-		);
-
-		return FReply::Handled().BeginDragDrop(Operation);
-	}
-
-	return FReply::Unhandled();
-}
-
-
 bool SColorPicker::HandleColorPickerUseSRGB() const
 {
-	return SColorThemesViewer::bSRGBEnabled;
+	return bUseSRGB;
 }
 
 
@@ -1415,11 +1377,6 @@ void SColorPicker::HandleParentWindowClosed( const TSharedRef<SWindow>& Window )
 	{
 		DiscardColor();
 	}
-
-	if ( OriginalSRGBOption.IsSet() )
-	{
-		SColorThemesViewer::bSRGBEnabled = OriginalSRGBOption.GetValue();
-	}
 }
 
 
@@ -1431,80 +1388,20 @@ void SColorPicker::HandleRGBColorChanged( FLinearColor NewValue )
 
 void SColorPicker::HandleSRGBCheckBoxCheckStateChanged( ECheckBoxState InIsChecked )
 {
-	SColorThemesViewer::bSRGBEnabled = (InIsChecked == ECheckBoxState::Checked);
+	bUseSRGB = (InIsChecked == ECheckBoxState::Checked);
 
 	if (FPaths::FileExists(GEditorPerProjectIni))
 	{
-		GConfig->SetBool(TEXT("ColorPickerUI"), TEXT("bSRGBEnabled"), SColorThemesViewer::bSRGBEnabled, GEditorPerProjectIni);
+		GConfig->SetBool(TEXT("ColorPickerUI"), TEXT("bSRGBEnabled"), bUseSRGB, GEditorPerProjectIni);
 	}
 }
 
 
 ECheckBoxState SColorPicker::HandleSRGBCheckBoxIsChecked() const
 {
-	return SColorThemesViewer::bSRGBEnabled ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+	return bUseSRGB ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 }
 
-
-void SColorPicker::HandleThemeBarColorSelected( FLinearColor NewValue )
-{
-	// Force the alpha component to 1 when we don't care about the alpha
-	if (!bUseAlpha.Get())
-	{
-		NewValue.A = 1.0f;
-	}
-
-	BeginAnimation(CurrentColorHSV, NewValue);
-	SetNewTargetColorHSV(NewValue, true);
-}
-
-
-TSharedPtr<FColorTheme> SColorPicker::HandleThemeBarColorTheme() const
-{
-	TSharedPtr<SColorThemesViewer> ThemesViewer = ColorThemesViewer.Pin();
-
-	if (ThemesViewer.IsValid())
-	{
-		return ThemesViewer->GetCurrentColorTheme();
-	}
-
-	return nullptr;
-}
-
-
-EVisibility SColorPicker::HandleThemeBarHintVisibility() const
-{
-	TSharedPtr<SColorThemesViewer> ThemesViewer = ColorThemesViewer.Pin();
-
-	if (ThemesViewer.IsValid())
-	{
-		TSharedPtr<FColorTheme> SelectedTheme = ThemesViewer->GetCurrentColorTheme();
-
-		if (SelectedTheme.IsValid() && SelectedTheme->GetColors().Num() == 0)
-		{
-			return EVisibility::HitTestInvisible;
-		}
-	}
-
-	return EVisibility::Hidden;
-}
-
-
-bool SColorPicker::HandleThemeBarUseAlpha() const
-{
-	return bUseAlpha.Get();
-}
-
-
-void SColorPicker::HandleThemesViewerThemeChanged()
-{
-	if (CurrentThemeBar.IsValid())
-	{
-		CurrentThemeBar->RemoveRefreshCallback();
-		CurrentThemeBar->AddRefreshCallback();
-		CurrentThemeBar->Refresh();
-	}
-}
 
 // Static delegates to access whether or not the override is bound in the global Open/Destroy functions
 SColorPicker::FOnColorPickerCreationOverride SColorPicker::OnColorPickerNonModalCreateOverride;
@@ -1541,12 +1438,14 @@ bool OpenColorPicker(const FColorPickerArgs& Args)
 	ensureMsgf(Args.OnColorCommitted.IsBound(), TEXT("OnColorCommitted should be bound to set the color."));
 		
 	// Determine the position of the window so that it will spawn near the mouse, but not go off the screen.
-	FVector2D CursorPos = FSlateApplication::Get().GetCursorPos();
+	const FVector2D CursorPos = FSlateApplication::Get().GetCursorPos();
+	const FSlateRect Anchor(CursorPos.X, CursorPos.Y, CursorPos.X, CursorPos.Y);
 
-	FSlateRect Anchor(CursorPos.X, CursorPos.Y, CursorPos.X, CursorPos.Y);
-
-	FVector2D AdjustedSummonLocation = FSlateApplication::Get().CalculatePopupWindowPosition( Anchor, SColorPicker::DEFAULT_WINDOW_SIZE, true, FVector2D::ZeroVector, Orient_Horizontal );
-
+	// Because the window has not yet been created, its desired size is still unknown. 
+	// This estimate is the size of the window with 4 rows of color theme blocks, which should be large enough in most cases to compute a reasonable summon location.
+	const FVector2D PaddingForColorTheme = FVector2D(0, 130);
+	const FVector2D WindowSizeEstimate = SColorPicker::DEFAULT_WINDOW_SIZE + PaddingForColorTheme;
+	const FVector2D AdjustedSummonLocation = FSlateApplication::Get().CalculatePopupWindowPosition( Anchor, WindowSizeEstimate, true, FVector2D::ZeroVector, Orient_Horizontal );
 
 	// Only override the color picker window creation behavior if we are not creating a modal color picker
 	const bool bOverrideNonModalCreation = (SColorPicker::OnColorPickerNonModalCreateOverride.IsBound() && !Args.bIsModal);
@@ -1554,7 +1453,7 @@ bool OpenColorPicker(const FColorPickerArgs& Args)
 	TSharedPtr<SWindow> Window = nullptr;
 	TSharedRef<SBorder> WindowContent = SNew(SBorder)
 			.BorderImage(FAppStyle::Get().GetBrush("Brushes.Panel"))
-			.Padding(FMargin(8.0f, 8.0f));
+			.Padding(FMargin(16.0f, 16.0f));
 	
 	bool bNeedToAddWindow = true;
 	if (!bOverrideNonModalCreation)
@@ -1592,7 +1491,6 @@ bool OpenColorPicker(const FColorPickerArgs& Args)
 	TSharedRef<SColorPicker> CreatedColorPicker = SNew(SColorPicker)
 		.TargetColorAttribute(OldColor)
 		.UseAlpha(Args.bUseAlpha)
-		.ExpandAdvancedSection(Args.bExpandAdvancedSection)
 		.OnlyRefreshOnMouseUp(Args.bOnlyRefreshOnMouseUp && !Args.bIsModal)
 		.OnlyRefreshOnOk(Args.bOnlyRefreshOnOk || Args.bIsModal)
 		.OnColorCommitted(Args.OnColorCommitted)

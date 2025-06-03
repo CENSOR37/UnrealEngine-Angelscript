@@ -26,7 +26,8 @@ struct FJsonSerializable
 	 * @return the corresponding json string
 	 */
 	JSON_API const FString ToJson(bool bPrettyPrint = true) const;
-
+	JSON_API const FUtf8String ToJsonUtf8(bool bPrettyPrint = true) const;
+	
 	/**
 	 * Serializes this object to its JSON string form
 	 *
@@ -34,8 +35,9 @@ struct FJsonSerializable
 	 * @return the corresponding json string
 	 */
 	JSON_API virtual const FString ToJson(bool bPrettyPrint=true);
-
-	/**
+	JSON_API virtual const FUtf8String ToJsonUtf8(bool bPrettyPrint = true);
+	
+		/**
 	 * Serializes this object with a Json Writer
 	 * 
 	 * @param JsonWriter - The writer to use
@@ -49,7 +51,10 @@ struct FJsonSerializable
 	 *
 	 * @param Json the JSON data to serialize from
 	 */
+	JSON_API virtual bool FromJson(const TCHAR* Json);
+	JSON_API virtual bool FromJson(const UTF8CHAR* Json);
 	JSON_API virtual bool FromJson(const FString& Json);
+	JSON_API virtual bool FromJson(const FUtf8String& Json);
 
 	/**
 	 * Serializes the contents of a JSON string into this object
@@ -57,6 +62,7 @@ struct FJsonSerializable
 	 * @param Json the JSON data to serialize from
 	 */
 	JSON_API virtual bool FromJson(FString&& Json);
+	JSON_API virtual bool FromJson(FUtf8String&& Json);
 
 	/**
 	 * Serializes the contents of a JSON string into this object using FUtf8StringView
@@ -80,7 +86,7 @@ struct FJsonSerializable
 	 * @param Serializer the object that will perform serialization in/out of JSON
 	 * @param bFlatObject if true then no object wrapper is used
 	 */
-	JSON_API virtual void Serialize(FJsonSerializerBase& Serializer, bool bFlatObject) = 0;
+	virtual void Serialize(FJsonSerializerBase& Serializer, bool bFlatObject) = 0;
 };
 
 template<class CharType, class PrintPolicy, ESPMode SPMode>

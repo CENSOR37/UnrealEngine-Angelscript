@@ -41,7 +41,7 @@ public:
 	// Attempt to set the current mode.  If this mode is illegal or unknown, the mode will remain unchanged.
 	UNREALED_API virtual void SetCurrentMode(FName NewMode);
 
-	UNREALED_API void PushTabFactories(FWorkflowAllowedTabSet& FactorySetToPush);
+	UNREALED_API void PushTabFactories(FWorkflowAllowedTabSet& FactorySetToPush) const;
 
 	// Gets the mode extender list for all workflow applications (append to customize a specific mode)
 	static TArray<FWorkflowApplicationModeExtender>& GetModeExtenderList() { return ModeExtenderList; }
@@ -56,6 +56,17 @@ public:
 protected:
 
 	UNREALED_API virtual void AddApplicationMode(FName ModeName, TSharedRef<FApplicationMode> Mode);
+
+	// Remove an application mode.
+	// @return true if the mode was successfully removed.
+	// @note Has no effect if you call this function with the current mode.
+	UNREALED_API virtual bool RemoveApplicationMode(FName ModeName);
+
+	// Remove all application modes that were added through AddApplicationMode.
+	UNREALED_API virtual void RemoveAllApplicationModes();
+
+	// Get the list of registered application modes. Use AddApplicationMode to add modes.
+	UNREALED_API virtual const TMap< FName, TSharedPtr<FApplicationMode> >& GetApplicationModeList() const;
 protected:
 	TSharedPtr<FApplicationMode> CurrentAppModePtr;
 

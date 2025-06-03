@@ -9,6 +9,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "CookOnTheSide/CookOnTheFlyServer.h"
+#include "Cooker/CookImportsChecker.h"
 #include "Cooker/CookProfiling.h"
 #include "CookerSettings.h"
 #include "Editor.h"
@@ -44,6 +45,7 @@
 #include "Stats/StatsMisc.h"
 #include "Templates/UnrealTemplate.h"
 #include "UObject/Class.h"
+#include "UObject/GarbageCollection.h"
 #include "UObject/MetaData.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -90,10 +92,10 @@ bool UCookCommandlet::CookOnTheFly( FGuid InstanceId, int32 Port, int32 Timeout,
 	UE::Cook::FScopeRootObject S(CookOnTheFlyServer);
 
 	UCookerSettings const* CookerSettings = GetDefault<UCookerSettings>();
-	ECookInitializationFlags IterateFlags = ECookInitializationFlags::Iterative;
+	ECookInitializationFlags LegacyIterativeFlags = ECookInitializationFlags::LegacyIterative;
 
 	ECookInitializationFlags CookFlags = ECookInitializationFlags::None;
-	CookFlags |= bIterativeCooking ? IterateFlags : ECookInitializationFlags::None;
+	CookFlags |= bLegacyIterativeCooking ? LegacyIterativeFlags : ECookInitializationFlags::None;
 	CookFlags |= bSkipEditorContent ? ECookInitializationFlags::SkipEditorContent : ECookInitializationFlags::None;
 	CookFlags |= bUnversioned ? ECookInitializationFlags::Unversioned : ECookInitializationFlags::None;
 	CookFlags |= bCookEditorOptional ? ECookInitializationFlags::CookEditorOptional : ECookInitializationFlags::None;
@@ -180,7 +182,7 @@ int32 UCookCommandlet::Main(const FString& CmdLineParams)
 	bUnversioned = Switches.Contains(TEXT("UNVERSIONED"));   // Save all cooked packages without versions. These are then assumed to be current version on load. This is dangerous but results in smaller patch sizes.
 	bCookEditorOptional = Switches.Contains(TEXT("EDITOROPTIONAL")); // Produce the optional editor package data alongside the cooked data.
 	bGenerateStreamingInstallManifests = Switches.Contains(TEXT("MANIFESTS"));   // Generate manifests for building streaming install packages
-	bIterativeCooking = Switches.Contains(TEXT("ITERATE")) || Switches.Contains(TEXT("ITERATIVE"));
+	bLegacyIterativeCooking = Switches.Contains(TEXT("ITERATE")) || Switches.Contains(TEXT("ITERATIVE")) || Switches.Contains(TEXT("LEGACYITERATIVE"));
 	bSkipEditorContent = Switches.Contains(TEXT("SKIPEDITORCONTENT")); // This won't save out any packages in Engine/Content/Editor*
 	bErrorOnEngineContentUse = Switches.Contains(TEXT("ERRORONENGINECONTENTUSE"));
 	bCookSinglePackage = Switches.Contains(TEXT("cooksinglepackagenorefs"));
@@ -195,7 +197,7 @@ int32 UCookCommandlet::Main(const FString& CmdLineParams)
 
 	COOK_STAT(DetailedCookStats::IsCookAll = bCookAll);
 	COOK_STAT(DetailedCookStats::IsCookOnTheFly = bCookOnTheFly);
-	COOK_STAT(DetailedCookStats::IsIterativeCook = bIterativeCooking);
+	COOK_STAT(DetailedCookStats::IsIterativeCook = bLegacyIterativeCooking);
 	COOK_STAT(DetailedCookStats::IsFastCook = bFastCook);
 	COOK_STAT(DetailedCookStats::IsUnversioned = bUnversioned);
 
@@ -248,9 +250,9 @@ int32 UCookCommandlet::Main(const FString& CmdLineParams)
 
 		if (Switches.Contains(TEXT("ODSC")))
 		{
-			// ODSC piggybacks on the cook commandlet but does not cook any packages. Turn -iterative on to prevent
+			// ODSC piggybacks on the cook commandlet but does not cook any packages. Turn -legacyiterative on to prevent
 			// an unnecessary clearing of the cook results.
-			bIterativeCooking = true;
+			bLegacyIterativeCooking = true;
 		}
 
 		CookOnTheFly( InstanceId, Port, Timeout, bForceClose, TargetPlatforms);
@@ -278,24 +280,25 @@ bool UCookCommandlet::CookByTheBook(const TArray<ITargetPlatform*>& Platforms)
 
 	UCookerSettings const* CookerSettings = GetDefault<UCookerSettings>();
 	const UProjectPackagingSettings* const PackagingSettings = GetDefault<UProjectPackagingSettings>();
-	ECookInitializationFlags IterateFlags = ECookInitializationFlags::Iterative;
+	ECookInitializationFlags LegacyIterativeFlags = ECookInitializationFlags::LegacyIterative;
 
-	if (Switches.Contains(TEXT("IterateSharedCookedbuild")))
+	if (Switches.Contains(TEXT("IterateSharedCookedbuild"))
+		|| Switches.Contains(TEXT("LegacyIterativeSharedCookedbuild")))
 	{
-		// Add shared build flag to method flag, and enable iterative
-		IterateFlags |= ECookInitializationFlags::IterateSharedBuild;
+		// Add shared build flag to method flag, and enable legacyiterative
+		LegacyIterativeFlags |= ECookInitializationFlags::LegacyIterativeSharedBuild;
 
-		bIterativeCooking = true;
+		bLegacyIterativeCooking = true;
 	}
 	if (Switches.Contains(TEXT("ODSC")))
 	{
-		// ODSC piggybacks on the cook commandlet but does not cook any packages. Turn -iterative on to prevent
+		// ODSC piggybacks on the cook commandlet but does not cook any packages. Turn -legacyiterative on to prevent
 		// an unnecessary clearing of the cook results.
-		bIterativeCooking = true;
+		bLegacyIterativeCooking = true;
 	}
 
 	ECookInitializationFlags CookFlags = ECookInitializationFlags::IncludeServerMaps;
-	CookFlags |= bIterativeCooking ? IterateFlags : ECookInitializationFlags::None;
+	CookFlags |= bLegacyIterativeCooking ? LegacyIterativeFlags : ECookInitializationFlags::None;
 	CookFlags |= bSkipEditorContent ? ECookInitializationFlags::SkipEditorContent : ECookInitializationFlags::None;
 	CookFlags |= bUnversioned ? ECookInitializationFlags::Unversioned : ECookInitializationFlags::None;
 	CookFlags |= bCookEditorOptional ? ECookInitializationFlags::CookEditorOptional : ECookInitializationFlags::None;
@@ -411,7 +414,7 @@ bool UCookCommandlet::CookByTheBook(const TArray<ITargetPlatform*>& Platforms)
 
 	const bool bUseZenStore =
 		!Switches.Contains(TEXT("SkipZenStore")) &&
-		(Switches.Contains(TEXT("ZenStore")) || PackagingSettings->bUseZenStore);
+		(Switches.Contains(TEXT("ZenStore")) || PackagingSettings->GetUseZenStoreEffective());
 
 	//////////////////////////////////////////////////////////////////////////
 	// start cook by the book 
@@ -555,6 +558,7 @@ void UCookCommandlet::RunCookByTheBookList(UCookOnTheFlyServer* CookOnTheFlyServ
 
 	ECookListOptions CookListOptions = ECookListOptions::None;
 	if (Switches.Contains(TEXT("showrejected"))) CookListOptions |= ECookListOptions::ShowRejected;
+	StartupOptions.bCookList = true;
 
 	CookOnTheFlyServer->StartCookByTheBook(StartupOptions);
 	CookOnTheFlyServer->RunCookList(CookListOptions);
@@ -602,7 +606,7 @@ void UCookCommandlet::RunCookByTheBookCook(UCookOnTheFlyServer* CookOnTheFlyServ
 	if (bShouldVerifyEDLCookInfo)
 	{
 		bool bFullReferencesExpected = !(CookOptions & ECookByTheBookOptions::SkipHardReferences);
-		UE::SavePackageUtilities::VerifyEDLCookInfo([](UE::FLogRecord&& Record)
+		FEDLCookChecker::Verify([](UE::FLogRecord&& Record)
 			{
 #if !NO_LOGGING
 				Record.SetCategory(LogCook.GetCategoryName());
@@ -653,55 +657,57 @@ void UCookCommandlet::ConditionalCollectGarbage(uint32 TickResults, UCookOnTheFl
 		return;
 	}
 
+	double GCStartTime = FPlatformTime::Seconds();
+	bool bSoft = (TickResults & UCookOnTheFlyServer::COSR_RequiresGC_Soft) != 0;
+	bool bPeriodic = (TickResults & UCookOnTheFlyServer::COSR_RequiresGC_Periodic) != 0;
 	FString GCReason;
-	FString GCType = bPartialGC ? TEXT(" partial gc") : TEXT("");
+	FString GCType = bPartialGC && !bSoft ? TEXT(" partial gc") : TEXT("");
+
 	if ((TickResults & UCookOnTheFlyServer::COSR_RequiresGC_PackageCount) != 0)
 	{
 		GCReason = TEXT("Exceeded packages per GC");
-	}
-	else if ((TickResults & UCookOnTheFlyServer::COSR_RequiresGC_Soft_OOM) != 0)
-	{
-		GCType = TEXT("");
-		GCReason = TEXT("Soft GC");
 	}
 	else if ((TickResults & UCookOnTheFlyServer::COSR_RequiresGC_OOM) != 0)
 	{
 		// this can cause thrashing if the cooker loads the same stuff into memory next tick
 		GCReason = TEXT("Exceeded Max Memory");
 
-		int32 JobsToLogAt = GShaderCompilingManager->GetNumRemainingJobs();
-		double NextFlushMsgSeconds = FPlatformTime::Seconds();
-		UE_SCOPED_COOKTIMER_AND_DURATION(CookByTheBook_ShaderJobFlush, DetailedCookStats::ShaderFlushTimeSec);
-		UE_LOG(LogCookCommandlet, Display, TEXT("Detected max mem exceeded - forcing shader compilation flush"));
-		while (true)
+		if ((TickResults & UCookOnTheFlyServer::COSR_RequiresGC_Soft) != 0)
 		{
-			int32 NumRemainingJobs = GShaderCompilingManager->GetNumRemainingJobs();
-			if (NumRemainingJobs < 1000)
+			int32 JobsToLogAt = GShaderCompilingManager->GetNumRemainingJobs();
+			double NextFlushMsgSeconds = FPlatformTime::Seconds();
+			UE_SCOPED_COOKTIMER_AND_DURATION(CookByTheBook_ShaderJobFlush, DetailedCookStats::ShaderFlushTimeSec);
+			UE_LOG(LogCookCommandlet, Display, TEXT("Detected max mem exceeded - forcing shader compilation flush"));
+			while (true)
 			{
-				UE_LOG(LogCookCommandlet, Display, TEXT("Finished flushing shader jobs at %d"), NumRemainingJobs);
-				break;
-			}
-
-			if (NumRemainingJobs < JobsToLogAt)
-			{
-				double Now = FPlatformTime::Seconds();
-				if (NextFlushMsgSeconds <= Now)
+				int32 NumRemainingJobs = GShaderCompilingManager->GetNumRemainingJobs();
+				if (NumRemainingJobs < 1000)
 				{
-					UE_LOG(LogCookCommandlet, Display, TEXT("Flushing shader jobs, remaining jobs %d"), NumRemainingJobs);
-					NextFlushMsgSeconds = Now + 10;
+					UE_LOG(LogCookCommandlet, Display, TEXT("Finished flushing shader jobs at %d"), NumRemainingJobs);
+					break;
 				}
+
+				if (NumRemainingJobs < JobsToLogAt)
+				{
+					double Now = FPlatformTime::Seconds();
+					if (NextFlushMsgSeconds <= Now)
+					{
+						UE_LOG(LogCookCommandlet, Display, TEXT("Flushing shader jobs, remaining jobs %d"), NumRemainingJobs);
+						NextFlushMsgSeconds = Now + 10;
+					}
+				}
+
+				GShaderCompilingManager->ProcessAsyncResults(0.f, false);
+
+				FPlatformProcess::Sleep(0.05);
+
+				// GShaderCompilingManager->FinishAllCompilation();
 			}
-
-			GShaderCompilingManager->ProcessAsyncResults(0.f, false);
-
-			FPlatformProcess::Sleep(0.05);
-
-			// GShaderCompilingManager->FinishAllCompilation();
 		}
 	}
-	else if (TickResults & UCookOnTheFlyServer::COSR_RequiresGC_IdleTimer)
+	else if (bPeriodic)
 	{
-		GCReason = TEXT("Cooker has been idle for long time gc");
+		GCReason = TEXT("Periodic GC");
 	}
 	else
 	{
@@ -715,12 +721,11 @@ void UCookCommandlet::ConditionalCollectGarbage(uint32 TickResults, UCookOnTheFl
 		FAssetRegistryModule::TickAssetRegistry(-1.0f);
 	}
 	UE_SCOPED_COOKTIMER_AND_DURATION(CookCommandlet_GC, DetailedCookStats::TickLoopGCTimeSec);
-	UE_SCOPED_COOKTIMER(CookCommandlet_GC);
 
 	const FPlatformMemoryStats MemStatsBeforeGC = FPlatformMemory::GetStats();
 	int32 NumObjectsBeforeGC = GUObjectArray.GetObjectArrayNumMinusAvailable();
 	FGenericMemoryStats AllocatorStatsBeforeGC;
-	GMalloc->GetAllocatorStats(AllocatorStatsBeforeGC);
+	UE::Private::GMalloc->GetAllocatorStats(AllocatorStatsBeforeGC);
 #if ENABLE_LOW_LEVEL_MEM_TRACKER
 	FLowLevelMemTracker::Get().UpdateStatsPerFrame();
 #endif
@@ -729,9 +734,23 @@ void UCookCommandlet::ConditionalCollectGarbage(uint32 TickResults, UCookOnTheFl
 	UE_LOG(LogCookCommandlet, Display, TEXT("GarbageCollection...%s (%s)"), *GCType, *GCReason);
 	{
 		TGuardValue<bool> SoftGCGuard(UPackage::bSupportCookerSoftGC, true);
+#if !NO_LOGGING
+		ELogVerbosity::Type SavedVerbosity = LogGarbage.GetVerbosity();
+		bool bSuppressGCLogs = bSoft && bPeriodic && SavedVerbosity > ELogVerbosity::Warning;
+		if (bSuppressGCLogs)
+		{
+			LogGarbage.SetVerbosity(ELogVerbosity::Warning);
+		}
+#endif
 		COTFS.OnCookerStartCollectGarbage(TickResults);
 		CollectGarbage(RF_NoFlags);
 		COTFS.OnCookerEndCollectGarbage(TickResults);
+#if !NO_LOGGING
+		if (bSuppressGCLogs)
+		{
+			LogGarbage.SetVerbosity(SavedVerbosity);
+		}
+#endif
 		if (COTFS.NeedsDiagnosticSecondGC())
 		{
 			UE_LOG(LogCookCommandlet, Display, TEXT("Second GarbageCollect requested by cooker..."));
@@ -745,13 +764,25 @@ void UCookCommandlet::ConditionalCollectGarbage(uint32 TickResults, UCookOnTheFl
 	FPlatformMemoryStats MemStatsAfterGC = FPlatformMemory::GetStats();
 	int32 NumObjectsAfterGC = GUObjectArray.GetObjectArrayNumMinusAvailable();
 	FGenericMemoryStats AllocatorStatsAfterGC;
-	GMalloc->GetAllocatorStats(AllocatorStatsAfterGC);
+	UE::Private::GMalloc->GetAllocatorStats(AllocatorStatsAfterGC);
 #if ENABLE_LOW_LEVEL_MEM_TRACKER
 	FLowLevelMemTracker::Get().UpdateStatsPerFrame();
 #endif
 
+	float GCDurationSeconds = FPlatformTime::Seconds() - GCStartTime;
 	bool bWasDueToOOM = (TickResults & UCookOnTheFlyServer::COSR_RequiresGC_OOM) != 0;
 	COTFS.EvaluateGarbageCollectionResults(bWasDueToOOM, bPartialGC, TickResults,
 		NumObjectsBeforeGC, MemStatsBeforeGC, AllocatorStatsBeforeGC,
-		NumObjectsAfterGC, MemStatsAfterGC, AllocatorStatsAfterGC);
+		NumObjectsAfterGC, MemStatsAfterGC, AllocatorStatsAfterGC, GCDurationSeconds);
+
+	// Only check stalling in this is the director and if garbage collection was triggered by OOM.
+	bool bRunStallDetector = !COTFS.IsCookWorkerMode() && bWasDueToOOM;
+	if (bRunStallDetector)
+	{
+		bool bCookStalled = COTFS.IsStalled();
+		if (bCookStalled)
+		{
+			UE_LOG(LogCook, Fatal, TEXT("Cook stalled probably because of memory settings being too restrictive and triggering garbage collection."));
+		}
+	}
 }

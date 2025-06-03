@@ -2,54 +2,69 @@
 
 #include "IGameplayCamerasEditorModule.h"
 
+#include "ActorFactories/GameplayCameraActorFactory.h"
+#include "ActorFactories/GameplayCameraRigActorFactory.h"
 #include "AssetTools/CameraAssetEditor.h"
 #include "AssetTools/CameraRigAssetEditor.h"
 #include "AssetTools/CameraRigProxyAssetEditor.h"
+#include "AssetTools/CameraShakeAssetEditor.h"
 #include "AssetTools/CameraVariableCollectionEditor.h"
-#include "Builders/BlueprintCameraDirectorEditorBuilder.h"
 #include "Commands/CameraAssetEditorCommands.h"
 #include "Commands/CameraRigAssetEditorCommands.h"
 #include "Commands/CameraRigTransitionEditorCommands.h"
+#include "Commands/CameraShakeAssetEditorCommands.h"
 #include "Commands/CameraVariableCollectionEditorCommands.h"
 #include "Commands/GameplayCamerasDebuggerCommands.h"
+#include "Commands/ObjectTreeGraphEditorCommands.h"
+#include "ComponentVisualizers/GameplayCameraComponentVisualizer.h"
+#include "Core/CameraVariableCollection.h"
+#include "Customizations/CameraAssetReferenceDetailsCustomization.h"
 #include "Customizations/CameraParameterDetailsCustomizations.h"
 #include "Customizations/CameraRigAssetReferenceDetailsCustomization.h"
-#include "Customizations/CameraRigPtrDetailsCustomization.h"
-#include "Customizations/CameraProxyTableDetailsCustomization.h"
+#include "Customizations/CameraShakeAssetReferenceDetailsCustomization.h"
 #include "Customizations/CameraVariableReferenceDetailsCustomizations.h"
 #include "Customizations/FilmbackCameraNodeDetailsCustomization.h"
+#include "Customizations/RichCurveDetailsCustomizations.h"
 #include "Debug/CameraDebugCategories.h"
 #include "Debugger/SBlendStacksDebugPanel.h"
 #include "Debugger/SCameraNodeTreeDebugPanel.h"
-#include "Debugger/SEvaluationServicesDebugPanel.h"
 #include "Debugger/SCameraPoseStatsDebugPanel.h"
+#include "Debugger/SEvaluationServicesDebugPanel.h"
 #include "Debugger/SGameplayCamerasDebugger.h"
 #include "Directors/BlueprintCameraDirector.h"
 #include "EdGraph/EdGraph.h"
+#include "Editor.h"
+#include "Editor/UnrealEdEngine.h"
 #include "Editors/GameplayCamerasGraphPanelPinFactory.h"
-#include "Editors/SCameraRigPicker.h"
 #include "Editors/SCameraVariablePicker.h"
 #include "Features/IModularFeatures.h"
+#include "GameFramework/GameplayCameraComponentBase.h"
 #include "GameplayCameras.h"
-#include "GameplayCamerasEditorSettings.h"
 #include "GameplayCamerasLiveEditManager.h"
 #include "IGameplayCamerasEditorModule.h"
 #include "IGameplayCamerasModule.h"
 #include "IRewindDebuggerExtension.h"
+#include "ISequencerModule.h"
 #include "ISettingsModule.h"
 #include "K2Node_Event.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Modules/ModuleManager.h"
+#include "ObjectTools.h"
 #include "PropertyEditorModule.h"
+#include "Sequencer/CameraFramingZoneTrackEditor.h"
+#include "Sequencer/GameplayCameraComponentTrackEditor.h"
 #include "Styles/GameplayCamerasEditorStyle.h"
+#include "Subsystems/PlacementSubsystem.h"
 #include "ToolMenus.h"
 #include "Toolkits/BlueprintCameraDirectorAssetEditorMode.h"
 #include "Toolkits/CameraAssetEditorToolkit.h"
 #include "Toolkits/CameraRigAssetEditorToolkit.h"
+#include "Toolkits/CameraShakeAssetEditorToolkit.h"
 #include "Toolkits/SingleCameraDirectorAssetEditorMode.h"
 #include "Trace/CameraSystemRewindDebuggerExtension.h"
 #include "Trace/CameraSystemRewindDebuggerTrack.h"
 #include "Trace/CameraSystemTraceModule.h"
+#include "UnrealEdGlobals.h"
 
 #define LOCTEXT_NAMESPACE "GameplayCamerasEditor"
 
@@ -86,13 +101,15 @@ public:
 
 		FCoreDelegates::OnEnginePreExit.AddRaw(this, &FGameplayCamerasEditorModule::OnPreExit);
 
-		RegisterSettings();
+		FEditorDelegates::OnPreForceDeleteObjects.AddRaw(this, &FGameplayCamerasEditorModule::OnPreForceDeleteObjects);
+
 		RegisterCameraDirectorEditors();
-		RegisterBuilders();
 		RegisterCoreDebugCategories();
 		RegisterRewindDebuggerFeatures();
 		RegisterDetailsCustomizations();
 		RegisterEdGraphUtilities();
+		RegisterComponentVisualizers();
+		RegisterSequencerTracks();
 
 		InitializeLiveEditManager();
 
@@ -109,21 +126,25 @@ public:
 		FCameraAssetEditorCommands::Unregister();
 		FCameraRigAssetEditorCommands::Unregister();
 		FCameraRigTransitionEditorCommands::Unregister();
+		FCameraShakeAssetEditorCommands::Unregister();
 		FCameraVariableCollectionEditorCommands::Unregister();
 		FGameplayCamerasDebuggerCommands::Unregister();
+		FObjectTreeGraphEditorCommands::Unregister();
 
-		UnregisterSettings();
 		UnregisterCameraDirectorEditors();
-		UnregisterBuilders();
 		UnregisterCoreDebugCategories();
 		UnregisterRewindDebuggerFeatures();
 		UnregisterDetailsCustomizations();
 		UnregisterEdGraphUtilities();
+		UnregisterComponentVisualizers();
+		UnregisterSequencerTracks();
 
 		TeardownLiveEditManager();
 
 		FCoreDelegates::OnPostEngineInit.RemoveAll(this);
 		FCoreDelegates::OnEnginePreExit.RemoveAll(this);
+
+		FEditorDelegates::OnPreForceDeleteObjects.RemoveAll(this);
 	}
 
 	virtual UCameraAssetEditor* CreateCameraAssetEditor(const EToolkitMode::Type Mode, const TSharedPtr<IToolkitHost>& InitToolkitHost, UCameraAsset* CameraAsset) override
@@ -150,20 +171,20 @@ public:
 		return AssetEditor;
 	}
 
+	virtual UCameraShakeAssetEditor* CreateCameraShakeEditor(const EToolkitMode::Type Mode, const TSharedPtr<IToolkitHost>& InitToolkitHost, UCameraShakeAsset* CameraShake) override
+	{
+		UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+		UCameraShakeAssetEditor* AssetEditor = NewObject<UCameraShakeAssetEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);
+		AssetEditor->Initialize(CameraShake);
+		return AssetEditor;
+	}
+
 	virtual UCameraVariableCollectionEditor* CreateCameraVariableCollectionEditor(const EToolkitMode::Type Mode, const TSharedPtr<IToolkitHost>& InitToolkitHost, UCameraVariableCollection* VariableCollection) override
 	{
 		UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
 		UCameraVariableCollectionEditor* AssetEditor = NewObject<UCameraVariableCollectionEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);
 		AssetEditor->Initialize(VariableCollection);
 		return AssetEditor;
-	}
-
-	virtual TSharedRef<SWidget> CreateCameraRigPicker(const FCameraRigPickerConfig& InPickerConfig) override
-	{
-		using namespace UE::Cameras;
-
-		return SNew(SCameraRigPicker)
-			.CameraRigPickerConfig(InPickerConfig);
 	}
 
 	virtual TSharedRef<SWidget> CreateCameraVariablePicker(const FCameraVariablePickerConfig& InPickerConfig) override
@@ -191,46 +212,6 @@ public:
 				[=](const FOnCreateCameraDirectorAssetEditorMode& Delegate) 
 				{
 					return Delegate.GetHandle() == InHandle; 
-				});
-	}
-
-	virtual FDelegateHandle RegisterCameraAssetBuilder(FOnBuildCameraAsset InOnBuildCameraAsset) override
-	{
-		CameraAssetBuilders.Add(InOnBuildCameraAsset);
-		return CameraAssetBuilders.Last().GetHandle();
-	}
-
-	virtual TArrayView<const FOnBuildCameraAsset> GetCameraAssetBuilders() const override
-	{
-		return CameraAssetBuilders;
-	}
-
-	virtual void UnregisterCameraAssetBuilder(FDelegateHandle InHandle) override
-	{
-		CameraAssetBuilders.RemoveAll(
-				[=](const FOnBuildCameraAsset& Delegate)
-				{
-					return Delegate.GetHandle() == InHandle;
-				});
-	}
-
-	virtual FDelegateHandle RegisterCameraRigAssetBuilder(FOnBuildCameraRigAsset InOnBuildCameraRigAsset) override
-	{
-		CameraRigAssetBuilders.Add(InOnBuildCameraRigAsset);
-		return CameraRigAssetBuilders.Last().GetHandle();
-	}
-	
-	virtual TArrayView<const FOnBuildCameraRigAsset> GetCameraRigAssetBuilders() const override
-	{
-		return CameraRigAssetBuilders;
-	}
-
-	virtual void UnregisterCameraRigAssetBuilder(FDelegateHandle InHandle) override
-	{
-		CameraRigAssetBuilders.RemoveAll(
-				[=](const FOnBuildCameraRigAsset& Delegate)
-				{
-					return Delegate.GetHandle() == InHandle;
 				});
 	}
 
@@ -289,6 +270,16 @@ private:
 		using namespace UE::Cameras;
 
 		SGameplayCamerasDebugger::RegisterTabSpawners();
+
+		GameplayCameraActorFactory.Reset(NewObject<UGameplayCameraActorFactory>());
+		GameplayCameraRigActorFactory.Reset(NewObject<UGameplayCameraRigActorFactory>());
+		GEditor->ActorFactories.Add(GameplayCameraActorFactory.Get());
+		GEditor->ActorFactories.Add(GameplayCameraRigActorFactory.Get());
+		if (UPlacementSubsystem* PlacementSubsystem = GEditor->GetEditorSubsystem<UPlacementSubsystem>())
+		{
+			PlacementSubsystem->RegisterAssetFactory(GameplayCameraActorFactory.Get());
+			PlacementSubsystem->RegisterAssetFactory(GameplayCameraRigActorFactory.Get());
+		}
 	}
 
 	void OnPreExit()
@@ -296,30 +287,45 @@ private:
 		using namespace UE::Cameras;
 
 		SGameplayCamerasDebugger::UnregisterTabSpawners();
-	}
 
-	void RegisterSettings()
-	{
-		ISettingsModule* SettingsModule = FModuleManager::GetModulePtr<ISettingsModule>("Settings");
-
-		if (SettingsModule != nullptr)
+		GEditor->ActorFactories.RemoveAll([this](const UActorFactory* ActorFactory)
+				{
+					return ActorFactory == GameplayCameraActorFactory.Get() || ActorFactory == GameplayCameraRigActorFactory.Get();
+				});
+		if (UPlacementSubsystem* PlacementSubsystem = GEditor->GetEditorSubsystem<UPlacementSubsystem>())
 		{
-			SettingsModule->RegisterSettings("Editor", "Plugins", "Gameplay Cameras",
-				LOCTEXT("GameplayCamerasEditorProjectSettingsName", "Gameplay Cameras"),
-				LOCTEXT("GameplayCamerasEditorProjectSettingsDescription", "Configure the gameplay cameras editors."),
-				GetMutableDefault<UGameplayCamerasEditorSettings>()
-			);
+			PlacementSubsystem->UnregisterAssetFactory(GameplayCameraActorFactory.Get());
 		}
 	}
-
-	void UnregisterSettings()
+	
+	void OnPreForceDeleteObjects(const TArray<UObject*>& ObjectsToDelete)
 	{
-		ISettingsModule* SettingsModule = FModuleManager::GetModulePtr<ISettingsModule>("Settings");
-
-		if (SettingsModule != nullptr)
+		TArray<UCameraVariableCollection*> VariableCollectionsToDelete;
+		for (UObject* Object : ObjectsToDelete)
 		{
-			SettingsModule->UnregisterSettings("Editor", "Plugins", "Gameplay Cameras");
+			if (UCameraVariableCollection* VariableCollection = Cast<UCameraVariableCollection>(Object))
+			{
+				VariableCollectionsToDelete.Add(VariableCollection);
+			}
 		}
+
+		if (VariableCollectionsToDelete.IsEmpty())
+		{
+			return;
+		}
+
+		// If any variable collection is being force-deleted, let's clear up references
+		// to variables from inside it.
+
+		TArray<UObject*> SubObjectsToDelete;
+		for (UCameraVariableCollection* VariableCollection : VariableCollectionsToDelete)
+		{
+			for (UCameraVariableAsset* Variable : VariableCollection->Variables)
+			{
+				SubObjectsToDelete.Add(Variable);
+			}
+		}
+		ObjectTools::ForceReplaceReferences(nullptr, SubObjectsToDelete);
 	}
 
 	void RegisterCameraDirectorEditors()
@@ -341,30 +347,6 @@ private:
 			UnregisterCameraDirectorEditor(Handle);
 		}
 		BuiltInDirectorCreatorHandles.Reset();
-	}
-
-	void RegisterBuilders()
-	{
-		using namespace UE::Cameras;
-
-		BuiltInCameraAssetBuilders.Add(
-				RegisterCameraAssetBuilder(FOnBuildCameraAsset::CreateStatic(
-						&FBlueprintCameraDirectorEditorBuilder::OnBuildCameraAsset)));
-	}
-
-	void UnregisterBuilders()
-	{
-		for (FDelegateHandle Handle : BuiltInCameraAssetBuilders)
-		{
-			UnregisterCameraAssetBuilder(Handle);
-		}
-		BuiltInCameraAssetBuilders.Reset();
-
-		for (FDelegateHandle Handle : BuiltInCameraRigAssetBuilders)
-		{
-			UnregisterCameraRigAssetBuilder(Handle);
-		}
-		BuiltInCameraRigAssetBuilders.Reset();
 	}
 
 	void RegisterCoreDebugCategories()
@@ -444,8 +426,10 @@ private:
 		FCameraAssetEditorCommands::Register();
 		FCameraRigAssetEditorCommands::Register();	
 		FCameraRigTransitionEditorCommands::Register();
+		FCameraShakeAssetEditorCommands::Register();	
 		FCameraVariableCollectionEditorCommands::Register();
 		FGameplayCamerasDebuggerCommands::Register();
+		FObjectTreeGraphEditorCommands::Register();
 	}
 
 	void RegisterRewindDebuggerFeatures()
@@ -482,15 +466,24 @@ private:
 
 		FCameraParameterDetailsCustomization::Register(PropertyEditorModule);
 		FCameraVariableReferenceDetailsCustomization::Register(PropertyEditorModule);
+		FRichCurveDetailsCustomization::Register(PropertyEditorModule);
 
-		PropertyEditorModule.RegisterCustomPropertyTypeLayout("CameraRigProxyTableEntry", FOnGetPropertyTypeCustomizationInstance::CreateStatic(
-					&FCameraProxyTableEntryDetailsCustomization::MakeInstance));
-		PropertyEditorModule.RegisterCustomPropertyTypeLayout("CameraRigAsset", FOnGetPropertyTypeCustomizationInstance::CreateStatic(
-					&FCameraRigPtrDetailsCustomization::MakeInstance));
-		PropertyEditorModule.RegisterCustomPropertyTypeLayout("CameraRigAssetReference", FOnGetPropertyTypeCustomizationInstance::CreateStatic(
+		PropertyEditorModule.RegisterCustomPropertyTypeLayout(
+				"CameraAssetReference",
+				FOnGetPropertyTypeCustomizationInstance::CreateStatic(
+					&FCameraAssetReferenceDetailsCustomization::MakeInstance));
+		PropertyEditorModule.RegisterCustomPropertyTypeLayout(
+				"CameraRigAssetReference", 
+				FOnGetPropertyTypeCustomizationInstance::CreateStatic(
 					&FCameraRigAssetReferenceDetailsCustomization::MakeInstance));
+		PropertyEditorModule.RegisterCustomPropertyTypeLayout(
+				"CameraShakeAssetReference", 
+				FOnGetPropertyTypeCustomizationInstance::CreateStatic(
+					&FCameraShakeAssetReferenceDetailsCustomization::MakeInstance));
 
-		PropertyEditorModule.RegisterCustomClassLayout("FilmbackCameraNode", FOnGetDetailCustomizationInstance::CreateStatic(
+		PropertyEditorModule.RegisterCustomClassLayout(
+				"FilmbackCameraNode", 
+				FOnGetDetailCustomizationInstance::CreateStatic(
 					&FFilmbackCameraNodeDetailsCustomization::MakeInstance));
 	}
 
@@ -504,10 +497,11 @@ private:
 		{
 			FCameraParameterDetailsCustomization::Unregister(*PropertyEditorModule);
 			FCameraVariableReferenceDetailsCustomization::Unregister(*PropertyEditorModule);
+			FRichCurveDetailsCustomization::Unregister(*PropertyEditorModule);
 
-			PropertyEditorModule->UnregisterCustomPropertyTypeLayout("CameraRigProxyTableEntry");
 			PropertyEditorModule->UnregisterCustomPropertyTypeLayout("CameraRigAsset");
 			PropertyEditorModule->UnregisterCustomPropertyTypeLayout("CameraRigAssetReference");
+			PropertyEditorModule->UnregisterCustomPropertyTypeLayout("CameraShakeAssetReference");
 
 			PropertyEditorModule->UnregisterCustomClassLayout("FilmbackCameraNode");
 		}
@@ -585,6 +579,44 @@ private:
 		FKismetEditorUtilities::UnregisterAutoBlueprintNodeCreation(this);
 	}
 
+	void RegisterComponentVisualizers()
+	{
+		using namespace UE::Cameras;
+
+		if (GUnrealEd)
+		{
+			GUnrealEd->RegisterComponentVisualizer(UGameplayCameraComponentBase::StaticClass()->GetFName(), MakeShared<FGameplayCameraComponentVisualizer>());
+		}
+	}
+
+	void UnregisterComponentVisualizers()
+	{
+		if (GUnrealEd)
+		{
+			GUnrealEd->UnregisterComponentVisualizer(UGameplayCameraComponentBase::StaticClass()->GetFName());
+		}
+	}
+	
+	void RegisterSequencerTracks()
+	{
+		using namespace UE::Cameras;
+
+#if UE_VERSION_NEWER_THAN_OR_EQUAL(5,6,0)
+		ISequencerModule& SequencerModule = FModuleManager::Get().LoadModuleChecked<ISequencerModule>("Sequencer");
+		GameplayCameraComponentTrackCreateEditorHandle = SequencerModule.RegisterTrackEditor(FOnCreateTrackEditor::CreateStatic(&FGameplayCameraComponentTrackEditor::CreateTrackEditor));
+		CameraFramingZoneTrackCreateEditorHandle = SequencerModule.RegisterPropertyTrackEditor<FCameraFramingZoneTrackEditor>();
+#endif
+	}
+
+	void UnregisterSequencerTracks()
+	{
+#if UE_VERSION_NEWER_THAN_OR_EQUAL(5,6,0)
+		ISequencerModule& SequencerModule = FModuleManager::Get().LoadModuleChecked<ISequencerModule>("Sequencer");
+		SequencerModule.UnRegisterTrackEditor(GameplayCameraComponentTrackCreateEditorHandle);
+		SequencerModule.UnRegisterTrackEditor(CameraFramingZoneTrackCreateEditorHandle);
+#endif
+	}
+
 	void InitializeLiveEditManager()
 	{
 		using namespace UE::Cameras;
@@ -612,16 +644,16 @@ private:
 	TArray<FOnCreateCameraDirectorAssetEditorMode> CameraDirectorEditorCreators;
 	TArray<FDelegateHandle> BuiltInDirectorCreatorHandles;
 
-	TArray<FOnBuildCameraAsset> CameraAssetBuilders;
-	TArray<FDelegateHandle> BuiltInCameraAssetBuilders;
-
-	TArray<FOnBuildCameraRigAsset> CameraRigAssetBuilders;
-	TArray<FDelegateHandle> BuiltInCameraRigAssetBuilders;
-
 	TSharedPtr<UE::Cameras::FGameplayCamerasGraphPanelPinFactory> GraphPanelPinFactory;
 
 	TMap<FString, UE::Cameras::FCameraDebugCategoryInfo> DebugCategoryInfos;
 	TMap<FString, FOnCreateDebugCategoryPanel> DebugCategoryPanelCreators;
+	
+	FDelegateHandle GameplayCameraComponentTrackCreateEditorHandle;
+	FDelegateHandle CameraFramingZoneTrackCreateEditorHandle;
+
+	TStrongObjectPtr<UGameplayCameraActorFactory> GameplayCameraActorFactory;
+	TStrongObjectPtr<UGameplayCameraRigActorFactory> GameplayCameraRigActorFactory;
 
 #if UE_GAMEPLAY_CAMERAS_TRACE
 	TSharedPtr<UE::Cameras::FCameraSystemTraceModule> TraceModule;

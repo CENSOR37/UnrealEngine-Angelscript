@@ -111,6 +111,10 @@ class UPhysicsAssetEditorOptions : public UObject
 	UPROPERTY(EditAnywhere, config, Category = Poking, meta = (ClampMin = 0))
 	float InteractionDistance;
 
+	/** Whether to draw overlapping physics bodies in a different color in the view port. */
+	UPROPERTY(config)
+	uint32 bHighlightOverlapingBodies : 1;
+
 	/** Whether to draw constraints as points */
 	UPROPERTY(config)
 	uint32 bShowConstraintsAsPoints:1;
@@ -118,6 +122,10 @@ class UPhysicsAssetEditorOptions : public UObject
 	/** Whether to highlight limits that have been violated */
 	UPROPERTY(config)
 	uint32 bDrawViolatedLimits:1;
+
+	/** Whether to draw CoM positions / mass values for kinematic bodies as well as other body types */
+	UPROPERTY(config)
+	uint32 bHideCenterOfMassForKinematicBodies:1;
 
 	/** Whether to only render selected constraints */
 	UPROPERTY(config)
@@ -186,6 +194,10 @@ class UPhysicsAssetEditorOptions : public UObject
 	/** When set, disables rendering for body mass text displayed next to Center of Mass indicator */
 	UPROPERTY(config)
 	bool bHideBodyMass;
+
+	/** When set, constraints will be automatically created when physics bodies are created through the context menu in the skeleton tree. */
+	UPROPERTY(config)
+	bool bCreateConstraintsWhenCreatingBodiesFromSkeletonTree;
 
 	/** When set, cloth will reset each time simulation is toggled */
 	UPROPERTY(EditAnywhere, config, Category=Clothing)

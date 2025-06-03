@@ -31,6 +31,19 @@ FZenPackageHeader FZenPackageHeader::MakeView(FMemoryView Memory, FString& OutEr
 		PackageHeader.VersioningInfo.Emplace();
 		PackageHeaderDataReader << PackageHeader.VersioningInfo.GetValue();
 	}
+	const FZenPackageVersioningInfo* LocalVersioningInfo = PackageHeader.VersioningInfo.GetPtrOrNull();
+
+	FZenPackageCellOffsets CellOffsets;
+	if (LocalVersioningInfo == nullptr || LocalVersioningInfo->PackageVersion >= EUnrealEngineObjectUE5Version::VERSE_CELLS)
+	{
+		PackageHeaderDataReader << CellOffsets.CellImportMapOffset;
+		PackageHeaderDataReader << CellOffsets.CellExportMapOffset;
+	}
+	else
+	{
+		CellOffsets.CellImportMapOffset = PackageSummary->ExportBundleEntriesOffset;
+		CellOffsets.CellExportMapOffset = PackageSummary->ExportBundleEntriesOffset;
+	}
 
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(LoadPackageNameMap);
@@ -38,7 +51,6 @@ FZenPackageHeader FZenPackageHeader::MakeView(FMemoryView Memory, FString& OutEr
 	}
 	PackageHeader.PackageName = PackageHeader.NameMap.GetName(PackageHeader.PackageSummary->Name);
 	
-	const FZenPackageVersioningInfo* LocalVersioningInfo = PackageHeader.VersioningInfo.GetPtrOrNull();
 	if (LocalVersioningInfo == nullptr || LocalVersioningInfo->PackageVersion >= EUnrealEngineObjectUE5Version::DATA_RESOURCES)
 	{
 		int64 BulkDataMapSize = 0;
@@ -60,13 +72,19 @@ FZenPackageHeader FZenPackageHeader::MakeView(FMemoryView Memory, FString& OutEr
 		(PackageSummary->ExportMapOffset - PackageSummary->ImportMapOffset) / sizeof(FPackageObjectIndex));
 	PackageHeader.ExportMap = TArrayView<const FExportMapEntry>(
 		reinterpret_cast<const FExportMapEntry*>(PackageHeaderDataPtr + PackageSummary->ExportMapOffset),
-		(PackageSummary->ExportBundleEntriesOffset - PackageSummary->ExportMapOffset) / sizeof(FExportMapEntry));
+		(CellOffsets.CellImportMapOffset - PackageSummary->ExportMapOffset) / sizeof(FExportMapEntry));
+	PackageHeader.CellImportMap = TArrayView<const FPackageObjectIndex>(
+		reinterpret_cast<const FPackageObjectIndex*>(PackageHeaderDataPtr + CellOffsets.CellImportMapOffset),
+		(CellOffsets.CellExportMapOffset - CellOffsets.CellImportMapOffset) / sizeof(FPackageObjectIndex));
+	PackageHeader.CellExportMap = TArrayView<const FCellExportMapEntry>(
+		reinterpret_cast<const FCellExportMapEntry*>(PackageHeaderDataPtr + CellOffsets.CellExportMapOffset),
+		(PackageSummary->ExportBundleEntriesOffset - CellOffsets.CellExportMapOffset) / sizeof(FCellExportMapEntry));
 	PackageHeader.ExportCount = PackageHeader.ExportMap.Num();
 
 	const uint64 ExportBundleEntriesSize = PackageHeader.PackageSummary->DependencyBundleHeadersOffset - PackageHeader.PackageSummary->ExportBundleEntriesOffset;
 	const int32 ExportBundleEntriesCount = static_cast<int32>(ExportBundleEntriesSize / sizeof(FExportBundleEntry));
 
-	if (ExportBundleEntriesCount != PackageHeader.ExportCount * FExportBundleEntry::ExportCommandType_Count)
+	if (ExportBundleEntriesCount != (PackageHeader.ExportCount + PackageHeader.CellExportMap.Num()) * FExportBundleEntry::ExportCommandType_Count)
 	{
 		OutError = FString::Printf(TEXT("Corrupt Zen header in package %s"), *PackageHeader.PackageName.ToString());
 		return PackageHeader;
@@ -100,6 +118,8 @@ void FZenPackageHeader::Reset()
 	ImportedPublicExportHashes = TArrayView<const uint64>();
 	ImportMap = TArrayView<const FPackageObjectIndex>();
 	ExportMap = TArrayView<const FExportMapEntry>();
+	CellImportMap = TArrayView<const FPackageObjectIndex>();
+	CellExportMap = TArrayView<const FCellExportMapEntry>();
 	BulkDataMap = TArrayView<const FBulkDataMapEntry>();
 	ExportBundleEntries = TArrayView<const FExportBundleEntry>();
 	DependencyBundleHeaders = TArrayView<const FDependencyBundleHeader>();

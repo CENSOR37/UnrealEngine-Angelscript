@@ -750,6 +750,8 @@ public:
 		FComponentTypeID AdditiveFromBaseBlend;
 		FComponentTypeID OverrideBlend;
 
+		FComponentTypeID AdditiveAnimation;
+
 		FComponentTypeID NeedsLink;
 		FComponentTypeID NeedsUnlink;
 
@@ -772,6 +774,8 @@ public:
 		FComponentTypeID Finished;
 
 		FComponentTypeID Ignored;
+
+		FComponentTypeID ExternalBlending;
 
 		FComponentTypeID AlwaysCacheInitialValue;
 

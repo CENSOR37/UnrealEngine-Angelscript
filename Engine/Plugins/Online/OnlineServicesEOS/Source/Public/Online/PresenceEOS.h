@@ -2,8 +2,8 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "EOSSharedTypes.h"
+#include "Online/OnlineServicesEOSGSTypes.h"
 #include "Online/PresenceCommon.h"
 
 #if defined(EOS_PLATFORM_BASE_FILE_NAME)
@@ -13,41 +13,44 @@
 
 namespace UE::Online {
 
-class FOnlineServicesEOS;
+class FOnlineServicesEpicCommon;
 	
 class FPresenceEOS : public FPresenceCommon
 {
 public:
-	FPresenceEOS(FOnlineServicesEOS& InServices);
+	using Super = FPresenceCommon;
 
-	virtual void Initialize() override;
-	virtual void PreShutdown() override;
+	ONLINESERVICESEOS_API FPresenceEOS(FOnlineServicesEpicCommon& InServices);
 
-	virtual TOnlineAsyncOpHandle<FQueryPresence> QueryPresence(FQueryPresence::Params&& Params) override;
-	virtual TOnlineResult<FGetCachedPresence> GetCachedPresence(FGetCachedPresence::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FUpdatePresence> UpdatePresence(FUpdatePresence::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FPartialUpdatePresence> PartialUpdatePresence(FPartialUpdatePresence::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual void Initialize() override;
+	ONLINESERVICESEOS_API virtual void PreShutdown() override;
+
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FQueryPresence> QueryPresence(FQueryPresence::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineResult<FGetCachedPresence> GetCachedPresence(FGetCachedPresence::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FUpdatePresence> UpdatePresence(FUpdatePresence::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FPartialUpdatePresence> PartialUpdatePresence(FPartialUpdatePresence::Params&& Params) override;
 
 protected:
 	/** Get a user's presence, creating entries if missing */
-	TSharedRef<FUserPresence> FindOrCreatePresence(FAccountId LocalAccountId, FAccountId PresenceAccountId);
+	ONLINESERVICESEOS_API TSharedRef<FUserPresence> FindOrCreatePresence(FAccountId LocalAccountId, FAccountId PresenceAccountId);
 	/** Update a user's presence from EOS's current value */
-	void UpdateUserPresence(FAccountId LocalAccountId, FAccountId PresenceAccountId);
+	ONLINESERVICESEOS_API void UpdateUserPresence(FAccountId LocalAccountId, FAccountId PresenceAccountId);
 	/** Performs queued presence updates after a user's login completes */
-	void HandleAuthLoginStatusChanged(const FAuthLoginStatusChanged& EventParameters);
+	ONLINESERVICESEOS_API void HandleAuthLoginStatusChanged(const FAuthLoginStatusChanged& EventParameters);
 
-protected:
+	ONLINESERVICESEOS_API void HandlePresenceChanged(const EOS_Presence_PresenceChangedCallbackInfo* Data);
+
+	ONLINESERVICESEOS_API FAccountId FindAccountId(const EOS_EpicAccountId EpicAccountId);
+
 	EOS_HPresence PresenceHandle = nullptr;
-
-	using FOnPresenceChangedCallback = TEOSGlobalCallback<EOS_Presence_OnPresenceChangedCallback, EOS_Presence_PresenceChangedCallbackInfo, IPresence>;
-	TUniquePtr<FOnPresenceChangedCallback> OnPresenceChangedCallback = nullptr;
-	EOS_NotificationId OnPresenceChangedNotificationId = EOS_INVALID_NOTIFICATIONID;
 
 	/** Login status changed event handle */
 	FOnlineEventDelegateHandle LoginStatusChangedHandle;
 
 	TMap<EOS_EpicAccountId, TArray<EOS_EpicAccountId>> PendingPresenceUpdates;
 	TMap<FAccountId, TMap<FAccountId, TSharedRef<FUserPresence>>> PresenceLists;
+	
+	FEOSEventRegistrationPtr OnPresenceChanged;
 };
 
 /* UE::Online */ }

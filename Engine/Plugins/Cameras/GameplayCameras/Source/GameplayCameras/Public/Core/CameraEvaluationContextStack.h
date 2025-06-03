@@ -37,15 +37,20 @@ public:
 	void PushContext(TSharedRef<FCameraEvaluationContext> Context);
 
 	/**
-	 * Tries to add a context inside the active context. This will query the active context's
+	 * Tries to add a context inside the given context. This will query the active context's
 	 * director in order to find an "available spot" for the child context.
 	 * 
+	 * @param Context  The new context to activate.
+	 * @param ParentContext  The parent context to activate inside of, or the active context (if any) if null.
 	 * @return Whether the child context was acccepted.
 	 */
-	bool AddChildContext(TSharedRef<FCameraEvaluationContext> Context);
+	bool AddChildContext(TSharedRef<FCameraEvaluationContext> Context, TSharedPtr<FCameraEvaluationContext> ParentContext = nullptr);
 
 	/** Remove an existing context from the stack. */
 	bool RemoveContext(TSharedRef<FCameraEvaluationContext> Context);
+
+	/** Remove contexts owned by the given object. */
+	bool RemoveContextsOwnedBy(UObject* ContextOwner, bool bAlsoRemoveInnerOwners = false);
 
 	/** Pop the active (top) context. */
 	void PopContext();
@@ -58,6 +63,9 @@ public:
 
 	/** Empties the stack of all contexts. */
 	void Reset();
+
+	/** An event raised when the stack changes. */ 
+	FSimpleMulticastDelegate& OnStackChanged() { return OnStackChangedEvent; }
 
 public:
 
@@ -78,6 +86,9 @@ private:
 
 	/** The owner evaluator. */
 	FCameraSystemEvaluator* Evaluator = nullptr;
+
+	/** An event raised when the stack changes. */ 
+	FSimpleMulticastDelegate OnStackChangedEvent;
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG
 	friend class FCameraDirectorTreeDebugBlock;

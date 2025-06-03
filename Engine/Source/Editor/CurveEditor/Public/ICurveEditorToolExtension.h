@@ -9,11 +9,13 @@ class FUICommandList;
 class FPaintArgs;
 class FSlateRect;
 class FSlateWindowElementList;
+class FText;
 class FWidgetStyle;
-struct FPointerEvent;
 class SWidget;
 
 struct FGeometry;
+struct FPointerEvent;
+struct FSlateIcon;
 
 /**
 * A unique identifier for a tool in the curve editor
@@ -91,10 +93,13 @@ public:
 	// Effectively SWidget Interface
 	virtual void OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 PaintOnLayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const = 0;
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) {}
+	virtual FReply OnKeyDown(TSharedRef<SWidget> OwningWidget, const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) { return FReply::Unhandled(); }
+	virtual FReply OnKeyUp(TSharedRef<SWidget> OwningWidget, const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) { return FReply::Unhandled(); }
 	virtual FReply OnMouseButtonDown(TSharedRef<SWidget> OwningWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) { return FReply::Unhandled(); }
 	virtual FReply OnMouseButtonUp(TSharedRef<SWidget> OwningWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) { return FReply::Unhandled(); }
 	virtual FReply OnMouseMove(TSharedRef<SWidget> OwningWidget, const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) { return FReply::Unhandled(); }
 	virtual FReply OnMouseButtonDoubleClick(TSharedRef<SWidget> OwningWidget, const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent) { return FReply::Unhandled(); }
+	virtual void OnFinishedPointerInput() {}
 	virtual void OnFocusLost(const FFocusEvent& InFocusEvent) {}
 	virtual TSharedPtr<FStructOnScope> GetToolOptions() const { return nullptr; }
 	virtual void OnToolOptionsUpdated(const FPropertyChangedEvent& PropertyChangedEvent) {}
@@ -130,6 +135,13 @@ public:
 	{
 		ToolID = InToolID;
 	}
+
+	/** @return Label for this tool. Displayed by toolbar combo button. */
+	virtual FText GetLabel() const = 0;
+	/** @return Description for this tool. Displayed by toolbar combo button. */
+	virtual FText GetDescription() const = 0;
+	/** @return Icon for this tool. Displayed by toolbar combo button. */
+	virtual FSlateIcon GetIcon() const = 0;
 
 	FOnOptionsRefresh OnOptionsRefreshDelegate;
 

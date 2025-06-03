@@ -3,8 +3,7 @@
 #pragma once
 
 #include "ControlFlowNode.h"
-
-template <typename OptionalType> struct TOptional;
+#include "Misc/OptionalFwd.h"
 
 class UObject;
 class FControlFlowTask_Branch;
@@ -187,11 +186,23 @@ public:
 		return *this;
 	}
 
+	template<typename...ArgsT>
+	FControlFlow& SwitchFlow(ArgsT...Args)
+	{
+		return BranchFlow(Args...);
+	}
+
 	template<typename FunctionT, typename...ArgsT>
 	FControlFlow& BranchFlow(FunctionT InBranchLambda, ArgsT...Params)
 	{
 		QueueControlFlowBranch(FormatOrGetNewNodeDebugName()).BindLambda(InBranchLambda, Params...);
 		return *this;
+	}
+
+	template<typename...ArgsT>
+	FControlFlow& SplitFlow(ArgsT...Args)
+	{
+		return ForkFlow(Args...);
 	}
 
 	template<typename FunctionT, typename...ArgsT>

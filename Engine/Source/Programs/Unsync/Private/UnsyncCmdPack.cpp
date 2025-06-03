@@ -313,6 +313,9 @@ CmdPack(const FCmdPackOptions& Options)
 	{
 		UNSYNC_LOG_INDENT;
 		FPath ExpectedExtension = FPath(".unsync_index");
+
+		FPackIndexDatabase TempPackIndexDatabase;
+
 		for (const std::filesystem::directory_entry& Dir : RecursiveDirectoryScan(PackRoot))
 		{
 			if (!Dir.is_regular_file())
@@ -327,9 +330,21 @@ CmdPack(const FCmdPackOptions& Options)
 				continue;
 			}
 
-			FBuffer ExistingEntries = ReadFileToBuffer(FilePath);
-			uint64	NumEntries		= ExistingEntries.Size() / sizeof(FPackIndexEntry);
-			for (const FPackIndexEntry& Entry : MakeView(reinterpret_cast<FPackIndexEntry*>(ExistingEntries.Data()), NumEntries))
+			FNativeFile IndexFile(FilePath, EFileMode::ReadOnly);
+			if (!IndexFile.IsValid())
+			{
+				UNSYNC_WARNING(L"Failed to open pack index file '%ls'", FilePath.wstring().c_str());
+				continue;
+			}
+
+			FIOReaderStream IndexFileStream(IndexFile);
+			if (!LoadPackIndexDatabase(TempPackIndexDatabase, IndexFileStream))
+			{
+				UNSYNC_WARNING(L"Failed to read pack index database from file '%ls'", FilePath.wstring().c_str());
+				continue;
+			}
+
+			for (const FPackIndexEntry& Entry : TempPackIndexDatabase.Entries)
 			{
 				SeenBlockHashSet.insert(Entry.BlockHash);
 			}
@@ -380,9 +395,10 @@ CmdPack(const FCmdPackOptions& Options)
 				{
 					if (It.second.RevisionControlIdentity == OldFileIt->second.RevisionControlIdentity)
 					{
-						It.second.Mtime		= OldFileIt->second.Mtime;
-						It.second.Size		= OldFileIt->second.Size;
-						It.second.bReadOnly = OldFileIt->second.bReadOnly;
+						It.second.Mtime		    = OldFileIt->second.Mtime;
+						It.second.Size		    = OldFileIt->second.Size;
+						It.second.bReadOnly     = OldFileIt->second.bReadOnly;
+						It.second.bIsExecutable = OldFileIt->second.bIsExecutable;
 					}
 				}
 			}
@@ -391,9 +407,10 @@ CmdPack(const FCmdPackOptions& Options)
 			{
 				FFileAttributes Attrib = GetFileAttrib(It.second.CurrentPath);
 
-				It.second.Mtime		= Attrib.Mtime;
-				It.second.Size		= Attrib.Size;
-				It.second.bReadOnly = true;	 // treat all p4 files as read-only in the manifest
+				It.second.Mtime		    = Attrib.Mtime;
+				It.second.Size		    = Attrib.Size;
+				It.second.bReadOnly     = true;	 // treat all p4 files as read-only in the manifest
+				It.second.bIsExecutable = Attrib.bIsExecutable;
 			}
 		};
 		ParallelForEach(DirectoryManifest.Files, UpdateFileMetadata);
@@ -674,36 +691,37 @@ BuildTargetFromPack(FIOWriter& Output, const FPackDatabase& PackDb, TArrayView<F
 		Output.Write(Decompressed.GetData(), Item.Block->Offset, Item.Block->Size);
 	};
 
+	std::unique_ptr<FAsyncReader> AsyncReader;
+
 	for (uint64 ScheduleIndex = 0; ScheduleIndex < Schedule.size(); ++ScheduleIndex)
 	{
 		const FScheduleItem& Item = Schedule[ScheduleIndex];
 		if (CurrentPackId != Item.PackIndex)
 		{
-			if (PackFile)
-			{
-				PackFile->FlushAll();
-			}
+			std::shared_ptr<FNativeFile> NextPackFile = PackDb.GetPackFile(Item.PackIndex);
 
-			PackFile = PackDb.GetPackFile(Item.PackIndex);
-
-			if (!PackFile->IsValid())
+			if (!NextPackFile->IsValid())
 			{
 				UNSYNC_ERROR(L"Failed to open pack file '%ls'", PackDb.PackFilenames[Item.PackIndex].wstring().c_str());
 				return false;
 			}
+
+			AsyncReader	  = NextPackFile->CreateAsyncReader();
+			std::swap(PackFile, NextPackFile);
 
 			CurrentPackId = Item.PackIndex;
 		}
 
 		UNSYNC_ASSERT(Item.IndexEntry->PackBlockOffset < PackFile->GetSize());
 		UNSYNC_ASSERT(Item.IndexEntry->PackBlockOffset + Item.IndexEntry->PackBlockSize <= PackFile->GetSize());
-		PackFile->ReadAsync(Item.IndexEntry->PackBlockOffset, Item.IndexEntry->PackBlockSize, ScheduleIndex, ReadCallback);
+		AsyncReader->EnqueueRead(Item.IndexEntry->PackBlockOffset, Item.IndexEntry->PackBlockSize, ScheduleIndex, ReadCallback);
 	}
 
-	if (PackFile)
+	if (AsyncReader)
 	{
-		PackFile->FlushAll();
+		AsyncReader->Flush();
 	}
+	AsyncReader = {};
 
 	return true;
 }
@@ -791,7 +809,7 @@ SyncDirectoryFromPack(const FPath& OutputRoot, const FPackDatabase& PackDb, cons
 
 				// Check if the file on disk still matches the manifest and invalidate it otherwise
 				if (!Attrib.bValid || It.second.Mtime != Attrib.Mtime || It.second.Size != Attrib.Size ||
-					It.second.bReadOnly != Attrib.bReadOnly)
+					It.second.bReadOnly != Attrib.bReadOnly || It.second.bIsExecutable != Attrib.bIsExecutable)
 				{
 					It.second = FFileManifest();
 					NumDirtyFiles++;
@@ -876,7 +894,8 @@ SyncDirectoryFromPack(const FPath& OutputRoot, const FPackDatabase& PackDb, cons
 			// TODO: fix only the the read-only flag when that's the only difference
 			if (OldFileManifest->RevisionControlIdentity == FileManifest.RevisionControlIdentity &&
 				OldFileManifest->Mtime == FileManifest.Mtime && OldFileManifest->Size == FileManifest.Size &&
-				OldFileManifest->bReadOnly == FileManifest.bReadOnly)
+				OldFileManifest->bReadOnly == FileManifest.bReadOnly &&
+				OldFileManifest->bIsExecutable == FileManifest.bIsExecutable)
 			{
 				UNSYNC_VERBOSE2(L"Skipped '%ls' (up to date)", FileIt.first.c_str());
 				Stats.NumFilesSkipped += 1;
@@ -939,6 +958,11 @@ SyncDirectoryFromPack(const FPath& OutputRoot, const FPackDatabase& PackDb, cons
 			if (FileManifest.bReadOnly)
 			{
 				SetFileReadOnly(TargetFilePath, true);
+			}
+
+			if (FileManifest.bIsExecutable)
+			{
+				SetFileExecutable(TargetFilePath, true);
 			}
 		}
 

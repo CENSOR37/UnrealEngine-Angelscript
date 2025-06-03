@@ -2,8 +2,26 @@
 
 #include "MetasoundNodeInterface.h"
 
+#include "Containers/UnrealString.h"
+#include "Internationalization/Text.h"
+#include "Misc/Guid.h"
+#include "UObject/NameTypes.h"
+
 namespace Metasound
 {
+	FNodeData::FNodeData(const FName& InName, const FGuid& InID, FVertexInterface InInterface)
+	: FNodeData(InName, InID, MoveTemp(InInterface), TSharedPtr<const IOperatorData>())
+	{
+	}
+
+	FNodeData::FNodeData(const FName& InName, const FGuid& InID, FVertexInterface InInterface, TSharedPtr<const IOperatorData> InOperatorData)
+	: Name(InName)
+	, ID(InID)
+	, Interface(MoveTemp(InInterface))
+	, OperatorData(MoveTemp(InOperatorData))
+	{
+	}
+
 	const FString PluginAuthor = TEXT("Epic Games, Inc.");
 #if WITH_EDITOR
 	const FText PluginNodeMissingPrompt = NSLOCTEXT("MetasoundGraphCore", "Metasound_DefaultMissingNodePrompt", "The node was likely removed, renamed, or the Metasound plugin is not loaded.");
@@ -48,18 +66,6 @@ namespace Metasound
 		FNameBuilder Builder;
 		FormatFullName(Builder, Namespace, Name, Variant);
 		return *Builder;
-	}
-
-	/** Namespace and name of the node class. */
-	const FName FNodeClassName::GetScopedName() const
-	{
-		return FormatScopedName(Namespace, Name);
-	}
-
-	/** Namespace, name and variant of the node class. */
-	const FName FNodeClassName::GetFullName() const
-	{
-		return FormatFullName(Namespace, Name, Variant);
 	}
 
 	FName FNodeClassName::FormatFullName(const FName& InNamespace, const FName& InName, const FName& InVariant)
@@ -172,4 +178,29 @@ namespace Metasound
 			return InLeft.From < InRight.From;
 		}
 	}
+
+#if !UE_METASOUND_PURE_VIRTUAL_SET_DEFAULT_INPUT
+	void INodeBase::SetDefaultInput(const FVertexName& InVertexName, const FLiteral& InLiteral)
+	{
+		static bool bDidWarn = false;
+		if (!bDidWarn)
+		{
+			UE_LOG(LogMetaSound, Warning, TEXT("Ignoring input default for vertex %s. Please implement INodeInterface::SetDefaultInput(...) for the class representing node %s. This method will become pure virtual in future releases. Define UE_METASOUND_PURE_VIRTUAL_SET_DEFAULT_INPUT in order to build with this method as a pure virtual on the interface."), *InVertexName.ToString(), *GetInstanceName().ToString());
+			bDidWarn = true;
+		}
+	}
+#endif
+
+#if !UE_METASOUND_PURE_VIRTUAL_GET_OPERATOR_DATA
+	TSharedPtr<const IOperatorData> INodeBase::GetOperatorData() const
+	{
+		static bool bDidWarn = false;
+		if (!bDidWarn)
+		{
+			UE_LOG(LogMetaSound, Warning, TEXT("Please implement INodeInterface::GetOperatorData(...) for the class representing node %s. This method will become pure virtual in future releases. Define UE_METASOUND_PURE_VIRTUAL_GET_OPERATOR_DATA in order to build with this method as a pure virtual on the interface."), *GetInstanceName().ToString());
+			bDidWarn = true;
+		}
+		return {};
+	}
+#endif
 }

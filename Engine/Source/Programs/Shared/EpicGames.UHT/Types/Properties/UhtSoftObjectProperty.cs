@@ -2,9 +2,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
-using EpicGames.Core;
 using EpicGames.UHT.Tables;
-using EpicGames.UHT.Tokenizer;
 using EpicGames.UHT.Utils;
 
 namespace EpicGames.UHT.Types
@@ -22,22 +20,25 @@ namespace EpicGames.UHT.Types
 		/// <inheritdoc/>
 		protected override string CppTypeText => "SoftObjectPtr";
 
-		/// <inheritdoc/>
-		protected override string PGetMacroText => "SOFTOBJECT";
-
-		/// <inheritdoc/>
-		protected override UhtPGetArgumentType PGetTypeArgument => UhtPGetArgumentType.TypeText;
+		/// <summary>
+		/// Construct a new property
+		/// </summary>
+		/// <param name="propertySettings">Property settings</param>
+		/// <param name="referencedClass">UCLASS being referenced</param>
+		public UhtSoftObjectProperty(UhtPropertySettings propertySettings, UhtClass referencedClass)
+			: this(propertySettings, UhtObjectCppForm.TSoftObjectPtr, referencedClass)
+		{
+		}
 
 		/// <summary>
 		/// Construct a new property
 		/// </summary>
 		/// <param name="propertySettings">Property settings</param>
-		/// <param name="classObj">UCLASS being referenced</param>
-		/// <param name="metaClass">Optional meta class (used by SoftClassProperty)</param>
-		public UhtSoftObjectProperty(UhtPropertySettings propertySettings, UhtClass classObj, UhtClass? metaClass = null)
-			: base(propertySettings, classObj, metaClass)
+		/// <param name="cppForm">Form of the object property</param>
+		/// <param name="referencedClass">UCLASS being referenced</param>
+		protected UhtSoftObjectProperty(UhtPropertySettings propertySettings, UhtObjectCppForm cppForm, UhtClass referencedClass)
+			: base(propertySettings, cppForm, referencedClass)
 		{
-			PropertyFlags |= EPropertyFlags.UObjectWrapper;
 			PropertyCaps |= UhtPropertyCaps.PassCppArgsByRef | UhtPropertyCaps.RequiresNullConstructorArg | UhtPropertyCaps.CanExposeOnSpawn |
 				UhtPropertyCaps.CanHaveConfig | UhtPropertyCaps.IsParameterSupportedByBlueprint | UhtPropertyCaps.IsMemberSupportedByBlueprint;
 		}
@@ -90,9 +91,9 @@ namespace EpicGames.UHT.Types
 		[UhtPropertyType(Keyword = "TSoftObjectPtr")]
 		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
 		[SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Attribute accessed method")]
-		private static UhtProperty? SoftObjectPtrProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken)
+		private static UhtProperty? SoftObjectPtrProperty(UhtPropertyResolveArgs args)
 		{
-			UhtClass? propertyClass = UhtObjectPropertyBase.ParseTemplateObject(propertySettings, tokenReader, matchedToken, true);
+			UhtClass? propertyClass = args.ParseTemplateObject(UhtTemplateObjectMode.Normal);
 			if (propertyClass == null)
 			{
 				return null;
@@ -100,10 +101,10 @@ namespace EpicGames.UHT.Types
 
 			if (propertyClass.IsChildOf(propertyClass.Session.UClass))
 			{
-				tokenReader.LogError("Class variables cannot be stored in TSoftObjectPtr, use TSoftClassPtr instead.");
+				args.TokenReader.LogError("Class variables cannot be stored in TSoftObjectPtr, use TSoftClassPtr instead.");
 			}
 
-			return new UhtSoftObjectProperty(propertySettings, propertyClass);
+			return new UhtSoftObjectProperty(args.PropertySettings, propertyClass);
 		}
 		#endregion
 	}

@@ -27,6 +27,7 @@ class FSlateWindowElementList;
 class FSlateTextBlockLayout;
 class FUICommandList;
 class IBreakIterator;
+class ISlateEditableTextWidget;
 class SWindow;
 enum class ETextShapingMethod : uint8;
 
@@ -430,6 +431,8 @@ private:
 
 	/** Called when the active context menu is closed */
 	SLATE_API void OnContextMenuClosed(TSharedRef<IMenu> Menu);
+	
+	void UpdateTextChangedByVirtualKeyboard();
 
 private:
 	/** Virtual keyboard handler for an editable text layout */
@@ -448,6 +451,7 @@ private:
 		virtual EKeyboardType GetVirtualKeyboardType() const override;
 		virtual FVirtualKeyboardOptions GetVirtualKeyboardOptions() const override;
 		virtual bool IsMultilineEntry() const override;
+		virtual bool IsIntegratedKeyboardEnabled() const override;
 
 	private:
 		FVirtualKeyboardEntry(FSlateEditableTextLayout& InOwnerLayout);

@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -106,16 +105,15 @@ namespace UnrealBuildTool
 		{
 			if (_workers.Count > 0) // Should handle double-dispose, prevent cancelling twice
 			{
-#if NET8_0_OR_GREATER
 				await _cancellationTokenSource.CancelAsync();
-#else
-				_cancellationTokenSource.Cancel();
-#endif
 
 				for (int idx = _workers.Count - 1; idx >= 0; idx--)
 				{
 					await _workers[idx].BackgroundTask!;
-					_workers.RemoveAt(idx);
+					lock (_workers)
+					{
+						_workers.RemoveAt(idx);
+					}
 				}
 			}
 
@@ -200,7 +198,9 @@ namespace UnrealBuildTool
 				{
 					await worker.BackgroundTask;
 					lock (_workers)
+					{
 						_workers.RemoveAt(idx--);
+					}
 				}
 			}
 		}
@@ -242,7 +242,10 @@ namespace UnrealBuildTool
 				"RAM",
 				"DiskFreeSpace",
 				"PhysicalCores",
-				"LogicalCores"
+				"LogicalCores",
+				"EC2",
+				"LeaseId",
+				"aws-instance-type",
 			};
 
 		public async Task<bool> AddWorkerAsync(Requirements requirements, UnrealBuildAcceleratorHordeConfig hordeConfig, CancellationToken cancellationToken, int activeCores)
@@ -252,7 +255,9 @@ namespace UnrealBuildTool
 				throw new InvalidOperationException($"Session not initialized. Call {nameof(InitAsync)} first");
 			}
 
-			PrefixLogger workerLogger = new($"[Worker{_workerId}]", _logger);
+			int workerId = _workerId;
+			
+			PrefixLogger workerLogger = new($"[Worker{workerId}]", _logger);
 
 			const string UbaPortName = "UbaPort";
 			const string UbaProxyPortName = "UbaProxyPort";
@@ -261,7 +266,7 @@ namespace UnrealBuildTool
 
 			// Request ID that is unique per attempt to acquire the same compute lease/worker
 			// Primarily for tracking worker demand on Horde server as UBAExecutor will repeatedly try adding a new worker
-			string requestId = $"{_id}-worker-{_workerId}";
+			string requestId = $"{_id}-worker-{workerId}";
 			IComputeLease? lease = null;
 			try
 			{
@@ -270,7 +275,8 @@ namespace UnrealBuildTool
 				{
 					ModePreference = _connectionMode,
 					Encryption = _encryption,
-					Ports = { { UbaPortName, UbaPort }, { UbaProxyPortName, UbaProxyPort } }
+					Ports = { { UbaPortName, UbaPort } },
+					InactivityTimeoutMs = 90000
 				};
 				
 				await ResolveClusterIdAsync(hordeConfig, requirements, requestId, cmr, workerLogger, cancellationToken);
@@ -284,12 +290,15 @@ namespace UnrealBuildTool
 					return false;
 				}
 
-				_workerId++;
+				++_workerId;
 
 				workerLogger.LogDebug("Agent properties:");
 
+				string agentName = String.Empty;
 				int numLogicalCores = 24; // Assume 24 if something goes wrong here and property is not found
 				string computeIp = String.Empty;
+				string leaseId = string.Empty;
+				string instanceType = string.Empty;
 				foreach (string property in lease.Properties)
 				{
 					int equalsIdx = property.IndexOf('=', StringComparison.OrdinalIgnoreCase);
@@ -306,9 +315,27 @@ namespace UnrealBuildTool
 						{
 							computeIp = property[(equalsIdx + 1)..];
 						}
+						else if (propertyName == "EC2")
+						{
+							agentName = $"Worker{workerId}";
+						}
+						else if (propertyName == "LeaseId")
+						{
+							leaseId = property[(equalsIdx + 1)..];
+						}
+						else if (propertyName == "aws-instance-type")
+						{
+							instanceType = property[(equalsIdx + 1)..];
+						}
 					}
 				}
 
+				string desc = instanceType;
+				if (!String.IsNullOrEmpty(leaseId))
+				{
+					string link = $" {hordeConfig.HordeServer!.TrimEnd('/')}/lease/{leaseId}";
+					desc += link;
+				}
 				// When using relay connection mode, the IP will be relay server's IP
 				string ip = String.IsNullOrEmpty(lease.Ip) ? computeIp : lease.Ip;
 
@@ -332,9 +359,11 @@ namespace UnrealBuildTool
 					Port = ubaPort,
 					ProxyPort = ubaProxyPort,
 				};
-				worker.BackgroundTask = RunWorkerAsync(worker, lease, locator, exeName, workerLogger, hordeConfig, _cancellationTokenSource.Token);
+				worker.BackgroundTask = RunWorkerAsync(worker, lease, locator, exeName, workerLogger, hordeConfig, _cancellationTokenSource.Token, agentName, desc);
 				lock (_workers)
+				{
 					_workers.Add(worker);
+				}
 				UpdateHordeStatus(null);
 				lease = null; // Will be disposed by RunWorkerAsync
 
@@ -395,18 +424,18 @@ namespace UnrealBuildTool
 			}
 		}
 
-		public static async Task<UBAHordeSession?> TryCreateHordeSessionAsync(UnrealBuildAcceleratorHordeConfig hordeConfig, UBAExecutor executor, bool bStrictErrors, ILogger logger, CancellationToken cancellationToken = default)
+		public static async Task<(UBAHordeSession?, string)> TryCreateHordeSessionAsync(UnrealBuildAcceleratorHordeConfig hordeConfig, UBAExecutor executor, bool bStrictErrors, ILogger logger, CancellationToken cancellationToken = default)
 		{
 			if (hordeConfig.bDisableHorde)
 			{
 				logger.LogInformation("Horde disabled via command line option.");
-				return null;
+				return (null, "Disabled via command line");
 			}
 
 			if (String.IsNullOrEmpty(hordeConfig.HordeServer) && HordeOptions.GetServerUrlFromEnvironment() == null && HordeOptions.GetDefaultServerUrl() == null)
 			{
 				logger.LogInformation("Horde disabled. Url not set.");
-				return null;
+				return (null, "No server url set");
 			}
 
 			Uri? server = (hordeConfig.HordeServer == null) ? null : new Uri(hordeConfig.HordeServer);
@@ -421,7 +450,7 @@ namespace UnrealBuildTool
 				encryption = Encryption.Ssl;
 			}
 
-			logger.LogInformation("Horde URL: {Server}, Pool: {Pool}, Cluster {Cluster}, Condition: {Condition}, Connection: {Connection} HordeEncryption: {Encryption}",
+			logger.LogInformation("Horde URL: {Server}, Pool: {Pool}, Cluster: {Cluster}, Condition: {Condition}, Connection: {Connection}, HordeEncryption: {Encryption}",
 				server, hordeConfig.HordePool ?? "(none)", hordeConfig.HordeCluster ?? "(none)", hordeConfig.HordeCondition ?? "(none)", connectionMode?.ToString() ?? "(none)", encryption?.ToString() ?? "(none)");
 			try
 			{
@@ -429,16 +458,16 @@ namespace UnrealBuildTool
 
 				UBAHordeSession session = new(executor, server, token, hordeConfig.HordePool, allowWine, hordeConfig.HordeMaxCores, bStrictErrors, connectionMode, encryption, logger);
 				await session.InitAsync(useSentry: !String.IsNullOrEmpty(hordeConfig.UBASentryUrl), cancellationToken);
-				return session;
+				return (session, "");
 			}
 			catch (TaskCanceledException)
 			{
-				return null;
+				return (null, "Cancelled");
 			}
 			catch (Exception ex)
 			{
 				logger.Log(bStrictErrors ? LogLevel.Error : LogLevel.Information, ex, "Unable to create Horde session: {Message}", ex.Message);
-				return null;
+				return (null, ex.Message);
 			}
 		}
 
@@ -469,7 +498,7 @@ namespace UnrealBuildTool
 			return result.AccessToken;
 		}
 
-		async Task RunWorkerAsync(Worker self, IComputeLease lease, BlobLocator tool, string executable, ILogger logger, UnrealBuildAcceleratorHordeConfig hordeConfig, CancellationToken cancellationToken)
+		async Task RunWorkerAsync(Worker self, IComputeLease lease, BlobLocator tool, string executable, ILogger logger, UnrealBuildAcceleratorHordeConfig hordeConfig, CancellationToken cancellationToken, string agentName, string desc)
 		{
 			logger.LogDebug("Running worker task..");
 			try
@@ -506,6 +535,11 @@ namespace UnrealBuildTool
 						bool useListen = !String.IsNullOrEmpty(hordeConfig.HordeHost);
 						List<string> arguments = new();
 
+						if (!String.IsNullOrEmpty(agentName))
+						{
+							arguments.Add($"-name={agentName}");
+						}
+
 						if (useListen)
 						{
 							arguments.Add($"-Host={hordeHost}:{_owner.UBAConfig.Port}");
@@ -535,16 +569,27 @@ namespace UnrealBuildTool
 						//arguments.Add("-NoStore");
 						//arguments.Add("-KillRandom"); // For debugging
 
-						if (System.OperatingSystem.IsMacOS())
+						if (OperatingSystem.IsMacOS())// && EpicGames.UBA.Utils.DisallowedPaths.Any())
 						{
 							// we need to populate the cas with all known xcodes so we can serve all the ones we have installed
 							string xcodeVersion = Utils.RunLocalProcessAndReturnStdOut("/bin/sh", "-c '/usr/bin/defaults read $(xcode-select -p)/../version.plist ProductBuildVersion");
 							arguments.Add($"-populateCasFromXcodeVersion={xcodeVersion}");
+							arguments.Add("-killtcphogs");
 						}
 
 						arguments.Add("-Dir=%UE_HORDE_SHARED_DIR%\\Uba");
 						arguments.Add("-Eventfile=%UE_HORDE_TERMINATION_SIGNAL_FILE%");
+						arguments.Add("-MaxCpu=%UE_HORDE_CPU_COUNT%");
+						arguments.Add("-MulCpu=%UE_HORDE_CPU_MULTIPLIER%");
+						arguments.Add("-MaxCon=8");
+						arguments.Add("-MaxWorkers=64");
 						arguments.Add("-MaxIdle=15");
+						arguments.Add("-UseCrawler");
+						arguments.Add("-ProxyUseLocalStorage"); // If set then agent's cas storage will be used by proxy
+						//arguments.Add("-NoStore"); // This means that no cas files will be written to disk.. so no state is stored between runs
+
+						if (!String.IsNullOrEmpty(desc))
+							arguments.Add($"-Description=\"{desc}\"");
 
 						if (_owner.UBAConfig.bLogEnabled)
 						{
@@ -661,41 +706,72 @@ namespace UnrealBuildTool
 
 	class UBAAgentCoordinatorHorde : IUBAAgentCoordinator, IDisposable
 	{
-		public string? Server => HordeConfig.HordeServer;
-		public bool Enabled => !HordeConfig.bDisableHorde;
-		public string ConnectionModeString => (Enum.TryParse(HordeConfig.HordeConnectionMode, true, out ConnectionMode cm) ? cm : ConnectionMode.Direct).ToString();
+		public string ConnectionModeString => (Enum.TryParse(_hordeConfig.HordeConnectionMode, true, out ConnectionMode cm) ? cm : ConnectionMode.Direct).ToString();
 
-		public UBAAgentCoordinatorHorde(ILogger logger, UnrealBuildAcceleratorConfig ubaConfig, CommandLineArguments? additionalArguments = null, DirectoryReference? projectDir = null)
+		public static string ProviderPrefix = "Uba.Provider.Horde";
+
+		public static IEnumerable<IUBAAgentCoordinator> Init(ILogger logger, UBAExecutor executor, IEnumerable<TargetDescriptor> targetDescriptors, UnrealBuildAcceleratorConfig ubaConfig, ref string remoteConnectionMode)
+		{
+			IEnumerable<string> providers = Unreal.IsBuildMachine()
+				? [.. ubaConfig.BuildMachineProviders, .. ubaConfig.IniBuildMachineProviders]
+				: [.. ubaConfig.Providers, .. ubaConfig.IniProviders];
+
+
+			if (!providers.Any())
+			{
+				providers = [ProviderPrefix];
+			}
+
+			IEnumerable<UBAAgentCoordinatorHorde> coordinators = providers.Distinct().Where(x => x.StartsWith(ProviderPrefix))
+				.SelectMany(provider => targetDescriptors.Select(targetDescriptor => new UBAAgentCoordinatorHorde(logger, ubaConfig, provider, targetDescriptor.AdditionalArguments, targetDescriptor.ProjectFile?.Directory)))
+				.Where(x => !x._hordeConfig.bDisableHorde && !String.IsNullOrWhiteSpace(x._hordeConfig.HordeServer))
+				.DistinctBy(x => HashCode.Combine(x._hordeConfig.HordeServer, x._hordeConfig.HordeCondition, x._hordeConfig.HordeCluster, x._hordeConfig.HordePool, x._hordeConfig.HordeConnectionMode));
+
+			remoteConnectionMode = coordinators.FirstOrDefault()?.ConnectionModeString ?? "Local";
+			return coordinators;
+		}
+
+		public UBAAgentCoordinatorHorde(ILogger logger, UnrealBuildAcceleratorConfig ubaConfig, string provider, CommandLineArguments? additionalArguments = null, DirectoryReference? projectDir = null)
 		{
 			_logger = logger;
+			_title = "Horde";
 			_ubaConfig = ubaConfig;
 
-			ConfigCache.ReadSettings(projectDir, BuildHostPlatform.Current.Platform, HordeConfig);
-			if (HordeConfig.HordeEnabled?.Equals("BuildMachineOnly", StringComparison.OrdinalIgnoreCase) == true && !Unreal.IsBuildMachine())
+			_hordeConfig = new();
+
+			ConfigHierarchy engineIni = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, projectDir, BuildHostPlatform.Current.Platform);
+			_hordeConfig.LoadConfigProvider(engineIni, provider);
+
+			if (provider == ProviderPrefix)
 			{
-				// reset
-				HordeConfig = new();
+				XmlConfig.ApplyTo(_hordeConfig);
 			}
+
 			if (Unreal.IsBuildMachine())
 			{
 				string? hordeUrl = System.Environment.GetEnvironmentVariable("UE_HORDE_URL");
 				if (!String.IsNullOrEmpty(hordeUrl))
 				{
-					HordeConfig.HordeServer = hordeUrl;
+					_hordeConfig.HordeServer = hordeUrl;
 				}
-			}	
-			if (HordeConfig.HordeEnabled?.Equals("False", StringComparison.OrdinalIgnoreCase) == true)
-			{
-				HordeConfig.bDisableHorde = true;
 			}
-			XmlConfig.ApplyTo(HordeConfig);
-			additionalArguments?.ApplyTo(HordeConfig);
+
+			if (_hordeConfig.HordeEnabled?.Equals("False", StringComparison.OrdinalIgnoreCase) == true || (_hordeConfig.HordeEnabled?.Equals("BuildMachineOnly", StringComparison.OrdinalIgnoreCase) == true && !Unreal.IsBuildMachine()))
+			{
+				_hordeConfig.bDisableHorde = true;
+			}
+
+			additionalArguments?.ApplyTo(_hordeConfig);
 
 			// Sentry is currently unsupported for non-Windows and non-x64
 			if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
 			{
-				HordeConfig.UBASentryUrl = null;
+				_hordeConfig.UBASentryUrl = null;
 			}
+
+			// Normalize URLs
+			_hordeConfig.HordeServer = _hordeConfig.HordeServer?.TrimEnd('/').ToLowerInvariant();
+			_hordeConfig.UBASentryUrl = _hordeConfig.UBASentryUrl?.TrimEnd('/').ToLowerInvariant();
 		}
 
 		public DirectoryReference? GetUBARootDir()
@@ -717,9 +793,9 @@ namespace UnrealBuildTool
 
 			_executor = executor;
 			_cancellationSource = new CancellationTokenSource();
-			_hordeSessionTask = UBAHordeSession.TryCreateHordeSessionAsync(HordeConfig, executor, _ubaConfig.bStrict, _logger, _cancellationSource.Token);
+			_hordeSessionTask = UBAHordeSession.TryCreateHordeSessionAsync(_hordeConfig, executor, _ubaConfig.bStrict, _logger, _cancellationSource.Token);
 			await _hordeSessionTask;
-			executor.AgentCoordinatorInitialized(this, _hordeSessionTask.IsCompletedSuccessfully && _hordeSessionTask.Result != null);
+			executor.AgentCoordinatorInitialized(this, _hordeSessionTask.IsCompletedSuccessfully && _hordeSessionTask.Result.Item1 != null);
 		}
 
 		public void Start(ImmediateActionQueue queue, Func<LinkedAction, bool> canRunRemotely, StatusUpdateAction updateStatus)
@@ -729,22 +805,27 @@ namespace UnrealBuildTool
 			int timerPeriod = 5000;
 			bool shownNoAgentsFoundMessage = false;
 
-			UBAHordeSession? hordeSession = _hordeSessionTask?.Result;
+			UBAHordeSession? hordeSession = null;
+			string reason = "Unknown";
+			if (_hordeSessionTask != null)
+			{
+				(hordeSession, reason) = _hordeSessionTask.Result;
+			}
 
 			string? link = null;
-			if (HordeConfig.HordeServer != null)
+			if (_hordeConfig.HordeServer != null)
 			{
-				link = $"{HordeConfig.HordeServer!.TrimEnd('/')}/agents";
-				if (HordeConfig.HordePool != string.Empty)
+				link = $"{_hordeConfig.HordeServer!.TrimEnd('/')}/agents";
+				if (_hordeConfig.HordePool != string.Empty)
 				{
-					link += $"?agent={HordeConfig.HordePool}";
+					link += $"?agent={_hordeConfig.HordePool}";
 				}
 			}
-			updateStatus(0, 1, "Horde", EpicGames.UBA.LogEntryType.Info, link);
+			updateStatus(0, 1, _title, EpicGames.UBA.LogEntryType.Info, link);
 
 			if (hordeSession == null)
 			{
-				updateStatus(0, 6, "Not created (check log)", EpicGames.UBA.LogEntryType.Info, null);
+				updateStatus(0, 6, reason, EpicGames.UBA.LogEntryType.Info, null);
 				return;
 			}
 
@@ -762,14 +843,12 @@ namespace UnrealBuildTool
 					return;
 				}
 
-				UBAHordeSession? hordeSession = await _hordeSessionTask;
+				var (hordeSession, reason) = await _hordeSessionTask;
 
 				if (hordeSession == null)
 				{
 					return;
 				}
-
-				//hordeSession.RemoveCompleteWorkersAsync();
 
 				if (queue.IsDone || _cancellationSource!.IsCancellationRequested)
 				{
@@ -802,7 +881,7 @@ namespace UnrealBuildTool
 
 						queueWeight -= queuedCores;
 
-						bool isSatisfied = queueWeight <= queueThreshold || (activeCores + queuedCores) >= HordeConfig.HordeMaxCores || _cancellationSource!.IsCancellationRequested;
+						bool isSatisfied = queueWeight <= queueThreshold || (activeCores + queuedCores) >= _hordeConfig.HordeMaxCores || _cancellationSource!.IsCancellationRequested;
 
 						hordeSession.UpdateHordeStatus(isSatisfied ? " - Requests paused" : $" - Requesting agent{("....".Substring(0, (requestCounter++ % 4)))}");
 
@@ -811,8 +890,8 @@ namespace UnrealBuildTool
 							break;
 						}
 
-						Requirements requirements = GetRequirements(HordeConfig);
-						if (!await hordeSession.AddWorkerAsync(requirements, HordeConfig, _cancellationSource.Token, activeCores))
+						Requirements requirements = GetRequirements(_hordeConfig);
+						if (!await hordeSession.AddWorkerAsync(requirements, _hordeConfig, _cancellationSource.Token, activeCores))
 						{
 							await Task.Delay(500); // Sleep a little bit to make sure previous horde status is visible
 							string status = (queuedAgents + activeAgents) == 0 ? " - No agents available" : " - No additional agents available";
@@ -840,7 +919,7 @@ namespace UnrealBuildTool
 				}
 
 				_timer?.Change(timerPeriod, Timeout.Infinite);
-			}, null, HordeConfig.HordeDelay * 1000, timerPeriod);
+			}, null, _hordeConfig.HordeDelay * 1000, timerPeriod);
 		}
 
 		public void Stop()
@@ -857,7 +936,7 @@ namespace UnrealBuildTool
 				return;
 			}
 
-			UBAHordeSession? hordeSession = await _hordeSessionTask;
+			var (hordeSession, reason) = await _hordeSessionTask;
 			_hordeSessionTask = null;
 			if (hordeSession != null)
 			{
@@ -936,12 +1015,13 @@ namespace UnrealBuildTool
 		}
 
 		readonly ILogger _logger;
+		readonly string _title;
 		readonly UnrealBuildAcceleratorConfig _ubaConfig;
-		UnrealBuildAcceleratorHordeConfig HordeConfig { get; init; } = new();
+		readonly UnrealBuildAcceleratorHordeConfig _hordeConfig;
 
 		UBAExecutor? _executor;
 		CancellationTokenSource? _cancellationSource;
-		Task<UBAHordeSession?>? _hordeSessionTask;
+		Task<(UBAHordeSession?, string)>? _hordeSessionTask;
 		StatusUpdateAction? _updateStatus;
 		Timer? _timer;
 	}

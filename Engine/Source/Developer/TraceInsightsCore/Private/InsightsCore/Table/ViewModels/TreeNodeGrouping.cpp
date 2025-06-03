@@ -22,6 +22,20 @@ INSIGHTS_IMPLEMENT_RTTI(FTreeNodeGroupingByPathBreakdown)
 // FTreeNodeGrouping
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+FTreeNodeGrouping::FTreeNodeGrouping(const FText& InShortName, const FText& InTitleName, const FText& InDescription, const FSlateBrush* InIcon)
+	: ShortName(InShortName)
+	, TitleName(InTitleName)
+	, Description(InDescription)
+	, BrushName(NAME_None)
+	, Icon(InIcon)
+{
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FTreeNodeGrouping::FTreeNodeGrouping(const FText& InShortName, const FText& InTitleName, const FText& InDescription, const FName InBrushName, const FSlateBrush* InIcon)
 	: ShortName(InShortName)
 	, TitleName(InTitleName)
@@ -29,6 +43,16 @@ FTreeNodeGrouping::FTreeNodeGrouping(const FText& InShortName, const FText& InTi
 	, BrushName(InBrushName)
 	, Icon(InIcon)
 {
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FName FTreeNodeGrouping::GetBrushName() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return BrushName;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -81,7 +105,6 @@ FTreeNodeGroupingFlat::FTreeNodeGroupingFlat()
 		LOCTEXT("Grouping_Flat_ShortName", "All"),
 		LOCTEXT("Grouping_Flat_TitleName", "Flat (All)"),
 		LOCTEXT("Grouping_Flat_Desc", "Creates a single group. Includes all items."),
-		TEXT("Icons.Group.TreeItem"),
 		nullptr)
 {
 }
@@ -117,7 +140,6 @@ FTreeNodeGroupingByUniqueValue::FTreeNodeGroupingByUniqueValue(TSharedRef<FTable
 		FText::Format(LOCTEXT("Grouping_ByUniqueValue_ShortNameFmt", "{0} (Unique)"), InColumnRef->GetTitleName()),
 		FText::Format(LOCTEXT("Grouping_ByUniqueValue_TitleNameFmt", "Unique Values - {0}"), InColumnRef->GetTitleName()),
 		LOCTEXT("Grouping_ByUniqueValue_Desc", "Creates a group for each unique value."),
-		TEXT("Icons.Group.TreeItem"),
 		nullptr)
 	, ColumnRef(InColumnRef)
 {
@@ -251,7 +273,6 @@ FTreeNodeGroupingByNameFirstLetter::FTreeNodeGroupingByNameFirstLetter()
 		LOCTEXT("Grouping_ByName_ShortName", "Name"),
 		LOCTEXT("Grouping_ByName_TitleName", "Name (First Letter)"),
 		LOCTEXT("Grouping_ByName_Desc", "Creates a group for each first letter of node names."),
-		TEXT("Icons.Group.TreeItem"),
 		nullptr)
 {
 }
@@ -272,7 +293,6 @@ FTreeNodeGroupingByType::FTreeNodeGroupingByType()
 		LOCTEXT("Grouping_ByTypeName_ShortName", "TypeName"),
 		LOCTEXT("Grouping_ByTypeName_TitleName", "Type Name"),
 		LOCTEXT("Grouping_ByTypeName_Desc", "Creates a group for each node type."),
-		TEXT("Icons.Group.TreeItem"),
 		nullptr)
 {
 }
@@ -293,7 +313,6 @@ FTreeNodeGroupingByPathBreakdown::FTreeNodeGroupingByPathBreakdown(TSharedRef<FT
 		FText::Format(LOCTEXT("Grouping_ByPathBreakdown_ShortNameFmt", "{0} (Path)"), InColumnRef->GetTitleName()),
 		FText::Format(LOCTEXT("Grouping_ByPathBreakdown_TitleNameFmt", "Path Breakdown - {0}"), InColumnRef->GetTitleName()),
 		LOCTEXT("Grouping_ByPathBreakdown_Desc", "Creates a tree hierarchy out of the path structure of string values."),
-		TEXT("Icons.Group.TreeItem"),
 		nullptr)
 	, ColumnRef(InColumnRef)
 {

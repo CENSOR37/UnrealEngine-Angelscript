@@ -6,8 +6,11 @@
 
 #pragma once
 
+#include "DebugViewModeHelpers.h"
 #include "MeshDrawShaderBindings.h"
 #include "MeshMaterialShader.h"
+#include "RendererInterface.h"
+#include "GBufferInfo.h"
 #include "SceneUtils.h"
 #include "MeshBatch.h"
 #include "MeshDrawCommandStatsDefines.h"
@@ -71,6 +74,7 @@ namespace EMeshPass
 		MeshDecal_AmbientOcclusion,
 		WaterInfoTextureDepthPass,
 		WaterInfoTexturePass,
+		MaterialCacheProjection,
 
 #if WITH_EDITOR
 		HitProxy,
@@ -128,6 +132,7 @@ inline const TCHAR* GetMeshPassName(EMeshPass::Type MeshPass)
 	case EMeshPass::MeshDecal_AmbientOcclusion: return TEXT("MeshDecal_AmbientOcclusion");
 	case EMeshPass::WaterInfoTextureDepthPass: return TEXT("WaterInfoTextureDepthPass");
 	case EMeshPass::WaterInfoTexturePass: return TEXT("WaterInfoTexturePass");
+	case EMeshPass::MaterialCacheProjection: return TEXT("ObjectProjection");
 #if WITH_EDITOR
 	case EMeshPass::HitProxy: return TEXT("HitProxy");
 	case EMeshPass::HitProxyOpaqueOnly: return TEXT("HitProxyOpaqueOnly");
@@ -137,9 +142,9 @@ inline const TCHAR* GetMeshPassName(EMeshPass::Type MeshPass)
 	}
 
 #if WITH_EDITOR
-	static_assert(EMeshPass::Num == 38 + 4, "Need to update switch(MeshPass) after changing EMeshPass"); // GUID to prevent incorrect auto-resolves, please change when changing the expression: {674D7D62-CFD8-4971-9A8D-CD91E5612CD8}
+	static_assert(EMeshPass::Num == 39 + 4, "Need to update switch(MeshPass) after changing EMeshPass"); // GUID to prevent incorrect auto-resolves, please change when changing the expression: {674D7D62-CFD8-4971-9A8D-CD91E5612CD8}
 #else
-	static_assert(EMeshPass::Num == 38, "Need to update switch(MeshPass) after changing EMeshPass"); // GUID to prevent incorrect auto-resolves, please change when changing the expression: {674D7D62-CFD8-4971-9A8D-CD91E5612CD8}
+	static_assert(EMeshPass::Num == 39, "Need to update switch(MeshPass) after changing EMeshPass"); // GUID to prevent incorrect auto-resolves, please change when changing the expression: {674D7D62-CFD8-4971-9A8D-CD91E5612CD8}
 #endif
 
 	checkf(0, TEXT("Missing case for EMeshPass %u"), (uint32)MeshPass);
@@ -998,16 +1003,16 @@ public:
 	RENDERER_API void SetOnCommandList(FRHIComputeCommandList& RHICmdList, FRHIComputeShader* Shader, class FShaderBindingState* StateCacheShaderBindings = nullptr) const;
 
 	UE_DEPRECATED(5.5, "Use the version of SetParameters that doesn't take an FRHIComputeShader.")
-	RENDERER_API void SetParameters(FRHIBatchedShaderParameters& BatchedParameters, FRHIComputeShader* Shader, class FShaderBindingState* StateCacheShaderBindings = nullptr) const
+	void SetParameters(FRHIBatchedShaderParameters& BatchedParameters, FRHIComputeShader* Shader, class FShaderBindingState* StateCacheShaderBindings = nullptr) const
 	{
 		SetParameters(BatchedParameters, StateCacheShaderBindings);
 	}
 
 #if RHI_RAYTRACING
-	RENDERER_API FRayTracingLocalShaderBindings* SetRayTracingShaderBindings(FRayTracingLocalShaderBindingWriter* BindingWriter, uint32 ShaderIndexInPipeline, uint32 RecordIndex, uint32 UserData = 0) const;
+	RENDERER_API FRayTracingLocalShaderBindings* SetRayTracingShaderBindings(FRayTracingLocalShaderBindingWriter* BindingWriter, uint32 ShaderIndexInPipeline, uint32 RecordIndex, uint32 UserData, ERayTracingLocalShaderBindingType BindingType) const;
 	UE_DEPRECATED(5.5, "Use version with explicit FRHIRayTracingGeometry.")
 	RENDERER_API FRayTracingLocalShaderBindings* SetRayTracingShaderBindingsForHitGroup(FRayTracingLocalShaderBindingWriter* BindingWriter, uint32 InstanceIndex, uint32 SegmentIndex, uint32 HitGroupIndexInPipeline, uint32 ShaderSlot) const;
-	RENDERER_API FRayTracingLocalShaderBindings* SetRayTracingShaderBindingsForHitGroup(FRayTracingLocalShaderBindingWriter* BindingWriter, uint32 RecordIndex, const FRHIRayTracingGeometry* Geometry, uint32 GeometrySegmentIndex, uint32 HitGroupIndexInPipeline) const;
+	RENDERER_API FRayTracingLocalShaderBindings* SetRayTracingShaderBindingsForHitGroup(FRayTracingLocalShaderBindingWriter* BindingWriter, uint32 RecordIndex, const FRHIRayTracingGeometry* Geometry, uint32 GeometrySegmentIndex, uint32 HitGroupIndexInPipeline, ERayTracingLocalShaderBindingType BindingType) const;
 
 	// TODO: should these move to a binding writer too? should we introduce a different class to do these bindings since they aren't mesh related? rename this class entirely?
 	UE_DEPRECATED(5.5, "Use version with explicit FRHIShaderBindingTable.")
@@ -1173,13 +1178,16 @@ struct FMeshDrawCommandOverrideArgs
 {
 	FRHIBuffer* InstanceBuffer;
 	FRHIBuffer* IndirectArgsBuffer;
+	FRHIUniformBuffer* InstanceCullingStaticUB;
 	uint32 InstanceDataByteOffset;
 	uint32 IndirectArgsByteOffset;
+	TOptional<FUintVector4> RootConstants;
 	
 	FMeshDrawCommandOverrideArgs()
 	{
 		InstanceBuffer = nullptr;
 		IndirectArgsBuffer = nullptr;
+		InstanceCullingStaticUB = nullptr;
 		InstanceDataByteOffset = 0u;
 		IndirectArgsByteOffset = 0u;
 	}
@@ -1192,6 +1200,7 @@ struct FMeshDrawCommandSceneArgs
 	uint32 PrimitiveIdOffset;
 	uint32 IndirectArgsByteOffset;
 	FUniformBufferStaticSlot BatchedPrimitiveSlot;
+	TOptional<FUintVector4> RootConstants;
 
 	FMeshDrawCommandSceneArgs()
 	{
@@ -1610,22 +1619,22 @@ struct FMeshDrawCommandCullingPayload
 		struct
 		{
 			uint32 LodIndex : 4;
-			uint32 MinScreenSize : 12;
-			uint32 MaxScreenSize : 12;
+			uint32 MinScreenSize : 13;
+			uint32 MaxScreenSize : 13;
 		};
 	};
 
-	// Pack screen sizes into fixed point 3.9
+	// Pack screen sizes into fixed point 3.10
 	static uint32 PackScreenSize(float ScreenSize)
 	{
-		constexpr float MaxExpressibleValue = (float)(0xFFFU) / (float)(1 << 9);
+		constexpr float MaxExpressibleValue = (float)(0x1FFFU) / (float)(1 << 10);
 		ScreenSize = FMath::Clamp(ScreenSize, 0.f, MaxExpressibleValue);
-		return (uint32)(ScreenSize * (1 << 9)) & 0xFFF;
+		return (uint32)(ScreenSize * (1 << 10)) & 0x1FFF;
 	}
 
 	static float UnpackScreenSize(uint32 PackedScreenSize)
 	{
-		return (float)(PackedScreenSize & 0xFFFU) / (float)(1 << 9);
+		return (float)(PackedScreenSize & 0x1FFFU) / (float)(1 << 10);
 	}
 };
 
@@ -1975,6 +1984,7 @@ public:
 
 	FCachedPassMeshDrawListContext(FScene& InScene);
 
+	virtual void ReserveMemoryForCommands(int32 MaxCommandsExpected) {};
 	virtual FMeshDrawCommand& AddCommand(FMeshDrawCommand& Initializer, uint32 NumElements) override final;
 
 	void BeginMeshPass(EMeshPass::Type MeshPass);
@@ -2027,11 +2037,17 @@ public:
 class FCachedPassMeshDrawListContextDeferred : public FCachedPassMeshDrawListContext
 {
 public:
-	FCachedPassMeshDrawListContextDeferred(FScene& InScene) : FCachedPassMeshDrawListContext(InScene)
+	FCachedPassMeshDrawListContextDeferred(FScene& InScene) : FCachedPassMeshDrawListContext(InScene) {}
+
+	virtual void ReserveMemoryForCommands(int32 MaxCommandsExpected) override final
 	{
-		if (LIKELY(bUseGPUScene))
+		if (LIKELY(MaxCommandsExpected))
 		{
-			DeferredCommandHashes.Reserve(DeferredCommands.Max());
+			DeferredCommands.Reserve(MaxCommandsExpected);
+			if (LIKELY(bUseGPUScene))
+			{
+				DeferredCommandHashes.Reserve(DeferredCommands.Max());
+			}
 		}
 	}
 
@@ -2050,7 +2066,7 @@ public:
 	void DeferredFinalizeMeshDrawCommands(const TArrayView<FPrimitiveSceneInfo*>& SceneInfos, int32 Start, int32 End);
 
 private:
-	TArray<FMeshDrawCommand, TInlineAllocator<192>> DeferredCommands;
+	TArray<FMeshDrawCommand> DeferredCommands;
 	TArray<Experimental::FHashType> DeferredCommandHashes;
 };
 
@@ -2454,7 +2470,7 @@ RENDERER_API extern FMeshDrawCommandSortKey CalculateMeshStaticSortKey(const FMe
 
 RENDERER_API extern void AddRenderTargetInfo(EPixelFormat PixelFormat, ETextureCreateFlags CreateFlags, FGraphicsPipelineRenderTargetsInfo& RenderTargetsInfo);
 RENDERER_API extern void SetupDepthStencilInfo(EPixelFormat DepthStencilFormat, ETextureCreateFlags DepthStencilCreateFlags, ERenderTargetLoadAction DepthTargetLoadAction, ERenderTargetLoadAction StencilTargetLoadAction, FExclusiveDepthStencil DepthStencilAccess, FGraphicsPipelineRenderTargetsInfo& RenderTargetsInfo);
-RENDERER_API extern void SetupGBufferRenderTargetInfo(const FSceneTexturesConfig& SceneTexturesConfig, FGraphicsPipelineRenderTargetsInfo& RenderTargetsInfo, bool bSetupDepthStencil);
+RENDERER_API extern void SetupGBufferRenderTargetInfo(const FSceneTexturesConfig& SceneTexturesConfig, FGraphicsPipelineRenderTargetsInfo& RenderTargetsInfo, bool bSetupDepthStencil, EGBufferLayout Layout = GBL_Default);
 RENDERER_API extern void ApplyTargetsInfo(FGraphicsPipelineStateInitializer& GraphicsPSOInit, const FGraphicsPipelineRenderTargetsInfo& RenderTargetsInfo);
 RENDERER_API extern ESubpassHint GetSubpassHint(const FStaticShaderPlatform Platform, bool bIsUsingGBuffers, bool bMultiViewRendering, uint32 NumSamples);
 

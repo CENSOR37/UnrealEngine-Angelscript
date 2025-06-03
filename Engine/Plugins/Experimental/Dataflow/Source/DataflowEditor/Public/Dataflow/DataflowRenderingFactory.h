@@ -9,8 +9,11 @@
 #include "Dataflow/DataflowNode.h"
 #include "Dataflow/DataflowObjectInterface.h"
 #include "Dataflow/DataflowRenderingViewMode.h"
-#include "GeometryCollection/Facades/CollectionRenderingFacade.h"
 
+namespace GeometryCollection::Facades
+{
+	class FRenderingFacade;
+}
 namespace UE::Dataflow
 {
 	class FContext;
@@ -18,7 +21,8 @@ namespace UE::Dataflow
 
 	struct FGraphRenderingState 
 	{
-		FGraphRenderingState(const FGuid InGuid, const FDataflowNode* InNode, const FRenderingParameter& InParameters, UE::Dataflow::FContext& InContext, const UE::Dataflow::IDataflowConstructionViewMode& ViewMode)
+		FGraphRenderingState(const FGuid InGuid, const FDataflowNode* InNode, const FRenderingParameter& InParameters, UE::Dataflow::FContext& InContext,
+			const UE::Dataflow::IDataflowConstructionViewMode& ViewMode, const bool bInEvaluateOutputs = true)
 			: NodeGuid(InGuid)
 			, Node(InNode)
 			, RenderName(InParameters.Name)
@@ -26,6 +30,7 @@ namespace UE::Dataflow
 			, RenderOutputs(InParameters.Outputs)
 			, Context(InContext)
 			, ViewMode(ViewMode)
+			, bEvaluateOutputs(bInEvaluateOutputs)
 		{}
 
 		const FGuid& GetGuid() const { return NodeGuid; }
@@ -40,6 +45,10 @@ namespace UE::Dataflow
 			{
 				if (const FDataflowOutput* Output = Node->FindOutput(OutputName))
 				{
+					if (Context.IsThreaded() || !bEvaluateOutputs)
+					{
+						return Output->ReadValue<T>(Context, Default);
+					}
 					return Output->GetValue<T>(Context, Default);
 				}
 			}
@@ -59,6 +68,9 @@ namespace UE::Dataflow
 		UE::Dataflow::FContext& Context;
 
 		const UE::Dataflow::IDataflowConstructionViewMode& ViewMode;
+
+		/** Boolean to check if we need to reevaluate the outputs or read the cached value */
+		bool bEvaluateOutputs = true;
 	};
 
 
@@ -72,7 +84,7 @@ namespace UE::Dataflow
 			virtual ~ICallbackInterface() = default;
 			virtual FRenderKey GetRenderKey() const = 0;
 			virtual bool CanRender(const UE::Dataflow::IDataflowConstructionViewMode& ViewMode) const = 0;
-			virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderData, const FGraphRenderingState& State) = 0;
+			virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderingFacade, const FGraphRenderingState& State) = 0;
 		};
 
 		~FRenderingFactory() { delete Instance; }
@@ -83,7 +95,7 @@ namespace UE::Dataflow
 		DATAFLOWEDITOR_API void DeregisterCallbacks(const FRenderKey& Key);
 
 		DATAFLOWEDITOR_API bool Contains(const FRenderKey& InKey) const { return CallbackMap.Contains(InKey); }
-		DATAFLOWEDITOR_API void RenderNodeOutput(GeometryCollection::Facades::FRenderingFacade& RenderData, const FGraphRenderingState& State);
+		DATAFLOWEDITOR_API void RenderNodeOutput(GeometryCollection::Facades::FRenderingFacade& RenderingFacade, const FGraphRenderingState& State);
 		DATAFLOWEDITOR_API bool CanRenderNodeOutput(const FGraphRenderingState& State) const;
 
 	private:

@@ -12,12 +12,18 @@ namespace Verse
 {
 struct VFrame;
 
+enum class EDefaultConstructVRestValue
+{
+	UnsafeDoNotUse
+}; // So we can construct empty VRestValues for VNI
+
 struct VRestValue
 {
+	VRestValue(EDefaultConstructVRestValue) {}
 	VRestValue(const VRestValue&) = default;
 	VRestValue& operator=(const VRestValue&) = default;
 
-	VRestValue(uint16 SplitDepth)
+	explicit VRestValue(uint16 SplitDepth)
 	{
 		Reset(SplitDepth);
 	}
@@ -33,8 +39,7 @@ struct VRestValue
 		Value.Set(Context, NewValue);
 	}
 
-	void SetTransactionally(FAccessContext Context, VCell* Owner, VValue NewValue);
-	void SetTransactionally(FAccessContext Context, UObject* Owner, VValue NewValue);
+	void SetTransactionally(FAllocationContext Context, VValue NewValue);
 
 	void SetNonCellNorPlaceholder(VValue NewValue)
 	{
@@ -47,37 +52,37 @@ struct VRestValue
 	}
 
 	VValue Get(FAllocationContext Context);
+	COREUOBJECT_API VValue GetSlow(FAllocationContext Context);
+	inline bool IsUninitialized() const
+	{
+		return Value.Get().IsUninitialized();
+	}
 
 	bool operator==(const VRestValue& Other) const;
 
-	FString ToString(FAllocationContext Context, const FCellFormatter& Formatter) const;
-	void ToString(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter) const;
+	COREUOBJECT_API void AppendToString(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth = 0) const;
+	COREUOBJECT_API FUtf8String ToString(FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth = 0) const;
 
 	template <typename TVisitor>
-	FORCEINLINE void Visit(TVisitor& Visitor, const TCHAR* ElementName)
+	friend void Visit(TVisitor& Visitor, VRestValue& InValue)
 	{
-		Visitor.Visit(Value, ElementName);
-	}
-
-	template <typename TVisitor>
-	FORCEINLINE void Visit(TVisitor& Visitor, const TCHAR* ElementName) const
-	{
-		Visitor.Visit(Value, ElementName);
+		Visitor.Visit(InValue.Value, TEXT(""));
 	}
 
 	friend uint32 GetTypeHash(VRestValue RestValue);
 
 private:
+	VRestValue() = default;
 	TWriteBarrier<VValue> Value;
 
-	// TODO: This default constructor is here just to appease VFrame and VArray.
-	// It would be nice to find a way to omit it entirely.
-	VRestValue() = default;
-
-	friend struct VValue;
-	friend struct VFrame;
 	friend struct VArray;
+	friend struct VFrame;
 	friend struct VObject;
+	friend struct VValue;
+	friend struct VValueObject;
+	friend struct VArchetype;
+	friend struct VNativeConstructorWrapper;
+	friend struct FStructuredArchiveVisitor;
 };
 } // namespace Verse
 #endif // WITH_VERSE_VM

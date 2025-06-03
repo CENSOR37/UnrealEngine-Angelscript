@@ -304,7 +304,7 @@ bool ShouldRenderAnisotropyPass(const FViewInfo& View)
 		return false;
 	}
 
-	if (View.ShouldRenderView() && View.ParallelMeshDrawCommandPasses[EMeshPass::AnisotropyPass].HasAnyDraw())
+	if (View.ShouldRenderView() && HasAnyDraw(View.ParallelMeshDrawCommandPasses[EMeshPass::AnisotropyPass]))
 	{
 		return true;
 	}
@@ -351,7 +351,12 @@ void FDeferredShadingSceneRenderer::RenderAnisotropyPass(
 
 		if (View.ShouldRenderView())
 		{
-			FParallelMeshDrawCommandPass& ParallelMeshPass = View.ParallelMeshDrawCommandPasses[EMeshPass::AnisotropyPass];
+			if (!View.ParallelMeshDrawCommandPasses[EMeshPass::AnisotropyPass])
+			{
+				continue;
+			}
+
+			FParallelMeshDrawCommandPass& ParallelMeshPass = *View.ParallelMeshDrawCommandPasses[EMeshPass::AnisotropyPass];
 
 			if (!ParallelMeshPass.HasAnyDraw())
 			{
@@ -367,7 +372,10 @@ void FDeferredShadingSceneRenderer::RenderAnisotropyPass(
 			ParallelMeshPass.BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 			if (bDoParallelPass)
 			{
-				AddClearRenderTargetPass(GraphBuilder, SceneTextures.GBufferF);
+				if (ViewIndex == 0)
+				{
+					AddClearRenderTargetPass(GraphBuilder, SceneTextures.GBufferF);
+				}
 
 				PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneTextures.GBufferF, ERenderTargetLoadAction::ELoad);
 
@@ -382,7 +390,7 @@ void FDeferredShadingSceneRenderer::RenderAnisotropyPass(
 			}
 			else
 			{
-				PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneTextures.GBufferF, ERenderTargetLoadAction::EClear);
+				PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneTextures.GBufferF, ViewIndex == 0 ? ERenderTargetLoadAction::EClear : ERenderTargetLoadAction::ELoad);
 
 				GraphBuilder.AddPass(
 					RDG_EVENT_NAME("AnisotropyPass"),

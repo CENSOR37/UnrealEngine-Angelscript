@@ -12,7 +12,6 @@
 #include "EntitySystem/MovieSceneBlenderSystem.h"
 #include "Systems/MovieScenePiecewiseBoolBlenderSystem.h"
 #include "Systems/MovieScenePiecewiseByteBlenderSystem.h"
-#include "Systems/MovieScenePiecewiseEnumBlenderSystem.h"
 #include "Systems/MovieScenePiecewiseIntegerBlenderSystem.h"
 #include "Systems/MovieScenePiecewiseDoubleBlenderSystem.h"
 #include "Systems/MovieScenePiecewiseDoubleBlenderSystem.h"
@@ -341,23 +340,24 @@ struct FColorHandler : TPropertyComponentHandler<FColorPropertyTraits, double, d
 		.FilterAll({ BuiltInComponents->Tags.NeedsLink })
 		.Iterate_PerEntity(&Linker->EntityManager, [](UObject* Object, const FMovieScenePropertyBinding& Binding, EColorPropertyType& OutType)
 		{
-			FStructProperty* BoundProperty = CastField<FStructProperty>(FTrackInstancePropertyBindings::FindProperty(Object, Binding.PropertyPath.ToString()));
-			if (ensure(BoundProperty && BoundProperty->Struct))
+			FTrackInstancePropertyBindings Bindings(Binding.PropertyName, Binding.PropertyPath.ToString());
+			const UStruct* PropertyStruct = Bindings.GetPropertyStruct(*Object);
+			if (ensure(PropertyStruct))
 			{
-				if (BoundProperty->Struct == TBaseStructure<FColor>::Get())
+				if (PropertyStruct == TBaseStructure<FColor>::Get())
 				{
 					// We assume the color we get back is in sRGB, assigning it to a linear color will implicitly
 					// convert it to a linear color instead of using ReinterpretAsLinear which will just change the
 					// bytes into floats using divide by 255.
 					OutType = EColorPropertyType::Color;
 				}
-				else if (BoundProperty->Struct == TBaseStructure<FSlateColor>::Get())
+				else if (PropertyStruct == TBaseStructure<FSlateColor>::Get())
 				{
 					OutType = EColorPropertyType::Slate;
 				}
 				else
 				{
-					ensure(BoundProperty->Struct == TBaseStructure<FLinearColor>::Get());
+					ensure(PropertyStruct == TBaseStructure<FLinearColor>::Get());
 					OutType = EColorPropertyType::Linear;
 				}
 			}
@@ -371,7 +371,7 @@ struct FColorHandler : TPropertyComponentHandler<FColorPropertyTraits, double, d
 
 struct FFloatParameterHandler : TPropertyComponentHandler<FFloatParameterTraits, double>
 {
-	virtual IInitialValueProcessor* GetInitialValueProcessor() override
+	virtual TSharedPtr<IInitialValueProcessor> MakeInitialValueProcessor(const FPropertyDefinition& Definition) override
 	{
 		return nullptr;
 	}
@@ -379,7 +379,7 @@ struct FFloatParameterHandler : TPropertyComponentHandler<FFloatParameterTraits,
 
 struct FColorParameterHandler : TPropertyComponentHandler<FColorParameterTraits, double, double, double, double>
 {
-	virtual IInitialValueProcessor* GetInitialValueProcessor() override
+	virtual TSharedPtr<IInitialValueProcessor> MakeInitialValueProcessor(const FPropertyDefinition& Definition) override
 	{
 		return nullptr;
 	}
@@ -400,20 +400,21 @@ struct FFloatVectorHandler : TPropertyComponentHandler<FFloatVectorPropertyTrait
 		.FilterAll({ BuiltInComponents->Tags.NeedsLink })
 		.Iterate_PerEntity(&Linker->EntityManager, [](UObject* Object, const FMovieScenePropertyBinding& Binding, FVectorPropertyMetaData& OutMetaData)
 		{
-			FStructProperty* BoundProperty = CastField<FStructProperty>(FTrackInstancePropertyBindings::FindProperty(Object, Binding.PropertyPath.ToString()));
-			if (ensure(BoundProperty && BoundProperty->Struct))
+			FTrackInstancePropertyBindings Bindings(Binding.PropertyName, Binding.PropertyPath.ToString());
+			const UStruct* PropertyStruct = Bindings.GetPropertyStruct(*Object);
+			if (ensure(PropertyStruct))
 			{
-				if (BoundProperty->Struct == TVariantStructure<FVector2f>::Get())
+				if (PropertyStruct == TVariantStructure<FVector2f>::Get())
 				{
 					OutMetaData.NumChannels = 2;
 				}
-				else if (BoundProperty->Struct == TVariantStructure<FVector3f>::Get())
+				else if (PropertyStruct == TVariantStructure<FVector3f>::Get())
 				{
 					OutMetaData.NumChannels = 3;
 				}
 				else
 				{
-					ensure(BoundProperty->Struct == TVariantStructure<FVector4f>::Get());
+					ensure(PropertyStruct == TVariantStructure<FVector4f>::Get());
 					OutMetaData.NumChannels = 4;
 				}
 			}
@@ -440,20 +441,21 @@ struct FDoubleVectorHandler : TPropertyComponentHandler<FDoubleVectorPropertyTra
 		.FilterAll({ BuiltInComponents->Tags.NeedsLink })
 		.Iterate_PerEntity(&Linker->EntityManager, [](UObject* Object, const FMovieScenePropertyBinding& Binding, FVectorPropertyMetaData& OutMetaData)
 		{
-			FStructProperty* BoundProperty = CastField<FStructProperty>(FTrackInstancePropertyBindings::FindProperty(Object, Binding.PropertyPath.ToString()));
-			if (ensure(BoundProperty && BoundProperty->Struct))
+			FTrackInstancePropertyBindings Bindings(Binding.PropertyName, Binding.PropertyPath.ToString());
+			const UStruct* PropertyStruct = Bindings.GetPropertyStruct(*Object);
+			if (ensure(PropertyStruct))
 			{
-				if (BoundProperty->Struct == TBaseStructure<FVector2D>::Get())
+				if (PropertyStruct == TBaseStructure<FVector2D>::Get())
 				{
 					OutMetaData.NumChannels = 2;
 				}
-				else if (BoundProperty->Struct == TBaseStructure<FVector>::Get() || BoundProperty->Struct == TVariantStructure<FVector3d>::Get())
+				else if (PropertyStruct == TBaseStructure<FVector>::Get() || PropertyStruct == TVariantStructure<FVector3d>::Get())
 				{
 					OutMetaData.NumChannels = 3;
 				}
 				else
 				{
-					ensure(BoundProperty->Struct == TBaseStructure<FVector4>::Get() || BoundProperty->Struct == TVariantStructure<FVector4d>::Get());
+					ensure(PropertyStruct == TBaseStructure<FVector4>::Get() || PropertyStruct == TVariantStructure<FVector4d>::Get());
 					OutMetaData.NumChannels = 4;
 				}
 			}
@@ -479,22 +481,19 @@ struct FBoolHandler : TPropertyComponentHandler<FBoolPropertyTraits, bool>
 		.FilterAll({ BuiltInComponents->Tags.NeedsLink })
 		.Iterate_PerEntity(&Linker->EntityManager, [](UObject* Object, const FMovieScenePropertyBinding& Binding, FBoolPropertyTraits::FBoolMetaData& OutMetaData)
 		{
-			FBoolProperty* BoundProperty = CastField<FBoolProperty>(FTrackInstancePropertyBindings::FindProperty(Object, Binding.PropertyPath.ToString()));
-			if (ensure(BoundProperty))
-			{
-				if (BoundProperty->IsNativeBool())
-				{
-					OutMetaData.BitFieldSize = 0;
-					OutMetaData.BitIndex     = 0;
-				}
-				else
-				{
-					auto FieldMask = BoundProperty->GetFieldMask();
-					static_assert(std::is_same_v<decltype(FieldMask), uint8>, "Unexpected size of field mask returned from FBoolProperty::FieldMask");
+			OutMetaData.BitFieldSize = 0;
+			OutMetaData.BitIndex     = 0;
 
-					OutMetaData.BitFieldSize = static_cast<uint8>(BoundProperty->GetElementSize());
-					OutMetaData.BitIndex     = static_cast<uint8>(FMath::CountTrailingZeros(FieldMask));
-				}
+			FTrackInstancePropertyBindings Bindings(Binding.PropertyName, Binding.PropertyPath.ToString());
+			ensure(Bindings.HasValidBinding(*Object));
+			FBoolProperty* BoundProperty = CastField<FBoolProperty>(Bindings.GetProperty(*Object));
+			if (BoundProperty && !BoundProperty->IsNativeBool())
+			{
+				auto FieldMask = BoundProperty->GetFieldMask();
+				static_assert(std::is_same_v<decltype(FieldMask), uint8>, "Unexpected size of field mask returned from FBoolProperty::FieldMask");
+
+				OutMetaData.BitFieldSize = static_cast<uint8>(BoundProperty->GetElementSize());
+				OutMetaData.BitIndex     = static_cast<uint8>(FMath::CountTrailingZeros(FieldMask));
 			}
 		});
 	}
@@ -522,24 +521,26 @@ struct FObjectHandler : TPropertyComponentHandler<FObjectPropertyTraits, FObject
 			.Write(TrackComponents->Object.MetaDataComponents.GetType<0>())
 			.FilterAll({ BuiltInComponents->Tags.NeedsLink })
 			.Iterate_PerEntity(&Linker->EntityManager, [TrackComponents](UObject* Object, const FMovieScenePropertyBinding& Binding, const FCustomPropertyIndex* OptionalCustomPropertyIndex, FObjectPropertyTraits::FObjectMetadata& OutMetaData)
+			{
+				if (OptionalCustomPropertyIndex)
 				{
-					if (OptionalCustomPropertyIndex)
+					if (const auto* CustomObjectMetaData = TrackComponents->Accessors.Object.MetaData.Find(OptionalCustomPropertyIndex->Value))
 					{
-						if (const auto* CustomObjectMetaData = TrackComponents->Accessors.Object.MetaData.Find(OptionalCustomPropertyIndex->Value))
-						{
-							OutMetaData.ObjectClass = CustomObjectMetaData->AllowedClass.Get();
-							OutMetaData.bAllowsClear = CustomObjectMetaData->bAllowsClear;
-							return;
-						}
+						OutMetaData.ObjectClass = CustomObjectMetaData->AllowedClass.Get();
+						OutMetaData.bAllowsClear = CustomObjectMetaData->bAllowsClear;
+						return;
 					}
+				}
 
-					FObjectPropertyBase* BoundProperty = CastField<FObjectPropertyBase>(FTrackInstancePropertyBindings::FindProperty(Object, Binding.PropertyPath.ToString()));
-					if (ensure(BoundProperty))
-					{
-						OutMetaData.ObjectClass = BoundProperty->PropertyClass;
-						OutMetaData.bAllowsClear = !BoundProperty->HasAnyPropertyFlags(CPF_NoClear);
-					}
-				});
+				FTrackInstancePropertyBindings Bindings(Binding.PropertyName, Binding.PropertyPath.ToString());
+				ensure(Bindings.HasValidBinding(*Object));
+				FObjectPropertyBase* BoundProperty = CastField<FObjectPropertyBase>(Bindings.GetProperty(*Object));
+				if (BoundProperty)
+				{
+					OutMetaData.ObjectClass = BoundProperty->PropertyClass;
+					OutMetaData.bAllowsClear = !BoundProperty->HasAnyPropertyFlags(CPF_NoClear);
+				}
+			});
 	}
 };
 
@@ -567,6 +568,15 @@ FMovieSceneTracksComponentTypes::FMovieSceneTracksComponentTypes()
 
 	ComponentRegistry->NewPropertyType(FloatParameter, TEXT("float parameter"));
 	ComponentRegistry->NewPropertyType(ColorParameter, TEXT("color parameter"));
+
+	ComponentRegistry->NewPropertyType(Parameters.Bool, TEXT("Bool parameter"));
+	ComponentRegistry->NewPropertyType(Parameters.Byte, TEXT("Byte parameter"));
+	ComponentRegistry->NewPropertyType(Parameters.Integer, TEXT("Integer parameter"));
+	ComponentRegistry->NewPropertyType(Parameters.Scalar, TEXT("Scalar parameter"));
+	ComponentRegistry->NewPropertyType(Parameters.Vector2, TEXT("Vector2 parameter"));
+	ComponentRegistry->NewPropertyType(Parameters.Vector3, TEXT("Vector3 parameter"));
+	ComponentRegistry->NewPropertyType(Parameters.Color, TEXT("Color parameter"));
+	ComponentRegistry->NewPropertyType(Parameters.Transform, TEXT("Transform parameter"));
 
 	Bool.MetaDataComponents.Initialize(ComponentRegistry, TEXT("Bool Bitfield"));
 	Color.MetaDataComponents.Initialize(ComponentRegistry, TEXT("Color Type"));
@@ -605,6 +615,7 @@ FMovieSceneTracksComponentTypes::FMovieSceneTracksComponentTypes()
 	ComponentRegistry->NewComponentType(&VectorParameterName,    TEXT("Vector Parameter Name"), EComponentTypeFlags::CopyToChildren | EComponentTypeFlags::CopyToOutput);
 	ComponentRegistry->NewComponentType(&ColorParameterName,     TEXT("Color Parameter Name"), EComponentTypeFlags::CopyToChildren | EComponentTypeFlags::CopyToOutput);
 	ComponentRegistry->NewComponentType(&TransformParameterName, TEXT("Transform Parameter Name"), EComponentTypeFlags::CopyToChildren | EComponentTypeFlags::CopyToOutput);
+	ComponentRegistry->NewComponentType(&GenericParameterName,   TEXT("Parameter Name"), EComponentTypeFlags::CopyToChildren | EComponentTypeFlags::CopyToOutput);
 
 	ComponentRegistry->NewComponentType(&ScalarMaterialParameterInfo, TEXT("Scalar Material Parameter Info"), EComponentTypeFlags::CopyToChildren | EComponentTypeFlags::CopyToOutput);
 	ComponentRegistry->NewComponentType(&ColorMaterialParameterInfo, TEXT("Color Material Parameter Info"), EComponentTypeFlags::CopyToChildren | EComponentTypeFlags::CopyToOutput);
@@ -631,6 +642,8 @@ FMovieSceneTracksComponentTypes::FMovieSceneTracksComponentTypes()
 	// Used to indicate the ParameterName component for certain parameter types (scalar, vector2d, vector, color)
 	// should be interpreted as an index for custom primitive data.
 	Tags.CustomPrimitiveData = ComponentRegistry->NewTag(TEXT("Custom Primitive Data"));
+
+	Tags.AnimMixerPoseProducer = ComponentRegistry->NewTag(TEXT("Anim Mixer Pose Producer"));
 
 	FBuiltInComponentTypes* BuiltInComponents = FBuiltInComponentTypes::Get();
 
@@ -677,9 +690,9 @@ FMovieSceneTracksComponentTypes::FMovieSceneTracksComponentTypes()
 
 	// --------------------------------------------------------------------------------------------
 	// Set up enum properties
+	// No blender system specified, enums aren't supposed blend
 	BuiltInComponents->PropertyRegistry.DefineProperty(Enum, TEXT("Apply Enum Properties"))
 	.AddSoleChannel(BuiltInComponents->ByteResult)
-	.SetBlenderSystem<UMovieScenePiecewiseEnumBlenderSystem>()
 	.SetCustomAccessors(&Accessors.Enum)
 	.Commit();
 
@@ -738,6 +751,11 @@ FMovieSceneTracksComponentTypes::FMovieSceneTracksComponentTypes()
 	.SetBlenderSystem<UMovieScenePiecewiseDoubleBlenderSystem>()
 	.Commit(FFloatParameterHandler());
 
+	BuiltInComponents->PropertyRegistry.DefineProperty(Parameters.Scalar, TEXT("Scalar Parameters"))
+	.AddSoleChannel(BuiltInComponents->DoubleResult[0])
+	.SetBlenderSystem<UMovieScenePiecewiseDoubleBlenderSystem>()
+	.Commit();
+
 	// --------------------------------------------------------------------------------------------
 	// Set up color parameters
 	BuiltInComponents->PropertyRegistry.DefineCompositeProperty(ColorParameter, TEXT("Apply Color Parameters"))
@@ -747,6 +765,14 @@ FMovieSceneTracksComponentTypes::FMovieSceneTracksComponentTypes()
 	.AddComposite(BuiltInComponents->DoubleResult[3], &FIntermediateColor::A)
 	.SetBlenderSystem<UMovieScenePiecewiseDoubleBlenderSystem>()
 	.Commit(FColorParameterHandler());
+
+	BuiltInComponents->PropertyRegistry.DefineCompositeProperty(Parameters.Color, TEXT("Color Parameters"))
+	.AddComposite(BuiltInComponents->DoubleResult[0], &FIntermediateColor::R)
+	.AddComposite(BuiltInComponents->DoubleResult[1], &FIntermediateColor::G)
+	.AddComposite(BuiltInComponents->DoubleResult[2], &FIntermediateColor::B)
+	.AddComposite(BuiltInComponents->DoubleResult[3], &FIntermediateColor::A)
+	.SetBlenderSystem<UMovieScenePiecewiseDoubleBlenderSystem>()
+	.Commit();
 
 	Accessors.Byte.Add(
 		USkeletalMeshComponent::StaticClass(), USkeletalMeshComponent::GetAnimationModePropertyNameChecked(),
@@ -766,6 +792,19 @@ FMovieSceneTracksComponentTypes::FMovieSceneTracksComponentTypes()
 	.SetCustomAccessors(&Accessors.FloatVector)
 	.Commit(FFloatVectorHandler());
 
+	BuiltInComponents->PropertyRegistry.DefineCompositeProperty(Parameters.Vector2, TEXT("Vector2 Parameters"))
+	.AddComposite(BuiltInComponents->DoubleResult[0], &FFloatIntermediateVector::X)
+	.AddComposite(BuiltInComponents->DoubleResult[1], &FFloatIntermediateVector::Y)
+	.SetBlenderSystem<UMovieScenePiecewiseDoubleBlenderSystem>()
+	.Commit();
+
+	BuiltInComponents->PropertyRegistry.DefineCompositeProperty(Parameters.Vector3, TEXT("Vector3 Parameters"))
+	.AddComposite(BuiltInComponents->DoubleResult[0], &FFloatIntermediateVector::X)
+	.AddComposite(BuiltInComponents->DoubleResult[1], &FFloatIntermediateVector::Y)
+	.AddComposite(BuiltInComponents->DoubleResult[2], &FFloatIntermediateVector::Z)
+	.SetBlenderSystem<UMovieScenePiecewiseDoubleBlenderSystem>()
+	.Commit();
+
 	BuiltInComponents->PropertyRegistry.DefineCompositeProperty(DoubleVector, TEXT("Apply DoubleVector Properties"))
 	.AddComposite(BuiltInComponents->DoubleResult[0], &FDoubleIntermediateVector::X)
 	.AddComposite(BuiltInComponents->DoubleResult[1], &FDoubleIntermediateVector::Y)
@@ -778,6 +817,19 @@ FMovieSceneTracksComponentTypes::FMovieSceneTracksComponentTypes()
 	// --------------------------------------------------------------------------------------------
 	// Set up FEulerTransform properties
 	BuiltInComponents->PropertyRegistry.DefineCompositeProperty(EulerTransform, TEXT("Apply FEulerTransform Properties"))
+	.AddComposite(BuiltInComponents->DoubleResult[0], &FIntermediate3DTransform::T_X)
+	.AddComposite(BuiltInComponents->DoubleResult[1], &FIntermediate3DTransform::T_Y)
+	.AddComposite(BuiltInComponents->DoubleResult[2], &FIntermediate3DTransform::T_Z)
+	.AddComposite(BuiltInComponents->DoubleResult[3], &FIntermediate3DTransform::R_X)
+	.AddComposite(BuiltInComponents->DoubleResult[4], &FIntermediate3DTransform::R_Y)
+	.AddComposite(BuiltInComponents->DoubleResult[5], &FIntermediate3DTransform::R_Z)
+	.AddComposite(BuiltInComponents->DoubleResult[6], &FIntermediate3DTransform::S_X)
+	.AddComposite(BuiltInComponents->DoubleResult[7], &FIntermediate3DTransform::S_Y)
+	.AddComposite(BuiltInComponents->DoubleResult[8], &FIntermediate3DTransform::S_Z)
+	.SetBlenderSystem<UMovieScenePiecewiseDoubleBlenderSystem>()
+	.Commit();
+
+	BuiltInComponents->PropertyRegistry.DefineCompositeProperty(Parameters.Transform, TEXT("Transform Parameters"))
 	.AddComposite(BuiltInComponents->DoubleResult[0], &FIntermediate3DTransform::T_X)
 	.AddComposite(BuiltInComponents->DoubleResult[1], &FIntermediate3DTransform::T_Y)
 	.AddComposite(BuiltInComponents->DoubleResult[2], &FIntermediate3DTransform::T_Z)
@@ -849,6 +901,7 @@ FMovieSceneTracksComponentTypes::FMovieSceneTracksComponentTypes()
 	// --------------------------------------------------------------------------------------------
 	// Set up SkeletalAnimation components
 	ComponentRegistry->Factories.DuplicateChildComponent(SkeletalAnimation);
+	ComponentRegistry->Factories.DefineChildComponent(Tags.AnimMixerPoseProducer, Tags.AnimMixerPoseProducer);
 
 	// --------------------------------------------------------------------------------------------
 	// Set up custom primitive data components

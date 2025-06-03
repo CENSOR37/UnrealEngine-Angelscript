@@ -33,16 +33,25 @@
 #include "ObjectTools.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Framework/Notifications/NotificationManager.h"
+#include "Materials/Material.h"
 
 #include "AssetToolsModule.h"
 #include "ContentBrowserMenuContexts.h"
 #include "ToolMenus.h"
+#include "Dataflow/DataflowEditor.h"
+
+#include "ThumbnailRendering/SceneThumbnailInfo.h"
 
 #define LOCTEXT_NAMESPACE "AssetTypeActions"
 
 FLinearColor UAssetDefinition_GroomAsset::GetAssetColor() const
 {
 	return FColor::White;
+}
+
+UThumbnailInfo* UAssetDefinition_GroomAsset::LoadThumbnailInfo(const FAssetData& InAssetData) const
+{
+	return UE::Editor::FindOrCreateThumbnailInfo(InAssetData.GetAsset(), USceneThumbnailInfo::StaticClass());
 }
 
 EAssetCommandResult UAssetDefinition_GroomAsset::OpenAssets(const FAssetOpenArgs& OpenArgs) const
@@ -52,8 +61,26 @@ EAssetCommandResult UAssetDefinition_GroomAsset::OpenAssets(const FAssetOpenArgs
 	{
 		if (GroomAsset != nullptr)
 		{
-			TSharedRef<FGroomCustomAssetEditorToolkit> NewCustomAssetEditor(new FGroomCustomAssetEditorToolkit());
-			NewCustomAssetEditor->InitCustomAssetEditor(OpenArgs.GetToolkitMode(), OpenArgs.ToolkitHost, GroomAsset);
+			if(!GroomAsset->GetDataflowSettings().GetDataflowAsset())
+			{
+				TSharedRef<FGroomCustomAssetEditorToolkit> NewCustomAssetEditor(new FGroomCustomAssetEditorToolkit());
+				NewCustomAssetEditor->InitCustomAssetEditor(OpenArgs.GetToolkitMode(), OpenArgs.ToolkitHost, GroomAsset);
+			}
+			else
+			{
+				UAssetEditorSubsystem* const AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UDataflowEditor* const AssetEditor = NewObject<UDataflowEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);
+				AssetEditor->RegisterToolCategories({"General"});
+				
+				const TSubclassOf<AActor> ActorClass = StaticLoadClass(AActor::StaticClass(), nullptr,
+					TEXT("/HairStrands/BP_PreviewGroom.BP_PreviewGroom_C"), nullptr, LOAD_None, nullptr);
+
+				UMaterial* HairMaterial = Cast<UMaterial>(StaticLoadObject(UMaterial::StaticClass(),nullptr,
+					TEXT("/HairStrands/Materials/HairDataflowMaterial.HairDataflowMaterial"), nullptr, LOAD_None, nullptr));
+				
+				GroomAsset->GetDataflowSettings().GetDataflowAsset()->Material = HairMaterial;
+				AssetEditor->Initialize({ GroomAsset}, ActorClass);
+			}
 		}
 	}
 
@@ -115,7 +142,8 @@ void ExecuteRebuild(const FToolMenuContext& InContext)
 					for (uint32 GroupIndex = 0; GroupIndex < GroupCount; GroupIndex++)
 					{
 						FGroomHairGroupPreview& OutGroup = GroupsPreview->Groups.AddDefaulted_GetRef();
-						OutGroup.GroupID    	= GroupIndex;
+						OutGroup.GroupIndex 	= GroupIndex;
+						OutGroup.GroupID		= GroomAsset->GetHairGroupsInfo()[GroupIndex].GroupID;
 						OutGroup.GroupName		= GroomAsset->GetHairGroupsInfo()[GroupIndex].GroupName;
 						OutGroup.CurveCount 	= GroomAsset->GetHairGroupsPlatformData()[GroupIndex].Strands.BulkData.GetNumCurves();
 						OutGroup.GuideCount 	= GroomAsset->GetHairGroupsPlatformData()[GroupIndex].Guides.BulkData.GetNumCurves();
@@ -124,7 +152,7 @@ void ExecuteRebuild(const FToolMenuContext& InContext)
 						OutGroup.InterpolationSettings = GroomAsset->GetHairGroupsInterpolation()[GroupIndex];
 					}
 				}
-				TSharedPtr<SGroomImportOptionsWindow> GroomOptionWindow = SGroomImportOptionsWindow::DisplayRebuildOptions(CurrentOptions, GroupsPreview, Filename);
+				TSharedPtr<SGroomImportOptionsWindow> GroomOptionWindow = SGroomImportOptionsWindow::DisplayRebuildOptions(CurrentOptions, GroupsPreview, nullptr/*GroupsMapping*/, Filename);
 
 				if (!GroomOptionWindow->ShouldImport())
 				{
@@ -150,7 +178,7 @@ void ExecuteRebuild(const FToolMenuContext& InContext)
 					CurrentOptions->Rename(nullptr, GroomAssetImportData);
 					for (const FGroomHairGroupPreview& GroupPreview : GroupsPreview->Groups)
 					{
-						CurrentOptions->InterpolationSettings[GroupPreview.GroupID] = GroupPreview.InterpolationSettings;
+						CurrentOptions->InterpolationSettings[GroupPreview.GroupIndex] = GroupPreview.InterpolationSettings;
 					}
 					GroomAssetImportData->ImportOptions = CurrentOptions;
 					GroomAsset->MarkPackageDirty();
@@ -209,7 +237,7 @@ void ExecuteCreateBindingAsset(const FToolMenuContext& InContext)
 					{
 						CurrentOptions->SourceSkeletalMesh->ConditionalPostLoad();
 					}
-					BindingAsset = FHairStrandsCore::CreateGroomBindingAsset(CurrentOptions->GroomBindingType, GroomAsset, CurrentOptions->SourceSkeletalMesh, CurrentOptions->TargetSkeletalMesh, CurrentOptions->NumInterpolationPoints, CurrentOptions->MatchingSection);
+					BindingAsset = FHairStrandsCore::CreateGroomBindingAsset(CurrentOptions->GroomBindingType, GroomAsset, CurrentOptions->SourceSkeletalMesh, CurrentOptions->TargetSkeletalMesh, CurrentOptions->NumInterpolationPoints, CurrentOptions->MatchingSection, CurrentOptions->TargetBindingAttribute);
 				}
 				else
 				{
@@ -218,7 +246,7 @@ void ExecuteCreateBindingAsset(const FToolMenuContext& InContext)
 					{
 						CurrentOptions->SourceGeometryCache->ConditionalPostLoad();
 					}
-					BindingAsset = FHairStrandsCore::CreateGroomBindingAsset(CurrentOptions->GroomBindingType, GroomAsset, CurrentOptions->SourceGeometryCache, CurrentOptions->TargetGeometryCache, CurrentOptions->NumInterpolationPoints, CurrentOptions->MatchingSection);
+					BindingAsset = FHairStrandsCore::CreateGroomBindingAsset(CurrentOptions->GroomBindingType, GroomAsset, CurrentOptions->SourceGeometryCache, CurrentOptions->TargetGeometryCache, CurrentOptions->NumInterpolationPoints, CurrentOptions->MatchingSection, CurrentOptions->TargetBindingAttribute);
 				}
 
 				if (BindingAsset)
@@ -373,6 +401,23 @@ void ExecuteCreateStrandsTextures(const FToolMenuContext& InContext)
 					CurrentOptions = DuplicateObject<UGroomCreateStrandsTexturesOptions>(GroomAssetImportData->HairStrandsTexturesOptions, nullptr);
 				}
 			}
+			else
+			{
+				// Create UGroomAssetImportData and copy existing values if any
+				GroomAssetImportData = NewObject<UGroomAssetImportData>();
+				GroomAssetImportData->Rename(nullptr, GroomAsset);
+				GroomAssetImportData->SourceData = GroomAsset->AssetImportData->SourceData;
+				
+				// Create/Initialize import setings
+				const uint32 GroupCount = GroomAsset->GetNumHairGroups();
+				GroomAssetImportData->ImportOptions = NewObject<UGroomImportOptions>();
+				GroomAssetImportData->ImportOptions->Rename(nullptr, GroomAssetImportData);
+				GroomAssetImportData->ImportOptions->InterpolationSettings.SetNum(GroupCount);
+				for (uint32 GroupIndex = 0; GroupIndex < GroupCount; ++GroupIndex)
+				{
+					GroomAssetImportData->ImportOptions->InterpolationSettings[GroupIndex] = GroomAsset->GetHairGroupsInterpolation()[GroupIndex];
+				}
+			}
 
 			if (CurrentOptions == nullptr)
 			{
@@ -438,7 +483,19 @@ void ExecuteCreateStrandsTextures(const FToolMenuContext& InContext)
 						Info.GroupIndices.Add(GroupIndex);
 					}
 				}
-				FStrandsTexturesOutput Output = FGroomTextureBuilder::CreateGroomStrandsTexturesTexture(GroomAsset, Info.Resolution, Info.Layout);
+
+				FStrandsTexturesOutput Output;
+				const uint32 TextureCount = GetHairTextureLayoutTextureCount(Info.Layout);
+				if (CurrentOptions->GeneratedTextures.Num() != TextureCount)
+				{
+					Output = FGroomTextureBuilder::CreateGroomStrandsTexturesTexture(GroomAsset, Info.Resolution, Info.Layout);
+					CurrentOptions->GeneratedTextures = Output.Textures;
+				}
+				else
+				{
+					Output.Textures = CurrentOptions->GeneratedTextures;
+				}
+
 				if (Output.IsValid())
 				{
 					FGroomTextureBuilder::BuildStrandsTextures(Info, Output);
@@ -446,11 +503,12 @@ void ExecuteCreateStrandsTextures(const FToolMenuContext& InContext)
 					// Save settings used for generating these textures
 					if (GroomAssetImportData)
 					{
-						if (GroomAssetImportData->HairStrandsTexturesOptions || GroomAssetImportData->HairStrandsTexturesOptions != CurrentOptions)
+						if (!GroomAssetImportData->HairStrandsTexturesOptions || GroomAssetImportData->HairStrandsTexturesOptions != CurrentOptions)
 						{
 							// Move the transient ImportOptions to the asset package and set it on the GroomAssetImportData for serialization
 							CurrentOptions->Rename(nullptr, GroomAssetImportData);
 							GroomAssetImportData->HairStrandsTexturesOptions = CurrentOptions;
+							GroomAsset->AssetImportData = GroomAssetImportData;
 							GroomAsset->MarkPackageDirty();
 						}
 					}

@@ -19,6 +19,15 @@ namespace AudioDecompressPrivate
 	#define WITH_AUDIO_DECODER_DIAGNOSTICS (0)
 #endif //WITH_AUDIO_DECODER_DIAGNOSTICS
 
+	static int32 bEnableRetainingNextPlayingChunkCVar = 0;
+	FAutoConsoleVariableRef CVarEnableRetainingNextPlayingChunk(
+		TEXT("au.streamcache.RetainNextChunk"),
+		bEnableRetainingNextPlayingChunkCVar,
+		TEXT("Keep a reference to next to play chunk" ),
+		ECVF_Default);
+	
+
+
 #if WITH_AUDIO_DECODER_DIAGNOSTICS
 	
 	static FString ForceDecoderErrorOnWaveCVar;
@@ -64,7 +73,6 @@ IStreamedCompressedInfo::IStreamedCompressedInfo()
 	, StreamSeekBlockIndex(INDEX_NONE)
 	, StreamSeekBlockOffset(0)
 {
-	StartTimeInCycles = FPlatformTime::Cycles64();
 }
 
 IStreamedCompressedInfo::~IStreamedCompressedInfo() = default;
@@ -243,24 +251,24 @@ bool IStreamedCompressedInfo::StreamCompressedInfoInternal(const FSoundWaveProxy
 	// Get the zeroth chunk of data (should always be loaded)
 	CurrentChunkIndex = 0;
 	uint32 ChunkSize = 0;
-	const uint8* FirstChunk = GetLoadedChunk(StreamingSoundWave, CurrentChunkIndex, ChunkSize);
+	const uint8* ZerothChunk = GetLoadedChunk(StreamingSoundWave, CurrentChunkIndex, ChunkSize);
 
 	// If there is a seek-table present in the chunk, we'll need to parse that first.
 	if (InWaveProxy->GetSoundWaveData()->HasChunkSeekTable(CurrentChunkIndex))
 	{
 		uint32 SeekTableEnd = 0;
-		if (ensureMsgf(FStreamedAudioChunkSeekTable::Parse(FirstChunk, ChunkSize, SeekTableEnd, GetCurrentSeekTable()),
+		if (ensureMsgf(FStreamedAudioChunkSeekTable::Parse(ZerothChunk, ChunkSize, SeekTableEnd, GetCurrentSeekTable()),
 			TEXT("Failed to parse seektable in '%s' chunk=%d"), *StreamingSoundWave->GetFName().ToString(), CurrentChunkIndex))
 		{
 			ChunkSize -= SeekTableEnd;
-			FirstChunk += SeekTableEnd;
+			ZerothChunk += SeekTableEnd;
 		}
 	}
 	
 	bIsStreaming = true;
-	if (FirstChunk)
+	if (ZerothChunk)
 	{
-		bool HeaderReadResult = ReadCompressedInfo(FirstChunk, ChunkSize, QualityInfo);
+		bool HeaderReadResult = ReadCompressedInfo(ZerothChunk, ChunkSize, QualityInfo);
 		
 		// If we've read through the entirety of the zeroth chunk while parsing the header, move onto the next chunk.
 		if (SrcBufferOffset >= ChunkSize)
@@ -297,7 +305,7 @@ bool IStreamedCompressedInfo::StreamCompressedData(uint8* Destination, bool bLoo
 
 	SCOPE_CYCLE_COUNTER(STAT_AudioStreamedDecompressTime);
 	
-	UE_LOG(LogAudio, VeryVerbose, TEXT("Streaming compressed data from SoundWave'%s' - Chunk=%d\tCurrentSampleCount=%d\tTrueSampleCount=%d\tNumChunks=%d\tOffset=%d\tChunkSize=%d\tLooping=%s\tLastPCMOffset=%d\tContainsEOF=%s" ), 
+	UE_LOG(LogAudioStreamCaching, VeryVerbose, TEXT("Streaming compressed data from SoundWave'%s' - Chunk=%d\tCurrentSampleCount=%d\tTrueSampleCount=%d\tNumChunks=%d\tOffset=%d\tChunkSize=%d\tLooping=%s\tLastPCMOffset=%d\tContainsEOF=%s" ), 
 		*StreamingSoundWave->GetFName().ToString(), 	
 		CurrentChunkIndex, 
 		CurrentSampleCount, 
@@ -313,8 +321,10 @@ bool IStreamedCompressedInfo::StreamCompressedData(uint8* Destination, bool bLoo
 	// If we have a pending next chunk from seeking, move to it now.
 	if (StreamSeekBlockIndex != INDEX_NONE)
 	{
+		UE_CLOG(WantsFilteredLogging(), LogAudioStreamCaching, Display, TEXT("[%s.%p] - Seek Requesting Block = %d"), *WriteToString<128>(StreamingSoundWave->GetFName()), this, StreamSeekBlockIndex.load(std::memory_order_relaxed));
+
 		uint32 ChunkSize = 0;
-		const uint8* NewlySeekedChunk = GetLoadedChunk(StreamingSoundWave, StreamSeekBlockIndex, ChunkSize);
+		const uint8* NewlySeekedChunk = GetLoadedChunk(StreamingSoundWave, StreamSeekBlockIndex, ChunkSize); 
 		UE_LOG(LogAudio, Log, TEXT("Seek request for (%s): (%s) Chunk=%d (%s), Offset=%d, OffsetInAudioFrames=%u"),
 			*StreamingSoundWave->GetFName().ToString(),
 			StreamSeekToAudioFrames != INDEX_NONE ? TEXT("Using streaming seek-tables") : TEXT("Using chunk/offset pair"),
@@ -339,23 +349,35 @@ bool IStreamedCompressedInfo::StreamCompressedData(uint8* Destination, bool bLoo
 			CurrentChunkIndex = StreamSeekBlockIndex;
 			SrcBufferDataSize = ChunkSize;
 			SrcBufferOffset = StreamSeekBlockOffset;
+			LastPCMByteSize = 0;
+			LastPCMOffset = 0;
+			bStoringEndOfFile = false;
 		}
 		else
 		{
 			// If we are using a chunked seek-table, we need to parse the table first.
-			if (StreamingSoundWave->GetSoundWaveData()->HasChunkSeekTable(CurrentChunkIndex))
+			if (StreamingSoundWave->GetSoundWaveData()->HasChunkSeekTable(StreamSeekBlockIndex))
 			{
 				uint32 TableOffset = 0;
 				if (ensureMsgf(FStreamedAudioChunkSeekTable::Parse(NewlySeekedChunk, ChunkSize, TableOffset, GetCurrentSeekTable()),
-					TEXT("Failed to parse seektable in '%s', chunk=%d"), *StreamingSoundWave->GetFName().ToString(), CurrentChunkIndex))
+					TEXT("Failed to parse seektable in '%s', chunk=%d"), *StreamingSoundWave->GetFName().ToString(), StreamSeekBlockIndex.load(std::memory_order_relaxed)))
 				{
 					if (StreamSeekToAudioFrames != INDEX_NONE)
 					{
-						const FStreamedAudioChunk& Chunk = StreamingSoundWave->GetSoundWaveData()->GetChunk(CurrentChunkIndex);
-						int32 SeekOffsetInChunkSpace = StreamSeekToAudioFrames - Chunk.SeekOffsetInAudioFrames;
-						uint32 Offset = GetCurrentSeekTable().FindOffset(StreamSeekToAudioFrames);
+						const uint32 MaxSeekableFrame = (TrueSampleCount / FMath::Max((uint32)NumChannels, uint32(1))) - 1;
+						StreamSeekToAudioFrames = FMath::Min(StreamSeekToAudioFrames, MaxSeekableFrame); // protect against seek past end of audio.
+						const FStreamedAudioChunkSeekTable& SeekTable = GetCurrentSeekTable();
+
+						uint32 Offset = SeekTable.FindOffset(StreamSeekToAudioFrames);
 						if (Offset != INDEX_NONE)
 						{
+							uint32 ActualSeekFrame = SeekTable.FindTime(Offset);
+							if (ActualSeekFrame == INDEX_NONE)
+							{
+								// Fallback to requested frame position if the actual frame could not be found.
+								ActualSeekFrame = StreamSeekToAudioFrames;
+								UE_LOG(LogAudioStreamCaching, Warning, TEXT("Failed to seek to frame %d in sound %s due to bad seek table"), StreamSeekToAudioFrames, *StreamingSoundWave->GetFName().ToString());
+							}
 							// All looks good, commit this as our current chunk.
 							CurrentChunkIndex = StreamSeekBlockIndex;
 							SrcBufferDataSize = ChunkSize;
@@ -366,10 +388,12 @@ bool IStreamedCompressedInfo::StreamCompressedData(uint8* Destination, bool bLoo
 							SrcBufferOffset += CurrentChunkIndex == 0 ? AudioDataOffset : 0;
 
 							// Convert frames to samples and update "current sample count"
-							CurrentSampleCount = StreamSeekToAudioFrames * NumChannels;
+							CurrentSampleCount = FMath::Min(ActualSeekFrame * NumChannels, TrueSampleCount); // Safeguard against corrupt seektable or bad implementation
 							LastPCMByteSize = 0;
 							LastPCMOffset = 0;
 							bStoringEndOfFile = false;
+
+							UE_CLOG(WantsFilteredLogging(), LogAudioStreamCaching, Display, TEXT("[%s.%p] - Committing Seek Chunk=%d Size=%u"), *WriteToString<128>(StreamingSoundWave->GetFName()), this, CurrentChunkIndex, ChunkSize);
 						}
 						else // Seek failed (off the end of the chunk).
 						{
@@ -381,15 +405,16 @@ bool IStreamedCompressedInfo::StreamCompressedData(uint8* Destination, bool bLoo
 			}
 		}
 
-		// Seeking logic over, turn off seeking state
+		// Chunk seeking logic over, turn off seeking state. 
+		// StreamSeekToAudioFrames remains unchanged. It will be used to achieve sample accurate seek. 
 		StreamSeekBlockIndex = INDEX_NONE;
-		StreamSeekToAudioFrames = INDEX_NONE;
 		StreamSeekBlockOffset = INDEX_NONE;
 	}
 	
 	// If next chunk wasn't loaded when last one finished reading, try to get it again now
 	if (SrcBufferData == NULL)
 	{
+		UE_CLOG(WantsFilteredLogging(), LogAudioStreamCaching, Display, TEXT("[%s.%p] - Demand-loading Chunk=%d"), *WriteToString<128>(StreamingSoundWave->GetFName()), this, CurrentChunkIndex);
 		uint32 ChunkSize = 0;
 		SrcBufferData = GetLoadedChunk(StreamingSoundWave, CurrentChunkIndex, ChunkSize);
 		if (SrcBufferData)
@@ -406,48 +431,14 @@ bool IStreamedCompressedInfo::StreamCompressedData(uint8* Destination, bool bLoo
 		}
 		else
 		{
-			// Still not loaded, zero remainder of current buffer.
-			// For Chunk 1
-			//  For Load on Demand, this is expected, because it will likely wait for the first chunk to load.
-			//  For Prime on Load, it could happen if the load is still pending for the First Chunk.
-			//  For Retain on Load, it could also happen if the retained data has been purged for the cache. (or we're in the editor)
-			// For All other Chunks other than > 1
-			//  An underrun (starvation) has occured. Warn the user.
+			// We don't have a chunk yet. If we're just starting an on demand stream this is expected.
 			const ESoundWaveLoadingBehavior Behavior = StreamingSoundWave->GetLoadingBehavior();
-			const float TimeSoFar = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTimeInCycles);
-			if (CurrentChunkIndex == 1)
+			const bool bLoadOnDemandStarting = Behavior == ESoundWaveLoadingBehavior::LoadOnDemand && CurrentChunkIndex==1;
+			if (!bLoadOnDemandStarting)
 			{
-				switch(Behavior)
-				{
-				case ESoundWaveLoadingBehavior::RetainOnLoad:
-				{	// We don't inline in the editor, so don't warn.
-					const bool bIsEditor = GEngine ? GEngine->IsEditor() : false;
-					UE_CLOG(!bIsEditor, LogAudioStreamCaching, Verbose, TEXT("First Audio Chunk (%s) not loaded and we are 'RetainOnLoad'. Likely because the stream cache has purged it. FailCount=%d"),
-						*StreamingSoundWave->GetFName().ToString(), ++PrintChunkFailMessageCount);
-					break;
-				}
-				case ESoundWaveLoadingBehavior::PrimeOnLoad:
-				{
-					UE_LOG(LogAudioStreamCaching, Verbose, TEXT("First Audio Chunk (%s) not loaded and we are 'PrimeOnLoad'. Likely because the stream cache is still loading it. Attempt=%d"),
-						*StreamingSoundWave->GetFName().ToString(), ++PrintChunkFailMessageCount);
-					break;
-				}
-				case ESoundWaveLoadingBehavior::LoadOnDemand:
-				{
-					UE_LOG(LogAudioStreamCaching, VeryVerbose, TEXT("First Audio Chunk (%s) not loaded and we are 'LoadOnDemand'. This is expected while we load the first chunk. Attempt=%d"),
-						*StreamingSoundWave->GetFName().ToString(), ++PrintChunkFailMessageCount);
-					break;
-				}
-				default:
-					break;
-				}
+				IStreamingManager::Get().GetAudioStreamingManager().HandleStarvation(StreamingSoundWave, CurrentChunkIndex, OutNumBytesStreamed, BufferSize);
 			}
-			else // If we're mid play back, and we hit this point. We've underrun, log a warning.
-			{
-				UE_LOG(LogAudioStreamCaching, Warning, TEXT("Chunk %d not yet loaded for playing SoundWave '%s'. Attempt=%d, LoadBehavior=%s, Latency=%2.2f secs, LikelyReason: Not loaded fast enough, IO Saturation." ),
-					CurrentChunkIndex, *StreamingSoundWave->GetFName().ToString(), ++PrintChunkFailMessageCount, EnumToString(Behavior), TimeSoFar);
-			}
-			
+			// Still not loaded, zero remainder of current buffer.
 			ZeroBuffer(Destination, BufferSize);
 			return false;
 		}
@@ -483,6 +474,7 @@ bool IStreamedCompressedInfo::StreamCompressedData(uint8* Destination, bool bLoo
 
 		// Decompress the next compression frame of audio (many samples) into the PCM buffer
 		const int32 DecodedFrames = DecompressToPCMBuffer(/*Unused*/ 0);
+		UE_CLOG(WantsFilteredLogging(), LogAudioStreamCaching, Display, TEXT("[%s.%p] - Decoded frames = %d, Chunk = %d @ %u"), *WriteToString<128>(StreamingSoundWave->GetFName()), this, DecodedFrames, CurrentChunkIndex, SrcBufferOffset);
 
 		if (DecodedFrames < 0)
 		{
@@ -499,20 +491,36 @@ bool IStreamedCompressedInfo::StreamCompressedData(uint8* Destination, bool bLoo
 		}
 		else
 		{
-			LastPCMByteSize = IncrementCurrentSampleCount(DecodedFrames * NumChannels) * MONO_PCM_SAMPLE_SIZE;
+			if (DecodedFrames > 0)
+			{
+				LastPCMByteSize = IncrementCurrentSampleCount(DecodedFrames * NumChannels) * MONO_PCM_SAMPLE_SIZE;
 
-			// update OutNumBytesStreamed as we write out data
-			RawPCMOffset += WriteFromDecodedPCM(Destination + RawPCMOffset, BufferSize - RawPCMOffset);
-			OutNumBytesStreamed = RawPCMOffset;
+				if (StreamSeekToAudioFrames != INDEX_NONE)
+				{
+					// Perform frame accurate seek by discarding decoded audio.
+					if (SeekToDecodedPCMFrame(StreamSeekToAudioFrames))
+					{
+						StreamSeekToAudioFrames = INDEX_NONE;
+					}
+				}
+
+				// update OutNumBytesStreamed as we write out data
+				RawPCMOffset += WriteFromDecodedPCM(Destination + RawPCMOffset, BufferSize - RawPCMOffset);
+				OutNumBytesStreamed = RawPCMOffset;
+			}
 
 			const int32 PreviousChunkIndex = CurrentChunkIndex;
 
 			// Have we reached the end of buffer?
 			if (SrcBufferOffset >= SrcBufferDataSize - SrcBufferPadding)
 			{
+				UE_CLOG(WantsFilteredLogging(), LogAudioStreamCaching, Display, TEXT("[%s.%p] - End Of Buffer %d = %u/%u (pad = %u)"), *WriteToString<128>(StreamingSoundWave->GetFName()), this, CurrentChunkIndex, SrcBufferOffset, SrcBufferDataSize, SrcBufferPadding);
+
 				// Special case for the last chunk of audio
 				if (CurrentChunkIndex == StreamingSoundWave->GetNumChunks() - 1)
 				{
+						UE_CLOG(WantsFilteredLogging(), LogAudioStreamCaching, Display, TEXT("[%s.%p] - Last Chunk Handling LastPCMByteSize = %u"), *WriteToString<128>(StreamingSoundWave->GetFName()), this, LastPCMByteSize);
+
 					// check whether all decoded PCM was written
 					if (LastPCMByteSize == 0)
 					{
@@ -559,8 +567,7 @@ bool IStreamedCompressedInfo::StreamCompressedData(uint8* Destination, bool bLoo
 				}
 				else
 				{
-					UE_LOG(LogAudioStreamCaching, Warning, TEXT("Chunk %d not yet loaded for playing SoundWave '%s'. LikelyReason: Not loaded fast enough, IO Saturation."),
-						CurrentChunkIndex, *StreamingSoundWave->GetFName().ToString());
+					IStreamingManager::Get().GetAudioStreamingManager().HandleStarvation(StreamingSoundWave, CurrentChunkIndex, OutNumBytesStreamed, BufferSize);
 
 					SrcBufferDataSize = 0;
 					// this is zero padding, so don't include it in the OutNumBytesStreamed count
@@ -624,6 +631,7 @@ int32 IStreamedCompressedInfo::DecompressToPCMBuffer(uint16 /*Unused*/ )
 
 uint32 IStreamedCompressedInfo::IncrementCurrentSampleCount(uint32 NewSamples)
 {
+	check(CurrentSampleCount <= TrueSampleCount);
 	if (CurrentSampleCount + NewSamples > TrueSampleCount)
 	{
 		NewSamples = TrueSampleCount - CurrentSampleCount;
@@ -658,6 +666,56 @@ uint32 IStreamedCompressedInfo::WriteFromDecodedPCM(uint8* Destination, uint32 B
 	return BytesToCopy;
 }
 
+bool IStreamedCompressedInfo::SeekToDecodedPCMFrame(uint32 InTargetAudioFrame)
+{	
+	// The MaxAvailablePCMBytePos and MinAvailablePCMBytePos are global byte positions
+	// with respect to the entire sound wave. Conceptually, it is as though the entire
+	// sound wave was decoded into PCM, and these values represent the portion that is
+	// in the `LastDecodedPCM` buffer. In reality, because we are streaming sounds,
+	// we only have the PCM data in `LastDecodedPCM` available for rendering.
+	uint32 MaxAvailablePCMBytePos = CurrentSampleCount * MONO_PCM_SAMPLE_SIZE; 
+	check(LastPCMByteSize <= MaxAvailablePCMBytePos);
+	uint32 MinAvailablePCMBytePos = MaxAvailablePCMBytePos - LastPCMByteSize;
+
+	uint32 TargetPCMBytePos = InTargetAudioFrame * NumChannels * MONO_PCM_SAMPLE_SIZE;
+
+	if (TargetPCMBytePos >= MinAvailablePCMBytePos) 
+	{
+		LastPCMOffset = TargetPCMBytePos - MinAvailablePCMBytePos;
+		if (LastPCMOffset < LastPCMByteSize)
+		{
+			// LastPCMOffset is set to the correct location which corresponds
+			// to the target audio frame. 
+			return true;
+		}
+		else
+		{
+			// More audio needs to be decoded before reaching the desired audio frame
+			LastPCMOffset = 0;
+			LastPCMByteSize = 0;
+			return false;
+		}
+	}
+	else
+	{
+		// The target audio frame is in the past. Rewinding is not supported when 
+		// performing a sample accurate seek. 
+		uint32 CurrentFrameOffset = MinAvailablePCMBytePos / FMath::Max(static_cast<uint32>(NumChannels * MONO_PCM_SAMPLE_SIZE), uint32(1));
+		UE_LOG(LogAudio, Warning, TEXT("Failed to seek to decoded PCM frame. Seek request for (%s): (%s) Chunk=%d, Offset=%d, OffsetInAudioFrames=%u, SeekInAudioFrames=%u"),
+			*StreamingSoundWave->GetFName().ToString(),
+			StreamSeekToAudioFrames != INDEX_NONE ? TEXT("Using streaming seek-tables") : TEXT("Using chunk/offset pair"),
+			CurrentChunkIndex,
+			SrcBufferOffset,
+			CurrentFrameOffset,
+			StreamSeekToAudioFrames
+		);
+
+		// Return true to signal that we should no longer attempt seeks into the 
+		// decoded buffer. The seek is invalid. 
+		return true;
+	}
+}
+
 uint32 IStreamedCompressedInfo::ZeroBuffer(uint8* Destination, uint32 BufferSize)
 {
 	check(Destination);
@@ -670,6 +728,23 @@ uint32 IStreamedCompressedInfo::ZeroBuffer(uint8* Destination, uint32 BufferSize
 	return 0;
 }
 
+
+void IStreamedCompressedInfo::RetainNextChunkInSequence(const FSoundWaveProxyPtr& InSoundWave,const uint32 InChunkIndex)
+{
+	if (AudioDecompressPrivate::bEnableRetainingNextPlayingChunkCVar)
+	{
+		// Keep and hold hard ref to next chunk.
+		if (const int32 NextChunk = FCachedAudioStreamingManager::GetNextChunkIndex(InSoundWave, InChunkIndex); NextChunk != INDEX_NONE)
+		{
+			NextPlayingChunkHandle = IStreamingManager::Get().GetAudioStreamingManager().GetLoadedChunk(
+				InSoundWave, NextChunk, /* bBlockForLoad*/ false, /* bForImmediatePlayback */ true);
+
+			return;
+		}
+	}
+	// Otherwise null it.
+	NextPlayingChunkHandle = {};
+}
 
 const uint8* IStreamedCompressedInfo::GetLoadedChunk(const FSoundWaveProxyPtr& InSoundWave, uint32 ChunkIndex, uint32& OutChunkSize)
 {
@@ -685,6 +760,7 @@ const uint8* IStreamedCompressedInfo::GetLoadedChunk(const FSoundWaveProxyPtr& I
 	}
 	else if (ChunkIndex == 0)
 	{
+		UE_CLOG(WantsFilteredLogging(), LogAudioStreamCaching, Display, TEXT("[%s.%p] - GetLoadedChunk(0)"), *WriteToString<128>(InSoundWave->GetFName()), this);
 		TArrayView<const uint8> ZerothChunk = FSoundWaveProxy::GetZerothChunk(InSoundWave, true);
 		OutChunkSize = ZerothChunk.Num();
 		return ZerothChunk.GetData();
@@ -692,7 +768,9 @@ const uint8* IStreamedCompressedInfo::GetLoadedChunk(const FSoundWaveProxyPtr& I
 	else
 	{
 		CurCompressedChunkHandle = IStreamingManager::Get().GetAudioStreamingManager().GetLoadedChunk(InSoundWave, ChunkIndex, false, true);
+		RetainNextChunkInSequence(InSoundWave,ChunkIndex);
 		OutChunkSize = CurCompressedChunkHandle.Num();
+		UE_CLOG(WantsFilteredLogging(), LogAudioStreamCaching, Display, TEXT("[%s.%p] - GetLoadedChunk(%d, %u)"), *WriteToString<128>(InSoundWave->GetFName()), this, ChunkIndex, OutChunkSize);
 		return CurCompressedChunkHandle.GetData();
 	}
 }
@@ -752,7 +830,7 @@ void FAsyncAudioDecompressWorker::DoWork()
 			}
 #endif
 
-			Wave->SetSampleRate(QualityInfo.SampleRate);
+			Wave->SetSampleRate(QualityInfo.SampleRate, /* bFromDecoders*/ true);
 			Wave->NumChannels = QualityInfo.NumChannels;
 			if (QualityInfo.Duration > 0.0f)
 			{ 
@@ -832,6 +910,10 @@ bool ICompressedAudioInfo::StreamCompressedInfo(USoundWave* Wave, FSoundQualityI
 		return false;
 	}
 
+#if !UE_BUILD_SHIPPING
+	bWantsFilteredLogging = Audio::MatchesLogFilter(*GetNameSafe(Wave));
+#endif //UE_BUILD_SHIPPING
+	
 	return StreamCompressedInfoInternal(StreamingSoundWave, QualityInfo);
 }
 
@@ -839,6 +921,11 @@ bool ICompressedAudioInfo::StreamCompressedInfo(const FSoundWaveProxyPtr& Wave, 
 {
 	// Create our own copy of the proxy object
 	StreamingSoundWave = Wave;
+
+#if !UE_BUILD_SHIPPING
+	bWantsFilteredLogging = Audio::MatchesLogFilter(Wave->GetFName());
+#endif //UE_BUILD_SHIPPING
+
 	return StreamCompressedInfoInternal(StreamingSoundWave, QualityInfo);
 }
 

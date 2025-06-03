@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using Jupiter.Common;
+using Jupiter.Controllers;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace Jupiter
@@ -51,6 +52,12 @@ namespace Jupiter
 			Scylla,
 			Mongo,
 			Cache
+		}
+
+		public enum BuildStoreImplementations
+		{
+			Memory,
+			Scylla,
 		}
 
 		public enum LeaderElectionImplementations
@@ -106,6 +113,7 @@ namespace Jupiter
 		public LeaderElectionImplementations LeaderElectionImplementation { get; set; } = LeaderElectionImplementations.Static;
 		public ContentIdStoreImplementations ContentIdStoreImplementation { get; set; } = ContentIdStoreImplementations.Memory;
 		public BlobIndexImplementations BlobIndexImplementation { get; set; } = BlobIndexImplementations.Memory;
+		public BuildStoreImplementations BuildStoreImplementation { get; set; } = BuildStoreImplementations.Memory;
 		public ServiceDiscoveryImplementations ServiceDiscoveryImplementation { get; set; } = ServiceDiscoveryImplementations.Static;
 
 		public int? MaxSingleBlobSize { get; set; } = null; // disable blob partitioning
@@ -124,6 +132,11 @@ namespace Jupiter
 		public bool RequirePrivatePortForEnumeration { get; set; } = true;
 
 		public long InlineBlobMaxSize { get; set; } = 32 * 1024; // default to 32 kb blobs max
+
+		/// <summary>
+		/// Used to force a more parallel resolve than normal (which has no limits). Can be used to go wider then the number of processors which improves how quickly the finalize for a ref can be done, especially useful for refs with a lot of dependencies
+		/// </summary>
+		public int RefFinalizeResolveMaxParallel { get; set; } = Environment.ProcessorCount;
 	}
 
 	public class MongoSettings
@@ -169,6 +182,12 @@ namespace Jupiter
 		public ulong MaxSizeBytes { get; set; } = 500 * 1024 * 1024;
 		public double TriggerThresholdPercentage { get; set; } = 0.95;
 		public double TargetThresholdPercentage { get; set; } = 0.85;
+
+		/// <summary>
+		/// Enable to switch garbage collection to per namespace mode where every namespace has their own dedicated amount of space they can use
+		/// This allows you to specify the MaxFilesystemStorageBytes option per namespace, the MaxSizeBytes in the Filesystem settings is considered the default value for namespaces that to not override it
+		/// </summary>
+		public bool PerNamespaceGC { get; set; } = false;
 	}
 
 	public class S3Settings
@@ -191,7 +210,8 @@ namespace Jupiter
 		public Dictionary<string, string> StoragePoolBucketOverride { get; set; } = new Dictionary<string, string>();
 
 		public bool? UseArnRegion { get; set; } = null;
-		public bool UseMultiPartUpload { get; set; } = false;
+		public bool UseMultiPartUpload { get; set; } = true;
+		public bool UseMultiPartDownload { get; set; } = true;
 
 		/// <summary>
 		/// Allows you to override S3 behavior with chunk encoding, this needs to be set to false for uploads against GCS
@@ -208,6 +228,12 @@ namespace Jupiter
 		/// Max number of keys returned in a single request when listing S3
 		/// </summary>
 		public int PerPrefixMaxKeys { get; set; } = 10_000;
+
+		/// <summary>
+		/// Max size of bytes that is buffered into memory before switching to filesystem buffers
+		/// Larger value means more RAM used but less load on the filesystem.
+		/// </summary>
+		public int MultiPartMaxMemoryBufferSize { get; set; } = int.MaxValue;
 	}
 
 	public class GCSettings
@@ -237,6 +263,8 @@ namespace Jupiter
 	{
 		[System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2227:Collection properties should be read only", Justification = "Used by serialization")]
 		public List<PeerSettings> Peers { get; set; } = new List<PeerSettings>();
+
+		public DiscoverySettings? Discovery { get; set; } = null;
 	}
 
 	public class PeerSettings

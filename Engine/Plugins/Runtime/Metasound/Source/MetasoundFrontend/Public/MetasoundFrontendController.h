@@ -11,9 +11,13 @@
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundGraph.h"
 #include "MetasoundVertex.h"
+#include "StructUtils/InstancedStruct.h"
+#include "StructUtils/StructView.h"
 #include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/Tuple.h"
+
+#define UE_API METASOUNDFRONTEND_API
 
 
 /* Metasound Controllers and Handles provide a object oriented interface for  manipulating Metasound Documents. 
@@ -100,10 +104,15 @@ namespace Metasound
 		  * when querying if a node's class has been updated */
 		struct FClassInterfaceUpdates
 		{
+			FClassInterfaceUpdates() = default;
 			TArray<const FMetasoundFrontendClassInput*> AddedInputs;
 			TArray<const FMetasoundFrontendClassOutput*> AddedOutputs;
 			TArray<const FMetasoundFrontendClassInput*> RemovedInputs;
 			TArray<const FMetasoundFrontendClassOutput*> RemovedOutputs;
+			TInstancedStruct<FMetaSoundFrontendNodeConfiguration> AddedConfiguration;
+			TConstStructView<FMetaSoundFrontendNodeConfiguration> RemovedConfiguration;
+			TInstancedStruct<FMetasoundFrontendClassInterface> AddedClassInterfaceOverride;
+			TConstStructView<FMetasoundFrontendClassInterface> RemovedClassInterfaceOverride;
 
 			bool ContainsRemovedMembers() const
 			{
@@ -115,9 +124,19 @@ namespace Metasound
 				return !AddedInputs.IsEmpty() || !AddedOutputs.IsEmpty();
 			}
 
+			bool ContainsUpdatedNodeConfig() const
+			{
+				return AddedConfiguration.IsValid() || RemovedConfiguration.IsValid();
+			}
+
+			bool ContainsUpdatedNodeClassInterfaceOverride() const
+			{
+				return AddedClassInterfaceOverride.IsValid() || RemovedClassInterfaceOverride.IsValid();
+			}
+
 			bool ContainsChanges() const
 			{
-				return ContainsRemovedMembers() || ContainsAddedMembers();
+				return ContainsRemovedMembers() || ContainsAddedMembers() || ContainsUpdatedNodeConfig() || ContainsUpdatedNodeClassInterfaceOverride();
 			}
 
 			// Cached copy of registry class potentially referenced by added members
@@ -128,7 +147,7 @@ namespace Metasound
 		 * each other without exposing that interface publicly or requiring friendship 
 		 * between various controller implementation classes. 
 		 */
-		class METASOUNDFRONTEND_API IDocumentAccessor
+		class IDocumentAccessor
 		{
 			protected:
 				/** Share access to FMetasoundFrontendDocument objects. 
@@ -156,17 +175,17 @@ namespace Metasound
 				virtual FConstDocumentAccess ShareAccess() const = 0;
 
 				/** Returns the shared access from an IDocumentAccessor. */
-				static FDocumentAccess GetSharedAccess(IDocumentAccessor& InDocumentAccessor);
+				static UE_API FDocumentAccess GetSharedAccess(IDocumentAccessor& InDocumentAccessor);
 
 				/** Returns the shared access from an IDocumentAccessor. */
-				static FConstDocumentAccess GetSharedAccess(const IDocumentAccessor& InDocumentAccessor);
+				static UE_API FConstDocumentAccess GetSharedAccess(const IDocumentAccessor& InDocumentAccessor);
 		};
 		
 		/* An IOutputController provides methods for querying and manipulating a metasound output vertex. */
-		class METASOUNDFRONTEND_API IOutputController : public TSharedFromThis<IOutputController>, public IDocumentAccessor
+		class IOutputController : public TSharedFromThis<IOutputController>, public IDocumentAccessor
 		{
 		public:
-			static FOutputHandle GetInvalidHandle();
+			static UE_API FOutputHandle GetInvalidHandle();
 
 			IOutputController() = default;
 			virtual ~IOutputController() = default;
@@ -245,10 +264,10 @@ namespace Metasound
 
 		};
 
-		class METASOUNDFRONTEND_API IVariableController : public TSharedFromThis<IVariableController>, public IDocumentAccessor
+		class IVariableController : public TSharedFromThis<IVariableController>, public IDocumentAccessor
 		{
 		public:
-			static FVariableHandle GetInvalidHandle();
+			static UE_API FVariableHandle GetInvalidHandle();
 
 			IVariableController() = default;
 			virtual ~IVariableController() = default;
@@ -314,10 +333,10 @@ namespace Metasound
 		};
 
 		/* An IInputController provides methods for querying and manipulating a metasound input vertex. */
-		class METASOUNDFRONTEND_API IInputController : public TSharedFromThis<IInputController>, public IDocumentAccessor
+		class IInputController : public TSharedFromThis<IInputController>, public IDocumentAccessor
 		{
 		public:
-			static FInputHandle GetInvalidHandle();
+			static UE_API FInputHandle GetInvalidHandle();
 
 			IInputController() = default;
 			virtual ~IInputController() = default;
@@ -417,11 +436,11 @@ namespace Metasound
 		};
 
 		/* An INodeController provides methods for querying and manipulating a Metasound node. */
-		class METASOUNDFRONTEND_API INodeController : public TSharedFromThis<INodeController>, public IDocumentAccessor
+		class INodeController : public TSharedFromThis<INodeController>, public IDocumentAccessor
 		{
 
 		public:
-			static FNodeHandle GetInvalidHandle();
+			static UE_API FNodeHandle GetInvalidHandle();
 
 			using FVertexNameAndType = TTuple<FVertexName, FName>;
 
@@ -554,7 +573,7 @@ namespace Metasound
 			  * the registry's version of the class interface and that of the node.
 			  * @return Whether or not the interface was found in the registry.
 			  */
-			virtual bool DiffAgainstRegistryInterface(FClassInterfaceUpdates& OutInterfaceUpdates, bool bInUseHighestMinorVersion) const = 0;
+			virtual bool DiffAgainstRegistryInterface(FClassInterfaceUpdates& OutInterfaceUpdates, bool bInUseHighestMinorVersion, bool bInForceRegenerateClassInterfaceOverride=true) const = 0;
 
 			/** Returns whether the node is eligible for auto-updating (i.e.
 			  * has undergone minor revision or the interface has changed, but
@@ -589,6 +608,9 @@ namespace Metasound
 			virtual void SetNodeStyle(const FMetasoundFrontendNodeStyle& InStyle) = 0;
 #endif // WITH_EDITORONLY_DATA
 
+	   		virtual void SetNodeConfiguration(TInstancedStruct<FMetaSoundFrontendNodeConfiguration> InConfig) = 0;
+	   		virtual TConstStructView<FMetaSoundFrontendNodeConfiguration> GetNodeConfiguration() const = 0;
+
 			/** Returns the ID associated with this node. */
 			virtual FGuid GetID() const = 0;
 
@@ -606,10 +628,10 @@ namespace Metasound
 		};
 
 		/* An IGraphController provides methods for querying and manipulating a Metasound graph. */
-		class METASOUNDFRONTEND_API IGraphController : public TSharedFromThis<IGraphController>, public IDocumentAccessor
+		class IGraphController : public TSharedFromThis<IGraphController>, public IDocumentAccessor
 		{
 			public:
-			static FGraphHandle GetInvalidHandle();
+			static UE_API FGraphHandle GetInvalidHandle();
 
 			IGraphController() = default;
 			virtual ~IGraphController() = default;
@@ -640,13 +662,13 @@ namespace Metasound
 			virtual const FMetasoundFrontendInterfaceStyle& GetOutputStyle() const = 0;
 
 			// Sets graph style.
-			virtual void SetGraphStyle(const FMetasoundFrontendGraphStyle& InStyle) = 0;
+			virtual void SetGraphStyle(FMetasoundFrontendGraphStyle Style) = 0;
 
 			// Sets the input style for the graph.
-			virtual void SetInputStyle(const FMetasoundFrontendInterfaceStyle& InStyle) = 0;
+			virtual void SetInputStyle(FMetasoundFrontendInterfaceStyle Style) = 0;
 
 			// Sets the output style for the graph.
-			virtual void SetOutputStyle(const FMetasoundFrontendInterfaceStyle& InStyle) = 0;
+			virtual void SetOutputStyle(FMetasoundFrontendInterfaceStyle Style) = 0;
 
 			/** Return the display name of the graph. */
 			virtual FText GetDisplayName() const = 0;
@@ -1004,18 +1026,18 @@ namespace Metasound
 		};
 
 		/* An IDocumentController provides methods for querying and manipulating a Metasound document. */
-		class METASOUNDFRONTEND_API IDocumentController : public TSharedFromThis<IDocumentController>, public IDocumentAccessor
+		class IDocumentController : public TSharedFromThis<IDocumentController>, public IDocumentAccessor
 		{
 		public:
-			static FDocumentHandle GetInvalidHandle();
+			static UE_API FDocumentHandle GetInvalidHandle();
 
 			/** Create a document from FMetasoundFrontendDocument description pointer. */
-			static FDocumentHandle CreateDocumentHandle(FDocumentAccessPtr InDocument);
-			static FDocumentHandle CreateDocumentHandle(FMetasoundFrontendDocument& InDocument);
+			static UE_API FDocumentHandle CreateDocumentHandle(FDocumentAccessPtr InDocument);
+			static UE_API FDocumentHandle CreateDocumentHandle(FMetasoundFrontendDocument& InDocument);
 
 			/** Create a document from FMetasoundFrontendDocument description pointer. */
-			static FConstDocumentHandle CreateDocumentHandle(FConstDocumentAccessPtr InDocument);
-			static FConstDocumentHandle CreateDocumentHandle(const FMetasoundFrontendDocument& InDocument);
+			static UE_API FConstDocumentHandle CreateDocumentHandle(FConstDocumentAccessPtr InDocument);
+			static UE_API FConstDocumentHandle CreateDocumentHandle(const FMetasoundFrontendDocument& InDocument);
 
 			IDocumentController() = default;
 			virtual ~IDocumentController() = default;
@@ -1143,3 +1165,5 @@ namespace Metasound
 		METASOUNDFRONTEND_API void IterateReroutedInputs(FConstInputHandle InHandleToCheck, TFunctionRef<void(FConstInputHandle)> Func);
 	} // namespace Frontend
 } // namespace Metasound
+
+#undef UE_API

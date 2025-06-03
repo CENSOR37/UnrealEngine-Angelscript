@@ -1,11 +1,17 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Engine/StreamableManager.h"
+#include "Experimental/UnifiedError/UnifiedError.h"
+#include "Engine/Experimental/StreamableManagerError.h"
+#include "Experimental/IO/IoStatusError.h"
 #include "UObject/ICookInfo.h"
 #include "UObject/ObjectRedirector.h"
 #include "UObject/Package.h"
+#include "Algo/Transform.h"
 #include "Misc/PackageAccessTrackingOps.h"
 #include "Misc/PackageName.h"
+#include "Misc/ScopeLock.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "UObject/UObjectThreadContext.h"
 #include "HAL/IConsoleManager.h"
 #include "Tickable.h"
@@ -16,6 +22,7 @@
 #include <type_traits>
 
 DEFINE_LOG_CATEGORY_STATIC(LogStreamableManager, Log, All);
+
 
 // Default to 1 frame, this will cause the delegates to go off on the next tick to avoid recursion issues. Set higher to fake disk lag
 static int32 GStreamableDelegateDelayFrames = 1;
@@ -43,9 +50,21 @@ static FAutoConsoleVariableRef CVarStreamableStripDebugNameInShipping(
 	ECVF_Default
 );
 
+
+FStreamableDownloadCachePin::FStreamableDownloadCachePin() = default;
+FStreamableDownloadCachePin::~FStreamableDownloadCachePin() = default;
+FString FStreamableDownloadCachePin::GetDebugName() const { return LexToString(ContentHandle); }
+void FStreamableDownloadCachePin::Release() { ContentHandle.Reset(); }
+bool FStreamableDownloadCachePin::IsValid() const { return ContentHandle.IsValid(); }
+bool FStreamableDownloadCachePin::operator==(FStreamableDownloadCachePin& Other) const
+{
+	return ContentHandle == Other.ContentHandle;
+}
+
 const FString FStreamableHandle::HandleDebugName_Preloading = FString(TEXT("Preloading"));
 const FString FStreamableHandle::HandleDebugName_AssetList = FString(TEXT("LoadAssetList"));
 const FString FStreamableHandle::HandleDebugName_CombinedHandle = FString(TEXT("CreateCombinedHandle"));
+const FString FStreamableHandle::HandleDebugName_Error = FString(TEXT("CreateErrorHandle"));
 
 /** Helper class that defers streamable manager delegates until the next frame */
 class FStreamableDelegateDelayHelper : public FTickableGameObject
@@ -59,7 +78,7 @@ public:
 		FPendingDelegate* PendingDelegate = new FPendingDelegate(Forward<InStreamableDelegate>(Delegate), Forward<InStreamableDelegate>(CancelDelegate), AssociatedHandle);
 
 		{
-			FScopeLock Lock(&DataLock);
+			UE::TScopeLock Lock(DataLock);
 
 			FPendingDelegateList& DelegatesForHandle = PendingDelegatesByHandle.FindOrAdd(AssociatedHandle);
 			FPendingDelegateList::AddTail(PendingDelegate, PendingDelegates, DelegatesForHandle);
@@ -72,7 +91,7 @@ public:
 		FPendingDelegateList PendingDelegatesToDelete;
 
 		{
-			FScopeLock _(&DataLock);
+			UE::TScopeLock _(DataLock);
 
 			FPendingDelegateList* DelegatesForHandle = PendingDelegatesByHandle.Find(AssociatedHandle);
 			if (!DelegatesForHandle)
@@ -142,7 +161,7 @@ public:
 
 		FPendingDelegateList DelegatesToCall;
 		{
-			FScopeLock Lock(&DataLock);
+			UE::TScopeLock Lock(DataLock);
 
 			FPendingDelegate* CurrentNode = PendingDelegates.Head;
 			while (CurrentNode)
@@ -176,7 +195,7 @@ public:
 		while (DelegateToCall)
 		{
 			FPendingDelegate* NextDelegateToCall = DelegateToCall->Next;
-			DelegateToCall->Delegate.ExecuteIfBound();
+			DelegateToCall->Delegate.ExecuteIfBound(DelegateToCall->RelatedHandle);
 			delete DelegateToCall;
 			DelegateToCall = NextDelegateToCall;
 		}
@@ -213,10 +232,10 @@ private:
 		FPendingDelegate* NextByHandle;
 
 		/** Delegate to call when frames are up */
-		FStreamableDelegate Delegate;
+		FStreamableDelegateWithHandle Delegate;
 
 		/** Delegate to call if this gets cancelled early */
-		FStreamableDelegate CancelDelegate;
+		FStreamableDelegateWithHandle CancelDelegate;
 
 		/** Handle related to delegates, needs to keep these around to avoid things GCing before the user callback goes off. This may be null */
 		TSharedPtr<FStreamableHandle> RelatedHandle;
@@ -328,7 +347,7 @@ private:
 	FPendingDelegateList PendingDelegates;
 	TMap<TSharedPtr<FStreamableHandle>, FPendingDelegateList> PendingDelegatesByHandle;
 
-	FCriticalSection DataLock;
+	FTransactionallySafeCriticalSection DataLock;
 };
 
 static FStreamableDelegateDelayHelper* StreamableDelegateDelayHelper = nullptr;
@@ -343,24 +362,173 @@ TStreamableHandleContextDataTypeID FStreamableHandleContextDataBase::AllocateCla
 	return Result;
 }
 
+namespace UE::StreamableManager::Private
+{
+	// self-deleting context for managing package downloads for a load request
+	struct FDownloadContext
+	{
+		UE::IoStore::FOnDemandInstallRequest InstallRequest;
+		UE::IoStore::FOnDemandInstallProgress InstallProgress;
+		FStreamableDownloadPriority Priority = FStreamableManager::DownloadDefaultPriority;
+		bool bInstallSoftReferences = false;
+		bool bDownloadOnly = false;
 
-FStreamableHandle::FStreamableHandle()
-	: bLoadCompleted(false)
+		bool IsStarted() const
+		{
+			return !InstallRequest.IsNone();
+		}
+
+		~FDownloadContext()
+		{
+			InstallRequest.Cancel();
+		}
+
+		void Cancel(const TSharedRef<FStreamableHandle>& OwningHandle)
+		{
+			if (IsStarted())
+			{
+				// Will be cleaned up when request calls back
+				InstallRequest.Cancel();
+			}
+			else
+			{
+				// No callback coming, destroy self now
+				OwningHandle->DownloadContext = nullptr;
+			}
+		}
+
+		void CompleteLoad(const TSharedRef<FStreamableHandle>& OwningHandle)
+		{
+			OwningHandle->CompleteLoad();
+			if (OwningHandle->bReleaseWhenLoaded)
+			{
+				OwningHandle->ReleaseHandle();
+			}
+		}
+
+		void CompleteLoad(const TSharedRef<FStreamableHandle>& OwningHandle, UE::UnifiedError::FError&& Error)
+		{
+			OwningHandle->SetError(MoveTemp(Error));
+			CompleteLoad(OwningHandle);
+		}
+
+		void Start(const TSharedRef<FStreamableHandle>& OwningHandle)
+		{
+			if (!InstallRequest.IsNone())
+			{
+				checkf(false, TEXT("IAD install already started"));
+				return;
+			}
+
+			UE::IoStore::IOnDemandIoStore* IoStore = UE::IoStore::TryGetOnDemandIoStore();
+			if (!IoStore)
+			{
+				CompleteLoad(OwningHandle, UE::UnifiedError::StreamableManager::IoStoreNotFound::MakeError());
+				OwningHandle->DownloadContext = nullptr; // Destroy self
+				return;
+			}
+
+			UE::IoStore::FOnDemandInstallArgs InstallArgs;
+			InstallArgs.PackageIds.Reserve(OwningHandle->RequestedAssets.Num());
+			Algo::Transform(OwningHandle->RequestedAssets, InstallArgs.PackageIds, [](const FSoftObjectPath& AssetPath)
+				{
+					return FPackageId::FromName(AssetPath.GetLongPackageFName());
+				});
+
+			check(OwningHandle->DownloadCachePin);
+			InstallArgs.ContentHandle = OwningHandle->DownloadCachePin.ContentHandle;
+
+			InstallArgs.Options |= UE::IoStore::EOnDemandInstallOptions::CallbackOnGameThread;
+			if (bInstallSoftReferences)
+			{
+				InstallArgs.Options |= UE::IoStore::EOnDemandInstallOptions::InstallSoftReferences;
+			}
+
+			InstallArgs.Priority = Priority;
+
+			InstallRequest = IoStore->Install(MoveTemp(InstallArgs),
+				[WeakOwningHandle = OwningHandle.ToWeakPtr()](const UE::IoStore::FOnDemandInstallResult& OnDemandInstallResult)
+				{
+					TSharedPtr<FStreamableHandle> OwningHandle = WeakOwningHandle.Pin();
+					if (OwningHandle && OwningHandle->DownloadContext)
+					{
+						OwningHandle->DownloadContext->OnInstallComplete(OwningHandle.ToSharedRef(), OnDemandInstallResult);
+					}
+				},
+				[WeakOwningHandle = OwningHandle.ToWeakPtr()](const UE::IoStore::FOnDemandInstallProgress& InProgress)
+				{
+					TSharedPtr<FStreamableHandle> OwningHandle = WeakOwningHandle.Pin();
+					if (OwningHandle && OwningHandle->DownloadContext)
+					{
+						OwningHandle->DownloadContext->OnInstallProgress(OwningHandle.ToSharedRef(), InProgress);
+					}
+				}
+			);
+		}
+
+		void OnInstallComplete(const TSharedRef<FStreamableHandle>& OwningHandle, const UE::IoStore::FOnDemandInstallResult& OnDemandInstallResult)
+		{
+			// Destroy self at end of scope
+			TUniquePtr<FDownloadContext> Self = MoveTemp(OwningHandle->DownloadContext);
+			OwningHandle->DownloadContext = nullptr;
+
+			if (!OnDemandInstallResult.Status.IsOk())
+			{
+				if (OwningHandle->WasCanceled() && OnDemandInstallResult.Status.GetErrorCode() == EIoErrorCode::Cancelled)
+				{
+					CompleteLoad(OwningHandle);
+				}
+				else
+				{
+					CompleteLoad(OwningHandle, UE::UnifiedError::IoStore::ConvertError(OnDemandInstallResult.Status));
+				}
+
+				return;
+			}
+
+			if (bDownloadOnly)
+			{
+				CompleteLoad(OwningHandle);
+				return;
+			}
+
+			if (OwningHandle->OwningManager)
+			{
+				// StartHandleRequests will progress to asset loading now that the download context is gone
+				OwningHandle->OwningManager->StartHandleRequests(OwningHandle->AsShared());
+			}
+		}
+
+		void OnInstallProgress(const TSharedRef<FStreamableHandle>& OwningHandle, const UE::IoStore::FOnDemandInstallProgress& InProgress)
+		{
+			InstallProgress = InProgress;
+
+			if (OwningHandle->OwningManager) // Make sure handle isn't canceled or released
+			{
+				OwningHandle->CallUpdateDelegate();
+			}
+		}
+	};
+}
+
+FStreamableHandle::FStreamableHandle(FPrivateToken, UE::FSourceLocation&& InLocation)
+	: Location(MoveTemp(InLocation))
+	, Priority(0)
+	, StreamablesLoading(0)
+	, OwningManager(nullptr)
+#if WITH_EDITOR
+	, CookLoadType(ECookLoadType::Unspecified)
+#endif
+	, bLoadCompleted(false)
 	, bReleased(false)
 	, bCanceled(false)
 	, bStalled(false)
 	, bReleaseWhenLoaded(false)
 	, bIsCombinedHandle(false)
-	, Priority(0)
-	, StreamablesLoading(0)
-	, OwningManager(nullptr)
-#if WITH_EDITOR
-	, CookLoadType(ECookLoadType::Unexpected)
-#endif
 {
 }
 
-bool FStreamableHandle::BindCompleteDelegate(FStreamableDelegate NewDelegate)
+bool FStreamableHandle::BindCompleteDelegate(FStreamableDelegateWithHandle NewDelegate)
 {
 	if (!IsLoadingInProgress())
 	{
@@ -372,7 +540,19 @@ bool FStreamableHandle::BindCompleteDelegate(FStreamableDelegate NewDelegate)
 	return true;
 }
 
-bool FStreamableHandle::BindCancelDelegate(FStreamableDelegate NewDelegate)
+bool FStreamableHandle::BindCompleteDelegate(FStreamableDelegate NewDelegate)
+{
+	if (!IsLoadingInProgress())
+	{
+		// Too late!
+		return false;
+	}
+
+	return BindCompleteDelegate(
+		UE::StreamableManager::Private::WrapDelegate(MoveTemp(NewDelegate)));
+}
+
+bool FStreamableHandle::BindCancelDelegate(FStreamableDelegateWithHandle NewDelegate)
 {
 	if (!IsLoadingInProgress())
 	{
@@ -382,6 +562,18 @@ bool FStreamableHandle::BindCancelDelegate(FStreamableDelegate NewDelegate)
 
 	CancelDelegate = MoveTemp(NewDelegate);
 	return true;
+}
+
+bool FStreamableHandle::BindCancelDelegate(FStreamableDelegate NewDelegate)
+{
+	if (!IsLoadingInProgress())
+	{
+		// Too late!
+		return false;
+	}
+
+	return BindCancelDelegate(
+		UE::StreamableManager::Private::WrapDelegate(MoveTemp(NewDelegate)));
 }
 
 bool FStreamableHandle::BindUpdateDelegate(FStreamableUpdateDelegate NewDelegate)
@@ -453,6 +645,30 @@ EAsyncPackageState::Type FStreamableHandle::WaitUntilComplete(float Timeout, boo
 	return State;
 }
 
+TArray<FStreamableDownloadCachePin> FStreamableHandle::GetDownloadCachePins() const
+{
+	TArray<FStreamableDownloadCachePin> Pins;
+	
+	TArray<const FStreamableHandle*, TInlineAllocator<32>> Stack;
+	Stack.Push(this);
+
+	do
+	{
+		const FStreamableHandle* Current = Stack.Pop(EAllowShrinking::No);
+		if (Current->DownloadCachePin.IsValid())
+		{
+			Pins.AddUnique(Current->DownloadCachePin);
+		}
+
+		for (const TSharedPtr<FStreamableHandle>& ChildHandle : Current->ChildHandles)
+		{
+			Stack.Push(ChildHandle.Get());
+		}
+	} while (!Stack.IsEmpty());
+
+	return Pins;
+}
+
 bool FStreamableHandle::HasLoadCompletedOrStalled() const
 {
 	// Check this handle
@@ -501,6 +717,28 @@ void FStreamableHandle::SetDebugNameIfEmptyOrDefault(const FString& NewName)
 	{
 		DebugName = NewName;
 	}
+}
+
+TOptional<FStreamableDownloadPriority> FStreamableHandle::GetDownloadPriority() const
+{
+	if (IsActive() && DownloadContext)
+	{
+		return DownloadContext->Priority;
+	}
+
+	return {};
+}
+
+bool FStreamableHandle::SetDownloadPriority(FStreamableDownloadPriority InPriority)
+{
+	if (IsActive() && DownloadContext)
+	{
+		DownloadContext->Priority = InPriority;
+		DownloadContext->InstallRequest.UpdatePriority(DownloadContext->Priority);
+		return true;
+	}
+
+	return false;
 }
 
 void FStreamableHandle::GetRequestedAssets(TArray<FSoftObjectPath>& AssetList, bool bIncludeChildren /*= true*/) const
@@ -565,18 +803,56 @@ void FStreamableHandle::GetLoadedCount(int32& LoadedCount, int32& RequestedCount
 	}
 }
 
-float FStreamableHandle::GetProgress() const
+float FStreamableHandle::GetProgress(EStreamableProgressType Type) const
 {
-	if (HasLoadCompleted())
+	if (Type == EStreamableProgressType::Load)
 	{
-		return 1.0f;
+		if (HasLoadCompleted())
+		{
+			return 1.0f;
+		}
+
+		int32 Loaded, Total;
+
+		GetLoadedCount(Loaded, Total);
+
+		return (float)Loaded / Total;
 	}
 
-	int32 Loaded, Total;
+	int32 DownloadCount = 0;
+	float TotalProgress = 0.0f;
 
-	GetLoadedCount(Loaded, Total);
+	TArray<const FStreamableHandle*, TInlineAllocator<32>> Stack;
+	Stack.Push(this);
 
-	return (float)Loaded / Total;
+	do
+	{
+		const FStreamableHandle* Current = Stack.Pop(EAllowShrinking::No);
+		if (Current->DownloadContext)
+		{
+			++DownloadCount;
+			if (Type == EStreamableProgressType::DownloadRelative)
+			{
+				TotalProgress += Current->DownloadContext->InstallProgress.GetRelativeProgress();
+			}
+			else
+			{
+				TotalProgress += Current->DownloadContext->InstallProgress.GetAbsoluteProgress();
+			}
+		}
+
+		for (const TSharedPtr<FStreamableHandle>& ChildHandle : Current->ChildHandles)
+		{
+			Stack.Push(ChildHandle.Get());
+		}
+	} while (!Stack.IsEmpty());
+
+	if (DownloadCount > 0)
+	{
+		return TotalProgress / DownloadCount;
+	}
+
+	return 1.0f;
 }
 
 FStreamableManager* FStreamableHandle::GetOwningManager() const
@@ -627,12 +903,18 @@ void FStreamableHandle::CancelHandle()
 
 	// Remove from referenced list. If it is stalled then it won't have been registered with
 	// the manager yet
-	if (!bStalled)
+	if (!bStalled && !DownloadContext)
 	{
 		for (const FSoftObjectPath& AssetRef : RequestedAssets)
 		{
 			OwningManager->RemoveReferencedAsset(AssetRef, SharedThis);
 		}
+	}
+
+	if (DownloadContext)
+	{
+		// This may destroy DownloadContext if its not pending
+		DownloadContext->Cancel(AsShared());
 	}
 
 	// Remove from explicit list
@@ -770,6 +1052,10 @@ FStreamableHandle::~FStreamableHandle()
 void FStreamableHandle::CompleteLoad()
 {
 	// Only complete if it's still active
+	if (Error.IsSet())
+	{
+		UE_LOG(LogStreamableManager, Verbose, TEXT("FStreamableHandle::CompleteLoad failed load %s, with error %s!"), *DebugName, *Error->GetErrorMessage().ToString());
+	}
 	if (IsActive())
 	{
 		bLoadCompleted = true;
@@ -798,36 +1084,28 @@ void FStreamableHandle::CompleteLoad()
 
 void FStreamableHandle::NotifyParentsOfCompletion()
 {
-	if (ParentHandles.Num() > 0)
+	// Update any meta handles that are still active.
+	for (TWeakPtr<FStreamableHandle>& WeakHandle : ParentHandles)
 	{
-		// Update any meta handles that are still active. Copy the array first as elements may be removed from original while iterating
-		TArray<TWeakPtr<FStreamableHandle>> ParentHandlesCopy = ParentHandles;
-		for (TWeakPtr<FStreamableHandle>& WeakHandle : ParentHandlesCopy)
-		{
-			TSharedPtr<FStreamableHandle> Handle = WeakHandle.Pin();
+		TSharedPtr<FStreamableHandle> Handle = WeakHandle.Pin();
 
-			if (Handle.IsValid())
-			{
-				++Handle->CompletedChildCount;
-			}
+		if (Handle.IsValid())
+		{
+			++Handle->CompletedChildCount;
 		}
 	}
 }
 
 void FStreamableHandle::NotifyParentsOfCancellation()
 {
-	if (ParentHandles.Num() > 0)
+	// Update any meta handles that are still active.
+	for (TWeakPtr<FStreamableHandle>& WeakHandle : ParentHandles)
 	{
-		// Update any meta handles that are still active. Copy the array first as elements may be removed from original while iterating
-		TArray<TWeakPtr<FStreamableHandle>> ParentHandlesCopy = ParentHandles;
-		for (TWeakPtr<FStreamableHandle>& WeakHandle : ParentHandlesCopy)
-		{
-			TSharedPtr<FStreamableHandle> Handle = WeakHandle.Pin();
+		TSharedPtr<FStreamableHandle> Handle = WeakHandle.Pin();
 
-			if (Handle.IsValid())
-			{
-				++Handle->CanceledChildCount;
-			}
+		if (Handle.IsValid())
+		{
+			++Handle->CanceledChildCount;
 		}
 	}
 }
@@ -912,6 +1190,29 @@ void FStreamableHandle::UnbindDelegates()
 	CompleteDelegate.Unbind();
 }
 
+void FStreamableHandle::SetError(const UE::UnifiedError::FError& InError)
+{
+	if (!Error)
+	{
+		SetErrorOnParents(InError);
+		Error = InError;
+	}
+}
+
+void FStreamableHandle::SetErrorOnParents(const UE::UnifiedError::FError& InError)
+{
+	// Update any meta handles that are still active
+	for (TWeakPtr<FStreamableHandle>& WeakHandle : ParentHandles)
+	{
+		TSharedPtr<FStreamableHandle> Handle = WeakHandle.Pin();
+
+		if (Handle.IsValid())
+		{
+			Handle->SetError(InError);
+		}
+	}
+}
+
 void FStreamableHandle::AsyncLoadCallbackWrapper(const FName& PackageName, UPackage* Package, EAsyncLoadingResult::Type Result, FSoftObjectPath TargetName)
 {
 	check(IsInGameThread());
@@ -919,7 +1220,20 @@ void FStreamableHandle::AsyncLoadCallbackWrapper(const FName& PackageName, UPack
 	// Needed so we can bind with a shared pointer for safety
 	if (OwningManager)
 	{
-		OwningManager->AsyncLoadCallback(TargetName, Package);
+		TOptional<UE::UnifiedError::FError> MaybeError;
+
+		if (Result != EAsyncLoadingResult::Succeeded)
+		{
+			MaybeError = UE::UnifiedError::StreamableManager::GetStreamableError(Result);
+			TRefCountPtr<UE::UnifiedError::IErrorDetails> ErrorDetails(new UE::UnifiedError::StreamableManager::FStreamableManagerErrorDetails(TargetName.ToString()));
+			MaybeError->PushErrorDetails(ErrorDetails);
+
+			/*UE::UnifiedError::StreamableManager::FStreamableManagerAdditionalContext MoreContext = {TargetName.ToString()};
+			MaybeError->PushErrorStruct(MoveTemp(MoreContext));*/
+			SetError(*MaybeError);
+		}
+
+		OwningManager->AsyncLoadCallback(MoveTemp(TargetName), Package, MaybeError);
 
 		if (!HasLoadCompleted())
 		{
@@ -939,14 +1253,14 @@ namespace UE::StreamableManager::Private
 	void ExecuteDelegateInternal(InStreamableDelegate&& Delegate, TSharedPtr<FStreamableHandle> AssociatedHandle, InStreamableDelegate&& CancelDelegate)
 	{
 		using UnRefCvStreamableDelegate = std::remove_cv_t<std::remove_reference_t<InStreamableDelegate>>;
-		static_assert(std::is_same_v<UnRefCvStreamableDelegate, FStreamableDelegate>, "ExecuteDelegateInternal is only valid to be called with FStreamableDelegate.");
+		static_assert(std::is_same_v<UnRefCvStreamableDelegate, FStreamableDelegateWithHandle>, "ExecuteDelegateInternal is only valid to be called with FStreamableDelegateWithHandle.");
 
-		if (Delegate.IsBound())
+		if (Delegate.IsBound()) // checks for safety as well
 		{
 			if (GStreamableDelegateDelayFrames == 0)
 			{
 				// Execute it immediately
-				Delegate.Execute();
+				Delegate.Execute(AssociatedHandle);
 			}
 			else
 			{
@@ -962,14 +1276,26 @@ namespace UE::StreamableManager::Private
 	}
 }
 
-void FStreamableHandle::ExecuteDelegate(const FStreamableDelegate& Delegate, TSharedPtr<FStreamableHandle> AssociatedHandle, const FStreamableDelegate& CancelDelegate)
+void FStreamableHandle::ExecuteDelegate(const FStreamableDelegateWithHandle& Delegate, TSharedPtr<FStreamableHandle> AssociatedHandle, const FStreamableDelegateWithHandle& CancelDelegate)
 {
 	UE::StreamableManager::Private::ExecuteDelegateInternal(Delegate, MoveTemp(AssociatedHandle), CancelDelegate);
 }
 
-void FStreamableHandle::ExecuteDelegate(FStreamableDelegate&& Delegate, TSharedPtr<FStreamableHandle> AssociatedHandle, FStreamableDelegate&& CancelDelegate)
+void FStreamableHandle::ExecuteDelegate(FStreamableDelegateWithHandle&& Delegate, TSharedPtr<FStreamableHandle> AssociatedHandle, FStreamableDelegateWithHandle&& CancelDelegate)
 {
 	UE::StreamableManager::Private::ExecuteDelegateInternal(MoveTemp(Delegate), MoveTemp(AssociatedHandle), MoveTemp(CancelDelegate));
+}
+
+void FStreamableHandle::ExecuteDelegate(const FStreamableDelegate& Delegate, TSharedPtr<FStreamableHandle> AssociatedHandle, const FStreamableDelegate& CancelDelegate)
+{
+	using namespace UE::StreamableManager::Private;
+	ExecuteDelegateInternal(WrapDelegate(Delegate), MoveTemp(AssociatedHandle), WrapDelegate(CancelDelegate));
+}
+
+void FStreamableHandle::ExecuteDelegate(FStreamableDelegate&& Delegate, TSharedPtr<FStreamableHandle> AssociatedHandle, FStreamableDelegate&& CancelDelegate)
+{
+	using namespace UE::StreamableManager::Private;
+	ExecuteDelegateInternal(WrapDelegate(MoveTemp(Delegate)), MoveTemp(AssociatedHandle), WrapDelegate(MoveTemp(CancelDelegate)));
 }
 
 TSharedPtr<FStreamableHandle> FStreamableHandle::FindMatchingHandle(TFunction<bool(const FStreamableHandle&)> Predicate) const
@@ -1002,7 +1328,7 @@ TSharedPtr<FStreamableHandle> FStreamableHandle::CreateCombinedHandle(const TCon
 		TArray<TSharedPtr<FStreamableHandle>> HandlesToUse{OtherHandles};
 		HandlesToUse.AddUnique(ThisAsShared);
 
-		return Manager->CreateCombinedHandle(HandlesToUse, HandleDebugName_CombinedHandle, MergeOptions);		
+		return Manager->CreateCombinedHandle(HandlesToUse, HandleDebugName_CombinedHandle, MergeOptions);
 	}
 
 	return nullptr;
@@ -1245,6 +1571,10 @@ void FStreamableManager::SetManagerName(FString InName)
 
 bool FStreamableManager::GetReferencerPropertyName(UObject* Object, FString& OutPropertyName) const
 {
+	if (ShouldStripDebugName())
+	{
+		return false;
+	}
 	if (Object)
 	{
 		// Report the first handle
@@ -1254,15 +1584,26 @@ bool FStreamableManager::GetReferencerPropertyName(UObject* Object, FString& Out
 			check(Existing);
 			if (Existing->Target == Object)
 			{
+				TStringBuilder<1024> PropName;
+
 				if (Existing->ActiveHandles.Num() > 0)
 				{
-					OutPropertyName = Existing->ActiveHandles[0]->GetDebugName();
-					return true;
+					PropName.Appendf(TEXT("Active[1/%d]:"), Existing->ActiveHandles.Num());
+					PropName << Existing->ActiveHandles[0]->GetDebugName();
+					PropName << TEXT(" @ ");
+					PropName << UE::SourceLocation::FileAndLine(Existing->ActiveHandles[0]->Location);
+				}
+				else if (Existing->LoadingHandles.Num() > 0)
+				{
+					PropName.Appendf(TEXT("Loading[1/%d]:"), Existing->LoadingHandles.Num());
+					PropName << Existing->LoadingHandles[0]->GetDebugName();
+					PropName << TEXT(" @ ");
+					PropName << UE::SourceLocation::FileAndLine(Existing->LoadingHandles[0]->Location);
 				}
 
-				if (Existing->LoadingHandles.Num() > 0)
+				if (PropName.Len() > 0)
 				{
-					OutPropertyName = Existing->LoadingHandles[0]->GetDebugName();
+					OutPropertyName = PropName;
 					return true;
 				}
 			}
@@ -1328,7 +1669,6 @@ FStreamable* FStreamableManager::StreamInternal(const FSoftObjectPath& InTargetN
 		// If async loading isn't safe or it's forced on, we have to do a sync load which will flush all async loading
 		if (GIsInitialLoad || ThreadContext.IsInConstructor > 0 || bForceSynchronousLoads)
 		{
-			FRedirectedPath RedirectedPath;
 			UE_LOG(LogStreamableManager, Verbose, TEXT("     Static loading %s"), *TargetName.ToString());
 			Existing->Target = StaticLoadObject(UObject::StaticClass(), nullptr, *TargetName.ToString());
 
@@ -1347,6 +1687,8 @@ FStreamable* FStreamableManager::StreamInternal(const FSoftObjectPath& InTargetN
 			{
 				Existing->bLoadFailed = true;
 				UE_LOG(LogStreamableManager, Log, TEXT("Failed attempt to load %s"), *TargetName.ToString());
+
+				Handle->SetError(UE::UnifiedError::StreamableManager::PackageLoadFailed::MakeError(*TargetName.ToString()));
 			}
 			Existing->bAsyncLoadRequestOutstanding = false;
 		}
@@ -1366,6 +1708,8 @@ FStreamable* FStreamableManager::StreamInternal(const FSoftObjectPath& InTargetN
 				UE_LOG(LogStreamableManager, Error, TEXT("Failed attempt to load %s; it is not a valid LongPackageName"), *Package);
 				Existing->bLoadFailed = true;
 				Existing->bAsyncLoadRequestOutstanding = false;
+
+				Handle->SetError(UE::UnifiedError::StreamableManager::PackageNameInvalid::MakeError(Package));
 			}
 			else
 			{
@@ -1401,18 +1745,23 @@ bool FStreamableManager::ShouldStripDebugName()
 	return bShouldStripDebugName;
 }
 
-TSharedPtr<FStreamableHandle> FStreamableManager::RequestAsyncLoadInternal(TArray<FSoftObjectPath>&& TargetsToStream, FStreamableDelegate&& DelegateToCall, TAsyncLoadPriority Priority, bool bManageActiveHandle, bool bStartStalled, FString&& DebugName)
+TSharedPtr<FStreamableHandle> FStreamableManager::RequestAsyncLoad(FStreamableAsyncLoadParams&& Params, FString DebugName, UE::FSourceLocation Location)
 {
 	LLM_SCOPE(ELLMTag::StreamingManager);
 
 	// Schedule a new callback, this will get called when all related async loads are completed
-	TSharedRef<FStreamableHandle> NewRequest = MakeShareable(new FStreamableHandle());
-	NewRequest->CompleteDelegate = MoveTemp(DelegateToCall);
+	TSharedRef<FStreamableHandle> NewRequest = MakeShared<FStreamableHandle>(FStreamableHandle::FPrivateToken(), MoveTemp(Location));
+	NewRequest->CompleteDelegate = MoveTemp(Params.OnComplete);
+	NewRequest->CancelDelegate = MoveTemp(Params.OnCancel);
+	NewRequest->UpdateDelegate = MoveTemp(Params.OnUpdate);
 	NewRequest->OwningManager = this;
-	NewRequest->RequestedAssets = MoveTemp(TargetsToStream);
-	NewRequest->DebugName = MoveTemp(DebugName);
+	NewRequest->RequestedAssets = MoveTemp(Params.TargetsToStream);
+	if (!ShouldStripDebugName())
+	{
+		NewRequest->DebugName = MoveTemp(DebugName);
+	}
 
-	NewRequest->Priority = Priority;
+	NewRequest->Priority = Params.Priority;
 #if UE_WITH_PACKAGE_ACCESS_TRACKING
 	PackageAccessTracking_Private::FTrackedData* AccumulatedScopeData = PackageAccessTracking_Private::FPackageAccessRefScope::GetCurrentThreadAccumulatedData();
 	if (AccumulatedScopeData)
@@ -1439,7 +1788,8 @@ TSharedPtr<FStreamableHandle> FStreamableManager::RequestAsyncLoadInternal(TArra
 		}
 		else if (FPackageName::IsShortPackageName(TargetName.GetLongPackageFName()))
 		{
-			UE_LOG(LogStreamableManager, Error, TEXT("RequestAsyncLoad(%s) called with invalid package name %s"), *DebugName, *TargetName.ToString());
+			UE_LOG(LogStreamableManager, Error, TEXT("RequestAsyncLoad(%s) called with invalid package name %s"), *NewRequest->DebugName, *TargetName.ToString());
+			NewRequest->CancelDelegate.Unbind(); // cancel delegate is not exepected since a null handle is returned
 			NewRequest->CancelHandle();
 			return nullptr;
 		}
@@ -1449,7 +1799,8 @@ TSharedPtr<FStreamableHandle> FStreamableManager::RequestAsyncLoadInternal(TArra
 	if (NumValidRequests == 0)
 	{
 		// Original array was empty or all null
-		UE_LOG(LogStreamableManager, Display, TEXT("RequestAsyncLoad(%s) called with empty or only null assets!"), *DebugName);
+		UE_LOG(LogStreamableManager, Display, TEXT("RequestAsyncLoad(%s) called with empty or only null assets!"), *NewRequest->DebugName);
+		NewRequest->CancelDelegate.Unbind(); // cancel delegate is not exepected since a null handle is returned
 		NewRequest->CancelHandle();
 		return nullptr;
 	} 
@@ -1474,7 +1825,7 @@ TSharedPtr<FStreamableHandle> FStreamableManager::RequestAsyncLoadInternal(TArra
 		}
 
 		// Some valid, some null
-		UE_LOG(LogStreamableManager, Display, TEXT("RequestAsyncLoad(%s) called with both valid and null assets, null assets removed from %s!"), *DebugName, *RequestedSet);
+		UE_LOG(LogStreamableManager, Display, TEXT("RequestAsyncLoad(%s) called with both valid and null assets, null assets removed from %s!"), *NewRequest->DebugName, *RequestedSet);
 	}
 
 	if (TargetSet.Num() != NewRequest->RequestedAssets.Num())
@@ -1491,22 +1842,36 @@ TSharedPtr<FStreamableHandle> FStreamableManager::RequestAsyncLoadInternal(TArra
 			RequestedSet += Asset.ToString();
 		}
 
-		UE_LOG(LogStreamableManager, Verbose, TEXT("RequestAsyncLoad(%s) called with duplicate assets, duplicates removed from %s!"), *DebugName, *RequestedSet);
+		UE_LOG(LogStreamableManager, Verbose, TEXT("RequestAsyncLoad(%s) called with duplicate assets, duplicates removed from %s!"), *NewRequest->DebugName, *RequestedSet);
 #endif
 
 		NewRequest->RequestedAssets = TargetSet.Array();
 	}
 
-	if (bManageActiveHandle)
+	if (Params.bManageActiveHandle)
 	{
 		// This keeps a reference around until explicitly released
 		ManagedActiveHandles.Add(NewRequest);
 	}
 
-	if (bStartStalled)
+	if (Params.DownloadParams)
+	{
+		NewRequest->DownloadCachePin = Params.DownloadParams->CachePin;
+		if (!NewRequest->DownloadCachePin)
+		{
+			NewRequest->DownloadCachePin = FStreamableDownloadCachePin::Create(NewRequest->DebugName);
+		}
+
+		NewRequest->DownloadContext = MakeUnique<UE::StreamableManager::Private::FDownloadContext>();
+		NewRequest->DownloadContext->Priority = Params.DownloadParams->Priority;
+		NewRequest->DownloadContext->bInstallSoftReferences = Params.DownloadParams->bInstallSoftReferences;
+		NewRequest->DownloadContext->bDownloadOnly = Params.DownloadParams->bDownloadOnly;
+	}
+
+	if (Params.bStartStalled)
 	{
 		NewRequest->bStalled = true;
-	}
+	} 
 	else
 	{
 		StartHandleRequests(NewRequest);
@@ -1515,15 +1880,20 @@ TSharedPtr<FStreamableHandle> FStreamableManager::RequestAsyncLoadInternal(TArra
 	return NewRequest;
 }
 
-TSharedPtr<FStreamableHandle> FStreamableManager::RequestSyncLoadInternal(TArray<FSoftObjectPath>&& TargetsToStream, bool bManageActiveHandle, FString&& DebugName)
+TSharedPtr<FStreamableHandle> FStreamableManager::RequestSyncLoadInternal(TArray<FSoftObjectPath>&& TargetsToStream, bool bManageActiveHandle, FString&& DebugName, UE::FSourceLocation&& Location)
 {
 	// If in async loading thread or from callback always do sync as recursive tick is unsafe
 	// If in EDL always do sync as EDL internally avoids flushing
 	// Otherwise, only do a sync load if there are no background sync loads, this is faster but will cause a sync flush
 	bForceSynchronousLoads = IsInAsyncLoadingThread() || IsEventDrivenLoaderEnabled() || !IsAsyncLoading();
 
+	FStreamableAsyncLoadParams AsyncParams;
+	AsyncParams.TargetsToStream = MoveTemp(TargetsToStream);
+	AsyncParams.Priority = AsyncLoadHighPriority;
+	AsyncParams.bManageActiveHandle = bManageActiveHandle;
+
 	// Do an async load and wait to complete. In some cases this will do a sync load due to safety issues
-	TSharedPtr<FStreamableHandle> Request = RequestAsyncLoadInternal(MoveTemp(TargetsToStream), FStreamableDelegate(), AsyncLoadHighPriority, bManageActiveHandle, false, MoveTemp(DebugName));
+	TSharedPtr<FStreamableHandle> Request = RequestAsyncLoad(MoveTemp(AsyncParams), MoveTemp(DebugName), MoveTemp(Location));
 
 	bForceSynchronousLoads = false;
 
@@ -1531,8 +1901,18 @@ TSharedPtr<FStreamableHandle> FStreamableManager::RequestSyncLoadInternal(TArray
 	{
 		EAsyncPackageState::Type Result = Request->WaitUntilComplete();
 
-		ensureMsgf(Result == EAsyncPackageState::Complete, TEXT("RequestSyncLoad of %s resulted in bad async load result %d"), *Request->DebugName, Result);
-		ensureMsgf(Request->HasLoadCompleted(), TEXT("RequestSyncLoad of %s completed early, not actually completed!"), *Request->DebugName);
+		const bool bBadPackageState = !ensureMsgf(
+			Result == EAsyncPackageState::Complete,
+			TEXT("RequestSyncLoad of %s resulted in bad async load result %d"), *Request->DebugName, Result);
+
+		const bool bLoadNotComplete = !ensureMsgf(
+			Request->HasLoadCompleted(),
+			TEXT("RequestSyncLoad of %s completed early, not actually completed!"), *Request->DebugName);
+
+		if (bBadPackageState || bLoadNotComplete)
+		{
+			Request->SetError(UE::UnifiedError::StreamableManager::SyncLoadIncomplete::MakeError(Request->DebugName));
+		}
 	}
 
 	return Request;
@@ -1540,6 +1920,13 @@ TSharedPtr<FStreamableHandle> FStreamableManager::RequestSyncLoadInternal(TArray
 
 void FStreamableManager::StartHandleRequests(TSharedRef<FStreamableHandle> Handle)
 {
+	if (Handle->DownloadContext)
+	{
+		Handle->DownloadContext->Start(Handle);
+		// StartHandleRequests will be called again when the download completes
+		return;
+	}
+
 	TRACE_LOADTIME_REQUEST_GROUP_SCOPE(TEXT("StreamableManager - %s"), *Handle->GetDebugName());
 
 	TArray<FStreamable *> ExistingStreamables;
@@ -1598,7 +1985,7 @@ TArray<int32> FStreamableManager::GetAsyncLoadRequestIds(TSharedRef<FStreamableH
 }
 
 UE_TRACE_EVENT_BEGIN(Cpu, StreamableManager_LoadSynchronous, NoSync)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, AssetPath)
+UE_TRACE_EVENT_FIELD(UE::Trace::WideString, AssetPath)
 UE_TRACE_EVENT_END()
 
 UObject* FStreamableManager::LoadSynchronous(const FSoftObjectPath& Target, bool bManageActiveHandle, TSharedPtr<FStreamableHandle>* RequestHandlePointer, UE::FSourceLocation Location)
@@ -1610,7 +1997,8 @@ UObject* FStreamableManager::LoadSynchronous(const FSoftObjectPath& Target, bool
 	TSharedPtr<FStreamableHandle> Request = RequestSyncLoadInternal(
 		TArray<FSoftObjectPath>{Target},
 		bManageActiveHandle,
-		FString::Printf(TEXT("LoadSynchronous from %s (%d)"), StringCast<TCHAR>(Location.GetFileName()).Get(), Location.GetLine()));
+		FString(TEXT("LoadSynchronous")),
+		MoveTemp(Location));
 
 	if (RequestHandlePointer)
 	{
@@ -1639,9 +2027,27 @@ void FStreamableManager::FindInMemory(FSoftObjectPath& InOutTargetName, struct F
 	UE_LOG(LogStreamableManager, Verbose, TEXT("     Searching in memory for %s"), *InOutTargetName.ToString());
 	Existing->Target = nullptr;
 
-	UObject* Asset = Package ? 
-		StaticFindObjectFast(UObject::StaticClass(), Package, InOutTargetName.GetAssetFName()) :
-		StaticFindObject(UObject::StaticClass(), InOutTargetName.GetAssetPath(), /*ExactClass*/false);	
+	UObject* Asset = nullptr;
+	if (InOutTargetName.GetAssetFName().IsNone())
+	{
+		if (Package && Package->GetFName() == InOutTargetName.GetLongPackageFName())
+		{
+			Asset = Package;
+		}
+		else
+		{
+			Asset = StaticFindObjectFast(UObject::StaticClass(), nullptr, InOutTargetName.GetLongPackageFName());
+		}
+	}
+	else if (Package)
+	{
+		Asset = StaticFindObjectFast(UObject::StaticClass(), Package, InOutTargetName.GetAssetFName());
+	}
+	else
+	{
+		Asset = StaticFindObject(UObject::StaticClass(), InOutTargetName.GetAssetPath(), /*ExactClass*/false);
+	}
+
 	if (Asset)
 	{
 		if (InOutTargetName.IsAsset())
@@ -1675,7 +2081,7 @@ void FStreamableManager::FindInMemory(FSoftObjectPath& InOutTargetName, struct F
 	}
 }
 
-void FStreamableManager::AsyncLoadCallback(FSoftObjectPath TargetName, UPackage* Package)
+void FStreamableManager::AsyncLoadCallback(FSoftObjectPath TargetName, UPackage* Package, const TOptional<UE::UnifiedError::FError> AsyncLoadError)
 {
 	check(IsInGameThread());
 
@@ -1684,6 +2090,8 @@ void FStreamableManager::AsyncLoadCallback(FSoftObjectPath TargetName, UPackage*
 	UE_LOG(LogStreamableManager, Verbose, TEXT("Stream Complete callback %s"), *TargetName.ToString());
 	if (Existing)
 	{
+		const bool bCompleteRequests = Existing->bAsyncLoadRequestOutstanding;
+
 		if (Existing->bAsyncLoadRequestOutstanding)
 		{
 			Existing->bAsyncLoadRequestOutstanding = false;
@@ -1691,13 +2099,12 @@ void FStreamableManager::AsyncLoadCallback(FSoftObjectPath TargetName, UPackage*
 			{
 				FindInMemory(TargetName, Existing, Package);
 			}
-
-			CheckCompletedRequests(TargetName, Existing);
 		}
 		else
 		{
 			UE_LOG(LogStreamableManager, Verbose, TEXT("AsyncLoadCallback called for %s when not waiting on a load request, was loaded early by sync load"), *TargetName.ToString());
 		}
+
 		if (Existing->Target)
 		{
 			UE_LOG(LogStreamableManager, Verbose, TEXT("    Found target %s"), *Existing->Target->GetFullName());
@@ -1708,9 +2115,30 @@ void FStreamableManager::AsyncLoadCallback(FSoftObjectPath TargetName, UPackage*
 			Existing->bLoadFailed = true;
 			UE_LOG(LogStreamableManager, Verbose, TEXT("    Failed async load for %s"), *TargetName.ToString());
 		}
+
+		if (AsyncLoadError)
+		{
+			for (const TSharedRef<FStreamableHandle>& Handle : Existing->LoadingHandles)
+			{
+				Handle->SetError(*AsyncLoadError);
+			}
+		}
+		else if (!Existing->Target)
+		{
+			for (const TSharedRef<FStreamableHandle>& Handle : Existing->LoadingHandles)
+			{
+				Handle->SetError(UE::UnifiedError::StreamableManager::PackageLoadFailed::MakeError(TargetName.ToString()));
+			}
+		}
+
+		if (bCompleteRequests)
+		{
+			CheckCompletedRequests(TargetName, Existing);
+		}
 	}
 	else
 	{
+		// should this be an error?  Is it an error if no handles are waiting for it? 
 		UE_LOG(LogStreamableManager, Error, TEXT("Can't find streamable for %s in AsyncLoadCallback!"), *TargetName.ToString());
 	}
 }
@@ -1844,17 +2272,29 @@ void FStreamableManager::Unload(const FSoftObjectPath& Target)
 	}
 }
 
-TSharedPtr<FStreamableHandle> FStreamableManager::CreateCombinedHandle(const TConstArrayView<TSharedPtr<FStreamableHandle> >& ChildHandles, const FString& DebugName, EStreamableManagerCombinedHandleOptions Options)
+TSharedPtr<FStreamableHandle> FStreamableManager::CreateCombinedHandle(
+	TConstArrayView<TSharedPtr<FStreamableHandle>> ChildHandles,
+	FString DebugName,
+	EStreamableManagerCombinedHandleOptions Options,
+	FStreamableAsyncLoadParams&& Params,
+	UE::FSourceLocation Location)
 {
-	if (!ensure(ChildHandles.Num() > 0))
+	if (ChildHandles.IsEmpty())
 	{
+		FStreamableHandle::ExecuteDelegate(MoveTemp(Params.OnComplete));
 		return nullptr;
 	}
 
-	TSharedRef<FStreamableHandle> NewRequest = MakeShareable(new FStreamableHandle());
+	TSharedRef<FStreamableHandle> NewRequest = MakeShared<FStreamableHandle>(FStreamableHandle::FPrivateToken(), MoveTemp(Location));
 	NewRequest->OwningManager = this;
 	NewRequest->bIsCombinedHandle = true;
-	NewRequest->DebugName = DebugName;
+	NewRequest->CompleteDelegate = MoveTemp(Params.OnComplete);
+	NewRequest->CancelDelegate = MoveTemp(Params.OnCancel);
+	NewRequest->UpdateDelegate = MoveTemp(Params.OnUpdate);
+	if (!ShouldStripDebugName())
+	{
+		NewRequest->DebugName = MoveTemp(DebugName);
+	}
 
 	static const auto RemapHandleParentRelationship = [](TSharedPtr<FStreamableHandle>& IndividualHandle, TSharedRef<FStreamableHandle>& MergedHandle)
 	{
@@ -1947,6 +2387,12 @@ TSharedPtr<FStreamableHandle> FStreamableManager::CreateCombinedHandle(const TCo
 		{
 			++NewRequest->CanceledChildCount;
 		}
+
+		// Propogate any errors to new parent(s)
+		if (ChildHandle->Error)
+		{
+			ChildHandle->SetErrorOnParents(*ChildHandle->Error);
+		}
 	}
 
 	if (EnumHasAllFlags(Options, EStreamableManagerCombinedHandleOptions::MergeDebugNames))
@@ -1961,6 +2407,33 @@ TSharedPtr<FStreamableHandle> FStreamableManager::CreateCombinedHandle(const TCo
 
 	// This may already be complete
 	NewRequest->UpdateCombinedHandle();
+
+	return NewRequest;
+}
+
+TSharedPtr<FStreamableHandle> FStreamableManager::CreateErrorHandle(UE::UnifiedError::FError&& Error, FStreamableAsyncLoadParams&& Params, FString DebugName, UE::FSourceLocation Location)
+{
+	TSharedRef<FStreamableHandle> NewRequest = MakeShared<FStreamableHandle>(FStreamableHandle::FPrivateToken(), MoveTemp(Location));
+	NewRequest->OwningManager = this;
+	NewRequest->RequestedAssets = MoveTemp(Params.TargetsToStream);
+	NewRequest->Priority = Params.Priority;
+	if (!ShouldStripDebugName())
+	{
+		NewRequest->DebugName = MoveTemp(DebugName);
+	}
+
+	if (Params.DownloadParams)
+	{
+		if (!Params.DownloadParams->CachePin)
+		{
+			Params.DownloadParams->CachePin = FStreamableDownloadCachePin::Create(DebugName);
+		}
+
+		NewRequest->DownloadCachePin = Params.DownloadParams->CachePin;
+	}
+
+	NewRequest->CancelHandle();
+	NewRequest->SetError(MoveTemp(Error));
 
 	return NewRequest;
 }

@@ -77,6 +77,11 @@
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "SceneInterface.h"
 #include "SDeleteReferencedActorDialog.h"
+#include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
+#include "Elements/Common/EditorDataStorageFeatures.h"
+#include "Elements/Common/EditorDataStorageFeatures.h"
+#include "Elements/Columns/TypedElementVisibilityColumns.h"
+#include "Elements/Columns/TypedElementMiscColumns.h"
 
 #define LOCTEXT_NAMESPACE "UnrealEd.EditorActor"
 
@@ -356,7 +361,7 @@ void UUnrealEdEngine::PasteActors(TArray<AActor*>& OutPastedActors, UWorld* InWo
 	GetMutableDefault<ULevelEditorMiscSettings>()->bBSPAutoUpdate = false;
 
 	// Import the actors.
-	ULevelFactory* Factory = NewObject<ULevelFactory>();
+	TStrongObjectPtr<ULevelFactory> Factory(NewObject<ULevelFactory>());
 	Factory->FactoryCreateText(ULevel::StaticClass(), InWorld->GetCurrentLevel(), InWorld->GetCurrentLevel()->GetFName(), RF_Transactional, NULL, bDuplicate ? TEXT("move") : TEXT("paste"), Paste, Paste + FCString::Strlen(Paste), GWarn);
 
 	// Reinstate old BSP update setting, and force a rebuild - any levels whose geometry has changed while pasting will be rebuilt
@@ -962,6 +967,7 @@ bool UUnrealEdEngine::DeleteActors(const TArray<AActor*>& InActorsToDelete, UWor
 		bool bReferencedByGroupActor = false;
 		bool bReferencedBySoftReference = false;
 		TArray<UObject*>* SoftReferencingObjects = nullptr;
+		const UPackage* ActorPackage = Actor->GetPackage();
 
 		if (bWarnAboutSoftReferences)
 		{
@@ -974,6 +980,10 @@ bool UUnrealEdEngine::DeleteActors(const TArray<AActor*>& InActorsToDelete, UWor
 				{
 					const UObject* SoftReferencingObject = (*SoftReferencingObjects)[i];
 					if (const AActor* ReferencingActor = Cast<AActor>(SoftReferencingObject); ReferencingActor && ActorsToDelete.Contains(ReferencingActor))
+					{
+						SoftReferencingObjects->RemoveAt(i);
+					} // Object is inside the actor being deleted, so reference should be ignored (check that they share the same package because that could mean we are in a special case where warnings are needed)
+					else if (SoftReferencingObject->IsInOuter(Actor) && SoftReferencingObject->GetPackage() == ActorPackage)
 					{
 						SoftReferencingObjects->RemoveAt(i);
 					}
@@ -1213,8 +1223,8 @@ bool UUnrealEdEngine::DeleteActors(const TArray<AActor*>& InActorsToDelete, UWor
 		if (LevelsAlreadyModified.Find(Level) == INDEX_NONE)
 		{
 			LevelsAlreadyModified.Add(Level);
-			// Don't mark the level dirty when deleting external actors and the level is in `use external actors` mode.
-			bool bShouldDirty = !(Actor->IsPackageExternal() && Level->IsUsingExternalActors());
+			// Don't mark the level dirty when deleting a transient actor, or an external actor when the level is in `use external actors` mode.
+			bool bShouldDirty = !Actor->HasAllFlags(RF_Transient) && (!Actor->IsPackageExternal() || !Level->IsUsingExternalActors());
 			Level->Modify(bShouldDirty);
 		}
 
@@ -1477,6 +1487,30 @@ void UUnrealEdEngine::edactReplaceClassWithClass(UWorld* InWorld, UClass* SrcCla
 	NoteSelectionChange();
 }
 
+static void SetActorVisibility(AActor* Actor, bool bVisible)
+{
+	using namespace UE::Editor::DataStorage;
+
+	// Save the actor to the transaction buffer to support undo/redo, but do
+	// not call Modify, as we do not want to dirty the actor's package and
+	// we're only editing temporary, transient values
+	SaveToTransactionBuffer(Actor, false);
+
+	if (const ICompatibilityProvider* DataStoreCompat = GetDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
+	{
+		RowHandle Row = DataStoreCompat->FindRowWithCompatibleObject(Actor);
+		if (ICoreProvider* DataStore = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
+		{
+			FVisibleInEditorColumn* VisibilityColumn = DataStore->GetColumn<FVisibleInEditorColumn>(Row);
+			if (VisibilityColumn)
+			{
+				VisibilityColumn->bIsVisibleInEditor = bVisible;
+			}
+			DataStore->AddColumn<FTypedElementSyncBackToWorldTag>(Row);
+		}
+	}
+}
+
 void UUnrealEdEngine::edactHideSelected( UWorld* InWorld )
 {
 	// Assemble a list of actors to hide.
@@ -1503,11 +1537,7 @@ void UUnrealEdEngine::edactHideSelected( UWorld* InWorld )
 		{
 			AActor* Actor = ActorsToHide[ ActorIndex ];
 			
-			// Save the actor to the transaction buffer to support undo/redo, but do
-			// not call Modify, as we do not want to dirty the actor's package and
-			// we're only editing temporary, transient values
-			SaveToTransactionBuffer(Actor, false);
-			Actor->SetIsTemporarilyHiddenInEditor( true );
+			SetActorVisibility(Actor, false);
 			SelectedActors->Deselect( Actor );
 		}
 
@@ -1546,11 +1576,7 @@ void UUnrealEdEngine::edactHideUnselected( UWorld* InWorld )
 		AActor* Actor = *It;
 		if( !FActorEditorUtils::IsABuilderBrush(Actor) && !Actor->IsActorOrSelectionParentSelected() && !Actor->IsHiddenEd() )
 		{
-			// Save the actor to the transaction buffer to support undo/redo, but do
-			// not call Modify, as we do not want to dirty the actor's package and
-			// we're only editing temporary, transient values
-			SaveToTransactionBuffer(Actor, false);
-			Actor->SetIsTemporarilyHiddenInEditor( true );
+			SetActorVisibility(Actor, false);
 		}
 	}
 
@@ -1585,11 +1611,7 @@ void UUnrealEdEngine::edactUnHideAll( UWorld* InWorld )
 		AActor* Actor = *It;
 		if( !FActorEditorUtils::IsABuilderBrush(Actor) && Actor->IsTemporarilyHiddenInEditor() )
 		{
-			// Save the actor to the transaction buffer to support undo/redo, but do
-			// not call Modify, as we do not want to dirty the actor's package and
-			// we're only editing temporary, transient values
-			SaveToTransactionBuffer(Actor, false);
-			Actor->SetIsTemporarilyHiddenInEditor( false );
+			SetActorVisibility(Actor, true);
 		}
 	}
 
@@ -1777,11 +1799,7 @@ void UUnrealEdEngine::edactUnhideSelected( UWorld* InWorld )
 		{
 			AActor* Actor = ActorsToShow[ ActorIndex ];
 			
-			// Save the actor to the transaction buffer to support undo/redo, but do
-			// not call Modify, as we do not want to dirty the actor's package and
-			// we're only editing temporary, transient values
-			SaveToTransactionBuffer(Actor, false);
-			Actor->SetIsTemporarilyHiddenInEditor( false );
+			SetActorVisibility(Actor, true);
 		}
 	}
 

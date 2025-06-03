@@ -30,6 +30,7 @@
 #include "Texture.generated.h"
 
 namespace FOodleDataCompression {enum class ECompressor : uint8; enum class ECompressionLevel : int8; }
+enum class EVTProducerPriority : uint8;
 
 class FTextureReference;
 class FTextureResource;
@@ -37,6 +38,7 @@ class ITargetPlatform;
 class ITargetPlatformSettings;
 class UAssetUserData;
 struct FPropertyChangedEvent;
+struct FTextureBuildSettings;
 
 #if WITH_EDITORONLY_DATA
 namespace UE::DerivedData { struct FValueId; }
@@ -318,7 +320,7 @@ struct FTextureSource
 
 	/** Return true if the source XY size is power-of-2.  Does not check Z size for volumes.  */
 	UE_DEPRECATED(5.5,"Prefer AreAllBlocksPowerOfTwo, or IsBlockPowerOfTwo if you really only want one block")
-	ENGINE_API bool IsPowerOfTwo(int32 BlockIndex = 0) const { return IsBlockPowerOfTwo(BlockIndex); }
+	bool IsPowerOfTwo(int32 BlockIndex = 0) const { return IsBlockPowerOfTwo(BlockIndex); }
 	
 	/** Return true if the source XY size is power-of-2.  Does not check Z size for volumes.  */
 	ENGINE_API bool IsBlockPowerOfTwo(int32 BlockIndex) const;
@@ -435,8 +437,8 @@ struct FTextureSource
 		// we need to support the old bulkdata code path (although previously storing these allocations as
 		// raw pointers would allow it to be assigned, this would most likely cause a mismatch in lock counts,
 		// either in FTextureSource or the underlying bulkdata and was never actually safe)
-		ENGINE_API FMipAllocation(const FMipAllocation&) {}
-		ENGINE_API FMipAllocation& operator =(const FMipAllocation&) { return *this; }
+		FMipAllocation(const FMipAllocation&) {}
+		FMipAllocation& operator =(const FMipAllocation&) { return *this; }
 
 		// We do allow rvalue assignment
 		ENGINE_API FMipAllocation(FMipAllocation&&);
@@ -1088,8 +1090,8 @@ public:
 	// in the ddc, it is used, otherwise it is built.
 	void Cache(
 		class UTexture& InTexture,
-		const struct FTextureBuildSettings* InSettingsPerLayerFetchFirst,
-		const struct FTextureBuildSettings* InSettingsPerLayerFetchOrBuild,
+		const FTextureBuildSettings* InSettingsPerLayerFetchFirst,
+		const FTextureBuildSettings* InSettingsPerLayerFetchOrBuild,
 		const FTexturePlatformData::FTextureEncodeResultMetadata* OutResultMetadataPerLayerFetchFirst,
 		const FTexturePlatformData::FTextureEncodeResultMetadata* OutResultMetadataPerLayerFetchOrBuild,
 		uint32 InFlags,
@@ -1172,15 +1174,8 @@ struct FTextureSourceColorSettings
 {
 	GENERATED_USTRUCT_BODY()
 
-	FTextureSourceColorSettings()
-		: EncodingOverride(ETextureSourceEncoding::TSE_None)
-		, ColorSpace(ETextureColorSpace::TCS_None)
-		, RedChromaticityCoordinate(FVector2D::ZeroVector)
-		, GreenChromaticityCoordinate(FVector2D::ZeroVector)
-		, BlueChromaticityCoordinate(FVector2D::ZeroVector)
-		, WhiteChromaticityCoordinate(FVector2D::ZeroVector)
-		, ChromaticAdaptationMethod(ETextureChromaticAdaptationMethod::TCAM_Bradford)
-	{}
+	/** Default constructor. */
+	ENGINE_API FTextureSourceColorSettings();
 
 	/** Source encoding of the texture, exposing more options than just sRGB. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ColorManagement)
@@ -1298,7 +1293,7 @@ public:
 	/** If enabled, defer compression of the texture until save or manually compressed in the texture editor. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Transient, SkipSerialization, Category=Compression, meta=(NoResetToDefault), meta=(DisplayName="Editor Defer Compression"))
 	uint32 DeferCompression:1;
-	
+
 	/** How aggressively should any relevant lossy compression be applied. For compressors that support EncodeSpeed (i.e. Oodle), this is only
 	*	applied if enabled (see Project Settings -> Texture Encoding). Note that this is *in addition* to any
 	*	unavoidable loss due to the target format - selecting "No Lossy Compression" will not result in zero distortion for BCn formats.
@@ -1479,6 +1474,18 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Texture, AssetRegistrySearchable, AdvancedDisplay)
 	ETextureMipLoadOptions MipLoadOptions;
 
+	/** Priority to use when using virtual texture streaming for this texture. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Texture, AdvancedDisplay, meta=(EditCondition = "bUseVirtualTextureStreamingPriority"))
+	EVTProducerPriority VirtualTextureStreamingPriority;
+
+	/** 
+	 * The number of mips that a virtual texture can stream using the traditional CPU texture streaming system. 
+	 * In most cases this should be 0 because the virtual texture GPU feedback is sufficient and will minimize memory usage.
+	 * But CPU prefetching can be used in some cases to avoid late appearance of mips.
+	 */
+	UPROPERTY(EditAnywhere, Category = LevelOfDetail, AdvancedDisplay, meta=(EditCondition = "VirtualTextureStreaming"))
+	uint8 VirtualTexturePrefetchMips = 0;
+
 	/** If the platform supports it, tile the texture when cooking, or keep it linear and tile it when it's actually submitted to the GPU. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Compression, AdvancedDisplay)
 	TEnumAsByte<enum TextureCookPlatformTilingSettings> CookPlatformTilingSettings;
@@ -1557,6 +1564,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	/** Is this texture streamed in using VT								*/
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Texture, AssetRegistrySearchable, AdvancedDisplay)
 	uint8 VirtualTextureStreaming : 1;
+
+	/** Override the virtual texture streaming priority set on this texture by the texture LOD group. */
+	UPROPERTY(EditAnywhere, Category = LevelOfDetail, AdvancedDisplay, meta=(EditCondition = "VirtualTextureStreaming", InlineEditConditionToggle))
+	uint32 bUseVirtualTextureStreamingPriority : 1;
+
+#if WITH_EDITOR
+	UFUNCTION(BlueprintCallable, Category = Texture)
+	void SetVirtualTextureStreaming(bool bVirtualTextureStreaming);
+#endif
 
 	/** If true the texture stores YCoCg. Blue channel will be filled with a precision scale during compression. */
 	UPROPERTY()
@@ -1667,9 +1683,29 @@ public:
 	ENGINE_API void ReleaseResource();
 
 	/**
-	 * Creates a new resource for the texture, and updates any cached references to the resource.
-	 */
-	ENGINE_API virtual void UpdateResource();
+	* Creates a new resource for the texture, and updates any cached references to the resource.
+	* If you are deriving this function you should update your class to derive UpdateResourceWithParams as this
+	* function is intended to be a convenience function to access the ::None version of UpdateResourceWithParams and 
+	* only retains virtual to avoid breaking existing code.
+	*/
+	virtual void UpdateResource() { UpdateResourceWithParams(EUpdateResourceFlags::None); }
+
+	enum class EUpdateResourceFlags : uint32
+	{
+		None			=0,
+		
+		/* Forces the derived data for the texture to completely rebuild. Only applies to editor builds */
+		ForceRebuild	=0x1,
+		/* Forces any derived data fetch/rebuild to run on the calling thread. */
+		Synchronous		=0x2
+	};
+
+	/**
+	* Creates a new resource for the texture, and updates any cached references to the resource. It is always
+	* best practice to call BlockOnAnyAsyncBuild() before assuming the resource is ready if you need it immediately,
+	* even if you use the Synchronous flag to ensure the texture compiler has finished with it.
+	*/
+	ENGINE_API virtual void UpdateResourceWithParams(EUpdateResourceFlags InFlags);
 
 	/**
 	 * Implemented by subclasses to create a new resource for the texture.
@@ -1742,16 +1778,23 @@ public:
 	ENGINE_API void GetBuiltTextureSize( const ITargetPlatform* TargetPlatform , int32 & OutSizeX, int32 & OutSizeY, int32 & OutSizeZ ) const;
 	ENGINE_API void GetBuiltTextureSize( const class ITargetPlatformSettings* TargetPlatformSettings, const class ITargetPlatformControls* TargetPlatformControls, int32 & OutSizeX, int32 & OutSizeY, int32 & OutSizeZ ) const;
 	
-	ENGINE_API void GetBuiltTextureSize( const ITargetPlatform* TargetPlatform , int32 & OutSizeX, int32 & OutSizeY) const
+	void GetBuiltTextureSize( const ITargetPlatform* TargetPlatform , int32 & OutSizeX, int32 & OutSizeY) const
 	{
 		int32 IgnoredSizeZ;
 		GetBuiltTextureSize(TargetPlatform,OutSizeX,OutSizeY,IgnoredSizeZ);
 	}
-	ENGINE_API void GetBuiltTextureSize( const class ITargetPlatformSettings* TargetPlatformSettings, const class ITargetPlatformControls* TargetPlatformControls, int32 & OutSizeX, int32 & OutSizeY) const
+	void GetBuiltTextureSize( const class ITargetPlatformSettings* TargetPlatformSettings, const class ITargetPlatformControls* TargetPlatformControls, int32 & OutSizeX, int32 & OutSizeY) const
 	{
 		int32 IgnoredSizeZ;
 		GetBuiltTextureSize(TargetPlatformSettings,TargetPlatformControls,OutSizeX,OutSizeY,IgnoredSizeZ);
 	}
+	
+	/**
+	 * Get the dimensions of the largest mip of the texture when built, accounting for LODBias and other constraints
+	 *	 Returns the 3d size when built for the current platform.  Does not cause texture to get built.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (DisplayName = "GetBuiltTextureSize"), Category = "Rendering|Texture")
+	FVector3f Blueprint_GetBuiltTextureSize();
 
 	/**
 	 * Serializes cooked platform data.
@@ -1776,7 +1819,7 @@ public:
 	 * 
 	 * This is called optionally from worker threads via the FAsyncEncode class (LightMaps, ShadowMaps)
 	 */
-	void CachePlatformData(bool bAsyncCache = false, bool bAllowAsyncBuild = false, bool bAllowAsyncLoading = false, class ITextureCompressorModule* Compressor = nullptr);
+	void CachePlatformData(bool bAsyncCache = false, bool bAllowAsyncBuild = false, bool bAllowAsyncLoading = false, class ITextureCompressorModule* Compressor = nullptr, bool bForceRebuild = false);
 
 	/* Returns if it is possible to build this texture for a given TargetPlatform (or any).
 	This supercedes checking Source.IsValid()
@@ -1836,12 +1879,10 @@ public:
 	ENGINE_API void FinishCachePlatformData();
 
 	/**
-	 * Forces platform data to be rebuilt.
-	 * @param InEncodeSpeedOverride		Optionally force a specific encode speed 
-	 * 									using the ETextureEncodeSpeedOverride enum.
-	 * 									Type hidden to keep out of Texture.h
+	 * Forces platform data to be rebuilt. This function is specifically meant for getting the platform data during resource
+	 * creation when it's missing and has subtle caveats. You probably want to use UpdateResourceWithParams(EUpdateResourceFlags::ForceRebuild)!
 	 */
-	ENGINE_API void ForceRebuildPlatformData(uint8 InEncodeSpeedOverride=255);
+	ENGINE_API void ForceRebuildPlatformData();
 
 	/**
 	 * Get an estimate of the peak amount of memory required to build this texture.
@@ -1950,10 +1991,6 @@ public:
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual void PostInitProperties() override;
 	ENGINE_API virtual void PostLoad() override;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	ENGINE_API virtual void BeginDestroy() override;
 	ENGINE_API virtual bool IsReadyForFinishDestroy() override;

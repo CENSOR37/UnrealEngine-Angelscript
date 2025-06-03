@@ -31,10 +31,26 @@ ENGINE_API bool ShouldUseIrisReplication(const UObject* Actor);
 
 struct FActorReplicationParams
 {
-	/** When true we ignore the configured dynamic filter for this actor type and use the explicit filter instead */
-	bool bOverrideDynamicFilterConfig = false;
+	enum EFilterType
+	{
+		/** Let the config filter configs assign a filter based on the class type. */
+		ConfigFilter = 0,
+		/** When set don't assign any dynamic filter and default to being always relevant. */
+		AlwaysRelevant,
+		/** When set use the default spatial filter of the bridge. Generally that is the NetObjectGridFilter. */
+		DefaultSpatial,
+		/** When set use filter defined by ExplicitDynamicFilterName. */
+		ExplicitFilter,
+	};
 
-	/** Only used when bOverrideDynamicFilterConfig is true. The name of the dynamic filter to assign to this actor. Can be NAME_None if no filters should be set. */
+	/**
+	 * The default behavior for actors (e.g. ConfigFilter) is that they are automatically assigned a filter based on the class type via the engine config and UObjectReplicationBridgeConfig::FilterConfigs.
+	 * Choosing a different option allows you to ignore the automatic assignment and select a specific filter for the replicated actor.
+	 * @see FObjectReplicationBridgeFilterConfig
+	 */
+	EFilterType FilterType = ConfigFilter;
+
+	/** Only used when ExplicitFilter is the type used. The dynamic filter to assign to this actor. */
 	FName ExplicitDynamicFilterName;
 };
 
@@ -62,8 +78,11 @@ public:
 	/** Begin replication of an actor and its registered ActorComponents and SubObjects. */
 	ENGINE_API FNetRefHandle StartReplicatingActor(AActor* Instance, const FActorReplicationParams& Params);
 
-	/** Stop replicating an actor. Will destroy handle for actor and registered subobjects. */
+	/** Stop replicating an actor. This will destroy the handle of the actor and those of his subobjects. */
 	ENGINE_API void StopReplicatingActor(AActor* Actor, EEndPlayReason::Type EndPlayReason);
+
+	/** Convert EndPlayReason types into the proper EndReplicationFlags */
+	ENGINE_API EEndReplicationFlags ConvertEndPlayIntoEndReplication(EEndPlayReason::Type EndPlayReason) const;
 		
 	/**
 	 * Begin replication of an ActorComponent and its registered SubObjects, 
@@ -82,6 +101,12 @@ public:
 
 	/** Tell the remote connection that we detected a reading error with a specific replicated object */
 	ENGINE_API virtual void SendErrorWithNetRefHandle(UE::Net::ENetRefHandleError ErrorType, FNetRefHandle RefHandle, uint32 ConnectionId) override;
+
+	/** Tell the remote connection about an error with extra information */
+	ENGINE_API virtual void SendErrorWithNetRefHandle(UE::Net::ENetRefHandleError ErrorType, FNetRefHandle RefHandle, uint32 ConnectionId, const TArray<FNetRefHandle>& ExtraNetRefHandle) override;
+
+	/** Add the rootobject to the level's filter group so it will only be relevant if the connection has that level streamed in. */
+	ENGINE_API void AddRootObjectToLevelGroup(const UObject* RootObject, const ULevel* Level);
 	
 	/** Updates the level group for an actor that changed levels */
 	void ActorChangedLevel(const AActor* Actor, const ULevel* PreviousLevel);
@@ -98,21 +123,28 @@ public:
 	 */
 	ENGINE_API void ConsumeNetMetrics(TArray<FAnalyticsEventAttribute>& OutAttrs);
 
+	/** Access to the factory id that handles actors */
+	UE::Net::FNetObjectFactoryId GetActorFactoryId() const { return ActorFactoryId; }
+
+	/** Access to the factory id that handles subobjects */
+	UE::Net::FNetObjectFactoryId GetSubObjectFactoryId() const { return SubObjectFactoryId; }
+
 protected:
 
 	// UObjectReplicationBridge
 	virtual void Initialize(UReplicationSystem* ReplicationSystem) override;
 	virtual void Deinitialize() override;
-	virtual void OnSubObjectCreatedFromReplication(FNetRefHandle SubObjectHandle) override;
-	virtual void DestroyInstanceFromRemote(const FDestroyInstanceParams& Params) override;
 	virtual void GetInitialDependencies(FNetRefHandle Handle, FNetDependencyInfoArray& OutDependencies) const override;
 	virtual bool RemapPathForPIE(uint32 ConnectionId, FString& Path, bool bReading) const override;
 	virtual bool ObjectLevelHasFinishedLoading(UObject* Object) const override;
 	virtual bool IsAllowedToDestroyInstance(const UObject* Instance) const override;
 	virtual void OnProtocolMismatchDetected(FNetRefHandle ObjectHandle) override;
 	virtual void OnProtocolMismatchReported(FNetRefHandle RefHandle, uint32 ConnectionId) override;
-
+	virtual bool CanCreateDestructionInfo() const override;
 	virtual float GetPollFrequencyOfRootObject(const UObject* ReplicatedObject) const override;
+
+	/** Returns true if the class is derived from Actor and its CDO has set bReplicates. */
+	virtual bool IsClassReplicatedByDefault(const UClass* Class) const;
 
 	[[nodiscard]] virtual FString PrintConnectionInfo(uint32 ConnectionId) const override;
 
@@ -120,7 +152,6 @@ private:
 	
 	void OnMaxTickRateChanged(UNetDriver* InNetDriver, int32 NewMaxTickRate, int32 OldMaxTickRate);
 
-	void AddActorToLevelGroup(const AActor* Actor);
 
 private:
 

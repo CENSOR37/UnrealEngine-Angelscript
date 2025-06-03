@@ -4,6 +4,15 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "ScenePrivate.h"
 
+namespace MobileFSRPrivate
+{
+	bool IsPostProcessingWithAlphaChannelSupported()
+	{
+		static IConsoleVariable* CVarPropagateAlpha = IConsoleManager::Get().FindConsoleVariable(TEXT("r.PostProcessing.PropagateAlpha"));
+		return CVarPropagateAlpha ? CVarPropagateAlpha->GetBool() : false;
+	}
+}
+
 #define A_CPU 1
 // ffx_a.ush will override these definitions
 #ifdef A_STATIC
@@ -22,6 +31,7 @@
 
 // permutation domains
 class FMobileFSR_UseFP16Dim : SHADER_PERMUTATION_BOOL("ENABLE_FP16");
+class FMobileFSR_UsePassthroughAlpha : SHADER_PERMUTATION_BOOL("USE_PASSTHROUGH_ALPHA");
 class FMobileRCAS_DenoiseDim : SHADER_PERMUTATION_BOOL("USE_RCAS_DENOISE");
 
 BEGIN_SHADER_PARAMETER_STRUCT(FMobileFSRPassParameters, )
@@ -71,7 +81,7 @@ public:
 	DECLARE_GLOBAL_SHADER(FMobileFSRCS);
 	SHADER_USE_PARAMETER_STRUCT(FMobileFSRCS, FGlobalShader);
 
-	using FPermutationDomain = TShaderPermutationDomain<FMobileFSR_UseFP16Dim>;
+	using FPermutationDomain = TShaderPermutationDomain<FMobileFSR_UseFP16Dim, FMobileFSR_UsePassthroughAlpha>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMobileFSRPassParameters, FSR)
@@ -113,7 +123,7 @@ public:
 	DECLARE_GLOBAL_SHADER(FMobileFSRPS);
 	SHADER_USE_PARAMETER_STRUCT(FMobileFSRPS, FGlobalShader);
 
-	using FPermutationDomain = TShaderPermutationDomain<FMobileFSR_UseFP16Dim>;
+	using FPermutationDomain = TShaderPermutationDomain<FMobileFSR_UseFP16Dim, FMobileFSR_UsePassthroughAlpha>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMobileFSRPassParameters, FSR)
@@ -144,6 +154,8 @@ IMPLEMENT_GLOBAL_SHADER(FMobileFSRPS, "/Plugin/MobileFSR/Private/PostProcessMobi
 
 FScreenPassTexture AddEASUPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const ISpatialUpscaler::FInputs& PassInputs)
 {
+	using namespace MobileFSRPrivate;
+
 	FScreenPassTexture OutputTexture;
 	bool bUseFP16 = !IsSimulatedPlatform(View.GetShaderPlatform()) && IsDxcEnabledForPlatform(View.GetShaderPlatform());
 
@@ -204,6 +216,7 @@ FScreenPassTexture AddEASUPass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
 
 		FMobileFSRPS::FPermutationDomain PSPermutationVector;
 		PSPermutationVector.Set<FMobileFSR_UseFP16Dim>(bUseFP16);
+		PSPermutationVector.Set<FMobileFSR_UsePassthroughAlpha>(IsPostProcessingWithAlphaChannelSupported());
 
 		TShaderMapRef<FMobileFSRPS> PixelShader(View.ShaderMap, PSPermutationVector);
 
@@ -236,6 +249,7 @@ FScreenPassTexture AddEASUPass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
 
 		FMobileFSRCS::FPermutationDomain CSPermutationVector;
 		CSPermutationVector.Set<FMobileFSR_UseFP16Dim>(bUseFP16);
+		CSPermutationVector.Set<FMobileFSR_UsePassthroughAlpha>(IsPostProcessingWithAlphaChannelSupported());
 
 		TShaderMapRef<FMobileFSRCS> ComputeShaderFSR(View.ShaderMap, CSPermutationVector);
 		FComputeShaderUtils::AddPass(
@@ -260,7 +274,7 @@ public:
 	DECLARE_GLOBAL_SHADER(FMobileRCASCS);
 	SHADER_USE_PARAMETER_STRUCT(FMobileRCASCS, FGlobalShader);
 
-	using FPermutationDomain = TShaderPermutationDomain<FMobileFSR_UseFP16Dim, FMobileRCAS_DenoiseDim>;
+	using FPermutationDomain = TShaderPermutationDomain<FMobileFSR_UseFP16Dim, FMobileFSR_UsePassthroughAlpha, FMobileRCAS_DenoiseDim>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMobileRCASPassParameters, RCAS)
@@ -306,7 +320,7 @@ public:
 	DECLARE_GLOBAL_SHADER(FMobileRCASPS);
 	SHADER_USE_PARAMETER_STRUCT(FMobileRCASPS, FGlobalShader);
 
-	using FPermutationDomain = TShaderPermutationDomain<FMobileFSR_UseFP16Dim, FMobileRCAS_DenoiseDim>;
+	using FPermutationDomain = TShaderPermutationDomain<FMobileFSR_UseFP16Dim, FMobileFSR_UsePassthroughAlpha, FMobileRCAS_DenoiseDim>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMobileRCASPassParameters, RCAS)
@@ -336,6 +350,8 @@ IMPLEMENT_GLOBAL_SHADER(FMobileRCASPS, "/Plugin/MobileFSR/Private/PostProcessMob
 
 FScreenPassTexture AddCASPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const ISpatialUpscaler::FInputs& PassInputs)
 {
+	using namespace MobileFSRPrivate;
+
 	FScreenPassTexture OutputTexture;
 	bool bUseFP16 = !IsSimulatedPlatform(View.GetShaderPlatform()) && IsDxcEnabledForPlatform(View.GetShaderPlatform());
 
@@ -372,6 +388,7 @@ FScreenPassTexture AddCASPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, 
 		// grab shaders
 		FMobileRCASPS::FPermutationDomain PSPermutationVector;
 		PSPermutationVector.Set<FMobileFSR_UseFP16Dim>(bUseFP16);
+		PSPermutationVector.Set<FMobileFSR_UsePassthroughAlpha>(IsPostProcessingWithAlphaChannelSupported());
 		PSPermutationVector.Set<FMobileRCAS_DenoiseDim>(GMobileFSRCASDenoise > 0);
 
 		TShaderMapRef<FMobileRCASPS> PixelShader(View.ShaderMap, PSPermutationVector);
@@ -399,6 +416,7 @@ FScreenPassTexture AddCASPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, 
 
 		FMobileRCASCS::FPermutationDomain CSPermutationVector;
 		CSPermutationVector.Set<FMobileFSR_UseFP16Dim>(bUseFP16);
+		CSPermutationVector.Set<FMobileFSR_UsePassthroughAlpha>(IsPostProcessingWithAlphaChannelSupported());
 		CSPermutationVector.Set<FMobileRCAS_DenoiseDim>(GMobileFSRCASDenoise > 0);
 
 		TShaderMapRef<FMobileRCASCS> ComputeShaderRCASPass(View.ShaderMap, CSPermutationVector);
@@ -413,7 +431,7 @@ FScreenPassTexture AddCASPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, 
 	return MoveTemp(OutputTexture);
 }
 
-DECLARE_GPU_STAT(MobileFSRUpscaler)
+DECLARE_GPU_STAT(MobileFSRUpscaler);
 
 FMobileFSRUpscaler::FMobileFSRUpscaler(bool bInIsEASUPass) : bIsEASUPass(bInIsEASUPass)
 {
@@ -441,5 +459,4 @@ FScreenPassTexture FMobileFSRUpscaler::AddPasses(FRDGBuilder& GraphBuilder, cons
 	}
 
 	return MoveTemp(SceneColor);
-
 }

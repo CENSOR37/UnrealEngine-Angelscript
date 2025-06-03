@@ -2,25 +2,26 @@
 
 #pragma once
 
-#include "HAL/Platform.h"
 #include "MuR/Image.h"
+#include "MuR/Mesh.h"
 #include "MuR/Instance.h"
-#include "MuR/MutableMemory.h"
-#include "MuR/Ptr.h"
 #include "MuR/RefCounted.h"
 #include "MuR/Settings.h"
 #include "MuR/Types.h"
 #include "Tasks/Task.h"
+#include "Templates/SharedPointer.h"
 #include "Templates/Tuple.h"
+#include "HAL/Platform.h"
+
+#include "System.generated.h"
+
+#define UE_API MUTABLERUNTIME_API
 
 
-/** If set to 1, this enables some expensive Unreal Insights traces, but can lead to 5x slower mutable operation. 
+/** If set to 1, this enables some expensive Unreal Insights traces, but can lead to 5x slower mutable operation.
 * Other cheaper traces are enabled at all times.
 */
 #define UE_MUTABLE_ENABLE_SLOW_TRACES	0
-
-
-#include "System.generated.h"
 
 
 /** Despite being an UEnum, this is not always version-serialized (in MutableTools).
@@ -39,21 +40,17 @@ enum class ETextureCompressionStrategy : uint8
 	NeverCompress
 };
 
+MUTABLE_DEFINE_ENUM_SERIALISABLE(ETextureCompressionStrategy);
+
+
 namespace mu
 {
 	// Forward references
-	class Model;
-	class ModelReader;
-	class Parameters;
-    class Mesh;
-	class ExtensionDataStreamer;
-
-    class System;
-    using SystemPtr=Ptr<System>;
-    using SystemPtrConst=Ptr<const System>;
-
-
-	MUTABLE_DEFINE_ENUM_SERIALISABLE(ETextureCompressionStrategy);
+	class FModel;
+	class FModelReader;
+	class FParameters;
+    class FMesh;
+	class FExtensionDataStreamer;
 
 
 	/** */
@@ -74,28 +71,26 @@ namespace mu
 
 
     /** Interface to request external images used as parameters. */
-    class MUTABLERUNTIME_API ExternalResourceProvider
+    class FExternalResourceProvider
     {
     public:
 
         //! Ensure virtual destruction
-        virtual ~ExternalResourceProvider() = default;
+        virtual ~FExternalResourceProvider() = default;
 
         /** Returns the completion event and a cleanup function that must be called once event is completed. */
-		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetImageAsync(FName Id, uint8 MipmapsToSkip, TFunction<void(Ptr<Image>)>& ResultCallback) = 0;
-		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetReferencedImageAsync(const void* ModelPtr, int32 Id, uint8 MipmapsToSkip, TFunction<void(Ptr<Image>)>& ResultCallback) { check(false); return {}; }
+		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetImageAsync(FName Id, uint8 MipmapsToSkip, TFunction<void(TSharedPtr<FImage>)>& ResultCallback) = 0;
+		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetReferencedImageAsync(const void* ModelPtr, int32 Id, uint8 MipmapsToSkip, TFunction<void(TSharedPtr<FImage>)>& ResultCallback) { check(false); return {}; }
 
-		virtual mu::FImageDesc GetImageDesc(FName Id, uint8 MipmapsToSkip) = 0;
+		virtual mu::FExtendedImageDesc GetImageDesc(FName Id) = 0;
 
 		/** Returns the completion event and a cleanup function that must be called once event is completed. */
-		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetMeshAsync(FName Id, TFunction<void(Ptr<Mesh>)>& ResultCallback) = 0;
-		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetReferencedMeshAsync(const void* ModelPtr, int32 Id, TFunction<void(Ptr<Mesh>)>& ResultCallback) { check(false); return {}; }
+		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetMeshAsync(FName Id, int32 InLODIndex, int32 InSectionIndex, TFunction<void(TSharedPtr<FMesh>)>& ResultCallback) = 0;
     };
 
 
-    //! \brief Main system class to load models and build instances.
-	//! \ingroup runtime
-	class MUTABLERUNTIME_API System : public RefCounted
+    /** Main system class to load models and build instances. */
+	class FSystem
 	{
     public:
 
@@ -107,34 +102,33 @@ namespace mu
 		//! Constructor of a system object to build data.
         //! \param Settings Optional class with the settings to use in this system. The default
         //! value configures a production-ready system.
-		//! \param DataStreamer Optional interface to allow the Model to stream in ExtensionData from disk
-        System( const Ptr<Settings>& Settings = nullptr, const TSharedPtr<ExtensionDataStreamer>& DataStreamer = nullptr );
+		UE_API FSystem( const FSettings& Settings = FSettings());
 
         //! Set a new provider for model data. 
-        void SetStreamingInterface(const TSharedPtr<ModelReader>& );
+        UE_API void SetStreamingInterface(const TSharedPtr<FModelReader>& );
 
         /** Set the working memory limit, overrding any set in the settings when the system was created.
          * Refer to Settings::SetWorkingMemoryBudget for more information.
 		 */
-        void SetWorkingMemoryBytes( uint64 Bytes );
+        UE_API void SetWorkingMemoryBytes( uint64 Bytes );
 
         /** Removes all the possible working memory regardless of the budget set. This may make following 
 		* operations take longer.
 		*/
-		void ClearWorkingMemory();
+		UE_API void ClearWorkingMemory();
 		
 		/** Set the amount of generated resources keys that will be stored for resource reusal. */
-		void SetGeneratedCacheSize(uint32 InCount);
+		UE_API void SetGeneratedCacheSize(uint32 InCount);
 
         /** Set a new provider for external image data. This is only necessary if image parameters are used in the models. */
-        void SetExternalResourceProvider(const TSharedPtr<ExternalResourceProvider>&);
+        UE_API void SetExternalResourceProvider(const TSharedPtr<FExternalResourceProvider>&);
 
 		/** Set a function that will be used to convert image pixel formats instead of the internal conversion. 
 		* \warning The provided function can be called from any thread, and also concurrently.
 		* If this function fails (returns false in the first parameter) the internal function is attempted next.
 		* This is useful to provide higher-quality external compressors in editor or when cooking.
 		*/
-		void SetImagePixelConversionOverride(const FImageOperator::FImagePixelFormatFunc&);
+		UE_API void SetImagePixelConversionOverride(const FImageOperator::FImagePixelFormatFunc&);
 
         //! Create a new instance from the given model. The instance can then be configured through
         //! calls to BeginUpdate/EndUpdate.
@@ -142,7 +136,7 @@ namespace mu
         //! no longer needed.
         //! \param pModel Model to build an instance of
         //! \return An identifier that is always bigger than 0.
-        Instance::ID NewInstance(const TSharedPtr<const Model>& Model);
+        UE_API FInstance::FID NewInstance(const TSharedPtr<const FModel>& Model);
 
         //! \brief Update an instance with a new parameter set and/or state.
         //!
@@ -156,55 +150,55 @@ namespace mu
         //! \return the instance data with all the LOD, components, and ids to generate the meshes 
         //! and images. The returned Instance is only valid until the next call to EndUpdate with 
         //! the same instanceID parameter.
-        Ptr<const Instance> BeginUpdate(Instance::ID InstanceID, const Ptr<const Parameters>& Params, int32 StateIndex, uint32 LodMask);
+		UE_API TSharedPtr<const FInstance> BeginUpdate(FInstance::FID InstanceID, const TSharedPtr<const FParameters>& Params, int32 StateIndex, uint32 LodMask);
 
 		//! Only valid between BeginUpdate and EndUpdate
 		//! Calculate the description of an image, without generating it.
-		UE::Tasks::TTask<FImageDesc> GetImageDesc(Instance::ID InstanceID, FResourceID ImageId);
+		UE_API UE::Tasks::TTask<FExtendedImageDesc> GetImageDesc(FInstance::FID InstanceID, FResourceID ImageId);
 
 		//! Only valid between BeginUpdate and EndUpdate
 		//! \param MipsToSkip Number of mips to skip compared from the full image.
 		//! If 0, all mip levels will be generated. If more levels than possible to discard are specified, 
 		//! the image will still contain a minimum number of mips specified at model compile time.
-		UE::Tasks::TTask<Ptr<const Image>> GetImage(Instance::ID InstanceID, FResourceID ImageId, int32 MipsToSkip = 0, int32 LOD = 0);
+		UE_API UE::Tasks::TTask<TSharedPtr<const FImage>> GetImage(FInstance::FID InstanceID, FResourceID ImageId, int32 MipsToSkip = 0, int32 LOD = 0);
 
         //! Only valid between BeginUpdate and EndUpdate
-		UE::Tasks::TTask<Ptr<const Mesh>> GetMesh(Instance::ID InstanceID, FResourceID MeshId);
+		UE_API UE::Tasks::TTask<TSharedPtr<const FMesh>> GetMesh(FInstance::FID InstanceID, FResourceID MeshId, EMeshContentFlags MeshContentFilter = EMeshContentFlags::AllFlags);
 
 		//! Only valid between BeginUpdate and EndUpdate
 		//! Calculate the description of an image, without generating it.
-		void GetImageDescInline(Instance::ID InstanceID, FResourceID ImageId, FImageDesc& OutDesc);
+		UE_API FExtendedImageDesc GetImageDescInline(FInstance::FID InstanceID, FResourceID ImageId);
 
 		//! Only valid between BeginUpdate and EndUpdate
 		//! \param MipsToSkip Number of mips to skip compared from the full image.
 		//! If 0, all mip levels will be generated. If more levels than possible to discard are specified, 
 		//! the image will still contain a minimum number of mips specified at model compile time.
-		Ptr<const Image> GetImageInline(Instance::ID InstanceID, FResourceID ImageId, int32 MipsToSkip = 0, int32 LOD = 0);
+		UE_API TSharedPtr<const FImage> GetImageInline(FInstance::FID InstanceID, FResourceID ImageId, int32 MipsToSkip = 0, int32 LOD = 0);
 
         //! Only valid between BeginUpdate and EndUpdate
-		Ptr<const Mesh> GetMeshInline(Instance::ID InstanceID, FResourceID MeshId);
+		UE_API TSharedPtr<const FMesh> GetMeshInline(FInstance::FID InstanceID, FResourceID MeshId, EMeshContentFlags MeshContentFilter = EMeshContentFlags::AllFlags);
 
         //! Invalidate and free the last Instance data returned by a call to BeginUpdate with
         //! the same instance index. After a call to this method, that Instance cannot be used any
         //! more and its content is undefined.
         //! \param instance The index of the instance whose last data will be invalidated.
-        void EndUpdate(Instance::ID InstanceID);
+        UE_API void EndUpdate(FInstance::FID InstanceID);
 
         //! Completely destroy an instance. After a call to this method the given instance cannot be
         //! updated any more, and its resources may have been freed.
         //! \param instance The id of the instance to destroy.
-        void ReleaseInstance(Instance::ID InstanceID);
+        UE_API void ReleaseInstance(FInstance::FID InstanceID);
 
 		//! Calculate the relevancy of every parameter. Some parameters may be unused depending on
 		//! the values of other parameters. This method will set to true the flags for parameters
 		//! that are relevant, and to false otherwise. This is useful to hide irrelevant parameters
 		//! in dynamic user interfaces.
-        //! \param pModel The model used to create the Parameters instance.
+        //! \param pModel The model used to create the FParameters instance.
         //! \param pParameters Parameter set that we want to find the relevancy of.
         //! \param pFlags is a pointer to a preallocated array of booleans that contains at least
 		//! pParameters->GetCount() elements.
-        void GetParameterRelevancy( Instance::ID InstanceID,
-									const Ptr<const Parameters>& Parameters,
+        UE_API void GetParameterRelevancy( FInstance::FID InstanceID,
+									const TSharedPtr<const FParameters>& FParameters,
 									bool* Flags );
 
 		//-----------------------------------------------------------------------------------------
@@ -212,20 +206,17 @@ namespace mu
 		//-----------------------------------------------------------------------------------------
 		class Private;
 
-		Private* GetPrivate() const;
+		UE_API Private* GetPrivate() const;
 
     public:
 
         // Prevent copy, move and assignment.
-        System( const System& ) = delete;
-        System& operator=( const System& ) = delete;
-        System( System&& ) = delete;
-        System& operator=( System&& ) = delete;
+        FSystem( const FSystem& ) = delete;
+		FSystem& operator=( const FSystem& ) = delete;
+        FSystem( FSystem&& ) = delete;
+        FSystem& operator=( FSystem&& ) = delete;
 
-	protected:
-
-		//! Forbidden. Manage with the Ptr<> template.
-        ~System() override;
+		UE_API ~FSystem();
 
 	private:
 
@@ -236,3 +227,4 @@ namespace mu
 
 }
 
+#undef UE_API

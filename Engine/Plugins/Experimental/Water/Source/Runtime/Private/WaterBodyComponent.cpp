@@ -47,6 +47,7 @@
 #include "WaterBodyMeshBuilder.h"
 #include "MeshDescription.h"
 #include "Algo/RemoveIf.h"
+#include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "Water"
@@ -114,8 +115,6 @@ UWaterBodyComponent::UWaterBodyComponent(const FObjectInitializer& ObjectInitial
 	bFillCollisionUnderneathForNavmesh = false;
 	bCanEverAffectNavigation = false;
 
-	WaterInfoMaterial = GetDefault<UWaterRuntimeSettings>()->GetDefaultWaterInfoMaterial();
-
 #if WITH_EDITORONLY_DATA
 	// Maintain the old default values for deprecated members so delta serialization is still correct when we deprecate them in PostLoad
 	bCanAffectNavigation_DEPRECATED = false;
@@ -126,7 +125,7 @@ UWaterBodyComponent::UWaterBodyComponent(const FObjectInitializer& ObjectInitial
 
 bool UWaterBodyComponent::IsHLODRelevant() const
 {
-	if (HasAnyFlags(RF_Transient))
+	if (!CanBeHLODRelevant(this))
 	{
 		return false;
 	}
@@ -179,6 +178,11 @@ FBox UWaterBodyComponent::GetCollisionComponentBounds() const
 		}
 	}
 	return Box;
+}
+
+UPhysicalMaterial* UWaterBodyComponent::GetPhysicalMaterial() const
+{
+	return BodyInstance.GetPhysMaterialOverride();
 }
 
 void UWaterBodyComponent::SetWaterMeshOverride(UStaticMesh* InMesh)
@@ -280,6 +284,15 @@ void UWaterBodyComponent::SetWaterMaterial(UMaterialInterface* InMaterial)
 	if (WaterMaterial != InMaterial)
 	{
 		WaterMaterial = InMaterial;
+		UpdateMaterialInstances();
+	}
+}
+
+void UWaterBodyComponent::SetWaterInfoMaterial(UMaterialInterface* InMaterial)
+{
+	if (WaterInfoMaterial != InMaterial)
+	{
+		WaterInfoMaterial = InMaterial;
 		UpdateMaterialInstances();
 	}
 }
@@ -869,6 +882,24 @@ FVector UWaterBodyComponent::GetWaterVelocityVectorAtSplineInputKey(float InKey)
 float UWaterBodyComponent::GetAudioIntensityAtSplineInputKey(float InKey) const
 {
 	return WaterSplineMetadata ? WaterSplineMetadata->AudioIntensity.Eval(InKey, 0.f) : 0.0f;
+}
+
+void UWaterBodyComponent::SetWaterVelocityAtSplineInputKey(float InKey, float InVelocity)
+{
+	if (WaterSplineMetadata)
+	{
+		const int32 PointIndexForKey = WaterSplineMetadata->WaterVelocityScalar.GetPointIndexForInputValue(InKey);
+		WaterSplineMetadata->WaterVelocityScalar.Points[PointIndexForKey].OutVal = InVelocity;
+	}
+}
+
+void UWaterBodyComponent::SetAudioIntensityAtSplineInputKey(float InKey, float InAudioIntensity)
+{
+	if (WaterSplineMetadata)
+	{
+		const int32 PointIndexForKey = WaterSplineMetadata->AudioIntensity.GetPointIndexForInputValue(InKey);
+		WaterSplineMetadata->AudioIntensity.Points[PointIndexForKey].OutVal = InAudioIntensity;
+	}
 }
 
 void UWaterBodyComponent::OnRegister()
@@ -1669,6 +1700,22 @@ void UWaterBodyComponent::Serialize(FArchive& Ar)
 		FSoftObjectPath WaterSpriteTexture(GetWaterSpriteTextureName());
 		Ar << WaterSpriteTexture;
 	}
+
+	if (Ar.IsLoading())
+	{
+		// The WaterInfoMaterial fixup must happen in Serialize to ensure that blueprint hierarchy implements the fixup in the correct order
+		// such that parent BPs set the value before children are serialized.
+		if (GetLinkerCustomVersion(FWaterCustomVersion::GUID) < FWaterCustomVersion::DefaultWaterInfoMaterialAssignmentMoved)
+		{
+			// the defaults before this version no longer carry the default provided WaterInfoMaterial from their constructor
+			// so we can detect old data that hasn't been overriden by users by checking if the WaterInfoMaterial is null. 
+			// If a user _had_ overriden the material, it would have been set in UObject::Serialize.
+			if (WaterInfoMaterial == nullptr)
+			{
+				WaterInfoMaterial = GetDefault<UWaterRuntimeSettings>()->GetDefaultWaterInfoMaterial();
+			}
+		}
+	}
 #endif
 }
 
@@ -1799,6 +1846,11 @@ void UWaterBodyComponent::DeprecateData()
 	if (GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::WaterBodyStaticMeshComponents)
 	{
 		WaterStaticMeshMaterial = WaterLODMaterial_DEPRECATED;
+	}
+
+	if (GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::WaterBodyPhysicalMaterialPropertyRemoval)
+	{
+		SetPhysMaterialOverride(PhysicalMaterial_DEPRECATED);
 	}
 #endif // WITH_EDITORONLY_DATA
 }
@@ -1958,7 +2010,7 @@ void UWaterBodyComponent::CopySharedCollisionSettingsToComponent(UPrimitiveCompo
 	InComponent->SetCollisionResponseToChannels(BodyInstance.GetResponseToChannels());
 	InComponent->SetCollisionProfileName(GetCollisionProfileName(), /*bUpdateOverlaps=*/ true);
 	InComponent->SetGenerateOverlapEvents(GetGenerateOverlapEvents());
-	InComponent->SetPhysMaterialOverride(PhysicalMaterial);
+	InComponent->SetPhysMaterialOverride(BodyInstance.GetPhysMaterialOverride());
 }
 
 void UWaterBodyComponent::CopySharedNavigationSettingsToComponent(UPrimitiveComponent* InComponent)
@@ -2018,8 +2070,8 @@ void UWaterBodyComponent::SetWaterBodyStaticMeshEnabled(bool bEnabled)
 
 void UWaterBodyComponent::UpdateWaterBodyRenderData()
 {
-	// Don't need to update render data if we can't ever render
-	if (FApp::CanEverRender())
+	// Don't need to update render data if we can't ever render, unless we're cooking in which case we do need to regenerate the water mesh data for the game
+	if (FApp::CanEverRender() || IsRunningCookCommandlet())
 	{
 		if (const UWorld* World = GetWorld())
 		{

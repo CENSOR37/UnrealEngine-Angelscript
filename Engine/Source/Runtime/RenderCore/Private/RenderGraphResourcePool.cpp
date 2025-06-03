@@ -179,10 +179,19 @@ FRDGPooledBuffer* FRDGBufferPool::CreateBuffer(FRHICommandListBase& RHICmdList, 
 	TRACE_COUNTER_ADD(BufferPoolCount, 1);
 	TRACE_COUNTER_ADD(BufferPoolCreateCount, 1);
 	TRACE_COUNTER_ADD(BufferPoolSize, NumBytes);
+	
+	LLM_SCOPE_BYNAME(TEXT("RHIMisc/BufferPool"));
+	UE_TRACE_METADATA_CLEAR_SCOPE(); // Do not associate a pooled buffer with specific asset
+#if LLM_ALLOW_ASSETS_TAGS
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
+	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
 
-	const ERHIAccess InitialAccess = RHIGetDefaultResourceState(Desc.Usage, false);
-	FRHIResourceCreateInfo CreateInfo(InDebugName);
-	TRefCountPtr<FRHIBuffer> BufferRHI = RHICmdList.CreateBuffer(NumBytes, Desc.Usage, Desc.BytesPerElement, InitialAccess, CreateInfo);
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::Create(InDebugName, NumBytes, Desc.BytesPerElement, Desc.Usage)
+		.SetInitialState(RHIGetDefaultResourceState(Desc.Usage, false));
+
+	TRefCountPtr<FRHIBuffer> BufferRHI = RHICmdList.CreateBuffer(CreateDesc);
 
 	FRDGPooledBuffer* PooledBuffer = new FRDGPooledBuffer(RHICmdList, MoveTemp(BufferRHI), Desc, Desc.NumElements, InDebugName);
 	AllocatedBuffers.Add(PooledBuffer);
@@ -363,6 +372,9 @@ void FRDGTransientResourceAllocator::ReleasePendingDeallocations()
 
 	if (!PendingDeallocationList.IsEmpty())
 	{
+		TArray<FRHITrackedAccessInfo, SceneRenderingAllocator> EpilogueResourceAccesses;
+		EpilogueResourceAccesses.Reserve(PendingDeallocationList.Num());
+
 		TArray<FRHITransitionInfo, SceneRenderingAllocator> Transitions;
 		Transitions.Reserve(PendingDeallocationList.Num());
 
@@ -371,10 +383,11 @@ void FRDGTransientResourceAllocator::ReleasePendingDeallocations()
 
 		for (FRDGTransientRenderTarget* RenderTarget : PendingDeallocationList)
 		{
-			FRHITransientAllocationFences Fences;
+			FRHITransientAllocationFences Fences(ERHIPipeline::Graphics);
 			Fences.SetGraphics(0);
 			Allocator->DeallocateMemory(RenderTarget->Texture, Fences);
 			Transitions.Emplace(RenderTarget->Texture->GetRHI(), ERHIAccess::Unknown, ERHIAccess::Discard);
+			EpilogueResourceAccesses.Emplace(RenderTarget->Texture->GetRHI(), ERHIAccess::Discard, ERHIPipeline::Graphics);
 
 			RenderTarget->Reset();
 			RenderTarget->LifetimeState = ERDGTransientResourceLifetimeState::Deallocated;
@@ -386,6 +399,7 @@ void FRDGTransientResourceAllocator::ReleasePendingDeallocations()
 			FRHICommandListImmediate& RHICmdList = FRHICommandListExecutor::GetImmediateCommandList();
 			RHICmdList.BeginTransition(Transition);
 			RHICmdList.EndTransition(Transition);
+			RHICmdList.SetTrackedAccess(EpilogueResourceAccesses);
 		}
 
 		FreeList.Append(PendingDeallocationList);

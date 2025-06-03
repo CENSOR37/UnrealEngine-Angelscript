@@ -9,13 +9,17 @@
 #include "Engine/TextureStreamingTypes.h"
 #include "Components/PrimitiveComponent.h"
 #include "UObject/PerPlatformProperties.h"
-#include "Serialization/BulkData.h"
 #include "LandscapePhysicalMaterial.h"
 #include "LandscapeInfo.h"
 #include "LandscapeWeightmapUsage.h"
 #include "Containers/ArrayView.h"
 #include "Engine/StreamableRenderAsset.h"
 #include "Engine/Texture2DArray.h"
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "Serialization/BulkData.h"
+#endif
+
 #include "LandscapeComponent.generated.h"
 
 class ALandscape;
@@ -40,6 +44,10 @@ struct FLandscapeTextureDataInfo;
 struct FStaticLightingPrimitiveInfo;
 struct FLandscapeEditDataInterface;
 struct FLandscapeMobileRenderData;
+class ULandscapeHeightmapTextureEdgeFixup;
+struct FLandscapeGroup;
+enum class ELandscapeTextureUsage : uint8;
+enum class ELandscapeTextureType : uint8;
 
 //
 // FLandscapeEditToolRenderData
@@ -526,6 +534,8 @@ private:
 	UPROPERTY(Transient)
 	bool bPendingLayerCollisionDataUpdate;
 
+	bool bUndoChangedWeightmapAllocs = false;
+
 	/** Dirtied collision height region when painting (only used by Landscape Layer System) */
 	FIntRect LayerDirtyCollisionHeightData;
 #endif // WITH_EDITORONLY_DATA
@@ -563,6 +573,7 @@ public:
 	struct FGrassTypeSummary
 	{
 		bool bInvalid = true;
+		bool bHasAnyGrass = true;
 		double MaxInstanceDiscardDistance = DBL_MAX;
 	};
 	FGrassTypeSummary GrassTypeSummary;
@@ -608,6 +619,15 @@ public:
 	UE_DEPRECATED(5.5, "StateId is unused and will be removed in a future version")
 	UPROPERTY()
 	FGuid StateId;
+
+	/** When the component has registered a heightmap texture edge fixup,
+	  * a reference to the edge fixup and the group are stored here for easy access
+	  *  (the fixup is also referenced via the heightmap AssetUserDatas,
+	  *  and the group can be accessed via the ULandcapeSubsystem)
+	  */
+	UPROPERTY(Transient, DuplicateTransient, NonTransactional)
+	TObjectPtr<ULandscapeHeightmapTextureEdgeFixup> RegisteredEdgeFixup;
+	FLandscapeGroup* RegisteredLandscapeGroup;
 
 #if WITH_EDITORONLY_DATA
 	/**	Legacy irrelevant lights */
@@ -769,7 +789,7 @@ public:
 	LANDSCAPE_API const TArray<UTexture2D*>& GetWeightmapTextures(bool InReturnEditingWeightmap = false) const;
 	LANDSCAPE_API TArray<TObjectPtr<UTexture2D>>& GetWeightmapTextures(const FGuid& InLayerGuid);
 	LANDSCAPE_API const TArray<UTexture2D*>& GetWeightmapTextures(const FGuid& InLayerGuid) const;
-	const TArray<UTexture2D*>& GetRenderedWeightmapTexturesForFeatureLevel(ERHIFeatureLevel::Type FeatureLevel) const;
+	LANDSCAPE_API const TArray<UTexture2D*>& GetRenderedWeightmapTexturesForFeatureLevel(ERHIFeatureLevel::Type FeatureLevel) const;
 
 	LANDSCAPE_API TArray<FWeightmapLayerAllocationInfo>& GetWeightmapLayerAllocations(bool InReturnEditingWeightmap = false);
 	LANDSCAPE_API const TArray<FWeightmapLayerAllocationInfo>& GetWeightmapLayerAllocations(bool InReturnEditingWeightmap = false) const;
@@ -820,6 +840,9 @@ public:
 	bool GetPendingCollisionDataUpdate() const { return bPendingCollisionDataUpdate; }
 	void SetPendingLayerCollisionDataUpdate(bool bInPendingLayerCollisionDataUpdate) { bPendingLayerCollisionDataUpdate = bInPendingLayerCollisionDataUpdate; }
 	bool GetPendingLayerCollisionDataUpdate() const { return bPendingLayerCollisionDataUpdate; }
+
+	void SetUndoChangedWeightmapAllocs(bool bInVal) { bUndoChangedWeightmapAllocs = bInVal; }
+	bool GetUndoChangedWeightmapAllocs() const { return bUndoChangedWeightmapAllocs; }
 #endif // WITH_EDITOR
 
 	virtual bool IsShown(const FEngineShowFlags& ShowFlags) const override;
@@ -871,6 +894,26 @@ public:
 	/** If the LandscapeMaterial has changed, updates the GrassTypes array. Returns true if the GrassTypes array was updated. */
 	LANDSCAPE_API bool UpdateGrassTypes(bool bForceUpdate = false);
 
+	/** Installs new or updates existing TextureUserDatas for this component: up to one ULandscapeHeightmapTextureEdgeFixup and
+	  * up to one UTextureMipDataProviderFactory (either ULandscapeTextureStorageProviderFactory or ULandscapeTextureMipEdgeOverrideFactory).
+	  * 
+	  * The edge fixup class ULandscapeHeightmapTextureEdgeFixup is used to store edge snapshots and manage edge blending with neighboring heightmap textures.
+	  * 
+	  * ULandscapeTextureStorageProviderFactory is used to stream custom-compressed heightmap texture mip data,
+	  *   and it supports also applying edge blending from the edge fixup class while streaming its mips.
+	  * 
+	  * If bUseEdgeFixup is enabled, but bUseCompression is not, the ULandscapeTextureMipEdgeOverrideFactory is used to apply the edge blending
+	  *   on top of the standard built-in texture mip streaming.
+	  * 
+	  * This function will ensure an edge fixup class exists if bUseEdgeFixup is true, or it will remove any existing ones otherwise.
+	  * 
+	  * [EDITOR ONLY] It will capture a new snapshot for the edge fixup, when bUpdateSnapshotNow is true.  Ignored in non-editor builds.
+	  * 
+	  * [EDITOR ONLY] It will compress heightmaps to a ULandscapeTextureStorageProviderFactory when bUseCompression is true.  Ignored in non-editor builds.
+	  *    NOTE: It will NOT remove an existing one if false -- applying compression is a one-way street, and should only be used in cooked content.
+	  */
+	ULandscapeHeightmapTextureEdgeFixup* InstallOrUpdateTextureUserDatas(bool bUseEdgeFixup, bool bUseCompression = false, bool bUpdateSnapshotNow = true, int32 HeightmapCompressionMipThreshold = 32);
+
 #if WITH_EDITOR
 	/** Deletes a layer from this component if it does not contain data, calling DeleteLayerAllocation. */
 	bool DeleteLayerIfAllZero(const FGuid& InEditLayerGuid, const uint8* const TexDataPtr, int32 TexSize, int32 LayerIdx, bool bShouldDirtyPackage);
@@ -897,7 +940,7 @@ public:
 	void RemoveGrassMap();
 
 	/* Could a grassmap currently be generated, disregarding whether our textures are streamed in? */
-	bool CanRenderGrassMap() const;
+	LANDSCAPE_API bool CanRenderGrassMap() const;
 
 #if WITH_EDITOR
 	/** Computes a hash representing the state of the material and grasstypes used by this component. */
@@ -1049,9 +1092,11 @@ public:
 	void GenerateHeightmapMips(TArray<FColor*>& HeightmapTextureMipData, int32 ComponentX1=0, int32 ComponentY1=0, int32 ComponentX2=MAX_int32, int32 ComponentY2=MAX_int32, FLandscapeTextureDataInfo* TextureDataInfo=nullptr);
 
 	/**
-	 * Generate empty mipmaps for weightmap
+	 * if bClear is true, clears all mips on the specified texture to zero
+	 * if bClear is false, clears all mips EXCEPT MIP 0 to zero
+	 * Updates the texture hash appropriately for the given usage and texture type
 	 */
-	LANDSCAPE_API static void CreateEmptyTextureMips(UTexture2D* Texture, bool bClear = false);
+	LANDSCAPE_API static void CreateEmptyTextureMips(UTexture2D* Texture, ELandscapeTextureUsage TextureUsage, ELandscapeTextureType TextureType, bool bClear = false);
 
 	/**
 	 * Generate mipmaps for weightmap
@@ -1250,6 +1295,6 @@ protected:
 public:
 	/** Records the ULandscapeComponents that are modified in any undo/redo operation that is being applied currently */
 	static uint32 UndoRedoModifiedComponentCount;
-	static TArray<ULandscapeComponent*> UndoRedoModifiedComponents;
+	static TMap<ULandscapeComponent*, uint32> UndoRedoModifiedComponents;
 #endif // WITH_EDITOR
 };

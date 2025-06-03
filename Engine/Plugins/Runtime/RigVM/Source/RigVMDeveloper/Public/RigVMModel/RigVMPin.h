@@ -11,6 +11,7 @@
 #include "RigVMCompiler/RigVMASTProxy.h"
 #include "UObject/StructOnScope.h"
 #include <RigVMCore/RigVMTrait.h>
+#include "RigVMModelCachedValue.h"
 #include "RigVMPin.generated.h"
 
 class URigVMGraph;
@@ -20,7 +21,7 @@ class URigVMPin;
 class URigVMLink;
 class URigVMVariableNode;
 
-extern RIGVMDEVELOPER_API TAutoConsoleVariable<bool> CVarRigVMEnablePinDefaultTypes;
+extern RIGVMDEVELOPER_API TAutoConsoleVariable<bool> CVarRigVMEnablePinOverrides;
 
 /**
  * The Injected Info is used for injecting a node on a pin.
@@ -308,6 +309,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = RigVMPin)
 	FString GetOriginalDefaultValue() const;
+
+	UFUNCTION(BlueprintCallable, Category = RigVMPin)
+	bool HasOriginalDefaultValue() const;
 	
 	// Returns the default value of the Pin as a string.
 	// Note that this value is computed based on the Pin's
@@ -328,8 +332,13 @@ public:
 	bool IsValidDefaultValue(const FString& InDefaultValue) const;
 
 	// Returns true if the default value was ever changed by the user
+	UE_DEPRECATED(5.6, "Please use URigVMPin::HasDefaultValueOverride()")
 	UFUNCTION(BlueprintPure, Category = RigVMPin)
 	bool HasUserProvidedDefaultValue() const;
+
+	// Returns true if the default value was ever changed by the user
+    UFUNCTION(BlueprintPure, Category = RigVMPin)
+	bool HasDefaultValueOverride() const;
 
 	// Returns true if the pin can / may provide a default value 
 	UFUNCTION(BlueprintPure, Category = RigVMPin)
@@ -364,6 +373,10 @@ public:
 	// or nullptr otherwise.
 	UFUNCTION(BlueprintCallable, Category = RigVMPin)
 	UScriptStruct* GetScriptStruct() const;
+
+	// Returns the parent struct of the data type of the Pin
+	UFUNCTION(BlueprintCallable, Category = RigVMPin)
+	UScriptStruct* GetParentScriptStruct(const URigVMUnitNode* FallbackNode) const;
 
 	// Returns the enum of the data type of the Pin,
 	// or nullptr otherwise.
@@ -523,26 +536,20 @@ public:
 	// Returns the struct of the trait backing up this pin
 	UScriptStruct* GetTraitScriptStruct() const;
 
+	const uint32& GetNodeCachedValueVersion() const;
+	const uint32& GetCachedValueVersion() const;
+
 private:
 
 	void UpdateTypeInformationIfRequired() const;
 	void SetNameFromIndex();
 	void SetDisplayName(const FName& InDisplayName);
+	void IncrementVersion(bool bAffectParentPin = true, bool bAffectSubPins = true);
 
 	void GetExposedPinChainImpl(TArray<const URigVMPin*>& OutExposedPins, TArray<const URigVMPin*>& VisitedPins) const;
 
 	UPROPERTY()
 	FName DisplayName;
-
-#if UE_BUILD_DEBUG
-	
-	// A cache for the pin path for debugging purposes.
-	// When looking at a debug symbol of a pin it is difficult
-	// To grasp where the pin is stored etc.
-	// With this member you can see the full pin path during a debugging session
-	mutable FString CachedPinPath;
-
-#endif
 
 	// if new members are added to the pin in the future 
 	// it is important to search for all existing usages of all members
@@ -608,8 +615,22 @@ private:
 	FString BoundVariablePath_DEPRECATED;
 #endif
 
+	uint32 PinVersion;
+	mutable uint32 CombinedPinVersion;
+	
 	mutable FString LastKnownCPPType;
 	mutable TRigVMTypeIndex LastKnownTypeIndex;
+	mutable TRigVMModelCachedValue<URigVMPin, bool> CachedIsStringType;
+	mutable TRigVMModelCachedValue<URigVMPin, FString> CachedDefaultValue;
+	mutable TRigVMModelCachedValue<URigVMPin, FString> CachedAdaptedDefaultValue;
+	mutable TRigVMModelCachedValue<URigVMPin, uint32> CachedCPPTypeObjectHash;
+	mutable TRigVMModelCachedValue<URigVMPin, bool> CachedShowInDetailsPanelOnly;
+	mutable TRigVMModelCachedValue<URigVMPin, FString> CachedPinPath;
+	mutable TRigVMModelCachedValue<URigVMPin, FString> CachedPinPathWithNodePath;
+	mutable TRigVMModelCachedValue<URigVMPin, FString> CachedPinCategory;
+	mutable TRigVMModelCachedValue<URigVMPin, FName> CachedDisplayName;
+	mutable TRigVMModelCachedValue<URigVMPin, bool> CachedDefaultValueOverride;
+	mutable TRigVMModelCachedValue<URigVMPin, bool> CachedHasOriginalDefaultValue;
 
 	static const inline TCHAR* OrphanPinPrefix = TEXT("Orphan::");
 
@@ -621,6 +642,7 @@ private:
 	friend struct FRigVMSetPinDisplayNameAction;
 	friend struct FRigVMSetPinCategoryAction;
 	friend class URigVMLibraryNode;
+	friend class URigVMEdGraphNode;
 };
 
 class RIGVMDEVELOPER_API FRigVMPinDefaultValueImportErrorContext : public FOutputDevice

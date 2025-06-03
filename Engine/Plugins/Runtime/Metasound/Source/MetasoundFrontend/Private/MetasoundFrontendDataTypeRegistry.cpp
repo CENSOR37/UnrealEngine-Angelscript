@@ -4,6 +4,7 @@
 #include "MetasoundLiteral.h"
 #include "MetasoundTrace.h"
 #include "Misc/ScopeLock.h"
+#include "Misc/App.h"
 
 namespace Metasound
 {
@@ -110,7 +111,7 @@ namespace Metasound
 			}
 
 			// Base class for INodeRegistryEntrys that come from an IDataTypeRegistryEntry
-			class FDataTypeNodeRegistryEntry : public INodeRegistryEntry
+			class FDataTypeNodeRegistryEntry : public INodeClassRegistryEntry
 			{
 			public:
 				FDataTypeNodeRegistryEntry() = default;
@@ -126,34 +127,24 @@ namespace Metasound
 				{
 					return nullptr;
 				}
-
-				virtual TUniquePtr<INode> CreateNode(FDefaultLiteralNodeConstructorParams&& InParams) const override
-				{
-					return nullptr;
-				}
-
-				virtual TUniquePtr<INode> CreateNode(FDefaultNamedVertexNodeConstructorParams&&) const override
-				{
-					return nullptr;
-				}
-
-				virtual TUniquePtr<INode> CreateNode(FDefaultNamedVertexWithLiteralNodeConstructorParams&& InParams) const override
-				{
-					return nullptr;
-				}
-
+		
 				virtual const TSet<FMetasoundFrontendVersion>* GetImplementedInterfaces() const override
 				{
 					return nullptr;
 				}
 
-				virtual bool IsNative() const override
+				virtual FVertexInterface GetDefaultVertexInterface() const override
 				{
-					return true;
+					return FVertexInterface();
+				}
+
+				virtual TInstancedStruct<FMetaSoundFrontendNodeConfiguration> CreateFrontendNodeConfiguration() const override
+				{
+					// By default, data type related nodes do not offer any extensions. 
+					return TInstancedStruct<FMetaSoundFrontendNodeConfiguration>();
 				}
 
 			protected:
-
 				void UpdateNodeClassInfo(const FMetasoundFrontendClass& InClass)
 				{
 					ClassInfo = FNodeClassInfo(InClass.Metadata);
@@ -183,6 +174,14 @@ namespace Metasound
 					return DataTypeEntry->GetFrontendInputClass();
 				}
 
+				using FDataTypeNodeRegistryEntry::CreateNode;
+
+				virtual TUniquePtr<INode> CreateNode(FNodeData InNodeData) const override
+				{
+					return DataTypeEntry->CreateInputNode(MoveTemp(InNodeData));
+				}
+
+				UE_DEPRECATED(5.6, "Node classes should be constructed with FNodeData")
 				virtual TUniquePtr<INode> CreateNode(FDefaultNamedVertexWithLiteralNodeConstructorParams&& InParams) const override
 				{
 					FInputNodeConstructorParams InputParams;
@@ -191,12 +190,19 @@ namespace Metasound
 					InputParams.NodeName = InParams.NodeName;
 					InputParams.VertexName = InParams.VertexName;
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return DataTypeEntry->CreateInputNode(MoveTemp(InputParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 
-				virtual TUniquePtr<INodeRegistryEntry> Clone() const override
+				virtual FVertexInterface GetDefaultVertexInterface() const override
 				{
-					return MakeUnique<FInputNodeRegistryEntry>(DataTypeEntry);
+					TSharedPtr<const FNodeClassMetadata> NodeClassMetadata = DataTypeEntry->GetInputClassMetadata();
+					if (ensure(NodeClassMetadata))
+					{
+						return NodeClassMetadata->DefaultInterface;
+					}
+					return FVertexInterface();
 				}
 
 			private:
@@ -223,6 +229,14 @@ namespace Metasound
 					return DataTypeEntry->GetFrontendConstructorInputClass();
 				}
 
+				using FDataTypeNodeRegistryEntry::CreateNode;
+
+				virtual TUniquePtr<INode> CreateNode(FNodeData InNodeData) const override
+				{
+					return DataTypeEntry->CreateConstructorInputNode(MoveTemp(InNodeData));
+				}
+
+				UE_DEPRECATED(5.6, "Node classes should be constructed with FNodeData")
 				virtual TUniquePtr<INode> CreateNode(FDefaultNamedVertexWithLiteralNodeConstructorParams&& InParams) const override
 				{
 					FInputNodeConstructorParams InputParams;
@@ -231,12 +245,19 @@ namespace Metasound
 					InputParams.NodeName = InParams.NodeName;
 					InputParams.VertexName = InParams.VertexName;
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return DataTypeEntry->CreateConstructorInputNode(MoveTemp(InputParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 
-				virtual TUniquePtr<INodeRegistryEntry> Clone() const override
+				virtual FVertexInterface GetDefaultVertexInterface() const override
 				{
-					return MakeUnique<FConstructorInputNodeRegistryEntry>(DataTypeEntry);
+					TSharedPtr<const FNodeClassMetadata> NodeClassMetadata = DataTypeEntry->GetConstructorInputClassMetadata();
+					if (ensure(NodeClassMetadata))
+					{
+						return NodeClassMetadata->DefaultInterface;
+					}
+					return FVertexInterface();
 				}
 
 			private:
@@ -263,14 +284,21 @@ namespace Metasound
 					return DataTypeEntry->GetFrontendOutputClass();
 				}
 
-				virtual TUniquePtr<INode> CreateNode(FDefaultNamedVertexNodeConstructorParams&& InParams) const override
+				using FDataTypeNodeRegistryEntry::CreateNode;
+
+				virtual TUniquePtr<INode> CreateNode(FNodeData InNodeData) const override
 				{
-					return DataTypeEntry->CreateOutputNode(MoveTemp(InParams));
+					return DataTypeEntry->CreateOutputNode(MoveTemp(InNodeData));
 				}
 
-				virtual TUniquePtr<INodeRegistryEntry> Clone() const override
+				virtual FVertexInterface GetDefaultVertexInterface() const override
 				{
-					return MakeUnique<FOutputNodeRegistryEntry>(DataTypeEntry);
+					TSharedPtr<const FNodeClassMetadata> NodeClassMetadata = DataTypeEntry->GetOutputClassMetadata();
+					if (ensure(NodeClassMetadata))
+					{
+						return NodeClassMetadata->DefaultInterface;
+					}
+					return FVertexInterface();
 				}
 
 			private:
@@ -297,14 +325,21 @@ namespace Metasound
 					return DataTypeEntry->GetFrontendConstructorOutputClass();
 				}
 
-				virtual TUniquePtr<INode> CreateNode(FDefaultNamedVertexNodeConstructorParams&& InParams) const override
+				using FDataTypeNodeRegistryEntry::CreateNode;
+
+				virtual TUniquePtr<INode> CreateNode(FNodeData InNodeData) const override
 				{
-					return DataTypeEntry->CreateConstructorOutputNode(MoveTemp(InParams));
+					return DataTypeEntry->CreateConstructorOutputNode(MoveTemp(InNodeData));
 				}
 
-				virtual TUniquePtr<INodeRegistryEntry> Clone() const override
+				virtual FVertexInterface GetDefaultVertexInterface() const override
 				{
-					return MakeUnique<FConstructorOutputNodeRegistryEntry>(DataTypeEntry);
+					TSharedPtr<const FNodeClassMetadata> NodeClassMetadata = DataTypeEntry->GetConstructorOutputClassMetadata();
+					if (ensure(NodeClassMetadata))
+					{
+						return NodeClassMetadata->DefaultInterface;
+					}
+					return FVertexInterface();
 				}
 
 			private:
@@ -332,14 +367,22 @@ namespace Metasound
 					return DataTypeEntry->GetFrontendLiteralClass();
 				}
 
-				virtual TUniquePtr<INode> CreateNode(FDefaultLiteralNodeConstructorParams&& InParams) const override
+				using FDataTypeNodeRegistryEntry::CreateNode;
+
+				virtual TUniquePtr<INode> CreateNode(FNodeData) const override
 				{
-					return DataTypeEntry->CreateLiteralNode(MoveTemp(InParams));
+					// FLiteral node should not be used.  Also cannot create it
+					// with the data in FNodeData because it's missing the default
+					// literal.
+					return nullptr;
 				}
 
-				virtual TUniquePtr<INodeRegistryEntry> Clone() const override
+				UE_DEPRECATED(5.6, "Literal nodes should no longer be created from the registry")
+				virtual TUniquePtr<INode> CreateNode(FDefaultLiteralNodeConstructorParams&& InParams) const override
 				{
-					return MakeUnique<FLiteralNodeRegistryEntry>(DataTypeEntry);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS	
+					return DataTypeEntry->CreateLiteralNode(MoveTemp(InParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS	
 				}
 
 			private:
@@ -367,14 +410,31 @@ namespace Metasound
 					return DataTypeEntry->GetFrontendVariableClass();
 				}
 
-				virtual TUniquePtr<INode> CreateNode(FDefaultLiteralNodeConstructorParams&& InParams) const override
+				using FDataTypeNodeRegistryEntry::CreateNode;
+
+				virtual TUniquePtr<INode> CreateNode(FNodeData) const override
 				{
-					return DataTypeEntry->CreateVariableNode(MoveTemp(InParams));
+					// Cannot create variable node with FNodeData because it's missing
+					// the default literal.
+					return nullptr;
 				}
 
-				virtual TUniquePtr<INodeRegistryEntry> Clone() const override
+				UE_DEPRECATED(5.6, "Node classes should be constructed from the data type registry") 
+				virtual TUniquePtr<INode> CreateNode(FDefaultLiteralNodeConstructorParams&& InParams) const override
 				{
-					return MakeUnique<FVariableNodeRegistryEntry>(DataTypeEntry);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+					return DataTypeEntry->CreateVariableNode(MoveTemp(InParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				}
+
+				virtual FVertexInterface GetDefaultVertexInterface() const override
+				{
+					TSharedPtr<const FNodeClassMetadata> NodeClassMetadata = DataTypeEntry->GetVariableClassMetadata();
+					if (ensure(NodeClassMetadata))
+					{
+						return NodeClassMetadata->DefaultInterface;
+					}
+					return FVertexInterface();
 				}
 
 			private:
@@ -403,12 +463,24 @@ namespace Metasound
 
 				virtual TUniquePtr<INode> CreateNode(const FNodeInitData& InParams) const override
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return DataTypeEntry->CreateVariableMutatorNode(InParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 
-				virtual TUniquePtr<INodeRegistryEntry> Clone() const override
+				virtual TUniquePtr<INode> CreateNode(FNodeData InNodeData) const override
 				{
-					return MakeUnique<FVariableMutatorNodeRegistryEntry>(DataTypeEntry);
+					return DataTypeEntry->CreateVariableMutatorNode(MoveTemp(InNodeData));
+				}
+
+				virtual FVertexInterface GetDefaultVertexInterface() const override
+				{
+					TSharedPtr<const FNodeClassMetadata> NodeClassMetadata = DataTypeEntry->GetVariableMutatorClassMetadata();
+					if (ensure(NodeClassMetadata))
+					{
+						return NodeClassMetadata->DefaultInterface;
+					}
+					return FVertexInterface();
 				}
 
 			private:
@@ -437,12 +509,24 @@ namespace Metasound
 
 				virtual TUniquePtr<INode> CreateNode(const FNodeInitData& InParams) const override
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return DataTypeEntry->CreateVariableAccessorNode(InParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 
-				virtual TUniquePtr<INodeRegistryEntry> Clone() const override
+				virtual TUniquePtr<INode> CreateNode(FNodeData InNodeData) const override
 				{
-					return MakeUnique<FVariableAccessorNodeRegistryEntry>(DataTypeEntry);
+					return DataTypeEntry->CreateVariableAccessorNode(MoveTemp(InNodeData));
+				}
+
+				virtual FVertexInterface GetDefaultVertexInterface() const override
+				{
+					TSharedPtr<const FNodeClassMetadata> NodeClassMetadata = DataTypeEntry->GetVariableAccessorClassMetadata();
+					if (ensure(NodeClassMetadata))
+					{
+						return NodeClassMetadata->DefaultInterface;
+					}
+					return FVertexInterface();
 				}
 
 			private:
@@ -471,12 +555,24 @@ namespace Metasound
 
 				virtual TUniquePtr<INode> CreateNode(const FNodeInitData& InParams) const override
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return DataTypeEntry->CreateVariableDeferredAccessorNode(InParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 
-				virtual TUniquePtr<INodeRegistryEntry> Clone() const override
+				virtual TUniquePtr<INode> CreateNode(FNodeData InNodeData) const override
 				{
-					return MakeUnique<FVariableDeferredAccessorNodeRegistryEntry>(DataTypeEntry);
+					return DataTypeEntry->CreateVariableDeferredAccessorNode(MoveTemp(InNodeData));
+				}
+
+				virtual FVertexInterface GetDefaultVertexInterface() const override
+				{
+					TSharedPtr<const FNodeClassMetadata> NodeClassMetadata = DataTypeEntry->GetVariableDeferredAccessorClassMetadata();
+					if (ensure(NodeClassMetadata))
+					{
+						return NodeClassMetadata->DefaultInterface;
+					}
+					return FVertexInterface();
 				}
 
 			private:
@@ -541,18 +637,53 @@ namespace Metasound
 				virtual bool GetFrontendVariableMutatorClass(const FName& InDataType, FMetasoundFrontendClass& OutClass) const override;
 				virtual bool GetFrontendVariableAccessorClass(const FName& InDataType, FMetasoundFrontendClass& OutClass) const override;
 				virtual bool GetFrontendVariableDeferredAccessorClass(const FName& InDataType, FMetasoundFrontendClass& OutClass) const override;
+				virtual TSharedPtr<const FNodeClassMetadata> GetInputClassMetadata(const FName& InDataType) const override;
+				virtual TSharedPtr<const FNodeClassMetadata> GetConstructorInputClassMetadata(const FName& InDataType) const override;
+				virtual TSharedPtr<const FNodeClassMetadata> GetOutputClassMetadata(const FName& InDataType) const override;
+				virtual TSharedPtr<const FNodeClassMetadata> GetConstructorOutputClassMetadata(const FName& InDataType) const override;
+				virtual TSharedPtr<const FNodeClassMetadata> GetVariableClassMetadata(const FName& InDataType) const override;
+				virtual TSharedPtr<const FNodeClassMetadata> GetVariableMutatorClassMetadata(const FName& InDataType) const override;
+				virtual TSharedPtr<const FNodeClassMetadata> GetVariableAccessorClassMetadata(const FName& InDataType) const override;
+				virtual TSharedPtr<const FNodeClassMetadata> GetVariableDeferredAccessorClassMetadata(const FName& InDataType) const override;
 
 				// Create a new instance of a C++ implemented node from the registry.
+				UE_DEPRECATED(5.6, "Create input nodes with FNodeData")
 				virtual TUniquePtr<INode> CreateInputNode(const FName& InInputType, FInputNodeConstructorParams&& InParams) const override;
+				virtual TUniquePtr<INode> CreateInputNode(const FName& InInputType, FNodeData InNodeData) const override;
+
+				UE_DEPRECATED(5.6, "Create constructor input nodes with FNodeData")
 				virtual TUniquePtr<INode> CreateConstructorInputNode(const FName& InInputType, FInputNodeConstructorParams&& InParams) const override;
+				virtual TUniquePtr<INode> CreateConstructorInputNode(const FName& InInputType, FNodeData InNodeData) const override;
+
+				UE_DEPRECATED(5.6, "Direct creation of literal nodes will no longer be supported")
 				virtual TUniquePtr<INode> CreateLiteralNode(const FName& InLiteralType, FLiteralNodeConstructorParams&& InParams) const override;
-				virtual TUniquePtr<INode> CreateOutputNode(const FName& InOutputType, FOutputNodeConstructorParams&& InParams) const override;
-				virtual TUniquePtr<INode> CreateConstructorOutputNode(const FName& InOutputType, FOutputNodeConstructorParams&& InParams) const override;
-				virtual TUniquePtr<INode> CreateReceiveNode(const FName& InOutputType, const FNodeInitData& InParams) const override;
+
+				UE_DEPRECATED(5.6, "Create output nodes with FNodeData")
+				virtual TUniquePtr<INode> CreateOutputNode(const FName& InDataTypeName, FOutputNodeConstructorParams&& InParams) const override;
+				virtual TUniquePtr<INode> CreateOutputNode(const FName& InDataTypeName, FNodeData InNodeData) const override;
+
+				UE_DEPRECATED(5.6, "Create output nodes with FNodeData")
+				virtual TUniquePtr<INode> CreateConstructorOutputNode(const FName& InDataTypeName, FOutputNodeConstructorParams&& InParams) const override;
+				virtual TUniquePtr<INode> CreateConstructorOutputNode(const FName& InDataTypeName, FNodeData InNodeData) const override;
+
+				UE_DEPRECATED(5.6, "Direct creation of receive nodes will no longer be supported")
+				virtual TUniquePtr<INode> CreateReceiveNode(const FName& InDataTypeName, const FNodeInitData& InParams) const override;
+
+				UE_DEPRECATED(5.6, "Create Variable Node with FNodeData")
 				virtual TUniquePtr<INode> CreateVariableNode(const FName& InDataType, FVariableNodeConstructorParams&&) const override;
+				virtual TUniquePtr<INode> CreateVariableNode(const FName& InDataType, FLiteral InLiteral, FNodeData InNodeData) const override;
+
+				UE_DEPRECATED(5.6, "Create variable mutator nodes with FNodeData")
 				virtual TUniquePtr<INode> CreateVariableMutatorNode(const FName& InDataType, const FNodeInitData&) const override;
+				virtual TUniquePtr<INode> CreateVariableMutatorNode(const FName& InDataType, FNodeData InNodeData) const override;
+
+				UE_DEPRECATED(5.6, "Create variable accessor nodes with FNodeData")
 				virtual TUniquePtr<INode> CreateVariableAccessorNode(const FName& InDataType, const FNodeInitData&) const override;
+				virtual TUniquePtr<INode> CreateVariableAccessorNode(const FName& InDataType, FNodeData InNodeData) const override;
+
+				UE_DEPRECATED(5.6, "Create variable deferred accessor nodes with FNodeData")
 				virtual TUniquePtr<INode> CreateVariableDeferredAccessorNode(const FName& InDataType, const FNodeInitData&) const override;
+				virtual TUniquePtr<INode> CreateVariableDeferredAccessorNode(const FName& InDataType, FNodeData InNodeData) const override;
 
 			private:
 
@@ -868,7 +999,7 @@ namespace Metasound
 					}
 					else
 					{
-						if (InObject)
+						if (InObject && FApp::CanEverRenderAudio())
 						{
 							UE_LOG(LogMetaSound, Error, TEXT("Failed to create a valid proxy from UObject '%s'."), *InObject->GetName());
 						}
@@ -971,7 +1102,7 @@ namespace Metasound
 				{
 					TSharedPtr<Audio::IProxyData> ProxyPtr = CreateProxyFromUObject(ElementDataType, InObject);
 					ProxyPtr = ElementEntry->CreateProxy(InObject);
-					if (!ProxyPtr && InObject)
+					if (!ProxyPtr && InObject && FApp::CanEverRenderAudio())
 					{
 						UE_LOG(LogMetaSound, Error, TEXT("Failed to create a valid proxy from UObject '%s'."), *InObject->GetName());
 					}
@@ -1112,11 +1243,95 @@ namespace Metasound
 				return false;
 			}
 
+			TSharedPtr<const FNodeClassMetadata> FDataTypeRegistry::GetInputClassMetadata(const FName& InDataType) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->GetInputClassMetadata();
+				}
+				return nullptr;
+			}
+
+			TSharedPtr<const FNodeClassMetadata> FDataTypeRegistry::GetConstructorInputClassMetadata(const FName& InDataType) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->GetConstructorInputClassMetadata();
+				}
+				return nullptr;
+			}
+
+			TSharedPtr<const FNodeClassMetadata> FDataTypeRegistry::GetOutputClassMetadata(const FName& InDataType) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->GetOutputClassMetadata();
+				}
+				return nullptr;
+			}
+
+			TSharedPtr<const FNodeClassMetadata> FDataTypeRegistry::GetConstructorOutputClassMetadata(const FName& InDataType) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->GetConstructorOutputClassMetadata();
+				}
+				return nullptr;
+			}
+
+			TSharedPtr<const FNodeClassMetadata> FDataTypeRegistry::GetVariableClassMetadata(const FName& InDataType) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->GetVariableClassMetadata();
+				}
+				return nullptr;
+			}
+
+			TSharedPtr<const FNodeClassMetadata> FDataTypeRegistry::GetVariableMutatorClassMetadata(const FName& InDataType) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->GetVariableMutatorClassMetadata();
+				}
+				return nullptr;
+			}
+
+			TSharedPtr<const FNodeClassMetadata> FDataTypeRegistry::GetVariableAccessorClassMetadata(const FName& InDataType) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->GetVariableAccessorClassMetadata();
+				}
+				return nullptr;
+			}
+
+			TSharedPtr<const FNodeClassMetadata> FDataTypeRegistry::GetVariableDeferredAccessorClassMetadata(const FName& InDataType) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->GetVariableDeferredAccessorClassMetadata();
+				}
+				return nullptr;
+			}
+
+
 			TUniquePtr<INode> FDataTypeRegistry::CreateInputNode(const FName& InDataType, FInputNodeConstructorParams&& InParams) const
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateInputNode(MoveTemp(InParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				}
+				return nullptr;
+			}
+
+			TUniquePtr<INode> FDataTypeRegistry::CreateInputNode(const FName& InDataType, FNodeData InNodeData) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->CreateInputNode(MoveTemp(InNodeData));
 				}
 				return nullptr;
 			}
@@ -1125,7 +1340,18 @@ namespace Metasound
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateConstructorInputNode(MoveTemp(InParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				}
+				return nullptr;
+			}
+
+			TUniquePtr<INode> FDataTypeRegistry::CreateConstructorInputNode(const FName& InDataType, FNodeData InNodeData) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->CreateConstructorInputNode(MoveTemp(InNodeData));
 				}
 				return nullptr;
 			}
@@ -1134,7 +1360,9 @@ namespace Metasound
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateLiteralNode(MoveTemp(InParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 				return nullptr;
 			}
@@ -1143,7 +1371,18 @@ namespace Metasound
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateOutputNode(MoveTemp(InParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				}
+				return nullptr;
+			}
+
+			TUniquePtr<INode> FDataTypeRegistry::CreateOutputNode(const FName& InDataTypeName, FNodeData InNodeData) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataTypeName))
+				{
+					return Entry->CreateOutputNode(MoveTemp(InNodeData));
 				}
 				return nullptr;
 			}
@@ -1152,7 +1391,18 @@ namespace Metasound
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateConstructorOutputNode(MoveTemp(InParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				}
+				return nullptr;
+			}
+
+			TUniquePtr<INode> FDataTypeRegistry::CreateConstructorOutputNode(const FName& InDataTypeName, FNodeData InNodeData) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataTypeName))
+				{
+					return Entry->CreateConstructorOutputNode(MoveTemp(InNodeData));
 				}
 				return nullptr;
 			}
@@ -1161,7 +1411,9 @@ namespace Metasound
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateReceiveNode(InParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 				return nullptr;
 			}
@@ -1170,7 +1422,18 @@ namespace Metasound
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateVariableNode(MoveTemp(InParams));
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				}
+				return nullptr;
+			}
+
+			TUniquePtr<INode> FDataTypeRegistry::CreateVariableNode(const FName& InDataType, FLiteral InLiteral, FNodeData InNodeData) const
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->CreateVariableNode(MoveTemp(InLiteral), MoveTemp(InNodeData));
 				}
 				return nullptr;
 			}
@@ -1179,7 +1442,18 @@ namespace Metasound
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateVariableMutatorNode(InParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				}
+				return nullptr;
+			}
+
+			TUniquePtr<INode> FDataTypeRegistry::CreateVariableMutatorNode(const FName& InDataType, FNodeData InNodeData) const 
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->CreateVariableMutatorNode(MoveTemp(InNodeData));
 				}
 				return nullptr;
 			}
@@ -1188,7 +1462,18 @@ namespace Metasound
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateVariableAccessorNode(InParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				}
+				return nullptr;
+			}
+
+			TUniquePtr<INode> FDataTypeRegistry::CreateVariableAccessorNode(const FName& InDataType, FNodeData InNodeData) const 
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->CreateVariableAccessorNode(MoveTemp(InNodeData));
 				}
 				return nullptr;
 			}
@@ -1197,7 +1482,18 @@ namespace Metasound
 			{
 				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					return Entry->CreateVariableDeferredAccessorNode(InParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				}
+				return nullptr;
+			}
+
+			TUniquePtr<INode> FDataTypeRegistry::CreateVariableDeferredAccessorNode(const FName& InDataType, FNodeData InNodeData) const 
+			{
+				if (const IDataTypeRegistryEntry* Entry = FindDataTypeEntry(InDataType))
+				{
+					return Entry->CreateVariableDeferredAccessorNode(MoveTemp(InNodeData));
 				}
 				return nullptr;
 			}
@@ -1208,9 +1504,13 @@ namespace Metasound
 				{
 					const TSharedRef<IDataTypeRegistryEntry, ESPMode::ThreadSafe>* Entry = RegisteredDataTypes.Find(InDataTypeName);
 
-					if (ensureMsgf(nullptr != Entry, TEXT("Data type not registered [Name:%s]"), *InDataTypeName.ToString()))
+					if (nullptr != Entry)
 					{
 						return &Entry->Get();
+					}
+					else
+					{
+						UE_LOG(LogMetaSound, Error, TEXT("Data type is not registered [Name:%s]"), *InDataTypeName.ToString());
 					}
 				}
 
@@ -1224,9 +1524,9 @@ namespace Metasound
 			return Registry;
 		}
 
-		void CreateDefaults(const FOperatorSettings& InOperatorSettings, FInputVertexInterfaceData& OutVertexData)
+		void CreateDefaultsInternal(const FOperatorSettings& InOperatorSettings, bool bInOverrideExistingData, FInputVertexInterfaceData& OutVertexData)
 		{
-			using namespace MetasoundVertexDataPrivate;
+			using namespace VertexDataPrivate;
 
 			auto VertexAccessTypeToDataReferenceAccessType = [](EVertexAccessType InVertexAccessType) -> EDataReferenceAccessType
 			{
@@ -1245,6 +1545,12 @@ namespace Metasound
 
 			for (const FInputBinding& Binding : OutVertexData)
 			{
+				if (!bInOverrideExistingData && Binding.IsBound())
+				{
+					// Do not create defaults if data is already set. 
+					continue;
+				}
+
 				// Attempt to create default data reference from the literal stored
 				// on the input vertex.
 				const FInputDataVertex& InputVertex = Binding.GetVertex();
@@ -1275,5 +1581,18 @@ namespace Metasound
 				}
 			}
 		}
+
+		void CreateDefaultsIfNotBound(const FOperatorSettings& InOperatorSettings, FInputVertexInterfaceData& OutVertexData)
+		{
+			constexpr bool bOverrideExistingData = false;
+			CreateDefaultsInternal(InOperatorSettings, bOverrideExistingData, OutVertexData);
+		}
+
+		void CreateDefaults(const FOperatorSettings& InOperatorSettings, FInputVertexInterfaceData& OutVertexData)
+		{
+			constexpr bool bOverrideExistingData = true;
+			CreateDefaultsInternal(InOperatorSettings, bOverrideExistingData, OutVertexData);
+		}
+
 	}
 }

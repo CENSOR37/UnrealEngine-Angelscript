@@ -47,7 +47,7 @@ public:
 
 
 	// Which tracks are enabled and will be extracted.
-	TArray<uint64> EnabledTrackIDs;			
+	TArray<uint64> EnabledTrackIDs;
 
 	// The generated MKV asset
 	TSharedPtrTS<ITimelineMediaAsset> MediaAsset;
@@ -66,7 +66,7 @@ public:
 	int64 TimestampSequenceIndex = 0;
 
 	// Type of the stream for which the request was generated
-	EStreamType PrimaryStreamType = EStreamType::Unsupported;			
+	EStreamType PrimaryStreamType = EStreamType::Unsupported;
 	// Where to start in the file
 	int64 FileStartOffset = -1;
 	// Where to end in the file (for HTTP range GET requests)
@@ -86,8 +86,6 @@ public:
 	int32 NumOverallRetries = 0;
 
 	int32 Bitrate = 0;
-	// true if this segment continues where the previous left off and no sync samples should be expected.
-	bool bIsContinuationSegment = false;
 	// true if this segment is the first to start with or the first after a seek.
 	bool bIsFirstSegment = false;
 	// true if this segment is the last.
@@ -141,7 +139,6 @@ private:
 		AllReachedEOS,
 	};
 	EEmitResult EmitSamples(EEmitType InEmitType, const TSharedPtrTS<FStreamSegmentRequestMKV>& InRequest);
-	void UpdateAUDropState(FAccessUnit* InAU, const TSharedPtrTS<FStreamSegmentRequestMKV>& InRequest);
 
 	bool HasBeenAborted() const;
 	bool HasErrored() const;
@@ -271,7 +268,7 @@ private:
 	TSharedPtrTS<IElectraHttpManager::FRequest> HTTPRequest;
 	FMediaEvent WorkSignal;
 	FReadBuffer ReadBuffer;
-	FMediaCriticalSection MetricUpdateLock;
+	FCriticalSection MetricUpdateLock;
 	TMap<uint64, FSelectedTrackData> ActiveTrackMap;
 	static uint32 UniqueDownloadID;
 };

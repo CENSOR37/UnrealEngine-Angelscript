@@ -5,6 +5,7 @@
 #include "USDMemory.h"
 #include "USDStageActor.h"
 
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/World.h"
 
 UUsdPrimTwin& UUsdPrimTwin::AddChild(const FString& InPrimPath)
@@ -105,6 +106,22 @@ void UUsdPrimTwin::Clear()
 			AttachChild->Modify();
 		}
 
+		// When we translate point instancers we secretly add more ISM components for each prototype.
+		// If we're destroying the scene component for the PointInstancer, we should destroy the ISMs too.
+		if (SceneComponent->ComponentTags.Contains(UnrealIdentifiers::PointInstancerTag))
+		{
+			// Copy the array here as DestroyComponent will change the container directly
+			TArray<TObjectPtr<USceneComponent>> AttachChildren = SceneComponent->GetAttachChildren();
+			for (USceneComponent* AttachChild : AttachChildren)
+			{
+				if (UInstancedStaticMeshComponent* ISM = Cast<UInstancedStaticMeshComponent>(AttachChild))
+				{
+					ISM->Modify();
+					ISM->DestroyComponent();
+				}
+			}
+		}
+
 		SceneComponent->Modify();
 		SceneComponent->DestroyComponent();
 		SceneComponent = nullptr;
@@ -177,4 +194,19 @@ USceneComponent* UUsdPrimTwin::GetSceneComponent() const
 	}
 
 	return nullptr;
+}
+
+void UUsdPrimTwin::Serialize(FArchive& Ar)
+{
+	Super::Serialize(Ar);
+
+	// Keep properties transient as we never want them to be saved to disk, but we need to
+	// duplicate them here so that whenever we duplicate the root twin we also bring our
+	// prim twin hierarchy with it (happens when going into PIE, or when calling DuplicateObject inside
+	// AUsdStageActor::OnObjectsReplaced)
+	if (Ar.GetPortFlags() & PPF_Duplicate)
+	{
+		Ar << Children;
+		Ar << Parent;
+	}
 }

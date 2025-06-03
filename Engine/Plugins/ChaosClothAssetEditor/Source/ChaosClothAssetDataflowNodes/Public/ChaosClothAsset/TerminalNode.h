@@ -50,7 +50,7 @@ public:
 private:
 	//~ Begin FDataflowNode interface
 	virtual void SetAssetValue(TObjectPtr<UObject> Asset, UE::Dataflow::FContext& Context) const override;
-	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override {}
+	virtual void Evaluate(UE::Dataflow::FContext& Context) const override {}
 	virtual TArray<UE::Dataflow::FPin> AddPins() override;
 	virtual bool CanAddPin() const override { return true; }
 	virtual bool CanRemovePin() const override { return CollectionLods.Num() > NumInitialCollectionLods; }
@@ -59,7 +59,7 @@ private:
 	virtual void PostSerialize(const FArchive& Ar) override;
 	//~ End FDataflowNode interface
 
-	TArray<TSharedRef<FManagedArrayCollection>> GetCleanedCollectionLodValues(UE::Dataflow::FContext& Context) const;
+	TArray<TSharedRef<const FManagedArrayCollection>> GetCleanedCollectionLodValues(UE::Dataflow::FContext& Context) const;
 	UE::Dataflow::TConnectionReference<FManagedArrayCollection> GetConnectionReference(int32 Index) const;
 
 	UPROPERTY()
@@ -133,7 +133,7 @@ private:
 	//~ End FDataflowNode interface
 
 	TArray<const FManagedArrayCollection*> GetCollectionLods() const;
-	TArray<TSharedRef<FManagedArrayCollection>> GetCleanedCollectionLodValues(UE::Dataflow::FContext& Context) const;
+	TArray<TSharedRef<const FManagedArrayCollection>> GetCleanedCollectionLodValues(UE::Dataflow::FContext& Context) const;
 	const FManagedArrayCollection* GetCollectionLod(int32 LodIndex) const;
 
 	UPROPERTY()

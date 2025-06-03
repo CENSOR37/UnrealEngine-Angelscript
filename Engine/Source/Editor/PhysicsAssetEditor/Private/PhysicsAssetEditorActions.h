@@ -27,7 +27,13 @@ public:
 	/** See tooltips in cpp for documentation */
 	
 	TSharedPtr<FUICommandInfo> RegenerateBodies;
-	TSharedPtr<FUICommandInfo> AddBodies;
+	TSharedPtr<FUICommandInfo> CreateBodies;
+	TSharedPtr<FUICommandInfo> CreateBodyWithSphere;
+	TSharedPtr<FUICommandInfo> CreateBodyWithSphyl;
+	TSharedPtr<FUICommandInfo> CreateBodyWithBox;
+	TSharedPtr<FUICommandInfo> CreateBodyWithTaperedCapsule;
+	TSharedPtr<FUICommandInfo> CreateBodyShouldCreateConstraints;
+	TSharedPtr<FUICommandInfo> CreateOrRegenerateBodies;
 	TSharedPtr<FUICommandInfo> ApplyPhysicalMaterial;
 	TSharedPtr<FUICommandInfo> Snap;
 	TSharedPtr<FUICommandInfo> CopyBodies;
@@ -71,8 +77,10 @@ public:
 	TSharedPtr<FUICommandInfo> RenderOnlySelectedSolid;
 	TSharedPtr<FUICommandInfo> HideSimulatedBodies;
 	TSharedPtr<FUICommandInfo> HideKinematicBodies;
+	TSharedPtr<FUICommandInfo> HighlightOverlappingBodies;
 	TSharedPtr<FUICommandInfo> DrawBodyMass;
 	TSharedPtr<FUICommandInfo> DrawCenterOfMass;
+	TSharedPtr<FUICommandInfo> HideCenterOfMassForKinematicBodies;
 	TSharedPtr<FUICommandInfo> RenderOnlySelectedBodyCoMs;
 	TSharedPtr<FUICommandInfo> RenderOnlySelectedConstraints;
 	TSharedPtr<FUICommandInfo> DrawConstraintsAsPoints;
@@ -124,6 +132,8 @@ public:
 	TSharedPtr<FUICommandInfo> SelectShapesPhysicsOnly;
 	TSharedPtr<FUICommandInfo> SelectShapesQueryAndProbe;
 	TSharedPtr<FUICommandInfo> SelectShapesProbeOnly;
+	TSharedPtr<FUICommandInfo> ImportMLLevelSet; 
+	TSharedPtr<FUICommandInfo> GenerateSkinnedTriangleMesh;
 	TSharedPtr<FUICommandInfo> SelectAllConstraints;
 	TSharedPtr<FUICommandInfo> ToggleSelectionType;
 	TSharedPtr<FUICommandInfo> ToggleSelectionTypeWithUserConstraints;
@@ -154,6 +164,8 @@ public:
 	TSharedPtr<FUICommandInfo> ShowKinematicBodies;
 	TSharedPtr<FUICommandInfo> ShowConstraints;
 	TSharedPtr<FUICommandInfo> ShowConstraintsOnParentBodies;
+	TSharedPtr<FUICommandInfo> ShowCrossConstraints;
+	TSharedPtr<FUICommandInfo> ShowParentChildConstraints;
 	TSharedPtr<FUICommandInfo> ShowPrimitives;
 
 	/** Hotkey only commands */

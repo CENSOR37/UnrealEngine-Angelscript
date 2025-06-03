@@ -15,6 +15,7 @@
 #include "Misc/MessageDialog.h"
 #include "PropertyPath.h"
 #include "RCPanelWidgetRegistry.h"
+#include "RCUIHelpers.h"
 #include "RemoteControlPanelStyle.h"
 #include "RemoteControlPreset.h"
 #include "RemoteControlSettings.h"
@@ -42,8 +43,6 @@
 #define LOCTEXT_NAMESPACE "RemoteControlPanelEntitiesList"
 
 TSet<FName> SRCPanelExposedEntitiesList::DefaultProtocolColumns = {
-//	RemoteControlPresetColumns::LinkIdentifier,
-	RemoteControlPresetColumns::Mask,
 	RemoteControlPresetColumns::Status,
 	RemoteControlPresetColumns::BindingStatus,
 };
@@ -120,10 +119,6 @@ public:
 			if (InColumnName == RemoteControlPresetColumns::Status || InColumnName == RemoteControlPresetColumns::BindingStatus)
 			{
 				HorizontalAlignment = HAlign_Center;
-			}
-			else if (InColumnName == RemoteControlPresetColumns::Mask)
-			{
-				HorizontalAlignment = HAlign_Left;
 			}
 
 			HorizontalBox->AddSlot()
@@ -244,11 +239,15 @@ private:
 
 void SRCPanelExposedEntitiesList::Construct(const FArguments& InArgs, URemoteControlPreset* InPreset, TWeakPtr<FRCPanelWidgetRegistry> InWidgetRegistry)
 {
+	CommandList = InArgs._CommandList;
+
 	bIsInLiveMode = InArgs._LiveMode;
 	bIsInProtocolsMode = InArgs._ProtocolsMode;
 	Preset = TStrongObjectPtr<URemoteControlPreset>(InPreset);
 	OnEntityListUpdatedDelegate = InArgs._OnEntityListUpdated;
 	WidgetRegistry = MoveTemp(InWidgetRegistry);
+
+	OnActorLabelChangedHandle = FCoreDelegates::OnActorLabelChanged.AddSP(this, &SRCPanelExposedEntitiesList::OnActorLabelChanged);
 
 	WidgetRegistry.Pin()->OnObjectRefreshed().AddSP(this, &SRCPanelExposedEntitiesList::OnWidgetRegistryRefreshed);
 
@@ -574,6 +573,9 @@ SRCPanelExposedEntitiesList::~SRCPanelExposedEntitiesList()
 	UnregisterEvents();
 
 	StoreListSettings();
+
+	FCoreDelegates::OnActorLabelChanged.Remove(OnActorLabelChangedHandle);
+	OnActorLabelChangedHandle.Reset();
 }
 
 void SRCPanelExposedEntitiesList::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
@@ -893,8 +895,8 @@ void SRCPanelExposedEntitiesList::StoreListSettings()
 	}
 	else
 	{
-		CurrentGroupType = DefaultSettings.FieldGroupType;
-		CurrentGroupSortType = DefaultSettings.FieldGroupOrder;
+		DefaultSettings.FieldGroupType = CurrentGroupType;
+		DefaultSettings.FieldGroupOrder = CurrentGroupSortType;
 	}
 }
 
@@ -985,6 +987,14 @@ void SRCPanelExposedEntitiesList::OnObjectPropertyChange(UObject* InObject, FPro
 	FieldsListView->RequestListRefresh();
 }
 
+void SRCPanelExposedEntitiesList::OnActorLabelChanged(AActor* InActor)
+{
+	if (CachedEntityOwners.Contains(InActor))
+	{
+		Refresh();
+	}
+}
+
 void SRCPanelExposedEntitiesList::Refresh()
 {
 	bRefreshRequested = true;
@@ -1046,17 +1056,27 @@ void SRCPanelExposedEntitiesList::GenerateListWidgets()
 
 	TArray<FGuid> OrderMap = Preset->Layout.GetDefaultGroupOrder();
 	FieldWidgetMap.Reset();
+	CachedEntityOwners.Reset();
 
-	for (TWeakPtr<FRemoteControlEntity> WeakEntity : Preset->GetExposedEntities())
+	TArray<TWeakPtr<FRemoteControlEntity>> ExposedEntities = Preset->GetExposedEntities();
+	CachedEntityOwners.Reserve(ExposedEntities.Num());
+
+	for (TWeakPtr<FRemoteControlEntity> WeakEntity : ExposedEntities)
 	{
 		if (const TSharedPtr<FRemoteControlEntity> Entity = WeakEntity.Pin())
 		{
+			if (const UObject* EntityOwner = UE::RCUIHelpers::GetEntityOwner(Entity))
+			{
+				CachedEntityOwners.Add(EntityOwner);
+			}
+
 			FGenerateWidgetArgs Args;
 			Args.Entity = Entity;
 			Args.Preset = Preset.Get();
 			Args.WidgetRegistry = WidgetRegistry;
 			Args.ColumnSizeData = ColumnSizeData;
 			Args.bIsInLiveMode = bIsInLiveMode;
+			Args.CommandList = CommandList;
 
 			FieldWidgetMap.Add(Entity->GetId(), FRemoteControlUIModule::Get().GenerateEntityWidget(Args));
 		}
@@ -1122,7 +1142,8 @@ void SRCPanelExposedEntitiesList::RefreshGroups()
 			.OnFieldDropEvent(this, &SRCPanelExposedEntitiesList::OnDropOnGroup)
 			.OnGetGroupId(this, &SRCPanelExposedEntitiesList::GetGroupId)
 			.OnDeleteGroup(this, &SRCPanelExposedEntitiesList::OnDeleteGroup)
-			.LiveMode(bIsInLiveMode);
+			.LiveMode(bIsInLiveMode)
+			.CommandList(CommandList);
 		
 		FieldGroups.Add(FieldGroup);
 		FieldGroup->GetNodes().Reserve(RCGroup.GetFields().Num());
@@ -1590,11 +1611,14 @@ void SRCPanelExposedEntitiesList::CreateFieldGroup()
 		{
 			if (TSharedPtr<SRCPanelExposedField> ExposedField = StaticCastSharedPtr<SRCPanelExposedField>(Entity))
 			{
-				if (!GroupKeys.Contains(ExposedField->GetOwnerName()))
+				const FName OwnerPathName = ExposedField->GetOwnerPathName();
+
+				if (!GroupKeys.Contains(OwnerPathName))
 				{
-					GroupKeys.Add(ExposedField->GetOwnerName());
+					GroupKeys.Add(OwnerPathName);
+
 					TSharedRef<SRCPanelExposedEntitiesGroup> GroupWidget = SNew(SRCPanelExposedEntitiesGroup, CurrentGroupType, Preset.Get())
-						.FieldKey(ExposedField->GetOwnerName());
+						.FieldKey(OwnerPathName);
 
 					GroupWidget->AssignChildren(CachedFieldEntities);
 					FieldEntitiesGroups.Add(GroupWidget);
@@ -1756,6 +1780,7 @@ void SRCPanelExposedEntitiesList::OnEntityAdded(const FGuid& InEntityId)
 	Args.ColumnSizeData = ColumnSizeData;
 	Args.bIsInLiveMode = bIsInLiveMode;
 	Args.Entity = Preset->GetExposedEntity(InEntityId).Pin();
+	Args.CommandList = CommandList;
 
 	ExposeEntity(FRemoteControlUIModule::Get().GenerateEntityWidget(Args));
 }
@@ -1792,7 +1817,8 @@ void SRCPanelExposedEntitiesList::OnGroupAdded(const FRemoteControlPresetGroup& 
 		.OnFieldDropEvent(this, &SRCPanelExposedEntitiesList::OnDropOnGroup)
 		.OnGetGroupId(this, &SRCPanelExposedEntitiesList::GetGroupId)
 		.OnDeleteGroup(this, &SRCPanelExposedEntitiesList::OnDeleteGroup)
-		.LiveMode(bIsInLiveMode);
+		.LiveMode(bIsInLiveMode)
+		.CommandList(CommandList);
 	
 	FieldGroups.Add(FieldGroup);
 	
@@ -2080,18 +2106,7 @@ SHeaderRow::FColumn::FArguments SRCPanelExposedEntitiesList::CreateColumn(const 
 
 int32 SRCPanelExposedEntitiesList::GetColumnIndex(const FName& ForColumn) const
 {
-	if (ForColumn == RemoteControlPresetColumns::Mask)
-	{
-		return GetColumnIndex_Internal(ForColumn, RemoteControlPresetColumns::Description, ERCColumn::ERC_After);
-	}
-	else if (ForColumn == RemoteControlPresetColumns::Status)
-	{
-		return GetColumnIndex_Internal(ForColumn, RemoteControlPresetColumns::Value, ERCColumn::ERC_After);
-	}
-	else
-	{
-		return GetColumnIndex_Internal(ForColumn, RemoteControlPresetColumns::Value, ERCColumn::ERC_After);
-	}
+	return GetColumnIndex_Internal(ForColumn, RemoteControlPresetColumns::Value, ERCColumn::ERC_After);
 }
 
 int32 SRCPanelExposedEntitiesList::GetColumnIndex_Internal(const FName& ForColumn, const FName& ExistingColumnName, ERCColumn::Position InPosition) const
@@ -2155,10 +2170,6 @@ FText SRCPanelExposedEntitiesList::GetColumnLabel(const FName& ForColumn) const
 	else if (ForColumn == RemoteControlPresetColumns::PropertyIdentifier)
 	{
 		return LOCTEXT("RCPresetPropertyIdColumnHeader_Label", "Property ID");
-	}
-	else if (ForColumn == RemoteControlPresetColumns::Mask)
-	{
-		return LOCTEXT("RCPresetMaskColumnHeader", "Mask");
 	}
 	else if (ForColumn == RemoteControlPresetColumns::Status)
 	{

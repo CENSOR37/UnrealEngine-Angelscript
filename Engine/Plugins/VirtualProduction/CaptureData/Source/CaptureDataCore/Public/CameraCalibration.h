@@ -5,6 +5,8 @@
 #include "UObject/ObjectMacros.h"
 #include "EditorFramework/AssetImportData.h"
 
+#include "IMediaTextureSample.h"
+
 #include "CameraCalibration.generated.h"
 
 
@@ -42,14 +44,24 @@ public:
 struct CAPTUREDATACORE_API FCameraCalibration
 {
 public:
-	FString Name;
-	FString Camera;
-	int32 ImageSizeX = 0;
-	int32 ImageSizeY = 0;
-	double FX = 0;
-	double FY = 0;
-	double CX = 0;
-	double CY = 0;
+
+	enum EType
+	{
+		Video = 0,
+		Depth,
+
+		Unknown,
+	};
+	
+	FString CameraId;
+	EType CameraType;
+
+	FVector2D ImageSize = FVector2D::Zero();
+	FVector2D FocalLength = FVector2D::Zero();
+	FVector2D PrincipalPoint = FVector2D::Zero();
+	FVector2D FocalLengthNormalized = FVector2D::Zero();
+	FVector2D PrincipalPointNormalized = FVector2D::Zero();
+
 	double K1 = 0;
 	double K2 = 0;
 	double P1 = 0;
@@ -59,6 +71,7 @@ public:
 	double K5 = 0;
 	double K6 = 0;
 	FMatrix Transform;
+	EMediaOrientation Orientation = EMediaOrientation::Original;
 };
 
 /** Camera Calibration Asset
@@ -94,7 +107,15 @@ public:
 	bool ConvertToTrackerNodeCameraModels(TArray<FCameraCalibration>& OutCalibrations,
 										  TArray<TPair<FString, FString>>& OutStereoReconstructionPairs) const;
 
-	bool ConvertFromTrackerNodeCameraModels(TArray<FCameraCalibration>& InCalibrations);
+	bool ConvertFromTrackerNodeCameraModels(const TArray<FCameraCalibration>& InCalibrations, bool bInUsingUnrealCoordinateSystem = false);
+	bool ConvertFromTrackerNodeCameraModels(const TArray<FCameraCalibration>& InCalibrations, const TMap<FString, FString>& InLensAssetNamesMap, bool bInUsingUnrealCoordinateSystem = false);
 
-	int32 GetIndexByCameraName(const FString& InName) const;
+	int32 GetCalibrationIndexByName(const FString& InName) const;
+
+private:
+
+	void CreateLensFileForCalibration(const FCameraCalibration& InCalibration, const FString& InAssetName, bool bInUsingUnrealCoordinateSystem);
+	void AddStereoPair();
+	
+	EMediaOrientation CameraOrientation;
 };

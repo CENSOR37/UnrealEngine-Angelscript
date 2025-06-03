@@ -296,6 +296,13 @@ struct TAxisAlignedBox3
 
 	TAxisAlignedBox3(const TAxisAlignedBox3& Box, const FTransformSRT3d& Transform)
 	{
+		if (Box.IsEmpty())
+		{
+			Min = Box.Min;
+			Max = Box.Max;
+			return;
+		}
+
 		TVector<RealType> C0 = Transform.TransformPosition(Box.GetCorner(0));
 		Min = C0;
 		Max = C0;
@@ -481,7 +488,7 @@ struct TAxisAlignedBox3
 		return Contains(Box.Min) && Contains(Box.Max);
 	}
 
-	TVector<RealType> Clamp(const TVector<RealType>& V)
+	TVector<RealType> Clamp(const TVector<RealType>& V) const
 	{
 		return TVector<RealType>(
 			FMath::Clamp(V.X, Min.X, Max.X),

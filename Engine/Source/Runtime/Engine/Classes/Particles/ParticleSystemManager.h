@@ -144,6 +144,9 @@ public:
 
 	void Dump();
 
+	void SetTickGroupPriority(const int32 ParticleSystemTickGroupIndex, const bool bHighPriority);
+	static void SetFirstHighPriTickGroup(int FirstHighPriTickGroupIndex);
+
 protected:
 	/** Clean up dead components post GC */
 	void HandlePostGarbageCollect();

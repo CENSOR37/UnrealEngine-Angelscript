@@ -29,9 +29,8 @@ namespace uba
 		}
 	}
 
-	bool EndsWith(const tchar* str, u64 strLen, const tchar* value, bool ignoreCase)
+	bool EndsWith(const tchar* str, u64 strLen, const tchar* value, u64 valueLen, bool ignoreCase)
 	{
-		u64 valueLen = TStrlen(value);
 		if (strLen < valueLen)
 			return false;
 		if (!ignoreCase)
@@ -145,6 +144,13 @@ namespace uba
 		return out != 0 || Equals(str, TC("0"));
 	}
 
+	const tchar* GetFileName(const tchar* path)
+	{
+		if (const tchar* lps = TStrrchr(path, PathSeparator))
+			return lps + 1;
+		return path;
+	}
+
 	StringBufferBase& StringBufferBase::Append(const tchar* str)
 	{
 		return Append(str, u32(TStrlen(str)));
@@ -152,7 +158,7 @@ namespace uba
 
 	StringBufferBase& StringBufferBase::Append(const tchar* str, u64 charCount)
 	{
-		UBA_ASSERTF(count + charCount < capacity, TC("Trying to append %u character string to buffer which is %u long and has %u capacity left"), charCount, count, capacity - count);
+		UBA_ASSERTF(count + charCount < capacity, TC("Trying to append %llu character string to buffer which is %u long and has %u capacity left"), charCount, count, capacity - count);
 		memcpy(data + count, str, charCount * sizeof(tchar));
 		count += u32(charCount);
 		data[count] = 0;
@@ -253,6 +259,15 @@ namespace uba
 		return *this;
 	}
 
+	StringBufferBase& StringBufferBase::Prepend(const StringView& view, u32 overwriteCount)
+	{
+		UBA_ASSERT(count + view.count - overwriteCount < capacity);
+		memmove(data+view.count - overwriteCount, data, (count+1)*sizeof(tchar));
+		memcpy(data, view.data, view.count*sizeof(tchar));
+		count += view.count - overwriteCount;
+		return *this;
+	}
+
 	#if PLATFORM_WINDOWS
 	StringBufferBase& StringBufferBase::Append(const char* str)
 	{
@@ -295,6 +310,26 @@ namespace uba
 		return TStrchr(data, c) != nullptr;
 	}
 
+	bool StringBufferBase::StartsWith(const StringView& str, bool ignoreCase) const
+	{
+		return count >= str.count && uba::StartsWith(data, str.data, ignoreCase);
+	}
+
+	bool StringBufferBase::EndsWith(const tchar* value, bool ignoreCase) const
+	{
+		return uba::EndsWith(data, count, value, TStrlen(value), ignoreCase);
+	}
+
+	bool StringBufferBase::EndsWith(const StringView& value, bool ignoreCase) const
+	{
+		return uba::EndsWith(data, count, value.data, value.count, ignoreCase);
+	}
+
+	bool StringBufferBase::Equals(const StringView& str, bool ignoreCase) const
+	{
+		return count == str.count && uba::Equals(data, str.data, count, ignoreCase);
+	}
+
 	const tchar* StringBufferBase::First(tchar c, u64 offset) const
 	{
 		return TStrchr(data + offset, c);
@@ -303,13 +338,6 @@ namespace uba
 	const tchar* StringBufferBase::Last(tchar c, u64 offset) const
 	{
 		return TStrrchr(data + offset, c);
-	}
-
-	const tchar* StringBufferBase::GetFileName() const
-	{
-		if (const tchar* lps = TStrrchr(data, PathSeparator))
-			return lps + 1;
-		return data;
 	}
 
 	StringBufferBase& StringBufferBase::EnsureEndsWithSlash()
@@ -336,27 +364,27 @@ namespace uba
 		return *this;
 	}
 
-	bool StringBufferBase::Parse(u64& out)
+	bool StringBufferBase::Parse(u64& out) const
 	{
 		return uba::Parse(out, data, count);
 	}
 
-	bool StringBufferBase::Parse(u32& out)
+	bool StringBufferBase::Parse(u32& out, u64 offset) const
 	{
-		if (!count)
+		if (count <= offset)
 			return false;
 		#if PLATFORM_WINDOWS
-		out = wcstoul(data, nullptr, 10);
+		out = wcstoul(data + offset, nullptr, 10);
 		#else
-		out = strtoul(data, nullptr, 10);
+		out = strtoul(data + offset, nullptr, 10);
 		#endif
-		return out != 0 || Equals(TC("0"));
+		return out != 0 || Equals(TCV("0"));
 	}
 
-	bool StringBufferBase::Parse(u16& out)
+	bool StringBufferBase::Parse(u16& out, u64 offset) const
 	{
 		u32 temp;
-		if (!Parse(temp))
+		if (!Parse(temp, offset))
 			return false;
 		if (temp > 65535)
 			return false;
@@ -364,7 +392,7 @@ namespace uba
 		return true;
 	}
 
-	bool StringBufferBase::Parse(float& out)
+	bool StringBufferBase::Parse(float& out) const
 	{
 		if (!count)
 			return false;
@@ -373,10 +401,22 @@ namespace uba
 		#else
 		out = strtof(data, nullptr);
 		#endif
-		return out != 0 || Equals(TC("0"));
+		return out != 0 || Equals(TCV("0"));
 	}
 
-	u32 StringBufferBase::Parse(char* out, u64 outCapacity)
+	bool StringBufferBase::Parse(TString& out, u64 offset) const
+	{
+		out.append(data + offset, count - offset);
+		return true;
+	}
+
+	bool StringBufferBase::Parse(StringBufferBase& out, u64 offset) const
+	{
+		out.Append(data + offset, count - offset);
+		return true;
+	}
+
+	u32 StringBufferBase::Parse(char* out, u64 outCapacity) const
 	{
 		#if PLATFORM_WINDOWS
 		size_t destLen;
@@ -391,6 +431,31 @@ namespace uba
 		out[toCopy] = 0;
 		return toCopy;
 		#endif
+	}
+
+	bool StringView::Contains(tchar c) const
+	{
+		for (const tchar* i = data, *e = data + count; i!=e; ++i)
+			if (*i == c)
+				return true;
+		return false;
+	}
+
+	bool StringView::StartsWith(const StringView& str, bool ignoreCase) const
+	{
+		return count >= str.count && uba::StartsWith(data, str.data, ignoreCase);
+	}
+
+	bool StringView::EndsWith(const tchar* value, bool ignoreCase) const
+	{
+		return uba::EndsWith(data, count, value, TStrlen(value), ignoreCase);
+	}
+
+	StringView StringView::GetPath() const
+	{
+		if (const tchar* lastSeparator = TStrrchr(data, PathSeparator))
+			return StringView(data, u32(lastSeparator - data));
+		return {};
 	}
 
 	StringView ToView(const tchar* s)

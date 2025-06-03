@@ -37,10 +37,6 @@ class FRHITransientTexture;
 class FRenderTargetPool;
 class FShaderParametersMetadata;
 struct FPooledRenderTarget;
-struct FRDGBufferDebugData;
-struct FRDGResourceDebugData;
-struct FRDGTextureDebugData;
-struct FRDGViewableResourceDebugData;
 
 /** Used for tracking pass producer / consumer edges in the graph for culling and pipe fencing. */
 struct FRDGProducerState
@@ -50,6 +46,20 @@ struct FRDGProducerState
 	FRDGPass* PassIfReadAccess = nullptr;
 	ERHIAccess Access = ERHIAccess::Unknown;
 	FRDGViewHandle NoUAVBarrierHandle;
+};
+
+/** Barrier location controls where the barrier is 'Ended' relative to the pass lambda being executed.
+ *  Most barrier locations are done in the prologue prior to the executing lambda. But certain cases
+ *  like an aliasing discard operation need to be done *after* the pass being invoked. Therefore, when
+ *  adding a transition the user can specify where to place the barrier.
+ */
+enum class ERDGBarrierLocation : uint8
+{
+	/** The barrier occurs in the prologue of the pass (before execution). */
+	Prologue,
+
+	/** The barrier occurs in the epilogue of the pass (after execution). */
+	Epilogue
 };
 
 using FRDGProducerStatesByPipeline = TRHIPipelineArray<FRDGProducerState>;
@@ -109,6 +119,9 @@ struct FRDGSubresourceState
 
 	/** The last used transition flags on the pass. */
 	EResourceTransitionFlags Flags = EResourceTransitionFlags::None;
+
+	/** Used to specify whether the state is applied during the prologue or epilogue of the pass. This is only used when transitioning on the same pass / pipe. */
+	ERDGBarrierLocation BarrierLocation = ERDGBarrierLocation::Prologue;
 };
 
 using FRDGTextureSubresourceState = TRDGTextureSubresourceArray<FRDGSubresourceState*, FRDGArrayAllocator>;
@@ -144,6 +157,9 @@ public:
 protected:
 	FRDGResource(const TCHAR* InName)
 		: Name(InName)
+#if RDG_ENABLE_DEBUG
+		, bAllowRHIAccess(0)
+#endif
 	{}
 
 	FRHIResource* GetRHIUnchecked() const
@@ -164,8 +180,7 @@ protected:
 
 private:
 #if RDG_ENABLE_DEBUG
-	struct FRDGResourceDebugData* DebugData = nullptr;
-	RENDERCORE_API FRDGResourceDebugData& GetDebugData() const;
+	uint8 bAllowRHIAccess : 1;
 #endif
 
 	friend FRDGBuilder;
@@ -275,7 +290,7 @@ class FRDGViewableResource
 	: public FRDGResource
 {
 public:
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	virtual ~FRDGViewableResource()
 	{
 		if (bHeapAllocatedDebugName)
@@ -300,11 +315,6 @@ public:
 		return bExtracted;
 	}
 
-	bool IsCulled() const
-	{
-		return ReferenceCount == 0;
-	}
-
 	/** Whether a prior pass added to the graph produced contents for this resource. External resources are not considered produced
 	 *  until used for a write operation. This is a union of all subresources, so any subresource write will set this to true.
 	 */
@@ -320,7 +330,7 @@ public:
 #endif
 	}
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	inline void SetDebugNameIsHeapAllocated()
 	{
 		bHeapAllocatedDebugName = 1;
@@ -329,7 +339,7 @@ public:
 
 	inline bool IsDebugNameHeapAllocated() const
 	{
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if RHI_USE_RESOURCE_DEBUG_NAME
 		return bHeapAllocatedDebugName;
 #else
 		return false;
@@ -359,28 +369,6 @@ protected:
 		External
 	};
 
-	struct FAccessModeState
-	{
-		bool IsExternalAccess() const { return ActiveMode == EAccessMode::External; }
-
-		FAccessModeState()
-			: Pipelines(ERHIPipeline::None)
-			, Mode(EAccessMode::Internal)
-			, bLocked(0)
-			, bQueued(0)
-		{}
-
-		ERHIAccess			Access = ERHIAccess::None;
-		ERHIPipeline		Pipelines : 2;
-		EAccessMode			Mode : 1;
-		uint8				bLocked : 1;
-		uint8				bQueued : 1;
-
-		/** The actual access mode replayed on the setup pass timeline. */
-		EAccessMode ActiveMode = EAccessMode::Internal;
-
-	} AccessModeState;
-
 	/** Whether this is an externally registered resource. */
 	uint8 bExternal : 1;
 
@@ -408,13 +396,39 @@ protected:
 	/** If false, the resource needs to be collected. */
 	uint8 bCollectForAllocate : 1;
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	/** If true, the debug name passed to the constructor was heap allocated, and needs to be freed in the destructor. */
 	uint8 bHeapAllocatedDebugName : 1;
 #endif
 
+#if RDG_ENABLE_DEBUG
+	uint8 bClobbered : 1;
+#endif
+
 	/** Whether this resource is allowed to be both transient and extracted. */
 	ETransientExtractionHint TransientExtractionHint;
+
+	struct FAccessModeState
+	{
+		bool IsExternalAccess() const { return ActiveMode == EAccessMode::External; }
+
+		FAccessModeState()
+			: Pipelines(ERHIPipeline::None)
+			, Mode(EAccessMode::Internal)
+			, bLocked(0)
+			, bQueued(0)
+		{}
+
+		ERHIAccess			Access = ERHIAccess::None;
+		ERHIPipeline		Pipelines : 2;
+		EAccessMode			Mode : 1;
+		uint8				bLocked : 1;
+		uint8				bQueued : 1;
+
+		/** The actual access mode replayed on the setup pass timeline. */
+		EAccessMode ActiveMode = EAccessMode::Internal;
+
+	} AccessModeState;
 
 	FRDGPassHandle AcquirePass;
 	FRDGPassHandle DiscardPass;
@@ -462,13 +476,8 @@ private:
 #endif
 
 #if RDG_ENABLE_TRACE
-	uint32 TraceOrder = 0;
 	TArray<FRDGPassHandle, FRDGArrayAllocator> TracePasses;
-#endif
-
-#if RDG_ENABLE_DEBUG
-	struct FRDGViewableResourceDebugData* ViewableDebugData = nullptr;
-	RENDERCORE_API FRDGViewableResourceDebugData& GetViewableDebugData() const;
+	uint32 TraceOrder = 0;
 #endif
 
 	friend bool IsExtendedLifetimeResource(FRDGViewableResource*);
@@ -604,6 +613,11 @@ public:
 
 	RENDERCORE_API FRDGTextureSubresourceRange GetSubresourceRangeSRV() const;
 
+	bool IsCulled() const
+	{
+		return ReferenceCount == 0;
+	}
+
 private:
 	RENDERCORE_API FRDGTexture(const TCHAR* InName, const FRDGTextureDesc& InDesc, ERDGTextureFlags InFlags);
 
@@ -640,9 +654,6 @@ private:
 	/** The assigned render target to use during execution. Never reset. */
 	IPooledRenderTarget* RenderTarget = nullptr;
 
-	/** The assigned pooled texture to use during execution. Never reset. */
-	FRDGPooledTexture* PooledTexture = nullptr;
-
 	/** The assigned transient texture to use during execution. Never reset. */
 	FRHITransientTexture* TransientTexture = nullptr;
 
@@ -651,11 +662,6 @@ private:
 
 	/** Valid strictly when holding a strong reference; use PooledRenderTarget instead. */
 	TRefCountPtr<IPooledRenderTarget> Allocation;
-
-#if RDG_ENABLE_DEBUG
-	struct FRDGTextureDebugData* TextureDebugData = nullptr;
-	RENDERCORE_API FRDGTextureDebugData& GetTextureDebugData() const;
-#endif
 
 #if SUPPORTS_VISUALIZE_TEXTURE
 	FIntPoint VisualizeTextureExtent = { 0, 0 };
@@ -1295,7 +1301,7 @@ private:
 	// May be UINT64_MAX for regular (non-reserved) buffers or when the entire resource is committed.
 	uint64 CommittedSizeInBytes = UINT64_MAX;
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	// Tracks the number of items in ViewCache when the debug Name was updated, so we know if items were added and we need to propagate the debug name to the new items
 	int32 NameUpdatedViewCacheNum = 0;
 #endif
@@ -1352,17 +1358,17 @@ public:
 		return Desc.BytesPerElement;
 	}
 
-private:
-	RENDERCORE_API FRDGBuffer(const TCHAR* InName, const FRDGBufferDesc& InDesc, ERDGBufferFlags InFlags);
-
-	FRDGBuffer(const TCHAR* InName, const FRDGBufferDesc& InDesc, ERDGBufferFlags InFlags, FRDGBufferNumElementsCallback&& InNumElementsCallback)
-		: FRDGBuffer(InName, InDesc, InFlags)
+	bool IsCulled() const
 	{
-		NumElementsCallback = MoveTemp(InNumElementsCallback);
+		return ReferenceCount == 0 && PendingCommitSize == 0;
 	}
 
+private:
+	RENDERCORE_API FRDGBuffer(const TCHAR* InName, const FRDGBufferDesc& InDesc, ERDGBufferFlags InFlags);
+	RENDERCORE_API FRDGBuffer(const TCHAR* InName, const FRDGBufferDesc& InDesc, ERDGBufferFlags InFlags, FRDGBufferNumElementsCallback* InNumElementsCallback);
+
 	/** Finalizes any pending field of the buffer descriptor. */
-	void FinalizeDesc();
+	RENDERCORE_API void FinalizeDesc();
 
 	FRHIBuffer* GetRHIUnchecked() const
 	{
@@ -1392,7 +1398,7 @@ private:
 	FRDGProducerStatesByPipeline LastProducer;
 
 	/** Optional callback to supply NumElements after the creation of this FRDGBuffer. */
-	FRDGBufferNumElementsCallback NumElementsCallback;
+	FRDGBufferNumElementsCallback* NumElementsCallback = nullptr;
 
 	/** Optional reserved resource commit size to apply on the first resource transition. */
 	uint64 PendingCommitSize = 0;
@@ -1405,11 +1411,6 @@ private:
 
 	/** Tracks the merged subresource state as the graph is built. */
 	FRDGSubresourceState* MergeState = nullptr;
-
-#if RDG_ENABLE_DEBUG
-	struct FRDGBufferDebugData* BufferDebugData = nullptr;
-	RENDERCORE_API FRDGBufferDebugData& GetBufferDebugData() const;
-#endif
 
 	friend FRDGBuilder;
 	friend FRDGBarrierValidation;

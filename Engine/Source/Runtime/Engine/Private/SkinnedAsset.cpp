@@ -4,12 +4,13 @@
 #include "Engine/SkinnedAssetAsyncCompileUtils.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/World.h"
+#include "PSOPrecache.h"
 #include "SkinnedAssetCompiler.h"
 #include "Animation/AnimStats.h"
 #include "Materials/MaterialInterface.h"
 #include "SkeletalRenderGPUSkin.h"
 #include "PSOPrecache.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #if WITH_EDITORONLY_DATA
 #include "Streaming/UVChannelDensity.h"
 #endif
@@ -152,7 +153,8 @@ void USkinnedAsset::PostLoad()
 		ERHIFeatureLevel::Type FeatureLevel = GetWorld() ? GetWorld()->GetFeatureLevel() : GMaxRHIFeatureLevel;
 		int32 MinLODIndex = GetMinLodIdx();
 		
-		FPSOPrecacheVertexFactoryDataPerMaterialIndexList VFsPerMaterials = GetVertexFactoryTypesPerMaterialIndex(nullptr, MinLODIndex, bCPUSkin, FeatureLevel);
+		FPSOPrecacheVertexFactoryDataPerMaterialIndexList VFsPerMaterials;
+		GetVertexFactoryTypesPerMaterialIndex(VFsPerMaterials, nullptr, MinLODIndex, bCPUSkin, FeatureLevel);
 		bool bAnySectionCastsShadows = GetResourceForRendering()->AnyRenderSectionCastsShadows(MinLODIndex);
 
 		// Precache using default material & PSO precache params but mark movable
@@ -173,11 +175,9 @@ void USkinnedAsset::PostLoad()
 	}
 }
 
-FPSOPrecacheVertexFactoryDataPerMaterialIndexList USkinnedAsset::GetVertexFactoryTypesPerMaterialIndex(
+void USkinnedAsset::GetVertexFactoryTypesPerMaterialIndex(FPSOPrecacheVertexFactoryDataPerMaterialIndexList& OutList,
 	USkinnedMeshComponent* SkinnedMeshComponent, int32 MinLODIndex, bool bCPUSkin, ERHIFeatureLevel::Type FeatureLevel)
 {
-	FPSOPrecacheVertexFactoryDataPerMaterialIndexList VFTypesPerMaterialIndex;
-
 	FSkeletalMeshRenderData* SkelMeshRenderData = GetResourceForRendering();
 	for (int32 LODIndex = MinLODIndex; LODIndex < SkelMeshRenderData->LODRenderData.Num(); LODIndex++)
 	{
@@ -199,11 +199,11 @@ FPSOPrecacheVertexFactoryDataPerMaterialIndexList USkinnedAsset::GetVertexFactor
 				MaterialIndex = FMath::Clamp(MaterialIndex, 0, GetNumMaterials());
 			}
 
-			FPSOPrecacheVertexFactoryDataPerMaterialIndex* VFsPerMaterial = VFTypesPerMaterialIndex.FindByPredicate(
+			FPSOPrecacheVertexFactoryDataPerMaterialIndex* VFsPerMaterial = OutList.FindByPredicate(
 				[MaterialIndex](const FPSOPrecacheVertexFactoryDataPerMaterialIndex& Other) { return Other.MaterialIndex == MaterialIndex; });
 			if (VFsPerMaterial == nullptr)
 			{
-				VFsPerMaterial = &VFTypesPerMaterialIndex.AddDefaulted_GetRef();
+				VFsPerMaterial = &OutList.AddDefaulted_GetRef();
 				VFsPerMaterial->MaterialIndex = MaterialIndex;
 			}
 
@@ -235,8 +235,6 @@ FPSOPrecacheVertexFactoryDataPerMaterialIndexList USkinnedAsset::GetVertexFactor
 			}
 		}
 	}
-
-	return VFTypesPerMaterialIndex;
 }
 
 #if WITH_EDITOR
@@ -466,7 +464,9 @@ void USkinnedAsset::FillComponentSpaceTransforms(const TArray<FTransform>& InBon
 	if (IsISPCEnabled())
 	{
 #if INTEL_ISPC
-		UE_AUTORTFM_OPEN
+		// Disable validation as open writes can cause false-positives with
+		// the memory validator.
+		UE_AUTORTFM_OPEN_NO_VALIDATION
 		{
 			AutoRTFM::RecordOpenWrite(
 				ComponentSpaceData,

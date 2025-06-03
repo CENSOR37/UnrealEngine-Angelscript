@@ -13,7 +13,6 @@
 	"CanContainContent": true,
 	"IsBetaVersion": false,
 	"IsExperimentalVersion": true,
-	"Installed": true,
 	"EnabledByDefault": false,
 	"SupportedTargetPlatforms": [ "Win64" ],
 	"Modules": [
@@ -28,11 +27,21 @@
 			"Type": "Editor",
 			"LoadingPhase": "PostEngineInit",
 			"PlatformAllowList": [ "Win64" ]
+		},
+		{
+			"Name": "NDIMediaRendering",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit",
+			"PlatformAllowList": [ "Win64" ]
 		}
 	],
 	"Plugins": [
 		{
 			"Name": "MediaIOFramework",
+			"Enabled": true
+		},
+		{
+			"Name": "MediaPlayerEditor",
 			"Enabled": true
 		}
 	]

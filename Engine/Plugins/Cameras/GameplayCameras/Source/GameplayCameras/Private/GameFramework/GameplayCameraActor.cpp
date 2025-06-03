@@ -5,7 +5,6 @@
 #include "Engine/EngineTypes.h"
 #include "Engine/World.h"
 #include "GameFramework/GameplayCameraComponent.h"
-#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GameplayCameraActor)
@@ -20,6 +19,11 @@ AGameplayCameraActor::AGameplayCameraActor(const FObjectInitializer& ObjectInit)
 }
 
 USceneComponent* AGameplayCameraActor::GetDefaultAttachComponent() const
+{
+	return CameraComponent;
+}
+
+UGameplayCameraComponentBase* AGameplayCameraActor::GetCameraComponentBase() const
 {
 	return CameraComponent;
 }

@@ -13,6 +13,7 @@ namespace UnrealBuildTool.Rules
 					"Core",
 					"CoreUObject",
 					"Engine",
+					"InterchangeCommon",
 					"InterchangeCore",
 					"InterchangeEngine",
 					"InterchangeNodes",
@@ -24,6 +25,7 @@ namespace UnrealBuildTool.Rules
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
 				{
+					"GeometryCache",
 					"LevelSequence",
 				}
 			);

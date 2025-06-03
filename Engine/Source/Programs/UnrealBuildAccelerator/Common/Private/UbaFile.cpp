@@ -1,12 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#define Local_GetLongPathNameW uba::GetLongPathNameW
-
 #include "UbaFile.h"
 #include "UbaDirectoryIterator.h"
 #include "UbaEvent.h"
 #include "UbaPathUtils.h"
 #include "UbaProcessStats.h"
+#include <algorithm>
 
 #if PLATFORM_WINDOWS
 #include <io.h>
@@ -14,6 +13,9 @@
 #include <WinCon.h>
 #include <RestartManager.h>
 #pragma comment(lib, "Rstrtmgr.lib")
+struct FILE_NETWORK_OPEN_INFORMATION { LARGE_INTEGER CreationTime; LARGE_INTEGER LastAccessTime; LARGE_INTEGER LastWriteTime; LARGE_INTEGER ChangeTime; LARGE_INTEGER AllocationSize; LARGE_INTEGER EndOfFile; ULONG FileAttributes; };
+extern "C" NTSTATUS NTAPI NtQueryInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass);
+extern "C" NTSTATUS NTAPI NtQueryFullAttributesFile(const OBJECT_ATTRIBUTES *attr, FILE_NETWORK_OPEN_INFORMATION *info);
 #else
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -74,16 +76,18 @@ namespace uba
 		return (HANDLE)(fh == InvalidFileHandle ? InvalidFileHandle : (fh & FileHandleFlagMask));
 	}
 
-	#define MAKE_LONG_FILENAME(fileName) \
+	#define PREFIX_FILENAME(fileName, prefix) \
 		UBA_ASSERT(TStrlen(fileName) < MaxPath); \
 		StringBuffer<MaxPath> STRING_JOIN(longName, __LINE__); \
-		if (IsAbsolutePath(fileName)) \
+		if (IsAbsolutePath(fileName) && !IsUncPath(fileName)) \
 		{ \
 			auto& lsb = STRING_JOIN(longName, __LINE__); \
-			lsb.Append(TC("\\\\?\\")); \
+			lsb.Append(TC(prefix)); \
 			FixPath(fileName, nullptr, 0, lsb); \
 			fileName = lsb.data; \
 		}
+	#define MAKE_LONG_FILENAME(fileName) PREFIX_FILENAME(fileName, "\\\\?\\")
+	#define MAKE_NT_FILENAME(fileName)  PREFIX_FILENAME(fileName, "\\??\\")
 
 #else
 	int asFileDescriptor(FileHandle fh)
@@ -135,6 +139,16 @@ namespace uba
 		return true;
 	}
 
+	UBA_NOINLINE bool ReportOpenFileError(Logger& logger, const tchar* fileName, u32 lastError) // To prevent stack usage
+	{
+		StringBuffer<4096> additionalInfo;
+		#if PLATFORM_WINDOWS
+		if (lastError == ERROR_SHARING_VIOLATION)
+			GetProcessHoldingFile(additionalInfo, fileName);
+		#endif
+		return logger.Error(TC("ERROR opening file %s for read (%s%s)"), fileName, LastErrorToText(lastError).data, additionalInfo.data);
+	}
+
 	bool OpenFileSequentialRead(Logger& logger, const tchar* fileName, FileHandle& outHandle, bool fileNotFoundIsError, bool overlapped)
 	{
 		u32 dwFlagsAndAttributes = DefaultAttributes();
@@ -157,12 +171,64 @@ namespace uba
 				if (IsDirectory(attr))
 					return false;
 		}
-		StringBuffer<4096> additionalInfo;
-		#if PLATFORM_WINDOWS
-		if (lastError == ERROR_SHARING_VIOLATION)
-			GetProcessHoldingFile(additionalInfo, fileName);
-		#endif
-		return logger.Error(TC("ERROR opening file %s for read (%s%s)"), fileName, LastErrorToText(lastError).data, additionalInfo.data);
+		return ReportOpenFileError(logger, fileName, lastError);
+	}
+
+	bool GetFileBasicInformationByHandle(FileBasicInformation& out, Logger& logger, const tchar* fileName, FileHandle hFile, bool errorOnFail)
+	{
+#if PLATFORM_WINDOWS
+		ExtendedTimerScope ts(KernelStats::GetCurrent().getFileInfo);
+
+		if (IsRunningWine())
+			return GetFileBasicInformation(out, logger, fileName, errorOnFail);
+		IO_STATUS_BLOCK b;
+		FILE_NETWORK_OPEN_INFORMATION info;
+		NTSTATUS res = NtQueryInformationFile(asHANDLE(hFile), &b, &info, sizeof(info), (FILE_INFORMATION_CLASS)34); // FileNetworkOpenInformation
+		if (res != STATUS_SUCCESS)
+			return errorOnFail ? logger.Error(TC("GetFileBasicInformationByHandle (NtQueryInformationFile) failed on %s (0x%x)"), fileName, res) : false;
+		out.attributes = info.FileAttributes;
+		out.lastWriteTime = info.LastWriteTime.QuadPart;
+		out.size = info.EndOfFile.QuadPart;
+		return true;
+#else
+		FileInformation info;
+		if (!GetFileInformationByHandle(info, logger, fileName, hFile))
+			return false;
+		out.attributes = info.attributes;
+		out.lastWriteTime = info.lastWriteTime;
+		out.size = info.size;
+		return true;
+#endif
+	}
+
+	bool GetFileBasicInformation(FileBasicInformation& out, Logger& logger, const tchar* fileName, bool errorOnFail)
+	{
+#if PLATFORM_WINDOWS
+		ExtendedTimerScope ts(KernelStats::GetCurrent().getFileInfo);
+		FILE_NETWORK_OPEN_INFORMATION info;
+		MAKE_NT_FILENAME(fileName);
+		UNICODE_STRING us;
+		us.Length = USHORT(TStrlen(fileName)*sizeof(tchar));
+		us.MaximumLength = us.Length;
+		us.Buffer = (tchar*)fileName;
+		OBJECT_ATTRIBUTES oa;
+		InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+		NTSTATUS res = NtQueryFullAttributesFile(&oa, &info);
+		if (res != STATUS_SUCCESS)
+			return errorOnFail ? logger.Error(TC("GetFileBasicInformationByHandle (NtQueryFullAttributesFile) failed on %s (0x%x)"), fileName, res) : false;
+		out.attributes = info.FileAttributes;
+		out.lastWriteTime = info.LastWriteTime.QuadPart;
+		out.size = info.EndOfFile.QuadPart;
+		return true;
+#else
+		FileInformation info;
+		if (!GetFileInformation(info, logger, fileName))
+			return false;
+		out.attributes = info.attributes;
+		out.lastWriteTime = info.lastWriteTime;
+		out.size = info.size;
+		return true;
+#endif
 	}
 
 	bool GetFileInformationByHandle(FileInformation& out, Logger& logger, const tchar* fileName, FileHandle hFile)
@@ -182,10 +248,7 @@ namespace uba
 		struct stat attr;
 		int res = fstat(asFileDescriptor(hFile), &attr);
 		if (res != 0)
-		{
-			UBA_ASSERTF(false, TC("GetFileInformationByHandle (fstat) error handling not implemented"));
-			return false;
-		}
+			return logger.Error(TC("GetFileInformationByHandle (fstat) failed on %s (%s)"), fileName, strerror(errno));
 		out.lastWriteTime = FromTimeSpec(attr.st_mtimespec);
 		out.attributes = attr.st_mode;
 		out.volumeSerialNumber = attr.st_dev;
@@ -211,7 +274,8 @@ namespace uba
 		int res = stat(fileName, &attr);
 		if (res != 0)
 		{
-			UBA_ASSERTF(errno == ENOENT, TC("GetFileInformation: stat failed for file %s and this error handling not implemented (%s)"), fileName, strerror(errno));
+			if (errno != ENOENT)
+				logger.Warning(TC("GetFileInformation: stat failed for file %s and this error handling not implemented (%s)"), fileName, strerror(errno));
 			SetLastError(ERROR_FILE_NOT_FOUND);
 			return false;
 		}
@@ -261,7 +325,12 @@ namespace uba
 				SetLastError(ERROR_FILE_NOT_FOUND);
 				return false;
 			}
-			UBA_ASSERTF(false, TC("FileExists error handling implemented"));
+			if (errno == ENOTDIR)
+			{
+				SetLastError(ERROR_PATH_NOT_FOUND);
+				return false;
+			}
+			UBA_ASSERTF(false, TC("FileExists error handling for %u is not implemented (%s)"), errno, strerror(errno));
 			return false;
 		}
 
@@ -271,6 +340,19 @@ namespace uba
 			*outAttributes = attr.st_mode;
 		if (lastWriteTime)
 			*lastWriteTime = FromTimeSpec(attr.st_mtimespec);
+		return true;
+#endif
+	}
+
+	bool SetFilePointer(Logger& logger, const tchar* fileName, FileHandle handle, u64 position)
+	{
+#if PLATFORM_WINDOWS
+		if (!::SetFilePointerEx(asHANDLE(handle), ToLargeInteger(position), NULL, FILE_BEGIN))
+			return logger.Error(TC("SetFilePointerEx failed on %s (%s)"), fileName, LastErrorToText().data);
+		return true;
+#else
+		if (lseek(asFileDescriptor(handle), position, SEEK_SET) != position)
+			return logger.Error("lseek to %llu failed for %s: %s", position, fileName, strerror(errno));
 		return true;
 #endif
 	}
@@ -322,7 +404,7 @@ namespace uba
 	bool DeleteAllFiles(Logger& logger, const tchar* dir, bool deleteDir, u32* count)
 	{
 		bool success = true;
-		bool traverseRes = TraverseDir(logger, dir,
+		bool traverseRes = TraverseDir(logger, ToView(dir),
 			[&](const DirectoryEntry& e)
 			{
 				StringBuffer<> fullPath(dir);
@@ -372,18 +454,37 @@ namespace uba
 		return false;
 	}
 
-	bool SearchPathForFile(Logger& logger, StringBufferBase& out, const tchar* file, const tchar* applicationDir)
+	bool SearchPathForFile(Logger& logger, StringBufferBase& out, const tchar* file, StringView workingDir, StringView applicationDir)
 	{
 		UBA_ASSERT(!IsAbsolutePath(file));
 
 		StringBuffer<> fullPath;
-		fullPath.Append(applicationDir);
-		fullPath.EnsureEndsWithSlash();
-		fullPath.Append(file);
-		if (GetFileAttributesW(fullPath.data) != INVALID_FILE_ATTRIBUTES)
+
+		auto TestFileExists = [&](const tchar* extraInfo)
+			{
+				if (GetFileAttributesW(fullPath.data) != INVALID_FILE_ATTRIBUTES)
+				{
+					FixPath(fullPath.data, nullptr, 0, out);
+					return true;
+				}
+				u32 lastError = GetLastError();
+				if (lastError != ERROR_FILE_NOT_FOUND && lastError != ERROR_PATH_NOT_FOUND)
+					logger.Warning(TC("SearchPathForFile tried to find the file %s%s but got error when getting attributes (%s)"), fullPath.data, extraInfo, LastErrorToText(lastError).data);
+				return false;
+			};
+
+		if (applicationDir.count)
 		{
-			FixPath(fullPath.data, nullptr, 0, out);
-			return true;
+			fullPath.Append(applicationDir).EnsureEndsWithSlash().Append(file);
+			if (TestFileExists(TC("")))
+				return true;
+		}
+
+		if (workingDir.count)
+		{
+			fullPath.Clear().Append(workingDir).EnsureEndsWithSlash().Append(file);
+			if (TestFileExists(TC("")))
+				return true;
 		}
 
 		char varSeparator = IsWindows ? ';' : ':';
@@ -412,11 +513,9 @@ namespace uba
 			if (*lastStart)
 				fullPath.EnsureEndsWithSlash();
 			fullPath.Append(file);
-			if (GetFileAttributesW(fullPath.data) != INVALID_FILE_ATTRIBUTES)
-			{
-				FixPath(fullPath.data, nullptr, 0, out);
+
+			if (TestFileExists(TC(" using PATH environment variable")))
 				return true;
-			}
 
 			lastStart = ++it;
 		}
@@ -471,6 +570,12 @@ namespace uba
 			return InvalidFileHandle;
 		}
 
+		if (errno == ENOTDIR)
+		{
+			SetLastError(ERROR_PATH_NOT_FOUND);
+			return InvalidFileHandle;
+		}
+
 		if (errno == EACCES)
 		{
 			SetLastError(ERROR_ACCESS_DENIED);
@@ -485,12 +590,12 @@ namespace uba
 	bool CloseFile(const tchar* fileName, FileHandle h)
 	{
 		ExtendedTimerScope ts(KernelStats::GetCurrent().closeFile);
-#if PLATFORM_WINDOWS
-		return ::CloseHandle(asHANDLE(h));
-#else
 		if (h == InvalidFileHandle)
 			return true;
 
+#if PLATFORM_WINDOWS
+		return ::CloseHandle(asHANDLE(h));
+#else
 		if (close(asFileDescriptor(h)) == 0)
 			return true;
 		UBA_ASSERTF(false, TC("CloseFile error handling not implemented while failing to close %s (%s)"), fileName, strerror(errno));
@@ -514,7 +619,7 @@ namespace uba
 			SetLastError(ERROR_ALREADY_EXISTS);
 			return false;
 		}
-		if (errno == ENOENT)
+		if (errno == ENOENT || errno == ENOTDIR)
 		{
 			SetLastError(ERROR_PATH_NOT_FOUND);
 			return false;
@@ -560,7 +665,13 @@ namespace uba
 		{
 			SetLastError(ERROR_FILE_NOT_FOUND);
 			return false;
-	}
+		}
+		if (errno == EPERM)
+		{
+			SetLastError(ERROR_ACCESS_DENIED);
+			return false;
+		}
+
 		UBA_ASSERTF(false, TC("DeleteFileW failed on %s - Error handling not implemented (%s)"), fileName, strerror(errno));
 		return false;
 #endif
@@ -607,7 +718,8 @@ namespace uba
 		int res = fstat(asFileDescriptor(hFile), &attr);
 		if (res != 0)
 		{
-			UBA_ASSERTF(false, TC("GetFileLastWriteTime (fstat) error handling not implemented: %s"), strerror(errno));
+			UBA_ASSERTF(errno == ENOENT, TC("GetFileLastWriteTime (fstat) error handling not implemented: %s"), strerror(errno));
+			SetLastError(ERROR_FILE_NOT_FOUND);
 			return false;
 		}
 		outTime = FromTimeSpec(attr.st_mtimespec);
@@ -680,19 +792,15 @@ namespace uba
 				SetLastError(ERROR_FILE_NOT_FOUND);
 				return INVALID_FILE_ATTRIBUTES;
 			}
+			if (errno == ENOTDIR)
+			{
+				SetLastError(ERROR_DIRECTORY);
+				return INVALID_FILE_ATTRIBUTES;
+			}
 			UBA_ASSERTF(false, TC("GetFileAttributesW error handling not implemented %s (%s)"), fileName, strerror(errno));
 			return INVALID_FILE_ATTRIBUTES;
 		}
 		return attr.st_mode;
-#endif
-	}
-
-	bool IsDirectory(u32 attributes)
-	{
-#if PLATFORM_WINDOWS
-		return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-#else
-		return S_ISDIR(attributes);
 #endif
 	}
 
@@ -865,10 +973,10 @@ namespace uba
 		TString key(dir, dir + dirLen);
 		dir = key.c_str();
 
-		SCOPED_WRITE_LOCK(m_createdDirsLock, lock);
+		SCOPED_FUTEX(m_createdDirsLock, lock);
 		CreatedDir& cd = m_createdDirs.try_emplace(key).first->second;
 		lock.Leave();
-		SCOPED_WRITE_LOCK(cd.lock, dirLock);
+		SCOPED_FUTEX(cd.lock, dirLock);
 		if (cd.handled)
 			return true;
 		cd.handled = true;
@@ -896,7 +1004,164 @@ namespace uba
 
 	void DirectoryCache::Clear()
 	{
-		SCOPED_WRITE_LOCK(m_createdDirsLock, lock);
+		SCOPED_FUTEX(m_createdDirsLock, lock);
 		m_createdDirs.clear();
+	}
+
+	bool GetAlternativeUbaPath(Logger& logger, StringBufferBase& out, StringView firstPath, bool isWindowsArm)
+	{
+		out.Append(firstPath);
+		const tchar* engineDir = IsWindows ? TC("\\Engine\\") : TC("/Engine/");
+		const tchar* engineDirPos;
+		if (!out.Contains(engineDir, true, &engineDirPos))
+			return false;//logger.Error(TC("Failed to find Engine dir in %s"), out.data);
+		#if PLATFORM_WINDOWS
+		const tchar* platformStr = TC("Win64");
+		#elif PLATFORM_LINUX
+		const tchar* platformStr = TC("Linux");
+		#else
+		const tchar* platformStr = TC("Mac");
+		#endif
+		out.Resize(engineDirPos - out.data + 8).Append(TCV("Binaries")).Append(PathSeparator).Append(platformStr).Append(PathSeparator).Append("UnrealBuildAccelerator").Append(PathSeparator);
+		if constexpr (IsWindows)
+			out.Append(isWindowsArm ? TC("arm64") : TC("x64")).Append(PathSeparator);
+		return true;
+	};
+
+	VolumeCache::~VolumeCache()
+	{
+		#if PLATFORM_WINDOWS
+		for (auto& volume : volumes)
+			CloseHandle(asHANDLE(volume.handle));
+		#endif
+	}
+
+	bool VolumeCache::Init(Logger& logger)
+	{
+		#if PLATFORM_WINDOWS
+		tchar volumeName[MAX_PATH] = {0};
+		HANDLE hFind = FindFirstVolumeW(volumeName, sizeof_array(volumeName));
+
+		if (hFind == INVALID_HANDLE_VALUE)
+			return logger.Error(TC("FindFirstVolume failed (%s)"), LastErrorToText().data);
+
+		do
+		{
+			DWORD serialNumber = 0;
+			if (!GetVolumeInformationW(volumeName, nullptr, 0, &serialNumber, nullptr, nullptr, nullptr, 0))
+				continue;
+			Volume& volume = volumes.emplace_back();
+			volume.serialNumber = serialNumber;
+
+
+			tchar driveLetters[MAX_PATH] = {0};
+			DWORD cchReturnLength = 0;
+			if (GetVolumePathNamesForVolumeNameW(volumeName, driveLetters, sizeof_array(driveLetters), &cchReturnLength))
+			{
+				StringBuffer<128> drives;
+				for (tchar* p = driveLetters; *p; p += TStrlen(p) + 1)
+					drives.Append(p);
+				volume.drives = drives.data;
+			}
+
+			u32 volumeNameLen = TStrlen(volumeName);
+			if (volumeName[volumeNameLen - 1] == PathSeparator)
+				volumeName[volumeNameLen - 1] = 0;
+
+			volume.handle = (FileHandle)(u64)::CreateFileW(volumeName, 0, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+		}
+		while (FindNextVolumeW(hFind, volumeName, sizeof_array(volumeName)));
+
+		FindVolumeClose(hFind);
+
+		std::sort(volumes.begin(), volumes.end(), [](const Volume& a, const Volume& b)
+			{
+				bool aempt = a.drives.empty();
+				bool bempt = b.drives.empty();
+				if (aempt != bempt)
+					return bempt;
+				if (!aempt)
+					return a.drives < b.drives;
+				return a.serialNumber < b.serialNumber;
+			});
+		#endif
+		return true;
+	}
+
+	u32 VolumeCache::GetSerialIndex(u32 volumeSerial)
+	{
+		#if PLATFORM_WINDOWS
+		u32 index = 1;
+		for (auto& volume : volumes)
+		{
+			if (volume.serialNumber == volumeSerial)
+				return index;
+			++index;
+		}
+		if (!volumeSerial)
+			return index;
+		#endif
+		return volumeSerial;
+	}
+
+	void VolumeCache::Write(BinaryWriter& writer)
+	{
+		writer.WriteU16(u16(volumes.size()));
+		for (auto& volume : volumes)
+			writer.WriteU32(volume.serialNumber);
+	}
+
+	void VolumeCache::Read(BinaryReader& reader)
+	{
+		u32 count = reader.ReadU16();
+		volumes.resize(count);
+		for (u32 i=0; i!=count;++i)
+			volumes[i].serialNumber = reader.ReadU32();
+	}
+
+	bool VolumeCache::Volume::UpdateStats(u8& outBusyPercent, u32& outReadCount, u64& outReadBytes, u32& outWriteCount, u64& outWriteBytes)
+	{
+		outBusyPercent = 0;
+		outReadCount = 0;
+		outReadBytes = 0;
+		outWriteCount = 0;
+		outWriteBytes = 0;
+
+		#if PLATFORM_WINDOWS
+		DISK_PERFORMANCE perf = {};
+		DWORD bytesReturned;
+		if (!::DeviceIoControl(asHANDLE(handle), IOCTL_DISK_PERFORMANCE, NULL, 0, &perf, sizeof(perf), &bytesReturned, NULL))
+		{
+			::CloseHandle(asHANDLE(handle));
+			handle = InvalidFileHandle;
+			return false;
+		}
+
+		u64 queryTime = perf.QueryTime.QuadPart;
+		u64 idleTime = perf.IdleTime.QuadPart;
+		u32 readCount = perf.ReadCount;
+		u32 writeCount = perf.WriteCount;
+		u64 readBytes = perf.BytesRead.QuadPart;
+		u64 writeBytes = perf.BytesWritten.QuadPart;
+
+		if (prevQueryTime)
+		{
+			double busyPercent = 100.0 - 100.0*(double(idleTime - prevIdleTime) / double(queryTime - prevQueryTime));
+			busyPercent = Max(0.0, Min(100.0, busyPercent));
+			outBusyPercent = (u8)busyPercent;
+			outReadCount = readCount - prevReadCount;
+			outReadBytes = readBytes - prevReadBytes;
+			outWriteCount = writeCount - prevWriteCount;
+			outWriteBytes = writeBytes - prevWriteBytes;
+		}
+		prevQueryTime = queryTime;
+		prevIdleTime = idleTime;
+
+		prevReadCount = readCount;
+		prevReadBytes = readBytes;
+		prevWriteCount = writeCount;
+		prevWriteBytes = writeBytes;
+		#endif
+		return true;
 	}
 }

@@ -1,12 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Xml.Linq;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
@@ -435,6 +437,12 @@ namespace UnrealBuildTool
 		protected bool bPrimaryProjectNameFromFolder = false;
 
 		/// <summary>
+		/// If true, append the drive letter to the primary project name.
+		/// </summary>
+		[XmlConfigFile]
+		protected bool bPrimaryProjectNameAppendDriveLetter = false;
+
+		/// <summary>
 		/// Maps all module files that were included in generated project files, to actual project file objects.
 		/// </summary>
 		protected Dictionary<FileReference, ProjectFile> ModuleToEditorProjectFileMap = new Dictionary<FileReference, ProjectFile>();
@@ -450,6 +458,17 @@ namespace UnrealBuildTool
 		public readonly FileReference? OnlyGameProject;
 
 		readonly ProjectDescriptor? OnlyGameProjectDescriptor;
+
+		/// <summary>
+		/// Cache for GlobalCompileEnvironment, to reduce GPF time, currently only useful on Mac
+		/// </summary>
+
+		protected ConcurrentDictionary<string, CppCompileEnvironment> GlobalCompileEnvironmentCache = new();
+
+		protected string MakeGlobalCompileEnvironmentCacheKey(FileReference? UnrealProjectFilePath, string TargetName, UnrealTargetPlatform Platform, UnrealTargetConfiguration Config, UnrealArchitectures Archs)
+		{
+			return (UnrealProjectFilePath != null ? UnrealProjectFilePath.FullName : "") + "|" + TargetName + "|" + Platform.ToString() + "|" + Config.ToString() + "|" + Archs.ToString();
+		}
 
 		/// <summary>
 		/// File extension for project files we'll be generating (e.g. ".vcxproj")
@@ -878,7 +897,20 @@ namespace UnrealBuildTool
 		/// <param name="Arguments">Command-line arguments</param>
 		/// <param name="bCacheDataForEditor">If true, write out target data for the editor</param>
 		/// <param name="Logger">Logger for output</param>
+		[Obsolete("Deprecated in UE5.6 - bCacheDataForEditor has been removed from the GenerateProjectFiles signature.")]
 		public virtual bool GenerateProjectFiles(PlatformProjectGeneratorCollection PlatformProjectGenerators, string[] Arguments, bool bCacheDataForEditor, ILogger Logger)
+		{
+			return GenerateProjectFiles(PlatformProjectGenerators, Arguments, Logger);
+		}
+
+		/// <summary>
+		/// Generates a Visual Studio solution file and Visual C++ project files for all known engine and game targets.
+		/// Does not actually build anything.
+		/// </summary>
+		/// <param name="PlatformProjectGenerators">The registered platform project generators</param>
+		/// <param name="Arguments">Command-line arguments</param>
+		/// <param name="Logger">Logger for output</param>
+		public virtual bool GenerateProjectFiles(PlatformProjectGeneratorCollection PlatformProjectGenerators, string[] Arguments, ILogger Logger)
 		{
 			bool bSuccess = true;
 
@@ -935,6 +967,20 @@ namespace UnrealBuildTool
 				}
 			}
 
+			if (bPrimaryProjectNameAppendDriveLetter)
+			{
+				string PrimaryProjectPathString = PrimaryProjectPath.ToString();
+
+				if (PrimaryProjectPathString.Length > 2 && PrimaryProjectPathString.Substring(1, 1) == ":")
+				{
+					string NewPrimaryProjectDrive = PrimaryProjectPathString.Substring(0, 1);
+					if (!String.IsNullOrEmpty(NewPrimaryProjectDrive))
+					{
+						PrimaryProjectName += "-" + NewPrimaryProjectDrive;
+					}
+				}
+			}
+
 			// if making a temp primary project, put it in with the rest of the project files
 			if (bGeneratingTemporaryProjects)
 			{
@@ -969,6 +1015,7 @@ namespace UnrealBuildTool
 			bool bCleanProjectFiles = Arguments.Any(x => x.Equals("-CleanProjects", StringComparison.InvariantCultureIgnoreCase));
 			if (bCleanProjectFiles)
 			{
+				using ITimelineEvent CleanTimer = Timeline.ScopeEvent("CleanProjectFiles");
 				CleanProjectFiles(PrimaryProjectPath, PrimaryProjectName, IntermediateProjectFilesPath, Logger);
 			}
 
@@ -1045,13 +1092,20 @@ namespace UnrealBuildTool
 			if (IncludeCppSource)
 			{
 				// Setup buildable projects for all targets
-				AddProjectsForAllTargets(PlatformProjectGenerators, AllGameProjects, AllTargetFiles, Arguments, EngineProjects, GameProjects, ProjectFileToUProjectFile, ProgramProjects, RulesAssemblies, Logger);
+				Logger.LogInformation("Adding projects for all targets...");
+				using (Timeline.ScopeEvent("Adding projects for all targets", Logger))
+				{
+					AddProjectsForAllTargets(PlatformProjectGenerators, AllGameProjects, AllTargetFiles, Arguments, EngineProjects, GameProjects, ProjectFileToUProjectFile, ProgramProjects, RulesAssemblies, Logger);
+				}
 
 				// Add projects for mods
 				AddProjectsForMods(GameProjects, ModProjects);
 
 				// Add all game projects and game config files
-				AddAllGameProjects(GameProjects);
+				using (Timeline.ScopeEvent("Adding projects for all game projects", Logger))
+				{
+					AddAllGameProjects(GameProjects);
+				}
 
 				// Set the game to be the default project
 				if (ModProjects.Count > 0)
@@ -1069,6 +1123,7 @@ namespace UnrealBuildTool
 				// Place projects into root level solution folders
 				if (bIncludeEngineSource)
 				{
+					using ITimelineEvent EngineTimer = Timeline.ScopeEvent("Adding Engine Source");
 					// If we're still missing an engine project because we don't have any targets for it, make one up.
 					if (EngineProjects.Count == 0)
 					{
@@ -1227,13 +1282,17 @@ namespace UnrealBuildTool
 			}
 
 			// Setup "stub" projects for all modules
-			AddProjectsForAllModules(AllGameProjects, ProjectFileToUProjectFile, ProgramProjects, ModProjects, AllModuleFiles, AdditionalSearchPaths, bGatherThirdPartySource, Logger);
+			using (Timeline.ScopeEvent("Adding projects for all modules", Logger))
+			{
+				AddProjectsForAllModules(AllGameProjects, ProjectFileToUProjectFile, ProgramProjects, ModProjects, AllModuleFiles, AdditionalSearchPaths, bGatherThirdPartySource, Logger);
+			}
 
 			{
 				PrimaryProjectFolder ProgramsFolder = RootFolder.AddSubFolder("Programs");
 
 				if (bIncludeDotNetPrograms)
 				{
+					using ITimelineEvent DotNetTimer = Timeline.ScopeEvent("Adding DotNet Programs");
 					// gather engine directories across extension dirs
 					string[] UnsupportedPlatformNames = Utils.MakeListOfUnsupportedPlatforms(SupportedPlatforms, bIncludeUnbuildablePlatforms: true, Logger).ToArray();
 					List<DirectoryReference> AllEngineDirectories =
@@ -1349,24 +1408,60 @@ namespace UnrealBuildTool
 				GenerateIntelliSenseData(Arguments, IntelliSenseTargetFiles, Logger);
 
 				// Write the project files
-				WriteProjectFiles(PlatformProjectGenerators, Logger);
+				using (Timeline.ScopeEvent("Writing project files", Logger))
+				{
+					WriteProjectFiles(PlatformProjectGenerators, Logger);
+				}
 				Logger.LogDebug("Project generation complete ({GeneratedProjectFilesCount} generated, {OtherProjectFilesCount} imported)", GeneratedProjectFiles.Count, OtherProjectFiles.Count);
 			}
+			return bSuccess;
+		}
 
-			if (bCacheDataForEditor)
+		public void GenerateQueryTargetsDataForEditor(string[] Arguments, ILogger Logger)
+		{
+			using ITimelineEvent GenerateTimer = Timeline.ScopeEvent("Generating QueryTargets data for editor", Logger);
+			Logger.LogInformation("");
+			Logger.LogInformation("Generating QueryTargets data for editor...");
+
+			// Build the list of games to generate projects for
+			List<FileReference> AllGameProjects = FindGameProjects(Logger);
+
+			ConcurrentBag<KeyValuePair<FileReference?, RulesAssembly>> ProjectFileToRules = new();
+			using ITimelineEvent CompileTimer = Timeline.ScopeEvent("Compiling Rules Assemblies");
+			using (ProgressWriter Progress = new ProgressWriter("Compiling Rules Assemblies", true, Logger))
 			{
-				Logger.LogInformation("");
-				Logger.LogInformation("Generating QueryTargets data for editor...");
+				int TasksFinished = 0;
 
-				// Generate all the target info files for the editor
+				// Engine targets
+				ProjectFileToRules.Add(new(null, RulesCompiler.CreateEngineRulesAssembly(false, false, false, Logger)));
+				Progress.Write(++TasksFinished, AllGameProjects.Count + 1);
+
+				// Project targets
 				foreach (FileReference ProjectFile in AllGameProjects)
 				{
 					RulesAssembly RulesAssembly = RulesCompiler.CreateProjectRulesAssembly(ProjectFile, false, false, false, Logger);
-					QueryTargetsMode.WriteTargetInfo(ProjectFile, RulesAssembly, QueryTargetsMode.GetDefaultOutputFile(ProjectFile), new CommandLineArguments(GetTargetArguments(Arguments)), Logger);
+					ProjectFileToRules.Add(new(ProjectFile, RulesAssembly));
+					Progress.Write(++TasksFinished, AllGameProjects.Count + 1);
 				}
 			}
+			CompileTimer.Finish();
 
-			return bSuccess;
+			// Generate all the target info files for the editor
+			using ITimelineEvent WriteTimer = Timeline.ScopeEvent("Writing Query Target Info");
+			using (ProgressWriter Progress = new ProgressWriter("Writing Query Target Info", true, Logger))
+			{
+				int TasksFinished = 0;
+				Parallel.ForEach(ProjectFileToRules, Item =>
+				{
+					QueryTargetsMode.WriteTargetInfo(Item.Key, Item.Value, QueryTargetsMode.GetDefaultOutputFile(Item.Key), new CommandLineArguments(GetTargetArguments(Arguments)), Logger);
+
+					lock (Progress)
+					{
+						Interlocked.Increment(ref TasksFinished);
+						Progress.Write(TasksFinished, ProjectFileToRules.Count);
+					}
+				});
+			}
 		}
 
 		private bool DoesProgramMatchOnlyGameProject(FileReference TargetFile)
@@ -1787,6 +1882,7 @@ namespace UnrealBuildTool
 		/// <returns>Filtered list of target files</returns>
 		public static List<FileReference> DiscoverTargets(List<FileReference> AllGameProjects, ILogger Logger, FileReference? OnlyGameProject, List<UnrealTargetPlatform> SupportedPlatforms, bool bIncludeEngineSource, bool bIncludeTempTargets)
 		{
+			using ITimelineEvent Timer = Timeline.ScopeEvent("DiscoverTargets");
 			List<FileReference> AllTargetFiles = new List<FileReference>();
 
 			// Make a list of all platform name strings that we're *not* including in the project files
@@ -2139,20 +2235,59 @@ namespace UnrealBuildTool
 		{
 			if (ShouldGenerateIntelliSenseData() && Targets.Any())
 			{
-				string ProgressInfoText = RuntimePlatform.IsWindows ? "Binding IntelliSense data..." : "Generating data for project indexing...";
-				using (ProgressWriter Progress = new ProgressWriter(ProgressInfoText, true, Logger))
+				// Ignore projects for platforms we can't build for
+				List<Tuple<ProjectFile, ProjectTarget>> SupportedTargets = Targets.Where(x => x.Item2.SupportedPlatforms.Any(x => GetIntelliSensePlatforms().Contains(x))).ToList();
+
+				using ITimelineEvent CompileTimer = Timeline.ScopeEvent("Compiling Rules Assemblies");
+				using (ProgressWriter Progress = new ProgressWriter("Compiling Rules Assemblies", true, Logger))
 				{
-					// Ignore projects for platforms we can't build for
-					List<Tuple<ProjectFile, ProjectTarget>> SupportedTargets = Targets.Where(x => x.Item2.SupportedPlatforms.Any(x => GetIntelliSensePlatforms().Contains(x))).ToList();
-					int NumTargets = SupportedTargets.Count;
-					int NumTasks = NumTargets;
 					int TasksFinished = 0;
 					foreach (Tuple<ProjectFile, ProjectTarget> Item in SupportedTargets)
 					{
-						ProjectFile TargetProjectFile = Item.Item1;
 						ProjectTarget CurTarget = Item.Item2;
 
 						Logger.LogDebug("Found target: {Target}", CurTarget.Name);
+
+						List<string> NewArguments = new List<string>(Arguments.Length + 4);
+						if (CurTarget.TargetRules!.Type != TargetType.Program)
+						{
+							NewArguments.Add("-precompile");
+						}
+						NewArguments.AddRange(Arguments);
+
+						// Get the architecture from the target platform
+						UnrealArchitectures DefaultArchitecture = UnrealArchitectureConfig.ForPlatform(BuildHostPlatform.Current.Platform).ActiveArchitectures(CurTarget.UnrealProjectFilePath, CurTarget.Name);
+
+						// Create the target descriptor
+						TargetDescriptor TargetDesc = new TargetDescriptor(CurTarget.UnrealProjectFilePath, CurTarget.Name, BuildHostPlatform.Current.Platform, UnrealTargetConfiguration.Development, DefaultArchitecture, new CommandLineArguments(NewArguments.ToArray()));
+						TargetDesc.IntermediateEnvironment = UnrealIntermediateEnvironment.GenerateProjectFiles;
+
+						// Create the target rules assembly 
+						RulesCompiler.CreateTargetRulesAssembly(CurTarget.UnrealProjectFilePath, CurTarget.Name, false, false, bUsePrecompiled, TargetDesc.ForeignPlugin, TargetDesc.bBuildPluginAsLocal, Logger);
+
+						lock (Progress)
+						{
+							Interlocked.Increment(ref TasksFinished);
+							Progress.Write(TasksFinished, SupportedTargets.Count);
+						}
+					}
+				}
+				CompileTimer.Finish();
+
+				ConcurrentBag<UEBuildTarget> BuildTargets = [];
+				ConcurrentDictionary<UEBuildTarget, ProjectFile> BuildTargetToProjectFile = new();
+				ConcurrentDictionary<UEBuildTarget, string> BuildTargetToCompileEnvironmentCacheKey = new();
+				using ITimelineEvent BuildTargetsTimer = Timeline.ScopeEvent("Creating Build Targets", Logger);
+				using (ProgressWriter Progress = new ProgressWriter("Creating Build Targets", true, Logger))
+				{
+					int NumTargets = SupportedTargets.Count;
+					int NumTasks = NumTargets;
+					int TasksFinished = 0;
+
+					Parallel.ForEach(SupportedTargets, Item =>
+					{
+						ProjectFile TargetProjectFile = Item.Item1;
+						ProjectTarget CurTarget = Item.Item2;
 
 						List<string> NewArguments = new List<string>(Arguments.Length + 4);
 						if (CurTarget.TargetRules!.Type != TargetType.Program)
@@ -2173,54 +2308,113 @@ namespace UnrealBuildTool
 								TargetDesc.IntermediateEnvironment = UnrealIntermediateEnvironment.GenerateProjectFiles;
 
 								// Create the target
-								UEBuildTarget Target = UEBuildTarget.Create(TargetDesc, false, false, bUsePrecompiled, UnrealIntermediateEnvironment.GenerateProjectFiles, Logger);
-
-								AddTargetForIntellisense(Target, Logger);
-
-								// If the project generator just cares about the result of UEBuildTarget.Create, skip generating the compile environments.
-								if (ShouldGenerateIntelliSenseCompileEnvironments())
-								{
-									// Generate a compile environment for each module in the binary
-									CppCompileEnvironment GlobalCompileEnvironment = Target.CreateCompileEnvironmentForProjectFiles(Logger);
-									foreach (UEBuildBinary Binary in Target.Binaries)
-									{
-										CppCompileEnvironment BinaryCompileEnvironment = Binary.CreateBinaryCompileEnvironment(GlobalCompileEnvironment);
-										foreach (UEBuildModuleCPP Module in Binary.Modules.OfType<UEBuildModuleCPP>())
-										{
-											ProjectFile? ProjectFileForIDE;
-											if (ModuleToEditorProjectFileMap.TryGetValue(Module.RulesFile, out ProjectFileForIDE) && ProjectFileForIDE == TargetProjectFile)
-											{
-												CppCompileEnvironment ModuleCompileEnvironment = Module.CreateCompileEnvironmentForIntellisense(Target.Rules, BinaryCompileEnvironment, Logger);
-												lock (ProjectFileForIDE)
-												{
-													ProjectFileForIDE.AddModuleForIntelliSense(Module, ModuleCompileEnvironment);
-												}
-											}
-										}
-									}
-
-									// If we're generating project files, then go ahead and wipe out the existing UBTMakefile for every target, to make sure that
-									// it gets a full dependency scan next time.
-									// NOTE: This is just a safeguard and doesn't have to be perfect.  We also check for newer project file timestamps in LoadUBTMakefile()
-									FileReference MakefileLocation = TargetMakefile.GetLocation(TargetDesc.ProjectFile, TargetDesc.Name, TargetDesc.Platform, TargetDesc.Architectures, TargetDesc.Configuration, TargetDesc.IntermediateEnvironment);
-									if (FileReference.Exists(MakefileLocation))
-									{
-										FileReference.Delete(MakefileLocation);
-									}
-								}
+								UEBuildTarget Target = UEBuildTarget.Create(TargetDesc, true, false, bUsePrecompiled, UnrealIntermediateEnvironment.GenerateProjectFiles, Logger);
+								BuildTargets.Add(Target);
+								BuildTargetToProjectFile.TryAdd(Target, TargetProjectFile);
+								BuildTargetToCompileEnvironmentCacheKey.TryAdd(Target, MakeGlobalCompileEnvironmentCacheKey(CurTarget.UnrealProjectFilePath, CurTarget.Name, IntellisensePlatform, UnrealTargetConfiguration.Development, DefaultArchitecture));
 							}
 						}
 						catch (Exception Ex)
 						{
-							Logger.LogWarning("Exception while generating include data for {Target}: {Ex}", CurTarget.Name, Ex.ToString());
+							Logger.LogWarning("Exception while creating build target for {Target}: {Ex}", CurTarget.Name, Ex.ToString());
+						}
+						
+						lock (Progress)
+						{
+							Interlocked.Increment(ref TasksFinished);
+							Progress.Write(TasksFinished, SupportedTargets.Count);
+						}
+					});
+				}
+				BuildTargetsTimer.Finish();
+
+				string ProgressInfoText = OperatingSystem.IsWindows() ? "Binding IntelliSense data" : "Generating data for project indexing";
+				using ITimelineEvent IntellisenseTimer = Timeline.ScopeEvent(ProgressInfoText, Logger);
+				using (ProgressWriter Progress = new ProgressWriter(ProgressInfoText + "...", true, Logger))
+				{
+					int TasksFinished = 0;
+					int TotalTasks = BuildTargets.Count;
+					if (ShouldGenerateIntelliSenseCompileEnvironments())
+					{
+						TotalTasks += BuildTargets.SelectMany(x => x.Binaries).SelectMany(x => x.Modules.OfType<UEBuildModuleCPP>()).Count();
+					}
+
+					void Gen(UEBuildTarget Target)
+					{
+						AddTargetForIntellisense(Target, Logger);
+
+						// If the project generator just cares about the result of UEBuildTarget.Create, skip generating the compile environments.
+						if (ShouldGenerateIntelliSenseCompileEnvironments() && BuildTargetToProjectFile.TryGetValue(Target, out ProjectFile? TargetProjectFile))
+						{
+							// Generate a compile environment for each module in the binary, but read from cache if possible
+							CppCompileEnvironment GlobalCompileEnvironment;
+							if (!GlobalCompileEnvironmentCache.IsEmpty && BuildTargetToCompileEnvironmentCacheKey.TryGetValue(Target, out string? CacheKey) && GlobalCompileEnvironmentCache.ContainsKey(CacheKey))
+							{
+								GlobalCompileEnvironment = GlobalCompileEnvironmentCache[CacheKey];
+							}
+							else
+							{
+								GlobalCompileEnvironment = Target.CreateCompileEnvironmentForProjectFiles(Logger);
+							}
+							
+							foreach (UEBuildBinary Binary in Target.Binaries)
+							{
+								CppCompileEnvironment BinaryCompileEnvironment = Binary.CreateBinaryCompileEnvironment(GlobalCompileEnvironment);
+								foreach (UEBuildModuleCPP Module in Binary.Modules.OfType<UEBuildModuleCPP>())
+								{
+									if (ModuleToEditorProjectFileMap.TryGetValue(Module.RulesFile, out ProjectFile? ProjectFileForIDE) && ProjectFileForIDE == TargetProjectFile)
+									{
+										CppCompileEnvironment ModuleCompileEnvironment = Module.CreateCompileEnvironmentForIntellisense(Target.Rules, BinaryCompileEnvironment, Logger);
+										lock (ProjectFileForIDE)
+										{
+											ProjectFileForIDE.AddModuleForIntelliSense(Module, ModuleCompileEnvironment);
+										}
+									}
+
+									lock (Progress)
+									{
+										Interlocked.Increment(ref TasksFinished);
+										Progress.Write(TasksFinished, TotalTasks);
+									}
+								}
+							}
 						}
 
 						lock (Progress)
 						{
 							Interlocked.Increment(ref TasksFinished);
-							Progress.Write(TasksFinished, NumTasks);
+							Progress.Write(TasksFinished, TotalTasks);
 						}
 					}
+
+					IEnumerable<UEBuildTarget> Shared = BuildTargets.Where(x => x.bUseSharedBuildEnvironment);
+					IEnumerable<UEBuildTarget> Unique = BuildTargets.Where(x => !x.bUseSharedBuildEnvironment);
+
+					IEnumerable<IGrouping<(UnrealTargetPlatform Platform, UnrealTargetConfiguration Configuration, TargetType TargetType), UEBuildTarget>> ParallelGroups = Shared.GroupBy(x => (x.Platform, x.Configuration, x.TargetType));
+
+					// Unique environments can be processed in parallel
+					// Shared environments can be processed in parallel, but each unique combination of Platform\Configuration\TargetType must be processed serially
+					// DebugGame can not be run in parallel with Development
+					// This could be made more async but it's complicated
+
+					Parallel.ForEach(Unique.Where(x => x.Configuration != UnrealTargetConfiguration.DebugGame), Target => Gen(Target));
+					Parallel.ForEach(Unique.Where(x => x.Configuration == UnrealTargetConfiguration.DebugGame), Target => Gen(Target));
+					
+					Parallel.ForEach(ParallelGroups.Where(x => x.Key.Configuration != UnrealTargetConfiguration.DebugGame), Group =>
+					{
+						foreach (UEBuildTarget Target in Group)
+						{
+							Gen(Target);
+						}
+					});
+
+					Parallel.ForEach(ParallelGroups.Where(x => x.Key.Configuration == UnrealTargetConfiguration.DebugGame), Group =>
+					{
+						foreach (UEBuildTarget Target in Group)
+						{
+							Gen(Target);
+						}
+					});
 				}
 			}
 		}
@@ -2477,7 +2671,7 @@ namespace UnrealBuildTool
 
 					foreach (ProjectFile aProjectFile in ProjectFiles)
 					{
-						if (aProjectFile.SourceFiles.Find(x => x.Reference == CurModuleFile) == null)
+						if (!aProjectFile.Contains(CurModuleFile))
 						{
 							// Skip if already added
 							aProjectFile.AddFilesToProject(FoundFiles, BaseFolder);
@@ -2976,7 +3170,8 @@ namespace UnrealBuildTool
 													x => UEBuildPlatform.TryGetBuildPlatform(x, out _) &&
 													(TargetRulesObject.LinkType != TargetLinkType.Modular || !UEBuildPlatform.PlatformRequiresMonolithicBuilds(x, TargetRulesObject.Configuration))
 													).ToArray(),
-							CreateRulesDelegate: (Platform, Configuration) => RulesAssembly.CreateTargetRules(TargetName, Platform, Configuration, null, CheckProjectFile, new CommandLineArguments(GetTargetArguments(Arguments)), Logger)
+							CreateRulesDelegate: (Platform, Configuration) => RulesAssembly.CreateTargetRules(TargetName, Platform, Configuration, null, CheckProjectFile, new CommandLineArguments(GetTargetArguments(Arguments)), Logger),
+							CreateRulesDelegateWithArch: (Platform, Configuration, Arch) => RulesAssembly.CreateTargetRules(TargetName, Platform, Configuration, new(Arch), CheckProjectFile, new CommandLineArguments(GetTargetArguments(Arguments)), Logger)
 						);
 
 					ProjectFile.ProjectTargets.Add(ProjectTarget);
@@ -3292,7 +3487,7 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// Allows the generator to XXXXXXXxXXXXXXXxXXXXXXXxXXXXXXXx
+		/// Allows the generator to get additional info as needed, currently only used by Xcode projects for finding frameworks/dylibs/bundles
 		/// </summary>
 		/// <param name="PlatformProjectGenerators"></param>
 		/// <param name="Targets"></param>

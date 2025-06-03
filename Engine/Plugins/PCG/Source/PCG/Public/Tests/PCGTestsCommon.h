@@ -5,13 +5,17 @@
 #include "PCGData.h"
 #include "PCGPoint.h"
 #include "PCGSettings.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGPointData.h"
+#include "Data/PCGPointArrayData.h"
 #include "Metadata/PCGMetadata.h"
 #include "Metadata/PCGMetadataAttributeTpl.h"
 #include "Metadata/PCGMetadataAttributeTraits.h"
 
 #include "GameFramework/Actor.h"
 #include "Misc/AutomationTest.h"
+
+#define UE_API PCG_API
 
 class IPCGElement;
 class UPCGComponent;
@@ -31,17 +35,17 @@ namespace PCGTestsCommon
 	/** If you are using a FTestData, you can use FTestData::InitializeTestContext. Initialize a context and set the number of tasks available to 1. */
 	TUniquePtr<FPCGContext> InitializeTestContext(IPCGElement* InElement, const FPCGDataCollection& InputData, UPCGComponent* InSourceComponent, const UPCGNode* InNode);
 
-	struct PCG_API FTestData
+	struct FTestData
 	{
-		explicit FTestData(int32 Seed = 42, UPCGSettings* DefaultSettings = nullptr, TSubclassOf<AActor> ActorClass = AActor::StaticClass());
-		~FTestData();
+		UE_API explicit FTestData(int32 Seed = 42, UPCGSettings* DefaultSettings = nullptr, TSubclassOf<AActor> ActorClass = AActor::StaticClass());
+		UE_API ~FTestData();
 
-		void Reset(UPCGSettings* InSettings = nullptr);
+		UE_API void Reset(UPCGSettings* InSettings = nullptr);
 
 		/** Initialize a context and set the number of tasks available to 1. */
-		TUniquePtr<FPCGContext> InitializeTestContext(const UPCGNode* InNode = nullptr) const;
+		UE_API TUniquePtr<FPCGContext> InitializeTestContext(const UPCGNode* InNode = nullptr) const;
 
-		void SetCurrentGenerationTask(FPCGTaskId InTaskId);
+		UE_API void SetCurrentGenerationTask(FPCGTaskId InTaskId);
 
 		AActor* TestActor;
 		UPCGComponent* TestPCGComponent;
@@ -53,17 +57,79 @@ namespace PCGTestsCommon
 	};
 
 	AActor* CreateTemporaryActor();
-	PCG_API UPCGPointData* CreateEmptyPointData();
 	UPCGParamData* CreateEmptyParamData();
 
+	UPCGBasePointData* CreateEmptyBasePointData();
+
 	/** Creates a PointData with a single point at the origin */
-	PCG_API UPCGPointData* CreatePointData();
-	/** Creates a PointData with a single point at the provided location */
-	PCG_API UPCGPointData* CreatePointData(const FVector& InLocation);
+	template <typename PointDataType = UPCGPointData, std::enable_if_t<std::is_base_of_v<UPCGBasePointData, PointDataType>, int> = 0>
+	PointDataType* CreateEmptyPointData()
+	{
+		return NewObject<PointDataType>();
+	}
 
-	/** Creates a PointData with PointCount many points, and randomizes the Transform, Color, and Density */
-	PCG_API UPCGPointData* CreateRandomPointData(int32 PointCount, int32 Seed, bool RandomDensity = false);
+	UPCGBasePointData* CreateBasePointData();
 
+	template <typename PointDataType = UPCGPointData, std::enable_if_t<std::is_base_of_v<UPCGBasePointData, PointDataType>, int> = 0>
+	PointDataType* CreatePointData()
+	{
+		PointDataType* SinglePointData = CreateEmptyPointData<PointDataType>();
+
+		check(SinglePointData);
+
+		SinglePointData->SetNumPoints(1);
+
+		return SinglePointData;
+	}
+
+	UPCGBasePointData* CreateBasePointData(const FVector& InLocation);
+
+	template <typename PointDataType = UPCGPointData, std::enable_if_t<std::is_base_of_v<UPCGBasePointData, PointDataType>, int> = 0>
+	PointDataType* CreatePointData(const FVector& InLocation)
+	{
+		PointDataType* SinglePointData = CreatePointData<PointDataType>();
+
+		check(SinglePointData);
+		check(SinglePointData->GetNumPoints() == 1);
+
+		TPCGValueRange<FTransform> TransformRange = SinglePointData->GetTransformValueRange();
+		
+		TransformRange[0].SetLocation(InLocation);
+
+		return SinglePointData;
+	}
+
+	UPCGBasePointData* CreateRandomBasePointData(int32 PointCount, int32 Seed, bool bRandomDensity = false);
+
+	/** Creates a point data with PointCount many points, and randomizes the Transform, Color, and Density */
+	template <typename PointDataType = UPCGPointData, std::enable_if_t<std::is_base_of_v<UPCGBasePointData, PointDataType>, int> = 0>
+	PointDataType* CreateRandomPointData(int32 PointCount, int32 Seed, bool bRandomDensity = false)
+	{
+		TObjectPtr<PointDataType> PointData = PCGTestsCommon::CreateEmptyPointData<PointDataType>();
+		
+		PointData->SetNumPoints(PointCount);
+		
+		TPCGValueRange<FTransform> TransformRange = PointData->GetTransformValueRange();
+		TPCGValueRange<int32> SeedRange = PointData->GetSeedValueRange();
+		TPCGValueRange<float> DensityRange = PointData->GetDensityValueRange();
+		TPCGValueRange<FVector4> ColorRange = PointData->GetColorValueRange();
+
+		FRandomStream RandomSource(Seed);
+		for (int I = 0; I < PointCount; ++I)
+		{
+			FQuat Rotation(FRotator(RandomSource.FRandRange(0.f, 360.f)).Quaternion());
+			FVector Scale(RandomSource.VRand());
+			FVector Location(RandomSource.VRand());
+
+			TransformRange[I] = FTransform(Rotation, Location, Scale);
+			SeedRange[I] = I;
+			DensityRange[I] = bRandomDensity ? RandomSource.GetFraction() : 1.0f;
+			ColorRange[I] = RandomSource.VRand();
+		}
+
+		return PointData;
+	}
+		
 	UPCGPolyLineData* CreatePolyLineData();
 	UPCGSurfaceData* CreateSurfaceData();
 	UPCGVolumeData* CreateVolumeData(const FBox& InBounds = FBox::BuildAABB(FVector::ZeroVector, FVector::OneVector * 100));
@@ -183,9 +249,10 @@ namespace PCGTestsCommon
 		check(InData);
 
 		UPCGMetadata* Metadata = InData->MutableMetadata();
-		UPCGPointData* PointData = Cast<UPCGPointData>(InData);
+		UPCGBasePointData* PointData = Cast<UPCGBasePointData>(InData);
+		TPCGValueRange<PCGMetadataEntryKey> MetadataEntryRange = PointData ? PointData->GetMetadataEntryValueRange() : TPCGValueRange<PCGMetadataEntryKey>();
 
-		check(Metadata && (!PointData || NumValues == 0 || NumValues == PointData->GetPoints().Num()));
+		check(Metadata && (!PointData || NumValues == 0 || NumValues == PointData->GetNumPoints()));
 
 		const bool bAllowInterpolation = bForceAllowInterpolation ? *bForceAllowInterpolation : PCG::Private::MetadataTraits<T>::CanInterpolate;
 		FPCGMetadataAttribute<T>* NewAttribute = Metadata->CreateAttribute<T>(AttributeName, /*DefaultValue=*/std::move(DefaultValue), /*bAllowInterpolation=*/bAllowInterpolation, /*bOverrideParent=*/false);
@@ -198,8 +265,8 @@ namespace PCGTestsCommon
 			PCGMetadataEntryKey EntryKey;
 			if (PointData)
 			{
-				Metadata->InitializeOnSet(PointData->GetMutablePoints()[i].MetadataEntry);
-				EntryKey = PointData->GetMutablePoints()[i].MetadataEntry;
+				Metadata->InitializeOnSet(MetadataEntryRange[i]);
+				EntryKey = MetadataEntryRange[i];
 			}
 			else
 			{
@@ -222,3 +289,5 @@ protected:
 	/** Generates all valid input combinations */
 	bool SmokeTestAnyValidInput(UPCGSettings* InSettings, TFunction<bool(const FPCGDataCollection&, const FPCGDataCollection&)> ValidationFn = TFunction<bool(const FPCGDataCollection&, const FPCGDataCollection&)>());
 };
+
+#undef UE_API

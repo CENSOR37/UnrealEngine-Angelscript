@@ -3,6 +3,7 @@
 #include "AITestsCommon.h"
 #include "MassProcessorDependencySolver.h"
 #include "MassEntityTestTypes.h"
+#include "MassTypeManager.h"
 
 #define LOCTEXT_NAMESPACE "MassTest"
 
@@ -21,10 +22,17 @@ struct FDependencySolverBase : FAITestBase
 {
 	TArray<UMassTestProcessorBase*> Processors;
 	TArray<FMassProcessorOrderInfo> Result;
+	TSharedPtr<FMassEntityManager> EntityManager;
 	
 	virtual bool SetUp() override
 	{
+		EntityManager = MakeShareable(new FMassEntityManager());
 		Processors.Reset();
+
+		EntityManager->GetTypeManager().RegisterType<FTestSharedFragment_Int>();
+		EntityManager->GetTypeManager().RegisterType<UMassTestWorldSubsystem>();
+		EntityManager->GetTypeManager().RegisterType<UMassTestParallelSubsystem>();
+
 		return true;
 	}
 
@@ -32,7 +40,7 @@ struct FDependencySolverBase : FAITestBase
 	{
 		Result.Reset();
 		FMassProcessorDependencySolver Solver(MakeArrayView((UMassProcessor**)Processors.GetData(), Processors.Num()));
-		Solver.ResolveDependencies(Result);
+		Solver.ResolveDependencies(Result, EntityManager);
 	}
 };	
 
@@ -42,7 +50,8 @@ struct FTrivialDependency : FDependencySolverBase
 
 	virtual bool SetUp() override
 	{
-		Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_A>());
+		FDependencySolverBase::SetUp();
+		Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
 		return true;
 	}
 
@@ -62,17 +71,18 @@ struct FSimpleDependency : FDependencySolverBase
 {
 	virtual bool SetUp() override
 	{
+		FDependencySolverBase::SetUp();
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_A>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(GetProcessorName<UMassTestProcessor_C>());
 		}
 
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_B>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_B>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(GetProcessorName<UMassTestProcessor_A>());
 		}
 
-		Processors.Add(NewObject<UMassTestProcessor_C>());
+		Processors.Add(NewTestProcessor<UMassTestProcessor_C>(EntityManager));
 
 		return true;
 	}
@@ -94,17 +104,18 @@ struct FMissingDependency : FDependencySolverBase
 {
 	virtual bool SetUp() override
 	{
+		FDependencySolverBase::SetUp();
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_A>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(TEXT("NonExistingDependency"));
 		}
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_B>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_B>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteBefore.Add(TEXT("NonExistingDependency2"));
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(GetProcessorName<UMassTestProcessor_C>());
 		}
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_C>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_C>(EntityManager));
 		}
 		return true;
 	}
@@ -125,19 +136,19 @@ struct FMissingDependency : FDependencySolverBase
 };
 IMPLEMENT_AI_INSTANT_TEST(FMissingDependency, "System.Mass.Dependencies.MissingDependencies");
 
-
 struct FDeepGroup : FDependencySolverBase
 {
 	virtual bool SetUp() override
 	{
+		FDependencySolverBase::SetUp();
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_A>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(TEXT("W.X.Y.Z"));
 			Proc->GetMutableExecutionOrder().ExecuteInGroup = TEXT("P.Q.R");
 		}
 
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_B>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_B>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteInGroup = TEXT("W.X.Y.Z");
 		}
 
@@ -169,36 +180,37 @@ struct FComplexScenario : FDependencySolverBase
 {
 	virtual bool SetUp() override
 	{
+		FDependencySolverBase::SetUp();
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_A>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteInGroup = TEXT("X.Z");
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(TEXT("X.Y"));
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(UMassTestProcessor_E::StaticClass()->GetFName());
 		}
 
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_B>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_B>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteInGroup = TEXT("X.Y");
 		}
 
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_C>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_C>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteInGroup = TEXT("X.Y");
 		}
 
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_D>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_D>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteBefore.Add(UMassTestProcessor_A::StaticClass()->GetFName());
 			Proc->GetMutableExecutionOrder().ExecuteBefore.Add(TEXT("X.Y"));
 		}
 
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_E>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_E>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteInGroup = TEXT("X.Z");
 		}
 
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_F>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_F>(EntityManager));
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(UMassTestProcessor_A::StaticClass()->GetFName());
 		}
 		return true;
@@ -226,6 +238,61 @@ struct FComplexScenario : FDependencySolverBase
 };
 IMPLEMENT_AI_INSTANT_TEST(FComplexScenario, "System.Mass.Dependencies.Complex");
 
+struct FThreadUnsafeWriteSubsystem : FDependencySolverBase
+{
+	virtual bool SetUp() override
+	{
+		FDependencySolverBase::SetUp();
+		{
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
+			Proc->EntityQuery.AddSubsystemRequirement<UMassTestWorldSubsystem>(EMassFragmentAccess::ReadWrite);
+		}
+		{
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_B>(EntityManager));
+			Proc->EntityQuery.AddSubsystemRequirement<UMassTestWorldSubsystem>(EMassFragmentAccess::ReadWrite);
+		}
+
+		return true;
+	}
+
+	virtual bool InstantTest() override
+	{
+		Solve();
+
+		AITEST_TRUE("Dependency between processors is expected", Result[0].Dependencies.IsEmpty() != Result[1].Dependencies.IsEmpty());
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FThreadUnsafeWriteSubsystem, "System.Mass.Dependencies.ThreadUnsafeWriteSubsystem");
+
+struct FThreadSafeWriteSubsystem : FDependencySolverBase
+{
+	virtual bool SetUp() override
+	{
+		FDependencySolverBase::SetUp();
+		{
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
+			Proc->EntityQuery.AddSubsystemRequirement<UMassTestParallelSubsystem>(EMassFragmentAccess::ReadWrite);
+		}
+		{
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_B>(EntityManager));
+			Proc->EntityQuery.AddSubsystemRequirement<UMassTestParallelSubsystem>(EMassFragmentAccess::ReadWrite);
+		}
+
+		return true;
+	}
+
+	virtual bool InstantTest() override
+	{
+		Solve();
+
+		AITEST_TRUE("No dependency between processors is expected", Result[0].Dependencies.IsEmpty() && Result[1].Dependencies.IsEmpty());
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FThreadSafeWriteSubsystem, "System.Mass.Dependencies.ThreadSafeWriteSubsystem");
 
 struct FBadInput_Empty : FDependencySolverBase
 {
@@ -278,9 +345,9 @@ struct FBadInput_MixedNulls : FDependencySolverBase
 	{
 		Processors.Reset();
 		Processors.Add(nullptr);
-		Processors.Add(NewObject<UMassTestProcessor_A>());
+		Processors.Add(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
 		Processors.Add(nullptr);
-		Processors.Add(NewObject<UMassTestProcessor_B>());
+		Processors.Add(NewTestProcessor<UMassTestProcessor_B>(EntityManager));
 		{
 			AITEST_SCOPED_CHECK(TEXT("nullptr found in Processors"), 2);
 			Solve();
@@ -296,9 +363,9 @@ struct FBadInput_Duplicates : FDependencySolverBase
 	virtual bool InstantTest() override
 	{
 		Processors.Reset();
-		Processors.Add(NewObject<UMassTestProcessor_A>());
-		Processors.Add(NewObject<UMassTestProcessor_A>());
-		Processors.Add(NewObject<UMassTestProcessor_A>());
+		Processors.Add(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
+		Processors.Add(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
+		Processors.Add(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
 		{
 			AITEST_SCOPED_CHECK(TEXT("already registered. Duplicates are not supported"), 2);
 			Solve();
@@ -342,23 +409,30 @@ struct FCircularDependency : FDependencySolverBase
 {
 	virtual bool SetUp() override
 	{
+		FDependencySolverBase::SetUp();
+		TSharedRef<FMassEntityManager> EntityManagerRef = EntityManager.ToSharedRef();
+
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_A>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_A>(EntityManager));
+			Proc->EntityQuery.Initialize(EntityManagerRef);
 			Proc->EntityQuery.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadWrite);
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(GetProcessorName<UMassTestProcessor_D>());
 		}
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_B>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_B>(EntityManager));
+			Proc->EntityQuery.Initialize(EntityManagerRef);
 			Proc->EntityQuery.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadWrite);
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(GetProcessorName<UMassTestProcessor_A>());
 		}
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_C>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_C>(EntityManager));
+			Proc->EntityQuery.Initialize(EntityManagerRef);
 			Proc->EntityQuery.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadWrite);
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(GetProcessorName<UMassTestProcessor_B>());
 		}
 		{
-			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewObject<UMassTestProcessor_D>());
+			UMassTestProcessorBase* Proc = Processors.Add_GetRef(NewTestProcessor<UMassTestProcessor_D>(EntityManager));
+			Proc->EntityQuery.Initialize(EntityManagerRef);
 			Proc->EntityQuery.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadWrite);
 			Proc->GetMutableExecutionOrder().ExecuteAfter.Add(GetProcessorName<UMassTestProcessor_C>());
 		}
@@ -370,6 +444,7 @@ struct FCircularDependency : FDependencySolverBase
 	{
 		{
 			AITEST_SCOPED_CHECK(TEXT("Detected processing dependency cycle"), 1);
+			AITEST_SCOPED_CHECK(TEXT("Encountered processing dependency cycle"), 1);
 			Solve();
 		}
 		// every subsequent processor is expected to depend only on the previous one since all the processors use exactly the same resources

@@ -69,6 +69,10 @@ struct FLiveLinkSubjectUIEntry
 	TSubclassOf<ULiveLinkRole> GetItemRole() const;
 	// Remove the subject or source from the livelink client
 	void RemoveFromClient() const;
+	// Pause or unpause a subject if it's already paused
+	void PauseSubject();
+	// Returns whether a subject is currently paused.
+	bool IsPaused() const;
 
 private:
 	// Whether the subject is virtual
@@ -101,6 +105,9 @@ public:
 	void RemoveFromClient() const;
 	// Get the display name of the source
 	FText GetDisplayName() const;
+	// Get the tooltip of the source
+	FText GetToolTip() const;
+
 
 private:
 	// GUID of the source
@@ -180,10 +187,21 @@ public:
 	bool CanRemoveSubject() const;
 	// Refresh the list of subjects using the livelink client.
 	void RefreshSubjects();
+	// Return whether a subject can be paused
+	bool CanPauseSubject() const;
+	// Pauses/Unpauses a subject
+	void HandlePauseSubject();
 
 private:
 	// Create the subjects tree view
 	void CreateSubjectsTreeView(const TSharedPtr<FUICommandList>& InCommandList);
+
+	/** Get the label for the pause subject context menu entry. */
+	FText GetPauseSubjectLabel() const;
+	/** Get the tooltip for the pause subject context menu entry. */
+	FText GetPauseSubjectToolTip() const;
+	/** Returns whether the selected subject is paused. */
+	bool IsSelectedSubjectPaused() const;
 
 public:
 	// Subject tree widget

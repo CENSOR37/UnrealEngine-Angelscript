@@ -21,7 +21,8 @@ class FTestDriver;
 
 struct FPipelineTestContextInitOptions
 {
-	FName SubsystemType;
+	FString SubsystemType;
+	FString InstanceName;
 };
 
 class FPipelineTestContext
@@ -30,9 +31,10 @@ class FPipelineTestContext
 public:
 	FPipelineTestContextInitOptions InitOptions;
 
-	FPipelineTestContext(const FName& SubsystemType)
+	FPipelineTestContext(const FString& SubsystemType, const FString& InstanceName = TEXT(""))
 	{
 		InitOptions.SubsystemType = SubsystemType;
+		InitOptions.InstanceName = InstanceName;
 	}
 
 };
@@ -100,10 +102,14 @@ public:
 		enum class EContinuance { ContinueStepping, Done };
 		virtual ~FStep() {}
 		virtual bool IsOptional() const { return false; }
+		// Wait to complete before next steps can Tick
+		bool StepWaitsForCompletion() const { return WaitForCompletion; }
 		virtual bool RequiresDeletePostRelease() const { return false; }
 		// Called only if RequestDeletePostRelease is true and the FStep is being stored.
 		virtual void OnPreRelease() {}
 		virtual EContinuance Tick(IOnlineSubsystem* Subsystem) = 0;
+	protected:
+		bool WaitForCompletion = false; // wait before next steps can Tick
 	};
 	using FStepPtr = TUniquePtr<FStep>;
 
@@ -199,6 +205,7 @@ private:
 
 	/** Given the duration of the call to Tick, perform the configured excess tick check. */
 	void EvaluatePlatformTickTime(double&& TickTime);
+	bool CheckStepTimedOut(FStepPtr& Step, double CurrentTime, IOnlineSubsystem* Subsystem);
 
 
 	FTestDriver& Driver;
@@ -245,7 +252,7 @@ public:
 		return FTestPipeline(*this, Forward<TArgs>(Args)...);
 	}
 
-	bool AddPipeline(FTestPipeline&& Pipeline, const FPipelineTestContext& TestContext = FPipelineTestContext(NULL_SUBSYSTEM));
+	bool AddPipeline(FTestPipeline&& Pipeline, const FPipelineTestContext& TestContext = FPipelineTestContext(NULL_SUBSYSTEM.ToString()));
 
 	void MarkComplete(IOnlineSubsystem* Key);
 

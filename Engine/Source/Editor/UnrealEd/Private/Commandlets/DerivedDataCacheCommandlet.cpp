@@ -18,6 +18,7 @@ DerivedDataCacheCommandlet.cpp: Commandlet for DDC maintenence
 #include "EditorWorldUtils.h"
 #include "Engine/Texture.h"
 #include "GlobalShader.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -431,6 +432,11 @@ void UDerivedDataCacheCommandlet::FinishCachingObjects()
 
 void UDerivedDataCacheCommandlet::CacheWorldPackages(UWorld* World, uint8 PackageFilter, TSet<FName>& OutNewProcessedPackages)
 {
+	if (!UWorld::IsPartitionedWorld(World))
+	{
+		return;
+	}
+
 	// Setup the world
 	UWorld::InitializationValues IVS;
 	IVS.RequiresHitProxies(false);
@@ -443,23 +449,19 @@ void UDerivedDataCacheCommandlet::CacheWorldPackages(UWorld* World, uint8 Packag
 	FScopedEditorWorld EditorWorld(World, IVS);
 
 	// If the world is partitioned
-	bool bResult = true;
-	if (UWorld::IsPartitionedWorld(World))
-	{
-		// Ensure the world has a valid world partition.
-		UWorldPartition* WorldPartition = World->GetWorldPartition();
-		check(WorldPartition);
+	// Ensure the world has a valid world partition.
+	UWorldPartition* WorldPartition = World->GetWorldPartition();
+	check(WorldPartition);
 
-		FWorldPartitionHelpers::ForEachActorWithLoading(WorldPartition, [this, PackageFilter, &OutNewProcessedPackages](const FWorldPartitionActorDescInstance* ActorDescInstance)
+	FWorldPartitionHelpers::ForEachActorWithLoading(WorldPartition, [this, PackageFilter, &OutNewProcessedPackages](const FWorldPartitionActorDescInstance* ActorDescInstance)
+	{
+		if (AActor* Actor = ActorDescInstance->GetActor())
 		{
-			if (AActor* Actor = ActorDescInstance->GetActor())
-			{
-				UE_LOG(LogDerivedDataCacheCommandlet, Display, TEXT("Loaded actor %s"), *Actor->GetName());
-				CacheLoadedPackages(Actor->GetPackage(), PackageFilter, OutNewProcessedPackages);
-			}
-			return true;
-		});
-	}
+			UE_LOG(LogDerivedDataCacheCommandlet, Display, TEXT("Loaded actor %s"), *Actor->GetName());
+			CacheLoadedPackages(Actor->GetPackage(), PackageFilter, OutNewProcessedPackages);
+		}
+		return true;
+	});
 }
 
 int32 UDerivedDataCacheCommandlet::Main( const FString& Params )
@@ -556,18 +558,20 @@ int32 UDerivedDataCacheCommandlet::Main( const FString& Params )
 
 			TArray<FString> Collections;
 			CollectionArg.ParseIntoArray(Collections, TEXT("+"));
-			for (const FString& CollectionName : Collections)
+			for (const FString& Collection : Collections)
 			{
-				TArray<FCollectionNameType> FoundCollections;
-				CollectionManager.GetCollections(*CollectionName, FoundCollections);
-				if (FoundCollections.Num() == 0)
+				TSharedPtr<ICollectionContainer> CollectionContainer;
+				FName CollectionName;
+				ECollectionShareType::Type ShareType = ECollectionShareType::CST_All;
+				if (!CollectionManager.TryParseCollectionPath(Collection, &CollectionContainer, &CollectionName, &ShareType) ||
+					!CollectionContainer->CollectionExists(CollectionName, ShareType))
 				{
-					UE_LOG(LogDerivedDataCacheCommandlet, Error, TEXT("Found no collections for command line argument %s"), *CollectionName);
+					UE_LOG(LogDerivedDataCacheCommandlet, Error, TEXT("Found no collections for command line argument %s"), *Collection);
 					continue;
 				}
 
 				TArray<FSoftObjectPath> FoundAssets;
-				CollectionManager.GetAssetsInCollection(*CollectionName, ECollectionShareType::CST_All, FoundAssets, ECollectionRecursionFlags::SelfAndChildren);
+				CollectionContainer->GetAssetsInCollection(CollectionName, ShareType, FoundAssets, ECollectionRecursionFlags::SelfAndChildren);
 				Tokens.Reserve(Tokens.Num() + FoundAssets.Num());
 				for (const FSoftObjectPath& AssetPath : FoundAssets)
 				{
@@ -719,6 +723,11 @@ int32 UDerivedDataCacheCommandlet::Main( const FString& Params )
 				const EShaderPlatform ShaderPlatform = ShaderFormatToLegacyShaderPlatform(DesiredShaderFormats[FormatIndex]);
 				// Kick off global shader compiles for each target platform. Note that shader platform alone is not sufficient to distinguish between WindowsEditor and WindowsClient, which after UE 4.25 have different DDC
 				CompileGlobalShaderMap(ShaderPlatform, Platforms[Index], false);
+				// Block to wait for global shaders for this platform to complete before submitting new jobs.
+				// Only a single platform/target's global shader jobs can be in progress at the same time (otherwise these conflict with each other)
+				// so block after each call to CompileGlobalShaderMap.
+				GShaderCompilingManager->ProcessAsyncResults(false, true);
+				check(GGlobalShaderMap[ShaderPlatform]->IsComplete(Platforms[Index]));
 			}
 		}
 

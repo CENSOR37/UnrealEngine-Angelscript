@@ -17,7 +17,7 @@
 #include "StructSerializer.h"
 #include "Tests/StructSerializerTestTypes.h"
 #include "Tests/TestHarnessAdapter.h"
-#include "UObject/MetaData.h"
+#include "UObject/CoreNet.h"
 
 #if WITH_LOW_LEVEL_TESTS
 #include "TestCommon/Expectations.h"
@@ -336,19 +336,19 @@ namespace StructSerializerTest
 		// serialization
 	
 		FStructSerializerTestStruct OriginalStruct;
-		UClass* MetaDataClass = UMetaData::StaticClass();
-		UMetaData* MetaDataObject = NewObject<UMetaData>();
+		UClass* ObjectTestClass = UObjectTest::StaticClass();
+		UObjectTest* ObjectTestObject = NewObject<UObjectTest>();
 		// setup object tests
-		OriginalStruct.Objects.RawClass = MetaDataClass;
-		OriginalStruct.Objects.WrappedClass = MetaDataClass;
-		OriginalStruct.Objects.SubClass = MetaDataClass;
-		OriginalStruct.Objects.SoftClass = MetaDataClass;
-		OriginalStruct.Objects.RawObject = MetaDataObject;
-		OriginalStruct.Objects.WrappedObject = MetaDataObject;
-		OriginalStruct.Objects.WeakObject = MetaDataObject;
-		OriginalStruct.Objects.SoftObject = MetaDataObject;
-		OriginalStruct.Objects.ClassPath = MetaDataClass;
-		OriginalStruct.Objects.ObjectPath = MetaDataObject;
+		OriginalStruct.Objects.RawClass = ObjectTestClass;
+		OriginalStruct.Objects.WrappedClass = ObjectTestClass;
+		OriginalStruct.Objects.SubClass = ObjectTestClass;
+		OriginalStruct.Objects.SoftClass = ObjectTestClass;
+		OriginalStruct.Objects.RawObject = ObjectTestObject;
+		OriginalStruct.Objects.WrappedObject = ObjectTestObject;
+		OriginalStruct.Objects.WeakObject = ObjectTestObject;
+		OriginalStruct.Objects.SoftObject = ObjectTestObject;
+		OriginalStruct.Objects.ClassPath = ObjectTestClass;
+		OriginalStruct.Objects.ObjectPath = ObjectTestObject;
 
 		{
 			FStructSerializerPolicies Policies;
@@ -454,11 +454,6 @@ namespace StructSerializerTest
 				FStructSerializer::SerializeElement(&TestStruct, Property, INDEX_NONE, SerializerBackend, Policies);
 
 				FStructSerializerTestStruct TestStruct2(NoInit);
-				TestStruct2.Arrays.Int32Array.SetNumUninitialized(TestStruct.Arrays.Int32Array.Num());
-				TestStruct2.Arrays.ByteArray.SetNumUninitialized(TestStruct.Arrays.ByteArray.Num());
-				TestStruct2.Arrays.VectorArray.SetNumUninitialized(TestStruct.Arrays.VectorArray.Num());
-				TestStruct2.Arrays.StructArray.SetNumZeroed(TestStruct.Arrays.StructArray.Num()); 
-
 				CHECK_MESSAGE(TEXT("Deserialization must succeed"), FStructDeserializer::DeserializeElement(&TestStruct2, *FStructSerializerTestStruct::StaticStruct(), INDEX_NONE, DeserializerBackend, DeserializerPolicies));
 
 				ValidateArrays(TestStruct.Arrays, TestStruct2.Arrays);
@@ -479,6 +474,8 @@ namespace StructSerializerTest
 				FStructSerializer::SerializeElement(&TestStruct, Property, INDEX_NONE, SerializerBackend, Policies);
 
 				FStructSerializerTestStruct TestStruct2(NoInit);
+
+				// Target Maps start off with keys copied as the map serialization policy is array and only deals with values. Leaves keys empty.
 				CopyKeys(TestStruct2.Maps.IntToStr, TestStruct.Maps.IntToStr);
 				CopyKeys(TestStruct2.Maps.StrToStr, TestStruct.Maps.StrToStr);
 				CopyKeys(TestStruct2.Maps.StrToStruct, TestStruct.Maps.StrToStruct);
@@ -504,12 +501,6 @@ namespace StructSerializerTest
 				FStructSerializer::SerializeElement(&TestStruct, Property, INDEX_NONE, SerializerBackend, Policies);
 
 				FStructSerializerTestStruct TestStruct2(NoInit);
-				TestStruct2.Sets.IntSet = { -1, -2, -3, -4, -5 };
-				TestStruct2.Sets.IntSet.Remove(-1);
-				TestStruct2.Sets.IntSet.Remove(-2);
-				TestStruct2.Sets.NameSet = { TEXT("Pre1"), TEXT("Pre2") , TEXT("Pre3") };
-				TestStruct2.Sets.StrSet = { TEXT("Pre4"), TEXT("Pre5") , TEXT("Pre6"), TEXT("Pre7") };
-				TestStruct2.Sets.StructSet = { FStructSerializerBuiltinTestStruct(NoInit) };
 				CHECK_MESSAGE(TEXT("Deserialization must succeed"), FStructDeserializer::DeserializeElement(&TestStruct2, *FStructSerializerTestStruct::StaticStruct(), INDEX_NONE, DeserializerBackend, DeserializerPolicies));
 
 				ValidateSets(TestStruct.Sets, TestStruct2.Sets);
@@ -734,19 +725,19 @@ namespace StructSerializerTest
 		// serialization
 		FStructSerializerTestStruct TestStruct;
 
-		UClass* MetaDataClass = UMetaData::StaticClass();
-		UMetaData* MetaDataObject = NewObject<UMetaData>();
+		UClass* ObjectTestClass = UObjectTest::StaticClass();
+		UObjectTest* ObjectTestObject = NewObject<UObjectTest>();
 		// setup object tests
-		TestStruct.Objects.RawClass = MetaDataClass;
-		TestStruct.Objects.WrappedClass = MetaDataClass;
-		TestStruct.Objects.SubClass = MetaDataClass;
-		TestStruct.Objects.SoftClass = MetaDataClass;
-		TestStruct.Objects.RawObject = MetaDataObject;
-		TestStruct.Objects.WrappedObject = MetaDataObject;
-		TestStruct.Objects.WeakObject = MetaDataObject;
-		TestStruct.Objects.SoftObject = MetaDataObject;
-		TestStruct.Objects.ClassPath = MetaDataClass;
-		TestStruct.Objects.ObjectPath = MetaDataObject;
+		TestStruct.Objects.RawClass = ObjectTestClass;
+		TestStruct.Objects.WrappedClass = ObjectTestClass;
+		TestStruct.Objects.SubClass = ObjectTestClass;
+		TestStruct.Objects.SoftClass = ObjectTestClass;
+		TestStruct.Objects.RawObject = ObjectTestObject;
+		TestStruct.Objects.WrappedObject = ObjectTestObject;
+		TestStruct.Objects.WeakObject = ObjectTestObject;
+		TestStruct.Objects.SoftObject = ObjectTestObject;
+		TestStruct.Objects.ClassPath = ObjectTestClass;
+		TestStruct.Objects.ObjectPath = ObjectTestObject;
 
 		{
 			FStructSerializer::Serialize(TestStruct, SerializerBackend);

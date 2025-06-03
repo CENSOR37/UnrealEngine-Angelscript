@@ -7,6 +7,12 @@
 #include "Common.ush"
 #include "DeferredShadingCommon.ush"
 #include "BRDF.ush"
+
+#if defined(DXC_GROUPSHARED_ALIGNMENT_WORKAROUND) && DXC_GROUPSHARED_ALIGNMENT_WORKAROUND
+// Workaround for shader compiler bug affecting certain platforms
+// Align groupshared SH data if the shader compiler requires it
+#define NEED_SH_VECTOR_PADDING 1
+#endif
 #include "SHCommon.ush"
 #include "ReflectionEnvironmentShared.ush"
 #include "MonteCarlo.ush"
@@ -395,7 +401,12 @@ void DownsampleIntegrateCubemapIlluminancePS(
 
 #if APPLY_LOWER_HEMISPHERE_COLOR_PIXELSHADER
 
+int ApplyLowerHemisphereColor;
 float4 LowerHemisphereSolidColor;
+
+int ApplyLowResCloudTexture;
+Texture2D<float4> LowResCloudTexture;
+SamplerState LowResCloudSampler;
 
 // This pixel shader is designed to work with RenderRealTimeReflectionHeightFogVS
 void ApplyLowerHemisphereColorPS(
@@ -409,12 +420,18 @@ void ApplyLowerHemisphereColorPS(
 	float3 N = normalize(CubeCoordinates);
 
 	OutLuminanceAlpha = float4(0.0f, 0.0f, 0.0f, 1.0f);
-	if (N.z < 0.0f)
+
+	if (ApplyLowResCloudTexture > 0)
+	{
+		OutLuminanceAlpha = LowResCloudTexture.Sample(LowResCloudSampler, UV);
+	}
+
+	if (N.z < 0.0f && ApplyLowerHemisphereColor > 0)
 	{
 		float Coverage = 0.0f;
 		Coverage = pow(saturate(LowerHemisphereSolidColor.a), 2.2);
 		Coverage = saturate(LowerHemisphereSolidColor.a);
-		OutLuminanceAlpha = float4(LowerHemisphereSolidColor.rgb * Coverage, 1.0 - Coverage);
+		OutLuminanceAlpha = float4(lerp(OutLuminanceAlpha.rgb, LowerHemisphereSolidColor.rgb ,Coverage), OutLuminanceAlpha.a * (1.0 - Coverage));
 	}
 }
 
@@ -539,8 +556,28 @@ void FilterPS(
 	uint CubeSize = 1u << ( NumMips - 1 );
 	const float SolidAngleTexel = 4.0f * PI / float(6.0f * CubeSize * CubeSize) * 2.0f;
 
-	//const uint NumSamples = 1024;
+#if 0
+	// Reference
+	const uint NumSamples = 1024;
+#elif SHADING_PATH_MOBILE
+	// Mobile path - a bit lower quality
+	uint NumSamples = 0;
+	if (Roughness <= 0.1)
+	{
+		NumSamples = 16;
+	}
+	else if (Roughness <= 0.4)
+	{
+		NumSamples = 32;
+	}
+	else
+	{
+		NumSamples = 64;
+	}
+#else
+	// General real time
 	const uint NumSamples = Roughness < 0.1 ? 32 : 64;
+#endif
 	
 	float4 FilteredColor = 0;
 	BRANCH
@@ -861,6 +898,8 @@ void ComputeSkyEnvMapDiffuseIrradianceCS(uint3 ThreadId : SV_DispatchThreadID)
 
 #include "HeightFogCommon.ush"
 
+float3 SkyLightPosition;
+
 #if PERMUTATION_DEPTHTEXTURE
 Texture2D DepthTexture;
 #endif
@@ -888,11 +927,25 @@ void RenderRealTimeReflectionHeightFogPS(
 
 #if PERMUTATION_DEPTHTEXTURE
 	float DeviceZ = DepthTexture.Load(int3(SVPos.xy, 0)).x;
-	const float HeightFogDistance = ConvertFromDeviceZ(DeviceZ);
 #else
-	const float HeightFogDistance = 100000.0f * 10.0f;	// 10 kilometers
+	float DeviceZ = FarDepthValue;
 #endif
-	float4 HeightFogInscatteringAndOpacity = CalculateHeightFog(normalize(ScreenVector)* HeightFogDistance);
+
+#if HAS_INVERTED_Z_BUFFER
+	DeviceZ = max(1.0e-10, DeviceZ); // For ConvertFromDeviceZ to return a valid value (non inf).
+#endif
+
+	float SceneDepth = ConvertFromDeviceZ(DeviceZ);
+	float3 WorldPositionRelativeToCamera = ScreenVector.xyz * SceneDepth;
+
+	// Evaluate the height fog the actual sky light position to match the capture position.
+	const float ExcludeDistance = 0;
+	const float EyeIndex = 0;
+	const bool bOverrideOrigin = true;
+	const float3 OverrideRayStartRelativeToOrigin = SkyLightPosition;
+	const float OverrideRayLength = length(WorldPositionRelativeToCamera);
+	const float3 OverrideRayDir = WorldPositionRelativeToCamera / max(0.000001, OverrideRayLength);
+	float4 HeightFogInscatteringAndOpacity = GetExponentialHeightFog(WorldPositionRelativeToCamera, ExcludeDistance, EyeIndex, PrimaryView, bOverrideOrigin, OverrideRayStartRelativeToOrigin, OverrideRayDir, OverrideRayLength);
 
 	const float OutputPreExposure = (ResolvedView.RealTimeReflectionCapture ? ResolvedView.RealTimeReflectionCapturePreExposure : ResolvedView.PreExposure);
 	HeightFogInscatteringAndOpacity.rgb *= OutputPreExposure;
@@ -1011,7 +1064,7 @@ void VisualizeIlluminanceMeterPS(
 
 		const float3 SunLightIlluminance = ResolvedView.AtmosphereLightIlluminanceOuterSpace[0].rgb * TransmittanceToLight;
 #else
-		const float3 SunLightIlluminance = ResolvedView.AtmosphereLightIlluminanceOuterSpace[0];
+		const float3 SunLightIlluminance = ResolvedView.AtmosphereLightIlluminanceOuterSpace[0].rgb;
 #endif
 
 		float SkyIlluminance = max3(SkyLightIlluminance.r, SkyLightIlluminance.g, SkyLightIlluminance.b);

@@ -23,8 +23,11 @@ public:
 	
 public:
 	// ~ITextureShareObject
+	virtual void SetTextureShareContext(const TSharedPtr<ITextureShareContext, ESPMode::ThreadSafe>& InTextureShareContext) override;
+	virtual const ITextureShareContext* GetTextureShareContext() const  override;
+
 	virtual const FString& GetName() const override;
-	virtual const FTextureShareCoreObjectDesc& GetObjectDesc() const override;
+	virtual FTextureShareCoreObjectDesc GetObjectDesc() const override;
 
 	virtual bool IsActive() const override;
 	virtual bool IsFrameSyncActive() const override;
@@ -32,32 +35,33 @@ public:
 	virtual bool SetProcessId(const FString& InProcessId) override;
 	
 	virtual bool SetSyncSetting(const FTextureShareCoreSyncSettings& InSyncSetting) override;
-	virtual const FTextureShareCoreSyncSettings& GetSyncSetting() const override;
+	virtual FTextureShareCoreSyncSettings GetSyncSetting() const override;
 
 	virtual FTextureShareCoreFrameSyncSettings GetFrameSyncSettings(const ETextureShareFrameSyncTemplate InType) const override;
 
-	virtual bool BeginSession() override;
+	virtual bool BeginSession(FViewport* InViewport) override;
 	virtual bool EndSession() override;
 	virtual bool IsSessionActive() const override;
 
 	virtual bool BeginFrameSync() override;
 	virtual bool FrameSync(const ETextureShareSyncStep InSyncStep) override;
-	virtual bool EndFrameSync(FViewport* InViewport) override;
+	virtual bool EndFrameSync() override;
 
-	virtual const TArray<FTextureShareCoreObjectDesc>& GetConnectedInterprocessObjects() const override;
+	virtual TArray<FTextureShareCoreObjectDesc> GetConnectedInterprocessObjects() const override;
 
 	virtual FTextureShareCoreData& GetCoreData() override;
 	virtual const FTextureShareCoreData& GetCoreData() const override;
 
-	virtual const TArray<FTextureShareCoreObjectData>& GetReceivedCoreObjectData() const override;
+	virtual TArray<FTextureShareCoreObjectData> GetReceivedCoreObjectData() const override;
 	
 	virtual FTextureShareData& GetData() override;
 
 	virtual TSharedPtr<FTextureShareSceneViewExtension, ESPMode::ThreadSafe> GetViewExtension() const override;
 
-	virtual TSharedPtr<ITextureShareObjectProxy, ESPMode::ThreadSafe> GetProxy() const override;
+	virtual TSharedRef<ITextureShareObjectProxy, ESPMode::ThreadSafe> GetProxy() const override;
 	//~~ITextureShareObject
 
+public:
 	const TSharedRef<FTextureShareObjectProxy, ESPMode::ThreadSafe>& GetObjectProxyRef() const
 	{
 		return ObjectProxy;
@@ -72,6 +76,7 @@ private:
 	 */
 	bool DoFrameSync(const ETextureShareSyncStep InSyncStep);
 
+
 protected:
 	friend class FTextureShareObjectProxy;
 
@@ -83,6 +88,9 @@ protected:
 
 	// Object data from game thread
 	TSharedRef<FTextureShareData, ESPMode::ThreadSafe> TextureShareData;
+
+	// Is an abstract container that can be used by the user to handle callback logic.
+	TSharedPtr<ITextureShareContext, ESPMode::ThreadSafe> TextureShareContext;
 
 	bool bFrameSyncActive = false;
 	bool bSessionActive = false;

@@ -396,8 +396,7 @@ static void RenderPrePassEditorPrimitives(
 	const FViewInfo& View,
 	FDepthPassParameters* PassParameters,
 	const FMeshPassProcessorRenderState& DrawRenderState,
-	EDepthDrawingMode DepthDrawingMode,
-	FInstanceCullingManager& InstanceCullingManager)
+	EDepthDrawingMode DepthDrawingMode)
 {
 	GraphBuilder.AddPass(
 		RDG_EVENT_NAME("EditorPrimitives"),
@@ -518,18 +517,26 @@ void FDeferredShadingSceneRenderer::RenderPrePass(FRDGBuilder& GraphBuilder, TAr
 					View.BeginRenderView();
 
 					FDepthPassParameters* PassParameters = GetDepthPassParameters(GraphBuilder, View, SceneDepthTexture);
-					View.ParallelMeshDrawCommandPasses[DepthMeshPass].BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
-					GraphBuilder.AddDispatchPass(
-						bSecondStageDepthPass ? RDG_EVENT_NAME("SecondStageDepthPassParallel") : RDG_EVENT_NAME("DepthPassParallel"),
-						PassParameters,
-						ERDGPassFlags::Raster,
-						[&View, PassParameters, DepthMeshPass](FRDGDispatchPassBuilder& DispatchPassBuilder)
+					if (auto* Pass = View.ParallelMeshDrawCommandPasses[DepthMeshPass])
 					{
-						View.ParallelMeshDrawCommandPasses[DepthMeshPass].Dispatch(DispatchPassBuilder, &PassParameters->InstanceCullingDrawParams);
-					});
+						Pass->BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
-					RenderPrePassEditorPrimitives(GraphBuilder, View, PassParameters, DrawRenderState, DepthPass.EarlyZPassMode, InstanceCullingManager);
+						GraphBuilder.AddDispatchPass(
+							bSecondStageDepthPass ? RDG_EVENT_NAME("SecondStageDepthPassParallel") : RDG_EVENT_NAME("DepthPassParallel"),
+							PassParameters,
+							ERDGPassFlags::Raster,
+							[Pass, PassParameters, DepthMeshPass](FRDGDispatchPassBuilder& DispatchPassBuilder)
+						{
+							Pass->Dispatch(DispatchPassBuilder, &PassParameters->InstanceCullingDrawParams);
+						});
+					}
+					else
+					{
+						InstanceCullingManager.SetDummyCullingParams(GraphBuilder, PassParameters->InstanceCullingDrawParams);
+					}
+
+					RenderPrePassEditorPrimitives(GraphBuilder, View, PassParameters, DrawRenderState, DepthPass.EarlyZPassMode);
 				}
 			}
 		}
@@ -550,19 +557,27 @@ void FDeferredShadingSceneRenderer::RenderPrePass(FRDGBuilder& GraphBuilder, TAr
 					View.BeginRenderView();
 
 					FDepthPassParameters* PassParameters = GetDepthPassParameters(GraphBuilder, View, SceneDepthTexture);
-					View.ParallelMeshDrawCommandPasses[DepthMeshPass].BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
-					GraphBuilder.AddPass(
-						bSecondStageDepthPass ? RDG_EVENT_NAME("SecondStageDepthPass") : RDG_EVENT_NAME("DepthPass"),
-						PassParameters,
-						ERDGPassFlags::Raster,
-						[&View, PassParameters, DepthMeshPass](FRDGAsyncTask, FRHICommandList& RHICmdList)
+					if (auto* Pass = View.ParallelMeshDrawCommandPasses[DepthMeshPass])
 					{
-						SetStereoViewport(RHICmdList, View, 1.0f);
-						View.ParallelMeshDrawCommandPasses[DepthMeshPass].Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
-					});
+						Pass->BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
-					RenderPrePassEditorPrimitives(GraphBuilder, View, PassParameters, DrawRenderState, DepthPass.EarlyZPassMode, InstanceCullingManager);
+						GraphBuilder.AddPass(
+							bSecondStageDepthPass ? RDG_EVENT_NAME("SecondStageDepthPass") : RDG_EVENT_NAME("DepthPass"),
+							PassParameters,
+							ERDGPassFlags::Raster,
+							[&View, Pass, PassParameters, DepthMeshPass](FRDGAsyncTask, FRHICommandList& RHICmdList)
+						{
+							SetStereoViewport(RHICmdList, View, 1.0f);
+							Pass->Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+						});
+					}
+					else
+					{
+						InstanceCullingManager.SetDummyCullingParams(GraphBuilder, PassParameters->InstanceCullingDrawParams);
+					}
+
+					RenderPrePassEditorPrimitives(GraphBuilder, View, PassParameters, DrawRenderState, DepthPass.EarlyZPassMode);
 				}
 			}
 		}
@@ -585,18 +600,15 @@ void FDeferredShadingSceneRenderer::RenderPrePass(FRDGBuilder& GraphBuilder, TAr
 		// Copy depth buffer and render secondary depth pass if needed.
 		if(bUsesSecondStageDepthPass)
 		{
-			// We cannot use AddCopyTexturePass which do not support depth HTile copy on some platforms. So we do a custom copy using compute through UAV.
-			// On some platforms, this will also trigger a HTILE decompress when transitioning the depth surface as SRV (because the depth format cannot be read as is). So the source texture loses HTile optimizations.
-			// As such, the base pass might get slower.
-			// TODO: A proper solution would be an update to AddCopyTexturePass that also maintain the source texture HTile data.
-			FRDGTextureDesc FirstStageDepthBufferDesc = FRDGTextureDesc::Create2D(SceneDepthTexture->Desc.Extent, PF_R32_FLOAT, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_UAV);
+			FRDGTextureDesc FirstStageDepthBufferDesc = FRDGTextureDesc::Create2D(SceneDepthTexture->Desc.Extent, PF_DepthStencil, FClearValueBinding::DepthFar, TexCreate_DepthStencilTargetable | TexCreate_ShaderResource);
 			*FirstStageDepthBuffer = GraphBuilder.CreateTexture(FirstStageDepthBufferDesc, TEXT("FirstStageDepthBuffer"));
+
 			for (int32 ViewIndex = 0; ViewIndex < InViews.Num(); ++ViewIndex)
 			{
 				FViewInfo& View = InViews[ViewIndex];
-				if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly && View.bUsesSecondStageDepthPass)
+				if (View.bUsesSecondStageDepthPass)
 				{
-					AddViewDepthCopyCSPass(GraphBuilder, View, SceneDepthTexture, *FirstStageDepthBuffer);
+					DepthCopy::AddViewDepthCopyPSPass(GraphBuilder, View, SceneDepthTexture, *FirstStageDepthBuffer);
 				}
 			}
 
@@ -647,17 +659,20 @@ bool FMobileSceneRenderer::ShouldRenderPrePass() const
 
 void FMobileSceneRenderer::RenderPrePass(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* InstanceCullingDrawParams)
 {
-	checkSlow(RHICmdList.IsInsideRenderPass());
+	if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::DepthPass])
+	{
+		checkSlow(RHICmdList.IsInsideRenderPass());
 
-	SCOPED_NAMED_EVENT(FMobileSceneRenderer_RenderPrePass, FColor::Emerald);
-	RHI_BREADCRUMB_EVENT_STAT(RHICmdList, Prepass, "MobileRenderPrePass");
-	SCOPED_GPU_STAT(RHICmdList, Prepass);
+		SCOPED_NAMED_EVENT(FMobileSceneRenderer_RenderPrePass, FColor::Emerald);
+		RHI_BREADCRUMB_EVENT_STAT(RHICmdList, Prepass, "MobileRenderPrePass");
+		SCOPED_GPU_STAT(RHICmdList, Prepass);
 
-	SCOPE_CYCLE_COUNTER(STAT_DepthDrawTime);
-	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(RenderPrePass);
+		SCOPE_CYCLE_COUNTER(STAT_DepthDrawTime);
+		CSV_SCOPED_TIMING_STAT_EXCLUSIVE(RenderPrePass);
 
-	SetStereoViewport(RHICmdList, View);
-	View.ParallelMeshDrawCommandPasses[EMeshPass::DepthPass].Draw(RHICmdList, InstanceCullingDrawParams);
+		SetStereoViewport(RHICmdList, View);
+		Pass->Draw(RHICmdList, InstanceCullingDrawParams);
+	}
 }
 
 void FDeferredShadingSceneRenderer::RenderPrePassHMD(FRDGBuilder& GraphBuilder, TArrayView<FViewInfo> InViews, FRDGTextureRef DepthTexture)

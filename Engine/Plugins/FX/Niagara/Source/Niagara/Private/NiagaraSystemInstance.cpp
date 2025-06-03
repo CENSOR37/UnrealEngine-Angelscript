@@ -10,11 +10,14 @@
 #include "NiagaraEmitterInstance.h"
 #include "NiagaraEmitterInstanceImpl.h"
 #include "NiagaraGPUSystemTick.h"
+#include "NiagaraLWCHelper.h"
+#include "NiagaraSceneComponentUtils.h"
 #include "NiagaraStats.h"
 #include "NiagaraParameterCollection.h"
 #include "NiagaraSystemSimulation.h"
 #include "NiagaraWorldManager.h"
 #include "NiagaraComponent.h"
+#include "NiagaraSettings.h"
 #include "NiagaraSimCache.h"
 #include "NiagaraGpuComputeDebug.h"
 #include "NiagaraGpuComputeDispatchInterface.h"
@@ -162,8 +165,14 @@ FNiagaraSystemInstance::FNiagaraSystemInstance(UWorld& InWorld, UNiagaraSystem& 
 	{
 		TickBehavior = ENiagaraTickBehavior::ForceTickFirst;
 	}
-}
 
+	if (UNiagaraComponent* NiagaraComponent = Cast<UNiagaraComponent>(InAttachComponent))
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		SceneComponentUtils.Reset(NiagaraComponent->CreateSceneComponentUtils());
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+}
 
 void FNiagaraSystemInstance::SetEmitterEnable(FName EmitterName, bool bNewEnableState)
 {
@@ -176,8 +185,10 @@ void FNiagaraSystemInstance::SetEmitterEnable(FName EmitterName, bool bNewEnable
 		}
 	}
 
-	// Failed to find emitter
-	UE_LOG(LogNiagara, Warning, TEXT("SetEmitterEnable: Failed to find Emitter(%s) System(%s) Component(%s)"), *EmitterName.ToString(), *GetNameSafe(System), *GetFullNameSafe(AttachComponent.Get()));
+	if (FNiagaraUtilities::LogVerboseWarnings())
+	{
+		UE_LOG(LogNiagara, Warning, TEXT("SetEmitterEnable: Failed to find Emitter(%s) System(%s) Component(%s)"), *EmitterName.ToString(), *GetNameSafe(System), *GetFullNameSafe(AttachComponent.Get()));
+	}
 }
 
 void FNiagaraSystemInstance::Init(bool bInForceSolo)
@@ -696,6 +707,13 @@ void FNiagaraSystemInstance::Complete(bool bExternalCompletion)
 	if (!bPooled)
 	{
 		UnbindParameters(true);
+	}
+
+	// When tick passes are enabled we need to quick release the simulation otherwise they can linger causing more tick groups to be active
+	FNiagaraWorldManager* WorldManager = GetWorldManager();
+	if (WorldManager && WorldManager->UseTickPasses())
+	{
+		SystemSimulation = nullptr;
 	}
 
 	if (bNeedToNotifyOthers)
@@ -1282,6 +1300,75 @@ FTransform FNiagaraSystemInstance::GetLWCSimToWorld(bool bLocalSpaceEmitter) con
 	}
 	SimToWorld.AddToTranslation(FVector(LWCTile) * FLargeWorldRenderScalar::GetTileSize());
 	return SimToWorld;
+}
+
+void FNiagaraSystemInstance::UpdateLWCTile(const FVector3f& InLWCTile, FNiagaraDataSet& EmitterDataSet)
+{
+	const ENiagaraLwcTileUpdateMode TileUpdateMode = System->GetLargeWorldCoordinateTileUpdateMode();
+	const FVector3f TileDifference(LWCTile - InLWCTile);
+
+	// Should we reset the simulation
+	bool bResetSimulation = false;
+	switch (TileUpdateMode)
+	{
+		case ENiagaraLwcTileUpdateMode::ResetSimulation:
+			bResetSimulation = true;
+			break;
+
+		case ENiagaraLwcTileUpdateMode::RebaseOrResetSimulation:
+			bResetSimulation = TileDifference.GetAbsMax() >= GetDefault<UNiagaraSettings>()->LargeWorldCoordinateMaxTilesBeforeReset;
+			break;
+	}
+
+	// Should we reset the system simulation
+	if ( bResetSimulation )
+	{
+		if (TickCount > 1)
+		{
+			UE_LOG(LogNiagara, Warning, TEXT("NiagaraComponent(%s - %s) required LWC tile recache and was reset."), *GetFullNameSafe(GetAttachComponent()), *GetFullNameSafe(System));
+		}
+		Reset(FNiagaraSystemInstance::EResetMode::ResetAll);
+		return;
+	}
+
+	// Rebase internal variables
+	const FVector LWCTileShift = FVector(TileDifference) * UE_LWC_RENDER_TILE_SIZE;
+	const FVector3f TileShift(LWCTileShift);
+
+	WorldTransform.AddToTranslation(LWCTileShift);
+	if (PreviousLocation.IsSet())
+	{
+		PreviousLocation = PreviousLocation.GetValue() + LWCTileShift;
+	}
+
+	for (FNiagaraOwnerParameters& Parameters : OwnerParameters)
+	{
+		Parameters.EngineLocalToWorld			= Parameters.EngineLocalToWorld.ConcatTranslation(TileShift);
+		Parameters.EngineWorldToLocal			= Parameters.EngineLocalToWorld.Inverse();
+		Parameters.EngineLocalToWorldTransposed	= Parameters.EngineLocalToWorld.GetTransposed();
+		Parameters.EngineWorldToLocalTransposed	= Parameters.EngineWorldToLocal.GetTransposed();
+		Parameters.EngineLocalToWorldNoScale	= Parameters.EngineLocalToWorldNoScale.ConcatTranslation(TileShift);
+		Parameters.EngineWorldToLocalNoScale	= Parameters.EngineLocalToWorldNoScale.Inverse();
+		Parameters.EnginePosition				+= TileShift;
+		Parameters.EngineLWCTile				= InLWCTile;
+
+	}
+
+	GatheredInstanceParameters.ComponentTrans.AddToTranslation(LWCTileShift);
+
+	// Rebase data sets
+	NiagaraLWCHelper::RebaseDataSet(TileShift, EmitterDataSet, SystemInstanceIndex);
+	NiagaraLWCHelper::RebaseEmitters(TileShift, Emitters, ComputeDispatchInterface);
+
+	//-TODO: Rebase data interface data
+
+	// Set the new tile and invalidate the render state to ensure the proxy is updated with the latest tile
+	LWCTile = InLWCTile;
+
+	if (USceneComponent* Component = GetAttachComponent())
+	{
+		Component->MarkRenderStateDirty();
+	}
 }
 
 FNiagaraWorldManager* FNiagaraSystemInstance::GetWorldManager() const
@@ -2257,12 +2344,30 @@ void FNiagaraSystemInstance::ManualTick(float DeltaSeconds, const FGraphEventRef
 	SystemSim->Tick_GameThread(DeltaSeconds, MyCompletionGraphEvent);
 }
 
-void FNiagaraSystemInstance::SimCacheTick_GameThread(UNiagaraSimCache* SimCache, float DesiredAge, float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent)
+void FNiagaraSystemInstance::MultiTick(int32 TicksToProcess, float DeltaSecondsPerTick, float MaxSimTime, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraOverview_GT);
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemInst_ComponentTickGT);
-	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemInst_TickGT);
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
+	LLM_SCOPE(ELLMTag::Niagara);
+
+	if (IsDisabled())
+	{
+		return;
+	}
+
+	TSharedPtr<FNiagaraSystemSimulation> SystemSim = GetSystemSimulation();
+	check(SystemSim.IsValid());
+	check(IsInGameThread());
+	check(bSolo);
+
+	SystemSim->MultiTick_GameThread(TicksToProcess, DeltaSecondsPerTick, MaxSimTime, MyCompletionGraphEvent);
+}
+
+void FNiagaraSystemInstance::SimCacheTick_GameThread(UNiagaraSimCache* SimCache, float DesiredAge, float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent)
+{
+	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemInst_ComponentTickGT);
+	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemInst_TickGT);
 	LLM_SCOPE(ELLMTag::Niagara);
 
 	check(IsInGameThread());
@@ -2290,17 +2395,36 @@ void FNiagaraSystemInstance::SimCacheTick_GameThread(UNiagaraSimCache* SimCache,
 		return;
 	}
 
-	// Early out if our age and desired age are virtually equal as there's nothing to do
-	if (FMath::IsNearlyEqual(Age, DesiredAge) )
+	TOptional<FTransform> OwnerTransform;
+	if (USceneComponent* TransformComponent = AttachComponent.Get())
 	{
-		return;
+		OwnerTransform = AttachComponent->GetComponentToWorld();
+		OwnerTransform->AddToTranslation(FVector(LWCTile) * -FLargeWorldRenderScalar::GetTileSize());
+	}
+
+	// Early out if our age and desired age are virtually equal
+	if (FMath::IsNearlyEqual(Age, DesiredAge))
+	{
+		// If rebasing is enabled and the transform has moved then force an update otherwise local space emitters won't move which differs from uncached.
+		// World space emitters will also move on transform change, which doesn't match uncached but is matches how it would change on next tick
+		// Local space emitter do not need to update since they will automatically move.
+		// Note: We could expose this as an option when using a sim cache if we desire more control
+		if (!SimCache->IsRebaseEnabled() || !OwnerTransform.IsSet() || WorldTransform.Equals(*OwnerTransform))
+		{
+			return;
+		}
 	}
 
 	CachedDeltaSeconds = DeltaSeconds;
 	//FixedBounds_CNC = FixedBounds_GT;
 
-	// We still need to tick the override parameters as these might pass through to material bindings
+	if (OwnerTransform.IsSet())
+	{
+		WorldTransform = OwnerTransform.GetValue();
+	}
 	//TickInstanceParameters_GameThread(DeltaSeconds);
+
+	// We still need to tick the override parameters as these might pass through to material bindings
 	if (OverrideParameters)
 	{
 		OverrideParameters->ResolvePositions(GetLWCConverter());
@@ -2457,8 +2581,6 @@ bool FNiagaraSystemInstance::HandleCompletion()
 void FNiagaraSystemInstance::Tick_GameThread(float DeltaSeconds)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemInst_TickGT);
-	SCOPE_CYCLE_COUNTER(STAT_NiagaraOverview_GT);
-	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
 	LLM_SCOPE(ELLMTag::Niagara);
 
 	FNiagaraCrashReporterScope CRScope(this);
@@ -2484,6 +2606,11 @@ void FNiagaraSystemInstance::Tick_GameThread(float DeltaSeconds)
 	if (OverrideParameters->GetInterfacesDirty())
 	{
 		Reset(EResetMode::ReInit);
+
+		if (USceneComponent* Component = GetAttachComponent())
+		{
+			Component->MarkRenderStateDirty();
+		}
 		return;
 	}
 
@@ -2518,8 +2645,6 @@ void FNiagaraSystemInstance::Tick_GameThread(float DeltaSeconds)
 void FNiagaraSystemInstance::Tick_Concurrent(bool bEnqueueGPUTickIfNeeded)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemInst_TickCNC);
-	SCOPE_CYCLE_COUNTER(STAT_NiagaraOverview_GT_CNC);
-	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
 	LLM_SCOPE(ELLMTag::Niagara);
 	FScopeCycleCounterUObject AdditionalScope(GetSystem(), GET_STATID(STAT_NiagaraOverview_GT_CNC));
 
@@ -2702,7 +2827,6 @@ void FNiagaraSystemInstance::FinalizeTick_GameThread(bool bEnqueueGPUTickIfNeede
 
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraOverview_GT);
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemInst_FinalizeGT);
-	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
 	LLM_SCOPE(ELLMTag::Niagara);
 
 	// Ensure concurrent work is complete and clear the finalize ref
@@ -2850,6 +2974,12 @@ FNiagaraEmitterInstancePtr FNiagaraSystemInstance::GetSimulationForHandle(const 
 	return nullptr;
 }
 
+const INiagaraSceneComponentUtils& FNiagaraSystemInstance::GetSceneComponentUtils(FNiagaraSystemInstance* Instance)
+{
+	static FNiagaraActorSceneComponentUtils GNullUtils(nullptr);
+	return Instance && Instance->SceneComponentUtils.IsValid() ? *Instance->SceneComponentUtils.Get() : GNullUtils;
+}
+
 TConstArrayView<FNiagaraEmitterExecutionIndex> FNiagaraSystemInstance::GetEmitterExecutionOrder() const
 {
 	if (SystemSimulation != nullptr)
@@ -2918,17 +3048,13 @@ FNiagaraEmitterInstance* FNiagaraSystemInstance::GetEmitterByID(FNiagaraEmitterI
 
 void FNiagaraSystemInstance::SetForceSolo(bool bInForceSolo)
 {
-	// We may be forced into solo mode so if we match nothing to do here
-	bForceSolo = bInForceSolo;
-	if ( bSolo == bInForceSolo )
+	if (bForceSolo == bInForceSolo)
 	{
 		return;
 	}
 
-	if (bForceSolo != bSolo)
-	{
-		SetSolo(bForceSolo);
-	}
+	bForceSolo = bInForceSolo;
+	SetSolo(bForceSolo);
 }
 
 void FNiagaraSystemInstance::EvaluateBoundFunction(FName FunctionName, bool& UsedOnCpu, bool& UsedOnGpu) const

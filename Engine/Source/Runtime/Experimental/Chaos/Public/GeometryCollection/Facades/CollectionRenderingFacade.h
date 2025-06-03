@@ -49,12 +49,35 @@ namespace GeometryCollection::Facades
 		/**Number of triangles to render.*/
 		CHAOS_API int32 NumTriangles() const;
 
+		/**Add a point to the rendering view.*/
+		CHAOS_API void AddPoint(const FVector3f& InPoint);
+
+		/**Add point cloud to the rendering view.*/
+		CHAOS_API void AddPoints(TArray<FVector3f>&& InPoints);
+
 		/**Add a triangle to the rendering view.*/
 		CHAOS_API void AddTriangle(const Chaos::FTriangle& InTriangle);
 
+		/**Add a box to the rendering view.*/
+		CHAOS_API void AddBox(const FBox& InBox);
+		CHAOS_API void AddBox(const FVector3f& InMinVertex, const FVector3f& InMaxVertex);
+
+		/**Add a sphere to the rendering view.*/
+		CHAOS_API void AddSphere(const FSphere& InSphere, const FLinearColor& InColor);
+		CHAOS_API void AddSphere(const FVector3f& InCenter, const float InRadius, const FLinearColor& InColor);
+
 		/** Add a surface to the rendering view.*/
 		CHAOS_API void AddSurface(TArray<FVector3f>&& InVertices, TArray<FIntVector>&& InIndices, TArray<FVector3f>&& InNormals, TArray<FLinearColor>&& InColors);
-		
+
+		/** Add a surface with UV layers, Material IDs and material paths to the rendering view.*/
+		CHAOS_API void AddSurface(TArray<FVector3f>&& InVertices, TArray<FIntVector>&& InIndices, TArray<FVector3f>&& InNormals, TArray<FLinearColor>&& InColors, TArray<TArray<FVector2f>>&& InUVs, TArray<int32>&& InMaterialIDs, TArray<FString>&& MaterialPaths);
+
+		/**Add a tetrahedron to the rendering view.*/
+		CHAOS_API void AddTetrahedron(const TArray<FVector3f>& InVertices, const FIntVector4& InIndices);
+
+		/**Add a tetrahedrons to the rendering view.*/
+		CHAOS_API void AddTetrahedrons(TArray<FVector3f>&& InVertices, TArray<FIntVector4>&& InIndices);
+
 		/** GetIndices */
 		const TManagedArray< FIntVector >& GetIndices() const { return IndicesAttribute.Get(); }
 
@@ -99,6 +122,10 @@ namespace GeometryCollection::Facades
 		const TManagedArray<FLinearColor>& GetVertexColor() const { return VertexColorAttribute.Get(); }
 		TManagedArray<FLinearColor>& ModifyVertexColor() { check(!IsConst()); return VertexColorAttribute.Modify(); }
 
+		/** GetVertexUVAttribute */
+		const TManagedArray<TArray<FVector2f>>& GetVertexUV() const { return VertexUVAttribute.Get(); }
+		TManagedArray<TArray<FVector2f>>& ModifyVertexUV() { check(!IsConst()); return VertexUVAttribute.Modify(); }
+
 		//
 		// Geometry Group Attributes
 		//
@@ -140,6 +167,18 @@ namespace GeometryCollection::Facades
 		/** GetGeometryNameToIndexMap */
 		CHAOS_API FStringIntMap GetGeometryNameToIndexMap() const;
 
+		/** GetMaterialPathAttribute */
+		const TManagedArray<FString>& GetMaterialPaths() const { return MaterialPathAttribute.Get(); }
+
+		/** GetMaterialStart */
+		const TManagedArray< int32 >& GetMaterialStart() const { return MaterialStartAttribute.Get(); }
+
+		/** GetMaterialCount */
+		const TManagedArray< int32 >& GetMaterialCount() const { return MaterialCountAttribute.Get(); }
+
+		/** Total NumMaterials */
+		int32 NumMaterials() const { return MaterialPathAttribute.Num(); }
+
 	private : 
 		const FManagedArrayCollection& ConstCollection;
 		FManagedArrayCollection* Collection = nullptr;
@@ -150,10 +189,13 @@ namespace GeometryCollection::Facades
 		TManagedArrayAccessor<int32> VertexHitProxyIndexAttribute;
 		TManagedArrayAccessor<FVector3f> VertexNormalAttribute;
 		TManagedArrayAccessor<FLinearColor> VertexColorAttribute;
+		TManagedArrayAccessor<TArray<FVector2f>> VertexUVAttribute;
 
 		TManagedArrayAccessor<FIntVector> IndicesAttribute;
 		TManagedArrayAccessor<int32> MaterialIDAttribute;
+
 		TManagedArrayAccessor<FTriangleSection> TriangleSectionAttribute;
+		TManagedArrayAccessor<FString> MaterialPathAttribute;
 
 		TManagedArrayAccessor<FString> GeometryNameAttribute;
 		TManagedArrayAccessor<int32> GeometryHitProxyIndexAttribute;
@@ -161,6 +203,8 @@ namespace GeometryCollection::Facades
 		TManagedArrayAccessor<int32> VertexCountAttribute;
 		TManagedArrayAccessor<int32> IndicesStartAttribute;
 		TManagedArrayAccessor<int32> IndicesCountAttribute;
+		TManagedArrayAccessor<int32> MaterialStartAttribute;
+		TManagedArrayAccessor<int32> MaterialCountAttribute;
 		TManagedArrayAccessor<int32> GeometrySelectionAttribute;
 	};
 

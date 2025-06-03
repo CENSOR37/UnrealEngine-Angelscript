@@ -3,11 +3,62 @@
 #include "Core/CameraEvaluationContext.h"
 
 #include "Core/CameraAsset.h"
+#include "Core/CameraRigAsset.h"
 #include "Core/CameraDirector.h"
+#include "Core/CameraDirectorEvaluator.h"
+#include "Core/CameraSystemEvaluator.h"
 #include "GameFramework/PlayerController.h"
 
 namespace UE::Cameras
 {
+
+#if WITH_EDITOR
+
+class FEditorPreviewCameraDirectorEvaluator : public FCameraDirectorEvaluator
+{
+	UE_DECLARE_CAMERA_DIRECTOR_EVALUATOR(GAMEPLAYCAMERAS_API, FEditorPreviewCameraDirectorEvaluator)
+
+public:
+
+	FEditorPreviewCameraDirectorEvaluator()
+	{}
+
+	FEditorPreviewCameraDirectorEvaluator(TConstArrayView<const UCameraRigAsset*> InCameraRigs)
+		: CameraRigs(InCameraRigs)
+	{}
+
+	int32 GetCameraRigIndex() const { return PreviewIndex; }
+	void SetCameraRigIndex(int32 Index) { PreviewIndex = Index; }
+
+protected:
+
+	virtual void OnRun(const FCameraDirectorEvaluationParams& Params, FCameraDirectorEvaluationResult& OutResult) override
+	{
+		if (!CameraRigs.IsValidIndex(PreviewIndex))
+		{
+			PreviewIndex = (CameraRigs.IsEmpty() ? INDEX_NONE : 0);
+		}
+
+		if (PreviewIndex != INDEX_NONE)
+		{
+			OutResult.Add(GetEvaluationContext(), CameraRigs[PreviewIndex]);
+		}
+	}
+
+	virtual void OnAddReferencedObjects(FReferenceCollector& Collector) override
+	{
+		Collector.AddReferencedObjects(CameraRigs);
+	}
+
+private:
+
+	TArray<TObjectPtr<const UCameraRigAsset>> CameraRigs;
+	int32 PreviewIndex = 0;
+};
+
+UE_DEFINE_CAMERA_DIRECTOR_EVALUATOR(FEditorPreviewCameraDirectorEvaluator)
+
+#endif  // WITH_EDITOR
 
 UE_GAMEPLAY_CAMERAS_DEFINE_RTTI(FCameraEvaluationContext)
 
@@ -31,6 +82,14 @@ void FCameraEvaluationContext::Initialize(const FCameraEvaluationContextInitiali
 	CameraAsset = Params.CameraAsset;
 	WeakPlayerController = Params.PlayerController;
 
+	if (CameraAsset)
+	{
+		const FCameraAssetAllocationInfo& AllocationInfo = CameraAsset->GetAllocationInfo();
+
+		InitialResult.VariableTable.Initialize(AllocationInfo.VariableTableInfo);
+		InitialResult.ContextDataTable.Initialize(AllocationInfo.ContextDataTableInfo);
+	}
+
 	bInitialized = true;
 }
 
@@ -49,6 +108,23 @@ UWorld* FCameraEvaluationContext::GetWorld() const
 	return nullptr;
 }
 
+FIntPoint FCameraEvaluationContext::GetViewportSize() const
+{
+	if (OverrideViewportSize.IsSet())
+	{
+		return OverrideViewportSize.GetValue();
+	}
+
+	if (APlayerController* PlayerController = GetPlayerController())
+	{
+		int32 ViewportSizeX = 0, ViewportSizeY = 0;
+		PlayerController->GetViewportSize(ViewportSizeX, ViewportSizeY);
+		return FIntPoint(ViewportSizeX, ViewportSizeY);
+	}
+
+	return FIntPoint(EForceInit::ForceInit);
+}
+
 void FCameraEvaluationContext::AddReferencedObjects(FReferenceCollector& Collector)
 {
 	Collector.AddReferencedObject(CameraAsset);
@@ -61,6 +137,37 @@ void FCameraEvaluationContext::AddReferencedObjects(FReferenceCollector& Collect
 	for (TSharedPtr<FCameraEvaluationContext> ChildContext : ChildrenContexts)
 	{
 		ChildContext->AddReferencedObjects(Collector);
+	}
+}
+
+void FCameraEvaluationContext::OnEndCameraSystemUpdate()
+{
+	InitialResult.CameraPose.ClearAllChangedFlags();
+
+	InitialResult.VariableTable.AutoResetValues();
+	InitialResult.VariableTable.ClearAllWrittenThisFrameFlags();
+
+	InitialResult.ContextDataTable.AutoResetValues();
+	InitialResult.ContextDataTable.ClearAllWrittenThisFrameFlags();
+
+	for (FConditionalResults::ElementType& Pair : ConditionalResults)
+	{
+		FCameraNodeEvaluationResult& Result = Pair.Value;
+		Result.CameraPose.ClearAllChangedFlags();
+		Result.VariableTable.AutoResetValues();
+		Result.VariableTable.ClearAllWrittenThisFrameFlags();
+		Result.ContextDataTable.AutoResetValues();
+		Result.ContextDataTable.ClearAllWrittenThisFrameFlags();
+	}
+
+	if (DirectorEvaluator)
+	{
+		DirectorEvaluator->OnEndCameraSystemUpdate();
+	}
+
+	for (TSharedPtr<FCameraEvaluationContext> ChildContext : ChildrenContexts)
+	{
+		ChildContext->OnEndCameraSystemUpdate();
 	}
 }
 
@@ -89,6 +196,67 @@ void FCameraEvaluationContext::AutoCreateDirectorEvaluator()
 	}
 }
 
+#if WITH_EDITOR
+
+void FCameraEvaluationContext::AutoCreateEditorPreviewDirectorEvaluator(const FCameraEvaluationContextActivateParams& Params)
+{
+	if (DirectorEvaluator == nullptr &&
+			ensure(Params.Evaluator) && 
+			Params.Evaluator->GetRole() == ECameraSystemEvaluatorRole::EditorPreview)
+	{
+		FCameraDirectorRigUsageInfo UsageInfo;
+
+		if (CameraAsset && CameraAsset->GetCameraDirector())
+		{
+			UCameraDirector* CameraDirector = CameraAsset->GetCameraDirector();
+			CameraDirector->GatherRigUsageInfo(UsageInfo);
+		}
+
+		FCameraDirectorEvaluatorBuilder DirectorBuilder(DirectorEvaluatorStorage);
+		DirectorEvaluator = DirectorBuilder.BuildEvaluator<FEditorPreviewCameraDirectorEvaluator>(UsageInfo.CameraRigs);
+
+		FCameraDirectorInitializeParams InitParams;
+		InitParams.OwnerContext = SharedThis(this);
+		DirectorEvaluator->Initialize(InitParams);
+	}
+}
+
+void FCameraEvaluationContext::SetEditorPreviewCameraRigIndex(int32 Index)
+{
+	if (!DirectorEvaluator)
+	{
+		return;
+	}
+
+	FEditorPreviewCameraDirectorEvaluator* EditorPreviewEvaluator = DirectorEvaluator->CastThis<FEditorPreviewCameraDirectorEvaluator>();
+	if (EditorPreviewEvaluator)
+	{
+		EditorPreviewEvaluator->SetCameraRigIndex(Index);
+	}
+}
+
+#endif  // WITH_EDITOR
+
+FCameraNodeEvaluationResult& FCameraEvaluationContext::GetOrAddConditionalResult(ECameraEvaluationDataCondition Condition)
+{
+	if (FCameraNodeEvaluationResult* ExistingResult = ConditionalResults.Find(Condition))
+	{
+		return *ExistingResult;
+	}
+
+	FCameraNodeEvaluationResult& NewResult = ConditionalResults.Add(Condition);
+
+	if (CameraAsset)
+	{
+		const FCameraAssetAllocationInfo& AllocationInfo = CameraAsset->GetAllocationInfo();
+
+		NewResult.VariableTable.Initialize(AllocationInfo.VariableTableInfo);
+		NewResult.ContextDataTable.Initialize(AllocationInfo.ContextDataTableInfo);
+	}
+
+	return NewResult;
+}
+
 void FCameraEvaluationContext::Activate(const FCameraEvaluationContextActivateParams& Params)
 {
 	if (!ensureMsgf(bInitialized, TEXT("This evaluation context needs to be initialized!")))
@@ -100,20 +268,22 @@ void FCameraEvaluationContext::Activate(const FCameraEvaluationContextActivatePa
 		return;
 	}
 
-	CameraSystemEvaluator = Params.Evaluator;
-
 	OnActivate(Params);
+
+#if WITH_EDITOR
+	AutoCreateEditorPreviewDirectorEvaluator(Params);
+#endif  // WITH_EDITOR
 
 	AutoCreateDirectorEvaluator();
 
-	if (ensure(DirectorEvaluator))
+	if (DirectorEvaluator)
 	{
 		FCameraDirectorActivateParams DirectorParams;
 		DirectorParams.Evaluator = Params.Evaluator;
-		DirectorParams.OwnerContext = SharedThis(this);
 		DirectorEvaluator->Activate(DirectorParams);
 	}
 
+	CameraSystemEvaluator = Params.Evaluator;
 	bActivated = true;
 }
 
@@ -124,10 +294,9 @@ void FCameraEvaluationContext::Deactivate(const FCameraEvaluationContextDeactiva
 		return;
 	}
 
-	if (ensure(DirectorEvaluator))
+	if (DirectorEvaluator)
 	{
 		FCameraDirectorDeactivateParams DirectorParams;
-		DirectorParams.OwnerContext = SharedThis(this);
 		DirectorEvaluator->Deactivate(DirectorParams);
 	}
 
@@ -137,8 +306,29 @@ void FCameraEvaluationContext::Deactivate(const FCameraEvaluationContextDeactiva
 	OnDeactivate(Params);
 
 	CameraSystemEvaluator = nullptr;
-
 	bActivated = false;
+}
+
+bool FCameraEvaluationContext::AddChildContext(TSharedRef<FCameraEvaluationContext> ChildContext)
+{
+	if (DirectorEvaluator)
+	{
+		ensure(DirectorEvaluator->GetEvaluationContext() == SharedThis(this));
+		return DirectorEvaluator->AddChildEvaluationContext(ChildContext);
+	}
+
+	return false;
+}
+
+bool FCameraEvaluationContext::RemoveChildContext(TSharedRef<FCameraEvaluationContext> ChildContext)
+{
+	if (DirectorEvaluator)
+	{
+		ensure(DirectorEvaluator->GetEvaluationContext() == SharedThis(this));
+		return DirectorEvaluator->RemoveChildEvaluationContext(ChildContext);
+	}
+
+	return false;
 }
 
 bool FCameraEvaluationContext::RegisterChildContext(TSharedRef<FCameraEvaluationContext> ChildContext)

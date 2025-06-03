@@ -33,8 +33,14 @@ public:
 	virtual bool ShouldExport() override { return false; }
 	virtual bool ShouldImport(FStringView ActorPropString, bool IsMovingLevel) override { return false; }
 	virtual void BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
+	virtual bool IsEditorOnly() const override;
+	virtual bool CanEditChange(const FProperty* InProperty) const override;
+	virtual void PostLoad() override;
 	//~End AActor Interface
 #endif
+
+	UFUNCTION(BlueprintCallable, Category = "PCG", meta=(DisplayName="Get PCG Grid Size"))
+	int64 BP_GetPCGGridSize() const { return (int64)PartitionGridSize; }
 
 	//~ Begin UObject Interface.
 #if WITH_EDITOR
@@ -56,7 +62,7 @@ public:
 	uint32 PartitionGridSize;
 
 	/** Contains all the PCG data required to query the landscape complete. Serialized in cooked builds only */
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = CachedData, meta = (NoResetToDefault, DisplayName="Landscape Cache"))
+	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Instanced, Category = CachedData, meta = (NoResetToDefault))
 	TObjectPtr<UPCGLandscapeCache> LandscapeCacheObject = nullptr;
 
 #if WITH_EDITORONLY_DATA
@@ -69,6 +75,10 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = RuntimeGeneration)
 	bool bTreatEditorViewportAsGenerationSource = false;
 #endif
+
+	/** Allows World Partition streaming sources to act as Runtime Generation Sources. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = RuntimeGeneration)
+	bool bEnableWorldPartitionGenerationSources = true;
 
 private:
 	friend class FPCGActorAndComponentMapping;

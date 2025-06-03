@@ -12,13 +12,20 @@ class CADKERNEL_API FSegmentCurve : public FCurve
 	friend class FEntity;
 
 protected:
-	FPoint StartPoint;
-	FPoint EndPoint;
+	FVector StartPoint;
+	FVector EndPoint;
 
-	FSegmentCurve(const FPoint& InStartPoint, const FPoint& InEndPoint, int8 InDimension = 3)
+	FSegmentCurve(const FVector& InStartPoint, const FVector& InEndPoint, int8 InDimension = 3)
 		: FCurve(InDimension)
 		, StartPoint(InStartPoint)
 		, EndPoint(InEndPoint)
+	{
+	}
+
+	FSegmentCurve(const FVector2d& InStartPoint, const FVector2d& InEndPoint, int8 InDimension = 3)
+		: FCurve(InDimension)
+		, StartPoint(InStartPoint, 0.)
+		, EndPoint(InEndPoint, 0.)
 	{
 	}
 
@@ -43,34 +50,34 @@ public:
 	}
 
 	virtual TSharedPtr<FEntityGeom> ApplyMatrix(const FMatrixH& InMatrix) const override;
-	virtual void Offset(const FPoint& OffsetDirection) override;
+	virtual void Offset(const FVector& OffsetDirection) override;
 
 	virtual void EvaluatePoint(double Coordinate, FCurvePoint& OutPoint, int32 DerivativeOrder = 0) const override
 	{
 		ensureCADKernel(Dimension == 3);
-		Evaluate<FCurvePoint, FPoint>(Coordinate, OutPoint, DerivativeOrder);
+		Evaluate<FCurvePoint, FVector>(Coordinate, OutPoint, DerivativeOrder);
 	}
 
 	virtual void Evaluate2DPoint(double Coordinate, FCurvePoint2D& OutPoint, int32 DerivativeOrder = 0) const override
 	{
 		ensureCADKernel(Dimension == 2);
-		Evaluate<FCurvePoint2D, FPoint2D>(Coordinate, OutPoint, DerivativeOrder);
+		Evaluate<FCurvePoint2D, FVector2d>(Coordinate, OutPoint, DerivativeOrder);
 	}
 
-	const FPoint& GetStartPoint() const
+	const FVector& GetStartPoint() const
 	{
 		return StartPoint;
 	}
 
-	const FPoint& GetEndPoint() const
+	const FVector& GetEndPoint() const
 	{
 		return EndPoint;
 	}
 
-	virtual void ExtendTo(const FPoint& DesiredPosition) override
+	virtual void ExtendTo(const FVector& DesiredPosition) override
 	{
-		double DistanceToStartPoint = DesiredPosition.SquareDistance(StartPoint);
-		double DistanceToEndPoint = DesiredPosition.SquareDistance(EndPoint);
+		double DistanceToStartPoint = FVector::DistSquared(DesiredPosition, StartPoint);
+		double DistanceToEndPoint = FVector::DistSquared(DesiredPosition, EndPoint);
 		if (DistanceToEndPoint < DistanceToStartPoint)
 		{
 			EndPoint = DesiredPosition;
@@ -82,17 +89,29 @@ public:
 	}
 
 private:
+	void GetTangent(FVector& Tangent) const
+	{
+		Tangent = EndPoint - StartPoint;
+	}
+
+	void GetTangent(FVector2d& Tangent) const
+	{
+		Tangent = FVector2d(EndPoint.X - StartPoint.X, EndPoint.Y - StartPoint.Y);
+	}
+
 	template <typename CurvePointType, typename PointType>
 	void Evaluate(double Coordinate, CurvePointType& OutPoint, int32 DerivativeOrder) const
 	{
 		OutPoint.DerivativeOrder = DerivativeOrder;
 
-		PointType Tangent = (EndPoint - StartPoint);
-		OutPoint.Point = Tangent * Coordinate + StartPoint;
+		PointType Tangent;
+		GetTangent(Tangent);
+
+		OutPoint.Point = Tangent * Coordinate + PointType(StartPoint);
 
 		if (DerivativeOrder > 0)
 		{
-			OutPoint.Gradient = Tangent;
+			OutPoint.Gradient = MoveTemp(Tangent);
 		}
 	}
 

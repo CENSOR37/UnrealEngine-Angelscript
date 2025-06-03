@@ -26,7 +26,7 @@ protected:
 	virtual FString					  GetCapturerName() const override { return "RHIToI420CPU"; }
 	virtual void					  Initialize(int32 InputWidth, int32 InputHeight) override;
 	virtual IPixelCaptureOutputFrame* CreateOutputBuffer(int32 InputWidth, int32 InputHeight) override;
-	virtual void					  BeginProcess(const IPixelCaptureInputFrame& InputFrame, IPixelCaptureOutputFrame* OutputBuffer) override;
+	virtual void					  BeginProcess(const IPixelCaptureInputFrame& InputFrame, TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer) override;
 
 private:
 	float Scale = 1.0f;
@@ -35,10 +35,10 @@ private:
 
 	FPixelCaptureCapturerRHIToI420CPU(float InScale);
 
-#if 0
+#if 1
 	TSharedPtr<FRHIGPUTextureReadback> TextureReader;
-	void OnRHIStageComplete(IPixelCaptureOutputFrame* OutputBuffer);
-	void CheckComplete(IPixelCaptureOutputFrame* OutputBuffer);
+	void OnRHIStageComplete(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
+	void CheckComplete(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
 #else
 	FTextureRHIRef ReadbackTexture;
 #endif

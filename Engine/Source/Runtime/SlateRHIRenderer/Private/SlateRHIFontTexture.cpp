@@ -26,7 +26,6 @@ void FSlateFontTextureRHIResource::InitRHI(FRHICommandListBase&)
 		const static FLazyName ClassName(TEXT("FSlateFontTextureRHIResource"));
 		FRHITextureCreateDesc Desc =
 			FRHITextureCreateDesc::Create2D(TEXT("FSlateFontTextureRHIResource"), Width, Height, PixelFormat)
-			.SetFlags(ETextureCreateFlags::Dynamic)
 			.SetClassName(ClassName);
 
 		switch (ContentType) {
@@ -198,6 +197,12 @@ FSlateFontTextureRHI::FSlateFontTextureRHI(const uint32 InWidth, const uint32 In
 
 FSlateFontTextureRHI::~FSlateFontTextureRHI()
 {
+}
+
+void FSlateFontTextureRHI::GetAtlasDataCopy(TArray<uint8>& OutData) const
+{
+	OutData.Empty();
+	// @TODOFonts: Implement 
 }
 
 void FSlateFontTextureRHI::ReleaseResources()

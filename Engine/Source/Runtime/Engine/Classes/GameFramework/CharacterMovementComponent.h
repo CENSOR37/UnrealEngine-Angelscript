@@ -957,7 +957,7 @@ public:
 	 * break this character's server-client movement correction.
 	 * @see bServerAcceptClientAuthoritativePosition, ServerCheckClientError()
 	 */
-	UPROPERTY(Transient, Category="Character Movement", EditAnywhere, BlueprintReadWrite)
+	UPROPERTY(Category="Character Movement", EditAnywhere, BlueprintReadWrite)
 	uint8 bIgnoreClientMovementErrorChecksAndCorrection:1;
 
 	/**
@@ -967,7 +967,7 @@ public:
 	 * Also see GameNetworkManager->ClientAuthorativePosition which permanently enables this behavior.
 	 * @see bIgnoreClientMovementErrorChecksAndCorrection, ServerShouldUseAuthoritativePosition()
 	 */
-	UPROPERTY(Transient, Category="Character Movement", EditAnywhere, BlueprintReadWrite)
+	UPROPERTY(Category="Character Movement", EditAnywhere, BlueprintReadWrite)
 	uint8 bServerAcceptClientAuthoritativePosition : 1;
 
 	/**
@@ -1231,7 +1231,7 @@ public:
 
 	/** Get the Character that owns UpdatedComponent. */
 	UFUNCTION(BlueprintCallable, Category="Pawn|Components|CharacterMovement")
-	ENGINE_API ACharacter* GetCharacterOwner() const;
+	ACharacter* GetCharacterOwner() const;
 
 	/**
 	 * Change movement mode.
@@ -1301,7 +1301,7 @@ public:
 
 	/** Returns true if the character is in the 'Walking' movement mode. */
 	UFUNCTION(BlueprintCallable, Category="Pawn|Components|CharacterMovement")
-	ENGINE_API bool IsWalking() const;
+	bool IsWalking() const;
 
 	/**
 	 * Returns true if currently performing a movement update.
@@ -1659,11 +1659,11 @@ public:
 
 	/** Whether the gravity direction is different from UCharacterMovementComponent::DefaultGravityDirection. */
 	UFUNCTION(BlueprintPure, Category="Pawn|Components|CharacterMovement")
-	ENGINE_API bool HasCustomGravity() const { return bHasCustomGravity; }
+	bool HasCustomGravity() const { return bHasCustomGravity; }
 
 	/** Returns the current gravity direction. */
 	UFUNCTION(BlueprintPure, Category="Pawn|Components|CharacterMovement")
-	ENGINE_API FVector GetGravityDirection() const { return GravityDirection; }
+	FVector GetGravityDirection() const { return GravityDirection; }
 
 	/** Returns a quaternion transforming from world to gravity space. */
 	FQuat GetWorldToGravityTransform() const { return WorldToGravityTransform; }
@@ -2297,7 +2297,7 @@ public:
 	ENGINE_API virtual void ResetPredictionData_Client() override;
 	ENGINE_API virtual void ResetPredictionData_Server() override;
 
-	static ENGINE_API uint32 PackYawAndPitchTo32(const float Yaw, const float Pitch);
+	static uint32 PackYawAndPitchTo32(const float Yaw, const float Pitch);
 
 protected:
 	class FNetworkPredictionData_Client_Character* ClientPredictionData;
@@ -2899,10 +2899,10 @@ public:
 	ENGINE_API virtual ~FSavedMove_Character();
 
 	// UE_DEPRECATED_FORGAME(4.20)
-	ENGINE_API FSavedMove_Character(const FSavedMove_Character&);
-	ENGINE_API FSavedMove_Character(FSavedMove_Character&&);
-	ENGINE_API FSavedMove_Character& operator=(const FSavedMove_Character&);
-	ENGINE_API FSavedMove_Character& operator=(FSavedMove_Character&&);
+	FSavedMove_Character(const FSavedMove_Character&);
+	FSavedMove_Character(FSavedMove_Character&&);
+	FSavedMove_Character& operator=(const FSavedMove_Character&);
+	FSavedMove_Character& operator=(FSavedMove_Character&&);
 
 	ACharacter* CharacterOwner;
 
@@ -3060,23 +3060,6 @@ inline FSavedMove_Character& FSavedMove_Character::operator=(FSavedMove_Characte
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 
-class FCharacterReplaySample
-{
-public:
-	FCharacterReplaySample() : RemoteViewPitch( 0 ), Time( 0.0f )
-	{
-	}
-
-	friend ENGINE_API FArchive& operator<<( FArchive& Ar, FCharacterReplaySample& V );
-
-	FVector			Location;
-	FRotator		Rotation;
-	FVector			Velocity;
-	FVector			Acceleration;
-	uint8			RemoteViewPitch;
-	float			Time;					// This represents time since replay started
-};
-
 class FNetworkPredictionData_Client_Character : public FNetworkPredictionData_Client, protected FNoncopyable
 {
 	using Super = FNetworkPredictionData_Client;
@@ -3174,9 +3157,6 @@ public:
 	FVector LastSmoothLocation;
 	FVector LastServerLocation;
 	float	SimulatedDebugDrawTime;
-
-	/** Array of replay samples that we use to interpolate between to get smooth location/rotation/velocity/ect */
-	TArray< FCharacterReplaySample > ReplaySamples;
 
 	/** Finds SavedMove index for given TimeStamp. Returns INDEX_NONE if not found (move has been already Acked or cleared). */
 	ENGINE_API int32 GetSavedMoveIndex(float TimeStamp) const;

@@ -2,15 +2,20 @@
 
 
 #if WITH_TESTS
+#include "Containers/ArrayView.h"
 #include "Elements/Common/EditorDataStorageFeatures.h"
-#include "Elements/Framework/TypedElementTestColumns.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
+#include "Elements/Framework/TypedElementTestColumns.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Misc/AutomationTest.h"
 
+#if WITH_EDITOR
+#include "TickableEditorObject.h"
+#endif
+
 namespace UE::Editor::DataStorage::Tests
 {
-	TableHandle RegisterTestTableA(IEditorDataStorageProvider* TedsInterface)
+	TableHandle RegisterTestTableA(ICoreProvider* TedsInterface)
 	{
 		// RegisterTable is not idempotent, so this utility function makes it so
 	
@@ -56,7 +61,7 @@ namespace UE::Editor::DataStorage::Tests
 	template<typename ColumnType>
 	void RegisterTestObserver(
 		FName ObserverName,
-		IEditorDataStorageProvider* TedsInterface, Queries::FObserver::EEvent EventType, int64* QueryCallCountPtr, QueryHandle* QueryHandleInOut)
+		ICoreProvider* TedsInterface, Queries::FObserver::EEvent EventType, int64* QueryCallCountPtr, QueryHandle* QueryHandleInOut)
 	{
 		using namespace UE::Editor::DataStorage::Queries;
 		FQueryDescription QueryDescription = TedsInterface->GetQueryDescription(*QueryHandleInOut);
@@ -78,7 +83,7 @@ namespace UE::Editor::DataStorage::Tests
 	}
 
 	BEGIN_DEFINE_SPEC(EditorDataStorageTestsFixture, "Editor.DataStorage.Core", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-		IEditorDataStorageProvider* TedsInterface = nullptr;
+		ICoreProvider* TedsInterface = nullptr;
 		TableHandle TestTableHandleA = InvalidTableHandle;
 
 		TArray<RowHandle> CreatedRows;
@@ -122,13 +127,115 @@ namespace UE::Editor::DataStorage::Tests
 			}
 			CreatedRows.Empty();
 		}
+
+#if WITH_EDITOR
+		void TestDeferredModifications(bool bIsTestingBatchModifications, const int32 NumberOfTestRows)
+		{
+			const RowHandle AddedRowHandle = TedsInterface->AddRow(TestTableHandleA);
+			TArray<RowHandle> AddedRowHandles;
+			AddedRowHandles.Reserve(NumberOfTestRows);
+			TedsInterface->BatchAddRow(TestTableHandleA, NumberOfTestRows, [&AddedRowHandles](RowHandle Row)
+				{
+					AddedRowHandles.Add(Row);
+				});
+
+
+			TArray<RowHandle> RowHandlesAddedByQuery;
+			RowHandlesAddedByQuery.Reserve(NumberOfTestRows);
+			RowHandle RowHandleAddedByQuery;
+
+			FName TestIdentifier(TEXT("TestIdentifier"));
+
+			// We need to uncomment the part of the test that create and check the dynamic column description once the race condition has been fixed
+
+			using namespace Queries;
+			QueryHandle Query = TedsInterface->RegisterQuery(
+				Select(
+					bIsTestingBatchModifications ? TEXT("Test deferred modifications with batch modifications query") : TEXT("Test deferred modifications query"),
+					FProcessor(EQueryTickPhase::DuringPhysics, TedsInterface->GetQueryTickGroupName(EQueryTickGroups::Update))
+						.BatchModifications(bIsTestingBatchModifications),
+					[this, NumberOfTestRows, AddedRowHandle, &AddedRowHandles, &RowHandlesAddedByQuery, &RowHandleAddedByQuery, TestIdentifier](IQueryContext& Context, const RowHandle* Rows, const FTestColumnA* ColumnA, const FTestColumnB* ColumnB)
+					{
+						const int32 NumberOfRows = Context.GetRowCount();
+
+						TArrayView<const RowHandle> InRowsArrayView(Rows, NumberOfRows);
+
+						FDynamicColumnDescription DynamicColumnDescription;
+						DynamicColumnDescription.Identifier = TestIdentifier;
+						DynamicColumnDescription.TemplateType = FTestColumnDynamic::StaticStruct();
+						//Context.AddColumns(InRowsArrayView, TArrayView<FDynamicColumnDescription>(&DynamicColumnDescription, 1));
+						Context.RemoveColumns<FTestColumnB, FTestTagColumnB>(InRowsArrayView);
+
+						for (int32 Count = 0; Count < NumberOfTestRows; ++Count)
+						{
+							RowHandlesAddedByQuery.Add(Context.AddRow(TestTableHandleA));
+						}
+
+						Context.AddColumns<FTestColumnC, FTestTagColumnC>(RowHandlesAddedByQuery);
+
+						RowHandleAddedByQuery = Context.AddRow(TestTableHandleA);
+						Context.AddColumns<FTestColumnC, FTestTagColumnC>(RowHandleAddedByQuery);
+						FTestColumnInt IntColumn;
+						FTestColumnInt& IntColumnRef = Context.AddColumn<FTestColumnInt>(RowHandleAddedByQuery, MoveTemp(IntColumn));
+						IntColumnRef.TestInt = NumberOfTestRows;
+						Context.RemoveColumns<FTestTagColumnB>(RowHandleAddedByQuery);
+						//Context.AddColumn<FTestColumnDynamic>(RowHandleAddedByQuery, TestIdentifier);
+
+						Context.RemoveRow(AddedRowHandle);
+						Context.RemoveRows(AddedRowHandles);
+					})
+				.Where(TColumn<FTestTagColumnA>() && TColumn<FTestTagColumnB>())
+				.Compile());
+
+			// Tick Mass
+			FTickableEditorObject::TickObjects(-1.f);
+
+
+			for (const RowHandle& Row : CreatedRows)
+			{
+				//TestNotNull(TEXT("CreatedRows have the dynamic column"), TedsInterface->GetColumn<FTestColumnDynamic>(Row, TestIdentifier));
+				TestFalse(TEXT("CreatedRows don't have a FTestColumnB and FTestTagColumnB"), TedsInterface->HasColumns<FTestColumnB, FTestTagColumnB>(Row));
+			}
+
+			TestFalse(TEXT("The AddedRowHandle should be removed"), TedsInterface->IsRowAssigned(AddedRowHandle));
+			for (const RowHandle& Row : AddedRowHandles)
+			{
+				TestFalse(TEXT("The AddedRowHandles should be removed"), TedsInterface->IsRowAssigned(AddedRowHandle));
+			}
+
+			TestTrue(TEXT("The RowHandleAddedByQuery should be assigned"), TedsInterface->IsRowAssigned(RowHandleAddedByQuery));
+			TestTrue(TEXT("The RowHandleAddedByQuery should have a column FTestColumnC and a Tag ColumnC"), TedsInterface->HasColumns<FTestColumnC, FTestTagColumnC>(RowHandleAddedByQuery));
+			TestFalse(TEXT("The RowHandleAddedByQuery shouldn't have the tag FTestTagColumnB"), TedsInterface->HasColumns<FTestTagColumnB>(RowHandleAddedByQuery));
+			//TestNotNull(TEXT("The RowHandleAddedByQuery should have the dynamic column"), TedsInterface->GetColumn<FTestColumnDynamic>(RowHandleAddedByQuery, TestIdentifier));
+			{
+				const FTestColumnInt* IntColumn = TedsInterface->GetColumn<FTestColumnInt>(RowHandleAddedByQuery);
+				if (TestNotNull(TEXT("The RowHandleAddedByQuery should have a FTestColumnInt"), IntColumn))
+				{
+					TestEqual(TEXT("The RowHandleAddedByQuery FTestColumnInt should have the expected value"), IntColumn->TestInt, NumberOfTestRows);
+				}
+			}
+
+			for (const RowHandle& Row : RowHandlesAddedByQuery)
+			{
+				if (TestTrue(TEXT("Check that the RowHandlesAddedByQuery are assigned"), TedsInterface->IsRowAssigned(Row)))
+				{
+					TestTrue(TEXT("Check that the RowHandlesAddedByQuery have a FTestColumnC and FTestTagColumnC"), TedsInterface->HasColumns<FTestColumnC, FTestTagColumnC>(Row));
+				}
+			}
+
+			TedsInterface->RemoveRow(RowHandleAddedByQuery);
+			TedsInterface->BatchRemoveRows(RowHandlesAddedByQuery);
+			TedsInterface->UnregisterQuery(Query);
+		}
+#endif // WITH_EDITOR
+
 	END_DEFINE_SPEC(EditorDataStorageTestsFixture)
 
 	void EditorDataStorageTestsFixture::Define()
 	{
 		BeforeEach([this]()
 		{
-			TedsInterface = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+			TedsInterface = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 			TestTrue("", TedsInterface != nullptr);
 		});
 
@@ -306,6 +413,70 @@ namespace UE::Editor::DataStorage::Tests
 								TestEqual(TEXT("Expect observer to be called correct number of times"), DataColumnA_AddObserverCallCount, PreviousQueryCallCount + RowCount);
 							});
 						}
+					});
+
+					Describe("RegisterQuery", [this]()
+					{
+						It("QueryCondition", [this]()
+						{
+							using namespace Queries;
+							auto Query = TedsInterface->RegisterQuery(
+								Select()
+								.ReadOnly<FTestColumnD>()
+								.Where((TColumn<FTestColumnA>() && TColumn<FTestColumnB>()) || TColumn<FTestColumnC>())
+								.Compile());
+
+							if(!TestNotEqual(TEXT("Expect RegisterQuery to provide a valid query handle"), Query, InvalidQueryHandle))
+							{
+								return;
+							}
+
+							// Should not match
+							{
+								// Expected to have FTestColumnA && FTestColumnB but not FTestColumnD
+								RowHandle Handle = TedsInterface->AddRow(TestTableHandleA);
+								CreatedRows.Add(Handle);
+							}
+
+							// Should match
+							{
+								// Expected to have FTestColumnA && FTestColumnB
+								RowHandle Handle = TedsInterface->AddRow(TestTableHandleA);
+								CreatedRows.Add(Handle);
+								TedsInterface->AddColumn<FTestColumnD>(Handle, FTestColumnD{});
+							}
+
+							// Should not match
+							{
+								// Expected to have FTestColumnA only
+								RowHandle Handle = TedsInterface->AddRow(TestTableHandleA);
+								CreatedRows.Add(Handle);
+								TedsInterface->RemoveColumn<FTestColumnB>(Handle);
+								TedsInterface->AddColumn<FTestColumnD>(Handle, FTestColumnD{});
+							}
+
+							// Should match
+							{
+								// Expected to have FTestColumnC only
+								RowHandle Handle = TedsInterface->AddRow(TestTableHandleA);
+								CreatedRows.Add(Handle);
+								TedsInterface->RemoveColumn<FTestColumnA>(Handle);
+								TedsInterface->RemoveColumn<FTestColumnB>(Handle);
+								TedsInterface->AddColumn<FTestColumnC>(Handle, FTestColumnC{});
+								TedsInterface->AddColumn<FTestColumnD>(Handle, FTestColumnD{});
+							}
+
+							FQueryResult Result = TedsInterface->RunQuery(
+								Query,
+								CreateDirectQueryCallbackBinding([](IDirectQueryContext& Context, const RowHandle* RowHandles, const FTestColumnD* DColumns)
+							{
+									
+							}));
+
+							TestEqual(TEXT("Expect number of rows matched equal to created rows"), Result.Count, 2);
+
+							TedsInterface->UnregisterQuery(Query);
+						});
 					});
 
 					Describe("", [this]()
@@ -573,6 +744,31 @@ namespace UE::Editor::DataStorage::Tests
 							});
 						});
 					});
+
+#if WITH_EDITOR
+					Describe("", [this]()
+						{
+							constexpr int32 NumberOfTestRows = 4;
+
+							BeforeEach([this]()
+								{
+									CreateTestRows(NumberOfTestRows);
+								});
+
+							It("Processor Deferred Commands", [this]()
+								{
+									constexpr bool bIsTestingBatchModifications = false;
+									TestDeferredModifications(bIsTestingBatchModifications, NumberOfTestRows);
+								});
+
+							It("Processor Deferred Commands with Batch Modifications", [this]()
+								{
+									constexpr bool bIsTestingBatchModifications = true;
+									TestDeferredModifications(bIsTestingBatchModifications, NumberOfTestRows);
+								});
+						});
+#endif // WITH_EDITOR
+
 				});
 			
 			});

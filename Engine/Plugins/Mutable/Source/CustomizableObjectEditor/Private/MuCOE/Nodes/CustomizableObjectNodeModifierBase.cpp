@@ -4,7 +4,9 @@
 
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/CustomizableObjectEditorLogger.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObject.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
 #include "MuCOE/GraphTraversal.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuT/NodeModifier.h"
@@ -17,9 +19,50 @@ FLinearColor UCustomizableObjectNodeModifierBase::GetNodeTitleColor() const
 }
 
 
-UEdGraphPin* UCustomizableObjectNodeModifierBase::OutputPin() const
+UEdGraphPin* UCustomizableObjectNodeModifierBase::GetOutputPin() const
 {
 	return FindPin(TEXT("Modifier"));
+}
+
+
+UEdGraphPin* UCustomizableObjectNodeModifierBase::RequiredTagsPin() const
+{
+	return RequiredTagsPinRef.Get();
+}
+
+
+TArray<FString> UCustomizableObjectNodeModifierBase::GetNodeRequiredTags(TArray<const UCustomizableObjectNodeMacroInstance*>* MacroContext) const
+{
+	const UEdGraphPin* ReqTagsPin = RequiredTagsPin();
+
+	if (!ReqTagsPin)
+	{
+		return RequiredTags;
+	}
+
+	const TArray<UEdGraphPin*> ConnectedPins = FollowInputPinArray(*ReqTagsPin);
+
+	if (ConnectedPins.Num())
+	{
+		TArray<FString> OutTags;
+
+		for (const UEdGraphPin* StringPin : ConnectedPins)
+		{
+			const UEdGraphPin* SourceStringPin = GraphTraversal::FindIOPinSourceThroughMacroContext(*StringPin, MacroContext);
+
+			if (SourceStringPin)
+			{
+				if (const UCustomizableObjectNodeStaticString* StringNode = Cast<UCustomizableObjectNodeStaticString>(SourceStringPin->GetOwningNode()))
+				{
+					OutTags.Add(StringNode->Value);
+				}
+			}
+		}
+
+		return OutTags;
+	}
+
+	return RequiredTags;
 }
 
 
@@ -30,8 +73,8 @@ bool UCustomizableObjectNodeModifierBase::IsApplicableTo(UCustomizableObjectNode
 		return false;
 	}
 
-	const TArray<FString>* EnabledTags = Candidate->GetEnableTags();
-	if (EnabledTags)
+	const TArray<FString>& EnabledTags = Candidate->GetEnableTags();
+	if (EnabledTags.Num())
 	{
 		FString InternalTag = Candidate->GetInternalTag();
 
@@ -41,7 +84,7 @@ bool UCustomizableObjectNodeModifierBase::IsApplicableTo(UCustomizableObjectNode
 		{
 			for (const FString& RequiredTag : RequiredTags)
 			{
-				if (InternalTag==RequiredTag || EnabledTags->Contains(RequiredTag))
+				if (InternalTag==RequiredTag || EnabledTags.Contains(RequiredTag))
 				{
 					return true;
 				}
@@ -53,13 +96,12 @@ bool UCustomizableObjectNodeModifierBase::IsApplicableTo(UCustomizableObjectNode
 		{
 			for (const FString& RequiredTag : RequiredTags)
 			{
-				if (InternalTag != RequiredTag && !EnabledTags->Contains(RequiredTag))
+				if (InternalTag != RequiredTag && !EnabledTags.Contains(RequiredTag))
 				{
 					return false;
 				}
 			}
 			return true;
-			break;
 		}
 
 		default:
@@ -75,7 +117,7 @@ bool UCustomizableObjectNodeModifierBase::IsApplicableTo(UCustomizableObjectNode
 void UCustomizableObjectNodeModifierBase::GetPossiblyModifiedNodes(TArray<UCustomizableObjectNode*>& CandidateNodes)
 {
 	// Scan all potential receivers
-	UCustomizableObject* ThisNodeObject = GetRootObject(*this);
+	UCustomizableObject* ThisNodeObject = GraphTraversal::GetObject(*this);
 	UCustomizableObject* RootObject = GraphTraversal::GetRootObject(ThisNodeObject);
 
 	TSet<UCustomizableObject*> AllCustomizableObject;
@@ -221,6 +263,14 @@ void UCustomizableObjectNodeModifierBase::BackwardsCompatibleFixup(int32 Customi
 			}
 		}
 	}
+
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::EnableMutableMacrosNewVersion)
+	{
+		if (!RequiredTagsPinRef.Get())
+		{
+			RequiredTagsPinRef = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_String, "Required Tags", true);
+		}
+	}
 }
 
 void UCustomizableObjectNodeModifierBase::PostBackwardsCompatibleFixup()
@@ -273,7 +323,7 @@ void UCustomizableObjectNodeModifierBase::PostBackwardsCompatibleFixup()
 			UCustomizableObjectNode* ParentNode = GetCustomizableObjectExternalNode<UCustomizableObjectNode>(Tag.ParentObject.Get(), Tag.ParentNode);
 			if (ParentNode)
 			{
-				TArray<FString>* NodeEnableTags = ParentNode->GetEnableTags();
+				TArray<FString>* NodeEnableTags = ParentNode->GetEnableTagsArray();
 				if (NodeEnableTags)
 				{
 					NodeEnableTags->AddUnique(Tag.Tag);
@@ -290,4 +340,10 @@ FString UCustomizableObjectNodeModifierBase::MakeNodeAutoTag( UEdGraphNode* Node
 	const FString ShortName = FPackageName::GetShortName(PackageName);
 	FString NewLegacyTag = FString::Printf(TEXT("%s_%s"), *ShortName, *Node->NodeGuid.ToString());
 	return NewLegacyTag;
+}
+
+
+void UCustomizableObjectNodeModifierBase::AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins)
+{
+	RequiredTagsPinRef = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_String, "Required Tags", true);
 }

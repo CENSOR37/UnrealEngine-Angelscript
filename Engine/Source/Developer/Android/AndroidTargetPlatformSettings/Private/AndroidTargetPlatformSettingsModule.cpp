@@ -38,6 +38,11 @@ public:
 		return MultiTargetPlatformSettings;
 	}
 
+	ITargetPlatformSettings* GetXRPlatformSettings()
+	{
+		return XRTargetPlatformSettings;
+	}
+
 protected:
 	virtual void GetTargetPlatformSettings(TArray<ITargetPlatformSettings*>& TargetPlatforms)
 	{
@@ -60,9 +65,14 @@ protected:
 		ITargetPlatformSettings* MultiTP = new FAndroid_MultiTargetPlatformSettings();
 		TargetPlatforms.Add(MultiTP);
 		MultiTargetPlatformSettings = MultiTP;
+
+		ITargetPlatformSettings* OpenXRTP = new FAndroid_OpenXRTargetPlatformSettings();
+		TargetPlatforms.Add(OpenXRTP);
+		XRTargetPlatformSettings = OpenXRTP;
 	}
 private:
 	ITargetPlatformSettings* MultiTargetPlatformSettings;
+	ITargetPlatformSettings* XRTargetPlatformSettings;
 	TMap<EAndroidTextureFormatCategory, ITargetPlatformSettings*> SinglePlatformSettings;
 };
 

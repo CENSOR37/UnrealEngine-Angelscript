@@ -54,7 +54,7 @@ namespace Chaos
 		using FCollisionConstraints = FPBDCollisionConstraints;
 		using FCollisionDetector = FSpatialAccelerationCollisionDetector;
 		using FExternalForces = FPerParticleExternalForces;
-		using FJointConstraints = FPBDJointConstraints;
+		using FJointConstraints = FPBDJointCombinedConstraints;
 
 		// Default settings for FChaosSolverConfiguration
 		static constexpr int32 DefaultNumPositionIterations = 8;
@@ -137,8 +137,13 @@ namespace Chaos
 		FORCEINLINE const FRigidClustering& GetRigidClustering() const { return Clustering; }
 		FORCEINLINE FRigidClustering& GetRigidClustering() { return Clustering; }
 
-		FORCEINLINE FJointConstraints& GetJointConstraints() { return JointConstraints; }
-		FORCEINLINE const FJointConstraints& GetJointConstraints() const { return JointConstraints; }
+		UE_DEPRECATED(5.5, "No longer used, see combined constraint in FPBDRigidsEvolutionGBF::GetJointCombinedConstraints")
+		FORCEINLINE FPBDJointConstraints& GetJointConstraints() { return JointConstraints.LinearConstraints; }
+		UE_DEPRECATED(5.5, "No longer used, see combined constraint in FPBDRigidsEvolutionGBF::GetJointCombinedConstraints")
+		FORCEINLINE const FPBDJointConstraints& GetJointConstraints() const { return JointConstraints.LinearConstraints; }
+
+		FORCEINLINE FJointConstraints& GetJointCombinedConstraints() { return JointConstraints; }
+		FORCEINLINE const FJointConstraints& GetJointCombinedConstraints() const { return JointConstraints; }
 
 		FORCEINLINE FPBDSuspensionConstraints& GetSuspensionConstraints() { return SuspensionConstraints; }
 		FORCEINLINE const FPBDSuspensionConstraints& GetSuspensionConstraints() const { return SuspensionConstraints; }
@@ -156,7 +161,7 @@ namespace Chaos
 		 * Does not change velocity.
 		 * Will wake the particle if this is a move (i.e., bIsTeleport is false)
 		 */
-		CHAOS_API void SetParticleTransform(FGeometryParticleHandle* InParticle, const FVec3& InPos, const FRotation3& InRot, const bool bIsTeleport);
+		CHAOS_API void SetParticleTransform(FGeometryParticleHandle* InParticle, const FVec3& InPos, const FRotation3& InRot, const bool bIsTeleport, const bool bWakeUp = true);
 
 		/**
 		 * Move a particle to a new location with a sweep and stop and the first opposing contact.
@@ -195,7 +200,7 @@ namespace Chaos
 		/**
 		 * Called when a particle is moved. We need to reset some friction properties, sleeping properties, etc
 		 */
-		CHAOS_API void OnParticleMoved(FGeometryParticleHandle* InParticle, const FVec3& PrevX, const FRotation3& PrevR, const bool bIsTeleport);
+		CHAOS_API void OnParticleMoved(FGeometryParticleHandle* InParticle, const FVec3& PrevX, const FRotation3& PrevR, const bool bIsTeleport, const bool bWakeUp = true);
 
 		/**
 		 * User has changed particle velocity or angular velocity
@@ -270,7 +275,9 @@ namespace Chaos
 
 	protected:
 
-		CHAOS_API void AdvanceOneTimeStepImpl(const FReal dt, const FSubStepInfo& SubStepInfo);
+		CHAOS_API void AdvanceOneTimeStepImpl(const FReal Dt, const FSubStepInfo& SubStepInfo);
+
+		void ApplyMidPhaseModifier(FReal Dt);
 
 		// Update the particle transform and fix collision anchors (used by client corrections)
 		void ApplyParticleTransformCorrectionImpl(FGeometryParticleHandle* InParticle, const FRigidTransform3& InTransform, const bool bInRecalculateFriction = true);
@@ -290,7 +297,7 @@ namespace Chaos
 
 		FRigidClustering Clustering;
 
-		FPBDJointConstraints JointConstraints;
+		FPBDJointCombinedConstraints JointConstraints;
 		FPBDSuspensionConstraints SuspensionConstraints;
 		FCharacterGroundConstraintContainer CharacterGroundConstraints;
 

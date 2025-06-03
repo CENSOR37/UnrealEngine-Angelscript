@@ -138,24 +138,44 @@ void FLandscapeEditorDetailCustomization_MiscTools::CustomizeDetails(IDetailLayo
 				.Text(LOCTEXT("Spline.ApplySplines", "Deform Landscape to Splines:"))
 			]
 		];
+
+		const FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+
+		// Once a Splines Edit Layer exists, disable the buttons since spline updates happen automatically
 		ToolsCategory.AddCustomRow(LOCTEXT("ApplySplinesLabel", "Apply Splines"))
 		[
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot()
 			[
 				SNew(SButton)
-				.ToolTipText(LOCTEXT("Spline.ApplySplines.All.Tooltip", "Deforms and paints the landscape to fit all the landscape spline segments and controlpoints."))
+				.ToolTipText_Lambda([LandscapeEdMode]()
+				{
+					return LandscapeEdMode && LandscapeEdMode->HasSplinesEditLayer() ? LOCTEXT("Spline.SplineEditLayerEnabled", "The landscape deformation is controlled by the Splines Edit Layer. Changes made to the spline are instantly reflected to the landscape.")
+						: LOCTEXT("Spline.ApplySplines.All.Tooltip", "Deforms and paints the landscape to fit all the landscape spline segments and points.");
+				})
 				.Text(LOCTEXT("Spline.ApplySplines.All", "All Splines"))
 				.HAlign(HAlign_Center)
 				.OnClicked_Static(&FLandscapeEditorDetailCustomization_MiscTools::OnApplyAllSplinesButtonClicked)
+				.IsEnabled_Lambda([LandscapeEdMode]()
+				{
+					return LandscapeEdMode && !LandscapeEdMode->HasSplinesEditLayer();
+				})
 			]
 			+ SHorizontalBox::Slot()
 			[
 				SNew(SButton)
-				.ToolTipText(LOCTEXT("Spline.ApplySplines.Tooltip", "Deforms and paints the landscape to fit only the selected landscape spline segments and controlpoints."))
-				.Text(LOCTEXT("Spline.ApplySplines.Selected", "Only Selected"))
+				.ToolTipText_Lambda([LandscapeEdMode]()
+				{
+					return LandscapeEdMode && LandscapeEdMode->HasSplinesEditLayer() ? LOCTEXT("Spline.SplineEditLayerEnabled", "The landscape deformation is controlled by the Splines Edit Layer. Changes made to the spline are instantly reflected to the landscape.")
+						: LOCTEXT("Spline.ApplySplines.Segments.Tooltip", "Deforms and paints the landscape to fit only the selected landscape spline segments.");
+				})
+				.Text(LOCTEXT("Spline.ApplySplines.Selected", "Selected Segments"))
 				.HAlign(HAlign_Center)
 				.OnClicked_Static(&FLandscapeEditorDetailCustomization_MiscTools::OnApplySelectedSplinesButtonClicked)
+				.IsEnabled_Lambda([LandscapeEdMode]()
+				{
+					return LandscapeEdMode && !LandscapeEdMode->HasSplinesEditLayer();
+				})
 			]
 		];
 
@@ -177,8 +197,8 @@ void FLandscapeEditorDetailCustomization_MiscTools::CustomizeDetails(IDetailLayo
 			+ SHorizontalBox::Slot()
 			[
 				SNew(SButton)
-				.ToolTipText(LOCTEXT("Spline.ControlPoints.All.Tooltip", "Selects all landscape spline control points in the map."))
-				.Text(LOCTEXT("Spline.ControlPoints", "Control Points"))
+				.ToolTipText(LOCTEXT("Spline.ControlPoints.All.Tooltip", "Selects all landscape spline points in the map."))
+				.Text(LOCTEXT("Spline.ControlPoints", "Points"))
 				.HAlign(HAlign_Center)
 				.OnClicked_Static(&FLandscapeEditorDetailCustomization_MiscTools::OnSelectAllControlPointsButtonClicked)
 			]
@@ -191,7 +211,7 @@ void FLandscapeEditorDetailCustomization_MiscTools::CustomizeDetails(IDetailLayo
 				.OnClicked_Static(&FLandscapeEditorDetailCustomization_MiscTools::OnSelectAllSegmentsButtonClicked)
 			]
 		];
-		ToolsCategory.AddCustomRow(LOCTEXT("Spline.bUseAutoRotateControlPoint.Selected", "Use Auto Rotate Control Point"))
+		ToolsCategory.AddCustomRow(LOCTEXT("Spline.bUseAutoRotateControlPoint.Selected", "Use Auto Rotate Point"))
 		[
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot()
@@ -202,7 +222,7 @@ void FLandscapeEditorDetailCustomization_MiscTools::CustomizeDetails(IDetailLayo
 				.IsChecked(this, &FLandscapeEditorDetailCustomization_MiscTools::GetbUseAutoRotateControlPoint)
 				.Content()
 				[
-					SNew(STextBlock).Text(LOCTEXT("Spline.bUseAutoRotateControlPoint.Selected", "Use Auto Rotate Control Point"))
+					SNew(STextBlock).Text(LOCTEXT("Spline.bUseAutoRotateControlPoint.Selected", "Use Auto Rotate Point"))
 				]
 			]
 		];

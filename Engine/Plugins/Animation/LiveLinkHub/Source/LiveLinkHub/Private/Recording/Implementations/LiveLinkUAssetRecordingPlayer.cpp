@@ -333,7 +333,7 @@ FFrameRate FLiveLinkPlaybackTracks::GetInitialFrameRate() const
 	return FFrameRate(30, 1);
 }
 
-void FLiveLinkUAssetRecordingPlayer::PreparePlayback(ULiveLinkRecording* CurrentRecording)
+bool FLiveLinkUAssetRecordingPlayer::PreparePlayback(ULiveLinkRecording* CurrentRecording)
 {
 	// Ensure there nothing is playing and all settings are default. It's possible the CurrentRecording has settings that need to be cleared,
 	// such as if this was just recorded and is now being loaded.
@@ -344,7 +344,7 @@ void FLiveLinkUAssetRecordingPlayer::PreparePlayback(ULiveLinkRecording* Current
 	
 	CurrentRecordingPlayback = FLiveLinkPlaybackTracks();
 
-	StreamPlayback(0);
+	return StreamPlayback(0);
 }
 
 void FLiveLinkUAssetRecordingPlayer::ShutdownPlayback()
@@ -357,38 +357,46 @@ void FLiveLinkUAssetRecordingPlayer::ShutdownPlayback()
 
 bool FLiveLinkUAssetRecordingPlayer::StreamPlayback(int32 InFromFrame)
 {
-	const int32 InitialFramesToBuffer = GetNumFramesToBuffer();
-	LoadedRecording->LoadRecordingData(InFromFrame, InitialFramesToBuffer);
-
-	// Make sure there are a few frames ready.
-	if (LoadedRecording->WaitForBufferedFrames(InFromFrame, InFromFrame + 2))
+	if (LoadedRecording.IsValid())
 	{
-		// On initial load, the correct frame size may not be calculated prior until after waiting for the buffer,
-		// update the correct number of frames and start buffering them.
-		const int32 CurrentFramesToBuffer = GetNumFramesToBuffer();
-		if (CurrentFramesToBuffer != InitialFramesToBuffer)
-		{
-			LoadedRecording->LoadRecordingData(InFromFrame, CurrentFramesToBuffer);
-		}
+		const int32 InitialFramesToBuffer = GetNumFramesToBuffer();
+		LoadedRecording->LoadRecordingData(InFromFrame, InitialFramesToBuffer);
 
-		// Take the available recording data.
-		LoadedRecording->CopyRecordingData(CurrentRecordingPlayback);
-		return true;
+		// Make sure there are a few frames ready.
+		if (LoadedRecording->WaitForBufferedFrames(InFromFrame, InFromFrame + 2))
+		{
+			// On initial load, the correct frame size may not be calculated prior until after waiting for the buffer,
+			// update the correct number of frames and start buffering them.
+			const int32 CurrentFramesToBuffer = GetNumFramesToBuffer();
+			if (CurrentFramesToBuffer != InitialFramesToBuffer)
+			{
+				LoadedRecording->LoadRecordingData(InFromFrame, CurrentFramesToBuffer);
+			}
+
+			// Take the available recording data.
+			LoadedRecording->CopyRecordingData(CurrentRecordingPlayback);
+			return true;
+		}
 	}
 	return false;
 }
 
 int32 FLiveLinkUAssetRecordingPlayer::GetNumFramesToBuffer() const
 {
-	const int32 FrameSize = LoadedRecording->GetFrameDiskSize();
-	const int32 MaxFrameBufferSizeMB = GetDefault<ULiveLinkHubSettings>()->FrameBufferSizeMB;
-	const int32 MaxFrameBufferSizeBytes = MaxFrameBufferSizeMB * 1024 * 1024;
+	int32 TotalFramesToBuffer = 0;
+	if (LoadedRecording.IsValid())
+	{
+		const int32 FrameSize = LoadedRecording->GetFrameDiskSize();
+		const int32 MaxFrameBufferSizeMB = GetDefault<ULiveLinkHubSettings>()->PlaybackFrameBufferSizeMB;
+		const int32 MaxFrameBufferSizeBytes = MaxFrameBufferSizeMB * 1024 * 1024;
 
-	// We divide total frames by 2, since they get doubled later to account for scrubbing in both directions.
-	int32 TotalFramesToBuffer = FrameSize > 0 ? MaxFrameBufferSizeBytes / FrameSize / 2 : 0;
+		// We divide total frames by 2, since they get doubled later to account for scrubbing in both directions.
+		TotalFramesToBuffer = FrameSize > 0 ? MaxFrameBufferSizeBytes / FrameSize / 2 : 0;
 
-	// Ensure at least a few frames can be buffered.
-	constexpr int32 MinFrames = 3;
-	TotalFramesToBuffer = FMath::Max(TotalFramesToBuffer, MinFrames);
+		// Ensure at least a few frames can be buffered.
+		constexpr int32 MinFrames = 3;
+		TotalFramesToBuffer = FMath::Max(TotalFramesToBuffer, MinFrames);
+	}
+
 	return TotalFramesToBuffer;
 }

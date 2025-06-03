@@ -159,14 +159,14 @@ void FD3D12DescriptorCache::OpenCommandList()
 		LocalSamplerHeap.OpenCommandList();
 	}
 
-	if (CurrentViewHeap)
-	{
-		CurrentViewHeap->OpenCommandList();
-	}
-
 	if (!IsUsingBindlessSamplers())
 	{
 		SwitchToGlobalSamplerHeap();
+	}
+
+	if (CurrentViewHeap)
+	{
+		CurrentViewHeap->OpenCommandList();
 	}
 
 	// Make sure the heaps are set
@@ -183,9 +183,6 @@ void FD3D12DescriptorCache::CloseCommandList()
 	}
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	// Always call the Bindless Manager CloseCommandList, it will determine when it needs to do anything.
-	GetParentDevice()->GetBindlessDescriptorManager().CloseCommandList(Context);
-
 	if (!IsUsingBindlessSamplers())
 #endif
 	{
@@ -215,18 +212,6 @@ void FD3D12DescriptorCache::SetVertexBuffers(FD3D12VertexBufferCache& Cache)
 		if (Cache.CurrentVertexBufferResources[i])
 		{
 			Context.UpdateResidency(Cache.Resources[i]);
-
-			FD3D12Resource* Resource = Cache.CurrentVertexBufferResources[i]->GetResource();
-			if (Resource && Resource->RequiresResourceStateTracking())
-			{
-				check(Resource->GetSubresourceCount() == 1);
-				Context.TransitionResource(
-					Resource,
-					D3D12_RESOURCE_STATE_TBD,
-					D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
-					D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES
-				);
-			}
 		}
 	}
 }
@@ -261,7 +246,6 @@ D3D12_GPU_DESCRIPTOR_HANDLE FD3D12DescriptorCache::BuildUAVTable(EShaderFrequenc
 		{
 			SrcDescriptors[SlotIndex] = UAVs[SlotIndex]->GetOfflineCpuHandle();
 
-			Context.TransitionResource(UAVs[SlotIndex], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			Context.UpdateResidency(Cache.Resources[ShaderStage][SlotIndex]);
 		}
 	}
@@ -270,10 +254,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE FD3D12DescriptorCache::BuildUAVTable(EShaderFrequenc
 	check((CurrentDirtySlotMask & SlotsNeededMask) == 0);	// Check all slots that needed to be set, were set.
 
 	// Gather the descriptors from the offline heaps to the online heap
-	GetParentDevice()->GetDevice()->CopyDescriptors(
-		1, &DestDescriptor, &SlotsNeeded,
-		SlotsNeeded, SrcDescriptors, nullptr /* sizes */,
-		D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	GetParentDevice()->CopyDescriptors(DestDescriptor, SrcDescriptors, SlotsNeeded, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
 	return BindDescriptor;
 }
@@ -320,8 +301,6 @@ void FD3D12DescriptorCache::SetRenderTargets(FD3D12RenderTargetView** RenderTarg
 	{
 		if (RenderTargetViewArray[i] != NULL)
 		{
-			Context.TransitionResource(RenderTargetViewArray[i], D3D12_RESOURCE_STATE_RENDER_TARGET);
-
 			RTVDescriptors[i] = RenderTargetViewArray[i]->GetOfflineCpuHandle();
 			Context.UpdateResidency(RenderTargetViewArray[i]->GetResource());
 		}
@@ -333,8 +312,6 @@ void FD3D12DescriptorCache::SetRenderTargets(FD3D12RenderTargetView** RenderTarg
 
 	if (DepthStencilTarget != nullptr)
 	{
-		Context.TransitionResource(DepthStencilTarget);
-
 		const D3D12_CPU_DESCRIPTOR_HANDLE DSVDescriptor = DepthStencilTarget->GetOfflineCpuHandle();
 		Context.GraphicsCommandList()->OMSetRenderTargets(Count, RTVDescriptors, 0, &DSVDescriptor);
 		Context.UpdateResidency(DepthStencilTarget->GetResource());
@@ -414,10 +391,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE FD3D12DescriptorCache::BuildSamplerTable(EShaderFreq
 		}
 		FD3D12SamplerStateCache::CleanSlots(CurrentDirtySlotMask, SlotsNeeded);
 
-		GetParentDevice()->GetDevice()->CopyDescriptors(
-			1, &DestDescriptor, &SlotsNeeded,
-			SlotsNeeded, SrcDescriptors, nullptr /* sizes */,
-			FD3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+		GetParentDevice()->CopyDescriptors(DestDescriptor, SrcDescriptors, SlotsNeeded, FD3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 
 		// Remember the locations of the samplers in the sampler map
 		if (SlotsNeeded <= UE_ARRAY_COUNT(Desc.SamplerID))
@@ -455,24 +429,6 @@ void FD3D12DescriptorCache::SetSamplerTable(EShaderFrequency ShaderStage, const 
 #endif
 }
 
-static D3D12_RESOURCE_STATES GetBindingResourceState(FD3D12CommandContext& Context, EShaderFrequency ShaderStage, FD3D12ShaderResourceView* SRV)
-{
-	D3D12_RESOURCE_STATES State = (ShaderStage == SF_Compute)
-		? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-		: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-
-	if (SRV->GetResource()->IsDepthStencilResource())
-	{
-		State |= D3D12_RESOURCE_STATE_DEPTH_READ;
-	}
-	else if (SRV->GetSkipFastClearFinalize())
-	{
-		State |= Context.SkipFastClearEliminateState;
-	}
-
-	return State;
-}
-
 D3D12_GPU_DESCRIPTOR_HANDLE FD3D12DescriptorCache::BuildSRVTable(EShaderFrequency ShaderStage, const FD3D12RootSignature* RootSignature, FD3D12ShaderResourceViewCache& Cache, const SRVSlotMask& SlotsNeededMask, uint32 SlotsNeeded, uint32& HeapSlot)
 {
 	SRVSlotMask& CurrentDirtySlotMask = Cache.DirtySlotMask[ShaderStage];
@@ -497,9 +453,6 @@ D3D12_GPU_DESCRIPTOR_HANDLE FD3D12DescriptorCache::BuildSRVTable(EShaderFrequenc
 		{
 			SrcDescriptors[SlotIndex] = SRV->GetOfflineCpuHandle();
 
-			const D3D12_RESOURCE_STATES State = GetBindingResourceState(Context, ShaderStage, SRV);
-
-			Context.TransitionResource(SRV, State & ValidResourceStates);
 			Context.UpdateResidency(Cache.Resources[ShaderStage][SlotIndex]);
 
 #if RHI_RAYTRACING
@@ -518,8 +471,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE FD3D12DescriptorCache::BuildSRVTable(EShaderFrequenc
 	}
 	FD3D12ShaderResourceViewCache::CleanSlots(CurrentDirtySlotMask, SlotsNeeded);
 
-	ID3D12Device* Device = GetParentDevice()->GetDevice();
-	Device->CopyDescriptors(1, &DestDescriptor, &SlotsNeeded, SlotsNeeded, SrcDescriptors, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	GetParentDevice()->CopyDescriptors(DestDescriptor, SrcDescriptors, SlotsNeeded, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
 	check((CurrentDirtySlotMask & SlotsNeededMask) == 0);	// Check all slots that needed to be set, were set.
 
@@ -560,9 +512,15 @@ void FD3D12DescriptorCache::PrepareBindlessViews(EShaderFrequency ShaderStage, T
 	{
 		if (ensure(SRV))
 		{
-			const D3D12_RESOURCE_STATES State = GetBindingResourceState(Context, ShaderStage, SRV);
-			Context.TransitionResource(SRV, State & ValidResourceStates);
 			Context.UpdateResidency(SRV->GetResource());
+
+#if RHI_RAYTRACING
+			FD3D12RayTracingScene* RayTracingScene = SRV->GetRayTracingScene();
+			if (RayTracingScene)
+			{
+				RayTracingScene->UpdateResidency(Context);
+			}
+#endif
 		}
 	}
 
@@ -570,7 +528,6 @@ void FD3D12DescriptorCache::PrepareBindlessViews(EShaderFrequency ShaderStage, T
 	{
 		if (ensure(UAV))
 		{
-			Context.TransitionResource(UAV, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			Context.UpdateResidency(UAV->GetResource());
 		}
 	}
@@ -864,9 +821,6 @@ bool FD3D12DescriptorCache::SwitchToNewBindlessResourceHeap(FD3D12DescriptorHeap
 
 		// Switch to the new heaps
 		bSetNewHeaps = SetDescriptorHeaps();
-
-		// If we didn't change heaps, then the caller sent us the wrong heap.
-		ensure(bSetNewHeaps);
 	}
 
 	return bSetNewHeaps;
@@ -1120,10 +1074,7 @@ void FD3D12GlobalOnlineSamplerHeap::ConsolidateUniqueSamplerTables(TArrayView<FD
 
 				D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor = GetCPUSlotHandle(HeapSlot);
 
-				GetParentDevice()->GetDevice()->CopyDescriptors(
-					1, &DestDescriptor, &Table.Key.Count,
-					Table.Key.Count, Table.CPUTable, nullptr /* sizes */,
-					FD3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+				GetParentDevice()->CopyDescriptors(DestDescriptor, Table.CPUTable, Table.Key.Count, FD3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 
 				Table.GPUHandle = GetGPUSlotHandle(HeapSlot);
 				UniqueDescriptorTables->Add(Table);

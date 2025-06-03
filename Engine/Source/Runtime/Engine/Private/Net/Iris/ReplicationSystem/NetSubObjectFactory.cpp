@@ -39,7 +39,7 @@ TUniquePtr<UE::Net::FNetObjectCreationHeader> UNetSubObjectFactory::CreateAndFil
 
 	FNetObjectReference ObjectRef = Bridge->GetOrCreateObjectReference(SubObject);
 
-	if (!ObjectRef.GetRefHandle().IsDynamic() || SubObject->IsNameStableForNetworking())
+	if (ObjectRef.GetRefHandle().IsStatic() || SubObject->IsNameStableForNetworking())
 	{
 		// No more information needed since we don't need to spawn the object on the remote.
 		TUniquePtr<FNetStaticSubObjectCreationHeader> Header(new FNetStaticSubObjectCreationHeader);
@@ -75,9 +75,15 @@ TUniquePtr<UE::Net::FNetObjectCreationHeader> UNetSubObjectFactory::CreateAndFil
 		{
 			SubObjectHeader->OuterReference = Bridge->GetOrCreateObjectReference(OuterObject);
 
+			// If the Outer is not net-referenceable, use the RootObject instead
 			if (!SubObjectHeader->OuterReference.IsValid())
 			{
-				UE_LOG(LogIris, Error, TEXT("UNetSubObjectFactory::CreateAndFillHeader %s could not create NetReference to Outer %s"), *Bridge->PrintObjectFromNetRefHandle(Handle), *GetNameSafe(OuterObject));
+				UE_LOG(LogIris, Warning, TEXT("UNetSubObjectFactory::CreateAndFillHeader subobject: %s has an Outer: %s that is not stable or replicated. Clients will use RootObject: %s as the Outer instead"), 
+					*Bridge->PrintObjectFromNetRefHandle(Handle), 
+					*GetNameSafe(OuterObject),
+					*GetNameSafe(RootObject));
+
+				SubObjectHeader->bOuterIsRootObject = true;
 			}
 		}
 	}
@@ -121,8 +127,8 @@ UNetSubObjectFactory::FInstantiateResult UNetSubObjectFactory::InstantiateReplic
 
 		if (!SubObject)
 		{
-			UE_LOG(LogIris, Error, TEXT("UNetSubObjectFactory::InstantiateNetObjectFromHeader %s: Failed to find static or stable name object referenced by SubObject: %s, Owner: %s, RootObject: %s"), *Context.Handle.ToString(), *Bridge->DescribeObjectReference(SubObjectHeader->ObjectReference, Context.ResolveContext), *Bridge->PrintObjectFromNetRefHandle(Context.RootObjectOfSubObject), *GetPathNameSafe(Bridge->GetReplicatedObject(Context.RootObjectOfSubObject)));
-			
+			UE_LOG(LogIris, Error, TEXT("UNetSubObjectFactory::InstantiateNetObjectFromHeader %s: Failed to find static or stable name object referenced by SubObject: %s, Owner: %s, RootObject: %s"), 
+			*Context.Handle.ToString(), *Bridge->DescribeObjectReference(SubObjectHeader->ObjectReference, Context.ResolveContext), *Bridge->PrintObjectFromNetRefHandle(Context.RootObjectOfSubObject), *GetPathNameSafe(Bridge->GetReplicatedObject(Context.RootObjectOfSubObject)));
 			return FInstantiateResult();
 		}
 
@@ -137,7 +143,6 @@ UNetSubObjectFactory::FInstantiateResult UNetSubObjectFactory::InstantiateReplic
 	const FNetDynamicSubObjectCreationHeader* SubObjectHeader = static_cast<const FNetDynamicSubObjectCreationHeader*>(Header);
 		
 	UObject* RootObject = Bridge->GetReplicatedObject(Context.RootObjectOfSubObject);
-	AActor* RootActor = CastChecked<AActor>(RootObject);
 			
 	// Find the proper Outer
 	UObject* OuterObject = nullptr;
@@ -147,7 +152,7 @@ UNetSubObjectFactory::FInstantiateResult UNetSubObjectFactory::InstantiateReplic
 	}
 	else if (SubObjectHeader->bOuterIsRootObject)
 	{
-		OuterObject = RootActor;
+		OuterObject = RootObject;
 	}				
 	else
 	{
@@ -158,21 +163,28 @@ UNetSubObjectFactory::FInstantiateResult UNetSubObjectFactory::InstantiateReplic
 			UE_LOG(LogIris, Error, TEXT("BeginInstantiateFromRemote Failed to find Outer %s for dynamic subobject %s"), *Bridge->DescribeObjectReference(SubObjectHeader->OuterReference, Context.ResolveContext), *Context.Handle.ToString())
 
 			// Fallback to the rootobject instead
-			OuterObject = RootActor;
+			OuterObject = RootObject;
 		}
 	}
 
-	// We need to spawn the subobject
+	// Find the class of the subobject
 	UObject* SubObjClassObj = Bridge->ResolveObjectReference(SubObjectHeader->ObjectClassReference, Context.ResolveContext);
 	UClass * SubObjClass = Cast<UClass>(SubObjClassObj);
+
+	if (!SubObjClass)
+	{
+		UE_LOG(LogIris, Error, TEXT("UNetSubObjectFactory::InstantiateNetObjectFromHeader could not find UClass via reference: %s. Cannot spawn subobject for handle: %s"), 
+			*Bridge->DescribeObjectReference(SubObjectHeader->ObjectClassReference, Context.ResolveContext), *Context.Handle.ToString());
+		ensure(SubObjClass);
+		return FInstantiateResult();
+	}
 
 	// Try to spawn SubObject
 	UObject* SubObj = NewObject<UObject>(OuterObject, SubObjClass);
 
 	// Sanity check some things
-	checkf(SubObj != nullptr, TEXT("UNetSubObjectFactory::InstantiateNetObjectFromHeader: Subobject is NULL after instantiating. Class: %s, Outer %s, Actor %s"), *GetNameSafe(SubObjClass), *GetNameSafe(OuterObject), *GetNameSafe(RootActor));
-	checkf(!OuterObject || SubObj->IsIn(OuterObject), TEXT("UNetSubObjectFactory::InstantiateNetObjectFromHeader: Subobject is not in Outer. SubObject: %s, Outer %s, Actor %s"), *SubObj->GetName(), *GetNameSafe(OuterObject), *GetNameSafe(RootActor));
-	checkf(Cast<AActor>(SubObj) == nullptr, TEXT("UNetSubObjectFactory::InstantiateNetObjectFromHeader: Subobject is an Actor. SubObject: %s, Outer %s, Actor %s"), *SubObj->GetName(), *GetNameSafe(OuterObject), *GetNameSafe(RootActor));
+	checkf(SubObj != nullptr, TEXT("UNetSubObjectFactory::InstantiateNetObjectFromHeader: Subobject is NULL after instantiating. Class: %s, Outer %s, Actor %s"), *GetNameSafe(SubObjClass), *GetNameSafe(OuterObject), *GetNameSafe(RootObject));
+	checkf(!OuterObject || SubObj->IsIn(OuterObject), TEXT("UNetSubObjectFactory::InstantiateNetObjectFromHeader: Subobject is not in Outer. SubObject: %s, Outer %s, Actor %s"), *SubObj->GetName(), *GetNameSafe(OuterObject), *GetNameSafe(RootObject));
 
 	FInstantiateResult Result { .Instance = SubObj };
 
@@ -197,6 +209,41 @@ bool UNetSubObjectFactory::SerializeHeader(const UE::Net::FCreationHeaderContext
 	return SubObjectHeader->Serialize(Context);
 }
 
+void UNetSubObjectFactory::SubObjectCreatedFromReplication(UE::Net::FNetRefHandle RootObject, UE::Net::FNetRefHandle SubObjectCreated)
+{
+	ensureMsgf(false, TEXT("NetSubObjectFactory::SubObjectCreatedFromReplication should never be called since subobjects cannot have their own subobject list. RootObject: %s, SubObjectCreated: %s"), *Bridge->PrintObjectFromNetRefHandle(RootObject), *Bridge->PrintObjectFromNetRefHandle(SubObjectCreated));
+}
+
+void UNetSubObjectFactory::DestroyReplicatedObject(const FDestroyedContext& Context)
+{
+	// If the SubObject is being torn off it is up to owning actor to clean it up properly
+	if (Context.DestroyReason == EReplicationBridgeDestroyInstanceReason::TearOff)
+	{
+		return;
+	}
+
+	if (!EnumHasAnyFlags(Context.DestroyFlags, EReplicationBridgeDestroyInstanceFlags::AllowDestroyInstanceFromRemote))
+	{
+		return;
+	}
+
+	if (AActor* ActorOwner = Cast<AActor>(Context.RootObject))
+	{
+		if (ensureMsgf(IsValid(ActorOwner) && !ActorOwner->IsUnreachable(), TEXT("UEngineReplicationBridge::DestroyInstanceFromRemote Destroyed subobject: %s has an invalid owner: %s"), *GetNameSafe(Context.DestroyedInstance), *GetPathNameSafe(Context.RootObject)))
+		{
+			ActorOwner->OnSubobjectDestroyFromReplication(Context.DestroyedInstance);
+		}
+	}
+
+	Context.DestroyedInstance->PreDestroyFromReplication();
+	Context.DestroyedInstance->MarkAsGarbage();
+}
+
+void UNetSubObjectFactory::GetWorldInfo(const FWorldInfoContext& Context, FWorldInfoData& OutData)
+{
+	ensureMsgf(false, TEXT("UNetSubObjectFactory::GetWorldInfo called but subobjects should never support this. Instance: %s, NetRefHandle: %s"), *GetNameSafe(Context.Instance), *Bridge->PrintObjectFromNetRefHandle(Context.Handle));
+}
+
 //------------------------------------------------------------------------
 
 namespace UE::Net
@@ -207,7 +254,7 @@ namespace UE::Net
 //------------------------------------------------------------------------
 FString FNetStaticSubObjectCreationHeader::ToString() const
 {
-	return FString::Printf(TEXT("FNetStaticSubObjectCreationHeader (ProtocolId:0x%x):\n\t"
+	return FString::Printf(TEXT("\n\tFNetStaticSubObjectCreationHeader (ProtocolId:0x%x):\n\t"
 								"ObjectReference=%s\n\t"),								
 								GetProtocolId(),
 								*ObjectReference.ToString());
@@ -232,7 +279,7 @@ bool FNetStaticSubObjectCreationHeader::Deserialize(const FCreationHeaderContext
 
 FString FNetDynamicSubObjectCreationHeader::ToString() const
 {
-	return FString::Printf(TEXT("FNetDynamicSubObjectCreationHeader (ProtocolId:0x%x):\n\t"
+	return FString::Printf(TEXT("\n\tFNetDynamicSubObjectCreationHeader (ProtocolId:0x%x):\n\t"
 								"ObjectClassReference=%s\n\t"
 								"OuterReference=%s\n\t"
 								"bUsePersistenLevel=%u\n\t"

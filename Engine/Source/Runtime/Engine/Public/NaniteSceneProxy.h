@@ -14,6 +14,8 @@
 struct FPerInstanceRenderData;
 class UStaticMeshComponent;
 class USkinnedMeshComponent;
+class UInstancedStaticMeshComponent;
+class UHierarchicalInstancedStaticMeshComponent;
 class USkinnedAsset;
 class FSkeletalMeshObject;
 class FSkeletalMeshRenderData;
@@ -24,8 +26,14 @@ enum ECollisionTraceFlag : int;
 enum EMaterialDomain : int;
 struct FStaticMeshVertexFactories;
 using FStaticMeshVertexFactoriesArray = TArray<FStaticMeshVertexFactories>;
+struct FStaticMeshVertexBuffers;
+struct FStaticMeshSection;
+class FStaticMeshSectionArray;
 struct FStaticMeshSceneProxyDesc;
 struct FInstancedStaticMeshSceneProxyDesc;
+struct FSkinnedMeshSceneProxyDesc;
+class FRawStaticIndexBuffer;
+struct FAdditionalStaticMeshIndexBuffers;
 
 namespace Nanite
 {
@@ -53,7 +61,7 @@ struct FMaterialAuditEntry
 	FVector4f LocalUVDensities;
 };
 
-struct ENGINE_API FMaterialAudit
+struct FMaterialAudit
 {
 	FString AssetName;
 	TArray<FMaterialAuditEntry, TInlineAllocator<4>> Entries;
@@ -61,12 +69,14 @@ struct ENGINE_API FMaterialAudit
 	uint8 bHasAnyError : 1;
 	uint8 bHasMasked : 1;
 	uint8 bHasSky : 1;
+	uint8 bCompatibleWithLumenCardSharing : 1;
 
 	FMaterialAudit()
 		: FallbackMaterial(nullptr)
 		, bHasAnyError(false)
 		, bHasMasked(false)
 		, bHasSky(false)
+		, bCompatibleWithLumenCardSharing(false)
 	{}
 
 	FORCEINLINE bool IsValid(bool bAllowMasked) const
@@ -128,6 +138,7 @@ struct ENGINE_API FMaterialAudit
 ENGINE_API void AuditMaterials(const USkinnedMeshComponent* Component, FMaterialAudit& Audit, bool bSetMaterialUsage = true);
 ENGINE_API void AuditMaterials(const UStaticMeshComponent* Component, FMaterialAudit& Audit, bool bSetMaterialUsage = true);
 ENGINE_API void AuditMaterials(const FStaticMeshSceneProxyDesc* ProxyDesc, FMaterialAudit& Audit, bool bSetMaterialUsage = true);
+ENGINE_API void AuditMaterials(const FSkinnedMeshSceneProxyDesc* ProxyDesc, FMaterialAudit& Audit, bool bSetMaterialUsage = true);
 
 ENGINE_API bool IsSupportedBlendMode(EBlendMode Mode);
 ENGINE_API bool IsSupportedBlendMode(const FMaterial& In);
@@ -137,6 +148,15 @@ ENGINE_API bool IsSupportedMaterialDomain(EMaterialDomain Domain);
 ENGINE_API bool IsSupportedShadingModel(FMaterialShadingModelField ShadingModelField);
 
 ENGINE_API bool IsMaskingAllowed(UWorld* World, bool bForceNaniteForMasked);
+
+enum EProxyRenderMode
+{
+	Allow,				//!< Fall back to rendering Nanite proxy meshes if Nanite is unsupported. (default)
+	AllowForDebugging,	//!< Disable rendering if Nanite is enabled on a mesh but is unsupported, except for debug purpose
+	Disallow			//!< Disable rendering if Nanite is enabled on a mesh but is unsupported.
+};
+
+ENGINE_API EProxyRenderMode GetProxyRenderMode();
 
 struct FResourceMeshInfo
 {
@@ -242,6 +262,7 @@ public:
 		bHasDynamicDisplacement = false;
 		bReverseCulling = false;
 		bHasPerClusterDisplacementFallbackRaster = false;
+		bImplementsStreamableAssetGathering = true;
 	#if WITH_EDITOR
 		bHasSelectedInstances = false;
 	#endif
@@ -257,6 +278,7 @@ public:
 		bHasDynamicDisplacement = false;
 		bReverseCulling = false;
 		bHasPerClusterDisplacementFallbackRaster = false;
+		bImplementsStreamableAssetGathering = true;
 	#if WITH_EDITOR
 		bHasSelectedInstances = false;
 	#endif
@@ -343,6 +365,7 @@ public:
 	inline void SetRayTracingDataOffset(uint32 InRayTracingDataOffset) { RayTracingDataOffset = InRayTracingDataOffset; }
 	inline uint32 GetRayTracingDataOffset() const { return RayTracingDataOffset; }
 
+	ENGINE_API virtual void GetStreamableRenderAssetInfo(const FBoxSphereBounds& PrimitiveBounds, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamableRenderAssets) const override;
 #if WITH_EDITOR
 	inline const TConstArrayView<const FHitProxyId> GetHitProxyIds() const
 	{
@@ -379,6 +402,10 @@ protected:
 	ENGINE_API void DrawStaticElementsInternal(FStaticPrimitiveDrawInterface* PDI, const FLightCacheInterface* LCI);
 	ENGINE_API void OnMaterialsUpdated(bool bOverrideMaterialRelevance = false);
 	ENGINE_API bool SupportsAlwaysVisible() const;
+
+#if RHI_RAYTRACING
+	ENGINE_API virtual void SetupRayTracingMaterials(TArray<FMeshBatch>& OutMaterials) const;
+#endif
 
 protected:
 	TArray<FMaterialSection> MaterialSections;
@@ -425,7 +452,8 @@ public:
 	ENGINE_API virtual SIZE_T GetTypeHash() const override;
 	ENGINE_API virtual FPrimitiveViewRelevance	GetViewRelevance(const FSceneView* View) const override;
 	ENGINE_API virtual void GetLightRelevance(const FLightSceneProxy* LightSceneProxy, bool& bDynamic, bool& bRelevant, bool& bLightMapped, bool& bShadowMapped) const override;
-
+	ENGINE_API virtual void GetStreamableRenderAssetInfo(const FBoxSphereBounds& PrimitiveBounds, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamableRenderAssets) const override;
+	
 #if WITH_EDITOR
 	ENGINE_API virtual HHitProxy* CreateHitProxies(UPrimitiveComponent* Component,TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) override;
 	ENGINE_API virtual HHitProxy* CreateHitProxies(IPrimitiveComponent* ComponentInterface,TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) override;
@@ -446,12 +474,12 @@ public:
 
 #if RHI_RAYTRACING
 	ENGINE_API virtual bool HasRayTracingRepresentation() const override;
-	virtual bool IsRayTracingRelevant() const { return true; }
-	virtual bool IsRayTracingStaticRelevant() const { return true; }
+	virtual bool IsRayTracingRelevant() const override { return true; }
+	virtual bool IsRayTracingStaticRelevant() const override { return !bDynamicRayTracingGeometry; }
 	ENGINE_API virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override;
 	ENGINE_API virtual ERayTracingPrimitiveFlags GetCachedRayTracingInstance(FRayTracingInstance& RayTracingInstance) override;
 	virtual Nanite::CoarseMeshStreamingHandle GetCoarseMeshStreamingHandle() const override { return CoarseMeshStreamingHandle; }
-	ENGINE_API virtual RayTracing::GeometryGroupHandle GetRayTracingGeometryGroupHandle() const override;
+	ENGINE_API virtual RayTracing::FGeometryGroupHandle GetRayTracingGeometryGroupHandle() const override;
 #endif
 
 	ENGINE_API virtual uint32 GetMemoryFootprint() const override;
@@ -469,10 +497,11 @@ public:
 
 	ENGINE_API virtual int32 GetLightMapCoordinateIndex() const override;
 
-	virtual void GetNaniteResourceInfo(uint32& OutResourceID, uint32& OutHierarchyOffset, uint32& OutImposterIndex) const override
+	virtual void GetNaniteResourceInfo(uint32& OutResourceID, uint32& OutHierarchyOffset, uint32& OutAssemblyTransformOffset, uint32& OutImposterIndex) const override
 	{
 		OutResourceID = Resources->RuntimeResourceID;
 		OutHierarchyOffset = Resources->HierarchyOffset;
+		OutAssemblyTransformOffset = Resources->AssemblyTransformOffset;
 		OutImposterIndex = Resources->ImposterIndex;
 	}
 
@@ -483,11 +512,15 @@ public:
 
 	ENGINE_API virtual void SetWorldPositionOffsetDisableDistance_GameThread(int32 NewValue) override;
 
+	ENGINE_API virtual void SetEvaluateWorldPositionOffsetInRayTracing(FRHICommandListBase& RHICmdList, bool bEvaluate);
+
 	ENGINE_API virtual void SetInstanceCullDistance_RenderThread(float StartCullDistance, float EndCullDistance) override;
 
 	ENGINE_API virtual FInstanceDataUpdateTaskInfo *GetInstanceDataUpdateTaskInfo() const override;
 
-	ENGINE_API virtual FUintVector2 GetMeshPaintTextureDescriptor() const override { return MeshPaintTextureDescriptor; }
+	virtual FUintVector2 GetMeshPaintTextureDescriptor() const override { return MeshPaintTextureDescriptor; }
+
+	virtual FUintVector2 GetMaterialCacheTextureDescriptor() const override { return MaterialCacheTextureDescriptor; }
 
 	const UStaticMesh* GetStaticMesh() const
 	{
@@ -514,21 +547,12 @@ protected:
 	ENGINE_API bool IsCollisionView(const FEngineShowFlags& EngineShowFlags, bool& bDrawSimpleCollision, bool& bDrawComplexCollision) const;
 
 #if RHI_RAYTRACING
-	ENGINE_API int32 GetFirstValidRaytracingGeometryLODIndex() const;
-	ENGINE_API virtual void SetupRayTracingMaterials(int32 LODIndex, TArray<FMeshBatch>& OutMaterials) const;
+	ENGINE_API int32 GetFirstValidRaytracingGeometryLODIndex(ERayTracingMode RayTracingMode, bool bForDynamicUpdate = false) const;
 	ENGINE_API virtual void SetupFallbackRayTracingMaterials(int32 LODIndex, TArray<FMeshBatch>& OutMaterials) const;
+	ENGINE_API void GetDynamicRayTracingInstances_Internal(FRayTracingInstanceCollector& Collector, FRWBuffer* DynamicVertexBuffer = nullptr, bool bUpdateRayTracingGeometry = true);
 #endif // RHI_RAYTRACING
 
 #if RHI_RAYTRACING || NANITE_ENABLE_DEBUG_RENDERING
-	/** Configures mesh batch vertex / index state. Returns the number of primitives used in the element. */
-	ENGINE_API uint32 SetMeshElementGeometrySource(
-		int32 LODIndex,
-		int32 ElementIndex,
-		bool bWireframe,
-		bool bUseInversedIndices,
-		const ::FVertexFactory* VertexFactory,
-		FMeshBatch& OutMeshElement) const;
-
 	ENGINE_API bool IsReversedCullingNeeded(bool bUseReversedIndices) const;
 #endif
 
@@ -550,6 +574,10 @@ protected:
 	FTextureResource* MeshPaintTextureResource = nullptr;
 	FUintVector2 MeshPaintTextureDescriptor = FUintVector2(0, 0);
 
+	FTextureResource* MaterialCacheTextureResource = nullptr;
+	FUintVector2 MaterialCacheTextureDescriptor = FUintVector2(0, 0);
+
+	uint32 MinDrawDistance = 0;
 	uint32 EndCullDistance = 0;
 
 	/** Minimum LOD index to use.  Clamped to valid range [0, NumLODs - 1]. */
@@ -564,10 +592,11 @@ protected:
 	TArray<FMeshBatch> CachedRayTracingMaterials;
 	int16 CachedRayTracingMaterialsLODIndex = INDEX_NONE;
 
-	bool bHasRayTracingInstances : 1 = false;
-	bool bNeedsDynamicRayTracingGeometries : 1 = false;
+	bool bSupportRayTracing : 1 = false;
+	bool bHasRayTracingRepresentation : 1 = false;
+	bool bDynamicRayTracingGeometry : 1 = false;
 
-	RayTracing::GeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
+	RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
 #endif
 
 	TSharedPtr<FInstanceDataSceneProxy, ESPMode::ThreadSafe> InstanceDataSceneProxy; 
@@ -644,13 +673,32 @@ protected:
 		TUniformBufferRef<FLocalVertexFactoryUniformShaderParameters> OverrideColorVFUniformBuffer;
 
 		FFallbackLODInfo(
-			const FStaticMeshSceneProxyDesc* InProxyDEsc,
-			const FStaticMeshVertexFactoriesArray& InLODVertexFactories,
+			const FStaticMeshSceneProxyDesc& InProxyDesc,
+			const FStaticMeshVertexBuffers& InVertexBuffers,
+			const FStaticMeshSectionArray& InSections,
+			const FStaticMeshVertexFactories& InVertexFactories,
 			int32 InLODIndex,
 			int32 InClampedMinLOD
 		);
 	};
 
+	/** Configures mesh batch vertex / index state. Returns the number of primitives used in the element. */
+	uint32 SetMeshElementGeometrySource(
+		const FStaticMeshSection& Section,
+		const FFallbackLODInfo::FSectionInfo& SectionInfo,
+		const FRawStaticIndexBuffer& IndexBuffer,
+		const FAdditionalStaticMeshIndexBuffers* AdditionalIndexBuffers,
+		const ::FVertexFactory* VertexFactory,
+		bool bWireframe,
+		bool bUseReversedIndices,
+		FMeshBatch& OutMeshElement) const;
+#endif
+
+#if RHI_RAYTRACING
+	TArray<FFallbackLODInfo> RayTracingFallbackLODs;
+#endif
+
+#if NANITE_ENABLE_DEBUG_RENDERING
 	TArray<FFallbackLODInfo> FallbackLODs;
 #endif
 };
@@ -667,9 +715,19 @@ public:
 		bool bAllowScaling = true
 	);
 
+	ENGINE_API FSkinnedSceneProxy(
+		const FMaterialAudit& MaterialAudit,
+		const FSkinnedMeshSceneProxyDesc& InMeshDesc,
+		FSkeletalMeshRenderData* InRenderData,
+		bool bAllowScaling = true
+	);
+
 	ENGINE_API virtual ~FSkinnedSceneProxy();
 
 public:
+	// FSkinnedSceneProxy interface
+	virtual float GetAnimationMinScreenSize() const  { return -1.0f; }
+
 	// FPrimitiveSceneProxy interface.
 	ENGINE_API virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
 	virtual SIZE_T GetTypeHash() const override;
@@ -688,10 +746,11 @@ public:
 	ENGINE_API virtual FResourceMeshInfo GetResourceMeshInfo() const override;
 
 	// FSceneProxyBase interface.
-	virtual void GetNaniteResourceInfo(uint32& OutResourceID, uint32& OutHierarchyOffset, uint32& OutImposterIndex) const override
+	virtual void GetNaniteResourceInfo(uint32& OutResourceID, uint32& OutHierarchyOffset, uint32& OutAssemblyTransformOffset, uint32& OutImposterIndex) const override
 	{
 		OutResourceID = Resources->RuntimeResourceID;
 		OutHierarchyOffset = Resources->HierarchyOffset;
+		OutAssemblyTransformOffset = Resources->AssemblyTransformOffset;
 		OutImposterIndex = Resources->ImposterIndex;
 	}
 
@@ -739,16 +798,39 @@ public:
 	}
 
 #if RHI_RAYTRACING
-	ENGINE_API virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override;
+	int32 GetFirstValidStaticRayTracingGeometryLODIndex() const;
 
+	virtual void SetupFallbackRayTracingMaterials(int32 LODIndex, bool bUseStaticRayTracingGeometry, bool bWillCacheInstance, TArray<FMeshBatch>& OutMaterials) const;
+
+	virtual bool HasRayTracingRepresentation() const override { return true; }
 	virtual bool IsRayTracingRelevant() const override { return true; }
+	virtual bool IsRayTracingStaticRelevant() const override { return !bDynamicRayTracingGeometry; }
+	virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override;
+	virtual ERayTracingPrimitiveFlags GetCachedRayTracingInstance(FRayTracingInstance& RayTracingInstance) override;
+	virtual RayTracing::FGeometryGroupHandle GetRayTracingGeometryGroupHandle() const override;
+	virtual TArray<FRayTracingGeometry*> GetStaticRayTracingGeometries() const override;
 #endif
 
+	virtual const FCardRepresentationData* GetMeshCardRepresentation() const override;
+
 protected:
+
+	ENGINE_API void UpdateLumenCardsFromBounds();
+
 	const USkinnedAsset* SkinnedAsset = nullptr;
 	const FResources* Resources = nullptr;
-	const FSkeletalMeshRenderData* RenderData = nullptr;
+	FSkeletalMeshRenderData* RenderData = nullptr;
 	FSkeletalMeshObject* MeshObject = nullptr;
+
+	FBoxSphereBounds PreSkinnedLocalBounds;
+
+	FCardRepresentationData* CardRepresentationData = nullptr;
+
+#if RHI_RAYTRACING
+	RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
+	TArray<FMeshBatch> CachedRayTracingMaterials;
+	int16 CachedRayTracingMaterialsLODIndex = INDEX_NONE;
+#endif
 
 	FGuid TransformProviderId;
 
@@ -762,7 +844,8 @@ protected:
 	TArray<uint32> BoneHierarchy;
 	TArray<float> BoneObjectSpace;
 
-	bool bHasScale = false;
+	uint8 bHasScale : 1 = false;
+	uint8 bDynamicRayTracingGeometry : 1 = true;
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	TOptional<FLinearColor> DebugDrawColor;
@@ -771,4 +854,3 @@ protected:
 };
 
 } // namespace Nanite
-

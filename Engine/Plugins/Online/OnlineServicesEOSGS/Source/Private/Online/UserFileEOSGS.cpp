@@ -5,7 +5,7 @@
 #include "EOSShared.h"
 #include "IEOSSDKManager.h"
 #include "Online/AuthEOSGS.h"
-#include "Online/OnlineErrorEOSGS.h"
+#include "Online/OnlineErrorEpicCommon.h"
 #include "Online/OnlineIdEOSGS.h"
 #include "Online/OnlineServicesEOSGS.h"
 
@@ -16,7 +16,7 @@ namespace UE::Online {
 
 static const TCHAR* RequestHandleKey = TEXT("RequestHandle");
 
-FUserFileEOSGS::FUserFileEOSGS(FOnlineServicesEOSGS& InServices)
+FUserFileEOSGS::FUserFileEOSGS(FOnlineServicesEpicCommon& InServices)
 	: Super(InServices)
 {
 }
@@ -25,7 +25,7 @@ void FUserFileEOSGS::Initialize()
 {
 	Super::Initialize();
 
-	PlayerDataStorageHandle = EOS_Platform_GetPlayerDataStorageInterface(*static_cast<FOnlineServicesEOSGS&>(GetServices()).GetEOSPlatformHandle());
+	PlayerDataStorageHandle = EOS_Platform_GetPlayerDataStorageInterface(*GetServices<FOnlineServicesEpicCommon>().GetEOSPlatformHandle());
 	check(PlayerDataStorageHandle);
 }
 
@@ -185,8 +185,8 @@ TOnlineAsyncOpHandle<FUserFileReadFile> FUserFileEOSGS::ReadFile(FUserFileReadFi
 			const auto Utf8Filename = StringCast<UTF8CHAR>(*Params.Filename);
 
 			EOS_PlayerDataStorage_ReadFileOptions Options = {};
-			Options.ApiVersion = 1;
-			UE_EOS_CHECK_API_MISMATCH(EOS_PLAYERDATASTORAGE_READFILEOPTIONS_API_LATEST, 1);
+			Options.ApiVersion = 2;
+			UE_EOS_CHECK_API_MISMATCH(EOS_PLAYERDATASTORAGE_READFILEOPTIONS_API_LATEST, 2);
 			Options.LocalUserId = GetProductUserIdChecked(Params.LocalAccountId);
 			Options.Filename = (const char*)Utf8Filename.Get();
 			Options.ReadChunkLengthBytes = Config.ChunkLengthBytes;
@@ -267,8 +267,8 @@ TOnlineAsyncOpHandle<FUserFileWriteFile> FUserFileEOSGS::WriteFile(FUserFileWrit
 		const auto Utf8Filename = StringCast<UTF8CHAR>(*Params.Filename);
 
 		EOS_PlayerDataStorage_WriteFileOptions Options = {};
-		Options.ApiVersion = 1;
-		UE_EOS_CHECK_API_MISMATCH(EOS_PLAYERDATASTORAGE_WRITEFILEOPTIONS_API_LATEST, 1);
+		Options.ApiVersion = 2;
+		UE_EOS_CHECK_API_MISMATCH(EOS_PLAYERDATASTORAGE_WRITEFILEOPTIONS_API_LATEST, 2);
 		Options.LocalUserId = GetProductUserIdChecked(Params.LocalAccountId);
 		Options.Filename = (const char*)Utf8Filename.Get();
 		Options.ChunkLengthBytes = Config.ChunkLengthBytes;

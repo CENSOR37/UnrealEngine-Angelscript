@@ -3,13 +3,15 @@
 #pragma once
 
 #include "PCGSubgraph.h"
+#include "Helpers/PCGDataLayerHelpers.h"
+#include "Helpers/PCGHLODHelpers.h"
 #include "Metadata/PCGObjectPropertyOverride.h"
 
 #include "PCGSpawnActor.generated.h"
 
 class AActor;
 class UPCGGraphInterface;
-class UPCGPointData;
+class UPCGBasePointData;
 
 UENUM()
 enum class EPCGSpawnActorOption : uint8
@@ -85,8 +87,17 @@ public:
 	FName SpawnAttribute = NAME_None;
 
 	/** Adds a warning to the node on repeated spawning with identical conditions (ie. same actor at same spawn location, etc). */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Advanced")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, AdvancedDisplay)
 	bool bWarnOnIdenticalSpawn = true;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, AdvancedDisplay)
+	bool bDeleteActorsBeforeGeneration = false;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Streaming, meta = (PCG_Overridable))
+	FPCGDataLayerSettings DataLayerSettings;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Streaming, DisplayName = "HLOD Settings", meta = (PCG_Overridable))
+	FPCGHLODSettings HLODSettings;
 
 protected:
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Settings, meta = (OnlyPlaceable, DisallowCreateNew))
@@ -108,7 +119,6 @@ public:
 	virtual void BeginDestroy() override;
 
 #if WITH_EDITOR
-	void OnBlueprintChanged(UBlueprint* Blueprint);
 	virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void PreEditUndo() override;
@@ -133,7 +143,7 @@ protected:
 #if WITH_EDITOR	
 	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
 #endif
-	virtual TArray<FPCGPinProperties> InputPinProperties() const override { return DefaultPointInputPinProperties(); }
+	virtual TArray<FPCGPinProperties> InputPinProperties() const override;
 	virtual TArray<FPCGPinProperties> OutputPinProperties() const override { return DefaultPointOutputPinProperties(); }
 	virtual FPCGElementPtr CreateElement() const override;
 	//~End UPCGSettings interface
@@ -152,7 +162,7 @@ protected:
 
 	void SetupBlueprintEvent();
 	void TeardownBlueprintEvent();
-
+	void OnObjectsReplaced(const TMap<UObject*, UObject*>& InOldToNewInstances);
 private:
 	void RefreshTemplateActor();
 #endif
@@ -176,6 +186,7 @@ public:
 	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override { return true; }
 	virtual bool IsCacheable(const UPCGSettings* InSettings) const override { return false; }
 	virtual bool IsPassthrough(const UPCGSettings* InSettings) const override { return !InSettings; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
@@ -185,6 +196,6 @@ private:
 
 	TArray<FName> GetNewActorTags(FPCGContext* Context, AActor* TargetActor, bool bInheritActorTags, const TArray<FName>& AdditionalTags) const;
 
-	void CollapseIntoTargetActor(FPCGSubgraphContext* Context, AActor* TargetActor, TSubclassOf<AActor> TemplateActorClass, const UPCGPointData* PointData) const;
-	void SpawnActors(FPCGSubgraphContext* Context, AActor* TargetActor, TSubclassOf<AActor> TemplateActorClass, AActor* TemplateActor, FPCGTaggedData& Output, const UPCGPointData* PointData, UPCGPointData* OutPointData) const;
+	void CollapseIntoTargetActor(FPCGSubgraphContext* Context, AActor* TargetActor, TSubclassOf<AActor> TemplateActorClass, const UPCGBasePointData* PointData) const;
+	void SpawnActors(FPCGSubgraphContext* Context, AActor* TargetActor, TSubclassOf<AActor> TemplateActorClass, AActor* TemplateActor, FPCGTaggedData& Output, const UPCGBasePointData* PointData, UPCGBasePointData* OutPointData) const;
 };

@@ -99,7 +99,12 @@ FText UEdGraphNode_Comment::GetTooltipText() const
 {
 	if (CachedTooltip.IsOutOfDate(this))
 	{
-		CachedTooltip.SetCachedText(FText::Format(NSLOCTEXT("K2Node", "CommentBlock_Tooltip", "Comment:\n{0}"), FText::FromString(NodeComment)), this);
+		FText DetailsTooltipText = FText::GetEmpty();
+		if (!NodeDetails.IsEmpty()) 
+		{
+			DetailsTooltipText = FText::Format(FText::FromString("\n\nDetails:\n{0}"), NodeDetails);
+		}
+		CachedTooltip.SetCachedText(FText::Format(NSLOCTEXT("K2Node", "CommentBlock_Tooltip", "Comment:\n{0}{1}"), FText::FromString(NodeComment), DetailsTooltipText), this);
 	}
 	return CachedTooltip;
 }
@@ -149,7 +154,7 @@ FLinearColor UEdGraphNode_Comment::GetNodeCommentColor() const
 		: FLinearColor::White;
 }
 
-void UEdGraphNode_Comment::ResizeNode(const FVector2D& NewSize)
+void UEdGraphNode_Comment::ResizeNode(const FVector2f& NewSize)
 {
 	if (bCanResizeNode) 
 	{

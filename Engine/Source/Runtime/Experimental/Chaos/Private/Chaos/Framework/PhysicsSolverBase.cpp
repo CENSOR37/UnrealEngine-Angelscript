@@ -166,9 +166,13 @@ namespace Chaos
 		FPhysicsThreadContextScope Scope(/*IsPhysicsThreadContext=*/true);
 #endif
 
-		// StepFraction: how much of the remaining time this step represents, used to interpolate kinematic targets
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		FPhysicsSceneGuardScopedWrite ScopedWrite(Solver.GetInternalDataLock());
+#endif
+
+		// StepFraction: how much of the remaining time this step represents while substepping, used to interpolate kinematic targets
 		// E.g., for 4 steps this will be: 1/4, 1/3, 1/2, 1
-		const FReal PseudoFraction = (FReal)1 / (FReal)(PushData->IntervalNumSteps - PushData->IntervalStep);
+		const FReal PseudoFraction = PushData->bSolverSubstepped ? (FReal)1 / (FReal)(PushData->IntervalNumSteps - PushData->IntervalStep) : 1.0f;
 
 		Solver.AdvanceSolverBy(FSubStepInfo{ PseudoFraction, PushData->IntervalStep, PushData->IntervalNumSteps, PushData->bSolverSubstepped });
 
@@ -233,6 +237,9 @@ namespace Chaos
 		, bPaused_External(false)
 		, Owner(InOwner)
 		, ExternalDataLock_External(new FPhysSceneLock())
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		, InternalDataLock(new FPhysSceneLock())
+#endif
 		, bIsShuttingDown(false)
 		, AsyncDt(InAsyncDt)
 		, AccumulatedTime(0)

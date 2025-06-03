@@ -57,6 +57,7 @@ enum class EShaderBindingLayoutFlags : uint8
 	BindlessResources = 1 << 2,
 	BindlessSamplers = 1 << 3,
 	RootConstants = 1 << 4,
+	ShaderBindingLayoutUsed = 1 << 5,
 };
 ENUM_CLASS_FLAGS(EShaderBindingLayoutFlags)
 
@@ -70,7 +71,12 @@ ENUM_CLASS_FLAGS(EShaderBindingLayoutFlags)
 class FRHIShaderBindingLayout
 {
 public:
-		
+
+	enum
+	{
+		MaxUniformBufferEntries = 8,
+	};
+
 	FRHIShaderBindingLayout() = default;
 	
 	FRHIShaderBindingLayout(EShaderBindingLayoutFlags InFlags, TConstArrayView<FRHIUniformBufferShaderBindingLayout> InUniformBufferEntries) : Flags(InFlags)
@@ -133,11 +139,6 @@ private:
 		Hash = HashCombineFast(Hash, GetTypeHash(NumUniformBufferEntries));
 		Hash = HashCombineFast(Hash, GetTypeHash(UniformBufferEntries));
 	}
-
-	enum
-	{
-		MaxUniformBufferEntries = 8,
-	};
 	
 	uint32 Hash = 0;
 	EShaderBindingLayoutFlags Flags = EShaderBindingLayoutFlags::None;

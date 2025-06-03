@@ -13,6 +13,7 @@
 /** Computes the distance field normal from the GBuffer. */
 void ComputeDistanceFieldNormalPS(
 	in float4 UVAndScreenPos : TEXCOORD0, 
+	in FStereoPSInput StereoInput,
 	in float4 SVPos : SV_POSITION,
 	out float4 OutColor : SV_Target0)
 {
@@ -22,10 +23,15 @@ void ComputeDistanceFieldNormalPS(
 
 	float SceneDepth = CalcSceneDepth(ScreenUV);
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1 
 	float3 WorldNormal = SubstrateUnpackTopLayerData(Substrate.TopLayerTexture.Load(uint3(PixelCoord, 0))).WorldNormal;
 #else
-	float3 WorldNormal = GetGBufferData(ScreenUV).WorldNormal.xyz;
+#if SHADING_PATH_MOBILE
+	FGBufferData GBuffer = MobileFetchAndDecodeGBuffer(ScreenUV, PixelCoord);
+#else
+	FGBufferData GBuffer = GetGBufferData(ScreenUV);
+#endif
+	float3 WorldNormal = GBuffer.WorldNormal.xyz;
 #endif
 
 	OutColor = EncodeDownsampledGBuffer(WorldNormal, SceneDepth);
@@ -44,10 +50,15 @@ void ComputeDistanceFieldNormalCS(
 
 	float SceneDepth = CalcSceneDepth(ScreenUV);
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1 
 	float3 WorldNormal = SubstrateUnpackTopLayerData(Substrate.TopLayerTexture.Load(uint3(PixelCoord, 0))).WorldNormal;
 #else
-	float3 WorldNormal = GetGBufferData(ScreenUV).WorldNormal.xyz;
+#if SHADING_PATH_MOBILE
+	FGBufferData GBuffer = MobileFetchAndDecodeGBuffer(ScreenUV, PixelCoord);
+#else
+	FGBufferData GBuffer = GetGBufferData(ScreenUV);
+#endif
+	float3 WorldNormal = GBuffer.WorldNormal.xyz;
 #endif
 
 	RWDistanceFieldNormal[DispatchThreadId.xy] = EncodeDownsampledGBuffer(WorldNormal, SceneDepth);
@@ -377,9 +388,11 @@ void CombineConeVisibilityCS(
 	float SceneDepth;
 	GetDownsampledGBuffer(BaseLevelScreenUV, WorldNormal, SceneDepth);
 
+#if ROTATE_WITH_TANGENT
 	float3 TangentX;
 	float3 TangentY;
 	FindBestAxisVectors2(WorldNormal, TangentX, TangentY);
+#endif
 
 	uint InputBaseIndex = InputCoordinate.y * ScreenGridConeVisibilitySize.x + InputCoordinate.x;
 
@@ -395,7 +408,11 @@ void CombineConeVisibilityCS(
 		float ConeVisibility = asfloat(ScreenGridConeVisibility[ConeIndex * ScreenGridConeVisibilitySize.x * ScreenGridConeVisibilitySize.y + InputBaseIndex]);
 		
 		float3 ConeDirection = SampleDirections[ConeIndex].xyz;
+#if ROTATE_WITH_TANGENT
 		float3 RotatedConeDirection = ConeDirection.x * TangentX + ConeDirection.y * TangentY + ConeDirection.z * WorldNormal;
+#else
+		float3 RotatedConeDirection = ConeDirection;
+#endif
 		UnoccludedDirection += ConeVisibility * RotatedConeDirection;
 	}
 

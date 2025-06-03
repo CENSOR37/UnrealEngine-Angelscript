@@ -10,7 +10,7 @@
 
 class UIKRigDefinition;
 
-UCLASS(transient, NotBlueprintable)
+UCLASS(transient, NotBlueprintType, NotBlueprintable)
 class UIKRigAnimInstance : public UAnimPreviewInstance
 {
 	GENERATED_UCLASS_BODY()
@@ -21,7 +21,7 @@ public:
 
 	void SetProcessorNeedsInitialized();
 
-	UIKRigProcessor* GetCurrentlyRunningProcessor();
+	FIKRigProcessor* GetCurrentlyRunningProcessor();
 
 protected:
 	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override;

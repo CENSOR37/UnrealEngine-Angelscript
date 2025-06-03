@@ -8,6 +8,8 @@
 #include "Templates/PimplPtr.h"
 #include "ExtrudeMeshSelectionTool.generated.h"
 
+#define UE_API MESHMODELINGTOOLSEXP_API
+
 class UPreviewMesh;
 class UMeshOpPreviewWithBackgroundCompute; 
 class FExtrudeMeshSelectionOpFactory;
@@ -18,12 +20,12 @@ namespace UE::Geometry { class FMeshRegionOperator; }
 /**
  * ToolBuilder
  */
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UExtrudeMeshSelectionToolBuilder : public USingleTargetWithSelectionToolBuilder
+UCLASS(MinimalAPI)
+class UExtrudeMeshSelectionToolBuilder : public USingleTargetWithSelectionToolBuilder
 {
 	GENERATED_BODY()
 public:
-	virtual USingleTargetWithSelectionTool* CreateNewTool(const FToolBuilderState& SceneState) const override;
+	UE_API virtual USingleTargetWithSelectionTool* CreateNewTool(const FToolBuilderState& SceneState) const override;
 	virtual bool RequiresInputSelection() const override { return true; }
 };
 
@@ -48,18 +50,18 @@ enum class EExtrudeMeshSelectionRegionModifierMode : uint8
 	RaycastToPlane = 2
 };
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UExtrudeMeshSelectionToolProperties : public UInteractiveToolPropertySet
+UCLASS(MinimalAPI)
+class UExtrudeMeshSelectionToolProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 
 public:
 	/** Control how the Extruded Area should be Transformed */
-	UPROPERTY(EditAnywhere, Category = "Extrude")
+	UPROPERTY(EditAnywhere, Category = "Extrude", meta = (ModelingQuickEdit))
 	EExtrudeMeshSelectionInteractionMode InputMode = EExtrudeMeshSelectionInteractionMode::Interactive;
 
 	/** The Extrusion Distance used in Fixed Input Mode*/
-	UPROPERTY(EditAnywhere, Category = "Extrude", meta = (DisplayName="Fixed Distance", UIMin = -250, UIMax = 250, EditCondition = "InputMode == EExtrudeMeshSelectionInteractionMode::Fixed"))
+	UPROPERTY(EditAnywhere, Category = "Extrude", meta = (DisplayName="Fixed Distance", UIMin = -250, UIMax = 250, EditCondition = "InputMode == EExtrudeMeshSelectionInteractionMode::Fixed", ModelingQuickEdit))
 	double ExtrudeDistance = 10.0;
 
 	/** Control how the Extruded Area should be deformed as part of the Extrusion */
@@ -117,26 +119,28 @@ public:
 
 
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UExtrudeMeshSelectionTool : public USingleTargetWithSelectionTool
+UCLASS(MinimalAPI)
+class UExtrudeMeshSelectionTool : public USingleTargetWithSelectionTool
 {
 	GENERATED_BODY()
 	using FFrame3d = UE::Geometry::FFrame3d;
 public:
-	UExtrudeMeshSelectionTool();
+	UE_API UExtrudeMeshSelectionTool();
 
-	virtual void Setup() override;
-	virtual void OnShutdown(EToolShutdownType ShutdownType) override;
+	UE_API virtual void Setup() override;
+	UE_API virtual void OnShutdown(EToolShutdownType ShutdownType) override;
 
-	virtual void OnTick(float DeltaTime) override;
-	virtual void Render(IToolsContextRenderAPI* RenderAPI) override;
+	UE_API virtual void OnTick(float DeltaTime) override;
+	UE_API virtual void Render(IToolsContextRenderAPI* RenderAPI) override;
 
 	virtual bool HasCancel() const override { return true; }
 	virtual bool HasAccept() const override { return true; }
 
 	// IInteractiveToolCameraFocusAPI implementation
-	virtual FBox GetWorldSpaceFocusBox() override;
+	UE_API virtual FBox GetWorldSpaceFocusBox() override;
 
+	UE_API FTransform GetTransform() const;
+	UE_API void SetTransform(const FTransform& NewTransform);
 
 protected:
 	UPROPERTY()
@@ -175,9 +179,9 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UMeshOpPreviewWithBackgroundCompute> EditCompute = nullptr;
 
-	void UpdateVisualizationSettings();
+	UE_API void UpdateVisualizationSettings();
 
-	void Initialize_GizmoMechanic();
+	UE_API void Initialize_GizmoMechanic();
 
 	UPROPERTY()
 	TObjectPtr<UCombinedTransformGizmo> TransformGizmo = nullptr;
@@ -185,7 +189,9 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UTransformProxy> TransformProxy = nullptr;
 
-	void GizmoTransformChanged(UTransformProxy* Proxy, FTransform Transform);
+	UE_API void GizmoTransformChanged(UTransformProxy* Proxy, FTransform Transform);
 
-	void UpdateInteractionMode(EExtrudeMeshSelectionInteractionMode InteractionMode);
+	UE_API void UpdateInteractionMode(EExtrudeMeshSelectionInteractionMode InteractionMode);
 };
+
+#undef UE_API

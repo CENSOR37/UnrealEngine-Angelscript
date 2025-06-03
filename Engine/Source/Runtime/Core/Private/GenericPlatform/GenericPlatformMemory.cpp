@@ -253,7 +253,7 @@ void FGenericPlatformMemory::OnOutOfMemory(uint64 Size, uint32 Alignment)
 		);
 		if (GWarn)
 		{
-			GMalloc->DumpAllocatorStats(*GWarn);
+			UE::Private::GMalloc->DumpAllocatorStats(*GWarn);
 		}
 
 		// let any registered handlers go
@@ -359,7 +359,7 @@ void FGenericPlatformMemory::DumpStats( class FOutputDevice& Ar )
 void FGenericPlatformMemory::DumpPlatformAndAllocatorStats( class FOutputDevice& Ar )
 {
 	FPlatformMemory::DumpStats( Ar );
-	GMalloc->DumpAllocatorStats( Ar );
+	UE::Private::GMalloc->DumpAllocatorStats( Ar );
 }
 
 EPlatformMemorySizeBucket FGenericPlatformMemory::GetMemorySizeBucket()
@@ -390,7 +390,7 @@ EPlatformMemorySizeBucket FGenericPlatformMemory::GetMemorySizeBucket()
 #if PLATFORM_ANDROID
 		// we don't exactly want to round up on android
 		uint64 MemoryBucketRoundingAddition = 384;
-		if (FString* MemoryBucketRoundingAdditionVar = FAndroidMisc::GetConfigRulesVariable(TEXT("MemoryBucketRoundingAddition")))
+		if (const FString* MemoryBucketRoundingAdditionVar = FPlatformMisc::GetConfigRulesVariable(TEXT("MemoryBucketRoundingAddition")))
 		{
 			MemoryBucketRoundingAddition = FCString::Atoi64(**MemoryBucketRoundingAdditionVar);
 		}
@@ -533,7 +533,7 @@ FGenericPlatformMemory::FSharedMemoryRegion::FSharedMemoryRegion(const FString& 
 	,	Address(InAddress)
 	,	Size(InSize)
 {
-	FCString::Strcpy(Name, sizeof(Name) - 1, *InName);
+	FCString::Strncpy(Name, *InName, UE_ARRAY_COUNT(Name));
 }
 
 FGenericPlatformMemory::FSharedMemoryRegion * FGenericPlatformMemory::MapNamedSharedMemoryRegion(const FString& Name, bool bCreate, uint32 AccessMode, SIZE_T Size)

@@ -1,6 +1,6 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "SequencerTrackFilter_Level.h"
+#include "Filters/Filters/SequencerTrackFilter_Level.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "Filters/SequencerTrackFilterCommands.h"
@@ -54,7 +54,7 @@ FSlateIcon FSequencerTrackFilter_Level::GetIcon() const
 
 FString FSequencerTrackFilter_Level::GetName() const
 {
-	return TEXT("Level");
+	return StaticName();
 }
 
 bool FSequencerTrackFilter_Level::PassesFilter(FSequencerTrackFilterType InItem) const
@@ -80,7 +80,7 @@ bool FSequencerTrackFilter_Level::PassesFilter(FSequencerTrackFilterType InItem)
 		}
 
 		const UPackage* const Package = Object->GetPackage();
-		if (!IsValid(Package))
+		if (!Package)
 		{
 			continue;
 		}
@@ -198,7 +198,7 @@ void FSequencerTrackFilter_Level::UpdateWorld(UWorld* const InWorld)
 
 		CachedWorld.Reset();
 
-		if (IsValid(InWorld))
+		if (InWorld)
 		{
 			CachedWorld = InWorld;
 			CachedWorld.Get()->OnLevelsChanged().AddRaw(this, &FSequencerTrackFilter_Level::HandleLevelsChanged);
@@ -210,6 +210,8 @@ void FSequencerTrackFilter_Level::UpdateWorld(UWorld* const InWorld)
 
 void FSequencerTrackFilter_Level::HandleLevelsChanged()
 {
+	AllWorldLevels.Empty();
+
 	if (!CachedWorld.IsValid())
 	{
 		ResetFilter();
@@ -226,10 +228,9 @@ void FSequencerTrackFilter_Level::HandleLevelsChanged()
 
 	// Build a list of level names contained in the current world
 	TSet<FString> OldWorldLevels = AllWorldLevels;
-	AllWorldLevels.Empty();
 	for (const ULevel* const Level : WorldLevels)
 	{
-		if (IsValid(Level))
+		if (Level)
 		{
 			const FString LevelName = FPackageName::GetShortName(Level->GetPackage()->GetName());
 			AllWorldLevels.Add(LevelName);

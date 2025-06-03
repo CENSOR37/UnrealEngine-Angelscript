@@ -17,6 +17,8 @@
 #include "Net/Core/Misc/NetSubObjectRegistry.h"
 #include "Engine/ReplicatedState.h"
 
+#include <atomic>
+
 #if WITH_EDITOR
 #include "Folder.h"
 #endif
@@ -38,6 +40,7 @@ struct FNetViewer;
 struct FNetworkObjectInfo;
 class FActorTransactionAnnotation;
 class FComponentInstanceDataCache;
+struct FWorldRenameFromRootContext;
 class UDEPRECATED_DataLayer;
 class UDataLayerAsset;
 class UExternalDataLayerAsset;
@@ -129,7 +132,23 @@ enum class UE_DEPRECATED(5.0, "EActorGridPlacement is deprecated.") EActorGridPl
 /** Helper struct that allows UPrimitiveComponent and FPrimitiveSceneInfo write to the Actor's LastRenderTime member */
 struct FActorLastRenderTime
 {
-	float LastRenderTime;
+	UE_DEPRECATED(5.6, "Use GetLastRenderTime/SetLastRenderTime instead.")
+	std::atomic<float> LastRenderTime;
+
+	void SetLastRenderTime(float InLastRenderTime)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		LastRenderTime.store(InLastRenderTime, std::memory_order_relaxed);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	float GetLastRenderTime() const
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return LastRenderTime.load(std::memory_order_relaxed);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
 	std::atomic_int32_t NumAlwaysVisibleComponents = 0;
 
 private:
@@ -140,7 +159,7 @@ private:
 	friend struct FPrimitiveSceneInfoAdapter;
 };
 
-ENGINE_API DECLARE_LOG_CATEGORY_EXTERN(LogActor, Log, Warning);
+ENGINE_API DECLARE_LOG_CATEGORY_EXTERN(LogActor, Log, All);
 
 // Delegate signatures
 DECLARE_DYNAMIC_MULTICAST_SPARSE_DELEGATE_FiveParams( FTakeAnyDamageSignature, AActor, OnTakeAnyDamage, AActor*, DamagedActor, float, Damage, const class UDamageType*, DamageType, class AController*, InstigatedBy, AActor*, DamageCauser );
@@ -230,7 +249,7 @@ struct TIsContiguousContainer<TInlineComponentArray<T, NumElements>>
  * @see https://docs.unrealengine.com/Programming/UnrealArchitecture/Actors/ActorLifecycle
  * @see UActorComponent
  */
-UCLASS(BlueprintType, Blueprintable, config=Engine, meta=(ShortTooltip="An Actor is an object that can be placed or spawned in the world."), MinimalAPI)
+UCLASS(BlueprintType, Blueprintable, MigratingAsset, config=Engine, meta=(ShortTooltip="An Actor is an object that can be placed or spawned in the world."), MinimalAPI)
 class AActor : public UObject
 {
 	GENERATED_BODY()
@@ -281,6 +300,9 @@ public:
 	UFUNCTION()
 	ENGINE_API virtual void OnRep_ReplicateMovement();
 
+#if WITH_EDITOR
+	virtual bool ShouldDuplicateInPIE() const { return !bIgnoreInPIE; }
+#endif
 private:
 	/**
 	 * If true, replicate movement/location related properties.
@@ -329,6 +351,11 @@ private:
 public:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = LevelInstance, meta = (Tooltip = "If checked, this Actor will only get loaded in a main world (persistent level), it will not be loaded through Level Instances."))
 	uint8 bIsMainWorldOnly : 1;
+
+	/** Experimental: this will force this actor to be ignored in PIE, will not work if the actor has references to other actors without the flag set, use with care. */
+	UPROPERTY(Transient)
+	uint8 bIgnoreInPIE : 1;
+
 private:
 #endif
 
@@ -576,6 +603,9 @@ private:
 	/** True if this actor is currently running user construction script (used to defer component registration) */
 	uint8 bRunningUserConstructionScript:1;
 
+	/** True if PreRegisterAllComponents was called on this actor. */
+	uint8 bHasPreRegisteredAllComponents : 1;
+
 	/** Set true just before PostRegisterAllComponents() is called and false just before PostUnregisterAllComponents() is called */
 	uint8 bHasRegisteredAllComponents:1;
 
@@ -697,7 +727,7 @@ public:
 
 	/** Returns how much control the remote machine has over this actor. */
 	UFUNCTION(BlueprintCallable, Category=Networking)
-	ENGINE_API ENetRole GetRemoteRole() const;
+	ENetRole GetRemoteRole() const;
 
 	/**
 	 * Allows this actor to be net-addressable by full path name, even if the actor was spawned after map load.
@@ -734,7 +764,7 @@ protected:
 	 * Determine in which partition grid this actor will be placed in the partition (if the world is partitioned).
 	 * If None, the decision will be left to the partition.
 	 */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, Category=WorldPartition)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category=WorldPartition)
 	FName RuntimeGrid;
 #endif
 
@@ -825,7 +855,7 @@ public:
 	/** Square of the max distance from the client's viewpoint that this actor is relevant and will be replicated. */
 	UE_DEPRECATED(5.5, "Public access to NetCullDistanceSquared has been deprecated. Use SetNetCullDistanceSquared() and GetNetCullDistanceSquared() instead.")
 	UPROPERTY(Category=Replication, EditDefaultsOnly, BlueprintReadWrite, meta=(AllowPrivateAccess=true), BlueprintGetter=GetNetCullDistanceSquared, BlueprintSetter=SetNetCullDistanceSquared)
-	float NetCullDistanceSquared;   
+	float NetCullDistanceSquared;
 
 	/** How often (per second) this actor will be considered for replication, used to determine NetUpdateTime */
 	UE_DEPRECATED(5.5, "Public access to NetUpdateFrequency has been deprecated. Use SetNetUpdateFrequency() and GetNetUpdateFrequency() instead.")
@@ -854,6 +884,14 @@ public:
 	/** Get the physics replication mode of this body, via EPhysicsReplicationMode */
 	UFUNCTION(BlueprintCallable, Category = Replication)
 	ENGINE_API EPhysicsReplicationMode GetPhysicsReplicationMode();
+
+	/** Register this actors root components physics object as a focal particle in Physics Repliocation LOD */
+	UFUNCTION(BlueprintCallable, Category = Replication)
+	ENGINE_API void RegisterAsFocalPointInPhysicsReplicationLOD() const;
+
+	/** Unregister this actors root components physics object from being a focal particle in Physics Repliocation LOD */
+	UFUNCTION(BlueprintCallable, Category = Replication)
+	ENGINE_API void UnregisterAsFocalPointInPhysicsReplicationLOD() const;
 
 	/** Can this body trigger a resimulation when Physics Prediction is enabled */
 	UFUNCTION(BlueprintCallable, Category = Physics)
@@ -977,6 +1015,10 @@ private:
 	/** The UHLODLayer in which this actor should be included. */
 	UPROPERTY(EditAnywhere, Category = HLOD, meta = (DisplayName = "HLOD Layer"))
 	TObjectPtr<class UHLODLayer> HLODLayer;
+
+	/** Temporary list of objects that were outered to this actor's external package. Used when detaching/attaching external actor packages during cook. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UObject>> ObjectsDetachedFromExternalPackage;
 #endif
 
 public:
@@ -1030,8 +1072,7 @@ protected:
 	UPROPERTY(VisibleAnywhere, AdvancedDisplay, Category = DataLayers)
 	TArray<FActorDataLayer> DataLayers;
 
-	// There is currently an issue where if we allow property override of DataLayerAssets and it contains Private datalayers
-	// then it will always serialize a diff since those are outered to the instanced level and will get remapped differently between the Override instance and Archetype instance we are comparing against
+	/** DataLayers assets the actor belongs to.*/
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = DataLayers, meta=(DisableLevelInstancePropertyOverride))
 	TArray<TSoftObjectPtr<UDataLayerAsset>> DataLayerAssets;
 
@@ -1131,10 +1172,10 @@ public:
 	static ENGINE_API TUniquePtr<class FWorldPartitionActorDesc> StaticCreateClassActorDesc(const TSubclassOf<AActor>& ActorClass);
 
 	/** Called when this actor gets added to the level in the editor by world partition loading. */
-	ENGINE_API virtual void OnLoadedActorAddedToLevel() {}
+	virtual void OnLoadedActorAddedToLevel() {}
 
 	/** Called when this actor gets removed from the level in the editor by world partition unloading. */
-	ENGINE_API virtual void OnLoadedActorRemovedFromLevel() {}
+	virtual void OnLoadedActorRemovedFromLevel() {}
 #endif // WITH_EDITOR
 
 private:
@@ -1239,7 +1280,7 @@ protected:
 	 *	If true, this actor will be loaded when in the range of any streaming sources and if (1) in no data layers, or (2) one or more of its data layers are enabled.
 	 *	If false, this actor will be loaded if (1) in no data layers, or (2) one or more of its data layers are enabled.
 	 */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, Category=WorldPartition)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category=WorldPartition)
 	uint8 bIsSpatiallyLoaded : 1;
 
 private:
@@ -1472,6 +1513,27 @@ private:
 	ENGINE_API TArray<const UDataLayerInstance*> GetDataLayerInstancesInternal(bool bUseLevelContext, bool bIncludeParentDataLayers = true) const;
 	ENGINE_API const IWorldPartitionCell* GetWorldPartitionRuntimeCell() const;
 
+	/** Whether actor supports incremental pre-register of components. */
+	virtual bool SupportsIncrementalPreRegisterComponents() const
+	{
+		return true;
+	}
+
+	/** Whether actor supports incremental pre-unregister of components. */
+	virtual bool SupportsIncrementalPreUnregisterComponents() const
+	{
+		return true;
+	}
+
+	/** Incrementally pre-registers components associated with this actor (used during level streaming). */
+	ENGINE_API void IncrementalPreRegisterComponents();
+
+	/** Returns bHasPreRegisteredAllComponents which indicates whether this actor has pre-registered all its components. */
+	bool HasPreRegisteredAllComponents() const { return bHasPreRegisteredAllComponents; }
+
+	/** Incrementally pre-unregisters components associated with this actor (used during level streaming). */
+	ENGINE_API void IncrementalPreUnregisterComponents();
+
 	//~=============================================================================
 	// General functions.
 public:
@@ -1493,7 +1555,7 @@ public:
 
 	/** Returns the location of the RootComponent of this Actor */
 	UFUNCTION(BlueprintCallable, meta=(DisplayName = "Get Actor Location", ScriptName = "GetActorLocation", Keywords="position"), Category="Transformation")
-	ENGINE_API FVector K2_GetActorLocation() const;
+	FVector K2_GetActorLocation() const;
 
 	/** 
 	 * Move the Actor to the specified location.
@@ -1514,19 +1576,19 @@ public:
 
 	/** Returns rotation of the RootComponent of this Actor. */
 	UFUNCTION(BlueprintCallable, meta=(DisplayName = "Get Actor Rotation", ScriptName = "GetActorRotation"), Category="Transformation")
-	ENGINE_API FRotator K2_GetActorRotation() const;
+	FRotator K2_GetActorRotation() const;
 
 	/** Get the forward (X) vector (length 1.0) from this Actor, in world space.  */
 	UFUNCTION(BlueprintCallable, Category = "Transformation")
-	ENGINE_API FVector GetActorForwardVector() const;
+	FVector GetActorForwardVector() const;
 
 	/** Get the up (Z) vector (length 1.0) from this Actor, in world space.  */
 	UFUNCTION(BlueprintCallable, Category = "Transformation")
-	ENGINE_API FVector GetActorUpVector() const;
+	FVector GetActorUpVector() const;
 
 	/** Get the right (Y) vector (length 1.0) from this Actor, in world space.  */
 	UFUNCTION(BlueprintCallable, Category = "Transformation")
-	ENGINE_API FVector GetActorRightVector() const;
+	FVector GetActorRightVector() const;
 
 	/**
 	 * Returns the bounding box of all components that make up this Actor (excluding ChildActorComponents).
@@ -1540,7 +1602,7 @@ public:
 
 	/** Returns the RootComponent of this Actor */
 	UFUNCTION(BlueprintGetter)
-	ENGINE_API USceneComponent* K2_GetRootComponent() const;
+	USceneComponent* K2_GetRootComponent() const;
 
 	/** Returns velocity (in cm/s (Unreal Units/second) of the rootcomponent if it is either using physics or has an associated MovementComponent */
 	UFUNCTION(BlueprintCallable, Category="Transformation")
@@ -1855,7 +1917,7 @@ public:
 
 	/** Get current state of collision for the whole actor */
 	UFUNCTION(BlueprintPure, Category="Collision")
-	ENGINE_API bool GetActorEnableCollision() const;
+	bool GetActorEnableCollision() const;
 
 	/** Destroy the actor */
 	UFUNCTION(BlueprintCallable, Category="Actor", meta=(Keywords = "Delete", DisplayName = "Destroy Actor", ScriptName = "DestroyActor"))
@@ -1863,7 +1925,7 @@ public:
 
 	/** Returns whether this actor has network authority */
 	UFUNCTION(BlueprintCallable, Category="Networking")
-	ENGINE_API bool HasAuthority() const;
+	bool HasAuthority() const;
 
 	/** 
 	 * Creates a new component and assigns ownership to the Actor this is 
@@ -2248,7 +2310,7 @@ public:
 	// END AS FIX
 
 	/**
-	 * Destroy this actor. Returns true the actor is destroyed or already marked for destruction, false if indestructible.
+	 * Destroy this actor. Returns true if the actor is destroyed or already marked for destruction, false if indestructible.
 	 * Destruction is latent. It occurs at the end of the tick.
 	 * @param	bNetForce				[opt] Ignored unless called during play.  Default is false.
 	 * @param	bShouldModifyLevel		[opt] If true, Modify() the level before removing the actor.  Default is true.	
@@ -2277,6 +2339,10 @@ public:
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual void PostLoad() override;
 	ENGINE_API virtual void PostLoadSubobjects( FObjectInstancingGraph* OuterInstanceGraph ) override;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ENGINE_API virtual void PostMigrate(const struct FUObjectMigrationContext& MigrationContext) override;
+	ENGINE_API virtual bool IsMigrationRoot() const override;
+#endif
 	ENGINE_API virtual void BeginDestroy() override;
 #if !UE_STRIP_DEPRECATED_PROPERTIES
 	ENGINE_API virtual bool IsReadyForFinishDestroy() override;
@@ -2286,18 +2352,11 @@ public:
 	ENGINE_API virtual bool CanBeInCluster() const override;
 	static ENGINE_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	ENGINE_API virtual bool IsEditorOnly() const override;
+	virtual bool IsEditorOnlyLoadedInPIE() const { return false; }
 	virtual bool IsRuntimeOnly() const { return false; }
 	ENGINE_API virtual bool IsAsset() const override;
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveRootContext instead.")
-	ENGINE_API virtual bool PreSaveRoot(const TCHAR* InFilename) override;
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPostSaveRootContext instead.")
-	ENGINE_API virtual void PostSaveRoot(bool bCleanupIsRequired) override;
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const ITargetPlatform* TargetPlatform) override;
-	ENGINE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	virtual void PreSaveRoot(FObjectPreSaveRootContext ObjectSaveContext) override;
+	ENGINE_API virtual void PreSaveRoot(FObjectPreSaveRootContext ObjectSaveContext) override;
 	ENGINE_API virtual void PostSaveRoot(FObjectPostSaveRootContext ObjectSaveContext) override;
 	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 
@@ -2322,20 +2381,20 @@ public:
 	ENGINE_API virtual bool IsSelectedInEditor() const override;
 
 	/** DuplicationSeedInterface prevents exposing the entire DupSeed map to every actor and provides a method to do so instead. */
-	struct FDuplicationSeedInterface
+	struct UE_DEPRECATED(5.6, "Use PreDuplicateFromRoot instead.") FDuplicationSeedInterface
 	{
 	public:
-		FDuplicationSeedInterface(TMap<UObject*, UObject*>& InDuplicationSeed);
+		FDuplicationSeedInterface(TMap<UObject*, UObject*>& InDuplicationSeed) {}
 
 		/** Add a new entry to the duplication seed. */
-		ENGINE_API void AddEntry(UObject* Source, UObject* Dest);
-
-	private:
-		TMap<UObject*, UObject*>& DuplicationSeed;
+		ENGINE_API void AddEntry(UObject* Source, UObject* Dest) {}
 	};
 
 	/** Populate the duplication seed when duplicating the actor for PIE. This allows objects to be remapped to existing objects rather than duplicating. */
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.6, "Use PreDuplicateFromRoot instead.")
 	virtual void PopulatePIEDuplicationSeed(FDuplicationSeedInterface& DupSeed) {}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Defines if preview should be shown when you select an actor, but none of its children */
 	virtual bool IsDefaultPreviewEnabled() const
@@ -2370,6 +2429,14 @@ public:
 	ENGINE_API virtual void PostEditMove(bool bFinished);
 #endif // WITH_EDITOR
 	//~ End UObject Interface
+
+#if WITH_EDITOR
+	virtual void PreRenameFromRoot(const FWorldRenameFromRootContext& RenameContext) {}
+	virtual void PostRenameFromRoot(const FWorldRenameFromRootContext& RenameContext) {}
+#endif
+	virtual void PreDuplicateFromRoot(FObjectDuplicationParameters& DupParams) {}
+	ENGINE_API virtual void PreSaveFromRoot(FObjectPreSaveRootContext ObjectSaveContext);
+	ENGINE_API virtual void PostSaveFromRoot(FObjectPostSaveRootContext ObjectSaveContext);
 
 #if WITH_EDITOR
 	ENGINE_API virtual bool CanEditChangeComponent(const UActorComponent* Component, const FProperty* InProperty) const;
@@ -2552,7 +2619,7 @@ public:
 
 	void SetForceExternalActorLevelReferenceForPIE(bool bValue)
 	{
-		if (ensure(IsPackageExternal()))
+		if (IsPackageExternal())
 		{
 			bForceExternalActorLevelReferenceForPIE = bValue;
 		}
@@ -2602,10 +2669,20 @@ public:
 	ENGINE_API virtual bool EditorCanAttachFrom(const AActor* InChild, FText& OutReason) const;
 
 	/** Returns true if this actor is allowed to be detached from the given actor */
-	ENGINE_API virtual bool EditorCanDetachFrom(const AActor* InParent, FText& OutReason) const { return true; }
+	virtual bool EditorCanDetachFrom(const AActor* InParent, FText& OutReason) const { return true; }
 
-	/** Returns the actor attachement parent that should be used in editor */
+	/** Returns the actor attachement parent that should be used in the scene outliner */
 	ENGINE_API virtual AActor* GetSceneOutlinerParent() const;
+
+	/** Returns the actor package that should be used in the scene outliner */
+	UE_DEPRECATED(5.6, "Please use GetSceneOutlinerItemPackage or GetSceneOutlinerTopParentPackage instead.")
+	ENGINE_API virtual UPackage* GetSceneOutlinerPackage() const;
+
+	/** Returns the actor item package that should be used in the scene outliner */
+	ENGINE_API virtual UPackage* GetSceneOutlinerItemPackage() const;
+
+	/** Returns the actor top parent package that should be used in the scene outliner */
+	ENGINE_API virtual UPackage* GetSceneOutlinerTopParentPackage() const;
 
 	/** Called before editor copy, true allow export */
 	virtual bool ShouldExport() { return true; }
@@ -2654,6 +2731,9 @@ public:
 
 	/** Advanced - clear the actor label. */
 	ENGINE_API void ClearActorLabel();
+
+	/** Advanced - only to be called by UWorld::SpawnActor to set an initial label for this actor */
+	void SetInitialActorLabel(FStringView InitialLabel);
 
 	/**
 	 * Returns if this actor's current label is editable.  Actor labels are only available in development builds.
@@ -2898,7 +2978,7 @@ public:
 
 	/** Get the owner of this Actor, used primarily for network replication. */
 	UFUNCTION(BlueprintCallable, Category=Actor)
-	ENGINE_API AActor* GetOwner() const;
+	AActor* GetOwner() const;
 
 	/** Templated version of GetOwner(), will return nullptr if cast fails */
 	template< class T >
@@ -3040,10 +3120,13 @@ public:
 	ENGINE_API virtual void DispatchPhysicsCollisionHit(const struct FRigidBodyCollisionInfo& MyInfo, const struct FRigidBodyCollisionInfo& OtherInfo, const FCollisionImpactData& RigidCollisionData);
 	
 	/** Return the actor responsible for replication, if any. Typically the player controller */
-	ENGINE_API virtual const AActor* GetNetOwner() const;
+	virtual const AActor* GetNetOwner() const;
 
-	/** Return the owning UPlayer (if any) of this actor. This will be a local player, a net connection, or nullptr. */
+	/** Return the owning UPlayer (if any) of this actor if it's role is ROLE_Authority. This will be a local player, a net connection, or nullptr. */
 	ENGINE_API virtual class UPlayer* GetNetOwningPlayer();
+
+	/** Return the owning UPlayer (if any) of this actor, regardless of it's current role. This will be a local player, a net connection, or nullptr. */
+	ENGINE_API virtual class UPlayer* GetNetOwningPlayerAnyRole();
 
 	/**
 	 * Get the owning connection used for communicating between client/server 
@@ -3063,14 +3146,14 @@ public:
 	 * Get the network mode (dedicated server, client, standalone, etc) for this actor.
 	 * @see IsNetMode()
 	 */
-	ENGINE_API ENetMode GetNetMode() const;
+	ENetMode GetNetMode() const;
 
 	/**
 	 * Test whether net mode is the given mode.
 	 * In optimized non-editor builds this can be more efficient than GetNetMode()
 	 * because it can check the static build flags without considering PIE.
 	 */
-	ENGINE_API bool IsNetMode(ENetMode Mode) const;
+	bool IsNetMode(ENetMode Mode) const;
 
 	/** Returns the net driver that this actor is bound to, may be null */
 	ENGINE_API class UNetDriver* GetNetDriver() const;
@@ -3147,7 +3230,7 @@ public:
 	FORCEINLINE bool HasDeferredComponentRegistration() const { return bHasDeferredComponentRegistration; }
 
 	/** Returns true if Actor has a registered root component */
-	ENGINE_API bool HasValidRootComponent();
+	ENGINE_API bool HasValidRootComponent() const;
 
 	/** 
 	 * Unregister all currently registered components
@@ -3480,13 +3563,13 @@ public:
 	ENGINE_API virtual void GetSimpleCollisionCylinder(float& CollisionRadius, float& CollisionHalfHeight) const;
 
 	/** Returns the radius of the collision cylinder from GetSimpleCollisionCylinder(). */
-	ENGINE_API float GetSimpleCollisionRadius() const;
+	float GetSimpleCollisionRadius() const;
 
 	/** Returns the half height of the collision cylinder from GetSimpleCollisionCylinder(). */
-	ENGINE_API float GetSimpleCollisionHalfHeight() const;
+	float GetSimpleCollisionHalfHeight() const;
 
 	/** Returns collision extents vector for this Actor, based on GetSimpleCollisionCylinder(). */
-	ENGINE_API FVector GetSimpleCollisionCylinderExtent() const;
+	FVector GetSimpleCollisionCylinderExtent() const;
 
 	/** Returns true if the root component is registered and has collision enabled.  */
 	ENGINE_API virtual bool IsRootComponentCollisionRegistered() const;
@@ -3737,47 +3820,50 @@ private:
 	 * Use template parameter bIncludeFromChildActors to recurse in to ChildActor components and find components of the appropriate type in those actors as well
 	 */
 	template<class ComponentType, bool bClassIsActorComponent, bool bIncludeFromChildActors, typename Func>
-	void ForEachComponent_Internal(TSubclassOf<UActorComponent> ComponentClass, Func InFunc) const
+	void ForEachComponent_Internal(TSubclassOf<UActorComponent> InComponentClass, Func InFunc) const
 	{
-		check(bClassIsActorComponent == false || ComponentClass == UActorComponent::StaticClass());
-		check(ComponentClass->IsChildOf(ComponentType::StaticClass()));
-
-		// static check, so that the most common case (bIncludeFromChildActors) doesn't need to allocate an additional array : 
-		if (bIncludeFromChildActors)
+		if (const UClass* ComponentClass = InComponentClass)
 		{
-			TArray<AActor*, TInlineAllocator<NumInlinedActorComponents>> ChildActors;
-			for (UActorComponent* OwnedComponent : OwnedComponents)
+			check(bClassIsActorComponent == false || ComponentClass == UActorComponent::StaticClass());
+			check(ComponentClass->IsChildOf(ComponentType::StaticClass()));
+
+			// static check, so that the most common case (bIncludeFromChildActors) doesn't need to allocate an additional array : 
+			if (bIncludeFromChildActors)
 			{
-				if (OwnedComponent)
+				TArray<AActor*, TInlineAllocator<NumInlinedActorComponents>> ChildActors;
+				for (UActorComponent* OwnedComponent : OwnedComponents)
 				{
-					if (bClassIsActorComponent || OwnedComponent->IsA(ComponentClass))
+					if (OwnedComponent)
 					{
-						InFunc(static_cast<ComponentType*>(OwnedComponent));
-					}
-					if (UChildActorComponent* ChildActorComponent = Cast<UChildActorComponent>(OwnedComponent))
-					{
-						if (AActor* ChildActor = ChildActorComponent->GetChildActor())
+						if (bClassIsActorComponent || OwnedComponent->IsA(ComponentClass))
 						{
-							ChildActors.Add(ChildActor);
+							InFunc(static_cast<ComponentType *>(OwnedComponent));
+						}
+						if (UChildActorComponent* ChildActorComponent = Cast<UChildActorComponent>(OwnedComponent))
+						{
+							if (AActor* ChildActor = ChildActorComponent->GetChildActor())
+							{
+								ChildActors.Add(ChildActor);
+							}
 						}
 					}
 				}
-			}
 
-			for (AActor* ChildActor : ChildActors)
-			{
-				ChildActor->ForEachComponent_Internal<ComponentType, bClassIsActorComponent, bIncludeFromChildActors>(ComponentClass, InFunc);
-			}
-		}
-		else
-		{
-			for (UActorComponent* OwnedComponent : OwnedComponents)
-			{
-				if (OwnedComponent)
+				for (AActor* ChildActor : ChildActors)
 				{
-					if (bClassIsActorComponent || OwnedComponent->IsA(ComponentClass))
+					ChildActor->ForEachComponent_Internal<ComponentType, bClassIsActorComponent, bIncludeFromChildActors>(InComponentClass, InFunc);
+				}
+			}
+			else
+			{
+				for (UActorComponent* OwnedComponent : OwnedComponents)
+				{
+					if (OwnedComponent)
 					{
-						InFunc(static_cast<ComponentType*>(OwnedComponent));
+						if (bClassIsActorComponent || OwnedComponent->IsA(ComponentClass))
+						{
+							InFunc(static_cast<ComponentType *>(OwnedComponent));
+						}
 					}
 				}
 			}
@@ -4304,6 +4390,7 @@ private:
 	friend struct FMarkActorIsBeingDestroyed;
 	friend struct FActorParentComponentSetter;
 	friend struct FSetActorWantsDestroyDuringBeginPlay;
+	friend struct FActorPreRegistrationAccessor;
 #if WITH_EDITOR
 	ENGINE_API bool IsActorFolderValid() const;
 	ENGINE_API void SetFolderPathInternal(const FName& InNewFolderPath, bool bInBroadcastChange = true);
@@ -4567,13 +4654,34 @@ private:
 
 inline void FActorLastRenderTime::Set(AActor* InActor, float LastRenderTime)
 {
-	InActor->LastRenderTime.LastRenderTime = LastRenderTime;
+	InActor->LastRenderTime.SetLastRenderTime(LastRenderTime);
 }
 
 inline FActorLastRenderTime* FActorLastRenderTime::GetPtr(AActor* InActor)
 {
 	return (InActor ? &InActor->LastRenderTime : nullptr);
 }
+
+/** Accessor use by Level for Actor pre-pregistration. */
+struct FActorPreRegistrationAccessor
+{
+private:
+	static void IncrementalPreRegisterComponents(AActor* InActor)
+	{
+		InActor->IncrementalPreRegisterComponents();
+	}
+
+	static bool HasPreRegisteredAllComponents(const AActor* InActor)
+	{
+		return InActor->HasPreRegisteredAllComponents();
+	}
+
+	static void IncrementalPreUnregisterComponents(AActor* InActor)
+	{
+		InActor->IncrementalPreUnregisterComponents();
+	}
+	friend class ULevel;
+};
 
 #if WITH_EDITOR
 struct FSetActorHiddenInSceneOutliner
@@ -4671,6 +4779,7 @@ private:
 	friend class UExternalDataLayerInstance;
 	friend class ULevelInstanceSubsystem;
 	friend class FExternalDataLayerHelper;
+	friend class UActorPartitionSubsystem;
 };
 
 struct FSetActorIsInLevelInstance

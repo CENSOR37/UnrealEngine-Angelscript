@@ -4,7 +4,7 @@
 #include "Misc/Timespan.h"
 #include "HAL/PlatformProperties.h"
 #include "HAL/PlatformProcess.h"
-#include "GenericPlatform/GenericPlatformCriticalSection.h"
+#include "GenericPlatform/GenericPlatformMutex.h"
 #include "Logging/LogMacros.h"
 #include "CoreGlobals.h"
 #include "HAL/FileManager.h"
@@ -13,6 +13,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "Stats/Stats.h"
+#include "Stats/ThreadIdleStats.h"
 #include "Misc/CoreStats.h"
 #include "Misc/EventPool.h"
 #include "Misc/EngineVersion.h"
@@ -23,6 +24,7 @@
 #include "Async/TaskGraphInterfaces.h"
 
 #ifndef DEFAULT_NO_THREADING
+	// By default we assume the platform supports multithreading
 	#define DEFAULT_NO_THREADING 0
 #endif
 
@@ -209,6 +211,11 @@ FString FGenericPlatformProcess::GenerateApplicationPath( const FString& AppName
 	return FString();
 }
 
+const TCHAR* FGenericPlatformProcess::GetArchitectureSuffix()
+{
+	return nullptr;
+}
+
 const TCHAR* FGenericPlatformProcess::GetModulePrefix()
 {
 	return TEXT("");
@@ -228,6 +235,11 @@ const TCHAR* FGenericPlatformProcess::GetBinariesSubdirectory()
 const FString FGenericPlatformProcess::GetModulesDirectory()
 {
 	return FPaths::Combine(*FPaths::EngineDir(), TEXT("Binaries"), FPlatformProcess::GetBinariesSubdirectory());
+}
+
+bool FGenericPlatformProcess::ModuleExists(const FString& Filename)
+{
+	return FPaths::FileExists(Filename);
 }
 
 void FGenericPlatformProcess::LaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error )
@@ -374,7 +386,7 @@ void FGenericPlatformProcess::ExploreFolder( const TCHAR* FilePath )
 void FGenericPlatformProcess::Sleep( float Seconds )
 {
 	SCOPE_CYCLE_COUNTER(STAT_Sleep);
-	FThreadIdleStats::FScopeIdle Scope;
+	UE::Stats::FThreadIdleStats::FScopeIdle Scope;
 	SleepNoStats(Seconds);
 }
 
@@ -415,7 +427,7 @@ void FGenericPlatformProcess::ConditionalSleep(TFunctionRef<bool()> Condition, f
 	}
 
 	SCOPE_CYCLE_COUNTER(STAT_Sleep);
-	FThreadIdleStats::FScopeIdle Scope;
+	UE::Stats::FThreadIdleStats::FScopeIdle Scope;
 	do
 	{
 		FPlatformProcess::SleepNoStats(SleepTime);
@@ -432,7 +444,7 @@ bool FPThreadEvent::Wait(uint32 WaitTime, const bool bIgnoreThreadIdleStats /*= 
 
 	SCOPE_CYCLE_COUNTER(STAT_EventWait);
 	CSV_SCOPED_WAIT(WaitTime);
-	FThreadIdleStats::FScopeIdle Scope(bIgnoreThreadIdleStats);
+	UE::Stats::FThreadIdleStats::FScopeIdle Scope(bIgnoreThreadIdleStats);
 
 	check(bInitialized);
 
@@ -645,7 +657,7 @@ FGenericPlatformProcess::FSemaphore::FSemaphore(const FString& InName)
 
 FGenericPlatformProcess::FSemaphore::FSemaphore(const TCHAR* InName) 
 {
-	FCString::Strcpy(Name, sizeof(Name) - 1, InName);
+	FCString::Strncpy(Name, InName, UE_ARRAY_COUNT(Name));
 }
 
 FGenericPlatformProcess::FSemaphore* FGenericPlatformProcess::NewInterprocessSynchObject(const FString& Name, bool bCreate, uint32 MaxLocks)
@@ -678,9 +690,9 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-FSystemWideCriticalSectionNotImplemented::FSystemWideCriticalSectionNotImplemented(const FString& Name, FTimespan Timeout)
+UE::FPlatformSystemWideMutexNotImplemented::FPlatformSystemWideMutexNotImplemented(const FString& Name, FTimespan Timeout)
 {
-	UE_LOG(LogHAL, Fatal, TEXT("FSystemWideCriticalSection not implemented on this platform"));
+	UE_LOG(LogHAL, Fatal, TEXT("FPlatformSystemWideMutex not implemented on this platform."));
 }
 
 void FGenericPlatformProcess::TearDown()

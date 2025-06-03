@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Layout/Margin.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "Fonts/SlateFontInfo.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/Input/NumericTypeInterface.h"
@@ -53,7 +54,17 @@ private:
 
 		FORCENOINLINE FVectorXArguments()
 			: _ToggleXChecked(ECheckBoxState::Checked)
-		{}
+			, _XDisplayName(NSLOCTEXT("SVectorInputBox", "X_DisplayName", "X"))
+		{
+			if constexpr (NumberOfComponents == 3)
+			{
+				if (AxisDisplayInfo::UseForwardRightUpDisplayNames())
+				{
+					_XDisplayName.Set(AxisDisplayInfo::GetAxisDisplayName(EAxisList::X));
+				}
+			}
+			_XColor.Set(AxisDisplayInfo::GetAxisColor(EAxisList::X));
+		}
 
 		/** X Component of the vector */
 		SLATE_ATTRIBUTE(TOptional<NumericType>, X)
@@ -78,6 +89,11 @@ private:
 
 		/** Called when the x value of the vector slider ended movement */
 		SLATE_EVENT(FOnNumericValueChanged, OnXEndSliderMovement)
+
+		/** The DisplayName of the X component of the vector */
+		SLATE_ATTRIBUTE(FText, XDisplayName)
+
+		SLATE_ATTRIBUTE(FLinearColor, XColor)
 	};
 
 	struct FVectorYArgumentsEmpty {};
@@ -88,7 +104,17 @@ private:
 
 		FORCENOINLINE FVectorYArguments()
 			: _ToggleYChecked(ECheckBoxState::Checked)
-		{}
+			, _YDisplayName(NSLOCTEXT("SVectorInputBox", "Y_DisplayName", "Y"))
+		{
+			if constexpr (NumberOfComponents == 3)
+			{
+				if (AxisDisplayInfo::UseForwardRightUpDisplayNames())
+				{
+					_YDisplayName.Set(AxisDisplayInfo::GetAxisDisplayName(EAxisList::Y));
+				}
+			}
+			_YColor.Set(AxisDisplayInfo::GetAxisColor(EAxisList::Y));
+		}
 
 		/** Y Component of the vector */
 		SLATE_ATTRIBUTE(TOptional<NumericType>, Y)
@@ -113,6 +139,11 @@ private:
 
 		/** Called when the y value of the vector slider ended movement */
 		SLATE_EVENT(FOnNumericValueChanged, OnYEndSliderMovement)
+
+		/** The DisplayName of the Y component of the vector */
+		SLATE_ATTRIBUTE(FText, YDisplayName)
+
+		SLATE_ATTRIBUTE(FLinearColor, YColor)
 	};
 
 	struct FVectorZArgumentsEmpty {};
@@ -123,7 +154,17 @@ private:
 
 		FORCENOINLINE FVectorZArguments()
 			: _ToggleZChecked(ECheckBoxState::Checked)
-		{}
+			, _ZDisplayName(NSLOCTEXT("SVectorInputBox", "Z_DisplayName", "Z"))
+		{
+			if constexpr (NumberOfComponents == 3)
+			{
+				if (AxisDisplayInfo::UseForwardRightUpDisplayNames())
+				{
+					_ZDisplayName.Set(AxisDisplayInfo::GetAxisDisplayName(EAxisList::Z));
+				}
+			}
+			_ZColor.Set(AxisDisplayInfo::GetAxisColor(EAxisList::Z));
+		}
 
 		/** Z Component of the vector */
 		SLATE_ATTRIBUTE(TOptional<NumericType>, Z)
@@ -148,6 +189,11 @@ private:
 
 		/** Called when the z value of the vector slider ended movement */
 		SLATE_EVENT(FOnNumericValueChanged, OnZEndSliderMovement)
+
+		/** The DisplayName of the Z component of the vector */
+		SLATE_ATTRIBUTE(FText, ZDisplayName)
+
+		SLATE_ATTRIBUTE(FLinearColor, ZColor)
 	};
 
 	struct FVectorWArgumentsEmpty {};
@@ -158,7 +204,13 @@ private:
 
 		FORCENOINLINE FVectorWArguments()
 			: _ToggleWChecked(ECheckBoxState::Checked)
-		{}
+			, _WDisplayName(NSLOCTEXT("SVectorInputBox", "W_DisplayName", "W"))
+		{
+			if constexpr (NumberOfComponents >= 4)
+			{
+				_WColor.Set(SNumericEntryBox<NumericType>::LilacLabelBackgroundColor);
+			}
+		}
 
 		/** W Component of the vector */
 		SLATE_ATTRIBUTE(TOptional<NumericType>, W)
@@ -183,6 +235,11 @@ private:
 
 		/** Called when the w value of the vector slider ended movement */
 		SLATE_EVENT(FOnNumericValueChanged, OnWEndSliderMovement)
+
+		/** The DisplayName of the W component of the vector */
+		SLATE_ATTRIBUTE(FText, WDisplayName)
+
+		SLATE_ATTRIBUTE(FLinearColor, WColor)
 	};
 
 public:
@@ -202,8 +259,10 @@ public:
 			, _SpinDelta(1)
 			, _LinearDeltaSensitivity(1)
 			, _bColorAxisLabels(false)
+			, _Swizzle(FIntVector4(0, 1, 2, 3))
 			, _DisplayToggle(false)
 			, _TogglePadding(FMargin(1.f,0.f,1.f,0.f) )
+			, _PreventThrottling(false)
 		{}
 
 		/** Optional Value of the vector */
@@ -247,6 +306,9 @@ public:
 
 		/** Should the axis labels be colored */
 		SLATE_ARGUMENT( bool, bColorAxisLabels )
+		
+		/** Controls the display swizzle of the vector */
+		SLATE_ARGUMENT(FIntVector4, Swizzle)
 
 		/** Called right before the slider begins to move for any of the vector components */
 		SLATE_EVENT( FSimpleDelegate, OnBeginSliderMovement )
@@ -265,8 +327,11 @@ public:
 
 		/** Delegate to constrain the vector */
 		SLATE_ARGUMENT( FOnConstrainVector, ConstrainVector )
-		
-	SLATE_END_ARGS()
+
+		/** If refresh requests for the viewport should happen for all value changes **/
+		SLATE_ARGUMENT(bool, PreventThrottling)
+	}; // SLATE_END_ARGS()
+	
 
 	/**
 	 * Construct this widget
@@ -283,8 +348,7 @@ public:
 		[
 			HorizontalBox
 		];
-
-
+		
 		VectorAttribute = InArgs._Vector;
 		OnVectorValueChanged = InArgs._OnVectorChanged;
 		OnVectorValueCommitted = InArgs._OnVectorCommitted;
@@ -375,21 +439,34 @@ public:
 			});
 		}
 
+		using ComponentConstructorFn = void (ThisClass::*)(const FArguments&, TSharedRef<SHorizontalBox>);
+		TStaticArray<ComponentConstructorFn, NumberOfComponents> ComponentConstructors;
+		
 		if constexpr (NumberOfComponents >= 1)
 		{
-			ConstructX(InArgs, HorizontalBox);
+			ComponentConstructors[0] = ComponentConstructorFn(&ThisClass::ConstructX);
 		}
 		if constexpr (NumberOfComponents >= 2)
 		{
-			ConstructY(InArgs, HorizontalBox);
+			ComponentConstructors[1] = ComponentConstructorFn(&ThisClass::ConstructY);
 		}
 		if constexpr (NumberOfComponents >= 3)
 		{
-			ConstructZ(InArgs, HorizontalBox);
+			ComponentConstructors[2] = ComponentConstructorFn(&ThisClass::ConstructZ);
 		}
 		if constexpr (NumberOfComponents >= 4)
 		{
-			ConstructW(InArgs, HorizontalBox);
+			ComponentConstructors[3] = ComponentConstructorFn(&ThisClass::ConstructW);
+		}
+
+		// Call the widget construction functions in swizzle order
+		for (int32 ComponentIndex = 0; ComponentIndex < NumberOfComponents; ++ComponentIndex)
+		{
+			int32 ConstructorIndex = InArgs._Swizzle[ComponentIndex];
+			if (ensureMsgf(ConstructorIndex < NumberOfComponents, TEXT("Invalid swizzle index (%d >= %d)"), ConstructorIndex, NumberOfComponents))
+			{
+				(this->*ComponentConstructors[ConstructorIndex])(InArgs, HorizontalBox);
+			}
 		}
 	}
 
@@ -399,8 +476,8 @@ private:
 	 */
 	void ConstructComponent(int32 ComponentIndex,
 		const FArguments& InArgs,
-		const FLinearColor& LabelColor,
-		const FText& TooltipText,
+		const TAttribute<FLinearColor>& LabelColor,
+		const TAttribute<FText>& ComponentDisplayName,
 		TSharedRef<SHorizontalBox>& HorizontalBox,
 		const TAttribute<TOptional<NumericType>>& Component,
 		const FOnNumericValueChanged& OnComponentChanged,
@@ -414,8 +491,15 @@ private:
 		TSharedRef<SWidget> LabelWidget = SNullWidget::NullWidget;
 		if (InArgs._bColorAxisLabels)
 		{
-			LabelWidget = SNumericEntryBox<NumericType>::BuildNarrowColorLabel(LabelColor);
+			LabelWidget = SNumericEntryBox<NumericType>::BuildNarrowColorLabel(LabelColor.Get());
 		}
+
+		TStringBuilder<32> ToolTipTextFormatString;
+		if (ComponentDisplayName.IsSet())
+		{			
+			ToolTipTextFormatString.Append(FText::Format(NSLOCTEXT("SVectorInputBox", "ToolTipTextFormatDisplayName", "{0}: "), ComponentDisplayName.Get()).ToString());
+		}
+		ToolTipTextFormatString.Append(TEXT("{0}"));
 
 		TAttribute<TOptional<NumericType>> Value = CreatePerComponentGetter(ComponentIndex, Component, VectorAttribute);
 
@@ -432,14 +516,7 @@ private:
 			.Value(Value)
 			.OnValueChanged(CreatePerComponentChanged(ComponentIndex, OnComponentChanged, InArgs._ConstrainVector))
 			.OnValueCommitted(CreatePerComponentCommitted(ComponentIndex, OnComponentCommitted, InArgs._ConstrainVector))
-			.ToolTipText(MakeAttributeLambda([Value, TooltipText]
-			{
-				if (Value.Get().IsSet())
-				{
-					return FText::Format(TooltipText, Value.Get().GetValue());
-				}
-				return NSLOCTEXT("SVectorInputBox", "MultipleValues", "Multiple Values");
-			}))
+			.ToolTipTextFormat(TAttribute<TOptional<FTextFormat>>(FText::FromString(ToolTipTextFormatString.ToString())))
 			.UndeterminedString(NSLOCTEXT("SVectorInputBox", "MultipleValues", "Multiple Values"))
 			.ContextMenuExtender(OnContextMenuExtenderComponent)
 			.TypeInterface(InArgs._TypeInterface)
@@ -461,6 +538,7 @@ private:
 			.TogglePadding(InArgs._TogglePadding)
 			.ToggleChecked(ToggleChecked)
 			.OnToggleChanged(OnToggleChanged)
+			.PreventThrottling(InArgs._PreventThrottling)
 		];
 	}
 
@@ -471,8 +549,8 @@ private:
 	{
 		ConstructComponent(0,
 			InArgs,
-			SNumericEntryBox<NumericType>::RedLabelBackgroundColor,
-			NSLOCTEXT("SVectorInputBox", "X_ToolTip", "X: {0}"),
+			InArgs._XColor,
+			InArgs._XDisplayName,
 			HorizontalBox,
 			InArgs._X,
 			InArgs._OnXChanged,
@@ -492,8 +570,8 @@ private:
 	{
 		ConstructComponent(1,
 			InArgs,
-			SNumericEntryBox<NumericType>::GreenLabelBackgroundColor,
-			NSLOCTEXT("SVectorInputBox", "Y_ToolTip", "Y: {0}"),
+			InArgs._YColor,
+			InArgs._YDisplayName,
 			HorizontalBox,
 			InArgs._Y,
 			InArgs._OnYChanged,
@@ -513,8 +591,8 @@ private:
 	{
 		ConstructComponent(2,
 			InArgs,
-			SNumericEntryBox<NumericType>::BlueLabelBackgroundColor,
-			NSLOCTEXT("SVectorInputBox", "Z_ToolTip", "Z: {0}"),
+			InArgs._ZColor,
+			InArgs._ZDisplayName,
 			HorizontalBox,
 			InArgs._Z,
 			InArgs._OnZChanged,
@@ -534,8 +612,8 @@ private:
 	{
 		ConstructComponent(3,
 			InArgs,
-			SNumericEntryBox<NumericType>::LilacLabelBackgroundColor,
-			NSLOCTEXT("SVectorInputBox", "W_ToolTip", "W: {0}"),
+			InArgs._WColor,
+			InArgs._WDisplayName,
 			HorizontalBox,
 			InArgs._W,
 			InArgs._OnWChanged,

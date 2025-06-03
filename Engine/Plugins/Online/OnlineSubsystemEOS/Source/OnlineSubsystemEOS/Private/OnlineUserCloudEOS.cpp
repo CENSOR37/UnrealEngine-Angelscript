@@ -244,7 +244,7 @@ void FOnlineUserCloudEOS::EnumerateUserFiles(const FUniqueNetId& UserId)
 		}
 		else
 		{
-			UE_LOG_ONLINE_CLOUD(Warning, TEXT("[FOnlineUserCloudEOS::EnumerateUserFiles] UniqueNetId not found for EOS_ProductUserId %s"), Data->LocalUserId);
+			UE_LOG_ONLINE_CLOUD(Warning, TEXT("[FOnlineUserCloudEOS::EnumerateUserFiles] UniqueNetId not found for EOS_ProductUserId %d"), Data->LocalUserId);
 		}
 
 		TriggerOnEnumerateUserFilesCompleteDelegates(bWasSuccessful, *UniqueNetIdPtr);
@@ -424,8 +424,8 @@ bool FOnlineUserCloudEOS::ReadUserFile(const FUniqueNetId& UserId, const FString
 	const FUniqueNetIdEOS& UserEOSId = FUniqueNetIdEOS::Cast(UserId);
 
 	EOS_PlayerDataStorage_ReadFileOptions ReadFileOptions = {};
-	ReadFileOptions.ApiVersion = 1;
-	UE_EOS_CHECK_API_MISMATCH(EOS_PLAYERDATASTORAGE_READFILEOPTIONS_API_LATEST, 1);
+	ReadFileOptions.ApiVersion = 2;
+	UE_EOS_CHECK_API_MISMATCH(EOS_PLAYERDATASTORAGE_READFILEOPTIONS_API_LATEST, 2);
 	ReadFileOptions.LocalUserId = UserEOSId.GetProductUserId();
 	ReadFileOptions.Filename = FileNameUtf8.Get();
 	ReadFileOptions.ReadChunkLengthBytes = (uint32_t)ReadChunkSize;
@@ -604,8 +604,8 @@ bool FOnlineUserCloudEOS::WriteUserFile(const FUniqueNetId& UserId, const FStrin
 	const FUniqueNetIdEOS& UserEOSId = FUniqueNetIdEOS::Cast(UserId);
 
 	EOS_PlayerDataStorage_WriteFileOptions WriteFileOptions = {};
-	WriteFileOptions.ApiVersion = 1;
-	UE_EOS_CHECK_API_MISMATCH(EOS_PLAYERDATASTORAGE_WRITEFILEOPTIONS_API_LATEST, 1);
+	WriteFileOptions.ApiVersion = 2;
+	UE_EOS_CHECK_API_MISMATCH(EOS_PLAYERDATASTORAGE_WRITEFILEOPTIONS_API_LATEST, 2);
 	WriteFileOptions.LocalUserId = UserEOSId.GetProductUserId();
 	WriteFileOptions.Filename = FileNameUtf8.Get();
 	WriteFileOptions.ChunkLengthBytes = (uint32_t)ReadChunkSize;

@@ -3,12 +3,16 @@
 #pragma once
 
 #include "AnalysisCache.h"
-#include "TraceServices/Model/AnalysisSession.h"
-#include "TraceServices/AnalysisService.h"
 #include "Containers/HashTable.h"
 #include "Common/SlabAllocator.h"
 #include "Common/StringStore.h"
+
+// TraceAnalysis
 #include "Trace/Analysis.h"
+
+// TraceServices
+#include "TraceServices/Model/AnalysisSession.h"
+#include "TraceServices/AnalysisService.h"
 
 namespace TraceServices
 {
@@ -60,6 +64,7 @@ public:
 	virtual TArray<FAnalysisMessage> DrainPendingMessages() override;
 
 	virtual ILinearAllocator& GetLinearAllocator() override { return Allocator; }
+	virtual IStringStore& GetStringStore() override { return StringStore; }
 	virtual const TCHAR* StoreString(const TCHAR* String) override { return StringStore.Store(String); }
 	virtual const TCHAR* StoreString(const FStringView& String) override { return StringStore.Store(String); }
 
@@ -75,6 +80,7 @@ public:
 	virtual void WriteAccessCheck() override { return Lock.WriteAccessCheck(); }
 
 	virtual void AddAnalyzer(UE::Trace::IAnalyzer* Analyzer) override;
+	virtual void AddAnalyzer(TSharedRef<UE::Trace::IAnalyzer> Analyzer) override;
 	virtual void AddProvider(const FName& Name, TSharedPtr<IProvider> Provider, TSharedPtr<IEditableProvider> EditableProvider = nullptr) override;
 
 	const TArray<UE::Trace::IAnalyzer*> ReadAnalyzers() { return Analyzers; }

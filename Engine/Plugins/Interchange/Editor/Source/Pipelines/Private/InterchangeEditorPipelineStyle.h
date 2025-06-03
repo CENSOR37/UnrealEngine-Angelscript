@@ -47,11 +47,6 @@ public:
 		FSlateImageBrush* TranslatorSettingsBrush16 = new FSlateImageBrush(RootToContentDir(TEXT("Resources/Interchange_TranslatorSettings_16"), TEXT(".png")), Icon16x16);
 		Set("PipelineConfigurationIcon.TranslatorSettings", TranslatorSettingsBrush16);
 
-
-		//InterchangeAssetCard icons
-		FSlateImageBrush* AlertSolidWarningBrush20 = new FSlateImageBrush(RootToContentDir(TEXT("Old/Tiles/Outer/alertSolid"), TEXT(".png")), Icon20x20, FStyleColors::Warning);
-		Set("InterchangeAssetCardIcon.Warning", AlertSolidWarningBrush20);
-
 		FSlateImageBrush* SidePanelRightBrush20 = new FSlateImageBrush(RootToContentDir(TEXT("Resources/SidePanelRight"), TEXT(".png")), Icon20x20);
 		Set("PipelineConfigurationIcon.SidePanelRight", SidePanelRightBrush20);
 

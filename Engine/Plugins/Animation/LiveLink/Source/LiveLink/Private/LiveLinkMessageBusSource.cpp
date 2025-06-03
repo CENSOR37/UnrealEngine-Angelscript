@@ -2,8 +2,11 @@
 
 #include "LiveLinkMessageBusSource.h"
 
+#include "ClientNetworkStatisticsModel.h"
 #include "ILiveLinkClient.h"
 #include "ILiveLinkModule.h"
+#include "INetworkMessagingExtension.h"
+#include "LiveLinkCompression.h"
 #include "LiveLinkHeartbeatEmitter.h"
 #include "LiveLinkLog.h"
 #if WITH_LIVELINK_DISCOVERY_MANAGER_THREAD
@@ -17,6 +20,21 @@
 
 #include "MessageEndpointBuilder.h"
 #include "Misc/App.h"
+#include "Roles/LiveLinkAnimationTypes.h"
+
+
+int32 GLiveLinkMessageBusSourceReconnectAfterTimeout = 1;
+static FAutoConsoleVariableRef CVarLiveLinkMessageBusSourceReconnectAfterTimeout(
+	TEXT("LiveLink.MessageBus.Source.ReconnectAfterTimeout"),
+	GLiveLinkMessageBusSourceReconnectAfterTimeout,
+	TEXT("When enabled, when the connection times out, it will try to re-connect instead of removing the source."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarLiveLinkSupportCompressPayloads(
+	TEXT("LiveLink.SupportCompressPayloads"), 1,
+	TEXT("Whether to add the annotation indicating that we support compressed animation data. Can be set to 0 to simulate that compressed payloads are not supported."),
+	ECVF_RenderThreadSafe);
+
 
 FText FLiveLinkMessageBusSource::ValidSourceStatus()
 {
@@ -36,10 +54,13 @@ FText FLiveLinkMessageBusSource::TimeoutSourceStatus()
 FLiveLinkMessageBusSource::FLiveLinkMessageBusSource(const FText& InSourceType, const FText& InSourceMachineName, const FMessageAddress& InConnectionAddress, double InMachineTimeOffset)
 	: ConnectionAddress(InConnectionAddress)
 	, bIsValid(false)
+	, Client(nullptr)
 	, SourceType(InSourceType)
 	, SourceMachineName(InSourceMachineName)
 	, ConnectionLastActive(0.0)
 	, MachineTimeOffset(InMachineTimeOffset)
+	, bDiscovering(false)
+	, bInitialized(false )
 {}
 
 void FLiveLinkMessageBusSource::InitializeSettings(ULiveLinkSourceSettings* Settings)
@@ -50,7 +71,78 @@ void FLiveLinkMessageBusSource::ReceiveClient(ILiveLinkClient* InClient, FGuid I
 {
 	Client = InClient;
 	SourceGuid = InSourceGuid;
-	bIsValid = true;
+
+	Initialize();
+}
+
+void FLiveLinkMessageBusSource::Update()
+{
+	if (!ConnectionAddress.IsValid())
+	{
+#if WITH_LIVELINK_DISCOVERY_MANAGER_THREAD
+		StartDiscovering();
+
+		FLiveLinkMessageBusDiscoveryManager& DiscoveryManager = ILiveLinkModule::Get().GetMessageBusDiscoveryManager();
+		for (const FProviderPollResultPtr& Result : DiscoveryManager.GetDiscoveryResults())
+		{
+			if (Client->GetSourceType(SourceGuid).ToString() == Result->Name)
+			{
+				ConnectionAddress = Result->Address;
+				SourceMachineName = FText::FromString(Result->MachineName);
+				MachineTimeOffset = Result->MachineTimeOffset;
+				StopDiscovering();
+				SendConnectMessage();
+				UpdateConnectionLastActive();
+				break;
+			}
+		}
+#endif
+	}
+	else
+	{
+		const double HeartbeatTimeout = GetDefault<ULiveLinkSettings>()->GetMessageBusHeartbeatTimeout();
+		const double CurrentTime = FApp::GetCurrentTime();
+
+		float BytesLastSecond = 0.f;
+		if (TOptional<FMessageTransportStatistics> Statistics = UE::LiveLinkHub::FClientNetworkStatisticsModel::GetLatestNetworkStatistics(ConnectionAddress))
+		{
+			BytesLastSecond = Statistics->TotalBytesReceived - AccumulatedBytes;
+			AccumulatedBytes = Statistics->TotalBytesReceived;
+		}
+
+		if (CurrentTime - LastThroughputUpdate > 1.0)
+		{
+			LastThroughputUpdate = CurrentTime;
+			CachedThroughput = BytesLastSecond / 1'000;
+		}
+
+		bIsValid = CurrentTime - ConnectionLastActive < HeartbeatTimeout;
+		if (!bIsValid)
+		{
+			const double DeadSourceTimeout = GetDeadSourceTimeout();
+			if (CurrentTime - ConnectionLastActive > DeadSourceTimeout)
+			{
+				RequestSourceShutdown();
+
+				if (GLiveLinkMessageBusSourceReconnectAfterTimeout)
+				{
+					Initialize();
+				}
+				else
+				{
+					Client->RemoveSource(SourceGuid);
+				}
+			}
+		}
+	}
+}
+
+void FLiveLinkMessageBusSource::Initialize()
+{
+	if (bInitialized)
+	{
+		return;
+	}
 
 	for (const TSubclassOf<ULiveLinkRole>& RoleClass : FLiveLinkRoleTrait::GetRoles())
 	{
@@ -65,54 +157,13 @@ void FLiveLinkMessageBusSource::ReceiveClient(ILiveLinkClient* InClient, FGuid I
 	}
 	else
 	{
-#if WITH_LIVELINK_DISCOVERY_MANAGER_THREAD
-		ILiveLinkModule::Get().GetMessageBusDiscoveryManager().AddDiscoveryMessageRequest();
-#endif
+		StartDiscovering();
 		bIsValid = false;
 	}
 
 	UpdateConnectionLastActive();
-}
 
-void FLiveLinkMessageBusSource::Update()
-{
-	if (!ConnectionAddress.IsValid())
-	{
-#if WITH_LIVELINK_DISCOVERY_MANAGER_THREAD
-		FLiveLinkMessageBusDiscoveryManager& DiscoveryManager = ILiveLinkModule::Get().GetMessageBusDiscoveryManager();
-		for (const FProviderPollResultPtr& Result : DiscoveryManager.GetDiscoveryResults())
-		{
-			if (Client->GetSourceType(SourceGuid).ToString() == Result->Name)
-			{
-				ConnectionAddress = Result->Address;
-				SourceMachineName = FText::FromString(Result->MachineName);
-				MachineTimeOffset = Result->MachineTimeOffset;
-				DiscoveryManager.RemoveDiscoveryMessageRequest();
-				SendConnectMessage();
-				UpdateConnectionLastActive();
-				break;
-			}
-		}
-#endif
-	}
-	else
-	{
-		const double HeartbeatTimeout = GetDefault<ULiveLinkSettings>()->GetMessageBusHeartbeatTimeout();
-		const double CurrentTime = FApp::GetCurrentTime();
-
-		bIsValid = CurrentTime - ConnectionLastActive < HeartbeatTimeout;
-		if (!bIsValid)
-		{
-			const double DeadSourceTimeout = GetDeadSourceTimeout();
-			if (CurrentTime - ConnectionLastActive > DeadSourceTimeout)
-			{
-				if (RequestSourceShutdown())
-				{
-					Client->RemoveSource(SourceGuid);
-				}
-			}
-		}
-	}
+	bInitialized = true;
 }
 
 void FLiveLinkMessageBusSource::InternalHandleMessage(const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
@@ -120,6 +171,11 @@ void FLiveLinkMessageBusSource::InternalHandleMessage(const TSharedRef<IMessageC
 	UpdateConnectionLastActive();
 
 	if (!Context->IsValid())
+	{
+		return;
+	}
+
+	if (bIsShuttingDown)
 	{
 		return;
 	}
@@ -132,7 +188,9 @@ void FLiveLinkMessageBusSource::InternalHandleMessage(const TSharedRef<IMessageC
 
 	const bool bIsStaticData = MessageTypeInfo->IsChildOf(FLiveLinkBaseStaticData::StaticStruct());
 	const bool bIsFrameData = MessageTypeInfo->IsChildOf(FLiveLinkBaseFrameData::StaticStruct());
-	if (!bIsStaticData && !bIsFrameData)
+	const bool bIsSerializedData = MessageTypeInfo->IsChildOf(FLiveLinkSerializedFrameData::StaticStruct());
+
+	if (!bIsStaticData && !bIsFrameData && !bIsSerializedData)
 	{
 		return;
 	}
@@ -229,6 +287,12 @@ FText FLiveLinkMessageBusSource::GetSourceStatus() const
 	return TimeoutSourceStatus();
 }
 
+FText FLiveLinkMessageBusSource::GetSourceToolTip() const
+{
+	const FString TemplateString = FString::Printf(TEXT("Throughput: %.1f KB/s"), CachedThroughput);
+	return FText::FromString(TemplateString);
+}
+
 TSubclassOf<ULiveLinkSourceSettings> FLiveLinkMessageBusSource::GetSettingsClass() const
 {
 	return ULiveLinkMessageBusSourceSettings::StaticClass();
@@ -265,12 +329,45 @@ void FLiveLinkMessageBusSource::InitializeAndPushFrameData_AnyThread(FName Subje
 																	 const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context,
 																	 UScriptStruct* MessageTypeInfo)
 {
-	check(MessageTypeInfo->IsChildOf(FLiveLinkBaseFrameData::StaticStruct()));
+	FLiveLinkFrameDataStruct DataStruct;
 
-	FLiveLinkFrameDataStruct DataStruct(MessageTypeInfo);
-	const FLiveLinkBaseFrameData* Message = reinterpret_cast<const FLiveLinkBaseFrameData*>(Context->GetMessage());
-	DataStruct.InitializeWith(MessageTypeInfo, Message);
-	DataStruct.GetBaseData()->WorldTime = Message->WorldTime.GetOffsettedTime();
+	if (MessageTypeInfo && MessageTypeInfo->IsChildOf(FLiveLinkSerializedFrameData::StaticStruct()))
+	{
+		// Extract the message from the compressed serialized data.
+		const FLiveLinkSerializedFrameData* SerializedMessage = reinterpret_cast<const FLiveLinkSerializedFrameData*>(Context->GetMessage());
+		FStructOnScope Payload;
+		SerializedMessage->GetPayload(Payload);
+
+		// Special case: We want to send anim data.
+		if (Payload.GetStruct() == FLiveLinkFloatAnimationFrameData::StaticStruct())
+		{
+			const FLiveLinkFloatAnimationFrameData* FloatAnimData = reinterpret_cast<const FLiveLinkFloatAnimationFrameData*>(Payload.GetStructMemory());
+			FLiveLinkAnimationFrameData DoubleFrameData = FLiveLinkFloatAnimationFrameData::ToAnimData(*FloatAnimData);
+
+			DataStruct.InitializeWith(FLiveLinkAnimationFrameData::StaticStruct(), &DoubleFrameData);
+			DataStruct.GetBaseData()->WorldTime = DoubleFrameData.WorldTime.GetOffsettedTime();
+		}
+		else
+		{
+			check(Payload.GetStruct()->IsChildOf<FLiveLinkBaseFrameData>());
+
+			const FLiveLinkBaseFrameData* Message = reinterpret_cast<const FLiveLinkBaseFrameData*>(Payload.GetStructMemory());
+			DataStruct.InitializeWith((UScriptStruct*)Payload.GetStruct(), Message);
+			DataStruct.GetBaseData()->WorldTime = Message->WorldTime.GetOffsettedTime();
+		}
+	}
+	else if (MessageTypeInfo && MessageTypeInfo->IsChildOf(FLiveLinkBaseFrameData::StaticStruct()))
+	{
+		const FLiveLinkBaseFrameData* Message = reinterpret_cast<const FLiveLinkBaseFrameData*>(Context->GetMessage());
+		DataStruct.InitializeWith(MessageTypeInfo, Message);
+		DataStruct.GetBaseData()->WorldTime = Message->WorldTime.GetOffsettedTime();
+	}
+	else
+	{
+		static const FName NAME_InvalidFrameData = "LiveLinkMessageBusSource_InvalidFrameData";
+		FLiveLinkLog::ErrorOnce(NAME_InvalidFrameData, SubjectKey, TEXT("Invalid frame data was provided for '%s' with connection '%s'"), *SubjectName.ToString(), *GetSourceMachineName().ToString());
+	}
+
 	PushClientSubjectFrameData_AnyThread(SubjectKey, MoveTemp(DataStruct));
 }
 
@@ -315,24 +412,53 @@ FORCEINLINE void FLiveLinkMessageBusSource::UpdateConnectionLastActive()
 	ConnectionLastActive = FPlatformTime::Seconds();
 }
 
+void FLiveLinkMessageBusSource::StartDiscovering()
+{
+#if WITH_LIVELINK_DISCOVERY_MANAGER_THREAD
+	if (bDiscovering)
+	{
+		return;
+	}
+
+	FLiveLinkMessageBusDiscoveryManager& DiscoveryManager = ILiveLinkModule::Get().GetMessageBusDiscoveryManager();
+	DiscoveryManager.AddDiscoveryMessageRequest();
+#endif
+}
+
+void FLiveLinkMessageBusSource::StopDiscovering()
+{
+#if WITH_LIVELINK_DISCOVERY_MANAGER_THREAD
+	if (!bDiscovering)
+	{
+		return;
+	}
+
+	FLiveLinkMessageBusDiscoveryManager& DiscoveryManager = ILiveLinkModule::Get().GetMessageBusDiscoveryManager();
+	DiscoveryManager.RemoveDiscoveryMessageRequest();
+#endif
+}
+
 void FLiveLinkMessageBusSource::SendConnectMessage()
 {
 	FLiveLinkConnectMessage* ConnectMessage = FMessageEndpoint::MakeMessage<FLiveLinkConnectMessage>();
 	ConnectMessage->LiveLinkVersion = ILiveLinkClient::LIVELINK_VERSION;
-	SendMessage(ConnectMessage);
+
+	TMap<FName, FString> Annotations;
+	AddAnnotations(Annotations);
+	SendMessage(ConnectMessage, Annotations);
 	StartHeartbeatEmitter();
 	bIsValid = true;
+	bIsShuttingDown = false;
 }
 
 bool FLiveLinkMessageBusSource::RequestSourceShutdown()
 {
-#if WITH_LIVELINK_DISCOVERY_MANAGER_THREAD
-	FLiveLinkMessageBusDiscoveryManager& DiscoveryManager = ILiveLinkModule::Get().GetMessageBusDiscoveryManager();
-	if (DiscoveryManager.IsRunning() && !ConnectionAddress.IsValid())
+	if (!bInitialized)
 	{
-		DiscoveryManager.RemoveDiscoveryMessageRequest();
+		return true;
 	}
-#endif
+
+	StopDiscovering();
 
 	FLiveLinkHeartbeatEmitter& HeartbeatEmitter = ILiveLinkModule::Get().GetHeartbeatEmitter();
 	HeartbeatEmitter.StopHeartbeat(ConnectionAddress, MessageEndpoint);
@@ -343,6 +469,12 @@ bool FLiveLinkMessageBusSource::RequestSourceShutdown()
 		MessageEndpoint->Disable();
 	}
 	MessageEndpoint.Reset();
+	ConnectionAddress.Invalidate();
+
+	RoleInstances.Empty();
+
+	bInitialized = false;
+	bIsShuttingDown = true;
 
 	return true;
 }
@@ -357,8 +489,6 @@ void FLiveLinkMessageBusSource::InitializeMessageEndpoint(FMessageEndpointBuilde
 {
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	MessageEndpoint = EndpointBuilder
-	.Handling<FLiveLinkSubjectDataMessage>(this, &FLiveLinkMessageBusSource::HandleSubjectData)
-	.Handling<FLiveLinkSubjectFrameMessage>(this, &FLiveLinkMessageBusSource::HandleSubjectFrame)
 	.Handling<FLiveLinkHeartbeatMessage>(this, &FLiveLinkMessageBusSource::HandleHeartbeat)
 	.Handling<FLiveLinkClearSubject>(this, &FLiveLinkMessageBusSource::HandleClearSubject)
 	.ReceivingOnAnyThread()
@@ -366,25 +496,12 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-void FLiveLinkMessageBusSource::HandleSubjectData(const FLiveLinkSubjectDataMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
+void FLiveLinkMessageBusSource::AddAnnotations(TMap<FName, FString>& InOutAnnotations) const
 {
-	UpdateConnectionLastActive();
-
-	Client->PushSubjectSkeleton(SourceGuid, Message.SubjectName, Message.RefSkeleton);
+	if (CVarLiveLinkSupportCompressPayloads.GetValueOnAnyThread())
+	{
+		// The presence of this flag in the annotation will inform our provider that we support receiving compressed animation.
+		InOutAnnotations.Add({ FLiveLinkMessageAnnotation::CompressedPayloadSupport, TEXT("") });
+	}
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-void FLiveLinkMessageBusSource::HandleSubjectFrame(const FLiveLinkSubjectFrameMessage& Message, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context)
-{
-	UpdateConnectionLastActive();
-
-	FLiveLinkFrameData FrameData;
-	FrameData.Transforms = Message.Transforms;
-	FrameData.CurveElements = Message.Curves;
-	FrameData.MetaData = Message.MetaData;
-	FrameData.WorldTime = FLiveLinkWorldTime(Message.Time);
-	Client->PushSubjectData(SourceGuid, Message.SubjectName, FrameData);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS

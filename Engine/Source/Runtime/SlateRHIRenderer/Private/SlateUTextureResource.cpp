@@ -1,15 +1,25 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SlateUTextureResource.h"
+
+#include "RenderUtils.h"
 #include "SlateRHIRendererSettings.h"
 
 FSlateBaseUTextureResource::FSlateBaseUTextureResource(UTexture* InTexture)
 	: TextureObject(InTexture)
 	, CachedSlatePostBuffers(ESlatePostRT::None)
+	, CachedIsVirtualTexture(false)
 {
 #if SLATE_CHECK_UOBJECT_RENDER_RESOURCES
 	ObjectWeakPtr = InTexture;
 	UpdateDebugName();
+#endif
+
+#if WITH_EDITOR
+	// Use a looser condition when in editor because the texture may still be compiling which would return false for IsCurrentlyVirtualTextured()
+	CachedIsVirtualTexture = TextureObject != nullptr && TextureObject->VirtualTextureStreaming && UseVirtualTexturing(GMaxRHIShaderPlatform);
+#else
+	CachedIsVirtualTexture = TextureObject != nullptr && TextureObject->IsCurrentlyVirtualTextured();
 #endif
 }
 
@@ -37,6 +47,11 @@ ESlatePostRT FSlateBaseUTextureResource::GetUsedSlatePostBuffers() const
 	return CachedSlatePostBuffers;
 }
 
+bool FSlateBaseUTextureResource::RequiresVirtualTextureFeedback() const
+{
+	return CachedIsVirtualTexture;
+}
+
 #if SLATE_CHECK_UOBJECT_RENDER_RESOURCES
 void FSlateBaseUTextureResource::UpdateDebugName()
 {
@@ -62,7 +77,7 @@ void FSlateBaseUTextureResource::CheckForStaleResources() const
 		{
 			if (GSlateCheckUObjectRenderResourcesShouldLogFatal)
 			{
-				UE_LOG(LogSlate, Fatal, TEXT("%s"), TEXT("Texture %s has become invalid. This means the resource was garbage collected while slate was using it"), *DebugName.ToString());
+				UE_LOG(LogSlate, Fatal, TEXT("Texture %s has become invalid. This means the resource was garbage collected while slate was using it"), *DebugName.ToString());
 			}
 			else
 			{

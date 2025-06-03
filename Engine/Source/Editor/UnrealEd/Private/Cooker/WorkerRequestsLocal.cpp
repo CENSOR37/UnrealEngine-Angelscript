@@ -117,7 +117,7 @@ void FWorkerRequestsLocal::OnRemoveSessionPlatform(const ITargetPlatform* Target
 	ExternalRequests.OnRemoveSessionPlatform(TargetPlatform);
 }
 
-void FWorkerRequestsLocal::ReportDemoteToIdle(UE::Cook::FPackageData& PackageData, ESuppressCookReason Reason)
+void FWorkerRequestsLocal::ReportDemotion(UE::Cook::FPackageData& PackageData, ESuppressCookReason Reason)
 {
 }
 
@@ -137,9 +137,9 @@ void FWorkerRequestsLocal::GetBeginCookConfigSettings(UCookOnTheFlyServer& COTFS
 	Settings.LoadLocal(BeginContext);
 }
 
-void FWorkerRequestsLocal::GetBeginCookIterativeFlags(UCookOnTheFlyServer& COTFS, FBeginCookContext& BeginContext)
+void FWorkerRequestsLocal::GetBeginCookIncrementalFlags(UCookOnTheFlyServer& COTFS, FBeginCookContext& BeginContext)
 {
-	BeginContext.COTFS.LoadBeginCookIterativeFlagsLocal(BeginContext);
+	BeginContext.COTFS.LoadBeginCookIncrementalFlagsLocal(BeginContext);
 }
 
 ECookMode::Type FWorkerRequestsLocal::GetDirectorCookMode(UCookOnTheFlyServer& COTFS)

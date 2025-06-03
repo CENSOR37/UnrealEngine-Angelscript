@@ -13,6 +13,7 @@ StaticMeshUpdate.cpp: Helpers to stream in and out static mesh LODs.
 #include "Streaming/RenderAssetUpdate.inl"
 #include "ContentStreaming.h"
 #include "RHIResourceReplace.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
 
 int32 GStreamingMaxReferenceChecks = 2;
 static FAutoConsoleVariableRef CVarStreamingMaxReferenceChecksBeforeStreamOut(
@@ -99,17 +100,9 @@ void FStaticMeshStreamIn::FIntermediateRayTracingGeometry::CreateFromCPUData(FRH
 
 	if (RayTracingGeometry.RawData.Num())
 	{
+		check(!RayTracing::ShouldForceRuntimeBLAS());
 		check(Initializer.OfflineData == nullptr);
 		Initializer.OfflineData = &RayTracingGeometry.RawData;
-	}
-
-	static const auto CVarDebugForceRuntimeBLAS = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Raytracing.DebugForceRuntimeBLAS"));
-	const bool bDebugForceRuntimeBLAS = (!CVarDebugForceRuntimeBLAS) || (CVarDebugForceRuntimeBLAS->GetValueOnAnyThread() != 0);
-
-	if (bDebugForceRuntimeBLAS && Initializer.OfflineData != nullptr)
-	{
-		Initializer.OfflineData->Discard();
-		Initializer.OfflineData = nullptr;
 	}
 
 	RayTracingGeometryRHI = RHICmdList.CreateRayTracingGeometry(Initializer);
@@ -437,6 +430,8 @@ void FStaticMeshStreamIn_IO::SetIORequest(const FContext& Context)
 
 	if (Context.Mesh && Context.RenderData)
 	{
+		TRACE_IOSTORE_METADATA_SCOPE_TAG(*Context.Mesh->GetName());
+
 		const int32 BatchCount = CurrentFirstLODIdx - PendingFirstLODIdx;
 		FBulkDataBatchRequest::FScatterGatherBuilder Batch = FBulkDataBatchRequest::ScatterGather(BatchCount);
 		for (int32 Index = PendingFirstLODIdx; Index < CurrentFirstLODIdx; ++Index)

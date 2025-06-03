@@ -195,6 +195,8 @@ namespace HordeServer
 #pragma warning disable CA2000 // Dispose objects before losing scope
 			ILogger startupLogger = new SerilogLoggerFactory().CreateLogger(typeof(ServerApp).FullName ?? "ServerApp");
 #pragma warning restore CA2000 // Dispose objects before losing scope
+			
+			serverSettings.Validate(startupLogger);
 
 			try
 			{
@@ -235,7 +237,19 @@ namespace HordeServer
 		{
 			s_pluginCollection ??= CreatePluginCollection(new ConfigurationBuilder().Build(), NullLogger.Instance);
 		}
-
+		
+		/// <summary>
+		/// Creates a plugin collection by loading and configuring plugins from assemblies based on configuration settings.
+		///
+		/// The method performs the following steps:
+		/// 1. Loads plugin configurations from the "Horde.Plugins" configuration section
+		/// 2. Scans the application directory for DLL files matching the pattern "HordeServer.*.dll"
+		/// 3. Loads each matching assembly and searches for types decorated with <see cref="PluginAttribute"/>
+		/// 4. Enables plugins based on configuration settings and default values
+		/// 5. Validates that all plugins enabled in configuration are found
+		/// </summary>
+		/// <returns>An initialized <see cref="IPluginCollection"/> containing all successfully loaded and enabled plugins.</returns>
+		/// <exception cref="InvalidOperationException">Thrown when one or more plugins enabled in the configuration file cannot be found.</exception>
 		static IPluginCollection CreatePluginCollection(IConfiguration configuration, ILogger logger)
 		{
 			Dictionary<string, PluginServerConfig> pluginConfigs = new Dictionary<string, PluginServerConfig>(StringComparer.OrdinalIgnoreCase);
@@ -339,7 +353,9 @@ namespace HordeServer
 			KeyValuePair.Create("Horde:PerforceConnectionPoolSize", "Horde:Plugins:Build:PerforceConnectionPoolSize"),
 			KeyValuePair.Create("Horde:EnableConformTasks", "Horde:Plugins:Build:EnableConformTasks"),
 			KeyValuePair.Create("Horde:P4SwarmUrl", "Horde:Plugins:Build:P4SwarmUrl"),
-			KeyValuePair.Create("Horde:JiraUsername", "Horde:Plugins:Build:JiraUsername"),
+			KeyValuePair.Create("Horde:RobomergeUrl", "Horde:Plugins:Build:RobomergeUrl"),
+            KeyValuePair.Create("Horde:CommitsViewerUrl", "Horde:Plugins:Build:CommitsViewerUrl"),
+            KeyValuePair.Create("Horde:JiraUsername", "Horde:Plugins:Build:JiraUsername"),
 			KeyValuePair.Create("Horde:JiraApiToken", "Horde:Plugins:Build:JiraApiToken"),
 			KeyValuePair.Create("Horde:JiraUrl", "Horde:Plugins:Build:JiraUrl"),
 			KeyValuePair.Create("Horde:SharedDeviceCheckoutDays", "Horde:Plugins:Build:SharedDeviceCheckoutDays"),

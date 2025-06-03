@@ -5,16 +5,18 @@
 #include "Components/SplineComponent.h"
 #include "PaperTerrainSplineComponent.generated.h"
 
+#define UE_API PAPER2D_API
+
 //@TODO: Document
-UCLASS(BlueprintType, Experimental)
-class PAPER2D_API UPaperTerrainSplineComponent : public USplineComponent
+UCLASS(MinimalAPI, BlueprintType, Experimental)
+class UPaperTerrainSplineComponent : public USplineComponent
 {
 	GENERATED_UCLASS_BODY()
 
 public:
 	// UObject interface
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 	// End of UObject interface
 
@@ -23,8 +25,4 @@ public:
 	FSimpleDelegate OnSplineEdited;
 };
 
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "UObject/ObjectMacros.h"
-#endif
+#undef UE_API

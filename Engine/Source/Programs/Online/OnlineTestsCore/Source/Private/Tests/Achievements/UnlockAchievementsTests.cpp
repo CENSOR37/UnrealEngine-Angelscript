@@ -34,8 +34,6 @@ ACHIEVEMENTS_TEST_CASE("Unlock Achievements (Invalid User)", EG_ACHIEVEMENTS_UNL
 
 ACHIEVEMENTS_TEST_CASE("Unlock Achievements (Invalid State)", EG_ACHIEVEMENTS_UNLOCKACHIEVEMENTS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FTestPipeline& LoginPipeline = GetLoginPipeline({ AccountId });
@@ -104,8 +102,6 @@ ACHIEVEMENTS_TEST_CASE("Unlock Achievements (Not Found)", EG_ACHIEVEMENTS_UNLOCK
 
 ACHIEVEMENTS_TEST_CASE("Unlock Achievements (Already Unlocked)", EG_ACHIEVEMENTS_UNLOCKACHIEVEMENTS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FTestPipeline& LoginPipeline = GetLoginPipeline({ AccountId });
@@ -135,8 +131,6 @@ ACHIEVEMENTS_TEST_CASE("Unlock Achievements (Already Unlocked)", EG_ACHIEVEMENTS
 
 ACHIEVEMENTS_TEST_CASE("Unlock Achievements (Success)", EG_ACHIEVEMENTS_UNLOCKACHIEVEMENTS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FTestPipeline& LoginPipeline = GetLoginPipeline({ AccountId });
@@ -160,8 +154,6 @@ ACHIEVEMENTS_TEST_CASE("Unlock Achievements (Success)", EG_ACHIEVEMENTS_UNLOCKAC
 
 ACHIEVEMENTS_TEST_CASE("Unlock Title-Managed Achievements By Stats", EG_ACHIEVEMENTS_UNLOCKACHIEVEMENTS_TITLEMANAGED_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FTestPipeline& LoginPipeline = GetLoginPipeline({ AccountId });
@@ -179,18 +171,18 @@ ACHIEVEMENTS_TEST_CASE("Unlock Title-Managed Achievements By Stats", EG_ACHIEVEM
 
 	LoginPipeline
 		.EmplaceStep<FQueryAchievementDefinitionsHelper>(MoveTemp(QueryDefinitionsHelperParams))
-		.EmplaceAsyncLambda([&AccountId, &AchievementId, &AchievementProgress](FAsyncLambdaResult Promise, SubsystemType Services)
+		.EmplaceAsyncLambda([&AccountId, &AchievementId, &AchievementProgress](FAsyncLambdaResult Promise, const IOnlineServicesPtr& Services) 
 			{ 
 				CheckAchievementState_Fixture(Promise, Services, AccountId, AchievementId, AchievementProgress);
 			})
-		.EmplaceAsyncLambda([&AccountId, &StatNameKey, &StatValue](FAsyncLambdaResult Promise, SubsystemType Services)
+		.EmplaceAsyncLambda([&AccountId, &StatNameKey, &StatValue](FAsyncLambdaResult Promise, const IOnlineServicesPtr& Services) 
 			{
 				FUserStats UsersStats{ AccountId, {{ StatNameKey, StatValue }} };
 				TArray<FUserStats> UpdateUsersStats{ UsersStats };
 
 				UpdateStats_Fixture(Promise, Services, AccountId, UpdateUsersStats);
 			})
-		.EmplaceAsyncLambda([&AccountId, &AchievementId, &UpdatedAchievementProgress](FAsyncLambdaResult Promise, SubsystemType Services)
+		.EmplaceAsyncLambda([&AccountId, &AchievementId, &UpdatedAchievementProgress](const FAsyncLambdaResult& Promise, const IOnlineServicesPtr& Services) 
 			{ 
 				CheckAchievementState_Fixture(Promise, Services, AccountId, AchievementId, UpdatedAchievementProgress);
 			});
@@ -201,8 +193,6 @@ ACHIEVEMENTS_TEST_CASE("Unlock Title-Managed Achievements By Stats", EG_ACHIEVEM
 
 ACHIEVEMENTS_TEST_CASE("Unlock Title-Managed Achievements By Stats With Multiple Conditions", EG_ACHIEVEMENTS_UNLOCKACHIEVEMENTS_TITLEMANAGED_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FTestPipeline& LoginPipeline = GetLoginPipeline({ AccountId });
@@ -224,31 +214,31 @@ ACHIEVEMENTS_TEST_CASE("Unlock Title-Managed Achievements By Stats With Multiple
 
 	LoginPipeline
 		.EmplaceStep<FQueryAchievementDefinitionsHelper>(MoveTemp(QueryDefinitionsHelperParams))
-		.EmplaceAsyncLambda([&AccountId, &AchievementId, &AchievementProgress](FAsyncLambdaResult Promise, SubsystemType Services)
+		.EmplaceAsyncLambda([&AccountId, &AchievementId, &AchievementProgress](const FAsyncLambdaResult& Promise, const IOnlineServicesPtr& Services) 
 			{ 
 				CheckAchievementState_Fixture(Promise, Services, AccountId, AchievementId, AchievementProgress);
 			})
-		.EmplaceAsyncLambda([&AccountId, &FirstStatNameKey, &FirstStatValue, &SecondStatNameKey, &SecondStatValue](FAsyncLambdaResult Promise, SubsystemType Services)
+		.EmplaceAsyncLambda([&AccountId, &FirstStatNameKey, &FirstStatValue, &SecondStatNameKey, &SecondStatValue](const FAsyncLambdaResult& Promise, const IOnlineServicesPtr& Services) 
 			{
 				FUserStats UserStats{ AccountId, {{ FirstStatNameKey, FirstStatValue}, {SecondStatNameKey, SecondStatValue} } };
 				TArray<FUserStats> UpdateUsersStats{ UserStats }; //Partially meet conditions
 				UpdateStats_Fixture(Promise, Services, AccountId, UpdateUsersStats);
 			})
-		.EmplaceAsyncLambda([&AccountId, &AchievementId, &AchievementProgress](FAsyncLambdaResult Promise, SubsystemType Services)
+		.EmplaceAsyncLambda([&AccountId, &AchievementId, &AchievementProgress](const FAsyncLambdaResult& Promise, const IOnlineServicesPtr& Services) 
 			{
 				CheckAchievementState_Fixture(Promise, Services, AccountId, AchievementId, AchievementProgress);
 			})
-		.EmplaceAsyncLambda([&AccountId, &FirstStatNameKey, &ThirdStatValue, &SecondStatNameKey, &SecondStatValue](FAsyncLambdaResult Promise, SubsystemType Services)
+		.EmplaceAsyncLambda([&AccountId, &FirstStatNameKey, &ThirdStatValue, &SecondStatNameKey, &SecondStatValue]
+			(const FAsyncLambdaResult& Promise, const IOnlineServicesPtr& Services) 
 			{
 				FUserStats UpdatedUsersStats{ AccountId, {{ FirstStatNameKey, ThirdStatValue}, {SecondStatNameKey, SecondStatValue } } };
 				TArray<FUserStats> UpdateUsersStats{ UpdatedUsersStats}; //Meet all conditions
 				UpdateStats_Fixture(Promise, Services, AccountId, UpdateUsersStats);
 			})
-		.EmplaceAsyncLambda([&AccountId, &AchievementId, &UpdatedAchievementProgress](FAsyncLambdaResult Promise, SubsystemType Services)
+		.EmplaceAsyncLambda([&AccountId, &AchievementId, &UpdatedAchievementProgress](const FAsyncLambdaResult& Promise, const IOnlineServicesPtr& Services) 
 			{ 
 				CheckAchievementState_Fixture(Promise, Services, AccountId, AchievementId, UpdatedAchievementProgress);
 			});
 
 	RunToCompletion();
-	DestroyCurrentServiceModule();
 }

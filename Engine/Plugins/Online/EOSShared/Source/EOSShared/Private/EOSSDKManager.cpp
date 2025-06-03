@@ -150,73 +150,71 @@ namespace
 		}
 	}
 #endif // !NO_LOGGING
-
-#if EOSSDK_RUNTIME_LOAD_REQUIRED
-	static void* GetSdkDllHandle()
-	{
-		void* Result = nullptr;
-
-		const FString ProjectBinaryPath = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("Binaries"), FPlatformProcess::GetBinariesSubdirectory(), TEXT(EOSSDK_RUNTIME_LIBRARY_NAME)));
-		if (FPaths::FileExists(ProjectBinaryPath))
-		{
-			Result = FPlatformProcess::GetDllHandle(*ProjectBinaryPath);
-		}
-
-		if (!Result)
-		{
-			const FString EngineBinaryPath = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::EngineDir(), TEXT("Binaries"), FPlatformProcess::GetBinariesSubdirectory(), TEXT(EOSSDK_RUNTIME_LIBRARY_NAME)));
-			if (FPaths::FileExists(EngineBinaryPath))
-			{
-				Result = FPlatformProcess::GetDllHandle(*EngineBinaryPath);
-			}
-		}
-
-		if (!Result)
-		{
-			Result = FPlatformProcess::GetDllHandle(TEXT(EOSSDK_RUNTIME_LIBRARY_NAME));
-		}
-
-		if (!Result)
-		{
-			bool bDllLoadFailureIsFatal = false;
-			GConfig->GetBool(TEXT("EOSSDK"), TEXT("bDllLoadFailureIsFatal"), bDllLoadFailureIsFatal, GEngineIni);
-			if (bDllLoadFailureIsFatal)
-			{
-				FPlatformMisc::MessageBoxExt(
-					EAppMsgType::Ok,
-					*FText::Format(NSLOCTEXT("EOSShared", "DllLoadFail", "Failed to load {0}. Please verify your installation. Exiting..."), FText::FromString(TEXT(EOSSDK_RUNTIME_LIBRARY_NAME))).ToString(),
-					TEXT("Error")
-				);
-				UE_LOG(LogEOSSDK, Fatal, TEXT("Failed to load EOSSDK binary"));
-			}
-		}
-
-		return Result;
-	}
-#endif
 }
 
-
-// if the platform wants to preload the EOS runtime library, then use the auto registration system to kick off
-// the GetDllHandle call at a specified time. it is assumed that calling GetDllHandle here will not conflict
-// with the call in FEOSSDKManager::FEOSSDKManager, and will only speed it up, even if it's not complete before
-// the later one is called. if that's not the case, we will need an FEvent or similar to block the constructor
-// until this is complete
-#if EOSSDK_RUNTIME_LOAD_REQUIRED && defined(EOS_DLL_PRELOAD_PHASE)
-
-#include "Misc/DelayedAutoRegister.h"
-#include "Async/Async.h"
-
-static FDelayedAutoRegisterHelper GKickoffDll(EDelayedRegisterRunPhase::EOS_DLL_PRELOAD_PHASE, []
+#if EOSSDK_RUNTIME_LOAD_REQUIRED
+void FEOSSDKManager::LoadSDKHandle()
 {
-	Async(EAsyncExecution::Thread, []
-	{
-		LLM_SCOPE(ELLMTag::RealTimeCommunications);
-		SCOPED_BOOT_TIMING("Preloading EOS module");
-		GetSdkDllHandle();
-	});
-});
+	check(SDKHandle == nullptr);
 
+	auto AttemptLoadDll = [](const FString& BinaryPath) -> void*
+	{
+		UE_LOG(LogEOSShared, Verbose, TEXT("Attempting to load \"%s\""), *BinaryPath);
+		void* Result = FPlatformProcess::GetDllHandle(*BinaryPath);
+		UE_CLOG(Result, LogEOSShared, Log, TEXT("Loaded \"%s\""), *BinaryPath);
+		UE_CLOG(!Result, LogEOSShared, Verbose, TEXT("Failed to load \"%s\""), *BinaryPath);
+		return Result;
+	};
+
+#if !UE_BUILD_SHIPPING
+	FString CommandLineBinary;
+	if (FParse::Value(FCommandLine::Get(), TEXT("eossdkbinary="), CommandLineBinary))
+	{
+		SDKHandle = AttemptLoadDll(CommandLineBinary);
+	}
+	else
+#endif // !UE_BUILD_SHIPPING
+	{
+		const FString RuntimeLibraryName = OnRequestRuntimeLibraryName.IsBound()
+			? OnRequestRuntimeLibraryName.Execute()
+		: TEXT(EOSSDK_RUNTIME_LIBRARY_NAME);
+
+		const FString ProjectBinaryPath = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("Binaries"), FPlatformProcess::GetBinariesSubdirectory(), *RuntimeLibraryName));
+		if (FPaths::FileExists(ProjectBinaryPath))
+		{
+			SDKHandle = AttemptLoadDll(ProjectBinaryPath);
+		}
+
+		if (!SDKHandle)
+		{
+			const FString EngineBinaryPath = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::EngineDir(), TEXT("Binaries"), FPlatformProcess::GetBinariesSubdirectory(), *RuntimeLibraryName));
+			if (FPaths::FileExists(EngineBinaryPath))
+			{
+				SDKHandle = AttemptLoadDll(EngineBinaryPath);
+			}
+		}
+
+		if (!SDKHandle)
+		{
+			SDKHandle = AttemptLoadDll(RuntimeLibraryName);
+		}
+	}
+
+	if (!SDKHandle)
+	{
+		bool bDllLoadFailureIsFatal = false;
+		GConfig->GetBool(TEXT("EOSSDK"), TEXT("bDllLoadFailureIsFatal"), bDllLoadFailureIsFatal, GEngineIni);
+		if (bDllLoadFailureIsFatal)
+		{
+			FPlatformMisc::MessageBoxExt(
+				EAppMsgType::Ok,
+				*NSLOCTEXT("EOSShared", "DllLoadFail", "Failed to load EOSSDK. Please verify your installation. Exiting...").ToString(),
+				TEXT("Error")
+			);
+			UE_LOG(LogEOSShared, Fatal, TEXT("%hs Failed to load EOSSDK binary"), __FUNCTION__);
+		}
+	}
+}
 #endif
 
 FEOSSDKManager::FEOSSDKManager()
@@ -237,7 +235,7 @@ EOS_EResult FEOSSDKManager::Initialize()
 {
 	if (FForkProcessHelper::IsForkRequested() && !FForkProcessHelper::IsForkedChildProcess())
 	{
-		UE_LOG(LogEOSSDK, Error, TEXT("FEOSSDKManager::Initialize failed, pre-fork"));
+		UE_LOG(LogEOSShared, Error, TEXT("%hs Initialize failed, pre-fork"), __FUNCTION__);
 		return EOS_EResult::EOS_InvalidState;
 	}
 
@@ -245,11 +243,11 @@ EOS_EResult FEOSSDKManager::Initialize()
 	if (SDKHandle == nullptr)
 	{
 		LLM_SCOPE(ELLMTag::RealTimeCommunications);
-		SDKHandle = GetSdkDllHandle();
+		LoadSDKHandle();
 	}
 	if (SDKHandle == nullptr)
 	{
-		UE_LOG(LogEOSSDK, Log, TEXT("FEOSSDKManager::Initialize failed, SDKHandle=nullptr"));
+		UE_LOG(LogEOSShared, Log, TEXT("%hs failed, SDKHandle=nullptr"), __FUNCTION__);
 		return EOS_EResult::EOS_InvalidState;
 	}
 #endif
@@ -260,7 +258,7 @@ EOS_EResult FEOSSDKManager::Initialize()
 	}
 	else
 	{
-		UE_LOG(LogEOSSDK, Log, TEXT("Initializing EOSSDK Version:%s"), UTF8_TO_TCHAR(EOS_GetVersion()));
+		UE_LOG(LogEOSShared, Log, TEXT("%hs Initializing EOSSDK Version:%s"), __FUNCTION__, UTF8_TO_TCHAR(EOS_GetVersion()));
 
 		const FTCHARToUTF8 ProductName(*GetProductName());
 		const FTCHARToUTF8 ProductVersion(*GetProductVersion());
@@ -292,13 +290,13 @@ EOS_EResult FEOSSDKManager::Initialize()
 			EosResult = EOS_Logging_SetCallback(&EOSLogMessageReceived);
 			if (EosResult != EOS_EResult::EOS_Success)
 			{
-				UE_LOG(LogEOSSDK, Warning, TEXT("EOS_Logging_SetCallback failed error:%s"), *LexToString(EosResult));
+				UE_LOG(LogEOSShared, Warning, TEXT("%hs EOS_Logging_SetCallback failed error:%s"), __FUNCTION__, *LexToString(EosResult));
 			}
 
 			EosResult = EOS_Logging_SetLogLevel(EOS_ELogCategory::EOS_LC_ALL_CATEGORIES, ConvertLogLevel(LogEOSSDK.GetVerbosity()));
 			if (EosResult != EOS_EResult::EOS_Success)
 			{
-				UE_LOG(LogEOSSDK, Warning, TEXT("EOS_Logging_SetLogLevel failed Verbosity=%s error=[%s]"), ToString(LogEOSSDK.GetVerbosity()), *LexToString(EosResult));
+				UE_LOG(LogEOSShared, Warning, TEXT("%hs EOS_Logging_SetLogLevel failed Verbosity=%s error=[%s]"), __FUNCTION__, ToString(LogEOSSDK.GetVerbosity()), *LexToString(EosResult));
 			}
 #endif // !NO_LOGGING
 
@@ -306,7 +304,7 @@ EOS_EResult FEOSSDKManager::Initialize()
 		}
 		else
 		{
-			UE_LOG(LogEOSSDK, Warning, TEXT("EOS_Initialize failed error:%s"), *LexToString(EosResult));
+			UE_LOG(LogEOSShared, Warning, TEXT("%hs EOS_Initialize failed error:%s"), __FUNCTION__, *LexToString(EosResult));
 		}
 
 		OnPostInitializeSDK.Broadcast(EosResult);
@@ -318,7 +316,7 @@ const FEOSSDKPlatformConfig* FEOSSDKManager::GetPlatformConfig(const FString& Pl
 {
 	if (PlatformConfigName.IsEmpty())
 	{
-		UE_LOG(LogEOSSDK, Warning, TEXT("Platform name can't be empty"));
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs PlatformConfigName empty"), __FUNCTION__);
 		return nullptr;
 	}
 
@@ -331,7 +329,7 @@ const FEOSSDKPlatformConfig* FEOSSDKManager::GetPlatformConfig(const FString& Pl
 	const FString SectionName(TEXT("EOSSDK.Platform.") + PlatformConfigName);
 	if (!GConfig->DoesSectionExist(*SectionName, GEngineIni))
 	{
-		UE_LOG(LogEOSSDK, Warning, TEXT("Could not find platform config: %s"), *PlatformConfigName);
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs PlatformConfigName \"%s\" not found"), __FUNCTION__, *PlatformConfigName);
 		return nullptr;
 	}
 
@@ -346,7 +344,7 @@ const FEOSSDKPlatformConfig* FEOSSDKManager::GetPlatformConfig(const FString& Pl
 	{
 		// EncryptionKey gets removed from packaged builds due to IniKeyDenylist=EncryptionKey entry in BaseGame.ini.
 		// Normally we could just add a remap in ConfigRedirects.ini but the section name varies with the PlatformConfigName.
-		UE_LOG(LogEOSSDK, Warning, TEXT("Config section \"EOSSDK.Platform.%s\" contains deprecated key EncryptionKey, please migrate to ClientEncryptionKey."), *PlatformConfigName);
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs Config section \"EOSSDK.Platform.%s\" contains deprecated key EncryptionKey, please migrate to ClientEncryptionKey."), __FUNCTION__, *PlatformConfigName);
 	}
 	GConfig->GetString(*SectionName, TEXT("ClientEncryptionKey"), PlatformConfig->EncryptionKey, GEngineIni);
 	GConfig->GetString(*SectionName, TEXT("RelyingPartyURI"), PlatformConfig->RelyingPartyURI, GEngineIni);
@@ -394,7 +392,31 @@ const FEOSSDKPlatformConfig* FEOSSDKManager::GetPlatformConfig(const FString& Pl
 	GConfig->GetInt(*SectionName, TEXT("TickBudgetInMilliseconds"), PlatformConfig->TickBudgetInMilliseconds, GEngineIni);
 	GConfig->GetArray(*SectionName, TEXT("OptionalConfig"), PlatformConfig->OptionalConfig, GEngineIni);
 
-	UE_LOG(LogEOSSDK, Verbose, TEXT("Loaded platform config: %s"), *PlatformConfigName);
+	// After we have loaded the platform config, we'll check to see if there is any command-line overrides present
+
+	FString SandboxIdOverride;
+	// Get the -epicsandboxid argument. This generally comes from EGS.
+	bool bHasSandboxIdOverride = FParse::Value(FCommandLine::Get(), TEXT("EpicSandboxId="), SandboxIdOverride);
+	// Prefer -EpicSandboxIdOverride over previous.
+	bHasSandboxIdOverride |= FParse::Value(FCommandLine::Get(), TEXT("EpicSandboxIdOverride="), SandboxIdOverride);
+
+	if (bHasSandboxIdOverride)
+	{
+		PlatformConfig->SandboxId = SandboxIdOverride;
+	}
+
+	FString DeploymentIdOverride;
+	// Get the -epicdeploymentid argument. This generally comes from EGS.
+	bool bHasDeploymentIdOverride = FParse::Value(FCommandLine::Get(), TEXT("EpicDeploymentId="), DeploymentIdOverride);
+	// Prefer -EpicDeploymentIdOverride over previous.
+	bHasDeploymentIdOverride |= FParse::Value(FCommandLine::Get(), TEXT("EpicDeploymentIdOverride="), DeploymentIdOverride);
+
+	if (bHasDeploymentIdOverride)
+	{
+		PlatformConfig->DeploymentId = DeploymentIdOverride;
+	}
+
+	UE_LOG(LogEOSShared, Verbose, TEXT("%hs Loaded platform config: %s"), __FUNCTION__, *PlatformConfigName);
 	return PlatformConfig;
 }
 
@@ -402,18 +424,18 @@ bool FEOSSDKManager::AddPlatformConfig(const FEOSSDKPlatformConfig& PlatformConf
 {
 	if (PlatformConfig.Name.IsEmpty())
 	{
-		UE_LOG(LogEOSSDK, Warning, TEXT("Platform name can't be empty"));
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs Platform name can't be empty"), __FUNCTION__);
 		return false;
 	}
 
 	if (PlatformConfigs.Find(PlatformConfig.Name) && !bOverwriteExistingConfig)
 	{
-		UE_LOG(LogEOSSDK, Warning, TEXT("Platform config already exists: %s"), *PlatformConfig.Name);
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs Platform config already exists: %s"), __FUNCTION__, *PlatformConfig.Name);
 		return false;
 	}
 
 	PlatformConfigs.Emplace(PlatformConfig.Name, PlatformConfig);
-	UE_LOG(LogEOSSDK, Verbose, TEXT("Added platform config: %s"), *PlatformConfig.Name);
+	UE_LOG(LogEOSShared, Verbose, TEXT("%hs Added platform config: %s"), __FUNCTION__, *PlatformConfig.Name);
 	return true;
 }
 
@@ -435,7 +457,7 @@ void FEOSSDKManager::SetDefaultPlatformConfigName(const FString& PlatformConfigN
 {
 	if (DefaultPlatformConfigName != PlatformConfigName)
 	{
-		UE_LOG(LogEOSSDK, Verbose, TEXT("Default platform name changed: New=%s Old=%s"), *PlatformConfigName, *DefaultPlatformConfigName);
+		UE_LOG(LogEOSShared, Verbose, TEXT("%hs Default platform name changed: New=%s Old=%s"), __FUNCTION__, *PlatformConfigName, *DefaultPlatformConfigName);
 		OnDefaultPlatformConfigNameChanged.Broadcast(PlatformConfigName, DefaultPlatformConfigName);
 		DefaultPlatformConfigName = PlatformConfigName;
 	}
@@ -452,7 +474,7 @@ EOS_HIntegratedPlatformOptionsContainer FEOSSDKManager::CreateIntegratedPlatform
 	EOS_EResult CreationResult = EOS_IntegratedPlatform_CreateIntegratedPlatformOptionsContainer(&Options, &Result);
 	if (CreationResult != EOS_EResult::EOS_Success)
 	{
-		UE_LOG(LogEOSSDK, Warning, TEXT("EOS_IntegratedPlatform_CreateIntegratedPlatformOptionsContainer failed with result [%s]"), *LexToString(CreationResult));
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs EOS_IntegratedPlatform_CreateIntegratedPlatformOptionsContainer Result=[%s]"), __FUNCTION__, *LexToString(CreationResult));
 	}
 
 	return Result;
@@ -472,7 +494,7 @@ void FEOSSDKManager::ApplyIntegratedPlatformOptions(EOS_HIntegratedPlatformOptio
 {
 	if (IsRunningCommandlet())
 	{
-		UE_LOG(LogEOSSDK, Verbose, TEXT("[%hs] Method not supported when running Commandlet"), __FUNCTION__);
+		UE_LOG(LogEOSShared, Verbose, TEXT("%hs Method not supported when running Commandlet"), __FUNCTION__);
 		Container = nullptr;
 		return;
 	}
@@ -499,7 +521,7 @@ void FEOSSDKManager::ApplyIntegratedPlatformOptions(EOS_HIntegratedPlatformOptio
 			EOS_EResult Result = EOS_IntegratedPlatformOptionsContainer_Add(Container, &AddOptions);
 			if (Result != EOS_EResult::EOS_Success)
 			{
-				UE_LOG(LogEOSSDK, Warning, TEXT("[%hs] Call to EOS_IntegratedPlatformOptionsContainer_Add returned with error: %s"), __FUNCTION__, *LexToString(Result));
+				UE_LOG(LogEOSShared, Warning, TEXT("%hs EOS_IntegratedPlatformOptionsContainer_Add Result=[%s]"), __FUNCTION__, *LexToString(Result));
 			}
 		}
 	}
@@ -518,7 +540,7 @@ IEOSPlatformHandlePtr FEOSSDKManager::CreatePlatform(const FString& PlatformConf
 {
 	if (PlatformConfigName.IsEmpty())
 	{
-		UE_LOG(LogEOSSDK, Warning, TEXT("Platform name can't be empty"));
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs Platform name can't be empty"), __FUNCTION__);
 		return IEOSPlatformHandlePtr();
 	}
 
@@ -534,7 +556,7 @@ IEOSPlatformHandlePtr FEOSSDKManager::CreatePlatform(const FString& PlatformConf
 		PlatformConfig->ClientId.IsEmpty() ||
 		PlatformConfig->ClientSecret.IsEmpty())
 	{
-		UE_LOG(LogEOSSDK, Warning, TEXT("Platform config missing required options"));
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs Platform config missing required options"), __FUNCTION__);
 		return IEOSPlatformHandlePtr();
 	}
 
@@ -546,11 +568,11 @@ IEOSPlatformHandlePtr FEOSSDKManager::CreatePlatform(const FString& PlatformConf
 		{
 			if (IEOSPlatformHandlePtr Pinned = WeakPlatformHandle->Pin())
 			{
-				UE_LOG(LogEOSSDK, Verbose, TEXT("Found existing platform handle: PlatformConfigName=%s InstanceName=%s"), *PlatformConfigName, *InstanceName.ToString());
+				UE_LOG(LogEOSShared, Verbose, TEXT("%hs Found existing platform handle: PlatformConfigName=%s InstanceName=%s"), __FUNCTION__, *PlatformConfigName, *InstanceName.ToString());
 				return Pinned;
 			}
 
-			UE_LOG(LogEOSSDK, Verbose, TEXT("Removing stale platform handle pointer: PlatformConfigName=%s InstanceName=%s"), *PlatformConfigName, *InstanceName.ToString());
+			UE_LOG(LogEOSShared, Verbose, TEXT("%hs Removing stale platform handle pointer: PlatformConfigName=%s InstanceName=%s"), __FUNCTION__, *PlatformConfigName, *InstanceName.ToString());
 			PlatformMap->Remove(InstanceName);
 		}
 	}
@@ -573,8 +595,6 @@ IEOSPlatformHandlePtr FEOSSDKManager::CreatePlatform(const FString& PlatformConf
 	PlatformOptions.ApiVersion = 13;
 	UE_EOS_CHECK_API_MISMATCH(EOS_PLATFORM_OPTIONS_API_LATEST, 14);
 	PlatformOptions.Reserved = nullptr;
-	ApplySystemSpecificOptions(PlatformOptions.SystemSpecificOptions);
-	ApplyIntegratedPlatformOptions(PlatformOptions.IntegratedPlatformOptionsContainerHandle);
 	PlatformOptions.ProductId = Utf8ProductId.Length() ? Utf8ProductId.Get() : nullptr;
 	PlatformOptions.SandboxId = Utf8SandboxId.Length() ? Utf8SandboxId.Get() : nullptr;
 	PlatformOptions.ClientCredentials.ClientId = Utf8ClientId.Length() ? Utf8ClientId.Get() : nullptr;
@@ -613,7 +633,7 @@ IEOSPlatformHandlePtr FEOSSDKManager::CreatePlatform(const FString& PlatformConf
 	IEOSPlatformHandlePtr PlatformHandle = CreatePlatform(*PlatformConfig, PlatformOptions);
 	if (PlatformHandle.IsValid())
 	{
-		UE_LOG(LogEOSSDK, Verbose, TEXT("Created platform handle: PlatformConfigName=%s InstanceName=%s"), *PlatformConfigName, *InstanceName.ToString());
+		UE_LOG(LogEOSShared, Verbose, TEXT("%hs Created platform handle: PlatformConfigName=%s InstanceName=%s"), __FUNCTION__, *PlatformConfigName, *InstanceName.ToString());
 		PlatformMap->Emplace(InstanceName, PlatformHandle);
 	}
 
@@ -673,12 +693,12 @@ IEOSPlatformHandlePtr FEOSSDKManager::CreatePlatform(EOS_Platform_Options& Platf
 		}
 		else
 		{
-			UE_LOG(LogEOSSDK, Warning, TEXT("FEOSSDKManager::CreatePlatform failed. EosPlatformHandle=nullptr"));
+			UE_LOG(LogEOSShared, Warning, TEXT("%hs failed, EosPlatformHandle=nullptr"), __FUNCTION__);
 		}
 	}
 	else
 	{
-		UE_LOG(LogEOSSDK, Warning, TEXT("FEOSSDKManager::CreatePlatform failed. SDK not initialized"));
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs failed, SDK not initialized"), __FUNCTION__);
 	}
 
 	return SharedPlatform;
@@ -722,6 +742,10 @@ void FEOSSDKManager::LoadConfig()
 	bEnablePlatformIntegration = false;
 	GConfig->GetBool(SectionName, TEXT("bEnablePlatformIntegration"), bEnablePlatformIntegration, GEngineIni);
 
+	// This used to be part of bEnablePlatformIntegration, so to maintain backwards compatibility, default to that
+	bEnableOverlayIntegration = bEnablePlatformIntegration;
+	GConfig->GetBool(SectionName, TEXT("bEnableOverlayIntegration"), bEnableOverlayIntegration, GEngineIni);
+
 	InvokeOverlayButtonCombination = EOS_UI_EInputStateButtonFlags::EOS_UISBF_Special_Left;
 	FString ButtonCombinationStr;
 	GConfig->GetString(SectionName, TEXT("InvokeOverlayButtonCombination"), ButtonCombinationStr, GEngineIni);
@@ -743,7 +767,7 @@ void FEOSSDKManager::LoadConfig()
 			EOS_EIntegratedPlatformManagementFlags NewManagementFlag = {};
 			if (!LexFromString(NewManagementFlag, *ManagementFlagStr))
 			{
-				UE_LOG(LogEOSSDK, Verbose, TEXT("[%hs] Unable to parse a valid EOS_EIntegratedPlatformManagementFlags value from string: %s"), __FUNCTION__, *ManagementFlagStr);
+				UE_LOG(LogEOSShared, Verbose, TEXT("%hs unknown EOS_EIntegratedPlatformManagementFlags \"%s\""), __FUNCTION__, *ManagementFlagStr);
 			}
 			
 			IntegratedPlatformManagementFlags |= NewManagementFlag;
@@ -753,7 +777,7 @@ void FEOSSDKManager::LoadConfig()
 	SetupTicker();
 }
 
-void FEOSSDKManager::SetupTicker(bool bIgnoreConfigTickInterval)
+void FEOSSDKManager::SetupTicker()
 {
 	check(IsInGameThread());
 
@@ -766,7 +790,8 @@ void FEOSSDKManager::SetupTicker(bool bIgnoreConfigTickInterval)
 	int NumActivePlatforms = ActivePlatforms.Num();
 	if (NumActivePlatforms > 0)
 	{
-		const double TickIntervalSeconds = ConfigTickIntervalSeconds > SMALL_NUMBER && !bIgnoreConfigTickInterval ? ConfigTickIntervalSeconds / NumActivePlatforms : 0.f;
+		const bool bIsFastTicking = FastTickLock.IsValid();
+		const double TickIntervalSeconds = ConfigTickIntervalSeconds > SMALL_NUMBER && !bIsFastTicking ? ConfigTickIntervalSeconds / NumActivePlatforms : 0.f;
 		TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FEOSSDKManager::Tick), TickIntervalSeconds);
 	}
 }
@@ -774,7 +799,7 @@ void FEOSSDKManager::SetupTicker(bool bIgnoreConfigTickInterval)
 #if WITH_ENGINE
 void FEOSSDKManager::OnBackBufferReady_RenderThread(SWindow& SlateWindow, const FTextureRHIRef& InBackBuffer)
 {
-	UE_CALL_ONCE([]() {	UE_LOG(LogEOSSDK, VeryVerbose, TEXT("[%hs] The method is not implemented for this platform."), __FUNCTION__) });
+	UE_CALL_ONCE([]() {	UE_LOG(LogEOSShared, VeryVerbose, TEXT("%hs unimplemented on this platform"), __FUNCTION__) });
 }
 #endif
 
@@ -794,11 +819,11 @@ void FEOSSDKManager::CallUIPrePresent(const EOS_UI_PrePresentOptions& Options)
 				LastResult = Result;
 				if (Result == EOS_EResult::EOS_Success)
 				{
-					UE_LOG(LogEOSSDK, Verbose, TEXT("[%hs] EOS_UI_PrePresent is succeeding again."), __FUNCTION__);
+					UE_LOG(LogEOSShared, Verbose, TEXT("%hs EOS_UI_PrePresent is succeeding again."), __FUNCTION__);
 				}
 				else
 				{
-					UE_LOG(LogEOSSDK, Verbose, TEXT("[%hs] EOS_UI_PrePresent failed with error: %s"), __FUNCTION__, *LexToString(Result));
+					UE_LOG(LogEOSShared, Verbose, TEXT("%hs EOS_UI_PrePresent failed with error: %s"), __FUNCTION__, *LexToString(Result));
 				}
 			}
 		}
@@ -808,7 +833,7 @@ void FEOSSDKManager::CallUIPrePresent(const EOS_UI_PrePresentOptions& Options)
 #if WITH_ENGINE
 bool FEOSSDKManager::IsRenderReady()
 {
-	if (bEnablePlatformIntegration)
+	if (bEnableOverlayIntegration)
 	{
 		if (bRenderReady)
 		{
@@ -839,7 +864,7 @@ bool FEOSSDKManager::IsRenderReady()
 
 void FEOSSDKManager::SetInvokeOverlayButton(const EOS_HPlatform PlatformHandle)
 {
-	if (bEnablePlatformIntegration)
+	if (bEnableOverlayIntegration)
 	{
 		if (EOS_HUI UIHandle = EOS_Platform_GetUIInterface(PlatformHandle))
 		{
@@ -851,7 +876,7 @@ void FEOSSDKManager::SetInvokeOverlayButton(const EOS_HPlatform PlatformHandle)
 			const EOS_EResult Result = EOS_UI_SetToggleFriendsButton(UIHandle, &Options);
 			if (Result != EOS_EResult::EOS_Success)
 			{
-				UE_LOG(LogEOSSDK, Verbose, TEXT("[%hs] EOS_UI_SetToggleFriendsButton failed with error: %s"), __FUNCTION__, *LexToString(Result));
+				UE_LOG(LogEOSShared, Verbose, TEXT("%hs EOS_UI_SetToggleFriendsButton Result=[%s]"), __FUNCTION__, *LexToString(Result));
 			}
 		}
 	}
@@ -859,12 +884,20 @@ void FEOSSDKManager::SetInvokeOverlayButton(const EOS_HPlatform PlatformHandle)
 
 void FEOSSDKManager::OnDisplaySettingsUpdated(const EOS_UI_OnDisplaySettingsUpdatedCallbackInfo* Data)
 {
-	reinterpret_cast<FEOSSDKManager*>(Data->ClientData)->SetupTicker((bool)Data->bIsVisible);
+	static TSharedPtr<IEOSFastTickLock> OverlayFastTickLock;
+	if (Data->bIsVisible && !OverlayFastTickLock.IsValid())
+	{
+		OverlayFastTickLock = reinterpret_cast<FEOSSDKManager*>(Data->ClientData)->GetFastTickLock();
+	}
+	else if (!Data->bIsVisible && OverlayFastTickLock.IsValid())
+	{
+		OverlayFastTickLock.Reset();
+	}
 }
 
 void FEOSSDKManager::RegisterDisplaySettingsUpdatedCallback(const EOS_HPlatform PlatformHandle)
 {
-	if (bEnablePlatformIntegration)
+	if (bEnableOverlayIntegration)
 	{
 		if (EOS_HUI UIHandle = EOS_Platform_GetUIInterface(PlatformHandle))
 		{
@@ -907,7 +940,7 @@ bool FEOSSDKManager::Tick(float)
 		if (ConfigTickIntervalSeconds > SMALL_NUMBER)
 		{
 			PlatformTickIdx = (PlatformTickIdx + 1) % ActivePlatformHandles.Num();
-			PlatformsToTick.Emplace(ActivePlatformHandles[PlatformTickIdx]);	
+			PlatformsToTick.Emplace(ActivePlatformHandles[PlatformTickIdx]);
 		}
 		else
 		{
@@ -948,11 +981,12 @@ void FEOSSDKManager::OnNetworkConnectionStatusChanged(ENetworkConnectionStatus L
 	const EOS_ENetworkStatus OldNetworkStatus = ConvertNetworkStatus(LastConnectionState);
 	const EOS_ENetworkStatus NewNetworkStatus = ConvertNetworkStatus(ConnectionState);
 
-	UE_LOG(LogEOSSDK, Log, TEXT("OnNetworkConnectionStatusChanged [%s] -> [%s]"), LexToString(OldNetworkStatus), LexToString(NewNetworkStatus));
+	UE_LOG(LogEOSShared, Log, TEXT("%hs [%s] -> [%s]"), __FUNCTION__, LexToString(OldNetworkStatus), LexToString(NewNetworkStatus));
 
 	for (const TPair<EOS_HPlatform, IEOSPlatformHandleWeakPtr>& Entry : ActivePlatforms)
 	{
 		EOS_Platform_SetNetworkStatus(Entry.Key, NewNetworkStatus);
+		OnNetworkStatusChanged.Broadcast(OldNetworkStatus, NewNetworkStatus);
 	}
 }
 
@@ -960,7 +994,7 @@ void FEOSSDKManager::OnApplicationStatusChanged(EOS_EApplicationStatus Applicati
 {
 	check(IsInGameThread());
 
-	UE_LOG(LogEOSSDK, Log, TEXT("OnApplicationStatusChanged [%s] -> [%s]"), LexToString(CachedApplicationStatus), LexToString(ApplicationStatus));
+	UE_LOG(LogEOSShared, Log, TEXT("%hs [%s] -> [%s]"), __FUNCTION__, LexToString(CachedApplicationStatus), LexToString(ApplicationStatus));
 	CachedApplicationStatus = ApplicationStatus;
 	for (const TPair<EOS_HPlatform, IEOSPlatformHandleWeakPtr>& Entry : ActivePlatforms)
 	{
@@ -977,7 +1011,7 @@ void FEOSSDKManager::OnLogVerbosityChanged(const FLogCategoryName& CategoryName,
 		const EOS_EResult EosResult = EOS_Logging_SetLogLevel(EOS_ELogCategory::EOS_LC_ALL_CATEGORIES, ConvertLogLevel(NewVerbosity));
 		if (EosResult != EOS_EResult::EOS_Success)
 		{
-			UE_LOG(LogEOSSDK, Warning, TEXT("EOS_Logging_SetLogLevel failed Verbosity=%s error=[%s]"), ToString(NewVerbosity), *LexToString(EosResult));
+			UE_LOG(LogEOSShared, Warning, TEXT("%hs EOS_Logging_SetLogLevel Verbosity=[%s] Result=[%s]"), __FUNCTION__, ToString(NewVerbosity), *LexToString(EosResult));
 		}
 	}
 #endif // !NO_LOGGING
@@ -1101,7 +1135,7 @@ void FEOSSDKManager::Shutdown()
 			{
 				FRWScopeLock ScopeLock(ActivePlatformsCS, SLT_Write);
 
-				UE_LOG(LogEOSSDK, Warning, TEXT("FEOSSDKManager::Shutdown Releasing %d remaining platforms"), ActivePlatforms.Num());
+				UE_LOG(LogEOSShared, Warning, TEXT("%hs Releasing %d remaining platforms"), __FUNCTION__, ActivePlatforms.Num());
 
 				TArray<EOS_HPlatform> ActivePlatformHandles;
 				ActivePlatforms.GenerateKeyArray(ActivePlatformHandles);
@@ -1118,7 +1152,7 @@ void FEOSSDKManager::Shutdown()
 #endif // !NO_LOGGING
 
 		const EOS_EResult Result = EOS_Shutdown();
-		UE_LOG(LogEOSSDK, Log, TEXT("FEOSSDKManager::Shutdown EOS_Shutdown Result=[%s]"), *LexToString(Result));
+		UE_LOG(LogEOSShared, Log, TEXT("%hs EOS_Shutdown Result=[%s]"), __FUNCTION__, *LexToString(Result));
 
 		CallbackObjects.Empty();
 
@@ -1161,15 +1195,39 @@ bool FEOSSDKManager::Exec_Runtime(class UWorld* InWorld, const TCHAR* Cmd, FOutp
 	{
 		LogInfo();
 	}
+	else if (FParse::Command(&Cmd, TEXT("DISABLENETWORK")))
+	{
+		for (const TPair<EOS_HPlatform, IEOSPlatformHandleWeakPtr>& Entry : ActivePlatforms)
+		{
+			EOS_ENetworkStatus CurrentStatus = EOS_Platform_GetNetworkStatus(Entry.Key);
+
+			if (CurrentStatus == EOS_ENetworkStatus::EOS_NS_Online)
+			{
+				OnNetworkConnectionStatusChanged(ENetworkConnectionStatus::Connected, ENetworkConnectionStatus::Local); 
+			}
+		}
+	}
+	else if (FParse::Command(&Cmd, TEXT("ENABLENETWORK")))
+	{
+		for (const TPair<EOS_HPlatform, IEOSPlatformHandleWeakPtr>& Entry : ActivePlatforms)
+		{
+			EOS_ENetworkStatus CurrentStatus = EOS_Platform_GetNetworkStatus(Entry.Key);
+
+			if (CurrentStatus == EOS_ENetworkStatus::EOS_NS_Offline)
+			{
+				OnNetworkConnectionStatusChanged(ENetworkConnectionStatus::Local, ENetworkConnectionStatus::Connected);
+			}
+		}
+	}
 	else
 	{
-		UE_LOG(LogEOSSDK, Warning, TEXT("Unknown exec command: %s]"), Cmd);
+		UE_LOG(LogEOSShared, Warning, TEXT("%hs Unknown exec command: %s]"), __FUNCTION__, Cmd);
 	}
 
 	return true;
 }
 
-#define UE_LOG_EOSSDK_INFO(Format, ...) UE_LOG(LogEOSSDK, Log, TEXT("Info: %*s" Format), Indent * 2, TEXT(""), ##__VA_ARGS__)
+#define UE_LOG_EOSSDK_INFO(Format, ...) UE_LOG(LogEOSShared, Log, TEXT("%hs %*s" Format), __FUNCTION__, Indent * 2, TEXT(""), ##__VA_ARGS__)
 
 void FEOSSDKManager::LogInfo(int32 Indent) const
 {
@@ -1536,6 +1594,21 @@ void FEOSSDKManager::AddCallbackObject(TUniquePtr<FCallbackBase> CallbackObj)
 	CallbackObjects.Emplace(MoveTemp(CallbackObj));
 }
 
+TSharedRef<IEOSFastTickLock> FEOSSDKManager::GetFastTickLock()
+{
+	if (TSharedPtr<IEOSFastTickLock> ExistingLock = FastTickLock.Pin())
+	{
+		return ExistingLock.ToSharedRef();
+	}
+
+	TSharedRef<IEOSFastTickLock> NewLock = MakeShared<FEOSFastTickLock>();
+	FastTickLock = NewLock;
+
+	SetupTicker();
+
+	return NewLock;
+}
+
 FEOSPlatformHandle::~FEOSPlatformHandle()
 {
 	Manager.ReleasePlatform(PlatformHandle);
@@ -1547,6 +1620,11 @@ void FEOSPlatformHandle::Tick()
 	QUICK_SCOPE_CYCLE_COUNTER(FEOSPlatformHandle_Tick);
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(EOSSDK);
 	EOS_Platform_Tick(PlatformHandle);
+}
+
+TSharedRef<IEOSFastTickLock> FEOSPlatformHandle::GetFastTickLock()
+{
+	return Manager.GetFastTickLock();
 }
 
 FString FEOSPlatformHandle::GetConfigName() const
@@ -1592,6 +1670,15 @@ void FEOSPlatformHandle::LogFriendsInfo(const EOS_EpicAccountId LoggedInAccount,
 void FEOSPlatformHandle::LogConnectInfo(const EOS_ProductUserId LoggedInAccount, int32 Indent) const
 {
 	Manager.LogConnectInfo(PlatformHandle, LoggedInAccount, Indent);
+}
+
+FEOSFastTickLock::~FEOSFastTickLock()
+{
+	if (FEOSSDKManager* Manager = static_cast<FEOSSDKManager*>(IEOSSDKManager::Get()))
+	{
+		Manager->FastTickLock.Reset();
+		Manager->SetupTicker();
+	}
 }
 
 #endif // WITH_EOS_SDK

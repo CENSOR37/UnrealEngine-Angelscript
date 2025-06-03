@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
 #include "ChaosFlesh/ChaosDeformableTypes.h"
@@ -217,22 +217,48 @@ struct FSolverForcesGroup
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, Category = "Forces")
+	UE_DEPRECATED(5.6, "YoungModulus has been deprecated.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Please use SetFleshDefaultProperties dataflow node to set up vertex stiffness."))
 	float YoungModulus = 100000;
 
-	UPROPERTY(EditAnywhere, Category = "Forces")
+	UE_DEPRECATED(5.6, "Damping has been deprecated.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Please use SetFleshDefaultProperties dataflow node to set up vertex damping."))
 	float Damping = 0;
 
 	UPROPERTY(EditAnywhere, Category = "Forces")
 	bool bEnableGravity = true;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FSolverForcesGroup() = default;
+	FSolverForcesGroup(const FSolverForcesGroup&) = default;
+	FSolverForcesGroup(FSolverForcesGroup&&) = default;
+	FSolverForcesGroup& operator=(const FSolverForcesGroup&) = default;
+	FSolverForcesGroup& operator=(FSolverForcesGroup&&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 
 USTRUCT(BlueprintType)
 struct FSolverMuscleActivationGroup
 {
 	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, Category = "MuscleActivation")
+	UE_DEPRECATED(5.6, "Direct access to this variable is forbidden.")
+	// Muscle activation is driven by origin-insertion length. Check SetMuscleActivationParameter for more info.
+	UPROPERTY(EditAnywhere, Category = "MuscleActivation", DisplayName = "Do Length Based Muscle Activation")
 	bool bDoMuscleActivation = false;
+
+	// Override muscle activation with animation curves. Check ReadSkeletalMeshCurves node for more info.
+	UPROPERTY(EditAnywhere, Category = "MuscleActivation")
+	bool bOverrideMuscleActivationWithAnimatedCurves = false;
+	
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	void SetDoLengthBasedMuscleActivation(bool bInDoMuscleActivation) { bDoMuscleActivation = bInDoMuscleActivation; }
+	bool GetDoLengthBasedMuscleActivation() const { return bDoMuscleActivation; }
+	FSolverMuscleActivationGroup() = default;
+	~FSolverMuscleActivationGroup() = default;
+	FSolverMuscleActivationGroup(const FSolverMuscleActivationGroup&) = default;
+	FSolverMuscleActivationGroup(FSolverMuscleActivationGroup&&) = default;
+	FSolverMuscleActivationGroup& operator=(const FSolverMuscleActivationGroup&) = default;
+	FSolverMuscleActivationGroup& operator=(FSolverMuscleActivationGroup&&) = default;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 

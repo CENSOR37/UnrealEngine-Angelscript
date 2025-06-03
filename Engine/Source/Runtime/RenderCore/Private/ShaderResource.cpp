@@ -6,6 +6,7 @@
 
 #include "Shader.h"
 #include "Compression/OodleDataCompression.h"
+#include "Containers/ArrayView.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Misc/Compression.h"
 #include "Misc/CoreMisc.h"
@@ -13,13 +14,16 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Interfaces/IShaderFormat.h"
+#include "IO/IoHash.h"
 #include "Misc/MemStack.h"
 #include "Misc/ScopeLock.h"
 #include "RenderingThread.h"
 #include "RHI.h"
 #include "RHIResources.h"	// Access to FRHIRayTracingShader::RayTracingPayloadType requires this
 #include "ShaderCompilerCore.h"
+#include "ShaderCompilerJobTypes.h"
 #include "ShaderCore.h"
+#include "ShaderSerialization.h"
 #include "UObject/RenderingObjectVersion.h"
 
 #if WITH_EDITORONLY_DATA
@@ -102,54 +106,66 @@ bool FShaderMapResource::ArePlatformsCompatible(EShaderPlatform CurrentPlatform,
 class FRayTracingShaderLibrary
 {
 public:
-	uint32 AddShader(FRHIRayTracingShader* Shader)
+	uint32 AddShader(EShaderPlatform ShaderPlatform, FRHIRayTracingShader* Shader)
 	{
 		const int32 PayloadIndex = FMath::CountTrailingZeros(Shader->RayTracingPayloadType);
 		FScopeLock Lock(&CS);
 
-		if (UnusedIndicies[PayloadIndex].Num() != 0)
+		FShaderLibrary& ShaderLibrary = ShadersPerPlatform.FindOrAdd(ShaderPlatform);
+		if (ShaderLibrary.UnusedIndicies[PayloadIndex].Num() != 0)
 		{
-			uint32 Index = UnusedIndicies[PayloadIndex].Pop(EAllowShrinking::No);
-			checkSlow(Shaders[PayloadIndex][Index] == nullptr);
-			Shaders[PayloadIndex][Index] = Shader;
+			uint32 Index = ShaderLibrary.UnusedIndicies[PayloadIndex].Pop(EAllowShrinking::No);
+			checkSlow(ShaderLibrary.Shaders[PayloadIndex][Index] == nullptr);
+			ShaderLibrary.Shaders[PayloadIndex][Index] = Shader;
 			return Index;
 		}
 		else
 		{
-			return Shaders[PayloadIndex].Add(Shader);
+			return ShaderLibrary.Shaders[PayloadIndex].Add(Shader);
 		}
 	}
 
-	void RemoveShader(uint32 Index, FRHIRayTracingShader* Shader)
+	void RemoveShader(EShaderPlatform ShaderPlatform, uint32 Index, FRHIRayTracingShader* Shader)
 	{
 		if (Index != ~0u)
 		{
 			const int32 PayloadIndex = FMath::CountTrailingZeros(Shader->RayTracingPayloadType);
+
 			FScopeLock Lock(&CS);
-			checkSlow(Shaders[PayloadIndex][Index] == Shader);
-			UnusedIndicies[PayloadIndex].Push(Index);
-			Shaders[PayloadIndex][Index] = nullptr;
+			FShaderLibrary* ShaderLibrary = ShadersPerPlatform.Find(ShaderPlatform);
+			check(ShaderLibrary);
+			checkSlow(ShaderLibrary->Shaders[PayloadIndex][Index] == Shader);
+			ShaderLibrary->UnusedIndicies[PayloadIndex].Push(Index);
+			ShaderLibrary->Shaders[PayloadIndex][Index] = nullptr;
 		}
 	}
 
-	void GetShaders(TArray<FRHIRayTracingShader*>& OutShaders, FRHIRayTracingShader* DefaultShader)
+	void GetShaders(EShaderPlatform ShaderPlatform, TArray<FRHIRayTracingShader*>& OutShaders, FRHIRayTracingShader* DefaultShader)
 	{
 		const int32 PayloadIndex = FMath::CountTrailingZeros(DefaultShader->RayTracingPayloadType);
 		const int32 BaseOutIndex = OutShaders.Num();
 
 		FScopeLock Lock(&CS);
 
-		OutShaders.Append(Shaders[PayloadIndex]);
-
-		for (uint32 Index : UnusedIndicies[PayloadIndex])
+		FShaderLibrary* ShaderLibrary = ShadersPerPlatform.Find(ShaderPlatform);
+		if (ShaderLibrary)
 		{
-			OutShaders[BaseOutIndex + Index] = DefaultShader;
+			OutShaders.Append(ShaderLibrary->Shaders[PayloadIndex]);
+
+			for (uint32 Index : ShaderLibrary->UnusedIndicies[PayloadIndex])
+			{
+				OutShaders[BaseOutIndex + Index] = DefaultShader;
+			}
 		}
 	}
 
 private:
-	TArray<uint32> UnusedIndicies[32];
-	TArray<FRHIRayTracingShader*> Shaders[32];
+	struct FShaderLibrary
+	{
+		TArray<uint32> UnusedIndicies[32];
+		TArray<FRHIRayTracingShader*> Shaders[32];
+	};
+	TMap<EShaderPlatform, FShaderLibrary> ShadersPerPlatform;
 	FCriticalSection CS;
 };
 
@@ -157,19 +173,19 @@ static FRayTracingShaderLibrary GlobalRayTracingHitGroupLibrary;
 static FRayTracingShaderLibrary GlobalRayTracingCallableShaderLibrary;
 static FRayTracingShaderLibrary GlobalRayTracingMissShaderLibrary;
 
-void FShaderMapResource::GetRayTracingHitGroupLibrary(TArray<FRHIRayTracingShader*>& RayTracingShaders, FRHIRayTracingShader* DefaultShader)
+void FShaderMapResource::GetRayTracingHitGroupLibrary(EShaderPlatform ShaderPlatform, TArray<FRHIRayTracingShader*>& RayTracingShaders, FRHIRayTracingShader* DefaultShader)
 {
-	GlobalRayTracingHitGroupLibrary.GetShaders(RayTracingShaders, DefaultShader);
+	GlobalRayTracingHitGroupLibrary.GetShaders(ShaderPlatform, RayTracingShaders, DefaultShader);
 }
 
-void FShaderMapResource::GetRayTracingCallableShaderLibrary(TArray<FRHIRayTracingShader*>& RayTracingCallableShaders, FRHIRayTracingShader* DefaultShader)
+void FShaderMapResource::GetRayTracingCallableShaderLibrary(EShaderPlatform ShaderPlatform, TArray<FRHIRayTracingShader*>& RayTracingCallableShaders, FRHIRayTracingShader* DefaultShader)
 {
-	GlobalRayTracingCallableShaderLibrary.GetShaders(RayTracingCallableShaders, DefaultShader);
+	GlobalRayTracingCallableShaderLibrary.GetShaders(ShaderPlatform, RayTracingCallableShaders, DefaultShader);
 }
 
-void FShaderMapResource::GetRayTracingMissShaderLibrary(TArray<FRHIRayTracingShader*>& RayTracingMissShaders, FRHIRayTracingShader* DefaultShader)
+void FShaderMapResource::GetRayTracingMissShaderLibrary(EShaderPlatform ShaderPlatform, TArray<FRHIRayTracingShader*>& RayTracingMissShaders, FRHIRayTracingShader* DefaultShader)
 {
-	GlobalRayTracingMissShaderLibrary.GetShaders(RayTracingMissShaders, DefaultShader);
+	GlobalRayTracingMissShaderLibrary.GetShaders(ShaderPlatform, RayTracingMissShaders, DefaultShader);
 }
 #endif // RHI_RAYTRACING
 
@@ -242,49 +258,64 @@ int32 FShaderMapResourceCode::FindShaderIndex(const FSHAHash& InHash) const
 	return Algo::BinarySearch(ShaderHashes, InHash);
 }
 
-void FShaderMapResourceCode::AddShaderCompilerOutput(const FShaderCompilerOutput& Output, const FString& DebugName, FString DebugInfo)
+#if WITH_EDITORONLY_DATA
+void FShaderMapResourceCode::FShaderEditorOnlyDataEntry::ConditionalSetSymbolBuffer(FCompressedBuffer InSymbols)
+{
+	// Intentional truncation of hash; 20 bytes is overkill for this purpose so we just take the first 8
+	const uint64 InSymbolHash = reinterpret_cast<uint64*>(InSymbols.GetRawHash().GetBytes())[0];
+	if (SymbolBuffer.IsNull() || InSymbolHash < SymbolHash)
+	{
+		SymbolBuffer = InSymbols;
+		SymbolHash = InSymbolHash;
+	}
+}
+#endif
+
+void FShaderMapResourceCode::AddShaderCompilerOutput(const FShaderCompilerOutput& Output, const FShaderCompileJobKey& Key, FString DebugInfo)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FShaderMapResourceCode::AddShaderCode);
 
 	const FSHAHash& InHash = Output.OutputHash;
+	FString DebugName = Key.ToString();
+	uint64 ShaderTypeHash = Key.ShaderType->GetHashedName().GetHash();
 	const int32 Index = Algo::LowerBound(ShaderHashes, InHash);
+	const FShaderCodeResource& CodeResource = Output.GetFinalizedCodeResource();
 	if (Index >= ShaderHashes.Num() || ShaderHashes[Index] != InHash)
 	{
 		ShaderHashes.Insert(InHash, Index);
 
 #if WITH_EDITORONLY_DATA
 		// Output.Errors contains warnings in the case any exist (no errors since if there were the job would have failed)
-		AddEditorOnlyData(Index, DebugName, Output.PlatformDebugData, Output.Errors, Output.ShaderStatistics, DebugInfo);
+		AddEditorOnlyData(Index, DebugName, ShaderTypeHash, CodeResource.GetSymbolsBuffer(), Output.Errors, Output.ShaderStatistics, DebugInfo);
 #endif
 
-		ShaderCodeResources.Insert(Output.GetFinalizedCodeResource(), Index);
+		ShaderCodeResources.Insert(CodeResource, Index);
 	}
 #if WITH_EDITORONLY_DATA
 	else
 	{
 		// Output.Errors contains warnings in the case any exist (no errors since if there were the job would have failed)
 		// We append the warnings and deduplicate other data like DebugInfo for any additional jobs which resulted in the
-		// same bytecode for the sake of determinism in the results saved to DDC. 
-		UpdateEditorOnlyData(Index, DebugName, Output.Errors, DebugInfo);
+		// same bytecode for the sake of determinism in the results saved to DDC.
+		UpdateEditorOnlyData(Index, DebugName, ShaderTypeHash, CodeResource.GetSymbolsBuffer(), Output.Errors, DebugInfo);
 		ValidateShaderStatisticsEditorOnlyData(Index, Output.ShaderStatistics);
 	}
 #endif
 }
 
 #if WITH_EDITORONLY_DATA
-void FShaderMapResourceCode::AddEditorOnlyData(int32 Index, const FString& DebugName, TConstArrayView<uint8> InPlatformDebugData, TConstArrayView<FShaderCompilerError> InCompilerWarnings, const TArray<FGenericShaderStat>& ShaderStatistics, const FString& DebugInfo)
+void FShaderMapResourceCode::AddEditorOnlyData(int32 Index, const FString& DebugName, uint64 ShaderTypeHash, FCompressedBuffer InSymbols, TConstArrayView<FShaderCompilerError> InCompilerWarnings, const TArray<FGenericShaderStat>& ShaderStatistics, const FString& DebugInfo)
 {
 	FShaderEditorOnlyDataEntry& Entry = ShaderEditorOnlyDataEntries.InsertDefaulted_GetRef(Index);
-	Entry.PlatformDebugData = InPlatformDebugData;
 
 	// This should be a newly created shader entry.
 	check(Entry.ShaderStatistics.Num() == 0);
 	Entry.ShaderStatistics = ShaderStatistics;
 
-	UpdateEditorOnlyData(Index, DebugName, InCompilerWarnings, DebugInfo);
+	UpdateEditorOnlyData(Index, DebugName, ShaderTypeHash, InSymbols, InCompilerWarnings, DebugInfo);
 }
 
-void FShaderMapResourceCode::UpdateEditorOnlyData(int32 Index, const FString& DebugName, TConstArrayView<FShaderCompilerError> InCompilerWarnings, const FString& DebugInfo)
+void FShaderMapResourceCode::UpdateEditorOnlyData(int32 Index, const FString& DebugName, uint64 ShaderTypeHash, FCompressedBuffer InSymbols, TConstArrayView<FShaderCompilerError> InCompilerWarnings, const FString& DebugInfo)
 {
 	FShaderEditorOnlyDataEntry& Entry = ShaderEditorOnlyDataEntries[Index];
 
@@ -293,6 +324,8 @@ void FShaderMapResourceCode::UpdateEditorOnlyData(int32 Index, const FString& De
 	{
 		Entry.DebugInfo = DebugInfo;
 	}
+
+	Entry.ConditionalSetSymbolBuffer(InSymbols);
 
 	for (const FShaderCompilerError& Warning : InCompilerWarnings)
 	{
@@ -303,6 +336,12 @@ void FShaderMapResourceCode::UpdateEditorOnlyData(int32 Index, const FString& De
 		{
 			Entry.CompilerWarnings.Insert(ModifiedWarning, WarningIndex);
 		}
+	}
+	
+	const int32 HashIndex = Algo::LowerBound(Entry.ShaderTypeHashes, ShaderTypeHash);
+	if (HashIndex >= Entry.ShaderTypeHashes.Num() || Entry.ShaderTypeHashes[HashIndex] != ShaderTypeHash)
+	{
+		Entry.ShaderTypeHashes.Insert(ShaderTypeHash, HashIndex);
 	}
 }
 
@@ -358,6 +397,13 @@ void FShaderMapResourceCode::ToString(FStringBuilderBase& OutString) const
 	}
 }
 
+void FShaderMapResourceCode::Serialize(FArchive& Ar, bool bLoadingCooked)
+{
+	FShaderSerializeContext Ctx(Ar);
+	Ctx.bLoadingCooked = bLoadingCooked;
+	Serialize(Ctx);
+}
+
 void FShaderMapResourceCode::Serialize(FShaderSerializeContext& Ctx)
 {
 	FArchive& Ar = Ctx.GetMainArchive();
@@ -373,11 +419,8 @@ void FShaderMapResourceCode::Serialize(FShaderSerializeContext& Ctx)
 		{
 			ShaderCodeResources.SetNum(ShaderHashes.Num());
 		}
-		
-		if (Ctx.ReserveCodeFunc)
-		{
-			Ctx.ReserveCodeFunc(ShaderCodeResources.Num());
-		}
+	
+		Ctx.ReserveCode(ShaderCodeResources.Num());
 
 		for (int32 CodeIndex = 0; CodeIndex < ShaderCodeResources.Num(); ++CodeIndex)
 		{
@@ -390,6 +433,16 @@ void FShaderMapResourceCode::Serialize(FShaderSerializeContext& Ctx)
 	if (bSerializeEditorOnlyData)
 	{
 		Ar << ShaderEditorOnlyDataEntries;
+	}
+	if (Ar.IsLoading())
+	{
+		// only need to set SymbolBuffer when loading, saving is handled automatically by the serialization of ShaderCodeResources
+		// (this just sets the FSharedBuffer reference in a second place to avoid needing to fix up a bunch of code which retrieves
+		// symbols from the editoronly data)
+		for (int32 CodeIndex = 0; CodeIndex < ShaderCodeResources.Num(); ++CodeIndex)
+		{
+			ShaderEditorOnlyDataEntries[CodeIndex].ConditionalSetSymbolBuffer(ShaderCodeResources[CodeIndex].GetSymbolsBuffer());
+		}
 	}
 #endif // WITH_EDITORONLY_DATA
 	ApplyResourceStats(*this);
@@ -414,7 +467,7 @@ void FShaderMapResourceCode::NotifyShadersCompiled(FName FormatName)
 		{
 			for (const FShaderEditorOnlyDataEntry& Entry : ShaderEditorOnlyDataEntries)
 			{
-				ShaderFormat->NotifyShaderCompiled(Entry.PlatformDebugData, FormatName, Entry.DebugInfo);
+				ShaderFormat->NotifyShaderCompiled(Entry.SymbolBuffer, FormatName, Entry.DebugInfo);
 			}
 		}
 	}
@@ -447,6 +500,12 @@ FShaderMapResource::~FShaderMapResource()
 void FShaderMapResource::AddRef()
 {
 	NumRefs.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint32 FShaderMapResource::GetShaderSizeBytes(int32 ShaderIndex) const
+{
+	// default FShaderMapResource does not contain inline shader bytecode
+	return 0;
 }
 
 void FShaderMapResource::Release()
@@ -521,13 +580,13 @@ void FShaderMapResource::ReleaseRHI()
 				switch (Shader->GetFrequency())
 				{
 				case SF_RayHitGroup:
-					GlobalRayTracingHitGroupLibrary.RemoveShader(IndexInLibrary, static_cast<FRHIRayTracingShader*>(Shader));
+					GlobalRayTracingHitGroupLibrary.RemoveShader(Platform, IndexInLibrary, static_cast<FRHIRayTracingShader*>(Shader));
 					break;
 				case SF_RayCallable:
-					GlobalRayTracingCallableShaderLibrary.RemoveShader(IndexInLibrary, static_cast<FRHIRayTracingShader*>(Shader));
+					GlobalRayTracingCallableShaderLibrary.RemoveShader(Platform, IndexInLibrary, static_cast<FRHIRayTracingShader*>(Shader));
 					break;
 				case SF_RayMiss:
-					GlobalRayTracingMissShaderLibrary.RemoveShader(IndexInLibrary, static_cast<FRHIRayTracingShader*>(Shader));
+					GlobalRayTracingMissShaderLibrary.RemoveShader(Platform, IndexInLibrary, static_cast<FRHIRayTracingShader*>(Shader));
 					break;
 				default:
 					break;
@@ -576,7 +635,6 @@ FRHIShader* FShaderMapResource::CreateShaderOrCrash(int32 ShaderIndex, bool bReq
 		{
 			Shader = CreatedShader;
 			CreatedShader = nullptr;
-			RHIShaders[ShaderIndex].store(Shader, std::memory_order_release);
 
 			if (!bAtLeastOneRHIShaderCreated)
 			{
@@ -600,13 +658,13 @@ FRHIShader* FShaderMapResource::CreateShaderOrCrash(int32 ShaderIndex, bool bReq
 				switch (Frequency)
 				{
 					case SF_RayHitGroup:
-						RayTracingLibraryIndices[ShaderIndex] = GlobalRayTracingHitGroupLibrary.AddShader(static_cast<FRHIRayTracingShader*>(Shader));
+						RayTracingLibraryIndices[ShaderIndex] = GlobalRayTracingHitGroupLibrary.AddShader(Platform, static_cast<FRHIRayTracingShader*>(Shader));
 						break;
 					case SF_RayCallable:
-						RayTracingLibraryIndices[ShaderIndex] = GlobalRayTracingCallableShaderLibrary.AddShader(static_cast<FRHIRayTracingShader*>(Shader));
+						RayTracingLibraryIndices[ShaderIndex] = GlobalRayTracingCallableShaderLibrary.AddShader(Platform, static_cast<FRHIRayTracingShader*>(Shader));
 						break;
 					case SF_RayMiss:
-						RayTracingLibraryIndices[ShaderIndex] = GlobalRayTracingMissShaderLibrary.AddShader(static_cast<FRHIRayTracingShader*>(Shader));
+						RayTracingLibraryIndices[ShaderIndex] = GlobalRayTracingMissShaderLibrary.AddShader(Platform, static_cast<FRHIRayTracingShader*>(Shader));
 						break;
 					case SF_RayGen:
 						// NOTE: we do not maintain a library for raygen shaders since the list of rayshaders we care about is usually small and consistent
@@ -616,6 +674,8 @@ FRHIShader* FShaderMapResource::CreateShaderOrCrash(int32 ShaderIndex, bool bReq
 				}
 			}
 #endif // RHI_RAYTRACING
+
+			RHIShaders[ShaderIndex].store(Shader, std::memory_order_release);
 
 			// When using shader library, shader code is usually preloaded during the material load. Release it
 			// since we won't need it anymore for this shader.
@@ -729,3 +789,14 @@ uint32 FShaderMapResource_InlineCode::GetSizeBytes() const
 
 	return TotalSize;
 }
+
+uint32 FShaderMapResource_InlineCode::GetShaderSizeBytes(int32 ShaderIndex) const
+{
+	if (Code)
+	{
+		return Code->ShaderCodeResources[ShaderIndex].GetUncompressedSize();
+	}
+	return 0u;
+}
+
+

@@ -31,14 +31,16 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WorldPartition)
 
 #if WITH_EDITOR
+#include "Cooker/CookEvents.h"
 #include "LevelUtils.h"
 #include "Selection.h"
 #include "HAL/FileManager.h"
 #include "LevelEditorViewport.h"
 #include "ScopedTransaction.h"
 #include "LocationVolume.h"
+#include "Engine/ExternalObjectAndActorDependencyGatherer.h"
 #include "Engine/LevelScriptBlueprint.h"
-#include "ActorReferencesUtils.h"
+#include "Settings/EditorExperimentalSettings.h"
 #include "WorldPartition/DataLayer/WorldDataLayersActorDesc.h"
 #include "WorldPartition/IWorldPartitionEditorModule.h"
 #include "WorldPartition/WorldPartitionLevelHelper.h"
@@ -360,8 +362,6 @@ UWorldPartition::UWorldPartition(const FObjectInitializer& ObjectInitializer)
 	, WorldPartitionEditor(nullptr)
 	, bStreamingWasEnabled(true)
 	, bShouldCheckEnableStreamingWarning(false)
-	, bForceGarbageCollection(false)
-	, bForceGarbageCollectionPurge(false)
 	, bForceRefreshAlwaysLoaded(false)
 	, bForceRefreshEditor(false)
 	, bEnablingStreamingJustified(false)
@@ -383,50 +383,13 @@ UWorldPartition::UWorldPartition(const FObjectInitializer& ObjectInitializer)
 
 #if WITH_EDITOR
 	bAllowShowingHLODsInEditor = true;
+	bHasStandaloneHLOD = false;
+	bIsStandaloneHLODWorld = false;
 	WorldPartitionStreamingPolicyClass = UWorldPartitionLevelStreamingPolicy::StaticClass();
 #endif
 }
 
 #if WITH_EDITOR
-void UWorldPartition::OnGCPostReachabilityAnalysis()
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartition::OnGCPostReachabilityAnalysis);
-	const TIndirectArray<FWorldContext>& WorldContextList = GEngine->GetWorldContexts();
-
-	// Avoid running this process while a game world is live
-	for (const FWorldContext& WorldContext : WorldContextList)
-	{
-		if (WorldContext.World() != nullptr && WorldContext.World()->IsGameWorld())
-		{
-			return;
-		}
-	}
-
-	for (FRawObjectIterator It; It; ++It)
-	{
-		if (AActor* Actor = Cast<AActor>(static_cast<UObject*>(It->Object)))
-		{
-			if (Actor->IsUnreachable() && !Actor->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists) && Actor->IsMainPackageActor())
-			{
-				ForEachObjectWithPackage(Actor->GetPackage(), [this, Actor](UObject* Object)
-				{
-					if (Object->HasAnyFlags(RF_Standalone))
-					{
-						UE_LOG(LogWorldPartition, Log, TEXT("Actor %s is unreachable without properly detaching object %s in its package"), *Actor->GetPathName(), *Object->GetPathName());
-
-						Object->ClearFlags(RF_Standalone);
-
-						// Make sure we trigger a second GC at the next tick to properly destroy packages there were fixed in this pass
-						bForceGarbageCollection = true;
-						bForceGarbageCollectionPurge = true;
-					}
-					return true;
-				}, false);
-			}
-		}
-	}
-}
-
 // Returns whether the memory package is part of the known/valid package names
 // used by World Partition for PIE/-game streaming.
 bool UWorldPartition::IsValidPackageName(const FString& InPackageName)
@@ -460,7 +423,7 @@ void UWorldPartition::OnCancelPIE()
 void UWorldPartition::PrepareEditorGameWorld()
 {
 	check(!bIsPIE);
-	bIsPIE = !IsRunningGame();
+	bIsPIE = GIsEditor && !IsRunningGame();
 
 	// In PIE, we always want to populate the map check dialog
 	FStreamingGenerationMapCheckErrorHandler MapCheckErrorHandler;
@@ -545,6 +508,107 @@ void UWorldPartition::PostEditChangeChainProperty(FPropertyChangedChainEvent& Pr
 			UEngine::CopyPropertiesForUnrelatedObjects(OldTransformerInstance, TransformerInstance.Instance, Params);
 		}
 	}
+}
+
+void UWorldPartition::PostDuplicate(EDuplicateMode::Type DuplicateMode)
+{
+	Super::PostDuplicate(DuplicateMode);
+
+	if (DuplicateMode == EDuplicateMode::PIE)
+	{
+		UE_SCOPED_TIMER(TEXT("UWorldPartition::PostDuplicatePIE"), LogWorldPartition, Display);
+		TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartition::PostDuplicatePIE);
+
+		// Clear actor references to editor-only actors from the persistent level when duplicating the world for PIE. We already do this for streamed actors
+		// through none entries in the instancing context, but actors from the persistent level don't go through that codepath to load actors, they are duplicated.
+		class FArchiveClearEditorOnlyActorReferences : public FArchiveUObject
+		{
+		public:
+			FArchiveClearEditorOnlyActorReferences(AActor* InRoot)
+				: Root(InRoot)
+			{
+				ArIgnoreOuterRef = true;
+				ArIsObjectReferenceCollector = true;
+				ArIsModifyingWeakAndStrongReferences = true;
+				ArShouldSkipBulkData = true;
+
+				SetIsPersistent(true);
+				SetShouldSkipCompilingAssets(true);
+				SetIsSaving(true);
+
+				Root->Serialize(*this);
+			}
+
+			virtual FArchive& operator<<(UObject*& InObj) override
+			{
+				if (InObj && (InObj != Root) && !InObj->IsTemplate())
+				{
+					if (AActor* Actor = Cast<AActor>(InObj))
+					{
+						if (Actor->IsEditorOnly() && !Actor->IsEditorOnlyLoadedInPIE())
+						{
+							InObj = nullptr;
+							UE_LOG(LogWorldPartition, Log, TEXT("Cleared actor editor-only reference '%s' -> '%s'."), *Root->GetActorNameOrLabel(), *Actor->GetActorNameOrLabel());							
+						}
+					}
+					else if (InObj->IsInOuter(Root) && !InObj->IsA<UWorldPartition>())
+					{
+						bool bWasAlreadyInSet;
+						SubObjects.Add(InObj, &bWasAlreadyInSet);
+
+						if (!bWasAlreadyInSet)
+						{
+							InObj->Serialize(*this);
+						}
+					}
+				}
+
+				return *this;
+			}
+
+			virtual FArchive& operator<<(FWeakObjectPtr& Value) override
+			{
+				if (UObject* Object = Value.Get())
+				{
+					*this << Object;
+					Value = Object;
+				}
+				return *this;
+			}
+
+		private:
+			AActor* Root;
+			TSet<UObject*> SubObjects;
+		};
+
+		for (AActor* Actor : GetWorld()->PersistentLevel->Actors)
+		{
+			if (Actor)
+			{
+				FArchiveClearEditorOnlyActorReferences ClearEditorOnlyActorReferencesAr(Actor);
+			}
+		}
+	}
+}
+
+void UWorldPartition::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	Super::OnCookEvent(CookEvent, CookContext);
+	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
+	{
+		FARFilter Filter = FExternalObjectAndActorDependencyGatherer::GetQueryFilter(GetPackage()->GetFName());
+		CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::AssetRegistryQuery(MoveTemp(Filter)));
+	}
+}
+
+void UWorldPartition::PreSave(FObjectPreSaveContext SaveContext)
+{
+	Super::PreSave(SaveContext);
+
+	// Gather world references outside of the save package scope to avoid invalid calls to StaticFindObject from serialization.
+	const ActorsReferencesUtils::FGetActorReferencesParams Params = ActorsReferencesUtils::FGetActorReferencesParams(GetWorld())
+		.SetRequiredFlags(RF_HasExternalPackage);
+	WorldExternalActorReferences = ActorsReferencesUtils::GetActorReferences(Params);
 }
 
 FName UWorldPartition::GetWorldPartitionEditorName() const
@@ -777,6 +841,15 @@ void UWorldPartition::Initialize(UWorld* InWorld, const FTransform& InTransform)
 	FWorldPartitionEvents::BroadcastWorldPartitionInitialized(World, this);
 }
 
+void UWorldPartition::OnCleanupLevel()
+{
+#if WITH_EDITOR
+	FWorldPartitionLoadingContext::FNull LoadingContext;
+#endif
+
+	Uninitialize();
+}
+
 void UWorldPartition::Uninitialize()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartition::Uninitialize);
@@ -992,10 +1065,6 @@ void UWorldPartition::RegisterDelegates()
 
 		if (!IsRunningCommandlet())
 		{
-			if (IsMainWorldPartition())
-			{
-				FCoreUObjectDelegates::PostReachabilityAnalysis.AddUObject(this, &UWorldPartition::OnGCPostReachabilityAnalysis);
-			}
 			ExternalDirtyActorsTracker = MakeUnique<FWorldPartitionExternalDirtyActorsTracker>(this);
 		}
 	}
@@ -1015,6 +1084,8 @@ void UWorldPartition::RegisterDelegates()
 
 		World->GetSubsystem<UWorldPartitionSubsystem>()->OnStreamingStateUpdated().AddUObject(this, &UWorldPartition::OnStreamingStateUpdated);
 	}
+
+	GetTypedOuter<ULevel>()->OnCleanupLevel.AddUObject(this, &UWorldPartition::OnCleanupLevel);
 }
 
 void UWorldPartition::UnregisterDelegates()
@@ -1039,14 +1110,6 @@ void UWorldPartition::UnregisterDelegates()
 
 		if (!IsRunningCommandlet())
 		{
-			if (!IsEngineExitRequested())
-			{
-				if (IsMainWorldPartition())
-				{
-					FCoreUObjectDelegates::PostReachabilityAnalysis.RemoveAll(this);
-				}
-			}
-
 			ExternalDirtyActorsTracker.Reset();
 		}
 	}
@@ -1066,6 +1129,8 @@ void UWorldPartition::UnregisterDelegates()
 
 		World->GetSubsystem<UWorldPartitionSubsystem>()->OnStreamingStateUpdated().RemoveAll(this);
 	}
+
+	GetTypedOuter<ULevel>()->OnCleanupLevel.RemoveAll(this);
 }
 
 #if !UE_BUILD_SHIPPING
@@ -1729,14 +1794,6 @@ void UWorldPartition::Tick(float DeltaSeconds)
 		bForceRefreshEditor = false;
 	}
 
-	if (bForceGarbageCollection)
-	{
-		GEngine->ForceGarbageCollection(bForceGarbageCollectionPurge);
-
-		bForceGarbageCollection = false;
-		bForceGarbageCollectionPurge = false;
-	}
-
 	if (bShouldCheckEnableStreamingWarning)
 	{
 		bShouldCheckEnableStreamingWarning = false;
@@ -2089,10 +2146,6 @@ void UWorldPartition::AppendAssetRegistryTags(FAssetRegistryTagsContext Context)
 	}
 
 	// Append world references so we can perform changelists validations without loading it
-	const ActorsReferencesUtils::FGetActorReferencesParams Params = ActorsReferencesUtils::FGetActorReferencesParams(GetWorld())
-		.SetRequiredFlags(RF_HasExternalPackage);
-	TArray<ActorsReferencesUtils::FActorReference> WorldExternalActorReferences = ActorsReferencesUtils::GetActorReferences(Params);
-		
 	if (WorldExternalActorReferences.Num())
 	{
 		FStringBuilderBase StringBuilder;
@@ -2105,6 +2158,8 @@ void UWorldPartition::AppendAssetRegistryTags(FAssetRegistryTagsContext Context)
 
 		static const FName NAME_WorldExternalActorsReferences(TEXT("WorldExternalActorsReferences"));
 		Context.AddTag(FAssetRegistryTag(NAME_WorldExternalActorsReferences, StringBuilder.ToString(), FAssetRegistryTag::TT_Hidden));
+
+		WorldExternalActorReferences.Empty();
 	}
 }
 
@@ -2139,7 +2194,11 @@ UActorDescContainerInstance* UWorldPartition::RegisterActorDescContainerInstance
 				const FWorldDataLayersActorDesc* FoundWorldDataLayerActorsDesc = StaticCast<const FWorldDataLayersActorDesc*>(ActorDesc);
 				if (FoundWorldDataLayerActorsDesc != nullptr && WorldDataLayerActorsDesc != nullptr)
 				{
-					UE_LOG(LogWorldPartition, Warning, TEXT("Extra World Data Layer '%s' actor found. Clean up invalid actors to remove the error."), *ActorDesc->GetActorPackage().ToString());
+					UE_LOG(LogWorldPartition, Warning, TEXT("Found WorldDataLayers actor '%s' (%s), but another WorldDataLayers actor '%s' (%s) already exists. Actor will be ignored, clean up the invalid actor to remove the warning."),
+						*ActorDesc->GetActorLabelOrName().ToString(),
+						*ActorDesc->GetActorPackage().ToString(),
+						*WorldDataLayerActorsDesc->GetActorLabelOrName().ToString(),
+						*WorldDataLayerActorsDesc->GetActorPackage().ToString());
 					return false;
 				}
 
@@ -2312,6 +2371,11 @@ void UWorldPartition::OnLoaderAdapterStateChanged(IWorldPartitionActorLoaderInte
 	LoaderAdapterStateChanged.Broadcast(InLoaderAdapter);
 }
 
+bool UWorldPartition::IsStandaloneHLODAllowed() const
+{
+	return bEnableStreaming && GetDefault<UEditorExperimentalSettings>()->bEnableStandaloneHLOD;
+}
+
 void UWorldPartition::OnWorldRenamed(UWorld* RenamedWorld)
 {
 	if (GetWorld() == RenamedWorld)
@@ -2335,57 +2399,84 @@ bool UWorldPartition::ConvertContainerPathToEditorPath(const FActorContainerID& 
 
 FBox UWorldPartition::GetEditorWorldBounds() const
 {
-	check(EditorHash);
-
-	if (IsStreamingEnabled())
+	if (ensure(EditorHash))
 	{
-		const FBox EditorWorldBounds = EditorHash->GetEditorWorldBounds();
-		
-		if (EditorWorldBounds.IsValid)
+		if (IsStreamingEnabled())
 		{
-			return EditorWorldBounds;
+			const FBox EditorWorldBounds = EditorHash->GetEditorWorldBounds();
+		
+			if (EditorWorldBounds.IsValid)
+			{
+				return EditorWorldBounds;
+			}
 		}
-	}
 
-	return EditorHash->GetNonSpatialBounds();
+		return EditorHash->GetNonSpatialBounds();
+	}
+	return FBox();
 }
 
 FBox UWorldPartition::GetRuntimeWorldBounds() const
 {
-	check(EditorHash);
-
-	if (IsStreamingEnabled())
+	if (ensure(EditorHash))
 	{
-		const FBox RuntimeWorldBounds = EditorHash->GetRuntimeWorldBounds();
-		
-		if (RuntimeWorldBounds.IsValid)
+		if (IsStreamingEnabled())
 		{
-			return RuntimeWorldBounds;
+			const FBox RuntimeWorldBounds = EditorHash->GetRuntimeWorldBounds();
+		
+			if (RuntimeWorldBounds.IsValid)
+			{
+				return RuntimeWorldBounds;
+			}
 		}
-	}
 
-	return EditorHash->GetNonSpatialBounds();
+		return EditorHash->GetNonSpatialBounds();
+	}
+	return FBox();
 }
 
 void UWorldPartition::ApplyRuntimeCellsTransformerStack(ULevel* InLevel)
 {
-	auto ApplyTransformPhase = [this, InLevel](TFunction<void(const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level)> Func)
+	if (!RuntimeCellsTransformerStack.IsEmpty())
 	{
-		for (const FRuntimeCellTransformerInstance& TransformerInstance : RuntimeCellsTransformerStack)
+		auto ApplyTransformPhase = [this, InLevel](TFunction<void(const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level)> Func)
 		{
-			TPair<double, int32>& TotalStats = RuntimeCellsTransformerStackTimes.FindOrAdd(TransformerInstance.Class);
-			TotalStats.Key -= FPlatformTime::Seconds();
-		
-			Func(TransformerInstance, InLevel);
-		
-			TotalStats.Key += FPlatformTime::Seconds();
-			TotalStats.Value++;
-		}
-	};
+			for (const FRuntimeCellTransformerInstance& TransformerInstance : RuntimeCellsTransformerStack)
+			{
+				if (TransformerInstance.Class)
+				{
+					TPair<double, int32>& TotalStats = RuntimeCellsTransformerStackTimes.FindOrAdd(TransformerInstance.Class);
+					TotalStats.Key -= FPlatformTime::Seconds();
 
-	ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.PreTransform(Level); });
-	ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.Transform(Level); });
-	ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.PostTransform(Level); });
+					Func(TransformerInstance, InLevel);
+
+					TotalStats.Key += FPlatformTime::Seconds();
+					TotalStats.Value++;
+				}
+			}
+		};
+
+		// Rerun construction scripts for actors in levels before executing the cell transformers, as the Blueprint parent classes might have changed 
+		// and we want to make sure the constructed actors are up to date.
+		TArray<TObjectPtr<AActor>> LevelActors;
+		Algo::CopyIf(InLevel->Actors, LevelActors, [](AActor* InActor)
+		{
+			return IsValid(InActor) && !InActor->IsChildActor();
+		});
+	
+		for (TObjectPtr<AActor>& LevelActor : LevelActors)
+		{
+			// Deal with deleted child actors that might have been deleted from previous calls to RerunConstructionScripts
+			if (IsValid(LevelActor))
+			{
+				LevelActor->RerunConstructionScripts();
+			}
+		}
+
+		ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.PreTransform(Level); });
+		ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.Transform(Level); });
+		ApplyTransformPhase([](const FRuntimeCellTransformerInstance& TransformerInstance, ULevel* Level) { TransformerInstance.PostTransform(Level); });
+	}
 }
 #endif
 
@@ -2410,5 +2501,16 @@ TArray<UWorldPartitionRuntimeCell*> UWorldPartition::GetWorldAssetStreamingCells
 {
 	return RuntimeHash ? RuntimeHash->GetWorldAssetStreamingCells(InWorldAssetStreamingGuid) : TArray<UWorldPartitionRuntimeCell*>();
 }
+
+void UWorldPartition::AddReferencedObject(UObject* InObject)
+{
+	ReferencedObjects.Add(InObject);
+}
+
+void UWorldPartition::RemoveReferencedObject(UObject* InObject)
+{
+	ReferencedObjects.Remove(InObject);
+}
+
 
 #undef LOCTEXT_NAMESPACE

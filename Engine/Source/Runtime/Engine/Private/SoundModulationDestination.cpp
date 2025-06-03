@@ -46,6 +46,43 @@ FSoundModulationDefaultRoutingSettings::FSoundModulationDefaultRoutingSettings()
 {
 }
 
+FSoundModulationDestinationSettings FSoundModulationDefaultSettings::GetSettingsForDestination(EModulationDestination Destination) const
+{
+	switch (Destination)
+	{
+	case EModulationDestination::Volume:
+		return VolumeModulationDestination;
+	case EModulationDestination::Pitch:
+		return PitchModulationDestination;
+	case EModulationDestination::Lowpass:
+		return LowpassModulationDestination;
+	case EModulationDestination::Highpass:
+		return HighpassModulationDestination;
+	default:
+		break;
+	}
+
+	return FSoundModulationDestinationSettings();
+}
+
+EModulationRouting FSoundModulationDefaultRoutingSettings::GetRoutingForDestination(EModulationDestination Destination) const
+{
+	switch (Destination)
+	{
+		case EModulationDestination::Volume:
+			return VolumeRouting;
+		case EModulationDestination::Pitch:
+			return PitchRouting;
+		case EModulationDestination::Lowpass:
+			return LowpassRouting;
+		case EModulationDestination::Highpass:
+			return HighpassRouting;
+		default:
+			break;
+	}
+	return EModulationRouting::Disable;
+}
+
 
 namespace Audio
 {
@@ -94,7 +131,26 @@ namespace Audio
 		DestinationData->bValueNormalized = bInValueNormalized;
 
 		DestinationData->OutputBuffer.Reset();
-		DestinationData->Parameter = Audio::GetModulationParameter(InParameterName);
+		if (const FModulationParameter* Param = GetModulationParameterPtr(InParameterName))
+		{
+			DestinationData->Parameter = *Param;
+		}
+		else
+		{
+			if (FAudioDeviceManager* AudioDeviceManager = FAudioDeviceManager::Get())
+			{
+				if (const FAudioDevice* AudioDevice = AudioDeviceManager->GetAudioDeviceRaw(InDeviceId))
+				{
+					if (AudioDevice->IsModulationPluginEnabled())
+					{
+						// Even with Modulation enabled, we could not find the parameter, so likely user error
+						UE_LOG(LogAudio, Warning, TEXT("Modulation Parameter %s not found while Initializing Modulation Destination. Using default parameter instead."), *InParameterName.ToString());
+					}
+				}
+			}
+			
+			DestinationData->Parameter = Audio::GetDefaultModulationParameter();
+		}
 
 		DestinationData->ResetHandles();
 	}

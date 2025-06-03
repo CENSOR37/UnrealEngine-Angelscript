@@ -657,6 +657,7 @@ inline TVector<T> TMatrix<T>::GetScaledAxis(EAxis::Type InAxis) const
 	case EAxis::Z:
 		return TVector<T>(M[2][0], M[2][1], M[2][2]);
 
+	case EAxis::None:
 	default:
 		ensure(0);
 		return TVector<T>::ZeroVector;
@@ -984,18 +985,3 @@ FORCEINLINE TLookAtMatrix<T>::TLookAtMatrix(const TVector<T>& EyePosition, const
 
 } // namespace UE::Core
 } // namespace UE
-
-template<>
-inline bool FMatrix44f::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{	
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Matrix, Matrix44f, Matrix44d);
-}
-
-template<>
-inline bool FMatrix44d::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Matrix, Matrix44d, Matrix44f);
-}
-
-
-

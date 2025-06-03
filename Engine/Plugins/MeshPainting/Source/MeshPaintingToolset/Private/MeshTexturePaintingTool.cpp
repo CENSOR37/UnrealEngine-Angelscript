@@ -72,10 +72,11 @@ void UMeshTexturePaintingTool::Setup()
 {
 	Super::Setup();
 
-	TextureProperties = Cast<UMeshTexturePaintingToolProperties>(BrushProperties);
 	bResultValid = false;
 	bStampPending = false;
-	BrushProperties->RestoreProperties(this);
+
+	FMeshPaintToolSettingHelpers::RestorePropertiesForClassHeirachy(this, BrushProperties);
+	TextureProperties = Cast<UMeshTexturePaintingToolProperties>(BrushProperties);
 
 	// Needed after restoring properties because the brush radius may be an output
 	// property based on selection, so we shouldn't use the last stored value there.
@@ -107,7 +108,7 @@ void UMeshTexturePaintingTool::Shutdown(EToolShutdownType ShutdownType)
 		MeshPaintingSubsystem->Refresh();
 	}
 
-	BrushProperties->SaveProperties(this);
+	FMeshPaintToolSettingHelpers::SavePropertiesForClassHeirachy(this, BrushProperties);
 
 	Super::Shutdown(ShutdownType);
 }
@@ -186,69 +187,78 @@ void UMeshTexturePaintingTool::OnTick(float DeltaTime)
 			for (int32 j = 0; j < SelectedMeshComponents.Num(); ++j)
 			{
 				UMeshComponent* SelectedComponent = SelectedMeshComponents[j];
-				
-				const int32 UVChannel = GetSelectedUVChannel(SelectedComponent);
-
 				TSharedPtr<IMeshPaintComponentAdapter> MeshAdapter = MeshPaintingSubsystem->GetAdapterForComponent(SelectedComponent);
-				if (IsMeshAdapterSupported(MeshAdapter))
+				if (!IsMeshAdapterSupported(MeshAdapter))
 				{
-					TArray<UTexture const*> Textures;
-					const UTexture2D* TargetTexture2D = GetSelectedPaintTexture(SelectedComponent);
-					if (TargetTexture2D)
-					{
-						Textures.Add(TargetTexture2D);
-
-						FPaintTexture2DData* TextureData = GetPaintTargetData(TargetTexture2D);
-						if (TextureData)
-						{
-							Textures.Add(TextureData->PaintRenderTargetTexture);
-						}
-
-						TArray<FTexturePaintMeshSectionInfo> MaterialSections;
-						UTexturePaintToolset::RetrieveMeshSectionsForTextures(SelectedComponent, 0 /*CachedLODIndex*/, Textures, MaterialSections);
-
-						TArray<FTexturePaintTriangleInfo> TrianglePaintInfoArray;
-						FPerTrianglePaintAction TempAction = FPerTrianglePaintAction::CreateUObject(this, &UMeshTexturePaintingTool::GatherTextureTriangles, &TrianglePaintInfoArray, &MaterialSections, UVChannel);
-
-						// We are flooding the texture, so all triangles are influenced
-
-						const TArray<uint32>& MeshIndices = MeshAdapter->GetMeshIndices();
-						int32 TriangleIndices[3];
-
-						for (int32 i = 0; i < MeshIndices.Num(); i += 3)
-						{
-							TriangleIndices[0] = MeshIndices[i + 0];
-							TriangleIndices[1] = MeshIndices[i + 1];
-							TriangleIndices[2] = MeshIndices[i + 2];
-							TempAction.Execute(MeshAdapter.Get(), i / 3, TriangleIndices);
-						}
-
-						// Painting textures
-						if ((TexturePaintingCurrentMeshComponent != nullptr) && (TexturePaintingCurrentMeshComponent != SelectedComponent))
-						{
-							// Mesh has changed, so finish up with our previous texture
-							FinishPaintingTexture();
-						}
-
-						if (TexturePaintingCurrentMeshComponent == nullptr)
-						{
-							StartPaintingTexture(SelectedComponent, *MeshAdapter);
-						}
-
-						FMeshPaintParameters* LastParams = nullptr;
-						PaintTexture(BucketFillParams, UVChannel, TrianglePaintInfoArray, *MeshAdapter, LastParams);
-					}
+					continue;
 				}
+
+				const int32 UVChannel = GetSelectedUVChannel(SelectedComponent);
+				if (UVChannel >= MeshAdapter->GetNumUVChannels())
+				{
+					continue;
+				}
+
+				TArray<UTexture const*> Textures;
+				const UTexture2D* TargetTexture2D = GetSelectedPaintTexture(SelectedComponent);
+				if (TargetTexture2D == nullptr)
+				{
+					continue;
+				}
+					
+				Textures.Add(TargetTexture2D);
+
+				FPaintTexture2DData* TextureData = GetPaintTargetData(TargetTexture2D);
+				if (TextureData)
+				{
+					Textures.Add(TextureData->PaintRenderTargetTexture);
+				}
+
+				TArray<FTexturePaintMeshSectionInfo> MaterialSections;
+				UTexturePaintToolset::RetrieveMeshSectionsForTextures(SelectedComponent, 0 /*CachedLODIndex*/, Textures, MaterialSections);
+
+				TArray<FTexturePaintTriangleInfo> TrianglePaintInfoArray;
+				FPerTrianglePaintAction TempAction = FPerTrianglePaintAction::CreateUObject(this, &UMeshTexturePaintingTool::GatherTextureTriangles, &TrianglePaintInfoArray, &MaterialSections, UVChannel);
+
+				// We are flooding the texture, so all triangles are influenced
+
+				const TArray<uint32>& MeshIndices = MeshAdapter->GetMeshIndices();
+				int32 TriangleIndices[3];
+
+				for (int32 i = 0; i < MeshIndices.Num(); i += 3)
+				{
+					TriangleIndices[0] = MeshIndices[i + 0];
+					TriangleIndices[1] = MeshIndices[i + 1];
+					TriangleIndices[2] = MeshIndices[i + 2];
+					TempAction.Execute(MeshAdapter.Get(), i / 3, TriangleIndices);
+				}
+
+				// Painting textures
+				UTexture2D* SelectedPaintTexure = GetSelectedPaintTexture(SelectedComponent);
+				if (PaintingTexture2D != nullptr && PaintingTexture2D != SelectedPaintTexure)
+				{
+					// Texture has changed, so finish up with our previous texture
+					FinishPaintingTexture();
+				}
+
+				if (PaintingTexture2D == nullptr)
+				{
+					StartPaintingTexture(SelectedComponent, *MeshAdapter);
+				}
+
+				FMeshPaintParameters* LastParams = nullptr;
+				PaintTexture(BucketFillParams, UVChannel, TrianglePaintInfoArray, SelectedComponent, *MeshAdapter, LastParams);
 			}
 		}
 
 		UMeshComponent* FirstSelectedComponent = SelectedMeshComponents.IsValidIndex(0) ? SelectedMeshComponents[0] : nullptr;
 		if (MeshPaintingSubsystem->bNeedsRecache || (PaintableTextures.Num() > 0 && GetSelectedPaintTexture(FirstSelectedComponent) == nullptr))
 		{
+			ClearAllTextureOverrides();
+
 			CacheSelectionData();
 			CacheTexturePaintData();
 
-			ClearAllTextureOverrides();
 			SetAllTextureOverrides();
 		}
 	}
@@ -268,7 +278,7 @@ void UMeshTexturePaintingTool::OnTick(float DeltaTime)
 	// Wait till end of the tick to finish painting so all systems in-between know if we've painted this frame
 	if (bRequestPaintBucketFill)
 	{
-		if (TexturePaintingCurrentMeshComponent != nullptr)
+		if (PaintingTexture2D != nullptr)
 		{
 			FinishPaintingTexture();
 			FinishPainting();
@@ -353,26 +363,26 @@ bool UMeshTexturePaintingTool::PaintInternal(const TArrayView<TPair<FVector, FVe
 	TArray<FPaintRayResults> PaintRayResults;
 	PaintRayResults.AddDefaulted(Rays.Num());
 
-	TMap<UMeshComponent*, TArray<int32>> HoveredComponents;
+	bool bAnyPaintApplied = false;
 
-	const float BrushRadius = BrushProperties->BrushRadius;
-	const bool bIsPainting = (PaintAction == EMeshPaintModeAction::Paint);
-	const float InStrengthScale = PaintStrength;;
-
-	bool bPaintApplied = false;
-	UMeshPaintingSubsystem* MeshPaintingSubsystem = GEngine->GetEngineSubsystem<UMeshPaintingSubsystem>();
-	// Fire out a ray to see if there is a *selected* component under the mouse cursor that can be painted.
-	for (int32 i = 0; i < Rays.Num(); ++i)
+	if (UMeshPaintingSubsystem* MeshPaintingSubsystem = GEngine->GetEngineSubsystem<UMeshPaintingSubsystem>())
 	{
-		const FVector& RayOrigin = Rays[i].Key;
-		const FVector& RayDirection = Rays[i].Value;
-		FHitResult& BestTraceResult = PaintRayResults[i].BestTraceResult;
+		TMap<UMeshComponent*, TArray<int32>> HoveredComponents;
 
-		const FVector TraceStart(RayOrigin);
-		const FVector TraceEnd(RayOrigin + RayDirection * HALF_WORLD_MAX);
+		const float BrushRadius = BrushProperties->BrushRadius;
+		const bool bIsPainting = (PaintAction == EMeshPaintModeAction::Paint);
+		const float InStrengthScale = PaintStrength;;
 
-		if (MeshPaintingSubsystem)
+		// Fire out a ray to see if there is a *selected* component under the mouse cursor that can be painted.
+		for (int32 i = 0; i < Rays.Num(); ++i)
 		{
+			const FVector& RayOrigin = Rays[i].Key;
+			const FVector& RayDirection = Rays[i].Value;
+			FHitResult& BestTraceResult = PaintRayResults[i].BestTraceResult;
+
+			const FVector TraceStart(RayOrigin);
+			const FVector TraceEnd(RayOrigin + RayDirection * HALF_WORLD_MAX);
+
 			for (UMeshComponent* MeshComponent : MeshPaintingSubsystem->GetPaintableMeshComponents())
 			{
 				TSharedPtr<IMeshPaintComponentAdapter> MeshAdapter = MeshPaintingSubsystem->GetAdapterForComponent(MeshComponent);
@@ -389,150 +399,167 @@ bool UMeshTexturePaintingTool::PaintInternal(const TArrayView<TPair<FVector, FVe
 					}
 				}
 			}
-		}
 
-		UMeshComponent* BestTraceMeshComponent = Cast<UMeshComponent>(BestTraceResult.GetComponent());
-		// If painting texture assets, just use the BestTraceMeshComponent as we only support painting a single mesh at a time in that mode.
-		const bool bAllowMultiselect = AllowsMultiselect();
+			UMeshComponent* BestTraceMeshComponent = Cast<UMeshComponent>(BestTraceResult.GetComponent());
+			// If painting texture assets, just use the BestTraceMeshComponent as we only support painting a single mesh at a time in that mode.
+			const bool bAllowMultiselect = AllowsMultiselect();
 
-		bool bUsed = false;
-		for (UMeshComponent* MeshComponent : MeshPaintingSubsystem->GetPaintableMeshComponents())
-		{
-			if (MeshComponent == BestTraceMeshComponent)
+			bool bUsed = false;
+			for (UMeshComponent* MeshComponent : MeshPaintingSubsystem->GetPaintableMeshComponents())
 			{
-				HoveredComponents.FindOrAdd(MeshComponent).Add(i);
-				bUsed = true;
-			}
-			else if (bAllowMultiselect)
-			{
-				FSphere Sphere(BestTraceResult.Location, BrushRadius);
-				if (MeshComponent->GetLocalBounds().GetSphere().TransformBy(MeshComponent->GetComponentTransform()).Intersects(Sphere))
+				if (MeshComponent == BestTraceMeshComponent)
 				{
 					HoveredComponents.FindOrAdd(MeshComponent).Add(i);
 					bUsed = true;
 				}
+				else if (bAllowMultiselect)
+				{
+					FSphere Sphere(BestTraceResult.Location, BrushRadius);
+					if (MeshComponent->GetLocalBounds().GetSphere().TransformBy(MeshComponent->GetComponentTransform()).Intersects(Sphere))
+					{
+						HoveredComponents.FindOrAdd(MeshComponent).Add(i);
+						bUsed = true;
+					}
+				}
 			}
-		}
 
-		if (bUsed)
-		{
-			FVector BrushXAxis, BrushYAxis;
-			BestTraceResult.Normal.FindBestAxisVectors(BrushXAxis, BrushYAxis);
-			// Display settings
-			const float VisualBiasDistance = 0.15f;
-			const FVector BrushVisualPosition = BestTraceResult.Location + BestTraceResult.Normal * VisualBiasDistance;
-
-			const FLinearColor PaintColor = TextureProperties->PaintColor;
-			const FLinearColor EraseColor = TextureProperties->EraseColor;
-
-			// NOTE: We square the brush strength to maximize slider precision in the low range
-			const float BrushStrength = BrushProperties->BrushStrength *  BrushProperties->BrushStrength * InStrengthScale;
-
-			const float BrushDepth = BrushRadius;
-
-			// Mesh paint settings
-			FMeshPaintParameters& Params = PaintRayResults[i].Params;
+			if (bUsed)
 			{
-				Params.PaintAction = PaintAction;
-				Params.BrushPosition = BestTraceResult.Location;
-				Params.BrushNormal = BestTraceResult.Normal;
-				Params.BrushColor = bIsPainting ? PaintColor : EraseColor;
-				Params.SquaredBrushRadius = BrushRadius * BrushRadius;
-				Params.BrushRadialFalloffRange = BrushProperties->BrushFalloffAmount * BrushRadius;
-				Params.InnerBrushRadius = BrushRadius - Params.BrushRadialFalloffRange;
-				Params.BrushDepth = BrushDepth;
-				Params.BrushDepthFalloffRange = BrushProperties->BrushFalloffAmount * BrushDepth;
-				Params.InnerBrushDepth = BrushDepth - Params.BrushDepthFalloffRange;
-				Params.BrushStrength = BrushStrength;
-				Params.BrushToWorldMatrix = FMatrix(BrushXAxis, BrushYAxis, Params.BrushNormal, Params.BrushPosition);
-				Params.InverseBrushToWorldMatrix = Params.BrushToWorldMatrix.InverseFast();
- 				Params.bWriteRed = TextureProperties->bWriteRed;
- 				Params.bWriteGreen = TextureProperties->bWriteGreen;
-				Params.bWriteBlue = TextureProperties->bWriteBlue;
-				Params.bWriteAlpha = TextureProperties->bWriteAlpha;
-				FVector BrushSpaceVertexPosition = Params.InverseBrushToWorldMatrix.TransformVector(FVector4(Params.BrushPosition, 1.0f));
-				Params.BrushPosition2D = FVector2f(BrushSpaceVertexPosition.X, BrushSpaceVertexPosition.Y);
+				FVector BrushXAxis, BrushYAxis;
+				BestTraceResult.Normal.FindBestAxisVectors(BrushXAxis, BrushYAxis);
+				// Display settings
+				const float VisualBiasDistance = 0.15f;
+				const FVector BrushVisualPosition = BestTraceResult.Location + BestTraceResult.Normal * VisualBiasDistance;
+
+				const FLinearColor PaintColor = TextureProperties->PaintColor;
+				const FLinearColor EraseColor = TextureProperties->EraseColor;
+
+				// NOTE: We square the brush strength to maximize slider precision in the low range
+				const float BrushStrength = BrushProperties->BrushStrength * BrushProperties->BrushStrength * InStrengthScale;
+
+				const float BrushDepth = BrushRadius;
+
+				// Mesh paint settings
+				FMeshPaintParameters& Params = PaintRayResults[i].Params;
+				{
+					Params.PaintAction = PaintAction;
+					Params.BrushPosition = BestTraceResult.Location;
+					Params.BrushNormal = BestTraceResult.Normal;
+					Params.BrushColor = bIsPainting ? PaintColor : EraseColor;
+					Params.SquaredBrushRadius = BrushRadius * BrushRadius;
+					Params.BrushRadialFalloffRange = BrushProperties->BrushFalloffAmount * BrushRadius;
+					Params.InnerBrushRadius = BrushRadius - Params.BrushRadialFalloffRange;
+					Params.BrushDepth = BrushDepth;
+					Params.BrushDepthFalloffRange = BrushProperties->BrushFalloffAmount * BrushDepth;
+					Params.InnerBrushDepth = BrushDepth - Params.BrushDepthFalloffRange;
+					Params.BrushStrength = BrushStrength;
+					Params.BrushToWorldMatrix = FMatrix(BrushXAxis, BrushYAxis, Params.BrushNormal, Params.BrushPosition);
+					Params.InverseBrushToWorldMatrix = Params.BrushToWorldMatrix.InverseFast();
+					Params.bWriteRed = TextureProperties->bWriteRed;
+					Params.bWriteGreen = TextureProperties->bWriteGreen;
+					Params.bWriteBlue = TextureProperties->bWriteBlue;
+					Params.bWriteAlpha = TextureProperties->bWriteAlpha;
+					FVector BrushSpaceVertexPosition = Params.InverseBrushToWorldMatrix.TransformVector(FVector4(Params.BrushPosition, 1.0f));
+					Params.BrushPosition2D = FVector2f(BrushSpaceVertexPosition.X, BrushSpaceVertexPosition.Y);
+				}
 			}
 		}
-	}
 
-	if (HoveredComponents.Num() > 0)
-	{
-		if (bArePainting == false)
+		if (HoveredComponents.Num() > 0)
 		{
-			bArePainting = true;
-		}
+			if (bArePainting == false)
+			{
+				bArePainting = true;
+			}
 
-		// Iterate over the selected meshes under the cursor and paint them!
-		for (auto& Entry : HoveredComponents)
-		{
-			UMeshComponent* HoveredComponent = Entry.Key;
-			TArray<int32>& PaintRayResultIds = Entry.Value;
+			// Iterate over the selected meshes under the cursor and paint them!
+			for (auto& Entry : HoveredComponents)
+			{
+				UMeshComponent* HoveredComponent = Entry.Key;
+				TArray<int32>& PaintRayResultIds = Entry.Value;
 			
-			TSharedPtr<IMeshPaintComponentAdapter> MeshAdapter = MeshPaintingSubsystem->GetAdapterForComponent(HoveredComponent);
-			if (IsMeshAdapterSupported(MeshAdapter))
-			{
+				TSharedPtr<IMeshPaintComponentAdapter> MeshAdapter = MeshPaintingSubsystem->GetAdapterForComponent(HoveredComponent);
+				if (!IsMeshAdapterSupported(MeshAdapter))
+				{
+					continue;
+				}
+				
 				const int32 UVChannel = GetSelectedUVChannel(HoveredComponent);
+				if (UVChannel >= MeshAdapter->GetNumUVChannels())
+				{
+					continue;
+				}
 
 				TArray<UTexture const*> Textures;
 				const UTexture2D* TargetTexture2D = GetSelectedPaintTexture(HoveredComponent);
-				if (TargetTexture2D)
+				if (TargetTexture2D == nullptr)
 				{
-					Textures.Add(TargetTexture2D);
+					continue;
+				}
+					
+				Textures.Add(TargetTexture2D);
 
-					FPaintTexture2DData* TextureData = GetPaintTargetData(TargetTexture2D);
-					if (TextureData)
+				FPaintTexture2DData* TextureData = GetPaintTargetData(TargetTexture2D);
+				if (TextureData)
+				{
+					Textures.Add(TextureData->PaintRenderTargetTexture);
+				}
+
+				TArray<FTexturePaintMeshSectionInfo> MaterialSections;
+				UTexturePaintToolset::RetrieveMeshSectionsForTextures(HoveredComponent, 0/*CachedLODIndex*/, Textures, MaterialSections);
+
+				bool bPaintApplied = false;
+				TArray<FTexturePaintTriangleInfo> TrianglePaintInfoArray;
+				if (PaintRayResultIds.Num() > 0)
+				{
+					const int32 PaintRayResultId = PaintRayResultIds[0];
+					const FVector& BestTraceResultLocation = PaintRayResults[PaintRayResultId].BestTraceResult.Location;
+					FViewCameraState CameraState;
+					GetToolManager()->GetContextQueriesAPI()->GetCurrentViewState(CameraState);
+					bPaintApplied |= MeshPaintingSubsystem->ApplyPerTrianglePaintAction(MeshAdapter.Get(), CameraState.Position, BestTraceResultLocation, BrushProperties, FPerTrianglePaintAction::CreateUObject(this, &UMeshTexturePaintingTool::GatherTextureTriangles, &TrianglePaintInfoArray, &MaterialSections, UVChannel), TextureProperties->bOnlyFrontFacingTriangles);
+				}
+
+				if (!bPaintApplied)
+				{
+					continue;
+				}
+
+				// Painting textures
+				bAnyPaintApplied = true;
+
+				UTexture2D* SelectedPaintTexure = GetSelectedPaintTexture(HoveredComponent);
+				if (PaintingTexture2D != nullptr && PaintingTexture2D != SelectedPaintTexure)
+				{
+					// Texture has changed, so finish up with our previous texture
+					FinishPaintingTexture();
+				}
+
+				if (PaintingTexture2D == nullptr)
+				{
+					StartPaintingTexture(HoveredComponent, *MeshAdapter);
+				}
+
+				if (PaintingTexture2D != nullptr)
+				{
+					if (PaintRayResultIds.Num() > 0)
 					{
-						Textures.Add(TextureData->PaintRenderTargetTexture);
-					}
-
-					TArray<FTexturePaintMeshSectionInfo> MaterialSections;
-					UTexturePaintToolset::RetrieveMeshSectionsForTextures(HoveredComponent, 0/*CachedLODIndex*/, Textures, MaterialSections);
-
-					TArray<FTexturePaintTriangleInfo> TrianglePaintInfoArray;
-					for (int32 PaintRayResultId : PaintRayResultIds)
-					{
-						const FVector& BestTraceResultLocation = PaintRayResults[PaintRayResultId].BestTraceResult.Location;
-						FViewCameraState CameraState;
-						GetToolManager()->GetContextQueriesAPI()->GetCurrentViewState(CameraState);
-						bPaintApplied |= MeshPaintingSubsystem->ApplyPerTrianglePaintAction(MeshAdapter.Get(), CameraState.Position, BestTraceResultLocation, BrushProperties, FPerTrianglePaintAction::CreateUObject(this, &UMeshTexturePaintingTool::GatherTextureTriangles, &TrianglePaintInfoArray, &MaterialSections, UVChannel), TextureProperties->bOnlyFrontFacingTriangles);
-						break;
-					}
-
-					// Painting textures
-					if ((TexturePaintingCurrentMeshComponent != nullptr) && (TexturePaintingCurrentMeshComponent != HoveredComponent))
-					{
-						// Mesh has changed, so finish up with our previous texture
-						FinishPaintingTexture();
-					}
-
-					if (TexturePaintingCurrentMeshComponent == nullptr)
-					{
-						StartPaintingTexture(HoveredComponent, *MeshAdapter);
-					}
-
-					if (TexturePaintingCurrentMeshComponent != nullptr)
-					{
-						for (int32 PaintRayResultId : PaintRayResultIds)
+						const int32 PaintRayResultId = PaintRayResultIds[0];
+						FMeshPaintParameters& Params = PaintRayResults[PaintRayResultId].Params;
+						FMeshPaintParameters* LastParams = nullptr;
+						if (LastPaintRayResults.Num() > PaintRayResultId)
 						{
-							FMeshPaintParameters& Params = PaintRayResults[PaintRayResultId].Params;
-							FMeshPaintParameters* LastParams = nullptr;
-							if (LastPaintRayResults.Num() > PaintRayResultId)
-							{
-								LastParams = &LastPaintRayResults[PaintRayResultId].Params;
-							}
-
-							PaintTexture(Params, UVChannel, TrianglePaintInfoArray, *MeshAdapter, LastParams);
-							break;
+							LastParams = &LastPaintRayResults[PaintRayResultId].Params;
 						}
+
+						PaintTexture(Params, UVChannel, TrianglePaintInfoArray, HoveredComponent, *MeshAdapter, LastParams);
 					}
 				}
 			}
 		}
 	}
 
-	LastPaintRayResults = PaintRayResults;
-	return bPaintApplied;
+	LastPaintRayResults = MoveTemp(PaintRayResults);
+	return bAnyPaintApplied;
 }
 
 /** Painting texture to use in material override should be the virtual texture adapter if it exists. */
@@ -705,7 +732,6 @@ void UMeshTexturePaintingTool::GatherTextureTriangles(IMeshPaintComponentAdapter
 void UMeshTexturePaintingTool::StartPaintingTexture(UMeshComponent* InMeshComponent, const IMeshPaintComponentAdapter& GeometryInfo)
 {
 	check(InMeshComponent != nullptr);
-	check(TexturePaintingCurrentMeshComponent == nullptr);
 	check(PaintingTexture2D == nullptr);
 
 	// Only start new transaction if not in one currently
@@ -781,12 +807,10 @@ void UMeshTexturePaintingTool::StartPaintingTexture(UMeshComponent* InMeshCompon
 					const bool bForceLinearGamma = true;
 					TextureData->BrushMaskRenderTargetTexture->ClearColor = FLinearColor::Black;
 					TextureData->BrushMaskRenderTargetTexture->bNeedsTwoCopies = true;
-					TextureData->BrushMaskRenderTargetTexture->InitCustomFormat(BrushTargetTextureWidth, BrushTargetTextureHeight, PF_B8G8R8A8, bForceLinearGamma);
+					TextureData->BrushMaskRenderTargetTexture->InitCustomFormat(BrushTargetTextureWidth, BrushTargetTextureHeight, PF_G8, bForceLinearGamma);
 					TextureData->BrushMaskRenderTargetTexture->UpdateResourceImmediate();
 					TextureData->BrushMaskRenderTargetTexture->AddressX = TextureData->PaintRenderTargetTexture->AddressX;
 					TextureData->BrushMaskRenderTargetTexture->AddressY = TextureData->PaintRenderTargetTexture->AddressY;
-
-					TextureData->bGenerateSeamMask = true;
 				}
 
 				// Create the rendertarget used to store a texture seam mask
@@ -799,10 +823,11 @@ void UMeshTexturePaintingTool::StartPaintingTexture(UMeshComponent* InMeshCompon
 					const bool bForceLinearGamma = true;
 					TextureData->SeamMaskRenderTargetTexture->ClearColor = FLinearColor::Black;
 					TextureData->SeamMaskRenderTargetTexture->bNeedsTwoCopies = true;
-					TextureData->SeamMaskRenderTargetTexture->InitCustomFormat(BrushTargetTextureWidth, BrushTargetTextureHeight, PF_B8G8R8A8, bForceLinearGamma);
+					TextureData->SeamMaskRenderTargetTexture->InitCustomFormat(BrushTargetTextureWidth, BrushTargetTextureHeight, PF_G8, bForceLinearGamma);
 					TextureData->SeamMaskRenderTargetTexture->UpdateResourceImmediate();
 					TextureData->SeamMaskRenderTargetTexture->AddressX = TextureData->PaintRenderTargetTexture->AddressX;
 					TextureData->SeamMaskRenderTargetTexture->AddressY = TextureData->PaintRenderTargetTexture->AddressY;
+					TextureData->SeamMaskComponent = nullptr;
 				}
 			}
 
@@ -832,8 +857,6 @@ void UMeshTexturePaintingTool::StartPaintingTexture(UMeshComponent* InMeshCompon
 				TextureData->PaintBrushRenderTargetTexture = nullptr;
 			}
 
-			TexturePaintingCurrentMeshComponent = InMeshComponent;
-
 			check(Texture2D != nullptr);
 			PaintingTexture2D = Texture2D;
 		}
@@ -844,8 +867,6 @@ void UMeshTexturePaintingTool::StartPaintingTexture(UMeshComponent* InMeshCompon
 
 	if (bIsSourceTextureStreamedIn && bStartedPainting)
 	{
-		TexturePaintingCurrentMeshComponent = InMeshComponent;
-
 		check(Texture2D != nullptr);
 		PaintingTexture2D = Texture2D;
 
@@ -856,7 +877,7 @@ void UMeshTexturePaintingTool::StartPaintingTexture(UMeshComponent* InMeshCompon
 	}
 }
 
-void UMeshTexturePaintingTool::PaintTexture(FMeshPaintParameters& InParams, int32 UVChannel, TArray<FTexturePaintTriangleInfo>& InInfluencedTriangles, const IMeshPaintComponentAdapter& GeometryInfo, FMeshPaintParameters* LastParams)
+void UMeshTexturePaintingTool::PaintTexture(FMeshPaintParameters& InParams, int32 UVChannel, TArray<FTexturePaintTriangleInfo>& InInfluencedTriangles, UMeshComponent* MeshComponent, const IMeshPaintComponentAdapter& GeometryInfo, FMeshPaintParameters* LastParams)
 {
 	// We bail early if there are no influenced triangles
 	if (InInfluencedTriangles.Num() <= 0)
@@ -1081,6 +1102,7 @@ void UMeshTexturePaintingTool::PaintTexture(FMeshPaintParameters& InParams, int3
 		BrushPaintCanvas.Flush_GameThread(true);
 
 		TextureData->bIsPaintingTexture2DModified = true;
+		TextureData->PaintedComponents.AddUnique(MeshComponent);
 	}
 
 	ENQUEUE_RENDER_COMMAND(UpdateMeshPaintRTCommand1)(
@@ -1117,11 +1139,13 @@ void UMeshTexturePaintingTool::PaintTexture(FMeshPaintParameters& InParams, int3
 		const float MaxX = TextureData->PaintRenderTargetTexture->GetSurfaceWidth();
 		const float MaxY = TextureData->PaintRenderTargetTexture->GetSurfaceHeight();
 
-		if (TextureData->bGenerateSeamMask == true)
+		if (TextureData->SeamMaskComponent != MeshComponent)
 		{
-			// Generate the texture seam mask.  This is a slow operation when the object has many triangles so we only do it once when painting is started.
-			UTexturePaintToolset::GenerateSeamMask(TexturePaintingCurrentMeshComponent, UVChannel, TextureData->SeamMaskRenderTargetTexture, TextureData->PaintingTexture2D, TextureData->PaintRenderTargetTexture);
-			TextureData->bGenerateSeamMask = false;
+			// Generate the texture seam mask.  This is a slow operation when the object has many triangles so we try to only do it once when painting is started.
+			// @todo MeshPaint: We only store one seam mask, so when we are painting to a texture asset with multi-select we will end up re-rendering the mask each time the brush crosses component boundaries.
+			// Better could be to store a mask per component instead, but still lazily generate them on demand.
+			UTexturePaintToolset::GenerateSeamMask(MeshComponent, UVChannel, TextureData->SeamMaskRenderTargetTexture, TextureData->PaintingTexture2D, TextureData->PaintRenderTargetTexture);
+			TextureData->SeamMaskComponent = MeshComponent;
 		}
 
 		FTextureRenderTargetResource* RenderTargetResource = TextureData->PaintRenderTargetTexture->GameThread_GetRenderTargetResource();
@@ -1223,11 +1247,8 @@ void UMeshTexturePaintingTool::FinishPaintingTexture()
 			TextureData->PaintingTexture2D->PreEditChange(nullptr);
 
 			// Store source art
-			// @@ use FMipLock.Image instead
-			FColor* Colors = (FColor*)TextureData->PaintingTexture2D->Source.LockMip(0);
-			check(TextureData->PaintingTexture2D->Source.CalcMipSize(0) == TexturePixels.Num() * sizeof(FColor));
-			FMemory::Memcpy(Colors, TexturePixels.GetData(), TexturePixels.Num() * sizeof(FColor));
-			TextureData->PaintingTexture2D->Source.UnlockMip(0);
+			FImageView ImageView(TexturePixels.GetData(), TexWidth, TexHeight, EGammaSpace::sRGB);
+			TextureData->PaintingTexture2D->Source.Init(ImageView);
 
 			TextureData->PaintingTexture2D->bHasBeenPaintedInEditor = true;
 
@@ -1236,12 +1257,15 @@ void UMeshTexturePaintingTool::FinishPaintingTexture()
 
 			TextureData->bIsPaintingTexture2DModified = false;
 
-			OnPaintingFinishedDelegate.ExecuteIfBound(TexturePaintingCurrentMeshComponent);
+			for (UMeshComponent* PaintedComponent : TextureData->PaintedComponents)
+			{
+				OnPaintingFinishedDelegate.ExecuteIfBound(PaintedComponent);
+			}
+			TextureData->PaintedComponents.Reset();
 		}
 	}
 
 	PaintingTexture2D = nullptr;
-	TexturePaintingCurrentMeshComponent = nullptr;
 }
 
 void UMeshTexturePaintingTool::ClearAllTextureOverrides()
@@ -1268,72 +1292,88 @@ void UMeshTexturePaintingTool::ClearAllTextureOverrides()
 
 void UMeshTexturePaintingTool::SetAllTextureOverrides()
 {
+	UMeshPaintingSubsystem* MeshPaintingSubsystem = GEngine->GetEngineSubsystem<UMeshPaintingSubsystem>();
+	TArray<UMeshComponent*> SelectedMeshComponents = MeshPaintingSubsystem->GetSelectedMeshComponents();
+
 	for (FPaintableTexture const& PaintableTexture : PaintableTextures)
 	{
-		if (UTexture2D* Texture2D = Cast<UTexture2D>(PaintableTexture.Texture))
+		// Apply the overrides only to the components that we are painting with this texture.
+		TArray<UMeshComponent*, TInlineAllocator<8>> PaintableMeshComponents;
+		for (UMeshComponent* MeshComponent : SelectedMeshComponents)
 		{
-			Texture2D->BlockOnAnyAsyncBuild();
-
-			// Create the render target to paint on.
-			FPaintTexture2DData* TextureData = AddPaintTargetData(Texture2D);
-
-			const int32 TextureWidth = Texture2D->Source.GetSizeX();
-			const int32 TextureHeight = Texture2D->Source.GetSizeY();
-
-			if (TextureData->PaintRenderTargetTexture == nullptr ||
-				TextureData->PaintRenderTargetTexture->GetSurfaceWidth() != TextureWidth ||
-				TextureData->PaintRenderTargetTexture->GetSurfaceHeight() != TextureHeight)
+			if (CanPaintTextureToComponent(PaintableTexture.Texture, MeshComponent))
 			{
-				TextureData->PaintRenderTargetTexture = NewObject<UTextureRenderTarget2D>(GetTransientPackage(), NAME_None, RF_Transient);
-				TextureData->PaintRenderTargetTexture->bNeedsTwoCopies = true;
-				const bool bForceLinearGamma = true;
-				TextureData->PaintRenderTargetTexture->InitCustomFormat(TextureWidth, TextureHeight, PF_A16B16G16R16, bForceLinearGamma);
-				TextureData->PaintRenderTargetTexture->UpdateResourceImmediate();
-
-				TextureData->PaintRenderTargetTextureAdapter = nullptr; 
-				if (TextureData->PaintingTexture2D->IsCurrentlyVirtualTextured())
+				TSharedPtr<IMeshPaintComponentAdapter> MeshAdapter = MeshPaintingSubsystem->GetAdapterForComponent(MeshComponent);
+				if (IsMeshAdapterSupported(MeshAdapter))
 				{
-					// Virtual textures can't just swap in a render target in their material, so we use a virtual texture adapter.
-					FVirtualTextureBuildSettings VirtualTextureBuildSettings;
-					TextureData->PaintingTexture2D->GetVirtualTextureBuildSettings(VirtualTextureBuildSettings);
-
-					TextureData->PaintRenderTargetTextureAdapter = NewObject<UVirtualTextureAdapter>(GetTransientPackage(), NAME_None, RF_Transient);
-					TextureData->PaintRenderTargetTextureAdapter->Texture = TextureData->PaintRenderTargetTexture;
-					TextureData->PaintRenderTargetTextureAdapter->OverrideWithTextureFormat = Texture2D;
-					TextureData->PaintRenderTargetTextureAdapter->bUseDefaultTileSizes = false;
-					TextureData->PaintRenderTargetTextureAdapter->TileSize = VirtualTextureBuildSettings.TileSize;
-					TextureData->PaintRenderTargetTextureAdapter->TileBorderSize = VirtualTextureBuildSettings.TileBorderSize;
-					TextureData->PaintRenderTargetTextureAdapter->UpdateResource();
+					PaintableMeshComponents.Add(MeshComponent);
 				}
 			}
+		}
 
-			TextureData->PaintRenderTargetTexture->AddressX = Texture2D->AddressX;
-			TextureData->PaintRenderTargetTexture->AddressY = Texture2D->AddressY;
+		if (PaintableMeshComponents.Num() == 0)
+		{
+			continue;
+		}
 
-			// Initialize the render target with the texture contents.
-			UTexturePaintToolset::SetupInitialRenderTargetData(TextureData->PaintingTexture2D, TextureData->PaintRenderTargetTexture);
+		UTexture2D* Texture2D = Cast<UTexture2D>(PaintableTexture.Texture);
+		if (Texture2D == nullptr)
+		{
+			continue;
+		}
+	
+		Texture2D->BlockOnAnyAsyncBuild();
 
-			// Need to flush the virtual texture adapter since we just updated the painting render target.
-			if (TextureData->PaintRenderTargetTextureAdapter)
+		// Create the render target to paint on.
+		FPaintTexture2DData* TextureData = AddPaintTargetData(Texture2D);
+
+		const int32 TextureWidth = Texture2D->Source.GetSizeX();
+		const int32 TextureHeight = Texture2D->Source.GetSizeY();
+
+		if (TextureData->PaintRenderTargetTexture == nullptr ||
+			TextureData->PaintRenderTargetTexture->GetSurfaceWidth() != TextureWidth ||
+			TextureData->PaintRenderTargetTexture->GetSurfaceHeight() != TextureHeight)
+		{
+			TextureData->PaintRenderTargetTexture = NewObject<UTextureRenderTarget2D>(GetTransientPackage(), NAME_None, RF_Transient);
+			TextureData->PaintRenderTargetTexture->bNeedsTwoCopies = true;
+			const bool bForceLinearGamma = true;
+			TextureData->PaintRenderTargetTexture->InitCustomFormat(TextureWidth, TextureHeight, PF_A16B16G16R16, bForceLinearGamma);
+			TextureData->PaintRenderTargetTexture->UpdateResourceImmediate();
+
+			TextureData->PaintRenderTargetTextureAdapter = nullptr; 
+			if (TextureData->PaintingTexture2D->IsCurrentlyVirtualTextured())
 			{
-				TextureData->PaintRenderTargetTextureAdapter->Flush(FBox2f(FVector2f(0, 0), FVector2f(1, 1)));
-			}
+				// Virtual textures can't just swap in a render target in their material, so we use a virtual texture adapter.
+				FVirtualTextureBuildSettings VirtualTextureBuildSettings;
+				TextureData->PaintingTexture2D->GetVirtualTextureBuildSettings(VirtualTextureBuildSettings);
 
-			// Apply the render target override only to the components that we are painting with this texture.
-			UMeshPaintingSubsystem* MeshPaintingSubsystem = GEngine->GetEngineSubsystem<UMeshPaintingSubsystem>();
-			TArray<UMeshComponent*> SelectedMeshComponents = MeshPaintingSubsystem->GetSelectedMeshComponents();
-			for (int32 Index = 0; Index < SelectedMeshComponents.Num(); ++Index)
-			{
-				UMeshComponent* MeshComponent = SelectedMeshComponents[Index];
-				if (CanPaintTextureToComponent(PaintableTexture.Texture, MeshComponent))
-				{
-					TSharedPtr<IMeshPaintComponentAdapter> MeshAdapter = MeshPaintingSubsystem->GetAdapterForComponent(MeshComponent);
-					if (IsMeshAdapterSupported(MeshAdapter))
-					{
-						AddTextureOverrideToComponent(*TextureData, MeshComponent, MeshAdapter.Get());
-					}
-				}
+				TextureData->PaintRenderTargetTextureAdapter = NewObject<UVirtualTextureAdapter>(GetTransientPackage(), NAME_None, RF_Transient);
+				TextureData->PaintRenderTargetTextureAdapter->Texture = TextureData->PaintRenderTargetTexture;
+				TextureData->PaintRenderTargetTextureAdapter->OverrideWithTextureFormat = Texture2D;
+				TextureData->PaintRenderTargetTextureAdapter->bUseDefaultTileSizes = false;
+				TextureData->PaintRenderTargetTextureAdapter->TileSize = VirtualTextureBuildSettings.TileSize;
+				TextureData->PaintRenderTargetTextureAdapter->TileBorderSize = VirtualTextureBuildSettings.TileBorderSize;
+				TextureData->PaintRenderTargetTextureAdapter->UpdateResource();
 			}
+		}
+
+		TextureData->PaintRenderTargetTexture->AddressX = Texture2D->AddressX;
+		TextureData->PaintRenderTargetTexture->AddressY = Texture2D->AddressY;
+
+		// Initialize the render target with the texture contents.
+		UTexturePaintToolset::SetupInitialRenderTargetData(TextureData->PaintingTexture2D, TextureData->PaintRenderTargetTexture);
+
+		// Need to flush the virtual texture adapter since we just updated the painting render target.
+		if (TextureData->PaintRenderTargetTextureAdapter)
+		{
+			TextureData->PaintRenderTargetTextureAdapter->Flush(FBox2f(FVector2f(0, 0), FVector2f(1, 1)));
+		}
+
+		// Apply the overrides.
+		for (UMeshComponent* MeshComponent : PaintableMeshComponents)
+		{
+			TSharedPtr<IMeshPaintComponentAdapter> MeshAdapter = MeshPaintingSubsystem->GetAdapterForComponent(MeshComponent);
+			AddTextureOverrideToComponent(*TextureData, MeshComponent, MeshAdapter.Get());
 		}
 	}
 }
@@ -1464,12 +1504,8 @@ void UMeshTextureAssetPaintingTool::GetModifiedTexturesToSave(TArray<UObject*>& 
 
 bool UMeshTextureAssetPaintingTool::ShouldFilterTextureAsset(const FAssetData& AssetData) const
 {
-	UTexture2D* AssetTexture = Cast<UTexture2D>(AssetData.GetAsset());
-	if (!AssetTexture)
-	{
-		return true;
-	}
-	return !(PaintableTextures.ContainsByPredicate([=](const FPaintableTexture& Texture) { return Texture.Texture->GetFullName() == AssetTexture->GetFullName(); }));
+	FSoftObjectPath Path = AssetData.GetSoftObjectPath();
+	return !(PaintableTextures.ContainsByPredicate([&Path](const FPaintableTexture& Texture) { return FSoftObjectPath(Texture.Texture) == Path; }));
 }
 
 void UMeshTextureAssetPaintingTool::OnPropertyModified(UObject* PropertySet, FProperty* Property)
@@ -1499,44 +1535,80 @@ void UMeshTextureAssetPaintingTool::CacheTexturePaintData()
 	UMeshPaintingSubsystem* MeshPaintingSubsystem = GEngine->GetEngineSubsystem<UMeshPaintingSubsystem>();
 	if (MeshPaintingSubsystem)
 	{
-		PaintableTextures.Empty();
-		
+		PaintableTextures.Reset();
+
 		UTexture* DefaultTexture = nullptr;
 		int32 DefaultUVChannelIndex = INDEX_NONE;
-	
+
 		TArray<UMeshComponent*> PaintableComponents = MeshPaintingSubsystem->GetPaintableMeshComponents();
-		if (PaintableComponents.IsValidIndex(0))
+
+		// Gather textures on first component.
+		if (PaintableComponents.Num() > 0)
 		{
-			int32 DefaultTextureIndex = INDEX_NONE;
 			TSharedPtr<IMeshPaintComponentAdapter> Adapter = MeshPaintingSubsystem->GetAdapterForComponent(PaintableComponents[0]);
+			int32 DefaultTextureIndex = INDEX_NONE;
 			UTexturePaintToolset::RetrieveTexturesForComponent(PaintableComponents[0], Adapter.Get(), DefaultTextureIndex, PaintableTextures);
-			if (PaintableTextures.IsValidIndex(DefaultTextureIndex))
+			if (DefaultTexture == nullptr && PaintableTextures.IsValidIndex(DefaultTextureIndex))
 			{
 				DefaultTexture = PaintableTextures[DefaultTextureIndex].Texture;
 				DefaultUVChannelIndex = PaintableTextures[DefaultTextureIndex].UVChannelIndex;
 			}
 		}
 
+		// If there is more than one component we only want textures that are referenced by ALL selected components.
+		for (int32 Index = 1; Index < PaintableComponents.Num(); ++Index)
+		{
+			UMeshComponent* PaintableComponent = PaintableComponents[Index];
+			TSharedPtr<IMeshPaintComponentAdapter> Adapter = MeshPaintingSubsystem->GetAdapterForComponent(PaintableComponent);
+			TArray<FPaintableTexture> PerComponentPaintableTextures;
+			int32 DefaultTextureIndex = INDEX_NONE;
+			UTexturePaintToolset::RetrieveTexturesForComponent(PaintableComponent, Adapter.Get(), DefaultTextureIndex, PerComponentPaintableTextures);
+			if (DefaultTexture == nullptr && PerComponentPaintableTextures.IsValidIndex(DefaultTextureIndex))
+			{
+				DefaultTexture = PerComponentPaintableTextures[DefaultTextureIndex].Texture;
+				DefaultUVChannelIndex = PerComponentPaintableTextures[DefaultTextureIndex].UVChannelIndex;
+			}
+
+			TArray<FPaintableTexture> CommonPaintableTextures;
+			for (FPaintableTexture const& PaintableTexture : PerComponentPaintableTextures)
+			{
+				if (PaintableTextures.Contains(PaintableTexture))
+				{
+					CommonPaintableTextures.Add(PaintableTexture);
+				}
+			}
+			PaintableTextures = MoveTemp(CommonPaintableTextures);
+		}
+
 		PaintableTextures.RemoveAll([](FPaintableTexture const& PaintableTexture) { return PaintableTexture.bIsMeshTexture; });
 
 		// Ensure that the selection remains valid or is invalidated
-		if (!PaintableTextures.Contains(AssetProperties->PaintTexture))
+		int32 SelectedIndex = INDEX_NONE;
+
+		if (AssetProperties->PaintTexture != nullptr)
 		{
-			UTexture2D* NewTexture = nullptr;
-			int32 NewUVChannelIndex = INDEX_NONE;
-			if (PaintableTextures.Contains(DefaultTexture))
+			// First try to find fully matching entry, then by texture only (a texture may appear with multiple UV channels).
+			SelectedIndex = PaintableTextures.Find(FPaintableTexture(AssetProperties->PaintTexture, AssetProperties->UVChannel));
+			if (SelectedIndex == INDEX_NONE)
 			{
-				NewTexture = Cast<UTexture2D>(DefaultTexture);
-				NewUVChannelIndex = DefaultUVChannelIndex;
+				SelectedIndex = PaintableTextures.IndexOfByPredicate([&](const FPaintableTexture& Texture) { return Texture.Texture == AssetProperties->PaintTexture; });
 			}
-			else if (PaintableTextures.Num() > 0)
-			{
-				NewTexture = Cast<UTexture2D>(PaintableTextures[0].Texture);
-				NewUVChannelIndex = PaintableTextures[0].UVChannelIndex;
-			}
-			AssetProperties->PaintTexture = NewTexture;
-			AssetProperties->UVChannel = NewUVChannelIndex;
 		}
+		if (SelectedIndex == INDEX_NONE && DefaultTexture != nullptr)
+		{
+			SelectedIndex = PaintableTextures.Find(FPaintableTexture(DefaultTexture, DefaultUVChannelIndex));
+			if (SelectedIndex == INDEX_NONE)
+			{
+				SelectedIndex = PaintableTextures.IndexOfByPredicate([&](const FPaintableTexture& Texture) { return Texture.Texture == DefaultTexture; });
+			}
+		}
+		if (SelectedIndex == INDEX_NONE && PaintableTextures.Num() > 0)
+		{
+			SelectedIndex = 0;
+		}
+
+		AssetProperties->PaintTexture = SelectedIndex == INDEX_NONE ? nullptr : Cast<UTexture2D>(PaintableTextures[SelectedIndex].Texture);
+		AssetProperties->UVChannel = SelectedIndex == INDEX_NONE ? INDEX_NONE : PaintableTextures[SelectedIndex].UVChannelIndex;
 	}
 }
 

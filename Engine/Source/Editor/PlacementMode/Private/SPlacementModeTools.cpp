@@ -30,6 +30,7 @@
 #include "Styles/SlateBrushTemplates.h"
 #include "Layout/WidgetPath.h"
 #include "Styling/CoreStyle.h"
+#include "IDocumentation.h"
 
 #define LOCTEXT_NAMESPACE "PlacementMode"
 
@@ -172,7 +173,7 @@ void SPlacementAssetEntry::Construct(const FArguments& InArgs, const TSharedPtr<
 	}
 	else if (bIsActor)
 	{
-		DefaultActor = CastChecked<AActor>(CastChecked<UClass>(Item->AssetData.GetAsset())->ClassDefaultObject);
+		DefaultActor = CastChecked<AActor>(CastChecked<UClass>(Item->AssetData.GetAsset())->GetDefaultObject(false));
 	}
 
 	TSharedPtr<IToolTip> AssetEntryToolTip;
@@ -197,7 +198,7 @@ void SPlacementAssetEntry::Construct(const FArguments& InArgs, const TSharedPtr<
 
 	if (!AssetEntryToolTip)
 	{
-		AssetEntryToolTip = FSlateApplicationBase::Get().MakeToolTip(Item->DisplayName);
+		AssetEntryToolTip = IDocumentation::Get()->CreateToolTip(Item->DisplayName, nullptr, "Shared/Types/AssetEntries", Item->DisplayName.ToString());
 	}
 
 	const FButtonStyle& ButtonStyle = FAppStyle::GetWidgetStyle<FButtonStyle>( "PlacementBrowser.Asset" );
@@ -414,7 +415,7 @@ void SPlacementAssetMenuEntry::Construct(const FArguments& InArgs, const TShared
 	}
 	else if (bIsActor)
 	{
-		DefaultActor = CastChecked<AActor>(CastChecked<UClass>(Item->AssetData.GetAsset())->ClassDefaultObject);
+		DefaultActor = CastChecked<AActor>(CastChecked<UClass>(Item->AssetData.GetAsset())->GetDefaultObject(false));
 	}
 
 	UClass* DocClass = nullptr;
@@ -427,7 +428,7 @@ void SPlacementAssetMenuEntry::Construct(const FArguments& InArgs, const TShared
 
 	if (!AssetEntryToolTip.IsValid())
 	{
-		AssetEntryToolTip = FSlateApplicationBase::Get().MakeToolTip(Item->DisplayName);
+		AssetEntryToolTip = IDocumentation::Get()->CreateToolTip(Item->DisplayName, nullptr, "Shared/Types/AssetEntries", Item->DisplayName.ToString());
 	}
 	
 	const FButtonStyle& ButtonStyle = FAppStyle::Get().GetWidgetStyle<FButtonStyle>( "Menu.Button" );

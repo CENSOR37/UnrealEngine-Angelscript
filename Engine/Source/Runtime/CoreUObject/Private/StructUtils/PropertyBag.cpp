@@ -1,6 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "StructUtils/PropertyBag.h"
+
+#include "HAL/IConsoleManager.h"
+#include "Misc/ScopeLock.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "UObject/EnumProperty.h"
 #include "UObject/Package.h"
 #include "UObject/TextProperty.h"
@@ -12,9 +16,21 @@
 #include "StructUtils/UserDefinedStruct.h"
 #endif // WITH_EDITOR
 
+static TAutoConsoleVariable<bool> CVarEnforceValidName(
+	TEXT("StructUtils.EnforceValidPropertyName"),
+	false,
+	TEXT("Enforce valid naming on new and renamed property bag properties."));
+
+#if WITH_EDITOR
+static TAutoConsoleVariable<bool> CVarValidatePropertyBagDescriptionEquality(
+	TEXT("StructUtils.ValidatePropertyBagDescriptionEquality"),
+	false,
+	TEXT("Do a full check on description equality. Otherwise, rely on the unique Guid."));
+#endif // WITH_EDITOR
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PropertyBag)
 
-struct FPropertyBagCustomVersion
+namespace FPropertyBagCustomVersion
 {
 	enum Type
 	{
@@ -30,12 +46,6 @@ struct FPropertyBagCustomVersion
 		VersionPlusOne,
 		LatestVersion = VersionPlusOne - 1
 	};
-
-	// The GUID for this custom version number
-	const static FGuid GUID;
-
-private:
-	FPropertyBagCustomVersion() {}
 };
 
 
@@ -47,6 +57,7 @@ FCustomVersionRegistration GPropertyBagCustomVersion(FPropertyBagCustomVersion::
 
 namespace UE::StructUtils::Private
 {
+	uint64 CalcPropertyDescArrayHash(const TConstArrayView<FPropertyBagPropertyDesc> Descs);
 
 	bool CanCastTo(const UStruct* From, const UStruct* To)
 	{
@@ -59,14 +70,44 @@ namespace UE::StructUtils::Private
 		return CityHash64(reinterpret_cast<const char*>(GetData(PathName)), PathName.Len() * sizeof(TCHAR));
 	}
 
+	uint64 CalcValueObjectHash(const UObject* InValueObject)
+	{
+		uint64 ValueTypeObjectHash = GetObjectHash(InValueObject);
+#if WITH_EDITOR
+		// for user defined structures we need to hash each property. after changing a user defined structure
+		// we may find the same property bag again if the hash is not sufficient, even though the memory layout
+		// has changed. hashing the path name of the user defined structure is not enough.
+		if(const UUserDefinedStruct* UserDefinedStruct = Cast<UUserDefinedStruct>(InValueObject))
+		{
+			for(const FField* Property = UserDefinedStruct->ChildProperties; Property != nullptr; Property = Property->Next)
+			{
+				ValueTypeObjectHash = CityHash128to64({ValueTypeObjectHash, GetTypeHash(Property)});
+				if(const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+				{
+					if(StructProperty->Struct)
+					{
+						ValueTypeObjectHash = CityHash128to64({ValueTypeObjectHash, CalcValueObjectHash(StructProperty->Struct)});
+					}
+				}
+			}
+		}
+		// for property bags we recurse
+		else if(const UPropertyBag* PropertyBag = Cast<UPropertyBag>(InValueObject))
+		{
+			ValueTypeObjectHash = CityHash128to64({ValueTypeObjectHash, CalcPropertyDescArrayHash(PropertyBag->GetPropertyDescs())});
+		}
+#endif
+		return ValueTypeObjectHash;
+	}
+
 	uint64 CalcPropertyDescHash(const FPropertyBagPropertyDesc& Desc)
 	{
 #if WITH_EDITORONLY_DATA
-		const uint32 Hashes[] = { GetTypeHash(Desc.ID), GetTypeHash(Desc.Name), GetTypeHash(Desc.ValueType), GetTypeHash(Desc.ContainerTypes), GetTypeHash(Desc.MetaData) };
+		const uint32 Hashes[] = { GetTypeHash(Desc.ID), GetTypeHash(Desc.Name), GetTypeHash(Desc.ValueType), GetTypeHash(Desc.ContainerTypes), GetTypeHash(Desc.PropertyFlags), GetTypeHash(Desc.MetaData) };
 #else
-		const uint32 Hashes[] = { GetTypeHash(Desc.ID), GetTypeHash(Desc.Name), GetTypeHash(Desc.ValueType), GetTypeHash(Desc.ContainerTypes)};
+		const uint32 Hashes[] = { GetTypeHash(Desc.ID), GetTypeHash(Desc.Name), GetTypeHash(Desc.ValueType), GetTypeHash(Desc.ContainerTypes), GetTypeHash(Desc.PropertyFlags) };
 #endif
-		return CityHash64WithSeed(reinterpret_cast<const char*>(Hashes), sizeof(Hashes), GetObjectHash(Desc.ValueTypeObject));
+		return CityHash64WithSeed(reinterpret_cast<const char*>(Hashes), sizeof(Hashes), CalcValueObjectHash(Desc.ValueTypeObject));
 	}
 
 	uint64 CalcPropertyDescArrayHash(const TConstArrayView<FPropertyBagPropertyDesc> Descs)
@@ -83,17 +124,34 @@ namespace UE::StructUtils::Private
 	{
 		FPropertyBagContainerTypes ContainerTypes;
 
-		while (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(InSourceProperty))
+		while (InSourceProperty)
 		{
-			if (ContainerTypes.Add(EPropertyBagContainerType::Array))
+			if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(InSourceProperty))
 			{
-				InSourceProperty = CastField<FArrayProperty>(ArrayProperty->Inner);
+				if (ContainerTypes.Add(EPropertyBagContainerType::Array))
+				{
+					InSourceProperty = ArrayProperty->Inner;
+					continue;
+				}
+				else // we reached the nested containers limit
+				{
+					ContainerTypes.Reset();
+				}
 			}
-			else // we reached the nested containers limit
+			if (const FSetProperty* SetProperty = CastField<FSetProperty>(InSourceProperty))
 			{
-				ContainerTypes.Reset();
-				break;
+				if (ContainerTypes.Add(EPropertyBagContainerType::Set))
+				{
+					InSourceProperty = SetProperty->ElementProp;
+					continue;
+				}
+				else // we reached the nested containers limit
+				{
+					ContainerTypes.Reset();
+				}
 			}
+			
+			InSourceProperty = nullptr;
 		}
 
 		return ContainerTypes;
@@ -178,6 +236,11 @@ namespace UE::StructUtils::Private
 			return GetValueTypeFromProperty(ArrayProperty->Inner);	
 		}
 
+		if (const FSetProperty* SetProperty = CastField<FSetProperty>(InSourceProperty))
+		{
+			return GetValueTypeFromProperty(SetProperty->ElementProp);
+		}
+
 		return EPropertyBagPropertyType::None;
 	}
 
@@ -202,7 +265,7 @@ namespace UE::StructUtils::Private
 		{
 			if (const FClassProperty* ClassProperty = CastField<FClassProperty>(InSourceProperty))
 			{
-				return ClassProperty->PropertyClass;
+				return ClassProperty->MetaClass;
 			}
 
 			return ObjectProperty->PropertyClass;
@@ -211,7 +274,7 @@ namespace UE::StructUtils::Private
 		{
 			if (const FSoftClassProperty* SoftClassProperty = CastField<FSoftClassProperty>(InSourceProperty))
 			{
-				return SoftClassProperty->PropertyClass;
+				return SoftClassProperty->MetaClass;
 			}
 
 			return SoftObjectProperty->PropertyClass;
@@ -221,6 +284,11 @@ namespace UE::StructUtils::Private
 		if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(InSourceProperty))
 		{
 			return GetValueTypeObjectFromProperty(ArrayProperty->Inner);
+		}
+
+		if (const FSetProperty* SetProperty = CastField<FSetProperty>(InSourceProperty))
+		{
+			return GetValueTypeObjectFromProperty(SetProperty->ElementProp);
 		}
 
 		return nullptr;
@@ -236,7 +304,6 @@ namespace UE::StructUtils::Private
 			// support for nested containers, i.e. : TArray<TArray<float>>
 			FFieldVariant PropertyOwner = PropertyScope;
 			FProperty** ValuePropertyPtr = &Prop;
-			FString ParentName;
 
 			// Create the container list
 			for (EPropertyBagContainerType BagContainerType : Desc.ContainerTypes)
@@ -246,23 +313,19 @@ namespace UE::StructUtils::Private
 				case EPropertyBagContainerType::Array:
 					{
 						// create an array property as a container for the tail
-						const FString PropName = ParentName.IsEmpty() ? Desc.Name.ToString() : ParentName + TEXT("_InnerArray");
-						FArrayProperty* ArrayProperty = new FArrayProperty(PropertyOwner, FName(PropName), RF_Public);
+						FArrayProperty* ArrayProperty = new FArrayProperty(PropertyOwner, Desc.Name, RF_Public);
 						*ValuePropertyPtr = ArrayProperty;
 						ValuePropertyPtr = &ArrayProperty->Inner;
 						PropertyOwner = ArrayProperty;
-						ParentName = PropName;
 						break;
 					}
 				case EPropertyBagContainerType::Set:
 					{
 						// create a set property as a container for the tail
-						const FString PropName = ParentName.IsEmpty() ? Desc.Name.ToString() : ParentName + TEXT("_InnerSet");
-						FSetProperty* SetProperty = new FSetProperty(PropertyOwner, FName(PropName), RF_Public);
+						FSetProperty* SetProperty = new FSetProperty(PropertyOwner, Desc.Name, RF_Public);
 						*ValuePropertyPtr = SetProperty;
 						ValuePropertyPtr = &SetProperty->ElementProp;
 						PropertyOwner = SetProperty;
-						ParentName = PropName;
 						break;
 					}
 				default:
@@ -273,7 +336,6 @@ namespace UE::StructUtils::Private
 
 			// finally create the tail type
 			FPropertyBagPropertyDesc InnerDesc = Desc;
-			InnerDesc.Name = FName(ParentName + TEXT("_InnerType"));
 			InnerDesc.ContainerTypes.Reset();
 			*ValuePropertyPtr = CreatePropertyFromDesc(InnerDesc, PropertyOwner);
 				
@@ -431,7 +493,7 @@ namespace UE::StructUtils::Private
 			}
 			break;
 		default:
-			ensureMsgf(false, TEXT("Unhandled stype %s"), *UEnum::GetValueAsString(Desc.ValueType));
+			ensureMsgf(false, TEXT("Unhandled type %s"), *UEnum::GetValueAsString(Desc.ValueType));
 		}
 
 		return nullptr;
@@ -1206,6 +1268,8 @@ namespace UE::StructUtils::Private
 		}
 		else
 		{
+			check(Desc->ValueType == EPropertyBagPropertyType::Class
+				|| Desc->ValueType == EPropertyBagPropertyType::SoftClass);
 			const UClass* Class = Cast<UClass>(InValue);
 			const UClass* PropClass = nullptr;
 
@@ -1229,7 +1293,7 @@ namespace UE::StructUtils::Private
 		return EPropertyBagResult::Success;
 	}
 
-	EPropertyBagResult SetPropertyValueAsSoftPath(const FPropertyBagPropertyDesc* Desc, void* Address, const FSoftObjectPath& InValue)
+	EPropertyBagResult SetPropertyValueAsSoftPath(const FPropertyBagPropertyDesc* Desc, void* Address, const FSoftObjectPath& InPath, const UObject* InObject = nullptr)
 	{
 		if (Desc == nullptr || Desc->CachedProperty == nullptr)
 		{
@@ -1253,7 +1317,35 @@ namespace UE::StructUtils::Private
 		check(SoftObjectProperty->PropertyClass);
 		check(Desc->ValueTypeObject);
 
-		SoftObjectProperty->SetPropertyValue(Address, FSoftObjectPtr(InValue));
+		// Can perform extra validation when source object is provided
+		if (InObject)
+		{
+			if (Desc->ValueType == EPropertyBagPropertyType::SoftObject)
+			{
+				if (CanCastTo(InObject->GetClass(), SoftObjectProperty->PropertyClass) == false)
+				{
+					return EPropertyBagResult::TypeMismatch;
+				}
+			}
+			else
+			{
+				check(Desc->ValueType == EPropertyBagPropertyType::SoftClass);
+				const UClass* Class = CastChecked<UClass>(InObject);
+				const UClass* PropClass = nullptr;
+
+				if (const FSoftClassProperty* SoftClassProperty = CastFieldChecked<FSoftClassProperty>(Desc->CachedProperty))
+				{
+					PropClass = SoftClassProperty->MetaClass;
+				}
+			
+				if (!Class || !PropClass || !Class->IsChildOf(PropClass))
+				{
+					return EPropertyBagResult::TypeMismatch;
+				}
+			}
+		}
+
+		SoftObjectProperty->SetPropertyValue(Address, FSoftObjectPtr(InPath));
 
 		return EPropertyBagResult::Success;
 	}
@@ -1378,7 +1470,118 @@ namespace UE::StructUtils::Private
 		}
 	}
 
-}; // UE::StructUtils::Private
+	EPropertyBagAlterationResult RenameProperty(TArray<FPropertyBagPropertyDesc>& Descs, const FName SourcePropertyName, const FName TargetPropertyName)
+	{
+		FName NewTargetPropertyName = TargetPropertyName;
+		if (CVarEnforceValidName.GetValueOnAnyThread())
+		{
+			if (SourcePropertyName.IsNone() || TargetPropertyName.IsNone())
+			{
+				return EPropertyBagAlterationResult::PropertyNameEmpty;
+			}
+			else if (!FInstancedPropertyBag::IsPropertyNameValid(TargetPropertyName))
+			{
+				return EPropertyBagAlterationResult::PropertyNameInvalidCharacters;
+			}
+		}
+		else
+		{
+			NewTargetPropertyName = FInstancedPropertyBag::SanitizePropertyName(NewTargetPropertyName);
+		}
+
+		int32 RenamedPropertyIndex = INDEX_NONE;
+		// Rename the first instance of PropertyName to NewName
+		for (int32 Index = 0; Index < Descs.Num(); ++Index)
+		{
+			if (Descs[Index].Name == NewTargetPropertyName)
+			{
+				return EPropertyBagAlterationResult::TargetPropertyAlreadyExists;
+			}
+			else if (Descs[Index].Name == SourcePropertyName)
+			{
+				if (!ensure(RenamedPropertyIndex == INDEX_NONE))
+				{
+					// There are duplicate source properties
+					return EPropertyBagAlterationResult::InternalError;
+				}
+
+				RenamedPropertyIndex = Index;
+			}
+		}
+
+		if (RenamedPropertyIndex != INDEX_NONE)
+		{
+			Descs[RenamedPropertyIndex].Name = NewTargetPropertyName;
+			return EPropertyBagAlterationResult::Success;
+		}
+		else
+		{
+			return EPropertyBagAlterationResult::SourcePropertyNotFound;
+		}
+	}
+
+	EPropertyBagAlterationResult ReorderProperty(TArray<FPropertyBagPropertyDesc>& Descs, const int32 SourcePropertyIndex, const int32 TargetPropertyIndex, const bool bInsertBefore)
+	{
+		// If the source and the target are the same, the reordering needs no operation.
+		if (SourcePropertyIndex == TargetPropertyIndex)
+		{
+			return EPropertyBagAlterationResult::NoOperation;
+		}
+		else if (!Descs.IsValidIndex(SourcePropertyIndex))
+		{
+			return EPropertyBagAlterationResult::SourcePropertyNotFound;
+		}
+		else if (!Descs.IsValidIndex(TargetPropertyIndex))
+		{
+			return EPropertyBagAlterationResult::TargetPropertyNotFound;
+		}
+
+		TArray<FPropertyBagPropertyDesc> NewDescs;
+		NewDescs.Reserve(Descs.Num());
+
+		const int32 Min = std::min(SourcePropertyIndex, TargetPropertyIndex);
+		const int32 SourceSpacer = SourcePropertyIndex < TargetPropertyIndex;
+
+		// Elements before the source and target properties.
+		int32 ReadIndex;
+		for (ReadIndex = 0; ReadIndex < Min; ++ReadIndex)
+		{
+			NewDescs.Emplace(std::move(Descs[ReadIndex]));
+		}
+
+		// Between the source and target properties (skip source if needed)
+		for (ReadIndex += SourceSpacer; ReadIndex < TargetPropertyIndex; ++ReadIndex)
+		{
+			NewDescs.Emplace(std::move(Descs[ReadIndex]));
+		}
+
+		// Source and target property
+		NewDescs.Emplace(std::move(Descs[bInsertBefore ? SourcePropertyIndex : TargetPropertyIndex]));
+		NewDescs.Emplace(std::move(Descs[bInsertBefore ? TargetPropertyIndex : SourcePropertyIndex]));
+
+		// The remaining elements
+		for (++ReadIndex; ReadIndex < Descs.Num(); ++ReadIndex)
+		{
+			NewDescs.Emplace(std::move(Descs[ReadIndex]));
+		}
+
+		Descs = std::move(NewDescs);
+
+		return EPropertyBagAlterationResult::Success;
+	}
+
+	namespace Constants
+	{
+		/**
+		 * Minimal set of invalid characters that must be removed for a name to be valid. This allows convenience
+		 * characters (ex. spaces) in display names for better readability, but stricter sanitization can and should
+		 * be applied later.
+		 * Derived from INVALID_OBJECTNAME_CHARACTERS.
+		 */
+		constexpr TCHAR MinimalInvalidNameCharacters[] = TEXT("\"'/.:&!?~\\\n\r\t@#(){}[]<>=;^%$`");
+		constexpr TCHAR InvalidNameCharacters[] = TEXT(" \"',/.:|&!?~\\\n\r\t@#(){}[]<>=;^%$`+*");
+	}
+} // UE::StructUtils::Private
 
 
 //----------------------------------------------------------------//
@@ -1455,6 +1658,10 @@ FPropertyBagPropertyDesc::FPropertyBagPropertyDesc(const FName InName, const FPr
 	{
 		MetaClass = ClassProperty->MetaClass;
 	}
+	else if (const FSoftClassProperty* SoftClassProperty = CastField<FSoftClassProperty>(InSourceProperty))
+	{
+		MetaClass = SoftClassProperty->MetaClass;
+	}
 
 	if (const TMap<FName, FString>* SourcePropertyMetaData = InSourceProperty->GetMetaDataMap())
 	{
@@ -1466,7 +1673,7 @@ FPropertyBagPropertyDesc::FPropertyBagPropertyDesc(const FName InName, const FPr
 #endif
 }
 
-static FArchive& operator<<(FArchive& Ar, FPropertyBagPropertyDesc& Bag)
+FArchive& operator<<(FArchive& Ar, FPropertyBagPropertyDesc& Bag)
 {
 	Ar << Bag.ValueTypeObject;
 	Ar << Bag.ID;
@@ -1581,6 +1788,33 @@ bool FPropertyBagPropertyDesc::IsClassType() const
 	}
 }
 
+bool FPropertyBagPropertyDesc::operator==(const FPropertyBagPropertyDesc& OtherDesc) const
+{
+	if (ID.IsValid() && ID == OtherDesc.ID)
+	{
+#if WITH_EDITOR
+		if (CVarValidatePropertyBagDescriptionEquality.GetValueOnAnyThread())
+		{
+			check(CachedProperty == OtherDesc.CachedProperty);
+			check(ValueType == OtherDesc.ValueType);
+			check(ValueTypeObject == OtherDesc.ValueTypeObject);
+			check(Name == OtherDesc.Name);
+			check(ContainerTypes == OtherDesc.ContainerTypes);
+			check(PropertyFlags == OtherDesc.PropertyFlags);
+			check(CachedIndex == OtherDesc.CachedIndex);
+			check(MetaData == OtherDesc.MetaData);
+			check(MetaClass == OtherDesc.MetaClass);
+		}
+#endif // WITH_EDITOR
+
+		return true;
+	}
+	else
+	{
+		return false;
+	}
+}
+
 bool FPropertyBagPropertyDesc::CompatibleType(const FPropertyBagPropertyDesc& Other) const
 {
 	// Containers must match
@@ -1636,7 +1870,7 @@ int32 FInstancedPropertyBag::GetNumPropertiesInBag() const
 	return 0;
 }
 
-void FInstancedPropertyBag::AddProperties(const TConstArrayView<FPropertyBagPropertyDesc> NewDescs)
+EPropertyBagAlterationResult FInstancedPropertyBag::AddProperties(const TConstArrayView<FPropertyBagPropertyDesc> NewDescs, const bool bOverwrite)
 {
 	TArray<FPropertyBagPropertyDesc> Descs;
 	if (const UPropertyBag* CurrentBagStruct = GetPropertyBagStruct())
@@ -1646,40 +1880,62 @@ void FInstancedPropertyBag::AddProperties(const TConstArrayView<FPropertyBagProp
 
 	for (const FPropertyBagPropertyDesc& NewDesc : NewDescs)
 	{
+		if (CVarEnforceValidName.GetValueOnAnyThread())
+		{
+			if (NewDesc.Name.IsNone())
+			{
+				return EPropertyBagAlterationResult::PropertyNameEmpty;
+			}
+			else if (!IsPropertyNameValid(NewDesc.Name))
+			{
+				return EPropertyBagAlterationResult::PropertyNameInvalidCharacters;
+			}
+		}
+
 		FPropertyBagPropertyDesc* ExistingProperty = Descs.FindByPredicate([&NewDesc](const FPropertyBagPropertyDesc& Desc) { return Desc.Name == NewDesc.Name; });
 		if (ExistingProperty != nullptr)
 		{
-			ExistingProperty->ValueType = NewDesc.ValueType;
-			ExistingProperty->ValueTypeObject = NewDesc.ValueTypeObject;
+			if (bOverwrite)
+			{
+				ExistingProperty->ValueType = NewDesc.ValueType;
+				ExistingProperty->ValueTypeObject = NewDesc.ValueTypeObject;
+			}
+			else
+			{
+				return EPropertyBagAlterationResult::TargetPropertyAlreadyExists;
+			}
 		}
 		else if (NewDesc.ValueType != EPropertyBagPropertyType::None)
 		{
-			Descs.Add(NewDesc);
+			FPropertyBagPropertyDesc& Desc = Descs.Add_GetRef(NewDesc);
+			Desc.Name = SanitizePropertyName(NewDesc.Name, /*ReplacementChar=*/TEXT('_'));
 		}
 	}
 
 	const UPropertyBag* NewBagStruct = UPropertyBag::GetOrCreateFromDescs(Descs);
 	MigrateToNewBagStruct(NewBagStruct);
-}
-	
-void FInstancedPropertyBag::AddProperty(const FName InName, const EPropertyBagPropertyType InValueType, const UObject* InValueTypeObject)
-{
-	AddProperties({ FPropertyBagPropertyDesc(InName, InValueType, InValueTypeObject) });
+
+	return EPropertyBagAlterationResult::Success;
 }
 
-void FInstancedPropertyBag::AddContainerProperty(const FName InName, const EPropertyBagContainerType InContainerType, const EPropertyBagPropertyType InValueType, const UObject* InValueTypeObject)
+EPropertyBagAlterationResult FInstancedPropertyBag::AddProperty(const FName InName, const EPropertyBagPropertyType InValueType, const UObject* InValueTypeObject, const bool bOverwrite)
 {
-	AddProperties({ FPropertyBagPropertyDesc(InName, InContainerType, InValueType, InValueTypeObject) });
+	return AddProperties({ FPropertyBagPropertyDesc(InName, InValueType, InValueTypeObject) }, bOverwrite);
 }
 
-void FInstancedPropertyBag::AddContainerProperty(const FName InName, const FPropertyBagContainerTypes InContainerTypes, const EPropertyBagPropertyType InValueType, UObject* InValueTypeObject)
+EPropertyBagAlterationResult FInstancedPropertyBag::AddContainerProperty(const FName InName, const EPropertyBagContainerType InContainerType, const EPropertyBagPropertyType InValueType, const UObject* InValueTypeObject, const bool bOverwrite)
 {
-	AddProperties({ FPropertyBagPropertyDesc(InName, InContainerTypes, InValueType, InValueTypeObject) });
+	return AddProperties({ FPropertyBagPropertyDesc(InName, InContainerType, InValueType, InValueTypeObject) }, bOverwrite);
 }
 
-void FInstancedPropertyBag::AddProperty(const FName InName, const FProperty* InSourceProperty)
+EPropertyBagAlterationResult FInstancedPropertyBag::AddContainerProperty(const FName InName, const FPropertyBagContainerTypes InContainerTypes, const EPropertyBagPropertyType InValueType, UObject* InValueTypeObject, const bool bOverwrite)
 {
-	AddProperties({ FPropertyBagPropertyDesc(InName, InSourceProperty ) });
+	return AddProperties({ FPropertyBagPropertyDesc(InName, InContainerTypes, InValueType, InValueTypeObject) }, bOverwrite);
+}
+
+EPropertyBagAlterationResult FInstancedPropertyBag::AddProperty(const FName InName, const FProperty* InSourceProperty, const bool bOverwrite)
+{
+	return AddProperties({ FPropertyBagPropertyDesc(InName, InSourceProperty ) }, bOverwrite);
 }
 
 EPropertyBagResult FInstancedPropertyBag::ReplaceAllPropertiesAndValues(const TConstArrayView<FPropertyBagPropertyDesc> InDescs, const TConstArrayView<TConstArrayView<uint8>> InValues)
@@ -1714,7 +1970,7 @@ EPropertyBagResult FInstancedPropertyBag::ReplaceAllPropertiesAndValues(const TC
 	return EPropertyBagResult::Success;
 }
 
-void FInstancedPropertyBag::RemovePropertiesByName(const TConstArrayView<FName> PropertiesToRemove)
+EPropertyBagAlterationResult FInstancedPropertyBag::RemovePropertiesByName(const TConstArrayView<FName> PropertiesToRemove)
 {
 	TArray<FPropertyBagPropertyDesc> Descs;
 	if (const UPropertyBag* CurrentBagStruct = GetPropertyBagStruct())
@@ -1729,11 +1985,64 @@ void FInstancedPropertyBag::RemovePropertiesByName(const TConstArrayView<FName> 
 
 	const UPropertyBag* NewBagStruct = UPropertyBag::GetOrCreateFromDescs(Descs);
 	MigrateToNewBagStruct(NewBagStruct);
+
+	return EPropertyBagAlterationResult::Success;
 }
-	
-void FInstancedPropertyBag::RemovePropertyByName(const FName PropertyToRemove)
+
+EPropertyBagAlterationResult FInstancedPropertyBag::RemovePropertyByName(const FName PropertyToRemove)
 {
-	RemovePropertiesByName({ PropertyToRemove });
+	return RemovePropertiesByName({PropertyToRemove});
+}
+
+EPropertyBagAlterationResult FInstancedPropertyBag::RenameProperty(const FName PropertyToRename, const FName NewName)
+{
+	TArray<FPropertyBagPropertyDesc> Descs;
+	if (const UPropertyBag* CurrentBagStruct = GetPropertyBagStruct())
+	{
+		Descs = CurrentBagStruct->GetPropertyDescs();
+	}
+
+	const EPropertyBagAlterationResult Result = UE::StructUtils::Private::RenameProperty(Descs, PropertyToRename, NewName);
+	if (Result == EPropertyBagAlterationResult::Success)
+	{
+		const UPropertyBag* NewBagStruct = UPropertyBag::GetOrCreateFromDescs(Descs);
+		MigrateToNewBagStruct(NewBagStruct);
+	}
+
+	return Result;
+}
+
+EPropertyBagAlterationResult FInstancedPropertyBag::ReorderProperty(const FName SourcePropertyName, const FName TargetPropertyName, const bool bInsertBefore)
+{
+	int32 SourceIndex = INDEX_NONE;
+	int32 TargetIndex = INDEX_NONE;
+	if (const UPropertyBag* CurrentBagStruct = GetPropertyBagStruct())
+	{
+		const FPropertyBagPropertyDesc* SourceDesc = CurrentBagStruct->FindPropertyDescByName(SourcePropertyName);
+		SourceIndex = SourceDesc ? SourceDesc->GetCachedIndex() : INDEX_NONE;
+		const FPropertyBagPropertyDesc* TargetDesc = CurrentBagStruct->FindPropertyDescByName(TargetPropertyName);
+		TargetIndex = TargetDesc ? TargetDesc->GetCachedIndex() : INDEX_NONE;
+	}
+
+	return ReorderProperty(SourceIndex, TargetIndex, bInsertBefore);
+}
+
+EPropertyBagAlterationResult FInstancedPropertyBag::ReorderProperty(const int32 SourcePropertyIndex, const int32 TargetPropertyIndex, const bool bInsertBefore)
+{
+	TArray<FPropertyBagPropertyDesc> Descs;
+	if (const UPropertyBag* CurrentBagStruct = GetPropertyBagStruct())
+	{
+		Descs = CurrentBagStruct->GetPropertyDescs();
+	}
+
+	const EPropertyBagAlterationResult Result = UE::StructUtils::Private::ReorderProperty(Descs, SourcePropertyIndex, TargetPropertyIndex, bInsertBefore);
+	if (Result == EPropertyBagAlterationResult::Success)
+	{
+		const UPropertyBag* NewBagStruct = UPropertyBag::GetOrCreateFromDescs(Descs);
+		MigrateToNewBagStruct(NewBagStruct);
+	}
+
+	return Result;
 }
 
 void FInstancedPropertyBag::MigrateToNewBagStruct(const UPropertyBag* NewBagStruct)
@@ -1784,6 +2093,24 @@ const FPropertyBagPropertyDesc* FInstancedPropertyBag::FindPropertyDescByName(co
 		return BagStruct->FindPropertyDescByName(Name);
 	}
 	return nullptr;
+}
+
+bool FInstancedPropertyBag::OwnsPropertyDesc(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (const UPropertyBag* BagStruct = GetPropertyBagStruct())
+	{
+		return BagStruct->OwnsPropertyDesc(Desc);
+	}
+	return false;
+}
+
+bool FInstancedPropertyBag::HasSameLayout(const FInstancedPropertyBag& Other) const
+{
+	const UPropertyBag* BagStruct = GetPropertyBagStruct();
+	const UPropertyBag* OtherBagStruct = Other.GetPropertyBagStruct();
+
+	// Note: FStructUtils::TheSameLayout will check nullptr & type per property, not just layout. We do not check name however
+	return FStructUtils::TheSameLayout(BagStruct, OtherBagStruct);
 }
 
 const void* FInstancedPropertyBag::GetValueAddress(const FPropertyBagPropertyDesc* Desc) const
@@ -2024,6 +2351,356 @@ TValueOrError<FString, EPropertyBagResult> FInstancedPropertyBag::GetValueSerial
 	return MakeValue(OutStringValue);
 }
 
+TValueOrError<bool, EPropertyBagResult> FInstancedPropertyBag::GetValueBool(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	int64 ReturnValue = 0;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyAsInt64(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(ReturnValue != 0);
+}
+
+TValueOrError<uint8, EPropertyBagResult> FInstancedPropertyBag::GetValueByte(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	uint64 ReturnValue = 0;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyAsUInt64(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(static_cast<uint8>(ReturnValue));
+}
+
+TValueOrError<int32, EPropertyBagResult> FInstancedPropertyBag::GetValueInt32(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	int64 ReturnValue = 0;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyAsInt64(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(static_cast<int32>(ReturnValue));
+}
+
+TValueOrError<uint32, EPropertyBagResult> FInstancedPropertyBag::GetValueUInt32(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	uint64 ReturnValue = 0;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyAsUInt64(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(static_cast<uint32>(ReturnValue));
+}
+
+TValueOrError<int64, EPropertyBagResult> FInstancedPropertyBag::GetValueInt64(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	int64 ReturnValue = 0;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyAsInt64(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(ReturnValue);
+}
+
+TValueOrError<uint64, EPropertyBagResult> FInstancedPropertyBag::GetValueUInt64(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	uint64 ReturnValue = 0;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyAsUInt64(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue((uint64)ReturnValue);
+}
+
+TValueOrError<float, EPropertyBagResult> FInstancedPropertyBag::GetValueFloat(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	double ReturnValue = 0;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyAsDouble(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(static_cast<float>(ReturnValue));
+}
+
+TValueOrError<double, EPropertyBagResult> FInstancedPropertyBag::GetValueDouble(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	double ReturnValue = 0;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyAsDouble(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(ReturnValue);
+}
+
+TValueOrError<FName, EPropertyBagResult> FInstancedPropertyBag::GetValueName(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	FName ReturnValue;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyValue<FName, FNameProperty>(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(ReturnValue);
+}
+
+TValueOrError<FString, EPropertyBagResult> FInstancedPropertyBag::GetValueString(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	FString ReturnValue;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyValue<FString, FStrProperty>(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(ReturnValue);
+}
+
+TValueOrError<FText, EPropertyBagResult> FInstancedPropertyBag::GetValueText(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	FText ReturnValue;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyValue<FText, FTextProperty>(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(ReturnValue);
+}
+
+TValueOrError<uint8, EPropertyBagResult> FInstancedPropertyBag::GetValueEnum(const FPropertyBagPropertyDesc& Desc, const UEnum* RequestedEnum) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	uint8 ReturnValue;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyValueAsEnum(&Desc, RequestedEnum, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(ReturnValue);
+}
+
+TValueOrError<FStructView, EPropertyBagResult> FInstancedPropertyBag::GetValueStruct(const FPropertyBagPropertyDesc& Desc, const UScriptStruct* RequestedStruct) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	FStructView ReturnValue;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyValueAsStruct(&Desc, RequestedStruct, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(ReturnValue);
+}
+
+TValueOrError<UObject*, EPropertyBagResult> FInstancedPropertyBag::GetValueObject(const FPropertyBagPropertyDesc& Desc, const UClass* RequestedClass) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	UObject* ReturnValue = nullptr;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyValueAsObject(&Desc, RequestedClass, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	return MakeValue(ReturnValue);
+}
+
+TValueOrError<UClass*, EPropertyBagResult> FInstancedPropertyBag::GetValueClass(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	UObject* ReturnValue = nullptr;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyValueAsObject(&Desc, nullptr, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+	UClass* Class = Cast<UClass>(ReturnValue);
+	if (Class == nullptr && ReturnValue != nullptr)
+	{
+		return MakeError(EPropertyBagResult::TypeMismatch);
+	}
+	return MakeValue(Class);
+}
+
+TValueOrError<FSoftObjectPath, EPropertyBagResult> FInstancedPropertyBag::GetValueSoftPath(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	FSoftObjectPath ReturnValue;
+	const EPropertyBagResult Result = UE::StructUtils::Private::GetPropertyValueAsSoftPath(&Desc, GetValueAddress(&Desc), ReturnValue);
+	if (Result != EPropertyBagResult::Success)
+	{
+		return MakeError(Result);
+	}
+
+	return MakeValue(std::move(ReturnValue));
+}
+
+TValueOrError<FPropertyBagArrayRef, EPropertyBagResult> FInstancedPropertyBag::GetMutableArrayRef(const FPropertyBagPropertyDesc& Desc)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+	check(Desc.CachedProperty);
+
+	if (Desc.ContainerTypes.GetFirstContainerType() != EPropertyBagContainerType::Array)
+	{
+		return MakeError(EPropertyBagResult::TypeMismatch);
+	}
+
+	const void* Address = GetValueAddress(&Desc);
+	if (Address == nullptr)
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	return MakeValue(FPropertyBagArrayRef(Desc, Address));
+}
+
+TValueOrError<const FPropertyBagArrayRef, EPropertyBagResult> FInstancedPropertyBag::GetArrayRef(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+	check(Desc.CachedProperty);
+
+	if (Desc.ContainerTypes.GetFirstContainerType() != EPropertyBagContainerType::Array)
+	{
+		return MakeError(EPropertyBagResult::TypeMismatch);
+	}
+
+	const void* Address = GetValueAddress(&Desc);
+	if (Address == nullptr)
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	return MakeValue(FPropertyBagArrayRef(Desc, Address));
+}
+
+TValueOrError<FPropertyBagSetRef, EPropertyBagResult> FInstancedPropertyBag::GetMutableSetRef(const FPropertyBagPropertyDesc& Desc)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+	check(Desc.CachedProperty);
+
+	if (Desc.ContainerTypes.GetFirstContainerType() != EPropertyBagContainerType::Set)
+	{
+		return MakeError(EPropertyBagResult::TypeMismatch);
+	}
+
+	const void* Address = GetValueAddress(&Desc);
+	if (Address == nullptr)
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	return MakeValue(FPropertyBagSetRef(Desc, Address));
+}
+
+TValueOrError<const FPropertyBagSetRef, EPropertyBagResult> FInstancedPropertyBag::GetSetRef(const FPropertyBagPropertyDesc& Desc) const
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+	check(Desc.CachedProperty);
+
+	if (Desc.ContainerTypes.GetFirstContainerType() != EPropertyBagContainerType::Set)
+	{
+		return MakeError(EPropertyBagResult::TypeMismatch);
+	}
+
+	const void* Address = GetValueAddress(&Desc);
+	if (Address == nullptr)
+	{
+		return MakeError(EPropertyBagResult::PropertyNotFound);
+	}
+
+	return MakeValue(FPropertyBagSetRef(Desc, Address));
+}
+
 EPropertyBagResult FInstancedPropertyBag::SetValueBool(const FName Name, const bool bInValue)
 {
 	const FPropertyBagPropertyDesc* Desc = FindPropertyDescByName(Name);
@@ -2045,7 +2722,7 @@ EPropertyBagResult FInstancedPropertyBag::SetValueInt32(const FName Name, const 
 EPropertyBagResult FInstancedPropertyBag::SetValueUInt32(const FName Name, const uint32 InValue)
 {
 	const FPropertyBagPropertyDesc* Desc = FindPropertyDescByName(Name);
-	return UE::StructUtils::Private::SetPropertyFromUInt64(Desc, GetMutableValueAddress(Desc), (int64)InValue);
+	return UE::StructUtils::Private::SetPropertyFromUInt64(Desc, GetMutableValueAddress(Desc), (uint64)InValue);
 }
 
 EPropertyBagResult FInstancedPropertyBag::SetValueInt64(const FName Name, const int64 InValue)
@@ -2057,7 +2734,7 @@ EPropertyBagResult FInstancedPropertyBag::SetValueInt64(const FName Name, const 
 EPropertyBagResult FInstancedPropertyBag::SetValueUInt64(const FName Name, const uint64 InValue)
 {
 	const FPropertyBagPropertyDesc* Desc = FindPropertyDescByName(Name);
-	return UE::StructUtils::Private::SetPropertyFromUInt64(Desc, GetMutableValueAddress(Desc), static_cast<int64>(InValue));
+	return UE::StructUtils::Private::SetPropertyFromUInt64(Desc, GetMutableValueAddress(Desc), InValue);
 }
 
 EPropertyBagResult FInstancedPropertyBag::SetValueFloat(const FName Name, const float InValue)
@@ -2120,6 +2797,12 @@ EPropertyBagResult FInstancedPropertyBag::SetValueSoftPath(const FName Name, con
 	return UE::StructUtils::Private::SetPropertyValueAsSoftPath(Desc, GetMutableValueAddress(Desc), InValue);
 }
 
+EPropertyBagResult FInstancedPropertyBag::SetValueSoftPath(const FName Name, const UObject* InValue)
+{
+	const FPropertyBagPropertyDesc* Desc = FindPropertyDescByName(Name);
+	return UE::StructUtils::Private::SetPropertyValueAsSoftPath(Desc, GetMutableValueAddress(Desc), InValue, InValue);
+}
+
 EPropertyBagResult FInstancedPropertyBag::SetValueSerializedString(const FName Name, const FString& InValue)
 {
 	const FPropertyBagPropertyDesc* Desc = FindPropertyDescByName(Name);
@@ -2162,6 +2845,159 @@ EPropertyBagResult FInstancedPropertyBag::SetValue(const FName Name, const FProp
 	}
 
 	return EPropertyBagResult::Success;
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueBool(const FPropertyBagPropertyDesc& Desc, const bool bInValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyFromInt64(&Desc, GetMutableValueAddress(&Desc), bInValue ? 1 : 0);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueByte(const FPropertyBagPropertyDesc& Desc, const uint8 InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyFromUInt64(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueInt32(const FPropertyBagPropertyDesc& Desc, const int32 InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyFromInt64(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueUInt32(const FPropertyBagPropertyDesc& Desc, const uint32 InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyFromUInt64(&Desc, GetMutableValueAddress(&Desc), (uint64)InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueInt64(const FPropertyBagPropertyDesc& Desc, const int64 InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyFromInt64(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueUInt64(const FPropertyBagPropertyDesc& Desc, const uint64 InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyFromUInt64(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueFloat(const FPropertyBagPropertyDesc& Desc, const float InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyFromDouble(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueDouble(const FPropertyBagPropertyDesc& Desc, const double InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyFromDouble(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueName(const FPropertyBagPropertyDesc& Desc, const FName InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyValue<FName, FNameProperty>(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueString(const FPropertyBagPropertyDesc& Desc, const FString& InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyValue<FString, FStrProperty>(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueText(const FPropertyBagPropertyDesc& Desc, const FText& InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyValue<FText, FTextProperty>(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueEnum(const FPropertyBagPropertyDesc& Desc, const uint8 InValue, const UEnum* Enum)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyValueAsEnum(&Desc, GetMutableValueAddress(&Desc), InValue, Enum);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueStruct(const FPropertyBagPropertyDesc& Desc, FConstStructView InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyValueAsStruct(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueObject(const FPropertyBagPropertyDesc& Desc, UObject* InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyValueAsObject(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueClass(const FPropertyBagPropertyDesc& Desc, UClass* InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyValueAsObject(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueSoftPath(const FPropertyBagPropertyDesc& Desc, const FSoftObjectPath& InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyValueAsSoftPath(&Desc, GetMutableValueAddress(&Desc), InValue);
+}
+
+EPropertyBagResult FInstancedPropertyBag::SetValueSoftPath(const FPropertyBagPropertyDesc& Desc, const UObject* InValue)
+{
+	if (!OwnsPropertyDesc(Desc))
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+	return UE::StructUtils::Private::SetPropertyValueAsSoftPath(&Desc, GetMutableValueAddress(&Desc), InValue, InValue);
 }
 
 TValueOrError<FPropertyBagArrayRef, EPropertyBagResult> FInstancedPropertyBag::GetMutableArrayRef(const FName Name)
@@ -2471,6 +3307,42 @@ void FInstancedPropertyBag::GetPreloadDependencies(TArray<UObject*>& OutDeps)
 	}
 }
 
+bool FInstancedPropertyBag::IsPropertyNameValid(const FString& Name)
+{
+	return !Name.IsEmpty() && FName::IsValidXName(Name, UE::StructUtils::Private::Constants::MinimalInvalidNameCharacters);
+}
+
+bool FInstancedPropertyBag::IsPropertyNameValid(const FName Name)
+{
+	return IsPropertyNameValid(Name.ToString());
+}
+
+FName FInstancedPropertyBag::SanitizePropertyName(const FString& Name, const TCHAR ReplacementChar)
+{
+	if (Name.IsEmpty())
+	{
+		return FName("Property");
+	}
+
+	FString SanitizedName = Name;
+	constexpr TStringView InvalidChars = UE::StructUtils::Private::Constants::InvalidNameCharacters;
+
+	// Validate the replacement character is not on the invalid list.
+	checkf(!InvalidChars.Contains(FString(1, &ReplacementChar)), TEXT("Invalid replacement character."));
+
+	for (const TCHAR Char : InvalidChars)
+	{
+		SanitizedName.ReplaceCharInline(Char, ReplacementChar);
+	}
+
+	return FName(SanitizedName);
+}
+
+FName FInstancedPropertyBag::SanitizePropertyName(const FName Name, const TCHAR ReplacementChar)
+{
+	return SanitizePropertyName(Name.ToString(), ReplacementChar);
+}
+
 //----------------------------------------------------------------//
 //  FPropertyBagArrayRef
 //----------------------------------------------------------------//
@@ -2776,6 +3648,11 @@ EPropertyBagResult FPropertyBagArrayRef::SetValueSoftPath(const int32 Index, con
 	return UE::StructUtils::Private::SetPropertyValueAsSoftPath(&ValueDesc, GetMutableAddress(Index), InValue);
 }
 
+EPropertyBagResult FPropertyBagArrayRef::SetValueSoftPath(const int32 Index, const UObject* InValue)
+{
+	return UE::StructUtils::Private::SetPropertyValueAsSoftPath(&ValueDesc, GetMutableAddress(Index), InValue, InValue);
+}
+
 //----------------------------------------------------------------//
 //  FPropertyBagSetRef
 //----------------------------------------------------------------//
@@ -2940,7 +3817,7 @@ EPropertyBagResult FPropertyBagSetRef::AddValueSoftPath(const FSoftObjectPath& I
 namespace UE::StructUtils::Private
 {
 	// Lock to prevent concurrent access to lazily-constructed UPropertyBag objects in UPropertyBag::GetOrCreateFromDescs
-	static FCriticalSection GPropertyBagLock;
+	static FTransactionallySafeCriticalSection GPropertyBagLock;
 }
 
 const UPropertyBag* UPropertyBag::GetOrCreateFromDescs(const TConstArrayView<FPropertyBagPropertyDesc> PropertyDescs, const TCHAR* PrefixName)
@@ -2952,7 +3829,7 @@ const UPropertyBag* UPropertyBag::GetOrCreateFromDescs(const TConstArrayView<FPr
 
 	// We need to linearize this entire function otherwise threads that create bags of identical layouts can view
 	// partially-constructed objects 
-	FScopeLock ScopeLock(&UE::StructUtils::Private::GPropertyBagLock);
+	UE::TScopeLock ScopeLock(UE::StructUtils::Private::GPropertyBagLock);
 
 	// we need to use StaticFindObjectFastInternal with ExclusiveInternalFlags = EInternalObjectFlags::None
 	// here because objects with RF_NeedPostLoad cannot be found by regular FindObject calls as they will have
@@ -3035,10 +3912,10 @@ const UPropertyBag* UPropertyBag::GetOrCreateFromDescs(const TConstArrayView<FPr
 				NewProperty->SetMetaData(*PropertyDescMetaData.Key.ToString(), *PropertyDescMetaData.Value);
 			}
 #endif
-			
-			NewProperty->SetPropertyFlags(CPF_Edit);
+			NewProperty->SetPropertyFlags((EPropertyFlags)Desc.PropertyFlags);
 			NewBag->AddCppProperty(NewProperty);
-			Desc.CachedProperty = NewProperty; 
+			Desc.CachedProperty = NewProperty;
+			Desc.CachedIndex = DescIndex;
 		}
 	}
 
@@ -3088,17 +3965,19 @@ void UPropertyBag::DecrementRefCount() const
 	// Do ref counting based on struct usage.
 	// This ensures that if the UPropertyBag is still valid in the C++ destructor of
 	// the last instance of the bag.
-
-	UPropertyBag* NonConstThis = const_cast<UPropertyBag*>(this);
-	const int32 OldCount = NonConstThis->RefCount.fetch_sub(1, std::memory_order_acq_rel);
-	if (OldCount == 1)
+	UE_AUTORTFM_ONCOMMIT(this)
 	{
-		NonConstThis->RemoveFromRoot();
-	}
-	if (OldCount <= 0)
-	{
-		UE_LOG(LogCore, Error, TEXT("PropertyBag: DestroyStruct is called when RefCount is %d."), OldCount);
-	}
+		UPropertyBag* NonConstThis = const_cast<UPropertyBag*>(this);
+		const int32 OldCount = NonConstThis->RefCount.fetch_sub(1, std::memory_order_acq_rel);
+		if (OldCount == 1)
+		{
+			NonConstThis->RemoveFromRoot();
+		}
+		if (OldCount <= 0)
+		{
+			UE_LOG(LogCore, Error, TEXT("PropertyBag: DestroyStruct is called when RefCount is %d."), OldCount);
+		}
+	};
 }
 
 void UPropertyBag::IncrementRefCount() const
@@ -3107,7 +3986,17 @@ void UPropertyBag::IncrementRefCount() const
 	// This ensures that if the UPropertyBag is still valid in the C++ destructor of
 	// the last instance of the bag.
 	UPropertyBag* NonConstThis = const_cast<UPropertyBag*>(this);
-	const int32 OldCount = NonConstThis->RefCount.fetch_add(1, std::memory_order_acq_rel);
+
+	const int32 OldCount = AutoRTFM::Open([&]
+	{
+		return NonConstThis->RefCount.fetch_add(1, std::memory_order_acq_rel);
+	});
+
+	UE_AUTORTFM_ONABORT(NonConstThis)
+	{
+		NonConstThis->RefCount.fetch_sub(1, std::memory_order_acq_rel);
+	};
+
 	if (OldCount == 0)
 	{
 		NonConstThis->AddToRoot();
@@ -3131,7 +4020,7 @@ void UPropertyBag::DestroyStruct(void* Dest, int32 ArrayDim) const
 void UPropertyBag::FinishDestroy()
 {
 	const int32 Count = RefCount.load(); 
-	if (Count > 0)
+	if (Count > 0 && !IsEngineExitRequested())
 	{
 		UE_LOG(LogCore, Error, TEXT("PropertyBag: Expecting RefCount to be zero on destructor, but it is %d."), Count);
 	}
@@ -3156,5 +4045,17 @@ const FPropertyBagPropertyDesc* UPropertyBag::FindPropertyDescByPropertyName(con
 
 const FPropertyBagPropertyDesc* UPropertyBag::FindPropertyDescByProperty(const FProperty* Property) const
 {
-	return PropertyDescs.FindByPredicate([&Property](const FPropertyBagPropertyDesc& Desc) { return Desc.CachedProperty && Desc.CachedProperty == Property; });
+	return Property ? PropertyDescs.FindByPredicate([&Property](const FPropertyBagPropertyDesc& Desc) { return Desc.CachedProperty && Desc.CachedProperty == Property; }) : nullptr;
+}
+
+const FPropertyBagPropertyDesc* UPropertyBag::FindPropertyDescByIndex(const int32 Index) const
+{
+	return PropertyDescs.IsValidIndex(Index) ? &PropertyDescs[Index] : nullptr;
+}
+
+bool UPropertyBag::OwnsPropertyDesc(const FPropertyBagPropertyDesc& Desc) const
+{
+	const FPropertyBagPropertyDesc* StartDesc = PropertyDescs.GetData();
+	const FPropertyBagPropertyDesc* EndDesc = StartDesc + PropertyDescs.Num();
+	return &Desc >= StartDesc && &Desc < EndDesc;
 }

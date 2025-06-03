@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "ControlRig.h"
 #include "InputCoreTypes.h"
 #include "IControlRigObjectBinding.h"
 #include "RigVMModel/RigVMGraph.h"
@@ -18,10 +19,16 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "IDetailKeyframeHandler.h"
 #include "WidgetFocusUtils.h"
+#include "Transform/TransformConstraintUtil.h"
+#include "ControlRigEditModeUtil.h"
+#include "Sequencer/EditModeAnimationUtil.h"
+
 #include "ControlRigEditMode.generated.h"
 
+class UAnimDetailsProxyManager;
+class UTickableConstraint;
 class FEditorViewportClient;
-class FRigVMEditor;
+class FRigVMEditorBase;
 class FViewport;
 class UActorFactory;
 struct FViewportClick;
@@ -37,7 +44,7 @@ class IMovieScenePlayer;
 class AControlRigShapeActor;
 class UDefaultControlRigManipulationLayer;
 class UControlRigDetailPanelControlProxies;
-class UControlRigControlsProxy;
+class UControlRigPoseAsset;
 struct FRigControl;
 class IControlRigManipulatable;
 class ISequencer;
@@ -48,12 +55,15 @@ enum class EMovieSceneDataChangeType;
 struct FMovieSceneChannelMetaData;
 class UMovieSceneSection;
 class UControlRigEditModeSettings;
+class UEditorTransformGizmoContextObject;
+struct FRotationContext;
 
 DECLARE_DELEGATE_RetVal_ThreeParams(FTransform, FOnGetRigElementTransform, const FRigElementKey& /*RigElementKey*/, bool /*bLocal*/, bool /*bOnDebugInstance*/);
 DECLARE_DELEGATE_ThreeParams(FOnSetRigElementTransform, const FRigElementKey& /*RigElementKey*/, const FTransform& /*Transform*/, bool /*bLocal*/);
 DECLARE_DELEGATE_RetVal(TSharedPtr<FUICommandList>, FNewMenuCommandsDelegate);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FControlRigAddedOrRemoved, UControlRig*, bool /*true if added, false if removed*/);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FControlRigSelected, UControlRig*, const FRigElementKey& /*RigElementKey*/,const bool /*bIsSelected*/);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnControlRigVisibilityChanged, TArray<UControlRig*>);
 DECLARE_DELEGATE_RetVal(UToolMenu*, FOnGetContextMenu);
 
 class FControlRigEditMode;
@@ -121,7 +131,21 @@ private:
 
 };
 
+USTRUCT(BlueprintType)
+struct CONTROLRIGEDITOR_API FMultiControlRigElementSelection
+{
+	GENERATED_BODY()
 
+	UPROPERTY()
+	TArray<TWeakObjectPtr<UControlRig>> Rigs;
+
+	UPROPERTY()
+	TArray<FRigElementKeyCollection> KeysPerRig;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FControlRigEditModeInteractionStartedEvent, FMultiControlRigElementSelection, InteractionKeys, EControlRigInteractionType, InteractionType);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FControlRigEditModeInteractionEndedEvent, FMultiControlRigElementSelection, InteractionKeys);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FControlRigEditModeInteractionUpdatedEvent, FMultiControlRigElementSelection, InteractionKeys, FControlRigInteractionTransformContext, TransformContext);
 
 class CONTROLRIGEDITOR_API FControlRigEditMode : public IPersonaEditMode
 {
@@ -133,7 +157,7 @@ public:
 
 	/** Set the Control Rig Object to be active in the edit mode. You set both the Control Rig and a possible binding together with an optional Sequencer
 	 This will remove all other control rigs present and should be called for stand alone editors, like the Control Rig Editor*/
-	void SetObjects(UControlRig* InControlRig, UObject* BindingObject, TWeakPtr<ISequencer> InSequencer);
+	void SetObjects(UControlRig* InControlRig, UObject* BindingObject, const TWeakPtr<ISequencer>& InSequencer);
 
 	/** Add a Control Rig object if it doesn't exist, will return true if it was added, false if it wasn't since it's already there. You can also set the Sequencer.*/
 	bool AddControlRigObject(UControlRig* InControlRig, const TWeakPtr<ISequencer>& InSequencer);
@@ -161,7 +185,6 @@ public:
 	virtual bool StartTracking(FEditorViewportClient* InViewportClient, FViewport* InViewport) override;
 	virtual bool BeginTransform(const FGizmoState& InState) override;
 	virtual bool EndTransform(const FGizmoState& InState) override;
-	virtual bool ProcessCapturedMouseMoves(FEditorViewportClient* InViewportClient, FViewport* InViewport, const TArrayView<FIntPoint>& CapturedMouseMoves) override;
 	virtual bool HandleClick(FEditorViewportClient* InViewportClient, HHitProxy *HitProxy, const FViewportClick &Click) override;
 	virtual bool BoxSelect(FBox& InBox, bool InSelect = true) override;
 	virtual bool FrustumSelect(const FConvexVolume& InFrustum, FEditorViewportClient* InViewportClient, bool InSelect = true) override;
@@ -209,9 +232,26 @@ public:
 	/* Control Rig Selected Delegate*/
 	FControlRigSelected& OnControlRigSelected() { return OnControlRigSelectedDelegate; }
 
+	/* Control Rig Visibility Delegate*/
+	FOnControlRigVisibilityChanged& OnControlRigVisibilityChanged() { return OnControlRigVisibilityChangedDelegate; }
+
+	/** Broadcasts a notification when a gizmo manipulation has started */
+	FControlRigEditModeInteractionStartedEvent& OnGizmoInteractionStarted() { return OnGizmoInteractionStartedDelegate; }
+
+	/** Returns a delegate broadcast when control rig shape actors were recreated */
+	FSimpleMulticastDelegate& OnControlRigShapeActorsRecreated() { return OnControlRigShapeActorsRecreatedDelegate; }
+
+	/** Broadcasts a notification when a gizmo manipulation has ended */
+	FControlRigEditModeInteractionEndedEvent& OnGizmoInteractionEnded() { return OnGizmoInteractionEndedDelegate; }
+
+	/** Broadcasts a notification when a gizmo manipulation has been updated (before the update actually takes place) */
+	FControlRigEditModeInteractionUpdatedEvent& OnGizmoInteractionPreUpdated() { return OnGizmoInteractionPreUpdatedDelegate; }
+	/** Broadcasts a notification when a gizmo manipulation has been updated (after the transforms have been updated) */
+	FControlRigEditModeInteractionUpdatedEvent& OnGizmoInteractionPostUpdated() { return OnGizmoInteractionPostUpdatedDelegate; }
+
 	// callback that gets called when rig element is selected in other view
-	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigBaseElement* InElement);
-	void OnHierarchyModified_AnyThread(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigBaseElement* InElement);
+	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
+	void OnHierarchyModified_AnyThread(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
 	void OnControlModified(UControlRig* Subject, FRigControlElement* InControlElement, const FRigControlModifiedContext& Context);
 	void OnPreConstruction_AnyThread(UControlRig* InRig, const FName& InEventName);
 	void OnPostConstruction_AnyThread(UControlRig* InRig, const FName& InEventName);
@@ -220,7 +260,7 @@ public:
 	- this is to ensure preview scene doesn't remove shape actors */
 	bool CanRemoveFromPreviewScene(const USceneComponent* InComponent);
 
-	FUICommandList* GetCommandBindings() const { return CommandBindings.Get(); }
+	TSharedPtr<FUICommandList> GetCommandBindings() const { return CommandBindings; }
 
 	/** Requests to recreate the shape actors in the next tick. Will recreate only the ones for the specified
 	Control Rig, otherwise will recreate all of them*/
@@ -231,31 +271,32 @@ public:
 		return FRigElementTypeHelper::ToMask(ERigElementType::Control);
 	}
 
+
+
 protected:
 
+	EControlRigInteractionTransformSpace GetTransformSpace() const;
+	
 	// shape related functions wrt enable/selection
 	/** Get the node name from the property path */
 	AControlRigShapeActor* GetControlShapeFromControlName(UControlRig* InControlRig,const FName& InControlName) const;
 
-protected:
 	/** Helper function: set ControlRigs array to the details panel */
 	void SetObjects_Internal();
 
 	/** Set up Details Panel based upon Selected Objects*/
-	void SetUpDetailPanel();
+	void SetUpDetailPanel() const;
 
 	/** Updates cached pivot transforms */
 	void UpdatePivotTransforms();
 	bool ComputePivotFromEditedShape(UControlRig* InControlRig, FTransform& OutTransform) const;
-	bool ComputePivotFromShapeActors(UControlRig* InControlRig, const bool bEachLocalSpace, const bool bIsParentSpace, FTransform& OutTransform) const;
+	bool ComputePivotFromShapeActors(UControlRig* InControlRig, const bool bEachLocalSpace, const EControlRigInteractionTransformSpace InSpace, FTransform& OutTransform) const;
 	bool ComputePivotFromElements(UControlRig* InControlRig, FTransform& OutTransform) const;
+	FTransform GetPivotOrientation(const FRigElementKey& InControlKey, const UControlRig* InControlRig, URigHierarchy* InHierarchy, const EControlRigInteractionTransformSpace InSpace, const FTransform& InComponentTransform) const;
 	
 	/** Get the current coordinate system space */
 	ECoordSystem GetCoordSystemSpace() const;
 	
-	/** Helper function for box/frustum intersection */
-	bool IntersectSelect(bool InSelect, const TFunctionRef<bool(const AControlRigShapeActor*, const FTransform&)>& Intersects);
-
 	/** Handle selection internally */
 	void HandleSelectionChanged();
 
@@ -268,25 +309,16 @@ protected:
 	/** Returns true if all control rig shapes are visible in the viewport */
 	bool AreControlsVisible() const;
 
-	/** If Anim Slider is open, got to the next tool*/
-	void ChangeAnimSliderTool();
-
-	/** If Anim Slider is open, then can drag*/
-	bool CanChangeAnimSliderTool() const;
-	/** Start Slider Tool*/
-	void StartAnimSliderTool(int32 InX);
-	/** If Anim Slider is open, drag the tool*/
-	void DragAnimSliderTool(double Val);
-	/** Reset and stop user the anim slider tool*/
-	void ResetAnimSlider();
-
-	/** If the Drag Anim Slider Tool is pressed*/
-	bool IsDragAnimSliderToolPressed(FViewport* InViewport);
-
-	bool HandleBeginTransform(const FEditorViewportClient* InViewportClient);
-	bool HandleEndTransform(FEditorViewportClient* InViewportClient);
+	virtual bool HandleBeginTransform(const FEditorViewportClient* InViewportClient);
+	virtual bool HandleEndTransform(FEditorViewportClient* InViewportClient);
 
 public:
+
+	/** Toggle controls as overlay*/
+	void ToggleControlsAsOverlay();
+
+	/** Toggles visibility of acive control rig shapes inside the selected module in the viewport */
+	void ToggleModuleManipulators();
 	
 	/** Clear Selection*/
 	void ClearSelection();
@@ -300,14 +332,46 @@ public:
 	/** Sets Passthrough Key on selected anim layers */
 	void SetAnimLayerPassthroughKey();
 
+	/** Select Mirrored Controls on Current Selection*/
+	void SelectMirroredControls();
+
+	/** Select Mirrored Controls on Current Selection, keeping current selection*/
+	void AddMirroredControlsToSelection();
+
+	/** Put Selected Controls To Mirrored Pose*/
+	void MirrorSelectedControls();
+
+	/** Put Unselected Controls To Mirrored Pose*/
+	void MirrorUnselectedControls();
+
+	/** Select All Controls*/
+	void SelectAllControls();
+
+	//for the following pose functions we only support one pose(PoseNum = 0)
+	//but may support more later
+	/** Save a pose of selected controls*/
+	void SavePose(int32 PoseNum = 0);
+
+	/** Select controls in saved pose*/
+	void SelectPose(bool bDoMirror, int32 PoseNum = 0 );
+
+	/** Paste saved pose */
+	void PastePose(bool bDoMirror, int32 PoseNum = 0);
+
 	/** Opens up the space picker widget */
 	void OpenSpacePickerWidget();
 
 	/** Reset Transforms */
-	void ZeroTransforms(bool bSelectionOnly);
+	void ZeroTransforms(bool bSelectionOnly, bool bIncludeChannels = true);
 
 	/** Invert Input Pose */
-	void InvertInputPose(bool bSelectionOnly);
+	void InvertInputPose(bool bSelectionOnly, bool bIncludeChannels = true);
+
+	/** Reset Transforms for this Control Rig Controls based upon selection and channel states*/
+	static void ZeroTransforms(UControlRig* ControlRig, const FRigControlModifiedContext& Context,  bool bSelectionOnly, bool bIncludeChannels);
+
+	/** Invert Input Pose for this Control Rig Controls based upon selection and channel states*/
+	static void InvertInputPose(UControlRig* ControlRig, const FRigControlModifiedContext& Context, bool bSelectionOnly, bool bIncludeChannels);
 
 private:
 	
@@ -330,6 +394,12 @@ private:
 	void RegisterPendingFocusMode();
 	void UnregisterPendingFocusMode();
 	FDelegateHandle PendingFocusHandle;
+
+	/** Listen to sequencer and optimize notifications and performances when playing. */
+	void SetSequencerDelegates(const TWeakPtr<ISequencer>& InWeakSequencer);
+	void UnsetSequencerDelegates() const;
+	void UpdateSequencerStatus();
+	bool bSequencerPlaying = false;
 	
 public:
 	
@@ -386,6 +456,9 @@ protected:
 	/** Called from the editor when a blueprint object replacement has occurred */
 	void OnObjectsReplaced(const TMap<UObject*, UObject*>& OldToNewInstanceMap);
 
+	/** Copy control visibility from the source rig (and its modules if necessary) to the target rig */ 
+	void CopyControlsVisibility(const UControlRig* SourceRig, UControlRig* TargetRig);
+
 	/** Return true if transform setter/getter delegates are available */
 	bool IsTransformDelegateAvailable() const;
 
@@ -396,9 +469,29 @@ protected:
 	FSimpleMulticastDelegate OnAnimSystemInitializedDelegate;
 	FControlRigAddedOrRemoved OnControlRigAddedOrRemovedDelegate;
 	FControlRigSelected OnControlRigSelectedDelegate;
+	FOnControlRigVisibilityChanged OnControlRigVisibilityChangedDelegate;
+
+	/** Broadcasts a notification when a gizmo manipulation has started */
+	FControlRigEditModeInteractionStartedEvent OnGizmoInteractionStartedDelegate;
+
+	/** Broadcasts a notification when a gizmo manipulation has ended */
+	FControlRigEditModeInteractionEndedEvent OnGizmoInteractionEndedDelegate;
+
+	/** Broadcasts a notification when a gizmo manipulation has been updated (before the update actually takes place) */
+	FControlRigEditModeInteractionUpdatedEvent OnGizmoInteractionPreUpdatedDelegate;
+
+	/** Broadcasts a notification when a gizmo manipulation has been updated (after the transforms have been updated) */
+	FControlRigEditModeInteractionUpdatedEvent OnGizmoInteractionPostUpdatedDelegate;
+	
+	/** Broadcasts a notification when a control rig shape actors were recreated */
+	FSimpleMulticastDelegate OnControlRigShapeActorsRecreatedDelegate;
 
 	/** GetSelectedRigElements, if InControlRig is nullptr get the first one */
-	TArray<FRigElementKey> GetSelectedRigElements(UControlRig* InControlRig = nullptr) const;
+	TArray<FRigElementKey> GetSelectedRigElements() const;
+	static TArray<FRigElementKey> GetSelectedRigElements(UControlRig* InControlRig);
+
+	/** Get the rig elements, based upon the selection or if it's a channel, also will do internal additive filters(like no bools)  */
+	static TArray<FRigElementKey> GetRigElementsForSettingTransforms(UControlRig* InControlRig, bool bSelectionOnly, bool bIncludeChannels);
 
 	/* Flag to recreate shapes during tick */
 	ERecreateControlRigShape RecreateControlShapesRequired;
@@ -409,23 +502,26 @@ protected:
 	bool bSuspendHierarchyNotifs;
 
 	/** Shape actors */
-	TMap<UControlRig*,TArray<TObjectPtr<AControlRigShapeActor>>> ControlRigShapeActors;
-	TObjectPtr<UControlRigDetailPanelControlProxies> ControlProxy;
+	TMap<TWeakObjectPtr<UControlRig>,TArray<TObjectPtr<AControlRigShapeActor>>> ControlRigShapeActors;
+
+	/** Manager for anim details proxies */
+	TObjectPtr<UAnimDetailsProxyManager> AnimDetailsProxyManager;
 
 	/** Utility functions for UI/Some other viewport manipulation*/
-	bool IsControlSelected() const;
+	bool IsControlSelected(const bool bUseShapes = false) const;
 	bool AreRigElementSelectedAndMovable(UControlRig* InControlRig) const;
 	
 	/** Set initial transform handlers */
 	void OpenContextMenu(FEditorViewportClient* InViewportClient);
 
-	/* params to handle mouse move for changing anim tools sliders*/
-	bool bisTrackingAnimToolDrag = false;
-	/** Starting X Value*/
-	TOptional<int32> StartXValue;
-
 	/** previous Gizmo(Widget) scale before we enter this mode, used to set it back*/
 	float PreviousGizmoScale = 1.0f;
+
+	/** Per ControlRig dependencies between the selected controls during interaction. */
+	TMap<UControlRig*, UE::ControlRigEditMode::FInteractionDependencyCache> InteractionDependencies;
+	
+	/** Returns the interaction dependencies of that ControlRig. */
+	UE::ControlRigEditMode::FInteractionDependencyCache& GetInteractionDependencies(UControlRig* InControlRig);
 	
 public: 
 	/** Clear all selected RigElements */
@@ -440,9 +536,6 @@ public:
 	/** Check if any RigElements are selected */
 	bool AreRigElementsSelected(uint32 InTypes, UControlRig* InControlRig) const;
 
-	/** Get the number of selected RigElements */
-	int32 GetNumSelectedRigElements(uint32 InTypes, UControlRig* InControlRig) const;
-
 	/** Get all of the selected Controls*/
 	void GetAllSelectedControls(TMap<UControlRig*, TArray<FRigElementKey>>& OutSelectedControls) const;
 
@@ -454,7 +547,7 @@ public:
 	TArray<const UControlRig*> GetControlRigsArray(bool bIsVisible) const;
 
 	/** Get the detail proxies control rig*/
-	UControlRigDetailPanelControlProxies* GetDetailProxies() { return ControlProxy; }
+	UAnimDetailsProxyManager* GetAnimDetailsProxyManager() const { return AnimDetailsProxyManager; }
 
 	/** Get Sequencer Driving This*/
 	TWeakPtr<ISequencer> GetWeakSequencer() { return WeakSequencer; }
@@ -465,12 +558,16 @@ public:
 	/** Request a certain transform widget for the next update */
 	void RequestTransformWidgetMode(UE::Widget::EWidgetMode InWidgetMode);
 	
-	UControlRigDetailPanelControlProxies* GetControlProxy() { return ControlProxy; }
 private:
-	/** Whether or not Pivot Transforms have changed, in which case we need to redraw viewport*/
-	bool HasPivotTransformsChanged() const;
-	/** Set a RigElement's selection state */
+	/** Set a RigElement's selection state. */
 	void SetRigElementSelectionInternal(UControlRig* ControlRig, ERigElementType Type, const FName& InRigElementName, bool bSelected);
+
+	/** Set multiple RigElements' selection states. */
+	void SetRigElementsSelectionInternal(const TMap<TWeakObjectPtr<UControlRig>, TArray<FRigElementKey>>& InRigElementsToSelect, bool bSelected);
+
+	/** Whether or not Pivot Transforms have changed, in which case we need to redraw viewport. */
+	bool HasPivotTransformsChanged() const;
+
 	/** Updates the pivot transforms before ticking to ensure that they are up-to-date when needed. */
 	void UpdatePivotTransformsIfNeeded(UControlRig* InControlRig, FTransform& InOutTransform) const;
 	
@@ -504,22 +601,22 @@ private:
 
 	/*Internal function for adding ControlRig*/
 	void AddControlRigInternal(UControlRig* InControlRig);
-	void TickManipulatableObjects(float DeltaTime);
+
+	/**
+	 * Updates the bound components (skeletal meshes or control rig component) and the control shapes so that all transform data are updated.
+	 * if InRig is empty, all rigs / control shapes will be updated.
+	 */
+	void TickManipulatableObjects(const TArray<TWeakObjectPtr<UControlRig>>& InRigs = TArray<TWeakObjectPtr<UControlRig>>()) const;
 
 	/* Check on tick to see if movie scene has changed, returns true if it has*/
 	bool CheckMovieSceneSig();
 	void SetControlShapeTransform( const AControlRigShapeActor* InShapeActor, const FTransform& InGlobalTransform,
 		const FTransform& InToWorldTransform, const FRigControlModifiedContext& InContext, const bool bPrintPython,
-		const bool bFixEulerFlips = true) const;
+		const FControlRigInteractionTransformContext& InTransformContext, const bool bFixEulerFlips = true) const;
 	static FTransform GetControlShapeTransform(const AControlRigShapeActor* ShapeActor);
-	void MoveControlShape(AControlRigShapeActor* ShapeActor, const bool bTranslation, FVector& InDrag, 
-		const bool bRotation, FRotator& InRot, const bool bScale, FVector& InScale, const FTransform& ToWorldTransform,
-		bool bUseLocal, bool bCalcLocal, FTransform& InOutLocal);
 
-	void ChangeControlShapeTransform(AControlRigShapeActor* ShapeActor, const bool bTranslation, FVector& InDrag,
-		const bool bRotation, FRotator& InRot, const bool bScale, FVector& InScale, const FTransform& ToWorldTransform);
+	static void ChangeControlShapeTransform(AControlRigShapeActor* ShapeActor, const FControlRigInteractionTransformContext& InContext, const FTransform& ToWorldTransform);
 
-	void TickControlShape(AControlRigShapeActor* ShapeActor, const FTransform& ComponentTransform) const;
 	bool ModeSupportedByShapeActor(const AControlRigShapeActor* ShapeActor, UE::Widget::EWidgetMode InMode) const;
 
 public:
@@ -527,7 +624,15 @@ public:
 	static void NotifyDrivenControls(UControlRig* InControlRig, const FRigElementKey& InKey, const FRigControlModifiedContext& InContext);
 
 protected:
+
+	bool MoveControlShapeLocally( AControlRigShapeActor* ShapeActor,
+		const FControlRigInteractionTransformContext& InTransformContext, const FTransform& ToWorldTransform,
+		const FTransform& InLocal);
 	
+	void MoveControlShape(AControlRigShapeActor* ShapeActor,
+		const FControlRigInteractionTransformContext& InContext, const FTransform& ToWorldTransform,
+		const bool bUseLocal, const bool bCalcLocal, FTransform* InOutLocal, TArray<TFunction<void()>>& OutTasks);
+
 	/** Get bindings to a runtime object */
 	//If the passed in ControlRig is nullptr we use the first Control Rig(this can happen from the BP Editors).
 	USceneComponent* GetHostingSceneComponent(const UControlRig* ControlRig = nullptr) const;
@@ -543,7 +648,13 @@ private:
 
 	// Post pose update handler
 	void OnPoseInitialized();
-	void PostPoseUpdate() const;
+
+	/**
+	 * Updates the control shapes properties (transform, visibility, ...) depending on the current viewport state.
+	 * If InRig is empty, all control shapes will be updated.
+	 */
+	void PostPoseUpdate(const FEditorViewportClient* InViewportClient = nullptr, const TArray<TWeakObjectPtr<UControlRig>>& InRigs = TArray<TWeakObjectPtr<UControlRig>>()) const;
+	
 	void UpdateSelectabilityOnSkeletalMeshes(UControlRig* InControlRig, bool bEnabled);
 
 	bool IsMovingCamera(const FViewport* InViewport) const;
@@ -585,8 +696,11 @@ private:
     };
 
 	FMarqueeDragTool DragToolHandler;
-	
+
+protected:
 	TArray<TWeakObjectPtr<UControlRig>> RuntimeControlRigs;
+
+private:
 	TMap<UControlRig*,TStrongObjectPtr<UControlRigEditModeDelegateHelper>> DelegateHelpers;
 
 	TArray<FRigElementKey> DeferredItemsToFrame;
@@ -602,34 +716,79 @@ private:
 	TArray<uint32> LastHierarchyHash;
 	TArray<uint32> LastShapeLibraryHash;
 
+	/** A list of rigs we need to run during this tick */
+	TArray<UControlRig*> RigsToEvaluateDuringThisTick;
+	uint32 RigEvaluationBracket = 0;
 
-	friend class FControlRigEditorModule;
-	friend class FControlRigEditor;
-	friend class FControlRigEditModeGenericDetails;
-	friend class UControlRigEditModeDelegateHelper;
-	friend class SControlRigEditModeTools;
-};
-
-namespace ControlRigEditMode::Shapes
-{
-	// Returns the list of controls for which a shape is expected
-	void GetControlsEligibleForShapes(UControlRig* InControlRig, TArray<FRigControlElement*>& OutControls);
-
-	// Destroys shape actors and removes them from their UWorld
-	void DestroyShapesActorsFromWorld(const TArray<TObjectPtr<AControlRigShapeActor>>& InShapeActorsToDestroy);
-
-	// Parameters used to update shape actors (transform, visibility, etc.)
-	struct FShapeUpdateParams
+	class FPendingControlRigEvaluator
 	{
-		FShapeUpdateParams(const UControlRig* InControlRig, const FTransform& InComponentTransform, const bool InSkeletalMeshVisible);
-		const UControlRig* ControlRig = nullptr;
-		const URigHierarchy* Hierarchy = nullptr;
-		const UControlRigEditModeSettings* Settings = nullptr;
-		const FTransform& ComponentTransform = FTransform::Identity;
-		const bool bIsSkeletalMeshVisible = false;
-		bool IsValid() const;
+		public:
+
+		FPendingControlRigEvaluator(FControlRigEditMode* InEditMode)
+		: EditMode(InEditMode)
+		{
+			EditMode->RigEvaluationBracket++;
+		}
+
+		~FPendingControlRigEvaluator();
+		
+	private:
+
+		FControlRigEditMode* EditMode;
 	};
 
-	// Updates shape actors transform, visibility, etc.
-	void UpdateControlShape(AControlRigShapeActor* InShapeActor, FRigControlElement* InControlElement, const FShapeUpdateParams& InUpdateParams);
-}
+	static void EvaluateRig(UControlRig* InControlRig);
+	
+	//to disable post pose update, needed for offfline evlauations
+	static bool bDoPostPoseUpdate;
+
+private:
+
+	// get default/mutable settings
+	// todo: have a local setting object that listen to property changes to send updates
+	// instead of getting data directly from the CDO
+	const UControlRigEditModeSettings* GetSettings() const;
+	UControlRigEditModeSettings* GetMutableSettings() const;
+	mutable TWeakObjectPtr<UControlRigEditModeSettings> WeakSettings;
+
+	//pose used by the hotkeys
+	TObjectPtr<UControlRigPoseAsset> StoredPose;
+	
+	TWeakObjectPtr<UEditorTransformGizmoContextObject> WeakGizmoContext;
+	FRotationContext& GetRotationContext() const;
+	void UpdateRotationContext();
+
+	TOptional<FTransform> GetConstraintParentTransform(const UControlRig* InControlRig, const FName& InControlName) const;
+	mutable UE::TransformConstraintUtil::FConstraintsInteractionCache ConstraintsCache;
+
+	// Used to store and apply keyframes (if deferred)  
+	mutable UE::AnimationEditMode::FControlRigKeyframer Keyframer;
+
+	friend class FControlRigEditorModule;
+	friend class FControlRigBaseEditor;
+#if WITH_RIGVMLEGACYEDITOR
+	friend class FControlRigLegacyEditor;
+#endif
+	friend class FControlRigEditor;
+	friend class UControlRigEditModeDelegateHelper;
+	friend class SControlRigEditModeTools;
+
+public:
+
+	class FTurnOffPosePoseUpdate
+	{
+	public:
+		FTurnOffPosePoseUpdate()
+		{
+			bLastVal = FControlRigEditMode::bDoPostPoseUpdate;
+			FControlRigEditMode::bDoPostPoseUpdate = false;
+		}
+		~FTurnOffPosePoseUpdate()
+		{
+			FControlRigEditMode::bDoPostPoseUpdate = bLastVal;
+		}
+	private:
+		bool bLastVal;
+	};
+};
+

@@ -11,12 +11,18 @@
 #include "Logging/LogMacros.h"
 #include "Misc/AssertionMacros.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "UObject/ReferenceToken.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealNames.h"
 
 class UObject;
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+namespace Verse
+{
+struct VNativeStruct;
+}
+#endif
 
 /** Context sensitive keep flags for garbage collection */
 #define GARBAGE_COLLECTION_KEEPFLAGS	(GIsEditor ? RF_Standalone : RF_NoFlags)
@@ -38,7 +44,8 @@ DECLARE_STATS_GROUP(TEXT("Garbage Collection"), STATGROUP_GC, STATCAT_Advanced);
 #define DO_POINTER_CHECKS_ON_GC 0 
 
 
-namespace UE::GC {
+namespace UE::GC
+{
 
 enum class EAROFlags
 {
@@ -92,6 +99,11 @@ COREUOBJECT_API bool ShouldFrankenGCRun();
 
 /** True during the whole time that Franken GC is collecting from both Verse and UE */
 extern COREUOBJECT_API bool GIsFrankenGCCollecting;
+
+/**
+* Report a Verse native struct that needs to be examined further
+*/
+COREUOBJECT_API void MarkNativeStructAsReachable(::Verse::VNativeStruct* NativeStruct);
 #endif
 
 } // namespace UE::GC
@@ -102,6 +114,18 @@ class FGCScopeGuard
 public:
 	COREUOBJECT_API FGCScopeGuard();
 	COREUOBJECT_API ~FGCScopeGuard();
+};
+
+class FGCScopeTryGuard
+{
+public:
+	COREUOBJECT_API FGCScopeTryGuard();
+	COREUOBJECT_API ~FGCScopeTryGuard();
+
+	bool LockSucceeded() const { return bLockSuccessful;}
+
+private:
+	bool bLockSuccessful = false;
 };
 
 class FGCObject;
@@ -153,7 +177,7 @@ struct FGCDirectReference
 };
 
 /** True if Garbage Collection is running. Use IsGarbageCollecting() functio n instead of using this variable directly */
-extern COREUOBJECT_API bool GIsGarbageCollecting;
+extern COREUOBJECT_API TSAN_ATOMIC(bool) GIsGarbageCollecting;
 
 /**
  * Gets the last time that the GC was run.
@@ -182,6 +206,7 @@ FORCEINLINE bool IsGarbageCollecting()
 */
 COREUOBJECT_API bool IsGarbageCollectingAndLockingUObjectHashTables();
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+namespace UE::GC::Private
+{
+	COREUOBJECT_API void SetSkipDestroy(bool bSkip);
+}

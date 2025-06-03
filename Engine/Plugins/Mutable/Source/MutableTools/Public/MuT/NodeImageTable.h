@@ -21,7 +21,7 @@ namespace mu
 
 		FString ParameterName;
 
-		Ptr<Table> Table;
+		Ptr<FTable> Table;
 
 		FString ColumnName;
 
@@ -44,7 +44,7 @@ namespace mu
 
 	protected:
 
-		//! Forbidden. Manage with the Ptr<> template.
+		/** Forbidden. Manage with the Ptr<> template. */
 		~NodeImageTable() {}
 
 	private:

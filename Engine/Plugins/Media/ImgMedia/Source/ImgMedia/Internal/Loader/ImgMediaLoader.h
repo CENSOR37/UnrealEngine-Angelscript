@@ -23,6 +23,7 @@ class IQueuedWork;
 
 struct FImgMediaFrame;
 struct FImgMediaFrameInfo;
+struct FNativeMediaSourceColorSettings;
 
 /**
  * Settings for the smart cache.
@@ -86,6 +87,7 @@ public:
 	FImgMediaLoader(const TSharedRef<FImgMediaScheduler, ESPMode::ThreadSafe>& InScheduler,
 		const TSharedRef<FImgMediaGlobalCache, ESPMode::ThreadSafe>& InGlobalCache,
 		const TSharedPtr<FImgMediaMipMapInfo, ESPMode::ThreadSafe>& InMipMapInfo,
+		const TSharedPtr<FNativeMediaSourceColorSettings, ESPMode::ThreadSafe>& InSourceColorSettings,
 		bool bInFillGapsInSequence,
 		const FImgMediaLoaderSmartCacheSettings& InSmartCacheSettings);
 
@@ -332,9 +334,10 @@ public:
 	 * @param SequencePath Path to the image sequence.
 	 * @param FrameRateOverride The frame rate to use (0/0 = do not override).
 	 * @param Loop Whether the cache should loop around.
+	 * @param bIsSequencerEnvironment Whether image sequence playback comes from sequencer, to decide on warmup behavior.
 	 * @see IsInitialized
 	 */
-	void Initialize(const FString& SequencePath, const FFrameRate& FrameRateOverride, bool Loop);
+	void Initialize(const FString& SequencePath, const FFrameRate& FrameRateOverride, bool Loop, bool bIsSequencerEnvironment);
 
 	/**
 	 * Whether this loader has been initialized yet.
@@ -389,6 +392,11 @@ public:
 	/** Query if time represents last last frame or later */
 	bool IsFrameLast(const FTimespan& TimeStamp) const;
 
+	/**
+	 * Source color settings getter.
+	 */
+	TSharedPtr<FNativeMediaSourceColorSettings, ESPMode::ThreadSafe> GetSourceColorSettings() const { return SourceColorSettings; }
+
 protected:
 	struct FFrameNumberJobInfo
 	{
@@ -433,8 +441,9 @@ protected:
 	 *
 	 * @param InFirstFrameInfo Sequence information based on its first frame.
 	 * @param Loop Whether the cache should loop around.
+	 * @param bIsSequencerEnvironment Whether image sequence playback comes from sequencer.
 	 */
-	void WarmupSequence(const FImgMediaFrameInfo& InFirstFrameInfo, bool Loop);
+	void WarmupSequence(const FImgMediaFrameInfo& InFirstFrameInfo, bool Loop, bool bIsSequencerEnvironment);
 
 	/**
 	 * Finds all the files in a directory and gets their path.
@@ -631,6 +640,9 @@ private:
 	/** MipMapInfo object used to handle mipmaps. Could be null if we have no mipmaps. */
 	TSharedPtr<FImgMediaMipMapInfo, ESPMode::ThreadSafe> MipMapInfo;
 
+	/** Container for media source color settings. */
+	TSharedPtr<FNativeMediaSourceColorSettings, ESPMode::ThreadSafe> SourceColorSettings;
+
 	/** Width and height of the image sequence (in pixels) .*/
 	FIntPoint SequenceDim;
 
@@ -665,12 +677,13 @@ private:
 	bool UseGlobalCache;
 
 	/** State related to "queue style" frame access functions */
-	struct
+	struct FQueuedSampleFetch
 	{
 		FMediaTimeStamp LastTimeStamp;	// Current playhead / last delivered sample PTS
 		FTimespan LastDuration;			// Duration of a frame / zero after seek or playback start
 		int32 LoopIndex;				// Current loop index to be encoded into sequence index of timestamp
-	} QueuedSampleFetch;
+	};
+	FQueuedSampleFetch QueuedSampleFetch;
 
 private:
 

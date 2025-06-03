@@ -4,13 +4,19 @@
 
 #include "Algo/Accumulate.h"
 #include "Algo/AllOf.h"
+#include "Algo/Find.h"
 #include "Algo/NoneOf.h"
+#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
+#include "AutoRTFM.h"
+#include "Containers/AnsiString.h"
+#include "Containers/SparseArray.h"
 #include "Containers/StringConv.h"
 #include "Containers/StringView.h"
 #include "CoreGlobals.h"
 #include "HAL/PlatformMath.h"
 #include "HAL/PlatformTime.h"
-#include "Internationalization/Internationalization.h"
+#include "Internationalization/Text.h"
 #include "Logging/LogTrace.h"
 #include "Logging/StructuredLogFormat.h"
 #include "Misc/AsciiSet.h"
@@ -22,11 +28,20 @@
 #include "Misc/StringBuilder.h"
 #include "Serialization/CompactBinarySerialization.h"
 #include "Serialization/CompactBinaryValue.h"
+#include "Serialization/CompactBinaryWriter.h"
 #include "Serialization/VarInt.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "String/Split.h"
+#include "Templates/Function.h"
+#include <cstdarg>
 
-void VARARGS StaticFailDebug (const TCHAR* Error, const ANSICHAR* Expression, const ANSICHAR* File, int32 Line, bool bIsEnsure, void* ProgramCounter, const TCHAR* DescriptionFormat, ...);
-void         StaticFailDebugV(const TCHAR* Error, const ANSICHAR* Expression, const ANSICHAR* File, int32 Line, bool bIsEnsure, void* ProgramCounter, const TCHAR* DescriptionFormat, va_list DescriptionArgs);
+void StaticFailDebug (const TCHAR* Error, const ANSICHAR* File, int32 Line, void* ProgramCounter, const TCHAR* Message);
+void StaticFailDebugV(const TCHAR* Error, const ANSICHAR* File, int32 Line, void* ProgramCounter, const TCHAR* DescriptionFormat, va_list DescriptionArgs);
+
+namespace UE::Serialization::Private
+{
+template <typename CharType>
+void AppendQuotedJsonString(TStringBuilderBase<CharType>& Builder, FUtf8StringView Value);
+} // UE::Serialization::Private
 
 namespace UE::Logging::Private
 {
@@ -34,13 +49,20 @@ namespace UE::Logging::Private
 // Temporary override until performance and functionality are sufficient for this to be the default.
 CORE_API bool GConvertBasicLogToLogRecord = false;
 
-static constexpr FAsciiSet ValidLogFieldName("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_");
+// Experimental feature to prepend log context to the log message during formatting.
+CORE_API bool GPrependLogContextToLogMessage = false;
+
+static constexpr ANSICHAR GFieldPathDelimiter = '/';
+static constexpr FAsciiSet GValidLogFieldName("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_");
+static constexpr FAsciiSet GValidLogFieldPath = GValidLogFieldName | FAsciiSet({GFieldPathDelimiter, '\0'});
+
+static constexpr FAnsiStringView GLogContextsFieldName = ANSITEXTVIEW("$Contexts");
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 struct FLogTemplateOp
 {
-	enum EOpCode : int32 { OpEnd, OpSkip, OpText, OpName, OpIndex, OpLocText, OpCount };
+	enum EOpCode : int32 { OpEnd, OpSkip, OpText, OpName, OpPath, OpIndex, OpLocalized, OpCount };
 
 	static constexpr int32 ValueShift = 3;
 	static_assert(OpCount <= (1 << ValueShift));
@@ -48,14 +70,20 @@ struct FLogTemplateOp
 	EOpCode Code = OpEnd;
 	int32 Value = 0;
 
-	inline int32 GetSkipSize() const { return Code == OpIndex ? 0 : Value; }
+	inline int32 GetSkipSize() const
+	{
+		return Code == OpIndex || Code == OpLocalized ? 0 : Value;
+	}
 
 	static inline FLogTemplateOp Load(const uint8*& Data);
 	static inline uint32 SaveSize(const FLogTemplateOp& Op) { return MeasureVarUInt(Encode(Op)); }
 	static inline void Save(const FLogTemplateOp& Op, uint8*& Data);
-	static inline uint64 Encode(const FLogTemplateOp& Op) { return uint64(Op.Code) | (uint64(Op.Value) << ValueShift); }
-	static inline FLogTemplateOp Decode(uint64 Value) { return {EOpCode(Value & ((1 << ValueShift) - 1)), int32(Value >> ValueShift)}; }
+	static constexpr uint64 Encode(const FLogTemplateOp& Op) { return uint64(Op.Code) | (uint64(Op.Value) << ValueShift); }
+	static constexpr FLogTemplateOp Decode(uint64 Value) { return {EOpCode(Value & ((1 << ValueShift) - 1)), int32(Value >> ValueShift)}; }
 };
+
+static_assert(FLogTemplateOp::Decode(FLogTemplateOp::Encode({.Value = 123})).Value == 123);
+static_assert(FLogTemplateOp::Decode(FLogTemplateOp::Encode({.Value = -123})).Value == -123);
 
 inline FLogTemplateOp FLogTemplateOp::Load(const uint8*& Data)
 {
@@ -101,14 +129,73 @@ static void LogFieldValue(TStringBuilderBase<CharType>& Out, const FCbFieldView&
 		break;
 	case ECbFieldType::Object:
 	case ECbFieldType::UniformObject:
-		if (FCbFieldView TextField = Accessor.AsObjectView().FindViewIgnoreCase(ANSITEXTVIEW("$text")))
 		{
-			Out.Append(TextField.AsString());
-			break;
+			FCbObjectView Object = Accessor.AsObjectView();
+
+			// Use $text if present.
+			if (FCbFieldView TextField = Object.FindViewIgnoreCase(ANSITEXTVIEW("$text")); TextField.IsString())
+			{
+				Out.Append(TextField.AsString());
+				break;
+			}
+
+			// Use $format for formatting if present.
+			if (FCbFieldView FormatField = Object.FindViewIgnoreCase(ANSITEXTVIEW("$format")); FormatField.IsString())
+			{
+				TStringBuilder<128> Format(InPlace, FormatField.AsString());
+				FInlineLogTemplate Template(*Format, {.bAllowSubObjectReferences = true});
+				Template.FormatTo(Out, Object.CreateViewIterator());
+				break;
+			}
+
+			// Use $locformat/$locns/$loctext for localized formatting if present.
+			FCbFieldView LocFormatField = Object.FindViewIgnoreCase(ANSITEXTVIEW("$locformat"));
+			FCbFieldView LocNamespaceField = Object.FindViewIgnoreCase(ANSITEXTVIEW("$locns"));
+			FCbFieldView LocKeyField = Object.FindViewIgnoreCase(ANSITEXTVIEW("$lockey"));
+			if (LocFormatField.IsString() && LocNamespaceField.IsString() && LocKeyField.IsString())
+			{
+				TStringBuilder<32> Namespace(InPlace, LocNamespaceField.AsString());
+				TStringBuilder<32> Key(InPlace, LocKeyField.AsString());
+				TStringBuilder<128> Format(InPlace, LocFormatField.AsString());
+				FInlineLogTemplate Template(*Namespace, *Key, *Format, {.bAllowSubObjectReferences = true});
+				Template.FormatTo(Out, Object.CreateViewIterator());
+				break;
+			}
+
+			// Write as JSON as a fallback.
+			Out.AppendChar('{');
+			bool bNeedsComma = false;
+			for (FCbFieldView It : Field)
+			{
+				if (bNeedsComma)
+				{
+					Out.AppendChar(',').AppendChar(' ');
+				}
+				bNeedsComma = true;
+				Serialization::Private::AppendQuotedJsonString(Out, It.GetName());
+				Out.AppendChar(':').AppendChar(' ');
+				LogFieldValue(Out, It);
+			}
+			Out.AppendChar('}');
 		}
-		[[fallthrough]];
+		break;
 	case ECbFieldType::Array:
 	case ECbFieldType::UniformArray:
+		{
+			Out.AppendChar('[');
+			bool bNeedsComma = false;
+			for (FCbFieldView It : Field)
+			{
+				if (bNeedsComma)
+				{
+					Out.AppendChar(',').AppendChar(' ');
+				}
+				bNeedsComma = true;
+				LogFieldValue(Out, It);
+			}
+			Out.AppendChar(']');
+		}
+		break;
 	case ECbFieldType::Binary:
 		CompactBinaryToCompactJson(Field.RemoveName(), Out);
 		break;
@@ -170,23 +257,23 @@ static void LogFieldValue(TStringBuilderBase<CharType>& Out, const FCbFieldView&
 	}
 }
 
-static void AddFieldValue(FFormatNamedArguments& Out, const FCbFieldView& Field)
+static void AddFieldValue(FFormatNamedArguments& Out, FAnsiStringView FieldPath, const FCbFieldView& Field)
 {
-	const FString FieldName(Field.GetName());
+	FString FieldName(FieldPath);
 
 	switch (FCbValue Accessor = Field.GetValue(); Accessor.GetType())
 	{
 	case ECbFieldType::IntegerPositive:
-		Out.Emplace(FieldName, Accessor.AsIntegerPositive());
+		Out.Emplace(MoveTemp(FieldName), Accessor.AsIntegerPositive());
 		return;
 	case ECbFieldType::IntegerNegative:
-		Out.Emplace(FieldName, Accessor.AsIntegerNegative());
+		Out.Emplace(MoveTemp(FieldName), Accessor.AsIntegerNegative());
 		return;
 	case ECbFieldType::Float32:
-		Out.Emplace(FieldName, Accessor.AsFloat32());
+		Out.Emplace(MoveTemp(FieldName), Accessor.AsFloat32());
 		return;
 	case ECbFieldType::Float64:
-		Out.Emplace(FieldName, Accessor.AsFloat64());
+		Out.Emplace(MoveTemp(FieldName), Accessor.AsFloat64());
 		return;
 	default:
 		break;
@@ -195,257 +282,19 @@ static void AddFieldValue(FFormatNamedArguments& Out, const FCbFieldView& Field)
 	// Handle anything that falls through as text.
 	TStringBuilder<128> Text;
 	LogFieldValue(Text, Field);
-	Out.Emplace(FieldName, FText::FromString(FString(Text)));
+	Out.Emplace(MoveTemp(FieldName), FText::FromString(FString(Text)));
 }
 
-} // UE::Logging::Private
-
-namespace UE
+class FFieldFinder
 {
-
-///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-class FLogTemplate
-{
-	using FLogField = Logging::Private::FLogField;
-
 public:
-	static FLogTemplate* CreateStatic(const Logging::Private::FStaticLogRecord& Log, const FLogField* Fields, int32 FieldCount)
-	{
-		return Create(Log.Format, Fields, FieldCount);
-	}
-
-	static FLogTemplate* CreateStatic(const Logging::Private::FStaticLocalizedLogRecord& Log, const FLogField* Fields, int32 FieldCount)
-	{
-		return CreateLocalized(Log.TextNamespace, Log.TextKey, Log.Format, Fields, FieldCount);
-	}
-
-	static FLogTemplate* Create(const TCHAR* Format, const FLogField* Fields = nullptr, int32 FieldCount = 0);
-
-	static FLogTemplate* CreateLocalized(
-		const TCHAR* TextNamespace,
-		const TCHAR* TextKey,
-		const TCHAR* Format,
-		const FLogField* Fields = nullptr,
-		int32 FieldCount = 0);
-
-	static void Destroy(FLogTemplate* Template);
-
-	const TCHAR* GetFormat() const { return StaticFormat; }
-
-	FLogTemplate* GetNext() { return Next; }
-	void SetNext(FLogTemplate* Template) { Next = Template; }
-
-	uint8* GetOpData() { return (uint8*)(this + 1); }
-	const uint8* GetOpData() const { return (const uint8*)(this + 1); }
-
-	template <typename CharType>
-	void FormatTo(TStringBuilderBase<CharType>& Out, const FCbFieldViewIterator& Fields) const;
-
-	FText FormatToText(const FCbFieldViewIterator& Fields) const;
-
-private:
-	template <typename CharType>
-	void FormatLocalizedTo(TStringBuilderBase<CharType>& Out, const FCbFieldViewIterator& Fields) const;
-
-	FText FormatLocalizedToText(const FCbFieldViewIterator& Fields) const;
-
-	inline constexpr explicit FLogTemplate(const TCHAR* Format)
-		: StaticFormat(Format)
+	inline FFieldFinder(const TCHAR* InFormat, const FCbFieldViewIterator& InFields)
+		: Format(InFormat)
+		, Fields(InFields)
 	{
 	}
 
-	~FLogTemplate() = default;
-	FLogTemplate(const FLogTemplate&) = delete;
-	FLogTemplate& operator=(const FLogTemplate&) = delete;
-
-	const TCHAR* StaticFormat = nullptr;
-	FLogTemplate* Next = nullptr;
-};
-
-FLogTemplate* FLogTemplate::Create(const TCHAR* Format, const FLogField* Fields, const int32 FieldCount)
-{
-	using namespace Logging::Private;
-
-	const TConstArrayView<FLogField> FieldsView(Fields, FieldCount);
-	const bool bFindFields = !!Fields;
-	const bool bPositional = !FieldCount || Algo::NoneOf(FieldsView, &FLogField::Name);
-	checkf(bPositional || Algo::AllOf(FieldsView, &FLogField::Name),
-		TEXT("Log fields must be entirely named or entirely anonymous. [[%s]]"), Format);
-	checkf(bPositional || Algo::AllOf(FieldsView,
-		[](const FLogField& Field) { return *Field.Name && *Field.Name != '_' && FAsciiSet::HasOnly(Field.Name, ValidLogFieldName); }),
-		TEXT("Log field names must match \"[A-Za-z0-9][A-Za-z0-9_]*\" in [[%s]]."), Format);
-
-	TArray<FLogTemplateOp, TInlineAllocator<16>> Ops;
-
-	int32 FormatFieldCount = 0;
-	int32 BracketSearchOffset = 0;
-	for (const TCHAR* TextStart = Format;;)
-	{
-		constexpr FAsciiSet Brackets("{}");
-		const TCHAR* const TextEnd = FAsciiSet::FindFirstOrEnd(TextStart + BracketSearchOffset, Brackets);
-		BracketSearchOffset = 0;
-
-		// Escaped "{{" or "}}"
-		if ((TextEnd[0] == TEXT('{') && TextEnd[1] == TEXT('{')) ||
-			(TextEnd[0] == TEXT('}') && TextEnd[1] == TEXT('}')))
-		{
-			// Only "{{" or "}}"
-			if (TextStart == TextEnd)
-			{
-				Ops.Add({FLogTemplateOp::OpSkip, 1});
-				TextStart = TextEnd + 1;
-				BracketSearchOffset = 1;
-			}
-			// Text and "{{" or "}}"
-			else
-			{
-				Ops.Add({FLogTemplateOp::OpText, UE_PTRDIFF_TO_INT32(1 + TextEnd - TextStart)});
-				Ops.Add({FLogTemplateOp::OpSkip, 1});
-				TextStart = TextEnd + 2;
-			}
-			continue;
-		}
-
-		// Text
-		if (TextStart != TextEnd)
-		{
-			Ops.Add({FLogTemplateOp::OpText, UE_PTRDIFF_TO_INT32(TextEnd - TextStart)});
-			TextStart = TextEnd;
-		}
-
-		// End
-		if (!*TextEnd)
-		{
-			Ops.Add({FLogTemplateOp::OpEnd});
-			break;
-		}
-
-		// Invalid '}'
-		checkf(*TextStart == TEXT('{'), TEXT("Log format has an unexpected '}' character. Use '}}' to escape it. [[%s]]"), Format);
-
-		// Field
-		const TCHAR* const FieldStart = TextStart;
-		const TCHAR* const FieldNameEnd = FAsciiSet::Skip(FieldStart + 1, ValidLogFieldName);
-		checkf(*FieldNameEnd, TEXT("Log format has an unterminated field reference. Use '{{' to escape '{' if needed. [[%s]]"), Format);
-		checkf(*FieldNameEnd == TEXT('}'), TEXT("Log format has invalid character '%c' in field name. "
-			"Use '{{' to escape '{' if needed. Names must match \"[A-Za-z0-9][A-Za-z0-9_]*\". [[%s]]"), *FieldNameEnd, Format);
-		const TCHAR* const FieldEnd = FieldNameEnd + 1;
-		const int32 FieldLen = UE_PTRDIFF_TO_INT32(FieldEnd - FieldStart);
-		const int32 FieldNameLen = FieldLen - 2;
-		checkf(FieldStart[1] != TEXT('_'), TEXT("Log format uses reserved field name '%.*s' with leading '_'. "
-			"Names must match \"[A-Za-z0-9][A-Za-z0-9_]*\". [[%s]]"), FieldNameLen, FieldStart + 1, Format);
-
-		if (bFindFields && !bPositional)
-		{
-			bool bFoundField = false;
-			for (int32 BaseFieldIndex = 0; BaseFieldIndex < FieldCount; ++BaseFieldIndex)
-			{
-				const int32 FieldIndex = (FormatFieldCount + BaseFieldIndex) % FieldCount;
-				const ANSICHAR* FieldName = Fields[FieldIndex].Name;
-				if (FPlatformString::Strncmp(FieldName, FieldStart + 1, FieldNameLen) == 0 && !FieldName[FieldNameLen])
-				{
-					Ops.Add({FLogTemplateOp::OpIndex, FieldIndex});
-					bFoundField = true;
-					break;
-				}
-			}
-			checkf(bFoundField, TEXT("Log format requires field '%.*s' which was not provided. [[%s]]"),
-				FieldNameLen, FieldStart + 1, Format);
-		}
-
-		Ops.Add({FLogTemplateOp::OpName, FieldLen});
-		++FormatFieldCount;
-
-		TextStart = FieldEnd;
-	}
-
-	checkf(!bFindFields || !bPositional || FormatFieldCount == FieldCount,
-		TEXT("Log format requires %d fields and %d were provided. [[%s]]"), FormatFieldCount, FieldCount, Format);
-
-	const uint32 TotalSize = sizeof(FLogTemplate) + Algo::TransformAccumulate(Ops, FLogTemplateOp::SaveSize, 0);
-	FLogTemplate* const Template = new(FMemory::Malloc(TotalSize, alignof(FLogTemplate))) FLogTemplate(Format);
-	uint8* Data = Template->GetOpData();
-	for (const FLogTemplateOp& Op : Ops)
-	{
-		FLogTemplateOp::Save(Op, Data);
-	}
-	return Template;
-}
-
-FLogTemplate* FLogTemplate::CreateLocalized(const TCHAR* TextNamespace, const TCHAR* TextKey, const TCHAR* Format, const FLogField* Fields, const int32 FieldCount)
-{
-	using namespace Logging::Private;
-
-	// Disallow escape sequences and argument modifiers.
-	// These are inconsistent with non-localized format strings and are disallowed for now.
-	constexpr FAsciiSet Invalid("`|");
-	checkf(FAsciiSet::HasNone(Format, Invalid),
-		TEXT("Log format does not currently allow escapes (`) or argument modifiers (|). [[%s]]"), Format);
-
-	FTextFormat TextFormat(FText::AsLocalizable_Advanced(TextNamespace, TextKey, Format));
-
-	const bool bFindFields = !!Fields;
-	if (bFindFields)
-	{
-		int32 FormatFieldCount = 0;
-		TArray<FString> TextFormatFieldNames;
-		TextFormat.GetFormatArgumentNames(TextFormatFieldNames);
-		for (const FString& FormatName : TextFormatFieldNames)
-		{
-			bool bFoundField = false;
-			const TCHAR* FormatNameStr = *FormatName;
-			const int32 FormatNameLen = FormatName.Len();
-			for (int32 BaseFieldIndex = 0; BaseFieldIndex < FieldCount; ++BaseFieldIndex)
-			{
-				const int32 FieldIndex = (FormatFieldCount + BaseFieldIndex) % FieldCount;
-				const ANSICHAR* FieldName = Fields[FieldIndex].Name;
-				if (FPlatformString::Strncmp(FieldName, FormatNameStr, FormatNameLen) == 0 && !FieldName[FormatNameLen])
-				{
-					bFoundField = true;
-					break;
-				}
-			}
-			checkf(bFoundField, TEXT("Log format requires field '%s' which was not provided. [[%s]]"), FormatNameStr, Format);
-			++FormatFieldCount;
-		}
-	}
-
-	const FLogTemplateOp Ops[]{{FLogTemplateOp::OpLocText}, {FLogTemplateOp::OpEnd}};
-	const uint32 TotalSize = sizeof(FTextFormat) + sizeof(FLogTemplate) + Algo::TransformAccumulate(Ops, FLogTemplateOp::SaveSize, 0);
-	FTextFormat* NewTextFormat = new(FMemory::Malloc(TotalSize, uint32(FPlatformMath::Max(alignof(FTextFormat), alignof(FLogTemplate))))) FTextFormat(MoveTemp(TextFormat));
-	FLogTemplate* const Template = new(NewTextFormat + 1) FLogTemplate(Format); //-V752
-	uint8* Data = Template->GetOpData();
-	for (const FLogTemplateOp& Op : Ops)
-	{
-		FLogTemplateOp::Save(Op, Data);
-	}
-	return Template;
-}
-
-void FLogTemplate::Destroy(FLogTemplate* Template)
-{
-	using namespace Logging::Private;
-
-	const uint8* NextOp = Template->GetOpData();
-	if (FLogTemplateOp::Load(NextOp).Code == FLogTemplateOp::OpLocText)
-	{
-		FTextFormat* TextFormat = (FTextFormat*)Template - 1;
-		TextFormat->~FTextFormat();
-		FMemory::Free(TextFormat);
-	}
-	else
-	{
-		FMemory::Free(Template);
-	}
-}
-
-template <typename CharType>
-void FLogTemplate::FormatTo(TStringBuilderBase<CharType>& Out, const FCbFieldViewIterator& Fields) const
-{
-	using namespace Logging::Private;
-
-	auto FindField = [&Fields, It = Fields, Index = 0, Format = StaticFormat](FAnsiStringView Name, int32 IndexHint = -1) mutable -> FCbFieldView&
+	const FCbFieldView& Find(FAnsiStringView Name, int32 IndexHint = -1)
 	{
 		if (IndexHint >= 0)
 		{
@@ -480,17 +329,396 @@ void FLogTemplate::FormatTo(TStringBuilderBase<CharType>& Out, const FCbFieldVie
 		}
 		checkf(false, TEXT("Log format requires field '%.*hs' which was not provided. [[%s]]"), Name.Len(), Name.GetData(), Format);
 		return It;
+	}
+
+	FCbFieldView FindByPath(FAnsiStringView Path, int32 IndexHint = -1)
+	{
+		FAnsiStringView Name = Path;
+		bool bMore = String::SplitFirstChar(Path, GFieldPathDelimiter, Name, Path);
+		FCbFieldView Field = Find(Name, IndexHint);
+		while (bMore)
+		{
+			Name = Path;
+			bMore = String::SplitFirstChar(Path, GFieldPathDelimiter, Name, Path);
+			Field = Field.AsObjectView().FindView(Name);
+			checkf(Field, TEXT("Log format requires field '%.*hs' which was not provided. [[%s]]"), Path.Len(), Path.GetData(), Format);
+		}
+		return Field;
 	};
+
+private:
+	const TCHAR* Format;
+	const FCbFieldViewIterator Fields;
+	FCbFieldViewIterator It{Fields};
+	int32 Index{0};
+};
+
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+/**
+ * A table of localized log formats referenced by log templates.
+ */
+class FLocalizedLogFormatTable
+{
+public:
+	int32 Add(FTextFormat&& Format)
+	{
+		TUniqueLock Lock(Mutex);
+		return Table.Emplace(MoveTemp(Format));
+	}
+
+	void RemoveAt(int32 Index)
+	{
+		TUniqueLock Lock(Mutex);
+		Table.RemoveAt(Index);
+	}
+
+	FTextFormat Get(int32 Index) const
+	{
+		TUniqueLock Lock(Mutex);
+		return Table[Index];
+	}
+
+private:
+	TSparseArray<FTextFormat> Table;
+	mutable FMutex Mutex;
+};
+
+static FLocalizedLogFormatTable& GetLocalizedLogFormatTable()
+{
+	static FLocalizedLogFormatTable Table;
+	return Table;
+}
+
+} // UE::Logging::Private
+
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+namespace UE
+{
+
+class FLogTemplate
+{
+	using FLogField = Logging::Private::FLogField;
+
+public:
+	static FLogTemplate* Create(
+		const TCHAR* Format,
+		const FLogTemplateOptions& Options,
+		const FLogField* Fields,
+		int32 FieldCount,
+		TFunctionRef<void* (int32)> Allocate);
+
+	static FLogTemplate* CreateLocalized(
+		const FText& FormatText,
+		const TCHAR* Format,
+		const FLogTemplateOptions& Options,
+		const FLogField* Fields,
+		int32 FieldCount,
+		TFunctionRef<void* (int32)> Allocate);
+
+	static void Destroy(FLogTemplate* Template);
+
+	const TCHAR* GetFormat() const { return StaticFormat; }
+
+	uint8* GetOpData() { return (uint8*)(this + 1); }
+	const uint8* GetOpData() const { return (const uint8*)(this + 1); }
+
+	template <typename CharType>
+	void FormatTo(TStringBuilderBase<CharType>& Out, const FCbFieldViewIterator& Fields) const;
+
+	FText FormatToText(const FCbFieldViewIterator& Fields) const;
+
+private:
+	template <typename CharType>
+	void FormatLocalizedTo(TStringBuilderBase<CharType>& Out, const FCbFieldViewIterator& Fields) const;
+
+	FText FormatLocalizedToText(const FCbFieldViewIterator& Fields) const;
+
+	inline constexpr explicit FLogTemplate(const TCHAR* Format)
+		: StaticFormat(Format)
+	{
+	}
+
+	FLogTemplate(const FLogTemplate&) = delete;
+	FLogTemplate& operator=(const FLogTemplate&) = delete;
+
+	const TCHAR* StaticFormat = nullptr;
+};
+
+static_assert(std::is_trivially_destructible_v<FLogTemplate>);
+
+FLogTemplate* FLogTemplate::Create(
+	const TCHAR* Format,
+	const FLogTemplateOptions& Options,
+	const FLogField* Fields,
+	const int32 FieldCount,
+	TFunctionRef<void* (int32)> Allocate)
+{
+	using namespace Logging::Private;
+
+	const TConstArrayView<FLogField> FieldsView(Fields, FieldCount);
+	const bool bFindFields = !!Fields;
+	const bool bPositional = !FieldCount || Algo::NoneOf(FieldsView, &FLogField::Name);
+	checkf(bPositional || Algo::AllOf(FieldsView, &FLogField::Name),
+		TEXT("Log fields must be entirely named or entirely anonymous. [[%s]]"), Format);
+	checkf(bPositional || Algo::AllOf(FieldsView,
+		[](const FLogField& Field) { return *Field.Name && *Field.Name != '_' && FAsciiSet::HasOnly(Field.Name, GValidLogFieldName); }),
+		TEXT("Log field names must match \"[A-Za-z0-9][A-Za-z0-9_]*\" in [[%s]]."), Format);
+
+	TArray<FLogTemplateOp, TInlineAllocator<16>> Ops;
+
+	TAnsiStringBuilder<256> FieldPathData;
+	TArray<int32, TInlineAllocator<16>> FieldPathSizes;
+
+	int32 FieldSearchIndex = -1;
+	int32 FormatFieldCount = 0;
+	int32 SymbolSearchOffset = 0;
+	for (const TCHAR* TextStart = Format;;)
+	{
+		constexpr FAsciiSet Brackets("{}");
+		const TCHAR* const TextEnd = FAsciiSet::FindFirstOrEnd(TextStart + SymbolSearchOffset, Brackets);
+		SymbolSearchOffset = 0;
+
+		// Escaped "{{" or "}}"
+		if ((TextEnd[0] == TEXT('{') && TextEnd[1] == TEXT('{')) ||
+			(TextEnd[0] == TEXT('}') && TextEnd[1] == TEXT('}')))
+		{
+			// Only "{{" or "}}"
+			if (TextStart == TextEnd)
+			{
+				Ops.Add({FLogTemplateOp::OpSkip, 1});
+				TextStart = TextEnd + 1;
+				SymbolSearchOffset = 1;
+			}
+			// Text and "{{" or "}}"
+			else
+			{
+				Ops.Add({FLogTemplateOp::OpText, UE_PTRDIFF_TO_INT32(1 + TextEnd - TextStart)});
+				Ops.Add({FLogTemplateOp::OpSkip, 1});
+				TextStart = TextEnd + 2;
+			}
+			continue;
+		}
+
+		// Text
+		if (TextStart != TextEnd)
+		{
+			Ops.Add({FLogTemplateOp::OpText, UE_PTRDIFF_TO_INT32(TextEnd - TextStart)});
+		}
+
+		// End
+		if (!*TextEnd)
+		{
+			Ops.Add({FLogTemplateOp::OpEnd});
+			break;
+		}
+
+		// Parse and validate the field path.
+		const TCHAR* const FieldStart = TextEnd;
+		checkf(*FieldStart == TEXT('{'), TEXT("Log format has an unexpected '%c' character. Use '%c%c' to escape it. [[%s]]"), *FieldStart, *FieldStart, *FieldStart, Format);
+		const TCHAR* const FieldPathEnd = FAsciiSet::Skip(FieldStart + 1, GValidLogFieldPath);
+		checkf(*FieldPathEnd, TEXT("Log format has an unterminated field reference. Use '{{' to escape '{' if needed. [[%s]]"), Format);
+		checkf(*FieldPathEnd == TEXT('}'), TEXT("Log format has invalid character '%c' in field name. "
+			"Use '{{' to escape '{' if needed. Names must match \"[A-Za-z0-9][A-Za-z0-9_]*\". [[%s]]"), *FieldPathEnd, Format);
+		const TCHAR* const FieldEnd = FieldPathEnd + 1;
+		const int32 FieldLen = UE_PTRDIFF_TO_INT32(FieldEnd - FieldStart);
+		checkf(FieldStart[1] != TEXT('_'), TEXT("Log format uses reserved field name '%.*s' with leading '_'. "
+			"Names must match \"[A-Za-z0-9][A-Za-z0-9_]*\". [[%s]]"), FieldLen - 2, FieldStart + 1, Format);
+
+		const int32 FieldPathIndex = FieldPathData.Len();
+		FieldPathData.Append(FieldStart + 1, FieldLen - 2);
+		const FAnsiStringView FieldPath = FieldPathData.ToView().RightChop(FieldPathIndex);
+		FieldPathSizes.Add(FieldPath.Len());
+
+		const bool bHasSubObjectReference = !!Algo::Find(FieldPath, GFieldPathDelimiter);
+		checkf(!bHasSubObjectReference || Options.bAllowSubObjectReferences, TEXT("Log format has a sub-object reference (%c) "
+			"in a context that does not allow them. [[%s]]"), GFieldPathDelimiter, Format);
+
+		if (bFindFields && !bPositional)
+		{
+			bool bFoundField = false;
+			for (int32 SearchCount = FieldCount; SearchCount > 0; --SearchCount)
+			{
+				FieldSearchIndex = (FieldSearchIndex + 1) % FieldCount;
+				if (FieldPath.Equals(Fields[FieldSearchIndex].Name))
+				{
+					Ops.Add({FLogTemplateOp::OpIndex, FieldSearchIndex});
+					bFoundField = true;
+					break;
+				}
+			}
+			checkf(bFoundField, TEXT("Log format requires field '%.*hs' which was not provided. [[%s]]"),
+				FieldPath.Len(), FieldPath.GetData(), Format);
+		}
+
+		Ops.Add({bHasSubObjectReference ? FLogTemplateOp::OpPath : FLogTemplateOp::OpName, FieldLen});
+		++FormatFieldCount;
+
+		TextStart = FieldEnd;
+	}
+
+	checkf(!bFindFields || !bPositional || FormatFieldCount == FieldCount,
+		TEXT("Log format requires %d fields and %d were provided. [[%s]]"), FormatFieldCount, FieldCount, Format);
+
+	const uint32 TotalSize = sizeof(FLogTemplate) + Algo::TransformAccumulate(Ops, FLogTemplateOp::SaveSize, 0);
+	FLogTemplate* const Template = new(Allocate(TotalSize)) FLogTemplate(Format);
+	uint8* Data = Template->GetOpData();
+	for (const FLogTemplateOp& Op : Ops)
+	{
+		FLogTemplateOp::Save(Op, Data);
+	}
+	return Template;
+}
+
+FLogTemplate* FLogTemplate::CreateLocalized(
+	const FText& FormatText,
+	const TCHAR* Format,
+	const FLogTemplateOptions& Options,
+	const FLogField* Fields,
+	const int32 FieldCount,
+	TFunctionRef<void* (int32)> Allocate)
+{
+	// A localized format string consists of an OpLocalized op followed by a sequence of OpSkip and OpName/OpPath ops
+	// that are terminated by an OpEnd op. Only the first occurrence of each name/path is included and everything else
+	// in the format string is skipped. Anything following the last name/path is ignored and not even skipped.
+
+	using namespace Logging::Private;
+
+	const bool bFindFields = !!Fields;
+	checkf(!bFindFields || !Options.bAllowSubObjectReferences,
+		TEXT("Validation of field names is not compatible with sub-object references. [[%s]]"), Format);
+
+	TArray<FLogTemplateOp, TInlineAllocator<16>> Ops;
+	Ops.Add({FLogTemplateOp::OpLocalized, GetLocalizedLogFormatTable().Add(FTextFormat(FormatText))});
+
+	// Track unique field names to avoid adding multiple ops for the same name.
+	TAnsiStringBuilder<256> FieldPathData;
+	TArray<int32, TInlineAllocator<16>> FieldPathSizes;
+
+	// Parse the format string to find unique field names and optionally validate that required fields are present.
+	int32 FieldSearchIndex = -1;
+	int32 SymbolSearchOffset = 0;
+	for (const TCHAR* TextStart = Format;;)
+	{
+		constexpr FAsciiSet Symbols("`{}");
+		const TCHAR* const TextEnd = FAsciiSet::FindFirstOrEnd(TextStart + SymbolSearchOffset, Symbols);
+		SymbolSearchOffset = 0;
+
+		// Escaped "``" or "`{" or "`}"
+		if (TextEnd[0] == TEXT('`') && (TextEnd[1] == TEXT('`') || TextEnd[1] == TEXT('{') || TextEnd[1] == TEXT('}')))
+		{
+			// Continue the search after the escaped symbol.
+			SymbolSearchOffset = UE_PTRDIFF_TO_INT32(2 + TextEnd - TextStart);
+			continue;
+		}
+
+		// End. Implicitly skips any text after the last field path.
+		if (!*TextEnd)
+		{
+			Ops.Add({FLogTemplateOp::OpEnd});
+			break;
+		}
+
+		// Parse and validate the field path.
+		const TCHAR* const FieldStart = TextEnd;
+		checkf(*FieldStart == TEXT('{'), TEXT("Log format has an unexpected '%c' character. Use '`%c' to escape it. [[%s]]"), *FieldStart, *FieldStart, Format);
+		const TCHAR* const FieldPathEnd = FAsciiSet::Skip(FieldStart + 1, GValidLogFieldPath);
+		checkf(*FieldPathEnd, TEXT("Log format has an unterminated field reference. Use '`{' to escape '{' if needed. [[%s]]"), Format);
+		checkf(*FieldPathEnd == TEXT('}'), TEXT("Log format has invalid character '%c' in field name. "
+			"Use '`{' to escape '{' if needed. Names must match \"[A-Za-z0-9][A-Za-z0-9_]*\". [[%s]]"), *FieldPathEnd, Format);
+		const TCHAR* const FieldEnd = FieldPathEnd + 1;
+		const int32 FieldLen = UE_PTRDIFF_TO_INT32(FieldEnd - FieldStart);
+		checkf(FieldStart[1] != TEXT('_'), TEXT("Log format uses reserved field name '%.*s' with leading '_'. "
+			"Names must match \"[A-Za-z0-9][A-Za-z0-9_]*\". [[%s]]"), FieldLen - 2, FieldStart + 1, Format);
+
+		const int32 FieldPathIndex = FieldPathData.Len();
+		FieldPathData.Append(FieldStart + 1, FieldLen - 2);
+		const FAnsiStringView FieldPath = FieldPathData.ToView().RightChop(FieldPathIndex);
+
+		const bool bHasSubObjectReference = !!Algo::Find(FieldPath, GFieldPathDelimiter);
+		checkf(!bHasSubObjectReference || Options.bAllowSubObjectReferences, TEXT("Log format has a sub-object reference (%c) "
+			"in a context that does not allow them. [[%s]]"), GFieldPathDelimiter, Format);
+
+		// Check if the field path has been seen and skip it if it has.
+		const bool bExistingField = !!Algo::FindByPredicate(FieldPathSizes, [FieldPath, Data = FieldPathData.GetData()](int32 Size) mutable
+		{
+			ON_SCOPE_EXIT { Data += Size; };
+			return FieldPath.Equals(MakeStringView(Data, Size));
+		});
+		if (bExistingField)
+		{
+			// Continue the search after the repeated field path.
+			SymbolSearchOffset = UE_PTRDIFF_TO_INT32(FieldEnd - TextStart);
+			FieldPathData.RemoveSuffix(FieldPath.Len());
+			continue;
+		}
+		FieldPathSizes.Add(FieldPath.Len());
+
+		// Skip the text along with any escaped symbols and repeated field paths.
+		if (TextStart != TextEnd)
+		{
+			Ops.Add({FLogTemplateOp::OpSkip, UE_PTRDIFF_TO_INT32(TextEnd - TextStart)});
+		}
+
+		if (bFindFields)
+		{
+			bool bFoundField = false;
+			for (int32 SearchCount = FieldCount; SearchCount > 0; --SearchCount)
+			{
+				FieldSearchIndex = (FieldSearchIndex + 1) % FieldCount;
+				if (FieldPath.Equals(Fields[FieldSearchIndex].Name))
+				{
+					Ops.Add({FLogTemplateOp::OpIndex, FieldSearchIndex});
+					bFoundField = true;
+					break;
+				}
+			}
+			checkf(bFoundField, TEXT("Log format requires field '%.*hs' which was not provided. [[%s]]"),
+				FieldPath.Len(), FieldPath.GetData(), Format);
+		}
+
+		Ops.Add({bHasSubObjectReference ? FLogTemplateOp::OpPath : FLogTemplateOp::OpName, FieldLen});
+
+		TextStart = FieldEnd;
+	}
+
+	const uint32 TotalSize = sizeof(FLogTemplate) + Algo::TransformAccumulate(Ops, FLogTemplateOp::SaveSize, 0);
+	FLogTemplate* const Template = new(Allocate(TotalSize)) FLogTemplate(Format);
+	uint8* Data = Template->GetOpData();
+	for (const FLogTemplateOp& Op : Ops)
+	{
+		FLogTemplateOp::Save(Op, Data);
+	}
+	return Template;
+}
+
+void FLogTemplate::Destroy(FLogTemplate* Template)
+{
+	using namespace Logging::Private;
+
+	const uint8* NextOp = Template->GetOpData();
+	if (FLogTemplateOp Op = FLogTemplateOp::Load(NextOp); Op.Code == FLogTemplateOp::OpLocalized)
+	{
+		GetLocalizedLogFormatTable().RemoveAt(Op.Value);
+	}
+}
+
+template <typename CharType>
+void FLogTemplate::FormatTo(TStringBuilderBase<CharType>& Out, const FCbFieldViewIterator& Fields) const
+{
+	using namespace Logging::Private;
 
 	int32 FieldIndexHint = -1;
 	const uint8* NextOp = GetOpData();
 	const TCHAR* NextFormat = StaticFormat;
+	FFieldFinder FieldFinder(StaticFormat, Fields);
 	for (;;)
 	{
 		const FLogTemplateOp Op = FLogTemplateOp::Load(NextOp);
 		switch (Op.Code)
 		{
-		case FLogTemplateOp::OpLocText:
+		case FLogTemplateOp::OpLocalized:
 			return FormatLocalizedTo(Out, Fields);
 		case FLogTemplateOp::OpEnd:
 			return;
@@ -501,9 +729,18 @@ void FLogTemplate::FormatTo(TStringBuilderBase<CharType>& Out, const FCbFieldVie
 			FieldIndexHint = Op.Value;
 			break;
 		case FLogTemplateOp::OpName:
-			const auto Name = StringCast<ANSICHAR>(NextFormat + 1, Op.Value - 2);
-			LogFieldValue(Out, FindField(MakeStringView(Name.Get(), Name.Length()), FieldIndexHint));
-			FieldIndexHint = -1;
+			{
+				const auto Name = WriteToAnsiString<32>(MakeStringView(NextFormat + 1, Op.Value - 2));
+				LogFieldValue(Out, FieldFinder.Find(Name, FieldIndexHint));
+				FieldIndexHint = -1;
+			}
+			break;
+		case FLogTemplateOp::OpPath:
+			{
+				const auto Path = WriteToAnsiString<32>(MakeStringView(NextFormat + 1, Op.Value - 2));
+				LogFieldValue(Out, FieldFinder.FindByPath(Path, FieldIndexHint));
+				FieldIndexHint = -1;
+			}
 			break;
 		}
 		NextFormat += Op.GetSkipSize();
@@ -515,7 +752,7 @@ FText FLogTemplate::FormatToText(const FCbFieldViewIterator& Fields) const
 	using namespace Logging::Private;
 
 	const uint8* NextOp = GetOpData();
-	if (FLogTemplateOp::Load(NextOp).Code == FLogTemplateOp::OpLocText)
+	if (FLogTemplateOp::Load(NextOp).Code == FLogTemplateOp::OpLocalized)
 	{
 		return FormatLocalizedToText(Fields);
 	}
@@ -537,31 +774,73 @@ FText FLogTemplate::FormatLocalizedToText(const FCbFieldViewIterator& Fields) co
 {
 	using namespace Logging::Private;
 
+	TOptional<FTextFormat> TextFormat;
 	FFormatNamedArguments TextFormatArguments;
-	for (const FCbFieldView& Field : Fields)
+
+	int32 FieldIndexHint = -1;
+	const uint8* NextOp = GetOpData();
+	const TCHAR* NextFormat = StaticFormat;
+	FFieldFinder FieldFinder(StaticFormat, Fields);
+	while (NextOp)
 	{
-		AddFieldValue(TextFormatArguments, Field);
+		const FLogTemplateOp Op = FLogTemplateOp::Load(NextOp);
+		switch (Op.Code)
+		{
+		case FLogTemplateOp::OpLocalized:
+			TextFormat = GetLocalizedLogFormatTable().Get(Op.Value);
+			break;
+		case FLogTemplateOp::OpEnd:
+			NextOp = nullptr;
+			break;
+		case FLogTemplateOp::OpIndex:
+			FieldIndexHint = Op.Value;
+			break;
+		case FLogTemplateOp::OpName:
+			{
+				const auto Name = WriteToAnsiString<32>(MakeStringView(NextFormat + 1, Op.Value - 2));
+				AddFieldValue(TextFormatArguments, Name, FieldFinder.Find(Name, FieldIndexHint));
+				FieldIndexHint = -1;
+			}
+			break;
+		case FLogTemplateOp::OpPath:
+			{
+				const auto Path = WriteToAnsiString<32>(MakeStringView(NextFormat + 1, Op.Value - 2));
+				AddFieldValue(TextFormatArguments, Path, FieldFinder.FindByPath(Path, FieldIndexHint));
+				FieldIndexHint = -1;
+			}
+			break;
+		}
+		NextFormat += Op.GetSkipSize();
 	}
 
-	const FTextFormat* TextFormat = (const FTextFormat*)this - 1;
+	checkf(TextFormat, TEXT("Missing text format when formatting localized template. [[%s]]"), StaticFormat);
 	return FText::Format(*TextFormat, TextFormatArguments);
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FLogTemplate* CreateLogTemplate(const TCHAR* Format)
+void Logging::Private::CreateLogTemplate(const TCHAR* Format, const FLogTemplateOptions& Options, const FLogField* Fields, const int32 FieldCount, TFunctionRef<void* (int32)> Allocate)
 {
-	return FLogTemplate::Create(Format);
+	FLogTemplate::Create(Format, Options, Fields, FieldCount, Allocate);
 }
 
-FLogTemplate* CreateLogTemplate(const TCHAR* TextNamespace, const TCHAR* TextKey, const TCHAR* Format)
+void Logging::Private::CreateLocalizedLogTemplate(const FText& Format, const FLogTemplateOptions& Options, const FLogField* Fields, const int32 FieldCount, TFunctionRef<void* (int32)> Allocate)
 {
-	return FLogTemplate::CreateLocalized(TextNamespace, TextKey, Format);
+	FLogTemplate::CreateLocalized(Format, *Format.ToString(), Options, Fields, FieldCount, Allocate);
 }
 
-void DestroyLogTemplate(FLogTemplate* Template)
+void Logging::Private::CreateLocalizedLogTemplate(const TCHAR* TextNamespace, const TCHAR* TextKey, const TCHAR* Format, const FLogTemplateOptions& Options, const FLogField* Fields, const int32 FieldCount, TFunctionRef<void* (int32)> Allocate)
 {
-	FLogTemplate::Destroy(Template);
+	const FText FormatText = FText::AsLocalizable_Advanced(TextNamespace, TextKey, Format);
+	FLogTemplate::CreateLocalized(FormatText, Format, Options, Fields, FieldCount, Allocate);
+}
+
+void Logging::Private::DestroyLogTemplate(FLogTemplate* Template)
+{
+	if (Template)
+	{
+		FLogTemplate::Destroy(Template);
+	}
 }
 
 void FormatLogTo(FUtf8StringBuilderBase& Out, const FLogTemplate* Template, const FCbFieldViewIterator& Fields)
@@ -577,6 +856,17 @@ void FormatLogTo(FWideStringBuilderBase& Out, const FLogTemplate* Template, cons
 FText FormatLogToText(const FLogTemplate* Template, const FCbFieldViewIterator& Fields)
 {
 	return Template->FormatToText(Fields);
+}
+
+void SerializeLogFormat(FCbWriter& Writer, const FText& Format)
+{
+	const TOptional<FString> Namespace = FTextInspector::GetNamespace(Format);
+	const TOptional<FString> Key = FTextInspector::GetKey(Format);
+	const FString* Source = FTextInspector::GetSourceString(Format);
+	checkf(Namespace && Key && Source, TEXT("Serializing a localized format string requires a namespace, key, and source string. [[%s]]"), *Format.ToString());
+	Writer.AddString(ANSITEXTVIEW("$locformat"), *Source);
+	Writer.AddString(ANSITEXTVIEW("$locns"), *Namespace);
+	Writer.AddString(ANSITEXTVIEW("$lockey"), *Key);
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -616,14 +906,37 @@ FORCENOINLINE static void FormatDynamicRecordMessageTo(TStringBuilderBase<CharTy
 	checkf(!TextNamespace == !TextKey,
 		TEXT("Log record must have both or neither of the text namespace and text key. [[%s]]"), Format);
 
-	FLogTemplate* LocalTemplate = TextKey ? FLogTemplate::CreateLocalized(TextNamespace, TextKey, Format) : FLogTemplate::Create(Format);
+	TOptional<FInlineLogTemplate> LocalTemplate;
+	TextKey ? LocalTemplate.Emplace(TextNamespace, TextKey, Format) : LocalTemplate.Emplace(Format);
 	LocalTemplate->FormatTo(Out, Record.GetFields().CreateViewIterator());
-	FLogTemplate::Destroy(LocalTemplate);
 }
 
 template <typename CharType>
 static void FormatRecordMessageTo(TStringBuilderBase<CharType>& Out, const FLogRecord& Record)
 {
+	using namespace Logging::Private;
+
+	if (GPrependLogContextToLogMessage)
+	{
+		const FCbObject& Fields = Record.GetFields();
+		for (FCbFieldView NameField : Fields[GLogContextsFieldName])
+		{
+			const FUtf8StringView NameView = NameField.AsString();
+			if (FCbFieldView ContextField = Fields[NameView])
+			{
+				Out.Append(NameView);
+				if (!ContextField.IsNull())
+				{
+					Out.AppendChar('(');
+					CompactBinaryToCompactJson(ContextField.RemoveName(), Out);
+					Out.AppendChar(')');
+				}
+				Out.AppendChar(':');
+				Out.AppendChar(' ');
+			}
+		}
+	}
+
 	const FLogTemplate* Template = Record.GetTemplate();
 	if (LIKELY(Template))
 	{
@@ -642,14 +955,111 @@ void FLogRecord::FormatMessageTo(FWideStringBuilderBase& Out) const
 	FormatRecordMessageTo(Out, *this);
 }
 
-///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+void FLogRecord::ConvertToCommonLog(FUtf8StringBuilderBase& OutFormat, FCbWriter& OutFields) const
+{
+	using namespace Logging::Private;
+
+	for (FCbField& Field : Fields)
+	{
+		OutFields.SetName(Field.GetName());
+		if (FCbArray Array = Field.AsArray(); !Field.HasError())
+		{
+			OutFields.BeginObject();
+			OutFields.AddArray(ANSITEXTVIEW("$value"), Array);
+			TUtf8StringBuilder<256> Text;
+			LogFieldValue(Text, Field);
+			OutFields.AddString(ANSITEXTVIEW("$text"), Text);
+			OutFields.EndObject();
+		}
+		else if (FCbObject Object = Field.AsObject(); !Field.HasError() && !Object.FindView(ANSITEXTVIEW("$text")))
+		{
+			OutFields.BeginObject();
+			for (FCbField& Child : Object)
+			{
+				OutFields.AddField(Child.GetName(), Child);
+			}
+			TUtf8StringBuilder<256> Text;
+			LogFieldValue(Text, Field);
+			OutFields.AddString(ANSITEXTVIEW("$text"), Text);
+			OutFields.EndObject();
+		}
+		else
+		{
+			OutFields.AddField(Field);
+		}
+	}
+
+	// TODO: Process localized format strings to remove argument modifiers and convert escaped braces.
+	if (LIKELY(Format))
+	{
+		OutFormat.Append(Format);
+	}
+}
 
 } // UE
 
-#if !NO_LOGGING
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 namespace UE::Logging::Private
 {
+
+#if NO_LOGGING
+FLogCategory<ELogVerbosity::Fatal, ELogVerbosity::Fatal> LogFatal(TEXT("Fatal"));
+#endif
+
+thread_local FLogContext* LogContextHead = nullptr;
+thread_local FLogContext* LogContextTail = nullptr;
+
+FLogContext::FLogContext(const FLogField& InField)
+: Prev(LogContextTail)
+{
+	(Prev ? Prev->Next : LogContextHead) = this;
+	LogContextTail = this;
+
+	const FUtf8StringView Name = InField.Name;
+
+	TCbWriter<256> Writer;
+	Writer.SetName(Name);
+	if (InField.WriteValue)
+	{
+		InField.WriteValue(Writer, InField.Value);
+	}
+	else
+	{
+		Writer.AddNull();
+	}
+	Field = Writer.Save();
+	Field.MakeOwned();
+
+	for (FLogContext* Node = Prev; Node; Node = Node->Prev)
+	{
+		if (Node->Field.GetName().Equals(Name))
+		{
+			Node->bDisabledByNewerContext = true;
+			bDisabledOlderContext = true;
+		}
+	}
+}
+
+FLogContext::~FLogContext()
+{
+	(Prev ? Prev->Next : LogContextHead) = Next;
+	(Next ? Next->Prev : LogContextTail) = Prev;
+
+	if (bDisabledOlderContext)
+	{
+		const FUtf8StringView Name = Field.GetName();
+		for (FLogContext* Node = Prev; Node; Node = Node->Prev)
+		{
+			if (Node->Field.GetName().Equals(Name))
+			{
+				Node->bDisabledByNewerContext = false;
+			}
+		}
+	}
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 class FLogTemplateFieldIterator
 {
@@ -698,33 +1108,114 @@ FLogTemplateFieldIterator& FLogTemplateFieldIterator::operator++()
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-struct FStaticLogTemplateManager
+#if LOGTRACE_ENABLED
+template <typename StaticLogRecordType>
+FORCENOINLINE static void EnsureLogMessageSpec(const FLogCategoryBase& Category, const StaticLogRecordType& Log)
 {
-	std::atomic<FLogTemplate*> Head = nullptr;
-
-	~FStaticLogTemplateManager()
+	if (!Log.DynamicData.bInitializedTrace.load(std::memory_order_acquire))
 	{
-		for (FLogTemplate* Template = Head.exchange(nullptr); Template;)
-		{
-			FLogTemplate* NextTemplate = Template->GetNext();
-			FLogTemplate::Destroy(Template);
-			Template = NextTemplate;
-		}
+		FLogTrace::OutputLogMessageSpec(&Log, &Category, Log.Verbosity, Log.File, Log.Line, TEXT("%s"));
+		Log.DynamicData.bInitializedTrace.store(true, std::memory_order_release);
 	}
-};
-
-static FStaticLogTemplateManager GStaticLogTemplateManager;
+}
 
 // Tracing the log happens in its own function because that allows stack space for the message to
 // be returned before calling into the output devices.
 FORCENOINLINE static void LogToTrace(const void* LogPoint, const FLogRecord& Record)
 {
-#if LOGTRACE_ENABLED
 	TStringBuilder<1024> Message;
 	Record.FormatMessageTo(Message);
 	FLogTrace::OutputLogMessage(LogPoint, *Message);
-#endif
 }
+
+// Tracing the log happens in its own function because that allows stack space for the message to
+// be returned before calling into the output devices.
+FORCENOINLINE static void BasicLogToTrace(const void* LogPoint, const TCHAR* Format, va_list Args)
+{
+	TStringBuilder<1024> Message;
+	Message.AppendV(Format, Args);
+	FLogTrace::OutputLogMessage(LogPoint, *Message);
+}
+#endif // LOGTRACE_ENABLED
+
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+class FStaticLogTemplateAllocator
+{
+public:
+	~FStaticLogTemplateAllocator()
+	{
+		for (FBlock* Block = Tail; Block;)
+		{
+			FBlock* Previous = Block->Previous;
+			FMemory::Free(Block);
+			Block = Previous;
+		}
+	}
+
+	void* Allocate(int32 Size)
+	{
+		TUniqueLock Lock(Mutex);
+		if (!Tail || TailOffset + Size > Tail->Size)
+		{
+			int32 NewSize = (sizeof(FBlock) + Size + BlockSize - 1) & ~(BlockSize - 1);
+			Tail = new(FMemory::Malloc(NewSize, alignof(FBlock))) FBlock{Tail, NewSize};
+			TailOffset = sizeof(FBlock);
+		}
+		void* Address = (uint8*)Tail + TailOffset;
+		// TODO: Aligned to 8 until unaligned pointer access has been tested on every platform.
+		TailOffset += (Size + 7) & ~7;
+		return Address;
+	}
+
+private:
+	inline constexpr static int32 BlockSize = 4096;
+
+	struct FBlock
+	{
+		FBlock* Previous = nullptr;
+		int32 Size = 0;
+	};
+
+	FBlock* Tail = nullptr;
+	int32 TailOffset = 0;
+	FMutex Mutex;
+};
+
+static FStaticLogTemplateAllocator& GetStaticLogTemplateAllocator()
+{
+	static FStaticLogTemplateAllocator Allocator;
+	return Allocator;
+}
+
+class FStaticLogTemplateStorage
+{
+public:
+	FStaticLogTemplateStorage() = default;
+	FStaticLogTemplateStorage(const FStaticLogTemplateStorage&) = delete;
+	FStaticLogTemplateStorage& operator=(const FStaticLogTemplateStorage&) = delete;
+
+	inline void* Allocate(int32 Size)
+	{
+		Data = GetStaticLogTemplateAllocator().Allocate(Size);
+		return Data;
+	}
+
+	inline const void* Get() const
+	{
+		return Data;
+	}
+
+	inline void* Detach()
+	{
+		ON_SCOPE_EXIT { Data = nullptr; };
+		return Data;
+	}
+
+private:
+	// Intentionally leaked because the allocator will free the memory on exit.
+	void* Data = nullptr;
+};
 
 // Serializing log fields to compact binary happens in its own function because that allows stack
 // space for the writer to be returned before calling into the output devices.
@@ -733,13 +1224,16 @@ FORCENOINLINE static FCbObject SerializeLogFields(
 	const FLogField* Fields,
 	const int32 FieldCount)
 {
-	if (FieldCount == 0)
+	const bool bHasContext = !!LogContextHead;
+	if (FieldCount == 0 && !bHasContext)
 	{
 		return FCbObject();
 	}
 
 	TCbWriter<1024> Writer;
 	Writer.BeginObject();
+
+	TArray<FAnsiString, TInlineAllocator<16>> FieldNames;
 
 	// Anonymous. Extract names from Template.
 	if (!Fields->Name)
@@ -749,7 +1243,12 @@ FORCENOINLINE static FCbObject SerializeLogFields(
 		{
 			check(It);
 			const auto Name = StringCast<ANSICHAR>(It.GetName().GetData(), It.GetName().Len());
-			Fields->WriteValue(Writer.SetName(MakeStringView(Name.Get(), Name.Length())), Fields->Value);
+			const FAnsiStringView NameView(Name.Get(), Name.Length());
+			Fields->WriteValue(Writer.SetName(NameView), Fields->Value);
+			if (bHasContext)
+			{
+				FieldNames.Emplace(NameView);
+			}
 		}
 		check(!It);
 	}
@@ -759,7 +1258,48 @@ FORCENOINLINE static FCbObject SerializeLogFields(
 		for (const FLogField* FieldsEnd = Fields + FieldCount; Fields != FieldsEnd; ++Fields)
 		{
 			Fields->WriteValue(Writer.SetName(Fields->Name), Fields->Value);
+			if (bHasContext)
+			{
+				FieldNames.Emplace(Fields->Name);
+			}
 		}
+	}
+
+	if (bHasContext)
+	{
+		TBitArray<> ActiveContext;
+		int32 ContextIndex = 0;
+
+		// Traverse contexts backward and activate any which have a name that has not been seen yet.
+		for (FLogContext* Node = LogContextTail; Node; Node = Node->Prev)
+		{
+			if (!Node->bDisabledByNewerContext)
+			{
+				const FUtf8StringView NodeName = Node->Field.GetName();
+				ActiveContext.Add(!FieldNames.FindByPredicate([NodeName](FAnsiStringView Name) { return NodeName.Equals(Name); }));
+				++ContextIndex;
+			}
+		}
+
+		// Traverse contexts forward and copy any which were activated above.
+		for (FLogContext* Node = LogContextHead; Node; Node = Node->Next)
+		{
+			if (!Node->bDisabledByNewerContext && ActiveContext[--ContextIndex])
+			{
+				Writer.AddField(Node->Field.GetName(), Node->Field);
+			}
+		}
+
+		// Traverse contexts forward and build an array of names in $Contexts.
+		Writer.BeginArray(GLogContextsFieldName);
+		for (FLogContext* Node = LogContextHead; Node; Node = Node->Next)
+		{
+			if (!Node->bDisabledByNewerContext)
+			{
+				Writer.AddString(Node->Field.GetName());
+			}
+		}
+		Writer.EndArray();
 	}
 
 	Writer.EndObject();
@@ -769,13 +1309,6 @@ FORCENOINLINE static FCbObject SerializeLogFields(
 template <typename StaticLogRecordType>
 FORCENOINLINE static FLogTemplate& CreateLogTemplate(const FLogCategoryBase& Category, const StaticLogRecordType& Log, const FLogField* Fields, const int32 FieldCount)
 {
-#if LOGTRACE_ENABLED
-	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(LogChannel))
-	{
-		FLogTrace::OutputLogMessageSpec(&Log, &Category, Log.Verbosity, Log.File, Log.Line, TEXT("%s"));
-	}
-#endif
-
 	for (FLogTemplate* Template = Log.DynamicData.Template.load(std::memory_order_acquire);;)
 	{
 		if (Template && Template->GetFormat() == Log.Format)
@@ -783,21 +1316,26 @@ FORCENOINLINE static FLogTemplate& CreateLogTemplate(const FLogCategoryBase& Cat
 			return *Template;
 		}
 
-		FLogTemplate* NewTemplate = FLogTemplate::CreateStatic(Log, Fields, FieldCount);
+		struct FTemplateCreator
+		{
+			static TLogTemplate<FStaticLogTemplateStorage> Create(const FStaticLogRecord& Log, const FLogField* Fields, int32 FieldCount)
+			{
+				return TLogTemplate<FStaticLogTemplateStorage>(Log.Format, {}, Fields, FieldCount);
+			}
+
+			static TLogTemplate<FStaticLogTemplateStorage> Create(const FStaticLocalizedLogRecord& Log, const FLogField* Fields, int32 FieldCount)
+			{
+				return TLogTemplate<FStaticLogTemplateStorage>(Log.TextNamespace, Log.TextKey, Log.Format, {}, Fields, FieldCount);
+			}
+		};
+
+		TLogTemplate<FStaticLogTemplateStorage> LocalTemplate = FTemplateCreator::Create(Log, Fields, FieldCount);
+		FLogTemplate* NewTemplate = LocalTemplate.Get();
 		if (LIKELY(Log.DynamicData.Template.compare_exchange_strong(Template, NewTemplate, std::memory_order_release, std::memory_order_acquire)))
 		{
-			// Register the template to destroy on exit.
-			for (FLogTemplate* Head = GStaticLogTemplateManager.Head.load(std::memory_order_relaxed);;)
-			{
-				NewTemplate->SetNext(Head);
-				if (LIKELY(GStaticLogTemplateManager.Head.compare_exchange_weak(Head, NewTemplate, std::memory_order_release, std::memory_order_relaxed)))
-				{
-					break;
-				}
-			}
+			LocalTemplate.Detach();
 			return *NewTemplate;
 		}
-		FLogTemplate::Destroy(NewTemplate);
 	}
 }
 
@@ -815,6 +1353,13 @@ inline static FLogTemplate& EnsureLogTemplate(const FLogCategoryBase& Category, 
 template <typename StaticLogRecordType>
 inline static FLogRecord CreateLogRecord(const FLogCategoryBase& Category, const StaticLogRecordType& Log, const FLogField* Fields, const int32 FieldCount)
 {
+#if LOGTRACE_ENABLED
+	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(LogChannel))
+	{
+		EnsureLogMessageSpec(Category, Log);
+	}
+#endif
+
 	FLogTemplate& Template = EnsureLogTemplate(Category, Log, Fields, FieldCount);
 
 	FLogRecord Record;
@@ -846,6 +1391,8 @@ inline static void DispatchLogRecord(const FLogRecord& Record)
 	(OutputDevice ? OutputDevice : GLog)->SerializeRecord(Record);
 }
 
+#if !NO_LOGGING
+
 template <typename StaticLogRecordType>
 inline static void DispatchStaticLogRecord(const StaticLogRecordType& Log, const FLogRecord& Record)
 {
@@ -859,83 +1406,79 @@ inline static void DispatchStaticLogRecord(const StaticLogRecordType& Log, const
 	DispatchLogRecord(Record);
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void LogWithFieldArray(const FLogCategoryBase& Category, const FStaticLogRecord& Log, const FLogField* Fields, const int32 FieldCount)
 {
-#if !NO_LOGGING
 	DispatchStaticLogRecord(Log, CreateLogRecord(Category, Log, Fields, FieldCount));
-#endif
 }
 
 void LogWithNoFields(const FLogCategoryBase& Category, const FStaticLogRecord& Log)
 {
-#if !NO_LOGGING
 	// A non-null field pointer enables field validation in FLogTemplate::Create.
 	static constexpr FLogField EmptyField{};
 	LogWithFieldArray(Category, Log, &EmptyField, 0);
-#endif
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void LogWithFieldArray(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log, const FLogField* Fields, const int32 FieldCount)
 {
-#if !NO_LOGGING
 	FLogRecord Record = CreateLogRecord(Category, Log, Fields, FieldCount);
 	Record.SetTextNamespace(Log.TextNamespace);
 	Record.SetTextKey(Log.TextKey);
 	DispatchStaticLogRecord(Log, Record);
-#endif
 }
 
 void LogWithNoFields(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log)
 {
-#if !NO_LOGGING
-	LogWithFieldArray(Category, Log, nullptr, 0);
-#endif
+	// A non-null field pointer enables field validation in FLogTemplate::Create.
+	static constexpr FLogField EmptyField{};
+	LogWithFieldArray(Category, Log, &EmptyField, 0);
 }
 
-void FatalLogWithFieldArray(const FLogCategoryBase& Category, const FStaticLogRecord& Log, const FLogField* Fields, const int32 FieldCount)
+#endif // !NO_LOGGING
+
+UE_AUTORTFM_ALWAYS_OPEN
+[[noreturn]] void FatalLogWithFieldArray(const FLogCategoryBase& Category, const FStaticLogRecord& Log, const FLogField* Fields, const int32 FieldCount) //-V1082
 {
-#if !NO_LOGGING
 	FLogRecord Record = CreateLogRecord(Category, Log, Fields, FieldCount);
 	TStringBuilder<512> Message;
 	Record.FormatMessageTo(Message);
 
-	StaticFailDebug(TEXT("Fatal error:"), "", Log.File, Log.Line, /*bIsEnsure*/ false, PLATFORM_RETURN_ADDRESS(), TEXT("%s"), *Message);
+	StaticFailDebug(TEXT("Fatal error:"), Log.File, Log.Line, PLATFORM_RETURN_ADDRESS(), *Message);
 
 	UE_DEBUG_BREAK_AND_PROMPT_FOR_REMOTE();
 	FDebug::ProcessFatalError(PLATFORM_RETURN_ADDRESS());
-#endif
+
+	for (;;);
 }
 
 void FatalLogWithNoFields(const FLogCategoryBase& Category, const FStaticLogRecord& Log)
 {
-#if !NO_LOGGING
 	// A non-null field pointer enables field validation in FLogTemplate::Create.
 	static constexpr FLogField EmptyField{};
 	FatalLogWithFieldArray(Category, Log, &EmptyField, 0);
-#endif
 }
 
-void FatalLogWithFieldArray(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log, const FLogField* Fields, const int32 FieldCount)
+UE_AUTORTFM_ALWAYS_OPEN
+[[noreturn]] void FatalLogWithFieldArray(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log, const FLogField* Fields, const int32 FieldCount) //-V1082
 {
-#if !NO_LOGGING
 	FLogRecord Record = CreateLogRecord(Category, Log, Fields, FieldCount);
 	TStringBuilder<512> Message;
 	Record.FormatMessageTo(Message);
 
-	StaticFailDebug(TEXT("Fatal error:"), "", Log.File, Log.Line, /*bIsEnsure*/ false, PLATFORM_RETURN_ADDRESS(), TEXT("%s"), *Message);
+	StaticFailDebug(TEXT("Fatal error:"), Log.File, Log.Line, PLATFORM_RETURN_ADDRESS(), *Message);
 
 	UE_DEBUG_BREAK_AND_PROMPT_FOR_REMOTE();
 	FDebug::ProcessFatalError(PLATFORM_RETURN_ADDRESS());
-#endif
+
+	for (;;);
 }
 
 void FatalLogWithNoFields(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log)
 {
-#if !NO_LOGGING
 	// A non-null field pointer enables field validation in FLogTemplate::Create.
 	static constexpr FLogField EmptyField{};
 	FatalLogWithFieldArray(Category, Log, &EmptyField, 0);
-#endif
 }
 
 } // UE::Logging::Private
@@ -947,72 +1490,10 @@ namespace UE::Logging::Private
 
 static constexpr const TCHAR* const GStaticBasicLogFormat = TEXT("{Message}");
 
-class FStaticBasicLogTemplateManager
+static FLogTemplate* GetStaticBasicLogTemplate()
 {
-public:
-	~FStaticBasicLogTemplateManager()
-	{
-		if (FLogTemplate* LocalTemplate = Template.exchange(nullptr))
-		{
-			FLogTemplate::Destroy(LocalTemplate);
-		}
-	}
-
-	inline FLogTemplate& EnsureTemplate()
-	{
-		if (FLogTemplate* LocalTemplate = Template.load(std::memory_order_acquire); LIKELY(LocalTemplate))
-		{
-			return *LocalTemplate;
-		}
-		return CreateTemplate();
-	}
-
-private:
-	FORCENOINLINE FLogTemplate& CreateTemplate()
-	{
-		FLogTemplate* NewTemplate = FLogTemplate::Create(GStaticBasicLogFormat);
-		if (FLogTemplate* ExistingTemplate = nullptr;
-			UNLIKELY(!Template.compare_exchange_strong(ExistingTemplate, NewTemplate, std::memory_order_release, std::memory_order_acquire)))
-		{
-			FLogTemplate::Destroy(NewTemplate);
-			return *ExistingTemplate;
-		}
-		return *NewTemplate;
-	}
-
-	std::atomic<FLogTemplate*> Template = nullptr;
-};
-
-static FStaticBasicLogTemplateManager GStaticBasicLogTemplateManager;
-
-FORCENOINLINE static void OutputBasicLogMessageSpec(const FLogCategoryBase& Category, const FStaticBasicLogRecord& Log)
-{
-#if LOGTRACE_ENABLED
-	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(LogChannel))
-	{
-		FLogTrace::OutputLogMessageSpec(&Log, &Category, Log.Verbosity, Log.File, Log.Line, TEXT("%s"));
-	}
-#endif
-	Log.DynamicData.bInitialized.store(true, std::memory_order_release);
-}
-
-inline static void EnsureBasicLogMessageSpec(const FLogCategoryBase& Category, const FStaticBasicLogRecord& Log)
-{
-	if (!Log.DynamicData.bInitialized.load(std::memory_order_acquire))
-	{
-		OutputBasicLogMessageSpec(Category, Log);
-	}
-}
-
-// Tracing the log happens in its own function because that allows stack space for the message to
-// be returned before calling into the output devices.
-FORCENOINLINE static void BasicLogToTrace(const void* LogPoint, const TCHAR* Format, va_list Args)
-{
-#if LOGTRACE_ENABLED
-	TStringBuilder<1024> Message;
-	Message.AppendV(Format, Args);
-	FLogTrace::OutputLogMessage(LogPoint, *Message);
-#endif
+	static FInlineLogTemplate Template(GStaticBasicLogFormat);
+	return Template.Get();
 }
 
 // Serializing the log to compact binary happens in its own function because that allows stack
@@ -1022,36 +1503,58 @@ FORCENOINLINE static FCbObject SerializeBasicLogMessage(const FStaticBasicLogRec
 	TStringBuilder<512> Message;
 	Message.AppendV(Log.Format, Args);
 
-#if LOGTRACE_ENABLED
-	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(LogChannel))
-	{
-		FLogTrace::OutputLogMessage(&Log, *Message);
-	}
-#endif
-
 	TCbWriter<512> Writer;
 	Writer.BeginObject();
-	Writer.AddString(ANSITEXTVIEW("Message"), Message);
+
+	const FUtf8StringView MessageName = UTF8TEXTVIEW("Message");
+	Writer.AddString(MessageName, Message);
+
+	if (LogContextHead)
+	{
+		// Traverse contexts forward and copy any that Message did not override.
+		for (FLogContext* Node = LogContextHead; Node; Node = Node->Next)
+		{
+			const FUtf8StringView Name = Node->Field.GetName();
+			if (!Node->bDisabledByNewerContext && !Name.Equals(MessageName))
+			{
+				Writer.AddField(Name, Node->Field);
+			}
+		}
+
+		// Traverse contexts forward and build an array of names in $Contexts.
+		Writer.BeginArray(GLogContextsFieldName);
+		for (FLogContext* Node = LogContextHead; Node; Node = Node->Next)
+		{
+			if (!Node->bDisabledByNewerContext)
+			{
+				Writer.AddString(Node->Field.GetName());
+			}
+		}
+		Writer.EndArray();
+	}
+
 	Writer.EndObject();
 	return Writer.Save().AsObject();
 }
 
 UE_AUTORTFM_ALWAYS_OPEN
-void BasicLog(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log, ...)
+static void BasicLogV(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log, va_list Args)
 {
 #if !NO_LOGGING
-	EnsureBasicLogMessageSpec(Category, *Log);
+#if LOGTRACE_ENABLED
+	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(LogChannel))
+	{
+		EnsureLogMessageSpec(Category, *Log);
+	}
+#endif
 
 	if (GConvertBasicLogToLogRecord)
 	{
-		va_list Args;
-		va_start(Args, Log);
 		FCbObject Fields = SerializeBasicLogMessage(*Log, Args);
-		va_end(Args);
 
 		FLogRecord Record;
 		Record.SetFormat(GStaticBasicLogFormat);
-		Record.SetTemplate(&GStaticBasicLogTemplateManager.EnsureTemplate());
+		Record.SetTemplate(GetStaticBasicLogTemplate());
 		Record.SetFields(MoveTemp(Fields));
 		Record.SetFile(Log->File);
 		Record.SetLine(Log->Line);
@@ -1059,49 +1562,62 @@ void BasicLog(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log
 		Record.SetVerbosity(Log->Verbosity);
 		Record.SetTime(FLogTime::Now());
 
-		FOutputDevice* OutputDevice = nullptr;
-		switch (Log->Verbosity)
-		{
-		case ELogVerbosity::Error:
-		case ELogVerbosity::Warning:
-		case ELogVerbosity::Display:
-		case ELogVerbosity::SetColor:
-			OutputDevice = GWarn;
-			break;
-		default:
-			break;
-		}
-		(OutputDevice ? OutputDevice : GLog)->SerializeRecord(Record);
+		DispatchStaticLogRecord(*Log, Record);
 	}
 	else
 	{
-		va_list Args;
 	#if LOGTRACE_ENABLED
 		if (UE_TRACE_CHANNELEXPR_IS_ENABLED(LogChannel))
 		{
-			va_start(Args, Log);
-			BasicLogToTrace(Log, Log->Format, Args);
-			va_end(Args);
+			va_list Args2;
+			va_copy(Args2, Args);
+			BasicLogToTrace(Log, Log->Format, Args2);
+			va_end(Args2);
 		}
 	#endif
-		va_start(Args, Log);
 		FMsg::LogV(Log->File, Log->Line, Category.GetCategoryName(), Log->Verbosity, Log->Format, Args);
-		va_end(Args);
 	}
 #endif
 }
 
+void BasicLog(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log, ...)
+{
+#if !NO_LOGGING
+	va_list Args;
+	va_start(Args, Log);
+	BasicLogV(Category, Log, Args);
+	va_end(Args);
+#endif
+}
+
 UE_AUTORTFM_ALWAYS_OPEN
+static void BasicFatalLogV(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log, void* ProgramCounter, va_list Args)
+{
+#if !NO_LOGGING
+	StaticFailDebugV(TEXT("Fatal error:"), Log->File, Log->Line, ProgramCounter, Log->Format, Args);
+
+	UE_DEBUG_BREAK_AND_PROMPT_FOR_REMOTE();
+	FDebug::ProcessFatalError(ProgramCounter);
+#endif
+}
+
 void BasicFatalLog(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log, ...)
 {
 #if !NO_LOGGING
 	va_list Args;
 	va_start(Args, Log);
-	StaticFailDebugV(TEXT("Fatal error:"), "", Log->File, Log->Line, /*bIsEnsure*/ false, PLATFORM_RETURN_ADDRESS(), Log->Format, Args);
+	BasicFatalLogV(Category, Log, PLATFORM_RETURN_ADDRESS(), Args);
 	va_end(Args);
+#endif
+}
 
-	UE_DEBUG_BREAK_AND_PROMPT_FOR_REMOTE();
-	FDebug::ProcessFatalError(PLATFORM_RETURN_ADDRESS());
+void BasicFatalLogWithProgramCounter(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log, void* ProgramCounter, ...)
+{
+#if !NO_LOGGING
+	va_list Args;
+	va_start(Args, ProgramCounter);
+	BasicFatalLogV(Category, Log, ProgramCounter, Args);
+	va_end(Args);
 #endif
 }
 
@@ -1117,6 +1633,16 @@ void DispatchDynamicLogRecord(const FLogRecord& Record)
 	Logging::Private::DispatchLogRecord(Record);
 }
 
-} // UE
+void VisitLogContext(TFunctionRef<void (const FCbField&)> Visitor)
+{
+	using namespace UE::Logging::Private;
+	for (const FLogContext* Node = LogContextHead; Node; Node = Node->Next)
+	{
+		if (!Node->bDisabledByNewerContext)
+		{
+			Visitor(Node->Field);
+		}
+	}
+}
 
-#endif // !NO_LOGGING
+} // UE

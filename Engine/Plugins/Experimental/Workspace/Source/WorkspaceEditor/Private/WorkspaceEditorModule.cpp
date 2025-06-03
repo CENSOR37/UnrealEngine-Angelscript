@@ -18,6 +18,7 @@
 #include "EdGraph/EdGraphSchema.h"
 #include "Modules/ModuleManager.h"
 #include "Styling/AppStyle.h"
+#include "WorkspaceAssetReferenceItemDetails.h"
 
 #define LOCTEXT_NAMESPACE "WorkspaceEditorModule"
 
@@ -26,10 +27,9 @@ namespace UE::Workspace
 
 TMap<FOutlinerItemDetailsId, TSharedPtr<IWorkspaceOutlinerItemDetails>> FWorkspaceEditorModule::OutlinerItemDetails;
 
-FWorkspaceEditorContext::FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, UObject* InObject)
-	: WorkspaceEditor(InWorkspaceEditor)
-	, Object(InObject)
+FWorkspaceDocument::FWorkspaceDocument(const FWorkspaceOutlinerItemExport& InExport, UObject* InObject) : Export(InExport), Object(InObject)
 {
+	check(InObject);
 	FWorkspaceEditorModule& WorkspaceEditorModule = FModuleManager::Get().LoadModuleChecked<FWorkspaceEditorModule>("WorkspaceEditor");
 	const FObjectDocumentArgs* FoundArgs = WorkspaceEditorModule.ObjectDocumentArgs.Find(InObject->GetClass()->GetClassPathName());
 	while(FoundArgs && FoundArgs->OnRedirectWorkspaceContext.IsBound())
@@ -41,9 +41,20 @@ FWorkspaceEditorContext::FWorkspaceEditorContext(const TSharedRef<IWorkspaceEdit
 	Object = InObject;
 }
 
+FWorkspaceEditorContext::FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, UObject* InObject, const FWorkspaceOutlinerItemExport& InExport) : FWorkspaceEditorContext(InWorkspaceEditor, { InExport, InObject })
+{
+}
+
+FWorkspaceEditorContext::FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, const FWorkspaceDocument& InDocument) : WorkspaceEditor(InWorkspaceEditor), Document(InDocument)
+{
+}
+
 void FWorkspaceEditorModule::StartupModule()
 {
 	FWorkspaceAssetEditorCommands::Register();
+	
+	TSharedPtr<FWorkspaceAssetReferenceOutlinerItemDetails> ReferenceItemDetails = MakeShareable<FWorkspaceAssetReferenceOutlinerItemDetails>(new FWorkspaceAssetReferenceOutlinerItemDetails());
+	RegisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FWorkspaceOutlinerAssetReferenceItemData::StaticStruct()->GetFName()), StaticCastSharedPtr<UE::Workspace::IWorkspaceOutlinerItemDetails>(ReferenceItemDetails));	
 }
 
 void FWorkspaceEditorModule::RegisterObjectDocumentType(const FTopLevelAssetPath& InClassPath, const FObjectDocumentArgs& InParams)
@@ -63,13 +74,23 @@ void FWorkspaceEditorModule::UnregisterObjectDocumentType(const FTopLevelAssetPa
 	ObjectDocumentArgs.Remove(InClassPath);
 }
 
+void FWorkspaceEditorModule::RegisterDocumentSubObjectType(const FTopLevelAssetPath& InClassPath, const FDocumentSubObjectArgs& InParams)
+{
+	DocumentSubObjectArgs.Add(InClassPath, InParams);
+}
+
+void FWorkspaceEditorModule::UnregisterDocumentSubObjectType(const FTopLevelAssetPath& InClassPath)
+{
+	DocumentSubObjectArgs.Remove(InClassPath);
+}
+
 FObjectDocumentArgs FWorkspaceEditorModule::CreateGraphDocumentArgs(const FGraphDocumentWidgetArgs& InArgs)
 {
 	FObjectDocumentArgs Args;
 	Args.OnMakeDocumentWidget = FOnMakeDocumentWidget::CreateLambda([InArgs](const FWorkspaceEditorContext& InContext)
 	{
 		TWeakPtr<FWorkspaceEditor> WeakWorkspaceEditor = StaticCastSharedRef<FWorkspaceEditor>(InContext.WorkspaceEditor);
-		return SNew(SGraphDocument, StaticCastSharedRef<FWorkspaceEditor>(InContext.WorkspaceEditor), CastChecked<UEdGraph>(InContext.Object))
+		return SNew(SGraphDocument, StaticCastSharedRef<FWorkspaceEditor>(InContext.WorkspaceEditor), InContext.Document)
 			.OnCreateActionMenu_Lambda([OnCreateActionMenu = InArgs.OnCreateActionMenu](const FWorkspaceEditorContext& InContext, UEdGraph* InGraph, const FVector2D& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bInAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed)
 			{
 				if(OnCreateActionMenu.IsBound())
@@ -100,7 +121,7 @@ FObjectDocumentArgs FWorkspaceEditorModule::CreateGraphDocumentArgs(const FGraph
 	});
 	Args.OnGetTabName = FOnGetTabName::CreateLambda([](const FWorkspaceEditorContext& InContext)
 	{
-		if(UEdGraph* Graph = Cast<UEdGraph>(InContext.Object))
+		if(UEdGraph* Graph = Cast<UEdGraph>(InContext.Document.Object))
 		{
 			if (const UEdGraphSchema* Schema = Graph->GetSchema())
 			{
@@ -120,7 +141,7 @@ FObjectDocumentArgs FWorkspaceEditorModule::CreateGraphDocumentArgs(const FGraph
 	});
 	Args.OnGetDocumentState = FOnGetDocumentState::CreateLambda([](const FWorkspaceEditorContext& InContext, TSharedRef<SWidget> InWidget)
 	{
-		FVector2D ViewLocation = FVector2d::ZeroVector;
+		FVector2f ViewLocation = FVector2f::ZeroVector;
 		float ZoomAmount = 0.f;
 		
 		if(const TSharedPtr<SGraphDocument> GraphDocument = StaticCastSharedRef<SGraphDocument>(InWidget))
@@ -128,7 +149,7 @@ FObjectDocumentArgs FWorkspaceEditorModule::CreateGraphDocumentArgs(const FGraph
 			GraphDocument->GraphEditor->GetViewLocation(ViewLocation, ZoomAmount);
 		}
 	
-		return TInstancedStruct<FGraphDocumentState>::Make(InContext.Object, ViewLocation, ZoomAmount);
+		return TInstancedStruct<FGraphDocumentState>::Make(InContext.Document.Object, InContext.Document.Export, FDeprecateSlateVector2D(ViewLocation), ZoomAmount);
 	});
 	Args.OnSetDocumentState = FOnSetDocumentState::CreateLambda([](const FWorkspaceEditorContext& InContext, TSharedRef<SWidget> InWidget, const TInstancedStruct<FWorkspaceDocumentState>& InDocumentState)
 	{
@@ -146,22 +167,33 @@ FObjectDocumentArgs FWorkspaceEditorModule::CreateGraphDocumentArgs(const FGraph
 
 bool FWorkspaceEditorModule::GetExportedAssetsForWorkspace(const FAssetData& InWorkspaceAsset, FWorkspaceAssetRegistryExports& OutExports)
 {
-	const FString ExternalObjectsPath = FExternalPackageHelper::GetExternalObjectsPath(InWorkspaceAsset.PackageName.ToString());
-	FARFilter Filter;
-	Filter.bRecursivePaths = true;
-	Filter.bIncludeOnlyOnDiskAssets = true;
-	Filter.PackagePaths.Add(*ExternalObjectsPath);
-
-	TArray<FAssetData> AssetDataEntries;
-	const IAssetRegistry& AssetRegistry = FAssetRegistryModule::GetRegistry();
-	AssetRegistry.GetAssets(Filter, AssetDataEntries);
-
-	for (const FAssetData& AssetDataEntry : AssetDataEntries)
+	constexpr bool bLoadAsset = false;
+	if(UWorkspace* Workspace = Cast<UWorkspace>(InWorkspaceAsset.FastGetAsset(bLoadAsset)))
 	{
-		FSoftObjectPath SoftObjectPath(AssetDataEntry.GetTagValueRef<FString>(UWorkspaceAssetEntry::ExportsAssetRegistryTag));
-		if(SoftObjectPath.IsValid())
+		for(UWorkspaceAssetEntry* WorkspaceAssetEntry : Workspace->AssetEntries)
 		{
-			OutExports.Assets.Add({SoftObjectPath});
+			OutExports.Assets.Add({WorkspaceAssetEntry->Asset.ToSoftObjectPath()});
+		}
+	}
+	else
+	{
+		const FString ExternalObjectsPath = FExternalPackageHelper::GetExternalObjectsPath(InWorkspaceAsset.PackageName.ToString());
+		FARFilter Filter;
+		Filter.bRecursivePaths = true;
+		Filter.bIncludeOnlyOnDiskAssets = true;
+		Filter.PackagePaths.Add(*ExternalObjectsPath);
+
+		TArray<FAssetData> AssetDataEntries;
+		IAssetRegistry& AssetRegistry = FAssetRegistryModule::GetRegistry();
+		AssetRegistry.GetAssets(Filter, AssetDataEntries);
+
+		for (const FAssetData& AssetDataEntry : AssetDataEntries)
+		{
+			FSoftObjectPath SoftObjectPath(AssetDataEntry.GetTagValueRef<FString>(UWorkspaceAssetEntry::ExportsAssetRegistryTag));
+			if(SoftObjectPath.IsValid())
+			{
+				OutExports.Assets.Add({SoftObjectPath});
+			}
 		}
 	}
 
@@ -268,10 +300,15 @@ const FObjectDocumentArgs* FWorkspaceEditorModule::FindObjectDocumentType(const 
 	while(FoundArgs && FoundArgs->OnRedirectWorkspaceContext.IsBound())
 	{
 		InObject = FoundArgs->OnRedirectWorkspaceContext.Execute(const_cast<UObject*>(InObject));
-		FoundArgs = ObjectDocumentArgs.Find(InObject->GetClass()->GetClassPathName());
+		FoundArgs = InObject ? ObjectDocumentArgs.Find(InObject->GetClass()->GetClassPathName()) : nullptr;
 	}
 
 	return FoundArgs;
+}
+
+const FDocumentSubObjectArgs* FWorkspaceEditorModule::FindDocumentSubObjectType(const UObject* InObject) const
+{
+	return DocumentSubObjectArgs.Find(InObject->GetClass()->GetClassPathName());
 }
 
 TArray<FTopLevelAssetPath> FWorkspaceEditorModule::GetAllowedObjectTypesForArea(FName InSpawnLocation) const

@@ -15,7 +15,6 @@
 #include "Misc/EnumClassFlags.h"
 #include "Misc/TransactionallySafeRWLock.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "Templates/UnrealTemplate.h"
 
 #include <atomic>
@@ -378,7 +377,7 @@ struct FEntityComponentFilter
 	{
 		if (InComponentMask.Num() > 0)
 		{
-			ComplexMasks.Emplace_GetRef(InComponentMask, ComplexMode);
+			ComplexMasks.Emplace(InComponentMask, ComplexMode);
 		}
 		return *this;
 	}

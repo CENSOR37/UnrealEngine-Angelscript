@@ -15,8 +15,11 @@ namespace uba
 	static constexpr u8 DefaultCompressor = OodleLZ_Compressor_Kraken;
 	static constexpr u8 DefaultCompressionLevel = OodleLZ_CompressionLevel_SuperFast;
 
+	u8 GetCompressor(const tchar* str);
+	u8 GetCompressionLevel(const tchar* str);
+
 	CasKey CalculateCasKey(u8* fileMem, u64 fileSize, bool storeCompressed, WorkManager* workManager, const tchar* hint);
-	bool SendBatchMessages(Logger& logger, NetworkClient& client, u16 fetchId, u8* slot, u64 capacity, u64 left, u32 messageMaxSize, u32& readIndex, u32& responseSize, const Function<bool()>& runInWaitFunc = {});
+	bool SendBatchMessages(Logger& logger, NetworkClient& client, u16 fetchId, u8* slot, u64 capacity, u64 left, u32 messageMaxSize, u32& readIndex, u32& responseSize, const Function<bool()>& runInWaitFunc = {}, const tchar* hint = TC(""), u32* outError = nullptr);
 	bool SendFile(Logger& logger, NetworkClient& client, const CasKey& casKey, const u8* sourceMem, u64 sourceSize, const tchar* hint);
 
 	struct FileSender
@@ -27,15 +30,16 @@ namespace uba
 		NetworkClient& m_client;
 		BufferSlots& m_bufferSlots;
 		StorageStats& m_stats;
-		ReaderWriterLock& m_sendOneAtTheTimeLock;
+		Futex& m_sendOneAtTheTimeLock;
 		u8 m_casCompressor = DefaultCompressor;
 		u8 m_casCompressionLevel = DefaultCompressionLevel;
+		bool m_sendOneBigFileAtTheTime = true;
 		u64 m_bytesSent = 0;
 	};
 
 	struct FileFetcher
 	{
-		bool RetrieveFile(Logger& logger, NetworkClient& client, const CasKey& casKey, const tchar* destination, bool destinationIsCompressed, MemoryBlock* destinationMem = nullptr);
+		bool RetrieveFile(Logger& logger, NetworkClient& client, const CasKey& casKey, const tchar* destination, bool writeCompressed, MemoryBlock* destinationMem = nullptr);
 
 		BufferSlots& m_bufferSlots;
 		StorageStats& m_stats;

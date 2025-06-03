@@ -1,12 +1,14 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
+#include "TransformGizmoInterfaces.h"
 #include "UObject/Object.h"
 #include "Containers/UnrealString.h"
 
 #include "EditorTransformGizmoUtil.generated.h"
 
+struct FGizmosParameters;
 class UInteractiveToolsContext;
 class UInteractiveToolManager;
 class UTransformGizmo;
@@ -88,8 +90,10 @@ public:
 	EDITORINTERACTIVETOOLSFRAMEWORK_API FEditorModeTools* GetModeTools() const;
 
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnGizmoCreated, UTransformGizmo*);
-	FOnGizmoCreated& OnGizmoCreatedDelegate();
+	EDITORINTERACTIVETOOLSFRAMEWORK_API FOnGizmoCreated& OnGizmoCreatedDelegate();
 
+	UPROPERTY(Transient)
+	FRotationContext RotationContext;
 	
 private:
 
@@ -109,6 +113,7 @@ private:
 	FEditorModeTools* ModeTools = nullptr;
 	FDelegateHandle ViewportClientsChangedHandle;
 	FDelegateHandle UseNewGizmosChangedHandled;
+	FDelegateHandle GizmosParametersChangedHandle;
 	bool bGizmosRegistered = false;
 
 	TSharedPtr<FEditorTransformGizmoDataBinder> DataBinder;

@@ -7,7 +7,7 @@
 
 	<script src="/js/jquery-3.4.1.min.js"></script>
 	<script src="/js/bootstrap.bundle.min.js"></script>
-	<script src="/js/hpcc-wasm-index.min.js"></script>
+	<script src="/js/viz-standalone.js"></script>
 	<script src="/js/flow.graph.js"></script>
 	<script src="/js/flow.js"></script>
 	<script src="/js/botselect.js"></script>
@@ -32,11 +32,15 @@
 	<div class="container-fluid">
 		<div class="row m-1">
 			<div class="col" id="success-panel" style="display:none;">
-				<div class="alert alert-success" role="alert">Graph for <span class="bots"></span> from <a href="https://p4-swarm.epicgames.net/changes/{{ cl }}" target="_blank">CL#{{ cl }}</a></div>
+				<div class="alert alert-success" role="alert">Graph for <span class="bots"></span> from <span class="swarmURL"></span></div>
 			</div>
 			<div class="col">
+				<div id="warning-panel" style="display:none;"> <!-- show or hide in script -->
+					<div class="alert alert-warning" role="alert">Warnings while previewing <span class="bots"></span> from <span class="swarmURL"></span></div>
+					<pre></pre>
+				</div>
 				<div id="error-panel" style="display:none;"> <!-- show or hide in script -->
-					<div class="alert alert-warning" role="alert">Errors attempting to preview <span class="bots"></span> from <a href="https://p4-swarm.epicgames.net/changes/{{ cl }}" target="_blank">CL#{{ cl }}</a></div>
+					<div class="alert alert-warning" role="alert">Errors attempting to preview <span class="bots"></span> from <span class="swarmURL"></span></div>
 					<pre></pre>
 				</div>
 			</div>

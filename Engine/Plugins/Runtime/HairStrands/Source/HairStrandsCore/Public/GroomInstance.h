@@ -12,6 +12,8 @@
 #include "HairStrandsDefinitions.h"
 #include "PrimitiveSceneInfo.h"
 
+#define UE_API HAIRSTRANDSCORE_API
+
 class UMeshComponent;
 class UGroomComponent;
 class FHairCardsVertexFactory;
@@ -35,6 +37,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FHairCardsVertexFactoryUniformShaderParamet
 	SHADER_PARAMETER_SRV(Buffer<float4>, NormalsBuffer)
 	SHADER_PARAMETER_SRV(Buffer<float4>, UVsBuffer)
 	SHADER_PARAMETER_SRV(Buffer<float4>, MaterialsBuffer)
+	SHADER_PARAMETER_SRV(Buffer<float4>, VertexColorsBuffer)
 	SHADER_PARAMETER_TEXTURE(Texture2D<float4>, Texture0Texture) 
 	SHADER_PARAMETER_SAMPLER(SamplerState,      Texture0Sampler)
 	SHADER_PARAMETER_TEXTURE(Texture2D<float4>, Texture1Texture)
@@ -76,9 +79,9 @@ enum class EHairViewRayTracingMask
 ENUM_CLASS_FLAGS(EHairViewRayTracingMask);
 
 // Represent/Describe data & resources of a hair group belonging to a groom
-struct HAIRSTRANDSCORE_API FHairGroupInstance : public FHairStrandsInstance
+struct FHairGroupInstance : public FHairStrandsInstance
 {
-	virtual ~FHairGroupInstance();
+	UE_API virtual ~FHairGroupInstance();
 
 	//////////////////////////////////////////////////////////////////////////////////////////
 	// Simulation
@@ -262,7 +265,9 @@ struct HAIRSTRANDSCORE_API FHairGroupInstance : public FHairStrandsInstance
 		FPersistentPrimitiveIndex CachedMeshPersistentPrimitiveIndex;
 		const UMeshComponent*	MeshComponentForDebug = nullptr;
 		const UGroomComponent*	GroomComponentForDebug = nullptr; // For debug only, shouldn't be deferred on the rendering thread
+		FTransform				RigidRestLocalToWorld = FTransform::Identity;
 		FTransform				RigidCurrentLocalToWorld = FTransform::Identity;
+		FTransform				SkinningRestLocalToWorld = FTransform::Identity;
 		FTransform				SkinningCurrentLocalToWorld = FTransform::Identity;
 		FTransform				RigidPreviousLocalToWorld = FTransform::Identity;
 		FTransform				SkinningPreviousLocalToWorld = FTransform::Identity;
@@ -297,6 +302,13 @@ struct HAIRSTRANDSCORE_API FHairGroupInstance : public FHairStrandsInstance
 	virtual const FHairGroupPublicData* GetHairData() const { return HairGroupPublicData; }
 	virtual const EHairGeometryType GetHairGeometry() const { return GeometryType; }
 
+	/** Get the rest local to world transform according to the internal binding type */
+	FORCEINLINE const FTransform& GetRestLocalToWorld() const
+	{
+		return (BindingType == EHairBindingType::Skinning) ? Debug.SkinningRestLocalToWorld: 
+															 Debug.RigidRestLocalToWorld;
+	}
+
 	/** Get the current local to world transform according to the internal binding type */
 	FORCEINLINE const FTransform& GetCurrentLocalToWorld() const
 	{
@@ -311,5 +323,7 @@ struct HAIRSTRANDSCORE_API FHairGroupInstance : public FHairStrandsInstance
 															 Debug.RigidPreviousLocalToWorld;
 	}
 
-	FHairStrandsVertexFactoryUniformShaderParameters GetHairStandsUniformShaderParameters(EGroomViewMode ViewMode) const;
+	UE_API FHairStrandsVertexFactoryUniformShaderParameters GetHairStandsUniformShaderParameters(EGroomViewMode ViewMode) const;
 };
+
+#undef UE_API

@@ -8,13 +8,14 @@
 #include "MuR/Serialisation.h"
 #include "MuR/SerialisationPrivate.h"
 
+#define UE_API MUTABLERUNTIME_API
+
 
 namespace mu
 {
 
-    //! \brief Container for text string data.
-	//! \ingroup runtime
-    class MUTABLERUNTIME_API String : public Resource
+    /** Container for text string data. */
+    class String : public FResource
 	{
 	public:
 
@@ -22,62 +23,25 @@ namespace mu
 		// Life cycle
 		//-----------------------------------------------------------------------------------------
 
-		String(const FString&);
+		UE_API String(const FString&);
 
 		//! Deep clone this string.
-		Ptr<String> Clone() const;
-
-		//! Serialisation
-		//static void Serialise( const String* p, OutputArchive& arch );
-		//static Ptr<String> StaticUnserialise( InputArchive& arch );
+		UE_API TSharedPtr<String> Clone() const;
 
 		// Resource interface
-		int32 GetDataSize() const override;
+		UE_API int32 GetDataSize() const override;
 
 		//-----------------------------------------------------------------------------------------
 		// Own interface
 		//-----------------------------------------------------------------------------------------
 
 		//! Get the string data.
-		const FString& GetValue() const;
-
-	protected:
-
-		//! Forbidden. Manage with the Ptr<> template.
-		~String() {}
+		UE_API const FString& GetValue() const;
 
 	public:
 
 		//!
 		FString Value;
-
-		//!
-		//void Serialise(OutputArchive& arch) const
-		//{
-		//	uint32 ver = 1;
-		//	arch << ver;
-
-		//	arch << Value;
-		//}
-
-		////!
-		//void Unserialise(InputArchive& arch)
-		//{
-		//	uint32 ver;
-		//	arch >> ver;
-		//	check(ver <= 1);
-
-		//	if (ver == 0)
-		//	{
-		//		std::string Temp;
-		//		arch >> Temp;
-		//		Value = Temp.c_str();
-		//	}
-		//	else
-		//	{
-		//		arch >> Value;
-		//	}
-		//}
 
 		//!
 		inline bool operator==(const String& o) const
@@ -89,3 +53,4 @@ namespace mu
 
 }
 
+#undef UE_API

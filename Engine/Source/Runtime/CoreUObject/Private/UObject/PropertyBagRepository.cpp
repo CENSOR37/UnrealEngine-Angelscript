@@ -2,23 +2,25 @@
 
 #include "UObject/PropertyBagRepository.h"
 
+#include "UObject/PropertyPathFunctions.h"
+
 #if WITH_EDITORONLY_DATA
 
 #include "Containers/Queue.h"
-#include "InstancedReferenceSubobjectHelper.h"
-#include "Misc/StringBuilder.h"
 #include "Serialization/ObjectReader.h"
 #include "Serialization/ObjectWriter.h"
-#include "String/ParseTokens.h"
+#include "Serialization/ArchiveProxy.h"
+#include "Serialization/ArchiveCountMem.h"
 #include "UObject/GarbageCollection.h"
 #include "UObject/InstanceDataObjectUtils.h"
 #include "UObject/LinkerLoad.h"
 #include "UObject/Object.h"
 #include "UObject/Package.h"
 #include "UObject/PropertyOptional.h"
-#include "UObject/PropertyPathNameTree.h"
+#include "UObject/PropertyStateTracking.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectHash.h"
+#include "UObject/UObjectSerializeContext.h"
 #include "UObject/UObjectThreadContext.h"
 #include "Templates/UnrealTemplate.h"
 
@@ -45,18 +47,12 @@ public:
 		return Instance;
 	}
 
-	void AddReferencedObjects(FReferenceCollector& Collector)
-	{
-		ConsumePendingPlaceholderTypes();
-		Collector.AddStableReferenceSet(&PlaceholderTypes);
-	}
-
-	void Add(UStruct* Type)
+	void Add(const UStruct* Type)
 	{
 		PendingPlaceholderTypes.Enqueue(Type);
 	}
 
-	void Remove(UStruct* Type)
+	void Remove(const UStruct* Type)
 	{
 		PlaceholderTypes.Remove(Type);
 	}
@@ -65,6 +61,11 @@ public:
 	{
 		ConsumePendingPlaceholderTypes();
 		return PlaceholderTypes.Contains(Type);
+	}
+
+	int32 Num() const
+	{
+		return PlaceholderTypes.Num();
 	}
 
 protected:
@@ -78,7 +79,7 @@ protected:
 		{
 			FScopeLock ScopeLock(&CriticalSection);
 
-			TObjectPtr<UStruct> PendingType;
+			TObjectPtr<const UStruct> PendingType;
 			while(PendingPlaceholderTypes.Dequeue(PendingType))
 			{
 				PlaceholderTypes.Add(PendingType);
@@ -90,10 +91,10 @@ private:
 	FCriticalSection CriticalSection;
 
 	// List of types that have been registered.
-	TSet<TObjectPtr<UStruct>> PlaceholderTypes;
+	TSet<TObjectPtr<const UStruct>> PlaceholderTypes;
 
 	// Types that have been added but not yet registered. Utilizes a thread-safe queue so we can avoid race conditions during an async load.
-	TQueue<TObjectPtr<UStruct>> PendingPlaceholderTypes;
+	TQueue<TObjectPtr<const UStruct>> PendingPlaceholderTypes;
 };
 
 class FPropertyBagRepositoryLock
@@ -129,14 +130,37 @@ public:
 	}
 };
 
+class FArchetypeMatchingArchive : public FArchiveProxy
+{
+public:
+
+	FArchetypeMatchingArchive(FArchive& InInnerArchive, UObject* InObject, UObject* InArchetype)
+		: FArchiveProxy(InInnerArchive)
+		, Object(InObject)
+		, Archetype(InArchetype)
+	{		
+	}
+
+	UObject* GetArchetypeFromLoader(const UObject* Obj) override
+	{
+		if (Archetype && (Obj == Object))
+		{
+			return Archetype;
+		}
+		else
+		{
+			return InnerArchive.GetArchetypeFromLoader(Obj);
+		}
+	}
+
+private:
+
+	UObject* Object = nullptr;
+	UObject* Archetype = nullptr;
+};
+
 void FPropertyBagRepository::FPropertyBagAssociationData::Destroy()
 {
-	delete Tree;
-	Tree = nullptr;
-
-	delete EnumNames;
-	EnumNames = nullptr;
-
 	if (InstanceDataObject && InstanceDataObject->IsValidLowLevel())
 	{
 		InstanceDataObject = nullptr;
@@ -187,304 +211,19 @@ void FPropertyBagRepository::ReassociateObjects(const TMap<UObject*, UObject*>& 
 				FPropertyBagPlaceholderTypeRegistry::Get().Remove(TypeObject);
 			}
 		}
-		Namespaces.Remove(Pair.Key);
 	}
 }
 
-static FProperty* FindPropertyByNameAndType(const UStruct* Struct, FName InName, FName Type)
+static FProperty* FindPropertyByNameAndType(const UStruct* Struct, const FProperty* SourceProperty)
 {
-	for (FProperty* Property = Struct->PropertyLink; Property != nullptr; Property = Property->PropertyLinkNext)
-	{
-		if (Property->GetFName() == InName && Property->GetID() == Type)
-		{
-			return Property;
-		}
-	}
+	// use property impersonation for SaveTypeName so that keys of IDOs and non-IDOs match
+	FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
+	TGuardValue<bool> ScopedImpersonateProperties(SerializeContext->bImpersonateProperties, true);
 
-	return nullptr;
+	return FindPropertyByNameAndTypeName(Struct, SourceProperty->GetFName(), FPropertyTypeName(SourceProperty));
 }
 
-static bool ConstructRemappedPropertyChain(const FEditPropertyChain& Chain, FEditPropertyChain& NewChain, const UObject* Destination)
-{
-	UStruct* Struct = Destination->GetClass();
-	for (FEditPropertyChain::TDoubleLinkedListNode* Itr = Chain.GetHead(); Itr; Itr = Itr->GetNextNode())
-	{
-		FProperty* Property = Itr->GetValue();
-		Property = FindPropertyByNameAndType(Struct, Property->GetFName(), Property->GetID());
-		if (!Property)
-		{
-			NewChain.Empty();
-			return false;
-		}
-		NewChain.AddTail(Property);
-
-		// iterate the struct to look in
-		if (FOptionalProperty* AsOptionalProperty = CastField<FOptionalProperty>(Property))
-		{
-			Property = AsOptionalProperty->GetValueProperty();
-		}
-		else if (FArrayProperty* AsArrayProperty = CastField<FArrayProperty>(Property))
-		{
-			Property = AsArrayProperty->Inner;
-		}
-		else if (FSetProperty* AsSetProperty = CastField<FSetProperty>(Property))
-		{
-			Property = AsSetProperty->ElementProp;
-		}
-		else if (FMapProperty* AsMapProperty = CastField<FMapProperty>(Property))
-		{
-			Property = AsMapProperty->ValueProp;
-		}
-		
-		if (FStructProperty* AsStructProperty = CastField<FStructProperty>(Property))
-		{
-			Struct = AsStructProperty->Struct;
-		}
-		else if (FObjectProperty* AsObjectProperty = CastField<FObjectProperty>(Property))
-		{
-			Struct = AsObjectProperty->PropertyClass;
-		}
-		else
-		{
-			check(Itr->GetNextNode() == nullptr);
-		}
-
-		// remap active and active member nodes
-		if (Chain.GetActiveNode() == Itr)
-		{
-			NewChain.SetActivePropertyNode(NewChain.GetTail()->GetValue());
-		}
-		if (Chain.GetActiveMemberNode() == Itr)
-		{
-			NewChain.SetActiveMemberPropertyNode(NewChain.GetTail()->GetValue());
-		}
-	}
-	return true;
-}
-
-// note: this method is very similar to RemapChangeEvent so there's a good chance bugs found here will also need to be fixed there
-static void* ResolveChangePath(const void* StructData, FProperty*& ResolvedProperty, FPropertyChangedChainEvent& ChangeEvent)
-{
-	if (ChangeEvent.PropertyChain.GetHead() == nullptr)
-	{
-		return nullptr;
-	}
-		
-	FEditPropertyChain::TDoubleLinkedListNode* PropertyNode = ChangeEvent.PropertyChain.GetHead();
-	void* MemoryPtr = const_cast<void*>(StructData);
-	do
-	{
-		FProperty* Property = PropertyNode->GetValue();
-		MemoryPtr = Property->ContainerPtrToValuePtr<uint8>(MemoryPtr);
-		ResolvedProperty = Property;
-		
-		const int32 ArrayIndex = ChangeEvent.GetArrayIndex(Property->GetName());
-		if (ArrayIndex != INDEX_NONE && !(ChangeEvent.ChangeType & EPropertyChangeType::ArrayRemove))
-		{
-			PropertyNode = PropertyNode->GetNextNode();
-			FProperty* InnerProperty = PropertyNode ? PropertyNode->GetValue() : ChangeEvent.Property;
-			if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
-			{
-				FScriptArrayHelper ArrayHelper(ArrayProperty, MemoryPtr);
-				if(!ArrayHelper.IsValidIndex(ArrayIndex))
-				{
-					return nullptr;
-				}
-				MemoryPtr = ArrayHelper.GetRawPtr(ArrayIndex);
-				ResolvedProperty = ArrayProperty->Inner;
-			}
-			else if (const FSetProperty* SetProperty = CastField<FSetProperty>(Property))
-			{
-				FScriptSetHelper SetHelper(SetProperty, MemoryPtr);
-				if(!SetHelper.IsValidIndex(ArrayIndex))
-				{
-					return nullptr;
-				}
-				MemoryPtr = SetHelper.GetElementPtr(ArrayIndex);
-				ResolvedProperty = SetProperty->ElementProp;
-			}
-			else if (const FMapProperty* MapProperty = CastField<FMapProperty>(Property))
-			{
-				FScriptMapHelper MapHelper(MapProperty, MemoryPtr);
-				if(!MapHelper.IsValidIndex(ArrayIndex))
-				{
-					return nullptr;
-				}
-				if (InnerProperty == MapProperty->KeyProp)
-				{
-					MemoryPtr = MapHelper.GetKeyPtr(ArrayIndex);
-					ResolvedProperty = MapProperty->KeyProp;
-				}
-				else
-				{
-					MemoryPtr = MapHelper.GetValuePtr(ArrayIndex);
-					ResolvedProperty = MapProperty->ValueProp;
-				}
-			}
-		}
-		else if (PropertyNode->GetNextNode())
-		{
-			if (const FObjectProperty* AsObjectProperty = CastField<FObjectProperty>(Property))
-			{
-				MemoryPtr = AsObjectProperty->GetObjectPropertyValue(MemoryPtr);
-			}
-		}
-
-		
-		if (PropertyNode)
-		{
-			PropertyNode = PropertyNode->GetNextNode();
-		}
-	}
-	while (PropertyNode);
-
-	return MemoryPtr;
-}
-
-
-// note: this method is very similar to ResolveChangePath so there's a good chance bugs found here will also need to be fixed there
-static bool RemapChangeEvent(const FPropertyChangedChainEvent& InChangeEvent, FPropertyChangedChainEvent& OutRemappedChangeEvent, void*& MemoryPtr, FProperty*& ResolvedProperty, TArray<TMap<FString, int32>>& ArrayIndices)
-{
 	
-	if (!ConstructRemappedPropertyChain(InChangeEvent.PropertyChain, OutRemappedChangeEvent.PropertyChain, static_cast<UObject*>(MemoryPtr)))
-	{
-		return false;
-	}
-	
-	if (OutRemappedChangeEvent.PropertyChain.GetHead() == nullptr)
-	{
-		return false;
-	}
-		
-	FEditPropertyChain::TDoubleLinkedListNode* RemappedPropertyNode = OutRemappedChangeEvent.PropertyChain.GetHead();
-	FEditPropertyChain::TDoubleLinkedListNode* InPropertyNode = InChangeEvent.PropertyChain.GetHead();
-	do
-	{
-		FProperty* RemappedProperty = RemappedPropertyNode->GetValue();
-		FProperty* InProperty = InPropertyNode->GetValue();
-		MemoryPtr = RemappedProperty->ContainerPtrToValuePtr<uint8>(MemoryPtr);
-		ResolvedProperty = RemappedProperty;
-
-		if (InChangeEvent.Property == InProperty)
-		{
-			OutRemappedChangeEvent.Property = RemappedProperty;
-		}
-		if (InChangeEvent.MemberProperty == InProperty)
-		{
-			OutRemappedChangeEvent.MemberProperty = RemappedProperty;
-		}
-		
-		int32 ArrayIndex = InChangeEvent.GetArrayIndex(RemappedProperty->GetName());
-		if (ArrayIndex != INDEX_NONE && !(InChangeEvent.ChangeType & EPropertyChangeType::ArrayRemove))
-		{
-			RemappedPropertyNode = RemappedPropertyNode->GetNextNode();
-			
-			InPropertyNode = InPropertyNode->GetNextNode();
-			FProperty* InnerProperty = InPropertyNode ? InPropertyNode->GetValue() : InChangeEvent.Property;
-			if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(RemappedProperty))
-			{
-				ResolvedProperty = ArrayProperty->Inner;
-				if (InChangeEvent.Property->Owner == InProperty)
-				{
-					OutRemappedChangeEvent.Property = ArrayProperty->Inner;
-				}
-				if (InChangeEvent.MemberProperty->Owner == InProperty)
-				{
-					OutRemappedChangeEvent.MemberProperty = ArrayProperty->Inner;
-				}
-				
-				FScriptArrayHelper ArrayHelper(ArrayProperty, MemoryPtr);
-				if(!ArrayHelper.IsValidIndex(ArrayIndex))
-				{
-					check(OutRemappedChangeEvent.ChangeType & EPropertyChangeType::ArrayAdd);
-					check(ArrayHelper.Num() == ArrayIndex);
-					ArrayHelper.Resize(ArrayIndex + 1);
-				}
-				ArrayIndices[InChangeEvent.ObjectIteratorIndex].Add(RemappedProperty->GetName(), ArrayIndex);
-				MemoryPtr = ArrayHelper.GetRawPtr(ArrayIndex);
-			}
-			if (const FSetProperty* SetProperty = CastField<FSetProperty>(RemappedProperty))
-			{
-				ResolvedProperty = SetProperty->ElementProp;
-				if (InChangeEvent.Property->Owner == InProperty)
-				{
-					OutRemappedChangeEvent.Property = SetProperty->ElementProp;
-				}
-				if (InChangeEvent.MemberProperty->Owner == InProperty)
-				{
-					OutRemappedChangeEvent.MemberProperty = SetProperty->ElementProp;
-				}
-				
-				FScriptSetHelper SetHelper(SetProperty, MemoryPtr);
-				if(!SetHelper.IsValidIndex(ArrayIndex))
-				{
-					check(OutRemappedChangeEvent.ChangeType & EPropertyChangeType::ArrayAdd);
-					ArrayIndex = SetHelper.AddUninitializedValue();
-				}
-				ArrayIndices[InChangeEvent.ObjectIteratorIndex].Add(RemappedProperty->GetName(), ArrayIndex);
-				MemoryPtr = SetHelper.GetElementPtr(ArrayIndex); // TODO: do more testing with sets
-			}
-			if (const FMapProperty* MapProperty = CastField<FMapProperty>(RemappedProperty))
-			{
-				if (InnerProperty == CastField<FMapProperty>(InProperty)->KeyProp) // TODO: do more testing with maps
-				{
-					ResolvedProperty = MapProperty->KeyProp;
-					if (InChangeEvent.Property->Owner == InProperty)
-					{
-						OutRemappedChangeEvent.Property = MapProperty->KeyProp;
-					}
-					if (InChangeEvent.MemberProperty->Owner == InProperty)
-					{
-						OutRemappedChangeEvent.MemberProperty = MapProperty->KeyProp;
-					}
-				}
-				else
-				{
-					ResolvedProperty = MapProperty->ValueProp;
-					if (InChangeEvent.Property->Owner == InProperty)
-					{
-						OutRemappedChangeEvent.Property = MapProperty->ValueProp;
-					}
-					if (InChangeEvent.MemberProperty->Owner == InProperty)
-					{
-						OutRemappedChangeEvent.MemberProperty = MapProperty->ValueProp;
-					}
-				}
-				
-				FScriptMapHelper MapHelper(MapProperty, MemoryPtr);
-				if(!MapHelper.IsValidIndex(ArrayIndex))
-				{
-					check(OutRemappedChangeEvent.ChangeType & EPropertyChangeType::ArrayAdd);
-					ArrayIndex = MapHelper.AddUninitializedValue();
-				}
-				ArrayIndices[InChangeEvent.ObjectIteratorIndex].Add(RemappedProperty->GetName(), ArrayIndex);
-				MemoryPtr = InnerProperty == CastField<FMapProperty>(InProperty)->KeyProp ? MapHelper.GetKeyPtr(ArrayIndex) : MapHelper.GetValuePtr(ArrayIndex);
-			}
-		}
-		else if (RemappedPropertyNode->GetNextNode())
-		{
-			if (const FObjectProperty* AsObjectProperty = CastField<FObjectProperty>(RemappedProperty))
-         	{
-         		MemoryPtr = AsObjectProperty->GetObjectPropertyValue(MemoryPtr);
-         	}
-		}
-		
-		if (RemappedPropertyNode)
-		{
-			RemappedPropertyNode = RemappedPropertyNode->GetNextNode();
-			InPropertyNode = InPropertyNode->GetNextNode();
-		}
-	}
-	while (RemappedPropertyNode);
-
-	OutRemappedChangeEvent.SetArrayIndexPerObject(ArrayIndices);
-
-	check(InChangeEvent.Property != OutRemappedChangeEvent.Property);
-	check(InChangeEvent.MemberProperty != OutRemappedChangeEvent.MemberProperty);
-
-	return true;
-}
-
 static void CopyProperty(const FProperty* SourceProperty, const void* SourceValue, const FProperty* DestProperty, void* DestValue)
 {
 	check(SourceProperty->GetID() == DestProperty->GetID());
@@ -498,7 +237,7 @@ static void CopyProperty(const FProperty* SourceProperty, const void* SourceValu
 		UStruct* DestStruct = CastFieldChecked<FStructProperty>(DestProperty)->Struct;
 		for (FProperty* SourceChild : TFieldRange<FProperty>(SourceStruct))
 		{
-			if (FProperty* DestChild = FindPropertyByNameAndType(DestStruct, SourceChild->GetFName(), SourceChild->GetID()))
+			if (FProperty* DestChild = FindPropertyByNameAndType(DestStruct, SourceChild))
 			{
 				CopyProperty(SourceChild, SourceChild->ContainerPtrToValuePtr<void>(SourceValue),
 					DestChild, DestChild->ContainerPtrToValuePtr<void>(DestValue));
@@ -575,6 +314,285 @@ static void CopyProperty(const FProperty* SourceProperty, const void* SourceValu
 	}
 }
 
+
+// This is a utility struct that's used to take an existing FPropertyChangedChainEvent, and remap its property chain to instead have the properties
+// of a different class. In the process of remapping, it also resolves the data pointer of both the source property, and the resolved property.
+struct FRemappedChainEvent : public FPropertyChangedChainEvent
+{
+public:
+	FRemappedChainEvent(FPropertyChangedChainEvent& InEvent, const UObject* InSourceObject, const UObject* InObjectToResolve)
+		: FPropertyChangedChainEvent(this->FRemappedChainEvent::PropertyChain, InEvent)
+		, SourceEvent(InEvent)
+		, SourceChainNode(nullptr)
+		, ResolvedChainNode(nullptr)
+		, SourceField(InSourceObject->GetClass())
+		, ResolvedField(InObjectToResolve->GetClass())
+		, SourceMemoryPtr(const_cast<UObject*>(InSourceObject))
+		, ResolvedMemoryPtr(const_cast<UObject*>(InObjectToResolve))
+		, SourceObject(InSourceObject)
+		, ObjectToResolve(InObjectToResolve)
+	{
+		ResolvedArrayIndices.AddDefaulted(InEvent.ObjectIteratorIndex + 1);
+		SetArrayIndexPerObject(ResolvedArrayIndices);
+
+		// Iterate property chain, Remap fields, and resolve data pointers
+		while(!ConstructionComplete())
+		{
+			if (UStruct* ResolvedStruct = ResolvedField.Get<UStruct>())
+			{
+				SourceChainNode = (SourceChainNode) ? SourceChainNode->GetNextNode() : SourceEvent.PropertyChain.GetActiveMemberNode();
+				check(SourceChainNode);
+				
+				SourceField = SourceChainNode->GetValue();
+				SourceMemoryPtr = SourceMemoryPtr ? SourceField.Get<FProperty>()->ContainerPtrToValuePtr<void>(SourceMemoryPtr) : nullptr;
+				
+				ResolvedChainNode = ResolveCurChainNode(ResolvedStruct, SourceField.Get<FProperty>());
+				ResolvedField = ResolvedChainNode->GetValue();
+				ResolvedMemoryPtr = ResolvedMemoryPtr ? ResolvedField.Get<FProperty>()->ContainerPtrToValuePtr<void>(ResolvedMemoryPtr) : nullptr;
+			}
+			else if (UObject* ResolvedObject = ResolvedField.Get<UObject>())
+			{
+				check(false);
+			}
+			else if (FArrayProperty* ResolvedArrayProperty = ResolvedField.Get<FArrayProperty>())
+			{
+				FArrayProperty* SourceArrayProperty = SourceField.Get<FArrayProperty>();
+				int32 ArrayIndex = SourceEvent.GetArrayIndex(SourceArrayProperty->GetName());
+				if (ArrayIndex == INDEX_NONE)
+				{
+					checkf(SourceChainNode->GetNextNode() == nullptr, TEXT("Expected this to be the last property because there's no index"));
+					SourceField = nullptr;
+					ResolvedChainNode = nullptr;
+					ResolvedField = nullptr;
+				}
+				else
+				{
+					FScriptArrayHelper SourceArrayHelper(SourceArrayProperty, SourceMemoryPtr);
+	                FScriptArrayHelper ResolvedArrayHelper(ResolvedArrayProperty, ResolvedMemoryPtr);
+	                if(ResolvedMemoryPtr && !ResolvedArrayHelper.IsValidIndex(ArrayIndex))
+	                {
+						if (ChangeType & EPropertyChangeType::ArrayAdd)
+						{
+							check(ResolvedArrayHelper.Num() == ArrayIndex);
+							ResolvedArrayHelper.Resize(ArrayIndex + 1);
+						}
+						else
+						{
+							ResolvedMemoryPtr = nullptr;
+						}
+	                }
+	                ResolvedArrayIndices[SourceEvent.ObjectIteratorIndex].Add(ResolvedArrayProperty->GetName(), ArrayIndex);
+	                SourceMemoryPtr = SourceMemoryPtr ? SourceArrayHelper.GetRawPtr(ArrayIndex) : nullptr;
+	                ResolvedMemoryPtr = ResolvedMemoryPtr ? ResolvedArrayHelper.GetRawPtr(ArrayIndex) : nullptr;
+	                SourceField = SourceArrayProperty->Inner;
+	                ResolvedField = ResolvedArrayProperty->Inner;
+				}
+			}
+			else if (FSetProperty* ResolvedSetProperty = ResolvedField.Get<FSetProperty>())
+			{
+				FSetProperty* SourceSetProperty = SourceField.Get<FSetProperty>();
+                int32 SetIndex = SourceEvent.GetArrayIndex(SourceSetProperty->GetName());
+                if (SetIndex == INDEX_NONE)
+                {
+                	checkf(SourceChainNode->GetNextNode() == nullptr, TEXT("Expected this to be the last property because there's no index"));
+                	SourceField = nullptr;
+                	ResolvedChainNode = nullptr;
+                	ResolvedField = nullptr;
+                }
+                else
+                {
+                	FScriptSetHelper SourceSetHelper(SourceSetProperty, SourceMemoryPtr);
+                	FScriptSetHelper ResolvedSetHelper(ResolvedSetProperty, ResolvedMemoryPtr);
+                	if(ResolvedMemoryPtr && !ResolvedSetHelper.IsValidIndex(SetIndex))
+                	{
+						if (ChangeType & EPropertyChangeType::ArrayAdd)
+						{
+							check(ResolvedSetHelper.Num() == SetIndex);
+							int32 AddedIndex = ResolvedSetHelper.AddUninitializedValue();
+							check(AddedIndex == SetIndex);
+						}
+						else
+						{
+							ResolvedMemoryPtr = nullptr;
+						}
+                	}
+                    ResolvedArrayIndices[SourceEvent.ObjectIteratorIndex].Add(ResolvedSetProperty->GetName(), SetIndex);
+                	SourceMemoryPtr = SourceMemoryPtr ? SourceSetHelper.GetElementPtr(SetIndex) : nullptr;
+                	ResolvedMemoryPtr = ResolvedMemoryPtr ? ResolvedSetHelper.GetElementPtr(SetIndex) : nullptr;
+                	SourceField = SourceSetProperty->ElementProp;
+                	ResolvedField = ResolvedSetProperty->ElementProp;
+                }
+			}
+			else if (FMapProperty* ResolvedMapProperty = ResolvedField.Get<FMapProperty>())
+			{
+				FMapProperty* SourceMapProperty = SourceField.Get<FMapProperty>();
+				int32 MapIndex = SourceEvent.GetArrayIndex(SourceMapProperty->GetName());
+				if (MapIndex == INDEX_NONE)
+				{
+					checkf(SourceChainNode->GetNextNode() == nullptr, TEXT("Expected this to be the last property because there's no index"));
+					SourceField = nullptr;
+					ResolvedChainNode = nullptr;
+					ResolvedField = nullptr;
+				}
+				else
+				{
+					FScriptMapHelper SourceMapHelper(SourceMapProperty, SourceMemoryPtr);
+					FScriptMapHelper ResolvedMapHelper(ResolvedMapProperty, ResolvedMemoryPtr);
+					if(ResolvedMemoryPtr && !ResolvedMapHelper.IsValidIndex(MapIndex))
+					{
+						if (ChangeType & EPropertyChangeType::ArrayAdd)
+						{
+							check(ResolvedMapHelper.Num() == MapIndex);
+							int32 AddedIndex = ResolvedMapHelper.AddUninitializedValue();
+							check(AddedIndex == MapIndex);
+						}
+						else
+						{
+							ResolvedMemoryPtr = nullptr;
+						}
+					}
+	                ResolvedArrayIndices[SourceEvent.ObjectIteratorIndex].Add(ResolvedMapProperty->GetName(), MapIndex);
+					SourceMemoryPtr = SourceMemoryPtr ? SourceMapHelper.GetValuePtr(MapIndex) : nullptr;
+					ResolvedMemoryPtr = ResolvedMemoryPtr ? ResolvedMapHelper.GetValuePtr(MapIndex) : nullptr;
+					SourceField = SourceMapProperty->ValueProp;
+					ResolvedField = ResolvedMapProperty->ValueProp;
+				}
+			}
+			else if (FStructProperty* ResolvedStructProperty = ResolvedField.Get<FStructProperty>())
+			{
+				FStructProperty* SourceStructProperty = SourceField.Get<FStructProperty>();
+				SourceField = SourceStructProperty->Struct;
+				ResolvedField = ResolvedStructProperty->Struct;
+			}
+			else if (FObjectProperty* ResolvedObjectProperty = ResolvedField.Get<FObjectProperty>())
+			{
+				UObject* ResolvedSubObject = GetObjectRefFromProperty(ResolvedObjectProperty, ResolvedMemoryPtr, ObjectToResolve);
+				ResolvedField = ResolvedSubObject ? ResolvedSubObject->GetClass() : ResolvedObjectProperty->PropertyClass.Get();
+				ResolvedMemoryPtr = ResolvedSubObject;
+				
+				FObjectProperty* SourceObjectProperty = SourceField.Get<FObjectProperty>();
+				UObject* SourceSubObject = GetObjectRefFromProperty(SourceObjectProperty, SourceMemoryPtr, SourceObject);
+				SourceField = SourceSubObject ? SourceSubObject->GetClass() : SourceObjectProperty->PropertyClass.Get();
+				SourceMemoryPtr = SourceSubObject;
+			}
+			else if (FOptionalProperty* ResolvedOptionalProperty = ResolvedField.Get<FOptionalProperty>())
+			{
+				FOptionalProperty* SourceOptionalProperty = SourceField.Get<FOptionalProperty>();
+				
+				SourceField = SourceOptionalProperty->GetValueProperty();
+            	ResolvedField = ResolvedOptionalProperty->GetValueProperty();
+				if (SourceMemoryPtr)
+				{
+					if (SourceOptionalProperty->IsSet(SourceMemoryPtr))
+					{
+						SourceMemoryPtr = SourceOptionalProperty->GetValuePointerForReadOrReplace(SourceMemoryPtr);
+					}
+				
+					if (ResolvedMemoryPtr)
+					{
+						if (!ResolvedOptionalProperty->IsSet(ResolvedMemoryPtr))
+						{
+							ResolvedMemoryPtr = ResolvedOptionalProperty->MarkSetAndGetInitializedValuePointerToReplace(ResolvedMemoryPtr);
+						}
+						else
+						{
+							ResolvedMemoryPtr = ResolvedOptionalProperty->GetValuePointerForReadOrReplace(ResolvedMemoryPtr);
+						}
+					}
+				}
+			}
+			else
+			{
+				checkf(SourceChainNode->GetNextNode() == nullptr, TEXT("Expected this to be the last property in the chain because it's not a type known to contain properties"));
+				SourceChainNode = nullptr;
+				SourceField = nullptr;
+				
+				ResolvedChainNode = nullptr;
+				ResolvedField = nullptr;
+			}
+			
+			if (SourceEvent.Property == SourceField.Get<FProperty>())
+			{
+				Property = ResolvedField.Get<FProperty>();
+			}
+			if (SourceEvent.MemberProperty == SourceField.Get<FProperty>())
+			{
+				MemberProperty = ResolvedField.Get<FProperty>();
+			}
+			if (SourceEvent.PropertyChain.GetActiveNode() == SourceChainNode)
+			{
+				PropertyChain.SetActivePropertyNode(ResolvedChainNode->GetValue());
+			}
+			if (SourceEvent.PropertyChain.GetActiveMemberNode() == SourceChainNode)
+			{
+				PropertyChain.SetActiveMemberPropertyNode(ResolvedChainNode->GetValue());
+			}
+		}
+
+		// For add changes, SourceField probably has one more array index that needs to be added. Add that here
+		if (int32 AddChangeIndex = SourceEvent.GetArrayIndex(SourceField.GetName()); AddChangeIndex != INDEX_NONE)
+		{
+			ResolvedArrayIndices[SourceEvent.ObjectIteratorIndex].Add(ResolvedField.GetName(), AddChangeIndex);
+		}
+	}
+
+	bool ConstructionComplete() const
+	{
+		if (FProperty* SourceProperty = SourceField.Get<FProperty>())
+		{
+			if (SourceEvent.GetArrayIndex(SourceProperty->GetName()) != INDEX_NONE && SourceProperty->Owner.Get<FProperty>() == SourceEvent.Property)
+			{
+				return false;
+			}
+			return SourceProperty == SourceEvent.Property;
+		}
+		check(SourceField.IsValid());
+		check(ResolvedField.IsValid());
+		return SourceEvent.PropertyChain.GetActiveMemberNode() == nullptr;
+	}
+
+	FEditPropertyChain::TDoubleLinkedListNode* ResolveCurChainNode(const UStruct* ResolvedStruct, const FProperty* SourceProperty)
+	{
+		FProperty* FoundProperty = FindPropertyByNameAndType(ResolvedStruct, SourceProperty);
+		check(FoundProperty);
+		
+		PropertyChain.AddTail(FoundProperty);
+		return PropertyChain.GetTail();
+	}
+
+	static UObject* GetObjectRefFromProperty(const FObjectProperty* Property, const void* Memory, const UObject* OwningObject)
+	{
+		if (!Memory)
+		{
+			return nullptr;
+		}
+		UObject* SubObject = Property->GetObjectPropertyValue(Memory);
+		if (SubObject && UE::IsClassOfInstanceDataObjectClass(OwningObject->GetClass()))
+		{
+			if (UObject* FoundIdo = FPropertyBagRepository::Get().FindInstanceDataObject(SubObject))
+			{
+				SubObject = FoundIdo;
+			}
+		}
+		return SubObject;
+	}
+
+	FEditPropertyChain PropertyChain;
+	const FPropertyChangedChainEvent& SourceEvent;
+	FEditPropertyChain::TDoubleLinkedListNode* SourceChainNode;
+	
+	FEditPropertyChain::TDoubleLinkedListNode* ResolvedChainNode;
+	TArray<TMap<FString, int32>> ResolvedArrayIndices;
+	
+	FFieldVariant SourceField;
+	FFieldVariant ResolvedField;
+	
+	void* SourceMemoryPtr;
+	void* ResolvedMemoryPtr;
+	const UObject* SourceObject;
+	const UObject* ObjectToResolve;
+};
+
 void FPropertyBagRepository::PostEditChangeChainProperty(const UObject* Object, FPropertyChangedChainEvent& PropertyChangedEvent)
 {
 #if WITH_EDITOR
@@ -587,29 +605,23 @@ void FPropertyBagRepository::PostEditChangeChainProperty(const UObject* Object, 
 	
 	auto CopyChanges = [&PropertyChangedEvent](const UObject* Source, UObject* Dest)
 	{
-		FPropertyChangedEvent BaseRemappedEvent(PropertyChangedEvent);
-		FEditPropertyChain RemappedChain;
-		FPropertyChangedChainEvent RemappedChangeEvent(RemappedChain, BaseRemappedEvent);
-		void* DestData = Dest;
-		TArray<TMap<FString, int32>> RemappedArrayIndices;
-		RemappedArrayIndices.AddDefaulted(PropertyChangedEvent.ObjectIteratorIndex + 1);
-		FProperty* DestProperty = nullptr;
-		if (RemapChangeEvent(PropertyChangedEvent, RemappedChangeEvent, DestData, DestProperty, RemappedArrayIndices))
-		{
-			Dest->PreEditChange(RemappedChangeEvent.PropertyChain);
-			
-            FProperty* SourceProperty = nullptr;
-            const void* SourceData = ResolveChangePath(Source, SourceProperty, PropertyChangedEvent);
-			
-			CopyProperty(SourceProperty, SourceData, DestProperty, DestData);
-            
-            Dest->PostEditChangeChainProperty(RemappedChangeEvent);
-		}
-		else
-		{
-			ensureMsgf(false, TEXT("A const loose property was modified on an instance data object"));
-		}
+		FRemappedChainEvent RemappedChainEvent(PropertyChangedEvent, Source, Dest);
 		
+		Dest->PreEditChange(RemappedChainEvent.PropertyChain);
+		
+		FProperty* SourceProperty = RemappedChainEvent.SourceField.Get<FProperty>();
+		FProperty* DestProperty = RemappedChainEvent.ResolvedField.Get<FProperty>();
+		if (SourceProperty && DestProperty && RemappedChainEvent.SourceMemoryPtr && RemappedChainEvent.ResolvedMemoryPtr)
+		{
+			CopyProperty(
+				SourceProperty,
+				RemappedChainEvent.SourceMemoryPtr,
+				DestProperty,
+				RemappedChainEvent.ResolvedMemoryPtr);
+		}
+
+            
+		Dest->PostEditChangeChainProperty(RemappedChainEvent);
 	};
 	
 	if (UObject* Ido = Get().FindInstanceDataObject(Object))
@@ -627,167 +639,22 @@ void FPropertyBagRepository::PostEditChangeChainProperty(const UObject* Object, 
 #endif
 }
 
-// TODO: Create these by class on construction?
-FPropertyPathNameTree* FPropertyBagRepository::FindOrCreateUnknownPropertyTree(const UObject* Owner)
-{
-	FPropertyBagRepositoryLock LockRepo(this);
-	FPropertyBagAssociationData* BagData = AssociatedData.Find(Owner);
-	if (!BagData)
-	{
-		BagData = &AssociatedData.Emplace(Owner);
-	}
-	if (!BagData->Tree)
-	{
-		BagData->Tree = new FPropertyPathNameTree;
-	}
-	return BagData->Tree;
-}
-
-void FPropertyBagRepository::AddUnknownEnumName(const UObject* Owner, const UEnum* Enum, FPropertyTypeName EnumTypeName, FName EnumValueName)
-{
-	check(Owner);
-	checkf(Enum || !EnumTypeName.IsEmpty(), TEXT("AddUnknownEnumName requires an enum or its type name. Owner: %s"), *Owner->GetPathName());
-
-	FPropertyBagRepositoryLock LockRepo(this);
-	FPropertyBagAssociationData& BagData = AssociatedData.FindOrAdd(Owner);
-	if (!BagData.EnumNames)
-	{
-		BagData.EnumNames = new FUnknownEnumNames;
-	}
-
-	BagData.EnumNames->Add(Enum, EnumTypeName, EnumValueName);
-}
-
-void FUnknownEnumNames::Add(const UEnum* Enum, FPropertyTypeName EnumTypeName, FName EnumValueName)
-{
-	check(Enum || !EnumTypeName.IsEmpty());
-
-	if (EnumTypeName.IsEmpty())
-	{
-		FPropertyTypeNameBuilder Builder;
-		Builder.AddPath(Enum);
-		EnumTypeName = Builder.Build();
-	}
-
-	FUnknownEnumNames::FInfo& Info = Enums.FindOrAdd(EnumTypeName);
-
-	TStringBuilder<128> EnumValueString(InPlace, EnumValueName);
-	if (String::FindFirstChar(EnumValueString, TEXT('|')) == INDEX_NONE)
-	{
-		if (int32 ColonIndex = String::FindFirst(EnumValueString, TEXTVIEW("::")); ColonIndex != INDEX_NONE)
-		{
-			Info.Names.Emplace(EnumValueString.ToView().RightChop(ColonIndex + TEXTVIEW("::").Len()));
-		}
-		else
-		{
-			Info.Names.Add(EnumValueName);
-		}
-	}
-	else
-	{
-		Info.bHasFlags = true;
-		String::ParseTokens(EnumValueString, TEXT('|'), [&Info, Enum](FStringView Token)
-		{
-			FName Name(Token);
-			if (!Enum || Enum->GetIndexByName(Name) == INDEX_NONE)
-			{
-				Info.Names.Add(Name);
-			}
-		}, String::EParseTokensOptions::SkipEmpty | String::EParseTokensOptions::Trim);
-	}
-
-	if (!Info.bHasFlags && Enum && Enum->HasAnyEnumFlags(EEnumFlags::Flags))
-	{
-		Info.bHasFlags = true;
-	}
-}
-
-void FPropertyBagRepository::FindUnknownEnumNames(const UObject* Owner, FPropertyTypeName EnumTypeName, TArray<FName>& OutNames, bool& bOutHasFlags) const
-{
-	checkf(!EnumTypeName.IsEmpty(), TEXT("FindUnknownEnumNames requires an enum type name. Owner: %s"), *Owner->GetPathName());
-
-	OutNames.Empty();
-	bOutHasFlags = false;
-
-	if (const FUnknownEnumNames* EnumNames = FindUnknownEnumNames(Owner))
-	{
-		EnumNames->Find(EnumTypeName, OutNames, bOutHasFlags);
-	}
-}
-
-const FUnknownEnumNames* FPropertyBagRepository::FindUnknownEnumNames(const UObject* Owner) const
-{
-	check(Owner);
-
-	FPropertyBagRepositoryLock LockRepo(this);
-	const FPropertyBagAssociationData* BagData = AssociatedData.Find(Owner);
-	return BagData ? BagData->EnumNames : nullptr;
-}
-
-void FUnknownEnumNames::Find(FPropertyTypeName EnumTypeName, TArray<FName>& OutNames, bool& bOutHasFlags) const
-{
-	OutNames.Empty();
-	bOutHasFlags = false;
-
-	if (const FUnknownEnumNames::FInfo* Info = Enums.Find(EnumTypeName))
-	{
-		OutNames = Info->Names.Array();
-		bOutHasFlags = Info->bHasFlags;
-	}
-}
-
-void FPropertyBagRepository::ResetUnknownEnumNames(const UObject* Owner)
-{
-	check(Owner);
-
-	FPropertyBagRepositoryLock LockRepo(this);
-	FPropertyBagAssociationData* BagData = AssociatedData.Find(Owner);
-	if (BagData)
-	{
-		delete BagData->EnumNames;
-		BagData->EnumNames = nullptr;
-	}
-}
-
-UObject* FPropertyBagRepository::CreateInstanceDataObject(UObject* Owner, FArchive* Archive)
-{
-	FPropertyBagRepositoryLock LockRepo(this);
-	FPropertyBagAssociationData& BagData = AssociatedData.FindOrAdd(Owner);
-	if(!BagData.InstanceDataObject)
-	{
-		CreateInstanceDataObjectUnsafe(Owner, BagData, Archive);
-	}
-	return BagData.InstanceDataObject;
-}
-
 UObject* FPropertyBagRepository::DuplicateInstanceDataObject(UObject* SourceOwner, UObject* DestOwner)
 {
+	FPropertyBagRepositoryLock LockRepo(this);
 	if (FPropertyBagAssociationData* SourceData = AssociatedData.Find(SourceOwner))
 	{
 		check(SourceData->InstanceDataObject);
 		FPropertyBagAssociationData& DestData = AssociatedData.FindOrAdd(DestOwner);
 		ensure(!DestData.InstanceDataObject);
 
-		// get outer pointer for new IDO
-		TObjectPtr<UObject>* OuterPtr = nullptr;
-		if (FPropertyBagAssociationData* OuterData = AssociatedData.Find(DestOwner->GetOuter()))
-		{
-			OuterPtr = &OuterData->InstanceDataObject;
-		}
-		if (!OuterPtr || !*OuterPtr)
-		{
-			OuterPtr = &Namespaces.FindOrAdd(DestOwner->GetOuter());
-			if (*OuterPtr == nullptr)
-			{
-				*OuterPtr = CreatePackage(nullptr); // TODO: replace with dummy object
-			}
-		}
+		UObject* Outer = GetTransientPackage();
 
 		// construct InstanceDataObject
 		FStaticConstructObjectParameters Params(SourceData->InstanceDataObject->GetClass());
 		Params.SetFlags |= EObjectFlags::RF_Transactional;
-		Params.Name = DestOwner->GetFName();
-		Params.Outer = *OuterPtr;
+		Params.Name = MakeUniqueObjectName(Outer, Params.Class, DestOwner->GetFName(), EUniqueObjectNameOptions::UniversallyUnique);
+		Params.Outer = Outer;
 		DestData.InstanceDataObject = StaticConstructObject_Internal(Params);
 		InstanceDataObjectToOwner.Add(DestData.InstanceDataObject, DestOwner);
 
@@ -813,11 +680,12 @@ void FPropertyBagRepository::PostLoadInstanceDataObject(const UObject* Owner)
 			// the owner's PostLoad() may have mutated its instanced subobjects as well (e.g. pointer fixup). to handle
 			// that case, we look for any instanced subobjects that have already had their PostLoad() called, as those will
 			// not have a chance to get their IDO data fixed up to match changes potentially made by its owner's PostLoad().
-			TSet<UObject*> InstancedSubObjects;
-			FFindInstancedReferenceSubobjectHelper::GetInstancedSubObjects(Owner, InstancedSubObjects);
+			TArray<UObject*> InstancedSubObjects;
+			constexpr bool bIncludeNestedObjects = false;
+			GetObjectsWithOuter(Owner, InstancedSubObjects, bIncludeNestedObjects);
 			for (UObject* InstancedSubObject : InstancedSubObjects)
 			{
-				if (!InstancedSubObject->HasAnyFlags(RF_NeedPostLoad) && InstancedSubObject->IsInOuter(Owner))
+				if (!InstancedSubObject->HasAnyFlags(RF_NeedPostLoad))
 				{
 					PostLoadInstanceDataObject(InstancedSubObject);
 				}
@@ -868,12 +736,15 @@ void FPropertyBagRepository::MarkAsFixedUp(const UObject* Object)
 
 bool FPropertyBagRepository::RemoveAssociationUnsafe(const UObject* Owner)
 {
-	// note: RemoveAssociationUnsafe is called on every object regardless of whether it has a property bag.
-	// in that scenario, there's a chance we have a namespace associated with it. Remove that namespace.
-	Namespaces.Remove(Owner);
+	const UStruct* OwnerAsTypeObject = Cast<const UStruct>(Owner);
+	if (OwnerAsTypeObject && IsPropertyBagPlaceholderType(OwnerAsTypeObject))
+	{
+		FPropertyBagPlaceholderTypeRegistry::Get().Remove(OwnerAsTypeObject);
+		return true;
+	}
 
 	FPropertyBagAssociationData OldData;
-	if(AssociatedData.RemoveAndCopyValue(Owner, OldData))
+	if (AssociatedData.RemoveAndCopyValue(Owner, OldData))
 	{
 		InstanceDataObjectToOwner.Remove(OldData.InstanceDataObject);
 		OldData.Destroy();
@@ -944,211 +815,98 @@ const UObject* FPropertyBagRepository::FindInstanceForDataObject(const UObject* 
 	return Owner ? *Owner : nullptr;
 }
 
-bool FPropertyBagRepository::WasPropertyValueSerialized(const UStruct* Struct, const void* StructData, const FProperty* Property, int32 ArrayIndex)
+UObject* FPropertyBagRepository::CreateInstanceDataObject(UObject* Owner, FArchive& Archive, int64 StartOffset, int64 EndOffset, bool bIsArchetype)
 {
-	return UE::WasPropertyValueSerialized(Struct, StructData, Property, ArrayIndex);
-}
-
-void FPropertyBagRepository::AddReferencedObjects(FReferenceCollector& Collector)
-{
-	for (TPair<const UObject*, TObjectPtr<UObject>>& Element : Namespaces)
+	// Limit the scope of the lock during to the find because this calls itself recursively to handle archetypes.
+	if (FPropertyBagRepositoryLock LockRepo(this); FPropertyBagAssociationData* BagData = AssociatedData.Find(Owner))
 	{
-		Collector.AddReferencedObject(Element.Value);
+		check(BagData->InstanceDataObject);
+		return BagData->InstanceDataObject;
 	}
 
-	FPropertyBagPlaceholderTypeRegistry::Get().AddReferencedObjects(Collector);
-}
+	// TODO: Should the IDO or its class be in another package?
+	UObject* Outer = GetTransientPackage();
 
-FString FPropertyBagRepository::GetReferencerName() const
-{
-	return TEXT("FPropertyBagRepository");
-}
+	// Construct the class for the IDO.
+	TSharedPtr<FPropertyPathNameTree> PropertyTree = FUnknownPropertyTree(Owner).Find();
+	const FUnknownEnumNames EnumNames(Owner);
+	const FUnknownEnumNames* EnumNamesPtr = !EnumNames.IsEmpty() ? &EnumNames : nullptr;
+	const UClass* InstanceDataObjectClass = CreateInstanceDataObjectClass(PropertyTree.Get(), EnumNamesPtr, Owner->GetClass(), Outer);
 
-void FPropertyBagRepository::CreateInstanceDataObjectUnsafe(UObject* Owner, FPropertyBagAssociationData& BagData, FArchive* Archive)
-{
-	check(!BagData.InstanceDataObject);	// No repeated calls
-	const FPropertyPathNameTree* PropertyTree = BagData.Tree;
-	const FUnknownEnumNames* EnumNames = BagData.EnumNames;
-	// construct InstanceDataObject class
-	// TODO: should we put the InstanceDataObject or it's class in a package?
-	const UClass* InstanceDataObjectClass = CreateInstanceDataObjectClass(PropertyTree, EnumNames, Owner->GetClass(), GetTransientPackage());
-
-	BagData.bNeedsFixup = StructContainsLooseProperties(InstanceDataObjectClass);
-
-	TObjectPtr<UObject>* OuterPtr = nullptr;
-	if (FPropertyBagAssociationData* OuterData = AssociatedData.Find(Owner->GetOuter()))
+	// Find the template for the IDO.
+	UObject* Template = nullptr;
+	if (IsInstanceDataObjectArchetypeChainEnabled())
 	{
-		OuterPtr = &OuterData->InstanceDataObject;
-	}
-	if (!OuterPtr || !*OuterPtr)
-	{
-		OuterPtr = &Namespaces.FindOrAdd(Owner->GetOuter());
-		if (*OuterPtr == nullptr)
+		if (UObject* OwnerArchetype = Owner->GetArchetype())
 		{
-			*OuterPtr = CreatePackage(nullptr); // TODO: replace with dummy object
+			if (OwnerArchetype == Owner->GetClass()->GetDefaultObject(false))
+			{
+				// if the archetype is a CDO, we can simply use the IDO's CDO because it's data should match.
+				Template = InstanceDataObjectClass->GetDefaultObject(false);
+			}
+			else
+			{
+				// attempt to find/create an IDO for the archetype. Unfortunately if there's unkown properties involved, the types may not match.
+				UObject* ArchetypeIdo = UE::CreateInstanceDataObject(OwnerArchetype);
+				if (ArchetypeIdo && ArchetypeIdo->GetClass() && ArchetypeIdo->IsA(InstanceDataObjectClass))
+				{
+					Template = ArchetypeIdo;
+				}
+				else if (OwnerArchetype->GetArchetype())
+				{
+					// we need a archetype that is the same type as the IDO but has the same data as the owner's archetype
+					FStaticConstructObjectParameters TemplateParams(InstanceDataObjectClass);
+					TemplateParams.SetFlags |= EObjectFlags::RF_ArchetypeObject;
+					TemplateParams.Outer = GetTransientPackage();
+					Template = StaticConstructObject_Internal(TemplateParams);
+					CopyTaggedProperties(OwnerArchetype, Template);
+				}
+			}
 		}
 	}
 
-	// if an old IDO still exists with the same name, rename it out of the way so StaticConstructObject_Internal doesn't have conflicts
-	if (UObject* OldIDO = StaticFindObjectFastInternal( /*Class=*/ nullptr, *OuterPtr, Owner->GetFName() ))
-	{
-		OldIDO->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
-	}
-
-	// construct InstanceDataObject object
+	// Construct the IDO.
 	FStaticConstructObjectParameters Params(InstanceDataObjectClass);
 	Params.SetFlags |= EObjectFlags::RF_Transactional;
-	Params.Name = Owner->GetFName();
-	Params.Outer = *OuterPtr;
-	UObject* InstanceDataObjectObject = StaticConstructObject_Internal(Params);
-	BagData.InstanceDataObject = InstanceDataObjectObject;
-	InstanceDataObjectToOwner.Add(InstanceDataObjectObject, Owner);
-	
-	// setup load context to mark properties the that were set by serialization
-	FUObjectSerializeContext* LoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-	TGuardValue<bool> ScopedTrackSerializedProperties(LoadContext->bTrackSerializedProperties, true);
-	// enable impersonation so that the IDO gets loaded instead of Owner
-	TGuardValue<bool> ScopedImpersonateProperties(LoadContext->bImpersonateProperties, true);
-
-	FLinkerLoad* Linker = Owner->GetLinker();
-	if (Archive && Archive != Linker)
+	// Set the RF_ArchetypeObject flag on all IDO archetypes so that they can be identified as such.
+	if (bIsArchetype || Owner->HasAllFlags(EObjectFlags::RF_ArchetypeObject))
 	{
-		// re-deserialize Owner but redirect it into the IDO instead using impersonation
+		Params.SetFlags |= EObjectFlags::RF_ArchetypeObject;
+	}
+
+	Params.Name = MakeUniqueObjectName(Outer, Params.Class, Owner->GetFName(), EUniqueObjectNameOptions::UniversallyUnique);
+	Params.Outer = Outer;
+	Params.Template = Template;
+
+	UObject* InstanceDataObject = StaticConstructObject_Internal(Params);
+
+	FPropertyBagRepositoryLock LockRepo(this);
+	InstanceDataObjectToOwner.Add(InstanceDataObject, Owner);
+
+	FPropertyBagAssociationData& BagData = AssociatedData.Add(Owner);
+	BagData.InstanceDataObject = InstanceDataObject;
+	BagData.bNeedsFixup = StructContainsLooseProperties(InstanceDataObjectClass);
+
+	// Load the IDO.
+	if (StartOffset != EndOffset)
+	{
+		// We want to force the template we used as the archetype during SerializeScriptProperties. For this reason 
+		// we wrap the archive in a proxy that will return the correct archetype.
+		FArchetypeMatchingArchive ArchiveWrapper(Archive, InstanceDataObject, Template);
+
+		const int64 OffsetToRestore = ArchiveWrapper.Tell();
+		FScopedObjectSerializeContext ObjectSerializeContext(InstanceDataObject, ArchiveWrapper);
+		ArchiveWrapper.Seek(StartOffset);
 		{
-			FGuardValue_Bitfield(Archive->ArMergeOverrides, true);
-			Owner->Serialize(*Archive);
+			FGuardValue_Bitfield(ArchiveWrapper.ArMergeOverrides, true);
+			InstanceDataObject->SerializeScriptProperties(ArchiveWrapper);
 		}
-		
-		// copy data from owner to IDO
-		CopyTaggedProperties(Owner, BagData.InstanceDataObject);
+		ensureMsgf(ArchiveWrapper.Tell() == EndOffset,
+			TEXT("Serializing %s into its IDO consumed %" INT64_FMT " bytes when %" INT64_FMT " bytes were expected."),
+			*Owner->GetPathName(), ArchiveWrapper.Tell() - StartOffset, EndOffset - StartOffset);
+		ArchiveWrapper.Seek(OffsetToRestore);
 	}
-	else if (Linker)
-	{
-		Owner->SetFlags(RF_NeedLoad);
-		{
-			TGuardValue<bool> ScopedSkipKnownProperties(Linker->bSkipKnownProperties, true);
-			FGuardValue_Bitfield(Linker->ArMergeOverrides, true);
-			Linker->Preload(Owner);
-		}
-
-		// copy data from owner to IDO
-		CopyTaggedProperties(Owner, BagData.InstanceDataObject);
-	}
-	else
-	{
-		ensureMsgf(BagData.Tree == nullptr,
-			TEXT("Linker missing when generating IDO for an object with unknown properties. The unknown properties will be lost. Path: %s"),
-			*Owner->GetPathName());
-		// copy data from owner to IDO
-		CopyTaggedProperties(Owner, BagData.InstanceDataObject);
-	}
-}
-
-FScopedIDOSerializationContext::FScopedIDOSerializationContext(UObject* InObject, FArchive& InArchive)
-	: Archive(&InArchive)
-	, Object(InObject)
-	, PreSerializeOffset(InArchive.Tell())
-{
-	FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
-	SaveSerializeContext(SerializeContext);
-
-	const bool bHasIDOSupport = IsInstanceDataObjectSupportEnabled(Object);
-
-	if (Archive->IsLoading())
-	{
-		bCreateIDO = bHasIDOSupport && !SerializeContext->bImpersonateProperties &&
-			!InObject->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists);
-
-		// Enable creation of a property path name tree to track any property that does not match the current class schema,
-		// except when impersonation is enabled because that implies we are deserializing an IDO.
-		SerializeContext->bTrackSerializedPropertyPath = bCreateIDO;
-		SerializeContext->bTrackUnknownProperties = bCreateIDO;
-		SerializeContext->bTrackUnknownEnumNames = bCreateIDO;
-		SerializeContext->SerializedObject = Object;
-
-		// Enable tracking of initialized properties when loading an IDO, which is implied by impersonation being enabled.
-		const bool bLoadingIDO = bHasIDOSupport && SerializeContext->bImpersonateProperties;
-		SerializeContext->bTrackInitializedProperties = bLoadingIDO;
-		SerializeContext->bTrackSerializedProperties = bLoadingIDO;
-	}
-	else
-	{
-		SerializeContext->bImpersonateProperties = bHasIDOSupport;
-	}
-}
-
-FScopedIDOSerializationContext::FScopedIDOSerializationContext(UObject* InObject, bool bImpersonate)
-{
-	FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
-	SaveSerializeContext(SerializeContext);
-
-	SerializeContext->bImpersonateProperties = bImpersonate && IsInstanceDataObjectSupportEnabled(Object);
-}
-
-FScopedIDOSerializationContext::FScopedIDOSerializationContext(bool bImpersonate)
-{
-	FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
-	SaveSerializeContext(SerializeContext);
-
-	SerializeContext->bImpersonateProperties = bImpersonate && IsInstanceDataObjectSupportEnabled();
-}
-
-FScopedIDOSerializationContext::~FScopedIDOSerializationContext()
-{
-	if (bCreateIDO)
-	{
-		FinishCreatingInstanceDataObject();
-	}
-
-	RestoreSerializeContext(FUObjectThreadContext::Get().GetSerializeContext());
-}
-
-void FScopedIDOSerializationContext::SaveSerializeContext(FUObjectSerializeContext* SerializeContext)
-{
-	SavedSerializedObject = SerializeContext->SerializedObject;
-	bSavedTrackSerializedPropertyPath = SerializeContext->bTrackSerializedPropertyPath;
-	bSavedTrackInitializedProperties = SerializeContext->bTrackInitializedProperties;
-	bSavedTrackSerializedProperties = SerializeContext->bTrackSerializedProperties;
-	bSavedTrackUnknownProperties = SerializeContext->bTrackUnknownProperties;
-	bSavedTrackUnknownEnumNames = SerializeContext->bTrackUnknownEnumNames;
-	bSavedImpersonateProperties = SerializeContext->bImpersonateProperties;
-}
-
-void FScopedIDOSerializationContext::RestoreSerializeContext(FUObjectSerializeContext* SerializeContext) const
-{
-	SerializeContext->SerializedObject = SavedSerializedObject;
-	SerializeContext->bTrackSerializedPropertyPath = bSavedTrackSerializedPropertyPath;
-	SerializeContext->bTrackInitializedProperties = bSavedTrackInitializedProperties;
-	SerializeContext->bTrackSerializedProperties = bSavedTrackSerializedProperties;
-	SerializeContext->bTrackUnknownProperties = bSavedTrackUnknownProperties;
-	SerializeContext->bTrackUnknownEnumNames = bSavedTrackUnknownEnumNames;
-	SerializeContext->bImpersonateProperties = bSavedImpersonateProperties;
-}
-
-void FScopedIDOSerializationContext::FinishCreatingInstanceDataObject() const
-{
-	if (Archive == Object->GetLinker())
-	{
-		// when using the linker, the repository will handle offsets
-		FPropertyBagRepository::Get().CreateInstanceDataObject(Object, Archive);
-	}
-	else
-	{
-		check(Archive);
-		const int64 PostSerializeOffset = Archive->Tell();
-	
-		// CreateInstanceDataObject will re-call DstObject->Serialize(*this) so set the seek pointer back before DestObject in the archive
-		Archive->Seek(PreSerializeOffset);
-			
-		FPropertyBagRepository::Get().CreateInstanceDataObject(Object, Archive);
-
-		// make sure seek pointer is back to where it should be
-		if (!ensure(Archive->Tell() == PostSerializeOffset))
-		{
-			// for some reason CreateInstanceDataObject read a different amount of data than expected... reset seek pointer back to where it should be
-			Archive->Seek(PostSerializeOffset);
-		}
-	}
+	return BagData.InstanceDataObject;
 }
 
 // Not sure this is necessary.
@@ -1182,33 +940,68 @@ bool FPropertyBagRepository::IsPropertyBagPlaceholderObject(const UObject* Objec
 namespace Private
 {
 #if WITH_EDITOR
-	static bool bEnablePropertyBagPlaceholderObjectSupport = 0;
+	static bool bEnablePropertyBagPlaceholderObjectSupport = false;
 	static FAutoConsoleVariableRef CVarEnablePropertyBagPlaceholderObjectSupport(
-		TEXT("SceneGraph.EnablePropertyBagPlaceholderObjectSupport"),
+		TEXT("IDO.Placeholder.Enable"),
 		bEnablePropertyBagPlaceholderObjectSupport,
 		TEXT("If true, allows placeholder types to be created in place of missing types in order to redirect serialization into a property bag."),
 		ECVF_Default
 	);
+
+	using EPlaceholderObjectFeature = UE::FPropertyBagRepository::EPlaceholderObjectFeature;
+	constexpr uint32 PropertyBagPlaceholderObjectFeatureFlag(EPlaceholderObjectFeature Feature)
+	{
+		return 1 << static_cast<std::underlying_type_t<EPlaceholderObjectFeature>>(Feature);
+	}
+
+	static uint32 PropertyBagPlaceholderObjectEnabledFeaturesMask =
+		PropertyBagPlaceholderObjectFeatureFlag(EPlaceholderObjectFeature::ReplaceMissingTypeImportsOnLoad);
+
+	#define DEFINE_IDO_PLACEHOLDER_FEATURE_FLAG_CVAR(FEATURE) \
+		static bool bEnablePropertyBagPlaceholderObjectFeature_##FEATURE = !!(PropertyBagPlaceholderObjectEnabledFeaturesMask & PropertyBagPlaceholderObjectFeatureFlag(EPlaceholderObjectFeature::FEATURE)); \
+		static FAutoConsoleVariableRef CVarEnablePropertyBagPlaceholderObjectFeature_##FEATURE( \
+			TEXT("IDO.Placeholder.Feature."#FEATURE), \
+			bEnablePropertyBagPlaceholderObjectFeature_##FEATURE, \
+			TEXT("Enable/disable IDO placeholder feature: "#FEATURE), \
+			FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*) \
+			{ \
+				if (bEnablePropertyBagPlaceholderObjectFeature_##FEATURE) \
+				{ \
+					PropertyBagPlaceholderObjectEnabledFeaturesMask |= PropertyBagPlaceholderObjectFeatureFlag(EPlaceholderObjectFeature::FEATURE); \
+				} \
+				else \
+				{ \
+					PropertyBagPlaceholderObjectEnabledFeaturesMask &= ~PropertyBagPlaceholderObjectFeatureFlag(EPlaceholderObjectFeature::FEATURE); \
+				} \
+			}), \
+			ECVF_Default \
+		)
+
+	DEFINE_IDO_PLACEHOLDER_FEATURE_FLAG_CVAR(ReplaceMissingTypeImportsOnLoad);
+	DEFINE_IDO_PLACEHOLDER_FEATURE_FLAG_CVAR(SerializeExportReferencesOnLoad);
+	DEFINE_IDO_PLACEHOLDER_FEATURE_FLAG_CVAR(ReplaceMissingReinstancedTypes);
+	DEFINE_IDO_PLACEHOLDER_FEATURE_FLAG_CVAR(ReplaceDeadClassInstanceTypes);
 #endif
 }
 
 bool FPropertyBagRepository::IsPropertyBagPlaceholderObjectSupportEnabled()
 {
 #if WITH_EDITOR && UE_WITH_OBJECT_HANDLE_TYPE_SAFETY
-	static bool bIsInitialized = false;
-	static bool bForceDisabled = false;
-	if (!bIsInitialized)
-	{
-		Private::bEnablePropertyBagPlaceholderObjectSupport |= FParse::Param(FCommandLine::Get(), TEXT("WithPropertyBagPlaceholderObjects"));
-		Private::CVarEnablePropertyBagPlaceholderObjectSupport->OnChangedDelegate().AddLambda([](IConsoleVariable* CVar)
-		{
-			bForceDisabled = !CVar->GetBool();
-		});
+	return Private::bEnablePropertyBagPlaceholderObjectSupport && IsInstanceDataObjectSupportEnabled();
+#else
+	return false;
+#endif
+}
 
-		bIsInitialized = true;
+bool FPropertyBagRepository::IsPropertyBagPlaceholderObjectFeatureEnabled(EPlaceholderObjectFeature Feature)
+{
+#if WITH_EDITOR
+	if (!IsPropertyBagPlaceholderObjectSupportEnabled())
+	{
+		return false;
 	}
-	
-	return Private::bEnablePropertyBagPlaceholderObjectSupport || (IsInstanceDataObjectSupportEnabled() && !bForceDisabled);
+
+	return !!(Private::PropertyBagPlaceholderObjectEnabledFeaturesMask & Private::PropertyBagPlaceholderObjectFeatureFlag(Feature));
 #else
 	return false;
 #endif
@@ -1236,18 +1029,41 @@ UStruct* FPropertyBagRepository::CreatePropertyBagPlaceholderType(UObject* Outer
 		PlaceholderTypeAsClass->AssembleReferenceTokenStream();
 	}
 
-	// Use the property bag repository for now to manage property bag placeholder types (e.g. object lifetime).
-	// Note: The object lifetime of instances of this type will rely on existing references that are serialized.
+	// Use the property bag repository for now to register property bag placeholder types for query purposes.
+	// Note: Object lifetimes of this type and its instances depend on existing references that are serialized.
 	FPropertyBagPlaceholderTypeRegistry::Get().Add(PlaceholderType);
 
 	return PlaceholderType;
 }
 
-void FPropertyBagRepository::RemovePropertyBagPlaceholderType(UStruct* PlaceholderType)
+#if STATS
+void FPropertyBagRepository::GatherStats(FPropertyBagRepositoryStats& Stats)
 {
-	ensure(IsPropertyBagPlaceholderType(PlaceholderType));
-	FPropertyBagPlaceholderTypeRegistry::Get().Remove(PlaceholderType);
+	FMemory::Memset(Stats, 0);
+
+	Stats.NumPlaceholderTypes = FPropertyBagPlaceholderTypeRegistry::Get().Num();
+
+	FPropertyBagRepositoryLock LockRepo(this);
+
+	for (const TPair<const UObject*, FPropertyBagAssociationData>& Pair : AssociatedData)
+	{ 
+		const FPropertyBagAssociationData& BagData = Pair.Value;
+
+		if (BagData.InstanceDataObject != nullptr)
+		{
+			++Stats.NumIDOs;
+
+			FArchiveCountMem MemoryCount(BagData.InstanceDataObject);
+			Stats.IDOMemoryBytes += MemoryCount.GetMax();
+
+			if (BagData.bNeedsFixup)
+			{
+				++Stats.NumIDOsWithLooseProperties;
+			}
+		}
+	}
 }
+#endif // STATS
 
 } // UE
 

@@ -27,7 +27,7 @@ template<typename T> struct TComponentTypeID;
  *
  * Component masks are stored as fixed size inline bit arrays, so considerations should be made before increasing this number.
  */
-static constexpr int32 MaximumNumComponentsSupported = 256;
+static constexpr int32 MaximumNumComponentsSupported = 384;
 
 /** Defines the number of DWORDs that we need to store for component masks */
 static constexpr int32 ComponentMaskDWORDSize = (MaximumNumComponentsSupported + 31) / 32;
@@ -245,6 +245,37 @@ protected:
 
 	static const uint16 INVALID = uint16(-1);
 	uint16 Value;
+};
+
+struct FComponentTypeIDFilter
+{
+	FComponentTypeIDFilter()
+		: Value(INVALID)
+		, PassFlag(false)
+	{}
+
+	FComponentTypeIDFilter(FComponentTypeID InComponentType, bool bInPassFlag)
+		: Value(InComponentType ? uint16(InComponentType.BitIndex()) : INVALID)
+		, PassFlag(bInPassFlag)
+	{
+	}
+
+	MOVIESCENE_API bool Passes(const FComponentMask& Type) const;
+
+	FComponentTypeID GetComponentType() const
+	{
+		if (Value == INVALID)
+		{
+			return FComponentTypeID();
+		}
+		return FComponentTypeID::FromBitIndex(Value);
+	}
+
+private:
+	static const uint16 INVALID = uint16(-1) >> 1u;
+
+	uint16 Value:15;
+	uint16 PassFlag:1;
 };
 
 template<typename T>

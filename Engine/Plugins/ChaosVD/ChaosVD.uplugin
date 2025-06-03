@@ -25,9 +25,22 @@
 			"Name": "ChaosVDBlueprint",
 			"Type": "RuntimeAndProgram",
 			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "ChaosVDBuiltInExtensions",
+			"Type": "EditorAndProgram",
+			"LoadingPhase": "Default"
 		}
 	],
 	"Plugins": [
+		{
+			"Name": "EditorDataStorage",
+			"Enabled": true
+		},
+		{
+			"Name": "EditorDataStorageFeatures",
+			"Enabled": true
+		},
 		{
 			"Name": "GeometryProcessing",
 			"Enabled": true

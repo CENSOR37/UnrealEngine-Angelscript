@@ -62,10 +62,11 @@ void SetHairAttributeFlags(uint32& Out, EHairAttributeFlags InFlag)
 const TCHAR* GetHairAttributeText(EHairAttribute In, uint32 InFlags)
 {
 	// If a new optional attribute is added, please add its UI/text description here
-	static_assert(uint32(EHairAttribute::Count) == 7);
+	static_assert(uint32(EHairAttribute::Count) == 8);
 
 	switch (In)
 	{
+	case EHairAttribute::Width:						return TEXT("Width");
 	case EHairAttribute::RootUV:					return HasHairAttributeFlags(InFlags, EHairAttributeFlags::HasRootUDIM) ? TEXT("RootUV(UDIM)") : TEXT("RootUV");
 	case EHairAttribute::ClumpID:					return HasHairAttributeFlags(InFlags, EHairAttributeFlags::HasMultipleClumpIDs) ? TEXT("ClumpID(3)") : TEXT("ClumpID");
 	case EHairAttribute::StrandID:					return TEXT("StrandID");
@@ -79,6 +80,7 @@ const TCHAR* GetHairAttributeText(EHairAttribute In, uint32 InFlags)
 
 bool FHairStrandsPoints::HasAttribute(EHairAttribute In) const
 {
+	if (In == EHairAttribute::Width)		{ return PointsRadius.Num() > 0; }
 	if (In == EHairAttribute::Color)		{ return PointsBaseColor.Num() > 0; }
 	if (In == EHairAttribute::Roughness)	{ return PointsRoughness.Num() > 0; }
 	if (In == EHairAttribute::AO)			{ return PointsAO.Num() > 0; }
@@ -99,7 +101,7 @@ bool FHairStrandsCurves::HasPrecomputedWeights() const
 	return HasAttribute(EHairAttribute::PrecomputedGuideWeights); 
 }
 
-uint32 FHairStrandsDatas::GetAttributes() const
+uint32 FHairStrandsCommonDatas::GetAttributes() const
 {
 	uint32 Out = 0;
 	for (uint32 It=0;It<uint32(EHairAttribute::Count); ++It)
@@ -113,7 +115,7 @@ uint32 FHairStrandsDatas::GetAttributes() const
 	return Out;
 }
 
-uint32 FHairStrandsDatas::GetAttributeFlags() const
+uint32 FHairStrandsCommonDatas::GetAttributeFlags() const
 {
 	return StrandsCurves.AttributeFlags;
 }
@@ -128,6 +130,11 @@ void FHairStrandsDatas::CopyPoint(const FHairStrandsDatas& In, FHairStrandsDatas
 	if (HasHairAttribute(InAttributes, EHairAttribute::Color))		{ Out.StrandsPoints.PointsBaseColor[OutIndex] = In.StrandsPoints.PointsBaseColor[InIndex]; }
 	if (HasHairAttribute(InAttributes, EHairAttribute::Roughness))	{ Out.StrandsPoints.PointsRoughness[OutIndex] = In.StrandsPoints.PointsRoughness[InIndex]; }
 	if (HasHairAttribute(InAttributes, EHairAttribute::AO))			{ Out.StrandsPoints.PointsAO[OutIndex] = In.StrandsPoints.PointsAO[InIndex]; }
+
+	if(!Out.StrandsPoints.PointsMapping.IsEmpty())
+	{ 
+		Out.StrandsPoints.PointsMapping[OutIndex] = In.StrandsPoints.PointsMapping.IsValidIndex(InIndex) ? In.StrandsPoints.PointsMapping[InIndex] : InIndex;
+	}
 }
 
 
@@ -141,6 +148,12 @@ void FHairStrandsDatas::CopyPointLerp(const FHairStrandsDatas& In, FHairStrandsD
 	if (HasHairAttribute(InAttributes, EHairAttribute::Color))		{ Out.StrandsPoints.PointsBaseColor[OutIndex]	= FMath::Lerp(In.StrandsPoints.PointsBaseColor[InIndex0], In.StrandsPoints.PointsBaseColor[InIndex1], InAlpha); }
 	if (HasHairAttribute(InAttributes, EHairAttribute::Roughness))	{ Out.StrandsPoints.PointsRoughness[OutIndex]	= FMath::Lerp(In.StrandsPoints.PointsRoughness[InIndex0], In.StrandsPoints.PointsRoughness[InIndex1], InAlpha); }
 	if (HasHairAttribute(InAttributes, EHairAttribute::AO))			{ Out.StrandsPoints.PointsAO[OutIndex]			= FMath::Lerp(In.StrandsPoints.PointsAO[InIndex0], In.StrandsPoints.PointsAO[InIndex1], InAlpha); }
+
+	if (!Out.StrandsPoints.PointsMapping.IsEmpty())
+	{
+		const int32 PointIndex = (InAlpha < 0.5) ? InIndex0 : InIndex1;
+		Out.StrandsPoints.PointsMapping[OutIndex] = In.StrandsPoints.PointsMapping.IsValidIndex(PointIndex) ? In.StrandsPoints.PointsMapping[PointIndex] : PointIndex;
+	}
 }
 
 void FHairStrandsDatas::CopyCurve(const FHairStrandsDatas& In, FHairStrandsDatas& Out, uint32 InAttributes, uint32 InIndex, uint32 OutIndex)
@@ -162,5 +175,10 @@ void FHairStrandsDatas::CopyCurve(const FHairStrandsDatas& In, FHairStrandsDatas
 	if (HasHairAttribute(InAttributes, EHairAttribute::ClumpID))
 	{
 		Out.StrandsCurves.ClumpIDs[OutIndex] = In.StrandsCurves.ClumpIDs[InIndex];
+	}
+
+	if (!Out.StrandsCurves.CurvesMapping.IsEmpty())
+	{
+		Out.StrandsCurves.CurvesMapping[OutIndex] = In.StrandsCurves.CurvesMapping.IsValidIndex(InIndex) ? In.StrandsCurves.CurvesMapping[InIndex] : InIndex;
 	}
 }

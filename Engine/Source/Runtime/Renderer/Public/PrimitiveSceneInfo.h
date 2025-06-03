@@ -15,16 +15,7 @@
 #include "PrimitiveDirtyState.h"
 #include "RendererInterface.h"
 #include "ShaderParameterMacros.h"
-#include "MeshPassProcessor.h"
 #include "RayTracingMeshDrawCommands.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Engine/Scene.h"
-#include "RenderingThread.h"
-#include "MeshPassProcessor.h"
-#include "PrimitiveSceneProxy.h"
-#include "SceneTypes.h"
-#endif
 
 enum class ERayTracingPrimitiveFlags : uint8;
 
@@ -61,7 +52,8 @@ namespace Nanite
 
 namespace RayTracing
 {
-	using GeometryGroupHandle = int32;
+	using FGeometryGroupHandle = int32;
+	using GeometryGroupHandle UE_DEPRECATED(5.6, "Use FGeometryGroupHandle instead.") = FGeometryGroupHandle;
 }
 
 /** Data used to track a primitive's allocation in the volume texture atlas that stores indirect lighting. */
@@ -221,38 +213,26 @@ public:
 	FPrimitiveSceneInfoCompact(FPrimitiveSceneInfo* InPrimitiveSceneInfo);
 };
 
-/** Flags needed for broad phase culling of runtime virtual texture page rendering. */
-struct FPrimitiveVirtualTextureFlags
-{
-	/** True if the primitive can render to virtual texture */
-	uint8 bRenderToVirtualTexture : 1;
-
-	/** Number of bits to reserve for the RuntimeVirtualTextureMask. If we use more than this number of runtime virtual textures in a scene we will trigger a slower path in rendering the VT pages. */
-	enum { RuntimeVirtualTexture_BitCount = 7 };
-	/** Mask of the allocated runtime virtual textures in the scene to render to. */
-	uint8 RuntimeVirtualTextureMask : RuntimeVirtualTexture_BitCount;
-};
-
 /** Lod data used for runtime virtual texture page rendering. Packed to reduce memory overhead since one of these is allocated per primitive. */
-struct FPrimitiveVirtualTextureLodInfo
+struct FPrimitiveRuntimeVirtualTextureLodInfo
 {
 	/** LodBias is in range [-7,8] so is stored with this offset. */
 	enum { LodBiasOffset = 7 };
 
 	/** Minimum Lod for primitive in the runtime virtual texture. */
-	uint16 MinLod : 4;
+	uint16 MinLod : 4 = 0;
 	/** Maximum Lod for primitive in the runtime virtual texture. */
-	uint16 MaxLod : 4;
+	uint16 MaxLod : 4 = 0;
 	/** Bias to use for Lod calculation in the runtime virtual texture. */
-	uint16 LodBias : 4;
+	uint16 LodBias : 4 = 0;
 	/** 
 	 * Culling method used to remove the primitive from low mips of the runtime virtual texture.
 	 * 0: CullValue is the number of low mips for which we cull the primitive from the runtime virtual texture.
 	 * 1: CullValue is the pixel coverage threshold at which we cull the primitive from the runtime virtual texture. 
 	 */
-	uint16 CullMethod : 1;
+	uint16 CullMethod : 1 = 0;
 	/** Value used according to the CullMethod. */
-	uint16 CullValue : 3;
+	uint16 CullValue : 3 = 0;
 };
 
 /** The type of the octree used by FScene to find primitives. */
@@ -265,7 +245,7 @@ namespace ENaniteMeshPass
 	{
 		BasePass,
 		LumenCardCapture,
-
+		MaterialCache,
 		Num,
 	};
 }
@@ -454,6 +434,9 @@ public:
 	/** Refreshes a primitive's references to raster bins. To be called after changes that might have invalidated them. */
 	RENDERER_API void RefreshNaniteRasterBins();
 
+	/** Update the occlusion flags for this primitive. */
+	void UpdateOcclusionFlags();
+
 	/** 
 	 * Builds an array of all primitive scene info's in this primitive's attachment group. 
 	 * This only works on potential parents (!LightingAttachmentRoot.IsValid()) and will include the current primitive in the output array.
@@ -544,11 +527,8 @@ public:
 	/** Updates static lighting uniform buffer, returns the number of entries needed for GPUScene */
 	RENDERER_API int32 UpdateStaticLightingBuffer();
 
-	/** Update the cached runtime virtual texture flags for this primitive. Do this when runtime virtual textures are created or destroyed. */
-	void UpdateRuntimeVirtualTextureFlags();
-
-	/** Get the cached runtime virtual texture flags for this primitive. */
-	FPrimitiveVirtualTextureFlags GetRuntimeVirtualTextureFlags() const { return RuntimeVirtualTextureFlags; }
+	/** Get the packed LodInfo. */
+	FPrimitiveRuntimeVirtualTextureLodInfo const& GetRuntimeVirtualTextureLodInfo() const { return RuntimeVirtualTextureLodInfo; }
 
 	/** Mark the runtime virtual textures covered by this primitive as dirty. */
 	void FlushRuntimeVirtualTexture();
@@ -651,8 +631,8 @@ private:
 	 */
 	FPrimitiveSceneInfoData* SceneData;
 
-	/** These flags carry information about which runtime virtual textures are bound to this primitive. */
-	FPrimitiveVirtualTextureFlags RuntimeVirtualTextureFlags;
+	/** Packed LOD info used for selecting LOD when rendering to a runtime virtual texture. */
+	FPrimitiveRuntimeVirtualTextureLodInfo RuntimeVirtualTextureLodInfo;
 
 	/** If this is TRUE, this primitive's uniform buffer needs to be updated before it can be rendered. */
 	bool bNeedsUniformBufferUpdate : 1;
@@ -661,7 +641,7 @@ private:
 	bool bIndirectLightingCacheBufferDirty : 1;
 
 	/** If this is TRUE, this primitive has registered with the virtual texture system for a callback on virtual texture changes. */
-	bool bRegisteredVirtualTextureProducerCallback : 1;
+	bool bRegisteredLightmapVirtualTextureProducerCallback : 1;
 
 	/** True if the primitive registered with velocity data and needs to remove itself when being removed from the scene. */
 	bool bRegisteredWithVelocityData : 1;
@@ -678,8 +658,11 @@ private:
 	/** True if the primitive is queued to have static meshes built. */
 	bool bPendingAddStaticMeshes : 1;
 
-	/** True if the primitive is queued to have its virtual texture flushed. */
-	bool bPendingFlushVirtualTexture : 1;
+	/** True if the primitive is queued for deletion. */
+	bool bPendingDelete : 1 = false;
+
+	/** True if the primitive is queued to have its runtime virtual texture flushed. */
+	bool bPendingFlushRuntimeVirtualTexture : 1;
 
 public:
 	/** Whether the primitive is newly registered or moved and CachedReflectionCaptureProxy needs to be updated on the next render. */
@@ -691,26 +674,34 @@ public:
 	/** Set to true for the primitive to be rendered into the real-time sky light reflection capture. */
 	bool bVisibleInRealTimeSkyCapture : 1;
 
+	/** True if the primitive can write to runtime virtual texture. */
+	bool bWritesRuntimeVirtualTexture : 1;
+
 #if RHI_RAYTRACING
 	bool bDrawInGame : 1;
 	bool bRayTracingFarField : 1;
+	bool bCastHiddenShadow : 1;
+	bool bAffectIndirectLightingWhileHidden : 1;
 	bool bIsVisibleInSceneCaptures : 1;
 	bool bIsVisibleInSceneCapturesOnly : 1;
 	bool bIsRayTracingRelevant : 1;
 	bool bIsRayTracingStaticRelevant : 1;
 	bool bIsVisibleInRayTracing : 1;
+	bool bUsesLightingChannels : 1;
 	bool bCachedRaytracingDataDirty : 1;
 	bool bCachedRayTracingInstanceMaskAndFlagsDirty : 1;
 	bool bCachedRayTracingInstanceAnySegmentsDecal : 1;
 	bool bCachedRayTracingInstanceAllSegmentsDecal : 1;
+	bool bCachedRayTracingInstanceAllSegmentsTranslucent : 1;
 	Nanite::CoarseMeshStreamingHandle CoarseMeshStreamingHandle;
-	RayTracing::GeometryGroupHandle RayTracingGeometryGroupHandle;
+	RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle;
 
 	struct FRayTracingLODData
 	{
 		FRayTracingCachedMeshCommandFlags CachedMeshCommandFlags;
 		TArray<int32, TInlineAllocator<2>> CachedMeshCommandIndices;
 		FRayTracingSBTAllocation* SBTAllocation = nullptr;
+		int32 SBTAllocationSegmentCount = -1; // cache SBTAllocation->GetSegmentCount() to avoid cache misses in GatherRelevantStaticPrimitives(...)
 	};
 
 	uint32 GetRayTracingLODDataNum() const
@@ -738,7 +729,8 @@ public:
 
 private:
 
-	TArray<FRayTracingLODData> RayTracingLODData;
+	// for cached static instances (hot path), we only cache data for one LOD, so inline allocator avoids cache misses.
+	TArray<FRayTracingLODData, TInlineAllocator<1>> RayTracingLODData;
 
 	// Allocate the RayTracing SBT ranges for all the setup LODs
 	void AllocateRayTracingSBT();
@@ -784,9 +776,6 @@ private:
 	/** Creates cached mesh draw commands for all meshes. */
 	static void CacheMeshDrawCommands(FScene* Scene, TArrayView<FPrimitiveSceneInfo*> SceneInfos);
 
-	/** Updates virtual texture state on the scene primitives. */
-	static void UpdateVirtualTextures(FScene* Scene, TArrayView<FPrimitiveSceneInfo*> SceneInfos);
-
 	/** Removes cached mesh draw commands for all meshes. */
 	void RemoveCachedMeshDrawCommands();
 
@@ -814,7 +803,6 @@ private:
 	void UpdateCachedRayTracingInstanceWorldBounds(const FMatrix& NewPrimitiveLocalToWorld) {};
 
 	/** Updates cached ray tracing instances. Utility closely mirrors CacheRayTracingPrimitives(..) */
-	static void UpdateCachedRayTracingInstances(FScene* Scene, const TArrayView<FPrimitiveSceneInfo*>& SceneInfos);
 	static void UpdateCachedRayTracingInstance(FPrimitiveSceneInfo* SceneInfo, const FRayTracingInstance& RayTracingInstance, const ERayTracingPrimitiveFlags Flags);
 #endif
 
@@ -858,3 +846,6 @@ struct FPrimitiveOctreeSemantics
 	static void SetOctreeNodeIndex(const FPrimitiveSceneInfoCompact& Element, FOctreeElementId2 Id);
 };
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MeshPassProcessor.h"
+#endif

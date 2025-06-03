@@ -77,7 +77,7 @@ public:
 	 */
 	void SetAsGMalloc();
 
-	bool IsActive() const;
+	static bool IsActive();
 
 	// FMalloc interface.
 	virtual void* Malloc( SIZE_T Size, uint32 Alignment ) override;
@@ -108,7 +108,8 @@ public:
 
 protected:
 	/** Whether it is safe to call crash malloc's methods. */
-	bool IsOnCrashedThread() const;
+	bool CheckThreadForAllocation() const;
+	bool CheckThreadForFree() const;
 
 	bool IsPtrInLargePool(void* Ptr) const;
 	bool IsPtrInSmallPool(void* Ptr) const;
@@ -178,7 +179,7 @@ struct FGenericStackBasedMallocCrash : public FMalloc
 
 	void SetAsGMalloc();
 
-	bool IsActive() const;
+	static bool IsActive();
 
 	virtual void* Malloc(SIZE_T Size, uint32 Alignment) override;
 

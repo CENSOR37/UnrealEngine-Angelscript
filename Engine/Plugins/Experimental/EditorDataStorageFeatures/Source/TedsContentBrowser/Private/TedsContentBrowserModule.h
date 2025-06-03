@@ -2,23 +2,41 @@
 
 #pragma once
 
+#include "ContentSources/IContentSource.h"
 #include "Elements/Common/TypedElementHandles.h"
 #include "Experimental/ContentBrowserViewExtender.h"
 #include "Modules/ModuleInterface.h"
 #include "Templates/SharedPointer.h"
 
-class IEditorDataStorageProvider;
-
 namespace UE::Editor::DataStorage
 {
 	class FQueryStackNode_RowView;
-	class STedsTableViewer;
+	class ITableViewer;
+	class ICoreProvider;
+
+	namespace QueryStack
+	{
+		class FRowViewNode;
+	}
 }
 
 class FAssetViewItem;
 
 namespace UE::Editor::ContentBrowser
 {
+
+	// A test content source that currently displays the query used by the Outliner
+	class FTestContentSource : public IContentSource
+	{
+	public:
+		virtual ~FTestContentSource() override = default;
+
+		virtual FName GetName() override;
+		virtual FText GetDisplayName() override;
+		virtual FSlateIcon GetIcon() override;
+		virtual void GetAssetViewInitParams(FTableViewerInitParams& OutInitParams) override;
+	};
+	
 	// A custom view for the content browser that uses the TEDS asset registry integration to display rows with widgets using TEDS UI
 	class FTedsContentBrowserViewExtender : public IContentBrowserViewExtender
 	{
@@ -43,7 +61,6 @@ namespace UE::Editor::ContentBrowser
 		virtual void OnItemListChanged(TArray<TSharedPtr<FAssetViewItem>>* InItemsSource) override;
 		// ~IContentBrowserViewExtender interface
 
-
 		// Refresh the rows in the current view by syncing the the items source
 		void RefreshRows(TArray<TSharedPtr<FAssetViewItem>>* InItemsSource);
 
@@ -55,16 +72,80 @@ namespace UE::Editor::ContentBrowser
 
 		DataStorage::RowHandle GetRowFromAssetViewItem(const TSharedPtr<FAssetViewItem>& Item);
 
+	protected:
+		// Update the table viewer used by the integration to use a list view
+		void CreateListView();
+
+		// Update the table viewer used by the integration to use a tile view
+		void CreateTileView();
+
+		// Bind the table viewer's columns to CB delegates
+		void BindViewColumns();
+
 	private:
+		/** Get the name area total height */
+		float GetTileViewTypeNameHeight() const;
+
+		/** Get the thumbnail size value */
+		float GetThumbnailSizeValue() const;
+
+		/** Get the thumbnail size */
+		EThumbnailSize GetThumbnailSize() const;
+
+		/** Get the tile item width */
+		float GetTileViewItemWidth() const;
+
+		/** Get the tile item height */
+		float GetTileViewItemHeight() const;
+
+		/** Get the list item height */
+		float GetListViewItemHeight() const;
+
+		/** Get the list item padding */
+		FMargin GetListViewItemPadding() const;
+
+		/** Update the thumbnail size of the Tile/Column view and broadcast the event */
+		void UpdateThumbnailSize() const;
+
+		/** Update the size value of the Tile/Column view and broadcast the event */
+		void UpdateSizeValue() const;
+
+		/** Update the EditMode value of the Tile view and broadcast the event */
+		void UpdateEditMode() const;
+
+	private:
+		/** Custom view type */
+		ETableViewMode::Type CustomViewType = ETableViewMode::List;
+
+		/** The current Thumbnail size */
+		EThumbnailSize CurrentThumbnailSize = EThumbnailSize::Medium;
+
+		/** The current Thumbnail size value */
+		float ThumbnailSizeValue = 80.f;
+
+		/** Whether the thumbnail edit mode is enabled */
+		bool IsThumbnailEditMode = false;
+
+		/** Name area total height */
+		static constexpr float TedsTileViewTypeNameHeight = 67.f;
+
+		/** Vertical padding for the TileViewItem */
+		static constexpr int32 TedsTileViewHeightPadding = 9;
+
+		/** Horizontal padding for the TileViewItem */
+		static constexpr int32 TedsTileViewWidthPadding = 8;
+
+		/** Vertical padding for the ListViewItem */
+		static constexpr int32 TedsListViewHeightPadding = 2;
 
 		// Ptr to the data storage interface
-		IEditorDataStorageProvider* DataStorage;
+		DataStorage::ICoreProvider* DataStorage;
 		
 		// The actual table viewer widget
-		TSharedPtr<DataStorage::STedsTableViewer> TableViewer;
+		TSharedPtr<DataStorage::ITableViewer> TableViewer;
 		
 		// Query stack used by the table viewer
-		TSharedPtr<DataStorage::FQueryStackNode_RowView> RowQueryStack;
+		TSharedPtr<DataStorage::QueryStack::FRowViewNode> RowQueryStack;
 
 		// The row handles of the items currently in the list
 		TArray<DataStorage::RowHandle> Rows;
@@ -90,6 +171,9 @@ namespace UE::Editor::ContentBrowser
 		FTedsContentBrowserModule() = default;
 		
 		static TSharedPtr<IContentBrowserViewExtender> CreateContentBrowserViewExtender();
+
+		void RegisterTestContentSource();
+		void UnregisterTestContentSource();
 
 		// IModuleInterface interface
 		virtual void StartupModule() override;

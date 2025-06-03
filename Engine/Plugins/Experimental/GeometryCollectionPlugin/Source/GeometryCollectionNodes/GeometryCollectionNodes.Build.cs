@@ -19,6 +19,7 @@ namespace UnrealBuildTool.Rules
 					"DataflowNodes",
 					"GeometryCollectionEngine",
 					"GeometryCore",
+					"GeometryDataflowNodes",
 					"Voronoi",
 					"GeometryFramework",
 					"MeshDescription",
@@ -33,9 +34,20 @@ namespace UnrealBuildTool.Rules
 				{
 					"DynamicMesh",
 					"MeshConversion",
+					"MeshConversionEngineTypes",
 					"FractureEngine"
 				}
 			);
+
+			if (Target.bCompileAgainstEditor)
+			{
+				PrivateDependencyModuleNames.AddRange(
+					new string[]
+					{
+					"DataflowEditor",
+					}
+					);
+			}
 		}
 	}
 }

@@ -7,6 +7,7 @@
 #include "Particles/ParticleSystem.h"
 #include "Particles/ParticleModule.h"
 #include "ParticleEmitterInstances.h"
+#include "ParticleEmitterInstanceOwner.h"
 #include "Particles/ParticleSystemComponent.h"
 #include "Distributions/DistributionFloatConstant.h"
 #include "Distributions/DistributionVectorConstant.h"
@@ -94,13 +95,13 @@ void UParticleModuleTypeDataBeam2::PostInitProperties()
 	}
 }
 
-void UParticleModuleTypeDataBeam2::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleTypeDataBeam2::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	// Make sure that the owner is a beam emitter instance.
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
 	check(Owner->bIsBeam);
-
-	UParticleSystemComponent* Component = Owner->Component;
 
 	// Setup the particle data points with the SPAWN_INIT macro
 	SPAWN_INIT;
@@ -127,8 +128,8 @@ void UParticleModuleTypeDataBeam2::Spawn(FParticleEmitterInstance* Owner, int32 
 	// If there is no Source module, use the emitter position as the source point
 	if (BeamInst->BeamModule_Source == NULL)
 	{
-		BeamData->SourcePoint	= Component->GetComponentLocation();
-		BeamData->SourceTangent = Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+		BeamData->SourcePoint	= Owner->Component.GetComponentTransform().GetLocation();
+		BeamData->SourceTangent = Context.GetTransform().GetScaledAxis( EAxis::X );
 		BeamData->SourceStrength = 1.0f;
 	}
 
@@ -136,9 +137,9 @@ void UParticleModuleTypeDataBeam2::Spawn(FParticleEmitterInstance* Owner, int32 
 	if ((BeamInst->BeamModule_Target == NULL) && (BeamInst->BeamMethod == PEB2M_Distance))
 	{
 		// Set the particle target based on the distance
-		double	TotalDistance	= Distance.GetValue(Particle.RelativeTime, Component);
+		double	TotalDistance	= Distance.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 		// Always use the X-axis of the component as the direction
-		FVector	Direction		= Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+		FVector	Direction		= Context.GetTransform().GetScaledAxis( EAxis::X );
 		Direction.Normalize();
 		// Calculate the final target point
 		BeamData->TargetPoint	= BeamData->SourcePoint + Direction * TotalDistance;
@@ -196,15 +197,15 @@ void UParticleModuleTypeDataBeam2::Spawn(FParticleEmitterInstance* Owner, int32 
 		for (int32 TaperIndex = 0; TaperIndex < TaperCount; TaperIndex++)
 		{
 			CurrStep	= TaperIndex * Increment;
-			TaperValues[TaperIndex] = TaperFactor.GetValue(CurrStep, Component) * TaperScale.GetValue(CurrStep, Component);
+			TaperValues[TaperIndex] = TaperFactor.GetValue(CurrStep, Context.GetDistributionData()) * TaperScale.GetValue(CurrStep, Context.GetDistributionData());
 		}
 	}
 }
 
 
-void UParticleModuleTypeDataBeam2::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleTypeDataBeam2::Update(const FUpdateContext& Context)
 {
-	UParticleSystemComponent*		Component	= Owner->Component;
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
 	check(Owner->bIsBeam);
 	UParticleModuleBeamNoise*		BeamNoise	= BeamInst->BeamModule_Noise;
@@ -246,16 +247,16 @@ void UParticleModuleTypeDataBeam2::Update(FParticleEmitterInstance* Owner, int32
 		// If there is no Source module, use the emitter location
 		if (BeamInst->BeamModule_Source == NULL)
 		{
-			BeamData->SourcePoint	= Component->GetComponentLocation();
-			BeamData->SourceTangent = Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+			BeamData->SourcePoint	= Owner->Component.GetComponentTransform().GetLocation();
+			BeamData->SourceTangent = Context.GetTransform().GetScaledAxis( EAxis::X );
 		}
 
 		// If the method is set for distance, or there is no target, determine the target point
 		if ((BeamInst->BeamModule_Target == NULL) && (BeamInst->BeamMethod == PEB2M_Distance))
 		{
 			// Set the particle target based on the distance
-			double	TotalDistance	= Distance.GetValue(Particle.RelativeTime, Component);
-			FVector	Direction		= Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+			double	TotalDistance	= Distance.GetValue(Particle.RelativeTime, Context.GetDistributionData());
+			FVector	Direction		= Context.GetTransform().GetScaledAxis( EAxis::X );
 			Direction.Normalize();
 			BeamData->TargetPoint	= BeamData->SourcePoint + Direction * TotalDistance;
 			BeamData->TargetTangent = -Direction;
@@ -300,7 +301,7 @@ void UParticleModuleTypeDataBeam2::Update(FParticleEmitterInstance* Owner, int32
 				FVector Direction	= BeamData->TargetPoint - Particle.Location;
 				Direction.Normalize();
 				// Setup the offset and the current distance travelled
-				const FVector BeamOffset		= Direction * Speed * DeltaTime;
+				const FVector BeamOffset		= Direction * Speed * Context.DeltaTime;
 				FVector	Sum			= Particle.Location + BeamOffset;
 				if ((FMath::Abs(Sum.X - BeamData->TargetPoint.X) < LockRadius) && 
 					(FMath::Abs(Sum.Y - BeamData->TargetPoint.Y) < LockRadius) &&
@@ -498,7 +499,7 @@ void UParticleModuleTypeDataBeam2::Update(FParticleEmitterInstance* Owner, int32
 #endif	//#if defined(_BEAM2_TYPEDATA_NORMAL_TANGENTS_)
 			if (SourceTangent.IsNearlyZero())
 			{
-				SourceTangent	= Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+				SourceTangent	= Context.GetTransform().GetScaledAxis( EAxis::X );
 			}
 			SourceTangent	*= BeamData->SourceStrength;
 
@@ -509,7 +510,7 @@ void UParticleModuleTypeDataBeam2::Update(FParticleEmitterInstance* Owner, int32
 #endif	//#if defined(_BEAM2_TYPEDATA_NORMAL_TANGENTS_)
 			if (TargetTangent.IsNearlyZero())
 			{
-				TargetTangent	= Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+				TargetTangent	= Context.GetTransform().GetScaledAxis( EAxis::X );
 			}
 			TargetTangent	*= BeamData->TargetStrength;
 
@@ -686,13 +687,13 @@ void UParticleModuleTypeDataBeam2::PostEditChangeProperty(FPropertyChangedEvent&
 }
 #endif // WITH_EDITOR
 
-FParticleEmitterInstance* UParticleModuleTypeDataBeam2::CreateInstance(UParticleEmitter* InEmitterParent, UParticleSystemComponent* InComponent)
+FParticleEmitterInstance* UParticleModuleTypeDataBeam2::CreateInstance(UParticleEmitter* InEmitterParent, IParticleEmitterInstanceOwner& InComponent)
 {
 	SetToSensibleDefaults(InEmitterParent);
-	FParticleEmitterInstance* Instance = new FParticleBeam2EmitterInstance();
+	FParticleEmitterInstance* Instance = new FParticleBeam2EmitterInstance(InComponent);
 	check(Instance);
 
-	Instance->InitParameters(InEmitterParent, InComponent);
+	Instance->InitParameters(InEmitterParent);
 
 	return Instance;
 }
@@ -1079,8 +1080,10 @@ void UParticleModuleBeamModifier::PostInitProperties()
 	}
 }
 
-void UParticleModuleBeamModifier::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleBeamModifier::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	// Make sure that the owner is a beam emitter instance.
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
 	if (BeamInst == NULL)
@@ -1097,6 +1100,7 @@ void UParticleModuleBeamModifier::Spawn(FParticleEmitterInstance* Owner, int32 O
 		FBeamParticleModifierPayloadData* TargetModifierPayload = NULL;
 
 		// Get the pointers to the data, but save the module offset that is passed in.
+		int32 Offset = Context.Offset;
 		GetDataPointers(Owner, (const uint8*)&Particle, Offset, BeamDataPayload, SourceModifierPayload, TargetModifierPayload);
 
 		FBeamParticleModifierPayloadData* ModifierPayload = (ModifierType == PEB2MT_Source) ? 
@@ -1108,7 +1112,7 @@ void UParticleModuleBeamModifier::Spawn(FParticleEmitterInstance* Owner, int32 O
 			ModifierPayload->bModifyPosition = PositionOptions.bModify;
 			if (PositionOptions.bModify == true)
 			{
-				ModifierPayload->Position = Position.GetValue(Owner->EmitterTime, Owner->Component);
+				ModifierPayload->Position = Position.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 				ModifierPayload->bScalePosition = PositionOptions.bScale;
 			}
 
@@ -1116,7 +1120,7 @@ void UParticleModuleBeamModifier::Spawn(FParticleEmitterInstance* Owner, int32 O
 			ModifierPayload->bModifyTangent = TangentOptions.bModify;
 			if (TangentOptions.bModify == true)
 			{
-				ModifierPayload->Tangent = Tangent.GetValue(Owner->EmitterTime, Owner->Component);
+				ModifierPayload->Tangent = Tangent.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 				ModifierPayload->bScaleTangent = TangentOptions.bScale;
 			}
 
@@ -1124,15 +1128,17 @@ void UParticleModuleBeamModifier::Spawn(FParticleEmitterInstance* Owner, int32 O
 			ModifierPayload->bModifyStrength = StrengthOptions.bModify;
 			if (StrengthOptions.bModify == true)
 			{
-				ModifierPayload->Strength = Strength.GetValue(Owner->EmitterTime, Owner->Component);
+				ModifierPayload->Strength = Strength.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 				ModifierPayload->bScaleStrength = StrengthOptions.bScale;
 			}
 		}
 	}
 }
 
-void UParticleModuleBeamModifier::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleBeamModifier::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	// Make sure that the owner is a beam emitter instance.
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
 	if (BeamInst == NULL || !Owner->bIsBeam)
@@ -1158,7 +1164,7 @@ void UParticleModuleBeamModifier::Update(FParticleEmitterInstance* Owner, int32 
 			ModifierPayload->bModifyPosition = PositionOptions.bModify;
 			if ((PositionOptions.bModify == true) && (PositionOptions.bLock == false))
 			{
-				ModifierPayload->Position = Position.GetValue(Owner->EmitterTime, Owner->Component);
+				ModifierPayload->Position = Position.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 				ModifierPayload->bScalePosition = PositionOptions.bScale;
 			}
 
@@ -1166,7 +1172,7 @@ void UParticleModuleBeamModifier::Update(FParticleEmitterInstance* Owner, int32 
 			ModifierPayload->bModifyTangent = TangentOptions.bModify;
 			if ((TangentOptions.bModify == true) && (TangentOptions.bLock == false))
 			{
-				ModifierPayload->Tangent = Tangent.GetValue(Owner->EmitterTime, Owner->Component);
+				ModifierPayload->Tangent = Tangent.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 				ModifierPayload->bScaleTangent = TangentOptions.bScale;
 			}
 
@@ -1174,7 +1180,7 @@ void UParticleModuleBeamModifier::Update(FParticleEmitterInstance* Owner, int32 
 			ModifierPayload->bModifyStrength = StrengthOptions.bModify;
 			if ((StrengthOptions.bModify == true) && (StrengthOptions.bLock == false))
 			{
-				ModifierPayload->Strength = Strength.GetValue(Owner->EmitterTime, Owner->Component);
+				ModifierPayload->Strength = Strength.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 				ModifierPayload->bScaleStrength = StrengthOptions.bScale;
 			}
 		}
@@ -1363,13 +1369,15 @@ void UParticleModuleBeamNoise::PostInitProperties()
 	}
 }
 
-void UParticleModuleBeamNoise::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleBeamNoise::Spawn(const FSpawnContext& Context)
 {
 	if (bLowFreq_Enabled == false)
 	{
 		// Noise is present but disabled...
 		return;
 	}
+
+	FParticleEmitterInstance* Owner = &Context.Owner;
 
 	// Make sure that the owner is a beam emitter instance.
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
@@ -1378,10 +1386,9 @@ void UParticleModuleBeamNoise::Spawn(FParticleEmitterInstance* Owner, int32 Offs
 		return;
 	}
 
-	UParticleSystemComponent*		Component	= Owner->Component;
 	UParticleModuleTypeDataBeam2*	BeamTD		= BeamInst->BeamTypeData;
 
-	FRandomStream& RandomStream = GetRandomStream(Owner);
+	FRandomStream& RandomStream = GetRandomStream(Context);
 
 	SPAWN_INIT;
 
@@ -1443,22 +1450,24 @@ void UParticleModuleBeamNoise::Spawn(FParticleEmitterInstance* Owner, int32 Offs
 		{
 			Extreme = 0;
 		}
-		TargetNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Owner->Component, Extreme);
+		TargetNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Context.GetDistributionData(), Extreme);
 		if (bSmooth)
 		{
 			Extreme = -Extreme;
-			NextNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Owner->Component, Extreme);
+			NextNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Context.GetDistributionData(), Extreme);
 		}
 	}
 }
 
-void UParticleModuleBeamNoise::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleBeamNoise::Update(const FUpdateContext& Context)
 {
 	if (bLowFreq_Enabled == false)
 	{
 		// Noise is present but disabled...
 		return;
 	}
+
+	FParticleEmitterInstance* Owner = &Context.Owner;
 
 	// Make sure that the owner is a beam emitter instance and there is noise.
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
@@ -1467,7 +1476,6 @@ void UParticleModuleBeamNoise::Update(FParticleEmitterInstance* Owner, int32 Off
 		return;
 	}
 
-	UParticleSystemComponent*		Component	= Owner->Component;
 	UParticleModuleTypeDataBeam2*	BeamTD		= BeamInst->BeamTypeData;
 
 	bool bLocalOscillate = false;
@@ -1527,32 +1535,32 @@ void UParticleModuleBeamNoise::Update(FParticleEmitterInstance* Owner, int32 Off
 					//@todo. Add support for moving noise points!
 					// Check the times...
 					check(NoiseRate);
-					*NoiseRate += DeltaTime;
+					*NoiseRate += Context.DeltaTime;
 					if (*NoiseRate > NoiseLockTime)
 					{
 						if (bSmooth)
 						{
 							for (int32 ii = 0; ii < (Freq + 1); ii++)
 							{
-								NextNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Owner->Component, Extreme);
+								NextNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Context.GetDistributionData(), Extreme);
 							}
 						}
 						else
 						{
 							for (int32 ii = 0; ii < (Freq + 1); ii++)
 							{
-								TargetNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Owner->Component, Extreme);
+								TargetNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Context.GetDistributionData(), Extreme);
 							}
 						}
 						*NoiseRate	= 0.0f;
 					}
-					*NoiseDelta	= DeltaTime;
+					*NoiseDelta	= Context.DeltaTime;
 				}
 				else
 				{
 					for (int32 ii = 0; ii < (Freq + 1); ii++)
 					{
-						TargetNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Owner->Component, Extreme);
+						TargetNoisePoints[ii] = NoiseRange.GetValue(StepSize * ii, Context.GetDistributionData(), Extreme);
 					}
 				}
 			}
@@ -1683,15 +1691,16 @@ void UParticleModuleBeamSource::PostInitProperties()
 	}
 }
 
-void UParticleModuleBeamSource::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleBeamSource::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	// Make sure that the owner is a beam emitter instance.
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
 	if (!BeamInst || !Owner->bIsBeam)
 	{
 		return;
 	}
-	UParticleSystemComponent*		Component	= Owner->Component;
 	UParticleModuleTypeDataBeam2*	BeamTD		= BeamInst->BeamTypeData;
 
 	SPAWN_INIT;
@@ -1714,7 +1723,8 @@ void UParticleModuleBeamSource::Spawn(FParticleEmitterInstance* Owner, int32 Off
 		TaperValues, NoiseDistanceScale, SourceModifier, TargetModifier);
 
 	// Resolve the source data
-	ResolveSourceData(BeamInst, BeamData, (uint8*)ParticleBase, Offset, BeamInst->ActiveParticles, true, SourceModifier);
+	int32 Offset = Context.Offset;
+	ResolveSourceData(Context, BeamInst, BeamData, (uint8*)ParticleBase, Offset, BeamInst->ActiveParticles, true, SourceModifier);
 
 	// Set the location and clear the initial data flags
 	Particle.Location					= BeamData->SourcePoint - BeamInst->PositionOffsetThisTick;
@@ -1725,7 +1735,7 @@ void UParticleModuleBeamSource::Spawn(FParticleEmitterInstance* Owner, int32 Off
 	BeamData->TriangleCount				= 0;
 }
 
-void UParticleModuleBeamSource::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleBeamSource::Update(const FUpdateContext& Context)
 {
 	// If the source is locked, don't perform any update
 	if (bLockSource && bLockSourceTangent && bLockSourceStength)
@@ -1733,13 +1743,14 @@ void UParticleModuleBeamSource::Update(FParticleEmitterInstance* Owner, int32 Of
 		return;
 	}
 
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	// Make sure that the owner is a beam emitter instance.
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
 	if (!BeamInst || !Owner->bIsBeam)
 	{
 		return;
 	}
-	UParticleSystemComponent*		Component	= Owner->Component;
 	UParticleModuleTypeDataBeam2*	BeamTD		= BeamInst->BeamTypeData;
 
 	BEGIN_UPDATE_LOOP;
@@ -1762,7 +1773,7 @@ void UParticleModuleBeamSource::Update(FParticleEmitterInstance* Owner, int32 Of
 			NoiseDistanceScale, SourceModifier, TargetModifier);
 
 		// Resolve the source data
-		ResolveSourceData(BeamInst, BeamData, ParticleBase, Offset, i, false, SourceModifier);
+		ResolveSourceData(Context, BeamInst, BeamData, ParticleBase, Offset, i, false, SourceModifier);
 	}
 	END_UPDATE_LOOP;
 }
@@ -1860,7 +1871,7 @@ void UParticleModuleBeamSource::GetDataPointers(FParticleEmitterInstance* Owner,
 	}
 }
 
-bool UParticleModuleBeamSource::ResolveSourceData(FParticleBeam2EmitterInstance* BeamInst, 
+bool UParticleModuleBeamSource::ResolveSourceData(const FContext& Context, FParticleBeam2EmitterInstance* BeamInst, 
 	FBeam2TypeDataPayload* BeamData, const uint8* ParticleBase, int32& Offset, int32	ParticleIndex,
 	bool bSpawning, FBeamParticleModifierPayloadData* ModifierData)
 {
@@ -1896,7 +1907,7 @@ bool UParticleModuleBeamSource::ResolveSourceData(FParticleBeam2EmitterInstance*
 			break;
 		case PEB2STM_Emitter:
 			// The position of the owner component is the source
-			BeamData->SourcePoint	= BeamInst->Component->GetComponentLocation();
+			BeamData->SourcePoint	= BeamInst->Component.GetComponentTransform().GetLocation();
 			bSetSource				= true;
 			break;
 		case PEB2STM_Particle:
@@ -1962,15 +1973,15 @@ bool UParticleModuleBeamSource::ResolveSourceData(FParticleBeam2EmitterInstance*
 
 						// Grab the particle
 
-						UParticleSystemComponent* Comp = BeamInst->SourceEmitter->Component;
+						IParticleEmitterInstanceOwner& Comp = BeamInst->SourceEmitter->Component;
 						FBaseParticle* SourceParticle = (SourceIndex >= 0) ? BeamInst->SourceEmitter->GetParticleDirect(SourceIndex) : nullptr;
 						if (SourceParticle != nullptr)
 						{
 							const FVector WorldOrigin = BeamInst->SourceEmitter->SimulationToWorld.GetOrigin();
 
-							if (!ensureMsgf(!SourceParticle->Location.ContainsNaN(), TEXT("NaN in SourceParticle Location. Template: %s, Component: %s"), Comp ? *GetNameSafe(Comp->Template) : TEXT("UNKNOWN"), *GetPathNameSafe(Comp)) ||
-								!ensureMsgf(!SourceParticle->OldLocation.ContainsNaN(), TEXT("NaN in SourceParticle OldLocation. Template: %s, Component: %s"), Comp ? *GetNameSafe(Comp->Template) : TEXT("UNKNOWN"), *GetPathNameSafe(Comp)) ||
-								!ensureMsgf(!WorldOrigin.ContainsNaN(), TEXT("NaN in WorldOrigin. Template: %s, Component: %s"), Comp ? *GetNameSafe(Comp->Template) : TEXT("UNKNOWN"), *GetPathNameSafe(Comp))
+							if (!ensureMsgf(!SourceParticle->Location.ContainsNaN(), TEXT("NaN in SourceParticle Location. Template: %s, Component: %s"), *GetNameSafe(Comp.GetTemplate()), *Comp.GetPathName()) ||
+								!ensureMsgf(!SourceParticle->OldLocation.ContainsNaN(), TEXT("NaN in SourceParticle OldLocation. Template: %s, Component: %s"), *GetNameSafe(Comp.GetTemplate()), *Comp.GetPathName()) ||
+								!ensureMsgf(!WorldOrigin.ContainsNaN(), TEXT("NaN in WorldOrigin. Template: %s, Component: %s"), *GetNameSafe(Comp.GetTemplate()), *Comp.GetPathName())
 								)
 							{
 								// Contains NaN!
@@ -1985,7 +1996,7 @@ bool UParticleModuleBeamSource::ResolveSourceData(FParticleBeam2EmitterInstance*
 						else
 						{
 							// Fall back to the emitter location??
-							BeamData->SourcePoint = Comp->GetComponentLocation();
+							BeamData->SourcePoint = Comp.GetComponentTransform().GetLocation();
 							bSetSource = true;
 
 							//@todo. How to handle this... can potentially cause a jump from the emitter to the
@@ -2017,15 +2028,15 @@ bool UParticleModuleBeamSource::ResolveSourceData(FParticleBeam2EmitterInstance*
 			if (bSourceAbsolute)
 			{
 				// Use the value as a world space position
-				BeamData->SourcePoint	= Source.GetValue(BeamInst->EmitterTime, BeamInst->Component);
+				BeamData->SourcePoint	= Source.GetValue(BeamInst->EmitterTime, Context.GetDistributionData());
 				// Take into account current world origin offset
-				BeamData->SourcePoint  -= (FVector)BeamInst->Component->GetWorld()->OriginLocation;
+				BeamData->SourcePoint  -= (FVector)BeamInst->Component.GetWorldOriginLocation();
 			}
 			else
 			{
 				// Use the value as a local space position.
-				BeamData->SourcePoint	= BeamInst->Component->GetComponentTransform().TransformPosition(
-					Source.GetValue(BeamInst->EmitterTime, BeamInst->Component));
+				BeamData->SourcePoint	= Context.GetTransform().TransformPosition(
+					Source.GetValue(BeamInst->EmitterTime, Context.GetDistributionData()));
 			}
 		}
 	}
@@ -2038,7 +2049,7 @@ bool UParticleModuleBeamSource::ResolveSourceData(FParticleBeam2EmitterInstance*
 		{
 		case PEB2STTM_Direct:
 			// Use the emitter direction as the tangent
-			BeamData->SourceTangent	= BeamInst->Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+			BeamData->SourceTangent	= Context.GetTransform().GetScaledAxis( EAxis::X );
 			bSetSourceTangent		= true;
 			break;
 		case PEB2STTM_UserSet:
@@ -2059,12 +2070,12 @@ bool UParticleModuleBeamSource::ResolveSourceData(FParticleBeam2EmitterInstance*
 			break;
 		case PEB2STTM_Distribution:
 			// Use the tangent contained in the distribution
-			BeamData->SourceTangent	= SourceTangent.GetValue(Particle.RelativeTime, BeamInst->Component);
+			BeamData->SourceTangent	= SourceTangent.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 			bSetSourceTangent		= true;
 			break;
 		case PEB2STTM_Emitter:
 			// Use the emitter direction as the tangent
-			BeamData->SourceTangent	= BeamInst->Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+			BeamData->SourceTangent	= Context.GetTransform().GetScaledAxis( EAxis::X );
 			bSetSourceTangent		= true;
 			break;
 		}
@@ -2073,11 +2084,11 @@ bool UParticleModuleBeamSource::ResolveSourceData(FParticleBeam2EmitterInstance*
 		{
 			// By default, use the distribution. This will allow artists an easier setup phase...
 //			BeamData->SourceTangent	= BeamInst->Component->LocalToWorld.GetScaledAxis( EAxis::X );
-			BeamData->SourceTangent	= SourceTangent.GetValue(Particle.RelativeTime, BeamInst->Component);
+			BeamData->SourceTangent	= SourceTangent.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 			if (bSourceAbsolute == false)
 			{
 				// If not tagged as absolute, transform it to world space
-				BeamData->SourceTangent	= BeamInst->Component->GetComponentTransform().TransformVector(BeamData->SourceTangent);
+				BeamData->SourceTangent	= Context.GetTransform().TransformVector(BeamData->SourceTangent);
 			}
 		}
 	}
@@ -2105,7 +2116,7 @@ bool UParticleModuleBeamSource::ResolveSourceData(FParticleBeam2EmitterInstance*
 
 		if (!bSetSourceStrength)
 		{
-			BeamData->SourceStrength	= SourceStrength.GetValue(Particle.RelativeTime, BeamInst->Component);
+			BeamData->SourceStrength	= SourceStrength.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 		}
 	}
 
@@ -2172,14 +2183,15 @@ void UParticleModuleBeamTarget::PostInitProperties()
 	}
 }
 
-void UParticleModuleBeamTarget::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleBeamTarget::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
 	if (!BeamInst || !Owner->bIsBeam)
 	{
 		return;
 	}
-	UParticleSystemComponent*		Component	= Owner->Component;
 	UParticleModuleTypeDataBeam2*	BeamTD		= BeamInst->BeamTypeData;
 
 	SPAWN_INIT;
@@ -2201,22 +2213,23 @@ void UParticleModuleBeamTarget::Spawn(FParticleEmitterInstance* Owner, int32 Off
 		TaperValues, NoiseDistanceScale, SourceModifier, TargetModifier);
 	CurrentOffset	= TempOffset;
 
-	ResolveTargetData(BeamInst, BeamData, (uint8*)ParticleBase, Offset, BeamInst->ActiveParticles, true, TargetModifier);
+	int32 Offset = Context.Offset;
+	ResolveTargetData(Context, BeamInst, BeamData, (uint8*)ParticleBase, Offset, BeamInst->ActiveParticles, true, TargetModifier);
 }
 
-void UParticleModuleBeamTarget::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleBeamTarget::Update(const FUpdateContext& Context)
 {
 	if (bLockTarget && bLockTargetTangent && bLockTargetStength)
 	{
 		return;
 	}
 
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	FParticleBeam2EmitterInstance*	BeamInst	= (FParticleBeam2EmitterInstance*)Owner;
 	if (!BeamInst || !Owner->bIsBeam)
 	{
 		return;
 	}
-	UParticleSystemComponent*		Component	= Owner->Component;
 	UParticleModuleTypeDataBeam2*	BeamTD		= BeamInst->BeamTypeData;
 
 	BEGIN_UPDATE_LOOP;
@@ -2237,7 +2250,7 @@ void UParticleModuleBeamTarget::Update(FParticleEmitterInstance* Owner, int32 Of
 			NoiseRate, NoiseDelta, TargetNoisePoints, NextNoisePoints, TaperValues,
 			NoiseDistanceScale, SourceModifier, TargetModifier);
 
-		ResolveTargetData(BeamInst, BeamData, ParticleBase, Offset, i, false, TargetModifier);
+		ResolveTargetData(Context, BeamInst, BeamData, ParticleBase, Offset, i, false, TargetModifier);
 	}
 	END_UPDATE_LOOP;
 }
@@ -2308,7 +2321,7 @@ void UParticleModuleBeamTarget::GetDataPointers(FParticleEmitterInstance* Owner,
 	}
 }
 						
-bool UParticleModuleBeamTarget::ResolveTargetData(FParticleBeam2EmitterInstance* BeamInst, 
+bool UParticleModuleBeamTarget::ResolveTargetData(const FContext& Context, FParticleBeam2EmitterInstance* BeamInst, 
 	FBeam2TypeDataPayload* BeamData, const uint8* ParticleBase, int32& CurrentOffset, int32	ParticleIndex, bool bSpawning, 
 	FBeamParticleModifierPayloadData* ModifierData)
 {
@@ -2327,12 +2340,12 @@ bool UParticleModuleBeamTarget::ResolveTargetData(FParticleBeam2EmitterInstance*
 		if (BeamInst->BeamTypeData->BeamMethod	== PEB2M_Distance)
 		{
 			// Set the particle target based on the distance
-			float	Distance		= BeamInst->BeamTypeData->Distance.GetValue(Particle.RelativeTime, BeamInst->Component);
+			float	Distance		= BeamInst->BeamTypeData->Distance.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 			if (FMath::Abs(Distance) < UE_KINDA_SMALL_NUMBER)
 			{
 				Distance	= 0.001f;
 			}
-			FVector	Direction		= BeamInst->Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+			FVector	Direction		= Context.GetTransform().GetScaledAxis( EAxis::X );
 			Direction.Normalize();
 			BeamData->TargetPoint	= BeamData->SourcePoint + Direction * Distance;
 			bSetTarget				= true;
@@ -2426,15 +2439,15 @@ bool UParticleModuleBeamTarget::ResolveTargetData(FParticleBeam2EmitterInstance*
 
 							// Grab the particle
 
-							UParticleSystemComponent* Comp = BeamInst->TargetEmitter->Component;
+							IParticleEmitterInstanceOwner& Comp = BeamInst->TargetEmitter->Component;
 							FBaseParticle* TargetParticle = (TargetIndex >= 0) ? BeamInst->TargetEmitter->GetParticleDirect(TargetIndex) : nullptr;
 							if (TargetParticle != nullptr)
 							{
 								const FVector WorldOrigin = BeamInst->TargetEmitter->SimulationToWorld.GetOrigin();
 
-								if (!ensureMsgf(!TargetParticle->Location.ContainsNaN(), TEXT("NaN in TargetParticle Location. Template: %s, Component: %s"), Comp ? *GetNameSafe(Comp->Template) : TEXT("UNKNOWN"), *GetPathNameSafe(Comp)) ||
-									!ensureMsgf(!TargetParticle->OldLocation.ContainsNaN(), TEXT("NaN in TargetParticle OldLocation. Template: %s, Component: %s"), Comp ? *GetNameSafe(Comp->Template) : TEXT("UNKNOWN"), *GetPathNameSafe(Comp)) ||
-									!ensureMsgf(!WorldOrigin.ContainsNaN(), TEXT("NaN in WorldOrigin. Template: %s, Component: %s"), Comp ? *GetNameSafe(Comp->Template) : TEXT("UNKNOWN"), *GetPathNameSafe(Comp))
+								if (!ensureMsgf(!TargetParticle->Location.ContainsNaN(), TEXT("NaN in TargetParticle Location. Template: %s, Component: %s"), *GetNameSafe(Comp.GetTemplate()), *Comp.GetPathName()) ||
+									!ensureMsgf(!TargetParticle->OldLocation.ContainsNaN(), TEXT("NaN in TargetParticle OldLocation. Template: %s, Component: %s"), *GetNameSafe(Comp.GetTemplate()), *Comp.GetPathName()) ||
+									!ensureMsgf(!WorldOrigin.ContainsNaN(), TEXT("NaN in WorldOrigin. Template: %s, Component: %s"), *GetNameSafe(Comp.GetTemplate()), *Comp.GetPathName())
 									)
 								{
 									// Contains NaN!
@@ -2448,7 +2461,7 @@ bool UParticleModuleBeamTarget::ResolveTargetData(FParticleBeam2EmitterInstance*
 							else
 							{
 								// Fall back to the emitter location??
-								LocalTargetPosition = BeamInst->TargetEmitter->Component->GetComponentLocation();
+								LocalTargetPosition = BeamInst->TargetEmitter->Component.GetComponentTransform().GetLocation();
 								//@todo. How to handle this... can potentially cause a jump from the emitter to the
 								// particle...
 								TargetIndex = -1;//No valid particle Target;
@@ -2479,14 +2492,14 @@ bool UParticleModuleBeamTarget::ResolveTargetData(FParticleBeam2EmitterInstance*
 		{
 			if (bTargetAbsolute)
 			{
-				BeamData->TargetPoint	= Target.GetValue(BeamInst->EmitterTime, BeamInst->Component);
+				BeamData->TargetPoint	= Target.GetValue(BeamInst->EmitterTime, Context.GetDistributionData());
 				// Take into account current world origin offset
-				BeamData->TargetPoint  -= (FVector)BeamInst->Component->GetWorld()->OriginLocation;
+				BeamData->TargetPoint  -= (FVector)BeamInst->Component.GetWorldOriginLocation();
 			}
 			else
 			{
-				BeamData->TargetPoint	= BeamInst->Component->GetComponentTransform().TransformPosition(
-					Target.GetValue(BeamInst->EmitterTime, BeamInst->Component));
+				BeamData->TargetPoint	= Context.GetTransform().TransformPosition(
+					Target.GetValue(BeamInst->EmitterTime, Context.GetDistributionData()));
 			}
 		}
 	}
@@ -2498,7 +2511,7 @@ bool UParticleModuleBeamTarget::ResolveTargetData(FParticleBeam2EmitterInstance*
 		switch (TargetTangentMethod)
 		{
 		case PEB2STTM_Direct:
-			BeamData->TargetTangent	= BeamInst->Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+			BeamData->TargetTangent	= Context.GetTransform().GetScaledAxis( EAxis::X );
 			bSetTargetTangent		= true;
 			break;
 		case PEB2STTM_UserSet:
@@ -2517,11 +2530,11 @@ bool UParticleModuleBeamTarget::ResolveTargetData(FParticleBeam2EmitterInstance*
 			}
 			break;
 		case PEB2STTM_Distribution:
-			BeamData->TargetTangent	= TargetTangent.GetValue(Particle.RelativeTime, BeamInst->Component);
+			BeamData->TargetTangent	= TargetTangent.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 			bSetTargetTangent		= true;
 			break;
 		case PEB2STTM_Emitter:
-			BeamData->TargetTangent	= BeamInst->Component->GetComponentTransform().GetScaledAxis( EAxis::X );
+			BeamData->TargetTangent	= Context.GetTransform().GetScaledAxis( EAxis::X );
 			bSetTargetTangent		= true;
 			break;
 		}
@@ -2529,10 +2542,10 @@ bool UParticleModuleBeamTarget::ResolveTargetData(FParticleBeam2EmitterInstance*
 		if (bSetTargetTangent == false)
 		{
 //			BeamData->TargetTangent	= BeamInst->Component->LocalToWorld.GetScaledAxis( EAxis::X );
-			BeamData->TargetTangent	= TargetTangent.GetValue(Particle.RelativeTime, BeamInst->Component);
+			BeamData->TargetTangent	= TargetTangent.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 			if (bTargetAbsolute == false)
 			{
-				BeamData->TargetTangent	= BeamInst->Component->GetComponentTransform().TransformVector(BeamData->TargetTangent);
+				BeamData->TargetTangent	= Context.GetTransform().TransformVector(BeamData->TargetTangent);
 			}
 		}
 	}
@@ -2560,7 +2573,7 @@ bool UParticleModuleBeamTarget::ResolveTargetData(FParticleBeam2EmitterInstance*
 
 		if (!bSetTargetStrength)
 		{
-			BeamData->TargetStrength	= TargetStrength.GetValue(Particle.RelativeTime, BeamInst->Component);
+			BeamData->TargetStrength	= TargetStrength.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 		}
 	}
 

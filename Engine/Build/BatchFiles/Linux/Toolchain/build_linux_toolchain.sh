@@ -3,7 +3,7 @@
 set -x
 set -eu
 
-ToolChainVersion=v23
+ToolChainVersion=v25
 LLVM_VERSION_MAJOR=18
 LLVM_VERSION=${LLVM_VERSION_MAJOR}.1.0
 LLVM_BRANCH=release/${LLVM_VERSION_MAJOR}.x
@@ -19,6 +19,8 @@ TARGETS="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnueabi"
 OutputDirLinux=/src/build/OUTPUT-linux
 OutputDirWindows=/src/build/OUTPUT-windows
 InstallClangDir=/src/build/install-clang
+
+DirsToDelete=
 
 # Default permissions
 umask 0022
@@ -109,8 +111,12 @@ if [ ! -f build-clang.done ]; then
 		#   4.8.5.  You can temporarily opt out using
 		#   LLVM_TEMPORARILY_ALLOW_OLD_TOOLCHAIN, but very soon your toolchain won't be
 		#   supported.
-		cmake3 -G "Unix Makefiles" ../llvm-src/llvm \
-			-DLLVM_ENABLE_PROJECTS=llvm\;clang\;lld\;compiler-rt \
+
+		# libunwind in LLVM_ENABLE_RUNTIMES is mutually exclusive with -DLIBCXXABI_USE_LLVM_UNWINDER=OFF
+		cmake3 -G "Unix Makefiles" -S ../llvm-src/llvm -B .  \
+			-DLLVM_ENABLE_PROJECTS="llvm;clang;lld;compiler-rt" \
+			-DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
+			-DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
 			-DCMAKE_BUILD_TYPE=Release \
 			-DLLVM_ENABLE_TERMINFO=OFF \
 			-DLLVM_ENABLE_LIBXML2=OFF \
@@ -152,7 +158,10 @@ if [ ! -f copy-linux-toolchain.done ]; then
 
 				[[ -f build.log.bz2 ]] && mv build.log.bz2 ../../build-linux-$arch.log.bz2
 
-				rm -rf $arch
+				# don't remove for now so that I can update the copy operations
+				if [ ! -f /src/debug_flow_on ]; then
+					DirsToDelete="${DirsToDelete} ${PWD}/$arch"
+				fi
 			fi
 		popd
 
@@ -162,6 +171,7 @@ if [ ! -f copy-linux-toolchain.done ]; then
 		cp -L ${InstallClangDir}/bin/lld             ${OutputDirLinux}/$arch/bin/
 		cp -L ${InstallClangDir}/bin/ld.lld          ${OutputDirLinux}/$arch/bin/
 		cp -L ${InstallClangDir}/bin/llvm-ar         ${OutputDirLinux}/$arch/bin/
+		cp -L ${InstallClangDir}/bin/llvm-ranlib     ${OutputDirLinux}/$arch/bin/
 		cp -L ${InstallClangDir}/bin/llvm-profdata   ${OutputDirLinux}/$arch/bin/
 		cp -L ${InstallClangDir}/bin/llvm-objcopy    ${OutputDirLinux}/$arch/bin/
 		cp -L ${InstallClangDir}/bin/llvm-symbolizer ${OutputDirLinux}/$arch/bin/
@@ -169,6 +179,12 @@ if [ ! -f copy-linux-toolchain.done ]; then
 
 		if [ "$arch" == "x86_64-unknown-linux-gnu" ]; then
 			cp -r -L ${InstallClangDir}/lib/clang ${OutputDirLinux}/$arch/lib/
+
+			# copy libc++.a and friends to lib64.  This will need to move out to where the libc++ stuff currently lives in the tree
+			cp -L ${InstallClangDir}/lib/$arch/* ${OutputDirLinux}/$arch/lib64
+			# __config_site ends up in a different dir for x86_64, make sure to grab it and the regular includes
+			cp -r -L ${InstallClangDir}/include/$arch/c++/v1 ${OutputDirLinux}/$arch/include/c++
+			cp -r -L ${InstallClangDir}/include/c++/v1 ${OutputDirLinux}/$arch/include/c++
 		fi
 	done
 	touch copy-linux-toolchain.done
@@ -224,10 +240,45 @@ for arch in $TARGETS; do
 
 	echo "Copying compiler rt..."
 	cp -r install-rt-$arch/lib/* ${OutputDirLinux}/$arch/lib/clang/${LLVM_VERSION_MAJOR}/lib/
+
+
+	echo "Building libc++..."
+	mkdir -p build-libc++-$arch
+	pushd build-libc++-$arch
+
+                cmake3 -G "Unix Makefiles" ../llvm-src/runtimes \
+                        -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
+                        -DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
+                        -DLIBCXX_ENABLE_SHARED=OFF \
+                        -DLIBCXXABI_ENABLE_SHARED=OFF \
+                        -DCMAKE_BUILD_TYPE=Release \
+                        -DCMAKE_SYSTEM_NAME="Linux" \
+                        -DCMAKE_C_COMPILER_TARGET="$arch" \
+                        -DCMAKE_C_COMPILER=${InstallClangDir}/bin/clang \
+                        -DCMAKE_CXX_COMPILER_TARGET="$arch" \
+                        -DCMAKE_CXX_COMPILER=${InstallClangDir}/bin/clang++ \
+                        -DCMAKE_AR=${InstallClangDir}/bin/llvm-ar \
+                        -DCMAKE_NM=${InstallClangDir}/bin/llvm-nm \
+                        -DCMAKE_RANLIB=${InstallClangDir}/bin/llvm-ranlib \
+                        -DCMAKE_EXE_LINKER_FLAGS="-fPIC --target=$arch -L${OutputDirLinux}/$arch/lib64 --sysroot=${OutputDirLinux}/$arch -fuse-ld=lld" \
+                        -DCMAKE_C_FLAGS="-fPIC --target=$arch --sysroot=${OutputDirLinux}/$arch" \
+                        -DCMAKE_CXX_FLAGS="-fPIC --target=$arch --sysroot=${OutputDirLinux}/$arch" \
+                        -DCMAKE_ASM_FLAGS="-fPIC --target=$arch --sysroot=${OutputDirLinux}/$arch" \
+                        -DCMAKE_INSTALL_PREFIX=../install-libc++-$arch
+
+		make -j$CORES && make install
+
+	echo "Copying libc++ for ${arch}..."
+	cp -L ../install-libc++-${arch}/lib/* ${OutputDirLinux}/$arch/lib64
+	cp -r -L ../install-libc++-${arch}/include/c++/v1 ${OutputDirLinux}/$arch/include/c++
+
+	popd
+
 done
 
 touch build-runtime.done
 fi
+
 
 # Create version file
 echo "${ToolChainVersionName}" > ${OutputDirLinux}/ToolchainVersion.txt
@@ -258,15 +309,33 @@ if [ ! -f copy-windows-toolchain.done ]; then
 			# Copy compiler-rt
 			cp -r -L ${OutputDirLinux}/$arch/lib/clang lib/
 
+			# copy libc++ from the linux builds so that we don't need to build it again in windows
+			cp -r -L ${OutputDirLinux}/$arch/include/c++/v1 include/c++
+			cp -r -L ${OutputDirLinux}/$arch/lib64/libc++* lib64
+
 			# Copy linux llvm-symbolizer so that we can resolve ASan hits
 			cp -r -L ${OutputDirLinux}/$arch/bin/llvm-symbolizer bin
 
 			[[ -f build.log.bz2 ]] && mv build.log.bz2 ../../build-windows-$arch.log.bz2
 
-			rm -rf $arch
+			if [ ! -f /src/debug_flow_on ]; then
+				DirsToDelete="${DirsToDelete} ${PWD}/$arch"
+			fi
 		popd
 	done
 	touch copy-windows-toolchain.done
+fi
+
+
+# clean up toolchain remnants before packaging
+if [ ! -f /src/debug_flow_on ]; then
+	echo "Cleaning up..." 
+	for dir in $DirsToDelete; do
+			echo "   Removing $dir..."
+			rm -rf $dir
+	done    
+else
+	echo "Skipping cleanup because 'debug_flow_on' exists..."
 fi
 
 # Pack Linux files
@@ -308,3 +377,4 @@ pushd ${OutputDirWindows}
 popd
 
 echo done.
+

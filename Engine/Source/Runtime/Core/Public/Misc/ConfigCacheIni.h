@@ -31,7 +31,8 @@
 #include "Misc/ConfigAccessTracking.h"
 #include "Misc/ConfigTypes.h"
 #include "Misc/Paths.h"
-#include "Misc/TransactionallySafeRWScopeLock.h"
+#include "Misc/ScopeRWLock.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "Serialization/Archive.h"
 #include "Serialization/StructuredArchive.h"
 #include "Serialization/StructuredArchiveAdapters.h"
@@ -110,7 +111,7 @@ enum class EKnownIniFile : uint8
 	// make an enum entry for each known ini above
 	ENUMERATE_KNOWN_INI_FILES(KNOWN_INI_ENUM)
 	
-	// conventient counter for the above list
+	// convenient counter for the above list
 	NumKnownFiles,
 };
 
@@ -134,6 +135,9 @@ public:
 		Remove,
 		// !Foo=ClearArray
 		Clear,
+		// ^Array=Empty, means that this will clear any existing entries from an array property, unlike
+		// Clear which will leave the array propperty untouched (as nothing is in GConfig for the key) 
+		InitializeToEmpty,
 		// @Array=StructKey
 		ArrayOfStructKey,
 		// *Array=PerObjectConfigStructKey
@@ -149,7 +153,7 @@ public:
 		: FConfigValue(nullptr, NAME_None)
 	{}
 
-	FConfigValue(const FConfigSection* InSection, FName InValueName, EValueType Type=EValueType::Combined)
+	FConfigValue(const FConfigSection* InSection, FName InValueName, EValueType Type = EValueType::Combined)
 		: ValueType(Type)
 #if UE_WITH_CONFIG_TRACKING
 		, SectionAccess(GetSectionAccess(InSection))
@@ -162,55 +166,55 @@ public:
 		: FConfigValue(nullptr, NAME_None, InValue, Type)
 	{}
 
-	FConfigValue(const FConfigSection* InSection, FName InValueName, const TCHAR* InValue, EValueType Type=EValueType::Combined)
-		: ValueType(Type)
-		, SavedValue(InValue)
+	FConfigValue(const FConfigSection* InSection, FName InValueName, const TCHAR* InValue, EValueType Type = EValueType::Combined)
+		: SavedValue(InValue)
+		, ValueType(Type)
 #if UE_WITH_CONFIG_TRACKING
 		, SectionAccess(GetSectionAccess(InSection))
 		, ValueName(InValueName)
 #endif
 	{
 		SavedValueHash = FTextLocalizationResource::HashString(SavedValue);
-		ExpandValueInternal();
+		bExpandOnDemand = NeedsToExpandValue();
 	}
 
 	FConfigValue(const FString& InValue, EValueType Type=EValueType::Combined)
 		: FConfigValue(nullptr, NAME_None, InValue, Type)
 	{}
 
-	FConfigValue(const FConfigSection* InSection, FName InValueName, const FString& InValue, EValueType Type=EValueType::Combined)
-		: ValueType(Type)
-		, SavedValue(InValue)
+	FConfigValue(const FConfigSection* InSection, FName InValueName, const FString& InValue, EValueType Type = EValueType::Combined)
+		: SavedValue(InValue)
+		, ValueType(Type)
 #if UE_WITH_CONFIG_TRACKING
 		, SectionAccess(GetSectionAccess(InSection))
 		, ValueName(InValueName)
 #endif
 	{
 		SavedValueHash = FTextLocalizationResource::HashString(SavedValue);
-		ExpandValueInternal();
+		bExpandOnDemand = NeedsToExpandValue();
 	}
 
 	FConfigValue(FString&& InValue, EValueType Type=EValueType::Combined)
 		: FConfigValue(nullptr, NAME_None, MoveTemp(InValue), Type)
 	{}
 
-	FConfigValue(const FConfigSection* InSection, FName InValueName, FString&& InValue, EValueType Type=EValueType::Combined)
-		: ValueType(Type)
-		, SavedValue(MoveTemp(InValue))
+	FConfigValue(const FConfigSection* InSection, FName InValueName, FString&& InValue, EValueType Type = EValueType::Combined)
+		: SavedValue(MoveTemp(InValue))
+		, ValueType(Type)
 #if UE_WITH_CONFIG_TRACKING
 		, SectionAccess(GetSectionAccess(InSection))
 		, ValueName(InValueName)
 #endif
 	{
 		SavedValueHash = FTextLocalizationResource::HashString(SavedValue);
-		ExpandValueInternal();
+		bExpandOnDemand = NeedsToExpandValue();
 	}
 
 	FConfigValue(const FConfigValue& InConfigValue)
-		: ValueType(InConfigValue.ValueType)
-		, SavedValue(InConfigValue.SavedValue)
-		, ExpandedValue(InConfigValue.ExpandedValue)
+		: SavedValue(InConfigValue.SavedValue)
 		, SavedValueHash(InConfigValue.SavedValueHash)
+		, ValueType(InConfigValue.ValueType)
+		, bExpandOnDemand(InConfigValue.bExpandOnDemand)
 #if UE_WITH_CONFIG_TRACKING
 		, SectionAccess(InConfigValue.SectionAccess)
 		, ValueName(InConfigValue.ValueName)
@@ -220,10 +224,10 @@ public:
 	}
 
 	FConfigValue(FConfigValue&& InConfigValue)
-		: ValueType(InConfigValue.ValueType)
-		, SavedValue(MoveTemp(InConfigValue.SavedValue))
-		, ExpandedValue(MoveTemp(InConfigValue.ExpandedValue))
+		: SavedValue(MoveTemp(InConfigValue.SavedValue))
 		, SavedValueHash(InConfigValue.SavedValueHash)
+		, ValueType(InConfigValue.ValueType)
+		, bExpandOnDemand(InConfigValue.bExpandOnDemand)
 #if UE_WITH_CONFIG_TRACKING
 		, SectionAccess(MoveTemp(InConfigValue.SectionAccess))
 		, ValueName(InConfigValue.ValueName)
@@ -234,10 +238,10 @@ public:
 
 	FConfigValue& operator=(FConfigValue&& RHS)
 	{
-		ValueType = RHS.ValueType;
 		SavedValue = MoveTemp(RHS.SavedValue);
-		ExpandedValue = MoveTemp(RHS.ExpandedValue);
 		SavedValueHash = RHS.SavedValueHash;
+		ValueType = RHS.ValueType;
+		bExpandOnDemand = RHS.bExpandOnDemand;
 #if UE_WITH_CONFIG_TRACKING
 		SectionAccess = MoveTemp(RHS.SectionAccess);
 		ValueName = RHS.ValueName;
@@ -248,10 +252,10 @@ public:
 
 	FConfigValue& operator=(const FConfigValue& RHS)
 	{
-		ValueType = RHS.ValueType;
 		SavedValue = RHS.SavedValue;
-		ExpandedValue = RHS.ExpandedValue;
 		SavedValueHash = RHS.SavedValueHash;
+		ValueType = RHS.ValueType;
+		bExpandOnDemand = RHS.bExpandOnDemand;
 #if UE_WITH_CONFIG_TRACKING
 		SectionAccess = RHS.SectionAccess;
 		ValueName = RHS.ValueName;
@@ -274,18 +278,17 @@ public:
 	{
 		SavedValue = MoveTemp(RHS);
 		SavedValueHash = FTextLocalizationResource::HashString(SavedValue);
-		ExpandedValue.Empty();
-		ExpandValueInternal();
+		bExpandOnDemand = NeedsToExpandValue();
 		return *this;
 	}
 
 	// Returns the ini setting with any macros expanded out
-	const FString& GetValue() const
+	FORCEINLINE FString GetValue() const
 	{
 #if UE_WITH_CONFIG_TRACKING
 		UE::ConfigAccessTracking::Private::OnConfigValueRead(SectionAccess, ValueName, *this);
 #endif
-		return (ExpandedValue.Len() > 0 ? ExpandedValue : SavedValue);
+		return bExpandOnDemand ? ExpandValue(SavedValue) : SavedValue;
 	}
 
 	// Returns the original ini setting without macro expansion
@@ -328,7 +331,7 @@ public:
 
 		if (Slot.GetUnderlyingArchive().IsLoading())
 		{
-			ConfigValue.ExpandValueInternal();
+			ConfigValue.bExpandOnDemand = ConfigValue.NeedsToExpandValue();
 		}
 	}
 
@@ -370,17 +373,14 @@ public:
 	 */
 	CORE_API static FString CollapseValue(const FString& InExpandedValue);
 
-	// Add, subtract, stc
-	EValueType ValueType;
-
 #if CONFIG_CAN_SAVE_COMMENTS
 	FString Comment;
 #endif
 
 	/** Gets the expanded value (GetValue) without marking it as having been accessed for e.g. writing out to a ConfigFile to disk */
-	const FString& GetValueForWriting() const
+	FORCEINLINE FString GetValueForWriting() const
 	{
-		return (ExpandedValue.Len() > 0 ? ExpandedValue : SavedValue);
+		return bExpandOnDemand ? ExpandValue(SavedValue) : SavedValue;
 	};
 
 	/** Gets the SavedValue without marking it as having been accessed for e.g. writing out to a ConfigFile to disk */
@@ -395,11 +395,15 @@ public:
 
 private:
 	/** Internal version of ExpandValue that expands SavedValue into ExpandedValue, or produces an empty ExpandedValue if no expansion occurred. */
-	CORE_API void ExpandValueInternal();
+	CORE_API bool NeedsToExpandValue();
 
 	FString SavedValue;
-	FString ExpandedValue;
 	uint32 SavedValueHash;
+public:
+	// Add, subtract, stc
+	EValueType ValueType;
+private:
+	bool bExpandOnDemand = false;
 #if UE_WITH_CONFIG_TRACKING
 	TRefCountPtr<UE::ConfigAccessTracking::FSection> SectionAccess;
 	FMinimalName ValueName;
@@ -466,6 +470,11 @@ public:
 #if UE_WITH_CONFIG_TRACKING
 	TRefCountPtr<UE::ConfigAccessTracking::FSection> SectionAccess;
 #endif
+	
+	// a set of (array) keys that have been initialized to empty - this is needed to we can tell the difference between
+	// wanting the array to be cleared out in LoadConfig, vs not being specified at all. a bool can be initialized to false
+	// or not specified at all, but an array has no way to differentiate without this
+	TSet<FName> EmptyInitializedKeys;
 
 	// dyanmic modification will disable saving for this section
 	bool bCanSave = true;
@@ -494,7 +503,8 @@ public:
 	{
 		// this must be an ECVF priority
 		int CVarPriority;
-		TMap<FName, FConfigSection> CVarEntriesPerBranch;
+		// tag -> branch -> cvars
+		TMap<FName, TMap<FName, FConfigSection>> CVarEntriesPerBranchPerTag;
 	};
 	
 	// input
@@ -505,8 +515,12 @@ public:
 	TMap<FName, TSet<FString>> ModifiedSectionsPerBranch;
 	TArray<FString> LoadedFiles;
 	
-	// cvars, input/output
+	// section -> tracker
 	TMap<FString, FCVarTracker> CVars;
+
+	// sometimes reloading all instances/subclasses of a class causes trouble, so we 
+	TArray<FString> ClassesToSkipSubclasses;
+	TArray<FString> ClassesToSkipInstances;
 };
 
 class FConfigCommandStreamSection : public FConfigSectionMap
@@ -540,6 +554,9 @@ public:
 	// used to determine if existing settings should be removed from a FConfigFile before applying this stream - used for compatibility with
 	// how Saved config files are stored (replace the static layers values fully if at least one key exists)
 	uint8 bIsSavedConfigFile = false;
+
+	// we can't SafeUnload layers that come from a string, because we can't reload (Hotfixes, in particular)
+	uint8 bNeverSafeUnload = false;
 	
 	uint16 Priority;
 	FString Filename;
@@ -583,7 +600,7 @@ private:
 	// This holds per-object config class names, with their ArrayOfStructKeys. Since the POC sections are all unique,
 	// we can't track it just in that section. This is expected to be empty/small
 	TMap<FString, TMap<FName, FString> > PerObjectConfigArrayOfStructKeys;
-
+	
 	// if this is set, then we track changes made to sections for saving or replaying later (currently unused)
 	FConfigCommandStream* ChangeTracker = nullptr;
 	
@@ -610,131 +627,131 @@ public:
 	UE_DEPRECATED(5.4, "Use FindSection, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
 	FORCEINLINE const FConfigSection* Find(const FString& SectionName) const
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Find(SectionName);
 	}
 
 	UE_DEPRECATED(5.4, "Use FindSection, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
 	FORCEINLINE FConfigSection* Find(const FString& SectionName)
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Find(SectionName);
 	}
 
 	FORCEINLINE const FConfigSection* FindSection(const FString& SectionName) const
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Find(SectionName);
 	}
 
 	FORCEINLINE int32 Num() const
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Num();
 	}
 
 	FORCEINLINE bool IsEmpty() const
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::IsEmpty();
 	}
 
 	FORCEINLINE void Empty(int32 ExpectedNumElements = 0)
 	{
-		FTransactionallySafeWriteScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		FConfigFileMap::Empty(ExpectedNumElements);
 	}
 
 	FORCEINLINE bool Contains(const FString& SectionName) const
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Contains(SectionName);
 	}
 
 	FORCEINLINE int32 GetKeys(TArray<FString>& Keys) const
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::GetKeys(Keys);
 	}
 
 	FORCEINLINE int32 GetKeys(TSet<FString>& Keys) const
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::GetKeys(Keys);
 	}
 
 	FORCEINLINE int32 Remove(KeyConstPointerType InKey)
 	{
-		FTransactionallySafeWriteScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Remove(InKey);
 	}
 
 	FORCEINLINE ValueType& Add(const KeyType& InKey, const ValueType& InValue)
 	{
-		FTransactionallySafeWriteScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Add(InKey, InValue);
 	}
 
 	FORCEINLINE ValueType& Add(const KeyType&  InKey, ValueType&& InValue)
 	{
-		FTransactionallySafeWriteScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Add(InKey, MoveTempIfPossible(InValue));
 	}
 
 	FORCEINLINE ValueType& Add(KeyType&& InKey, const ValueType&  InValue)
 	{
-		FTransactionallySafeWriteScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Add(MoveTempIfPossible(InKey), InValue);
 	}
 
 	FORCEINLINE ValueType& Add(KeyType&& InKey,	ValueType&& InValue)
 	{
-		FTransactionallySafeWriteScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Add(MoveTempIfPossible(InKey), MoveTempIfPossible(InValue));
 	}
 	
 	FORCEINLINE void Append(TMap<FString, FConfigSection> Other)
 	{
-		FTransactionallySafeWriteScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		FConfigFileMap::Append(MoveTemp(Other));
 	}
 
 	FORCEINLINE void Reset()
 	{
-		FTransactionallySafeWriteScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		FConfigFileMap::Reset();
 	}
 
 	UE_DEPRECATED(5.4, "Use FindOrAddConfigSection, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
 	FORCEINLINE ValueType& FindOrAdd(const FString& Key)
 	{
-		FTransactionallySafeWriteScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TWriteScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::FindOrAdd(Key);
 	}
 
 	UE_DEPRECATED(5.4, "Use const ranged for iterators, (wrap your FConfigFile variable in AsConst to force the const iterator). See top of ConfigCacheIni.h for more info.")
 	FORCEINLINE TRangedForIterator begin()
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return TRangedForIterator(Pairs.begin());
 	}
 
 	FORCEINLINE TRangedForConstIterator begin() const
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock); 
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock); 
 		return TRangedForConstIterator(Pairs.begin());
 	}
 
 	UE_DEPRECATED(5.4, "Use const ranged for iterators, (wrap your FConfigFile variable in AsConst to force the const iterator). See top of ConfigCacheIni.h for more info.")
 	FORCEINLINE TRangedForIterator end()
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock); 
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock); 
 		return TRangedForIterator(Pairs.end());
 	}
 
 	FORCEINLINE TRangedForConstIterator end() const
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return TRangedForConstIterator(Pairs.end());
 	}
 	
@@ -811,7 +828,7 @@ private:
 
 	FORCEINLINE FConfigSection* FindInternal(const FString& SectionName)
 	{
-		FTransactionallySafeReadScopeLock ScopeLock(ConfigFileMapLock);
+		UE::TReadScopeLock ScopeLock(ConfigFileMapLock);
 		return FConfigFileMap::Find(SectionName);
 	};
 
@@ -1046,6 +1063,8 @@ enum class DynamicLayerPriority : uint16
 	Hotfix = 80,
 };
 
+// A set of config files with the same "base name" like Engine, Input, or GameUserSettings. Contains the hierarchy of
+// all possible files that will be searched for and the files that actually exist and can be loaded.
 class FConfigBranch
 {
 public:
@@ -1059,7 +1078,7 @@ public:
 	// base name of the branch, like "Engine"
 	FName IniName;
 	
-	// "final" path for the branch like "Saved/Config/WIndows/Engine.ini"
+	// "final" path for the branch like "Saved/Config/Windows/Engine.ini"
 	FString IniPath;
 	
 	FName Platform;
@@ -1070,6 +1089,9 @@ public:
 	
 	bool bIsSafeUnloaded;
 	bool bIsHierarchical;
+	// If set true, this ConfigBranch will be allowed to be unloaded.
+	bool bAllowedToRemove = true;
+
 	EBranchReplayMethod ReplayMethod = EBranchReplayMethod::NoReplay;
 	
 	FConfigFileHierarchy Hierarchy;
@@ -1077,7 +1099,6 @@ public:
 	TMap<FString, FConfigCommandStream> StaticLayers;
 	using DynamicLayerList = TDoubleLinkedList<FConfigCommandStream*>;
 	DynamicLayerList DynamicLayers;
-	//	TMap<FString, FConfigCommandStream> DynamicLayers;
 	FConfigCommandStream SavedLayer;
 	
 	// cache the static layers so when remaking dynamic layers after removing a dynamic layer it's faster
@@ -1100,17 +1121,20 @@ public:
 	 * Additonally, returns the FConfigFIle object that contains just the loaded sections
 	 * Can return the modified sections if the callers wants to reloadconfig on classes
 	 */
-	CORE_API bool AddDynamicLayerToHierarchy(const FString& Filename, FConfigModificationTracker* ModificationTracker =nullptr);
+	CORE_API bool AddDynamicLayerToHierarchy(const FString& Filename, FConfigModificationTracker* ModificationTracker=nullptr, TSet<FString>* GlobalConfigFileCache=nullptr, TSet<FString>* PluginConfigFileCache=nullptr);
+	CORE_API bool AddDynamicLayersToHierarchy(const TArray<FDynamicLayerInfo>& Layers, FConfigModificationTracker* ModificationTracker=nullptr, TSet<FString>* GlobalConfigFileCache=nullptr, TSet<FString>* PluginConfigFileCache=nullptr, bool bForceFullDynamicLayerUpdate=false);
+
+	UE_DEPRECATED(5.6, "Use AddDynamicLayersToHierarchy that takes a FDynamicLayerInfo list")
 	CORE_API bool AddDynamicLayersToHierarchy(const TArray<FString>& Filenames, FName Tag=NAME_None, DynamicLayerPriority Priority=DynamicLayerPriority::Unknown, FConfigModificationTracker* ModificationTracker =nullptr);
 	
 	// Add a preloaded string as a dynamic layer (useful for hotfixing)
-	CORE_API bool AddDynamicLayerStringToHierarchy(const FString& Filename, const FString& Contents, FName Tag=NAME_None, DynamicLayerPriority Priority=DynamicLayerPriority::Unknown, FConfigModificationTracker* ModificationTracker =nullptr);
+	CORE_API bool AddDynamicLayerStringToHierarchy(const FString& Filename, const FString& Contents, FName Tag=NAME_None, DynamicLayerPriority Priority=DynamicLayerPriority::Unknown, FConfigModificationTracker* ModificationTracker=nullptr);
 	
 	/** Removes a dyanmic file from the hierarchy and recalculates the branch's IniMemoryFile
 	 * Can return the modified sections if the callers wants to reloadconfig on classes
 	 */
-	CORE_API bool RemoveDynamicLayerFromHierarchy(const FString& Filename, FConfigModificationTracker* ModificationTracker =nullptr);
-	CORE_API bool RemoveDynamicLayersFromHierarchy(const TArray<FString>& Filenames, FConfigModificationTracker* ModificationTracker =nullptr);
+	CORE_API bool RemoveDynamicLayerFromHierarchy(const FString& Filename, FConfigModificationTracker* ModificationTracker=nullptr);
+	CORE_API bool RemoveDynamicLayersFromHierarchy(const TArray<FString>& Filenames, FConfigModificationTracker* ModificationTracker=nullptr);
 	
 	/** 
 	 * Frees up the static layer memory, which can be useful if a branch is loaded from, cached, and never used again. However,
@@ -1120,12 +1144,18 @@ public:
 	CORE_API void SafeReload();
 
 	/**
-	  * Removes the section completely from all layers of this branch 
-	  * This is destructive! It will not reload on demand (like SafeUnload does). Use this only when you know you will _never_ need
-	  * the values in the section again!
-	  * @return true if anything was removed
+	 * Removes the section completely from all layers of this branch 
+	 * This is destructive! It will not reload on demand (like SafeUnload does). Use this only when you know you will _never_ need
+	 * the values in the section again!
+	 * @return true if anything was removed
 	 */
 	CORE_API bool RemoveSection(const TCHAR* Section);
+
+	/**
+	 * Deletes the final saved branch file, such as "Saved/Config/Windows/Engine.ini".
+	 * @return Whether the file was successfully deleted.
+	 */
+	CORE_API bool Delete();
 
 	CORE_API void Flush();
 
@@ -1143,7 +1173,7 @@ public:
 private:
 	void InitFiles();
 	
-	void RemoveTagFromHierarchy(FName Tag, FConfigModificationTracker* ModificationTracker);
+	void RemoveTagsFromHierarchy(const TArray<FName>& Tags, FConfigModificationTracker* ModificationTracker);
 	
 	friend class FConfigCacheIni;
 	
@@ -1268,14 +1298,13 @@ public:
 
 	CORE_API FConfigFile& Add(const FString& Filename, const FConfigFile& File);
 
+	/** Finds an FConfigBranch, using base name or a filename (can pass in NAME_None or empty string as needed) */
+	CORE_API FConfigBranch* FindBranch(FName BaseIniName, const FString& Filename);
 
-    /** Finds an FConfigBranch, using base name or a filename (can pass in NAME_None or empty string as needed) */
-    CORE_API FConfigBranch* FindBranch(FName BaseIniName, const FString& Filename);
-
-	/** Same as FConfigBRanch, but this will not reload a formerly SafeUnload'd branch */
+	/** Same as FindBranch, but this will not reload a formerly SafeUnload'd branch */
 	CORE_API FConfigBranch* FindBranchWithNoReload(FName BaseIniName, const FString& Filename);
 
-    /** Create a new branch for FIlename, and return it */
+	/** Create a new branch for FIlename, and return it */
 	CORE_API FConfigBranch& AddNewBranch(const FString& Filename);
 	
 	CORE_API int32 Remove(const FString& Filename);
@@ -1294,13 +1323,15 @@ public:
 	CORE_API bool GetText( const TCHAR* Section, const TCHAR* Key, FText& Value, const FString& Filename );
 	CORE_API bool GetSection( const TCHAR* Section, TArray<FString>& Result, const FString& Filename );
 	CORE_API bool DoesSectionExist(const TCHAR* Section, const FString& Filename);
+
 	/**
 	 * @param Force Whether to create the Section on Filename if it did not exist previously.
 	 * @param Const If Const (and not Force), then it will not modify File->Dirty. If not Const (or Force is true), then File->Dirty will be set to true.
 	 */
-    UE_DEPRECATED(5.4, "Use GetSection instead, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
-    CORE_API FConfigSection* GetSectionPrivate( const TCHAR* Section, const bool Force, const bool Const, const FString& Filename );
-    CORE_API const FConfigSection* GetSection( const TCHAR* Section, const bool Force, const FString& Filename );
+	UE_DEPRECATED(5.4, "Use GetSection instead, and/or use the new AddToSection, etc APIs to modify sections without retrieving the section. See top of ConfigCacheIni.h for more info.")
+	CORE_API FConfigSection* GetSectionPrivate( const TCHAR* Section, const bool Force, const bool Const, const FString& Filename );
+
+	CORE_API const FConfigSection* GetSection( const TCHAR* Section, const bool Force, const FString& Filename );
 	CORE_API void SetString( const TCHAR* Section, const TCHAR* Key, const TCHAR* Value, const FString& Filename );
 	CORE_API void SetText( const TCHAR* Section, const TCHAR* Key, const FText& Value, const FString& Filename );
 	CORE_API bool RemoveKey( const TCHAR* Section, const TCHAR* Key, const FString& Filename );
@@ -1883,7 +1914,26 @@ public:
 	static CORE_API void RegisterPlugin(FName PluginName, const FString& PluginDir, const TArray<FString>& ChildPluginDirs, DynamicLayerPriority Priority, bool bIncludePluginNameInBranchName);
 
 	static CORE_API void AddPluginToAllBranches(FName PluginName, FConfigModificationTracker* ModificationTracker=nullptr);
+	static CORE_API void AddMultiplePluginsToAllBranches(const TArray<FName>& PluginName, FConfigModificationTracker* ModificationTracker=nullptr);
 	static CORE_API void RemoveTagFromAllBranches(FName Tag, FConfigModificationTracker* ModificationTracker=nullptr);
+	static CORE_API void RemoveMultipleTagsFromAllBranches(const TArray<FName>& Tags, FConfigModificationTracker* ModificationTracker=nullptr);
+
+	/**
+	* Initializes configs and plugins for every supported platform on worker threads. This function can be
+	* called prior to normal platform initialization to speed up the full initialization process.
+	*/
+	static CORE_API void PreInitializePlatformPlugins();
+
+	/**
+	 * Finds the Staged Plugin ConfigCache if it exists from a PluginName
+	 *   Returns a pointer to the cache if it exists, a nullptr if not
+	 */
+	CORE_API const TSet<FString>* GetStagedPluginConfigCache(FName PluginName) const;
+
+	/**
+	 * Returns the staged global config cache
+	 */
+	CORE_API const TSet<FString>* GetStagedGlobalConfigCache() const;
 
 private:
 #if WITH_EDITOR
@@ -1893,11 +1943,13 @@ private:
 
 	/** Serialize a bootstrapping state into or from an archive */
 	CORE_API void SerializeStateForBootstrap_Impl(FArchive& Ar);
-	
-	void DumpFile(FOutputDevice& Ar, const FString& Filename, const FConfigFile& File);
 
-	void AddPluginToBranches(FName PluginName, FConfigModificationTracker* ModificationTracker);
-	void RemoveTagFromBranches(FName Tag, FConfigModificationTracker* ModificationTracker);
+
+	void AddPluginsToBranches(const TArray<FName>& PluginNames, FConfigModificationTracker* ModificationTracker);
+	void RemoveTagsFromBranches(const TArray<FName>& Tags, FConfigModificationTracker* ModificationTracker);
+
+	/** Does this ConfigBranch IniName appear in our disallowed removal list **/
+	bool IsConfigBranchNameInNeverUnloadList(const FName& ConfigBranchName);
 
 	/** true if file operations should not be performed */
 	bool bAreFileOperationsDisabled;
@@ -1932,11 +1984,20 @@ private:
 	static TMap<FName, FPluginInfo*> RegisteredPlugins;
 	TArray<FName> PendingModificationPlugins;
 	static FTransactionallySafeCriticalSection RegisteredPluginsLock;
-	
+
+	// a cache discovered at staging time and loaded from BinaryConfig.ini
+	TSet<FString>* StagedGlobalConfigCache = nullptr;
+	TMap<FName, TSet<FString>> StagedPluginConfigCache;
+	friend bool MakeBinaryConfig(const TCHAR* CmdLine);// @todo remove this and move the code that fills this out, maybe
+
+
 #if ALLOW_OTHER_PLATFORM_CONFIG
 	static TMap<FName, FConfigCacheIni*> ConfigForPlatform;
 	static FCriticalSection ConfigForPlatformLock;
 #endif
+
+	/** List of ConfigBranch names that should never be unloaded. Read from parsing CVar. See ini.ConfigBranchesToNeverUnload **/
+	TArray<FString> ConfigBranchNamesToNeverUnload;
 	
 	friend FConfigContext;
 };

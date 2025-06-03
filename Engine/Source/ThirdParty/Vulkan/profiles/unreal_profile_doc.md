@@ -43,6 +43,7 @@
 | [VK_KHR_acceleration_structure](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_acceleration_structure.html) | :x: | :x: | :x: | :heavy_check_mark: | :x: | :heavy_check_mark: |
 | [VK_KHR_bind_memory2](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_bind_memory2.html) | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core |
 | [VK_KHR_buffer_device_address](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_buffer_device_address.html) | :x: | :x: | :x: | :heavy_check_mark: | 1.2 Core | :heavy_check_mark: |
+| [VK_KHR_compute_shader_derivatives](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_compute_shader_derivatives.html) | :x: | :x: | :x: | :x: | :heavy_check_mark: | :heavy_check_mark: |
 | [VK_KHR_copy_commands2](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_copy_commands2.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
 | [VK_KHR_create_renderpass2](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_create_renderpass2.html) | :x: | :x: | :x: | 1.2 Core | 1.2 Core | 1.2 Core |
 | [VK_KHR_dedicated_allocation](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_dedicated_allocation.html) | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core |
@@ -65,6 +66,7 @@
 | [VK_KHR_maintenance3](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_maintenance3.html) | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core |
 | [VK_KHR_maintenance4](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_maintenance4.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
 | [VK_KHR_multiview](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_multiview.html) | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core | 1.1 Core |
+| [VK_KHR_pipeline_library](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_pipeline_library.html) | :x: | :x: | :x: | :x: | :heavy_check_mark: | :heavy_check_mark: |
 | [VK_KHR_ray_query](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_ray_query.html) | :x: | :x: | :x: | :heavy_check_mark: | :x: | :heavy_check_mark: |
 | [VK_KHR_ray_tracing_pipeline](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_ray_tracing_pipeline.html) | :x: | :x: | :x: | :x: | :x: | :heavy_check_mark: |
 | [VK_KHR_ray_tracing_position_fetch](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_ray_tracing_position_fetch.html) | :x: | :x: | :x: | :x: | :x: | :heavy_check_mark: |
@@ -89,14 +91,16 @@
 | [VK_KHR_vulkan_memory_model](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_vulkan_memory_model.html) | :x: | :x: | :x: | 1.2 Core | 1.2 Core | 1.2 Core |
 | [VK_KHR_zero_initialize_workgroup_memory](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_KHR_zero_initialize_workgroup_memory.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
 | [VK_EXT_4444_formats](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_4444_formats.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
+| [VK_EXT_calibrated_timestamps](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_calibrated_timestamps.html) | :x: | :x: | :x: | :x: | :heavy_check_mark: | :heavy_check_mark: |
 | [VK_EXT_descriptor_buffer](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_descriptor_buffer.html) | :x: | :x: | :x: | :x: | :x: | :heavy_check_mark: |
 | [VK_EXT_descriptor_indexing](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_descriptor_indexing.html) | :x: | :x: | :x: | 1.2 Core | :heavy_check_mark: | :heavy_check_mark: |
 | [VK_EXT_extended_dynamic_state](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_extended_dynamic_state.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
 | [VK_EXT_extended_dynamic_state2](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_extended_dynamic_state2.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
-| [VK_EXT_host_query_reset](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_host_query_reset.html) | :x: | :x: | :x: | 1.2 Core | 1.2 Core | 1.2 Core |
+| [VK_EXT_host_query_reset](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_host_query_reset.html) | :x: | :x: | :x: | 1.2 Core | 1.2 Core | :heavy_check_mark: |
 | [VK_EXT_image_robustness](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_image_robustness.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
 | [VK_EXT_inline_uniform_block](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_inline_uniform_block.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
 | [VK_EXT_mesh_shader](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_mesh_shader.html) | :x: | :x: | :x: | :x: | :heavy_check_mark: | :heavy_check_mark: |
+| [VK_EXT_mutable_descriptor_type](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_mutable_descriptor_type.html) | :x: | :x: | :x: | :x: | :heavy_check_mark: | :heavy_check_mark: |
 | [VK_EXT_pipeline_creation_cache_control](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_pipeline_creation_cache_control.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
 | [VK_EXT_pipeline_creation_feedback](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_pipeline_creation_feedback.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
 | [VK_EXT_private_data](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VK_EXT_private_data.html) | :x: | :x: | :x: | :x: | 1.3 Core | 1.3 Core |
@@ -143,6 +147,8 @@
 | [descriptorBindingAccelerationStructureUpdateAfterBind](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceAccelerationStructureFeaturesKHR.html) | :x: | :x: | :x: | <span title="defined in VkPhysicalDeviceAccelerationStructureFeaturesKHR (VK_KHR_acceleration_structure)">:heavy_check_mark:</span> | :x: | <span title="defined in VkPhysicalDeviceAccelerationStructureFeaturesKHR (VK_KHR_acceleration_structure)">:heavy_check_mark:</span> |
 | **VK_KHR_buffer_device_address** |
 | [bufferDeviceAddress](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceBufferDeviceAddressFeatures.html) | :x: | :x: | :x: | :x: | <span title="equivalent defined in VkPhysicalDeviceBufferDeviceAddressFeatures (Vulkan 1.2)">:warning:</span> | <span title="equivalent defined in VkPhysicalDeviceBufferDeviceAddressFeatures (Vulkan 1.2)">:warning:</span> |
+| **VK_KHR_compute_shader_derivatives** |
+| [computeDerivativeGroupLinear](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.html) | :x: | :x: | :x: | :x: | <span title="defined in VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR (VK_KHR_compute_shader_derivatives)">:heavy_check_mark:</span> | <span title="defined in VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR (VK_KHR_compute_shader_derivatives)">:heavy_check_mark:</span> |
 | **VK_KHR_maintenance4** |
 | [maintenance4](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceMaintenance4Features.html) | :x: | :x: | :x: | :x: | <span title="equivalent defined in VkPhysicalDeviceMaintenance4Features (Vulkan 1.3)">:warning:</span> | <span title="equivalent defined in VkPhysicalDeviceMaintenance4Features (Vulkan 1.3)">:warning:</span> |
 | **VK_KHR_ray_query** |
@@ -169,10 +175,16 @@
 | [meshShader](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceMeshShaderFeaturesEXT.html) | :x: | :x: | :x: | :x: | <span title="defined in VkPhysicalDeviceMeshShaderFeaturesEXT (VK_EXT_mesh_shader)">:heavy_check_mark:</span> | <span title="defined in VkPhysicalDeviceMeshShaderFeaturesEXT (VK_EXT_mesh_shader)">:heavy_check_mark:</span> |
 | [multiviewMeshShader](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceMeshShaderFeaturesEXT.html) | :x: | :x: | :x: | :x: | <span title="defined in VkPhysicalDeviceMeshShaderFeaturesEXT (VK_EXT_mesh_shader)">:heavy_check_mark:</span> | <span title="defined in VkPhysicalDeviceMeshShaderFeaturesEXT (VK_EXT_mesh_shader)">:heavy_check_mark:</span> |
 | [taskShader](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceMeshShaderFeaturesEXT.html) | :x: | :x: | :x: | :x: | <span title="defined in VkPhysicalDeviceMeshShaderFeaturesEXT (VK_EXT_mesh_shader)">:heavy_check_mark:</span> | <span title="defined in VkPhysicalDeviceMeshShaderFeaturesEXT (VK_EXT_mesh_shader)">:heavy_check_mark:</span> |
+| **VK_EXT_mutable_descriptor_type** |
+| [mutableDescriptorType](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT.html) | :x: | :x: | :x: | :x: | <span title="defined in VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT (VK_EXT_mutable_descriptor_type)">:heavy_check_mark:</span> | <span title="defined in VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT (VK_EXT_mutable_descriptor_type)">:heavy_check_mark:</span> |
 | **VK_EXT_scalar_block_layout** |
 | [scalarBlockLayout](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceScalarBlockLayoutFeatures.html) | :x: | :x: | :x: | <span title="defined in VkPhysicalDeviceScalarBlockLayoutFeaturesEXT (VK_EXT_scalar_block_layout)">:heavy_check_mark:</span> | <span title="defined in VkPhysicalDeviceScalarBlockLayoutFeaturesEXT (VK_EXT_scalar_block_layout)">:heavy_check_mark:</span> | <span title="defined in VkPhysicalDeviceScalarBlockLayoutFeaturesEXT (VK_EXT_scalar_block_layout)">:heavy_check_mark:</span> |
 | **VK_EXT_shader_image_atomic_int64** |
 | [shaderImageInt64Atomics](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT.html) | :x: | :x: | :x: | :x: | <span title="defined in VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT (VK_EXT_shader_image_atomic_int64)">:heavy_check_mark:</span> | <span title="defined in VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT (VK_EXT_shader_image_atomic_int64)">:heavy_check_mark:</span> |
+| **VK_NV_compute_shader_derivatives** |
+| [computeDerivativeGroupLinear](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.html) | :x: | :x: | :x: | :x: | <span title="equivalent defined in VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR (VK_KHR_compute_shader_derivatives)">:warning:</span> | <span title="equivalent defined in VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR (VK_KHR_compute_shader_derivatives)">:warning:</span> |
+| **VK_VALVE_mutable_descriptor_type** |
+| [mutableDescriptorType](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT.html) | :x: | :x: | :x: | :x: | <span title="equivalent defined in VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT (VK_EXT_mutable_descriptor_type)">:warning:</span> | <span title="equivalent defined in VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT (VK_EXT_mutable_descriptor_type)">:warning:</span> |
 
 ## Vulkan Profile Limits (Properties)
 
@@ -186,6 +198,7 @@
 |----------|----------------------------|------------------|--------------------------|-----------------------------|------------------|---------------------|
 | **Vulkan 1.0** |
 | [maxBoundDescriptorSets (max)](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceLimits.html) | - | <span title="defined in VkPhysicalDeviceProperties (Vulkan 1.0)">4</span> | - | <span title="defined in VkPhysicalDeviceProperties (Vulkan 1.0)">7</span> | <span title="defined in VkPhysicalDeviceProperties (Vulkan 1.0)">9</span> | <span title="defined in VkPhysicalDeviceProperties (Vulkan 1.0)">9</span> |
+| [timestampComputeAndGraphics](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceLimits.html) | - | - | - | - | <span title="defined in VkPhysicalDeviceProperties (Vulkan 1.0)">VK_TRUE</span> | <span title="defined in VkPhysicalDeviceProperties (Vulkan 1.0)">VK_TRUE</span> |
 | **VK_EXT_mesh_shader** |
 | [maxMeshWorkGroupInvocations (max)](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkPhysicalDeviceMeshShaderPropertiesEXT.html) | - | - | - | - | <span title="defined in VkPhysicalDeviceMeshShaderPropertiesEXT (VK_EXT_mesh_shader)">128</span> | <span title="defined in VkPhysicalDeviceMeshShaderPropertiesEXT (VK_EXT_mesh_shader)">128</span> |
 
@@ -211,4 +224,21 @@
 | Profiles | VP_UE_Vulkan_ES3_1_Android | VP_UE_Vulkan_SM5 | VP_UE_Vulkan_SM5_Android | VP_UE_Vulkan_SM5_Android_RT | VP_UE_Vulkan_SM6 | VP_UE_Vulkan_SM6_RT |
 |----------|----------------------------|------------------|--------------------------|-----------------------------|------------------|---------------------|
 | **VK_FORMAT_R64_UINT** |
-| [optimalTilingFeatures](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkFormatProperties3.html) |  |  |  |  | <span title="defined in VkFormatProperties (Vulkan 1.0)">(VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT)</span> | <span title="defined in VkFormatProperties (Vulkan 1.0)">(VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT)</span> |
+| [optimalTilingFeatures](https://www.khronos.org/registry/vulkan/specs/1.1-extensions/man/html/VkFormatProperties3.html) |  |  |  |  | <span title="defined in VkFormatProperties (Vulkan 1.0)">(VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT \| VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT)</span> | <span title="defined in VkFormatProperties (Vulkan 1.0)">(VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT \| VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT)</span> |
+
+## Vulkan Profile Video Profiles
+
+The table below lists the video profiles (or class of video profiles) that any profile defines requirements for.
+Video profile names take the following form:
+> `"(General|[<codec>] <category>) [([<subsampling>] [<bits>])] [<codecSpecificProfileInfo>]"`
+* "General" refers to general requirements for all video profiles.
+* `<category>` is the category of the video profile requirements (e.g. "Decode" or "Encode").
+* `<codec>` identifies the specific codec (e.g. H.264, H.265, AV1) the requirements apply to. If not indicated, the requirements apply to all supported video profiles falling in the specified category.
+* `<subsampling>` indicates the chroma subsampling (e.g. 4:2:0, 4:2:2, 4:4:4, or monochrome). If not indicated, the requirements apply to all supported chroma subsampling modes.
+* `<bits>` indicates the luma and chroma bit depth (e.g. 8-bit, 10-bit, or e.g. 10:8-bit for mixed bit depths). If not indicated, the requirements apply to all supported bit depths. Partial, luma-only or chroma-only "wildcard" requirements are indicated with an asterisk in place of the corresponding bit depth (e.g. 10:\*-bit or \*:8-bit).
+* `<codecSpecificProfileInfo>` indicates additional codec-specific video profile information (e.g. "Main", "High"). If not indicated, the requirements apply to all video profiles of the codec.
+* :heavy_check_mark: indicates that the profile defines requirements for the video profile (or class of video profiles)
+* :x: indicates that that the profile does not define requirements for the video profile (or class of video profiles)
+
+| Profiles | VP_UE_Vulkan_ES3_1_Android | VP_UE_Vulkan_SM5 | VP_UE_Vulkan_SM5_Android | VP_UE_Vulkan_SM5_Android_RT | VP_UE_Vulkan_SM6 | VP_UE_Vulkan_SM6_RT |
+|----------|----------------------------|------------------|--------------------------|-----------------------------|------------------|---------------------|

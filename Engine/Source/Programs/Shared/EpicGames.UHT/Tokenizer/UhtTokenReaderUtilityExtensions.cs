@@ -7,7 +7,6 @@ using EpicGames.UHT.Utils;
 
 namespace EpicGames.UHT.Tokenizer
 {
-
 	/// <summary>
 	/// Collection of assorted utility token reader extensions
 	/// </summary>
@@ -32,30 +31,6 @@ namespace EpicGames.UHT.Tokenizer
 		};
 
 		/// <summary>
-		/// When processing type, make sure that the next token is the expected token
-		/// </summary>
-		/// <param name="tokenReader">Token reader</param>
-		/// <param name="expectedIdentifier">Expected identifier</param>
-		/// <param name="isMember">If true, log an error if the type begins with const</param>
-		/// <returns>true if there could be more header to process, false if the end was reached.</returns>
-		public static bool SkipExpectedType(this IUhtTokenReader tokenReader, StringView expectedIdentifier, bool isMember)
-		{
-			if (tokenReader.TryOptional(expectedIdentifier))
-			{
-				return true;
-			}
-			if (isMember && tokenReader.TryOptional("const"))
-			{
-				tokenReader.LogError("Const properties are not supported.");
-			}
-			else
-			{
-				tokenReader.LogError($"Inappropriate keyword '{tokenReader.PeekToken().Value}' on variable of type '{expectedIdentifier}'");
-			}
-			return false;
-		}
-
-		/// <summary>
 		/// Try to parse an optional _API macro
 		/// </summary>
 		/// <param name="tokenReader">Token reader</param>
@@ -72,47 +47,6 @@ namespace EpicGames.UHT.Tokenizer
 			}
 			apiMacroToken = new UhtToken();
 			return false;
-		}
-
-		/// <summary>
-		/// Parse an optional single inheritance
-		/// </summary>
-		/// <param name="tokenReader">Token reader</param>
-		/// <param name="superClassDelegate">Invoked with the inherited type name</param>
-		/// <returns>Token reader</returns>
-		public static IUhtTokenReader OptionalInheritance(this IUhtTokenReader tokenReader, UhtTokenDelegate superClassDelegate)
-		{
-			tokenReader.Optional(':', () =>
-			{
-				tokenReader
-					.Require("public", "public access modifier")
-					.RequireIdentifier(superClassDelegate);
-			});
-			return tokenReader;
-		}
-
-		/// <summary>
-		/// Parse an optional inheritance
-		/// </summary>
-		/// <param name="tokenReader">Token reader</param>
-		/// <param name="superClassDelegate">Invoked with the inherited type name</param>
-		/// <param name="baseClassDelegate">Invoked when other base classes are parsed</param>
-		/// <returns>Token reader</returns>
-		public static IUhtTokenReader OptionalInheritance(this IUhtTokenReader tokenReader, UhtTokenDelegate superClassDelegate, UhtTokenListDelegate baseClassDelegate)
-		{
-			tokenReader.Optional(':', () =>
-			{
-				tokenReader
-					.Require("public", "public access modifier")
-					.RequireIdentifier(superClassDelegate)
-					.While(',', () =>
-					{
-						tokenReader
-							.Require("public", "public interface access specifier")
-							.RequireCppIdentifier(UhtCppIdentifierOptions.AllowTemplates, baseClassDelegate);
-					});
-			});
-			return tokenReader;
 		}
 
 		/// <summary>

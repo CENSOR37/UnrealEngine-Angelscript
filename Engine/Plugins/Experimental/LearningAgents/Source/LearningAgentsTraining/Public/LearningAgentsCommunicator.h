@@ -15,7 +15,8 @@
 namespace UE::Learning
 {
 	struct IExternalTrainer;
-	struct ITrainerProcess;
+	struct FSharedMemoryTrainerServerProcess;
+	struct FSocketTrainerServerProcess;
 }
 
 class ULearningAgentsInteractor;
@@ -28,13 +29,21 @@ struct LEARNINGAGENTSTRAINING_API FLearningAgentsSharedMemoryCommunicatorSetting
 
 public:
 
-	/** Training task name. Used to avoid filename collisions with other training processes running on the same machine. */
-	UPROPERTY(EditAnywhere, Category = "LearningAgents")
-	FString TaskName = TEXT("Training");
-
 	/** Time in seconds to wait for the training process before timing out. */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents", meta = (ClampMin = "0.0", UIMin = "0.0"))
 	float Timeout = 10.0f;
+
+	/** If true, then we will attach to existing training process and skip spawning one. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents")
+	bool bUseExternalTrainingProcess = false;
+
+	/** The existing controls memory to attach to. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents", meta = (EditCondition = "bUseExternalTrainingProcess"))
+	FGuid ControlsGuid;
+
+	/** The absolute path to the config directory. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents", meta = (EditCondition = "bUseExternalTrainingProcess"))
+	FDirectoryPath ConfigPath;
 };
 
 /** Settings specific to socket communicators. */
@@ -56,15 +65,28 @@ public:
 	/** Time in seconds to wait for the training process before timing out. */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents", meta = (ClampMin = "0.0", UIMin = "0.0"))
 	float Timeout = 10.0f;
+
+	/** If true, then we will attach to existing training process and skip spawning one. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents")
+	bool bUseExternalTrainingProcess = false;
 };
 
-/** Blueprint-compatible wrapper struct for ITrainerProcess. */
+/** Blueprint-compatible wrapper struct for Shared Memory Training Process. */
 USTRUCT(BlueprintType)
-struct LEARNINGAGENTSTRAINING_API FLearningAgentsTrainerProcess
+struct LEARNINGAGENTSTRAINING_API FLearningAgentsSharedMemoryTrainerProcess
 {
 	GENERATED_BODY()
 
-	TSharedPtr<UE::Learning::ITrainerProcess> TrainerProcess;
+	TSharedPtr<UE::Learning::FSharedMemoryTrainerServerProcess> TrainerProcess;
+};
+
+/** Blueprint-compatible wrapper struct for Socket Training Process. */
+USTRUCT(BlueprintType)
+struct LEARNINGAGENTSTRAINING_API FLearningAgentsSocketTrainerProcess
+{
+	GENERATED_BODY()
+
+	TSharedPtr<UE::Learning::FSocketTrainerServerProcess> TrainerProcess;
 };
 
 /** Blueprint-compatible wrapper struct for IExternalTrainer. */
@@ -85,6 +107,29 @@ class LEARNINGAGENTSTRAINING_API ULearningAgentsCommunicatorLibrary : public UBl
 public:
 
 	/**
+	 * Start and connect to a training sub-process which will communicate via shared memory. Shared memory has the least
+	 * communication overhead so prefer this for local development.
+	 * 
+	 * This must be called on game thread!
+	 * 
+	 * You can use this in place of calling "SpawnSharedMemoryTrainingProcess" followed by "MakeSharedMemoryCommunicator"
+	 * for most use-cases. 
+	 *
+	 * If you wish to connect to an externally launched trainer (for debugging or scale-out reasons, etc.), you can use
+	 * the following command-line options to override some settings:
+	 *		-LearningAgentsUseExternalTrainingProcess	If present, spawning a sub-process will be skipped.
+	 *		-LearningAgentsControlsGuid={guid}			This optional guid will override the SharedMemorySettings, so you
+	 *													can attach to shared memory control created by the trainer.
+	 *
+	 * @param TrainerProcessSettings							Settings universal to all trainer processes.
+	 * @param FLearningAgentsSharedMemoryCommunicatorSettings	Settings specific to shared memory communicators.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "TrainerProcessSettings,SharedMemorySettings"))
+	static FLearningAgentsCommunicator MakeSharedMemoryTrainingProcess(
+		const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings = FLearningAgentsTrainerProcessSettings(),
+		const FLearningAgentsSharedMemoryCommunicatorSettings& SharedMemorySettings = FLearningAgentsSharedMemoryCommunicatorSettings());
+
+	/**
 	 * Start a local python training sub-process which will communicate via shared memory. Shared memory has the least
 	 * communication overhead so prefer this for local development.
 	 * 
@@ -94,7 +139,7 @@ public:
 	 * @param FLearningAgentsSharedMemoryCommunicatorSettings	Settings specific to shared memory communicators.
 	 */ 
 	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "TrainerProcessSettings,SharedMemorySettings"))
-	static FLearningAgentsTrainerProcess SpawnSharedMemoryTrainingProcess(
+	static FLearningAgentsSharedMemoryTrainerProcess SpawnSharedMemoryTrainingProcess(
 		const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings = FLearningAgentsTrainerProcessSettings(),
 		const FLearningAgentsSharedMemoryCommunicatorSettings& SharedMemorySettings = FLearningAgentsSharedMemoryCommunicatorSettings());
 
@@ -105,10 +150,32 @@ public:
 	 * @param TrainerProcessSettings							Settings universal to all trainer processes.
 	 * @param FLearningAgentsSharedMemoryCommunicatorSettings	Settings specific to shared memory communicators.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "SharedMemorySettings"))
+	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "TrainerProcessSettings,SharedMemorySettings"))
 	static FLearningAgentsCommunicator MakeSharedMemoryCommunicator(
-		const FLearningAgentsTrainerProcess& TrainerProcess,
+		FLearningAgentsSharedMemoryTrainerProcess TrainerProcess,
+		const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings = FLearningAgentsTrainerProcessSettings(),
 		const FLearningAgentsSharedMemoryCommunicatorSettings& SharedMemorySettings = FLearningAgentsSharedMemoryCommunicatorSettings());
+
+	/**
+	 * Start and connect to a training sub-process which will communicate via sockets. Sockets have some overhead
+	 * compared to shared memory but can work over networked connects. This provides no encryption so do not use on
+	 * public internet if privacy is a concern.
+	 *
+	 * This must be called on game thread!
+	 * 
+	 * If you wish to connect to an externally launched trainer (for debugging or scale-out reasons, etc.), you can use
+	 * the following command-line options to override some settings:
+	 *		-LearningAgentsUseExternalTrainingProcess	If present, spawning a sub-process will be skipped.
+	 *		-LearningAgentsIpAddress=					This optional IP address will override the SocketSettings
+	 *		-LearningAgentsPort=						This optional Port will override the SocketSettings
+	 *
+	 * @param TrainerProcessSettings					Settings universal to all trainer processes.
+	 * @param FLearningAgentsSocketCommunicatorSettings	Settings specific to socket communicators.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "TrainerProcessSettings,SocketSettings"))
+	static FLearningAgentsCommunicator MakeSocketTrainingProcess(
+		const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings = FLearningAgentsTrainerProcessSettings(),
+		const FLearningAgentsSocketCommunicatorSettings& SocketSettings = FLearningAgentsSocketCommunicatorSettings());
 
 	/**
 	 * Start a local python training sub-process which will communicate via sockets. Sockets have some overhead
@@ -121,7 +188,7 @@ public:
 	 * @param FLearningAgentsSocketCommunicatorSettings	Settings specific to socket communicators.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "TrainerProcessSettings,SocketSettings"))
-	static FLearningAgentsTrainerProcess SpawnSocketTrainingProcess(
+	static FLearningAgentsSocketTrainerProcess SpawnSocketTrainingProcess(
 		const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings = FLearningAgentsTrainerProcessSettings(),
 		const FLearningAgentsSocketCommunicatorSettings& SocketSettings = FLearningAgentsSocketCommunicatorSettings());
 
@@ -134,6 +201,6 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "LearningAgents", meta = (AutoCreateRefTerm = "SocketSettings"))
 	static FLearningAgentsCommunicator MakeSocketCommunicator(
-		FLearningAgentsTrainerProcess TrainerProcess,
+		FLearningAgentsSocketTrainerProcess TrainerProcess,
 		const FLearningAgentsSocketCommunicatorSettings& SocketSettings = FLearningAgentsSocketCommunicatorSettings());
 };

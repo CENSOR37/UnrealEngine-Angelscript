@@ -3,6 +3,7 @@
 #pragma once
 
 #include "AssetRegistryImpl.h"
+#include "Containers/Ticker.h"
 #include "UObject/Object.h"
 
 #include "AssetRegistry.generated.h"
@@ -61,6 +62,7 @@ public:
 	virtual bool GetDependencies(const FAssetIdentifier& AssetIdentifier, TArray<FAssetIdentifier>& OutDependencies, UE::AssetRegistry::EDependencyCategory Category = UE::AssetRegistry::EDependencyCategory::All, const UE::AssetRegistry::FDependencyQuery& Flags = UE::AssetRegistry::FDependencyQuery()) const override;
 	virtual bool GetDependencies(const FAssetIdentifier& AssetIdentifier, TArray<FAssetDependency>& OutDependencies, UE::AssetRegistry::EDependencyCategory Category = UE::AssetRegistry::EDependencyCategory::All, const UE::AssetRegistry::FDependencyQuery& Flags = UE::AssetRegistry::FDependencyQuery()) const override;
 	virtual bool GetDependencies(FName PackageName, TArray<FName>& OutDependencies, UE::AssetRegistry::EDependencyCategory Category = UE::AssetRegistry::EDependencyCategory::Package, const UE::AssetRegistry::FDependencyQuery& Flags = UE::AssetRegistry::FDependencyQuery()) const override; //-V1101
+	virtual bool ContainsDependency(FName PackageName, FName QueryDependencyName, UE::AssetRegistry::EDependencyCategory Category = UE::AssetRegistry::EDependencyCategory::Package, const UE::AssetRegistry::FDependencyQuery& Flags = UE::AssetRegistry::FDependencyQuery()) const override;
 	virtual bool GetReferencers(const FAssetIdentifier& AssetIdentifier, TArray<FAssetIdentifier>& OutReferencers, UE::AssetRegistry::EDependencyCategory Category = UE::AssetRegistry::EDependencyCategory::All, const UE::AssetRegistry::FDependencyQuery& Flags = UE::AssetRegistry::FDependencyQuery()) const override;
 	virtual bool GetReferencers(const FAssetIdentifier& AssetIdentifier, TArray<FAssetDependency>& OutReferencers, UE::AssetRegistry::EDependencyCategory Category = UE::AssetRegistry::EDependencyCategory::All, const UE::AssetRegistry::FDependencyQuery& Flags = UE::AssetRegistry::FDependencyQuery()) const override;
 	virtual bool GetReferencers(FName PackageName, TArray<FName>& OutReferencers, UE::AssetRegistry::EDependencyCategory Category = UE::AssetRegistry::EDependencyCategory::Package, const UE::AssetRegistry::FDependencyQuery& Flags = UE::AssetRegistry::FDependencyQuery()) const override; //-V1101
@@ -121,10 +123,7 @@ public:
 #if ASSET_REGISTRY_STATE_DUMPING_ENABLED
 	virtual void DumpState(const TArray<FString>& Arguments, TArray<FString>& OutPages, int32 LinesPerPage = 1) const override;
 #endif
-
-	virtual const FAssetRegistryState* GetAssetRegistryState() const override;
 	virtual TSet<FName> GetCachedEmptyPackagesCopy() const override;
-	virtual const TSet<FName>& GetCachedEmptyPackages() const override;
 	virtual bool ContainsTag(FName TagName) const override;
 	virtual void InitializeSerializationOptions(FAssetRegistrySerializationOptions& Options, const FString& PlatformIniName = FString(), UE::AssetRegistry::ESerializationTarget Target = UE::AssetRegistry::ESerializationTarget::ForGame) const override;
 
@@ -147,11 +146,12 @@ public:
 	DECLARE_DERIVED_EVENT(UAssetRegistryImpl, IAssetRegistry::FScanEndedEvent, FScanEndedEvent);
 	virtual FScanEndedEvent& OnScanEnded() override;
 
+	DECLARE_DERIVED_EVENT(UAssetRegistryImpl, IAssetRegistry::FKnownGathersCompleteEvent, FKnownGathersCompleteEvent);
+	virtual FKnownGathersCompleteEvent& OnKnownGathersComplete() override;
+
 	virtual void AssetCreated(UObject* NewAsset) override;
 	virtual void AssetDeleted(UObject* DeletedAsset) override;
 	virtual void AssetRenamed(const UObject* RenamedAsset, const FString& OldObjectPath) override;
-	UE_DEPRECATED(5.2, "Use the new AssetsSaved function that takes FAssetData.")
-	virtual void AssetSaved(const UObject& SavedAsset) override;
 	virtual void AssetsSaved(TArray<FAssetData>&& SavedAssets) override;
 	virtual void AssetUpdateTags(UObject* Object, EAssetRegistryTagsCaller Caller) override;
 	UE_DEPRECATED(5.4, "Call AssetUpdateTags with EAssetRegistryTagsCaller::Fast")
@@ -162,6 +162,8 @@ public:
 	virtual bool VerseDeleted(const FString& FilePath) override;
 
 	virtual void PackageDeleted(UPackage* DeletedPackage) override;
+
+	virtual IAssetRegistry::FAssetCollisionEvent& OnAssetCollision_Private() override;
 
 	DECLARE_DERIVED_EVENT( UAssetRegistryImpl, IAssetRegistry::FAssetAddedEvent, FAssetAddedEvent);
 	virtual FAssetAddedEvent& OnAssetAdded() override;
@@ -202,6 +204,7 @@ public:
 	virtual FFileLoadProgressUpdatedEvent& OnFileLoadProgressUpdated() override;
 
 	virtual bool IsLoadingAssets() const override;
+	virtual bool IsGathering() const override;
 	virtual bool ShouldUpdateDiskCacheAfterLoad() const override
 	{
 #if WITH_EDITORONLY_DATA
@@ -222,7 +225,10 @@ public:
 	UE::AssetRegistry::Impl::EGatherStatus TickOnBackgroundThread();
 
 protected:
-	virtual void SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap, bool bClearExisting, UE::AssetRegistry::EDependencyCategory RecurseType, TSet<FDependsNode*>& ExistingManagedNodes, ShouldSetManagerPredicate ShouldSetManager = nullptr) override;
+	virtual void SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap,
+		bool bClearExisting, UE::AssetRegistry::EDependencyCategory RecurseType,
+		TSet<FDependsNode*>& ExistingManagedNode, ShouldSetManagerPredicate ShouldSetManager = nullptr) override;
+	virtual void SetManageReferences(UE::AssetRegistry::FSetManageReferencesContext& Context) override;
 	virtual bool SetPrimaryAssetIdForObjectPath(const FSoftObjectPath& ObjectPath, FPrimaryAssetId PrimaryAssetId) override;
 
 private:
@@ -302,7 +308,7 @@ private:
 #if WITH_EDITOR
 	/**
 	 * Callback for FObject::FAssetRegistryTag::OnGetExtraObjectTags
-	 * If bAddMetaDataTagsToOnGetExtraObjectTags is true, this function will add missing UMetaData tags to cooked assets
+	 * If bAddMetaDataTagsToOnGetExtraObjectTags is true, this function will add missing FMetaData tags to cooked assets
 	 */
 	void OnGetExtraObjectTags(FAssetRegistryTagsContext Context);
 
@@ -328,6 +334,11 @@ private:
 #endif
 	}
 
+	/** In engine modes that do not tick regularly, request a tick, to process deferred events. */
+	void RequestTick();
+	/** In engine modes that do not tick regularly, mark the tick was called and clear the request. */
+	void ClearRequestTick();
+
 private:
 
 	UE::AssetRegistry::FAssetRegistryImpl GuardedData;
@@ -348,7 +359,7 @@ private:
 #endif
 
 #if WITH_EDITORONLY_DATA
-	/** If true, the asset registry will inject missing tags from UMetaData for cooked assets only in GetAssetRegistryTags */
+	/** If true, the asset registry will inject missing tags from FMetaData for cooked assets only in GetAssetRegistryTags */
 	bool bAddMetaDataTagsToOnGetExtraObjectTags = true;
 
 	/** If true, the AssetRegistry updates its on-disk information for an Asset whenever that Asset loads. */
@@ -413,16 +424,20 @@ private:
 	/** The delegate to execute scanning has ended */
 	FScanEndedEvent ScanEndedEvent;
 
-	/** Storage for events that will be broadcast later on the game thread. Only safe
+	/** The delegate to execute when each batch of searching/gathering is complete */
+	FKnownGathersCompleteEvent KnownGathersCompleteEvent;
+
+	/**
+	 * Storage for events that will be broadcast later on the game thread. Only safe
 	 *  to access under the DeferredEventsCriticalSection. 
 	 */
 	UE::AssetRegistry::Impl::FEventContext DeferredEvents;
+	/**
+	 * Handle for a currently active tick request. Runtime game only, not used in GIsEditor. Used to process DeferredEvents.
+	 * Read/Write only within DeferredEventsCriticalSection.
+	 */
+	FTSTicker::FDelegateHandle TickRequestHandle;
 	FCriticalSection DeferredEventsCriticalSection;
-
-// AS FIX (Lucas de Vries <lucas@hazelight.se>): Regenerate asset management database before chunking
-public:
-	void Hack_AddManualAssetDependency(FName ReferencerPackage, FName DependencyPackage);
-// END AS FIX
 
 	friend class UE::AssetRegistry::FAssetRegistryImpl;
 	friend struct UE::AssetRegistry::Premade::FAsyncConsumer;

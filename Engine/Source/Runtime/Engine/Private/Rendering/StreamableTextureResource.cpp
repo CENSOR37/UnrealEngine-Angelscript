@@ -12,18 +12,28 @@
 #include "ProfilingDebugging/ScopedDebugInfo.h"
 #include "Stats/StatsTrace.h"
 #include "RHIUtilities.h"
-#include "Engine/TextureMipDataProviderFactory.h"
+#include "Engine/TextureAllMipDataProviderFactory.h"
 
 #if STATS
 int64 GUITextureMemory = 0;
 int64 GNeverStreamTextureMemory = 0;
 #endif
 
-static TAutoConsoleVariable<int32> CVarVirtualTextureEnabled(
-	TEXT("r.VirtualTexture"),
+static TAutoConsoleVariable<int32> CVarPartiallyResidentTextureEnabled(
+	TEXT("r.PRT.Enable"),
 	1,
-	TEXT("If set to 1, textures will use virtual memory so they can be partially resident."),
+	TEXT("If set to 1, textures will use virtual memory on supported platforms so that they can be partially resident."),
 	ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarPartiallyResidentTextureReducedMemory(
+	TEXT("r.PRT.ReducedMemory"),
+	0,
+	TEXT("If set to 1, the cost of partially resident textures will be reduced by using a more packed layout."),
+	ECVF_RenderThreadSafe);
+
+static FAutoConsoleVariableDeprecated CVarPartiallyResidentTextureEnabled_Deprecated(TEXT("r.VirtualTexture"), TEXT("r.PRT.Enable"), TEXT("5.6"));
+static FAutoConsoleVariableDeprecated CVarPartiallyResidentTextureReducedMemory_Deprecated(TEXT("r.VirtualTextureReducedMemory"), TEXT("r.PRT.ReducedMemory"), TEXT("5.6"));
+
 
 bool CanCreateWithPartiallyResidentMips(ETextureCreateFlags TexCreateFlags)
 {
@@ -38,11 +48,33 @@ bool CanCreateWithPartiallyResidentMips(ETextureCreateFlags TexCreateFlags)
 	const ETextureCreateFlags iRequiredFlags =
 		TexCreate_OfflineProcessed;
 
-	return ((TexCreateFlags & (iDisableFlags | iRequiredFlags)) == iRequiredFlags) && CVarVirtualTextureEnabled.GetValueOnAnyThread();
+	return ((TexCreateFlags & (iDisableFlags | iRequiredFlags)) == iRequiredFlags) && CVarPartiallyResidentTextureEnabled.GetValueOnAnyThread();
 	
 #else
 	return false;
 #endif
+}
+
+static bool ShouldAllowPlatformTiling(UTexture* Texture)
+{
+	UTextureAllMipDataProviderFactory* AllMipProvider = nullptr;
+	const TArray<UAssetUserData*>* UserDataArray = Texture->GetAssetUserDataArray();
+
+	bool bTextureDataIsTiled = !Texture->bNotOfflineProcessed;
+	if (UTextureMipDataProviderFactory* MipProvider = Texture->GetAssetUserData<UTextureMipDataProviderFactory>())
+	{
+		// If an UTextureAllMipDataProviderFactory is provided, the original texture data is unused, and all
+		// texture data will come from the provider, and should always determine if the data is offline processed
+		// or not.
+		bool ProviderDataIsTiled = MipProvider->ShouldAllowPlatformTiling(Texture);
+		if (MipProvider->IsA<UTextureAllMipDataProviderFactory>())
+		{
+			return ProviderDataIsTiled;
+		}
+		ensureMsgf(ProviderDataIsTiled == bTextureDataIsTiled, TEXT("A mip provider must provide texture data in the same layout as the texture itself."));
+	}
+	
+	return bTextureDataIsTiled;
 }
 
 /** Scoped debug info that provides the texture name to memory allocation and crash callstacks. */
@@ -113,19 +145,19 @@ FStreamableTextureResource::FStreamableTextureResource(UTexture* InOwner, const 
 	SizeZ = Mip0.SizeZ;
 
 	MipFadeSetting = (LODGroup == TEXTUREGROUP_Lightmap || LODGroup == TEXTUREGROUP_Shadowmap) ? MipFade_Slow : MipFade_Normal;
-	CreationFlags = (InOwner->SRGB ? TexCreate_SRGB : TexCreate_None)  | (InOwner->bNotOfflineProcessed ? TexCreate_None : TexCreate_OfflineProcessed) | TexCreate_ShaderResource | (InOwner->bNoTiling ? TexCreate_NoTiling : TexCreate_None);
+	CreationFlags = 
+		  (InOwner->SRGB ? TexCreate_SRGB : TexCreate_None)
+		| (ShouldAllowPlatformTiling(InOwner) ? TexCreate_OfflineProcessed : TexCreate_None)
+		| TexCreate_ShaderResource 
+		| (InOwner->bNoTiling ? TexCreate_NoTiling : TexCreate_None);
 
 	if (InPostInitState.MaxNumLODs > 1)
 	{
 		CreationFlags |= TexCreate_Streamable;
 	}
 
-	// Whether the virtual update path is enabled for this texture. This allows to map / unmap top mip memory in an out.
-	// Whether the texture will be created with TexCreate_Virtual depends on the requested mip count and "r.VirtualTextureReducedMemory"
-	// TODO: Remove the bHasNoMipProvider filter here, once virtual mip support is added to the Mip Provider streaming path
-	const bool bHasNoMipProvider = (InOwner->GetAssetUserData<UTextureMipDataProviderFactory>() == nullptr);
-	bUsePartiallyResidentMips = bHasNoMipProvider && bAllowPartiallyResidentMips && InPostInitState.bSupportsStreaming && CanCreateWithPartiallyResidentMips(CreationFlags);
-	 
+	bUsePartiallyResidentMips = bAllowPartiallyResidentMips && InPostInitState.bSupportsStreaming && CanCreateWithPartiallyResidentMips(CreationFlags);
+
 	STAT(LODGroupStatName = TextureGroupStatFNames[LODGroup]);
 	STAT(bIsNeverStream = InOwner->NeverStream);
 }
@@ -180,7 +212,7 @@ void FStreamableTextureResource::InitRHI(FRHICommandListBase&)
 	RefreshSamplerStates();
 	
 	// Check if this is the initial creation of the texture, or if we're recreating a texture that was released by ReleaseRHI.
-	static TConsoleVariableData<int32>* CVarReducedMode = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VirtualTextureReducedMemory"));
+	static TConsoleVariableData<int32>* CVarReducedMode = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.PRT.ReducedMemory"));
 	check(CVarReducedMode);
 	if (bUsePartiallyResidentMips && (!CVarReducedMode->GetValueOnRenderThread() || State.NumRequestedLODs > State.NumNonStreamingLODs))
 	{

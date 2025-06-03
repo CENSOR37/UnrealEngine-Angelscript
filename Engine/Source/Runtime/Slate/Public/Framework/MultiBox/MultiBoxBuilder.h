@@ -45,7 +45,7 @@ public:
 	 */
 	SLATE_API FMultiBoxBuilder( const EMultiBoxType InType, FMultiBoxCustomization InCustomization, const bool bInShouldCloseWindowAfterMenuSelection, const TSharedPtr< const FUICommandList >& InCommandList, TSharedPtr<FExtender> InExtender = TSharedPtr<FExtender>(), FName InTutorialHighlightName = NAME_None, FName InMenuName = NAME_None );
 
-	SLATE_API virtual ~FMultiBoxBuilder() {}
+	virtual ~FMultiBoxBuilder() {}
 
 	/**
 	 * Adds an editable text entry
@@ -193,6 +193,9 @@ struct FMenuEntryParams : public FMultiBlock::FMultiBlockParams
 	/** Optional overridden input binding text for this menu entry.  If not set, then the UI action's binding will be used if available. */
 	TAttribute<FText> InputBindingOverride;
 
+	/** Set in case this entry needs to be dynamically hidden */
+	TAttribute<EVisibility> Visibility;
+
 	/** Optional overridden icon for this tool bar button.  IF not set, then the action's icon will be used instead. */
 	FSlateIcon IconOverride;
 
@@ -259,8 +262,9 @@ public:
 	 * @param	InToolTipOverride	Optional tool tip override.	 If omitted, then the action's label will be used instead.
 	 * @param	InIconOverride		Optional name of the slate brush to use for the tool bar image.  If omitted, then the command's icon will be used instead.
 	 * @param	InTutorialHighlightName	Optional name to identify this widget and highlight during tutorials
+	 * @param   InVisibility Optional Visibility Override. Can be used to show/hide this entry dynamically.
 	 */
-	SLATE_API void AddMenuEntry( const TSharedPtr< const FUICommandInfo > InCommand, FName InExtensionHook = NAME_None, const TAttribute<FText>& InLabelOverride = TAttribute<FText>(), const TAttribute<FText>& InToolTipOverride = TAttribute<FText>(), const FSlateIcon& InIconOverride = FSlateIcon(), FName InTutorialHighlightName = NAME_None );
+	SLATE_API void AddMenuEntry( const TSharedPtr< const FUICommandInfo > InCommand, FName InExtensionHook = NAME_None, const TAttribute<FText>& InLabelOverride = TAttribute<FText>(), const TAttribute<FText>& InToolTipOverride = TAttribute<FText>(), const FSlateIcon& InIconOverride = FSlateIcon(), FName InTutorialHighlightName = NAME_None, const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>());
 
 	/**
 	 * Adds a menu entry without the use of a command
@@ -273,8 +277,9 @@ public:
 	 * @param	UserInterfaceActionType	Type of interface action
 	 * @param	InTutorialHighlightName	Optional name to identify this widget and highlight during tutorials
 	 * @param	InInputBindingOverride  Optional overridden input binding text for this menu entry.  If not set, then the UI action's binding will be used if available.
+	 * @param   InVisibility Optional Visibility Override. Can be used to show/hide this entry dynamically.
 	 */
-	SLATE_API void AddMenuEntry( const TAttribute<FText>& InLabel, const TAttribute<FText>& InToolTip, const FSlateIcon& InIcon, const FUIAction& UIAction, FName InExtensionHook = NAME_None, const EUserInterfaceActionType UserInterfaceActionType = EUserInterfaceActionType::Button, FName InTutorialHighlightName = NAME_None, const TAttribute<FText>& InInputBindingOverride = TAttribute<FText>());
+	SLATE_API void AddMenuEntry( const TAttribute<FText>& InLabel, const TAttribute<FText>& InToolTip, const FSlateIcon& InIcon, const FUIAction& UIAction, FName InExtensionHook = NAME_None, const EUserInterfaceActionType UserInterfaceActionType = EUserInterfaceActionType::Button, FName InTutorialHighlightName = NAME_None, const TAttribute<FText>& InInputBindingOverride = TAttribute<FText>(), const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>());
 	
 	/**
 	 * Adds a menu entry with a custom widget
@@ -285,8 +290,9 @@ public:
 	 * @param	InToolTip				Tool tip used when hovering over the menu entry
 	 * @param	UserInterfaceActionType	Type of interface action
 	 * @param	InTutorialHighlightName	Optional name to identify this widget and highlight during tutorials
+	 * @param   InVisibility Optional Visibility Override. Can be used to show/hide this entry dynamically.
 	 */
-	SLATE_API void AddMenuEntry( const FUIAction& UIAction, const TSharedRef< SWidget > Contents, const FName& InExtensionHook = NAME_None, const TAttribute<FText>& InToolTip = TAttribute<FText>(), const EUserInterfaceActionType UserInterfaceActionType = EUserInterfaceActionType::Button, FName InTutorialHighlightName = NAME_None );
+	SLATE_API void AddMenuEntry( const FUIAction& UIAction, const TSharedRef< SWidget > Contents, const FName& InExtensionHook = NAME_None, const TAttribute<FText>& InToolTip = TAttribute<FText>(), const EUserInterfaceActionType UserInterfaceActionType = EUserInterfaceActionType::Button, FName InTutorialHighlightName = NAME_None, const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>());
 
 	/** Adds a menu entry with given param struct */
 	SLATE_API void AddMenuEntry( const FMenuEntryParams& InMenuEntryParams );
@@ -341,16 +347,18 @@ public:
 	/**
 	 * Adds a separator
 	 */
-	SLATE_API void AddMenuSeparator(FName InExtensionHook = NAME_None);
-	SLATE_API void AddSeparator(FName InExtensionHook = NAME_None);
-	
+	SLATE_API void AddMenuSeparator(FName InExtensionHook = NAME_None, const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>());
+	SLATE_API void AddSeparator(FName InExtensionHook = NAME_None, const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>());
+
 	/**
 	 * Starts a section on to the extender section hook stack
 	 * 
 	 * @param InExtensionHook	The section hook. Can be NAME_None
 	 * @param InHeadingText		The heading text to use. If none, only a separator is used
+	 * @param InVisibility Optional Visibility Override. Can be used to show/hide this Section dynamically.
+	 * @param InResizeParams	Optional resize parameters and overrides, @see FMenuEntryResizeParams
 	 */
-	SLATE_API void BeginSection( FName InExtensionHook, const TAttribute< FText >& InHeadingText = TAttribute<FText>() );
+	SLATE_API void BeginSection( FName InExtensionHook, const TAttribute< FText >& InHeadingText = TAttribute<FText>(), const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>(), const TAttribute<FMenuEntryResizeParams>& InResizeParams = TAttribute<FMenuEntryResizeParams>() );
 
 	/**
 	 * Ends the current section
@@ -370,14 +378,15 @@ public:
 	 * @param bInOpenSubMenuOnClick Sub-menu will open only if the sub-menu entry is clicked
 	 * @param	InIcon				The icon to use
 	 * @param	bInShouldCloseWindowAfterMenuSelection	Whether the submenu should close after an item is selected
+	 * @param   InVisibility Optional Visibility Override. Can be used to show/hide this entry dynamically.
 	 */
-	SLATE_API void AddSubMenu( const TAttribute<FText>& InMenuLabel, const TAttribute<FText>& InToolTip, const FNewMenuDelegate& InSubMenu, const FUIAction& InUIAction, FName InExtensionHook, const EUserInterfaceActionType InUserInterfaceActionType, const bool bInOpenSubMenuOnClick = false, const FSlateIcon& InIcon = FSlateIcon(), const bool bInShouldCloseWindowAfterMenuSelection = true );
+	SLATE_API void AddSubMenu( const TAttribute<FText>& InMenuLabel, const TAttribute<FText>& InToolTip, const FNewMenuDelegate& InSubMenu, const FUIAction& InUIAction, FName InExtensionHook, const EUserInterfaceActionType InUserInterfaceActionType, const bool bInOpenSubMenuOnClick = false, const FSlateIcon& InIcon = FSlateIcon(), const bool bInShouldCloseWindowAfterMenuSelection = true, const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>(), const TAttribute<FText>& InInputBindingOverride = TAttribute<FText>() );
 
-	SLATE_API void AddSubMenu( const TAttribute<FText>& InMenuLabel, const TAttribute<FText>& InToolTip, const FNewMenuDelegate& InSubMenu, const bool bInOpenSubMenuOnClick = false, const FSlateIcon& InIcon = FSlateIcon(), const bool bInShouldCloseWindowAfterMenuSelection = true, FName InExtensionHook = NAME_None, FName InTutorialHighlightName = NAME_None );
+	SLATE_API void AddSubMenu( const TAttribute<FText>& InMenuLabel, const TAttribute<FText>& InToolTip, const FNewMenuDelegate& InSubMenu, const bool bInOpenSubMenuOnClick = false, const FSlateIcon& InIcon = FSlateIcon(), const bool bInShouldCloseWindowAfterMenuSelection = true, FName InExtensionHook = NAME_None, FName InTutorialHighlightName = NAME_None, const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>() );
 
-	SLATE_API void AddSubMenu( const TSharedRef< SWidget > Contents, const FNewMenuDelegate& InSubMenu, const bool bInOpenSubMenuOnClick = false, const bool bInShouldCloseWindowAfterMenuSelection = true );
+	SLATE_API void AddSubMenu( const TSharedRef< SWidget > Contents, const FNewMenuDelegate& InSubMenu, const bool bInOpenSubMenuOnClick = false, const bool bInShouldCloseWindowAfterMenuSelection = true, const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>() );
 
-	SLATE_API void AddSubMenu( const FUIAction& UIAction, const TSharedRef< SWidget > Contents, const FNewMenuDelegate& InSubMenu, const bool bInShouldCloseWindowAfterMenuSelection = true );
+	SLATE_API void AddSubMenu( const FUIAction& UIAction, const TSharedRef< SWidget > Contents, const FNewMenuDelegate& InSubMenu, const bool bInShouldCloseWindowAfterMenuSelection = true, const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>() );
 
 	/**
 	 * Adds any widget to the menu
@@ -398,8 +407,23 @@ public:
 	 * @param	InStyleParams		Optional style parameters and overrides, @see FMenuEntryStyleParams
 	 * @param	bInSearchable		If true, widget will be searchable (default == true)
 	 * @param	InToolTipText		Optional tooltip text to be added to the widget and label
+	 * @param	InIcon				Optional icon to be shown to the left of the label/content
 	 */
-	SLATE_API void AddWidget(const TSharedRef<SWidget>& InWidget, const FText& InLabel, const FMenuEntryStyleParams& InStyleParams, bool bInSearchable = true, const TAttribute<FText>& InToolTipText = FText());
+	SLATE_API void AddWidget(const TSharedRef<SWidget>& InWidget, const FText& InLabel, const FMenuEntryStyleParams& InStyleParams, bool bInSearchable = true, const TAttribute<FText>& InToolTipText = FText(), const TAttribute<FSlateIcon>& InIcon = TAttribute<FSlateIcon>(), const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>());
+
+	/**
+	 * Adds any widget to the menu
+	 *
+	 * @param	InWidget			The widget that should be shown in the menu
+	 * @param	InLabel				Optional label text to be added to the left of the content
+	 * @param	InStyleParams		Optional style parameters and overrides, @see FMenuEntryStyleParams
+	 * @param	InResizeParams		Optional resize parameters and overrides, @see FMenuEntryResizeParams
+	 * @param	bInSearchable		If true, widget will be searchable (default == true)
+	 * @param	InToolTipText		Optional tooltip text to be added to the widget and label
+	 * @param	InIcon				Optional icon to be shown to the left of the label/content
+	 */
+	SLATE_API void AddWidget(const TSharedRef<SWidget>& InWidget, const FText& InLabel, const FMenuEntryStyleParams& InStyleParams, const TAttribute<FMenuEntryResizeParams>& InResizeParams, bool bInSearchable = true, const TAttribute<FText>& InToolTipText = FText(), const TAttribute<FSlateIcon>& InIcon = TAttribute<FSlateIcon>(), const TAttribute<EVisibility>& InVisibility = TAttribute<EVisibility>());
+
 
 	/**
 	* Adds the widget the multibox will use for searching
@@ -434,7 +458,7 @@ public:
 	 */
 	SLATE_API void AddWrapperSubMenu( const FText& InMenuLabel, const FText& InToolTip, const TSharedPtr<SWidget>& InSubMenu, const FSlateIcon& InIcon );
 
-	SLATE_API void SetSearchable(bool bIsSearchable) { bSearchable = bIsSearchable; };
+	void SetSearchable(bool bIsSearchable) { bSearchable = bIsSearchable; };
 
 private:
 	/** Current extension hook name for sections to determine where sections begin and end */
@@ -442,7 +466,13 @@ private:
 	
 	/** Any pending section's heading text */
 	FText CurrentSectionHeadingText;
-	
+
+	/** Keep track of current section visibility, in case the section needs to be dynamically hidden */
+	TAttribute<EVisibility> CurrentSectionVisibility;
+
+	/** Resize parameters for the current section */
+	TAttribute<FMenuEntryResizeParams> CurrentSectionResizeParams;
+
 	/** True if there is a pending section that needs to be applied */
 	bool bSectionNeedsToBeApplied;
 
@@ -540,6 +570,9 @@ public:
 
 	SLATE_API void SetIsFocusable(bool bInIsFocusable);
 
+	/** Whether to allow the wrap button/overflow menu, if applicable. Defaults to the style. */
+	SLATE_API void SetAllowWrapButton(const TOptional<bool>& bInAllowWrapButton) const;
+
 	/**
 	 * Adds a tool bar button
 	 *
@@ -558,7 +591,8 @@ public:
 	 * @param	InTutorialHighlightName	Name to identify this widget and highlight during tutorials
 	 * @param	InCustomMenuDelegate	Optional custom menu delegate for cases where the toolbar is compressed into a menu
 	 * @param	InVisibilityOverride	Optional visibility override which, if set and returning anything but Visible, overrides the visibility of the toolbar button.
-	 * @param	InToolbarLabelOverride	Optional label override for wh.  If omitted, then the action's label will be used instead.
+	 * @param	InToolbarLabelOverride	Optional label override for when this block appears in a toolbar. If omitted, then the action's label will be used instead.
+	 * @param	InResizeParams			Optional resize parameters to control how this entry behaves during toolbar resizing.
 	 */
 	SLATE_API void AddToolBarButton(
 		const TSharedPtr<const FUICommandInfo> InCommand,
@@ -569,7 +603,8 @@ public:
 		FName InTutorialHighlightName = NAME_None,
 		FNewMenuDelegate InCustomMenuDelegate = FNewMenuDelegate(),
 		TAttribute<EVisibility> InVisibilityOverride = TAttribute<EVisibility>(),
-		TAttribute<FText> InToolbarLabelOverride = TAttribute<FText>()
+		TAttribute<FText> InToolbarLabelOverride = TAttribute<FText>(),
+		const TAttribute<FMenuEntryResizeParams>& InResizeParams = TAttribute<FMenuEntryResizeParams>()
 	);
 
 	/**
@@ -583,7 +618,8 @@ public:
 	 * @param	UserInterfaceActionType	Type of interface action
 	 * @param	InTutorialHighlightName	Name to identify this widget and highlight during tutorials
 	 * @param	InVisibilityOverride	Optional visibility override which, if set and returning anything but Visible, overrides the visibility of the toolbar button.
-	 * @param	InToolbarLabelOverride	Optional label override for wh.  If omitted, then the action's label will be used instead.
+	 * @param	InToolbarLabelOverride	Optional label override for when this block appears in a toolbar. If omitted, then the action's label will be used instead.
+	 * @param	InResizeParams			Optional resize parameters to control how this entry behaves during toolbar resizing.
 	 */
 	SLATE_API void AddToolBarButton(
 		const FUIAction& InAction,
@@ -594,7 +630,9 @@ public:
 		const EUserInterfaceActionType UserInterfaceActionType = EUserInterfaceActionType::Button,
 		FName InTutorialHighlightName = NAME_None,
 		TAttribute<EVisibility> InVisibilityOverride = TAttribute<EVisibility>(),
-		TAttribute<FText> InToolbarLabelOverride = TAttribute<FText>() );
+		TAttribute<FText> InToolbarLabelOverride = TAttribute<FText>(),
+		const TAttribute<FMenuEntryResizeParams>& InResizeParams = TAttribute<FMenuEntryResizeParams>()
+	);
 
 	/**
 	 * Adds a combo button
@@ -607,7 +645,10 @@ public:
 	 * @param	bInSimpleComboBox			If true, the icon and label won't be displayed
 	 * @param	InTutorialHighlightName		Name to identify this widget and highlight during tutorials
 	 * @param	InVisibilityOverride		Optional visibility override which, if set and returning anything but Visible, overrides the visibility of the combo button.
-	 * @param	InToolbarLabelOverride		Optional label override for wh.  If omitted, then the action's label will be used instead.
+	 * @param	InToolbarLabelOverride		Optional label override for when this block appears in a toolbar.  If omitted, then the action's label will be used instead.
+	 * @param	InPlacementOverride			Optional override placement to customize menu placement once opened via e.g. a toolbar menu button.
+	 * @param	InUserInterfaceActionType	Optional user interface action type to use if a command isn't bound. If a command is bound, we use the action type associated with the command instead.
+	 * @param	InResizeParams			Optional resize parameters to control how this entry behaves during toolbar resizing.
 	 */
 	SLATE_API void AddComboButton(
 		const FUIAction& InAction,
@@ -618,7 +659,11 @@ public:
 		bool bInSimpleComboBox = false,
 		FName InTutorialHighlightName = NAME_None,
 		TAttribute<EVisibility> InVisibilityOverride = TAttribute<EVisibility>(),
-		TAttribute<FText> InToolbarLabelOverride = TAttribute<FText>() );
+		TAttribute<FText> InToolbarLabelOverride = TAttribute<FText>(),
+		TAttribute<EMenuPlacement> InPlacementOverride = TAttribute<EMenuPlacement>(),
+		const EUserInterfaceActionType InUserInterfaceActionType = EUserInterfaceActionType::Button,
+		const TAttribute<FMenuEntryResizeParams>& InResizeParams = TAttribute<FMenuEntryResizeParams>()
+	);
 
 	/**
 	 * Adds a tool bar stack button
@@ -667,6 +712,7 @@ public:
 	 * @param	bInSearchable			If true, widget will be searchable (default == true)
 	 * @param	InCustomMenuDelegate	Optional custom menu delegate for cases where the toolbar is compressed into a menu
 	 * @param	InVisibilityOverride	Optional visibility override which, if set and returning anything but Visible, overrides the visibility of the widget.
+	 * @param	InResizeParams			Optional resize parameters to control how this entry behaves during toolbar resizing.
 	 */
 	SLATE_API void AddWidget(
 		TSharedRef<SWidget> InWidget,
@@ -674,7 +720,8 @@ public:
 		FName InTutorialHighlightName = NAME_None,
 		bool bInSearchable = true,
 		FNewMenuDelegate InCustomMenuDelegate = FNewMenuDelegate(),
-		TAttribute<EVisibility> InVisibilityOverride = TAttribute<EVisibility>()
+		TAttribute<EVisibility> InVisibilityOverride = TAttribute<EVisibility>(),
+		const TAttribute<FMenuEntryResizeParams>& InResizeParams = TAttribute<FMenuEntryResizeParams>()
 	);
 
 	/**
@@ -683,19 +730,23 @@ public:
 	 * @param	InExtensionHook			Optional extensibility hook.
 	 * @param	InVisibilityOverride	Optional visibility override which, if set and returning anything but Visible,
 	 * overrides the visibility of the separator.
+	 * @param	InResizeParams			Optional resize parameters to control how this entry behaves during toolbar resizing.
 	 */
 	SLATE_API void AddSeparator(
-		FName InExtensionHook = NAME_None, TAttribute<EVisibility> InVisibilityOverride = TAttribute<EVisibility>()
+		FName InExtensionHook = NAME_None,
+		TAttribute<EVisibility> InVisibilityOverride = TAttribute<EVisibility>(),
+		const TAttribute<FMenuEntryResizeParams>& InResizeParams = TAttribute<FMenuEntryResizeParams>()
 	);
 
 	/**
 	 * Starts a section on to the extender section hook stack
 	 *
-	 * @param InExtensionHook	The section hook. Can be NAME_None
+	 * @param InExtensionHook				The section hook. Can be NAME_None
 	 * @param bInSectionShouldHaveSeparator	Whether this section should have a separator to its left (this doesn't apply
+	 * @param InResizeParams				Optional resize parameters to control how this section behaves during toolbar resizing. Note that this currently only supports wrapping options.
 	 * to the first section added, because that never gets a separator).
 	 */
-	SLATE_API void BeginSection(FName InExtensionHook, bool bInSectionShouldHaveSeparator = true);
+	SLATE_API void BeginSection(FName InExtensionHook, bool bInSectionShouldHaveSeparator = true, const TAttribute<FMenuEntryResizeParams>& InResizeParams = TAttribute<FMenuEntryResizeParams>());
 
 	/**
 	 * Ends the current section
@@ -743,12 +794,16 @@ protected:
 		FName InTutorialHighlightName = NAME_None,
 		bool bInSearchable = true,
 		FNewMenuDelegate InCustomMenuDelegate = FNewMenuDelegate(),
-		TAttribute<EVisibility> InVisibilityOverride = TAttribute<EVisibility>()
+		TAttribute<EVisibility> InVisibilityOverride = TAttribute<EVisibility>(),
+		const TAttribute<FMenuEntryResizeParams>& InResizeParams = TAttribute<FMenuEntryResizeParams>()
 	);
 
 private:
 	/** Current extension hook name for sections to determine where sections begin and end */
 	FName CurrentSectionExtensionHook;
+
+	/** Resize parameters for the current section */
+	TAttribute<FMenuEntryResizeParams> CurrentSectionResizeParams;
 
 	FName CurrentStyleOverride;
 

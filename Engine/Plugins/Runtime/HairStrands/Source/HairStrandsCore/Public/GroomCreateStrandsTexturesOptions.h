@@ -26,8 +26,8 @@ enum class EStrandsTexturesMeshType : uint8
 	Skeletal = 1 UMETA(DisplatName = "Use skeletal mesh")
 };
 
-UCLASS(BlueprintType, config = EditorPerProjectUserSettings, HideCategories = ("Hidden"))
-class HAIRSTRANDSCORE_API UGroomCreateStrandsTexturesOptions : public UObject
+UCLASS(MinimalAPI, BlueprintType, config = EditorPerProjectUserSettings, HideCategories = ("Hidden"))
+class UGroomCreateStrandsTexturesOptions : public UObject
 {
 	GENERATED_UCLASS_BODY()
 
@@ -80,4 +80,8 @@ public:
 	/** Number pixels expanded by the post-process dilation (0..64). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ShowOnlyInnerProperties, ClampMin = 0, ClampMax = 32, UIMin = 0, UIMax = 32), Category = Options)
 	int32 Dilation = 8;
+
+	/** Generated texure. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ShowOnlyInnerProperties, ClampMin = 0, ClampMax = 32, UIMin = 0, UIMax = 32), Category = Options)
+	TArray<TObjectPtr<UTexture2D>> GeneratedTextures;
 };

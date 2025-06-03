@@ -93,6 +93,17 @@ static FAutoConsoleVariableRef CVarEnableForceNetUpdate(
 	TEXT("When true the system only allows ForceNetUpdate to skip the poll frequency of objects. When false any MarkDirty object will be immediately polled.")
 );
 
+#if UE_BUILD_SHIPPING
+static int32 GInvalidLocationWarnings = 0; // don't check OOB locations in Shipping
+#else
+static int32 GInvalidLocationWarnings = 1; // check OOB locations and warn once per class 
+#endif
+static FAutoConsoleVariableRef CVarInvalidLocationWarnings(
+	TEXT("net.Iris.InvalidLocationWarnings"),
+	GInvalidLocationWarnings,
+	TEXT("Chooses how to warn when we detect an invalid world location on a rootobject. 0=never warn. 1=warn once per class. 2=warn once per object. 3=warn on every update")
+);
+
 static int32 GEnsureNetRefHandleError = 0;
 static FAutoConsoleVariableRef CvarEnsureNetRefHandleError(
 	TEXT("net.Iris.EnsureNetRefHandleError"),
@@ -110,6 +121,15 @@ static FAutoConsoleVariableRef CVarUseVerboseCsvStats(
 	bUseVerboseIrisCsvStats,
 	TEXT("Whether to use verbose per-class csv stats. Default is false in Shipping, otherwise True.")
 );
+
+#if !UE_BUILD_SHIPPING
+static bool bUseVeryVerboseIrisCsvStats = false;
+static FAutoConsoleVariableRef CVarUseVeryVerboseCsvStats(
+	TEXT("net.Iris.UseVeryVerboseIrisCsvStats"),
+	bUseVeryVerboseIrisCsvStats,
+	TEXT("Whether to use very verbose per-class csv stats. This causes all untracked classes to get their own CSV stats. Will incur significant CSV bloat.")
+);
+#endif // !UE_BUILD_SHIPPING
 
 namespace UE::Net::Private
 {
@@ -198,9 +218,9 @@ void UObjectReplicationBridge::InitNetObjectFactories()
 	{
 		const FNetObjectFactoryRegistry::FFactoryData& Data = RegisteredFactories[Index];
 		check(Data.Id == (FNetObjectFactoryId)Index);
-		check(Data.NetFactoryClass);
+		check(Data.NetFactoryClass.Get());
 
-		UNetObjectFactory* Factory = NewObject<UNetObjectFactory>(this, Data.NetFactoryClass);
+		UNetObjectFactory* Factory = NewObject<UNetObjectFactory>(this, Data.NetFactoryClass.Get());
 		NetObjectFactories.Add(Factory);
 
 		Factory->Init(Data.Id, this);
@@ -259,7 +279,7 @@ UE::Net::FNetObjectReference UObjectReplicationBridge::GetOrCreateObjectReferenc
 	return GetObjectReferenceCache()->GetOrCreateObjectReference(Path, Outer);
 }
 
-void UObjectReplicationBridge::AddStaticDestructionInfo(const FString& ObjectPath, const UObject* Outer, const FEndReplicationParameters& Parameters)
+void UObjectReplicationBridge::AddStaticDestructionInfo(const FString& ObjectPath, const UObject* Outer, const FDestructionParameters& Parameters)
 {
 	UE::Net::FNetObjectReference ObjectRef = GetOrCreateObjectReference(ObjectPath, Outer);
 	if (ObjectRef.IsValid())
@@ -271,6 +291,11 @@ void UObjectReplicationBridge::AddStaticDestructionInfo(const FString& ObjectPat
 UObject* UObjectReplicationBridge::GetReplicatedObject(FNetRefHandle Handle) const
 {
 	return IsReplicatedHandle(Handle) ? GetObjectFromReferenceHandle(Handle) : nullptr;
+};
+
+UObject* UObjectReplicationBridge::GetPreRegisteredObject(FNetRefHandle Handle) const
+{
+	return GetObjectReferenceCache()->GetPreRegisteredObjectFromReferenceHandle(Handle);
 };
 
 UE::Net::FNetRefHandle UObjectReplicationBridge::GetReplicatedRefHandle(const UObject* Object, EGetRefHandleFlags GetRefHandleFlags) const
@@ -293,6 +318,21 @@ UE::Net::FNetRefHandle UObjectReplicationBridge::GetReplicatedRefHandle(FNetHand
 
 	const FNetRefHandleManager::FReplicatedObjectData& ObjectData = NetRefHandleManager->GetReplicatedObjectDataNoCheck(ObjectInternalIndex);
 	return ObjectData.RefHandle;
+}
+
+bool UObjectReplicationBridge::IsNetRefHandlePreRegistered(FNetRefHandle Handle)
+{
+	return ObjectReferenceCache->IsNetRefHandlePreRegistered(Handle);
+}
+
+UE::Net::FNetRefHandle UObjectReplicationBridge::PreRegisterNewObjectReferenceHandle(UObject* Instance)
+{
+	return ObjectReferenceCache->PreRegisterObjectReferenceHandle(Instance);
+}
+
+void UObjectReplicationBridge::PreRegisterObjectWithReferenceHandle(const UObject* Instance, FNetRefHandle Handle)
+{
+	ObjectReferenceCache->AddPreRegisteredReference(Handle, Instance);
 }
 
 UE::Net::FNetRefHandle UObjectReplicationBridge::StartReplicatingNetObject(UObject* Instance, UE::Net::EReplicationFragmentTraits Traits, UE::Net::FNetObjectFactoryId NetFactoryId)
@@ -339,6 +379,10 @@ UE::Net::FNetRefHandle UObjectReplicationBridge::StartReplicatingNetObject(UObje
 				*GetNameSafe(Instance), *GetNameSafe(Instance->GetClass()), ReplicatedProps.Num());
 		}
 	}
+	else if (FragmentRegistrationContext.IsFragmentlessNetObject() && !RegisteredFragments.IsEmpty())
+	{
+		ensureMsgf(false, TEXT("NetObject %s (class %s) says that it is Fragment-less but still created %d Fragments."), *GetNameSafe(Instance), *GetNameSafe(Instance->GetClass()), RegisteredFragments.Num());
+	}
 #endif
 
 	// We currently identify protocols by local archetype or CDO pointer and verified the protocol id received from server and the hash of the default state
@@ -347,7 +391,7 @@ UE::Net::FNetRefHandle UObjectReplicationBridge::StartReplicatingNetObject(UObje
 	// Create Protocols
 	FReplicationProtocolManager* ProtocolManager = GetReplicationProtocolManager();
 
-	FReplicationInstanceProtocolPtr InstanceProtocol(ProtocolManager->CreateInstanceProtocol(RegisteredFragments));
+	FReplicationInstanceProtocolPtr InstanceProtocol(ProtocolManager->CreateInstanceProtocol(RegisteredFragments, FragmentRegistrationContext.GetFragmentTraits()));
 		
 	FReplicationProtocolIdentifier ProtocolIdentifier = FReplicationProtocolManager::CalculateProtocolIdentifier(RegisteredFragments);
 	const FReplicationProtocol* ReplicationProtocol = ProtocolManager->GetReplicationProtocol(ProtocolIdentifier, ArchetypeOrCDOUsedAsKey);
@@ -386,7 +430,13 @@ UE::Net::FNetRefHandle UObjectReplicationBridge::StartReplicatingNetObject(UObje
 		return FNetRefHandle::GetInvalid();
 	}
 
-	UE_LOG_OBJECTREPLICATIONBRIDGE(Verbose, TEXT("StartReplicatingNetObject Created %s with ProtocolId:0x%x for Object named %s"), *RefHandle.ToString(), ReplicationProtocol->ProtocolIdentifier, *Instance->GetName());
+	UE_LOG_OBJECTREPLICATIONBRIDGE(Verbose, TEXT("StartReplicatingNetObject Created %s [handle:%s|stable:%s] with ProtocolId:0x%x for Object named %s"), 
+		*RefHandle.ToString(), 
+		RefHandle.IsStatic()?TEXT("Static"):TEXT("Dynamic"),
+		Instance->IsNameStableForNetworking()?TEXT("yes"):TEXT("no"),
+		ReplicationProtocol->ProtocolIdentifier, 
+		*Instance->GetName()
+	);
 
 	// Attach the instance and bind the instance protocol to dirty tracking
 	constexpr bool bBindInstanceProtocol = true;
@@ -433,7 +483,6 @@ UE::Net::FNetRefHandle UObjectReplicationBridge::StartReplicatingRootObject(UObj
 	
 	EReplicationFragmentTraits Traits = EReplicationFragmentTraits::CanReplicate;
 	Traits |= Params.bNeedsPreUpdate ? EReplicationFragmentTraits::NeedsPreSendUpdate : EReplicationFragmentTraits::None;
-	Traits |= Params.bNeedsWorldLocationUpdate ? EReplicationFragmentTraits::NeedsWorldLocationUpdate : EReplicationFragmentTraits::None;
 
 	// Register the object
 	FNetRefHandle RefHandle = StartReplicatingNetObject(Instance, Traits, NetFactoryId);
@@ -457,6 +506,7 @@ UE::Net::FNetRefHandle UObjectReplicationBridge::StartReplicatingRootObject(UObj
 	{
 		FWorldLocations& WorldLocations = ReplicationSystem->GetReplicationSystemInternal()->GetWorldLocations();
 		WorldLocations.InitObjectInfoCache(ObjectIndex);
+		ForceUpdateWorldLocation(RefHandle, ObjectIndex);
 	}
 
 	// Set prioritizer
@@ -544,14 +594,29 @@ UE::Net::FNetRefHandle UObjectReplicationBridge::StartReplicatingSubObject(UObje
 	checkf(!Instance->HasAnyFlags(RF_ArchetypeObject | RF_ClassDefaultObject), TEXT("Iris cannot replicate subobject %s owned by %s because it's an %s"), 
 		*GetNameSafe(Instance), *GetNameSafe(LocalNetRefHandleManager.GetReplicatedObjectInstance(LocalNetRefHandleManager.GetInternalIndex(Params.RootObjectHandle))), Instance->HasAnyFlags(RF_ArchetypeObject)?TEXT("Archetype"):TEXT("DefaultObject"));
 
+	// Pre-registering subobjects is not supported
+	FNetRefHandle PotentiallyPreRegisteredHandle = GetObjectReferenceCache()->GetObjectReferenceHandleFromObject(Instance);
+	if (PotentiallyPreRegisteredHandle.IsValid() && IsNetRefHandlePreRegistered(PotentiallyPreRegisteredHandle))
+	{
+		UE_LOG_OBJECTREPLICATIONBRIDGE(Error, TEXT("UObjectReplicationBridge::StartReplicatingSubObject attempted to replicate pre-registered object %s."), *GetFullNameSafe(Instance));
+		ensureMsgf(false, TEXT("Attempted to replicate a pre-registered subobject"));
+		return FNetRefHandle::GetInvalid();
+	}
+
 	FNetRefHandle SubObjectRefHandle = GetReplicatedRefHandle(Instance);
 	if (SubObjectRefHandle.IsValid())
 	{
 		// Verify that the existing object is a subobject of the owner
-		check(Params.RootObjectHandle == LocalNetRefHandleManager.GetRootObjectOfSubObject(SubObjectRefHandle));
+		const FNetRefHandle ExistingRootObjectHandle = LocalNetRefHandleManager.GetRootObjectOfSubObject(SubObjectRefHandle);
+		if (Params.RootObjectHandle != ExistingRootObjectHandle)
+		{
+			UE_LOG_OBJECTREPLICATIONBRIDGE(Error, TEXT("UObjectReplicationBridge::StartReplicatingSubObject attempted to replicate already replicating subobject (%s) with a different rootobject (%s)."),
+				*LocalNetRefHandleManager.PrintObjectFromNetRefHandle(SubObjectRefHandle), *LocalNetRefHandleManager.PrintObjectFromNetRefHandle(Params.RootObjectHandle));
+			ensureMsgf(false, TEXT("Attempted to replicate already replicating subobject with a different root"));
+		}
 		return SubObjectRefHandle;
 	}
-	
+
 	const EReplicationFragmentTraits Traits = EReplicationFragmentTraits::CanReplicate;
 	SubObjectRefHandle = StartReplicatingNetObject(Instance, Traits, NetFactoryId);
 
@@ -598,10 +663,15 @@ void UObjectReplicationBridge::SetSubObjectNetCondition(FNetRefHandle SubObjectR
 	FNetRefHandleManager& LocalNetRefHandleManager = ReplicationSystemInternal->GetNetRefHandleManager();
 
 	const FInternalNetRefIndex SubObjectInternalIndex = LocalNetRefHandleManager.GetInternalIndex(SubObjectRefHandle);
-	if (LocalNetRefHandleManager.SetSubObjectNetCondition(SubObjectInternalIndex, (int8)Condition))
+	bool bWasModified = false;
+	
+	if (LocalNetRefHandleManager.SetSubObjectNetCondition(SubObjectInternalIndex, (int8)Condition, bWasModified))
 	{
-		UE_LOG_OBJECTREPLICATIONBRIDGE(Verbose, TEXT("SetSubObjectNetCondition for SubObject %s Condition %s"), *PrintObjectFromNetRefHandle(SubObjectRefHandle), *UEnum::GetValueAsString<ELifetimeCondition>(Condition));
-		MarkNetObjectStateDirty(ReplicationSystem->GetId(), SubObjectInternalIndex);
+		if (bWasModified)
+		{
+			UE_LOG_OBJECTREPLICATIONBRIDGE(Verbose, TEXT("SetSubObjectNetCondition for SubObject %s Condition %s"), *PrintObjectFromNetRefHandle(SubObjectRefHandle), *UEnum::GetValueAsString<ELifetimeCondition>(Condition));
+			MarkNetObjectStateDirty(ReplicationSystem->GetId(), SubObjectInternalIndex);
+		}
 	}
 	else
 	{
@@ -661,6 +731,28 @@ void UObjectReplicationBridge::RemoveDependentObject(FNetRefHandle ParentHandle,
 	}
 }
 
+void UObjectReplicationBridge::AddDependentObjectWithParentRelevancy(FNetRefHandle Parent, FNetRefHandle DependentObject)
+{
+	using namespace UE::Net;
+	using namespace UE::Net::Private;
+
+	FReplicationSystemInternal* ReplicationSystemInternal = GetReplicationSystem()->GetReplicationSystemInternal();
+	FNetRefHandleManager& LocalNetRefHandleManager = ReplicationSystemInternal->GetNetRefHandleManager();
+
+	if (LocalNetRefHandleManager.AddDependentObject(Parent, DependentObject, EDependentObjectSchedulingHint::Default, EDependentFilterTrait::ParentMustBeRelevant))
+	{
+		FReplicationFiltering& Filtering = ReplicationSystemInternal->GetFiltering();
+		const FInternalNetRefIndex DependentInternalIndex = LocalNetRefHandleManager.GetInternalIndex(DependentObject);
+		Filtering.NotifyAddedDependentObject(DependentInternalIndex);
+
+		UE_LOG_OBJECTREPLICATIONBRIDGE(Verbose, TEXT("AddDependentObjectWithParentRelevancy Added dependent object %s to parent %s"), *PrintObjectFromNetRefHandle(DependentObject), *PrintObjectFromNetRefHandle(Parent));
+	}
+	else
+	{
+		UE_LOG_OBJECTREPLICATIONBRIDGE(Warning , TEXT("AddDependentObjectWithParentRelevancy Failed to add dependent object %s to parent %s"), *PrintObjectFromNetRefHandle(DependentObject), *PrintObjectFromNetRefHandle(Parent));
+	}
+}
+
 bool UObjectReplicationBridge::WriteNetRefHandleCreationInfo(FReplicationBridgeSerializationContext& Context, FNetRefHandle Handle)
 {
 	using namespace UE::Net;
@@ -671,7 +763,7 @@ bool UObjectReplicationBridge::WriteNetRefHandleCreationInfo(FReplicationBridgeS
 	{
 		const FNetObjectCreationHeader* Header = CachedHeader->Get();
 		UNetObjectFactory* Factory = GetNetFactory(Header->GetNetFactoryId());
-		UE_LOG(LogIrisBridge, VeryVerbose, TEXT("WriteNetRefHandleCreationInfo (cached) for %s : Factory: %s (id:%u) Header: %s"), *Handle.ToString(), *GetNameSafe(Factory), Header->GetNetFactoryId(), *Header->ToString());
+		UE_LOG_BRIDGEID(LogIrisBridge, VeryVerbose, TEXT("WriteNetRefHandleCreationInfo (cached) for %s : Factory: %s (id:%u) Header: %s"), *Handle.ToString(), *GetNameSafe(Factory), Header->GetNetFactoryId(), *Header->ToString());
 		return Factory->WriteHeader(Handle, Context.SerializationContext, Header);
 	}
 	
@@ -687,7 +779,7 @@ bool UObjectReplicationBridge::WriteNetRefHandleCreationInfo(FReplicationBridgeS
 	const FInternalNetRefIndex ObjectIndex = NetRefHandleManager->GetInternalIndex(Handle);
 	if (ObjectIndex == FNetRefHandleManager::InvalidInternalIndex)
 	{
-		UE_LOG(LogIrisBridge, Error, TEXT("WriteNetRefHandleCreationInfo: Cannot write creationinfo for %s: No internal index assigned to it"), *Handle.ToString());
+		UE_LOG_BRIDGEID(LogIrisBridge, Error, TEXT("WriteNetRefHandleCreationInfo: Cannot write creationinfo for %s: No internal index assigned to it"), *Handle.ToString());
 		return false;
 	}
 
@@ -698,7 +790,13 @@ bool UObjectReplicationBridge::WriteNetRefHandleCreationInfo(FReplicationBridgeS
 
 	TUniquePtr<FNetObjectCreationHeader> Header = Factory->CreateHeader(Handle, Protocol->ProtocolIdentifier);
 
-	UE_LOG(LogIrisBridge, VeryVerbose, TEXT("WriteNetRefHandleCreationInfo (new) for %s : Factory: %s (id:%u) Header: %s"), *Handle.ToString(), *GetNameSafe(Factory), FactoryId, *Header->ToString());
+	if (!Header.IsValid())
+	{
+		UE_LOG_BRIDGEID(LogIrisBridge, Error, TEXT("WriteNetRefHandleCreationInfo: CreateHeader via %s failed for %s"), *GetNameSafe(Factory), *Handle.ToString());
+		return false;
+	}
+
+	UE_LOG_BRIDGEID(LogIrisBridge, VeryVerbose, TEXT("WriteNetRefHandleCreationInfo (new) for %s : Factory: %s (id:%u) Header: %s"), *Handle.ToString(), *GetNameSafe(Factory), FactoryId, *Header->ToString());
 
 	return Factory->WriteHeader(Handle, Context.SerializationContext, Header.Get());
 }
@@ -717,7 +815,7 @@ bool UObjectReplicationBridge::CacheNetRefHandleCreationInfo(FNetRefHandle Handl
 	const FInternalNetRefIndex ObjectIndex = NetRefHandleManager->GetInternalIndex(Handle);
 	if (ObjectIndex == FNetRefHandleManager::InvalidInternalIndex)
 	{
-		UE_LOG(LogIrisBridge, Error, TEXT("CacheNetRefHandleCreationInfo cannot cache creation info for %s: no internal index assigned to it"), *Handle.ToString());
+		UE_LOG_BRIDGEID(LogIrisBridge, Error, TEXT("CacheNetRefHandleCreationInfo cannot cache creation info for %s: no internal index assigned to it"), *Handle.ToString());
 		ensureMsgf(false, TEXT("CacheNetRefHandleCreationInfo cannot cache creation info for %s: no internal index assigned to it"), *Handle.ToString());
 		return false;
 	}
@@ -747,36 +845,49 @@ void UObjectReplicationBridge::StopReplicatingNetObject(UObject* Instance, EEndR
 	}
 }
 
-void UObjectReplicationBridge::DetachInstanceFromRemote(FNetRefHandle Handle, EReplicationBridgeDestroyInstanceReason DestroyReason, EReplicationBridgeDestroyInstanceFlags DestroyFlags)
+void UObjectReplicationBridge::DetachInstanceFromRemote(FNetRefHandle Handle, EReplicationBridgeDestroyInstanceReason DestroyReason, EReplicationBridgeDestroyInstanceFlags DestroyFlags, UE::Net::FNetObjectFactoryId NetFactoryId)
 {
-	UE_LOG_OBJECTREPLICATIONBRIDGE(Verbose, TEXT("DetachInstanceFromRemote %s DestroyReason: %s DestroyFlags: %u"), *PrintObjectFromNetRefHandle(Handle), ToCStr(LexToString(DestroyReason)), unsigned(DestroyFlags));
-
+	using namespace UE::Net;
 	using namespace UE::Net::Private;
 
-	FDestroyInstanceParams DestroyInstanceParams;
-	
-	DestroyInstanceParams.Instance = GetObjectFromReferenceHandle(Handle);
-	DestroyInstanceParams.DestroyReason = DestroyReason;
-	DestroyInstanceParams.DestroyFlags = DestroyFlags;
+	UE_LOG_OBJECTREPLICATIONBRIDGE(Verbose, TEXT("DetachInstanceFromRemote %s DestroyReason: %s DestroyFlags: %u"), *PrintObjectFromNetRefHandle(Handle), ToCStr(LexToString(DestroyReason)), unsigned(DestroyFlags));
 
+	// Tell factory about the imminent destruction
 	if (DestroyReason != EReplicationBridgeDestroyInstanceReason::DoNotDestroy)
 	{
-		const FInternalNetRefIndex ObjectNetIndex = NetRefHandleManager->GetInternalIndex(Handle);
-		const FNetRefHandleManager::FReplicatedObjectData& RepObjectData = NetRefHandleManager->GetReplicatedObjectData(ObjectNetIndex);
-		DestroyInstanceParams.RootObject = RepObjectData.SubObjectRootIndex != FNetRefHandleManager::InvalidInternalIndex ? NetRefHandleManager->GetReplicatedObjectInstance(RepObjectData.SubObjectRootIndex) : nullptr;
+		UNetObjectFactory::FDestroyedContext DestroyContext
+		{
+			.DestroyedInstance = GetObjectFromReferenceHandle(Handle),
+			.DestroyReason = DestroyReason,
+			.DestroyFlags = DestroyFlags,
+        };
+
+		if (DestroyContext.DestroyedInstance)
+		{
+			const FInternalNetRefIndex DestroyedObjectIndex = NetRefHandleManager->GetInternalIndex(Handle);
+			const FNetRefHandleManager::FReplicatedObjectData& DestroyedObjectData = NetRefHandleManager->GetReplicatedObjectData(DestroyedObjectIndex);
+
+			// If this is a subobject, tell it's RootObject about the imminent destruction
+			if (DestroyedObjectData.SubObjectRootIndex != FNetRefHandleManager::InvalidInternalIndex)
+			{
+				DestroyContext.RootObject = NetRefHandleManager->GetReplicatedObjectInstance(DestroyedObjectData.SubObjectRootIndex);
+
+				UNetObjectFactory* RootObjectFactory = GetNetFactory(NetRefHandleManager->GetReplicatedObjectData(DestroyedObjectData.SubObjectRootIndex).NetFactoryId);
+				RootObjectFactory->SubObjectDestroyedFromReplication(DestroyContext);
+			}			
+
+			// Now ask the object's factory to handle the destruction
+			if (ensureMsgf(NetFactoryId != InvalidNetObjectFactoryId, TEXT("Received invalid netfactory for %s: %s"), *Handle.ToString(), *GetPathNameSafe(DestroyContext.DestroyedInstance)))
+			{
+				UNetObjectFactory* Factory = GetNetFactory(NetFactoryId);
+				Factory->DestroyReplicatedObject(DestroyContext);
+			}
+		}
 	}
 	
-	UnregisterInstance(Handle);
-
-	// Destroy instance if requested
-	if (DestroyInstanceParams.Instance && DestroyReason != EReplicationBridgeDestroyInstanceReason::DoNotDestroy)
-	{
-		DestroyInstanceFromRemote(DestroyInstanceParams);
-	}
+	UnregisterInstance(Handle);	
 
 	// $IRIS TODO: Cleanup any pending creation data if we have not yet instantiated the instance.
-
-	Super::DetachInstanceFromRemote(Handle, DestroyReason, DestroyFlags);
 }
 
 void UObjectReplicationBridge::DetachInstance(FNetRefHandle RefHandle)
@@ -790,7 +901,12 @@ void UObjectReplicationBridge::UnregisterInstance(FNetRefHandle RefHandle)
 {
 	if (RefHandle.IsDynamic())
 	{
-		UObject* Instance = GetObjectFromReferenceHandle(RefHandle);
+		const UObject* Instance = GetObjectFromReferenceHandle(RefHandle);
+		// In particular for subobjects its likely to get duplicate calls to UnregisterInstance in which case GetObjectFromReferenceHandle will fail to retrieve the instance. We really want to pass a valid object pointer to avoid a slow path iterating over every NetRefHandle.
+		if (!Instance)
+		{
+			Instance = NetRefHandleManager->GetReplicatedObjectInstance(NetRefHandleManager->GetInternalIndex(RefHandle));
+		}
 		GetObjectReferenceCache()->RemoveReference(RefHandle, Instance);
 	}
 }
@@ -845,11 +961,11 @@ FReplicationBridgeCreateNetRefHandleResult UObjectReplicationBridge::CreateNetRe
 	{
 		if (RootObjectOfSubObject.IsValid())
 		{
-			UE_LOG(LogIrisBridge, Verbose, TEXT("CreateNetRefHandleFromRemote: SubObject: %s of RootObject: %s using header: %s"), *WantedNetHandle.ToString(), *RootObjectOfSubObject.ToString(), ToCStr(Header->ToString()));
+			UE_LOG_BRIDGEID(LogIrisBridge, Verbose, TEXT("CreateNetRefHandleFromRemote: SubObject: %s of RootObject: %s using header: %s"), *WantedNetHandle.ToString(), *RootObjectOfSubObject.ToString(), ToCStr(Header->ToString()));
 		}
 		else
 		{
-			UE_LOG(LogIrisBridge, Verbose, TEXT("CreateNetRefHandleFromRemote: RootObject: %s using header: %s"), *WantedNetHandle.ToString(), ToCStr(Header->ToString()));
+			UE_LOG_BRIDGEID(LogIrisBridge, Verbose, TEXT("CreateNetRefHandleFromRemote: RootObject: %s using header: %s"), *WantedNetHandle.ToString(), ToCStr(Header->ToString()));
 		}
 	}
 	
@@ -871,11 +987,11 @@ FReplicationBridgeCreateNetRefHandleResult UObjectReplicationBridge::CreateNetRe
 		{
 			if (RootObjectOfSubObject.IsValid())
 			{
-				UE_LOG(LogIrisBridge, Warning, TEXT("CreateNetRefHandleFromRemote: Failed to instantiate SubObject NetHandle: %s of %s using header: %s"), *WantedNetHandle.ToString(), *PrintObjectFromNetRefHandle(RootObjectOfSubObject), ToCStr(Header->ToString()));
+				UE_LOG_BRIDGEID(LogIrisBridge, Warning, TEXT("CreateNetRefHandleFromRemote: Failed to instantiate SubObject NetHandle: %s of %s using header: %s"), *WantedNetHandle.ToString(), *PrintObjectFromNetRefHandle(RootObjectOfSubObject), ToCStr(Header->ToString()));
 			}
 			else
 			{
-				UE_LOG(LogIrisBridge, Warning, TEXT("CreateNetRefHandleFromRemote: Failed to instantiate RootObject NetHandle: %s using header: %s"), *WantedNetHandle.ToString(), ToCStr(Header->ToString()));
+				UE_LOG_BRIDGEID(LogIrisBridge, Warning, TEXT("CreateNetRefHandleFromRemote: Failed to instantiate RootObject NetHandle: %s using header: %s"), *WantedNetHandle.ToString(), ToCStr(Header->ToString()));
 			}
 		}
 		
@@ -896,7 +1012,7 @@ FReplicationBridgeCreateNetRefHandleResult UObjectReplicationBridge::CreateNetRe
 	const UObject* ArchetypeOrCDOUsedAsKey = InstancePtr->GetArchetype();
 
 	// Create Protocols
-	FReplicationInstanceProtocolPtr InstanceProtocol(ProtocolManager->CreateInstanceProtocol(RegisteredFragments));
+	FReplicationInstanceProtocolPtr InstanceProtocol(ProtocolManager->CreateInstanceProtocol(RegisteredFragments, FragmentRegistrationContext.GetFragmentTraits()));
 
 	// See if the protocol already is known
 	const FReplicationProtocol* ReplicationProtocol = ProtocolManager->GetReplicationProtocol(ReceivedProtocolId, ArchetypeOrCDOUsedAsKey);
@@ -917,7 +1033,7 @@ FReplicationBridgeCreateNetRefHandleResult UObjectReplicationBridge::CreateNetRe
 
 	if (!ReplicationProtocol)
 	{
-		UE_LOG(LogIris, Error, TEXT("Protocol mismatch prevents binding %s to instanced object %s (CDO: %s)."), *WantedNetHandle.ToString(), *GetNameSafe(InstancePtr), *GetNameSafe(ArchetypeOrCDOUsedAsKey));
+		UE_LOG_BRIDGEID(LogIris, Error, TEXT("Protocol mismatch prevents binding %s to instanced object %s (CDO: %s)."), *WantedNetHandle.ToString(), *GetNameSafe(InstancePtr), *GetPathNameSafe(ArchetypeOrCDOUsedAsKey));
 
 		if (UE_LOG_ACTIVE(LogIris, Error))
 		{
@@ -947,9 +1063,15 @@ FReplicationBridgeCreateNetRefHandleResult UObjectReplicationBridge::CreateNetRe
 	return CreateResult;
 }
 
-void UObjectReplicationBridge::SubObjectCreatedFromReplication(FNetRefHandle Handle)
+void UObjectReplicationBridge::SubObjectCreatedFromReplication(UE::Net::Private::FInternalNetRefIndex RootObjectIndex, FNetRefHandle SubObjectCreated)
 {
-	OnSubObjectCreatedFromReplication(Handle);
+	using namespace UE::Net;
+	using namespace UE::Net::Private;
+
+	const FNetObjectFactoryId FactoryId = NetRefHandleManager->GetReplicatedObjectDataNoCheck(RootObjectIndex).NetFactoryId;
+	UNetObjectFactory* Factory = GetNetFactory(FactoryId);
+
+	Factory->SubObjectCreatedFromReplication(NetRefHandleManager->GetNetRefHandleFromInternalIndex(RootObjectIndex), SubObjectCreated);
 }
 
 void UObjectReplicationBridge::PostApplyInitialState(UE::Net::Private::FInternalNetRefIndex InternalObjectIndex)
@@ -1018,6 +1140,14 @@ void UObjectReplicationBridge::OnPostSendUpdate()
 	bBlockStartRootObjectReplication = false;
 }
 
+void UObjectReplicationBridge::OnPostReceiveUpdate()
+{
+	for (UNetObjectFactory* NetFactory : NetObjectFactories)
+	{
+		NetFactory->PostReceiveUpdate();
+	}
+}
+
 void UObjectReplicationBridge::PruneStaleObjects()
 {
 	using namespace UE::Net;
@@ -1075,16 +1205,6 @@ void UObjectReplicationBridge::SetInstancePreUpdateFunction(FInstancePreUpdateFu
 UObjectReplicationBridge::FInstancePreUpdateFunction UObjectReplicationBridge::GetInstancePreUpdateFunction() const
 {
 	return PreUpdateInstanceFunction;
-}
-
-void UObjectReplicationBridge::SetInstanceGetWorldObjectInfoFunction(FInstanceGetWorldObjectInfoFunction InGetWorldObjectInfoFunction)
-{
-	GetInstanceWorldObjectInfoFunction = InGetWorldObjectInfoFunction;
-}
-
-UObjectReplicationBridge::FInstanceGetWorldObjectInfoFunction UObjectReplicationBridge::GetInstanceGetWorldObjectInfoFunction() const
-{
-	return GetInstanceWorldObjectInfoFunction;
 }
 
 void UObjectReplicationBridge::ForcePollObject(FNetRefHandle Handle)
@@ -1403,36 +1523,105 @@ void UObjectReplicationBridge::ReconcileNewSubObjects(UE::Net::FNetBitArrayView 
 	FNetBitArrayView::ForAllSetBits(GlobalScopeList, CurrentFrameScopeList, FNetBitArrayView::AndNotOp, HandleNewSubObject);
 }
 
+void UObjectReplicationBridge::ForceUpdateWorldLocation(FNetRefHandle NetRefHandle, UE::Net::Private::FInternalNetRefIndex InternalObjectIndex)
+{
+	using namespace UE::Net;
+
+	FWorldLocations& WorldLocations = GetReplicationSystem()->GetReplicationSystemInternal()->GetWorldLocations();
+
+	if (!WorldLocations.HasInfoForObject(InternalObjectIndex))
+	{
+		ensureMsgf(false, TEXT("UObjectReplicationBridge::ForceUpdateWorldLocation was called on object that is not registered in the WorldLocations cache: %s"), *PrintObjectFromNetRefHandle(NetRefHandle));
+		return;
+	}
+
+	const FUpdateWorldInfoContext UpdateContext
+	{
+		.WorldLocations = WorldLocations,
+		.ObjectIndex = InternalObjectIndex,
+		.NetRefHandle = NetRefHandle,
+	};
+	UpdateRootObjectWorldInfo(UpdateContext);
+}
+
+void UObjectReplicationBridge::UpdateRootObjectWorldInfo(const FUpdateWorldInfoContext& UpdateContext)
+{
+	using namespace UE::Net::Private;
+
+	const FNetRefHandleManager::FReplicatedObjectData& ObjectData = NetRefHandleManager->GetReplicatedObjectDataNoCheck(UpdateContext.ObjectIndex);
+
+	// Ask the NetFactory for the object's current world info
+	UNetObjectFactory* NetFactory = GetNetFactory(ObjectData.NetFactoryId);
+
+	const UNetObjectFactory::FWorldInfoContext WorldInfoContext
+	{
+		.Instance = NetRefHandleManager->GetReplicatedObjectInstance(UpdateContext.ObjectIndex),
+		.Handle = UpdateContext.NetRefHandle,
+		.InfoRequested = UNetObjectFactory::EWorldInfoRequested::All,
+	};
+
+	UNetObjectFactory::FWorldInfoData WorldInfo;
+	NetFactory->GetWorldInfo(WorldInfoContext, WorldInfo);
+
+	// Check if we need to warn about invalid world locations.
+	// Note that FWorldLocations will store the invalid location but only return a valid clamped position from it's API
+	if (UE_LOG_ACTIVE(LogIrisBridge, Warning) && GInvalidLocationWarnings != 0)
+	{
+		const bool bIsValidLocation = UpdateContext.WorldLocations.IsValidLocation(WorldInfo.WorldLocation);
+		
+		if (!bIsValidLocation)
+		{
+			FObjectKey ClassOrObject;
+			
+			// Warn once per class type
+			if (GInvalidLocationWarnings == 1)
+			{
+				ClassOrObject = WorldInfoContext.Instance ? WorldInfoContext.Instance->GetClass() : nullptr;
+			}
+			// Warn once per object
+			else if (GInvalidLocationWarnings >= 2)
+			{
+				ClassOrObject = WorldInfoContext.Instance;
+			}
+
+			bool bAlreadyWarned(false);
+			WorldLocationOOBWarnings.FindOrAdd(ClassOrObject, &bAlreadyWarned);
+
+			// If it's the first warning or it's set to warn on every update
+			if (!bAlreadyWarned || GInvalidLocationWarnings == 3)
+			{
+				UE_LOG_BRIDGEID(LogIrisBridge, Warning, TEXT("RootObject %s has a location %s that is out of bounds."), 
+					ToCStr(NetRefHandleManager->PrintObjectFromIndex(UpdateContext.ObjectIndex)), *WorldInfo.WorldLocation.ToCompactString());
+				bAlreadyWarned = true;
+			}
+		}
+	}
+
+	UpdateContext.WorldLocations.SetObjectInfo(UpdateContext.ObjectIndex, WorldInfo.WorldLocation, WorldInfo.CullDistance);
+}
+
 void UObjectReplicationBridge::UpdateInstancesWorldLocation()
 {
 	using namespace UE::Net;
 	using namespace UE::Net::Private;
 
-	if (!GetInstanceWorldObjectInfoFunction)
-	{
-		return;
-	}
-
 	FReplicationSystemInternal* ReplicationSystemInternal = GetReplicationSystem()->GetReplicationSystemInternal();
 	const FNetRefHandleManager& LocalNetRefHandleManager = ReplicationSystemInternal->GetNetRefHandleManager();
 	FWorldLocations& WorldLocations = ReplicationSystemInternal->GetWorldLocations();
-	const TNetChunkedArray<TObjectPtr<UObject>>& ReplicatedInstances = LocalNetRefHandleManager.GetReplicatedInstances();
+
+	FUpdateWorldInfoContext UpdateContext
+	{
+		.WorldLocations = WorldLocations
+	};
 
 	// Retrieve the world location for instances that supports it. Only dirty objects are considered.
-	auto UpdateInstanceWorldLocation = [this, &ReplicatedInstances, &LocalNetRefHandleManager, &WorldLocations](uint32 InternalObjectIndex)
+	auto UpdateInstanceWorldLocation = [this, &LocalNetRefHandleManager, &UpdateContext](uint32 InternalObjectIndex)
 	{
-		const FNetRefHandleManager::FReplicatedObjectData& ObjectData = LocalNetRefHandleManager.GetReplicatedObjectDataNoCheck(InternalObjectIndex);
-		if (ObjectData.InstanceProtocol && EnumHasAnyFlags(ObjectData.InstanceProtocol->InstanceTraits, EReplicationInstanceProtocolTraits::NeedsWorldLocationUpdate))
+		if (UpdateContext.WorldLocations.HasInfoForObject(InternalObjectIndex))
 		{
-			FWorldLocations::FObjectInfo CachedObjectInfo;
-			
-			GetInstanceWorldObjectInfoFunction(ObjectData.RefHandle, ReplicatedInstances[InternalObjectIndex], CachedObjectInfo.WorldLocation, CachedObjectInfo.CullDistance);
-
-			// Check the position lies within world boundaries.
-			ensureMsgf(CachedObjectInfo.WorldLocation.X >= WorldLocations.GetWorldMinPos().X && CachedObjectInfo.WorldLocation.X <= WorldLocations.GetWorldMaxPos().X && 
-					   CachedObjectInfo.WorldLocation.Y >= WorldLocations.GetWorldMinPos().Y && CachedObjectInfo.WorldLocation.Y <= WorldLocations.GetWorldMaxPos().Y, TEXT("Object %s with position %s lies outside configured world boundary."), ToCStr(NetRefHandleManager->PrintObjectFromIndex((InternalObjectIndex))), *CachedObjectInfo.WorldLocation.ToString());
-			
-			WorldLocations.SetObjectInfo(InternalObjectIndex, CachedObjectInfo);
+			UpdateContext.ObjectIndex = InternalObjectIndex;
+			UpdateContext.NetRefHandle = LocalNetRefHandleManager.GetNetRefHandleFromInternalIndex(InternalObjectIndex);
+			UpdateRootObjectWorldInfo(UpdateContext);
 		}
 	};
 
@@ -1753,6 +1942,11 @@ bool UObjectReplicationBridge::IsClassCritical(const UClass* Class)
 	return false;
 }
 
+bool UObjectReplicationBridge::IsClassReplicatedByDefault(const UClass* Class) const
+{
+	return Class != nullptr;
+}
+
 FString UObjectReplicationBridge::PrintConnectionInfo(uint32 ConnectionId) const
 {
 	return FString::Printf(TEXT("ConnectionId:%u"), ConnectionId);
@@ -1780,7 +1974,9 @@ int32 UObjectReplicationBridge::GetTypeStatsIndex(const UClass* Class)
 {
 	using namespace UE::Net;
 	using namespace UE::Net::Private;
-	
+
+	const UClass* const CachedClass = Class;
+
 	if (ClassesWithTypeStats.Num() > 0)
 	{
 		FNetTypeStats& TypeStats = GetReplicationSystem()->GetReplicationSystemInternal()->GetNetTypeStats();
@@ -1792,6 +1988,18 @@ int32 UObjectReplicationBridge::GetTypeStatsIndex(const UClass* Class)
 			}
 		}
 	}
+
+#if !UE_BUILD_SHIPPING
+	if (bUseVeryVerboseIrisCsvStats)
+	{
+		FNetTypeStats& TypeStats = GetReplicationSystem()->GetReplicationSystemInternal()->GetNetTypeStats();
+		if (CachedClass)
+		{
+			const FName ClassName = CachedClass->GetFName();
+			return TypeStats.GetOrCreateTypeStats(ClassName);
+		}
+	}
+#endif // !UE_BUILD_SHIPPING
 
 	return FNetTypeStats::DefaultTypeStatsIndex;
 }
@@ -1825,17 +2033,17 @@ void UObjectReplicationBridge::SetClassDynamicFilterConfig(FName ClassPathName, 
 		{
 			if (OldFilterInfo->FilterHandle != FilterHandle)
 			{
-				UE_LOG(LogIrisFilterConfig, Log, TEXT("SetClassDynamicFilterConfig assigned %s to use filter %s (Profile %s). Previously using filter %s."),
+				UE_LOG_BRIDGEID(LogIrisFilterConfig, Log, TEXT("SetClassDynamicFilterConfig assigned %s to use filter %s (Profile %s). Previously using filter %s."),
 					*ClassPathName.ToString(), *(ReplicationSystem->GetFilterName(FilterHandle).ToString()), *FilterProfile.ToString(), *(ReplicationSystem->GetFilterName(OldFilterInfo->FilterHandle).ToString()));
 			}
 			else
 			{
-				UE_LOG(LogIrisFilterConfig, Log, TEXT("SetClassDynamicFilterConfig assigned %s to use filter %s but the class was already assigned to this filter."), *ClassPathName.ToString(), *(ReplicationSystem->GetFilterName(FilterHandle).ToString()));
+				UE_LOG_BRIDGEID(LogIrisFilterConfig, Log, TEXT("SetClassDynamicFilterConfig assigned %s to use filter %s but the class was already assigned to this filter."), *ClassPathName.ToString(), *(ReplicationSystem->GetFilterName(FilterHandle).ToString()));
 			}
 		}
 		else
 		{
-			UE_LOG(LogIrisFilterConfig, Log, TEXT("SetClassDynamicFilterConfig assigned %s to use filter %s (Profile %s)."), *ClassPathName.ToString(), *(ReplicationSystem->GetFilterName(FilterHandle).ToString()), *FilterProfile.ToString());
+			UE_LOG_BRIDGEID(LogIrisFilterConfig, Log, TEXT("SetClassDynamicFilterConfig assigned %s to use filter %s (Profile %s)."), *ClassPathName.ToString(), *(ReplicationSystem->GetFilterName(FilterHandle).ToString()), *FilterProfile.ToString());
 		}
 	}
 
@@ -2036,7 +2244,8 @@ void UObjectReplicationBridge::LoadConfig()
 	}
 
 	// Filter mappings.
-	DefaultSpatialFilterHandle = ReplicationSystem->GetFilterHandle(BridgeConfig->GetDefaultSpatialFilterName());
+	DefaultSpatialFilterName = BridgeConfig->GetDefaultSpatialFilterName();
+	DefaultSpatialFilterHandle = ReplicationSystem->GetFilterHandle(DefaultSpatialFilterName);
 
 	{
 		for (const FObjectReplicationBridgeFilterConfig& FilterConfig : BridgeConfig->GetFilterConfigs())
@@ -2268,14 +2477,14 @@ void UObjectReplicationBridge::OnProtocolMismatchReported(FNetRefHandle RefHandl
 	const FInternalNetRefIndex ObjectInternalIndex = NetRefHandleManager->GetInternalIndex(RefHandle);
 	if (ObjectInternalIndex == FNetRefHandleManager::InvalidInternalIndex)
 	{
-		UE_LOG(LogIris, Warning, TEXT("OnProtocolMismatchReported from Connection:%s for %s. But object has no InternalIndex."), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString());
+		UE_LOG_BRIDGEID(LogIris, Warning, TEXT("OnProtocolMismatchReported from Connection:%s for %s. But object has no InternalIndex."), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString());
 		return;
 	}
 
 	UObject* ObjInstance = NetRefHandleManager->GetReplicatedObjectInstance(ObjectInternalIndex);
 	UObject* ObjArchetype = ObjInstance ? ObjInstance->GetArchetype() : nullptr;
 
-	UE_LOG(LogIris, Error, TEXT("OnProtocolMismatchReported from client:%s when instancing %s. CDO:%s ReplicatedObject:%s NetObject:%s"), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString(), *GetNameSafe(ObjArchetype), *GetNameSafe(ObjInstance), *NetRefHandleManager->PrintObjectFromIndex(ObjectInternalIndex));
+	UE_LOG_BRIDGEID(LogIris, Error, TEXT("OnProtocolMismatchReported from client:%s when instancing %s. CDO:%s ReplicatedObject:%s NetObject:%s"), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString(), *GetPathNameSafe(ObjArchetype), *GetNameSafe(ObjInstance), *NetRefHandleManager->PrintObjectFromIndex(ObjectInternalIndex));
 
 	if (UE_LOG_ACTIVE(LogIris, Error))
 	{
@@ -2283,14 +2492,14 @@ void UObjectReplicationBridge::OnProtocolMismatchReported(FNetRefHandle RefHandl
 		const FReplicationInstanceProtocol* InstanceProtocol = ObjectData.InstanceProtocol;
 		if (!InstanceProtocol)
 		{
-			UE_LOG(LogIris, Warning, TEXT("OnProtocolMismatchReported from Connection:%s for %s. But object %s has no InstanceProtocol."), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString(), *GetNameSafe(ObjInstance));
+			UE_LOG_BRIDGEID(LogIris, Warning, TEXT("OnProtocolMismatchReported from Connection:%s for %s. But object %s has no InstanceProtocol."), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString(), *GetNameSafe(ObjInstance));
 			return;
 		}
 
 		const FReplicationProtocol* Protocol = ObjectData.Protocol;
 		if (!Protocol)
 		{
-			UE_LOG(LogIris, Warning, TEXT("OnProtocolMismatchReported from Connection:%s for %s. But object %s has no Protocol."), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString(), *GetNameSafe(ObjInstance));
+			UE_LOG_BRIDGEID(LogIris, Warning, TEXT("OnProtocolMismatchReported from Connection:%s for %s. But object %s has no Protocol."), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString(), *GetNameSafe(ObjInstance));
 			return;
 		}
 
@@ -2307,7 +2516,7 @@ void UObjectReplicationBridge::OnProtocolMismatchReported(FNetRefHandle RefHandl
 			Fragments.Emplace(MoveTemp(FragmentInfo));
 		}
 
-		UE::Net::Private::ObjectBridgeDebugging::RemoteProtocolMismatchDetected(ArchetypesAlreadyPrinted, ReplicationSystem, 0 /*TODO: Local ConnectionId*/, Fragments, ObjArchetype, ObjInstance);
+		UE::Net::Private::ObjectBridgeDebugging::RemoteProtocolMismatchDetected(ArchetypesAlreadyPrinted, ReplicationSystem, ConnectionId, Fragments, ObjArchetype, ObjInstance);
 	}
 }
 
@@ -2332,6 +2541,10 @@ void UObjectReplicationBridge::OnErrorWithNetRefHandleReported(UE::Net::ENetRefH
 				{
 					ensureMsgf(false, TEXT("NetRefHandle error: Replication disabled for %s. Client was unable to read the creation data and did not spawn the netobject."), *NetRefHandleManager->PrintObjectFromNetRefHandle(RefHandle));
 				} break;
+				case ENetRefHandleError::BlockedByMustBeMapped:
+				{
+					ensureMsgf(false, TEXT("NetRefHandle error: Replication blocked for %s due to ? unmapped references."), *NetRefHandleManager->PrintObjectFromNetRefHandle(RefHandle));
+				} break;
 				default:
 				{
 					ensureMsgf(false, TEXT("NetRefHandle error: %s reported for %s. This should not occur. Missing switch case or wrong error type used."), LexToString(ErrorType), *NetRefHandleManager->PrintObjectFromNetRefHandle(RefHandle));
@@ -2343,11 +2556,79 @@ void UObjectReplicationBridge::OnErrorWithNetRefHandleReported(UE::Net::ENetRefH
 	const FInternalNetRefIndex ObjectInternalIndex = NetRefHandleManager->GetInternalIndex(RefHandle);
 	if (ObjectInternalIndex == FNetRefHandleManager::InvalidInternalIndex)
 	{
-		UE_LOG(LogIris, Warning, TEXT("OnErrorWithNetRefHandleReported: %s from client %s for %s but object has no InternalIndex."), LexToString(ErrorType), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString());
+		UE_LOG_BRIDGEID(LogIris, Warning, TEXT("OnErrorWithNetRefHandleReported: %s from client %s for %s but object has no InternalIndex."), LexToString(ErrorType), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString());
 		return;
 	}
 
-	UE_LOG(LogIris, Error, TEXT("OnErrorWithNetRefHandleReported: %s from client %s. Problematic object was %s"),  LexToString(ErrorType), *PrintConnectionInfo(ConnectionId), *NetRefHandleManager->PrintObjectFromIndex(ObjectInternalIndex));
+	UE_LOG_BRIDGEID(LogIris, Error, TEXT("OnErrorWithNetRefHandleReported: %s from client %s. Problematic object was %s"),  LexToString(ErrorType), *PrintConnectionInfo(ConnectionId), *NetRefHandleManager->PrintObjectFromIndex(ObjectInternalIndex));
+}
+
+void UObjectReplicationBridge::OnErrorWithNetRefHandleReported(UE::Net::ENetRefHandleError ErrorType, FNetRefHandle RefHandle, uint32 ConnectionId, const TArray<FNetRefHandle>& ExtraHandles)
+{
+	using namespace UE::Net;
+	using namespace UE::Net::Private;
+
+	// Ensure at the end so the log contains all the relevant information
+	ON_SCOPE_EXIT
+	{
+		if (GEnsureNetRefHandleError != -1 && (GEnsureNetRefHandleError == 0 || EnumHasAnyFlags((ENetRefHandleError)GEnsureNetRefHandleError,ErrorType)))
+		{
+			// Use different calls for every error type to prevent only reporting the first error that occured.
+			switch (ErrorType)
+			{
+				case ENetRefHandleError::BitstreamCorrupted:
+				{
+					ensureMsgf(false, TEXT("NetRefHandle error: Bitstream corrupted reported with %s. Look at the log for important information on the object tied to the handle."), *NetRefHandleManager->PrintObjectFromNetRefHandle(RefHandle));
+				} break;
+				case ENetRefHandleError::ReplicationDisabled:
+				{
+					ensureMsgf(false, TEXT("NetRefHandle error: Replication disabled for %s. Client was unable to read the creation data and did not spawn the netobject."), *NetRefHandleManager->PrintObjectFromNetRefHandle(RefHandle));
+				} break;
+				case ENetRefHandleError::BlockedByMustBeMapped:
+				{
+					ensureMsgf(false, TEXT("NetRefHandle error: Replication blocked for %s due to %d unmapped references."), *NetRefHandleManager->PrintObjectFromNetRefHandle(RefHandle), ExtraHandles.Num());
+				} break;
+				default:
+				{
+					ensureMsgf(false, TEXT("NetRefHandle error: %s reported for %s. This should not occur. Missing switch case or wrong error type used."), LexToString(ErrorType), *NetRefHandleManager->PrintObjectFromNetRefHandle(RefHandle));
+				} break;
+			}
+		}
+	};
+
+	// Print the blocked object
+	{
+		const FInternalNetRefIndex ObjectInternalIndex = NetRefHandleManager->GetInternalIndex(RefHandle);
+		if (ObjectInternalIndex == FNetRefHandleManager::InvalidInternalIndex)
+		{
+			UE_LOG_BRIDGEID(LogIris, Warning, TEXT("OnErrorWithNetRefHandleReported: %s from client %s for %s but object has no InternalIndex."), LexToString(ErrorType), *PrintConnectionInfo(ConnectionId), *RefHandle.ToString());
+			return;
+		}
+
+		UE_LOG_BRIDGEID(LogIris, Error, TEXT("OnErrorWithNetRefHandleReported: %s for %s. Client: %s"), LexToString(ErrorType), *NetRefHandleManager->PrintObjectFromIndex(ObjectInternalIndex), *PrintConnectionInfo(ConnectionId));
+	}
+
+	// Make a custom printer for the specific error
+	auto PrintExtraObjectInfo = [&](FNetRefHandle ObjectHandle) -> FString
+	{
+		// Error specific message
+		if (ErrorType == ENetRefHandleError::BlockedByMustBeMapped)
+		{
+			return FString::Printf(TEXT("MustBeMapped reference: %s | PathName: %s"), *NetRefHandleManager->PrintObjectFromNetRefHandle(ObjectHandle), GetObjectReferenceCache()->GetObjectRelativePath(ObjectHandle));
+		}
+
+		// For not yet implemented errors
+		return FString::Printf(TEXT("Extra object: %s"), *NetRefHandleManager->PrintObjectFromNetRefHandle(ObjectHandle));
+	};
+
+	// Print the extra objects sent with the error
+	for (FNetRefHandle ExtraHandle : ExtraHandles)
+	{
+		UE_LOG_BRIDGEID(LogIris, Error, TEXT("\t%s"), *PrintExtraObjectInfo(ExtraHandle));
+	}
+
+	// All all internal info we have on the blocked object
+	//PrintDebugInfoForNetRefHandle(RefHandle, ConnectionId, UObjectReplicationBridge::EPrintDebugInfoTraits::NoProtocolState);
 }
 
 TArray<uint32> UObjectReplicationBridge::FindConnectionsFromArgs(const TArray<FString>& Args) const

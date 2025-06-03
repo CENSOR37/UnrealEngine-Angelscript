@@ -171,7 +171,7 @@ bool FDisplayClusterViewportProxy::ShouldApplyWarpBlend_RenderThread() const
 	}
 
 	// Ask current projection policy if it's warp&blend compatible
-	return ProjectionPolicy.IsValid() && ProjectionPolicy->IsWarpBlendSupported();
+	return ProjectionPolicy.IsValid() && ProjectionPolicy->IsWarpBlendSupported_RenderThread(this);
 }
 
 bool FDisplayClusterViewportProxy::ShouldOverrideViewportResource(const EDisplayClusterViewportResourceType InExtResourceType) const
@@ -185,6 +185,7 @@ bool FDisplayClusterViewportProxy::ShouldOverrideViewportResource(const EDisplay
 		{
 			switch (GetResourceType_RenderThread(InExtResourceType))
 			{
+			case EDisplayClusterViewportResourceType::InternalRenderTargetEntireRectResource:
 			case EDisplayClusterViewportResourceType::InternalRenderTargetResource:
 			case EDisplayClusterViewportResourceType::InputShaderResource:
 			case EDisplayClusterViewportResourceType::MipsShaderResource:
@@ -197,10 +198,27 @@ bool FDisplayClusterViewportProxy::ShouldOverrideViewportResource(const EDisplay
 		}
 		break;
 
-		case EDisplayClusterViewportOverrideMode::InernalRTT:
+		case EDisplayClusterViewportOverrideMode::InternalViewportResources:
 		{
 			switch (GetResourceType_RenderThread(InExtResourceType))
 			{
+			case EDisplayClusterViewportResourceType::InternalRenderTargetEntireRectResource:
+			case EDisplayClusterViewportResourceType::InternalRenderTargetResource:
+			case EDisplayClusterViewportResourceType::InputShaderResource:
+			case EDisplayClusterViewportResourceType::MipsShaderResource:
+				return true;
+
+			default:
+				break;
+			}
+		}
+		break;
+
+		case EDisplayClusterViewportOverrideMode::InternalRTT:
+		{
+			switch (GetResourceType_RenderThread(InExtResourceType))
+			{
+			case EDisplayClusterViewportResourceType::InternalRenderTargetEntireRectResource:
 			case EDisplayClusterViewportResourceType::InternalRenderTargetResource:
 				return true;
 
@@ -281,27 +299,6 @@ bool FDisplayClusterViewportProxy::IsInputRenderTargetResourceExists() const
 	return !Resources[EDisplayClusterViewportResource::RenderTargets].IsEmpty();
 }
 
-FIntRect FDisplayClusterViewportProxy::GetFinalContextRect(const EDisplayClusterViewportResourceType InExtResourceType, const FIntRect& InRect) const
-{
-	const EDisplayClusterViewportResourceType InResourceType = GetResourceType_RenderThread(InExtResourceType);
-
-	// When resolving without warp, apply overscan
-	switch (InResourceType)
-	{
-	case EDisplayClusterViewportResourceType::InternalRenderTargetResource:
-		if (OverscanRuntimeSettings.bIsEnabled && CVarDisplayClusterRenderOverscanResolve.GetValueOnRenderThread() != 0)
-		{
-			// Support overscan crop
-			return OverscanRuntimeSettings.OverscanPixels.GetInnerRect(InRect);
-		}
-		break;
-	default:
-		break;
-	}
-
-	return InRect;
-}
-
 /**
 * The viewport proxy priority values
 * A lower priority value for a viewport means that this viewport will be the first in the list of viewports.
@@ -361,4 +358,53 @@ uint8 FDisplayClusterViewportProxy::GetPriority_RenderThread() const
 	}
 
 	return OutOrder;
+}
+
+FIntRect FDisplayClusterViewportProxy::GetResourceRect_RenderThread(const EDisplayClusterViewportResourceType InResourceType, const uint32 InContextNum) const
+{
+	// Rect({0,0}, {0,0} means we are using the entire texture.
+	FIntRect OutResourceRect = FIntRect(FIntPoint::ZeroValue, FIntPoint::ZeroValue);
+
+	if (Contexts.IsValidIndex(InContextNum))
+	{
+		switch (InResourceType)
+		{
+		case EDisplayClusterViewportResourceType::InternalRenderTargetEntireRectResource:
+		case EDisplayClusterViewportResourceType::InternalRenderTargetResource:
+			if (PostRenderSettings.Replace.IsEnabled())
+			{
+				// Get external texture rect.
+				OutResourceRect = PostRenderSettings.Replace.Rect;
+			}
+			else
+			{
+				// Get RTT rect
+				OutResourceRect = Contexts[InContextNum].RenderTargetRect;
+
+				// Get final rect
+				if (InResourceType == EDisplayClusterViewportResourceType::InternalRenderTargetResource)
+				{
+					// Get the inner region from the overscan texture.
+					if (OverscanRuntimeSettings.bIsEnabled && CVarDisplayClusterRenderOverscanResolve.GetValueOnRenderThread() != 0)
+					{
+						// Apply overscan crop
+						OutResourceRect = OverscanRuntimeSettings.OverscanPixels.GetInnerRect(OutResourceRect);
+					}
+				}
+			}
+			break;
+
+		case EDisplayClusterViewportResourceType::OutputFrameTargetableResource:
+		case EDisplayClusterViewportResourceType::AdditionalFrameTargetableResource:
+			OutResourceRect = Contexts[InContextNum].FrameTargetRect;
+			break;
+
+		default:
+			// All other resources use the same context size
+			OutResourceRect.Max = Contexts[InContextNum].ContextSize;
+			break;
+		}
+	}
+
+	return OutResourceRect;
 }

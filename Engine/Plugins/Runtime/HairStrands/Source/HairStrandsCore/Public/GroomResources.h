@@ -164,6 +164,8 @@ struct FHairStrandsRestResource : public FHairCommonResource
 		Total += GetBufferTotalNumBytes(CurveAttributeBuffer);
 		Total += GetBufferTotalNumBytes(PointToCurveBuffer);
 		Total += GetBufferTotalNumBytes(CurveBuffer);
+		Total += GetBufferTotalNumBytes(CurveMappingBuffer);
+		Total += GetBufferTotalNumBytes(PointMappingBuffer);
 		return Total;
 	}
 
@@ -181,6 +183,12 @@ struct FHairStrandsRestResource : public FHairCommonResource
 
 	/* Strand hair per-curve attribute buffer */
 	FRDGExternalBuffer CurveAttributeBuffer;
+	
+	/* Strand hair per-curve source mapping buffer */
+	FRDGExternalBuffer CurveMappingBuffer;
+
+	/* Strand hair per-point source mapping buffer */
+	FRDGExternalBuffer PointMappingBuffer;
 
 	/* Strand hair vertex to curve index mapping */
 	FRDGExternalBuffer PointToCurveBuffer;
@@ -200,7 +208,13 @@ struct FHairStrandsRestResource : public FHairCommonResource
 	inline uint32 GetPointCount() const { return BulkData.GetNumPoints(); }
 	inline uint32 GetCurveCount() const { return BulkData.GetNumCurves(); }
 
+	inline uint32 GetSourcePointCount() const { return BulkData.GetNumSourcePoints(); }
+	inline uint32 GetSourceCurveCount() const { return BulkData.GetNumSourceCurves(); }
+
 	uint32 CachedTangentPointCount = 0;
+
+	/** List of external buffers */
+	TMap<FString,FRDGExternalBuffer> ExternalBuffers;
 };
 
 struct FHairStrandsDeformedResource : public FHairCommonResource
@@ -268,6 +282,7 @@ struct FHairStrandsDeformedResource : public FHairCommonResource
 	inline uint32 GetIndex(EFrameType T) const					{ return T == EFrameType::Current ? CurrentIndex : 1u - CurrentIndex; }
 	inline FRDGExternalBuffer& GetBuffer(EFrameType T)			{ return DeformedPositionBuffer[GetIndex(T)];  }
 	inline FVector& GetPositionOffset(EFrameType T)				{ return PositionOffset[GetIndex(T)]; }
+	inline const FRDGExternalBuffer& GetPositionOffsetBuffer(EFrameType T) const { return DeformedOffsetBuffer[GetIndex(T)]; }
 	inline FRDGExternalBuffer& GetPositionOffsetBuffer(EFrameType T) { return DeformedOffsetBuffer[GetIndex(T)]; }
 	inline const FVector& GetPositionOffset(EFrameType T) const { return PositionOffset[GetIndex(T)]; }
 	inline void SetPositionOffset(EFrameType T, const FVector& Offset)  { PositionOffset[GetIndex(T)] = Offset; }
@@ -280,6 +295,9 @@ struct FHairStrandsDeformedResource : public FHairCommonResource
 	HAIRSTRANDSCORE_API FRDGExternalBuffer& GetDeformerBuffer(FRDGBuilder& GraphBuilder);
 	HAIRSTRANDSCORE_API FRDGExternalBuffer& GetDeformerCurveAttributeBuffer(FRDGBuilder& GraphBuilder);
 	HAIRSTRANDSCORE_API FRDGExternalBuffer& GetDeformerPointAttributeBuffer(FRDGBuilder& GraphBuilder);
+
+	/** List of external buffers */
+	TMap<FString,FRDGExternalBuffer> ExternalBuffers;
 };
 
 
@@ -385,14 +403,14 @@ struct FHairStrandsCullingResource : public FHairCommonResource
 struct FHairStrandsLODRestRootResource : public FHairCommonResource
 {
 	/** Build the hair strands resource */
-	FHairStrandsLODRestRootResource(FHairStrandsRootBulkData& BulkData, EHairStrandsResourcesType CurveType, uint32 InMeshLODIndex, const FHairResourceName& ResourceName, const FName& OwnerName);
+	FHairStrandsLODRestRootResource(TArray<FHairStrandsRootBulkData>& InBulkDataArray, int32 InBulkDataIndex, EHairStrandsResourcesType CurveType, uint32 InMeshLODIndex, const FHairResourceName& ResourceName, const FName& OwnerName);
 
 	/* Init/Release buffers */
 	virtual void InternalAllocate(FRDGBuilder& GraphBuilder, uint32 InCurveCount, uint32 InPointCount) override;
 	virtual void InternalRelease() override;
 	virtual bool InternalGetOrRequestData(uint32 InRequestedCurveCount, uint32 InRequestedPointCount) override;
 	virtual void InternalResetLoadedSize() override;
-	virtual FHairStrandsBulkCommon* InternalGetBulkData() override { return &BulkData; }
+	virtual FHairStrandsBulkCommon* InternalGetBulkData() override { return &GetBulkData(); }
 
 	/* Get the resource name */
 	virtual FString GetFriendlyName() const override { return TEXT("FHairStrandsLODRestRootResource"); }
@@ -401,7 +419,22 @@ struct FHairStrandsLODRestRootResource : public FHairCommonResource
 	void Reset();
 
 	// Accessors
-	uint32 GetRootCount()const { return BulkData.GetRootCount(); }
+	uint32 GetRootCount()const { return GetBulkData().GetRootCount(); }
+
+	/* Accessor to deference bulk data*/
+	FORCEINLINE bool IsBulkDataValid() const { return BulkDataArray.IsValidIndex(BulkDataIndex); }
+
+	FORCEINLINE const FHairStrandsRootBulkData& GetBulkData() const
+	{
+		check(BulkDataArray.IsValidIndex(BulkDataIndex));
+		return BulkDataArray[BulkDataIndex];
+	}
+
+	FORCEINLINE FHairStrandsRootBulkData& GetBulkData()
+	{
+		check(BulkDataArray.IsValidIndex(BulkDataIndex));
+		return BulkDataArray[BulkDataIndex];
+	}
 
 	/* Return the memory size for GPU resources */
 	uint32 GetResourcesSize() const 
@@ -419,7 +452,7 @@ struct FHairStrandsLODRestRootResource : public FHairCommonResource
 
 	enum class EStatus { Invalid, Initialized, Completed };
 
-	const bool IsDataValid() const { return BulkData.Header.RootCount > 0 && BulkData.Header.LODIndex >= 0; }
+	const bool IsDataValid() const { return GetBulkData().Header.RootCount > 0 && GetBulkData().Header.LODIndex >= 0; }
 	const bool IsValid() const { return Status == EStatus::Completed; }
 	EStatus Status = EStatus::Invalid;
 	uint32 AvailableCurveCount = 0;
@@ -442,7 +475,8 @@ struct FHairStrandsLODRestRootResource : public FHairCommonResource
 	FRDGExternalBuffer RestSamplePositionsBuffer;
 
 	/* Store CPU data for root info & root binding */
-	FHairStrandsRootBulkData& BulkData;
+	TArray<FHairStrandsRootBulkData>& BulkDataArray;
+	int32 BulkDataIndex = -1;
 
 	/* Type of curves */
 	const EHairStrandsResourcesType CurveType;
@@ -474,7 +508,23 @@ struct FHairStrandsRestRootResource
 	const FHairStrandsLODRestRootResource* GetLOD(int32 InMeshLODIndex) const { check(LODs.IsValidIndex(InMeshLODIndex)); return LODs[InMeshLODIndex]; }
 
 	uint32 GetLODCount() const { return LODs.Num(); }
-	uint32 GetRootCount()const { return LODs.Num() > 0 && LODs[0] != nullptr? LODs[0]->GetRootCount() : 0u; }
+	uint32 GetRootCount() const
+	{ 
+		// Find the first valid root count and return that
+		for (const FHairStrandsLODRestRootResource* LOD : LODs)
+		{
+			if (LOD)
+			{
+				const uint32 RootCount = LOD->GetRootCount();
+				if (RootCount > 0)
+				{
+					return RootCount;
+				}
+			}
+		}
+
+		return 0u;
+	}
 
 	/* Return the memory size for GPU resources */
 	uint32 GetResourcesSize() const 
@@ -699,6 +749,7 @@ struct FHairCardsRestResource : public FHairCommonResource
 	FHairCardsVertexBuffer NormalsBuffer;
 	FHairCardsVertexBuffer UVsBuffer;
 	FHairCardsVertexBuffer MaterialsBuffer;
+	FHairCardsVertexBuffer VertexColorsBuffer;
 
 	TArray<FSamplerStateRHIRef> Samplers;
 	TArray<FTextureReferenceRHIRef> Textures;
@@ -803,6 +854,7 @@ struct FHairMeshesRestResource : public FHairCommonResource
 		Total += BulkData.Normals.GetAllocatedSize();
 		Total += BulkData.Indices.GetAllocatedSize();
 		Total += BulkData.UVs.GetAllocatedSize();
+		Total += BulkData.VertexColors.GetAllocatedSize();
 		return Total;
 	}
 
@@ -816,6 +868,7 @@ struct FHairMeshesRestResource : public FHairCommonResource
 
 	FHairCardsVertexBuffer NormalsBuffer;
 	FHairCardsVertexBuffer UVsBuffer;
+	FHairCardsVertexBuffer VertexColorsBuffer;
 
 	TArray<FSamplerStateRHIRef> Samplers;
 	TArray<FTextureReferenceRHIRef>	Textures;

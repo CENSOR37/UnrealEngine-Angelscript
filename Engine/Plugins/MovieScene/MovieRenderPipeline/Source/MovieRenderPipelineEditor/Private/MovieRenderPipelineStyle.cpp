@@ -106,6 +106,15 @@ FMovieRenderPipelineStyle::FMovieRenderPipelineStyle()
 	Set("MovieRenderGraph.CollectionsTree.SmallComboButton", FComboButtonStyle(FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
 		.SetDownArrowPadding(FMargin(0)));
 
+	// Quick Render icons
+	Set("MovieRenderPipeline.QuickRender.Icon.MovieRenderQueueMode", new IMAGE_BRUSH_SVG("QuickRender/MovieRenderQueueMode_16", Icon16x16));
+	Set("MovieRenderPipeline.QuickRender.Icon.QuickRenderMode", new IMAGE_BRUSH_SVG("QuickRender/QuickRenderMode_16", Icon16x16));
+	Set("MovieRenderPipeline.QuickRender.Icon.CurrentSequenceMode", new IMAGE_BRUSH_SVG("QuickRender/CurrentSequenceMode_16", Icon16x16));
+	Set("MovieRenderPipeline.QuickRender.Icon.ViewportCameraInSequenceMode", new IMAGE_BRUSH_SVG("QuickRender/ViewportCameraInSequenceMode_16", Icon16x16));
+	Set("MovieRenderPipeline.QuickRender.Icon.CurrentViewportMode", new IMAGE_BRUSH_SVG("QuickRender/CurrentViewportMode_16", Icon16x16));
+	Set("MovieRenderPipeline.QuickRender.Icon.SelectedCamerasMode", new IMAGE_BRUSH_SVG("QuickRender/SelectedCamerasMode_16", Icon16x16));
+	Set("MovieRenderPipeline.QuickRender.Icon.PlayLastRender", new IMAGE_BRUSH_SVG("QuickRender/PlayLastRender_16", Icon16x16));
+
 	FSlateStyleRegistry::RegisterSlateStyle(*this);
 }
 

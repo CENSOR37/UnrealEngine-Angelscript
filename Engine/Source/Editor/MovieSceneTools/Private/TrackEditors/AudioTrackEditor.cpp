@@ -1,6 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TrackEditors/AudioTrackEditor.h"
+#include "Decorations/MovieSceneLanguagePreviewDecoration.h"
+#include "Internationalization/Internationalization.h"
+#include "Internationalization/TextLocalizationManager.h"
+#include "Internationalization/PackageLocalizationManager.h"
+#include "Internationalization/Culture.h"
 #include "Textures/SlateTextureData.h"
 #include "Rendering/RenderingCommon.h"
 #include "Rendering/DrawElements.h"
@@ -16,8 +21,10 @@
 #include "Sound/DialogueWave.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Input/SComboButton.h"
 #include "SequencerSectionPainter.h"
 #include "MVVM/ViewModels/SequencerEditorViewModel.h"
+#include "MVVM/ViewModels/TrackModel.h"
 #include "Styling/AppStyle.h"
 #include "Editor/UnrealEdEngine.h"
 #include "Sound/SoundCue.h"
@@ -32,6 +39,8 @@
 #include "IContentBrowserSingleton.h"
 #include "ContentBrowserModule.h"
 #include "MVVM/Views/ViewUtilities.h"
+#include "MVVM/Extensions/ITrackExtension.h"
+#include "MVVM/ViewModels/OutlinerColumns/OutlinerColumnTypes.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "ISectionLayoutBuilder.h"
 #include "ISequencer.h"
@@ -52,13 +61,142 @@ namespace AnimatableAudioEditorConstants
 	const uint32 MaxSamplesPerPixel = 60;
 }
 
+namespace UE::Sequencer::AudioTrack
+{
+	class SLanguagePreviewComboWidget : public SCompoundWidget
+	{
+	public:
+
+		SLATE_BEGIN_ARGS(SLanguagePreviewComboWidget){}
+		SLATE_END_ARGS()
+
+		void Construct(const FArguments& InArgs, TWeakObjectPtr<UMovieScene> InWeakMovieScene, TWeakObjectPtr<UMovieSceneTrack> InWeakAudioTrack)
+		{
+			WeakMovieScene = InWeakMovieScene;
+			WeakAudioTrack = InWeakAudioTrack;
+
+			ChildSlot
+			[
+				SNew(SComboButton)
+				.Visibility(this, &SLanguagePreviewComboWidget::GetLanguagePreviewVisibility)
+				.OnGetMenuContent(this, &SLanguagePreviewComboWidget::GetMenuContent)
+				.ButtonContent()
+				[
+					SNew(STextBlock)
+					.Text(this, &SLanguagePreviewComboWidget::GetCurrentPreviewLanguage)
+				]
+			];
+		}
+
+	private:
+
+		TSharedRef<SWidget> GetMenuContent()
+		{
+			FMenuBuilder MenuBuilder(true, nullptr);
+
+			// Get a list of available localization cultures
+
+			constexpr bool bIncludeDerivedCultures = false;
+
+			const TArray<FString> LocalizedCultureNames = FTextLocalizationManager::Get().GetLocalizedCultureNames(ELocalizationLoadFlags::Game);
+			TArray<FCultureRef> Cultures = FInternationalization::Get().GetAvailableCultures(LocalizedCultureNames, bIncludeDerivedCultures);
+
+			for (FCultureRef Culture : Cultures)
+			{
+				MenuBuilder.AddMenuEntry(
+					FText::FromString(Culture->GetName()),
+					FText(),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateSP(this, &SLanguagePreviewComboWidget::SetPreviewLanguage, Culture->GetName())
+					)
+				);
+			}
+
+			return MenuBuilder.MakeWidget();
+		}
+
+		EVisibility GetLanguagePreviewVisibility() const
+		{
+			UMovieSceneTrack* AudioTrack = WeakAudioTrack.Get();
+			if (AudioTrack)
+			{
+				const TArray<FString> LocalizedCultureNames = FTextLocalizationManager::Get().GetLocalizedCultureNames(ELocalizationLoadFlags::Game);
+				TArray<FCultureRef> Cultures = FInternationalization::Get().GetAvailableCultures(LocalizedCultureNames, false);
+
+				for (FCultureRef Culture : Cultures)
+
+				for (UMovieSceneSection* Section : AudioTrack->GetAllSections())
+				{
+					UMovieSceneAudioSection* AudioSection = CastChecked<UMovieSceneAudioSection>(Section);
+					if (AudioSection)
+					{
+						if (USoundBase* Sound = AudioSection->GetSound())
+						{
+							FName LocalizedName = FPackageLocalizationManager::Get().FindLocalizedPackageNameForCulture(*Sound->GetOutermost()->GetPathName(), Culture->GetName());
+							if (LocalizedName != NAME_None)
+							{
+								return EVisibility::Visible;
+							}
+						}
+					}
+				}
+			}
+
+			return EVisibility::Collapsed;
+		}
+
+		FText GetCurrentPreviewLanguage() const
+		{
+			UMovieScene* MovieScene = WeakMovieScene.Get();
+			if (MovieScene)
+			{
+				UMovieSceneLanguagePreviewDecoration* PreviewLanguage = MovieScene->FindDecoration<UMovieSceneLanguagePreviewDecoration>();
+				if (PreviewLanguage && PreviewLanguage->PreviewLanguage.Len() > 0)
+				{
+					return FText::FromString(PreviewLanguage->PreviewLanguage);
+				}
+			}
+			return LOCTEXT("PreviewLanguage", "Preview Language");
+		}
+
+		void SetPreviewLanguage(FString InCultureName)
+		{
+			UMovieScene* MovieScene = WeakMovieScene.Get();
+			if (MovieScene)
+			{
+				UMovieSceneLanguagePreviewDecoration* Decoration = MovieScene->GetOrCreateDecoration<UMovieSceneLanguagePreviewDecoration>();
+				Decoration->SetFlags(RF_Transient);
+				Decoration->PreviewLanguage = InCultureName;
+
+				// Mark as changed to force an evaluation
+				MovieScene->MarkAsChanged();
+			}
+		}
+
+		FString FindCurrentPreviewCulture() const
+		{
+			UMovieScene* MovieScene = WeakMovieScene.Get();
+			UMovieSceneLanguagePreviewDecoration* PreviewLanguage = MovieScene->FindDecoration<UMovieSceneLanguagePreviewDecoration>();
+			if (PreviewLanguage)
+			{
+				return PreviewLanguage->PreviewLanguage;
+			}
+			return FString();
+		}
+
+		TWeakObjectPtr<UMovieScene> WeakMovieScene;
+		TWeakObjectPtr<UMovieSceneTrack> WeakAudioTrack;
+	};
+}
+
 
 /** These utility functions should go away once we start handling sound cues properly */
 USoundWave* DeriveSoundWave(UMovieSceneAudioSection* AudioSection)
 {
 	USoundWave* SoundWave = NULL;
 	
-	USoundBase* Sound = AudioSection->GetSound();
+	USoundBase* Sound = AudioSection->GetPlaybackSound();
 	if (!Sound)
 	{
 		return SoundWave;
@@ -103,7 +241,7 @@ USoundWave* DeriveSoundWave(UMovieSceneAudioSection* AudioSection)
 
 float DeriveUnloopedDuration(UMovieSceneAudioSection* AudioSection)
 {
-	USoundBase* Sound = AudioSection->GetSound();
+	USoundBase* Sound = AudioSection->GetPlaybackSound();
 	if (Sound && Sound->GetDuration() != INDEFINITELY_LOOPING_DURATION)
 	{
 		return Sound->GetDuration();
@@ -115,11 +253,11 @@ float DeriveUnloopedDuration(UMovieSceneAudioSection* AudioSection)
 }
 
 /** The maximum number of channels we support */
-static const int32 MaxSupportedChannels = 2;
+inline constexpr int32 MaxSupportedChannels = 2;
 /** The number of pixels between which to place control points for cubic interpolation */
-static const int32 SmoothingAmount = 6;
+inline constexpr int32 SmoothingAmount = 6;
 /** The size of the sroked border of the audio wave */
-static const int32 StrokeBorderSize = 2;
+inline constexpr int32 StrokeBorderSize = 2;
 
 /** A specific sample from the audio, specifying peak and average amplitude over the sample's range */
 struct FAudioSample
@@ -236,7 +374,7 @@ FAudioThumbnail::FAudioThumbnail(UMovieSceneSection& InSection, TRange<float> Dr
 
 		FSlateTextureDataPtr BulkData(new FSlateTextureData(GetSize().X, GetSize().Y, GPixelFormats[PF_B8G8R8A8].BlockBytes, RawData));
 
-		Texture = new FSlateTexture2DRHIRef(GetSize().X, GetSize().Y, PF_B8G8R8A8, BulkData, TexCreate_Dynamic);
+		Texture = new FSlateTexture2DRHIRef(GetSize().X, GetSize().Y, PF_B8G8R8A8, BulkData, TexCreate_None);
 
 		BeginInitResource( Texture );
 	}
@@ -334,7 +472,7 @@ void FAudioThumbnail::GenerateWaveformPreview(TArray<uint8>& OutData, TRange<flo
 	check(SoundWave->NumChannels == 1 || SoundWave->NumChannels == 2);
 
 	// If this SoundWave is generated procedurally, it's not possible to render a thumbnail.
-	if (SoundWave->bProcedural)
+	if (SoundWave->IsProcedurallyGenerated())
 	{
 		return;
 	}
@@ -674,10 +812,10 @@ FText FAudioSection::GetSectionTitle() const
 	UMovieSceneAudioSection* AudioSection = Cast<UMovieSceneAudioSection>(&Section);
 	if (AudioSection)
 	{
-		if (AudioSection->GetSound())
+		if (USoundBase* Sound = AudioSection->GetPlaybackSound())
 		{
 			// Return the asset name if it exists
-			return FText::FromString(AudioSection->GetSound()->GetName());
+			return FText::FromString(Sound->GetName());
 		}
 		else
 		{
@@ -691,10 +829,57 @@ FText FAudioSection::GetSectionTitle() const
 
 FText FAudioSection::GetSectionToolTip() const
 {
-	UMovieSceneAudioSection* AudioSection = Cast<UMovieSceneAudioSection>(&Section);
-	const USoundWave* Sound = AudioSection ? DeriveSoundWave(AudioSection) : nullptr;
+	FText ToolTip;
 
-	if (AudioSection && Sound && AudioSection->HasStartFrame() && AudioSection->HasEndFrame())
+	TSharedPtr<ISequencer> SequencerPtr = Sequencer.Pin();
+	if (!SequencerPtr.IsValid())
+	{
+		return ToolTip;
+	}
+
+	UMovieSceneAudioSection* AudioSection = Cast<UMovieSceneAudioSection>(&Section);
+	if (!AudioSection)
+	{
+		return ToolTip;
+	}
+
+	FText AttachToolTip;
+
+	const FMovieSceneActorReferenceData& AttachActorData = AudioSection->GetAttachActorData();
+
+	TMovieSceneChannelData<const FMovieSceneActorReferenceKey> ChannelData = AttachActorData.GetData();
+	TArrayView<const FMovieSceneActorReferenceKey> Values = ChannelData.GetValues().Num() != 0
+		? ChannelData.GetValues()
+		: MakeArrayView(&AttachActorData.GetDefault(), 1);
+
+	FMovieSceneActorReferenceKey CurrentValue;
+	AttachActorData.Evaluate(SequencerPtr->GetLocalTime().Time, CurrentValue);
+
+	for (int32 Index = 0; Index < Values.Num(); ++Index)
+	{
+		FMovieSceneObjectBindingID AttachBindingID = Values[Index].Object;
+		FName AttachSocketName = Values[Index].SocketName;
+
+		for (TWeakObjectPtr<> WeakObject : AttachBindingID.ResolveBoundObjects(SequencerPtr->GetFocusedTemplateID(), *SequencerPtr))
+		{
+			AActor* AttachActor = Cast<AActor>(WeakObject.Get());
+			if (AttachActor)
+			{
+				if (AttachSocketName.IsNone())
+				{
+					AttachToolTip = FText::FromString(AttachActor->GetActorLabel());
+				}
+				else
+				{
+					AttachToolTip = FText::Format(LOCTEXT("ToolTipAttachSocket", "{0} ({1})"), FText::FromString(AttachActor->GetActorLabel()), FText::FromName(AttachSocketName));
+				}
+			}
+		}
+	}
+
+	const USoundWave* Sound = DeriveSoundWave(AudioSection);
+
+	if (Sound && AudioSection->HasStartFrame() && AudioSection->HasEndFrame())
 	{
 		UMovieScene* MovieScene = AudioSection->GetTypedOuter<UMovieScene>();
 		FFrameRate TickResolution = MovieScene->GetTickResolution();
@@ -704,7 +889,7 @@ FText FAudioSection::GetSectionToolTip() const
 
 		if (AudioSection->GetLooping())
 		{
-			return FText::Format(LOCTEXT("ToolTipContentFormatLooping", "Start: {0}s\nDuration: {1}s\nLooping"),
+			ToolTip = FText::Format(LOCTEXT("ToolTipContentFormatLooping", "Start: {0}s\nDuration: {1}s\nLooping"),
 				AudioStartTime,
 				SectionDuration);
 		}
@@ -715,7 +900,7 @@ FText FAudioSection::GetSectionToolTip() const
 
 			if (Duration > 0.0f)
 			{
-				return FText::Format(LOCTEXT("ToolTipContentFormat", "{0}s - {1}s ({2} seconds)"),
+				ToolTip = FText::Format(LOCTEXT("ToolTipContentFormat", "{0}s - {1}s ({2} seconds)"),
 					AudioStartTime,
 					AudioStartTime + Duration,
 					Duration);
@@ -723,7 +908,9 @@ FText FAudioSection::GetSectionToolTip() const
 		}
 	}
 
-	return FText::GetEmpty();
+	ToolTip = FText::Join(FText::GetEmpty(), ToolTip, AttachToolTip);
+
+	return ToolTip;
 }
 
 float FAudioSection::GetSectionHeight(const UE::Sequencer::FViewDensityInfo& ViewDensity) const
@@ -754,8 +941,6 @@ int32 FAudioSection::OnPaintSection( FSequencerSectionPainter& Painter ) const
 
 	const ESlateDrawEffect DrawEffects = Painter.bParentEnabled ? ESlateDrawEffect::None : ESlateDrawEffect::DisabledEffect;
 
-	const FTimeToPixel& TimeToPixelConverter = Painter.GetTimeConverter();
-
 	static const FSlateBrush* GenericDivider = FAppStyle::GetBrush("Sequencer.GenericDivider");
 
 	if (!Section.HasStartFrame() || !Section.HasEndFrame())
@@ -763,14 +948,16 @@ int32 FAudioSection::OnPaintSection( FSequencerSectionPainter& Painter ) const
 		return LayerId;
 	}
 
+	TimeToPixel = Painter.GetTimeConverter();
+
 	UMovieSceneAudioSection* AudioSection = Cast<UMovieSceneAudioSection>(&Section);
-	if (!AudioSection || !AudioSection->GetSound())
+	if (!AudioSection || !AudioSection->GetPlaybackSound())
 	{
 		return LayerId;
 	}
 
 	// Add lines where the animation starts and ends/loops
-	FFrameRate TickResolution = TimeToPixelConverter.GetTickResolution();
+	FFrameRate TickResolution = TimeToPixel->GetTickResolution();
 	const float AudioDuration = DeriveUnloopedDuration(AudioSection);
 
 	if (AudioDuration > KINDA_SMALL_NUMBER)
@@ -782,7 +969,7 @@ int32 FAudioSection::OnPaintSection( FSequencerSectionPainter& Painter ) const
 		float OffsetTime = AudioDuration - StartOffsetTime;
 		while (OffsetTime < MaxOffset)
 		{
-			float OffsetPixel = TimeToPixelConverter.SecondsToPixel(SectionStartTime + OffsetTime);
+			float OffsetPixel = TimeToPixel->SecondsToPixel(OffsetTime);
 
 			FSlateDrawElement::MakeBox(
 				Painter.DrawElements,
@@ -819,7 +1006,7 @@ void FAudioSection::Tick( const FGeometry& AllottedGeometry, const FGeometry& Pa
 	
 	EMovieScenePlayerStatus::Type PlaybackState = SequencerPin->GetPlaybackStatus();
 
-	if (PlaybackState == EMovieScenePlayerStatus::Playing || PlaybackState == EMovieScenePlayerStatus::Scrubbing)
+	if (!TimeToPixel.IsSet() || PlaybackState == EMovieScenePlayerStatus::Playing || PlaybackState == EMovieScenePlayerStatus::Scrubbing)
 	{
 		return;
 	}
@@ -838,20 +1025,20 @@ void FAudioSection::Tick( const FGeometry& AllottedGeometry, const FGeometry& Pa
 			FSlateRect(FVector2D(0, 0), ParentGeometry.GetLocalSize())
 		);
 
+		// Always draw audio with linear space
+		FTimeToPixel LinearTimeToPixel = *TimeToPixel;
+		LinearTimeToPixel.NonLinearTransform = nullptr;
+
 		const float LeftMostVisiblePixel = FMath::Max(ParentRect.Left, 0.f);
 		const float RightMostVisiblePixel = FMath::Min(ParentRect.Right, AllottedGeometry.GetLocalSize().X);
 
-		FFrameRate   TickResolution = AudioSection->GetTypedOuter<UMovieScene>()->GetTickResolution();
-		FTimeToPixel TimeToPixel( AllottedGeometry, AudioSection->GetRange() / TickResolution, TickResolution );
-
-		TRange<float> DrawRange = TRange<float>(
-			TimeToPixel.PixelToSeconds(LeftMostVisiblePixel),
-			TimeToPixel.PixelToSeconds(RightMostVisiblePixel)
-			);
+		float StartTime = TimeToPixel->PixelToSeconds(LeftMostVisiblePixel);
+		float EndTime   = StartTime + (LinearTimeToPixel.PixelToSeconds(RightMostVisiblePixel) - LinearTimeToPixel.PixelToSeconds(LeftMostVisiblePixel));
+		TRange<float> DrawRange = TRange<float>(StartTime, EndTime);
 
 		// generate texture x offset and x size
-		int32 XOffset = LeftMostVisiblePixel;//PixelRange.GetLowerBoundValue() - TimeToPixelConverter.TimeToPixel(SectionRange.GetLowerBoundValue());
-		int32 XSize = RightMostVisiblePixel - LeftMostVisiblePixel;//PixelRange.Size<int32>();
+		int32 XOffset = LeftMostVisiblePixel;
+		int32 XSize = RightMostVisiblePixel - LeftMostVisiblePixel;
 
 		if (!FMath::IsNearlyEqual(DrawRange.GetLowerBoundValue(), StoredDrawRange.GetLowerBoundValue()) ||
 			!FMath::IsNearlyEqual(DrawRange.GetUpperBoundValue(), StoredDrawRange.GetUpperBoundValue()) ||
@@ -950,19 +1137,16 @@ TOptional<FFrameTime> FAudioSection::GetSectionTime(FSequencerSectionPainter& In
 			TimecodeInfo = SoundWave->GetTimecodeInfo();
 		}
 
-		if (TimecodeInfo.IsSet())
-		{
-			const FFrameRate SectionFrameRate = AudioSection->GetTypedOuter<UMovieScene>()->GetTickResolution();
-			const double AudioStartOffset = SectionFrameRate.AsSeconds(AudioSection->GetStartOffset());
+		const FFrameRate SectionFrameRate = AudioSection->GetTypedOuter<UMovieScene>()->GetTickResolution();
+		const double AudioStartOffset = SectionFrameRate.AsSeconds(AudioSection->GetStartOffset());
 
-			const FFrameRate TickResolution = CurrentTime.Rate;
-			const FFrameTime FramesSinceMidnight = TickResolution.AsFrameTime(TimecodeInfo->GetNumSecondsSinceMidnight() + AudioStartOffset);
+		const FFrameRate TickResolution = CurrentTime.Rate;
+		const FFrameTime FramesSinceMidnight = TimecodeInfo.IsSet() ? TickResolution.AsFrameTime(TimecodeInfo->GetNumSecondsSinceMidnight() + AudioStartOffset) : TickResolution.AsFrameTime(AudioStartOffset);
 
-			const FFrameTime SectionOffset = CurrentTime.Time - AudioSection->GetInclusiveStartFrame();
-			const FFrameTime CursorFrameTime = FramesSinceMidnight + SectionOffset;
+		const FFrameTime SectionOffset = CurrentTime.Time - AudioSection->GetInclusiveStartFrame();
+		const FFrameTime CursorFrameTime = FramesSinceMidnight + SectionOffset;
 
-			HintFrameTime = FQualifiedFrameTime(FFrameTime(CursorFrameTime.CeilToFrame()), TickResolution);
-		}
+		HintFrameTime = FQualifiedFrameTime(FFrameTime(CursorFrameTime.CeilToFrame()), TickResolution);
 	}
 
 	return HintFrameTime.Time;
@@ -985,7 +1169,7 @@ void FAudioSection::RegenerateWaveforms(TRange<float> DrawRange, int32 XOffset, 
 	StoredSectionHeight = GetSectionHeight(SequencerPin->GetViewModel()->GetViewDensity());
 	bStoredLooping = AudioSection->GetLooping();
 
-	if (DrawRange.IsDegenerate() || DrawRange.IsEmpty() || AudioSection->GetSound() == NULL)
+	if (DrawRange.IsDegenerate() || DrawRange.IsEmpty() || AudioSection->GetPlaybackSound() == NULL)
 	{
 		WaveformThumbnail.Reset();
 	}
@@ -1003,6 +1187,11 @@ FAudioTrackEditor::FAudioTrackEditor( TSharedRef<ISequencer> InSequencer )
 
 FAudioTrackEditor::~FAudioTrackEditor()
 {
+}
+
+FText FAudioTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("AudioTrackEditor_DisplayName", "Audio");
 }
 
 void FAudioTrackEditor::OnInitialize()
@@ -1209,9 +1398,38 @@ TSharedRef<ISequencerSection> FAudioTrackEditor::MakeSectionInterface( UMovieSce
 	return MakeShareable( new FAudioSection(SectionObject, GetSequencer()) );
 }
 
-TSharedPtr<SWidget> FAudioTrackEditor::BuildOutlinerEditWidget(const FGuid& ObjectBinding, UMovieSceneTrack* Track, const FBuildEditWidgetParams& Params)
+TSharedPtr<SWidget> FAudioTrackEditor::BuildOutlinerColumnWidget(const FBuildColumnWidgetParams& Params, const FName& ColumnName)
 {
-	return UE::Sequencer::MakeAddButton(LOCTEXT("AudioText", "Audio"), FOnGetContent::CreateSP(this, &FAudioTrackEditor::BuildAudioSubMenu, FOnAssetSelected::CreateRaw(this, &FAudioTrackEditor::OnAudioAssetSelected, Track), FOnAssetEnterPressed::CreateRaw(this, &FAudioTrackEditor::OnAudioAssetEnterPressed, Track)), Params.ViewModel);
+	using namespace UE::Sequencer;
+
+	UMovieSceneTrack* Track = Params.TrackModel->GetTrack();
+	if (!Track)
+	{
+		return SNullWidget::NullWidget;
+	}
+
+	if (ColumnName == FCommonOutlinerNames::Edit)
+	{
+		if (Params.TrackModel.AsModel()->IsA<FTrackModel>())
+		{
+			return SNew(AudioTrack::SLanguagePreviewComboWidget, Track->GetTypedOuter<UMovieScene>(), Track);
+		}
+	}
+
+	if (ColumnName == FCommonOutlinerNames::Add)
+	{
+		return UE::Sequencer::MakeAddButton(
+			LOCTEXT("AudioText", "Audio"),
+			FOnGetContent::CreateSP(
+				this, &FAudioTrackEditor::BuildAudioSubMenu,
+				FOnAssetSelected::CreateRaw(this, &FAudioTrackEditor::OnAudioAssetSelected, Track),
+				FOnAssetEnterPressed::CreateRaw(this, &FAudioTrackEditor::OnAudioAssetEnterPressed, Track)
+			),
+			Params.ViewModel
+		);
+	}
+
+	return FMovieSceneTrackEditor::BuildOutlinerColumnWidget(Params, ColumnName);
 }
 
 bool FAudioTrackEditor::HandleAssetAdded(UObject* Asset, const FGuid& TargetObjectGuid)
@@ -1389,6 +1607,7 @@ TSharedRef<SWidget> FAudioTrackEditor::BuildAudioSubMenu(FOnAssetSelected OnAsse
 		AssetPickerConfig.OnAssetEnterPressed = OnAssetEnterPressed;
 		AssetPickerConfig.bAllowNullSelection = false;
 		AssetPickerConfig.bAddFilterUI = true;
+		AssetPickerConfig.bShowTypeInColumnView = false;
 		AssetPickerConfig.InitialAssetViewType = EAssetViewType::List;
 		for (FTopLevelAssetPath ClassName : DerivedClassNames)
 		{

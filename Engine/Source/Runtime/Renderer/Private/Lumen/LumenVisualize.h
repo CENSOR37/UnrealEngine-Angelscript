@@ -8,6 +8,7 @@
 #include "ShaderParameterMacros.h"
 #include "Math/IntPoint.h"
 #include "LumenReflections.h"
+#include "ShaderPrintParameters.h"
 
 class FScene;
 class FSceneTextureParameters;
@@ -26,6 +27,12 @@ struct FLumenSceneFrameTemporaries;
 #define VISUALIZE_MODE_SURFACE_CACHE				5
 #define VISUALIZE_MODE_GEOMETRY_NORMALS				6
 #define VISUALIZE_MODE_DEDICATED_REFLECTION_RAYS	7
+#define VISUALIZE_MODE_ALBEDO						8
+#define VISUALIZE_MODE_NORMALS						9
+#define VISUALIZE_MODE_OPACITY						11
+#define VISUALIZE_MODE_CARD_SHARING_ID				22
+#define VISUALIZE_MODE_SCREENPROBEGATHER_FAST_UPDATE_MODE_AMOUNT	23
+#define VISUALIZE_MODE_SCREENPROBEGATHER_NUM_FRAMES_ACCUMULATED		24
 
 namespace LumenVisualize
 {
@@ -38,6 +45,7 @@ namespace LumenVisualize
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FSceneParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(LumenVisualize::FTonemappingParameters, TonemappingParameters)
+		SHADER_PARAMETER_STRUCT_INCLUDE(ShaderPrint::FShaderParameters, ShaderPrintUniformBuffer)
 		SHADER_PARAMETER(FIntPoint, InputViewSize)
 		SHADER_PARAMETER(FIntPoint, InputViewOffset)
 		SHADER_PARAMETER(FIntPoint, OutputViewSize)
@@ -50,6 +58,7 @@ namespace LumenVisualize
 		SHADER_PARAMETER_SAMPLER(SamplerState, PreIntegratedGFSampler)
 		SHADER_PARAMETER(uint32, MaxReflectionBounces)
 		SHADER_PARAMETER(uint32, MaxRefractionBounces)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, MeshCardsIndexToCardSharingIdBuffer)
 	END_SHADER_PARAMETER_STRUCT()
 
 	constexpr int32 NumOverviewTilesPerRow = 3;

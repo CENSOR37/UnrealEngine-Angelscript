@@ -12,6 +12,8 @@
 #include "PerforceSourceControlState.h"
 #include "SourceControlInitSettings.h"
 
+#include "HAL/CriticalSection.h"
+
 class FPerforceConnection;
 class FPerforceSourceControlCommand;
 
@@ -78,6 +80,9 @@ public:
 	/** Did most recent command generate a login error */
 	bool IsLoginError() const;
 
+	/** Sets whether or not the current workspace maps to the current project directory */
+	void SetIsWorkspaceValidForProject(const bool bInIsWorkspaceValidForProject);
+
 	/** Get list of error messages that occurred after last perforce command */
 	TArray<FText> GetLastErrors() const;
 
@@ -93,9 +98,12 @@ public:
 	/**
 	 * Connects to the source control server if the persistent connection is not already established.
 	 *
+	 * @param OutResultInfo Optional structure to store errors encountered while creating the connection.
+	 *                      When set to nullptr, errors will be immediately logged.
+	 *
 	 * @return true if the connection is established or became established and false if the connection failed.
 	 */
-	bool EstablishPersistentConnection();
+	bool EstablishPersistentConnection(FSourceControlResultInfo* OutResultInfo);
 
 	void ResetPersistentConnection();
 
@@ -172,6 +180,9 @@ private:
 	/** Indicates if source control integration is available or not. */
 	bool bServerAvailable;
 
+	/** Whether or not the current workspace maps to the current project directory; this is true unless explicitly cleared */
+	TAtomic<bool> bIsWorkspaceValidForProject;
+
 	/** Saw login error when running last command. */
 	TAtomic<bool> bLoginError;
 
@@ -186,7 +197,10 @@ private:
 
 	/** State cache */
 	TMap<FString, TSharedRef<class FPerforceSourceControlState, ESPMode::ThreadSafe> > StateCache;
+	mutable FRWLock StateCacheLock;
+
 	TMap<FPerforceSourceControlChangelist, TSharedRef<class FPerforceSourceControlChangelistState, ESPMode::ThreadSafe> > ChangelistsStateCache;
+	mutable FRWLock ChangelistsStateCacheLock;
 
 	/** Queue for commands given by the main thread */
 	TArray <FPerforceSourceControlCommand* > CommandQueue;

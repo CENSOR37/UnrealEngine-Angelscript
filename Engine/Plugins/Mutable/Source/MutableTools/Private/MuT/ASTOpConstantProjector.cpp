@@ -50,15 +50,15 @@ namespace mu
 	{
 		if (!linkedAddress)
 		{
-			OP::ResourceConstantArgs args;
-			memset(&args, 0, sizeof(args));
-			args.value = program.AddConstant(value);
+			OP::ResourceConstantArgs Args;
+			FMemory::Memzero(Args);
+			Args.value = program.AddConstant(value);
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
 			//program.m_code.push_back(op);
-			program.m_opAddress.Add((uint32_t)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, OP_TYPE::PR_CONSTANT);
-			AppendCode(program.m_byteCode, args);
+			program.OpAddress.Add((uint32_t)program.ByteCode.Num());
+			AppendCode(program.ByteCode, EOpType::PR_CONSTANT);
+			AppendCode(program.ByteCode, Args);
 		}
 	}
 

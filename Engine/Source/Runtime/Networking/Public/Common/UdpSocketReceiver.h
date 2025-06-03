@@ -13,6 +13,8 @@
 #include "Interfaces/IPv4/IPv4Endpoint.h"
 #include "IPAddress.h"
 
+#include <atomic>
+
 /**
  * Temporary fix for concurrency crashes. This whole class will be redesigned.
  */
@@ -45,7 +47,7 @@ public:
 	 */
 	FUdpSocketReceiver(FSocket* InSocket, const FTimespan& InWaitTime, const TCHAR* InThreadName)
 		: Socket(InSocket)
-		, Stopping(false)
+		, bStopping(false)
 		, Thread(nullptr)
 		, ThreadName(InThreadName)
 		, WaitTime(InWaitTime)
@@ -74,10 +76,16 @@ public:
 		MaxReadBufferSize = InMaxReadBufferSize;
 	}
 
+	/** Set the desired Thread Stack Size. Only read when Start() is called. */
+	void SetThreadStackSize(uint32 InTheadStackSize)
+	{
+		ThreadStackSize = InTheadStackSize;
+	}
+
 	/** Start the receiver thread. */
 	void Start()
 	{
-		Thread = FRunnableThread::Create(this, *ThreadName, 128 * 1024, TPri_AboveNormal, FPlatformAffinity::GetPoolThreadMask());
+		Thread = FRunnableThread::Create(this, *ThreadName, ThreadStackSize, TPri_AboveNormal, FPlatformAffinity::GetPoolThreadMask());
 	}
 
 	/**
@@ -110,7 +118,7 @@ public:
 
 	virtual uint32 Run() override
 	{
-		while (!Stopping)
+		while (!bStopping.load(std::memory_order_acquire))
 		{
 			Update(WaitTime);
 		}
@@ -120,7 +128,7 @@ public:
 
 	virtual void Stop() override
 	{
-		Stopping = true;
+		bStopping.store(true, std::memory_order_release);
 	}
 
 	virtual void Exit() override { }
@@ -173,7 +181,7 @@ private:
 	ISocketSubsystem* SocketSubsystem;
 
 	/** Flag indicating that the thread is stopping. */
-	bool Stopping;
+	std::atomic<bool> bStopping;
 
 	/** The thread object. */
 	FRunnableThread* Thread;
@@ -186,6 +194,9 @@ private:
 
 	/** The maximum read buffer size used to read the socket. */
 	uint32 MaxReadBufferSize = 65507u;
+
+	/** Thread stack size to use. */
+	uint32 ThreadStackSize = 128 * 1024;
 
 private:
 

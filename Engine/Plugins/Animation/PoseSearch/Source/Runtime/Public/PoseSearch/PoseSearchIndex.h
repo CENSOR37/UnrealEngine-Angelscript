@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "GameplayTagContainer.h"
 #include "PoseSearch/KDTree.h"
 #include "PoseSearch/PoseSearchCost.h"
 #include "PoseSearch/PoseSearchDefines.h"
@@ -95,7 +96,8 @@ struct FSearchIndexAsset
 		const FVector& InBlendParameters,
 		int32 InFirstPoseIdx,
 		int32 InFirstSampleIdx,
-		int32 InLastSampleIdx)
+		int32 InLastSampleIdx,
+		float InToRealTimeFactor = 1.f)
 		: SourceAssetIdx(InSourceAssetIdx)
 		, bMirrored(bInMirrored)
 		, bLooping(bInLooping)
@@ -106,8 +108,10 @@ struct FSearchIndexAsset
 		, FirstPoseIdx(InFirstPoseIdx)
 		, FirstSampleIdx(InFirstSampleIdx)
 		, LastSampleIdx(InLastSampleIdx)
+		, ToRealTimeFactor(InToRealTimeFactor)
 	{
 		check(FMath::IsNearlyZero(InBlendParameters.Z));
+		check(ToRealTimeFactor > UE_KINDA_SMALL_NUMBER);		
 	}
 
 	FSearchIndexAsset(
@@ -119,7 +123,8 @@ struct FSearchIndexAsset
 		const FFloatInterval& InSamplingInterval,
 		int32 SchemaSampleRate,
 		int32 InPermutationIdx,
-		FVector InBlendParameters = FVector::Zero())
+		FVector InBlendParameters = FVector::Zero(),
+		float InToRealTimeFactor = 1.f)
 		: FSearchIndexAsset(
 			InSourceAssetIdx,
 			bInMirrored,
@@ -129,7 +134,8 @@ struct FSearchIndexAsset
 			InBlendParameters,
 			InFirstPoseIdx,
 			FMath::CeilToInt(InSamplingInterval.Min * SchemaSampleRate),
-			FMath::FloorToInt(InSamplingInterval.Max * SchemaSampleRate))
+			FMath::FloorToInt(InSamplingInterval.Max * SchemaSampleRate),
+			InToRealTimeFactor)
 	{
 		check(SchemaSampleRate > 0);
 	}
@@ -141,6 +147,7 @@ struct FSearchIndexAsset
 	bool IsDisableReselection() const { return bDisableReselection; }
 	int32 GetPermutationIdx() const { return PermutationIdx; }
 	FVector GetBlendParameters() const { return FVector(BlendParameterX, BlendParameterY, 0.f); }
+	float GetToRealTimeFactor() const { return ToRealTimeFactor; }
 	int32 GetFirstPoseIdx() const { return FirstPoseIdx; }
 
 	bool IsPoseInRange(int32 PoseIdx) const { return (PoseIdx >= FirstPoseIdx) && (PoseIdx < FirstPoseIdx + GetNumPoses()); }
@@ -165,22 +172,16 @@ struct FSearchIndexAsset
 	float GetFirstSampleTime(int32 SchemaSampleRate) const { check(SchemaSampleRate > 0); return FirstSampleIdx / float(SchemaSampleRate); }
 	float GetLastSampleTime(int32 SchemaSampleRate) const { check(SchemaSampleRate > 0); return LastSampleIdx / float(SchemaSampleRate); }
 
-	int32 GetPoseIndexFromTime(float Time, int32 SchemaSampleRate) const
+	int32 GetPoseIndexFromTime(float RealTimeInSeconds, int32 SchemaSampleRate) const
 	{
+#if DO_CHECK
 		check(IsInitialized());
-
+#endif
 		const int32 NumPoses = GetNumPoses();
-		int32 PoseOffset = FMath::RoundToInt(SchemaSampleRate * Time) - FirstSampleIdx;
+		int32 PoseOffset = FMath::RoundToInt(SchemaSampleRate * RealTimeInSeconds) - FirstSampleIdx;
 		if (bLooping)
 		{
-			if (PoseOffset < 0)
-			{
-				PoseOffset = (PoseOffset % NumPoses) + NumPoses;
-			}
-			else if (PoseOffset >= NumPoses)
-			{
-				PoseOffset = PoseOffset % NumPoses;
-			}
+			PoseOffset = FMath::WrapExclusive(PoseOffset, 0, NumPoses);
 			return FirstPoseIdx + PoseOffset;
 		}
 
@@ -190,6 +191,52 @@ struct FSearchIndexAsset
 		}
 
 		return INDEX_NONE;
+	}
+
+	// iteractes over all the valid pose indexes contained in this FSearchIndexAsset from StartTime to EndTime, calling ProcessPoseIndex function on every pose accounting for looping
+	void IteratePoseIndexesOverTime(float StartTime, float EndTime, int32 SchemaSampleRate, const TFunction<void(int32 PoseIdx)>& ProcessPoseIndex) const
+	{
+#if DO_CHECK
+		check(IsInitialized());
+		check(StartTime <= EndTime);
+#endif
+		const int32 NumPoses = GetNumPoses();
+		const int32 StartPoseOffset = FMath::RoundToInt(SchemaSampleRate * StartTime) - FirstSampleIdx;
+		const int32 EndPoseOffset = FMath::RoundToInt(SchemaSampleRate * EndTime) - FirstSampleIdx;
+		if (bLooping)
+		{
+			const int32 EndWrappedPoseOffset = FMath::WrapExclusive(EndPoseOffset, 0, NumPoses);
+			const int32 StartWrappedPoseOffset = FMath::WrapExclusive(StartPoseOffset, 0, NumPoses);
+
+			for (int32 CurrentWrappedPoseOffset = StartWrappedPoseOffset;;)
+			{
+				ProcessPoseIndex(FirstPoseIdx + CurrentWrappedPoseOffset);
+
+				if (CurrentWrappedPoseOffset == EndWrappedPoseOffset)
+				{
+					break;
+				}
+
+				CurrentWrappedPoseOffset = (CurrentWrappedPoseOffset + 1) % NumPoses;
+			}
+		}
+		else
+		{
+			check(StartPoseOffset <= EndPoseOffset);
+			const bool bOutOfStartRange = StartPoseOffset < 0 && EndPoseOffset < 0;
+			const bool bOutOfEndRange = StartPoseOffset >= NumPoses && EndPoseOffset >= NumPoses;
+
+			if (!bOutOfStartRange && !bOutOfEndRange)
+			{
+				const int32 EndClampedPoseOffset = FMath::Clamp(EndPoseOffset, 0, NumPoses - 1);
+				const int32 StartClampedPoseOffset = FMath::Clamp(StartPoseOffset, 0, NumPoses - 1);
+
+				for (int32 CurrentClampedPoseOffset = StartClampedPoseOffset; CurrentClampedPoseOffset <= EndClampedPoseOffset; ++CurrentClampedPoseOffset)
+				{
+					ProcessPoseIndex(FirstPoseIdx + CurrentClampedPoseOffset);
+				}
+			}
+		}
 	}
 
 	float GetTimeFromPoseIndex(int32 PoseIdx, int32 SchemaSampleRate) const
@@ -203,20 +250,44 @@ struct FSearchIndexAsset
 		return Time;
 	}
 
+	// calculates the delta time in seconds ToPoseIdx - FromPoseIdx
+	float GetDeltaTimeBetweenPoseIndexes(int32 FromPoseIdx, int32 ToPoseIdx, int32 SchemaSampleRate) const
+	{
+		check(SchemaSampleRate > 0);
+
+		check(IsPoseInRange(FromPoseIdx) && IsPoseInRange(ToPoseIdx));
+
+		int32 PoseOffset = ToPoseIdx - FromPoseIdx;
+		if (PoseOffset < 0 && bLooping)
+		{
+			PoseOffset += GetNumPoses();
+		}
+		
+		const float DeltaTime = PoseOffset / float(SchemaSampleRate);
+		return DeltaTime;
+	}
+
 	friend FArchive& operator<<(FArchive& Ar, FSearchIndexAsset& IndexAsset);
 
 private:
 	// Index of the source asset in search index's container (i.e. UPoseSearchDatabase)
 	const int32 SourceAssetIdx = INDEX_NONE;
+
 	const bool bMirrored : 1 = false; 
 	const bool bLooping : 1 = false;
 	const bool bDisableReselection : 1 = false;
 	const int32 PermutationIdx = INDEX_NONE;
+	
+	// fixed blend space patameters associated to this FSearchIndexAsset if SourceAssetIdx refers to a blend space
 	const float BlendParameterX = 0.f;
 	const float BlendParameterY = 0.f;
+
 	const int32 FirstPoseIdx = INDEX_NONE;
 	const int32 FirstSampleIdx = INDEX_NONE;
 	const int32 LastSampleIdx = INDEX_NONE;
+
+	// if SourceAssetIdx refers to a blend space, the animation asset would be in a normalized time interval [0-1]. ToRealTimeFactor brings the normalized time to the real time for the fixed BlendParameterX/BlendParameterY
+	const float ToRealTimeFactor = 1.f;
 };
 
 struct FSearchStats
@@ -226,6 +297,7 @@ struct FSearchStats
 	float AverageAcceleration = 0.f;
 	float MaxAcceleration = 0.f;
 
+	void Reset();
 	bool operator==(const FSearchStats& Other) const;
 	friend FArchive& operator<<(FArchive& Ar, FSearchStats& Stats);
 };
@@ -234,7 +306,14 @@ struct FSearchStats
 template <typename Type = int32>
 struct FSparsePoseMultiMap
 {
-	FSparsePoseMultiMap(Type InMaxKey = Type(0), Type InMaxValue = Type(0))
+	FSparsePoseMultiMap() = default;
+	~FSparsePoseMultiMap() = default;
+	FSparsePoseMultiMap(const FSparsePoseMultiMap& Other) = default;
+	FSparsePoseMultiMap(FSparsePoseMultiMap&& Other) = default;
+	FSparsePoseMultiMap& operator=(const FSparsePoseMultiMap& Other) = default;
+	FSparsePoseMultiMap& operator=(FSparsePoseMultiMap&& Other) = default;
+
+	FSparsePoseMultiMap(Type InMaxKey, Type InMaxValue)
 	: MaxKey(InMaxKey)
 	, MaxValue(InMaxValue)
 	, DeltaKeyValue(InMaxValue >= InMaxKey ? InMaxValue - InMaxKey + 1 : 0)
@@ -339,10 +418,59 @@ struct FSparsePoseMultiMap
 		return Ar;
 	}
 
+	void Reset()
+	{
+		MaxKey = Type(0);
+		MaxValue = Type(0);
+		DeltaKeyValue = Type(0);
+		DataValues.Reset();
+	}
+
 	Type MaxKey = Type(0);
 	Type MaxValue = Type(0);
 	Type DeltaKeyValue = Type(0);
 	TArray<Type> DataValues;
+};
+
+#if WITH_EDITOR
+// Experimental, this feature might be removed without warning, not for production use
+struct FEventDataCollector
+{
+	typedef TSet<int32, DefaultKeyFuncs<int32>, TInlineSetAllocator<256>> FPoseIndexes;
+	typedef TPair<FGameplayTag, FPoseIndexes> FTagToPoseIndexes;
+	typedef TMap<FGameplayTag, FPoseIndexes, TInlineSetAllocator<16>> FData;
+
+	void Emplace(const FGameplayTag& EventTag, int32 PoseIdx);
+	void MergeWith(const FEventDataCollector& Other);
+	const FData& GetData() const { return Data; }
+
+private:
+	TMap<FGameplayTag, FPoseIndexes, TInlineSetAllocator<16>> Data;
+};
+#endif // WITH_EDITOR
+
+// Experimental, this feature might be removed without warning, not for production use
+struct FEventData
+{
+	typedef TArray<int32> FPoseIndexes;
+	typedef TPair<FGameplayTag, FPoseIndexes> FTagToPoseIndexes;
+	typedef TArray<FTagToPoseIndexes> FData;
+
+	friend FArchive& operator<<(FArchive& Ar, FEventData& EventData);
+	bool operator==(const FEventData& Other) const;
+	const TConstArrayView<int32> GetPosesWithEvent(const FGameplayTag& GameplayTag) const;
+	bool IsPoseFromEventTag(int32 EventPoseIdx, const FGameplayTag& GameplayTag) const;
+	const FData& GetData() const { return Data; }
+	void Reset();
+
+#if WITH_EDITOR
+	void Initialize(const FEventDataCollector& EventDataCollector);
+	POSESEARCH_API SIZE_T GetAllocatedSize(void) const;
+	void ValidateEventData() const;
+#endif // WITH_EDITOR
+
+private:
+	FData Data;
 };
 
 /**
@@ -355,12 +483,23 @@ struct FSearchIndexBase
 	TAlignedArray<FPoseMetadata> PoseMetadata;
 	bool bAnyBlockTransition = false;
 	TAlignedArray<FSearchIndexAsset> Assets;
+	// Experimental, this feature might be removed without warning, not for production use
+	FEventData EventData;
 
 	// minimum of the database metadata CostAddend: it represents the minimum cost of any search for the associated database (we'll skip the search in case the search result total cost is already less than MinCostAddend)
 	float MinCostAddend = -MAX_FLT;
 
 	// @todo: this property should be editor only
+	UE_DEPRECATED(5.6, "this property will become editor only. wrap its usage with #if WITH_EDITORONLY_DATA")
 	FSearchStats Stats;
+
+	// overriding ctor, copy, move to allow deprecations.
+	FSearchIndexBase();
+	~FSearchIndexBase();
+	FSearchIndexBase(const FSearchIndexBase& Other);
+	FSearchIndexBase(FSearchIndexBase&& Other);
+	FSearchIndexBase& operator=(const FSearchIndexBase& Other);
+	FSearchIndexBase& operator=(FSearchIndexBase&& Other);
 
 	int32 GetNumPoses() const { return PoseMetadata.Num(); }
 	int32 GetNumValuesVectors(int32 DataCardinality) const
@@ -401,6 +540,9 @@ struct FSearchIndexBase
 
 	bool operator==(const FSearchIndexBase& Other) const;
 
+	// Experimental, this feature might be removed without warning, not for production use
+	TArray<int32> GetPosesWithEvent(const FGameplayTag& GameplayTag) const;
+
 	friend FArchive& operator<<(FArchive& Ar, FSearchIndexBase& Index);
 };
 
@@ -424,24 +566,30 @@ struct FSearchIndex : public FSearchIndexBase
 	FKDTree KDTree;
 	FVPTree VPTree;
 
-	// @todo: this property should be editor only
+#if WITH_EDITORONLY_DATA
+	TAlignedArray<float> DeviationEditorOnly;
+	float PCAExplainedVarianceEditorOnly = 0.f;
+#endif
+	UE_DEPRECATED(5.6, "Use PCAExplainedVarianceEditorOnly")
 	float PCAExplainedVariance = 0.f;
 
 	FSearchIndex() = default;
 	~FSearchIndex() = default;
 	FSearchIndex(const FSearchIndex& Other); // custom copy constructor to deal with the KDTree DataSrc
-	FSearchIndex(FSearchIndex&& Other) = delete;
+	FSearchIndex(FSearchIndex&& Other);
 	FSearchIndex& operator=(const FSearchIndex& Other); // custom equal operator to deal with the KDTree DataSrc
-	FSearchIndex& operator=(FSearchIndex&& Other) = delete;
+	FSearchIndex& operator=(FSearchIndex&& Other);
 
 	void Reset();
-	TConstArrayView<float> GetPoseValues(int32 PoseIdx) const;
+	POSESEARCH_API TConstArrayView<float> GetPoseValues(int32 PoseIdx) const;
 	TConstArrayView<float> GetReconstructedPoseValues(int32 PoseIdx, TArrayView<float> BufferUsedForReconstruction) const;
 	int32 GetNumDimensions() const;
 	int32 GetNumberOfPrincipalComponents() const;
 	POSESEARCH_API TConstArrayView<float> PCAProject(TConstArrayView<float> PoseValues, TArrayView<float> BufferUsedForProjection) const;
 
+	UE_DEPRECATED(5.6, "Use other GetPoseValuesSafe signatures instead")
 	POSESEARCH_API TArray<float> GetPoseValuesSafe(int32 PoseIdx) const;
+	POSESEARCH_API TConstArrayView<float> GetPoseValuesSafe(int32 PoseIdx, TArray<float>& BufferUsedForReconstruction) const;
 
 	// since PCAValues (as well as Values can be pruned out from duplicate data, we lose the 1:1 mapping between PoseIdx and PCAValuesVectorIdx
 	// that in the case of GetPoseValuesSafe it's stored in PoseMetadata[PoseIdx].GetValueOffset(), but missing for the PCAValues, so this API input is NOT a PoseIdx
@@ -455,7 +603,9 @@ struct FSearchIndex : public FSearchIndexBase
 		return PCAValues.Num() / DataCardinality;
 	}
 
+	UE_DEPRECATED(5.6, "Use the bAlignedAndPadded templated way of calculating FPoseSearchCost(CompareFeatureVectors<false>(PoseValues, QueryValues, WeightsSqrt), PoseMetadata[PoseIdx].GetCostAddend(), ContinuingPoseCostBias, 0.f) instead")
 	POSESEARCH_API FPoseSearchCost ComparePoses(int32 PoseIdx, float ContinuingPoseCostBias, TConstArrayView<float> PoseValues, TConstArrayView<float> QueryValues) const;
+	UE_DEPRECATED(5.6, "Use the bAlignedAndPadded templated way of calculating FPoseSearchCost(CompareFeatureVectors<true>(PoseValues, QueryValues, WeightsSqrt), PoseMetadata[PoseIdx].GetCostAddend(), ContinuingPoseCostBias, 0.f) instead")
 	POSESEARCH_API FPoseSearchCost CompareAlignedPoses(int32 PoseIdx, float ContinuingPoseCostBias, TConstArrayView<float> PoseValues, TConstArrayView<float> QueryValues) const;
 
 	void PruneDuplicatePCAValues(float SimilarityThreshold, int32 NumberOfPrincipalComponents);
@@ -487,11 +637,7 @@ struct FVPTreeDataSource
         return SearchIndex.GetNumValuesVectors(DataCardinality);
     }
 
-    static float GetDistance(const TConstArrayView<float> A, const TConstArrayView<float> B)
-    {
-		// Estracting the Sqrt to satisfy the triangle inequality metric space requirements, since a <= b+c doesn't imply a^2 <= b^2 + c^2
-		return FMath::Sqrt(CompareFeatureVectors(A, B));
-    }
+    static float GetDistance(const TConstArrayView<float> A, const TConstArrayView<float> B);
 
 private:
 	const FSearchIndex& SearchIndex;

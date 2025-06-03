@@ -20,26 +20,31 @@ void SEyeDropperButton::Construct(const FArguments& InArgs)
 	// Their visibility and colors are changed according to whether dropper mode is active or not.
 	SButton::Construct(
 		SButton::FArguments()
-		.ContentPadding(1.0f)
+		.ContentPadding(FMargin(2.0f, 2.5f))
 		.OnClicked(this, &SEyeDropperButton::OnClicked)
 		[
 			SNew(SOverlay)
 
 			+ SOverlay::Slot()
-			.Padding(FMargin(1.0f, 0.0f))
 			[
 				SNew(SImage)
-				.Image(FCoreStyle::Get().GetBrush("ColorPicker.EyeDropper"))
+				.Image(FCoreStyle::Get().GetBrush("ColorPicker.EyeDropperLarge"))
 				.ToolTipText(LOCTEXT("EyeDropperButton_ToolTip", "Activates the eye-dropper for selecting a colored pixel from any window."))
 				.ColorAndOpacity(this, &SEyeDropperButton::GetDropperImageColor)
 			]
 
 			+ SOverlay::Slot()
 			[
-				SNew(STextBlock)
-				.Text(LOCTEXT("EscapeCue", "Esc"))
-				.ToolTipText(LOCTEXT("EyeDropperEscapeCue_ToolTip", "Hit Escape key to stop the eye dropper"))
-				.Visibility(this, &SEyeDropperButton::GetEscapeTextVisibility)
+				SNew(SHorizontalBox)
+
+				+ SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("EscapeCue", "Esc"))
+					.ToolTipText(LOCTEXT("EyeDropperEscapeCue_ToolTip", "Hit Escape key to stop the eye dropper"))
+					.Visibility(this, &SEyeDropperButton::GetEscapeTextVisibility)
+				]
 			]
 		]
 	);

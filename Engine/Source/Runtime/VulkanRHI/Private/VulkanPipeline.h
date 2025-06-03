@@ -503,6 +503,8 @@ public:
 	FVulkanComputePipeline* GetOrCreateComputePipeline(FVulkanComputeShader* ComputeShader);
 	void NotifyDeletedComputePipeline(FVulkanComputePipeline* Pipeline);
 
+	VkResult CreateRayTracingPipeline(const VkRayTracingPipelineCreateInfoKHR& CreateInfo, bool bIsPartial, VkPipeline& OutPipeline);
+
 private:
 	class FPipelineCache;
 
@@ -624,6 +626,22 @@ private:
 	};
 };
 
+struct VulkanResourceFrameCounter
+{
+	void Set(uint32_t Frame) const
+	{
+		LastUsedFrame.store(Frame, std::memory_order::relaxed);
+	}
+	
+	uint32 Get() const
+	{
+		return LastUsedFrame.load(std::memory_order::relaxed);
+	}
+
+	// Note that the frame counter may be updated from any number of threads, and is not entirely synchronized
+	mutable std::atomic<uint32> LastUsedFrame{0};
+};
+
 // Common pipeline class
 class FVulkanPipeline
 {
@@ -657,6 +675,9 @@ public:
 		}
 	}
 #endif
+
+	VulkanResourceFrameCounter FrameCounter;
+	
 protected:
 	FVulkanDevice* Device;
 	VkPipeline Pipeline;
@@ -785,6 +806,8 @@ public:
 	uint32 PipelineCacheSize = UINT32_MAX;
 	uint64	PrecacheKey;// hash of elements relevant to the PSO cache
 	FVulkanPSOKey							VulkanKey;
+
+	VulkanResourceFrameCounter FrameCounter;
 
 #if VULKAN_PSO_CACHE_DEBUG
 	FPixelShaderRHIRef					PixelShaderRHI;

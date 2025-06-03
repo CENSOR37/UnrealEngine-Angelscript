@@ -6,6 +6,18 @@
 
 #include "Common.ush"
 #include "ScreenPass.ush"
+#include "VirtualTextureCommon.ush"
+
+#ifndef POST_PROCESS_AR_YCBCR_CONVERSION
+#define POST_PROCESS_AR_YCBCR_CONVERSION 0
+#endif
+
+#if POST_PROCESS_AR_YCBCR_CONVERSION
+#include "ColorUtils.ush"
+
+float4x4 YCbCrColorTransform;
+uint YCbCrSrgbToLinear;
+#endif
 
 #pragma message("UESHADERMETADATA_VERSION 02E0E449-2223-45B4-8CD0-93AB087FBEE3")
 
@@ -354,6 +366,10 @@ void MainPS(
 	Alpha = SceneTextureLookup(float2(0,0), PPI_PropagatedAlpha, false).r;
 #endif
 
+#if MATERIAL_VIRTUALTEXTURE_FEEDBACK
+	FinalizeVirtualTextureFeedback(Parameters.VirtualTextureFeedback, Parameters.SvPosition, View.VTFeedbackBuffer);
+#endif
+
 	OutColor = float4(EmissiveColor, Alpha );
 
 #if !MATERIALBLENDING_MODULATE && POST_PROCESS_MATERIAL_BEFORE_TONEMAP && !POST_PROCESS_DISABLE_PRE_EXPOSURE_SCALE
@@ -526,6 +542,11 @@ void MainPS(
 	// Grab emissive colour as output
 	EmissiveColor = GetMaterialEmissive(PixelMaterialInputs);
 	
+#if POST_PROCESS_AR_YCBCR_CONVERSION
+	const float3 YCbCr = EmissiveColor.yzx;
+	EmissiveColor.rgb = YuvToRgb(YCbCr, YCbCrColorTransform, YCbCrSrgbToLinear);
+#endif
+	
   #if MATERIAL_OUTPUT_OPACITY_AS_ALPHA
 	Alpha = GetMaterialOpacity(PixelMaterialInputs);
   #else
@@ -533,6 +554,10 @@ void MainPS(
   #endif
 
 #endif // SUBSTRATE_ENABLED
+
+#if MATERIAL_VIRTUALTEXTURE_FEEDBACK
+	FinalizeVirtualTextureFeedback(Parameters.VirtualTextureFeedback, Parameters.SvPosition, View.VTFeedbackBuffer);
+#endif
 
 	half4 FullSceneColor = half4(EmissiveColor, Alpha);
 	   

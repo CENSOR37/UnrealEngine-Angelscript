@@ -104,6 +104,7 @@ FOXRVisionOSSession::FOXRVisionOSSession(const XrSessionCreateInfo* createInfo, 
 	const UOXRVisionOSRuntimeSettings* Settings = GetDefault<UOXRVisionOSRuntimeSettings>();
 	AimPoseAdjustment = FQuat(Settings->OXRVisionOSAimPoseAdjustment);
 	GripPoseAdjustment = FQuat(Settings->OXRVisionOSGripPoseAdjustment);
+	GripSurfacePoseAdjustment = FQuat(Settings->OXRVisionOSGripSurfacePoseAdjustment);
 
 	static_assert(OXRVisionOSSessionHelpers::ELayerIndex::Num <= OXRVisionOSSessionHelpers::MaxOXRVisionOSLayers);
 
@@ -227,7 +228,7 @@ XrResult FOXRVisionOSSession::XrEnumerateReferenceSpaces(
 		return XrResult::XR_ERROR_VALIDATION_FAILURE;
 	}
 
-	const int NumSupportedSpaceTypes = 2;//3;
+	const int NumSupportedSpaceTypes = 3;//4;
 
 	*SpaceCountOutput = NumSupportedSpaceTypes;
 	if (SpaceCapacityInput != 0)
@@ -239,7 +240,8 @@ XrResult FOXRVisionOSSession::XrEnumerateReferenceSpaces(
 
 		OutSpaces[0] = XR_REFERENCE_SPACE_TYPE_VIEW;
 		OutSpaces[1] = XR_REFERENCE_SPACE_TYPE_LOCAL;
-		//OutSpaces[2] = XR_REFERENCE_SPACE_TYPE_STAGE;
+		OutSpaces[2] = XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR;
+		//OutSpaces[3] = XR_REFERENCE_SPACE_TYPE_STAGE;
 	}
 	return XrResult::XR_SUCCESS;
 }
@@ -989,9 +991,9 @@ void FOXRVisionOSSession::OnBeginRendering_GameThread()
 }
 
 // FOpenXRHMD::OnBeginRendering_RenderThread
-void FOXRVisionOSSession::OnBeginRendering_RenderThread()
+void FOXRVisionOSSession::OnBeginRendering_RenderThread_PreDeviceLocationUpdate()
 {
-	UE_LOG(LogOXRVisionOS, VeryVerbose, TEXT("%s FC_%i SLF_0x%x FOXRVisionOSSession::OnBeginRendering_RenderThread"), VOSThreadString(), PipelinedFrameStateRendering.FrameCounter, PipelinedFrameStateRendering.SwiftFrame);
+	UE_LOG(LogOXRVisionOS, VeryVerbose, TEXT("%s FC_%i SLF_0x%x FOXRVisionOSSession::OnBeginRendering_RenderThread_PreDeviceLocationUpdate"), VOSThreadString(), PipelinedFrameStateRendering.FrameCounter, PipelinedFrameStateRendering.SwiftFrame);
 	
 	WaitUntil();
     StartSubmission();
@@ -1409,10 +1411,12 @@ void FOXRVisionOSSession::GetTransformForButton(EOXRVisionOSControllerButton But
 	{
 	case EOXRVisionOSControllerButton::GripL:
 	case EOXRVisionOSControllerButton::AimL:
+	case EOXRVisionOSControllerButton::GripSurfaceL:
 		DeviceHandle = Controllers->GetLeftControllerHandle();
 		break;
 	case EOXRVisionOSControllerButton::GripR:
 	case EOXRVisionOSControllerButton::AimR:
+	case EOXRVisionOSControllerButton::GripSurfaceR:
 		DeviceHandle = Controllers->GetRightControllerHandle();
 		break;
 	case EOXRVisionOSControllerButton::HMDPose:
@@ -1482,6 +1486,10 @@ void FOXRVisionOSSession::GetTransformForButton(EOXRVisionOSControllerButton But
 			else if (Button == EOXRVisionOSControllerButton::AimL || Button == EOXRVisionOSControllerButton::AimR)
 			{
 				OutTransform.SetRotation(OutTransform.TransformRotation(AimPoseAdjustment));
+			}
+			else if (Button == EOXRVisionOSControllerButton::GripSurfaceL || Button == EOXRVisionOSControllerButton::GripSurfaceR)
+			{
+				OutTransform.SetRotation(OutTransform.TransformRotation(GripSurfacePoseAdjustment));
 			}
 		}
 	}

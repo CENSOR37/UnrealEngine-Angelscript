@@ -16,7 +16,7 @@
 #include "Internationalization/Text.h"
 #include "Math/Color.h"
 #include "Misc/AssertionMacros.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/SharedPointer.h"
 #include "Toolkits/IToolkit.h"
 #include "Types/SlateEnums.h"
@@ -414,7 +414,7 @@ private:
 	TObjectPtr<UAnimationBlueprintEditorOptions> EditorOptions;
 
 	/** Cached mesh component held during compilation, used to reconnect debugger */
-	USkeletalMeshComponent* DebuggedMeshComponent;
+	TWeakObjectPtr<USkeletalMeshComponent> DebuggedMeshComponent;
 
 	/** Used to track wither the editor option has changed */
 	bool bPreviousPoseWatchSelectedNodes = false;

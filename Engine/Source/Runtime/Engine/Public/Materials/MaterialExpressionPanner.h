@@ -31,7 +31,7 @@ class UMaterialExpressionPanner : public UMaterialExpression
 
 	/** only used if Coordinate is not hooked up */
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionPanner, meta = (OverridingInputProperty = "Coordinate"))
-	uint32 ConstCoordinate;
+	uint32 ConstCoordinate = 0;
 
 	// Output only the fractional part of the pan calculation for greater precision.
 	// Output is greater than or equal to 0 and less than 1.
@@ -40,7 +40,6 @@ class UMaterialExpressionPanner : public UMaterialExpression
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual bool NeedsRealtimePreview() override { return Time.Expression==NULL && (SpeedX != 0.f || SpeedY != 0.f); }

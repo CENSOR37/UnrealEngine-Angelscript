@@ -327,11 +327,30 @@ FLinearColor UCurveEditorSettings::GetNextRandomColor()
 	return Color;
 }
 
-void UCurveEditorSettings::SetTreeViewWidth(float InTreeViewWidth)
+void UCurveEditorSettings::SetTreeViewWidth(const float InTreeViewWidth)
 {
 	if (InTreeViewWidth != TreeViewWidth)
 	{
 		TreeViewWidth = InTreeViewWidth;
+		SaveConfig();
+	}
+}
+
+void UCurveEditorSettings::SetMarqueePointSensitivity(const float InMarqueePointSensitivity)
+{
+	if (InMarqueePointSensitivity != MarqueePointSensitivity)
+	{
+		MarqueePointSensitivity = InMarqueePointSensitivity;
+		SaveConfig();
+	}
+}
+
+void UCurveEditorSettings::SetShowValueIndicators(bool bValue)
+{
+	if (bValue != bShowValueIndicators)
+	{
+		bShowValueIndicators = bValue;
+		OnShowValueIndicatorsChangedEvent.Broadcast();
 		SaveConfig();
 	}
 }

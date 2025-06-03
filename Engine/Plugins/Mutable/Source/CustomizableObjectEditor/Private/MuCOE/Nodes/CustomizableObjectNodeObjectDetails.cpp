@@ -8,6 +8,7 @@
 #include "MuCO/CustomizableObjectPrivate.h"
 #include "MuCOE/CustomizableObjectEditorUtilities.h"
 #include "MuCOE/CustomizableObjectGraph.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/Nodes/CustomizableObjectNode.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObject.h"
@@ -18,6 +19,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeGroupProjectorParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureParameter.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameter.h"
 #include "MuCOE/SCustomizableObjectNodeObjectRTMorphTargetOverride.h"
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
 #include "MuCOE/Widgets/CustomizableObjectLODReductionSettings.h"
@@ -161,8 +163,8 @@ void FCustomizableObjectNodeObjectDetails::CustomizeDetails( IDetailLayoutBuilde
 	BaseObjectNode = nullptr;
 	DetailBuilderPtr = &DetailBuilder;
 
-	const IDetailsView* DetailsView = DetailBuilder.GetDetailsView();
-	if ( DetailsView->GetSelectedObjects().Num() )
+	TSharedPtr<const IDetailsView> DetailsView = DetailBuilder.GetDetailsViewSharedPtr();
+	if (DetailsView && DetailsView->GetSelectedObjects().Num())
 	{
 		BaseObjectNode = Cast<UCustomizableObjectNodeObject>( DetailsView->GetSelectedObjects()[0].Get() );
 	}
@@ -210,7 +212,7 @@ void FCustomizableObjectNodeObjectDetails::CustomizeDetails( IDetailLayoutBuilde
 
 				for (UCustomizableObjectNodeObjectGroup* GroupNode : GroupNodes)
 				{
-					GroupNodeComboOptions.Add(MakeShareable(new FString(GroupNode->GroupName)));
+					GroupNodeComboOptions.Add(MakeShareable(new FString(GroupNode->GetGroupName())));
 
 					if (BaseObjectNode->ParentObjectGroupId == GroupNode->NodeGuid)
 					{
@@ -251,6 +253,7 @@ void FCustomizableObjectNodeObjectDetails::CustomizeDetails( IDetailLayoutBuilde
 		else
 		{
 			DetailBuilder.HideProperty("NumMeshComponents");
+			DetailBuilder.HideProperty("ObjectName");
 		}
 
 		
@@ -308,7 +311,7 @@ void FCustomizableObjectNodeObjectDetails::ParentObjectSelectionChanged(const FA
 {
 	if (BaseObjectNode.IsValid())
 	{
-		UCustomizableObject* Parent = Cast<UCustomizableObject>(AssetData.GetAsset());
+		UCustomizableObject* Parent = Cast<UCustomizableObject>(MutablePrivate::LoadObject(AssetData));
 		BaseObjectNode->SetParentObject(Parent);
 
 		// If set the parent to nullt, invalidate also the reference GUID
@@ -334,7 +337,7 @@ void FCustomizableObjectNodeObjectDetails::OnGroupNodeComboBoxSelectionChanged(T
 
 		for (UCustomizableObjectNodeObjectGroup* GroupNode : GroupNodes)
 		{
-			if (*Selection == GroupNode->GroupName)
+			if (*Selection == GroupNode->GetGroupName())
 			{
 				const FScopedTransaction Transaction(LOCTEXT("ChangedAttachedToExternalObjectTransaction", "Changed Attached to External Object"));
 				BaseObjectNode->Modify();
@@ -380,6 +383,8 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 	// Array to store all the Child Object Nodes
 	TArray<const UCustomizableObjectNodeObject*> AllObjectNodes;
 
+	//TODO(Max) Use the Visit function of the GraphTraversal to take into account macro parameters?
+
 	for (const UCustomizableObject* Object : CustomObjectTree)
 	{
 		// Cheking Private to avoid a static analysis waring
@@ -398,7 +403,7 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 		{
 			if (ColorParameterNode)
 			{
-				BaseObjectNode->ParameterNames.Add(ColorParameterNode->ParameterName);
+				BaseObjectNode->ParameterNames.Add(ColorParameterNode->GetParameterName());
 			}
 		}
 
@@ -409,7 +414,7 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 		{
 			if (FloatParameterNode)
 			{
-				BaseObjectNode->ParameterNames.Add(FloatParameterNode->ParameterName);
+				BaseObjectNode->ParameterNames.Add(FloatParameterNode->GetParameterName());
 			}
 		}
 
@@ -420,7 +425,7 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 		{
 			if (EnumParameterNode)
 			{
-				BaseObjectNode->ParameterNames.Add(EnumParameterNode->ParameterName);
+				BaseObjectNode->ParameterNames.Add(EnumParameterNode->GetParameterName());
 			}
 		}
 
@@ -431,7 +436,7 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 		{
 			if (GroupProjectorParameterNode)
 			{
-				BaseObjectNode->ParameterNames.Add(GroupProjectorParameterNode->ParameterName);
+				BaseObjectNode->ParameterNames.Add(GroupProjectorParameterNode->GetParameterName());
 			}
 		}
 
@@ -442,7 +447,7 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 		{
 			if (ProjectorParameterNode)
 			{
-				BaseObjectNode->ParameterNames.Add(ProjectorParameterNode->ParameterName);
+				BaseObjectNode->ParameterNames.Add(ProjectorParameterNode->GetParameterName());
 			}
 		}
 
@@ -453,7 +458,18 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 		{
 			if (TextureParameterNode)
 			{
-				BaseObjectNode->ParameterNames.Add(TextureParameterNode->ParameterName);
+				BaseObjectNode->ParameterNames.Add(TextureParameterNode->GetParameterName());
+			}
+		}
+
+		TArray<UCustomizableObjectNodeMeshParameter*> MeshParameterNodes;
+		Source->GetNodesOfClass(MeshParameterNodes);
+
+		for (const UCustomizableObjectNodeMeshParameter* MeshParameterNode : MeshParameterNodes)
+		{
+			if (MeshParameterNode)
+			{
+				BaseObjectNode->ParameterNames.Add(MeshParameterNode->ParameterName);
 			}
 		}
 
@@ -482,7 +498,7 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 				}
 				else
 				{
-					BaseObjectNode->ParameterNames.Add(GroupNode->GroupName);
+					BaseObjectNode->ParameterNames.Add(GroupNode->GetGroupName());
 				}
 			}
 		}
@@ -524,7 +540,7 @@ void FCustomizableObjectNodeObjectDetails::FillParameterNamesArray()
 
 		if (ToggleGroupObjectIds.Contains(ParentObjectGroupId))
 		{
-			BaseObjectNode->ParameterNames.Add(ObjectNode->ObjectName);
+			BaseObjectNode->ParameterNames.Add(ObjectNode->GetObjectName());
 		}
 	}
 }

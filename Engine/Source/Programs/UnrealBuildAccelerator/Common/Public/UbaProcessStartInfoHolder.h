@@ -2,8 +2,6 @@
 
 #pragma once
 
-#define Local_GetLongPathNameW uba::GetLongPathNameW
-
 #include "UbaBinaryReaderWriter.h"
 #include "UbaFile.h"
 #include "UbaPathUtils.h"
@@ -11,6 +9,8 @@
 
 namespace uba
 {
+	class Config;
+
 	inline void FixFileName(StringBufferBase& out, const tchar* fileName, const tchar* workingDir)
 	{
 		tchar buffer[1024];
@@ -53,10 +53,13 @@ namespace uba
 			breadcrumbs = breadcrumbsStr.c_str();
 		}
 
-		void Write(BinaryWriter& writer)
+		void Write(BinaryWriter& writer, const StringView& applicationOverride)
 		{
 			writer.WriteString(descriptionStr);
-			writer.WriteString(applicationStr);
+			if (applicationOverride.count)
+				writer.WriteString(applicationOverride);
+			else
+				writer.WriteString(applicationStr);
 			writer.WriteString(argumentsStr);
 			writer.WriteString(workingDirStr);
 			writer.WriteString(logFileStr);
@@ -64,7 +67,7 @@ namespace uba
 			writer.WriteU32(*(u32*)&weight);
 			writer.WriteBool(trackInputs);
 			writer.WriteBool(writeOutputFilesOnFail);
-			writer.WriteU64(outputStatsThresholdMs);
+			writer.WriteU64(rootsHandle);
 		}
 
 		void Read(BinaryReader& reader)
@@ -83,7 +86,7 @@ namespace uba
 			
 			trackInputs = reader.ReadBool();
 			writeOutputFilesOnFail = reader.ReadBool();
-			outputStatsThresholdMs = reader.ReadU64();
+			rootsHandle = reader.ReadU64();
 
 			description = descriptionStr.c_str();
 			application = applicationStr.c_str();
@@ -119,6 +122,8 @@ namespace uba
 
 		bool Expand();
 
+		void Apply(const Config& config, const uba::tchar* configTable = TC(""));
+
 		TString descriptionStr;
 		TString applicationStr;
 		TString argumentsStr;
@@ -126,5 +131,7 @@ namespace uba
 		TString logFileStr;
 		TString breadcrumbsStr;
 		float weight = 1.0f;
+
+		bool InternalExpand(const tchar* firstArgBegin, const tchar* firstArgEnd);
 	};
 }

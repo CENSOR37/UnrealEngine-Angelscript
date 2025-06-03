@@ -15,6 +15,12 @@
 #include "VT/RuntimeVirtualTexture.h"
 #include "Algo/Transform.h"
 
+bool GISMComponentDescriptorCopiesCanEverAffectNavigation = true;
+static FAutoConsoleVariableRef CVarSMComponentDescriptorCopiesCanEverAffectNavigation(
+	TEXT("ISM.ComponentDescriptor.CanEverAffectNavigation"),
+	GISMComponentDescriptorCopiesCanEverAffectNavigation,
+	TEXT("If true CanEverAffectNavigation property will be copied from the StaticMesh and applied to the ISM"));
+
 FISMComponentDescriptorBase::FISMComponentDescriptorBase()
 {
 	// Note: should not really be used - prefer using FISMComponentDescriptor & FSoftISMDescriptor instead
@@ -115,7 +121,11 @@ void FISMComponentDescriptorBase::InitFrom(const UStaticMeshComponent* Template,
 	bHiddenInGame = Template->bHiddenInGame;
 	bIsEditorOnly = Template->bIsEditorOnly;
 	bVisible = Template->GetVisibleFlag();
+	bSelectable = Template->bSelectable;
+	bHasPerInstanceHitProxies = Template->bHasPerInstanceHitProxies;
 	bVisibleInRayTracing = Template->bVisibleInRayTracing;
+	bRenderInMainPass = Template->bRenderInMainPass;
+	bRenderInDepthPass = Template->bRenderInDepthPass;	
 	bEvaluateWorldPositionOffset = Template->bEvaluateWorldPositionOffset;
 	WorldPositionOffsetDisableDistance = Template->WorldPositionOffsetDisableDistance;
 	ShadowCacheInvalidationBehavior = Template->ShadowCacheInvalidationBehavior;
@@ -128,6 +138,12 @@ void FISMComponentDescriptorBase::InitFrom(const UStaticMeshComponent* Template,
 	bOverrideNavigationExport = Template->bOverrideNavigationExport;
 	bForceNavigationObstacle = Template->bForceNavigationObstacle;
 	bFillCollisionUnderneathForNavmesh = Template->bFillCollisionUnderneathForNavmesh;
+	bRasterizeAsFilledConvexVolume = Template->bRasterizeAsFilledConvexVolume;
+
+	if (GISMComponentDescriptorCopiesCanEverAffectNavigation)
+	{
+		bCanEverAffectNavigation = Template->CanEverAffectNavigation();
+	}
 
 #if WITH_EDITORONLY_DATA
 	HLODBatchingPolicy = Template->HLODBatchingPolicy;
@@ -137,6 +153,7 @@ void FISMComponentDescriptorBase::InitFrom(const UStaticMeshComponent* Template,
 
 	if (const UInstancedStaticMeshComponent* ISMTemplate = Cast<UInstancedStaticMeshComponent>(Template))
 	{
+		InstanceMinDrawDistance = ISMTemplate->InstanceMinDrawDistance;
 		InstanceStartCullDistance = ISMTemplate->InstanceStartCullDistance;
 		InstanceEndCullDistance = ISMTemplate->InstanceEndCullDistance;
 		bUseGpuLodSelection = ISMTemplate->bUseGpuLodSelection;
@@ -151,13 +168,22 @@ void FISMComponentDescriptorBase::InitFrom(const UStaticMeshComponent* Template,
 
 	if (bInitBodyInstance)
 	{
-		BodyInstance.CopyBodyInstancePropertiesFrom(&Template->BodyInstance);
+		// If we are building this batch live in the editor, then the Body Properties will be in a different runtime state.
+		if (Template->BodyInstance.BodySetup.Get() == nullptr)
+		{
+			BodyInstance.CopyBodyInstancePropertiesFrom(&Template->BodyInstance);
+		}
+		else
+		{
+			BodyInstance.CopyRuntimeBodyInstancePropertiesFrom(&Template->BodyInstance);
+		}
 	}
 }
 
 void FISMComponentDescriptor::InitFrom(const UStaticMeshComponent* Template, bool bInitBodyInstance)
 {
 	StaticMesh = Template->GetStaticMesh();
+	StaticMeshComponent = Template;
 	OverrideMaterials = Template->OverrideMaterials;
 	OverlayMaterial = Template->OverlayMaterial;
 	RuntimeVirtualTextures = Template->RuntimeVirtualTextures;
@@ -181,6 +207,14 @@ void FISMComponentDescriptorBase::PostLoadFixup(UObject* Loader)
 
 	// Necessary to update the collision Response Container from the array
 	BodyInstance.FixupData(Loader);
+}
+
+UMaterialInterface* FISMComponentDescriptorBase::DuplicateMaterialInterface(const UMaterialInterface& InMaterialInterface, UObject& NewOuter)
+{
+	// Regenerate a new unique number since the template MIDs don't have stable numbers during cook
+	const FName BaseName = FName(InMaterialInterface.GetFName(), 0);
+	const FName NewName = MakeUniqueObjectName(&NewOuter, UMaterialInterface::StaticClass(), BaseName);
+	return DuplicateObject<UMaterialInterface>(&InMaterialInterface, &NewOuter, NewName);
 }
 
 bool FISMComponentDescriptorBase::operator!=(const FISMComponentDescriptorBase& Other) const
@@ -209,6 +243,7 @@ bool FISMComponentDescriptorBase::operator==(const FISMComponentDescriptorBase& 
 	RayTracingGroupCullingPriority == Other.RayTracingGroupCullingPriority &&
 	bHasCustomNavigableGeometry == Other.bHasCustomNavigableGeometry &&
 	CustomDepthStencilWriteMask == Other.CustomDepthStencilWriteMask &&
+	InstanceMinDrawDistance == Other.InstanceMinDrawDistance &&
 	InstanceStartCullDistance == Other.InstanceStartCullDistance &&
 	InstanceEndCullDistance == Other.InstanceEndCullDistance &&
 	VirtualTextureCullMips == Other.VirtualTextureCullMips &&
@@ -234,6 +269,10 @@ bool FISMComponentDescriptorBase::operator==(const FISMComponentDescriptorBase& 
 	bIsEditorOnly == Other.bIsEditorOnly &&
 	bVisible == Other.bVisible &&
 	bVisibleInRayTracing == Other.bVisibleInRayTracing &&
+	bRenderInMainPass == Other.bRenderInMainPass &&
+	bRenderInDepthPass == Other.bRenderInDepthPass &&
+	bSelectable == Other.bSelectable &&
+	bHasPerInstanceHitProxies == Other.bHasPerInstanceHitProxies &&
 	bEvaluateWorldPositionOffset == Other.bEvaluateWorldPositionOffset &&
 	bReverseCulling == Other.bReverseCulling &&
 	bUseGpuLodSelection == Other.bUseGpuLodSelection &&
@@ -241,7 +280,9 @@ bool FISMComponentDescriptorBase::operator==(const FISMComponentDescriptorBase& 
 	bGenerateOverlapEvents == Other.bGenerateOverlapEvents &&
 	bOverrideNavigationExport == Other.bOverrideNavigationExport &&
 	bForceNavigationObstacle == Other.bForceNavigationObstacle &&
+	bCanEverAffectNavigation == Other.bCanEverAffectNavigation &&
 	bFillCollisionUnderneathForNavmesh == Other.bFillCollisionUnderneathForNavmesh &&
+	bRasterizeAsFilledConvexVolume == Other.bRasterizeAsFilledConvexVolume &&
 	WorldPositionOffsetDisableDistance == Other.WorldPositionOffsetDisableDistance &&
 	ShadowCacheInvalidationBehavior == Other.ShadowCacheInvalidationBehavior &&
 	DetailMode == Other.DetailMode &&
@@ -257,12 +298,13 @@ bool FISMComponentDescriptorBase::operator==(const FISMComponentDescriptorBase& 
 }
 
 bool FISMComponentDescriptor::operator==(const FISMComponentDescriptor& Other) const
-{
+{	
 	return (Hash == 0 || Other.Hash == 0 || Hash == Other.Hash) && // Check hash first, other checks are in case of Hash collision
 		StaticMesh == Other.StaticMesh &&
 		OverrideMaterials == Other.OverrideMaterials &&
 		OverlayMaterial == Other.OverlayMaterial &&
 		RuntimeVirtualTextures == Other.RuntimeVirtualTextures &&
+		LocalTransform.Equals(Other.LocalTransform) &&
 		Super::operator==(Other);
 }
 
@@ -297,6 +339,7 @@ uint32 FISMComponentDescriptor::ComputeHash() const
 	CrcArchive << MutableSelf.OverrideMaterials;
 	CrcArchive << MutableSelf.OverlayMaterial;
 	CrcArchive << MutableSelf.RuntimeVirtualTextures;
+	CrcArchive << MutableSelf.LocalTransform;
 	Hash = CrcArchive.GetCrc();
 
 	return Hash;
@@ -337,6 +380,7 @@ void FISMComponentDescriptorBase::InitComponent(UInstancedStaticMeshComponent* I
 	ISMComponent->bHasCustomNavigableGeometry = bHasCustomNavigableGeometry;
 	ISMComponent->CustomDepthStencilWriteMask = CustomDepthStencilWriteMask;
 	ISMComponent->BodyInstance.CopyBodyInstancePropertiesFrom(&BodyInstance);
+	ISMComponent->InstanceMinDrawDistance = InstanceMinDrawDistance;
 	ISMComponent->InstanceStartCullDistance = InstanceStartCullDistance;
 	ISMComponent->InstanceEndCullDistance = InstanceEndCullDistance;
 	ISMComponent->VirtualTextureCullMips = VirtualTextureCullMips;
@@ -359,8 +403,12 @@ void FISMComponentDescriptorBase::InitComponent(UInstancedStaticMeshComponent* I
 	ISMComponent->bRenderCustomDepth = bRenderCustomDepth;
 	ISMComponent->bHiddenInGame = bHiddenInGame;
 	ISMComponent->bIsEditorOnly = bIsEditorOnly;
+	ISMComponent->bRenderInMainPass = bRenderInMainPass;
+	ISMComponent->bRenderInDepthPass = bRenderInDepthPass;
 	ISMComponent->SetVisibleFlag(bVisible);
 	ISMComponent->bVisibleInRayTracing = bVisibleInRayTracing;
+	ISMComponent->bSelectable = bSelectable;
+	ISMComponent->bHasPerInstanceHitProxies = bHasPerInstanceHitProxies;
 	ISMComponent->bEvaluateWorldPositionOffset = bEvaluateWorldPositionOffset;
 	ISMComponent->bReverseCulling = bReverseCulling;
 	ISMComponent->bUseGpuLodSelection = bUseGpuLodSelection;
@@ -369,11 +417,17 @@ void FISMComponentDescriptorBase::InitComponent(UInstancedStaticMeshComponent* I
 	ISMComponent->bOverrideNavigationExport = bOverrideNavigationExport;
 	ISMComponent->bForceNavigationObstacle = bForceNavigationObstacle;
 	ISMComponent->bFillCollisionUnderneathForNavmesh = bFillCollisionUnderneathForNavmesh;
+	ISMComponent->bRasterizeAsFilledConvexVolume = bRasterizeAsFilledConvexVolume;
 	ISMComponent->WorldPositionOffsetDisableDistance = WorldPositionOffsetDisableDistance;
 	ISMComponent->ShadowCacheInvalidationBehavior = ShadowCacheInvalidationBehavior;
 	ISMComponent->DetailMode = DetailMode;
 	
-#if WITH_EDITORONLY_DATA
+	if (GISMComponentDescriptorCopiesCanEverAffectNavigation)
+	{
+		ISMComponent->SetCanEverAffectNavigation(bCanEverAffectNavigation);
+	}
+
+	#if WITH_EDITORONLY_DATA
 	ISMComponent->HLODBatchingPolicy = HLODBatchingPolicy;
 	ISMComponent->bEnableAutoLODGeneration = bIncludeInHLOD;
 	ISMComponent->bConsiderForActorPlacementWhenHidden = bConsiderForActorPlacementWhenHidden;
@@ -404,14 +458,14 @@ void FISMComponentDescriptor::InitComponent(UInstancedStaticMeshComponent* ISMCo
 			{
 				// As override materials are normally outered to their owner component, we need to duplicate them here to make sure we don't create
 				// references to actors in other levels (for packed level instances or HLOD actors).
-				MaterialInterface = DuplicateObject<UMaterialInterface>(MaterialInterface, ISMComponent);
+				MaterialInterface = DuplicateMaterialInterface(*MaterialInterface, *ISMComponent);
 
 				// If the MID we just duplicated has a nanite override that's also not an asset, duplicate that too
 				UMaterialInstanceDynamic* OverrideMID = Cast<UMaterialInstanceDynamic>(MaterialInterface);
 				UMaterialInterface* NaniteOverride = OverrideMID ? OverrideMID->GetNaniteOverride() : nullptr;
 				if (NaniteOverride && !NaniteOverride->IsAsset())
 				{
-					OverrideMID->SetNaniteOverride(DuplicateObject<UMaterialInterface>(NaniteOverride, ISMComponent));
+					OverrideMID->SetNaniteOverride(DuplicateMaterialInterface(*NaniteOverride, *ISMComponent));
 				}
 			}
 		}
@@ -448,14 +502,14 @@ void FSoftISMComponentDescriptor::InitComponent(UInstancedStaticMeshComponent* I
 			{
 				// As override materials are normally outered to their owner component, we need to duplicate them here to make sure we don't create
 				// references to actors in other levels (for packed level instances or HLOD actors).
-				MaterialInterface = DuplicateObject<UMaterialInterface>(MaterialInterface, ISMComponent);
+				MaterialInterface = DuplicateMaterialInterface(*MaterialInterface, *ISMComponent);
 
 				// If the MID we just duplicated has a nanite override that's also not an asset, duplicate that too
 				UMaterialInstanceDynamic* OverrideMID = Cast<UMaterialInstanceDynamic>(MaterialInterface);
 				UMaterialInterface* NaniteOverride = OverrideMID ? OverrideMID->GetNaniteOverride() : nullptr; 
 				if (NaniteOverride && !NaniteOverride->IsAsset())
 				{
-					OverrideMID->SetNaniteOverride(DuplicateObject<UMaterialInterface>(NaniteOverride, ISMComponent));
+					OverrideMID->SetNaniteOverride(DuplicateMaterialInterface(*NaniteOverride, *ISMComponent));
 				}
 			}
 		}

@@ -3,43 +3,46 @@
 from __future__ import annotations
 
 import base64
-from collections import OrderedDict
 import concurrent.futures
-from datetime import datetime
-from functools import wraps
 import hashlib
-from ipaddress import IPv4Address
-from itertools import count
 import json
 import os
 import pathlib
-from pathlib import PurePosixPath
 import re
 import socket
 import sys
 import threading
-from typing import Callable, Dict, Generator, Optional, Union
-import uuid
 import time
+import uuid
+import weakref
+
+from collections import OrderedDict
+from datetime import datetime
 from enum import Enum
+from functools import wraps
+from ipaddress import IPv4Address
+from itertools import count
+from pathlib import PurePosixPath
+from typing import Callable, Dict, Generator, Optional, Union
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from switchboard import message_protocol, switchboard_application, ugs_utils
 import switchboard.config_osc as osc
 import switchboard.switchboard_dialog as sb_dialog
 import switchboard.switchboard_utils as sb_utils
 import switchboard.switchboard_widgets as sb_widgets
-from switchboard.config import (CONFIG, DEFAULT_MAP_TEXT, ENABLE_UGS_SUPPORT, SETTINGS, BoolSetting, DirectoryPathSetting,
-                                EngineSyncMethod, FilePathSetting, IntSetting, MultiOptionSetting, OptionSetting, Setting,
-                                StringListSetting, StringSetting, migrate_comma_separated_string_to_list)
+
+from switchboard import message_protocol, switchboard_application, ugs_utils
+from switchboard.config import (
+    CONFIG, DEFAULT_MAP_TEXT, ENABLE_UGS_SUPPORT, SETTINGS, BoolSetting, DirectoryPathSetting,
+    EngineSyncMethod, FilePathSetting, IntSetting, MultiOptionSetting, OptionSetting, Setting,
+    StringListSetting, StringSetting, migrate_comma_separated_string_to_list)
 from switchboard.devices.device_base import Device, DeviceStatus, PluginHeaderWidgets
 from switchboard.devices.device_widget_base import DeviceAutoJoinMUServerUI, DeviceWidget
 from switchboard.devices.unreal.uassetparser import UassetParser
 from switchboard.listener_client import ListenerClient
 from switchboard.switchboard_logging import LOGGER
 from switchboard.tools.insights_launcher import InsightsLauncher
-from switchboard.util import p4_changelist_inspection
 from . import version_helpers
 from .listener_watcher import ListenerWatcher
 from .redeploy_dialog import RedeployListenerDialog
@@ -145,7 +148,7 @@ class ProgramStartQueue:
 
         # Indexed caches for the readers.
         self.rd_running_progs_by_name: dict[str, list[ProgramStartQueueItem]] = dict()
-        self.rd_puuid_by_name: dict[uuid.UUID, str] = dict()
+        self.rd_puuid_by_name: dict[str, uuid.UUID] = dict()
 
     # Write operations
 
@@ -329,7 +332,7 @@ class ProgramStartQueue:
         progs = self.running_programs_named(name)
         return [prog.puuid for prog in progs]
 
-    def puuid_from_name(self, name) -> uuid.UUID:
+    def puuid_from_name(self, name: str) -> uuid.UUID:
         '''
         Returns the puuid of the specified program name.
 
@@ -447,7 +450,9 @@ class LiveLinkPresetSetting(Setting):
         ''' Return the valid class names of this type of asset '''
         return DeviceUnreal.LIVELINKPRESET_CLASS_NAMES
 
-    def _on_setting_changed(self, new_value: str, override_device_name: Optional[str] = None):
+    def _on_setting_changed(
+            self, new_value: str,
+            override_device_name: Optional[str] = None):
 
         combo = self.get_widget(override_device_name=override_device_name)
 
@@ -481,11 +486,11 @@ class MediaProfileSetting(LiveLinkPresetSetting):
 
 class SyncCategoryOption:
     ''' Used to represent a UGS sync filter category within a Setting. '''
-    def __init__(self, id: Union[str, uuid.UUID], name: str):
-        if isinstance(id, str):
-            id = uuid.UUID(id)
+    def __init__(self, catid: Union[str, uuid.UUID], name: str):
+        if isinstance(catid, str):
+            catid = uuid.UUID(catid)
 
-        self.id = id
+        self.catid = catid
         self.name = name
 
     def __str__(self) -> str:
@@ -495,7 +500,7 @@ class SyncCategoryOption:
     def __eq__(self, other: object):
         ''' Two category options compare equal if their UUIDs are equal. '''
         if isinstance(other, SyncCategoryOption):
-            return self.id == other.id
+            return self.catid == other.catid
         else:
             return False
 
@@ -517,7 +522,7 @@ class DeviceUnreal(Device):
         '/Script/MediaFrameworkUtilities.MediaProfile',
     )
 
-    csettings = {
+    csettings: dict[str, Setting] = {
         'buffer_size': IntSetting(
             attr_name="buffer_size",
             nice_name="Buffer Size",
@@ -658,17 +663,6 @@ class DeviceUnreal(Device):
                 'If unset, defaults to $(ProjectDir)/Saved/Logs/Switchboard/'),
             category="General Settings",
         ),
-        'reflect_visibility_to_game': BoolSetting(
-            attr_name='reflect_visibility_to_game',
-            nice_name='Reflect Editor Visibility to Game',
-            value=True,
-            tool_tip=(
-                'Sets the value for `Reflect Level Visibilty to Game` for Multi-user editing. \n'
-                'Editor visibilty state will be applied to the game equivalent visibility properties. \n'
-                'This is useful for ICVFX workflows where the editor visibilty state directly \n'
-                'corresponds to the state on the render nodes.'),
-            category="Multi-User Settings",
-        ),
         'rsync_port': IntSetting(
             attr_name='rsync_port',
             nice_name='Rsync Server Port',
@@ -700,16 +694,14 @@ class DeviceUnreal(Device):
             attr_name='retrieve_logs',
             nice_name='Retrieve Logs',
             value=True,
-            tool_tip=(
-                'When checked, retrieves the logs and traces after Unreal Engine terminates. \n'),
+            tool_tip='When checked, retrieves the logs and traces after Unreal Engine terminates.',
             category="UE Settings",
         ),
         'livelink_preset': LiveLinkPresetSetting(
             attr_name='livelink_preset',
             nice_name='LiveLink Preset',
             value='',
-            tool_tip=(
-                'Adds the selected LiveLink preset to the command line \n'),
+            tool_tip='Adds the selected LiveLink preset to the command line',
             category="Tools Settings",
         ),
         'mediaprofile': MediaProfileSetting(
@@ -755,7 +747,7 @@ class DeviceUnreal(Device):
             tool_tip='UnrealGameSync filter categories to include during sync',
             category="Source Control Settings",
         ).with_get_json_override_fn(
-            lambda val_list: [(str(x.id), x.name) for x in val_list]
+            lambda val_list: [(str(x.catid), x.name) for x in val_list]
         ).with_config_set_override_fn(
             lambda val_list: [
                 SyncCategoryOption(uuid.UUID(x[0]), x[1])
@@ -771,6 +763,25 @@ class DeviceUnreal(Device):
                 'wildcards to be applied during sync.'),
             category="Source Control Settings",
         ),
+        'force_holdout_if_ndisplay': BoolSetting(
+            attr_name='force_holdout_if_ndisplay',
+            nice_name='Force nDisplay Editor Holdout',
+            value=True,
+            tool_tip=(
+                'When checked, force-enables Primitive Alpha Holdout on Editor launches when there are nDisplay devices in '
+                'this Switchboard configuration \n'),
+            category="UE Settings",
+        ),
+        'editor_target_override': StringSetting(
+            attr_name='editor_target_override',
+            nice_name='Editor Target Name Override',
+            value='',
+            placeholder_text='$(ProjectName)Editor',
+            tool_tip=(
+                "The name of your project's editor target. Typically $(ProjectName)Editor (which is inferred "
+                "automatically). This override only needs to be set if deviating from the standard convention."),
+            category='UE Settings',
+        )
     }
 
     if ENABLE_UGS_SUPPORT:
@@ -963,8 +974,8 @@ class DeviceUnreal(Device):
         self.unreal_client = ListenerClient(
             address=self.address,
             port=DeviceUnreal.csettings['port'].get_value(self.name),
-            buffer_size=DeviceUnreal.csettings['buffer_size'].get_value(
-                self.name)
+            buffer_size=DeviceUnreal.csettings['buffer_size'].get_value(self.name),
+            parent=self,
         )
 
         roles = kwargs.get("roles", [])
@@ -1044,18 +1055,46 @@ class DeviceUnreal(Device):
         CONFIG.ENGINE_SYNC_METHOD.signal_setting_changed.connect(
             self.on_engine_sync_method_changed)
 
+        weak_self = weakref.ref(self)
+
         osc_port_setting = DeviceUnreal.csettings['osc_port']
+
         osc_port_setting.signal_setting_changed.connect(
-            lambda: self._check_recreate_osc_client())
+            lambda: weak_self() and weak_self()._check_recreate_osc_client()
+        )
         osc_port_setting.signal_setting_overridden.connect(
-            lambda: self._check_recreate_osc_client())
+            lambda: weak_self() and weak_self()._check_recreate_osc_client()
+        )
 
         self.auto_connect = False
 
         self.runtime_str = ""
+
+        # The CLs returned via p4 cstat query, or optimistically
+        # updated with the "inflight" values upon successful sync
+        # (Defined in the base class, documented here for context)
+        #self._project_changelist: Optional[int] = None
+        #self._engine_changelist: Optional[int] = None
+
+        # The CLs for which outstanding p4 syncs have been queued
         self.inflight_project_cl = None
         self.inflight_engine_cl = None
         self.inflight_sync_hash: Optional[str] = None
+
+        # The fields read from Build.version JSON
+        # (Written during sync by UGS/sbl_helper.py)
+        self._synced_changelist: Optional[int] = None
+        self._synced_compatible_cl: Optional[int] = None
+
+        # The fields read from UnrealEditor.version JSON
+        # (Written by UBT following a successful build of ANY project)
+        self._built_eng_changelist: Optional[int] = None
+        self._built_eng_compatible_cl: Optional[int] = None
+
+        # The fields read from (Project)Editor.target JSON
+        # (Written by UBT following a successful build of the active project)
+        self._built_proj_changelist: Optional[int] = None
+        self._built_proj_compatible_cl: Optional[int] = None
 
         listener_qt_handler = self.unreal_client.listener_qt_handler
         listener_qt_handler.listener_connecting.connect(
@@ -1068,22 +1107,17 @@ class DeviceUnreal(Device):
             self._on_listener_connection_failed, QtCore.Qt.QueuedConnection)
 
         # Set a delegate method if the device gets a disconnect signal
-        self.unreal_client.disconnect_delegate = self.on_listener_disconnect
-        self.unreal_client.receive_file_completed_delegate = (
-            self.on_file_received)
-        self.unreal_client.receive_file_failed_delegate = (
-            self.on_file_receive_failed)
-        self.unreal_client.delegates["state"] = self.on_listener_state
-        self.unreal_client.delegates["kill"] = self.on_program_killed
-        self.unreal_client.delegates["programstdout"] = (
-            self.on_listener_programstdout)
-        self.unreal_client.delegates["program ended"] = (
-            self.on_program_ended)
-        self.unreal_client.delegates["program started"] = (
-            self.on_program_started)
-        self.unreal_client.delegates["program killed"] = self.on_program_killed
+        self.unreal_client.disconnect_delegate = (self.on_listener_disconnect)
+        self.unreal_client.receive_file_completed_delegate = (self.on_file_received)
+        self.unreal_client.receive_file_failed_delegate = (self.on_file_receive_failed)
+        self.unreal_client.delegates["state"] = (self.on_listener_state)
+        self.unreal_client.delegates["kill"] = (self.on_program_killed)
+        self.unreal_client.delegates["programstdout"] = (self.on_listener_programstdout)
+        self.unreal_client.delegates["program ended"] = (self.on_program_ended)
+        self.unreal_client.delegates["program started"] = (self.on_program_started)
+        self.unreal_client.delegates["program killed"] = (self.on_program_killed)
         # This catches start failures.
-        self.unreal_client.delegates["start"] = self.on_program_started
+        self.unreal_client.delegates["start"] = (self.on_program_started)
 
         self.osc_connection_timer = QtCore.QTimer(self)
         self.osc_connection_timer.timeout.connect(self._try_connect_osc)
@@ -1150,13 +1184,15 @@ class DeviceUnreal(Device):
     def init(self, widget_class, icons):
         super().init(widget_class, icons)
 
+        weak_self = weakref.ref(self)
+
         self.exclude_from_build.signal_setting_changed.connect(
-            lambda _, new_value: self.on_setting_exclude_from_build_changed(new_value)
+            lambda _, new_value: weak_self() and weak_self().on_setting_exclude_from_build_changed(new_value)
         )
         self.on_setting_exclude_from_build_changed(self.exclude_from_build.get_value())
 
         self.exclude_from_insights.signal_setting_changed.connect(
-            lambda _, new_value: self.on_setting_exclude_from_insights_changed(new_value)
+            lambda _, new_value: weak_self() and weak_self().on_setting_exclude_from_insights_changed(new_value)
         )
         self.on_setting_exclude_from_insights_changed(self.exclude_from_insights.get_value())
 
@@ -1261,6 +1297,7 @@ class DeviceUnreal(Device):
             DeviceUnreal.csettings['mediaprofile'],
             CONFIG.ENGINE_DIR,
             CONFIG.SOURCE_CONTROL_WORKSPACE,
+            CONFIG.PROJECT_WORKSPACE,
             CONFIG.UPROJECT_PATH,
         ]
 
@@ -1442,7 +1479,7 @@ class DeviceUnreal(Device):
                 self._request_engine_changelist_number()
         else:
             self.widget.engine_changelist_label.hide()
-            self.widget.update_build_info(synched_cl=self.engine_changelist, built_cl=self.built_engine_changelist)
+            self.widget.update_build_info(self)
 
     def on_setting_exclude_from_build_changed(self, exclude_from_build):
         self.widget.update_exclude_from_build(exclude_from_build, not self.is_disconnected)
@@ -1473,31 +1510,56 @@ class DeviceUnreal(Device):
         self.send_osc_message(osc.RECORD_STOP, 1)
 
     def _request_roles_file(self):
-        uproject_path = CONFIG.UPROJECT_PATH.get_value(
-            self.name).replace('"', '')
-        roles_filename = DeviceUnreal.csettings["roles_filename"].get_value(
-            self.name)
-        roles_file_path = os.path.join(
-            os.path.dirname(uproject_path), "Config", "Tags", roles_filename)
+        roles_filename = DeviceUnreal.csettings["roles_filename"].get_value(self.name)
+        if not roles_filename:
+            LOGGER.warning(f'{self.name}: Roles filename is unset; not requesting')
+            return
+
+        uproject_path: str = CONFIG.UPROJECT_PATH.get_value(self.name).replace('"', '')
+        uproject_dir = os.path.dirname(uproject_path)
+        roles_file_path = os.path.join(uproject_dir, "Config", "Tags", roles_filename)
         _, msg = message_protocol.create_copy_file_from_listener_message(roles_file_path)
         self.unreal_client.send_message(msg)
 
-    def _request_unreal_editor_version_file(self):
+    def _request_version_files(self):
         '''
-        Requests the Engine/Binaries/[platform]/UnrealEditor.version file.
-        On success _on_receive_editor_version is called with the file content.
+        Requests the Build.version, UnrealEditor.version and $(Proj)Editor.target files.
+        On success, _on_receive_version_file is called with the file content.
         '''
-        engine_path = CONFIG.ENGINE_DIR.get_value(self.name).replace('"', '')
+        engine_dir = CONFIG.ENGINE_DIR.get_value(self.name)
+        uproj_path = CONFIG.UPROJECT_PATH.get_value(self.name)
+        proj_dir = os.path.dirname(uproj_path)
         platform_dir = self.platform_binary_directory
-        roles_file_path = os.path.join(os.path.dirname(engine_path), "Engine", "Binaries", platform_dir, "UnrealEditor.version")
-        _, msg = message_protocol.create_copy_file_from_listener_message(roles_file_path)
+
+        proj_name, _ = os.path.splitext(os.path.basename(uproj_path))
+        editor_target = DeviceUnreal.csettings['editor_target_override'].get_value()
+        if not editor_target:
+            editor_target = f'{proj_name}Editor'
+
+        build_version_path = os.path.join(engine_dir, 'Build', 'Build.version')
+        _, msg = message_protocol.create_copy_file_from_listener_message(build_version_path)
         self.unreal_client.send_message(msg)
+
+        editor_version_path = os.path.join(engine_dir, 'Binaries', platform_dir,
+                                           'UnrealEditor.version')
+        _, msg = message_protocol.create_copy_file_from_listener_message(editor_version_path)
+        self.unreal_client.send_message(msg)
+
+        proj_target_path = os.path.join(proj_dir, 'Binaries', platform_dir,
+                                        f'{editor_target}.target')
+        _, msg = message_protocol.create_copy_file_from_listener_message(proj_target_path)
+        self.unreal_client.send_message(msg)
+
 
     def _request_project_changelist_number(self):
         if not CONFIG.P4_ENABLED.get_value():
             return
 
         client_name = CONFIG.SOURCE_CONTROL_WORKSPACE.get_value(self.name)
+        project_workspace = CONFIG.PROJECT_WORKSPACE.get_value(self.name)
+
+        if project_workspace:
+            client_name = project_workspace
 
         if not client_name:
             LOGGER.warning(
@@ -1619,35 +1681,48 @@ class DeviceUnreal(Device):
         super().disconnect_listener()
         self.unreal_client.disconnect()
 
-    def sync(self, engine_cl: Optional[int], project_cl: Optional[int]):
+    def sync(
+            self,
+            engine_cl: Optional[int],
+            project_cl: Optional[int],
+            puuid_dependency: Optional[uuid.UUID] = None
+            ) -> Optional[uuid.UUID]:
+
         if not engine_cl and not project_cl:
             LOGGER.warning(
                 "Neither project nor engine changelist is selected. "
                 "There is nothing to sync!")
-            return
+            return None
 
         for device in self.devices_sharing_workspace():
             if device.status >= DeviceStatus.OPEN:
                 LOGGER.warning(f'{self.name}: Unable to sync, because another '
                                f'device ({device.name}) using the same '
                                'workspace is already running.')
-                return
-
-        program_name = UnrealJobs.Sync.value
-
-        # check if it is already on its way:
-        try:
-            existing_puuid = self.program_start_queue.puuid_from_name(
-                program_name)
-            LOGGER.info(
-                f"{self.name}: Already syncing with puuid {existing_puuid}")
-            return
-        except KeyError:
-            pass
+                return None
 
         project_path = CONFIG.UPROJECT_PATH.get_value(self.name)
         engine_dir = CONFIG.ENGINE_DIR.get_value(self.name)
         workspace = CONFIG.SOURCE_CONTROL_WORKSPACE.get_value(self.name)
+        project_workspace = CONFIG.PROJECT_WORKSPACE.get_value(self.name)
+
+        # If only we're syncing the project and the project has a specified workspace, use the project workspace
+        # instead.
+        if not engine_cl and project_cl and project_workspace:
+            workspace = project_workspace
+
+        program_name = UnrealJobs.Sync.value
+
+        # If there are no task dependencies, check if it is already on its way:
+        if not puuid_dependency:
+            try:
+                existing_puuid = self.program_start_queue.puuid_from_name(
+                    program_name)
+                LOGGER.info(
+                    f"{self.name}: Already syncing with puuid {existing_puuid}")
+                return None
+            except KeyError:
+                pass
 
         sync_method = CONFIG.ENGINE_SYNC_METHOD.get_value()
         generate_proj_files = sync_method == EngineSyncMethod.Build_Engine.value
@@ -1674,12 +1749,18 @@ class DeviceUnreal(Device):
             'Source', 'Switchboard', 'sbl_helper.py'))
 
         sync_tool = python_path
-        sync_args = (
-            f'"{helper_path}" '
-            # '--log-level=DEBUG '
-            'sync '
-            f'--project="{project_path}" '
-            f'--engine-dir="{engine_dir}"')
+
+        sync_args = [
+            f'"{helper_path}"',
+            # '--log-level=DEBUG',
+            'sync',
+            f'--project="{project_path}"',
+        ]
+
+        if engine_cl:
+            sync_args.append(f'--engine-dir="{engine_dir}"')
+
+        sync_args = ' '.join(sync_args)
 
         if workspace:
             sync_args += f' --p4client={workspace}'
@@ -1687,10 +1768,14 @@ class DeviceUnreal(Device):
         if engine_cl:
             sync_args += f' --engine-cl={engine_cl}'
             self.inflight_engine_cl = engine_cl
+        else:
+            self.inflight_engine_cl = None
 
         if project_cl:
             sync_args += f' --project-cl={project_cl} --clobber-project'
             self.inflight_project_cl = project_cl
+        else:
+            self.inflight_project_cl = None
 
         if generate_proj_files:
             sync_args += ' --generate'
@@ -1702,8 +1787,8 @@ class DeviceUnreal(Device):
             incl_categories: list[SyncCategoryOption] = self.csettings[
                 'included_sync_categories'].get_value()
             if incl_categories:
-                incl_categories.sort(key=lambda cat: cat.id)
-                include_str = ','.join(str(cat.id) for cat in incl_categories)
+                incl_categories.sort(key=lambda cat: cat.catid)
+                include_str = ','.join(str(cat.catid) for cat in incl_categories)
                 sync_args += f' --include-categories="{include_str}"'
 
             if custom_view_str:
@@ -1738,8 +1823,8 @@ class DeviceUnreal(Device):
             if sync_precompiled_bins:
                 sync_args += ' --use-pcbs'
 
-                # If we're syncing 'Precompiled Binaries' one of those binaries may be the SwitchboardListener executable
-                # which means (on Windows atleast) we need to move the executable to make way for the new one
+                # If we're syncing 'Precompiled Binaries' one of those binaries may be the SwitchboardListener
+                # executable which means (on Windows atleast) we need to move the executable to make way for the new one
                 _, msg = message_protocol.create_free_listener_bin_message()
                 self.unreal_client.send_message(msg)
 
@@ -1757,7 +1842,7 @@ class DeviceUnreal(Device):
         self.program_start_queue.add(
             ProgramStartQueueItem(
                 name=program_name,
-                puuid_dependency=None,
+                puuid_dependency=puuid_dependency,
                 puuid=puuid,
                 msg_to_unreal_client=msg,
                 launch_fn=lambda: LOGGER.info(
@@ -1771,25 +1856,28 @@ class DeviceUnreal(Device):
             if device.status != DeviceStatus.SYNCING:
                 device.status = DeviceStatus.SYNCING
 
+        return puuid
+
     def build(self):
         if self.exclude_from_build.get_value():
             return
 
+        # This should only be possible when invoked on individual devices
+        # manually; SwitchboardDialog._sync_build_all already only invokes
+        # this method for a single device per workspace.
         for device in self.devices_sharing_workspace():
-            if device.status >= DeviceStatus.OPEN:
+            if device.status >= DeviceStatus.BUILDING:
                 LOGGER.warning(f'{self.name}: Unable to build, because '
                                f'another device ({device.name}) using the '
-                               'same workspace is already running.')
+                               'same workspace is already running/building.')
                 return
 
         program_name = UnrealJobs.BuildProject.value
 
         # check if it is already on its way:
         try:
-            existing_puuid = self.program_start_queue.puuid_from_name(
-                program_name)
-            LOGGER.info(
-                f"{self.name}: Already building with puuid {existing_puuid}")
+            existing_puuid = self.program_start_queue.puuid_from_name(program_name)
+            LOGGER.info(f"{self.name}: Already building with puuid {existing_puuid}")
             return
         except KeyError:
             pass
@@ -1803,15 +1891,30 @@ class DeviceUnreal(Device):
             pass
 
         if sync_puuid:
-            LOGGER.debug(
-                f"{self.name} Queuing build after sync with "
-                f"puuid {sync_puuid}")
+            LOGGER.debug(f"{self.name} Queuing build after sync with puuid {sync_puuid}")
 
         # Build dependency chain
         puuid_dependency = sync_puuid
 
-        # TODO: Corner case if multiple local devices, and we build on a single
-        # local device other than chosen. Guarantee on any local single build?
+        # We've picked one device to act as build representative for our workspace;
+        # however, we want to let the others weigh in, especially derived classes.
+        for device in self.devices_sharing_workspace(only_connected=False):
+            puuid_dependency = device._queue_all_builds(self, puuid_dependency)
+
+    def _queue_all_builds(
+        self,
+        requesting_device: DeviceUnreal,
+        puuid_dependency: uuid.UUID | None = None,
+    ) -> uuid.UUID | None:
+        '''
+        Customization point for derived classes to customize build actions.
+
+        The passed-in `requesting_device` may be a different device, sharing our workspace, to use as a proxy.
+
+        Adding "redundant" actions should be safe; `_queue_build` (and subsequently the various `_build_*` wrapper
+        methods) will early out when attempting to queue a second build with the same name.
+        '''
+
         if (self.is_designated_local_builder() and
                 CONFIG.ENGINE_SYNC_METHOD.get_value() == EngineSyncMethod.Build_Engine.value):
             # Build multi-user server
@@ -1827,24 +1930,20 @@ class DeviceUnreal(Device):
                     if mb_ret == QtWidgets.QMessageBox.Yes:
                         DeviceUnreal.mu_server.process.kill()
 
-                puuid_dependency = self._build_mu_server(
-                    puuid_dependency=puuid_dependency)
-
-                puuid_dependency = self._build_mu_slate_server(
-                    puuid_dependency=puuid_dependency)
+                puuid_dependency = requesting_device._build_mu_server(puuid_dependency)
+                puuid_dependency = requesting_device._build_mu_slate_server(puuid_dependency)
 
             # TODO: Build listener
             # - Handle the running listener's exe being locked
             # - Parse SwitchboardListenerVersion.h, skip if unchanged?
 
             # if CONFIG.LISTENER_AUTO_BUILD:
-            #     puuid_dependency = self._build_listener(
-            #         puuid_dependency=puuid_dependency)
+            #     puuid_dependency = requesting_device._build_listener(puuid_dependency)
 
-        puuid_dependency = self._build_shadercompileworker(
-            puuid_dependency=puuid_dependency)
-        puuid_dependency = self._build_project(
-            puuid_dependency=puuid_dependency)
+        puuid_dependency = requesting_device._build_shadercompileworker(puuid_dependency)
+        puuid_dependency = requesting_device._build_project(puuid_dependency)
+
+        return puuid_dependency
 
     @property
     def target_platform(self) -> str:
@@ -1852,43 +1951,51 @@ class DeviceUnreal(Device):
         # FIXME?: Not strictly correct, but holds for desktop host platforms
         return self.platform_binary_directory
 
-    def _build_project(self, puuid_dependency: Optional[uuid.UUID] = None):
+    def _build_project(self, puuid_dependency: Optional[uuid.UUID] = None) -> uuid.UUID | None:
         ubt_args = (
             f'{self.target_platform} Development '
             f'-project="{CONFIG.UPROJECT_PATH.get_value(self.name)}" '
             '-TargetType=Editor -Progress -NoHotReloadFromIDE')
-        return self._queue_build(
-            'project', ubt_args=ubt_args, puuid_dependency=puuid_dependency)
+        return self._queue_build('project', ubt_args, puuid_dependency)
 
-    def _build_mu_server(self, puuid_dependency: Optional[uuid.UUID] = None):
-        ubt_args = (f'UnrealMultiUserServer {self.target_platform} '
-                    'Development -Progress')
-        return self._queue_build(
-            'mu_server', ubt_args=ubt_args, puuid_dependency=puuid_dependency)
+    def _build_mu_server(self, puuid_dependency: Optional[uuid.UUID] = None) -> uuid.UUID | None:
+        ubt_args = f'UnrealMultiUserServer {self.target_platform} Development -Progress'
+        return self._queue_build('mu_server', ubt_args, puuid_dependency)
 
-    def _build_mu_slate_server(self, puuid_dependency: Optional[uuid.UUID] = None):
-        ubt_args = (f'UnrealMultiUserSlateServer {self.target_platform} '
-                    'Development -Progress')
-        return self._queue_build(
-            'mu_slate_server', ubt_args=ubt_args, puuid_dependency=puuid_dependency)
-    
-    def _build_listener(self, puuid_dependency: Optional[uuid.UUID] = None):
-        ubt_args = (f'SwitchboardListener {self.target_platform} '
-                    'Development -Progress')
-        return self._queue_build(
-            'listener', ubt_args=ubt_args, puuid_dependency=puuid_dependency)
+    def _build_mu_slate_server(self, puuid_dependency: Optional[uuid.UUID] = None) -> uuid.UUID | None:
+        ubt_args = f'UnrealMultiUserSlateServer {self.target_platform} Development -Progress'
+        return self._queue_build('mu_slate_server', ubt_args, puuid_dependency)
 
-    def _build_shadercompileworker(
-            self, puuid_dependency: Optional[uuid.UUID] = None):
-        ubt_args = (f'ShaderCompileWorker {self.target_platform} '
-                    'Development -Progress')
-        return self._queue_build(
-            'shadercw', ubt_args=ubt_args, puuid_dependency=puuid_dependency)
+    def _build_listener(self, puuid_dependency: Optional[uuid.UUID] = None) -> uuid.UUID | None:
+        ubt_args = f'SwitchboardListener {self.target_platform} Development -Progress'
+        return self._queue_build('listener', ubt_args, puuid_dependency)
+
+    def _build_shadercompileworker(self, puuid_dependency: Optional[uuid.UUID] = None) -> uuid.UUID | None:
+        ubt_args = f'ShaderCompileWorker {self.target_platform} Development -Progress'
+        return self._queue_build('shadercw', ubt_args, puuid_dependency)
 
     def _queue_build(
-            self, program_name_suffix: str, ubt_args: str,
-            puuid_dependency: Optional[uuid.UUID] = None):
+        self,
+        program_name_suffix: str,
+        ubt_args: str,
+        puuid_dependency: Optional[uuid.UUID] = None,
+    ) -> uuid.UUID | None:
+        '''
+        Adds a UBT invocation to the queue as "build_{program_name_suffix}",
+        but only if an entry with that name does not already exist.
+
+        If no new build was queued, returns the `puuid_dependency` which was
+        passed in, in order to make chaining calls more convenient.
+        '''
+
         program_name = f"{UnrealJobs.BuildPrefix.value}{program_name_suffix}"
+
+        try:
+            existing_puuid = self.program_start_queue.puuid_from_name(program_name)
+            LOGGER.debug(f'{self.name}: Not queuing {program_name}; exists as {existing_puuid}')
+            return puuid_dependency
+        except KeyError:
+            pass
 
         engine_path = CONFIG.ENGINE_DIR.get_value(self.name)
         if self.target_platform.lower().startswith('win'):
@@ -1911,7 +2018,7 @@ class DeviceUnreal(Device):
             LOGGER.info(
                 f"{self.name}: Sending {program_name} command: "
                 f"{ubt_path} {ubt_args}")
-            
+
             for device in self.devices_sharing_workspace():
                 device.status = DeviceStatus.BUILDING
 
@@ -2013,10 +2120,6 @@ class DeviceUnreal(Device):
         return vproles, missing_roles
 
     @property
-    def reflect_editor_vis_in_game(self) -> str:
-        return DeviceUnreal.csettings['reflect_visibility_to_game'].get_value()
-
-    @property
     def udpmessaging_multicast_endpoint(self) -> str:
         device_multicast = DeviceUnreal.csettings[
             'udpmessaging_multicast_endpoint'].get_value().strip()
@@ -2086,6 +2189,45 @@ class DeviceUnreal(Device):
             cvars_map[name.lower()] = (name,value)
 
         return [f'{cvar[0]}={cvar[1]}' for cvar in cvars_map.values()]
+
+    def conform_dpcvars(self, cvars: list[str]) -> list[str]:
+        ''' Conforms input cvar to expected format for command line (key=value)
+        It will allow the user to separate key/value using space(s), like one would in Unreal's command input field.
+        '''
+        ocvars = []
+
+        disallowed_chars = [
+            ',',  # Comma is used as a dpcvar delimiter.
+        ]
+
+        for cvar in cvars:
+            # remove extra spaces
+            cvar = cvar.strip()
+
+            # Split by '=' (allow surround by spaces) or 1+ spaces
+            match = re.split(r'\s*=\s*|\s{1,}', cvar, maxsplit=1)
+
+            if len(match) != 2:
+                LOGGER.warning(f"Ignored cvar '{cvar}' because it could not be parsed")
+                continue
+
+            key, value = match
+
+            # Check for empty key or value
+            if not key or not value:
+                LOGGER.warning(f"Ignored cvar '{cvar}' because it has an empty key or value")
+                continue
+
+            cvar = f"{key}={value}"
+
+            # Check for disallowed characters
+            if (any(char in cvar for char in disallowed_chars)):
+                LOGGER.warning(f"Ignored cvar '{cvar}' because it contained one or more invalid characters ({disallowed_chars})")
+                continue
+
+            ocvars.append(cvar)
+
+        return ocvars
 
     def generate_unreal_command_line_args(self, map_name):
         command_line_args = f'{self.extra_cmdline_args_setting}'
@@ -2162,9 +2304,16 @@ class DeviceUnreal(Device):
         if mediaprofile_gamepath:
             dp_cvars.append(self.dpcvar_for_mediaprofile(mediaprofile_gamepath))
 
+        # Holdout composite on Editors if this is a Switchboard config with nDisplay devices.
+        if DeviceUnreal.csettings["force_holdout_if_ndisplay"].get_value(self.name):
+            if any(device.device_type == "nDisplay" for device in self.active_unreal_devices):
+                dp_cvars.extend([
+                    'r.PostProcessing.PropagateAlpha=1',
+                    'r.Deferred.SupportPrimitiveAlphaHoldout=1'
+                ])
+
         # Add user set dp cvars, overriding any of the forced ones.
-        user_dp_cvars = DeviceUnreal.csettings["dp_cvars"].get_value(self.name)
-        user_dp_cvars = [cvar.strip() for cvar in user_dp_cvars if len(cvar.strip().split('=')) == 2]
+        user_dp_cvars = self.conform_dpcvars(DeviceUnreal.csettings["dp_cvars"].get_value(self.name))
         dp_cvars = self.add_or_override_cvars(dp_cvars, user_dp_cvars)
 
         # add accumulated dpcvars to args
@@ -2174,9 +2323,6 @@ class DeviceUnreal(Device):
         if DeviceUnreal.csettings['auto_decline_package_recovery'].get_value(
                 self.name):
             command_line_args += ' -AutoDeclinePackageRecovery'
-
-        concert_vis_reflect = 1 if self.reflect_editor_vis_in_game else 0
-        command_line_args += f' -ConcertReflectVisibility={concert_vis_reflect}'
 
         # UdpMessaging endpoints
         if self.udpmessaging_multicast_endpoint:
@@ -2331,14 +2477,23 @@ class DeviceUnreal(Device):
 
     def do_program_running_update(self, prog):
         if prog.name == UnrealJobs.Unreal.value:
+
             self.status = DeviceStatus.OPEN
             self.unreal_started_signal.emit()
+
         elif prog.name.startswith(UnrealJobs.BuildPrefix.value):
+
             for device in self.devices_sharing_workspace():
                 device.status = DeviceStatus.BUILDING
+
         elif prog.name == UnrealJobs.Sync.value:
+
             for device in self.devices_sharing_workspace():
                 device.status = DeviceStatus.SYNCING
+
+                # Reset the progress.
+                device.device_qt_handler.signal_device_sync_update.emit(device, "")
+
         elif prog.name == UnrealJobs.PackageGame.value:
             self.status = DeviceStatus.PACKAGING
 
@@ -2433,6 +2588,19 @@ class DeviceUnreal(Device):
                 f"{self.name}: on_program_ended with unknown id {puuid}")
             return
 
+        self.do_program_ended_update(
+            program_name=program_name,
+            returncode=returncode,
+            get_stdout_str=get_stdout_str,
+        )
+
+    def do_program_ended_update(
+        self,
+        *,
+        program_name: str,
+        returncode: int,
+        get_stdout_str: Callable[[], str]
+    ):
         # Update the widget classes (e.g. open button icon) once the
         # program_start_queue has been updated, since the status of the
         # queue may affect the widget classes.
@@ -2466,6 +2634,11 @@ class DeviceUnreal(Device):
                 LOGGER.info(f"{self.name}: Sync successful")
                 self.last_sync_filter_hash.update_value(
                     self.inflight_sync_hash)
+
+                for device in self.devices_sharing_workspace():
+                    device.device_qt_handler.signal_device_sync_update.emit(
+                        device, "Done")
+
             else:
                 LOGGER.error(f"{self.name}: Sync failed!")
                 for line in get_stdout_str().splitlines():
@@ -2480,15 +2653,15 @@ class DeviceUnreal(Device):
 
             # If you build and sync the engine, update its CL
             if CONFIG.ENGINE_SYNC_METHOD.get_value() == EngineSyncMethod.Build_Engine.value:
-                self.engine_changelist = (
-                    self.inflight_engine_cl
-                    if self.inflight_engine_cl is not None
-                    else self.engine_changelist)
-                self.inflight_engine_cl = None
+                self._request_version_files()
+                if self.inflight_engine_cl:
+                    self.engine_changelist = self.inflight_engine_cl
+                    self.inflight_engine_cl = None
 
             # Update CL with the one in flight
-            self.project_changelist = self.inflight_project_cl
-            self.inflight_project_cl = None
+            if self.inflight_project_cl:
+                self.project_changelist = self.inflight_project_cl
+                self.inflight_project_cl = None
 
             self.inflight_sync_hash = None
 
@@ -2515,7 +2688,10 @@ class DeviceUnreal(Device):
                     if error_pattern.search(line):
                         LOGGER.error(f"{self.name}: {line}")
 
-            if UnrealJobs.BuildProject.value == program_name:
+            remaining_build_names = list(filter(lambda name: name.startswith(UnrealJobs.BuildPrefix.value),
+                                                self.program_start_queue.rd_puuid_by_name.keys()))
+
+            if not remaining_build_names:
                 for device in self.devices_sharing_workspace():
                     device.status = DeviceStatus.CLOSED
 
@@ -2524,7 +2700,7 @@ class DeviceUnreal(Device):
                 self._request_project_changelist_number()
                 if CONFIG.ENGINE_SYNC_METHOD.get_value() == EngineSyncMethod.Build_Engine.value:
                     self._request_engine_changelist_number()
-                    self._request_unreal_editor_version_file()
+                    self._request_version_files()
 
         elif UnrealJobs.CstatPrefix.value in program_name:
             output = get_stdout_str()
@@ -2588,11 +2764,15 @@ class DeviceUnreal(Device):
                 f"Error was '{message['error']}''")
 
     def on_file_received(self, source_path, content):
-        if source_path.endswith(DeviceUnreal.csettings["roles_filename"].get_value(self.name)):
+        if source_path.endswith('.version') or source_path.endswith('.target'):
+            self._on_receive_version_file(source_path, content)
+            return
+
+        roles_filename = DeviceUnreal.csettings["roles_filename"].get_value(self.name)
+        if roles_filename and source_path.endswith(roles_filename):
             self._on_receive_roles(content)
-        elif "UnrealEditor" in source_path and source_path.endswith(".version"):
-            self._on_receive_editor_version(content)
-        
+            return
+
     def _on_receive_roles(self, content):
         decoded_content = base64.b64decode(content).decode()
         tags = parse_unreal_tag_file(decoded_content.splitlines())
@@ -2609,24 +2789,50 @@ class DeviceUnreal(Device):
                 f"{self.name}: Please change the roles for this device in "
                 "the settings or in the unreal project settings!")
 
-    def _on_receive_editor_version(self, content):
+    def _on_receive_version_file(self, source_path: str, content):
         '''
-        Receives the Engine/Binaries/[platform]/UnrealEditor.version file _request_unreal_editor_version_file
+        Handles .version/.target files (see _request_version_files)
         '''
         decoded_content = base64.b64decode(content).decode()
         data = json.loads(decoded_content)
-        compatible_cl = data.get("CompatibleChangelist", None)
+
+        if source_path.endswith('.target'):
+            data = data.get('Version')
+
+        changelist = data.get('Changelist')
+        compatible_cl = data.get('CompatibleChangelist')
+
         for device in self.devices_sharing_workspace():
-            device.built_engine_changelist = compatible_cl
+            if source_path.endswith('Build.version'):
+                device._synced_changelist = changelist
+                device._synced_compatible_cl = compatible_cl
+
+                # Warn the user if the remote workspace points to a different branch
+                sb_buildver = ugs_utils.get_sb_buildver()
+                local_branch = sb_buildver.get('BranchName')
+                remote_branch = data.get('BranchName')
+                if local_branch is None or local_branch != remote_branch:
+                    LOGGER.warn(f'{self.name}: Workspace BranchName differs! ({remote_branch})')
+
+            elif source_path.endswith('UnrealEditor.version'):
+                device._built_eng_changelist = changelist
+                device._built_eng_compatible_cl = compatible_cl
+            elif source_path.endswith('.target'):
+                device._built_proj_changelist = changelist
+                device._built_proj_compatible_cl = compatible_cl
+
+        self.device_qt_handler.signal_device_built_changelist_changed.emit(self)
 
     def on_file_receive_failed(self, source_path, error):
-        if source_path.endswith(DeviceUnreal.csettings["roles_filename"].get_value(self.name)):
+        roles_filename = DeviceUnreal.csettings["roles_filename"].get_value(self.name)
+        if roles_filename and source_path.endswith(roles_filename):
             roles = self.setting_roles.get_value()
             if len(roles) > 0:
                 LOGGER.error(
                     f"{self.name}: Error receiving role file from listener and "
                     f"device claims to have these roles: {' | '.join(roles)}")
-                LOGGER.error(f"Error: {error}")
+
+        LOGGER.error(f"{self.name}: Error retrieving file {source_path}: {error}")
 
     def on_listener_programstdout(self, message):
         ''' Handles updates to stdout of programs
@@ -2716,14 +2922,21 @@ class DeviceUnreal(Device):
         only_connected: bool = True,
         skip: Optional[DeviceUnreal] = None,
     ) -> Generator[DeviceUnreal, None, None]:
+
         def get_ws(device):
-            return (CONFIG.SOURCE_CONTROL_WORKSPACE.get_value(
-                device.name) or '').casefold()
+            return (CONFIG.SOURCE_CONTROL_WORKSPACE.get_value(device.name) or '').casefold()
+
+        def get_prj_ws(device):
+            return (CONFIG.PROJECT_WORKSPACE.get_value(device.name) or '').casefold()
 
         self_ws = get_ws(self)
+        self_prj_ws = get_prj_ws(self)
+
         def predicate(device: DeviceUnreal):
-            if self_ws:
-                return get_ws(device) == self_ws
+            if self_ws or self_prj_ws:
+                same_ws = (get_ws(device) == self_ws) if self_ws else False
+                same_prj_ws = (get_prj_ws(device) == self_prj_ws) if self_prj_ws else False
+                return same_ws or same_prj_ws
             else:
                 return device is self
 
@@ -2796,7 +3009,7 @@ class DeviceUnreal(Device):
 
         if CONFIG.ENGINE_SYNC_METHOD.get_value() == EngineSyncMethod.Build_Engine.value:
             self._request_engine_changelist_number()
-            self._request_unreal_editor_version_file()
+            self._request_version_files()
 
     def transport_paths(self, device_recording):
         '''
@@ -2879,7 +3092,12 @@ class DeviceUnreal(Device):
         else:
             return 'rsync'
 
-    def fetch_file(self, remote_path):
+    def fetch_file(self, remote_path, dest_filename = ""):
+        """
+        Copies a remote file to the local machine. Optionally renames
+        the file if a new name is provided.
+        """
+
         program_name = UnrealJobs.Retrieve.value
 
         rsync_path = self.get_rsync_path()
@@ -2890,7 +3108,7 @@ class DeviceUnreal(Device):
         dest_endpoint = \
             f'{SETTINGS.ADDRESS.get_value()}:{DeviceUnreal.rsync_server.port}'
         dest_module = DeviceUnreal.rsync_server.INCOMING_LOGS_MODULE
-        dest_path = f'rsync://{dest_endpoint}/{dest_module}/'
+        dest_path = f'rsync://{dest_endpoint}/{dest_module}/{dest_filename}'
 
         rsync_args = f'"{remote_cygpath}" "{dest_path}"'
 
@@ -3282,6 +3500,10 @@ class DeviceWidgetUnreal(DeviceWidget):
             lambda _, enabled: self.sync_button.setVisible(enabled))
 
     @property
+    def app_name(self):
+        return 'Unreal'
+
+    @property
     def exclude_from_build(self):
         return self._exclude_from_build
 
@@ -3308,11 +3530,13 @@ class DeviceWidgetUnreal(DeviceWidget):
         self.engine_changelist_label = QtWidgets.QLabel()
         self.engine_changelist_label.setObjectName('changelist')
         self.engine_changelist_label.setToolTip(BASE_ENGINE_CL_TOOLTIP)
+        self.engine_changelist_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         changelist_layout.addWidget(self.engine_changelist_label)
 
         self.project_changelist_label = QtWidgets.QLabel()
         self.project_changelist_label.setObjectName('changelist')
         self.project_changelist_label.setToolTip(BASE_PROJECT_CL_TOOLTIP)
+        self.project_changelist_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         changelist_layout.addWidget(self.project_changelist_label)
 
         spacer = QtWidgets.QSpacerItem(
@@ -3349,7 +3573,7 @@ class DeviceWidgetUnreal(DeviceWidget):
 
         self.open_button = self.add_control_button(
             icon_size=CONTROL_BUTTON_ICON_SIZE,
-            tool_tip='Start Unreal',
+            tool_tip=f'Start {self.app_name}',
             hover_focus=False,
             name='open')
 
@@ -3493,11 +3717,11 @@ class DeviceWidgetUnreal(DeviceWidget):
 
         if self.open_button.isChecked():
             if self.open_button.isEnabled():
-                self.open_button.setToolTip('Stop Unreal')
+                self.open_button.setToolTip(f'Stop {self.app_name}')
             else:
-                self.open_button.setToolTip('Stopping Unreal...')
+                self.open_button.setToolTip(f'Stopping {self.app_name}...')
         else:
-            self.open_button.setToolTip('Start Unreal')
+            self.open_button.setToolTip(f'Start {self.app_name}')
 
     def update_project_changelist(self, required_cl: str, current_device_cl: str):
         self.project_changelist_label.setText(f'P: {current_device_cl}')
@@ -3541,20 +3765,26 @@ class DeviceWidgetUnreal(DeviceWidget):
 
         self.project_changelist_label.show()
 
-    def update_engine_changelist(self, required_cl: str, synched_cl: str, built__cl: str):
+    def update_engine_changelist(
+        self,
+        required_cl: str,
+        device: DeviceUnreal,
+    ):
         if not CONFIG.ENGINE_SYNC_METHOD.get_value() == EngineSyncMethod.Build_Engine.value:
             return
 
-        self.engine_changelist_label.setText(f'E: {synched_cl}')
+        synced_cl = device.engine_changelist
+
+        self.engine_changelist_label.setText(f'E: {synced_cl}')
         if not self.exclude_from_build:
             self.engine_changelist_label.show()
 
         self.sync_button.show()
         self.build_button.show()
 
-        is_synched = required_cl is None or required_cl == synched_cl
+        is_synched = required_cl is None or required_cl == synced_cl
         self._set_engine_changelist_is_synched(is_synched)
-        self.update_build_info(synched_cl=synched_cl, built_cl=built__cl)
+        self.update_build_info(device)
 
     def _set_project_changelist_is_synched(self, is_synched: bool):
         self._is_project_synched = is_synched
@@ -3574,26 +3804,40 @@ class DeviceWidgetUnreal(DeviceWidget):
         needs_resync = not self._is_project_synched or not self._is_engine_synched
         sb_widgets.set_qt_property(self.sync_button, 'not_synched', needs_resync)
 
-    def update_build_info(self, synched_cl: str, built_cl: str):
-        if built_cl is not None and synched_cl is not None and CONFIG.ENGINE_SYNC_METHOD.get_value() == EngineSyncMethod.Build_Engine.value:
-            try:
-                earlier_cl = min(int(built_cl), int(synched_cl))
-                later_cl = max(int(built_cl), int(synched_cl))
-                self._needs_rebuild = p4_changelist_inspection.has_source_code_changes(
-                    earlier_cl,
-                    later_cl,
-                    CONFIG.P4_ENGINE_PATH.get_value()
-                )
-            except p4_changelist_inspection.P4Error as error:
-                LOGGER.error(f"Couldn't check {built_cl} - {built_cl} for source code changes."
-                             f" Reason: {error.message}")
-                # Assume that non-equal CL numbers have source changes
-                self._needs_rebuild = int(built_cl) != int(synched_cl)
-        else:
-            self._needs_rebuild = False
+    def update_build_info(
+        self,
+        device: DeviceUnreal,
+    ):
+        self._needs_rebuild = False
+        details = ''
 
-        desired_tooltip = f"Build changelist.\n\nBuild required.\nSynched: {synched_cl}\nBuilt: {built_cl}" \
-            if self._needs_rebuild else f"Build changelist (not required - built CL {built_cl} matches synched CL)"
+        if CONFIG.ENGINE_SYNC_METHOD.get_value() == EngineSyncMethod.Build_Engine.value:
+            eng_differs = device._built_eng_changelist != device._synced_changelist
+            eng_code_differs = device._built_eng_compatible_cl != device._synced_compatible_cl
+            if (eng_differs or eng_code_differs):
+                self._needs_rebuild = True
+                details += (f"\nBuilt engine CL: {device._built_eng_changelist}"
+                            f" (Code: {device._built_eng_compatible_cl})")
+
+            proj_differs = device._built_proj_changelist != device._synced_changelist
+            proj_code_differs = device._built_proj_compatible_cl != device._synced_compatible_cl
+            if (proj_differs or proj_code_differs):
+                self._needs_rebuild = True
+                details += (f"\nBuilt project CL: {device._built_proj_changelist}"
+                            f" (Code: {device._built_proj_compatible_cl})")
+
+        desired_tooltip = 'Build changelist'
+
+        if self._needs_rebuild:
+            desired_tooltip += "\n\nBuild required.\n\n"
+        else:
+            desired_tooltip += " (not required - built CL matches synced CL)\n\n"
+
+        desired_tooltip += (f"Synced CL: {device._synced_changelist} "
+                            f"(Code: {device._synced_compatible_cl})")
+
+        desired_tooltip += details
+
         self._desired_build_button_tooltip = desired_tooltip
         self._update_build_button_tooltip()
         self._refresh_build_info_ui()
@@ -3630,10 +3874,10 @@ class DeviceWidgetUnreal(DeviceWidget):
         tooltip = base_tooltip
 
         if not is_synched:
-            tooltip += "\nNot synched to selected CL"
+            tooltip += "\nNot synced to selected CL"
 
         if self._needs_rebuild:
-            tooltip += "\nSynched CL not built"
+            tooltip += "\nSynced CL not built"
 
         label.setToolTip(tooltip)
 
@@ -3674,5 +3918,5 @@ class DeviceWidgetUnreal(DeviceWidget):
         if self.connect_button.isChecked():
             fill_ddc_menu = cmenu.addMenu("Fill DDC (Prepare Shaders)")
 
-            current_level_action = fill_ddc_menu.addAction("Current Level", lambda: self.signal_device_widget_fill_ddc.emit(self, True))
-            all_levels_action = fill_ddc_menu.addAction("All Levels", lambda: self.signal_device_widget_fill_ddc.emit(self, False))
+            fill_ddc_menu.addAction("Current Level", lambda: self.signal_device_widget_fill_ddc.emit(self, True))
+            fill_ddc_menu.addAction("All Levels", lambda: self.signal_device_widget_fill_ddc.emit(self, False))

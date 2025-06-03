@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Engine/DeveloperSettings.h"
+#include "Misc/NamePermissionList.h"
 
 #include "MVVMDeveloperProjectSettings.generated.h"
 
@@ -102,6 +103,9 @@ public:
 
 	bool IsExtensionSupportedForPanelClass(TSubclassOf<UPanelWidget> ClassToSupport) const;
 	bool IsExtensionSupportedForListViewBaseClass(TSubclassOf<UListViewBase> ClassToSupport) const;
+
+	/** Get generated functions permission list. */
+	FPathPermissionList& GetGeneratedFunctionPermissions() { return GeneratedFunctionPermissions; }
 
 private:
 	/** Permission list for filtering which properties are visible in UI. */
@@ -204,9 +208,8 @@ public:
 	/** Resolver class to use as the default value when selecting resolver creation mode */
 	UPROPERTY(EditAnywhere, config, Category = "Defaults")
 	TSoftClassPtr<UMVVMViewModelContextResolver> DefaultResolverValue;
-};
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Components/Widget.h"
-#include "CoreMinimal.h"
-#endif
+private:
+	/** MVVM Generated function permission list */
+	FPathPermissionList GeneratedFunctionPermissions;
+};

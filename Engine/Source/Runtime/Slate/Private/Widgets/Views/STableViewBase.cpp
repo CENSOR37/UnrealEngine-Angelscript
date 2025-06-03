@@ -231,6 +231,7 @@ EActiveTimerReturnType STableViewBase::UpdateInertialScroll(double InCurrentTime
 			if (CanUseInertialScroll(TickScrollDelta))
 			{
 				InertialScrollManager.AddScrollSample(TickScrollDelta, InCurrentTime);
+				bIsInertialScroll = true;
 			}
 		}
 		else
@@ -247,7 +248,7 @@ EActiveTimerReturnType STableViewBase::UpdateInertialScroll(double InCurrentTime
 				}
 				else
 				{
-					InertialScrollManager.ClearScrollVelocity();
+					EndInertialScrolling();
 				}
 			}
 
@@ -303,15 +304,16 @@ void STableViewBase::Tick( const FGeometry& AllottedGeometry, const double InCur
 				InertialScrollManager.ResetShouldStopScrollNow();
 			}
 
-			if((bStartedTouchInteraction && bEnableTouchAnimatedScrolling) || (!bStartedTouchInteraction && bEnableAnimatedScrolling))
+			bool bEndScroll = true;
+			if ((bStartedTouchInteraction && bEnableTouchAnimatedScrolling) || (!bStartedTouchInteraction && bEnableAnimatedScrolling))
 			{
 				CurrentScrollOffset = FMath::FInterpTo(CurrentScrollOffset, TargetScrollOffset, (double)InDeltaTime, ScrollingAnimationInterpolationSpeed);
-				if (FMath::IsNearlyEqual(CurrentScrollOffset, TargetScrollOffset, 0.01))
-				{
-					CurrentScrollOffset = TargetScrollOffset;
-				}
+				// We may need to wait until a new target scroll offset is recalculated at 0 velocity before we can end the scroll
+				const bool bWaitForZeroVelocityAutoScroll = ShouldScrollToFixedLineOffsetAtZeroVelocity() && InertialScrollManager.GetScrollVelocity() != 0.f;
+				bEndScroll = !bWaitForZeroVelocityAutoScroll && FMath::IsNearlyEqual(CurrentScrollOffset, TargetScrollOffset, 0.01);
 			}
-			else
+
+			if (bEndScroll)
 			{
 				CurrentScrollOffset = TargetScrollOffset;
 			}
@@ -351,8 +353,8 @@ void STableViewBase::Tick( const FGeometry& AllottedGeometry, const double InCur
 			{
 				if (ReGenerateResults.ExactNumLinesOnScreen < 1.0f)
 				{
-					// We are be observing a single row which is larger than the available visible area, so we should calculate thumb size based on that
-					const double VisibleSizeFraction = AllottedGeometry.GetLocalSize().Y / ReGenerateResults.LengthOfGeneratedItems;
+					// We are observing a single row which is larger than the available visible area, so we should calculate thumb size based on that
+					const double VisibleSizeFraction = (Orientation == Orient_Vertical ? AllottedGeometry.GetLocalSize().Y : AllottedGeometry.GetLocalSize().X) / ReGenerateResults.LengthOfGeneratedItems / NumItemLines;
 					const double ThumbSizeFraction = FMath::Min(VisibleSizeFraction, 1.0);
 					const double OffsetFraction = CurrentScrollOffset / NumItemsBeingObserved;
 					ScrollBar->SetState( OffsetFraction, ThumbSizeFraction );
@@ -391,8 +393,14 @@ void STableViewBase::Tick( const FGeometry& AllottedGeometry, const double InCur
 				// We call this rather than just leave bItemsNeedRefresh as true to ensure that EnsureTickToRefresh is registered
 				RequestLayoutRefresh();
 			}
-			else if (CurrentScrollOffset == TargetScrollOffset)
+			else if (CurrentScrollOffset == TargetScrollOffset
+					&& !IsUserScrolling()
+					&& (AllowOverscroll == EAllowOverscroll::No || Overscroll.GetOverscroll(GetTickSpaceGeometry()) == 0.0f))
 			{
+				// Sync the desired scroll offset with the target scroll offset when the scroll ends.
+				// This prevents teleporting the table upon the next scroll. 
+				DesiredScrollOffset = TargetScrollOffset;
+				
 				NotifyFinishedScrolling();
 			}
 
@@ -414,7 +422,7 @@ FReply STableViewBase::OnPreviewMouseButtonDown( const FGeometry& MyGeometry, co
 	if (bEnableTouchScrolling && MouseEvent.IsTouchEvent())
 	{
 		// Clear any inertia
-		InertialScrollManager.ClearScrollVelocity(true);
+		EndInertialScrolling(true);
 		// We have started a new interaction; track how far the user has moved since they put their finger down.
 		AmountScrolledWhileRightMouseDown = 0;
 
@@ -434,7 +442,7 @@ FReply STableViewBase::OnPreviewMouseButtonDown( const FGeometry& MyGeometry, co
 FReply STableViewBase::OnMouseButtonDown( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )
 {
 	// Zero the scroll velocity so the list stops immediately on mouse down, even if the user does not drag
-	InertialScrollManager.ClearScrollVelocity(true);
+	EndInertialScrolling(true);
 
 	if (MouseEvent.GetEffectingButton() == EKeys::RightMouseButton)
 	{
@@ -596,7 +604,7 @@ FReply STableViewBase::OnMouseWheel( const FGeometry& MyGeometry, const FPointer
 	if( bIsPointerScrollingEnabled && !MouseEvent.IsControlDown() )
 	{
 		// Make sure scroll velocity is cleared so it doesn't fight with the mouse wheel input
-		this->InertialScrollManager.ClearScrollVelocity();
+		EndInertialScrolling();
 
 		float AmountScrolledInItems = 0.f;
 		if (FixedLineScrollOffset.IsSet())
@@ -823,15 +831,39 @@ STableViewBase::~STableViewBase() = default;
 
 double STableViewBase::GetTargetScrollOffset() const
 {
-	if (FixedLineScrollOffset.IsSet() && !IsRightClickScrolling() && InertialScrollManager.GetScrollVelocity() == 0.f)
+	if (ShouldScrollToFixedLineOffsetAtZeroVelocity() && InertialScrollManager.GetScrollVelocity() == 0.f)
 	{
+		// The scroll has ended, we calculate the appropriate the scroll offset to snap on a line.
+		// We don't do that if we are at the end of the list because in this case showing the last line correctly is more important.
 		const int32 NumItemsPerLine = GetNumItemsPerLine();
-		const double DesiredLineOffset = FMath::FloorToDouble(DesiredScrollOffset / NumItemsPerLine) - FixedLineScrollOffset.GetValue();
-		
-		//return FMath::Max(0.0, FMath::CeilToDouble(DesiredScrollOffset) - AdditionalOffset);
+		double DesiredLineOffset = DesiredScrollOffset / NumItemsPerLine;
+		const double RoundedDesiredLineOffset = FMath::RoundToDouble(DesiredLineOffset);
+
+		// If DesiredLineOffset is almost equal to RoundedDesiredLineOffset:
+		// There is no need to round it and it is better not to floor it in case it is slightly less that the rounded value
+		if (!FMath::IsNearlyEqual(RoundedDesiredLineOffset, DesiredLineOffset, UE_DOUBLE_KINDA_SMALL_NUMBER))
+		{
+			if (bIsInertialScroll)
+			{
+				// Scroll to the item most in view
+				DesiredLineOffset = RoundedDesiredLineOffset;
+			}
+			else
+			{
+				// Scroll to the topmost item.
+				DesiredLineOffset = FMath::FloorToDouble(DesiredLineOffset);
+			}
+		}
+		DesiredLineOffset -= FixedLineScrollOffset.GetValue();
+
 		return FMath::Max(0.0, DesiredLineOffset * NumItemsPerLine);
 	}
 	return DesiredScrollOffset;
+}
+
+bool STableViewBase::ShouldScrollToFixedLineOffsetAtZeroVelocity() const
+{
+	return !bWasAtEndOfList && FixedLineScrollOffset.IsSet() && !IsRightClickScrolling();
 }
 
 float STableViewBase::ScrollBy(const FGeometry& MyGeometry, float ScrollByAmountInSlateUnits, EAllowOverscroll InAllowOverscroll)
@@ -877,9 +909,10 @@ void STableViewBase::SetScrollOffset( const float InScrollOffset )
 	}
 }
 
-void STableViewBase::EndInertialScrolling()
+void STableViewBase::EndInertialScrolling(const bool bInShouldStopScrollNow)
 {
-	InertialScrollManager.ClearScrollVelocity();
+	InertialScrollManager.ClearScrollVelocity(bInShouldStopScrollNow);
+	bIsInertialScroll = false;
 }
 
 void STableViewBase::AddScrollOffset(const float InScrollOffsetDelta, bool RefreshList)
@@ -976,6 +1009,11 @@ void STableViewBase::SetIsTouchScrollingEnabled(const bool bInEnableTouchScrolli
 {
 	bEnableTouchScrolling = bInEnableTouchScrolling;
 	ensureMsgf(!bStartedTouchInteraction, TEXT("TouchScrollingEnabled flag should not be changed while scrolling."));
+}
+
+void STableViewBase::SetSelectItemOnNavigation(const bool bInSelectItemOnNavigation)
+{
+	bSelectItemOnNavigation = bInSelectItemOnNavigation;
 }
 
 void STableViewBase::SetWheelScrollMultiplier(float NewWheelScrollMultiplier)

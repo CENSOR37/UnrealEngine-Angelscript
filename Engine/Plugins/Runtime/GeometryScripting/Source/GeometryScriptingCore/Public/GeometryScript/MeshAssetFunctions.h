@@ -8,14 +8,52 @@
 #include "Engine/EngineTypes.h"   // FMeshNaniteSettings
 #include "MeshAssetFunctions.generated.h"
 
+#define UE_API GEOMETRYSCRIPTINGCORE_API
+
 class UStaticMesh;
 class UDynamicMesh;
 class UMaterialInterface;
 
+/** A set of options on how to handle the situation where the bone hierarchy on a skeletal geometry does not match the
+  * reference skeleton on the skeletal asset being copied to. Does not apply when copying geometry to static meshes.
+  */
+UENUM(BlueprintType)
+enum class EGeometryScriptBoneHierarchyMismatchHandling : uint8
+{
+	/** Do nothing to fix the mismatch. This is dangerous and should not be used lightly. The reference skeleton and the geometry's 
+	  * bone hierarchy may not match, resulting in visual glitches during rendering. */
+	DoNothing = 0,
+	
+	/** Remap the bone bindings and bone hierarchy on the geometry to match the reference skeleton. If no bone information is present
+	  * then all vertices are mapped to the root bone. 
+	  */
+	RemapGeometryToReferenceSkeleton = 1,
+	
+	/** Generate a new reference skeleton on the skeletal mesh asset that matches the bone hierarchy of the geometry being copied in.
+	  * Note that virtual bones are not retained from the old reference skeleton.  
+	  * If no bone information is present, then a ref skeleton is created, with a single root bone at the origin, and all vertices bound
+	  * to that root bone. 
+	  * No attempt is made to ensure that this reference skeleton is compatible with the skeleton object. If this is a requirement, then
+	  * it is the user's responsibility to ensure they are.
+	  */
+	CreateNewReferenceSkeleton = 2
+};
+
+/** Options to control whether lightmap UVs are generated */
+UENUM(BlueprintType)
+enum class EGeometryScriptGenerateLightmapUVOptions : uint8
+{
+	/** Match the lightmap UV generation setting of the target LOD, if it exists. For a new LOD, match LOD 0. */
+	MatchTargetLODSetting UMETA(DisplayName = "Match Target LOD Setting"),
+	/** Generate lightmap UVs */
+	GenerateLightmapUVs UMETA(DisplayName = "Generate Lightmap UVs"),
+	/** Do not generate lightmap UVs */
+	DoNotGenerateLightmapUVs UMETA(DisplayName = "Do Not Generate Lightmap UVs")
+};
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopyMeshFromAssetOptions
+struct FGeometryScriptCopyMeshFromAssetOptions
 {
 	GENERATED_BODY()
 	
@@ -40,7 +78,7 @@ struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopyMeshFromAssetOptions
  * Configuration settings for Nanite Rendering on StaticMesh Assets
  */
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptNaniteOptions
+struct FGeometryScriptNaniteOptions
 {
 	GENERATED_BODY()
 
@@ -59,7 +97,7 @@ struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptNaniteOptions
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopyMeshToAssetOptions
+struct FGeometryScriptCopyMeshToAssetOptions
 {
 	GENERATED_BODY()
 	
@@ -72,10 +110,16 @@ struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopyMeshToAssetOptions
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	bool bEnableRemoveDegenerates = false;
 
-	/** Remap the bone indices to match the asset. This requires the source mesh to have bone information present. If no bone information is present
-	 *  then all bone weights are mapped to the root.
-	 */
+	/** An option that specifies, for skeletal mesh assets, how mismatches between the existing reference skeleton on the asset, and the bone
+	  * hierarchy stored on the geometry are handled. By default, no attempt is made to resolve this mismatch.
+	  */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	EGeometryScriptBoneHierarchyMismatchHandling BoneHierarchyMismatchHandling = EGeometryScriptBoneHierarchyMismatchHandling::DoNothing;
+	
+	/** Deprecated. Use BoneHierarchyMismatchHandling instead.
+	 */
+	// UE_DEPRECATED(5.6, "Deprecated. Use BoneHierarchyMismatchHandling instead.")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = Deprecated)
 	bool bRemapBoneIndicesToMatchAsset = false;
 
 	/** Use the original vertex order found in the source data. This is useful if the inbound mesh was originally non-manifold, and needs to keep
@@ -90,6 +134,10 @@ struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopyMeshToAssetOptions
 	// Whether to replace the materials on the asset with those in the New Materials array
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	bool bReplaceMaterials = false;
+
+	// Whether to generate lightmap UVs
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	EGeometryScriptGenerateLightmapUVOptions GenerateLightmapUVs = EGeometryScriptGenerateLightmapUVOptions::MatchTargetLODSetting;
 
 	// New materials to set if Replace Materials is enabled. Ignored otherwise.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
@@ -119,7 +167,7 @@ struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopyMeshToAssetOptions
 };
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopyMorphTargetToAssetOptions
+struct FGeometryScriptCopyMorphTargetToAssetOptions
 {
 	GENERATED_BODY()
 
@@ -133,11 +181,14 @@ struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopyMorphTargetToAssetOptions
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	bool bDeferMeshPostEditChange = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	bool bCopyNormals = false;
 };
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopySkinWeightProfileToAssetOptions
+struct FGeometryScriptCopySkinWeightProfileToAssetOptions
 {
 	GENERATED_BODY()
 
@@ -157,8 +208,8 @@ struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptCopySkinWeightProfileToAssetOpti
 // Although the class name indicates StaticMeshFunctions, that was a naming mistake that is difficult
 // to correct. This class is intended to serve as a generic asset utils function library. The naming
 // issue is only visible at the C++ level. It is not visible in Python or BP.
-UCLASS(meta = (ScriptName = "GeometryScript_AssetUtils"))
-class GEOMETRYSCRIPTINGCORE_API UGeometryScriptLibrary_StaticMeshFunctions : public UBlueprintFunctionLibrary
+UCLASS(MinimalAPI, meta = (ScriptName = "GeometryScript_AssetUtils"))
+class UGeometryScriptLibrary_StaticMeshFunctions : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 public:
@@ -168,7 +219,7 @@ public:
 	* succeed for the given LODType and LODIndex. 
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|StaticMesh", meta = (ExpandEnumAsExecs = "Outcome"))
-	static bool
+	static UE_API bool
 	CheckStaticMeshHasAvailableLOD(
 		UStaticMesh* StaticMeshAsset, 
 		FGeometryScriptMeshReadLOD RequestedLOD,
@@ -178,8 +229,8 @@ public:
 	/**
 	 * Determine the number of available LODs of the requested LODType in a Static Mesh Asset
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|StaticMesh")
-	static int
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|StaticMesh", meta=(ScriptName="GetNumStaticMeshLodsOfType;GetNumStaticMeshLODsOfType"))
+	static UE_API int
 	GetNumStaticMeshLODsOfType(
 		UStaticMesh* StaticMeshAsset, 
 		EGeometryScriptLODType LODType = EGeometryScriptLODType::SourceModel);
@@ -193,7 +244,7 @@ public:
 	*/
 	//~ Note this V2 version adds the bUseSectionMaterials parameter
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|StaticMesh", meta = (DisplayName = "Copy Mesh From Static Mesh", ExpandEnumAsExecs = "Outcome"))
-	static UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
 	CopyMeshFromStaticMeshV2(
 		UStaticMesh* FromStaticMeshAsset, 
 		UDynamicMesh* ToDynamicMesh, 
@@ -227,7 +278,7 @@ public:
 	* @param bUseSectionMaterials Whether to assume Dynamic Mesh material IDs are section indices in the target Static Mesh. Should match the value passed to CopyMeshFromStaticMesh. Has no effect if replacing the asset materials.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|StaticMesh", meta = (ExpandEnumAsExecs = "Outcome"))
-	static UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh*
+	static UE_API UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh*
 	CopyMeshToStaticMesh(
 		UDynamicMesh* FromDynamicMesh,
 		UStaticMesh* ToStaticMeshAsset,
@@ -263,7 +314,7 @@ public:
 	* Note that the LOD Index in RequestedLOD will be silently clamped to the available number of LODs (SourceModel or RenderData)
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|StaticMesh", meta = (ExpandEnumAsExecs = "Outcome"))
-	static void
+	static UE_API void
 	GetSectionMaterialListFromStaticMesh(
 		UStaticMesh* FromStaticMeshAsset, 
 		FGeometryScriptMeshReadLOD RequestedLOD,
@@ -283,7 +334,7 @@ public:
 	* Note that the LOD Index in RequestedLOD will be silently clamped to the available number of LODs
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|SkeletalMesh", meta = (DisplayName = "Get LOD Material List From Skeletal Mesh", ExpandEnumAsExecs = "Outcome"))
-	static void
+	static UE_API void
 	GetLODMaterialListFromSkeletalMesh(
 		USkeletalMesh* FromSkeletalMeshAsset,
 		FGeometryScriptMeshReadLOD RequestedLOD,
@@ -298,7 +349,7 @@ public:
 	 * was used to create a DynamicMesh with bUseSectionMaterials=false
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|StaticMesh")
-	static void 
+	static UE_API void 
 	GetMaterialListFromStaticMesh(const UStaticMesh* FromStaticMeshAsset,
 		TArray<UMaterialInterface*>& MaterialList,
 		TArray<FName>& MaterialSlotNames,
@@ -309,7 +360,7 @@ public:
 	 * Note: For LOD-specific materials, use GetLODMaterialListFromSkeletalMesh instead.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|SkeletalMesh")
-	static void
+	static UE_API void
 	GetMaterialListFromSkeletalMesh(const USkeletalMesh* FromSkeletalMeshAsset,
 		TArray<UMaterialInterface*>& MaterialList,
 		TArray<FName>& MaterialSlotNames,
@@ -319,7 +370,7 @@ public:
 	 * Converts material map to a material list and a slot names list. Null materials will be kept in the list, and the list will have the same number of elements as the map.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Materials")
-	static void ConvertMaterialMapToMaterialList(const TMap<FName, UMaterialInterface*>& MaterialMap,
+	static UE_API void ConvertMaterialMapToMaterialList(const TMap<FName, UMaterialInterface*>& MaterialMap,
 		TArray<UMaterialInterface*>& MaterialList,
 		TArray<FName>& MaterialSlotNames);
 
@@ -329,14 +380,14 @@ public:
 	 * slot names will be auto-generated (as '[Name of material]_[Index]', or 'Material_[Index]' for null materials)
 	 */
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Materials")
-	static UPARAM(DisplayName = "Material Map") TMap<FName, UMaterialInterface*> ConvertMaterialListToMaterialMap(const TArray<UMaterialInterface*>& MaterialList,
+	static UE_API UPARAM(DisplayName = "Material Map") TMap<FName, UMaterialInterface*> ConvertMaterialListToMaterialMap(const TArray<UMaterialInterface*>& MaterialList,
 		const TArray<FName>& MaterialSlotNames);
 
 	/** 
 	* Extracts a Dynamic Mesh from a Skeletal Mesh Asset. 
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|SkeletalMesh", meta = (ExpandEnumAsExecs = "Outcome"))
-	static UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
 	CopyMeshFromSkeletalMesh(
 		USkeletalMesh* FromSkeletalMeshAsset, 
 		UDynamicMesh* ToDynamicMesh,
@@ -349,7 +400,7 @@ public:
 	* Updates a Skeletal Mesh Asset with new geometry and bone weights data from a Dynamic Mesh.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|SkeletalMesh", meta = (ExpandEnumAsExecs = "Outcome"))
-	static UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
 	CopyMeshToSkeletalMesh(
 		UDynamicMesh* FromDynamicMesh, 
 		USkeletalMesh* ToSkeletalMeshAsset,
@@ -367,7 +418,7 @@ public:
 	* @param MorphTargetName the name of the morph target as it will appear in the UI
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|SkeletalMesh", meta = (ExpandEnumAsExecs = "Outcome"))
-	static UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
 	CopyMorphTargetToSkeletalMesh(
 		UDynamicMesh* FromMorphTarget, 
 		USkeletalMesh* ToSkeletalMeshAsset,
@@ -386,7 +437,7 @@ public:
 	* @param SourceProfileName The name of the skin weight profile to copy from the dynamic mesh. Leave blank for the default profile.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "GeometryScript|SkeletalMesh", meta = (ExpandEnumAsExecs = "Outcome"))
-	static UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
+	static UE_API UPARAM(DisplayName = "Dynamic Mesh") UDynamicMesh* 
 	CopySkinWeightProfileToSkeletalMesh(
 		UDynamicMesh* FromDynamicMesh, 
 		USkeletalMesh* ToSkeletalMeshAsset,
@@ -397,3 +448,5 @@ public:
 		EGeometryScriptOutcomePins& Outcome,
 		UGeometryScriptDebug* Debug = nullptr);
 };
+
+#undef UE_API

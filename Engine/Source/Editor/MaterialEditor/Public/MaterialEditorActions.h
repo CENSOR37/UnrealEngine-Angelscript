@@ -137,6 +137,7 @@ public:
 	/** Local variables select helpers */
 	TSharedPtr< FUICommandInfo > SelectNamedRerouteDeclaration;
 	TSharedPtr< FUICommandInfo > SelectNamedRerouteUsages;
+	TSharedPtr<FUICommandInfo> CreateRerouteUsageFromDeclaration;
 
 	/** Conversion between reroute nodes and local variables */
 	TSharedPtr< FUICommandInfo > ConvertRerouteToNamedReroute;
@@ -145,8 +146,11 @@ public:
 	/** Stops a node from being previewed in the viewport */
 	TSharedPtr< FUICommandInfo > StopPreviewNode;
 	
-	/** Makes a new be previewed in the viewport */
+	/** Makes the selected node be previewed in the viewport */
 	TSharedPtr< FUICommandInfo > StartPreviewNode;
+
+	/** Previews the currently-hovered node */
+	TSharedPtr< FUICommandInfo > PreviewHoveredNode;
 	
 	/** Enables realtime previewing of this node */
 	TSharedPtr< FUICommandInfo > EnableRealtimePreviewNode;
@@ -193,6 +197,9 @@ public:
 	/** Reset pin to default value */
 	TSharedPtr< FUICommandInfo > ResetToDefault;
 
+	/** Delete Pin */
+	TSharedPtr< FUICommandInfo > DeletePin;
+
 	/** Create slab node */
 	TSharedPtr< FUICommandInfo > CreateSlabNode;
 
@@ -204,6 +211,9 @@ public:
 
 	/** Create weight node */
 	TSharedPtr< FUICommandInfo > CreateWeightNode;
+
+	/** Create select node */
+	TSharedPtr< FUICommandInfo > CreateSelectNode;
 
 	TSharedPtr< FUICommandInfo > QualityLevel_All;
 	TSharedPtr< FUICommandInfo > QualityLevel_Epic;

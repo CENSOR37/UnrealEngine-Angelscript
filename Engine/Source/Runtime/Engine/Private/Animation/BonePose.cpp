@@ -5,7 +5,9 @@
 #include "AnimationRuntime.h"
 #include "AnimEncoding.h"
 #include "Animation/AnimSequenceHelpers.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
+#include "HAL/IConsoleManager.h"
+
 #if INTEL_ISPC
 #include "BonePose.ispc.generated.h"
 
@@ -30,7 +32,7 @@ void FCompactPose::NormalizeRotations()
 	if (bAnim_BonePose_ISPC_Enabled)
 	{
 #if INTEL_ISPC
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				this->Bones.GetData(),
@@ -56,7 +58,7 @@ void FCompactPose::ResetToAdditiveIdentity()
 	if (bAnim_BonePose_ISPC_Enabled)
 	{
 #if INTEL_ISPC
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				this->Bones.GetData(),
@@ -82,7 +84,7 @@ void FCompactHeapPose::NormalizeRotations()
 	if (bAnim_BonePose_ISPC_Enabled)
 	{
 #if INTEL_ISPC
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				this->Bones.GetData(),
@@ -108,7 +110,7 @@ void FCompactHeapPose::ResetToAdditiveIdentity()
 	if (bAnim_BonePose_ISPC_Enabled)
 	{
 #if INTEL_ISPC
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				this->Bones.GetData(),

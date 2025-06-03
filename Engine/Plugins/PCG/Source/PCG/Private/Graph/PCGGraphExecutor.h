@@ -42,7 +42,7 @@ namespace PCGGraphExecutor
 	void ClearAsyncFlags(TSet<TObjectPtr<UObject>>& AsyncObjects);
 }
 
-class FPCGGraphExecutor : public FGCObject
+class FPCGGraphExecutor : public FGCObject, public TSharedFromThis<FPCGGraphExecutor>
 {
 public:
 	// Default constructor used by unittests
@@ -54,12 +54,14 @@ public:
 	void Compile(UPCGGraph* InGraph);
 
 	/** Schedules the execution of a given graph with specified inputs. This call is threadsafe */
-	FPCGTaskId Schedule(UPCGComponent* InComponent, const TArray<FPCGTaskId>& TaskDependency = TArray<FPCGTaskId>(), const FPCGStack* InFromStack = nullptr);
+	FPCGTaskId Schedule(IPCGGraphExecutionSource* InExecutionSource, const TArray<FPCGTaskId>& TaskDependency = TArray<FPCGTaskId>(), const FPCGStack* InFromStack = nullptr);
 
 	/** Schedules the execution of a given graph with specified inputs. This call is threadsafe */
+	FPCGTaskId ScheduleGraph(const FPCGScheduleGraphParams& InParams);
+
 	FPCGTaskId Schedule(
 		UPCGGraph* Graph,
-		UPCGComponent* InSourceComponent,
+		IPCGGraphExecutionSource* InExecutionSource,
 		FPCGElementPtr PreGraphElement,
 		FPCGElementPtr InputElement,
 		const TArray<FPCGTaskId>& TaskDependency,
@@ -67,13 +69,13 @@ public:
 		bool bAllowHierarchicalGeneration);
 
 	/** Cancels all tasks originating from the given component */
-	TArray<UPCGComponent*> Cancel(UPCGComponent* InComponent);
+	TArray<IPCGGraphExecutionSource*> Cancel(IPCGGraphExecutionSource* InExecutionSource);
 	
 	/** Cancels all tasks running a given graph */
-	TArray<UPCGComponent*> Cancel(UPCGGraph* InGraph);
+	TArray<IPCGGraphExecutionSource*> Cancel(UPCGGraph* InGraph);
 
 	/** Cancels all tasks */
-	TArray<UPCGComponent*> CancelAll();
+	TArray<IPCGGraphExecutionSource*> CancelAll();
 
 	/** Returns true if any task is scheduled or executing for the given graph. */
 	bool IsGraphCurrentlyExecuting(const UPCGGraph* InGraph);
@@ -81,26 +83,32 @@ public:
 	/** Returns true if any task is scheduled or executing for any graph */
 	bool IsAnyGraphCurrentlyExecuting() const;
 	
-	// Back compatibility function. Use ScheduleGenericWithContext
-	FPCGTaskId ScheduleGeneric(TFunction<bool()> InOperation, UPCGComponent* InSourceComponent, const TArray<FPCGTaskId>& TaskExecutionDependencies);
-	FPCGTaskId ScheduleGeneric(TFunction<bool()> InOperation, TFunction<void()> InAbortOperation, UPCGComponent* InSourceComponent, const TArray<FPCGTaskId>& TaskExecutionDependencies);
+	// General job scheduling
+	FPCGTaskId ScheduleGeneric(const FPCGScheduleGenericParams& Params);
+
+	// Back compatibility function. Use ScheduleGenericWithContext or ScheduleGeneric taking a FPCGScheduleGenericParams
+	FPCGTaskId ScheduleGeneric(TFunction<bool()> InOperation, IPCGGraphExecutionSource* InExecutionSource, const TArray<FPCGTaskId>& TaskExecutionDependencies);
+	FPCGTaskId ScheduleGeneric(TFunction<bool()> InOperation, TFunction<void()> InAbortOperation, IPCGGraphExecutionSource* InExecutionSource, const TArray<FPCGTaskId>& TaskExecutionDependencies);
 
 	/** General job scheduling
-	*  @param InOperation:               Callback that takes a Context as argument and returns true if the task is done, false otherwise
-	*  @param InSourceComponent:         PCG component associated with this task. Can be null.
-	*  @param TaskExecutionDependencies: Task will wait on these tasks to execute and won't take their output data as input.
-	*  @param TaskDataDependencies:      Task will wait on these tasks to execute and will take their output data as input.
+	*  @param InOperation:                Callback that takes a Context as argument and returns true if the task is done, false otherwise
+	*  @param InExecutionSource:          Execution source associated with this task. Can be null.
+	*  @param TaskExecutionDependencies:  Task will wait on these tasks to execute and won't take their output data as input.
+	*  @param TaskDataDependencies:       Task will wait on these tasks to execute and will take their output data as input.
+	*  @param bSupportBasePointDataInput: When true, generic element will not convert input to UPCGPointData, this is false by default to preserver backward compatibility.
+	* 
 	*/
-	FPCGTaskId ScheduleGenericWithContext(TFunction<bool(FPCGContext*)> InOperation, UPCGComponent* InSourceComponent, const TArray<FPCGTaskId>& TaskExecutionDependencies, const TArray<FPCGTaskId>& TaskDataDependencies);
+	FPCGTaskId ScheduleGenericWithContext(TFunction<bool(FPCGContext*)> InOperation, IPCGGraphExecutionSource* InExecutionSource, const TArray<FPCGTaskId>& TaskExecutionDependencies, const TArray<FPCGTaskId>& TaskDataDependencies, bool bSupportBasePointDataInput = false);
 
 	/** General job scheduling
-	*  @param InOperation:               Callback that takes a Context as argument and returns true if the task is done, false otherwise
-	*  @param InAbortOperation:          Callback that is called if the task is aborted (cancelled) before fully executed.
-	*  @param InSourceComponent:         PCG component associated with this task. Can be null.
-	*  @param TaskExecutionDependencies: Task will wait on these tasks to execute and won't take their output data as input.
-	*  @param TaskDataDependencies:      Task will wait on these tasks to execute and will take their output data as input.
+	*  @param InOperation:                Callback that takes a Context as argument and returns true if the task is done, false otherwise
+	*  @param InAbortOperation:           Callback that is called if the task is aborted (cancelled) before fully executed.
+	*  @param InExecutionSource:          Execution source associated with this task. Can be null.
+	*  @param TaskExecutionDependencies:  Task will wait on these tasks to execute and won't take their output data as input.
+	*  @param TaskDataDependencies:       Task will wait on these tasks to execute and will take their output data as input.
+	*  @param bSupportBasePointDataInput: When true, generic element will not convert input to UPCGPointData, this is false by default to preserver backward compatibility.
 	*/
-	FPCGTaskId ScheduleGenericWithContext(TFunction<bool(FPCGContext*)> InOperation, TFunction<void(FPCGContext*)> InAbortOperation, UPCGComponent* InSourceComponent, const TArray<FPCGTaskId>& TaskExecutionDependencies, const TArray<FPCGTaskId>& TaskDataDependencies);
+	FPCGTaskId ScheduleGenericWithContext(TFunction<bool(FPCGContext*)> InOperation, TFunction<void(FPCGContext*)> InAbortOperation, IPCGGraphExecutionSource* InExecutionSource, const TArray<FPCGTaskId>& TaskExecutionDependencies, const TArray<FPCGTaskId>& TaskDataDependencies, bool bSupportBasePointDataInput = false);
 
 	/** Gets data in the output results. Returns false if data is not ready. */
 	bool GetOutputData(FPCGTaskId InTaskId, FPCGDataCollection& OutData);
@@ -115,7 +123,11 @@ public:
 	const FPCGGraphCompiler* GetCompiler() const { return &GraphCompiler; }
 
 #if WITH_EDITOR
+	/** Experimental & Internal - Visits all intermediate results for all tasks. Requires SetKeepIntermediateResults to be called before hand. */
 	FPCGTaskId ScheduleDebugWithTaskCallback(UPCGComponent* InComponent, TFunction<void(FPCGTaskId, const UPCGNode*, const FPCGDataCollection&)> TaskCompleteCallback);
+
+	/** Notifies the executor to keep all intermediate results. Is needed prior to the ScheduleDebugWithTaskCallback call. @todo_pcg: Replace this & SetDisableClearResults with an enum. */
+	void SetKeepIntermediateResults(bool bInKeepIntermediateResults) { bDebugKeepIntermediateResults = bInKeepIntermediateResults; }
 
 	/** Notify compiler that graph has changed so it'll be removed from the cache */
 	void NotifyGraphChanged(UPCGGraph* InGraph, EPCGChangeType ChangeType);
@@ -126,6 +138,7 @@ public:
 
 	/** "Tick" of the graph executor. This call is NOT THREADSAFE */
 	void Execute();
+	void Execute(double& InOutEndTime);
 
 	/** Expose cache so it can be dirtied */
 	FPCGGraphCache& GetCache() { return GraphCache; }
@@ -137,6 +150,9 @@ public:
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual FString GetReferencerName() const override { return TEXT("FPCGGraphExecutor"); }
 	//~End FGCObject interface
+
+	void AddReleasedContextForGC(FPCGContext* InContext);
+	void RemoveReleasedContextForGC(FPCGContext* InContext);
 
 private:
 	friend UPCGSubsystem;
@@ -172,9 +188,7 @@ private:
 	void SetLandscapeHeightPCGData(FPCGTaskId InGraphExecutionTaskId, UPCGData* InData) { SetExecutionCacheData(InGraphExecutionTaskId, EExecutionCacheDataType::LandscapeHeightData, InData); }
 	void SetOriginalActorPCGData(FPCGTaskId InGraphExecutionTaskId, UPCGData* InData) { SetExecutionCacheData(InGraphExecutionTaskId, EExecutionCacheDataType::OriginalActorData, InData); }
 
-	void ExecuteV1();
-	void ExecuteV2();
-	double GetTickBudgetInSeconds() const;
+	static double GetTickBudgetInSeconds();
 		
 	struct FCachedResult
 	{
@@ -185,18 +199,35 @@ private:
 		bool bDoDynamicTaskCulling = false;
 		bool bIsPostGraphTask = false;		
 	};
-		
-	void PostTaskExecute(TSharedPtr<FPCGGraphActiveTask> ActiveTask, bool bIsDone);
-	bool ProcessScheduledTasks();
-	void ExecuteTasksEnded();
-	bool ExecuteScheduling(double EndTime, TSharedPtr<FPCGGraphActiveTask>* OutMainThreadTask = nullptr, bool bForceCheckSleepingTasks = false);
 
-	TSet<UPCGComponent*> Cancel(TFunctionRef<bool(TWeakObjectPtr<UPCGComponent>)> CancelFilter);
+	// Handler that we can use as a Weak ptr to determine if the Executor is still valid
+	class FGameThreadHandler : public TSharedFromThis<FGameThreadHandler>
+	{
+	public:
+		FGameThreadHandler(FPCGGraphExecutor* InExecutor)
+			: Executor(InExecutor) { }
+
+		FPCGGraphExecutor* GetExecutor() { return Executor; }
+
+	private:
+		FPCGGraphExecutor* Executor = nullptr;
+	};
+
+	FPCGTaskId ScheduleSingleElement(TSharedRef<IPCGElement> Element, bool bHasAbortCallbacks, IPCGGraphExecutionSource* InExecutionSource,
+		const TArray<FPCGTaskId>& TaskExecutionDependencies, const TArray<FPCGTaskId>& TaskDataDependencies);
+
+	void PostTaskExecute(TSharedPtr<FPCGGraphActiveTask> ActiveTask, bool bIsDone);
+	bool ProcessScheduledTasks(double EndTime);
+	void ExecuteTasksEnded();
+	bool ExecuteScheduling(double EndTime, TSharedPtr<FPCGGraphActiveTask>* OutMainThreadTask = nullptr, bool bForceCheckPausedTasks = false);
+	void CheckState(bool bIsInGameThread);
+
+	TSet<IPCGGraphExecutionSource*> Cancel(TFunctionRef<bool(TWeakInterfacePtr<IPCGGraphExecutionSource>)> CancelFilter);
 	void ClearAllTasks();
 	void QueueNextTasks(FPCGTaskId FinishedTask);
 	TArray<FCachedResult*> QueueNextTasksInternal(FPCGTaskId FinishedTask);
 
-	bool CancelNextTasks(FPCGTaskId CancelledTask, TSet<UPCGComponent*>& OutCancelledComponents);
+	bool CancelNextTasks(FPCGTaskId CancelledTask, TSet<IPCGGraphExecutionSource*>& OutCancelledExecutionSources);
 	void RemoveTaskFromInputSuccessors(FPCGTaskId CancelledTask, const TArray<FPCGGraphTaskInput>& CancelledTaskInputs);
 	void RemoveTaskFromInputSuccessorsNoLock(FPCGTaskId CancelledTask, const TArray<FPCGGraphTaskInput>& CancelledTaskInputs);
 	
@@ -208,6 +239,10 @@ private:
 	void BuildTaskInput(FPCGGraphTask& Task, TArray<FPCGTaskId>& ResultsToMarkAsRead);
 	/** Will check the cache for existing result or create and initialize the FPCGContext to the task */
 	void PrepareForExecute(FPCGGraphTask& Task, FCachedResult*& OutCachedResult, bool bLiveTasksLockAlreadyLocked);
+
+#if WITH_EDITOR
+	static void DebugDisplayTask(TWeakPtr<FGameThreadHandler> GameThreadHandler, TSharedPtr<FPCGGraphActiveTask> ActiveTaskPtr);
+#endif
 
 	/** Store cache results and Queue next tasks */
 	void ProcessCachedResults(TArray<FCachedResult*> CachedResults);
@@ -228,7 +263,7 @@ private:
 	FPCGElementPtr GetFetchInputElement();
 	FPCGElementPtr GetPreGraphElement();
 
-	void LogTaskState() const;
+	void LogTaskStateNoLock() const;
 
 	int32 GetNonScheduledRemainingTaskCount() const;
 
@@ -240,6 +275,8 @@ private:
 	void ReleaseGenerationNotification();
 	void OnNotificationCancel();
 	static FTextFormat GetNotificationTextFormat();
+
+	void SetDisableClearResults(bool bInDisableClearResults) { bDisableClearResults = bInDisableClearResults; }
 #endif
 
 	/** Graph compiler that turns a graph into tasks */
@@ -258,27 +295,28 @@ private:
 	 * Define a Lock level for future reference. Rule is when we have a lock, we can't lock a lower or equal level lock to prevent deadlocks.
 	 * Example: When locking LiveTasksLock we can't lock ScheduleLock or CollectGCReferenceTasksLock 
 	 */
+	using FPCGLock = UE::FSpinLock;
 
 	/** Lock level - 1 (top most lock) */
-	UE::FSpinLock ScheduleLock;
+	FPCGLock ScheduleLock;
 	TArray<FPCGGraphScheduleTask> ScheduledTasks;
 	std::atomic<bool> SchedulingDisabled = false;
 
 	/** Lock level 2 */
-	mutable UE::FSpinLock TasksLock;
+	mutable FPCGLock TasksLock;
 	TMap<FPCGTaskId, FPCGGraphTask> Tasks;
 	TMap<FPCGTaskId, TSet<FPCGTaskId>> TaskSuccessors;
 
 	/** Lock level 3 */
-	UE::FSpinLock LiveTasksLock;
+	FPCGLock LiveTasksLock;
 	TArray<FPCGGraphTask> ReadyTasks;
 	TArray<TSharedPtr<FPCGGraphActiveTask>> ActiveTasks;
 	TArray<TSharedPtr<FPCGGraphActiveTask>> ActiveTasksGameThreadOnly;
-	TArray<TSharedPtr<FPCGGraphActiveTask>> SleepingTasks;
-	bool bNeedToCheckSleepingTasks = false;
+	TArray<TSharedPtr<FPCGGraphActiveTask>> PausedTasks;
+	bool bNeedToCheckPausedTasks = false;
 
-	/** Lock level 3 */
-	UE::FSpinLock CollectGCReferenceTasksLock;
+	/** Lock level leaf */
+	FPCGLock CollectGCReferenceTasksLock;
 	TSet<TSharedPtr<FPCGGraphActiveTask>> CollectGCReferenceTasks;
 			
 	/** Map of node instances to their output, could be cleared once execution is done */
@@ -295,12 +333,20 @@ private:
 	};
 
 	/** Lock level 4 */
-	UE::FSpinLock CachingResultsLock;
+	UE::FSpinLock PausedTaskSuccessorsLock;
+	TMap<FPCGTaskId, TArray<TSharedPtr<FPCGGraphActiveTask>>> PausedTaskSuccessors;
+	
+	/** Lock level leaf */
+	FPCGLock CachingResultsLock;
 	// Used to keep GC references to in flight caching results (not yet stored to output and might not be in cache anymore)
-	TMap<FPCGTaskId, TUniquePtr<FCachedResult>> CollectGCCachingResults;
+	TMap<FPCGTaskId, TUniquePtr<FCachedResult>> CachingResultsForGC;
 
-	/** Lock level 4 */
-	UE::FSpinLock TaskOutputsLock;
+	/** Lock level leaf */
+	FPCGLock ReleasedContextLock;
+	TSet<FPCGContext*> ReleasedContextsForGC;
+
+	/** Lock level leaf */
+	FPCGLock TaskOutputsLock;
 	TMap<FPCGTaskId, FOutputDataInfo> TaskOutputs;
 	
 	/** Monotonically increasing id. Should be reset once all tasks are executed, should be protected by the ScheduleLock */
@@ -318,47 +364,29 @@ private:
 	};
 
 	/** Per graph execution cache, gets emptied when executor has no more work to do */
-	UE::FSpinLock GraphExecutionCachesLock;
+	FPCGLock GraphExecutionCachesLock;
 	TMap<FPCGTaskId, FGraphExecutionCache> GraphExecutionCaches;
 
 	std::atomic<bool> bNeedToExecuteTasksEnded = false;
-
-	/** Runtime information */
-	int32 CurrentlyUsedThreads = 0;
+	std::atomic<int32> NewReadyTaskCount = 0;
 
 #if WITH_EDITOR
 	TWeakPtr<IPCGEditorProgressNotification> GenerationProgressNotification;
 	double GenerationProgressNotificationStartTime = 0.0;
 	int32 GenerationProgressLastTaskNum = 0;
+
+	/** Set true when a non-runtime-gen component is scheduled and reset to false when all tasks are done executing. */
+	std::atomic<bool> bAnyNonRuntimeGenComponentScheduled = false;
+
+	bool bDebugKeepIntermediateResults = false;
+	bool bDisableClearResults = false;
 #endif
 
 	TObjectPtr<UWorld> World = nullptr;
 
-	// Temporary while the 2 schedulers exist
-	enum class EExecuteVersion : uint8
-	{
-		None,
-		V1,
-		V2
-	};
-	EExecuteVersion ExecuteVersion = EExecuteVersion::None;
-
-	EExecuteVersion GetExecuteVersion() const;
-
-	// Handler that we can use as a Weak ptr to determine if the Executor is still valid
-	class FGameThreadHandler : public TSharedFromThis<FGameThreadHandler>
-	{
-	public:
-		FGameThreadHandler(FPCGGraphExecutor* InExecutor)
-			: Executor(InExecutor) { }
-
-		FPCGGraphExecutor* GetExecutor() { return Executor; }
-
-	private:
-		FPCGGraphExecutor* Executor = nullptr;
-	};
-
 	TSharedPtr<FGameThreadHandler> GameThreadHandler;
+
+	double LastSchedulingErrorCheck = 0.0;
 };
 
 class FPCGFetchInputElement : public IPCGElement
@@ -370,6 +398,7 @@ public:
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
 	virtual bool IsPassthrough(const UPCGSettings* InSettings) const override { return true; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };
 
 class FPCGPreGraphElement : public IPCGElement
@@ -380,16 +409,17 @@ public:
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
 	virtual bool IsPassthrough(const UPCGSettings* InSettings) const override { return true; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };
 
 class FPCGGenericElement : public IPCGElement
 {
 public:
-	using FContextAllocator = TFunction<FPCGContext*(const FPCGDataCollection&, TWeakObjectPtr<UPCGComponent>, const UPCGNode*)>;
+	using FContextAllocator = TFunction<FPCGContext*(const FPCGInitializeElementParams&)>;
 
 	FPCGGenericElement(
 		TFunction<bool(FPCGContext*)> InOperation,
-		const FContextAllocator& InContextAllocator = (FContextAllocator)[](const FPCGDataCollection&, TWeakObjectPtr<UPCGComponent>, const UPCGNode*)
+		const FContextAllocator& InContextAllocator = (FContextAllocator)[](const FPCGInitializeElementParams&)
 	{
 		return new FPCGContext();
 	});
@@ -397,15 +427,34 @@ public:
 	FPCGGenericElement(
 		TFunction<bool(FPCGContext*)> InOperation,
 		TFunction<void(FPCGContext*)> InAbortOperation,
-		const FContextAllocator& InContextAllocator = (FContextAllocator)[](const FPCGDataCollection&, TWeakObjectPtr<UPCGComponent>, const UPCGNode*)
+		const FContextAllocator& InContextAllocator = (FContextAllocator)[](const FPCGInitializeElementParams&)
+	{
+		return new FPCGContext();
+	});
+
+	FPCGGenericElement(
+		TFunction<bool(FPCGContext*)> InOperation,
+		TFunction<void(FPCGContext*)> InAbortOperation,
+		bool bInSupportBasePointDataInput,
+		const FContextAllocator& InContextAllocator = (FContextAllocator)[](const FPCGInitializeElementParams&)
+	{
+		return new FPCGContext();
+	});
+
+	FPCGGenericElement(
+		TFunction<bool(FPCGContext*)> InOperation,
+		TFunction<void(FPCGContext*)> InAbortOperation,
+		bool bInSupportBasePointDataInput,
+		bool bInCanExecuteOnlyOnMainThread,
+		const FContextAllocator& InContextAllocator = (FContextAllocator)[](const FPCGInitializeElementParams&)
 	{
 		return new FPCGContext();
 	});
 	
-	virtual FPCGContext* Initialize(const FPCGDataCollection& InputData, TWeakObjectPtr<UPCGComponent> SourceComponent, const UPCGNode* Node) override;
+	virtual FPCGContext* Initialize(const FPCGInitializeElementParams& InParams) override;
 
 	virtual bool IsCacheable(const UPCGSettings* InSettings) const override { return false; }
-	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override { return true; }
+	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override { return bCanExecuteOnlyOnMainThread; }
 
 protected:
 	// Important note: generic elements must always be run on the main thread
@@ -413,6 +462,7 @@ protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
 	virtual void AbortInternal(FPCGContext* Context) const override;
 	virtual bool IsCancellable() const override { return false; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return bSupportBasePointDataInput; }
 
 #if WITH_EDITOR
 	virtual bool ShouldLog() const override { return false; }
@@ -421,6 +471,8 @@ protected:
 private:
 	TFunction<bool(FPCGContext*)> Operation;
 	TFunction<void(FPCGContext*)> AbortOperation;
+	bool bSupportBasePointDataInput = false;
+	bool bCanExecuteOnlyOnMainThread = true;
 
 	/** Creates a context object for this element. */
 	FContextAllocator ContextAllocator;
@@ -454,6 +506,8 @@ namespace PCGGraphExecutor
 
 		//~Begin IPCGElement interface
 		virtual bool IsGridLinkage() const override { return true; }
+		virtual bool SupportsGPUResidentData(FPCGContext* InContext) const override;
+		virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 		//~End IPCGElement interface
 
 		const UPCGPin* GetUpstreamPin() const { return UpstreamPin.Get(); }
@@ -512,4 +566,3 @@ public:
 	UPROPERTY()
 	TSoftObjectPtr<const UPCGPin> UpstreamPin = nullptr;
 };
-

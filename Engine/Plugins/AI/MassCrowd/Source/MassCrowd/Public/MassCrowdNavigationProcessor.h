@@ -19,8 +19,8 @@ public:
 	UMassCrowdLaneTrackingSignalProcessor();
 
 protected:
-	virtual void Initialize(UObject& Owner) override;
-	virtual void ConfigureQueries() override;
+	virtual void InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager) override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void SignalEntities(FMassEntityManager& EntityManager, FMassExecutionContext& Context, FMassSignalNameLookup& /*Unused*/) override;
 };
 
@@ -34,7 +34,7 @@ public:
 	UMassCrowdLaneTrackingDestructor();
 
 protected:
-	virtual void ConfigureQueries() override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 
 	FMassEntityQuery EntityQuery;
@@ -50,8 +50,8 @@ public:
 	UMassCrowdDynamicObstacleProcessor();
 
 protected:
-	virtual void Initialize(UObject& Owner) override;
-	virtual void ConfigureQueries() override;
+	virtual void InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager)override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context);
 
 	void OnStop(FMassCrowdObstacleFragment& OutObstacle, const float Radius);
@@ -73,7 +73,7 @@ public:
 	UMassCrowdDynamicObstacleInitializer();
 
 protected:
-	virtual void ConfigureQueries() override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 
 	FMassEntityQuery EntityQuery;
@@ -89,8 +89,8 @@ public:
 	UMassCrowdDynamicObstacleDeinitializer();
 
 protected:
-	virtual void Initialize(UObject& Owner) override;
-	virtual void ConfigureQueries() override;
+	virtual void InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager) override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 
 	UPROPERTY(Transient)

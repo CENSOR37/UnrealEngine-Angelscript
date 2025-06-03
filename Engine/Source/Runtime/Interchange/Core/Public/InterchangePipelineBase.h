@@ -60,11 +60,19 @@ struct FInterchangePipelineContextParams
 {
 	GENERATED_BODY()
 
+	UPROPERTY()
 	EInterchangePipelineContext ContextType = EInterchangePipelineContext::None;
-	UClass* ImportObjectType = nullptr;
-	TObjectPtr<UObject> ReimportAsset = nullptr;
-	const UInterchangeBaseNodeContainer* BaseNodeContainer = nullptr;
 
+	UPROPERTY()
+	TObjectPtr<UClass> ImportObjectType = nullptr;
+
+	UPROPERTY()
+	TObjectPtr<UObject> ReimportAsset = nullptr;
+
+	UPROPERTY()
+	TObjectPtr<const UInterchangeBaseNodeContainer> BaseNodeContainer = nullptr;
+
+	friend FArchive& operator<<(FArchive& Ar, FInterchangePipelineContextParams& Params);
 };
 
 USTRUCT(BlueprintType)
@@ -75,6 +83,8 @@ struct FInterchangePipelinePropertyStatePerContext
 	/** If true, the property is visible. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Property States")
 	bool bVisible = true;
+
+	friend FArchive& operator<<(FArchive& Ar, FInterchangePipelinePropertyStatePerContext& Params);
 };
 
 USTRUCT(BlueprintType)
@@ -156,6 +166,8 @@ struct FInterchangePipelinePropertyStates
 	/** The property states for the reimport context. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Context Properties States")
 	FInterchangePipelinePropertyStatePerContext ReimportStates;
+
+	friend FArchive& operator<<(FArchive& Ar, FInterchangePipelinePropertyStates& Params);
 };
 
 struct FInterchangeConflictInfo
@@ -300,7 +312,7 @@ public:
 	}
 
 	UE_DEPRECATED(5.4, "This function will be remove, call CanExecuteOnAnyThread function")
-	INTERCHANGECORE_API bool ScriptedCanExecuteOnAnyThread(EInterchangePipelineTask PipelineTask)
+	bool ScriptedCanExecuteOnAnyThread(EInterchangePipelineTask PipelineTask)
 	{
 		return CanExecuteOnAnyThread(PipelineTask);
 	}
@@ -311,7 +323,7 @@ public:
 	 * import processes at the same time.
 	 *
 	 */
-	INTERCHANGECORE_API virtual bool CanExecuteOnAnyThread(EInterchangePipelineTask PipelineTask)
+	virtual bool CanExecuteOnAnyThread(EInterchangePipelineTask PipelineTask)
 	{
 		return true;
 	}
@@ -341,6 +353,8 @@ public:
 		return true;
 	}
 
+	INTERCHANGECORE_API static FString GetDefaultConfigFileName();
+	
 	INTERCHANGECORE_API void LoadSettings(const FName PipelineStackName, bool bResetPreDialog = false);
 
 	INTERCHANGECORE_API void SaveSettings(const FName PipelineStackName);
@@ -358,7 +372,7 @@ public:
 	/** Transfer the source pipeline adjust settings to this pipeline. */
 	INTERCHANGECORE_API void TransferAdjustSettings(const UInterchangePipelineBase* SourcePipeline);
 
-	INTERCHANGECORE_API void SetShowEssentialsMode(bool bShowEssentialsModeValue)
+	void SetShowEssentialsMode(bool bShowEssentialsModeValue)
 	{
 		bIsShowEssentials = bShowEssentialsModeValue;
 	}
@@ -366,7 +380,7 @@ public:
 	/*
 	 * Set to true if this pipeline is from a re-import or an override pipelines stack
 	 */
-	INTERCHANGECORE_API void SetFromReimportOrOverride(bool bInFromReimportOrOverride)
+	void SetFromReimportOrOverride(bool bInFromReimportOrOverride)
 	{
 		bFromReimportOrOverride = bInFromReimportOrOverride;
 	}
@@ -374,7 +388,7 @@ public:
 	/*
 	 * Return true if the pipeline was created for a re-import or an override pipelines stack
 	 */
-	INTERCHANGECORE_API bool IsFromReimportOrOverride() const
+	bool IsFromReimportOrOverride() const
 	{
 		return bFromReimportOrOverride;
 	}
@@ -398,7 +412,7 @@ public:
 	 * Filter the pipeline properties from the translated data. This function is called by the import dialog after having duplicated and loaded the settings of the pipeline.
 	 * If some specific options change, the UI must refresh the filter. See the IsPropertyChangeNeedRefresh function.
 	 */
-	INTERCHANGECORE_API virtual void FilterPropertiesFromTranslatedData(UInterchangeBaseNodeContainer* InBaseNodeContainer)
+	virtual void FilterPropertiesFromTranslatedData(UInterchangeBaseNodeContainer* InBaseNodeContainer)
 	{
 		//The base class function do not have anything to filter
 	}
@@ -407,13 +421,14 @@ public:
 	 * The import dialog will call this function when the user changes a specific property. Return true if the pipeline UI should be refreshed.
 	 * A refresh will call the FilterPropertiesFromTranslatedData function.
 	 */
-	INTERCHANGECORE_API virtual bool IsPropertyChangeNeedRefresh(const FPropertyChangedEvent& PropertyChangedEvent) const
+	virtual bool IsPropertyChangeNeedRefresh(const FPropertyChangedEvent& PropertyChangedEvent) const
 	{
 		return false;
 	}
 
 	/** Fill the list of all asset this pipeline can create */
-	INTERCHANGECORE_API virtual void GetSupportAssetClasses(TArray<UClass*>& PipelineSupportAssetClasses) const
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline")
+	virtual void GetSupportAssetClasses(TArray<UClass*>& PipelineSupportAssetClasses) const
 	{
 		return;
 	}
@@ -424,14 +439,14 @@ public:
 	 * Return all conflict the pipeline find in the translated data. This function is call by the import dialog.
 	 * If some specific options change, the UI must refresh the conflicts, see function IsPropertyChangeNeedRefresh.
 	 */
-	INTERCHANGECORE_API virtual TArray<FInterchangeConflictInfo> GetConflictInfos(UObject* ReimportObject, UInterchangeBaseNodeContainer* InBaseNodeContainer, UInterchangeSourceData* SourceData)
+	virtual TArray<FInterchangeConflictInfo> GetConflictInfos(UObject* ReimportObject, UInterchangeBaseNodeContainer* InBaseNodeContainer, UInterchangeSourceData* SourceData)
 	{
 		//The base class function do not have any conflict
 		ConflictInfos.Empty();
 		return ConflictInfos;
 	}
 
-	INTERCHANGECORE_API virtual void ShowConflictDialog(const FGuid& ConflictUniqueId)
+	virtual void ShowConflictDialog(const FGuid& ConflictUniqueId)
 	{
 		return;
 	}
@@ -488,7 +503,10 @@ public:
 	static INTERCHANGECORE_API FName GetResultsPropertyName();
 
 	bool CanEditPropertiesStates() { return bAllowPropertyStatesEdition; }
+
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline")
 	bool IsReimportContext() { return bIsReimportContext; }
+
 	bool IsShowEssentials() { return bIsShowEssentials; }
 
 #if WITH_EDITOR
@@ -509,7 +527,7 @@ public:
 	 * The pipeline itself can call the function to know whether a property must be used.
 	 * Example: the override asset name property.
 	 */
-	bool IsStandAlonePipeline()
+	bool IsStandAlonePipeline() const
 	{
 		return this == GetMostPipelineOuter();
 	};
@@ -522,6 +540,7 @@ public:
 
 	/** Begin UObject overrides*/
 	INTERCHANGECORE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	INTERCHANGECORE_API virtual void Serialize(FArchive& Ar) override;
 	/** End UObject overrides */
 
 	/*
@@ -529,7 +548,8 @@ public:
 	 * We will reuse this pipeline when reimporting the asset.
 	 * If false, it's probably a debug helper pipeline that we do not want to save into assets.
 	 */
-	INTERCHANGECORE_API virtual bool SupportReimport() const { return true; }
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline")
+	virtual bool SupportReimport() const { return true; }
 
 	/*
 	 * The Unreal import system has an option to force a name if we import only one main asset (one texture, one mesh or one animation).
@@ -544,11 +564,16 @@ public:
 	UPROPERTY()
 	FString ContentImportPath;
 
-	/*
-	 * Extra data available for scene pipeline, when we do a re-import we need to know what is the level so we do not create a new one.
-	 */
+#if WITH_EDITORONLY_DATA
+	/**
+	 * Path of the pipeline object used to create an instance of the pipeline.
+	 * Useful for creating section names for caching the properties in ini file.
+	*/
 	UPROPERTY()
-	FSoftObjectPath ReimportLevel;
+	FSoftObjectPath OriginalPipelinePath;
+#endif
+
+	INTERCHANGECORE_API UInterchangePipelineBase* GetMostPipelineOuter() const;
 
 protected:
 
@@ -592,11 +617,9 @@ protected:
 	{
 	}
 
-	INTERCHANGECORE_API void LoadSettingsInternal(const FName PipelineStackName, const FString& ConfigFilename, TMap<FName, FInterchangePipelinePropertyStates>& ParentPropertiesStates, bool bResetPreDialog);
+	INTERCHANGECORE_API void LoadSettingsInternal(const FName PipelineStackName, const FString& ConfigFilename, TMap<FName, FInterchangePipelinePropertyStates>& ParentPropertiesStates, bool bResetPreDialog, bool& bOutRequiresSaving);
 
 	INTERCHANGECORE_API void SaveSettingsInternal(const FName PipelineStackName, const FString& ConfigFilename);
-
-	INTERCHANGECORE_API UInterchangePipelineBase* GetMostPipelineOuter() const;
 
 #if WITH_EDITOR
 	static INTERCHANGECORE_API void InternalToggleVisibilityPropertiesOfMetaDataValue(UInterchangePipelineBase* OuterMostPipeline, UInterchangePipelineBase* Pipeline, bool bDoTransientSubPipeline, const FString& MetaDataKey, const FString& MetaDataValue, const bool bVisibilityState);
@@ -612,6 +635,7 @@ protected:
 	 * Note: If you open a pipeline asset in the Content Browser, you will be able to edit the property states.
 	 *       If you import a file with Interchange, the import dialog will apply property states.
 	 */
+	UPROPERTY(Transient)
 	bool bAllowPropertyStatesEdition = true;
 
 	/**
@@ -620,6 +644,7 @@ protected:
 	 *
 	 * Note: This context must be set by the owner instancing this pipeline. This context will be used to determine whether to hide some properties.
 	 */
+	UPROPERTY(Transient)
 	bool bIsReimportContext = false;
 
 	/**
@@ -628,6 +653,7 @@ protected:
 	 *
 	 * Note: This layout must be set by the owner instancing this pipeline. This layout will be use to hide or not some properties.
 	 */
+	UPROPERTY(Transient)
 	bool bIsShowEssentials = false;
 
 	/*
@@ -647,8 +673,11 @@ protected:
 	UPROPERTY()
 	TMap<FName, FInterchangePipelinePropertyStates> PropertiesStates;
 
+	UPROPERTY(Transient)
 	mutable TMap<FName, FInterchangePipelinePropertyStates> CachePropertiesStates;
+
+	UPROPERTY(Transient)
 	mutable FInterchangePipelineContextParams CacheContextParam;
 
-	TArray<FInterchangeConflictInfo> ConflictInfos;
+	TArray<FInterchangeConflictInfo> ConflictInfos; 
 };

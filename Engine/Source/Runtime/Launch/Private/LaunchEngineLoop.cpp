@@ -2,6 +2,7 @@
 
 #include "LaunchEngineLoop.h"
 
+#include "AutoRTFM/AutoRTFMUE.h"
 #include "HAL/PlatformStackWalk.h"
 #include "HAL/PlatformOutputDevices.h"
 #include "HAL/LowLevelMemTracker.h"
@@ -33,6 +34,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/App.h"
 #include "Misc/OutputDeviceConsole.h"
+#include "Misc/OutputDeviceStdOut.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/StringBuilder.h"
 #include "Misc/TrackedActivity.h"
@@ -45,6 +47,8 @@
 #include "Serialization/CompactBinarySerialization.h"
 #include "Serialization/CompactBinaryWriter.h"
 #include "Stats/StatsMallocProfilerProxy.h"
+#include "Stats/StatsSystem.h"
+#include "Stats/ThreadIdleStats.h"
 #include "Trace/Trace.inl"
 #include "ProfilingDebugging/TraceAuxiliary.h"
 #include "ProfilingDebugging/CsvProfiler.h"
@@ -93,6 +97,10 @@
 #include "IO/IoDispatcher.h"
 #endif
 
+#if !defined(UE_WITH_IOSTOREONDEMAND)
+#define UE_WITH_IOSTOREONDEMAND 0
+#endif
+
 #if WITH_COREUOBJECT
 	#include "Internationalization/PackageLocalizationManager.h"
 	#include "Misc/PackageName.h"
@@ -127,9 +135,9 @@
 	#include "Settings/EditorExperimentalSettings.h"
 	#include "PIEPreviewDeviceProfileSelectorModule.h"
 	#include "Serialization/BulkDataRegistry.h"
-	#include "ShaderCompiler.h"
 	#include "Virtualization/VirtualizationSystem.h"
 	#include "AnimationUtils.h"
+	#include "UObject/ICookInfo.h"
 
 	#if PLATFORM_WINDOWS
 		#include "Windows/AllowWindowsPlatformTypes.h"
@@ -373,358 +381,6 @@ public:
 private:
 	FEvent* CompleteEvent;
 };
-
-// Pipe output to std output
-// This enables UBT to collect the output for it's own use
-class FOutputDeviceStdOutput final : public FOutputDevice
-{
-public:
-	FOutputDeviceStdOutput()
-	{
-#if PLATFORM_WINDOWS
-		bIsConsoleOutput = IsStdoutAttachedToConsole() && !FParse::Param(FCommandLine::Get(), TEXT("GenericConsoleOutput"));
-#endif
-
-		bIsJsonOutput = FParse::Param(FCommandLine::Get(), TEXT("JsonStdOut"));
-		if (!bIsJsonOutput)
-		{
-			if (FString Env = FPlatformMisc::GetEnvironmentVariable(TEXT("UE_LOG_JSON_TO_STDOUT")); !Env.IsEmpty())
-			{
-				bIsJsonOutput = FCString::Atoi(*Env) != 0;
-			}
-		}
-
-		if (FParse::Param(FCommandLine::Get(), TEXT("AllowStdOutLogVerbosity")))
-		{
-			AllowedLogVerbosity = ELogVerbosity::Log;
-		}
-
-		if (FParse::Param(FCommandLine::Get(), TEXT("FullStdOutLogOutput")))
-		{
-			AllowedLogVerbosity = ELogVerbosity::All;
-		}
-
-		if (stdout == nullptr)
-		{
-			AllowedLogVerbosity = ELogVerbosity::NoLogging;
-		}
-	}
-
-	bool CanBeUsedOnAnyThread() const final { return true; }
-	bool CanBeUsedOnPanicThread() const final { return true; }
-
-	void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category) final
-	{
-		Serialize(V, Verbosity, Category, -1.0);
-	}
-
-	void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category, double Time) final
-	{
-		if (Verbosity <= AllowedLogVerbosity)
-		{
-			return bIsJsonOutput ? SerializeAsJson(V, Verbosity, Category, Time) : SerializeAsText(V, Verbosity, Category, Time);
-		}
-	}
-
-	void SerializeRecord(const UE::FLogRecord& Record) final
-	{
-		if (Record.GetVerbosity() <= AllowedLogVerbosity)
-		{
-			return bIsJsonOutput ? SerializeRecordAsJson(Record) : SerializeRecordAsText(Record);
-		}
-	}
-
-private:
-	// Several functions below are FORCENOINLINE to reduce total required stack space by limiting
-	// the scope of string builders and compact binary writers.
-
-	FORCENOINLINE void SerializeAsText(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category, double Time)
-	{
-	#if PLATFORM_WINDOWS
-		if (bIsConsoleOutput)
-		{
-			return WriteLine<WIDECHAR>(V, Verbosity, Category, Time);
-		}
-	#endif
-	#if PLATFORM_TCHAR_IS_UTF8CHAR || PLATFORM_TCHAR_IS_CHAR16
-		WriteLine<UTF8CHAR>(V, Verbosity, Category, Time);
-	#else
-		WriteLine<WIDECHAR>(V, Verbosity, Category, Time);
-	#endif
-	}
-
-	FORCENOINLINE void SerializeRecordAsText(const UE::FLogRecord& Record)
-	{
-		TStringBuilder<512> V;
-		Record.FormatMessageTo(V);
-		Serialize(*V, Record.GetVerbosity(), Record.GetCategory(), -1.0);
-	}
-
-	template <typename CharType>
-	FORCENOINLINE void WriteLine(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category, double Time)
-	{
-		TStringBuilderWithBuffer<CharType, 512> Line;
-		FOutputDeviceHelper::AppendFormatLogLine(Line, Verbosity, Category, V, GPrintLogTimes, Time);
-		Line.AppendChar('\n');
-		WriteLine(Line);
-	}
-
-	FORCENOINLINE void SerializeAsJson(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category, double Time)
-	{
-		const bool bShowCategory = GPrintLogCategory && !Category.IsNone();
-		const bool bShowVerbosity = GPrintLogVerbosity && (Verbosity & ELogVerbosity::VerbosityMask) != ELogVerbosity::Log;
-
-		TCbWriter<1024> Writer;
-		Writer.BeginObject();
-		Writer.AddDateTime(ANSITEXTVIEW("time"), FDateTime::UtcNow());
-		Writer.AddString(ANSITEXTVIEW("level"), GetLevel(Verbosity));
-		AddMessage(Writer, V, Verbosity, Category, bShowCategory, bShowVerbosity);
-		if (bShowCategory || bShowVerbosity)
-		{
-			AddFormat(Writer, V, bShowCategory, bShowVerbosity);
-
-			Writer.BeginObject(ANSITEXTVIEW("properties"));
-			if (bShowCategory)
-			{
-				Writer.BeginObject(ANSITEXTVIEW("_channel"));
-				Writer.AddString(ANSITEXTVIEW("$type"), ANSITEXTVIEW("Channel"));
-				Writer.AddString(ANSITEXTVIEW("$text"), WriteToUtf8String<64>(Category));
-				Writer.EndObject();
-			}
-			if (bShowVerbosity)
-			{
-				Writer.BeginObject(ANSITEXTVIEW("_severity"));
-				Writer.AddString(ANSITEXTVIEW("$type"), ANSITEXTVIEW("Severity"));
-				Writer.AddString(ANSITEXTVIEW("$text"), ToString(Verbosity));
-				Writer.EndObject();
-			}
-			Writer.EndObject();
-		}
-		Writer.EndObject();
-
-		WriteAsJson(Writer);
-	}
-
-	FORCENOINLINE static void AddMessage(FCbWriter& Writer, const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category, bool bShowCategory, bool bShowVerbosity)
-	{
-		TUtf8StringBuilder<512> Message;
-		if (bShowCategory)
-		{
-			Message << Category << ANSITEXTVIEW(": ");
-		}
-		if (bShowVerbosity)
-		{
-			Message << ToString(Verbosity) << ANSITEXTVIEW(": ");
-		}
-		Message << V;
-		Writer.AddString(ANSITEXTVIEW("message"), Message);
-	}
-
-	FORCENOINLINE static void AddFormat(FCbWriter& Writer, const TCHAR* Message, bool bShowCategory, bool bShowVerbosity)
-	{
-		TUtf8StringBuilder<512> Format;
-		if (bShowCategory)
-		{
-			Format << ANSITEXTVIEW("{_channel}: ");
-		}
-		if (bShowVerbosity)
-		{
-			Format << ANSITEXTVIEW("{_severity}: ");
-		}
-
-		// Escape {} in Message
-		for (constexpr FAsciiSet Brackets("{}");;)
-		{
-			const TCHAR* End = FAsciiSet::FindFirstOrEnd(Message, Brackets);
-			Format.Append(Message, UE_PTRDIFF_TO_INT32(End - Message));
-			if (!*End)
-			{
-				break;
-			}
-			Format.AppendChar(*End);
-			Format.AppendChar(*End);
-			Message = End + 1;
-		}
-
-		Writer.AddString(ANSITEXTVIEW("format"), Format);
-	}
-
-	FORCENOINLINE void SerializeRecordAsJson(const UE::FLogRecord& Record)
-	{
-		const bool bShowCategory = GPrintLogCategory && !Record.GetCategory().IsNone();
-		const bool bShowVerbosity = GPrintLogVerbosity && (Record.GetVerbosity() & ELogVerbosity::VerbosityMask) != ELogVerbosity::Log;
-
-		TCbWriter<1024> Writer;
-		Writer.BeginObject();
-		Writer.AddDateTime(ANSITEXTVIEW("time"), Record.GetTime().GetUtcTime());
-		Writer.AddString(ANSITEXTVIEW("level"), GetLevel(Record.GetVerbosity()));
-		AddMessage(Writer, Record, bShowCategory, bShowVerbosity);
-		if (bShowCategory || bShowVerbosity || Record.GetFields())
-		{
-			AddFormat(Writer, Record, bShowCategory, bShowVerbosity);
-
-			Writer.BeginObject(ANSITEXTVIEW("properties"));
-			if (bShowCategory)
-			{
-				Writer.BeginObject(ANSITEXTVIEW("_channel"));
-				Writer.AddString(ANSITEXTVIEW("$type"), ANSITEXTVIEW("Channel"));
-				Writer.AddString(ANSITEXTVIEW("$text"), WriteToUtf8String<64>(Record.GetCategory()));
-				Writer.EndObject();
-			}
-			if (bShowVerbosity)
-			{
-				Writer.BeginObject(ANSITEXTVIEW("_severity"));
-				Writer.AddString(ANSITEXTVIEW("$type"), ANSITEXTVIEW("Severity"));
-				Writer.AddString(ANSITEXTVIEW("$text"), ToString(Record.GetVerbosity()));
-				Writer.EndObject();
-			}
-			if (const TCHAR* TextNamespace = Record.GetTextNamespace())
-			{
-				Writer.AddString(ANSITEXTVIEW("_ns"), TextNamespace);
-			}
-			if (const TCHAR* TextKey = Record.GetTextKey())
-			{
-				Writer.AddString(ANSITEXTVIEW("_key"), TextKey);
-			}
-			for (const FCbField& Field : Record.GetFields())
-			{
-				Writer.AddField(Field.GetName(), Field);
-			}
-			Writer.EndObject();
-		}
-		Writer.EndObject();
-
-		WriteAsJson(Writer);
-	}
-
-	FORCENOINLINE static void AddMessage(FCbWriter& Writer, const UE::FLogRecord& Record, bool bShowCategory, bool bShowVerbosity)
-	{
-		TUtf8StringBuilder<512> Message;
-		if (bShowCategory)
-		{
-			Message << Record.GetCategory() << ANSITEXTVIEW(": ");
-		}
-		if (bShowVerbosity)
-		{
-			Message << ToString(Record.GetVerbosity()) << ANSITEXTVIEW(": ");
-		}
-		Record.FormatMessageTo(Message);
-		Writer.AddString(ANSITEXTVIEW("message"), Message);
-	}
-
-	FORCENOINLINE static void AddFormat(FCbWriter& Writer, const UE::FLogRecord& Record, bool bShowCategory, bool bShowVerbosity)
-	{
-		TUtf8StringBuilder<512> Format;
-		if (bShowCategory)
-		{
-			Format << ANSITEXTVIEW("{_channel}: ");
-		}
-		if (bShowVerbosity)
-		{
-			Format << ANSITEXTVIEW("{_severity}: ");
-		}
-		Format.Append(Record.GetFormat());
-		Writer.AddString(ANSITEXTVIEW("format"), Format);
-	}
-
-	void WriteAsJson(const FCbWriter& Writer)
-	{
-		TArray<uint8, TInlineAllocator64<512>> Buffer;
-		Buffer.AddUninitialized((int64)Writer.GetSaveSize());
-		FCbFieldView Object = Writer.Save(MakeMemoryView(Buffer));
-
-	#if PLATFORM_WINDOWS
-		if (bIsConsoleOutput)
-		{
-			return WriteLine<WIDECHAR>(Object);
-		}
-	#endif
-	#if PLATFORM_TCHAR_IS_UTF8CHAR || PLATFORM_TCHAR_IS_CHAR16
-		WriteLine<UTF8CHAR>(Object);
-	#else
-		WriteLine<WIDECHAR>(Object);
-	#endif
-	}
-
-	template <typename CharType>
-	FORCENOINLINE void WriteLine(const FCbFieldView& Field)
-	{
-		TStringBuilderWithBuffer<CharType, 512> Line;
-		CompactBinaryToCompactJson(Field, Line);
-		Line.AppendChar('\n');
-		WriteLine(Line);
-	}
-
-	void WriteLine(FUtf8StringBuilderBase& Line) const
-	{
-		printf("%s", (const char*)*Line);
-		fflush(stdout);
-	}
-
-#if PLATFORM_WINDOWS || !(PLATFORM_TCHAR_IS_UTF8CHAR || PLATFORM_TCHAR_IS_CHAR16)
-	void WriteLine(FWideStringBuilderBase& Line) const
-	{
-	#if PLATFORM_WINDOWS
-		if (bIsConsoleOutput)
-		{
-			WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), *Line, Line.Len(), nullptr, nullptr);
-			return;
-		}
-	#endif
-
-	#if PLATFORM_USE_LS_SPEC_FOR_WIDECHAR
-		// printf prints wchar_t strings just fine with %ls, while mixing printf()/wprintf() is not recommended (see https://stackoverflow.com/questions/8681623/printf-and-wprintf-in-single-c-code)
-		printf("%ls", *Line);
-	#else
-		wprintf(TEXT("%s"), *Line);
-	#endif
-		fflush(stdout);
-	}
-#endif
-
-	static FAnsiStringView GetLevel(ELogVerbosity::Type Verbosity)
-	{
-		switch (Verbosity & ELogVerbosity::VerbosityMask)
-		{
-		case ELogVerbosity::Fatal:
-			return ANSITEXTVIEW("Critical");
-		case ELogVerbosity::Error:
-			return ANSITEXTVIEW("Error");
-		case ELogVerbosity::Warning:
-			return ANSITEXTVIEW("Warning");
-		case ELogVerbosity::Display:
-		case ELogVerbosity::Log:
-		default:
-			return ANSITEXTVIEW("Information");
-		case ELogVerbosity::Verbose:
-		case ELogVerbosity::VeryVerbose:
-			return ANSITEXTVIEW("Debug");
-		}
-	}
-
-private:
-	ELogVerbosity::Type AllowedLogVerbosity = ELogVerbosity::Display;
-	bool				bIsConsoleOutput = false;
-	bool				bIsJsonOutput = false;
-
-#if PLATFORM_WINDOWS
-	static bool IsStdoutAttachedToConsole()
-	{
-		HANDLE StdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
-		if (StdoutHandle != INVALID_HANDLE_VALUE)
-		{
-			DWORD FileType = GetFileType(StdoutHandle);
-			if (FileType == FILE_TYPE_CHAR)
-			{
-				return true;
-			}
-		}
-
-		return false;
-	}
-#endif
-};
-
 
 // Exits the game/editor if any of the specified phrases appears in the log output
 class FOutputDeviceTestExit : public FOutputDevice
@@ -1683,14 +1339,22 @@ static void UpdateCoreCsvStats_BeginFrame()
 	{
 		if (!IsRunningDedicatedServer())
 		{
-#if PLATFORM_WINDOWS && !UE_BUILD_SHIPPING
-		    const uint32 ProcessId = (uint32)GetCurrentProcessId();
-		    float ProcessUsageFraction = 0.f, IdleUsageFraction = 0.f;
-		    FWindowsPlatformProcess::GetPerFrameProcessorUsage(ProcessId, ProcessUsageFraction, IdleUsageFraction);
-    
-		    CSV_CUSTOM_STAT_GLOBAL(CPUUsage_Process, ProcessUsageFraction, ECsvCustomStatOp::Set);
-		    CSV_CUSTOM_STAT_GLOBAL(CPUUsage_Idle, IdleUsageFraction, ECsvCustomStatOp::Set);
+#if !UE_BUILD_SHIPPING
+			const uint32 ProcessId = (uint32)FPlatformProcess::GetCurrentProcessId();
+		    float ProcessUsagePercent = 0.f, IdleUsagePercent = 0.f;
+			if (FPlatformProcess::GetPerFrameProcessorUsage(ProcessId, ProcessUsagePercent, IdleUsagePercent))
+			{
+				// This occasionally happens on Linux and I am not entirely sure why.
+				// If we have zero idle time and zero utilization assume we have full idle time
+				if (ProcessUsagePercent == 0.0f && IdleUsagePercent == 0.0f)
+				{
+					IdleUsagePercent = 1.0f;
+				}
+				CSV_CUSTOM_STAT_GLOBAL(CPUUsage_Process, ProcessUsagePercent, ECsvCustomStatOp::Set);
+				CSV_CUSTOM_STAT_GLOBAL(CPUUsage_Idle, IdleUsagePercent, ECsvCustomStatOp::Set);
+			}
 #endif
+			
 		}
 #if CSV_PROFILER_ALLOW_DEBUG_FEATURES
 		// Handle CsvExecCmds for this frame
@@ -1737,7 +1401,7 @@ static void UpdateCoreCsvStats_EndFrame()
 	{
 		CSV_CUSTOM_STAT_MINIMAL_GLOBAL(RenderThreadTime, FPlatformTime::ToMilliseconds(GRenderThreadTime), ECsvCustomStatOp::Set);
 		CSV_CUSTOM_STAT_MINIMAL_GLOBAL(GameThreadTime, FPlatformTime::ToMilliseconds(GGameThreadTime), ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT_MINIMAL_GLOBAL(GPUTime, FPlatformTime::ToMilliseconds(GGPUFrameTime), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT_MINIMAL_GLOBAL(GPUTime, FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()), ECsvCustomStatOp::Set);
 		CSV_CUSTOM_STAT_MINIMAL_GLOBAL(RenderThreadTime_CriticalPath, FPlatformTime::ToMilliseconds(GRenderThreadTimeCriticalPath), ECsvCustomStatOp::Set);
 		CSV_CUSTOM_STAT_MINIMAL_GLOBAL(GameThreadTime_CriticalPath, FPlatformTime::ToMilliseconds(GGameThreadTimeCriticalPath), ECsvCustomStatOp::Set);
 		if (IsRunningRHIInSeparateThread())
@@ -1765,6 +1429,7 @@ static void UpdateCoreCsvStats_EndFrame()
 	    }
 	    CSV_CUSTOM_STAT_GLOBAL(MaxFrameTime, 1000.0f / TargetFPS, ECsvCustomStatOp::Set);
 
+		// TODO: see what causes this to be true
 		if (GRHISupportsGPUUsage && GNumExplicitGPUsForRendering == 1)
 		{
 			FRHIGPUUsageFractions GPUUsage = RHIGetGPUUsage(/* GPUIndex = */ 0);
@@ -1922,7 +1587,7 @@ DECLARE_CYCLE_STAT(TEXT("FEngineLoop::PreInitPostStartupScreen.AfterStats"), STA
 
 int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 {
-	ON_SCOPE_EXIT { GEnginePreInitPreStartupScreenEndTime = FPlatformTime::Seconds(); };
+	ON_SCOPE_EXIT { FBootProfiling::OnPreInitPreStartupScreenComplete(); };
 	FDelayedAutoRegisterHelper::RunAndClearDelayedAutoRegisterDelegates(EDelayedRegisterRunPhase::StartOfEnginePreInit);
 	SCOPED_BOOT_TIMING("FEngineLoop::PreInitPreStartupScreen");
 
@@ -1947,6 +1612,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		GShouldEmitVerboseNamedEvents = true;
 	}
 
+
 	// Set the flag for whether we've build DebugGame instead of Development. The engine does not know this (whereas the launch module does) because it is always built in development.
 #if UE_BUILD_DEVELOPMENT && defined(UE_BUILD_DEVELOPMENT_WITH_DEBUGGAME) && UE_BUILD_DEVELOPMENT_WITH_DEBUGGAME
 	FApp::SetDebugGame(true);
@@ -1968,10 +1634,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 
 	FMemory::SetupTLSCachesOnCurrentThread();
 
-	if (FParse::Param(CmdLine, TEXT("UTF8Output")))
-	{
-		FPlatformMisc::SetUTF8Output();
-	}
+	FPlatformMisc::SetUTF8Output();
 
 #if !UE_BUILD_SHIPPING
 	if (FParse::Param(CmdLine, TEXT("IgnoreDebugger")))
@@ -1981,7 +1644,9 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 #endif // !UE_BUILD_SHIPPING
 
 	// Switch into executable's directory.
+#if !defined(DISABLE_CWD_CHANGES) || DISABLE_CWD_CHANGES==0
 	FPlatformProcess::SetCurrentWorkingDirectoryToBaseDir();
+#endif
 
 	// this is set later with shorter command lines, but we want to make sure it is set ASAP as some subsystems will do the tests themselves...
 	// also realize that command lines can be pulled from the network at a slightly later time.
@@ -2066,7 +1731,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 			UE_LOG(LogMemory, Fatal, TEXT("Cannot do malloc profiling with PLATFORM_USES_FIXED_GMalloc_CLASS."));
 		}
 		// Assumes no concurrency here.
-		GMalloc = FStatsMallocProfilerProxy::Get();
+		UE::Private::GMalloc = FStatsMallocProfilerProxy::Get();
 	}
 #endif // STATS && UE_STATS_MEMORY_PROFILER_ENABLED
 
@@ -2091,6 +1756,12 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		InitializeStdOutDevice();
 	}
 #endif
+
+	if (FParse::Param(CmdLine, TEXT("UTF8Output")))
+	{
+		// UE_DEPRECATED(5.6, "This comment exists to describe when -UTF8Output was deprecated and allow finding it in a search for UE 5.6 deprecations.")
+		UE_LOG(LogInit, Display, TEXT("Output is UTF-8 by default. Use of -UTF8Output on the command is deprecated and can be removed."));
+	}
 
 // If we are in Debug, Development, or Test/Shipping with ALLOW_PROFILEGPU... enabled, then automatically allow draw events.
 // Command lines allow disabling of draw events if WITH_PROGILEGPU is enabled. Test/Shipping on their own require explicit opt in.
@@ -2128,12 +1799,14 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 	if (FParse::Param(FCommandLine::Get(), TEXT("mallocframeprofiler")))
 	{
 		GMallocFrameProfilerEnabled = true;
-		GMalloc = FMallocFrameProfiler::OverrideIfEnabled(GMalloc);
+		UE::Private::GMalloc = FMallocFrameProfiler::OverrideIfEnabled(UE::Private::GMalloc);
 	}
 #endif // !UE_BUILD_SHIPPING
 
 	// Switch into executable's directory (may be required by some of the platform file overrides)
+#if !defined(DISABLE_CWD_CHANGES) || DISABLE_CWD_CHANGES==0
 	FPlatformProcess::SetCurrentWorkingDirectoryToBaseDir();
+#endif
 
 	// This fixes up the relative project path, needs to happen before we set platform file paths
 	if (FPlatformProperties::IsProgram() == false)
@@ -2342,6 +2015,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 	GGameThreadId = FPlatformTLS::GetCurrentThreadId();
 	GIsGameThreadIdInitialized = true;
 
+	FPlatformProcess::SetThreadPriority(FPlatformAffinity::GetGameThreadPriority());
 	FPlatformProcess::SetThreadAffinityMask(FPlatformAffinity::GetMainGameMask());
 	FPlatformProcess::SetupGameThread();
 
@@ -2385,7 +2059,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 #endif
 #if STATS
 		// Leave the stats enabled.
-		if (!FStats::EnabledForCommandlet())
+		if (!UE::Stats::FStats::EnabledForCommandlet())
 		{
 			FThreadStats::PrimaryDisableForever();
 		}
@@ -2396,6 +2070,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		if (CommandletName == TEXTVIEW("cookcommandlet"))
 		{
 			PRIVATE_GIsRunningCookCommandlet = true;
+			UE::Cook::InitializeCookGlobals();
 			PRIVATE_GIsRunningDLCCookCommandlet = (FCString::Strfind(FCommandLine::Get(), TEXT("-dlcname=")) != nullptr);
 		}
 #endif
@@ -2709,6 +2384,13 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 	// Add the default engine shader dir
 	AddShaderSourceDirectoryMapping(TEXT("/Engine"), FPlatformProcess::ShaderDir());
 
+	// Add <PROJECT>/Shaders/ folder to virtual shader include directories
+	const FString ProjectShaderPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("Shaders"));
+	if (FPaths::DirectoryExists(ProjectShaderPath))
+	{
+		AddShaderSourceDirectoryMapping(TEXT("/Project"), ProjectShaderPath);
+	}
+
 #if WITH_EDITOR
 	{
 		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
@@ -2811,6 +2493,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 	}
 #endif
 
+	UE::Stats::FStats::Init();
 #if STATS
 	FThreadStats::StartThread();
 #endif
@@ -2907,12 +2590,6 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 #endif //WITH_EDITOR
 	}
 #endif // WITH_ENGINE
-
-	// If we're not in the editor stop collecting the backlog now that we know
-	if (!GIsEditor)
-	{
-		GLog->EnableBacklog(false);
-	}
 
 #if WITH_ENGINE && FRAMEPRO_ENABLED
 	FFrameProProfiler::Initialize();
@@ -3025,6 +2702,11 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		FPlatformApplicationMisc::Init();
 #endif
 		FPlatformMemory::Init();
+	}
+
+	{
+		SCOPED_BOOT_TIMING("AutoRTFM");
+		AutoRTFM::InitializeForUE();
 	}
 
 #if WITH_ENGINE
@@ -3376,6 +3058,19 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 	}
 
 	{
+		EShaderPermutationFlags Flags = EShaderPermutationFlags::None;
+		
+		bool bSupportCookedEditor = false;
+		GConfig->GetBool(TEXT("CookedEditorSettings"), TEXT("bSupportCookedEditor"), bSupportCookedEditor, GGameIni);
+		Flags |= bSupportCookedEditor ? EShaderPermutationFlags::HasEditorOnlyData : EShaderPermutationFlags::None;
+		
+		const bool bShouldCompileODSCOnlyShaders = ShouldCompileODSCOnlyShaders();
+		Flags |= bShouldCompileODSCOnlyShaders ? EShaderPermutationFlags::IsODSCOnly : EShaderPermutationFlags::None;
+
+		SetAdditionalShaderPermutationFlags(Flags);
+	}
+
+	{
 		SCOPED_BOOT_TIMING("GetRendererModule");
 		// Cache the renderer module in the main thread so that we can safely retrieve it later from the rendering thread.
 		GetRendererModule();
@@ -3491,6 +3186,17 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 
 				PreInitContext.SlateRenderer = SlateRenderer;
 			}
+			else
+			{
+				{
+					SCOPED_BOOT_TIMING("LoadModulesForProject(ELoadingPhase::PostSplashScreen)");
+					// Load up all modules that need to hook into the custom splash screen
+					if (!IProjectManager::Get().LoadModulesForProject(ELoadingPhase::PostSplashScreen) || !IPluginManager::Get().LoadModulesForEnabledPlugins(ELoadingPhase::PostSplashScreen))
+					{
+						return 1;
+					}
+				}
+			}
 #endif // !UE_SERVER
 		}
 	}
@@ -3537,7 +3243,7 @@ void ConditionallyEnsureOnCommandletErrors(int32 InNumErrors)
 
 int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 {
-	ON_SCOPE_EXIT{ GEnginePreInitPostStartupScreenEndTime = FPlatformTime::Seconds(); };
+	ON_SCOPE_EXIT{ FBootProfiling::OnPreInitPostStartupScreenComplete(); };
 	SCOPED_BOOT_TIMING("FEngineLoop::PreInitPostStartupScreen");
 	LLM_SCOPE(ELLMTag::EnginePreInitMemory);
 
@@ -4141,7 +3847,7 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 			// We have to close the scope, otherwise we will end with broken stats.
 			CycleCount_AfterStats.StopAndResetStatId();
 #endif // STATS
-			FStats::TickCommandletStats();
+			UE::Stats::FStats::TickCommandletStats();
 
 #if WITH_ENGINE
 			PRIVATE_GRunningCommandletClass = CommandletClass;
@@ -4158,7 +3864,7 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 			PRIVATE_GRunningCommandletClass = nullptr;
 #endif
 
-			FStats::TickCommandletStats();
+			UE::Stats::FStats::TickCommandletStats();
 
 			RequestEngineExit(FString::Printf(TEXT("Commandlet %s finished execution (result %d)"), *Commandlet->GetName(), ErrorLevel));
 
@@ -4316,6 +4022,13 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 	{
 		if ( GEngine != nullptr )
 		{
+#if WITH_EDITOR
+			if (GIsEditor)
+			{
+				FEditorDelegates::OnEditorPreExit.Broadcast();
+			}
+#endif // WITH_EDITOR
+
 			GEngine->PreExit();
 		}
 		AppPreExit();
@@ -4379,7 +4092,7 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 	// precache compute PSOs for global shaders - enough time should have passed since loading global SM to avoid a blocking load
 	if (AllowGlobalShaderLoad())
 	{
-		PrecacheComputePipelineStatesForGlobalShaders(GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel], nullptr);
+		PrecacheComputePipelineStatesForGlobalShaders(GMaxRHIFeatureLevel, nullptr);
 	}
 
 	UE::RenderCommandPipe::Initialize();
@@ -4434,6 +4147,8 @@ int32 FEngineLoop::PreInit(const TCHAR* CmdLine)
 	ArraySlackTrackInit();
 #endif
 
+	FBootProfiling::InitCounters();
+
 	const int32 rv1 = PreInitPreStartupScreen(CmdLine);
 	if (rv1 != 0)
 	{
@@ -4451,13 +4166,12 @@ int32 FEngineLoop::PreInit(const TCHAR* CmdLine)
 	return 0;
 }
 
-
 bool FEngineLoop::LoadCoreModules()
 {
 	// Always attempt to load CoreUObject. It requires additional pre-init which is called from its module's StartupModule method.
 #if WITH_COREUOBJECT
-	// Always register the UObjects callback for VNI and general consistency with the callbacks ProcessNewlyLoadedUObjects calls.
-	RegisterProcessNewlyLoadedUObjects();
+	// Always register the UObjects callbacks from the module manager for dynamic loading/unloading.
+	RegisterModularObjectsProcessing();
 	return FModuleManager::Get().LoadModule(TEXT("CoreUObject")) != nullptr;
 #else
 	return true;
@@ -4651,6 +4365,13 @@ bool FEngineLoop::LoadStartupCoreModules()
 
 #endif //(WITH_EDITOR && !(UE_BUILD_SHIPPING || UE_BUILD_TEST))
 
+#if WITH_EDITOR
+	if (!IsRunningDedicatedServer())
+	{
+		FModuleManager::Get().LoadModule(TEXT("MaterialEditor"));
+	}
+#endif // WITH_EDITOR
+
 #if WITH_ENGINE
 	// Load runtime client modules (which are also needed at cook-time)
 	if( !IsRunningDedicatedServer() )
@@ -4673,6 +4394,8 @@ bool FEngineLoop::LoadStartupCoreModules()
 	// Required during construction of UAnimBlueprint which could happen from async loading thread.
 	// See UAnimBlueprint::UAnimBlueprint().
 	FModuleManager::Get().LoadModule(TEXT("AnimGraph"));
+
+	FModuleManager::Get().LoadModule(TEXT("WorldBookmark"));
 
 	FModuleManager::Get().LoadModule(TEXT("WorldPartitionEditor"));
 #endif
@@ -4760,8 +4483,7 @@ void FEngineLoop::InitTime()
 //called via FCoreDelegates::StarvedGameLoop
 void GameLoopIsStarved()
 {
-	FlushPendingDeleteRHIResources_GameThread();
-	FStats::AdvanceFrame( true, FStats::FOnAdvanceRenderingThreadStats::CreateStatic( &AdvanceRenderingThreadStatsGT ) );
+	FlushRenderingCommands();
 }
 
 
@@ -4772,7 +4494,7 @@ int32 FEngineLoop::Init()
 #if TRACK_DISK_UTILIZATION
 		CSV_METADATA(TEXT("BootMBLoaded"), *FString::FromInt(GDiskUtilizationTracker.GetLongTermStats().TotalBytesRead / (1024 * 1024)));
 #endif
-		GEngineInitEndTime = FPlatformTime::Seconds(); 
+		FBootProfiling::OnInitComplete();
 	};
 	LLM_SCOPE(ELLMTag::EngineInitMemory);
 	SCOPED_BOOT_TIMING("FEngineLoop::Init");
@@ -4887,6 +4609,10 @@ int32 FEngineLoop::Init()
 
 	// Call module loading phases completion callbacks
 	SetEngineStartupModuleLoadingComplete();
+
+	// Disable the backlog only after module loading is complete because that gives modules
+	// a chance to consume the backlog when constructing output devices.
+	GLog->EnableBacklog(false);
 
 	{
 		SCOPED_BOOT_TIMING("GEngine->Start()");
@@ -5059,8 +4785,20 @@ void FEngineLoop::Exit()
 	}
 #endif // WITH_ENGINE
 
+	// Make sure we're not in the middle of loading something after this point as some
+	// systems are shut down during PreExit and it can cause issues and crashes if loading continues
+	// beyond this point.
+	FlushAsyncLoading();
+
 	if ( GEngine != nullptr )
 	{
+#if WITH_EDITOR
+		if (GIsEditor)
+		{
+			FEditorDelegates::OnEditorPreExit.Broadcast();
+		}
+#endif // WITH_EDITOR
+
 		GEngine->PreExit();
 	}
 
@@ -5164,6 +4902,10 @@ void FEngineLoop::Exit()
 #endif
 #if USE_IO_DISPATCHER
 	FIoDispatcher::Shutdown();
+	FModuleManager::Get().UnloadModule("IoStoreOnDemandCore", true);
+#if UE_WITH_IOSTOREONDEMAND
+	FModuleManager::Get().UnloadModule("IoStoreOnDemand", true);
+#endif
 #endif
 
 #if WITH_EDITOR
@@ -5234,6 +4976,8 @@ void FEngineLoop::Exit()
 #if WITH_ENGINE && FRAMEPRO_ENABLED
 	FFrameProProfiler::TearDown();
 #endif // FRAMEPRO_ENABLED
+
+	UE::Trace::Exit();
 }
 
 
@@ -5508,7 +5252,7 @@ static inline void BeginFrameRenderThread(FRHICommandListImmediate& RHICmdList, 
 
 		// If we are profiling, kick off a long GPU task to make the GPU always behind the CPU so that we
 		// won't get GPU idle time measured in profiling results
-	#if WITH_PROFILEGPU 
+	#if WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
 		if (GTriggerGPUProfile && !GTriggerGPUHitchProfile)
 		{
 			IssueScalableLongGPUTask(RHICmdList);
@@ -5521,12 +5265,17 @@ static inline void BeginFrameRenderThread(FRHICommandListImmediate& RHICmdList, 
 #if CSV_PROFILER
 	if (FCsvProfiler::Get()->IsCapturing_Renderthread())
 	{
-		GRHIFrameBreadcrumb.Emplace(RHICmdList, FRHIBreadcrumbData(__FILE__, __LINE__, TStatId(), NAME_None), TEXT("CsvFrame %d"), FCsvProfiler::Get()->GetCaptureFrameNumberRT());
+		GRHIFrameBreadcrumb.Emplace(RHICmdList, RHI_BREADCRUMB_DESC_FORWARD_VALUES(TEXT("Frame"), TEXT("Frame %d (CsvFrame %d)"), RHI_GPU_STAT_ARGS_NONE)(
+			  RHI_BREADCRUMB_FIELD("Frame Number", CurrentFrameCounter)
+			, RHI_BREADCRUMB_FIELD("Csv Frame Number", FCsvProfiler::Get()->GetCaptureFrameNumberRT())
+		));
 	}
 	else
 #endif
 	{
-		GRHIFrameBreadcrumb.Emplace(RHICmdList, FRHIBreadcrumbData(__FILE__, __LINE__, TStatId(), NAME_None), TEXT("Frame %d"), CurrentFrameCounter);
+		GRHIFrameBreadcrumb.Emplace(RHICmdList, RHI_BREADCRUMB_DESC_FORWARD_VALUES(TEXT("Frame"), TEXT("Frame %d"), RHI_GPU_STAT_ARGS_NONE)(
+			RHI_BREADCRUMB_FIELD("Frame Number", CurrentFrameCounter)
+		));
 	}
 #endif
 
@@ -5545,7 +5294,7 @@ static inline void BeginFrameRenderThread(FRHICommandListImmediate& RHICmdList, 
 	GVisualizeTexture.BeginFrameRenderThread();
 
 	// Waits after this point but before BeginRenderingViewFamilies are not on the RT critical path (since we're waiting for the GT)
-	FThreadIdleStats::EndCriticalPath();
+	UE::Stats::FThreadIdleStats::EndCriticalPath();
 }
 
 
@@ -5691,7 +5440,7 @@ void FEngineLoop::Tick()
 	{
 		SCOPE_CYCLE_COUNTER(STAT_FrameTime);
 
-		#if WITH_PROFILEGPU && !UE_BUILD_SHIPPING
+		#if WITH_PROFILEGPU && !UE_BUILD_SHIPPING && (RHI_NEW_GPU_PROFILER == 0)
 			// Issue the measurement of the execution time of a basic LongGPUTask unit on the very first frame
 			// The results will be retrived on the first call of IssueScalableLongGPUTask
 			if (GFrameCounter == 0 && IsFeatureLevelSupported(GMaxRHIShaderPlatform, ERHIFeatureLevel::SM5) && FApp::CanEverRender())
@@ -5769,12 +5518,12 @@ void FEngineLoop::Tick()
 		// update memory allocator stats
 		{
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_Malloc_UpdateStats);
-			GMalloc->UpdateStats();
+			UE::Private::GMalloc->UpdateStats();
 		}
 #endif
 	}
 
-	FStats::AdvanceFrame( false, FStats::FOnAdvanceRenderingThreadStats::CreateStatic( &AdvanceRenderingThreadStatsGT ) );
+	UE::Stats::FStats::AdvanceFrame( false, UE::Stats::FStats::FOnAdvanceRenderingThreadStats::CreateStatic( &AdvanceRenderingThreadStatsGT ) );
 
 	{
 		SCOPE_CYCLE_COUNTER( STAT_FrameTime );
@@ -5784,10 +5533,9 @@ void FEngineLoop::Tick()
 
 		// handle some per-frame tasks on the rendering thread
 		ENQUEUE_RENDER_COMMAND(ResetDeferredUpdates)(
-			[](FRHICommandList& RHICmdList)
+			[](FRHICommandListImmediate& RHICmdList)
 			{
 				FDeferredUpdateResource::ResetNeedsUpdate();
-				FlushPendingDeleteRHIResources_RenderThread();
 			});
 
 		// Don't pump messages if we're running embedded as the outer application
@@ -6088,7 +5836,7 @@ void FEngineLoop::Tick()
 
 		// This could be perhaps moved down to get greater parallelism
 		// Sync game and render/RHI threads.
-		FFrameEndSync::Sync();
+		FFrameEndSync::Sync(FFrameEndSync::EFlushMode::EndFrame);
 
 		// tick core ticker, threads & deferred commands
 		{
@@ -6403,7 +6151,9 @@ bool FEngineLoop::AppInit( )
 	GSystemStartTime = FDateTime::Now().ToString();
 
 	// Switch into executable's directory.
+#if !defined(DISABLE_CWD_CHANGES) || DISABLE_CWD_CHANGES==0
 	FPlatformProcess::SetCurrentWorkingDirectoryToBaseDir();
+#endif
 
 	{
 		SCOPED_BOOT_TIMING("IFileManager::Get().ProcessCommandLineOptions()");
@@ -6428,7 +6178,7 @@ bool FEngineLoop::AppInit( )
 	{
 		GIsBuildMachine = true;
 		// propagate to subprocesses, especially because some - like ShaderCompileWorker - use DDC, for which this switch matters
-		FCommandLine::AddToSubprocessCommandline(TEXT(" -buildmachine"));
+		FCommandLine::AddToSubprocessCommandLine(TEXT(" -buildmachine"), ECommandLineArgumentFlags::AllContexts);
 	}
 #endif // !UE_BUILD_SHIPPING
 
@@ -6474,8 +6224,10 @@ bool FEngineLoop::AppInit( )
 	}
 
 #if USE_IO_DISPATCHER
-	// Initialize on demand I/O dispatcher backend
+	FModuleManager::Get().LoadModule("IoStoreOnDemandCore");
+#if UE_WITH_IOSTOREONDEMAND
 	FModuleManager::Get().LoadModule("IoStoreOnDemand");
+#endif
 #endif
 
 	// Apply config driven presets
@@ -6523,14 +6275,16 @@ bool FEngineLoop::AppInit( )
 		{
 			if (Target.Type == EBuildTargetType::Editor)
 			{
+				const TCHAR* ArchitectureSuffix = FPlatformProcess::GetArchitectureSuffix();
+
 				FString ScratchEditorTargetFileName;
 				if (FPaths::IsUnderDirectory(Target.Path, FPlatformMisc::ProjectDir()))
 				{
-					ScratchEditorTargetFileName = FTargetReceipt::GetDefaultPath(FPlatformMisc::ProjectDir(), *Target.Name, FPlatformProcess::GetBinariesSubdirectory(), FApp::GetBuildConfiguration(), nullptr);
+					ScratchEditorTargetFileName = FTargetReceipt::GetDefaultPath(FPlatformMisc::ProjectDir(), *Target.Name, FPlatformProcess::GetBinariesSubdirectory(), FApp::GetBuildConfiguration(), ArchitectureSuffix);
 				}
 				else if (FPaths::IsUnderDirectory(Target.Path, FPaths::EngineDir()))
 				{
-					ScratchEditorTargetFileName = FTargetReceipt::GetDefaultPath(*FPaths::EngineDir(), *Target.Name, FPlatformProcess::GetBinariesSubdirectory(), FApp::GetBuildConfiguration(), nullptr);
+					ScratchEditorTargetFileName = FTargetReceipt::GetDefaultPath(*FPaths::EngineDir(), *Target.Name, FPlatformProcess::GetBinariesSubdirectory(), FApp::GetBuildConfiguration(), ArchitectureSuffix);
 				}
 
 				if (DoesCurrentExecutableMatch(ScratchEditorTargetFileName))
@@ -6966,6 +6720,12 @@ void FEngineLoop::PostInitRHI()
 
 		UE::StereoRenderUtils::LogISRInit(Aspects);
 		UE::StereoRenderUtils::VerifyISRConfig(Aspects, ShaderPlatform);
+		
+		// Initialize system textures
+		ENQUEUE_RENDER_COMMAND(InitializeSystemTextures)([](FRHICommandListImmediate& RHICmdList)
+		{
+			GetRendererModule().InitializeSystemTextures(RHICmdList);
+		});
 	}
 
 #endif

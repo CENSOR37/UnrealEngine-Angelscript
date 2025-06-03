@@ -3,16 +3,15 @@
 #include "MassVisualizationComponent.h"
 #include "CoreGlobals.h"
 #include "Logging/LogMacros.h"
+#include "MassEntityTypes.h"
 #include "MassVisualizer.h"
 #include "MassRepresentationTypes.h"
 #include "Components/InstancedStaticMeshComponent.h"
-#include "Engine/InstancedStaticMesh.h"
 #include "Engine/CollisionProfile.h"
 #include "RenderUtils.h"
 #include "SceneInterface.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "VisualLogger/VisualLogger.h"
-#include "Rendering/NaniteResources.h"
 #include "AI/NavigationSystemBase.h"
 
 
@@ -102,7 +101,7 @@ FStaticMeshInstanceVisualizationDescHandle UMassVisualizationComponent::FindOrAd
 
 FStaticMeshInstanceVisualizationDescHandle UMassVisualizationComponent::AddVisualDescWithISMComponent(const FStaticMeshInstanceVisualizationDesc& Desc, UInstancedStaticMeshComponent& ISMComponent)
 {
-	TObjectPtr<UInstancedStaticMeshComponent> AsObjectPtr = ISMComponent;
+	TObjectPtr<UInstancedStaticMeshComponent> AsObjectPtr = &ISMComponent;
 	return AddVisualDescWithISMComponents(Desc, MakeArrayView(&AsObjectPtr, 1));
 }
 
@@ -135,7 +134,7 @@ FStaticMeshInstanceVisualizationDescHandle UMassVisualizationComponent::AddVisua
 
 		// 2. Stores one FMassISMCSharedData for each ISMC in ISMCSharedData
 		// NOTE: FMassISMCSharedData stores a reference to an ISMC and instance transform updates performed in the current frame.
-		FMassISMCSharedData& NewData = ISMCSharedData.FindOrAdd(ISMComponents[EntryIndex], FMassISMCSharedData(ISMComponents[EntryIndex], /*bInRequiresExternalInstanceIDTracking=*/true));
+		FMassISMCSharedData& NewData = ISMCSharedData.FindOrAdd(ISMComponents[EntryIndex], FMassISMCSharedData(ISMComponents[EntryIndex], /*bInRequiresExternalInstanceIDTracking=*/true, /*InTransformOffset=*/MeshDesc.LocalTransform));
 		// 3. Stores the newly created FMassISMCSharedData in a VisualHandle -> FMassISMCSharedData array
 		// NOTE: This means that one VisualHandle may reference multiple FMassISMCSharedData
 		InstancedStaticMeshInfos[VisualHandle.ToIndex()].AddISMComponent(NewData);
@@ -262,7 +261,7 @@ void UMassVisualizationComponent::ConstructStaticMeshComponents()
 
 				if (SharedData == nullptr)
 				{
-					SharedData = &ISMCSharedData.Add(ISMC, FMassISMCSharedData(ISMC));
+					SharedData = &ISMCSharedData.Add(ISMC, FMassISMCSharedData(ISMC, MeshDesc.bRequiresExternalInstanceIDTracking, MeshDesc.LocalTransform));
 				}
 				else
 				{
@@ -399,7 +398,7 @@ void UMassVisualizationComponent::HandleChangesWithExternalIDTracking(UInstanced
 
 	// NOTE: This code path is designed to only perform Adds, never updates so updates are filtered out along with duplicates.
 	TArray<FMassEntityHandle>& EntityHandles = SharedData.UpdateInstanceIds;
-	if (EntityHandles.Num())
+	if (!EntityHandles.IsEmpty())
 	{
 		INC_DWORD_STAT_BY(STAT_Mass_VisualizationComponent_InstancesAddedNum, EntityHandles.Num());
 
@@ -428,29 +427,30 @@ void UMassVisualizationComponent::HandleChangesWithExternalIDTracking(UInstanced
 		{
 			check(ElementIds.Num() == EntityHandles.Num());
 
-			const TConstArrayView<FMassEntityHandle> InstanceIds = SharedData.UpdateInstanceIds;
-
 			const TArray<FTransform>& InstanceTransforms = SharedData.GetStaticMeshInstanceTransformsArray();
-			const int32 InNumCustomDataFloats = SharedData.GetStaticMeshInstanceCustomFloats().Num();
 			TConstArrayView<float> CustomFloatData = SharedData.GetStaticMeshInstanceCustomFloats();
+			const int32 NumCustomDataFloatsPerInstance = CustomFloatData.Num() / EntityHandles.Num();
 
 			// if these are the first entities we're adding we need to set NumCustomDataFloats so that the PerInstanceSMCustomData
-			// gets populated properly by the AddInstancesInternal call below
+			// gets populated properly by the AddInstancesById call below
 			const int32 StartingCount = ISMComponent.GetNumInstances();
-			const bool bInitiallyEmpty = (StartingCount == 0); 
-			if (StartingCount == 0 && CustomFloatData.Num() && ISMComponent.Mobility != EComponentMobility::Static)
+			const bool bInitiallyEmpty = (StartingCount == 0);
+			ensure(bInitiallyEmpty || ISMComponent.NumCustomDataFloats == NumCustomDataFloatsPerInstance);
+			if (bInitiallyEmpty && NumCustomDataFloatsPerInstance > 0 && ISMComponent.Mobility != EComponentMobility::Static)
 			{
-				ISMComponent.SetNumCustomDataFloats(InNumCustomDataFloats);
+				ISMComponent.SetNumCustomDataFloats(NumCustomDataFloatsPerInstance);
 			}
 
 			check(EntityHandles.Num() == InstanceTransforms.Num());
 			TArray<FPrimitiveInstanceId> NewIds = ISMComponent.AddInstancesById(InstanceTransforms, /*bWorldSpace=*/true, /*bUpdateNavigation =*/bInitiallyEmpty);
 			check(EntityHandles.Num() == NewIds.Num());
-			for (int32 i = 0; i < EntityHandles.Num(); ++i)
+			int32 EntityHandleToUpdateIndex = StartingCount;
+            for (int32 EntityHandleIndex = 0; EntityHandleIndex < EntityHandles.Num(); ++EntityHandleIndex, ++EntityHandleToUpdateIndex)
 			{
-				SharedIdMap.GetByElementId(ElementIds[i]).Value = NewIds[i];
+				SharedIdMap.GetByElementId(ElementIds[EntityHandleIndex]).Value = NewIds[EntityHandleIndex];
 			}
-			ensureMsgf(CustomFloatData.Num() == 0, TEXT("Custom floats not supported with this set up just yet."));
+
+			ISMComponent.SetCustomData(StartingCount, StartingCount + EntityHandles.Num() - 1, CustomFloatData);
 		}
 	}
 
@@ -656,7 +656,10 @@ void FMassLODSignificanceRange::AddBatchedTransform(const FMassEntityHandle Enti
 		if (FMassISMCSharedData* SharedData = ISMCSharedDataPtr->GetAndMarkDirty(StaticMeshRefs[StaticMeshIndex]))
 		{
 			SharedData->UpdateInstanceIds.Add(EntityHandle);
-			SharedData->StaticMeshInstanceTransforms.Add(Transform);
+
+			FTransform AdjustedTransform{SharedData->LocalTransform * Transform};
+			
+			SharedData->StaticMeshInstanceTransforms.Add(AdjustedTransform);
 			SharedData->StaticMeshInstancePrevTransforms.Add(PrevTransform);
 		}
 	}
@@ -687,8 +690,11 @@ void FMassLODSignificanceRange::AddInstance(const FMassEntityHandle EntityHandle
 		if (FMassISMCSharedData* SharedData = ISMCSharedDataPtr->GetAndMarkDirty(StaticMeshRefs[StaticMeshIndex]))
 		{
 			SharedData->UpdateInstanceIds.Add(EntityHandle);
-			SharedData->StaticMeshInstanceTransforms.Add(Transform);
-			SharedData->StaticMeshInstancePrevTransforms.Add(Transform);
+
+			FTransform AdjustedTransform{SharedData->LocalTransform * Transform};
+			
+			SharedData->StaticMeshInstanceTransforms.Add(AdjustedTransform);
+			SharedData->StaticMeshInstancePrevTransforms.Add(AdjustedTransform);
 		}
 	}
 }

@@ -7,7 +7,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Kismet/KismetStringLibrary.h"
 #include "ProfilingDebugging/CsvProfiler.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "TargetingSystem/TargetingPreset.h"
 #include "Tasks/CollisionQueryTaskData.h"
 #include "Types/TargetingSystemLogs.h"
@@ -319,7 +319,7 @@ FTargetingRequestHandle UTargetingSubsystem::MakeTargetRequestHandle(const UTarg
 		const FTargetingTaskSet*& TaskSet = FTargetingTaskSet::FindOrAdd(Handle);
 		TaskSet = TargetingPreset->GetTargetingTaskSet();
 
-		TARGETING_LOG(Verbose, TEXT("UTargetingSubsystem::MakeTargetRequestHandle - [%s] is Adding TaskSet [0x%08x] for Handle [%d]"), *GetNameSafe(TargetingPreset), TaskSet, Handle.Handle);
+		TARGETING_LOG(Verbose, TEXT("UTargetingSubsystem::MakeTargetRequestHandle - [%s] is Adding TaskSet [0x%08" UPTRINT_x_FMT "] for Handle [%d]"), *GetNameSafe(TargetingPreset), TaskSet, Handle.Handle);
 	}
 	else
 	{
@@ -579,7 +579,7 @@ void UTargetingSubsystem::ProcessTargetingRequestTasks(FTargetingRequestHandle& 
 	{
 		if (const FTargetingTaskSet** PtrToTaskSet = FTargetingTaskSet::Find(TargetingHandle))
 		{
-			TARGETING_LOG(Verbose, TEXT("UTargetingSubsystem::ProcessTargetingRequestTasks - Processing TaskSet [0x%08x] for Handle [%d]"), (*PtrToTaskSet), TargetingHandle.Handle);
+			TARGETING_LOG(Verbose, TEXT("UTargetingSubsystem::ProcessTargetingRequestTasks - Processing TaskSet [0x%08" UPTRINT_x_FMT "] for Handle [%d]"), (*PtrToTaskSet), TargetingHandle.Handle);
 			if (const FTargetingTaskSet* TaskSet = (*PtrToTaskSet))
 			{
 				bool bRequestComplete = false;

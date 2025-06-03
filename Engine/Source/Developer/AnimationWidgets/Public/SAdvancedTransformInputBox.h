@@ -118,6 +118,7 @@ public:
 		, _DisplayRelativeWorld(false)
 		, _DisplayToggle( false )
 		, _TogglePadding( FMargin( 1.f,0.f,1.f,0.f ) )
+		, _PreventThrottling(false)
 		{}
 
 		/** Whether or not to construct the location component */
@@ -237,6 +238,9 @@ public:
 		/** Delegate to determine if a row (or the whole transform) differs from its default */
 		SLATE_EVENT( FDiffersFromDefault, DiffersFromDefault )
 
+		/** If refresh requests for the viewport should happen for all value changes **/
+		SLATE_ARGUMENT(bool, PreventThrottling)
+	
 	SLATE_END_ARGS()
 
 	/**
@@ -630,6 +634,7 @@ public:
 					.ConstrainVector(ConstrainComponents)
 					.DisplayToggle(InArgs._DisplayToggle)
 					.TogglePadding(InArgs._TogglePadding)
+					.PreventThrottling(InArgs._PreventThrottling)
 					.OnXBeginSliderMovement(XBeginSlide)
 					.OnYBeginSliderMovement(YBeginSlide)
 					.OnZBeginSliderMovement(ZBeginSlide)
@@ -862,6 +867,7 @@ public:
 					.OnQuaternionCommitted(QuaternionCommitted)
 					.DisplayToggle(InArgs._DisplayToggle)
 					.TogglePadding(InArgs._TogglePadding)
+					.PreventThrottling(InArgs._PreventThrottling)
 					.OnBeginSliderMovement(RotationBeginSliderMovement)
 					.OnEndSliderMovement(RotationEndSliderMovement)
 					.OnGetToggleChecked(SAdvancedRotationInputBox<NumericType>::FOnGetToggleChecked::CreateLambda(
@@ -918,7 +924,7 @@ public:
 
 			LabelWidget = SNew(SComboButton)
 				.IsEnabled(true)
-				.ContentPadding(0)
+				.ContentPadding(0.f)
 				.OnGetMenuContent_Lambda([Labels, RotationRepresentationPtr, OnRotationRepresentationChanged]
 				{
 					FMenuBuilder MenuBuilder(true, nullptr);
@@ -1041,10 +1047,10 @@ public:
 			FOnScaleLockChanged OnScaleLockChanged = InArgs._OnScaleLockChanged;
 
 			static const FText TooltipText = NSLOCTEXT("SAdvancedTransformInputBox", "PreserveScaleToolTip",
-					 "When locked, scales uniformly based on the current xyz scale values so the object maintains its shape in each direction when scaled");
+					 "When locked, all axis values scale together so the object maintains its proportions in all directions.");
 
 			return SNew(SButton)
-				.ContentPadding(0)
+				.ContentPadding(0.f)
 				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 				.OnClicked_Lambda([OnScaleLockChanged, LockState]() -> FReply
 				{
@@ -1118,7 +1124,7 @@ public:
 
 			return SNew(SButton)
 				.IsEnabled(true)
-				.ContentPadding(0)
+				.ContentPadding(0.f)
 				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 				.OnClicked_Lambda([OnIsComponentRelativeChanged, OnGetIsComponentRelative, InComponent]() -> FReply
 				{

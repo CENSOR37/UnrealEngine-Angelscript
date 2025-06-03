@@ -180,6 +180,8 @@ struct FEditorDelegates
 	DECLARE_DELEGATE_RetVal_OneParam(bool /*bSuccess*/, FOnRestartRequested, const FString& /*ProjectName*/);
 	/** delegate for when the editor has booted */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnEditorBoot, double Duration);
+	/** delegate for when the editor is about to load the default startup map - allows delegates to cancel the operation */
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnEditorLoadDefaultStartupMap, FCanLoadMap&);
 	/** delegate for when the editor has fully initialized */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnEditorInitialized, double Duration);
 	/** delegate when external content resolves and can replace placeholder data */
@@ -378,8 +380,12 @@ struct FEditorDelegates
 	static UNREALED_API FOnRestartRequested OnRestartRequested;
 	/** Called when the editor has booted */
 	static UNREALED_API FOnEditorBoot OnEditorBoot;
+	/** Called when the editor is about to load the default startup map */
+	static UNREALED_API FOnEditorLoadDefaultStartupMap OnEditorLoadDefaultStartupMap;
 	/** Called when the editor has initialized */
 	static UNREALED_API FOnEditorInitialized OnEditorInitialized;
+	/** Called before the editor exits. This is called before any editor subsystems are deinitialized, and also before FCoreDelegates::OnEnginePreExit */
+	static UNREALED_API FSimpleMulticastDelegate OnEditorPreExit;
 	/** Called when external content gets resolved */
 	static UNREALED_API FOnExternalContentResolved OnExternalContentResolved;
 };
@@ -519,7 +525,7 @@ struct FImportObjectParams
 	FObjectInstancingGraph* InInstanceGraph = nullptr;
 
 	/** provides a mapping from an existing object, typically an actor, (which may no longer be loaded) to a new instance to which it should be remapped */
-	const TMap<FSoftObjectPath, UObject*>* ObjectRemapper = nullptr;
+	TMap<FSoftObjectPath, UObject*>* ObjectRemapper = nullptr;
 
 	/** True if we should call PreEditChange/PostEditChange on the object as it's imported.  Pass false here
 		if you're going to do that on your own. */
@@ -565,7 +571,7 @@ const TCHAR* ImportObjectProperties(
 	int32					Depth,
 	int32					LineNumber = INDEX_NONE,
 	FObjectInstancingGraph* InstanceGraph = nullptr,
-	const TMap<FSoftObjectPath, UObject*>* ObjectRemapper = nullptr
+	TMap<FSoftObjectPath, UObject*>* ObjectRemapper = nullptr
 	);
 
 //

@@ -60,6 +60,7 @@ class SStatusBar : public SCompoundWidget
 {
 	SLATE_BEGIN_ARGS(SStatusBar)	
 	{}
+		SLATE_ARGUMENT_DEFAULT(bool, CreateSourceControlSection) = true;
 	SLATE_END_ARGS()
 
 public:
@@ -193,12 +194,11 @@ private:
 	TWeakPtr<SDockTab> ParentTab;
 	TSharedPtr<SWidgetDrawer> WidgetDrawer;
 	TSharedPtr<SStatusBarProgressArea> ProgressBar;
-	TWeakPtr<SNotificationItem> ActiveProgressNotification;
-	TWeakPtr<SStatusBarProgressWidget> ActiveNotificationProgressWidget;
 
 	const FSlateBrush* UpArrow = nullptr;
 	const FSlateBrush* DownArrow = nullptr;
 
-	bool bAllowedToRefreshProgressNotification = false;
+	/** Whether or not to create the source control section. */
+	bool bCreateSourceControlSection = true;
 };
 

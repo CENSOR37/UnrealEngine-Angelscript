@@ -63,7 +63,22 @@
 #include "Styling/ToolBarStyle.h"
 #include "PlatformInfo.h"
 #include "DataDrivenShaderPlatformInfo.h"
-#include "ViewportToolbar/LevelEditorViewportToolbarSections.h"
+#include "ViewportToolbar/LevelEditorSubmenus.h"
+
+namespace UE::Editor::Private
+{
+
+int32 CVarLevelEditorToolbarSettingsValue = 0;
+
+}
+
+static FAutoConsoleVariableRef CVarToolMenusViewportToolbars(
+	TEXT("LevelEditorToolbarSettings"),
+	UE::Editor::Private::CVarLevelEditorToolbarSettingsValue,
+	TEXT("Control whether the level editor Settings menu is visible in the toolbar. Set to 1 (default) to show it and "
+		 "0 to hide it."),
+	ECVF_Default
+);
 
 FName FLevelEditorToolBar::SecondaryModeToolbarName("LevelEditor.SecondaryToolbar");
 
@@ -1515,16 +1530,27 @@ void FLevelEditorToolBar::RegisterLevelEditorToolBar( const TSharedRef<FUIComman
 	SettingsToolbar->StyleName = "AssetEditorToolbar";
 	{
 		FToolMenuSection& SettingsSection = SettingsToolbar->AddSection("ProjectSettings");
-		FToolMenuEntry SettingsEntry =
-			FToolMenuEntry::InitComboButton(
-				"LevelToolbarQuickSettings",
-				FUIAction(),
-				FOnGetContent::CreateStatic(&FLevelEditorToolBar::GenerateQuickSettingsMenu, InCommandList, TWeakPtr<SLevelEditor>(InLevelEditor)),
-				LOCTEXT("QuickSettingsCombo", "Settings"),
-				LOCTEXT("QuickSettingsCombo_ToolTip", "Project and Editor settings"),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.GameSettings"),
-				false,
-				"LevelToolbarQuickSettings");
+
+		FUIAction Action;
+		Action.IsActionVisibleDelegate = FIsActionButtonVisible::CreateLambda(
+			[]() -> bool
+			{
+				return UE::Editor::Private::CVarLevelEditorToolbarSettingsValue != 0;
+			}
+		);
+
+		FToolMenuEntry SettingsEntry = FToolMenuEntry::InitComboButton(
+			"LevelToolbarQuickSettings",
+			Action,
+			FOnGetContent::CreateStatic(
+				&FLevelEditorToolBar::GenerateQuickSettingsMenu, InCommandList, TWeakPtr<SLevelEditor>(InLevelEditor)
+			),
+			LOCTEXT("QuickSettingsCombo", "Settings"),
+			LOCTEXT("QuickSettingsCombo_ToolTip", "Project and Editor settings"),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.GameSettings"),
+			false,
+			"LevelToolbarQuickSettings"
+		);
 		SettingsEntry.StyleNameOverride = "CalloutToolbar";
 
 		SettingsSection.AddEntry(SettingsEntry);
@@ -1547,7 +1573,7 @@ TSharedRef< SWidget > FLevelEditorToolBar::MakeLevelEditorSecondaryModeToolbar( 
 	}
 
 	return SNew(SBorder)
-	.Padding(0)
+	.Padding(0.f)
 	.BorderImage(FAppStyle::Get().GetBrush("NoBorder"))
 	.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute())
 	[
@@ -1592,7 +1618,7 @@ TSharedRef< SWidget > FLevelEditorToolBar::MakeLevelEditorToolBar( const TShared
 			.AutoWidth()
 			[
 				SNew(SBorder)
-				.Padding(0)
+				.Padding(0.f)
 				.BorderImage(FAppStyle::Get().GetBrush("NoBorder"))
 				.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute())
 				[
@@ -1603,7 +1629,7 @@ TSharedRef< SWidget > FLevelEditorToolBar::MakeLevelEditorToolBar( const TShared
 			.AutoWidth()
 			[
 				SNew(SBorder)
-				.Padding(0)
+				.Padding(0.f)
 				.BorderImage(FAppStyle::Get().GetBrush("NoBorder"))
 				.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute())
 				[
@@ -1616,7 +1642,7 @@ TSharedRef< SWidget > FLevelEditorToolBar::MakeLevelEditorToolBar( const TShared
 			.AutoWidth()
 			[
 				SNew(SBorder)
-				.Padding(0)
+				.Padding(0.f)
 				.BorderImage(FAppStyle::Get().GetBrush("NoBorder"))
 				[
 					UToolMenus::Get()->GenerateWidget("LevelEditor.LevelEditorToolBar.PlayToolBar", MenuContext) // Always enabled
@@ -1624,10 +1650,11 @@ TSharedRef< SWidget > FLevelEditorToolBar::MakeLevelEditorToolBar( const TShared
 				
 			]
 			+ SHorizontalBox::Slot()
-			.HAlign(HAlign_Left)
+			.HAlign(HAlign_Fill)
+			.FillWidth(1.0f)
 			[
 				SNew(SBorder)
-				.Padding(0)
+				.Padding(0.f)
 				.BorderImage(FAppStyle::Get().GetBrush("NoBorder"))
 				.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute())
 				[
@@ -1636,10 +1663,15 @@ TSharedRef< SWidget > FLevelEditorToolBar::MakeLevelEditorToolBar( const TShared
 			]
 			+ SHorizontalBox::Slot()
 			.HAlign(HAlign_Right)
+			.AutoWidth()
 			.Padding(0.0f, 0.0f, 7.0f, 0.0f)
 			[
 				SNew(SBorder)
-				.Padding(0)
+				.Visibility_Lambda([]
+				{
+					return UE::Editor::Private::CVarLevelEditorToolbarSettingsValue != 0 ? EVisibility::Visible : EVisibility::Collapsed;
+				})
+				.Padding(0.f)
 				.BorderImage(FAppStyle::Get().GetBrush("NoBorder"))
 				.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute())
 				[
@@ -1749,13 +1781,6 @@ void FLevelEditorToolBar::RegisterQuickSettingsMenu()
 
 		Section.AddEntry(UE::LevelEditor::CreateMaterialQualityLevelSubmenu());
 		Section.AddEntry(UE::LevelEditor::CreateFeatureLevelPreviewSubmenu());
-	}
-
-	{
-		FToolMenuSection& Section = Menu->AddSection("LevelEditorAudio", LOCTEXT("AudioHeading", "Real Time Audio") );
-
-		Section.AddEntry(FToolMenuEntry::InitWidget(
-			"Volume", UE::LevelEditor::BuildVolumeControlCustomWidget(), LOCTEXT("VolumeControlLabel", "Volume")));
 	}
 
 	{
@@ -1999,11 +2024,6 @@ void FLevelEditorToolBar::RegisterAddMenu()
 		Section.InitSection("Content", LOCTEXT("Content_Label", "Get Content"), FToolMenuInsert(NAME_None, EToolMenuInsertType::First));
 
 		Section.AddMenuEntry(FLevelEditorCommands::Get().ImportContent).InsertPosition.Position = EToolMenuInsertType::First;
-
-		if (FLauncherPlatformModule::Get()->CanOpenLauncher(true))
-		{
-			Section.AddMenuEntry(FLevelEditorCommands::Get().OpenMarketplace);
-		}
 	}
 #undef LOCTEXT_NAMESPACE
 }
@@ -2082,8 +2102,8 @@ void FLevelEditorToolBar::RegisterCinematicsMenu()
 			InitOptions.bShowSearchBox = true;
 			InitOptions.bShowCreateNewFolder = false;
 
-			InitOptions.ColumnMap.Add(FSceneOutlinerBuiltInColumnTypes::Label(), FSceneOutlinerColumnInfo(ESceneOutlinerColumnVisibility::Visible, 0, FCreateSceneOutlinerColumn(), false, 0.6));
-			InitOptions.ColumnMap.Add(FSceneOutlinerBuiltInColumnTypes::ActorInfo(), FSceneOutlinerColumnInfo(ESceneOutlinerColumnVisibility::Visible, 10, FCreateSceneOutlinerColumn(), false, 0.4));
+			InitOptions.ColumnMap.Add(FSceneOutlinerBuiltInColumnTypes::Label(), FSceneOutlinerColumnInfo(ESceneOutlinerColumnVisibility::Visible, 0, FCreateSceneOutlinerColumn(), false, 0.6f));
+			InitOptions.ColumnMap.Add(FSceneOutlinerBuiltInColumnTypes::ActorInfo(), FSceneOutlinerColumnInfo(ESceneOutlinerColumnVisibility::Visible, 10, FCreateSceneOutlinerColumn(), false, 0.4f));
 
 			// Only display MovieScene actors
 			auto ActorFilter = [&](const AActor* Actor) {
@@ -2101,7 +2121,7 @@ void FLevelEditorToolBar::RegisterCinematicsMenu()
 			.MaxHeight(400.0f)
 			[
 				SNew(SBox)
-				.WidthOverride(360)
+				.WidthOverride(360.f)
 				[
 					SceneOutlinerModule.CreateActorPicker(
 						InitOptions,

@@ -108,6 +108,19 @@ enum class EClothEditorWeightMapPaintVisibilityType : uint8
 	Unoccluded
 };
 
+/** Value Query mode  */
+UENUM()
+enum class EClothEditorWeightMapPaintQueryType : uint8
+{
+	/** Value is interpolated from triangle vertices */
+	Interpolated UMETA(DisplayName = "Interpolated"),
+
+	/** Return the value at the closest vertex of the triangle under the mouse cursor */
+	NearestVertexFast UMETA(DisplayName = "Nearest Vertex (Fast)"),
+
+	/** Return the value of the nearest vertex inside the brush radius, even if the vertex is not on the triangle under the mouse cursor */
+	NearestVertexAccurate UMETA(DisplayName = "Nearest Vertex (Accurate)")
+};
 
 
 // TODO: Look at EditConditions for all these properties. Which ones make sense for which SubToolType?
@@ -158,15 +171,15 @@ public:
 		"SubToolType == EClothEditorWeightMapPaintInteractionType::Brush || SubToolType == EClothEditorWeightMapPaintInteractionType::Fill"))
 	double Strength = 1.0;
 
-	/** The Gradient upper limit value */
-	UPROPERTY(EditAnywhere, Category = Gradient, meta = (UIMin = 0, ClampMin = 0, UIMax = 1, ClampMax = 1,
-		HideEditConditionToggle, EditConditionHides, EditCondition = "SubToolType == EClothEditorWeightMapPaintInteractionType::Gradient"))
-	double GradientHighValue = 1.0;
-
 	/** The Gradient lower limit value */
 	UPROPERTY(EditAnywhere, Category = Gradient, meta = (UIMin = 0, ClampMin = 0, UIMax = 1, ClampMax = 1,
 		HideEditConditionToggle, EditConditionHides, EditCondition = "SubToolType == EClothEditorWeightMapPaintInteractionType::Gradient"))
 	double GradientLowValue = 0.0;
+
+	/** The Gradient upper limit value */
+	UPROPERTY(EditAnywhere, Category = Gradient, meta = (UIMin = 0, ClampMin = 0, UIMax = 1, ClampMax = 1,
+		HideEditConditionToggle, EditConditionHides, EditCondition = "SubToolType == EClothEditorWeightMapPaintInteractionType::Gradient"))
+	double GradientHighValue = 1.0;
 
 
 	/** The Region affected by the current operation will be bounded by edge angles larger than this threshold */
@@ -194,6 +207,11 @@ public:
 	UPROPERTY(VisibleAnywhere, Transient, Category = Query, meta = (NoResetToDefault, 
 		HideEditConditionToggle, EditConditionHides, EditCondition = "SubToolType == EClothEditorWeightMapPaintInteractionType::Brush || SubToolType == EClothEditorWeightMapPaintInteractionType::Fill"))
 	double ValueAtBrush = 0;
+
+	/** How to compute the value under brush indicator */
+	UPROPERTY(EditAnywhere, Transient, Category = Query, meta = (HideEditConditionToggle, EditConditionHides, 
+		EditCondition = "SubToolType == EClothEditorWeightMapPaintInteractionType::Brush || SubToolType == EClothEditorWeightMapPaintInteractionType::Fill"))
+	EClothEditorWeightMapPaintQueryType ValueAtBrushQueryType = EClothEditorWeightMapPaintQueryType::NearestVertexFast;
 
 };
 
@@ -508,6 +526,7 @@ protected:
 	double GetCurrentWeightValueUnderBrush() const;
 	FVector3d CurrentBaryCentricCoords;
 	int32 GetBrushNearestVertex() const;
+	int32 GetBrushNearestVertexAccurate() const;
 
 	void GetCurrentWeightMap(TArray<float>& OutWeights) const;
 

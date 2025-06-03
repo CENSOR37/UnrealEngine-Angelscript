@@ -21,6 +21,19 @@ struct FNDIArrayImplHelper<float> : public FNDIArrayImplHelperBase<float>
 	static const FNiagaraTypeDefinition& GetTypeDefinition() { return FNiagaraTypeDefinition::GetFloatDef(); }
 	static const float GetDefaultValue() { return 0.0f; }
 
+	static void CopyCpuToCpuMemory(float* Dest, const float* Src, int32 NumElements)
+	{
+		FMemory::Memcpy(Dest, Src, NumElements * sizeof(float));
+	}
+
+	static void CopyCpuToCpuMemory(float* Dest, const double* Src, int32 NumElements)
+	{
+		for (int32 i = 0; i < NumElements; ++i)
+		{
+			Dest[i] = float(Src[i]);
+		}
+	}
+
 	static void AppendValueToString(const float Value, FString& OutString)
 	{
 		OutString.Appendf(TEXT("%f"), Value);
@@ -399,6 +412,19 @@ struct FNDIArrayImplHelper<int32> : public FNDIArrayImplHelperBase<int32>
 	static const FNiagaraTypeDefinition& GetTypeDefinition() { return FNiagaraTypeDefinition::GetIntDef(); }
 	static const int32 GetDefaultValue() { return 0; }
 
+	static void CopyCpuToCpuMemory(int32* Dest, const int32* Src, int32 NumElements)
+	{
+		FMemory::Memcpy(Dest, Src, NumElements * sizeof(int32));
+	}
+
+	static void CopyCpuToCpuMemory(int32* Dest, const int64* Src, int32 NumElements)
+	{
+		for (int32 i = 0; i < NumElements; ++i)
+		{
+			Dest[i] = int32(Src[i]);
+		}
+	}
+
 	static int32 AtomicAdd(int32* Dest, int32 Value)
 	{
 		return FPlatformAtomics::InterlockedAdd(Dest, Value);
@@ -511,6 +537,11 @@ struct FNDIArrayImplHelper<bool> : public FNDIArrayImplHelperBase<bool>
 	static void AppendValueToString(const bool Value, FString& OutString)
 	{
 		OutString.Append(Value ? TEXT("True") : TEXT("False"));
+	}
+
+	static bool IsNearlyEqual(bool Lhs, bool Rhs, float Tolerance)
+	{
+		return !!Lhs == !!Rhs;
 	}
 };
 

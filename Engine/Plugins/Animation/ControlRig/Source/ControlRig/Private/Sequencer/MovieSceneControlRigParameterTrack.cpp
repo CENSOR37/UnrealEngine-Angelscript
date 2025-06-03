@@ -4,6 +4,7 @@
 #include "Compilation/MovieSceneCompilerRules.h"
 #include "Evaluation/MovieSceneEvaluationTrack.h"
 #include "MovieSceneCommonHelpers.h"
+#include "EntitySystem/MovieSceneEntitySystem.h"
 #include "Sequencer/MovieSceneControlRigParameterTemplate.h"
 #include "MovieScene.h"
 #include "MovieSceneTimeHelpers.h"
@@ -12,6 +13,7 @@
 #include "Rigs/RigHierarchyController.h"
 #include "UObject/Package.h"
 #include "Async/Async.h"
+#include "Sequencer/MovieSceneControlRigSystem.h"
 
 #if WITH_EDITOR
 #include "ScopedTransaction.h"
@@ -20,6 +22,34 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneControlRigParameterTrack)
 
 #define LOCTEXT_NAMESPACE "MovieSceneParameterControlRigTrack"
+
+namespace UE::MovieScene
+{
+	MOVIESCENETRACKS_API extern bool (*ShouldUseLegacyControlRigTemplate)();
+
+	bool GUseLegacyControlRigTemplate = true;
+	FAutoConsoleVariableRef CVarUseLegacyControlRigTemplate(
+		TEXT("ControlRig.UseLegacySequencerTemplate"),
+		GUseLegacyControlRigTemplate,
+		TEXT("(Default: true) Specifies whether to use legacy template evaluation for control rig tracks in Sequencer."),
+		ECVF_Default
+	);
+
+	bool GCanUseLegacyControlRigTemplate = true;
+	FAutoConsoleVariableRef CVarCanUseLegacyControlRigTemplate(
+		TEXT("ControlRig.CanUseLegacySequencerTemplate"),
+		GCanUseLegacyControlRigTemplate,
+		TEXT("(Default: true) Specifies whether control rig tracks compile their legacy template as a back up. When disabled, ControlRig.UseLegacySequencerTemplate has no effect."),
+		ECVF_Default
+	);
+
+} // namespace UE::MovieScene
+
+bool UMovieSceneControlRigParameterTrack::ShouldUseLegacyTemplate()
+{
+	// We use the legacy template if we were asked to, or if we're not using the custom scheduler (since the code is not implemented there....)
+	return UE::MovieScene::GUseLegacyControlRigTemplate || !UMovieSceneEntitySystem::IsCustomSchedulingEnabled();
+}
 
 FColor UMovieSceneControlRigParameterTrack::AbsoluteRigTrackColor = FColor(65, 89, 194, 65);
 FColor UMovieSceneControlRigParameterTrack::LayeredRigTrackColor = FColor(173, 151, 114);
@@ -45,6 +75,8 @@ UMovieSceneControlRigParameterTrack::UMovieSceneControlRigParameterTrack(const F
 	SupportedBlendTypes.Add(EMovieSceneBlendType::Additive);
 	SupportedBlendTypes.Add(EMovieSceneBlendType::Absolute);
 	SupportedBlendTypes.Add(EMovieSceneBlendType::Override);
+
+	UE::MovieScene::ShouldUseLegacyControlRigTemplate = &UMovieSceneControlRigParameterTrack::ShouldUseLegacyTemplate;
 }
 
 void UMovieSceneControlRigParameterTrack::BeginDestroy()
@@ -56,9 +88,15 @@ void UMovieSceneControlRigParameterTrack::BeginDestroy()
 	}
 }
 
+// UMovieSceneTrack interface
 FMovieSceneEvalTemplatePtr UMovieSceneControlRigParameterTrack::CreateTemplateForSection(const UMovieSceneSection& InSection) const
 {
-	return FMovieSceneControlRigParameterTemplate(*CastChecked<UMovieSceneControlRigParameterSection>(&InSection), *this);
+	if (UE::MovieScene::GCanUseLegacyControlRigTemplate)
+	{
+		return FMovieSceneControlRigParameterTemplate(*CastChecked<UMovieSceneControlRigParameterSection>(&InSection), *this);
+	}
+
+	return FMovieSceneEvalTemplatePtr();
 }
 
 bool UMovieSceneControlRigParameterTrack::SupportsType(TSubclassOf<UMovieSceneSection> SectionClass) const
@@ -97,34 +135,6 @@ UMovieSceneSection* UMovieSceneControlRigParameterTrack::CreateNewSection()
 void UMovieSceneControlRigParameterTrack::HandleOnSpaceAdded(UMovieSceneControlRigParameterSection* Section, const FName& InControlName, FMovieSceneControlRigSpaceChannel* Channel)
 {
 	OnSpaceChannelAdded.Broadcast(Section, InControlName, Channel);
-
-	Channel->OnSpaceNoLongerUsed().RemoveAll(this);
-	Channel->OnSpaceNoLongerUsed().AddUObject(this, &UMovieSceneControlRigParameterTrack::HandleOnSpaceNoLongerUsed, InControlName);
-}
-
-void UMovieSceneControlRigParameterTrack::HandleOnSpaceNoLongerUsed(FMovieSceneControlRigSpaceChannel* InChannel, const TArray<FRigElementKey>& InSpaces, FName InControlName)
-{
-	if (InChannel && GetControlRig())
-	{
-		if(URigHierarchy* Hierarchy = GetControlRig()->GetHierarchy())
-		{
-			if(URigHierarchyController* Controller = Hierarchy->GetController())
-			{
-				const FRigElementKey ControlKey(InControlName, ERigElementType::Control);
-				if(Hierarchy->Find<FRigControlElement>(ControlKey))
-				{
-					FRigElementKey DefaultParent = Hierarchy->GetFirstParent(ControlKey);
-					for(const FRigElementKey& ParentToRemove : InSpaces)
-					{
-						if(DefaultParent != ParentToRemove)
-						{
-							Controller->RemoveParent(ControlKey, ParentToRemove, false, false, false);
-						}
-					}
-				}
-			}
-		}
-	}
 }
 
 void UMovieSceneControlRigParameterTrack::HandleOnConstraintAdded(
@@ -442,35 +452,62 @@ void UMovieSceneControlRigParameterTrack::SetSectionToKey(UMovieSceneSection* In
 
 void UMovieSceneControlRigParameterTrack::SetSectionToKey(UMovieSceneSection* InSection)
 {
-	if (Sections.Num() < 1 || InSection == nullptr)
+	if (Sections.IsEmpty())
 	{
 		return;
 	}
-	if (UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(InSection))
+
+	UMovieSceneControlRigParameterSection* ControlRigSection = Cast<UMovieSceneControlRigParameterSection>(InSection);
+	if (!ControlRigSection)
 	{
-		Modify();
-		if (SectionToKeyPerControl.Num() > 0) //we have sections that are in layers so need to respect them
+		return;
+	}
+
+	if (!SectionToKeyPerControl.IsEmpty()) //we have sections that are in layers so need to respect them
+	{
+		bool bAlreadyModified = false;
+		auto ModifyThis = [&bAlreadyModified](UMovieSceneControlRigParameterTrack* InTrack)
 		{
-			if (bSetSectionToKeyPerControl)
+			if (!bAlreadyModified)
 			{
-				for (TPair < FName, TWeakObjectPtr<UMovieSceneSection>>& SectionToKeyItem : SectionToKeyPerControl)
+				InTrack->Modify();
+				bAlreadyModified = true;
+			}
+		};
+		
+		if (bSetSectionToKeyPerControl)
+		{
+			for (TPair<FName, TWeakObjectPtr<UMovieSceneSection>>& SectionToKeyItem : SectionToKeyPerControl)
+			{
+				const FName& ControlName = SectionToKeyItem.Key;
+				
+				//only set it as the section to key if it's in that section, otherwise leave it alone
+				if (ControlRigSection->ControlChannelMap.Contains(ControlName))
 				{
-					//only set it as the section to key if it's in that section, otherwise leave it alone
-					FChannelMapInfo* pChannelIndex = CRSection->ControlChannelMap.Find(SectionToKeyItem.Key);
-					if (pChannelIndex)
+					if (ControlRigSection->GetControlNameMask(ControlName))
 					{
-						if (CRSection->GetControlNameMask(SectionToKeyItem.Key))
+						if (InSection != SectionToKeyItem.Value)
 						{
-							SectionToKeyItem.Value = InSection;
+							ModifyThis(this);
+							SectionToKeyItem.Value = ControlRigSection;
 						}
 					}
 				}
 			}
+		}
+
+		if (Sections[0] != SectionToKey)
+		{
+			ModifyThis(this);
 			SectionToKey = Sections[0];
 		}
-		else
+	}
+	else
+	{
+		if (ControlRigSection != SectionToKey)
 		{
-			SectionToKey = InSection;
+			Modify();
+			SectionToKey = ControlRigSection;
 		}
 	}
 }
@@ -493,6 +530,7 @@ void UMovieSceneControlRigParameterTrack::ReconstructControlRig()
 	if (ControlRig && !ControlRig->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad | RF_NeedInitialization))
 	{
 		ControlRig->ConditionalPostLoad();
+		ApplyControlRigSettingsOverrides();
 		ControlRig->Initialize();
 		for (UMovieSceneSection* Section : Sections)
 		{
@@ -723,7 +761,20 @@ void UMovieSceneControlRigParameterTrack::RenameParameterName(const FName& OldPa
 		{
 			if (UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(Section))
 			{
-				CRSection->RenameParameterName(OldParameterName, NewParameterName);
+				bool bRequiredToRebuildProxy = false;
+				CRSection->ForEachParameter([OldParameterName, NewParameterName, CRSection, &bRequiredToRebuildProxy](FBaseParameterNameAndValue* InOutParameter)
+				{
+					if(InOutParameter->ParameterName == OldParameterName)
+					{
+						CRSection->Modify();
+						InOutParameter->ParameterName = NewParameterName;
+						bRequiredToRebuildProxy = true;
+					}
+				});
+				if(bRequiredToRebuildProxy)
+				{
+					CRSection->ReconstructChannelProxy();
+				}
 			}
 		}
 		if (FControlRotationOrder* RotationOrder = ControlsRotationOrder.Find(OldParameterName))
@@ -737,6 +788,11 @@ void UMovieSceneControlRigParameterTrack::RenameParameterName(const FName& OldPa
 
 void UMovieSceneControlRigParameterTrack::ReplaceControlRig(UControlRig* NewControlRig, bool RecreateChannels)
 {
+	if (ControlRig == NewControlRig)
+	{
+		return;
+	}
+
 	if (IsValid(ControlRig))
 	{
 		ControlRig->OnPostConstruction_AnyThread().RemoveAll(this);
@@ -789,6 +845,43 @@ TOptional<EEulerRotationOrder> UMovieSceneControlRigParameterTrack::GetControlRo
 	}
 	return Order;
 }
+
+void UMovieSceneControlRigParameterTrack::UpdateAndApplyControlRigSettingsOverrides(const FInstancedPropertyBag& InNewOverrides)
+{
+	Modify();
+	ControlRigSettingsOverrides = InNewOverrides;
+	ApplyControlRigSettingsOverrides();
+}
+
+void UMovieSceneControlRigParameterTrack::ApplyControlRigSettingsOverrides()
+{
+	if (!ControlRig)
+	{
+		return;
+	}
+
+	if (!ControlRigSettingsOverrides.IsValid())
+	{
+		return;
+	}
+	
+	for (const FPropertyBagPropertyDesc& PropertyDesc : ControlRigSettingsOverrides.GetPropertyBagStruct()->GetPropertyDescs())
+	{
+		FRigVMExternalVariable Variable = ControlRig->GetPublicVariableByName(PropertyDesc.Name);
+		if (Variable.IsValid())
+		{
+			if (Variable.Property->GetClass() == PropertyDesc.CachedProperty->GetClass())
+			{
+				// copy from property bag to control rig
+				void * TargetAddress = Variable.Property->ContainerPtrToValuePtr<void>(ControlRig);
+				void const* SourceAddress = ControlRigSettingsOverrides.GetValue().GetMemory() + PropertyDesc.CachedProperty->GetOffset_ForInternal();
+				Variable.Property->CopyCompleteValue(TargetAddress, SourceAddress);
+			}
+		}
+	}
+	
+}
+
 
 TArray<FName> UMovieSceneControlRigParameterTrack::GetControlsWithDifferentRotationOrders() const
 {
@@ -846,7 +939,7 @@ void UMovieSceneControlRigParameterTrack::ChangeControlRotationOrder(const FName
 			{
 				if (NewOrder.IsSet())
 				{
-					FControlRotationOrder& RotationOrder = ControlsRotationOrder.FindOrAdd(InControlName);
+					FControlRotationOrder& RotationOrder = ControlsRotationOrder.FindOrAdd(ControlElement->GetFName());
 					RotationOrder.RotationOrder = NewOrder.GetValue();
 					TOptional<EEulerRotationOrder> Setting = GetControlRotationOrder(ControlElement, false);
 					if (Setting != NewOrder)
@@ -862,7 +955,7 @@ void UMovieSceneControlRigParameterTrack::ChangeControlRotationOrder(const FName
 				{
 					if (UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(Section))
 					{
-						CRSection->ChangeControlRotationOrder(InControlName, Current, NewOrder, Interpolation);
+						CRSection->ChangeControlRotationOrder(ControlElement->GetFName(), Current, NewOrder, Interpolation);
 					}
 				}
 			}

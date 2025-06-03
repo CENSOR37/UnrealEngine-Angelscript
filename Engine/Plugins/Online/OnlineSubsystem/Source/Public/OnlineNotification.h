@@ -4,13 +4,15 @@
 
 #include "Online/CoreOnlineFwd.h"
 
+#define UE_API ONLINESUBSYSTEM_API
+
 class FJsonObject;
 class UStruct;
 
 class FJsonValue;
 
 /** Notification object, used to send messages between systems */
-struct ONLINESUBSYSTEM_API FOnlineNotification
+struct FOnlineNotification
 {
 	/**
 	 * Default constructor
@@ -23,7 +25,7 @@ struct ONLINESUBSYSTEM_API FOnlineNotification
 	 * Constructor from type and FJsonValue
 	 * System message unless ToUserId is specified; FromUserId optional
 	 */
-	FOnlineNotification(
+	UE_API FOnlineNotification(
 		const FString& InTypeStr,
 		const TSharedPtr<FJsonValue>& InPayload,
 		FUniqueNetIdPtr InToUserId = nullptr,
@@ -63,7 +65,7 @@ struct ONLINESUBSYSTEM_API FOnlineNotification
 	/**
 	 * Parse out Payload into the provided UStruct
 	 */
-	bool ParsePayload(UStruct* StructType, void* StructPtr) const;
+	UE_API bool ParsePayload(UStruct* StructType, void* StructPtr) const;
 
 	/**
 	 * Does this notification have a valid payload?
@@ -76,12 +78,12 @@ struct ONLINESUBSYSTEM_API FOnlineNotification
 	/**
 	 * Set up the type string for the case where the type is embedded in the payload
 	 */
-	void SetTypeFromPayload();
+	UE_API void SetTypeFromPayload();
 
 	/**
 	 * Set up the ClientRequestIdStr for the case where it is embedded in the payload
 	 */
-	void SetClientRequestIdFromPayload();
+	UE_API void SetClientRequestIdFromPayload();
 
 	/** A string defining the type of this notification, used to determine how to parse the payload */
 	FString TypeStr;
@@ -99,8 +101,4 @@ struct ONLINESUBSYSTEM_API FOnlineNotification
 	FString ClientRequestIdStr;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "JsonObjectWrapper.h"
-#include "Online/CoreOnline.h"
-#endif
+#undef UE_API

@@ -141,7 +141,7 @@ void FLandscapeEditorStructCustomization_FLandscapeImportLayer::CustomizeChildre
 		.VAlign(VAlign_Center)
 		.Padding(FMargin(2))
 		[
-			SNew(SLandscapeAssetThumbnail, ThumbnailMIC, StructCustomizationUtils.GetThumbnailPool().ToSharedRef())
+			SNew(SLandscapeAssetThumbnail, ThumbnailMIC, StructCustomizationUtils.GetThumbnailPool().ToSharedRef(), FName("LandscapeEditor.Target_Weightmap"))
 			.ThumbnailSize(FIntPoint(48, 48))
 		]
 		+ SHorizontalBox::Slot()
@@ -278,9 +278,6 @@ EVisibility FLandscapeEditorStructCustomization_FLandscapeImportLayer::GetImport
 
 	
 	return IsValidLayerInfo(PropertyHandle_LayerInfo) ? EVisibility::Collapsed : EVisibility::Visible;
-	
-
-	return EVisibility::Collapsed;
 }
 
 bool FLandscapeEditorStructCustomization_FLandscapeImportLayer::IsValidLayerInfo(TSharedRef<IPropertyHandle> PropertyHandle_LayerInfo)
@@ -298,7 +295,7 @@ TSharedRef<SWidget> FLandscapeEditorStructCustomization_FLandscapeImportLayer::O
 {
 	FMenuBuilder MenuBuilder(true, nullptr);
 
-	MenuBuilder.AddMenuEntry(LOCTEXT("Target_Create_Blended", "Weight-Blended Layer (normal)"), FText(), FSlateIcon(),
+	MenuBuilder.AddMenuEntry(LOCTEXT("Target_Create_Blended", "Weight-Blended Layer"), FText(), FSlateIcon(),
 		FUIAction(FExecuteAction::CreateStatic(&OnImportLayerCreateClicked, PropertyHandle_LayerInfo, LayerName, false)));
 
 	MenuBuilder.AddMenuEntry(LOCTEXT("Target_Create_NoWeightBlend", "Non Weight-Blended Layer"), FText(), FSlateIcon(),
@@ -315,12 +312,9 @@ void FLandscapeEditorStructCustomization_FLandscapeImportLayer::OnImportLayerCre
 		return;
 	}
 	
-	// Hack as we don't have a direct world pointer in the EdMode...
-	ULevel* Level = LandscapeEdMode->CurrentGizmoActor->GetWorld()->GetCurrentLevel();
-
 	// Build default layer object name and package name
-	FName LayerObjectName;
-	FString PackageName = UE::Landscape::GetLayerInfoObjectPackageName(Level, LayerName, LayerObjectName);
+	FName FileName;
+	FString PackageName = UE::Landscape::GetLayerInfoObjectPackageName(LayerName, LandscapeEdMode->GetTargetLayerAssetPackagePath(), FileName);
 
 	TSharedRef<SDlgPickAssetPath> NewLayerDlg =
 		SNew(SDlgPickAssetPath)
@@ -329,22 +323,15 @@ void FLandscapeEditorStructCustomization_FLandscapeImportLayer::OnImportLayerCre
 
 	if (NewLayerDlg->ShowModal() != EAppReturnType::Cancel)
 	{
-		PackageName = NewLayerDlg->GetFullAssetPath().ToString();
-		LayerObjectName = FName(*NewLayerDlg->GetAssetName().ToString());
+		PackageName = NewLayerDlg->GetAssetPath().ToString();
+		FileName = FName(*NewLayerDlg->GetAssetName().ToString());
 
-		UPackage* Package = CreatePackage(*PackageName);
-		ULandscapeLayerInfoObject* LayerInfo = NewObject<ULandscapeLayerInfoObject>(Package, LayerObjectName, RF_Public | RF_Standalone | RF_Transactional);
-		LayerInfo->LayerName = LayerName;
+		// Creates a new layer info object asset, using the default if available, or a new empty one
+		ULandscapeLayerInfoObject* LayerInfo = UE::Landscape::CreateTargetLayerInfo(LayerName, PackageName, *FileName.ToString());
 		LayerInfo->bNoWeightBlend = bNoWeightBlend;
 
 		const UObject* LayerInfoAsUObject = LayerInfo; // HACK: If SetValue took a reference to a const ptr (T* const &) or a non-reference (T*) then this cast wouldn't be necessary
 		ensure(PropertyHandle_LayerInfo->SetValue(LayerInfoAsUObject) == FPropertyAccess::Success);
-
-		// Notify the asset registry
-		FAssetRegistryModule::AssetCreated(LayerInfo);
-
-		// Mark the package dirty...
-		Package->MarkPackageDirty();
 
 		// Show in the content browser
 		TArray<UObject*> Objects;

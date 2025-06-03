@@ -855,13 +855,19 @@ void TMovieSceneCurveChannelImpl<ChannelType>::DeleteKeysFrom(ChannelType* InCha
 template<typename ChannelType>
 void TMovieSceneCurveChannelImpl<ChannelType>::ChangeFrameResolution(ChannelType* InChannel, FFrameRate SourceRate, FFrameRate DestinationRate)
 {
+	RemapTimes(InChannel, UE::MovieScene::FFrameRateRetiming(SourceRate, DestinationRate));
+}
+
+template<typename ChannelType>
+void TMovieSceneCurveChannelImpl<ChannelType>::RemapTimes(ChannelType* InChannel, const UE::MovieScene::IRetimingInterface& Retimer)
+{
 	check(InChannel->Times.Num() == InChannel->Values.Num());
 
-	float IntervalFactor = DestinationRate.AsInterval() / SourceRate.AsInterval();
+	double IntervalFactor = Retimer.GetScale();
+	InChannel->GetData().RemapTimes(Retimer);
+
 	for (int32 Index = 0; Index < InChannel->Times.Num(); ++Index)
 	{
-		InChannel->Times[Index] = ConvertFrameTime(InChannel->Times[Index], SourceRate, DestinationRate).RoundToFrame();
-
 		ChannelValueType& Value = InChannel->Values[Index];
 		Value.Tangent.ArriveTangent *= IntervalFactor;
 		Value.Tangent.LeaveTangent  *= IntervalFactor;

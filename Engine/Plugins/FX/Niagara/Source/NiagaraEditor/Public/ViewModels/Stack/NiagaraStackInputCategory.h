@@ -6,7 +6,7 @@
 #include "NiagaraStackScriptHierarchyRoot.h"
 #include "ViewModels/Stack/NiagaraStackItem.h"
 #include "NiagaraTypes.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyViewModelBase.h"
+#include "DataHierarchyViewModelBase.h"
 #include "ViewModels/HierarchyEditor/NiagaraSummaryViewViewModel.h"
 #include "NiagaraStackInputCategory.generated.h"
 
@@ -42,6 +42,7 @@ protected:
 private:
 private:
 	NIAGARAEDITOR_API bool FilterForVisibleCondition(const UNiagaraStackEntry& Child) const;
+	bool FilterOnlyModified(const UNiagaraStackEntry& Child) const;
 	NIAGARAEDITOR_API bool FilterForIsInlineEditConditionToggle(const UNiagaraStackEntry& Child) const;
 protected:
 	bool bShouldShowInStack;
@@ -56,7 +57,7 @@ class UNiagaraStackScriptHierarchyCategory : public UNiagaraStackCategory
 	GENERATED_BODY()
 
 public:
-	NIAGARAEDITOR_API void Initialize(FRequiredEntryData InRequiredEntryData, const UNiagaraHierarchyCategory& InHierarchyCategory, FString InOwningStackItemEditorDataKey, FString InStackEditorDataKey);
+	NIAGARAEDITOR_API void Initialize(FRequiredEntryData InRequiredEntryData, const UHierarchyCategory& InHierarchyCategory, FString InOwningStackItemEditorDataKey, FString InStackEditorDataKey);
 
 	/** UNiagaraStackEntry */
 	virtual bool SupportsCopy() const override { return true; }
@@ -77,13 +78,13 @@ public:
 	
 	void SetScriptInstanceData(const FNiagaraScriptInstanceData& InScriptInstanceData) { ScriptInstanceData = InScriptInstanceData; }
 	
-	const UNiagaraHierarchyCategory* GetHierarchyCategory() const { return HierarchyCategory.Get(); }
+	const UHierarchyCategory* GetHierarchyCategory() const { return HierarchyCategory.Get(); }
 protected:
 	virtual void RefreshChildrenInternal(const TArray<UNiagaraStackEntry*>& CurrentChildren, TArray<UNiagaraStackEntry*>& NewChildren, TArray<FStackIssue>& NewIssues) override;
 
-	virtual bool IsTopLevelCategory() const override { return HierarchyCategory->GetOuter()->IsA<UNiagaraHierarchyRoot>(); }
+	virtual bool IsTopLevelCategory() const override { return HierarchyCategory->GetOuter()->IsA<UHierarchyRoot>(); }
 protected:
-	TWeakObjectPtr<const UNiagaraHierarchyCategory> HierarchyCategory;
+	TWeakObjectPtr<const UHierarchyCategory> HierarchyCategory;
 
 	TWeakObjectPtr<UNiagaraNodeFunctionCall> OwningModuleNode;
 	TWeakObjectPtr<UNiagaraNodeFunctionCall> OwningFunctionCallNode;
@@ -101,14 +102,14 @@ public:
 
 	NIAGARAEDITOR_API void Initialize(
 		FRequiredEntryData InRequiredEntryData,
-		TSharedPtr<FNiagaraHierarchyCategoryViewModel> InCategory,
+		TSharedPtr<FHierarchyCategoryViewModel> InCategory,
 		FString InOwnerStackItemEditorDataKey);
 
 	//~ UNiagaraStackEntry interface
 	NIAGARAEDITOR_API virtual FText GetDisplayName() const override;
 	virtual bool GetIsEnabled() const override { return true; }
 	
-	TWeakPtr<FNiagaraHierarchyCategoryViewModel> GetHierarchyCategory() const { return CategoryViewModelWeakPtr; }
+	TWeakPtr<FHierarchyCategoryViewModel> GetHierarchyCategory() const { return CategoryViewModelWeakPtr; }
 
 protected:
 	NIAGARAEDITOR_API virtual void RefreshChildrenInternal(const TArray<UNiagaraStackEntry*>& CurrentChildren, TArray<UNiagaraStackEntry*>& NewChildren, TArray<FStackIssue>& NewIssues) override;
@@ -117,5 +118,5 @@ protected:
 	NIAGARAEDITOR_API virtual int32 GetChildIndentLevel() const override;
 
 private:
-	TWeakPtr<FNiagaraHierarchyCategoryViewModel> CategoryViewModelWeakPtr;
+	TWeakPtr<FHierarchyCategoryViewModel> CategoryViewModelWeakPtr;
 };

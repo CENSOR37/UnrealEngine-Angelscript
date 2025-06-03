@@ -89,38 +89,6 @@ public:
 	FElectraTextureSampleSupport();
 	~FElectraTextureSampleSupport();
 
-	struct FFrameUpdateInfo
-	{
-		~FFrameUpdateInfo()
-		{
-			if (ImageResources)
-			{
-				JNIEnv* JEnv = FAndroidApplication::GetJavaEnv();
-				//TODO: CALL "Release" - OR REMOVE THIS VERSION IF WE NEVER USE IT!
-				JEnv->DeleteGlobalRef(ImageResources);
-			}
-		}
-
-		jobject MoveImageResources()
-		{
-			jobject Ret = ImageResources;
-			ImageResources = nullptr;
-			return Ret;
-		}
-
-		int64   Timestamp = 0;
-		int64   Duration = 0;
-		float   UScale = 0.0f;
-		float   UOffset = 0.0f;
-		float   VScale = 0.0f;
-		float   VOffset = 0.0f;
-		bool    bFrameReady = false;
-		bool    bRegionChanged = false;
-		int     NumPending = 0;
-		jobject ImageResources = nullptr;
-	};
-
-	int32 GetFrameDataAndUpdateInfo(FFrameUpdateInfo& OutFrameUpdateInfo, FElectraTextureSample* InTargetSample);
 	int32 GetFrameData(FElectraTextureSample* InTargetSample);
 	jobject GetCodecSurface();
 
@@ -412,59 +380,6 @@ FElectraTextureSampleSupport::~FElectraTextureSampleSupport()
  *
  * @note Call this from an RHI thread! It will need a valid rendering environment!
  */
-int32 FElectraTextureSampleSupport::GetFrameDataAndUpdateInfo(FFrameUpdateInfo& OutFrameUpdateInfo, FElectraTextureSample* InTargetSample)
-{
-	// In case this is called with a ES renderer, we need to pass in the destination texture we'd like to be used to receive the data
-	// (for Vulkan we'll just receive a simple byte buffer)
-	int32 DestTexture = 0;
-	if (FRHITexture* Texture = InTargetSample->GetTexture())
-	{
-		DestTexture = *reinterpret_cast<int32*>(Texture->GetNativeResource());
-	}
-
-	// Update frame info and get data...
-	JNIEnv* JEnv = FAndroidApplication::GetJavaEnv();
-	jobject OutputInfo = JEnv->CallObjectMethod(Object, GetVideoFrameUpdateInfoFN.Method, DestTexture, InTargetSample->GetDim().X, InTargetSample->GetDim().Y, InTargetSample->GetFormat() == EMediaTextureSampleFormat::CharBGR10A2);
-	if (JEnv->ExceptionCheck())
-	{
-		JEnv->ExceptionDescribe();
-		JEnv->ExceptionClear();
-	}
-	// Failure will return no object.
-	if (OutputInfo != nullptr)
-	{
-		OutFrameUpdateInfo.Timestamp = JEnv->GetLongField(OutputInfo, FFrameUpdateInfo_Timestamp);
-		OutFrameUpdateInfo.Duration = JEnv->GetLongField(OutputInfo, FFrameUpdateInfo_Duration);
-		OutFrameUpdateInfo.UScale = JEnv->GetFloatField(OutputInfo, FFrameUpdateInfo_UScale);
-		OutFrameUpdateInfo.UOffset = JEnv->GetFloatField(OutputInfo, FFrameUpdateInfo_UOffset);
-		OutFrameUpdateInfo.VScale = JEnv->GetFloatField(OutputInfo, FFrameUpdateInfo_VScale);
-		OutFrameUpdateInfo.VOffset = JEnv->GetFloatField(OutputInfo, FFrameUpdateInfo_VOffset);
-		OutFrameUpdateInfo.bFrameReady = JEnv->GetBooleanField(OutputInfo, FFrameUpdateInfo_bFrameReady);
-		OutFrameUpdateInfo.bRegionChanged = JEnv->GetBooleanField(OutputInfo, FFrameUpdateInfo_bRegionChanged);
-		OutFrameUpdateInfo.NumPending = JEnv->GetIntField(OutputInfo, FFrameUpdateInfo_NumPending);
-		if (InTargetSample)
-		{
-			jobject buffer = JEnv->GetObjectField(OutputInfo, FFrameUpdateInfo_Buffer);
-			if (buffer != nullptr)
-			{
-				const void* outPixels = JEnv->GetDirectBufferAddress(buffer);
-				const int32 outCount = JEnv->GetDirectBufferCapacity(buffer);
-				InTargetSample->SetupFromBuffer(outPixels, outCount);
-				JEnv->DeleteLocalRef(buffer);
-			}
-		}
-
-		JEnv->DeleteLocalRef(OutputInfo);
-		return 0;
-	}
-	return 1;
-}
-
-//-----------------------------------------------------------------------------
-/**
- *
- * @note Call this from an RHI thread! It will need a valid rendering environment!
- */
 int32 FElectraTextureSampleSupport::GetFrameData(FElectraTextureSample* InTargetSample)
 {
 	// In case this is called with a ES renderer, we need to pass in the destination texture we'd like to be used to receive the data
@@ -606,6 +521,7 @@ void FElectraTextureSample::Initialize(FVideoDecoderOutput* InVideoDecoderOutput
 
 	if (Support->UseGpuOutputPath())
 	{
+		bQueuedForConversion = false;
 		Support->GetFrameData(this);
 		Texture = nullptr;
 	}
@@ -762,7 +678,7 @@ void FElectraTextureSample::InitializeTexture(EPixelFormat PixelFormat)
 		FRHITextureCreateDesc::Create2D(TEXT("FElectraTextureSample"))
 		.SetExtent(Dim)
 		.SetInitialState(ERHIAccess::SRVMask)
-		.SetFlags(ETextureCreateFlags::Dynamic | ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::ShaderResource)
+		.SetFlags(ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::ShaderResource)
 		.SetFormat(PixelFormat);
 	Texture = RHICreateTexture(Desc);
 
@@ -776,6 +692,23 @@ void FElectraTextureSample::SetImageResources(jobject InImageResources)
 }
 
 #if !UE_SERVER
+bool FElectraTextureSample::IsReadyForReuse()
+{
+	if (Support->UseGpuOutputPath())
+	{
+		if (bQueuedForConversion)
+		{
+			if (Fence->Poll())
+			{
+				bQueuedForConversion = false;
+			}
+		}
+
+		return !bQueuedForConversion;
+	}
+	return true;
+}
+
 void FElectraTextureSample::ShutdownPoolable()
 {
 	IElectraTextureSampleBase::ShutdownPoolable();
@@ -784,6 +717,17 @@ void FElectraTextureSample::ShutdownPoolable()
 // 	 - MIGHT that starve the decoder for buffers (we only have a max. number of "Images", too)
 //  >> set it to NULL and we'll recreate it... less ambigous maybe...
 //	Texture = nullptr;
+
+	if (Support->UseGpuOutputPath())
+	{
+		Texture = nullptr;
+	}
+
+	if (Fence)
+	{
+		Fence->Clear();
+	}
+
 	CleanupImageResources();
 }
 #endif //!UE_SERVER
@@ -812,7 +756,7 @@ void FElectraTextureSample::CleanupImageResources()
 		jmethodID ReleaseFN = Support->GetImageResources_ReleaseFN();
 		jobject Resources = ImageResources;
 
-		if (IsInRHIThread())
+		if (Support->UseGpuOutputPath() || IsInRHIThread())
 		{
 			CleanupImageResourcesJNI(Resources, ReleaseFN);
 		}
@@ -867,7 +811,7 @@ uint32 FElectraTextureSample::GetStride() const
 }
 
 
-void  FElectraTextureSample::CopyFromExternalTextureOES(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, FTextureRHIRef& InSrcTexture, const FVector2f& InScale, const FVector2f& InOffset)
+void FElectraTextureSample::CopyFromExternalTextureOES(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, FTextureRHIRef& InSrcTexture, const FVector2f& InScale, const FVector2f& InOffset)
 {
 	FLinearColor Offset = { InOffset.X, InOffset.Y, 0.f, 0.f };
 	FLinearColor ScaleRotation = { InScale.X, 0.f,
@@ -907,7 +851,7 @@ void  FElectraTextureSample::CopyFromExternalTextureOES(FRHICommandListImmediate
 		SetShaderParametersLegacyPS(RHICmdList, CopyShader, InSrcTexture, InSamplerState, ScaleRotation, Offset);
 
 		// draw full size quad into render target
-		FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer();
+		FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(RHICmdList);
 		RHICmdList.SetStreamSource(0, VertexBuffer, 0);
 		// set viewport to RT size
 		RHICmdList.SetViewport(0, 0, 0.0f, (float)OutputDim.X, (float)OutputDim.Y, 1.0f);
@@ -923,6 +867,11 @@ void  FElectraTextureSample::CopyFromExternalTextureVulkan(FRHICommandListImmedi
 {
 	FGraphicsPipelineStateInitializer GraphicsPSOInit;
 	FRHITexture* RenderTarget = InDstTexture;
+
+	if (!Fence)
+	{
+		Fence = RHICreateGPUFence(TEXT("CopyFromExternalTextureVulkan"));
+	}
 
 	RHICmdList.Transition(FRHITransitionInfo(InDstTexture, ERHIAccess::Unknown, ERHIAccess::RTV));
 
@@ -977,7 +926,7 @@ void  FElectraTextureSample::CopyFromExternalTextureVulkan(FRHICommandListImmedi
 
 
 		// draw full size quad into render target
-		FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(); 
+		FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(RHICmdList); 
 		RHICmdList.SetStreamSource(0, VertexBuffer, 0);
 		// set viewport to RT size
 		RHICmdList.SetViewport(0, 0, 0.0f, (float)OutputDim.X, (float)OutputDim.Y, 1.0f);
@@ -987,13 +936,18 @@ void  FElectraTextureSample::CopyFromExternalTextureVulkan(FRHICommandListImmedi
 	RHICmdList.EndRenderPass();
 
 	RHICmdList.Transition(FRHITransitionInfo(RenderTarget, ERHIAccess::RTV, ERHIAccess::SRVGraphics));
+
+	RHICmdList.WriteGPUFence(Fence);
 }
 
 
 bool FElectraTextureSample::Convert(FRHICommandListImmediate& RHICmdList, FTextureRHIRef& InDstTexture, const FConversionHints& Hints)
 {
 	if (Support->UseGpuOutputPath())
-		return ConvertGpuOutputPath(RHICmdList, InDstTexture, Hints);
+	{
+		bQueuedForConversion = ConvertGpuOutputPath(RHICmdList, InDstTexture, Hints);
+		return bQueuedForConversion;
+	}
 	else
 		return ConvertCpuOutputPath(RHICmdList, InDstTexture, Hints);
 }
@@ -1007,28 +961,29 @@ bool FElectraTextureSample::ConvertGpuOutputPath(FRHICommandListImmediate& RHICm
 		return false;
 	}
 
-	FTextureRHIRef SrcTexture;
 	jobject HardwareBufferObj = Support->ImageResources_GetHardwareBuffer(ImageResources);
 	AHardwareBuffer* HardwareBuffer = AHardwareBuffer_fromHardwareBuffer(FAndroidApplication::GetJavaEnv(), HardwareBufferObj);
 	ensure(HardwareBuffer);
+	AHardwareBuffer_acquire(HardwareBuffer);
 
 	check(VideoDecoderOutputAndroid->GetOutputType() == FVideoDecoderOutputAndroid::EOutputType::DirectToSurfaceAsQueue);
 	if (FAndroidMisc::ShouldUseVulkan())
 	{
-		SrcTexture = InitializeTextureVulkan(HardwareBuffer);
+		Texture = InitializeTextureVulkan(HardwareBuffer);
 	}
 	else
 	{
-		SrcTexture = InitializeTextureOES(HardwareBuffer);
+		Texture = InitializeTextureOES(HardwareBuffer);
 	}
 
-	ensure(SrcTexture);
+	ensure(Texture);
+
 	if (FAndroidMisc::ShouldUseVulkan())
 	{
 		FVector2f Scale, Offset;
 		Support->ImageResources_GetScaleOffset(ImageResources, Scale, Offset);
 
-		CopyFromExternalTextureVulkan(RHICmdList, InDstTexture, SrcTexture, Scale, Offset);
+		CopyFromExternalTextureVulkan(RHICmdList, InDstTexture, Texture, Scale, Offset);
 	}
 	else
 	{
@@ -1037,9 +992,11 @@ bool FElectraTextureSample::ConvertGpuOutputPath(FRHICommandListImmediate& RHICm
 
 		//FOR NOW(?) THIS IS DONE HERE TO MAKE SURE WE HAVE EASY ACCESS TO THE SCALE/OFFSET/ROTATION VALUES FOR EACH SAMPLE
 		//(the code using a map & GUID lookup assumes ONE "current" value per player... which does entirely NOT work in reality (queue of frames))
-		CopyFromExternalTextureOES(RHICmdList, InDstTexture, SrcTexture, Scale, Offset);
+		CopyFromExternalTextureOES(RHICmdList, InDstTexture, Texture, Scale, Offset);
 	}
 
+	AHardwareBuffer_release(HardwareBuffer);
+	FAndroidApplication::GetJavaEnv()->DeleteLocalRef(HardwareBufferObj);
 	return true;
 }
 
@@ -1061,7 +1018,6 @@ bool FElectraTextureSample::ConvertCpuOutputPath(FRHICommandListImmediate& RHICm
 		// Make a source texture so we can convert from it...
 		const FRHITextureCreateDesc Desc =
 			FRHITextureCreateDesc::Create2D(TEXT("FMediaTextureResource"), SampleDim, VideoDecoderOutputAndroid->GetFormat())
-			.SetFlags(TexCreate_Dynamic)
 			.SetInitialState(ERHIAccess::SRVMask);
 		InputTexture = RHICmdList.CreateTexture(Desc);
 		if (!InputTexture.IsValid())
@@ -1086,6 +1042,9 @@ bool FElectraTextureSample::ConvertCpuOutputPath(FRHICommandListImmediate& RHICm
 
 	RHICmdList.Transition(FRHITransitionInfo(InDstTexture, ERHIAccess::Unknown, ERHIAccess::RTV));
 	FRHIRenderPassInfo RPInfo(InDstTexture, ERenderTargetActions::DontLoad_Store);
+
+	FBufferRHIRef TempVB = CreateTempMediaVertexBuffer(RHICmdList);
+
 	RHICmdList.BeginRenderPass(RPInfo, TEXT("AndroidProcessVideo"));
 
 	// Update viewport.
@@ -1120,7 +1079,7 @@ bool FElectraTextureSample::ConvertCpuOutputPath(FRHICommandListImmediate& RHICm
 	// Update shader uniform parameters.
 	SetShaderParametersLegacyPS(RHICmdList, PixelShader, InputTexture, OutputDim, GetEncodingType(), ColorSpaceMtx);
 
-	RHICmdList.SetStreamSource(0, CreateTempMediaVertexBuffer(), 0);
+	RHICmdList.SetStreamSource(0, TempVB, 0);
 
 	RHICmdList.DrawPrimitive(0, 2, 1);
 

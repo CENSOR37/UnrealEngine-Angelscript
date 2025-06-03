@@ -123,6 +123,9 @@ namespace UnrealBuildTool
 		{
 		}
 
+		DirectoryReference GCCToolchainPath;
+		DirectoryReference SysrootPath;
+
 		public AndroidToolChain(FileReference? InProjectFile, ClangToolChainOptions ToolchainOptions, ILogger InLogger)
 			: base(ToolchainOptions, InLogger)
 		{
@@ -222,12 +225,12 @@ namespace UnrealBuildTool
 			// NDK setup (enforce minimum API level)
 			int NDKApiLevel64Int = GetNdkApiLevelInt(MinimumNDKAPILevel);
 
-			string GCCToolchainPath = Path.Combine(NDKPath, @"toolchains/llvm", ArchitecturePath);
-			string SysrootPath = Path.Combine(NDKPath, @"toolchains/llvm", ArchitecturePath, "sysroot").Replace("\\", "/");
+			GCCToolchainPath = DirectoryReference.FromString(Path.Combine(NDKPath, @"toolchains/llvm", ArchitecturePath))!;
+			SysrootPath = DirectoryReference.FromString(Path.Combine(NDKPath, @"toolchains/llvm", ArchitecturePath, "sysroot").Replace("\\", "/"))!;
 
 			// toolchain params (note: use ANDROID=1 same as we define it)
-			ToolchainLinkParamsArm64 = " --target=aarch64-none-linux-android" + NDKApiLevel64Int + " --gcc-toolchain=\"" + GCCToolchainPath + "\" --sysroot=\"" + SysrootPath + "\" -DANDROID=1";
-			ToolchainLinkParamsx64 = " --target=x86_64-none-linux-android" + NDKApiLevel64Int + " --gcc-toolchain=\"" + GCCToolchainPath + "\" --sysroot=\"" + SysrootPath + "\" -DANDROID=1";
+			ToolchainLinkParamsArm64 = " --target=aarch64-none-linux-android" + NDKApiLevel64Int + " -DANDROID=1";
+			ToolchainLinkParamsx64 = " --target=x86_64-none-linux-android" + NDKApiLevel64Int + " -DANDROID=1";
 
 			ToolchainParamsArm64 = ToolchainLinkParamsArm64;
 			ToolchainParamsx64 = ToolchainLinkParamsx64;
@@ -240,6 +243,16 @@ namespace UnrealBuildTool
 			}
 
 			ReadElfPath = Path.Combine(NDKPath, @"toolchains/llvm", ArchitecturePath, @"bin/llvm-readelf" + ExeExtension);
+			ObjDumpPath = Path.Combine(NDKPath, @"toolchains/llvm", ArchitecturePath, @"bin/llvm-objdump" + ExeExtension);
+		}
+
+		IEnumerable<string> AdditionalPaths(CppRootPaths Roots)
+		{
+			return new[]
+			{
+				$"--gcc-toolchain=\"{NormalizeCommandLinePath(GCCToolchainPath, Roots)}\"",
+				$"--sysroot=\"{NormalizeCommandLinePath(SysrootPath, Roots)}\"",
+			};
 		}
 
 		protected override ClangToolChainInfo GetToolChainInfo()
@@ -259,13 +272,18 @@ namespace UnrealBuildTool
 			return GLESversion;
 		}
 
-		private bool BuildWithHiddenSymbolVisibility(CppCompileEnvironment CompileEnvironment)
+		private bool BuildWithHiddenSymbolVisibility()
 		{
 			ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(ProjectFile), UnrealTargetPlatform.Android);
-			bool bBuild = false;
-			return CompileEnvironment.Configuration == CppConfiguration.Shipping && (Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildWithHiddenSymbolVisibility", out bBuild) && bBuild);
+			return Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildWithHiddenSymbolVisibility", out bool bBuild) && bBuild;
 		}
 
+		private bool CompressDebugSymbols()
+		{
+			ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(ProjectFile), UnrealTargetPlatform.Android);
+			return Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bCompressDebugSymbols", out bool bBuild) && bBuild;
+		}
+		
 		private bool DisableFunctionDataSections()
 		{
 			ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(ProjectFile), UnrealTargetPlatform.Android);
@@ -448,10 +466,10 @@ namespace UnrealBuildTool
 			// remove paths that are not meant for this architecture
 			// @todo can remove this when we only add paths properly for architecture
 			IEnumerable<DirectoryReference> FilteredPaths = CompileEnvironment.UserIncludePaths.Where(x => IsDirectoryForArch(x.FullName, CompileEnvironment.Architecture));
-			Arguments.AddRange(FilteredPaths.Select(IncludePath => GetUserIncludePathArgument(IncludePath)));
+			Arguments.AddRange(FilteredPaths.Select(IncludePath => GetUserIncludePathArgument(IncludePath, CompileEnvironment)));
 
 			FilteredPaths = CompileEnvironment.SystemIncludePaths.Where(x => IsDirectoryForArch(x.FullName, CompileEnvironment.Architecture));
-			Arguments.AddRange(FilteredPaths.Select(IncludePath => GetSystemIncludePathArgument(IncludePath)));
+			Arguments.AddRange(FilteredPaths.Select(IncludePath => GetSystemIncludePathArgument(IncludePath, CompileEnvironment)));
 		}
 
 		/// <inheritdoc/>
@@ -466,11 +484,14 @@ namespace UnrealBuildTool
 			base.GetCompileArguments_WarningsAndErrors(CompileEnvironment, Arguments);
 
 			// @todo unlikely all needed
+			Arguments.Add("-Wno-unknown-warning-option");   // Clang has been forked for Android - some warnings may not apply.
 			Arguments.Add("-Wno-local-type-template-args"); // engine triggers this
 			Arguments.Add("-Wno-return-type-c-linkage");    // needed for PhysX
 			Arguments.Add("-Wno-reorder");                  // member initialization order
 			Arguments.Add("-Wno-logical-op-parentheses");   // needed for external headers we can't change
 			Arguments.Add("-Wno-nonportable-include-path"); // not all of these are real
+			Arguments.Add("-Wno-extra-qualification");      // metasound DECLARE_METASOUND_xxx sometimes have redundant ::Metasound prefix
+			Arguments.Add("-Wno-shorten-64-to-32");         // too many right now, same on other platforms 
 		}
 
 		/// <inheritdoc/>
@@ -543,6 +564,31 @@ namespace UnrealBuildTool
 			{
 				Arguments.Add("-fno-inline-functions");
 			}
+
+			Arguments.Add("-fdebug-types-section");
+		}
+
+		/// <inheritdoc/>
+		protected override void GetCompileArguments_Architecture(CppCompileEnvironment CompileEnvironment, List<string> Arguments)
+		{
+			base.GetCompileArguments_Architecture(CompileEnvironment, Arguments);
+
+			Arguments.AddRange(AdditionalPaths(CompileEnvironment.RootPaths));
+
+			if (CompileEnvironment.Architecture == UnrealArch.Arm64)
+			{
+				Arguments.Add(ToolchainParamsArm64);
+				Arguments.Add("-D__arm64__");            // for some reason this isn't defined and needed for PhysX
+				Arguments.Add("-DPLATFORM_ANDROID_ARM64=1");
+				Arguments.Add("-march=armv8-a");
+			}
+			else if (CompileEnvironment.Architecture == UnrealArch.X64)
+			{
+				Arguments.Add(ToolchainParamsx64);
+				Arguments.Add("-DPLATFORM_ANDROID_X64=1");
+				Arguments.Add("-fno-omit-frame-pointer");
+				Arguments.Add("-march=atom");
+			}
 		}
 
 		/// <inheritdoc/>
@@ -555,6 +601,11 @@ namespace UnrealBuildTool
 			{
 				Arguments.Add("-g2");
 				Arguments.Add("-gdwarf-4");
+
+				if (CompressDebugSymbols())
+				{
+					Arguments.Add("-gz");
+				}
 
 				if (CompileEnvironment.bDebugLineTablesOnly)
 				{
@@ -598,14 +649,14 @@ namespace UnrealBuildTool
 
 				if (Sanitizer == ClangSanitizer.Address || Sanitizer == ClangSanitizer.HwAddress)
 				{
-					Arguments.Add("-fno-omit-frame-pointer -DFORCE_ANSI_ALLOCATOR=1");
+					Arguments.Add("-fno-omit-frame-pointer");
 				}
 			}
 
 			//string? SanitizerMode = Environment.GetEnvironmentVariable("ENABLE_ADDRESS_SANITIZER");
 			//if ((SanitizerMode != null && SanitizerMode == "YES") || (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer)))
 			//{
-			//	Arguments.Add("-fsanitize=address -fno-omit-frame-pointer -DFORCE_ANSI_ALLOCATOR=1");
+			//	Arguments.Add("-fsanitize=address -fno-omit-frame-pointer");
 			//}
 
 			//string? UndefSanitizerMode = Environment.GetEnvironmentVariable("ENABLE_UNDEFINED_BEHAVIOR_SANITIZER");
@@ -643,7 +694,7 @@ namespace UnrealBuildTool
 
 			string NativeGluePath = Path.GetFullPath(GetNativeGluePath());
 
-			if (BuildWithHiddenSymbolVisibility(CompileEnvironment))
+			if (BuildWithHiddenSymbolVisibility())
 			{
 				Arguments.Add("-fvisibility=hidden");
 				Arguments.Add("-fvisibility-inlines-hidden");
@@ -662,22 +713,6 @@ namespace UnrealBuildTool
 			Arguments.Add("-D_FORTIFY_SOURCE=2");       // FORTIFY default
 			Arguments.Add($"-DPLATFORM_USED_NDK_VERSION_INTEGER={NDKApiLevel64Int}");       // NDK version
 			Arguments.Add("-DPLATFORM_64BITS=1");       // NDK version
-
-			if (CompileEnvironment.Architecture == UnrealArch.Arm64)
-			{
-				Arguments.Add(ToolchainParamsArm64);
-				Arguments.Add("-D__arm64__");            // for some reason this isn't defined and needed for PhysX
-				Arguments.Add("-DPLATFORM_ANDROID_ARM64=1");
-				Arguments.Add("-march=armv8-a");
-				Arguments.Add("-fsigned-char");             // Treat chars as signed //@todo android: any concerns about ABI compatibility with libs here?
-			}
-			else if (CompileEnvironment.Architecture == UnrealArch.X64)
-			{
-				Arguments.Add(ToolchainParamsx64);
-				Arguments.Add("-fno-omit-frame-pointer");
-				Arguments.Add("-march=atom");
-				Arguments.Add("-DPLATFORM_ANDROID_X64=1");
-			}
 		}
 
 		/// <inheritdoc/>
@@ -702,7 +737,7 @@ namespace UnrealBuildTool
 
 		protected virtual string GetLinkArguments(LinkEnvironment LinkEnvironment, UnrealArch Architecture)
 		{
-			string Result = "";
+			string Result = string.Join(' ', AdditionalPaths(LinkEnvironment.RootPaths));
 
 			//Result += " -nostdlib";
 			Result += " -static-libstdc++";
@@ -718,6 +753,10 @@ namespace UnrealBuildTool
 			if (!LinkEnvironment.bCreateDebugInfo)
 			{
 				Result += " -Wl,--strip-debug";
+			}
+			else if (CompressDebugSymbols())
+			{
+				Result += " -gz";
 			}
 
 			if (Architecture == UnrealArch.X64)
@@ -745,7 +784,6 @@ namespace UnrealBuildTool
 			// make sure the DT_SONAME field is set properly (or we can a warning toast at startup on new Android)
 			Result += " -Wl,-soname,libUnreal.so";
 
-			if (LinkEnvironment.Configuration == CppConfiguration.Shipping)
 			{
 				string VersionScriptFile = GetVersionScriptFilename(LinkEnvironment);
 				using (StreamWriter Writer = File.CreateText(VersionScriptFile))
@@ -784,6 +822,7 @@ namespace UnrealBuildTool
 				if ((Options & ClangToolChainOptions.EnableThinLTO) != 0)
 				{
 					Result += " -flto=thin";
+					Result += " -Wl,--thinlto-jobs=all";
 				}
 				else
 				{
@@ -820,7 +859,7 @@ namespace UnrealBuildTool
 			}
 
 			// Enable support for non-4k virtual page sizes
-			Result += " -z max-page-size=65536";
+			Result += " -z max-page-size=16384";
 
 			return Result;
 		}
@@ -997,6 +1036,7 @@ namespace UnrealBuildTool
 		protected static string? ArPathArm64;
 		protected static string? ArPathx64;
 		protected static string? ReadElfPath;
+		protected static string? ObjDumpPath;
 
 		public static string GetStripExecutablePath(UnrealArch UnrealArch)
 		{
@@ -1006,6 +1046,16 @@ namespace UnrealBuildTool
 				StripPath = ArPathx64!;
 			}
 			return StripPath.Replace("-ar", "-strip");
+		}
+
+		public static string GetReadElfExecutablePath(UnrealArch UnrealArch)
+		{
+			return ReadElfPath!;
+		}
+
+		public static string GetObjDumpExecutablePath(UnrealArch UnrealArch)
+		{
+			return ObjDumpPath!;
 		}
 
 		private HashSet<UnrealArch> HasHandledLaunchModule = new();
@@ -1079,7 +1129,7 @@ namespace UnrealBuildTool
 
 			// Create an action that invokes the linker.
 			Action LinkAction = Graph.CreateAction(ActionType.Link);
-			LinkAction.RootPaths.AddRange(GetEnvironmentBasePaths(LinkEnvironment));
+			LinkAction.RootPaths = LinkEnvironment.RootPaths;
 			LinkAction.WorkingDirectory = Unreal.EngineSourceDirectory;
 
 			if (LinkEnvironment.bIsBuildingLibrary)
@@ -1122,6 +1172,15 @@ namespace UnrealBuildTool
 			else
 			{
 				LinkAction.CommandArguments += String.Format(" -o \"{0}\"", OutputFile.AbsolutePath);
+			}
+
+			if (LinkEnvironment.bAllowLTCG && Options.HasFlag(ClangToolChainOptions.EnableThinLTO))
+			{
+				// Set the weight to number of logical cores as lld can max out the available cores
+				LinkAction.Weight = Utils.GetLogicalProcessorCount();
+
+				// Disallow remote to prevent this long running action from running on an agent if remote linking is enabled
+				LinkAction.bCanExecuteRemotely = false;
 			}
 
 			// Add the input files to a response file, and pass the response file on the command-line.
@@ -1293,7 +1352,7 @@ namespace UnrealBuildTool
 			// To work around this we call clang to just get the command it would execute and generate a
 			// second response file to directly call ld with the right arguments instead of calling through clang.
 			/* disable while tracking down some linker errors this introduces
-						if (RuntimePlatform.IsWindows)
+						if (OperatingSystem.IsWindows())
 						{
 							// capture the actual link command without running it
 							ProcessStartInfo StartInfo = new ProcessStartInfo();

@@ -9,8 +9,6 @@ namespace UnrealBuildTool.Rules
 	{
 		public ACLPlugin(ReadOnlyTargetRules Target) : base(Target)
 		{
-			CppStandard = CppStandardVersion.Cpp17;
-
 			string ACLSDKDir = Path.GetFullPath(Path.Combine(ModuleDirectory, "../ThirdParty"));
 
 			PublicSystemIncludePaths.Add(Path.Combine(ACLSDKDir, "acl/includes"));
@@ -19,6 +17,8 @@ namespace UnrealBuildTool.Rules
 			PublicDependencyModuleNames.Add("Core");
 			PublicDependencyModuleNames.Add("CoreUObject");
 			PublicDependencyModuleNames.Add("Engine");
+			
+			PrivateDependencyModuleNames.Add("TraceLog");
 
 			if (Target.bBuildEditor)
 			{

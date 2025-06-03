@@ -38,6 +38,11 @@ bool FChaosVDFRigidParticleControlFlags::Serialize(FArchive& Ar)
 		Ar << ProjectionSolverIterationCount;
 	}
 
+	if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) >= FFortniteMainBranchObjectVersion::GyroscopicTorquesSupportInChaosVisualDebugger)
+	{
+		Ar << bGyroscopicTorqueEnabled;
+	}
+
 	return !Ar.IsError();
 }
 
@@ -65,6 +70,21 @@ bool FChaosVDParticleVelocities::Serialize(FArchive& Ar)
 
 	Ar << MV;
 	Ar << MW;
+
+	return !Ar.IsError();
+}
+
+bool FChaosVDParticleBounds::Serialize(FArchive& Ar)
+{
+	Ar << bHasValidData;
+
+	if (!bHasValidData)
+	{
+		return !Ar.IsError();
+	}
+
+	Ar << MMin;
+	Ar << MMax;
 
 	return !Ar.IsError();
 }
@@ -150,8 +170,39 @@ bool FChaosVDParticleCluster::Serialize(FArchive& Ar)
 	return !Ar.IsError();
 }
 
+bool FChaosVDKinematicTarget::Serialize(FArchive& Ar)
+{
+	Ar << bHasValidData;
+	if (!bHasValidData)
+	{
+		return !Ar.IsError();
+	}
+
+	Ar << Rotation;
+	Ar << Position;
+	Ar << Mode;
+
+	return !Ar.IsError();
+}
+
+bool FChaosVDVSmooth::Serialize(FArchive& Ar)
+{
+	Ar << bHasValidData;
+	if (!bHasValidData)
+	{
+		return !Ar.IsError();
+	}
+
+	Ar << MV;
+	Ar << MW;
+
+	return !Ar.IsError();
+}
+
 bool FChaosVDParticleDataWrapper::Serialize(FArchive& Ar)
 {
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
 	Ar << bHasValidData;
 	if (!bHasValidData)
 	{
@@ -185,6 +236,13 @@ bool FChaosVDParticleDataWrapper::Serialize(FArchive& Ar)
 
 	Ar << ParticlePositionRotation;
 	Ar << ParticleVelocities;
+
+	// Bounds data was not exported prior to this version
+	if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) >= FFortniteMainBranchObjectVersion::ParticleInflatedBoundsInChaosVisualDebugger)
+	{
+		Ar << ParticleInflatedBounds;
+	}
+
 	Ar << ParticleDynamics;
 	Ar << ParticleDynamicsMisc;
 	Ar << ParticleMassProps;
@@ -192,6 +250,14 @@ bool FChaosVDParticleDataWrapper::Serialize(FArchive& Ar)
 	Ar << CollisionDataPerShape;
 
 	Ar << ParticleCluster;
+	
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+	if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) >= FFortniteMainBranchObjectVersion::AdditionalGameThreadDataSupportInChaosVisualDebugger)
+	{
+		Ar << ParticleContext;
+		Ar << ParticleKinematicTarget;
+		Ar << ParticleVWSmooth;
+	}
 
 	return !Ar.IsError();
 }

@@ -8,7 +8,6 @@
 #include "MuT/Node.h"
 #include "MuT/NodeImage.h"
 
-
 namespace mu
 {
 
@@ -20,33 +19,28 @@ namespace mu
 	public:
 
 		/** */
-		Ptr<ResourceProxy<Image>> Proxy;
+		Ptr<TResourceProxy<FImage>> Proxy;
 		
 		/** */
 		FSourceDataDescriptor SourceDataDescriptor;
 
 	public:
 
-		//-----------------------------------------------------------------------------------------
 		// Node Interface
-		//-----------------------------------------------------------------------------------------
-
 		virtual const FNodeType* GetType() const override { return GetStaticType(); }
 		static const FNodeType* GetStaticType() { return &StaticType; }
 
-		//-----------------------------------------------------------------------------------------
 		// Own Interface
-		//-----------------------------------------------------------------------------------------
 
         //! Set the image to be output by this node
-        void SetValue( const Image* );
+        void SetValue(TSharedPtr<const FImage>);
 
         //! Set the image proxy that will provide the image for this node when necessary
-        void SetValue( Ptr<ResourceProxy<Image>> pImage );
+        void SetValue( Ptr<TResourceProxy<FImage>> );
 
 	protected:
 
-		//! Forbidden. Manage with the Ptr<> template.
+		/** Forbidden. Manage with the Ptr<> template. */
 		~NodeImageConstant() {}
 
 	private:

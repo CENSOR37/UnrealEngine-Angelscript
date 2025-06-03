@@ -35,10 +35,12 @@ namespace LevelViewportConfigurationNames
 	static FName OnePane("OnePane");
 }
 
+UE_DECLARE_COMMANDS_TLS(class FLevelViewportCommands, LEVELEDITOR_API)
+
 /**
  * Class containing commands for level viewport actions
  */
-class LEVELEDITOR_API FLevelViewportCommands : public TCommands<FLevelViewportCommands>
+class FLevelViewportCommands : public TCommands<FLevelViewportCommands>
 {
 public:
 
@@ -63,12 +65,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	virtual ~FLevelViewportCommands();
 
-	/** Get the singleton instance of this set of commands. */
-	FORCENOINLINE static FLevelViewportCommands& Get()
-	{
-		return *(Instance.Pin());
-	}
-
 	struct FShowMenuCommand
 	{
 		TSharedPtr<FUICommandInfo> ShowMenuItem;
@@ -88,6 +84,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Opens the advanced viewport settings */
 	TSharedPtr< FUICommandInfo > AdvancedSettings;
+	
+	/** Opens the play settings for PIE */
+	TSharedPtr< FUICommandInfo > PlaySettings;
 
 	/** Toggles game preview in the viewport */
 	TSharedPtr< FUICommandInfo > ToggleGameView;
@@ -112,6 +111,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Allows this viewport to be used for previewing cinematic animations */ 
 	TSharedPtr< FUICommandInfo > ToggleCinematicPreview;
+
+	/** Allows this viewport to have a Constrained Aspect Ratio in Preview */
+	TSharedPtr< FUICommandInfo > ToggleAllowConstrainedAspectRatioInPreview;
 
 	/** Finds instances of selected object in level script. */ 
 	TSharedPtr< FUICommandInfo > FindInLevelScriptBlueprint;

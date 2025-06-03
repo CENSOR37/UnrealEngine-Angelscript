@@ -18,6 +18,8 @@
 #include "uLang/SourceProject/VerseScope.h"
 #include "uLang/Syntax/NodeDecls.inl"
 
+#define UE_API VERSECOMPILER_API
+
 namespace Verse
 {
 namespace Vst
@@ -72,6 +74,7 @@ ULANG_FORCEINLINE SLocus NullWhence()
 
 namespace Vst
 {
+    class CAtom;
     struct Clause;
     struct Snippet;
     struct Identifier;
@@ -90,14 +93,14 @@ namespace Vst
         Nowhere
     };
 
-#define VISIT_VSTNODE(NodeName, RequiredChildren, SupportsManyChildren, Precedence, ChildDeletionBehavior) NodeName,
+#define VISIT_VSTNODE(NodeName, RequiredChildren, SupportsManyChildren, Precedence, ChildDeletionBehavior, IsCAtom) NodeName,
     enum class NodeType : uint8_t
     {
         VERSE_ENUM_VSTNODES(VISIT_VSTNODE)
     };
 #undef VISIT_VSTNODE
 
-#define VISIT_VSTNODE(NodeName, RequiredChildren, Precedence, SupportsManyChildren, ChildDeletionBehavior) {#NodeName, RequiredChildren, Precedence, ESupportsManyChildren::SupportsManyChildren, EChildDeletionBehavior::ChildDeletionBehavior},
+#define VISIT_VSTNODE(NodeName, RequiredChildren, Precedence, SupportsManyChildren, ChildDeletionBehavior, IsCAtom) {#NodeName, RequiredChildren, Precedence, ESupportsManyChildren::SupportsManyChildren, EChildDeletionBehavior::ChildDeletionBehavior, IsCAtom},
     constexpr struct NodeInfo
     {
         const char* FormalName;
@@ -105,6 +108,7 @@ namespace Vst
         int32_t Precedence;
         ESupportsManyChildren SupportsManyChildren;
         EChildDeletionBehavior ChildDeletionBehavior;
+        bool bIsCAtom;
     } NodeInfos[] = {
         VERSE_ENUM_VSTNODES(VISIT_VSTNODE)};
 #undef VISIT_VSTNODE
@@ -138,7 +142,7 @@ namespace Vst
         return NodeInfos[static_cast<uint8_t>(TypeOfNode)].ChildDeletionBehavior;
     }
 
-    struct VERSECOMPILER_API Node : public CSharedMix
+    struct Node : public CSharedMix
     {
         using NodeArray = LArray<TSRef<Node>>;
 
@@ -174,7 +178,7 @@ namespace Vst
             ULANG_ASSERTF(_Whence.IsValid(), "Node created with invalid locus");
         }
 
-        virtual ~Node();
+        UE_API virtual ~Node();
 
         static SLocus CombineLocii(const NodeArray& Nodes)
         {
@@ -216,11 +220,11 @@ namespace Vst
         template<typename OpType=uint8_t>
         void SetTag(OpType in_op) { _Tag = static_cast<uint8_t>(in_op); }
 
-        bool HasAttributes() const;
-        const Identifier* GetAttributeIdentifier(const CUTF8StringView& AttributeName) const;
-        bool IsAttributePresent(const CUTF8StringView& AttributeName) const;
+        UE_API bool HasAttributes() const;
+        UE_API const Identifier* GetAttributeIdentifier(const CUTF8StringView& AttributeName) const;
+        UE_API bool IsAttributePresent(const CUTF8StringView& AttributeName) const;
 
-        const Node* TryGetFirstAttributeOfType(NodeType Type) const;
+        UE_API const Node* TryGetFirstAttributeOfType(NodeType Type) const;
 
         template<typename TNodeType>
         const TNodeType* TryGetFirstAttributeOfType() const
@@ -235,19 +239,19 @@ namespace Vst
             return nullptr;
         }
 
-        void PrependAux(const TSRef<Node>& AuxChild);
-        void PrependAux(const NodeArray& AuxChildren);
-        void AppendAux(const TSRef<Node>& AuxChild);
-        void AppendAux(const NodeArray& AuxChildren);
-        void AppendAuxAt(const TSRef<Node>& AuxChild, int32_t Idx);
+        UE_API void PrependAux(const TSRef<Node>& AuxChild);
+        UE_API void PrependAux(const NodeArray& AuxChildren);
+        UE_API void AppendAux(const TSRef<Node>& AuxChild);
+        UE_API void AppendAux(const NodeArray& AuxChildren);
+        UE_API void AppendAuxAt(const TSRef<Node>& AuxChild, int32_t Idx);
         const TSPtr<Clause>& GetAux() const { return _Aux; }
-        void SetAux(const TSRef<Clause>& Aux);
+        UE_API void SetAux(const TSRef<Clause>& Aux);
         void RemoveAux() { _Aux.Reset(); }
 
-        void AppendPrefixComment(const TSRef<Node>& CommentNode);
-        void AppendPrefixComments(const NodeArray& CommentNodes);
-        void AppendPostfixComment(const TSRef<Node>& CommentNode);
-        void AppendPostfixComments(const NodeArray& CommentNodes);
+        UE_API void AppendPrefixComment(const TSRef<Node>& CommentNode);
+        UE_API void AppendPrefixComments(const NodeArray& CommentNodes);
+        UE_API void AppendPostfixComment(const TSRef<Node>& CommentNode);
+        UE_API void AppendPostfixComments(const NodeArray& CommentNodes);
         const NodeArray& GetPrefixComments() const { return _PreComments; }
         const NodeArray& GetPostfixComments() const { return _PostComments; }
         NodeArray& AccessPrefixComments() { return _PreComments; }
@@ -256,10 +260,10 @@ namespace Vst
         void SetWhence(const SLocus& Whence) { _Whence = Whence; }
         void CombineWhenceWith(const SLocus& Whence) { _Whence |= Whence; }
         const SLocus& Whence() const         { return _Whence; }
-        const CUTF8String& GetSnippetPath() const;
-        const Snippet* FindSnippetByFilePath(const CUTF8StringView& FilePath) const;
-        const Node* FindChildByPosition(const SPosition& TextPosition) const;
-        const TSRef<Node> FindChildClosestToPosition(const SPosition& TextPosition, const CUTF8StringView& SourceText) const;
+        UE_API const CUTF8String& GetSnippetPath() const;
+        UE_API const Snippet* FindSnippetByFilePath(const CUTF8StringView& FilePath) const;
+        UE_API const Node* FindChildByPosition(const SPosition& TextPosition) const;
+        UE_API const TSRef<Node> FindChildClosestToPosition(const SPosition& TextPosition, const CUTF8StringView& SourceText) const;
 
         template<class VisitPolicy, typename ReturnType = void >
         static void VisitWith(const TSRef<Vst::Node>& node, VisitPolicy& visit_policy);
@@ -366,6 +370,9 @@ namespace Vst
         }
 
         bool IsElementType(NodeType InType) const { return InType == _Type; }
+
+        UE_API const CAtom* AsAtomNullable() const;
+
         bool IsChildElementType(int32_t idx, NodeType InType) const { return _Children.Num() > idx && _Children[idx]->IsElementType(InType); }
 
         bool IsError() const { return GetElementType() == NodeType::ParseError; }
@@ -469,6 +476,14 @@ namespace Vst
             return _Children[idx];
         }
 
+        void SetChildAt(int32_t Index, TSRef<Node> Child)
+        {
+            DropParent(Child);
+            Child->_Parent = this;
+            _Children[Index] = Move(Child);
+            DebugOrphanCheck();
+        }
+
         TSRef<Node> TakeChildAt(int32_t idx, const TSPtr<Node> Replacement = TSPtr<Node>())
         {
             const auto ChildAtIdx = _Children[idx];
@@ -520,10 +535,10 @@ namespace Vst
             }
         }
 
-        void ReplaceSelfWith(const TSRef<Node>& replacement);
+        UE_API void ReplaceSelfWith(const TSRef<Node>& replacement);
         
         // Supply an index if you have one
-        bool RemoveFromParent(int32_t idx = uLang::IndexNone);
+        UE_API bool RemoveFromParent(int32_t idx = uLang::IndexNone);
 
         void Empty()
         {
@@ -602,10 +617,10 @@ namespace Vst
         }
 
         const uLang::CAstNode* GetMappedAstNode() const { return _MappedAstNode; }
-        void AddMapping(uLang::CAstNode* AstNode) const;
-        static void RemoveMapping( uLang::CAstNode* AstNode );
+        UE_API void AddMapping(uLang::CAstNode* AstNode) const;
+        static UE_API void RemoveMapping( uLang::CAstNode* AstNode );
 
-        void EnsureAuxAllocated();
+        UE_API void EnsureAuxAllocated();
 
         void SetTile(FTile* Tile)
         {
@@ -681,7 +696,7 @@ namespace Vst
             child->_Parent = this;
             _Children.Push(child);
 
-            ULANG_VERIFYF(FindOrphanedNode(*this) == nullptr, "Found orphaned child!");
+            DebugOrphanCheck();
         }
 
         NodeArray _Children;
@@ -886,7 +901,8 @@ namespace Vst
     {
         static const Vst::NodeType StaticType = NodeType::Package;
 
-        Package(const CUTF8StringView& Name) : Node(StaticType), _Name(Name) {} //-V730
+        Package(const CUTF8StringView& Name) : Node(StaticType), _Name(Name), _DependencyPackages() //-V730
+        {} //-V730
 
         // The name of this package
         CUTF8String _Name;
@@ -929,6 +945,9 @@ namespace Vst
         // Whether to allow the use of experimental definitions in this package.
         bool _bAllowExperimental = false;
 
+        // Whether Scene Graph is enabled or not. Impacts the asset digest generated.
+        bool _bEnableSceneGraph = false;
+
         VERSECOMPILER_API TSRef<Module> FindOrAddModule(const CUTF8StringView& ModuleName, const CUTF8StringView& ParentModuleName = CUTF8StringView());
         VERSECOMPILER_API static uLang::TOptional<TSRef<Module>> FindModule(const Node& ModuleContainer, const CUTF8StringView& ModuleName);
     };
@@ -957,7 +976,7 @@ namespace Vst
          * @return              `true` if any packages were removed, `false` if no packages with the name were found
          *                      or another error occurred.
          */
-        VERSECOMPILER_API bool RemovePackagesWithName(const CUTF8StringView& PackageName)
+        bool RemovePackagesWithName(const CUTF8StringView& PackageName)
         {
             // NOTE: (YiLiangSiew) This assumes that packages are not stored recursively in the project,
             // or that projects do not have other projects as their descendents.
@@ -984,7 +1003,7 @@ namespace Vst
             return NumPackagesRemoved > 0;
         }
 
-        VERSECOMPILER_API bool ReplaceSnippet(const CUTF8StringView& PathOfOldSnippetToReplace, TSRef<Snippet> NewSnippet, TSPtr<Snippet>* OutOldSnippet = nullptr)
+        bool ReplaceSnippet(const CUTF8StringView& PathOfOldSnippetToReplace, TSRef<Snippet> NewSnippet, TSPtr<Snippet>* OutOldSnippet = nullptr)
         {
             for (const TSRef<Node>& CurChild : this->_Children)
             {
@@ -1289,6 +1308,11 @@ namespace Vst
             return _Children[0];
         }
 
+        void SetLhs(TSRef<Node> Lhs)
+        {
+            SetChildAt(0, Move(Lhs));
+        }
+
         RhsView GetRhs() const
         {
             return {_Children.begin() + 1, _Children.end()};
@@ -1579,12 +1603,21 @@ namespace Vst
         PathLiteral(const CUTF8StringView& InPath, const SLocus& Whence) : CAtom(InPath, StaticType, Whence) {}
     };
 
-    struct InterpolatedString : public CAtom
+    struct Interpolant : public Node
+    {
+        static const Vst::NodeType StaticType = NodeType::Interpolant;
+
+        Interpolant(const SLocus& Whence)
+            : Node(StaticType, Whence)
+        {}
+    };
+
+    struct InterpolatedString : public Node
     {
         static const Vst::NodeType StaticType = NodeType::InterpolatedString;
 
-        InterpolatedString(const SLocus& Whence, const CUTF8StringView& SyntaxSource)
-            : CAtom(SyntaxSource, StaticType, Whence)
+        InterpolatedString(const SLocus& Whence)
+            : Node(StaticType, Whence)
         {}
     };
 
@@ -1768,9 +1801,9 @@ namespace Vst
         const Vst::NodeType node_type = node->GetElementType();
         switch (node_type)
         {
-#define VISIT_VSTNODE(NodeName, RequiredChildren, SupportsManyChildren, Precedence, ChildDeletionBehavior) \
-    case Vst::NodeType::NodeName:                                                                          \
-        return visit_policy.visit(node->As<Vst::NodeName>());                                              \
+#define VISIT_VSTNODE(NodeName, RequiredChildren, SupportsManyChildren, Precedence, ChildDeletionBehavior, IsCAtom) \
+    case Vst::NodeType::NodeName:                                                                                   \
+        return visit_policy.visit(node->As<Vst::NodeName>());                                                       \
         break;
             VERSE_ENUM_VSTNODES(VISIT_VSTNODE)
 #undef VISIT_VSTNODE
@@ -1781,7 +1814,7 @@ namespace Vst
     }
 
     // Verify all Vst::Node::StaticType are valid
-#define VISIT_VSTNODE(NodeName, RequiredChildren, SupportsManyChildren, Precedence, ChildDeletionBehavior) static_assert(NodeName::StaticType == NodeType::NodeName, #NodeName "::StaticType must be Vst::NodeType::" #NodeName);
+#define VISIT_VSTNODE(NodeName, RequiredChildren, SupportsManyChildren, Precedence, ChildDeletionBehavior, IsCAtom) static_assert(NodeName::StaticType == NodeType::NodeName, #NodeName "::StaticType must be Vst::NodeType::" #NodeName);
     VERSE_ENUM_VSTNODES(VISIT_VSTNODE)
 #undef VISIT_VSTNODE
 
@@ -1857,3 +1890,5 @@ VERSECOMPILER_API TSPtr<Vst::Node> GetNodeFromPath(const TSRef<Vst::Snippet>& Vs
 VERSECOMPILER_API int32_t GetSignedDistanceBetweenPositionAndLocus(const SLocus& A, const SPosition& B, const CUTF8StringView& SourceText);
 
 }  // namespace Verse
+
+#undef UE_API

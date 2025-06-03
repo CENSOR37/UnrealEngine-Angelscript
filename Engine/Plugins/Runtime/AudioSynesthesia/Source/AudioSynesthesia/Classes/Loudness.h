@@ -5,6 +5,8 @@
 #include "AudioSynesthesia.h"
 #include "Loudness.generated.h"
 
+#define UE_API AUDIOSYNESTHESIA_API
+
 /** ELoudnessCurveTypeEnum
  *
  * Enumeration of available equal loudness curves. Loudness curves based on IEC 61672-1:2013 Electroacoustics - Sound level meters - Part 1: Specifications.
@@ -20,6 +22,8 @@ enum class ELoudnessCurveTypeEnum : uint8
 	C		UMETA(DisplayName = "C"),
 	/** Loudness Curve D Weighting. Similar to "B" but with an emphasis on presence in the 2kHz-6KHz frequency range. */
 	D		UMETA(DisplayName = "D"),
+	/** Loudness Curve K Weighting. Correlates with subjective perception of recorded broadcast content. */
+	K		UMETA(DisplayName = "K"),
 	/** No loudness curve weighting. */
 	None	UMETA(DisplayName = "None"),
 };
@@ -29,8 +33,8 @@ enum class ELoudnessCurveTypeEnum : uint8
  *
  * Settings for a ULoudness analyzer.
  */
-UCLASS(Blueprintable)
-class AUDIOSYNESTHESIA_API ULoudnessSettings : public UAudioSynesthesiaSettings
+UCLASS(MinimalAPI, Blueprintable)
+class ULoudnessSettings : public UAudioSynesthesiaSettings
 {
 	GENERATED_BODY()
 public:
@@ -62,18 +66,18 @@ public:
 	float ExpectedMaxLoudness = 0.0f;
 
 	/** Convert ULoudnessSettings to FLoudnessSettings */
-	TUniquePtr<Audio::IAnalyzerSettings> GetSettings(const int32 InSampleRate, const int32 InNumChannels) const;
+	UE_API TUniquePtr<Audio::IAnalyzerSettings> GetSettings(const int32 InSampleRate, const int32 InNumChannels) const;
 
 #if WITH_EDITOR
-	virtual FText GetAssetActionName() const override;
+	UE_API virtual FText GetAssetActionName() const override;
 
-	virtual UClass* GetSupportedClass() const override;
+	UE_API virtual UClass* GetSupportedClass() const override;
 #endif
 };
 
 /** The results of the loudness analyis. */
 USTRUCT(BlueprintType)
-struct AUDIOSYNESTHESIA_API FLoudnessResults
+struct FLoudnessResults
 {
 	GENERATED_USTRUCT_BODY()
 	
@@ -113,43 +117,45 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLatestPerChannelLoudnessResults,
  * loudness values convert the range to 0.0 to 1.0 where 0.0 is the noise floor and 1.0 is the
  * maximum loudness of the particular sound.
  */
-UCLASS(Blueprintable)
-class AUDIOSYNESTHESIA_API ULoudnessAnalyzer : public UAudioAnalyzer
+UCLASS(MinimalAPI, Blueprintable)
+class ULoudnessAnalyzer : public UAudioAnalyzer
 {
 	GENERATED_BODY()
 
 public:
 
-	ULoudnessAnalyzer();
+	UE_API ULoudnessAnalyzer();
 
 	/** The settings for the audio analyzer.  */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = AudioAnalyzer)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = AudioAnalyzer, meta = (ExposeOnSpawn))
 	TObjectPtr<ULoudnessSettings> Settings;
 
 	/** Delegate to receive all overall loudness results since last delegate call. */
-	UPROPERTY(BlueprintAssignable)
+	UPROPERTY(BlueprintAssignable, Category = AudioAnalyzer)
 	FOnOverallLoudnessResults OnOverallLoudnessResults;
 
 	/** Delegate to receive all loudness results, per-channel, since last delegate call. */
-	UPROPERTY(BlueprintAssignable)
+	UPROPERTY(BlueprintAssignable, Category = AudioAnalyzer)
 	FOnPerChannelLoudnessResults OnPerChannelLoudnessResults;
 
 	/** Delegate to receive the latest overall loudness results. */
-	UPROPERTY(BlueprintAssignable)
+	UPROPERTY(BlueprintAssignable, Category = AudioAnalyzer)
 	FOnLatestOverallLoudnessResults OnLatestOverallLoudnessResults;
 
 	/** Delegate to receive the latest per-channel loudness results. */
-	UPROPERTY(BlueprintAssignable)
+	UPROPERTY(BlueprintAssignable, Category = AudioAnalyzer)
 	FOnLatestPerChannelLoudnessResults OnLatestPerChannelLoudnessResults;
 
 	/** Convert ULoudnessSettings to FLoudnessSettings */
-	TUniquePtr<Audio::IAnalyzerSettings> GetSettings(const int32 InSampleRate, const int32 InNumChannels) const override;
+	UE_API TUniquePtr<Audio::IAnalyzerSettings> GetSettings(const int32 InSampleRate, const int32 InNumChannels) const override;
 
 	/** Broadcasts results to any delegates if hooked up. */
-	void BroadcastResults() override;
+	UE_API void BroadcastResults() override;
 
 protected:
 
 	/** Return the name of the IAudioAnalyzerFactory associated with this UAudioAnalyzer */
-	FName GetAnalyzerFactoryName() const override;
+	UE_API FName GetAnalyzerFactoryName() const override;
 };
+
+#undef UE_API

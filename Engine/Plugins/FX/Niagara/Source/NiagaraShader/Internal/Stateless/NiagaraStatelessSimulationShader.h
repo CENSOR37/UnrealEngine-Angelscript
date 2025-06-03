@@ -9,7 +9,7 @@
 
 namespace NiagaraStateless
 {
-	static constexpr uint32 MaxGpuSpawnInfos = 4;
+	static constexpr uint32 MaxGpuSpawnInfos = 8;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FSpawnInfoShaderParameters, NIAGARASHADER_API)
 		SHADER_PARAMETER_SCALAR_ARRAY(uint32,	SpawnInfo_NumActive, [MaxGpuSpawnInfos])
@@ -17,6 +17,8 @@ namespace NiagaraStateless
 		SHADER_PARAMETER_SCALAR_ARRAY(uint32,	SpawnInfo_UniqueOffset, [MaxGpuSpawnInfos])
 		SHADER_PARAMETER_SCALAR_ARRAY(float,	SpawnInfo_Time, [MaxGpuSpawnInfos])
 		SHADER_PARAMETER_SCALAR_ARRAY(float,	SpawnInfo_Rate, [MaxGpuSpawnInfos])
+		SHADER_PARAMETER_SCALAR_ARRAY(float,	SpawnInfo_LifetimeScale, [MaxGpuSpawnInfos])
+		SHADER_PARAMETER_SCALAR_ARRAY(float,	SpawnInfo_LifetimeBias, [MaxGpuSpawnInfos])
 	END_SHADER_PARAMETER_STRUCT()
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FCommonShaderParameters, NIAGARASHADER_API)
@@ -24,7 +26,7 @@ namespace NiagaraStateless
 		SHADER_PARAMETER(float,					Common_SimulationTime)
 		SHADER_PARAMETER(float,					Common_SimulationDeltaTime)
 		SHADER_PARAMETER(float,					Common_SimulationInvDeltaTime)
-		SHADER_PARAMETER(FVector2f,				Common_LifetimeScaleBias)
+		SHADER_PARAMETER_ARRAY(FQuat4f,			Common_ToSimulationRotations, [3])
 
 		SHADER_PARAMETER(uint32,				Common_OutputBufferStride)
 		SHADER_PARAMETER(uint32,				Common_GPUCountBufferOffset)

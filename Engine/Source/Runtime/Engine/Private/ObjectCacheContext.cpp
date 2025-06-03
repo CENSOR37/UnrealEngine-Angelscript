@@ -16,6 +16,7 @@
 #include "HAL/LowLevelMemStats.h"
 #include "Misc/ScopeRWLock.h"
 #include "Components/ComponentInterfaceIterator.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 
 #define LOCTEXT_NAMESPACE "ObjectCache"
 
@@ -158,17 +159,17 @@ struct FDefaultObjectSearchPredicate
 
 	bool operator() (IPrimitiveComponent* Object) const
 	{
-		return !Object->GetUObject()->HasAnyInternalFlags(ExcludedInternalFlags);
+		return Object->GetUObject() == nullptr || !Object->GetUObject()->HasAnyInternalFlags(ExcludedInternalFlags);
 	}
 
 	bool operator() (IStaticMeshComponent* Object) const
 	{
-		return !Object->GetPrimitiveComponentInterface()->GetUObject()->HasAnyInternalFlags(ExcludedInternalFlags);
+		return Object->GetPrimitiveComponentInterface()->GetUObject() == nullptr || !Object->GetPrimitiveComponentInterface()->GetUObject()->HasAnyInternalFlags(ExcludedInternalFlags);
 	}
 
 	bool operator() (UObject* Object) const
 	{
-		return !Object->HasAnyInternalFlags(ExcludedInternalFlags);
+		return Object==nullptr || !Object->HasAnyInternalFlags(ExcludedInternalFlags);
 	}
 };
 
@@ -685,25 +686,6 @@ TObjectCacheIterator<IPrimitiveComponent> FObjectCacheContext::GetPrimitiveCompo
 	return TObjectCacheIterator<IPrimitiveComponent>(MakeArrayView(PrimitiveComponents.GetValue()));
 }
 
-TObjectCacheIterator<IStaticMeshComponent> FObjectCacheContext::GetStaticMeshComponents()
-{
-	using namespace ObjectCacheContextImpl;
-
-	if (!StaticMeshComponents.IsSet())
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(ComputeStaticMeshComponents);
-
-		TArray<IStaticMeshComponent*> Array;
-		Array.Reserve(4096);
-		for (TComponentInterfaceIterator<IStaticMeshComponent> It(RF_ClassDefaultObject, true /*bIncludeDerivedClasses*/, GetObjectCacheInternalFlagsExclusion()); It; ++It)
-		{
-			Array.Add(*It);
-		}
-		StaticMeshComponents = MoveTemp(Array);
-	}
-	return TObjectCacheIterator<IStaticMeshComponent>(MakeArrayView(StaticMeshComponents.GetValue()));
-}
-
 TObjectCacheIterator<UTexture> FObjectCacheContext::GetUsedTextures(UMaterialInterface* MaterialInterface)
 {
 	using namespace ObjectCacheContextImpl;
@@ -778,25 +760,90 @@ TObjectCacheIterator<UTextureCollection> FObjectCacheContext::GetUsedTextureColl
 	return TObjectCacheIterator<UTextureCollection>(TextureCollections->Array());
 }
 
-TObjectCacheIterator<USkinnedMeshComponent> FObjectCacheContext::GetSkinnedMeshComponents()
+
+template<typename UComponentType, typename UAssetType>
+template <typename ObjectIteratorType>
+TObjectCacheIterator<UComponentType> FObjectCacheContext::TComponentTypeCache<UComponentType,UAssetType>::Get()
 {
 	using namespace ObjectCacheContextImpl;
 
-	if (!SkinnedMeshComponents.IsSet())
+	if (!Components.IsSet())
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(ComputeSkinnedMeshComponents);
 
-		TArray<USkinnedMeshComponent*> Array;
+		TArray<UComponentType*> Array;
 		Array.Reserve(4096);
-		for (TObjectIterator<USkinnedMeshComponent> It(RF_ClassDefaultObject, true /*bIncludeDerivedClasses*/, GetObjectCacheInternalFlagsExclusion()); It; ++It)
+		for (ObjectIteratorType It(RF_ClassDefaultObject, true /*bIncludeDerivedClasses*/, GetObjectCacheInternalFlagsExclusion()); It; ++It)
 		{
 			Array.Add(*It);
 		}
-		SkinnedMeshComponents = MoveTemp(Array);
+		Components = MoveTemp(Array);
 	}
-	return TObjectCacheIterator<USkinnedMeshComponent>(MakeArrayView(SkinnedMeshComponents.GetValue()));
+	return TObjectCacheIterator<UComponentType>(MakeArrayView(Components.GetValue()));
 }
 
+template<typename UComponentType, typename UAssetType>
+template <typename ObjectIteratorType, typename GetNumFuncType, typename GetFuncType>
+TObjectCacheIterator<UComponentType> FObjectCacheContext::TComponentTypeCache<UComponentType,UAssetType>::Get(UAssetType *AssetType, GetNumFuncType GetNumFunc, GetFuncType GetFunc)
+{
+	const TSet<UComponentType*>& Result = GetSet<ObjectIteratorType>(AssetType, GetNumFunc, GetFunc);
+	return TObjectCacheIterator<UComponentType>(Result.Array());
+}
+
+
+template<typename UComponentType, typename UAssetType>
+template <typename ObjectIteratorType, typename GetNumFuncType, typename GetFuncType>
+const TSet<UComponentType* >& FObjectCacheContext::TComponentTypeCache<UComponentType,UAssetType>::GetSet(UAssetType *AssetType, GetNumFuncType GetNumFunc, GetFuncType GetFunc)
+{
+	if (!AssetToComponents.IsSet())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ComputeSkinnedMeshToComponents);
+
+		TMap<TObjectKey<UAssetType>, TSet<UComponentType*>> TempMap;
+		TempMap.Reserve(8192);
+		for (UComponentType* Component : Get<ObjectIteratorType>())
+		{
+			int32 Num = GetNumFunc(Component);
+			for (int32 Index = 0; Index < Num; ++Index)
+			{
+				TempMap.FindOrAdd(GetFunc(Component, Index)).FindOrAdd(Component);
+			}
+		}
+		AssetToComponents = MoveTemp(TempMap);
+	}
+
+	static TSet<UComponentType*> EmptySet;
+	TSet<UComponentType*>* Set = AssetToComponents.GetValue().Find(AssetType);
+	const TSet<UComponentType*>& Result = Set ? *Set : EmptySet;
+
+	return Result;
+}
+
+
+TObjectCacheIterator<USkinnedMeshComponent> FObjectCacheContext::GetSkinnedMeshComponents()
+{
+	return SkinnedMeshCache.Get<TObjectIterator<USkinnedMeshComponent>>();
+}
+
+TObjectCacheIterator<USkinnedMeshComponent> FObjectCacheContext::GetSkinnedMeshComponents(USkinnedAsset* InSkinnedAsset)
+{
+	return SkinnedMeshCache.Get<TObjectIterator<USkinnedMeshComponent>>(InSkinnedAsset, 
+		[](USkinnedMeshComponent* Component){ return 1; },
+		[](USkinnedMeshComponent* Component, int32 ) { return Component->GetSkinnedAsset(); });
+}
+
+TObjectCacheIterator<UInstancedSkinnedMeshComponent> FObjectCacheContext::GetInstancedSkinnedMeshComponents()
+{
+	return InstancedSkinnedMeshCache.Get<TObjectIterator<UInstancedSkinnedMeshComponent>>();
+}
+
+TObjectCacheIterator<UInstancedSkinnedMeshComponent> FObjectCacheContext::GetInstancedSkinnedMeshComponents(UAnimBank* InAnimBank)
+{
+	return InstancedSkinnedMeshCache.Get<TObjectIterator<UInstancedSkinnedMeshComponent>>(InAnimBank,
+		[](UInstancedSkinnedMeshComponent* Component){ return Component->GetAnimBankItems().Num();  },
+		[](UInstancedSkinnedMeshComponent* Component, int32 Index)->const UAnimBank* { return Component->GetAnimBankItems()[Index].BankAsset; }
+	);
+}
 
 TObjectCacheIterator<UMaterialInterface> FObjectCacheContext::GetUsedMaterials(IPrimitiveComponent* Component)
 {
@@ -847,6 +894,11 @@ TObjectCacheIterator<UMaterialInterface> FObjectCacheContext::GetUsedMaterials(I
 	return TObjectCacheIterator<UMaterialInterface>(Materials->Array());
 }
 
+TObjectCacheIterator<IStaticMeshComponent> FObjectCacheContext::GetStaticMeshComponents()
+{
+	return StaticMeshCache.Get<TComponentInterfaceIterator<IStaticMeshComponent>>();
+}
+
 TObjectCacheIterator<IStaticMeshComponent> FObjectCacheContext::GetStaticMeshComponents(UStaticMesh* InStaticMesh)
 {
 	using namespace ObjectCacheContextImpl;
@@ -857,22 +909,9 @@ TObjectCacheIterator<IStaticMeshComponent> FObjectCacheContext::GetStaticMeshCom
 	}
 #endif
 
-	if (!StaticMeshToComponents.IsSet())
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(ComputeStaticMeshToComponents);
-
-		TMap<TObjectKey<UStaticMesh>, TSet<IStaticMeshComponent*>> TempMap;
-		TempMap.Reserve(8192);
-		for (IStaticMeshComponent* Component : GetStaticMeshComponents())
-		{
-			TempMap.FindOrAdd(Component->GetStaticMesh()).FindOrAdd(Component);
-		}
-		StaticMeshToComponents = MoveTemp(TempMap);
-	}
-
-	static TSet<IStaticMeshComponent*> EmptySet;
-	TSet<IStaticMeshComponent*>* Set = StaticMeshToComponents.GetValue().Find(InStaticMesh);
-	const TSet<IStaticMeshComponent*>& ComputeResult = Set ? *Set : EmptySet;
+	const TSet<IStaticMeshComponent*>& ComputeResult = StaticMeshCache.GetSet<TComponentInterfaceIterator<IStaticMeshComponent>>(InStaticMesh, 
+		[](IStaticMeshComponent*) { return 1; },
+		[](IStaticMeshComponent* StaticMeshComponent, int32 Index) { return StaticMeshComponent->GetStaticMesh(); });
 
 #if WITH_EDITOR
 	if (IsReverseLookupComparisonActive(EObjectReverseLookupMask::StaticMeshToComponentLookupCache))
@@ -1033,28 +1072,6 @@ TObjectCacheIterator<UTexture> FObjectCacheContext::GetTexturesAffectedByTexture
 }
 
 #endif
-
-TObjectCacheIterator<USkinnedMeshComponent> FObjectCacheContext::GetSkinnedMeshComponents(USkinnedAsset* InSkinnedAsset)
-{
-	if (!SkinnedAssetToComponents.IsSet())
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(ComputeSkinnedMeshToComponents);
-
-		TMap<TObjectKey<USkinnedAsset>, TSet<USkinnedMeshComponent*>> TempMap;
-		TempMap.Reserve(8192);
-		for (USkinnedMeshComponent* Component : GetSkinnedMeshComponents())
-		{
-			TempMap.FindOrAdd(Component->GetSkinnedAsset()).FindOrAdd(Component);
-		}
-		SkinnedAssetToComponents = MoveTemp(TempMap);
-	}
-
-	static TSet<USkinnedMeshComponent*> EmptySet;
-	TSet<USkinnedMeshComponent*>* Set = SkinnedAssetToComponents.GetValue().Find(InSkinnedAsset);
-	const TSet<USkinnedMeshComponent*>& Result = Set ? *Set : EmptySet;
-
-	return TObjectCacheIterator<USkinnedMeshComponent>(Result.Array());
-}
 
 TObjectCacheIterator<UMaterialInterface> FObjectCacheContext::GetMaterialsAffectedByMaterials(TArrayView<UMaterialInterface*> InMaterials)
 {
@@ -1553,7 +1570,7 @@ void FObjectCacheEventSinkPrivate::NotifyStaticMeshChanged_Concurrent(IStaticMes
 	using namespace ObjectCacheContextImpl;
 
 	// Stop tracking components that are being destroyed
-	if (StaticMeshComponent->GetPrimitiveComponentInterface()->GetUObject()->HasAnyFlags(RF_BeginDestroyed) || StaticMeshComponent->GetStaticMesh() == nullptr)
+	if (StaticMeshComponent->GetPrimitiveComponentInterface()->GetUObject() && (StaticMeshComponent->GetPrimitiveComponentInterface()->GetUObject()->HasAnyFlags(RF_BeginDestroyed) || StaticMeshComponent->GetStaticMesh() == nullptr))
 	{
 		GStaticMeshToComponentLookupCache.Update(StaticMeshComponent, {});
 	}

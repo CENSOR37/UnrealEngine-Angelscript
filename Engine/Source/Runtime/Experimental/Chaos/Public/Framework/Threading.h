@@ -11,7 +11,9 @@
 #include "Async/ParallelFor.h"
 #include <atomic>
 #include "HAL/CriticalSection.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
+#include "Templates/SharedPointer.h"
+#include "ChaosInsights/ChaosInsightsMacros.h"
 
 #ifndef PHYSICS_THREAD_CONTEXT
 	#if (!UE_BUILD_SHIPPING && !UE_BUILD_TEST)
@@ -58,6 +60,12 @@
 		#define CHAOS_SCENE_LOCK_CHECKS 0
 	#endif
 #endif
+
+#if PHYSICS_THREAD_CONTEXT
+namespace Chaos { class FPhysicsThreadContext; }
+UE_DECLARE_THREAD_SINGLETON_TLS(Chaos::FPhysicsThreadContext, CHAOS_API)
+#endif
+
 
 namespace Chaos
 {
@@ -155,8 +163,9 @@ namespace Chaos
 #define CHAOS_RECORD_LEAVE_WRITE_LOCK Chaos::ThreadingPrivate::DecWriteDepth(this);
 
 #if PHYSICS_THREAD_CONTEXT
+
 /** Debug helper to ensure threading mistakes are caught. Do not use for ship */
-class CHAOS_API FPhysicsThreadContext : public TThreadSingleton<FPhysicsThreadContext>
+class FPhysicsThreadContext : public TThreadSingleton<FPhysicsThreadContext>
 {
 public:
 	bool IsInPhysicsSimContext() const
@@ -540,6 +549,7 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 
 		void ReadLock()
 		{
+			TRACE_CHAOS_BEGIN_LOCK(Chaos::Insights::ELockEventType::RWLockReadLock);
 			if(ThreadingPrivate::GetThreadReadDepth(this) == 0)
 			{
 				TMutexScopeLock<MutexType> Guard(Mutex);
@@ -562,10 +572,14 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 #endif
 
 			CHAOS_RECORD_ENTER_READ_LOCK;
+
+			TRACE_CHAOS_ACQUIRE_LOCK();
 		}
 
 		void WriteLock()
 		{
+			TRACE_CHAOS_BEGIN_LOCK(Chaos::Insights::ELockEventType::RWLockWriteLock);
+
 #if CHAOS_SCENE_LOCK_CHECKS
 			if(ThreadingPrivate::GetThreadReadDepth(this) > 0)
 			{
@@ -604,6 +618,7 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 			// Write lock means we can access game thread data, so set the right context
 			FPhysicsThreadContext::Get().IncGameThreadContext();
 #endif
+			TRACE_CHAOS_ACQUIRE_LOCK();
 		}
 
 		void ReadUnlock()
@@ -617,6 +632,8 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 			// Read lock is released, the gamethread context is gone
 			FPhysicsThreadContext::Get().DecGameThreadContext();
 #endif
+		
+			TRACE_CHAOS_END_LOCK();
 		}
 
 		void WriteUnlock()
@@ -628,6 +645,8 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 			// Write lock is released, the gamethread context is gone
 			FPhysicsThreadContext::Get().DecGameThreadContext();
 #endif
+
+			TRACE_CHAOS_END_LOCK();
 		}
 
 	private:
@@ -744,6 +763,8 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 
 		void ReadLock()
 		{
+			TRACE_CHAOS_BEGIN_LOCK(Chaos::Insights::ELockEventType::RWLockReadLock)
+
 			FRwLockInfo ThreadInfo(FPlatformTLS::GetTlsValue(TlsSlot));
 			ThreadInfo.ThreadReadDepth++;
 			FPlatformTLS::SetTlsValue(TlsSlot, ThreadInfo.GetTlsSlotValue());
@@ -757,10 +778,12 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 			// Read lock means we can access game thread data, so set the right context
 			FPhysicsThreadContext::Get().IncGameThreadContext();
 #endif
-
+			TRACE_CHAOS_ACQUIRE_LOCK()
 		}
 		void WriteLock()
 		{
+			TRACE_CHAOS_BEGIN_LOCK(Chaos::Insights::ELockEventType::RWLockWriteLock)
+
 			FRwLockInfo ThreadInfo(FPlatformTLS::GetTlsValue(TlsSlot));
 			ThreadInfo.ThreadWriteDepth++;
 			FPlatformTLS::SetTlsValue(TlsSlot, ThreadInfo.GetTlsSlotValue());
@@ -779,6 +802,7 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 			// Write lock means we can access game thread data, so set the right context
 			FPhysicsThreadContext::Get().IncGameThreadContext();
 #endif
+			TRACE_CHAOS_ACQUIRE_LOCK()
 		}
 		void ReadUnlock()
 		{
@@ -795,6 +819,7 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 			// Read lock is released, the gamethread context is gone
 			FPhysicsThreadContext::Get().DecGameThreadContext();
 #endif
+			TRACE_CHAOS_END_LOCK()
 		}
 		void WriteUnlock()
 		{
@@ -810,6 +835,7 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 			// Write lock is released, the gamethread context is gone
 			FPhysicsThreadContext::Get().DecGameThreadContext();
 #endif
+			TRACE_CHAOS_END_LOCK()
 		}
 
 	private:
@@ -973,6 +999,47 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 	//                                    effects of the open-threads writes!
 	struct FPhysSceneLockTransactionallySafe final
 	{
+		// Always open because the constructor arguments will create the underlying lock.
+		UE_AUTORTFM_ALWAYS_OPEN
+		FPhysSceneLockTransactionallySafe() : State(MakeShared<FState>())
+		{
+			if (AutoRTFM::IsTransactional())
+			{
+				const AutoRTFM::EContextStatus Status = AutoRTFM::Close([this]
+					{
+						AutoRTFM::PushOnAbortHandler(this, [this]
+							{
+								this->~FPhysSceneLockTransactionallySafe();
+							});
+					});
+
+				ensure(AutoRTFM::EContextStatus::OnTrack == Status);
+			}
+		}
+
+		~FPhysSceneLockTransactionallySafe()
+		{
+			if (AutoRTFM::IsTransactional())
+			{
+				const AutoRTFM::EContextStatus Status = AutoRTFM::Close([this]
+					{
+						AutoRTFM::PopOnAbortHandler(this);
+
+						// We explicitly copy the state here for the case that `this` was stack
+						// allocated and has already died before the on-commit is hit.
+						AutoRTFM::OnCommit([State = this->State]
+							{
+								ensure(0 == State->TransactionalLockCount);
+							});
+					});
+
+				ensure(AutoRTFM::EContextStatus::OnTrack == Status);
+			}
+
+			// As the State was constructed in the open, it must be released in the open.
+			AutoRTFM::Open([&] { State = nullptr; });
+		}
+
 		void ReadLock()
 		{
 			if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
@@ -982,8 +1049,8 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 			}
 			else
 			{
-				Lock.ReadLock();
-				ensure(0 == TransactionalLockCount);
+				State->Lock.ReadLock();
+				ensure(0 == State->TransactionalLockCount);
 			}
 		}
 
@@ -996,8 +1063,8 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 			}
 			else
 			{
-				ensure(0 == TransactionalLockCount);
-				Lock.ReadUnlock();
+				ensure(0 == State->TransactionalLockCount);
+				State->Lock.ReadUnlock();
 			}
 		}
 
@@ -1005,33 +1072,36 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 		{
 			if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
 			{
-				AutoRTFM::Open([&]
+				UE_AUTORTFM_OPEN
 					{
 						// The transactional system which can increment TransactionalLockCount
 						// is always single-threaded, thus this is safe to check without atomicity.
-						if (0 == TransactionalLockCount)
+						if (0 == State->TransactionalLockCount)
 						{
-							Lock.WriteLock();
+							State->Lock.WriteLock();
 						}
 
-						TransactionalLockCount += 1;
-					});
+						State->TransactionalLockCount += 1;
+					};
 
-				AutoRTFM::OnAbort([this]
+				// We explicitly copy the state here for the case that `this` was stack
+				// allocated and has already died before the on-abort is hit.
+				AutoRTFM::OnAbort([State = this->State]
 					{
-						ensure(0 != TransactionalLockCount);
-						TransactionalLockCount -= 1;
+						ensure(0 != State->TransactionalLockCount);
 
-						if (0 == TransactionalLockCount)
+						State->TransactionalLockCount -= 1;
+
+						if (0 == State->TransactionalLockCount)
 						{
-							Lock.WriteUnlock();
+							State->Lock.WriteUnlock();
 						}
 					});
 			}
 			else
 			{
-				Lock.WriteLock();
-				ensure(0 == TransactionalLockCount);
+				State->Lock.WriteLock();
+				ensure(0 == State->TransactionalLockCount);
 			}
 		}
 
@@ -1039,30 +1109,96 @@ FORCEINLINE void EnsureIsInGameThreadContext()
 		{
 			if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
 			{
-				AutoRTFM::OnCommit([this]
+				// We explicitly copy the state here for the case that `this` was stack
+				// allocated and has already died before the on-commit is hit.
+				AutoRTFM::OnCommit([State = this->State]
 					{
-						ensure(0 != TransactionalLockCount);
-						TransactionalLockCount -= 1;
+						ensure(0 != State->TransactionalLockCount);
 
-						if (0 == TransactionalLockCount)
+						State->TransactionalLockCount -= 1;
+
+						if (0 == State->TransactionalLockCount)
 						{
-							Lock.WriteUnlock();
+							State->Lock.WriteUnlock();
 						}
 					});
 			}
 			else
 			{
-				ensure(0 == TransactionalLockCount);
-				Lock.WriteUnlock();
+				ensure(0 == State->TransactionalLockCount);
+				State->Lock.WriteUnlock();
 			}
 		}
 
 	private:
-		FPhysSceneLockNonTransactional Lock;
-		uint32 TransactionalLockCount;
+		UE_NONCOPYABLE(FPhysSceneLockTransactionallySafe)
+
+		struct FState final
+		{
+			FPhysSceneLockNonTransactional Lock;
+			uint32 TransactionalLockCount = 0;
+		};
+
+		TSharedPtr<FState> State;
 	};
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	// With remote object support, we wrap the underlying FPhysSceneLockTransactionallySafe
+	// in an additional layer and expose callbacks to register additional logic to execute
+
+	struct FPhysSceneLockRemoteObject;
+
+	struct FPhysSceneLockCallbacks
+	{
+		void (*ReadLock)(FPhysSceneLockRemoteObject*) = nullptr;
+		void (*ReadUnlock)(FPhysSceneLockRemoteObject*) = nullptr;
+		void (*WriteLock)(FPhysSceneLockRemoteObject*) = nullptr;
+		void (*WriteUnlock)(FPhysSceneLockRemoteObject*) = nullptr;
+	};
+
+	extern FPhysSceneLockCallbacks GPhysSceneLockRemoteObjectCallbacks;
+
+	struct FPhysSceneLockRemoteObject
+	{
+		void ReadLock()
+		{
+			if (GPhysSceneLockRemoteObjectCallbacks.ReadLock)
+				GPhysSceneLockRemoteObjectCallbacks.ReadLock(this);
+			else
+				UnderlyingLock.ReadLock();
+		}
+
+		void ReadUnlock()
+		{
+			if (GPhysSceneLockRemoteObjectCallbacks.ReadUnlock)
+				GPhysSceneLockRemoteObjectCallbacks.ReadUnlock(this);
+			else
+				UnderlyingLock.ReadUnlock();
+		}
+
+		void WriteLock()
+		{
+			if (GPhysSceneLockRemoteObjectCallbacks.WriteLock)
+				GPhysSceneLockRemoteObjectCallbacks.WriteLock(this);
+			else
+				UnderlyingLock.WriteLock();
+		}
+
+		void WriteUnlock()
+		{
+			if (GPhysSceneLockRemoteObjectCallbacks.WriteUnlock)
+				GPhysSceneLockRemoteObjectCallbacks.WriteUnlock(this);
+			else
+				UnderlyingLock.WriteUnlock();
+		}
+
+		FPhysSceneLockTransactionallySafe UnderlyingLock;
+	};
+
+	using FPhysSceneLock = FPhysSceneLockRemoteObject;
+#else
 	using FPhysSceneLock = FPhysSceneLockTransactionallySafe;
+#endif
 #else
 	using FPhysSceneLock = FPhysSceneLockNonTransactional;
 #endif

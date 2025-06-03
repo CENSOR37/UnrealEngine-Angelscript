@@ -2,14 +2,15 @@
 
 #include "Misc/ConfigContext.h"
 #include "Misc/App.h"
+#include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ConfigHierarchy.h"
 #include "Misc/CoreMisc.h"
-#include "Misc/MessageDialog.h"
-#include "Misc/CommandLine.h"
-#include "Misc/RemoteConfigIni.h"
-#include "Misc/Paths.h"
 #include "Misc/DataDrivenPlatformInfoRegistry.h"
+#include "Misc/MessageDialog.h"
+#include "Misc/Paths.h"
+#include "Misc/RemoteConfigIni.h"
+#include "Misc/ScopeLock.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "HAL/LowLevelMemStats.h"
@@ -26,7 +27,18 @@ namespace
 	FString CurrentIniVersionString = TEXT("CurrentIniVersion");
 	const TCHAR* SectionsToSaveString = TEXT("SectionsToSave");
 	const TCHAR* SaveAllSectionsKey = TEXT("bCanSaveAllSections");
+
+	// some settings for hierarchy keys
+	constexpr int32 KeyFlag_UseGlobalCache = 1;
+	constexpr int32 KeyFlag_UsePluginCache = 2;
+	constexpr int32 KeyFlag_AssumeExists = 4;
+
+	constexpr int32 NumLayerBits = 6;
+	constexpr int32 NumExpansionBits = 6;
+	constexpr int32 NumPlatformBits = 6;
+	constexpr int32 NumFlagsBits = 3;
 }
+
 
 FConfigContext::FConfigContext(FConfigCacheIni* InConfigSystem, bool InIsHierarchicalConfig, const FString& InPlatform, FConfigFile* DestConfigFile)
 	: ConfigSystem(InConfigSystem)
@@ -83,15 +95,18 @@ void FConfigContext::CachePaths()
 		// are we loading a plugin?
 		if (ConfigSystem != nullptr)
 		{
-			FTransactionallySafeScopeLock Lock(&FConfigCacheIni::RegisteredPluginsLock);
+			UE::TScopeLock Lock(FConfigCacheIni::RegisteredPluginsLock);
 			
-			FConfigCacheIni::FPluginInfo* PluginInfo = ConfigSystem->RegisteredPlugins.FindRef(ConfigFileTag == NAME_None ? FName(*BaseIniName) : ConfigFileTag);
+			FName PluginName = ConfigFileTag == NAME_None ? FName(*BaseIniName) : ConfigFileTag;
+			FConfigCacheIni::FPluginInfo* PluginInfo = ConfigSystem->RegisteredPlugins.FindRef(PluginName);
 			if (PluginInfo != nullptr)
 			{
 				bIsForPlugin = true;
 				PluginRootDir = PluginInfo->PluginDir;
 				ChildPluginBaseDirs = PluginInfo->ChildPluginDirs;
+				StagedPluginConfigCache = ConfigSystem->StagedPluginConfigCache.Find(PluginName);
 			}
+			StagedGlobalConfigCache = ConfigSystem->StagedGlobalConfigCache;
 		}
 		
 		// for the hierarchy replacements, we need to have a directory called Config - or we will have to do extra processing for these non-standard cases
@@ -317,23 +332,6 @@ static bool LoadAnIniFile(const FString& FilenameToLoad, FConfigFile& ConfigFile
 
 bool FConfigContext::PerformSingleFileLoad()
 {
-#if UE_WITH_CONFIG_TRACKING
-	FConfigFile& File = ActiveFile(this);
-	if (File.LoadType == UE::ConfigAccessTracking::ELoadType::Uninitialized)
-	{
-		File.LoadType = UE::ConfigAccessTracking::ELoadType::LocalSingleIniFile;
-	}
-	if (File.LoadType == UE::ConfigAccessTracking::ELoadType::LocalSingleIniFile ||
-		File.LoadType == UE::ConfigAccessTracking::ELoadType::ExternalSingleIniFile)
-	{
-		UE::ConfigAccessTracking::FFile* FileAccess = File.GetFileAccess();
-		if (FileAccess)
-		{
-			FileAccess->OverrideFilenameToLoad = FName(FStringView(DestIniFilename));
-		}
-	}
-#endif
-
 	// if the ini name passed in already is a full path, just use it
 	if (BaseIniName.EndsWith(TEXT(".ini")))
 	{
@@ -379,6 +377,23 @@ bool FConfigContext::PerformSingleFileLoad()
 	DestFile->PlatformName.Reset();
 	DestFile->bHasPlatformName = false;
 
+#if UE_WITH_CONFIG_TRACKING
+	FConfigFile& File = ActiveFile(this);
+	if (File.LoadType == UE::ConfigAccessTracking::ELoadType::Uninitialized)
+	{
+		File.LoadType = UE::ConfigAccessTracking::ELoadType::LocalSingleIniFile;
+	}
+	if (File.LoadType == UE::ConfigAccessTracking::ELoadType::LocalSingleIniFile ||
+		File.LoadType == UE::ConfigAccessTracking::ELoadType::ExternalSingleIniFile)
+	{
+		UE::ConfigAccessTracking::FFile* FileAccess = File.GetFileAccess();
+		if (FileAccess)
+		{
+			FileAccess->OverrideFilenameToLoad = FName(FStringView(DestIniFilename));
+		}
+	}
+#endif
+
 	// load the .ini file straight up
 	LoadAnIniFile(*DestIniFilename, *DestFile);
 
@@ -401,6 +416,14 @@ bool FConfigContext::PrepareForLoad(bool& bPerformLoad)
 
 	// assume we will load, unless some code below determines not to
 	bPerformLoad = true;
+
+	// leaving the ability to go back to writing in case we actually find issues - they shouldn't be needed anymore 
+	// with all of the FConfigBranch changes
+	static bool bAllowWriteDuringLoad = FParse::Param(FCommandLine::Get(), TEXT("writeIniOnLoad"));
+	if (!bAllowWriteDuringLoad)
+	{
+		bWriteDestIni = false;
+	}
 
 	// first, make sure the DestIniFilename is set, if needed
 	if (bWriteDestIni || bAllowGeneratedIniWhenCooked || FPlatformProperties::RequiresCookedData())
@@ -476,9 +499,9 @@ bool FConfigContext::PrepareForLoad(bool& bPerformLoad)
 			check(!DestIniFilename.IsEmpty());
 			
 			Branch = &ConfigSystem->AddNewBranch(DestIniFilename);
-			Branch->bIsHierarchical = bIsHierarchicalConfig;
 		}
 	}
+	Branch->bIsHierarchical = bIsHierarchicalConfig;
 
 	if (IsInGameThread()) GPrepareForLoadTime += FPlatformTime::Seconds();
 
@@ -525,19 +548,44 @@ bool FConfigContext::PerformLoad()
 		TArray<FString> GatheredFiles;
 		AddStaticLayersToHierarchy(&GatheredFiles);
 	
-		// now add them all as one operation (optimization to not perform unnecessary duplicated work for each file)
-		Branch->AddDynamicLayersToHierarchy(GatheredFiles, ConfigFileTag, PluginModificationPriority, ChangeTracker);
+		TArray<FDynamicLayerInfo> Layers;
+		for (FString& File : GatheredFiles)
+		{
+			Layers.Add({ File, ConfigFileTag, (uint16)PluginModificationPriority });
+			UE_LOG(LogConfig, Verbose, TEXT("Loading plugin modification file %s"), *File);
+		}
+	
+		// call a function to handle the layers if desired
+		if (HandleLayersFunction != nullptr)
+		{
+			HandleLayersFunction(Layers);
+		}
+		else
+		{
+			// now add them all as one operation (optimization to not perform unnecessary duplicated work for each file)
+			Branch->AddDynamicLayersToHierarchy(Layers, ChangeTracker, ConfigSystem->StagedGlobalConfigCache, ConfigSystem->StagedPluginConfigCache.Find(ConfigFileTag));
+		}
 		if (IsInGameThread()) GPerformLoadTime += FPlatformTime::Seconds();
 		return true;
 	}
 	
-	// generate the whole standard ini hierarchy
-	AddStaticLayersToHierarchy(nullptr);
+	if (!bIsFixingUpAfterBinaryConfig)
+	{
+		// generate the whole standard ini hierarchy
+		AddStaticLayersToHierarchy(nullptr);
+	}
 
 	// now generate and make sure it's up to date (using IniName as a Base for an ini filename)
 	// @todo This bNeedsWrite afaict is always true even if it loaded a completely valid generated/final .ini, and the write below will
 	// just write out the exact same thing it read in!
 	bool bGeneratedFile = GenerateDestIniFile();
+
+	// we are done here!
+	if (bIsFixingUpAfterBinaryConfig)
+	{
+		return true;
+	}
+
 
 	FinalFile.Name = FName(*BaseIniName);
 	FinalFile.PlatformName = Platform;
@@ -610,6 +658,7 @@ static void ConditionalOverrideIniFilename(FString& IniFilename, const TCHAR* Ba
 static FString PerformBasicReplacements(const FString& InString, const TCHAR* BaseIniName)
 {
 	FString OutString = InString.Replace(TEXT("{TYPE}"), BaseIniName, ESearchCase::CaseSensitive);
+	OutString = OutString.Replace(TEXT("{APPSETTINGS}"), FPlatformProcess::ApplicationSettingsDir(), ESearchCase::CaseSensitive);
 	OutString = OutString.Replace(TEXT("{USERSETTINGS}"), FPlatformProcess::UserSettingsDir(), ESearchCase::CaseSensitive);
 	OutString = OutString.Replace(TEXT("{USER}"), FPlatformProcess::UserDir(), ESearchCase::CaseSensitive);
 	OutString = OutString.Replace(TEXT("{CUSTOMCONFIG}"), *FConfigCacheIni::GetCustomConfigString(), ESearchCase::CaseSensitive);
@@ -746,7 +795,7 @@ void FConfigContext::AddStaticLayersToHierarchy(TArray<FString>* GatheredLayerFi
 	EConfigExpansionFlags ExpansionMode = EConfigExpansionFlags::ForUncooked;
 	FConfigLayer* Layers = GConfigLayers;
 	int32 NumLayers = UE_ARRAY_COUNT(GConfigLayers);
-	if (FPlatformProperties::RequiresCookedData())
+	if (FPlatformProperties::RequiresCookedData() || bIsMakingBinaryConfig)
 	{
 		ExpansionMode = EConfigExpansionFlags::ForCooked;
 	}
@@ -784,18 +833,37 @@ void FConfigContext::AddStaticLayersToHierarchy(TArray<FString>* GatheredLayerFi
 			continue;
 		}
 
+		// put some info into the key for later use
+		int FlagPartOfKey = 0;
+		if (EnumHasAnyFlags(Layer.Flag, EConfigLayerFlags::UseGlobalConfigCache))
+		{
+			FlagPartOfKey |= KeyFlag_UseGlobalCache;
+		}
+		else if (EnumHasAnyFlags(Layer.Flag, EConfigLayerFlags::UsePluginConfigCache))
+		{
+			FlagPartOfKey |= KeyFlag_UsePluginCache;
+		}
+		if (Layer.bHasCheckedExist)
+		{
+			if (!Layer.bExists)
+			{
+				continue;
+			}
+			FlagPartOfKey |= KeyFlag_AssumeExists;
+		}
+
 		// start replacing basic variables
 		FString LayerPath = PerformBasicReplacements(Layer.Path, *BaseIniName);
 		bool bHasPlatformTag = LayerPath.Contains(TEXT("{PLATFORM}"));
 		bool bHasEngineTag = LayerPath.StartsWith(TEXT("{ENGINE}"));
 		bool bHasProjectTag = !bHasEngineTag && LayerPath.StartsWith(TEXT("{PROJECT}"));
-		
+		bool bHasPluginTag = bIsForPlugin && !bHasEngineTag && !bHasProjectTag && LayerPath.StartsWith(TEXT("{PLUGIN}"));
 
 		// expand if it it has {ED} or {EF} expansion tags
 		if (!EnumHasAnyFlags(Layer.Flag, EConfigLayerFlags::NoExpand))
 		{
 			// we assume none of the more special tags in expanded ones
-			checkfSlow(FCString::Strstr(Layer.Path, TEXT("{USERSETTINGS}")) == nullptr && FCString::Strstr(Layer.Path, TEXT("{USER}")) == nullptr, TEXT("Expanded config %s shouldn't have a {USER*} tags in it"), Layer.Path);
+			checkfSlow(FCString::Strstr(Layer.Path, TEXT("{APPSETTINGS}")) == nullptr && FCString::Strstr(Layer.Path, TEXT("{USERSETTINGS}")) == nullptr && FCString::Strstr(Layer.Path, TEXT("{USER}")) == nullptr, TEXT("Expanded config %s shouldn't have {APPSETTINGS} or {USER*} tags in it"), Layer.Path);
 
 			// loop over all the possible expansions
 			for (int32 ExpansionIndex = 0; ExpansionIndex < UE_ARRAY_COUNT(GConfigExpansions); ExpansionIndex++)
@@ -877,7 +945,7 @@ void FConfigContext::AddStaticLayersToHierarchy(TArray<FString>* GatheredLayerFi
 					}
 					else
 					{
-						Branch->Hierarchy.AddStaticLayer(PlatformPath, LayerIndex, ExpansionIndex, PlatformIndex);
+						Branch->Hierarchy.AddStaticLayer(PlatformPath, LayerIndex, ExpansionIndex, PlatformIndex, FlagPartOfKey);
 					}
 				}
 			}
@@ -910,7 +978,7 @@ void FConfigContext::AddStaticLayersToHierarchy(TArray<FString>* GatheredLayerFi
 			}
 			else
 			{
-				Branch->Hierarchy.AddStaticLayer(FinalPath, LayerIndex);
+				Branch->Hierarchy.AddStaticLayer(FinalPath, LayerIndex, 0, 0, FlagPartOfKey);
 			}
 		}
 	}
@@ -938,18 +1006,23 @@ bool FConfigContext::LoadIniFileHierarchy()
 	// Traverse ini list back to front, merging along the way.
 	for (const TPair<int32, FString>& HierarchyIt : Branch->Hierarchy)
 	{
-		bool bDoCombine = (HierarchyIt.Key != 0);
+		const int KeyWithoutFlags = HierarchyIt.Key & ~((1 << NumFlagsBits) - 1);
 		const FString& IniFileName = HierarchyIt.Value;
+
+		const bool bDoCombine = (KeyWithoutFlags != 0);
+		const bool bUseStagedGlobalCache = ConfigSystem != nullptr && (HierarchyIt.Key & KeyFlag_UseGlobalCache) != 0;
+		const bool bUseStagedPluginCache = (HierarchyIt.Key & KeyFlag_UsePluginCache) != 0;
+		const bool bAssumeExists = (HierarchyIt.Key & KeyFlag_AssumeExists) != 0;
 
 		UE_CLOG(bDumpIniLoadInfo, LogConfig, Display, TEXT("Looking for file: %s"), *IniFileName);
 		
 		// skip non-existant files
-		if (IsUsingLocalIniFile(*IniFileName, nullptr) && !DoesConfigFileExistWrapper(*IniFileName, IniCacheSet))
+		if (!bAssumeExists && IsUsingLocalIniFile(*IniFileName, nullptr) && !DoesConfigFileExistWrapper(*IniFileName, IniCacheSet, bUseStagedGlobalCache ? ConfigSystem->StagedGlobalConfigCache : nullptr, bUseStagedPluginCache ? StagedPluginConfigCache : nullptr))
 		{
 			continue;
 		}
 		
-		if (HierarchyIt.Key != 0)
+		if (KeyWithoutFlags != 0)
 		{
 			bReadAnyFile = true;
 		}
@@ -1020,20 +1093,19 @@ bool FConfigContext::LoadIniFileHierarchy()
  */
 bool FConfigContext::GenerateDestIniFile()
 {
-	// reset the file to empty
-	Branch->InMemoryFile.Cleanup();
-	Branch->CombinedStaticLayers.Cleanup();
-	Branch->SavedLayer.Empty();
-	Branch->CommandLineOverrides.Empty();
-	Branch->StaticLayers.Empty();
-	Branch->DynamicLayers.Empty();
-	Branch->FinalCombinedLayers.Empty();
-
-	// read the static files into the branch
-	bool bResult = LoadIniFileHierarchy();
-	if (bResult == false)
+	if (!bIsFixingUpAfterBinaryConfig)
 	{
-		return false;
+		// reset the file to empty
+		Branch->InMemoryFile.Cleanup();
+		Branch->CombinedStaticLayers.Cleanup();
+		Branch->SavedLayer.Empty();
+		Branch->CommandLineOverrides.Empty();
+		Branch->StaticLayers.Empty();
+		Branch->DynamicLayers.Empty();
+		Branch->FinalCombinedLayers.Empty();
+
+		// read the static files into the branch
+		LoadIniFileHierarchy();
 	}
 	
 #if !IS_PROGRAM
@@ -1152,14 +1224,23 @@ bool FConfigContext::GenerateDestIniFile()
 	FConfigFileHierarchy
 -----------------------------------------------------------------------------*/
 
-constexpr int32 MaxPlatformIndex = 99;
-constexpr int32 GetStaticKey(int32 LayerIndex, int32 ReplacementIndex, int32 PlatformIndex)
+constexpr int32 DynamicKeyOffset = NumLayerBits + NumExpansionBits + NumPlatformBits + NumFlagsBits;
+constexpr int32 LayerOffset = NumExpansionBits + NumPlatformBits + NumFlagsBits;
+constexpr int32 ExpansionOffset = NumPlatformBits + NumFlagsBits;
+constexpr int32 PlatformOffset = NumFlagsBits;
+constexpr int32 FlagsOffset = 0;
+
+
+constexpr int32 GetStaticKey(int32 LayerIndex, int32 ExpansionIndex, int32 PlatformIndex, int32 Flags)
 {
-	return LayerIndex * 10000 + ReplacementIndex * 100 + PlatformIndex;
+	return (LayerIndex << LayerOffset) + (ExpansionIndex << ExpansionOffset) + (PlatformIndex << PlatformOffset) + (Flags << FlagsOffset);
 }
 
+static_assert(UE_ARRAY_COUNT(GConfigLayers) < (1 << NumLayerBits), "Need more NumLayerBits");
+static_assert(UE_ARRAY_COUNT(GConfigExpansions) < (1 << NumExpansionBits), "Need more NumExpansionBits");
+
 FConfigFileHierarchy::FConfigFileHierarchy()
-	: KeyGen(GetStaticKey(UE_ARRAY_COUNT(GConfigLayers) - 1, UE_ARRAY_COUNT(GConfigExpansions) - 1, MaxPlatformIndex))
+	: KeyGen(1 << DynamicKeyOffset)
 {
 }
 
@@ -1169,9 +1250,9 @@ int32 FConfigFileHierarchy::GenerateDynamicKey()
 	return ++KeyGen;
 }
 
-int32 FConfigFileHierarchy::AddStaticLayer(const FString& Filename, int32 LayerIndex, int32 ExpansionIndex /*= 0*/, int32 PlatformIndex /*= 0*/)
+int32 FConfigFileHierarchy::AddStaticLayer(const FString& Filename, int32 LayerIndex, int32 ExpansionIndex /*= 0*/, int32 PlatformIndex /*= 0*/, int32 Flags)
 {
-	int32 Key = GetStaticKey(LayerIndex, ExpansionIndex, PlatformIndex);
+	int32 Key = GetStaticKey(LayerIndex, ExpansionIndex, PlatformIndex, Flags);
 	Emplace(Key, Filename);
 	return Key;
 }

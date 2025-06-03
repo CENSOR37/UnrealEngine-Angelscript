@@ -256,12 +256,12 @@ TOptional<FFrameNumber> FKeyHotspot::GetTime() const
 {
 	FFrameNumber Time = 0;
 
-	for (const FSequencerSelectedKey& Key : Keys)
+	if (auto It = Keys.CreateConstIterator(); It)
 	{
+		const FSequencerSelectedKey& Key = *It;
 		TArrayView<const FSequencerSelectedKey> FirstKey(&Key, 1);
 		TArrayView<FFrameNumber> FirstKeyTime(&Time, 1);
 		GetKeyTimes(FirstKey, FirstKeyTime);
-		break;
 	}
 
 	return Time;
@@ -371,7 +371,7 @@ TSharedPtr<ISequencerEditToolDragOperation> FKeyBarHotspot::InitiateDrag(const F
 			AllLinearKeys = AllKeys.Array();
 
 			SnapField = FSequencerSnapField(*InSequencer, *this);
-			SnapField.SetSnapToInterval(InSequencer->GetSequencerSettings()->GetSnapKeyTimesToInterval());
+			SnapField.SetSnapToInterval(InSequencer->GetSequencerSettings()->GetForceWholeFrames());
 		}
 
 		void OnBeginDrag(const FPointerEvent& MouseEvent, FVector2D LocalMousePos, const FVirtualTrackArea& VirtualTrackArea) override
@@ -619,11 +619,11 @@ TOptional<FFrameNumber> FSectionEasingHandleHotspot::GetTime() const
 	{
 		if (HandleType == ESequencerEasingType::In && !ThisSection->GetEaseInRange().IsEmpty())
 		{
-			return UE::MovieScene::DiscreteExclusiveUpper(ThisSection->GetEaseInRange());
+			return ThisSection->GetEaseInRange().GetUpperBoundValue();
 		}
 		else if (HandleType == ESequencerEasingType::Out && !ThisSection->GetEaseOutRange().IsEmpty())
 		{
-			return UE::MovieScene::DiscreteInclusiveLower(ThisSection->GetEaseOutRange());
+			return ThisSection->GetEaseOutRange().GetLowerBoundValue();
 		}
 	}
 	return TOptional<FFrameNumber>();

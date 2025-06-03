@@ -6,10 +6,12 @@
 #include "HAL/PlatformOutputDevices.h"
 #include "HAL/PlatformTLS.h"
 #include "Logging/LogSuppressionInterface.h"
+#include "Misc/OutputDeviceRedirector.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/StringBuilder.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
+#include "Sanitizer/RaceDetector.h"
 #include "String/Find.h"
 #include "String/LexFromString.h"
 #include "Containers/UnrealString.h"
@@ -287,6 +289,15 @@ int32 FTestRunner::RunCatchSession() const
 
 int RunTests(int32 ArgC, const ANSICHAR* ArgV[])
 {
+#if USING_INSTRUMENTATION
+	UE::Sanitizer::RaceDetector::Initialize();
+
+	ON_SCOPE_EXIT
+	{
+		UE::Sanitizer::RaceDetector::Shutdown();
+	};
+#endif
+
 	UE::LowLevelTests::FTestRunner TestRunner;
 
 	// Read command-line from file (if any). Some platforms do this earlier.
@@ -315,6 +326,11 @@ int RunTests(int32 ArgC, const ANSICHAR* ArgV[])
 		
 		FModuleManager::Get().UnloadModulesAtShutdown();
 		RequestEngineExit(TEXT("Exiting"));
+		// TearDown GLog at the end so RequestEngineExit can properly log ExitCode
+		if (GLog)
+		{
+			GLog->TearDown();
+		}
 	};
 
 	int CatchReturn = TestRunner.RunCatchSession();

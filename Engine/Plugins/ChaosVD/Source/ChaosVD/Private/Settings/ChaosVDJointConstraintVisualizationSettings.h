@@ -1,7 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
-#include "ChaosVDCoreSettings.h"
+
+#include "Settings/ChaosVDCoreSettings.h"
 
 #include "ChaosVDJointConstraintVisualizationSettings.generated.h"
 
@@ -36,16 +37,16 @@ class UChaosVDJointConstraintsVisualizationSettings : public UChaosVDVisualizati
 public:
 
 	/** If true, any debug draw text available will be drawn */
-	UPROPERTY(EditAnywhere, Category=DebugDraw)
+	UPROPERTY(EditAnywhere, config, Category=DebugDraw)
 	bool bShowDebugText = false;
 
 	/** The depth priority used for while drawing data. Can be World or Foreground (with this one the shapes will be drawn on top of the geometry and be always visible) */
-	UPROPERTY(EditAnywhere, Category=DebugDraw)
+	UPROPERTY(EditAnywhere, config, Category=DebugDraw)
 	TEnumAsByte<ESceneDepthPriorityGroup> DepthPriority = ESceneDepthPriorityGroup::SDPG_Foreground;
 
 	/** Scale to apply to the Linear Impulse vector before draw it. */
 	UPROPERTY(EditAnywhere, config, Category=DebugDraw)
-	float LinearImpulseScale = 0.001;
+	float LinearImpulseScale = 0.001f;
 
 	/** Scale to apply to the Angular Impulse vector before draw it. */
 	UPROPERTY(EditAnywhere, config, Category=DebugDraw)
@@ -69,6 +70,8 @@ public:
 
 	static void SetDataVisualizationFlags(EChaosVDJointsDataVisualizationFlags NewFlags);
 	static EChaosVDJointsDataVisualizationFlags GetDataVisualizationFlags();
+
+	virtual bool CanVisualizationFlagBeChangedByUI(uint32 Flag) override;
 
 private:
 	/** Set of flags to enable/disable visualization of specific joint constraints data as debug draw */

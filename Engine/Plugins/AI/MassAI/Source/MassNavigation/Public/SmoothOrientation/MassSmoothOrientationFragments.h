@@ -1,13 +1,16 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassCommonTypes.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassEntityTypes.h"
 #include "MassSmoothOrientationFragments.generated.h"
 
 
 USTRUCT()
-struct MASSNAVIGATION_API FMassSmoothOrientationWeights : public FMassSharedFragment
+struct FMassSmoothOrientationWeights : public FMassSharedFragment
 {
 	GENERATED_BODY()
 
@@ -27,7 +30,7 @@ struct MASSNAVIGATION_API FMassSmoothOrientationWeights : public FMassSharedFrag
 };
 
 USTRUCT()
-struct MASSNAVIGATION_API FMassSmoothOrientationParameters : public FMassConstSharedFragment
+struct FMassSmoothOrientationParameters : public FMassConstSharedFragment
 {
 	GENERATED_BODY()
 

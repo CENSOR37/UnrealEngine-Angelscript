@@ -641,7 +641,7 @@ void UContentBrowserFileDataSource::CompileFilter(const FName InPath, const FCon
 	}
 
 	// TODO: Support adding loose files to collections via their internal mount paths - for now just bail
-	if (CollectionFilter && CollectionFilter->SelectedCollections.Num() > 0)
+	if (CollectionFilter && CollectionFilter->Collections.Num() > 0)
 	{
 		return;
 	}
@@ -1003,7 +1003,7 @@ bool UContentBrowserFileDataSource::CanCreateFolder(const FName InPath, FText* O
 	return ContentBrowserFileData::CanModifyDirectory(InternalDiskPath, OutErrorMsg);
 }
 
-bool UContentBrowserFileDataSource::CreateFolder(const FName InPath, FContentBrowserItemDataTemporaryContext& OutPendingItem)
+bool UContentBrowserFileDataSource::CreateFolder(const FName InPath, const TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>& HideFolderIfEmptyFilter, FContentBrowserItemDataTemporaryContext& OutPendingItem)
 {
 	FName InternalPath;
 	if (!TryConvertVirtualPathToInternal(InPath, InternalPath))
@@ -1031,8 +1031,14 @@ bool UContentBrowserFileDataSource::CreateFolder(const FName InPath, FContentBro
 
 	OutPendingItem = FContentBrowserItemDataTemporaryContext(
 		MoveTemp(NewItemData),
-		FContentBrowserItemDataTemporaryContext::FOnValidateItem::CreateUObject(
-			this, &UContentBrowserFileDataSource::OnValidateItemName),
+		FContentBrowserItemDataTemporaryContext::FOnValidateItem::CreateLambda([DataSource = TWeakObjectPtr<UContentBrowserFileDataSource>(this), HideFolderIfEmptyFilter](const FContentBrowserItemData& InItem, const FString& InProposedName, FText* OutErrorMsg)
+			{
+				if (UContentBrowserFileDataSource* DataSourcePtr = DataSource.Get())
+				{
+					return DataSourcePtr->CanRenameItem(InItem, &InProposedName, HideFolderIfEmptyFilter.Get(), OutErrorMsg);
+				}
+				return false;
+			}),
 		FContentBrowserItemDataTemporaryContext::FOnFinalizeItem::CreateUObject(
 			this, &UContentBrowserFileDataSource::OnFinalizeCreateFolder));
 
@@ -1065,9 +1071,9 @@ bool UContentBrowserFileDataSource::PrioritizeSearchPath(const FName InPath)
 	return true;
 }
 
-bool UContentBrowserFileDataSource::IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, TOptional<FContentBrowserFolderContentsFilter> ContentsFilter)
+bool UContentBrowserFileDataSource::IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, const FContentBrowserFolderContentsFilter& ContentsFilter)
 {
-	if (ContentsFilter.IsSet() && !EnumHasAllFlags(ContentsFilter->ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeMisc))
+	if (!EnumHasAllFlags(ContentsFilter.ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeMisc))
 	{
 		return false;
 	}
@@ -1098,9 +1104,14 @@ bool UContentBrowserFileDataSource::IsFolderVisible(const FName InPath, const EC
 	{
 		return true;
 	}
-	// Misc flag was checked above - if we are filtering out folders that don't contain "misc" elements, we are filtering out all empty folders from this provider
-	if (ContentsFilter.IsSet() && EmptyFolders.ContainsByHash(InternalPathHash, InternalPathStrView))
+	// Misc flag was checked above - if we are filtering out folders that don't contain "misc" elements, we are filtering out all empty folders from this provider,
+	// unless a custom empty folder filter is provided, in which case we use that
+	if (EmptyFolders.ContainsByHash(InternalPathHash, InternalPathStrView))
 	{
+		if (ContentsFilter.HideFolderIfEmptyFilter)
+		{
+			return !HideFolderIfEmpty(*ContentsFilter.HideFolderIfEmptyFilter, ConvertedPath, InternalPathStrView);
+		}
 		return false;
 	}
 	return true;
@@ -1356,7 +1367,7 @@ bool UContentBrowserFileDataSource::BulkDeleteItems(TArrayView<const FContentBro
 	return ContentBrowserFileData::DeleteItems(this, InItems);
 }
 
-bool UContentBrowserFileDataSource::CanRenameItem(const FContentBrowserItemData& InItem, const FString* InNewName, FText* OutErrorMsg)
+bool UContentBrowserFileDataSource::CanRenameItem(const FContentBrowserItemData& InItem, const FString* InNewName, const IContentBrowserHideFolderIfEmptyFilter* HideFolderIfEmptyFilter, FText* OutErrorMsg)
 {
 	// Cannot copy an item outside the paths known to this data source
 	FName InternalPath;
@@ -1379,7 +1390,26 @@ bool UContentBrowserFileDataSource::CanRenameItem(const FContentBrowserItemData&
 		return false;
 	}
 
-	return ContentBrowserFileData::CanRenameItem(this, InItem, InNewName, OutErrorMsg);
+	bool bCheckUniqueName = true;
+
+	if (InNewName != nullptr && HideFolderIfEmptyFilter != nullptr)
+	{
+		if (TSharedPtr<const FContentBrowserFolderItemDataPayload> FolderPayload = GetFolderItemPayload(InItem))
+		{
+			FString NewInternalPath = FPaths::GetPath(FolderPayload->GetInternalPath().ToString()) / *InNewName;
+			const uint32 NewInternalPathHash = GetTypeHash(NewInternalPath);
+
+			if (!AlwaysVisibleFolders.ContainsByHash(NewInternalPathHash, NewInternalPath) &&
+				EmptyFolders.ContainsByHash(NewInternalPathHash, NewInternalPath) &&
+				HideFolderIfEmpty(*HideFolderIfEmptyFilter, FName(NewInternalPath), NewInternalPath))
+			{
+				// We are renaming to an existing hidden folder name, disable the unique name check since it will fail.
+				bCheckUniqueName = false;
+			}
+		}
+	}
+
+	return ContentBrowserFileData::CanRenameItem(this, InItem, bCheckUniqueName, InNewName, OutErrorMsg);
 }
 
 bool UContentBrowserFileDataSource::RenameItem(const FContentBrowserItemData& InItem, const FString& InNewName, FContentBrowserItemData& OutNewItem)
@@ -1432,6 +1462,13 @@ bool UContentBrowserFileDataSource::CanCopyItem(const FContentBrowserItemData& I
 		return false;
 	}
 
+	// Destination must not be self (folder)
+	const FName VirtualPath = InItem.GetVirtualPath();
+	if (InDestPath == VirtualPath)
+	{
+		ContentBrowserFileData::SetOptionalErrorMessage(OutErrorMsg, LOCTEXT("CopyError_ItemInsideItself", "Can't copy folder inside itself"));
+		return false;
+	}
 	return true;
 }
 
@@ -1496,6 +1533,30 @@ bool UContentBrowserFileDataSource::CanMoveItem(const FContentBrowserItemData& I
 	// Moving has to be able to delete the original item
 	if (!ContentBrowserFileData::CanModifyItem(this, InItem, OutErrorMsg))
 	{
+		return false;
+	}
+
+	
+	// Destination must not be self (folder)
+	FName VirtualPath = InItem.GetVirtualPath();
+	if (InDestPath == VirtualPath)
+	{
+		ContentBrowserFileData::SetOptionalErrorMessage(OutErrorMsg, LOCTEXT("MoveError_ItemInsideItself", "Can't move Item inside itself"));
+		return false;
+	}
+
+	// Cannot be moved to the same folder
+	FString VirtualPathAsString = VirtualPath.ToString();
+	int32 LastSlashIndex = INDEX_NONE;
+	VirtualPathAsString.FindLastChar('/', LastSlashIndex);
+	if (LastSlashIndex != INDEX_NONE)
+	{
+		VirtualPathAsString = VirtualPathAsString.Left(VirtualPathAsString.Len() - (VirtualPathAsString.Len() - LastSlashIndex));
+	}
+
+	if (InDestPath == FName(VirtualPathAsString))
+	{
+		ContentBrowserFileData::SetOptionalErrorMessage(OutErrorMsg, LOCTEXT("MoveError_ItemInsideSamePath", "Can't move Item inside the same location"));
 		return false;
 	}
 
@@ -1580,6 +1641,33 @@ TSharedPtr<const FContentBrowserFolderItemDataPayload> UContentBrowserFileDataSo
 TSharedPtr<const FContentBrowserFileItemDataPayload> UContentBrowserFileDataSource::GetFileItemPayload(const FContentBrowserItemData& InItem) const
 {
 	return ContentBrowserFileData::GetFileItemPayload(this, InItem);
+}
+
+bool UContentBrowserFileDataSource::HideFolderIfEmpty(const IContentBrowserHideFolderIfEmptyFilter& HideFolderIfEmptyFilter, FName Path, FStringView PathString) const
+{
+	check(EmptyFolders.ContainsByHash(GetTypeHash(PathString), PathString));
+
+	if (!HideFolderIfEmptyFilter.HideFolderIfEmpty(Path, PathString))
+	{
+		return false;
+	}
+
+	if (const FDiscoveredItem* DiscoveredItem = DiscoveredItems.Find(Path))
+	{
+		checkf(DiscoveredItem->Type == FDiscoveredItem::EType::Directory, TEXT("Empty folders should not contain files."));
+
+		for (const FName ChildItem : DiscoveredItem->ChildItems)
+		{
+			FNameBuilder ChildPathBuilder(ChildItem);
+			if (!HideFolderIfEmpty(HideFolderIfEmptyFilter, ChildItem, ChildPathBuilder))
+			{
+				// If any subpaths shouldn't be hidden, then Path should be visible.
+				return false;
+			}
+		}
+	}
+
+	return true;
 }
 
 bool UContentBrowserFileDataSource::IsKnownFileMount(const FName InMountPath, FString* OutDiskPath) const
@@ -2030,7 +2118,7 @@ void UContentBrowserFileDataSource::OnNewFileRequested(const FName InDestFolderP
 
 bool UContentBrowserFileDataSource::OnValidateItemName(const FContentBrowserItemData& InItem, const FString& InProposedName, FText* OutErrorMsg)
 {
-	return CanRenameItem(InItem, &InProposedName, OutErrorMsg);
+	return CanRenameItem(InItem, &InProposedName, nullptr, OutErrorMsg);
 }
 
 FContentBrowserItemData UContentBrowserFileDataSource::OnFinalizeCreateFolder(const FContentBrowserItemData& InItemData, const FString& InProposedName, FText* OutErrorMsg)

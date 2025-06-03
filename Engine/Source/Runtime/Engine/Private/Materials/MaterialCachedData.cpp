@@ -1,12 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MaterialCachedData.h"
-#include "MaterialCachedHLSLTree.h"
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialExpressionCollectionTransform.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionQualitySwitch.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
@@ -30,10 +30,11 @@
 #include "Materials/MaterialExpressionLandscapeGrassOutput.h"
 #include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionMeshPaintTextureObject.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
+#include "Materials/MaterialExpressionActorPositionWS.h"
+#include "Materials/MaterialExternalCodeRegistry.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialParameterCollection.h"
-#include "MaterialHLSLTree.h"
-#include "HLSLTree/HLSLTreeEmit.h"
 #include "VT/RuntimeVirtualTexture.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "Engine/Font.h"
@@ -43,8 +44,14 @@
 #include "Curves/CurveLinearColorAtlas.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 #include "Engine/TextureCollection.h"
+#include "ShaderCompilerCore.h"
+#include "MaterialShared.h"
+#include "MaterialCache/MaterialCacheMaterial.h"
+#include "Materials/MaterialExpressionMaterialCache.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialCachedData)
+
+#define LOCTEXT_NAMESPACE "Material"
 
 const FMaterialCachedParameterEntry FMaterialCachedParameterEntry::EmptyData{};
 const FMaterialCachedExpressionData FMaterialCachedExpressionData::EmptyData{};
@@ -57,12 +64,15 @@ FMaterialCachedExpressionData::FMaterialCachedExpressionData()
 	, bHasMaterialLayers(false)
 	, bHasRuntimeVirtualTextureOutput(false)
 	, bHasFirstPersonOutput(false)
+	, bHasMaterialCacheOutput(false)
+	, bMaterialCacheHasNonUVDerivedExpression(false)
 	, bHasSceneColor(false)
 	, bHasPerInstanceCustomData(false)
 	, bHasPerInstanceRandom(false)
 	, bHasVertexInterpolator(false)
 	, bHasCustomizedUVs(false)
 	, bHasMeshPaintTexture(false)
+	, bHasWorldPosition(false)
 {
 	QualityLevelsUsed.AddDefaulted(EMaterialQualityLevel::Num);
 #if WITH_EDITORONLY_DATA
@@ -104,12 +114,33 @@ void FMaterialCachedExpressionData::AppendReferencedParameterCollectionIdsTo(TAr
 	}
 }
 
+void FMaterialCachedExpressionData::GetExternalCodeReferencesHash(FSHAHash& OutHash) const
+{
+	FSHA1 Hasher;
+	for (const TObjectPtr<UClass>& ExternalCodeExpressionClass : ReferencedExternalCodeExpressionClasses)
+	{
+		if (const UObject* DefaultExternalCodeExpression = ExternalCodeExpressionClass->GetDefaultObject())
+		{
+			const UMaterialExpressionExternalCodeBase* ExternalCodeExpressionBase = CastChecked<UMaterialExpressionExternalCodeBase>(DefaultExternalCodeExpression);
+			for (const FName& ExternalCodeIdentifier : ExternalCodeExpressionBase->ExternalCodeIdentifiers)
+			{
+				if (const FMaterialExternalCodeDeclaration* ExternalCodeDeclaration = MaterialExternalCodeRegistry::Get().FindExternalCode(ExternalCodeIdentifier))
+				{
+					ExternalCodeDeclaration->UpdateHash(Hasher);
+				}
+			}
+		}
+	}
+	OutHash = Hasher.Finalize();
+}
+
 #if WITH_EDITOR
 static bool TryAddParameter(FMaterialCachedExpressionData& CachedData,
 	EMaterialParameterType Type,
 	const FMaterialParameterInfo& ParameterInfo,
 	const FMaterialCachedParameterEditorInfo& InEditorInfo,
-	int32& OutIndex)
+	int32& OutIndex, 
+	TOptional<FMaterialCachedParameterEditorInfo>& OutPreviousEditorInfo)
 {
 	check(CachedData.EditorOnlyData);
 	FMaterialCachedParameterEntry& Entry = CachedData.GetParameterTypeEntry(Type);
@@ -130,7 +161,11 @@ static bool TryAddParameter(FMaterialCachedExpressionData& CachedData,
 	// Update any editor values that haven't been set yet
 	// TODO still need to do this??
 	OutIndex = ElementId.AsInteger();
+
 	FMaterialCachedParameterEditorInfo& EditorInfo = EditorEntry.EditorInfo[OutIndex];
+	// Copy the previous parameter's original info before eventually replacing it, for error reporting purposes :
+	OutPreviousEditorInfo.Emplace(EditorInfo);
+
 	if (!EditorInfo.ExpressionGuid.IsValid())
 	{
 		EditorInfo.ExpressionGuid = InEditorInfo.ExpressionGuid;
@@ -149,7 +184,7 @@ static bool TryAddParameter(FMaterialCachedExpressionData& CachedData,
 	return false;
 }
 
-bool FMaterialCachedExpressionData::AddParameter(const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& ParameterMeta, UObject*& OutReferencedTexture, UTextureCollection*& OutReferencedTextureCollection)
+bool FMaterialCachedExpressionData::AddParameter(const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& ParameterMeta, UObject*& OutReferencedTexture, UTextureCollection*& OutReferencedTextureCollection, FText& OutErrorMessage)
 {
 	check(EditorOnlyData);
 	int32 AssetIndex = INDEX_NONE;
@@ -160,7 +195,8 @@ bool FMaterialCachedExpressionData::AddParameter(const FMaterialParameterInfo& P
 
 	const FMaterialCachedParameterEditorInfo EditorInfo(ParameterMeta.ExpressionGuid, ParameterMeta.Description, ParameterMeta.Group, ParameterMeta.SortPriority, AssetIndex);
 	int32 Index = INDEX_NONE;
-	if (TryAddParameter(*this, ParameterMeta.Value.Type, ParameterInfo, EditorInfo, Index))
+	TOptional<FMaterialCachedParameterEditorInfo> PreviousEditorInfo;
+	if (TryAddParameter(*this, ParameterMeta.Value.Type, ParameterInfo, EditorInfo, Index, PreviousEditorInfo))
 	{
 		switch (ParameterMeta.Value.Type)
 		{
@@ -238,39 +274,120 @@ bool FMaterialCachedExpressionData::AddParameter(const FMaterialParameterInfo& P
 	}
 	else
 	{
-		bool bSameValue;
+		auto GetEditorInfoAsText = [EditorOnlyData = EditorOnlyData](const FMaterialCachedParameterEditorInfo& InEditorInfo) -> FText
+			{
+				FString AssetPath = EditorOnlyData->AssetPaths[InEditorInfo.AssetIndex];
+				return FText::Format(LOCTEXT("ReportParameterMetaData", "group:'{0}', asset:'{1}'"), FText::FromName(InEditorInfo.Group), FText::FromString(AssetPath));
+			};
+
+		auto ReportError = [&GetEditorInfoAsText](const FString& InCachedValue, const FString& InValue, const FMaterialCachedParameterEditorInfo& InCachedEditorInfo, const FMaterialCachedParameterEditorInfo& InEditorInfo) -> FText
+			{
+				return FText::Format(LOCTEXT("ReportDifferentParameterValueError", "{0} ({1}) vs. cached: {2} ({3})"), 
+					FText::FromString(InValue), GetEditorInfoAsText(InEditorInfo), FText::FromString(InCachedValue), GetEditorInfoAsText(InCachedEditorInfo));
+			};
+
+		bool bSameValue = false;
 		switch (ParameterMeta.Value.Type)
 		{
 		case EMaterialParameterType::Scalar:
 			bSameValue = ScalarValues[Index] == ParameterMeta.Value.AsScalar();
+			if (!bSameValue)
+			{
+				OutErrorMessage = ReportError(FString::Printf(TEXT("%f"), ScalarValues[Index]), FString::Printf(TEXT("%f"), ParameterMeta.Value.AsScalar()), *PreviousEditorInfo, EditorInfo);
+			}
 			break;
 
 		case EMaterialParameterType::Vector:
 			bSameValue = VectorValues[Index] == ParameterMeta.Value.AsLinearColor();
+			if (!bSameValue)
+			{
+				OutErrorMessage = ReportError(VectorValues[Index].ToString(), ParameterMeta.Value.AsLinearColor().ToString(), *PreviousEditorInfo, EditorInfo);
+			}
 			break;
 
 		case EMaterialParameterType::DoubleVector:
 			bSameValue = DoubleVectorValues[Index] == ParameterMeta.Value.AsVector4d();
+			if (!bSameValue)
+			{
+				OutErrorMessage = ReportError(DoubleVectorValues[Index].ToString(), ParameterMeta.Value.AsVector4d().ToString(), *PreviousEditorInfo, EditorInfo);
+			}
 			break;
 
 		case EMaterialParameterType::Texture:
 			bSameValue = TextureValues[Index] == ParameterMeta.Value.Texture;
+			if (!bSameValue)
+			{
+				OutErrorMessage = ReportError(TextureValues[Index].ToString(), TSoftObjectPtr<UTexture>(ParameterMeta.Value.Texture).ToString(), *PreviousEditorInfo, EditorInfo);
+			}
 			break;
 
 		case EMaterialParameterType::TextureCollection:
 			bSameValue = TextureCollectionValues[Index] == ParameterMeta.Value.TextureCollection;
+			if (!bSameValue)
+			{
+				OutErrorMessage = ReportError(TextureCollectionValues[Index].ToString(), TSoftObjectPtr<UTextureCollection>(ParameterMeta.Value.TextureCollection).ToString(), *PreviousEditorInfo, EditorInfo);
+			}
 			break;
 
 		case EMaterialParameterType::Font:
 			bSameValue = FontValues[Index] == ParameterMeta.Value.Font.Value && FontPageValues[Index] == ParameterMeta.Value.Font.Page;
+			if (!bSameValue)
+			{
+				OutErrorMessage = ReportError(
+					FString::Printf(TEXT("%s(%i)"), *FontValues[Index].ToString(), FontPageValues[Index]), 
+					FString::Printf(TEXT("%s(%i)"), *TSoftObjectPtr<UFont>(ParameterMeta.Value.Font.Value).ToString(), ParameterMeta.Value.Font.Page), 
+					*PreviousEditorInfo, EditorInfo);
+			}
 			break;
 
 		case EMaterialParameterType::RuntimeVirtualTexture:
 			bSameValue = RuntimeVirtualTextureValues[Index] == ParameterMeta.Value.RuntimeVirtualTexture;
+			if (!bSameValue)
+			{
+				OutErrorMessage = ReportError(RuntimeVirtualTextureValues[Index].ToString(), TSoftObjectPtr<URuntimeVirtualTexture>(ParameterMeta.Value.RuntimeVirtualTexture).ToString(), *PreviousEditorInfo, EditorInfo);
+			}
 			break;
 
 		case EMaterialParameterType::SparseVolumeTexture:
 			bSameValue = SparseVolumeTextureValues[Index] == ParameterMeta.Value.SparseVolumeTexture;
+			if (!bSameValue)
+			{
+				OutErrorMessage = ReportError(SparseVolumeTextureValues[Index].ToString(), TSoftObjectPtr<USparseVolumeTexture>(ParameterMeta.Value.SparseVolumeTexture).ToString(), *PreviousEditorInfo, EditorInfo);
+			}
+			break;
+
+		case EMaterialParameterType::StaticSwitch:
+			bSameValue = (StaticSwitchValues[Index] == ParameterMeta.Value.AsStaticSwitch()) && (DynamicSwitchValues[Index] == ParameterMeta.bDynamicSwitchParameter);
+			if (!bSameValue)
+			{
+				auto GetStaticSwitchString = [](bool bInValue, bool bIsDynamicSwitch) -> FString
+					{
+						return FText::Format(LOCTEXT("StaticSwitchValue", "{0}{1}"), bInValue ? LOCTEXT("true", "true") : LOCTEXT("false", "false"), bIsDynamicSwitch ? LOCTEXT("dynamic", "(dynamic)") : FText()).ToString();
+					};
+				OutErrorMessage = ReportError(
+					GetStaticSwitchString(StaticSwitchValues[Index], DynamicSwitchValues[Index]), 
+					GetStaticSwitchString(ParameterMeta.Value.AsStaticSwitch(), ParameterMeta.bDynamicSwitchParameter), 
+					*PreviousEditorInfo, EditorInfo);
+			}
+			break;
+
+		case EMaterialParameterType::StaticComponentMask:
+			bSameValue = EditorOnlyData->StaticComponentMaskValues[Index] == ParameterMeta.Value.AsStaticComponentMask();
+			if (!bSameValue)
+			{
+				auto GetStaticComponentMaskString = [](const FStaticComponentMaskValue& InValue) -> FString
+					{
+						return FText::Format(LOCTEXT("StaticComponentMaskValue", "R={0},G={1},B={2},A={3}")
+							, InValue.R ? LOCTEXT("true", "true") : LOCTEXT("false", "false")
+							, InValue.G ? LOCTEXT("true", "true") : LOCTEXT("false", "false")
+							, InValue.B ? LOCTEXT("true", "true") : LOCTEXT("false", "false")
+							, InValue.A ? LOCTEXT("true", "true") : LOCTEXT("false", "false")).ToString();
+					};
+				OutErrorMessage = ReportError(
+					GetStaticComponentMaskString(EditorOnlyData->StaticComponentMaskValues[Index]), 
+					GetStaticComponentMaskString(ParameterMeta.Value.AsStaticComponentMask()), 
+					*PreviousEditorInfo, EditorInfo);
+			}
 			break;
 
 		default:
@@ -331,6 +448,7 @@ void FMaterialCachedExpressionData::UpdateForLayerFunctions(const FMaterialCache
 void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedExpressionContext& Context, TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions, EMaterialParameterAssociation Association, int32 ParameterIndex)
 {
 	check(EditorOnlyData);
+	static const FGuid FirstPersonInterpolationAlphaGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("FirstPersonInterpolationAlpha"));
 
 	for (UMaterialExpression* Expression : Expressions)
 	{
@@ -342,7 +460,13 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 		UObject* ReferencedTexture = nullptr;
 		UTextureCollection* ReferencedTextureCollection = nullptr;
 
+		// Add any expression specific custom shader tags
+		TArray<FName> ShaderTags;
+		Expression->GetShaderTags(ShaderTags);
+		EditorOnlyData->ShaderTags.Append(ShaderTags);
+
 		FMaterialParameterMetadata ParameterMeta;
+		FText ErrorContext;
 		if (Expression->GetParameterValue(ParameterMeta))
 		{
 			const FName ParameterName = Expression->GetParameterName();
@@ -364,9 +488,11 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 			const FMaterialParameterInfo ParameterInfo(ParameterName, Association, ParameterIndex);
 
 			// Try add the parameter. If this fails, the parameter is being added twice with different values. Report it as error.
-			if (!AddParameter(ParameterInfo, ParameterMeta, ReferencedTexture, ReferencedTextureCollection))
+			if (!AddParameter(ParameterInfo, ParameterMeta, ReferencedTexture, ReferencedTextureCollection, ErrorContext))
 			{
-				DuplicateParameterErrors.AddUnique({ Expression, ParameterName });
+				FText ErrorMessage = FText::Format(LOCTEXT("DuplicateParameterError", "Parameter '{0}' is set multiple times to different values : {1}. Make sure each parameter is set once or always to the same value."),
+					 FText::FromName(ParameterName), ErrorContext);
+				DuplicateParameterErrors.AddUnique({ Expression, ErrorMessage.ToString() });
 			}
 		}
 
@@ -405,9 +531,25 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 			}
 		}
 
+		if (UMaterialExpressionExternalCodeBase* ExternalCodeExpression = Cast<UMaterialExpressionExternalCodeBase>(Expression))
+		{
+			ReferencedExternalCodeExpressionClasses.AddUnique(Expression->GetClass());
+		}
+
 		if (UMaterialExpressionCollectionParameter* ExpressionCollectionParameter = Cast<UMaterialExpressionCollectionParameter>(Expression))
 		{
 			UMaterialParameterCollection* Collection = ExpressionCollectionParameter->Collection;
+			if (Collection)
+			{
+				FMaterialParameterCollectionInfo NewInfo;
+				NewInfo.ParameterCollection = Collection;
+				NewInfo.StateId = Collection->StateId;
+				ParameterCollectionInfos.AddUnique(NewInfo);
+			}
+		}
+		else if (UMaterialExpressionCollectionTransform* ExpressionCollectionTransform = Cast<UMaterialExpressionCollectionTransform>(Expression))
+		{
+			UMaterialParameterCollection* Collection = ExpressionCollectionTransform->Collection;
 			if (Collection)
 			{
 				FMaterialParameterCollectionInfo NewInfo;
@@ -458,6 +600,10 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 		{
 			bHasFirstPersonOutput = true;
 		}
+		else if (Expression->IsA(UMaterialExpressionMaterialCache::StaticClass()))
+		{
+			bHasMaterialCacheOutput = true;
+		}
 		else if (Expression->IsA(UMaterialExpressionSceneColor::StaticClass()))
 		{
 			bHasSceneColor = true;
@@ -481,6 +627,14 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 		else if (Expression->IsA(UMaterialExpressionMeshPaintTextureObject::StaticClass()))
 		{
 			bHasMeshPaintTexture = true;
+		}
+		else if (Expression->IsA(UMaterialExpressionWorldPosition::StaticClass()))
+		{
+			bHasWorldPosition = true;
+		}
+		else if (Expression->IsA(UMaterialExpressionActorPositionWS::StaticClass()))
+		{
+			bHasWorldPosition = true;
 		}
 		else if (UMaterialExpressionMaterialAttributeLayers* LayersExpression = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
 		{
@@ -521,6 +675,10 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 				if (AttributeInput.Expression)
 				{
 					SetPropertyConnected(MaterialProperty);
+					if (Guid == FirstPersonInterpolationAlphaGuid)
+					{
+						bHasFirstPersonOutput = true;
+					}
 				}
 			}
 		}
@@ -563,6 +721,18 @@ void FMaterialCachedExpressionData::UpdateForExpressions(const FMaterialCachedEx
 			SetMatAttributeConditionally(EMaterialProperty::MP_Displacement, MakeMatAttributes->Displacement.IsConnected());
 		}
 	}
+
+	if (bHasMaterialCacheOutput)
+	{
+		for (UMaterialExpression* MaterialExpression : Expressions)
+		{
+			if (MaterialExpression && MaterialCacheIsExpressionNonUVDerived(MaterialExpression))
+			{
+				bMaterialCacheHasNonUVDerivedExpression = true;
+				break;
+			}
+		}
+	}
 }
 
 void FMaterialCachedExpressionData::AnalyzeMaterial(UMaterial& Material)
@@ -582,78 +752,6 @@ void FMaterialCachedExpressionData::AnalyzeMaterial(UMaterial& Material)
 		
 	FMaterialCachedExpressionContext Context;
 	UpdateForExpressions(Context, Material.GetExpressions(), EMaterialParameterAssociation::GlobalParameter, -1);
-}
-
-
-namespace Private
-{
-void PrepareHLSLTree(UE::HLSLTree::FEmitContext& EmitContext,
-	const FMaterialCachedHLSLTree& CachedTree,
-	FMaterialCachedExpressionData& CachedData,
-	EShaderFrequency ShaderFrequency)
-{
-	using namespace UE::HLSLTree;
-	using namespace UE::Shader;
-
-	EmitContext.ShaderFrequency = ShaderFrequency;
-	EmitContext.bUseAnalyticDerivatives = true; // We want to consider expressions used for analytic derivatives
-	EmitContext.bMarkLiveValues = false;
-	FEmitScope* EmitResultScope = EmitContext.PrepareScope(CachedTree.GetResultScope());
-
-	FRequestedType RequestedAttributesType(CachedTree.GetMaterialAttributesType(), false);
-	CachedTree.SetRequestedFields(EmitContext, RequestedAttributesType);
-
-	const FPreparedType& ResultType = EmitContext.PrepareExpression(CachedTree.GetResultExpression(), *EmitResultScope, RequestedAttributesType);
-	if (!ResultType.IsVoid())
-	{
-		EmitContext.bMarkLiveValues = true;
-		EmitContext.PrepareExpression(CachedTree.GetResultExpression(), *EmitResultScope, RequestedAttributesType);
-
-		const TArray<FGuid>& OrderedVisibleAttributes = FMaterialAttributeDefinitionMap::GetOrderedVisibleAttributeList();
-		for (const FGuid& AttributeID : OrderedVisibleAttributes)
-		{
-			if (FMaterialAttributeDefinitionMap::GetShaderFrequency(AttributeID) == ShaderFrequency)
-			{
-				const EMaterialProperty Property = FMaterialAttributeDefinitionMap::GetProperty(AttributeID);
-				if (Property != MP_CustomOutput && CachedTree.IsAttributeUsed(EmitContext, *EmitResultScope, ResultType, Property))
-				{
-					CachedData.SetPropertyConnected(Property);
-				}
-			}
-		}
-	}
-}
-
-}
-
-void FMaterialCachedExpressionData::UpdateForCachedHLSLTree(const FMaterialCachedHLSLTree& CachedTree, const FStaticParameterSet* StaticParameters, const UMaterialInterface* TargetMaterial)
-{
-	using namespace UE::HLSLTree;
-
-	// We ignore errors here, errors will be captured when we actually emit HLSL from the tree
-	FNullErrorHandler NullErrorHandler;
-
-	FMemStackBase Allocator;
-	FEmitContext EmitContext(Allocator, FTargetParameters(), NullErrorHandler, CachedTree.GetTypeRegistry());
-	EmitContext.MaterialInterface = TargetMaterial;
-
-	Material::FEmitData& EmitMaterialData = EmitContext.AcquireData<Material::FEmitData>();
-	EmitMaterialData.CachedExpressionData = this;
-	EmitMaterialData.StaticParameters = StaticParameters;
-
-	::Private::PrepareHLSLTree(EmitContext, CachedTree, *this, SF_Pixel);
-	::Private::PrepareHLSLTree(EmitContext, CachedTree, *this, SF_Vertex);
-
-	for (const UMaterialExpressionCustomOutput* CustomOutput : CachedTree.GetMaterialCustomOutputs())
-	{
-		if (const UMaterialExpressionLandscapeGrassOutput* ExpressionGrassOutput = Cast<UMaterialExpressionLandscapeGrassOutput>(CustomOutput))
-		{
-			for (const FGrassInput& GrassInput : ExpressionGrassOutput->GrassTypes)
-			{
-				GrassTypes.AddUnique(GrassInput.GrassType);
-			}
-		}
-	}
 }
 
 void FMaterialCachedExpressionData::Validate(const UMaterialInterface& Material)
@@ -944,4 +1042,4 @@ void FMaterialCachedExpressionData::GetAllGlobalParameterInfoOfType(EMaterialPar
 	}
 }
 
-
+#undef LOCTEXT_NAMESPACE

@@ -536,6 +536,8 @@ JupiterPush(const FDirectoryManifest& Manifest, const FRemoteDesc& RemoteDesc, c
 			return FError{.Code = -1};
 		}
 
+		std::unique_ptr<FAsyncReader> AsyncReader = File.CreateAsyncReader();
+
 		for (const FGenericBlock& Block : FileManifest.MacroBlocks)
 		{
 			if (bGotError)
@@ -580,7 +582,7 @@ JupiterPush(const FDirectoryManifest& Manifest, const FRemoteDesc& RemoteDesc, c
 						}
 
 						// TODO: pipeline PUT commands
-						UNSYNC_ASSERT(Block.HashStrong.Type == EHashType::Blake3_160);
+						UNSYNC_ASSERT(Block.HashStrong.Type == MACRO_BLOCK_HASH_TYPE);
 						if (jupiter_put_raw_blob(*Connection,
 												 RemoteDesc.StorageNamespace,
 												 RemoteDesc.HttpHeaders,
@@ -610,7 +612,7 @@ JupiterPush(const FDirectoryManifest& Manifest, const FRemoteDesc& RemoteDesc, c
 					UploadTasks.run(Task);
 				};
 
-			File.ReadAsync(Block.Offset, Block.Size, 0, ReadCallback);
+			AsyncReader->EnqueueRead(Block.Offset, Block.Size, 0, ReadCallback);
 
 			if (TimePointNow() > NextProgressLogTime && ProcessedBytes > 0)
 			{
@@ -623,7 +625,7 @@ JupiterPush(const FDirectoryManifest& Manifest, const FRemoteDesc& RemoteDesc, c
 			}
 		}
 
-		File.FlushAll();
+		AsyncReader->Flush();
 
 		UploadTasks.wait();
 	}
@@ -978,7 +980,7 @@ FJupiterProtocolImpl::Download(const TArrayView<FNeedBlock> NeedBlocks, const FB
 														 MacroBlockRequest.Offset + MacroBlockRequest.Size - 1,
 														 ToStringView(HttpHeaders));
 
-				UNSYNC_ASSERT(MacroBlockRequest.Hash.Type == EHashType::Blake3_160);
+				UNSYNC_ASSERT(MacroBlockRequest.Hash.Type == MACRO_BLOCK_HASH_TYPE);
 				bool bRequestAdded = JupiterGetRawBlobBegin(Connection,
 															RemoteDesc.StorageNamespace,
 															ToStringView(RequestHeaders),

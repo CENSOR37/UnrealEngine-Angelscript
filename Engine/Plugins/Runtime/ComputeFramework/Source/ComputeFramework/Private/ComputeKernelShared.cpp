@@ -74,11 +74,18 @@ void FComputeKernelResource::CancelCompilation()
 {
 	if (IsInGameThread())
 	{
+		TArray<int32> ShaderMapIdsToFinish;
+		GetShaderMapIDsWithUnfinishedCompilation(ShaderMapIdsToFinish);
+		GComputeKernelShaderCompilationManager.CancelCompilation(*GetFriendlyName(), ShaderMapIdsToFinish);
+
 		FComputeKernelShaderMap::RemovePending(this);
 		OutstandingCompileShaderMapIds.Empty();
 
-		FString Message = FString::Printf(TEXT("%s: Compilation cancelled."), *GetFriendlyName());
-		NotifyCompilationFinished(Message);
+		if (!ShaderMapIdsToFinish.IsEmpty())
+		{
+			FString Message = FString::Printf(TEXT("%s: Compilation cancelled."), *GetFriendlyName());
+			NotifyCompilationFinished(Message);
+		}
 	}
 }
 #endif // WITH_EDITOR

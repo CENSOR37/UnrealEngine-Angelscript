@@ -8,8 +8,8 @@
 #include "VerseVM/VVMArray.h"
 #include "VerseVM/VVMArrayBase.h"
 #include "VerseVM/VVMInt.h"
-#include "VerseVM/VVMMarkStackVisitor.h"
 #include "VerseVM/VVMMutableArray.h"
+#include "VerseVM/VVMStructuredArchiveVisitor.h"
 #include "VerseVM/VVMTransaction.h"
 
 namespace Verse
@@ -48,8 +48,9 @@ inline VValue VArrayBase::GetValue(uint32 Index)
 			return VValue::Char(GetData<UTF8CHAR>()[Index]);
 		case EArrayType::Char32:
 			return VValue::Char32(GetData<UTF32CHAR>()[Index]);
+		case EArrayType::None:
 		default:
-			V_DIE("Unhandled EArrayType encountered!");
+			V_DIE("Unhandled EArrayType (%u) encountered!", static_cast<uint32>(GetArrayType()));
 	}
 }
 
@@ -66,8 +67,9 @@ inline const VValue VArrayBase::GetValue(uint32 Index) const
 			return VValue::Char(GetData<UTF8CHAR>()[Index]);
 		case EArrayType::Char32:
 			return VValue::Char32(GetData<UTF32CHAR>()[Index]);
+		case EArrayType::None:
 		default:
-			V_DIE("Unhandled EArrayType encountered!");
+			V_DIE("Unhandled EArrayType (%u) encountered!", static_cast<uint32>(GetArrayType()));
 	}
 }
 
@@ -117,14 +119,15 @@ inline void VArrayBase::SetValueImpl(FAllocationContext Context, uint32 Index, V
 				case EArrayType::Char32:
 					SetChar32(Index, Value.AsChar32());
 					break;
+				case EArrayType::VValue:
+				case EArrayType::None:
 				default:
-					V_DIE("Unhandled EArrayType encountered!");
+					V_DIE("Unhandled EArrayType (%u) encountered!", static_cast<uint32>(GetArrayType()));
 			}
 		};
 
 		if constexpr (bTransactional)
 		{
-			Context.CurrentTransaction()->AddAuxRoot(Context, Buffer.Get());
 			(void)AutoRTFM::Close(DoSet);
 		}
 		else
@@ -144,123 +147,12 @@ inline void VArrayBase::SetValueTransactionally(FAllocationContext Context, uint
 	SetValueImpl<true>(Context, Index, Value);
 }
 
-template <typename T>
-void VArrayBase::Serialize(T*& This, FAllocationContext Context, FAbstractVisitor& Visitor)
+template <typename TArray>
+void VArrayBase::SerializeLayoutImpl(FAllocationContext Context, TArray*& This, FStructuredArchiveVisitor& Visitor)
 {
 	if (Visitor.IsLoading())
 	{
-		std::underlying_type_t<EArrayType> ScratchArrayType;
-		Visitor.Visit(ScratchArrayType, TEXT("ArrayType"));
-		EArrayType ArrayType = static_cast<EArrayType>(ScratchArrayType);
-
-		uint64 ScratchNumValues = 0;
-		if (ArrayType != EArrayType::VValue)
-		{
-			Visitor.Visit(ScratchNumValues, TEXT("NumValues"));
-			This = &T::New(Context, (uint32)ScratchNumValues, ArrayType);
-			Visitor.VisitBulkData(This->GetData(), This->ByteLength(), TEXT("Values"));
-		}
-		else
-		{
-			Visitor.BeginArray(TEXT("Values"), ScratchNumValues);
-			This = &T::New(Context, (uint32)ScratchNumValues, ArrayType);
-			Visitor.Visit(This->template GetData<TWriteBarrier<VValue>>(), This->template GetData<TWriteBarrier<VValue>>() + ScratchNumValues);
-			Visitor.EndArray();
-		}
-	}
-	else
-	{
-		EArrayType ArrayType = This->GetArrayType();
-		EArrayType SerializedArrayType = ArrayType;
-		if (!This->Num())
-		{
-			SerializedArrayType = EArrayType::None;
-		}
-
-		std::underlying_type_t<EArrayType> ScratchArrayType = static_cast<std::underlying_type_t<EArrayType>>(SerializedArrayType);
-		Visitor.Visit(ScratchArrayType, TEXT("ArrayType"));
-
-		uint64 ScratchNumValues = This->Num();
-		if (ArrayType != EArrayType::VValue)
-		{
-			Visitor.Visit(ScratchNumValues, TEXT("NumValues"));
-			Visitor.VisitBulkData(This->GetData(), This->ByteLength(), TEXT("Values"));
-		}
-		else
-		{
-			Visitor.BeginArray(TEXT("Values"), ScratchNumValues);
-			Visitor.Visit(This->template GetData<TWriteBarrier<VValue>>(), This->template GetData<TWriteBarrier<VValue>>() + ScratchNumValues);
-			Visitor.EndArray();
-		}
-	}
-}
-
-template <typename TVisitor>
-inline void VArrayBase::VisitReferencesImpl(TVisitor& Visitor)
-{
-	VBuffer ThisBuffer = Buffer.Get();
-	Visitor.VisitAux(ThisBuffer.GetPtr(), TEXT("ValuesBuffer")); // Visit the buffer we allocated for the array as Aux memory
-
-	if constexpr (TVisitor::bIsAbstractVisitor)
-	{
-		uint64 ScratchNumValues = ThisBuffer.Num();
-		switch (ThisBuffer.GetArrayType())
-		{
-			case EArrayType::None:
-			{
-				// Empty-Untyped VMutableArray
-				Visitor.BeginArray(TEXT("Values"), ScratchNumValues);
-				Visitor.EndArray();
-				break;
-			}
-			case EArrayType::VValue:
-			{
-				Visitor.BeginArray(TEXT("Values"), ScratchNumValues);
-				Visitor.Visit(ThisBuffer.GetData<TWriteBarrier<VValue>>(), ThisBuffer.GetData<TWriteBarrier<VValue>>() + ThisBuffer.Num());
-				Visitor.EndArray();
-				break;
-			}
-			case EArrayType::Int32:
-			{
-				Visitor.BeginArray(TEXT("Values"), ScratchNumValues);
-				Visitor.Visit(ThisBuffer.GetData<int32>(), ThisBuffer.GetData<int32>() + ThisBuffer.Num());
-				Visitor.EndArray();
-				break;
-			}
-			case EArrayType::Char8:
-			{
-				Visitor.BeginString(TEXT("Values"), ScratchNumValues);
-				Visitor.Visit(ThisBuffer.GetData<uint8>(), ThisBuffer.GetData<uint8>() + ThisBuffer.Num());
-				Visitor.EndString();
-				break;
-			}
-			case EArrayType::Char32:
-			{
-				Visitor.BeginString(TEXT("Values"), ScratchNumValues);
-				Visitor.Visit(ThisBuffer.GetData<uint32>(), ThisBuffer.GetData<uint32>() + ThisBuffer.Num());
-				Visitor.EndString();
-				break;
-			}
-			default:
-				V_DIE("Unhandled EArrayType encountered!");
-		}
-	}
-	else if (ThisBuffer.GetArrayType() == EArrayType::VValue) // Check if we contain elements requiring marking
-	{
-		// This can race with the mutator while the mutator is growing the array.
-		// The reason we don't read garbage VValues is that the mutator will fence
-		// between storing the new Value and incrementing Num. So the GC is guaranteed
-		// to see the new VValue before it sees the new Num. Therefore, the array the
-		// GC sees here is guaranteed to have non-garbage VValues from 0..Num.
-		//
-		// It's also OK if the GC misses VValues that the mutator adds because the
-		// mutator will barrier those new VValues.
-		//
-		// TODO: In the future we need to support concurrently shrinking arrays.
-		// This will happen in the future for two reasons:
-		// - STM rollback.
-		// - We'll eventually add Verse stdlib APIs that allow elements to be removed from arrays.
-		Visitor.Visit(ThisBuffer.GetData<TWriteBarrier<VValue>>(), ThisBuffer.GetData<TWriteBarrier<VValue>>() + ThisBuffer.Num());
+		This = &TArray::New(Context);
 	}
 }
 

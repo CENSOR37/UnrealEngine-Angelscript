@@ -1449,7 +1449,7 @@ TSharedPtr<SDockTab> FTabManager::InvokeTab_Internal(const FTabId& TabId, bool b
 
 	if (StackToSpawnIn.IsValid())
 	{
-		const TSharedPtr<SDockTab> NewTab = SpawnTab(TabId, TSharedPtr<SWindow>());
+		const TSharedPtr<SDockTab> NewTab = SpawnTab(TabId, GetPrivateApi().GetParentWindow());
 
 		if (NewTab.IsValid())
 		{
@@ -1506,16 +1506,26 @@ TSharedPtr<SDockingTabStack> FTabManager::AttemptToOpenTab( const FTabId& Closed
 	if ( CollapsedAreaWithMatchingTabIndex != INDEX_NONE )
 	{
 		TSharedRef<FTabManager::FArea> CollapsedAreaWithMatchingTab = CollapsedDockAreas[CollapsedAreaWithMatchingTabIndex];
-		
-		TSharedPtr<SDockingArea> RestoredArea = RestoreArea(CollapsedDockAreas[CollapsedAreaWithMatchingTabIndex],
-			GetPrivateApi().GetParentWindow(), false, EOutputCanBeNullptr::Never, bForceOpenWindowIfNeeded);
-		check(RestoredArea.IsValid());
-		// We have just un-collapsed this dock area.
-		// Don't rely on the collapsed tab index: RestoreArea() can end up kicking the task graph which could do other tab work and modify the CollapsedDockAreas array.
-		CollapsedDockAreas.Remove(CollapsedAreaWithMatchingTab);
-		if (RestoredArea.IsValid())
+
+		// If this is not the global tab manager and the tab is a NomadTab in a floating window, then remove it from the collapsed area.
+		if (FGlobalTabmanager::Get() != SharedThis(this) &&
+			NomadTabSpawner->Contains(ClosedTabId.TabType) &&
+			CollapsedAreaWithMatchingTab->WindowPlacement != FTabManager::FArea::EWindowPlacement::Placement_NoWindow)
 		{
-			StackWithClosedTab = FindTabInLiveArea(TabMatcher, StaticCastSharedRef<SDockingArea>(RestoredArea->AsShared()));
+			RemoveTabFromCollapsedAreas(TabMatcher);
+		}
+		else
+		{
+			TSharedPtr<SDockingArea> RestoredArea = RestoreArea(CollapsedDockAreas[CollapsedAreaWithMatchingTabIndex],
+				GetPrivateApi().GetParentWindow(), false, EOutputCanBeNullptr::Never, bForceOpenWindowIfNeeded);
+			check(RestoredArea.IsValid());
+			// We have just un-collapsed this dock area.
+			// Don't rely on the collapsed tab index: RestoreArea() can end up kicking the task graph which could do other tab work and modify the CollapsedDockAreas array.
+			CollapsedDockAreas.Remove(CollapsedAreaWithMatchingTab);
+			if (RestoredArea.IsValid())
+			{
+				StackWithClosedTab = FindTabInLiveArea(TabMatcher, StaticCastSharedRef<SDockingArea>(RestoredArea->AsShared()));
+			}
 		}
 	}
 
@@ -1786,6 +1796,18 @@ TSharedPtr<SDockingNode> FTabManager::RestoreArea_Helper(const TSharedRef<FLayou
 			// Set a default title; restoring the splitter content may override this if it activates a tab
 			NewWindow->SetTitle(FGlobalTabmanager::Get()->GetApplicationTitle());
 
+			// We need to add the new window now before we recursively restore any content.
+			// The reason for this is that NewWindow may become the ParentWindow for another window as we restore content.
+			// We destroy the new window as we unwind if it ends up being extraneous
+			if (bIsChildWindow)
+			{
+				FSlateApplication::Get().AddWindowAsNativeChild(NewWindow, ParentWindow.ToSharedRef());
+			}
+			else
+			{
+				FSlateApplication::Get().AddWindow(NewWindow);
+			}
+
 			TArray<TSharedRef<SDockingNode>> DockingNodes;
 			if (CanRestoreSplitterContent(DockingNodes, NodeAsArea.ToSharedRef(), NewWindow, OutSidebarTabs, OutputCanBeNullptr))
 			{
@@ -1803,18 +1825,19 @@ TSharedPtr<SDockingNode> FTabManager::RestoreArea_Helper(const TSharedRef<FLayou
 
 				if (bIsChildWindow)
 				{
-					// Recursively check to see how many actually spawned tabs there are in this dock area. If there are none we will not spawn a useless window
+					// Recursively check to see how many actually spawned tabs there are in this dock area.					
 					const int32 TotalNumTabs = NewDockAreaWidget->GetNumTabs();
 
-					if (TotalNumTabs > 0 || bForceOpenWindowIfNeeded)
+					// If there are none and we aren't requested to force open the window, then destroy the window.
+					if (TotalNumTabs == 0 && !bForceOpenWindowIfNeeded)
 					{
-						FSlateApplication::Get().AddWindowAsNativeChild(NewWindow, ParentWindow.ToSharedRef());
+						NewWindow->RequestDestroyWindow();
 					}
 				}
-				else
-				{
-					FSlateApplication::Get().AddWindow(NewWindow);
-				}
+			}
+			else
+			{
+				NewWindow->RequestDestroyWindow();
 			}
 		}
 		else
@@ -2066,7 +2089,12 @@ TSharedPtr<SDockTab> FTabManager::SpawnTab(const FTabId& TabId, const TSharedPtr
 				PendingMainNonClosableTab = nullptr;
 				MainNonCloseableTabID = TabId;
 			}
-			
+
+			if (FGlobalTabmanager::Get()->GetShouldUseMiddleEllipsisForDockTabLabel())
+			{
+				NewTabWidget->SetTabLabelOverflowPolicy(ETextOverflowPolicy::MiddleEllipsis);
+			}
+
 			NewTabWidget->SetLayoutIdentifier(TabId);
 			NewTabWidget->ProvideDefaultLabel(Spawner->GetDisplayName().IsEmpty() ? FText::FromName(Spawner->TabType) : Spawner->GetDisplayName());
 			NewTabWidget->ProvideDefaultIcon(Spawner->GetIcon().GetIcon());
@@ -2382,11 +2410,13 @@ void FTabManager::OnTabRelocated( const TSharedRef<SDockTab>& RelocatedTab, cons
 void FTabManager::OnTabOpening( const TSharedRef<SDockTab>& TabBeingOpened )
 {
 	UpdateStats();
+
+	RequestSavePersistentLayout();
 }
 
 void FTabManager::OnTabClosing( const TSharedRef<SDockTab>& TabBeingClosed )
 {
-
+	RequestSavePersistentLayout();
 }
 
 void FTabManager::OnTabManagerClosing()
@@ -2575,6 +2605,16 @@ const TSharedRef<FGlobalTabmanager>& FGlobalTabmanager::Get()
 	//        All those modules are unloaded first, so unbinding the delegates will cause a problem.
 	static const TSharedRef<FGlobalTabmanager>* NeverDestroyGlobalTabManager = new TSharedRef<FGlobalTabmanager>( Instance );
 	return Instance;
+}
+
+bool FGlobalTabmanager::GetShouldUseMiddleEllipsisForDockTabLabel() const
+{
+	return bShouldUseMiddleEllipsisForDockTabLabel;
+}
+
+void FGlobalTabmanager::SetShouldUseMiddleEllipsisForDockTabLabel(const bool bInShouldUseMiddleEllipsis)
+{
+	bShouldUseMiddleEllipsisForDockTabLabel = bInShouldUseMiddleEllipsis;
 }
 
 FDelegateHandle FGlobalTabmanager::OnActiveTabChanged_Subscribe( const FOnActiveTabChanged::FDelegate& InDelegate )
@@ -2889,6 +2929,8 @@ void FGlobalTabmanager::OnTabRelocated( const TSharedRef<SDockTab>& RelocatedTab
 
 void FGlobalTabmanager::OnTabClosing( const TSharedRef<SDockTab>& TabBeingClosed )
 {
+	FTabManager::OnTabClosing(TabBeingClosed);
+
 	// Is this a major tab that contained a Sub TabManager?
 	// If so, need to properly close the sub tab manager
 	const int32 TabManagerBeingClosedIndex = SubTabManagers.IndexOfByPredicate(FindByTab(TabBeingClosed));
@@ -2958,6 +3000,16 @@ void FGlobalTabmanager::FinishRestore()
 			Manager->UpdateMainMenu(nullptr, false);
 		}
 	}
+}
+
+void FGlobalTabmanager::SetCanSavePersistentLayouts(bool bInCanSavePersistentLayouts)
+{
+	bCanSavePersistentLayouts = bInCanSavePersistentLayouts;
+}
+
+bool FGlobalTabmanager::CanSavePersistentLayouts() const
+{
+	return bCanSavePersistentLayouts;
 }
 
 void FGlobalTabmanager::SetProxyTabManager(TSharedPtr<FProxyTabmanager> InProxyTabManager)

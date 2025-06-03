@@ -5,9 +5,11 @@
 #include "Backends/StructDeserializerBackendUtilities.h"
 #include "StructSerializationUtilities.h"
 #include "UObject/Class.h"
+#include "UObject/AnsiStrProperty.h"
 #include "UObject/EnumProperty.h"
 #include "UObject/TextProperty.h"
 #include "UObject/UnrealType.h"
+#include "UObject/Utf8StrProperty.h"
 
 
 FCborStructDeserializerBackend::FCborStructDeserializerBackend(FArchive& Archive, ECborEndianness CborDataEndianness, bool bInIsLWCCompatibilityMode)
@@ -165,15 +167,24 @@ bool FCborStructDeserializerBackend::ReadProperty(FProperty* Property, FProperty
 			return StructDeserializerBackendUtilities::SetPropertyValue(Int64Property, Outer, Data, ArrayIndex, (int64)LastContext.AsInt());
 		}
 
-		UE_LOG(LogSerialization, Verbose, TEXT("Integer field %s with value '%d' is not supported in FProperty type %s (%s)"), *Property->GetFName().ToString(), LastContext.AsUInt(), *Property->GetClass()->GetName(), *GetDebugString());
+		UE_LOG(LogSerialization, Verbose, TEXT("Integer field %s with value '%" UINT64_FMT "' is not supported in FProperty type %s (%s)"), *Property->GetFName().ToString(), LastContext.AsUInt(), *Property->GetClass()->GetName(), *GetDebugString());
 
 		return false;
 	}
-	break;
 
 	// Strings, Names, Enumerations & Object/Class reference
 	case ECborCode::TextString:
 	{
+		if (FAnsiStrProperty* AnsiStrProperty = CastField<FAnsiStrProperty>(Property))
+		{
+			return StructDeserializerBackendUtilities::SetPropertyValue(AnsiStrProperty, Outer, Data, ArrayIndex, LastContext.AsAnsiString());
+		}
+
+		if (FUtf8StrProperty* Utf8StrProperty = CastField<FUtf8StrProperty>(Property))
+		{
+			return StructDeserializerBackendUtilities::SetPropertyValue(Utf8StrProperty, Outer, Data, ArrayIndex, LastContext.AsUtf8String());
+		}
+
 		FString StringValue = LastContext.AsString();
 
 		if (FStrProperty* StrProperty = CastField<FStrProperty>(Property))
@@ -258,7 +269,6 @@ bool FCborStructDeserializerBackend::ReadProperty(FProperty* Property, FProperty
 
 		return false;
 	}
-	break;
 
 	// Stream of bytes: Used for TArray<uint8>/TArray<int8>
 	case ECborCode::ByteString:
@@ -282,7 +292,6 @@ bool FCborStructDeserializerBackend::ReadProperty(FProperty* Property, FProperty
 		UE_LOG(LogSerialization, Verbose, TEXT("Error while deserializing field %s. Unexpected UProperty type %s. Expected a UByteProperty/UInt8Property to deserialize a TArray<uint8>/TArray<int8>"), *Property->GetFName().ToString(), *Property->GetClass()->GetName());
 		return false;
 	}
-	break;
 
 	// Prim
 	case ECborCode::Prim:

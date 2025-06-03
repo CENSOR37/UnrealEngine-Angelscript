@@ -7,7 +7,6 @@
 #include "Param/ParamType.h"
 #include "IAnimNextRigVMGraphInterface.h"
 #include "RigVMModel/Nodes/RigVMFunctionReferenceNode.h"
-#include "Graph/AnimNextAnimationGraph.h"
 #include "Module/AnimNextModule.h"
 #include "DataInterface/AnimNextDataInterface.h"
 
@@ -23,9 +22,14 @@ struct FAnimNextRigVMAssetOutlinerData : public FWorkspaceOutlinerItemData
 	GENERATED_BODY()
 
 	FAnimNextRigVMAssetOutlinerData() = default;
+	
+	UAnimNextRigVMAsset* GetAsset() const
+	{
+		return SoftAssetPtr.LoadSynchronous();
+	}
 
 	UPROPERTY(VisibleAnywhere, Category=AnimNext)
-	TObjectPtr<UAnimNextRigVMAsset> Asset;
+	TSoftObjectPtr<UAnimNextRigVMAsset> SoftAssetPtr;
 };
 
 USTRUCT()
@@ -37,20 +41,7 @@ struct FAnimNextModuleOutlinerData : public FAnimNextRigVMAssetOutlinerData
 
 	UAnimNextModule* GetModule() const
 	{
-		return Cast<UAnimNextModule>(Asset);
-	}
-};
-
-USTRUCT()
-struct FAnimNextAnimationGraphOutlinerData : public FAnimNextRigVMAssetOutlinerData
-{
-	GENERATED_BODY()
-
-	FAnimNextAnimationGraphOutlinerData() = default;
-
-	UAnimNextAnimationGraph* GetAnimationGraph() const
-	{
-		return Cast<UAnimNextAnimationGraph>(Asset);
+		return Cast<UAnimNextModule>(GetAsset());
 	}
 };
 
@@ -61,9 +52,9 @@ struct FAnimNextDataInterfaceOutlinerData : public FAnimNextRigVMAssetOutlinerDa
 
 	FAnimNextDataInterfaceOutlinerData() = default;
 
-	UAnimNextDataInterface* GetDataInteface() const
+	UAnimNextDataInterface* GetDataInterface() const
 	{
-		return Cast<UAnimNextDataInterface>(Asset);
+		return Cast<UAnimNextDataInterface>(GetAsset());
 	}
 };
 
@@ -74,9 +65,14 @@ struct FAnimNextAssetEntryOutlinerData : public FWorkspaceOutlinerItemData
 	GENERATED_BODY()
 	
 	FAnimNextAssetEntryOutlinerData() = default;
+	
+	UAnimNextRigVMAssetEntry* GetEntry() const
+	{
+		return SoftEntryPtr.LoadSynchronous();
+	}
 
 	UPROPERTY(VisibleAnywhere, Category=AnimNext)
-	TObjectPtr<UAnimNextRigVMAssetEntry> Entry;
+	TSoftObjectPtr<UAnimNextRigVMAssetEntry> SoftEntryPtr;
 };
 
 USTRUCT()
@@ -98,7 +94,7 @@ struct FAnimNextCollapseGraphsOutlinerDataBase : public FWorkspaceOutlinerItemDa
 	FAnimNextCollapseGraphsOutlinerDataBase() = default;
 
 	UPROPERTY(VisibleAnywhere, Category=AnimNext)
-	TWeakObjectPtr<URigVMEdGraph> EditorObject;
+	TSoftObjectPtr<URigVMEdGraph> SoftEditorObject;
 };
 
 USTRUCT()
@@ -117,7 +113,7 @@ struct FAnimNextGraphFunctionOutlinerData : public FAnimNextCollapseGraphsOutlin
 	FAnimNextGraphFunctionOutlinerData() = default;
 
 	UPROPERTY(VisibleAnywhere, Category=AnimNext)
-	TWeakObjectPtr<URigVMEdGraphNode> EdGraphNode;
+	TSoftObjectPtr<URigVMEdGraphNode> SoftEdGraphNode;
 };
 
 USTRUCT()
@@ -126,15 +122,31 @@ struct FAnimNextGraphOutlinerData : public FAnimNextAssetEntryOutlinerData
 	GENERATED_BODY()
 	
 	FAnimNextGraphOutlinerData() = default;
+	
+	IAnimNextRigVMGraphInterface* GetGraphInterface() const
+	{
+		if (UAnimNextRigVMAssetEntry* Entry = GetEntry())
+		{
+			if (IAnimNextRigVMGraphInterface* GraphInterface = CastChecked<IAnimNextRigVMGraphInterface>(Entry))
+			{
+				return GraphInterface;
+			}
+		}
 
-	UPROPERTY(VisibleAnywhere, Category=AnimNext)
-	TScriptInterface<IAnimNextRigVMGraphInterface> GraphInterface;
+		return nullptr;
+	}
 };
 
-UCLASS()
+UCLASS(MinimalAPI)
 class UAnimNextAssetWorkspaceAssetUserData : public UAssetUserData
 {
+public:
+	virtual bool IsEditorOnly() const override { return true; }
+
+private:
 	GENERATED_BODY()
 
 	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+
+	mutable FWorkspaceOutlinerItemExports CachedExports;
 };

@@ -1,10 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "StorageServerIoDispatcherBackend.h"
-#include "Misc/QueuedThreadPool.h"
 #include "StorageServerConnection.h"
+#include "Misc/QueuedThreadPool.h"
 #include "Misc/ScopeLock.h"
+#include "Misc/CommandLine.h"
 #include "HAL/RunnableThread.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
 
 #if !UE_BUILD_SHIPPING
 
@@ -27,7 +29,6 @@ FStorageServerIoDispatcherBackend::FStorageServerIoDispatcherBackend(FStorageSer
 	, NewRequestEvent(FPlatformProcess::GetSynchEventFromPool(false))
 	, BatchCompletedEvent(FPlatformProcess::GetSynchEventFromPool(false))
 {
-
 }
 
 FStorageServerIoDispatcherBackend::~FStorageServerIoDispatcherBackend()
@@ -60,7 +61,7 @@ void FStorageServerIoDispatcherBackend::Stop()
 
 uint32 FStorageServerIoDispatcherBackend::Run()
 {
-	LLM_SCOPE(ELLMTag::FileSystem);
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/StorageServer"));
 	const int32 BatchCount = GStorageServerIoDispatcherMaxActiveBatchCount;
 	for (int32 BatchIndex = 0; BatchIndex < BatchCount; ++BatchIndex)
 	{
@@ -147,6 +148,7 @@ bool FStorageServerIoDispatcherBackend::Resolve(FIoRequestImpl* Request)
 	}
 	else
 	{
+		TRACE_IOSTORE_BACKEND_REQUEST_STARTED(Request, this);
 		TRACE_CPUPROFILER_EVENT_SCOPE(StorageServerIoDispatcherReadChunk);
 		const TOptional<FIoBuffer> OptDestination = Request->Options.GetTargetVa() ? FIoBuffer(FIoBuffer::Wrap, Request->Options.GetTargetVa(), Request->Options.GetSize()) : TOptional<FIoBuffer>();
 		const bool bHardwareTargetBuffer = EnumHasAnyFlags(Request->Options.GetFlags(), EIoReadOptionsFlags::HardwareTargetBuffer);
@@ -154,10 +156,12 @@ bool FStorageServerIoDispatcherBackend::Resolve(FIoRequestImpl* Request)
 		if (Result.IsOk())
 		{
 			Request->SetResult(Result.ValueOrDie());
+			TRACE_IOSTORE_BACKEND_REQUEST_COMPLETED(Request, Result.ValueOrDie().GetSize());
 		}
 		else
 		{
 			Request->SetFailed();
+			TRACE_IOSTORE_BACKEND_REQUEST_FAILED(Request);
 		}
 		if (CompletedRequestsTail)
 		{
@@ -208,6 +212,11 @@ FIoRequestImpl* FStorageServerIoDispatcherBackend::GetCompletedIoRequests()
 	FIoRequestImpl* Result = CompletedRequestsHead;
 	CompletedRequestsHead = CompletedRequestsTail = nullptr;
 	return Result;
+}
+
+const TCHAR* FStorageServerIoDispatcherBackend::GetName() const
+{
+	return TEXT("StorageServer");
 }
 
 void FStorageServerIoDispatcherBackend::SubmitBatch(FBatch* Batch)
@@ -280,7 +289,7 @@ FStorageServerIoDispatcherBackend::FBatch::FBatch(FStorageServerIoDispatcherBack
 
 void FStorageServerIoDispatcherBackend::FBatch::DoThreadedWork()
 {
-	LLM_SCOPE(ELLMTag::FileSystem);
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/StorageServer"));
 	TRACE_CPUPROFILER_EVENT_SCOPE(StorageServerIoDispatcherProcessBatch);
 	FIoRequestImpl* Request = RequestsHead;
 #if 0
@@ -288,6 +297,7 @@ void FStorageServerIoDispatcherBackend::FBatch::DoThreadedWork()
 	FStorageServerChunkBatchRequest ChunkBatchRequest = Owner.Connection.NewChunkBatchRequest();
 	while (Request)
 	{
+		TRACE_IOSTORE_BACKEND_REQUEST_STARTED(Request, &Owner);
 		ChunkBatchRequest.AddChunk(Request->ChunkId, Request->Options.GetOffset(), Request->Options.GetSize());
 		RequestsArray.Add(Request);
 		Request = Request->NextRequest;
@@ -304,6 +314,7 @@ void FStorageServerIoDispatcherBackend::FBatch::DoThreadedWork()
 				if (RequestSize == uint64(-1))
 				{
 					Request->SetFailed();
+					TRACE_IOSTORE_BACKEND_REQUEST_FAILED(Request);
 					continue;
 				}
 				if (void* TargetVa = Request->Options.GetTargetVa())
@@ -317,6 +328,7 @@ void FStorageServerIoDispatcherBackend::FBatch::DoThreadedWork()
 				}
 				TRACE_CPUPROFILER_EVENT_SCOPE(SerializeResponse);
 				ChunkDataStream.Serialize(Request->IoBuffer.Data(), RequestSize);
+				TRACE_IOSTORE_BACKEND_REQUEST_COMPLETED(Request, RequestSize);
 			}
 		});
 	if (!bSuccess)
@@ -324,6 +336,7 @@ void FStorageServerIoDispatcherBackend::FBatch::DoThreadedWork()
 		for (FIoRequestImpl* FailedRequest : RequestsArray)
 		{
 			FailedRequest->SetFailed();
+			TRACE_IOSTORE_BACKEND_REQUEST_FAILED(FailedRequest);
 		}
 	}
 #else
@@ -331,6 +344,7 @@ void FStorageServerIoDispatcherBackend::FBatch::DoThreadedWork()
 	{
 		FIoRequestImpl* NextRequest = Request->NextRequest;
 
+		TRACE_IOSTORE_BACKEND_REQUEST_STARTED(Request, &Owner);
 		TRACE_CPUPROFILER_EVENT_SCOPE(StorageServerIoDispatcherReadChunk);
 		const TOptional<FIoBuffer> OptDestination = Request->Options.GetTargetVa() ? FIoBuffer(FIoBuffer::Wrap, Request->Options.GetTargetVa(), Request->Options.GetSize()) : TOptional<FIoBuffer>();
 		const bool bHardwareTargetBuffer = EnumHasAnyFlags(Request->Options.GetFlags(), EIoReadOptionsFlags::HardwareTargetBuffer);
@@ -338,10 +352,12 @@ void FStorageServerIoDispatcherBackend::FBatch::DoThreadedWork()
 		if (Result.IsOk())
 		{
 			Request->SetResult(Result.ValueOrDie());
+			TRACE_IOSTORE_BACKEND_REQUEST_COMPLETED(Request, Result.ValueOrDie().GetSize());
 		}
 		else
 		{
 			Request->SetFailed();
+			TRACE_IOSTORE_BACKEND_REQUEST_FAILED(Request);
 		}
 		Request = NextRequest;
 	}

@@ -22,9 +22,12 @@ FText URigVMFunctionReferenceNode::GetToolTipText() const
 	return ReferencedFunctionHeader.GetTooltip();
 }
 
-FName URigVMFunctionReferenceNode::GetDisplayNameForPin(const FString& InPinPath) const
+FName URigVMFunctionReferenceNode::GetDisplayNameForPin(const URigVMPin* InPin) const
 {
-	if(const FString* DisplayName = ReferencedFunctionHeader.Layout.FindDisplayName(InPinPath))
+	check(InPin);
+	
+	const FString PinPath = InPin->GetPinPath();
+	if(const FString* DisplayName = ReferencedFunctionHeader.Layout.FindDisplayName(PinPath))
 	{
 		if(!DisplayName->IsEmpty())
 		{
@@ -32,28 +35,28 @@ FName URigVMFunctionReferenceNode::GetDisplayNameForPin(const FString& InPinPath
 		}
 	}
 
-	if(const URigVMPin* Pin = FindPin(InPinPath))
+	if(InPin->IsRootPin())
 	{
-		if(Pin->IsRootPin())
+		const FRigVMGraphFunctionArgument* Argument = ReferencedFunctionHeader.Arguments.FindByPredicate([InPin](const FRigVMGraphFunctionArgument& Argument)
 		{
-			const FRigVMGraphFunctionArgument* Argument = ReferencedFunctionHeader.Arguments.FindByPredicate([Pin](const FRigVMGraphFunctionArgument& Argument)
-			{
-				return Argument.Name == Pin->GetFName();
-			});
+			return Argument.Name == InPin->GetFName();
+		});
 
-			if (Argument && !Argument->DisplayName.IsNone())
-			{
-				return Argument->DisplayName;
-			}
+		if (Argument && !Argument->DisplayName.IsNone())
+		{
+			return Argument->DisplayName;
 		}
 	}
 
-	if(const URigVMPin* ReferencedPin = FindReferencedPin(InPinPath))
+	if (IsReferencedNodeLoaded())
 	{
-		return ReferencedPin->GetDisplayName();
+		if(const URigVMPin* ReferencedPin = FindReferencedPin(InPin))
+		{
+			return ReferencedPin->GetDisplayName();
+		}
 	}
 
-	return Super::GetDisplayNameForPin(InPinPath);
+	return Super::GetDisplayNameForPin(InPin);
 }
 
 FString URigVMFunctionReferenceNode::GetCategoryForPin(const FString& InPinPath) const
@@ -66,9 +69,12 @@ FString URigVMFunctionReferenceNode::GetCategoryForPin(const FString& InPinPath)
 		}
 	}
 
-	if(const URigVMPin* ReferencedPin = FindReferencedPin(InPinPath))
+	if (IsReferencedNodeLoaded())
 	{
-		return ReferencedPin->GetCategory();
+		if(const URigVMPin* ReferencedPin = FindReferencedPin(InPinPath))
+		{
+			return ReferencedPin->GetCategory();
+		}
 	}
 
 	return Super::GetCategoryForPin(InPinPath);
@@ -81,9 +87,12 @@ int32 URigVMFunctionReferenceNode::GetIndexInCategoryForPin(const FString& InPin
 		return *Index;
 	}
 
-	if(const URigVMPin* ReferencedPin = FindReferencedPin(InPinPath))
+	if (IsReferencedNodeLoaded())
 	{
-		return ReferencedPin->GetIndexInCategory();
+		if(const URigVMPin* ReferencedPin = FindReferencedPin(InPinPath))
+		{
+			return ReferencedPin->GetIndexInCategory();
+		}
 	}
 
 	return INDEX_NONE;
@@ -301,9 +310,12 @@ FText URigVMFunctionReferenceNode::GetToolTipTextForPin(const URigVMPin* InPin) 
 		}
 	}
 
-	if(const URigVMPin* ReferencedPin = FindReferencedPin(InPin))
+	if (IsReferencedNodeLoaded())
 	{
-		return ReferencedPin->GetToolTipText();
+		if(const URigVMPin* ReferencedPin = FindReferencedPin(InPin))
+		{
+			return ReferencedPin->GetToolTipText();
+		}
 	}
 
 	return Super::GetToolTipTextForPin(InPin);
@@ -315,8 +327,12 @@ TArray<FString> URigVMFunctionReferenceNode::GetPinCategories() const
 	const FRigVMNodeLayout* Layout = &ReferencedFunctionHeader.Layout;
 	if(IsReferencedNodeLoaded())
 	{
-		ReferenceLayout = LoadReferencedNode()->GetNodeLayout();
-		Layout = &ReferenceLayout;
+		URigVMLibraryNode* ReferencedNode = LoadReferencedNode();
+		if (ensure(ReferencedNode))
+		{
+			ReferenceLayout = LoadReferencedNode()->GetNodeLayout();
+			Layout = &ReferenceLayout;
+		}
 	}
 	TArray<FString> TransientPinCategories;
 	for(const FRigVMPinCategory& Category : Layout->Categories)
@@ -329,8 +345,12 @@ TArray<FString> URigVMFunctionReferenceNode::GetPinCategories() const
 FRigVMNodeLayout URigVMFunctionReferenceNode::GetNodeLayout(bool bIncludeEmptyCategories) const
 {
 	if(IsReferencedNodeLoaded())
-	{
-		return LoadReferencedNode()->GetNodeLayout(bIncludeEmptyCategories);
+	{	
+		URigVMLibraryNode* ReferencedNode = LoadReferencedNode();
+		if (ensure(ReferencedNode))
+		{ 
+			return ReferencedNode->GetNodeLayout(bIncludeEmptyCategories); 
+		}
 	}
 	return ReferencedFunctionHeader.Layout;
 }

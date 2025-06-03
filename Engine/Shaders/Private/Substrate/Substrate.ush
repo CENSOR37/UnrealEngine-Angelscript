@@ -27,16 +27,19 @@
 #include "/Engine/Private/Substrate/SubstrateSubsurface.ush"
 #include "../SpecularProfileCommon.ush"
 
-// DXC has issue with unrolling certain part of the code. To address temporarly the warning-as-error issues, 
-// we redefine the unroll function and fall back to loop on DXC
-// To remove this, one must test PC + DX12 + RayTracing and make sure raytracing shaders compile.
-#define SUBSTRATE_COMPILER (COMPILER_VULKAN)
-#if SUBSTRATE_COMPILER == 1
-#define SUBSTRATE_UNROLL LOOP
-#define SUBSTRATE_UNROLL_N(X) LOOP
+#if SUBSTRATE_USE_FULLYSIMPLIFIED_MATERIAL
+#define SUBSTRATE_CLAMPED_CLOSURE_COUNT 1
+#endif
+
+// Substrate should never use real loop, that can result in too high register allocation in some compiler.
+// Only a maximum unrolled loop according to the maximum slab/closures per pixel is preferable.
+#define SUBSTRATE_UNROLL		UNROLL
+#define SUBSTRATE_UNROLL_N(X)	UNROLL_N(X)
+
+#if SUBSTRATE_CLAMPED_CLOSURE_COUNT == 1
+	#define Substrate_for_unroll(X,Y,Z) X; if(Y)
 #else
-#define SUBSTRATE_UNROLL UNROLL
-#define SUBSTRATE_UNROLL_N(X) UNROLL_N(X)
+	#define Substrate_for_unroll(X,Y,Z) SUBSTRATE_UNROLL_N(SUBSTRATE_CLAMPED_CLOSURE_COUNT) for(X;Y;Z)
 #endif
 
 #define SUBSTRATE_COMPILER_SUPPORTS_STRUCT_FORWARD_DECLARATION (!COMPILER_FXC)
@@ -110,6 +113,10 @@
 
 #define SUBSTRATE_COMPLEXPATH (!SUBSTRATE_FASTPATH && !SUBSTRATE_SINGLEPATH)
 
+#ifndef SUBSTRATE_COMPLEXSPECIALPATH
+#define SUBSTRATE_COMPLEXSPECIALPATH 0
+#endif
+
 // SUBSTRATE_COMPLEXSPECIALPATH is defined by the material or lighting shaders as they see fit.
 // However, this should only be done for SUBSTRATE_COMPLEXPATH path.
 #if SUBSTRATE_COMPLEXSPECIALPATH
@@ -120,7 +127,7 @@
 
 #define SUBSTRATE_GLINTS_ENABLED (SUBSTRATE_COMPLEXSPECIALPATH && PLATFORM_ENABLES_SUBSTRATE_GLINTS)
 
-#define SUBSTRATE_SPECPROFILE_ENABLED (SUBSTRATE_COMPLEXSPECIALPATH && PLATFORM_ENABLES_SUBSTRATE_SPECULAR_PROFILE)
+#define SUBSTRATE_SPECPROFILE_ENABLED (SUBSTRATE_COMPLEXPATH && PLATFORM_ENABLES_SUBSTRATE_SPECULAR_PROFILE)
 
 #define SUBSTRATE_LEGACY_MATERIAL_APPLIES_FINAL_WEIGHT (!MATERIALBLENDING_MASKED && !MATERIALBLENDING_SOLID && SUBSTRATE_LEGACY_PREMULT_ALPHA_OVERRIDE==0 || SUBSTRATE_MATERIAL_EXPORT_FROM_TRANSLUCENT)
 
@@ -138,8 +145,80 @@
 #define SUBSTRATE_EPSILON						1e-10f
 #define SUBSTRATE_EYE_DEFAULT_F0				0.028f
 
-// Disable SSS diffusion based when the pixel's footprint is larger than x times the MFPs
-#define SUBSTRATE_DISABLE_SSS_DIFFUSION_BASED_ON_PIXEL_FOOTPRINT 0
+///////////////////////////////////////////////////////////////////////////////
+// Sub-surface scattering
+//
+//  Material configuration 
+//  ----------------------
+//  * Use Subsurface Diffusion (on Slab)
+//  * Is Thin Surface (on Material)
+//  * Top layer/Bottom layer (on Material topology)
+//
+//  Material Parameters (Slab)
+//  --------------------------
+//  * Diffuse Albedo
+//  * SSS MFP
+//  * SSS MFP scale
+//  * SSS Phase aniso
+//  * SSS modes 
+//     * None
+//     * Wrap
+//     * Two-Sided Wrap
+//     * Diffusion
+//     * Diffusion Profile
+//     * Simple Volume
+//
+//  SSS techniques (shading implementation)
+//  ---------------------------------------
+//  * None
+//  * Simple Volume
+//  * Wrap (ols Subsurface)
+//  * Two-Sided Wrap (old Foliage)
+//  * Diffusion
+//  * Diffusion Profile
+// 
+//  Usable techniques for each configuration 
+//
+//  * Deferred case
+// 	|---------------------------------------------|---------------------------------------------|
+// 	| !IsThin                                     | IsThin                                      |
+// 	|---------------------------------------------|---------------------------------------------|
+// 	| !Bottom              | Bottom               | !Bottom              | Bottom               |
+// 	|----------------------|----------------------|----------------------|----------------------|
+//	| None                 | None                 | None                 | None                 |
+//	| Simple Volume        | Simple Volume        | Simple Volume        | Simple Volume        |
+//	|                      | Wrap                 |                      | Wrap                 |
+//	|                      | Two-Sided Wrap       |                      | Two-Sided Wrap       |
+//	|                      | Diffusion            |                      | Diffusion            |
+//	|                      | Diffusion Profile    |                      | Diffusion Profile    |
+//
+//  * Forward case
+// 	|---------------------------------------------|---------------------------------------------|
+// 	| !IsThin                                     | IsThin                                      |
+// 	|---------------------------------------------|---------------------------------------------|
+// 	| !Bottom              | Bottom               | !Bottom              | Bottom               |
+// 	|----------------------|----------------------|----------------------|----------------------|
+//	| None                 | None                 | None                 | None                 |
+//	| Simple Volume        | Simple Volume        | Simple Volume        | Simple Volume        |
+//	|                      | Wrap                 |                      | Wrap                 |
+//	|                      | Two-Sided Wrap       |                      | Two-Sided Wrap       |
+//
+// How are stored the MFP data?
+// ---------------------------
+//
+//                          | MaterialData                                             | SSSData
+//  ------------------------ ---------------------------------------------------------- -----------------
+//  * Diffusion Profile     | ProfileID + Scale                                        | BaseColor + ProfileID + Scale
+//  * Diffusion             | Rescaled MFP (11/11/10)                                  | BaseColor + MFP x Coverage
+//  * Wrap (old Foliage)    | Rescaled MFP (11/11/10)                                  | BaseColor + Opacity
+//                          | Rescaled MFP + Opacity (30bits + 7bits) - (LegacyLayout) | BaseColor + Opacity
+//  * Wrap (ols Subsurface) | Rescaled MFP (11/11/10)                                  | BaseColor + Opacity
+//                          | Rescaled MFP + Opacity (30bits + 7bits) - (LegacyLayout) | BaseColor + Opacity
+//  * Simple Volume         | Rescaled MFP                                             | NoStorage
+//
+// Note: When using non-profile SSS diffusion, rescale MFP so that we take into account the slab thickness. 
+//       This is done 'after' storing the SSSHeader/SSSData, as the original MFP needs to be preserved for correct post-process diffusion.
+//       This rescaled MFP value is only used for transmission evaluation, not the diffusion
 
 ///////////////////////////////////////////////////////////////////////////////
 // BSDFs representation
@@ -177,6 +256,8 @@ struct FSubstrateBSDF
 
 #if SUBSTRATE_COMPLEXSPECIALPATH	
 	float4 VGPRs[7];
+#elif SUBSTRATE_COMPLEXPATH
+	float4 VGPRs[6];
 #else
 	float4 VGPRs[5];
 #endif
@@ -202,6 +283,10 @@ struct FSubstrateBSDF
 
 	// Return true if the BSDF transmits and scatters light on the opposite side
 	bool HasBackScattering();
+
+	void SubstrateBakeSpecularProfileToReflectivity(in float NoV);
+
+	void SubstrateBakeGlintToReflectivity();
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -293,6 +378,7 @@ struct FSubstrateBSDF
 #define HEADER_MASK_MATERIALMODE					(0x7)
 #define HEADER_MASK_HASPRECSHADOWMASK				(1u << 3)
 #define HEADER_MASK_ZEROPRECSHADOWMASK				(1u << 4)
+#define HEADER_MASK_ISFIRSTPERSON					(1u << 4) // FirstPerson and ZEROPRECSHADOWMASK share the same bit, so the FirstPerson bit may only be used if ALLOW_STATIC_LIGHTING is 0.
 #define HEADER_MASK_CASTCONTACTSHADOW				(1u << 5)
 #define HEADER_MASK_HASDYNINDIRECTSHADOWCASTER		(1u << 6)
 #define HEADER_MASK_HASSUBSURFACE					(1u << 7)
@@ -342,6 +428,9 @@ struct FSubstrateBSDF
 #define HEADER_SLWENCODING_BIT_COUNT				(HEADER_BIT_COUNT_STATE + HEADER_BIT_COUNT_IRRADIANCE_AO)
 #define HEADER_SLWENCODING_MASK						((1u<<HEADER_SLWENCODING_BIT_COUNT)-1u)
 
+// The single encoding bit count
+#define HEADER_SINGLE_TOTAL_BIT_COUNT (HEADER_SINGLEENCODING_BIT_COUNT + HEADER_SINGLE_OPTLEGACYMODE_BIT_COUNT)
+
 // A header always has a common state represented by stat bits (low 8 bits) and Irradiance/AO bits (higher 8 bits)
 #define HEADER_GETCOMMONSTATES(X)					READ_BITS( X, (HEADER_BIT_COUNT_STATE + HEADER_BIT_COUNT_IRRADIANCE_AO), HEADER_BIT_OFFSET_STATE)
 #define HEADER_SETCOMMONSTATES(X, NewValue)			WRITE_BITS(X, (HEADER_BIT_COUNT_STATE + HEADER_BIT_COUNT_IRRADIANCE_AO), HEADER_BIT_OFFSET_STATE, NewValue)
@@ -364,15 +453,6 @@ struct FSubstrateBSDF
 #define HEADER_GETCOMPLEXSPECIALPATH(X)				READ_BITS( X, HEADER_BIT_COUNT_COMPLEXPATH_SPECIAL, HEADER_BIT_OFFSET_COMPLEXPATH_SPECIAL)
 #define HEADER_SETCOMPLEXSPECIALPATH(X, NewValue)	WRITE_BITS(X, HEADER_BIT_COUNT_COMPLEXPATH_SPECIAL, HEADER_BIT_OFFSET_COMPLEXPATH_SPECIAL, NewValue)
 #define HEADER_COMPLEXSPECIALPATH_MASK				TO_OFFSET_BITMASK(HEADER_BIT_COUNT_COMPLEXPATH_SPECIAL, HEADER_BIT_OFFSET_COMPLEXPATH_SPECIAL)
-
-#define HEADER_MATERIALMODE_NONE				0
-#define HEADER_MATERIALMODE_SLAB_SIMPLE			1
-#define HEADER_MATERIALMODE_SLAB_SINGLE			2
-#define HEADER_MATERIALMODE_SLAB_COMPLEX		3
-#define HEADER_MATERIALMODE_SLWATER				4
-#define HEADER_MATERIALMODE_HAIR				5
-#define HEADER_MATERIALMODE_EYE					6
-// Up to 8 material modes: 1 remains.
 
 ///////////////////////////////////////////////////////////////////////////////
 // BSDF State
@@ -411,17 +491,6 @@ struct FSubstrateBSDF
 #define BSDF_BIT_OFFSET_HASGLINT				(BSDF_BIT_OFFSET_HASTRANSABOVE		+ BSDF_BIT_COUNT_HASTRANSABOVE)
 #define BSDF_BIT_OFFSET_HASSPECPROFILE			(BSDF_BIT_OFFSET_HASGLINT			+ BSDF_BIT_COUNT_HASGLINT)
 #define BSDF_BIT_OFFSET_WEIGHT10F				22
-
-// Special optmised modes for the single BSDF path.
-#define HEADER_SINGLE_OPTLEGACYMODE_BIT_COUNT	3
-#define HEADER_SINGLE_OPTLEGACYMODE_BIT_MASK	((1u<<HEADER_SINGLE_OPTLEGACYMODE_BIT_COUNT)-1u)
-#define SINGLE_OPTLEGACYMODE_NONE				0
-#define SINGLE_OPTLEGACYMODE_CLEARCOAT			1
-#define SINGLE_OPTLEGACYMODE_CLOTH				2
-#define SINGLE_OPTLEGACYMODE_SSSWRAP			3
-#define SINGLE_OPTLEGACYMODE_SSSPROFILE			4
-#define SINGLE_OPTLEGACYMODE_SSSWRAP_THIN		5
-// 5 more remains: Also how to deal with Aniso?
 
 // Layout 0 (Fast)
 #define BSDF_FASTENCODING_BIT_COUNT				(0u)
@@ -521,12 +590,17 @@ struct FSubstrateBSDF
 
 ///////////////////////////////////////////////////////////////////////////////
 // Slab BSDF members
-#define SLAB_COMPLEX_PATH_MASK (TO_OFFSET_BITMASK(BSDF_BIT_COUNT_ANISOTROPY, BSDF_BIT_OFFSET_ANISOTROPY)| \
-								TO_OFFSET_BITMASK(BSDF_BIT_COUNT_SSSTYPE,    BSDF_BIT_OFFSET_SSSTYPE)	| \
+
+#define SLAB_SINGLE_PATH_MASK  (TO_OFFSET_BITMASK(BSDF_BIT_COUNT_SSSTYPE,    BSDF_BIT_OFFSET_SSSTYPE)	| \
 								TO_OFFSET_BITMASK(BSDF_BIT_COUNT_HAZINESS,   BSDF_BIT_OFFSET_HAZINESS)	| \
 								TO_OFFSET_BITMASK(BSDF_BIT_COUNT_F90,        BSDF_BIT_OFFSET_F90)		| \
 								TO_OFFSET_BITMASK(BSDF_BIT_COUNT_HASFUZZ,    BSDF_BIT_OFFSET_HASFUZZ)	| \
 								TO_OFFSET_BITMASK(BSDF_BIT_COUNT_ISTHIN,     BSDF_BIT_OFFSET_ISTHIN))
+
+#define SLAB_COMPLEX_PATH_MASK (TO_OFFSET_BITMASK(BSDF_BIT_COUNT_ANISOTROPY,       BSDF_BIT_OFFSET_ANISOTROPY) | \
+								(SUBSTRATE_SPECPROFILE_ENABLED ? TO_OFFSET_BITMASK(BSDF_BIT_COUNT_HASSPECPROFILE,   BSDF_BIT_OFFSET_HASSPECPROFILE) : 0u))
+
+#define SLAB_COMPLEX_SPECIAL_PATH_MASK ((SUBSTRATE_GLINTS_ENABLED ? TO_OFFSET_BITMASK(BSDF_BIT_COUNT_HASGLINT, BSDF_BIT_OFFSET_HASGLINT) : 0u))
 
 #define SLAB_DIFFUSEALBEDO(X)			X.VGPRs[0].xyz
 #define SLAB_ROUGHNESS(X)				X.VGPRs[0].w
@@ -545,14 +619,16 @@ struct FSubstrateBSDF
 #define SLAB_FUZZ_COLOR(X)				X.VGPRs[4].xyz
 #define SLAB_FUZZ_AMOUNT(X)				X.VGPRs[4].w
 #define SLAB_FUZZ_ROUGHNESS(X)			X.VGPRs[2].w
+#if SUBSTRATE_COMPLEXPATH 
+// Specular profile
+#define SLAB_SPECPROFILEID(X)			X.VGPRs[5].w
+#endif
 #if SUBSTRATE_COMPLEXSPECIALPATH 
 // Glints
 #define SLAB_GLINT_UV(X)				X.VGPRs[5].xy
 #define SLAB_GLINT_VALUE(X)				X.VGPRs[5].z
 #define SLAB_GLINT_UVDDX(X)				X.VGPRs[6].xy
 #define SLAB_GLINT_UVDDY(X)				X.VGPRs[6].zw
-// Specular profile
-#define SLAB_SPECPROFILEID(X)			X.VGPRs[5].w
 #endif
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -569,8 +645,8 @@ struct FSubstrateBSDF
 ///////////////////////////////////////////////////////////////////////////////
 // Hair BSDF members
 #define HAIR_BASECOLOR(X)				X.VGPRs[0].xyz
-#define HAIR_SCATTER(X)					X.VGPRs[0].w
-#define HAIR_ROUGHNESS(X)				X.VGPRs[1].x
+#define HAIR_ROUGHNESS(X)				X.VGPRs[0].w
+#define HAIR_SCATTER(X)					X.VGPRs[1].x
 #define HAIR_SPECULAR(X)				X.VGPRs[1].y
 #define HAIR_BACKLIT(X)					X.VGPRs[1].z
 #define HAIR_COMPLEXTRANSMITTANCE(X)	X.VGPRs[1].w
@@ -578,9 +654,9 @@ struct FSubstrateBSDF
 ///////////////////////////////////////////////////////////////////////////////
 // Eye BSDF members
 #define EYE_DIFFUSEALBEDO(X)			X.VGPRs[0].xyz
+#define EYE_ROUGHNESS(X)				X.VGPRs[0].w
 #define EYE_F0(X)						X.VGPRs[2].w
 #define EYE_F90(X)						X.VGPRs[3].w
-#define EYE_ROUGHNESS(X)				X.VGPRs[0].w
 #define EYE_IRISDISTANCE(X)				X.VGPRs[1].x
 #define EYE_IRISMASK(X)					X.VGPRs[1].y
 #define EYE_SSSPROFILEID(X)				X.VGPRs[1].z
@@ -590,14 +666,14 @@ struct FSubstrateBSDF
 ///////////////////////////////////////////////////////////////////////////////
 // Single Layer Water BSDF members
 #define SLW_BASECOLOR(X)				X.VGPRs[0].xyz
+#define SLW_ROUGHNESS(X)				X.VGPRs[0].w
 #define SLW_METALLIC(X)					X.VGPRs[1].x
 #define SLW_SPECULAR(X)					X.VGPRs[1].y
-#define SLW_ROUGHNESS(X)				X.VGPRs[1].z
 #define SLW_TOPMATERIALOPACITY(X)		X.VGPRs[1].w
 #if SUBSTRATE_INLINE_SINGLELAYERWATER
 #define SLW_WATERALBEDO(X)				X.InlineVGPRs[0].xyz
 #define SLW_WATEREXTINCTION(X)			X.InlineVGPRs[1].xyz
-#define SLW_WATERPHASEG(X)				X.InlineVGPRs[0].w
+#define SLW_WATERPHASEG(X)				X.InlineVGPRs[1].w
 #define SLW_COLORSCALEBEHINDWATER(X)	X.InlineVGPRs[2].xyz
 #endif
 
@@ -625,10 +701,16 @@ uint   SubstratePackNormal24(in float3 Normal);
 float3 SubstrateUnpackNormal24(uint PackedNormal);
 uint   SubstratePackNormal22(in float3 Normal);
 float3 SubstrateUnpackNormal22(uint PackedNormal);
-bool   IsSubstrateSlabFastPathCompatible(in FSubstrateBSDF BSDF);
+
+bool   IsSubstrateSlabCompatible_SimplePath(in FSubstrateBSDF BSDF);
+bool   IsSubstrateSlabCompatible_SinglePath(in FSubstrateBSDF BSDF);
+bool   IsSubstrateSlabCompatible_ComplexPath(in FSubstrateBSDF BSDF);
+bool   IsSubstrateSlabCompatible_ComplexSpecialPath(in FSubstrateBSDF BSDF);
 
 ///////////////////////////////////////////////////////////////////////////////
 // Haziness
+
+#define DEFAULT_CLEAR_COAT_BOTTOM_NORMAL_OCT float2(128.0 / 255.0, 128.0 / 255.0)
 
 // bSimpleClearCoat==false means that Weight is the blend in amount of the secondary specular lob over the first specular lob.
 // bSimpleClearCoat==true  means fast clear coat is used, Weight is coverage of a top layer specular. 
@@ -637,7 +719,24 @@ struct FHaziness
 	bool  bSimpleClearCoat;
 	float Roughness;
 	float Weight;
+	float2 BottomNormalOct;	// 2 x 8 bits
+
+	bool HasBottomNormal()
+	{
+		return CLEAR_COAT_BOTTOM_NORMAL && any(BottomNormalOct != DEFAULT_CLEAR_COAT_BOTTOM_NORMAL_OCT);
+	}
 };
+
+float3 SubstrateGetSimpleCoatBottomNormal(float2 BottomNormalOct, float3 TopWorldNormal)
+{
+	const float2 OctNormal = ((BottomNormalOct * 4) - (512.0 / 255.0)) + UnitVectorToOctahedron(TopWorldNormal);
+	return OctahedronToUnitVector(OctNormal);
+}
+
+float2 UnpackBottomNormalOct(uint BottomNormalOct16bits)
+{
+	return float2(UnpackR8((BottomNormalOct16bits >> 0) & 0xFF), UnpackR8((BottomNormalOct16bits >> 8) & 0xFF));
+}
 
 FHaziness InitialiseHaziness()
 {
@@ -645,11 +744,14 @@ FHaziness InitialiseHaziness()
 	return Haziness;
 }
 
-// returns 16 bits: 1 bit bFastClearCoat, 7 bits Weight, 8 bits roughness
+// returns 32 bits: 1 bit bFastClearCoat, 7 bits Weight, 8 bits roughness, 16bits coat oct bottom normal (only used when CLEAR_COAT_BOTTOM_NORMAL)
 uint PackHaziness(FHaziness Haziness)
 {
 	uint High8Bits = (Haziness.bSimpleClearCoat ? 0x80 : 0x00) | uint(saturate(Haziness.Weight) * 127);
 	uint Data = (High8Bits << 8) | PackR8(Haziness.Roughness);
+#if CLEAR_COAT_BOTTOM_NORMAL
+	Data |= (PackR8(Haziness.BottomNormalOct.x) << 16) | (PackR8(Haziness.BottomNormalOct.y) << 24);
+#endif
 	return Data;
 }
 
@@ -659,6 +761,9 @@ FHaziness UnpackHaziness(uint Data)
 	Haziness.bSimpleClearCoat	= Data & 0x8000;
 	Haziness.Weight				= float(uint((Data>>8) & 0x7F)) * (1.0f / 127.0f);
 	Haziness.Roughness			= UnpackR8(Data);
+#if CLEAR_COAT_BOTTOM_NORMAL
+	Haziness.BottomNormalOct = UnpackBottomNormalOct(Data >> 16);
+#endif
 	return Haziness;
 }
 
@@ -670,7 +775,10 @@ uint LerpHazinessParameterBlending(FSubstrateBSDF A, FSubstrateBSDF B, float Mix
 	FHaziness OutputHaziness;
 	OutputHaziness.Weight			= lerp(HazinessA.Weight,	HazinessB.Weight,		MixValue);
 	OutputHaziness.Roughness		= lerp(HazinessA.Roughness, HazinessB.Roughness,	MixValue);
-	OutputHaziness.bSimpleClearCoat = HazinessA.bSimpleClearCoat || HazinessB.bSimpleClearCoat;		// Maintain the fast legacy path first
+	OutputHaziness.bSimpleClearCoat = HazinessA.bSimpleClearCoat || HazinessB.bSimpleClearCoat;					// Maintain the fast legacy path first
+#if CLEAR_COAT_BOTTOM_NORMAL
+	OutputHaziness.BottomNormalOct = lerp(HazinessA.BottomNormalOct, HazinessB.BottomNormalOct, MixValue.xx);	// Approximation
+#endif
 
 	return PackHaziness(OutputHaziness);
 }
@@ -852,7 +960,7 @@ uint PackSSSProfile(float InProfileId, float InRadius, half InThickness)
 	return Out;
 }
 
-void UnpackSSSProfile(uint In, inout float OutProfileId, inout float OutRadius, inout float OutThickness)
+void UnpackSSSProfile(uint In, inout float OutProfileId, inout float OutRadius, inout half OutThickness)
 {
 	OutProfileId = UnpackR8(In);
 	OutRadius = UnpackR8(In >> 8);
@@ -991,6 +1099,23 @@ void SubstrateComputeHazeRoughnessAndWeight(
 float SubstrateComputeHazeRoughness(float Roughness0)				{ float Roughness1=0; float MixLobe=0; SubstrateComputeHazeRoughnessAndWeight(Roughness0, 1.0f,     Roughness1, MixLobe);	return Roughness1; }
 float SubstrateComputeHazeWeight(float Roughness0, float Haziness)	{ float Roughness1=0; float MixLobe=0; SubstrateComputeHazeRoughnessAndWeight(Roughness0, Haziness, Roughness1, MixLobe);	return MixLobe; }
 
+///////////////////////////////////////////////////////////////////////////////////////////////////
+// Closure index
+
+float SubstratePackClosureIndex(uint In)
+{
+	return (In + 0.5f) / 255.f;
+}
+
+uint SubstrateUnpackClosureIndex(float In)
+{
+	return In * 0xFF;
+}
+
+uint4 SubstrateUnpackClosureIndex(float4 In)
+{
+	return In * 0xFF;
+}
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -1121,6 +1246,9 @@ FSubstrateTree GetInitialisedSubstrateTree()
 	FSubstrateTree Out;
 	Out.BSDFCount = 0;
 	Out.OperatorCount = 0;
+	// Also set first BSDF and operator to make sure unlit still works and all data is isnitialised with empty graph.
+	Out.BSDFs[0] = (FSubstrateBSDF)0;
+	Out.Operators[0] = (FSubstrateOperator)0;
 	return Out;
 #else
 	return (FSubstrateTree)0;
@@ -1153,8 +1281,7 @@ void SubstratePackOutSubstrateTree(
 	OutCoordY = 1;
 
 	SubstrateTree.BSDFCount = min(SubstrateTree.BSDFCount, SUBSTRATE_CLAMPED_CLOSURE_COUNT);
-	SUBSTRATE_UNROLL_N(SUBSTRATE_CLAMPED_CLOSURE_COUNT)
-	for(int i=0; i< SubstrateTree.BSDFCount; ++i)
+	Substrate_for_unroll(int i=0, i< SubstrateTree.BSDFCount, ++i)
 	{
 		WRITE_UINT(SubstrateTree.BSDFs[i].State);
 		WRITE_INT(SubstrateTree.BSDFs[i].OperatorIndex);
@@ -1346,11 +1473,13 @@ FSubstratePixelFootprint SubstrateGetPixelFootprint(float3 InWorldPosition, floa
 
 FSubstrateData InternalGetSubstrateSlabBSDF(
 	FSubstratePixelFootprint InPixelFootprint,
+	float3 RawNormal,
 	float3 DiffuseAlbedo, float3 F0, float3 F90,
 	float Roughness, float Anisotropy,
-	float SSSProfileID, float3 SSSMFP, float SSSMFPScale, float SSSPhaseAnisotropy, float UseSSSDiffusion,
+	float SSSProfileID, float3 SSSMFP, float SSSMFPScale, float SSSPhaseAnisotropy, uint SSSType,
 	float3 Emissive, 
 	float SecondRoughness, float SecondRoughnessWeight, float SecondRoughnessAsSimpleClearCoat,
+	float ClearCoatUseSecondNormal, float3 ClearCoatBottomNormal,
 	float FuzzAmount, float3 FuzzColor, float FuzzRoughness,
 	float GlintValue, float2 GlintUV, float2 GlintUVdx, float2 GlintUVdy,
 	float SpecularProfileId,
@@ -1363,22 +1492,41 @@ FSubstrateData InternalGetSubstrateSlabBSDF(
 	Roughness		= max(Roughness, InPixelFootprint.NormalCurvatureRoughness);
 	SecondRoughness = max(SecondRoughness, InPixelFootprint.NormalCurvatureRoughness);
 	FuzzRoughness	= max(FuzzRoughness, InPixelFootprint.NormalCurvatureRoughness);
-	
 
 	FSubstrateData SubstrateData = GetInitialisedSubstrateData();
 
 	SSSMFPScale = saturate(SSSMFPScale);
 	const bool bSSSProfilePlugged = SSSProfileID > 0.0f;
 	const bool bMFPPlugged = any(SSSMFP > 0);
-	bool bIsThin		= bIsAtTheBottomOfTopology && (bMFPPlugged && bIsThinSurface); // Enable thin only if MFP is plugged, as otherwise there will be no back-tramission
-	bool bHasSSSWrap	= bIsAtTheBottomOfTopology && (bMFPPlugged && !UseSSSDiffusion);
-	bool bHasSSSProfile	= bIsAtTheBottomOfTopology && (bSSSProfilePlugged && SSSMFPScale > 0.f);
-	bool bHasSSS		= bMFPPlugged || (bIsAtTheBottomOfTopology && (bHasSSSProfile || bHasSSSWrap)); // When MFP is plugged, that can be diffusion (bottom) or Simple volume (any position)
+	const bool bIsThin = bIsAtTheBottomOfTopology && (bMFPPlugged && bIsThinSurface); // Enable thin only if MFP is plugged, as otherwise there will be no back-tramission
+
+	// In forward mode (blend mode != Opaque/Masked), diffusion is not supported. 
+	// In such a case we fallback onto no SSS (i.e., diffuse), as look-wise, this is the closest one.
+	#if SUBSTRATE_OPAQUE_MATERIAL == 0
+	if (SSSType == SSS_TYPE_DIFFUSION || SSSType == SSS_TYPE_DIFFUSION_PROFILE)
+	{
+		SSSType = SSS_TYPE_NONE;
+	}
+	#endif
+
+	if (!bIsAtTheBottomOfTopology)
+	{
+		SSSType = SSS_TYPE_SIMPLEVOLUME;
+	}
+	else if (SSSType == SSS_TYPE_DIFFUSION && bSSSProfilePlugged && SSSMFPScale > 0.f)
+	{
+		SSSType = SSS_TYPE_DIFFUSION_PROFILE;
+	}
+	else if (!bMFPPlugged)
+	{
+		// If MFP is 0, then skip SSS, unless this is a Diffusion profile which has MFP in the profile itself.
+		SSSType = SSS_TYPE_NONE;
+	}
 
 	FHaziness Haziness = InitialiseHaziness();
 
 	// Derive roughness and haziness from profile data
-	if (!SUBSTRATE_FASTPATH && bSSSProfilePlugged)
+	if (!SUBSTRATE_FASTPATH && SSSType == SSS_TYPE_DIFFUSION_PROFILE)
 	{
 		// Average roughness for dual specular.
 		const uint SubsurfaceProfileUInt = SubstrateSubsurfaceProfileIdTo8bits(SSSProfileID);
@@ -1392,31 +1540,32 @@ FSubstrateData InternalGetSubstrateSlabBSDF(
 		Haziness.Roughness = SecondRoughness;
 		Haziness.Weight = SecondRoughnessWeight;
 		Haziness.bSimpleClearCoat = SecondRoughnessAsSimpleClearCoat > 0.0f;
-	}
 
-	#if SUBSTRATE_DISABLE_SSS_DIFFUSION_BASED_ON_PIXEL_FOOTPRINT
-	// If MFP is smaller than the pixel's footprint, remove SSS attributes
-	// The scaling factor 'SSSFootprintScale' is based on empiric tests
-	const float SSSFootprintScale = 3.f;
-	if (!SUBSTRATE_FASTPATH && all(SSSMFP * SSSFootprintScale < InPixelFootprint.PixelRadiusInWorldSpace) && !bHasSSSWrap)
-	{
-		bHasSSSProfile = false;
-		bHasSSS = false;
-
-		// MFPPlugged is not cleared as it is used for thin surface and thin volumetric
-		// bMFPPlugged = false;
-	}
+	#if CLEAR_COAT_BOTTOM_NORMAL
+		if (ClearCoatUseSecondNormal > 0.0f)
+		{
+			float2 oct2 = UnitVectorToOctahedron(normalize(RawNormal));
+			float2 oct1 = UnitVectorToOctahedron(ClearCoatBottomNormal);
+			Haziness.BottomNormalOct = ((oct1 - oct2) * 0.25) + (128.0 / 255.0);
+		}
+		else
 	#endif
+		{
+			Haziness.BottomNormalOct = DEFAULT_CLEAR_COAT_BOTTOM_NORMAL_OCT;
+		}
+	}
 
 	// Convert MFP be expressed relative to simple volume thickness
-	if (!SUBSTRATE_FASTPATH && bHasSSSWrap)
+	// Note: MFP rescaling for SSS_TYPE_SIMPLEVOLUME is done later, as the thickness needs to be preserved (i.e. not normalized) for rough refraction computation
+	if (!SUBSTRATE_FASTPATH && (SSSType == SSS_TYPE_WRAP || SSSType == SSS_TYPE_TWO_SIDED_WRAP))
 	{
 		SSSMFP = RescaleMFPToComputationSpace(SSSMFP, ThicknessCm, SUBSTRATE_SIMPLEVOLUME_THICKNESS_CM);
 		ThicknessCm = SUBSTRATE_SIMPLEVOLUME_THICKNESS_CM;
 	}
 
-	const bool bHasGlint = GlintValue > 0.0f;
-	const uint bHasHaziness = (((Haziness.Roughness != Roughness || bHasGlint)  && Haziness.Weight > 0.0f) || Haziness.bSimpleClearCoat) ? 1 : 0;
+	// When Glints are enabled, we need to not keep haziness even R0=R1 to avoid pops (second lobe disapearing, more energy from glints).
+	const bool bHasGlint = SUBSTRATE_COMPLEXSPECIALPATH && GlintValue < 1.0f;
+	const uint bHasHaziness = (((Haziness.Roughness != Roughness || bHasGlint) && Haziness.Weight > 0.0f) || Haziness.bSimpleClearCoat) ? 1 : 0;
 	const uint bHasAnisotropy = Anisotropy != 0 ? 1 : 0;
 	const uint bHasFuzz = FuzzAmount > 0.0f ? 1 : 0;
 	if (!SUBSTRATE_FASTPATH && bHasAnisotropy)
@@ -1433,11 +1582,11 @@ FSubstrateData InternalGetSubstrateSlabBSDF(
 	//  - It will only be ran for the bottom layer only. Otherwise, the simple volume should be used. As such, Two-sided lighting can also be disabled later if part of the bottom layer.
 
 	BSDF_SETTYPE			(SubstrateData.InlinedBSDF,		SUBSTRATE_BSDF_TYPE_SLAB);
-	BSDF_SETSHAREDLOCALBASISID(SubstrateData.InlinedBSDF,		SharedLocalBasisIndex);
+	BSDF_SETSHAREDLOCALBASISID(SubstrateData.InlinedBSDF,	SharedLocalBasisIndex);
 	BSDF_SETEMISSIVE		(SubstrateData.InlinedBSDF,		Emissive);
 
 #if (SUBSTRATE_FASTPATH==0 || MATERIALBLENDING_ANY_TRANSLUCENT) // !Fast path or rendering translucent materials
-	BSDF_SETSSSTYPE			(SubstrateData.InlinedBSDF,		bHasSSS ? (bHasSSSWrap ? SSS_TYPE_WRAP : (bHasSSSProfile ? SSS_TYPE_DIFFUSION_PROFILE : SSS_TYPE_DIFFUSION)) : SSS_TYPE_INVALID);
+	BSDF_SETSSSTYPE			(SubstrateData.InlinedBSDF,		SSSType);
 	BSDF_SETHASANISOTROPY	(SubstrateData.InlinedBSDF,		bHasAnisotropy);
 	BSDF_SETISTOPLAYER		(SubstrateData.InlinedBSDF,		0);
 	BSDF_SETISTHIN			(SubstrateData.InlinedBSDF,		bIsThin ? 1 : 0);
@@ -1447,7 +1596,6 @@ FSubstrateData InternalGetSubstrateSlabBSDF(
 	BSDF_SETTHICKNESSCM		(SubstrateData.InlinedBSDF,		ThicknessCm);
 #endif
 
-#if SUBSTRATE_COMPLEXSPECIALPATH
 #if SUBSTRATE_GLINTS_ENABLED
 	if (bHasGlint)
 	{
@@ -1465,8 +1613,7 @@ FSubstrateData InternalGetSubstrateSlabBSDF(
 		SLAB_SPECPROFILEID		(SubstrateData.InlinedBSDF) = SpecularProfileId * 255; // Stored as 0-255 index, and sign store parametrization type (View/Light or Half-Angle)
 	}
 #endif // SUBSTRATE_SPECPROFILE_ENABLED
-#endif // SUBSTRATE_COMPLEXSPECIALPATH
-
+	
 #if !SUBSTRATE_FASTPATH
 	// See how UMaterialExpressionSubstrateSlabBSDF node interface is changed
 	BSDF_SETHASF90(SubstrateData.InlinedBSDF, any(F90 < 1.0f));
@@ -1474,7 +1621,7 @@ FSubstrateData InternalGetSubstrateSlabBSDF(
 
 	SLAB_DIFFUSEALBEDO(SubstrateData.InlinedBSDF)			= DiffuseAlbedo;
 	SLAB_F0(SubstrateData.InlinedBSDF)						= F0;
-	SLAB_F90(SubstrateData.InlinedBSDF)					= F90;
+	SLAB_F90(SubstrateData.InlinedBSDF)						= F90;
 
 	SLAB_ROUGHNESS			(SubstrateData.InlinedBSDF)		= Roughness;
 
@@ -1483,7 +1630,7 @@ FSubstrateData InternalGetSubstrateSlabBSDF(
 
 	SLAB_HAZINESS(SubstrateData.InlinedBSDF)					= PackHaziness(Haziness);
 
-	if (bHasSSSProfile)
+	if (SSSType == SSS_TYPE_DIFFUSION_PROFILE)
 	{
 		SLAB_SSSPROFILEID	(SubstrateData.InlinedBSDF)		= SSSProfileID;
 		SLAB_SSSPROFILERADIUSSCALE(SubstrateData.InlinedBSDF)	= SSSMFPScale;
@@ -1513,16 +1660,30 @@ FSubstrateData InternalGetSubstrateSlabBSDF(
 	SubstrateData.PreviewColor = lerp(DiffuseAlbedo, F0, F0RGBToMetallic(F0));
 #endif
 
+#if SUBSTRATE_USE_FULLYSIMPLIFIED_MATERIAL || !PLATFORM_ENABLES_SUBSTRATE_GLINTS
+	if (GlintValue < 1)
+	{
+		// In this case, SUBSTRATE_GLINTS_ENABLED is typically 0. So no glint data will be written to the Substrate buffer.
+		// So it is here that we apply glint coverage to reflectivity, for reflection to better match in Lumen reflection, ray tracing or lower platforms.
+		BSDF_SETHASGLINT(SubstrateData.InlinedBSDF, 0);
+		GlintValue = saturate(GlintValue);
+		SLAB_F0(SubstrateData.InlinedBSDF)  *= GlintValue;
+		SLAB_F90(SubstrateData.InlinedBSDF) *= GlintValue;
+	}
+#endif
+
 	return SubstrateData;
 }
 
 FSubstrateData GetSubstrateSlabBSDF(
 	FSubstratePixelFootprint InPixelFootprint,
+	float3 RawNormal,
 	float3 DiffuseAlbedo, float3 F0, float3 F90,
 	float Roughness, float Anisotropy,
-	float SSSProfileID, float3 SSSMFP, float SSSMFPScale, float SSSPhaseAnisotropy, float UseSSSDiffusion,
+	float SSSProfileID, float3 SSSMFP, float SSSMFPScale, float SSSPhaseAnisotropy, uint SSSType,
 	float3 Emissive,
 	float SecondRoughness, float SecondRoughnessWeight, float SecondRoughnessAsSimpleClearCoat,
+	float ClearCoatUseSecondNormal, float3 ClearCoatBottomNormal,
 	float FuzzAmount, float3 FuzzColor, float FuzzRoughness,
 	float GlintValue, FloatDeriv2 GlintUV,
 	float SpecularProfileId,
@@ -1533,11 +1694,13 @@ FSubstrateData GetSubstrateSlabBSDF(
 {
 	return InternalGetSubstrateSlabBSDF(
 		InPixelFootprint,
+		RawNormal,
 		DiffuseAlbedo, F0, F90,
 		Roughness, Anisotropy,
-		SSSProfileID, SSSMFP, SSSMFPScale, SSSPhaseAnisotropy, UseSSSDiffusion,
+		SSSProfileID, SSSMFP, SSSMFPScale, SSSPhaseAnisotropy, SSSType,
 		Emissive,
 		SecondRoughness, SecondRoughnessWeight, SecondRoughnessAsSimpleClearCoat,
+		ClearCoatUseSecondNormal, ClearCoatBottomNormal,
 		FuzzAmount, FuzzColor, FuzzRoughness,
 		GlintValue, GlintUV.Value, GlintUV.Ddx, GlintUV.Ddy,
 		SpecularProfileId,
@@ -1550,11 +1713,13 @@ FSubstrateData GetSubstrateSlabBSDF(
 
 FSubstrateData GetSubstrateSlabBSDF(
 	FSubstratePixelFootprint InPixelFootprint,
+	float3 RawNormal,
 	float3 DiffuseAlbedo, float3 F0, float3 F90,
 	float Roughness, float Anisotropy,
-	float SSSProfileID, float3 SSSMFP, float SSSMFPScale, float SSSPhaseAnisotropy, float UseSSSDiffusion,
+	float SSSProfileID, float3 SSSMFP, float SSSMFPScale, float SSSPhaseAnisotropy, uint SSSType,
 	float3 Emissive,
 	float SecondRoughness, float SecondRoughnessWeight, float SecondRoughnessAsSimpleClearCoat,
+	float ClearCoatUseSecondNormal, float3 ClearCoatBottomNormal,
 	float FuzzAmount, float3 FuzzColor, float FuzzRoughness,
 	float GlintValue, float2 GlintUV,
 	float SpecularProfileId,
@@ -1565,11 +1730,13 @@ FSubstrateData GetSubstrateSlabBSDF(
 {
 	return InternalGetSubstrateSlabBSDF(
 		InPixelFootprint,
+		RawNormal,
 		DiffuseAlbedo, F0, F90,
 		Roughness, Anisotropy,
-		SSSProfileID, SSSMFP, SSSMFPScale, SSSPhaseAnisotropy, UseSSSDiffusion,
+		SSSProfileID, SSSMFP, SSSMFPScale, SSSPhaseAnisotropy, SSSType,
 		Emissive,
 		SecondRoughness, SecondRoughnessWeight, SecondRoughnessAsSimpleClearCoat,
+		ClearCoatUseSecondNormal, ClearCoatBottomNormal,
 		FuzzAmount, FuzzColor, FuzzRoughness,
 		GlintValue, GlintUV, ddx(GlintUV), ddy(GlintUV),
 		SpecularProfileId,
@@ -1671,7 +1838,7 @@ FSubstrateData GetSubstrateEyeBSDF(float3 DiffuseAlbedo, float Roughness, float 
 	EYE_F90							(SubstrateData.InlinedBSDF) = 1.0f;
 
 	const bool bHasSSS = SSSProfileId != 0;
-	BSDF_SETSSSTYPE(SubstrateData.InlinedBSDF, bHasSSS ? SSS_TYPE_DIFFUSION_PROFILE : SSS_TYPE_INVALID);
+	BSDF_SETSSSTYPE(SubstrateData.InlinedBSDF, bHasSSS ? SSS_TYPE_DIFFUSION_PROFILE : SSS_TYPE_NONE);
 #if SUBSTRATE_INLINE_SHADING
 	SubstrateData.InlinedBSDF.Coverage = 1.0f;
 #endif
@@ -1778,14 +1945,14 @@ FSubstrateAddressing GetSubstratePixelDataByteOffset(uint2 PixelPos, uint2 ViewB
 struct FRWSubstrateMaterialContainerStruct
 {
 	uint MaterialRenderTargets[SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT];
-	bool bAllowWrite;
+	uint QuadPixelWriteMask;
 //	RWTexture2DArray<uint> ExtraMaterialDataUAV; // If this is used, we cannot run shaders on debug...
 };
 
 #if SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE
 
 #define FRWSubstrateMaterialContainer	FRWSubstrateMaterialContainerStruct
-FRWSubstrateMaterialContainer InitialiseRWSubstrateMaterialContainer(RWTexture2DArray<uint> ExtraMaterialDataUAV, bool bInAllowWrite)
+FRWSubstrateMaterialContainer InitialiseRWSubstrateMaterialContainer(RWTexture2DArray<uint> ExtraMaterialDataUAV, uint QuadPixelWriteMask)
 {
 	FRWSubstrateMaterialContainer Out;
 	UNROLL
@@ -1793,7 +1960,7 @@ FRWSubstrateMaterialContainer InitialiseRWSubstrateMaterialContainer(RWTexture2D
 	{
 		Out.MaterialRenderTargets[i] = 0;
 	}
-	Out.bAllowWrite = bInAllowWrite;
+	Out.QuadPixelWriteMask = QuadPixelWriteMask;
 //	Out.ExtraMaterialDataUAV = ExtraMaterialDataUAV;
 	return Out;
 }
@@ -1811,9 +1978,9 @@ void SubstrateStoreUint1(inout FRWSubstrateMaterialContainer SubstrateBuffer, RW
 		#error Substrate SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT has been update but not SubstrateStore function
 		#endif
 	}
-	else if (SubstrateBuffer.bAllowWrite) // Only write data to UAV if pixel is allowed to write (i.e., it is not an helper lane/pixel)
+	else if (SubstrateBuffer.QuadPixelWriteMask>0) // Only write data to UAV if pixel is allowed to write (i.e., it is not an helper lane/pixel)
 	{
-		ExtraMaterialDataUAV[uint3(SubstrateAddressing.PixelCoords, SubstrateAddressing.CurrentIndex - SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT)] = Data;
+		WriteDataToBuffer(ExtraMaterialDataUAV, Data, uint3(SubstrateAddressing.PixelCoords, SubstrateAddressing.CurrentIndex - SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT), SubstrateBuffer.QuadPixelWriteMask);
 	}
 	SubstrateAddressing.CurrentIndex++;
   #endif // PLATFORM_SUPPORTS_SUBSTRATE_UINT1
@@ -2137,7 +2304,7 @@ struct FSubstratePixelHeader
 #if SUBSTRATE_DEFERRED_SHADING
 	FSubstrateMaterialContainer SubstrateBuffer;
 	uint SharedLocalBasesIndexOffset;
-	uint SharedLocalBasesTypes_PackedHeader; // Stores SharedLocalBasesTypes for non-simple material, and PackedHeader data for simple material
+	uint PackedHeader;	// Used for special simple/eye/etc. packing, or for complex to recover LocalBasesTypes, or use GetLocalBasesCount in rare cases (VSM, RTShadow or visualisation).
 	SUBSTRATE_TOP_LAYER_TYPE PackedTopLayerData;
 #endif
 
@@ -2175,13 +2342,25 @@ struct FSubstratePixelHeader
 	}
 
 	bool HasPrecShadowMask()									{ return (this.State & HEADER_MASK_HASPRECSHADOWMASK) != 0; }
+#if ALLOW_STATIC_LIGHTING
 	bool HasZeroPrecShadowMask()								{ return (this.State & HEADER_MASK_ZEROPRECSHADOWMASK) != 0; }
+	bool IsFirstPerson()										{ return false; }
+#else
+	bool HasZeroPrecShadowMask()								{ return false; }
+	bool IsFirstPerson()										{ return (this.State & HEADER_MASK_ISFIRSTPERSON) != 0; }
+#endif
 	bool DoesCastContactShadow()								{ return (this.State & HEADER_MASK_CASTCONTACTSHADOW) != 0; }
 	bool HasSubsurface()										{ return (this.State & HEADER_MASK_HASSUBSURFACE) != 0; }
 	bool HasDynamicIndirectShadowCasterRepresentation()			{ return (this.State & HEADER_MASK_HASDYNINDIRECTSHADOWCASTER) != 0; }
 
 	void SetHasPrecShadowMask(bool bIn)							{ this.State |= (bIn ? HEADER_MASK_HASPRECSHADOWMASK : 0u); }
+#if ALLOW_STATIC_LIGHTING
 	void SetZeroPrecShadowMask(bool bIn)						{ this.State |= (bIn ? HEADER_MASK_ZEROPRECSHADOWMASK : 0u); }
+	void SetIsFirstPerson(bool bIn)								{ }
+#else
+	void SetZeroPrecShadowMask(bool bIn)						{ }
+	void SetIsFirstPerson(bool bIn)								{ this.State |= (bIn ? HEADER_MASK_ISFIRSTPERSON : 0u); }
+#endif
 	void SetCastContactShadow(bool bIn)							{ this.State |= (bIn ? HEADER_MASK_CASTCONTACTSHADOW : 0u); }
 	void SetHasSubsurface(bool bIn)								{ this.State |= (bIn ? HEADER_MASK_HASSUBSURFACE : 0u); }
 	void SetDynamicIndirectShadowCasterRepresentation(bool bIn)	{ this.State |= (bIn ? HEADER_MASK_HASDYNINDIRECTSHADOWCASTER : 0u); }
@@ -2190,6 +2369,10 @@ struct FSubstratePixelHeader
 	void SetMaterialMode(uint MaterialMode)						{ this.State = (this.State & ~HEADER_MASK_MATERIALMODE) | (MaterialMode & HEADER_MASK_MATERIALMODE); }
 
 	void SetIsComplexSpecialMaterial(bool bIn)					{ this.State |= (bIn ? HEADER_COMPLEXSPECIALPATH_MASK : 0u); }
+
+#if SUBSTRATE_DEFERRED_SHADING
+	uint GetLocalBasesCount()									{ return GetMaterialMode() == HEADER_MATERIALMODE_SLAB_COMPLEX ? HEADER_GETSHAREDLOCALBASESCOUNT(PackedHeader) : 1; }
+#endif
 };
 
 #if SUBSTRATE_DEFERRED_SHADING && SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE
@@ -2211,7 +2394,7 @@ FSubstratePixelHeader InitialiseSubstratePixelHeader()
 	Out.SubstrateBuffer = DummySubstrateBuffer;
 #endif
 	Out.SharedLocalBasesIndexOffset = 0;
-	Out.SharedLocalBasesTypes_PackedHeader = 0;
+	Out.PackedHeader = 0;
 	Out.PackedTopLayerData = 0;
 #endif
 	Out.State = 0;
@@ -2266,6 +2449,7 @@ void FSubstratePixelHeader::SubstrateConvertFromDBuffer(
 	const float DefaultThicknessCm = SUBSTRATE_LAYER_DEFAULT_THICKNESS_CM;
 	OutData = GetSubstrateSlabBSDF(
 		PixelFootprint,		// PixelFootprint
+		In.WorldNormal,
 		ComputeDiffuseAlbedo(In.BaseColor, In.Metallic),
 		ComputeF0(half(In.Specular), half3(In.BaseColor), half(In.Metallic)),
 		1.0f,				// F90
@@ -2275,15 +2459,17 @@ void FSubstratePixelHeader::SubstrateConvertFromDBuffer(
 		0.f,				// SSSMFP
 		0.f,				// SSSMFPScale
 		0.f,				// SSSPhaseAniso
-		0.f,				// UseSSSDiffusion
+		SSS_TYPE_NONE,	// UseSSSDiffusion
 		0.f,				// Emissive
 		0.f,				// SecondRoughness
 		0.f,				// SecondRoughnessWeight
 		0.f,				// SecondRoughnessAsSimpleClearCoat
+		0.f,				// ClearCoatUseSecondNormal
+		0.f,				// ClearCoatBottomNormal
 		0.f,				// FuzzAmount
 		0.f,				// FuzzColor
 		In.Roughness,		// FuzzRoughness
-		0.f,				// GlintValue, 
+		1.f,				// GlintValue, 
 		(GLINT_UV_TYPE)0,	// GlintUV,
 		0.f, 				// SpecularProfileId
 		DefaultThicknessCm,
@@ -2320,7 +2506,7 @@ float3x3 SubstrateGetBSDFSharedBasis_DeferredShading(in FSubstratePixelHeader Su
 
 	uint PackedBasis = SubstrateLoadUint1AtIndexOffset(SubstratePixelHeader.SubstrateBuffer, SubstrateAddressing, SubstratePixelHeader.SharedLocalBasesIndexOffset + BSDF_GETSHAREDLOCALBASISID(BSDF));
 
-	uint BasisType   = SubstrateGetSharedLocalBasisType(SubstratePixelHeader.SharedLocalBasesTypes_PackedHeader, BSDF_GETSHAREDLOCALBASISID(BSDF));
+	uint BasisType   = SubstrateGetSharedLocalBasisType(HEADER_GETSHAREDLOCALBASESTYPE(SubstratePixelHeader.PackedHeader), BSDF_GETSHAREDLOCALBASISID(BSDF));
 	float3x3 OutTangentBasis;
 	if (BasisType == SUBSTRATE_BASIS_TYPE_NORMAL)
 	{
@@ -2495,7 +2681,7 @@ uint SubstrateMergeSSSType(uint SSSType0, uint SSSType1)
 //  - Slab node with SSSprofile cannot be blendend. Those will have to be specifically handled by the user and not mixed with any other slab if it can be demoted to parameter blending
 
 // ==> NOTE: Always pair with the compiler behavior in SubstrateCompilationInfoHorizontalMixingParamBlend
-FSubstrateData SubstrateHorizontalMixingParameterBlending(FSubstrateData Background, FSubstrateData Foreground, float HorizontalMixValue, float NormalMixCodeChunk, uint NewNormalIndex, inout uint OutSharedLocalBasisTypes)
+FSubstrateData SubstrateHorizontalMixingParameterBlending(FSubstrateData Background, FSubstrateData Foreground, float HorizontalMixValue, float NormalMixCodeChunk, uint NewNormalIndex, inout uint OutSharedLocalBasisTypes, float BackgroundNoV, float ForegroundNoV)
 {
 	const float ForegroundOtherMixFactor = saturate(NormalMixCodeChunk);	// Horizontal mixing value combined with coverage
 	const float ForegroundLightingMixFactor = saturate(HorizontalMixValue);
@@ -2519,6 +2705,19 @@ FSubstrateData SubstrateHorizontalMixingParameterBlending(FSubstrateData Backgro
 	BSDF_SETHASFUZZ(ResultBSDF,			BSDF_GETHASFUZZ(ForegroundBSDF)					| BSDF_GETHASFUZZ(BackgroundBSDF));
 	BSDF_SETHASTRANSABOVE(ResultBSDF,	BSDF_GETHASTRANSABOVE(ForegroundBSDF)			| BSDF_GETHASTRANSABOVE(BackgroundBSDF));
 
+	// Bake the Specular Profiles into F0/F90 of BSDFs to blend in order to retain some of the original look when using parameter blending or fully simplified materials.
+#if SUBSTRATE_SPECPROFILE_ENABLED
+	BackgroundBSDF.SubstrateBakeSpecularProfileToReflectivity(BackgroundNoV);
+	ForegroundBSDF.SubstrateBakeSpecularProfileToReflectivity(ForegroundNoV);
+	BSDF_SETHASSPECPROFILE(ResultBSDF, 0);
+#endif
+
+#if SUBSTRATE_GLINTS_ENABLED 
+	ForegroundBSDF.SubstrateBakeGlintToReflectivity();
+	BackgroundBSDF.SubstrateBakeGlintToReflectivity();
+	BSDF_SETHASGLINT(ResultBSDF, 0);
+#endif // SUBSTRATE_GLINTS_ENABLED
+
 	BSDF_SETEMISSIVE(ResultBSDF,		lerp(BSDF_GETEMISSIVE(BackgroundBSDF),			BSDF_GETEMISSIVE(ForegroundBSDF),			ForegroundOtherMixFactor));
 	SLAB_DIFFUSEALBEDO(ResultBSDF) =	lerp(SLAB_DIFFUSEALBEDO(BackgroundBSDF),		SLAB_DIFFUSEALBEDO(ForegroundBSDF),			ForegroundOtherMixFactor);
 	SLAB_F0(ResultBSDF) =				lerp(SLAB_F0(BackgroundBSDF),					SLAB_F0(ForegroundBSDF),					ForegroundOtherMixFactor);
@@ -2532,28 +2731,22 @@ FSubstrateData SubstrateHorizontalMixingParameterBlending(FSubstrateData Backgro
 	SLAB_FUZZ_ROUGHNESS(ResultBSDF)	=	lerp(SLAB_FUZZ_ROUGHNESS(BackgroundBSDF),		SLAB_FUZZ_ROUGHNESS(ForegroundBSDF),		ForegroundOtherMixFactor);
 	SLAB_HAZINESS(ResultBSDF) =			LerpHazinessParameterBlending(BackgroundBSDF,	ForegroundBSDF,								ForegroundOtherMixFactor);
 
-#if SUBSTRATE_COMPLEXSPECIALPATH
-#if SUBSTRATE_GLINTS_ENABLED
-	BSDF_SETHASGLINT(ResultBSDF,		BSDF_GETHASGLINT(ForegroundBSDF)				| BSDF_GETHASGLINT(BackgroundBSDF));
-	SLAB_GLINT_UV(ResultBSDF) =			lerp(SLAB_GLINT_UV(BackgroundBSDF),				SLAB_GLINT_UV(ForegroundBSDF),				ForegroundOtherMixFactor);
-	SLAB_GLINT_VALUE(ResultBSDF) =		lerp(SLAB_GLINT_VALUE(BackgroundBSDF),			SLAB_GLINT_VALUE(ForegroundBSDF),			ForegroundOtherMixFactor);
-	SLAB_GLINT_UVDDX(ResultBSDF) =		lerp(SLAB_GLINT_UVDDX(BackgroundBSDF),			SLAB_GLINT_UVDDX(ForegroundBSDF),			ForegroundOtherMixFactor);
-	SLAB_GLINT_UVDDY(ResultBSDF) =		lerp(SLAB_GLINT_UVDDY(BackgroundBSDF),			SLAB_GLINT_UVDDY(ForegroundBSDF),			ForegroundOtherMixFactor);
-#endif // SUBSTRATE_GLINTS_ENABLED
-#if SUBSTRATE_SPECPROFILE_ENABLED
-	BSDF_SETHASSPECPROFILE(ResultBSDF,	BSDF_GETHASSPECPROFILE(ForegroundBSDF)			| BSDF_GETHASSPECPROFILE(BackgroundBSDF));
-	SLAB_SPECPROFILEID(ResultBSDF) =	BSDF_GETHASSPECPROFILE(ForegroundBSDF) ? SLAB_SPECPROFILEID(ForegroundBSDF) : SLAB_SPECPROFILEID(BackgroundBSDF);
-#endif // SUBSTRATE_SPECPROFILE_ENABLED
-#endif // SUBSTRATE_COMPLEXSPECIALPATH
-	
-
 	if (BSDF_GETSSSTYPE(ResultBSDF) == SSS_TYPE_DIFFUSION_PROFILE)
 	{
 		const bool bForegroundHasSSSProfile = BSDF_GETSSSTYPE(ForegroundBSDF) == SSS_TYPE_DIFFUSION_PROFILE;
 		const bool bBackgroundHasSSSProfile = BSDF_GETSSSTYPE(BackgroundBSDF) == SSS_TYPE_DIFFUSION_PROFILE;
 
-		// As mentioned above, we cannot blend SSSProfiles. So we select the one that triggered the profile, foreground having priority.
-		SLAB_SSSPROFILEID(ResultBSDF) = bForegroundHasSSSProfile ? SLAB_SSSPROFILEID(ForegroundBSDF) : SLAB_SSSPROFILEID(BackgroundBSDF);
+		// As mentioned above, we cannot blend SSSProfiles.
+		if (bForegroundHasSSSProfile && bBackgroundHasSSSProfile)
+		{
+			// Select the profile that has the highest mixing weight.
+			SLAB_SSSPROFILEID(ResultBSDF) = ForegroundLightingMixFactor > 0.5f ? SLAB_SSSPROFILEID(ForegroundBSDF) : SLAB_SSSPROFILEID(BackgroundBSDF);
+		}
+		else
+		{
+			// Select the only profile available.
+			SLAB_SSSPROFILEID(ResultBSDF) = bForegroundHasSSSProfile ? SLAB_SSSPROFILEID(ForegroundBSDF) : SLAB_SSSPROFILEID(BackgroundBSDF);
+		}
 
 		// We also lerp the radius scale, while taking into account whether or not the one or the other have SSSProfile.
 		SLAB_SSSPROFILERADIUSSCALE(ResultBSDF) = lerp(
@@ -2566,7 +2759,7 @@ FSubstrateData SubstrateHorizontalMixingParameterBlending(FSubstrateData Backgro
 		if (SLAB_SSSPROFILERADIUSSCALE(ResultBSDF) == 0.0f)
 		{
 			SLAB_SSSPROFILEID(ResultBSDF) = SSS_PROFILE_ID_INVALID;
-			BSDF_SETSSSTYPE(ResultBSDF, SSS_TYPE_INVALID);
+			BSDF_SETSSSTYPE(ResultBSDF, SSS_TYPE_NONE);
 		}
 	}
 	else
@@ -2577,7 +2770,7 @@ FSubstrateData SubstrateHorizontalMixingParameterBlending(FSubstrateData Backgro
 		// We still try to disable SSS if possible: for performance and also to preserve the surface color (especially specular reflection color).
 		if (all(SLAB_SSSMFP(ResultBSDF) == 0.0f))
 		{
-			BSDF_SETSSSTYPE(ResultBSDF, SSS_TYPE_INVALID);
+			BSDF_SETSSSTYPE(ResultBSDF, SSS_TYPE_NONE);
 		}
 	}
 
@@ -2619,7 +2812,7 @@ float AddParameterBlendingBSDFCoverageToNormalMix(FSubstrateData ASubstrate, FSu
 }
 
 // ==> NOTE: Always pair with the compiler behavior in SubstrateCompilationInfoAddParamBlend
-FSubstrateData SubstrateAddParameterBlending(FSubstrateData A, FSubstrateData B, float AMixFactor, uint NewNormalIndex)
+FSubstrateData SubstrateAddParameterBlending(FSubstrateData A, FSubstrateData B, float AMixFactor, uint NewNormalIndex, float ANoV, float BNoV)
 {
 	FSubstrateData Result = GetInitialisedSubstrateData();
 #define ResultBSDF		Result.InlinedBSDF
@@ -2639,8 +2832,21 @@ FSubstrateData SubstrateAddParameterBlending(FSubstrateData A, FSubstrateData B,
 	BSDF_SETHASF90(ResultBSDF,			BSDF_GETHASF90(BBSDF)							| BSDF_GETHASF90(ABSDF));
 	BSDF_SETHASFUZZ(ResultBSDF,			BSDF_GETHASFUZZ(BBSDF)							| BSDF_GETHASFUZZ(ABSDF));
 
+	// Bake the Specular Profiles into F0/F90 of BSDFs to blend in order to retain some of the original look when using parameter blending or fully simplified materials.
+#if SUBSTRATE_SPECPROFILE_ENABLED
+	ABSDF.SubstrateBakeSpecularProfileToReflectivity(ANoV);
+	BBSDF.SubstrateBakeSpecularProfileToReflectivity(BNoV);
+	BSDF_SETHASSPECPROFILE(ResultBSDF, 0);
+#endif
+
+#if SUBSTRATE_GLINTS_ENABLED 
+	ABSDF.SubstrateBakeGlintToReflectivity();
+	BBSDF.SubstrateBakeGlintToReflectivity();
+	BSDF_SETHASGLINT(ResultBSDF, 0);
+#endif // SUBSTRATE_GLINTS_ENABLED
+
 	// Some parameters will contribute to added luminance: in this case we add them together and saturate to not go out of the safe range
-	BSDF_SETEMISSIVE(ResultBSDF,		BSDF_GETEMISSIVE(ABSDF)								+ BSDF_GETEMISSIVE(ABSDF));
+	BSDF_SETEMISSIVE(ResultBSDF,		BSDF_GETEMISSIVE(BBSDF)								+ BSDF_GETEMISSIVE(ABSDF));
 	SLAB_DIFFUSEALBEDO(ResultBSDF) =	saturate(SLAB_DIFFUSEALBEDO(BBSDF)					+ SLAB_DIFFUSEALBEDO(ABSDF));
 	SLAB_F0(ResultBSDF) =				saturate(SLAB_F0(BBSDF)								+ SLAB_F0(ABSDF));
 	SLAB_F90(ResultBSDF) =				saturate(SLAB_F90(BBSDF)							+ SLAB_F90(ABSDF));
@@ -2653,20 +2859,6 @@ FSubstrateData SubstrateAddParameterBlending(FSubstrateData A, FSubstrateData B,
 	SLAB_FUZZ_AMOUNT(ResultBSDF) =		lerp(SLAB_FUZZ_AMOUNT(BBSDF),					SLAB_FUZZ_AMOUNT(ABSDF),					AMixFactor);
 	SLAB_FUZZ_ROUGHNESS(ResultBSDF) =	lerp(SLAB_FUZZ_ROUGHNESS(BBSDF),				SLAB_FUZZ_ROUGHNESS(ABSDF),					AMixFactor);
 	SLAB_HAZINESS(ResultBSDF) =			LerpHazinessParameterBlending(BBSDF,			ABSDF,										AMixFactor);
-
-#if SUBSTRATE_COMPLEXSPECIALPATH
-#if SUBSTRATE_GLINTS_ENABLED
-	BSDF_SETHASGLINT(ResultBSDF,		BSDF_GETHASGLINT(BBSDF)							| BSDF_GETHASGLINT(ABSDF));
-	SLAB_GLINT_UV(ResultBSDF) =			lerp(SLAB_GLINT_UV(BBSDF),						SLAB_GLINT_UV(ABSDF), AMixFactor);
-	SLAB_GLINT_VALUE(ResultBSDF) =		lerp(SLAB_GLINT_VALUE(BBSDF),					SLAB_GLINT_VALUE(ABSDF), AMixFactor);
-	SLAB_GLINT_UVDDX(ResultBSDF) =		lerp(SLAB_GLINT_UVDDX(BBSDF),					SLAB_GLINT_UVDDX(ABSDF), AMixFactor);
-	SLAB_GLINT_UVDDY(ResultBSDF) =		lerp(SLAB_GLINT_UVDDY(BBSDF),					SLAB_GLINT_UVDDY(ABSDF), AMixFactor);
-#endif // SUBSTRATE_GLINTS_ENABLED
-#if SUBSTRATE_SPECPROFILE_ENABLED
-	BSDF_SETHASSPECPROFILE(ResultBSDF,	BSDF_GETHASSPECPROFILE(BBSDF) | BSDF_GETHASSPECPROFILE(ABSDF));
-	SLAB_SPECPROFILEID(ResultBSDF) = BSDF_GETHASSPECPROFILE(BBSDF) ? SLAB_SPECPROFILEID(BBSDF) : SLAB_SPECPROFILEID(ABSDF);
-#endif // SUBSTRATE_SPECPROFILE_ENABLED
-#endif // SUBSTRATE_COMPLEXSPECIALPATH
 
 	if (BSDF_GETSSSTYPE(ResultBSDF) == SSS_TYPE_DIFFUSION_PROFILE)
 	{
@@ -2721,10 +2913,42 @@ float VerticalLayeringParameterBlendingBSDFCoverageToNormalMix(FSubstrateData To
 #endif
 }
 
-// ==> NOTE: Always pair with the compiler behavior in SubstrateCompilationInfoVerticalLayeringParamBlend
-FSubstrateBSDF SubstrateVerticalLayeringParameterBlending(in FSubstrateBSDF TopBSDF, in FSubstrateBSDF BaseBSDF, uint NewNormalIndex, float NoV)
+float SubstrateComputeTransmittanceNoV(float3 InF0, float3 InV, float3 InN, float InNoV)
 {
-	FSubstrateBSDF ResultBSDF = (FSubstrateBSDF)0;
+	#if 1
+	// For transmittance, we must account the fact that the view ray is going to be refracted at the interface of the slab.
+	// Otherwise, at tangent view direction, the path length traveled within the medium will tend towards infinity. That result in too dark edges and is unrealistic.
+	// To simplifiy things, we refract the view ray as if it was coming from a air interface into a medium of IOR deducted from F0.
+	// If we do this computation once for each slab, it is equivalent to have each layered slab having the same IOR with a single view vector refraction at the top interface.
+	// This is an aproximation we accept for the sake of performance today. 
+	// OutRefractedTransmittanceNoV is used to build ThroughputV that will be used when processing the substrate tree to get correct throughput to layers below.
+	// Ideas for later (requires an update of the substrate tree evaluation)
+	//  1- we could compute IOR for each layers (gather IOR for each slab horizontally integrated) and refract V according to the from/to IOR a the interface.
+	//  2- we could have V from a layer propagated to the next layer in order to have better specular match. 
+	//  3- we could also store extra data in the closure in order to be able to account for that effect for the Lighting vector too.
+	float3 RefractedV = refract(InV, -InN, 1.0 / DielectricF0ToIor(InF0.y));
+	const float OutRefractedTransmittanceNoV = dot(RefractedV, InN);
+	#else
+	const float OutRefractedTransmittanceNoV = InNoV;
+	#endif
+
+	return OutRefractedTransmittanceNoV;
+}
+
+float SubstrateComputeTransmittanceNoV(float3 InF0, float InNoV)
+{
+	const float3 LocalN = float3(0, 0, 1);
+	const float3 LocalV = float3(sqrtFast(1 - saturate(InNoV)), 0, InNoV);
+	return SubstrateComputeTransmittanceNoV(InF0, LocalV, LocalN, InNoV);
+}
+
+FSubstrateData SubstrateVerticalLayeringParameterBlending(in FSubstrateData Top, in FSubstrateData Base, uint NewNormalIndex, float TopNoV, float BaseNoV)
+{
+	FSubstrateData Result = (FSubstrateData)0;
+#define ResultBSDF		Result.InlinedBSDF
+#define TopBSDF			Top.InlinedBSDF
+#define BaseBSDF		Base.InlinedBSDF
+
 #if SUBSTRATE_INLINE_SHADING
 	const float SafeTopCoverage = saturate(TopBSDF.Coverage);
 	const float SafeBaseCoverage = saturate(BaseBSDF.Coverage);
@@ -2746,28 +2970,39 @@ FSubstrateBSDF SubstrateVerticalLayeringParameterBlending(in FSubstrateBSDF TopB
 	BSDF_SETHASF90(ResultBSDF,			BSDF_GETHASF90(BaseBSDF)						| BSDF_GETHASF90(TopBSDF));			// F90: keep union of both even though it will be hard to get a match
 	BSDF_SETHASFUZZ(ResultBSDF,			BSDF_GETHASFUZZ(BaseBSDF)						| BSDF_GETHASFUZZ(TopBSDF));		// Fuzz: keep union of both even though it will be hard to get a match
 
-#if SUBSTRATE_COMPLEXSPECIALPATH
-	BSDF_SETHASGLINT(ResultBSDF, 0); // Disable for now
-	BSDF_SETHASSPECPROFILE(ResultBSDF,	0); // Disable for now
+	// Bake the Specular Profiles into F0/F90 of BSDFs to blend in order to retain some of the original look when using parameter blending or fully simplified materials.
+#if SUBSTRATE_SPECPROFILE_ENABLED
+	TopBSDF.SubstrateBakeSpecularProfileToReflectivity(TopNoV);
+	BaseBSDF.SubstrateBakeSpecularProfileToReflectivity(BaseNoV);
+	BSDF_SETHASSPECPROFILE(ResultBSDF, 0);
 #endif
+
+#if SUBSTRATE_GLINTS_ENABLED 
+	TopBSDF.SubstrateBakeGlintToReflectivity();
+	BaseBSDF.SubstrateBakeGlintToReflectivity();
+	BSDF_SETHASGLINT(ResultBSDF, 0);
+#endif // SUBSTRATE_GLINTS_ENABLED
 
 	// Saved original Base BBSDF MFP to not be changed be changed by EnableSlabBSDFSimpleVolumetric used to compute medium transmittance and scattering.
 	// EnableSlabBSDFSimpleVolumetric will be called at then end of the SubstrateTree as needed later.
 	const float3 OriginalBaseMFP = SLAB_SSSMFP(BaseBSDF);
+
+	// Compute refracted V for evaluating transmittance attenuation used by the bottom layer.
+	const float RefractedTransmittanceNoV = SubstrateComputeTransmittanceNoV(SLAB_F0(TopBSDF), TopNoV);
 
 	// Compute the top slab transmittance that will be used to blend the top and base material parameters.
 	// We do not check BSDF_GETISSIMPLEVOLUME(BSDFContext.BSDF) because that is set when we know the BSDF is not at the bottom later. And here we already know it is not the case.
 	TopBSDF.EnableSlabBSDFSimpleVolumetric();
 	BaseBSDF.EnableSlabBSDFSimpleVolumetric();
 	FParticipatingMedia PM				= SubstrateSlabCreateParticipatingMedia(SLAB_DIFFUSEALBEDO(TopBSDF), SLAB_SSSMFP(TopBSDF));
-	const float3 SlabTransmittanceV		= IsotropicMediumSlabTransmittance(PM, SUBSTRATE_SIMPLEVOLUME_THICKNESS_M, NoV);
+	const float3 SlabTransmittanceV		= IsotropicMediumSlabTransmittance(PM, SUBSTRATE_SIMPLEVOLUME_THICKNESS_M, RefractedTransmittanceNoV);
 	const float3 SlabTransmittanceN		= IsotropicMediumSlabTransmittance(PM, SUBSTRATE_SIMPLEVOLUME_THICKNESS_M, 1.0f /*Normal incidence i.e., NoL == 1.f*/);
 	const float3 SlabTransmittance		= SlabTransmittanceV * SlabTransmittanceN;
 
 	// We need to convert the scattering from the top layer to an additional albedo without light source direction.
 	// There is no right answer here since we are adding energy without accounting for the directionality of directional or other local lights.
 	// IsotropicMediumSlabEnvDirectionalAlbedo seems to set too much energy so instead the one for punctual light is used instead and looks more reasonable after some empirical tests.
-	float3 TopSlabAlbedo = IsotropicMediumSlabPunctualDirectionalAlbedo(PM, NoV, 1.0f);
+	float3 TopSlabAlbedo = IsotropicMediumSlabPunctualDirectionalAlbedo(PM, TopNoV, 1.0f);
 
 	// SUBSTRATE_TODO account for energy conservation here.
 
@@ -2794,20 +3029,6 @@ FSubstrateBSDF SubstrateVerticalLayeringParameterBlending(in FSubstrateBSDF TopB
 	SLAB_FUZZ_AMOUNT(ResultBSDF) =		lerp(SLAB_FUZZ_AMOUNT(TopBSDF),					SLAB_FUZZ_AMOUNT(BaseBSDF), TopToBottomLerp);
 	SLAB_FUZZ_ROUGHNESS(ResultBSDF) =	lerp(SLAB_FUZZ_ROUGHNESS(TopBSDF),				SLAB_FUZZ_ROUGHNESS(BaseBSDF),TopToBottomLerp);
 	SLAB_HAZINESS(ResultBSDF) =			LerpHazinessParameterBlending(TopBSDF,			BaseBSDF,					TopToBottomLerp);
-
-#if SUBSTRATE_COMPLEXSPECIALPATH
-#if SUBSTRATE_GLINTS_ENABLED
-	BSDF_SETHASGLINT(ResultBSDF,		BSDF_GETHASGLINT(TopBSDF)						| BSDF_GETHASGLINT(BaseBSDF));
-	SLAB_GLINT_UV(ResultBSDF) =			lerp(SLAB_GLINT_UV(TopBSDF),					SLAB_GLINT_UV(BaseBSDF), TopToBottomLerp);
-	SLAB_GLINT_VALUE(ResultBSDF) =		lerp(SLAB_GLINT_VALUE(TopBSDF),					SLAB_GLINT_VALUE(BaseBSDF), TopToBottomLerp);
-	SLAB_GLINT_UVDDX(ResultBSDF) =		lerp(SLAB_GLINT_UVDDX(TopBSDF),					SLAB_GLINT_UVDDX(BaseBSDF), TopToBottomLerp);
-	SLAB_GLINT_UVDDY(ResultBSDF) =		lerp(SLAB_GLINT_UVDDY(TopBSDF),					SLAB_GLINT_UVDDY(BaseBSDF), TopToBottomLerp);
-#endif // SUBSTRATE_GLINTS_ENABLED
-#if SUBSTRATE_SPECPROFILE_ENABLED
-	BSDF_SETHASSPECPROFILE(ResultBSDF,	BSDF_GETHASSPECPROFILE(TopBSDF) | BSDF_GETHASSPECPROFILE(BaseBSDF));
-	SLAB_SPECPROFILEID(ResultBSDF) = 	BSDF_GETHASSPECPROFILE(TopBSDF) ? SLAB_SPECPROFILEID(TopBSDF) : SLAB_SPECPROFILEID(BaseBSDF);
-#endif // SUBSTRATE_SPECPROFILE_ENABLED
-#endif // SUBSTRATE_COMPLEXSPECIALPATH
 
 	// Anisotropy is disabled with vertical blending. 
 	SLAB_ANISOTROPY(ResultBSDF) =		0.f;
@@ -2848,16 +3069,14 @@ FSubstrateBSDF SubstrateVerticalLayeringParameterBlending(in FSubstrateBSDF TopB
 #endif
 
 #endif
-	return ResultBSDF;
-}
 
-FSubstrateData SubstrateVerticalLayeringParameterBlending(FSubstrateData Top, FSubstrateData Base, uint NewNormalIndex, float NoV)
-{
-	FSubstrateData Result = GetInitialisedSubstrateData();
-	Result.InlinedBSDF = SubstrateVerticalLayeringParameterBlending(Top.InlinedBSDF, Base.InlinedBSDF, NewNormalIndex, NoV);
 #if USE_DEVELOPMENT_SHADERS
 	Result.PreviewColor = lerp(Top.PreviewColor, Base.PreviewColor, 0.5);
 #endif
+
+#undef ResultBSDF
+#undef TopBSDF
+#undef BaseBSDF
 	return Result;
 }
 
@@ -2876,6 +3095,37 @@ FSubstrateData SubstrateWeightParameterBlending(FSubstrateData A, float Weight)
 #endif
 
 	return SubstrateData;
+}
+
+float SelectParameterBlendingToNormal(float SelectValue)
+{
+	if (SelectValue <= 0.0f)
+	{
+		return 0.0f;
+	}
+	return 1.0f;
+}
+
+FSubstrateData SubstrateSelectParameterBlending(FSubstrateData A, FSubstrateData B, float SelectValue, uint NewNormalIndex, inout uint OutSharedLocalBasisTypes)
+{
+	// It is fine to reuse A&B and morph them since they are here a copy of the original SubstrateData.
+
+	if (SelectValue <= 0.0f)
+	{
+		BSDF_SETSHAREDLOCALBASISID(A.InlinedBSDF, NewNormalIndex);
+		if (!SUBSTRATE_FASTPATH && BSDF_GETHASANISOTROPY(A.InlinedBSDF))
+		{
+			SubstrateRequestSharedLocalBasisTangent(OutSharedLocalBasisTypes, NewNormalIndex);
+		}
+		return A;
+	}
+
+	BSDF_SETSHAREDLOCALBASISID(B.InlinedBSDF, NewNormalIndex);
+	if (!SUBSTRATE_FASTPATH && BSDF_GETHASANISOTROPY(B.InlinedBSDF))
+	{
+		SubstrateRequestSharedLocalBasisTangent(OutSharedLocalBasisTypes, NewNormalIndex);
+	}
+	return B;
 }
 
 void SubstrateGetThinFilmF0F90(float NoV, float ThinFilmNormalizedThickness, float ThinFilmIOR, inout float3 OutF0, inout float3 OutF90)
@@ -2976,7 +3226,9 @@ void FSubstrateBSDF::SubstrateSanitizeBSDF()
 	{
 		case SUBSTRATE_BSDF_TYPE_SLAB:
 		{
-			BSDF_SETEMISSIVE(this, clamp(BSDF_GETEMISSIVE(this), 0.0, Max10BitsFloat));
+			// We do not clamp emissive luminance upper bound. This is done later in the base pass within pre-exposed luminance space.
+			BSDF_SETEMISSIVE(this, max(BSDF_GETEMISSIVE(this), 0.0));
+
 			SLAB_DIFFUSEALBEDO(this) = SanitizeDiffuseAlbedo(SLAB_DIFFUSEALBEDO(this));
 			SLAB_F0(this) = SanitizeF0(SLAB_F0(this));
 			SLAB_F90(this) = saturate(SLAB_F90(this));
@@ -3013,7 +3265,9 @@ void FSubstrateBSDF::SubstrateSanitizeBSDF()
 		}
 		case SUBSTRATE_BSDF_TYPE_HAIR:
 		{
-			BSDF_SETEMISSIVE(this, clamp(BSDF_GETEMISSIVE(this), 0.0, Max10BitsFloat));
+			// We do not clamp emissive luminance upper bound. This is done later in the base pass within pre-exposed luminance space.
+			BSDF_SETEMISSIVE(this, max(BSDF_GETEMISSIVE(this), 0.0));
+
 			HAIR_BASECOLOR(this) = SanitizeDiffuseAlbedo(HAIR_BASECOLOR(this));
 			HAIR_SCATTER(this) = saturate(HAIR_SCATTER(this));
 			HAIR_ROUGHNESS(this) = SanitizeRoughness(HAIR_ROUGHNESS(this));
@@ -3023,7 +3277,9 @@ void FSubstrateBSDF::SubstrateSanitizeBSDF()
 		}
 		case SUBSTRATE_BSDF_TYPE_EYE:
 		{
-			BSDF_SETEMISSIVE(this, clamp(BSDF_GETEMISSIVE(this), 0.0, Max10BitsFloat));
+			// We do not clamp emissive luminance upper bound. This is done later in the base pass within pre-exposed luminance space.
+			BSDF_SETEMISSIVE(this, max(BSDF_GETEMISSIVE(this), 0.0));
+
 			EYE_DIFFUSEALBEDO(this) = SanitizeDiffuseAlbedo(EYE_DIFFUSEALBEDO(this));
 			EYE_ROUGHNESS(this) = SanitizeRoughness(EYE_ROUGHNESS(this));
 			EYE_IRISDISTANCE(this) = saturate(EYE_IRISDISTANCE(this));
@@ -3034,7 +3290,9 @@ void FSubstrateBSDF::SubstrateSanitizeBSDF()
 		}
 		case SUBSTRATE_BSDF_TYPE_SINGLELAYERWATER:
 		{
-			BSDF_SETEMISSIVE(this, clamp(BSDF_GETEMISSIVE(this), 0.0, Max10BitsFloat));
+			// We do not clamp emissive luminance upper bound. This is done later in the base pass within pre-exposed luminance space.
+			BSDF_SETEMISSIVE(this, max(BSDF_GETEMISSIVE(this), 0.0));
+
 			SLW_BASECOLOR(this) = SanitizeDiffuseAlbedo(SLW_BASECOLOR(this));
 			SLW_METALLIC(this) = saturate(SLW_METALLIC(this));
 			SLW_SPECULAR(this) = SanitizeF0(SLW_SPECULAR(this));
@@ -3050,7 +3308,7 @@ void FSubstrateBSDF::SubstrateSanitizeBSDF()
 		}
 		case SUBSTRATE_BSDF_TYPE_UNLIT:
 		{
-		#if MATERIAL_ALLOW_NEGATIVE_EMISSIVECOLOR == 0
+		#if MATERIAL_ALLOW_NEGATIVE_EMISSIVECOLOR == 0 // Only Unlit can have negative emissive if specified
 			// We do not clamp emissive luminance upper bound. This is done later in the base pass within pre-exposed luminance space.
 			BSDF_SETEMISSIVE(this, max(BSDF_GETEMISSIVE(this), 0.0));
 		#endif
@@ -3061,62 +3319,19 @@ void FSubstrateBSDF::SubstrateSanitizeBSDF()
 	}
 }
 
-// Description of SSS conversions
-//
-// Opaque
-// ======
-//               |                     Bottom                      |         !Bottom          |
-//               |          Thin          |          Thick         |                          |
-//               |----------------------------------------------------------------------------|
-// SSS Diffusion |        SSS / MFP       |       SSS / MFP        |  SimpleVolume / Res.MFP  | 
-// SSS Profile   |        SSS / MFP       |       SSS / MFP        |  SimpleVolume / Res.MFP  | 
-// SSS Wrap      |      SSS / Res.MFP     |     SSS / Res.MFP      |  SimpleVolume / Res.MFP  | 
-// SSS Invalid   |                        |                        |                          | 
-//
-// Translucent
-// ===========
-//               |                     Bottom                      |         !Bottom          |
-//               |          Thin          |          Thick         |                          |
-//               |----------------------------------------------------------------------------|
-// SSS Diffusion | SimpleVolume / Res.MFP | SimpleVolume / Res.MFP |  SimpleVolume / Res.MFP  | 
-// SSS Profile   | SimpleVolume / Res.MFP | SimpleVolume / Res.MFP |  SimpleVolume / Res.MFP  | 
-// SSS Wrap      | SimpleVolume / Res.MFP | SimpleVolume / Res.MFP |  SimpleVolume / Res.MFP  | 
-// SSS Invalid   |                        |                        |                          | 
-
-//  Res.MFP : Rescaled MFP in computation space i.e., MFP is rescaled for a thickness of 1m
-
 // Convert to simple volume to get some transmittance
 void FSubstrateBSDF::PostProcessSlabBeforeLighting(bool bIsSubstrateOpaqueMaterial)
 {
-	// Two sided lighting can only be evaluated on the bottom layer, together with option SSS. Otherwise, the simple volume will be used.
-	// At the moment, a material can't be thin & simple volume at the same time. This should be fixed by unifying SSSDiffusion|SSSWrap|SimpleVolume into a single evaluation function
-	const bool bIsThin = this.bIsBottom && BSDF_GETISTHIN(this) && bIsSubstrateOpaqueMaterial;
-
-	// We want simple volumetric only if the MFP input is pluged in, otherwise we avoid dealing with simple volumetric.
-	// We also do not want to use the simple volumetric path if we are dealing with an opaque material and this slab is not at the bottom.
-	// And when opaque, the bottom layer must be opaque and thus will ahve a solid opaque diffuse color.
-	const bool bIsSimpleVolume = !bIsThin && BSDF_GETHASMFP(this) && (!bIsSubstrateOpaqueMaterial || (bIsSubstrateOpaqueMaterial && !this.bIsBottom));
-
-	if (bIsSimpleVolume)
+	// Force simple volume and MFP rescaling if the layer is not at the bottom or if sss type is already SimpleVolume. 
+	// In this case, it only rescales the MFP. The MFP rescaling can't be done before, as the thickness needs to be 
+	// preserved (i.e. not normalized) for rough refraction computation
+	// Side-effect:
+	// * Rescale MFP to computation space
+	// * Set thickness to normalized simple volume thickness
+	// * Set SSS type to SimpleVolume
+	if (BSDF_GETHASMFP(this) && (!this.bIsBottom || BSDF_GETSSSTYPE(this) == SSS_TYPE_SIMPLEVOLUME))
 	{
-		// * Rescale MFP to computation space
-		// * Set Invalid SSS type
-		// * Set IsSimpleVolume
 		this.EnableSlabBSDFSimpleVolumetric();
-	}
-	else if (bIsThin)
-	{
-		// Only rescale MFP to computation space for SSS wrap. 
-		// SSS Diffuse types use their 'original' MFP for diffusion
-		if (BSDF_GETSSSTYPE(this) == SSS_TYPE_WRAP)
-		{
-			this.EnableSlabMFPComputationSpace();
-		}
-	}
-	else
-	{
-		// If not selected or not possible to have two sided lighting enabled (not bottom layer or SSSProfile is enabled), let's make sure we disable the feature.
-		BSDF_SETISTHIN(this, 0);
 	}
 }
 
@@ -3135,13 +3350,43 @@ void FSubstrateBSDF::PostProcessBSDFBeforeLighting(bool bIsSubstrateOpaqueMateri
 bool FSubstrateBSDF::HasScatteringData()
 {
 	const uint SSSType = BSDF_GETSSSTYPE(this);
-	return SSSType != SSS_TYPE_INVALID && SSSType != SSS_TYPE_SIMPLEVOLUME;
+	return SSSType != SSS_TYPE_NONE && SSSType != SSS_TYPE_SIMPLEVOLUME;
 }
 
 bool FSubstrateBSDF::HasBackScattering()
 {
 	const uint SSSType = BSDF_GETSSSTYPE(this);
-	return SSSType != SSS_TYPE_INVALID && SSSType != SSS_TYPE_SIMPLEVOLUME;
+	return SSSType != SSS_TYPE_NONE && SSSType != SSS_TYPE_SIMPLEVOLUME;
+}
+
+void FSubstrateBSDF::SubstrateBakeSpecularProfileToReflectivity(in float NoV)
+{
+#if SUBSTRATE_SPECPROFILE_ENABLED
+	if (BSDF_GETHASSPECPROFILE(this))
+	{
+		// Evaluate the spec lut
+		const uint SpecProfileID = SLAB_SPECPROFILEID(this);
+		const float3 SpecLUTSample = EvaluateSpecularProfile(SpecProfileID, NoV, 1.0f/*NoL*/, 1.0f/*VoH*/, 1.0f/*NoH*/);
+		SLAB_F0(this) *= SpecLUTSample;
+		SLAB_F90(this) *= SpecLUTSample;
+		BSDF_SETHASSPECPROFILE(this, 0);
+	}
+#endif
+}
+
+void FSubstrateBSDF::SubstrateBakeGlintToReflectivity()
+{
+#if SUBSTRATE_COMPLEXSPECIALPATH
+	// It does not work to blend glints attributes when using parameter blending or fully simplified materials.
+	// So for such case we bake the glints as a specular lobe, reducing reflectivity according to glint amount/coverage.
+	if (BSDF_GETHASGLINT(this))
+	{
+		const float GlintCoverage = saturate(SLAB_GLINT_VALUE(this));
+		SLAB_F0(this) *= GlintCoverage;
+		SLAB_F90(this) *= GlintCoverage;
+		BSDF_SETHASGLINT(this, 0);
+	}
+#endif
 }
 
 // Return 0 if v is zero, 1 otherwise
@@ -3289,7 +3534,6 @@ float3 SubstrateGetBSDFSpecularF0(in FSubstrateBSDF BSDF)
 	}
 	return 0.f;
 }
-float3 SubstrateGetBSDFSpecularColor(in FSubstrateBSDF BSDF) { return SubstrateGetBSDFSpecularF0(BSDF);  }
 
 float3 SubstrateGetBSDFSpecularF90(in FSubstrateBSDF BSDF)
 {
@@ -3308,9 +3552,9 @@ void SubstrateSetBSDFSpecularF0(in FSubstrateBSDF BSDF, float3 F0)
 	switch (BSDF_GETTYPE(BSDF))
 	{
 	case SUBSTRATE_BSDF_TYPE_SLAB: 				SLAB_F0(BSDF) = F0; break;
-	case SUBSTRATE_BSDF_TYPE_HAIR: 				HAIR_SPECULAR(BSDF) = F0ToDielectricSpecular(max3(F0.x, F0.y, F0.z)); break;
+	case SUBSTRATE_BSDF_TYPE_HAIR: 				HAIR_SPECULAR(BSDF) = F0RGBToDielectricSpecular(F0); break;
 	case SUBSTRATE_BSDF_TYPE_EYE: 				/* EYE_F0 us hardcoded */ break;
-	case SUBSTRATE_BSDF_TYPE_SINGLELAYERWATER:	SLW_SPECULAR(BSDF) = F0ToDielectricSpecular(max3(F0.x, F0.y, F0.z)); break;
+	case SUBSTRATE_BSDF_TYPE_SINGLELAYERWATER:	SLW_SPECULAR(BSDF) = F0RGBToDielectricSpecular(F0); break;
 	}
 }
 
@@ -3331,7 +3575,7 @@ float3 SubstrateGetBSDFSubSurfaceColor(in FSubstrateBSDF BSDF)
 	{
 	case SUBSTRATE_BSDF_TYPE_SLAB:
 	{
-		if (BSDF_GETSSSTYPE(BSDF) != SSS_TYPE_INVALID)
+		if (BSDF_GETSSSTYPE(BSDF) != SSS_TYPE_NONE)
 		{
 			const float3 Extinction = 1.0f / max(SUBSTRATE_EPSILON, SLAB_SSSMFP(BSDF) * CENTIMETER_TO_METER);
 			return ExtinctionToTransmittance(Extinction, SUBSTRATE_SIMPLEVOLUME_THICKNESS_CM * CENTIMETER_TO_METER);
@@ -3349,11 +3593,27 @@ float3 SubstrateGetBSDFSubSurfaceColor(in FSubstrateBSDF BSDF)
 	return 0.f;
 }
 
+uint SubstrateGetBSDFSubSurfaceProfileID(in FSubstrateBSDF BSDF)
+{
+	switch (BSDF_GETTYPE(BSDF))
+	{
+	case SUBSTRATE_BSDF_TYPE_SLAB:
+	case SUBSTRATE_BSDF_TYPE_EYE:
+	{
+		if (BSDF_GETSSSTYPE(BSDF) == SSS_TYPE_DIFFUSION_PROFILE)
+		{
+			return SubstrateSubsurfaceProfileIdTo8bits(SLAB_SSSPROFILEID(BSDF));
+		}
+	}
+	}
+	return 0;
+}
+
 float SubstrateGetBSDFSpecular(in FSubstrateBSDF BSDF)
 {
 	switch (BSDF_GETTYPE(BSDF))
 	{
-	case SUBSTRATE_BSDF_TYPE_SLAB: 				return F0ToDielectricSpecular(SLAB_F0(BSDF).x);
+	case SUBSTRATE_BSDF_TYPE_SLAB: 				return F0RGBToDielectricSpecular(SLAB_F0(BSDF));
 	case SUBSTRATE_BSDF_TYPE_HAIR: 				return HAIR_SPECULAR(BSDF);
 	case SUBSTRATE_BSDF_TYPE_EYE: 				return F0ToDielectricSpecular(EYE_F0(BSDF));
 	case SUBSTRATE_BSDF_TYPE_SINGLELAYERWATER:	return SLW_SPECULAR(BSDF);
@@ -3433,22 +3693,21 @@ FSubstrateIrradianceAndOcclusion SubstrateGetIrradianceAndAO(in FSubstratePixelH
 	return SubstrateUnpackIrradianceAndOcclusion(HEADER_GETIRRADIANCE_AO(Header.State));
 }
 
+uint SubstrateGetPackedIrradianceAndAO(in FSubstratePixelHeader Header)
+{
+	return HEADER_GETIRRADIANCE_AO(Header.State);
+}
+
 float SubstrateGetLegacyShadingModels(in FSubstrateBSDF BSDF)
 {
 	switch (BSDF_GETTYPE(BSDF))
 	{
 	case SUBSTRATE_BSDF_TYPE_SLAB:
 	{
-		// Base on features, we can only partially recovers the original shading models. Shading models like foliage, eye, clear coat are impossible/harder to infer.
+		// Based on features, we can only partially recovers the original shading models. Shading models like foliage, eye, clear coat are impossible/harder to infer.
 		if (BSDF_GETSSSTYPE(BSDF) == SSS_TYPE_DIFFUSION_PROFILE)	{ return SHADINGMODELID_SUBSURFACE_PROFILE; }
-		else if (BSDF_GETSSSTYPE(BSDF) == SSS_TYPE_WRAP)		
-		{ 
-			if (BSDF_GETISTHIN(BSDF))
-			{
-				return SHADINGMODELID_TWOSIDED_FOLIAGE;
-			}
-			return SHADINGMODELID_SUBSURFACE; 
-		}
+		else if (BSDF_GETSSSTYPE(BSDF) == SSS_TYPE_WRAP)			{ return SHADINGMODELID_SUBSURFACE; }
+		else if (BSDF_GETSSSTYPE(BSDF) == SSS_TYPE_TWO_SIDED_WRAP)	{ return SHADINGMODELID_TWOSIDED_FOLIAGE; }
 		else if (BSDF_GETHASFUZZ(BSDF))								{ return SHADINGMODELID_CLOTH; }
 		else
 		{ 
@@ -3515,6 +3774,34 @@ float4 UnpackColorGamma2ToLinearAlphaLinear(uint In)
 {
 	float4 Out = UnpackRGBA8(In);
 	return float4(SubstrateSrgbToLinear(Out.rgb), Out.a);
+}
+
+uint PackR6G7B6Gamma2(float3 rgb, float Dither)
+{
+	// We execute a dither that can go in positive/negative direction to avoid surfaces to looks overall brighter.
+	const float CenteredDither = Dither - 0.5f;
+	const float Dither8bits = CenteredDither * 1.0f / 255.0f;
+	const float Dither7bits = CenteredDither * 1.0f / 127.0f;
+	const float Dither6bits = CenteredDither * 1.0f / 63.0f;
+	const float3 Dither676 = float3(Dither6bits, Dither7bits, Dither6bits);
+
+	// Dither value to hide more aggressive bit reduction.
+	const float3 dithered_rgb = DitherIfNonBlack(SubstrateLinearToSrgb(saturate(rgb)), Dither676);
+
+	uint r = (uint(dithered_rgb.r * 63.0f ) <<  0);
+	uint g = (uint(dithered_rgb.g * 127.0f) <<  6);
+	uint b = (uint(dithered_rgb.b * 63.0f ) << 13);
+	return r | g | b;
+}
+
+float3 UnpackR6G7B6Gamma2(uint rgb)
+{
+	float3 Out;
+	Out.r = float((rgb >>  0) & 0x3F) * (1.0f / 63.0f);
+	Out.g = float((rgb >>  6) & 0x7F) * (1.0f / 127.0f);
+	Out.b = float((rgb >> 13) & 0x3F) * (1.0f / 63.0f);
+
+	return SubstrateSrgbToLinear(Out);
 }
 
 uint PackR7G7B6Gamma2(float3 rgb, float Dither)
@@ -3642,96 +3929,39 @@ float3 SubstrateUnpackNormal22(uint PackedNormal)
 }
 
 
-#define SUBSTRATE_TANGENT_SYMMETRY 1
+// 11:11:10 encoding of normal + tangent angle
 uint SubstratePackNormalAndTangent(in float3 Normal, in float3 Tangent)
 {
-	uint X10Bits;
-	uint Y10Bits;
-	uint Z11Bits;
-	uint W1Bit;
-
 	// Oct. encoding for the normal
-	{
-		float l1norm = abs(Normal.x) + abs(Normal.y) + abs(Normal.z);
-		float2 result = Normal.xy * (1.0 / l1norm);
-		if (Normal.z < 0.0)
-		{
-			result = (1.0 - abs(result.yx)) * SignNotZero(result.xy);
-		}
-		X10Bits = uint(clamp(result.x * 511.0f + 512.0f, 0.0f, 1023.0f));
-		Y10Bits = uint(clamp(result.y * 511.0f + 512.0f, 0.0f, 1023.0f));
-	}
+	float2 OctF = UnitVectorToOctahedron(Normal);
+	uint XBits = uint(round(OctF.x * 1023.0f + 1023.0f));
+	uint YBits = uint(round(OctF.y * 1023.0f + 1023.0f));
 
-	// Oct. encoding for the projected tangent, relative to an generated ortho frame based on normal
-	{
-		// Use the quantize normal to regenerate the ortho. frame. This removes discontinuities
-		float x = float(int(X10Bits) - 512) / 511.0f;
-		float y = float(int(Y10Bits) - 512) / 511.0f;
-		Normal = float3(x, y, 1.0f - abs(x) - abs(y));
-		if (Normal.z < 0.0f)
-		{
-			Normal.xy = (1.0f - abs(Normal.yx)) * SignNotZero(Normal.xy);
-		}
-		Normal = normalize(Normal);
-
-		float3x3 LocalRef = GetTangentBasis(Normal);
-		float2 ProjXY = float2(dot(LocalRef[0], Tangent), dot(LocalRef[1], Tangent));
-	#if SUBSTRATE_TANGENT_SYMMETRY
-		// Use symmetry to improve precision
-		ProjXY = ProjXY.x >= 0 ? ProjXY : -ProjXY.xy;
-	#endif
-		float l1norm = abs(ProjXY.x) + abs(ProjXY.y);
-		float2 result = ProjXY.xy * (1.0 / l1norm);
-
-	#if SUBSTRATE_TANGENT_SYMMETRY
-		Z11Bits = uint(clamp(result.x * 2047.0f, 0.0f, 2047.0f));
-	#else
-		Z11Bits = uint(clamp(result.x * 1023.0f + 1024.0f, 0.0f, 2047.0f));
-	#endif
-		W1Bit   = ProjXY.y >= 0 ? 1u : 0u;
-	}
-
-	return
-		 (0x3FF & X10Bits)        | 
-		((0x3FF & Y10Bits) << 10) | 
-		((0x7FF & Z11Bits) << 20) |
-		((0x1   & W1Bit  ) << 31);
+	// Oct. encoding for the projected tangent, relative to a generated ortho frame based on decoded normal
+	float3x3 Basis = GetTangentBasis(OctahedronToUnitVector(float2(XBits, YBits) / 1023.0f - 1.0f));
+	float TX = dot(Basis[0], Tangent);
+	float TY = dot(Basis[1], Tangent);
+	float PseudoAngle = abs(TY) / (abs(TX) + abs(TY)); // Coarse ArcTan, returns value in [0,1]
+	uint ABits = uint(round(PseudoAngle * 255.0f));
+	// Merge all quantized quantities and sign bits of the tangent
+	return XBits | (YBits << 11) | (ABits << 22) | ((asuint(TX) >> 1) & 0x40000000u) | (asuint(TY) & 0x80000000u);
 }
 
 void SubstrateUnpackNormalAndTangent(inout float3 Normal, inout float3 Tangent, in uint InPacked)
 {
-	uint X10Bits = 0x3FF &  InPacked;
-	uint Y10Bits = 0x3FF & (InPacked>>10);
-	uint Z11bits = 0x7FF & (InPacked>>20);
-	uint W1Bit   = 0x1   & (InPacked>>31);
+	uint XBits  = (InPacked      ) & 2047;
+	uint YBits  = (InPacked >> 11) & 2047;
+	uint ABits  = (InPacked >> 22) & 255;
 
-	// Oct. decoding for the normal
-	{
-		float x = float(int(X10Bits) - 512) / 511.0f;
-		float y = float(int(Y10Bits) - 512) / 511.0f;
-
-		Normal = float3(x, y, 1.0f - abs(x) - abs(y));
-		if (Normal.z < 0.0f)
-		{
-			Normal.xy = (1.0f - abs(Normal.yx)) * SignNotZero(Normal.xy);
-		}
-		Normal = normalize(Normal);
-	}
-
-	// Oct. decoding for the projected tangent, relative to an generated ortho frame based on normal
-	{
-		// Create intermediate basis
-		float3x3 LocalRef = GetTangentBasis(Normal);
-	#if SUBSTRATE_TANGENT_SYMMETRY
-		float x = float(Z11bits) / 2047.0f;
-	#else
-		float x = float(int(Z11bits) - 1024) / 1023.0f;
-	#endif
-		float Sign = (W1Bit > 0 ? 1 : -1);
-		float2 ProjX = float2(x, 1.0f - abs(x));
-		Tangent = LocalRef[0] * ProjX.x + LocalRef[1] * ProjX.y * Sign;
-		Tangent = normalize(Tangent);
-	}
+	Normal = OctahedronToUnitVector(float2(XBits, YBits) / 1023.0f - 1.0f);
+	float3x3 Basis = GetTangentBasis(Normal);
+	float Y = float(ABits) / 255.0f;
+	float2 P = float2(1.0f - Y, Y);
+	// restore sign bits
+	P.x = asfloat(asuint(P.x) | ((InPacked << 1) & 0x80000000u));
+	P.y = asfloat(asuint(P.y) | ((InPacked     ) & 0x80000000u));
+	P = normalize(P);
+	Tangent = Basis[0] * P.x + Basis[1] * P.y;
 }
 
 void SubstrateLoad_R11G11B10F(FSubstrateMaterialContainer SubstrateBuffer, inout FSubstrateAddressing SubstrateAddressing, inout float3 A)
@@ -3874,8 +4104,8 @@ FSubstratePixelHeader UnpackSubstrateHeaderIn(uint PackedHeader, inout FSubstrat
 		Out.ClosureCount = Out.IsSubstrateMaterial() ? 1 : 0; 
 
 	  #if SUBSTRATE_DEFERRED_SHADING
-		Out.SharedLocalBasesTypes_PackedHeader = PackedHeader; // ?
-		Out.SharedLocalBasesIndexOffset = 0; // Unused
+		Out.PackedHeader = PackedHeader;
+		Out.SharedLocalBasesIndexOffset = 0;	// Unused
 
 		Out.PackedTopLayerData = SubstrateLoadTopLayerData(InSubstrateTopLayerTexture, SubstrateAddressing);
 		SubstrateAddressing.ReadBytes += 4;
@@ -3884,13 +4114,13 @@ FSubstratePixelHeader UnpackSubstrateHeaderIn(uint PackedHeader, inout FSubstrat
 	#if SUBSTRATE_COMPLEXPATH
 	else
 	{
-		uint SharedLocalBasesCount = HEADER_GETSHAREDLOCALBASESCOUNT(PackedHeader); // ?
+		uint SharedLocalBasesCount = HEADER_GETSHAREDLOCALBASESCOUNT(PackedHeader);
 		uint SharedLocalBasesTypes = HEADER_GETSHAREDLOCALBASESTYPE(PackedHeader);
 
 		Out.SetIsComplexSpecialMaterial((PackedHeader & HEADER_COMPLEXSPECIALPATH_MASK) > 0);
 
 	#if SUBSTRATE_DEFERRED_SHADING
-		Out.SharedLocalBasesTypes_PackedHeader = SharedLocalBasesTypes;
+		Out.PackedHeader = PackedHeader;
 		Out.PackedTopLayerData = 0;
 
 		// Only keep the offset to the shared local bases memory. We are going to load them on demand.
@@ -3920,9 +4150,25 @@ FSubstratePixelHeader UnpackSubstrateHeaderIn(FSubstrateMaterialContainer Substr
 	return Out;
 }
 
-bool IsSubstrateSlabFastPathCompatible(in FSubstrateBSDF BSDF)
+bool IsSubstrateSlabCompatible_SimplePath(in FSubstrateBSDF BSDF)
 {
-	return (BSDF.State & SLAB_COMPLEX_PATH_MASK) == 0;
+	//return (BSDF.State & SLAB_NOT_SINGLE_PATH_MASK) == 0;
+	return (BSDF.State & (SLAB_SINGLE_PATH_MASK | SLAB_COMPLEX_PATH_MASK | SLAB_COMPLEX_SPECIAL_PATH_MASK)) == 0;
+}
+
+bool IsSubstrateSlabCompatible_SinglePath(in FSubstrateBSDF BSDF)
+{
+	return (BSDF.State & (SLAB_COMPLEX_PATH_MASK | SLAB_COMPLEX_SPECIAL_PATH_MASK)) == 0;
+}
+
+bool IsSubstrateSlabCompatible_ComplexPath(in FSubstrateBSDF BSDF)
+{
+	return (BSDF.State & (SLAB_COMPLEX_SPECIAL_PATH_MASK)) == 0;
+}
+
+bool IsSubstrateSlabCompatible_ComplexSpecialPath(in FSubstrateBSDF BSDF)
+{
+	return true;
 }
 
 void FSubstrateBSDF::UnpackFastPathSlabBSDF(uint2 PackedData01)
@@ -3946,7 +4192,7 @@ FSubstrateBSDF UnpackFastPathSubstrateBSDFIn(FSubstrateMaterialContainer Substra
 	FSubstrateBSDF OutBSDF = (FSubstrateBSDF)0;
 
 #if SUBSTRATE_DEFERRED_SHADING
-	uint Data0 = SubstratePixelHeader.SharedLocalBasesTypes_PackedHeader;
+	uint Data0 = SubstratePixelHeader.PackedHeader;
 	uint Data1 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 	OutBSDF.State = 0;
 	OutBSDF.LuminanceWeightV = 1.0f;
@@ -3975,7 +4221,7 @@ FSubstrateBSDF UnpackFastPathSubstrateBSDFIn(FSubstrateMaterialContainer Substra
 	BSDF_SETHASF90(OutBSDF, 0);
 	BSDF_SETHASANISOTROPY(OutBSDF, 0);
 	BSDF_SETISTOPLAYER(OutBSDF, 1);
-	BSDF_SETSSSTYPE(OutBSDF, SSS_TYPE_INVALID);
+	BSDF_SETSSSTYPE(OutBSDF, SSS_TYPE_NONE);
 	BSDF_SETHASHAZINESS(OutBSDF, 0);
 	BSDF_SETISTHIN(OutBSDF, 0);
 	BSDF_SETHASFUZZ(OutBSDF, 0);
@@ -3990,7 +4236,7 @@ FSubstrateBSDF UnpackFastWaterPathSubstrateBSDFIn(FSubstrateMaterialContainer Su
 	FSubstrateBSDF OutBSDF = (FSubstrateBSDF)0;
 
 #if SUBSTRATE_DEFERRED_SHADING
-	uint Data0 = SubstratePixelHeader.SharedLocalBasesTypes_PackedHeader;
+	uint Data0 = SubstratePixelHeader.PackedHeader;
 	uint Data1 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 	OutBSDF.State = 0;
 	OutBSDF.LuminanceWeightV = 1.0f;
@@ -4021,7 +4267,7 @@ FSubstrateBSDF UnpackFastWaterPathSubstrateBSDFIn(FSubstrateMaterialContainer Su
 	BSDF_SETHASF90(OutBSDF, 0);
 	BSDF_SETHASANISOTROPY(OutBSDF, 0);
 	BSDF_SETISTOPLAYER(OutBSDF, 1);
-	BSDF_SETSSSTYPE(OutBSDF, SSS_TYPE_INVALID);
+	BSDF_SETSSSTYPE(OutBSDF, SSS_TYPE_NONE);
 	BSDF_SETHASHAZINESS(OutBSDF, 0);
 	BSDF_SETISTHIN(OutBSDF, 0);
 	BSDF_SETHASFUZZ(OutBSDF, 0);
@@ -4057,7 +4303,7 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 	{
 		uint Data = 0;
 	#if SUBSTRATE_DEFERRED_SHADING
-		Data = SubstrateHeader.SharedLocalBasesTypes_PackedHeader;
+		Data = SubstrateHeader.PackedHeader;
 	#endif
 
 		// Restore the BSDF common state
@@ -4086,19 +4332,20 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 			if (OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_CLEARCOAT)
 			{
 			#if SUBSTRATE_DEFERRED_SHADING
-				uint Data0 = SubstrateHeader.SharedLocalBasesTypes_PackedHeader;
+				uint Data0 = SubstrateHeader.PackedHeader;
 				uint Data1 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 				uint Data2 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 
-				const uint PackedDiffuse20Bits	= Data1 & 0x000FFFFF;
-				const uint PackedF024Bits		= Data2 & 0x00FFFFFF;
-				const uint PackedClearCoat16Bits= ((Data1 >> 12) & 0xFF00) | ((Data2 >> 24) & 0x00FF);
-				const uint PackedRoughness8Bits = (Data0 >> 24) & 0xFF;
+				SLAB_ROUGHNESS(OutBSDF)		 = UnpackR7(Data0 >> (HEADER_SINGLE_TOTAL_BIT_COUNT + 0));
 
-				SLAB_DIFFUSEALBEDO(OutBSDF)	= UnpackR7G7B6Gamma2(PackedDiffuse20Bits);
-				SLAB_F0(OutBSDF)			= UnpackRGBA8(PackedF024Bits).xyz;
-				SLAB_HAZINESS(OutBSDF)		= PackedClearCoat16Bits;
-				SLAB_ROUGHNESS(OutBSDF)		= UnpackR8(PackedRoughness8Bits);
+				uint PackedDiffuse19Bits	 = (Data0 >> (HEADER_SINGLE_TOTAL_BIT_COUNT + 7)) & 0x3F;	// low  6  bits
+				PackedDiffuse19Bits			|= (Data1 & 0x1FFF) << 6;									// high 13 bits
+				SLAB_DIFFUSEALBEDO(OutBSDF)	 = UnpackR6G7B6Gamma2(PackedDiffuse19Bits);
+
+				uint PackedF019Bits			 = Data1 >> 13;
+				SLAB_F0(OutBSDF)			 = UnpackR6G7B6Gamma2(PackedF019Bits);
+
+				SLAB_HAZINESS(OutBSDF)		 = Data2;
 			#endif
 
 				// Force a BSDF state to be a single layer on top.
@@ -4107,7 +4354,7 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 				BSDF_SETHASF90(OutBSDF, 0);
 				BSDF_SETHASANISOTROPY(OutBSDF, 0);
 				BSDF_SETISTOPLAYER(OutBSDF, 1);
-				BSDF_SETSSSTYPE(OutBSDF, SSS_TYPE_INVALID);
+				BSDF_SETSSSTYPE(OutBSDF, SSS_TYPE_NONE);
 				BSDF_SETHASHAZINESS(OutBSDF, 1);
 				BSDF_SETISTHIN(OutBSDF, 0);
 				BSDF_SETHASFUZZ(OutBSDF, 0);
@@ -4117,7 +4364,7 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 			else if (OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_CLOTH)
 			{
 			#if SUBSTRATE_DEFERRED_SHADING
-				uint Data0 = SubstrateHeader.SharedLocalBasesTypes_PackedHeader;
+				uint Data0 = SubstrateHeader.PackedHeader;
 				uint Data1 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 				uint Data2 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 
@@ -4140,17 +4387,17 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 				BSDF_SETHASF90(OutBSDF, 0);
 				BSDF_SETHASANISOTROPY(OutBSDF, 0);
 				BSDF_SETISTOPLAYER(OutBSDF, 1);
-				BSDF_SETSSSTYPE(OutBSDF, SSS_TYPE_INVALID);
+				BSDF_SETSSSTYPE(OutBSDF, SSS_TYPE_NONE);
 				BSDF_SETHASHAZINESS(OutBSDF, 0);
 				BSDF_SETISTHIN(OutBSDF, 0);
 				BSDF_SETHASFUZZ(OutBSDF, 1);
 				BSDF_SETHASTRANSABOVE(OutBSDF, 0);
 				BSDF_SETHASGLINT(OutBSDF, 0);
 			}
-			else if (OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSWRAP || OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSWRAP_THIN)
+			else if (OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSWRAP || OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_TWO_SIDED_SSSWRAP)
 			{
 			#if SUBSTRATE_DEFERRED_SHADING
-				uint Data0 = SubstrateHeader.SharedLocalBasesTypes_PackedHeader;
+				uint Data0 = SubstrateHeader.PackedHeader;
 				uint Data1 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 				uint Data2 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 
@@ -4164,7 +4411,7 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 
 				const uint PackedSSSWOpacity7bits = (Data0 >> (HEADER_SINGLEENCODING_BIT_COUNT + HEADER_SINGLE_OPTLEGACYMODE_BIT_COUNT)) & 0x7F;
 				const float Opacity = UnpackR7(PackedSSSWOpacity7bits);
-
+				
 				SLAB_DIFFUSEALBEDO(OutBSDF)	= UnpackR7G7B6Gamma2(PackedDiffuse20Bits);
 				SLAB_F0(OutBSDF)			= UnpackR7G7B6Gamma2(PackedF020Bits);
 				SLAB_ROUGHNESS(OutBSDF)		= SubstrateUnpackTopLayerData(SubstrateHeader.PackedTopLayerData).Roughness;
@@ -4172,16 +4419,18 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 				SLAB_SSSPHASEANISOTROPY(OutBSDF)= saturate(1.f - Opacity);
 			#endif
 
+				const bool bTwoSidedWrap = OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_TWO_SIDED_SSSWRAP;
+
 				// Force a BSDF state to be a single layer on top.
 				BSDF_SETTYPE(OutBSDF, SUBSTRATE_BSDF_TYPE_SLAB);
 				BSDF_SETHASGREYWEIGHT_V(OutBSDF, 1);
 				BSDF_SETHASF90(OutBSDF, 0);
 				BSDF_SETHASANISOTROPY(OutBSDF, 0);
 				BSDF_SETISTOPLAYER(OutBSDF, 1);
-				BSDF_SETSSSTYPE(OutBSDF, SSS_TYPE_WRAP);
+				BSDF_SETSSSTYPE(OutBSDF, bTwoSidedWrap ? SSS_TYPE_TWO_SIDED_WRAP : SSS_TYPE_WRAP);
 				BSDF_SETHASMFP(OutBSDF, 1);
 				BSDF_SETHASHAZINESS(OutBSDF, 0);
-				BSDF_SETISTHIN(OutBSDF, (OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSWRAP_THIN ? 1 : 0));
+				BSDF_SETISTHIN(OutBSDF, 0);
 				BSDF_SETHASFUZZ(OutBSDF, 0);
 				BSDF_SETHASTRANSABOVE(OutBSDF, 0);
 				BSDF_SETHASGLINT(OutBSDF, 0);
@@ -4189,7 +4438,7 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 			else if (OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSPROFILE)
 			{
 			#if SUBSTRATE_DEFERRED_SHADING
-				uint Data0 = SubstrateHeader.SharedLocalBasesTypes_PackedHeader;
+				uint Data0 = SubstrateHeader.PackedHeader;
 				uint Data1 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 				uint Data2 = SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing);
 
@@ -4251,7 +4500,7 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 	{
 		uint Data = 0;
 	#if SUBSTRATE_DEFERRED_SHADING
-		Data = SubstrateHeader.SharedLocalBasesTypes_PackedHeader;
+		Data = SubstrateHeader.PackedHeader;
 	#endif
 		OutBSDF.State = Data & HEADER_EYEENCODING_MASK;
 		OutBSDF.LuminanceWeightV = 1.0f;
@@ -4259,13 +4508,13 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 		BSDF_SETSHAREDLOCALBASISID(OutBSDF, 0);
 		BSDF_SETHASANISOTROPY(OutBSDF, 0);
 		BSDF_SETISTOPLAYER(OutBSDF, 1);
-		BSDF_SETSSSTYPE(OutBSDF, SubstrateHeader.HasSubsurface() ? SSS_TYPE_DIFFUSION_PROFILE : SSS_TYPE_INVALID);
+		BSDF_SETSSSTYPE(OutBSDF, SubstrateHeader.HasSubsurface() ? SSS_TYPE_DIFFUSION_PROFILE : SSS_TYPE_NONE);
 	}
 	else if (SubstrateHeader.IsHair())
 	{
 		uint Data = 0;
 	#if SUBSTRATE_DEFERRED_SHADING
-		Data = SubstrateHeader.SharedLocalBasesTypes_PackedHeader;
+		Data = SubstrateHeader.PackedHeader;
 	#endif
 		OutBSDF.State = Data & HEADER_HAIRENCODING_MASK;
 		OutBSDF.LuminanceWeightV = 1.0f;
@@ -4319,7 +4568,7 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 			SLAB_HAZINESS(OutBSDF) = RawData >> 16; // Keeping the top 16 bits
 		}
 
-		const bool bHasSSS = BSDF_GETSSSTYPE(OutBSDF) != SSS_TYPE_INVALID;
+		const bool bHasSSS = BSDF_GETSSSTYPE(OutBSDF) != SSS_TYPE_NONE;
 		if (bHasSSS)
 		{
 			if (BSDF_GETSSSTYPE(OutBSDF) == SSS_TYPE_DIFFUSION_PROFILE)
@@ -4358,8 +4607,6 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 			SubstrateLoad_ColorGamma2ToLinearAlphaLinear(SubstrateBuffer, SubstrateAddressing, OutBSDF.TransmittanceAboveAlongN, OutBSDF.CoverageAboveAlongN);
 		}
 
-
-	#if SUBSTRATE_COMPLEXSPECIALPATH
 	#if SUBSTRATE_GLINTS_ENABLED
 		if (BSDF_GETHASGLINT(OutBSDF))
 		{
@@ -4378,7 +4625,6 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 			UnpackSpecularProfile(SubstrateLoadUint1(SubstrateBuffer, SubstrateAddressing), SLAB_SPECPROFILEID(OutBSDF));
 		}
 	#endif // SUBSTRATE_SPECPROFILE_ENABLED
-	#endif // SUBSTRATE_COMPLEXSPECIALPATH
 	}
 	break;
 	case SUBSTRATE_BSDF_TYPE_HAIR:
@@ -4396,7 +4642,7 @@ FSubstrateBSDF UnpackSubstrateBSDFIn(FSubstrateMaterialContainer SubstrateBuffer
 	{
 		float4 Data0 = 0;
 	#if SUBSTRATE_DEFERRED_SHADING
-		Data0 = UnpackRGBA8(SubstrateHeader.SharedLocalBasesTypes_PackedHeader);
+		Data0 = UnpackRGBA8(SubstrateHeader.PackedHeader);
 	#endif
 		EYE_IRISMASK(OutBSDF) = Data0.z;
 		EYE_IRISDISTANCE(OutBSDF) = Data0.w;

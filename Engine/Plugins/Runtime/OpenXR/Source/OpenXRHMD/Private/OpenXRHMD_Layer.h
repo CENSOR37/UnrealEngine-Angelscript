@@ -13,16 +13,13 @@ struct FOpenXRLayer
 {
 	struct FPerEyeTextureData
 	{
+		FTextureRHIRef			Texture = nullptr;
 		FXRSwapChainPtr			Swapchain = nullptr;
 		FVector2D				SwapchainSize{};
+		bool					bStaticSwapchain = false;
 		bool					bUpdateTexture = false;
 
-		void					SetSwapchain(FXRSwapChainPtr InSwapchain, const FVector2D& InSwapchainSize)
-		{
-			Swapchain = InSwapchain;
-			SwapchainSize = InSwapchainSize;
-			bUpdateTexture = true;
-		}
+		void ConfigureSwapchain(XrSession Session, class FOpenXRRenderBridge* RenderBridge, FTextureRHIRef Texture, bool bStaticSwapchain);
 	};
 
 	IStereoLayers::FLayerDesc	Desc;
@@ -37,27 +34,20 @@ struct FOpenXRLayer
 		: Desc(InLayerDesc)
 	{ }
 
-	void SetLayerId(uint32 InId) { Desc.SetLayerId(InId); }
-	uint32 GetLayerId() const { return Desc.GetLayerId(); }
-
-	bool NeedReallocateRightTexture();
-	bool NeedReallocateLeftTexture();
-
 	FIntRect GetRightViewportSize() const;
 	FVector2D GetRightQuadSize() const;
 
 	FIntRect GetLeftViewportSize() const;
 	FVector2D GetLeftQuadSize() const;
 
-	TArray<FXrCompositionLayerUnion> CreateOpenXRLayer(FTransform InvTrackingToWorld, float WorldToMeters, XrSpace Space) const;
+	TArray<FXrCompositionLayerUnion> CreateOpenXRLayer(FTransform InvTrackingToWorld, float WorldToMeters, XrSpace Space, EOpenXRLayerCreationFlags CreationFlags) const;
+
+	void ApplyCompositionDepthTestLayer(TArray<FXrCompositionLayerUnion>& Headers, EOpenXRLayerCreationFlags CreationFlags, TArray<XrCompositionLayerDepthTestFB>& InCompositionDepthTestLayers) const;
 	
 private:
 	void CreateOpenXRQuadLayer(bool bIsStereo, bool bNoAlpha, FTransform PositionTransform, float WorldToMeters, XrSpace Space, TArray<FXrCompositionLayerUnion>& Headers) const;
 	void CreateOpenXRCylinderLayer(bool bIsStereo, bool bNoAlpha, FTransform PositionTransform, float WorldToMeters, XrSpace Space, TArray<FXrCompositionLayerUnion>& Headers) const;
 	void CreateOpenXREquirectLayer(bool bIsStereo, bool bNoAlpha, FTransform PositionTransform, float WorldToMeters, XrSpace Space, TArray<FXrCompositionLayerUnion>& Headers) const;
-
+	void CreateOpenXREquirect2Layer(bool bIsStereo, bool bNoAlpha, FTransform PositionTransform, float WorldToMeters, XrSpace Space, TArray<FXrCompositionLayerUnion>& Headers) const;
+	void SetupEquirect2(FVector2D Scale, FVector2D Bias, FVector2D Position, FVector2D Size, FTransform PositionTransform, float WorldToMeters, XrCompositionLayerEquirect2KHR& Equirect2) const;
 };
-
-bool GetLayerDescMember(const FOpenXRLayer& Layer, IStereoLayers::FLayerDesc& OutLayerDesc);
-void SetLayerDescMember(FOpenXRLayer& OutLayer, const IStereoLayers::FLayerDesc& InLayerDesc);
-void MarkLayerTextureForUpdate(FOpenXRLayer& Layer);

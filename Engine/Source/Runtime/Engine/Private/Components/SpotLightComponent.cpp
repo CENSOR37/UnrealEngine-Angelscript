@@ -244,6 +244,12 @@ float USpotLightComponent::ComputeLightBrightness() const
 		{
 			LightBrightness *= (100.f * 100.f); // Conversion from cm2 to m2
 		}
+		else if (IntensityUnits == ELightUnits::Nits)
+		{
+			// Capsule area (sphere+cylinder)
+			float AreaInCm2 = (4 * UE_PI) * SourceRadius * (SourceRadius + 0.5f * SourceLength);
+			LightBrightness *= AreaInCm2;
+		}
 		else if (IntensityUnits == ELightUnits::Lumens)
 		{
 			LightBrightness *= (100.f * 100.f / 2.f / UE_PI / (1.f - GetCosHalfConeAngle())); // Conversion from cm2 to m2 and cone remapping.
@@ -269,6 +275,12 @@ void USpotLightComponent::SetLightBrightness(float InBrightness)
 		{
 			ULightComponent::SetLightBrightness(InBrightness / (100.f * 100.f)); // Conversion from cm2 to m2
 		}
+		else if (IntensityUnits == ELightUnits::Nits)
+		{
+			// Capsule area (sphere+cylinder)
+			float AreaInCm2 = (4 * UE_PI) * SourceRadius * (SourceRadius + 0.5f * SourceLength);
+			ULightComponent::SetLightBrightness(InBrightness / AreaInCm2);
+		}
 		else if (IntensityUnits == ELightUnits::Lumens)
 		{
 			ULightComponent::SetLightBrightness(InBrightness / (100.f * 100.f / 2.f / UE_PI / (1.f - GetCosHalfConeAngle()))); // Conversion from cm2 to m2 and cone remapping
@@ -291,7 +303,7 @@ void USpotLightComponent::SetLightBrightness(float InBrightness)
 FBox USpotLightComponent::GetStreamingBounds() const
 {
 	const FSphere BoundingSphere = GetBoundingSphere();
-	return FBox(BoundingSphere.Center - BoundingSphere.W, BoundingSphere.Center + BoundingSphere.W);
+	return FBox(BoundingSphere);
 }
 #endif // WITH_EDITOR
 

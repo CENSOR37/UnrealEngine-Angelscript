@@ -121,7 +121,7 @@ static inline EOS_EExternalCredentialType ToEOS_EExternalCredentialTypeLegacy(FN
 	{
 		return EOS_EExternalCredentialType::EOS_ECT_XBL_XSTS_TOKEN;
 	}
-	else if (OSSName == SWITCH_SUBSYSTEM)
+	else if (OSSName == NINTENDO_SUBSYSTEM)
 	{
 		if (AccountCredentials.Type == TEXT("NintendoAccount"))
 		{
@@ -163,7 +163,7 @@ static inline EOS_EExternalCredentialType ToEOS_EExternalCredentialType(FName OS
 	{
 		return EOS_EExternalCredentialType::EOS_ECT_XBL_XSTS_TOKEN;
 	}
-	else if (OSSName == SWITCH_SUBSYSTEM)
+	else if (OSSName == NINTENDO_SUBSYSTEM)
 	{
 		if (Settings.NintendoTokenType == TEXT("NintendoAccount"))
 		{
@@ -540,10 +540,7 @@ bool FUserManagerEOS::Login(int32 LocalUserNum, const FOnlineAccountCredentials&
 		return true;
 	}
 
-	if(!LoginSessions.IsValidIndex(LocalUserNum))
-	{
-		LoginSessions.Insert(LocalUserNum, FLoginSession());
-	}
+	FLocalUserEOS& LocalUser = AddLocalUser(LocalUserNum);
 
 	// EOS Connect without EAS
 	if(!Settings.bUseEAS && Settings.bUseEOSConnect)
@@ -551,7 +548,7 @@ bool FUserManagerEOS::Login(int32 LocalUserNum, const FOnlineAccountCredentials&
 		if(!AccountCredentials.Token.IsEmpty())
 		{
 			// We'll save that a Connect Token was manually provided for this local user
-			LoginSessions[LocalUserNum].UserProvidedConnectAuthToken = AccountCredentials.Token;
+			LocalUser.UserProvidedConnectAuthToken = AccountCredentials.Token;
 		}
 
 		CallEOSConnectLogin(LocalUserNum, AccountCredentials);
@@ -587,14 +584,6 @@ struct FSavedEOSAuthToken : public FJsonSerializable
 FString FUserManagerEOS::GetEOSAuthTokenFilename()
 {
 	return EOSSubsystem->ProductId + TEXT("_") + EOS_EPIC_AUTH_TOKEN_FILENAME_SUFFIX;
-}
-
-void FUserManagerEOS::TryRemoveLoginSession(int32 LocalUserNum)
-{
-	if (LoginSessions.IsValidIndex(LocalUserNum))
-	{
-		LoginSessions.RemoveAt(LocalUserNum);
-	}
 }
 
 void FUserManagerEOS::LoginViaPersistentAuthLegacy(int32 LocalUserNum, const FOnlineAccountCredentials& AccountCredentials)
@@ -756,7 +745,7 @@ void FUserManagerEOS::LoginViaExternalAuth(int32 LocalUserNum)
 					if (!bWasSuccessful || !AuthToken.IsValid())
 					{
 						UE_LOG_ONLINE(Warning, TEXT("Unable to Login() user (%d) due to an empty platform auth token"), LocalUserNum);
-						TryRemoveLoginSession(LocalUserNum);
+						RemoveLocalUser(LocalUserNum);
 						TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), FString(TEXT("Missing platform auth token")));
 						return;
 					}
@@ -775,7 +764,7 @@ void FUserManagerEOS::LoginViaExternalAuth(int32 LocalUserNum)
 					else
 					{
 						UE_LOG_ONLINE(Error, TEXT("FAuthCredentials object cannot be constructed with invalid FExternalAuthToken parameter"));
-						TryRemoveLoginSession(LocalUserNum);
+						RemoveLocalUser(LocalUserNum);
 						TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), FString(TEXT("Invalid platform auth token")));
 						return;
 					}
@@ -835,7 +824,7 @@ void FUserManagerEOS::CallEOSAuthLogin(int32 LocalUserNum, const FOnlineAccountC
 	if (!ToEOS_ELoginCredentialType(CredentialsType, EOSCredentials.Type))
 	{
 		UE_LOG_ONLINE(Warning, TEXT("Unable to Login() user (%d) due to missing auth parameters"), LocalUserNum);
-		TryRemoveLoginSession(LocalUserNum);
+		RemoveLocalUser(LocalUserNum);
 		TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), FString(TEXT("Missing auth parameters")));
 		return;
 	}
@@ -859,7 +848,7 @@ void FUserManagerEOS::CallEOSAuthLogin(int32 LocalUserNum, const FOnlineAccountC
 				if (!LexFromString(EOSCredentials.ExternalType, *CredentialsTokenType))
 				{
 					UE_LOG_ONLINE(Warning, TEXT("Unable to Login() user (%d). External Auth Token Type not valid."), LocalUserNum);
-					TryRemoveLoginSession(LocalUserNum);
+					RemoveLocalUser(LocalUserNum);
 					TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), FString(TEXT("External Auth Token Type not valid")));
 					return;
 				}
@@ -867,7 +856,7 @@ void FUserManagerEOS::CallEOSAuthLogin(int32 LocalUserNum, const FOnlineAccountC
 			else
 			{
 				UE_LOG_ONLINE(Warning, TEXT("Unable to Login() user (%d). External Auth Token Type not specified."), LocalUserNum);
-				TryRemoveLoginSession(LocalUserNum);
+				RemoveLocalUser(LocalUserNum);
 				TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), FString(TEXT("External Auth Token Type not specified")));
 				return;
 			}
@@ -1072,7 +1061,7 @@ void FUserManagerEOS::OnEOSAuthLoginComplete(int32 LocalUserNum, const EOS_ELogi
 		{
 			FString ErrorString = FString::Printf(TEXT("Login(%d) failed with EOS result code (%s)"), LocalUserNum, *LexToString(LoginResultCode));
 			UE_LOG_ONLINE(Warning, TEXT("%s"), *ErrorString);
-			TryRemoveLoginSession(LocalUserNum);
+			RemoveLocalUser(LocalUserNum);
 			TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), ErrorString);
 		};
 
@@ -1168,7 +1157,7 @@ void FUserManagerEOS::LinkEAS(int32 LocalUserNum, EOS_ContinuanceToken Token)
 			{
 				FString ErrorString = FString::Printf(TEXT("Login(%d) failed with EOS result code (%s)"), LocalUserNum, *LexToString(Data->ResultCode));
 				UE_LOG_ONLINE(Warning, TEXT("%s"), *ErrorString);
-				TryRemoveLoginSession(LocalUserNum);
+				RemoveLocalUser(LocalUserNum);
 				TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), ErrorString);
 			}
 		};
@@ -1233,7 +1222,7 @@ void FUserManagerEOS::CallEOSConnectLogin(int32 LocalUserNum, const FOnlineAccou
 			if (!LexFromString(ExternalCredentialType, *CredentialsTokenType))
 			{
 				UE_LOG_ONLINE(Warning, TEXT("Unable to Login() user (%d). External Auth Token Type not valid."), LocalUserNum);
-				TryRemoveLoginSession(LocalUserNum);
+				RemoveLocalUser(LocalUserNum);
 				TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), FString(TEXT("External Auth Token Type not valid")));
 				return;
 			}
@@ -1241,7 +1230,7 @@ void FUserManagerEOS::CallEOSConnectLogin(int32 LocalUserNum, const FOnlineAccou
 		else
 		{
 			UE_LOG_ONLINE(Warning, TEXT("Unable to Login() user (%d). External Auth Token Type not specified."), LocalUserNum);
-			TryRemoveLoginSession(LocalUserNum);
+			RemoveLocalUser(LocalUserNum);
 			TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), FString(TEXT("External Auth Token Type not specified")));
 			return;
 		}
@@ -1265,29 +1254,44 @@ void FUserManagerEOS::CallEOSConnectLogin(int32 LocalUserNum, const FOnlineAccou
 	UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_USERLOGININFO_API_LATEST, 2);
 	const FTCHARToUTF8 DisplayNameUtf8(*GetPlatformDisplayName(LocalUserNum));
 	UserLoginInfo.DisplayName = DisplayNameUtf8.Get();
-	UserLoginInfo.NsaIdToken = nullptr; // Not set when EAS is not used
+	UserLoginInfo.NsaIdToken = nullptr; // Must be null when EOS_ECT_NINTENDO_NSA_ID_TOKEN is used
 
 	Options.UserLoginInfo = &UserLoginInfo;
 #endif
 
 	FConnectLoginCallback* CallbackObj = new FConnectLoginCallback(AsWeak());
-	CallbackObj->CallbackLambda = [this, LocalUserNum](const EOS_Connect_LoginCallbackInfo* Data)
+	CallbackObj->CallbackLambda = [this, LocalUserNum, Credentials](const EOS_Connect_LoginCallbackInfo* Data)
 		{
+			FEOSSettings Settings = UEOSSettings::GetSettings();
 			if (Data->ResultCode == EOS_EResult::EOS_Success)
 			{
 				// We have an account mapping to the platform account, skip to final login
-				FullLoginCallback(LocalUserNum, nullptr, Data->LocalUserId);
+				if (Settings.bUseNewLoginFlow)
+				{
+					FullLoginCallback(LocalUserNum, nullptr, Data->LocalUserId);
+				}
+				else
+				{
+					FullLoginCallbackLegacy(LocalUserNum, nullptr, Data->LocalUserId, Credentials);
+				}
 			}
 			else if (Data->ResultCode == EOS_EResult::EOS_InvalidUser)
 			{
 				// We need to create the platform account mapping for this user using the continuation token
-				CreateConnectedLogin(LocalUserNum, nullptr, Data->ContinuanceToken);
+				if (Settings.bUseNewLoginFlow)
+				{
+					CreateConnectedLogin(LocalUserNum, nullptr, Data->ContinuanceToken);
+				}
+				else
+				{
+					CreateConnectedLoginLegacy(LocalUserNum, nullptr, Data->ContinuanceToken, Credentials);
+				}
 			}
 			else
 			{
 				const FString ErrorString = FString::Printf(TEXT("ConnectLoginNoEAS(%d) failed with EOS result code (%s)"), LocalUserNum, *LexToString(Data->ResultCode));
 				UE_LOG_ONLINE(Warning, TEXT("%s"), *ErrorString);
-				TryRemoveLoginSession(LocalUserNum);
+				RemoveLocalUser(LocalUserNum);
 				TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), ErrorString);
 			}
 		};
@@ -1329,7 +1333,7 @@ bool FUserManagerEOS::ConnectLoginNoEAS(int32 LocalUserNum)
 					{
 						const FString ErrorString = FString::Printf(TEXT("ConnectLoginNoEAS(%d) failed due to the platform OSS giving an empty auth token"), LocalUserNum);
 						UE_LOG_ONLINE(Warning, TEXT("%s"), *ErrorString);
-						TryRemoveLoginSession(LocalUserNum);
+						RemoveLocalUser(LocalUserNum);
 						TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), ErrorString);
 						return;
 					}
@@ -1380,6 +1384,7 @@ bool FUserManagerEOS::ConnectLoginEASLegacy(int32 LocalUserNum, EOS_EpicAccountI
 						UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_USERLOGININFO_API_LATEST, 2);
 						auto AuthTokenConverter = StringCast<UTF8CHAR>(*AuthToken.TokenString);
 						UserLoginInfo.NsaIdToken = (const char*)AuthTokenConverter.Get();
+						// UserLoginInfo.DisplayName should not be set when the Credentials Type is EPIC
 #endif
 
 						EOS_Connect_LoginOptions Options = { };
@@ -1440,7 +1445,7 @@ bool FUserManagerEOS::ConnectLoginEAS(int32 LocalUserNum, EOS_EpicAccountId Acco
 					{
 						const FString ErrorString = FString::Printf(TEXT("ConnectLoginEAS(%d) failed due to the platform OSS giving an empty auth token"), LocalUserNum);
 						UE_LOG_ONLINE(Warning, TEXT("%s"), *ErrorString);
-						TryRemoveLoginSession(LocalUserNum);
+						RemoveLocalUser(LocalUserNum);
 						TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), ErrorString);
 						return;
 					}
@@ -1466,6 +1471,7 @@ bool FUserManagerEOS::ConnectLoginEAS(int32 LocalUserNum, EOS_EpicAccountId Acco
 						UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_USERLOGININFO_API_LATEST, 2);
 						auto AuthTokenConverter = StringCast<UTF8CHAR>(*AuthToken.TokenString);
 						UserLoginInfo.NsaIdToken = (const char*)AuthTokenConverter.Get();
+						// UserLoginInfo.DisplayName should not be set when the Credentials Type is EPIC
 #endif
 
 						EOS_Connect_LoginOptions Options = { };
@@ -1521,9 +1527,9 @@ void FUserManagerEOS::AutoRefreshConnectLogin(int32 LocalUserNum)
 	bool bIsDefaultOSS = DefaultOSS == TEXT("EOS");
 
 	const FEOSSettings Settings = UEOSSettings::GetSettings();
-	// In the case where bIsDefaultOSS is true, FUserManagerEOS::Login will default to using EOS_Auth_Login regardless of the value that bUseEAS is set to
-	// This behaviour will be fixed as part of a wider refactor of FUserManagerEOS::Login
-	const bool bShouldUseEOSAuthToken = bIsDefaultOSS || Settings.bUseEAS;
+
+	const bool bShouldUseEOSAuthToken = Settings.bUseNewLoginFlow ? Settings.bUseEAS : (bIsDefaultOSS || Settings.bUseEAS); 
+
 	if (bShouldUseEOSAuthToken)
 	{
 		const EOS_EpicAccountId AccountId = GetLocalEpicAccountId(LocalUserNum);
@@ -1535,32 +1541,63 @@ void FUserManagerEOS::AutoRefreshConnectLogin(int32 LocalUserNum)
 		const FString AccessToken = GetAuthToken(LocalUserNum);
 		if (!AccessToken.IsEmpty())
 		{
-			// We update the auth token cached in the user account, along with the user information
-			const FUserOnlineAccountEOSRef UserAccountRef = GetLocalUserChecked(LocalUserNum).UserOnlineAccount.ToSharedRef();
-			UpdateUserInfo(UserAccountRef, AccountId, AccountId);
-
-			EOS_Connect_Credentials Credentials = { };
-			Credentials.ApiVersion = 1;
-			UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_CREDENTIALS_API_LATEST, 1);
-			Credentials.Type = EOS_EExternalCredentialType::EOS_ECT_EPIC;
-			auto AccessTokenConverter = StringCast<UTF8CHAR>(*AccessToken);
-			Credentials.Token = (const char*)AccessTokenConverter.Get();
-
-			EOS_Connect_LoginOptions Options = { };
-			Options.ApiVersion = 2;
-			UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_LOGIN_API_LATEST, 2);
-			Options.Credentials = &Credentials;
-
-			FConnectLoginCallback* CallbackObj = new FConnectLoginCallback(AsWeak());
-			CallbackObj->CallbackLambda = [LocalUserNum, AccountId, this](const EOS_Connect_LoginCallbackInfo* Data)
-			{
-				if (Data->ResultCode != EOS_EResult::EOS_Success)
+#if ADD_USER_LOGIN_INFO
+			GetPlatformAuthToken(LocalUserNum,
+				FOnGetLinkedAccountAuthTokenCompleteDelegate::CreateLambda([this, WeakThis = AsWeak(), AccessToken, AccountId](int32 LocalUserNum, bool bWasSuccessful, const FExternalAuthToken& AuthToken)
 				{
-					UE_LOG_ONLINE(Error, TEXT("Failed to refresh ConnectLogin(%d) failed with EOS result code (%s)"), LocalUserNum, *LexToString(Data->ResultCode));
-					Logout(LocalUserNum);
-				}
-			};
-			EOS_Connect_Login(EOSSubsystem->ConnectHandle, &Options, CallbackObj, CallbackObj->GetCallbackPtr());
+					if (FUserManagerEOSPtr StrongThis = WeakThis.Pin())
+					{
+						if (!bWasSuccessful || !AuthToken.IsValid())
+						{
+							const FString ErrorString = FString::Printf(TEXT("ConnectLoginEAS(%d) failed due to the platform OSS giving an empty auth token"), LocalUserNum);
+							UE_LOG_ONLINE(Warning, TEXT("%s"), *ErrorString);
+							RemoveLocalUser(LocalUserNum);
+							TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), ErrorString);
+							return;
+						}
+#endif
+						// We update the auth token cached in the user account, along with the user information
+						const FUserOnlineAccountEOSRef UserAccountRef = GetLocalUserChecked(LocalUserNum).UserOnlineAccount.ToSharedRef();
+						UpdateUserInfo(UserAccountRef, AccountId, AccountId);
+
+						EOS_Connect_Credentials Credentials = { };
+						Credentials.ApiVersion = 1;
+						UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_CREDENTIALS_API_LATEST, 1);
+						Credentials.Type = EOS_EExternalCredentialType::EOS_ECT_EPIC;
+						auto AccessTokenConverter = StringCast<UTF8CHAR>(*AccessToken);
+						Credentials.Token = (const char*)AccessTokenConverter.Get();
+
+						EOS_Connect_LoginOptions Options = { };
+						Options.ApiVersion = 2;
+						UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_LOGIN_API_LATEST, 2);
+						Options.Credentials = &Credentials;
+
+#if ADD_USER_LOGIN_INFO
+						EOS_Connect_UserLoginInfo UserLoginInfo = {};
+						UserLoginInfo.ApiVersion = 2;
+						UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_USERLOGININFO_API_LATEST, 2);
+						auto AuthTokenConverter = StringCast<UTF8CHAR>(*AuthToken.TokenString);
+						UserLoginInfo.NsaIdToken = (const char*)AuthTokenConverter.Get();
+						// UserLoginInfo.DisplayName should not be set when the Credentials Type is EPIC
+
+						Options.UserLoginInfo = &UserLoginInfo;
+#endif
+
+						FConnectLoginCallback* CallbackObj = new FConnectLoginCallback(AsWeak());
+						CallbackObj->CallbackLambda = [LocalUserNum, AccountId, this](const EOS_Connect_LoginCallbackInfo* Data)
+							{
+								if (Data->ResultCode != EOS_EResult::EOS_Success)
+								{
+									UE_LOG_ONLINE(Error, TEXT("Failed to refresh ConnectLogin(%d) failed with EOS result code (%s)"), LocalUserNum, *LexToString(Data->ResultCode));
+									Logout(LocalUserNum);
+								}
+							};
+						EOS_Connect_Login(EOSSubsystem->ConnectHandle, &Options, CallbackObj, CallbackObj->GetCallbackPtr());
+
+#if ADD_USER_LOGIN_INFO
+					}
+				}));
+#endif
 		}
 		else
 		{
@@ -1570,23 +1607,33 @@ void FUserManagerEOS::AutoRefreshConnectLogin(int32 LocalUserNum)
 	}
 	else
 	{
-		if (LoginSessions.IsValidIndex(LocalUserNum))
+		if (IsLocalUserValid(LocalUserNum))
 		{
-			const FLoginSession& LoginSession = LoginSessions[LocalUserNum];
+			const FLocalUserEOS& LocalUser = GetLocalUserChecked(LocalUserNum);
 
 			// If the user provided a Connect Auth Token, we'll try renewing the auth with it before we fire the corresponding delegate
-			if (LoginSession.UserProvidedConnectAuthToken.IsSet())
+			if (LocalUser.UserProvidedConnectAuthToken.IsSet())
 			{
 				IOnlineSubsystem* PlatformOSS = GetPlatformOSS();
 				EOS_EExternalCredentialType CredType = ToEOS_EExternalCredentialType(PlatformOSS ? PlatformOSS->GetSubsystemName() : EOSSubsystem->GetSubsystemName());
 
-				FConnectCredentials Credentials(CredType, *LoginSession.UserProvidedConnectAuthToken);
+				FConnectCredentials Credentials(CredType, *LocalUser.UserProvidedConnectAuthToken);
 
 				EOS_Connect_LoginOptions Options = { };
 				Options.ApiVersion = 2;
 				UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_LOGIN_API_LATEST, 2);
 				Options.Credentials = &Credentials;
 
+#if ADD_USER_LOGIN_INFO
+				EOS_Connect_UserLoginInfo UserLoginInfo = {};
+				UserLoginInfo.ApiVersion = 2;
+				UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_USERLOGININFO_API_LATEST, 2);
+				const FTCHARToUTF8 DisplayNameUtf8(*GetPlatformDisplayName(LocalUserNum));
+				UserLoginInfo.DisplayName = DisplayNameUtf8.Get();
+				UserLoginInfo.NsaIdToken = nullptr; // Not set when EAS is not used
+
+				Options.UserLoginInfo = &UserLoginInfo;
+#endif
 				FConnectLoginCallback* CallbackObj = new FConnectLoginCallback(AsWeak());
 				CallbackObj->CallbackLambda = [this, LocalUserNum](const EOS_Connect_LoginCallbackInfo* Data)
 					{
@@ -1616,12 +1663,11 @@ void FUserManagerEOS::AutoRefreshConnectLogin(int32 LocalUserNum)
 
 							// Now login into our EOS account
 
-							const FOnlineAccountCredentials& Creds = *GetLocalUserChecked(LocalUserNum).LastLoginCredentials_Legacy;
 							IOnlineSubsystem* PlatformOSS = GetPlatformOSS();
 							FEOSSettings Settings = UEOSSettings::GetSettings();
 							EOS_EExternalCredentialType CredType = Settings.bUseNewLoginFlow
 								? ToEOS_EExternalCredentialType(PlatformOSS ? PlatformOSS->GetSubsystemName() : EOSSubsystem->GetSubsystemName())
-								: ToEOS_EExternalCredentialTypeLegacy(PlatformOSS ? PlatformOSS->GetSubsystemName() : EOSSubsystem->GetSubsystemName(), Creds);
+								: ToEOS_EExternalCredentialTypeLegacy(PlatformOSS ? PlatformOSS->GetSubsystemName() : EOSSubsystem->GetSubsystemName(), *GetLocalUserChecked(LocalUserNum).LastLoginCredentials_Legacy);
 
 							FConnectCredentials Credentials(CredType, ConvertExternalAuthTokenToFString(AuthToken));
 
@@ -1630,6 +1676,16 @@ void FUserManagerEOS::AutoRefreshConnectLogin(int32 LocalUserNum)
 							UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_LOGIN_API_LATEST, 2);
 							Options.Credentials = &Credentials;
 
+#if ADD_USER_LOGIN_INFO
+							EOS_Connect_UserLoginInfo UserLoginInfo = {};
+							UserLoginInfo.ApiVersion = 2;
+							UE_EOS_CHECK_API_MISMATCH(EOS_CONNECT_USERLOGININFO_API_LATEST, 2);
+							const FTCHARToUTF8 DisplayNameUtf8(*GetPlatformDisplayName(LocalUserNum));
+							UserLoginInfo.DisplayName = DisplayNameUtf8.Get();
+							UserLoginInfo.NsaIdToken = nullptr; // Not set when EAS is not used
+
+							Options.UserLoginInfo = &UserLoginInfo;
+#endif
 							FConnectLoginCallback* CallbackObj = new FConnectLoginCallback(AsWeak());
 							CallbackObj->CallbackLambda = [this, LocalUserNum](const EOS_Connect_LoginCallbackInfo* Data)
 							{
@@ -1691,7 +1747,7 @@ void FUserManagerEOS::CreateConnectedLogin(int32 LocalUserNum, EOS_EpicAccountId
 			{
 				// @todo joeg - logout?
 				FString ErrorString = FString::Printf(TEXT("Login(%d) failed with EOS result code (%s)"), LocalUserNum, *LexToString(Data->ResultCode));
-				TryRemoveLoginSession(LocalUserNum);
+				RemoveLocalUser(LocalUserNum);
 				TriggerOnLoginCompleteDelegates(LocalUserNum, false, *FUniqueNetIdEOS::EmptyId(), ErrorString);
 			}
 		};
@@ -1705,6 +1761,9 @@ typedef TEOSGlobalCallback<EOS_Auth_OnLoginStatusChangedCallback, EOS_Auth_Login
 
 void FUserManagerEOS::FullLoginCallbackLegacy(int32 LocalUserNum, EOS_EpicAccountId AccountId, EOS_ProductUserId UserId, const FOnlineAccountCredentials& AccountCredentials)
 {
+	// Before we call the method from the non-legacy flow, we must add the local user, as this flow counts on it already existing
+	AddLocalUser(LocalUserNum);
+
 	FullLoginCallback(LocalUserNum, AccountId, UserId);
 
 	GetLocalUserChecked(LocalUserNum).LastLoginCredentials_Legacy = MakeShared<FOnlineAccountCredentials>(AccountCredentials);
@@ -1763,8 +1822,11 @@ void FUserManagerEOS::FullLoginCallback(int32 LocalUserNum, EOS_EpicAccountId Ac
 		PresenceNotificationId = EOS_Presence_AddNotifyOnPresenceChanged(EOSSubsystem->PresenceHandle, &Options, CallbackObj, CallbackObj->GetCallbackPtr());
 	}
 
+	// Set the ProductUserId mapping if the platform supports it
+	EOSSubsystem->GetEOSHelpers()->AddProductUserIdMapping(EOSSubsystem->GetEOSPlatformHandle(), UserId, LocalUserNum);
+
 	// We add the local user
-	FLocalUserEOS& LocalUser = AddLocalUser(LocalUserNum, AccountId, UserId);
+	FLocalUserEOS& LocalUser = UpdateLocalUser(LocalUserNum, AccountId, UserId);
 
 	TriggerOnLoginCompleteDelegates(LocalUserNum, true, *LocalUser.UniqueNetId, FString());
 	TriggerOnLoginStatusChangedDelegates(LocalUserNum, ELoginStatus::NotLoggedIn, ELoginStatus::LoggedIn, *LocalUser.UniqueNetId);
@@ -1792,8 +1854,6 @@ bool FUserManagerEOS::Logout(int32 LocalUserNum)
 			if (LogoutResultCode == EOS_EResult::EOS_Success)
 			{
 				RemoveLocalUser(LocalUserNum);
-
-				TryRemoveLoginSession(LocalUserNum);
 
 				TriggerOnLogoutCompleteDelegates(LocalUserNum, true);
 			}
@@ -1893,10 +1953,7 @@ bool FUserManagerEOS::AutoLogin(int32 LocalUserNum)
 		return true;
 	}
 
-	if (!LoginSessions.IsValidIndex(LocalUserNum))
-	{
-		LoginSessions.Insert(LocalUserNum, FLoginSession());
-	}
+	AddLocalUser(LocalUserNum);
 
 	// Check if we are configured to prefer persistent auth when attempting EAS login
 	if (Settings.bUseEAS && Settings.bPreferPersistentAuth)
@@ -1919,23 +1976,14 @@ bool FUserManagerEOS::AutoLogin(int32 LocalUserNum)
 		return true;
 	}
 
+	RemoveLocalUser(LocalUserNum);
+
 	UE_LOG_ONLINE(Warning, TEXT("Unable to AutoLogin user (%d). No valid configuration for AutoLogin."), LocalUserNum);
 	return false;
 }
 
-FLocalUserEOS& FUserManagerEOS::AddLocalUser(int32 LocalUserNum, EOS_EpicAccountId EpicAccountId, EOS_ProductUserId UserId)
+FLocalUserEOS& FUserManagerEOS::UpdateLocalUser(int32 LocalUserNum, EOS_EpicAccountId EpicAccountId, EOS_ProductUserId UserId)
 {
-	// Set the default user to the first one that logs in
-	if (DefaultLocalUser == INVALID_LOCAL_USER)
-	{
-		DefaultLocalUser = LocalUserNum;
-	}
-
-	// Init player lists
-	if (!LocalUsers.IsValidIndex(LocalUserNum))
-	{
-		LocalUsers.Insert(LocalUserNum, FLocalUserEOS());
-	}
 	FLocalUserEOS& LocalUser = GetLocalUserChecked(LocalUserNum);
 
 	FUniqueNetIdEOSRef UserNetId = FUniqueNetIdEOSRegistry::FindOrAdd(EpicAccountId, UserId);
@@ -2236,7 +2284,7 @@ typedef TEOSCallback<EOS_Connect_OnQueryProductUserIdMappingsCallback, EOS_Conne
  *
  * @return true if the operation was successful, false otherwise
  */
-bool FUserManagerEOS::GetEpicAccountIdFromProductUserId(int32 LocalUserNum, const EOS_ProductUserId& ProductUserId, EOS_EpicAccountId& OutEpicAccountId) const
+bool FUserManagerEOS::GetEpicAccountIdFromProductUserId(int32 LocalUserNum, const EOS_ProductUserId& ProductUserId, EOS_EpicAccountId& OutEpicAccountId, FOnlineError& Error) const
 {
 	bool bResult = false;
 
@@ -2259,6 +2307,8 @@ bool FUserManagerEOS::GetEpicAccountIdFromProductUserId(int32 LocalUserNum, cons
 	else
 	{
 		UE_LOG_ONLINE(Verbose, TEXT("[FUserManagerEOS::GetEpicAccountIdFromProductUserId] EOS_Connect_GetProductUserIdMapping not successful for ProductUserId (%s). Finished with EOS_EResult %s"), *LexToString(ProductUserId), *LexToString(Result));
+		
+		Error = FOnlineError(LexToString(Result));
 	}
 
 	return bResult;
@@ -2268,8 +2318,8 @@ void FUserManagerEOS::ResolveUniqueNetId(int32 LocalUserNum, const EOS_ProductUs
 {
 	TArray<EOS_ProductUserId> ProductUserIds = { const_cast<EOS_ProductUserId>(ProductUserId) };
 
-	FResolveUniqueNetIdsCallback GroupCallback = [ProductUserId, OriginalCallback = Callback](TMap<EOS_ProductUserId, FUniqueNetIdEOSRef> ResolvedUniqueNetIds) {
-		OriginalCallback(ResolvedUniqueNetIds[ProductUserId]);
+	FResolveUniqueNetIdsCallback GroupCallback = [ProductUserId, OriginalCallback = Callback](TMap<EOS_ProductUserId, FUniqueNetIdEOSRef> ResolvedUniqueNetIds, const FOnlineError& Error) {
+		OriginalCallback(ResolvedUniqueNetIds[ProductUserId], Error);
 	};
 
 	ResolveUniqueNetIds(LocalUserNum, ProductUserIds, GroupCallback);
@@ -2280,12 +2330,14 @@ void FUserManagerEOS::ResolveUniqueNetIds(int32 LocalUserNum, const TArray<EOS_P
 	TMap<EOS_ProductUserId, FUniqueNetIdEOSRef> ResolvedUniqueNetIds;
 	TArray<EOS_ProductUserId> ProductUserIdsToResolve;
 
+	FOnlineError Error; // Defaults to Success
+
 	for (const EOS_ProductUserId& ProductUserId : ProductUserIds)
 	{
 		EOS_EpicAccountId EpicAccountId;
 
 		// We check first if the Product User Id has already been queried, which would allow us to retrieve its Epic Account Id directly
-		if (GetEpicAccountIdFromProductUserId(LocalUserNum, ProductUserId, EpicAccountId))
+		if (GetEpicAccountIdFromProductUserId(LocalUserNum, ProductUserId, EpicAccountId, Error))
 		{
 			const FUniqueNetIdEOSRef UniqueNetId = FUniqueNetIdEOSRegistry::FindOrAdd(EpicAccountId, ProductUserId);
 
@@ -2308,10 +2360,12 @@ void FUserManagerEOS::ResolveUniqueNetIds(int32 LocalUserNum, const TArray<EOS_P
 		QueryProductUserIdMappingsOptions.ProductUserIdCount = ProductUserIdsToResolve.Num();
 
 		FConnectQueryProductUserIdMappingsCallback* CallbackObj = new FConnectQueryProductUserIdMappingsCallback(FUserManagerEOSConstWeakPtr(AsShared()));
-		CallbackObj->CallbackLambda = [this, LocalUserNum, ProductUserIdsToResolve, ResolvedUniqueNetIds = MoveTemp(ResolvedUniqueNetIds), Callback](const EOS_Connect_QueryProductUserIdMappingsCallbackInfo* Data) mutable
+		CallbackObj->CallbackLambda = [this, LocalUserNum, ProductUserIdsToResolve, ResolvedUniqueNetIds = MoveTemp(ResolvedUniqueNetIds), Callback, Error](const EOS_Connect_QueryProductUserIdMappingsCallbackInfo* Data) mutable
 		{
 			if (Data->ResultCode != EOS_EResult::EOS_Success)
 			{
+				Error = FOnlineError(LexToString(Data->ResultCode));
+
 				UE_LOG_ONLINE(Verbose, TEXT("[FUserManagerEOS::ResolveUniqueNetIds] EOS_Connect_QueryProductUserIdMappings not successful for user (%s). Finished with EOS_EResult %s."), *LexToString(Data->LocalUserId), *LexToString(Data->ResultCode));
 			}
 
@@ -2319,31 +2373,39 @@ void FUserManagerEOS::ResolveUniqueNetIds(int32 LocalUserNum, const TArray<EOS_P
 			{
 				EOS_EpicAccountId EpicAccountId = nullptr;
 
-				GetEpicAccountIdFromProductUserId(LocalUserNum, ProductUserId, EpicAccountId);
+				GetEpicAccountIdFromProductUserId(LocalUserNum, ProductUserId, EpicAccountId, Error);
 
 				const FUniqueNetIdEOSRef UniqueNetId = FUniqueNetIdEOSRegistry::FindOrAdd(EpicAccountId, ProductUserId);
 
 				ResolvedUniqueNetIds.Add(ProductUserId, UniqueNetId);
 			}
 
-			Callback(ResolvedUniqueNetIds);
+			Callback(ResolvedUniqueNetIds, Error);
 		};
 
 		EOS_Connect_QueryProductUserIdMappings(EOSSubsystem->ConnectHandle, &QueryProductUserIdMappingsOptions, CallbackObj, CallbackObj->GetCallbackPtr());
 	}
 	else
 	{
-		EOSSubsystem->ExecuteNextTick([Callback, ResolvedUniqueNetIds]()
+		EOSSubsystem->ExecuteNextTick([Callback, ResolvedUniqueNetIds, Error]()
 			{
-				Callback(ResolvedUniqueNetIds);
+				Callback(ResolvedUniqueNetIds, Error);
 			});
 	}
 }
 
 void FUserManagerEOS::ResolveUniqueNetId(int32 LocalUserNum, const EOS_EpicAccountId& EpicAccountId, const FResolveUniqueNetIdCallback& Callback)
 {
-	const FResolveEpicAccountIdsCallback GroupCallback = [EpicAccountId, OriginalCallback = Callback](bool bWasSuccessful, TMap<EOS_EpicAccountId, FUniqueNetIdEOSRef> ResolvedUniqueNetIds, FString ErrorStr) {
-		OriginalCallback(ResolvedUniqueNetIds[EpicAccountId]);
+	const FResolveEpicAccountIdsCallback GroupCallback = [LocalUserNum, EpicAccountId, OriginalCallback = Callback](bool bWasSuccessful, TMap<EOS_EpicAccountId, FUniqueNetIdEOSRef> ResolvedUniqueNetIds, const FOnlineError& Error) {
+		if (bWasSuccessful)
+		{
+			OriginalCallback(ResolvedUniqueNetIds[EpicAccountId], Error);
+		}
+		else
+		{
+			UE_LOG_ONLINE(Error, TEXT("Unable to ResolveUniqueNetId for %d  %s"), LocalUserNum, *Error.ToLogString());
+			OriginalCallback(FUniqueNetIdEOS::EmptyId(), Error);
+		}
 	};
 
 	ResolveUniqueNetIds(LocalUserNum, { EpicAccountId }, GroupCallback);
@@ -2389,14 +2451,14 @@ void FUserManagerEOS::ResolveUniqueNetIds(int32 LocalUserNum, const TArray<EOS_E
 					}
 				}
 
-				Callback(bWasSuccessful, ResolvedUniqueNetIds, Error);
+				Callback(bWasSuccessful, ResolvedUniqueNetIds, FOnlineError(Error));
 			}));
 	}
 	else
 	{
 		EOSSubsystem->ExecuteNextTick([Callback, ResolvedUniqueNetIds = MoveTemp(ResolvedUniqueNetIds)]()
 			{
-				Callback(true, ResolvedUniqueNetIds, FString());
+				Callback(true, ResolvedUniqueNetIds, FOnlineError(EOnlineErrorResult::InvalidCreds));
 			});
 	}
 }
@@ -2458,15 +2520,33 @@ FOnlineUserPtr FUserManagerEOS::GetOnlineUser(EOS_EpicAccountId AccountId) const
 	return OnlineUser;
 }
 
+FLocalUserEOS& FUserManagerEOS::AddLocalUser(int32 LocalUserNum)
+{
+	// Set the default user to the first one that logs in
+	if (DefaultLocalUser == INVALID_LOCAL_USER)
+	{
+		DefaultLocalUser = LocalUserNum;
+	}
+
+	// Init player lists
+	if (!LocalUsers.IsValidIndex(LocalUserNum))
+	{
+		LocalUsers.Insert(LocalUserNum, FLocalUserEOS());
+	}
+
+	return GetLocalUserChecked(LocalUserNum);
+}
+
 void FUserManagerEOS::RemoveLocalUser(int32 LocalUserNum)
 {
 	if (LocalUsers.IsValidIndex(LocalUserNum))
 	{
 		FLocalUserEOS& LocalUser = GetLocalUserChecked(LocalUserNum);
-		const FUniqueNetIdEOSRef FoundId = LocalUser.UniqueNetId.ToSharedRef();
 
-		EOSSubsystem->ReleaseVoiceChatUserInterface(*FoundId);
-
+		if(LocalUser.UniqueNetId.IsValid())
+		{
+			EOSSubsystem->ReleaseVoiceChatUserInterface(*LocalUser.UniqueNetId);
+		}
 
 		for (const ReadUserListInfo& CachedInfo : LocalUser.CachedReadUserListInfo)
 		{
@@ -2516,11 +2596,21 @@ ELoginStatus::Type FUserManagerEOS::GetLoginStatus(const FUniqueNetIdEOS& UserId
 	if (!Settings.bUseEAS)
 	{
 		const EOS_ProductUserId ProductUserId = UserId.GetProductUserId();
-		if (ProductUserId != nullptr)
+		if (ProductUserId == nullptr)
 		{
-			return ELoginStatus::LoggedIn;
+			return ELoginStatus::NotLoggedIn;
 		}
-		return ELoginStatus::NotLoggedIn;
+		EOS_ELoginStatus LoginStatus = EOS_Connect_GetLoginStatus(EOSSubsystem->ConnectHandle, ProductUserId);
+		
+		// EOS_ELoginStatus::EOS_LS_UsingLocalProfile is only used with EOS_Auth
+		if (LoginStatus == EOS_ELoginStatus::EOS_LS_LoggedIn)
+		{
+			return ELoginStatus::LoggedIn; 
+		}
+		else
+		{
+			return ELoginStatus::NotLoggedIn;
+		}
 	}
 
 	const EOS_EpicAccountId AccountId = UserId.GetEpicAccountId();
@@ -2919,7 +3009,7 @@ FOnlineFriendEOSRef FUserManagerEOS::AddFriend(int32 LocalUserNum, const FUnique
 
 void FUserManagerEOS::AddRemotePlayer(int32 LocalUserNum, EOS_EpicAccountId EpicAccountId, const FRemoteUserProcessedCallback& Callback)
 {
-	const FResolveUniqueNetIdCallback IdResolutionCallback = [this, LocalUserNum, EpicAccountId, Callback](FUniqueNetIdEOSRef ResolvedUniqueNetId) mutable
+	const FResolveUniqueNetIdCallback IdResolutionCallback = [this, LocalUserNum, EpicAccountId, Callback](FUniqueNetIdEOSRef ResolvedUniqueNetId, const FOnlineError& Error) mutable
 	{
 		const FOnlineUserEOSRef AttributeRef = MakeShareable(new FOnlineUserEOS(ResolvedUniqueNetId, *EOSSubsystem));
 
@@ -2934,7 +3024,7 @@ void FUserManagerEOS::AddRemotePlayer(int32 LocalUserNum, EOS_EpicAccountId Epic
 
 void FUserManagerEOS::AddRemotePlayers(int32 LocalUserNum, TArray<EOS_EpicAccountId> EpicAccountIds, const FRemoteUsersProcessedCallback& Callback)
 {
-	const FResolveEpicAccountIdsCallback IdResolutionCallback = [this, LocalUserNum, EpicAccountIds, Callback](bool bWasSuccessful, TMap<EOS_EpicAccountId, FUniqueNetIdEOSRef> ResolvedUniqueNetIds, FString ErrorStr) mutable
+	const FResolveEpicAccountIdsCallback IdResolutionCallback = [this, LocalUserNum, EpicAccountIds, Callback](bool bWasSuccessful, TMap<EOS_EpicAccountId, FUniqueNetIdEOSRef> ResolvedUniqueNetIds, const FOnlineError& Error) mutable
 	{
 		if (!ResolvedUniqueNetIds.IsEmpty())
 		{
@@ -2974,7 +3064,7 @@ void FUserManagerEOS::AddRemotePlayers(int32 LocalUserNum, TArray<EOS_EpicAccoun
 		{
 			// If the list is empty, we still need to execute the callback
 			TArray<FUniqueNetIdEOSRef> EmptyIdArray;
-			Callback(bWasSuccessful, EmptyIdArray, ErrorStr);
+			Callback(bWasSuccessful, EmptyIdArray, Error.ToLogString());
 		}			
 	};
 
@@ -3913,8 +4003,11 @@ void FUserManagerEOS::ReadUserInfo(int32 LocalUserNum, EOS_EpicAccountId EpicAcc
 			ErrorStr = LexToString(Data->ResultCode);
 		}
 
-		// We mark this player as processed
-		GetLocalUserChecked(LocalUserNum).OngoingQueryUserInfoAccounts.RemoveSwap(EpicAccountId, EAllowShrinking::No);
+		// We mark this player as processed if it exists
+		if(IsLocalUserValid(LocalUserNum))
+		{
+			GetLocalUserChecked(LocalUserNum).OngoingQueryUserInfoAccounts.RemoveSwap(EpicAccountId, EAllowShrinking::No);
+		}
 
 		Callback(bWasSuccessful, EOSId, ErrorStr);
 	};
@@ -4126,6 +4219,7 @@ bool FUserManagerEOS::QueryExternalIdMappings(const FUniqueNetId& UserId, const 
 		FQueryByStringIdsCallback* CallbackObj = new FQueryByStringIdsCallback(AsWeak());
 		CallbackObj->CallbackLambda = [LocalUserNum, QueryOptions, BatchIds = MoveTemp(BatchIds), this, Delegate](const EOS_Connect_QueryExternalAccountMappingsCallbackInfo* Data)
 		{
+
 			EOS_EResult Result = Data->ResultCode;
 			if (GetLoginStatus(LocalUserNum) != ELoginStatus::LoggedIn)
 			{
@@ -4158,10 +4252,13 @@ bool FUserManagerEOS::QueryExternalIdMappings(const FUniqueNetId& UserId, const 
 			}
 
 			// Mark all queries as complete
-			FLocalUserEOS& LocalUser = GetLocalUserChecked(LocalUserNum);
-			for (const FString& StringId : BatchIds)
+			if (IsLocalUserValid(LocalUserNum))
 			{
-				LocalUser.OngoingPlayerQueryExternalMappings.RemoveSwap(StringId, EAllowShrinking::No);
+				FLocalUserEOS& LocalUser = GetLocalUserChecked(LocalUserNum);
+				for (const FString& StringId : BatchIds)
+				{
+					LocalUser.OngoingPlayerQueryExternalMappings.RemoveSwap(StringId, EAllowShrinking::No);
+				}
 			}
 
 			const bool bWasSuccessful = Result == EOS_EResult::EOS_Success;

@@ -3,6 +3,7 @@
 #include "Android/AndroidWindow.h"
 #include "Android/AndroidWindowUtils.h"
 #include "Android/AndroidEventManager.h"
+#include "Android/AndroidDynamicRHI.h"
 
 #if USE_ANDROID_JNI
 #include <android/native_window.h>
@@ -106,11 +107,29 @@ FAndroidWindow::~FAndroidWindow()
 
 TSharedRef<FAndroidWindow> FAndroidWindow::Make()
 {
-	return MakeShareable( new FAndroidWindow() );
+	TSharedRef<FAndroidWindow> Window = MakeShareable( new FAndroidWindow() );
+	int Num = FAndroidWindowManager::Get().AddWindow(Window);
+
+	if( Num == 1)  // special case for native activity, the first window gets any pre-existing ANative window. if there is not yet a pending window then the event thread will set it later.
+	{
+		// lock both the FAndroidWindow and the pending window to transfer the pending window across
+		FNativeAccessor MyANativeAccessor = Window->GetANativeAccessor(true);
+		FAndroidWindowManager::FPendingWindowAccessor PendingAccessor = FAndroidWindowManager::GetPendingWindowAccessor();
+
+		MyANativeAccessor.SetANativeWindow(PendingAccessor.GetANativeWindow());
+		PendingAccessor.SetANativeWindow(nullptr);
+	}
+
+	return Window;
 }
 
 FAndroidWindow::FAndroidWindow()
 {
+}
+
+void FAndroidWindow::Destroy()
+{
+	FAndroidWindowManager::Get().RemoveWindow(SharedThis(this));
 }
 
 void FAndroidWindow::Initialize( class FAndroidApplication* const Application, const TSharedRef< FGenericWindowDefinition >& InDefinition, const TSharedPtr< FAndroidWindow >& InParent, const bool bShowImmediately )
@@ -190,33 +209,6 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetSafezoneInfo(JNI
 #endif
 	UE_LOG(LogAndroid, Log, TEXT("nativeSetSafezoneInfo bIsPortrait=%d, left=%f, top=%f, right=%f, bottom=%f"), bIsPortrait ? 1 : 0, left, top, right, bottom);
 }
-
-#if USE_ANDROID_STANDALONE
-
-JNI_METHOD void Java_com_epicgames_makeaar_GameActivityForMakeAAR_nativeSetSurfaceOverride(JNIEnv* jenv, jobject thiz, jobject surface, jint x, jint y)
-{
-	ANativeWindow* prev = (ANativeWindow*)GAndroidWindowOverride;
-	if (surface != 0)
-	{
-		GAndroidWindowOverride = (ANativeWindow*)ANativeWindow_fromSurface(jenv, surface);
-		UE_LOG(LogAndroid, Log, TEXT("nativeSetSurfaceOverride applied: prev to new %p -> %p, pos(%d, %d)"), prev, GAndroidWindowOverride, x, y);
-
-	}
-	else
-	{
-		GAndroidWindowOverride = nullptr;
-		
-		STANDALONE_DEBUG_LOG(TEXT("nativeSetSurfaceOverride(makeaar) setting to null"));
-	}
-
-	if (prev != nullptr)
-	{
-		ANativeWindow_release(prev);
-	}
-}
-
-#endif // USE_ANDROID_STANDALONE
-
 #endif
 
 bool FAndroidWindow::bAreCachedNativeDimensionsValid = false;
@@ -692,12 +684,14 @@ void FAndroidWindow::CalculateSurfaceSize(int32_t& SurfaceWidth, int32_t& Surfac
 		SurfaceHeight = (GSurfaceViewHeight > 0) ? GSurfaceViewHeight : CachedNativeWindowHeight;
 	}
 
+#if !USE_ANDROID_STANDALONE
 	// some phones gave it the other way (so, if swap if the app is landscape, but width < height)
 	if ((GAndroidIsPortrait && SurfaceWidth > SurfaceHeight) ||
 		(!GAndroidIsPortrait && SurfaceWidth < SurfaceHeight))
 	{
 		Swap(SurfaceWidth, SurfaceHeight);
 	}
+#endif
 
 	// ensure the size is divisible by a specified amount
 	// do not convert to a surface size that is larger than native resolution

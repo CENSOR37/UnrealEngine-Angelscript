@@ -110,18 +110,21 @@ public abstract class ApplePlatform : Platform
 		{
 			RootDirName = SC.ShortProjectName;
 		}
-		FileReference BinaryPath = FileReference.Combine(SC.StageDirectory, RootDirName, "Binaries", SC.PlatformDir, SC.StageExecutables[0]);
-		InternalUtils.SafeDeleteFile(BinaryPath.FullName, true);
-		// this may leave the binaries directory empty, but the Mac needs the Binaries/Mac dir to exist (see FMacPlatformProcess::BaseDir())
-		// so plop a file down in it's place
-		if (SC.StageTargetPlatform.PlatformType == UnrealTargetPlatform.Mac)
+		if (SC.StageExecutables.Any())
 		{
-		    Directory.CreateDirectory(BinaryPath.Directory.FullName);
-			File.WriteAllText(Path.Combine(BinaryPath.Directory.FullName, ".binariesdir"), "");
-		}
+			FileReference BinaryPath = FileReference.Combine(SC.StageDirectory, RootDirName, "Binaries", SC.PlatformDir, SC.StageExecutables[0]);
+			InternalUtils.SafeDeleteFile(BinaryPath.FullName, true);
+			// this may leave the binaries directory empty, but the Mac needs the Binaries/Mac dir to exist (see FMacPlatformProcess::BaseDir())
+			// so plop a file down in it's place
+			if (SC.StageTargetPlatform.PlatformType == UnrealTargetPlatform.Mac)
+			{
+				Directory.CreateDirectory(BinaryPath.Directory.FullName);
+				File.WriteAllText(Path.Combine(BinaryPath.Directory.FullName, ".binariesdir"), "");
+			}
 
-		DirectoryReference AppPath = new DirectoryReference(BinaryPath.FullName + ".app");
-		InternalUtils.SafeDeleteDirectory(AppPath.FullName, true);
+			DirectoryReference AppPath = new DirectoryReference(BinaryPath.FullName + ".app");
+			InternalUtils.SafeDeleteDirectory(AppPath.FullName, true);
+		}
 
 		if (AppleExports.UseModernXcode(Params.RawProjectPath))
 		{
@@ -151,7 +154,7 @@ public abstract class ApplePlatform : Platform
 					}
 				}
 
-				AppleExports.BuildWithStubXcodeProject(SC.RawProjectPath, Target.Platform, Target.Architectures, Target.Configuration, TargetName, AppleExports.XcodeBuildMode.Stage, Logger, ExtraOptions);
+				AppleExports.BuildWithStubXcodeProject(SC.RawProjectPath, Target.Platform, Target.Architectures, Target.Configuration, TargetName, AppleExports.XcodeBuildMode.Stage, Logger, ExtraOptions, DestinationIds:Params.DeviceNames);
 			}
 		}
 	}
@@ -260,7 +263,7 @@ public abstract class ApplePlatform : Platform
 				// the archive will be created in the standard Archives location accessible via Xcode. Using -archive will copy it out into
 				// the specified location for use as needed
 				AppleExports.XcodeBuildMode BuildMode = Params.Distribution ? AppleExports.XcodeBuildMode.Distribute : AppleExports.XcodeBuildMode.Package;
-				if (AppleExports.BuildWithStubXcodeProject(Params.RawProjectPath, Receipt.Platform, Receipt.Architectures, Receipt.Configuration, TargetName, BuildMode, Logger, ExtraOptions) == 0)
+				if (AppleExports.BuildWithStubXcodeProject(Params.RawProjectPath, Receipt.Platform, Receipt.Architectures, Receipt.Configuration, TargetName, BuildMode, Logger, ExtraOptions, DestinationIds:Params.DeviceNames) == 0)
 				{
 					Logger.LogInformation("==================================================================================================================================================");
 					if (Params.Distribution)
@@ -289,8 +292,10 @@ public abstract class ApplePlatform : Platform
 					{
 						Logger.LogInformation("Finalized {App} for running fully self-contained", GetFinalAppPath(Target, SC));
 					}
+
 					Logger.LogInformation("==================================================================================================================================================");
 				}
+
 			}
 		}
 

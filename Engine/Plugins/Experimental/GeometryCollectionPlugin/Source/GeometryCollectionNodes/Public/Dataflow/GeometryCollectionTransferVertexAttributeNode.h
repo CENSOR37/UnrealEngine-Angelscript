@@ -36,7 +36,8 @@ enum class EDataflowTransferVertexAttributeNodeFalloff : uint8
 UENUM(BlueprintType)
 enum class EDataflowTransferVertexAttributeNodeSourceScale : uint8
 {
-	/** Bounding volume hierarchy cell size based on max edge length of each geometry group*/
+	/** Bounding volume hierarchy cell size based on max edge length of each geometry group. 
+	Only works if there is 1-1 correspondence between source and target geometries, otherwise default to Asset Max Edge*/
 	Component_Edge  UMETA(DisplayName = "Component Max Edge"),
 
 	/** Bounding volume hierarchy cell size based on max edge length of the whole asset*/
@@ -53,7 +54,7 @@ enum class EDataflowTransferVertexAttributeNodeSourceScale : uint8
 UENUM(BlueprintType)
 enum class EDataflowTransferVertexAttributeNodeBoundingVolume : uint8
 {
-	/** Bounding volume on vertices of the source triangle mesh*/
+	/** Bounding volume on vertices of the source mesh*/
 	Vertex UMETA(DisplayName = "Vertex"),
 
 	/** Bounding volume on triangles of the source triangle mesh*/
@@ -64,8 +65,30 @@ enum class EDataflowTransferVertexAttributeNodeBoundingVolume : uint8
 	Dataflow_Max UMETA(Hidden)
 };
 
+UENUM(BlueprintType)
+enum class EDataflowTransferVertexAttributeNodeTransferMethod : uint8
+{
+	/** Transfers vertex attribute between matched geometries.*/
+	Component  UMETA(DisplayName = "Paired Geometry Transfer"),
+
+	/** Transfers vertex attribute globally. Warning: attributes on one geometry might bleed over to neighbor geometries.*/
+	Global UMETA(DisplayName = "Global Transfer"),
+
+	/** No transfer */
+	None UMETA(DisplayName = "None"),
+	//~~~
+	//256th entry
+	Dataflow_Max UMETA(Hidden)
+};
+
 /**
  * Transfer float properties from a source collection to a target collection.
+ * Component Transfer is used when all geometries from the source collection have matched names with the target collection.
+ * Otherwise, Global Transfer is used.
+ * Geometries are matched when the geometry's BoneName can be found as the start of the BoneName of a geometry in the target collection.
+ * Use TransformNameSuffix to add extra string to the source geometry's BoneName to avoid multiple matched names.
+ * For example, source geometry has name SK_10 and target geometry has name SK_10_tet1
+ * For all names, Check BoneName attribute in Transform group in the collection.
  */
 USTRUCT(meta = (DataflowGeometryCollection))
 struct FGeometryCollectionTransferVertexAttributeNode : public FDataflowNode
@@ -88,6 +111,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Dataflow", Meta = (DataflowInput, DataflowOutput, DisplayName = "AttributeKey", DataflowPassthrough = "AttributeKey"))
 	FCollectionAttributeKey AttributeKey = FCollectionAttributeKey(FString(""), FString("Vertices"));
 	
+	/* Transfer method [default: Paired Geometry Transfer] */
+	UPROPERTY(EditAnywhere, Category = "Method")
+	EDataflowTransferVertexAttributeNodeTransferMethod TransferMethod = EDataflowTransferVertexAttributeNodeTransferMethod::Global;
+
 	/* Bounding volume type for source assets[default: Triangle] */
 	UPROPERTY(EditAnywhere, Category = "Thresholds")
 	EDataflowTransferVertexAttributeNodeBoundingVolume BoundingVolumeType = EDataflowTransferVertexAttributeNodeBoundingVolume::Triangle;
@@ -97,11 +124,13 @@ public:
 	EDataflowTransferVertexAttributeNodeSourceScale SourceScale = EDataflowTransferVertexAttributeNodeSourceScale::Asset_Bound;
 
 	/* Falloff of source value based on distance from source triangle[default: Squared] */
-	UPROPERTY(EditAnywhere, Category = "Thresholds")
+	UPROPERTY(EditAnywhere, Category = "Thresholds", meta = (EditCondition = "BoundingVolumeType == EDataflowTransferVertexAttributeNodeBoundingVolume::Triangle", EditConditionHides))
 	EDataflowTransferVertexAttributeNodeFalloff Falloff = EDataflowTransferVertexAttributeNodeFalloff::None;
 
 	/* Threshold based on distance from source triangle.Values past the threshold will falloff.[Defaults to 1 percent of triangle size(0.01)] */
-	UPROPERTY(EditAnywhere, Category = "Thresholds")
+	UPROPERTY(EditAnywhere, Category = "Thresholds", meta = (EditCondition = 
+		"Falloff != EDataflowTransferVertexAttributeNodeFalloff::None"
+		, EditConditionHides))
 	float FalloffThreshold = 0.01f;
 
 	/* Edge multiplier for the Bounding Volume Hierarchy(BVH) target's particle search radius. */
@@ -113,6 +142,12 @@ public:
 		EditCondition = "SourceScale == EDataflowTransferVertexAttributeNodeSourceScale::Asset_Bound",
 		EditConditionHides))
 	float BoundMultiplier = 0.01f;
+
+	/* Suffix of transform names added to the source geometry's BoneName for geometry matching during transfer[default: _Tet]. In CreateTetrahedron node we add _Tet to tetrahedral geometries.*/
+	UPROPERTY(EditAnywhere, Category = "Paired Geometry Transfer", meta = (
+		EditCondition = "TransferMethod == EDataflowTransferVertexAttributeNodeTransferMethod::Component",
+		EditConditionHides))
+	FString TransformNameSuffix = "_Tet";
 
 	FGeometryCollectionTransferVertexAttributeNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
 		: FDataflowNode(InParam, InGuid)
@@ -132,6 +167,12 @@ private:
 
 /**
  * Transfer skin weights from a source collection to a target collection.
+ * Component Transfer is used when all geometries from the source collection have matched names with the target collection.
+ * Otherwise, Global Transfer is used.
+ * Geometries are matched when the geometry's BoneName can be found as the start of the BoneName of a geometry in the target collection.
+ * Use TransformNameSuffix to add extra string to the source geometry's BoneName to avoid multiple matched names.
+ * For example, source geometry has name SK_10 and target geometry has name SK_10_tet1
+ * For all names, Check BoneName attribute in Transform group in the collection.
  */
 USTRUCT(meta = (DataflowGeometryCollection))
 struct FGeometryCollectionTransferVertexSkinWeightsNode : public FDataflowNode
@@ -150,6 +191,10 @@ public:
 	UPROPERTY(Meta = (DataflowInput, DisplayName = "FromCollection"))
 	FManagedArrayCollection FromCollection;
 
+	/* Transfer method [default: Paired Geometry Transfer] */
+	UPROPERTY(EditAnywhere, Category = "Method")
+	EDataflowTransferVertexAttributeNodeTransferMethod TransferMethod = EDataflowTransferVertexAttributeNodeTransferMethod::Global;
+
 	/* Bounding volume type for source assets[default: Triangle] */
 	UPROPERTY(EditAnywhere, Category = "Thresholds")
 	EDataflowTransferVertexAttributeNodeBoundingVolume BoundingVolumeType = EDataflowTransferVertexAttributeNodeBoundingVolume::Triangle;
@@ -159,11 +204,11 @@ public:
 	EDataflowTransferVertexAttributeNodeSourceScale SourceScale = EDataflowTransferVertexAttributeNodeSourceScale::Asset_Bound;
 
 	/* Falloff of source value based on distance from source triangle[default: Squared] */
-	UPROPERTY(EditAnywhere, Category = "Thresholds")
+	UPROPERTY(EditAnywhere, Category = "Thresholds", meta = (EditCondition = "BoundingVolumeType == EDataflowTransferVertexAttributeNodeBoundingVolume::Triangle", EditConditionHides))
 	EDataflowTransferVertexAttributeNodeFalloff Falloff = EDataflowTransferVertexAttributeNodeFalloff::None;
 
 	/* Threshold based on distance from source triangle.Values past the threshold will falloff.[Defaults to 1 percent of triangle size(0.01)] */
-	UPROPERTY(EditAnywhere, Category = "Thresholds")
+	UPROPERTY(EditAnywhere, Category = "Thresholds", meta = (EditCondition = "Falloff != EDataflowTransferVertexAttributeNodeFalloff::None", EditConditionHides))
 	float FalloffThreshold = 0.01f;
 
 	/* Edge multiplier for the Bounding Volume Hierarchy(BVH) target's particle search radius. */
@@ -176,6 +221,12 @@ public:
 		EditConditionHides))
 	float BoundMultiplier = 0.01f;
 
+	/* Suffix of transform names for geometry matching during transfer[default: _Tet]. In CreateTetrahedron node we add _Tet to tetrahedral geometries.*/
+	UPROPERTY(EditAnywhere, Category = "Paired Geometry Transfer", meta = (
+		EditCondition = "TransferMethod == EDataflowTransferVertexAttributeNodeTransferMethod::Component",
+		EditConditionHides))
+	FString TransformNameSuffix = "_Tet";
+
 	FGeometryCollectionTransferVertexSkinWeightsNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
 		: FDataflowNode(InParam, InGuid)
 	{
@@ -187,6 +238,16 @@ public:
 private:
 
 	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+};
+
+UENUM(BlueprintType)
+enum class ESetKinematicVertexSelectionKinematicValue : uint8
+{
+	/** Set vertices to be kinematic */
+	SetKinematic     UMETA(DisplayName = "Kinematic"),
+
+	/** Set vertices to be dynamic */
+	SetNonKinematic  UMETA(DisplayName = "Non-Kinematic")
 };
 
 /**
@@ -207,6 +268,9 @@ public:
 	/** Vertex Selection set to be kinematic */
 	UPROPERTY(meta = (DataflowInput, DisplayName = "VertexSelection"))
 	FDataflowVertexSelection VertexSelection;
+
+	UPROPERTY(EditAnywhere, Category = "Method", meta = (DisplayName = "VertexSelection"))
+	ESetKinematicVertexSelectionKinematicValue KinematicValue = ESetKinematicVertexSelectionKinematicValue::SetKinematic;
 
 	FGeometryCollectionSetKinematicVertexSelectionNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
 		: FDataflowNode(InParam, InGuid)

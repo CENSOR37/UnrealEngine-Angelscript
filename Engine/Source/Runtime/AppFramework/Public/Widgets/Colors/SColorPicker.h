@@ -7,6 +7,7 @@
 #include "Input/Reply.h"
 #include "Layout/Visibility.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/SWidget.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/SWindow.h"
@@ -17,7 +18,7 @@ class SBorder;
 class SColorThemesViewer;
 class SComboButton;
 class SThemeColorBlocksBar;
-
+enum class EColorBlockAlphaDisplayMode : uint8;
 
 /** Called when the color picker cancel button is pressed */
 DECLARE_DELEGATE_OneParam(FOnColorPickerCancelled, FLinearColor);
@@ -45,6 +46,16 @@ enum class EColorPickerModes
 {
 	Spectrum,
 	Wheel
+};
+
+
+/**
+ * Enumerates hexadecimal text modes.
+ */
+enum class EColorPickerHexMode
+{
+	SRGB,
+	Linear
 };
 
 
@@ -227,7 +238,10 @@ protected:
 
 	APPFRAMEWORK_API void BeginAnimation(FLinearColor Start, FLinearColor End);
 
+	UE_DEPRECATED(5.6, "HideSmallTrash is deprecated. The delete button for theme colors is managed by the SThemeColorBlocksBar widget.")
 	APPFRAMEWORK_API void HideSmallTrash();
+
+	UE_DEPRECATED(5.6, "ShowSmallTrash is deprecated. The delete button for theme colors is managed by the SThemeColorBlocksBar widget.")
 	APPFRAMEWORK_API void ShowSmallTrash();
 
 	/** Cycles the color picker's mode. */
@@ -267,11 +281,11 @@ private:
 	// Callback for getting the start color of a color spin box gradient.
 	APPFRAMEWORK_API FLinearColor GetGradientStartColor(EColorPickerChannels Channel) const;
 
-	// Callback for handling expansion of the 'Advanced' area.
-	APPFRAMEWORK_API void HandleAdvancedAreaExpansionChanged(bool Expanded);
+	// Callback for getting the array of colors for a color spin box gradient.
+	APPFRAMEWORK_API TArray<FLinearColor> GetGradientColors(EColorPickerChannels Channel) const;
 
-	// Callback for getting the visibility of the alpha channel portion in color blocks.
-	APPFRAMEWORK_API EVisibility HandleAlphaColorBlockVisibility() const;
+	// Callback for getting the alpha display mode of the color preview swatches.
+	APPFRAMEWORK_API EColorBlockAlphaDisplayMode HandleColorPreviewAlphaMode() const;
 
 	// Callback for clicking the Cancel button.
 	APPFRAMEWORK_API FReply HandleCancelButtonClicked();
@@ -285,11 +299,26 @@ private:
 	// Callback for getting the visibility of the given color picker mode.
 	APPFRAMEWORK_API EVisibility HandleColorPickerModeVisibility(EColorPickerModes Mode) const;
 
+	// Callback for setting the visibility of the themes panel.
+	APPFRAMEWORK_API FReply ToggleThemePanelVisibility();
+
+	// Callback for getting the icon to display on the Show/Hide themes panel button.
+	APPFRAMEWORK_API const FSlateBrush* HandleThemePanelButtonImageBrush() const;
+
+	// Callback for getting the visibility of the themes panel.
+	APPFRAMEWORK_API EVisibility HandleThemesPanelVisibility() const;
+
+	// Callback for getting the tooltip for the color theme panel
+	APPFRAMEWORK_API FText GetColorThemePanelToolTipText() const;
+
 	// Callback for getting the end color of a color slider.
 	APPFRAMEWORK_API FLinearColor HandleColorSliderEndColor(EColorPickerChannels Channel) const;
 
 	// Callback for getting the start color of a color slider.
 	APPFRAMEWORK_API FLinearColor HandleColorSliderStartColor(EColorPickerChannels Channel) const;
+
+	// Callback for value changes in the color wheel picker.
+	APPFRAMEWORK_API void HandleColorWheelValueChanged(FLinearColor NewValue);
 
 	// Callback for value changes in the color spectrum picker.
 	APPFRAMEWORK_API void HandleColorSpectrumValueChanged(FLinearColor NewValue);
@@ -304,16 +333,10 @@ private:
 	APPFRAMEWORK_API void HandleEyeDropperButtonComplete(bool bCancelled);
 
 	// Callback for getting the text in the hex linear box.
-	APPFRAMEWORK_API FText HandleHexLinearBoxText() const;
-
-	// Callback for getting the text in the hex sRGB box.
-	APPFRAMEWORK_API FText HandleHexSRGBBoxText() const;
+	APPFRAMEWORK_API FText HandleHexBoxText() const;
 
 	// Callback for committed text in the hex input box (sRGB gamma).
-	APPFRAMEWORK_API void HandleHexSRGBInputTextCommitted(const FText& Text, ETextCommit::Type CommitType);
-
-	// Callback for committed text in the hex input box (linear gamma).
-	APPFRAMEWORK_API void HandleHexLinearInputTextCommitted(const FText& Text, ETextCommit::Type CommitType);
+	APPFRAMEWORK_API void HandleHexInputTextCommitted(const FText& Text, ETextCommit::Type CommitType);
 
 	// Callback for changing the HSV value of the current color.
 	APPFRAMEWORK_API void HandleHSVColorChanged(FLinearColor NewValue);
@@ -328,13 +351,28 @@ private:
 	APPFRAMEWORK_API void HandleInteractiveChangeEnd(float NewValue);
 
 	// Callback for clicking the new color preview block.
-	APPFRAMEWORK_API FReply HandleNewColorBlockMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, bool bCheckAlpha);
+	APPFRAMEWORK_API FReply HandleNewColorPreviewClicked();
+
+	// Callback for clicking the old color preview block.
+	APPFRAMEWORK_API FReply HandleOldColorPreviewClicked();
+
+	// Callback for getting the visibility of the old/new color buttons
+	APPFRAMEWORK_API EVisibility HandleColorPreviewButtonVisibility() const;
+
+	// Callback for setting the visibility of the new color preview button image
+	APPFRAMEWORK_API void SetNewColorPreviewImageVisibility(EVisibility InButtonVisibility);
+
+	// Callback for setting the visibility of the old color preview button image
+	APPFRAMEWORK_API void SetOldColorPreviewImageVisibility(EVisibility InButtonVisibility);
+
+	// Callback for getting the visibility of the new color preview button image
+	APPFRAMEWORK_API EVisibility GetNewColorPreviewImageVisibility() const;
+
+	// Callback for getting the visibility of the old color preview button image
+	APPFRAMEWORK_API EVisibility GetOldColorPreviewImageVisibility() const;
 
 	// Callback for clicking the OK button.
 	APPFRAMEWORK_API FReply HandleOkButtonClicked();
-
-	// Callback for clicking the old color preview block.
-	APPFRAMEWORK_API FReply HandleOldColorBlockMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, bool bCheckAlpha);
 
 	// Callback for checking whether sRGB colors should be rendered.
 	APPFRAMEWORK_API bool HandleColorPickerUseSRGB() const;
@@ -354,17 +392,14 @@ private:
 	// Callback for selecting a color in the color theme bar.
 	APPFRAMEWORK_API void HandleThemeBarColorSelected(FLinearColor NewValue);
 
-	// Callback for getting the theme bar's color theme.
-	APPFRAMEWORK_API TSharedPtr<class FColorTheme> HandleThemeBarColorTheme() const;
+	// Build the menu widget for selecting the hexadecimal text mode
+	APPFRAMEWORK_API TSharedRef<SWidget> MakeHexModeMenu();
 
-	// Callback for getting the visibility of the theme bar hint text.
-	APPFRAMEWORK_API EVisibility HandleThemeBarHintVisibility() const;
+	// Get the text to display on the hexadecimal text mode button
+	APPFRAMEWORK_API FText HandleHexModeButtonText() const;
 
-	// Callback for determining whether the theme bar should display the alpha channel.
-	APPFRAMEWORK_API bool HandleThemeBarUseAlpha() const;
-
-	// Callback for theme viewer changes.
-	APPFRAMEWORK_API void HandleThemesViewerThemeChanged();
+	// Callback for when the hexadecimal text mode changes
+	APPFRAMEWORK_API void OnHexModeSelected(EColorPickerHexMode InHexMode);
 
 private:
 	
@@ -389,6 +424,9 @@ private:
 	/** Holds the color picker's mode. */
 	EColorPickerModes CurrentMode;
 
+	/** Holds the color picker's hex mode. */
+	EColorPickerHexMode HexMode;
+
 	/** Time, used for color animation */
 	float CurrentTime;
 
@@ -400,6 +438,9 @@ private:
 
 	/** Whether or not the color uses Alpha or not */
 	TAttribute<bool> bUseAlpha;
+
+	/** Whether or not to display color as sRGB */
+	bool bUseSRGB = false;
 
 	/** Prevents immediate refresh for performance reasons. */
 	bool bOnlyRefreshOnMouseUp;
@@ -416,20 +457,14 @@ private:
 	/** The widget which holds the currently selected theme */
 	TSharedPtr<SThemeColorBlocksBar> CurrentThemeBar;
 
-	/** Widget which is either the button to show the color themes viewer, or to be a color trash */
-	TSharedPtr<SBorder> ColorThemeButtonOrSmallTrash;
+	/** Visibility of the new color preview button image (visible when hovered) */
+	EVisibility NewColorPreviewImageVisibility;
 
-	/** The button to show the color themes viewer */
-	TSharedPtr<SComboButton> ColorThemeComboButton;
-
-	/** The small color trash shown in place of the combo button */
-	TSharedPtr<SWidget> SmallTrash;
+	/** Visibility of the old color preview button image (visible when hovered) */
+	EVisibility OldColorPreviewImageVisibility;
 
 	/** Sets the display Gamma setting - used to correct colors sampled from the screen */
 	TAttribute<float> DisplayGamma;
-
-	/** Stores the original sRGB option if this color picker temporarily overrides the global option. */
-	TOptional<bool> OriginalSRGBOption;
 
 	/** True if this color picker is an inline color picker */
 	bool bColorPickerIsInlineVersion;
@@ -445,6 +480,9 @@ private:
 	
 	/** The current display gamma used to correct colors picked from the display. */
 	bool bClampValue;
+
+	/** Whether or not the color themes panel is visible or collapsed */
+	bool bIsThemePanelVisible;
 
 private:
 
@@ -465,11 +503,6 @@ private:
 
 	/** Allows a details view to own the color picker so refreshing another details view doesn't close it */
 	TWeakPtr<SWidget> OptionalOwningDetailsView;
-
-private:
-
-	/** A static pointer to the global color themes viewer */
-	static APPFRAMEWORK_API TWeakPtr<SColorThemesViewer> ColorThemesViewer;
 };
 
 

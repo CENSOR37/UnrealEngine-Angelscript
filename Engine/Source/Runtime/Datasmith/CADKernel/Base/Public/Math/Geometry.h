@@ -29,89 +29,228 @@ CADKERNEL_API void SetTolerance(const double Tolerance);
  * https://en.wikipedia.org/wiki/Circumscribed_circle#Cartesian_coordinates_2
  * With A = (0, 0)
  */
-CADKERNEL_API inline FPoint2D ComputeCircumCircleCenter(const FPoint2D& InPoint0, const FPoint2D& InPoint1, const FPoint2D& InPoint2)
+CADKERNEL_API inline FVector2d ComputeCircumCircleCenter(const FVector2d& InPoint0, const FVector2d& InPoint1, const FVector2d& InPoint2)
 {
-	FPoint2D Segment_P0_P1 = InPoint1 - InPoint0;
-	FPoint2D Segment_P0_P2 = InPoint2 - InPoint0;
+	FVector2d Segment_P0_P1 = InPoint1 - InPoint0;
+	FVector2d Segment_P0_P2 = InPoint2 - InPoint0;
 
 	// D = 2(BuCv - BvCu)
 	double D = 2. * Segment_P0_P1 ^ Segment_P0_P2;
 	if (FMath::IsNearlyZero(D, SMALL_NUMBER_SQUARE))
 	{
-		return FPoint2D::ZeroPoint;
+		return FVector2d::ZeroVector;
 	}
 
 	// CenterU  = 1/D * (Cv.|B|.|B| - By.|C|.|C|) = 1/D * CBv ^ SquareNorms 
 	// CenterV  = 1/D * (Bu.|B|.|B| - Cu.|C|.|C|) = -1/D * SquareNorms ^ CBu
-	double SquareNormB = Segment_P0_P1.SquareLength();
-	double SquareNormC = Segment_P0_P2.SquareLength();
-	double CenterU = (SquareNormB * Segment_P0_P2.V - SquareNormC * Segment_P0_P1.V) / D;
-	double CenterV = (SquareNormC * Segment_P0_P1.U - SquareNormB * Segment_P0_P2.U) / D;
+	double SquareNormB = Segment_P0_P1.SquaredLength();
+	double SquareNormC = Segment_P0_P2.SquaredLength();
+	double CenterU = (SquareNormB * Segment_P0_P2.Y - SquareNormC * Segment_P0_P1.Y) / D;
+	double CenterV = (SquareNormC * Segment_P0_P1.X - SquareNormB * Segment_P0_P2.X) / D;
 
-	return FPoint2D(CenterU, CenterV) + InPoint0;
+	return FVector2d(CenterU, CenterV) + InPoint0;
 }
 
-CADKERNEL_API inline FPoint ComputeCircumCircleCenter(const FPoint& Point0, const FPoint& Point1, const FPoint& Point2)
+CADKERNEL_API inline FVector ComputeCircumCircleCenter(const FVector& Point0, const FVector& Point1, const FVector& Point2)
 {
-	FPoint AxisZ = (Point1 - Point0) ^ (Point2 - Point0);
+	FVector Test = Point1 - Point0;
+	FVector AxisZ = (Point1 - Point0) ^ (Point2 - Point0);
 	AxisZ.Normalize();
 
-	FPoint AxisX = Point1 - Point0;
+	FVector AxisX = Point1 - Point0;
 	AxisX.Normalize();
-	FPoint AxisY = AxisZ ^ AxisX;
+	FVector AxisY = AxisZ ^ AxisX;
 
 	FMatrixH Matrix(Point0, AxisX, AxisY, AxisZ);
 	FMatrixH MatrixInverse = Matrix;
 	MatrixInverse.Inverse();
 
-	FPoint2D D2Point1 = MatrixInverse * Point1;
-	FPoint2D D2Point2 = MatrixInverse * Point2;
+	FVector2d D2Point1 = FVectorUtil::FromVector(MatrixInverse * Point1);
+	FVector2d D2Point2 = FVectorUtil::FromVector(MatrixInverse * Point2);
 
 	double D = 2. * D2Point1 ^ D2Point2;
 	if (FMath::IsNearlyZero(D, SMALL_NUMBER_SQUARE))
 	{
-		return FPoint::ZeroPoint;
+		return FVector::ZeroVector;
 	}
 
-	double SquareNormB = D2Point1.SquareLength();
-	double SquareNormC = D2Point2.SquareLength();
+	double SquareNormB = D2Point1.SquaredLength();
+	double SquareNormC = D2Point2.SquaredLength();
 
-	double CenterU = (SquareNormB * D2Point2.V - SquareNormC * D2Point1.V) / D;
-	double CenterV = (SquareNormC * D2Point1.U - SquareNormB * D2Point2.U) / D;
+	double CenterU = (SquareNormB * D2Point2.Y - SquareNormC * D2Point1.Y) / D;
+	double CenterV = (SquareNormC * D2Point1.X - SquareNormB * D2Point2.X) / D;
 
-	FPoint Center2D(CenterU, CenterV, 0);
+	FVector Center2D(CenterU, CenterV, 0);
 	return Matrix * Center2D;
 }
 
 
-CADKERNEL_API inline FPoint2D ComputeCircumCircleCenterAndSquareRadius(const FPoint2D& InPoint0, const FPoint2D& InPoint1, const FPoint2D& InPoint2, double& OutSquareRadius)
+CADKERNEL_API inline FVector2d ComputeCircumCircleCenterAndSquareRadius(const FVector2d& InPoint0, const FVector2d& InPoint1, const FVector2d& InPoint2, double& OutSquareRadius)
 {
-	FPoint2D Segment_P0_P1 = InPoint1 - InPoint0;
-	FPoint2D Segment_P0_P2 = InPoint2 - InPoint0;
+	FVector2d Segment_P0_P1 = InPoint1 - InPoint0;
+	FVector2d Segment_P0_P2 = InPoint2 - InPoint0;
 
 	double D = 2. * Segment_P0_P1 ^ Segment_P0_P2;
 	if (FMath::IsNearlyZero(D, SMALL_NUMBER_SQUARE))
 	{
 		OutSquareRadius = 0;
-		return FPoint2D::ZeroPoint;
+		return FVector2d::ZeroVector;
 	}
 
-	double SquareNormB = Segment_P0_P1.SquareLength();
-	double SquareNormC = Segment_P0_P2.SquareLength();
-	double CenterU = (SquareNormB * Segment_P0_P2.V - SquareNormC * Segment_P0_P1.V) / D;
-	double CenterV = (SquareNormC * Segment_P0_P1.U - SquareNormB * Segment_P0_P2.U) / D;
+	double SquareNormB = Segment_P0_P1.SquaredLength();
+	double SquareNormC = Segment_P0_P2.SquaredLength();
+	double CenterU = (SquareNormB * Segment_P0_P2.Y - SquareNormC * Segment_P0_P1.Y) / D;
+	double CenterV = (SquareNormC * Segment_P0_P1.X - SquareNormB * Segment_P0_P2.X) / D;
 
-	FPoint2D Center(CenterU, CenterV);
-	OutSquareRadius = Center.SquareLength();
+	FVector2d Center(CenterU, CenterV);
+	OutSquareRadius = Center.SquaredLength();
 
 	return Center + InPoint0;
 }
+
+/**
+ * @param OutCoordinate: the coordinate of the projected point in the segment AB (coodinate of A = 0 and of B = 1)
+ * @return Projected point
+ */
+template<class PointType>
+inline PointType ProjectPointOnSegment(const PointType& Point, const PointType& InSegmentA, const PointType& InSegmentB, double& OutCoordinate, bool bRestrictCoodinateToInside = true)
+{
+	PointType Segment = InSegmentB - InSegmentA;
+
+	double SquaredLength = Segment | Segment;
+
+	if (SquaredLength <= 0.0)
+	{
+		OutCoordinate = 0.0;
+		return InSegmentA;
+	}
+	else
+	{
+		PointType APoint = Point - InSegmentA;
+		OutCoordinate = (APoint | Segment) / SquaredLength;
+
+		if (bRestrictCoodinateToInside)
+		{
+			if (OutCoordinate < 0.0)
+			{
+				OutCoordinate = 0.0;
+				return InSegmentA;
+			}
+
+			if (OutCoordinate > 1.0)
+			{
+				OutCoordinate = 1.0;
+				return InSegmentB;
+			}
+		}
+
+		PointType ProjectedPoint = Segment * OutCoordinate;
+		ProjectedPoint += InSegmentA;
+		return ProjectedPoint;
+	}
+}
+
+inline FVector ProjectPointOnPlane(const FVector& Point, const FVector& Origin, const FVector& InNormal, double& OutDistance)
+{
+	FVector Normal = InNormal;
+	ensureCADKernel(!FMath::IsNearlyZero(Normal.Length()));
+	Normal.Normalize();
+
+	FVector OP = Point - Origin;
+	OutDistance = OP | Normal;
+
+	return Point - (Normal * OutDistance);
+}
+
+/**
+ * @return InSegmentA + (InSegmentB - InSegmentA) | InCoordinate
+ */
+template<class PointType>
+inline PointType PointOnSegment(const PointType& InSegmentA, const PointType& InSegmentB, double InCoordinate)
+{
+	PointType Segment = InSegmentB - InSegmentA;
+	return InSegmentA + Segment * InCoordinate;
+}
+
+/**
+ * @return the distance between the point and the segment. If the projection of the point on the segment
+ * is not inside it, return the distance of the point to nearest the segment extremity
+ */
+template<class PointType>
+inline double DistanceOfPointToSegment(const PointType& Point, const PointType& SegmentPoint1, const PointType& SegmentPoint2)
+{
+	double Coordinate;
+	return PointType::Distance(ProjectPointOnSegment<PointType>(Point, SegmentPoint1, SegmentPoint2, Coordinate, /*bRestrictCoodinateToInside*/ true), Point);
+}
+
+/**
+ * @return the distance between the point and the segment. If the projection of the point on the segment
+ * is not inside it, return the distance of the point to nearest the segment extremity
+ */
+template<class PointType>
+inline double SquareDistanceOfPointToSegment(const PointType& Point, const PointType& SegmentPoint1, const PointType& SegmentPoint2)
+{
+	double Coordinate;
+	return FVector2d::DistSquared(ProjectPointOnSegment<PointType>(Point, SegmentPoint1, SegmentPoint2, Coordinate, /*bRestrictCoodinateToInside*/ true), Point);
+}
+
+/**
+ * @return the distance between the point and the line i.e. the distance between the point and its projection on the line
+ */
+template<class PointType>
+inline double DistanceOfPointToLine(const PointType& Point, const PointType& LinePoint1, const PointType& LineDirection)
+{
+	double Coordinate;
+	return ProjectPointOnSegment<PointType>(Point, LinePoint1, LinePoint1 + LineDirection, Coordinate, /*bRestrictCoodinateToInside*/ false).Distance(Point);
+}
+
+CADKERNEL_API double ComputeCurvature(const FVector& Gradient, const FVector& Laplacian);
+CADKERNEL_API double ComputeCurvature(const FVector& normal, const FVector& Gradient, const FVector& Laplacian);
+
+/**
+ * @return Coordinate of the projected point in the segment AB (coordinate of A = 0 and of B = 1)
+ */
+template<class PointType>
+inline double CoordinateOfProjectedPointOnSegment(const PointType& Point, const PointType& InSegmentA, const PointType& InSegmentB, bool bRestrictCoodinateToInside = true)
+{
+	PointType Segment = InSegmentB - InSegmentA;
+
+	double SquaredLength = Segment | Segment;
+
+	if (SquaredLength <= 0.0)
+	{
+		return 0.0;
+	}
+	else
+	{
+		PointType APoint = Point - InSegmentA;
+		double Coordinate = (APoint | Segment) / SquaredLength;
+
+		if (bRestrictCoodinateToInside)
+		{
+			if (Coordinate < 0.0)
+			{
+				return 0.0;
+			}
+
+			if (Coordinate > 1.0)
+			{
+				return 1.0;
+			}
+		}
+
+		return Coordinate;
+	}
+}
+
+CADKERNEL_API void FindLoopIntersectionsWithIso(const EIso Iso, const double IsoParameter, const TArray<TArray<FVector2d>>& Loops, TArray<double>& OutIntersections);
 
 template<class PointType>
 struct CADKERNEL_API TSegment
 {
 	const PointType& Point0;
 	const PointType& Point1;
+	const PointType Dummy = PointType::ZeroVector;
 
 	TSegment(const PointType& InPoint0, const PointType& InPoint1)
 		: Point0(InPoint0)
@@ -129,13 +268,13 @@ struct CADKERNEL_API TSegment
 		case 1:
 			return Point1;
 		default:
-			return PointType::ZeroPoint;
+			return Dummy;
 		}
 	}
 
-	double SquareLength() const
+	double SquaredLength() const
 	{
-		return Point0.SquareDistance(Point1);
+		return FVector2d::DistSquared(Point0, Point1);
 	}
 
 	PointType GetVector() const
@@ -144,8 +283,8 @@ struct CADKERNEL_API TSegment
 	}
 };
 
-using FSegment2D = TSegment<FPoint2D>;
-using FSegment3D = TSegment<FPoint>;
+using FSegment2D = TSegment<FVector2d>;
+using FSegment3D = TSegment<FVector>;
 
 template<class PointType>
 struct CADKERNEL_API TTriangle
@@ -173,17 +312,17 @@ struct CADKERNEL_API TTriangle
 		case 2:
 			return Point2;
 		default:
-			return PointType::ZeroPoint;
+			return PointType::ZeroVector;
 		}
 	}
 
-	virtual inline PointType ProjectPoint(const PointType& InPoint, FPoint2D& OutCoordinate)
+	virtual inline PointType ProjectPoint(const PointType& InPoint, FVector2d& OutCoordinate)
 	{
 		PointType Segment01 = Point1 - Point0;
 		PointType Segment02 = Point2 - Point0;
-		double SquareLength01 = Segment01.SquareLength();
-		double SquareLength02 = Segment02.SquareLength();
-		double Seg01Seg02 = Segment01 * Segment02;
+		double SquareLength01 = Segment01.SquaredLength();
+		double SquareLength02 = Segment02.SquaredLength();
+		double Seg01Seg02 = Segment01 | Segment02;
 		double Det = SquareLength01 * SquareLength02 - FMath::Square(Seg01Seg02);
 
 		int32 SideIndex;
@@ -199,7 +338,7 @@ struct CADKERNEL_API TTriangle
 			}
 
 			PointType Segment12 = Point2 - Point1;
-			if (Segment12.SquareLength() > MaxLength)
+			if (Segment12.SquaredLength() > MaxLength)
 			{
 				SideIndex = Side12;
 			}
@@ -208,32 +347,32 @@ struct CADKERNEL_API TTriangle
 		{
 			// Resolve
 			PointType Segment1Point = InPoint - Point0;
-			double Segment1PointSegment01 = Segment1Point * Segment01;
-			double Segment1PointSegment02 = Segment1Point * Segment02;
+			double Segment1PointSegment01 = Segment1Point | Segment01;
+			double Segment1PointSegment02 = Segment1Point | Segment02;
 
-			OutCoordinate.U = ((Segment1PointSegment01 * SquareLength02) - (Segment1PointSegment02 * Seg01Seg02)) / Det;
-			OutCoordinate.V = ((Segment1PointSegment02 * SquareLength01) - (Segment1PointSegment02 * Seg01Seg02)) / Det;
+			OutCoordinate.X = ((Segment1PointSegment01 * SquareLength02) - (Segment1PointSegment02 * Seg01Seg02)) / Det;
+			OutCoordinate.Y = ((Segment1PointSegment02 * SquareLength01) - (Segment1PointSegment02 * Seg01Seg02)) / Det;
 
 			// tester la solution pour choisir parmi 4 possibilites
-			if (OutCoordinate.U < 0.0)
+			if (OutCoordinate.X < 0.0)
 			{
 				// the project point is on the segment 02
 				SideIndex = Side20;
 			}
-			else if (OutCoordinate.V < 0.0)
+			else if (OutCoordinate.Y < 0.0)
 			{
 				// the project point is on the segment 01
 				SideIndex = Side01;
 			}
-			else if ((OutCoordinate.U + OutCoordinate.V) > 1.0)
+			else if ((OutCoordinate.X + OutCoordinate.Y) > 1.0)
 			{
 				// the project point is on the segment 12
 				SideIndex = Side12;
 			}
 			else {
 				// the project point is inside the Segment
-				Segment01 = Segment01 * OutCoordinate.U;
-				Segment02 = Segment02 * OutCoordinate.V;
+				Segment01 = Segment01 * OutCoordinate.X;
+				Segment02 = Segment02 * OutCoordinate.Y;
 				PointType ProjectedPoint = Segment01 + Segment02;
 				ProjectedPoint = ProjectedPoint + Point0;
 				return ProjectedPoint;
@@ -246,19 +385,19 @@ struct CADKERNEL_API TTriangle
 		switch (SideIndex)
 		{
 		case Side01:
-			ProjectedPoint = ProjectPointOnSegment(InPoint, Point0, Point1, SegmentCoordinate);
-			OutCoordinate.U = SegmentCoordinate;
-			OutCoordinate.V = 0.0;
+			ProjectedPoint = ProjectPointOnSegment<PointType>(InPoint, Point0, Point1, SegmentCoordinate);
+			OutCoordinate.X = SegmentCoordinate;
+			OutCoordinate.Y = 0.0;
 			break;
 		case Side20:
-			ProjectedPoint = ProjectPointOnSegment(InPoint, Point0, Point2, SegmentCoordinate);
-			OutCoordinate.U = 0.0;
-			OutCoordinate.V = SegmentCoordinate;
+			ProjectedPoint = ProjectPointOnSegment<PointType>(InPoint, Point0, Point2, SegmentCoordinate);
+			OutCoordinate.X = 0.0;
+			OutCoordinate.Y = SegmentCoordinate;
 			break;
 		case Side12:
-			ProjectedPoint = ProjectPointOnSegment(InPoint, Point1, Point2, SegmentCoordinate);
-			OutCoordinate.U = 1.0 - SegmentCoordinate;
-			OutCoordinate.V = SegmentCoordinate;
+			ProjectedPoint = ProjectPointOnSegment<PointType>(InPoint, Point1, Point2, SegmentCoordinate);
+			OutCoordinate.X = 1.0 - SegmentCoordinate;
+			OutCoordinate.Y = SegmentCoordinate;
 			break;
 		}
 		return ProjectedPoint;
@@ -270,267 +409,58 @@ struct CADKERNEL_API TTriangle
 	}
 };
 
-struct CADKERNEL_API FTriangle : public TTriangle<FPoint>
+struct CADKERNEL_API FTriangle : public TTriangle<FVector>
 {
-	FTriangle(const FPoint& InPoint0, const FPoint& InPoint1, const FPoint& InPoint2)
-		: TTriangle<FPoint>(InPoint0, InPoint1, InPoint2)
+	FTriangle(const FVector& InPoint0, const FVector& InPoint1, const FVector& InPoint2)
+		: TTriangle<FVector>(InPoint0, InPoint1, InPoint2)
 	{
 	}
 
-	virtual FPoint ComputeNormal() const
+	virtual FVector ComputeNormal() const
 	{
-		FPoint Normal = (Point1 - Point0) ^ (Point2 - Point0);
+		FVector Normal = (Point1 - Point0) ^ (Point2 - Point0);
 		Normal.Normalize();
 		return Normal;
 	}
 };
 
-struct CADKERNEL_API FTriangle2D : public TTriangle<FPoint2D>
+struct CADKERNEL_API FTriangle2D : public TTriangle<FVector2d>
 {
-	FTriangle2D(const FPoint2D& InPoint0, const FPoint2D& InPoint1, const FPoint2D& InPoint2)
-		: TTriangle<FPoint2D>(InPoint0, InPoint1, InPoint2)
+	FTriangle2D(const FVector2d& InPoint0, const FVector2d& InPoint1, const FVector2d& InPoint2)
+		: TTriangle<FVector2d>(InPoint0, InPoint1, InPoint2)
 	{
 	}
 
-	FPoint2D CircumCircleCenterWithSquareRadius(double& SquareRadius) const
+	FVector2d CircumCircleCenterWithSquareRadius(double& SquareRadius) const
 	{
 		return ComputeCircumCircleCenterAndSquareRadius(this->Point0, this->Point1, this->Point2, SquareRadius);
 	}
 };
 
-
-template<class PointType>
-struct CADKERNEL_API TQuadrangle
-{
-	const PointType& Point0;
-	const PointType& Point1;
-	const PointType& Point2;
-	const PointType& Point3;
-
-	TQuadrangle(const PointType& InPoint0, const PointType& InPoint1, const PointType& InPoint2, const PointType& InPoint3)
-		: Point0(InPoint0)
-		, Point1(InPoint1)
-		, Point2(InPoint2)
-		, Point3(InPoint3)
-	{
-	}
-
-	constexpr const PointType& operator[](int32 Index) const
-	{
-		ensureCADKernel(Index < 4);
-		switch (Index)
-		{
-		case 0:
-			return Point0;
-		case 1:
-			return Point1;
-		case 2:
-			return Point2;
-		case 3:
-			return Point3;
-		default:
-			return PointType::ZeroPoint;
-		}
-	}
-
-	inline FPoint ComputeNormal(const TQuadrangle<FPoint>& InQuadrangle) const
-	{
-		FPoint Normal = (InQuadrangle[1] - InQuadrangle[0]) ^ (InQuadrangle[2] - InQuadrangle[0]);
-		Normal += (InQuadrangle[2] - InQuadrangle[0]) ^ (InQuadrangle[3] - InQuadrangle[0]);
-		Normal += (InQuadrangle[1] - InQuadrangle[0]) ^ (InQuadrangle[3] - InQuadrangle[0]);
-		Normal += (InQuadrangle[1] - InQuadrangle[3]) ^ (InQuadrangle[2] - InQuadrangle[3]);
-		Normal.Normalize();
-		return Normal;
-	}
-
-	inline PointType  ProjectPoint(const PointType& InPoint, FPoint2D& OutCoordinate)
-	{
-		FPoint2D Coordinate013;
-		TTriangle<PointType> Triangle013(Point0, Point1, Point3);
-		PointType Projection013 = Triangle013.ProjectPoint(InPoint, Coordinate013);
-
-		FPoint2D Coordinate231;
-		TTriangle<PointType> Triangle231(Point2, Point3, Point1);
-		PointType Projection231 = Triangle231.ProjectPoint(InPoint, Coordinate231);
-
-		double DistanceTo013 = Projection013.Distance(InPoint);
-		double DistanceTo231 = Projection231.Distance(InPoint);
-		if (DistanceTo013 < DistanceTo231)
-		{
-			OutCoordinate = Coordinate013;
-			return Projection013;
-		}
-		else
-		{
-			OutCoordinate = { 1.0 , 1.0 };
-			OutCoordinate -= Coordinate231;
-			return Projection231;
-		}
-	}
-
-};
-
-inline FPoint ProjectPointOnPlane(const FPoint& Point, const FPoint& Origin, const FPoint& InNormal, double& OutDistance)
-{
-	FPoint Normal = InNormal;
-	ensureCADKernel(!FMath::IsNearlyZero(Normal.Length()));
-	Normal.Normalize();
-
-	FPoint OP = Point - Origin;
-	OutDistance = OP * Normal;
-
-	return Point - (Normal * OutDistance);
-}
-
-/**
- * @return InSegmentA + (InSegmentB - InSegmentA) * InCoordinate
- */
-template<class PointType>
-inline PointType PointOnSegment(const PointType& InSegmentA, const PointType& InSegmentB, double InCoordinate)
-{
-	PointType Segment = InSegmentB - InSegmentA;
-	return InSegmentA + Segment * InCoordinate;
-}
-
-/**
- * @return the distance between the point and the segment. If the projection of the point on the segment
- * is not inside it, return the distance of the point to nearest the segment extremity
- */
-template<class PointType>
-inline double DistanceOfPointToSegment(const PointType& Point, const PointType& SegmentPoint1, const PointType& SegmentPoint2)
-{
-	double Coordinate;
-	return ProjectPointOnSegment(Point, SegmentPoint1, SegmentPoint2, Coordinate, /*bRestrictCoodinateToInside*/ true).Distance(Point);
-}
-
-/**
- * @return the distance between the point and the segment. If the projection of the point on the segment
- * is not inside it, return the distance of the point to nearest the segment extremity
- */
-template<class PointType>
-inline double SquareDistanceOfPointToSegment(const PointType& Point, const PointType& SegmentPoint1, const PointType& SegmentPoint2)
-{
-	double Coordinate;
-	return ProjectPointOnSegment(Point, SegmentPoint1, SegmentPoint2, Coordinate, /*bRestrictCoodinateToInside*/ true).SquareDistance(Point);
-}
-
-/**
- * @return the distance between the point and the line i.e. the distance between the point and its projection on the line
- */
-template<class PointType>
-inline double DistanceOfPointToLine(const PointType& Point, const PointType& LinePoint1, const PointType& LineDirection)
-{
-	double Coordinate;
-	return ProjectPointOnSegment(Point, LinePoint1, LinePoint1 + LineDirection, Coordinate, /*bRestrictCoodinateToInside*/ false).Distance(Point);
-}
-
-CADKERNEL_API double ComputeCurvature(const FPoint& Gradient, const FPoint& Laplacian);
-CADKERNEL_API double ComputeCurvature(const FPoint& normal, const FPoint& Gradient, const FPoint& Laplacian);
-
-/**
- * @param OutCoordinate: the coordinate of the projected point in the segment AB (coodinate of A = 0 and of B = 1)
- * @return Projected point
- */
-template<class PointType>
-inline PointType ProjectPointOnSegment(const PointType& Point, const PointType& InSegmentA, const PointType& InSegmentB, double& OutCoordinate, bool bRestrictCoodinateToInside = true)
-{
-	PointType Segment = InSegmentB - InSegmentA;
-
-	double SquareLength = Segment * Segment;
-
-	if (SquareLength <= 0.0)
-	{
-		OutCoordinate = 0.0;
-		return InSegmentA;
-	}
-	else
-	{
-		PointType APoint = Point - InSegmentA;
-		OutCoordinate = (APoint * Segment) / SquareLength;
-
-		if (bRestrictCoodinateToInside)
-		{
-			if (OutCoordinate < 0.0)
-			{
-				OutCoordinate = 0.0;
-				return InSegmentA;
-			}
-
-			if (OutCoordinate > 1.0)
-			{
-				OutCoordinate = 1.0;
-				return InSegmentB;
-			}
-		}
-
-		PointType ProjectedPoint = Segment * OutCoordinate;
-		ProjectedPoint += InSegmentA;
-		return ProjectedPoint;
-	}
-}
-
-/**
- * @return Coordinate of the projected point in the segment AB (coordinate of A = 0 and of B = 1)
- */
-template<class PointType>
-inline double CoordinateOfProjectedPointOnSegment(const PointType& Point, const PointType& InSegmentA, const PointType& InSegmentB, bool bRestrictCoodinateToInside = true)
-{
-	PointType Segment = InSegmentB - InSegmentA;
-
-	double SquareLength = Segment * Segment;
-
-	if (SquareLength <= 0.0)
-	{
-		return 0.0;
-	}
-	else
-	{
-		PointType APoint = Point - InSegmentA;
-		double Coordinate = (APoint * Segment) / SquareLength;
-
-		if (bRestrictCoodinateToInside)
-		{
-			if (Coordinate < 0.0)
-			{
-				return 0.0;
-			}
-
-			if (Coordinate > 1.0)
-			{
-				return 1.0;
-			}
-		}
-
-		return Coordinate;
-	}
-}
-
-CADKERNEL_API void FindLoopIntersectionsWithIso(const EIso Iso, const double IsoParameter, const TArray<TArray<FPoint2D>>& Loops, TArray<double>& OutIntersections);
-
 /**
  * The segments must intersect because no check is done
  */
-inline FPoint2D FindIntersectionOfSegments2D(const FSegment2D& SegmentAB, const FSegment2D& SegmentCD, double& OutABIntersectionCoordinate)
+inline FVector2d FindIntersectionOfSegments2D(const FSegment2D& SegmentAB, const FSegment2D& SegmentCD, double& OutABIntersectionCoordinate)
 {
-	const FPoint2D AB = SegmentAB[1] - SegmentAB[0];
-	const FPoint2D DC = SegmentCD[0] - SegmentCD[1];
-	const FPoint2D AC = SegmentCD[0] - SegmentAB[0];
+	const FVector2d AB = SegmentAB[1] - SegmentAB[0];
+	const FVector2d DC = SegmentCD[0] - SegmentCD[1];
+	const FVector2d AC = SegmentCD[0] - SegmentAB[0];
 
 	double ParallelCoef = DC ^ AB;
 	if (FMath::IsNearlyZero(ParallelCoef))
 	{
-		const double SquareAB = AB * AB;
-		double CCoordinate = (AB * AC) / SquareAB;
+		const double SquareAB = AB | AB;
+		double CCoordinate = (AB | AC) / SquareAB;
 
-		const FPoint2D AD = SegmentCD[1] - SegmentAB[0];
-		double DCoordinate = (AB * AD) / SquareAB;
+		const FVector2d AD = SegmentCD[1] - SegmentAB[0];
+		double DCoordinate = (AB | AD) / SquareAB;
 
 		if (CCoordinate >= -DOUBLE_KINDA_SMALL_NUMBER && CCoordinate <= 1 + DOUBLE_KINDA_SMALL_NUMBER)
 		{
 			if (DCoordinate >= -DOUBLE_KINDA_SMALL_NUMBER && DCoordinate <= 1 + DOUBLE_KINDA_SMALL_NUMBER)
 			{
 				OutABIntersectionCoordinate = (DCoordinate + CCoordinate) * 0.5;
-				return SegmentCD[0].Middle(SegmentCD[1]);
+				return (SegmentCD[0] + SegmentCD[1]) * 0.5;
 			}
 
 			CCoordinate = FMath::Clamp(CCoordinate, 0., 1.);
@@ -546,7 +476,7 @@ inline FPoint2D FindIntersectionOfSegments2D(const FSegment2D& SegmentAB, const 
 		else
 		{
 			OutABIntersectionCoordinate = 0.5;
-			return SegmentAB[0].Middle(SegmentAB[1]);
+			return (SegmentAB[0] + SegmentAB[1]) * 0.5;
 		}
 	}
 
@@ -559,7 +489,7 @@ inline FPoint2D FindIntersectionOfSegments2D(const FSegment2D& SegmentAB, const 
 /**
  * The segments must intersect because no check is done
  */
-inline FPoint2D FindIntersectionOfSegments2D(const FSegment2D& SegmentAB, const FSegment2D& SegmentCD)
+inline FVector2d FindIntersectionOfSegments2D(const FSegment2D& SegmentAB, const FSegment2D& SegmentCD)
 {
 	double ABIntersectionCoordinate;
 	return FindIntersectionOfSegments2D(SegmentAB, SegmentCD, ABIntersectionCoordinate);
@@ -568,14 +498,14 @@ inline FPoint2D FindIntersectionOfSegments2D(const FSegment2D& SegmentAB, const 
 /**
  * @return false if the lines are parallel
  */
-inline bool FindIntersectionOfLines2D(const FSegment2D& LineAB, const FSegment2D& LineCD, FPoint2D& OutIntersectionPoint)
+inline bool FindIntersectionOfLines2D(const FSegment2D& LineAB, const FSegment2D& LineCD, FVector2d& OutIntersectionPoint)
 {
 	constexpr const double Min = -DOUBLE_SMALL_NUMBER;
 	constexpr const double Max = 1. + DOUBLE_SMALL_NUMBER;
 
-	const FPoint2D AB = LineAB[1] - LineAB[0];
-	const FPoint2D DC = LineCD[0] - LineCD[1];
-	const FPoint2D AC = LineCD[0] - LineAB[0];
+	const FVector2d AB = LineAB[1] - LineAB[0];
+	const FVector2d DC = LineCD[0] - LineCD[1];
+	const FVector2d AC = LineCD[0] - LineAB[0];
 
 	double ParallelCoef = DC ^ AB;
 	if (FMath::IsNearlyZero(ParallelCoef))
@@ -597,22 +527,11 @@ CADKERNEL_API bool DoIntersectInside(const FSegment2D& SegmentAB, const FSegment
 
 inline bool AreParallel(const FSegment2D& SegmentAB, const FSegment2D& SegmentCD)
 {
-	const FPoint2D AB = SegmentAB.GetVector().Normalize();
-	const FPoint2D CD = SegmentCD.GetVector().Normalize();
+	const FVector2d AB = SegmentAB.GetVector().GetSafeNormal();
+	const FVector2d CD = SegmentCD.GetVector().GetSafeNormal();
 	const double ParallelCoef = AB ^ CD;
 	return (FMath::IsNearlyZero(ParallelCoef, DOUBLE_KINDA_SMALL_NUMBER));
 };
-
-inline double ComputeCosinus(FVector Vector, FVector OtherVector)
-{
-	Vector.Normalize();
-	OtherVector.Normalize();
-
-	double Cosinus = Vector.X * OtherVector.X + Vector.Y * OtherVector.Y + Vector.Z * OtherVector.Z;
-
-	return FMath::Max(-1.0, FMath::Min(Cosinus, 1.0));
-}
-
 
 } // namespace UE::CADKernel
 

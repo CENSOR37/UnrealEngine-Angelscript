@@ -25,6 +25,7 @@ namespace BuildPatchServices
 
 		/**
 		 * Gets a set of all chunks referenced by the installation this tracker refers to.
+		 * This returns the _remaining_ referenced chunks!
 		 * @return set of GUID containing every chunk used.
 		 */
 		virtual TSet<FGuid> GetReferencedChunks() const = 0;
@@ -77,6 +78,12 @@ namespace BuildPatchServices
 		// Return the ordered list we are consuming.
 		// copies the _remaining_ items!
 		virtual void CopyOutOrderedUseList(TArray<FGuid>& OutUseList) const = 0;
+
+		// Returns the next usage index in _advancing order_ for the chunkid, or -1 if it won't
+		// be used again.
+		virtual int32 GetNextUsageForChunk(const FGuid& ChunkId, int32& OutLastUsageIndex) const = 0;
+
+		virtual int32 GetCurrentUsageIndex() const = 0;
 	};
 
 	/**

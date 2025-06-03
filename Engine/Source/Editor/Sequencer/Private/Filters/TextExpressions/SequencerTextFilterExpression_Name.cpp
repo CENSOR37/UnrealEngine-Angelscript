@@ -1,9 +1,9 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SequencerTextFilterExpression_Name.h"
-#include "MovieSceneNameableTrack.h"
-#include "MVVM/ViewModelPtr.h"
 #include "MVVM/Extensions/IOutlinerExtension.h"
+#include "MVVM/ViewModelPtr.h"
+#include "MVVM/ViewModels/ViewModelIterators.h"
 
 using namespace UE::Sequencer;
 
@@ -39,27 +39,10 @@ bool FSequencerTextFilterExpression_Name::TestComplexExpression(const FName& InK
 		return true;
 	}
 
-	if (WeakTrackObject.IsValid())
+	for (const TViewModelPtr<IOutlinerExtension>& OutlinerExtension : FilterItem->GetAncestorsOfType<IOutlinerExtension>())
 	{
-		if (TextFilterUtils::TestComplexExpression(WeakTrackObject->GetName(), InValue, InComparisonOperation, InTextComparisonMode))
-		{
-			return true;
-		}
-
-		UMovieSceneNameableTrack* const NameableTrack = Cast<UMovieSceneNameableTrack>(WeakTrackObject);
-		if (IsValid(NameableTrack))
-		{
-			const FString DisplayName = NameableTrack->GetDisplayName().ToString();
-			if (TextFilterUtils::TestComplexExpression(DisplayName, InValue, InComparisonOperation, InTextComparisonMode))
-			{
-				return true;
-			}
-		}
-	}
-
-	if (const TViewModelPtr<IOutlinerExtension> OutlinerExtension = FilterItem.ImplicitCast())
-	{
-		if (TextFilterUtils::TestComplexExpression(OutlinerExtension->GetLabel().ToString(), InValue, InComparisonOperation, InTextComparisonMode))
+		const FString Label = OutlinerExtension->GetLabel().ToString();
+		if (TextFilterUtils::TestComplexExpression(Label, InValue, InComparisonOperation, InTextComparisonMode))
 		{
 			return true;
 		}

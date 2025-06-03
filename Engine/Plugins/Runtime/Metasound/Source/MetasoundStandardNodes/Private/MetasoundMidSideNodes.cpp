@@ -50,6 +50,7 @@ namespace Metasound
 			, PrevMidScale(0.0f)
 			, PrevSideScale(0.0f)
 			, PrevSpreadAmount(*SpreadAmount)
+			, bPrevEqualPower(*bEqualPower)
 		{
 			Reset(InParams);
 		}
@@ -122,30 +123,14 @@ namespace Metasound
 			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutputAudioSide), AudioOutputSide);
 		}
 
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-		
 		static TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults)
 		{
 			using namespace MidSideEncodeVertexNames;
 			
 			const FInputVertexInterfaceData& InputData = InParams.InputData;
 			
-			FAudioBufferReadRef LeftAudioIn = InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudioLeft), InParams.OperatorSettings);
-			FAudioBufferReadRef RightAudioIn = InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudioRight), InParams.OperatorSettings);
+			FAudioBufferReadRef LeftAudioIn = InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudioLeft), InParams.OperatorSettings);
+			FAudioBufferReadRef RightAudioIn = InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudioRight), InParams.OperatorSettings);
 			FFloatReadRef SpreadAmountIn = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(InputSpreadAmount), InParams.OperatorSettings);
 			FBoolReadRef bEqualPowerIn = InputData.GetOrCreateDefaultDataReadReference<bool>(METASOUND_GET_PARAM_NAME(InputEqualPower), InParams.OperatorSettings);
 
@@ -156,11 +141,13 @@ namespace Metasound
 		{
 			/* Update internal variables, if necessary */
 			const float ClampedSpread = FMath::Clamp(*SpreadAmount, 0.0f, 1.0f);
-			bool bNeedsUpdate = FMath::IsNearlyEqual(ClampedSpread, PrevSpreadAmount);
+			const float bNeedsUpdate = !FMath::IsNearlyEqual(ClampedSpread, PrevSpreadAmount) || bPrevEqualPower != *bEqualPower;
+
 			if (bNeedsUpdate)
 			{
 				UpdateScale(ClampedSpread);
 				PrevSpreadAmount = ClampedSpread;
+				bPrevEqualPower = *bEqualPower;
 			}
 
 			/* Generate Mid-Side Output */
@@ -248,17 +235,13 @@ namespace Metasound
 
 		// Previous Spread variable; need to update MidScale and SideScale if this changes between Execute() calls
 		float PrevSpreadAmount;
+
+		// Previous EqualPower bool value; need to update MidScale and SideScale if this changes between Execute() calls
+		bool bPrevEqualPower;
 	};
 
 	// Node Class
-	class FMidSideEncodeNode : public FNodeFacade
-	{
-	public:
-		FMidSideEncodeNode(const FNodeInitData& InitData)
-			: FNodeFacade(InitData.InstanceName, InitData.InstanceID, TFacadeOperatorClass<FMidSideEncodeOperator>())
-		{
-		}
-	};
+	using FMidSideEncodeNode = TNodeFacade<FMidSideEncodeOperator>;
 
 	// Register node
 	METASOUND_REGISTER_NODE(FMidSideEncodeNode)
@@ -298,6 +281,7 @@ namespace Metasound
 			, PrevMidScale(0.0f)
 			, PrevSideScale(0.0f)
 			, PrevSpreadAmount(*SpreadAmount)
+			, bPrevEqualPower(*bEqualPower)
 		{
 			MidInBuffer.AddUninitialized(InParams.OperatorSettings.GetNumFramesPerBlock());
 			FMemory::Memset(MidInBuffer.GetData(), 0, sizeof(float) * MidInBuffer.Num());
@@ -376,30 +360,14 @@ namespace Metasound
 			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutputAudioRight), AudioOutputRight);
 		}
 
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
 		static TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults)
 		{
 			using namespace MidSideDecodeVertexNames;
 			
 			const FInputVertexInterfaceData& InputData = InParams.InputData;
 
-			FAudioBufferReadRef MidAudioIn = InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudioMid), InParams.OperatorSettings);
-			FAudioBufferReadRef SideAudioIn = InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudioSide), InParams.OperatorSettings);
+			FAudioBufferReadRef MidAudioIn = InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudioMid), InParams.OperatorSettings);
+			FAudioBufferReadRef SideAudioIn = InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudioSide), InParams.OperatorSettings);
 			FFloatReadRef SpreadAmountIn = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(InputSpreadAmount), InParams.OperatorSettings);
 			FBoolReadRef bEqualPowerIn = InputData.GetOrCreateDefaultDataReadReference<bool>(METASOUND_GET_PARAM_NAME(InputEqualPower), InParams.OperatorSettings);
 
@@ -410,11 +378,13 @@ namespace Metasound
 		{
 			/* Update internal variables, if necessary */
 			const float ClampedSpread = FMath::Clamp(*SpreadAmount, 0.0f, 1.0f);
-			
-			if (!FMath::IsNearlyEqual(ClampedSpread, PrevSpreadAmount))
+			const float bNeedsUpdate = !FMath::IsNearlyEqual(ClampedSpread, PrevSpreadAmount) || bPrevEqualPower != *bEqualPower;
+
+			if (bNeedsUpdate)
 			{
 				UpdateScale(ClampedSpread);
 				PrevSpreadAmount = ClampedSpread;
+				bPrevEqualPower = *bEqualPower;
 			}
 
 			/* Generate Mid-Side Output */
@@ -501,20 +471,16 @@ namespace Metasound
 		// Previous Spread variable; need to update MidScale and SideScale if this changes between Execute() calls
 		float PrevSpreadAmount;
 
+		// Previous EqualPower bool value; need to update MidScale and SideScale if this changes between Execute() calls
+		bool bPrevEqualPower;
+
 		// Reusable buffers to save performance during Execute().
 		Audio::FAlignedFloatBuffer MidInBuffer;
 		Audio::FAlignedFloatBuffer SideInBuffer;
 	};
 
 	// Node Class
-	class FMidSideDecodeNode : public FNodeFacade
-	{
-	public:
-		FMidSideDecodeNode(const FNodeInitData& InitData)
-			: FNodeFacade(InitData.InstanceName, InitData.InstanceID, TFacadeOperatorClass<FMidSideDecodeOperator>())
-		{
-		}
-	};
+	using FMidSideDecodeNode = TNodeFacade<FMidSideDecodeOperator>;
 
 	// Register node
 	METASOUND_REGISTER_NODE(FMidSideDecodeNode)

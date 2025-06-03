@@ -9,6 +9,7 @@
 #include "Materials/Material.h"
 #include "Misc/ConfigCacheIni.h"
 #include "RenderUtils.h"
+#include "StateStream/StaticMeshStateStream.h"
 #include "UObject/ObjectSaveContext.h"
 #include "SceneInterface.h"
 #include "UObject/Package.h"
@@ -23,6 +24,8 @@
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshResources.h"
 #include "StaticMeshSceneProxy.h"
+#include "NaniteSceneProxy.h"
+#include "Net/Core/PushModel/PushModel.h"
 #include "Net/UnrealNetwork.h"
 #include "Logging/MessageLog.h"
 #include "Misc/UObjectToken.h"
@@ -35,6 +38,7 @@
 #include "Rendering/StaticLightingSystemInterface.h"
 #include "Streaming/ActorTextureStreamingBuildDataComponent.h"
 #include "Templates/UnrealTemplate.h"
+#include "WorldPartition/HLOD/HLODHashBuilder.h"
 #endif // WITH_EDITOR
 #include "LightMap.h"
 #include "ShadowMap.h"
@@ -52,15 +56,20 @@
 #include "VT/MeshPaintVirtualTexture.h"
 #include "WorldPartition/ActorInstanceGuids.h"
 #include "NaniteSceneProxy.h"
+#include "Rendering/NaniteResourcesHelper.h"
+#include "MeshComponentHelper.h"
+#include "StaticMeshComponentHelper.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshComponent)
 
 #define LOCTEXT_NAMESPACE "StaticMeshComponent"
 
+#if WITH_STATE_STREAM_ACTOR
+constexpr bool UseStaticMeshStateStream = true;
+#endif
+
 DECLARE_MEMORY_STAT( TEXT( "StaticMesh VxColor Inst Mem" ), STAT_InstVertexColorMemory, STATGROUP_MemoryStaticMesh );
 DECLARE_MEMORY_STAT( TEXT( "StaticMesh PreCulled Index Memory" ), STAT_StaticMeshPreCulledIndexMemory, STATGROUP_MemoryStaticMesh );
-
-extern int32 GEnableNaniteMaterialOverrides;
 
 FStaticMeshComponentInstanceData::FStaticMeshComponentInstanceData(const UStaticMeshComponent* SourceComponent)
 	: FPrimitiveComponentInstanceData(SourceComponent)
@@ -198,6 +207,7 @@ UStaticMeshComponent::UStaticMeshComponent(const FObjectInitializer& ObjectIniti
 	WireframeColorOverride = FColor(255, 255, 255, 255);
 
 	MinLOD = 0;
+	bPrecachedPSOs = false;
 	bOverrideLightMapRes = false;
 	OverriddenLightMapRes = 64;
 	SubDivisionStepSize = 32;
@@ -246,9 +256,9 @@ void UStaticMeshComponent::GetLifetimeReplicatedProps(TArray< FLifetimeProperty 
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	DOREPLIFETIME( UStaticMeshComponent, StaticMesh );
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	FDoRepLifetimeParams Params;
+	Params.bIsPushBased = true;
+	DOREPLIFETIME_WITH_PARAMS_FAST(UStaticMeshComponent, StaticMesh, Params);
 }
 
 /// @endcond
@@ -513,13 +523,6 @@ bool UStaticMeshComponent::AreNativePropertiesIdenticalTo( UObject* Other ) cons
 }
 
 #if WITH_EDITORONLY_DATA
-void UStaticMeshComponent::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-}
-
 void UStaticMeshComponent::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
 	Super::PreSave(ObjectSaveContext);
@@ -759,31 +762,47 @@ void UStaticMeshComponent::InitializeComponent()
 	Super::InitializeComponent();
 }
 
-void UStaticMeshComponent::PostDuplicate(bool bDuplicateForPIE)
+/** Call this after component duplication to perform the deep copy of the MeshPaintTexture. */
+static UTexture* RecreateMeshPaintTexture(UTexture* InTexture, UPrimitiveComponent* InComponent)
 {
-	if (!bDuplicateForPIE && MeshPaintTexture)
+	if (InTexture == nullptr || InComponent == nullptr)
 	{
-		UMeshPaintVirtualTexture* NewTexture = nullptr;
-		
-		FImage Image;
-		if (MeshPaintTexture->Source.GetMipImage(Image, 0))
-		{
-			NewTexture = NewObject<UMeshPaintVirtualTexture>(GetOutermost());
-			NewTexture->Source.Init(Image);
-			NewTexture->OwningComponent = MakeWeakObjectPtr(this);
-			NewTexture->UpdateResource();
-		}
-
-		MeshPaintTexture = NewTexture;
+		return nullptr;
 	}
 
-	NotifyIfStaticMeshChanged();
+	UMeshPaintVirtualTexture* NewTexture = nullptr;
+	
+	FImage Image;
+	if (InTexture->Source.GetMipImage(Image, 0))
+	{
+		NewTexture = NewObject<UMeshPaintVirtualTexture>(InComponent->GetOutermost());
+		NewTexture->Source.Init(Image);
+		NewTexture->OwningComponent = MakeWeakObjectPtr(InComponent);
+		NewTexture->UpdateResource();
+	}
+
+	return NewTexture;
+}
+
+void UStaticMeshComponent::PostDuplicate(bool bDuplicateForPIE)
+{
+ 	if (!bDuplicateForPIE && MeshPaintTexture != nullptr)
+ 	{
+		MeshPaintTexture = RecreateMeshPaintTexture(MeshPaintTexture, this);
+ 	}
+ 
+ 	NotifyIfStaticMeshChanged();
 
 	Super::PostDuplicate(bDuplicateForPIE);
 }
 
 void UStaticMeshComponent::PostEditImport()
 {
+	if (MeshPaintTexture != nullptr)
+	{
+		MeshPaintTexture = RecreateMeshPaintTexture(MeshPaintTexture, this);
+	}
+
 	NotifyIfStaticMeshChanged();
 
 	Super::PostEditImport();
@@ -793,13 +812,19 @@ void UStaticMeshComponent::PostEditImport()
 
 void UStaticMeshComponent::OnRegister()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMeshComponent::OnRegister)
+
 #if WITH_EDITORONLY_DATA
 	FGuardValue_Bitfield(bRegistering, true);
 #endif
 
 	NotifyIfStaticMeshChanged();
 
-	UpdateCollisionFromStaticMesh();
+	// No need to call UpdateCollisionFromStaticMesh if pre-registered as it has already been called
+	if (!IsPreRegistered())
+	{
+		UpdateCollisionFromStaticMesh();
+	}
 
 #if WITH_EDITORONLY_DATA
 	//Remap the override materials if the import version is different
@@ -843,13 +868,38 @@ void UStaticMeshComponent::OnRegister()
 
 	Super::OnRegister();
 
-	// World transform might have changes causing negative determinant which changes the culling mode
-	PrecachePSOs();
+#if UE_WITH_PSO_PRECACHING
+	if (FApp::CanEverRender() && IsComponentPSOPrecachingEnabled())
+	{
+		bool bCanSkipPrecachePSOs = false;
+		if (bPrecachedPSOs && GetWorld() && GetWorld()->IsGameWorld())
+		{
+			// World transform might have changes causing negative determinant which changes the culling mode
+			const bool bIsLocalToWorldDeterminantNegative = GetRenderMatrix().Determinant() < 0;
+			bCanSkipPrecachePSOs = !bIsLocalToWorldDeterminantNegative;
+		}
+		if (!bCanSkipPrecachePSOs)
+		{
+			PrecachePSOs();
+		}
+	}
+#endif
 }
 
 void UStaticMeshComponent::OnUnregister()
 {
+#if WITH_STATE_STREAM_ACTOR
+	MeshHandle = {};
+#endif
+
 	Super::OnUnregister();
+	bPrecachedPSOs = false;
+}
+
+void UStaticMeshComponent::PrecachePSOs()
+{
+	Super::PrecachePSOs();
+	bPrecachedPSOs = true;
 }
 
 void UStaticMeshComponent::BeginPlay()
@@ -865,7 +915,34 @@ bool UStaticMeshComponent::RequiresGameThreadEndOfFrameRecreate() const
 void UStaticMeshComponent::CreateRenderState_Concurrent(FRegisterComponentContext* Context)
 {
 	LLM_SCOPE(ELLMTag::StaticMesh);
+
+#if WITH_STATE_STREAM_ACTOR
+	if (UseStaticMeshStateStream)
+	{
+		FStaticMeshStaticState Ss;
+		FStaticMeshDynamicState Ds;
+		Ds.SetTransform(GetOrCreateTransformHandle());
+		Ds.SetMesh(StaticMesh);
+		Ds.SetOverrideMaterials(OverrideMaterials);
+		Ds.SetOnlyOwnerSee(bOnlyOwnerSee);
+		Ds.SetOwnerNoSee(bOwnerNoSee);
+		if(bOnlyOwnerSee || bOwnerNoSee || bUseViewOwnerDepthPriorityGroup)
+		{
+			TArray<uint32> Owners;
+			// Make a list of the actors which directly or indirectly own the InComponent.
+			for(const AActor* CurrentOwner = GetOwner();CurrentOwner;CurrentOwner = CurrentOwner->GetOwner())
+			{
+				Owners.Add(CurrentOwner->GetUniqueID());
+			}
+			Ds.SetOwners(Owners);
+		}
+		MeshHandle = GetWorld()->GetStateStream<IStaticMeshStateStream>().Game_CreateInstance(Ss, Ds);
+		bRenderStateCreated = true;
+		return;
+	}
+#else
 	Super::CreateRenderState_Concurrent(Context);
+#endif
 }
 
 void UStaticMeshComponent::OnCreatePhysicsState()
@@ -873,12 +950,28 @@ void UStaticMeshComponent::OnCreatePhysicsState()
 	Super::OnCreatePhysicsState();
 
 	bNavigationRelevant = IsNavigationRelevant();
-	FNavigationSystem::UpdateComponentData(*this);
+
+	// Async physics state creation is currently only done through component pre-registration.
+	// No need to call FNavigationSystem::UpdateComponentData for a pre-registering component.
+	// Once async physics state creation completes, component registration will call FNavigationSystem::OnComponentRegistered.
+	if (!IsAsyncCreatePhysicsStateRunning())
+	{
+		check(!IsPreRegistering());
+		FNavigationSystem::UpdateComponentData(*this);
+	}
 }
 
 void UStaticMeshComponent::OnDestroyPhysicsState()
 {
 	Super::OnDestroyPhysicsState();
+
+	bNavigationRelevant = IsNavigationRelevant();
+	FNavigationSystem::UpdateComponentData(*this);
+}
+
+void UStaticMeshComponent::OnAsyncDestroyPhysicsStateEnd_GameThread()
+{
+	Super::OnAsyncDestroyPhysicsStateEnd_GameThread();
 
 	bNavigationRelevant = IsNavigationRelevant();
 	FNavigationSystem::UpdateComponentData(*this);
@@ -1141,7 +1234,7 @@ float UStaticMeshComponent::GetTextureStreamingTransformScale() const
 
 void UStaticMeshComponent::GetStreamingRenderAssetInfo(FStreamingTextureLevelContext& LevelContext, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamingRenderAssets) const
 {
-	if (bIgnoreInstanceForTextureStreaming || !GetStaticMesh() || GetStaticMesh()->IsCompiling() || !GetStaticMesh()->HasValidRenderData())
+	if (bIgnoreInstanceForTextureStreaming || !GetStaticMesh() || GetStaticMesh()->IsCompiling() || !(GetStaticMesh()->HasValidRenderData() || GetStaticMesh()->HasValidNaniteData()))
 	{
 		return;
 	}
@@ -1573,118 +1666,14 @@ void UStaticMeshComponent::InitResources()
 	}
 }
 
-void UStaticMeshComponent::CollectPSOPrecacheDataImpl(
-	const FVertexFactoryType* VFType, 
-	const FPSOPrecacheParams& BasePrecachePSOParams, 
-	GetPSOVertexElementsFn GetVertexElements,
-	FMaterialInterfacePSOPrecacheParamsList& OutParams) const
+void UStaticMeshComponent::CollectPSOPrecacheDataImpl(const FVertexFactoryType* VFType, const FPSOPrecacheParams& BasePrecachePSOParams, GetPSOVertexElementsFn GetVertexElements,FMaterialInterfacePSOPrecacheParamsList& OutParams) const
 {
-	check(StaticMesh != nullptr && StaticMesh->GetRenderData() != nullptr);
-
-	UWorld* World = GetWorld();
-	ERHIFeatureLevel::Type FeatureLevel = World ? World->GetFeatureLevel() : GMaxRHIFeatureLevel;
-
-	bool bSupportsManualVertexFetch = VFType->SupportsManualVertexFetch(GMaxRHIFeatureLevel);
-	bool bAnySectionCastsShadows = false;
-	int32 MeshMinLOD = GetStaticMesh()->GetMinLODIdx();
-
-	FPSOPrecacheVertexFactoryDataPerMaterialIndexList VFTypesPerMaterialIndex;
-	FStaticMeshLODResourcesArray& LODResources = GetStaticMesh()->GetRenderData()->LODResources;
-	for (int32 LODIndex = MeshMinLOD; LODIndex < LODResources.Num(); ++LODIndex)
-	{
-		FStaticMeshLODResources& LODRenderData = LODResources[LODIndex];
-		FVertexDeclarationElementList VertexElements;
-		if (!bSupportsManualVertexFetch)
-		{
-			GetVertexElements(LODRenderData, LODIndex, bSupportsManualVertexFetch, VertexElements);
-		}
-
-		for (FStaticMeshSection& RenderSection : LODRenderData.Sections)
-		{
-			bAnySectionCastsShadows |= RenderSection.bCastShadow;
-
-			int16 MaterialIndex = RenderSection.MaterialIndex;
-			FPSOPrecacheVertexFactoryDataPerMaterialIndex* VFsPerMaterial = VFTypesPerMaterialIndex.FindByPredicate(
-				[MaterialIndex](const FPSOPrecacheVertexFactoryDataPerMaterialIndex& Other) { return Other.MaterialIndex == MaterialIndex; });
-			if (VFsPerMaterial == nullptr)
-			{
-				VFsPerMaterial = &VFTypesPerMaterialIndex.AddDefaulted_GetRef();
-				VFsPerMaterial->MaterialIndex = RenderSection.MaterialIndex;
-			}
-
-			if (bSupportsManualVertexFetch)
-			{
-				VFsPerMaterial->VertexFactoryDataList.AddUnique(FPSOPrecacheVertexFactoryData(VFType));
-			}
-			else
-			{	
-				VFsPerMaterial->VertexFactoryDataList.AddUnique(FPSOPrecacheVertexFactoryData(VFType, VertexElements));
-			}			
-		}
-	}
-
-	bool bIsLocalToWorldDeterminantNegative = GetRenderMatrix().Determinant() < 0;
-
-	FPSOPrecacheParams PrecachePSOParams = BasePrecachePSOParams;
-	PrecachePSOParams.bCastShadow = bAnySectionCastsShadows;
-	PrecachePSOParams.bReverseCulling = PrecachePSOParams.bReverseCulling || bReverseCulling != bIsLocalToWorldDeterminantNegative;
-	PrecachePSOParams.bForceLODModel = ForcedLodModel > 0;
-
-	for (FPSOPrecacheVertexFactoryDataPerMaterialIndex& VFsPerMaterial : VFTypesPerMaterialIndex)
-	{
-		UMaterialInterface* MaterialInterface = GetMaterial(VFsPerMaterial.MaterialIndex);
-		if (MaterialInterface == nullptr)
-		{
-			MaterialInterface = UMaterial::GetDefaultMaterial(MD_Surface);
-		}
-
-		FMaterialInterfacePSOPrecacheParams& ComponentParams = OutParams[OutParams.AddDefaulted()];
-		ComponentParams.MaterialInterface = MaterialInterface;
-		ComponentParams.VertexFactoryDataList = VFsPerMaterial.VertexFactoryDataList;
-		ComponentParams.PSOPrecacheParams = PrecachePSOParams;
-	}
-
-	UMaterialInterface* OverlayMaterialInterface = GetOverlayMaterial();
-	if (OverlayMaterialInterface && VFTypesPerMaterialIndex.Num() != 0)
-	{
-		// Overlay is rendered with the same set of VFs
-		FMaterialInterfacePSOPrecacheParams& ComponentParams = OutParams[OutParams.AddDefaulted()];
-		
-		ComponentParams.MaterialInterface = OverlayMaterialInterface;
-		ComponentParams.VertexFactoryDataList = VFTypesPerMaterialIndex[0].VertexFactoryDataList;
-		ComponentParams.PSOPrecacheParams = PrecachePSOParams;
-		ComponentParams.PSOPrecacheParams.bCastShadow = false;
-	}
+	FStaticMeshComponentHelper::CollectPSOPrecacheDataImpl(*this, VFType, BasePrecachePSOParams, GetVertexElements, OutParams);
 }
 
 void UStaticMeshComponent::CollectPSOPrecacheData(const FPSOPrecacheParams& BasePrecachePSOParams, FMaterialInterfacePSOPrecacheParamsList& OutParams)
 {
-	if (StaticMesh == nullptr || StaticMesh->GetRenderData() == nullptr)
-	{
-		return;
-	}
-
-	int32 LightMapCoordinateIndex = StaticMesh->GetLightMapCoordinateIndex();
-
-	auto SMC_GetElements = [LightMapCoordinateIndex, &LODData = this->LODData](const FStaticMeshLODResources& LODRenderData, int32 LODIndex, bool bSupportsManualVertexFetch, FVertexDeclarationElementList& Elements)
-	{
-		int32 NumTexCoords = (int32)LODRenderData.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords();
-		int32 LODLightMapCoordinateIndex = LightMapCoordinateIndex < NumTexCoords ? LightMapCoordinateIndex : NumTexCoords - 1;
-		bool bOverrideColorVertexBuffer = LODIndex < LODData.Num() && LODData[LODIndex].OverrideVertexColors != nullptr;
-		FLocalVertexFactory::FDataType Data;
-		LODRenderData.VertexBuffers.InitComponentVF(nullptr /*VertexFactory*/, LODLightMapCoordinateIndex, bOverrideColorVertexBuffer, Data);
-		FLocalVertexFactory::GetVertexElements(GMaxRHIFeatureLevel, EVertexInputStreamType::Default, bSupportsManualVertexFetch, Data, Elements);
-	};
-	
-	Nanite::FMaterialAudit NaniteMaterials{};
-	if (ShouldCreateNaniteProxy(&NaniteMaterials))
-	{
-		CollectPSOPrecacheDataImpl(&FNaniteVertexFactory::StaticType, BasePrecachePSOParams, SMC_GetElements, OutParams);
-	}
-	else
-	{
-		CollectPSOPrecacheDataImpl(&FLocalVertexFactory::StaticType, BasePrecachePSOParams, SMC_GetElements, OutParams);
-	}
+	FStaticMeshComponentHelper::CollectPSOPrecacheData(*this, BasePrecachePSOParams, OutParams);
 }
 
 #if WITH_EDITOR
@@ -1777,70 +1766,11 @@ void UStaticMeshComponent::PrivateFixupOverrideColors()
 }
 #endif // WITH_EDITOR
 
-float GKeepPreCulledIndicesThreshold = .95f;
-
-FAutoConsoleVariableRef CKeepPreCulledIndicesThreshold(
-	TEXT("r.KeepPreCulledIndicesThreshold"),
-	GKeepPreCulledIndicesThreshold,
-	TEXT(""),
-	ECVF_Scalability | ECVF_RenderThreadSafe
-	);
-
-void UStaticMeshComponent::UpdatePreCulledData(int32 LODIndex, const TArray<uint32>& PreCulledData, const TArray<int32>& NumTrianglesPerSection)
-{
-	const FStaticMeshLODResources& StaticMeshLODResources = GetStaticMesh()->GetRenderData()->LODResources[LODIndex];
-
-	int32 NumOriginalTriangles = 0;
-	int32 NumVisibleTriangles = 0;
-
-	for (int32 SectionIndex = 0; SectionIndex < StaticMeshLODResources.Sections.Num(); SectionIndex++)
-	{
-		const FStaticMeshSection& Section = StaticMeshLODResources.Sections[SectionIndex];
-		NumOriginalTriangles += Section.NumTriangles;
-		NumVisibleTriangles += NumTrianglesPerSection[SectionIndex];
-	}
-
-	if (NumVisibleTriangles / (float)NumOriginalTriangles < GKeepPreCulledIndicesThreshold)
-	{
-		SetLODDataCount(LODIndex + 1, LODData.Num());
-
-		DEC_DWORD_STAT_BY(STAT_StaticMeshPreCulledIndexMemory, LODData[LODIndex].PreCulledIndexBuffer.GetAllocatedSize());
-		//@todo - game thread
-		check(IsInRenderingThread());
-		LODData[LODIndex].PreCulledIndexBuffer.ReleaseResource();
-		LODData[LODIndex].PreCulledIndexBuffer.SetIndices(PreCulledData, EIndexBufferStride::AutoDetect);
-		LODData[LODIndex].PreCulledIndexBuffer.InitResource(FRHICommandListImmediate::Get());
-
-		INC_DWORD_STAT_BY(STAT_StaticMeshPreCulledIndexMemory, LODData[LODIndex].PreCulledIndexBuffer.GetAllocatedSize());
-		LODData[LODIndex].PreCulledSections.Empty(StaticMeshLODResources.Sections.Num());
-
-		int32 FirstIndex = 0;
-
-		for (int32 SectionIndex = 0; SectionIndex < StaticMeshLODResources.Sections.Num(); SectionIndex++)
-		{
-			FPreCulledStaticMeshSection PreCulledSection;
-			PreCulledSection.FirstIndex = FirstIndex;
-			PreCulledSection.NumTriangles = NumTrianglesPerSection[SectionIndex];
-			FirstIndex += PreCulledSection.NumTriangles * 3;
-			LODData[LODIndex].PreCulledSections.Add(PreCulledSection);
-		}
-	}
-	else if (LODIndex < LODData.Num())
-	{
-		LODData[LODIndex].PreCulledIndexBuffer.ReleaseResource();
-		TArray<uint32> EmptyIndices;
-		LODData[LODIndex].PreCulledIndexBuffer.SetIndices(EmptyIndices, EIndexBufferStride::AutoDetect);
-		LODData[LODIndex].PreCulledSections.Empty(StaticMeshLODResources.Sections.Num());
-	}
-}
-
 void UStaticMeshComponent::ReleaseResources()
 {
 	for(int32 LODIndex = 0;LODIndex < LODData.Num();LODIndex++)
 	{
 		LODData[LODIndex].BeginReleaseOverrideVertexColors();
-		DEC_DWORD_STAT_BY(STAT_StaticMeshPreCulledIndexMemory, LODData[LODIndex].PreCulledIndexBuffer.GetAllocatedSize());
-		BeginReleaseResource(&LODData[LODIndex].PreCulledIndexBuffer);
 	}
 
 	DetachFence.BeginFence();
@@ -1988,13 +1918,17 @@ void UStaticMeshComponent::PostEditUndo()
 	// Debug check command trying to track down undo related uninitialized resource
 	if (GetStaticMesh() != NULL && GetStaticMesh()->GetRenderData() && GetStaticMesh()->GetRenderData()->LODResources.Num() > 0)
 	{
-		FRenderResource* Resource = &GetStaticMesh()->GetRenderData()->LODResources[GetStaticMesh()->GetRenderData()->GetCurrentFirstLODIdx(0)].IndexBuffer;
-		ENQUEUE_RENDER_COMMAND(ResourceCheckCommand)(
-			[Resource](FRHICommandList& RHICmdList)
-			{
-				check( Resource->IsInitialized() );
-			}
-		);
+		const int32 LODResourceIdx = GetStaticMesh()->GetRenderData()->GetCurrentFirstLODIdx(0);
+		if (LODResourceIdx != INDEX_NONE)
+		{
+			FRenderResource* Resource = &GetStaticMesh()->GetRenderData()->LODResources[LODResourceIdx].IndexBuffer;
+			ENQUEUE_RENDER_COMMAND(ResourceCheckCommand)(
+				[Resource](FRHICommandList& RHICmdList)
+				{
+					check(Resource->IsInitialized());
+				}
+				);
+		}
 	}
 	Super::PostEditUndo();
 }
@@ -2037,6 +1971,9 @@ void UStaticMeshComponent::PostEditChangeProperty(FPropertyChangedEvent& Propert
 				// Static mesh was switched so we should clean up the override materials
 				CleanUpOverrideMaterials();
 			}
+
+			//Make sure the mesh section overlay materials is cleanup and match the new skeletal mesh
+			CleanUpMaterialSlotsOverlayMaterial();
 		}
 
 		if (PropertyThatChanged->GetFName() == GET_MEMBER_NAME_CHECKED(UStaticMeshComponent, OverrideMaterials))
@@ -2070,12 +2007,12 @@ bool UStaticMeshComponent::CanEditChange(const FProperty* InProperty) const
 
 		if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(UStaticMeshComponent, bCastDistanceFieldIndirectShadow))
 		{
-			return Mobility != EComponentMobility::Static && CastShadow && bCastDynamicShadow;
+			return Mobility != EComponentMobility::Static && CastShadow && bCastDynamicShadow && FirstPersonPrimitiveType != EFirstPersonPrimitiveType::FirstPerson;
 		}
 
 		if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(UStaticMeshComponent, DistanceFieldIndirectShadowMinVisibility))
 		{
-			return Mobility != EComponentMobility::Static && bCastDistanceFieldIndirectShadow && CastShadow && bCastDynamicShadow;
+			return Mobility != EComponentMobility::Static && bCastDistanceFieldIndirectShadow && CastShadow && bCastDynamicShadow && FirstPersonPrimitiveType != EFirstPersonPrimitiveType::FirstPerson;
 		}
 
 		if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(UStaticMeshComponent, bOverrideDistanceFieldSelfShadowBias))
@@ -2275,11 +2212,54 @@ bool UStaticMeshComponent::ShouldCreatePhysicsState() const
 	return Super::ShouldCreatePhysicsState() && GetStaticMesh() && !GetStaticMesh()->IsCompiling();
 }
 
+bool UStaticMeshComponent::ShouldIncrementalPreRegister(UWorld* WorldContext) const
+{
+	// Make sure BodyInstance CollisionEnabled is updated before calling Super::ShouldIncrementalPreRegister as it calls
+	// UPrimitiveComponent::ShouldCreatePhysicsState which calls BodyInstance.GetCollisionEnabled().
+	const_cast<UStaticMeshComponent*>(this)->UpdateCollisionFromStaticMesh();
+	return Super::ShouldIncrementalPreRegister(WorldContext);
+}
+
+bool UStaticMeshComponent::AllowsAsyncPhysicsStateCreation() const
+{
+	// Async physics state creation is supported for static collision or primitive component not using welding
+	return !BodyInstance.bAutoWeld || !Cast<UPrimitiveComponent>(GetAttachParent()) || IsStaticPhysics();
+}
+
+bool UStaticMeshComponent::AllowsAsyncPhysicsStateDestruction() const
+{
+	return AllowsAsyncPhysicsStateCreation();
+}
+
 void UStaticMeshComponent::SetStaticMeshInternal(UStaticMesh* NewMesh)
 {
+	MARK_PROPERTY_DIRTY_FROM_NAME(UStaticMeshComponent, StaticMesh, this);
 	StaticMesh = NewMesh;
 
+#if WITH_STATE_STREAM_ACTOR
+	if (UseStaticMeshStateStream)
+	{
+		FStaticMeshDynamicState Ds;
+		Ds.SetMesh(StaticMesh);
+		MeshHandle.Update(Ds);
+	}
+#endif
+
 	NotifyIfStaticMeshChanged();
+}
+
+void UStaticMeshComponent::GetDefaultMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotOverlayMaterials) const
+{
+	//We add null entry for every section of every LOD, this is a requirement for the MeshComponent this class derived from
+	OutMaterialSlotOverlayMaterials.Reset();
+	if (GetStaticMesh())
+	{
+		const TArray<FStaticMaterial>& StaticMaterials = GetStaticMesh()->GetStaticMaterials();
+		for (const FStaticMaterial& StaticMaterial : StaticMaterials)
+		{
+			OutMaterialSlotOverlayMaterials.Add(StaticMaterial.OverlayMaterialInterface);
+		}
+	}
 }
 
 bool UStaticMeshComponent::SetStaticMesh(UStaticMesh* NewMesh)
@@ -2379,39 +2359,19 @@ const Nanite::FResources* UStaticMeshComponent::GetNaniteResources() const
 	return nullptr;
 }
 
-namespace Nanite
-{
-	template<class T> 
-	bool ShouldCreateNaniteProxy(const T& Component, FMaterialAudit* OutNaniteMaterials);
-
-	template<class T> 
-	bool HasValidNaniteData(const T& Component)
-	{
-		const FResources* NaniteResources = Component.GetNaniteResources();
-		return NaniteResources != nullptr ? NaniteResources->PageStreamingStates.Num() > 0 : false;
-	}
-
-	template<class T> 
-	bool UseNaniteOverrideMaterials(const T& Component, bool bDoingMaterialAudit) 
-	{
-		// Check for valid data on this SMC and support for Nanite material overrides
-		return (bDoingMaterialAudit || ShouldCreateNaniteProxy(Component, nullptr)) && GEnableNaniteMaterialOverrides != 0;
-	}
-}
-
 bool UStaticMeshComponent::HasValidNaniteData() const
 {
-	return Nanite::HasValidNaniteData(*this);
+	return Nanite::FNaniteResourcesHelper::HasValidNaniteData(*this);
 }
 
 bool FStaticMeshSceneProxyDesc::HasValidNaniteData() const
 {
-	return Nanite::HasValidNaniteData(*this);
+	return Nanite::FNaniteResourcesHelper::HasValidNaniteData(*this);
 }
 
 bool UStaticMeshComponent::UseNaniteOverrideMaterials(bool bDoingMaterialAudit) const
 {
-	return Nanite::UseNaniteOverrideMaterials(*this, bDoingMaterialAudit);	
+	return Nanite::FNaniteResourcesHelper::UseNaniteOverrideMaterials(*this, bDoingMaterialAudit);
 }
 
 bool UStaticMeshComponent::UseNaniteOverrideMaterials() const
@@ -2421,7 +2381,7 @@ bool UStaticMeshComponent::UseNaniteOverrideMaterials() const
 
 bool FStaticMeshSceneProxyDesc::UseNaniteOverrideMaterials(bool bDoingMaterialAudit) const
 {
-	return Nanite::UseNaniteOverrideMaterials(*this, bDoingMaterialAudit);	
+	return Nanite::FNaniteResourcesHelper::UseNaniteOverrideMaterials(*this, bDoingMaterialAudit);	
 }
 
 void UStaticMeshComponent::SetForcedLodModel(int32 NewForcedLodModel)
@@ -2478,20 +2438,21 @@ void UStaticMeshComponent::SetEvaluateWorldPositionOffsetInRayTracing(bool NewVa
 	// Update game thread data
 	bEvaluateWorldPositionOffsetInRayTracing = NewValue;
 
-	// Nanite doesn't support this hint yet, and the following code only works with regular SM proxies
-	if (SceneProxy->IsNaniteMesh())
-	{
-		return;
-	}
-
 	if (bHasChanged)
 	{
 		// Update render thread data
 		ENQUEUE_RENDER_COMMAND(UpdateEvaluateWPORTCmd)
-		([NewValue, PrimitiveSceneProxy = static_cast<FStaticMeshSceneProxy*>(SceneProxy)](FRHICommandList& RHICmdList)
-		{
-			PrimitiveSceneProxy->SetEvaluateWorldPositionOffsetInRayTracing(RHICmdList, NewValue);
-		});
+			([NewValue, SceneProxy = SceneProxy](FRHICommandList& RHICmdList)
+				{
+					if (SceneProxy->IsNaniteMesh())
+					{
+						static_cast<Nanite::FSceneProxy*>(SceneProxy)->SetEvaluateWorldPositionOffsetInRayTracing(RHICmdList, NewValue);
+					}
+					else
+					{
+						static_cast<FStaticMeshSceneProxy*>(SceneProxy)->SetEvaluateWorldPositionOffsetInRayTracing(RHICmdList, NewValue);
+					}
+				});
 	}
 }
 
@@ -2841,34 +2802,7 @@ bool UStaticMeshComponent::IsMaterialSlotNameValid(FName MaterialSlotName) const
 
 UMaterialInterface* UStaticMeshComponent::GetMaterial(int32 MaterialIndex, bool bDoingNaniteMaterialAudit) const
 {
-	UMaterialInterface* OutMaterial = nullptr;
-
-	// If we have a base materials array, use that
-	if (OverrideMaterials.IsValidIndex(MaterialIndex) && OverrideMaterials[MaterialIndex])
-	{
-		OutMaterial = OverrideMaterials[MaterialIndex];
-	}
-	// Otherwise get from static mesh
-	else if (GetStaticMesh())
-	{
-		OutMaterial = GetStaticMesh()->GetMaterial(MaterialIndex);
-	}
-
-	if (OutMaterial)
-	{
-		//@note FH: temporary preemptive PostLoad until zenloader load ordering improvements
-		OutMaterial->ConditionalPostLoad();
-
-		// If we have a nanite override, use that
-		if (UseNaniteOverrideMaterials(bDoingNaniteMaterialAudit))
-		{
-			UMaterialInterface* NaniteOverride = OutMaterial->GetNaniteOverride();
-			OutMaterial = NaniteOverride != nullptr ? NaniteOverride : OutMaterial;
-		}
-
-	}
-
-	return OutMaterial;
+	return FStaticMeshComponentHelper::GetMaterial(*this, MaterialIndex, bDoingNaniteMaterialAudit);
 }
 
 UMaterialInterface* UStaticMeshComponent::GetMaterial(int32 MaterialIndex) const
@@ -2900,20 +2834,22 @@ UMaterialInterface* UStaticMeshComponent::GetEditorMaterial(int32 MaterialIndex)
 
 void UStaticMeshComponent::GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials) const
 {
-	//TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMeshComponent::GetUsedMaterials);
+	FStaticMeshComponentHelper::GetUsedMaterials(*this, OutMaterials, bGetDebugMaterials);
+}
 
-	if (GetStaticMesh())
+void FStaticMeshSceneProxyDesc::GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials) const
+{
+	FStaticMeshComponentHelper::GetUsedMaterials(*this, OutMaterials, bGetDebugMaterials);
+}
+
+FMaterialRelevance FStaticMeshSceneProxyDesc::GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const
+{
+	if (bUseProvidedMaterialRelevance)
 	{
-		GetStaticMesh()->GetUsedMaterials(OutMaterials, [this](int32 Index) { return GetMaterial(Index); });
-		if (OutMaterials.Num() > 0)
-		{
-			UMaterialInterface* OverlayMaterialInterface = GetOverlayMaterial();
-			if (OverlayMaterialInterface != nullptr)
-			{
-				OutMaterials.Add(OverlayMaterialInterface);
-			}
-		}
+		return MaterialRelevance;
 	}
+
+	return FMeshComponentHelper::GetMaterialRelevance(*this, InFeatureLevel);
 }
 
 #if WITH_EDITOR
@@ -3022,11 +2958,7 @@ void UStaticMeshComponent::ApplyComponentInstanceData(FStaticMeshComponentInstan
 
 bool UStaticMeshComponent::IsHLODRelevant() const
 {
-	if (HasAnyFlags(RF_Transient)
-#if WITH_EDITOR 
-		&& !(GetOwner() && GetOwner()->IsInLevelInstance())			// Treat components in LI as HLOD relevant for the sake of visualisation modes
-#endif
-		)
+	if (!CanBeHLODRelevant(this))
 	{
 		return false;
 	}
@@ -3047,11 +2979,6 @@ bool UStaticMeshComponent::IsHLODRelevant() const
 	}
 
 #if WITH_EDITORONLY_DATA
-	if (IsVisualizationComponent())
-	{
-		return false;
-	}
-
 	if (!bEnableAutoLODGeneration)
 	{
 		return false;
@@ -3061,36 +2988,38 @@ bool UStaticMeshComponent::IsHLODRelevant() const
 	return true;
 }
 
-bool UStaticMeshComponent::DoCustomNavigableGeometryExport(FNavigableGeometryExport& GeomExport) const
+#if WITH_EDITOR
+void UStaticMeshComponent::ComputeHLODHash(FHLODHashBuilder& HashBuilder) const
 {
-	const FVector Scale3D = GetComponentToWorld().GetScale3D();
+	Super::ComputeHLODHash(HashBuilder);
 
-	if (!Scale3D.IsZero())
+	FHLODHashScope HashScope(HashBuilder, TEXT("UStaticMeshComponent"));
+
+	HashBuilder << ForcedLodModel << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UStaticMeshComponent, ForcedLodModel));
+	
+	int32 Width, Height;
+	if (GetLightMapResolution(Width, Height))
 	{
-		if (const UStaticMesh* Mesh = GetStaticMesh())
+		HashBuilder << Width << Height << FHLODHashContext(TEXT("LightMapResolution"));
+	}
+	
+	for (const FStaticMeshComponentLODInfo& LODInfo : LODData)
+	{
+		if (LODInfo.OverrideVertexColors)
 		{
-			if (ensureMsgf(!Mesh->IsCompiling(), TEXT("%s is not considered relevant to navigation until associated mesh is compiled."), *GetFullName()))
-			{
-				if (const UNavCollisionBase* NavCollision = Mesh->GetNavCollision())
-				{
-					if (ShouldExportAsObstacle(*NavCollision))
-					{
-						// skip default export
-						return false;
-					}
-
-					const bool bHasData = NavCollision->ExportGeometry(GetComponentToWorld(), GeomExport);
-					if (bHasData)
-					{
-						// skip default export
-						return false;
-					}
-				}
-			}
+			HashBuilder.Serialize((uint8*)LODInfo.OverrideVertexColors->GetVertexData(), LODInfo.OverrideVertexColors->GetNumVertices() * LODInfo.OverrideVertexColors->GetStride());
+			HashBuilder << FHLODHashContext(TEXT("OverrideVertexColors"));
 		}
 	}
+	
+	// Static mesh
+	HashBuilder << GetStaticMesh().Get();
+}
+#endif
 
-	return true;
+bool UStaticMeshComponent::DoCustomNavigableGeometryExport(FNavigableGeometryExport& GeomExport) const
+{
+	return FStaticMeshComponentHelper::DoCustomNavigableGeometryExport(*this, GeomExport);
 }
 
 UMaterialInterface* UStaticMeshComponent::GetMaterialFromCollisionFaceIndex(int32 FaceIndex, int32& SectionIndex) const
@@ -3270,59 +3199,17 @@ bool UStaticMeshComponent::CanMeshPaintTextureColors() const
 
 bool UStaticMeshComponent::IsNavigationRelevant() const
 {
-	if (const UStaticMesh* Mesh = GetStaticMesh())
-	{
-		// Pending compilation, update to the the navigation system will be done once compilation finishes.
-		return !Mesh->IsCompiling() && Mesh->IsNavigationRelevant() && Super::IsNavigationRelevant();
-	}
-
-	return false;
+	return FStaticMeshComponentHelper::IsNavigationRelevant(*this);
 }
 
 FBox UStaticMeshComponent::GetNavigationBounds() const
 {
-	if (const UStaticMesh* Mesh = GetStaticMesh())
-	{
-#if WITH_EDITOR
-		// @see GetNavigationData
-		if (!Mesh->IsCompiling())
-#endif // WITH_EDITOR
-		{
-			return Mesh->GetNavigationBounds(GetComponentTransform());
-		}
-	}
-
-	return Super::GetNavigationBounds();
+	return FStaticMeshComponentHelper::GetNavigationBounds(*this);
 }
 
 void UStaticMeshComponent::GetNavigationData(FNavigationRelevantData& Data) const
 {
-	Super::GetNavigationData(Data);
-
-	const FVector Scale3D = GetComponentToWorld().GetScale3D();
-	if (!Scale3D.IsZero())
-	{
-		if (const UStaticMesh* Mesh = GetStaticMesh())
-		{
-#if WITH_EDITOR
-			// In Editor it's possible that compilation of a StaticMesh gets triggered on a newly registered component for
-			// which a pending update is queued for the Navigation system.
-			// Then GetNavigationData is called when the pending update is processed but we don't consider the current component
-			// relevant to navigation until associated mesh is compiled.
-			// On mesh post compilation the component will reregister with the right mesh.
-			if (!Mesh->IsCompiling())
-#endif // WITH_EDITOR
-			{
-				if (UNavCollisionBase* NavCollision = Mesh->GetNavCollision())
-				{
-					if (ShouldExportAsObstacle(*NavCollision))
-					{
-						NavCollision->GetNavigationModifier(Data.Modifiers, GetComponentTransform());
-					}
-				}
-			}
-		}
-	}
+	FStaticMeshComponentHelper::GetNavigationData(*this, Data);
 }
 
 bool UStaticMeshComponent::ShouldExportAsObstacle(const UNavCollisionBase& InNavCollision) const

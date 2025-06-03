@@ -8,6 +8,7 @@ class FWaveformTransformationTrimFadeRenderer : public FWaveformTransformationRe
 {
 public:
 	FWaveformTransformationTrimFadeRenderer() = default;
+	~FWaveformTransformationTrimFadeRenderer();
 
 	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
@@ -46,10 +47,6 @@ private:
 	TRange<float> FadeInInteractionXRange = TRange<float>::Inclusive(0.f, 0.f);
 	TRange<float> FadeOutInteractionXRange = TRange<float>::Inclusive(0.f, 0.f);
 
-	const float InteractionPixelXDelta = 10;
-	const float InteractionRatioYDelta = 0.07f;
-	const float MouseWheelStep = 0.25f;
-
 	double PixelsPerFrame = 0.0;
 
 	enum class ETrimFadeInteractionType : uint8
@@ -58,16 +55,26 @@ private:
 		ScrubbingLeftHandle,
 		ScrubbingRightHandle,
 		ScrubbingFadeIn, 
-		ScrubbingFadeOut
+		ScrubbingFadeOut,
+		RightClickFadeIn,
+		RightClickFadeOut
 	} TrimFadeInteractionType = ETrimFadeInteractionType::None;
 
-	ETrimFadeInteractionType GetInteractionTypeFromCursorPosition(const FVector2D& InLocalCursorPosition, const FGeometry& WidgetGeometry) const;
+	ETrimFadeInteractionType GetInteractionTypeFromCursorPosition(const FVector2D& InLocalCursorPosition, const FKey MouseButton, const FGeometry& WidgetGeometry) const;
 	void SetPropertyValueDependingOnInteractionType(const FPointerEvent& MouseEvent, const FGeometry& WidgetGeometry, const EPropertyValueSetFlags::Type Flags = EPropertyValueSetFlags::DefaultFlags);
+	void ShowSelectFadeModeMenuAtCursor(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, TSharedPtr<IPropertyHandle> PropertyHandle);
+
+	TWeakPtr<SWindow> FadeModeMenuWindow;
 
 	TSharedPtr<IPropertyHandle> StartTimeHandle;
 	TSharedPtr<IPropertyHandle> EndTimeHandle;
 	TSharedPtr<IPropertyHandle> StartFadeTimeHandle;
 	TSharedPtr<IPropertyHandle> StartFadeCurveHandle;
+	TSharedPtr<IPropertyHandle> StartSCurveSharpnessHandle;
 	TSharedPtr<IPropertyHandle> EndFadeTimeHandle;
 	TSharedPtr<IPropertyHandle> EndFadeCurveHandle;
+	TSharedPtr<IPropertyHandle> EndSCurveSharpnessHandle;
+
+	FDelegateHandle PopupHandle;
+	FDelegateHandle ApplicationActivationStateHandle;
 };

@@ -14,6 +14,7 @@
 #include "MuR/Types.h"
 #include "MuT/ASTOpConstantResource.h"
 #include "MuT/ASTOpImagePixelFormat.h"
+#include "MuT/ASTOpImageResize.h"
 
 
 namespace mu
@@ -59,7 +60,7 @@ bool ASTOpImageCompose::IsEqual(const ASTOp& otherUntyped) const
 //-------------------------------------------------------------------------------------------------
 uint64 ASTOpImageCompose::Hash() const
 {
-	uint64 res = std::hash<OP_TYPE>()(OP_TYPE::IM_COMPOSE);
+	uint64 res = std::hash<EOpType>()(EOpType::IM_COMPOSE);
     hash_combine( res, Layout.child().get() );
 	hash_combine(res, Base.child().get());
 	hash_combine(res, BlockImage.child().get());
@@ -98,19 +99,19 @@ void ASTOpImageCompose::Link( FProgram& program, FLinkerOptions*)
     // Already linked?
     if (!linkedAddress)
     {
-        OP::ImageComposeArgs args;
-        memset( &args,0, sizeof(args) );
+        OP::ImageComposeArgs Args;
+		FMemory::Memzero(Args);
 
-		if (Layout) args.layout = Layout->linkedAddress;
-		if (Base) args.base = Base->linkedAddress;
-		if (BlockImage) args.blockImage = BlockImage->linkedAddress;
-		if (Mask) args.mask = Mask->linkedAddress;
-        args.BlockId = BlockId;
+		if (Layout) Args.layout = Layout->linkedAddress;
+		if (Base) Args.base = Base->linkedAddress;
+		if (BlockImage) Args.blockImage = BlockImage->linkedAddress;
+		if (Mask) Args.mask = Mask->linkedAddress;
+        Args.BlockId = BlockId;
 
-        linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-        program.m_opAddress.Add((uint32_t)program.m_byteCode.Num());
-        AppendCode(program.m_byteCode,OP_TYPE::IM_COMPOSE);
-        AppendCode(program.m_byteCode,args);
+        linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
+        program.OpAddress.Add((uint32_t)program.ByteCode.Num());
+        AppendCode(program.ByteCode,EOpType::IM_COMPOSE);
+        AppendCode(program.ByteCode,Args);
     }
 
 }
@@ -235,14 +236,14 @@ mu::Ptr<ASTOp> ASTOpImageCompose::OptimiseSemantic(const FModelOptimizationOptio
 	mu::Ptr<ASTOp> layoutAt = Layout.child();
 	if (layoutAt
 		&&
-		layoutAt->GetOpType() == OP_TYPE::LA_CONSTANT
+		layoutAt->GetOpType() == EOpType::LA_CONSTANT
 		&&
 		baseAt
 		&&
 		blockAt)
 	{
 		const ASTOpConstantResource* typedLayout = static_cast<const ASTOpConstantResource*>(layoutAt.get());
-		mu::Ptr<const mu::Layout> pLayout = static_cast<const mu::Layout*>(typedLayout->GetValue().get());
+		const mu::FLayout* pLayout = static_cast<const mu::FLayout*>(typedLayout->GetValue().Get());
 
 		// Constant single-block full layout?
 		if (pLayout->GetBlockCount() == 1
@@ -256,35 +257,34 @@ mu::Ptr<ASTOp> ASTOpImageCompose::OptimiseSemantic(const FModelOptimizationOptio
 		{
 			// We could only take the block, but we must make sure it will have the format
 			// and size of the base.
-			mu::FImageDesc baseDesc = baseAt->GetImageDesc(true);
-			mu::FImageDesc blockDesc = blockAt->GetImageDesc(true);
+			mu::FImageDesc BaseDesc = baseAt->GetImageDesc(true);
+			mu::FImageDesc BlockDesc = blockAt->GetImageDesc(true);
 
 			at = blockAt;
 
 			// \todo isn't this a common operation?
-			if (baseDesc.m_format != blockDesc.m_format
+			if (BaseDesc.m_format != BlockDesc.m_format
 				&&
-				baseDesc.m_format != EImageFormat::IF_NONE)
+				BaseDesc.m_format != EImageFormat::None)
 			{
-				mu::Ptr<ASTOpImagePixelFormat> reformat = new ASTOpImagePixelFormat;
-				reformat->Format = baseDesc.m_format;
-				reformat->FormatIfAlpha = EImageFormat::IF_NONE;
-				reformat->Source = at;
-				at = reformat;
+				mu::Ptr<ASTOpImagePixelFormat> Reformat = new ASTOpImagePixelFormat;
+				Reformat->Format = BaseDesc.m_format;
+				Reformat->FormatIfAlpha = EImageFormat::None;
+				Reformat->Source = at;
+				at = Reformat;
 			}
 
-			if (baseDesc.m_size != blockDesc.m_size
+			if (BaseDesc.m_size != BlockDesc.m_size
 				&&
-				baseDesc.m_size[0] != 0
+				BaseDesc.m_size[0] != 0
 				&&
-				baseDesc.m_size[1] != 0)
+				BaseDesc.m_size[1] != 0)
 			{
-				mu::Ptr<ASTOpFixed> resize = new ASTOpFixed;
-				resize->op.type = OP_TYPE::IM_RESIZE;
-				resize->op.args.ImageResize.size[0] = baseDesc.m_size[0];
-				resize->op.args.ImageResize.size[1] = baseDesc.m_size[1];
-				resize->SetChild(resize->op.args.ImageResize.source, at);
-				at = resize;
+				mu::Ptr<ASTOpImageResize> Resize = new ASTOpImageResize;
+				Resize->Size[0] = BaseDesc.m_size[0];
+				Resize->Size[1] = BaseDesc.m_size[1];
+				Resize->Source = at;
+				at = Resize;
 			}
 		}
 	}

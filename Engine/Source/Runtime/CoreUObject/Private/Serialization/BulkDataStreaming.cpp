@@ -61,6 +61,7 @@ protected:
 	bool WaitForChunkRequest(float TimeLimitSeconds = 0.0f);
 	void CancelChunkRequest();
 	int64 GetSizeResult() const { return SizeResult; }
+	void UpdatePriority(const uint32 Pri) { Request.UpdatePriority(Pri); }
 	
 	FIoBuffer			Buffer;
 
@@ -468,19 +469,9 @@ bool TryMemoryMapBulkData(
 
 //////////////////////////////////////////////////////////////////////////////
 
-class FBulkDataRequest::IHandle
+FBulkDataRequest::IHandle::~IHandle()
 {
-public:
-	virtual ~IHandle() = default;
-
-	virtual void AddRef() = 0;
-	virtual void Release() = 0;
-	virtual uint32 GetRefCount() const = 0;
-
-	virtual FBulkDataRequest::EStatus GetStatus() const = 0;
-	virtual bool Cancel() = 0;
-	virtual bool Wait(uint32 Milliseconds) = 0;
-};
+}
 
 //////////////////////////////////////////////////////////////////////////////
 
@@ -491,8 +482,6 @@ public:
 	FHandleBase(FBulkDataRequest::EStatus InStatus)
 		: Status(uint32(InStatus))
 	{ }
-	
-	virtual ~FHandleBase() = default;
 
 	virtual void AddRef() override final
 	{
@@ -530,6 +519,10 @@ public:
 	virtual bool Wait(uint32 Milliseconds) override
 	{
 		return false;
+	}
+
+	virtual void UpdatePriority(const EAsyncIOPriorityAndFlags Priority) override
+	{
 	}
 
 private:
@@ -603,6 +596,15 @@ public:
 		return true;
 	}
 
+	virtual void UpdatePriority(const EAsyncIOPriorityAndFlags Priority) override
+	{
+		if (IoHandle.Status().GetErrorCode() <= EIoErrorCode::Unknown )
+		{
+			const int32 IoPriority = ConvertToIoDispatcherPriority(Priority);
+			IoHandle.UpdatePriority(IoPriority);
+		}
+	}
+
 	FBulkDataRequest::IHandle* Batch = nullptr;
 	FIoRequest IoHandle;
 };
@@ -621,7 +623,7 @@ public:
 		TRACE_COUNTER_INCREMENT(BulkDataBatchRequest_Count);
 	}
 	
-	~FBatchHandle()
+	virtual ~FBatchHandle() override
 	{
 		Cancel();
 		Wait(MAX_uint32);
@@ -653,6 +655,14 @@ public:
 	{
 		check(GetStatus() != FBulkDataRequest::EStatus::None);
 		return DoneEvent.WaitFor(UE::FMonotonicTimeSpan::FromMilliseconds(Milliseconds));
+	}
+
+	virtual void UpdatePriority(const EAsyncIOPriorityAndFlags Priority) override final
+	{
+		for (FChunkBatchReadRequest& ReadRequest : Requests)
+		{
+			ReadRequest.UpdatePriority(Priority);
+		}
 	}
 
 	void Read(
@@ -729,83 +739,6 @@ private:
 
 //////////////////////////////////////////////////////////////////////////////
 
-FBulkDataRequest::FBulkDataRequest()
-{
-}
-
-FBulkDataRequest::FBulkDataRequest(FBulkDataRequest::IHandle* InHandle)
-	: Handle(InHandle)
-{
-	check(InHandle != nullptr);
-}
-
-FBulkDataRequest::~FBulkDataRequest()
-{
-}
-
-FBulkDataRequest::FBulkDataRequest(FBulkDataRequest&& Other)
-	: Handle(MoveTemp(Other.Handle))
-{
-}
-
-FBulkDataRequest& FBulkDataRequest::operator=(FBulkDataRequest&& Other)
-{
-	Handle = MoveTemp(Other.Handle);
-
-	return *this;
-}
-
-FBulkDataRequest::EStatus FBulkDataRequest::GetStatus() const
-{
-	return Handle.IsValid() ? Handle->GetStatus() : EStatus::None;
-}
-
-bool FBulkDataRequest::IsNone() const
-{
-	return FBulkDataRequest::EStatus::None == GetStatus();
-}
-
-bool FBulkDataRequest::IsPending() const
-{
-	return FBulkDataRequest::EStatus::Pending == GetStatus();
-}
-
-bool FBulkDataRequest::IsOk() const
-{
-	return FBulkDataRequest::EStatus::Ok == GetStatus();
-}
-
-bool FBulkDataRequest::IsCompleted() const
-{
-	const uint32 Status = static_cast<uint32>(GetStatus());
-	return Status > static_cast<uint32>(EStatus::Pending);
-}
-
-void FBulkDataRequest::Cancel()
-{
-	if (Handle.IsValid())
-	{
-		Handle->Cancel();
-	}
-}
-
-void FBulkDataRequest::Reset()
-{
-	Handle.SafeRelease();
-}
-
-int32 FBulkDataRequest::GetRefCount() const
-{
-	if (Handle)
-	{
-		return Handle->GetRefCount();
-	}
-
-	return -1;
-}
-
-//////////////////////////////////////////////////////////////////////////////
-
 void FBulkDataBatchRequest::Wait()
 {
 	if (Handle.IsValid())
@@ -827,6 +760,14 @@ bool FBulkDataBatchRequest::WaitFor(uint32 Milliseconds)
 bool FBulkDataBatchRequest::WaitFor(const FTimespan& WaitTime)
 {
 	return WaitFor((uint32)FMath::Clamp<int64>(WaitTime.GetTicks() / ETimespan::TicksPerMillisecond, 0, MAX_uint32));
+}
+
+void FBulkDataBatchRequest::UpdatePriority(const EAsyncIOPriorityAndFlags Priority)
+{
+	if (Handle.IsValid() && Handle->GetStatus() <= EStatus::Pending) 
+	{
+		Handle->UpdatePriority(Priority);
+	}
 }
 
 //////////////////////////////////////////////////////////////////////////////

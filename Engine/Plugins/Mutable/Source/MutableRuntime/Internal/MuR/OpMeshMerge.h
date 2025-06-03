@@ -14,14 +14,14 @@ namespace mu
 
 	struct FMeshMergeScratchMeshes
 	{
-		Ptr<Mesh> FirstReformat;
-		Ptr<Mesh> SecondReformat;
+		TSharedPtr<FMesh> FirstReformat;
+		TSharedPtr<FMesh> SecondReformat;
 	};
 
 	//---------------------------------------------------------------------------------------------
 	//! Merge two meshes into one new mesh
 	//---------------------------------------------------------------------------------------------
-	inline void MeshMerge(Mesh* Result, const Mesh* pFirst, const Mesh* pSecond, bool bMergeSurfaces, FMeshMergeScratchMeshes& ScratchMeshes)
+	inline void MeshMerge(FMesh* Result, const FMesh* pFirst, const FMesh* pSecond, bool bMergeSurfaces, FMeshMergeScratchMeshes& ScratchMeshes)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(MeshMerge);
 
@@ -39,6 +39,12 @@ namespace mu
 
 			const int32 FirstCount = pFirst->GetIndexBuffers().GetElementCount();
 			const int32 SecondCount = pSecond->GetIndexBuffers().GetElementCount();
+
+			if (pFirst->IndexBuffers.IsDescriptor() || pSecond->IndexBuffers.IsDescriptor())
+			{
+				EnumAddFlags(Result->IndexBuffers.Flags, EMeshBufferSetFlags::IsDescriptor);
+			}
+			
 			Result->GetIndexBuffers().SetElementCount(FirstCount + SecondCount);
 
 			check(pFirst->GetIndexBuffers().GetBufferCount() <= 1);
@@ -55,33 +61,30 @@ namespace mu
 			(void)SecondIndexBuffer;
 
 			// This will be changed below if need to change the format of the index buffers.
-			EMeshBufferFormat IndexBufferFormat = MBF_NONE;
+			EMeshBufferFormat IndexBufferFormat = EMeshBufferFormat::None;
 
 			if (FirstCount && SecondCount)
 			{
 				check(!FirstIndexBuffer.Channels.IsEmpty());
-				check(FirstIndexBuffer.Channels == SecondIndexBuffer.Channels);
-				check(FirstIndexBuffer.ElementSize == SecondIndexBuffer.ElementSize);
 
 				// We need to know the total number of vertices in case we need to adjust the index buffer format.
-				const uint64 totalVertexCount = pFirst->GetVertexBuffers().GetElementCount() + pSecond->GetVertexBuffers().GetElementCount();
-				const uint64 maxValueBits = GetMeshFormatData(pFirst->GetIndexBuffers().Buffers[0].Channels[0].Format).MaxValueBits;
-				const uint64 maxSupportedVertices = uint64(1) << maxValueBits;
+				const uint64 TotalVertexCount = pFirst->GetVertexBuffers().GetElementCount() + pSecond->GetVertexBuffers().GetElementCount();
+				const uint64 MaxValueBits = GetMeshFormatData(pFirst->GetIndexBuffers().Buffers[0].Channels[0].Format).MaxValueBits;
+				const uint64 MaxSupportedVertices = uint64(1) << MaxValueBits;
 				
-				if (totalVertexCount > maxSupportedVertices)
+				if (TotalVertexCount > MaxSupportedVertices)
 				{
-					IndexBufferFormat = totalVertexCount > MAX_uint16 ? MBF_UINT32 : MBF_UINT16;
+					IndexBufferFormat = TotalVertexCount > MAX_uint16 ? EMeshBufferFormat::UInt32 : EMeshBufferFormat::UInt16;
 				}
-
 			}
 			
-			if (IndexBufferFormat != MBF_NONE)
+			if (IndexBufferFormat != EMeshBufferFormat::None)
 			{
 				// We only support vertex indices in case of having to change the format.
 				check(FirstIndexBuffer.Channels.Num() == 1);
 
 				ResultIndexBuffer.Channels.SetNum(1);
-				ResultIndexBuffer.Channels[0].Semantic = MBS_VERTEXINDEX;
+				ResultIndexBuffer.Channels[0].Semantic = EMeshBufferSemantic::VertexIndex;
 				ResultIndexBuffer.Channels[0].Format = IndexBufferFormat;
 				ResultIndexBuffer.Channels[0].ComponentCount = 1;
 				ResultIndexBuffer.Channels[0].SemanticIndex = 0;
@@ -99,51 +102,85 @@ namespace mu
 				ResultIndexBuffer.ElementSize = SecondIndexBuffer.ElementSize;
 			}
 
-			ResultIndexBuffer.Data.SetNum(ResultIndexBuffer.ElementSize * (FirstCount + SecondCount));
 
 			check(ResultIndexBuffer.Channels.Num() == 1);
-			check(ResultIndexBuffer.Channels[0].Semantic == MBS_VERTEXINDEX);
+			check(ResultIndexBuffer.Channels[0].Semantic == EMeshBufferSemantic::VertexIndex);
 
-			if (!ResultIndexBuffer.Data.IsEmpty())
+			if (!Result->IndexBuffers.IsDescriptor())
 			{
-				if (FirstCount)
+
+				ResultIndexBuffer.Data.SetNum(ResultIndexBuffer.ElementSize * (FirstCount + SecondCount));
+			
+				if (!ResultIndexBuffer.Data.IsEmpty())
 				{
-					if (IndexBufferFormat == MBF_NONE
-						|| IndexBufferFormat == FirstIndexBuffer.Channels[0].Format)
+					if (FirstCount)
 					{
-						FMemory::Memcpy(&ResultIndexBuffer.Data[0],
-							&FirstIndexBuffer.Data[0],
-							FirstIndexBuffer.ElementSize * FirstCount);
-					}
-					else
-					{
-						// Conversion required
-						const uint8_t* pSource = &FirstIndexBuffer.Data[0];
-						uint8_t* pDest = &ResultIndexBuffer.Data[0];
-						switch (IndexBufferFormat)
+						if (IndexBufferFormat == EMeshBufferFormat::None
+							|| IndexBufferFormat == FirstIndexBuffer.Channels[0].Format)
 						{
-						case MBF_UINT32:
+							FMemory::Memcpy(&ResultIndexBuffer.Data[0],
+								&FirstIndexBuffer.Data[0],
+								FirstIndexBuffer.ElementSize * FirstCount);
+						}
+						else
 						{
-							switch (FirstIndexBuffer.Channels[0].Format)
+							// Conversion required
+							const uint8_t* pSource = &FirstIndexBuffer.Data[0];
+							uint8_t* pDest = &ResultIndexBuffer.Data[0];
+							switch (IndexBufferFormat)
 							{
-							case MBF_UINT16:
+							case EMeshBufferFormat::UInt32:
 							{
-								for (int v = 0; v < FirstCount; ++v)
+								switch (FirstIndexBuffer.Channels[0].Format)
 								{
-									*(uint32_t*)pDest = *(const uint16*)pSource;
-									pSource += FirstIndexBuffer.ElementSize;
-									pDest += ResultIndexBuffer.ElementSize;
+								case EMeshBufferFormat::UInt16:
+								{
+									for (int32 v = 0; v < FirstCount; ++v)
+									{
+										*(uint32_t*)pDest = *(const uint16*)pSource;
+										pSource += FirstIndexBuffer.ElementSize;
+										pDest += ResultIndexBuffer.ElementSize;
+									}
+									break;
+								}
+
+								case EMeshBufferFormat::UInt8:
+								{
+									for (int32 v = 0; v < FirstCount; ++v)
+									{
+										*(uint32_t*)pDest = *(const uint8_t*)pSource;
+										pSource += FirstIndexBuffer.ElementSize;
+										pDest += ResultIndexBuffer.ElementSize;
+									}
+									break;
+								}
+
+								default:
+									checkf(false, TEXT("Format not supported."));
+									break;
 								}
 								break;
 							}
 
-							case MBF_UINT8:
+							case EMeshBufferFormat::UInt16:
 							{
-								for (int v = 0; v < FirstCount; ++v)
+								switch (FirstIndexBuffer.Channels[0].Format)
 								{
-									*(uint32_t*)pDest = *(const uint8_t*)pSource;
-									pSource += FirstIndexBuffer.ElementSize;
-									pDest += ResultIndexBuffer.ElementSize;
+
+								case EMeshBufferFormat::UInt8:
+								{
+									for (int32 v = 0; v < FirstCount; ++v)
+									{
+										*(uint16*)pDest = *(const uint8_t*)pSource;
+										pSource += FirstIndexBuffer.ElementSize;
+										pDest += ResultIndexBuffer.ElementSize;
+									}
+									break;
+								}
+
+								default:
+									checkf(false, TEXT("Format not supported."));
+									break;
 								}
 								break;
 							}
@@ -152,130 +189,57 @@ namespace mu
 								checkf(false, TEXT("Format not supported."));
 								break;
 							}
-							break;
-						}
-
-						case MBF_UINT16:
-						{
-							switch (FirstIndexBuffer.Channels[0].Format)
-							{
-
-							case MBF_UINT8:
-							{
-								for (int v = 0; v < FirstCount; ++v)
-								{
-									*(uint16*)pDest = *(const uint8_t*)pSource;
-									pSource += FirstIndexBuffer.ElementSize;
-									pDest += ResultIndexBuffer.ElementSize;
-								}
-								break;
-							}
-
-							default:
-								checkf(false, TEXT("Format not supported."));
-								break;
-							}
-							break;
-						}
-
-						default:
-							checkf(false, TEXT("Format not supported."));
-							break;
 						}
 					}
-				}
 
-				if (SecondCount)
-				{
-					const uint8_t* pSource = &SecondIndexBuffer.Data[0];
-					uint8_t* pDest = &ResultIndexBuffer.Data[ResultIndexBuffer.ElementSize * FirstCount];
-
-					uint32_t firstVertexCount = pFirst->GetVertexBuffers().GetElementCount();
-
-					if (IndexBufferFormat == MBF_NONE
-						|| IndexBufferFormat == SecondIndexBuffer.Channels[0].Format)
+					if (SecondCount)
 					{
-						switch (SecondIndexBuffer.Channels[0].Format)
-						{
-						case MBF_INT32:
-						case MBF_UINT32:
-						case MBF_NINT32:
-						case MBF_NUINT32:
-						{
-							for (int v = 0; v < SecondCount; ++v)
-							{
-								*(uint32_t*)pDest = firstVertexCount + *(const uint32_t*)pSource;
-								pSource += SecondIndexBuffer.ElementSize;
-								pDest += ResultIndexBuffer.ElementSize;
-							}
-							break;
-						}
+						const uint8_t* pSource = &SecondIndexBuffer.Data[0];
+						uint8_t* pDest = &ResultIndexBuffer.Data[ResultIndexBuffer.ElementSize * FirstCount];
 
-						case MBF_INT16:
-						case MBF_UINT16:
-						case MBF_NINT16:
-						case MBF_NUINT16:
-						{
-							for (int v = 0; v < SecondCount; ++v)
-							{
-								*(uint16*)pDest = uint16(firstVertexCount) + *(const uint16*)pSource;
-								pSource += SecondIndexBuffer.ElementSize;
-								pDest += ResultIndexBuffer.ElementSize;
-							}
-							break;
-						}
+						uint32_t firstVertexCount = pFirst->GetVertexBuffers().GetElementCount();
 
-						case MBF_INT8:
-						case MBF_UINT8:
-						case MBF_NINT8:
-						case MBF_NUINT8:
-						{
-							for (int v = 0; v < SecondCount; ++v)
-							{
-								*(uint8_t*)pDest = uint8_t(firstVertexCount) + *(const uint8_t*)pSource;
-								pSource += SecondIndexBuffer.ElementSize;
-								pDest += ResultIndexBuffer.ElementSize;
-							}
-							break;
-						}
-
-						default:
-							checkf(false, TEXT("Format not supported."));
-							break;
-						}
-					}
-					else
-					{
-						// Format conversion required
-						switch (IndexBufferFormat)
-						{
-
-						case MBF_UINT32:
+						if (IndexBufferFormat == EMeshBufferFormat::None
+							|| IndexBufferFormat == SecondIndexBuffer.Channels[0].Format)
 						{
 							switch (SecondIndexBuffer.Channels[0].Format)
 							{
-							case MBF_INT16:
-							case MBF_UINT16:
-							case MBF_NINT16:
-							case MBF_NUINT16:
+							case EMeshBufferFormat::Int32:
+							case EMeshBufferFormat::UInt32:
+							case EMeshBufferFormat::NInt32:
+							case EMeshBufferFormat::NUInt32:
 							{
-								for (int v = 0; v < SecondCount; ++v)
+								for (int32 v = 0; v < SecondCount; ++v)
 								{
-									*(uint32_t*)pDest = uint32_t(firstVertexCount) + *(const uint16*)pSource;
+									*(uint32_t*)pDest = firstVertexCount + *(const uint32_t*)pSource;
 									pSource += SecondIndexBuffer.ElementSize;
 									pDest += ResultIndexBuffer.ElementSize;
 								}
 								break;
 							}
 
-							case MBF_INT8:
-							case MBF_UINT8:
-							case MBF_NINT8:
-							case MBF_NUINT8:
+							case EMeshBufferFormat::Int16:
+							case EMeshBufferFormat::UInt16:
+							case EMeshBufferFormat::NInt16:
+							case EMeshBufferFormat::NUInt16:
 							{
-								for (int v = 0; v < SecondCount; ++v)
+								for (int32 v = 0; v < SecondCount; ++v)
 								{
-									*(uint32_t*)pDest = uint32_t(firstVertexCount) + *(const uint8_t*)pSource;
+									*(uint16*)pDest = uint16(firstVertexCount) + *(const uint16*)pSource;
+									pSource += SecondIndexBuffer.ElementSize;
+									pDest += ResultIndexBuffer.ElementSize;
+								}
+								break;
+							}
+
+							case EMeshBufferFormat::Int8:
+							case EMeshBufferFormat::UInt8:
+							case EMeshBufferFormat::NInt8:
+							case EMeshBufferFormat::NUInt8:
+							{
+								for (int32 v = 0; v < SecondCount; ++v)
+								{
+									*(uint8_t*)pDest = uint8_t(firstVertexCount) + *(const uint8_t*)pSource;
 									pSource += SecondIndexBuffer.ElementSize;
 									pDest += ResultIndexBuffer.ElementSize;
 								}
@@ -286,40 +250,84 @@ namespace mu
 								checkf(false, TEXT("Format not supported."));
 								break;
 							}
-
-							break;
 						}
-
-						case MBF_UINT16:
+						else
 						{
-							switch (SecondIndexBuffer.Channels[0].Format)
+							// Format conversion required
+							switch (IndexBufferFormat)
 							{
-							case MBF_INT8:
-							case MBF_UINT8:
-							case MBF_NINT8:
-							case MBF_NUINT8:
+
+							case EMeshBufferFormat::UInt32:
 							{
-								for (int v = 0; v < SecondCount; ++v)
+								switch (SecondIndexBuffer.Channels[0].Format)
 								{
-									*(uint16*)pDest = uint16(firstVertexCount) + *(const uint8_t*)pSource;
-									pSource += SecondIndexBuffer.ElementSize;
-									pDest += ResultIndexBuffer.ElementSize;
+								case EMeshBufferFormat::Int16:
+								case EMeshBufferFormat::UInt16:
+								case EMeshBufferFormat::NInt16:
+								case EMeshBufferFormat::NUInt16:
+								{
+									for (int32 v = 0; v < SecondCount; ++v)
+									{
+										*(uint32_t*)pDest = uint32_t(firstVertexCount) + *(const uint16*)pSource;
+										pSource += SecondIndexBuffer.ElementSize;
+										pDest += ResultIndexBuffer.ElementSize;
+									}
+									break;
 								}
+
+								case EMeshBufferFormat::Int8:
+								case EMeshBufferFormat::UInt8:
+								case EMeshBufferFormat::NInt8:
+								case EMeshBufferFormat::NUInt8:
+								{
+									for (int32 v = 0; v < SecondCount; ++v)
+									{
+										*(uint32_t*)pDest = uint32_t(firstVertexCount) + *(const uint8_t*)pSource;
+										pSource += SecondIndexBuffer.ElementSize;
+										pDest += ResultIndexBuffer.ElementSize;
+									}
+									break;
+								}
+
+								default:
+									checkf(false, TEXT("Format not supported."));
+									break;
+								}
+
+								break;
+							}
+
+							case EMeshBufferFormat::UInt16:
+							{
+								switch (SecondIndexBuffer.Channels[0].Format)
+								{
+								case EMeshBufferFormat::Int8:
+								case EMeshBufferFormat::UInt8:
+								case EMeshBufferFormat::NInt8:
+								case EMeshBufferFormat::NUInt8:
+								{
+									for (int32 v = 0; v < SecondCount; ++v)
+									{
+										*(uint16*)pDest = uint16(firstVertexCount) + *(const uint8_t*)pSource;
+										pSource += SecondIndexBuffer.ElementSize;
+										pDest += ResultIndexBuffer.ElementSize;
+									}
+									break;
+								}
+
+								default:
+									checkf(false, TEXT("Format not supported."));
+									break;
+								}
+
 								break;
 							}
 
 							default:
 								checkf(false, TEXT("Format not supported."));
 								break;
+
 							}
-
-							break;
-						}
-
-						default:
-							checkf(false, TEXT("Format not supported."));
-							break;
-
 						}
 					}
 				}
@@ -336,17 +344,17 @@ namespace mu
 			Result->Layouts.SetNum(ResultLayoutCount);
 			for (int32 LayoutIndex = 0; LayoutIndex < ResultLayoutCount; ++LayoutIndex)
 			{
-				Ptr<Layout> pR;
+				TSharedPtr<FLayout> pR;
 				
 				if (LayoutIndex < pFirst->Layouts.Num())
 				{
-					const Layout* pF = pFirst->Layouts[LayoutIndex].get();
+					const FLayout* pF = pFirst->Layouts[LayoutIndex].Get();
 					pR = pF->Clone();
 				}
 
 				if (LayoutIndex < pSecond->Layouts.Num())
 				{
-					const Layout* pS = pSecond->Layouts[LayoutIndex].get();
+					const FLayout* pS = pSecond->Layouts[LayoutIndex].Get();
 					if (!pR)
 					{
 						pR = pS->Clone();
@@ -386,16 +394,16 @@ namespace mu
 		if (bMergeSkeletons)
 		{
 			MUTABLE_CPUPROFILER_SCOPE(MergeSkeleton);
-			Ptr<Skeleton> pResultSkeleton;
+			TSharedPtr<FSkeleton> ResultSkeleton;
 
-			mu::SkeletonPtrConst pFirstSkeleton = pFirst->GetSkeleton();
-			mu::SkeletonPtrConst pSecondSkeleton = pSecond->GetSkeleton();
+			TSharedPtr<const FSkeleton> FirstSkeleton = pFirst->GetSkeleton();
+			TSharedPtr<const FSkeleton> SecondSkeleton = pSecond->GetSkeleton();
 
-			const int32 NumBonesFirst = pFirstSkeleton ? pFirstSkeleton->GetBoneCount() : 0;
-			const int32 NumBonesSecond = pSecondSkeleton ? pSecondSkeleton->GetBoneCount() : 0;
+			const int32 NumBonesFirst = FirstSkeleton ? FirstSkeleton->GetBoneCount() : 0;
+			const int32 NumBonesSecond = SecondSkeleton ? SecondSkeleton->GetBoneCount() : 0;
 
-			pResultSkeleton = pFirstSkeleton ? pFirstSkeleton->Clone() : new Skeleton;
-			Result->SetSkeleton(pResultSkeleton);
+			ResultSkeleton = FirstSkeleton ? FirstSkeleton->Clone() : MakeShared<FSkeleton>();
+			Result->SetSkeleton(ResultSkeleton);
 
 			TArray<uint16> SecondToResultBoneIndices;
 			SecondToResultBoneIndices.SetNumUninitialized(NumBonesSecond);
@@ -403,20 +411,20 @@ namespace mu
 			// Merge pSecond and build the remap array 
 			for (int32 SecondBoneIndex = 0; SecondBoneIndex < NumBonesSecond; ++SecondBoneIndex)
 			{
-				const FBoneName& BoneNameId = pSecondSkeleton->BoneIds[SecondBoneIndex];
-				int32 Index = pResultSkeleton->FindBone(BoneNameId);
+				const FBoneName& BoneNameId = SecondSkeleton->BoneIds[SecondBoneIndex];
+				int32 Index = ResultSkeleton->FindBone(BoneNameId);
 
 				// Add a new bone
 				if (Index == INDEX_NONE)
 				{
-					Index = pResultSkeleton->BoneIds.Add(BoneNameId);
+					Index = ResultSkeleton->BoneIds.Add(BoneNameId);
 
 					// Add an incorrect index, to be fixed below in case the parent index is later in the bone array.
-					pResultSkeleton->BoneParents.Add(pSecondSkeleton->BoneParents[SecondBoneIndex]);
+					ResultSkeleton->BoneParents.Add(SecondSkeleton->BoneParents[SecondBoneIndex]);
 #if WITH_EDITOR
-					if (pSecondSkeleton->DebugBoneNames.IsValidIndex(SecondBoneIndex))
+					if (SecondSkeleton->DebugBoneNames.IsValidIndex(SecondBoneIndex))
 					{
-						pResultSkeleton->DebugBoneNames.Add(pSecondSkeleton->DebugBoneNames[SecondBoneIndex]);
+						ResultSkeleton->DebugBoneNames.Add(SecondSkeleton->DebugBoneNames[SecondBoneIndex]);
 					}
 #endif
 				}
@@ -425,12 +433,12 @@ namespace mu
 			}
 
 			// Fix second mesh bone parents
-			for (int32 ob = NumBonesFirst; ob < pResultSkeleton->BoneParents.Num(); ++ob)
+			for (int32 ob = NumBonesFirst; ob < ResultSkeleton->BoneParents.Num(); ++ob)
 			{
-				int16 secondMeshIndex = pResultSkeleton->BoneParents[ob];
+				int16 secondMeshIndex = ResultSkeleton->BoneParents[ob];
 				if (secondMeshIndex != INDEX_NONE)
 				{
-					pResultSkeleton->BoneParents[ob] = SecondToResultBoneIndices[secondMeshIndex];
+					ResultSkeleton->BoneParents[ob] = SecondToResultBoneIndices[secondMeshIndex];
 				}
 			}
 		}
@@ -537,6 +545,7 @@ namespace mu
 
 		// Pose
 		//---------------------------
+		if (Result->GetSkeleton())
 		{
 			MUTABLE_CPUPROFILER_SCOPE(Pose);
 
@@ -549,17 +558,17 @@ namespace mu
 			Result->BonePoses = pFirst->BonePoses;
 
 			// Add or override bone poses
-			for (const Mesh::FBonePose& SecondBonePose : pSecond->BonePoses)
+			for (const FMesh::FBonePose& SecondBonePose : pSecond->BonePoses)
 			{
 				const int32 ResultBoneIndex = Result->FindBonePose(SecondBonePose.BoneId);
 
 				if (ResultBoneIndex != INDEX_NONE)
 				{
-					Mesh::FBonePose& ResultBonePose = Result->BonePoses[ResultBoneIndex];
+					FMesh::FBonePose& ResultBonePose = Result->BonePoses[ResultBoneIndex];
 
 					// TODO: Not sure how to tune this priority, review it.
 					// For now use a similar strategy as before. 
-					auto ComputeBoneMergePriority = [](const Mesh::FBonePose& BonePose)
+					auto ComputeBoneMergePriority = [](const FMesh::FBonePose& BonePose)
 					{
 						return (EnumHasAnyFlags(BonePose.BoneUsageFlags, EBoneUsageFlags::Skinning) ? 1 : 0) +
 							(EnumHasAnyFlags(BonePose.BoneUsageFlags, EBoneUsageFlags::Reshaped) ? 1 : 0);
@@ -589,7 +598,7 @@ namespace mu
 			MUTABLE_CPUPROFILER_SCOPE(PhysicsBodies);
 
 			// Appends InPhysicsBody to OutPhysicsBody removing Bodies that are equal, have same bone and customId and its properies are identical.	
-			auto AppendPhysicsBodiesUnique = [](PhysicsBody& OutPhysicsBody, const PhysicsBody& InPhysicsBody) -> bool
+			auto AppendPhysicsBodiesUnique = [](FPhysicsBody& OutPhysicsBody, const FPhysicsBody& InPhysicsBody) -> bool
 			{
 				TArray<FBoneName>& OutBones = OutPhysicsBody.BoneIds;
 				TArray<int32>& OutCustomIds = OutPhysicsBody.BodiesCustomIds;
@@ -661,22 +670,22 @@ namespace mu
 				return bModified;
 			};
 
-			TTuple<const PhysicsBody*, bool> SharedResultPhysicsBody = Invoke([&]()
-				-> TTuple<const PhysicsBody*, bool>
+			TTuple<TSharedPtr<const FPhysicsBody>, bool> SharedResultPhysicsBody = Invoke([&]()
+				-> TTuple<TSharedPtr<const FPhysicsBody>, bool>
 			{
 				if (pFirst->GetPhysicsBody() == pSecond->GetPhysicsBody())
 				{
-					return MakeTuple(pFirst->GetPhysicsBody().get(), true);
+					return MakeTuple(pFirst->GetPhysicsBody(), true);
 				}
 
 				if (pFirst->GetPhysicsBody() && !pSecond->GetPhysicsBody())
 				{
-					return MakeTuple(pFirst->GetPhysicsBody().get(), true);
+					return MakeTuple(pFirst->GetPhysicsBody(), true);
 				}
 
 				if (!pFirst->GetPhysicsBody() && pSecond->GetPhysicsBody())
 				{
-					return MakeTuple(pSecond->GetPhysicsBody().get(), true);
+					return MakeTuple(pSecond->GetPhysicsBody(), true);
 				}
 
 				return MakeTuple(nullptr, false);
@@ -691,7 +700,7 @@ namespace mu
 			{
 				check(pFirst->GetPhysicsBody() && pSecond->GetPhysicsBody());
 
-				Ptr<PhysicsBody> MergedResultPhysicsBody = pFirst->GetPhysicsBody()->Clone();
+				TSharedPtr<FPhysicsBody> MergedResultPhysicsBody = pFirst->GetPhysicsBody()->Clone();
 
 				MergedResultPhysicsBody->bBodiesModified =
 					AppendPhysicsBodiesUnique(*MergedResultPhysicsBody, *pSecond->GetPhysicsBody()) ||
@@ -712,8 +721,8 @@ namespace mu
 			{
 				const int32 CustomIdToMerge = pSecond->AdditionalPhysicsBodies[Index]->CustomId;
 
-				const mu::Ptr<const PhysicsBody>* Found = pFirst->AdditionalPhysicsBodies.FindByPredicate(
-					[CustomIdToMerge](const Ptr<const mu::PhysicsBody>& Body) { return CustomIdToMerge == Body->CustomId; });
+				const TSharedPtr<const FPhysicsBody>* Found = pFirst->AdditionalPhysicsBodies.FindByPredicate(
+					[CustomIdToMerge](const TSharedPtr<const FPhysicsBody>& Body) { return CustomIdToMerge == Body->CustomId; });
 
 				// TODO: current usages do not expect collisions, but same Id collision with bodies modified in differnet ways
 				// may need to be contemplated at some point.
@@ -731,14 +740,14 @@ namespace mu
 		// undergo different operations.
 		if (!bNeedsExplicitIds)
 		{
-			UntypedMeshBufferIteratorConst FirstIDs(pFirst->VertexBuffers, MBS_VERTEXINDEX, 0);
-			UntypedMeshBufferIteratorConst SecondIDs(pSecond->VertexBuffers, MBS_VERTEXINDEX, 0);
+			UntypedMeshBufferIteratorConst FirstIDs(pFirst->VertexBuffers, EMeshBufferSemantic::VertexIndex, 0);
+			UntypedMeshBufferIteratorConst SecondIDs(pSecond->VertexBuffers, EMeshBufferSemantic::VertexIndex, 0);
 			bNeedsExplicitIds = FirstIDs.GetFormat() != SecondIDs.GetFormat();
 		}
 		if (!bNeedsExplicitIds)
 		{
-			UntypedMeshBufferIteratorConst FirstIDs(pFirst->VertexBuffers, MBS_LAYOUTBLOCK, 0);
-			UntypedMeshBufferIteratorConst SecondIDs(pSecond->VertexBuffers, MBS_LAYOUTBLOCK, 0);
+			UntypedMeshBufferIteratorConst FirstIDs(pFirst->VertexBuffers, EMeshBufferSemantic::LayoutBlock, 0);
+			UntypedMeshBufferIteratorConst SecondIDs(pSecond->VertexBuffers, EMeshBufferSemantic::LayoutBlock, 0);
 			bNeedsExplicitIds = FirstIDs.GetFormat() != SecondIDs.GetFormat();
 		}
 
@@ -760,11 +769,11 @@ namespace mu
 
 			// Check if the format of the BoneIndex buffer has to change
 			bool bChangeBoneIndicesFormat = false;
-			EMeshBufferFormat BoneIndexFormat = MaxNumBonesInBoneMaps > MAX_uint8 ? MBF_UINT16 : MBF_UINT8;
-			bChangeBoneIndicesFormat = pFirst->GetVertexBuffers().HasAnySemanticWithDifferentFormat(MBS_BONEINDICES, BoneIndexFormat);
+			EMeshBufferFormat BoneIndexFormat = MaxNumBonesInBoneMaps > MAX_uint8 ? EMeshBufferFormat::UInt16 : EMeshBufferFormat::UInt8;
+			bChangeBoneIndicesFormat = pFirst->GetVertexBuffers().HasAnySemanticWithDifferentFormat(EMeshBufferSemantic::BoneIndices, BoneIndexFormat);
 			if (!bChangeBoneIndicesFormat)
 			{
-				bChangeBoneIndicesFormat = pSecond->GetVertexBuffers().HasAnySemanticWithDifferentFormat(MBS_BONEINDICES, BoneIndexFormat);
+				bChangeBoneIndicesFormat = pSecond->GetVertexBuffers().HasAnySemanticWithDifferentFormat(EMeshBufferSemantic::BoneIndices, BoneIndexFormat);
 			}
 
 			// Step 1: Set up the initial vertex buffer structure of the result mesh.
@@ -789,9 +798,9 @@ namespace mu
 					for (const FMeshBufferChannel& SecondChan : SecondBuf.Channels)
 					{
 						// Skip system buffers
-						if (SecondChan.Semantic == MBS_VERTEXINDEX
+						if (SecondChan.Semantic == EMeshBufferSemantic::VertexIndex
 							||
-							SecondChan.Semantic == MBS_LAYOUTBLOCK)
+							SecondChan.Semantic == EMeshBufferSemantic::LayoutBlock)
 						{
 							continue;
 						}
@@ -809,13 +818,13 @@ namespace mu
 						}
 
 						// If there are additional UV channels try to add them
-						if (!bAllNewChannels && SecondChan.Semantic == MBS_TEXCOORDS
+						if (!bAllNewChannels && SecondChan.Semantic == EMeshBufferSemantic::TexCoords
 							&&
 							SecondChan.SemanticIndex > 0)
 						{
 							// Add additional UV channels if the previous one is found.
 							FMeshBufferSet& ResultVertexBuffers = Result->GetVertexBuffers();
-							ResultVertexBuffers.FindChannel(MBS_TEXCOORDS, SecondChan.SemanticIndex - 1, &FoundBuffer, &FoundChannel);
+							ResultVertexBuffers.FindChannel(EMeshBufferSemantic::TexCoords, SecondChan.SemanticIndex - 1, &FoundBuffer, &FoundChannel);
 
 							if (FoundBuffer >= 0)
 							{
@@ -886,7 +895,7 @@ namespace mu
 						const int32 ChannelsCount = VertexBuffers.GetBufferChannelCount(VertexBufferIndex);
 						for (int32 ChannelIndex = 0; ChannelIndex < ChannelsCount; ++ChannelIndex)
 						{
-							if (result.Channels[ChannelIndex].Semantic == MBS_BONEINDICES)
+							if (result.Channels[ChannelIndex].Semantic == EMeshBufferSemantic::BoneIndices)
 							{
 								result.Channels[ChannelIndex].Format = BoneIndexFormat;
 
@@ -916,12 +925,17 @@ namespace mu
 
 			// Step 2: Fill the result buffers
 			//-----------------------------------------------------------------------
+			if (pFirst->VertexBuffers.IsDescriptor() || pSecond->VertexBuffers.IsDescriptor())
+			{
+				EnumAddFlags(Result->VertexBuffers.Flags, EMeshBufferSetFlags::IsDescriptor);
+			}
+			Result->VertexBuffers.SetElementCount(FirstVertexCount + SecondVertexCount);
+			
+			if (!Result->VertexBuffers.IsDescriptor())
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ResultFill);
-
+				
 				// We have the final result vertex buffers structure: allocate the memory for them.
-				Result->VertexBuffers.SetElementCount(FirstVertexCount + SecondVertexCount);
-
 				int32 ResultBufferCount = Result->GetVertexBuffers().GetBufferCount();
 				for (int32 ResultBufferIndex = 0; ResultBufferIndex < ResultBufferCount; ++ResultBufferIndex)
 				{
@@ -994,7 +1008,7 @@ namespace mu
 						const int32 ChannelsCount = VertexBuffers.GetBufferChannelCount(VertexBufferIndex);
 						for (int32 ChannelIndex = 0; ChannelIndex < ChannelsCount; ++ChannelIndex)
 						{
-							if (ResultBuffer.Channels[ChannelIndex].Semantic != MBS_BONEINDICES)
+							if (ResultBuffer.Channels[ChannelIndex].Semantic != EMeshBufferSemantic::BoneIndices)
 							{
 								continue;
 							}
@@ -1008,8 +1022,8 @@ namespace mu
 							{
 								switch (BoneIndexFormat)
 								{
-								case MBF_INT8:
-								case MBF_UINT8:
+								case EMeshBufferFormat::Int8:
+								case EMeshBufferFormat::UInt8:
 								{
 									uint8* pD = reinterpret_cast<uint8*>(&ResultBuffer.Data[ResultOffset]);
 
@@ -1032,8 +1046,8 @@ namespace mu
 									break;
 								}
 
-								case MBF_INT16:
-								case MBF_UINT16:
+								case EMeshBufferFormat::Int16:
+								case EMeshBufferFormat::UInt16:
 								{
 									uint16* pD = reinterpret_cast<uint16*>(&ResultBuffer.Data[ResultOffset]);
 
@@ -1056,8 +1070,8 @@ namespace mu
 									break;
 								}
 
-								case MBF_INT32:
-								case MBF_UINT32:
+								case EMeshBufferFormat::Int32:
+								case EMeshBufferFormat::UInt32:
 								{
 									// Unreal does not support 32 bit bone indices
 									checkf(false, TEXT("Format not supported."));
@@ -1098,12 +1112,12 @@ namespace mu
     //---------------------------------------------------------------------------------------------
     //!
     //---------------------------------------------------------------------------------------------
-    inline void ExtendSkeleton( Skeleton* pBase, const Skeleton* pOther )
+    inline void ExtendSkeleton( FSkeleton* pBase, const FSkeleton* pOther )
     {
-        TMap<int,int> otherToResult;
+        TMap<int32,int32> otherToResult;
 
-        int initialBones = pBase->GetBoneCount();
-		for (int b = 0; pOther && b < pOther->GetBoneCount(); ++b)
+        int32 initialBones = pBase->GetBoneCount();
+		for (int32 b = 0; pOther && b < pOther->GetBoneCount(); ++b)
 		{
 			int32 resultBoneIndex = pBase->FindBone(pOther->GetBoneName(b));
 			if (resultBoneIndex < 0)
@@ -1129,7 +1143,7 @@ namespace mu
 		}
 
         // Fix bone parent indices of the bones added from pOther
-        for ( int b=initialBones;b<pBase->GetBoneCount(); ++b)
+        for ( int32 b=initialBones;b<pBase->GetBoneCount(); ++b)
         {
             int16_t sourceIndex = pBase->BoneParents[b];
             if (sourceIndex>=0)
@@ -1143,7 +1157,7 @@ namespace mu
     //---------------------------------------------------------------------------------------------
     //! Return null if there is no need to remap the mesh
     //---------------------------------------------------------------------------------------------
-    inline void MeshRemapSkeleton(Mesh* Result, const Mesh* SourceMesh, const Skeleton* Skeleton, bool& bOutSuccess)
+    inline void MeshRemapSkeleton(FMesh* Result, const FMesh* SourceMesh, TSharedPtr<const FSkeleton> Skeleton, bool& bOutSuccess)
     {
 		bOutSuccess = true;
 

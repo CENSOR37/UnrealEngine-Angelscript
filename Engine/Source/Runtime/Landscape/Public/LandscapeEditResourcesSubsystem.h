@@ -8,14 +8,22 @@
 #include "RHIAccess.h"
 #include "RHITransition.h"
 
+#if WITH_EDITOR
+#include "Materials/Material.h"
+#include "LandscapeUtils.h"
+#endif // WITH_EDITOR
+
 #include "LandscapeEditResourcesSubsystem.generated.h"
 
 struct FResourceSizeEx;
 class UTextureRenderTarget2D;
 class UTextureRenderTarget2DArray;
+class FRDGBuilder;
+class FRHICommandListImmediate;
 
 namespace UE::Landscape 
 {
+class FRDGBuilderRecorder;
 
 struct LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL FScratchRenderTargetParams
 {
@@ -110,6 +118,9 @@ public:
 	/** @return the internal render target's effective number of slices (can be different than the actual number of slices if CurrentRenderTargetParams.bExactDimensions is false) while this render target is in use */
 	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	LANDSCAPE_API int32 GetEffectiveNumSlices() const;
+	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
+	bool IsTexture2D() const { return (TryGetRenderTarget2D() != nullptr); }
+	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	bool IsTexture2DArray() const { return (TryGetRenderTarget2DArray() != nullptr); }
 	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	LANDSCAPE_API ETextureRenderTargetFormat GetFormat() const;
@@ -139,12 +150,13 @@ public:
 	class FTransitionBatcherScope : public FNoncopyable
 	{
 	public:
-		FTransitionBatcherScope();
+		FTransitionBatcherScope(UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder);
 		~FTransitionBatcherScope();
 
 		void TransitionTo(ULandscapeScratchRenderTarget* InScratchRenderTarget, ERHIAccess InStateAfter);
 
 	private:
+		UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder;
 		TArray<FTransitionInfo> PendingTransitions;
 	};
 
@@ -179,21 +191,45 @@ public:
 
 		ULandscapeScratchRenderTarget* SourceScratchRenderTarget = nullptr;
 	};
+	
+	/**
+	 * Copies the content of the texture in parameter to the scratch texture (assuming the input texture is in CopySrc state already). Transitions the scratch texture's RHIAccess
+	 *  @param InCopyParams parameters for the texture to copy from 
+	 *  @param RDGBuilderRecorder when the recorder is in "recording" mode, the copy's render command enqueuing will be delayed to the render thread, after a FRDGBuilder has been created
+	 *   but the scratch render target's current state will still be mutated to reflect the state change on the game thread. In "immediate" mode, a render command will be enqueued immediately
+	 */
+	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
+	LANDSCAPE_API void CopyFrom(const FCopyFromTextureParams& InCopyParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder);
 
-	/** Copies the content of the texture in parameter to the scratch texture (assuming the input texture is in CopySrc state already). Transitions the scratch texture's RHIAccess */
+	/**
+	 * Copies the content of the scratch texture in parameter to the scratch texture. Transitions both scratch textures' RHIAccess
+	 * @param InCopyParams parameters for the scratch texture to copy from
+	 * @param RDGBuilderRecorder when the recorder is in "recording" mode, the copy's render command enqueuing will be delayed to the render thread, after a FRDGBuilder has been created
+	*  but the scratch render targets' current state will still be mutated to reflect the state changes on the game thread. In "immediate" mode, a render command will be enqueued immediately
+	 */
 	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
-	LANDSCAPE_API void CopyFrom(const FCopyFromTextureParams& InCopyParams);
-	/** Copies the content of the scratch texture in parameter to the scratch texture. Transitions both scratch texture's RHIAccess */
+	LANDSCAPE_API void CopyFrom(const FCopyFromScratchRenderTargetParams& InCopyParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder);
+
+	/** 
+	 * Perform a transition of the scratch texture's RHIAccess 
+	 *  @param InStateAfter desired RHIAccess of the scratch render target
+	*  @param RDGBuilderRecorder  when the recorder is in "recording" mode, the transition's render command enqueuing will not be executed (we assume the FRDGBuilder will take care of it)
+	 *   but the scratch render target's current state will still be mutated to reflect the state change on the game thread. In "immediate" mode, a render command will be enqueued immediately
+	 */
 	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
-	LANDSCAPE_API void CopyFrom(const FCopyFromScratchRenderTargetParams& InCopyParams);
-	/** Perform a transition of the scratch texture's RHIAccess */
+	LANDSCAPE_API void TransitionTo(ERHIAccess InStateAfter, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder);
+
+	/** 
+	 * Perform a clear of the scratch texture 
+	 *  @param RDGBuilderRecorder  when the recorder is in "recording" mode, the clear's render command enqueuing will be delayed to the render thread, after a FRDGBuilder has been created
+	 *   but the scratch render target's current state will still be mutated to reflect the state change on the game thread. In "immediate" mode, a render command will be enqueued immediately
+	 */
 	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
-	LANDSCAPE_API void TransitionTo(ERHIAccess InStateAfter);
-	/** Perform a clear of the scratch texture */
-	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
-	LANDSCAPE_API void Clear();
+	LANDSCAPE_API void Clear(UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder);
+
 	/** @return true if this scratch texture is compatible (and can therefore be used) with the requested render target params */
 	bool IsCompatibleWith(const UE::Landscape::FScratchRenderTargetParams& InParams) const;
+
 	/** @return true if the scratch texture is currently in use (it has been requested but not released) */
 	bool IsInUse() const { return bIsInUse; }
 
@@ -211,12 +247,6 @@ private:
 	// Format of the render target. Technically, we could infer it from RenderTarget->Format but since it's stored as a EPixelFormat, 
 	//  end there's no easy conversion from EPixelFormat to ETextureRenderTargetFormat, we store a copy here instead: 
 	ETextureRenderTargetFormat RenderTargetFormat = ETextureRenderTargetFormat::RTF_RGBA8;
-
-	// Whether the render target has the ETextureCreateFlags::TargetArraySlicesIndependently flag
-	bool bTargetArraySlicesIndependently = false;
-
-	// Whether the render target has the ETextureCreateFlags::UAV flag
-	bool bUseUAV = false;
 	// END Un-mutable section
 
 	// Current state of the scratch render target :
@@ -250,7 +280,45 @@ public:
 	 */
 	void ReleaseScratchRenderTarget(ULandscapeScratchRenderTarget* InScratchRenderTarget);
 
+#if WITH_EDITOR
+	UMaterialInterface* GetLayerDebugColorMaterial() const { return LayerDebugColorMaterial; }
+	UMaterialInterface* GetSelectionColorMaterial() const { return SelectionColorMaterial; }
+	UMaterialInterface* GetSelectionRegionMaterial() const { return SelectionRegionMaterial; }
+	UMaterialInterface* GetMaskRegionMaterial() const { return MaskRegionMaterial; }
+	UMaterialInterface* GetColorMaskRegionMaterial() const { return ColorMaskRegionMaterial; }
+	UTexture2D* GetLandscapeBlackTexture() const { return LandscapeBlackTexture; }
+	UMaterialInterface* GetLandscapeLayerUsageMaterial() const { return LandscapeLayerUsageMaterial; }
+	UMaterialInterface* GetLandscapeDirtyMaterial() const { return LandscapeDirtyMaterial; }
+#endif // WITH_EDITOR
+
 private:
 	UPROPERTY(Transient, NonTransactional)
 	TArray<TObjectPtr<ULandscapeScratchRenderTarget>> ScratchRenderTargets;
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(Transient, NonTransactional) 
+	TObjectPtr<UMaterialInterface> LayerDebugColorMaterial;
+
+	UPROPERTY(Transient, NonTransactional) 
+	TObjectPtr<UMaterialInterface> SelectionColorMaterial;
+
+	UPROPERTY(Transient, NonTransactional) 
+	TObjectPtr<UMaterialInterface> SelectionRegionMaterial;
+
+	UPROPERTY(Transient, NonTransactional) 
+	TObjectPtr<UMaterialInterface> MaskRegionMaterial;
+
+	UPROPERTY(Transient, NonTransactional) 
+	TObjectPtr<UMaterialInterface> ColorMaskRegionMaterial;
+
+	UPROPERTY(Transient, NonTransactional) 
+	TObjectPtr<UTexture2D> LandscapeBlackTexture;
+
+	UPROPERTY(Transient, NonTransactional) 
+	TObjectPtr<UMaterialInterface> LandscapeLayerUsageMaterial;
+
+	UPROPERTY(Transient, NonTransactional) 
+	TObjectPtr<UMaterialInterface> LandscapeDirtyMaterial;
+#endif // WITH_EDITORONLY_DATA
+	 
 };

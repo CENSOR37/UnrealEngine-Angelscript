@@ -36,7 +36,7 @@ class FSmallListSet
 {
 protected:
 	/** This value is used to indicate Null in internal pointers */
-	static GEOMETRYCORE_API const int32 NullValue; // = -1;		// note: cannot be constexpr because we pass as reference to several functions, requires C++17
+	static constexpr int32 NullValue = -1;
 
 	/** size of initial linear-memory portion of lists */
 	static constexpr int32 BLOCKSIZE = 8;
@@ -64,7 +64,7 @@ protected:
 	 */
 	TDynamicVector<int32> LinkedListElements{};
 
-	/** index of first free element in linked_store */
+	/** index of first free element in LinkedListElements */
 	int32 FreeHeadIndex{NullValue};
 
 
@@ -315,6 +315,14 @@ public:
 			}
 		}
 	}
+
+	/**
+	 * Append all elements from another small list set, with ElementOffset added to all such appended elements
+	 * Note: Also directly appends free blocks / free lists; does no compacting
+	 * @param Other the list to append
+	 * @param ElementOffset amount to shift all appended elements
+	 */
+	void AppendWithElementOffset(const FSmallListSet& Other, int32 ElementOffset);
 
 	/**
 	 * Call ApplyFunc on each element of the list at ListIndex, until ApplyFunc returns false
@@ -678,6 +686,11 @@ public:
 		return FString::Printf(TEXT("ListSize %zu  Blocks Count %d  Free %zu  Mem %zukb   Linked Mem %zukb"),
 			ListHeads.GetLength(), AllocatedCount, (FreeBlocks.GetLength() * sizeof(int32) / 1024),
 			ListBlocks.GetLength(), (LinkedListElements.GetLength() * sizeof(int32) / 1024));
+	}
+
+	SIZE_T GetByteCount() const
+	{
+		return ListHeads.GetByteCount() + FreeBlocks.GetByteCount() + ListBlocks.GetByteCount() + LinkedListElements.GetByteCount();
 	}
 
 };

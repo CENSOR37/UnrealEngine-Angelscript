@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Templates/SubclassOf.h"
 #include "StructUtils/PropertyBag.h"
 #include "StructUtilsTestTypes.generated.h"
 
@@ -156,6 +157,24 @@ struct FTestStructHashable1 : public FTestStructSimpleBase
 
 uint32 GetTypeHash(const FTestStructHashable1& other);
 
+USTRUCT()
+struct FTestStructNonTrivialDestructor
+{
+	GENERATED_BODY()
+
+	FTestStructNonTrivialDestructor()
+	{
+		NumConstructed++;
+	}
+
+	~FTestStructNonTrivialDestructor()
+	{
+		NumConstructed--;
+	}
+
+	static inline int32 NumConstructed = 0;
+};
+
 UCLASS()
 class UBagTestObject1 : public UObject
 {
@@ -206,4 +225,16 @@ class UTestObjectWithInstanceStruct : public UObject
 public:
 	UPROPERTY()
 	FInstancedStruct Value;
+};
+
+USTRUCT()
+struct FTestStructWithSubClassOf
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TSubclassOf<UBagTestObject1> ClassProperty;
+
+	UPROPERTY()
+	TSoftClassPtr<UBagTestObject1> SoftClassProperty;
 };

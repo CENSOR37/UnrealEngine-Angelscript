@@ -15,6 +15,7 @@
 #include "ElectraDecodersUtils.h"
 #include "Utils/ElectraBitstreamReader.h"
 #include "Utils/MPEG/ElectraUtilsMPEGAudio.h"
+#include "Utils/ElectraBitstreamProcessorDefault.h"
 
 #ifndef WITH_DR_LIBS_MP3
 #define WITH_DR_LIBS_MP3 0
@@ -156,6 +157,9 @@ public:
 	EOutputStatus HaveOutput() override;
 	TSharedPtr<IElectraDecoderOutput, ESPMode::ThreadSafe> GetOutput() override;
 
+	TSharedPtr<IElectraDecoderBitstreamProcessor, ESPMode::ThreadSafe> CreateBitstreamProcessor() override
+	{ return FElectraDecoderBitstreamProcessorDefault::Create(); }
+
 	void Suspend() override
 	{ }
 	void Resume() override
@@ -218,10 +222,10 @@ private:
 /*********************************************************************************************************************/
 /*********************************************************************************************************************/
 
-class FElectraCommonAudioFlacDecoderFactory : public IElectraCodecFactory, public IElectraCodecModularFeature, public TSharedFromThis<FElectraCommonAudioFlacDecoderFactory, ESPMode::ThreadSafe>
+class FElectraCommonAudioMP3DecoderFactory : public IElectraCodecFactory, public IElectraCodecModularFeature, public TSharedFromThis<FElectraCommonAudioMP3DecoderFactory, ESPMode::ThreadSafe>
 {
 public:
-	virtual ~FElectraCommonAudioFlacDecoderFactory()
+	virtual ~FElectraCommonAudioMP3DecoderFactory()
 	{ }
 
 	void GetListOfFactories(TArray<TWeakPtr<IElectraCodecFactory, ESPMode::ThreadSafe>>& OutCodecFactories) override
@@ -229,7 +233,7 @@ public:
 		OutCodecFactories.Add(AsShared());
 	}
 
-	int32 SupportsFormat(const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
+	int32 SupportsFormat(TMap<FString, FVariant>& OutFormatInfo, const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
 	{
 		// Quick check if this is an ask for an encoder or for a 4CC we do not support.
 		if (bInEncoder || !Permitted4CCs.Contains(InCodecFormat))
@@ -249,11 +253,11 @@ public:
 		return MakeShared<FElectraMP3Decoder, ESPMode::ThreadSafe>(InOptions, InResourceDelegate);
 	}
 
-	static TSharedPtr<FElectraCommonAudioFlacDecoderFactory, ESPMode::ThreadSafe> Self;
+	static TSharedPtr<FElectraCommonAudioMP3DecoderFactory, ESPMode::ThreadSafe> Self;
 	static TArray<FString> Permitted4CCs;
 };
-TSharedPtr<FElectraCommonAudioFlacDecoderFactory, ESPMode::ThreadSafe> FElectraCommonAudioFlacDecoderFactory::Self;
-TArray<FString> FElectraCommonAudioFlacDecoderFactory::Permitted4CCs = { TEXT("mp4a.6b"), TEXT("mp4a.40.34"), TEXT(".mp3") };
+TSharedPtr<FElectraCommonAudioMP3DecoderFactory, ESPMode::ThreadSafe> FElectraCommonAudioMP3DecoderFactory::Self;
+TArray<FString> FElectraCommonAudioMP3DecoderFactory::Permitted4CCs = { TEXT("mp4a.6b"), TEXT("mp4a.40.34"), TEXT(".mp3") };
 
 /*********************************************************************************************************************/
 /*********************************************************************************************************************/
@@ -266,24 +270,24 @@ void FElectraMediaMP3Decoder::Startup()
 	FModuleManager::Get().LoadModule(TEXT("ElectraCodecFactory"));
 
 	// Create an instance of the factory, which is also the modular feature.
-	check(!FElectraCommonAudioFlacDecoderFactory::Self.IsValid());
-	FElectraCommonAudioFlacDecoderFactory::Self = MakeShared<FElectraCommonAudioFlacDecoderFactory, ESPMode::ThreadSafe>();
+	check(!FElectraCommonAudioMP3DecoderFactory::Self.IsValid());
+	FElectraCommonAudioMP3DecoderFactory::Self = MakeShared<FElectraCommonAudioMP3DecoderFactory, ESPMode::ThreadSafe>();
 	// Register as modular feature.
-	IModularFeatures::Get().RegisterModularFeature(IElectraCodecFactoryModule::GetModularFeatureName(), FElectraCommonAudioFlacDecoderFactory::Self.Get());
+	IModularFeatures::Get().RegisterModularFeature(IElectraCodecFactoryModule::GetModularFeatureName(), FElectraCommonAudioMP3DecoderFactory::Self.Get());
 #endif
 }
 
 void FElectraMediaMP3Decoder::Shutdown()
 {
 #if WITH_DR_LIBS_MP3
-	IModularFeatures::Get().UnregisterModularFeature(IElectraCodecFactoryModule::GetModularFeatureName(), FElectraCommonAudioFlacDecoderFactory::Self.Get());
-	FElectraCommonAudioFlacDecoderFactory::Self.Reset();
+	IModularFeatures::Get().UnregisterModularFeature(IElectraCodecFactoryModule::GetModularFeatureName(), FElectraCommonAudioMP3DecoderFactory::Self.Get());
+	FElectraCommonAudioMP3DecoderFactory::Self.Reset();
 #endif
 }
 
 TSharedPtr<IElectraCodecFactory, ESPMode::ThreadSafe> FElectraMediaMP3Decoder::CreateFactory()
 {
-	return MakeShared<FElectraCommonAudioFlacDecoderFactory, ESPMode::ThreadSafe>();;
+	return MakeShared<FElectraCommonAudioMP3DecoderFactory, ESPMode::ThreadSafe>();;
 }
 
 /*********************************************************************************************************************/

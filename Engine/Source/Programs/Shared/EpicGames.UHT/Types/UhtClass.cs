@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
@@ -562,6 +563,34 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <summary>
+		/// Line number containing the VINTERFACES macro
+		/// </summary>
+		public int VerseInterfacesLine { get; set; } = 0;
+
+		/// <summary>
+		/// Verse interfaces directly specified on the interface definition
+		/// </summary>
+		[JsonConverter(typeof(UhtTypeReadOnlyListSourceNameJsonConverter<UhtClass>))]
+		public IReadOnlyList<UhtClass> VerseInterfaces => _verseInterfaces ?? s_emptyVerseInterfaces;
+
+		/// <summary>
+		/// Flattened collection of all verse interfaces. 
+		/// </summary>
+		[JsonConverter(typeof(UhtTypeReadOnlyListSourceNameJsonConverter<UhtClass>))]
+		public IReadOnlyList<UhtClass> FlattenedVerseInterfaces => _flattenedVerseInterfaces ?? s_emptyVerseInterfaces;
+
+		/// <summary>
+		/// List of all verse interfaces implemented by this interface
+		/// </summary>
+		[JsonIgnore]
+		[SuppressMessage("Usage", "CA2227:Collection properties should be read only", Justification = "<Pending>")]
+		public List<UhtToken>? VerseInterfaceIdentifiers { get; set; } = null;
+
+		private static readonly List<UhtClass> s_emptyVerseInterfaces = new();
+		private List<UhtClass>? _verseInterfaces = null;
+		private List<UhtClass>? _flattenedVerseInterfaces = null;
+
+		/// <summary>
 		/// Add the given list of tokens as a possible declaration
 		/// </summary>
 		/// <param name="compilerDirectives">Currently active compiler directives</param>
@@ -647,6 +676,7 @@ namespace EpicGames.UHT.Types
 		{
 			BindSuper(SuperIdentifier, UhtFindOptions.Class);
 			BindBases(BaseIdentifiers, UhtFindOptions.Class);
+			BindVerseInterfaces();       
 			base.BindSuperAndBases();
 		}
 
@@ -654,6 +684,14 @@ namespace EpicGames.UHT.Types
 		protected override void ResolveSuper(UhtResolvePhase resolvePhase)
 		{
 			base.ResolveSuper(resolvePhase);
+
+			if (_verseInterfaces != null)
+			{
+				foreach (UhtClass verseInterface in _verseInterfaces)
+				{
+					verseInterface.ResolveSuper(resolvePhase);
+				}
+			}
 
 			// Make sure the class within is resolved.  We have to make sure we don't try to resolve ourselves.
 			if (ClassWithin != null && ClassWithin != this)
@@ -672,10 +710,37 @@ namespace EpicGames.UHT.Types
 						ClassFlags |= EClassFlags.MatchedSerializers;
 					}
 
+					// Roll up the verse interfaces
+					if (_verseInterfaces != null)
+					{
+						_flattenedVerseInterfaces = [];
+						_flattenedVerseInterfaces.AddRange(_verseInterfaces);
+						int stopIndex = _flattenedVerseInterfaces.Count;
+						for (int index = 0; index < stopIndex; index++)
+						{
+							UhtClass verseInterface = _flattenedVerseInterfaces[index];
+							if (verseInterface._flattenedVerseInterfaces != null)
+							{
+								foreach (UhtClass subInterface in verseInterface._flattenedVerseInterfaces)
+								{
+									if (!_flattenedVerseInterfaces.Contains(subInterface))
+									{
+										_flattenedVerseInterfaces.Add(subInterface);
+									}
+								}
+							}
+						}
+					}
+
 					switch (ClassType)
 					{
 						case UhtClassType.Class:
 							{
+								// Validate some verse settings
+								if (!IsVerseField && VerseInterfacesLine != 0)
+								{
+									this.LogError($"VINTERFACES can only appear of classes marked as Verse classes");
+								}
 
 								// Merge the super class flags
 								if (superClass != null)
@@ -691,9 +756,22 @@ namespace EpicGames.UHT.Types
 										{
 											this.LogError($"Class '{baseClass.SourceName}' is not an interface; Can only inherit from non-UObjects or UInterface derived interfaces");
 										}
+										if (baseClass.IsVerseField)
+										{
+											if (IsVerseField)
+											{
+												this.LogError($"Interface '{baseClass.SourceName}' must be listed in a VINTERFACES() macro");
+											}
+											else
+											{
+												this.LogError($"Non-Verse classes can not inherit the Verse interface '{baseClass.SourceName}");
+											}
+										}
 										ClassFlags |= baseClass.ClassFlags & EClassFlags.ScriptInherit & ~RemovedClassFlags;
 									}
 								}
+
+								ValidateVerseInterfaces();
 
 								// These following collections only inherit from he parent if they are empty in this class
 								if (SparseClassDataTypes.Count == 0)
@@ -727,6 +805,11 @@ namespace EpicGames.UHT.Types
 
 						case UhtClassType.Interface:
 							{
+								if (IsVerseField)
+								{
+									ValidateVerseInterfaces();
+								}
+
 								if (superClass != null)
 								{
 									ClassFlags |= superClass.ClassFlags & EClassFlags.ScriptInherit;
@@ -744,6 +827,13 @@ namespace EpicGames.UHT.Types
 							break;
 
 						case UhtClassType.NativeInterface:
+							if (AlternateObject is UhtClass interfaceObj && interfaceObj.IsVerseField)
+							{
+								if (superClass != Session.IInterface)
+								{
+									this.LogError($"Verse native interface must derived from IInterface");
+								}
+							}
 							break;
 
 						default:
@@ -751,6 +841,49 @@ namespace EpicGames.UHT.Types
 					}
 					break;
 			}
+		}
+
+		private void ValidateVerseInterfaces()
+		{
+			foreach (UhtClass verseInterface in VerseInterfaces)
+			{
+				if (verseInterface.ClassType != UhtClassType.NativeInterface)
+				{
+					this.LogError($"Class '{verseInterface.SourceName}' is not a native interface");
+				}
+				if (!verseInterface.IsVerseField)
+				{
+					this.LogError($"Class '{verseInterface.SourceName}' is not a Verse interface");
+				}
+			}
+		}
+
+		/// <summary>
+		/// Return the native interface name from an interface
+		/// </summary>
+		/// <returns>Native interface name</returns>
+		/// <exception cref="UhtIceException"></exception>
+		public string GetNativeInterfaceName()
+		{
+			if (ClassType != UhtClassType.Interface)
+			{
+				throw new UhtIceException("Can only get the native interface name from interfaces");
+			}
+			return "I" + SourceName[1..];
+		}
+
+		/// <summary>
+		/// Return the interface name from a native interface
+		/// </summary>
+		/// <returns>Interface name</returns>
+		/// <exception cref="UhtIceException"></exception>
+		public string GetInterfaceName()
+		{
+			if (ClassType != UhtClassType.NativeInterface)
+			{
+				throw new UhtIceException("Can only get the interface name from native interfaces");
+			}
+			return "U" + SourceName[1..];
 		}
 
 		/// <inheritdoc/>
@@ -768,7 +901,7 @@ namespace EpicGames.UHT.Types
 
 						case UhtClassType.Interface:
 							{
-								string nativeInterfaceName = "I" + EngineName;
+								string nativeInterfaceName = GetNativeInterfaceName();
 								UhtType? nativeInterface = Session.FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, nativeInterfaceName);
 								if (nativeInterface == null)
 								{
@@ -784,7 +917,7 @@ namespace EpicGames.UHT.Types
 
 						case UhtClassType.NativeInterface:
 							{
-								string interfaceName = "U" + EngineName;
+								string interfaceName = GetInterfaceName();
 								UhtClass? interfaceObj = (UhtClass?)Session.FindType(null, UhtFindOptions.SourceName | UhtFindOptions.Class, interfaceName);
 								if (interfaceObj == null)
 								{
@@ -801,6 +934,10 @@ namespace EpicGames.UHT.Types
 								else
 								{
 									AlternateObject = interfaceObj;
+									if (interfaceObj.IsVerseField)
+									{
+										VerseName = SourceName;
+									}
 									interfaceObj.NativeInterface = this;
 									//COMPATIBILITY-TODO - Use the native interface access specifier
 									interfaceObj.GeneratedBodyAccessSpecifier = GeneratedBodyAccessSpecifier;
@@ -1486,7 +1623,18 @@ namespace EpicGames.UHT.Types
 				// Native interfaces don't require a super class, but UHT technically allows it.
 				if (ClassType == UhtClassType.Interface || ClassType == UhtClassType.NativeInterface)
 				{
-					if (this != Session.UInterface && !SuperClass.ClassFlags.HasAnyFlags(EClassFlags.Interface))
+					if (IsVerseField)
+					{
+						if (ClassType == UhtClassType.Interface && SuperClass != Session.UInterface)
+						{
+							this.LogError($"Verse Interface class '{SourceName}' must inherit from UInterface'");
+						}
+						else if (ClassType == UhtClassType.NativeInterface && SuperClass != Session.IInterface)
+						{
+							this.LogError($"Verse Native Interface class '{SourceName}' must inherit from IInterface'");
+						}
+					}
+					else if (this != Session.UInterface && !SuperClass.ClassFlags.HasAnyFlags(EClassFlags.Interface))
 					{
 						this.LogError($"Interface class '{SourceName}' cannot inherit from non-interface class '{SuperClass.SourceName}'");
 					}
@@ -1498,7 +1646,7 @@ namespace EpicGames.UHT.Types
 			{
 				if (ClassType == UhtClassType.Interface)
 				{
-					this.LogError($"Interface '{SourceName}' must derive from an interface");
+					this.LogError($"Interface '{SourceName}' must derive from an interface or UInterface");
 				}
 			}
 
@@ -1639,6 +1787,26 @@ namespace EpicGames.UHT.Types
 
 				case UhtClassType.Interface:
 					{
+
+						// Verify that our supers match
+						if (NativeInterface != null && SuperClass != null)
+						{
+							if (SuperClass == Session.UInterface)
+							{
+								if (NativeInterface.SuperClass != null && NativeInterface.SuperClass != Session.IInterface)
+								{
+									this.LogError($"Interface {SourceName} derives from {SuperClass.SourceName}, therefore {NativeInterface.SourceName} can not derive from an another native interface");
+								}
+							}
+							else if (SuperClass.NativeInterface != null)
+							{
+								if (SuperClass.NativeInterface != NativeInterface.SuperClass)
+								{
+									this.LogError($"Interface {SourceName} derives from {SuperClass.SourceName}, therefore {NativeInterface.SourceName} must derive from {SuperClass.NativeInterface.SourceName}");
+								}
+							}
+						}
+
 						// Interface with blueprint data should declare explicitly Blueprintable or NotBlueprintable to be clear
 						// In the backward compatible case where they declare neither, both of these bools are false
 						bool canImplementInBlueprints = CanImplementInBlueprints();
@@ -1949,12 +2117,18 @@ namespace EpicGames.UHT.Types
 			}
 
 			// Add any other base classes
-			foreach (UhtStruct @base in Bases)
+			foreach (UhtStruct baseObj in Bases)
 			{
-				if (@base is UhtClass baseClass)
+				if (baseObj is UhtClass baseClass)
 				{
 					collector.AddCrossModuleReference(baseClass, false);
 				}
+			}
+
+			// Add any verse interfaces
+			foreach (UhtStruct interfaceObj in FlattenedVerseInterfaces)
+			{
+				collector.AddCrossModuleReference(interfaceObj, false);
 			}
 
 			// Add the package
@@ -1999,6 +2173,28 @@ namespace EpicGames.UHT.Types
 				}
 			}
 			return false;
+		}
+
+		private void BindVerseInterfaces()
+		{
+			if (VerseInterfaceIdentifiers != null)
+			{
+				foreach (UhtToken identifier in VerseInterfaceIdentifiers)
+				{
+					// We really only case about interfaces, but we can also handle structs
+					UhtToken scratch = identifier;
+					UhtClass? verseInterface = (UhtClass?)FindType(UhtFindOptions.Class | UhtFindOptions.SourceName | UhtFindOptions.NoSelf, ref scratch);
+					if (verseInterface != null)
+					{
+						_verseInterfaces ??= new List<UhtClass>();
+						_verseInterfaces.Add(verseInterface);
+					}
+					else
+					{
+						this.LogError($"Verse interface {identifier.Value} not found");
+					}
+				}
+			}
 		}
 	}
 }

@@ -9,7 +9,7 @@ namespace ElectraDecodersUtil
 {
 	namespace VPxVideo
 	{
-		struct ELECTRADECODERS_API FVP9UncompressedHeader
+		struct FVP9UncompressedHeader
 		{
 			uint8 frame_marker = 0;
 			uint8 profile_low_bit = 0;
@@ -29,6 +29,11 @@ namespace ElectraDecodersUtil
 			uint8 subsampling_x = 0;
 			uint8 subsampling_y = 0;
 
+			uint32 frame_width = 0;
+			uint32 frame_height = 0;
+
+			uint32 render_width = 0;
+			uint32 render_height = 0;
 
 			enum EColorSpace
 			{
@@ -91,7 +96,7 @@ namespace ElectraDecodersUtil
 
 
 
-		struct ELECTRADECODERS_API FVP8UncompressedHeader
+		struct FVP8UncompressedHeader
 		{
 			uint8 key_frame = 0;
 			uint8 version = 0;

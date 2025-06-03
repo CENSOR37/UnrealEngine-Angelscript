@@ -10,7 +10,7 @@ import { Arg, readProcessArgs } from '../common/args';
 import { _setTimeout } from '../common/helper';
 import { ContextualLogger } from '../common/logger';
 import { Mailer } from '../common/mailer';
-import { getPerforceUsername, initializePerforce, PerforceContext } from '../common/perforce';
+import { initializePerforce, PerforceContext } from '../common/perforce';
 import { BuildVersion, VersionReader } from '../common/version';
 import { CertFiles } from '../common/webserver';
 import { addBranchGraph, Graph, GraphAPI } from '../new/graph';
@@ -23,7 +23,9 @@ import { NodeBot } from './nodebot';
 import { roboAnalytics, setGlobalAnalytics } from './roboanalytics';
 import { RoboServer } from './roboserver';
 import { notificationsInit } from './notifications'
+import { roboArgsInit } from './roboargs'
 import { settingsInit } from './settings'
+import { Vault } from './vault'
 import * as Preview from './preview'
 
 /*************************
@@ -144,6 +146,15 @@ const COMMAND_LINE_ARGS: {[param: string]: Arg<any>} = {
 		dflt: false
 	},
 
+	exclusiveLockOpenedsToRun: {
+		match: /^-exclusiveLockOpenedsToRun=([0-9]+)$/,
+		env: 'ROBO_EXCLUSIVE_LOCK_OPENEDS_TO_RUN',
+		parse: (str: string) => {
+			return parseInt(str)
+		},
+		dflt: 100
+	},
+
 	// Sentry environment designation -- use 'PROD' to enable Sentry bug tracking
 	epicEnv: {
 		match: /^(-epicEnv)$/,
@@ -210,7 +221,9 @@ if (!maybeNullArgs) {
 }
 const args = maybeNullArgs!
 
-notificationsInit(args)
+const vault = new Vault(args.vault)
+notificationsInit(args, vault)
+roboArgsInit(args)
 settingsInit(args)
 Preview.init(args.branchSpecsRootPath)
 
@@ -231,19 +244,14 @@ if (env === 'prod'
 GraphBot.dataDirectory = args.branchSpecsDirectory;
 
 export class RoboMerge {
-	private readonly roboMergeLogger = new ContextualLogger('RoboMerge')
+	readonly roboMergeLogger = new ContextualLogger('RoboMerge')
 	readonly graphBots = new Map<string, GraphBot>()
 	graph: GraphAPI
 	mailer: Mailer
 	
 	static VERSION : BuildVersion = VersionReader.getBuildVersionObj();
-	readonly p4: PerforceContext
 
 	readonly VERSION_STRING = VersionReader.toString();
-
-	constructor() {
-		this.p4 = new PerforceContext(this.roboMergeLogger)
-	}
 
 	getAllBranches() : Branch[] {
 		const branches: Branch[] = [];
@@ -331,13 +339,15 @@ async function _onBranchSpecReloaded(graphBot: GraphBot, logger: ContextualLogge
 
 async function init(logger: ContextualLogger) {
 
+	let p4 = PerforceContext.getServerContext(logger)
+
 	let lookupStream = async function(rootPath: string): Promise<string> {
 
 		while (true) {
 			try {
-				const stream = await robo.p4.getStreamName(rootPath);
+				const stream = await p4.getStreamName(rootPath);
 				if (typeof stream === 'string') {
-					if (await robo.p4.stream(stream)) {
+					if (await p4.stream(stream)) {
 						return stream
 					}
 				}
@@ -364,18 +374,18 @@ async function init(logger: ContextualLogger) {
 		}
 
 		// Ensure we have a workspace for branch specs
-		const workspace: Object[] = await robo.p4.find_workspace_by_name(args.branchSpecsWorkspace)
+		const workspace: Object[] = await p4.find_workspace_by_name(args.branchSpecsWorkspace)
 		if (workspace.length === 0) {
 			logger.info(`Cannot find workspace ${args.branchSpecsWorkspace}, creating a new one.`)
 
 			if ((await lookupStream(args.branchSpecsRootPath)).length > 0) {
-				await robo.p4.newBranchSpecWorkspace(autoUpdaterConfig.workspace, args.branchSpecsRootPath)
+				await p4.newBranchSpecWorkspace(autoUpdaterConfig.workspace, args.branchSpecsRootPath)
 			}
 		}
 
 		// make sure we've got the latest branch specs
 		logger.info('Syncing latest branch specs')
-		await AutoBranchUpdater.init({p4: robo.p4}, autoUpdaterConfig, logger)
+		await AutoBranchUpdater.init(p4, autoUpdaterConfig, robo.roboMergeLogger)
 
 	} else {
 		logger.warn('Auto brancher updater not configured!')
@@ -388,7 +398,7 @@ async function init(logger: ContextualLogger) {
 	}
 
 	if (args.persistenceBackupFrequency > 0 && !args.previewOnly) {
-		const workspace: Object[] = await robo.p4.find_workspace_by_name(args.persistenceBackupWorkspace)
+		const workspace: Object[] = await p4.find_workspace_by_name(args.persistenceBackupWorkspace)
 		if (workspace.length === 0) {
 			logger.info(`Cannot find workspace ${args.persistenceBackupWorkspace}, creating a new one.`)
 
@@ -403,7 +413,7 @@ async function init(logger: ContextualLogger) {
 					AltRoots: roots,
 					Stream: stream
 				}		
-				await robo.p4.newWorkspace(args.persistenceBackupWorkspace, params)
+				await p4.newWorkspace(args.persistenceBackupWorkspace, params)
 			}
 		}
 	} else {
@@ -555,7 +565,7 @@ async function _initGraphBots(logger: ContextualLogger) {
 async function main(logger: ContextualLogger) {
 	while (true) {
 		try {
-			await initializePerforce(logger);
+			await initializePerforce(logger, vault, args.devMode);
 			break;
 		}
 		catch (err) {
@@ -566,8 +576,6 @@ async function main(logger: ContextualLogger) {
 			await _setTimeout(timeout*1000);
 		}
 	}
-	// log the user name
-	logger.info(`P4 appears to be configured. User=${getPerforceUsername()}`);
 
 	setGlobalAnalytics(new Analytics(args.hostInfo!))
 	robo = new RoboMerge;

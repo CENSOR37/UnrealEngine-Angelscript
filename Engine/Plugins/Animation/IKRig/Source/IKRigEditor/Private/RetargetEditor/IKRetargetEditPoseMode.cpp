@@ -164,6 +164,15 @@ bool FIKRetargetEditPoseMode::HandleClick(FEditorViewportClient* InViewportClien
 
 bool FIKRetargetEditPoseMode::StartTracking(FEditorViewportClient* InViewportClient, FViewport* InViewport)
 {
+	TrackingState = FIKRetargetTrackingState::None;
+	
+	// not manipulating any widget axes, so stop tracking
+	const EAxisList::Type CurrentAxis = InViewportClient->GetCurrentWidgetAxis();
+	if (CurrentAxis == EAxisList::None)
+	{
+		return false; 
+	}
+	
 	return HandleBeginTransform(InViewportClient);
 }
 
@@ -174,6 +183,7 @@ bool FIKRetargetEditPoseMode::EndTracking(FEditorViewportClient* InViewportClien
 
 bool FIKRetargetEditPoseMode::BeginTransform(const FGizmoState& InState)
 {
+	TrackingState = FIKRetargetTrackingState::None;
 	return HandleBeginTransform(Owner->GetFocusedViewportClient());
 }
 
@@ -187,15 +197,6 @@ bool FIKRetargetEditPoseMode::HandleBeginTransform(const FEditorViewportClient* 
 	if (!InViewportClient)
 	{
 		return false;
-	}
-	
-	TrackingState = FIKRetargetTrackingState::None;
-
-	// not manipulating any widget axes, so stop tracking
-	const EAxisList::Type CurrentAxis = InViewportClient->GetCurrentWidgetAxis();
-	if (CurrentAxis == EAxisList::None)
-	{
-		return false; 
 	}
 
 	const TSharedPtr<FIKRetargetEditorController> Controller = EditorController.Pin();
@@ -327,7 +328,7 @@ bool FIKRetargetEditPoseMode::InputDelta(
 		float Scale;
 		FVector Offset;
 		GetEditedComponentScaleAndOffset(Scale,Offset);
-		Scale = FMath::Max(Scale, KINDA_SMALL_NUMBER);
+		Scale = FMath::Max(Scale, UE_KINDA_SMALL_NUMBER);
 		BoneEdit.AccumulatedPositionOffset += InDrag * (1.0f / Scale);
 		
 		// apply translation delta to root
@@ -474,7 +475,7 @@ bool FIKRetargetEditPoseMode::IsRootSelected() const
 	}
 	
 	const TArray<FName>& SelectedBones = Controller->GetSelectedBones();
-	const FName& RootName = Controller->AssetController->GetRetargetRootBone(SourceOrTarget);
+	const FName& RootName = Controller->AssetController->GetPelvisBone(SourceOrTarget);
 	return SelectedBones.Contains(RootName);
 }
 
@@ -492,7 +493,7 @@ bool FIKRetargetEditPoseMode::IsOnlyRootSelected() const
 		return false;
 	}
 
-	return Controller->AssetController->GetRetargetRootBone(SourceOrTarget) == SelectedBones[0];
+	return Controller->AssetController->GetPelvisBone(SourceOrTarget) == SelectedBones[0];
 }
 
 void FIKRetargetEditPoseMode::Tick(FEditorViewportClient* ViewportClient, float DeltaTime)

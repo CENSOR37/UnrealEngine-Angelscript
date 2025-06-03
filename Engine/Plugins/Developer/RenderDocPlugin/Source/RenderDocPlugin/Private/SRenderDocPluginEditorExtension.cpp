@@ -23,6 +23,8 @@
 #include "RHI.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Images/SImage.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
+#include "ToolMenus.h"
 
 extern UNREALED_API UEditorEngine* GEditor;
 
@@ -35,18 +37,18 @@ public:
 	/** Widget constructor */
 	void Construct(const FArguments& Args)
 	{
-		FSlateIcon IconBrush = FSlateIcon(FRenderDocPluginStyle::Get()->GetStyleSetName(), "RenderDocPlugin.CaptureFrameIcon");
-	
+		FSlateIcon IconBrush = FSlateIcon(FRenderDocPluginStyle::Get()->GetStyleSetName(), "RenderDocPlugin.CaptureFrame");
+		
 		ChildSlot
 		[
 			SNew(SButton)
 			.HAlign(HAlign_Center)
 			.VAlign(VAlign_Bottom)
 			.ContentPadding(FMargin(1.0f))
-			.ToolTipText(FRenderDocPluginCommands::Get().CaptureFrameCommand->GetDescription())
+			.ToolTipText(FRenderDocPluginCommands::Get().CaptureFrame->GetDescription())
 			.OnClicked_Lambda([this]() 
 				{ 
-					FPlayWorldCommands::GlobalPlayWorldActions->GetActionForCommand(FRenderDocPluginCommands::Get().CaptureFrameCommand)->Execute();
+					FPlayWorldCommands::GlobalPlayWorldActions->GetActionForCommand(FRenderDocPluginCommands::Get().CaptureFrame)->Execute();
 					return(FReply::Handled()); 
 				})
 			[
@@ -80,6 +82,8 @@ FRenderDocPluginEditorExtension::~FRenderDocPluginEditorExtension()
 	{
 		ExtensionManager.Reset();
 	}
+	
+	UToolMenus::UnregisterOwner(this);
 }
 
 void FRenderDocPluginEditorExtension::Initialize(FRenderDocPluginModule* ThePlugin)
@@ -110,6 +114,8 @@ void FRenderDocPluginEditorExtension::Initialize(FRenderDocPluginModule* ThePlug
 				})
 		);
 		ExtensionManager->AddExtender(ToolbarExtender);
+		
+		ExtendToolbar();
 	}
 #endif // WITH_EDITOR
 
@@ -119,7 +125,7 @@ void FRenderDocPluginEditorExtension::Initialize(FRenderDocPluginModule* ThePlug
 		check(FPlayWorldCommands::GlobalPlayWorldActions.IsValid());
 
 		//Register the editor hotkeys
-		FPlayWorldCommands::GlobalPlayWorldActions->MapAction(FRenderDocPluginCommands::Get().CaptureFrameCommand,
+		FPlayWorldCommands::GlobalPlayWorldActions->MapAction(FRenderDocPluginCommands::Get().CaptureFrame,
 			FExecuteAction::CreateLambda([]()
 		{
 			FRenderDocPluginModule& PluginModule = FModuleManager::GetModuleChecked<FRenderDocPluginModule>("RenderDocPlugin");
@@ -135,15 +141,41 @@ void FRenderDocPluginEditorExtension::Initialize(FRenderDocPluginModule* ThePlug
 	}
 }
 
+void FRenderDocPluginEditorExtension::ExtendToolbar()
+{
+	FToolMenuOwnerScoped ScopedOwner(this);
+
+	UToolMenu* Menu = UToolMenus::Get()->ExtendMenu("LevelEditor.ViewportToolbar");
+	
+	FToolMenuSection& RightSection = Menu->FindOrAddSection("Right");
+	FToolMenuEntry& Entry = RightSection.AddMenuEntry(FRenderDocPluginCommands::Get().CaptureFrame);
+	Entry.ToolBarData.LabelOverride = FText::GetEmpty();
+	Entry.InsertPosition.Position = EToolMenuInsertType::First;
+}
+
 void FRenderDocPluginEditorExtension::AddToolbarExtension(FToolBarBuilder& ToolbarBuilder, FRenderDocPluginModule* ThePlugin)
 {
 #define LOCTEXT_NAMESPACE "LevelEditorToolBar"
 
-	UE_LOG(RenderDocPlugin, Log, TEXT("Attaching toolbar extension..."));
-	ToolbarBuilder.AddSeparator();
-
-	ToolbarBuilder.BeginSection("RenderdocPlugin");
-	ToolbarBuilder.AddWidget(SNew(SRenderDocCaptureButton));
+	UE_LOG(RenderDocPlugin, Verbose, TEXT("Attaching toolbar extension..."));
+	ToolbarBuilder.BeginSection("RenderdocPlugin", false);
+	
+	TAttribute<EVisibility> Visibility;
+	Visibility.BindLambda([]
+	{
+		return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
+	});
+	
+	ToolbarBuilder.AddSeparator(NAME_None, Visibility);
+	
+	ToolbarBuilder.AddWidget(
+		SNew(SRenderDocCaptureButton),
+		NAME_None,
+		true,
+		HAlign_Fill,
+		FNewMenuDelegate(),
+		Visibility
+	);
 	ToolbarBuilder.EndSection();
 
 #undef LOCTEXT_NAMESPACE

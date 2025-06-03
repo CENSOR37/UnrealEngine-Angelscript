@@ -28,6 +28,7 @@ public class Landscape : ModuleRules
 				"Renderer",
 				"Foliage",
 				"GeometryCore",
+				"TraceLog",
 				"DeveloperSettings"
 			}
 		);
@@ -73,6 +74,7 @@ public class Landscape : ModuleRules
 				new string[] {
 					"UnrealEd",
 					"MaterialUtilities",
+					"MeshUtilities",
 				}
 			);
 		}

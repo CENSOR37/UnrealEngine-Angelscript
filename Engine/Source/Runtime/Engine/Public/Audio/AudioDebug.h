@@ -6,6 +6,34 @@
 #include "AudioDefines.h"		// For ENABLE_AUDIO_DEBUG
 #include "Audio.h"
 
+namespace Audio
+{
+	// enum shortener for logging.
+	inline const TCHAR* ShortEnumString(const TCHAR* InString)
+	{
+		if (const TCHAR* DoubleColon = FCString::Strstr(InString, TEXT("::")))
+		{
+			return DoubleColon + 2;
+		}
+		return InString;
+	}
+	
+#if UE_BUILD_SHIPPING
+	FORCEINLINE bool MatchesLogFilter(const TCHAR* InName) { return false; } // Off for shipping.
+#else
+	ENGINE_API bool MatchesLogFilter(const TCHAR* InName);
+#endif // UE_BUILD_SHIPPING
+	
+	FORCEINLINE bool MatchesLogFilter(const FName& InName)
+	{
+#if UE_BUILD_SHIPPING
+		return false;		// Off for shipping.
+#else 		
+		return MatchesLogFilter(*InName.ToString());
+#endif //		
+	}
+}
+
 #if ENABLE_AUDIO_DEBUG
 
  // Forward Declarations

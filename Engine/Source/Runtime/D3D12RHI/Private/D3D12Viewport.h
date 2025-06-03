@@ -7,6 +7,7 @@
 #pragma once
 
 #include "D3D12RHICommon.h"
+#include "D3D12Texture.h"
 #include "HAL/Runnable.h"
 #include "MultiGPU.h"
 #include "RHIResources.h"
@@ -93,6 +94,22 @@ public:
 		return CurrentBackBuffer_RHIThread->Texture;
 	}
 
+#if D3D12RHI_USE_SDR_BACKBUFFER
+	FRHITexture* GetOptionalSDRBackBuffer(FRHITexture* BackBufferTex) const override
+	{
+		for (const FBackBufferData& CurBackBuffer : BackBuffers)
+		{
+			if ( (FRHITexture*)CurBackBuffer.Texture.GetReference() == BackBufferTex)
+			{
+				return (FRHITexture*)CurBackBuffer.TextureSDR.GetReference();
+			}
+		}
+
+		return nullptr;
+	}
+#endif
+
+
 #if WITH_MGPU
 	uint32 GetNextPresentGPUIndex() const
 	{
@@ -131,6 +148,8 @@ public:
 
 private:
 	bool IsPresentAllowed();
+
+	FString GetStateString();
 
 #if D3D12RHI_USE_DUMMY_BACKBUFFER
 	FD3D12Texture* CreateDummyBackBufferTextures(FD3D12Adapter* InAdapter, EPixelFormat InPixelFormat, uint32 InSizeX, uint32 InSizeY);
@@ -195,6 +214,8 @@ private:
 	bool bIsValid = true;
 	bool bAllowTearing = true;
 	bool bNeedSwapChain = false;
+
+	uint32 CheckedPresentFailureCounter = 0;
 
 #if D3D12_VIEWPORT_EXPOSES_SWAP_CHAIN
 	TRefCountPtr<IDXGISwapChain1> SwapChain1;

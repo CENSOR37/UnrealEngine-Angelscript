@@ -1,16 +1,16 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
 using AutomationTool;
 using AutomationTool.DeviceReservation;
-using UnrealBuildTool;
-using System.IO;
 using EpicGames.Core;
-using UnrealBuildBase;
 using Microsoft.Extensions.Logging;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using UnrealBuildBase;
+using UnrealBuildTool;
 
 namespace Gauntlet
 {
@@ -26,7 +26,7 @@ namespace Gauntlet
 	/// </summary>
 	[Help("Run Unreal tests using Gauntlet")]
 	[ParamHelp("Tests", "List of gauntlet tests to run", Required = true, MultiSelectSeparator = ",")]
-	[ParamHelp("ExecCmds", "List commands to execute", MultiSelectSeparator = "+")]
+	[ParamHelp("ExecCmds", "List commands to execute. NOTE: To provide ExecCmds to specific roles, use -EditorExecCmds, -ClientExecCmds, etc.", MultiSelectSeparator = "+")]
 	[ParamHelp("Build", "Reference to the build that is being tested")]
 	[ParamHelp("Configuration", "Configuration to perform tests on", Choices = new string[] { "Debug", "DebugGame", "Development", "Test", "Shipping"})]
 	[ParamHelp("Platform", "Platforms to perform tests on and their params")]
@@ -37,7 +37,10 @@ namespace Gauntlet
 	[ParamHelp("NoTimeout", "No maximum timeout", ParamType = typeof(bool))]
 	[ParamHelp("TestIterations", "Number of iterations to repeat this test", ParamType = typeof(int), DefaultValue = 1)]
 	[ParamHelp("CookedEditor", "Restricts usage of uncooked editor role", ParamType = typeof(bool))]
-	[ParamHelp("Device", "List of devices to use for tests", Action = ParamHelpAttribute.ParamAction.Append)]
+	[ParamHelp("Devices", "List of devices to use for tests using the syntax: <platform>:<address>,<platform>:<address>,...", Action = ParamHelpAttribute.ParamAction.Append)]
+	[ParamHelp("DeviceName", "Device name to constrain reservation", Action = ParamHelpAttribute.ParamAction.Append)]
+	[ParamHelp("PrefSpec", "Device perfomance specification to constrain reservation (Minimum,Recommended,High)", Action = ParamHelpAttribute.ParamAction.Append)]
+	[ParamHelp("PrefModel", "Device model to constrain reservation", Action = ParamHelpAttribute.ParamAction.Append)]
 	[ParamHelp("NumClients", "Number of clients to run test with", ParamType = typeof(int), DefaultValue = 1)]
 	[ParamHelp("Server", "Run test with server", ParamType = typeof(bool))]
 	[ParamHelp("NullRHI", "Null Rendering Hardware Interface (run headless)", ParamType = typeof(bool))]
@@ -54,10 +57,13 @@ namespace Gauntlet
 	[ParamHelp("Verbose", "Verbose logging", ParamType = typeof(bool))]
 	[ParamHelp("VeryVerbose", "Very Verbose logging", ParamType = typeof(bool))]
 	[ParamHelp("HeartbeatPeriod", "Gauntlet heartbeat period", ParamType = typeof(float))]
-	[ParamHelp("Args", "Extra arguments to pass role(s)")]
+	[ParamHelp("Args", "Extra arguments to pass to all role(s)")]
 	[ParamHelp("ClientArgs", "Extra arguments passed to client role(s)")]
 	[ParamHelp("ServerArgs", "Extra arguments passed to server role(s)")]
 	[ParamHelp("EditorArgs", "Extra arguments passed to editor role(s)")]
+	[ParamHelp("CookedEditorArgs", "Extra arguments passed to cooked editor role(s)")]
+	[ParamHelp("EditorGameArgs", "Extra arguments passed to editor(s) when acting in the game role")]
+	[ParamHelp("EditorServerArgs", "Extra arguments passed to editor(s) when acting in the server role")]
 	[ParamHelp("Namespaces", "Comma-separated list of namespaces to check for tests.", MultiSelectSeparator = ",")]
 	[ParamHelp("AdditionalArgs", "Any additional arguments to pass directly to the Gauntlet command line", IsArgument = true)]
 	public class RunUnreal : BuildCommand
@@ -209,6 +215,7 @@ namespace Gauntlet
 					if (string.IsNullOrEmpty(PlatformRoleString) == false)
 					{
 						RequestedPlatform = UnrealTargetPlatform.Parse(PlatformRoleString);
+						ContextOptions.RolePlatformOverrides[Type] = RequestedPlatform;
 					}
 
 					if (string.IsNullOrEmpty(ConfigString) == false)
@@ -252,10 +259,18 @@ namespace Gauntlet
 					// TODO - the below is a bit rigid, but maybe that's good enough since the "actually use the editor.." option
 					// is specific to clients and servers
 
-					// client can override platform and config
+					bool bPlatformOverride = ContextOptions.RolePlatformOverrides.ContainsKey(Type);
+					if (bPlatformOverride)
+					{
+						Role.Platform = ContextOptions.RolePlatformOverrides[Type];
+					}
+					
 					if (Type.IsClient())
 					{
-						Role.Platform = RequestedPlatform;
+						if(!bPlatformOverride)
+						{
+							Role.Platform = RequestedPlatform;
+						}
 						Role.Configuration = RequestedConfiguration;
 
 						if (UsesEditor)
@@ -270,7 +285,6 @@ namespace Gauntlet
 					}
 					else if (Type.IsServer())
 					{
-						// server can only override config
 						Role.Configuration = RequestedConfiguration;
 
 						if (UsesEditor)
@@ -306,8 +320,8 @@ namespace Gauntlet
 
 			bool AllTestsPassed = ExecuteTests(ContextOptions, AllTestNodes);
 
-			// dispose now, not during shutdown gc, because this runs commands...
-			DevicePool.Instance.Dispose();
+			// Tear down accounts
+			TeardownAccounts();
 
 			// If only running a single unreal test node, we'll direct the summary artifact link to the specific test
 			string ArtifactPath = Globals.LogDir;
@@ -426,7 +440,7 @@ namespace Gauntlet
 				List<string> ModelArgs = CombinedParams.ParseValues("PerfModel", false);
 				string Model = ModelArgs.Count > 0 ? ModelArgs.Last() : string.Empty;
 
-				List<string> DeviceNameArgs = Globals.Params.ParseValues("Device", false);
+				List<string> DeviceNameArgs = Globals.Params.ParseValues("DeviceName", false);
 				string DeviceName = DeviceNameArgs.Count > 0 ? DeviceNameArgs.Last() : string.Empty;
 
 				TestContext.Constraint = new UnrealDeviceTargetConstraint(UnrealPlatform, PerfSpec, Model, DeviceName);
@@ -471,6 +485,15 @@ namespace Gauntlet
 			{
 				AccountPool.Instance.RegisterAccount(new EpicAccount(Username, Password));
 			}
+		}
+
+		/// <summary>
+		/// TearDown the account pool that was SetUp for tests.
+		/// </summary>
+		/// <returns></returns>
+		protected virtual void TeardownAccounts()
+		{
+			AccountPool.Shutdown();
 		}
 
 		protected void SetupDevices(UnrealTargetPlatform DefaultPlatform, UnrealTestOptions Options)

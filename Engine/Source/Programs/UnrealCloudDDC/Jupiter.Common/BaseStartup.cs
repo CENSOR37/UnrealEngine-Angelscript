@@ -16,7 +16,6 @@ using System.Threading.Tasks;
 using Amazon;
 using EpicGames.AspNet;
 using Jupiter.Common;
-using Jupiter.Common.Implementation;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -92,10 +91,20 @@ namespace Jupiter
 			services.AddOptions<ServiceAccountAuthOptions>().Bind(Configuration.GetSection("ServiceAccounts")).ValidateDataAnnotations();
 
 			services.AddOptions<JupiterSettings>().Bind(Configuration.GetSection("Jupiter")).ValidateDataAnnotations();
-			services.AddOptions<BufferedPayloadOptions>().Bind(Configuration.GetSection("Jupiter")).ValidateDataAnnotations();
 			services.AddOptions<NamespaceSettings>().Bind(Configuration.GetSection("Namespaces")).ValidateDataAnnotations();
 
 			services.AddSingleton(typeof(INamespacePolicyResolver), typeof(NamespacePolicyResolver));
+			
+			// allow CORS from any domain to call this api as you will need a valid token anyway
+			services.AddCors(options =>
+			{
+				options.AddDefaultPolicy(policy =>
+				{
+					policy.AllowAnyOrigin();
+					policy.AllowAnyHeader();
+					policy.AllowAnyMethod();
+				});
+			});
 
 			services.AddControllers()
 				.AddMvcOptions(options =>
@@ -260,6 +269,13 @@ namespace Jupiter
 					policy.Requirements.Add(new GlobalAccessRequirement());
 				});
 
+				
+				options.AddPolicy(ScopeAccessRequirement.Name, policy =>
+				{
+					policy.AuthenticationSchemes = availableSchemes;
+					policy.Requirements.Add(new ScopeAccessRequirement());
+				});
+
 				// A policy that grants any authenticated user access
 				options.AddPolicy("Any", policy =>
 				{
@@ -271,6 +287,7 @@ namespace Jupiter
 			});
 			services.AddSingleton<IAuthorizationHandler, NamespaceAuthorizationHandler>();
 			services.AddSingleton<IAuthorizationHandler, GlobalAuthorizationHandler>();
+			services.AddSingleton<IAuthorizationHandler, ScopeAuthorizationHandler>();
 
 			string otelServiceName = Configuration["OTEL_SERVICE_NAME"] ?? "unreal-cloud-ddc";
 			string? otelServiceVersion = Configuration["OTEL_SERVICE_VERSION"];
@@ -332,6 +349,14 @@ namespace Jupiter
 								activity.AddTag("ue-request", ueRequestValuesOld.First());
 							}
 						}
+
+						if (request.Headers.TryGetValue("ue-IsBuildMachine", out StringValues ueIsBuildMachine))
+						{
+							if (ueIsBuildMachine.Count != 0)
+							{
+								activity.AddTag("ue-IsBuildMachine", ueIsBuildMachine.First());
+							}
+						}
 					};
 				});
 				builder.SetSampler(new AlwaysOnSampler());
@@ -363,6 +388,19 @@ namespace Jupiter
 				opt.IncludeFormattedMessage = true;
 			});
 
+			services.Configure<ForwardedHeadersOptions>(options =>
+			{
+				// include enough ips to allow for multiple proxies in front
+				options.ForwardLimit = 3;
+
+				// we do not know the address of load balancers in front of us but want to accept the forwarding headers from them so we reset these lists
+				// we generally assume that traffic happens over https and that the network we are on is very limited in scope (only ingress via load balancers)
+				// TODO: If we wanted to we could introduce a setting to specify the ip range of the load balancers here, but would be kind of annoying to have to specify
+				// , but it could be useful if this is run in less secure networks
+				options.KnownNetworks.Clear();
+				options.KnownProxies.Clear();
+			});
+
 			services.AddSingleton<Tracer>(CreateTracer);
 
 			services.AddSingleton<Meter>(CreateMeter);
@@ -377,7 +415,7 @@ namespace Jupiter
 				string? assemblyName = Assembly.GetEntryAssembly()?.GetName().Name;
 				settings.SwaggerDoc("v1", info: new OpenApiInfo
 				{
-					Title = $"{assemblyName} API",
+					Title = "Unreal Cloud DDC",
 					Contact = new OpenApiContact
 					{
 						Name = "Joakim Lindqvist",
@@ -487,6 +525,8 @@ namespace Jupiter
 			}
 
 			app.UseRouting();
+
+			app.UseCors();
 
 			app.UseAuthentication();
 			app.UseAuthorization();
@@ -693,6 +733,71 @@ namespace Jupiter
 		}
 	}
 
+	/// <summary>
+	/// The definition of how a specific oidc client works, should be the same as ProviderInfo in EpicGames.Okta. This will be read by EpicGames.Okta so its definition is authoritative. 
+	/// </summary>
+	public class ProviderInfo
+	{
+		/// <summary>
+		/// The server uri to the IdP
+		/// </summary>
+		[Required] public Uri ServerUri { get; set; } = null!;
+
+		/// <summary>
+		/// The client id as set by the IdP
+		/// </summary>
+
+		[Required] public string ClientId { get; set; } = null!;
+
+		/// <summary>
+		/// The display name to use for this provider, usually the same as the provider id
+		/// </summary>
+
+		[Required] public string DisplayName { get; set; } = null!;
+
+		/// <summary>
+		/// The redirect uri - deprecated - use PossibleRedirectUri instead as supporting multiple ports is very useful when running on localhost were ports maybe taken
+		/// </summary>
+		public Uri? RedirectUri { get; set; } = null;
+		
+		/// <summary>
+		/// List of redirect uris that can be used (are allow listed in the IdP). In priority order.
+		/// </summary>
+		[System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2227:Collection properties should be read only", Justification = "Used by the configuration system")]
+		public List<Uri>? PossibleRedirectUri { get; set; } = null!;
+
+		/// <summary>
+		/// Enable to load claims from the user profile after the token has been read. Converted it from a thin token to a think token.
+		/// </summary>
+		[Required] public bool LoadClaimsFromUserProfile { get; set; } = false;
+
+		/// <summary>
+		/// The scopes to request
+		/// </summary>
+		public string Scopes { get; set; } = "openid profile offline_access email";
+
+		/// <summary>
+		/// A string added to the local error page when failing to login, usually a good place to tell users who and how to get help.
+		/// </summary>
+		public string? GenericErrorInformation { get; set; }
+
+		/// <summary>
+		/// Can be disabled to not use the discovery documents that are part of the oidc standard to find endpoints.
+		/// </summary>
+		public bool UseDiscoveryDocument { get; set; } = true;
+
+		// We should absolutely not include client secrets here as this information is public on internet, thus you want public clients used
+		//public string? ClientSecret { get; set; } = null;
+	}
+
+	public class ClientOidcConfiguration
+	{
+		public string? DefaultProvider { get; set; } = null;
+
+		[System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2227:Collection properties should be read only", Justification = "Used by the configuration system")]
+		public Dictionary<string, ProviderInfo> Providers { get; set; } = new Dictionary<string, ProviderInfo>();
+	}
+
 	public class AuthSettings : IValidatableObject
 	{
 		/// <summary>
@@ -720,6 +825,27 @@ namespace Jupiter
 		/// Remaps name claim from http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name to http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier which is required for Okta
 		/// </summary>
 		public bool RemapNameClaim { get; set; } = true;
+
+		/// <summary>
+		/// Setup policies for how access control is managed
+		/// </summary>
+		[System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2227:Collection properties should be read only", Justification = "Used by the configuration system")]
+		public List<AclPolicy> Policies { get; set; } = new List<AclPolicy>();
+
+		/// <summary>
+		/// Set to true to also consider the legacy configuration in the acl fields of this object as well as within the namespace policy for endpoints that support the acl policies
+		/// </summary>
+		public bool UseLegacyConfiguration { get; set; } = false;
+
+		/// <summary>
+		/// Configuration read by clients on how to interactively login locally
+		/// </summary>
+		public ClientOidcConfiguration? ClientOidcConfiguration { get; set; } = null;
+
+		/// <summary>
+		/// The encryption key used to encrypt the configuration - usually not modified as you then need to also distribute this key. This needs to be exactly 16 bytes
+		/// </summary>
+		public string ClientOidcEncryptionKey { get; set; } = "892a27ef5cbf4894af2e6bd53a54aa48";
 
 		public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
 		{

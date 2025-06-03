@@ -125,6 +125,10 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Debug")
 	bool bSynchronousLoad = false;
 
+	/** Skip CPU readback during initialization of the texture data. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings)
+	bool bSkipReadbackToCPU = false;
+
 protected:
 	/** Texture specific parameters */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
@@ -142,9 +146,9 @@ protected:
 struct FPCGTextureSamplerContext : public FPCGContext, public IPCGAsyncLoadingContext
 {
 public:
-	bool bTextureReadbackDone = false;
-
 	TObjectPtr<UPCGTextureData> TextureData;
+
+	bool bTransformInitialized = false;
 
 	FTransform Transform;
 
@@ -155,7 +159,7 @@ protected:
 class FPCGTextureSamplerElement : public IPCGElement
 {
 public:
-	virtual void GetDependenciesCrc(const FPCGDataCollection& InInput, const UPCGSettings* InSettings, UPCGComponent* InComponent, FPCGCrc& OutCrc) const override;
+	virtual void GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const override;
 	// Loading needs to be done on the main thread and accessing objects outside of PCG might not be thread safe, so taking the safe approach
 	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override { return true; }
 

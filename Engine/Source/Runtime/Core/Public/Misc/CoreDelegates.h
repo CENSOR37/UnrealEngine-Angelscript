@@ -2,15 +2,13 @@
 
 #pragma once
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Async/TaskGraphInterfaces.h"
-#endif
 #include "Async/TaskGraphFwd.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "Containers/UnrealString.h"
+#include "Experimental/UnifiedError/UnifiedError.h"
 #include "CoreTypes.h"
 #include "Delegates/Delegate.h"
 #include "GenericPlatform/GenericPlatformFile.h"
@@ -23,6 +21,7 @@
 #include "Misc/AES.h"
 #include "Misc/Build.h"
 #include "Misc/Optional.h"
+#include "IO/IoStatus.h"
 #include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
 
@@ -82,6 +81,21 @@ struct FMultiprocessDetachedContext
 	int32 Id;
 	bool bAbnormalDetach;
 };
+
+struct FMountPaksExArgs
+{
+	struct FMountResult
+	{
+		// Any pak file that was mounted, may be null on success if an encryption key is pending
+		IPakFile* PakFile = nullptr;
+	};
+
+	const TCHAR* PakFilePath = nullptr;
+	int32 Order = INDEX_NONE;
+	FPakMountOptions MountOptions;
+	// TODO: @Daniel.Lamb - this should use FError
+	TValueOrError<FMountResult, UE::UnifiedError::FError> Result = MakeValue();
+};
 }
 
 class FCoreDelegates
@@ -125,8 +139,15 @@ public:
 	// Callback to prompt the pak system to mount a pak file
 	static CORE_API TDelegate<IPakFile*(const FString&, int32)> MountPak;
 
+	// Callback to prompt the pak system to mount multiple pak files
+	// Returns true if any paks were mounted.
+	static CORE_API TDelegate<bool(TArrayView<UE::FMountPaksExArgs>)> MountPaksEx;
+
 	// Callback to prompt the pak system to unmount a pak file.
 	static CORE_API TDelegate<bool(const FString&)> OnUnmountPak;
+
+	// Used by asset manager to translate from a pakchunk name to the chunkId it should have.
+	static CORE_API TDelegate<int32(const FString& /*InPakchunkName*/)> PakChunkIdOverrideDelegate;
 
 	// Callback to optimize memeory for currently mounted paks
 	static CORE_API TDelegate<void()> OnOptimizeMemoryUsageForMountedPaks;
@@ -284,6 +305,7 @@ public:
 	static CORE_API TTSMulticastDelegate<void(const TCHAR* IniFilename, int32& ResponderCount)>& TSCountPreLoadConfigFileRespondersDelegate();
 	static CORE_API TTSMulticastDelegate<void(const TCHAR* IniFilename, FString& LoadedContents)>& TSPreLoadConfigFileDelegate();
 	static CORE_API TTSMulticastDelegate<void(const TCHAR* IniFilename, const FString& ContentsToSave, int32& SavedCount)>& TSPreSaveConfigFileDelegate();
+	static CORE_API TTSMulticastDelegate<void(const TCHAR* IniFilename, bool& bOutDeleted)>& TSPreDeleteConfigFileDelegate();
 	static CORE_API TTSMulticastDelegate<void(const FConfigFile*)>& TSOnFConfigCreated();
 	static CORE_API TTSMulticastDelegate<void(const FConfigFile*)>& TSOnFConfigDeleted();
 	static CORE_API TTSMulticastDelegate<void(const TCHAR* IniFilename, const TCHAR* SectionName, const TCHAR* Key)>& TSOnConfigValueRead();
@@ -354,6 +376,9 @@ public:
 	// For instance, when the headphones are plugged in or removed
 	static CORE_API TMulticastDelegate<void(bool)> AudioRouteChangedDelegate;
 
+	// [iOS only] Called when the audio session is interrupted
+	static CORE_API TMulticastDelegate<void(bool)> AudioInterruptionDelegate;
+	
 	// Generally, events triggering UserMusicInterruptDelegate or AudioMuteDelegate happen only
 	// when a change occurs. When a system comes online needing the current audio state but the
 	// event has already been broadcast, calling ApplicationRequestAudioState will force the
@@ -559,8 +584,10 @@ public:
 	/** Called when the verbosity of a log category is changed */
 	static CORE_API TMulticastDelegate<void(const FLogCategoryName& CategoryName, ELogVerbosity::Type OldVerbosity, ELogVerbosity::Type NewVerbosity)> OnLogVerbosityChanged;
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UE_DEPRECATED(5.1, "Use FPackageStore::Mount() instead")
 	static CORE_API TDelegate<TSharedPtr<class IPackageStore>()> CreatePackageStore;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// Called immediately before the parent process will start responding to signals to fork
 	static CORE_API FSimpleMulticastDelegate OnParentBeginFork;

@@ -285,7 +285,15 @@ namespace JobDriver.Execution
 			span.SetAttribute("horde.job.executor", JobOptions.Executor);
 			span.SetAttribute("horde.lease.id", LeaseId.ToString());
 			JobOptions.DecorateSpan(span);
-			
+
+			string? cleanupVar = Environment.GetEnvironmentVariable("UE_HORDE_JOB_BATCH_CLEANUP");
+			if (cleanupVar != null && Int32.TryParse(cleanupVar, out int v) && v != 0)
+			{
+				logger.LogInformation("Cleaning up failed job batch.");
+				await FinalizeAsync(logger, CancellationToken.None);
+				return;
+			}
+
 			JobRpc.JobRpcClient jobRpc = await HordeClient.CreateGrpcClientAsync<JobRpc.JobRpcClient>(cancellationToken);
 
 			// Create a storage client for this session
@@ -459,14 +467,11 @@ namespace JobDriver.Execution
 			{
 				if (cancellationToken.IsCancellationRequested && IsCancellationException(ex))
 				{
-					if (!HordeClient.HasValidAccessToken())
-					{
-						logger.LogError(ex, "Exception while executing batch: {Ex}", ex);
-					}
-					else
-					{
-						logger.LogError("Lease was aborted");
-					}
+					logger.LogError("Lease was aborted");
+				}
+				else
+				{
+					logger.LogError(ex, "Exception while executing batch: {Ex}", ex);
 				}
 			}
 
@@ -514,7 +519,7 @@ namespace JobDriver.Execution
 
 				if (stepCancellationToken.IsCancellationRequested && IsCancellationException(ex))
 				{
-					stepLogger.LogError("The step was intentionally cancelled");
+					stepLogger.LogError(KnownLogEvents.Horde_BuildHealth_Ignore, "The step was intentionally cancelled");
 					return (JobStepOutcome.Failure, JobStepState.Aborted);
 				}
 
@@ -1843,6 +1848,7 @@ namespace JobDriver.Execution
 			{
 			}
 
+			newEnvVars["UE_HORDE_LEASEID"] = LeaseId.ToString();
 			newEnvVars["UE_HORDE_JOBID"] = JobId.ToString();
 			newEnvVars["UE_HORDE_BATCHID"] = BatchId.ToString();
 			newEnvVars["UE_HORDE_STEPID"] = step.StepId.ToString();
@@ -2286,7 +2292,11 @@ namespace JobDriver.Execution
 			JobId jobId = JobId.Parse(executeTask.JobId);
 			JobStepBatchId batchId = JobStepBatchId.Parse(executeTask.BatchId);
 
-			JobExecutorOptions options = new JobExecutorOptions(hordeClient, workingDir, driverSettings.ProcessesToTerminate, jobId, batchId, leaseId, executeTask.JobOptions);
+			if (driverSettings.UseWine)
+			{
+				executeTask.JobOptions.UseWine = true;
+			}
+			JobExecutorOptions options = new (hordeClient, workingDir, driverSettings.ProcessesToTerminate, jobId, batchId, leaseId, executeTask.JobOptions);
 
 			using JobExecutor executor = await executorFactory.CreateExecutorAsync(executeTask.Workspace, executeTask.AutoSdkWorkspace, options, cancellationToken);
 			await executor.ExecuteAsync(logger, cancellationToken);

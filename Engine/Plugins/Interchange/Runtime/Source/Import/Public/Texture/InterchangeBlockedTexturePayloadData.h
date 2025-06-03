@@ -8,6 +8,8 @@
 #include "Engine/Texture.h"
 #include "Memory/SharedBuffer.h"
 
+#define UE_API INTERCHANGEIMPORT_API
+
 namespace UE
 {
 	namespace Interchange
@@ -22,23 +24,25 @@ namespace UE
 			TextureCompressionSettings CompressionSettings = TC_Default;
 			bool bSRGB = true;
 			TOptional<TextureMipGenSettings> MipGenSettings;
+			TOptional<FTextureCreatorApplicationMetadata> TextureCreatorApplicationMetadata;
+
+			UE_API int64 ComputeBufferSize() const;
+			UE_API bool IsValid() const;
 
 
-			int64 ComputeBufferSize() const;
-			bool IsValid() const;
-
-
-			bool InitDataSharedAmongBlocks(const FImportImage& Image);
+			UE_API bool InitDataSharedAmongBlocks(const FImportImage& Image);
 
 			/**
 			 * Everything except the RawData and BlocksData must be initialized before calling this function
 			 */
-			bool InitBlockFromImage(int32 BlockX, int32 BlockY, const FImportImage& Image);
+			UE_API bool InitBlockFromImage(int32 BlockX, int32 BlockY, const FImportImage& Image);
 
 			/**
 			 * Everything except the RawData must be initialized before calling this function
 			 */
-			bool MigrateDataFromImagesToRawData(TArray<FImportImage>& Images);
+			UE_API bool MigrateDataFromImagesToRawData(TArray<FImportImage>& Images);
 		};
 	}
 }
+
+#undef UE_API

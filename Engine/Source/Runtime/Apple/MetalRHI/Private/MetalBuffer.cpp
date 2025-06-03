@@ -41,10 +41,11 @@ static FAutoConsoleVariableRef CVarMetalMaxBucketSize(
 	GMetalMaxBucketSize,
 	TEXT("Set the Max Bucket Size for the Pooled Buffer. (Default: 33547255)"));
 
-
 #if METAL_DEBUG_OPTIONS
 extern int32 GMetalBufferScribble;
 #endif
+
+extern int32 GMetalResourcePurgeOnDelete;
 
 FMetalBuffer::~FMetalBuffer()
 {
@@ -57,6 +58,11 @@ FMetalBuffer::FMetalBuffer(MTL::Buffer* Handle, FreePolicy InFreePolicy)
 , SubRange(0, Handle->length())
 , OnFreePolicy(InFreePolicy)
 {
+	if(OnFreePolicy == FreePolicy::Owner)
+	{
+		INC_MEMORY_STAT_BY(STAT_MetalDeviceBufferMemory, GetLength());
+		MetalLLM::LogAllocBufferNative(Buffer);
+	}
 }
 
 FMetalBuffer::FMetalBuffer(MTL::Buffer* Handle, NS::Range Range, IMetalBufferAllocator* InAllocator)
@@ -79,13 +85,13 @@ void FMetalBuffer::Release()
 	}
 	else if(OnFreePolicy == FreePolicy::Owner)
 	{
-		LLM_PLATFORM_SCOPE_METAL(ELLMTagMetal::Buffers);
+		MetalLLM::LogFreeBufferNative(Buffer);
 		
-		LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Platform, this, ELLMAllocType::System));
-		
-		DEC_MEMORY_STAT_BY(STAT_MetalBufferMemory, GetLength());
-		DEC_DWORD_STAT(STAT_MetalBufferCount);
-		
+		DEC_MEMORY_STAT_BY(STAT_MetalDeviceBufferMemory, GetLength());
+		if (GMetalResourcePurgeOnDelete)
+		{
+			Buffer->setPurgeableState(MTL::PurgeableStateEmpty);
+		}
 		Buffer->release();
 	}
 }
@@ -151,6 +157,12 @@ FMetalSubBufferHeap::~FMetalSubBufferHeap()
 	
 	if(ParentBuffer)
 	{
+		MetalLLM::LogFreeBufferNative(ParentBuffer);
+		
+		if (GMetalResourcePurgeOnDelete)
+		{
+			ParentBuffer->setPurgeableState(MTL::PurgeableStateEmpty);
+		}
 		ParentBuffer->release();
 		ParentBuffer = nullptr;
 	}
@@ -174,7 +186,6 @@ void FMetalSubBufferHeap::SetOwner(NS::Range const& Range, FMetalRHIBuffer* Owne
 
 void FMetalSubBufferHeap::FreeRange(NS::Range const& Range)
 {
-	FPlatformAtomics::InterlockedDecrement(&OutstandingAllocs);
 	{
 		FScopeLock Lock(&PoolMutex);
 		for (uint32 i = 0; i < AllocRanges.Num(); i++)
@@ -257,12 +268,17 @@ void FMetalSubBufferHeap::FreeRange(NS::Range const& Range)
 #endif
 		}
 	}
+	FPlatformAtomics::InterlockedDecrement(&OutstandingAllocs);
 }
 
 void FMetalSubBufferHeap::ReleaseBuffer(FMetalBuffer* Buffer)
 {
 	if(ParentHeap)
 	{
+		if (GMetalResourcePurgeOnDelete)
+		{
+			Buffer->GetMTLBuffer()->setPurgeableState(MTL::PurgeableStateEmpty);
+		}
 		Buffer->GetMTLBuffer()->release();
 	}
 	FreeRange(Buffer->GetRange());
@@ -405,9 +421,6 @@ FMetalBufferPtr FMetalSubBufferHeap::NewBuffer(NS::UInteger length)
 		MTL::ResourceOptions Opt = MTL::ResourceOptions(Storage | Cache);
 		
 		Result = FMetalBufferPtr(new FMetalBuffer(ParentHeap->newBuffer(Size, Opt), NS::Range(0, Size), this));
-#if STATS || ENABLE_LOW_LEVEL_MEM_TRACKER
-		MetalLLM::LogAllocBufferNative(Result->GetMTLBuffer());
-#endif
 		DEC_MEMORY_STAT_BY(STAT_MetalBufferUnusedMemory, Result->GetLength());
 		DEC_MEMORY_STAT_BY(STAT_MetalHeapBufferUnusedMemory, Result->GetLength());
 		INC_MEMORY_STAT_BY(STAT_MetalHeapBufferMemory, Result->GetLength());
@@ -514,6 +527,12 @@ FMetalSubBufferLinear::~FMetalSubBufferLinear()
 	
 	if(ParentBuffer)
 	{
+		MetalLLM::LogFreeBufferNative(ParentBuffer);
+		
+		if (GMetalResourcePurgeOnDelete)
+		{
+			ParentBuffer->setPurgeableState(MTL::PurgeableStateEmpty);
+		}
 		ParentBuffer->release();
 		ParentBuffer = nullptr;
 	}
@@ -701,6 +720,12 @@ FMetalSubBufferMagazine::~FMetalSubBufferMagazine()
 		
 		if(ParentBuffer)
 		{
+			MetalLLM::LogFreeBufferNative(ParentBuffer);
+			
+			if (GMetalResourcePurgeOnDelete)
+			{
+				ParentBuffer->setPurgeableState(MTL::PurgeableStateEmpty);
+			}
 			ParentBuffer->release();
 			ParentBuffer = nullptr;
 		}
@@ -739,6 +764,10 @@ void FMetalSubBufferMagazine::ReleaseBuffer(FMetalBuffer* Buffer)
 {
 	if(ParentHeap)
 	{
+		if (GMetalResourcePurgeOnDelete)
+		{
+			Buffer->GetMTLBuffer()->setPurgeableState(MTL::PurgeableStateEmpty);
+		}
 		Buffer->GetMTLBuffer()->release();
 	}
 	FreeRange(Buffer->GetRange());
@@ -862,9 +891,6 @@ FMetalBufferPtr FMetalSubBufferMagazine::NewBuffer()
 		MTL::ResourceOptions Opt = MTL::ResourceOptions(Storage | Cache);
 		
 		Result = FMetalBufferPtr(new FMetalBuffer(ParentHeap->newBuffer(Size, Opt), NS::Range(0, Size), this));
-#if STATS || ENABLE_LOW_LEVEL_MEM_TRACKER
-		MetalLLM::LogAllocBuffer(Result);
-#endif
 		DEC_MEMORY_STAT_BY(STAT_MetalBufferUnusedMemory, Result->GetLength());
 		DEC_MEMORY_STAT_BY(STAT_MetalMagazineBufferUnusedMemory, Result->GetLength());
 		INC_MEMORY_STAT_BY(STAT_MetalMagazineBufferMemory, Result->GetLength());
@@ -911,6 +937,7 @@ FMetalRingBufferRef::FMetalRingBufferRef(FMetalDevice& InDevice, FMetalBufferPtr
 , Buffer(Buf)
 , LastRead(Buffer->GetLength())
 {
+	MTL_SCOPED_AUTORELEASE_POOL;
     Buffer->GetMTLBuffer()->setLabel(NS::String::string("Ring Buffer", NS::UTF8StringEncoding));
 }
 
@@ -1213,6 +1240,12 @@ void FMetalBufferPoolPolicyData::FreeResource(MTL::Buffer* Resource)
 	DEC_MEMORY_STAT_BY(STAT_MetalPooledBufferUnusedMemory, Resource->length());
 	
 	CreationArgumentMap.Remove(Resource);
+	
+	MetalLLM::LogFreeBufferNative(Resource);
+	if (GMetalResourcePurgeOnDelete)
+	{
+		Resource->setPurgeableState(MTL::PurgeableStateEmpty);
+	}
 	Resource->release();
 }
 
@@ -1261,7 +1294,7 @@ MTLTexturePtr FMetalTexturePool::CreateTexture(FMetalDevice& Device, MTL::Textur
 		METAL_GPUPROFILE(FScopedMetalCPUStats CPUStat(FString::Printf(TEXT("AllocTexture: %s"), TEXT("")/**FString([Desc.GetPtr() description])*/)));
         Texture = NS::TransferPtr(Device.GetDevice()->newTexture(Desc));
 #if STATS || ENABLE_LOW_LEVEL_MEM_TRACKER
-		MetalLLM::LogAllocTexture(Device, Desc, Texture.get());
+		MetalLLM::LogAllocTexture(Texture.get());
 #endif
 	}
 	return Texture;
@@ -1288,33 +1321,42 @@ void FMetalTexturePool::ReleaseTexture(MTLTexturePtr Texture)
     }
 	
 	FScopeLock Lock(&PoolMutex);
-	Pool.Add(Descriptor, Texture);
+	
+	if(Pool.Find(Descriptor))
+	{
+		MetalLLM::LogFreeTexture(Texture.get());
+		if (GMetalResourcePurgeOnDelete)
+		{
+			Texture->setPurgeableState(MTL::PurgeableStateEmpty);
+		}
+	}
+	else
+	{
+		Pool.Add(Descriptor, Texture);
+	}
 }
 	
 void FMetalTexturePool::Drain(bool const bForce)
 {
-	FScopeLock Lock(&PoolMutex);
-	if (bForce)
+	for (auto It = Pool.CreateIterator(); It; ++It)
 	{
-		Pool.Empty();
-	}
-	else
-	{
-		for (auto It = Pool.CreateIterator(); It; ++It)
+		if (bForce || (GFrameNumberRenderThread - It->Key.freedFrame) >= CullAfterNumFrames)
 		{
-			if ((GFrameNumberRenderThread - It->Key.freedFrame) >= CullAfterNumFrames)
+			MetalLLM::LogFreeTexture(It->Value.get());
+			if (GMetalResourcePurgeOnDelete)
 			{
-				It.RemoveCurrent();
+				It->Value->setPurgeableState(MTL::PurgeableStateEmpty);
 			}
-            else
-            {
-				if (GMetalResourcePurgeInPool && (GFrameNumberRenderThread - It->Key.freedFrame) >= PurgeAfterNumFrames)
-				{
-					It->Value->setPurgeableState(MTL::PurgeableStateEmpty);
-				}
-            }
-        }
-    }
+			It.RemoveCurrent();
+		}
+		else
+		{
+			if (GMetalResourcePurgeInPool && (GFrameNumberRenderThread - It->Key.freedFrame) >= PurgeAfterNumFrames)
+			{
+				It->Value->setPurgeableState(MTL::PurgeableStateEmpty);
+			}
+		}
+	}
 }
 
 FMetalResourceHeap::FMetalResourceHeap(FMetalDevice& MetalDevice)
@@ -1704,9 +1746,6 @@ TDoubleLinkedList<FMetalResourceHeap::MemoryBlock>::TIterator FMetalResourceHeap
 
 FMetalBufferPtr FMetalResourceHeap::CreateBuffer(uint32 Size, uint32 Alignment, EBufferUsageFlags Flags, MTL::ResourceOptions Options, bool bForceUnique)
 {
-	LLM_SCOPE_METAL(ELLMTagMetal::Buffers);
-	LLM_PLATFORM_SCOPE_METAL(ELLMTagMetal::Buffers);
-	
 	static bool bSupportsHeaps = Device.SupportsFeature(EMetalFeaturesHeaps);
 	if (bSupportsHeaps)
 	{
@@ -1895,11 +1934,6 @@ FMetalBufferPtr FMetalResourceHeap::CreateBuffer(uint32 Size, uint32 Alignment, 
 	{
 		METAL_GPUPROFILE(FScopedMetalCPUStats CPUStat(FString::Printf(TEXT("AllocBuffer: %llu, %llu"), BlockSize, Options)));
         Buffer = FMetalBufferPtr(new FMetalBuffer(Device.GetDevice()->newBuffer(BlockSize, Options), FMetalBuffer::FreePolicy::Owner));
-        
-#if STATS || ENABLE_LOW_LEVEL_MEM_TRACKER
-		MetalLLM::LogAllocBuffer(Buffer);
-#endif
-		INC_MEMORY_STAT_BY(STAT_MetalDeviceBufferMemory, Buffer->GetLength());
 	}
 	
     METAL_DEBUG_OPTION(Device.ValidateIsInactiveBuffer(Buffer->GetMTLBuffer(), Buffer->GetRange()));
@@ -1919,7 +1953,10 @@ void FMetalResourceHeap::ReleaseBuffer(FMetalBuffer* Buffer)
 	{
 		FreeBlock(*It);
 		AllocationHandlesLUT.Remove(MTLBuffer);
-		
+		if (GMetalResourcePurgeOnDelete)
+		{
+			MTLBuffer->setPurgeableState(MTL::PurgeableStateEmpty);
+		}
 		MTLBuffer->release();
 	}
 	else
@@ -2008,13 +2045,12 @@ MTLTexturePtr FMetalResourceHeap::CreateTexture(MTL::TextureDescriptor* Desc, FM
 		METAL_GPUPROFILE(FScopedMetalCPUStats CPUStat(FString::Printf(TEXT("AllocTexture: %s"), TEXT("")/**FString([Desc.GetPtr() description])*/)));
 		MTLTexturePtr Texture = NS::TransferPtr(Heap->newTexture(Desc));
 #if STATS || ENABLE_LOW_LEVEL_MEM_TRACKER
-		MetalLLM::LogAllocTexture(Device, Desc, Texture.get());
+		MetalLLM::LogAllocTexture(Texture.get());
 #endif
 		return Texture;
 	}
 	else if (Desc->usage() & MTL::TextureUsageRenderTarget)
 	{
-		LLM_PLATFORM_SCOPE_METAL(ELLMTagMetal::RenderTargets);
 		return TargetPool.CreateTexture(Device, Desc);
 	}
 	else
@@ -2061,7 +2097,9 @@ void FMetalResourceHeap::Compact(bool const bForce)
 					if (Data->NumCurrentAllocations() == 0 || bForce)
 					{
 						It.RemoveCurrent();
-						delete Data;
+						FMetalDynamicRHI::Get().DeferredDelete([Data](){
+							delete Data;
+						});
 					}
 				}
 			}
@@ -2077,7 +2115,9 @@ void FMetalResourceHeap::Compact(bool const bForce)
 					if (Data->NumCurrentAllocations() == 0 || bForce)
 					{
 						It.RemoveCurrent();
-						delete Data;
+						FMetalDynamicRHI::Get().DeferredDelete([Data](){
+							delete Data;
+						});
 					}
 				}
 			}

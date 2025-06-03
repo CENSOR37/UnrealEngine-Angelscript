@@ -4,6 +4,7 @@
 
 #include "CoreTypes.h"
 #include "Misc/AssertionMacros.h"
+#include "Math/MathFwd.h" // IWYU pragma: export
 #include "Math/UnrealMathUtility.h"
 #include "Containers/UnrealString.h"
 #include "Math/Vector.h"
@@ -55,7 +56,7 @@ public:
 	 *       in the same way, but this would break backwards compatibility.  It
 	 *       might be possible if the questionable IsValid field ever gets removed.
 	 */
-	constexpr TBox()
+	[[nodiscard]] constexpr TBox()
 #if ENABLE_UNINITIALIZED_BOX_DIAGNOSTIC
 		: Min(std::numeric_limits<T>::quiet_NaN(), TVectorConstInit{})
 		, Max(std::numeric_limits<T>::quiet_NaN(), TVectorConstInit{})
@@ -69,19 +70,19 @@ public:
 	}
 
 	/** Creates a new box without initialization. */
-	explicit constexpr TBox(ENoInit)
+	[[nodiscard]] explicit constexpr TBox(ENoInit)
 	{
 	}
 
 	/** Creates and initializes a new box with zero extent and marks it as invalid. */
-	explicit constexpr TBox(EForceInit)
+	[[nodiscard]] explicit constexpr TBox(EForceInit)
 		: Min(0, TVectorConstInit{})
 		, Max(0, TVectorConstInit{})
 		, IsValid(0)
 	{
 	}
 
-	constexpr TBox(EForceInit, TBoxConstInit)
+	[[nodiscard]] constexpr TBox(EForceInit, TBoxConstInit)
 		: Min(0, TVectorConstInit{}), Max(0, TVectorConstInit{}), IsValid(0)
 	{
 	}
@@ -105,7 +106,7 @@ public:
 	FORCEINLINE void DiagnosticCheck() const {}
 #endif
 
-	bool ContainsNaN() const
+	[[nodiscard]] bool ContainsNaN() const
 	{
 		return Min.ContainsNaN() || Max.ContainsNaN();
 	}
@@ -164,6 +165,13 @@ public:
 	{
 	}
 
+	/**
+	 * Creates and initializes a box that tightly encloses the given sphere.
+	 *
+	 * @param Sphere The sphere being enclosed.
+	 */
+	explicit TBox(const TSphere<T>& Sphere) : TBox<T>(Sphere.Center - TVector<T>(Sphere.W), Sphere.Center + TVector<T>(Sphere.W)) {};
+
 public:
 
 	/**
@@ -173,7 +181,7 @@ public:
 	 *
 	 * @return true if the boxes are equal, false otherwise.
 	 */
-	FORCEINLINE bool operator==( const TBox<T>& Other ) const
+	[[nodiscard]] FORCEINLINE bool operator==( const TBox<T>& Other ) const
 	{
 		return (!IsValid && !Other.IsValid) || ((IsValid && Other.IsValid) && (Min == Other.Min) && (Max == Other.Max));
 	}
@@ -183,7 +191,7 @@ public:
 	 * 
 	 * @return false if the boxes are equal, true otherwise.
 	 */
-	FORCEINLINE bool operator!=( const TBox<T>& Other) const
+	[[nodiscard]] FORCEINLINE bool operator!=( const TBox<T>& Other) const
 	{
 		return !(*this == Other);
 	}
@@ -197,7 +205,7 @@ public:
 	 * @param Tolerance Error tolerance.
 	 * @return true if the boxes are equal within tolerance limits, false otherwise.
 	 */
-	bool Equals(const TBox<T>& Other, T Tolerance=UE_KINDA_SMALL_NUMBER) const
+	[[nodiscard]] bool Equals(const TBox<T>& Other, T Tolerance=UE_KINDA_SMALL_NUMBER) const
 	{
 		return (!IsValid && !Other.IsValid) || ((IsValid && Other.IsValid) && Min.Equals(Other.Min, Tolerance) && Max.Equals(Other.Max, Tolerance));
 	}
@@ -216,7 +224,7 @@ public:
 	 * @param Other The other point to add to this.
 	 * @return A new bounding volume.
 	 */
-	FORCEINLINE TBox<T> operator+( const TVector<T>& Other ) const
+	[[nodiscard]] FORCEINLINE TBox<T> operator+( const TVector<T>& Other ) const
 	{
 		return TBox<T>(*this) += Other;
 	}
@@ -235,7 +243,7 @@ public:
 	 * @param Other The other volume to add to this.
 	 * @return A new bounding volume.
 	 */
-	FORCEINLINE TBox<T> operator+( const TBox<T>& Other ) const
+	[[nodiscard]] FORCEINLINE TBox<T> operator+( const TBox<T>& Other ) const
 	{
 		return TBox<T>(*this) += Other;
 	}
@@ -246,7 +254,24 @@ public:
 	 * @param Index the index into points of the bounding volume.
 	 * @return a reference to a point of the bounding volume.
 	 */
-    FORCEINLINE TVector<T>& operator[]( int32 Index )
+    [[nodiscard]] FORCEINLINE TVector<T>& operator[]( int32 Index )
+	{
+		check((Index >= 0) && (Index < 2));
+
+		if (Index == 0)
+		{
+			return Min;
+		}
+
+		return Max;
+	}
+
+	/* Gets reference to the min or max of this bounding volume.
+	 *
+	 * @param Index the index into points of the bounding volume.
+	 * @return a const reference to a point of the bounding volume.
+	 */
+    [[nodiscard]] FORCEINLINE const TVector<T>& operator[]( int32 Index ) const
 	{
 		check((Index >= 0) && (Index < 2));
 
@@ -266,7 +291,7 @@ public:
 	 * @param Point The point.
 	 * @return The distance.
 	 */
-	FORCEINLINE T ComputeSquaredDistanceToPoint( const TVector<T>& Point ) const
+	[[nodiscard]] FORCEINLINE T ComputeSquaredDistanceToPoint( const TVector<T>& Point ) const
 	{
 		return ComputeSquaredDistanceFromBoxToPoint(Min, Max, Point);
 	}
@@ -274,7 +299,7 @@ public:
 	/**
 	 * Calculates squared distance between two boxes.
 	 */
-	FORCEINLINE T ComputeSquaredDistanceToBox(const TBox<T>& Box) const
+	[[nodiscard]] FORCEINLINE T ComputeSquaredDistanceToBox(const TBox<T>& Box) const
 	{
 		TVector<T> AxisDistances = (GetCenter() - Box.GetCenter()).GetAbs() - (GetExtent() + Box.GetExtent());
 		AxisDistances = TVector<T>::Max(AxisDistances, TVector<T>(0.0f, 0.0f, 0.0f));
@@ -598,6 +623,13 @@ public:
 	FString ToString() const;
 
 	/**
+	 * Get a textual representation of this box, without min/max values if invalid.
+	 *
+	 * @return A string describing the box.
+	 */
+	FString ToCompactString() const;
+
+	/**
 	 * Get the vertices that make up this box.
 	 * 
 	 * 
@@ -658,7 +690,22 @@ public:
 		return true;
 	}
 
-	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar);
+	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
+	{
+		if constexpr (std::is_same_v<T, float>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Box, Box3f, Box3d);
+		}
+		else if constexpr (std::is_same_v<T, double>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Box, Box3d, Box3f);
+		}
+		else
+		{
+			static_assert(sizeof(T) == 0, "Unimplemented");
+			return false;
+		}
+	}
 };
 
 /* TBox<T> inline functions
@@ -810,6 +857,12 @@ FORCEINLINE FString TBox<T>::ToString() const
 	return FString::Printf(TEXT("IsValid=%s, Min=(%s), Max=(%s)"), IsValid ? TEXT("true") : TEXT("false"), *Min.ToString(), *Max.ToString());
 }
 
+template<typename T>
+FORCEINLINE FString TBox<T>::ToCompactString() const
+{
+	return IsValid ? FString::Printf(TEXT("Min=(%s), Max=(%s)"), *Min.ToString(), *Max.ToString()) : TEXT("IsValid=false");
+}
+
 
 template<typename T>
 TBox<T> TBox<T>::TransformBy(const TMatrix<T>& M) const
@@ -936,7 +989,12 @@ TBox<T> TBox<T>::Overlap(const TBox<T>& Other) const
 	return TBox<T>(MinVector, MaxVector);
 }
 
-
+template<typename T>
+uint32 GetTypeHash(const TBox<T>& Box)
+{
+	return !Box.IsValid ? 0 // All invalid boxes are the same
+		: HashCombineFast(GetTypeHash(Box.Min), GetTypeHash(Box.Max));
+}
 } // namespace UE::Math
 
 UE_DECLARE_LWC_TYPE(Box, 3);
@@ -948,18 +1006,6 @@ template<> struct TIsUECoreVariant<FBox3f> { enum { Value = true }; };
 //template<> struct TCanBulkSerialize<FBox3d> { enum { Value = false }; };	// LWC_TODO: This can be done (via versioning) once LWC is fixed to on.
 template<> struct TIsPODType<FBox3d> { enum { Value = true }; };
 template<> struct TIsUECoreVariant<FBox3d> { enum { Value = true }; };
-
-template<>
-inline bool FBox3f::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Box, Box3f, Box3d);
-}
-
-template<>
-inline bool FBox3d::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Box, Box3d, Box3f);
-}
 
 /* FMath inline functions
  *****************************************************************************/

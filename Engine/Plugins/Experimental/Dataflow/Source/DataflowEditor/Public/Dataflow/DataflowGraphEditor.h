@@ -16,12 +16,14 @@
 #include "SGraphNode.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/Layout/SConstraintCanvas.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/SWidget.h"
 
 
 class FDataflowEditorToolkit;
 class FDataflowGraphEditorNodeFactory;
 class FDataflowSNodeFactory;
+class SGraphEditorActionMenu;
 class UDataflow;
 class UDataflowEditor;
 struct FDataflowConnection;
@@ -61,6 +63,8 @@ public:
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnNodeDeletedMulticast, const FGraphPanelSelectionSet&)
 	FOnNodeDeletedMulticast OnNodeDeletedMulticast;
 
+	virtual ~SDataflowGraphEditor();
+
 	// SWidget overrides
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 	virtual FReply OnKeyUp(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
@@ -79,6 +83,12 @@ public:
 	void EvaluateNode();
 
 	/** */
+	void FreezeNodes();
+
+	/** */
+	void UnfreezeNodes();
+
+	/** */
 	void DeleteNode();
 
 	/** */
@@ -86,9 +96,6 @@ public:
 
 	/** */
 	void CreateComment();
-
-	/** */
-	void CreateVertexSelectionNode(const FString& InArray);
 
 	/** */
 	void AlignTop();
@@ -139,6 +146,12 @@ public:
 	void RenameNode();
 	bool CanRenameNode() const;
 
+	/** Add a new variable for this dataflow graph */
+	void AddNewVariable() const;
+
+	/** Add a new SubGraph for this dataflow graph */
+	void AddNewSubGraph() const;
+
 	SGraphEditor* GetGraphEditor() { return (SGraphEditor*)this; }
 
 	/** FGCObject interface */
@@ -147,9 +160,16 @@ public:
 
 	/** FDataflowSNodeInterface */
 	virtual TSharedPtr<UE::Dataflow::FContext> GetDataflowContext() const override;
+	virtual void OnRenderToggleChanged() const override;
+
+	const TSharedPtr<FUICommandList> GetCommands() const { return GraphEditorCommands; }
 
 	/** Return the currently selected editor. Only valid for the duration of the OnSelectedNodesChanged callback where the property editor is updated. */
 	static const TWeakPtr<SDataflowGraphEditor>& GetSelectedGraphEditor() { return SelectedGraphEditor; }
+
+	static const TWeakPtr<SDataflowGraphEditor>& GetLastActionMenuGraphEditor() { return LastActionMenuGraphEditor; }
+
+	bool GetFilterActionMenyByAssetType() const { return bFilterActionMenyByAssetType; }
 
 private:
 	/** Add an additional option pin to all selected Dataflow nodes for those that overrides the AddPin function. */
@@ -162,16 +182,37 @@ private:
 	/** Return whether all currently selected Dataflow nodes can execute the RemovePin function. */
 	bool CanRemoveOptionPin() const;
 
+	void OnStartWatchingPin();
+	bool CanStartWatchingPin() const;
+	void OnStopWatchingPin();
+	bool CanStopWatchingPin() const;
+
 	bool GetPinVisibility(SGraphEditor::EPinVisibility InVisibility) const;
+
+	/** Create a widget to display an overlaid message in the graph editor panel */
+	void InitGraphEditorMessageBar();
+
+	/** Create a widget to display teh progress of the evaluation of the graph */
+	void InitEvaluationProgressBar();
+
+	/** Text for overlay message in graph editor panel */
+	FText GetGraphEditorOverlayText() const;
+
+	/** get the dataflow asset from the edGraph being edited */
+	UDataflow* GetDataflowAsset() const;
 
 	FDataflowEditorCommands::FOnDragDropEventCallback OnDragDropEventCallback;
 	FDataflowEditorCommands::FGraphEvaluationCallback EvaluateGraphCallback;
+
+	FActionMenuContent OnCreateActionMenu(UEdGraph* Graph, const FVector2f& Position, const TArray<UEdGraphPin*>& DraggedPins, bool bAutoExpandActionMenu, SGraphEditor::FActionMenuClosed OnClosed);
+	void OnActionMenuFilterByAssetTypeChanged(ECheckBoxState NewState, const TWeakPtr<SGraphEditorActionMenu> WeakActionMenu);
+	ECheckBoxState IsActionMenuFilterByAssetTypeChecked() const;
 
 	/** The asset that ownes this dataflow graph */
 	TWeakObjectPtr<UObject> AssetOwner;
 
 	/** The dataflow asset associated with this graph */
-	TWeakObjectPtr<UDataflow> DataflowAsset;
+	TWeakObjectPtr<UEdGraph> EdGraphWeakPtr;
 
 	/** Command list associated with this graph editor */
 	TSharedPtr<FUICommandList> GraphEditorCommands;
@@ -185,6 +226,9 @@ private:
 	/** The current graph editor when the selection callback is invoked. */
 	static TWeakPtr<SDataflowGraphEditor> SelectedGraphEditor;
 
+	/** The last graph editor used when a action context  menu was brough up in the graph. */
+	static TWeakPtr<SDataflowGraphEditor> LastActionMenuGraphEditor;
+
 	/** Editor for the content */
 	UDataflowEditor* DataflowEditor = nullptr;
 
@@ -193,5 +237,12 @@ private:
 	bool RightControlKeyDown = false;
 	bool LeftAltKeyDown = false;
 	bool RightAltKeyDown = false;
+
+	bool bFilterActionMenyByAssetType = true;
+
+	FDelegateHandle CVarChangedDelegateHandle;
+	TSharedPtr<SWidget> MessageBar;
+	TSharedPtr<SWidget> EvaluationProgressBar;
+	FText MessageBarText;
 };
 

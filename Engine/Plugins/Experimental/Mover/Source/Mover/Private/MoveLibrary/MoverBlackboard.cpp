@@ -7,6 +7,7 @@
 
 void UMoverBlackboard::Invalidate(FName ObjName)
 {
+	FRWScopeLock Lock(ObjectsMapLock, SLT_Write);
 	ObjectsByName.Remove(ObjName);
 }
 
@@ -16,10 +17,18 @@ void UMoverBlackboard::Invalidate(EInvalidationReason Reason)
 	{
 		default:
 		case EInvalidationReason::FullReset:
+		{
+			FRWScopeLock Lock(ObjectsMapLock, SLT_Write);
 			ObjectsByName.Empty();
-			break;
+		}
+		break;
 
 		// TODO: Support other reasons
 	}
 }
 
+void UMoverBlackboard::BeginDestroy()
+{
+	InvalidateAll();
+	Super::BeginDestroy();
+}

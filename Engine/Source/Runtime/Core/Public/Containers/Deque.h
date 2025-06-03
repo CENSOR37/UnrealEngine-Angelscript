@@ -51,7 +51,7 @@ protected:
 	{
 	}
 
-	FORCEINLINE ElementType& Dereference() const
+	[[nodiscard]] FORCEINLINE ElementType& Dereference() const
 	{
 		return *(Data + WrapAround(Offset, Range));
 	}
@@ -62,7 +62,7 @@ protected:
 		Offset++;
 	}
 
-	FORCEINLINE bool Equals(const TIteratorBase& Other) const
+	[[nodiscard]] FORCEINLINE bool Equals(const TIteratorBase& Other) const
 	{
 		return Data + Offset == Other.Data + Other.Offset;
 	}
@@ -103,21 +103,23 @@ public:
 	using ConstIteratorType = UE::Deque::Private::TIterator<const ElementType, SizeType>;
 	using IteratorType = UE::Deque::Private::TIterator<ElementType, SizeType>;
 
-	TDeque() : Capacity(Storage.GetInitialCapacity())
+	[[nodiscard]] TDeque() : Capacity(Storage.GetInitialCapacity())
 	{
 	}
 
-	TDeque(TDeque&& Other)
+	[[nodiscard]] TDeque(TDeque&& Other)
 	{
 		MoveUnchecked(MoveTemp(Other));
 	}
 
-	TDeque(const TDeque& Other)
+	[[nodiscard]] TDeque(const TDeque& Other)
+		: Capacity(Storage.GetInitialCapacity())
 	{
 		CopyUnchecked(Other);
 	}
 
-	TDeque(std::initializer_list<ElementType> InList)
+	[[nodiscard]] TDeque(std::initializer_list<ElementType> InList)
+		: Capacity(Storage.GetInitialCapacity())
 	{
 		CopyUnchecked(InList);
 	}
@@ -154,53 +156,53 @@ public:
 		return *this;
 	}
 
-	FORCEINLINE const ElementType& operator[](SizeType Index) const
+	[[nodiscard]] FORCEINLINE const ElementType& operator[](SizeType Index) const
 	{
 		CheckValidIndex(Index);
 		return GetData()[UE::Deque::Private::WrapAround(Head + Index, Capacity)];
 	}
 
-	FORCEINLINE ElementType& operator[](SizeType Index)
+	[[nodiscard]] FORCEINLINE ElementType& operator[](SizeType Index)
 	{
 		CheckValidIndex(Index);
 		return GetData()[UE::Deque::Private::WrapAround(Head + Index, Capacity)];
 	}
 
-	FORCEINLINE const ElementType& Last() const
+	[[nodiscard]] FORCEINLINE const ElementType& Last() const
 	{
 		CheckValidIndex(0);
 		return GetData()[UE::Deque::Private::WrapAround(Tail + Capacity - 1, Capacity)];
 	}
 
-	FORCEINLINE ElementType& Last()
+	[[nodiscard]] FORCEINLINE ElementType& Last()
 	{
 		CheckValidIndex(0);
 		return GetData()[UE::Deque::Private::WrapAround(Tail + Capacity - 1, Capacity)];
 	}
 
-	FORCEINLINE const ElementType& First() const
+	[[nodiscard]] FORCEINLINE const ElementType& First() const
 	{
 		CheckValidIndex(0);
 		return GetData()[Head];
 	}
 
-	FORCEINLINE ElementType& First()
+	[[nodiscard]] FORCEINLINE ElementType& First()
 	{
 		CheckValidIndex(0);
 		return GetData()[Head];
 	}
 
-	FORCEINLINE bool IsEmpty() const
+	[[nodiscard]] FORCEINLINE bool IsEmpty() const
 	{
 		return !Count;
 	}
 
-	FORCEINLINE SizeType Max() const
+	[[nodiscard]] FORCEINLINE SizeType Max() const
 	{
 		return Capacity;
 	}
 
-	FORCEINLINE SizeType Num() const
+	[[nodiscard]] FORCEINLINE SizeType Num() const
 	{
 		return Count;
 	}
@@ -211,7 +213,7 @@ public:
 	 *
 	 * @returns Number of bytes allocated by this container.
 	 */
-	FORCEINLINE SIZE_T GetAllocatedSize() const
+	[[nodiscard]] FORCEINLINE SIZE_T GetAllocatedSize() const
 	{
 		return Storage.GetAllocatedSize(Capacity, sizeof(ElementType));
 	}
@@ -301,7 +303,7 @@ public:
 	 * Removes the element at the back of the queue if existent after copying it to the parameter
 	 * out value.
 	 */
-	bool TryPopLast(ElementType& OutValue)
+	[[nodiscard]] bool TryPopLast(ElementType& OutValue)
 	{
 		if (IsEmpty())
 		{
@@ -319,7 +321,7 @@ public:
 	 * Removes the element at the front of the queue if existent after copying it to the parameter
 	 * out value.
 	 */
-	bool TryPopFirst(ElementType& OutValue)
+	[[nodiscard]] bool TryPopFirst(ElementType& OutValue)
 	{
 		if (IsEmpty())
 		{
@@ -361,7 +363,7 @@ public:
 		if (Capacity)
 		{
 			Storage.ResizeAllocation(0, 0, sizeof(ElementType));
-			Capacity = 0;
+			Capacity = Storage.GetInitialCapacity();
 		}
 	}
 
@@ -379,19 +381,19 @@ public:
 	/*
 	 * STL IteratorType model compliance methods.
 	 */
-	FORCEINLINE ConstIteratorType begin() const
+	[[nodiscard]] FORCEINLINE ConstIteratorType begin() const
 	{
 		return GetIterator(Head);
 	}
-	FORCEINLINE IteratorType begin()
+	[[nodiscard]] FORCEINLINE IteratorType begin()
 	{
 		return GetIterator(Head);
 	}
-	FORCEINLINE ConstIteratorType end() const
+	[[nodiscard]] FORCEINLINE ConstIteratorType end() const
 	{
 		return GetIterator(Head + Count);
 	}
-	FORCEINLINE IteratorType end()
+	[[nodiscard]] FORCEINLINE IteratorType end()
 	{
 		return GetIterator(Head + Count);
 	}
@@ -403,22 +405,22 @@ private:
 	SizeType Head = 0;
 	SizeType Tail = 0;
 
-	FORCEINLINE const ElementType* GetData() const
+	[[nodiscard]] FORCEINLINE const ElementType* GetData() const
 	{
 		return (const ElementType*)Storage.GetAllocation();
 	}
 
-	FORCEINLINE ElementType* GetData()
+	[[nodiscard]] FORCEINLINE ElementType* GetData()
 	{
 		return (ElementType*)Storage.GetAllocation();
 	}
 
-	FORCEINLINE ConstIteratorType GetIterator(SizeType HeadOffset) const
+	[[nodiscard]] FORCEINLINE ConstIteratorType GetIterator(SizeType HeadOffset) const
 	{
 		return ConstIteratorType(InPlace, GetData(), Max(), HeadOffset);
 	}
 
-	FORCEINLINE IteratorType GetIterator(SizeType HeadOffset)
+	[[nodiscard]] FORCEINLINE IteratorType GetIterator(SizeType HeadOffset)
 	{
 		return IteratorType(InPlace, GetData(), Max(), HeadOffset);
 	}
@@ -461,8 +463,13 @@ private:
 		checkSlow(!Count);
 		if (Other.Count)
 		{
-			Grow(Storage.CalculateSlackReserve(Other.Count, sizeof(ElementType)));
+			Reserve(Other.Count);
 			CopyElements(Other);
+		}
+		else
+		{
+			// Retain any inline capacity.
+			Capacity = Other.Storage.GetInitialCapacity();
 		}
 	}
 
@@ -472,9 +479,13 @@ private:
 		checkSlow(!Count);
 		if (InCount)
 		{
-			Grow(Storage.CalculateSlackReserve(InCount, sizeof(ElementType)));
+			Reserve(InCount);
 			ConstructItems<ElementType>(GetData(), &*InList.begin(), InCount);
 			Tail = Count = InCount;
+		}
+		else
+		{
+			Capacity = Storage.GetInitialCapacity();
 		}
 	}
 
@@ -495,6 +506,10 @@ private:
 			Other.Capacity = Other.Storage.GetInitialCapacity();
 			Other.Count = Other.Head = Other.Tail = 0;
 		}
+		else
+		{
+			Capacity = Other.Storage.GetInitialCapacity();
+		}
 	}
 
 	/*
@@ -513,29 +528,9 @@ private:
 			ConstructItems<ElementType>(GetData(), Other.GetData() + Other.Head, HeadToEndOffset);
 			ConstructItems<ElementType>(GetData() + HeadToEndOffset, Other.GetData(), Other.Tail);
 		}
+		Count = Other.Count;
 		Head = 0;
-		Tail = Count = Other.Count;
-	}
-
-	/*
-	 * Moves the parameter container elements into this one.
-	 * The moved range is linearized.
-	 */
-	void MoveElements(TDeque& Other)
-	{
-		if (Other.Head < Other.Tail)
-		{
-			RelocateConstructItems<ElementType>(GetData(), Other.GetData(), Other.Count);
-		}
-		else
-		{
-			const SizeType HeadToEndOffset = Other.Capacity - Other.Head;
-			RelocateConstructItems<ElementType>(GetData(), Other.GetData() + Other.Head, HeadToEndOffset);
-			RelocateConstructItems<ElementType>(GetData() + HeadToEndOffset, Other.GetData(), Other.Tail);
-		}
-		Head = 0;
-		Tail = Count = Other.Count;
-		Other.Head = Other.Tail = Other.Count = 0;
+		Tail = UE::Deque::Private::WrapAround(Count, Capacity); 
 	}
 
 	/**
@@ -591,7 +586,7 @@ private:
 	// TDeque comparison operators
 	//---------------------------------------------------------------------------------------------------------------------
 public:
-	inline bool operator==(const TDeque& Right) const
+	[[nodiscard]] inline bool operator==(const TDeque& Right) const
 	{
 		if (Num() == Right.Num())
 		{
@@ -611,7 +606,7 @@ public:
 	}
 
 #if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
-	inline bool operator!=(const TDeque& Right) const
+	[[nodiscard]] inline bool operator!=(const TDeque& Right) const
 	{
 		return !(*this == Right);
 	}

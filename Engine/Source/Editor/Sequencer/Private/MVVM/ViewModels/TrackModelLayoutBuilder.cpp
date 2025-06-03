@@ -4,6 +4,7 @@
 
 #include "Channels/MovieSceneChannelEditorData.h"
 #include "Channels/MovieSceneChannelHandle.h"
+#include "Channels/MovieSceneChannelProxy.h"
 #include "Containers/UnrealString.h"
 #include "HAL/Platform.h"
 #include "ISequencerSection.h"
@@ -154,6 +155,16 @@ FTrackModelLayoutBuilder::~FTrackModelLayoutBuilder()
 void FTrackModelLayoutBuilder::RefreshLayout(TSharedPtr<FSectionModel> InSection)
 {
 	InSection->SetLinkedOutlinerItem(CastViewModelChecked<IOutlinerExtension>(Root));
+	if (UMovieSceneSection* SectionObject = InSection->GetSection())
+	{
+		InSection->SetLayoutChannelProxy(SectionObject->GetChannelProxy().AsWeak());
+		InSection->SetLayoutRowIndex(SectionObject->GetRowIndex());
+	}
+	else
+	{
+		InSection->SetLayoutChannelProxy(nullptr);
+		InSection->SetLayoutRowIndex(-1);
+	}
 
 	// Reset everything
 	OutlinerList.Reset();

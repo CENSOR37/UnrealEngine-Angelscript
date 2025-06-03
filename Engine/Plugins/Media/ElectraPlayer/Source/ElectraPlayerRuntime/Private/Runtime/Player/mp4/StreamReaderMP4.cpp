@@ -34,7 +34,6 @@ FStreamSegmentRequestMP4::FStreamSegmentRequestMP4()
 	Bitrate 			   = 0;
 	PlaybackSequenceID     = ~0U;
 	bStartingOnMOOF 	   = false;
-	bIsContinuationSegment = false;
 	bIsFirstSegment		   = false;
 	bIsLastSegment		   = false;
 	bAllTracksAtEOS 	   = false;
@@ -280,7 +279,7 @@ void FStreamReaderMP4::HandleRequest()
 	{
 		EStreamType		Type;
 		FString			Kind;
-		FString			Language;
+		BCP47::FLanguageTag LanguageTag;
 		FString			PeriodID;
 		FString			AdaptationSetID;
 		FString			RepresentationID;
@@ -298,7 +297,7 @@ void FStreamReaderMP4::HandleRequest()
 			for(int32 nAdapt=0; nAdapt<NumAdapt; ++nAdapt)
 			{
 				TSharedPtrTS<IPlaybackAssetAdaptationSet> AdaptationSet = Request->MediaAsset->GetAdaptationSetByTypeAndIndex(TypesOfSupportedTracks[nStrType], nAdapt);
-				FString Language = AdaptationSet->GetLanguage();
+				const BCP47::FLanguageTag& LanguageTag = AdaptationSet->GetLanguageTag();
 				FString AdaptID = AdaptationSet->GetUniqueIdentifier();
 				int32 NumRepr = AdaptationSet->GetNumberOfRepresentations();
 				for(int32 nRepr=0; nRepr<NumRepr; ++nRepr)
@@ -311,7 +310,7 @@ void FStreamReaderMP4::HandleRequest()
 					LexFromString(TrackId, *ReprID);
 					FPlaylistTrackMetadata tmd;
 					tmd.Type			 = TypesOfSupportedTracks[nStrType];
-					tmd.Language		 = Language;
+					tmd.LanguageTag		 = LanguageTag;
 					tmd.Kind			 = nRepr == 0 ? TEXT("main") : TEXT("translation");	// perhaps this should come from querying the metadata instead of doing this over here...
 					tmd.PeriodID		 = Request->MediaAsset->GetUniqueIdentifier();
 					tmd.AdaptationSetID  = AdaptID;
@@ -356,7 +355,7 @@ void FStreamReaderMP4::HandleRequest()
 	ds.ByteSize 		   = -1;
 	ds.NumBytesDownloaded  = 0;
 	ds.bInsertedFillerData = false;
-	ds.URL  			   = TimelineAsset->GetMediaURL();
+	ds.URL.URL 			   = TimelineAsset->GetMediaURL();
 	ds.bIsMissingSegment   = false;
 	ds.bParseFailure	   = false;
 	ds.RetryNumber  	   = Request->NumOverallRetries;
@@ -449,7 +448,7 @@ void FStreamReaderMP4::HandleRequest()
 						st.CSD->ParsedInfo.SetBitrate(st.Bitrate);
 					}
 					meta->Kind = SelectedTrackMetadata->Kind;
-					meta->Language = SelectedTrackMetadata->Language;
+					meta->LanguageTag = SelectedTrackMetadata->LanguageTag;
 					meta->Codec = st.CSD.IsValid() ? st.CSD->ParsedInfo.GetCodecName() : FString();
 					meta->PeriodID = SelectedTrackMetadata->PeriodID;
 					meta->PeriodAdaptationSetID = SelectedTrackMetadata->PeriodID + TEXT(".") + SelectedTrackMetadata->AdaptationSetID;
@@ -536,20 +535,6 @@ void FStreamReaderMP4::HandleRequest()
 
 					AccessUnit->AUSize = (uint32) SampleSize;
 					AccessUnit->AUCodecData = SelectedTrack.CSD;
-					AccessUnit->DropState = FAccessUnit::EDropState::None;
-					// If this is a continuation then we must not tag samples as being too early.
-					if (!Request->bIsContinuationSegment)
-					{
-						if (AccessUnit->PTS + AccessUnit->Duration < Request->FirstPTS)
-						{
-							AccessUnit->DropState |= FAccessUnit::EDropState::TooEarly;
-						}
-					}
-					if (AccessUnit->PTS >= AccessUnit->LatestPTS)
-					{
-						AccessUnit->DropState |= FAccessUnit::EDropState::TooLate;
-					}
-
 					// Set the sequence index member and update all timestamps with it as well.
 					AccessUnit->SequenceIndex = Request->TimestampSequenceIndex;
 					AccessUnit->DTS.SetSequenceIndex(Request->TimestampSequenceIndex);
@@ -690,10 +675,6 @@ void FStreamReaderMP4::HandleRequest()
 	DurationSuccessfullyDelivered = PrimaryTrack.DurationSuccessfullyDelivered;
 
 	// Set up download stat fields.
-	if (Request->ConnectionInfo.EffectiveURL.Len())
-	{
-		ds.URL = Request->ConnectionInfo.EffectiveURL;
-	}
 	ds.HTTPStatusCode = Request->ConnectionInfo.StatusInfo.HTTPStatus;
 	ds.TimeToFirstByte = Request->ConnectionInfo.TimeUntilFirstByte;
 	ds.TimeToDownload = (Request->ConnectionInfo.RequestEndTime - Request->ConnectionInfo.RequestStartTime).GetAsSeconds();
@@ -706,7 +687,7 @@ void FStreamReaderMP4::HandleRequest()
 		ds.FailureReason = ParsingErrorMessage;
 	}
 	ds.bWasSuccessful     = !bHasErrored;
-	ds.URL  			  = Request->ConnectionInfo.EffectiveURL;
+	ds.URL.URL 			  = Request->ConnectionInfo.EffectiveURL;
 	ds.HTTPStatusCode     = Request->ConnectionInfo.StatusInfo.HTTPStatus;
 	ds.DurationDownloaded = DurationSuccessfullyRead.GetAsSeconds();
 	ds.DurationDelivered  = DurationSuccessfullyDelivered.GetAsSeconds();
@@ -780,7 +761,6 @@ int32 FStreamReaderMP4::FReadBuffer::ReadTo(void* IntoBuffer, int64 NumBytesToRe
 			}
 		}
 	}
-	return -1;
 }
 
 

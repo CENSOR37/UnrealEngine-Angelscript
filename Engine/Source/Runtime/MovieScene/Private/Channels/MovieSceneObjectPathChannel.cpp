@@ -130,12 +130,12 @@ void FMovieSceneObjectPathChannel::DeleteKeys(TArrayView<const FKeyHandle> InHan
 	GetData().DeleteKeys(InHandles);
 }
 
-void FMovieSceneObjectPathChannel::ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate)
+void FMovieSceneObjectPathChannel::RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer)
 {
-	GetData().ChangeFrameResolution(SourceRate, DestinationRate);
+	GetData().RemapTimes(Retimer);
 }
 
-TRange<FFrameNumber> FMovieSceneObjectPathChannel::ComputeEffectiveRange() const 
+TRange<FFrameNumber> FMovieSceneObjectPathChannel::ComputeEffectiveRange() const
 {
 	return GetData().GetTotalRange();
 }

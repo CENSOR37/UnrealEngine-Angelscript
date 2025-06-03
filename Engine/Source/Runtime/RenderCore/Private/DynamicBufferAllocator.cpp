@@ -32,6 +32,12 @@ FAutoConsoleVariableRef CVarAlignReadBufferSize(
 	GAlignReadBufferRenderingBufferSize,
 	TEXT("The alignment size (in instances) to allocate in blocks for rendering read buffers. i.e. 64*1024 = 256k for a float buffer"));
 
+int32 GReadBufferD3D11StaticAllocation = true;
+FAutoConsoleVariableRef CVarReadBufferD3D11StaticAllocation(
+	TEXT("r.ReadBuffer.D3D11StaticAllocation"),
+	GReadBufferD3D11StaticAllocation,
+	TEXT("Whether to allocate the read buffer as Static instead of Dynamic in D3D11, to work around driver inefficiencies."));
+
 struct FDynamicReadBufferPool
 {
 	/** List of vertex buffers. */
@@ -144,10 +150,24 @@ FGlobalDynamicReadBuffer::FAllocation FGlobalDynamicReadBuffer::AllocateInternal
 		if (Buffer == nullptr)
 		{
 			const uint32 AlignedNum = FMath::DivideAndRoundUp(Num, (uint32)GAlignReadBufferRenderingBufferSize) * GAlignReadBufferRenderingBufferSize;
-			const uint32 NewBufferSize = FMath::Max(AlignedNum, (uint32)GMinReadBufferRenderingBufferSize);
+			const uint64 MaxViewDimensionForTypedBuffer = GRHIGlobals.MaxViewDimensionForTypedBuffer;
+			// Cannot have the MinReadBufferRenderingBufferSize be greater than MaxViewDimensionForTypedBuffer for that platform
+			const uint32 AdjustedMinReadBufferRenderingBufferSize = FMath::Min<uint32>(GMinReadBufferRenderingBufferSize, MaxViewDimensionForTypedBuffer);
+			const uint32 NewBufferSize = FMath::Max(AlignedNum, AdjustedMinReadBufferRenderingBufferSize);
+			if (UNLIKELY(NewBufferSize > MaxViewDimensionForTypedBuffer))
+			{
+				UE_LOG(LogRendererCore, Warning, TEXT("FGlobalDynamicReadBuffer::AllocateInternal, trying to allocate a Buffer of size (in elements) %d that is greater than the platform max of %llu"), NewBufferSize, MaxViewDimensionForTypedBuffer);
+			}
 			Buffer = new FDynamicAllocReadBuffer();
 			BufferPool->Buffers.Add(Buffer);
-			Buffer->Initialize(*RHICmdList, TEXT("FGlobalDynamicReadBuffer_AllocateInternal"), sizeof(Type), NewBufferSize, Format, BUF_Dynamic);
+			// Use static in D3D11 because we're running out of zeroed pages, and that causes the upload of this buffer to take a very long time. Static uses more memory and might be slightly less efficient
+			// on the GPU, but it beats stalling for tens of milliseconds when committing the buffer.
+			EBufferUsageFlags Flags = BUF_Dynamic;
+			if (GReadBufferD3D11StaticAllocation && GDynamicRHI->GetInterfaceType() == ERHIInterfaceType::D3D11)
+			{
+				Flags = BUF_Static;
+			}
+			Buffer->Initialize(*RHICmdList, TEXT("FGlobalDynamicReadBuffer_AllocateInternal"), sizeof(Type), NewBufferSize, Format, Flags);
 		}
 
 		// Lock the buffer if needed.
@@ -177,7 +197,7 @@ void FGlobalDynamicReadBuffer::IncrementTotalAllocations(uint32 Num)
 	TotalAllocatedSinceLastCommit += Num;
 	if (IsRenderAlarmLoggingEnabled())
 	{
-		UE_LOG(LogRendererCore, Warning, TEXT("FGlobalReadBuffer::AllocateInternal(%u), will have allocated %u total this frame"), Num, TotalAllocatedSinceLastCommit);
+		UE_LOG(LogRendererCore, Warning, TEXT("FGlobalReadBuffer::AllocateInternal(%u), will have allocated %" SIZE_T_FMT " total this frame"), Num, TotalAllocatedSinceLastCommit);
 	}
 }
 

@@ -1,13 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "BehaviorTree/BTNode.h"
-#include "Engine/World.h"
 #include "AIController.h"
-#include "BehaviorTree/BTCompositeNode.h"
 #include "BehaviorTree/BehaviorTree.h"
+#include "BehaviorTree/BTCompositeNode.h"
+#include "BehaviorTree/ValueOrBBKey.h"
+#include "Engine/World.h"
 #include "GameplayTasksComponent.h"
-#include "UObject/Package.h"
 #include "Styling/AppStyle.h"
+#include "UObject/ObjectSaveContext.h"
+#include "UObject/Package.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BTNode)
 
@@ -226,7 +228,39 @@ FString UBTNode::GetErrorMessage() const
 	return FString();
 }
 
-#endif
+void UBTNode::PreSave(FObjectPreSaveContext SaveContext)
+{
+	if (const UBlackboardData* Blackboard = GetBlackboardAsset())
+	{
+		for (TFieldIterator<FStructProperty> StructPropIt(GetClass()); StructPropIt; ++StructPropIt)
+		{
+			if (StructPropIt->Struct && StructPropIt->Struct->IsChildOf(FValueOrBlackboardKeyBase::StaticStruct()))
+			{
+				if (FValueOrBlackboardKeyBase* ValueOrBBKey = StructPropIt->ContainerPtrToValuePtr<FValueOrBlackboardKeyBase>(this))
+				{
+					ValueOrBBKey->PreSave(this, *Blackboard, StructPropIt->GetFName());
+				}
+			}
+			else if (StructPropIt->Struct && StructPropIt->Struct->IsChildOf(FBlackboardKeySelector::StaticStruct()))
+			{
+				if (FBlackboardKeySelector* KeySelector = StructPropIt->ContainerPtrToValuePtr<FBlackboardKeySelector>(this))
+				{
+					KeySelector->PreSave(this, *Blackboard, StructPropIt->GetFName());
+				}
+			}
+		}
+	}
+
+	Super::PreSave(SaveContext);
+}
+
+const UObject* UBTNode::GetAssociatedAsset(TOptional<FBehaviorTreeNodeDebugContext> DebugContext) const
+{
+	// By default we return the blueprint the node is derived from. If the node is not a blueprint it will return nullptr.
+	return UBlueprint::GetBlueprintFromClass(GetClass());
+}
+
+#endif // WITH_EDITOR
 
 UGameplayTasksComponent* UBTNode::GetGameplayTasksComponent(const UGameplayTask& Task) const
 {

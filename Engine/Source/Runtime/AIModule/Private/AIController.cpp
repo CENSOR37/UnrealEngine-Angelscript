@@ -5,7 +5,6 @@
 #include "NavigationSystem.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/PhysicsVolume.h"
-#include "Actions/PawnActionsComponent.h"
 #include "Engine/Canvas.h"
 #include "BehaviorTree/BehaviorTreeComponent.h"
 #include "Tasks/AITask.h"
@@ -48,8 +47,6 @@ AAIController::AAIController(const FObjectInitializer& ObjectInitializer)
 		PathFollowingComponent->OnRequestFinished.AddUObject(this, &AAIController::OnMoveCompleted);
 	}
 
-	ActionsComp_DEPRECATED = CreateOptionalDefaultSubobject<UDEPRECATED_PawnActionsComponent>(TEXT("ActionsComp"));
-
 	bSkipExtraLOSChecks = true;
 	bWantsPlayerState = false;
 	TeamID = FGenericTeamId::NoTeam;
@@ -69,7 +66,7 @@ void AAIController::PostInitializeComponents()
 {
 	Super::PostInitializeComponents();
 
-	if (bWantsPlayerState && IsValid(this) && (GetNetMode() != NM_Client))
+	if (bWantsPlayerState && IsValidChecked(this) && (GetNetMode() != NM_Client))
 	{
 		InitPlayerState();
 	}
@@ -533,12 +530,22 @@ void AAIController::OnUnPossess()
 		PathFollowingComponent->Cleanup();
 	}
 
+	const bool bGameplayTaskCleanupRequired = (CachedGameplayTasksComponent && (CachedGameplayTasksComponent->GetOwner() == CurrentPawn));
+
+	// End all tasks owned by the controller before cleaning up the BrainComponent
+	// since it might need to update its resource lock (see OnGameplayTaskResourcesClaimed)
+	if (bGameplayTaskCleanupRequired)
+	{
+		CachedGameplayTasksComponent->EndAllResourceConsumingTasksOwnedBy(*this);
+	}
+
 	if (bStopAILogicOnUnposses)
 	{
 		CleanupBrainComponent();
 	}
 
-	if (CachedGameplayTasksComponent && (CachedGameplayTasksComponent->GetOwner() == CurrentPawn))
+	// Can now unregister callback and clear the cache
+	if (bGameplayTaskCleanupRequired)
 	{
 		CachedGameplayTasksComponent->OnClaimedResourcesChange.RemoveDynamic(this, &AAIController::OnGameplayTaskResourcesClaimed);
 		CachedGameplayTasksComponent = nullptr;
@@ -1103,21 +1110,20 @@ bool AAIController::UseBlackboard(UBlackboardData* BlackboardAsset, UBlackboardC
 		REDIRECT_OBJECT_TO_VLOG(Blackboard, this);
 		if (Blackboard != nullptr)
 		{
-			InitializeBlackboard(*Blackboard, *BlackboardAsset);
+			bSuccess = InitializeBlackboard(*Blackboard, *BlackboardAsset);
 			Blackboard->RegisterComponent();
 		}
-
 	}
 	else if (Blackboard->GetBlackboardAsset() == nullptr)
 	{
-		InitializeBlackboard(*Blackboard, *BlackboardAsset);
+		bSuccess = InitializeBlackboard(*Blackboard, *BlackboardAsset);
 	}
 	else if (Blackboard->GetBlackboardAsset() != BlackboardAsset)
 	{
 		// @todo this behavior should be opt-out-able.
 		UE_VLOG(this, LogBehaviorTree, Log, TEXT("UseBlackboard: requested blackboard %s while already has %s instantiated. Forcing new BB.")
 			, *GetNameSafe(BlackboardAsset), *GetNameSafe(Blackboard->GetBlackboardAsset()));
-		InitializeBlackboard(*Blackboard, *BlackboardAsset);
+		bSuccess = InitializeBlackboard(*Blackboard, *BlackboardAsset);
 	}
 
 	BlackboardComponent = Blackboard;
@@ -1147,12 +1153,6 @@ bool AAIController::SuggestTossVelocity(FVector& OutTossVelocity, FVector Start,
 	VelocityParams.TraceOption = TraceOption;
 
 	return UGameplayStatics::SuggestProjectileVelocity(VelocityParams, OutTossVelocity);
-}
-bool AAIController::PerformAction(UDEPRECATED_PawnAction& Action, EAIRequestPriority::Type Priority, UObject* const InInstigator /*= NULL*/)
-{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return ActionsComp_DEPRECATED != NULL && ActionsComp_DEPRECATED->PushAction(Action, Priority, InInstigator);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 FString AAIController::GetDebugIcon() const

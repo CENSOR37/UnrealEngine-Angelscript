@@ -8,8 +8,10 @@
 
 
 #include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
+#include "GenericPlatform/CursorUtils.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/ConfigCacheIni.h"
 #include "GameInputDeveloperSettings.h"
 
 #if GAME_INPUT_SUPPORT
@@ -42,6 +44,15 @@ namespace UE::GameInput
 
 ////////////////////////////////////////////////////////
 // IGameInputDeviceProcessor
+
+IGameInputDeviceProcessor::IGameInputDeviceProcessor()
+{
+	InitialButtonRepeatDelay = UE::GameInput::InitialRepeatDelay;
+	ButtonRepeatDelay = UE::GameInput::SubsequentRepeatDelay;
+
+	GConfig->GetFloat(TEXT("/Script/Engine.InputSettings"), TEXT("InitialButtonRepeatDelay"), InitialButtonRepeatDelay, GInputIni);
+	GConfig->GetFloat(TEXT("/Script/Engine.InputSettings"), TEXT("ButtonRepeatDelay"), ButtonRepeatDelay, GInputIni);
+}
 
 const GameInputDeviceInfo* IGameInputDeviceProcessor::FGameInputEventParams::GetDeviceInfo() const
 {
@@ -184,7 +195,7 @@ void IGameInputDeviceProcessor::EvaluateButtonStates(
 				{
 					UE_LOG(LogGameInput, Verbose, TEXT("[FGameInputDevice::EvaluateButtonStates] (PlatformUserId = %d, InputDeviceId = %d) - Button '%s' Pressed"), Params.PlatformUserId.GetInternalId(), Params.InputDeviceId.GetId(), *ButtonKey.ToString());
 					Params.MessageHandler->OnControllerButtonPressed(ButtonKey, Params.PlatformUserId, Params.InputDeviceId, false);
-					RepeatTime[n] = CurrentTime + UE::GameInput::InitialRepeatDelay;
+					RepeatTime[n] = CurrentTime + InitialButtonRepeatDelay;
 				}
 				else
 				{
@@ -199,7 +210,7 @@ void IGameInputDeviceProcessor::EvaluateButtonStates(
 			{
 				FInputDeviceScope InputScope(nullptr, UE::GameInput::InputClassName, DeviceMapper.GetUserIndexForPlatformUser(Params.PlatformUserId), GetHardwareDeviceIdentifierName(Params));
 
-				RepeatTime[n] = CurrentTime + UE::GameInput::SubsequentRepeatDelay;
+				RepeatTime[n] = CurrentTime + ButtonRepeatDelay;
 				UE_LOG(LogGameInput, Verbose, TEXT("[FGameInputDevice::EvaluateButtonStates] (PlatformUserId = %d, InputDeviceId = %d) - Button '%s' Repeat Pressed"), Params.PlatformUserId.GetInternalId(), Params.InputDeviceId.GetId(), *ButtonKey.ToString());
 				Params.MessageHandler->OnControllerButtonPressed(ButtonKey, Params.PlatformUserId, Params.InputDeviceId, true);
 			}
@@ -265,7 +276,7 @@ void IGameInputDeviceProcessor::EvaluateSwitchState(
 				Params.MessageHandler->OnControllerButtonPressed(KeyName, Params.PlatformUserId, Params.InputDeviceId, true);
 			}
 
-			RepeatTimes[static_cast<int32>(CurrentPosition)] = CurrentTime + UE::GameInput::InitialRepeatDelay;
+			RepeatTimes[static_cast<int32>(CurrentPosition)] = CurrentTime + InitialButtonRepeatDelay;
 		}
 	}
 	// Otherwise, the states are the same. Check if we can repeat them
@@ -281,7 +292,7 @@ void IGameInputDeviceProcessor::EvaluateSwitchState(
 		}
 
 		// Check for repeat key
-		RepeatTimes[static_cast<int32>(CurrentPosition)] = CurrentTime + UE::GameInput::SubsequentRepeatDelay;
+		RepeatTimes[static_cast<int32>(CurrentPosition)] = CurrentTime + ButtonRepeatDelay;
 	}
 
 	// Keep track of the previous position
@@ -387,18 +398,18 @@ bool FGameInputGamepadDeviceProcessor::PostProcessInput(const FGameInputEventPar
 	}
 
 	bool bRes = false;
-
+	
+	// We only want to process gamepad ANALOG inputs on the last reading because we only care about
+	// the most recent analog stick input value. If there are multiple readings and we processed analog
+	// for every one, then the values would accumulate and stack, giving us incorrect data in the message handler.
+	bRes |= ProcessGamepadAnalogState(Params, GamepadState);
+	
 	// If there were no gamepad events this frame, send button events using the previous frame's reading for button repeats.
 	// This is necessary because GetNextReading won't return any reading if the state is unchanged
 	if (!bProcessedAnyGamepadButtonsThisFrame)
 	{
 		bRes |= ProcessGamepadButtonState(Params, GamepadState);
 	}
-
-	// We only want to process gamepad ANALOG inputs on the last reading because we only care about
-	// the most recent analog stick input value. If there are multiple readings and we processed analog
-	// for every one, then the values would accumulate and stack, giving us incorrect data in the message handler.
-	bRes |= ProcessGamepadAnalogState(Params, GamepadState);
 
 	return bRes;
 }
@@ -425,7 +436,63 @@ bool FGameInputGamepadDeviceProcessor::ProcessGamepadAnalogState(const FGameInpu
 	OnControllerAnalog(Params, FGamepadKeyNames::RightAnalogY, GamepadState.rightThumbstickY, PreviousState.rightThumbstickY, UE::GameInput::GamepadRightStickDeadzone);
 	OnControllerAnalog(Params, FGamepadKeyNames::LeftTriggerAnalog, GamepadState.leftTrigger, PreviousState.leftTrigger, UE::GameInput::GamepadTriggerDeadzone);
 	OnControllerAnalog(Params, FGamepadKeyNames::RightTriggerAnalog, GamepadState.rightTrigger, PreviousState.rightTrigger, UE::GameInput::GamepadTriggerDeadzone);
+	
+	// map analog triggers to digital input.
+	uint32 AnalogButtonMask = 0u;
+	if (GamepadState.leftTrigger > UE::GameInput::GamepadTriggerDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftTrigger;
+	}
 
+	if (GamepadState.rightTrigger > UE::GameInput::GamepadTriggerDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightTrigger;
+	}
+
+	// map left/right stick digital inputs to (top 8 bits)
+	if (GamepadState.leftThumbstickY > UE::GameInput::GamepadLeftStickDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftStickUp;
+	}
+	else if (GamepadState.leftThumbstickY < -UE::GameInput::GamepadLeftStickDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftStickDown;
+	}
+	if (GamepadState.leftThumbstickX > UE::GameInput::GamepadLeftStickDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftStickRight;
+	}
+	else if (GamepadState.leftThumbstickX < -UE::GameInput::GamepadLeftStickDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftStickLeft;
+	}
+
+	if (GamepadState.rightThumbstickY > UE::GameInput::GamepadRightStickDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightStickUp;
+	}
+	else if (GamepadState.rightThumbstickY < -UE::GameInput::GamepadRightStickDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightStickDown;
+	}
+	if (GamepadState.rightThumbstickX > UE::GameInput::GamepadRightStickDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightStickRight;
+	}
+	else if (GamepadState.rightThumbstickX < -UE::GameInput::GamepadRightStickDeadzone)
+	{
+		AnalogButtonMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightStickLeft;
+	}
+
+	// Evaluate the analog button mask
+	EvaluateButtonStates(
+		Params,
+		AnalogButtonMask,
+		OUT LastAnalogButtonHeldMask,
+		RepeatTime,
+		UE::GameInput::GetGamepadButtonMap(),
+		MaxSupportedButtons);
+	
 	// update saved analog state
 	PreviousState.leftTrigger = GamepadState.leftTrigger;
 	PreviousState.rightTrigger = GamepadState.rightTrigger;
@@ -456,52 +523,6 @@ bool FGameInputGamepadDeviceProcessor::ProcessGamepadButtonState(const FGameInpu
 
 	// map buttons (low 15 bits)
 	uint32 CurrentButtonHeldMask = (static_cast<uint32>(GamepadState.buttons) & UE::GameInput::GamingInputButtonMask);
-
-	// map analog triggers to digital input.
-	if (GamepadState.leftTrigger > UE::GameInput::GamepadTriggerDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftTrigger;
-	}
-
-	if (GamepadState.rightTrigger > UE::GameInput::GamepadTriggerDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightTrigger;
-	}
-
-	// map left/right stick digital inputs to (top 8 bits)
-	if (GamepadState.leftThumbstickY > UE::GameInput::GamepadLeftStickDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftStickUp;
-	}
-	else if (GamepadState.leftThumbstickY < -UE::GameInput::GamepadLeftStickDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftStickDown;
-	}
-	if (GamepadState.leftThumbstickX > UE::GameInput::GamepadLeftStickDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftStickRight;
-	}
-	else if (GamepadState.leftThumbstickX < -UE::GameInput::GamepadLeftStickDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_LeftStickLeft;
-	}
-
-	if (GamepadState.rightThumbstickY > UE::GameInput::GamepadRightStickDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightStickUp;
-	}
-	else if (GamepadState.rightThumbstickY < -UE::GameInput::GamepadRightStickDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightStickDown;
-	}
-	if (GamepadState.rightThumbstickX > UE::GameInput::GamepadRightStickDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightStickRight;
-	}
-	else if (GamepadState.rightThumbstickX < -UE::GameInput::GamepadRightStickDeadzone)
-	{
-		CurrentButtonHeldMask |= UE::GameInput::EGameInputAuxButton::GamepadButtonAux_RightStickLeft;
-	}
 
 	EvaluateButtonStates(
 		Params,
@@ -547,6 +568,9 @@ void FGameInputGamepadDeviceProcessor::ClearState(const FGameInputEventParams& P
 		RepeatTime,
 		UE::GameInput::GetGamepadButtonMap(),
 		MaxSupportedButtons);
+
+	// Clear the analog button mask
+	LastAnalogButtonHeldMask = 0u;
 
 	for (uint32 i = 0; i < MaxSupportedButtons; i++)
 	{
@@ -1124,14 +1148,6 @@ FGameInputMouseDeviceProcessor::FGameInputMouseDeviceProcessor(const TSharedPtr<
 	}
 }
 
-float FGameInputMouseDeviceProcessor::CalculateMouseAcceleration(int32 Delta)
-{
-	const float NominalMovement = 20.0f;
-	const float Sign = (Delta > 0) ? 1.0f : -1.0f;
-	const float FDelta = (float)Delta;
-	return Sign * FMath::Max(FMath::Abs(FDelta), FMath::Abs(GMouseSensitivity * FDelta * FDelta / NominalMovement));
-}
-
 bool FGameInputMouseDeviceProcessor::CanProcessVirtualMouse() const
 {
 	// ignore the input if requested
@@ -1169,15 +1185,19 @@ bool FGameInputMouseDeviceProcessor::ProcessInput(const FGameInputEventParams& P
 
 	// update mouse position
 	float MouseDX, MouseDY = 0.0f;
+	
+	int32 RawMouseDX = static_cast<int32>(MouseState.positionX) - static_cast<int32>(PreviousMouseState.positionX);
+	int32 RawMouseDY = static_cast<int32>(MouseState.positionY) - static_cast<int32>(PreviousMouseState.positionY);	
+	
 	if (bHighPrecisionMouseMode)
 	{
-		MouseDX = static_cast<float>(MouseState.positionX - PreviousMouseState.positionX);
-		MouseDY = static_cast<float>(MouseState.positionY - PreviousMouseState.positionY);
+		MouseDX = static_cast<float>(RawMouseDX);
+		MouseDY = static_cast<float>(RawMouseDY);
 	}
 	else
 	{
-		MouseDX = CalculateMouseAcceleration(static_cast<int32>(MouseState.positionX) - static_cast<int32>(PreviousMouseState.positionX));
-		MouseDY = CalculateMouseAcceleration(static_cast<int32>(MouseState.positionY) - static_cast<int32>(PreviousMouseState.positionY));
+		MouseDX = UE::Cursor::CalculateDeltaWithAcceleration(RawMouseDX, GMouseSensitivity);
+		MouseDY = UE::Cursor::CalculateDeltaWithAcceleration(RawMouseDY, GMouseSensitivity);
 	}
 	if (MouseDX != 0 || MouseDY != 0)
 	{
@@ -1189,11 +1209,14 @@ bool FGameInputMouseDeviceProcessor::ProcessInput(const FGameInputEventParams& P
 			Cursor->SetPosition((int32)CursorPos.X, (int32)CursorPos.Y);
 		}
 
+		// LastMouseOffset is used for double-click detection, so we should use the same coordinates as the cursor i.e. the processed ones.
 		LastMouseOffset.X += MouseDX;
 		LastMouseOffset.Y += MouseDY;
 
-		UE_LOG(LogGameInput, VeryVerbose, TEXT("Device %s (InputDeviceId = %d) - Mouse DX %0.2f, DY %.2f  %s"), *UE::GameInput::LexToString(Params.Device), Params.InputDeviceId.GetId(), MouseDX, MouseDY, bHighPrecisionMouseMode ? TEXT("(high precision)") : TEXT(""));
-		Params.MessageHandler->OnRawMouseMove((int32)MouseDX, (int32)MouseDY);
+		UE_LOG(LogGameInput, VeryVerbose, TEXT("Device %s (InputDeviceId = %d) - Mouse RawDX %d, RawDY %d, DX %0.2f, DY %.2f  %s"), *UE::GameInput::LexToString(Params.Device), Params.InputDeviceId.GetId(), RawMouseDX, RawMouseDY, MouseDX, MouseDY, bHighPrecisionMouseMode ? TEXT("(high precision)") : TEXT(""));
+
+		// OnRawMouseMove may be used to process player character controls so, as the name suggests, these should be raw data without any smoothing.
+		Params.MessageHandler->OnRawMouseMove(RawMouseDX, RawMouseDY);
 	}
 
 	// update mouse wheel

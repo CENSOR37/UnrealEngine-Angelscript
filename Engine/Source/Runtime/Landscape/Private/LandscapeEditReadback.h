@@ -19,13 +19,16 @@ public:
 	FLandscapeEditLayerReadback();
 	~FLandscapeEditLayerReadback();
 
-	/** Hash function to generate a hash used to detect change in read back data. This expects to take raw data from first mip. */
-	static uint64 CalculateHash(const uint8* InMipData, int32 InSizeInBytes);
-
 	/** Update the stored hash value. Return true if this changes the value. */
 	bool SetHash(uint64 InHash);
 	/** Get the stored hash value. */
 	uint64 GetHash() const { return Hash; }
+
+	// Stores whether the last time the data was read back and written to the texture, it was an intermediate render.  That intermediate
+	// render did not update the stored hash and the data should not be stored permanently.  The next regular readback that occurs should ignore
+	// the stored hash and copy the new data into the texture.
+	void SetLastReadbackWasIntermediate(bool bValue);
+	bool GetLastReadbackWasIntermediate() const;
 
 	using FPerChannelLayerNames = TStaticArray<FName, 4>;
 
@@ -72,6 +75,7 @@ public:
 	static void FlushAllReadbackTasks();
 
 private:
-	uint64 Hash;
+	uint64 Hash = 0;
 	TArray<int32> TaskHandles;
+	bool bLastReadbackWasIntermediate = false;
 };

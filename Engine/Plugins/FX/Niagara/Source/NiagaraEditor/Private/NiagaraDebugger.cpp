@@ -12,6 +12,8 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 
+#include "Framework/Application/SlateApplication.h"
+
 #if WITH_NIAGARA_DEBUGGER
 
 #define LOCTEXT_NAMESPACE "NiagaraDebugger"
@@ -137,6 +139,33 @@ void FNiagaraDebugger::RequestUpdatedClientInfo()
 	}
 
 #endif//WITH_UNREAL_TARGET_DEVELOPER_TOOLS
+}
+
+const FName NiagaraDebuggerCaptureOutlinerOnKeyPressMessageKey(TEXT("NiagaraDebuggerCaptureOutlinerOnKeyPressMessageKey"));
+void FNiagaraDebugger::ToggleOutlinerCaptureOnKeyPress()
+{
+	bTriggerOutlinerCaptureOnKeyPress = !bTriggerOutlinerCaptureOnKeyPress;
+
+	const FString HudMessage = FString::Printf(TEXT("Press 'C' To Capture Niagara Outliner..."));//TODOL Customizable Key?
+
+	if(bTriggerOutlinerCaptureOnKeyPress)
+	{
+		if (FSlateApplication::IsInitialized())
+		{
+			FSlateApplication::Get().RegisterInputPreProcessor(AsShared());
+		}
+
+		FNiagaraWorldManager::ForAllWorldManagers([&HudMessage](FNiagaraWorldManager& WorldMan) { WorldMan.AddDebugHUDMessage(NiagaraDebuggerCaptureOutlinerOnKeyPressMessageKey, FNiagaraDebugMessage(ENiagaraDebugMessageType::Info, HudMessage, FLT_MAX)); });
+	}
+	else
+	{
+		if (FSlateApplication::IsInitialized())
+		{
+			FSlateApplication::Get().UnregisterInputPreProcessor(AsShared());
+		}
+
+		FNiagaraWorldManager::ForAllWorldManagers([&HudMessage](FNiagaraWorldManager& WorldMan) { WorldMan.AddDebugHUDMessage(NiagaraDebuggerCaptureOutlinerOnKeyPressMessageKey, FNiagaraDebugMessage(ENiagaraDebugMessageType::Info, HudMessage, -1.0f)); });
+	}
 }
 
 void FNiagaraDebugger::TriggerOutlinerCapture()
@@ -445,6 +474,25 @@ void FNiagaraDebugger::HandleSimCacheCaptureReply(const FNiagaraSystemSimCacheCa
 		Outliner->UpdateSystemSimCache(Message.ComponentName, NewSimCache);
 	}
 }
+
+//IInputProcessor Interface
+
+bool FNiagaraDebugger::HandleKeyDownEvent(FSlateApplication& SlateApp, const FKeyEvent& InKeyEvent)
+{
+	if (IsCapturingOutlinerOnKeyPress() && InKeyEvent.GetKey() == EKeys::C)
+	{
+		if (UNiagaraOutliner* Outliner = GetOutliner())
+		{
+			Outliner->CaptureSettings.bTriggerCapture = true;
+			Outliner->OnChanged();
+		}
+		ToggleOutlinerCaptureOnKeyPress();
+	}
+	return IInputProcessor::HandleKeyDownEvent(SlateApp, InKeyEvent);;
+}
+
+//IInputProcessor Interface END
+
 
 #undef LOCTEXT_NAMESPACE
 

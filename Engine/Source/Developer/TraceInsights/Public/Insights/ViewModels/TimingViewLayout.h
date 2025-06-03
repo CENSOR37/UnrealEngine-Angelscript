@@ -20,7 +20,7 @@ struct TRACEINSIGHTS_API FTimingViewLayout
 	static constexpr float CompactLayoutEventH = 4.0f;
 	static constexpr float CompactLayoutEventDY = 1.0f;
 	static constexpr float CompactLayoutTimelineDY = 1.0f;
-	static constexpr float CompactLayoutChildTimelineDY = 0.0f;
+	static constexpr float CompactLayoutChildTimelineDY = 1.0f;
 	static constexpr float CompactLayoutMinTimelineH = 0.0f;
 
 	//////////////////////////////////////////////////
@@ -86,14 +86,7 @@ struct TRACEINSIGHTS_API FTimingViewLayout
 		}
 		else //if (NumLanes > 0)
 		{
-			const float TrackHeight = (EventH + EventDY) * (float)NumLanes - EventDY;
-
-			if (TrackHeight < FTimingViewLayout::RealMinTimelineH)
-			{
-				return FTimingViewLayout::RealMinTimelineH;
-			}
-
-			return TrackHeight;
+			return (EventH + EventDY) * (float)NumLanes - EventDY;
 		}
 	}
 

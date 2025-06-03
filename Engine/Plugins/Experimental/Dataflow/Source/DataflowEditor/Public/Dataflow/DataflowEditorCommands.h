@@ -14,6 +14,7 @@ class IStructureDetailsView;
 class UDataflow;
 class UDataflowEdNode;
 struct FDataflowNode;
+class UEdGraph;
 class UEdGraphNode;
 class SDataflowGraphEditor;
 class UDataflowBaseContent;
@@ -55,6 +56,13 @@ public:
 	 static void UpdateToolCommandBinding(UInteractiveTool* Tool, TSharedPtr<FUICommandList> UICommandList, bool bUnbind = false);
 	
 	TSharedPtr<FUICommandInfo> EvaluateNode;
+	TSharedPtr<FUICommandInfo> EvaluateGraph;
+	TSharedPtr<FUICommandInfo> EvaluateGraphAutomatic;
+	TSharedPtr<FUICommandInfo> EvaluateGraphManual;
+	TSharedPtr<FUICommandInfo> ClearGraphCache;
+	TSharedPtr<FUICommandInfo> TogglePerfData;
+	TSharedPtr<FUICommandInfo> FreezeNodes;
+	TSharedPtr<FUICommandInfo> UnfreezeNodes;
 	TSharedPtr<FUICommandInfo> CreateComment;
 	TSharedPtr<FUICommandInfo> ToggleEnabledState;
 	TSharedPtr<FUICommandInfo> ToggleObjectSelection;
@@ -63,6 +71,11 @@ public:
 	TSharedPtr<FUICommandInfo> AddOptionPin;
 	TSharedPtr<FUICommandInfo> RemoveOptionPin;
 	TSharedPtr<FUICommandInfo> ZoomToFitGraph;
+	TSharedPtr<FUICommandInfo> AddNewVariable;
+	TSharedPtr<FUICommandInfo> AddNewSubGraph;
+	TSharedPtr<FUICommandInfo> ConvertToBasicSubGraph;
+	TSharedPtr<FUICommandInfo> ConvertToForEachSubGraph;
+	TSharedPtr<FUICommandInfo> ToggleAsyncEvaluation;
 
 	TMap<FName, TSharedPtr<FUICommandInfo>> SetConstructionViewModeCommands;
 
@@ -123,10 +136,22 @@ public:
 		const UDataflow* Dataflow, const FDataflowNode* Node, const FDataflowOutput* Output = nullptr, 
 		const FString& NodeName = FString(), UObject* Asset = nullptr);
 
+	static void EvaluateNode(UE::Dataflow::FContext& Context, const FDataflowNode& Node, const FDataflowOutput* Output, UObject* Asset, UE::Dataflow::FTimestamp& InOutLastNodeTimestamp, UE::Dataflow::FOnPostEvaluationFunction OnEvaluationCompleted);
+
 	/*
 	*  DeleteNodes
 	*/
-	static void DeleteNodes(UDataflow* Graph, const FGraphPanelSelectionSet& SelectedNodes);
+	static void DeleteNodes(UEdGraph* EdGraph, const FGraphPanelSelectionSet& SelectedNodes);
+
+	/*
+	*  FreezeNodes
+	*/
+	static void FreezeNodes(UE::Dataflow::FContext& Context, const FGraphPanelSelectionSet& SelectedNodes);
+
+	/*
+	*  UnfreezeNodes
+	*/
+	static void UnfreezeNodes(UE::Dataflow::FContext& Context, const FGraphPanelSelectionSet& SelectedNodes);
 
 	/*
 	* OnNodeVerifyTitleCommit
@@ -162,17 +187,17 @@ public:
 	/*
 	*  DuplicateNodes
 	*/
-	static void DuplicateNodes(UDataflow* Graph, const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor, const FGraphPanelSelectionSet& SelectedNodes);
+	static void DuplicateNodes(UEdGraph* EdGraph, const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor, const FGraphPanelSelectionSet& SelectedNodes);
 
 	/*
 	*  CopyNodes
 	*/
-	static void CopyNodes(UDataflow* Graph, const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor, const FGraphPanelSelectionSet& SelectedNodes);
+	static void CopyNodes(UEdGraph* EdGraph, const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor, const FGraphPanelSelectionSet& SelectedNodes);
 
 	/*
 	*  PasteSelectedNodes
 	*/
-	static void PasteNodes(UDataflow* Graph, const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor);
+	static void PasteNodes(UEdGraph* EdGraph, const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor);
 
 	/*
 	*  RenameNode

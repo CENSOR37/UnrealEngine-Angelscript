@@ -13,6 +13,16 @@
 
 class URigVMGraph;
 
+namespace ERigVMNodeDefaultValueOverrideState
+{
+	enum Type : int
+	{
+		None, // No override.
+		SomePins, // Some pins have been overriden
+		AllPins, // All pins contains an override 
+	};
+}
+
 /**
  * The Node represents a single statement within a Graph. 
  * Nodes can represent values such as Variables / Parameters,
@@ -110,6 +120,11 @@ public:
 	// Returns the default value for a given pin
 	FString GetOriginalPinDefaultValue(const URigVMPin* InPin) const;
 
+	// Returns 0 if there's no override on this node,
+	// 1 if some pins have an override and
+	// 2 if all pins are overriden
+	ERigVMNodeDefaultValueOverrideState::Type GetPinDefaultValueOverrideState() const;
+
 	// Returns a Pin given it's partial pin path below
 	// this node (for example: "Color.R")
 	UFUNCTION(BlueprintCallable, Category = RigVMNode)
@@ -118,6 +133,10 @@ public:
 	// Returns a root pin given its name
 	UFUNCTION(BlueprintCallable, Category = RigVMNode)
 	URigVMPin* FindRootPinByName(const FName& InPinName) const;
+
+	// Returns the first execute pin
+	UFUNCTION(BlueprintCallable, Category = RigVMNode)
+	URigVMPin* FindExecutePin() const;
 
 	// Returns all of the top-level orphaned Pins of this Node.
 	UFUNCTION(BlueprintCallable, Category = RigVMNode)
@@ -146,6 +165,10 @@ public:
 	// Returns the title of this Node - used for UI.
 	UFUNCTION(BlueprintCallable, Category = RigVMNode)
 	virtual FString GetNodeTitle() const;
+
+	// Returns currently node title set in the node, without any transformations
+	// Warning : The raw title might be ignored by some nodes overrides to GetNodeTitle
+	const FString& GetNodeTitleRaw() const;
 
 	// Returns the 2d position of this node - used for UI.
 	UFUNCTION(BlueprintCallable, Category = RigVMNode)
@@ -376,9 +399,11 @@ public:
 	}
 
 	// returns the display name for a pin
-	virtual FName GetDisplayNameForPin(const FString& InPinPath) const;
+	FName GetDisplayNameForPin(const FString& InPinPath) const;
+	virtual FName GetDisplayNameForPin(const URigVMPin* InPin) const;
 
 	// returns the display name for a struct member
+	static FName GetDisplayNameForStructMember(const URigVMPin* InPin);
 	static FName GetDisplayNameForStructMember(const UStruct* InStruct, const FString& InPath);
 
 	// returns the display name within a property
@@ -389,6 +414,8 @@ public:
 
 	// returns the index of a pin within a category
 	virtual int32 GetIndexInCategoryForPin(const FString& InPinPath) const;
+
+	virtual FText GetTypedToolTipText(const URigVMPin* InPin, const FText& ToolTipBody) const;
 
 private:
 
@@ -407,6 +434,15 @@ protected:
 	virtual FString GetOriginalDefaultValueForRootPin(const URigVMPin* InRootPin) const;
 
 	void UpdateTraitRootPinNames();
+
+public:
+	const uint32& GetCachedValueVersion() const
+	{
+		return NodeVersion;
+	}
+
+protected:
+	void IncrementVersion();
 
 	UPROPERTY()
 	FString NodeTitle;
@@ -454,6 +490,8 @@ protected:
 	TMap<FString, bool> PinCategoryExpansion;
 
 	FString LastAffectedPinCategory;
+
+	uint32 NodeVersion;
 	
 private:
 

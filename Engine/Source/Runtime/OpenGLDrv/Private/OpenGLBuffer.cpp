@@ -7,7 +7,10 @@
 #include "CoreMinimal.h"
 #include "Containers/ResourceArray.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/LowLevelMemStats.h"
+#include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "OpenGLDrv.h"
+#include "RHICoreBufferInitializer.h"
 
 namespace OpenGLConsoleVariables
 {
@@ -176,39 +179,87 @@ void BeginFrame_VertexBufferCleanup()
 	FrameBytes = 0;
 }
 
-FBufferRHIRef FOpenGLDynamicRHI::RHICreateBuffer(FRHICommandListBase& RHICmdList, FRHIBufferDesc const& Desc, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo)
+void FOpenGLBufferBase::Bind()
 {
-	const void* Data = nullptr;
+	VERIFY_GL_SCOPE();
+	FOpenGLDynamicRHI::Get().CachedBindBuffer(Type, Resource);
+}
+
+void FOpenGLBufferBase::OnBufferDeletion()
+{
+	FOpenGLDynamicRHI::Get().OnBufferDeletion(Type, Resource);
+}
+
+static GLenum GetNewBufferType(const FRHIBufferCreateDesc& CreateDesc)
+{
 	GLenum BufferType = 0;
 
-	if (!Desc.IsNull())
+	if (!CreateDesc.IsNull())
 	{
-		// If a resource array was provided for the resource, create the resource pre-populated
-		if(CreateInfo.ResourceArray)
-		{
-			check(Desc.Size == CreateInfo.ResourceArray->GetResourceDataSize());
-			Data = CreateInfo.ResourceArray->GetResourceData();
-		}
-
 		BufferType = GL_ARRAY_BUFFER;
-		if (EnumHasAnyFlags(Desc.Usage, BUF_StructuredBuffer))
+		if (EnumHasAnyFlags(CreateDesc.Usage, BUF_StructuredBuffer))
 		{
 			BufferType = GL_SHADER_STORAGE_BUFFER;
 		}
-		else if (EnumHasAnyFlags(Desc.Usage, BUF_IndexBuffer))
+		else if (EnumHasAnyFlags(CreateDesc.Usage, BUF_IndexBuffer))
 		{
 			BufferType = GL_ELEMENT_ARRAY_BUFFER;
 		}
 	}
 
-	FOpenGLBuffer* Buffer = new FOpenGLBuffer(&RHICmdList, BufferType, Desc, Data);
+	return BufferType;
+}
 
-	if (CreateInfo.ResourceArray)
+FRHIBufferInitializer FOpenGLDynamicRHI::RHICreateBufferInitializer(FRHICommandListBase& RHICmdList, const FRHIBufferCreateDesc& CreateDesc)
+{
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.OwnerName, ELLMTagSet::Assets);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
+	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
+
+	const GLenum BufferType = GetNewBufferType(CreateDesc);
+
+	if (CreateDesc.IsNull())
 	{
-		CreateInfo.ResourceArray->Discard();
+		FOpenGLBuffer* Buffer = new FOpenGLBuffer(&RHICmdList, BufferType, CreateDesc, nullptr);
+		return UE::RHICore::FDefaultBufferInitializer(RHICmdList, Buffer);
 	}
 
-	return Buffer;
+	const void* InitialData = nullptr;
+	if (CreateDesc.InitAction == ERHIBufferInitAction::ResourceArray)
+	{
+		// TODO: move this initialization code path into this method
+		InitialData = CreateDesc.InitialData->GetResourceData();
+	}
+
+	FOpenGLBuffer* Buffer = new FOpenGLBuffer(&RHICmdList, BufferType, CreateDesc, InitialData);
+
+	if (CreateDesc.InitialData)
+	{
+		// Discard the resource array's contents.
+		CreateDesc.InitialData->Discard();
+	}
+
+	if (CreateDesc.InitAction == ERHIBufferInitAction::ResourceArray || CreateDesc.InitAction == ERHIBufferInitAction::Default)
+	{
+		return UE::RHICore::FDefaultBufferInitializer(RHICmdList, Buffer);
+	}
+
+	if (CreateDesc.InitAction == ERHIBufferInitAction::Zeroed)
+	{
+		void* WritableData = RHICmdList.LockBuffer(Buffer, 0, CreateDesc.Size, RLM_WriteOnly);
+		FMemory::Memzero(WritableData, CreateDesc.Size);
+		RHICmdList.UnlockBuffer(Buffer);
+
+		return UE::RHICore::FDefaultBufferInitializer(RHICmdList, Buffer);
+	}
+
+	if (CreateDesc.InitAction == ERHIBufferInitAction::Initializer)
+	{
+		// Use LockBuffer + UnlockBuffer to allow the caller to write initial buffer data
+		return UE::RHICore::FLockBufferInitializer(RHICmdList, Buffer);
+	}
+
+	return UE::RHICore::HandleUnknownBufferInitializerInitAction(RHICmdList, CreateDesc);
 }
 
 void* FOpenGLDynamicRHI::LockBuffer_BottomOfPipe(FRHICommandListBase& RHICmdList, FRHIBuffer* BufferRHI, uint32 Offset, uint32 Size, EResourceLockMode LockMode)
@@ -354,3 +405,11 @@ void FOpenGLDynamicRHI::UnlockStagingBuffer_RenderThread(class FRHICommandListIm
 	check(IsInRenderingThread());
 	GDynamicRHI->RHIUnlockStagingBuffer(StagingBuffer);
 }
+
+
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+void FOpenGLDynamicRHI::RHIUpdateAllocationTags(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer)
+{
+}
+#endif
+

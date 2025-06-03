@@ -30,6 +30,8 @@ namespace AutomationTool
 	[ParamHelp("run", "Run the game after it is built (including server, if -server)", ParamType = typeof(bool))]
 	[ParamHelp("zenstore", "Save cooked output data to the Zen storage server", ParamType = typeof(bool))]
 	[ParamHelp("iterate", "Uses the iterative cooking/deploy", ParamType = typeof(bool))]
+	[ParamHelp("snapshot", "Imports the most recently published project snapshot (if cooking, this forces the use of -cookincremental)", ParamType = typeof(bool))]
+	[ParamHelp("cookincremental", "Cooks incrementally using previously-cooked data or a published snapshot as a base", ParamType = typeof(bool))]
 	public interface IProjectParamsHelpers
 	{
 	}
@@ -307,7 +309,6 @@ namespace AutomationTool
             this.CreateReleaseVersion = InParams.CreateReleaseVersion;
             this.GeneratePatch = InParams.GeneratePatch;
 			this.AddPatchLevel = InParams.AddPatchLevel;
-			this.StageBaseReleasePaks = InParams.StageBaseReleasePaks;
 			this.DLCFile = InParams.DLCFile;
 			this.DiscVersion = InParams.DiscVersion;
             this.DLCIncludeEngineContent = InParams.DLCIncludeEngineContent;
@@ -315,6 +316,8 @@ namespace AutomationTool
 			this.DLCPakPluginFile = InParams.DLCPakPluginFile;
 			this.DLCOverrideCookedSubDir = InParams.DLCOverrideCookedSubDir;
 			this.DLCOverrideStagedSubDir = InParams.DLCOverrideStagedSubDir;
+			this.DLCOverrideCryptoSettings = InParams.DLCOverrideCryptoSettings;
+			this.DLCOverrideEncryptionKeyGuid = InParams.DLCOverrideEncryptionKeyGuid;
 			this.DiffCookedContentPath = InParams.DiffCookedContentPath;
             this.AdditionalBuildOptions = InParams.AdditionalBuildOptions;
             this.AdditionalCookerOptions = InParams.AdditionalCookerOptions;
@@ -400,6 +403,8 @@ namespace AutomationTool
 			this.IgnoreCookErrors = InParams.IgnoreCookErrors;
 			this.KeepFileOpenLog = InParams.KeepFileOpenLog;
 			this.FastCook = InParams.FastCook;
+			this.Snapshot = InParams.Snapshot;
+			this.IncrementalCook = InParams.IncrementalCook;
 			this.Devices = InParams.Devices;
 			this.DeviceNames = InParams.DeviceNames;
 			this.ServerDevice = InParams.ServerDevice;
@@ -422,6 +427,7 @@ namespace AutomationTool
 			this.NumClients = InParams.NumClients;
 			this.Compressed = InParams.Compressed;
 			this.ForceUncompressed = InParams.ForceUncompressed;
+			this.UseMergedModules = InParams.UseMergedModules;
 			this.AdditionalPakOptions = InParams.AdditionalPakOptions;
 			this.AdditionalIoStoreOptions = InParams.AdditionalIoStoreOptions;
 			this.ForceOodleDllVersion = InParams.ForceOodleDllVersion;
@@ -450,6 +456,7 @@ namespace AutomationTool
 			this.ProjectDescriptor = InParams.ProjectDescriptor;
 			this.Upload = InParams.Upload;
 			this.XcodeBuildOptions = InParams.XcodeBuildOptions;
+			this.bMakeMacNative = InParams.bMakeMacNative;
 		}
 
 		/// <summary>
@@ -497,6 +504,7 @@ namespace AutomationTool
 			bool? Clean = null,
 			bool? Compressed = null,
 			bool? ForceUncompressed = null,
+			bool? UseMergedModules = null,
 			string AdditionalPakOptions = null,
 			string AdditionalIoStoreOptions = null,
 			string ForceOodleDllVersion = null,
@@ -528,11 +536,12 @@ namespace AutomationTool
 			string ReferenceContainerCryptoKeys = null,
 			bool? GeneratePatch = null,
 			bool? AddPatchLevel = null,
-			bool? StageBaseReleasePaks = null,
             string DiscVersion = null,
             string DLCName = null,
 			string DLCOverrideCookedSubDir = null,
 			string DLCOverrideStagedSubDir = null,
+			FileReference DLCOverrideCryptoSettings = null,
+			string DLCOverrideEncryptionKeyGuid = null,
 			string DiffCookedContentPath = null,
             bool? DLCIncludeEngineContent = null,
 			bool? DLCPakPluginFile = null,
@@ -561,6 +570,8 @@ namespace AutomationTool
 			bool? IoStore = null,
 			bool? ZenStore = null,
 			string NoZenAutoLaunch = null,
+			string ZenWorkspaceSharePath = null,
+			bool? ZenOmitPakFiles = null,
 			bool? SkipIoStore = null,
 			bool? GenerateOptimizationData = null,
 			bool? Prereqs = null,
@@ -607,6 +618,8 @@ namespace AutomationTool
 			string AdditionalPackageOptions = null,
 			bool? IterativeDeploy = null,
 			bool? FastCook = null,
+			bool? Snapshot = null,
+			bool? IncrementalCook = null,
 			bool? IgnoreCookErrors = null,
 			bool? KeepFileOpenLog = null,
 			bool? CodeSign = null,
@@ -624,7 +637,8 @@ namespace AutomationTool
 			ParamList<string> InMapsToRebuildHLOD = null,
 			ParamList<string> TitleID = null,
 			string Upload = null,
-			string XcodeBuildOptions = null
+			string XcodeBuildOptions = null,
+			bool bMakeMacNative = false
 			)
 		{
 			//
@@ -722,7 +736,6 @@ namespace AutomationTool
             this.BasedOnReleaseVersion = ParseParamValueIfNotSpecified(Command, BasedOnReleaseVersion, "basedonreleaseversion", String.Empty);
             this.GeneratePatch = GetParamValueIfNotSpecified(Command, GeneratePatch, this.GeneratePatch, "GeneratePatch");
             this.AddPatchLevel = GetParamValueIfNotSpecified(Command, AddPatchLevel, this.AddPatchLevel, "AddPatchLevel");
-			this.StageBaseReleasePaks = GetParamValueIfNotSpecified(Command, StageBaseReleasePaks, this.StageBaseReleasePaks, "StageBaseReleasePaks");
 			this.DiscVersion = ParseParamValueIfNotSpecified(Command, DiscVersion, "DiscVersion", String.Empty);
 			this.AdditionalCookerOptions = ParseParamValueIfNotSpecified(Command, AdditionalCookerOptions, "AdditionalCookerOptions", String.Empty);
 		
@@ -793,6 +806,8 @@ namespace AutomationTool
 			{
 				this.AdditionalCookerOptions += string.Format(" -NoZenAutoLaunch={0}", this.NoZenAutoLaunch);
 			}
+			this.ZenWorkspaceSharePath = ParseParamValueIfNotSpecified(Command, ZenWorkspaceSharePath, "ZenWorkspaceSharePath", String.Empty);
+			this.ZenOmitPakFiles = GetParamValueIfNotSpecified(Command, ZenOmitPakFiles, false, "ZenOmitPakFiles");
 			this.GenerateOptimizationData = GetParamValueIfNotSpecified(Command, GenerateOptimizationData, this.GenerateOptimizationData, "makebinaryconfig");
 			
 			this.SkipPak = GetParamValueIfNotSpecified(Command, SkipPak, this.SkipPak, "skippak");
@@ -818,6 +833,7 @@ namespace AutomationTool
 			this.SkipCookingEditorContent = GetParamValueIfNotSpecified(Command, SkipCookingEditorContent, this.SkipCookingEditorContent, "SkipCookingEditorContent");
 			this.Compressed = GetParamValueIfNotSpecified(Command, Compressed, this.Compressed, "compressed");
 			this.ForceUncompressed = GetParamValueIfNotSpecified(Command, ForceUncompressed, this.ForceUncompressed, "ForceUncompressed");
+			this.UseMergedModules = GetParamValueIfNotSpecified(Command, UseMergedModules, this.UseMergedModules, "UseMergedModules");
 			this.AdditionalPakOptions = ParseParamValueIfNotSpecified(Command, AdditionalPakOptions, "AdditionalPakOptions");
 			if (!string.IsNullOrEmpty(this.NoZenAutoLaunch))
 			{
@@ -957,6 +973,10 @@ namespace AutomationTool
 
 			this.IterativeDeploy = GetParamValueIfNotSpecified(Command, IterativeDeploy, this.IterativeDeploy, new string[] {"iterativedeploy", "iterate" } );
 			this.FastCook = GetParamValueIfNotSpecified(Command, FastCook, this.FastCook, "FastCook");
+			this.Snapshot = GetParamValueIfNotSpecified(Command, Snapshot, this.Snapshot, "Snapshot");
+
+			// -snapshot implies the use of -cookincremental for cooking.
+			this.IncrementalCook = this.Snapshot || GetParamValueIfNotSpecified(Command, IncrementalCook, this.IncrementalCook, "cookincremental");
 			this.IgnoreCookErrors = GetParamValueIfNotSpecified(Command, IgnoreCookErrors, this.IgnoreCookErrors, "IgnoreCookErrors");
 			this.KeepFileOpenLog = GetParamValueIfNotSpecified(Command, KeepFileOpenLog, this.KeepFileOpenLog, "KeepFileOpenLog");
 
@@ -1073,6 +1093,7 @@ namespace AutomationTool
 			}
 
 			this.XcodeBuildOptions = ParseParamValueIfNotSpecified(Command, XcodeBuildOptions, "xcodebuildoptions", null);
+			this.bMakeMacNative = GetParamValueIfNotSpecified(Command, null, this.bMakeMacNative, "macnative");
 
 			if (ClientConfigsToBuild == null)
 			{
@@ -1468,6 +1489,16 @@ namespace AutomationTool
 		/// </summary>
 		[Help("nozenautolaunch", "URL to a running Zen server")]
 		public string NoZenAutoLaunch { private set; get; }
+
+		/// <summary>
+		/// Shared: Global path to a Zen workspace share to be passed to the client. Used for Zen pak streaming
+		/// </summary>
+		public string ZenWorkspaceSharePath { private set; get; }
+
+		/// <summary>
+		/// Should omit pak files when deploying build to target for Zen pak streaming
+		/// </summary>
+		public bool ZenOmitPakFiles { private set; get; }
 
 		/// <summary>
 		/// Shared: True if optimization data is generated during staging that can improve loadtimes
@@ -1872,7 +1903,7 @@ namespace AutomationTool
 		public string ReferenceContainerChangesCSVFileName;
 
 		/// <summary>
-		/// Stage: Path to the crypto.json file to use for decrypting ReferenceContainerFlobalFileName, if needed.
+		/// Stage: Path to the crypto.json file to use for decrypting ReferenceContainerGlobalFileName, if needed.
 		/// </summary>
 		public string ReferenceContainerCryptoKeys;
 
@@ -1892,11 +1923,6 @@ namespace AutomationTool
 		/// <summary>
         /// </summary>
         public bool AddPatchLevel;
-
-        /// <summary>
-        /// Are we staging the unmodified pak files from the base release
-		/// </summary>
-        public bool StageBaseReleasePaks;
 
 		/// <summary>
 		/// Name of dlc to cook and package (if this paramter is supplied cooks the dlc and packages it into the dlc directory)
@@ -1933,6 +1959,16 @@ namespace AutomationTool
 		public string DLCOverrideStagedSubDir;
 
 		/// <summary>
+		/// Specifies keys to use rather than those generated from ini files when using a staging manifest (ignored when using chunk manifests)
+		/// </summary>
+		public EncryptionAndSigning.CryptoSettings DLCOverrideCryptoSettings;
+
+		/// <summary>
+		/// Specifies an encryption key for UnrealPak to use when using a staging manifest (not a chunk manifest)
+		/// </summary>
+		public string DLCOverrideEncryptionKeyGuid;
+
+		/// <summary>
 		/// After cook completes diff the cooked content against another cooked content directory.
 		///  report all errors to the log
 		/// </summary>
@@ -1962,6 +1998,11 @@ namespace AutomationTool
 		/// Do not compress packages during cook, override game ProjectPackagingSettings to force it off
 		/// </summary>
 		public bool ForceUncompressed;
+
+		/// <summary>
+		/// Assume that executables will be built with merged modules
+		/// </summary>
+		public bool UseMergedModules;
 		
 		/// <summary>
 		/// Compress packages during cook, override game ProjectPackagingSettings and Platform Hardware Compression settings to force it on
@@ -2038,6 +2079,18 @@ namespace AutomationTool
 
 		[Help("FastCook", "Uses fast cook path if supported by target")]
 		public bool FastCook;
+
+		/// <summary>
+		/// Imports the most recently published project snapshot (if cooking, this forces the use of -cookincremental)
+		/// </summary>
+		[Help("snapshot", "Imports the most recently published project snapshot (if cooking, this forces the use of -cookincremental)")]
+		public bool Snapshot;
+
+		/// <summary>
+		/// Cook: Cooks incrementally using previously-cooked data or a published snapshot as a base
+		/// </summary>
+		[Help("cookincremental", "Cooks incrementally using previously-cooked data or a published snapshot as a base")]
+		public bool IncrementalCook;
 
 		/// <summary>
 		/// Cook: Ignores cook errors and continues with packaging etc.
@@ -2416,6 +2469,9 @@ namespace AutomationTool
 
 		[Help("XcodeBuildOptions", "Extra options to pass to xcodebuild")]
 		public string XcodeBuildOptions { get; set; }
+
+		[Help("macnative", "Generate a \"Designed for iPad\" .app that can be run natively on a silicon Mac")]
+		public bool bMakeMacNative { get; set; }
 
 		private List<SingleTargetProperties> DetectedTargets;
 		private Dictionary<UnrealTargetPlatform, ConfigHierarchy> LoadedEngineConfigs;
@@ -3021,14 +3077,6 @@ namespace AutomationTool
             get { return AddPatchLevel; }
         }
 
-        /// <summary>
-        /// True if we should stage pak files from the base release
-        /// </summary>
-        public bool ShouldStageBaseReleasePaks
-        {
-            get { return StageBaseReleasePaks; }
-        }
-
 		public List<Platform> ClientTargetPlatformInstances
 		{
 			get
@@ -3216,11 +3264,6 @@ namespace AutomationTool
                 throw new AutomationException("Creating a new patch tier requires patch generation");
             }
 
-			if (ShouldStageBaseReleasePaks && !HasBasedOnReleaseVersion)
-			{
-				throw new AutomationException("Staging pak files from the base release requires a base release version");
-			}
-
 			if (HasCreateReleaseVersion && HasDLCName)
             {
                 throw new AutomationException("Can't create a release version at the same time as creating dlc.");
@@ -3333,7 +3376,6 @@ namespace AutomationTool
 				Logger.LogDebug("SkipCookingEditorContent={SkipCookingEditorContent}", SkipCookingEditorContent);
                 Logger.LogDebug("GeneratePatch={GeneratePatch}", GeneratePatch);
 				Logger.LogDebug("AddPatchLevel={AddPatchLevel}", AddPatchLevel);
-				Logger.LogDebug("StageBaseReleasePaks={StageBaseReleasePaks}", StageBaseReleasePaks);
 				Logger.LogDebug("DiscVersion={DiscVersion}", DiscVersion);
 				Logger.LogDebug("CreateReleaseVersion={CreateReleaseVersion}", CreateReleaseVersion);
                 Logger.LogDebug("BasedOnReleaseVersion={BasedOnReleaseVersion}", BasedOnReleaseVersion);

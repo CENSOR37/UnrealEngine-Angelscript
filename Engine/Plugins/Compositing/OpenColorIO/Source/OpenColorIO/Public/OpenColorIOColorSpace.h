@@ -21,21 +21,32 @@ struct OPENCOLORIO_API FOpenColorIOColorSpace
 	GENERATED_BODY()
 
 public:
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	/** Default constructor. */
-	FOpenColorIOColorSpace();
+	FOpenColorIOColorSpace() = default;
+	~FOpenColorIOColorSpace() = default;
+	FOpenColorIOColorSpace(const FOpenColorIOColorSpace&) = default;
+	FOpenColorIOColorSpace(FOpenColorIOColorSpace&&) = default;
+	FOpenColorIOColorSpace& operator=(const FOpenColorIOColorSpace&) = default;
+	FOpenColorIOColorSpace& operator=(FOpenColorIOColorSpace&&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/**
 	 * Create and initialize a new instance.
 	 */
-	FOpenColorIOColorSpace(const FString& InColorSpaceName, int32 InColorSpaceIndex, const FString& InFamilyName);
+	FOpenColorIOColorSpace(const FString& InColorSpaceName, int32 InColorSpaceIndex, const FString& InFamilyName, const FString& InDescription = FString());
 
 	/** The ColorSpace name. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=ColorSpace)
 	FString ColorSpaceName;
 
 	/** The index of the ColorSpace in the config */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=ColorSpace)
-	int32 ColorSpaceIndex;
+#if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.6, "ColorSpaceIndex has been deprecated.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "ColorSpaceIndex has been deprecated."))
+	int32 ColorSpaceIndex_DEPRECATED = INDEX_NONE;
+#endif
 
 	/** 
 	 * The family of this ColorSpace as specified in the configuration file. 
@@ -44,11 +55,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=ColorSpace)
 	FString FamilyName;
 
+	/** Colorspace description. */
+	UPROPERTY()
+	FString Description;
+
 	/** Delimiter used in the OpenColorIO library to make family hierarchies */
 	static const TCHAR* FamilyDelimiter;
 
 public:
-	bool operator==(const FOpenColorIOColorSpace& Other) const { return Other.ColorSpaceIndex == ColorSpaceIndex && Other.ColorSpaceName == ColorSpaceName; }
+	bool operator==(const FOpenColorIOColorSpace& Other) const { return Other.ColorSpaceName == ColorSpaceName; }
 	bool operator!=(const FOpenColorIOColorSpace& Other) const { return !operator==(Other); }
 
 	/**
@@ -90,18 +105,24 @@ struct OPENCOLORIO_API FOpenColorIODisplayView
 
 public:
 	/** Default constructor. */
-	FOpenColorIODisplayView();
+	FOpenColorIODisplayView() = default;
 
 	/**
 	 * Create and initialize a new instance.
 	 */
-	FOpenColorIODisplayView(FStringView InDisplayName, FStringView InViewName);
+	FOpenColorIODisplayView(FStringView InDisplayName, FStringView InViewName, const FString& InDescription = FString());
 
+	/** Display name. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ColorSpace)
 	FString Display;
 
+	/** View name. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ColorSpace)
 	FString View;
+
+	/** Display-view (transform) description. */
+	UPROPERTY()
+	FString Description;
 
 	FString ToString() const;
 
@@ -229,6 +250,12 @@ public:
 
 	bool Serialize(FArchive& Ar);
 	void PostSerialize(const FArchive& Ar);
+
+	/** Determines if this DisplayConfiguration is the same as another.*/
+	bool Equals(const FOpenColorIODisplayConfiguration& Other) const
+	{
+		return bIsEnabled == Other.bIsEnabled && ColorConfiguration.Equals(Other.ColorConfiguration);
+	}
 };
 
 template<> struct TStructOpsTypeTraits<FOpenColorIODisplayConfiguration> : public TStructOpsTypeTraitsBase2<FOpenColorIODisplayConfiguration>

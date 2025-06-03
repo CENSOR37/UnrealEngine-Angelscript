@@ -16,11 +16,17 @@
 
 DECLARE_LOG_CATEGORY_EXTERN(LogAssetManager, Log, All);
 
-/** Defined in C++ file */
+class IAssetRegistry;
+class ITargetPlatform;
+class FAssetManagerEditorModule;
+class FTimerManager;
+class UAssetManagerSettings;
+namespace UE::AssetRegistry { struct FShouldSetManagerContext; }
+namespace UE::Cook { class ICookInfo; }
+struct FCompiledAssetManagerSearchRules;
 struct FPrimaryAssetTypeData;
 struct FPrimaryAssetData;
 struct FPrimaryAssetRulesCustomOverride;
-namespace UE::Cook { class ICookInfo; }
 
 /** Delegate called when acquiring resources/chunks for assets, first parameter will be true if all resources were acquired, false if any failed.
 	Second parameter will contain a list of chunks not yet downloaded */
@@ -31,6 +37,43 @@ DECLARE_DELEGATE_OneParam(FAssetManagerAcquireResourceDelegate, bool /* bSuccess
 
 /** Delegate called when new asset search root is registered due to runtime asset mounting, path will not have a trailing slash */
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAddedAssetSearchRoot, const FString&);
+
+/** EXPERIMENTAL -  Additional parameters for downloading packages 
+ * Asset Manager will automatically create a FStreamableDownloadCachePin for each primary asset requested with download params.
+ * Cache pins can be retrieved with FStreamableHandle::GetDownloadCachePins()
+ * Cache pins will be released along with the primary asset or when bundle state changes.
+ */
+struct FAssetManagerDownloadParams
+{
+	/** Download priority */
+	FStreamableDownloadPriority Priority = UE::StreamableManager::Private::DownloadDefaultPriority;
+	/** If set, any soft references will also be installed */
+	bool bInstallSoftReferences = false;
+
+	bool operator==(const FAssetManagerDownloadParams& Right) const = default;
+};
+
+struct FAssetManagerLoadParams
+{
+	/** [optional] Delegate to call when load finishes. Will be called on the next tick if asset is already loaded, or many seconds later */
+	FStreamableDelegateWithHandle OnComplete;
+	/** [optional] Delegate to call when the load is canceled. Will be called on the next tick or many seconds later */
+	FStreamableDelegateWithHandle OnCancel;
+	/** [optional] delegate that is called periodically as request updates */
+	FStreamableUpdateDelegate OnUpdate;
+	/** [optional] Priority to pass to the streaming system, higher priority will be loaded first */
+	TAsyncLoadPriority Priority = UE::StreamableManager::Private::DefaultAsyncLoadPriority;
+	/** [optional] EXPERIMENTAL - If present, will attempt to download necessary packages with IoStoreOnDemand */
+	TOptional<FAssetManagerDownloadParams> DownloadParams;
+};
+
+enum class EUpdateManagementDatabaseFlags : uint32
+{
+	None = 0,							// No flags
+	BuildChunkMap = (1 << 0),			// if the CachedChunkMap should be built or not.
+	ForceRefresh = (1 << 1),			// When set the database will be forcibly refreshed.
+};
+ENUM_CLASS_FLAGS(EUpdateManagementDatabaseFlags);
 
 /** 
  * A singleton UObject that is responsible for loading and unloading PrimaryAssets, and maintaining game-specific asset references
@@ -206,9 +249,6 @@ public:
 	/** Sees if the passed in object path is a registered primary asset, if so return it. Returns invalid Identifier if not found */
 	ENGINE_API virtual FPrimaryAssetId GetPrimaryAssetIdForPath(const FSoftObjectPath& ObjectPath) const;
 
-	UE_DEPRECATED(5.1, "FName asset paths are deprecated, use FSoftObjectPath instead.")
-	ENGINE_API virtual FPrimaryAssetId GetPrimaryAssetIdForPath(FName ObjectPath) const;
-
 	/** Sees if the package has a primary asset, useful if only the package name is available */
 	ENGINE_API virtual FPrimaryAssetId GetPrimaryAssetIdForPackage(FName PackagePath) const;
 
@@ -230,21 +270,67 @@ public:
 	 * Loads a list of Primary Assets. This will start an async load of those assets, calling callback on completion.
 	 * These assets will stay in memory until explicitly unloaded.
 	 * You can wait on the returned streamable request or poll as needed.
-	 * If there is no work to do, returned handle will be null and delegate will get called before function returns.
+	 * If there is no work to do, returned handle will be null and delegate will get called.
+	 * Prefer the overloads with Param structs for new code.
 	 *
 	 * @param AssetsToLoad		List of primary assets to load
 	 * @param LoadBundles		List of bundles to load for those assets
-	 * @param DelegateToCall	Delegate that will be called on completion, may be called before function returns if assets are already loaded
+	 * @param DelegateToCall	Delegate that will be called on completion
 	 * @param Priority			Async loading priority for this request
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
 	 * @return					Streamable Handle that can be used to poll or wait. You do not need to keep this handle to stop the assets from being unloaded
 	 */
-	ENGINE_API virtual TSharedPtr<FStreamableHandle> LoadPrimaryAssets(const TArray<FPrimaryAssetId>& AssetsToLoad, const TArray<FName>& LoadBundles = TArray<FName>(), FStreamableDelegate DelegateToCall = FStreamableDelegate(), TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority);
+	virtual TSharedPtr<FStreamableHandle> LoadPrimaryAssets(
+		const TArray<FPrimaryAssetId>& AssetsToLoad,
+		const TArray<FName>& LoadBundles = TArray<FName>(),
+		FStreamableDelegate DelegateToCall = FStreamableDelegate(),
+		TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
+	/**
+	 * Loads a list of Primary Assets. This will start an async load of those assets, calling callback on completion.
+	 * These assets will stay in memory until explicitly unloaded.
+	 * You can wait on the returned streamable request or poll as needed.
+	 * If there is no work to do, returned handle will be null and complete delegate will get called.
+	 *
+	 * @param AssetsToLoad		List of primary assets to load
+	 * @param LoadBundles		List of bundles to load for those assets
+	 * @param LoadParams		Contains callbacks and async load priority
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
+	 * @return					Streamable Handle that can be used to poll or wait. You do not need to keep this handle to stop the assets from being unloaded
+	 */
+	ENGINE_API virtual TSharedPtr<FStreamableHandle> LoadPrimaryAssets(
+		const TArray<FPrimaryAssetId>& AssetsToLoad,
+		const TArray<FName>& LoadBundles,
+		FAssetManagerLoadParams&& LoadParams,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
 
-	/** Single asset wrapper */
-	ENGINE_API virtual TSharedPtr<FStreamableHandle> LoadPrimaryAsset(const FPrimaryAssetId& AssetToLoad, const TArray<FName>& LoadBundles = TArray<FName>(), FStreamableDelegate DelegateToCall = FStreamableDelegate(), TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority);
+	/** Single asset wrapper, see LoadPrimaryAssets */
+	virtual TSharedPtr<FStreamableHandle> LoadPrimaryAsset(
+		const FPrimaryAssetId& AssetToLoad,
+		const TArray<FName>& LoadBundles = TArray<FName>(),
+		FStreamableDelegate DelegateToCall = FStreamableDelegate(),
+		TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
+	/** Single asset wrapper, see LoadPrimaryAssets */
+	ENGINE_API virtual TSharedPtr<FStreamableHandle> LoadPrimaryAsset(
+		const FPrimaryAssetId& AssetToLoad,
+		const TArray<FName>& LoadBundles,
+		FAssetManagerLoadParams&& LoadParams,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
 
 	/** Loads all assets of a given type, useful for cooking */
-	ENGINE_API virtual TSharedPtr<FStreamableHandle> LoadPrimaryAssetsWithType(FPrimaryAssetType PrimaryAssetType, const TArray<FName>& LoadBundles = TArray<FName>(), FStreamableDelegate DelegateToCall = FStreamableDelegate(), TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority);
+	virtual TSharedPtr<FStreamableHandle> LoadPrimaryAssetsWithType(
+		FPrimaryAssetType PrimaryAssetType,
+		const TArray<FName>& LoadBundles = TArray<FName>(),
+		FStreamableDelegate DelegateToCall = FStreamableDelegate(),
+		TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
+	/** Loads all assets of a given type, useful for cooking */
+	ENGINE_API virtual TSharedPtr<FStreamableHandle> LoadPrimaryAssetsWithType(
+		FPrimaryAssetType PrimaryAssetType,
+		const TArray<FName>& LoadBundles,
+		FAssetManagerLoadParams&& LoadParams,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
 
 	/** 
 	 * Unloads a list of Primary Assets that were previously Loaded.
@@ -264,30 +350,82 @@ public:
 	/** 
 	 * Changes the bundle state of a set of loaded primary assets.
 	 * You can wait on the returned streamable request or poll as needed.
-	 * If there is no work to do, returned handle will be null and delegate will get called before function returns.
+	 * If there is no work to do, returned handle will be null and delegate will get called.
+	 * Prefer the overloads with Param structs for new code.
+	 *
+	 * @param AssetsToChange	List of primary assets to change state of
+	 * @param AddBundles		List of bundles to add
+	 * @param RemoveBundles		Explicit list of bundles to remove
+	 * @param RemoveAllBundles	[optional] If true, remove all existing bundles even if not in remove list
+	 * @param DelegateToCall	[optional] Delegate that will be called on completion
+	 * @param Priority			[optional] Async loading priority for this request
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
+	 * @return					Streamable Handle that can be used to poll or wait. You do not need to keep this handle to stop the assets from being unloaded
+	 */
+	virtual TSharedPtr<FStreamableHandle> ChangeBundleStateForPrimaryAssets(
+		const TArray<FPrimaryAssetId>& AssetsToChange,
+		const TArray<FName>& AddBundles,
+		const TArray<FName>& RemoveBundles,
+		bool bRemoveAllBundles = false,
+		FStreamableDelegate DelegateToCall = FStreamableDelegate(),
+		TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
+	/**
+	 * Changes the bundle state of a set of loaded primary assets.
+	 * You can wait on the returned streamable request or poll as needed.
+	 * If there is no work to do, returned handle will be null and delegate will get called.
 	 *
 	 * @param AssetsToChange	List of primary assets to change state of
 	 * @param AddBundles		List of bundles to add
 	 * @param RemoveBundles		Explicit list of bundles to remove
 	 * @param RemoveAllBundles	If true, remove all existing bundles even if not in remove list
-	 * @param DelegateToCall	Delegate that will be called on completion, may be called before function returns if assets are already loaded
-	 * @param Priority			Async loading priority for this request
+	 * @param LoadParams		Contains callbacks and async load priority
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
 	 * @return					Streamable Handle that can be used to poll or wait. You do not need to keep this handle to stop the assets from being unloaded
 	 */
-	ENGINE_API virtual TSharedPtr<FStreamableHandle> ChangeBundleStateForPrimaryAssets(const TArray<FPrimaryAssetId>& AssetsToChange, const TArray<FName>& AddBundles, const TArray<FName>& RemoveBundles, bool bRemoveAllBundles = false, FStreamableDelegate DelegateToCall = FStreamableDelegate(), TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority);
+	ENGINE_API virtual TSharedPtr<FStreamableHandle> ChangeBundleStateForPrimaryAssets(
+		const TArray<FPrimaryAssetId>& AssetsToChange,
+		const TArray<FName>& AddBundles,
+		const TArray<FName>& RemoveBundles,
+		bool bRemoveAllBundles,
+		FAssetManagerLoadParams&& LoadParams,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
 
 	/** 
 	 * Changes the bundle state of all loaded primary assets. Only assets matching OldBundles will be modified
 	 * You can wait on the returned streamable request or poll as needed.
-	 * If there is no work to do, returned handle will be null and delegate will get called before function returns.
+	 * If there is no work to do, returned handle will be null and delegate will get called.
+	 * Prefer the overloads with Param structs for new code.
 	 *
 	 * @param NewBundles		New bundle state for the assets that are changed
 	 * @param OldBundles		Old bundle state, it will remove these bundles and replace with NewBundles
-	 * @param DelegateToCall	Delegate that will be called on completion, may be called before function returns if assets are already loaded
-	 * @param Priority			Async loading priority for this request
+	 * @param DelegateToCall	[optional] Delegate that will be called on completion
+	 * @param Priority			[optional] Async loading priority for this request
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
 	 * @return					Streamable Handle that can be used to poll or wait. You do not need to keep this handle to stop the assets from being unloaded
 	 */
-	ENGINE_API virtual TSharedPtr<FStreamableHandle> ChangeBundleStateForMatchingPrimaryAssets(const TArray<FName>& NewBundles, const TArray<FName>& OldBundles, FStreamableDelegate DelegateToCall = FStreamableDelegate(), TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority);
+	virtual TSharedPtr<FStreamableHandle> ChangeBundleStateForMatchingPrimaryAssets(
+		const TArray<FName>& NewBundles,
+		const TArray<FName>& OldBundles,
+		FStreamableDelegate DelegateToCall = FStreamableDelegate(),
+		TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
+	/**
+	 * Changes the bundle state of all loaded primary assets. Only assets matching OldBundles will be modified
+	 * You can wait on the returned streamable request or poll as needed.
+	 * If there is no work to do, returned handle will be null and delegate will get called.
+	 *
+	 * @param NewBundles		New bundle state for the assets that are changed
+	 * @param OldBundles		Old bundle state, it will remove these bundles and replace with NewBundles
+	 * @param LoadParams		Contains callbacks and async load priority
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
+	 * @return					Streamable Handle that can be used to poll or wait. You do not need to keep this handle to stop the assets from being unloaded
+	 */
+	ENGINE_API virtual TSharedPtr<FStreamableHandle> ChangeBundleStateForMatchingPrimaryAssets(
+		const TArray<FName>& NewBundles,
+		const TArray<FName>& OldBundles,
+		FAssetManagerLoadParams&& LoadParams,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
 
 	/** 
 	 * Returns the loading handle associated with the primary asset, it can then be checked for progress or waited on
@@ -341,40 +479,141 @@ public:
 	/**
 	 * Preloads data for a set of assets in a specific bundle state, and returns a handle you must keep active.
 	 * These assets are not officially Loaded, so Unload/ChangeBundleState will not affect them and if you release the handle without otherwise loading the assets they will be freed.
+	 * Prefer the overloads with Param structs for new code.
 	 *
 	 * @param AssetsToLoad		List of primary assets to load
 	 * @param LoadBundles		List of bundles to load for those assets
 	 * @param bLoadRecursive	If true, this will call RecursivelyExpandBundleData and recurse into sub bundles of other primary assets loaded by a bundle reference
-	 * @param DelegateToCall	Delegate that will be called on completion, may be called before function returns if assets are already loaded
-	 * @param Priority			Async loading priority for this request
+	 * @param DelegateToCall	[optional] Delegate that will be called on completion
+	 * @param Priority			[optional] Async loading priority for this request
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
 	 * @return					Streamable Handle that must be stored to keep the preloaded assets from being freed
 	 */
-	ENGINE_API virtual TSharedPtr<FStreamableHandle> PreloadPrimaryAssets(const TArray<FPrimaryAssetId>& AssetsToLoad, const TArray<FName>& LoadBundles, bool bLoadRecursive, FStreamableDelegate DelegateToCall = FStreamableDelegate(), TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority);
+	virtual TSharedPtr<FStreamableHandle> PreloadPrimaryAssets(
+		const TArray<FPrimaryAssetId>& AssetsToLoad,
+		const TArray<FName>& LoadBundles,
+		bool bLoadRecursive,
+		FStreamableDelegate DelegateToCall = FStreamableDelegate(),
+		TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
+	/**
+	 * Preloads data for a set of assets in a specific bundle state, and returns a handle you must keep active.
+	 * These assets are not officially Loaded, so Unload/ChangeBundleState will not affect them and if you release the handle without otherwise loading the assets they will be freed.
+	 *
+	 * @param AssetsToLoad		List of primary assets to load
+	 * @param LoadBundles		List of bundles to load for those assets
+	 * @param bLoadRecursive	If true, this will call RecursivelyExpandBundleData and recurse into sub bundles of other primary assets loaded by a bundle reference
+	 * @param LoadParams		Contains callbacks and async load priority
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
+	 * @return					Streamable Handle that must be stored to keep the preloaded assets from being freed
+	 */
+	ENGINE_API virtual TSharedPtr<FStreamableHandle> PreloadPrimaryAssets(
+		const TArray<FPrimaryAssetId>& AssetsToLoad,
+		const TArray<FName>& LoadBundles,
+		bool bLoadRecursive,
+		FAssetManagerLoadParams&& LoadParams,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
+
+	/**
+	 * Downloads data for a set of assets in a specific bundle state, and returns a handle with a FStreamableDownloadCachePin.
+	 * The FStreamableDownloadCachePin must be kept active to hold the data in the download cache.
+	 * Does not load any assets.
+	 *
+	 * @param AssetsToLoad		List of primary assets to load
+	 * @param LoadBundles		List of bundles to load for those assets
+	 * @param bLoadRecursive	If true, this will call RecursivelyExpandBundleData and recurse into sub bundles of other primary assets loaded by a bundle reference
+	 * @param LoadParams		Contains callbacks and download params. Download params are required.
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
+	 * @return					Streamable Handle
+	 */
+	ENGINE_API virtual TSharedPtr<FStreamableHandle> PredownloadPrimaryAssets(
+		const TArray<FPrimaryAssetId>& AssetsToLoad,
+		const TArray<FName>& LoadBundles,
+		bool bLoadRecursive,
+		FAssetManagerLoadParams&& LoadParams,
+		UE::FSourceLocation Location = UE::FSourceLocation::Current());
 
 	/**
 	 * Load non primary assets with the primary streamable manager.
 	 * This will not auto release the handle, release it if needed.
+	 * Prefer the overloads with Param structs for new code.
 	 * 
 	 * @param AssetList			List of non primary assets to load
-	 * @param DelegateToCall	[optional] Delegate that will be called on completion, may be called before function returns if assets are already loaded
+	 * @param DelegateToCall	[optional] Delegate that will be called on completion
 	 * @param Priority			[optional] Async loading priority for this request
-	 * @param DebguName			[optional] Name of this handle, either FString or anything that can construct FString, will be reported in debug tools, will report Source Location if DebugName is not specified explicitly
+	 * @param DebugName			[optional] Name of this handle, either FString or anything that can construct FString, will be reported in debug tools, will report Source Location if DebugName is not specified explicitly
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
 	 * @return					Streamable Handle that must be stored to keep the preloaded assets from being freed
 	 */
-	template< typename DebugNameType = UE::FSourceLocation >
 	TSharedPtr<FStreamableHandle> LoadAssetList(
 		const TArray<FSoftObjectPath>& AssetList,
 		FStreamableDelegate DelegateToCall = FStreamableDelegate(),
 		TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority,
-		DebugNameType&& DebugNameOrLocation = UE::FSourceLocation::Current());
-
+		FString&& DebugName = FString(TEXT("LoadAssetList")),
+		UE::FSourceLocation&& Location = UE::FSourceLocation::Current());
 	/** rvalue reference overload for Asset List */
-	template< typename DebugNameType = UE::FSourceLocation >
 	TSharedPtr<FStreamableHandle> LoadAssetList(
 		TArray<FSoftObjectPath>&& AssetList,
 		FStreamableDelegate DelegateToCall = FStreamableDelegate(),
 		TAsyncLoadPriority Priority = FStreamableManager::DefaultAsyncLoadPriority,
-		DebugNameType&& DebugNameOrLocation = UE::FSourceLocation::Current());
+		FString&& DebugName = FString(TEXT("LoadAssetList")),
+		UE::FSourceLocation&& Location = UE::FSourceLocation::Current());
+	/**
+	 * lvalue reference overload to load non primary assets with the primary streamable manager.
+	 * This will not auto release the handle, release it if needed.
+	 * Prefer using rvalue reference version as it will not create an extra copy of your input array.
+	 * 
+	 * @param AssetList			List of non primary assets to load
+	 * @param LoadParams		Contains callbacks and async load priority
+	 * @param DebugName			[optional] Name of this handle, either FString or anything that can construct FString, will be reported in debug tools, will report Source Location if DebugName is not specified explicitly
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
+	 * @return					Streamable Handle that must be stored to keep the preloaded assets from being freed
+	 */
+	TSharedPtr<FStreamableHandle> LoadAssetList(
+		const TArray<FSoftObjectPath>& AssetList,
+		FAssetManagerLoadParams&& LoadParams,
+		FString&& DebugName = FString(TEXT("LoadAssetList")),
+		UE::FSourceLocation&& Location = UE::FSourceLocation::Current());
+
+	/**
+	 * Load non primary assets with the primary streamable manager.
+	 * This will not auto release the handle, release it if needed.
+	 * This is a entry point for the set of overloads. Overide it to have your custom behavior.
+	 * 
+	 * @param AssetList			List of non primary assets to load
+	 * @param LoadParams		Contains callbacks and async load priority
+	 * @param DebugName			[optional] Name of this handle, either FString or anything that can construct FString, will be reported in debug tools, will report Source Location if DebugName is not specified explicitly
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
+	 * @return					Streamable Handle that must be stored to keep the preloaded assets from being freed
+	 */
+	ENGINE_API virtual TSharedPtr<FStreamableHandle> LoadAssetList(
+		TArray<FSoftObjectPath>&& AssetList,
+		FAssetManagerLoadParams&& LoadParams,
+		FString&& DebugName = FString(TEXT("LoadAssetList")),
+		UE::FSourceLocation&& Location = UE::FSourceLocation::Current());
+
+	/**
+	 * Download non primary assets with the primary streamable manager.
+	 * Does not load assets after downloading.
+	 * This will not auto release the handle, release it if needed.
+	 * 
+	 * @param AssetList			List of non primary assets to load
+	 * @param LoadParams		Contains callbacks and async load priority
+	 * @param DebugName			[optional] Name of this handle, either FString or anything that can construct FString, will be reported in debug tools, will report Source Location if DebugName is not specified explicitly
+	 * @param Location			[optional] Is not intended for direct use, the parameter catches call site source location and passes it down to the streaming manager. See FStreamingManager.
+	 * @return					Streamable Handle that must be stored to keep the preloaded assets from being freed
+	 */
+	TSharedPtr<FStreamableHandle> DownloadAssetList(
+		const TArray<FSoftObjectPath>& AssetList,
+		FAssetManagerLoadParams&& LoadParams,
+		FString&& DebugName = FString(TEXT("DownloadAssetList")),
+		UE::FSourceLocation&& Location = UE::FSourceLocation::Current());
+	/** rvalue reference overload for Asset List */
+	ENGINE_API TSharedPtr<FStreamableHandle> DownloadAssetList(
+		TArray<FSoftObjectPath>&& AssetList,
+		FAssetManagerLoadParams&& LoadParams,
+		FString&& DebugName = FString(TEXT("DownloadAssetList")),
+		UE::FSourceLocation&& Location = UE::FSourceLocation::Current());
 
 	/** Returns a single AssetBundleInfo, matching Scope and Name */
 	ENGINE_API virtual FAssetBundleEntry GetAssetBundleEntry(const FPrimaryAssetId& BundleScope, FName BundleName) const;
@@ -459,8 +698,6 @@ public:
 	ENGINE_API virtual FPrimaryAssetId DeterminePrimaryAssetIdForObject(const UObject* Object) const;
 
 	/** Reads AssetManagerSettings for specifically redirected asset paths. This is useful if you need to convert older saved data */
-	UE_DEPRECATED(5.1, "Asset path FNames are deprecated, use FSoftObjectPath instead.")
-	ENGINE_API virtual FName GetRedirectedAssetPath(FName OldPath) const;
 	ENGINE_API virtual FSoftObjectPath GetRedirectedAssetPath(const FSoftObjectPath& OldPath) const;
 
 	/** Extracts all FSoftObjectPaths from a Class/Struct */
@@ -521,13 +758,13 @@ public:
 	ENGINE_API virtual void FinishInitialLoading();
 
 	/** Accessor for asset registry */
-	ENGINE_API class IAssetRegistry& GetAssetRegistry() const;
+	ENGINE_API IAssetRegistry& GetAssetRegistry() const;
 
 	/** Return settings object */
-	ENGINE_API const class UAssetManagerSettings& GetSettings() const;
+	ENGINE_API const UAssetManagerSettings& GetSettings() const;
 
 	/** Returns a timer manager that is safe to use for asset loading actions. This will either be the editor or game instance one, or null during very early startup */
-	ENGINE_API class FTimerManager* GetTimerManager() const;
+	ENGINE_API FTimerManager* GetTimerManager() const;
 
 	// Overrides
 	ENGINE_API virtual void BeginDestroy() override;
@@ -571,7 +808,7 @@ public:
 	 * Can be used to modify which packages should be considered to be already cooked.
 	 * Any packages within the PackagesToClearResults will have their cook results cleared and be cooked again if requested by the cooker.
 	 */
-	ENGINE_API virtual void ModifyDLCBasePackages(const ITargetPlatform* TargetPlatform, TArray<FName>& PlatformBasedPackages, TSet<FName>& PackagesToClearResults) const {};
+	virtual void ModifyDLCBasePackages(const ITargetPlatform* TargetPlatform, TArray<FName>& PlatformBasedPackages, TSet<FName>& PackagesToClearResults) const {};
 
 	/**
 	 * If the given package contains a primary asset, get the packages referenced by its AssetBundleEntries.
@@ -606,7 +843,7 @@ public:
 	 * @param OutChunkList List of chunks to actually assign this to
 	 * @param OutOverrideChunkList List of chunks that were added due to override rules, not just normal primary asset rules. Tools use this for dependency checking
 	 */
-	ENGINE_API virtual bool GetPackageChunkIds(FName PackageName, const class ITargetPlatform* TargetPlatform, TArrayView<const int32> ExistingChunkList, TArray<int32>& OutChunkList, TArray<int32>* OutOverrideChunkList = nullptr) const;
+	ENGINE_API virtual bool GetPackageChunkIds(FName PackageName, const ITargetPlatform* TargetPlatform, TArrayView<const int32> ExistingChunkList, TArray<int32>& OutChunkList, TArray<int32>* OutOverrideChunkList = nullptr) const;
 
 	/** 
 	 * Retrieve the encryption key guid for a given chunk ID
@@ -616,9 +853,8 @@ public:
 	 */
 	virtual FGuid GetChunkEncryptionKeyGuid(int32 InChunkId) const { return FGuid(); }
 
-
 	/** Get the encrypted chunk assignments for a give package. Only valid between PreSaveAssetRegistry and PostSaveAssetRegistry */
-	ENGINE_API virtual TSet<int32> GetEncryptedChunkIDsForPackage(FName InPackageName) const { return TSet<int32>(); }
+	virtual TSet<int32> GetEncryptedChunkIDsForPackage(FName InPackageName) const { return TSet<int32>(); }
 
 	/**
 	 * Determine if we should separate the asset registry for this chunk out into its own file and return the unique name that identifies it
@@ -633,16 +869,26 @@ public:
 	virtual int32 GetContentEncryptionGroupChunkID(FName InGroupName) const { return INDEX_NONE; }
 
 	/** Returns the list of chunks assigned to the list of primary assets, which is usually a manager list. This is called by GetPackageChunkIds */
-	ENGINE_API virtual bool GetPrimaryAssetSetChunkIds(const TSet<FPrimaryAssetId>& PrimaryAssetSet, const class ITargetPlatform* TargetPlatform, TArrayView<const int32> ExistingChunkList, TArray<int32>& OutChunkList) const;
+	ENGINE_API virtual bool GetPrimaryAssetSetChunkIds(const TSet<FPrimaryAssetId>& PrimaryAssetSet, const ITargetPlatform* TargetPlatform, TArrayView<const int32> ExistingChunkList, TArray<int32>& OutChunkList) const;
 
 	/** Resets all asset manager data, called in the editor to reinitialize the config */
 	ENGINE_API virtual void ReinitializeFromConfig();
 
 	/** Updates the asset management database if needed */
-	ENGINE_API virtual void UpdateManagementDatabase(bool bForceRefresh = false);
+	UE_DEPRECATED(5.6, "UpdateManagementDatabase as been updated to take InFlags instead.")
+	ENGINE_API virtual void UpdateManagementDatabase(bool bForceRefresh);
+	ENGINE_API virtual void UpdateManagementDatabase(EUpdateManagementDatabaseFlags InFlags = EUpdateManagementDatabaseFlags::BuildChunkMap);
 
 	/** Returns the chunk information map computed during UpdateManagementDatabase */
 	ENGINE_API const TMap<int32, FAssetManagerChunkInfo>& GetChunkManagementMap() const;
+
+	/**
+	 * Called post cook to build the chunk map only with the packages which have been cooked.
+	 * Provides the StartupPackages which will go into chunk 0.
+	 *
+	 * It's expected this function will set the value of CachedChunkMap which can be used for package chunk assignment.
+	 */
+	UE_INTERNAL ENGINE_API void UpdateCachedChunkMapAfterCook(const TSet<FName>& AllCookedPackages, const TSet<FName>& StartupPackages);
 
 	/** Handles applying Asset Labels and should be overridden to do any game-specific labelling */
 	ENGINE_API virtual void ApplyPrimaryAssetLabels();
@@ -654,7 +900,7 @@ public:
 	 * Initializes asset bundle data from a passed in struct or class, this will read the AssetBundles metadata off the UProperties. As an example this property definition:
 	 *
 	 * UPROPERTY(EditDefaultsOnly, Category=Data, meta = (AssetBundles = "Client,Server"))
-	 * TSoftObjectPtr<class UCurveTable> CurveTableReference;
+	 * TSoftObjectPtr<UCurveTable> CurveTableReference;
 	 *
 	 * Would add the value of CurveTableReference to both the Client and Server asset bundles
 	 *
@@ -673,7 +919,7 @@ public:
 	/** 
 	  * Called immediately before saving the asset registry during cooking
 	  */
-	virtual void PreSaveAssetRegistry(const class ITargetPlatform* TargetPlatform, const TSet<FName>& InCookedPackages) {}
+	virtual void PreSaveAssetRegistry(const ITargetPlatform* TargetPlatform, const TSet<FName>& InCookedPackages) {}
 
 	/** 
 	  * Called immediately after saving the asset registry during cooking
@@ -697,11 +943,33 @@ public:
 	}
 #endif
 
+	/**
+	 * Allows the asset manager to override the chunkID to be a string rather than integer value.
+	 * Used at cook time and runtime to determine how to map chunkids to the potential string override.
+	 * This does not update the internal asset registry number only the generated pak chunk file name.
+	 * The AssetRegistryGenerator will request this mapping during Chunk Generation time.
+	 * All strings must be be alpha numeric with no spaces.
+	 *
+	 * When overriding it's recommended to setup PlatformChunk mapping via the InstallBundle rules.
+	 * When a pak chunk does not have a parseable number the default platform chunk will be 0 unless InstallBundle rules override that.
+	 *
+	 * 
+	 * @param ChunkIdStringOverride - Out parameter for the override information of a chunkID to string.
+	 */
+	virtual void GetPakChunkIdToStringMapping(TMap<int32, FString>& ChunkIdStringOverride) {}
+	/**
+	 * Helper to make it easy to get the ChunkId based on the string override for a pakchunk.
+	 * see "GetPakChunkIdToStringMapping" for more information
+	 *
+	 * @param ChunkIdStringOverride - Out parameter for getting the chunkID based on the string override.
+	 */
+	ENGINE_API void GetPakStringToChunkIdMapping(TMap<FString, int32>& StringOverrideToChunkId);
+
 protected:
-	friend class FAssetManagerEditorModule;
+	friend FAssetManagerEditorModule;
 
 	/** Internal helper function that attempts to get asset data from the specified path; Accounts for possibility of blueprint classes ending in _C */
-	ENGINE_API virtual void GetAssetDataForPathInternal(class IAssetRegistry& AssetRegistry, const FString& AssetPath, OUT FAssetData& OutAssetData) const;
+	ENGINE_API virtual void GetAssetDataForPathInternal(IAssetRegistry& AssetRegistry, const FString& AssetPath, OUT FAssetData& OutAssetData) const;
 
 	/** Updates the asset data cached on the name data; returns false if the asset is not a valid primary asset. */
 	ENGINE_API virtual bool TryUpdateCachedAssetData(const FPrimaryAssetId& PrimaryAssetId, const FAssetData& NewAssetData, bool bAllowDuplicates);
@@ -710,17 +978,20 @@ protected:
 	ENGINE_API FPrimaryAssetData* GetNameData(const FPrimaryAssetId& PrimaryAssetId, bool bCheckRedirector = true);
 	ENGINE_API const FPrimaryAssetData* GetNameData(const FPrimaryAssetId& PrimaryAssetId, bool bCheckRedirector = true) const;
 
-	/** Rebuilds the ObjectReferenceList, needed after global object state has changed */
-	UE_DEPRECATED(5.3, "Function was split up into different callsites. Use OnObjectReferenceListInvalidated() if you need a hook in the same place.")
-	ENGINE_API virtual void RebuildObjectReferenceList();
-
 	ENGINE_API virtual void OnObjectReferenceListInvalidated();
 
 	ENGINE_API void CallPreGarbageCollect();
 	ENGINE_API virtual void PreGarbageCollect();
 
 	/** Called when an internal load handle finishes, handles setting to pending state */
-	ENGINE_API virtual void OnAssetStateChangeCompleted(FPrimaryAssetId PrimaryAssetId, TSharedPtr<FStreamableHandle> BoundHandle, FStreamableDelegate WrappedDelegate);
+	UE_DEPRECATED(5.6, "Use NotifyOnAssetStateChangeCompleted instead")
+	virtual void OnAssetStateChangeCompleted(FPrimaryAssetId PrimaryAssetId, TSharedPtr<FStreamableHandle> BoundHandle, FStreamableDelegate WrappedDelegate) { checkf(false, TEXT("Deprecated")); }
+
+	/** Called when an internal load handle finishes */
+	virtual void NotifyOnAssetStateChangeCompleted(const FPrimaryAssetId& PrimaryAssetId) {}
+
+	/** Called when an internal load handle finishes, handles setting to pending state */
+	ENGINE_API void OnAssetStateChangeCompleted(TSharedPtr<FStreamableHandle> BoundHandle, FPrimaryAssetId PrimaryAssetId);
 
 	/** Scans all asset types specified in DefaultGame */
 	ENGINE_API virtual void ScanPrimaryAssetTypesFromConfig();
@@ -750,12 +1021,22 @@ protected:
 	ENGINE_API virtual void OnChunkDownloaded(uint32 ChunkId, bool bSuccess);
 
 	/** Called to load asset list */
-	ENGINE_API virtual TSharedPtr<FStreamableHandle> LoadAssetListInternal(TArray<FSoftObjectPath>&& AssetList, FStreamableDelegate&& DelegateToCall, TAsyncLoadPriority Priority, FString&& DebugName);
+	UE_DEPRECATED(5.6, "Function was renamed to LoadAssetList that accepts FAssetManagerLoadParams struct.")
+	virtual TSharedPtr<FStreamableHandle> LoadAssetListInternal(TArray<FSoftObjectPath>&& AssetList, FStreamableDelegateWithHandle&& DelegateToCall, TAsyncLoadPriority Priority, FString&& DebugName)
+	{
+		checkf(false, TEXT("Deprecated"));
+		return nullptr;
+	}
 
 #if WITH_EDITOR
 	/** Function used during creating Management references to decide when to recurse and set references */
-	ENGINE_API virtual EAssetSetManagerResult::Type ShouldSetManager(const FAssetIdentifier& Manager, const FAssetIdentifier& Source, const FAssetIdentifier& Target,
-		UE::AssetRegistry::EDependencyCategory Category, UE::AssetRegistry::EDependencyProperty Properties, EAssetSetManagerFlags::Type Flags) const;
+	ENGINE_API virtual EAssetSetManagerResult::Type ShouldSetManager(UE::AssetRegistry::FShouldSetManagerContext& Context) const;
+	UE_DEPRECATED(5.6, "Override the version that takes an FShouldSetManagerContext instead.")
+	virtual EAssetSetManagerResult::Type ShouldSetManager(const FAssetIdentifier& Manager, const FAssetIdentifier& Source, const FAssetIdentifier& Target,
+		UE::AssetRegistry::EDependencyCategory Category, UE::AssetRegistry::EDependencyProperty Properties, EAssetSetManagerFlags::Type Flags) const
+	{
+		return EAssetSetManagerResult::DoNotSet;
+	}
 
 	/** Called when asset registry is done loading off disk, will finish any deferred loads */
 	ENGINE_API virtual void OnAssetRegistryFilesLoaded();
@@ -781,6 +1062,9 @@ protected:
 	/** Scans the respective PackagePath for public assets to include in PackagesToCook */
 	ENGINE_API virtual void GatherPublicAssetsForPackage(FName PackagePath, TArray<FName>& PackagesToCook) const;
 
+	/** Scans the respective PackagePath for public assets to include in AssetsToCook */
+	ENGINE_API virtual void GatherPublicAssetsForPackage(FName PackagePath, TSet<FSoftObjectPath>& AssetsToCook) const;
+
 	/** Called right before PIE starts, will refresh asset directory and can be overriden to preload assets */
 	ENGINE_API virtual void PreBeginPIE(bool bStartSimulate);
 
@@ -794,7 +1078,19 @@ protected:
 	 * @param PackagesToUpdateChunksFor - the packages needing chunk assignment as part of the management database update.
 	 * @return a new CachedChunkMap to be used.
 	 */
+	UE_DEPRECATED(5.6, "BuildChunkMap now takes 2 additional arguments")
 	ENGINE_API virtual TMap<int32, FAssetManagerChunkInfo> BuildChunkMap(const TSet<FName>& PackagesToUpdateChunksFor) const;
+
+	/**
+	 * Used by UpdateManagementDatabase and at the end of the cook to build the CachedChunkMap.
+	 * Should return a new cachedChunkMap.
+	 *
+	 * @param PackagesToUpdateChunksFor - the packages needing chunk assignment as part of the management database update.
+	 * @param StartupPackages - All the known startup packages. When called from UpdateManagementDatabase, this will be empty.
+	 * @param PackageThatWereCooked - All the known packages that were cooked. When called from UpdateManagementDatabase, this will be empty.
+	 * @return a new CachedChunkMap to be used.
+	 */
+	ENGINE_API virtual TMap<int32, FAssetManagerChunkInfo> BuildChunkMap(const TSet<FName>& PackagesToUpdateChunksFor, const TSet<FName>& StartupPackages, const TSet<FName>& PackageThatWereCooked) const;
 
 	/** Copy of the asset state before PIE was entered, return to that when PIE completes */
 	TMap<FPrimaryAssetId, TArray<FName>> PrimaryAssetStateBeforePIE;
@@ -955,49 +1251,108 @@ private:
 	TMap<FName, TArray<FTopLevelAssetPath>> AssetBundlePathsForPackage;
 #endif
 
-	mutable class IAssetRegistry* CachedAssetRegistry;
-	mutable const class UAssetManagerSettings* CachedSettings;
+	mutable IAssetRegistry* CachedAssetRegistry;
+	mutable const UAssetManagerSettings* CachedSettings;
 
-	friend struct FCompiledAssetManagerSearchRules;
+	friend FCompiledAssetManagerSearchRules;
 };
 
-template< typename DebugNameType >
-TSharedPtr<FStreamableHandle> UAssetManager::LoadAssetList(
-	TArray<FSoftObjectPath>&& AssetList,
-	FStreamableDelegate DelegateToCall,
-	TAsyncLoadPriority Priority,
-	DebugNameType&& DebugNameOrLocation)
+inline TSharedPtr<FStreamableHandle> UAssetManager::LoadPrimaryAssets(const TArray<FPrimaryAssetId>& AssetsToLoad, const TArray<FName>& LoadBundles, FStreamableDelegate DelegateToCall, TAsyncLoadPriority Priority, UE::FSourceLocation Location)
 {
-	if constexpr (std::is_same_v<std::decay_t<DebugNameType>, UE::FSourceLocation>)
-	{
-		return LoadAssetListInternal(
-			MoveTemp(AssetList),
-			MoveTemp(DelegateToCall),
-			Priority,
-			UE::SourceLocation::ToFileAndLineString(DebugNameOrLocation));
-	}
-	else
-	{
-		return LoadAssetListInternal(
-			MoveTemp(AssetList),
-			MoveTemp(DelegateToCall),
-			Priority,
-			FString{ Forward<DebugNameType>(DebugNameOrLocation) });
-	}
+	FAssetManagerLoadParams LoadParams;
+	LoadParams.OnComplete = UE::StreamableManager::Private::WrapDelegate(DelegateToCall);
+	LoadParams.Priority = Priority;
+
+	return LoadPrimaryAssets(AssetsToLoad, LoadBundles, MoveTemp(LoadParams), MoveTemp(Location));
 }
 
+inline TSharedPtr<FStreamableHandle> UAssetManager::LoadPrimaryAsset(const FPrimaryAssetId& AssetToLoad, const TArray<FName>& LoadBundles, FStreamableDelegate DelegateToCall, TAsyncLoadPriority Priority, UE::FSourceLocation Location)
+{
+	FAssetManagerLoadParams LoadParams;
+	LoadParams.OnComplete = UE::StreamableManager::Private::WrapDelegate(DelegateToCall);
+	LoadParams.Priority = Priority;
 
-template< typename DebugNameType >
-TSharedPtr<FStreamableHandle> UAssetManager::LoadAssetList(
+	return LoadPrimaryAsset(AssetToLoad, LoadBundles, MoveTemp(LoadParams), MoveTemp(Location));
+}
+
+inline TSharedPtr<FStreamableHandle> UAssetManager::LoadPrimaryAssetsWithType(FPrimaryAssetType PrimaryAssetType, const TArray<FName>& LoadBundles, FStreamableDelegate DelegateToCall, TAsyncLoadPriority Priority, UE::FSourceLocation Location)
+{
+	FAssetManagerLoadParams LoadParams;
+	LoadParams.OnComplete = UE::StreamableManager::Private::WrapDelegate(DelegateToCall);
+	LoadParams.Priority = Priority;
+
+	return LoadPrimaryAssetsWithType(PrimaryAssetType, LoadBundles, MoveTemp(LoadParams), MoveTemp(Location));
+}
+
+inline TSharedPtr<FStreamableHandle> UAssetManager::ChangeBundleStateForPrimaryAssets(const TArray<FPrimaryAssetId>& AssetsToChange, const TArray<FName>& AddBundles, const TArray<FName>& RemoveBundles, bool bRemoveAllBundles, FStreamableDelegate DelegateToCall, TAsyncLoadPriority Priority, UE::FSourceLocation Location)
+{
+	FAssetManagerLoadParams LoadParams;
+	LoadParams.OnComplete = UE::StreamableManager::Private::WrapDelegate(MoveTemp(DelegateToCall));
+	LoadParams.Priority = Priority;
+
+	return ChangeBundleStateForPrimaryAssets(AssetsToChange, AddBundles, RemoveBundles, bRemoveAllBundles, MoveTemp(LoadParams), MoveTemp(Location));
+}
+
+inline TSharedPtr<FStreamableHandle> UAssetManager::ChangeBundleStateForMatchingPrimaryAssets(const TArray<FName>& NewBundles, const TArray<FName>& OldBundles, FStreamableDelegate DelegateToCall, TAsyncLoadPriority Priority, UE::FSourceLocation Location)
+{
+	FAssetManagerLoadParams LoadParams;
+	LoadParams.OnComplete = UE::StreamableManager::Private::WrapDelegate(DelegateToCall);
+	LoadParams.Priority = Priority;
+
+	return ChangeBundleStateForMatchingPrimaryAssets(NewBundles, OldBundles, MoveTemp(LoadParams), MoveTemp(Location));
+}
+
+inline TSharedPtr<FStreamableHandle> UAssetManager::PreloadPrimaryAssets(const TArray<FPrimaryAssetId>& AssetsToLoad, const TArray<FName>& LoadBundles, bool bLoadRecursive, FStreamableDelegate DelegateToCall, TAsyncLoadPriority Priority, UE::FSourceLocation Location)
+{
+	FAssetManagerLoadParams LoadParams;
+	LoadParams.OnComplete = UE::StreamableManager::Private::WrapDelegate(MoveTemp(DelegateToCall));
+	LoadParams.Priority = Priority;
+
+	return PreloadPrimaryAssets(AssetsToLoad, LoadBundles, bLoadRecursive, MoveTemp(LoadParams), MoveTemp(Location));
+}
+
+inline TSharedPtr<FStreamableHandle> UAssetManager::LoadAssetList(
 	const TArray<FSoftObjectPath>& AssetList,
 	FStreamableDelegate DelegateToCall,
 	TAsyncLoadPriority Priority,
-	DebugNameType&& DebugNameOrLocation)
+	FString&& DebugName,
+	UE::FSourceLocation&& Location)
 {
-	// explicit copy
-	return LoadAssetList(
-		TArray<FSoftObjectPath>{AssetList},
-		MoveTemp(DelegateToCall),
-		Priority,
-		Forward<DebugNameType>(DebugNameOrLocation));
+	FAssetManagerLoadParams LoadParams;
+	LoadParams.OnComplete = UE::StreamableManager::Private::WrapDelegate(MoveTemp(DelegateToCall));
+	LoadParams.Priority = Priority;
+
+	return LoadAssetList(CopyTemp(AssetList), MoveTemp(LoadParams), MoveTemp(DebugName), MoveTemp(Location));
+}
+
+inline TSharedPtr<FStreamableHandle> UAssetManager::LoadAssetList(
+	TArray<FSoftObjectPath>&& AssetList,
+	FStreamableDelegate DelegateToCall,
+	TAsyncLoadPriority Priority,
+	FString&& DebugName,
+	UE::FSourceLocation&& Location)
+{
+	FAssetManagerLoadParams LoadParams;
+	LoadParams.OnComplete = UE::StreamableManager::Private::WrapDelegate(MoveTemp(DelegateToCall));
+	LoadParams.Priority = Priority;
+
+	return LoadAssetList(MoveTemp(AssetList), MoveTemp(LoadParams), MoveTemp(DebugName), MoveTemp(Location));
+}
+
+inline TSharedPtr<FStreamableHandle> UAssetManager::LoadAssetList(
+	const TArray<FSoftObjectPath>& AssetList,
+	FAssetManagerLoadParams&& LoadParams,
+	FString&& DebugName,
+	UE::FSourceLocation&& Location)
+{
+	return LoadAssetList(CopyTemp(AssetList), MoveTemp(LoadParams), MoveTemp(DebugName), MoveTemp(Location));
+}
+
+inline TSharedPtr<FStreamableHandle> UAssetManager::DownloadAssetList(
+	const TArray<FSoftObjectPath>& AssetList,
+	FAssetManagerLoadParams&& LoadParams,
+	FString&& DebugName,
+	UE::FSourceLocation&& Location)
+{
+	return DownloadAssetList(CopyTemp(AssetList), MoveTemp(LoadParams), MoveTemp(DebugName), MoveTemp(Location));
 }

@@ -5,9 +5,6 @@
 #include "Chaos/AABB.h"
 #include "Chaos/ConvexStructureData.h"
 #include "Chaos/MassProperties.h"
-
-#include "Math/UnrealMathVectorCommon.h"
-
 #include "CollisionConvexMesh.h"
 #include "ChaosArchive.h"
 #include "ChaosCheck.h"
@@ -477,6 +474,30 @@ namespace Chaos
 			return INDEX_NONE;
 		}
 
+		// Get the half edge index for a given plane
+		inline int32 GetPlaneHalfEdge(int32 PlaneIndex, int32 PlaneEdgeIndex) const
+		{
+			if (StructureData.IsValid())
+			{
+				return StructureData.GetPlaneHalfEdge(PlaneIndex, PlaneEdgeIndex);
+			}
+			return INDEX_NONE;
+		}
+
+		// Get the half edges associated with an edge
+		inline void GetHalfEdges(int32 EdgeIndex, int32& OutHalfEdge0, int32& OutHalfEdge1) const
+		{
+			if (StructureData.IsValid())
+			{
+				StructureData.GetHalfEdges(EdgeIndex, OutHalfEdge0, OutHalfEdge1);
+				return;
+			}
+
+			OutHalfEdge0 = INDEX_NONE;
+			OutHalfEdge1 = INDEX_NONE;
+			return;
+		}
+
 		inline int32 NumPlanes() const
 		{
 			return Planes.Num();
@@ -535,7 +556,7 @@ namespace Chaos
 				const FPlaneType& OpposingFace = GetFaces()[FaceIndex];
 				return OpposingFace.Normal();
 			}
-			return FVec3(0.f, 0.f, 1.f);
+			return OriginalNormal;
 		}
 
 		CHAOS_API virtual int32 FindClosestFaceAndVertices(const FVec3& Position, TArray<FVec3>& FaceVertices, FReal SearchDist = 0.01f) const override;
@@ -971,9 +992,9 @@ namespace Chaos
 			Ar.UsingCustomVersion(FReleaseObjectVersion::GUID);
 			if (Ar.CustomVer(FReleaseObjectVersion::GUID) >= FReleaseObjectVersion::MarginAddedToConvexAndBox)
 			{
-				FRealSingle MarginFloat = (FRealSingle)FImplicitObject::Margin; // LWC_TODO : potential precision loss, to be changed when we can serialize FReal as double
+				FRealSingle MarginFloat = (FRealSingle)FImplicitObject::Margin;
 				Ar << MarginFloat;
-				FImplicitObject::Margin = (FReal)MarginFloat;
+				FImplicitObject::Margin = MarginFloat;
 			}
 
 			if (Ar.CustomVer(FReleaseObjectVersion::GUID) >= FReleaseObjectVersion::StructureDataAddedToConvex)
@@ -1049,7 +1070,7 @@ namespace Chaos
 
 		FVec3 GetCenter() const
 		{
-			return FVec3(0);
+			return GetCenterOfMass();
 		}
 
 #if INTEL_ISPC

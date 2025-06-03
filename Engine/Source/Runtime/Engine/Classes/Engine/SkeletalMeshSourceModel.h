@@ -18,6 +18,8 @@ class USkeletalMeshDescriptionBulkData : public UMeshDescriptionBaseBulkData
 	GENERATED_BODY()
 public:
 	ENGINE_API USkeletalMeshDescriptionBulkData();
+
+	void Initialize();
 };
 
 
@@ -131,6 +133,11 @@ struct FSkeletalMeshSourceModel
 	 */
 	TConstArrayView<FName> GetMorphTargetNames() const;
 
+	/** Get the vertex color GUID as an optional value. If the mesh has no vertex colors defined, then
+	 *  an empty optional is returned.
+	 */
+	TOptional<FGuid> GetVertexColorGuid() const;
+	
 private:
 #if WITH_EDITOR
 	USkeletalMesh* GetOwner() const;
@@ -200,6 +207,12 @@ private:
 	// List of all morph targets stored on the mesh.
 	UPROPERTY()
 	TArray<FName> CachedMorphTargetNames{ NAME_None };
+	
+	UPROPERTY()
+	TOptional<bool> CachedHasVertexColors;
+
+	UPROPERTY()
+	FGuid CachedVertexColorGuid;
 	
 #if WITH_EDITORONLY_DATA
 	/**

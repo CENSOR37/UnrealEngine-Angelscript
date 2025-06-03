@@ -13,6 +13,7 @@
 #include "Math/UnrealMath.h"
 #include "PrimitiveSceneProxy.h"
 #include "SceneTypes.h"
+#include "SceneView.h"
 
 class FLightPrimitiveInteraction;
 class FLightSceneInfo;
@@ -83,7 +84,7 @@ struct FSortedLightSceneInfo
 		struct
 		{
 			// Note: the order of these members controls the light sort order!
-			// Currently bHandledByLumen is the MSB and LightType is LSB
+			// Currently bHandledByMegaLights is the MSB and LightType is LSB
 			/** The type of light. */
 			uint32 LightType : LightType_NumBits;
 			/** Whether the light uses a light function. */
@@ -99,11 +100,14 @@ struct FSortedLightSceneInfo
 			 * Super-set of lights supporting tiled, so the tiled lights will end up in the first part of this range.
 			 */
 			uint32 bClusteredDeferredNotSupported : 1;
+			/** Mega Lights must be sorted by GPU Scene Light Index - this field will only be set for MegaLights which don't rely on ordering of the other fields */
+			uint32 LightSceneId : LIGHT_ID_NUM_BITS;
 			/** Whether the light should be handled by Mega Lights, these will be sorted to the end so they can be skipped */
 			uint32 bHandledByMegaLights : 1;
 		} Fields;
 		/** Sort key bits packed into an integer. */
-		int32 Packed;
+		uint32 Packed;
+		static_assert(sizeof(Packed) >= sizeof(Fields), "SortKey Packed representation must include all bits in Fields");
 	} SortKey;
 
 	const FLightSceneInfo* LightSceneInfo;
@@ -150,6 +154,7 @@ struct FSortedLightSetSceneInfo
 	bool bHasRectLights = false;
 	bool bHasLightFunctions = false;
 	bool bHasLightChannels = false;
+	bool bHasFirstPersonSelfShadowLights = false;
 
 	FSimpleLightArray SimpleLights;
 	TArray<FSortedLightSceneInfo, SceneRenderingAllocator> SortedLights;
@@ -331,7 +336,9 @@ public:
 
 	bool ShouldRecordShadowSubjectsForMobile() const;
 
-	uint32 PackLightTypeAndShadowMapChannelMask(bool bAllowStaticLighting, bool bLightFunction = false) const;
+	// Extra data such as shadow channel masks, light type and flags packed into a uint32.
+	// Unpacked in shader using helper functions defined in LightData.ush
+	uint32 PackExtraData(bool bAllowStaticLighting, bool bLightFunction, bool bMegaLight, bool bClusteredDeferredSupported) const;
 };
 
 /** Defines how the light is stored in the scene's light octree. */

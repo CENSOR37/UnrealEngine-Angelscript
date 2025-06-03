@@ -11,16 +11,19 @@
 #include "USDGeomMeshConversion.h"
 #include "USDIntegrationUtils.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDProjectSettings.h"
+#include "USDShadeConversion.h"
 #include "USDSkeletalDataConversion.h"
 #include "USDTypesConversion.h"
 #include "USDUnrealAssetInfo.h"
+#include "USDUtilitiesModule.h"
+#include "USDValueConversion.h"
 #include "UsdWrappers/SdfPath.h"
 #include "UsdWrappers/UsdPrim.h"
 #include "UsdWrappers/UsdStage.h"
+#include "UsdWrappers/VtValue.h"
 
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimSequence.h"
@@ -50,11 +53,18 @@
 #include "GroomCache.h"
 #include "InstancedFoliageActor.h"
 #include "LandscapeProxy.h"
+#include "Materials/Material.h"
 #include "Misc/PackageName.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Sound/AmbientSound.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SBorder.h"
 #include "Widgets/Notifications/SNotificationList.h"
+#include "Widgets/Text/STextBlock.h"
+#if WITH_EDITOR
+#include "Editor.h"
+#endif	  // WITH_EDITOR
 
 #if USE_USD_SDK
 #include "USDIncludesStart.h"
@@ -62,6 +72,7 @@
 #include "pxr/base/tf/token.h"
 #include "pxr/usd/kind/registry.h"
 #include "pxr/usd/sdf/copyUtils.h"
+#include "pxr/usd/sdf/schema.h"
 #include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/editContext.h"
 #include "pxr/usd/usd/modelAPI.h"
@@ -69,6 +80,7 @@
 #include "pxr/usd/usd/primCompositionQuery.h"
 #include "pxr/usd/usd/primRange.h"
 #include "pxr/usd/usd/stage.h"
+#include "pxr/usd/usd/stageCache.h"
 #include "pxr/usd/usd/variantSets.h"
 #include "pxr/usd/usdGeom/camera.h"
 #include "pxr/usd/usdGeom/gprim.h"
@@ -89,6 +101,7 @@
 #include "pxr/usd/usdSkel/cache.h"
 #include "pxr/usd/usdSkel/root.h"
 #include "pxr/usd/usdSkel/skeletonQuery.h"
+#include "pxr/usd/usdUtils/stageCache.h"
 #include "pxr/usd/usdVol/openVDBAsset.h"
 #include "pxr/usd/usdVol/volume.h"
 #include "USDIncludesEnd.h"
@@ -112,6 +125,15 @@ static FAutoConsoleVariableRef CVarCheapUniquePrimPathGeneration(
 	GCheapUniquePrimPathGeneration,
 	TEXT(
 		"When exporting Levels and LevelSequences, we'll by default use a mechanism of ensuring unique prim paths that guarantees a unique path for each UObject. It can be somewhat expensive depending on the use-case, so if you have other ways of ensuring actor labels are unique, you can set this to true to use another method of producing unique prim paths that is much faster, but can't handle some kinds of actor label collisions."
+	)
+);
+
+static bool bRemoveDuplicates = true;
+static FAutoConsoleVariableRef CVarRemoveDuplicates(
+	TEXT("USD.Volume.RemoveDuplicateAnimatedFrames"),
+	bRemoveDuplicates,
+	TEXT(
+		"If this is true (default), the contents of a .VDB file are added only once to animated Sparse Volume Textures (SVT), even if the same file shows in multiple different time samples. If this is false, every OpenVDBAsset prim filePath time sample is parsed as a new frame on the animated SVT."
 	)
 );
 
@@ -154,19 +176,16 @@ namespace USDConversionUtilsImpl
 		if (IgnoredPrimvarNames.Num() > 0)
 		{
 			FString PrimvarNames = FString::Join(IgnoredPrimvarNames, TEXT(", "));
-			FUsdLogManager::LogMessage(
-				EMessageSeverity::Warning,
-				FText::Format(
-					LOCTEXT(
-						"TooHighUVIndex",
-						"Mesh '{0}' has some valid UV set primvars ({1}) that will be ignored because they target an UV index larger than the "
-						"highest supported ({2})"
-					),
-					FText::FromString(MeshPath),
-					FText::FromString(PrimvarNames),
-					MAX_STATIC_TEXCOORDS - 1
-				)
-			);
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT(
+					"TooHighUVIndex",
+					"Mesh '{0}' has some valid UV set primvars ({1}) that will be ignored because they target an UV index larger than the "
+					"highest supported ({2})"
+				),
+				FText::FromString(MeshPath),
+				FText::FromString(PrimvarNames),
+				MAX_STATIC_TEXCOORDS - 1
+			));
 		}
 
 		// Show a warning if the mesh does not contain the exact primvars the material wants
@@ -194,14 +213,11 @@ namespace USDConversionUtilsImpl
 
 			if (!bFoundUsablePrimvar)
 			{
-				FUsdLogManager::LogMessage(
-					EMessageSeverity::Warning,
-					FText::Format(
-						LOCTEXT("DidNotFindPrimvar", "Could not find primvar '{0}' on mesh '{1}', used by its bound material"),
-						FText::FromString(UsdToUnreal::ConvertString(UsedPrimvar.GetBaseName())),
-						FText::FromString(MeshPath)
-					)
-				);
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT("DidNotFindPrimvar", "Could not find primvar '{0}' on mesh '{1}', used by its bound material"),
+					FText::FromString(UsdToUnreal::ConvertString(UsedPrimvar.GetBaseName())),
+					FText::FromString(MeshPath)
+				));
 			}
 		}
 
@@ -230,20 +246,17 @@ namespace USDConversionUtilsImpl
 					UsedPrimvar = &Primvars[0];
 				}
 
-				FUsdLogManager::LogMessage(
-					EMessageSeverity::Warning,
-					FText::Format(
-						LOCTEXT(
-							"MoreThanOnePrimvarForIndex",
-							"Mesh '{0}' has more than one primvar used as UV set with index '{1}'. The UV set will use the values from primvar "
-							"'{2}'{3}"
-						),
-						FText::FromString(MeshPath),
-						UVAndPrimvars.Key,
-						FText::FromString(UsdToUnreal::ConvertString(UsedPrimvar->GetBaseName())),
-						bUsedByMaterial ? FText::FromString(TEXT(", as its used by its bound material")) : FText::GetEmpty()
-					)
-				);
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"MoreThanOnePrimvarForIndex",
+						"Mesh '{0}' has more than one primvar used as UV set with index '{1}'. The UV set will use the values from primvar "
+						"'{2}'{3}"
+					),
+					FText::FromString(MeshPath),
+					UVAndPrimvars.Key,
+					FText::FromString(UsdToUnreal::ConvertString(UsedPrimvar->GetBaseName())),
+					bUsedByMaterial ? FText::FromString(TEXT(", as its used by its bound material")) : FText::GetEmpty()
+				));
 			}
 		}
 	}
@@ -280,7 +293,7 @@ namespace USDConversionUtilsImpl
 			FText::FromString(PrimNamesString)
 		);
 
-		UE_LOG(LogUsd, Warning, TEXT("%s"), *SubText.ToString().Replace(TEXT("\n\n"), TEXT(" ")));
+		USD_LOG_USERWARNING(FText::FromString(SubText.ToString().Replace(TEXT("\n\n"), TEXT(" "))));
 
 		const UUsdProjectSettings* Settings = GetDefault<UUsdProjectSettings>();
 		if (Settings && Settings->bShowWarningOnIncompleteDuplication)
@@ -356,6 +369,7 @@ template USDUTILITIES_API bool UsdUtils::GetUsdValue<bool>(const pxr::UsdAttribu
 template USDUTILITIES_API float UsdUtils::GetUsdValue<float>(const pxr::UsdAttribute& Attribute, pxr::UsdTimeCode TimeCode);
 template USDUTILITIES_API double UsdUtils::GetUsdValue<double>(const pxr::UsdAttribute& Attribute, pxr::UsdTimeCode TimeCode);
 template USDUTILITIES_API pxr::TfToken UsdUtils::GetUsdValue<pxr::TfToken>(const pxr::UsdAttribute& Attribute, pxr::UsdTimeCode TimeCode);
+template USDUTILITIES_API pxr::GfVec2f UsdUtils::GetUsdValue<pxr::GfVec2f>(const pxr::UsdAttribute& Attribute, pxr::UsdTimeCode TimeCode);
 template USDUTILITIES_API pxr::GfVec3f UsdUtils::GetUsdValue<pxr::GfVec3f>(const pxr::UsdAttribute& Attribute, pxr::UsdTimeCode TimeCode);
 template USDUTILITIES_API pxr::GfMatrix4d UsdUtils::GetUsdValue<pxr::GfMatrix4d>(const pxr::UsdAttribute& Attribute, pxr::UsdTimeCode TimeCode);
 template USDUTILITIES_API pxr::SdfAssetPath UsdUtils::GetUsdValue<pxr::SdfAssetPath>(const pxr::UsdAttribute& Attribute, pxr::UsdTimeCode TimeCode);
@@ -391,19 +405,19 @@ void UsdUtils::SetUsdStageUpAxis(const pxr::UsdStageRefPtr& Stage, EUsdUpAxis Ax
 	SetUsdStageUpAxis(Stage, UpAxisToken);
 }
 
-float UsdUtils::GetUsdStageMetersPerUnit(const pxr::UsdStageRefPtr& Stage)
+double UsdUtils::GetUsdStageMetersPerUnit(const pxr::UsdStageRefPtr& Stage)
 {
-	return (float)pxr::UsdGeomGetStageMetersPerUnit(Stage);
+	return pxr::UsdGeomGetStageMetersPerUnit(Stage);
 }
 
-void UsdUtils::SetUsdStageMetersPerUnit(const pxr::UsdStageRefPtr& Stage, float MetersPerUnit)
+void UsdUtils::SetUsdStageMetersPerUnit(const pxr::UsdStageRefPtr& Stage, double MetersPerUnit)
 {
 	if (!Stage || !Stage->GetRootLayer())
 	{
 		return;
 	}
 
-	pxr::UsdEditContext(Stage, Stage->GetRootLayer());
+	pxr::UsdEditContext Context(Stage, Stage->GetRootLayer());
 	pxr::UsdGeomSetStageMetersPerUnit(Stage, MetersPerUnit);
 }
 
@@ -411,6 +425,32 @@ int32 UsdUtils::GetUsdStageNumFrames(const pxr::UsdStageRefPtr& Stage)
 {
 	// USD time code range is inclusive on both ends
 	return Stage ? FMath::Abs(FMath::CeilToInt32(Stage->GetEndTimeCode()) - FMath::FloorToInt32(Stage->GetStartTimeCode()) + 1) : 0;
+}
+
+int64 UsdUtils::GetUsdUtilsStageCacheStageId(const pxr::UsdStageRefPtr& Stage)
+{
+	pxr::UsdStageCache& StageCache = pxr::UsdUtilsStageCache::Get();
+	pxr::UsdStageCache::Id Id = StageCache.GetId(Stage);
+	return Id.IsValid() ? Id.ToLongInt() : INDEX_NONE;
+}
+
+UE::FUsdStage UsdUtils::FindUsdUtilsStageCacheStageId(int64 Id)
+{
+	pxr::UsdStageCache& StageCache = pxr::UsdUtilsStageCache::Get();
+	pxr::UsdStageRefPtr Stage = StageCache.Find(pxr::UsdStageCache::Id::FromLongInt(Id));
+	return UE::FUsdStage{Stage};
+}
+
+int64 UsdUtils::InsertStageIntoUsdUtilsStageCache(const pxr::UsdStageRefPtr& Stage)
+{
+	pxr::UsdStageCache& StageCache = pxr::UsdUtilsStageCache::Get();
+	return StageCache.Insert(Stage).ToLongInt();
+}
+
+bool UsdUtils::RemoveStageFromUsdUtilsStageCache(int64 StageId)
+{
+	pxr::UsdStageCache& StageCache = pxr::UsdUtilsStageCache::Get();
+	return StageCache.Erase(pxr::UsdStageCache::Id::FromLongInt(StageId));
 }
 
 bool UsdUtils::HasCompositionArcs(const pxr::UsdPrim& Prim)
@@ -559,11 +599,11 @@ FString UsdUtils::GetSchemaNameForComponent(const USceneComponent& Component)
 	{
 		return TEXT("SkelRoot");
 	}
-	else if (Component.IsA<UHierarchicalInstancedStaticMeshComponent>())
+	else if (Component.IsA<UInstancedStaticMeshComponent>())
 	{
-		// The original HISM component becomes just a regular Xform prim, so that we can handle
+		// The original ISM component becomes just a regular Xform prim, so that we can handle
 		// its children correctly. We'll manually create a new child PointInstancer prim to it
-		// however, and convert the HISM data onto that prim.
+		// however, and convert the ISM data onto that prim.
 		return TEXT("Xform");
 	}
 	else if (const UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(&Component))
@@ -605,7 +645,12 @@ FString UsdUtils::GetSchemaNameForComponent(const USceneComponent& Component)
 	return TEXT("Xform");
 }
 
-FString UsdUtils::GetPrimPathForObject(const UObject* ActorOrComponent, const FString& ParentPrimPath, bool bUseActorFolders)
+FString UsdUtils::GetPrimPathForObject(
+	const UObject* ActorOrComponent,
+	const FString& ParentPrimPath,
+	bool bUseActorFolders,
+	const FString& RootPrimName
+)
 {
 	if (!ActorOrComponent)
 	{
@@ -757,11 +802,11 @@ FString UsdUtils::GetPrimPathForObject(const UObject* ActorOrComponent, const FS
 
 		if (USceneComponent* ParentComp = Component->GetAttachParent())
 		{
-			FoundParentPath = GetPrimPathForObject(ParentComp, TEXT(""), bUseActorFolders);
+			FoundParentPath = GetPrimPathForObject(ParentComp, TEXT(""), bUseActorFolders, RootPrimName);
 		}
 		else
 		{
-			FoundParentPath = TEXT("/Root");
+			FoundParentPath = TEXT("/") + UsdUtils::SanitizeUsdIdentifier(*RootPrimName);
 		}
 
 		Path = FoundParentPath / Path;
@@ -986,6 +1031,12 @@ TMap<FString, int32> UsdUtils::CombinePrimvarsIntoUVSets(const TSet<FString>& Al
 	}
 
 	return PrimvarToUVIndex;
+}
+
+TMap<FString, int32> UsdUtils::GetPrimvarToUVIndexMap(const pxr::UsdPrim& UsdPrim, int32 MaxNumPrimvars)
+{
+	TArray<TUsdStore<pxr::UsdGeomPrimvar>> PrimvarsToUse = UsdUtils::GetUVSetPrimvars(UsdPrim, MaxNumPrimvars);
+	return UsdUtils::AssemblePrimvarsIntoPrimvarToUVIndexMap(PrimvarsToUse);
 }
 
 bool UsdUtils::IsAnimated(const pxr::UsdPrim& Prim)
@@ -1400,6 +1451,15 @@ bool UsdUtils::GetAnimatedBoundsTimeSamples(
 	return bHasAnimatedBounds;
 }
 
+bool UsdUtils::HasAuthoredKind(const pxr::UsdPrim& Prim)
+{
+	FScopedUsdAllocs Allocs;
+
+	pxr::UsdModelAPI Model{Prim};
+	pxr::TfToken KindToken;
+	return Model && Model.GetKind(&KindToken);
+}
+
 EUsdDefaultKind UsdUtils::GetDefaultKind(const pxr::UsdPrim& Prim)
 {
 	FScopedUsdAllocs Allocs;
@@ -1536,7 +1596,8 @@ bool UsdUtils::SetCollapsingPreference(const pxr::UsdPrim& Prim, UsdUtils::EColl
 
 	FScopedUsdAllocs UsdAllocs;
 
-	pxr::SdfChangeBlock ChangeBlock;
+	// Note: Don't use an pxr::SdfChangeBlock here, as USD needs to emit separate notices for the schema addition and attribute
+	// addition, otherwise it will emit an ObjectsChanged notice that *only* contains the schema application details
 
 	const bool bAppliedSchema = UsdUtils::ApplySchema(Prim, UnrealIdentifiers::UnrealCollapsingAPI);
 	if (!bAppliedSchema)
@@ -1552,17 +1613,14 @@ bool UsdUtils::SetCollapsingPreference(const pxr::UsdPrim& Prim, UsdUtils::EColl
 			case ECollapsingPreference::Allow:
 			{
 				return Attr.Set(UnrealIdentifiers::CollapsingAllow);
-				break;
 			}
 			case ECollapsingPreference::Default:
 			{
 				return Attr.Set(UnrealIdentifiers::CollapsingDefault);
-				break;
 			}
 			case ECollapsingPreference::Never:
 			{
 				return Attr.Set(UnrealIdentifiers::CollapsingNever);
-				break;
 			}
 			default:
 			{
@@ -1650,6 +1708,385 @@ EUsdDrawMode UsdUtils::GetAppliedDrawMode(const pxr::UsdPrim& Prim)
 		ensure(false);
 		return EUsdDrawMode::Default;
 	}
+}
+
+TMap<FString, UsdUtils::FVolumePrimInfo> UsdUtils::GetVolumeInfoByFilePathHash(const pxr::UsdPrim& VolumePrim)
+{
+	// Collect all the .vdb files that this prim wants to parse, and the desired fields/grids from them.
+	//
+	// In VDB terminology a "grid" is essentially a 3D texture, and can have formats like float, double3, half, etc.
+	// In USD the analogous term is "field", but essentially means the same thing. Possibly the terminology is abstracted
+	// to also fit the Field3D library, which we don't support it. Field/grid will be used interchangeably here.
+	//
+	// USD is very flexible and allows the user to reference specific grids from of each .vdb file. The syntax makes it
+	// difficult to find out at once all the grids we'll need to parse from each the .vdb files, so here we need to group them
+	// up first before deferring to the SparseVolumeTextureFactory.
+	//
+	// Note that USD allows a single Volume prim to reference grids from multiple .vdb files, and to also "timeSample" the
+	// file reference to allow for volume animations. This means that in UE a "Volume" prim corresponds to a single
+	// HeterogeneousVolumeActor, but which in turn can have any number of Sparse Volume Textures (one for each .vdb file referenced).
+
+	pxr::UsdVolVolume Volume{VolumePrim};
+	if (!Volume)
+	{
+		return {};
+	}
+
+	TMap<FString, FVolumePrimInfo> FilePathHashToInfo;
+
+	FScopedUsdAllocs UsdAllocs;
+
+	pxr::UsdStageRefPtr Stage = Volume.GetPrim().GetStage();
+
+	const std::map<pxr::TfToken, pxr::SdfPath>& FieldMap = Volume.GetFieldPaths();
+	for (std::map<pxr::TfToken, pxr::SdfPath>::const_iterator Iter = FieldMap.cbegin(); Iter != FieldMap.end(); ++Iter)
+	{
+		// This field name is the name of the field for the Volume prim, which can be anything and differ from the
+		// grid name within the .vdb files
+		const pxr::TfToken& FieldName = Iter->first;
+		const pxr::SdfPath& AssetPrimPath = Iter->second;
+
+		pxr::UsdPrim OpenVDBPrim = Stage->GetPrimAtPath(AssetPrimPath);
+		pxr::UsdVolOpenVDBAsset OpenVDBPrimSchema = pxr::UsdVolOpenVDBAsset{OpenVDBPrim};
+		if (OpenVDBPrimSchema)
+		{
+			pxr::UsdAttribute FilePathAttr = OpenVDBPrimSchema.GetFilePathAttr();
+
+			FString ResolvedVDBPath = UsdUtils::GetResolvedAssetPath(FilePathAttr, pxr::UsdTimeCode::Default());
+
+			// Find timesampled paths, if any
+			TArray<double> TimeSamplePathTimeCodes;
+			TArray<int32> TimeSamplePathIndices;
+			TArray<FString> TimeSamplePaths;
+
+			TMap<FString, int32> PathToIndex;
+
+			std::vector<double> TimeSamples;
+			if (FilePathAttr.GetTimeSamples(&TimeSamples) && TimeSamples.size() > 0)
+			{
+				UE::FSdfLayerOffset CombinedOffset = UsdUtils::GetPrimToStageOffset(UE::FUsdPrim{OpenVDBPrim});
+
+				TimeSamplePathTimeCodes.Reserve(TimeSamples.size());
+				TimeSamplePaths.Reserve(TimeSamples.size());
+				TimeSamplePathIndices.Reserve(TimeSamples.size());
+				for (double TimeSample : TimeSamples)
+				{
+					// We always want to store on the AssetUserData (which is where this stuff will end up in)
+					// the time codes in the layer where the actual OpenVDBPrim is authored. If that layer is referenced
+					// by a parent layer through an offset and scale, TimeSample will contain that offset and scale here,
+					// which we need to undo
+					double LayerLocalTimeCode = (TimeSample - CombinedOffset.Offset) / CombinedOffset.Scale;
+					TimeSamplePathTimeCodes.Add(LayerLocalTimeCode);
+
+					FString ResolvedFramePath = UsdUtils::GetResolvedAssetPath(FilePathAttr, TimeSample);
+
+					// If we had no default time sample to act as the "main file", take the first frame
+					if (ResolvedVDBPath.IsEmpty())
+					{
+						ResolvedVDBPath = ResolvedFramePath;
+					}
+
+					if (bRemoveDuplicates)
+					{
+						if (int32* FoundIndex = PathToIndex.Find(ResolvedFramePath))
+						{
+							TimeSamplePathIndices.Add(*FoundIndex);
+						}
+						else
+						{
+							TimeSamplePaths.Add(ResolvedFramePath);
+
+							const int32 NewIndex = TimeSamplePaths.Num() - 1;
+							PathToIndex.Add(ResolvedFramePath, NewIndex);
+							TimeSamplePathIndices.Add(NewIndex);
+						}
+					}
+					else
+					{
+						TimeSamplePaths.Add(ResolvedFramePath);
+
+						const int32 NewIndex = TimeSamplePaths.Num() - 1;
+						TimeSamplePathIndices.Add(NewIndex);
+					}
+				}
+			}
+
+			// Hash all the relevant file paths here: The collection of file paths to parse determines the SVT, and
+			// we want one FSparseVolumeTextureInfo per SVT
+			FString FilePathHashString;
+			{
+				FSHA1 SHA1;
+				SHA1.UpdateWithString(*ResolvedVDBPath, ResolvedVDBPath.Len());
+				for (const FString& TimeSamplePath : TimeSamplePaths)
+				{
+					SHA1.UpdateWithString(*TimeSamplePath, TimeSamplePath.Len());
+				}
+				SHA1.Final();
+
+				FSHAHash FilePathHash;
+				SHA1.GetHash(&FilePathHash.Hash[0]);
+
+				FilePathHashString = FilePathHash.ToString();
+			}
+
+			if (!ResolvedVDBPath.IsEmpty())
+			{
+				FVolumePrimInfo& SparseVolumeTextureInfo = FilePathHashToInfo.FindOrAdd(FilePathHashString);
+				SparseVolumeTextureInfo.SourceOpenVDBAssetPrimPaths.AddUnique(UsdToUnreal::ConvertPath(AssetPrimPath));
+				SparseVolumeTextureInfo.SourceVDBFilePath = ResolvedVDBPath;
+				SparseVolumeTextureInfo.TimeSamplePathTimeCodes = MoveTemp(TimeSamplePathTimeCodes);
+				SparseVolumeTextureInfo.TimeSamplePathIndices = MoveTemp(TimeSamplePathIndices);
+				SparseVolumeTextureInfo.TimeSamplePaths = MoveTemp(TimeSamplePaths);
+
+				FString FieldNameStr = UsdToUnreal::ConvertToken(FieldName);
+				SparseVolumeTextureInfo.VolumeFieldNames.AddUnique(FieldNameStr);
+
+				pxr::TfToken GridName;
+				pxr::UsdAttribute Attr = OpenVDBPrimSchema.GetFieldNameAttr();
+				if (Attr && Attr.Get<pxr::TfToken>(&GridName))
+				{
+					FString GridNameStr = UsdToUnreal::ConvertToken(GridName);
+
+					// Note we want this to add an entry to SparseVolumeTexture.GridNameToChannelNames even if we won't
+					// find the schema on the prim, as we'll use these entries to make sure the generated Sparse Volume
+					// Texture contains theses desired fields
+					TMap<FString, FString>& ChannelToComponent = SparseVolumeTextureInfo.GridNameToChannelComponentMapping.FindOrAdd(GridNameStr);
+
+					if (UsdUtils::PrimHasSchema(OpenVDBPrim.GetPrim(), UnrealIdentifiers::SparseVolumeTextureAPI))
+					{
+						// Parse desired data types for AttributesA and AttributesB channels
+						TFunction<void(pxr::TfToken, TOptional<ESparseVolumeAttributesFormat>&)> HandleAttribute =
+							[&OpenVDBPrim,
+							 &AssetPrimPath,
+							 &ResolvedVDBPath](pxr::TfToken AttrName, TOptional<ESparseVolumeAttributesFormat>& AttributeFormat)
+						{
+							using FormatMapType = std::unordered_map<pxr::TfToken, ESparseVolumeAttributesFormat, pxr::TfHash>;
+							using InverseFormatMapType = std::unordered_map<ESparseVolumeAttributesFormat, FString>;
+
+							// clang-format off
+							const static FormatMapType FormatMap = {
+								{pxr::TfToken("unorm8"),  ESparseVolumeAttributesFormat::Unorm8},
+								{pxr::TfToken("float16"), ESparseVolumeAttributesFormat::Float16},
+								{pxr::TfToken("float32"), ESparseVolumeAttributesFormat::Float32},
+							};
+							const static InverseFormatMapType InverseFormatMap = {
+								{ESparseVolumeAttributesFormat::Unorm8,  TEXT("unorm8")},
+								{ESparseVolumeAttributesFormat::Float16, TEXT("float16")},
+								{ESparseVolumeAttributesFormat::Float32, TEXT("float32")},
+							};
+							// clang-format on
+
+							pxr::TfToken DataType;
+							pxr::UsdAttribute AttrA = OpenVDBPrim.GetAttribute(AttrName);
+							if (AttrA && AttrA.Get<pxr::TfToken>(&DataType))
+							{
+								FormatMapType::const_iterator Iter = FormatMap.find(DataType);
+								if (Iter != FormatMap.end())
+								{
+									ESparseVolumeAttributesFormat TargetFormat = Iter->second;
+
+									// Check in case multiple OpenVDBAsset prims want different values for the data type
+									const bool bIsSet = AttributeFormat.IsSet();
+									if (bIsSet && AttributeFormat.GetValue() != TargetFormat)
+									{
+										const FString* ExistingFormat = nullptr;
+										InverseFormatMapType::const_iterator ExistingIter = InverseFormatMap.find(AttributeFormat.GetValue());
+										if (ExistingIter != InverseFormatMap.end())
+										{
+											ExistingFormat = &ExistingIter->second;
+										}
+
+										USD_LOG_USERWARNING(FText::Format(
+											LOCTEXT(
+												"DisagreeAttributeChannel",
+												"OpenVDBAsset prims disagree on the attribute channel format for the Sparse Volume Texture generated for VDB file '{0}' (encountered '{1}' and '{2}'). If there are multiple opinions for the attribute channel formats from different OpenVDBAsset prims, they must all agree!"
+											),
+											FText::FromString(ResolvedVDBPath),
+											FText::FromString(UsdToUnreal::ConvertToken(DataType)),
+											FText::FromString(ExistingFormat ? **ExistingFormat : TEXT("unknown"))
+										));
+									}
+									else if (!bIsSet)
+									{
+										AttributeFormat = TargetFormat;
+									}
+								}
+								else
+								{
+									USD_LOG_USERWARNING(FText::Format(
+										LOCTEXT(
+											"InvalidChannelFormat",
+											"Invalid Sparse Volume Texture attribute channel format '{0}'. Available formats: 'unorm8', 'float16' and 'float32'."
+										),
+										FText::FromString(UsdToUnreal::ConvertToken(DataType))
+									));
+								}
+							}
+						};
+						HandleAttribute(UnrealIdentifiers::UnrealSVTAttributesADataType, SparseVolumeTextureInfo.AttributesAFormat);
+						HandleAttribute(UnrealIdentifiers::UnrealSVTAttributesBDataType, SparseVolumeTextureInfo.AttributesBFormat);
+
+						// Parse desired channel assignment
+						pxr::VtArray<pxr::TfToken> DesiredChannels;
+						pxr::VtArray<pxr::TfToken> DesiredComponents;
+						pxr::UsdAttribute ComponentsAttr = OpenVDBPrim.GetAttribute(UnrealIdentifiers::UnrealSVTMappedGridComponents);
+						pxr::UsdAttribute ChannelsAttr = OpenVDBPrim.GetAttribute(UnrealIdentifiers::UnrealSVTMappedAttributeChannels);
+						if (ChannelsAttr &&														 //
+							ComponentsAttr &&													 //
+							ChannelsAttr.Get<pxr::VtArray<pxr::TfToken>>(&DesiredChannels) &&	 //
+							ComponentsAttr.Get<pxr::VtArray<pxr::TfToken>>(&DesiredComponents))
+						{
+							// These must always match of course
+							if (DesiredChannels.size() == DesiredComponents.size())
+							{
+								// If we have more than one OpenVDBAsset prim reading from the same VDB file, the declared component to
+								// channel mappings must be compatible
+								for (uint32 Index = 0; Index < DesiredChannels.size(); ++Index)
+								{
+									FString Channel = UsdToUnreal::ConvertString(DesiredChannels[Index]);
+									FString Component = UsdToUnreal::ConvertString(DesiredComponents[Index]);
+
+									if (const FString* ExistingComponentMapping = ChannelToComponent.Find(Channel))
+									{
+										if (Component != *ExistingComponentMapping)
+										{
+											USD_LOG_USERWARNING(FText::Format(
+												LOCTEXT(
+													"MultipleTargettingSameGrid",
+													"Found multiple OpenVDBAsset prims (including '{0}') targetting the same grid '{1}', but with with conflicting grid component to Sparse Volume Texture attribute channel mapping (for example, both components '{2}' and '{3}' are mapped to the same channel '{4}', which is not allowed)"
+												),
+												FText::FromString(UsdToUnreal::ConvertPath(AssetPrimPath)),
+												FText::FromString(GridNameStr),
+												FText::FromString(*ExistingComponentMapping),
+												FText::FromString(Component),
+												FText::FromString(Channel)
+											));
+										}
+									}
+									else
+									{
+										ChannelToComponent.Add(Channel, Component);
+									}
+								}
+							}
+							else
+							{
+								USD_LOG_USERWARNING(FText::Format(
+									LOCTEXT(
+										"FailCustomAttributeMapping",
+										"Failed to parse custom component to attribute mapping from OpenVDBAsset prim '{0}': The '{1}' and '{2}' attributes should have the same number of entries, but the former has {3} entries while the latter has {4}"
+									),
+									FText::FromString(UsdToUnreal::ConvertPath(AssetPrimPath)),
+									FText::FromString(UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealSVTMappedGridComponents)),
+									FText::FromString(UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealSVTMappedAttributeChannels)),
+									static_cast<uint64>(DesiredComponents.size()),
+									static_cast<uint64>(DesiredChannels.size())
+								));
+							}
+						}
+					}
+				}
+			}
+			else
+			{
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT("FailToFindFile", "Failed to find the VDB file '{0}' referenced by OpenVDBAsset prim at path '{1}'"),
+					FText::FromString(ResolvedVDBPath),
+					FText::FromString(UsdToUnreal::ConvertPath(AssetPrimPath))
+				));
+			}
+		}
+		else
+		{
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT("FailToFindPrim", "Failed to find an OpenVDBAsset prim at path '{0}' for field '{1}' of prim '{2}'"),
+				FText::FromString(UsdToUnreal::ConvertPath(AssetPrimPath)),
+				FText::FromString(UsdToUnreal::ConvertToken(FieldName)),
+				FText::FromString(UsdToUnreal::ConvertPath(Volume.GetPrim().GetPath()))
+			));
+		}
+	}
+
+	return FilePathHashToInfo;
+}
+
+TMultiMap<FString, FString> UsdUtils::GetVolumeMaterialParameterToFieldNameMap(const pxr::UsdPrim& VolumePrim)
+{
+	if (!VolumePrim)
+	{
+		return {};
+	}
+
+	FScopedUsdAllocs Allocs;
+
+	if (!UsdUtils::PrimHasSchema(VolumePrim, UnrealIdentifiers::SparseVolumeTextureAPI))
+	{
+		return {};
+	}
+
+	pxr::UsdAttribute FieldsAttr = VolumePrim.GetAttribute(UnrealIdentifiers::UnrealSVTMappedFields);
+	pxr::UsdAttribute ParametersAttr = VolumePrim.GetAttribute(UnrealIdentifiers::UnrealSVTMappedMaterialParameters);
+	if (!FieldsAttr || !ParametersAttr)
+	{
+		return {};
+	}
+
+	pxr::VtArray<pxr::TfToken> MappedFields;
+	pxr::VtArray<pxr::TfToken> MappedParameters;
+	if (!FieldsAttr.Get<pxr::VtArray<pxr::TfToken>>(&MappedFields) || !ParametersAttr.Get<pxr::VtArray<pxr::TfToken>>(&MappedParameters))
+	{
+		return {};
+	}
+
+	if (MappedFields.size() != MappedParameters.size())
+	{
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"FailToParseMaterialMapping",
+				"Failed to parse custom parsed texture to material parameter mapping from volume prim '{0}': The '{1}' and '{2}' attributes should have the same number of entries, but the former has {3} entries while the latter has {4}"
+			),
+			FText::FromString(UsdToUnreal::ConvertPath(VolumePrim.GetPrimPath())),
+			FText::FromString(UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealSVTMappedFields)),
+			FText::FromString(UsdToUnreal::ConvertToken(UnrealIdentifiers::UnrealSVTMappedMaterialParameters)),
+			static_cast<uint64>(MappedFields.size()),
+			static_cast<uint64>(MappedParameters.size())
+		));
+		return {};
+	}
+
+	TMultiMap<FString, FString> MaterialParameterToFieldName;
+	for (uint32 Index = 0; Index < MappedFields.size(); ++Index)
+	{
+		FString FieldName = UsdToUnreal::ConvertString(MappedFields[Index]);
+		FString MaterialParameter = UsdToUnreal::ConvertString(MappedParameters[Index]);
+		MaterialParameterToFieldName.Add(MaterialParameter, FieldName);
+	}
+
+	return MaterialParameterToFieldName;
+}
+
+TArray<FString> UsdUtils::GetSparseVolumeTextureParameterNames(const UMaterial* Material)
+{
+	if (!Material)
+	{
+		return {};
+	}
+
+	TArray<FString> Result;
+
+	TMap<FMaterialParameterInfo, FMaterialParameterMetadata> SparseVolumeTextureParameters;
+	Material->GetAllParametersOfType(EMaterialParameterType::SparseVolumeTexture, SparseVolumeTextureParameters);
+
+	Result.Reserve(SparseVolumeTextureParameters.Num());
+	for (const TPair<FMaterialParameterInfo, FMaterialParameterMetadata>& ParameterPair : SparseVolumeTextureParameters)
+	{
+		const FMaterialParameterInfo& ParameterInfo = ParameterPair.Key;
+		FString ParameterName = ParameterInfo.Name.ToString();
+
+		Result.Add(ParameterName);
+	}
+
+	return Result;
 }
 
 TArray<TUsdStore<pxr::UsdPrim>> UsdUtils::GetAllPrimsOfType(
@@ -1809,13 +2246,13 @@ TArray<UE::FUsdPrim> UsdUtils::GetAllPrimsOfType(
 	TArray<UE::FUsdPrim> Result;
 
 #if USE_USD_SDK
-	const pxr::TfType SchemaType = pxr::TfType::FindByName(TCHAR_TO_ANSI(SchemaName));
+	const pxr::TfType SchemaType = pxr::TfType::FindByName(TCHAR_TO_UTF8(SchemaName));
 
 	TArray<TUsdStore<pxr::TfType>> ExcludeSchemaTypes;
 	ExcludeSchemaTypes.Reserve(ExcludeSchemaNames.Num());
 	for (const TCHAR* ExcludeSchemaName : ExcludeSchemaNames)
 	{
-		ExcludeSchemaTypes.Add(pxr::TfType(pxr::TfType::FindByName(TCHAR_TO_ANSI(ExcludeSchemaName))));
+		ExcludeSchemaTypes.Add(pxr::TfType(pxr::TfType::FindByName(TCHAR_TO_UTF8(ExcludeSchemaName))));
 	}
 
 	auto UsdPruneChildren = [&PruneChildren](const pxr::UsdPrim& ChildPrim) -> bool
@@ -1987,9 +2424,7 @@ UUsdAssetUserData* UsdUtils::GetAssetUserData(const UObject* Object, TSubclassOf
 	const IInterface_AssetUserData* AssetUserDataInterface = Cast<const IInterface_AssetUserData>(Object);
 	if (!AssetUserDataInterface)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
+		USD_LOG_WARNING(
 			TEXT("Tried getting AssetUserData from object '%s', but the class '%s' doesn't implement the AssetUserData interface!"),
 			*Object->GetPathName(),
 			*Object->GetClass()->GetName()
@@ -2016,9 +2451,7 @@ UUsdAssetUserData* UsdUtils::GetOrCreateAssetUserData(UObject* Object, TSubclass
 	IInterface_AssetUserData* AssetUserDataInterface = Cast<IInterface_AssetUserData>(Object);
 	if (!AssetUserDataInterface)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
+		USD_LOG_WARNING(
 			TEXT("Tried adding AssetUserData to object '%s', but it doesn't implement the AssetUserData interface!"),
 			*Object->GetPathName()
 		);
@@ -2048,9 +2481,7 @@ bool UsdUtils::SetAssetUserData(UObject* Object, UUsdAssetUserData* AssetUserDat
 	IInterface_AssetUserData* AssetUserDataInterface = Cast<IInterface_AssetUserData>(Object);
 	if (!AssetUserDataInterface)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
+		USD_LOG_WARNING(
 			TEXT("Tried adding AssetUserData to object '%s', but it doesn't implement the AssetUserData interface!"),
 			*Object->GetPathName()
 		);
@@ -2059,7 +2490,6 @@ bool UsdUtils::SetAssetUserData(UObject* Object, UUsdAssetUserData* AssetUserDat
 
 	while (AssetUserDataInterface->HasAssetUserDataOfClass(UUsdAssetUserData::StaticClass()))
 	{
-		UE_LOG(LogUsd, Verbose, TEXT("Removing old AssetUserData from object '%s' before adding a new one"), *Object->GetPathName());
 		AssetUserDataInterface->RemoveUserDataOfClass(UUsdAssetUserData::StaticClass());
 	}
 
@@ -2093,17 +2523,152 @@ FString UsdUtils::GetAssetHashPrefix(const pxr::UsdPrim& PrimForAsset, bool bSha
 namespace UE::UsdConversionUtils::Private
 {
 #if USE_USD_SDK
-	bool PrepareToAddReferenceOrPayload(
+	void HandleTypeNameAndAddReference(
+		const pxr::UsdPrim& ReferencerPrim,
+		pxr::SdfPrimSpecHandle TargetPrimSpec,
+		TOptional<EReferencerTypeHandling> ReferencerTypeHandling,
+		TFunction<void()> AddReferenceOrPayloadLambda
+	)
+	{
+		if (!ReferencerPrim || !TargetPrimSpec || !AddReferenceOrPayloadLambda)
+		{
+			return;
+		}
+
+		FScopedUsdAllocs Allocs;
+
+		pxr::TfToken ReferencerTypeName = ReferencerPrim.GetTypeName();
+		pxr::TfToken TargetTypeName = TargetPrimSpec->GetTypeName();
+
+		// Check if we need to do anything special
+		bool bNeedHandling = false;
+		bool bUnknownTargetType = false;
+		if (!ReferencerTypeName.IsEmpty() && !TargetTypeName.IsEmpty())
+		{
+			pxr::TfType TargetPrimType = pxr::UsdSchemaRegistry::GetTypeFromName(TargetTypeName);
+			if (TargetPrimType.IsUnknown())
+			{
+				bNeedHandling = true;
+				bUnknownTargetType = true;
+			}
+			else if (!ReferencerPrim.IsA(TargetPrimType))
+			{
+				bNeedHandling = true;
+			}
+		}
+		if (!bNeedHandling)
+		{
+			// The schemas already match just fine
+			AddReferenceOrPayloadLambda();
+			return;
+		}
+
+		// Get what we actually need to do
+		EReferencerTypeHandling Handling = EReferencerTypeHandling::MatchReferencedType;
+		if (ReferencerTypeHandling.IsSet())
+		{
+			Handling = ReferencerTypeHandling.GetValue();
+		}
+		else if (const UUsdProjectSettings* Settings = GetDefault<UUsdProjectSettings>())
+		{
+			Handling = Settings->ReferencerTypeHandling;
+		}
+
+		// Show the prompt and update 'Handling' to something else if we can
+		if (Handling == EReferencerTypeHandling::ShowPrompt)
+		{
+#if WITH_EDITOR
+			const FText DialogText = FText::Format(
+				LOCTEXT(
+					"MismatchedTypeNamesSubText",
+					"Tried to add a reference or payload from prim '{0}' with type '{1}', to target prim '{2}' with type '{3}'.\n\nSince these types are not identical, it is possible that the composed prim will not have the intended behaviour.\n\nHow do you wish to proceed?"
+				),
+				FText::FromString(UsdToUnreal::ConvertPath(ReferencerPrim.GetPrimPath())),
+				FText::FromString(UsdToUnreal::ConvertToken(ReferencerTypeName)),
+				FText::FromString(UsdToUnreal::ConvertPath(TargetPrimSpec->GetPath())),
+				FText::FromString(UsdToUnreal::ConvertToken(TargetTypeName))
+			);
+
+			FScopedUnrealAllocs UEAllocs;
+
+			// Dialog has to be on another module as this one is RTTI enabled, which means Slate code won't compile on
+			// some targets (Mac Arm64 for example)
+			IUsdUtilitiesModule& UtilitiesModule = FModuleManager::Get().LoadModuleChecked<IUsdUtilitiesModule>(TEXT("UsdUtilities"));
+			if (UtilitiesModule.OnReferenceHandlingDialog.IsBound())
+			{
+				EReferencerTypeHandling ChosenHandling = Handling;
+				const bool bAccepted = UtilitiesModule.OnReferenceHandlingDialog.Execute(DialogText, ChosenHandling);
+				if (bAccepted)
+				{
+					Handling = ChosenHandling;
+				}
+			}
+#else
+			Handling = EReferencerTypeHandling::ClearReferencerType;
+#endif	  // WITH EDITOR
+		}
+
+		switch (Handling)
+		{
+			default:
+			case EReferencerTypeHandling::Ignore:
+			{
+				AddReferenceOrPayloadLambda();
+				break;
+			}
+			case EReferencerTypeHandling::MatchReferencedType:
+			{
+				pxr::SdfChangeBlock Block;
+
+				if (bUnknownTargetType)
+				{
+					USD_LOG_USERWARNING(FText::Format(
+						LOCTEXT(
+							"MatchReferencerFail",
+							"Failed to match the referenced type when adding a reference or payload to prim '{0}', as the target prim spec '{1}' has an unknown type '{2}'! The referencer type will be cleared instead."
+						),
+						FText::FromString(UsdToUnreal::ConvertPath(ReferencerPrim.GetPrimPath())),
+						FText::FromString(UsdToUnreal::ConvertPath(TargetPrimSpec->GetPath())),
+						FText::FromString(UsdToUnreal::ConvertToken(TargetTypeName))
+					));
+					ReferencerPrim.ClearTypeName();
+				}
+				else
+				{
+					ReferencerPrim.SetTypeName(TargetTypeName);
+				}
+
+				AddReferenceOrPayloadLambda();
+				break;
+			}
+			case EReferencerTypeHandling::ClearReferencerType:
+			{
+				pxr::SdfChangeBlock Block;
+				ReferencerPrim.ClearTypeName();
+				AddReferenceOrPayloadLambda();
+				break;
+			}
+			case EReferencerTypeHandling::ShowPrompt:
+			{
+				// We showed the dialog but didn't choose any handling --> Do nothing
+				break;
+			}
+		}
+	}
+
+	void AddReferenceOrPayload(
+		bool bIsReference,
 		const UE::FUsdPrim& Prim,
 		const TCHAR* AbsoluteFilePath,
 		const UE::FSdfPath& TargetPrimPath,
-		std::string& OutRelativeFilePath,
-		pxr::SdfPath& OutPrimPath
+		double TimeCodeOffset,
+		double TimeCodeScale,
+		TOptional<EReferencerTypeHandling> ReferencerTypeHandling
 	)
 	{
 		if (!Prim || !AbsoluteFilePath)
 		{
-			return false;
+			return;
 		}
 
 		FScopedUsdAllocs UsdAllocs;
@@ -2113,7 +2678,7 @@ namespace UE::UsdConversionUtils::Private
 		pxr::UsdStageRefPtr UsdStage = UsdPrim.GetStage();
 		if (!UsdStage)
 		{
-			return false;
+			return;
 		}
 
 		// Turn our layer path into a relative one
@@ -2147,7 +2712,7 @@ namespace UE::UsdConversionUtils::Private
 		}
 		if (!TargetLayer)
 		{
-			return false;
+			return;
 		}
 
 		// Get the target prim spec we want to reference
@@ -2157,28 +2722,31 @@ namespace UE::UsdConversionUtils::Private
 			TargetPrimSpec = TargetLayer->GetPrimAtPath(pxr::SdfPath::AbsoluteRootPath().AppendChild(TargetLayer->GetDefaultPrim()));
 		}
 
-		// Update UsdPrim's type so that it can handle the reference and be parsed by the proper translator
-		if (!UsdPrim.GetTypeName().IsEmpty() && TargetPrimSpec)
-		{
-			pxr::TfToken TargetTypeName = TargetPrimSpec->GetTypeName();
-			pxr::TfType TargetPrimType = pxr::UsdSchemaRegistry::GetTypeFromName(TargetTypeName);
-
-			if (TargetPrimType.IsUnknown())
-			{
-				UsdPrim.ClearTypeName();
-			}
-			else if (!UsdPrim.IsA(TargetPrimType))
-			{
-				UsdPrim.SetTypeName(TargetTypeName);
-			}
-		}
-
 		// We want to output no path for the prim if we received it as such, even if we already know what the path to the
 		// default prim is, so that the authored reference doesn't actually specify any prim name and just refers to the
 		// default prim by default. Otherwise if the default prim of the layer changed, we wouldn't update to the new prim
-		OutPrimPath = TargetPrimSpec && !TargetPrimPath.IsEmpty() ? TargetPrimSpec->GetPath() : pxr::SdfPath{};
-		OutRelativeFilePath = bIsInternalReference ? std::string() : UnrealToUsd::ConvertString(*RelativePath).Get();
-		return true;
+		pxr::SdfPath FinalPrimPath = TargetPrimSpec && !TargetPrimPath.IsEmpty() ? TargetPrimSpec->GetPath() : pxr::SdfPath{};
+		std::string RelativeLayerPath = bIsInternalReference ? std::string() : UnrealToUsd::ConvertString(*RelativePath).Get();
+
+		TFunction<void()> AddReferenceOrPayloadLambda = nullptr;
+		if (bIsReference)
+		{
+			AddReferenceOrPayloadLambda = [UsdPrim, &RelativeLayerPath, &FinalPrimPath, TimeCodeOffset, TimeCodeScale]()
+			{
+				pxr::UsdReferences References = UsdPrim.GetReferences();
+				References.AddReference(RelativeLayerPath, FinalPrimPath, pxr::SdfLayerOffset{TimeCodeOffset, TimeCodeScale});
+			};
+		}
+		else	// It's a payload instead
+		{
+			AddReferenceOrPayloadLambda = [UsdPrim, &RelativeLayerPath, &FinalPrimPath, TimeCodeOffset, TimeCodeScale]()
+			{
+				pxr::UsdPayloads Payloads = UsdPrim.GetPayloads();
+				Payloads.AddPayload(RelativeLayerPath, FinalPrimPath, pxr::SdfLayerOffset{TimeCodeOffset, TimeCodeScale});
+			};
+		}
+
+		HandleTypeNameAndAddReference(Prim, TargetPrimSpec, ReferencerTypeHandling, AddReferenceOrPayloadLambda);
 	}
 #endif	  // #if USE_USD_SDK
 }	 // namespace UE::UsdConversionUtils::Private
@@ -2191,30 +2759,30 @@ void UsdUtils::AddReference(
 	double TimeCodeScale
 )
 {
+	const EReferencerTypeHandling Handling = EReferencerTypeHandling::MatchReferencedType;
+	AddReference(Prim, AbsoluteFilePath, Handling, TargetPrimPath, TimeCodeOffset, TimeCodeScale);
+}
+
+void UsdUtils::AddReference(
+	UE::FUsdPrim& Prim,
+	const TCHAR* AbsoluteFilePath,
+	TOptional<EReferencerTypeHandling> ReferencerTypeHandling,
+	const UE::FSdfPath& TargetPrimPath,
+	double TimeCodeOffset,
+	double TimeCodeScale
+)
+{
 #if USE_USD_SDK
-	FScopedUsdAllocs UsdAllocs;
-
-	// Group updates or else the SetTypeName (inside PrepareToAddReferenceOrPayload) and AddReference calls below will
-	// both trigger separate resyncs of the same prim path
-	pxr::SdfChangeBlock ChangeBlock;
-
-	std::string RelativeLayerPath;
-	pxr::SdfPath FinalPrimPath;
-	bool bProceed = UE::UsdConversionUtils::Private::PrepareToAddReferenceOrPayload(
+	const bool bIsReference = true;
+	UE::UsdConversionUtils::Private::AddReferenceOrPayload(
+		bIsReference,
 		Prim,
 		AbsoluteFilePath,
 		TargetPrimPath,
-		RelativeLayerPath,
-		FinalPrimPath
+		TimeCodeOffset,
+		TimeCodeScale,
+		ReferencerTypeHandling
 	);
-
-	if (!bProceed)
-	{
-		return;
-	}
-
-	pxr::UsdReferences References = pxr::UsdPrim{Prim}.GetReferences();
-	References.AddReference(RelativeLayerPath, FinalPrimPath, pxr::SdfLayerOffset{TimeCodeOffset, TimeCodeScale});
 #endif	  // #if USE_USD_SDK
 }
 
@@ -2257,30 +2825,30 @@ void UsdUtils::AddPayload(
 	double TimeCodeScale
 )
 {
+	const EReferencerTypeHandling Handling = EReferencerTypeHandling::MatchReferencedType;
+	AddPayload(Prim, AbsoluteFilePath, Handling, TargetPrimPath, TimeCodeOffset, TimeCodeScale);
+}
+
+void UsdUtils::AddPayload(
+	UE::FUsdPrim& Prim,
+	const TCHAR* AbsoluteFilePath,
+	TOptional<EReferencerTypeHandling> ReferencerTypeHandling,
+	const UE::FSdfPath& TargetPrimPath,
+	double TimeCodeOffset,
+	double TimeCodeScale
+)
+{
 #if USE_USD_SDK
-	FScopedUsdAllocs UsdAllocs;
-
-	// Group updates or else the SetTypeName (inside PrepareToAddReferenceOrPayload) and AddReference calls below will
-	// both trigger separate resyncs of the same prim path
-	pxr::SdfChangeBlock ChangeBlock;
-
-	std::string RelativeLayerPath;
-	pxr::SdfPath FinalPrimPath;
-	bool bProceed = UE::UsdConversionUtils::Private::PrepareToAddReferenceOrPayload(
+	const bool bIsReference = false;
+	UE::UsdConversionUtils::Private::AddReferenceOrPayload(
+		bIsReference,
 		Prim,
 		AbsoluteFilePath,
 		TargetPrimPath,
-		RelativeLayerPath,
-		FinalPrimPath
+		TimeCodeOffset,
+		TimeCodeScale,
+		ReferencerTypeHandling
 	);
-
-	if (!bProceed)
-	{
-		return;
-	}
-
-	pxr::UsdPayloads Payloads = pxr::UsdPrim{Prim}.GetPayloads();
-	Payloads.AddPayload(RelativeLayerPath, FinalPrimPath, pxr::SdfLayerOffset{TimeCodeOffset, TimeCodeScale});
 #endif	  // #if USE_USD_SDK
 }
 
@@ -2379,9 +2947,7 @@ bool UsdUtils::RenamePrim(UE::FUsdPrim& Prim, const TCHAR* NewPrimName)
 
 	if (!bCanApply)
 	{
-		UE_LOG(
-			LogUsd,
-			Error,
+		USD_LOG_ERROR(
 			TEXT("Failed to rename prim with path '%s' to name '%s'. Errors:\n%s"),
 			*Prim.GetPrimPath().GetString(),
 			NewPrimName,
@@ -2408,9 +2974,7 @@ bool UsdUtils::RenamePrim(UE::FUsdPrim& Prim, const TCHAR* NewPrimName)
 			if (!Layer->Apply(Edit))
 			{
 				// This should not be happening since CanApply was true, so stop doing whatever it is we're doing
-				UE_LOG(
-					LogUsd,
-					Error,
+				USD_LOG_ERROR(
 					TEXT("Failed to rename prim with path '%s' to name '%s' in layer '%s'"),
 					*Prim.GetPrimPath().GetString(),
 					NewPrimName,
@@ -2500,9 +3064,9 @@ FString UsdUtils::SanitizeUsdIdentifier(const TCHAR* InIdentifier)
 	std::string UsdValidName = pxr::TfMakeValidIdentifier(UsdInName);
 
 	return UsdToUnreal::ConvertString(UsdValidName);
-#endif	  // USE_USD_SDK
-
+#else
 	return InIdentifier;
+#endif	  // USE_USD_SDK
 }
 
 void UsdUtils::MakeVisible(UE::FUsdPrim& Prim, double TimeCode)
@@ -2754,9 +3318,7 @@ USDUTILITIES_API void UsdUtils::RemoveAllLocalPrimSpecs(const UE::FUsdPrim& Prim
 			continue;
 		}
 
-		UE_LOG(
-			LogUsd,
-			Log,
+		USD_LOG_INFO(
 			TEXT("Removing prim spec '%s' from layer '%s'"),
 			*UsdToUnreal::ConvertPath(SpecPath),
 			*UsdToUnreal::ConvertString(SpecLayer->GetIdentifier())
@@ -2915,7 +3477,7 @@ bool UsdUtils::CopyPrims(const TArray<UE::FUsdPrim>& Prims)
 		}
 
 		bCopiedSomething = true;
-		UE_LOG(LogUsd, Log, TEXT("Copied prim '%s' into the clipboard"), *Prim.GetPrimPath().GetString());
+		USD_LOG_INFO(TEXT("Copied prim '%s' into the clipboard"), *Prim.GetPrimPath().GetString());
 	}
 #endif	  // USE_USD_SDK
 
@@ -3001,9 +3563,7 @@ TArray<UE::FSdfPath> UsdUtils::PastePrims(const UE::FUsdPrim& ParentPrim)
 			continue;
 		}
 
-		UE_LOG(
-			LogUsd,
-			Log,
+		USD_LOG_INFO(
 			TEXT("Pasted prim '%s' as a child of prim '%s' within the edit target '%s'"),
 			*OriginalName,
 			*UsdToUnreal::ConvertPath(UsdParentPrim.GetPath()),
@@ -3255,20 +3815,16 @@ TArray<UE::FSdfPath> UsdUtils::DuplicatePrims(const TArray<UE::FUsdPrim>& Prims,
 			const pxr::SdfPath ParentPath = UsdPrim.GetPath().GetParentPath();
 
 			int32 Suffix = -1;
-
-			bool bFoundName = false;
-			while (!bFoundName)
+			while (true)
 			{
 				NewSpecPath = ParentPath.AppendElementString(SourcePrimName + "_" + std::to_string(++Suffix));
 
-				bFoundName = true;
-				for (const pxr::SdfLayerHandle& Layer : LayersThatWillBeAffected)
+				// We want to make sure our new duplicate prim is unique across the entire composed stage, as opposed
+				// to silently overriding another prim that is only defined in an obscure layer somewhere
+				pxr::UsdPrim ExistingPrim = UsdStage->GetPrimAtPath(NewSpecPath);
+				if (!ExistingPrim)
 				{
-					if (Layer->HasSpec(NewSpecPath))
-					{
-						bFoundName = false;
-						break;
-					}
+					break;
 				}
 			}
 		}
@@ -3284,9 +3840,7 @@ TArray<UE::FSdfPath> UsdUtils::DuplicatePrims(const TArray<UE::FUsdPrim>& Prims,
 
 			if (!pxr::SdfJustCreatePrimInLayer(UsdLayer, NewSpecPath))
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Failed to create prim and parent specs for path '%s' within layer '%s'"),
 					*UsdToUnreal::ConvertPath(NewSpecPath),
 					*UsdToUnreal::ConvertString(UsdLayer->GetIdentifier())
@@ -3296,9 +3850,7 @@ TArray<UE::FSdfPath> UsdUtils::DuplicatePrims(const TArray<UE::FUsdPrim>& Prims,
 
 			if (!pxr::SdfCopySpec(FlattenedLayer, FlattenedPrim->GetPath(), UsdLayer, NewSpecPath))
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Failed to copy flattened prim spec from '%s' onto path '%s' within layer '%s'"),
 					*UsdToUnreal::ConvertPath(UsdPrim.GetPath()),
 					*UsdToUnreal::ConvertPath(NewSpecPath),
@@ -3307,9 +3859,7 @@ TArray<UE::FSdfPath> UsdUtils::DuplicatePrims(const TArray<UE::FUsdPrim>& Prims,
 				return Result;
 			}
 
-			UE_LOG(
-				LogUsd,
-				Log,
+			USD_LOG_INFO(
 				TEXT("Flattened prim '%s' onto spec '%s' at layer '%s'"),
 				*UsdToUnreal::ConvertPath(UsdPrim.GetPath()),
 				*UsdToUnreal::ConvertPath(NewSpecPath),
@@ -3323,9 +3873,7 @@ TArray<UE::FSdfPath> UsdUtils::DuplicatePrims(const TArray<UE::FUsdPrim>& Prims,
 				pxr::SdfPath SpecPath = Spec->GetPath();
 				pxr::SdfLayerHandle SpecLayerHandle = Spec->GetLayer();
 
-				UE_LOG(
-					LogUsd,
-					Log,
+				USD_LOG_INFO(
 					TEXT("Duplicating prim spec '%s' within layer '%s'"),
 					*UsdToUnreal::ConvertPath(SpecPath),
 					*UsdToUnreal::ConvertString(SpecLayerHandle->GetIdentifier())
@@ -3340,9 +3888,7 @@ TArray<UE::FSdfPath> UsdUtils::DuplicatePrims(const TArray<UE::FUsdPrim>& Prims,
 				// Let's ensure that though, just in case
 				if (!pxr::SdfJustCreatePrimInLayer(SpecLayerHandle, NewSpecPath))
 				{
-					UE_LOG(
-						LogUsd,
-						Warning,
+					USD_LOG_WARNING(
 						TEXT("Failed to create prim and parent specs for path '%s' within layer '%s'"),
 						*UsdToUnreal::ConvertPath(NewSpecPath),
 						*UsdToUnreal::ConvertString(SpecLayerHandle->GetIdentifier())
@@ -3382,9 +3928,7 @@ TArray<UE::FSdfPath> UsdUtils::DuplicatePrims(const TArray<UE::FUsdPrim>& Prims,
 				// the destination spec before copying stuff, and we may want to copy multiple specs overwriting each other
 				if (!pxr::SdfCopySpec(SpecLayerHandle, SpecPath, SpecLayerHandle, NewSpecPath, ShouldCopyValue, ShouldCopyChildren))
 				{
-					UE_LOG(
-						LogUsd,
-						Warning,
+					USD_LOG_WARNING(
 						TEXT("Failed to copy spec from path '%s' onto path '%s' within layer '%s'"),
 						*UsdToUnreal::ConvertPath(SpecPath),
 						*UsdToUnreal::ConvertPath(NewSpecPath),
@@ -3564,9 +4108,7 @@ bool UsdUtils::ClearNonEssentialPrimMetadata(const pxr::UsdPrim& Prim)
 
 		if (!bSuccess)
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT("Failed to clear metadata field '%s' from prim '%s'"),
 				*UsdToUnreal::ConvertToken(FieldName),
 				*UsdToUnreal::ConvertPath(Prim.GetPrimPath())
@@ -3582,6 +4124,98 @@ bool UsdUtils::ClearNonEssentialPrimMetadata(const pxr::UsdPrim& Prim)
 // Deprecated
 void UsdUtils::CollectSchemaAnalytics(const UE::FUsdStage& Stage, const FString& EventName)
 {
+}
+
+void UsdUtils::ReadStageMetaData(UE::FUsdStage Stage, TMap<FString, FString>& OutMetaDataMap)
+{
+#if USE_USD_SDK
+	using namespace pxr;
+
+	const FUsdStageInfo StageInfo(Stage);
+	OutMetaDataMap.Add(TEXT("Meters Per Unit"), FString::SanitizeFloat(StageInfo.MetersPerUnit));
+	if (StageInfo.UpAxis == EUsdUpAxis::ZAxis)
+	{
+		OutMetaDataMap.Add(TEXT("Up Axis"), TEXT("Z"));
+	}
+	else if (StageInfo.UpAxis == EUsdUpAxis::YAxis)
+	{
+		OutMetaDataMap.Add(TEXT("Up Axis"), TEXT("Y"));
+	}
+
+	// DefaultPrim
+	UE::FVtValue DefaultPrim;
+	if (Stage.GetMetadata(*UsdToUnreal::ConvertToken(SdfFieldKeys->DefaultPrim), DefaultPrim))
+	{
+		VtValue UsdValue = DefaultPrim.GetUsdValue();
+
+		if (UsdValue.IsHolding<TfToken>())
+		{
+			TfToken Value = UsdValue.UncheckedGet<TfToken>();
+			FString DefaultPrimString = UsdToUnreal::ConvertToken(Value);
+
+			if (DefaultPrimString.Len() > 0)
+			{
+				OutMetaDataMap.Add(TEXT("Default Prim"), DefaultPrimString);
+			}
+		}
+	}
+
+	// double typed potential meta data handling:
+	auto ProcessDoubleTypedMetadata = [&OutMetaDataMap, &Stage](const FString& ExtraInformationKey, const FString& TokenStringified)
+	{
+		UE::FVtValue UEValue;
+		if (Stage.GetMetadata(*TokenStringified, UEValue))
+		{
+			VtValue UsdValue = UEValue.GetUsdValue();
+
+			if (UsdValue.IsHolding<double>())
+			{
+				double Value = UsdValue.UncheckedGet<double>();
+				OutMetaDataMap.Add(ExtraInformationKey, FString::SanitizeFloat(Value));
+			}
+		}
+	};
+	ProcessDoubleTypedMetadata(TEXT("Time Codes Per Second"), UsdToUnreal::ConvertToken(SdfFieldKeys->TimeCodesPerSecond));
+	ProcessDoubleTypedMetadata(TEXT("Frames Per Second"), UsdToUnreal::ConvertToken(SdfFieldKeys->FramesPerSecond));
+	ProcessDoubleTypedMetadata(TEXT("Start Time Code"), UsdToUnreal::ConvertToken(SdfFieldKeys->StartTimeCode));
+	ProcessDoubleTypedMetadata(TEXT("End Time Code"), UsdToUnreal::ConvertToken(SdfFieldKeys->EndTimeCode));
+
+	// Documentation
+	UE::FVtValue Documentation;
+	if (Stage.GetMetadata(*UsdToUnreal::ConvertToken(SdfFieldKeys->Documentation), Documentation))
+	{
+		VtValue UsdValue = Documentation.GetUsdValue();
+
+		if (UsdValue.IsHolding<std::string>())
+		{
+			std::string Value = UsdValue.UncheckedGet<std::string>();
+			OutMetaDataMap.Add(TEXT("Documentation"), UsdToUnreal::ConvertString(Value.c_str()));
+		}
+	}
+
+	// CustomLayerData
+	UE::FVtValue CustomLayerData;
+	if (Stage.GetMetadata(*UsdToUnreal::ConvertToken(SdfFieldKeys->CustomLayerData), CustomLayerData))
+	{
+		VtValue UsdValue = CustomLayerData.GetUsdValue();
+
+		if (UsdValue.IsHolding<VtDictionary>())
+		{
+			const VtDictionary& UsdDictionary = UsdValue.UncheckedGet<VtDictionary>();
+
+			for (VtDictionary::const_iterator ValueIter = UsdDictionary.begin(); ValueIter != UsdDictionary.end(); ++ValueIter)
+			{
+				const std::string& DictFieldName = ValueIter->first;
+				const VtValue& DictFieldValue = ValueIter->second;
+
+				FString StringifiedKey = UsdToUnreal::ConvertString(DictFieldName);
+				FString StringifiedValue = UsdUtils::Stringify(DictFieldValue);
+
+				OutMetaDataMap.Add(StringifiedKey, StringifiedValue);
+			}
+		}
+	}
+#endif
 }
 
 #if USE_USD_SDK

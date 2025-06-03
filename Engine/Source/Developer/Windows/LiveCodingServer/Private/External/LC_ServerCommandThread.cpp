@@ -1,5 +1,7 @@
 // Copyright 2011-2020 Molecular Matters GmbH, all rights reserved.
 
+#if LC_VERSION == 1
+
 // BEGIN EPIC MOD
 //#include PCH_INCLUDE
 // END EPIC MOD
@@ -873,7 +875,7 @@ void ServerCommandThread::CompileChanges(bool didAllProcessesMakeProgress, comma
 		for(const TPair<FString, FModuleFiles>& Pair : ModuleToModuleFiles)
 		{
 			const LiveModule* liveModule = nullptr;
-			std::wstring ModuleFileName = Filesystem::NormalizePath(*Pair.Key).GetString();
+			std::wstring ModuleFileName = Filesystem::Devirtualize(Filesystem::NormalizePath(*Pair.Key).GetString());
 			types::unordered_map<std::wstring, const LiveModule*>::iterator ix = EnabledModulesByName.find(ModuleFileName);
 			if (ix == EnabledModulesByName.end())
 			{
@@ -906,7 +908,7 @@ void ServerCommandThread::CompileChanges(bool didAllProcessesMakeProgress, comma
 			{
 				std::wstring NormalizedObjectFile = Filesystem::NormalizePath(*ObjectFile).GetString();
 
-				if (!liveModule->IsModifiedSource(NormalizedObjectFile.c_str()))
+				if (!liveModule->IsModifiedSource(Filesystem::Devirtualize(NormalizedObjectFile).c_str()))
 				{
 					continue;
 				}
@@ -1370,6 +1372,7 @@ Thread::ReturnValue ServerCommandThread::CompileThread(void)
 			// BEGIN EPIC MOD - Add the ability for pre and post compile notifications
 			CallPostcompileHooks(didAllProcessesMakeProgress, postCompileResult);
 			// END EPIC MOD
+
 
 			// BEGIN EPIC MOD - Non-destructive compile
 			for (std::vector<std::pair<std::wstring, std::wstring>>::reverse_iterator it = m_restoreFiles.rbegin(); it != m_restoreFiles.rend(); it++)
@@ -2339,3 +2342,6 @@ bool ServerCommandThread::actions::ApplySettingString::Execute(const CommandType
 // BEGIN EPIC MODS
 #pragma warning(pop)
 // END EPIC MODS
+
+
+#endif

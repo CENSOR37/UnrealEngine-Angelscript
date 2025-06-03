@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SceneCulling.h"
+#include "SceneCulling.inl"
 #include "SceneCullingRenderer.h"
 #include "ScenePrivate.h"
 #include "ComponentRecreateRenderStateContext.h"
@@ -103,18 +104,6 @@ DECLARE_LLM_MEMORY_STAT(TEXT("SceneCulling"), STAT_SceneCullingLLM, STATGROUP_LL
 DECLARE_LLM_MEMORY_STAT(TEXT("SceneCulling"), STAT_SceneCullingSummaryLLM, STATGROUP_LLM);
 LLM_DEFINE_TAG(SceneCulling, NAME_None, NAME_None, GET_STATFNAME(STAT_SceneCullingLLM), GET_STATFNAME(STAT_SceneCullingLLM));
 
-static TAutoConsoleVariable<int32> CVarSceneCulling(
-	TEXT("r.SceneCulling"), 
-	1, 
-	TEXT("Enable/Disable scene culling.\n")
-	TEXT("  While enabled, it will only build the instance hierarchy if used by any system - currently that corresponds to Nanite being enabled.\n")
-	TEXT("  Forces a recreate of all render state since (at present) there is only an incremental update path."),
-	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* InVariable)
-	{
-		FGlobalComponentRecreateRenderStateContext Context;
-	}),
-	ECVF_RenderThreadSafe);
-
 static TAutoConsoleVariable<int32> CVarSceneCullingPrecomputed(
 	TEXT("r.SceneCulling.Precomputed"), 
 	0, 
@@ -168,11 +157,12 @@ static TAutoConsoleVariable<int32> CVarValidateAllInstanceAllocations(
 	TEXT("Perform validation of all instance IDs stored in the grid. This is very slow."), 
 	ECVF_RenderThreadSafe);
 
-static TAutoConsoleVariable<int32> CVarSceneCullingUseExplicitCellBounds(
-	TEXT("r.SceneCulling.ExplicitCellBounds"), 
-	1, 
-	TEXT("Enable to to construct explicit cell bounds by processing the instance bounds as the scene is updated. Adds some GPU cost to the update but this is typically more than paid for by improved culling."),
+static TAutoConsoleVariable<bool> CVarSceneCullingUseForceRebuildExplicitChunkBounds(
+	TEXT("r.SceneCulling.ForceRebuildExplicitChunkBounds"), 
+	false, 
+	TEXT("Forces a rebuild of the explicit chunk bounds each frame, for debugging only."),
 	ECVF_RenderThreadSafe);
+
 
 #if !UE_BUILD_SHIPPING
 
@@ -187,6 +177,7 @@ static FAutoConsoleVariableRef CVarCaptureNextSceneCullingUpdate(
 
 #endif
 
+static TAutoConsoleVariable<bool> CVarLogCellSizes( TEXT("r.SceneCulling.LogCellSizes"), false, TEXT(""), ECVF_RenderThreadSafe);
 
 #if SC_ENABLE_GPU_DATA_VALIDATION
 
@@ -265,13 +256,20 @@ static TAutoConsoleVariable<int32> CVarSceneCullingLogBuild(
 #define BUILDER_LOG_LIST_APPEND(...)
 #endif
 
+IMPLEMENT_SCENE_EXTENSION(FSceneCulling);
 
 /**
  * This conditional may need to move later, e.g, for when preparing data upstream.
  */
 static bool UseSceneCulling(EShaderPlatform ShaderPlatform)
 {
-	return CVarSceneCulling.GetValueOnAnyThread() != 0 && UseNanite(ShaderPlatform);
+	return UseNanite(ShaderPlatform);
+}
+
+bool FSceneCulling::ShouldCreateExtension(FScene& Scene)
+{
+	// Create the extension if Nanite is supported by the platform, we don't have a system for toggling scene extensions without re-creating the scene.
+	return DoesPlatformSupportNanite(GetFeatureLevelShaderPlatform(Scene.GetFeatureLevel()));
 }
 
 // doesn't exist in the global definitions for some reason
@@ -285,6 +283,17 @@ namespace EUpdateFrequencyCategory
 		Dynamic,
 		Num,
 	};
+
+	const TCHAR* ToString(EType Category)
+	{
+		const TCHAR* Strs[Num] =
+		{
+			TEXT("Static"),
+			TEXT("Dynamic"),
+		};
+		return Strs[Category];
+	}
+
 }
 
 FString GSceneCullingDbgPattern;// = "Cube*";
@@ -305,8 +314,8 @@ const FString &FSceneCulling::FPrimitiveState::ToString() const
 	case Unknown:
 		Result.Append(TEXT("Unknown"));
 		break;
-	case SinglePrim:
-		Result.Append(TEXT("SinglePrim"));
+	case SingleCell:
+		Result.Append(TEXT("SingleCell"));
 		break;
 	case Precomputed:
 		Result.Append(TEXT("Precomputed"));
@@ -377,44 +386,25 @@ struct FSpatialHashDebugDrawer
 };
 #endif
 
-// works for both packed and not
-template <typename CellHeaderType>
-inline bool IsValidCell(const CellHeaderType& CellHeader)
+
+SC_FORCEINLINE FPackedCellHeader PackCellHeader(const FCellHeader& CellHeader)
 {
-	return (CellHeader.ItemChunksOffset & FSceneCulling::InvalidCellFlag) == 0;
+	check(CellHeader.bIsValid);
+	check(CellHeader.ItemChunksOffset < (1u << INSTANCE_HIERARCHY_CELL_HEADER_OFFSET_BITS));
+	check(CellHeader.NumStaticChunks < (1u << INSTANCE_HIERARCHY_CELL_HEADER_COUNT_BITS));
+	// use 0 to represent an invalid cell
+	check(CellHeader.NumDynamicChunks  < ((1u << INSTANCE_HIERARCHY_CELL_HEADER_COUNT_BITS) - 1u));
+	
+	FPackedCellHeader Packed;
+
+	uint32 NumDynamicChunks = CellHeader.bIsValid ? (CellHeader.NumDynamicChunks + 1u) : 0u;
+	uint64& Bits = reinterpret_cast<uint64&>(Packed);
+	Bits = (uint64(CellHeader.ItemChunksOffset) << (2u * INSTANCE_HIERARCHY_CELL_HEADER_COUNT_BITS))
+		| (uint64(CellHeader.NumStaticChunks) << INSTANCE_HIERARCHY_CELL_HEADER_COUNT_BITS)
+		| uint64(NumDynamicChunks);
+	
+	return Packed;
 }
-
-// works for both packed and not
-template <typename CellHeaderType>
-inline bool IsTempCell(const CellHeaderType& CellHeader)
-{
-	return (CellHeader.ItemChunksOffset & FSceneCulling::TempCellFlag) != 0;
-}
-
-template <typename ScalarType>
-inline UE::Math::TIntVector3<ScalarType> ClampDim(const UE::Math::TIntVector3<ScalarType>& Vec, ScalarType MinValueInc, ScalarType MaxValueInc)
-{
-	return UE::Math::TIntVector3<ScalarType>(
-		FMath::Clamp(Vec.X, MinValueInc, MaxValueInc),
-		FMath::Clamp(Vec.Y, MinValueInc, MaxValueInc),
-		FMath::Clamp(Vec.Z, MinValueInc, MaxValueInc));
-};
-
-SC_FORCEINLINE FSceneCulling::FFootprint8 ToBlockLocal(const FSceneCulling::FFootprint64& ObjFootprint, const FSceneCulling::FLocation64& BlockLoc)
-{
-	FInt64Vector3 BlockMin = BlockLoc.Coord * FSceneCulling::FSpatialHash::CellBlockDim;
-	FInt64Vector3 BlockMax = BlockMin + FInt64Vector3(FSceneCulling::FSpatialHash::CellBlockDim - 1);
-
-	FInt64Vector3 BlockLocalMin = ClampDim(ObjFootprint.Min - BlockMin, 0ll, FSceneCulling::FSpatialHash::CellBlockDim - 1ll);
-	FInt64Vector3 BlockLocalMax = ClampDim(ObjFootprint.Max - BlockMin, 0ll, FSceneCulling::FSpatialHash::CellBlockDim - 1ll);
-
-	FSceneCulling::FFootprint8 LocalFp = {
-		FInt8Vector3(BlockLocalMin),
-		FInt8Vector3(BlockLocalMax),
-		ObjFootprint.Level
-	};
-	return LocalFp;
-};
 
 SC_FORCEINLINE FSceneCulling::FLocation8 ToBlockLocal(const FSceneCulling::FLocation64& ItemLoc, const FSceneCulling::FBlockLoc& BlockLoc)
 {
@@ -496,7 +486,8 @@ inline FSceneCulling::FFootprint64 ToLevelRelative(const FSceneCulling::FFootpri
 	return Result;
 };
 
-void FSceneCulling::TestConvexVolume(const FConvexVolume& ViewCullVolume, const FVector3d &WorldToVolumeTranslation, TArray<FCellDraw, SceneRenderingAllocator>& OutCellDraws, uint32 ViewGroupId, uint32 MaxNumViews, uint32& OutNumInstanceGroups)
+#if 0
+void FSceneCulling::TestConvexVolume(const FConvexVolume& ViewCullVolume, const FVector3d &WorldToVolumeTranslation, TArray<FCellDraw, SceneRenderingAllocator>& OutCellDraws, uint32 ViewGroupId, uint32& OutNumInstanceGroups) const
 {
 	LLM_SCOPE_BYTAG(SceneCulling);
 
@@ -568,6 +559,7 @@ void FSceneCulling::TestConvexVolume(const FConvexVolume& ViewCullVolume, const 
 					{
 						FCellHeader CellHeader = UnpackCellHeader(CellHeaders[CellId]);
 						check(IsValidCell(CellHeader));
+
 						OutNumInstanceGroups += CellHeader.NumItemChunks;
 						OutCellDraws.Add(FCellDraw{ CellId, ViewGroupId });
 					}
@@ -583,123 +575,10 @@ void FSceneCulling::TestConvexVolume(const FConvexVolume& ViewCullVolume, const 
 	}
 }
 
-void FSceneCulling::TestSphere(const FSphere& Sphere, TArray<FCellDraw, SceneRenderingAllocator>& OutCellDraws, uint32 ViewGroupId, uint32 MaxNumViews, uint32& OutNumInstanceGroups)
+#endif
+
+bool FSceneCulling::IsSmallCullingVolume(const FCullingVolume& CullingVolume) const
 {
-	LLM_SCOPE_BYTAG(SceneCulling);
-
-	SCOPE_CYCLE_COUNTER(STAT_SceneCulling_Test_Sphere);
-#if OLA_TODO
-	FSpatialHashNullDebugDrawer DebugDrawer;
-#endif
-
-	OutNumInstanceGroups += UncullableNumItemChunks;
-
-	const FSpatialHash::FSpatialHashMap &GlobalSpatialHash = SpatialHash.GetHashMap();
-
-	// TODO[Opt]: Maybe specialized bit set since we have a fixed size & alignment guaranteed (64-bit words all in use)
-	// TODO[Opt]: Add a per-view grid / cache that works like the VSM page table and allows skipping within the footprint?
-	for (TConstSetBitIterator<> BitIt(BlockLevelOccupancyMask); BitIt; ++BitIt)
-	{
-		int32 BlockLevel = BitIt.GetIndex();
-		int32 Level = BlockLevel - FSpatialHash::CellBlockDimLog2;
-		// Note float size, this is intentional, the idea should be to never have cell sizes of unusual size 
-		const float LevelCellSize = SpatialHash.GetCellSize(Level);
-
-		// TODO[Opt]: may be computed as a relative from the previous level, needs to be adjusted for skipping levels:
-		//    Expand by 1 (half a cell on the next level) before dividing to maintain looseness
-		//      LightFootprint.Min -= FInt64Vector3(1);
-		//      LightFootprint.Max += FInt64Vector3(1);
-		//      LightFootprint = ToLevelRelative(LightFootprint, 1);
-		FFootprint64 LightFootprint = SpatialHash.CalcFootprintSphere(Level, Sphere.Center, Sphere.W + (LevelCellSize * 0.5f));
-
-		FFootprint64 BlockFootprint = SpatialHash.CalcCellBlockFootprint(LightFootprint);
-		check(BlockFootprint.Level == BlockLevel);
-		const float BlockSize = SpatialHash.GetCellSize(BlockFootprint.Level);
-
-		// Loop over footprint
-		BlockFootprint.ForEach([&](const FLocation64& BlockLoc)
-		{
-			INC_DWORD_STAT(STAT_SceneCulling_TestSphereBlocks);
-			// TODO[Opt]: Add cache for block ID lookups? The hash lookup is somewhat costly and we hit it quite a bit due to the loose footprint.
-			//       Could be a 3d grid/level (or not?) with modulo and use the BlockLoc as key. Getting very similar to just using a cheaper hash...
-			FSpatialHash::FBlockId BlockId = GlobalSpatialHash.FindId(FBlockLoc(BlockLoc));
-			if (BlockId.IsValid())
-			{
-#if OLA_TODO
-				DebugDrawer.OnBlockBegin(BlockLoc);
-#endif
-
-				const FSpatialHash::FCellBlock& Block = GlobalSpatialHash.GetByElementId(BlockId).Value;
-				FVector3d BlockWorldPos = FVector3d(BlockLoc.Coord) * double(BlockSize);
-
-				// relative query offset, float precision.
-				// This is probably not important on PC, but on GPU the block world pos can be precomputed on host and this gets us out of large precision work
-				// Expand by 1/2 cell size for loose
-				FSphere3f BlockLocalSphere(FVector3f(Sphere.Center - BlockWorldPos), float(Sphere.W) + (LevelCellSize * 0.5f));
-
-				FFootprint8 LightFootprintInBlock = ToBlockLocal(LightFootprint, BlockLoc);
-
-				// Calc block mask 
-				// TODO[Opt]: We can make a table of this and potentially save a bit of work here
-				uint64 LightCellMask = FSpatialHash::FCellBlock::BuildFootPrintMask(LightFootprintInBlock);
-
-				if ((Block.CoarseCellMask & LightCellMask) != 0ULL)
-				{
-					LightFootprintInBlock.ForEach([&](const FLocation8& CellSubLoc)
-					{
-						INC_DWORD_STAT(STAT_SceneCulling_TestSphereCells);
-
-						if ((Block.CoarseCellMask & FSpatialHash::FCellBlock::CalcCellMask(CellSubLoc.Coord)) != 0ULL)
-						{
-							// optionally test the cell bounds against the query
-							// 1. Make local bounding box (we could do a global one but this is more GPU friendly)
-							// Note: not expanded because the query is:
-							FBox3f Box;
-							Box.Min = FVector3f(CellSubLoc.Coord) * LevelCellSize;
-							Box.Max = Box.Min + LevelCellSize;
-
-							bool bIntersects = true;
-
-							if (bTestCellVsQueryBounds)
-							{
-								INC_DWORD_STAT(STAT_SceneCulling_TestSphereBounds);
-								if (!FMath::SphereAABBIntersection(BlockLocalSphere, Box))
-								{
-									bIntersects = false;
-								}
-							}
-							if (bIntersects)
-							{
-								uint32 CellId = Block.GetCellGridOffset(CellSubLoc.Coord);
-								FCellHeader CellHeader = UnpackCellHeader(CellHeaders[CellId]);
-								if (IsValidCell(CellHeader))
-								{
-									OutNumInstanceGroups += CellHeader.NumItemChunks;
-									OutCellDraws.Add(FCellDraw{ CellId, ViewGroupId });
-								}
-							}
-
-#if OLA_TODO
-							DebugDrawer.DrawCell(bIntersects, bIntersects, BlockWorldPos + FVector3d(Box.GetCenter()), FVector3d(Box.GetExtent()));
-#endif
-						}
-					});
-				}
-#if OLA_TODO
-				DebugDrawer.DrawBlock(true, SpatialHash.CalcBlockBounds(BlockLoc));
-#endif
-			}
-		});
-	}
-}
-
-void FSceneCulling::Test(const FCullingVolume& CullingVolume, TArray<FCellDraw, SceneRenderingAllocator>& OutCellDraws, uint32 ViewGroupId, uint32 MaxNumViews, uint32& OutNumInstanceGroups)
-{
-	LLM_SCOPE_BYTAG(SceneCulling);
-
-	SCOPED_NAMED_EVENT(SceneCulling_Test, FColor::Emerald);
-	SCOPE_CYCLE_COUNTER(STAT_SceneCulling_Test);
-
 	if (CullingVolume.Sphere.W > 0.0f)
 	{
 		const float Level0CellSize = SpatialHash.GetCellSize(SpatialHash.GetFirstLevel());
@@ -707,11 +586,10 @@ void FSceneCulling::Test(const FCullingVolume& CullingVolume, TArray<FCellDraw, 
 
 		if ((LightFootprint.Max - LightFootprint.Min).GetMax() <= int64(SmallFootprintCellSideThreshold))
 		{
-			TestSphere(CullingVolume.Sphere, OutCellDraws, ViewGroupId, MaxNumViews, OutNumInstanceGroups);
-			return;
+			return true;
 		}
 	}
-	TestConvexVolume(CullingVolume.ConvexVolume, CullingVolume.WorldToVolumeTranslation, OutCellDraws, ViewGroupId, MaxNumViews, OutNumInstanceGroups);
+	return false;
 }
 
 void FSceneCulling::Empty()
@@ -743,16 +621,15 @@ void FSceneCulling::Empty()
 	ItemChunksBuffer.Empty();
 	InstanceIdsBuffer.Empty();
 	CellBlockDataBuffer.Empty();
-	ExplicitCellBoundsBuffer.Empty();
+	ExplicitChunkBoundsBuffer.Empty();
+	ExplicitChunkCellIdsBuffer.Empty();
+	UsedChunkIdMaskBuffer.SafeRelease();
 }
 
-class FComputeExplicitCellBounds_CS : public FGlobalShader
+class FComputeExplicitChunkBounds_CS : public FGlobalShader
 {
-	DECLARE_GLOBAL_SHADER(FComputeExplicitCellBounds_CS);
-	SHADER_USE_PARAMETER_STRUCT(FComputeExplicitCellBounds_CS, FGlobalShader);
-
-	class FFullBuildDim : SHADER_PERMUTATION_BOOL("DO_FULL_REBUILD");
-	using FPermutationDomain = TShaderPermutationDomain<FFullBuildDim>;
+	DECLARE_GLOBAL_SHADER(FComputeExplicitChunkBounds_CS);
+	SHADER_USE_PARAMETER_STRUCT(FComputeExplicitChunkBounds_CS, FGlobalShader);
 
 	static constexpr int32 NumThreadsPerGroup = 64;
 
@@ -776,17 +653,18 @@ class FComputeExplicitCellBounds_CS : public FGlobalShader
 		SHADER_PARAMETER(uint32, CellBlockDimLog2)
 		SHADER_PARAMETER(uint32, LocalCellCoordMask) // (1 << NumCellsPerBlockLog2) - 1
 		SHADER_PARAMETER(int32, FirstLevel)
-		SHADER_PARAMETER(int32, MaxCells)
+		SHADER_PARAMETER(int32, DirtyChunkCount)
 
 		SHADER_PARAMETER_RDG_BUFFER_SRV( StructuredBuffer< FCellBlockData >, InstanceHierarchyCellBlockData)
 		SHADER_PARAMETER_RDG_BUFFER_SRV( StructuredBuffer< FPackedCellHeader >, InstanceHierarchyCellHeaders)
 		SHADER_PARAMETER_RDG_BUFFER_SRV( StructuredBuffer< uint >, InstanceHierarchyItemChunks)
 		SHADER_PARAMETER_RDG_BUFFER_SRV( StructuredBuffer< uint >, InstanceIds)
-		SHADER_PARAMETER_RDG_BUFFER_SRV( StructuredBuffer< uint >, UpdatedCellIds)
-		SHADER_PARAMETER_RDG_BUFFER_UAV( RWStructuredBuffer<FVector4f>, OutExplicitCellBoundsBuffer)
+		SHADER_PARAMETER_RDG_BUFFER_SRV( StructuredBuffer< int2 >, DirtyChunkBoundsData)
+		SHADER_PARAMETER_RDG_BUFFER_UAV( RWStructuredBuffer<FPackedChunkAttributes>, OutExplicitChunkBoundsBuffer)
+		SHADER_PARAMETER_RDG_BUFFER_UAV( RWStructuredBuffer<uint>, OutExplicitChunkCellIdsBuffer)
 	END_SHADER_PARAMETER_STRUCT()
 };
-IMPLEMENT_GLOBAL_SHADER(FComputeExplicitCellBounds_CS, "/Engine/Private/SceneCulling/SceneCullingBuildExplicitBounds.usf", "ComputeExplicitCellBounds", SF_Compute);
+IMPLEMENT_GLOBAL_SHADER(FComputeExplicitChunkBounds_CS, "/Engine/Private/SceneCulling/SceneCullingBuildExplicitBounds.usf", "ComputeExplicitChunkBounds", SF_Compute);
 
 /**
  * Produce a world-space bounding sphere for an instance given local bounds and transforms.
@@ -929,8 +807,7 @@ public:
 	// Alias a bunch of types / definitions from the instance hierarchy
 	using FSpatialHash = FSceneCulling::FSpatialHash;
 	using FHashElementId = FSpatialHash::FHashElementId;
-	static constexpr uint32 InvalidCellFlag = FSceneCulling::InvalidCellFlag;
-	static constexpr uint32 TempCellFlag = FSceneCulling::TempCellFlag;
+	static constexpr uint32 TempCellMarker = 0xFFFFFFFFu;
 
 	static constexpr int32 CellBlockSize = FSpatialHash::CellBlockSize;
 	static constexpr int32 CellBlockDimLog2 = FSpatialHash::CellBlockDimLog2;
@@ -949,6 +826,13 @@ public:
 	};
 
 	EExplicitBoundsUpdateMode ExplicitBoundsMode = EExplicitBoundsUpdateMode::Disabled;
+
+	inline bool IsTempCell(int32 CellIndex)
+	{
+		return TempCellMask.IsValidIndex(CellIndex) && TempCellMask[CellIndex];
+	}
+
+	static constexpr FPackedCellHeader InvalidPackedCell = FPackedCellHeader{ 0u, 0u };
 
 #if SC_ENABLE_DETAILED_BUILDER_STATS
 	// Detail Stats
@@ -1002,6 +886,7 @@ public:
 		{
 			BUILDER_LOG("Free Chunk Range: [%d,%d)", PrevItemChunksOffset, PrevItemChunksOffset + PrevNumItemChunks);
 			SceneCulling.CellChunkIdAllocator.Free(PrevItemChunksOffset, PrevNumItemChunks);
+			SceneCulling.UsedChunkIdMask.SetRange(PrevItemChunksOffset, PrevNumItemChunks, false);
 			ItemChunksOffset = INDEX_NONE;
 		}
 
@@ -1009,6 +894,8 @@ public:
 		if (NewNumItemChunks != 0 && ItemChunksOffset == INDEX_NONE)
 		{
 			ItemChunksOffset = SceneCulling.CellChunkIdAllocator.Allocate(NewNumItemChunks);
+			SceneCulling.UsedChunkIdMask.PadToNum(ItemChunksOffset + NewNumItemChunks, false);
+			SceneCulling.UsedChunkIdMask.SetRange(ItemChunksOffset, NewNumItemChunks, true);
 			BUILDER_LOG("Allocate Chunk Range: [%d,%d)", ItemChunksOffset, ItemChunksOffset + NewNumItemChunks);
 		} 
 		return ItemChunksOffset;
@@ -1098,6 +985,7 @@ public:
 
 		SC_FORCEINLINE void OutputChunkIds(FSceneCullingBuilder &Builder, uint32 ItemChunksOffset)
 		{
+			BUILDER_LOG("OutputChunkIds Num: %u -> %d", PackedChunkIds.Num(), ItemChunksOffset);
 			int32 NumIds = PackedChunkIds.Num();
 			// 3. Copy the list of chunk IDs
 			for (uint32 Index = 0; Index < uint32(NumIds); ++Index)
@@ -1267,7 +1155,9 @@ public:
 		int32 CellOffset = INDEX_NONE;
 		int32 ItemChunksOffset = INDEX_NONE;
 		int32 RemovedInstanceCount[EUpdateFrequencyCategory::Num] = { 0, 0 };
-		FCellHeader PrevCellHeader = FCellHeader { 0u, InvalidCellFlag };
+		bool  bAnyChange[EUpdateFrequencyCategory::Num] = { false, false };
+
+		FCellHeader PrevCellHeader = FCellHeader { false, 0u };
 
 		SC_FORCEINLINE int32 GetRemovedInstanceCount() const
 		{
@@ -1314,6 +1204,13 @@ public:
 			check(Block.NumItemChunks >= 0);
 
 			ItemChunksOffset = Builder.ReallocateChunkRange(TotalItemChunks, PrevItemChunksOffset, PrevNumItemChunks);
+
+			// Must rebuild the chunk bounds if they moved as the indexing is based on the chunk index.
+			if (PrevItemChunksOffset != ItemChunksOffset)
+			{
+				bAnyChange[EUpdateFrequencyCategory::Static] = true;
+				bAnyChange[EUpdateFrequencyCategory::Dynamic] = true;
+			}
 		}
 
 		// One Builders for static and one for dynamic
@@ -1359,7 +1256,6 @@ public:
 		return FBlockLoc(RenderingSpatialHash::TLocation<int64>(ToLevelRelative<CellBlockDimLog2>(Loc.Coord), Loc.Level + CellBlockDimLog2));
 	};
 
-
 	SC_FORCEINLINE FTempCell& GetOrAddTempCell(const FSceneCulling::FLocation64& InstanceCellLoc)
 	{
 		// Address of the cell-block touched
@@ -1385,13 +1281,14 @@ public:
 			// TODO: store the validity state in bit mask instead of with each item?
 			for (int32 Index = 0; Index < CellBlockSize; ++Index)
 			{
-				SceneCulling.CellHeaders[StartIndex + Index].ItemChunksOffset = InvalidCellFlag;
+				SceneCulling.CellHeaders[StartIndex + Index] = InvalidPackedCell;
 			}			
 			// No need to set the bits as they are maintained incrementally (or new and cleared)
 			SceneCulling.CellOccupancyMask.SetNum(NewMinSize, false);
 			if (ExplicitBoundsMode == EExplicitBoundsUpdateMode::Incremental)
 			{
-				DirtyCellBoundsMask.SetNum(NewMinSize, false);
+				DirtyCellBoundsMaskStatic.SetNum(NewMinSize, false);
+				DirtyCellBoundsMaskDynamic.SetNum(NewMinSize, false);
 			}
 			BUILDER_LOG("Alloc Cells [%d, %d], Block %d", StartIndex, StartIndex + CellBlockSize, BlockId.GetIndex());
 		}
@@ -1407,8 +1304,12 @@ public:
 	{
 		FPackedCellHeader CellHeader = SceneCulling.CellHeaders[CellIndex];
 
-		if (!IsTempCell(CellHeader))
+		if (!IsTempCell(CellIndex))
 		{
+			// Mark the cell as a temp cell
+			TempCellMask.PadToNum(SceneCulling.CellHeaders.Num(), false);
+			TempCellMask[CellIndex] = true;
+
 			int32 TempCellIndex = TempCells.AddDefaulted();
 			BUILDER_LOG("Alloc Temp Cell %d / %d", CellIndex, TempCellIndex);
 			// Store link back to the cell in question.
@@ -1420,25 +1321,25 @@ public:
 			LogCell(TempCell.PrevCellHeader);
 
 			// Hijack the items offset to store the index to the temp cell so we can add data there during construction.
-			CellHeader.ItemChunksOffset = TempCellFlag;
-			CellHeader.NumStaticDynamicItemChunks = TempCellIndex;
+			CellHeader.Packed0 = TempCellIndex;
+			CellHeader.Packed1 = TempCellMarker;
 
 			SceneCulling.CellHeaders[CellIndex] = CellHeader;
 
 			return TempCell;
 		}
-
-		return TempCells[CellHeader.NumStaticDynamicItemChunks];
+		check(CellHeader.Packed1 == TempCellMarker);
+		return TempCells[CellHeader.Packed0];
 	}
 
-	template <EUpdateFrequencyCategory::EType UpdateFrequencyCategory>// = EUpdateFrequencyCategory::Default>
-	SC_FORCEINLINE int32 AddRange(const FSceneCulling::FLocation64& InstanceCellLoc, int32 InInstanceIdOffset, int32 InInstanceIdCount)
+	SC_FORCEINLINE int32 AddRange(const FSceneCulling::FLocation64& InstanceCellLoc, int32 InInstanceIdOffset, int32 InInstanceIdCount, EUpdateFrequencyCategory::EType UpdateFrequencyCategory)
 	{
 		UPDATE_BUILDER_STAT(*this, RangeCount, 1);
 
 		FTempCell& TempCell = GetOrAddTempCell(InstanceCellLoc);
 
 		TempCell.Builders[UpdateFrequencyCategory].AddRange(*this, InInstanceIdOffset, InInstanceIdCount);
+		TempCell.bAnyChange[UpdateFrequencyCategory] = true;
 
 #if SC_ENABLE_DETAILED_BUILDER_STATS
 		if (UpdateFrequencyCategory == EUpdateFrequencyCategory::Dynamic )
@@ -1467,6 +1368,7 @@ public:
 #endif
 		FTempCell& TempCell = GetOrAddTempCell(InstanceCellLoc);
 		TempCell.Builders[UpdateFrequencyCategory].Add(*this, uint32(InstanceId));
+		TempCell.bAnyChange[UpdateFrequencyCategory] = true;
 		return TempCell.CellOffset;
 	}
 
@@ -1505,7 +1407,7 @@ public:
 				// If we have any accumulated same-cell instances, bulk-add those
 				if (SameInstanceLocRunCount > 0)
 				{
-					int32 CellIndex = AddRange<UpdateFrequencyCategory>(PrevInstanceCellLoc, StartRunInstanceInstanceId, SameInstanceLocRunCount);
+					int32 CellIndex = AddRange(PrevInstanceCellLoc, StartRunInstanceInstanceId, SameInstanceLocRunCount, UpdateFrequencyCategory);
 					CellIndexCacheEntry.Add(CellIndex, SameInstanceLocRunCount);
 					BUILDER_LOG_LIST_APPEND("(%d, Id: %d : %d)", CellIndex, StartRunInstanceInstanceId, SameInstanceLocRunCount);
 
@@ -1520,7 +1422,7 @@ public:
 		// Flush any outstanding ranges.
 		if (SameInstanceLocRunCount > 0)
 		{
-			int32 CellIndex = AddRange<UpdateFrequencyCategory>(PrevInstanceCellLoc, StartRunInstanceInstanceId, SameInstanceLocRunCount);
+			int32 CellIndex = AddRange(PrevInstanceCellLoc, StartRunInstanceInstanceId, SameInstanceLocRunCount, UpdateFrequencyCategory);
 			CellIndexCacheEntry.Add(CellIndex, SameInstanceLocRunCount);
 			BUILDER_LOG_LIST_APPEND("(%d, Id: %d : %d)", CellIndex, StartRunInstanceInstanceId, SameInstanceLocRunCount);
 		}
@@ -1561,6 +1463,7 @@ public:
 		{
 			SCOPED_NAMED_EVENT(BuildHierarchy_Consolidate, FColor::Emerald);
 			SceneCulling.CellChunkIdAllocator.Consolidate();
+			// SceneCulling.UsedChunkIdMask.SetRange(PrevItemChunksOffset, PrevNumItemChunks, true);
 		}
 
 		CellHeaderUploader.Reserve(TempCells.Num());
@@ -1624,8 +1527,9 @@ public:
 		for (FTempCell& TempCell : TempCells)
 		{
 			BUILDER_LOG_SCOPE("OutputChunkIds");
-			FPackedCellHeader &CellHeader = SceneCulling.CellHeaders[TempCell.CellOffset];
-			check(IsTempCell(CellHeader));
+			FPackedCellHeader& OutPackedCellHeader = SceneCulling.CellHeaders[TempCell.CellOffset];
+			check(IsTempCell(TempCell.CellOffset));
+			check(OutPackedCellHeader.Packed1 == TempCellMarker);
 			// mark block as dirty
 			DirtyBlocks[SceneCulling.CellIndexToBlockId(TempCell.CellOffset)] = true;
 			++NumDirtyBlocks;
@@ -1633,24 +1537,28 @@ public:
 			{
 				BUILDER_LOG("Mark Empty Cell: %d", TempCell.CellOffset);
 				SceneCulling.CellOccupancyMask[TempCell.CellOffset] = false;
-				CellHeader.ItemChunksOffset = InvalidCellFlag;
-				CellHeader.NumStaticDynamicItemChunks = 0u;
+				OutPackedCellHeader = InvalidPackedCell;
 			}
 			else
 			{
 				SceneCulling.CellOccupancyMask[TempCell.CellOffset] = true;
 				// 2. Store final offsets
+				FCellHeader CellHeader;
+				CellHeader.bIsValid = true;
 				CellHeader.ItemChunksOffset = TempCell.ItemChunksOffset;
-				CellHeader.NumStaticDynamicItemChunks = (TempCell.GetNumItemChunks(EUpdateFrequencyCategory::Static) << 16u) | TempCell.GetNumItemChunks(EUpdateFrequencyCategory::Dynamic);
+				CellHeader.NumStaticChunks  = TempCell.GetNumItemChunks(EUpdateFrequencyCategory::Static);
+				CellHeader.NumDynamicChunks = TempCell.GetNumItemChunks(EUpdateFrequencyCategory::Dynamic);
+				CellHeader.NumItemChunks = CellHeader.NumDynamicChunks + CellHeader.NumStaticChunks;
+				OutPackedCellHeader = PackCellHeader(CellHeader);
 
 				// 3. Copy the list of chunk IDs
 				TempCell.OutputChunkIds(*this);
 
-				MarkCellBoundsDirty(TempCell.CellOffset);
+				MarkCellBoundsDirty(TempCell.CellOffset, TempCell.bAnyChange[EUpdateFrequencyCategory::Static], TempCell.bAnyChange[EUpdateFrequencyCategory::Dynamic]);
 			}
-			LogCell(UE::HLSL::UnpackCellHeader(CellHeader));
-			CellHeaderUploader.Add(CellHeader, TempCell.CellOffset);
-			BUILDER_LOG("CellHeaderUploader { %u, %u} -> %d", CellHeader.ItemChunksOffset, CellHeader.NumItemChunks, TempCell.CellOffset);
+			LogCell(UnpackCellHeader(OutPackedCellHeader));
+			CellHeaderUploader.Add(OutPackedCellHeader, TempCell.CellOffset);
+			BUILDER_LOG("CellHeaderUploader { %u, %u, %u } -> %d", UnpackCellHeader(OutPackedCellHeader).ItemChunksOffset, UnpackCellHeader(OutPackedCellHeader).NumItemChunks, UnpackCellHeader(OutPackedCellHeader).NumDynamicChunks, TempCell.CellOffset);
 		}
 		}
 		TempCells.Empty();
@@ -1749,9 +1657,9 @@ public:
 		}
 		else if (InstanceDataOffset != INDEX_NONE)
 		{
-			if (NumInstances == 1)
+			if (NumInstances == 1 || SceneProxy->IsInstanceDataGPUOnly())
 			{
-				NewState.State = FPrimitiveState::SinglePrim;
+				NewState.State = FPrimitiveState::SingleCell;
 			}
 			else
 			{
@@ -1811,6 +1719,18 @@ public:
 		return PrimitiveSceneInfo->GetInstanceSceneDataBuffers();
 	}
 
+	SC_FORCEINLINE void AddPrecomputed(int32 InstanceDataOffset, const TSharedPtr<FInstanceSceneDataImmutable, ESPMode::ThreadSafe>& InstanceSceneDataImmutable)
+	{
+		BUILDER_LOG_LIST("Add AddPrecomputed");
+		int32 InstanceDataOffsetCurrent = InstanceDataOffset;
+		for (FInstanceSceneDataBuffers::FCompressedSpatialHashItem Item : InstanceSceneDataImmutable->GetCompressedInstanceSpatialHashes())
+		{
+			int32 CellIndex = AddRange(Item.Location, InstanceDataOffsetCurrent, Item.NumInstances, EUpdateFrequencyCategory::Static);
+			BUILDER_LOG_LIST_APPEND("(%d, %d, %d)", CellIndex, InstanceDataOffsetCurrent, Item.NumInstances);
+			InstanceDataOffsetCurrent += Item.NumInstances;
+		}
+	}
+
 	SC_FORCEINLINE void AddInstances(FPersistentPrimitiveIndex PersistentId, FPrimitiveSceneInfo* PrimitiveSceneInfo)
 	{
 		FScene &Scene = SceneCulling.Scene;
@@ -1844,10 +1764,10 @@ public:
 
 		switch(NewPrimitiveState.State)
 		{
-			case FPrimitiveState::SinglePrim:
+			case FPrimitiveState::SingleCell:
 			{
 				FSceneCulling::FLocation64 PrimitiveCellLoc = SpatialHash.CalcLevelAndLocation(Bounds.BoxSphereBounds);
-				int32 CellIndex = AddToCell(PrimitiveCellLoc, InstanceDataOffset, NewPrimitiveState.bDynamic ? EUpdateFrequencyCategory::Dynamic : EUpdateFrequencyCategory::Static);
+				int32 CellIndex = AddRange(PrimitiveCellLoc, InstanceDataOffset, NumInstances, NewPrimitiveState.bDynamic ? EUpdateFrequencyCategory::Dynamic : EUpdateFrequencyCategory::Static);
 				NewPrimitiveState.Payload = CellIndex;
 			}
 			break;
@@ -1855,21 +1775,10 @@ public:
 			{
 				check(InstanceSceneDataBuffers);
 				SC_SCOPED_NAMED_EVENT_DETAIL(SceneCulling_Post_AddInstances_Precomputed, FColor::Emerald);
-
-				BUILDER_LOG_LIST("Add CompressedInstanceSpatialHashes");
-
-				int32 InstanceDataOffsetCurrent = InstanceDataOffset;
-
 				TSharedPtr<FInstanceSceneDataImmutable, ESPMode::ThreadSafe> InstanceSceneDataImmutable = InstanceSceneDataBuffers->GetImmutable();
-
-				for (FInstanceSceneDataBuffers::FCompressedSpatialHashItem Item : InstanceSceneDataImmutable->GetCompressedInstanceSpatialHashes())
-				{
-					int32 CellIndex = AddRange<EUpdateFrequencyCategory::Static>(Item.Location, InstanceDataOffsetCurrent, Item.NumInstances);
-					BUILDER_LOG_LIST_APPEND("(%d, %d, %d)", CellIndex, InstanceDataOffsetCurrent, Item.NumInstances);
-					InstanceDataOffsetCurrent += Item.NumInstances;
-				}
+				AddPrecomputed(InstanceDataOffset, InstanceSceneDataImmutable);
 				// Hang onto this so we can safely remove the thing if it changes in the future.
-				NewPrimitiveState.InstanceSceneDataImmutable = InstanceSceneDataImmutable;
+				NewPrimitiveState.InstanceSceneDataImmutable = MoveTemp(InstanceSceneDataImmutable);
 			}
 			break;
 			case FPrimitiveState::UnCullable:
@@ -1902,11 +1811,13 @@ public:
 
 	inline void MarkCellForRemove(int32 CellIndex, int32 NumInstances, EUpdateFrequencyCategory::EType UpdateFrequencyCategory)
 	{
+		BUILDER_LOG("MarkCellForRemove: %d, %d, %s", CellIndex, NumInstances, ToString(UpdateFrequencyCategory));
 		FTempCell &TempCell = GetOrAddTempCell(CellIndex);
 		// Should not mark remove for a cell that didn't have anything in it before...
 		check(IsValidCell(TempCell.PrevCellHeader));
 		// Track total to be removed.
 		TempCell.RemovedInstanceCount[UpdateFrequencyCategory] += NumInstances;
+		TempCell.bAnyChange[UpdateFrequencyCategory] = true;
 
 #if SC_ENABLE_DETAILED_BUILDER_STATS
 		if (UpdateFrequencyCategory == EUpdateFrequencyCategory::Dynamic )
@@ -1922,20 +1833,27 @@ public:
 
 	inline void MarkForRemove(int32 CellIndex, int32 InstanceDataOffset, int32 NumInstances, EUpdateFrequencyCategory::EType UpdateFrequencyCategory)
 	{
+		BUILDER_LOG("MarkForRemove: %d, %d, %d, %s", CellIndex, InstanceDataOffset, NumInstances, ToString(UpdateFrequencyCategory));
 		RemovedInstanceFlags.SetRange(InstanceDataOffset, NumInstances, true);
 		MarkCellForRemove(CellIndex, NumInstances, UpdateFrequencyCategory);
 	}
 
-	SC_FORCEINLINE void MarkCellBoundsDirty(int32 CellIndex)
+	SC_FORCEINLINE void MarkCellBoundsDirty(int32 CellIndex, bool bStaticChanged, bool bDynamicChanged)
 	{
 		if (ExplicitBoundsMode == EExplicitBoundsUpdateMode::Incremental)
 		{
-			if (!DirtyCellBoundsMask[CellIndex])
+			if (!(DirtyCellBoundsMaskStatic[CellIndex] || DirtyCellBoundsMaskDynamic[CellIndex]))
 			{
 				DirtyCellBoundsIndices.Add(CellIndex);
 			}
-			DirtyCellBoundsMask[CellIndex] = true;
+			DirtyCellBoundsMaskStatic[CellIndex] = bStaticChanged;
+			DirtyCellBoundsMaskDynamic[CellIndex] = bDynamicChanged;
 		}
+	}
+
+	SC_FORCEINLINE void MarkCellBoundsDirty(int32 CellIndex, EUpdateFrequencyCategory::EType UpdateFrequencyCategory)
+	{
+		MarkCellBoundsDirty(CellIndex, UpdateFrequencyCategory == EUpdateFrequencyCategory::Static, UpdateFrequencyCategory == EUpdateFrequencyCategory::Dynamic);
 	}
 
 	inline void RemovePrecomputed(FSceneCulling::FPrimitiveState &PrimitiveState)
@@ -1978,11 +1896,11 @@ public:
 		// 1: mark all instances that need clearing out
 		// TODO: need only mark one bit for compressed chunks. Track knowledge of this?
 		RemovedInstanceFlags.SetRange(PrimitiveState.InstanceDataOffset, PrimitiveState.NumInstances, true);
-		// Handle singular case
-		if (PrimitiveState.State == FPrimitiveState::SinglePrim)
-		{ 
-			checkf(PrimitiveState.NumInstances == 1, TEXT("Invalid PrimitiveState.NumInstances %s"), *PrimitiveState.ToString());
+		BUILDER_LOG("RemovedInstanceFlags: %d, %d", PrimitiveState.InstanceDataOffset, PrimitiveState.NumInstances);
 
+		// Handle singular case
+		if (PrimitiveState.State == FPrimitiveState::SingleCell)
+		{ 
 			int32 CellIndex = PrimitiveState.Payload;
 			MarkCellForRemove(CellIndex, PrimitiveState.NumInstances, PrimitiveState.bDynamic ? EUpdateFrequencyCategory::Dynamic : EUpdateFrequencyCategory::Static);
 		}
@@ -2032,7 +1950,7 @@ public:
 				}
 				else
 				{
-					MarkCellBoundsDirty(PrevCellIndex);
+					MarkCellBoundsDirty(PrevCellIndex, EUpdateFrequencyCategory::Dynamic);
 				}
 			}
 			if (bNeedAdd)
@@ -2075,6 +1993,8 @@ public:
 		FPrimitiveState NewPrimitiveState = ComputePrimitiveState(Bounds, PrimitiveSceneInfo, NumInstances, InstanceDataOffset, SceneProxy, InstanceDataFlags, PrevPrimitiveState);
 		const bool bStateChanged = NewPrimitiveState.State != PrevPrimitiveState.State;
 		const bool bInstanceDataOffsetChanged = PrevPrimitiveState.InstanceDataOffset != NewPrimitiveState.InstanceDataOffset;
+		const bool bInstanceCountChanged = PrevPrimitiveState.NumInstances != NewPrimitiveState.NumInstances;
+
 		const FMatrix& PrimitiveToWorld = SceneCulling.Scene.PrimitiveTransforms[PrimitiveIndex];
 
 		INC_DWORD_STAT_BY(STAT_SceneCulling_UpdatedInstanceCount, NumInstances);
@@ -2083,9 +2003,9 @@ public:
 		bool bNeedsAdd = PrevPrimitiveState.State == FPrimitiveState::Unknown && bStateChanged;
 
 		// Handle singular case
-		if (PrevPrimitiveState.State == FPrimitiveState::SinglePrim)
+		if (PrevPrimitiveState.State == FPrimitiveState::SingleCell)
 		{ 			
-			SC_SCOPED_NAMED_EVENT_DETAIL(SceneCulling_Post_UpdateInstances_SinglePrim, FColor::Blue);
+			SC_SCOPED_NAMED_EVENT_DETAIL(SceneCulling_Post_UpdateInstances_SingleCell, FColor::Blue);
 
 			int32 PrevCellIndex = PrevPrimitiveState.Payload;
 			// If it is changed away from this state, just mark for remove and flag for re-add
@@ -2101,20 +2021,20 @@ public:
 				FSpatialHash::FLocation64 PrevCellLoc = SceneCulling.GetCellLoc(PrevCellIndex);
 
 				// It is different, so need to remove/add
-				if (PrevCellLoc != PrimitiveCellLoc || bInstanceDataOffsetChanged || PrevPrimitiveState.bDynamic != NewPrimitiveState.bDynamic)
+				if (bInstanceCountChanged || bInstanceDataOffsetChanged || PrevPrimitiveState.bDynamic != NewPrimitiveState.bDynamic || PrevCellLoc != PrimitiveCellLoc)
 				{
 					// mark for removal
 					MarkForRemove(PrevCellIndex, PrevPrimitiveState.InstanceDataOffset, PrevPrimitiveState.NumInstances, PrevPrimitiveState.bDynamic ? EUpdateFrequencyCategory::Dynamic : EUpdateFrequencyCategory::Static);
 
 					// It is still a single-instance prim (it might be an ISM which varies) re-add at once, since we have already computed the new PrimitiveCellLoc
-					int32 CellIndex = AddToCell(PrimitiveCellLoc, NewPrimitiveState.InstanceDataOffset, NewPrimitiveState.bDynamic ? EUpdateFrequencyCategory::Dynamic : EUpdateFrequencyCategory::Static);
+					int32 CellIndex = AddRange(PrimitiveCellLoc, NewPrimitiveState.InstanceDataOffset, NewPrimitiveState.NumInstances, NewPrimitiveState.bDynamic ? EUpdateFrequencyCategory::Dynamic : EUpdateFrequencyCategory::Static);
 					NewPrimitiveState.Payload = CellIndex;
 				}
 				else
 				{
 					// retain previous state.
 					NewPrimitiveState.Payload = PrevCellIndex;
-					MarkCellBoundsDirty(PrevCellIndex);
+					MarkCellBoundsDirty(PrevCellIndex, PrevPrimitiveState.bDynamic ? EUpdateFrequencyCategory::Dynamic : EUpdateFrequencyCategory::Static);
 				}
 			}
 		}
@@ -2158,11 +2078,9 @@ public:
 		{
 			SC_SCOPED_NAMED_EVENT_DETAIL(SceneCulling_Post_UpdateInstances_Precomputed, FColor::Emerald);
 			BUILDER_LOG("FPrimitiveState::Precomputed");
-			// This _should_ not happen (but it does!! I.e., we have static ISMs with updating instances), these must be remove/readded to the scene			
-			// Check that they are indeed not being re-added as precomputed.
-			check(bStateChanged);
 
 			RemovedInstanceFlags.SetRange(PrevPrimitiveState.InstanceDataOffset, PrevPrimitiveState.NumInstances, true);
+			BUILDER_LOG("RemovedInstanceFlags: %d, %d", PrevPrimitiveState.InstanceDataOffset, PrevPrimitiveState.NumInstances);
 
 			RemovePrecomputed(PrevPrimitiveState);
 
@@ -2177,6 +2095,7 @@ public:
 			FCellIndexCacheEntry &CellIndexCacheEntry = GetCacheEntry(PrevPrimitiveState.Payload);
 
 			RemovedInstanceFlags.SetRange(PrevPrimitiveState.InstanceDataOffset, PrevPrimitiveState.NumInstances, true);
+			BUILDER_LOG("RemovedInstanceFlags: %d, %d", PrevPrimitiveState.InstanceDataOffset, PrevPrimitiveState.NumInstances);
 			for (int32 ItemIndex = 0; ItemIndex < CellIndexCacheEntry.Items.Num(); ++ItemIndex)
 			{
 				FCellIndexCacheEntry::FItem Item = CellIndexCacheEntry.LoadAndStepItem(ItemIndex);
@@ -2209,17 +2128,21 @@ public:
 			{
 				case FPrimitiveState::Unknown:
 				break;
-				case FPrimitiveState::SinglePrim:
+				case FPrimitiveState::SingleCell:
 				{
 					FSceneCulling::FLocation64 PrimitiveCellLoc = SpatialHash.CalcLevelAndLocation(Bounds.BoxSphereBounds);
-					int32 CellIndex = AddToCell(PrimitiveCellLoc, InstanceDataOffset, NewPrimitiveState.bDynamic ? EUpdateFrequencyCategory::Dynamic : EUpdateFrequencyCategory::Static);
+					int32 CellIndex = AddRange(PrimitiveCellLoc, InstanceDataOffset, NumInstances, NewPrimitiveState.bDynamic ? EUpdateFrequencyCategory::Dynamic : EUpdateFrequencyCategory::Static);
 					NewPrimitiveState.Payload = CellIndex;
 				}
 				break;
 				case FPrimitiveState::Precomputed:
 				{
-					// this is wrong, post-update a precomputed item should be transitioned to dynamic.
-					check(false);
+					check(InstanceSceneDataBuffers);
+					SC_SCOPED_NAMED_EVENT_DETAIL(SceneCulling_Post_AddInstances_Precomputed, FColor::Emerald);
+					TSharedPtr<FInstanceSceneDataImmutable, ESPMode::ThreadSafe> InstanceSceneDataImmutable = InstanceSceneDataBuffers->GetImmutable();
+					AddPrecomputed(InstanceDataOffset, InstanceSceneDataImmutable);
+					// Hang onto this so we can safely remove the thing if it changes in the future.
+					NewPrimitiveState.InstanceSceneDataImmutable = MoveTemp(InstanceSceneDataImmutable);
 				}
 				break;
 				case FPrimitiveState::UnCullable:
@@ -2292,57 +2215,66 @@ public:
 		INC_DWORD_STAT_BY(STAT_SceneCulling_UploadedItems, ItemChunkDataUploader.GetNumScatters());
 		INC_DWORD_STAT_BY(STAT_SceneCulling_UploadedBlocks, BlockDataUploader.GetNumScatters());
 
+		RDG_GPU_MASK_SCOPE(GraphBuilder, FRHIGPUMask::All());
+
 		//TODO: capture and return the (returned) registered buffers, probably need to do that elsewhere anyway?
-		FRDGBuffer *CellBlockDataRDG = BlockDataUploader.ResizeAndUploadTo(GraphBuilder, SceneCulling.CellBlockDataBuffer, SceneCulling.CellBlockData.Num());
+		FRDGBuffer* CellBlockDataRDG = BlockDataUploader.ResizeAndUploadTo(GraphBuilder, SceneCulling.CellBlockDataBuffer, SceneCulling.CellBlockData.Num());
 		FBufferScatterUploader::FScatterInfo UpdatedCellScatterInfo;
-		FRDGBuffer *CellHeadersRDG = CellHeaderUploader.ResizeAndUploadTo(GraphBuilder, SceneCulling.CellHeadersBuffer, SceneCulling.CellHeaders.Num(), UpdatedCellScatterInfo);
-		FRDGBuffer *InstanceIdsRDG = ItemChunkDataUploader.ResizeAndUploadTo(GraphBuilder, SceneCulling.InstanceIdsBuffer, SceneCulling.PackedCellData.Num());
-		FRDGBuffer *ItemChunksRDG = ItemChunkUploader.ResizeAndUploadTo(GraphBuilder, SceneCulling.ItemChunksBuffer, SceneCulling.PackedCellChunkData.Num());
+		FRDGBuffer* CellHeadersRDG = CellHeaderUploader.ResizeAndUploadTo(GraphBuilder, SceneCulling.CellHeadersBuffer, SceneCulling.CellHeaders.Num(), UpdatedCellScatterInfo);
+		FRDGBuffer* InstanceIdsRDG = ItemChunkDataUploader.ResizeAndUploadTo(GraphBuilder, SceneCulling.InstanceIdsBuffer, SceneCulling.PackedCellData.Num());
+		FRDGBuffer* ItemChunksRDG = ItemChunkUploader.ResizeAndUploadTo(GraphBuilder, SceneCulling.ItemChunksBuffer, SceneCulling.PackedCellChunkData.Num());
 		
-		if (SceneCulling.bUseExplictBounds)
+		// TODO: does this ever hit a case where it is zero?
+		FRDGBufferRef UsedChunkIdMaskRDG = CreateStructuredBuffer(
+			GraphBuilder,
+			TEXT("SceneCulling.UsedChunkIdMask"),
+			sizeof(uint32),
+			FMath::Max(1, FMath::DivideAndRoundUp(SceneCulling.UsedChunkIdMask.Num(), 32)),
+			SceneCulling.UsedChunkIdMask.GetData(),
+			FMath::DivideAndRoundUp(SceneCulling.UsedChunkIdMask.Num(), 8)	// Size in bytes of initial data
+		);
+		SceneCulling.UsedChunkIdMaskBuffer = GraphBuilder.ConvertToExternalBuffer(UsedChunkIdMaskRDG);
+
 		{
+			RDG_EVENT_SCOPE(GraphBuilder, "SceneCulling_ComputeExplicitChunkBounds");
 			check(ExplicitBoundsMode != EExplicitBoundsUpdateMode::Disabled);
 
-			SceneCulling.ExplicitCellBoundsBuffer.ResizeBufferIfNeeded(GraphBuilder, SceneCulling.CellHeaders.Num() * 2);
-
-			if (!DirtyCellBoundsIndices.IsEmpty())
+			FRDGBuffer* ExplicitChunkBoundsBufferRDG = nullptr;
 			{
-				RDG_EVENT_SCOPE(GraphBuilder, "SceneCulling_ComputeExplicitCellBounds");
-				FComputeExplicitCellBounds_CS::FParameters* PassParameters = GraphBuilder.AllocParameters<FComputeExplicitCellBounds_CS::FParameters>();
-				PassParameters->Scene = SceneUniformBuffer.GetBuffer(GraphBuilder);
-				PassParameters->NumCellsPerBlockLog2 = FSpatialHash::NumCellsPerBlockLog2;
-				PassParameters->CellBlockDimLog2 = FSpatialHash::CellBlockDimLog2;
-				PassParameters->LocalCellCoordMask = (1U << FSpatialHash::CellBlockDimLog2) - 1U;
-				PassParameters->FirstLevel = SceneCulling.SpatialHash.GetFirstLevel();
-				PassParameters->InstanceHierarchyCellBlockData = GraphBuilder.CreateSRV(CellBlockDataRDG);
-				PassParameters->InstanceHierarchyCellHeaders = GraphBuilder.CreateSRV(CellHeadersRDG);
-				PassParameters->InstanceIds = GraphBuilder.CreateSRV(InstanceIdsRDG);
-				PassParameters->InstanceHierarchyItemChunks = GraphBuilder.CreateSRV(ItemChunksRDG);
-				int32 MaxCellCount = DirtyCellBoundsIndices.Num();
-				// Note: this Moves the DirtyCellBoundsIndices & thus implicitly clears it!
-				PassParameters->UpdatedCellIds = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("SceneCulling.DirtyCellBoundsIndices"), MoveTemp(DirtyCellBoundsIndices)));
-				PassParameters->MaxCells = MaxCellCount;
-				PassParameters->OutExplicitCellBoundsBuffer = GraphBuilder.CreateUAV(SceneCulling.ExplicitCellBoundsBuffer.Register(GraphBuilder));
+				ExplicitChunkBoundsBufferRDG = SceneCulling.ExplicitChunkBoundsBuffer.ResizeBufferIfNeeded(GraphBuilder, SceneCulling.CellChunkIdAllocator.GetMaxSize());
+				FRDGBuffer* ExplicitChunkCellIdsRDG = SceneCulling.ExplicitChunkCellIdsBuffer.ResizeBufferIfNeeded(GraphBuilder, SceneCulling.CellChunkIdAllocator.GetMaxSize());
 
-				FComputeExplicitCellBounds_CS::FPermutationDomain PermutationVector;
-				PermutationVector.Set<FComputeExplicitCellBounds_CS::FFullBuildDim>(false /*TODO: actually remove the permutation after 5.4.1 */);
+				if (!DirtyChunkBoundsData.IsEmpty())
+				{
+					FComputeExplicitChunkBounds_CS::FParameters* PassParameters = GraphBuilder.AllocParameters<FComputeExplicitChunkBounds_CS::FParameters>();
+					PassParameters->Scene = SceneUniformBuffer.GetBuffer(GraphBuilder);
+					PassParameters->NumCellsPerBlockLog2 = FSpatialHash::NumCellsPerBlockLog2;
+					PassParameters->CellBlockDimLog2 = FSpatialHash::CellBlockDimLog2;
+					PassParameters->LocalCellCoordMask = (1U << FSpatialHash::CellBlockDimLog2) - 1U;
+					PassParameters->FirstLevel = SceneCulling.SpatialHash.GetFirstLevel();
+					PassParameters->InstanceHierarchyCellBlockData = GraphBuilder.CreateSRV(CellBlockDataRDG);
+					PassParameters->InstanceHierarchyCellHeaders = GraphBuilder.CreateSRV(CellHeadersRDG);
+					PassParameters->InstanceIds = GraphBuilder.CreateSRV(InstanceIdsRDG);
+					PassParameters->InstanceHierarchyItemChunks = GraphBuilder.CreateSRV(ItemChunksRDG);
+					int32 DirtyChunkCount = DirtyChunkBoundsData.Num();
+					// Note: this Moves the DirtyCellBoundsIndices & thus implicitly clears it!
+					PassParameters->DirtyChunkBoundsData = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("SceneCulling.DirtyChunkBoundsData"), MoveTemp(DirtyChunkBoundsData)));
+					PassParameters->DirtyChunkCount = DirtyChunkCount;
+					PassParameters->OutExplicitChunkBoundsBuffer = GraphBuilder.CreateUAV(ExplicitChunkBoundsBufferRDG);
+					PassParameters->OutExplicitChunkCellIdsBuffer = GraphBuilder.CreateUAV(ExplicitChunkCellIdsRDG);
 
-				auto ComputeShader = GetGlobalShaderMap(SceneCulling.Scene.GetFeatureLevel())->GetShader<FComputeExplicitCellBounds_CS>(PermutationVector);
+					auto ComputeShader = GetGlobalShaderMap(SceneCulling.Scene.GetFeatureLevel())->GetShader<FComputeExplicitChunkBounds_CS>();
 
-				FComputeShaderUtils::AddPass(
-					GraphBuilder,
-					RDG_EVENT_NAME("ComputeExplicitCellBounds"),
-					ComputeShader,
-					PassParameters,
-					FComputeShaderUtils::GetGroupCountWrapped(MaxCellCount)
-				);
+					FComputeShaderUtils::AddPass(
+						GraphBuilder,
+						RDG_EVENT_NAME("ComputeExplicitChunkBounds"),
+						ComputeShader,
+						PassParameters,
+						FComputeShaderUtils::GetGroupCountWrapped(DirtyChunkCount)
+					);
+				}
 			}
 		}
-		else
-		{
-			SceneCulling.ExplicitCellBoundsBuffer.Empty();
-		}
-
 
 #if SC_ENABLE_GPU_DATA_VALIDATION
 		if (CVarValidateGPUData.GetValueOnRenderThread() != 0)
@@ -2355,10 +2287,20 @@ public:
 					check(GPUValue.Pad == HostValue.Pad); 
 					check(GPUValue.Pad == 0xDeafBead); 				
 				});
+
+			TBitArray<> FreeChunkBits(false, SceneCulling.PackedCellData.Num() / INSTANCE_HIERARCHY_MAX_CHUNK_SIZE);
+			for (int32 ChunkId : SceneCulling.FreeChunks)
+			{
+				FreeChunkBits[ChunkId] = true;
+			}
 			SceneCulling.InstanceIdsBuffer.ValidateGPUData(GraphBuilder, TConstArrayView<const uint32>(SceneCulling.PackedCellData), 
-				[this](int32 Index, int32 HostValue, int32 GPUValue) 
+				[this, FreeChunkBits = MoveTemp(FreeChunkBits)](int32 Index, int32 HostValue, int32 GPUValue) 
 				{
-					check(GPUValue == HostValue); 
+					if (!ensure(GPUValue == HostValue || FreeChunkBits[Index / INSTANCE_HIERARCHY_MAX_CHUNK_SIZE]))
+					{
+						UE_LOG(LogTemp, Error, TEXT("PackedCellData[%d] != InstanceIdsBuffer[%d], %d, %d"), Index, Index, HostValue, GPUValue);
+					}
+
 				});
 			SceneCulling.CellHeadersBuffer.ValidateGPUData(GraphBuilder, TConstArrayView<FPackedCellHeader>(SceneCulling.CellHeaders), 
 				[this](int32 Index, const FPackedCellHeader &HostValue, const FPackedCellHeader &GPUValue) 
@@ -2367,8 +2309,8 @@ public:
 					// In the future (if we start doing GPU-side traversal that might need to change).
 					if (IsValidCell(HostValue))
 					{
-						check(GPUValue.ItemChunksOffset == HostValue.ItemChunksOffset); 
-						check(GPUValue.NumStaticDynamicItemChunks == HostValue.NumStaticDynamicItemChunks); 
+						check(GPUValue.Packed0 == HostValue.Packed0); 
+						check(GPUValue.Packed1 == HostValue.Packed1); 
 					}
 				});
 			SceneCulling.ItemChunksBuffer.ValidateGPUData(GraphBuilder, TConstArrayView<const uint32>(SceneCulling.PackedCellChunkData), 
@@ -2382,22 +2324,22 @@ public:
 
 	void ProcessPreSceneUpdate(const FScenePreUpdateChangeSet& ScenePreUpdateData)
 	{
-		if (SceneCulling.bUseExplictBounds)
 		{
-			bool bFullUpload = !SceneCulling.ExplicitCellBoundsBuffer.GetPooledBuffer().IsValid();
+			// trigger full upload if either feature has been turned on
+			bool bFullUpload = SceneCulling.bForceFullExplictBoundsBuild
+				|| !SceneCulling.ExplicitChunkBoundsBuffer.GetPooledBuffer().IsValid();
+
 			ExplicitBoundsMode = bFullUpload ? EExplicitBoundsUpdateMode::Full : EExplicitBoundsUpdateMode::Incremental;
 			
 			// No need for dirty tracking if we are going to upload all of them
 			if (ExplicitBoundsMode == EExplicitBoundsUpdateMode::Incremental)
 			{
-				DirtyCellBoundsMask.Init(false, SceneCulling.CellHeaders.Num());
+				DirtyCellBoundsMaskStatic.Init(false, SceneCulling.CellHeaders.Num());
+				DirtyCellBoundsMaskDynamic.Init(false, SceneCulling.CellHeaders.Num());
 			}
 			// But we're still going to populate the index list
 			DirtyCellBoundsIndices.Reset(SceneCulling.CellHeaders.Num());
-		}
-		else
-		{
-			ExplicitBoundsMode = EExplicitBoundsUpdateMode::Disabled;
+			DirtyChunkBoundsData.Reset(SceneCulling.CellChunkIdAllocator.GetMaxSize());
 		}
 
 		for (int32 Index = 0; Index < ScenePreUpdateData.RemovedPrimitiveIds.Num(); ++Index)
@@ -2413,7 +2355,7 @@ public:
 		SCOPE_CYCLE_COUNTER(STAT_SceneCulling_Update_Post);
 		CSV_SCOPED_TIMING_STAT(SceneCulling, PostSceneUpdate);
 
-		BUILDER_LOG_SCOPE("ProcessPostSceneUpdate: %d/%d", ScenePostUpdateData.UpdatedPrimitiveIds.Num(), ScenePostUpdateData.AddedPrimitiveIds.Num());
+		BUILDER_LOG_SCOPE("ProcessPostSceneUpdate: %d/%d", ScenePostUpdateData.PrimitiveUpdates.NumCommands(), ScenePostUpdateData.AddedPrimitiveIds.Num());
 
 		SceneCulling.PrimitiveStates.SetNum(SceneCulling.Scene.GetMaxPersistentPrimitiveIndex(), EAllowShrinking::No);
 
@@ -2486,7 +2428,7 @@ public:
 			{
 				SceneCulling.CellBlockData[BlockIndex] = BlockData;
 				BlockDataUploader.Add(BlockData, BlockIndex);
-				BUILDER_LOG("BlockDataUploader {%0.0f, %0.0f, %0.0f, %0.0f} -> %d", BlockData.WorldPos.GetAbsolute().X, BlockData.WorldPos.GetAbsolute().Y, BlockData.WorldPos.GetAbsolute().Z, BlockData.LevelCellSize, BlockIndex);
+				BUILDER_LOG("BlockDataUploader {%0.0f, %0.0f, %0.0f, %0.0f} -> %d", BlockData.WorldPos.GetVector3d().X, BlockData.WorldPos.GetVector3d().Y, BlockData.WorldPos.GetVector3d().Z, BlockData.LevelCellSize, BlockIndex);
 			}
 			else
 			{
@@ -2515,16 +2457,46 @@ public:
 			}
 		}
 
+		// expand into chunk indexes for the prospective cells to load balance better,
+		// we could do this expansion on the GPU instead to save some CPU time (but waste some GPU time).
+		if (!DirtyCellBoundsIndices.IsEmpty())
+		{
+			for (int32& CellIndex : DirtyCellBoundsIndices)
+			{
+				bool bStaticDirty = ExplicitBoundsMode == EExplicitBoundsUpdateMode::Full || DirtyCellBoundsMaskStatic[CellIndex];
+
+				FCellHeader CellHeader = UnpackCellHeader(SceneCulling.CellHeaders[CellIndex]);
+				check(IsValidCell(CellHeader));
+				uint32 StartIndex = 0u;
+
+				// If no static data was touched we don't update those chunks and instead reuse the already stored data in the cell.
+				if (!bStaticDirty)
+				{
+					StartIndex += CellHeader.NumStaticChunks;
+				}
+
+				for (uint32 ChunkIndex = StartIndex; ChunkIndex < CellHeader.NumItemChunks; ++ChunkIndex)
+				{
+					DirtyChunkBoundsData.Add(FIntVector2(CellIndex, CellHeader.ItemChunksOffset + ChunkIndex));
+				}
+
+				// tag index with the flag & overwrite the index in DirtyCellBoundsIndices for upload to the GPU
+				CellIndex = (CellIndex << 1u) | (bStaticDirty ? 1 : 0);
+			}
+
+		}
+
+
 		// Note: the below could be put in a separate task, to cut down wait time for subsequent tasks
 		// Releasing memory we're done with in the task saves some RT time
 		DirtyChunks.Empty();
 		DirtyBlocks.Empty();
 		RemovedInstanceFlags.Empty();
-		DirtyCellBoundsMask.Empty();
+		DirtyCellBoundsMaskDynamic.Empty();
+		DirtyCellBoundsMaskStatic.Empty();
 	}
 
-	using FRemovedIntanceFlags = TBitArray<SceneRenderingAllocator>;
-	FRemovedIntanceFlags RemovedInstanceFlags;
+	TBitArray<SceneRenderingAllocator> RemovedInstanceFlags;
 
 	// Used for allocating new cache slots, important to reset/maintain whenever a cache slot is freed
 	int32 LowestFreeCacheIndex = 0;
@@ -2539,13 +2511,18 @@ public:
 	FSceneCulling::FSpatialHash &SpatialHash;
 	FSceneCulling::FSpatialHash::FSpatialHashMap &SpatialHashMap;
 
+	// Tracks current temp cells (cells where we store an index to a temp cell instead of proper cell data).
+	TBitArray<SceneRenderingAllocator> TempCellMask;
+
 	// Dirty state tracking for upload
 	int32 NumDirtyBlocks = 0;
 	TBitArray<SceneRenderingAllocator> DirtyBlocks;
 	TBitArray<SceneRenderingAllocator> DirtyChunks;
 	// Dirty tracking for explicit cell bounds
-	TBitArray<SceneRenderingAllocator> DirtyCellBoundsMask;
+	TBitArray<SceneRenderingAllocator> DirtyCellBoundsMaskStatic;
+	TBitArray<SceneRenderingAllocator> DirtyCellBoundsMaskDynamic;
 	TArray<int32, SceneRenderingAllocator> DirtyCellBoundsIndices;
+	TArray<FIntVector2, SceneRenderingAllocator> DirtyChunkBoundsData;
 
 	TStructuredBufferScatterUploader<FCellBlockData> BlockDataUploader;
 	TStructuredBufferScatterUploader<uint32, INSTANCE_HIERARCHY_MAX_CHUNK_SIZE> ItemChunkDataUploader;
@@ -2574,7 +2551,7 @@ public:
 		if (bIsLoggingEnabled)
 		{
 			FString Indent = FString::ChrN(LogStrIndent, TEXT(' '));
-			UE_LOG(LogTemp, Warning, TEXT("%s%s"), *Indent, *Item);
+			UE_LOG(LogTemp, Log, TEXT("%s%s"), *Indent, *Item);
 		}
 	}
 	inline void EndLogging()
@@ -2629,43 +2606,44 @@ void FSceneCulling::PublishStats()
 }
 
 FSceneCulling::FSceneCulling(FScene& InScene)
-	: Scene(InScene)
+	: ISceneExtension(InScene)
 	, bIsEnabled(UseSceneCulling(Scene.GetShaderPlatform()))
 	, SpatialHash( CVarSceneCullingMinCellSize.GetValueOnAnyThread(), CVarSceneCullingMaxCellSize.GetValueOnAnyThread())
 	, CellHeadersBuffer(16, TEXT("SceneCulling.CellHeaders"))
 	, ItemChunksBuffer(16, TEXT("SceneCulling.ItemChunks"))
 	, InstanceIdsBuffer(16, TEXT("SceneCulling.Items"))
 	, CellBlockDataBuffer(16, TEXT("SceneCulling.CellBlockData"))
-	, ExplicitCellBoundsBuffer(16, TEXT("SceneCulling.ExplicitCellBounds"))
+	, ExplicitChunkBoundsBuffer(16, TEXT("SceneCulling.ExplicitChunkBounds"))
+	, ExplicitChunkCellIdsBuffer(16, TEXT("SceneCulling.ExplicitChunkBounds"))
 {
 #if (!(UE_BUILD_SHIPPING || UE_BUILD_TEST))
-	if (CVarSceneCulling.GetValueOnAnyThread() != 0 && !UseNanite(InScene.GetShaderPlatform()))
+	if (!UseNanite(InScene.GetShaderPlatform()))
 	{
 		UE_LOG(LogRenderer, Log, TEXT("SceneCulling instance hierarchy is disabled as UseNanite(%s) returned false, for scene: '%s'."), *LexToString(InScene.GetShaderPlatform()), *Scene.GetFullWorldName());
 	}
 #endif
 }
 
-FSceneCulling::FUpdater::~FUpdater()
-{
-	if (Implementation != nullptr)
-	{
-		PostUpdateTaskHandle.Wait();
-		delete Implementation;
-	}
+ISceneExtensionUpdater* FSceneCulling::CreateUpdater() 
+{ 
+	return new FUpdater(*this); 
 }
 
-FSceneCulling::FUpdater &FSceneCulling::BeginUpdate(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniformBuffer, bool bAnySceneUpdatesExpected)
-{	
-	if (Updater.Implementation != nullptr)
-	{
-		Updater.FinalizeAndClear(GraphBuilder, SceneUniformBuffer, false);
-	}
+ISceneExtensionRenderer* FSceneCulling::CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags) 
+{ 
+	return new FSceneCullingRenderer(InSceneRenderer, *this); 
+}
 
-	check(Updater.Implementation == nullptr);
+FSceneCulling::FUpdater::~FUpdater()
+{
+}
+
+bool FSceneCulling::BeginUpdate(FRDGBuilder& GraphBuilder, bool bAnySceneUpdatesExpected)
+{	
+	check(!ActiveUpdaterImplementation.IsValid());
 
 #if (!(UE_BUILD_SHIPPING || UE_BUILD_TEST))
-	if (bIsEnabled && CVarSceneCulling.GetValueOnAnyThread() != 0 && !UseNanite(Scene.GetShaderPlatform()))
+	if (bIsEnabled && !UseNanite(Scene.GetShaderPlatform()))
 	{
 		UE_LOG(LogRenderer, Log, TEXT("SceneCulling instance hierarchy is disabled as UseNanite(%s) returned false, for scene: '%s'."), *LexToString(Scene.GetShaderPlatform()), *Scene.GetFullWorldName());
 	}
@@ -2673,7 +2651,7 @@ FSceneCulling::FUpdater &FSceneCulling::BeginUpdate(FRDGBuilder& GraphBuilder, F
 	// Note: this only works in concert with the FGlobalComponentRecreateRenderStateContext on the CVarSceneCulling callback ensuring all geometry is re-registered
 	bIsEnabled = UseSceneCulling(Scene.GetShaderPlatform());
 
-	bUseExplictBounds = CVarSceneCullingUseExplicitCellBounds.GetValueOnRenderThread() != 0;
+	bForceFullExplictBoundsBuild = CVarSceneCullingUseForceRebuildExplicitChunkBounds.GetValueOnRenderThread();
 
 	SmallFootprintCellSideThreshold = CVarSmallFootprintSideThreshold.GetValueOnRenderThread();
 	bUseAsyncUpdate = CVarSceneCullingAsyncUpdate.GetValueOnRenderThread() != 0;
@@ -2681,93 +2659,108 @@ FSceneCulling::FUpdater &FSceneCulling::BeginUpdate(FRDGBuilder& GraphBuilder, F
 
 	if (bIsEnabled)
 	{
-		Updater.Implementation = new FSceneCullingBuilder(*this, bAnySceneUpdatesExpected);
+		ActiveUpdaterImplementation = MakePimpl<FSceneCullingBuilder>(*this, bAnySceneUpdatesExpected);
 	}
 	else
 	{
 		Empty();
 	}
-	return Updater;
+
+	return bIsEnabled;
 }
 
-void FSceneCulling::FUpdater::OnPreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ScenePreUpdateData)
+void FSceneCulling::FUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet, FSceneUniformBuffer& SceneUniforms)
 {
 	LLM_SCOPE_BYTAG(SceneCulling);
 
-	if (Implementation == nullptr)
+	SceneCulling.FinalizeUpdateAndClear(GraphBuilder, SceneUniforms, false);
+
+	// TODO:
+	bool bAnySceneUpdatesQueued = true;
+
+	if (SceneCulling.BeginUpdate(GraphBuilder, bAnySceneUpdatesQueued))
+	{
+		SC_DETAILED_LOGGING_SCOPE(SceneCulling.ActiveUpdaterImplementation.Get());
+
+		// Handle all removed primitives 
+		// Step 1. Mark all removed instances
+#if SC_ALLOW_ASYNC_TASKS
+		PreUpdateTaskHandle = GraphBuilder.AddSetupTask([this, ChangeSet]()
+#endif
+		{
+			SCOPED_NAMED_EVENT(SceneCulling_Update, FColor::Emerald);
+			SCOPE_CYCLE_COUNTER(STAT_SceneCulling_Update_Pre);
+			BUILDER_LOG_SCOPE("OnPreSceneUpdate: %d", ChangeSet.RemovedPrimitiveIds.Num());
+			CSV_SCOPED_TIMING_STAT(SceneCulling, PreSceneUpdate);
+#if DO_CHECK
+			check(DebugTaskCounter++ == 0);
+#endif
+			SceneCulling.ActiveUpdaterImplementation->ProcessPreSceneUpdate(ChangeSet);
+#if DO_CHECK
+			check(--DebugTaskCounter == 0);
+#endif
+		}
+#if SC_ALLOW_ASYNC_TASKS
+		, SceneCulling.bUseAsyncUpdate);
+#endif
+	}
+}
+
+void FSceneCulling::FUpdater::PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet)
+{
+	LLM_SCOPE_BYTAG(SceneCulling);
+
+	if (!SceneCulling.ActiveUpdaterImplementation.IsValid())
 	{
 		return;
 	}
-	SC_DETAILED_LOGGING_SCOPE(Implementation);
+	SC_DETAILED_LOGGING_SCOPE(SceneCulling.ActiveUpdaterImplementation.Get());
 
-	// Handle all removed primitives 
-	// Step 1. Mark all removed instances
 #if SC_ALLOW_ASYNC_TASKS
-	PreUpdateTaskHandle = GraphBuilder.AddSetupTask([this, ScenePreUpdateData]()
+	check(SceneCulling.PostUpdateTaskHandle.IsCompleted());
+	SceneCulling.PostUpdateTaskHandle = GraphBuilder.AddSetupTask([this, ChangeSet]()
 #endif
 	{
-		SCOPED_NAMED_EVENT(SceneCulling_Update, FColor::Emerald);
-		SCOPE_CYCLE_COUNTER(STAT_SceneCulling_Update_Pre);
-		BUILDER_LOG_SCOPE("OnPreSceneUpdate: %d", ScenePreUpdateData.RemovedPrimitiveIds.Num());
-		CSV_SCOPED_TIMING_STAT(SceneCulling, PreSceneUpdate);
+#if DO_CHECK
 		check(DebugTaskCounter++ == 0);
-		Implementation->ProcessPreSceneUpdate(ScenePreUpdateData);
-		check(--DebugTaskCounter == 0);
-	}
-#if SC_ALLOW_ASYNC_TASKS
-	, Implementation->SceneCulling.bUseAsyncUpdate);
 #endif
-
-	// Updated primitives are not handled here (state-caching allows deferring those until the post update)
-}
-
-void FSceneCulling::FUpdater::OnPostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ScenePostUpdateData)
-{
-	LLM_SCOPE_BYTAG(SceneCulling);
-
-	if (Implementation == nullptr)
-	{
-		return;
-	}
-	SC_DETAILED_LOGGING_SCOPE(Implementation);
-
-#if SC_ALLOW_ASYNC_TASKS
-	PostUpdateTaskHandle = GraphBuilder.AddSetupTask([this, ScenePostUpdateData]()
-#endif
-	{
-		check(DebugTaskCounter++ == 0);
-		Implementation->ProcessPostSceneUpdate(ScenePostUpdateData);
+		SceneCulling.ActiveUpdaterImplementation->ProcessPostSceneUpdate(ChangeSet);
+#if DO_CHECK
 		check(--DebugTaskCounter == 0);
+#endif
 	}
 #if SC_ALLOW_ASYNC_TASKS
-	, nullptr, TArray<UE::Tasks::FTask>{ PreUpdateTaskHandle }, UE::Tasks::ETaskPriority::Normal, Implementation->SceneCulling.bUseAsyncUpdate);
+	, nullptr, TArray<UE::Tasks::FTask>{ PreUpdateTaskHandle }, UE::Tasks::ETaskPriority::Normal, SceneCulling.bUseAsyncUpdate);
 #endif
 }
 
-void FSceneCulling::FUpdater::FinalizeAndClear(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniformBuffer, bool bPublishStats)
+void FSceneCulling::FinalizeUpdateAndClear(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniformBuffer, bool bPublishStats)
 {
 	LLM_SCOPE_BYTAG(SceneCulling);
-	if (Implementation != nullptr)
+	
+	// if the updater is null, the task handle should not be potentially waiting for anything
+	check(ActiveUpdaterImplementation.IsValid() || PostUpdateTaskHandle.IsCompleted());
+
+	if (ActiveUpdaterImplementation.IsValid())
 	{
-		SC_DETAILED_LOGGING_SCOPE(Implementation);
+		SC_DETAILED_LOGGING_SCOPE(ActiveUpdaterImplementation.Get());
 		SCOPED_NAMED_EVENT(SceneCulling_Update_FinalizeAndClear, FColor::Emerald);
 		SCOPE_CYCLE_COUNTER(STAT_SceneCulling_Update_FinalizeAndClear);
 		//BUILDER_LOG_SCOPE("FinalizeAndClear %d", 1);
 
 		PostUpdateTaskHandle.Wait();
 
-		Implementation->UploadToGPU(GraphBuilder, SceneUniformBuffer);
+		ActiveUpdaterImplementation->UploadToGPU(GraphBuilder, SceneUniformBuffer);
 		
 		if (bPublishStats)
 		{
-			Implementation->PublishStats();
+			ActiveUpdaterImplementation->PublishStats();
 		}
 
 #if SC_ENABLE_DETAILED_LOGGING
-		Implementation->EndLogging();
+		ActiveUpdaterImplementation->EndLogging();
 #endif
-		delete Implementation;
-		Implementation = nullptr;
+		ActiveUpdaterImplementation.Reset();
 	}
 }
 
@@ -2775,7 +2768,7 @@ void FSceneCulling::EndUpdate(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& Sc
 {
 	if (bIsEnabled)
 	{
-		Updater.FinalizeAndClear(GraphBuilder, SceneUniformBuffer, bPublishStats);
+		FinalizeUpdateAndClear(GraphBuilder, SceneUniformBuffer, bPublishStats);
 #if DO_CHECK
 		ValidateAllInstanceAllocations();
 #endif
@@ -2832,7 +2825,7 @@ void FSceneCulling::ValidateAllInstanceAllocations()
 
 UE::Tasks::FTask FSceneCulling::GetUpdateTaskHandle() const
 {
-	return Updater.Implementation != nullptr ? Updater.PostUpdateTaskHandle : UE::Tasks::FTask();
+	return ActiveUpdaterImplementation.IsValid() ? PostUpdateTaskHandle : UE::Tasks::FTask();
 }
 
 uint32 FSceneCulling::AllocateChunk()
@@ -2901,13 +2894,11 @@ inline FSceneCulling::FLocation64 FSceneCulling::GetCellLoc(int32 CellIndex)
 	return Result;
 }
 
-inline bool FSceneCulling::IsUncullable(const FPrimitiveBounds& Bounds, FPrimitiveSceneInfo* PrimitiveSceneInfo)
+SC_FORCEINLINE bool FSceneCulling::IsUncullable(const FPrimitiveBounds& Bounds, FPrimitiveSceneInfo* PrimitiveSceneInfo)
 {
 	// a primitive cannot be culled if it is too large, OR if it is so far away that it cannot be represented in the precision used in the hierarhcy
 	return Bounds.BoxSphereBounds.SphereRadius * 2.0 >= SpatialHash.GetLastLevelCellSize()
-		||  Bounds.BoxSphereBounds.Origin.SquaredLength() >= FMath::Square(SpatialHash.GetMaxCullingDistance() - Bounds.BoxSphereBounds.SphereRadius)
-		// TODO: this may become costly if many primitives end up here and if so, we should insert them by the primitive bounds to at least get that level of culling.
-		|| PrimitiveSceneInfo->Proxy->IsInstanceDataGPUOnly();
+		||  Bounds.BoxSphereBounds.Origin.SquaredLength() >= FMath::Square(SpatialHash.GetMaxCullingDistance() - Bounds.BoxSphereBounds.SphereRadius);
 }
 
 

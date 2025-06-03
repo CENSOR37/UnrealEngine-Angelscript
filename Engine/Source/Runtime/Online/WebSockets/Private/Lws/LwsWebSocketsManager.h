@@ -43,10 +43,17 @@ public:
 	 */
 	void StartProcessingWebSocket(FLwsWebSocket* Socket);
 
+	/**
+	 * Trigger/Wake up the websocket thread to process new requests.
+	 * Note: This is a no-op if bPollService = true
+	 */
+	void WakeService();
+
 	// IWebSocketsManager
 	virtual void InitWebSockets(TArrayView<const FString> Protocols) override;
 	virtual void ShutdownWebSockets() override;
 	virtual TSharedRef<IWebSocket> CreateWebSocket(const FString& Url, const TArray<FString>& Protocols, const TMap<FString, FString>& UpgradeHeaders) override;
+	virtual void UpdateConfigs() override;
 
 private:
 
@@ -97,6 +104,9 @@ private:
 	/** Delegate for callbacks to GameThreadTick */
 	FTSTicker::FDelegateHandle TickHandle;
 
+	/** Delegate handle for FCoreDelegates::OnChildEndFramePostFork */
+	FDelegateHandle OnChildEndFramePostForkHandle;
+
 	// Thread variables
 	/** Pointer to Runnable Thread */
 	FRunnableThread* Thread;
@@ -104,10 +114,21 @@ private:
 	/** signal request to stop and exit thread */
 	FThreadSafeCounter ExitRequest;
 
+	/**
+	 * If true (default), our thread will explicitly sleep (according to ThreadTargetFrameTimeInSeconds & ThreadMinimumSleepTimeInSeconds) in
+	 * between calls to lws_service with 0 timeout.
+	 * 
+	 * If false, lws_service will use a ServiceTimoutMs timeout, allowing lws to block and handle wake / sleep on activity internally itself.
+	 */
+	bool bPollService = true;
+	
+	/** Timeout value in milliseconds to be used by lws_service when bPollService is false */
+	int32 ServiceTimeoutMs = MAX_int32;
+
 	/** Target frame time for our thread's tick */
-	double ThreadTargetFrameTimeInSeconds;
+	double ThreadTargetFrameTimeInSeconds = 1.0f / 30.0f; // 30Hz;
 	/** Minimum time to sleep in our thread's tick, even if the sleep makes us exceed our target frame time */
-	double ThreadMinimumSleepTimeInSeconds;
+	double ThreadMinimumSleepTimeInSeconds = 0.0f;
 
 	bool bDisableDomainAllowlist = false;
 	bool bDisableCertValidation = false;

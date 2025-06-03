@@ -95,9 +95,13 @@ public:
 #if WITH_EDITOR
 		ModifyCompilationEnvironmentType InModifyCompilationEnvironmentRef,
 		ValidateCompiledResultType InValidateCompiledResultRef,
+		GetOverrideJobPriorityType InGetOverrideJobPriorityRef,
 #endif // WITH_EDITOR
 		uint32 InTypeSize,
 		const FShaderParametersMetadata* InRootParametersMetadata = nullptr
+#if WITH_EDITOR
+		, GetPermutationIdStringType InGetPermutationIdStringRef = nullptr
+#endif // WITH_EDITOR
 	)
 		: FShaderType(EShaderTypeForDynamicCast::Niagara, InTypeLayout, InName, InSourceFilename, InFunctionName, SF_Compute, InTotalPermutationCount,
 			InConstructSerializedRef,
@@ -109,9 +113,13 @@ public:
 #if WITH_EDITOR
 			InModifyCompilationEnvironmentRef,
 			InValidateCompiledResultRef,
+			InGetOverrideJobPriorityRef,
 #endif // WITH_EDITOR
 			InTypeSize,
 			InRootParametersMetadata
+#if WITH_EDITOR
+			, InGetPermutationIdStringRef
+#endif // WITH_EDITOR
 		)
 	{
 		check(InTotalPermutationCount == 1);
@@ -184,8 +192,3 @@ protected:
 #endif // WITH_EDITOR
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "CoreMinimal.h"
-#include "Engine/EngineTypes.h"
-#include "GlobalShader.h"
-#endif

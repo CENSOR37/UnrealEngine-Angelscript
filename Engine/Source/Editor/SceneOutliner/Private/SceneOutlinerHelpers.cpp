@@ -5,6 +5,7 @@
 #include "ActorDescTreeItem.h"
 #include "ActorFolderTreeItem.h"
 #include "ComponentTreeItem.h"
+#include "EditorActorFolders.h"
 #include "EditorClassUtils.h"
 #include "Engine/Blueprint.h"
 #include "Misc/PackageName.h"
@@ -12,7 +13,8 @@
 #include "WorldPartition/WorldPartitionActorDescInstance.h"
 #include "UObject/Package.h"
 
-#include "SourceControlHelpers.h"
+
+#define LOCTEXT_NAMESPACE "SceneOutlinerHelpers"
 
 namespace SceneOutliner
 {
@@ -149,4 +151,87 @@ namespace SceneOutliner
 		}
 	}
 
-;}
+	void FSceneOutlinerHelpers::RenameFolder(const FFolder& InFolder, const FText& NewFolderName, UWorld* World)
+	{
+		if (!World)
+		{
+			return;
+		}
+		
+		FName NewPath = InFolder.GetParent().GetPath();
+		if (NewPath.IsNone())
+		{
+			NewPath = FName(*NewFolderName.ToString());
+		}
+		else
+		{
+			NewPath = FName(*(NewPath.ToString() / NewFolderName.ToString()));
+		}
+		
+		const FFolder TreeItemNewFolder(InFolder.GetRootObject(), NewPath);
+		FActorFolders::Get().RenameFolderInWorld(*World, InFolder, TreeItemNewFolder);
+	}
+
+	bool FSceneOutlinerHelpers::ValidateFolderName(const FFolder& InFolder, UWorld* World, const FText& InLabel, FText& OutErrorMessage)
+	{
+		const FText TrimmedLabel = FText::TrimPrecedingAndTrailing(InLabel);
+
+		if (TrimmedLabel.IsEmpty())
+		{
+			OutErrorMessage = LOCTEXT("RenameFailed_LeftBlank", "Names cannot be left blank");
+			return false;
+		}
+
+		if (TrimmedLabel.ToString().Len() >= NAME_SIZE)
+		{
+			FFormatNamedArguments Arguments;
+			Arguments.Add(TEXT("CharCount"), NAME_SIZE);
+			OutErrorMessage = FText::Format(LOCTEXT("RenameFailed_TooLong", "Names must be less than {CharCount} characters long."), Arguments);
+			return false;
+		}
+
+		const FString LabelString = TrimmedLabel.ToString();
+		if (InFolder.GetLeafName().ToString() == LabelString)
+		{
+			return true;
+		}
+
+		int32 Dummy = 0;
+		if (LabelString.FindChar('/', Dummy) || LabelString.FindChar('\\', Dummy))
+		{
+			OutErrorMessage = LOCTEXT("RenameFailed_InvalidChar", "Folder names cannot contain / or \\.");
+			return false;
+		}
+
+		// Validate that this folder doesn't exist already
+		FName NewPath = InFolder.GetParent().GetPath();
+		if (NewPath.IsNone())
+		{
+			NewPath = FName(*LabelString);
+		}
+		else
+		{
+			NewPath = FName(*(NewPath.ToString() / LabelString));
+		}
+		FFolder NewFolder(InFolder.GetRootObject(), NewPath);
+
+		if (World && FActorFolders::Get().ContainsFolder(*World, NewFolder))
+		{
+			OutErrorMessage = LOCTEXT("RenameFailed_AlreadyExists", "A folder with this name already exists at this level");
+			return false;
+		}
+
+		return true;
+	}
+
+	bool FSceneOutlinerHelpers::IsFolderCurrent(const FFolder& InFolder, UWorld* World)
+	{
+		if (World)
+		{
+			return FActorFolders::Get().GetActorEditorContextFolder(*World) == InFolder;
+		}
+		return false;
+	}
+}
+
+#undef LOCTEXT_NAMESPACE

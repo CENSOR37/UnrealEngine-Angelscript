@@ -91,7 +91,7 @@ void UMovieGraphAudioOutputNode::OnAllFramesSubmittedImpl(UMovieGraphPipeline* I
 	StartAudioExport();
 }
 
-void UMovieGraphAudioOutputNode::OnAllShotFramesSubmittedImpl(UMovieGraphPipeline* InPipeline, const UMoviePipelineExecutorShot* InShot, TObjectPtr<UMovieGraphEvaluatedConfig>& InShotEvaluatedGraph)
+void UMovieGraphAudioOutputNode::OnAllShotFramesSubmittedImpl(UMovieGraphPipeline* InPipeline, const UMoviePipelineExecutorShot* InShot, TObjectPtr<UMovieGraphEvaluatedConfig>& InShotEvaluatedGraph, const bool bFlushToDisk)
 {
 	CachedPipeline = InPipeline;
 	EvaluatedGraph = InPipeline->GetTimeStepInstance()->GetCalculatedTimeData().EvaluatedConfig;
@@ -243,6 +243,7 @@ void UMovieGraphAudioOutputNode::StartAudioExport()
 		UE::MovieGraph::FMovieGraphOutputFutureData OutputData;
 		OutputData.Shot = CachedPipeline->GetActiveShotList()[AudioData.ShotIndex];
 		OutputData.DataIdentifier = AudioData.RenderIdentifier;
+		OutputData.OriginNodeClass = GetClass();
 
 		// Do this before we start manipulating the filepath for the audio API
 		OutputData.FilePath = AudioData.FilePath;

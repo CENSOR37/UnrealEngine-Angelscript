@@ -19,6 +19,7 @@
 #include "Misc/Fork.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/StringBuilder.h"
@@ -923,11 +924,17 @@ UE_TRACE_CHANNEL(MemTagChannel, "Memory overview", true)
 UE_TRACE_EVENT_BEGIN(LLM, TagsSpec, NoSync|Important)
 	UE_TRACE_EVENT_FIELD(const void*, TagId)
 	UE_TRACE_EVENT_FIELD(const void*, ParentId)
+	UE_TRACE_EVENT_FIELD(uint8, TagSetId)
 	UE_TRACE_EVENT_FIELD(UE::Trace::AnsiString, Name)
 UE_TRACE_EVENT_END()
 
 UE_TRACE_EVENT_BEGIN(LLM, TrackerSpec, NoSync|Important)
 	UE_TRACE_EVENT_FIELD(uint8, TrackerId)
+	UE_TRACE_EVENT_FIELD(UE::Trace::AnsiString, Name)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(LLM, TagSetSpec, NoSync|Important)
+	UE_TRACE_EVENT_FIELD(uint8, TagSetId)
 	UE_TRACE_EVENT_FIELD(UE::Trace::AnsiString, Name)
 UE_TRACE_EVENT_END()
 
@@ -961,6 +968,8 @@ TAutoConsoleVariable<int32> CVarLLMHeaderMaxSize(
 	TEXT("LLM.LLMHeaderMaxSize"),
 #if LLM_ALLOW_ASSETS_TAGS
 	500000, // When using asset tags, you will have MANY more LLM titles since so many are auto generated.
+#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
+	30000, // When using uobjects clases, you will have at least 20K+ LLM titles.
 #else
 	5000,
 #endif
@@ -998,6 +1007,7 @@ FAutoConsoleCommand DumpLLM(
 		}
 
 		ELLMTagSet TagSet = ELLMTagSet::None;
+#if LLM_ALLOW_ASSETS_TAGS
 		if (FParse::Param(*Command, TEXT("Assets")))
 		{
 			TagSet = ELLMTagSet::Assets;
@@ -1006,6 +1016,12 @@ FAutoConsoleCommand DumpLLM(
 		{
 			TagSet = ELLMTagSet::AssetClasses;
 		}
+#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
+		if (FParse::Param(*Command, TEXT("UObjectClasses")))
+		{
+			TagSet = ELLMTagSet::UObjectClasses;
+		}
+#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
 
 		FLowLevelMemTracker::Get().DumpToLog(DumpFormat, &Ar, SizeParams, TagSet);
 	}));
@@ -1284,7 +1300,7 @@ public:
 
 	void OnPreFork();
 
-	void FlushOnCrash();
+	void Flush(bool IsOnCrash);
 
 private:
 	void Write(FStringView Text);
@@ -1303,7 +1319,7 @@ private:
 	double LastWriteTime;
 	int32 WriteCount;
 	ELLMTracker Tracker;
-	bool bRegisteredCrashDelegate;
+	bool bRegisteredFlushDelegate;
 };
 
 /** Outputs the LLM tags and sizes to TraceLog events. */
@@ -1321,9 +1337,10 @@ private:
 	static const void* GetTagId(const FTagData* TagData);
 	void SendTagDeclaration(const FTagData* TagData);
 
-	ELLMTracker				Tracker;
+	ELLMTracker Tracker;
 	TFastPointerLLMSet<const FTagData*> DeclaredTags;
-	bool					bTrackerSpecSent = false;
+	bool bTrackerSpecSent = false;
+	bool bTagSetSpecSent = false;
 };
 
 /** FLLMCsvWriter: class for writing out LLM stats to the Csv Profiler. */
@@ -1356,9 +1373,9 @@ public:
 	void PopTag(ELLMTagSet TagSet);
 	const FTagData* GetTopTag(ELLMTagSet TagSet);
 	void TrackAllocation(const void* Ptr, int64 Size, ELLMTracker Tracker, ELLMAllocType AllocType, 
-		const FTagData* TagData, const FTagData* AssetTagData, const FTagData* AssetClassTagData, bool bTrackInMemPro);
+		const FTagData* TagData, const FTagData* AssetTagData, const FTagData* AssetClassTagData, const FTagData* UObjectClassesTagData, bool bTrackInMemPro);
 	void TrackFree(const void* Ptr, int64 Size, ELLMTracker Tracker, ELLMAllocType AllocType, 
-		const FTagData* TagData, const FTagData* AssetTagData, const FTagData* AssetClassTagData, bool bTrackInMemPro);
+		const FTagData* TagData, const FTagData* AssetTagData, const FTagData* AssetClassTagData, const FTagData* UObjectClassesTagData, bool bTrackInMemPro);
 	void TrackMemory(int64 Amount, ELLMTracker Tracker, ELLMAllocType AllocType,
 		const FTagData* TagData);
 	void TrackMoved(const void* Dest, const void* Source, int64 Size, ELLMTracker Tracker, const FTagData* TagData);
@@ -1432,19 +1449,19 @@ public:
 	public:
 		FLowLevelAllocInfo()
 		{
-#if LLM_ENABLED_FULL_TAGS && LLM_ALLOW_ASSETS_TAGS
+#if LLM_ENABLED_FULL_TAGS && (LLM_ALLOW_ASSETS_TAGS || LLM_ALLOW_UOBJECTCLASSES_TAGS)
 			FMemory::Memset(Tag, InvalidCompressedTagValue);
 #endif
 		}
 
 		void SetTag(const FTagData* InTag, FLowLevelMemTracker& InLLMRef
-#if LLM_ALLOW_ASSETS_TAGS
+#if LLM_ALLOW_ASSETS_TAGS || LLM_ALLOW_UOBJECTCLASSES_TAGS
 		, ELLMTagSet InTagSet = ELLMTagSet::None
 #endif
 		)
 		{
 #if LLM_ENABLED_FULL_TAGS
-#if !LLM_ALLOW_ASSETS_TAGS
+#if !LLM_ALLOW_ASSETS_TAGS && !LLM_ALLOW_UOBJECTCLASSES_TAGS
 			Tag = InTag->GetIndex();
 #else
 			Tag[static_cast<int32>(InTagSet)] = InTag ? InTag->GetIndex() : InvalidCompressedTagValue;
@@ -1455,14 +1472,14 @@ public:
 		}
 
 		const FTagData* GetTag(FLowLevelMemTracker& InLLMRef
-#if LLM_ALLOW_ASSETS_TAGS
+#if LLM_ALLOW_ASSETS_TAGS || LLM_ALLOW_UOBJECTCLASSES_TAGS
 		, ELLMTagSet InTagSet = ELLMTagSet::None
 #endif
 		) const
 		{
 #if LLM_ENABLED_FULL_TAGS
 			FReadScopeLock TagDataScopeLock(InLLMRef.TagDataLock);
-#if !LLM_ALLOW_ASSETS_TAGS
+#if !LLM_ALLOW_ASSETS_TAGS && !LLM_ALLOW_UOBJECTCLASSES_TAGS
 			return (*InLLMRef.TagDatas)[Tag];
 #else
 			return Tag[static_cast<int32>(InTagSet)] >= 0 ? (*InLLMRef.TagDatas)[Tag[static_cast<int32>(InTagSet)]] : nullptr;
@@ -1475,7 +1492,7 @@ public:
 #if LLM_ENABLED_FULL_TAGS
 		int32 GetCompressedTag(ELLMTagSet InTagSet = ELLMTagSet::None)
 		{
-#if !LLM_ALLOW_ASSETS_TAGS
+#if !LLM_ALLOW_ASSETS_TAGS && !LLM_ALLOW_UOBJECTCLASSES_TAGS
 			return (InTagSet == ELLMTagSet::None) ? Tag : InvalidCompressedTagValue;
 #else
 			return Tag[static_cast<int32>(InTagSet)];
@@ -1484,7 +1501,7 @@ public:
 
 		void SetCompressedTag(int32 InTag, ELLMTagSet InTagSet = ELLMTagSet::None)
 		{
-#if !LLM_ALLOW_ASSETS_TAGS
+#if !LLM_ALLOW_ASSETS_TAGS && !LLM_ALLOW_UOBJECTCLASSES_TAGS
 			if (InTagSet == ELLMTagSet::None)
 			{
 				Tag = InTag;
@@ -1502,12 +1519,17 @@ public:
 #if LLM_ENABLED_FULL_TAGS
 		// Even with arbitrary tags we are still partially compressed - the allocation records the tag's index
 		// (4 bytes) rather than the full tag pointer (8 bytes) or the tag's name (12 bytes).
-#if !LLM_ALLOW_ASSETS_TAGS
+#if !LLM_ALLOW_ASSETS_TAGS && !LLM_ALLOW_UOBJECTCLASSES_TAGS
 		int32 Tag = 0;
 #else
 		int32 Tag[static_cast<int32>(ELLMTagSet::Max)];
-		static_assert(static_cast<uint32>(ELLMTagSet::Max) <= 3, "Every new TagSet enum adds 4 bytes of LLM overhead memory for every active allocation. Do not add them without measuring the cost of the overhead in the cook and runtime of large projects.");
+#if LLM_ALLOW_ASSETS_TAGS
+#define TAG_SET_MAX 3
+#else
+#define TAG_SET_MAX 2
 #endif
+		static_assert(static_cast<uint32>(ELLMTagSet::Max) <= TAG_SET_MAX, "Every new TagSet enum adds 4 bytes of LLM overhead memory for every active allocation. Do not add them without measuring the cost of the overhead in the cook and runtime of large projects.");
+#endif // LLM_ALLOW_ASSETS_TAGS
 #else
 		ELLMTag Tag = ELLMTag::Untagged;
 #endif
@@ -1649,6 +1671,7 @@ static FName GetTagName_CustomName()
 static FName TagName_Untagged(TEXT("Untagged"));
 static FName TagName_UntaggedAsset(TEXT("UntaggedAsset"));
 static FName TagName_UntaggedAssetClass(TEXT("UntaggedAssetClass"));
+static FName TagName_UntaggedUObjectClasses(TEXT("UntaggedUObjectClasses"));
 
 FName LLMGetTagUniqueName(ELLMTag Tag)
 {
@@ -1717,6 +1740,7 @@ extern const FName LLMGetUntaggedTagName(ELLMTagSet TagSet)
 		{
 			return TagName_Untagged;
 		}
+#if LLM_ALLOW_ASSETS_TAGS
 		case ELLMTagSet::Assets:
 		{
 			return TagName_UntaggedAsset;
@@ -1725,6 +1749,12 @@ extern const FName LLMGetUntaggedTagName(ELLMTagSet TagSet)
 		{
 			return TagName_UntaggedAssetClass;
 		}
+#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
+		case ELLMTagSet::UObjectClasses:
+		{
+			return TagName_UntaggedUObjectClasses;
+		}
+#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
 		default:
 		{
 			return NAME_None;
@@ -1746,40 +1776,6 @@ extern const ANSICHAR* LLMGetTagNameANSI(ELLMTag Tag)
 	else
 	{
 		return nullptr;
-	}
-}
-
-extern FName LLMGetTagStat(ELLMTag Tag)
-{
-#define LLM_TAG_STAT_ARRAY(Enum,Str,Stat,Group,ParentTag) Stat,
-	static FName Names[] = { LLM_ENUM_GENERIC_TAGS(LLM_TAG_STAT_ARRAY) };
-#undef LLM_TAG_STAT_ARRAY
-
-	int32 Index = static_cast<int32>(Tag);
-	if (Index >= 0 && Index < UE_ARRAY_COUNT(Names))
-	{
-		return Names[Index];
-	}
-	else
-	{
-		return NAME_None;
-	}
-}
-
-extern FName LLMGetTagStatGroup(ELLMTag Tag)
-{
-#define LLM_TAG_STATGROUP_ARRAY(Enum,Str,Stat,Group,ParentTag) Group,
-	static FName Names[] = { LLM_ENUM_GENERIC_TAGS(LLM_TAG_STATGROUP_ARRAY) };
-#undef LLM_TAG_STAT_ARRAY
-
-	int32 Index = static_cast<int32>(Tag);
-	if (Index >= 0 && Index < UE_ARRAY_COUNT(Names))
-	{
-		return Names[Index];
-	}
-	else
-	{
-		return NAME_None;
 	}
 }
 
@@ -1864,7 +1860,17 @@ void FLowLevelMemTracker::BootstrapInitialise()
 	{
 		return;
 	}
-	bInitialisedTracking = true;
+	FScopeLock BootstrapScopeLock(&BootstrapLock);
+	if (bInitialisedTracking)
+	{
+		return;
+	}
+	// just make sure this part isn't reentrant.
+	if (bBeganInitialisedTracking != false)
+	{
+		UE_LOG(LogInit, Fatal, TEXT("FLowLevelMemTracker::BootstrapInitialise is not reentrant"));
+	}
+	bBeganInitialisedTracking = true;
 
 	for (int32 TrackerIndex = 0; TrackerIndex < static_cast<int32>(ELLMTracker::Max); ++TrackerIndex)
 	{
@@ -1886,6 +1892,10 @@ void FLowLevelMemTracker::BootstrapInitialise()
 
 	// calculate program size early on... the platform can call SetProgramSize later if it sees fit
 	InitialiseProgramSize();
+
+	FPlatformMisc::MemoryBarrier();
+
+	bInitialisedTracking = true;
 }
 
 void FLowLevelMemTracker::Clear()
@@ -2011,7 +2021,7 @@ void FLowLevelMemTracker::TickInternal()
 
 	// Cache the amount of memory used early, since some of these functions (FindOrAddTagData) can
 	// cause allocations, which will throw the numbers off slightly.
-	FPlatformMemoryStats PlatformStats = FPlatformMemory::GetStatsRaw();
+	FPlatformMemoryStats PlatformStats = FPlatformMemory::GetStats();
 #if PLATFORM_DESKTOP
 	// virtual is working set + paged out memory.
 	const int64 PlatformProcessMemory = static_cast<int64>(PlatformStats.UsedVirtual);
@@ -2019,11 +2029,8 @@ void FLowLevelMemTracker::TickInternal()
 	// On some Android devices total used mem (VmRss + VmSwap) does not include GPU memory allocations
 	// and so it's going to be lower than TrackedTotal
 	const int64 PlatformProcessMemory = FMath::Max((int64)PlatformStats.UsedPhysical, TrackedTotal);
-#elif  PLATFORM_IOS || UE_SERVER
-	const int64 PlatformProcessMemory = static_cast<int64>(PlatformStats.UsedPhysical);
 #else
-	const int64 PlatformProcessMemory = static_cast<int64>(PlatformStats.TotalPhysical) -
-		static_cast<int64>(PlatformStats.AvailablePhysical);
+	const int64 PlatformProcessMemory = static_cast<int64>(PlatformStats.UsedPhysical);
 #endif
 	// Update how much overhead LLM is using. Note we used to also added sizeof(FLowLevelMemTracker), but this
 	// isn't allocated and is in the data segment. So adding it throws the numbers off.
@@ -2033,7 +2040,8 @@ void FLowLevelMemTracker::TickInternal()
 	// Calculate FMalloc unused stat and set it in the Default tracker.
 	const int64 FMallocAmount = DefaultTracker.GetAllocTypeAmount(ELLMAllocType::FMalloc);
 	const int64 FMallocPlatformAmount = PlatformTracker.GetTagAmount(FindOrAddTagData(ELLMTag::FMalloc));
-	int64 FMallocUnused = FMallocPlatformAmount - FMallocAmount;
+	const int64 CachedFreeMemory = UE::Private::GMalloc ? UE::Private::GMalloc->GetTotalFreeCachedMemorySize() : 0;
+	int64 FMallocUnused = FMallocPlatformAmount - FMallocAmount - CachedFreeMemory;
 	if (FMallocPlatformAmount == 0)
 	{
 		// We do not have instrumentation for this allocator, and so can not calculate how much memory it is using
@@ -2059,7 +2067,10 @@ void FLowLevelMemTracker::TickInternal()
 	// remove the MemoryUsageCurrentOverhead from the "Total" for the default LLM as it's not something anyone needs
 	// to investigate when finding what to reduce the platform LLM will have the info 
 	const int64 DefaultProcessMemory = PlatformProcessMemory - (!FPlatformMemory::TracksLLMAllocations() ? MemoryUsageCurrentOverhead : 0);
-	const int64 DefaultUntracked = FMath::Max<int64>(0, DefaultProcessMemory - TrackedTotal);
+	const int64 ImmediatelyFreeableCachedMemory = UE::Private::GMalloc ? UE::Private::GMalloc->GetImmediatelyFreeableCachedMemorySize() : 0;
+	// we need to subtract diff between total cached free mem and immediately freeable cached memory as it is not accounted anywhere in the LLM and would artificially inflate Untracked.
+	// while any new allocations from that cached, but not immediately freeable memory would be properly accounted by the LLM
+	const int64 DefaultUntracked = FMath::Max<int64>(0, DefaultProcessMemory - TrackedTotal - CachedFreeMemory + ImmediatelyFreeableCachedMemory);
 	DefaultTracker.SetTagAmountInUpdate(FindOrAddTagData(ELLMTag::Total), DefaultProcessMemory, false);
 	DefaultTracker.SetTagAmountInUpdate(FindOrAddTagData(ELLMTag::Untracked), DefaultUntracked, false);
 
@@ -2288,7 +2299,11 @@ void FLowLevelMemTracker::ProcessCommandLine(const TCHAR* CmdLine)
 		}
 		return;
 	}
-	bConfigurationComplete = true;
+
+	ON_SCOPE_EXIT
+	{
+		bConfigurationComplete = true;
+	};
 
 	if (bShouldDisable)
 	{
@@ -2334,7 +2349,7 @@ void FLowLevelMemTracker::ProcessCommandLine(const TCHAR* CmdLine)
 
 	// activate tag sets (we ignore None set, it's always on)
 	FString SetList;
-	static_assert((uint8)ELLMTagSet::Max == 3,
+	static_assert((uint8)ELLMTagSet::Max == TAG_SET_MAX,
 		"You added a tagset, without updating FLowLevelMemTracker::ProcessCommandLine");
 	if (FParse::Value(CmdLine, TEXT("LLMTAGSETS="), SetList, false /* bShouldStopOnSeparator */))
 	{
@@ -2342,21 +2357,26 @@ void FLowLevelMemTracker::ProcessCommandLine(const TCHAR* CmdLine)
 		SetList.ParseIntoArray(Sets, TEXT(","), true);
 		for (FString& Set : Sets)
 		{
+#if LLM_ALLOW_ASSETS_TAGS
 			if (Set == TEXT("Assets"))
 			{
-#if LLM_ALLOW_ASSETS_TAGS
 				ActiveSets[static_cast<int32>(ELLMTagSet::Assets)] = true;
+			}
+			else if (Set == TEXT("AssetClasses"))
+			{
+				ActiveSets[static_cast<int32>(ELLMTagSet::AssetClasses)] = true;
+			}
+#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
+			if (Set == TEXT("UObjectClasses"))
+			{
+				ActiveSets[static_cast<int32>(ELLMTagSet::UObjectClasses)] = true;
+			}
 #else
 				// Asset tracking has a per-thread memory overhead, so we have a #define to completely disable it.
 				// Warn if we try to toggle it on at runtime but it is not defined.
 				UE_LOG(LogInit, Warning,
 					TEXT("Attempted to use LLM to track assets, but LLM_ALLOW_ASSETS_TAGS is not defined to 1. You will need to enable the define"));
 #endif
-			}
-			else if (Set == TEXT("AssetClasses"))
-			{
-				ActiveSets[static_cast<int32>(ELLMTagSet::AssetClasses)] = true;
-			}
 		}
 	}
 
@@ -2601,10 +2621,14 @@ bool FLowLevelMemTracker::ShouldReduceThreads()
 #endif
 }
 
+#if LLM_ALLOW_ASSETS_TAGS
+
 static bool IsAssetTagForAssets(ELLMTagSet Set)
 {
 	return Set == ELLMTagSet::Assets || Set == ELLMTagSet::AssetClasses;
 }
+
+#endif // LLM_ALLOW_ASSETS_TAGS
 
 void FLowLevelMemTracker::RegisterCustomTagInternal(int32 Tag, ELLMTagSet TagSet, const TCHAR* InDisplayName, FName StatName,
 	FName SummaryStatName, int32 ParentTag)
@@ -3315,61 +3339,6 @@ ELLMTag FLowLevelMemTracker::GetTagClosestEnumTag(const UE::LLMPrivate::FTagData
 	return TagData->GetEnumTag();
 }
 
-// Deprecated in 5.3
-int64 FLowLevelMemTracker::GetTagAmountForTracker(ELLMTracker Tracker, ELLMTag Tag, bool bPeakAmount)
-{
-	if (!IsEnabled())
-	{
-		return 0;
-	}
-
-	BootstrapInitialise();
-
-	return GetTagAmountForTracker(Tracker, FindTagData(Tag), bPeakAmount ? UE::LLM::ESizeParams::ReportPeak : UE::LLM::ESizeParams::Default);
-}
-
-// Deprecated in 5.3
-int64 FLowLevelMemTracker::GetTagAmountForTracker(ELLMTracker Tracker, const UE::LLMPrivate::FTagData* TagData,
-	bool bPeakAmount)
-{
-	using namespace UE::LLMPrivate;
-
-	if (!IsEnabled())
-	{
-		return 0;
-	}
-
-	BootstrapInitialise();
-
-	if (TagData == nullptr)
-	{
-		return 0;
-	}
-
-	FScopeLock UpdateScopeLock(&UpdateLock); // uses of TagSizes are guarded by the UpdateLock
-	return GetTracker(Tracker)->GetTagAmount(TagData, bPeakAmount ? UE::LLM::ESizeParams::ReportPeak : UE::LLM::ESizeParams::Default);
-}
-
-// Deprecated in 5.3
-int64 FLowLevelMemTracker::GetTagAmountForTracker(ELLMTracker Tracker, FName Tag, ELLMTagSet TagSet,
-	bool bPeakAmount)
-{
-	if (!IsEnabled())
-	{
-		return 0;
-	}
-
-	BootstrapInitialise();
-
-	UE::LLM::ESizeParams SizeParams(UE::LLM::ESizeParams::Default);
-	if (bPeakAmount)
-	{
-		EnumAddFlags(SizeParams, UE::LLM::ESizeParams::ReportPeak);
-	}
-
-	return GetTagAmountForTracker(Tracker, FindTagData(Tag, TagSet, UE::LLMPrivate::ETagReferenceSource::FunctionAPI), bPeakAmount ? UE::LLM::ESizeParams::ReportPeak : UE::LLM::ESizeParams::Default);
-}
-
 int64 FLowLevelMemTracker::GetTagAmountForTracker(ELLMTracker Tracker, const UE::LLMPrivate::FTagData* TagData,
 	UE::LLM::ESizeParams SizeParams)
 {
@@ -3444,27 +3413,6 @@ void FLowLevelMemTracker::SetTagAmountForTracker(ELLMTracker Tracker, FName Tag,
 
 	FScopeLock UpdateScopeLock(&UpdateLock); // uses of TagSizes are guarded by the UpdateLock
 	GetTracker(Tracker)->SetTagAmountExternal(TagData, Amount, bAddToTotal);
-}
-
-int64 FLowLevelMemTracker::GetActiveTag(ELLMTracker Tracker)
-{
-	using namespace UE::LLMPrivate;
-
-	if (!IsEnabled())
-	{
-		return static_cast<int64>(ELLMTag::Untagged);
-	}
-	BootstrapInitialise();
-
-	const FTagData* TagData = GetActiveTagData(Tracker);
-	if (TagData)
-	{
-		return static_cast<int64>(TagData->GetContainingEnum());
-	}
-	else
-	{
-		return static_cast<int64>(ELLMTag::Untagged);
-	}
 }
 
 const UE::LLMPrivate::FTagData* FLowLevelMemTracker::GetActiveTagData(ELLMTracker Tracker, ELLMTagSet TagSet /*= ELLMTagSet::None*/)
@@ -3637,95 +3585,124 @@ const UE::LLMPrivate::FTagData* FLowLevelMemTracker::FindTagData(FName TagName, 
 	}
 }
 
-void FLLMScope::Init(ELLMTag TagEnum, bool bInIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride)
+FLLMScope::FLLMScope(ELLMTag TagEnum, bool bInIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride)
 {
-	// This scope does not support TagSets (use FLLMScopeDynamic instead), except for the special case of
-	// anonymized allocations, which are indicated with a TagSet and ELLMTag::EngineMisc
-	LLMCheck((!bInIsStatTag && InTagSet == ELLMTagSet::None) || (TagEnum == ELLMTag::EngineMisc));
-	// ELLMTag::FMalloc is a special tag expected to only be used by the Platform Tracker (see header where defined).
-	LLMCheck((TagEnum != ELLMTag::FMalloc) || (ELLMTracker::Platform == InTracker));
-
-	FLowLevelMemTracker& LLMRef = FLowLevelMemTracker::Get();
-	// We have to check IsEnabled() again after calling Get, because the constructor is called
-	// from Get, and will set EnabledState=Disabled if the platform doesn't support it.
 	if (!FLowLevelMemTracker::IsEnabled())
 	{
-		bEnabled = false;
 		return;
 	}
-	LLMRef.BootstrapInitialise();
 
-	if (!bOverride && LLMRef.GetTracker(InTracker)->GetActiveTagData(InTagSet) != nullptr)
+	// We run the init in the open, because we want to track LLM even in transactions.
+	UE_AUTORTFM_OPEN
 	{
-		bEnabled = false;
-		return;
-	}
+		// This scope does not support TagSets (use FLLMScopeDynamic instead), except for the special case of
+		// anonymized allocations, which are indicated with a TagSet and ELLMTag::EngineMisc
+		LLMCheck((!bInIsStatTag && InTagSet == ELLMTagSet::None) || (TagEnum == ELLMTag::EngineMisc));
+		// ELLMTag::FMalloc is a special tag expected to only be used by the Platform Tracker (see header where defined).
+		LLMCheck((TagEnum != ELLMTag::FMalloc) || (ELLMTracker::Platform == InTracker));
 
-	bEnabled = true;
-	Tracker = InTracker;
-	TagSet = InTagSet;
-	LLMRef.GetTracker(Tracker)->PushTag(TagEnum, InTagSet);
+		FLowLevelMemTracker& LLMRef = FLowLevelMemTracker::Get();
+		// We have to check IsEnabled() again after calling Get, because the constructor is called
+		// from Get, and will set EnabledState=Disabled if the platform doesn't support it.
+		if (FLowLevelMemTracker::IsEnabled())
+		{
+			LLMRef.BootstrapInitialise();
+
+			if (bOverride || LLMRef.GetTracker(InTracker)->GetActiveTagData(InTagSet) == nullptr)
+			{
+				bEnabled = true;
+				Tracker = InTracker;
+				TagSet = InTagSet;
+				LLMRef.GetTracker(Tracker)->PushTag(TagEnum, InTagSet);
+			}
+		}
+	};
+
+	// But remember that if we abort while we hold the scope, we need to destroy the scope.
+	AutoRTFM::PushOnAbortHandler(this, [this] { if (bEnabled) { Destruct(); } });
 }
 
-void FLLMScope::Init(FName TagName, bool bInIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride)
+FLLMScope::FLLMScope(FName TagName, bool bInIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride)
 {
-	FLowLevelMemTracker& LLMRef = FLowLevelMemTracker::Get();
-	// We have to check IsEnabled() again after calling Get, because the constructor is called
-	// from Get, and will set EnabledStae=Disabled if the platform doesn't support it.
 	if (!FLowLevelMemTracker::IsEnabled())
 	{
-		bEnabled = false;
 		return;
 	}
-	LLMRef.BootstrapInitialise();
-	if (!LLMRef.IsTagSetActive(InTagSet))
+
+	// We run the init in the open, because we want to track LLM even in transactions.
+	UE_AUTORTFM_OPEN
 	{
-		bEnabled = false;
-		return;
-	}
+		FLowLevelMemTracker& LLMRef = FLowLevelMemTracker::Get();
+		// We have to check IsEnabled() again after calling Get, because the constructor is called
+		// from Get, and will set EnabledStae=Disabled if the platform doesn't support it.
+		if (FLowLevelMemTracker::IsEnabled())
+		{
+			LLMRef.BootstrapInitialise();
+			if (LLMRef.IsTagSetActive(InTagSet))
+			{
+				if (bOverride || LLMRef.GetTracker(InTracker)->GetActiveTagData(InTagSet) == nullptr)
+				{
+					bEnabled = true;
+					Tracker = InTracker;
+					TagSet = InTagSet;
+	
+					LLMRef.GetTracker(Tracker)->PushTag(TagName, bInIsStatTag, InTagSet);
+				}
+			}
+		}
+	};
 
-	if (!bOverride && LLMRef.GetTracker(InTracker)->GetActiveTagData(InTagSet) != nullptr)
-	{
-		bEnabled = false;
-		return;
-	}
-
-	bEnabled = true;
-	Tracker = InTracker;
-	TagSet = InTagSet;
-
-	LLMRef.GetTracker(Tracker)->PushTag(TagName, bInIsStatTag, InTagSet);
+	// But remember that if we abort while we hold the scope, we need to destroy the scope.
+	AutoRTFM::PushOnAbortHandler(this, [this] { if (bEnabled) { Destruct(); } });
 }
 
-void FLLMScope::Init(const UE::LLMPrivate::FTagData* TagData, bool bInIsStatTag, ELLMTagSet InTagSet,
+FLLMScope::FLLMScope(const UE::LLMPrivate::FTagData* TagData, bool bInIsStatTag, ELLMTagSet InTagSet,
 	ELLMTracker InTracker, bool bOverride)
 {
-	FLowLevelMemTracker& LLMRef = FLowLevelMemTracker::Get();
-	// We have to check IsEnabled() again after calling Get, because the constructor is called
-	// from Get, and will set EnabledState=Disabled if the platform doesn't support it.
 	if (!FLowLevelMemTracker::IsEnabled())
 	{
-		bEnabled = false;
 		return;
 	}
-	LLMRef.BootstrapInitialise();
 
-	if (!bOverride && LLMRef.GetTracker(InTracker)->GetActiveTagData(InTagSet) != nullptr)
+	// We run the init in the open, because we want to track LLM even in transactions.
+	UE_AUTORTFM_OPEN
 	{
-		bEnabled = false;
-		return;
-	}
+		FLowLevelMemTracker& LLMRef = FLowLevelMemTracker::Get();
+		// We have to check IsEnabled() again after calling Get, because the constructor is called
+		// from Get, and will set EnabledState=Disabled if the platform doesn't support it.
+		if (FLowLevelMemTracker::IsEnabled())
+		{
+			LLMRef.BootstrapInitialise();
 
-	bEnabled = true;
-	Tracker = InTracker;
-	TagSet = InTagSet;
-	LLMRef.GetTracker(Tracker)->PushTag(TagData, InTagSet);
+			if (bOverride || LLMRef.GetTracker(InTracker)->GetActiveTagData(InTagSet) == nullptr)
+			{
+				bEnabled = true;
+				Tracker = InTracker;
+				TagSet = InTagSet;
+				LLMRef.GetTracker(Tracker)->PushTag(TagData, InTagSet);
+			}
+		}
+	};
+
+	// But remember that if we abort while we hold the scope, we need to destroy the scope.
+	AutoRTFM::PushOnAbortHandler(this, [this] { if (bEnabled) { Destruct(); } });
 }
 
 void FLLMScope::Destruct()
 {
 	FLowLevelMemTracker& LLMRef = FLowLevelMemTracker::Get();
 	LLMRef.GetTracker(Tracker)->PopTag(TagSet);
+}
+
+FLLMScope::~FLLMScope()
+{
+	if (bEnabled)
+	{
+		// We run the destroy in the open, because we want to track LLM even in transactions.
+		UE_AUTORTFM_OPEN{ Destruct(); };
+		// But remember to pop our on-abort handler (so that we don't try and double destroy).
+		AutoRTFM::PopOnAbortHandler(this);
+	}
 }
 
 void FLLMScopeDynamic::Init(ELLMTracker InTracker, ELLMTagSet InTagSet)
@@ -4873,7 +4850,7 @@ void FLLMTracker::TrackAllocation(const void* Ptr, int64 Size, const FTagData* A
 #if LLM_ALLOW_ASSETS_TAGS
 	const FTagData* AssetTagData = State->GetTopTag(ELLMTagSet::Assets);
 	const FTagData* AssetClassTagData = State->GetTopTag(ELLMTagSet::AssetClasses);
-
+	
 	if (AssetTagData == nullptr && !LLMRef.IsBootstrapping() && LLMRef.IsTagSetActive(ELLMTagSet::Assets))
 	{
 		AssetTagData = LLMRef.FindOrAddTagData(TagName_UntaggedAsset, ELLMTagSet::Assets, false, UE::LLMPrivate::ETagReferenceSource::FunctionAPI);
@@ -4885,9 +4862,16 @@ void FLLMTracker::TrackAllocation(const void* Ptr, int64 Size, const FTagData* A
 #else
 	const FTagData* AssetTagData = nullptr;
 	const FTagData* AssetClassTagData = nullptr;
+#endif // LLM_ALLOW_ASSETS_TAGS
+
+#if LLM_ALLOW_UOBJECTCLASSES_TAGS
+	const FTagData* UObjectClassesTagData = State->GetTopTag(ELLMTagSet::UObjectClasses);
+#else
+	const FTagData* UObjectClassesTagData = nullptr;
 #endif
+
 	// track on the thread state
-	State->TrackAllocation(Ptr, Size, Tracker, AllocType, ActiveTagData, AssetTagData, AssetClassTagData, bTrackInMemPro);
+	State->TrackAllocation(Ptr, Size, Tracker, AllocType, ActiveTagData, AssetTagData, AssetClassTagData, UObjectClassesTagData, bTrackInMemPro);
 
 #if !UE_ONLY_USE_PLATFORM_TRACKER
 	// tracking a nullptr with a Size is allowed, but we don't need to remember it, since we can't free it ever.
@@ -4899,6 +4883,13 @@ void FLLMTracker::TrackAllocation(const void* Ptr, int64 Size, const FTagData* A
 #if LLM_ALLOW_ASSETS_TAGS
 		AllocInfo.SetTag(AssetTagData, LLMRef, ELLMTagSet::Assets);
 		AllocInfo.SetTag(AssetClassTagData, LLMRef, ELLMTagSet::AssetClasses);
+#endif
+#if LLM_ALLOW_UOBJECTCLASSES_TAGS
+		// If there is no scoped tag for UObjectClasses, don't set it
+		if (UObjectClassesTagData != nullptr)
+		{
+			AllocInfo.SetTag(UObjectClassesTagData, LLMRef, ELLMTagSet::UObjectClasses);
+		}
 #endif
 		LLMCheck(Size <= 0x0000'ffff'ffff'ffff);
 		uint32 SizeLow = uint32(Size);
@@ -4941,19 +4932,29 @@ void FLLMTracker::TrackFree(const void* Ptr, ELLMAllocType AllocType, bool bTrac
 #if LLM_ALLOW_ASSETS_TAGS
 	const FTagData* AssetTagData = AllocInfo.GetTag(LLMRef, ELLMTagSet::Assets);
 	const FTagData* AssetClassTagData = AllocInfo.GetTag(LLMRef, ELLMTagSet::AssetClasses);
-#else
+#else 
 	const FTagData* AssetTagData = nullptr;
 	const FTagData* AssetClassTagData = nullptr;
-#endif
+#endif // LLM_ALLOW_ASSETS_TAGS
+
+#if LLM_ALLOW_UOBJECTCLASSES_TAGS	
+	const FTagData* UObjectClassesTagData = AllocInfo.GetTag(LLMRef, ELLMTagSet::UObjectClasses);
 #else
+	const FTagData* UObjectClassesTagData = nullptr;
+#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
+
+#else
+
 	FLLMThreadState* State = GetOrCreateState();
 	int64 Size = 0;
 	const FTagData* TagData = nullptr;
 	const FTagData* AssetTagData = nullptr;
 	const FTagData* AssetClassTagData = nullptr;
-#endif
+	const FTagData* UObjectClassesTagData = nullptr;
 
-	State->TrackFree(Ptr, Size, Tracker, AllocType, TagData, AssetTagData, AssetClassTagData, bTrackInMemPro);
+#endif // !UE_ONLY_USE_PLATFORM_TRACKER
+
+	State->TrackFree(Ptr, Size, Tracker, AllocType, TagData, AssetTagData, AssetClassTagData, UObjectClassesTagData, bTrackInMemPro);
 }
 
 void FLLMTracker::OnAllocMoved(const void* Dest, const void* Source, ELLMAllocType AllocType)
@@ -5669,14 +5670,14 @@ void FLLMTracker::GetTagsNamesWithAmountFiltered(TMap<FName, uint64>& OutTagsNam
 		for (const FLLMTagSetAllocationFilter& Filter : Filters)
 		{
 			FLocalTagData* Data = nullptr;
-#if LLM_ALLOW_ASSETS_TAGS
+#if LLM_ALLOW_ASSETS_TAGS || LLM_ALLOW_UOBJECTCLASSES_TAGS
 			int32 CompressedTagIndex = static_cast<int32>(Tuple.Value2.GetCompressedTag(Filter.TagSet));
 #else
 			int32 CompressedTagIndex = static_cast<int32>(Tuple.Value2.GetCompressedTag());
 #endif
 			if(TagDataCached.IsValidIndex(CompressedTagIndex))
 			{
-#if LLM_ALLOW_ASSETS_TAGS
+#if LLM_ALLOW_ASSETS_TAGS || LLM_ALLOW_UOBJECTCLASSES_TAGS
 				Data = &TagDataCached[CompressedTagIndex];
 #else
 				if (Filter.TagSet == ELLMTagSet::None)
@@ -5694,7 +5695,7 @@ void FLLMTracker::GetTagsNamesWithAmountFiltered(TMap<FName, uint64>& OutTagsNam
 			
 		if (bIncludeAllocation)
 		{
-#if LLM_ALLOW_ASSETS_TAGS
+#if LLM_ALLOW_ASSETS_TAGS || LLM_ALLOW_UOBJECTCLASSES_TAGS
 			int32 CompressedTagIndex = Tuple.Value2.GetCompressedTag(TagSet);
 #else
 			int32 CompressedTagIndex = static_cast<int32>(Tuple.Value2.GetCompressedTag());
@@ -5730,7 +5731,7 @@ bool FLLMTracker::FindTagsForPtr(void* InPtr, TArray<const FTagData *, TInlineAl
 	}
 
 	OutTags.SetNumUninitialized(static_cast<int32>(ELLMTagSet::Max));
-#if LLM_ALLOW_ASSETS_TAGS
+#if LLM_ALLOW_ASSETS_TAGS || LLM_ALLOW_UOBJECTCLASSES_TAGS
 	for (int32 TagSetIndex = 0; TagSetIndex < static_cast<int32>(ELLMTagSet::Max); TagSetIndex++)
 	{
 		OutTags[TagSetIndex] = AllocInfoPtr.GetTag(LLMRef, static_cast<ELLMTagSet>(TagSetIndex));
@@ -5835,7 +5836,7 @@ void FLLMThreadState::IncrTag(const FTagData* TagData, int64 Amount)
 }
 
 void FLLMThreadState::TrackAllocation(const void* Ptr, int64 Size, ELLMTracker Tracker, ELLMAllocType AllocType, 
-	const FTagData* TagData, const FTagData* AssetTagData, const FTagData* AssetClassTagData, bool bTrackInMemPro)
+	const FTagData* TagData, const FTagData* AssetTagData, const FTagData* AssetClassTagData, const FTagData* UObjectClassesTagData, bool bTrackInMemPro)
 {
 	FScopeLock Lock(&TagSection);
 
@@ -5854,7 +5855,14 @@ void FLLMThreadState::TrackAllocation(const void* Ptr, int64 Size, ELLMTracker T
 	{
 		IncrTag(AssetClassTagData, Size);
 	}
-#endif
+#endif // LLM_ALLOW_ASSETS_TAGS
+
+#if LLM_ALLOW_UOBJECTCLASSES_TAGS
+	if (UObjectClassesTagData)
+	{
+		IncrTag(UObjectClassesTagData, Size);
+	}
+#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
 
 	ELLMTag EnumTag = TagData ? TagData->GetContainingEnum() : ELLMTag(0);
 	if (Tracker == ELLMTracker::Default)
@@ -5871,7 +5879,7 @@ void FLLMThreadState::TrackAllocation(const void* Ptr, int64 Size, ELLMTracker T
 }
 
 void FLLMThreadState::TrackFree(const void* Ptr, int64 Size, ELLMTracker Tracker, ELLMAllocType AllocType, 
-	const FTagData* TagData, const FTagData* AssetTagData, const FTagData* AssetClassTagData, bool bTrackInMemPro)
+	const FTagData* TagData, const FTagData* AssetTagData, const FTagData* AssetClassTagData, const FTagData* UObjectClassesTagData, bool bTrackInMemPro)
 {
 	FScopeLock Lock(&TagSection);
 
@@ -5889,7 +5897,14 @@ void FLLMThreadState::TrackFree(const void* Ptr, int64 Size, ELLMTracker Tracker
 	{
 		IncrTag(AssetClassTagData, -Size);
 	}
-#endif
+#endif // LLM_ALLOW_ASSETS_TAGS
+
+#if LLM_ALLOW_UOBJECTCLASSES_TAGS
+	if (UObjectClassesTagData)
+	{
+		IncrTag(UObjectClassesTagData, -Size);
+	}
+#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
 
 	ELLMTag EnumTag = TagData ? TagData->GetContainingEnum() : ELLMTag(0);
 	if (Tracker == ELLMTracker::Default)
@@ -6045,7 +6060,7 @@ FLLMCsvWriter::FLLMCsvWriter()
 	: Archive(nullptr)
 	, LastWriteTime(FPlatformTime::Seconds())
 	, WriteCount(0)
-	, bRegisteredCrashDelegate(false)
+	, bRegisteredFlushDelegate(false)
 {
 }
 
@@ -6070,11 +6085,15 @@ void FLLMCsvWriter::OnPreFork()
 	}
 }
 
-void FLLMCsvWriter::FlushOnCrash()
+void FLLMCsvWriter::Flush(bool IsOnCrash)
 {
 	if (Archive)
 	{
-		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("Flushing LLM CSV on crash\n"));
+		if (IsOnCrash)
+		{
+			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("Flushing LLM CSV on crash\n"));
+		}
+
 		Archive->Flush();
 	}
 }
@@ -6222,7 +6241,7 @@ void FLLMCsvWriter::WriteHeader(const FTagData* OverrideTrackedTotalTagData, con
 	if (ColumnTitleTotalSize >= CVarLLMHeaderMaxSize.GetValueOnAnyThread())
 	{
 		UE_LOG(LogHAL, Error,
-			TEXT("LLM column titles have overflowed, LLM CSM data will be corrupted. Increase CVarLLMHeaderMaxSize > %d"),
+			TEXT("LLM column titles have overflowed, LLM CSM data will be corrupted. Increase CVarLLMHeaderMaxSize > %" INT64_FMT),
 			ColumnTitleTotalSize);
 	}
 
@@ -6286,13 +6305,15 @@ void FLLMCsvWriter::AddRow(FLowLevelMemTracker& LLMRef, const FTrackerTagSizeMap
 	{
 		Archive->Flush();
 	}
-	else if (!bRegisteredCrashDelegate)
+	else if (!bRegisteredFlushDelegate)
 	{
-		// If we're not flushing every row, lazily register crash delegates to ensure we flush on a crash
+		// If we're not flushing every row, lazily register flush delegates to ensure we flush on a crash
 		// Note: we intentionally leak this since we can't clean it up safely 
-		FCoreDelegates::OnHandleSystemError.AddRaw(this, &FLLMCsvWriter::FlushOnCrash);
-		FCoreDelegates::GetOutOfMemoryDelegate().AddRaw(this, &FLLMCsvWriter::FlushOnCrash);
-		bRegisteredCrashDelegate = true;
+		FCoreDelegates::OnHandleSystemError.AddRaw(this, &FLLMCsvWriter::Flush, true);
+		FCoreDelegates::GetOutOfMemoryDelegate().AddRaw(this, &FLLMCsvWriter::Flush, true);
+		FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddRaw(this, &FLLMCsvWriter::Flush, false); // When you close the app on some platforms it is suspended rather than terminated
+		FCoreDelegates::GetApplicationWillTerminateDelegate().AddRaw(this, &FLLMCsvWriter::Flush, false);
+		bRegisteredFlushDelegate = true;
 	}
 
 }
@@ -6333,18 +6354,42 @@ void FLLMTraceWriter::Publish(FLowLevelMemTracker& LLMRef, const FTrackerTagSize
 	if (!bTrackerSpecSent)
 	{
 		bTrackerSpecSent = true;
-		static struct {
-			const ANSICHAR* Name;
-			uint32 Len;
-		} TrackerNames[] = {
-			{ "Platform", 8 },
-			{ "Default", 7 },
-		};
-		static_assert(UE_ARRAY_COUNT(TrackerNames) == int(ELLMTracker::Max), "");
-		uint32 NameLen = TrackerNames[(uint8)Tracker].Len;
-		UE_TRACE_LOG(LLM, TrackerSpec, MemTagChannel, NameLen * sizeof(ANSICHAR))
+		FAnsiStringView TrackerNames[] = { "Platform", "Default" };
+		static_assert(UE_ARRAY_COUNT(TrackerNames) == (int)ELLMTracker::Max, "");
+		FAnsiStringView TrackerName = TrackerNames[(uint8)Tracker];
+		UE_TRACE_LOG(LLM, TrackerSpec, MemTagChannel, TrackerName.Len() * sizeof(ANSICHAR))
 			<< TrackerSpec.TrackerId((uint8)Tracker)
-			<< TrackerSpec.Name(TrackerNames[(uint8)Tracker].Name, NameLen);
+			<< TrackerSpec.Name(TrackerName.GetData(), TrackerName.Len());
+	}
+
+	if (!bTagSetSpecSent && Tracker == ELLMTracker::Default)
+	{
+		bTagSetSpecSent = true;
+		FAnsiStringView TagSetNames[] = { 
+			"System", 
+#if LLM_ALLOW_ASSETS_TAGS
+			"Assets", "AssetClasses", 
+#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
+			"UObjectClasses" 
+#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
+		};
+#if LLM_ALLOW_ASSETS_TAGS
+		static_assert((int)ELLMTagSet::Assets == 1, "");
+		static_assert((int)ELLMTagSet::AssetClasses == 2, "");
+#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
+		static_assert((int)ELLMTagSet::UObjectClasses == 1, "");
+#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
+		static_assert(UE_ARRAY_COUNT(TagSetNames) == (int)ELLMTagSet::Max, "");
+		for (uint8 TagSet = 0; TagSet < (uint8)ELLMTagSet::Max; ++TagSet)
+		{
+			if (LLMRef.IsTagSetActive((ELLMTagSet)TagSet))
+			{
+				FAnsiStringView TagSetName = TagSetNames[TagSet];
+				UE_TRACE_LOG(LLM, TagSetSpec, MemTagChannel, TagSetName.Len() * sizeof(ANSICHAR))
+					<< TagSetSpec.TagSetId(TagSet)
+					<< TagSetSpec.Name(TagSetName.GetData(), TagSetName.Len());
+			}
+		}
 	}
 
 	SendTagDeclaration(OverrideTrackedTotalTagData);
@@ -6352,11 +6397,11 @@ void FLLMTraceWriter::Publish(FLowLevelMemTracker& LLMRef, const FTrackerTagSize
 	for (const TPair<const FTagData*, FTrackerTagSizeData>& It : TagSizes)
 	{
 		const FTagData* TagData = It.Key;
-		if (!TagData->IsReportable())
+		if (!TagData->IsStatsReportable() || !LLMRef.IsTagSetActive(TagData->GetTagSet()))
 		{
 			continue;
 		}
-		if (OverrideUntaggedTagData != nullptr && TagData->GetName() == TagName_Untagged)
+		if (OverrideUntaggedTagData != nullptr && TagData->GetTagSet() == ELLMTagSet::None && TagData->GetName() == TagName_Untagged)
 		{
 			continue; // Handled by OverrideUntaggedTagData.
 		}
@@ -6395,11 +6440,11 @@ void FLLMTraceWriter::Publish(FLowLevelMemTracker& LLMRef, const FTrackerTagSize
 	for (const TPair<const FTagData*, FTrackerTagSizeData>& It : TagSizes)
 	{
 		const FTagData* TagData = It.Key;
-		if (!TagData->IsReportable())
+		if (!TagData->IsStatsReportable() || !LLMRef.IsTagSetActive(TagData->GetTagSet()))
 		{
 			continue;
 		}
-		if (OverrideUntaggedTagData && TagData->GetName() == TagName_Untagged)
+		if (OverrideUntaggedTagData && TagData->GetTagSet() == ELLMTagSet::None && TagData->GetName() == TagName_Untagged)
 		{
 			continue; // Handled by OverrideUntaggedTagData.
 		}
@@ -6437,6 +6482,7 @@ void FLLMTraceWriter::SendTagDeclaration(const FTagData* TagData)
 	UE_TRACE_LOG(LLM, TagsSpec, MemTagChannel, NameBuffer.Len() * sizeof(ANSICHAR))
 		<< TagsSpec.TagId(GetTagId(TagData))
 		<< TagsSpec.ParentId(GetTagId(Parent))
+		<< TagsSpec.TagSetId(static_cast<uint8>(TagData->GetTagSet()))
 		<< TagsSpec.Name(*NameBuffer, NameBuffer.Len());
 };
 

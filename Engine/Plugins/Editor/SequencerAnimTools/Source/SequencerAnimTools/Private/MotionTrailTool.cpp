@@ -15,9 +15,12 @@
 #include "InteractiveToolManager.h"
 // for raycast into World
 
+#include "EditorInteractiveGizmoManager.h"
 #include "ScopedTransaction.h"
 #include "EditorModeManager.h"
 #include "UnrealClient.h"
+#include "EditorGizmos/EditorTransformGizmoUtil.h"
+#include "EditorGizmos/TransformGizmo.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MotionTrailTool)
 
@@ -52,6 +55,8 @@ void FMotionTrailCommands::RegisterCommands()
 	UI_COMMAND(TranslateSelectedKeysLeft, "Translate Selected Keys Left", "Translate selected keys one frame to the left", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Control, EKeys::Left));
 	UI_COMMAND(TranslateSelectedKeysRight, "Translate Selected Keys Right", "Translate selected keys one frame to the right", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Control, EKeys::Right));
 	UI_COMMAND(FrameSelection, "Frame Selection", "Frame camera around current key selection", EUserInterfaceActionType::Button, FInputChord(EKeys::F));
+	UI_COMMAND(DeselectAll, "Deslect All", "Deselect All Keys", EUserInterfaceActionType::Button, FInputChord(EKeys::Escape));
+
 }
 
 FString UMotionTrailTool::TrailKeyTransformGizmoInstanceIdentifier = TEXT("TrailKeyTransformGizmoInstanceIdentifier");
@@ -83,17 +88,27 @@ void UMotionTrailTool::Setup()
 	AddInputBehavior(RightClickBehavior);
 
 	TransformProxy = NewObject<UTransformProxy>(this);
-	//TransformGizmo = GetToolManager()->GetPairedGizmoManager()->Create3AxisTransformGizmo(this, UMotionTrailTool::TrailKeyTransformGizmoInstanceIdentifier);
-
-	FString GizmoIdentifier = TEXT("PivotToolGizmoIdentifier");
-	ETransformGizmoSubElements Elements = ETransformGizmoSubElements::StandardTranslateRotate;
-	TransformGizmo = GizmoManager->CreateCustomTransformGizmo(Elements, this, UMotionTrailTool::TrailKeyTransformGizmoInstanceIdentifier);
 
 	TransformProxy->OnTransformChanged.AddUObject(this, &UMotionTrailTool::GizmoTransformChanged);
 	TransformProxy->OnBeginTransformEdit.AddUObject(this, &UMotionTrailTool::GizmoTransformStarted);
 	TransformProxy->OnEndTransformEdit.AddUObject(this, &UMotionTrailTool::GizmoTransformEnded);
-	TransformGizmo->SetActiveTarget(TransformProxy, GetToolManager());
-	TransformGizmo->SetVisibility(false);
+
+	FSequencerAnimToolHelpers::FGizmoData GizmoData;
+	GizmoData.Owner = this;
+	GizmoData.TransformProxy = TransformProxy;
+	GizmoData.ToolManager = GetToolManager();
+	GizmoData.GizmoManager = GizmoManager;
+	GizmoData.InstanceIdentifier = UMotionTrailTool::TrailKeyTransformGizmoInstanceIdentifier;
+	FSequencerAnimToolHelpers::CreateGizmo(GizmoData, TransformGizmo, TRSGizmo);
+
+	if (TRSGizmo)
+	{
+		TRSGizmo->SetVisibility(false);
+	}
+	else if (TransformGizmo)
+	{
+		TransformGizmo->SetVisibility(false);
+	}
 	SetupIntegration();
 }
 
@@ -144,6 +159,11 @@ void UMotionTrailTool::SetupIntegration()
 		FCanExecuteAction::CreateUObject(this, &UMotionTrailTool::SomeKeysAreSelected));
 
 	CommandBindings->MapAction(
+		Commands.DeselectAll,
+		FExecuteAction::CreateUObject(this, &UMotionTrailTool::SelectNone),
+		FCanExecuteAction::CreateUObject(this, &UMotionTrailTool::SomeKeysAreSelected));
+
+	CommandBindings->MapAction(
 		FGenericCommands::Get().Delete,
 		FExecuteAction::CreateUObject(this, &UMotionTrailTool::DeleteSelectedKeys),
 		FCanExecuteAction::CreateUObject(this, &UMotionTrailTool::SomeKeysAreSelected));
@@ -152,6 +172,10 @@ void UMotionTrailTool::SetupIntegration()
 
 void UMotionTrailTool::Shutdown(EToolShutdownType ShutdownType)
 {
+	if (UMotionTrailToolOptions::GetTrailOptions()->bShowTrails == true)
+	{
+		UMotionTrailToolOptions::GetTrailOptions()->bShowTrails = false;
+	}
 	Super::Shutdown(ShutdownType);
 	GizmoManager->DestroyAllGizmosByOwner(this);
 	ShutdownIntegration();
@@ -196,14 +220,19 @@ void UMotionTrailTool::OnUpdateModifierState(int ModifierID, bool bIsOn)
 FInputRayHit UMotionTrailTool::IsHitByClick(const FInputDeviceRay& ClickPos)
 {
 	FInputRayHit ReturnHit = FInputRayHit();
-	FViewport* FocusedViewport = GetToolManager()->GetContextQueriesAPI()->GetFocusedViewport();
-	HHitProxy* HitResult = FocusedViewport->GetHitProxy(ClickPos.ScreenPosition.X, ClickPos.ScreenPosition.Y);
-	for (TUniquePtr<UE::SequencerAnimTools::FTrailHierarchy>& TrailHierarchy : TrailHierarchies)
+	if (GetToolManager() && GetToolManager()->GetContextQueriesAPI())
 	{
-		if (TrailHierarchy->IsHitByClick(HitResult))
+		if (FViewport* FocusedViewport = GetToolManager()->GetContextQueriesAPI()->GetFocusedViewport())
 		{
-			ReturnHit.bHit = true;
-			break;
+			HHitProxy* HitResult = FocusedViewport->GetHitProxy(ClickPos.ScreenPosition.X, ClickPos.ScreenPosition.Y);
+			for (TUniquePtr<UE::SequencerAnimTools::FTrailHierarchy>& TrailHierarchy : TrailHierarchies)
+			{
+				if (TrailHierarchy->IsHitByClick(HitResult))
+				{
+					ReturnHit.bHit = true;
+					break;
+				}
+			}
 		}
 	}
 
@@ -245,7 +274,6 @@ void UMotionTrailTool::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAP
 		TrailHierarchy->GetRenderer()->DrawHUD(RenderAPI->GetSceneView(), Canvas);
 	}
 }
-
 
 void UMotionTrailTool::OnTick(float DeltaTime)
 {
@@ -289,7 +317,8 @@ void UMotionTrailTool::GizmoTransformChanged(UTransformProxy* Proxy, FTransform 
 	for (const TUniquePtr<UE::SequencerAnimTools::FTrailHierarchy>& TrailHierarchy : TrailHierarchies)
 	{
 		FVector WidgetLocation = Transform.GetLocation();
-		bool bIsHandled = TrailHierarchy->ApplyDelta(LocationDiff, Diff.GetRotation().Rotator(), WidgetLocation);
+		const bool bShiftIsDown = FSlateApplication::Get().GetModifierKeys().IsShiftDown();
+		bool bIsHandled = TrailHierarchy->ApplyDelta(LocationDiff, Diff.GetRotation().Rotator(), WidgetLocation, bShiftIsDown);
 		if (bIsHandled)
 		{
 			bManipulatorMadeChange = true;
@@ -321,47 +350,67 @@ void UMotionTrailTool::GizmoTransformEnded(UTransformProxy* Proxy)
 
 void UMotionTrailTool::UpdateGizmoVisibility()
 {
-	if (TransformGizmo)
+	auto IsAnythingSelected = [this]()
 	{
-		bool bAnythingSelected = false;
-
 		for (const TUniquePtr<UE::SequencerAnimTools::FTrailHierarchy>& TrailHierarchy : TrailHierarchies)
 		{
-			bool bIsHandled = TrailHierarchy->IsAnythingSelected();
-			if (bIsHandled)
+			if (TrailHierarchy->IsAnythingSelected())
 			{
-				bAnythingSelected = true;
+				return true;
 			}
 		}
-		TransformGizmo->SetVisibility(bAnythingSelected);
+		return false;
+	};
+	
+	if (TransformGizmo)
+	{
+		TransformGizmo->SetVisibility(IsAnythingSelected());
+	}
+	
+	if (TRSGizmo)
+	{
+		TRSGizmo->SetVisibility(IsAnythingSelected());
 	}
 }
 
 void UMotionTrailTool::UpdateGizmoLocation()
 {
-	if (!TransformGizmo)
-	{
-		return;
-	}
 	UpdateGizmoVisibility();
-	FVector NewGizmoLocation(0., 0., 0.);
-	int NumSelected = 0;
-	for (const TUniquePtr<UE::SequencerAnimTools::FTrailHierarchy>& TrailHierarchy : TrailHierarchies)
+	
+	auto GetNewLocation = [this]()
 	{
-		FVector Location;
-		bool bIsHandled = TrailHierarchy->IsAnythingSelected(Location);
-		if (bIsHandled)
+		FVector NewGizmoLocation(0., 0., 0.);
+		int NumSelected = 0;
+		for (const TUniquePtr<UE::SequencerAnimTools::FTrailHierarchy>& TrailHierarchy : TrailHierarchies)
 		{
-			NewGizmoLocation += Location;
-			++NumSelected;
+			FVector Location;
+			bool bIsHandled = TrailHierarchy->IsAnythingSelected(Location);
+			if (bIsHandled)
+			{
+				NewGizmoLocation += Location;
+				++NumSelected;
+			}
 		}
-	}
-	if (NumSelected > 0)
+		if (NumSelected > 0)
+		{
+			NewGizmoLocation /= (double)NumSelected;
+		}
+		return NewGizmoLocation;
+	};
+	
+	GizmoTransform.SetLocation(GetNewLocation());
+
+	if (TransformGizmo)
 	{
-		NewGizmoLocation /= (double)NumSelected;
+		TransformGizmo->ReinitializeGizmoTransform(GizmoTransform);
 	}
-	GizmoTransform.SetLocation(NewGizmoLocation);
-	TransformGizmo->ReinitializeGizmoTransform(GizmoTransform);
+
+	if (TRSGizmo)
+	{
+		// note: this is a trick to avoid cycling notifications... (cf. UCombinedTransformGizmo::ReinitializeGizmoTransform)
+		TGuardValue<bool> PivotModeGuard(TransformProxy->bSetPivotMode, true);
+		TransformProxy->SetTransform(GizmoTransform);
+	}
 }
 
 
@@ -393,26 +442,23 @@ void UMotionTrailTool::FrameSelection()
 {
 	if (SomeKeysAreSelected())
 	{
-		//if (CurrentViewportClient)
+		FBox Bounds(EForceInit::ForceInit);
+		TArray<FVector> Positions;
+		for (TUniquePtr<UE::SequencerAnimTools::FTrailHierarchy>& TrailHierarchy : TrailHierarchies)
 		{
-			FBox Bounds(EForceInit::ForceInit);
-			TArray<FVector> Positions;
-			for (TUniquePtr<UE::SequencerAnimTools::FTrailHierarchy>& TrailHierarchy : TrailHierarchies)
+			if (TrailHierarchy->IsAnythingSelected(Positions, true))
 			{
-				if (TrailHierarchy->IsAnythingSelected(Positions))
+				for (const FVector Pos : Positions)
 				{
-					for (const FVector Pos : Positions)
-					{
-						Bounds += Pos;
-						Bounds += Pos + FVector::OneVector * 5.f;
-						Bounds += Pos - FVector::OneVector * 5.f;
-					}
+					Bounds += Pos;
+					Bounds += Pos + FVector::OneVector * 5.f;
+					Bounds += Pos - FVector::OneVector * 5.f;
 				}
 			}
-			if (Bounds.IsValid)
-			{
-				//CurrentViewportClient->FocusViewportOnBox(Bounds);
-			}
+		}
+		if (Bounds.IsValid)
+		{
+			GEditor->MoveViewportCamerasToBox(Bounds, true);
 		}
 	}
 }

@@ -61,6 +61,30 @@ namespace UnrealBuildTool
 		/// </summary>
 		[ConfigFile(ConfigHierarchyType.Engine, "/Script/MacTargetPlatform.MacTargetSettings", "bEnableRayTracing")]
 		public bool bEnableRayTracing = false;
+
+		/// <summary>
+		/// Constructor
+		/// </summary>
+		public MacTargetRules()
+		{
+			string? AddressSanitizer = Environment.GetEnvironmentVariable("ENABLE_ADDRESS_SANITIZER");
+			if (AddressSanitizer != null && AddressSanitizer == "YES")
+			{
+				bEnableAddressSanitizer = true;
+			}
+
+			string? ThreadSanitizer = Environment.GetEnvironmentVariable("ENABLE_THREAD_SANITIZER");
+			if (ThreadSanitizer != null && ThreadSanitizer == "YES")
+			{
+				bEnableThreadSanitizer = true;
+			}
+
+			string? UndefSanitizerMode = Environment.GetEnvironmentVariable("ENABLE_UNDEFINED_BEHAVIOR_SANITIZER");
+			if (UndefSanitizerMode != null && UndefSanitizerMode == "YES")
+			{
+				bEnableUndefinedBehaviorSanitizer = true;
+			}
+		}
 	}
 
 	/// <summary>
@@ -262,7 +286,8 @@ namespace UnrealBuildTool
 			UnrealArchitectures Result = new UnrealArchitectures(Architectures);
 			lock (ProjectArchitectureCache)
 			{
-				ProjectArchitectureCache.Add(Key, Result);
+				// Another thread could have beaten us to the add
+				ProjectArchitectureCache.TryAdd(Key, Result);
 			}
 			return Result;
 		}
@@ -280,7 +305,18 @@ namespace UnrealBuildTool
 		{
 			base.GetExternalBuildMetadata(ProjectFile, Metadata);
 
-			Metadata.AppendLine("xcode-select: {0}", AppleToolChainSettings.XcodeDeveloperDir);
+			Metadata.AppendLine("xcode-select: {0}", ApplePlatformSDK.DeveloperDir);
+		}
+
+		public override void SetUpEnvironment(ReadOnlyTargetRules Target, CppCompileEnvironment CompileEnvironment, LinkEnvironment LinkEnvironment)
+		{
+			// shared stuff for all apple platforms
+			
+			CompileEnvironment.Definitions.Add("PLATFORM_APPLE=1");
+
+			bool bUseSwiftUIMain;
+			AppleExports.GetSwiftIntegrationSettings(Target.ProjectFile, Target.Type, Platform, out bUseSwiftUIMain, out _);
+			CompileEnvironment.Definitions.Add("UE_USE_SWIFT_UI_MAIN=" + (bUseSwiftUIMain ? "1" : "0"));
 		}
 	}
 
@@ -302,6 +338,8 @@ namespace UnrealBuildTool
 
 		public override void ValidateTarget(TargetRules Target)
 		{
+			base.ValidateTarget(Target);
+
 			if (!String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLANG_STATIC_ANALYZER_MODE")))
 			{
 				Target.StaticAnalyzer = StaticAnalyzer.Default;
@@ -321,6 +359,10 @@ namespace UnrealBuildTool
 
 				// Clang static analysis requires non unity builds
 				Target.bUseUnityBuild = false;
+				if (Target.bStaticAnalyzerIncludeGenerated)
+				{
+					Target.bAlwaysUseUnityForGeneratedFiles = false;
+				}
 
 				// Disable chaining PCHs for the moment because it is crashing clang
 				Target.bChainPCHs = false;
@@ -339,8 +381,7 @@ namespace UnrealBuildTool
 				Target.DisablePlugins.AddRange(Array.Empty<string>());
 			}
 
-			// Needs OS X 10.11 for Metal. The remote toolchain has not been initialized yet, so just assume it's a recent SDK.
-			if ((BuildHostPlatform.Current.Platform != UnrealTargetPlatform.Mac || MacToolChain.Settings.SDKVersionFloat >= 10.11f) && Target.bCompileAgainstEngine)
+			if (Target.bCompileAgainstEngine)
 			{
 				Target.GlobalDefinitions.Add("HAS_METAL=1");
 				Target.ExtraModuleNames.Add("MetalRHI");
@@ -350,11 +391,14 @@ namespace UnrealBuildTool
 				Target.GlobalDefinitions.Add("HAS_METAL=0");
 			}
 
-			// Force using the ANSI allocator if ASan is enabled
-			string? AddressSanitizer = Environment.GetEnvironmentVariable("ENABLE_ADDRESS_SANITIZER");
-			if (Target.MacPlatform.bEnableAddressSanitizer || (AddressSanitizer != null && AddressSanitizer == "YES"))
+			if (Target.StaticAllocator == StaticAllocatorType.None)
 			{
-				Target.GlobalDefinitions.Add("FORCE_ANSI_ALLOCATOR=1");
+				Target.StaticAllocator = StaticAllocatorType.Binned3;
+			}
+			// Force using the ANSI allocator if ASan is enabled
+			if (Target.MacPlatform.bEnableAddressSanitizer)
+			{
+				Target.StaticAllocator = StaticAllocatorType.Ansi;
 			}
 
 			Target.GlobalDefinitions.Add("GL_SILENCE_DEPRECATION=1");
@@ -366,29 +410,6 @@ namespace UnrealBuildTool
 			Target.bDeployAfterCompile = true;
 
 			Target.bCheckSystemHeadersForModification = BuildHostPlatform.Current.Platform != UnrealTargetPlatform.Mac;
-		}
-
-		static HashSet<FileReference> ValidatedLibs = new();
-		public override void ValidateModule(UEBuildModule Module, ReadOnlyTargetRules Target)
-		{
-			base.ValidateModule(Module, Target);
-
-			if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac && !Target.MacPlatform.bSkipClangValidation)
-			{
-				ApplePlatformSDK SDK = (ApplePlatformSDK?)GetSDK() ?? new ApplePlatformSDK(Logger);
-				// Validate the added public libraries
-				lock (ValidatedLibs)
-				{
-					foreach (FileReference LibLoc in Module.PublicLibraries)
-					{
-						if (ValidatedLibs.Contains(LibLoc))
-						{
-							continue;
-						}
-						ValidatedLibs.Add(LibLoc);
-					}
-				}
-			}
 		}
 
 		/// <summary>
@@ -559,8 +580,9 @@ namespace UnrealBuildTool
 		/// <param name="LinkEnvironment">The link environment for this target</param>
 		public override void SetUpEnvironment(ReadOnlyTargetRules Target, CppCompileEnvironment CompileEnvironment, LinkEnvironment LinkEnvironment)
 		{
+			base.SetUpEnvironment(Target, CompileEnvironment, LinkEnvironment);
+
 			CompileEnvironment.Definitions.Add("PLATFORM_MAC=1");
-			CompileEnvironment.Definitions.Add("PLATFORM_APPLE=1");
 
 			if (Target.MacPlatform.bEnableRayTracing && Target.Type != TargetType.Server)
 			{
@@ -603,19 +625,15 @@ namespace UnrealBuildTool
 		{
 			ClangToolChainOptions Options = ClangToolChainOptions.None;
 
-			string? AddressSanitizer = Environment.GetEnvironmentVariable("ENABLE_ADDRESS_SANITIZER");
-			string? ThreadSanitizer = Environment.GetEnvironmentVariable("ENABLE_THREAD_SANITIZER");
-			string? UndefSanitizerMode = Environment.GetEnvironmentVariable("ENABLE_UNDEFINED_BEHAVIOR_SANITIZER");
-
-			if (Target.MacPlatform.bEnableAddressSanitizer || (AddressSanitizer != null && AddressSanitizer == "YES"))
+			if (Target.MacPlatform.bEnableAddressSanitizer)
 			{
 				Options |= ClangToolChainOptions.EnableAddressSanitizer;
 			}
-			if (Target.MacPlatform.bEnableThreadSanitizer || (ThreadSanitizer != null && ThreadSanitizer == "YES"))
+			if (Target.MacPlatform.bEnableThreadSanitizer)
 			{
 				Options |= ClangToolChainOptions.EnableThreadSanitizer;
 			}
-			if (Target.MacPlatform.bEnableUndefinedBehaviorSanitizer || (UndefSanitizerMode != null && UndefSanitizerMode == "YES"))
+			if (Target.MacPlatform.bEnableUndefinedBehaviorSanitizer)
 			{
 				Options |= ClangToolChainOptions.EnableUndefinedBehaviorSanitizer;
 			}

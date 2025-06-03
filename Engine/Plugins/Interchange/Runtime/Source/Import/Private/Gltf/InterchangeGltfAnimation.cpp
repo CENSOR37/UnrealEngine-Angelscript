@@ -313,13 +313,13 @@ namespace UE::Interchange::Gltf::Private
 				FrameDataBuffer.SetNumUninitialized(Sampler.Output.Count * 4);
 				Sampler.Output.GetQuatArray(reinterpret_cast<FVector4f*>(FrameDataBuffer.GetData()));
 
-				struct HeadingHelper
+				struct FHeadingHelper
 				{
 					FRotator3f Heading;
 					bool bHeadingSet = false;
 				};
-				HeadingHelper Helper;
-				ConvertCurve([&Helper](const float* QuatData)
+				FHeadingHelper HeadingHelper;
+				ConvertCurve([&HeadingHelper](const float* QuatData)
 					{
 						//GLTF uses quaternions while Uneal uses Eulers for level animations
 						// Quaternions can represent multiple Orientations in Eulers.
@@ -330,11 +330,15 @@ namespace UE::Interchange::Gltf::Private
 
 						FQuat4f Quat(QuatData[0], QuatData[1], QuatData[2], QuatData[3]);
 						FRotator3f Rotator = Quat.Rotator();
-						if (Helper.bHeadingSet)
+						if (HeadingHelper.bHeadingSet)
 						{
+							FMath::WindRelativeAnglesDegrees(HeadingHelper.Heading.Roll, Rotator.Roll);
+							FMath::WindRelativeAnglesDegrees(HeadingHelper.Heading.Pitch, Rotator.Pitch);
+							FMath::WindRelativeAnglesDegrees(HeadingHelper.Heading.Yaw, Rotator.Yaw);
+
 							FRotator3f OtherChoice = Rotator.GetEquivalentRotator().GetNormalized();
-							float FirstDiff = Helper.Heading.GetManhattanDistance(Rotator);
-							float SecondDiff = Helper.Heading.GetManhattanDistance(OtherChoice);
+							float FirstDiff = HeadingHelper.Heading.GetManhattanDistance(Rotator);
+							float SecondDiff = HeadingHelper.Heading.GetManhattanDistance(OtherChoice);
 							if (SecondDiff < FirstDiff)
 							{
 								Rotator = OtherChoice;
@@ -342,10 +346,10 @@ namespace UE::Interchange::Gltf::Private
 						}
 						else
 						{
-							Helper.bHeadingSet = true;
+							HeadingHelper.bHeadingSet = true;
 						}
 
-						Helper.Heading = Rotator;
+						HeadingHelper.Heading = Rotator;
 
 						return Rotator.Euler();
 					}, 3, 4, true);
@@ -534,6 +538,19 @@ namespace UE::Interchange::Gltf::Private
 			FVector3d(ScaleData));
 	}
 
+	void GetNonJointTransforms(const GLTF::FAsset& GltfAsset, int32 CurrentNodeIndex, FTransform& Transform)
+	{
+		if (GltfAsset.Nodes.IsValidIndex(CurrentNodeIndex))
+		{
+			if (GltfAsset.Nodes[CurrentNodeIndex].Type != GLTF::FNode::EType::Joint)
+			{
+				Transform = GltfAsset.Nodes[CurrentNodeIndex].Transform * Transform;
+
+				GetNonJointTransforms(GltfAsset, GltfAsset.Nodes[CurrentNodeIndex].ParentIndex, Transform);
+			}
+		}
+	}
+
 	bool GetBakedAnimationTransformPayloadData(const FString& PayLoadKey, const GLTF::FAsset& GltfAsset, FAnimationPayloadData& PayloadData)
 	{
 		const double BakeInterval = 1.0 / PayloadData.BakeFrequency;
@@ -559,6 +576,9 @@ namespace UE::Interchange::Gltf::Private
 		//channels are targetting the same node:
 		bool BaseTransformsAcquired = false;
 
+		bool bNonJointTransformNeedsApplication = false;
+		FTransform NonJointTransformToApply;
+
 		for (const int32& ChannelIndex : ChannelIndices)
 		{
 			const GLTF::FAnimation::FChannel& Channel = GltfAnimation.Channels[ChannelIndex];
@@ -576,6 +596,13 @@ namespace UE::Interchange::Gltf::Private
 				TranslationData.Init(JointBaseTranslation, BakeKeyCount);
 				RotationData.Init(JointBaseRotation, BakeKeyCount);
 				ScaleData.Init(JointBaseScale, BakeKeyCount);
+
+				if (Channel.Target.Node.Type == GLTF::FNode::EType::Joint &&
+					Channel.Target.Node.ParentIndex != Channel.Target.Node.ParentJointIndex)
+				{
+					GetNonJointTransforms(GltfAsset, Channel.Target.Node.ParentIndex, NonJointTransformToApply);
+					bNonJointTransformNeedsApplication = true;
+				}
 			}
 
 			TArray<float> Seconds;
@@ -652,12 +679,26 @@ namespace UE::Interchange::Gltf::Private
 			}
 		}
 
-		for (size_t Index = 0; Index < BakeKeyCount; Index++)
+		if (bNonJointTransformNeedsApplication)
 		{
-			PayloadData.Transforms.Add(FTransform(
-				FQuat4d(RotationData[Index]),
-				FVector3d(TranslationData[Index]),
-				FVector3d(ScaleData[Index])));
+			FVector3d NonJointTranslation = NonJointTransformToApply.GetTranslation();
+			FQuat4d NonJointRotation = NonJointTransformToApply.GetRotation();
+			FVector3d NonJointScale = NonJointTransformToApply.GetScale3D();
+
+			for (size_t Index = 0; Index < BakeKeyCount; Index++)
+			{
+				PayloadData.Transforms.Add(FTransform(NonJointRotation * FQuat4d(RotationData[Index]), NonJointTranslation + FVector3d(TranslationData[Index]), NonJointScale * FVector3d(ScaleData[Index])));
+			}
+		}
+		else
+		{
+			for (size_t Index = 0; Index < BakeKeyCount; Index++)
+			{
+				PayloadData.Transforms.Add(FTransform(
+					FQuat4d(RotationData[Index]),
+					FVector3d(TranslationData[Index]),
+					FVector3d(ScaleData[Index])));
+			}
 		}
 
 		return true;
@@ -671,6 +712,7 @@ namespace UE::Interchange::Gltf::Private
 			int32 AnimationIndex;
 			const GLTF::FAnimation& GLTFAnimation;
 			const TArray<GLTF::FNode>& GLTFNodes;
+			const TArray<GLTF::FSkinInfo>& GLTFSkins;
 			const TMap<const GLTF::FNode*, FString>& GLTFNodeToInterchangeUidMap; //UInterchangeGLTFTranslator::NodeUidMap
 
 			TMap<FString, UInterchangeSkeletalAnimationTrackNode*> RootJointIndexToTrackNodeMap;
@@ -678,11 +720,13 @@ namespace UE::Interchange::Gltf::Private
 			FAnimationHandler(UInterchangeBaseNodeContainer& InNodeContainer, 
 				int32 InAnimationIndex, const GLTF::FAnimation& InGLTFAnimation, 
 				const TArray<GLTF::FNode>& InGLTFNodes,
+				const TArray<GLTF::FSkinInfo>& InGLTFSkins,
 				const TMap<const GLTF::FNode*, FString>& InGLTFNodeToInterchangeUidMap)
 				: NodeContainer(InNodeContainer)
 				, AnimationIndex(InAnimationIndex)
 				, GLTFAnimation(InGLTFAnimation)
 				, GLTFNodes(InGLTFNodes)
+				, GLTFSkins(InGLTFSkins)
 				, GLTFNodeToInterchangeUidMap(InGLTFNodeToInterchangeUidMap)
 			{}
 
@@ -726,10 +770,8 @@ namespace UE::Interchange::Gltf::Private
 				{
 					TrackNode = NewObject< UInterchangeSkeletalAnimationTrackNode >(&NodeContainer);
 					FString TrackNodeUid = "\\SkeletalAnimation\\" + SkeletonNodeUid + "_" + LexToString(AnimationIndex);
-					TrackNode->InitializeNode(TrackNodeUid, GLTFAnimation.Name, EInterchangeNodeContainerType::TranslatedAsset);
+					NodeContainer.SetupNode(TrackNode, TrackNodeUid, GLTFAnimation.Name, EInterchangeNodeContainerType::TranslatedAsset);
 					TrackNode->SetCustomSkeletonNodeUid(SkeletonNodeUid);
-
-					NodeContainer.AddNode(TrackNode);
 
 					for (const TPair<FString, FString>& Extra : GLTFAnimation.Extras)
 					{
@@ -951,7 +993,7 @@ namespace UE::Interchange::Gltf::Private
 				UInterchangeAnimationTrackSetNode* TrackSetNode = NewObject< UInterchangeAnimationTrackSetNode >(&NodeContainer);
 
 				const FString AnimTrackSetNodeUid = TEXT("\\Animation\\") + GLTFAnimation.UniqueId;
-				TrackSetNode->InitializeNode(AnimTrackSetNodeUid, GLTFAnimation.Name, EInterchangeNodeContainerType::TranslatedAsset);
+				NodeContainer.SetupNode(TrackSetNode, AnimTrackSetNodeUid, GLTFAnimation.Name, EInterchangeNodeContainerType::TranslatedAsset);
 
 				for (const TTuple<int32, TSet<int32>>& NodeChannelsEntry : RigidAnimation)
 				{
@@ -972,7 +1014,7 @@ namespace UE::Interchange::Gltf::Private
 					const FString TransformAnimTrackNodeName = FString::Printf(TEXT("%s_%s"), *GltfNode.Name, *GLTFAnimation.Name);
 					const FString TransformAnimTrackNodeUid = TEXT("\\AnimationTrack\\") + TransformAnimTrackNodeName;
 
-					TransformAnimTrackNode->InitializeNode(TransformAnimTrackNodeUid, TransformAnimTrackNodeName, EInterchangeNodeContainerType::TranslatedAsset);
+					NodeContainer.SetupNode(TransformAnimTrackNode, TransformAnimTrackNodeUid, TransformAnimTrackNodeName, EInterchangeNodeContainerType::TranslatedAsset);
 
 					TransformAnimTrackNode->SetCustomActorDependencyUid(*NodeUid);
 
@@ -1013,19 +1055,15 @@ namespace UE::Interchange::Gltf::Private
 					TransformAnimTrackNode->SetCustomAnimationPayloadKey(PayloadKey, EInterchangeAnimationPayLoadType::CURVE);
 					TransformAnimTrackNode->SetCustomUsedChannels(UsedChannels);
 
-					NodeContainer.AddNode(TransformAnimTrackNode);
-
 					TrackSetNode->AddCustomAnimationTrackUid(TransformAnimTrackNodeUid);
 				}
-
-				NodeContainer.AddNode(TrackSetNode);
 			}
 
 			void Process()
 			{
 				TMap<int32, TSet<int32>> RigidAnimation;							// (AnimatedNodeIndex, [Channels])
 				TMap<int32, TMap<int32, TSet<int32>>> RiggedAnimations;				// (SkeletonRootIndex, (AnimatedNodeIndex, [Channels])
-				TMap<int32, TMap<int32, TSet<int32>>> MorphTargetAnimations;		// (AnimatedNodeIndex, (AnimatedNodeIndex, [Channels]) //Channel is a Target.Path==Weight channel.
+				TMap<int32, TMap<int32, TSet<int32>>> MorphTargetAnimations;		// (UEAnimatedNodeIndex, (AnimatedNodeIndex, [Channels]) //Channel is a Target.Path==Weight channel.
 																					// glTF allows MorphTargets on StaticMeshes as well.
 																					// However UE only does MorphTargets on Skeletals, for this reason we presume Skeletals and Skeletal Animations for Morph Target Animations.
 
@@ -1043,7 +1081,23 @@ namespace UE::Interchange::Gltf::Private
 
 					if (bMorphTargetAnimation)
 					{
-						TMap<int32, TSet<int32>>& AnimatedNodeIndicesToChannelIndices = MorphTargetAnimations.FindOrAdd(AnimatedNodeIndex);
+						int32 UEAnimatedNodeIndex = AnimatedNodeIndex;
+						if (AnimatedNode.Type == GLTF::FNode::EType::MeshSkinned)
+						{
+							const GLTF::FSkinInfo& Skin = GLTFSkins[AnimatedNode.Skindex];
+							if (GLTFSkins.IsValidIndex(AnimatedNode.Skindex)
+								&& GLTFSkins[AnimatedNode.Skindex].Joints.Num()
+								&& GLTFNodes.IsValidIndex(GLTFSkins[AnimatedNode.Skindex].Joints[0]))
+							{
+								UEAnimatedNodeIndex = GLTFNodes[Skin.Joints[0]].RootJointIndex;
+							}
+						}
+						else if (AnimatedNode.Type == GLTF::FNode::EType::Joint)
+						{
+							UEAnimatedNodeIndex = AnimatedNode.RootJointIndex;
+						}
+
+						TMap<int32, TSet<int32>>& AnimatedNodeIndicesToChannelIndices = MorphTargetAnimations.FindOrAdd(UEAnimatedNodeIndex);
 						TSet<int32>& ChannelIndices = AnimatedNodeIndicesToChannelIndices.FindOrAdd(AnimatedNodeIndex);
 						ChannelIndices.Add(ChannelIndex);
 					}
@@ -1077,13 +1131,14 @@ namespace UE::Interchange::Gltf::Private
 	void HandleGLTFAnimations(UInterchangeBaseNodeContainer& NodeContainer,
 		TArray<GLTF::FAnimation> Animations,
 		const TArray<GLTF::FNode>& GLTFNodes,
+		const TArray<GLTF::FSkinInfo>& GLTFSkins,
 		const TMap<const GLTF::FNode*, FString>& GLTFNodeToInterchangeUidMap)
 	{
 		using namespace AnimationHelpers;
 
 		for (int32 AnimationIndex = 0; AnimationIndex < Animations.Num(); AnimationIndex++)
 		{
-			FAnimationHandler AnimationHadler(NodeContainer, AnimationIndex, Animations[AnimationIndex], GLTFNodes, GLTFNodeToInterchangeUidMap);
+			FAnimationHandler AnimationHadler(NodeContainer, AnimationIndex, Animations[AnimationIndex], GLTFNodes, GLTFSkins, GLTFNodeToInterchangeUidMap);
 			AnimationHadler.Process();
 		}
 	}

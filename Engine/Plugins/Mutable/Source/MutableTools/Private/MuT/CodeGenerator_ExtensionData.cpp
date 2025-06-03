@@ -17,7 +17,6 @@
 #include "MuT/CodeGenerator.h"
 #include "MuT/CompilerPrivate.h"
 #include "MuT/ErrorLog.h"
-#include "MuT/ErrorLogPrivate.h"
 #include "MuT/NodeScalar.h"
 #include "MuT/NodeExtensionData.h"
 #include "MuT/NodeExtensionDataConstant.h"
@@ -68,14 +67,14 @@ class Node;
 		Ptr<ASTOpConstantExtensionData> Op = new ASTOpConstantExtensionData();
 		OutResult.Op = Op;
 
-		ExtensionDataPtrConst Data = Constant->Value;
+		TSharedPtr<const FExtensionData> Data = Constant->Value;
 		if (!Data)
 		{
 			// Data can't be null, so make an empty one
-			Data = new ExtensionData();
+			Data = MakeShared<FExtensionData>();
 			
 			// Log an error message
-			ErrorLog->GetPrivate()->Add("Constant extension data not set", ELMT_WARNING, Constant->GetMessageContext());
+			ErrorLog->Add("Constant extension data not set", ELMT_WARNING, Constant->GetMessageContext());
 		}
 
 		Op->Value = Data;
@@ -94,17 +93,19 @@ class Node;
 		}
 
 		Ptr<ASTOpSwitch> Op = new ASTOpSwitch;
-		Op->type = OP_TYPE::ED_SWITCH;
+		Op->Type = EOpType::ED_SWITCH;
 
-		// Variable name
+		// Variable
 		if (Switch->Parameter)
 		{
-			Op->variable = Generate_Generic(Switch->Parameter.get(), Options);
+			FScalarGenerationResult ParamResult; 
+			GenerateScalar(ParamResult, Options, Switch->Parameter.get());
+			Op->Variable = ParamResult.op;
 		}
 		else
 		{
 			// This argument is required
-			Op->variable = GenerateMissingScalarCode(TEXT("Switch variable"), 0.0f, Switch->GetMessageContext());
+			Op->Variable = GenerateMissingScalarCode(TEXT("Switch variable"), 0.0f, Switch->GetMessageContext());
 		}
 
 		// Options
@@ -125,7 +126,7 @@ class Node;
 				// This argument is required
 				Branch = GenerateMissingExtensionDataCode(TEXT("Switch option"), Switch->GetMessageContext());
 			}
-			Op->cases.Emplace(static_cast<int16_t>(OptionIndex), Op, Branch);
+			Op->Cases.Emplace(static_cast<int16_t>(OptionIndex), Op, Branch);
 		}
 
 		OutResult.Op = Op;
@@ -157,7 +158,7 @@ class Node;
 			if (TagIndex == INDEX_NONE)
 			{
 				const FString Msg = FString::Printf(TEXT("Unknown tag found in Extension Data variation [%s]"), *Tag);
-				ErrorLog->GetPrivate()->Add(Msg, ELMT_WARNING, Variation->GetMessageContext());
+				ErrorLog->Add(Msg, ELMT_WARNING, Variation->GetMessageContext());
 				continue;
 			}
 
@@ -176,7 +177,7 @@ class Node;
 			}
 
 			Ptr<ASTOpConditional> Conditional = new ASTOpConditional;
-			Conditional->type = OP_TYPE::ED_CONDITIONAL;
+			Conditional->type = EOpType::ED_CONDITIONAL;
 			Conditional->no = CurrentOp;
 			Conditional->yes = VariationOp;
 			Conditional->condition = FirstPass.Tags[TagIndex].GenericCondition;
@@ -191,7 +192,7 @@ class Node;
 	{
 		// Log a warning
 		const FString Msg = FString::Printf(TEXT("Required connection not found: %s"), StrWhere);
-		ErrorLog->GetPrivate()->Add(Msg, ELMT_ERROR, ErrorContext);
+		ErrorLog->Add(Msg, ELMT_ERROR, ErrorContext);
 
 		// Create a constant extension data
 		Ptr<const NodeExtensionDataConstant> Node = new NodeExtensionDataConstant;

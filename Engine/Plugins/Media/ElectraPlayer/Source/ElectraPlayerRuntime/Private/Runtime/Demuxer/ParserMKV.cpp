@@ -3,11 +3,11 @@
 #include "ParserMKV.h"
 
 #include "Misc/Build.h"
-
 #include "BufferedDataReader.h"
 
 #include "StreamTypes.h"
 #include "Utilities/ISO639-Map.h"
+#include "Utilities/BCP47-Helpers.h"
 #include "InfoLog.h"
 #include "Player/PlayerSessionServices.h"
 #include "Player/PlayerStreamFilter.h"
@@ -16,6 +16,8 @@
 #include "IElectraCodecFactory.h"
 
 // Needed to extract information from headers of AVC, HEVC and AAC files.
+#include "Utils/MPEG/ElectraUtilsMPEGVideo_H264.h"
+#include "Utils/MPEG/ElectraUtilsMPEGVideo_H265.h"
 #include "Utils/MPEG/ElectraUtilsMPEGVideo.h"
 #include "Utils/MPEG/ElectraUtilsMPEGAudio.h"
 
@@ -1118,6 +1120,8 @@ namespace Electra
 			{ return FrameRate; }
 			TMKVElementPtr<FMKVColour> GetColours() const
 			{ return Colours.Num() ? Colours[0] : nullptr; }
+			int32 GetAlphaMode() const
+			{ return (int32)AlphaMode; }
 		private:
 			TArray<TMKVElementPtr<FMKVColour>> Colours;
 			TArray<uint8> UncompressedFourCC;
@@ -1352,7 +1356,12 @@ namespace Electra
 		public:
 			FMKVTrackEntry(uint32 InID, int64 InByteOffset, int64 InByteSize) : FMKVEBMLElement(InID, InByteOffset, InByteSize) { }
 			virtual ~FMKVTrackEntry() = default;
-			virtual EParseResult ParseElement(IMKVFetcher* InReader) { return ParseElementList(Elements, InReader); }
+			EParseResult ParseElement(IMKVFetcher* InReader)  override
+			{
+				EParseResult Result = ParseElementList(Elements, InReader);
+				BCP47::ParseRFC5646Tag(LanguageTag, GetLanguage());
+				return Result;
+			}
 
 			uint64 GetTrackNumber() const
 			{ return TrackNumber; }
@@ -1384,6 +1393,8 @@ namespace Electra
 			{ return Name; }
 			const FString& GetLanguage() const
 			{ return LanguageBCP47.Len() ? LanguageBCP47 : Language; }
+			const BCP47::FLanguageTag& GetLanguageTag() const
+			{ return LanguageTag; }
 			const FString& GetCodecID() const
 			{ return CodecID; }
 			const TArray<uint8>& GetCodecPrivate() const
@@ -1405,6 +1416,7 @@ namespace Electra
 			FString Name;
 			FString Language {TEXT("eng")};
 			FString LanguageBCP47;
+			BCP47::FLanguageTag LanguageTag;
 			FString CodecID;
 			FString CodecName;
 			double TrackTimestampScale = 1.0;
@@ -2118,6 +2130,8 @@ namespace Electra
 			{ return QuickInfo.CodecInfo; }
 			const FString GetLanguage() const override
 			{ return Track->GetLanguage(); }
+			const BCP47::FLanguageTag GetLanguageTag() const override
+			{ return Track->GetLanguageTag(); }
 			IParserMKV::ICueIterator* CreateCueIterator() const override;
 			const FQuickInfo GetQuickInfo() const
 			{ return QuickInfo;}
@@ -2724,13 +2738,82 @@ namespace Electra
 		}
 		FString Codec4CC(*Codec4CCPtr);
 
+		struct FCodecVideoColorInfo
+		{
+			TOptional<int32> ColourPrimaries;
+			TOptional<int32> TransferCharacteristics;
+			TOptional<int32> MatrixCoefficients;
+			TOptional<int32> VideoFullRangeFlag;
+			TOptional<int32> VideoFormat;
+			TOptional<int32> BitDepthLuma;
+			TOptional<int32> ChromaSubsampling;
+		};
+
+		auto ParseColorInformation = [](FStreamCodecInformation& InOutCodecInformation, FCodecVideoColorInfo& InOutCodecVideoColorInfo, const TMKVElementPtr<FMKVColour>& InColours) -> void
+		{
+			if (InColours.IsValid())
+			{
+				InOutCodecVideoColorInfo.ColourPrimaries = InColours->GetPrimaries();
+				InOutCodecVideoColorInfo.TransferCharacteristics = InColours->GetTransferCharacteristics();
+				InOutCodecVideoColorInfo.MatrixCoefficients = InColours->GetMatrixCoefficients();
+				if ((!InOutCodecVideoColorInfo.BitDepthLuma.IsSet() || InOutCodecVideoColorInfo.BitDepthLuma.GetValue() == 0) && InColours->GetBitsPerChannel())
+				{
+					InOutCodecVideoColorInfo.BitDepthLuma = InColours->GetBitsPerChannel();
+				}
+				ElectraDecodersUtil::MPEG::FCommonColorimetry colr;
+				colr.video_format = 5;	// unspecified
+				colr.colour_primaries = InColours->GetPrimaries();
+				colr.transfer_characteristics = InColours->GetTransferCharacteristics();
+				colr.matrix_coeffs = InColours->GetMatrixCoefficients();
+				if (InColours->GetRange() == 2)
+				{
+					InOutCodecVideoColorInfo.VideoFullRangeFlag = 1;
+					colr.video_full_range_flag = 1;
+				}
+				InOutCodecInformation.GetExtras().Set(TEXT("colr_box"), FVariantValue(ElectraDecodersUtil::MPEG::BuildCOLRBox(colr)));
+
+				// Color light level values present?
+				if (InColours->GetMaxCLL() && InColours->GetMaxFALL())
+				{
+					ElectraDecodersUtil::MPEG::FSEIcontent_light_level_info clli;
+					clli.max_content_light_level = InColours->GetMaxCLL();
+					clli.max_pic_average_light_level = InColours->GetMaxFALL();
+					InOutCodecInformation.GetExtras().Set(TEXT("clli_box"), FVariantValue(ElectraDecodersUtil::MPEG::BuildCLLIBox(clli)));
+				}
+
+				// Mastering display color volume present?
+				TMKVElementPtr<FMKVMasteringMetadata> MasteringMetadata = InColours->GetMasteringMetadata();
+				if (MasteringMetadata.IsValid())
+				{
+					const double ST2086_Chroma_Scale = 50000.0f;
+					const double ST2086_Luma_Scale = 10000.0f;
+					ElectraDecodersUtil::MPEG::FSEImastering_display_colour_volume mdcv;
+					mdcv.display_primaries_x[0] = (uint16)(FMath::RoundToInt32(MasteringMetadata->GetPrimaryRChromaticityX() * ST2086_Chroma_Scale));
+					mdcv.display_primaries_y[0] = (uint16)(FMath::RoundToInt32(MasteringMetadata->GetPrimaryRChromaticityY() * ST2086_Chroma_Scale));
+					mdcv.display_primaries_x[1] = (uint16)(FMath::RoundToInt32(MasteringMetadata->GetPrimaryGChromaticityX() * ST2086_Chroma_Scale));
+					mdcv.display_primaries_y[1] = (uint16)(FMath::RoundToInt32(MasteringMetadata->GetPrimaryGChromaticityY() * ST2086_Chroma_Scale));
+					mdcv.display_primaries_x[2] = (uint16)(FMath::RoundToInt32(MasteringMetadata->GetPrimaryBChromaticityX() * ST2086_Chroma_Scale));
+					mdcv.display_primaries_y[2] = (uint16)(FMath::RoundToInt32(MasteringMetadata->GetPrimaryBChromaticityY() * ST2086_Chroma_Scale));
+					mdcv.white_point_x = (uint16)(FMath::RoundToInt32(MasteringMetadata->GetWhitePointChromaticityX() * ST2086_Chroma_Scale));
+					mdcv.white_point_y = (uint16)(FMath::RoundToInt32(MasteringMetadata->GetWhitePointChromaticityY() * ST2086_Chroma_Scale));
+					mdcv.max_display_mastering_luminance = (uint32)(FMath::RoundToInt32(MasteringMetadata->GetLuminanceMax() * ST2086_Luma_Scale));
+					mdcv.min_display_mastering_luminance = (uint32)(FMath::RoundToInt32(MasteringMetadata->GetLuminanceMin() * ST2086_Luma_Scale));
+					InOutCodecInformation.GetExtras().Set(TEXT("mdcv_box"), FVariantValue(ElectraDecodersUtil::MPEG::BuildMDCVBox(mdcv)));
+				}
+			}
+		};
+
+
+
+
+
+
 		// AVC / H.264 ?
 		if (InFromTrack->GetTrackType() == EMKVTrackType::Video && Codec4CC.Equals(TEXT("avc")))
 		{
 			// The codec private data is an AVCDecoderConfigurationRecord as per ISO/IEC-14496-15
-			ElectraDecodersUtil::MPEG::FAVCDecoderConfigurationRecord CodecSpecificDataAVC;
-			CodecSpecificDataAVC.SetRawData(InFromTrack->GetCodecPrivate().GetData(), InFromTrack->GetCodecPrivate().Num());
-			if (!CodecSpecificDataAVC.Parse())
+			ElectraDecodersUtil::MPEG::H264::FAVCDecoderConfigurationRecord CodecSpecificDataAVC;
+			if (!CodecSpecificDataAVC.Parse(InFromTrack->GetCodecPrivate()))
 			{
 				return false;
 			}
@@ -2743,10 +2826,14 @@ namespace Electra
 			OutCodecInformation.SetCodec(FStreamCodecInformation::ECodec::H264);
 			OutCodecInformation.SetCodecSpecificData(CodecSpecificDataAVC.GetCodecSpecificData());
 			OutCodecInformation.SetDecoderConfigRecord(InFromTrack->GetCodecPrivate());
-			OutCodecInformation.SetStreamLanguageCode(InFromTrack->GetLanguage());
-			if (CodecSpecificDataAVC.GetNumberOfSPS())
+			OutCodecInformation.SetStreamLanguageTag(InFromTrack->GetLanguageTag());
+			if (CodecSpecificDataAVC.GetSequenceParameterSets().Num())
 			{
-				const ElectraDecodersUtil::MPEG::FISO14496_10_seq_parameter_set_data& sps = CodecSpecificDataAVC.GetParsedSPS(0);
+				ElectraDecodersUtil::MPEG::H264::FSequenceParameterSet sps;
+				if (!ElectraDecodersUtil::MPEG::H264::ParseSequenceParameterSet(sps, CodecSpecificDataAVC.GetSequenceParameterSets()[0]))
+				{
+					return false;
+				}
 				int32 CropL, CropR, CropT, CropB;
 				sps.GetCrop(CropL, CropR, CropT, CropB);
 				OutCodecInformation.SetResolution(FStreamCodecInformation::FResolution(sps.GetWidth() - CropL - CropR, sps.GetHeight() - CropT - CropB));
@@ -2754,25 +2841,27 @@ namespace Electra
 				FStreamCodecInformation::FAspectRatio ar;
 				sps.GetAspect(ar.Width, ar.Height);
 				OutCodecInformation.SetAspectRatio(ar);
-				OutCodecInformation.SetFrameRate(sps.GetTiming().Denom ? FTimeFraction(sps.GetTiming().Num, sps.GetTiming().Denom) : FTimeFraction());
+				if (sps.GetTiming().Denom)
+				{
+					OutCodecInformation.SetFrameRate(FTimeFraction(sps.GetTiming().Num, sps.GetTiming().Denom));
+				}
+				else if (InFromTrack->GetDefaultDurationNanos())
+				{
+					OutCodecInformation.SetFrameRate(FTimeFraction(1000000000, InFromTrack->GetDefaultDurationNanos()));
+				}
 				OutCodecInformation.SetProfile(sps.profile_idc);
 				OutCodecInformation.SetProfileLevel(sps.level_idc);
 				uint8 Constraints = (sps.constraint_set0_flag << 7) | (sps.constraint_set1_flag << 6) | (sps.constraint_set2_flag << 5) | (sps.constraint_set3_flag << 4) | (sps.constraint_set4_flag << 3) | (sps.constraint_set5_flag << 2);
 				OutCodecInformation.SetProfileConstraints(Constraints);
 				OutCodecInformation.SetCodecSpecifierRFC6381(FString::Printf(TEXT("avc1.%02x%02x%02x"), sps.profile_idc, Constraints, sps.level_idc));
-				// If there is no default duration set we try to calculate it from the VUI timing of the SPS if present.
-				if (InFromTrack->GetDefaultDurationNanos() == 0)
+				// If there is no default duration set we try to calculate it from the frame rate
+				if (InFromTrack->GetDefaultDurationNanos() == 0 && OutCodecInformation.GetFrameRate().IsValid())
 				{
-					ElectraDecodersUtil::MPEG::FFractionalValue fv = sps.GetTiming();
-					FTimeFraction fr(fv.Denom, fv.Num);
-					if (fr.IsValid())
+					FTimeFraction ooFPS(OutCodecInformation.GetFrameRate().GetDenominator(), OutCodecInformation.GetFrameRate().GetNumerator());
+					int64 nanos = ooFPS.GetAsTimebase(1000000000);
+					if (nanos >= 0)
 					{
-						int64 nanos = fr.GetAsTimebase(1000000000);
-						check(nanos >= 0);
-						if (nanos >= 0)
-						{
-							InFromTrack->SetDefaultDurationNanos((uint64)nanos);
-						}
+						InFromTrack->SetDefaultDurationNanos((uint64)nanos);
 					}
 				}
 			}
@@ -2807,9 +2896,8 @@ namespace Electra
 		else if (InFromTrack->GetTrackType() == EMKVTrackType::Video && Codec4CC.Equals(TEXT("hevc")))
 		{
 			// The codec private data is an HEVCDecoderConfigurationRecord as per ISO/IEC-14496-15
-			ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord CodecSpecificDataHEVC;
-			CodecSpecificDataHEVC.SetRawData(InFromTrack->GetCodecPrivate().GetData(), InFromTrack->GetCodecPrivate().Num());
-			if (!CodecSpecificDataHEVC.Parse())
+			ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord CodecSpecificDataHEVC;
+			if (!CodecSpecificDataHEVC.Parse(InFromTrack->GetCodecPrivate()))
 			{
 				return false;
 			}
@@ -2822,12 +2910,12 @@ namespace Electra
 			OutCodecInformation.SetCodec(FStreamCodecInformation::ECodec::H265);
 			OutCodecInformation.SetCodecSpecificData(CodecSpecificDataHEVC.GetCodecSpecificData());
 			OutCodecInformation.SetDecoderConfigRecord(InFromTrack->GetCodecPrivate());
-			OutCodecInformation.SetStreamLanguageCode(InFromTrack->GetLanguage());
-			if (CodecSpecificDataHEVC.GetNumberOfSPS() == 0)
+			OutCodecInformation.SetStreamLanguageTag(InFromTrack->GetLanguageTag());
+			if (CodecSpecificDataHEVC.GetParsedSequenceParameterSets().IsEmpty())
 			{
 				return false;
 			}
-			const ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data& sps = CodecSpecificDataHEVC.GetParsedSPS(0);
+			const ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet& sps = CodecSpecificDataHEVC.GetParsedSequenceParameterSets()[0];
 			int32 CropL, CropR, CropT, CropB;
 			sps.GetCrop(CropL, CropR, CropT, CropB);
 			OutCodecInformation.SetResolution(FStreamCodecInformation::FResolution(sps.GetWidth() - CropL - CropR, sps.GetHeight() - CropT - CropB));
@@ -2836,17 +2924,17 @@ namespace Electra
 			sps.GetAspect(ar.Width, ar.Height);
 			OutCodecInformation.SetAspectRatio(ar);
 			OutCodecInformation.SetFrameRate(sps.GetTiming().Denom ? FTimeFraction(sps.GetTiming().Num, sps.GetTiming().Denom) : FTimeFraction());
-			OutCodecInformation.SetProfileSpace(sps.general_profile_space);
-			OutCodecInformation.SetProfileTier(sps.general_tier_flag);
-			OutCodecInformation.SetProfile(sps.general_profile_idc);
-			OutCodecInformation.SetProfileLevel(sps.general_level_idc);
+			OutCodecInformation.SetProfileSpace(sps.profile_tier_level.general_profile_space);
+			OutCodecInformation.SetProfileTier(sps.profile_tier_level.general_tier_flag);
+			OutCodecInformation.SetProfile(sps.profile_tier_level.general_profile_idc);
+			OutCodecInformation.SetProfileLevel(sps.profile_tier_level.general_level_idc);
 			OutCodecInformation.SetProfileConstraints(sps.GetConstraintFlags());
-			OutCodecInformation.SetProfileCompatibilityFlags(sps.general_profile_compatibility_flag);
+			OutCodecInformation.SetProfileCompatibilityFlags(sps.profile_tier_level.general_profile_compatibility_flags);
 			OutCodecInformation.SetCodecSpecifierRFC6381(sps.GetRFC6381(TEXT("hvc1")));
 			// If there is no default duration set we try to calculate it from the VUI timing of the SPS if present.
 			if (InFromTrack->GetDefaultDurationNanos() == 0)
 			{
-				ElectraDecodersUtil::MPEG::FFractionalValue fv = sps.GetTiming();
+				ElectraDecodersUtil::FFractionalValue fv = sps.GetTiming();
 				FTimeFraction fr(fv.Denom, fv.Num);
 				if (fr.IsValid())
 				{
@@ -2879,69 +2967,36 @@ namespace Electra
 				return false;
 			}
 
-			TMKVElementPtr<FMKVColour> Colours = Video->GetColours();
-			if (Colours.IsValid())
-			{
-				OutCodecInformation.GetCodecVideoColorInfo().ColourPrimaries = Colours->GetPrimaries();
-				OutCodecInformation.GetCodecVideoColorInfo().TransferCharacteristics = Colours->GetTransferCharacteristics();
-				OutCodecInformation.GetCodecVideoColorInfo().MatrixCoefficients = Colours->GetMatrixCoefficients();
-				if (Colours->GetRange() == 2)
-				{
-					OutCodecInformation.GetCodecVideoColorInfo().VideoFullRangeFlag = 1;
-				}
-				//OutCodecInformation.GetCodecVideoColorInfo().VideoFormat = Colours->GetPrimaries();
-				if ((!OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma.IsSet() || OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma.GetValue() == 0) && Colours->GetBitsPerChannel())
-				{
-					OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma = Colours->GetBitsPerChannel();
-				}
-				// Color light level values present?
-				if (Colours->GetMaxCLL() && Colours->GetMaxFALL())
-				{
-					OutCodecInformation.GetCodecVideoColorInfo().CLLI = { Colours->GetMaxCLL(), Colours->GetMaxFALL() };
-				}
-				TMKVElementPtr<FMKVMasteringMetadata> MasteringMetadata = Colours->GetMasteringMetadata();
-				if (MasteringMetadata.IsValid())
-				{
-					FVideoDecoderHDRMetadata_mastering_display_colour_volume mdcv;
-					mdcv.display_primaries_x[0] = (float) MasteringMetadata->GetPrimaryRChromaticityX();
-					mdcv.display_primaries_y[0] = (float) MasteringMetadata->GetPrimaryRChromaticityY();
-					mdcv.display_primaries_x[1] = (float) MasteringMetadata->GetPrimaryGChromaticityX();
-					mdcv.display_primaries_y[1] = (float) MasteringMetadata->GetPrimaryGChromaticityY();
-					mdcv.display_primaries_x[2] = (float) MasteringMetadata->GetPrimaryBChromaticityX();
-					mdcv.display_primaries_y[2] = (float) MasteringMetadata->GetPrimaryBChromaticityY();
-					mdcv.white_point_x = (float) MasteringMetadata->GetWhitePointChromaticityX();
-					mdcv.white_point_y = (float) MasteringMetadata->GetWhitePointChromaticityY();
-					mdcv.max_display_mastering_luminance = (float) MasteringMetadata->GetLuminanceMax();
-					mdcv.min_display_mastering_luminance = (float) MasteringMetadata->GetLuminanceMin();
-					OutCodecInformation.GetCodecVideoColorInfo().MDCV = mdcv;
-				}
-			}
+			// Parse color information
+			FCodecVideoColorInfo CodecVideoColorInfo;
+			ParseColorInformation(OutCodecInformation, CodecVideoColorInfo, Video->GetColours());
+			OutCodecInformation.GetExtras().Set(TEXT("alphamode"), FVariantValue((int64) Video->GetAlphaMode()));
 
 			OutCodecInformation.SetStreamType(EStreamType::Video);
 			OutCodecInformation.SetMimeType(TEXT("video/VP8"));
-			OutCodecInformation.SetStreamLanguageCode(InFromTrack->GetLanguage());
+			OutCodecInformation.SetStreamLanguageTag(InFromTrack->GetLanguageTag());
 			OutCodecInformation.SetCodec(FStreamCodecInformation::ECodec::Video4CC);
 			OutCodecInformation.SetCodec4CC(Utils::Make4CC('v','p','0','8'));
 			FString crfc = FString::Printf(TEXT("vp08.%02d.%02d.%02d.%02d.%02d.%02d.%02d.%02d"),
 				OutCodecInformation.GetProfile(), OutCodecInformation.GetProfileLevel(),
-				OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma.Get(8),
-				OutCodecInformation.GetCodecVideoColorInfo().ChromaSubsampling.Get(0),
-				OutCodecInformation.GetCodecVideoColorInfo().ColourPrimaries.Get(2),
-				OutCodecInformation.GetCodecVideoColorInfo().TransferCharacteristics.Get(2),
-				OutCodecInformation.GetCodecVideoColorInfo().MatrixCoefficients.Get(2),
-				OutCodecInformation.GetCodecVideoColorInfo().VideoFullRangeFlag.Get(0));
+				CodecVideoColorInfo.BitDepthLuma.Get(8),
+				CodecVideoColorInfo.ChromaSubsampling.Get(0),
+				CodecVideoColorInfo.ColourPrimaries.Get(2),
+				CodecVideoColorInfo.TransferCharacteristics.Get(2),
+				CodecVideoColorInfo.MatrixCoefficients.Get(2),
+				CodecVideoColorInfo.VideoFullRangeFlag.Get(0));
 			OutCodecInformation.SetCodecSpecifierRFC6381(crfc);
 
 			// Construct a VPCodecConfigurationBox
 			TArray<uint8> vpcC { 1,0,0,0, 0,0,0,0, 0,0,0,0 };
 			vpcC[4] = (uint8)OutCodecInformation.GetProfile();
 			vpcC[5] = (uint8)OutCodecInformation.GetProfileLevel();
-			vpcC[6] = (uint8)((OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma.Get(8) << 4) +
-							  (OutCodecInformation.GetCodecVideoColorInfo().ChromaSubsampling.Get(0) << 1) +
-							   OutCodecInformation.GetCodecVideoColorInfo().VideoFullRangeFlag.Get(0));
-			vpcC[7] = (uint8)OutCodecInformation.GetCodecVideoColorInfo().ColourPrimaries.Get(2);
-			vpcC[8] = (uint8)OutCodecInformation.GetCodecVideoColorInfo().TransferCharacteristics.Get(2);
-			vpcC[9] = (uint8)OutCodecInformation.GetCodecVideoColorInfo().MatrixCoefficients.Get(2);
+			vpcC[6] = (uint8)((CodecVideoColorInfo.BitDepthLuma.Get(8) << 4) +
+							  (CodecVideoColorInfo.ChromaSubsampling.Get(0) << 1) +
+							   CodecVideoColorInfo.VideoFullRangeFlag.Get(0));
+			vpcC[7] = (uint8)CodecVideoColorInfo.ColourPrimaries.Get(2);
+			vpcC[8] = (uint8)CodecVideoColorInfo.TransferCharacteristics.Get(2);
+			vpcC[9] = (uint8)CodecVideoColorInfo.MatrixCoefficients.Get(2);
 			OutCodecInformation.GetExtras().Set(StreamCodecInformationOptions::VPccBox, FVariantValue(vpcC));
 
 			int32 CropL = Video->GetCropLeft();
@@ -2979,6 +3034,8 @@ namespace Electra
 				return false;
 			}
 
+			FCodecVideoColorInfo CodecVideoColorInfo;
+
 			// The codec private data, if present, should be this: https://www.webmproject.org/docs/container/#vp9-codec-feature-metadata-codecprivate
 			if (InFromTrack->GetCodecPrivate().Num())
 			{
@@ -2990,12 +3047,12 @@ namespace Electra
 				{
 					OutCodecInformation.SetProfile(cp[0]);
 					OutCodecInformation.SetProfileLevel(cp[1]);
-					OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma = cp[2] >> 4;
-					OutCodecInformation.GetCodecVideoColorInfo().ChromaSubsampling = (cp[2] >> 3) & 7;
-					OutCodecInformation.GetCodecVideoColorInfo().VideoFullRangeFlag = cp[2] & 1;
-					OutCodecInformation.GetCodecVideoColorInfo().ColourPrimaries = cp[3];
-					OutCodecInformation.GetCodecVideoColorInfo().TransferCharacteristics = cp[4];
-					OutCodecInformation.GetCodecVideoColorInfo().MatrixCoefficients = cp[5];
+					CodecVideoColorInfo.BitDepthLuma = cp[2] >> 4;
+					CodecVideoColorInfo.ChromaSubsampling = (cp[2] >> 3) & 7;
+					CodecVideoColorInfo.VideoFullRangeFlag = cp[2] & 1;
+					CodecVideoColorInfo.ColourPrimaries = cp[3];
+					CodecVideoColorInfo.TransferCharacteristics = cp[4];
+					CodecVideoColorInfo.MatrixCoefficients = cp[5];
 				}
 				else
 				{
@@ -3009,9 +3066,9 @@ namespace Electra
 							// Level
 							case 2: if (*cp++ == 1) OutCodecInformation.SetProfileLevel(*cp++); else return false; break;
 							// Bit depth
-							case 3: if (*cp++ == 1) OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma = *cp++; else return false; break;
+							case 3: if (*cp++ == 1) CodecVideoColorInfo.BitDepthLuma = *cp++; else return false; break;
 							// Chroma subsampling
-							case 4: if (*cp++ == 1) OutCodecInformation.GetCodecVideoColorInfo().ChromaSubsampling = *cp++; else return false; break;
+							case 4: if (*cp++ == 1) CodecVideoColorInfo.ChromaSubsampling = *cp++; else return false; break;
 							default:
 							{
 								uint8 len = *cp++;
@@ -3023,69 +3080,35 @@ namespace Electra
 				}
 			}
 
-			TMKVElementPtr<FMKVColour> Colours = Video->GetColours();
-			if (Colours.IsValid())
-			{
-				OutCodecInformation.GetCodecVideoColorInfo().ColourPrimaries = Colours->GetPrimaries();
-				OutCodecInformation.GetCodecVideoColorInfo().TransferCharacteristics = Colours->GetTransferCharacteristics();
-				OutCodecInformation.GetCodecVideoColorInfo().MatrixCoefficients = Colours->GetMatrixCoefficients();
-				if (Colours->GetRange() == 2)
-				{
-					OutCodecInformation.GetCodecVideoColorInfo().VideoFullRangeFlag = 1;
-				}
-				//OutCodecInformation.GetCodecVideoColorInfo().VideoFormat = Colours->GetPrimaries();
-				if ((!OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma.IsSet() || OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma.GetValue() == 0) && Colours->GetBitsPerChannel())
-				{
-					OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma = Colours->GetBitsPerChannel();
-				}
-				// Color light level values present?
-				if (Colours->GetMaxCLL() && Colours->GetMaxFALL())
-				{
-					OutCodecInformation.GetCodecVideoColorInfo().CLLI = { Colours->GetMaxCLL(), Colours->GetMaxFALL() };
-				}
-				TMKVElementPtr<FMKVMasteringMetadata> MasteringMetadata = Colours->GetMasteringMetadata();
-				if (MasteringMetadata.IsValid())
-				{
-					FVideoDecoderHDRMetadata_mastering_display_colour_volume mdcv;
-					mdcv.display_primaries_x[0] = (float) MasteringMetadata->GetPrimaryRChromaticityX();
-					mdcv.display_primaries_y[0] = (float) MasteringMetadata->GetPrimaryRChromaticityY();
-					mdcv.display_primaries_x[1] = (float) MasteringMetadata->GetPrimaryGChromaticityX();
-					mdcv.display_primaries_y[1] = (float) MasteringMetadata->GetPrimaryGChromaticityY();
-					mdcv.display_primaries_x[2] = (float) MasteringMetadata->GetPrimaryBChromaticityX();
-					mdcv.display_primaries_y[2] = (float) MasteringMetadata->GetPrimaryBChromaticityY();
-					mdcv.white_point_x = (float) MasteringMetadata->GetWhitePointChromaticityX();
-					mdcv.white_point_y = (float) MasteringMetadata->GetWhitePointChromaticityY();
-					mdcv.max_display_mastering_luminance = (float) MasteringMetadata->GetLuminanceMax();
-					mdcv.min_display_mastering_luminance = (float) MasteringMetadata->GetLuminanceMin();
-					OutCodecInformation.GetCodecVideoColorInfo().MDCV = mdcv;
-				}
-			}
+			// Parse color information
+			ParseColorInformation(OutCodecInformation, CodecVideoColorInfo, Video->GetColours());
+			OutCodecInformation.GetExtras().Set(TEXT("alphamode"), FVariantValue((int64) Video->GetAlphaMode()));
 
 			OutCodecInformation.SetStreamType(EStreamType::Video);
 			OutCodecInformation.SetMimeType(TEXT("video/VP9"));
-			OutCodecInformation.SetStreamLanguageCode(InFromTrack->GetLanguage());
+			OutCodecInformation.SetStreamLanguageTag(InFromTrack->GetLanguageTag());
 			OutCodecInformation.SetCodec(FStreamCodecInformation::ECodec::Video4CC);
 			OutCodecInformation.SetCodec4CC(Utils::Make4CC('v','p','0','9'));
 			FString crfc = FString::Printf(TEXT("vp09.%02d.%02d.%02d.%02d.%02d.%02d.%02d.%02d"),
 				OutCodecInformation.GetProfile(), OutCodecInformation.GetProfileLevel(),
-				OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma.Get(8),
-				OutCodecInformation.GetCodecVideoColorInfo().ChromaSubsampling.Get(0),
-				OutCodecInformation.GetCodecVideoColorInfo().ColourPrimaries.Get(2),
-				OutCodecInformation.GetCodecVideoColorInfo().TransferCharacteristics.Get(2),
-				OutCodecInformation.GetCodecVideoColorInfo().MatrixCoefficients.Get(2),
-				OutCodecInformation.GetCodecVideoColorInfo().VideoFullRangeFlag.Get(0));
+				CodecVideoColorInfo.BitDepthLuma.Get(8),
+				CodecVideoColorInfo.ChromaSubsampling.Get(0),
+				CodecVideoColorInfo.ColourPrimaries.Get(2),
+				CodecVideoColorInfo.TransferCharacteristics.Get(2),
+				CodecVideoColorInfo.MatrixCoefficients.Get(2),
+				CodecVideoColorInfo.VideoFullRangeFlag.Get(0));
 			OutCodecInformation.SetCodecSpecifierRFC6381(crfc);
 
 			// Construct a VPCodecConfigurationBox
 			TArray<uint8> vpcC { 1,0,0,0, 0,0,0,0, 0,0,0,0 };
 			vpcC[4] = (uint8)OutCodecInformation.GetProfile();
 			vpcC[5] = (uint8)OutCodecInformation.GetProfileLevel();
-			vpcC[6] = (uint8)((OutCodecInformation.GetCodecVideoColorInfo().BitDepthLuma.Get(8) << 4) +
-							  (OutCodecInformation.GetCodecVideoColorInfo().ChromaSubsampling.Get(0) << 1) +
-							   OutCodecInformation.GetCodecVideoColorInfo().VideoFullRangeFlag.Get(0));
-			vpcC[7] = (uint8)OutCodecInformation.GetCodecVideoColorInfo().ColourPrimaries.Get(2);
-			vpcC[8] = (uint8)OutCodecInformation.GetCodecVideoColorInfo().TransferCharacteristics.Get(2);
-			vpcC[9] = (uint8)OutCodecInformation.GetCodecVideoColorInfo().MatrixCoefficients.Get(2);
+			vpcC[6] = (uint8)((CodecVideoColorInfo.BitDepthLuma.Get(8) << 4) +
+							  (CodecVideoColorInfo.ChromaSubsampling.Get(0) << 1) +
+							   CodecVideoColorInfo.VideoFullRangeFlag.Get(0));
+			vpcC[7] = (uint8)CodecVideoColorInfo.ColourPrimaries.Get(2);
+			vpcC[8] = (uint8)CodecVideoColorInfo.TransferCharacteristics.Get(2);
+			vpcC[9] = (uint8)CodecVideoColorInfo.MatrixCoefficients.Get(2);
 			OutCodecInformation.GetExtras().Set(StreamCodecInformationOptions::VPccBox, FVariantValue(vpcC));
 
 			int32 CropL = Video->GetCropLeft();
@@ -3129,7 +3152,7 @@ namespace Electra
 			OutCodecInformation.SetMimeType(TEXT("audio/mp4"));
 			OutCodecInformation.SetCodec(FStreamCodecInformation::ECodec::AAC);
 			OutCodecInformation.SetCodecSpecificData(AudioSpecificConfig.GetCodecSpecificData());
-			OutCodecInformation.SetStreamLanguageCode(InFromTrack->GetLanguage());
+			OutCodecInformation.SetStreamLanguageTag(InFromTrack->GetLanguageTag());
 			OutCodecInformation.SetCodecSpecifierRFC6381(FString::Printf(TEXT("mp4a.40.%d"), AudioSpecificConfig.ExtAOT ? AudioSpecificConfig.ExtAOT : AudioSpecificConfig.AOT));
 			OutCodecInformation.SetSamplingRate(AudioSpecificConfig.ExtSamplingFrequency ? AudioSpecificConfig.ExtSamplingFrequency : AudioSpecificConfig.SamplingRate);
 			OutCodecInformation.SetChannelConfiguration(AudioSpecificConfig.ChannelConfiguration);
@@ -3202,7 +3225,7 @@ namespace Electra
 			OutCodecInformation.SetCodec(FStreamCodecInformation::ECodec::Audio4CC);
 			OutCodecInformation.SetCodec4CC(Utils::Make4CC('O','p','u','s'));
 			OutCodecInformation.SetCodecSpecificData(OpusHead);
-			OutCodecInformation.SetStreamLanguageCode(InFromTrack->GetLanguage());
+			OutCodecInformation.SetStreamLanguageTag(InFromTrack->GetLanguageTag());
 			OutCodecInformation.SetCodecSpecifierRFC6381(TEXT("Opus"));
 			OutCodecInformation.SetSamplingRate(Audio->GetOutputSampleRate());
 			OutCodecInformation.SetNumberOfChannels(Audio->GetNumberOfChannels());
@@ -3252,7 +3275,7 @@ namespace Electra
 			OutCodecInformation.SetCodec(FStreamCodecInformation::ECodec::Audio4CC);
 			OutCodecInformation.SetCodec4CC(Utils::Make4CC('f','L','a','C'));
 			OutCodecInformation.SetCodecSpecificData(FlacHead);
-			OutCodecInformation.SetStreamLanguageCode(InFromTrack->GetLanguage());
+			OutCodecInformation.SetStreamLanguageTag(InFromTrack->GetLanguageTag());
 			OutCodecInformation.SetCodecSpecifierRFC6381(TEXT("flac"));
 			OutCodecInformation.SetSamplingRate(Audio->GetOutputSampleRate());
 			OutCodecInformation.SetNumberOfChannels(Audio->GetNumberOfChannels());
@@ -3285,7 +3308,7 @@ namespace Electra
 				LexFromString(LayerValue, *Layer);
 			}
 			OutCodecInformation.SetProfileLevel(LayerValue);
-			OutCodecInformation.SetStreamLanguageCode(InFromTrack->GetLanguage());
+			OutCodecInformation.SetStreamLanguageTag(InFromTrack->GetLanguageTag());
 			OutCodecInformation.SetCodecSpecifierRFC6381(TEXT("mp4a.6b"));
 			OutCodecInformation.SetSamplingRate(Audio->GetOutputSampleRate());
 			OutCodecInformation.SetNumberOfChannels(Audio->GetNumberOfChannels());
@@ -4140,7 +4163,6 @@ namespace Electra
 					PreviousActionType = IParserMKV::IClusterParser::EParseAction::ReadFrameData;
 					return PreviousActionType;
 				}
-				break;
 			}
 			default:
 			case IParserMKV::IClusterParser::EParseAction::Failure:

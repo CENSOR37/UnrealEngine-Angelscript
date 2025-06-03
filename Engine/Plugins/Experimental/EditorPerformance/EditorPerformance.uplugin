@@ -19,12 +19,11 @@
 			"Name": "EditorPerformance",
 			"Type": "Editor",
 			"LoadingPhase": "PostConfigInit"
-		}
-	],
-	"Plugins": [
+		},
 		{
-			"Name": "StudioTelemetry",
-			"Enabled": true
+			"Name": "StallLogSubsystem",
+			"Type": "Editor",
+			"LoadingPhase": "PostConfigInit"
 		}
 	]
 }

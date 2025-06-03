@@ -17,6 +17,7 @@
 #include "ClearQuad.h"
 #include "PipelineStateCache.h"
 #include "HDRHelper.h"
+#include "ACESUtils.h"
 
 namespace
 {
@@ -27,8 +28,9 @@ namespace
 	{
 		// Desktop renderer permutation dimensions.
 		class FDeviceEncodingOnlyOutputDeviceSRGB : SHADER_PERMUTATION_BOOL("OUTPUT_DEVICE_SRGB");
+		class FDeviceEncodingUseACES2 : SHADER_PERMUTATION_BOOL("USE_ACES_2");
 
-		using FDesktopDomain = TShaderPermutationDomain<FDeviceEncodingOnlyOutputDeviceSRGB>;
+		using FDesktopDomain = TShaderPermutationDomain<FDeviceEncodingOnlyOutputDeviceSRGB, FDeviceEncodingUseACES2>;
 	
 	} // namespace DeviceEncodingOnlyPermutation
 } // namespace
@@ -89,6 +91,9 @@ BEGIN_SHADER_PARAMETER_STRUCT(FDeviceEncodingACESTonemapShaderParameters, )
 	SHADER_PARAMETER(float, ACESCoefsHigh_4)
 	SHADER_PARAMETER(float, ACESSceneColorMultiplier)
 	SHADER_PARAMETER(float, ACESGamutCompression)
+	SHADER_PARAMETER_SRV(Texture2D<float>, ACESReachTable)
+	SHADER_PARAMETER_SRV(Texture2D<FVector3f>, ACESGamutTable)
+	SHADER_PARAMETER_SRV(Texture2D<float>, ACESGammaTable)
 END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FDeviceEncodingOnlyParameters, )
@@ -219,6 +224,14 @@ FScreenPassTexture AddDeviceEncodingOnlyPass(FRDGBuilder& GraphBuilder, const FV
 	CommonParameters.Color = GetScreenPassTextureViewportParameters(SceneColorViewport);
 	CommonParameters.Output = GetScreenPassTextureViewportParameters(OutputViewport);
 	GetACESTonemapParameters(CommonParameters.ACESTonemapParameters);
+	UE::Color::ACES::GetTransformResources(
+		GraphBuilder,
+		HDRGetDisplayMaximumLuminance(),
+		CommonParameters.ACESTonemapParameters.ACESReachTable,
+		CommonParameters.ACESTonemapParameters.ACESGamutTable,
+		CommonParameters.ACESTonemapParameters.ACESGammaTable
+	);
+
 	CommonParameters.ColorTexture = Inputs.SceneColor.Texture;
 	CommonParameters.ColorSampler = BilinearClampSampler;
 	CommonParameters.EditorNITLevel = EditorNITLevel;
@@ -228,6 +241,9 @@ FScreenPassTexture AddDeviceEncodingOnlyPass(FRDGBuilder& GraphBuilder, const FV
 
 	const bool bOutputDeviceSRGB = (CommonParameters.OutputDevice.OutputDevice == (uint32)EDisplayOutputFormat::SDR_sRGB);
 	DesktopPermutationVector.Set<DeviceEncodingOnlyPermutation::FDeviceEncodingOnlyOutputDeviceSRGB>(bOutputDeviceSRGB);
+
+	static const auto CVarAcesVersion = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.HDR.Aces.Version"));
+	DesktopPermutationVector.Set<DeviceEncodingOnlyPermutation::FDeviceEncodingUseACES2>(CVarAcesVersion->GetValueOnRenderThread() > 1);
 
 	// Override output might not support UAVs.
 	const bool bComputePass = (Output.Texture->Desc.Flags & TexCreate_UAV) == TexCreate_UAV ? View.bUseComputePasses : false;

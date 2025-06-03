@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
+#include "Async/TransactionallySafeMutex.h"
 #include "Containers/Array.h"
 #include "CoreTypes.h"
 #include "HAL/CriticalSection.h"
@@ -11,6 +12,7 @@
 #include "Internationalization/Text.h"
 #include "Internationalization/TextKey.h"
 #include "Misc/DateTime.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Serialization/StructuredArchive.h"
 #include "Templates/SharedPointerInternals.h"
 #include "Templates/UnrealTemplate.h"
@@ -147,15 +149,15 @@ public:
 	FTextHistory& operator=(FTextHistory&) = delete;
 
 	//~ IRefCountedObject
-	virtual uint32 AddRef() const override final { return TRefCountingMixin<FTextHistory>::AddRef(); }
+	virtual FReturnedRefCountValue AddRef() const override final { return TRefCountingMixin<FTextHistory>::AddRef(); }
 	virtual uint32 Release() const override final { return TRefCountingMixin<FTextHistory>::Release(); }
 	virtual uint32 GetRefCount() const override final { return TRefCountingMixin<FTextHistory>::GetRefCount(); }
 
 	//~ ITextData
 	virtual const FString& GetSourceString() const override { return GetDisplayString(); }
 	virtual FTextConstDisplayStringPtr GetLocalizedString() const override { return nullptr; }
-	virtual uint16 GetGlobalHistoryRevision() const override final { return GlobalRevision; }
-	virtual uint16 GetLocalHistoryRevision() const override final { return LocalRevision; }
+	virtual uint16 GetGlobalHistoryRevision() const override final;
+	virtual uint16 GetLocalHistoryRevision() const override final;
 	virtual const FTextHistory& GetTextHistory() const override final { return *this; }
 	virtual FTextHistory& GetMutableTextHistory() override final { return *this; }
 
@@ -236,9 +238,10 @@ protected:
 private:
 	/** Global revision index of this history, rebuilds when it is out of sync with the FTextLocalizationManager */
 	uint16 GlobalRevision = 0;
-
 	/** Local revision index of this history, rebuilds when it is out of sync with the FTextLocalizationManager */
 	uint16 LocalRevision = 0;
+	/** Mutex to prevent races when multiple threads are updating out of date state. */
+	mutable UE::FTransactionallySafeMutex Mutex = UE::FTransactionallySafeMutex();
 };
 
 /** A potentially localized piece of source text (may have a TextId). */
@@ -649,7 +652,7 @@ private:
 		FTextConstDisplayStringPtr DisplayString;
 
 		/** Critical section preventing concurrent access to the resolved data */
-		mutable FCriticalSection DataCS;
+		mutable FTransactionallySafeCriticalSection DataCS;
 	};
 	typedef TSharedPtr<FStringTableReferenceData, ESPMode::ThreadSafe> FStringTableReferenceDataPtr;
 	typedef TWeakPtr<FStringTableReferenceData, ESPMode::ThreadSafe> FStringTableReferenceDataWeakPtr;

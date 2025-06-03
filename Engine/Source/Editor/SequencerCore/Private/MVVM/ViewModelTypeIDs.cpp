@@ -12,7 +12,9 @@
 #include "MVVM/Extensions/IHoveredExtension.h"
 #include "MVVM/Extensions/IKeyExtension.h"
 #include "MVVM/Extensions/ILayerBarExtension.h"
+#include "MVVM/Extensions/IDeactivatableExtension.h"
 #include "MVVM/Extensions/IMutableExtension.h"
+#include "MVVM/Extensions/IObjectModelExtension.h"
 #include "MVVM/Extensions/IOutlinerExtension.h"
 #include "MVVM/Extensions/IPinnableExtension.h"
 #include "MVVM/Extensions/IRecyclableExtension.h"
@@ -26,12 +28,15 @@
 #include "MVVM/Extensions/ITrackAreaExtension.h"
 #include "MVVM/Extensions/ITrackLaneExtension.h"
 #include "MVVM/Extensions/LinkedOutlinerExtension.h"
+#include "MVVM/Extensions/ITrackAreaViewSpaceProviderExtension.h"
+#include "MVVM/Extensions/IViewSpaceClientExtension.h"
 #include "MVVM/ICastable.h"
 #include "MVVM/ViewModelTypeID.h"
 #include "MVVM/ViewModels/EditorViewModel.h"
 #include "MVVM/ViewModels/OutlinerSpacer.h"
 #include "MVVM/ViewModels/OutlinerViewModel.h"
 #include "MVVM/ViewModels/TrackAreaViewModel.h"
+#include "MVVM/ViewModels/TrackAreaViewSpace.h"
 #include "MVVM/ViewModels/ViewModel.h"
 #include "MVVM/ViewModels/EditorSharedViewModelData.h"
 #include "MVVM/Views/ITrackAreaHotspot.h"
@@ -52,9 +57,14 @@ UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IGroupableExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IHotspotExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IHoveredExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(ILayerBarExtension);
+UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IDeactivatableExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IMutableExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(ILockableExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IOutlinerDropTargetOutlinerExtension);
+UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(ITrackAreaViewSpaceProviderExtension);
+UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IViewSpaceClientExtension);
+UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(FViewSpaceClientExtensionShim);
+UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IObjectModelExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IHierarchicalCache);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IOutlinerExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IPinnableExtension);
@@ -74,6 +84,7 @@ UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IKeyExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(IDynamicExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(FDynamicExtensionContainer);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(FLinkedOutlinerExtension);
+UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(FDeactiveStateCacheExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(FMuteStateCacheExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(FSoloStateCacheExtension);
 UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(FLockStateCacheExtension);
@@ -83,6 +94,7 @@ UE_SEQUENCER_DEFINE_CASTABLE(FEditorViewModel);
 UE_SEQUENCER_DEFINE_CASTABLE(FOutlinerSpacer);
 UE_SEQUENCER_DEFINE_CASTABLE(FOutlinerViewModel);
 UE_SEQUENCER_DEFINE_CASTABLE(FTrackAreaViewModel);
+UE_SEQUENCER_DEFINE_CASTABLE(FTrackAreaViewSpace);
 UE_SEQUENCER_DEFINE_CASTABLE(FViewModel);
 UE_SEQUENCER_DEFINE_CASTABLE(FSharedViewModelData);
 UE_SEQUENCER_DEFINE_CASTABLE(FEditorSharedViewModelData);

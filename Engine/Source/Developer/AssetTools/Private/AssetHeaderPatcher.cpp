@@ -3,6 +3,7 @@
 #include "AssetHeaderPatcher.h"
 
 #include "Algo/Copy.h"
+#include "Algo/Sort.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/PackageReader.h"
@@ -14,8 +15,10 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/PathViews.h"
+#include "Misc/RedirectCollector.h"
 #include "Serialization/LargeMemoryReader.h"
 #include "UObject/CoreRedirects.h"
+#include "UObject/CoreRedirects/CoreRedirectsContext.h"
 #include "UObject/Linker.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectResource.h"
@@ -25,6 +28,8 @@
 #include "WorldPartition/WorldPartitionActorDescUtils.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogAssetHeaderPatcher, Log, All);
+
+#define DEBUG_ASSET_HEADER_PATCHING 0
 
 namespace
 {
@@ -135,7 +140,7 @@ FAssetHeaderPatcher::FContext::FContext(const FString& InSrcRoot, const FString&
 void FAssetHeaderPatcher::FContext::AddVerseMounts()
 {
 	// Todo: Expose this so callers provide this data
-	VerseMountPoints.Add("localhost");
+	VerseMountPoints.Add(TEXT("localhost"));
 }
 
 void FAssetHeaderPatcher::FContext::GenerateFilePathsFromPackagePaths()
@@ -222,6 +227,21 @@ void FAssetHeaderPatcher::FContext::GatherDependentPackages()
 		{
 			// add the local path/asset for the case of maps (which we cannot tell at this point)
 			ExternalMappings.Add(FString(SrcPath.GetData()), FString(DstPath.GetData()));
+		}
+
+		// While iterating mappings, add any mountpoint changes
+		if (SrcPackageRoot != DstPackageRoot)
+		{
+			const uint32 SrcPackageRootHash = GetTypeHash(SrcPackageRoot);
+			FString* RemappedRoot = StringMountReplacements.FindByHash(SrcPackageRootHash, SrcPackageRoot);
+			if (RemappedRoot)
+			{
+				UE_CLOG(DstPackageRoot != *RemappedRoot, LogAssetHeaderPatcher, Warning,
+					TEXT("Found conflicting mountpoint remapping: /%s/ -> /%s/ and /%s/ -> /%s/. The second mapping will be used to overwrite the first."),
+					*FString(SrcPackageRoot), **RemappedRoot,
+					*FString(SrcPackageRoot), *FString(DstPackageRoot));
+			}
+			StringMountReplacements.AddByHash(SrcPackageRootHash, FString(SrcPackageRoot), FString(DstPackageRoot));
 		}
 	}
 
@@ -427,6 +447,51 @@ void FAssetHeaderPatcher::FContext::GenerateAdditionalRemappings()
 			Redirects.Emplace(MoveTemp(PackageObjectRedirect));
 		}
 
+		// Path.ObjectName.* mapping
+		{
+			SrcNameBuilder.Reset();
+			SrcNameBuilder.Append(SrcNameString);
+			SrcNameBuilder.AppendChar(TEXT('.'));
+			SrcNameBuilder.Append(SrcPackageName);
+			SrcNameBuilder.AppendChar(TEXT('.'));
+
+			DstNameBuilder.Reset();
+			DstNameBuilder.Append(DstNameString);
+			DstNameBuilder.AppendChar(TEXT('.'));
+			DstNameBuilder.Append(DstPackageName);
+			DstNameBuilder.AppendChar(TEXT('.'));
+
+			FCoreRedirect ObjectRedirect(ECoreRedirectFlags::Option_MatchPrefix | ECoreRedirectFlags::Type_Object,
+				FCoreRedirectObjectName(SrcNameBuilder.ToString()),
+				FCoreRedirectObjectName(DstNameBuilder.ToString()));
+			Redirects.Emplace(MoveTemp(ObjectRedirect));
+		}
+
+		// Path.Object.PersistentLevel.* mapping
+		{
+			FName PersistentLevelFName(NAME_PersistentLevel);
+			SrcNameBuilder.Reset();
+			SrcNameBuilder.Append(SrcNameString);
+			SrcNameBuilder.AppendChar(TEXT('.'));
+			SrcNameBuilder.Append(SrcPackageName);
+			SrcNameBuilder.AppendChar(TEXT('.'));
+			PersistentLevelFName.AppendString(SrcNameBuilder);
+			SrcNameBuilder.AppendChar(TEXT('.'));
+
+			DstNameBuilder.Reset();
+			DstNameBuilder.Append(DstNameString);
+			DstNameBuilder.AppendChar(TEXT('.'));
+			DstNameBuilder.Append(DstPackageName);
+			DstNameBuilder.AppendChar(TEXT('.'));
+			PersistentLevelFName.AppendString(DstNameBuilder);
+			DstNameBuilder.AppendChar(TEXT('.'));
+
+			FCoreRedirect ObjectRedirect(ECoreRedirectFlags::Option_MatchPrefix | ECoreRedirectFlags::Type_Object,
+				FCoreRedirectObjectName(SrcNameBuilder.ToString()),
+				FCoreRedirectObjectName(DstNameBuilder.ToString()));
+			Redirects.Emplace(MoveTemp(ObjectRedirect));
+		}
+
 		// MaterialFunctionInterface "EditorOnlyData"
 		{
 			SrcNameBuilder.Reset();
@@ -497,7 +562,7 @@ void FAssetHeaderPatcher::FContext::GenerateAdditionalRemappings()
 		const FCoreRedirectObjectName& SrcName = Redirect.OldName;
 		const FCoreRedirectObjectName& DstName = Redirect.NewName;
 
-		StringReplacements.Add(SrcName.ObjectName.ToString(), DstName.ObjectName.ToString());
+		// Do not include Src->Dst ObjectName mappings since it's too likely that we will incorrectly rename when dealing with string data
 		StringReplacements.Add(SrcName.PackageName.ToString(), DstName.PackageName.ToString());
 		StringReplacements.Add(SrcName.ToString(), DstName.ToString());
 
@@ -573,7 +638,7 @@ public:
 
 		if (MaybeIndex == nullptr)
 		{
-			ErrorMessage += FString::Printf(TEXT("Cannot serialize FName %s because it is not in the name table for %s\n"), *Name.ToString(), *GetArchiveName());
+			ErrorMessage += FString::Printf(TEXT("Cannot serialize FName '%s' because it is not in the name table for %s\n"), *Name.ToString(), *GetArchiveName());
 			SetCriticalError();
 			return *this;
 		}
@@ -609,7 +674,8 @@ enum class EPatchedSection
 	ExportTable,
 	SoftPackageReferencesTable,
 	ThumbnailTable,
-	AssetRegistryData
+	AssetRegistryData,
+	AssetRegistryDependencyData,
 };
 
 struct FSectionData
@@ -627,6 +693,8 @@ enum class ESummaryOffset
 	GatherableTextDataTable,
 	ImportTable,
 	ExportTable,
+	CellImportTable,
+	CellExportTable,
 	DependsTable,
 	SoftPackageReferenceList,
 	SearchableNamesMap,
@@ -733,8 +801,11 @@ void PatchSummaryOffsets(FPackageFileSummary& Dst, int64 OffsetFrom, int64 Offse
 				{ UE_POPULATE_OFFSET_INFO(NameOffset) },
 				{ UE_POPULATE_OFFSET_INFO(SoftObjectPathsOffset) },
 				{ UE_POPULATE_OFFSET_INFO(GatherableTextDataOffset) },
+				{ UE_POPULATE_OFFSET_INFO(MetaDataOffset) },
 				{ UE_POPULATE_OFFSET_INFO(ImportOffset) },
 				{ UE_POPULATE_OFFSET_INFO(ExportOffset) },
+				{ UE_POPULATE_OFFSET_INFO(CellImportOffset) },
+				{ UE_POPULATE_OFFSET_INFO(CellExportOffset) },
 				{ UE_POPULATE_OFFSET_INFO(DependsOffset) },
 				{ UE_POPULATE_OFFSET_INFO(SoftPackageReferencesOffset) },
 				{ UE_POPULATE_OFFSET_INFO(SearchableNamesOffset) },
@@ -783,7 +854,6 @@ public:
 		FString ObjectShortClassName;
 		FString ObjectPathWithoutPackageName;
 		int32 FileOffset = 0;
-		int32 Delta = 0;
 	};
 
 	FAssetHeaderPatcherInner(const FString& InSrcAsset, const FString& InDstAsset, const TMap<FString, FString>& InStringReplacements, const TMap<FString, FString>& InStringMountPointReplacements, FArchive* InDstArchive = nullptr)
@@ -793,6 +863,7 @@ public:
 		, StringMountPointReplacements(InStringMountPointReplacements)
 		, DstArchive(InDstArchive)
 		, bPatchPrimaryAssetTag(false)
+		, bIsPackagePathInNametable(false)
 		, bIsNonOneFilePerActorPackage(false)
 	{
 		for (auto TagToIgnore : TagsToIgnore)
@@ -801,20 +872,66 @@ public:
 		}
 	}
 
+	// Reset anything not set via construction. Used for testing
+	void ResetInternalState()
+	{
+		AssetRegistryData = FAssetRegistryData();
+		HeaderInformation = FHeaderInformation();
+		AddedNames.Empty();
+		ExportTable.Empty();
+		ImportTable.Empty();
+		ImportTablePatchedNames.Empty();
+		ImportNameToImportTableIndexLookup.Empty();
+		GatherableTextDataTable.Empty();
+		NameTable.Empty();
+		NameToIndexMap.Empty();
+		RenameMap.Empty();
+		SearchableNamesMap.Empty();
+		SoftObjectPathTable.Empty();
+		SoftPackageReferencesTable.Empty();
+		Summary = FPackageFileSummary();
+		ThumbnailTable.Empty();
+		UnchangedNames.Empty();
+	}
+
 	bool DoPatch(FString& InOutString);
 	bool DoPatch(FName& InOutName);
-	bool DoPatch(FObjectResource& InOutResource, bool bIsExport, FName& OutPatchedObjectName);
 	bool DoPatch(FSoftObjectPath& InOutSoft);
 	bool DoPatch(FTopLevelAssetPath& InOutPath);
 	bool DoPatch(FGatherableTextData& InOutGatherablerTextData);
 	bool DoPatch(FThumbnailEntry& InOutThumbnailEntry);
 	bool RemapFName(FName SrcName, FName DstName);
+	bool AddFName(FName DstName);
 	bool ShouldReplaceMountPoint(const FStringView InPath, FStringView& OutSrcMountPoint, FStringView& OutDstMountPoint);
+	FCoreRedirectObjectName GetFullObjectNameFromObjectResource(const FObjectResource& InResource, bool bIsExport, bool bWalkImportsOnly = false);
+
+	struct FExportPatch
+	{
+		int32 TableIndex;
+		FName ObjectName;
+	};
+
+	struct FImportPatch
+	{
+		int32 TableIndex;
+		FName ObjectName;
+		FPackageIndex OuterIndex;
+		FName ClassName;
+		FName ClassPackage;
+#if WITH_EDITORONLY_DATA
+		FName PackageName;
+#endif
+		bool bUsedInGame = true;
+	};
+
+	void GetExportTablePatches(TArray<FExportPatch>& OutExportPatches);
+	FAssetHeaderPatcher::EResult GetImportTablePatches(TArray<FImportPatch>& OutImportPatches, int32& OutNewImportCount);
+	void PatchExportAndImportTables(const TArray<FExportPatch>& InExportPatches, const TArray<FImportPatch>& InImportPatches, const int32 InNewImportCount);
 	void PatchNameTable();
 
 	FAssetHeaderPatcher::EResult PatchHeader();
 	FAssetHeaderPatcher::EResult PatchHeader_Deserialize();
-	void PatchHeader_PatchSections();
+	FAssetHeaderPatcher::EResult PatchHeader_PatchSections();
 	FAssetHeaderPatcher::EResult PatchHeader_WriteDestinationFile();
 	void DumpState(FStringView InDir);
 
@@ -848,15 +965,21 @@ public:
 	FPackageFileSummary Summary;
 	FName OriginalPackagePath;					 // e.g. "/MountName/TopLevelPackageName"
 	FName OriginalNonOneFilePerActorPackagePath; // e.g. "/MountName/MountName"
+	FName DstPackagePath;						 // OriginalPackagePath, or the remapped name of it if it was remapped
 	FString OriginalPrimaryAssetName;			 // e.g. "MountName"
 	bool bPatchPrimaryAssetTag;
+	bool bIsPackagePathInNametable;
 	bool bIsNonOneFilePerActorPackage;
 
 	// NameTable Members
 	TArray<FName> NameTable;
 	TMap<FNameEntryId, int32> NameToIndexMap;
+	TSet<FNameEntryId> UnchangedNames;
 	TMap<FNameEntryId, FNameEntryId> RenameMap;
 	TSet<FNameEntryId> AddedNames;
+	// Export/Import table
+	TArray<TPair<FCoreRedirectObjectName, FCoreRedirectObjectName>> ImportTablePatchedNames;
+	TMap<FCoreRedirectObjectName, int32> ImportNameToImportTableIndexLookup;
 
 	TArray<FSoftObjectPath> SoftObjectPathTable;
 	TArray<FGatherableTextData> GatherableTextDataTable;
@@ -878,6 +1001,10 @@ public:
 		int64 SectionSize = -1;
 		UE::AssetRegistry::FDeserializePackageData PkgData;
 		TArray<FAssetRegistryObjectData> ObjectData;
+		int64 DependencyDataSectionSize = -1;
+		TMap<int32, bool> ImportIndexUsedInGame;
+		TMap<FName, bool> SoftPackageReferenceUsedInGame;
+		TArray<TPair<FName, UE::AssetRegistry::EExtraDependencyFlags>> ExtraPackageDependencies;
 	};
 	FAssetRegistryData AssetRegistryData;
 };
@@ -885,7 +1012,6 @@ public:
 FAssetHeaderPatcher::EResult FAssetHeaderPatcher::DoPatch(const FString& InSrcAsset, const FString& InDstAsset, const FContext& InContext)
 {
 	FAssetHeaderPatcherInner Inner(InSrcAsset, InDstAsset, InContext.StringReplacements, InContext.StringMountReplacements);
-
 	if (!FFileHelper::LoadFileToArray(Inner.SrcBuffer, *Inner.SrcAsset))
 	{
 		UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Failed to load %s"), *Inner.SrcAsset);
@@ -893,6 +1019,12 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcher::DoPatch(const FString& InSrcAs
 	}
 	else
 	{
+		// Swap in the CoreRedirect context for the patcher since we might be running on a different thread with a separate context
+		// We do not use a FScopeCoreRedirectsContext as that will copy into a new context but we want to re-use the patcher's context
+		FCoreRedirectsContext& OriginalContext = FCoreRedirectsContext::GetThreadContext();
+		FCoreRedirectsContext::SetThreadContext(InContext.RedirectsContext);
+		ON_SCOPE_EXIT{ FCoreRedirectsContext::SetThreadContext(OriginalContext); };
+
 		return Inner.PatchHeader();
 	}
 }
@@ -910,6 +1042,28 @@ void FAssetHeaderPatcher::SetContext(FContext InContext)
 {
 	checkf(!IsPatching(), TEXT("Cannot set the patcher context while patching"));
 	Context = InContext;
+
+	// Copy the global context into our own to inherit any global redirects already loaded
+	Context.RedirectsContext = FCoreRedirectsContext(FCoreRedirectsContext::GetGlobalContext());
+	Context.RedirectsContext.InitializeContext();
+
+	// Disable validation of the CoreRedirects as these redirects are handmade and should not need extra validation.
+	// RedirectionSummary is unimportant for patching and will result in unnecessary allocations when we add our redirects.
+	// Leave DebugMode on since if someone wants to debug, we should not prevent them.
+	FCoreRedirectsContext::EFlags NewFlags = Context.RedirectsContext.GetFlags();
+	NewFlags = NewFlags & ~(FCoreRedirectsContext::EFlags::ValidateAddedRedirects | FCoreRedirectsContext::EFlags::UseRedirectionSummary);
+	Context.RedirectsContext.SetFlags(NewFlags);
+
+	{
+		// Swap the thread context to the patcher's FCoreRedirectsContext so we may populate it once and share it with the task threads
+		// We do not use a FScopeCoreRedirectsContext as that will copy into a new context but we want to re-use the patcher's context
+		FCoreRedirectsContext& OriginalContext = FCoreRedirectsContext::GetThreadContext();
+		FCoreRedirectsContext::SetThreadContext(Context.RedirectsContext);
+		ON_SCOPE_EXIT{ FCoreRedirectsContext::SetThreadContext(OriginalContext); };
+
+		FCoreRedirects::AddRedirectList(Context.Redirects, TEXT("Asset Header Patcher"));
+	}
+
 	Reset();
 }
 
@@ -926,9 +1080,6 @@ UE::Tasks::FTask FAssetHeaderPatcher::PatchAsync(int32* InOutNumFilesToPatch, in
 		*InOutNumFilesToPatch = PatchedFiles.Num();
 	}
 
-	// Before we start patching we need to apply any patching redirects that exist
-	FCoreRedirects::AddRedirectList(Context.Redirects, TEXT("Asset Header Patcher"));
-
 	// Spawn tasks (Scatter)
 	UE::Tasks::FTask PatchAssetsCleanupTask;
 	TArray<UE::Tasks::FTask> PatchAssetTasks;
@@ -936,7 +1087,11 @@ UE::Tasks::FTask FAssetHeaderPatcher::PatchAsync(int32* InOutNumFilesToPatch, in
 	// Note we are scheduling and launching tasks one at a time rather than preparing all jobs and launching all at once.
 	// While this means more overhead scheduling, it means that we won't have many tasks all hit the filesystem at the same time
 	// attempting to read and (more importantly) write to disk at the exact same time.
-	constexpr bool bSingleThreaded = false; // Useful for debugging
+#if DEBUG_ASSET_HEADER_PATCHING
+	constexpr bool bSingleThreaded = true; // Useful for debugging
+#else
+	constexpr bool bSingleThreaded = false;
+#endif
 	for (const TTuple<FString, FString>& Filename : PatchedFiles)
 	{
 		auto DoPatchFn = [this, 
@@ -990,8 +1145,6 @@ UE::Tasks::FTask FAssetHeaderPatcher::PatchAsync(int32* InOutNumFilesToPatch, in
 	// Once all tasks have completed, remove the redirects before we declare Patching complete
 	UE::Tasks::FTask PatcherCleanupTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this]()
 		{
-			FCoreRedirects::RemoveRedirectList(Context.Redirects, TEXT("Asset Header Patcher"));
-
 			if (Status != EResult::Cancelled && ErroredFiles.IsEmpty())
 			{
 				Status = EResult::Success;
@@ -1022,7 +1175,11 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader()
 	
 	if (DumpOutputDirectory.IsEmpty())
 	{
-		PatchHeader_PatchSections();
+		Result = PatchHeader_PatchSections();
+		if (Result != EResult::Success)
+		{
+			return Result;
+		}
 	}
 	else
 	{
@@ -1033,7 +1190,11 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader()
 		FPaths::RemoveDuplicateSlashes(BeforeDir);
 		DumpState(BeforeDir);
 
-		PatchHeader_PatchSections();
+		Result = PatchHeader_PatchSections();
+		if (Result != EResult::Success)
+		{
+			return Result;
+		}
 
 		FString AfterDir = BaseDir / FString(TEXT("After"));
 		FPaths::RemoveDuplicateSlashes(AfterDir);
@@ -1159,6 +1320,11 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_Deserialize()
 		UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Asset %s has an unexpected DataResourceOffset"), *SrcAsset);
 		return EResult::ErrorUnexpectedSectionOrder;
 	}
+	if (Summary.CellExportCount > 0 || Summary.CellImportCount > 0)
+	{
+		UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Asset %s contains unexpected VCells"), *SrcAsset);
+		return EResult::ErrorUnexpectedSectionOrder;
+	}
 
 	if (Summary.NameCount > 0)
 	{
@@ -1178,6 +1344,7 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_Deserialize()
 		// value but might not after patching (i.e. their use of the name differs based on context, and
 		// post-patching the FNames in those contexts no longer match.
 		NameToIndexMap.Empty(NameTable.Num());
+		UnchangedNames.Reserve(NameTable.Num());
 		RenameMap.Reserve(NameTable.Num());
 		AddedNames.Empty();
 		for (int32 i = 0; i < NameTable.Num(); ++i)
@@ -1192,6 +1359,10 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_Deserialize()
 		SoftObjectPathTable.Reserve(Summary.SoftObjectPathsCount);
 		for (int32 Idx = 0; Idx < Summary.SoftObjectPathsCount; ++Idx)
 		{
+			// Note, a non IsPersistent() archive is used to preserve the original
+			// FSoftObjectPaths found in the header, since those will refer to entries in the 
+			// NameTable. The call to SerializePath below will redirect FNames when using an
+			// IsPersistent archive which would make fixing up the nametable more difficult
 			FSoftObjectPath& PathRef = SoftObjectPathTable.AddDefaulted_GetRef();
 			PathRef.SerializePath(MemAr);
 		}
@@ -1242,6 +1413,8 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_Deserialize()
 
 		MemAr.Seek(Summary.ImportOffset);
 		ImportTable.Reserve(Summary.ImportCount);
+		ImportTablePatchedNames.Reserve(ImportTable.Num());
+		ImportNameToImportTableIndexLookup.Reserve(ImportTable.Num());
 		for (int32 ImportIndex = 0; ImportIndex < Summary.ImportCount; ++ImportIndex)
 		{
 			FObjectImport& Import = ImportTable.Emplace_GetRef();
@@ -1357,6 +1530,56 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_Deserialize()
 		}
 
 		AssetRegistryData.SectionSize = MemAr.Tell() - Summary.AssetRegistryDataOffset;
+
+		UE::AssetRegistry::FReadPackageDataDependenciesArgs DependenciesArgs;
+		DependenciesArgs.BinaryNameAwareArchive = &MemAr;
+		DependenciesArgs.AssetRegistryDependencyDataOffset = AssetRegistryData.PkgData.DependencyDataOffset;
+		DependenciesArgs.NumImports = Summary.ImportCount;
+		DependenciesArgs.NumSoftPackageReferences = Summary.SoftPackageReferencesCount;
+		DependenciesArgs.PackageVersion = Summary.GetFileVersionUE();
+
+		if (!UE::AssetRegistry::ReadPackageDataDependencies(DependenciesArgs))
+		{
+			UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Failed to deserialize asset registry data for %s"), *SrcAsset);
+			return EResult::ErrorFailedToDeserializeSourceAsset;
+		}
+
+		if (DependenciesArgs.ImportUsedInGame.Num() != Summary.ImportCount ||
+			DependenciesArgs.SoftPackageUsedInGame.Num() != Summary.SoftPackageReferencesCount)
+		{
+			UE_LOG(LogAssetHeaderPatcher, Error,
+				TEXT("Failed to deserialize asset registry data for %s. ReadPackageDataDependencies internal error: (%d != %d || %d != %d)."),
+				*SrcAsset, DependenciesArgs.ImportUsedInGame.Num(), Summary.ImportCount,
+				DependenciesArgs.SoftPackageUsedInGame.Num(), Summary.SoftPackageReferencesCount);
+			return EResult::ErrorFailedToDeserializeSourceAsset;
+		}
+
+		if ((AssetRegistryData.PkgData.DependencyDataOffset != INDEX_NONE) != (DependenciesArgs.AssetRegistryDependencyDataSize != 0))
+		{
+			// When writing the file, we use validity of Size to decide whether we write or skip the
+			// AssetRegistryDependencyData section, but in the earlier AssetRegistryData section we write the DependencyOffset
+			// based on whether the offset is valid. To prevent corruption, we need the validity of each to match. 
+			UE_LOG(LogAssetHeaderPatcher, Error,
+				TEXT("Failed to deserialize asset registry data for %s. DependencyDataOffset (%" INT64_FMT ") != -1 does not match AssetRegistryDependencyDataSize (%" INT64_FMT ") != 0."),
+				*DstAsset, AssetRegistryData.PkgData.DependencyDataOffset, DependenciesArgs.AssetRegistryDependencyDataSize);
+			return EResult::ErrorFailedToOpenDestinationFile;
+		}
+
+		AssetRegistryData.DependencyDataSectionSize = DependenciesArgs.AssetRegistryDependencyDataSize;
+		AssetRegistryData.ImportIndexUsedInGame.Reserve(Summary.ImportCount);
+		for (int32 ImportIndex = 0; ImportIndex < Summary.ImportCount; ++ImportIndex)
+		{
+			AssetRegistryData.ImportIndexUsedInGame.Add(ImportIndex, DependenciesArgs.ImportUsedInGame[ImportIndex]);
+		}
+		check(SoftPackageReferencesTable.Num() == Summary.SoftPackageReferencesCount); // Constructed above
+		AssetRegistryData.SoftPackageReferenceUsedInGame.Reserve(Summary.SoftPackageReferencesCount);
+		for (int32 SoftPackageIndex = 0; SoftPackageIndex < Summary.SoftPackageReferencesCount; ++SoftPackageIndex)
+		{
+			AssetRegistryData.SoftPackageReferenceUsedInGame.Add(SoftPackageReferencesTable[SoftPackageIndex],
+				DependenciesArgs.SoftPackageUsedInGame[SoftPackageIndex]);
+		}
+
+		AssetRegistryData.ExtraPackageDependencies = MoveTemp(DependenciesArgs.ExtraPackageDependencies);
 	}
 
 	return EResult::Success;
@@ -1549,7 +1772,7 @@ bool FAssetHeaderPatcherInner::DoPatch(FString& InOutString)
 
 						// Keep searching until the path is depleted since there might be more than one path to replace
 						// Skip to the end quote since we know we didn't have any matches within the quotes beyond the mount
-						PathView = FStringView(*StringToPatch + SecondQuotePos + 1);
+						PathView = FStringView(*StringToPatch + SecondQuotePos + 1 +(DstMountPoint.Len() - SrcMountPoint.Len())); // Dst - Src to account for new SecondQuotePos after replacement
 					}
 					else
 					{
@@ -1566,38 +1789,86 @@ bool FAssetHeaderPatcherInner::DoPatch(FString& InOutString)
 	return bDidPatch;
 }
 
+bool FAssetHeaderPatcherInner::AddFName(FName DstName)
+{
+	if (DstName == NAME_None)
+	{
+		return false;
+	}
+
+	FNameEntryId DstComparisonId = DstName.GetDisplayIndex();
+	FNameEntryId* RemappedFName = RenameMap.Find(DstComparisonId);
+	if (RemappedFName)
+	{
+		// We hit a case where we thought we needed to change the name in the NameTable
+		// but have now discovered some part of the header needs to use the old name. In such a case
+		// remove the remap and make it an add instead.
+		AddedNames.Add(*RemappedFName);
+		RenameMap.Remove(DstComparisonId);
+	}
+	else
+	{
+		AddedNames.Add(DstComparisonId);
+	}
+	UnchangedNames.Add(DstComparisonId);
+	return true;
+}
+
 bool FAssetHeaderPatcherInner::RemapFName(FName SrcName, FName DstName)
 {
-	// NameTable entries only care about the comparison form (no number) so 
-	// only consider that for remapping purposes
-	FNameEntryId SrcComparisonId = SrcName.GetDisplayIndex();
-	FNameEntryId DstComparisonId = DstName.GetDisplayIndex();
-	if (SrcComparisonId == DstComparisonId)
+	// None won't appear in the NameTable so skip any None passed in here
+	if (SrcName == NAME_None)
 	{
 		return false;
 	}
 	checkf(DstName != NAME_None, TEXT("There should never be a None FName in the NameTable"));
 
-	FNameEntryId* RemappedFName = RenameMap.Find(SrcComparisonId);
-	if (RemappedFName)
+	// NameTable entries only care about the comparison form (no number) so 
+	// only consider that for remapping purposes
+	FNameEntryId SrcComparisonId = SrcName.GetDisplayIndex();
+	FNameEntryId DstComparisonId = DstName.GetDisplayIndex();
+
+	// Since we do fuzzy matching against AssetRegistryTag data, we might get SrcNames not in the FName table as input; ignore these.
+	if (!NameToIndexMap.Contains(SrcComparisonId))
 	{
-		// We already have a mapping. That is fine; we might have used the same FName in more than one place.
-		// However, we need to be certain we are renaming the name to the same new name. If not, this means
-		// the originals names overlapped but in the patched case they don't (e.g. A class FName may have matched a Package
-		// name, but after patching it's possible _only_ the Package name has changed. In such a case we don't want to rename the 
-		// class name inadvertently by patching the shared NameTable entry. If we have a mismatch with the new patched 
-		// name, record the new name and we will append it to the NameTable later.
-		if (*RemappedFName != DstComparisonId)
-		{
-			AddedNames.Add(DstComparisonId);
-		}
+		return false;
+	}
+
+	// Previously it was thought that any FName at the front of the NameTable is an FName used by export data and should not be patched
+	// since we can't know the context in which the user uses the FName. This is true, however it's quite common for PropertyTags and other
+	// common types to be "ExportData" that refers to paths that will be patched and must stay in sync. As such if we come across one of these
+	// paths when patching exports normally, we must replace it. We still do not do a generic walk of the FNameTable for patching without context
+	// as that will be error-prone however we allow patching the "ExportData" section of the NameTable when we know there is an overlap with
+	// header FNames and ExportData FNames.
+	constexpr bool bIsExportDataFName = false; // NameToIndexMap[SrcComparisonId] < Summary.NamesReferencedFromExportDataCount;
+
+	bool bNeedRemap = SrcComparisonId != DstComparisonId;
+	if (!bNeedRemap)
+	{
+		AddFName(SrcName);
+		return false;
 	}
 	else
 	{
-		RenameMap.Add(SrcComparisonId, DstComparisonId);
-	}
+		FNameEntryId* RemappedFName = RenameMap.Find(SrcComparisonId);
 
-	return true;
+		bool bForceAddName = bIsExportDataFName || (RemappedFName && *RemappedFName != DstComparisonId) || UnchangedNames.Contains(SrcComparisonId);
+		if (bForceAddName)
+		{
+			// We already have a _different_ remapping, a header entry is still relying on the original name or this is a name used by the Export payload
+			// in which case we can't safely modify it. That is fine; we might have used the same FName in more than one place.
+			// We need to be certain we are renaming only the names we care about in context. If not, shared names in the NameTable might change
+			// incorrectly (e.g. A class FName may have matched a Package FName, thus sharing a NameTable entry, but after patching it's possible _only_ 
+			// the Package name has changed. In such a case we don't want to rename the class name inadvertently by patching the shared NameTable entry. 
+			// If we have a mismatch with the new patched name, record the new name and we will append it to the NameTable later.
+			AddedNames.Add(DstComparisonId);
+		}
+		else
+		{
+			RenameMap.Add(SrcComparisonId, DstComparisonId);
+		}
+		return true;
+	}
 }
 
 bool FAssetHeaderPatcherInner::DoPatch(FName& InOutName)
@@ -1614,6 +1885,373 @@ bool FAssetHeaderPatcherInner::DoPatch(FName& InOutName)
 	return false;
 }
 
+void FAssetHeaderPatcherInner::GetExportTablePatches(TArray<FExportPatch>& OutExportPatches)
+{
+	OutExportPatches.Reserve(ExportTable.Num());
+	for (int32 i = 0; i < ExportTable.Num(); ++i)
+	{
+		FObjectExport& Export = ExportTable[i];
+		FCoreRedirectObjectName SrcResourceName = GetFullObjectNameFromObjectResource(Export, true /*bIsExport*/);
+		FCoreRedirectObjectName DstResourceName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_AllMask, SrcResourceName);
+		if (RemapFName(SrcResourceName.ObjectName, DstResourceName.ObjectName))
+		{
+			FExportPatch ExportPatch;
+			ExportPatch.TableIndex = i;
+			ExportPatch.ObjectName = DstResourceName.ObjectName;
+			OutExportPatches.Add(MoveTemp(ExportPatch));
+		}
+	}
+}
+
+static FName GetObjectResourceNameFromCoreRedirectObjectName(const FCoreRedirectObjectName& InName)
+{
+	return !InName.ObjectName.IsNone() ? InName.ObjectName : InName.PackageName;
+}
+
+FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::GetImportTablePatches(TArray<FImportPatch>& OutImportPatches, int32& OutNewImportCount)
+{
+	OutNewImportCount = 0;
+	OutImportPatches.Reserve(ImportTable.Num());
+	
+	struct FPatchDataForImport
+	{
+		int32 PatchIndex = INDEX_NONE;
+		FCoreRedirectObjectName SrcImportPath;
+		FCoreRedirectObjectName DstImportPath;
+		bool bPatched = false;
+		bool bSkipImportTableWalkForRedirectedOuters = false;
+	};
+	TArray<FPatchDataForImport> ImportIndexToPatchData;
+	ImportIndexToPatchData.SetNum(ImportTable.Num());
+
+	for (int32 ImportIndex = 0; ImportIndex < ImportTable.Num(); ++ImportIndex)
+	{
+		FObjectImport& Import = ImportTable[ImportIndex];
+		FPatchDataForImport& PatchDataForImport = ImportIndexToPatchData[ImportIndex];
+
+		// For each FObjectResource, immediately patch the FNames that do not impact other imports or exports.
+		const FCoreRedirectObjectName SrcImportClass(Import.ClassName, NAME_None, Import.ClassPackage);
+		const FCoreRedirectObjectName DstImportClass = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Class | ECoreRedirectFlags::Type_Package, SrcImportClass);
+
+		Import.ClassName = RemapFName(SrcImportClass.ObjectName, DstImportClass.ObjectName)
+			? DstImportClass.ObjectName : SrcImportClass.ObjectName;
+
+		Import.ClassPackage = RemapFName(SrcImportClass.PackageName, DstImportClass.PackageName)
+			? DstImportClass.PackageName : SrcImportClass.PackageName;
+
+#if WITH_EDITORONLY_DATA
+		const FCoreRedirectObjectName SrcImportPackageName(NAME_None, NAME_None, Import.PackageName);
+		const FCoreRedirectObjectName DstImportPackageName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, SrcImportPackageName);
+		Import.PackageName = RemapFName(SrcImportPackageName.PackageName, DstImportPackageName.PackageName)
+			? DstImportPackageName.PackageName : SrcImportPackageName.PackageName;
+#endif
+
+		// Look up whether there is a specific redirect for the full path of the import.
+		PatchDataForImport.SrcImportPath = GetFullObjectNameFromObjectResource(Import, false /*bIsExport*/, false /*bWalkImportsOnly*/);
+		PatchDataForImport.DstImportPath = FCoreRedirects::GetRedirectedName(FCoreRedirects::GetFlagsForTypeName(Import.ClassPackage, Import.ClassName), PatchDataForImport.SrcImportPath);
+
+		// Record the remapping of the FName in the FObjectResource (whether or not it was redirected)
+		FName SrcObjectResourceName = GetObjectResourceNameFromCoreRedirectObjectName(PatchDataForImport.SrcImportPath);
+		FName DstObjectResourceName = GetObjectResourceNameFromCoreRedirectObjectName(PatchDataForImport.DstImportPath);
+		RemapFName(SrcObjectResourceName, DstObjectResourceName);
+
+		// All objects within a redirected outer are moved along with that outer, but the CoreRedirects system does not find the redirect of the outer unless
+		// we look for it specifically. We handle this case in the loop below, after we have processed all imports looking for redirects specific to them.
+		PatchDataForImport.bPatched = PatchDataForImport.SrcImportPath != PatchDataForImport.DstImportPath;
+		if (PatchDataForImport.bPatched)
+		{
+			// If our outer was patched (i.e. we had a direct match) or there is no outer but our package changed, ensure we don't use the ImportTable to 
+			// check for redirected outers that should apply to this Import as we may incorrectly change an OuterName/PackageName back to the SrcName 
+			// if that outer name is still in use after redirection. (e.g. an object moved out of a package to a new package but both packages are still valid imports)
+			PatchDataForImport.bSkipImportTableWalkForRedirectedOuters = (PatchDataForImport.SrcImportPath.OuterName != PatchDataForImport.DstImportPath.OuterName) ||
+				(PatchDataForImport.DstImportPath.OuterName.IsNone() && PatchDataForImport.SrcImportPath.PackageName != PatchDataForImport.DstImportPath.PackageName);
+			PatchDataForImport.PatchIndex = OutImportPatches.Num();
+
+			FImportPatch& ImportPatch = OutImportPatches.Emplace_GetRef();
+			ImportPatch.ClassName = Import.ClassName;
+			ImportPatch.ClassPackage = Import.ClassPackage;
+#if WITH_EDITORONLY_DATA
+			ImportPatch.PackageName = Import.PackageName;
+#endif
+			bool* UsedInGame = AssetRegistryData.ImportIndexUsedInGame.Find(ImportIndex);
+			ImportPatch.bUsedInGame = UsedInGame ? *UsedInGame : true;
+			ImportPatch.TableIndex = ImportIndex;
+			ImportPatch.ObjectName = DstObjectResourceName;
+			ImportPatch.OuterIndex = Import.OuterIndex;
+		}
+	}
+
+	// Now that redirects specifically for each import have been detected, go through the list of imports again and assign
+	// DstImportPath based on their (possibly redirected) outer.
+	for (int32 ImportIndex = 0; ImportIndex < ImportTable.Num(); ++ImportIndex)
+	{
+		FObjectImport& Import = ImportTable[ImportIndex];
+		FPatchDataForImport& PatchDataForImport = ImportIndexToPatchData[ImportIndex];
+
+		if (!PatchDataForImport.bSkipImportTableWalkForRedirectedOuters)
+		{
+			// Recursively evaluate all outers of the import, and then evaluate the import
+			TArray<int32, TInlineAllocator<10>> ImportsToEvaluate;
+			ImportsToEvaluate.Add(ImportIndex);
+			for (FPackageIndex OuterIndex = Import.OuterIndex; !OuterIndex.IsNull(); )
+			{
+				if (OuterIndex.IsExport())
+				{
+					// We don't have data on the export, so stop.
+					// TODO: This is incorrect, we need to get the remapped destination from the export to know
+					// the correct destination for the import.
+					break;
+				}
+				check(OuterIndex.IsImport());
+				int32 OuterImportIndex = OuterIndex.ToImport();
+				FObjectImport& OuterImport = ImportTable[OuterImportIndex];
+				FPatchDataForImport& PatchDataForOuter = ImportIndexToPatchData[OuterImportIndex];
+				if (PatchDataForOuter.bSkipImportTableWalkForRedirectedOuters)
+				{
+					break;
+				}
+				ImportsToEvaluate.Add(OuterImportIndex);
+				OuterIndex = OuterImport.OuterIndex;
+			}
+
+			while (!ImportsToEvaluate.IsEmpty())
+			{
+				int32 ImportIndexToEvaluate = ImportsToEvaluate.Pop(EAllowShrinking::No);
+				FObjectImport& ImportToEvaluate = ImportTable[ImportIndexToEvaluate];
+				FPatchDataForImport& PatchDataToEvaluate = ImportIndexToPatchData[ImportIndexToEvaluate];
+				if (PatchDataToEvaluate.bSkipImportTableWalkForRedirectedOuters)
+				{
+					// Shouldn't be possible, but somehow we already evaluated this, cycle in the outer chain?
+					continue;
+				}
+
+				if (ImportToEvaluate.OuterIndex.IsNull())
+				{
+					// This import has no outer, it is a package. We did not find a redirect specifically for it,
+					// and it has no outer to move along with, so it has no redirect. Mark it skipped and do nothing.
+					PatchDataToEvaluate.bSkipImportTableWalkForRedirectedOuters = true;
+				}
+				else if (ImportToEvaluate.OuterIndex.IsExport())
+				{
+					// We don't have data on the export, so we cannot read the transformed path for the import under it.
+					// TODO: This is incorrect, we need to get the remapped destination from the export to know
+					// the correct destination for the import.
+					PatchDataToEvaluate.bSkipImportTableWalkForRedirectedOuters = true;
+				}
+				else
+				{
+					int32 OuterImportIndex = ImportToEvaluate.OuterIndex.ToImport();
+					FPatchDataForImport& PatchDataForOuter = ImportIndexToPatchData[OuterImportIndex];
+					PatchDataToEvaluate.DstImportPath = FCoreRedirectObjectName::AppendObjectName(
+						PatchDataForOuter.DstImportPath, PatchDataToEvaluate.DstImportPath.ObjectName);
+					PatchDataToEvaluate.bSkipImportTableWalkForRedirectedOuters = true;
+				}
+			}
+		}
+
+		check(PatchDataForImport.bSkipImportTableWalkForRedirectedOuters);
+
+		// Record that the (possibly redirected) full path of the destination of this import is in this import index
+		ImportNameToImportTableIndexLookup.Add(PatchDataForImport.DstImportPath, ImportIndex);
+		ImportTablePatchedNames.Add({ PatchDataForImport.SrcImportPath, PatchDataForImport.DstImportPath });
+	}
+
+	// Loop over all imports, and update their outerindex. If an import for their outer does not already exist, add it on to the end.
+	// Keep iterating over the added elements that we add on to the end until we don't add any more.
+	for (int32 ImportIndex = 0;
+		ImportIndex < ImportIndexToPatchData.Num(); // Num can change during the loop
+		++ImportIndex)
+	{
+		FCoreRedirectObjectName ImportPath = ImportIndexToPatchData[ImportIndex].DstImportPath;
+		// Do not create a pointer into ImportIndexToPatchData after we have done any necessary adds into ImportIndexToPatchData
+		FPatchDataForImport* PatchDataForImport = nullptr;
+
+		FPackageIndex DstOuterIndex;
+		if (ImportPath.ObjectName.IsNone())
+		{
+			// A package, no outer
+			DstOuterIndex = FPackageIndex();
+		}
+		else
+		{
+			FCoreRedirectObjectName OuterPath = FCoreRedirectObjectName::GetParent(ImportPath);
+			if (OuterPath.PackageName == this->DstPackagePath)
+			{
+				// The outer of the import is an export (this happens when the import is an external actor package,
+				// and the external actor is a child of a ULevel in this map package).
+				// Keep the old OuterIndex. TODO: Read the correct package path from a map that we construct from remapped export name to export index,
+				// so that we can handle replacing the outerindex for new outer imports
+				PatchDataForImport = &ImportIndexToPatchData[ImportIndex];
+				if (PatchDataForImport->bPatched)
+				{
+					DstOuterIndex = OutImportPatches[PatchDataForImport->PatchIndex].OuterIndex;
+				}
+				else
+				{
+					// The only unpatched imports have to be ones from the ImportTable of the pretransformed package
+					check(ImportIndex < ImportTable.Num());
+					DstOuterIndex = ImportTable[ImportIndex].OuterIndex;
+				}
+			}
+			else
+			{
+				// The outer of an import is an import, and we need to find or add it in our importtable
+				int32& ExistingOuterIndex = ImportNameToImportTableIndexLookup.FindOrAdd(OuterPath, INDEX_NONE);
+				if (ExistingOuterIndex == INDEX_NONE)
+				{
+					// If the outer is not already in the list of imports, add on another FImportPatch to hold the outer
+					int32 OuterPatchIndex = OutImportPatches.Num();
+					FImportPatch& OuterPatch = OutImportPatches.Emplace_GetRef();
+					int32 OuterImportIndex = ImportIndexToPatchData.Num();
+					FPatchDataForImport& OuterPatchData = ImportIndexToPatchData.Emplace_GetRef();
+					OuterPatchData.bPatched = true;
+					OuterPatchData.DstImportPath = OuterPath;
+					OuterPatchData.PatchIndex = OuterPatchIndex;
+					ExistingOuterIndex = OuterImportIndex;
+
+					if (OuterPath.ObjectName.IsNone())
+					{
+						// Outer is a package
+						OuterPatch.ClassName = FName(TEXT("Package"));
+						OuterPatch.ClassPackage = FName(TEXT("/Script/CoreUObject"));
+					}
+					else
+					{
+						// Outer is an object inside a package.
+						// We don't know the class name and package of the outer, so set it to /Script/CoreUObject.Object.
+						// TODO: Is there anyway to find this out? A better guess is to copy it from the previous outer.
+						OuterPatch.ClassName = FName(TEXT("Object"));
+						OuterPatch.ClassPackage = FName(TEXT("/Script/CoreUObject"));
+					}
+					AddFName(OuterPatch.ClassName);
+					AddFName(OuterPatch.ClassPackage);
+#if WITH_EDITORONLY_DATA
+					// We don't have any information about whether the outer object has an external package. For now we
+					// just don't support that case for redirects, and assume the outer is not in an external package.
+					OuterPatch.PackageName = NAME_None;
+#endif
+					// Set the Outer to UsedInGame if the import that has it as the outer is UsedInGame.
+					PatchDataForImport = &ImportIndexToPatchData[ImportIndex];
+					if (PatchDataForImport->bPatched)
+					{
+						OuterPatch.bUsedInGame = OutImportPatches[PatchDataForImport->PatchIndex].bUsedInGame;
+					}
+					else
+					{
+						bool* UsedInGame = AssetRegistryData.ImportIndexUsedInGame.Find(ImportIndex);
+						OuterPatch.bUsedInGame = UsedInGame ? *UsedInGame : true;
+					}
+					OuterPatch.TableIndex = OuterImportIndex;
+					OuterPatch.ObjectName = GetObjectResourceNameFromCoreRedirectObjectName(OuterPath);
+					AddFName(OuterPatch.ObjectName);
+					// OuterIndex of the outer is not yet known. Set to null. If the outer is a package this is correct,
+					// otherwise it is incorrect and we have to overwrite it later when we reach the outer in our iteration over
+					// ImportIndexToPatchData.
+					OuterPatch.OuterIndex = FPackageIndex();
+				}
+				DstOuterIndex = FPackageIndex::FromImport(ExistingOuterIndex);
+			}
+		}
+
+		// If we have already patched, just assign the outer index.
+		PatchDataForImport = &ImportIndexToPatchData[ImportIndex];
+		if (PatchDataForImport->bPatched)
+		{
+			OutImportPatches[PatchDataForImport->PatchIndex].OuterIndex = DstOuterIndex;
+		}
+		else
+		{
+			// The only unpatched imports have to be ones from the ImportTable of the pretransformed package
+			check(ImportIndex < ImportTable.Num());
+			FObjectImport& Import = ImportTable[ImportIndex];
+
+			// If the outer has changed and we have not already patched, turn this into a patch.
+			if (Import.OuterIndex != DstOuterIndex)
+			{
+				PatchDataForImport->bPatched = true;
+				PatchDataForImport->PatchIndex = OutImportPatches.Num();
+				FImportPatch& ImportPatch = OutImportPatches.Emplace_GetRef();
+				ImportPatch.ClassName = Import.ClassName;
+				ImportPatch.ClassPackage = Import.ClassPackage;
+#if WITH_EDITORONLY_DATA
+				ImportPatch.PackageName = Import.PackageName;
+#endif
+				bool* UsedInGame = AssetRegistryData.ImportIndexUsedInGame.Find(ImportIndex);
+				ImportPatch.bUsedInGame = UsedInGame ? *UsedInGame : true;
+				ImportPatch.TableIndex = ImportIndex;
+				ImportPatch.ObjectName = Import.ObjectName;
+				ImportPatch.OuterIndex = DstOuterIndex;
+			}
+		}
+	}
+
+	OutNewImportCount = ImportIndexToPatchData.Num() - ImportTable.Num();
+	return FAssetHeaderPatcher::EResult::Success;
+}
+
+void FAssetHeaderPatcherInner::PatchExportAndImportTables(const TArray<FExportPatch>& InExportPatches, const TArray<FImportPatch>& InImportPatches, const int32 InNewImportCount)
+{
+	// Any FPackageIndex that IsExport() will not change since we do not add or remove entries from the ExportTable.
+	// For Imports we may have changed import names such that we resulted in new imports and now imports that are no longer
+	// in use and should be removed (to avoid unnecessary overhead when loading). However, as far as I can tell we can't 
+	// determine what to remove based on what is used since we append extra imports during serialization that don't have any
+	// Exports or Imports referring to them (e.g. CDO subobjects are like this). As such we append our import patches as new imports
+	// if we can't stomp over existing entries in the table. We then fixup any FPackageIndex members that might be using old indices that we
+	// know we have explicitly changed due to additions.
+
+	ImportTable.SetNum(ImportTable.Num() + InNewImportCount);
+	for (const FImportPatch& ImportPatch : InImportPatches)
+	{
+		const int32 Index = ImportPatch.TableIndex;
+		check(Index < ImportTable.Num());
+
+		FObjectImport& Import = ImportTable[Index];
+		Import.ObjectName = ImportPatch.ObjectName;
+		Import.OuterIndex = ImportPatch.OuterIndex;
+		Import.ClassName = ImportPatch.ClassName;
+		Import.ClassPackage = ImportPatch.ClassPackage;
+#if WITH_EDITORONLY_DATA
+		Import.OldClassName = NAME_None;
+		Import.PackageName = ImportPatch.PackageName;
+#endif
+		AssetRegistryData.ImportIndexUsedInGame.Add(Index, ImportPatch.bUsedInGame);
+	}
+
+	for (const FExportPatch& ExportPatch : InExportPatches)
+	{
+		// Patching cannot result in new Exports
+		const int32 Index = ExportPatch.TableIndex;
+		check(Index < ExportTable.Num());
+
+		FObjectExport& Export = ExportTable[Index];
+		Export.ObjectName = ExportPatch.ObjectName;
+#if WITH_EDITORONLY_DATA
+		Export.OldClassName = NAME_None;
+#endif
+	}
+
+	// Walk through our Exports and ensure any FPackageIndex they have is pointing to the correct location
+	auto RemapIndex = [this](FPackageIndex& Index)
+		{
+			if (Index.IsImport())
+			{
+				FCoreRedirectObjectName PatchedName = ImportTablePatchedNames[Index.ToImport()].Value;
+				Index = FPackageIndex::FromImport(ImportNameToImportTableIndexLookup[PatchedName]);
+			}
+		};
+
+	for (FObjectExport& Export : ExportTable)
+	{
+		RemapIndex(Export.ClassIndex);
+		RemapIndex(Export.SuperIndex);
+		RemapIndex(Export.TemplateIndex);
+		RemapIndex(Export.OuterIndex);
+	}
+
+	// We may have added new Imports so ensure the Summary is accurate
+	Summary.ImportCount = ImportTable.Num();
+}
+
 void FAssetHeaderPatcherInner::PatchNameTable()
 {
 	// Note, no number is assigned when replacing FNames as the NameTable only tracks unnumbered names
@@ -1625,20 +2263,29 @@ void FAssetHeaderPatcherInner::PatchNameTable()
 		FNameEntryId SrcName = Pair.Key;
 		FNameEntryId DstName = Pair.Value;
 		int32* pSrcIndex = NameToIndexMap.Find(SrcName);
-		checkf(pSrcIndex && *pSrcIndex < NameTable.Num(), TEXT("An FName remapping was done for a name (%s) not in the NameTable."), *FName::CreateFromDisplayId(DstName, NAME_NO_NUMBER_INTERNAL).ToString());
+		checkf(pSrcIndex && *pSrcIndex < NameTable.Num(), TEXT("An FName remapping was done for a name (%s) not in the NameTable."),
+			*FName::CreateFromDisplayId(DstName, NAME_NO_NUMBER_INTERNAL).ToString());
 		int32 SrcIndex = *pSrcIndex;
 
 		NameTable[SrcIndex] = FName::CreateFromDisplayId(DstName, NAME_NO_NUMBER_INTERNAL);
+		NameToIndexMap.Remove(SrcName);
 		NameToIndexMap.Add(DstName, SrcIndex);
 	}
 
 	for (FNameEntryId NewName : AddedNames)
 	{
+		if (NameToIndexMap.Contains(NewName))
+		{
+			// Definition of an AddedName is that an original name was remapped to a name, and we couldn't remove the
+			// original name for one of several reasons, so we want to add the remapped name to the nametable.
+			// But it is possible that remapped name already exists, so we don't need to add it.
+			continue;
+		}
 		FName NewFName = FName::CreateFromDisplayId(NewName, NAME_NO_NUMBER_INTERNAL);
 		int32 NameTableIndex = NameTable.Num();
 
 		NameTable.Add(NewFName);
-		NameToIndexMap.Add(NewFName.GetDisplayIndex(), NameTableIndex);
+		NameToIndexMap.Add(NewName, NameTableIndex);
 	}
 
 	Summary.NameCount = NameTable.Num();
@@ -1646,20 +2293,49 @@ void FAssetHeaderPatcherInner::PatchNameTable()
 
 bool FAssetHeaderPatcherInner::DoPatch(FSoftObjectPath& InOutSoft)
 {
-	FTopLevelAssetPath InOutTopLevelAssetPath = InOutSoft.GetAssetPath();
-	if (!DoPatch(InOutTopLevelAssetPath))
+	// FSoftObjectPaths are special in that while we may have an explict remapping 
+	// provided to the patcher, there may also be redirects stored in the global GRedirectCollector 
+	// reflecting on-disk object redirectors.
+	// Redirectors will be applied during FSoftObjectPath serialization so we need to account for
+	// that when patching so the nametable can be updated appropriately.
+
+	// Honour explictly remapped paths first. Even if this succeeds we need to handle redirectors
+	// because FSoftObjectPath serialization will always apply them.
+
+	// Special care is needed to check to see if a patch is done via remapping or via redirects before we assume the 
+	// name should be marked as unchanging (causing any future patching to the name to be an add in the NameTable). If we have a redirect 
+	// but not remapping, the failed remapping could marked the srcname as unchanging erroneously.
+	FTopLevelAssetPath SrcTopLevelAssetPath = InOutSoft.GetAssetPath();
+	const FCoreRedirectObjectName DstTopLevelAssetPathObjectName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_AllMask, SrcTopLevelAssetPath);
+	FTopLevelAssetPath DstTopLevelAssetPath(DstTopLevelAssetPathObjectName.ToString());
+	bool bPatched = SrcTopLevelAssetPath != DstTopLevelAssetPath;
+	if (bPatched)
 	{
-		return false;
+		InOutSoft.SetPath(DstTopLevelAssetPath, InOutSoft.GetSubPathString());
 	}
 
-	InOutSoft.SetPath(InOutTopLevelAssetPath, InOutSoft.GetSubPathString());
-	return true;
+// Only run in Editor builds as FSoftObjectPath only runs PreSavePath during SerializePath in editor builds
+#if WITH_EDITOR
+	if (InOutSoft.PreSavePath(nullptr))
+	{
+		bPatched = true;
+		DstTopLevelAssetPath = InOutSoft.GetAssetPath();
+	}
+#endif
+
+	if (bPatched)
+	{
+		RemapFName(SrcTopLevelAssetPath.GetAssetName(), DstTopLevelAssetPath.GetAssetName());
+		RemapFName(SrcTopLevelAssetPath.GetPackageName(), DstTopLevelAssetPath.GetPackageName());
+	}
+
+	return bPatched;
 }
 
-bool FAssetHeaderPatcherInner::DoPatch(FObjectResource& InOutResource, bool bIsExport, FName& OutPatchedObjectName)
+FCoreRedirectObjectName FAssetHeaderPatcherInner::GetFullObjectNameFromObjectResource(const FObjectResource& InResource, bool bIsExport, bool bWalkImportsOnly)
 {
 	bool bOutermostIsExport = bIsExport;
-	FPackageIndex OuterIndex = InOutResource.OuterIndex;
+	FPackageIndex OuterIndex = InResource.OuterIndex;
 	TArray<FName, TInlineAllocator<8>> OuterStack;
 	while (!OuterIndex.IsNull())
 	{
@@ -1668,6 +2344,10 @@ bool FAssetHeaderPatcherInner::DoPatch(FObjectResource& InOutResource, bool bIsE
 		{
 			bOutermostIsExport = false;
 			OuterResource = &ImportTable[OuterIndex.ToImport()];
+		}
+		else if (bWalkImportsOnly)
+		{
+			break;
 		}
 		else
 		{
@@ -1682,22 +2362,22 @@ bool FAssetHeaderPatcherInner::DoPatch(FObjectResource& InOutResource, bool bIsE
 	FName SrcObjectName;
 	FName SrcOuterName;
 	FName SrcPackageName;
-	bool bRemapByPackageName = false;
+	bool bRemapByPackage = false;
 	if (OuterStack.Num() == 0)
 	{
 		if (bOutermostIsExport)
 		{
-			SrcPackageName = OriginalPackagePath;		// /Package/Package
+			SrcPackageName = OriginalPackagePath;	// /Package/Package
 			SrcOuterName = NAME_None;
-			SrcObjectName = InOutResource.ObjectName;	// MyObject
+			SrcObjectName = InResource.ObjectName;	// MyObject
 		}
 		else
 		{
 			// The ObjectName is a package
-			SrcPackageName = InOutResource.ObjectName;	// /Package/Package
+			SrcPackageName = InResource.ObjectName;	// /Package/Package
 			SrcOuterName = NAME_None;
 			SrcObjectName = NAME_None;
-			bRemapByPackageName = true;
+			bRemapByPackage = true;
 		}
 	}
 	else
@@ -1708,7 +2388,7 @@ bool FAssetHeaderPatcherInner::DoPatch(FObjectResource& InOutResource, bool bIsE
 		while (!OuterStack.IsEmpty())
 		{
 			FName Outer = OuterStack.Pop();
-			Outer.ToString(OuterString);
+			Outer.AppendString(OuterString);
 			OuterString.AppendChar(TEXT('.'));
 		}
 		if (OuterString.Len())
@@ -1716,29 +2396,10 @@ bool FAssetHeaderPatcherInner::DoPatch(FObjectResource& InOutResource, bool bIsE
 			OuterString.RemoveSuffix(1);
 		}
 		SrcOuterName = FName(OuterString);
-		SrcObjectName = InOutResource.ObjectName;
+		SrcObjectName = InResource.ObjectName;
 	}
 	
-	const FCoreRedirectObjectName SrcObjectPath(SrcObjectName, SrcOuterName, SrcPackageName);
-	const FCoreRedirectObjectName DstObjectPath = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_AllMask, SrcObjectPath);
-
-	bool bPatched = false;
-	if (!bRemapByPackageName)
-	{
-		bPatched = RemapFName(SrcObjectPath.ObjectName, DstObjectPath.ObjectName);
-		OutPatchedObjectName = DstObjectPath.ObjectName;
-	}
-	else
-	{
-		bPatched = RemapFName(SrcObjectPath.PackageName, DstObjectPath.PackageName);
-		OutPatchedObjectName = DstObjectPath.PackageName;
-	}
-
-#if WITH_EDITORONLY_DATA
-	InOutResource.OldClassName = NAME_None;
-#endif
-
-	return bPatched;
+	return FCoreRedirectObjectName(SrcObjectName, SrcOuterName, SrcPackageName);
 }
 
 bool FAssetHeaderPatcherInner::DoPatch(FTopLevelAssetPath& InOutPath)
@@ -1823,21 +2484,14 @@ bool FAssetHeaderPatcherInner::DoPatch(FThumbnailEntry& InThumbnailEntry)
 
 	if (bPatched)
 	{
-		// Since we patched, we will cause the inline string name to affect the thumbnail offsets. Calculate the size change
-		// here so we can use it during writing where we will fix up the offsets.
-		int32 Delta = -(InThumbnailEntry.ObjectShortClassName.Len() + InThumbnailEntry.ObjectPathWithoutPackageName.Len());
-
 		InThumbnailEntry.ObjectShortClassName = RedirectedClassName.ObjectName.ToString();
 		InThumbnailEntry.ObjectPathWithoutPackageName = RedirectedTopLevelAssetName.ObjectName.ToString();
-		Delta += InThumbnailEntry.ObjectShortClassName.Len() + InThumbnailEntry.ObjectPathWithoutPackageName.Len();
-
-		InThumbnailEntry.Delta = Delta;
 	}
 
 	return bPatched;
 }
 
-void FAssetHeaderPatcherInner::PatchHeader_PatchSections()
+FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_PatchSections()
 {
 	// Package Summary
 	{
@@ -1847,88 +2501,31 @@ void FAssetHeaderPatcherInner::PatchHeader_PatchSections()
 		// This is a string, so we do not want to Remap the patched name unless it's a non-OFPA
 		// package, in which case there will be an FName entry for this path
 		Summary.PackageName = DstPackageName.PackageName.ToString();
+		DstPackagePath = DstPackageName.PackageName;
 		
 		// It seems that non-OFPA packages tend to have the package name in the nametable, 
 		// however it isn't a guarantee, so we confirm the name is there before remapping and
 		// extend this special case of NameTable patching to all packages, OFPA or not.
 		if (NameToIndexMap.Find(OriginalPackagePath.GetDisplayIndex()))
 		{
+			bIsPackagePathInNametable = true;
 			RemapFName(OriginalPackagePath, DstPackageName.PackageName);
 		}
 	}
 
-	// Patching of the FObjectResource ObjectNames is deferred since when patching we need to 
-	// walk the original names to determine if they need patching in the first place
-	TMap<int32, FName> PatchedExportObjectNames;
-	TMap<int32, FName> PatchedImportObjectNames;
-
-	// Export Table
+	// For Import and Export Tables we need to generate patches for both and apply them afterwards. This is due to the ObjectPaths
+	// being patched being split across multiple Export and Import entries that refer to one another. Patching them as we go would
+	// change the ObjectPaths of Exports/Imports we may need to patch but won't be able to deduce the original, unpatched ObjectPath.
+	TArray<FExportPatch> ExportPatches;
+	int32 NewImportCount = 0;
+	TArray<FImportPatch> ImportPatches;
+	GetExportTablePatches(ExportPatches);
+	FAssetHeaderPatcher::EResult Result = GetImportTablePatches(ImportPatches, NewImportCount);
+	if (Result != FAssetHeaderPatcher::EResult::Success)
 	{
-		PatchedExportObjectNames.Reserve(ExportTable.Num());
-		for (int32 i = 0; i < ExportTable.Num(); ++i)
-		{
-			FObjectExport& Export = ExportTable[i];
-			FName PatchedObjectName;
-			if (DoPatch(Export, true, PatchedObjectName))
-			{
-				PatchedExportObjectNames.Add(i, PatchedObjectName);
-			}
-		}
+		return Result;
 	}
-
-	// Import table
-	{
-		PatchedImportObjectNames.Reserve(ImportTable.Num());
-		for (int32 i = 0; i < ImportTable.Num(); ++i)
-		{
-			FObjectImport& Import = ImportTable[i];
-			FName PatchedObjectName;
-			if (DoPatch(Import, false, PatchedObjectName))
-			{
-				PatchedImportObjectNames.Add(i, PatchedObjectName);
-			}
-
-			const FCoreRedirectObjectName SrcClass(Import.ClassName, NAME_None, Import.ClassPackage);
-			const FCoreRedirectObjectName DstClass = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Class | ECoreRedirectFlags::Type_Package, SrcClass);
-
-			if (RemapFName(SrcClass.ObjectName, DstClass.ObjectName))
-			{
-				Import.ClassName = DstClass.ObjectName;
-			}
-
-			if (RemapFName(SrcClass.PackageName, DstClass.PackageName))
-			{
-				Import.ClassPackage = DstClass.PackageName;
-			}
-
-#if WITH_EDITORONLY_DATA
-			const FCoreRedirectObjectName SrcPackage(NAME_None, NAME_None, Import.PackageName);
-			const FCoreRedirectObjectName DstPackage = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, SrcPackage);
-
-			if (RemapFName(SrcPackage.PackageName, DstPackage.PackageName))
-			{
-				Import.PackageName = DstPackage.PackageName;
-			}
-#endif
-		}
-	}
-
-	// Finish the FObjectResource patching that was deferred above for the ExportTable and ImportTable
-	{
-		for (auto& Pair : PatchedExportObjectNames)
-		{
-			int32 Index = Pair.Key;
-			FName PatchedName = Pair.Value;
-			ExportTable[Index].ObjectName = PatchedName;
-		}
-
-		for (auto& Pair : PatchedImportObjectNames)
-		{
-			int32 Index = Pair.Key;
-			FName PatchedName = Pair.Value;
-			ImportTable[Index].ObjectName = PatchedName;
-		}
-	}
+	PatchExportAndImportTables(ExportPatches, ImportPatches, NewImportCount);
 
 	// Soft paths
 	for (FSoftObjectPath& SoftObjectPath : SoftObjectPathTable)
@@ -1942,11 +2539,14 @@ void FAssetHeaderPatcherInner::PatchHeader_PatchSections()
 		DoPatch(GatherableTextData);
 	}
 
-	// Soft Package Reference's
+	// Soft Package References
 	for (FName& Reference : SoftPackageReferencesTable)
 	{
 		FCoreRedirectObjectName SrcPackagePath(NAME_None, NAME_None, Reference);
 		FCoreRedirectObjectName DstPackageName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, SrcPackagePath);
+		bool* UsedInGame = AssetRegistryData.SoftPackageReferenceUsedInGame.Find(SrcPackagePath.PackageName);
+		bool bUsedInGame = UsedInGame ? *UsedInGame : true;
+		AssetRegistryData.SoftPackageReferenceUsedInGame.Add(DstPackageName.PackageName, bUsedInGame);
 		if (RemapFName(SrcPackagePath.PackageName, DstPackageName.PackageName))
 		{
 			Reference = DstPackageName.PackageName;
@@ -1969,7 +2569,7 @@ void FAssetHeaderPatcherInner::PatchHeader_PatchSections()
 		DoPatch(ThumbnailEntry);
 	}
 
-	// Asset Register Data
+	// Asset Registry Data
 	for (FAssetRegistryObjectData& ObjData : AssetRegistryData.ObjectData)
 	{
 		// ObjectPath is a toss-up. 
@@ -1986,7 +2586,9 @@ void FAssetHeaderPatcherInner::PatchHeader_PatchSections()
 					ObjData.ObjectData.ObjectPath = SrdDstObjectPath.ToString();
 				}
 			}
-			else
+			// Only use OriginalPackagePath if it was in the nametable to begin with, 
+			// since if it wasn't we can't have a remapping for the ObjectPath
+			else if(bIsPackagePathInNametable)
 			{
 				FTopLevelAssetPath SrcDstTopLevelAssetPath(OriginalPackagePath, FName(ObjData.ObjectData.ObjectPath));
 				SrcObjectPath.SetPath(SrcDstTopLevelAssetPath, SrcObjectPath.GetSubPathString());
@@ -2095,8 +2697,61 @@ void FAssetHeaderPatcherInner::PatchHeader_PatchSections()
 		}
 	}
 
+	// AssetRegistryDependencyData
+	{
+		using namespace UE::AssetRegistry;
+
+		// Move into a TMap to avoid O(n^2) insertions/removals
+		TMap<FName, EExtraDependencyFlags> Dependencies;
+		Dependencies.Reserve(AssetRegistryData.ExtraPackageDependencies.Num());
+		for (const TPair<FName, EExtraDependencyFlags>& Pair : AssetRegistryData.ExtraPackageDependencies)
+		{
+			Dependencies.Add(Pair.Key, Pair.Value);
+		}
+
+		TArray<TPair<FName, EExtraDependencyFlags>> AddedKeys;
+		TSet<FName> RemovedKeys;
+		for (const TPair<FName, EExtraDependencyFlags>& Pair : Dependencies)
+		{
+			FCoreRedirectObjectName SrcPackagePath(NAME_None, NAME_None, Pair.Key);
+			FCoreRedirectObjectName DstPackageName =
+				FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, SrcPackagePath);
+			if (RemapFName(SrcPackagePath.PackageName, DstPackageName.PackageName))
+			{
+				AddedKeys.Add({ DstPackageName.PackageName, Pair.Value});
+				RemovedKeys.Add(SrcPackagePath.PackageName);
+			}
+		}
+		if (!AddedKeys.IsEmpty() || !RemovedKeys.IsEmpty())
+		{
+			for (TPair<FName, EExtraDependencyFlags>& Pair : AddedKeys)
+			{
+				// If the added name already existed, take the union of the old and new values
+				EExtraDependencyFlags& Existing = Dependencies.FindOrAdd(Pair.Key, EExtraDependencyFlags::None);
+				Existing |= Pair.Value;
+
+				// If an added key adds back a key that was removed, then no longer remove the key
+				RemovedKeys.Remove(Pair.Key);
+			}
+			for (FName RemoveKey : RemovedKeys)
+			{
+				Dependencies.Remove(RemoveKey);
+			}
+
+			// Return the remapped values to the array and restore sortedness
+			AssetRegistryData.ExtraPackageDependencies = Dependencies.Array();
+			Algo::Sort(AssetRegistryData.ExtraPackageDependencies,
+				[](const TPair<FName, EExtraDependencyFlags>& A, const TPair<FName, EExtraDependencyFlags>& B)
+				{
+					return A.Key.LexicalLess(B.Key);
+				});
+		}
+	}
+
 	// Do nametable patching last since we want to ensure we have determined all the remappings necessary
 	PatchNameTable();
+
+	return FAssetHeaderPatcher::EResult::Success;
 }
 
 FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinationFile()
@@ -2115,6 +2770,7 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 		{ EPatchedSection::SearchableNamesMap,			Summary.SearchableNamesOffset,			HeaderInformation.SearchableNamesMapSize,			false	},
 		{ EPatchedSection::ThumbnailTable,				Summary.ThumbnailTableOffset,			HeaderInformation.ThumbnailTableSize,				false	},
 		{ EPatchedSection::AssetRegistryData,			Summary.AssetRegistryDataOffset,		AssetRegistryData.SectionSize,						true	},
+		{ EPatchedSection::AssetRegistryDependencyData,	AssetRegistryData.PkgData.DependencyDataOffset,	AssetRegistryData.DependencyDataSectionSize,		false	},
 	};
 
 	const int32 SourceTotalHeaderSize = Summary.TotalHeaderSize;
@@ -2128,18 +2784,20 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 		// Verify sections are ordered as expected
 		if (SourceSection.Offset < 0 || (SourceSection.bRequired && (SourceSection.Offset < PrevSection.Offset)))
 		{
-			UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Unexpected section order for %s (%d %zd < %zd) "), *SrcAsset, SectionIdx, SourceSection.Offset, PrevSection.Offset);
+			UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Unexpected section order for %s (%d %" INT64_FMT " < %" INT64_FMT ") "),
+				*SrcAsset, SectionIdx, SourceSection.Offset, PrevSection.Offset);
 			return EResult::ErrorUnexpectedSectionOrder;
 		}
 	}
 
 	// Ensure the required sections have data
-	for (const FSectionData& SourceSection : SourceSections)
+	for (int32 SectionIdx = 0; SectionIdx < UE_ARRAY_COUNT(SourceSections); ++SectionIdx)
 	{
-		// skip processing empty non required chunks.
+		const FSectionData& SourceSection = SourceSections[SectionIdx];
 		if (SourceSection.bRequired && SourceSection.Size <= 0)
 		{
-			UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Unexpected section order for %s"), *SrcAsset);
+			UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Unexpected missing required section for %s: %d is required but has zero size."),
+				*SrcAsset, SectionIdx);
 			return EResult::ErrorEmptyRequireSection;
 		}
 	}
@@ -2185,7 +2843,8 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 		if (LastSectionEndedAt)
 		{
 			int64 SizeToCopy = SourceSection.Offset - LastSectionEndedAt;
-			checkf(SizeToCopy >= 0, TEXT("Section %d of %s\n%zd -> %zd %zd"), SectionIdx, *SrcAsset, SourceSection.Offset, LastSectionEndedAt, SizeToCopy);
+			checkf(SizeToCopy >= 0, TEXT("Section %d of %s\n%" INT64_FMT " -> %" INT64_FMT" %" INT64_FMT),
+				SectionIdx, *SrcAsset, SourceSection.Offset, LastSectionEndedAt, SizeToCopy);
 			Writer.Serialize(SrcBuffer.GetData() + LastSectionEndedAt, SizeToCopy);
 		}
 		LastSectionEndedAt = SourceSection.Offset + SourceSection.Size;
@@ -2240,7 +2899,8 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 
 			const int64 TableSize = Writer.Tell() - TableStartOffset;
 			const int64 Delta = TableSize - SourceSection.Size;
-			checkf(Delta == 0, TEXT("Delta should be Zero. is %d"), (int)Delta);
+			PatchSummaryOffsets(Summary, TableStartOffset, Delta);
+			Summary.TotalHeaderSize += (int32)Delta;
 			check(Summary.SoftObjectPathsCount == SoftObjectPathTable.Num());
 			check(Summary.SoftObjectPathsOffset == TableStartOffset);
 
@@ -2295,10 +2955,10 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 
 			const int64 ImportTableSize = Writer.Tell() - ImportTableStartOffset;
 			const int64 Delta = ImportTableSize - SourceSection.Size;
-			check(Delta == 0);
-			checkf(ImportTableSize == SourceSection.Size, TEXT("%d == %d"), (int)ImportTableSize, (int)SourceSection.Size); // We only patch export table offsets, we should not be patching size
+			PatchSummaryOffsets(Summary, ImportTableStartOffset, Delta);
+			Summary.TotalHeaderSize += (int32)Delta;
 			checkf(Summary.ImportCount == ImportTable.Num(), TEXT("%d == %d"), Summary.ImportCount, ImportTable.Num());
-			checkf(Summary.ImportOffset == ImportTableStartOffset, TEXT("%d == %d"), Summary.ImportOffset, ImportTableStartOffset);
+			checkf(Summary.ImportOffset == ImportTableStartOffset, TEXT("%d == %" INT64_FMT), Summary.ImportOffset, ImportTableStartOffset);
 
 			break;
 		}
@@ -2319,7 +2979,7 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 			check(Delta == 0);
 			checkf(ExportTableSize == SourceSection.Size, TEXT("%d == %d"), (int)ExportTableSize, (int)SourceSection.Size); // We only patch export table offsets, we should not be patching size
 			checkf(Summary.ExportCount == ExportTable.Num(), TEXT("%d == %d"), Summary.ExportCount, ExportTable.Num());
-			checkf(Summary.ExportOffset == ExportTableStartOffset, TEXT("%d == %d"), Summary.ExportOffset, ExportTableStartOffset);
+			checkf(Summary.ExportOffset == ExportTableStartOffset, TEXT("%d == %" INT64_FMT), Summary.ExportOffset, ExportTableStartOffset);
 
 			break;
 		}
@@ -2348,13 +3008,11 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 			const int64 ThumbnailTableDeltaOffset = ThumbnailTableStartOffset - SourceSection.Offset;
 			int32 ThumbnailCount = ThumbnailTable.Num();
 			Writer << ThumbnailCount;
-			int32 AccumulatedDelta = 0;
 			for (FThumbnailEntry& Entry : ThumbnailTable)
 			{
-				AccumulatedDelta += Entry.Delta;
 				Writer << Entry.ObjectShortClassName;
 				Writer << Entry.ObjectPathWithoutPackageName;
-				Entry.FileOffset += (int32)ThumbnailTableDeltaOffset + AccumulatedDelta;
+				Entry.FileOffset += (int32)ThumbnailTableDeltaOffset;
 				Writer << Entry.FileOffset;
 			}
 			checkf(!Writer.IsCriticalError(), TEXT("Issue writing %s"), *Writer.GetErrorMessage());
@@ -2363,7 +3021,8 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 			const int64 Delta = ThumbnailTableSize - SourceSection.Size;
 			PatchSummaryOffsets(Summary, ThumbnailTableStartOffset, Delta);
 			Summary.TotalHeaderSize += (int32)Delta;
-			checkf(ThumbnailTableStartOffset == Summary.ThumbnailTableOffset, TEXT("%zd == %zd"), ThumbnailTableStartOffset, Summary.ThumbnailTableOffset);
+			checkf(ThumbnailTableStartOffset == Summary.ThumbnailTableOffset, TEXT("%" INT64_FMT " == %" INT64_FMT),
+				ThumbnailTableStartOffset, Summary.ThumbnailTableOffset);
 
 			break;
 		}
@@ -2371,11 +3030,17 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 		case EPatchedSection::AssetRegistryData:
 		{
 			const int64 AssetRegistryDataStartOffset = Writer.Tell();
-			checkf(AssetRegistryDataStartOffset == Summary.AssetRegistryDataOffset, TEXT("%zd == %zd"), AssetRegistryDataStartOffset, Summary.AssetRegistryDataOffset);
+			checkf(AssetRegistryDataStartOffset == Summary.AssetRegistryDataOffset, TEXT("%" INT64_FMT " == %" INT64_FMT),
+				AssetRegistryDataStartOffset, Summary.AssetRegistryDataOffset);
 
-			// Manually write this back out, there isn't a nicely factored function to call for this
+			// Code to write this section copied and modified from UE::AssetRegistry::WritePackageData.
+			// TODO: Factor this into a public function in SavePackageUtilities and call that.
+
 			if (AssetRegistryData.PkgData.DependencyDataOffset != INDEX_NONE)
 			{
+				// This field is conditionally written depending on package version and cookedness. If it is written it
+				// is guaranteed to != INDEX_NONE. We are not changing those properties for the package, so we write
+				// the field if and only if we found it present in the package originally.
 				Writer << AssetRegistryData.PkgData.DependencyDataOffset;
 			}
 			Writer << AssetRegistryData.PkgData.ObjectCount;
@@ -2401,13 +3066,60 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 			PatchSummaryOffsets(Summary, AssetRegistryDataStartOffset, Delta);
 			Summary.TotalHeaderSize += (int32)Delta;
 
-			if (AssetRegistryData.PkgData.DependencyDataOffset != INDEX_NONE)
+			break;
+		}
+
+		case EPatchedSection::AssetRegistryDependencyData:
+		{
+			int64 AssetRegistryDependencyDataStartOffset = Writer.Tell();
+
+			// Re-write the offset of this section into AssetRegistryData.PkgData.DependencyDataOffset in the
+			// earlier EPatchedSection::AssetRegistryData section.
+			Writer.Seek(Summary.AssetRegistryDataOffset);
+			Writer << AssetRegistryDependencyDataStartOffset;
+			if (Writer.IsError())
 			{
-				// DependencyDataOffset is not relative but points to just after the rest of the AR data
-				// We will seek back and write this later
-				const int64 DependencyDataDelta = AssetRegistryDataStartOffset - SourceSection.Offset + Delta;
-				AssetRegistryData.PkgData.DependencyDataOffset += DependencyDataDelta;
+				UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Failed to write to %s"), *DstAsset);
+				return EResult::ErrorFailedToWriteToDestinationFile;
 			}
+			Writer.Seek(AssetRegistryDependencyDataStartOffset);
+			AssetRegistryData.PkgData.DependencyDataOffset = AssetRegistryDependencyDataStartOffset;
+
+			// Code to write this section copied and modified from UE::AssetRegistry::WritePackageData.
+			// TODO: Factor this into a public function in SavePackageUtilities and call that.
+
+			TBitArray<> ImportUsedInGameBits;
+			TBitArray<> SoftPackageUsedInGameBits;
+			ImportUsedInGameBits.Reserve(ImportTable.Num());
+			for (int32 ImportIndex = 0; ImportIndex < ImportTable.Num(); ++ImportIndex)
+			{
+				bool* UsedInGame = AssetRegistryData.ImportIndexUsedInGame.Find(ImportIndex);
+				bool bUsedInGame = UsedInGame ? *UsedInGame : true;
+				ImportUsedInGameBits.Add(bUsedInGame);
+			}
+			SoftPackageUsedInGameBits.Reserve(SoftPackageReferencesTable.Num());
+			for (int32 SoftPackageIndex = 0; SoftPackageIndex < SoftPackageReferencesTable.Num(); ++SoftPackageIndex)
+			{
+				bool* UsedInGame = AssetRegistryData.SoftPackageReferenceUsedInGame.Find(SoftPackageReferencesTable[SoftPackageIndex]);
+				bool bUsedInGame = UsedInGame ? *UsedInGame : true;
+				SoftPackageUsedInGameBits.Add(bUsedInGame);
+			}
+
+			Writer << ImportUsedInGameBits;
+			Writer << SoftPackageUsedInGameBits;
+
+			TArray<TPair<FName, uint32>> ExtraPackageDependenciesInts;
+			ExtraPackageDependenciesInts.Reserve(AssetRegistryData.ExtraPackageDependencies.Num());
+			for (const TPair<FName, UE::AssetRegistry::EExtraDependencyFlags>& DependencyPair : AssetRegistryData.ExtraPackageDependencies)
+			{
+				ExtraPackageDependenciesInts.Add({ DependencyPair.Key, static_cast<uint32>(DependencyPair.Value) });
+			}
+			Writer << ExtraPackageDependenciesInts;
+
+			const int64 AssetRegistryDependencyDataSize = Writer.Tell() - AssetRegistryDependencyDataStartOffset;
+			const int64 Delta = AssetRegistryDependencyDataSize - SourceSection.Size;
+			PatchSummaryOffsets(Summary, AssetRegistryDependencyDataStartOffset, Delta);
+			Summary.TotalHeaderSize += (int32)Delta;
 
 			break;
 		}
@@ -2426,7 +3138,8 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 
 	{   // copy the last blob
 		int64 SizeToCopy = SrcBuffer.Num() - LastSectionEndedAt;
-		checkf(SizeToCopy >= 0, TEXT("Section last of %s\n%zd -> %zd %zd"), *SrcAsset, SrcBuffer.Num(), LastSectionEndedAt, SizeToCopy);
+		checkf(SizeToCopy >= 0, TEXT("Section last of %s\n%" INT64_FMT " -> %" INT64_FMT " %" INT64_FMT),
+			*SrcAsset, SrcBuffer.Num(), LastSectionEndedAt, SizeToCopy);
 		Writer.Serialize(SrcBuffer.GetData() + LastSectionEndedAt, SizeToCopy);
 	}
 
@@ -2458,19 +3171,6 @@ FAssetHeaderPatcher::EResult FAssetHeaderPatcherInner::PatchHeader_WriteDestinat
 		return EResult::ErrorFailedToWriteToDestinationFile;
 	}
 
-	if (AssetRegistryData.PkgData.DependencyDataOffset != INDEX_NONE)
-	{
-		// Re-write asset registry dependency data offset
-		Writer.Seek(Summary.AssetRegistryDataOffset);
-		Writer << AssetRegistryData.PkgData.DependencyDataOffset;
-
-		if (Writer.IsError())
-		{
-			UE_LOG(LogAssetHeaderPatcher, Error, TEXT("Failed to write to %s"), *DstAsset);
-			return EResult::ErrorFailedToWriteToDestinationFile;
-		}
-	}
-
 	return EResult::Success;
 }
 
@@ -2482,7 +3182,8 @@ void FAssetHeaderPatcherInner::DumpState(FStringView OutputDirectory)
 			int32* Index = NameToIndexMap.Find(Name.GetDisplayIndex());
 			if (Index)
 			{
-				return FString::Printf(TEXT("%s (nametable index: %d, fname:{'%s', %d})"), *Name.ToString(), *Index, *Name.GetPlainNameString(), Name.GetNumber());
+				FName NameTableName = NameTable[*Index];
+				return FString::Printf(TEXT("%s (nametable index: %d, fname:{'%s', %d})"), *NameTableName.ToString(), *Index, *NameTableName.GetPlainNameString(), NameTableName.GetNumber());
 			}
 			else
 			{
@@ -2494,9 +3195,10 @@ void FAssetHeaderPatcherInner::DumpState(FStringView OutputDirectory)
 
 	Builder.Append(TEXT("\t\"Summary\":{ "));
 	{
-		Builder.Append(TEXT("\n\t\t\"PackageName\": \""));
-		Builder.Append(Summary.PackageName);
-		Builder.Append(TEXT("\""));
+		Builder.Appendf(TEXT("\n\t\t\"PackageName\": \"%s\""), *Summary.PackageName);
+		Builder.Appendf(TEXT(",\n\t\t\"NamesReferencedFromExportDataCount\": \"%d\""), Summary.NamesReferencedFromExportDataCount);
+		Builder.Appendf(TEXT(",\n\t\t\"ExportCount\": \"%d\""), Summary.ExportCount);
+		Builder.Appendf(TEXT(",\n\t\t\"ImportCount\": \"%d\""), Summary.ImportCount);
 	}
 	Builder.Append(TEXT("\n\t},\n"));
 
@@ -2511,16 +3213,79 @@ void FAssetHeaderPatcherInner::DumpState(FStringView OutputDirectory)
 	Builder.Append(TEXT("\n\t],\n"));
 
 	Builder.Append(TEXT("\t\"ExportTable\":[ "));
+	int ExportIndex = 0;
 	for (const auto& Export : ExportTable)
 	{
 		Builder.Append(TEXT("\n\t\t{\n"));
 
+		Builder.Appendf(TEXT("\t\t\t\"Index\": \"%d\""), ExportIndex++);
+		Builder.Append(TEXT("\",\n"));
+
 		Builder.Append(TEXT("\t\t\t\"ObjectName\": \""));
 		Builder.Append(GetDebugFNameString(Export.ObjectName));
-		Builder.Append(TEXT("\""));
+		Builder.Append(TEXT("\",\n"));
+
+		Builder.Append(TEXT("\t\t\t\"Outer\": \""));
+		if (Export.OuterIndex.IsNull())
+		{
+			Builder.Append(TEXT("None"));
+		}
+		else if (Export.OuterIndex.IsExport())
+		{
+			Builder.Appendf(TEXT("Export(%d) - %s"), Export.OuterIndex.ToExport(), *GetDebugFNameString(ExportTable[Export.OuterIndex.ToExport()].ObjectName));
+		}
+		else if (Export.OuterIndex.IsImport())
+		{
+			Builder.Appendf(TEXT("Import(%d) - %s"), Export.OuterIndex.ToImport(), *GetDebugFNameString(ImportTable[Export.OuterIndex.ToImport()].ObjectName));
+		}
+		Builder.Append(TEXT("\",\n"));
+
+		Builder.Append(TEXT("\t\t\t\"ClassIndex\": \""));
+		if (Export.ClassIndex.IsNull())
+		{
+			Builder.Append(TEXT("None"));
+		}
+		else if (Export.ClassIndex.IsExport())
+		{
+			Builder.Appendf(TEXT("Export(%d) - %s"), Export.ClassIndex.ToExport(), *GetDebugFNameString(ExportTable[Export.ClassIndex.ToExport()].ObjectName));
+		}
+		else if (Export.ClassIndex.IsImport())
+		{
+			Builder.Appendf(TEXT("Import(%d) - %s"), Export.ClassIndex.ToImport(), *GetDebugFNameString(ImportTable[Export.ClassIndex.ToImport()].ObjectName));
+		}
+		Builder.Append(TEXT("\",\n"));
+
+		Builder.Append(TEXT("\t\t\t\"SuperIndex\": \""));
+		if (Export.SuperIndex.IsNull())
+		{
+			Builder.Append(TEXT("None"));
+		}
+		else if (Export.SuperIndex.IsExport())
+		{
+			Builder.Appendf(TEXT("Export(%d) - %s"), Export.SuperIndex.ToExport(), *GetDebugFNameString(ExportTable[Export.SuperIndex.ToExport()].ObjectName));
+		}
+		else if (Export.SuperIndex.IsImport())
+		{
+			Builder.Appendf(TEXT("Import(%d) - %s"), Export.SuperIndex.ToImport(), *GetDebugFNameString(ImportTable[Export.SuperIndex.ToImport()].ObjectName));
+		}
+		Builder.Append(TEXT("\",\n"));
+
+		Builder.Append(TEXT("\t\t\t\"TemplateIndex\": \""));
+		if (Export.TemplateIndex.IsNull())
+		{
+			Builder.Append(TEXT("None"));
+		}
+		else if (Export.TemplateIndex.IsExport())
+		{
+			Builder.Appendf(TEXT("Export(%d) - %s"), Export.TemplateIndex.ToExport(), *GetDebugFNameString(ExportTable[Export.TemplateIndex.ToExport()].ObjectName));
+		}
+		else if (Export.TemplateIndex.IsImport())
+		{
+			Builder.Appendf(TEXT("Import(%d) - %s"), Export.TemplateIndex.ToImport(), *GetDebugFNameString(ImportTable[Export.TemplateIndex.ToImport()].ObjectName));
+		}
+		Builder.Append(TEXT("\",\n"));
 
 #if WITH_EDITORONLY_DATA
-		Builder.Append(TEXT(",\n"));
 		Builder.Append(TEXT("\t\t\t\"OldClassName\": \""));
 		Builder.Append(GetDebugFNameString(Export.OldClassName));
 		Builder.Append(TEXT("\""));
@@ -2531,12 +3296,31 @@ void FAssetHeaderPatcherInner::DumpState(FStringView OutputDirectory)
 	Builder.Append(TEXT("\n\t],\n"));
 
 	Builder.Append(TEXT("\t\"ImportTable\":[ "));
+	int ImportIndex = 0;
 	for (const auto& Import : ImportTable)
 	{
 		Builder.Append(TEXT("\n\t\t{\n"));
 
+		Builder.Appendf(TEXT("\t\t\t\"Index\": \"%d\""), ImportIndex++);
+		Builder.Append(TEXT("\",\n"));
+
 		Builder.Append(TEXT("\t\t\t\"ObjectName\": \""));
 		Builder.Append(GetDebugFNameString(Import.ObjectName));
+		Builder.Append(TEXT("\",\n"));
+
+		Builder.Append(TEXT("\t\t\t\"Outer\": \""));
+		if (Import.OuterIndex.IsNull())
+		{
+			Builder.Append(TEXT("None"));
+		}
+		else if (Import.OuterIndex.IsExport())
+		{
+			Builder.Appendf(TEXT("Export(%d) - %s"), Import.OuterIndex.ToExport(), *GetDebugFNameString(ExportTable[Import.OuterIndex.ToExport()].ObjectName));
+		}
+		else if (Import.OuterIndex.IsImport())
+		{
+			Builder.Appendf(TEXT("Import(%d) - %s"), Import.OuterIndex.ToImport(), *GetDebugFNameString(ImportTable[Import.OuterIndex.ToImport()].ObjectName));
+		}
 		Builder.Append(TEXT("\",\n"));
 
 #if WITH_EDITORONLY_DATA
@@ -2723,7 +3507,7 @@ void FAssetHeaderPatcherInner::DumpState(FStringView OutputDirectory)
 							Builder.Append(TEXT("\t"));
 						}
 					}
-					const TCHAR* ToString() const
+					const TCHAR* ToString()
 					{
 						return Builder.ToString();
 					}
@@ -2765,8 +3549,43 @@ void FAssetHeaderPatcherInner::DumpState(FStringView OutputDirectory)
 	Builder.RemoveSuffix(1);
 	Builder.Append(TEXT("\n\t]\n"));
 
-	Builder.Append(TEXT("}"));
+	Builder.Append(TEXT("\t\"AssetRegistryDependencyData\":{ "));
+	{
+		Builder.Append(TEXT("\n\t\t\"ImportIndexUsedInGame\":{ "));
+		for (ImportIndex = 0; ImportIndex < ImportTable.Num(); ++ImportIndex)
+		{
+			bool* UsedInGame = AssetRegistryData.ImportIndexUsedInGame.Find(ImportIndex);
+			bool bUsedInGame = UsedInGame ? *UsedInGame : true;
+			Builder.Appendf(TEXT("\n\t\t\t%d : %s,"), ImportIndex, bUsedInGame ? TEXT("true") : TEXT("false"));
+		}
+		Builder.RemoveSuffix(1);
+		Builder.Append(TEXT("\n\t\t}"));
 
+		Builder.Append(TEXT(",\n\t\t\"SoftPackageReferenceUsedInGame\":{ "));
+		for (FName SoftPackageReference : SoftPackageReferencesTable)
+		{
+			bool* UsedInGame = AssetRegistryData.SoftPackageReferenceUsedInGame.Find(SoftPackageReference);
+			bool bUsedInGame = UsedInGame ? *UsedInGame : true;
+			Builder.Append(TEXT("\n\t\t\t"));
+			Builder << SoftPackageReference;
+			Builder.Appendf(TEXT(" : %s,"), bUsedInGame ? TEXT("true") : TEXT("false"));
+		}
+		Builder.RemoveSuffix(1);
+		Builder.Append(TEXT("\n\t\t}"));
+
+		Builder.Append(TEXT(",\n\t\t\"ExtraPackageDependencies\":[ "));
+		for (const TPair<FName, UE::AssetRegistry::EExtraDependencyFlags>& Pair : AssetRegistryData.ExtraPackageDependencies)
+		{
+			Builder.Append(TEXT("\n\t\t\t[ \""));
+			Builder << Pair.Key;
+			Builder.Appendf(TEXT("\", 0x%x],"), (uint32) Pair.Value);
+		}
+		Builder.RemoveSuffix(1);
+		Builder.Append(TEXT("\n\t\t]"));
+	}
+	Builder.Append(TEXT("\n\t},\n"));
+
+	Builder.Append(TEXT("}"));
 
 	// Write to disk
 	TStringBuilder<256> OutPath;
@@ -2799,7 +3618,7 @@ void FAssetHeaderPatcherInner::DumpState(FStringView OutputDirectory)
 TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPatcher][EngineFilter]")
 {
 // Useful when iterating so you halt if something fails while a debugger is attached
-#if 0
+#if DEBUG_ASSET_HEADER_PATCHING
 #undef CHECK
 #undef CHECK_EQUALS
 #undef CHECK_NOT_EQUALS
@@ -2839,15 +3658,47 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 	const TCHAR*  DstPackagePath			= TEXT("/DstMount/SomePath/DstPackage");
 	const TCHAR*  SrcPackageObjectPath		= TEXT("/SrcMount/SomePath/SrcPackage.SrcPackage");
 	const TCHAR*  DstPackageObjectPath		= TEXT("/DstMount/SomePath/DstPackage.DstPackage");
-	const TCHAR*  SrcMountName				= TEXT("/SrcSpecialMount/");
-	const TCHAR*  DstMountName				= TEXT("/DstSpecialMount/");
-	const FName   SrcPackagePathFName(SrcPackagePath);
-	const FName   DstPackagePathFName(DstPackagePath);
-	const FName   SrcAssetFName(TEXT("SrcPackage"));
-	const FName   DstAssetFName(TEXT("DstPackage"));
-	const FName   SrcExportObjectFName = SrcAssetFName;
-	const FName   DstExportObjectFName = DstAssetFName;
-	const FName   DummyImportPackagePathFName(TEXT("/DummyMount/DummyPackage"));
+	const TCHAR*  SrcMountName				= TEXT("/SourceSpecialMount/");
+	const TCHAR*  DstMountName				= TEXT("/DestinationSpecialMount/");
+	const FSoftObjectPath SoftObjectPathToRedirect(TEXT("/ToBeRedirectedMount/SomePath/ToBeRedirectedPackage.ToBeRedirectedPackage:Some.ToBeRedirectedPackage.Subobject"));
+	const FSoftObjectPath RedirectedSoftObjectPath(TEXT("/RedirectedMount/SomePath/RedirectedPackage.RedirectedPackage:Some.RedirectedPackage.Subobject"));
+	const FName SrcPackagePathFName(SrcPackagePath);
+	const FName DstPackagePathFName(DstPackagePath);
+	const FName SrcAssetFName(TEXT("SrcPackage"));
+	const FName DstAssetFName(TEXT("DstPackage"));
+	const FName SrcExportObjectFName = SrcAssetFName;
+	const FName DstExportObjectFName = DstAssetFName;
+	const FName DummyImportPackagePathFName(TEXT("/DummyMount/DummyPackage"));
+	// Import FNames
+	const FName SrcEngineModuleImportObjectName(TEXT("/Script/SrcEngineModule"));
+	const FName SrcTypeAImportObjectName(TEXT("SrcTypeA"));
+	const FName SrcTypeBImportObjectName(TEXT("SrcTypeB"));
+	const FName OnlySubTypeChangedImportObjectName(TEXT("OnlySubTypeChanged"));
+	const FName MovedButNotRenamedTypeImportObjectName(TEXT("MovedButNotRenamedType"));
+	const FName SrcPropertyToChangeAImportObjectName(TEXT("SrcPropertyToChangeA"));
+	const FName SrcPropertyToChangeBImportObjectName(TEXT("SrcPropertyToChangeB"));
+	const FName MovedButNotRenamedPropertyImportObjectName(TEXT("MovedButNotRenamedProperty"));
+	const FName NewOuterImportObjectName(TEXT("NewOuter"));
+	const FName MovedToNewOuterImportObjectName(TEXT("MovedToNewOuter"));
+	const FName InnerMovedButNotRenamedPropertyImportObjectName(TEXT("InnerMovedButNotRenamedProperty"));
+	const FName InnerInnerMovedButNotRenamedPropertyImportObjectName(TEXT("InnerInnerMovedButNotRenamedProperty"));
+	const FName UnchangedPropertyImportObjectName(TEXT("UnchangedProperty"));
+	const FName SrcImportClassName(TEXT("SrcClass"));
+	const FName SrcImportClassPackage(TEXT("/Engine/SrcClassPackage"));
+	const FName SrcVerseAssetName(TEXT("/Module/_Verse/VerseAsset"));
+	const FName SrcVerseImportObjectName(TEXT("some_verse_class"));
+	const FName UnchangedVerseImportSubObject1Name(TEXT("__verse_0x7A8CDEBC_VerseObject1"));
+	const FName UnchangedVerseImportSubObject2Name(TEXT("__verse_0x5614AC82_VerseObject2"));
+
+	const FName DstEngineModuleImportObjectName(TEXT("/Script/DstEngineModule"));
+	const FName DstTypeAImportObjectName(TEXT("DstTypeA"));
+	const FName DstTypeBImportObjectName(TEXT("DstTypeB"));
+	const FName DstPropertyToChangeAImportObjectName(TEXT("DstPropertyToChangeA"));
+	const FName DstPropertyToChangeBImportObjectName(TEXT("DstPropertyToChangeB"));
+	const FName DstVerseAssetName(TEXT("/Module/_Verse"));
+	const FName DstVerseImportObjectName(TEXT("VerseAsset-some_verse_class"));
+	const FName DstImportClassName(TEXT("DstClass"));
+	const FName DstImportClassPackage(TEXT("/Engine/DstClassPackage"));
 
 
 	TMap<FString, FString> MountPointReplacementMap =
@@ -2860,6 +3711,211 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 		{ SrcPackagePath, DstPackagePath },
 	};
 
+	auto MakeImport = [SrcPackagePathFName](const FName ObjectName, const FPackageIndex OuterIndex, const FName ClassPackage, const FName ClassName, const FName PackageName)
+		{
+			FObjectImport Import;
+			Import.ObjectName = ObjectName;
+			Import.OuterIndex = OuterIndex;
+#if WITH_EDITORONLY_DATA
+			Import.OldClassName = NAME_None;
+			Import.PackageName = PackageName;
+#endif
+			Import.ClassPackage = ClassPackage;
+			Import.ClassName = ClassName;
+			return Import;
+		};
+
+	auto MakeExport = [](const FName ObjectName, const FPackageIndex ThisIndex, const FPackageIndex OuterIndex,
+		const FPackageIndex SuperIndex, const FPackageIndex ClassIndex, const FPackageIndex TemplateIndex)
+		{
+			FObjectExport Export;
+			Export.ObjectName = ObjectName;
+			Export.ThisIndex = ThisIndex;
+			Export.OuterIndex = OuterIndex;
+			Export.SuperIndex = SuperIndex;
+			Export.ClassIndex = ClassIndex;
+			Export.TemplateIndex = TemplateIndex;
+#if WITH_EDITORONLY_DATA
+			Export.OldClassName = NAME_None;
+#endif
+			return Export;
+		};
+
+	struct FImportTestCase
+	{
+		FObjectImport Src;
+		FObjectImport Dst;
+		bool bExistingImport;
+	};
+	// Note the order of these cases defines the ImportTable entry order before/after patching
+	TArray<FImportTestCase> ImportTestCases
+	{
+		// /Script/SrcEngineModule -> (remains unchanged)
+		{	
+			.Src = MakeImport(SrcEngineModuleImportObjectName, FPackageIndex(), GLongCoreUObjectPackageName, NAME_Package, SrcPackagePathFName),
+			.Dst = MakeImport(SrcEngineModuleImportObjectName, FPackageIndex(), GLongCoreUObjectPackageName, NAME_Package, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.SrcTypeA	-> /Script/DstEngineModule.DstTypeA
+		{ 
+			.Src = MakeImport(SrcTypeAImportObjectName, FPackageIndex::FromImport(0), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(DstTypeAImportObjectName, FPackageIndex::FromImport(18), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.SrcTypeA.SrcPropertyToChangeA -> /Script/DstEngineModule.DstTypeA.DstPropertyToChangeA
+		{ 
+			.Src = MakeImport(SrcPropertyToChangeAImportObjectName, FPackageIndex::FromImport(1), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(DstPropertyToChangeAImportObjectName, FPackageIndex::FromImport(1), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.SrcTypeA.MovedButNotRenamedProperty -> /Script/DstEngineModule.DstTypeA.MovedButNotRenamedProperty
+		{ 
+			.Src = MakeImport(MovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(1), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(MovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(1), DstImportClassPackage, DstImportClassName, DstPackagePathFName), 
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.SrcTypeA.MovedButNotRenamedProperty.InnerMovedButNotRenamedProperty
+		// -> 
+		// /Script/DstEngineModule.DstTypeA.MovedButNotRenamedProperty.InnerMovedButNotRenamedProperty
+		{
+			.Src = MakeImport(InnerMovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(3), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName),
+			.Dst = MakeImport(InnerMovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(3), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.SrcTypeA.MovedButNotRenamedProperty.InnerMovedButNotRenamedProperty.InnerInnerMovedButNotRenamedProperty 
+		// -> 
+		// /Script/DstEngineModule.DstTypeA.MovedButNotRenamedProperty.InnerMovedButNotRenamedProperty.InnerInnerMovedButNotRenamedProperty 
+		{
+			.Src = MakeImport(InnerInnerMovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(4), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName),
+			.Dst = MakeImport(InnerInnerMovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(4), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.OnlySubTypeChanged -> (remains unchanged)
+		{ 
+			.Src = MakeImport(OnlySubTypeChangedImportObjectName, FPackageIndex::FromImport(0), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(OnlySubTypeChangedImportObjectName, FPackageIndex::FromImport(0), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.OnlySubTypeChanged.SrcPropertyToChangeB -> /Script/SrcEngineModule.OnlySubTypeChanged.DstPropertyToChangeB
+		{ 
+			.Src = MakeImport(SrcPropertyToChangeBImportObjectName, FPackageIndex::FromImport(6), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(DstPropertyToChangeBImportObjectName, FPackageIndex::FromImport(6), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.OnlySubTypeChanged.UnchangedProperty -> (remains unchanged)
+		{ 
+			.Src = MakeImport(UnchangedPropertyImportObjectName, FPackageIndex::FromImport(6), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(UnchangedPropertyImportObjectName, FPackageIndex::FromImport(6), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.SrcTypeB	-> /Script/SrcEngineModule.DstTypeB
+		{ 
+			.Src = MakeImport(SrcTypeBImportObjectName, FPackageIndex::FromImport(0), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(DstTypeBImportObjectName, FPackageIndex::FromImport(0), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.SrcTypeB.MovedButNotRenamedProperty -> /Script/SrcEngineModule.DstTypeB.MovedButNotRenamedProperty
+		{ 
+			.Src = MakeImport(MovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(9), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(MovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(9), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.SrcTypeB.MovedToNewOuter	-> /Script/SrcEngineModule.NewOuter.MovedToNewOuter
+		{
+			.Src = MakeImport(MovedToNewOuterImportObjectName, FPackageIndex::FromImport(9), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName),
+			.Dst = MakeImport(MovedToNewOuterImportObjectName, FPackageIndex::FromImport(19), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.MovedButNotRenamedType -> /Script/DstEngineModule.MovedButNotRenamedType
+		{ 
+			.Src = MakeImport(MovedButNotRenamedTypeImportObjectName, FPackageIndex::FromImport(0), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(MovedButNotRenamedTypeImportObjectName, FPackageIndex::FromImport(18), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Script/SrcEngineModule.MovedButNotRenamedType.MovedButNotRenamedProperty -> /Script/DstEngineModule.MovedButNotRenamedType.MovedButNotRenamedProperty
+		{ 
+			.Src = MakeImport(MovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(12), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName), 
+			.Dst = MakeImport(MovedButNotRenamedPropertyImportObjectName, FPackageIndex::FromImport(12), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// Note, the verse transformations test a case where package is moved into a new package with a different path, while at the same time renaming top-level assets 
+		// in the new path. We want to ensure we don't keep using the old top-level asset name. These redirections are done using CoreRedirects from the context
+		// rather than explicit remappings in the patcher.
+		
+		// /Module/_Verse/VerseAsset -> /Module/_Verse
+		{
+			.Src = MakeImport(SrcVerseAssetName, FPackageIndex(), GLongCoreUObjectPackageName, NAME_Package, SrcPackagePathFName),
+			.Dst = MakeImport(DstVerseAssetName, FPackageIndex(), GLongCoreUObjectPackageName, NAME_Package, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Module/_Verse/VerseAsset.some_verse_class -> /Module/_Verse.VerseAsset-some_verse_class
+		{
+			.Src = MakeImport(SrcVerseImportObjectName, FPackageIndex::FromImport(14), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName),
+			.Dst = MakeImport(DstVerseImportObjectName, FPackageIndex::FromImport(14), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Module/_Verse/VerseAsset.some_verse_class.__verse_0x7A8CDEBC_VerseObject1 
+		// -> 
+		// /Module/_Verse.VerseAsset-some_verse_class.__verse_0x7A8CDEBC_VerseObject1
+		{
+			.Src = MakeImport(UnchangedVerseImportSubObject1Name, FPackageIndex::FromImport(15), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName),
+			.Dst = MakeImport(UnchangedVerseImportSubObject1Name, FPackageIndex::FromImport(15), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// /Module/_Verse/VerseAsset.some_verse_class.__verse_0x7A8CDEBC_VerseObject1.__verse_0x5614AC82_VerseObject2
+		// ->
+		// /Module/_Verse.VerseAsset-some_verse_class.__verse_0x7A8CDEBC_VerseObject1.__verse_0x5614AC82_VerseObject2
+		{
+			.Src = MakeImport(UnchangedVerseImportSubObject2Name, FPackageIndex::FromImport(16), SrcImportClassPackage, SrcImportClassName, SrcPackagePathFName),
+			.Dst = MakeImport(UnchangedVerseImportSubObject2Name, FPackageIndex::FromImport(16), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = true,
+		},
+		// <none> -> /Script/DstEngineModule
+		{ 
+			.Src = FObjectImport(), 
+			.Dst = MakeImport(DstEngineModuleImportObjectName, FPackageIndex(), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = false,
+		},
+		// <none> -> /Script/SrcEngineModule.NewOuter
+		{
+			.Src = FObjectImport(),
+			.Dst = MakeImport(NewOuterImportObjectName, FPackageIndex::FromImport(0), DstImportClassPackage, DstImportClassName, DstPackagePathFName),
+			.bExistingImport = false,
+		},
+	};
+
+	struct FExportTestCase
+	{
+		FObjectExport Src;
+		FObjectExport Dst;
+	};
+	TArray<FExportTestCase> ExportTestCases
+	{
+		// SrcPackage																-> DstPackage
+		// Super: /Script/SrcEngineModule											-> /Script/DstEngineModule
+		// Class: /Script/SrcEngineModule.SrcTypeA.SrcPropertyToChangeA				-> /Script/DstEngineModule.DstTypeA.DstPropertyToChangeA
+		// Template: /Script/SrcEngineModule.OnlySubTypeChanged						-> /Script/SrcEngineModule.OnlySubTypeChanged
+		{
+			.Src = MakeExport(SrcExportObjectFName, FPackageIndex::FromExport(0), FPackageIndex(), FPackageIndex::FromImport(0), FPackageIndex::FromImport(2), FPackageIndex::FromImport(4)),
+			.Dst = MakeExport(DstExportObjectFName, FPackageIndex::FromExport(0), FPackageIndex(), FPackageIndex::FromImport(11), FPackageIndex::FromImport(2), FPackageIndex::FromImport(4))
+		},
+		// SrcPackage.SrcPackage														-> DstPackage.DstPackage
+		// Super: /Script/SrcEngineModule.SrcTypeA										-> /Script/DstEngineModule.DstTypeA
+		// Class: /Script/SrcEngineModule.SrcTypeA.MovedButNotRenamedProperty			-> /Script/DstEngineModule.DstTypeA.MovedButNotRenamedProperty
+		// Template: /Script/SrcEngineModule.OnlySubTypeChanged.SrcPropertyToChangeB	-> /Script/SrcEngineModule.OnlySubTypeChanged.DstPropertyToChangeB
+		{
+			.Src = MakeExport(SrcExportObjectFName, FPackageIndex::FromExport(1), FPackageIndex::FromExport(0), FPackageIndex::FromImport(1), FPackageIndex::FromImport(3), FPackageIndex::FromImport(5)),
+			.Dst = MakeExport(DstExportObjectFName, FPackageIndex::FromExport(1), FPackageIndex::FromExport(0), FPackageIndex::FromImport(1), FPackageIndex::FromImport(3), FPackageIndex::FromImport(5))
+		}
+	};
+
+	FCoreRedirectsContext TestRedirectContext;
+	TestRedirectContext.InitializeContext();
+	CHECK(TestRedirectContext.IsInitialized());
+	FCoreRedirectsContext& OriginalContext = FCoreRedirectsContext::GetThreadContext();
+	FCoreRedirectsContext::SetThreadContext(TestRedirectContext);
+	ON_SCOPE_EXIT{ FCoreRedirectsContext::SetThreadContext(OriginalContext); };
+
 	FTestPatcherContext Context(PackageRenameMap, false /*bGatherDependentPackages*/);
 	const TMap<FString, FString>& StringReplacements = Context.GetStringReplacements();
 	CHECK(StringReplacements.Num() > PackageRenameMap.Num()); // Ensure we generated more mappings off of the PackageRenameMap
@@ -2867,45 +3923,94 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 
 	FAssetHeaderPatcherInner Patcher(DummySrcDstAsset, DummySrcDstAsset, StringReplacements, MountPointReplacementMap);
 
-	int32 OriginalNameTableCount = 0;
-	auto ResetPatcher = [&Patcher, &OriginalNameTableCount, SrcPackagePathFName, SrcAssetFName, SrcExportObjectFName, DummyImportPackagePathFName]()
+	auto AddToNameTable = [&Patcher](FName Name)
 		{
-			// Reset NameTable
-			Patcher.NameTable.Empty();
-			Patcher.NameToIndexMap.Empty();
-			Patcher.RenameMap.Empty();
-			Patcher.AddedNames.Empty();
-			Patcher.ExportTable.Empty();
+			Patcher.NameToIndexMap.Add(Name.GetDisplayIndex(), Patcher.NameTable.Num());
+			Patcher.NameTable.Add(Name);
+		};
+	int32 OriginalNameTableCount = 0;
+	auto ResetPatcher = [&]()
+		{
+			// Reset Patcher
+			Patcher.ResetInternalState();
 
-			// Repopulate it with our test data normally set through deserialization
+			// Repopulate patcher state with our test data normally set through deserialization
+			///////////////////////////////////////////////////////////////////////////////////
+			
 			// NameTable
-			Patcher.NameToIndexMap.Add(SrcPackagePathFName.GetDisplayIndex(), Patcher.NameTable.Num());
-			Patcher.NameTable.Add(SrcPackagePathFName);
-			Patcher.NameToIndexMap.Add(SrcAssetFName.GetDisplayIndex(), Patcher.NameTable.Num());
-			Patcher.NameTable.Add(SrcAssetFName);
-			Patcher.NameToIndexMap.Add(FName(NAME_None).GetDisplayIndex(), Patcher.NameTable.Num());
-			Patcher.NameTable.Add(FName(NAME_None));
-			Patcher.NameToIndexMap.Add(FName(DummyImportPackagePathFName).GetDisplayIndex(), Patcher.NameTable.Num());
-			Patcher.NameTable.Add(FName(DummyImportPackagePathFName));
+			AddToNameTable(SrcPackagePathFName);
+			AddToNameTable(SrcAssetFName);
+			AddToNameTable(DummyImportPackagePathFName);
+			// Redirected names (softpaths don't include the subpath in the name table
+			AddToNameTable(SoftObjectPathToRedirect.GetAssetPath().GetPackageName());
+			AddToNameTable(SoftObjectPathToRedirect.GetAssetPath().GetAssetName());
+			// Export Table Names
+			AddToNameTable(SrcExportObjectFName);
+			// Import Table Names
+			AddToNameTable(SrcEngineModuleImportObjectName);
+			AddToNameTable(SrcTypeAImportObjectName);
+			AddToNameTable(SrcTypeBImportObjectName);
+			AddToNameTable(OnlySubTypeChangedImportObjectName);
+			AddToNameTable(MovedButNotRenamedTypeImportObjectName);
+			AddToNameTable(SrcPropertyToChangeAImportObjectName);
+			AddToNameTable(SrcPropertyToChangeBImportObjectName);
+			AddToNameTable(MovedButNotRenamedPropertyImportObjectName);
+			AddToNameTable(NewOuterImportObjectName);
+			AddToNameTable(MovedToNewOuterImportObjectName);
+			AddToNameTable(InnerMovedButNotRenamedPropertyImportObjectName);
+			AddToNameTable(InnerInnerMovedButNotRenamedPropertyImportObjectName);
+			AddToNameTable(UnchangedPropertyImportObjectName);
+			AddToNameTable(SrcVerseAssetName);
+			AddToNameTable(SrcVerseImportObjectName);
+			AddToNameTable(UnchangedVerseImportSubObject1Name);
+			AddToNameTable(UnchangedVerseImportSubObject2Name);
+			AddToNameTable(SrcImportClassName);
+			AddToNameTable(SrcImportClassPackage);
+			AddToNameTable(GLongCoreUObjectPackageName);
+			AddToNameTable(NAME_Package);
 
-			FObjectImport DummyImport;
-			DummyImport.ObjectName = Patcher.NameTable[Patcher.NameToIndexMap[DummyImportPackagePathFName.GetDisplayIndex()]];
-			DummyImport.OldClassName = DummyImportPackagePathFName; // Set to something other than NAME_None
-			DummyImport.OuterIndex = FPackageIndex();
-			Patcher.ImportTable.Add(DummyImport);
+			auto CheckNameTableInit = [&Patcher](FName Name)
+				{
+					// Skip lookups for None, as we already verified the NameTable 
+					// does not / should not contains None
+					if (Name == NAME_None)
+					{
+						return;
+					}
+					CHECK(Patcher.NameToIndexMap.Contains(Name.GetDisplayIndex()));
+					CHECK(Patcher.NameTable[Patcher.NameToIndexMap[Name.GetDisplayIndex()]] == Name);
+				};
+			CHECK(!Patcher.NameToIndexMap.Contains(FName(NAME_None).GetDisplayIndex()));
+			CHECK(!Patcher.NameTable.Contains(NAME_None));
+			// Import/Export Table (see breakdown of import names for the intended tests in the FObjectResource test section below)
+			for (const FImportTestCase& TestCase : ImportTestCases)
+			{
+				const FObjectImport& Import = TestCase.Src;
+				if (Import.ObjectName == NAME_None)
+				{
+					// We have more cases than initial starting states so if we see an empty
+					// name we can stop adding to the initial state
+					break;
+				}
+				CheckNameTableInit(Import.ObjectName);
+				CheckNameTableInit(Import.ClassName);
+				CheckNameTableInit(Import.ClassPackage);
+#if WITH_EDITORONLY_DATA
+				CheckNameTableInit(Import.PackageName);
+				CheckNameTableInit(Import.OldClassName);
+#endif
+				Patcher.ImportTable.Add(Import);
+			}
 
-			// Export Table
-			FObjectExport SrcPackageExport;
-			SrcPackageExport.ObjectName = Patcher.NameTable[Patcher.NameToIndexMap[SrcExportObjectFName.GetDisplayIndex()]];
-			SrcPackageExport.OldClassName = SrcExportObjectFName; // Set to something other than NAME_None
-			SrcPackageExport.OuterIndex = FPackageIndex(); // This package is the outer
-			Patcher.ExportTable.Add(SrcPackageExport);
-
-			FObjectExport DummyExport;
-			DummyExport.ObjectName = Patcher.NameTable[Patcher.NameToIndexMap[SrcExportObjectFName.GetDisplayIndex()]]; // Same name as SrcPackageExport
-			DummyExport.OldClassName = SrcExportObjectFName; // Set to something other than NAME_None
-			DummyExport.OuterIndex = FPackageIndex::FromImport(0); // DummyImport is our outer
-			Patcher.ExportTable.Add(DummyExport);
+			for (const FExportTestCase& TestCase : ExportTestCases)
+			{
+				const FObjectExport& Export = TestCase.Src;
+				CheckNameTableInit(Export.ObjectName);
+#if WITH_EDITORONLY_DATA
+				CheckNameTableInit(Export.OldClassName);
+#endif
+				Patcher.ExportTable.Add(Export);
+			}		
 
 			// Summary
 			Patcher.Summary.NameCount = Patcher.NameTable.Num();
@@ -3017,6 +4122,14 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 				CHECK(!Patcher.DoPatch(Actual));
 				CHECK_EQUALS(TEXT("Patch string with no direct match"), Actual, Expected);
 			}
+
+			// Do not replace strings that happen to overlap with ObjectNames that are remapped
+			{
+				FString Actual(TEXT(R"(SrcPackage)"));
+				const FString Expected(TEXT(R"(SrcPackage)"));
+				CHECK(!Patcher.DoPatch(Actual));
+				CHECK_EQUALS(TEXT("Do not remap a string that matches a non-fully-qualified ObjectName"), Actual, Expected);
+			}
 		}
 
 		SECTION("Sub-Object Paths")
@@ -3070,6 +4183,14 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 					CHECK(Patcher.DoPatch(Actual));
 					CHECK_EQUALS(TEXT("Patch default blueprint generated class object path with quotes"), Actual, Expected);
 				}
+
+				// Do not replace strings that happen to overlap with ObjectNames that are remapped
+				{
+					FString Actual(TEXT(R"('SrcPackage')"));
+					const FString Expected(TEXT(R"('SrcPackage')"));
+					CHECK(!Patcher.DoPatch(Actual));
+					CHECK_EQUALS(TEXT("Do not remap a string that matches a non-fully-qualified ObjectName"), Actual, Expected);
+				}
 			}
 
 			SECTION("Double Quote")
@@ -3101,6 +4222,14 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 					CHECK(Patcher.DoPatch(Actual));
 					CHECK_EQUALS(TEXT("Patch default blueprint generated class object path with quotes"), Actual, Expected);
 				}
+
+				// Do not replace strings that happen to overlap with ObjectNames that are remapped
+				{
+					FString Actual(TEXT(R"("SrcPackage")"));
+					const FString Expected(TEXT(R"("SrcPackage")"));
+					CHECK(!Patcher.DoPatch(Actual));
+					CHECK_EQUALS(TEXT("Do not remap a string that matches a non-fully-qualified ObjectName"), Actual, Expected);
+				}
 			}
 
 			SECTION("Substring match")
@@ -3117,6 +4246,20 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 					CHECK(Patcher.DoPatch(Actual));
 					CHECK_EQUALS(TEXT("Patch substring with quoted package, object and sub-object paths"), Actual, Expected);
 				}
+
+				// Do not replace strings that happen to overlap with ObjectNames that are remapped(i.e "SrcPackage=" is not transformed to "DstPackage=") 
+				{
+					FString Actual(
+						TEXT(R"(((SrcPackage="/SrcMount/SomePath/SrcPackage.SrcPackage:RigVMModel.Setup Arm",)")
+						TEXT(R"(((SrcPackage="/SrcMount/SomePath/SrcPackage",)")
+						TEXT(R"(SrcPackage="/SrcMount/SomePath/SrcPackage.SrcPackage_C")))"));
+					FString Expected(
+						TEXT(R"(((SrcPackage="/DstMount/SomePath/DstPackage.DstPackage:RigVMModel.Setup Arm",)")
+						TEXT(R"(((SrcPackage="/DstMount/SomePath/DstPackage",)")
+						TEXT(R"(SrcPackage="/DstMount/SomePath/DstPackage.DstPackage_C")))"));
+					CHECK(Patcher.DoPatch(Actual));
+					CHECK_EQUALS(TEXT("Patch substring with quoted package, object and sub-object paths. No non-fully-qualified ObjectNames are patched."), Actual, Expected);
+				}
 			}
 		}
 
@@ -3130,58 +4273,69 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 			*/
 			/*
 			{
-				FString Actual(TEXT(R"(/SrcSpecialMount/SomePath/SomePackage)"));
-				const FString Expected(TEXT(R"(/DstSpecialMount/SomePath/SomePackage)"));
+				FString Actual(TEXT(R"(/SourceSpecialMount/SomePath/SomePackage)"));
+				const FString Expected(TEXT(R"(/DestinationSpecialMount/SomePath/SomePackage)"));
 				CHECK(Patcher.DoPatch(Actual));
 				CHECK_EQUALS(TEXT("Patch package path replaces only mount"), Actual, Expected);
 			}
 
 			{
-				FString Actual(TEXT(R"(/SrcSpecialMount/SomePath/SomePackage.SomePackage)"));
-				const FString Expected(TEXT(R"(/DstSpecialMount/SomePath/SomePackage.SomePackage)"));
+				FString Actual(TEXT(R"(/SourceSpecialMount/SomePath/SomePackage.SomePackage)"));
+				const FString Expected(TEXT(R"(/DestinationSpecialMount/SomePath/SomePackage.SomePackage)"));
 				CHECK(Patcher.DoPatch(Actual));
 				CHECK_EQUALS(TEXT("Patch package object path replaces only mount"), Actual, Expected);
 			}
 			*/
 
 			{
-				FString Actual(TEXT(R"(/SrcSpecialMount/SomePath/SomePackage.TopLevel:SubObject1.SubObject2)"));
-				const FString Expected(TEXT(R"(/DstSpecialMount/SomePath/SomePackage.TopLevel:SubObject1.SubObject2)"));
+				FString Actual(TEXT(R"(/SourceSpecialMount/SomePath/SomePackage.TopLevel:SubObject1.SubObject2)"));
+				const FString Expected(TEXT(R"(/DestinationSpecialMount/SomePath/SomePackage.TopLevel:SubObject1.SubObject2)"));
 				CHECK(Patcher.DoPatch(Actual));
 				CHECK_EQUALS(TEXT("Patch package sub-object path replaces only mount"), Actual, Expected);
 			}
 
 			{
-				FString Actual(TEXT(R"("/SrcSpecialMount/SomePath/SomePackage")"));
-				const FString Expected(TEXT(R"("/DstSpecialMount/SomePath/SomePackage")"));
+				FString Actual(TEXT(R"("/SourceSpecialMount/SomePath/SomePackage")"));
+				const FString Expected(TEXT(R"("/DestinationSpecialMount/SomePath/SomePackage")"));
 				CHECK(Patcher.DoPatch(Actual));
 				CHECK_EQUALS(TEXT("Patch double quoted path replaces only mount"), Actual, Expected);
 			}
 
 			{
-				FString Actual(TEXT(R"('/SrcSpecialMount/SomePath/SomePackage')"));
-				const FString Expected(TEXT(R"('/DstSpecialMount/SomePath/SomePackage')"));
+				FString Actual(TEXT(R"('/SourceSpecialMount/SomePath/SomePackage')"));
+				const FString Expected(TEXT(R"('/DestinationSpecialMount/SomePath/SomePackage')"));
 				CHECK(Patcher.DoPatch(Actual));
 				CHECK_EQUALS(TEXT("Patch single quoted path replaces only mount"), Actual, Expected);
 			}
 
 			{
-				FString Actual(TEXT(R"(SomePrefix="/SrcSpecialMount/SomePath/SomePackage")"));
-				const FString Expected(TEXT(R"(SomePrefix="/DstSpecialMount/SomePath/SomePackage")"));
+				FString Actual(TEXT(R"(SomePrefix="/SourceSpecialMount/SomePath/SomePackage")"));
+				const FString Expected(TEXT(R"(SomePrefix="/DestinationSpecialMount/SomePath/SomePackage")"));
 				CHECK(Patcher.DoPatch(Actual));
 				CHECK_EQUALS(TEXT("Substring patch replaces only mount when double quoted"), Actual, Expected);
 			}
 
 			{
-				FString Actual(TEXT(R"(SomePrefix='/SrcSpecialMount/SomePath/SomePackage')"));
-				const FString Expected(TEXT(R"(SomePrefix='/DstSpecialMount/SomePath/SomePackage')"));
+				FString Actual(TEXT(R"(SomePrefix='/SourceSpecialMount/SomePath/SomePackage')"));
+				const FString Expected(TEXT(R"(SomePrefix='/DestinationSpecialMount/SomePath/SomePackage')"));
 				CHECK(Patcher.DoPatch(Actual));
 				CHECK_EQUALS(TEXT("Substring patch replaces only mount when single quoted"), Actual, Expected);
+			}
+
+			{
+				FString Actual(
+					TEXT(R"("/SourceSpecialMount/SomePath/SomePackage1",)")
+					TEXT(R"("/SourceSpecialMount/SomePath/SomePackage2")"));
+				const FString Expected(
+					TEXT(R"("/DestinationSpecialMount/SomePath/SomePackage1",)")
+					TEXT(R"("/DestinationSpecialMount/SomePath/SomePackage2")"));
+				CHECK(Patcher.DoPatch(Actual));
+				CHECK_EQUALS(TEXT("Substring patch replaces mount in multiple double quoted paths"), Actual, Expected);
 			}
 		}
 	}
 
-	SECTION("DoPatch(FSoftObjectPath")
+	SECTION("DoPatch(FSoftObjectPath)")
 	{
 		{
 			ResetPatcher();
@@ -3211,9 +4365,56 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 			CHECK_EQUALS(TEXT("SoftObject patching updates NameTable entry"), Patcher.NameTable[0], DstPackagePathFName);
 			CHECK_EQUALS(TEXT("SoftObject patching doesn't implicitly update the PackageFileSummary"), Patcher.Summary.NameCount, OriginalNameTableCount);
 		}
+
+#if WITH_EDITOR
+		SECTION("DoPatch(FSoftObjectPath)-WithRedirector")
+		{
+			ResetPatcher();
+
+			GRedirectCollector.AddAssetPathRedirection(SoftObjectPathToRedirect, RedirectedSoftObjectPath);
+			ON_SCOPE_EXIT
+			{
+				GRedirectCollector.RemoveAssetPathRedirection(SoftObjectPathToRedirect);
+			};
+
+			FSoftObjectPath Actual = SoftObjectPathToRedirect;
+			FSoftObjectPath Expected = RedirectedSoftObjectPath;
+			CHECK(Patcher.DoPatch(Actual));
+			CHECK_EQUALS(TEXT("SoftObjectPath with sub-object path patching"), Actual, Expected);
+			CHECK_EQUALS(TEXT("SoftObject patching doesn't implicitly update the NameTable"), Patcher.NameTable[0], SrcPackagePathFName);
+			CHECK_EQUALS(TEXT("SoftObject patching doesn't implicitly update the PackageFileSummary"), Patcher.Summary.NameCount, OriginalNameTableCount);
+			Patcher.PatchNameTable();
+			CHECK_EQUALS(TEXT("SoftObject patching doesn't implicitly update the PackageFileSummary"), Patcher.Summary.NameCount, OriginalNameTableCount);
+		}
+
+		SECTION("DoPatch(FSoftObjectPath)-WithRedirectorAndExplicitPatch")
+		{
+			ResetPatcher();
+
+			// Note SrcPackageObjectPath is NOT being redirected to DstPackageObjectPath (that mapping 
+			// provided to the patcher explicitly already)
+			FSoftObjectPath NameToRedirect(SrcPackageObjectPath);
+			GRedirectCollector.AddAssetPathRedirection(NameToRedirect, RedirectedSoftObjectPath);
+			ON_SCOPE_EXIT
+			{
+				GRedirectCollector.RemoveAssetPathRedirection(NameToRedirect);
+			};
+
+			// Even though we have a redirector, we also have a mapping specified to the patcher. 
+			// We give the patcher priority in such cases
+			FSoftObjectPath Actual = NameToRedirect;
+			FSoftObjectPath Expected(DstPackageObjectPath); 
+			CHECK(Patcher.DoPatch(Actual));
+			CHECK_EQUALS(TEXT("SoftObjectPath with sub-object path patching"), Actual, Expected);
+			CHECK_EQUALS(TEXT("SoftObject patching doesn't implicitly update the NameTable"), Patcher.NameTable[0], SrcPackagePathFName);
+			CHECK_EQUALS(TEXT("SoftObject patching doesn't implicitly update the PackageFileSummary"), Patcher.Summary.NameCount, OriginalNameTableCount);
+			Patcher.PatchNameTable();
+			CHECK_EQUALS(TEXT("SoftObject patching doesn't implicitly update the PackageFileSummary"), Patcher.Summary.NameCount, OriginalNameTableCount);
+		}
+#endif
 	}
 
-	SECTION("DoPatch(FTopLevelAssetPath")
+	SECTION("DoPatch(FTopLevelAssetPath)")
 	{
 		{
 			ResetPatcher();
@@ -3244,7 +4445,7 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 		}
 	}
 
-	SECTION("DoPatch(FGatherableTextData")
+	SECTION("DoPatch(FGatherableTextData)")
 	{
 		{
 			ResetPatcher();
@@ -3280,48 +4481,164 @@ TEST_CASE_NAMED(FAssetHeaderPatcherTests, "AssetHeaderPatcher", "[AssetHeaderPat
 		}
 	}
 
-	SECTION("DoPatch(FObjectResource)")
+	// Import Test Breakdown
+	// 
+	// Assume that SrcEngineModule and DstEngineModule both exist and types are moving between them and/or possibly being renamed while moving
+	// 
+	// Coreredirects are added to make the following transformations:
+	// 
+	// /Engine/SrcClassPackage                                                   -> /Engine/DstClassPackage
+	// /Engine/SrcClassPackage.SrcClass                                          -> /Engine/DstClassPackage.DstClass
+	// /Script/SrcEngineModule.SrcTypeA                                          -> /Script/DstEngineModule.DstTypeA
+	// /Script/SrcEngineModule.SrcTypeA.SrcPropertyToChangeA                     -> /Script/DstEngineModule.DstTypeA.DstPropertyToChangeA
+	// /Script/SrcEngineModule.SrcTypeA.MovedButNotRenamedProperty               -> /Script/DstEngineModule.DstTypeA.MovedButNotRenamedProperty
+	// /Script/SrcEngineModule.OnlySubTypeChanged.SrcPropertyToChangeB           -> /Script/SrcEngineModule.OnlySubTypeChanged.DstPropertyToChangeB
+	// /Script/SrcEngineModule.SrcTypeB                                          -> /Script/SrcEngineModule.DstTypeB
+	// /Script/SrcEngineModule.SrcTypeB.MovedButNotRenamedProperty               -> /Script/SrcEngineModule.DstTypeB.MovedButNotRenamedProperty
+	// /Script/SrcEngineModule.SrcTypeB.MovedToNewOuter                          -> /Script/SrcEngineModule.NewOuter.MovedToNewOuter
+	// /Script/SrcEngineModule.MovedButNotRenamedType                            -> /Script/DstEngineModule.MovedButNotRenamedType
+	// /Script/SrcEngineModule.MovedButNotRenamedType.MovedButNotRenamedProperty -> /Script/DstEngineModule.MovedButNotRenamedType.MovedButNotRenamedProperty
+	// /Module/_Verse/VerseAsset                                                 -> /Module/_Verse
+	// /Module/_Verse/VerseAsset.some_verse_class                                -> /Module/_Verse.VerseAsset-some_verse_class
+	// 
+	// Our ImportTable will be transformed from the left side to the right where each line is its own ImportEntry outered to the import "up and to the left" of it:
+	// 
+    // /Script/SrcEngineModule                                                                                          /Script/SrcEngineModule
+    //                        .SrcTypeA                                                                                                       .OnlySubTypeChanged                                 
+    //                                 .SrcPropertyToChangeA                                                                                                     .DstPropertyToChangeB             
+    //                                  .MovedButNotRenamedProperty                                                                                                                   .UnchangedProperty    
+    //                        .OnlySubTypeChanged                                                                                             .DstTypeB                                           
+    //                                           .SrcPropertyToChangeB                                                                                 .MovedButNotRenamedProperty              
+    //                                           .UnchangedProperty                                               -->                         .NewOuter
+    //                        .SrcTypeB                                                                                                                .MovedToNewOuter
+    //                                 .MovedButNotRenamedProperty                                                      /Script/DstEngineModule                       
+	//                                 .MovedToNewOuter                                        							                       .DstTypeA
+    //                        .MovedButNotRenamedType                                                                  	                                .DstPropertyToChangeA
+    //                                               .MovedButNotRenamedProperty                                                                        .MovedButNotRenamedProperty                                               
+    // /Module/_Verse/VerseAsset                                                                                       	                                .MovedButNotRenamedType                             
+    //                          .some_verse_class                                                                      	                                                       .MovedButNotRenamedProperty
+    //                                           .__verse_0x7A8CDEBC_VerseObject1                                      	/Module/_Verse         
+    //                                                                           .__verse_0x5614AC82_VerseObject2      	              .VerseAsset-some_verse_class         
+    //                                                                                                                 	                                          .__verse_0x7A8CDEBC_VerseObject1
+    //                                                                                                                 	                                                                          .__verse_0x5614AC82_VerseObject2
+	SECTION("FObjectResource Patching")
 	{
+		SECTION("Redirect object to new package keeps the original package name if still in use")
 		{
+			auto CheckFNames = [&Patcher](FName Expected, FName Actual)
+				{
+					CHECK(Expected == Actual);
+					// It's fine to compare Expected == Actual when None but the NameTable
+					// should not contain None, so don't look for it
+					if (!Actual.IsNone())
+					{
+						CHECK(Patcher.NameTable.Contains(Actual));
+					}
+				};
+
 			ResetPatcher();
+			TArray<FCoreRedirect> ImportTableRedirects =
+			{
+				{ ECoreRedirectFlags::Type_Package, TEXT("/Engine/SrcClassPackage"),                                                   TEXT("/Engine/DstClassPackage")},
+				{ ECoreRedirectFlags::Type_Class,   TEXT("/Engine/SrcClassPackage.SrcClass"),                                          TEXT("/Engine/DstClassPackage.DstClass")},
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Script/SrcEngineModule.SrcTypeA"),                                          TEXT("/Script/DstEngineModule.DstTypeA")},
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Script/SrcEngineModule.SrcTypeA.SrcPropertyToChangeA"),                     TEXT("/Script/DstEngineModule.DstTypeA.DstPropertyToChangeA")},
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Script/SrcEngineModule.SrcTypeA.MovedButNotRenamedProperty"),               TEXT("/Script/DstEngineModule.DstTypeA.MovedButNotRenamedProperty")},
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Script/SrcEngineModule.OnlySubTypeChanged.SrcPropertyToChangeB"),           TEXT("/Script/SrcEngineModule.OnlySubTypeChanged.DstPropertyToChangeB")},
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Script/SrcEngineModule.SrcTypeB"),                                          TEXT("/Script/SrcEngineModule.DstTypeB")},
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Script/SrcEngineModule.SrcTypeB.MovedButNotRenamedProperty"),               TEXT("/Script/SrcEngineModule.DstTypeB.MovedButNotRenamedProperty")},
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Script/SrcEngineModule.SrcTypeB.MovedToNewOuter"),                          TEXT("/Script/SrcEngineModule.NewOuter.MovedToNewOuter")},
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Script/SrcEngineModule.MovedButNotRenamedType"),                            TEXT("/Script/DstEngineModule.MovedButNotRenamedType")},
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Script/SrcEngineModule.MovedButNotRenamedType.MovedButNotRenamedProperty"), TEXT("/Script/DstEngineModule.MovedButNotRenamedType.MovedButNotRenamedProperty")},
+				{ ECoreRedirectFlags::Type_Package, TEXT("/Module/_Verse/VerseAsset"),                                                 TEXT("/Module/_Verse") },
+				{ ECoreRedirectFlags::Type_Object,  TEXT("/Module/_Verse/VerseAsset.some_verse_class"),                                TEXT("/Module/_Verse.VerseAsset-some_verse_class") }
+			};
+			CHECK(FCoreRedirects::AddRedirectList(ImportTableRedirects, TEXT("Asset Header Patcher Tests - FObjectResource Patching")));
 
-			CHECK(Patcher.ExportTable.Num() > 0);
-			FObjectResource ExportResource = Patcher.ExportTable[0];
-			CHECK(ExportResource.OldClassName != NAME_None);
+			// Confirm the initial state before patching is what we expect
+			check(Patcher.ImportTable.Num() <= ImportTestCases.Num());
+			for (int32 i = 0; i < Patcher.ImportTable.Num(); ++i)
+			{
+				const FObjectImport& Expected = ImportTestCases[i].Src;
+				const FObjectImport& Actual = Patcher.ImportTable[i];
 
-			FName Actual = ExportResource.ObjectName;
-			const FName Expected = DstExportObjectFName;
-			CHECK(Actual == SrcExportObjectFName);
-			CHECK(Patcher.NameTable.Contains(Actual));
+				CheckFNames(Expected.ObjectName, Actual.ObjectName);
+				CHECK(Expected.OuterIndex == Actual.OuterIndex);
+				CheckFNames(Expected.ClassName, Actual.ClassName);
+				CheckFNames(Expected.ClassPackage, Actual.ClassPackage);
+#if WITH_EDITORONLY_DATA
+				//CheckFNames(Expected.PackageName, Actual.PackageName);
+#endif
+			}
+			check(Patcher.ExportTable.Num() <= ExportTestCases.Num());
+			for (int32 i = 0; i < Patcher.ExportTable.Num(); ++i)
+			{
+				const FObjectExport& Expected = ExportTestCases[i].Src;
+				const FObjectExport& Actual = Patcher.ExportTable[i];
 
-			CHECK(Patcher.DoPatch(ExportResource, true, Actual));
-			CHECK(ExportResource.OldClassName == NAME_None);
-			CHECK(Actual == Expected);
-		}
+				CheckFNames(Expected.ObjectName, Actual.ObjectName);
+				CHECK(Expected.OuterIndex == Actual.OuterIndex);
+#if WITH_EDITORONLY_DATA
+				CheckFNames(Expected.OldClassName, Actual.OldClassName);
+				CheckFNames(Actual.OldClassName, NAME_None);
+#endif
+			}
 
-		// We are looking at an Export object that has the same name as an export that we will patch
-		// however, in this instance the outers are different. This export should not be patched as a 
-		// result since we do not have a remapping for it's full object path
-		{
-			ResetPatcher();
+			// Perform patching
 
-			CHECK(Patcher.ExportTable.Num() > 1);
-			FObjectResource ExportResource = Patcher.ExportTable[1];
-			CHECK(ExportResource.OldClassName != NAME_None);
-			CHECK(ExportResource.OuterIndex.IsImport());
+			TArray<FAssetHeaderPatcherInner::FExportPatch> ExportPatches;
+			int32 NewImportCount = 0;
+			TArray<FAssetHeaderPatcherInner::FImportPatch> ImportPatches;
+			Patcher.GetExportTablePatches(ExportPatches);
+			CHECK(!ExportPatches.IsEmpty());
+			FAssetHeaderPatcher::EResult Result = Patcher.GetImportTablePatches(ImportPatches, NewImportCount);
+			CHECK(Result == FAssetHeaderPatcher::EResult::Success);
+			CHECK(!ExportPatches.IsEmpty());
+			Patcher.PatchExportAndImportTables(ExportPatches, ImportPatches, NewImportCount);
+			Patcher.PatchNameTable();
 
-			FName Actual = ExportResource.ObjectName;
-			const FName Expected = Actual;
-			CHECK(Actual == SrcExportObjectFName);
-			CHECK(Patcher.NameTable.Contains(Actual));
+			// Confirm the patched state is what is expected
+			CHECK(Patcher.ImportTable.Num() == ImportTestCases.Num());
+			for (int32 i = 0; i < ImportTestCases.Num(); ++i)
+			{
+				const FObjectImport& Expected = ImportTestCases[i].Dst;
+				const FObjectImport& Actual = Patcher.ImportTable[i];
 
-			CHECK(!Patcher.DoPatch(ExportResource, true, Actual));
-			CHECK(ExportResource.OldClassName == NAME_None); // We always clear this
-			CHECK(Actual == Expected);
+				CheckFNames(Expected.ObjectName, Actual.ObjectName);
+				CHECK(Expected.OuterIndex == Actual.OuterIndex);
+				if (ImportTestCases[i].bExistingImport)
+				{
+					CheckFNames(Expected.ClassName, Actual.ClassName);
+					CheckFNames(Expected.ClassPackage, Actual.ClassPackage);
+#if WITH_EDITORONLY_DATA
+					CheckFNames(Expected.PackageName, Actual.PackageName);
+					CheckFNames(Expected.OldClassName, Actual.OldClassName);
+					CheckFNames(Actual.OldClassName, NAME_None);
+#endif
+				}
+				else
+				{
+					// For new imports created by the patcher, we don't yet have a contract for what they
+					// should report for Class of the import and external packagename, because it would have
+					// to read that out of the target packages.
+				}
+			}
+			
+			CHECK(Patcher.ExportTable.Num() == ExportTestCases.Num());
+			for (int32 i = 0; i < Patcher.ExportTable.Num(); ++i)
+			{
+				const FObjectExport& Expected = ExportTestCases[i].Dst;
+				const FObjectExport& Actual = Patcher.ExportTable[i];
+
+				CheckFNames(Expected.ObjectName, Actual.ObjectName);
+				CHECK(Expected.OuterIndex == Actual.OuterIndex);
+#if WITH_EDITORONLY_DATA
+				CheckFNames(Expected.OldClassName, Actual.OldClassName);
+				CheckFNames(Actual.OldClassName, NAME_None);
+#endif
+			}
 		}
 	}
-
-	CHECK(FCoreRedirects::RemoveRedirectList(Context.GetRedirects(), TEXT("Asset Header Patcher Tests")));
 }
 
 #endif // WITH_TESTS

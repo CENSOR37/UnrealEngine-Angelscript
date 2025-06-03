@@ -19,6 +19,7 @@ enum class EMutableParameterType : uint8
 	Projector	UMETA(DisplayName = "Projector"),
 	Texture		UMETA(DisplayName = "Texture"),
 	Transform	UMETA(DisplayName = "Transform"),
+	Mesh		UMETA(DisplayName = "Mesh"),
 };
 
 
@@ -156,7 +157,7 @@ inline uint32 GetTypeHash(const FCustomizableObjectFloatParameterValue& Key)
 
 
 USTRUCT(BlueprintType)
-struct FCustomizableObjectTextureParameterValue
+struct FCustomizableObjectAssetParameterValue
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -175,8 +176,10 @@ struct FCustomizableObjectTextureParameterValue
 	TArray<FName> ParameterRangeValues;
 };
 
+using FCustomizableObjectTextureParameterValue = FCustomizableObjectAssetParameterValue;
 
-inline uint32 GetTypeHash(const FCustomizableObjectTextureParameterValue& Key)
+
+inline uint32 GetTypeHash(const FCustomizableObjectAssetParameterValue& Key)
 {
 	uint32 Hash = GetTypeHash(Key.ParameterName);
 	Hash = HashCombine(Hash, GetTypeHash(Key.ParameterValue));
@@ -254,28 +257,28 @@ enum class ECustomizableObjectProjectorType : uint8
 };
 
 
-USTRUCT()
-struct CUSTOMIZABLEOBJECT_API FCustomizableObjectProjector
+USTRUCT(BlueprintType)
+struct FCustomizableObjectProjector
 {
 	GENERATED_USTRUCT_BODY()
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = CustomizableObjectProjector)
 	FVector3f Position = FVector3f(0, 0, 0);
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = CustomizableObjectProjector)
 	FVector3f Direction = FVector3f(1, 0, 0);
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = CustomizableObjectProjector)
 	FVector3f Up = FVector3f(0, 1, 0);
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = CustomizableObjectProjector)
 	FVector3f Scale = FVector3f(10, 10, 100);
 
-	UPROPERTY(EditAnywhere, Category = CustomizableObject)
+	UPROPERTY(EditAnywhere, Category = CustomizableObjectProjector)
 	ECustomizableObjectProjectorType ProjectionType = ECustomizableObjectProjectorType::Planar;
 
 	// Just for cylindrical projectors, in radians
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = CustomizableObjectProjector)
 	float Angle = 2.0f * PI;
 
 	bool operator==(const FCustomizableObjectProjector& Other) const = default;
@@ -340,7 +343,3 @@ inline uint32 GetTypeHash(const FCustomizableObjectProjectorParameterValue& Key)
 	
 	return Hash;
 }
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "MuCO/UnrealPortabilityHelpers.h"
-#endif

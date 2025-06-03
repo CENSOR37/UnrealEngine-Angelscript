@@ -33,6 +33,7 @@ namespace UnrealBuildTool.Rules
 					"AssetRegistry",
 					"CinematicCamera",
 					"ClothingSystemRuntimeCommon",
+					"GeometryCache",
 					"GLTFCore",
 					"IESFile",
 					"ImageCore",
@@ -43,36 +44,27 @@ namespace UnrealBuildTool.Rules
 					"RenderCore",
 					"RHI",
 					"TextureUtilitiesCommon",
-					"UnrealUSDWrapper",
-					"USDClasses",
-					"USDUtilities",
 					"VariantManagerContent",
 				}
 			);
 
 			if (Target.bBuildEditor)
 			{
+				bEnableExceptions = true;
+				bDisableAutoRTFMInstrumentation = true;
+
 				PrivateDependencyModuleNames.AddRange(
 					new string[]
 					{
 						"BSPUtils",
 						"InterchangeFbxParser",
 						"MaterialEditor",
+						"MaterialX",
 						"SkeletalMeshUtilitiesCommon",
 						"UnrealEd",
 						"VariantManager",
 					}
 				);
-
-				if (Target.Platform == UnrealTargetPlatform.Win64 || Target.LinkType == TargetLinkType.Monolithic)
-				{
-					PrivateDependencyModuleNames.AddRange(
-						new string[]
-						{
-							"MaterialX"
-						}
-					);
-				}
 			}
 		}
 	}

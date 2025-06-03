@@ -67,6 +67,11 @@ private:
 	TArray<uint8> StructuredDataToJson(const UObject* Object, int32 InitialIndentLevel);
 #endif// WITH_TEXT_ARCHIVE_SUPPORT
 
+	void WritePackageSummary();
+
+	bool IsDeltaEncoding() const;
+	bool ShouldWritePackageSummary() const;
+
 	const FJsonStringifyOptions& WriteOptions;
 
 	TArray<uint8> Result;
@@ -76,15 +81,15 @@ private:
 	// are values that match the default value we won't write out the enclosing scope:
 	struct FPendingScope
 	{
-		FPendingScope(FJsonStringifyImpl* To, TFunctionRef<void()> Prefix);
-		FPendingScope(FJsonStringifyImpl* To, TFunctionRef<void()> Prefix, TFunctionRef<void()> Postfix);
+		FPendingScope(FJsonStringifyImpl* To, const TFunction<void()>& Prefix);
+		FPendingScope(FJsonStringifyImpl* To, const TFunction<void()>& Prefix, const TFunction<void()>& Postfix);
 		~FPendingScope();
 		void Apply();
 	private:
 		FJsonStringifyImpl* Owner = nullptr;
 		FPendingScope* Outer = nullptr;
-		TFunctionRef<void()> PendingPrefix;
-		TOptional<TFunctionRef<void()>> PendingPostfix;
+		TFunction<void()> PendingPrefix;
+		TOptional<TFunction<void()>> PendingPostfix;
 
 		bool bHasBeenApplied = false;
 

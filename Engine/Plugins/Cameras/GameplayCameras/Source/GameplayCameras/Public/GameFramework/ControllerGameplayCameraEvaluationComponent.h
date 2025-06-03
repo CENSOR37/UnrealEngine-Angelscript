@@ -8,8 +8,8 @@
 
 #include "ControllerGameplayCameraEvaluationComponent.generated.h"
 
+class IGameplayCameraSystemHost;
 class UCameraRigAsset;
-class UGameplayCameraSystemHost;
 enum class ECameraRigLayer : uint8;
 
 namespace UE::Cameras
@@ -21,7 +21,7 @@ namespace UE::Cameras
  * A component, attached to a player controller, that can run camera rigs activated from
  * a global place like the Blueprint functions inside UActivateCameraRigFunctions.
  */
-UCLASS(Hidden, MinimalAPI)
+UCLASS(Hidden)
 class UControllerGameplayCameraEvaluationComponent : public UActorComponent
 {
 	GENERATED_BODY()
@@ -30,16 +30,16 @@ public:
 
 	UControllerGameplayCameraEvaluationComponent(const FObjectInitializer& ObjectInitializer);
 
+	/** Initializes this component's evaluation context. */
+	void Initialize(TScriptInterface<IGameplayCameraSystemHost> InCameraSystemHost, APlayerController* InPlayerController = nullptr);
+
 	/** Activates a new camera rig. */
 	void ActivateCameraRig(UCameraRigAsset* CameraRig, ECameraRigLayer EvaluationLayer);
 
 public:
 
-	static UControllerGameplayCameraEvaluationComponent* FindComponent(APlayerController* PlayerController);
-	static UControllerGameplayCameraEvaluationComponent* FindOrAddComponent(APlayerController* PlayerController);
-
-	static TSharedPtr<UE::Cameras::FCameraEvaluationContext> FindEvaluationContext(APlayerController* PlayerController);
-	static TSharedRef<UE::Cameras::FCameraEvaluationContext> FindOrAddEvaluationContext(APlayerController* PlayerController);
+	static UControllerGameplayCameraEvaluationComponent* FindComponent(AActor* OwnerActor);
+	static UControllerGameplayCameraEvaluationComponent* FindOrAddComponent(AActor* OwnerActor, bool* bOutCreated = nullptr);
 
 public:
 
@@ -50,8 +50,6 @@ public:
 private:
 
 	void ActivateCameraRigs();
-	void EnsureEvaluationContext();
-	void EnsureCameraSystemHost();
 
 private:
 
@@ -67,6 +65,6 @@ private:
 	TSharedPtr<UE::Cameras::FCameraEvaluationContext> EvaluationContext;
 
 	UPROPERTY()
-	TObjectPtr<UGameplayCameraSystemHost> CameraSystemHost;
+	TScriptInterface<IGameplayCameraSystemHost> CameraSystemHost;
 };
 

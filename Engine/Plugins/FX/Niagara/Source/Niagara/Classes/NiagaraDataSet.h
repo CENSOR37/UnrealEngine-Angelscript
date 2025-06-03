@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "NiagaraCommon.h"
-#include "NiagaraCompileHashVisitor.h"
 #include "NiagaraDataSetCompiledData.h"
 #include "Containers/DynamicRHIResourceArray.h"
 #include "RHI.h"
@@ -190,6 +189,11 @@ public:
 	
 	void ZeroCPUBuffers();
 
+#if NIAGARA_MEMORY_TRACKING
+	int32 GetAllocationSizeBytes() const { return AllocationSizeBytes; }
+#endif
+
+
 private:
 	NIAGARA_API FORCEINLINE void CheckUsage(bool bReadOnly)const;
 
@@ -357,8 +361,8 @@ public:
 	const FNiagaraDataSetCompiledData& GetCompiledData() const { check(CompiledData.Get() != nullptr); return *CompiledData.Get(); }
 
 	int NumSpawnedIDs;
-private:
 
+private:
 	NIAGARA_API void Reset();
 
 	NIAGARA_API void ResetBuffersInternal();
@@ -587,4 +591,13 @@ namespace NiagaraDataSetPrivate
 	{
 		return DataBuffer->GetNumInstances();
 	}
+
+	inline uint32 GetComponentStride(const FNiagaraDataBuffer* DataBuffer)
+	{
+		return DataBuffer->GetFloatStride() / sizeof(float);
+	}
 }
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "NiagaraCompileHashVisitor.h"
+#endif

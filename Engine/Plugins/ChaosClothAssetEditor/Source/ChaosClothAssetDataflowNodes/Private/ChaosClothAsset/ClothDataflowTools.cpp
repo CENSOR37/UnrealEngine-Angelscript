@@ -3,6 +3,7 @@
 #include "ChaosClothAsset/ClothDataflowTools.h"
 #include "ChaosClothAsset/ClothGeometryTools.h"
 #include "ChaosClothAsset/CollectionClothFacade.h"
+#include "ChaosClothAsset/ClothCollectionGroup.h"
 #include "Dataflow/DataflowNode.h"
 #include "DynamicMesh/NonManifoldMappingSupport.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -12,6 +13,8 @@
 #include "Widgets/Notifications/SNotificationList.h"
 #include "MeshDescriptionToDynamicMesh.h"
 #include "MeshUtilities.h"
+#include "MeshResizing/CustomRegionResizing.h"
+#include "MeshResizing/RBFInterpolation.h"
 #include "PropertyHandle.h"
 #include "ReferenceSkeleton.h"
 #include "SkeletalMeshAttributes.h"
@@ -371,6 +374,69 @@ namespace UE::Chaos::ClothAsset
 			TArray<int32> EmptyArray;
 
 		};
+
+		namespace Resizing
+		{
+			static void ApplyGroupResizing(FCollectionClothFacade& ClothFacade, const FMeshDescription& TargetMeshDescription, const FMeshResizingRBFInterpolationData& InterpolationData, const TArray<FMeshResizingCustomRegion>& ResizingGroupData, TArrayView<FVector3f> Positions, TConstArrayView<float> ResizingBlend)
+			{
+				if (ClothFacade.IsValid(EClothCollectionExtendedSchemas::Resizing))
+				{
+					TConstArrayView<int32> ClothSetTypes = ClothFacade.GetCustomResizingRegionType();
+					check(ClothSetTypes.Num() == ResizingGroupData.Num());
+
+					// Gather trilinear interpolation data.
+					TArray<int32> TrilinearInterpolationGroups;
+					TArray<FVector3d> BoundCorners;
+					int32 BoundCornersIndex = 0;
+
+					for (int32 GroupIndex = 0; GroupIndex < ClothSetTypes.Num(); ++GroupIndex)
+					{
+						if ((EMeshResizingCustomRegionType)ClothSetTypes[GroupIndex] == EMeshResizingCustomRegionType::TrilinearInterpolation)
+						{
+							const FMeshResizingCustomRegion& ResizingData = ResizingGroupData[GroupIndex];
+
+							if (ResizingData.IsValid())
+							{
+								TrilinearInterpolationGroups.Add(GroupIndex);
+
+								const FMatrix TriangleMatrix(FVector3d(ResizingData.SourceAxis0), FVector3d(ResizingData.SourceAxis1), FVector3d(ResizingData.SourceAxis2), ResizingData.SourceOrigin);
+								FOrientedBox BoundBox;
+								BoundBox.Center = TriangleMatrix.TransformPosition(FVector3d(ResizingData.RegionBoundsCentroid));
+								BoundBox.AxisX = FVector3d(ResizingData.SourceAxis0);
+								BoundBox.AxisY = FVector3d(ResizingData.SourceAxis1);
+								BoundBox.AxisZ = FVector3d(ResizingData.SourceAxis2);
+								BoundBox.ExtentX = ResizingData.RegionBoundsExtents.X;
+								BoundBox.ExtentY = ResizingData.RegionBoundsExtents.Y;
+								BoundBox.ExtentZ = ResizingData.RegionBoundsExtents.Z;
+								BoundCorners.SetNum((BoundCornersIndex + 1) * 8);
+								BoundBox.CalcVertices(&BoundCorners[BoundCornersIndex]);
+								BoundCornersIndex += 8;
+							}
+						}
+					}
+					if (!TrilinearInterpolationGroups.IsEmpty())
+					{
+						UE::MeshResizing::FRBFInterpolation::DeformPoints(TargetMeshDescription, InterpolationData, BoundCorners);
+						BoundCornersIndex = 0;
+						check(BoundCorners.Num() == TrilinearInterpolationGroups.Num() * 8);
+
+						const TArray<FVector3f> OrigPositions(Positions.GetData(), Positions.Num());
+						for (const int32 GroupIndex : TrilinearInterpolationGroups)
+						{
+							const FMeshResizingCustomRegion& ResizingData = ResizingGroupData[GroupIndex];
+
+							UE::MeshResizing::FCustomRegionResizing::InterpolateCustomRegionPoints(ResizingData, TConstArrayView<FVector3d>(BoundCorners.GetData() + 8 * BoundCornersIndex, 8), Positions);
+							BoundCornersIndex += 8;
+						}
+
+						for (int32 VertexIndex = 0; VertexIndex < ResizingBlend.Num(); ++VertexIndex)
+						{
+							Positions[VertexIndex] = FMath::Lerp(OrigPositions[VertexIndex], Positions[VertexIndex], ResizingBlend[VertexIndex]);
+						}
+					}
+				}
+			}
+		} // namespace Private::Resizing
 	} // Private
 
 	void FClothDataflowTools::AddRenderPatternFromSkeletalMeshSection(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FSkeletalMeshLODModel& SkeletalMeshModel, const int32 SectionIndex, const FString& RenderMaterialPathName)
@@ -394,6 +460,7 @@ namespace UE::Chaos::ClothAsset
 		TArrayView<FLinearColor> RenderColor = ClothPatternFacade.GetRenderColor();
 		TArrayView<TArray<int32>> RenderBoneIndices = ClothPatternFacade.GetRenderBoneIndices();
 		TArrayView<TArray<float>> RenderBoneWeights = ClothPatternFacade.GetRenderBoneWeights();
+		const uint32 NumTexCoords = FMath::Min((uint32)MAX_TEXCOORDS, SkeletalMeshModel.NumTexCoords);
 		for (int32 VertexIndex = 0; VertexIndex < Section.NumVertices; ++VertexIndex)
 		{
 			const FSoftSkinVertex& SoftVertex = Section.SoftVertices[VertexIndex];
@@ -402,8 +469,8 @@ namespace UE::Chaos::ClothAsset
 			RenderNormal[VertexIndex] = SoftVertex.TangentZ;
 			RenderTangentU[VertexIndex] = SoftVertex.TangentX;
 			RenderTangentV[VertexIndex] = SoftVertex.TangentY;
-			RenderUVs[VertexIndex].SetNum(MAX_TEXCOORDS);
-			for (int32 TexCoordIndex = 0; TexCoordIndex < MAX_TEXCOORDS; ++TexCoordIndex)
+			RenderUVs[VertexIndex].SetNum(NumTexCoords);
+			for (uint32 TexCoordIndex = 0; TexCoordIndex < NumTexCoords; ++TexCoordIndex)
 			{
 				RenderUVs[VertexIndex][TexCoordIndex] = SoftVertex.UVs[TexCoordIndex];
 			}
@@ -434,7 +501,7 @@ namespace UE::Chaos::ClothAsset
 		ClothPatternFacade.SetRenderMaterialPathName(RenderMaterialPathName);
 	}
 	
-	void FClothDataflowTools::AddSimPatternsFromSkeletalMeshSection(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FSkeletalMeshLODModel& SkeletalMeshModel, const int32 SectionIndex, const int32 UVChannelIndex, const FVector2f& UVScale, bool bImportNormals)
+	void FClothDataflowTools::AddSimPatternsFromSkeletalMeshSection(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FSkeletalMeshLODModel& SkeletalMeshModel, const int32 SectionIndex, const int32 UVChannelIndex, const FVector2f& UVScale, bool bImportNormals, TArray<int32>* OutSim2DToSourceVertex)
 	{
 		check(SectionIndex < SkeletalMeshModel.Sections.Num());
 
@@ -451,7 +518,17 @@ namespace UE::Chaos::ClothAsset
 		UE::Geometry::FNonManifoldMappingSupport::AttachNonManifoldVertexMappingData(SkelMeshSectionToDynamicMesh.ToSrcVertIDMap, DynamicMesh);
 
 		constexpr bool bAppend = true;
-		FClothGeometryTools::BuildSimMeshFromDynamicMesh(ClothCollection, DynamicMesh, UVChannelIndex, UVScale, bAppend, bImportNormals);
+		const int32 OrigNumSimVertices2D = FCollectionClothConstFacade(ClothCollection).GetNumSimVertices2D();
+		check(!OutSim2DToSourceVertex || OutSim2DToSourceVertex->Num() == OrigNumSimVertices2D);
+		FClothGeometryTools::BuildSimMeshFromDynamicMesh(ClothCollection, DynamicMesh, UVChannelIndex, UVScale, bAppend, bImportNormals, OutSim2DToSourceVertex);
+		if (OutSim2DToSourceVertex)
+		{
+			// SrcVertID doesn't include SourceSection.BaseVertexIndex.
+			for (int32 Index = OrigNumSimVertices2D; Index < OutSim2DToSourceVertex->Num(); ++Index)
+			{
+				(*OutSim2DToSourceVertex)[Index] += SkeletalMeshModel.Sections[SectionIndex].BaseVertexIndex;
+			}
+		}
 	}
 
 	void FClothDataflowTools::LogAndToastWarning(const FDataflowNode& DataflowNode, const FText& Headline, const FText& Details)
@@ -520,6 +597,7 @@ namespace UE::Chaos::ClothAsset
 		IMeshUtilities::MeshBuildOptions BuildOptions;
 		BuildOptions.TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 		BuildOptions.FillOptions(BuildSettings);
+		SkeletalMeshModel.NumTexCoords = SkeletalMeshImportGeometry.NumTexCoords;
 
 		static const FString SkeletalMeshName("ClothAssetStaticMeshImportConvert"); // This is only used by warning messages in the mesh builder.
 		// Build a RefSkeleton with just a root bone. The BuildSkeletalMesh code expects you have a reference skeleton with at least one bone to work.
@@ -561,22 +639,32 @@ namespace UE::Chaos::ClothAsset
 		return nullptr;
 	}
 
-	bool FClothDataflowTools::RemoveDegenerateTriangles(
-		const TArray<FIntVector3>& TriangleToVertexIndex,
-		const TArray<FVector2f>& RestPositions2D,
-		const TArray<FVector3f>& DrapedPositions3D,
-		TArray<FIntVector3>& OutTriangleToVertexIndex,
-		TArray<FVector2f>& OutRestPositions2D,
-		TArray<FVector3f>& OutDrapedPositions3D,
-		TArray<int32>& OutIndices)  // Old to new vertices lookup
+	FClothDataflowTools::FSimMeshCleanup::FSimMeshCleanup(const TArray<FIntVector3>& InTriangleToVertexIndex, const TArray<FVector2f>& InRestPositions2D, const TArray<FVector3f>& InDrapedPositions3D)
+		: TriangleToVertexIndex(InTriangleToVertexIndex)
+		, RestPositions2D(InRestPositions2D)
+		, DrapedPositions3D(InDrapedPositions3D)
 	{
+		check(RestPositions2D.Num() == DrapedPositions3D.Num());
+
+		OriginalTriangles.SetNum(TriangleToVertexIndex.Num());
+		for (int32 Index = 0; Index < OriginalTriangles.Num(); ++Index)
+		{
+			OriginalTriangles[Index].Add(Index);
+		}
+		OriginalVertices.SetNum(DrapedPositions3D.Num());
+		for (int32 Index = 0; Index < OriginalVertices.Num(); ++Index)
+		{
+			OriginalVertices[Index].Add(Index);
+		}
+	}
+
+	bool FClothDataflowTools::FSimMeshCleanup::RemoveDegenerateTriangles()
+	{
+		check(RestPositions2D.Num() == DrapedPositions3D.Num());
+
 		bool bHasDegenerateTriangles = false;
 
-		check(RestPositions2D.Num() == DrapedPositions3D.Num());
 		const int32 VertexCount = RestPositions2D.Num();
-		const int32 TriangleCount = TriangleToVertexIndex.Num();
-
-		OutTriangleToVertexIndex.Reset(TriangleCount);
 
 		// Remap[Index] is the index of the first vertex in a group of degenerated triangles to be callapsed.
 		// When two groups of collapsed vertices are merged, the group with the greatest Remap[index] value must adopt the one from the other group.
@@ -615,6 +703,12 @@ namespace UE::Chaos::ClothAsset
 				}
 			};
 
+		const int32 TriangleCount = TriangleToVertexIndex.Num();
+		TArray<FIntVector3> OutTriangleToVertexIndex;
+		OutTriangleToVertexIndex.Reserve(TriangleCount);
+		TArray<TSet<int32>> OutOriginalTriangles;
+		OutOriginalTriangles.Reserve(TriangleCount);
+
 		for (int32 TriangleIndex = 0; TriangleIndex < TriangleCount; ++TriangleIndex)
 		{
 			const int32 Index0 = TriangleToVertexIndex[TriangleIndex][0];
@@ -648,41 +742,58 @@ namespace UE::Chaos::ClothAsset
 			else
 			{
 				OutTriangleToVertexIndex.Emplace(TriangleToVertexIndex[TriangleIndex]);
+				OutOriginalTriangles.Emplace(OriginalTriangles[TriangleIndex]);
 			}
 		}
 
-		const int32 OutTriangleCount = OutTriangleToVertexIndex.Num();
+		TriangleToVertexIndex = MoveTemp(OutTriangleToVertexIndex);
+		OriginalTriangles = MoveTemp(OutOriginalTriangles);
+
+		const int32 OutTriangleCount = TriangleToVertexIndex.Num();
 		bHasDegenerateTriangles = (TriangleCount != OutTriangleCount);
 
 		UE_CLOG(bHasDegenerateTriangles, LogChaosClothAssetDataflowNodes, Display,
 			TEXT("USD import found and removed %d degenerated triangles out of %d source triangles."), TriangleCount - OutTriangleCount, TriangleCount);
 
-		OutRestPositions2D.Reset(OutVertexCount);
-		OutDrapedPositions3D.Reset(OutVertexCount);
-		OutIndices.Reset(VertexCount);
+		// Reconstruct vertices
+		TArray<FVector2f> OutRestPositions2D;
+		OutRestPositions2D.Reserve(OutVertexCount);
+		TArray<FVector3f> OutDrapedPositions3D;
+		OutDrapedPositions3D.Reserve(OutVertexCount);
+		TArray<TSet<int32>> OutOriginalVertices;
+		OutOriginalVertices.Reserve(OutVertexCount);
+		TArray<int32> OutIndices;
+		OutIndices.Reserve(VertexCount);
 		int32 OutIndex = -1;
 
 		for (int32 VertexIndex = 0; VertexIndex < VertexCount; ++VertexIndex)
 		{
 			if (Remap[VertexIndex] == VertexIndex)
 			{
-				OutRestPositions2D.Add(RestPositions2D[Remap[VertexIndex]]);
-				OutDrapedPositions3D.Add(DrapedPositions3D[Remap[VertexIndex]]);
-				OutIndices.Add(++OutIndex);
+				OutRestPositions2D.Emplace(RestPositions2D[VertexIndex]);
+				OutDrapedPositions3D.Emplace(DrapedPositions3D[VertexIndex]);
+				OutOriginalVertices.Emplace(OriginalVertices[VertexIndex]);
+				OutIndices.Emplace(++OutIndex);
 			}
 			else
 			{
 				const int32 OutRemappedIndex = OutIndices[Remap[VertexIndex]];
-				OutIndices.Add(OutRemappedIndex);
+				OutOriginalVertices[OutRemappedIndex].Append(OriginalVertices[VertexIndex]);
+				OutIndices.Emplace(OutRemappedIndex);
 			}
 		}
 		ensure(OutIndex + 1 == OutVertexCount);
 
+		RestPositions2D = MoveTemp(OutRestPositions2D);
+		DrapedPositions3D = MoveTemp(OutDrapedPositions3D);
+		OriginalVertices = MoveTemp(OutOriginalVertices);
+
+		// Remap final triangles
 		for (int32 TriangleIndex = 0; TriangleIndex < OutTriangleCount; ++TriangleIndex)
 		{
-			int32& Index0 = OutTriangleToVertexIndex[TriangleIndex][0];
-			int32& Index1 = OutTriangleToVertexIndex[TriangleIndex][1];
-			int32& Index2 = OutTriangleToVertexIndex[TriangleIndex][2];
+			int32& Index0 = TriangleToVertexIndex[TriangleIndex][0];
+			int32& Index1 = TriangleToVertexIndex[TriangleIndex][1];
+			int32& Index2 = TriangleToVertexIndex[TriangleIndex][2];
 
 			Index0 = OutIndices[Index0];
 			Index1 = OutIndices[Index1];
@@ -699,17 +810,19 @@ namespace UE::Chaos::ClothAsset
 		return bHasDegenerateTriangles;
 	}
 
-	bool FClothDataflowTools::RemoveDuplicateTriangles(TArray<FIntVector3>& TriangleToVertexIndex)
+	bool FClothDataflowTools::FSimMeshCleanup::RemoveDuplicateTriangles()
 	{
 		bool bHasDuplicatedTriangles = false;
 
 		const int32 TriangleCount = TriangleToVertexIndex.Num();
 
-		TSet<FIntVector3> Triangles;
+		TMap<FIntVector3, int32> Triangles;
 		Triangles.Reserve(TriangleCount);
 
 		TArray<FIntVector3> OutTriangleToVertexIndex;
 		OutTriangleToVertexIndex.Reserve(TriangleCount);
+		TArray<TSet<int32>> OutOriginalTriangles;
+		OutOriginalTriangles.Reserve(TriangleCount);
 
 		auto GetSortedIndices = [](const FIntVector3& TriangleIndices)->FIntVector3
 			{
@@ -727,25 +840,64 @@ namespace UE::Chaos::ClothAsset
 			const FIntVector3& TriangleIndices = TriangleToVertexIndex[Index];
 			const FIntVector3 TriangleSortedIndices = GetSortedIndices(TriangleIndices);
 
-			bool bIsAlreadyInSet;
-			Triangles.FindOrAdd(TriangleSortedIndices, &bIsAlreadyInSet);
-
-			if (bIsAlreadyInSet)
+			if (int32* NewTriangle = Triangles.Find(TriangleSortedIndices))
 			{
 				bHasDuplicatedTriangles = true;
+				OutOriginalTriangles[*NewTriangle].Append(OriginalTriangles[Index]);
 			}
 			else
 			{
-				OutTriangleToVertexIndex.Emplace(TriangleIndices);
+				NewTriangle = &Triangles.Emplace(TriangleSortedIndices);
+				*NewTriangle = OutTriangleToVertexIndex.Emplace(TriangleIndices);
+				OutOriginalTriangles.Emplace(OriginalTriangles[Index]);
 			}
 		}
 
-		UE_CLOG(bHasDuplicatedTriangles, LogChaosClothAssetDataflowNodes, Display,
-			TEXT("USD import found and removed %d duplicated triangles out of %d source triangles."), TriangleCount - OutTriangleToVertexIndex.Num(), TriangleCount);
-
 		TriangleToVertexIndex = MoveTemp(OutTriangleToVertexIndex);
+		OriginalTriangles = MoveTemp(OutOriginalTriangles);
+
+		UE_CLOG(bHasDuplicatedTriangles, LogChaosClothAssetDataflowNodes, Display,
+			TEXT("USD import found and removed %d duplicated triangles out of %d source triangles."), TriangleCount - TriangleToVertexIndex.Num(), TriangleCount);
 
 		return bHasDuplicatedTriangles;
+	}
+
+	template<typename T UE_REQUIRES_DEFINITION(std::is_same_v<T, TArray<int32>> || std::is_same_v<T, TSet<int32>>)>
+	TArray<int32> FClothDataflowTools::GetOriginalToNewIndices(const TConstArrayView<T>& NewToOriginals, int32 NumOriginalIndices)
+	{
+		TArray<int32> OriginalToNewIndices;
+		OriginalToNewIndices.Init(INDEX_NONE, NumOriginalIndices);
+
+		for (int32 NewIndex = 0; NewIndex < NewToOriginals.Num(); ++NewIndex)
+		{
+			for (const int32 OriginalIndex : NewToOriginals[NewIndex])
+			{
+				check(OriginalToNewIndices.IsValidIndex(OriginalIndex));
+				check(OriginalToNewIndices[OriginalIndex] == INDEX_NONE);
+				OriginalToNewIndices[OriginalIndex] = NewIndex;
+			}
+		}
+		return OriginalToNewIndices;
+	}
+	template TArray<int32> FClothDataflowTools::GetOriginalToNewIndices<TArray<int32>>(const TConstArrayView<TArray<int32>>& NewToOriginals, int32 NumOriginalIndices);
+	template TArray<int32> FClothDataflowTools::GetOriginalToNewIndices<TSet<int32>>(const TConstArrayView<TSet<int32>>& NewToOriginals, int32 NumOriginalIndices);
+
+	bool FClothDataflowTools::RemoveDegenerateTriangles(
+		const TArray<FIntVector3>& TriangleToVertexIndex,
+		const TArray<FVector2f>& RestPositions2D,
+		const TArray<FVector3f>& DrapedPositions3D,
+		TArray<FIntVector3>& OutTriangleToVertexIndex,
+		TArray<FVector2f>& OutRestPositions2D,
+		TArray<FVector3f>& OutDrapedPositions3D,
+		TArray<int32>& OutIndices)
+	{
+		FSimMeshCleanup SimMeshCleanup(TriangleToVertexIndex, RestPositions2D, DrapedPositions3D);
+		const bool bHasDegenerateTriangles = SimMeshCleanup.RemoveDegenerateTriangles();
+		OutIndices = GetOriginalToNewIndices<TSet<int32>>(SimMeshCleanup.OriginalVertices, DrapedPositions3D.Num());
+		OutTriangleToVertexIndex = MoveTemp(SimMeshCleanup.TriangleToVertexIndex);
+		OutRestPositions2D = MoveTemp(SimMeshCleanup.RestPositions2D);
+		OutDrapedPositions3D = MoveTemp(SimMeshCleanup.DrapedPositions3D);
+		return bHasDegenerateTriangles;
 	}
 
 	bool FClothDataflowTools::RemoveDuplicateStitches(TArray<TArray<FIntVector2>>& SeamStitches)
@@ -805,5 +957,130 @@ namespace UE::Chaos::ClothAsset
 		SeamStitches = MoveTemp(OutSeamStitches);
 
 		return bHasDuplicateStitches;
+	}
+
+	void FClothDataflowTools::SetGroupResizingData(const TSharedRef<FManagedArrayCollection>& ClothCollection, const TConstArrayView<FName>& SetNames, const TConstArrayView<int32>& SetTypes)
+	{
+		check(SetNames.Num() == SetTypes.Num());
+		FCollectionClothFacade ClothFacade(ClothCollection);
+
+		ClothFacade.DefineSchema(EClothCollectionExtendedSchemas::Resizing);
+
+		// Clear the sim and render blends
+		TArrayView<float> SimBlend = ClothFacade.GetSimCustomResizingBlend();
+		TArrayView<float> RenderBlend = ClothFacade.GetRenderCustomResizingBlend();
+		for (int32 Index = 0; Index < SimBlend.Num(); ++Index)
+		{
+			SimBlend[Index] = 0.f;
+		}
+		for (int32 Index = 0; Index < RenderBlend.Num(); ++Index)
+		{
+			RenderBlend[Index] = 0.f;
+		}
+
+		// Filter out invalid sets
+		TArray<FName> FilteredSetNames;
+		TArray<int32> FilteredSetTypes;
+		FilteredSetNames.Reserve(SetNames.Num());
+		FilteredSetTypes.Reserve(SetNames.Num());
+		TSet<int32> SetValues;
+		for (int32 Index = 0; Index < SetNames.Num(); ++Index)
+		{
+			// Try to get the set as a SimVertex3D set
+			if (FClothGeometryTools::ConvertSelectionToNewGroupType(ClothCollection, SetNames[Index], ClothCollectionGroup::SimVertices3D, SetValues))
+			{
+				FilteredSetNames.Add(SetNames[Index]);
+				FilteredSetTypes.Add(SetTypes[Index]);
+
+				for (const int32 Vertex : SetValues)
+				{
+					if (SimBlend.IsValidIndex(Vertex))
+					{
+						SimBlend[Vertex] = 1.f;
+					}
+				}
+			}
+			else if (FClothGeometryTools::ConvertSelectionToNewGroupType(ClothCollection, SetNames[Index], ClothCollectionGroup::RenderVertices, SetValues))
+			{
+				FilteredSetNames.Add(SetNames[Index]);
+				FilteredSetTypes.Add(SetTypes[Index]);
+
+				for (const int32 Vertex : SetValues)
+				{
+					if (RenderBlend.IsValidIndex(Vertex))
+					{
+						RenderBlend[Vertex] = 1.f;
+					}
+				}
+			}
+		}
+
+		check(FilteredSetNames.Num() == FilteredSetTypes.Num());
+		ClothFacade.SetNumCustomResizingRegions(FilteredSetNames.Num());
+		TArrayView<FString> ClothSetNames = ClothFacade.GetCustomResizingRegionSet();
+		TArrayView<int32> ClothSetTypes = ClothFacade.GetCustomResizingRegionType();
+		for (int32 Index = 0; Index < FilteredSetNames.Num(); ++Index)
+		{
+			ClothSetNames[Index] = FilteredSetNames[Index].ToString();
+			ClothSetTypes[Index] = FilteredSetTypes[Index];
+		}
+	}
+
+	void FClothDataflowTools::GenerateSimMeshResizingGroupData(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FMeshDescription& SourceMeshDescription, TArray<FMeshResizingCustomRegion>& OutResizingGroupData)
+	{
+		FCollectionClothFacade ClothFacade(ClothCollection);
+		if (ClothFacade.IsValid(EClothCollectionExtendedSchemas::Resizing))
+		{
+			UE::Geometry::FDynamicMesh3 SourceMesh;
+			FMeshDescriptionToDynamicMesh Converter;
+			Converter.Convert(&SourceMeshDescription, SourceMesh, true);
+
+			TConstArrayView<FString> ClothSetNames = ClothFacade.GetCustomResizingRegionSet();
+			TConstArrayView<int32> ClothSetTypes = ClothFacade.GetCustomResizingRegionType();
+			OutResizingGroupData.SetNum(ClothSetNames.Num());
+			for (int32 GroupIndex = 0; GroupIndex < ClothSetNames.Num(); ++GroupIndex)
+			{
+				TSet<int32> SetValues;
+				if (FClothGeometryTools::ConvertSelectionToNewGroupType(ClothCollection, FName(ClothSetNames[GroupIndex]), ClothCollectionGroup::SimVertices3D, SetValues))
+				{
+					UE::MeshResizing::FCustomRegionResizing::GenerateCustomRegion(ClothFacade.GetSimPosition3D(), SourceMesh, SetValues, OutResizingGroupData[GroupIndex]);
+				}
+			}
+		}
+	}
+
+	void FClothDataflowTools::GenerateRenderMeshResizingGroupData(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FMeshDescription& SourceMeshDescription, TArray<FMeshResizingCustomRegion>& OutResizingGroupData)
+	{
+		FCollectionClothFacade ClothFacade(ClothCollection);
+		if (ClothFacade.IsValid(EClothCollectionExtendedSchemas::Resizing))
+		{
+			UE::Geometry::FDynamicMesh3 SourceMesh;
+			FMeshDescriptionToDynamicMesh Converter;
+			Converter.Convert(&SourceMeshDescription, SourceMesh, true);
+
+			TConstArrayView<FString> ClothSetNames = ClothFacade.GetCustomResizingRegionSet();
+			TConstArrayView<int32> ClothSetTypes = ClothFacade.GetCustomResizingRegionType();
+			OutResizingGroupData.SetNum(ClothSetNames.Num());
+			for (int32 GroupIndex = 0; GroupIndex < ClothSetNames.Num(); ++GroupIndex)
+			{
+				TSet<int32> SetValues;
+				if (FClothGeometryTools::ConvertSelectionToNewGroupType(ClothCollection, FName(ClothSetNames[GroupIndex]), ClothCollectionGroup::RenderVertices, SetValues))
+				{
+					UE::MeshResizing::FCustomRegionResizing::GenerateCustomRegion(ClothFacade.GetRenderPosition(), SourceMesh, SetValues, OutResizingGroupData[GroupIndex]);
+				}
+			}
+		}
+	}
+
+	void FClothDataflowTools::ApplySimGroupResizing(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FMeshDescription& TargetMeshDescription, const FMeshResizingRBFInterpolationData& InterpolationData, const TArray<FMeshResizingCustomRegion>& ResizingGroupData)
+	{
+		FCollectionClothFacade ClothFacade(ClothCollection);
+		Private::Resizing::ApplyGroupResizing(ClothFacade, TargetMeshDescription, InterpolationData, ResizingGroupData, ClothFacade.GetSimPosition3D(), ClothFacade.GetSimCustomResizingBlend());
+	}
+
+	void FClothDataflowTools::ApplyRenderGroupResizing(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FMeshDescription& TargetMeshDescription, const FMeshResizingRBFInterpolationData& InterpolationData, const TArray<FMeshResizingCustomRegion>& ResizingGroupData)
+	{
+		FCollectionClothFacade ClothFacade(ClothCollection);
+		Private::Resizing::ApplyGroupResizing(ClothFacade, TargetMeshDescription, InterpolationData, ResizingGroupData, ClothFacade.GetRenderPosition(), ClothFacade.GetRenderCustomResizingBlend());
 	}
 }  // End namespace UE::Chaos::ClothAsset

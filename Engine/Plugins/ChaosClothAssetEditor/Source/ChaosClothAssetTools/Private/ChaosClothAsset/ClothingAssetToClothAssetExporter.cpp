@@ -14,6 +14,7 @@
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "Materials/Material.h"
 #include "Misc/MessageDialog.h"
+#include "PhysicsEngine/PhysicsAsset.h"
 #include "ClothingAsset.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ClothingAssetToClothAssetExporter)
@@ -95,9 +96,13 @@ void UClothingAssetToChaosClothAssetExporter::Export(const UClothingAssetBase* C
 
 	UChaosClothAsset* const ClothAsset = CastChecked<UChaosClothAsset>(ExportedAsset);
 	check(ClothAsset);
-	TArray<TSharedRef<FManagedArrayCollection>>& ClothCollections = ClothAsset->GetClothCollections();
-	
+
+	static const FString DefaultMaterialPathName = FString(TEXT("/Engine/EditorMaterials/Cloth/CameraLitDoubleSided.CameraLitDoubleSided"));
+	const FString PhysicsAssetPathName = ClothingAssetCommon->PhysicsAsset ? ClothingAssetCommon->PhysicsAsset->GetPathName() : FString();
+	const FString SkeletalMeshPathName = CastChecked<USkeletalMesh>(ClothingAssetCommon->GetOuter())->GetPathName();
+
 	const int32 NumLods = ClothingAssetCommon->LodData.Num();
+	TArray<TSharedRef<const FManagedArrayCollection>> ClothCollections;
 	ClothCollections.Reset(NumLods);
 
 	// Create the LODs
@@ -106,7 +111,7 @@ void UClothingAssetToChaosClothAssetExporter::Export(const UClothingAssetBase* C
 		const FClothLODDataCommon& ClothLODData = ClothingAssetCommon->LodData[LodIndex];
 		const FClothPhysicalMeshData& PhysicalMeshData = ClothLODData.PhysicalMeshData;
 
-		TSharedRef<FManagedArrayCollection>& ClothCollection = ClothCollections.Emplace_GetRef(MakeShared<FManagedArrayCollection>());
+		TSharedRef<FManagedArrayCollection> ClothCollection = MakeShared<FManagedArrayCollection>();
 		FCollectionClothFacade ClothFacade(ClothCollection);
 		ClothFacade.DefineSchema();
 
@@ -123,30 +128,37 @@ void UClothingAssetToChaosClothAssetExporter::Export(const UClothingAssetBase* C
 		constexpr int32 UVChannelIndexNone = INDEX_NONE;
 		constexpr bool bAppend = false;
 		FClothGeometryTools::BuildSimMeshFromDynamicMesh(ClothCollection, DynamicMesh, UVChannelIndexNone, FVector2f(1.f), bAppend);
+
+		// Set the physics asset if any
+		ClothFacade.SetPhysicsAssetPathName(PhysicsAssetPathName);
+		// Set the skeleton
+		ClothFacade.SetSkeletalMeshPathName(SkeletalMeshPathName);
+
+		// Bind the sim mesh to root bone
+		constexpr bool bBindSimMesh = true;
+		constexpr bool bBindRenderMesh = false;  // Will get bound below in CopySimMeshToRenderMesh
+		FClothGeometryTools::BindMeshToRootBone(ClothCollection, bBindSimMesh, bBindRenderMesh);
+
+		// Set the render mesh to duplicate the sim mesh
+		constexpr bool bSingleRenderPattern = true;
+		FClothGeometryTools::CopySimMeshToRenderMesh(ClothCollection, DefaultMaterialPathName, bSingleRenderPattern);
+
+		ClothCollections.Emplace(MoveTemp(ClothCollection));
 	}
 
-	if (NumLods)
-	{
-		// Set the render mesh to duplicate the sim mesh
-		ClothAsset->CopySimMeshToRenderMesh();
-	}
-	else
+	if (!NumLods)
 	{
 		// Make sure that at least one empty LOD is always created
-		TSharedRef<FManagedArrayCollection>& ClothCollection = ClothCollections.Emplace_GetRef(MakeShared<FManagedArrayCollection>());
-		FCollectionClothFacade Cloth(ClothCollection);
-		Cloth.DefineSchema();
+		TSharedRef<FManagedArrayCollection> ClothCollection = MakeShared<FManagedArrayCollection>();
+		FCollectionClothFacade ClothFacade(ClothCollection);
+		ClothFacade.DefineSchema();
+		ClothFacade.SetPhysicsAssetPathName(PhysicsAssetPathName);
+		ClothFacade.SetSkeletalMeshPathName(SkeletalMeshPathName);
+		ClothCollections.Emplace(MoveTemp(ClothCollection));
 	}
 
-	// Assign the physics asset if any (must be done after having added the LODs)
-	ClothAsset->SetPhysicsAsset(ClothingAssetCommon->PhysicsAsset);
-
-	// Set the reference skeleton from the skeletal mesh and rebuild the asset (must be done after having added the LODs)
-	USkeletalMesh* const SkeletalMesh = CastChecked<USkeletalMesh>(ClothingAssetCommon->GetOuter());
-	ClothAsset->SetReferenceSkeleton(&SkeletalMesh->GetRefSkeleton());
-
-	// Save the USkeleton for completion, although this is not being used and might mismatch the skeletal mesh's reference skeleton
-	ClothAsset->SetSkeleton(SkeletalMesh->GetSkeleton());
+	// Rebuild the asset
+	ClothAsset->Build(ClothCollections);
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -11,6 +11,7 @@
 #include "Serialization/JsonReader.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Misc/Paths.h"
+#include "SocketUtils.h"
 #include "GenericPlatform/GenericPlatformFile.h"
 
 namespace UE::PixelStreaming2Servers::Utils
@@ -26,19 +27,19 @@ namespace UE::PixelStreaming2Servers::Utils
 			return TSharedPtr<FMonitoredProcess>();
 		}
 
-		if(bRunAsScript)
+		if (bRunAsScript)
 		{
 // Get the executable we will use to run the scripts (e.g. cmd.exe on Windows)
 #if PLATFORM_WINDOWS
 			Args = FString::Printf(TEXT("/c \"\"%s\" %s\""), *ExecutableAbsPath, *Args);
 			ExecutableAbsPath = TEXT("cmd.exe");
-			
+
 #elif PLATFORM_LINUX
 			Args = FString::Printf(TEXT(" -- \"%s\" %s --nosudo"), *ExecutableAbsPath, *Args);
 			ExecutableAbsPath = TEXT("/usr/bin/bash");
 #elif PLATFORM_MAC
-            Args = FString::Printf(TEXT(" -- \"%s\" %s --nosudo"), *ExecutableAbsPath, *Args);
-            ExecutableAbsPath = TEXT("/bin/bash");
+			Args = FString::Printf(TEXT(" -- \"%s\" %s --nosudo"), *ExecutableAbsPath, *Args);
+			ExecutableAbsPath = TEXT("/bin/bash");
 #else
 			UE_LOG(LogPixelStreaming2Servers, Error, TEXT("Unsupported platform for Pixel Streaming."));
 			return TSharedPtr<FMonitoredProcess>();
@@ -46,9 +47,9 @@ namespace UE::PixelStreaming2Servers::Utils
 		}
 
 		TSharedPtr<FMonitoredProcess> ChildProcess = MakeShared<FMonitoredProcess>(
-			ExecutableAbsPath, 
-			Args, 
-			true, 
+			ExecutableAbsPath,
+			Args,
+			true,
 #if PLATFORM_MAC
 			// Pipes cause UE to lockup when destroying on Mac
 			false
@@ -98,7 +99,7 @@ namespace UE::PixelStreaming2Servers::Utils
 	FString QueryOrSetProcessArgs(FLaunchArgs& LaunchArgs, FString ArgKey, FString FallbackArgValue)
 	{
 		FString OutValue;
-		bool bExtractedValue = ExtractValueFromArgs(LaunchArgs.ProcessArgs, ArgKey, FallbackArgValue, OutValue);
+		bool	bExtractedValue = ExtractValueFromArgs(LaunchArgs.ProcessArgs, ArgKey, FallbackArgValue, OutValue);
 
 		// No key was present so we will inject our own.
 		if (!bExtractedValue)
@@ -119,7 +120,7 @@ namespace UE::PixelStreaming2Servers::Utils
 
 		OutResourcesDir = FPaths::ConvertRelativePathToFull(OutResourcesDir);
 
-		if(FPaths::DirectoryExists(OutResourcesDir))
+		if (FPaths::DirectoryExists(OutResourcesDir))
 		{
 			return true;
 		}
@@ -130,14 +131,14 @@ namespace UE::PixelStreaming2Servers::Utils
 	{
 		bool bResourceDirExists = GetResourcesDir(OutWebServersAbsPath);
 
-		if(!bResourceDirExists)
+		if (!bResourceDirExists)
 		{
 			return false;
 		}
 
 		OutWebServersAbsPath = OutWebServersAbsPath / TEXT("WebServers");
 
-		if(FPaths::DirectoryExists(OutWebServersAbsPath))
+		if (FPaths::DirectoryExists(OutWebServersAbsPath))
 		{
 			return true;
 		}
@@ -148,7 +149,7 @@ namespace UE::PixelStreaming2Servers::Utils
 	{
 		bool bServersDirExists = GetWebServersDir(OutAbsPath);
 
-		if(!bServersDirExists)
+		if (!bServersDirExists)
 		{
 			return false;
 		}
@@ -165,7 +166,7 @@ namespace UE::PixelStreaming2Servers::Utils
 #endif
 
 		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
-		if(PlatformFile.FileExists(*OutAbsPath))
+		if (PlatformFile.FileExists(*OutAbsPath))
 		{
 			return true;
 		}
@@ -175,16 +176,16 @@ namespace UE::PixelStreaming2Servers::Utils
 	TSharedPtr<FMonitoredProcess> DownloadPixelStreaming2Servers(bool bSkipIfPresent)
 	{
 		FString OutScriptPath;
-		if(bSkipIfPresent && GetDownloadedServer(OutScriptPath, FString(TEXT("SignallingWebServer"))))
+		if (bSkipIfPresent && GetDownloadedServer(OutScriptPath, FString(TEXT("SignallingWebServer"))))
 		{
 			UE_LOG(LogPixelStreaming2Servers, Log, TEXT("Found pixel streaming servers, skipping download."));
 			// empty process
 			return TSharedPtr<FMonitoredProcess>();
 		}
-		
+
 		bool bHasWebServersDir = GetWebServersDir(OutScriptPath);
 
-		if(!bHasWebServersDir)
+		if (!bHasWebServersDir)
 		{
 			UE_LOG(LogPixelStreaming2Servers, Error, TEXT("Could not download ps servers, no PixelStreaming2/Resources/WebServers directory found."));
 		}
@@ -204,14 +205,35 @@ namespace UE::PixelStreaming2Servers::Utils
 		return LaunchChildProcess(OutScriptPath, Args, FString(TEXT("Download ps servers")), true /*bRunAsScript*/);
 	}
 
-	void PopulateCirrusEndPoints(FLaunchArgs& InLaunchArgs, TMap<EEndpoint, FURL>& OutEndPoints)
+	bool PopulateCirrusEndPoints(FLaunchArgs& InLaunchArgs, TMap<EEndpoint, FURL>& OutEndPoints)
 	{
 		FPixelStreaming2ServersModule& Module = FPixelStreaming2ServersModule::Get();
 
 		// Query for ports, or set them if they don't exist
-		FString StreamerPort = Utils::QueryOrSetProcessArgs(InLaunchArgs, TEXT("--StreamerPort="), FString::FromInt(Module.NextPort()));
-		FString SFUPort = Utils::QueryOrSetProcessArgs(InLaunchArgs, TEXT("--SFUPort="), FString::FromInt(Module.NextPort()));
-		FString HttpPort = Utils::QueryOrSetProcessArgs(InLaunchArgs, TEXT("--HttpPort="), FString::FromInt(Module.NextPort()));
+		int FallbackStreamerPort = UE::PixelStreaming2::GetNextAvailablePort();
+		int FallbackSFUPort = UE::PixelStreaming2::GetNextAvailablePort();
+		int FallbackHttpPort = UE::PixelStreaming2::GetNextAvailablePort();
+		int FallbackHttpsPort = UE::PixelStreaming2::GetNextAvailablePort();
+		if (FallbackStreamerPort == -1)
+		{
+			UE_LOGFMT(LogPixelStreaming2Servers, Warning, "Failed to find an available port for streamer connections");
+			return false;
+		}
+		if (FallbackSFUPort == -1)
+		{
+			UE_LOGFMT(LogPixelStreaming2Servers, Warning, "Failed to find an available port for SFU connections");
+			return false;
+		}
+		if (FallbackHttpPort == -1)
+		{
+			UE_LOGFMT(LogPixelStreaming2Servers, Warning, "Failed to find an available port for http connections");
+			return false;
+		}
+		FString StreamerPort = Utils::QueryOrSetProcessArgs(InLaunchArgs, TEXT("--StreamerPort="), FString::FromInt(FallbackStreamerPort));
+		FString SFUPort = Utils::QueryOrSetProcessArgs(InLaunchArgs, TEXT("--SFUPort="), FString::FromInt(FallbackSFUPort));
+		FString HttpPort = Utils::QueryOrSetProcessArgs(InLaunchArgs, TEXT("--HttpPort="), FString::FromInt(FallbackHttpPort));
+		FString ServeHttps = Utils::QueryOrSetProcessArgs(InLaunchArgs, TEXT("--ServeHttps="), TEXT("false"));
+		bool	bServeHttps = ServeHttps == TEXT("true");
 
 		// Construct endpoint urls
 
@@ -219,7 +241,7 @@ namespace UE::PixelStreaming2Servers::Utils
 		FURL SignallingStreamerUrl;
 		SignallingStreamerUrl.Protocol = TEXT("ws");
 		SignallingStreamerUrl.Host = TEXT("127.0.0.1");
-		SignallingStreamerUrl.Port = FCString::Atoi(*StreamerPort); 
+		SignallingStreamerUrl.Port = FCString::Atoi(*StreamerPort);
 		SignallingStreamerUrl.Map = FString();
 
 		// Players
@@ -231,7 +253,7 @@ namespace UE::PixelStreaming2Servers::Utils
 
 		// Webserver
 		FURL WebServerUrl;
-		WebServerUrl.Protocol = TEXT("http");
+		WebServerUrl.Protocol = bServeHttps ? TEXT("https") : TEXT("http");
 		WebServerUrl.Host = TEXT("127.0.0.1");
 		WebServerUrl.Port = FCString::Atoi(*HttpPort);
 		WebServerUrl.Map = FString();
@@ -247,6 +269,8 @@ namespace UE::PixelStreaming2Servers::Utils
 		OutEndPoints.Add(EEndpoint::Signalling_Players, PlayersUrl);
 		OutEndPoints.Add(EEndpoint::Signalling_SFU, SFUUrl);
 		OutEndPoints.Add(EEndpoint::Signalling_Webserver, WebServerUrl);
+
+		return true;
 	}
 
 	FString ToString(FURL Url)
@@ -257,16 +281,16 @@ namespace UE::PixelStreaming2Servers::Utils
 	FString ToString(TArrayView<uint8> UTF8Bytes)
 	{
 		FUTF8ToTCHAR Converted((const ANSICHAR*)UTF8Bytes.GetData(), UTF8Bytes.Num());
-		FString OutString(Converted.Length(), Converted.Get());
+		FString		 OutString(Converted.Length(), Converted.Get());
 		return OutString;
 	}
 
 	FString ToString(TSharedPtr<FJsonObject> JSONObj)
 	{
 		FString Res;
-		auto JsonWriter = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Res);
-		bool bSerialized = FJsonSerializer::Serialize(JSONObj.ToSharedRef(), JsonWriter);
-		if(!bSerialized)
+		auto	JsonWriter = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Res);
+		bool	bSerialized = FJsonSerializer::Serialize(JSONObj.ToSharedRef(), JsonWriter);
+		if (!bSerialized)
 		{
 			UE_LOG(LogPixelStreaming2Servers, Error, TEXT("Failed to stringify JSON object."));
 		}
@@ -276,7 +300,7 @@ namespace UE::PixelStreaming2Servers::Utils
 	TSharedPtr<FJsonObject> ToJSON(const FString& InString)
 	{
 		TSharedPtr<FJsonObject> OutJSON = MakeShared<FJsonObject>();
-		const auto JsonReader = TJsonReaderFactory<TCHAR>::Create(InString);
+		const auto				JsonReader = TJsonReaderFactory<TCHAR>::Create(InString);
 		if (FJsonSerializer::Deserialize(JsonReader, OutJSON))
 		{
 			return OutJSON;
@@ -284,4 +308,4 @@ namespace UE::PixelStreaming2Servers::Utils
 		return nullptr;
 	}
 
-} // UE::PixelStreaming2Servers::Utils
+} // namespace UE::PixelStreaming2Servers::Utils

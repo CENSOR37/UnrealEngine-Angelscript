@@ -12,6 +12,7 @@ NiagaraEmitterInstance.h: Niagara emitter simulation class
 #include "NiagaraEmitter.h"
 #include "NiagaraScriptExecutionParameterStore.h"
 #include "NiagaraTypes.h"
+#include "VectorVM.h"
 
 struct FNiagaraDataInterfaceProxy;
 class FNiagaraSystemInstance;
@@ -128,7 +129,7 @@ struct FNiagaraScriptExecutionContextBase
 {
 	UNiagaraScript* Script;
 
-	FVectorVMState *VectorVMState;
+	VectorVM::Runtime::FVectorVMState* VectorVMState = nullptr;
 	
 	/** Table of external function delegate handles called from the VM. */
 	TArray<const FVMExternalFunction*> FunctionTable;
@@ -145,8 +146,6 @@ struct FNiagaraScriptExecutionContextBase
 
 	TArray<FNiagaraDataSetExecutionInfo, TInlineAllocator<2>> DataSetInfo;
 
-	static uint32 TickCounter;
-
 	/** The script type this context is for. Allows us to access the correct per instance function table on the system instance. */
 	ENiagaraSystemSimulationScript ScriptType;
 
@@ -155,14 +154,10 @@ struct FNiagaraScriptExecutionContextBase
 	int32 bHasDIsWithPreStageTick : 1;
 	int32 bHasDIsWithPostStageTick : 1;
 #if STATS
-	TArray<FStatScopeData> StatScopeData;
+	TArray<VectorVM::FStatScopeData> StatScopeData;
 	TMap<TStatIdData const*, float> ExecutionTimings;
 	void CreateStatScopeData();
 	TMap<TStatIdData const*, float> ReportStats();
-#endif
-
-#if VECTORVM_SUPPORTS_EXPERIMENTAL && VECTORVM_SUPPORTS_LEGACY
-	bool bUsingExperimentalVM;
 #endif
 
 	FNDIStageTickHandler DIStageTickHandler;
@@ -192,12 +187,7 @@ struct FNiagaraScriptExecutionContextBase
 	virtual bool GeneratePerInstanceDIFunctionTable(FNiagaraSystemInstance* Inst, TArray<struct FNiagaraPerInstanceDIFuncInfo>& OutFunctions) {return true;}
 
 private:
-#if VECTORVM_SUPPORTS_EXPERIMENTAL
-	bool ExecuteInternal_Experimental(uint32 NumInstances, const FScriptExecutionConstantBufferTable& ConstantBufferTable);
-#endif // VECTORVM_SUPPORTS_EXPERIMENTAL
-#if VECTORVM_SUPPORTS_LEGACY
-	bool ExecuteInternal_Legacy(uint32 NumInstances, const FScriptExecutionConstantBufferTable& ConstantBufferTable);
-#endif // VECTORVM_SUPPORTS_LEGACY
+	bool ExecuteInternal(uint32 NumInstances, const FScriptExecutionConstantBufferTable& ConstantBufferTable);
 };
 
 struct FNiagaraScriptExecutionContext : public FNiagaraScriptExecutionContextBase
@@ -240,11 +230,6 @@ protected:
 	We need this to allow us to call into per instance DI functions.
 	*/
 	TArray<FNiagaraSystemInstance*>* SystemInstances;
-
-#if VECTORVM_SUPPORTS_LEGACY
-	/** Helper function that handles calling into per instance DI calls and massages the VM context appropriately. */
-	void PerInstanceFunctionHook(FVectorVMExternalFunctionContext& ParentContext, FVectorVMExternalFunctionContextLegacy& Context, int32 PerInstFunctionIndex, int32 UserPtrIndex);
-#endif
 
 public:
 	FNiagaraSystemScriptExecutionContext(ENiagaraSystemSimulationScript InScriptType) : SystemInstances(nullptr) { ScriptType = InScriptType; }

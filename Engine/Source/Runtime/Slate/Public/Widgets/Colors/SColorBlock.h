@@ -18,6 +18,8 @@ enum class EColorBlockAlphaDisplayMode : uint8
 	Combined,
 	// The color block is split into in half. The left half draws the color with opacity and the right half draws without any opacity
 	Separate,
+	// The color block is split into in half. The left half draws the color without any opacity and the right half draws with opacity
+	SeparateReverse,
 	// Alpha is omitted from display
 	Ignore,
 };
@@ -30,7 +32,7 @@ public:
 
 	SLATE_BEGIN_ARGS(SColorBlock)
 		: _Color(FLinearColor::White)
-		, _AlphaBackgroundBrush(FAppStyle::Get().GetBrush("ColorPicker.AlphaBackground"))
+		, _AlphaBackgroundBrush(FAppStyle::Get().GetBrush("ColorPicker.RoundedAlphaBackground"))
 		, _CornerRadius(0.0f)
 		, _ColorIsHSV(false)
 		, _ShowBackgroundForAlpha(false)
@@ -86,7 +88,7 @@ private:
 	SLATE_API virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	SLATE_API virtual FVector2D ComputeDesiredSize(float) const override;
 
-	SLATE_API void MakeSection(TArray<FSlateGradientStop>& OutGradientStops, FVector2D StartPt, FVector2D EndPt, FLinearColor Color, const FWidgetStyle& InWidgetStyle, bool bIgnoreAlpha) const;
+	void MakeSection(TArray<FSlateGradientStop>& OutGradientStops, FVector2D StartPt, FVector2D EndPt, FLinearColor Color, const FWidgetStyle& InWidgetStyle, bool bIgnoreAlpha) const;
 
 private:
 	/** The color to display for this color block */

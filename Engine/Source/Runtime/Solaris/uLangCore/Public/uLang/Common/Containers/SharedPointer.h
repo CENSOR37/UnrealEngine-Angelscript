@@ -3,9 +3,12 @@
 #pragma once
 
 #include "uLang/Common/Common.h"
+#include "uLang/Common/Containers/Function.h"
 #include "uLang/Common/Memory/Allocator.h"
 #include "uLang/Common/Templates/Conditionals.h"
 #include "uLang/Common/Templates/References.h"
+
+#define UE_API ULANGCORE_API
 
 namespace uLang
 {
@@ -21,12 +24,12 @@ template<class ObjectType, bool AllowNull, class KeyType, class AllocatorType, t
  * virtual table memory cost (1 pointer).  It uses the coding technique known as
  * "mix-in from above"/"Curiously Recurring Template Pattern".
  */
-class ULANGCORE_API CSharedMix
+class CSharedMix
 {
 public:
 
     CSharedMix() : _RefCount(0) {}
-	virtual ~CSharedMix();
+	UE_API virtual ~CSharedMix();
 
     CSharedMix(const CSharedMix & Other) = delete; // Do not copy
     CSharedMix & operator=(const CSharedMix & Other) = delete; // Do not assign
@@ -169,6 +172,15 @@ public:
     // uLang and UnrealTemplate.h versions of Swap
     ULANG_FORCEINLINE friend void Swap(TSPtrG& A, TSPtrG& B) { uLang::Swap(A, B); }
 
+    // Composability methods
+    template <typename FuncType, typename... ArgTypes>
+    ULANG_FORCEINLINE TSPtrG Map(FuncType&& Func, ArgTypes&&... Args) &&
+    {
+        TSPtrG Result{*this};
+        Invoke(uLang::ForwardArg<FuncType>(Func), Result, uLang::ForwardArg<ArgTypes>(Args)...);
+        return Result;
+    }
+ 
 protected:
 
     template<class OtherObjectType, bool OtherAllowNull, class OtherAllocatorType, typename... OtherAllocatorArgsType> friend class TSPtrG;
@@ -299,3 +311,5 @@ ULANG_FORCEINLINE bool CSharedMix::Dereference() const
 }
 
 }
+
+#undef UE_API

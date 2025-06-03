@@ -10,8 +10,27 @@
 #include "Templates/SharedPointer.h"
 #include "Misc/DateTime.h"
 #include "HAL/Event.h"
-#include "HAL/PlatformProcess.h"
+#include "HAL/PooledSyncEvent.h"
 #include "Misc/ScopeLock.h"
+#include "Templates/Models.h"
+#include "Templates/Requires.h"
+#include <type_traits>
+
+template<typename ResultType> class TFuture;
+template<typename ResultType> class TSharedFuture;
+template<typename ResultType> class TPromise;
+
+namespace UE::Core::Private
+{
+	// A concept check for a type being callable
+	struct CIntCallable
+	{
+		template <typename Type>
+		auto Requires(Type& Callable, int32 Val) -> decltype(
+			Callable(Val)
+		);
+	};
+}
 
 /**
  * Base class for the internal state of asynchronous return values (futures).
@@ -21,10 +40,7 @@ class FFutureState
 public:
 
 	/** Default constructor. */
-	FFutureState()
-		: CompletionEvent(FPlatformProcess::GetSynchEventFromPool(true))
-		, Complete(false)
-	{ }
+	FFutureState() = default;
 
 	/**
 	 * Create and initialize a new instance with a callback.
@@ -33,15 +49,7 @@ public:
 	 */
 	FFutureState(TUniqueFunction<void()>&& InCompletionCallback)
 		: CompletionCallback(MoveTemp(InCompletionCallback))
-		, CompletionEvent(FPlatformProcess::GetSynchEventFromPool(true))
-		, Complete(false)
-	{ }
-
-	/** Destructor. */
-	~FFutureState()
 	{
-		FPlatformProcess::ReturnSynchEventToPool(CompletionEvent);
-		CompletionEvent = nullptr;
 	}
 
 public:
@@ -54,7 +62,7 @@ public:
 	 */
 	bool IsComplete() const
 	{
-		return Complete;
+		return bComplete;
 	}
 
 	/**
@@ -105,7 +113,7 @@ protected:
 		{
 			FScopeLock Lock(&Mutex);
 			Continuation = MoveTemp(CompletionCallback);
-			Complete = true;
+			bComplete = true;
 		}
 		CompletionEvent->Trigger();
 
@@ -123,21 +131,24 @@ private:
 	TUniqueFunction<void()> CompletionCallback;
 
 	/** Holds an event signaling that the result is available. */
-	FEvent* CompletionEvent;
+	FPooledSyncEvent CompletionEvent{ true };
 
 	/** Whether the asynchronous result is available. */
-	TAtomic<bool> Complete; 
+	TAtomic<bool> bComplete{ false };
 };
 
 
 /**
  * Implements the internal state of asynchronous return values (futures).
  */
-template<typename InternalResultType>
+template<typename ResultType>
 class TFutureState
 	: public FFutureState
 {
 public:
+	using MutableResultType = typename TTypeCompatibleBytes<ResultType>::MutableGetType;
+	using ConstResultType   = typename TTypeCompatibleBytes<ResultType>::ConstGetType;
+	using RvalueResultType  = typename TTypeCompatibleBytes<ResultType>::RvalueGetType;
 
 	/** Default constructor. */
 	TFutureState()
@@ -148,7 +159,7 @@ public:
 	{
 		if (IsComplete())
 		{
-			DestructItem(Result.GetTypedPtr());
+			Result.DestroyUnchecked();
 		}
 	}
 
@@ -169,25 +180,18 @@ public:
 	 * @return The result value.
 	 * @see EmplaceResult
 	 */
-	const InternalResultType& GetResult() const UE_LIFETIMEBOUND
+	MutableResultType GetResult()
 	{
 		while (!IsComplete())
 		{
 			WaitFor(FTimespan::MaxValue());
 		}
 
-		return *Result.GetTypedPtr();
+		return Result.GetUnchecked();
 	}
-
-	/**
-	 * Gets the result (will block the calling thread until the result is available).
-	 *
-	 * @return The result value.
-	 * @see EmplaceResult
-	 */
-	InternalResultType& GetResult() UE_LIFETIMEBOUND
+	ConstResultType GetResult() const
 	{
-		return const_cast<InternalResultType&>(AsConst(*this).GetResult());
+		return const_cast<TFutureState*>(this)->GetResult();
 	}
 
 	/**
@@ -200,14 +204,14 @@ public:
 	void EmplaceResult(ArgTypes&&... Args)
 	{
 		check(!IsComplete());
-		new(Result.GetTypedPtr()) InternalResultType(Forward<ArgTypes>(Args)...);
+		Result.EmplaceUnchecked(Forward<ArgTypes>(Args)...);
 		MarkComplete();
 	}
 
 private:
 
 	/** Holds the asynchronous result. */
-	TTypeCompatibleBytes<InternalResultType> Result;
+	TTypeCompatibleBytes<ResultType> Result;
 };
 
 /* TFuture
@@ -216,10 +220,40 @@ private:
 /**
  * Abstract base template for futures and shared futures.
  */
-template<typename InternalResultType>
+template <typename ResultType>
 class TFutureBase
 {
+protected:
+	using StateType = TFutureState<ResultType>;
+
 public:
+	using MutableResultType = typename StateType::MutableResultType;
+	using ConstResultType   = typename StateType::ConstResultType;
+	using RvalueResultType  = typename StateType::RvalueResultType;
+
+	/**
+	 * Gets the future's result.
+	 *
+	 * @return The result as a const reference, or the same reference if the future holds a reference, or void if the future holds a void.
+	 * @note Not equivalent to std::future::get(). The future remains valid.
+	 */
+#ifndef __cpp_concepts
+	ConstResultType Get() const UE_LIFETIMEBOUND // this will give false positives when getting from an rvalue TFuture<T&> or TFuture<void> until C++20
+	{
+		return this->GetState()->GetResult();
+	}
+#else
+	ConstResultType Get() const
+		requires (!std::is_object_v<ResultType>)
+	{
+		return this->GetState()->GetResult();
+	}
+	ConstResultType Get() const UE_LIFETIMEBOUND
+		requires (std::is_object_v<ResultType>)
+	{
+		return this->GetState()->GetResult();
+	}
+#endif
 
 	/**
 	 * Checks whether this future object has its value set.
@@ -285,8 +319,6 @@ public:
 
 protected:
 
-	typedef TSharedPtr<TFutureState<InternalResultType>, ESPMode::ThreadSafe> StateType;
-
 	/** Default constructor. */
 	TFutureBase() = default;
 
@@ -295,33 +327,21 @@ protected:
 	 *
 	 * @param InState The shared state to initialize with.
 	 */
-	TFutureBase(const StateType& InState)
+	TFutureBase(TSharedPtr<StateType>&& InState)
+		: State(MoveTemp(InState))
+	{
+	}
+	TFutureBase(const TSharedPtr<StateType>& InState)
 		: State(InState)
-	{ }
-
-	/** Protected copy constructor. */
-	TFutureBase(const TFutureBase&) = default;
-
-	/** Protected copy assignment operator. */
-	TFutureBase& operator=(const TFutureBase&) = default;
-
-	/** Protected move constructor. */
-	TFutureBase(TFutureBase&&) = default;
-
-	/** Protected move assignment operator. */
-	TFutureBase& operator=(TFutureBase&&) = default;
-
-	/** Protected destructor. */
-	~TFutureBase() = default;
-
-protected:
+	{
+	}
 
 	/**
 	 * Gets the shared state object.
 	 *
 	 * @return The shared state object.
 	 */
-	const StateType& GetState() const
+	const TSharedPtr<StateType>& GetState() const
 	{
 		// if you hit this assertion then your future has an invalid state.
 		// this happens if you have an uninitialized future or if you moved
@@ -335,7 +355,7 @@ protected:
 	 * Set a completion callback that will be called once the future completes
 	 *	or immediately if already completed
 	 *
-	 * @param Continuation a continuation taking an argument of type TFuture<InternalResultType>
+	 * @param Continuation a continuation taking an argument of type TFuture<ResultType>
 	 * @return nothing at the moment but could return another future to allow future chaining
 	 */
 	template<typename Func>
@@ -345,7 +365,7 @@ protected:
 	 * Convenience wrapper for Then that
 	 *	set a completion callback that will be called once the future completes
 	 *	or immediately if already completed
-	 * @param Continuation a continuation taking an argument of type InternalResultType
+	 * @param Continuation a continuation taking an argument of type ResultType
 	 * @return nothing at the moment but could return another future to allow future chaining
 	 */
 	template<typename Func>
@@ -368,73 +388,64 @@ protected:
 private:
 
 	/** Holds the future's state. */
-	StateType State;
+	TSharedPtr<StateType> State;
 };
 
-
-template<typename ResultType> class TSharedFuture;
 
 /**
  * Template for unshared futures.
  */
 template<typename ResultType>
-class TFuture
+class TFuture final
 	: public TFutureBase<ResultType>
 {
-	typedef TFutureBase<ResultType> BaseType;
+	template <typename>
+	friend class TPromise;
+
+	template <typename>
+	friend class TFutureBase;
+
+	using BaseType = TFutureBase<ResultType>;
+
+	using MutableResultType = typename BaseType::MutableResultType;
+	using ConstResultType   = typename BaseType::ConstResultType;
+	using RvalueResultType  = typename BaseType::RvalueResultType;
 
 public:
 
 	/** Default constructor. */
 	TFuture() = default;
 
-	/**
-	 * Creates and initializes a new instance.
-	 *
-	 * @param InState The shared state to initialize with.
-	 */
-	TFuture(const typename BaseType::StateType& InState)
-		: BaseType(InState)
-	{ }
-
-	/** Deleted copy constructor (futures cannot be copied). */
-	TFuture(const TFuture&) = delete;
-
-	/** Deleted copy assignment operator (futures cannot be copied). */
-	TFuture& operator=(const TFuture&) = delete;
-
-	/** Move constructor. */
+	// Movable-only
 	TFuture(TFuture&&) = default;
-
-	/** Move assignment operator. */
+	TFuture(const TFuture&) = delete;
 	TFuture& operator=(TFuture&&) = default;
-
-	/** Destructor. */
+	TFuture& operator=(const TFuture&) = delete;
 	~TFuture() = default;
 
-public:
-
 	/**
-	 * Gets the future's result by const reference.
+	 * Gets the future's result.
 	 *
-	 * @return The result.
+	 * @return The result as a non-const reference, or the same reference if the future holds a reference, or void if the future holds a void.
 	 * @note Not equivalent to std::future::get(). The future remains valid.
 	 */
-	const ResultType& Get() const UE_LIFETIMEBOUND
+#ifndef __cpp_concepts
+	MutableResultType GetMutable() UE_LIFETIMEBOUND // this will give false positives when getting from an rvalue TFuture<T&> or TFuture<void> until C++20
 	{
-		return this->GetState()->GetResult();
+		return (MutableResultType)this->Get();
 	}
-
-	/**
-	 * Gets the future's result by non-const reference.
-	 *
-	 * @return The result.
-	 * @note Not equivalent to std::future::get(). The future remains valid.
-	 */
-	ResultType& GetMutable() UE_LIFETIMEBOUND
+#else
+	MutableResultType GetMutable()
+		requires (!std::is_object_v<ResultType>)
 	{
-		return this->GetState()->GetResult();
+		return (MutableResultType)this->Get();
 	}
+	MutableResultType GetMutable() UE_LIFETIMEBOUND
+		requires (std::is_object_v<ResultType>)
+	{
+		return (MutableResultType)this->Get();
+	}
+#endif
 
 	/**
 	 * Consumes the future's result and invalidates the future.
@@ -444,8 +455,8 @@ public:
 	 */
 	ResultType Consume()
 	{
-		TFuture<ResultType> Local(MoveTemp(*this));
-		return MoveTemp(Local.GetState()->GetResult());
+		TFuture Local(MoveTemp(*this));
+		return (RvalueResultType)Local.Get();
 	}
 
 	/**
@@ -475,215 +486,12 @@ public:
 	 * @see TFutureBase
 	 */
 	using BaseType::Reset;
+
+private:
+	// Forward constructors
+	using BaseType::TFutureBase;
 };
 
-
-/**
- * Template for unshared futures (specialization for reference types).
- */
-template<typename ResultType>
-class TFuture<ResultType&>
-	: public TFutureBase<ResultType*>
-{
-	typedef TFutureBase<ResultType*> BaseType;
-
-public:
-
-	/** Default constructor. */
-	TFuture() = default;
-
-	/**
-	 * Creates and initializes a new instance.
-	 *
-	 * @param InState The shared state to initialize with.
-	 */
-	TFuture(const typename BaseType::StateType& InState)
-		: BaseType(InState)
-	{ }
-
-	/** Deleted copy constructor (futures cannot be copied). */
-	TFuture(const TFuture&) = delete;
-
-	/** Deleted copy assignment operator (futures cannot be copied). */
-	TFuture& operator=(const TFuture&) = delete;
-
-	/** Move constructor. */
-	TFuture(TFuture&&) = default;
-
-	/** Move assignment operator. */
-	TFuture& operator=(TFuture&&) = default;
-
-	/** Destructor. */
-	~TFuture() = default;
-
-public:
-
-	/**
-	 * Gets the future's result.
-	 *
-	 * @return The result.
-	 * @note Not equivalent to std::future::get(). The future remains valid.
-	 */
-	ResultType& Get() const
-	{
-		return *this->GetState()->GetResult();
-	}
-
-	/**
-	 * Gets the future's result.
-	 *
-	 * @return The result.
-	 * @note Not equivalent to std::future::get(). The future remains valid.
-	 */
-	ResultType& GetMutable()
-	{
-		return this->GetState()->GetResult();
-	}
-
-	/**
-	 * Consumes the future's result and invalidates the future.
-	 *
-	 * @return The result.
-	 * @note Equivalent to std::future::get(). Invalidates the future.
-	 */
-	ResultType& Consume()
-	{
-		TFuture<ResultType&> Local(MoveTemp(*this));
-		return Local.GetState()->GetResult();
-	}
-
-	/**
-	 * Moves this future's state into a shared future.
-	 *
-	 * @return The shared future object.
-	 */
-	TSharedFuture<ResultType&> Share()
-	{
-		return TSharedFuture<ResultType&>(MoveTemp(*this));
-	}
-
-	/**
-	 * Expose Then functionality
-	 * @see TFutureBase
-	 */
-	using BaseType::Then;
-
-	/**
-	 * Expose Next functionality
-	 * @see TFutureBase
-	 */
-	using BaseType::Next;
-
-	/**
-	 * Expose Reset functionality
-	 * @see TFutureBase
-	 */
-	using BaseType::Reset;
-};
-
-
-/**
- * Template for unshared futures (specialization for void).
- */
-template<>
-class TFuture<void>
-	: public TFutureBase<int>
-{
-	typedef TFutureBase<int> BaseType;
-
-public:
-
-	/** Default constructor. */
-	TFuture() = default;
-
-	/**
-	 * Creates and initializes a new instance.
-	 *
-	 * @param InState The shared state to initialize with.
-	 */
-	TFuture(const BaseType::StateType& InState)
-		: BaseType(InState)
-	{ }
-
-	/** Deleted copy constructor (futures cannot be copied). */
-	TFuture(const TFuture&) = delete;
-
-	/** Deleted copy assignment operator (futures cannot be copied). */
-	TFuture& operator=(const TFuture&) = delete;
-
-	/** Move constructor. */
-	TFuture(TFuture&&) = default;
-
-	/** Move assignment operator. */
-	TFuture& operator=(TFuture&&) = default;
-
-	/** Destructor. */
-	~TFuture() = default;
-
-public:
-
-	/**
-	 * Gets the future's result.
-	 *
-	 * @return The result.
-	 * @note Not equivalent to std::future::get(). The future remains valid.
-	 */
-	void Get() const
-	{
-		// Wait for the dummy result to be available.
-		GetState()->GetResult();
-	}
-
-	/**
-	 * Gets the future's result.
-	 *
-	 * @return The result.
-	 * @note Not equivalent to std::future::get(). The future remains valid.
-	 */
-	void GetMutable()
-	{
-		// Wait for the dummy result to be available.
-		GetState()->GetResult();
-	}
-
-	/**
-	 * Consumes the future's result and invalidates the future.
-	 *
-	 * @return The result.
-	 * @note Equivalent to std::future::get(). Invalidates the future.
-	 */
-	void Consume()
-	{
-		TFuture<void> Local(MoveTemp(*this));
-		// Wait for the dummy result to be available.
-		Local.GetState()->GetResult();
-	}
-
-	/**
-	 * Moves this future's state into a shared future.
-	 *
-	 * @return The shared future object.
-	 */
-	TSharedFuture<void> Share();
-
-	/**
-	 * Expose Then functionality
-	 * @see TFutureBase
-	 */
-	using BaseType::Then;
-
-	/**
-	 * Expose Next functionality
-	 * @see TFutureBase
-	 */
-	using BaseType::Next;
-
-	/**
-	 * Expose Reset functionality
-	 * @see TFutureBase
-	 */
-	using BaseType::Reset;
-};
 
 /* TSharedFuture
 *****************************************************************************/
@@ -692,24 +500,22 @@ public:
  * Template for shared futures.
  */
 template<typename ResultType>
-class TSharedFuture
+class TSharedFuture final
 	: public TFutureBase<ResultType>
 {
-	typedef TFutureBase<ResultType> BaseType;
+	template <typename>
+	friend class TFuture;
+
+	using BaseType = TFutureBase<ResultType>;
+
+	using MutableResultType = typename BaseType::MutableResultType;
+	using ConstResultType   = typename BaseType::ConstResultType;
+	using RvalueResultType  = typename BaseType::RvalueResultType;
 
 public:
 
 	/** Default constructor. */
 	TSharedFuture() = default;
-
-	/**
-	 * Creates and initializes a new instance.
-	 *
-	 * @param InState The shared state to initialize from.
-	 */
-	TSharedFuture(const typename BaseType::StateType& InState)
-		: BaseType(InState)
-	{ }
 
 	/**
 	 * Creates and initializes a new instances from a future object.
@@ -720,188 +526,45 @@ public:
 		: BaseType(MoveTemp(Future))
 	{ }
 
-	/** Copy constructor. */
-	TSharedFuture(const TSharedFuture&) = default;
-
-	/** Copy assignment operator. */
-	TSharedFuture& operator=(const TSharedFuture&) = default;
-
-	/** Move constructor. */
-	TSharedFuture(TSharedFuture&&) = default;
-
-	/** Move assignment operator. */
-	TSharedFuture& operator=(TSharedFuture&&) = default;
-
-	/** Destructor. */
-	~TSharedFuture() = default;
-
-public:
-
 	/**
 	 * Gets the future's result.
 	 *
-	 * @return The result.
+	 * @return The result as a const reference, or the same reference if the future holds a reference, or void if the future holds a void.
+	 * @note Not equivalent to std::future::get(). The future remains valid.
 	 */
-	const ResultType& Get() const
+	ConstResultType Get() const
 	{
-		return this->GetState()->GetResult();
+		// This forwarding function is necessary to 'cancel' the UE_LIFETIMEBOUND of the base class, as
+		// other shared futures can keep the object alive.
+		return BaseType::Get();
 	}
+
+private:
+	// Forward constructors
+	using BaseType::TFutureBase;
 };
-
-
-/**
- * Template for shared futures (specialization for reference types).
- */
-template<typename ResultType>
-class TSharedFuture<ResultType&>
-	: public TFutureBase<ResultType*>
-{
-	typedef TFutureBase<ResultType*> BaseType;
-
-public:
-
-	/** Default constructor. */
-	TSharedFuture() = default;
-
-	/**
-	 * Creates and initializes a new instance.
-	 *
-	 * @param InState The shared state to initialize from.
-	 */
-	TSharedFuture(const typename BaseType::StateType& InState)
-		: BaseType(InState)
-	{ }
-
-	/**
-	* Creates and initializes a new instances from a future object.
-	*
-	* @param Future The future object to initialize from.
-	*/
-	TSharedFuture(TFuture<ResultType>&& Future)
-		: BaseType(MoveTemp(Future))
-	{ }
-
-	/** Copy constructor. */
-	TSharedFuture(const TSharedFuture&) = default;
-
-	/** Copy assignment operator. */
-	TSharedFuture& operator=(const TSharedFuture&) = default;
-
-	/** Move constructor. */
-	TSharedFuture(TSharedFuture&&) = default;
-
-	/** Move assignment operator. */
-	TSharedFuture& operator=(TSharedFuture&&) = default;
-
-	/** Destructor. */
-	~TSharedFuture() = default;
-
-public:
-
-	/**
-	 * Gets the future's result.
-	 *
-	 * @return The result.
-	 */
-	ResultType& Get() const
-	{
-		return *this->GetState()->GetResult();
-	}
-};
-
-
-/**
- * Template for shared futures (specialization for void).
- */
-template<>
-class TSharedFuture<void>
-	: public TFutureBase<int>
-{
-	typedef TFutureBase<int> BaseType;
-
-public:
-
-	/** Default constructor. */
-	TSharedFuture() = default;
-
-	/**
-	 * Creates and initializes a new instance from shared state.
-	 *
-	 * @param InState The shared state to initialize from.
-	 */
-	TSharedFuture(const BaseType::StateType& InState)
-		: BaseType(InState)
-	{ }
-
-	/**
-	 * Creates and initializes a new instances from a future object.
-	 *
-	 * @param Future The future object to initialize from.
-	 */
-	TSharedFuture(TFuture<void>&& Future)
-		: BaseType(MoveTemp(Future))
-	{ }
-
-	/** Copy constructor. */
-	TSharedFuture(const TSharedFuture&) = default;
-
-	/** Copy assignment operator. */
-	TSharedFuture& operator=(const TSharedFuture&) = default;
-
-	/** Move constructor. */
-	TSharedFuture(TSharedFuture&&) = default;
-
-	/** Move assignment operator. */
-	TSharedFuture& operator=(TSharedFuture&&) = default;
-
-	/** Destructor. */
-	~TSharedFuture() = default;
-
-public:
-
-	/**
-	 * Gets the future's result.
-	 *
-	 * @return The result.
-	 */
-	void Get() const
-	{
-		GetState()->GetResult();
-	}
-};
-
-
-inline TSharedFuture<void> TFuture<void>::Share()
-{
-	return TSharedFuture<void>(MoveTemp(*this));
-}
 
 
 /* TPromise
 *****************************************************************************/
 
-template<typename InternalResultType>
-class TPromiseBase
-	: FNoncopyable
+/**
+ * Template for promises.
+ */
+template<typename ResultType>
+class TPromise final
 {
-	typedef TSharedPtr<TFutureState<InternalResultType>, ESPMode::ThreadSafe> StateType;
+	using StateType = TFutureState<ResultType>;
+
+	// This is necessary because we can't form references to void for the parameter of Set().
+	using SetType = std::conditional_t<std::is_void_v<ResultType>, int, ResultType>;
 
 public:
 
-	/** Default constructor. */
-	TPromiseBase()
-		: State(MakeShared<TFutureState<InternalResultType>, ESPMode::ThreadSafe>())
-	{ }
-
-	/**
-	 * Move constructor.
-	 *
-	 * @param Other The promise holding the shared state to move.
-	 */
-	TPromiseBase(TPromiseBase&& Other)
-		: State(MoveTemp(Other.State))
+	/** Default constructor (creates a new shared state). */
+	TPromise()
+		: State(MakeShared<TFutureState<ResultType>>())
 	{
-		Other.State.Reset();
 	}
 
 	/**
@@ -909,24 +572,19 @@ public:
 	 *
 	 * @param CompletionCallback A function that is called when the future state is completed.
 	 */
-	TPromiseBase(TUniqueFunction<void()>&& CompletionCallback)
-		: State(MakeShared<TFutureState<InternalResultType>, ESPMode::ThreadSafe>(MoveTemp(CompletionCallback)))
-	{ }
-
-public:
-
-	/** Move assignment operator. */
-	TPromiseBase& operator=(TPromiseBase&& Other)
+	TPromise(TUniqueFunction<void()>&& CompletionCallback)
+		: State(MakeShared<TFutureState<ResultType>>(MoveTemp(CompletionCallback)))
 	{
-		State = Other.State;
-		Other.State.Reset();
-		return *this;
 	}
 
-protected:
+	// Movable-only
+	TPromise(TPromise&& Other) = default;
+	TPromise(const TPromise& Other) = delete;
+	TPromise& operator=(TPromise&& Other) = default;
+	TPromise& operator=(const TPromise& Other) = delete;
 
 	/** Destructor. */
-	~TPromiseBase()
+	~TPromise()
 	{
 		if (State.IsValid())
 		{
@@ -937,89 +595,14 @@ protected:
 	}
 
 	/**
-	 * Gets the shared state object.
-	 *
-	 * @return The shared state object.
-	 */
-	const StateType& GetState()
-	{
-		// if you hit this assertion then your promise has an invalid state.
-		// this happens if you move the promise to another instance.
-		check(State.IsValid());
-
-		return State;
-	}
-
-private:
-
-	/** Holds the shared state object. */
-	StateType State;
-};
-
-
-/**
- * Template for promises.
- */
-template<typename ResultType>
-class TPromise
-	: public TPromiseBase<ResultType>
-{
-public:
-
-	typedef TPromiseBase<ResultType> BaseType;
-
-	/** Default constructor (creates a new shared state). */
-	TPromise()
-		: BaseType()
-		, FutureRetrieved(false)
-	{ }
-
-	/**
-	 * Move constructor.
-	 *
-	 * @param Other The promise holding the shared state to move.
-	 */
-	TPromise(TPromise&& Other)
-		: BaseType(MoveTemp(Other))
-		, FutureRetrieved(MoveTemp(Other.FutureRetrieved))
-	{ }
-
-	/**
-	 * Create and initialize a new instance with a callback.
-	 *
-	 * @param CompletionCallback A function that is called when the future state is completed.
-	 */
-	TPromise(TUniqueFunction<void()>&& CompletionCallback)
-		: BaseType(MoveTemp(CompletionCallback))
-		, FutureRetrieved(false)
-	{ }
-
-public:
-
-	/**
-	 * Move assignment operator.
-	 *
-	 * @param Other The promise holding the shared state to move.
-	 */
-	TPromise& operator=(TPromise&& Other)
-	{
-		BaseType::operator=(MoveTemp(Other));
-		FutureRetrieved = MoveTemp(Other.FutureRetrieved);
-
-		return *this;
-	}
-
-public:
-
-	/**
 	 * Gets a TFuture object associated with the shared state of this promise.
 	 *
 	 * @return The TFuture object.
 	 */
 	TFuture<ResultType> GetFuture()
 	{
-		check(!FutureRetrieved);
-		FutureRetrieved = true;
+		check(!bFutureRetrieved);
+		bFutureRetrieved = true;
 
 		return TFuture<ResultType>(this->GetState());
 	}
@@ -1032,22 +615,44 @@ public:
 	 *
 	 * @param Result The result value to set.
 	 */
-	FORCEINLINE void SetValue(const ResultType& Result)
+#ifndef __cpp_concepts
+	template <
+		typename DummyResultType = ResultType
+		UE_REQUIRES(!std::is_void_v<DummyResultType>)
+	>
+#endif
+	FORCEINLINE void SetValue(const SetType& Result)
+#ifdef __cpp_concepts
+		requires(!std::is_void_v<ResultType>)
+#endif
 	{
 		EmplaceValue(Result);
 	}
-
-	/**
-	 * Sets the promised result (from rvalue).
-	 *
-	 * The result must be set only once. An assertion will
-	 * be triggered if this method is called a second time.
-	 *
-	 * @param Result The result value to set.
-	 */
-	FORCEINLINE void SetValue(ResultType&& Result)
+#ifndef __cpp_concepts
+	template <
+		typename DummyResultType = ResultType
+		UE_REQUIRES(!std::is_void_v<DummyResultType> && !std::is_lvalue_reference_v<DummyResultType>)
+	>
+#endif
+	FORCEINLINE void SetValue(SetType&& Result)
+#ifdef __cpp_concepts
+		requires(!std::is_void_v<ResultType> && !std::is_lvalue_reference_v<ResultType>)
+#endif
 	{
 		EmplaceValue(MoveTemp(Result));
+	}
+#ifndef __cpp_concepts
+	template <
+		typename DummyResultType = ResultType
+		UE_REQUIRES(std::is_void_v<DummyResultType>)
+	>
+#endif
+	FORCEINLINE void SetValue()
+#ifdef __cpp_concepts
+		requires(std::is_void_v<ResultType>)
+#endif
+	{
+		EmplaceValue();
 	}
 
 	/**
@@ -1058,212 +663,33 @@ public:
 	 *
 	 * @param Args The arguments to forward to the constructor of the result.
 	 */
-	template<typename... ArgTypes>
+	template <typename... ArgTypes>
 	void EmplaceValue(ArgTypes&&... Args)
 	{
 		this->GetState()->EmplaceResult(Forward<ArgTypes>(Args)...);
 	}
 
-private:
-
-	/** Whether a future has already been retrieved from this promise. */
-	bool FutureRetrieved;
-};
-
-
-/**
- * Template for promises (specialization for reference types).
- */
-template<typename ResultType>
-class TPromise<ResultType&>
-	: public TPromiseBase<ResultType*>
-{
-	typedef TPromiseBase<ResultType*> BaseType;
-
-public:
-
-	/** Default constructor (creates a new shared state). */
-	TPromise()
-		: BaseType()
-		, FutureRetrieved(false)
-	{ }
-
+protected:
 	/**
-	 * Move constructor.
+	 * Gets the shared state object.
 	 *
-	 * @param Other The promise holding the shared state to move.
+	 * @return The shared state object.
 	 */
-	TPromise(TPromise&& Other)
-		: BaseType(MoveTemp(Other))
-		, FutureRetrieved(MoveTemp(Other.FutureRetrieved))
-	{ }
-
-	/**
-	 * Create and initialize a new instance with a callback.
-	 *
-	 * @param CompletionCallback A function that is called when the future state is completed.
-	 */
-	TPromise(TUniqueFunction<void()>&& CompletionCallback)
-		: BaseType(MoveTemp(CompletionCallback))
-		, FutureRetrieved(false)
-	{ }
-
-public:
-
-	/**
-	 * Move assignment operator.
-	 *
-	 * @param Other The promise holding the shared state to move.
-	 */
-	TPromise& operator=(TPromise&& Other)
+	const TSharedPtr<StateType>& GetState()
 	{
-		BaseType::operator=(MoveTemp(Other));
-		FutureRetrieved = MoveTemp(Other.FutureRetrieved);
+		// if you hit this assertion then your promise has an invalid state.
+		// this happens if you move the promise to another instance.
+		check(State.IsValid());
 
-		return this;
-	}
-
-public:
-
-	/**
-	 * Gets a TFuture object associated with the shared state of this promise.
-	 *
-	 * @return The TFuture object.
-	 */
-	TFuture<ResultType&> GetFuture()
-	{
-		check(!FutureRetrieved);
-		FutureRetrieved = true;
-
-		return TFuture<ResultType&>(this->GetState());
-	}
-
-	/**
-	 * Sets the promised result.
-	 *
-	 * The result must be set only once. An assertion will
-	 * be triggered if this method is called a second time.
-	 *
-	 * @param Result The result value to set.
-	 */
-	FORCEINLINE void SetValue(ResultType& Result)
-	{
-		EmplaceValue(Result);
-	}
-
-	/**
-	 * Sets the promised result.
-	 *
-	 * The result must be set only once. An assertion will
-	 * be triggered if this method is called a second time.
-	 *
-	 * @param Result The result value to set.
-	 */
-	void EmplaceValue(ResultType& Result)
-	{
-		this->GetState()->EmplaceResult(&Result);
+		return State;
 	}
 
 private:
+	/** Holds the shared state object. */
+	TSharedPtr<StateType> State;
 
 	/** Whether a future has already been retrieved from this promise. */
-	bool FutureRetrieved;
-};
-
-
-/**
- * Template for promises (specialization for void results).
- */
-template<>
-class TPromise<void>
-	: public TPromiseBase<int>
-{
-	typedef TPromiseBase<int> BaseType;
-
-public:
-
-	/** Default constructor (creates a new shared state). */
-	TPromise()
-		: BaseType()
-		, FutureRetrieved(false)
-	{ }
-
-	/**
-	 * Move constructor.
-	 *
-	 * @param Other The promise holding the shared state to move.
-	 */
-	TPromise(TPromise&& Other)
-		: BaseType(MoveTemp(Other))
-		, FutureRetrieved(false)
-	{ }
-
-	/**
-	 * Create and initialize a new instance with a callback.
-	 *
-	 * @param CompletionCallback A function that is called when the future state is completed.
-	 */
-	TPromise(TUniqueFunction<void()>&& CompletionCallback)
-		: BaseType(MoveTemp(CompletionCallback))
-		, FutureRetrieved(false)
-	{ }
-
-public:
-
-	/**
-	 * Move assignment operator.
-	 *
-	 * @param Other The promise holding the shared state to move.
-	 */
-	TPromise& operator=(TPromise&& Other)
-	{
-		BaseType::operator=(MoveTemp(Other));
-		FutureRetrieved = MoveTemp(Other.FutureRetrieved);
-
-		return *this;
-	}
-
-public:
-
-	/**
-	 * Gets a TFuture object associated with the shared state of this promise.
-	 *
-	 * @return The TFuture object.
-	 */
-	TFuture<void> GetFuture()
-	{
-		check(!FutureRetrieved);
-		FutureRetrieved = true;
-
-		return TFuture<void>(GetState());
-	}
-
-	/**
-	 * Sets the promised result.
-	 *
-	 * The result must be set only once. An assertion will
-	 * be triggered if this method is called a second time.
-	 */
-	FORCEINLINE void SetValue()
-	{
-		EmplaceValue();
-	}
-
-	/**
-	 * Sets the promised result.
-	 *
-	 * The result must be set only once. An assertion will
-	 * be triggered if this method is called a second time.
-	 */
-	void EmplaceValue()
-	{
-		this->GetState()->EmplaceResult(0);
-	}
-
-private:
-
-	/** Whether a future has already been retrieved from this promise. */
-	bool FutureRetrieved;
+	bool bFutureRetrieved = false;
 };
 
 /* TFuture::Then
@@ -1288,34 +714,50 @@ namespace FutureDetail
 }
 
 // Then implementation
-template<typename InternalResultType>
+template<typename ResultType>
 template<typename Func>
-auto TFutureBase<InternalResultType>::Then(Func Continuation) //-> TFuture<decltype(Continuation(MoveTemp(TFuture<InternalResultType>())))>
+auto TFutureBase<ResultType>::Then(Func Continuation) //-> TFuture<decltype(Continuation(MoveTemp(TFuture<ResultType>())))>
 {
 	check(IsValid());
-	using ReturnValue = decltype(Continuation(MoveTemp(TFuture<InternalResultType>())));
+	using ReturnValue = decltype(Continuation(MoveTemp(TFuture<ResultType>())));
 
 	TPromise<ReturnValue> Promise;
 	TFuture<ReturnValue> FutureResult = Promise.GetFuture();
 	TUniqueFunction<void()> Callback = [PromiseCapture = MoveTemp(Promise), ContinuationCapture = MoveTemp(Continuation), StateCapture = this->State]() mutable
 	{
-		FutureDetail::SetPromiseValue(PromiseCapture, ContinuationCapture, TFuture<InternalResultType>(MoveTemp(StateCapture)));
+		FutureDetail::SetPromiseValue(PromiseCapture, ContinuationCapture, TFuture<ResultType>(MoveTemp(StateCapture)));
 	};
 
 	// This invalidate this future.
-	StateType MovedState = MoveTemp(this->State);
+	TSharedPtr<StateType> MovedState = MoveTemp(this->State);
 	MovedState->SetContinuation(MoveTemp(Callback));
 	return FutureResult;
 }
 
 // Next implementation
-template<typename InternalResultType>
+template<typename ResultType>
 template<typename Func>
-auto TFutureBase<InternalResultType>::Next(Func Continuation) //-> TFuture<decltype(Continuation(Consume()))>
+auto TFutureBase<ResultType>::Next(Func Continuation) //-> TFuture<decltype(Continuation(Consume()))>
 {
-	return this->Then([Continuation = MoveTemp(Continuation)](TFuture<InternalResultType> Self) mutable
+	return this->Then([Continuation = MoveTemp(Continuation)](TFuture<ResultType> Self) mutable
 	{
-		return Continuation(Self.Consume());
+		if constexpr (std::is_void_v<ResultType>)
+		{
+			Self.Consume();
+			if constexpr (TModels_V<UE::Core::Private::CIntCallable, Func>)
+			{
+				UE_STATIC_DEPRECATE(5.6, true, "Passing continuations to TFuture<void>::Next which take int parameters has been deprecated - please remove the parameter.");
+				return Continuation(1);
+			}
+			else
+			{
+				return Continuation();
+			}
+		}
+		else
+		{
+			return Continuation(Self.Consume());
+		}
 	});
 }
 

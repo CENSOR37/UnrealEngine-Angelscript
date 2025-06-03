@@ -32,13 +32,7 @@
 #include "Templates/UnrealTemplate.h"
 #include "Traits/IsCharEncodingCompatibleWith.h"
 #include "UObject/NameTypes.h"
-#include "AutoRTFM/AutoRTFM.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Async/TaskGraphInterfaces.h"
-#endif
-
-
+#include "AutoRTFM.h"
 #include <atomic>
 
 class FCsvProfiler;
@@ -104,6 +98,9 @@ struct FCsvDeclaredStat;
 	#define CSV_SCOPED_TIMING_STAT_GLOBAL(StatName) \
 		TRACE_CSV_PROFILER_INLINE_STAT(#StatName, CSV_CATEGORY_INDEX_GLOBAL); \
 		FScopedCsvStat _ScopedCsvStat_ ## StatName (#StatName, CSV_CATEGORY_INDEX_GLOBAL, "CSV_"#StatName);
+	#define CSV_SCOPED_TIMING_STAT_CONDITIONAL(Category,StatName, Condition) \
+		TRACE_CSV_PROFILER_INLINE_STAT(#StatName, CSV_CATEGORY_INDEX(Category)); \
+		FScopedCsvStatConditional _ScopedCsvStat_ ## StatName (#StatName, CSV_CATEGORY_INDEX(Category), Condition, "CSV_"#StatName);
 	#define CSV_SCOPED_TIMING_STAT_EXCLUSIVE(StatName) \
 		TRACE_CSV_PROFILER_INLINE_STAT_EXCLUSIVE(#StatName); \
 		FScopedCsvStatExclusive _ScopedCsvStatExclusive_ ## StatName (#StatName, "CSV_"#StatName);
@@ -131,11 +128,17 @@ struct FCsvDeclaredStat;
 
 	// Custom Stats
 	#define CSV_CUSTOM_STAT(Category,StatName,Value,Op) \
-		TRACE_CSV_PROFILER_INLINE_STAT(#StatName, CSV_CATEGORY_INDEX(Category)); \
-		FCsvProfiler::RecordCustomStat(#StatName, CSV_CATEGORY_INDEX(Category), Value, Op);
+		UE_AUTORTFM_OPEN \
+		{ \
+			TRACE_CSV_PROFILER_INLINE_STAT(#StatName, CSV_CATEGORY_INDEX(Category)); \
+			FCsvProfiler::RecordCustomStat(#StatName, CSV_CATEGORY_INDEX(Category), Value, Op); \
+		};
 	#define CSV_CUSTOM_STAT_GLOBAL(StatName,Value,Op) \
-		TRACE_CSV_PROFILER_INLINE_STAT(#StatName, CSV_CATEGORY_INDEX_GLOBAL); \
-		FCsvProfiler::RecordCustomStat(#StatName, CSV_CATEGORY_INDEX_GLOBAL, Value, Op); 
+		UE_AUTORTFM_OPEN \
+		{ \
+			TRACE_CSV_PROFILER_INLINE_STAT(#StatName, CSV_CATEGORY_INDEX_GLOBAL); \
+			FCsvProfiler::RecordCustomStat(#StatName, CSV_CATEGORY_INDEX_GLOBAL, Value, Op); \
+		};
 
 	// Stats declarations/definitions (for FName stats)
 	#define CSV_DEFINE_STAT(Category,StatName)						FCsvDeclaredStat _GCsvStat_##StatName((TCHAR*)TEXT(#StatName), CSV_CATEGORY_INDEX(Category));
@@ -384,6 +387,8 @@ public:
 	CORE_API static void RecordCustomStat(const char * StatName, uint32 CategoryIndex, int32 Value, const ECsvCustomStatOp CustomStatOp);
 	CORE_API static void RecordCustomStat(const FName& StatName, uint32 CategoryIndex, int32 Value, const ECsvCustomStatOp CustomStatOp);
 
+	CORE_API static void RecordEndOfPipeCustomStat(const FName& StatName, uint32 CategoryIndex, double Value, const ECsvCustomStatOp CustomStatOp);
+
 	// Warning: Don't use this unless the stat is one of a handful of key stats that we want to capture in CSV_PROFILER_MINIMAL mode
 	CORE_API static void RecordCustomStatMinimal(const char* StatName, uint32 CategoryIndex, float Value, const ECsvCustomStatOp CustomStatOp);
 	CORE_API static void RecordCustomStatMinimal(const char* StatName, uint32 CategoryIndex, int32 Value, const ECsvCustomStatOp CustomStatOp);
@@ -404,9 +409,12 @@ public:
 	template <typename FmtType, typename... Types>
 	FORCEINLINE static void RecordEventf(int32 CategoryIndex, const FmtType& Fmt, Types... Args)
 	{
-		static_assert(TIsArrayOrRefOfTypeByPredicate<FmtType, TIsCharEncodingCompatibleWithTCHAR>::Value, "Formatting string must be a TCHAR array.");
-		static_assert((TIsValidVariadicFunctionArg<Types>::Value && ...), "Invalid argument(s) passed to FCsvProfiler::RecordEventf");
-		RecordEventfInternal(CategoryIndex, (const TCHAR*)Fmt, Args...);
+		UE_AUTORTFM_OPEN
+		{
+			static_assert(TIsArrayOrRefOfTypeByPredicate<FmtType, TIsCharEncodingCompatibleWithTCHAR>::Value, "Formatting string must be a TCHAR array.");
+			static_assert((TIsValidVariadicFunctionArg<Types>::Value && ...), "Invalid argument(s) passed to FCsvProfiler::RecordEventf");
+			RecordEventfInternal(CategoryIndex, (const TCHAR*)Fmt, Args...);
+		};
 	}
 
 	CORE_API static void BeginSetWaitStat(const char* StatName, const char* FormattedStatName, const char* FormattedStatNameNonCP);
@@ -454,6 +462,8 @@ public:
 	CORE_API void BeginFrameRT();
 	CORE_API void EndFrameRT();
 
+	CORE_API void BeginFrameEOP();
+
 	CORE_API void SetDeviceProfileName(FString InDeviceProfileName);
 
 	FString GetOutputFilename() const { return OutputFilename; }
@@ -461,7 +471,7 @@ public:
 
 	CORE_API static bool IsWaitTrackingEnabledOnCurrentThread();
 
-	CORE_API void GetFrameExecCommands(TArray<FString>& OutFrameCommands) const;
+	CORE_API void GetFrameExecCommands(TArray<FString>& OutFrameCommands);
 
 	/** Called right before we start capturing. */
 	DECLARE_MULTICAST_DELEGATE(FOnCSVProfileStart);
@@ -484,6 +494,10 @@ public:
 	/** Called at the end of the frame when capturing, before end frame processing completes */
 	DECLARE_MULTICAST_DELEGATE(FOnCSVProfileEndFrame);
 	FOnCSVProfileEndFrame& OnCSVProfileEndFrame() { return OnCSVProfileEndFrameDelegate; }
+
+	/** Called when an event is emitted */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnCSVEvent, const FString& /* CategoryName */, const FString& /* EventText */);
+	FOnCSVEvent& OnCSVProfileEvent() { return OnCSVProfileEventDelegate; }
 
 	void SetRenderThreadId(uint32 InRenderThreadId)
 	{
@@ -513,7 +527,7 @@ private:
 
 	void FinalizeCsvFile();
 
-	float ProcessStatData();
+	float ProcessStatData(uint32* OutNumStatEntriesProcessed = nullptr);
 
 	void BeginCaptureInternal(const FCsvCaptureCommand& CurrentCommand);
 
@@ -556,6 +570,7 @@ private:
 	FOnCSVProfileEnd OnCSVProfileEndDelegate;
 	FOnCSVProfileEndFrame OnCSVProfileEndFrameDelegate;
 	FOnCSVProfileFinished OnCSVProfileFinishedDelegate;
+	FOnCSVEvent OnCSVProfileEventDelegate;
 
 	std::atomic<uint32> RenderThreadId{ 0 };
 	std::atomic<uint32> RHIThreadId{ 0 };
@@ -579,6 +594,33 @@ public:
 	}
 	const char * StatName;
 	uint32 CategoryIndex;
+};
+
+class FScopedCsvStatConditional
+{
+public:
+	FScopedCsvStatConditional(const char* InStatName, uint32 InCategoryIndex, bool bInCondition, const char* InNamedEventName = nullptr)
+		: StatName(InStatName)
+		, CategoryIndex(InCategoryIndex)
+		, bCondition(bInCondition)
+	{
+		if (bCondition)
+		{
+			FCsvProfiler::BeginStat(StatName, CategoryIndex, InNamedEventName);
+		}
+	}
+
+	~FScopedCsvStatConditional()
+	{
+		if (bCondition)
+		{
+			FCsvProfiler::EndStat(StatName, CategoryIndex);
+		}
+	}
+
+	const char* StatName;
+	uint32 CategoryIndex;
+	bool bCondition;
 };
 
 class FScopedCsvStatExclusive 

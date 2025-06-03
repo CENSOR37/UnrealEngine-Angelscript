@@ -36,11 +36,23 @@ struct FServiceConnectSettings
 	uint16 Port = 8558;
 };
 
+struct FServicePluginSettings
+{
+	FString Name;
+	FString AbsPath;
+	TMap<FName, FString> Options;
+
+	UE_API bool ReadFromConfig(const FString& InPluginName);
+	UE_API bool ReadFromCompactBinary(FCbFieldView Field);
+	UE_API void WriteToCompactBinary(FCbWriter& Writer) const;
+};
+
 struct FServiceAutoLaunchSettings
 {
 	FString DataPath;
 	FString ExtraArgs;
 	uint16 DesiredPort = 8558;
+	TArray<FServicePluginSettings> Plugins;
 	bool bShowConsole = false;
 	bool bIsDefaultDataPath = false;
 	bool bLimitProcessLifetime = false;
@@ -60,6 +72,7 @@ struct FServiceSettings
 
 	inline bool IsAutoLaunch() const { return SettingsVariant.IsType<FServiceAutoLaunchSettings>(); }
 	inline bool IsConnectExisting() const { return SettingsVariant.IsType<FServiceConnectSettings>(); }
+	inline bool IsRequirePlugins() const { return IsAutoLaunch() && !SettingsVariant.Get<FServiceAutoLaunchSettings>().Plugins.IsEmpty(); }
 
 	UE_API bool ReadFromConfig();
 	UE_API bool ReadFromCompactBinary(FCbFieldView Field);
@@ -69,6 +82,69 @@ struct FServiceSettings
 
 private:
 	bool TryApplyAutoLaunchOverride();
+};
+
+struct FZenWorkspaces
+{
+	struct Share
+	{
+		FString Id;
+		FString Dir;
+		FString Alias;
+	};
+
+	struct Workspace
+	{
+		FString Id;
+		FString BaseDir;
+		bool bDynamicShare;
+
+		TArray<Share> WorkspaceShares;
+	};
+
+	TArray<Workspace> ZenWorkspaces;
+	bool bIsValid = false;
+
+	bool operator==(const FZenWorkspaces& Other) const
+	{
+		if (ZenWorkspaces.Num() != Other.ZenWorkspaces.Num())
+		{
+			return false;
+		}
+
+		for (int32 Idx = 0; Idx < ZenWorkspaces.Num(); ++Idx)
+		{
+			const Workspace& CurrentWorkspace = ZenWorkspaces[Idx];
+			const Workspace& OtherWorkspace = Other.ZenWorkspaces[Idx];
+
+			if (CurrentWorkspace.WorkspaceShares.Num() != OtherWorkspace.WorkspaceShares.Num())
+			{
+				return false;
+			}
+
+			if (CurrentWorkspace.Id != OtherWorkspace.Id ||
+				CurrentWorkspace.BaseDir != OtherWorkspace.BaseDir ||
+				CurrentWorkspace.bDynamicShare != OtherWorkspace.bDynamicShare)
+			{
+				return false;
+			}
+
+			for (int32 ShareIdx = 0; ShareIdx < CurrentWorkspace.WorkspaceShares.Num(); ++ShareIdx)
+			{
+				const Share& CurrentShare = CurrentWorkspace.WorkspaceShares[ShareIdx];
+				const Share& OtherShare = OtherWorkspace.WorkspaceShares[ShareIdx];
+
+				if (CurrentShare.Id != OtherShare.Id ||
+					CurrentShare.Dir != OtherShare.Dir ||
+					CurrentShare.Alias != OtherShare.Alias)
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
 };
 
 }
@@ -97,10 +173,11 @@ public:
 	FString GetWorkingDirectory() const { return WorkingDirectory; }
 	FString GetDataPath() const { return DataPath; }
 	bool GetShowConsole() const { return bShowConsole; }
+	bool GetLimitProcessLifetime() const { return bLimitProcessLifetime; }
 
 	friend inline bool operator==(FZenLocalServiceRunContext LHS, FZenLocalServiceRunContext RHS)
 	{
-		return (LHS.Executable == RHS.Executable) && (LHS.CommandlineArguments == RHS.CommandlineArguments) && (LHS.WorkingDirectory == RHS.WorkingDirectory) && (LHS.DataPath == RHS.DataPath);
+		return (LHS.Executable == RHS.Executable) && (LHS.CommandlineArguments == RHS.CommandlineArguments) && (LHS.WorkingDirectory == RHS.WorkingDirectory) && (LHS.DataPath == RHS.DataPath) && (LHS.bLimitProcessLifetime == RHS.bLimitProcessLifetime);
 	}
 
 private:
@@ -108,7 +185,8 @@ private:
 	FString CommandlineArguments;
 	FString WorkingDirectory;
 	FString DataPath;
-	bool bShowConsole;
+	bool bShowConsole = false;
+	bool bLimitProcessLifetime = false;
 
 	bool ReadFromJson(FJsonObject& JsonObject);
 	void WriteToJson(TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>& Writer) const;
@@ -121,7 +199,7 @@ private:
 };
 
 UE_API bool IsLocalServiceRunning(const TCHAR* DataPath, uint16* OutPort = nullptr);
-UE_API FProcHandle StartLocalService(const FZenLocalServiceRunContext& Context, const TCHAR* TransientArgs = nullptr);
+UE_API bool StartLocalService(const FZenLocalServiceRunContext& Context);
 UE_API bool StopLocalService(const TCHAR* DataPath, double MaximumWaitDurationSeconds = 25.0);
 
 UE_API FString GetLocalServiceInstallPath();
@@ -148,8 +226,8 @@ public:
 	UE_API ~FScopeZenService();
 
 
-	UE_API const FZenServiceInstance& GetInstance() const { return *ServiceInstance; }
-	UE_API FZenServiceInstance& GetInstance() { return *ServiceInstance; }
+	const FZenServiceInstance& GetInstance() const { return *ServiceInstance; }
+	FZenServiceInstance& GetInstance() { return *ServiceInstance; }
 
 private:
 	FZenServiceInstance* ServiceInstance;
@@ -192,13 +270,16 @@ public:
 	inline const FServiceSettings& GetServiceSettings() const { return Settings; }
 	UE_API bool IsServiceRunning();
 	UE_API bool IsServiceReady();
-	UE_API bool IsServiceRunningLocally() const { return bIsRunningLocally; }
+	bool IsServiceRunningLocally() const { return bIsRunningLocally; }
 
 	UE_API bool TryRecovery();
 
 	UE_API bool GetCacheStats(FZenCacheStats& Stats);
 	UE_API bool GetProjectStats(FZenProjectStats& Stats);
 	UE_API bool GatherAnalytics(TArray<FAnalyticsEventAttribute>& Attributes);
+
+	UE_API int32 GetWorkspaceCount() const;
+	UE_API bool GetWorkspaces(FZenWorkspaces& Workspaces) const;
 
 	UE_API bool GetGCStatus(FGCStatus& Status);
 	UE_API bool RequestGC(const bool* OverrideCollectSmallObjects = nullptr, const uint32* OverrideMaxCacheDuration = nullptr);
@@ -211,24 +292,25 @@ private:
 
 	void Initialize();
 	bool ConditionalUpdateLocalInstall(FServiceAutoLaunchSettings::EInstallMode InstallMode);
+	bool WriteLocalPluginsConfig();
 	static bool AutoLaunch(const FServiceAutoLaunchSettings& InSettings, const FString& ExecutablePath, const FString& ExecutionContextFilePath, FString& OutHostName, uint16& OutPort);
-	
-	mutable TPimplPtr<class FZenHttpRequest> GCStatusHttpRequest;
+	bool PingService(uint32_t AttemptCount);
+
 	mutable TFuture<TOptional<FGCStatus>> GCStatusRequest;
 	mutable TOptional<FGCStatus> LastGCStatus;
 	mutable uint64 LastGCStatusTime = 0;
 
-	mutable TPimplPtr<class FZenHttpRequest> CacheStatsHttpRequest;
 	mutable TFuture<FZenCacheStats> CacheStatsRequest;
 	mutable uint64 LastCacheStatsTime = 0;
 	mutable FMutex LastCacheStatsMutex;
 	mutable FZenCacheStats LastCacheStats;
 
-	mutable TPimplPtr<class FZenHttpRequest> ProjectStatsHttpRequest;
 	mutable TFuture<FZenProjectStats> ProjectStatsRequest;
 	mutable uint64 LastProjectStatsTime = 0;
 	mutable FMutex LastProjectStatsMutex;
 	mutable FZenProjectStats LastProjectStats;
+
+	mutable TFuture<FZenWorkspaces> WorkspacesRequest;
 
 	FServiceSettings Settings;
 	FString URL;

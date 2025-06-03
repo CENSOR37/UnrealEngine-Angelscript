@@ -2,18 +2,24 @@
 
 #include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
+#include "AdvancedPreviewSceneCommands.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "DebugViewModeHelpers.h"
+#include "EditorInteractiveGizmoManager.h"
 #include "Editor/EditorPerformanceSettings.h"
 #include "EditorViewportClient.h"
 #include "EditorViewportCommands.h"
+#include "Engine/GameViewportClient.h"
 #include "Framework/Commands/GenericCommands.h"
 #include "GPUSkinCache.h"
 #include "GPUSkinCacheVisualizationMenuCommands.h"
 #include "IPreviewProfileController.h"
+#include "IPreviewLODController.h"
+#include "LevelEditor.h"
 #include "LevelEditorActions.h"
 #include "RayTracingDebugVisualizationMenuCommands.h"
 #include "SEditorViewport.h"
+#include "SScalabilitySettings.h"
 #include "ShowFlagMenuCommands.h"
 #include "Settings/EditorProjectSettings.h"
 #include "Settings/LevelEditorViewportSettings.h"
@@ -23,8 +29,12 @@
 #include "ToolMenuEntry.h"
 #include "ToolMenuSection.h"
 #include "ToolMenus.h"
+#include "ToolMenusEditor.h"
+#include "TransformGizmoEditorSettings.h"
+#include "Tests/ToolMenusTestUtilities.h"
 #include "ViewportToolbar/UnrealEdViewportToolbarContext.h"
 #include "Widgets/Input/SNumericEntryBox.h"
+#include "Widgets/Input/SSlider.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SUniformGridPanel.h"
 #include "Widgets/SToolTip.h"
@@ -33,7 +43,37 @@
 
 namespace UE::UnrealEd::Private
 {
-int32 CVarToolMenusViewportToolbarsValue = 0;
+int32 CVarToolMenusViewportToolbarsValue = 2;
+
+struct ViewModesSubmenu
+{
+	static void AddModeIfSupported(
+		const IsViewModeSupportedDelegate& InIsViewModeSupported,
+		FToolMenuSection& InMenuSection,
+		const TSharedPtr<FUICommandInfo>& InModeCommandInfo,
+		EViewModeIndex InViewModeIndex,
+		const TAttribute<FText>& InToolTipOverride = TAttribute<FText>(),
+		const TAttribute<FSlateIcon>& InIconOverride = TAttribute<FSlateIcon>()
+	)
+	{
+		if (!InIsViewModeSupported.IsBound() || InIsViewModeSupported.Execute(InViewModeIndex))
+		{
+			InMenuSection.AddMenuEntry(
+				InModeCommandInfo, UViewModeUtils::GetViewModeDisplayName(InViewModeIndex), InToolTipOverride, InIconOverride
+			);
+		}
+	}
+
+	static bool IsMenuSectionAvailable(const UUnrealEdViewportToolbarContext* InContext, EHidableViewModeMenuSections InMenuSection)
+	{
+		if (!InContext->DoesViewModeMenuShowSection.IsBound())
+		{
+			return true;
+		}
+
+		return InContext->DoesViewModeMenuShowSection.Execute(InMenuSection);
+	}
+};
 
 FToolUIAction DisabledAction()
 {
@@ -48,7 +88,24 @@ FToolUIAction DisabledAction()
 	return Action;
 }
 
-// TODO: Maybe export CreateSurfaceSnapOffsetEntry function, so that it can be used elsewhere, e.g. STransformViewportToolbar.cpp
+void ToggleSurfaceSnapping()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->SnapToSurface.bEnabled = !ViewportSettings->SnapToSurface.bEnabled;
+	}
+}
+
+bool IsSurfaceSnappingEnabled()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->SnapToSurface.bEnabled;
+	}
+
+	return false;
+}
+
 FToolMenuEntry CreateSurfaceSnapOffsetEntry()
 {
 	FText Label = LOCTEXT("SurfaceOffsetLabel", "Surface Offset");
@@ -58,15 +115,7 @@ FToolMenuEntry CreateSurfaceSnapOffsetEntry()
 
 	FToolMenuEntry SurfaceOffset = FToolMenuEntry::InitMenuEntry(
 		"SurfaceOffset",
-		FUIAction(
-			FExecuteAction(),
-			FCanExecuteAction::CreateLambda(
-				[]()
-				{
-					return GetDefault<ULevelEditorViewportSettings>()->SnapToSurface.bEnabled;
-				}
-			)
-		),
+		FUIAction(),
 		// clang-format off
 		SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot()
@@ -101,6 +150,12 @@ FToolMenuEntry CreateSurfaceSnapOffsetEntry()
 					ULevelEditorViewportSettings* Settings =
 						GetMutableDefault<ULevelEditorViewportSettings>();
 					Settings->SnapToSurface.SnapOffsetExtent = InNewValue;
+
+					// If user is editing surface snapping values, we assume they also want surface snapping turned on
+					if (!UE::UnrealEd::Private::IsSurfaceSnappingEnabled())
+					{
+						UE::UnrealEd::Private::ToggleSurfaceSnapping();
+					}
 				})
 				.Value_Lambda([]()
 				{
@@ -114,424 +169,415 @@ FToolMenuEntry CreateSurfaceSnapOffsetEntry()
 	return SurfaceOffset;
 }
 
-FToolMenuEntry CreateSurfaceSnapCheckboxMenu()
+FToolMenuEntry CreateSurfaceSnapCheckboxMenu(const FToolMenuContext& InContext)
 {
-	FNewToolMenuDelegate MakeMenuDelegate = FNewToolMenuDelegate::CreateLambda(
-		[](UToolMenu* Submenu)
+	const TSharedPtr<FUICommandInfo> Command = FEditorViewportCommands::Get().SurfaceSnapping;
+
+	FUIAction Action;
+	
+	if (const FUIAction* FoundAction = InContext.GetActionForCommand(Command))
+	{
+		Action = *FoundAction;
+	}
+	else
+	{
+		// Provide a default implementation
+		// TODO: This would be better handled by ensuring each editor has a bound command.
+		Action.ExecuteAction.BindLambda([] { ToggleSurfaceSnapping(); });
+		Action.GetActionCheckState.BindLambda([]
+		{
+			return IsSurfaceSnappingEnabled() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+		});
+	}
+	
+	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
+		"SurfaceSnapping",
+		LOCTEXT("SurfaceSnapLabel", "Surface"),
+		Command->GetDescription(),
+		FNewToolMenuDelegate::CreateLambda([](UToolMenu* Submenu)
 		{
 			FToolMenuSection& SurfaceSnappingSection =
 				Submenu->FindOrAddSection("SurfaceSnapping", LOCTEXT("SurfaceSnappingLabel", "Surface Snapping"));
 
-			// Add "Rotate to surface normal" checkbox.
-			{
-				FToolMenuEntry RotateToSurfaceNormalSnapping =
-					FToolMenuEntry::InitMenuEntry(FEditorViewportCommands::Get().RotateToSurfaceNormal);
-				SurfaceSnappingSection.AddEntry(RotateToSurfaceNormalSnapping);
-			}
-
-			// Add "Surface offset" widget.
-			{
-				SurfaceSnappingSection.AddEntry(CreateSurfaceSnapOffsetEntry());
-			}
-		}
+			SurfaceSnappingSection.AddMenuEntry(FEditorViewportCommands::Get().RotateToSurfaceNormal);
+			SurfaceSnappingSection.AddEntry(CreateSurfaceSnapOffsetEntry());
+		}),
+		Action,
+		EUserInterfaceActionType::ToggleButton
 	);
-
-	FToolMenuEntry Entry = UnrealEd::CreateCheckboxSubmenu(
-		"SurfaceSnapping",
-		LOCTEXT("SurfaceSnapLabel", "Surface"),
-		FEditorViewportCommands::Get().SurfaceSnapping->MakeTooltip()->GetTextTooltip(),
-		FToolMenuExecuteAction::CreateLambda(
-			[](const FToolMenuContext& InContext)
-			{
-				ULevelEditorViewportSettings* Settings = GetMutableDefault<ULevelEditorViewportSettings>();
-				Settings->SnapToSurface.bEnabled = !Settings->SnapToSurface.bEnabled;
-			}
-		),
-		FToolMenuCanExecuteAction(),
-		FToolMenuGetActionCheckState::CreateLambda(
-			[](const FToolMenuContext& InContext)
-			{
-				return GetDefault<ULevelEditorViewportSettings>()->SnapToSurface.bEnabled ? ECheckBoxState::Checked
-																						  : ECheckBoxState::Unchecked;
-			}
-		),
-		MakeMenuDelegate
-	);
-
-	Entry.ToolBarData.LabelOverride = TAttribute<FText>::CreateLambda(
-		[]()
+	
+	if (UUnrealEdViewportToolbarContext* Context = InContext.FindContext<UUnrealEdViewportToolbarContext>())
+	{
+		TWeakObjectPtr<UUnrealEdViewportToolbarContext> WeakContext = Context;
+		Entry.Visibility = [WeakContext]
 		{
-			const ULevelEditorViewportSettings* const Settings = GetMutableDefault<ULevelEditorViewportSettings>();
-			return FText::AsNumber(Settings->SnapToSurface.SnapOffsetExtent);
+			if (WeakContext.IsValid())
+			{
+				return WeakContext->bShowSurfaceSnap;
+			}
+			return true;
+		};
+	}
+
+	Entry.InputBindingLabel = TAttribute<FText>::CreateLambda(
+		[]
+		{
+			if (const TSharedPtr<FUICommandInfo>& Command = FEditorViewportCommands::Get().SurfaceSnapping)
+			{
+				return Command->GetInputText().ToUpper();
+			}
+
+			return FText();
 		}
 	);
-	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.ToggleSurfaceSnapping");
+
+	Entry.ToolBarData.LabelOverride = TAttribute<FText>::CreateLambda([]
+	{
+		const ULevelEditorViewportSettings* const Settings = GetMutableDefault<ULevelEditorViewportSettings>();
+		return FText::AsNumber(Settings->SnapToSurface.SnapOffsetExtent);
+	});
+	
+	Entry.Icon = TAttribute<FSlateIcon>::CreateLambda([]
+	{
+		// todo: dynamic update works in real time for the icon in the raised entry, but not within the menu itself.
+		// In order to se the icon within the menu update, the menu needs to close and re-open
+		return GetDefault<ULevelEditorViewportSettings>()->SnapToSurface.bSnapRotation
+				 ? FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.SurfaceSnapRotateToNormal")
+				 : FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.SurfaceSnap");
+	});
 
 	return Entry;
 }
 
-FToolMenuEntry CreateActorSnapDistanceEntry()
+FToolMenuEntry CreateLocationSnapCheckboxMenu(const FToolMenuContext& InContext)
 {
-	const FText Label = LOCTEXT("ActorSnapDistanceLabel", "Snap Distance");
-	const FText Tooltip = LOCTEXT("ActorSnapDistanceTooltip", "The amount of offset to apply when snapping to surfaces");
+	const TSharedPtr<FUICommandInfo> Command = FEditorViewportCommands::Get().LocationGridSnap;
 
-	const FMargin WidgetsMargin(2.0f, 0.0f, 3.0f, 0.0f);
-
-	FToolMenuEntry SnapDistance = FToolMenuEntry::InitMenuEntry(
-		"ActorSnapDistance",
-		FUIAction(
-			FExecuteAction(),
-			FCanExecuteAction::CreateLambda(
-				[]()
-				{
-					return !!GetDefault<ULevelEditorViewportSettings>()->bEnableActorSnap;
-				}
-			)
-		),
-		// clang-format off
-		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot()
-		.VAlign(VAlign_Center)
-		.Padding(WidgetsMargin)
-		.AutoWidth()
-		[
-			SNew(STextBlock)
-			.Text(Label)
-		]
-		+ SHorizontalBox::Slot()
-		.VAlign(VAlign_Center)
-		.Padding(WidgetsMargin)
-		.AutoWidth()
-		[
-			SNew(SBox).Padding(WidgetsMargin).MinDesiredWidth(100.0f)
-			[
-				// TODO: Check how to improve performance for this widget OnValueChanged.
-				// Same functionality in LevelEditorToolBar.cpp seems to have better performance
-				SNew(SNumericEntryBox<float>)
-				.ToolTipText(Tooltip)
-				.MinValue(0.0f)
-				.MaxValue(1.0f)
-				.MaxSliderValue(1.0f)
-				.AllowSpin(true)
-				.MaxFractionalDigits(1)
-				.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
-				.OnValueChanged_Static(&FLevelEditorActionCallbacks::SetActorSnapSetting)
-				.Value_Lambda([]()
-				{
-					return FLevelEditorActionCallbacks::GetActorSnapSetting();
-				})
-			]
-		]
-		// clang-format on
-	);
-
-	return SnapDistance;
-}
-
-FToolMenuEntry CreateActorSnapCheckboxMenu()
-{
-	FNewToolMenuDelegate MakeMenuDelegate = FNewToolMenuDelegate::CreateLambda(
-		[](UToolMenu* Submenu)
-		{
-			// Add "Actor snapping" widget.
-			{
-				FToolMenuSection& ActorSnappingSection =
-					Submenu->FindOrAddSection("ActorSnapping", LOCTEXT("ActorSnappingLabel", "Actor Snapping"));
-				ActorSnappingSection.AddEntry(CreateActorSnapDistanceEntry());
-			}
-		}
-	);
-
-	FToolUIAction CheckboxMenuAction;
+	FUIAction Action;
+	
+	if (const FUIAction* FoundAction = InContext.GetActionForCommand(Command))
 	{
-		CheckboxMenuAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda(
-			[](const FToolMenuContext& InContext)
-			{
-				if (ULevelEditorViewportSettings* Settings = GetMutableDefault<ULevelEditorViewportSettings>())
-				{
-					Settings->bEnableActorSnap = !Settings->bEnableActorSnap;
-				}
-			}
-		);
-		CheckboxMenuAction.GetActionCheckState = FToolMenuGetActionCheckState::CreateLambda(
-			[](const FToolMenuContext& InContext)
-			{
-				return GetDefault<ULevelEditorViewportSettings>()->bEnableActorSnap ? ECheckBoxState::Checked
-																					: ECheckBoxState::Unchecked;
-			}
-		);
-	}
-
-	FToolMenuEntry ActorSnapping = FToolMenuEntry::InitSubMenu(
-		"ActorSnapping",
-		LOCTEXT("ActorSnapLabel", "Actor"),
-		FLevelEditorCommands::Get().EnableActorSnap->MakeTooltip()->GetTextTooltip(),
-		MakeMenuDelegate,
-		CheckboxMenuAction,
-		EUserInterfaceActionType::ToggleButton
-	);
-
-	return ActorSnapping;
-}
-
-FToolMenuEntry CreateLocationSnapCheckboxMenu()
-{
-	const FName LocationSnapName = "LocationSnap";
-	const FText LocationSnapLabel = LOCTEXT("LocationSnapLabel", "Location");
-
-	FToolMenuEntry Entry;
-
-	if (!GEditor)
-	{
-		Entry = FToolMenuEntry::InitMenuEntry(
-			LocationSnapName, LocationSnapLabel, FText(), FSlateIcon(), UnrealEd::Private::DisabledAction()
-		);
+		Action = *FoundAction;
 	}
 	else
 	{
-
-		FNewToolMenuDelegate MakeMenuDelegate = FNewToolMenuDelegate::CreateLambda(
-			[LocationSnapName](UToolMenu* InToolMenu)
-			{
-				UnrealEd::FLocationGridCheckboxListExecuteActionDelegate ExecuteDelegate =
-					UnrealEd::FLocationGridCheckboxListExecuteActionDelegate::CreateUObject(
-						GEditor, &UEditorEngine::SetGridSize
-					);
-
-				UnrealEd::FLocationGridCheckboxListIsCheckedDelegate IsCheckedDelegate =
-					UnrealEd::FLocationGridCheckboxListIsCheckedDelegate::CreateLambda(
-						[](int CurrGridSizeIndex)
-						{
-							const ULevelEditorViewportSettings* ViewportSettings =
-								GetDefault<ULevelEditorViewportSettings>();
-							return ViewportSettings->CurrentPosGridSize == CurrGridSizeIndex;
-						}
-					);
-
-				const ULevelEditorViewportSettings* ViewportSettings = GetDefault<ULevelEditorViewportSettings>();
-				TArray<float> GridSizes = ViewportSettings->bUsePowerOf2SnapSize ? ViewportSettings->Pow2GridSizes
-																				 : ViewportSettings->DecimalGridSizes;
-
-				InToolMenu->AddMenuEntry(
-					LocationSnapName,
-					FToolMenuEntry::InitWidget(
-						LocationSnapName,
-						UnrealEd::CreateLocationGridSnapMenu(
-							ExecuteDelegate,
-							IsCheckedDelegate,
-							GridSizes,
-							TAttribute<bool>::CreateLambda(
-								[]()
-								{
-									return FLevelEditorActionCallbacks::LocationGridSnap_IsChecked();
-								}
-							)
-						),
-						FText()
-					)
-				);
-			}
-		);
-
-		Entry = UnrealEd::CreateCheckboxSubmenu(
-			"GridSnapping",
-			LocationSnapLabel,
-			FEditorViewportCommands::Get().SurfaceSnapping->MakeTooltip()->GetTextTooltip(),
-			FToolMenuExecuteAction::CreateLambda(
-				[](const FToolMenuContext& InContext)
-				{
-					FLevelEditorActionCallbacks::LocationGridSnap_Clicked();
-				}
-			),
-			FToolMenuCanExecuteAction(),
-			FToolMenuGetActionCheckState::CreateLambda(
-				[](const FToolMenuContext& InContext)
-				{
-					return FLevelEditorActionCallbacks::LocationGridSnap_IsChecked() ? ECheckBoxState::Checked
-																					 : ECheckBoxState::Unchecked;
-				}
-			),
-			MakeMenuDelegate
-		);
-	}
-
-	Entry.ToolBarData.LabelOverride = TAttribute<FText>::Create(&UE::UnrealEd::GetLocationGridLabel);
-	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.LocationGridSnap");
-
-	return Entry;
-}
-
-FToolMenuEntry CreateRotationSnapCheckboxMenu()
-{
-	const FName RotationSnapName = "RotationSnap";
-	const FText RotationSnapLabel = LOCTEXT("RotationSnapLabel", "Rotation");
-
-	if (!GEditor)
-	{
-		return FToolMenuEntry::InitMenuEntry(
-			RotationSnapName, RotationSnapLabel, FText(), FSlateIcon(), UnrealEd::Private::DisabledAction()
-		);
-	}
-
-	const FNewToolMenuDelegate MakeMenuDelegate = FNewToolMenuDelegate::CreateLambda(
-		[RotationSnapName](UToolMenu* InToolMenu)
+		// Provide a default implementation
+		// TODO: This would be better handled by ensuring each editor has a bound command.
+		Action.ExecuteAction.BindStatic(&FLevelEditorActionCallbacks::LocationGridSnap_Clicked);
+		Action.GetActionCheckState.BindLambda([]
 		{
-			const UnrealEd::FRotationGridCheckboxListExecuteActionDelegate ExecuteDelegate =
-				UnrealEd::FRotationGridCheckboxListExecuteActionDelegate::CreateUObject(
-					GEditor, &UEditorEngine::SetRotGridSize
-				);
-
-			const UnrealEd::FRotationGridCheckboxListIsCheckedDelegate IsCheckedDelegate =
-				UnrealEd::FRotationGridCheckboxListIsCheckedDelegate::CreateLambda(
-					[](int CurrGridAngleIndex, ERotationGridMode InGridMode)
-					{
-						const ULevelEditorViewportSettings* ViewportSettings = GetDefault<ULevelEditorViewportSettings>();
-						return ViewportSettings->CurrentRotGridSize == CurrGridAngleIndex
-							&& ViewportSettings->CurrentRotGridMode == InGridMode;
-					}
-				);
-
-			const TAttribute<bool> IsEnabledDelegate =
-				TAttribute<bool>::Create(&FLevelEditorActionCallbacks::RotationGridSnap_IsChecked);
-
-			InToolMenu->AddMenuEntry(
-				RotationSnapName,
-				FToolMenuEntry::InitWidget(
-					RotationSnapName,
-					UnrealEd::CreateRotationGridSnapMenu(ExecuteDelegate, IsCheckedDelegate, IsEnabledDelegate),
-					FText()
-				)
-			);
-		}
-	);
-
-	FToolMenuEntry Entry = UnrealEd::CreateCheckboxSubmenu(
-		"RotationSnapping",
-		RotationSnapLabel,
-		FEditorViewportCommands::Get().SurfaceSnapping->MakeTooltip()->GetTextTooltip(),
-		FToolMenuExecuteAction::CreateLambda(
-			[](const FToolMenuContext& InContext)
-			{
-				FLevelEditorActionCallbacks::RotationGridSnap_Clicked();
-			}
-		),
-		FToolMenuCanExecuteAction(),
-		FToolMenuGetActionCheckState::CreateLambda(
-			[](const FToolMenuContext& InContext)
-			{
-				return FLevelEditorActionCallbacks::RotationGridSnap_IsChecked() ? ECheckBoxState::Checked
-																				 : ECheckBoxState::Unchecked;
-			}
-		),
-		MakeMenuDelegate
-	);
-
-	Entry.ToolBarData.LabelOverride = TAttribute<FText>::Create(&UE::UnrealEd::GetRotationGridLabel);
-	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.RotationGridSnap");
-
-	return Entry;
-}
-
-FToolMenuEntry CreateScaleSnapCheckboxMenu()
-{
-	const FName ScaleSnapName = "ScaleSnap";
-	const FText ScaleSnapLabel = LOCTEXT("ScaleSnapLabel", "Scale");
-
-	if (!GEditor)
-	{
-		return FToolMenuEntry::InitMenuEntry(
-			ScaleSnapName, ScaleSnapLabel, FText(), FSlateIcon(), UnrealEd::Private::DisabledAction()
-		);
+			return FLevelEditorActionCallbacks::LocationGridSnap_IsChecked() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+		});
 	}
 
-	FNewToolMenuDelegate MakeMenuDelegate = FNewToolMenuDelegate::CreateLambda(
-		[ScaleSnapName](UToolMenu* InToolMenu)
+	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
+		"GridSnapping",
+		LOCTEXT("LocationSnapLabel", "Location"),
+		Command->GetDescription(),
+		FNewToolMenuDelegate::CreateLambda([](UToolMenu* ToolMenu)
 		{
-			FCanExecuteAction CanExecuteScaleSnapping = FCanExecuteAction::CreateLambda(
-				[]()
-				{
-					return FLevelEditorActionCallbacks::ScaleGridSnap_IsChecked();
-				}
-			);
-
-			const ULevelEditorViewportSettings* ViewportSettings = GetDefault<ULevelEditorViewportSettings>();
-			TArray<float> GridSizes = ViewportSettings->ScalingGridSizes;
-
-			UnrealEd::FScaleGridCheckboxListExecuteActionDelegate ExecuteDelegate =
-				UnrealEd::FScaleGridCheckboxListExecuteActionDelegate::CreateUObject(GEditor, &UEditorEngine::SetScaleGridSize);
-
-			UnrealEd::FScaleGridCheckboxListIsCheckedDelegate IsCheckedDelegate =
-				UnrealEd::FScaleGridCheckboxListIsCheckedDelegate::CreateLambda(
-					[](int CurrGridSizeIndex)
-					{
-						const ULevelEditorViewportSettings* ViewportSettings = GetDefault<ULevelEditorViewportSettings>();
-						return ViewportSettings->CurrentScalingGridSize == CurrGridSizeIndex;
-					}
-				);
-
-			InToolMenu->AddMenuEntry(
-				ScaleSnapName,
-				FToolMenuEntry::InitWidget(
-					ScaleSnapName,
-					UnrealEd::CreateScaleGridSnapMenu(
-						ExecuteDelegate,
-						IsCheckedDelegate,
-						GridSizes,
-						TAttribute<bool>::CreateLambda(
-							[]()
-							{
-								return FLevelEditorActionCallbacks::ScaleGridSnap_IsChecked();
-							}
-						),
-						{},
-						true,
-						FUIAction(
-							FExecuteAction::CreateLambda(
-								[]()
-								{
-									ULevelEditorViewportSettings* Settings =
-										GetMutableDefault<ULevelEditorViewportSettings>();
-									Settings->PreserveNonUniformScale = !Settings->PreserveNonUniformScale;
-								}
-							),
-							CanExecuteScaleSnapping,
-							FIsActionChecked::CreateLambda(
-								[]()
-								{
-									return GetDefault<ULevelEditorViewportSettings>()->PreserveNonUniformScale;
-								}
-							)
-						)
+			UUnrealEdViewportToolbarContext* Context = ToolMenu->FindContext<UUnrealEdViewportToolbarContext>();
+			if (!Context) return;
+					
+			FToolMenuSection& Section = ToolMenu->AddSection("Snap", LOCTEXT("LocationSnapText", "Snap Sizes"));
+					
+			const TArray<float> GridSizes = Context->GetGridSnapSizes();
+					
+			for (int32 GridSizeIndex = 0; GridSizeIndex < GridSizes.Num(); ++GridSizeIndex)
+			{
+				const float GridSize = GridSizes[GridSizeIndex];
+				Section.AddMenuEntry(
+					NAME_None,
+					FText::AsNumber(GridSize),
+					FText::Format(
+						LOCTEXT("LocationGridSize_ToolTip", "Sets grid size to {0}"), FText::AsNumber(GridSize)
 					),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateUObject(Context, &UUnrealEdViewportToolbarContext::SetGridSnapSize, GridSizeIndex),
+						FCanExecuteAction(),
+						FIsActionChecked::CreateUObject(Context, &UUnrealEdViewportToolbarContext::IsGridSnapSizeActive, GridSizeIndex)
+					),
+					EUserInterfaceActionType::RadioButton
+				);
+			}
+		}),
+		Action,
+		EUserInterfaceActionType::ToggleButton
+	);
+			
+	Entry.UserInterfaceActionType = EUserInterfaceActionType::ToggleButton;
+	
+	if (UUnrealEdViewportToolbarContext* Context = InContext.FindContext<UUnrealEdViewportToolbarContext>())
+	{
+		TAttribute<FText> LabelOverride;
+		LabelOverride.BindUObject(Context, &UUnrealEdViewportToolbarContext::GetGridSnapLabel);
+			
+		Entry.ToolBarData.LabelOverride = LabelOverride;
+	}
+	
+	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.SnapLocation");
+	Entry.InputBindingLabel = TAttribute<FText>::CreateLambda(
+		[]
+		{
+			const TSharedPtr<FUICommandInfo>& Command = FEditorViewportCommands::Get().LocationGridSnap;
+			if (Command.IsValid())
+			{
+				return Command->GetInputText().ToUpper();
+			}
+
+			return FText();
+		}
+	);
+	
+	return Entry;
+}
+
+TSharedRef<SWidget> CreateRotationGridSnapList(
+	UUnrealEdViewportToolbarContext* Context,
+	const FText& Heading,
+	const TArray<float>& Sizes,
+	ERotationGridMode GridMode
+)
+{
+	FMenuBuilder Menu(true, nullptr);
+	
+	Menu.BeginSection(NAME_None, Heading);
+	
+	for (int32 Index = 0; Index < Sizes.Num(); ++Index)
+	{
+		FText Label = FText::Format(
+			LOCTEXT("RotationGridAngle", "{0}\u00b0"), // \u00b0 is the degree symbol
+			FText::AsNumber(Sizes[Index])
+		);
+		
+		FText ToolTip = FText::Format(
+			LOCTEXT("RotationGridAngle_ToolTip", "Sets rotation grid angle to {0}"),
+			Label
+		);
+	
+		Menu.AddMenuEntry(
+			Label,
+			ToolTip,
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateUObject(Context, &UUnrealEdViewportToolbarContext::SetRotationSnapSize, Index, GridMode),
+				FCanExecuteAction(),
+				FIsActionChecked::CreateUObject(Context, &UUnrealEdViewportToolbarContext::IsRotationSnapActive, Index, GridMode)
+			),
+			NAME_None,
+			EUserInterfaceActionType::RadioButton
+		);
+	}
+	
+	Menu.EndSection();
+	
+	return Menu.MakeWidget();
+}
+
+TSharedRef<SWidget> CreateRotationGridSnapWidget(UUnrealEdViewportToolbarContext* Context)
+{
+	const ULevelEditorViewportSettings* ViewportSettings = GetDefault<ULevelEditorViewportSettings>();
+
+	return SNew(SUniformGridPanel)
+		+ SUniformGridPanel::Slot(0, 0)
+		[
+			CreateRotationGridSnapList(
+				Context,
+				LOCTEXT("RotationCommonText", "Rotation Increment"),
+				ViewportSettings->CommonRotGridSizes,
+				GridMode_Common
+			)
+		]
+		+ SUniformGridPanel::Slot(1, 0)
+		[
+			CreateRotationGridSnapList(
+				Context,
+				LOCTEXT("RotationDivisions360DegreesText", "Divisions of 360\u00b0"),
+				ViewportSettings->DivisionsOf360RotGridSizes,
+				GridMode_DivisionsOf360
+			)
+		];
+}
+
+FToolMenuEntry CreateRotationSnapCheckboxMenu(const FToolMenuContext& InContext)
+{
+	const TSharedPtr<FUICommandInfo> Command = FEditorViewportCommands::Get().RotationGridSnap;
+	
+	FUIAction Action;
+	
+	if (const FUIAction* FoundAction = InContext.GetActionForCommand(Command))
+	{
+		Action = *FoundAction;
+	}
+	else
+	{
+		// Provide a default implementation
+		// TODO: This would be better handled by ensuring each editor has a bound command.
+		Action.ExecuteAction.BindStatic(&FLevelEditorActionCallbacks::RotationGridSnap_Clicked);
+		Action.GetActionCheckState.BindLambda([]
+		{
+			return FLevelEditorActionCallbacks::RotationGridSnap_IsChecked()
+				? ECheckBoxState::Checked
+				: ECheckBoxState::Unchecked;
+		});
+	}
+	
+	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
+		"RotationSnapping",
+		LOCTEXT("RotationSnapLabel", "Rotation"),
+		FEditorViewportCommands::Get().RotationGridSnap->GetDescription(),
+		FNewToolMenuDelegate::CreateLambda([](UToolMenu* InToolMenu)
+		{
+			UUnrealEdViewportToolbarContext* Context = InToolMenu->FindContext<UUnrealEdViewportToolbarContext>();
+			if (!Context)
+			{
+				return;
+			}
+			
+			InToolMenu->AddMenuEntry(
+				"RotationSnap",
+				FToolMenuEntry::InitWidget(
+					"RotationSnap",
+					CreateRotationGridSnapWidget(Context),
 					FText()
 				)
 			);
+		}),
+		Action,
+		EUserInterfaceActionType::ToggleButton
+	);
+
+	TAttribute<FText> LabelOverride;
+	
+	if (UUnrealEdViewportToolbarContext* Context = InContext.FindContext<UUnrealEdViewportToolbarContext>())
+	{
+		LabelOverride.BindUObject(Context, &UUnrealEdViewportToolbarContext::GetRotationSnapLabel);
+	}
+
+	Entry.InputBindingLabel = TAttribute<FText>::CreateLambda(
+		[]
+		{
+			const TSharedPtr<FUICommandInfo>& Command = FEditorViewportCommands::Get().RotationGridSnap;
+			if (Command.IsValid())
+			{
+				return Command->GetInputText().ToUpper();
+			}
+
+			return FText();
 		}
 	);
 
-	FToolMenuEntry Entry = UnrealEd::CreateCheckboxSubmenu(
+	Entry.ToolBarData.LabelOverride = LabelOverride;
+	
+	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.SnapRotation");
+
+	return Entry;
+}
+
+FToolMenuEntry CreateScaleSnapCheckboxMenu(const FToolMenuContext& InContext)
+{
+	const TSharedPtr<FUICommandInfo> Command = FEditorViewportCommands::Get().ScaleGridSnap;
+	
+	FUIAction Action;
+	
+	if (const FUIAction* FoundAction = InContext.GetActionForCommand(Command))
+	{
+		Action = *FoundAction;
+	}
+	else
+	{
+		// Provide a default implementation
+		// TODO: This would be better handled by ensuring each editor has a bound command.
+		Action.ExecuteAction.BindStatic(&FLevelEditorActionCallbacks::ScaleGridSnap_Clicked);
+		Action.GetActionCheckState.BindLambda([]
+		{
+			return FLevelEditorActionCallbacks::ScaleGridSnap_IsChecked() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+		});
+	}
+
+	const FName ScaleSnapName = "ScaleSnap";
+	
+	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
 		"ScaleSnapping",
-		ScaleSnapLabel,
-		FEditorViewportCommands::Get().SurfaceSnapping->MakeTooltip()->GetTextTooltip(),
-		FToolMenuExecuteAction::CreateLambda(
-			[](const FToolMenuContext& InContext)
+		LOCTEXT("ScaleSnapLabel", "Scale"),
+		Command->GetDescription(),
+		FNewToolMenuDelegate::CreateLambda([ScaleSnapName](UToolMenu* InToolMenu)
+		{
+			UUnrealEdViewportToolbarContext* Context = InToolMenu->FindContext<UUnrealEdViewportToolbarContext>();
+			if (!Context)
 			{
-				FLevelEditorActionCallbacks::ScaleGridSnap_Clicked();
+				return;
 			}
-		),
-		FToolMenuCanExecuteAction(),
-		FToolMenuGetActionCheckState::CreateLambda(
-			[](const FToolMenuContext& InContext)
+			
+			FToolMenuSection& Section = InToolMenu->FindOrAddSection("ScaleSnap", LOCTEXT("ScaleSnapSizesSectionLabel", "Snap Sizes"));
+		
+			TArray<float> ScaleSnapSizes = Context->GetScaleSnapSizes();
+			
+			FNumberFormattingOptions NumberFormattingOptions;
+			NumberFormattingOptions.MaximumFractionalDigits = 5;
+			
+			for (int32 ScaleSnapSizeIndex = 0; ScaleSnapSizeIndex < ScaleSnapSizes.Num(); ++ScaleSnapSizeIndex)
 			{
-				return FLevelEditorActionCallbacks::ScaleGridSnap_IsChecked() ? ECheckBoxState::Checked
-																			  : ECheckBoxState::Unchecked;
+				const float CurGridAmount = ScaleSnapSizes[ScaleSnapSizeIndex];
+
+				FText Label;
+				FText ToolTip;
+
+				if (GEditor->UsePercentageBasedScaling())
+				{
+					Label = FText::AsPercent(CurGridAmount / 100.0f, &NumberFormattingOptions);
+					ToolTip =
+						FText::Format(LOCTEXT("ScaleGridAmountOld_ToolTip", "Snaps scale values to {0}"), Label);
+				}
+				else
+				{
+					Label = FText::AsNumber(CurGridAmount, &NumberFormattingOptions);
+					ToolTip = FText::Format(
+						LOCTEXT("ScaleGridAmount_ToolTip", "Snaps scale values to increments of {0}"), Label
+					);
+				}
+				
+				Section.AddMenuEntry(
+					NAME_None,
+					Label,
+					ToolTip,
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateUObject(Context, &UUnrealEdViewportToolbarContext::SetScaleSnapSize, ScaleSnapSizeIndex),
+						FCanExecuteAction(),
+						FIsActionChecked::CreateUObject(Context, &UUnrealEdViewportToolbarContext::IsScaleSnapActive, ScaleSnapSizeIndex)
+					),
+					EUserInterfaceActionType::RadioButton
+				);
 			}
-		),
-		MakeMenuDelegate
+		}),
+		Action,
+		EUserInterfaceActionType::ToggleButton
 	);
 
-	Entry.ToolBarData.LabelOverride = TAttribute<FText>::Create(&UE::UnrealEd::GetScaleGridLabel);
-	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.ScaleGridSnap");
+	TAttribute<FText> LabelOverride;
+	
+	if (UUnrealEdViewportToolbarContext* Context = InContext.FindContext<UUnrealEdViewportToolbarContext>())
+	{
+		LabelOverride.BindUObject(Context, &UUnrealEdViewportToolbarContext::GetScaleSnapLabel);
+	}
+
+	Entry.InputBindingLabel = TAttribute<FText>::CreateLambda(
+		[]
+		{
+			const TSharedPtr<FUICommandInfo>& Command = FEditorViewportCommands::Get().ScaleGridSnap;
+			if (Command.IsValid())
+			{
+				return Command->GetInputText().ToUpper();
+			}
+
+			return FText();
+		}
+	);
+
+	Entry.ToolBarData.LabelOverride = LabelOverride;
+	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.SnapScale");
 
 	return Entry;
 }
@@ -549,14 +595,73 @@ bool IsViewModeSupported(EViewModeIndex InViewModeIndex)
 	}
 }
 
+void SetCameraSpeed(const TSharedRef<SEditorViewport>& InEditorViewport, float NewValue)
+{
+	const int32 OldSpeedSetting = InEditorViewport->GetViewportClient()->GetCameraSpeedSetting();
+	const int32 NewSpeedSetting = NewValue * ((float)FEditorViewportClient::MaxCameraSpeeds - 1) + 1;
+
+	if (OldSpeedSetting != NewSpeedSetting)
+	{
+		InEditorViewport->GetViewportClient()->SetCameraSpeedSetting(NewSpeedSetting);
+		UE::UnrealEd::OnViewportClientCamSpeedChanged().ExecuteIfBound(InEditorViewport, NewSpeedSetting);
+	}
 }
+
+float GetCamSpeedSliderPosition(const TSharedRef<SEditorViewport>& InEditorViewport)
+{
+	float SliderPos = 0.0f;
+
+	if (InEditorViewport->GetViewportClient().IsValid())
+	{
+		SliderPos = (InEditorViewport->GetViewportClient()->GetCameraSpeedSetting() - 1)
+				  / ((float)FEditorViewportClient::MaxCameraSpeeds - 1);
+	}
+
+	return SliderPos;
+}
+
+FText GetCameraSpeedLabel(const TSharedRef<SEditorViewport>& InEditorViewport)
+{
+	if (InEditorViewport->GetViewportClient().IsValid())
+	{
+		float CameraSpeed = InEditorViewport->GetViewportClient()->GetCameraSpeed();
+		FNumberFormattingOptions FormattingOptions = FNumberFormattingOptions::DefaultNoGrouping();
+		FormattingOptions.MaximumFractionalDigits = CameraSpeed > 1 ? 1 : 3;
+		return FText::AsNumber(CameraSpeed, &FormattingOptions);
+	}
+
+	return FText();
+}
+
+void SetCameraSpeedScalarValue(const TSharedRef<SEditorViewport>& InEditorViewport, float NewValue)
+{
+	if (InEditorViewport->GetViewportClient().IsValid())
+	{
+		InEditorViewport->GetViewportClient()->SetCameraSpeedScalar(NewValue);
+		UE::UnrealEd::OnViewportClientCamSpeedScalarChanged().ExecuteIfBound(InEditorViewport, NewValue);
+	}
+}
+
+float GetCamSpeedScalarSliderPosition(const TSharedRef<SEditorViewport>& InEditorViewport)
+{
+	float CamSpeedScalar = 1.0f;
+
+	if (InEditorViewport->GetViewportClient().IsValid())
+	{
+		CamSpeedScalar = (InEditorViewport->GetViewportClient()->GetCameraSpeedScalar());
+	}
+
+	return CamSpeedScalar;
+}
+
+} // namespace UE::UnrealEd::Private
 
 static FAutoConsoleVariableRef CVarToolMenusViewportToolbars(
 	TEXT("ToolMenusViewportToolbars"),
 	UE::UnrealEd::Private::CVarToolMenusViewportToolbarsValue,
-	TEXT("Control whether the new ToolMenus-based viewport toolbars are enabled across the editor. Set to 0 (default) "
+	TEXT("Control whether the new ToolMenus-based viewport toolbars are enabled across the editor. Set to 0 "
 		 "to show only the old viewport toolbars. Set to 1 for side-by-side mode where both the old and new viewport "
-		 "toolbars are shown. Set to 2 to show only the new viewport toolbars."),
+		 "toolbars are shown. Set to 2 (default) to show only the new viewport toolbars."),
 	ECVF_Default
 );
 
@@ -582,112 +687,295 @@ FSlateIcon GetIconFromCoordSystem(ECoordSystem InCoordSystem)
 	}
 	else if (InCoordSystem == COORD_Parent)
 	{
-		static const FName ParentIcon("Icons.ConstraintManager.ParentHierarchy");
+		static const FName ParentIcon("EditorViewport.RelativeCoordinateSystem_Parent");
 		return FSlateIcon(FAppStyle::GetAppStyleSetName(), ParentIcon);
+	}
+	else if (InCoordSystem == COORD_Explicit)
+	{
+		static const FName ExplicitIcon("EditorViewport.RelativeCoordinateSystem_Explicit");
+		return FSlateIcon(FAppStyle::GetAppStyleSetName(), ExplicitIcon);
 	}
 	else
 	{
-		static FName LocalIcon("Icons.Transform");
+		static FName LocalIcon("EditorViewport.RelativeCoordinateSystem_Local");
 		return FSlateIcon(FAppStyle::GetAppStyleSetName(), LocalIcon);
+	}
+}
+
+FText GetNameForCoordSystem(ECoordSystem InCoordSystem)
+{
+	switch (InCoordSystem)
+	{
+	case COORD_World:
+		return LOCTEXT("COORD_World", "World Space");
+	case COORD_Local:
+		return LOCTEXT("COORD_Local", "Local Space");
+	case COORD_Parent:
+		return LOCTEXT("COORD_Parent", "Parent Space");
+	case COORD_Explicit:
+		return LOCTEXT("COORD_Explicit", "Explicit Space");
+	default:
+		return FText::GetEmpty();
 	}
 }
 
 FToolMenuEntry CreateViewportToolbarTransformsSection()
 {
+	return CreateTransformsSubmenu();
+}
+
+FToolMenuEntry CreateTransformsSubmenu()
+{
+	// Cache this once per session
+	const bool bIsGizmoSettingsModuleLoaded = FModuleManager::Get().IsModuleLoaded("GizmoSettings");
+
 	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
 		"Transform",
 		LOCTEXT("TransformsSubmenuLabel", "Transform"),
 		LOCTEXT("TransformsSubmenuTooltip", "Viewport-related transforms tools"),
 		FNewToolMenuDelegate::CreateLambda(
-			[](UToolMenu* Submenu) -> void
+			[bIsGizmoSettingsModuleLoaded](UToolMenu* Submenu) -> void
 			{
 				{
+					FToolMenuEntryToolBarData ToolBarData;
+					ToolBarData.StyleNameOverride = "ViewportToolbar.TransformTools";
+				
 					FToolMenuSection& TransformToolsSection =
 						Submenu->FindOrAddSection("TransformTools", LOCTEXT("TransformToolsLabel", "Transform Tools"));
 
 					FToolMenuEntry SelectMode = FToolMenuEntry::InitMenuEntry(FEditorViewportCommands::Get().SelectMode);
-					SelectMode.UserInterfaceActionType = EUserInterfaceActionType::RadioButton;
 					SelectMode.SetShowInToolbarTopLevel(true);
+					SelectMode.ToolBarData = ToolBarData;
+					
 					TransformToolsSection.AddEntry(SelectMode);
 
 					FToolMenuEntry TranslateMode =
 						FToolMenuEntry::InitMenuEntry(FEditorViewportCommands::Get().TranslateMode);
-					TranslateMode.UserInterfaceActionType = EUserInterfaceActionType::RadioButton;
 					TranslateMode.SetShowInToolbarTopLevel(true);
+					TranslateMode.ToolBarData = ToolBarData;
 					TransformToolsSection.AddEntry(TranslateMode);
 
 					FToolMenuEntry RotateMode = FToolMenuEntry::InitMenuEntry(FEditorViewportCommands::Get().RotateMode);
-					RotateMode.UserInterfaceActionType = EUserInterfaceActionType::RadioButton;
 					RotateMode.SetShowInToolbarTopLevel(true);
+					RotateMode.ToolBarData = ToolBarData;
 					TransformToolsSection.AddEntry(RotateMode);
 
 					FToolMenuEntry ScaleMode = FToolMenuEntry::InitMenuEntry(FEditorViewportCommands::Get().ScaleMode);
-					ScaleMode.UserInterfaceActionType = EUserInterfaceActionType::RadioButton;
 					ScaleMode.SetShowInToolbarTopLevel(true);
+					ScaleMode.ToolBarData = ToolBarData;
 					TransformToolsSection.AddEntry(ScaleMode);
+
+					FToolMenuEntry TranslateRotateMode =
+						FToolMenuEntry::InitMenuEntry(FEditorViewportCommands::Get().TranslateRotateMode);
+					TranslateRotateMode.SetShowInToolbarTopLevel(true);
+					TranslateRotateMode.ToolBarData = ToolBarData;
+					TransformToolsSection.AddEntry(TranslateRotateMode);
+
+					FToolMenuEntry TranslateRotate2DMode =
+						FToolMenuEntry::InitMenuEntry(FEditorViewportCommands::Get().TranslateRotate2DMode);
+					TranslateRotate2DMode.SetShowInToolbarTopLevel(true);
+					TranslateRotate2DMode.ToolBarData = ToolBarData;
+					TransformToolsSection.AddEntry(TranslateRotate2DMode);
 
 					// Build a submenu for selecting the coordinate system to use.
 					{
-						TransformToolsSection.AddSeparator("CoordinateSystemSeparator");
-
-						FToolMenuEntry& CoordianteSystemSubmenu = TransformToolsSection.AddSubMenu(
-							"CoordinateSystem",
-							LOCTEXT("CoordinateSystemLabel", "Coordinate System"),
-							LOCTEXT("CoordinateSystemTooltip", "Select between coordinate systems"),
-							FNewToolMenuDelegate::CreateLambda(
-								[](UToolMenu* InSubmenu)
-								{
-									FToolMenuSection& UnnamedSection = InSubmenu->FindOrAddSection(NAME_None);
-
-									FToolMenuEntry WorldCoords = FToolMenuEntry::InitMenuEntry(
-										FEditorViewportCommands::Get().RelativeCoordinateSystem_World
-									);
-									WorldCoords.UserInterfaceActionType = EUserInterfaceActionType::RadioButton;
-									UnnamedSection.AddEntry(WorldCoords);
-
-									FToolMenuEntry LocalCoords = FToolMenuEntry::InitMenuEntry(
-										FEditorViewportCommands::Get().RelativeCoordinateSystem_Local
-									);
-									LocalCoords.UserInterfaceActionType = EUserInterfaceActionType::RadioButton;
-									UnnamedSection.AddEntry(LocalCoords);
-								}
-							)
-						);
-
-						// Set the icon based on the current coordinate system and fall back to the Local icon.
+						if (const UUnrealEdViewportToolbarContext* const Context =
+								Submenu->FindContext<UUnrealEdViewportToolbarContext>())
 						{
-							TWeakPtr<SEditorViewport> WeakViewport;
-							if (UUnrealEdViewportToolbarContext* const Context =
-									Submenu->FindContext<UUnrealEdViewportToolbarContext>())
+							if (TSharedPtr<SEditorViewport> Viewport = Context->Viewport.Pin())
 							{
-								WeakViewport = Context->Viewport;
-							}
-
-							CoordianteSystemSubmenu.Icon = TAttribute<FSlateIcon>::CreateLambda(
-								[WeakViewport]() -> FSlateIcon
+								if (Context->bShowCoordinateSystemControls)
 								{
-									ECoordSystem CoordSystem = ECoordSystem::COORD_Local;
-									if (const TSharedPtr<SEditorViewport> EditorViewport = WeakViewport.Pin())
+									// Build a submenu for selecting the coordinate system to use.
 									{
-										CoordSystem = EditorViewport->GetViewportClient()->GetWidgetCoordSystemSpace();
+										TransformToolsSection.AddSeparator("CoordinateSystemSeparator");
+
+										FToolMenuEntry& CoordinateSystemSubmenu = TransformToolsSection.AddSubMenu(
+											"CoordinateSystem",
+											LOCTEXT("CoordinateSystemLabel", "Coordinate System"),
+											LOCTEXT("CoordinateSystemTooltip", "Select between coordinate systems"),
+											FNewToolMenuDelegate::CreateLambda(
+												[](UToolMenu* InSubmenu)
+												{
+													FToolMenuSection& UnnamedSection =
+														InSubmenu->FindOrAddSection(NAME_None);
+
+													FToolMenuEntry WorldCoords = FToolMenuEntry::InitMenuEntry(
+														FEditorViewportCommands::Get().RelativeCoordinateSystem_World
+													);
+													UnnamedSection.AddEntry(WorldCoords);
+
+													FToolMenuEntry LocalCoords = FToolMenuEntry::InitMenuEntry(
+														FEditorViewportCommands::Get().RelativeCoordinateSystem_Local
+													);
+													UnnamedSection.AddEntry(LocalCoords);
+
+													if (UEditorInteractiveGizmoManager::UsesNewTRSGizmos())
+													{
+														FToolMenuEntry ParentCoords = FToolMenuEntry::InitMenuEntry(
+															FEditorViewportCommands::Get().RelativeCoordinateSystem_Parent
+														);
+														UnnamedSection.AddEntry(ParentCoords);
+
+														if (UEditorInteractiveGizmoManager::IsExplicitModeEnabled())
+														{
+															FToolMenuEntry ExplicitCoords = FToolMenuEntry::InitMenuEntry(
+															   FEditorViewportCommands::Get().RelativeCoordinateSystem_Explicit
+														   );
+														   UnnamedSection.AddEntry(ExplicitCoords);
+														}
+													}
+												}
+											)
+										);
+
+										// Set the icon based on the current coordinate system and fall back to the Local icon.
+										{
+											CoordinateSystemSubmenu.Icon = TAttribute<FSlateIcon>::CreateLambda(
+												[WeakViewport = Viewport.ToWeakPtr()]() -> FSlateIcon
+												{
+													ECoordSystem CoordSystem = ECoordSystem::COORD_Local;
+													if (const TSharedPtr<SEditorViewport> EditorViewport =
+															WeakViewport.Pin())
+													{
+														CoordSystem =
+															EditorViewport->GetViewportClient()->GetWidgetCoordSystemSpace();
+													}
+													return GetIconFromCoordSystem(CoordSystem);
+												}
+											);
+										}
+
+										// Have the Tooltip show the current hotkey(s) for cycling coord spaces
+										{
+											CoordinateSystemSubmenu.ToolTip = TAttribute<FText>::CreateLambda(
+												[WeakViewport = Viewport.ToWeakPtr()]()
+												{
+													ECoordSystem CoordSystem = ECoordSystem::COORD_Local;
+													if (const TSharedPtr<SEditorViewport> EditorViewport = WeakViewport.Pin())
+													{
+														CoordSystem = EditorViewport->GetViewportClient()->GetWidgetCoordSystemSpace();
+													}
+													
+													FText CoordSystemText = GetNameForCoordSystem(CoordSystem);
+												
+													const FInputChord& PrimaryChord =
+														*FEditorViewportCommands::Get().CycleTransformGizmoCoordSystem->GetActiveChord(
+															EMultipleKeyBindingIndex::Primary
+														);
+
+													const FInputChord& SecondaryChord =
+														*FEditorViewportCommands::Get().CycleTransformGizmoCoordSystem->GetActiveChord(
+															EMultipleKeyBindingIndex::Secondary
+														);
+
+													if (PrimaryChord.IsValidChord() || SecondaryChord.IsValidChord())
+													{
+
+														// Both Chords are available
+														if (PrimaryChord.IsValidChord() && SecondaryChord.IsValidChord())
+														{
+															FFormatNamedArguments Args;
+															Args.Add(TEXT("PrimaryChord"), PrimaryChord.GetInputText());
+															Args.Add(TEXT("SecondaryChord"), SecondaryChord.GetInputText());
+
+															return FText::Format(
+																LOCTEXT(
+																	"CoordinateSystemTooltipWithBothChords", "Select between coordinate systems. \n{PrimaryChord} or {SecondaryChord} to cycle between them."
+																),
+																Args
+															);
+														}
+
+														// If we got here, only one chord is available (primary or secondary)
+														FText ChordText;
+														if (PrimaryChord.IsValidChord())
+														{
+															ChordText = PrimaryChord.GetInputText();
+														}
+														else if (SecondaryChord.IsValidChord())
+														{
+															ChordText = SecondaryChord.GetInputText();
+														}
+
+														return FText::Format(
+															LOCTEXT(
+																"CoordinateSystemTooltipSingleChord", "{0} Coordinates\n Click or press {1} to cycle between coordinate systems."
+															),
+															CoordSystemText,
+															ChordText
+														);
+													}
+
+													return FText::Format(
+														LOCTEXT(
+															"CoordinateSystemTooltipNoChords", "{0} Coordinates\n Click to cycle between coordinate systems."
+														),
+														CoordSystemText
+													);
+												}
+											);
+										}
+
+										FToolUIAction CycleCoordSystemAction;
+										{
+											CycleCoordSystemAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda(
+												[](const FToolMenuContext& InContext)
+												{
+													if (const FUIAction* Action = InContext.GetActionForCommand(FEditorViewportCommands::Get().CycleTransformGizmoCoordSystem))
+													{
+														Action->Execute();
+													}
+												});
+										}
+
+										CoordinateSystemSubmenu.ToolBarData = ToolBarData;
+										CoordinateSystemSubmenu.ToolBarData.LabelOverride = FText();
+										CoordinateSystemSubmenu.ToolBarData.ActionOverride = CycleCoordSystemAction;
+										CoordinateSystemSubmenu.SetShowInToolbarTopLevel(true);
 									}
-									return GetIconFromCoordSystem(CoordSystem);
 								}
-							);
+							}
 						}
-						CoordianteSystemSubmenu.ToolBarData.LabelOverride = FText();
-						CoordianteSystemSubmenu.SetShowInToolbarTopLevel(true);
 					}
 				}
 
 				{
 					FToolMenuSection& GizmoSection = Submenu->FindOrAddSection("Gizmo", LOCTEXT("GizmoLabel", "Gizmo"));
 
-					GizmoSection.AddMenuEntry(
-						FLevelEditorCommands::Get().ShowTransformWidget,
-						LOCTEXT("ShowTransformGizmoLabel", "Show Transform Gizmo")
-					);
+					{
+						FUIAction Action;
+						Action.ExecuteAction = FExecuteAction::CreateLambda(
+							[]()
+							{
+								UEditorInteractiveGizmoManager::SetUsesNewTRSGizmos(
+									!UEditorInteractiveGizmoManager::UsesNewTRSGizmos()
+								);
+							}
+						);
+						Action.GetActionCheckState = FGetActionCheckState::CreateLambda(
+							[]() -> ECheckBoxState
+							{
+								return UEditorInteractiveGizmoManager::UsesNewTRSGizmos() ? ECheckBoxState::Checked
+																						  : ECheckBoxState::Unchecked;
+							}
+						);
 
+						// Only show if GizmoSettings module is loaded (Experimental GizmoFramework plugin)
+						if (bIsGizmoSettingsModuleLoaded)
+						{
+							GizmoSection.AddMenuEntry(
+								"TRSGizmoToggle",
+								LOCTEXT("TRSGizmoToggleLabel", "Use Experimental Gizmos"),
+								LOCTEXT("TRSGizmoToggleTooltip", "Whether or not to use the new Transform Gizmos"),
+								FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.UseExperimentalGizmos"),
+								Action,
+								EUserInterfaceActionType::ToggleButton
+							);
+						}
+					}
+
+					
 					TSharedRef<SWidget> GizmoScaleWidget =
 						// clang-format off
 						SNew(SHorizontalBox)
@@ -695,48 +983,86 @@ FToolMenuEntry CreateViewportToolbarTransformsSection()
 						.FillWidth(0.9f)
 						[
 							SNew(SSpinBox<int32>)
-								.MinValue(-10)
-								.MaxValue(150)
+								.MinValue(-10.0f)
+								.MaxValue(150.0f)
 								.ToolTipText_Lambda(
 									[]() -> FText
 									{
 										return FText::AsNumber(
-											GetDefault<ULevelEditorViewportSettings>()->TransformWidgetSizeAdjustment
+											GetDefault<UTransformGizmoEditorSettings>()->TransformGizmoSize
 										);
 									}
 								)
 								.Value_Lambda(
 									[]() -> float
 									{
-										return GetDefault<ULevelEditorViewportSettings>()->TransformWidgetSizeAdjustment;
+										return GetDefault<UTransformGizmoEditorSettings>()->TransformGizmoSize;
 									}
 								)
 								.OnValueChanged_Lambda(
 									[](float InValue)
 									{
-										ULevelEditorViewportSettings* ViewportSettings =
-											GetMutableDefault<ULevelEditorViewportSettings>();
-										ViewportSettings->TransformWidgetSizeAdjustment = InValue;
-										ViewportSettings->PostEditChange();
+										UTransformGizmoEditorSettings* ViewportSettings =
+											GetMutableDefault<UTransformGizmoEditorSettings>();
+										ViewportSettings->SetTransformGizmoSize(InValue);
 									}
 								)
 						]
 						+ SHorizontalBox::Slot()
 						.FillWidth(0.1f);
 					// clang-format on
-					GizmoSection.AddEntry(FToolMenuEntry::InitWidget(
+
+					FToolMenuEntry& GizmoScaleEntry = GizmoSection.AddEntry(FToolMenuEntry::InitWidget(
 						"GizmoScale", GizmoScaleWidget, LOCTEXT("GizmoScaleLabel", "Gizmo Scale")
 					));
+					GizmoScaleEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.GizmoScale");
+
+					// Hide Gizmo Scale, since at the moment it is not used by new Gizmo
+					GizmoScaleEntry.Visibility = TAttribute<bool>::CreateLambda(
+						[]()
+						{
+							return !UEditorInteractiveGizmoManager::UsesNewTRSGizmos();
+						}
+					);
+
+					{
+						FUIAction PreserveNonUniformScaleAction;
+						PreserveNonUniformScaleAction.ExecuteAction.BindLambda([]
+						{
+							ULevelEditorViewportSettings* Settings = GetMutableDefault<ULevelEditorViewportSettings>();
+							Settings->PreserveNonUniformScale = !Settings->PreserveNonUniformScale;
+						});
+						PreserveNonUniformScaleAction.GetActionCheckState.BindLambda([]
+						{
+							return GetDefault<ULevelEditorViewportSettings>()->PreserveNonUniformScale ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+						});
+						
+						GizmoSection.AddMenuEntry(
+							"PreserveNonUniformScale",
+							LOCTEXT("ScaleGridPreserveNonUniformScale", "Preserve Non-Uniform Scale"),
+							LOCTEXT(
+								"ScaleGridPreserveNonUniformScale_ToolTip",
+								"When this option is checked, scaling objects that have a non-uniform scale will preserve the ratios between each axis, snapping the axis with the largest value."
+							),
+							FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.PreserveNonUniformScale"),
+							PreserveNonUniformScaleAction,
+							EUserInterfaceActionType::ToggleButton
+						);
+					}
 				}
 			}
 		)
 	);
-
-	Entry.ToolBarData.LabelOverride = FText();
 	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.SelectMode");
+	Entry.ToolBarData.LabelOverride = FText();
+	Entry.ToolBarData.ResizeParams.ClippingPriority = 1000;
+	Entry.StyleNameOverride = "ViewportToolbar.TransformTools";
+
 	return Entry;
 }
 
+// The code in this function was moved to FLevelEditorMenu::RegisterSelectMenu.
+// This function just duplicates that until it is removed after its deprecation period.
 FToolMenuEntry CreateViewportToolbarSelectSection()
 {
 	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
@@ -752,21 +1078,21 @@ FToolMenuEntry CreateViewportToolbarSelectSection()
 					UnnamedSection.AddMenuEntry(
 						FGenericCommands::Get().SelectAll,
 						FGenericCommands::Get().SelectAll->GetLabel(),
-						FGenericCommands::Get().SelectAll->MakeTooltip()->GetTextTooltip(),
+						FGenericCommands::Get().SelectAll->GetDescription(),
 						FSlateIconFinder::FindIcon("FoliageEditMode.SelectAll")
 					);
 
 					UnnamedSection.AddMenuEntry(
 						FLevelEditorCommands::Get().SelectNone,
 						FLevelEditorCommands::Get().SelectNone->GetLabel(),
-						FLevelEditorCommands::Get().SelectNone->MakeTooltip()->GetTextTooltip(),
+						FLevelEditorCommands::Get().SelectNone->GetDescription(),
 						FSlateIconFinder::FindIcon("Cross")
 					);
 
 					UnnamedSection.AddMenuEntry(
 						FLevelEditorCommands::Get().InvertSelection,
 						FLevelEditorCommands::Get().InvertSelection->GetLabel(),
-						FLevelEditorCommands::Get().InvertSelection->MakeTooltip()->GetTextTooltip(),
+						FLevelEditorCommands::Get().InvertSelection->GetDescription(),
 						FSlateIconFinder::FindIcon("FoliageEditMode.DeselectAll")
 					);
 
@@ -804,7 +1130,7 @@ FToolMenuEntry CreateViewportToolbarSelectSection()
 					UnnamedSection.AddMenuEntry(
 						FLevelEditorCommands::Get().SelectAllActorsOfSameClass,
 						LOCTEXT("AdvancedSelectAllActorsOfSameClassLabel", "All of Same Class"),
-						FLevelEditorCommands::Get().SelectAllActorsOfSameClass->MakeTooltip()->GetTextTooltip(),
+						FLevelEditorCommands::Get().SelectAllActorsOfSameClass->GetDescription(),
 						FSlateIconFinder::FindIcon("PlacementBrowser.Icons.All")
 					);
 				}
@@ -1016,31 +1342,6 @@ FToolMenuEntry CreateViewportToolbarSelectSection()
 						FSlateIconFinder::FindIcon("ShowFlagsMenu.StaticMeshes")
 					);
 				}
-
-				{
-					FToolMenuSection& OptionsSection =
-						Submenu->FindOrAddSection("Options", LOCTEXT("OptionsLabel", "Options"));
-
-					OptionsSection.AddMenuEntry(
-						FLevelEditorCommands::Get().AllowTranslucentSelection,
-						LOCTEXT("OptionsAllowTranslucentSelectionLabel", "Translucent Objects")
-					);
-
-					OptionsSection.AddMenuEntry(
-						FLevelEditorCommands::Get().AllowGroupSelection,
-						LOCTEXT("OptionsAllowGroupSelectionLabel", "Select Groups")
-					);
-
-					OptionsSection.AddMenuEntry(
-						FLevelEditorCommands::Get().StrictBoxSelect,
-						LOCTEXT("OptionsStrictBoxSelectLabel", "Strict Marquee Selection")
-					);
-
-					OptionsSection.AddMenuEntry(
-						FLevelEditorCommands::Get().TransparentBoxSelect,
-						LOCTEXT("OptionsTransparentBoxSelectLabel", "Marquee Select Occluded")
-					);
-				}
 			}
 		)
 	);
@@ -1050,6 +1351,11 @@ FToolMenuEntry CreateViewportToolbarSelectSection()
 }
 
 FToolMenuEntry CreateViewportToolbarSnappingSubmenu()
+{
+	return CreateSnappingSubmenu();
+}
+
+FToolMenuEntry CreateSnappingSubmenu()
 {
 	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
 		"Snapping",
@@ -1061,28 +1367,17 @@ FToolMenuEntry CreateViewportToolbarSnappingSubmenu()
 				FToolMenuSection& SnappingSection =
 					Submenu->FindOrAddSection("Snapping", LOCTEXT("SnappingLabel", "Snapping"));
 
-				SnappingSection.AddEntry(Private::CreateSurfaceSnapCheckboxMenu()).SetShowInToolbarTopLevel(true);
-				SnappingSection.AddEntry(Private::CreateLocationSnapCheckboxMenu()).SetShowInToolbarTopLevel(true);
-				SnappingSection.AddEntry(Private::CreateRotationSnapCheckboxMenu()).SetShowInToolbarTopLevel(true);
-				SnappingSection.AddEntry(Private::CreateScaleSnapCheckboxMenu()).SetShowInToolbarTopLevel(true);
-				SnappingSection.AddEntry(Private::CreateActorSnapCheckboxMenu());
-
-				FToolMenuEntry SocketSnapping =
-					FToolMenuEntry::InitMenuEntry(FLevelEditorCommands::Get().ToggleSocketSnapping);
-				SocketSnapping.UserInterfaceActionType = EUserInterfaceActionType::ToggleButton;
-				SocketSnapping.Label = LOCTEXT("SocketSnapLabel", "Socket");
-				SnappingSection.AddEntry(SocketSnapping);
-
-				FToolMenuEntry VertexSnapping = FToolMenuEntry::InitMenuEntry(FLevelEditorCommands::Get().EnableVertexSnap);
-				VertexSnapping.UserInterfaceActionType = EUserInterfaceActionType::ToggleButton;
-				VertexSnapping.Label = LOCTEXT("VertexSnapLabel", "Vertex");
-				SnappingSection.AddEntry(VertexSnapping);
+				SnappingSection.AddEntry(Private::CreateSurfaceSnapCheckboxMenu(Submenu->Context)).SetShowInToolbarTopLevel(true);
+				SnappingSection.AddEntry(Private::CreateLocationSnapCheckboxMenu(Submenu->Context)).SetShowInToolbarTopLevel(true);
+				SnappingSection.AddEntry(Private::CreateRotationSnapCheckboxMenu(Submenu->Context)).SetShowInToolbarTopLevel(true);
+				SnappingSection.AddEntry(Private::CreateScaleSnapCheckboxMenu(Submenu->Context)).SetShowInToolbarTopLevel(true);
 			}
 		)
 	);
 
+	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.Snap");
 	Entry.ToolBarData.LabelOverride = FText();
-	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Snap");
+	Entry.ToolBarData.ResizeParams.ClippingPriority = 900;
 	return Entry;
 }
 
@@ -1119,6 +1414,10 @@ FText GetViewModesSubmenuLabel(TWeakPtr<SEditorViewport> InViewport)
 		{
 			Label = ViewportClient->GetCurrentVirtualShadowMapVisualizationModeDisplayName();
 		}
+		else if (ViewMode == VMI_VisualizeVirtualTexture)
+		{
+			Label = ViewportClient->GetCurrentVirtualTextureVisualizationModeDisplayName();
+		}
 		else if (ViewMode == VMI_VisualizeActorColoration)
 		{
 			Label = ViewportClient->GetCurrentActorColorationVisualizationModeDisplayName();
@@ -1135,6 +1434,157 @@ FText GetViewModesSubmenuLabel(TWeakPtr<SEditorViewport> InViewport)
 	}
 
 	return Label;
+}
+
+FText GetViewModesSubmenuLabel(const UGameViewportClient* InViewportClient)
+{
+	FText Label = LOCTEXT("ViewMenuTitlePIE_Default", "View");
+	if (InViewportClient)
+	{
+		Label = UViewModeUtils::GetViewModeDisplayName((EViewModeIndex)InViewportClient->ViewModeIndex);
+	}
+	return Label;
+}
+
+// Explicitly passing Editor Viewport, since the old toolbar might get an empty Context once calling this
+FToolMenuEntry GetLitWireframeEntryToSection(const TSharedPtr<SEditorViewport>& EditorViewport)
+{
+	FNewToolMenuDelegate MakeMenuDelegate = FNewToolMenuDelegate::CreateLambda(
+		[EditorViewportWeak = EditorViewport.ToWeakPtr()](UToolMenu* Submenu)
+		{
+			const TSharedPtr<SEditorViewport>& EditorViewport = EditorViewportWeak.Pin();
+			if (!EditorViewport)
+			{
+				return;
+			}
+
+			FToolMenuSection& Section =
+				Submenu->AddSection("LitWireframeOpacity", LOCTEXT("WireframeOpacityLabel", "Wireframe Opacity"));
+
+			Section.AddEntry(FToolMenuEntry::InitWidget(
+				"WireframeOpacity", EditorViewport->BuildWireframeMenu(), LOCTEXT("WireframeOpacity", "Opacity")
+			));
+		}
+	);
+
+	FToolUIAction RadialMenuAction;
+	{
+		RadialMenuAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda(
+			[EditorViewportWeak = EditorViewport.ToWeakPtr()](const FToolMenuContext& InContext)
+			{
+				const TSharedPtr<SEditorViewport>& EditorViewport = EditorViewportWeak.Pin();
+				if (!EditorViewport)
+				{
+					return;
+				}
+
+				if (const TSharedPtr<FEditorViewportClient>& ViewportClient = EditorViewport->GetViewportClient())
+				{
+					ViewportClient->SetViewMode(EViewModeIndex::VMI_Lit_Wireframe);
+				}
+			}
+		);
+
+		RadialMenuAction.CanExecuteAction = FToolMenuCanExecuteAction();
+		RadialMenuAction.GetActionCheckState = FToolMenuGetActionCheckState::CreateLambda(
+			[EditorViewportWeak = EditorViewport.ToWeakPtr()](const FToolMenuContext& InContext)
+			{
+				if (const TSharedPtr<SEditorViewport>& EditorViewport = EditorViewportWeak.Pin())
+				{
+					if (const TSharedPtr<FEditorViewportClient>& ViewportClient = EditorViewport->GetViewportClient())
+					{
+						return ViewportClient->IsViewModeEnabled(EViewModeIndex::VMI_Lit_Wireframe)
+								 ? ECheckBoxState::Checked
+								 : ECheckBoxState::Unchecked;
+					}
+				}
+
+				return ECheckBoxState::Unchecked;
+			}
+		);
+	}
+
+	const FEditorViewportCommands& BaseViewportActions = FEditorViewportCommands::Get();
+	const TSharedPtr<FUICommandInfo>& LitWireframeMode = BaseViewportActions.LitWireframeMode;
+
+	const FText& Tooltip = LitWireframeMode->GetDescription();
+	const FSlateIcon& Icon = LitWireframeMode->GetIcon();
+	const FText& Label = UViewModeUtils::GetViewModeDisplayName(EViewModeIndex::VMI_Lit_Wireframe);
+
+	return FToolMenuEntry::InitSubMenu(
+		LitWireframeMode->GetCommandName(),
+		Label,
+		Tooltip,
+		MakeMenuDelegate,
+		RadialMenuAction,
+		EUserInterfaceActionType::RadioButton,
+		false,
+		Icon
+	);
+}
+
+FSlateIcon GetViewModesSubmenuIcon(const TWeakPtr<SEditorViewport>& InViewport)
+{
+	if (TSharedPtr<SEditorViewport> PinnedViewport = InViewport.Pin())
+	{
+		const TSharedPtr<FEditorViewportClient> ViewportClient = PinnedViewport->GetViewportClient();
+		check(ViewportClient.IsValid());
+
+		return UViewModeUtils::GetViewModeDisplaySlateIcon(ViewportClient->GetViewMode());
+	}
+
+	return FSlateIcon();
+}
+
+FSlateIcon GetViewModesSubmenuIcon(const UGameViewportClient* InViewportClient)
+{
+	if (InViewportClient)
+	{	
+		return UViewModeUtils::GetViewModeDisplaySlateIcon((EViewModeIndex)InViewportClient->ViewModeIndex);
+	}
+	return FSlateIcon();
+}
+
+FGetActionCheckState BuildParentCheckStateForCommands(
+	const FToolMenuContext& Context,
+	const TArray<TSharedPtr<FUICommandInfo>>& Commands
+)
+{
+	FGetActionCheckState Result;
+	
+	TSharedPtr<const FUICommandList> CommandList;
+	
+	for (const TSharedPtr<FUICommandInfo>& Command : Commands)
+	{
+		Context.GetActionForCommand(Command, CommandList);
+		if (CommandList)
+		{
+			break;
+		}
+	}
+	
+	if (CommandList)
+	{
+		Result.BindLambda([WeakCommandList = CommandList.ToWeakPtr(), Commands = Commands]
+		{
+			if (TSharedPtr<const FUICommandList> CommandList = WeakCommandList.Pin())
+			{
+				for (const TSharedPtr<FUICommandInfo>& Command : Commands)
+				{
+					if (const FUIAction* Action = CommandList->GetActionForCommand(Command))
+					{
+						if (Action->GetCheckState() != ECheckBoxState::Unchecked)
+						{
+							return ECheckBoxState::Checked;
+						}
+					}
+				}
+			}
+			return ECheckBoxState::Unchecked;
+		});
+	}
+	
+	return Result;
 }
 
 void PopulateViewModesMenu(UToolMenu* InMenu)
@@ -1156,61 +1606,38 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 
 	IsViewModeSupportedDelegate IsViewModeSupported = Context->IsViewModeSupported;
 
-	struct ViewModesSubmenu
-	{
-		static void AddModeIfSupported(
-			const IsViewModeSupportedDelegate& InIsViewModeSupported,
-			FToolMenuSection& InMenuSection,
-			const TSharedPtr<FUICommandInfo>& InModeCommandInfo,
-			EViewModeIndex InViewModeIndex,
-			const TAttribute<FText>& InToolTipOverride = TAttribute<FText>(),
-			const TAttribute<FSlateIcon>& InIconOverride = TAttribute<FSlateIcon>()
-		)
-		{
-			if (!InIsViewModeSupported.IsBound() || InIsViewModeSupported.Execute(InViewModeIndex))
-			{
-				InMenuSection.AddMenuEntry(
-					InModeCommandInfo, UViewModeUtils::GetViewModeDisplayName(InViewModeIndex), InToolTipOverride, InIconOverride
-				);
-			}
-		}
-
-		static bool IsMenuSectionAvailable(const UUnrealEdViewportToolbarContext* InContext, EHidableViewModeMenuSections InMenuSection)
-		{
-			if (!InContext->DoesViewModeMenuShowSection.IsBound())
-			{
-				return true;
-			}
-
-			return InContext->DoesViewModeMenuShowSection.Execute(InMenuSection);
-		}
-	};
-
 	// View modes
 	{
 		FToolMenuSection& Section = InMenu->AddSection("ViewMode", LOCTEXT("ViewModeHeader", "View Mode"));
 		{
-			ViewModesSubmenu::AddModeIfSupported(IsViewModeSupported, Section, BaseViewportActions.LitMode, VMI_Lit);
-			ViewModesSubmenu::AddModeIfSupported(IsViewModeSupported, Section, BaseViewportActions.UnlitMode, VMI_Unlit);
-			ViewModesSubmenu::AddModeIfSupported(
+			UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
+				IsViewModeSupported, Section, BaseViewportActions.LitMode, VMI_Lit
+			);
+			UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
+				IsViewModeSupported, Section, BaseViewportActions.UnlitMode, VMI_Unlit
+			);
+			UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 				IsViewModeSupported, Section, BaseViewportActions.WireframeMode, VMI_BrushWireframe
 			);
-			ViewModesSubmenu::AddModeIfSupported(
-				IsViewModeSupported, Section, BaseViewportActions.LitWireframeMode, VMI_Lit_Wireframe
-			);
-			ViewModesSubmenu::AddModeIfSupported(
+
+			if (!IsViewModeSupported.IsBound() || IsViewModeSupported.Execute(VMI_Lit_Wireframe))
+			{
+				Section.AddEntry(GetLitWireframeEntryToSection(EditorViewport));
+			}
+
+			UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 				IsViewModeSupported, Section, BaseViewportActions.DetailLightingMode, VMI_Lit_DetailLighting
 			);
-			ViewModesSubmenu::AddModeIfSupported(
+			UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 				IsViewModeSupported, Section, BaseViewportActions.LightingOnlyMode, VMI_LightingOnly
 			);
-			ViewModesSubmenu::AddModeIfSupported(
+			UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 				IsViewModeSupported, Section, BaseViewportActions.ReflectionOverrideMode, VMI_ReflectionOverride
 			);
-			ViewModesSubmenu::AddModeIfSupported(
+			UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 				IsViewModeSupported, Section, BaseViewportActions.CollisionPawn, VMI_CollisionPawn
 			);
-			ViewModesSubmenu::AddModeIfSupported(
+			UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 				IsViewModeSupported, Section, BaseViewportActions.CollisionVisibility, VMI_CollisionVisibility
 			);
 		}
@@ -1222,7 +1649,7 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 			const bool bPathTracingEnabled = PathTracingCvar && PathTracingCvar->GetValueOnAnyThread() != 0;
 			if (bPathTracingSupported && bPathTracingEnabled)
 			{
-				ViewModesSubmenu::AddModeIfSupported(
+				UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 					IsViewModeSupported, Section, BaseViewportActions.PathTracingMode, VMI_PathTracing
 				);
 			}
@@ -1247,23 +1674,23 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 						);
 						if (FeatureLevel >= ERHIFeatureLevel::SM5)
 						{
-							ViewModesSubmenu::AddModeIfSupported(
+							UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 								IsViewModeSupported, Section, BaseViewportActions.LightComplexityMode, VMI_LightComplexity
 							);
 
 							if (IsStaticLightingAllowed())
 							{
-								ViewModesSubmenu::AddModeIfSupported(
+								UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 									IsViewModeSupported, Section, BaseViewportActions.LightmapDensityMode, VMI_LightmapDensity
 								);
 							}
 
-							ViewModesSubmenu::AddModeIfSupported(
+							UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 								IsViewModeSupported, Section, BaseViewportActions.StationaryLightOverlapMode, VMI_StationaryLightOverlap
 							);
 						}
 
-						ViewModesSubmenu::AddModeIfSupported(
+						UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 							IsViewModeSupported, Section, BaseViewportActions.ShaderComplexityMode, VMI_ShaderComplexity
 						);
 
@@ -1271,7 +1698,7 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 								DVSM_ShaderComplexityContainedQuadOverhead, GMaxRHIShaderPlatform, FeatureLevel
 							))
 						{
-							ViewModesSubmenu::AddModeIfSupported(
+							UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 								IsViewModeSupported,
 								Section,
 								BaseViewportActions.ShaderComplexityWithQuadOverdrawMode,
@@ -1281,14 +1708,14 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 
 						if (AllowDebugViewShaderMode(DVSM_QuadComplexity, GMaxRHIShaderPlatform, FeatureLevel))
 						{
-							ViewModesSubmenu::AddModeIfSupported(
+							UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 								IsViewModeSupported, Section, BaseViewportActions.QuadOverdrawMode, VMI_QuadOverdraw
 							);
 						}
 
 						if (AllowDebugViewShaderMode(DVSM_LWCComplexity, GMaxRHIShaderPlatform, FeatureLevel))
 						{
-							ViewModesSubmenu::AddModeIfSupported(
+							UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 								IsViewModeSupported,
 								Section,
 								BaseViewportActions.VisualizeLWCComplexity,
@@ -1306,14 +1733,14 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 
 						if (AllowDebugViewShaderMode(DVSM_PrimitiveDistanceAccuracy, GMaxRHIShaderPlatform, FeatureLevel))
 						{
-							ViewModesSubmenu::AddModeIfSupported(
+							UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 								IsViewModeSupported, Section, BaseViewportActions.TexStreamAccPrimitiveDistanceMode, VMI_PrimitiveDistanceAccuracy
 							);
 						}
 
 						if (AllowDebugViewShaderMode(DVSM_MeshUVDensityAccuracy, GMaxRHIShaderPlatform, FeatureLevel))
 						{
-							ViewModesSubmenu::AddModeIfSupported(
+							UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 								IsViewModeSupported, Section, BaseViewportActions.TexStreamAccMeshUVDensityMode, VMI_MeshUVDensityAccuracy
 							);
 						}
@@ -1323,7 +1750,7 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 						if (AllowDebugViewShaderMode(DVSM_MaterialTextureScaleAccuracy, GMaxRHIShaderPlatform, FeatureLevel)
 							&& CVarStreamingUseNewMetrics.GetValueOnAnyThread() != 0)
 						{
-							ViewModesSubmenu::AddModeIfSupported(
+							UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 								IsViewModeSupported,
 								Section,
 								BaseViewportActions.TexStreamAccMaterialTextureScaleMode,
@@ -1333,15 +1760,8 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 
 						if (AllowDebugViewShaderMode(DVSM_RequiredTextureResolution, GMaxRHIShaderPlatform, FeatureLevel))
 						{
-							ViewModesSubmenu::AddModeIfSupported(
+							UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 								IsViewModeSupported, Section, BaseViewportActions.RequiredTextureResolutionMode, VMI_RequiredTextureResolution
-							);
-						}
-
-						if (AllowDebugViewShaderMode(DVSM_RequiredTextureResolution, GMaxRHIShaderPlatform, FeatureLevel))
-						{
-							ViewModesSubmenu::AddModeIfSupported(
-								IsViewModeSupported, Section, BaseViewportActions.VirtualTexturePendingMipsMode, VMI_VirtualTexturePendingMips
 							);
 						}
 					}
@@ -1363,42 +1783,32 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 						|| InIsViewModeSupported.Execute(VMI_PrimitiveDistanceAccuracy)
 						|| InIsViewModeSupported.Execute(VMI_MeshUVDensityAccuracy)
 						|| InIsViewModeSupported.Execute(VMI_MaterialTextureScaleAccuracy)
-						|| InIsViewModeSupported.Execute(VMI_RequiredTextureResolution)
-						|| InIsViewModeSupported.Execute(VMI_VirtualTexturePendingMips);
+						|| InIsViewModeSupported.Execute(VMI_RequiredTextureResolution);
 				}
 			};
 
 			if (Local::ViewModesShouldShowOptimizationEntries(IsViewModeSupported))
 			{
+				FUIAction MenuAction;
+				MenuAction.GetActionCheckState = BuildParentCheckStateForCommands(InMenu->Context, {
+					BaseViewportActions.LightComplexityMode,
+					BaseViewportActions.LightmapDensityMode,
+					BaseViewportActions.StationaryLightOverlapMode,
+					BaseViewportActions.ShaderComplexityMode,
+					BaseViewportActions.ShaderComplexityWithQuadOverdrawMode,
+					BaseViewportActions.QuadOverdrawMode,
+					BaseViewportActions.TexStreamAccPrimitiveDistanceMode,
+					BaseViewportActions.TexStreamAccMeshUVDensityMode,
+					BaseViewportActions.TexStreamAccMaterialTextureScaleMode,
+					BaseViewportActions.RequiredTextureResolutionMode
+				});
+				
 				Section.AddSubMenu(
 					"OptimizationSubMenu",
 					LOCTEXT("OptimizationSubMenu", "Optimization Viewmodes"),
 					LOCTEXT("Optimization_ToolTip", "Select optimization visualizer"),
 					FNewToolMenuDelegate::CreateStatic(&Local::BuildOptimizationMenu, IsViewModeSupported),
-					FUIAction(
-						FExecuteAction(),
-						FCanExecuteAction(),
-						FIsActionChecked::CreateLambda(
-							[Viewport = EditorViewport.ToWeakPtr()]()
-							{
-								const TSharedRef<SEditorViewport> ViewportRef = Viewport.Pin().ToSharedRef();
-								const TSharedPtr<FEditorViewportClient> ViewportClient = ViewportRef->GetViewportClient();
-								check(ViewportClient.IsValid());
-								const EViewModeIndex ViewMode = ViewportClient->GetViewMode();
-								return (
-									// Texture Streaming Accuracy
-									ViewMode == VMI_LightComplexity || ViewMode == VMI_LightmapDensity
-									|| ViewMode == VMI_StationaryLightOverlap || ViewMode == VMI_ShaderComplexity
-									|| ViewMode == VMI_ShaderComplexityWithQuadOverdraw
-									|| ViewMode == VMI_QuadOverdraw
-									// Texture Streaming Accuracy
-									|| ViewMode == VMI_PrimitiveDistanceAccuracy || ViewMode == VMI_MeshUVDensityAccuracy
-									|| ViewMode == VMI_MaterialTextureScaleAccuracy
-									|| ViewMode == VMI_RequiredTextureResolution || ViewMode == VMI_VirtualTexturePendingMips
-								);
-							}
-						)
-					),
+					MenuAction,
 					EUserInterfaceActionType::RadioButton,
 					/* bInOpenSubMenuOnClick = */ false,
 					FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.QuadOverdrawMode")
@@ -1407,15 +1817,17 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 		}
 
 		if (IsRayTracingEnabled()
-			&& ViewModesSubmenu::IsMenuSectionAvailable(Context, EHidableViewModeMenuSections::RayTracingDebug))
+			&& UE::UnrealEd::Private::ViewModesSubmenu::IsMenuSectionAvailable(
+				Context, EHidableViewModeMenuSections::RayTracingDebug
+			))
 		{
 			struct Local
 			{
-				static void BuildRayTracingDebugMenu(FMenuBuilder& Menu) //, TWeakPtr<SViewportToolBar> InParentToolBar)
+				static void BuildRayTracingDebugMenu(UToolMenu* InMenu)
 				{
 					const FRayTracingDebugVisualizationMenuCommands& RtDebugCommands =
 						FRayTracingDebugVisualizationMenuCommands::Get();
-					RtDebugCommands.BuildVisualisationSubMenu(Menu);
+					RtDebugCommands.BuildVisualisationSubMenu(InMenu);
 				}
 			};
 
@@ -1423,7 +1835,7 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 				"RayTracingDebugSubMenu",
 				LOCTEXT("RayTracingDebugSubMenu", "Ray Tracing Debug"),
 				LOCTEXT("RayTracing_ToolTip", "Select ray tracing buffer visualization view modes"),
-				FNewMenuDelegate::CreateStatic(&Local::BuildRayTracingDebugMenu), //, ParentToolBar)
+				FNewToolMenuDelegate::CreateStatic(&Local::BuildRayTracingDebugMenu),
 				false,
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.RayTracingDebugMode")
 			);
@@ -1439,11 +1851,11 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 							"LevelViewportLODColoration", LOCTEXT("LODModesHeader", "Level of Detail Coloration")
 						);
 
-						ViewModesSubmenu::AddModeIfSupported(
+						UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 							IsViewModeSupported, Section, FEditorViewportCommands::Get().LODColorationMode, VMI_LODColoration
 						);
 
-						ViewModesSubmenu::AddModeIfSupported(
+						UE::UnrealEd::Private::ViewModesSubmenu::AddModeIfSupported(
 							IsViewModeSupported, Section, FEditorViewportCommands::Get().HLODColorationMode, VMI_HLODColoration
 						);
 					}
@@ -1453,25 +1865,18 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 			if (!IsViewModeSupported.IsBound()
 				|| (IsViewModeSupported.Execute(VMI_LODColoration) || IsViewModeSupported.Execute(VMI_HLODColoration)))
 			{
+				FUIAction MenuAction;
+				MenuAction.GetActionCheckState = BuildParentCheckStateForCommands(InMenu->Context, {
+					FEditorViewportCommands::Get().LODColorationMode,
+					FEditorViewportCommands::Get().HLODColorationMode
+				});
+				
 				Section.AddSubMenu(
 					"VisualizeGroupedLOD",
 					LOCTEXT("VisualizeGroupedLODDisplayName", "Level of Detail Coloration"),
 					LOCTEXT("GroupedLODMenu_ToolTip", "Select a mode for LOD Coloration"),
 					FNewToolMenuDelegate::CreateStatic(&Local::BuildLODMenu, IsViewModeSupported),
-					FUIAction(
-						FExecuteAction(),
-						FCanExecuteAction(),
-						FIsActionChecked::CreateLambda(
-							[WeakViewport = EditorViewport.ToWeakPtr()]()
-							{
-								const TSharedRef<SEditorViewport> ViewportRef = WeakViewport.Pin().ToSharedRef();
-								const TSharedPtr<FEditorViewportClient> ViewportClient = ViewportRef->GetViewportClient();
-								check(ViewportClient.IsValid());
-								const EViewModeIndex ViewMode = ViewportClient->GetViewMode();
-								return (ViewMode == VMI_LODColoration || ViewMode == VMI_HLODColoration);
-							}
-						)
-					),
+					MenuAction,
 					EUserInterfaceActionType::RadioButton,
 					/* bInOpenSubMenuOnClick = */ false,
 					FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.GroupLODColorationMode")
@@ -1480,60 +1885,27 @@ void PopulateViewModesMenu(UToolMenu* InMenu)
 		}
 
 		if (GEnableGPUSkinCache
-			&& ViewModesSubmenu::IsMenuSectionAvailable(Context, EHidableViewModeMenuSections::GPUSkinCache))
+			&& UE::UnrealEd::Private::ViewModesSubmenu::IsMenuSectionAvailable(
+				Context, EHidableViewModeMenuSections::GPUSkinCache
+			))
 		{
+			FUIAction MenuAction;
+			if (const FUIAction* FoundAction = InMenu->Context.GetActionForCommand(FEditorViewportCommands::Get().VisualizeGPUSkinCacheMode))
+			{
+				MenuAction.GetActionCheckState = FoundAction->GetActionCheckState;
+			}
+		
 			Section.AddSubMenu(
 				"VisualizeGPUSkinCacheViewMode",
 				LOCTEXT("VisualizeGPUSkinCacheViewModeDisplayName", "GPU Skin Cache"),
 				LOCTEXT("GPUSkinCacheVisualizationMenu_ToolTip", "Select a mode for GPU Skin Cache visualization."),
 				FNewMenuDelegate::CreateStatic(&FGPUSkinCacheVisualizationMenuCommands::BuildVisualisationSubMenu),
-				FUIAction(
-					FExecuteAction(),
-					FCanExecuteAction(),
-					FIsActionChecked::CreateLambda(
-						[WeakViewport = EditorViewport.ToWeakPtr()]()
-						{
-							const TSharedRef<SEditorViewport> ViewportRef = WeakViewport.Pin().ToSharedRef();
-							const TSharedPtr<FEditorViewportClient> ViewportClient = ViewportRef->GetViewportClient();
-							check(ViewportClient.IsValid());
-							return ViewportClient->IsViewModeEnabled(VMI_VisualizeGPUSkinCache);
-						}
-					)
-				),
+				MenuAction,
 				EUserInterfaceActionType::RadioButton,
 				/* bInOpenSubMenuOnClick = */ false,
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.VisualizeGPUSkinCacheMode")
 			);
 		}
-	}
-
-	// Auto Exposure
-	if (ViewModesSubmenu::IsMenuSectionAvailable(Context, EHidableViewModeMenuSections::Exposure))
-	{
-		const FEditorViewportCommands& BaseViewportCommands = FEditorViewportCommands::Get();
-
-		TSharedRef<SWidget> FixedEV100Menu = EditorViewport->BuildFixedEV100Menu();
-		TSharedPtr<FEditorViewportClient> EditorViewportClient = EditorViewport->GetViewportClient();
-		const bool bIsLevelEditor = EditorViewportClient.IsValid() && EditorViewportClient->IsLevelEditorClient();
-
-		FToolMenuSection& Section = InMenu->AddSection("Exposure", LOCTEXT("ExposureHeader", "Exposure"));
-		Section.AddMenuEntry(
-			bIsLevelEditor ? BaseViewportCommands.ToggleInGameExposure : BaseViewportCommands.ToggleAutoExposure
-		);
-		Section.AddEntry(FToolMenuEntry::InitWidget("FixedEV100", FixedEV100Menu, LOCTEXT("FixedEV100", "EV100")));
-	}
-
-	// TODO: would be nice to make this appear/disappear based on current mode
-	// Wireframe Opacity
-	if (!IsViewModeSupported.IsBound()
-		|| (IsViewModeSupported.Execute(VMI_Wireframe) || IsViewModeSupported.Execute(VMI_BrushWireframe)
-			|| IsViewModeSupported.Execute(VMI_Lit_Wireframe)))
-	{
-		TSharedRef<SWidget> WireOpacityMenu = EditorViewport->BuildWireframeMenu();
-		FToolMenuSection& Section = InMenu->AddSection("Wireframe", LOCTEXT("WireframeHeader", "Wireframe"));
-		Section.AddEntry(
-			FToolMenuEntry::InitWidget("WireframeOpacity", WireOpacityMenu, LOCTEXT("WireframeOpacity", "Opacity"))
-		);
 	}
 }
 
@@ -1551,6 +1923,11 @@ UUnrealEdViewportToolbarContext* CreateViewportToolbarDefaultContext(const TWeak
 
 FToolMenuEntry CreateViewportToolbarViewModesSubmenu()
 {
+	return CreateViewModesSubmenu();
+}
+
+FToolMenuEntry CreateViewModesSubmenu()
+{
 	// This has to be a dynamic entry for the ViewModes submenu's label to be able to access the context.
 	return FToolMenuEntry::InitDynamicEntry(
 		"DynamicViewModes",
@@ -1559,6 +1936,7 @@ FToolMenuEntry CreateViewportToolbarViewModesSubmenu()
 			{
 				// Base the label on the current view mode.
 				TAttribute<FText> LabelAttribute = UE::UnrealEd::GetViewModesSubmenuLabel(nullptr);
+				TAttribute<FSlateIcon> IconAttribute = TAttribute<FSlateIcon>();
 				if (UUnrealEdViewportToolbarContext* const Context =
 						InDynamicSection.FindContext<UUnrealEdViewportToolbarContext>())
 				{
@@ -1568,9 +1946,16 @@ FToolMenuEntry CreateViewportToolbarViewModesSubmenu()
 							return UE::UnrealEd::GetViewModesSubmenuLabel(WeakViewport);
 						}
 					);
+
+					IconAttribute = TAttribute<FSlateIcon>::CreateLambda(
+						[WeakViewport = Context->Viewport]()
+						{
+							return UE::UnrealEd::GetViewModesSubmenuIcon(WeakViewport);
+						}
+					);
 				}
 
-				InDynamicSection.AddSubMenu(
+				FToolMenuEntry& Entry = InDynamicSection.AddSubMenu(
 					"ViewModes",
 					LabelAttribute,
 					LOCTEXT("ViewModesSubmenuTooltip", "View mode settings for the current viewport."),
@@ -1579,8 +1964,11 @@ FToolMenuEntry CreateViewportToolbarViewModesSubmenu()
 						{
 							PopulateViewModesMenu(Submenu);
 						}
-					)
+					),
+					false,
+					IconAttribute
 				);
+				Entry.ToolBarData.ResizeParams.ClippingPriority = 800;
 			}
 		)
 	);
@@ -1596,46 +1984,55 @@ TSharedRef<SWidget> BuildRotationGridCheckBoxList(
 	const TSharedPtr<FUICommandList>& InCommandList
 )
 {
-	constexpr bool bShouldCloseWindowAfterMenuSelection = true;
-	FMenuBuilder RotationGridMenuBuilder(bShouldCloseWindowAfterMenuSelection, InCommandList);
-
-	RotationGridMenuBuilder.BeginSection(InExtentionHook, InHeading);
-	for (int32 CurrGridAngleIndex = 0; CurrGridAngleIndex < InGridSizes.Num(); ++CurrGridAngleIndex)
+	const FName CheckboxListMenu("RotationGridCheckboxList." + InExtentionHook.ToString());
+	if (!UToolMenus::Get()->IsMenuRegistered(CheckboxListMenu))
 	{
-		const float CurrGridAngle = InGridSizes[CurrGridAngleIndex];
+		if (UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(CheckboxListMenu, NAME_None))
+		{
+			FToolMenuSection& Section = Menu->AddSection(InExtentionHook, InHeading);
+			for (int32 CurrGridAngleIndex = 0; CurrGridAngleIndex < InGridSizes.Num(); ++CurrGridAngleIndex)
+			{
+				const float CurrGridAngle = InGridSizes[CurrGridAngleIndex];
 
-		FText MenuName =
-			FText::Format(LOCTEXT("RotationGridAngle", "{0}\u00b0"), FText::AsNumber(CurrGridAngle)); /*degree symbol*/
-		FText ToolTipText = FText::Format(
-			LOCTEXT("RotationGridAngle_ToolTip", "Sets rotation grid angle to {0}"), MenuName
-		); /*degree symbol*/
+				FText MenuName = FText::Format(
+					LOCTEXT("RotationGridAngle", "{0}\u00b0"), FText::AsNumber(CurrGridAngle)
+				); /*degree symbol*/
+				FText ToolTipText = FText::Format(
+					LOCTEXT("RotationGridAngle_ToolTip", "Sets rotation grid angle to {0}"), MenuName
+				); /*degree symbol*/
 
-		RotationGridMenuBuilder.AddMenuEntry(
-			MenuName,
-			ToolTipText,
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda(
-					[CurrGridAngleIndex, InGridMode, InExecuteAction]()
-					{
-						InExecuteAction.Execute(CurrGridAngleIndex, InGridMode);
-					}
-				),
-				FCanExecuteAction(),
-				FIsActionChecked::CreateLambda(
-					[CurrGridAngleIndex, InGridMode, InIsActionChecked]()
-					{
-						return InIsActionChecked.Execute(CurrGridAngleIndex, InGridMode);
-					}
-				)
-			),
-			NAME_None,
-			EUserInterfaceActionType::RadioButton
-		);
+				Section.AddMenuEntry(
+					NAME_None,
+					MenuName,
+					ToolTipText,
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda(
+							[CurrGridAngleIndex, InGridMode, InExecuteAction]()
+							{
+								InExecuteAction.Execute(CurrGridAngleIndex, InGridMode);
+							}
+						),
+						FCanExecuteAction(),
+						FIsActionChecked::CreateLambda(
+							[CurrGridAngleIndex, InGridMode, InIsActionChecked]()
+							{
+								return InIsActionChecked.Execute(CurrGridAngleIndex, InGridMode);
+							}
+						)
+					),
+					EUserInterfaceActionType::RadioButton
+				);
+			}
+		}
 	}
-	RotationGridMenuBuilder.EndSection();
 
-	return RotationGridMenuBuilder.MakeWidget();
+	FToolMenuContext MenuContext;
+	{
+		MenuContext.AppendCommandList(InCommandList);
+	}
+
+	return UToolMenus::Get()->GenerateWidget(CheckboxListMenu, MenuContext);
 }
 
 FText GetRotationGridLabel()
@@ -1691,45 +2088,116 @@ TSharedRef<SWidget> CreateLocationGridSnapMenu(
 	const TSharedPtr<FUICommandList>& InCommandList
 )
 {
-	constexpr bool bShouldCloseWindowAfterMenuSelection = true;
-	FMenuBuilder LocationGridMenuBuilder(bShouldCloseWindowAfterMenuSelection, InCommandList);
+	FLocationGridSnapMenuOptions MenuOptions;
+	MenuOptions.MenuName = "LocationGridCheckboxList";
+	MenuOptions.ExecuteDelegate = InExecuteDelegate;
+	MenuOptions.IsCheckedDelegate = InIsCheckedDelegate;
+	MenuOptions.IsEnabledDelegate = InIsEnabledDelegate;
+	MenuOptions.CommandList = InCommandList;
 
-	LocationGridMenuBuilder.BeginSection("Snap", LOCTEXT("LocationSnapText", "Snap Sizes"));
-	for (int32 CurrGridSizeIndex = 0; CurrGridSizeIndex < InGridSizes.Num(); ++CurrGridSizeIndex)
+	return CreateLocationGridSnapMenu(MenuOptions);
+}
+
+TSharedRef<SWidget> CreateLocationGridSnapMenu(const FLocationGridSnapMenuOptions& InMenuOptions)
+{
+	const FName MenuName = InMenuOptions.MenuName.IsNone() ? "LocationGridCheckboxList" : InMenuOptions.MenuName;
+
+	if (!UToolMenus::Get()->IsMenuRegistered(MenuName))
 	{
-		const float CurGridSize = InGridSizes[CurrGridSizeIndex];
+		if (UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(MenuName, NAME_None))
+		{
+			Menu->AddDynamicSection(
+				NAME_None,
+				FNewToolMenuDelegate::CreateLambda(
+					[InMenuOptions](UToolMenu* InMenu)
+					{
+						TAttribute<bool> IsEnabledDelegate = InMenuOptions.IsEnabledDelegate;
 
-		LocationGridMenuBuilder.AddMenuEntry(
-			FText::AsNumber(CurGridSize),
-			FText::Format(LOCTEXT("LocationGridSize_ToolTip", "Sets grid size to {0}"), FText::AsNumber(CurGridSize)),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda(
-					[CurrGridSizeIndex, InExecuteDelegate]()
-					{
-						InExecuteDelegate.Execute(CurrGridSizeIndex);
-					}
-				),
-				FCanExecuteAction::CreateLambda(
-					[InIsEnabledDelegate]()
-					{
-						return InIsEnabledDelegate.Get();
-					}
-				),
-				FIsActionChecked::CreateLambda(
-					[CurrGridSizeIndex, InIsCheckedDelegate]()
-					{
-						return InIsCheckedDelegate.Execute(CurrGridSizeIndex);
+						UnrealEd::FLocationGridCheckboxListExecuteActionDelegate ExecuteDelegate =
+							InMenuOptions.ExecuteDelegate.IsBound()
+								? InMenuOptions.ExecuteDelegate
+								: UnrealEd::FLocationGridCheckboxListExecuteActionDelegate::CreateUObject(
+									  GEditor, &UEditorEngine::SetGridSize
+								  );
+
+						UnrealEd::FLocationGridCheckboxListIsCheckedDelegate IsCheckedDelegate =
+							InMenuOptions.IsCheckedDelegate.IsBound()
+								? InMenuOptions.IsCheckedDelegate
+								: UnrealEd::FLocationGridCheckboxListIsCheckedDelegate::CreateLambda(
+									  [](int CurrGridSizeIndex)
+									  {
+										  const ULevelEditorViewportSettings* ViewportSettings =
+											  GetDefault<ULevelEditorViewportSettings>();
+										  return ViewportSettings->CurrentPosGridSize == CurrGridSizeIndex;
+									  }
+								  );
+
+						FLocationGridValuesArrayDelegate GridValuesDelegate =
+							InMenuOptions.GridValuesArrayDelegate.IsBound()
+								? InMenuOptions.GridValuesArrayDelegate
+								: FLocationGridValuesArrayDelegate::CreateLambda(
+									  []()
+									  {
+										  const ULevelEditorViewportSettings* ViewportSettings =
+											  GetDefault<ULevelEditorViewportSettings>();
+										  TArray<float> GridSizes = ViewportSettings->bUsePowerOf2SnapSize
+																	  ? ViewportSettings->Pow2GridSizes
+																	  : ViewportSettings->DecimalGridSizes;
+
+										  return GridSizes;
+									  }
+								  );
+
+						const TArray<float> InGridSizes = GridValuesDelegate.Execute();
+
+						FToolMenuSection& Section = InMenu->AddSection("Snap", LOCTEXT("LocationSnapText", "Snap Sizes"));
+
+						for (int32 CurrGridSizeIndex = 0; CurrGridSizeIndex < InGridSizes.Num(); ++CurrGridSizeIndex)
+						{
+							const float CurGridSize = InGridSizes[CurrGridSizeIndex];
+
+							Section.AddMenuEntry(
+								NAME_None,
+								FText::AsNumber(CurGridSize),
+								FText::Format(
+									LOCTEXT("LocationGridSize_ToolTip", "Sets grid size to {0}"), FText::AsNumber(CurGridSize)
+								),
+								FSlateIcon(),
+								FUIAction(
+									FExecuteAction::CreateLambda(
+										[CurrGridSizeIndex, ExecuteDelegate]()
+										{
+											ExecuteDelegate.Execute(CurrGridSizeIndex);
+										}
+									),
+									FCanExecuteAction::CreateLambda(
+										[IsEnabledDelegate]()
+										{
+											return IsEnabledDelegate.Get();
+										}
+									),
+									FIsActionChecked::CreateLambda(
+										[CurrGridSizeIndex, IsCheckedDelegate]()
+										{
+											return IsCheckedDelegate.Execute(CurrGridSizeIndex);
+										}
+									)
+								),
+								EUserInterfaceActionType::RadioButton
+							);
+						}
 					}
 				)
-			),
-			NAME_None,
-			EUserInterfaceActionType::RadioButton
-		);
+			);
+		}
 	}
-	LocationGridMenuBuilder.EndSection();
 
-	return LocationGridMenuBuilder.MakeWidget();
+	FToolMenuContext MenuContext;
+	{
+		MenuContext.AppendCommandList(InMenuOptions.CommandList);
+	}
+
+	return UToolMenus::Get()->GenerateWidget(MenuName, MenuContext);
 }
 
 FText GetScaleGridLabel()
@@ -1752,82 +2220,98 @@ TSharedRef<SWidget> CreateScaleGridSnapMenu(
 	const FUIAction& PreserveNonUniformScaleUIAction
 )
 {
-	FNumberFormattingOptions NumberFormattingOptions;
-	NumberFormattingOptions.MaximumFractionalDigits = 5;
-
-	constexpr bool bShouldCloseWindowAfterMenuSelection = true;
-	FMenuBuilder ScaleGridMenuBuilder(bShouldCloseWindowAfterMenuSelection, InCommandList);
-
-	ScaleGridMenuBuilder.BeginSection("ScaleSnapOptions", LOCTEXT("ScaleSnapOptions", "Scale Snap"));
-
-	for (int32 CurrGridAmountIndex = 0; CurrGridAmountIndex < InGridSizes.Num(); ++CurrGridAmountIndex)
+	const FName CheckboxListMenu("ScaleGridCheckboxList");
+	if (!UToolMenus::Get()->IsMenuRegistered(CheckboxListMenu))
 	{
-		const float CurGridAmount = InGridSizes[CurrGridAmountIndex];
-
-		FText MenuText;
-		FText ToolTipText;
-
-		if (GEditor->UsePercentageBasedScaling())
+		if (UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(CheckboxListMenu, NAME_None))
 		{
-			MenuText = FText::AsPercent(CurGridAmount / 100.0f, &NumberFormattingOptions);
-			ToolTipText = FText::Format(LOCTEXT("ScaleGridAmountOld_ToolTip", "Snaps scale values to {0}"), MenuText);
-		}
-		else
-		{
-			MenuText = FText::AsNumber(CurGridAmount, &NumberFormattingOptions);
-			ToolTipText =
-				FText::Format(LOCTEXT("ScaleGridAmount_ToolTip", "Snaps scale values to increments of {0}"), MenuText);
-		}
 
-		ScaleGridMenuBuilder.AddMenuEntry(
-			MenuText,
-			ToolTipText,
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda(
-					[CurrGridAmountIndex, InExecuteDelegate]()
+			FNumberFormattingOptions NumberFormattingOptions;
+			NumberFormattingOptions.MaximumFractionalDigits = 5;
+
+			FToolMenuSection& Section = Menu->AddSection("ScaleSnapOptions");
+			for (int32 CurrGridAmountIndex = 0; CurrGridAmountIndex < InGridSizes.Num(); ++CurrGridAmountIndex)
+			{
+				const float CurGridAmount = InGridSizes[CurrGridAmountIndex];
+
+				FText MenuText;
+				FText ToolTipText;
+
+				if (GEditor->UsePercentageBasedScaling())
+				{
+					MenuText = FText::AsPercent(CurGridAmount / 100.0f, &NumberFormattingOptions);
+					ToolTipText =
+						FText::Format(LOCTEXT("ScaleGridAmountOld_ToolTip", "Snaps scale values to {0}"), MenuText);
+				}
+				else
+				{
+					MenuText = FText::AsNumber(CurGridAmount, &NumberFormattingOptions);
+					ToolTipText = FText::Format(
+						LOCTEXT("ScaleGridAmount_ToolTip", "Snaps scale values to increments of {0}"), MenuText
+					);
+				}
+
+				Section.AddMenuEntry(
+					NAME_None,
+					MenuText,
+					ToolTipText,
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda(
+							[CurrGridAmountIndex, InExecuteDelegate]()
+							{
+								InExecuteDelegate.Execute(CurrGridAmountIndex);
+							}
+						),
+						FCanExecuteAction::CreateLambda(
+							[InIsEnabledDelegate]()
+							{
+								return InIsEnabledDelegate.Get();
+							}
+						),
+						FIsActionChecked::CreateLambda(
+							[CurrGridAmountIndex, InIsCheckedDelegate]()
+							{
+								return InIsCheckedDelegate.Execute(CurrGridAmountIndex);
+							}
+						)
+					),
+					EUserInterfaceActionType::RadioButton
+				);
+			}
+
+			Menu->AddDynamicSection(
+				NAME_None,
+				FNewToolMenuDelegate::CreateLambda(
+					[ShowPreserveNonUniformScaleOption, PreserveNonUniformScaleUIAction](UToolMenu* InMenu)
 					{
-						InExecuteDelegate.Execute(CurrGridAmountIndex);
-					}
-				),
-				FCanExecuteAction::CreateLambda(
-					[InIsEnabledDelegate]()
-					{
-						return InIsEnabledDelegate.Get();
-					}
-				),
-				FIsActionChecked::CreateLambda(
-					[CurrGridAmountIndex, InIsCheckedDelegate]()
-					{
-						return InIsCheckedDelegate.Execute(CurrGridAmountIndex);
+						if (!GEditor->UsePercentageBasedScaling() && ShowPreserveNonUniformScaleOption.Get())
+						{
+							FToolMenuSection& GeneralOptionsSection =
+								InMenu->AddSection("ScaleGeneralOptions", LOCTEXT("ScaleOptions", "Scaling Options"));
+							GeneralOptionsSection.AddMenuEntry(
+								NAME_None,
+								LOCTEXT("ScaleGridPreserveNonUniformScale", "Preserve Non-Uniform Scale"),
+								LOCTEXT(
+									"ScaleGridPreserveNonUniformScale_ToolTip", "When this option is checked, scaling objects that have a non-uniform scale will preserve the ratios between each axis, snapping the axis with the largest value."
+								),
+								FSlateIcon(),
+								PreserveNonUniformScaleUIAction,
+								EUserInterfaceActionType::ToggleButton
+							);
+						}
 					}
 				)
-			),
-			NAME_None,
-			EUserInterfaceActionType::RadioButton
-		);
+			);
+		}
 	}
-	ScaleGridMenuBuilder.EndSection();
 
-	if (!GEditor->UsePercentageBasedScaling() && ShowPreserveNonUniformScaleOption.Get())
+	FToolMenuContext MenuContext;
 	{
-		ScaleGridMenuBuilder.BeginSection("ScaleGeneralOptions", LOCTEXT("ScaleOptions", "Scaling Options"));
-
-		ScaleGridMenuBuilder.AddMenuEntry(
-			LOCTEXT("ScaleGridPreserveNonUniformScale", "Preserve Non-Uniform Scale"),
-			LOCTEXT(
-				"ScaleGridPreserveNonUniformScale_ToolTip", "When this option is checked, scaling objects that have a non-uniform scale will preserve the ratios between each axis, snapping the axis with the largest value."
-			),
-			FSlateIcon(),
-			PreserveNonUniformScaleUIAction,
-			NAME_None,
-			EUserInterfaceActionType::ToggleButton
-		);
-
-		ScaleGridMenuBuilder.EndSection();
+		MenuContext.AppendCommandList(InCommandList);
 	}
 
-	return ScaleGridMenuBuilder.MakeWidget();
+	return UToolMenus::Get()->GenerateWidget(CheckboxListMenu, MenuContext);
 }
 
 FToolMenuEntry CreateCheckboxSubmenu(
@@ -1850,29 +2334,18 @@ FToolMenuEntry CreateCheckboxSubmenu(
 	FToolMenuEntry CheckBoxSubmenu = FToolMenuEntry::InitSubMenu(
 		InName, InLabel, InToolTip, InMakeMenu, CheckboxMenuAction, EUserInterfaceActionType::ToggleButton
 	);
-
+	
 	return CheckBoxSubmenu;
 }
 
-FToolMenuEntry CreateNumericEntry(
-	const FName InName,
-	const FText& InLabel,
-	const FText& InTooltip,
-	const FCanExecuteAction& InCanExecuteAction,
-	const FNumericEntryExecuteActionDelegate& InOnValueChanged,
-	const TAttribute<float>& InGetValue,
-	float InMinValue,
-	float InMaxValue,
-	int32 InMaxFractionalDigits
-)
+TSharedRef<SWidget> CreateNumericEntryWidget(
+	const TSharedRef<SWidget>& InNumericBoxWidget,
+	const FText& InLabel)
 {
 	const FMargin WidgetsMargin(2.0f, 0.0f, 3.0f, 0.0f);
 
-	FToolMenuEntry NumericEntry = FToolMenuEntry::InitMenuEntry(
-		InName,
-		FUIAction(FExecuteAction(), InCanExecuteAction),
-		// clang-format off
-		SNew(SHorizontalBox)
+	// clang-format off
+	return SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot()
 		.VAlign(VAlign_Center)
 		.HAlign(HAlign_Left)
@@ -1892,42 +2365,129 @@ FToolMenuEntry CreateNumericEntry(
 			.Padding(WidgetsMargin)
 			.MinDesiredWidth(80.0f)
 			[
-				SNew(SNumericEntryBox<float>)
-				.ToolTipText(InTooltip)
-				.MinValue(InMinValue)
-				.MaxValue(InMaxValue)
-				.MaxSliderValue(InMaxValue)
-				.AllowSpin(true)
-				.MaxFractionalDigits(InMaxFractionalDigits)
-				.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
-				.OnValueChanged_Lambda([InOnValueChanged](float InValue){ InOnValueChanged.Execute(InValue); })
-				.Value_Lambda([InGetValue](){ return InGetValue.Get(); })
+				InNumericBoxWidget
 			]
-		]
-		// clang-format on
+		];
+	// clang-format on
+}
+
+// float version of numeric entry widget
+FToolMenuEntry CreateNumericEntry(
+	const FName InName,
+	const FText& InLabel,
+	const FText& InTooltip,
+	const FCanExecuteAction& InCanExecuteAction,
+	const FNumericEntryExecuteActionDelegate& InOnValueChanged,
+	const TAttribute<float>& InGetValue,
+	float InMinValue,
+	float InMaxValue,
+	int32 InMaxFractionalDigits
+)
+{
+	// clang-format off
+	TSharedRef<SWidget> NumericEntryWidget =
+		SNew(SNumericEntryBox<float>)
+		.ToolTipText(InTooltip)
+		.MinValue(InMinValue)
+		.MaxValue(InMaxValue)
+		.MaxSliderValue(InMaxValue)
+		.AllowSpin(true)
+		.MaxFractionalDigits(InMaxFractionalDigits)
+		.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
+		.OnValueChanged_Lambda([InOnValueChanged](float InValue)
+		{
+			InOnValueChanged.Execute(InValue);
+		})
+		.Value_Lambda([InGetValue]()
+		{
+			return InGetValue.Get();
+		});
+	// clang-format on
+
+	FToolMenuEntry NumericEntry = FToolMenuEntry::InitMenuEntry(
+		InName,
+		FUIAction(FExecuteAction(), InCanExecuteAction),
+		CreateNumericEntryWidget(NumericEntryWidget, InLabel)
+	);
+	
+	NumericEntry.ToolTip = InTooltip;
+
+	return NumericEntry;
+}
+
+// int32 version of numeric entry widget
+FToolMenuEntry CreateNumericEntry(
+	const FName InName,
+	const FText& InLabel,
+	const FText& InTooltip,
+	const FCanExecuteAction& InCanExecuteAction,
+	const FNumericEntryExecuteActionDelegateInt32& InOnValueChanged,
+	const TAttribute<int32>& InGetValue,
+	int32 InMinValue,
+	int32 InMaxValue
+)
+{
+	// clang-format off
+	TSharedRef<SWidget> NumericEntryWidget =
+		SNew(SNumericEntryBox<int32>)
+		.ToolTipText(InTooltip)
+		.MinValue(InMinValue)
+		.MaxValue(InMaxValue)
+		.MaxSliderValue(InMaxValue)
+		.AllowSpin(true)
+		.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
+		.OnValueChanged_Lambda([InOnValueChanged](int32 InValue)
+		{
+			InOnValueChanged.Execute(InValue);
+		})
+		.Value_Lambda([InGetValue]()
+		{
+			return InGetValue.Get();
+		});
+	// clang-format on
+
+	FToolMenuEntry NumericEntry = FToolMenuEntry::InitMenuEntry(
+		InName,
+		FUIAction(FExecuteAction(), InCanExecuteAction),
+		CreateNumericEntryWidget(NumericEntryWidget, InLabel)
 	);
 
 	return NumericEntry;
 }
 
-TSharedRef<SWidget> CreateCameraMenuWidget(const TSharedRef<SEditorViewport>& InViewport)
+TSharedRef<SWidget> CreateCameraMenuWidget(const TSharedRef<SEditorViewport>& InViewport, bool bInShowExposureSettings)
 {
-	constexpr bool bInShouldCloseWindowAfterMenuSelection = true;
-	FMenuBuilder CameraMenuBuilder(bInShouldCloseWindowAfterMenuSelection, InViewport->GetCommandList());
+	// We generate a menu via UToolMenus, so we can use FillShowSubmenu call from both old and new toolbar
+	FName OldShowMenuName = "LevelEditor.OldViewportToolbar.CameraOptions";
 
-	// Camera types
-	CameraMenuBuilder.AddMenuEntry(FEditorViewportCommands::Get().Perspective);
+	if (!UToolMenus::Get()->IsMenuRegistered(OldShowMenuName))
+	{
+		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(OldShowMenuName, NAME_None, EMultiBoxType::Menu, false);
+		Menu->AddDynamicSection(
+			"BaseSection",
+			FNewToolMenuDelegate::CreateLambda(
+				[](UToolMenu* InMenu)
+				{
+					PopulateCameraMenu(InMenu);
+				}
+			)
+		);
+	}
 
-	CameraMenuBuilder.BeginSection("LevelViewportCameraType_Ortho", LOCTEXT("CameraTypeHeader_Ortho", "Orthographic"));
-	CameraMenuBuilder.AddMenuEntry(FEditorViewportCommands::Get().Top);
-	CameraMenuBuilder.AddMenuEntry(FEditorViewportCommands::Get().Bottom);
-	CameraMenuBuilder.AddMenuEntry(FEditorViewportCommands::Get().Left);
-	CameraMenuBuilder.AddMenuEntry(FEditorViewportCommands::Get().Right);
-	CameraMenuBuilder.AddMenuEntry(FEditorViewportCommands::Get().Front);
-	CameraMenuBuilder.AddMenuEntry(FEditorViewportCommands::Get().Back);
-	CameraMenuBuilder.EndSection();
+	FToolMenuContext MenuContext;
+	{
+		MenuContext.AppendCommandList(InViewport->GetCommandList());
 
-	return CameraMenuBuilder.MakeWidget();
+		// Add the UnrealEd viewport toolbar context.
+		{
+			UUnrealEdViewportToolbarContext* const ContextObject =
+				UE::UnrealEd::CreateViewportToolbarDefaultContext(InViewport);
+
+			MenuContext.AddObject(ContextObject);
+		}
+	}
+
+	return UToolMenus::Get()->GenerateWidget(OldShowMenuName, MenuContext);
 }
 
 TSharedRef<SWidget> CreateFOVMenuWidget(const TSharedRef<SEditorViewport>& InViewport)
@@ -1978,7 +2538,7 @@ TSharedRef<SWidget> CreateFOVMenuWidget(const TSharedRef<SEditorViewport>& InVie
 	// clang-format on
 }
 
-TSharedRef<SWidget> CreateFarViewPlaneMenuWidget(const TSharedRef<SEditorViewport>& InViewport)
+TSharedRef<SWidget> CreateNearViewPlaneMenuWidget(const TSharedRef<SEditorViewport>& InViewport)
 {
 	TWeakPtr<FEditorViewportClient> ViewportClientWeak = InViewport->GetViewportClient();
 
@@ -1997,24 +2557,91 @@ TSharedRef<SWidget> CreateFarViewPlaneMenuWidget(const TSharedRef<SEditorViewpor
 				[
 					SNew(SSpinBox<float>)
 					.Style(&FAppStyle::Get(), "Menu.SpinBox")
-					.ToolTipText(LOCTEXT("FarViewPlaneTooltip", "Distance to use as the far view plane, or zero to enable an infinite far view plane"))
-					.MinValue(0.0f)
-					.MaxValue(100000.0f)
+					.ToolTipText(LOCTEXT("NearViewPlaneTooltip", "Distance to use as the near view plane"))
+					.MinValue(0.001f)
+					.MaxValue(100.0f)
 					.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
 					.Value_Lambda([ViewportClientWeak]()
 					{
 						if (TSharedPtr<FEditorViewportClient> ViewportClient = ViewportClientWeak.Pin())
 						{
-							return ViewportClient->GetFarClipPlaneOverride();
+							return ViewportClient->GetNearClipPlane();
 						}
 
-						return 100000.0f;
+						return 1.0f;
 					})
 					.OnValueChanged_Lambda([ViewportClientWeak](float InNewValue)
 					{
 						if (TSharedPtr<FEditorViewportClient> ViewportClient = ViewportClientWeak.Pin())
 						{
-							ViewportClient->OverrideFarClipPlane(InNewValue);
+							ViewportClient->OverrideNearClipPlane(InNewValue);
+							ViewportClient->Invalidate();
+						}
+					})
+				]
+			]
+		];
+	// clang-format on
+}
+
+TSharedRef<SWidget> CreateFarViewPlaneMenuWidget(const TSharedRef<SEditorViewport>& InViewport)
+{
+	TWeakPtr<FEditorViewportClient> ViewportClientWeak = InViewport->GetViewportClient();
+
+	/*
+	 * FEditorViewportClient treats a far clip plane value of 0.0 as "infinity".
+	 * This Spin Box transforms the maximum value to that 0.0 and back again,
+	 * allowing the maximum value to be treated as infinity and creating a more
+	 * natural interface.
+	 */
+	constexpr float MaxValue = 100000.0f;
+
+	return
+		// clang-format off
+		SNew(SBox)
+		.HAlign(HAlign_Right)
+		[
+			SNew(SBox)
+			.Padding(FMargin(4.0f, 0.0f, 0.0f, 0.0f))
+			.WidthOverride(100.0f)
+			[
+				SNew(SBorder)
+				.BorderImage(FAppStyle::Get().GetBrush("Menu.WidgetBorder"))
+				.Padding(FMargin(1.0f))
+				[
+					SNew(SSpinBox<float>)
+					.Style(&FAppStyle::Get(), "Menu.SpinBox")
+					.ToolTipText(LOCTEXT("FarViewPlaneTooltip", "Distance to use as the far view plane"))
+					.MinValue(0.01f)
+					.MaxValue(MaxValue)
+					.SliderExponent(3.0f) // Gives better precision for smaller ranges
+					.OnGetDisplayValue_Lambda([](float InValue)
+					{
+						if (InValue >= MaxValue)
+						{
+							return TOptional<FText>(LOCTEXT("Infinity", "Infinity"));
+						}
+						return TOptional<FText>();
+					})
+					.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
+					.Value_Lambda([ViewportClientWeak]()
+					{
+						if (TSharedPtr<FEditorViewportClient> ViewportClient = ViewportClientWeak.Pin())
+						{
+							const float Override = ViewportClient->GetFarClipPlaneOverride(); 
+							if (Override > 0.0f)
+							{
+								return Override;
+							}
+						}
+
+						return MaxValue;
+					})
+					.OnValueChanged_Lambda([ViewportClientWeak](float InNewValue)
+					{
+						if (TSharedPtr<FEditorViewportClient> ViewportClient = ViewportClientWeak.Pin())
+						{
+							ViewportClient->OverrideFarClipPlane(InNewValue >= MaxValue ? 0.0f : InNewValue);
 							ViewportClient->Invalidate();
 						}
 					})
@@ -2049,27 +2676,27 @@ FText GetCameraSubmenuLabelFromViewportType(const ELevelViewportType ViewportTyp
 		Label = LOCTEXT("CameraMenuTitle_Perspective", "Perspective");
 		break;
 
-	case LVT_OrthoXY:
+	case LVT_OrthoTop:
 		Label = LOCTEXT("CameraMenuTitle_Top", "Top");
 		break;
 
-	case LVT_OrthoNegativeXZ:
+	case LVT_OrthoLeft:
 		Label = LOCTEXT("CameraMenuTitle_Left", "Left");
 		break;
 
-	case LVT_OrthoNegativeYZ:
+	case LVT_OrthoFront:
 		Label = LOCTEXT("CameraMenuTitle_Front", "Front");
 		break;
 
-	case LVT_OrthoNegativeXY:
+	case LVT_OrthoBottom:
 		Label = LOCTEXT("CameraMenuTitle_Bottom", "Bottom");
 		break;
 
-	case LVT_OrthoXZ:
+	case LVT_OrthoRight:
 		Label = LOCTEXT("CameraMenuTitle_Right", "Right");
 		break;
 
-	case LVT_OrthoYZ:
+	case LVT_OrthoBack:
 		Label = LOCTEXT("CameraMenuTitle_Back", "Back");
 		break;
 	case LVT_OrthoFreelook:
@@ -2081,7 +2708,9 @@ FText GetCameraSubmenuLabelFromViewportType(const ELevelViewportType ViewportTyp
 
 FName GetCameraSubmenuIconFNameFromViewportType(const ELevelViewportType ViewportType)
 {
-	static FName PerspectiveIcon("EditorViewport.Perspective");
+	// Use the raw camera icon rather than the perspective icon
+	// so that in the default state, the camera menu is easily recognizable.
+	static FName PerspectiveIcon("ClassIcon.CameraComponent");
 	static FName TopIcon("EditorViewport.Top");
 	static FName LeftIcon("EditorViewport.Left");
 	static FName FrontIcon("EditorViewport.Front");
@@ -2097,27 +2726,27 @@ FName GetCameraSubmenuIconFNameFromViewportType(const ELevelViewportType Viewpor
 		Icon = PerspectiveIcon;
 		break;
 
-	case LVT_OrthoXY:
+	case LVT_OrthoTop:
 		Icon = TopIcon;
 		break;
 
-	case LVT_OrthoNegativeXZ:
+	case LVT_OrthoLeft:
 		Icon = LeftIcon;
 		break;
 
-	case LVT_OrthoNegativeYZ:
+	case LVT_OrthoFront:
 		Icon = FrontIcon;
 		break;
 
-	case LVT_OrthoNegativeXY:
+	case LVT_OrthoBottom:
 		Icon = BottomIcon;
 		break;
 
-	case LVT_OrthoXZ:
+	case LVT_OrthoRight:
 		Icon = RightIcon;
 		break;
 
-	case LVT_OrthoYZ:
+	case LVT_OrthoBack:
 		Icon = BackIcon;
 		break;
 	case LVT_OrthoFreelook:
@@ -2127,12 +2756,110 @@ FName GetCameraSubmenuIconFNameFromViewportType(const ELevelViewportType Viewpor
 	return Icon;
 }
 
+TSharedRef<SWidget> CreateCameraSpeedSliderWidget(const TWeakPtr<SEditorViewport>& InEditorViewportWeak)
+{
+	const FMargin WidgetsMargin(2.0f, 0.0f, 3.0f, 0.0f);
+
+	// clang-format off
+	return
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.VAlign(VAlign_Center)
+		.HAlign(HAlign_Left)
+		.Padding(WidgetsMargin)
+		.AutoWidth()
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("CameraSpeedLabel", "Camera Speed"))
+		]
+		+ SHorizontalBox::Slot()
+		.Padding(FMargin(0.0f, 2.0f, 3.0f, 2.0f))
+		.FillWidth(1.0f)
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.HAlign(HAlign_Center)
+			.AutoHeight()
+			[
+				SNew(STextBlock)
+				.Text_Lambda([InEditorViewportWeak]()
+				{
+					if (TSharedPtr<SEditorViewport> LevelViewport = InEditorViewportWeak.Pin())
+					{
+						return UE::UnrealEd::Private::GetCameraSpeedLabel(LevelViewport.ToSharedRef());
+					}
+					return FText();
+				})
+				.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
+			]
+			+ SVerticalBox::Slot()
+			.Padding(WidgetsMargin)
+			.HAlign(HAlign_Fill)
+			[
+				SNew(SBox)
+				.MinDesiredWidth(80.0f)
+				[
+					SNew(SSlider)
+					.Value_Lambda([InEditorViewportWeak]()
+					{
+						if (TSharedPtr<SEditorViewport> LevelViewport = InEditorViewportWeak.Pin())
+						{
+							return UE::UnrealEd::Private::GetCamSpeedSliderPosition(LevelViewport.ToSharedRef());
+						}
+						return 0.0f;
+					})
+					.OnValueChanged_Lambda([InEditorViewportWeak](float InNewValue)
+					{
+						if (TSharedPtr<SEditorViewport> LevelViewport = InEditorViewportWeak.Pin())
+						{
+							UE::UnrealEd::Private::SetCameraSpeed(LevelViewport.ToSharedRef(), InNewValue);
+						}
+					})
+				]
+			]
+		];
+	// clang-format on
+}
+
 FToolMenuEntry CreateViewportToolbarCameraSubmenu()
+{
+	return CreateCameraSubmenu();
+}
+
+FViewportCameraMenuOptions::FViewportCameraMenuOptions()
+	: bShowCameraMovement(false)
+	, bShowFieldOfView(false)
+	, bShowNearAndFarPlanes(false)
+{
+}
+
+FViewportCameraMenuOptions& FViewportCameraMenuOptions::ShowAll()
+{
+	bShowCameraMovement = true;
+	bShowFieldOfView = true;
+	bShowNearAndFarPlanes = true;
+	return *this;
+}
+
+FViewportCameraMenuOptions& FViewportCameraMenuOptions::ShowCameraMovement()
+{
+	bShowCameraMovement = true;
+	return *this;
+}
+
+FViewportCameraMenuOptions& FViewportCameraMenuOptions::ShowLensControls()
+{
+	bShowFieldOfView = true;
+	bShowNearAndFarPlanes = true;
+	return *this;
+}
+
+FToolMenuEntry CreateCameraSubmenu(const FViewportCameraMenuOptions& InOptions)
 {
 	return FToolMenuEntry::InitDynamicEntry(
 		"DynamicCameraOptions",
 		FNewToolMenuSectionDelegate::CreateLambda(
-			[](FToolMenuSection& InDynamicSection) -> void
+			[Options = InOptions](FToolMenuSection& InDynamicSection) -> void
 			{
 				TWeakPtr<SEditorViewport> WeakViewport;
 				if (UUnrealEdViewportToolbarContext* const EditorViewportContext =
@@ -2167,116 +2894,277 @@ FToolMenuEntry CreateViewportToolbarCameraSubmenu()
 					}
 				);
 
-				InDynamicSection.AddSubMenu(
-					"CameraOptions",
+				FToolMenuEntry& Entry = InDynamicSection.AddSubMenu(
+					"Camera",
 					Label,
 					LOCTEXT("CameraSubmenuTooltip", "Camera options"),
 					FNewToolMenuDelegate::CreateLambda(
-						[](UToolMenu* Submenu) -> void
+						[Options](UToolMenu* Submenu) -> void
 						{
-							PopulateCameraMenu(Submenu);
+							PopulateCameraMenu(Submenu, Options);
 						}
 					),
 					false,
 					Icon
 				);
+				Entry.ToolBarData.ResizeParams.ClippingPriority = 800;
 			}
 		)
 	);
 }
 
-FToolMenuEntry CreateViewportToolbarAssetViewerProfileSubmenu(const TSharedPtr<IPreviewProfileController>& InPreviewProfileController
-)
+FToolMenuEntry CreateViewportToolbarAssetViewerProfileSubmenu()
 {
-	TWeakPtr<IPreviewProfileController> PreviewProfileControllerWeak = InPreviewProfileController;
+	return CreateAssetViewerProfileSubmenu();
+}
 
-	return FToolMenuEntry::InitSubMenu(
+FToolMenuEntry CreateAssetViewerProfileSubmenu()
+{
+	return FToolMenuEntry::InitDynamicEntry(
 		"AssetViewerProfile",
-		TAttribute<FText>::CreateLambda(
-			[PreviewProfileControllerWeak]()
+		FNewToolMenuSectionDelegate::CreateLambda(
+			[](FToolMenuSection& InnerSection) -> void
 			{
-				if (TSharedPtr<IPreviewProfileController> PreviewProfileController = PreviewProfileControllerWeak.Pin())
+				UUnrealEdViewportToolbarContext* const EditorViewportContext =
+					InnerSection.FindContext<UUnrealEdViewportToolbarContext>();
+				if (!EditorViewportContext)
 				{
-					return FText::FromString(PreviewProfileController->GetActiveProfile());
+					return;
 				}
 
-				return LOCTEXT("AssetViewerDefaultProfileLabel", "Profile");
-			}
-		),
-		LOCTEXT("AssetViewerProfileSelectionSectionTooltip", "Select the Preview Scene Profile for this viewport."),
-		FNewToolMenuDelegate::CreateLambda(
-			[PreviewProfileControllerWeak](UToolMenu* Submenu) -> void
-			{
-				TSharedPtr<IPreviewProfileController> PreviewProfileController = PreviewProfileControllerWeak.Pin();
-
+				TSharedPtr<IPreviewProfileController> PreviewProfileController = EditorViewportContext->GetPreviewProfileController();
 				if (!PreviewProfileController)
 				{
 					return;
 				}
 
-				FToolMenuSection& UnnamedSection = Submenu->FindOrAddSection(NAME_None);
+				TWeakPtr<IPreviewProfileController> PreviewProfileControllerWeak = PreviewProfileController;
 
-				constexpr bool bInShouldCloseWindowAfterMenuSelection = true;
-				FMenuBuilder PreviewProfilesSelectionMenuBuilder(bInShouldCloseWindowAfterMenuSelection, nullptr);
-				PreviewProfilesSelectionMenuBuilder.BeginSection(
-					"AssetViewerProfileSelectionSection",
-					LOCTEXT("AssetViewerProfileSelectionSectionLabel", "Preview Scene Profiles")
+				FToolMenuEntry& Entry = InnerSection.AddSubMenu(
+					"AssetViewerProfile",
+					FText::GetEmpty(),
+					TAttribute<FText>::CreateLambda([PreviewProfileControllerWeak]
+					{
+						if (TSharedPtr<IPreviewProfileController> PreviewProfileController = PreviewProfileControllerWeak.Pin())
+						{
+							return FText::Format(
+								LOCTEXT("AssetViewerProfileSelectionSectionTooltipFormat", "Preview Scene: {0}"),
+								FText::FromString(PreviewProfileController->GetActiveProfile())
+							);
+						}
+						return LOCTEXT("AssetViewerProfileSelectionSectionNoneTooltip", "Select the Preview Scene Profile for this viewport.");	
+					}),
+					FNewToolMenuDelegate::CreateLambda(
+						[PreviewProfileControllerWeak](UToolMenu* Submenu) -> void
+						{
+							TSharedPtr<IPreviewProfileController> PreviewProfileController =
+								PreviewProfileControllerWeak.Pin();
+
+							if (!PreviewProfileController)
+							{
+								return;
+							}
+
+							FToolMenuSection& PreviewProfilesSelectionSection = Submenu->FindOrAddSection(
+								"AssetViewerProfileSelectionSection",
+								LOCTEXT("AssetViewerProfileSelectionSectionLabel", "Preview Scene Profiles")
+							);
+
+							int32 CurrProfileIndex = 0;
+							const TArray<FString>& PreviewProfiles =
+								PreviewProfileController->GetPreviewProfiles(CurrProfileIndex);
+
+							for (int32 ProfileIndex = 0; ProfileIndex < PreviewProfiles.Num(); ProfileIndex++)
+							{
+								const FString& ProfileName = PreviewProfiles[ProfileIndex];
+								PreviewProfilesSelectionSection.AddMenuEntry(
+									NAME_None,
+									FText::FromString(ProfileName),
+									FText(),
+									FSlateIcon(),
+									FUIAction(
+										FExecuteAction::CreateLambda(
+											[PreviewProfileControllerWeak, ProfileIndex, PreviewProfiles]()
+											{
+												if (TSharedPtr<IPreviewProfileController> PreviewProfileController =
+														PreviewProfileControllerWeak.Pin())
+												{
+													PreviewProfileController->SetActiveProfile(PreviewProfiles[ProfileIndex]);
+												}
+											}
+										),
+										FCanExecuteAction(),
+										FIsActionChecked::CreateLambda(
+											[PreviewProfileControllerWeak, ProfileIndex]()
+											{
+												if (TSharedPtr<IPreviewProfileController> PreviewProfileController =
+														PreviewProfileControllerWeak.Pin())
+												{
+													int32 CurrentlySelectedProfileIndex;
+													PreviewProfileController->GetPreviewProfiles(CurrentlySelectedProfileIndex
+													);
+
+													return ProfileIndex == CurrentlySelectedProfileIndex;
+												}
+
+												return false;
+											}
+										)
+									),
+									EUserInterfaceActionType::RadioButton
+								);
+							}
+						}
+					),
+					false,
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.PreviewSceneSettings")
 				);
-
-				int32 CurrProfileIndex = 0;
-				const TArray<FString>& PreviewProfiles = PreviewProfileController->GetPreviewProfiles(CurrProfileIndex);
-
-				for (int32 ProfileIndex = 0; ProfileIndex < PreviewProfiles.Num(); ProfileIndex++)
-				{
-					const FString& ProfileName = PreviewProfiles[ProfileIndex];
-					PreviewProfilesSelectionMenuBuilder.AddMenuEntry(
-						FText::FromString(ProfileName),
-						FText(),
-						FSlateIcon(),
-						FUIAction(
-							FExecuteAction::CreateLambda(
-								[PreviewProfileControllerWeak, ProfileIndex, PreviewProfiles]()
-								{
-									if (TSharedPtr<IPreviewProfileController> PreviewProfileController =
-											PreviewProfileControllerWeak.Pin())
-									{
-										PreviewProfileController->SetActiveProfile(PreviewProfiles[ProfileIndex]);
-									}
-								}
-							),
-							FCanExecuteAction(),
-							FIsActionChecked::CreateLambda(
-								[PreviewProfileControllerWeak, ProfileIndex]()
-								{
-									if (TSharedPtr<IPreviewProfileController> PreviewProfileController =
-											PreviewProfileControllerWeak.Pin())
-									{
-										int32 CurrentlySelectedProfileIndex;
-										PreviewProfileController->GetPreviewProfiles(CurrentlySelectedProfileIndex);
-
-										return ProfileIndex == CurrentlySelectedProfileIndex;
-									}
-
-									return false;
-								}
-							)
-						),
-						NAME_None,
-						EUserInterfaceActionType::RadioButton
-					);
-				}
-
-				PreviewProfilesSelectionMenuBuilder.EndSection();
-
-				UnnamedSection.AddEntry(FToolMenuEntry::InitWidget(
-					"AssetViewerProfile", PreviewProfilesSelectionMenuBuilder.MakeWidget(), FText(), true
-				));
+				Entry.ToolBarData.ResizeParams.ClippingPriority = 1100;
 			}
 		)
 	);
 }
 
-void PopulateCameraMenu(UToolMenu* InMenu)
+FToolMenuEntry CreatePreviewLODSelectionSubmenu(TWeakPtr<IPreviewLODController> LODController)
+{
+	return FToolMenuEntry::InitSubMenu(
+		"LOD",
+		TAttribute<FText>::CreateLambda([LODController]
+		{
+			if (TSharedPtr<IPreviewLODController> Controller = LODController.Pin())
+			{
+				const int32 CurrentLOD = Controller->GetCurrentLOD();
+				if (CurrentLOD >= 0)
+				{
+					return FText::Format(LOCTEXT("LODMenu_LabelFormat", "LOD {0}"), CurrentLOD);
+				}
+			}
+			return LOCTEXT("LODMenu_AutoLabel", "LOD Auto");
+		}),
+		LOCTEXT("LODMenu_Tooltip", "Set the Level of Detail of the viewport."),
+		FNewToolMenuDelegate::CreateStatic(&FillPreviewLODSelectionSubmenu, LODController),
+		false,
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.LOD")
+	);
+}
+
+void FillPreviewLODSelectionSubmenu(UToolMenu* Menu, TWeakPtr<IPreviewLODController> LODController)
+{
+	if (TSharedPtr<IPreviewLODController> Controller = LODController.Pin())
+	{
+		FToolMenuSection& Section = Menu->FindOrAddSection("LOD", LOCTEXT("LODMenuSectionHeader", "Preview LODs"));
+				
+		// Allow some LOD items to be handled by commands
+		TArray<TSharedPtr<FUICommandInfo>> Commands;
+		Controller->FillLODCommands(Commands);
+		for (const TSharedPtr<FUICommandInfo>& Command : Commands)
+		{
+			Section.AddMenuEntry(Command);
+		}
+				
+		// Fill in remaining LOD levels with menu entries
+		const int32 LODCount = Controller->GetLODCount();
+		for (int32 LODIndex = Controller->GetAutoLODStartingIndex(); LODIndex < LODCount; ++LODIndex)
+		{
+			FText Label;
+			FText Tooltip;
+			
+			if (LODIndex == INDEX_NONE)
+			{
+				Label = LOCTEXT("LODMenu_LODAutoLabel", "LOD Auto");
+				Tooltip = LOCTEXT("LODMenu_LODAutoTooltip", "Automatically select the the Level of Detail.");
+			}
+			else
+			{
+				Label = FText::Format(LOCTEXT("LODMenu_LODLabelFormat", "LOD {0}"), LODIndex);
+				Tooltip = FText::Format(LOCTEXT("LODMenu_LODTooltipFormat", "Sets the Level of Detail to {0}"), LODIndex);
+			}
+		
+			Section.AddMenuEntry(
+				NAME_None,
+				Label,
+				Tooltip,
+				FSlateIcon(),
+				FUIAction(
+					FExecuteAction::CreateLambda([LODController, LODIndex]
+					{
+						if (TSharedPtr<IPreviewLODController> Controller = LODController.Pin())
+						{
+							Controller->SetLODLevel(LODIndex);
+						}
+					}),
+					FCanExecuteAction(),
+					FIsActionChecked::CreateLambda([LODController, LODIndex]
+					{
+						if (TSharedPtr<IPreviewLODController> Controller = LODController.Pin())
+						{
+							return Controller->IsLODSelected(LODIndex);
+						}
+						return false;
+					})
+				),
+				EUserInterfaceActionType::RadioButton
+			);
+		}
+	}
+}
+
+void ExtendPreviewSceneSettingsWithTabEntry(FName InAssetViewerProfileSubmenuName)
+{
+	UToolMenu* const Submenu = UToolMenus::Get()->ExtendMenu(InAssetViewerProfileSubmenuName);
+	if (!Submenu)
+	{
+		return;
+	}
+	
+	FToolMenuSection& PreviewMeshSection = Submenu->FindOrAddSection("PreviewSceneTabOpeningSection");
+	PreviewMeshSection.Alignment = EToolMenuSectionAlign::Last;
+
+	PreviewMeshSection.AddSeparator("PreviewSceneTabOpeningSeparator");
+
+	FToolUIAction UIAction;
+	UIAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda(
+		[](const FToolMenuContext& InContext)
+		{
+			UUnrealEdViewportToolbarContext* Context = Cast<UUnrealEdViewportToolbarContext>(InContext.FindByClass(UUnrealEdViewportToolbarContext::StaticClass()));
+			if (!Context)
+			{
+				return;
+			}
+			if (TSharedPtr<FAssetEditorToolkit> ToolkitPinned = Context->AssetEditorToolkit.Pin())
+			{
+				if (TSharedPtr<FTabManager> TabManager = ToolkitPinned->GetTabManager())
+				{
+					TabManager->TryInvokeTab(Context->PreviewSettingsTabId);
+				}
+			}
+		}
+	);
+
+	PreviewMeshSection.AddEntry(FToolMenuEntry::InitMenuEntry(
+		"OpenPreviewSceneSettingsTab",
+		LOCTEXT("OpenPreviewSceneSettingsTabLabel", "Preview Scene Settings..."),
+		LOCTEXT("OpenPreviewSceneSettingsTabTooltip", "Opens a details tab with Preview Scene Settings."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.PreviewSceneSettings"),
+		UIAction,
+		EUserInterfaceActionType::Button
+	));
+}
+
+void AddExposureSection(UToolMenu* InMenu, const TSharedPtr<SEditorViewport>& EditorViewport)
+{
+	const FEditorViewportCommands& BaseViewportCommands = FEditorViewportCommands::Get();
+
+	TSharedRef<SWidget> FixedEV100Menu = EditorViewport->BuildFixedEV100Menu();
+	TSharedPtr<FEditorViewportClient> EditorViewportClient = EditorViewport->GetViewportClient();
+	const bool bIsLevelEditor = EditorViewportClient.IsValid() && EditorViewportClient->IsLevelEditorClient();
+
+	FToolMenuSection& Section = InMenu->AddSection("Exposure", LOCTEXT("ExposureHeader", "Exposure"));
+	Section.AddMenuEntry(bIsLevelEditor ? BaseViewportCommands.ToggleInGameExposure : BaseViewportCommands.ToggleAutoExposure);
+	Section.AddEntry(FToolMenuEntry::InitWidget("FixedEV100", FixedEV100Menu, LOCTEXT("FixedEV100", "EV100")));
+}
+
+void PopulateCameraMenu(UToolMenu* InMenu, const FViewportCameraMenuOptions& InOptions)
 {
 	UUnrealEdViewportToolbarContext* const EditorViewportContext = InMenu->FindContext<UUnrealEdViewportToolbarContext>();
 	if (!EditorViewportContext)
@@ -2290,28 +3178,104 @@ void PopulateCameraMenu(UToolMenu* InMenu)
 		return;
 	}
 
-	FToolMenuSection& PerspectiveCameraSection =
-		InMenu->FindOrAddSection("LevelViewportCameraType_Perspective");
-	PerspectiveCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Perspective);
+	// Perspective
+	{
+		FToolMenuSection& PerspectiveCameraSection =
+			InMenu->FindOrAddSection("LevelViewportCameraType_Perspective", LOCTEXT("PerspectiveLabel", "Perspective"));
+		PerspectiveCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Perspective);
 
-	FToolMenuSection& OrthographicCameraSection =
-		InMenu->FindOrAddSection("LevelViewportCameraType_Ortho", LOCTEXT("CameraTypeHeader_Ortho", "Orthographic"));
-	OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Top);
-	OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Bottom);
-	OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Left);
-	OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Right);
-	OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Front);
-	OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Back);
+		FToolMenuSection& OrthographicCameraSection =
+			InMenu->FindOrAddSection("LevelViewportCameraType_Ortho", LOCTEXT("CameraTypeHeader_Ortho", "Orthographic"));
+		OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Top);
+		OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Bottom);
+		OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Left);
+		OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Right);
+		OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Front);
+		OrthographicCameraSection.AddMenuEntry(FEditorViewportCommands::Get().Back);
+	}
+
+	// Movement
+	{
+		FToolMenuSection& MovementSection = InMenu->FindOrAddSection("Movement", LOCTEXT("CameraMovementSectionLabel", "Movement"));
+		if (InOptions.bShowCameraMovement)
+		{
+			MovementSection.AddEntry(CreateCameraSpeedMenu());
+
+			FToolMenuEntry& FrameEntry = MovementSection.AddMenuEntry(FEditorViewportCommands::Get().FocusViewportToSelection);
+			FrameEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.FrameActor");
+		}
+
+		MovementSection.Visibility = UE::UnrealEd::GetIsPerspectiveAttribute(EditorViewport->GetViewportClient());
+	}
+
+	// View
+	{
+		FToolMenuSection& ViewSection = InMenu->FindOrAddSection("View", LOCTEXT("CameraViewSectionLabel", "View"));
+
+		if (InOptions.bShowFieldOfView)
+		{
+			FToolMenuEntry CameraFOV = FToolMenuEntry::InitWidget(
+				"CameraFOV",
+				UE::UnrealEd::CreateFOVMenuWidget(EditorViewport.ToSharedRef()),
+				LOCTEXT("CameraSubmenu_FieldOfViewLabel", "Field of View")
+			);
+			CameraFOV.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.FieldOfView");
+			CameraFOV.ToolTip = LOCTEXT("CameraMovementTooltip", "Sets the field of view of the viewport's camera.");
+			ViewSection.AddEntry(CameraFOV);
+		}
+
+		ViewSection.Visibility = UE::UnrealEd::GetIsPerspectiveAttribute(EditorViewport->GetViewportClient());
+
+		if (InOptions.bShowNearAndFarPlanes)
+		{
+			FToolMenuEntry CameraNearViewPlane = FToolMenuEntry::InitWidget(
+				"CameraNearViewPlane",
+				UE::UnrealEd::CreateNearViewPlaneMenuWidget(EditorViewport.ToSharedRef()),
+				LOCTEXT("CameraSubmenu_NearViewPlaneLabel", "Near View Plane")
+			);
+			CameraNearViewPlane.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.NearViewPlane");
+			ViewSection.AddEntry(CameraNearViewPlane);
+
+			FToolMenuEntry CameraFarViewPlane = FToolMenuEntry::InitWidget(
+				"CameraFarViewPlane",
+				UE::UnrealEd::CreateFarViewPlaneMenuWidget(EditorViewport.ToSharedRef()),
+				LOCTEXT("CameraSubmenu_FarViewPlaneLabel", "Far View Plane")
+			);
+			CameraFarViewPlane.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.FarViewPlane");
+			ViewSection.AddEntry(CameraFarViewPlane);
+		}
+	}
+
+	// Auto Exposure
+	{
+		if (UE::UnrealEd::Private::ViewModesSubmenu::IsMenuSectionAvailable(
+				EditorViewportContext, EHidableViewModeMenuSections::Exposure
+			))
+		{
+			const FEditorViewportCommands& BaseViewportCommands = FEditorViewportCommands::Get();
+
+			TSharedRef<SWidget> FixedEV100Menu = EditorViewport->BuildFixedEV100Menu();
+			TSharedPtr<FEditorViewportClient> EditorViewportClient = EditorViewport->GetViewportClient();
+			const bool bIsLevelEditor = EditorViewportClient.IsValid() && EditorViewportClient->IsLevelEditorClient();
+
+			FToolMenuSection& Section = InMenu->AddSection("Exposure", LOCTEXT("ExposureHeader", "Exposure"));
+			Section.AddMenuEntry(
+				bIsLevelEditor ? BaseViewportCommands.ToggleInGameExposure : BaseViewportCommands.ToggleAutoExposure
+			);
+			FToolMenuEntry& EVEntry = Section.AddEntry(FToolMenuEntry::InitWidget("FixedEV100", FixedEV100Menu, LOCTEXT("FixedEV100", "EV100")));
+			EVEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.EV100");
+		}
+	}
 }
 
-void ExtendCameraSubmenu(FName InCameraOptionsSubmenuName)
+void ExtendCameraSubmenu(FName InCameraOptionsSubmenuName, bool bInShowViewPlaneEntries /* = true */)
 {
 	UToolMenu* const Submenu = UToolMenus::Get()->ExtendMenu(InCameraOptionsSubmenuName);
 
 	Submenu->AddDynamicSection(
 		"EditorCameraExtensionDynamicSection",
 		FNewToolMenuDelegate::CreateLambda(
-			[](UToolMenu* InDynamicMenu)
+			[bInShowViewPlaneEntries](UToolMenu* InDynamicMenu)
 			{
 				UUnrealEdViewportToolbarContext* const EditorViewportContext =
 					InDynamicMenu->FindContext<UUnrealEdViewportToolbarContext>();
@@ -2328,26 +3292,91 @@ void ExtendCameraSubmenu(FName InCameraOptionsSubmenuName)
 
 				FToolMenuInsert InsertPosition("LevelViewportCameraType_Ortho", EToolMenuInsertType::After);
 
-				FToolMenuSection& UnnamedSection =
-					InDynamicMenu->FindOrAddSection(NAME_None, FText(), InsertPosition);
-				UnnamedSection.AddSeparator("CameraSubmenuSeparator");
+				FToolMenuSection& PostOrthoSection = InDynamicMenu->FindOrAddSection("CameraSubmenuPostOrtho", FText(), InsertPosition);
+				PostOrthoSection.AddSeparator("CameraSubmenuSeparator");
 
-				UnnamedSection.AddEntry(FToolMenuEntry::InitWidget(
+				FToolMenuEntry CameraFOV = FToolMenuEntry::InitWidget(
 					"CameraFOV",
 					UE::UnrealEd::CreateFOVMenuWidget(EditorViewport.ToSharedRef()),
-					LOCTEXT("CameraSubmenu_FieldOfViewLabel", "Field of View"),
-					true
-				));
+					LOCTEXT("CameraSubmenu_FieldOfViewLabel", "Field of View")
+				);
+				CameraFOV.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.FieldOfView");
+				PostOrthoSection.AddEntry(CameraFOV);
 
-				UnnamedSection.AddEntry(FToolMenuEntry::InitWidget(
-					"CameraFarViewPlane",
-					UE::UnrealEd::CreateFarViewPlaneMenuWidget(EditorViewport.ToSharedRef()),
-					LOCTEXT("CameraSubmenu_FarViewPlaneLabel", "Far View Plane"),
-					true
-				));
+				if (bInShowViewPlaneEntries)
+				{
+					FToolMenuEntry CameraNearViewPlane = FToolMenuEntry::InitWidget(
+						"CameraNearViewPlane",
+						UE::UnrealEd::CreateNearViewPlaneMenuWidget(EditorViewport.ToSharedRef()),
+						LOCTEXT("CameraSubmenu_NearViewPlaneLabel", "Near View Plane")
+					);
+					CameraNearViewPlane.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.NearViewPlane");
+					PostOrthoSection.AddEntry(CameraNearViewPlane);
+				
+					FToolMenuEntry CameraFarViewPlane = FToolMenuEntry::InitWidget(
+						"CameraFarViewPlane",
+						UE::UnrealEd::CreateFarViewPlaneMenuWidget(EditorViewport.ToSharedRef()),
+						LOCTEXT("CameraSubmenu_FarViewPlaneLabel", "Far View Plane")
+					);
+					CameraFarViewPlane.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.FarViewPlane");
+					PostOrthoSection.AddEntry(CameraFarViewPlane);
+				}
 			}
 		)
 	);
+}
+
+void GenerateViewportTypeMenu(UToolMenu* InMenu)
+{
+	FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>(TEXT("LevelEditor"));
+
+	int32 NumCustomViewportTypes = 0;
+	LevelEditorModule.IterateViewportTypes(
+		[&NumCustomViewportTypes](FName, const FViewportTypeDefinition&)
+		{
+			++NumCustomViewportTypes;
+		}
+	);
+
+	FText ViewportTypesHeading = LOCTEXT("ViewportTypes", "Viewport Type");
+	constexpr uint32 MaxViewportTypesInTopLevelMenu = 4;
+
+	auto PupoulateSection = [&LevelEditorModule](FToolMenuSection& InSection)
+	{
+		LevelEditorModule.IterateViewportTypes(
+			[&InSection](FName ViewportTypeName, const FViewportTypeDefinition& InDefinition)
+			{
+				if (InDefinition.ActivationCommand.IsValid())
+				{
+					InSection.AddMenuEntry(
+						*FString::Printf(TEXT("ViewportType_%s"), *ViewportTypeName.ToString()), InDefinition.ActivationCommand
+					);
+				}
+			}
+		);
+	};
+
+	if (NumCustomViewportTypes > MaxViewportTypesInTopLevelMenu)
+	{
+		FToolMenuSection& Section = InMenu->AddSection("ViewportTypes");
+		Section.AddSubMenu(
+			"ViewportTypes",
+			ViewportTypesHeading,
+			FText(),
+			FNewToolMenuDelegate::CreateLambda(
+				[PupoulateSection](UToolMenu* InSubmenu)
+				{
+					FToolMenuSection& Section = InSubmenu->AddSection(NAME_None);
+					PupoulateSection(Section);
+				}
+			)
+		);
+	}
+	else
+	{
+		FToolMenuSection& Section = InMenu->AddSection("ViewportTypes", ViewportTypesHeading);
+		PupoulateSection(Section);
+	}
 }
 
 static FFormatNamedArguments GetScreenPercentageFormatArguments(const FEditorViewportClient& ViewportClient)
@@ -2627,7 +3656,7 @@ TSharedRef<SWidget> CreateCurrentScreenPercentageWidget(FEditorViewportClient& I
 	// clang-format on
 }
 
-static void ConstructScreenPercentageMenu(UToolMenu* InMenu)
+void ConstructScreenPercentageMenu(UToolMenu* InMenu)
 {
 	UUnrealEdViewportToolbarContext* const LevelViewportContext = InMenu->FindContext<UUnrealEdViewportToolbarContext>();
 	if (!LevelViewportContext)
@@ -2705,14 +3734,109 @@ static void ConstructScreenPercentageMenu(UToolMenu* InMenu)
 	}
 }
 
+FToolMenuEntry CreateScreenPercentageSubmenu()
+{
+	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
+		"ScreenPercentage",
+		LOCTEXT("ScreenPercentageSubMenu", "Screen Percentage"),
+		LOCTEXT("ScreenPercentageSubMenu_ToolTip", "Customize the viewport's screen percentage"),
+		FNewToolMenuDelegate::CreateLambda(
+			[](UToolMenu* InMenu) -> void
+			{
+				ConstructScreenPercentageMenu(InMenu);
+			}
+		),
+		false,
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "AssetEditor.ScreenPercentage")
+	);
+
+	return Entry;
+}
+
+FToolMenuEntry CreateScalabilitySubmenu()
+{
+	return FToolMenuEntry::InitSubMenu(
+		"Scalability",
+		LOCTEXT("ScalabilitySubMenu", "Viewport Scalability"),
+		TAttribute<FText>::CreateLambda([]()
+		{
+			if (UE::UnrealEd::IsScalabilityWarningVisible())
+			{
+				return UE::UnrealEd::GetScalabilityWarningTooltip();
+			}
+
+			return LOCTEXT("ScalabilitySubMenu", "Viewport Scalability");
+		}),
+		FNewToolMenuDelegate::CreateLambda(
+			[](UToolMenu* InMenu) -> void
+			{
+				FToolMenuSection& Section = InMenu->FindOrAddSection(NAME_None);
+				Section.AddEntry(FToolMenuEntry::InitWidget(
+					"ScalabilitySettings", SNew(SScalabilitySettings), FText(), true
+				));
+			}
+		),
+		FToolUIAction(),
+		EUserInterfaceActionType::Button,
+		false,
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.ViewportScalability")
+	);
+}
+
+FToolMenuEntry CreateResetScalabilitySubmenu()
+{
+	// Hide this entry in non-toolbar contexts.
+	// The actual Defaults button is handled by SScalabilitySettings
+	FUIAction InvisibleAction;
+	InvisibleAction.IsActionVisibleDelegate.BindLambda([] { return false; });
+				
+	FToolMenuEntry ResetToDefaultsEntry = FToolMenuEntry::InitMenuEntry(
+		"ResetToDefault",
+		LOCTEXT("ResetToDefaultLabel", "Reset To Defaults"),
+		GetScalabilityWarningTooltip(),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.ViewportScalabilityReset"),
+		FUIAction(InvisibleAction)
+	);
+				
+	FToolUIAction ToolbarAction;
+	ToolbarAction.ExecuteAction.BindLambda([](const FToolMenuContext& Context)
+	{
+		Scalability::ResetQualityLevelsToDefault();
+		Scalability::SaveState(GEditorSettingsIni);
+		GEditor->RedrawAllViewports();
+	});
+				
+	ResetToDefaultsEntry.ToolBarData.ActionOverride = ToolbarAction;
+	ResetToDefaultsEntry.ToolBarData.ResizeParams.AllowClipping = TAttribute<bool>::CreateLambda([]
+	{
+		return !UE::UnrealEd::IsScalabilityWarningVisible();
+	});
+	ResetToDefaultsEntry.SetShowInToolbarTopLevel(TAttribute<bool>::Create(&UE::UnrealEd::IsScalabilityWarningVisible));
+	ResetToDefaultsEntry.StyleNameOverride = "ViewportToolbarWarning";
+	
+	return ResetToDefaultsEntry;
+}
+
+FText GetCameraSpeedTooltip()
+{
+	return LOCTEXT("CameraSpeedSubMenu_ToolTip", "Set the camera speed.\nShortcut: Hold either mouse button and use the scroll wheel.");
+}
+
 bool ShouldShowViewportRealtimeWarning(const FEditorViewportClient& ViewportClient)
 {
-	return !ViewportClient.IsRealtime() && !ViewportClient.IsRealtimeOverrideSet() && ViewportClient.IsPerspective();
+	// Almost all usages of viewport realtime overrides are for overriding realtime to be true.
+	// There are two exceptions:
+	//  - Editor tools running in PIE, where they configure their client to be realtime and then override it to be true.
+	//  - The Editor itself overriding realtime to false all viewport clients when the app goes into the background.
+	// When realtime is disabled and Unreal goes into the background, the `false` override will match.
+	// The realtime warning should be visible in this case, otherwise it will appear and disappear depending on whether
+	// Unreal is the foreground app or not.
+	return ViewportClient.DoRealtimeAndOverridesMatch(false) && ViewportClient.IsPerspective();
 }
 
 FToolMenuEntry CreatePerformanceAndScalabilitySubmenu()
 {
-	return FToolMenuEntry::InitSubMenu(
+	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
 		"PerformanceAndScalability",
 		LOCTEXT("PerformanceAndScalabilitySubmenuLabel", "Performance and Scalability"),
 		LOCTEXT("PerformanceAndScalabilitySubmenuTooltip", "Performance and scalability tools tied to this viewport."),
@@ -2723,30 +3847,86 @@ FToolMenuEntry CreatePerformanceAndScalabilitySubmenu()
 
 				UnnamedSection.AddEntry(CreateToggleRealtimeEntry());
 
-				UnnamedSection.AddSubMenu(
-					"ScreenPercentage",
-					LOCTEXT("ScreenPercentageSubMenu", "Screen Percentage"),
-					LOCTEXT("ScreenPercentageSubMenu_ToolTip", "Customize the viewport's screen percentage"),
-					FNewToolMenuDelegate::CreateStatic(&ConstructScreenPercentageMenu)
-				);
+				if (const UUnrealEdViewportToolbarContext* Context = Submenu->FindContext<UUnrealEdViewportToolbarContext>())
+				{
+					UnnamedSection.AddEntry(CreateRemoveRealtimeOverrideEntry(Context->Viewport));
+				}
+
+				Submenu->AddMenuEntry("ScreenPercentageSubmenu", CreateScreenPercentageSubmenu());
 			}
 		)
 	);
+	Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Scalability");
+	Entry.ToolBarData.LabelOverride = FText();
+	Entry.ToolBarData.ResizeParams.ClippingPriority = 800;
+
+	return Entry;
+}
+
+bool IsScalabilityWarningVisible()
+{
+	if (!GetDefault<UEditorPerformanceSettings>()->bEnableScalabilityWarningIndicator)
+	{
+		return false;
+	}
+	
+	Scalability::FQualityLevels Current = Scalability::GetQualityLevels();
+	Scalability::FQualityLevels Default = Scalability::GetDefaultQualityLevels();
+	
+	if (FMath::IsNearlyZero(Current.ResolutionQuality))
+	{
+		// Resolution quality gets initialized to 0.0 in a fresh project, thereby using project defaults.
+		// This should still show up as "defaulted"
+		Current.ResolutionQuality = 0.0f;
+		Default.ResolutionQuality = 0.0f;	
+	}
+	
+	return Current != Default;
+}
+
+FText GetScalabilityWarningLabel()
+{
+	if (UE::UnrealEd::IsScalabilityWarningVisible())
+	{
+		const int32 QualityLevel = Scalability::GetQualityLevels().GetMinQualityLevel();
+		if (QualityLevel >= 0)
+		{
+			return FText::Format(
+				LOCTEXT("ScalabilityWarning", "Scalability: {0}"),
+				Scalability::GetScalabilityNameFromQualityLevel(QualityLevel)
+			);
+		}
+	}
+
+	return FText();
+}
+
+FText GetScalabilityWarningTooltip()
+{
+	return LOCTEXT(
+		"ScalabilityWarning_ToolTip", "Non-default scalability settings could be affecting what is shown in this viewport.\nFor example you may experience lower visual quality, reduced particle counts, and other artifacts that don't match what the scene would look like when running outside of the editor.\n\nClick to reset scalability settings to default."
+	);
+}
+
+FToolMenuEntry CreateShowSubmenu(const FNewToolMenuChoice& InSubmenuChoice)
+{
+	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
+    	"Show",
+    	LOCTEXT("ShowSubmenuLabel", "Show"),
+    	LOCTEXT("ShowSubmenuTooltip", "Show flags related to the current viewport"),
+    	InSubmenuChoice
+    );
+
+    Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Level.VisibleHighlightIcon16x");
+    Entry.ToolBarData.LabelOverride = FText();
+    Entry.ToolBarData.ResizeParams.ClippingPriority = 800;
+
+    return Entry;
 }
 
 FToolMenuEntry CreateDefaultShowSubmenu()
 {
-	return FToolMenuEntry::InitSubMenu(
-		"Show",
-		LOCTEXT("ShowSubmenuLabel", "Show"),
-		LOCTEXT("ShowSubmenuTooltip", "Show flags related to the current viewport"),
-		FNewToolMenuDelegate::CreateLambda(
-			[](UToolMenu* InMenu) -> void
-			{
-				AddDefaultShowFlags(InMenu);
-			}
-		)
-	);
+	return CreateShowSubmenu(FNewToolMenuDelegate::CreateStatic(&AddDefaultShowFlags));
 }
 
 void AddDefaultShowFlags(UToolMenu* InMenu)
@@ -2755,7 +3935,16 @@ void AddDefaultShowFlags(UToolMenu* InMenu)
 		FToolMenuSection& CommonShowFlagsSection =
 			InMenu->FindOrAddSection("CommonShowFlags", LOCTEXT("CommonShowFlagsLabel", "Common Show Flags"));
 
-		FShowFlagMenuCommands::Get().PopulateCommonShowFlagsSection(CommonShowFlagsSection);
+		FShowFlagFilter ShowFlagFilter = FShowFlagFilter(FShowFlagFilter::IncludeAllFlagsByDefault);
+		if (UUnrealEdViewportToolbarContext* EditorViewportContext = InMenu->FindContext<UUnrealEdViewportToolbarContext>())
+		{
+			for (const FEngineShowFlags::EShowFlag& Flag : EditorViewportContext->ExcludedShowMenuFlags)
+			{
+				ShowFlagFilter.ExcludeFlag(Flag);
+			}
+		}
+
+		FShowFlagMenuCommands::Get().PopulateCommonShowFlagsSection(CommonShowFlagsSection, ShowFlagFilter);
 	}
 
 	{
@@ -2773,94 +3962,89 @@ FToolMenuEntry CreateToggleRealtimeEntry()
 		FNewToolMenuSectionDelegate::CreateLambda(
 			[](FToolMenuSection& InnerSection) -> void
 			{
-				UUnrealEdViewportToolbarContext* const EditorViewportContext =
-					InnerSection.FindContext<UUnrealEdViewportToolbarContext>();
+				UUnrealEdViewportToolbarContext* const EditorViewportContext = InnerSection.FindContext<UUnrealEdViewportToolbarContext>();
 				if (!EditorViewportContext)
 				{
 					return;
 				}
 
-				TWeakPtr<SEditorViewport> EditorViewportWeak;
+				TWeakPtr<SEditorViewport> EditorViewportWeak = EditorViewportContext->Viewport;
+				
 				FToolUIAction RealtimeToggleAction;
-				if (EditorViewportContext)
-				{
-					EditorViewportWeak = EditorViewportContext->Viewport;
-
-					RealtimeToggleAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda(
-						[EditorViewportWeak](const FToolMenuContext& Context) -> void
-						{
-							if (TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
-							{
-								EditorViewport->OnToggleRealtime();
-								// Calling UToolMenu::RefreshAllWidgets here is cheating. We do it because the menu
-								// entry's TAttribute<FSlateIcon> is only called once when the menu is opened (because
-								// FBaseMenuBuilder::AddMenuEntry takes an FSlateIcon and not a TAttribute<FSlateIcon>).
-								// So when we refresh all widgets here, we force the open menu to close and hide the
-								// fact that the icon wouldn't have updated if the menu stayed open.
-								UToolMenus::Get()->RefreshAllWidgets();
-							}
-						}
-					);
-
-					RealtimeToggleAction.GetActionCheckState = FToolMenuGetActionCheckState::CreateLambda(
-						[EditorViewportWeak](const FToolMenuContext& Context) -> ECheckBoxState
-						{
-							if (TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
-							{
-								return EditorViewport->IsRealtime() ? ECheckBoxState::Checked
-																	: ECheckBoxState::Unchecked;
-							}
-							return ECheckBoxState::Undetermined;
-						}
-					);
-				}
-
-				TAttribute<FText> Tooltip;
-				{
-					const FText NonRealtimeTooltip = LOCTEXT(
-						"ToggleRealtimeTooltip_WarnRealtimeOff",
-						"This viewport is not updating in realtime.  Click to turn on realtime mode."
-					);
-					const FText RealtimeTooltip =
-						LOCTEXT("ToggleRealtimeTooltip", "Toggle realtime rendering of the viewport");
-
-					// If we can find a context with a viewport, use that to adjust the tooltip
-					// based on the viewport's realtime status.
-					if (EditorViewportContext)
+				RealtimeToggleAction.ExecuteAction = FToolMenuExecuteAction::CreateLambda(
+					[EditorViewportWeak](const FToolMenuContext& Context) -> void
 					{
-						Tooltip = TAttribute<FText>::CreateLambda(
-							[EditorViewportWeak, NonRealtimeTooltip, RealtimeTooltip]() -> FText
-							{
-								bool bDisplayTopLevel = false;
-								if (const TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
-								{
-									bDisplayTopLevel = !EditorViewport->IsRealtime();
-								}
-
-								return bDisplayTopLevel ? NonRealtimeTooltip : RealtimeTooltip;
-							}
-						);
-					}
-					else
-					{
-						Tooltip = RealtimeTooltip;
-					}
-				}
-
-				const TAttribute<FSlateIcon> Icon = TAttribute<FSlateIcon>::CreateLambda(
-					[EditorViewportWeak]() -> FSlateIcon
-					{
-						bool bIsViewportRealtime = true;
-						if (const TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
+						if (TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
 						{
-							bIsViewportRealtime = EditorViewport->IsRealtime();
+							EditorViewport->OnToggleRealtime();
 						}
-
-						return bIsViewportRealtime
-								 ? FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.ToggleRealTime")
-								 : FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.ToggleRealTimeWarning");
 					}
 				);
+
+				RealtimeToggleAction.CanExecuteAction = FToolMenuCanExecuteAction::CreateLambda(
+					[EditorViewportWeak](const FToolMenuContext& Context) -> bool
+					{
+						if (TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
+						{
+							return !EditorViewport->GetViewportClient()->IsRealtimeOverrideSet();
+						}
+						return true;
+					}
+				);
+
+				RealtimeToggleAction.GetActionCheckState = FToolMenuGetActionCheckState::CreateLambda(
+					[EditorViewportWeak](const FToolMenuContext& Context) -> ECheckBoxState
+					{
+						if (TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
+						{
+							return EditorViewport->IsRealtime() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+						}
+						return ECheckBoxState::Undetermined;
+					}
+				);
+
+				TAttribute<FText> Tooltip = TAttribute<FText>::CreateLambda([EditorViewportWeak]
+				{
+					if (const TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
+					{
+						if (EditorViewport->GetViewportClient()->IsRealtimeOverrideSet())
+						{
+							const FText Format = LOCTEXT(
+								"ToggleRealtimeTooltip_RealtimeOverrides",
+								"Realtime rendering cannot be toggled because an override has been set: {0}"
+							);
+							const FText Message =
+								EditorViewport->GetViewportClient()->GetRealtimeOverrideMessage();
+
+							return FText::Format(Format, Message);
+						}
+						
+						if (!EditorViewport->IsRealtime())
+						{
+							return LOCTEXT(
+								"ToggleRealtimeTooltip_WarnRealtimeOff", "Warning: This viewport is not updating in realtime. Click to turn on realtime mode."
+							);
+						}
+					}
+
+					return LOCTEXT("ToggleRealtimeTooltip", "Toggle realtime rendering of the viewport");
+				});
+				
+				TAttribute<FSlateIcon> Icon = TAttribute<FSlateIcon>::CreateLambda([EditorViewportWeak]
+				{
+					if (const TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
+					{
+						if (TSharedPtr<FEditorViewportClient> Client = EditorViewport->GetViewportClient())
+						{
+							if (Client->IsRealtimeOverrideSet())
+							{
+								return FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.ToggleRealTimeLocked");
+							}
+						}
+					}
+
+					return FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorViewport.RealTimeReset");
+				});
 
 				FToolMenuEntry ToggleRealtime = FToolMenuEntry::InitMenuEntry(
 					"ToggleRealtime",
@@ -2871,26 +4055,242 @@ FToolMenuEntry CreateToggleRealtimeEntry()
 					EUserInterfaceActionType::ToggleButton
 				);
 
-				// If we can find a context with a viewport, bind the top-level status of the
-				// realtime button to the viewport's realtime state where we show the realtime
-				// toggle in the top-level if the viewport is NOT realtime.
-				if (EditorViewportContext)
-				{
-					ToggleRealtime.SetShowInToolbarTopLevel(TAttribute<bool>::CreateLambda(
-						[WeakViewport = EditorViewportContext->Viewport]() -> bool
+				ToggleRealtime.SetShowInToolbarTopLevel(TAttribute<bool>::CreateLambda(
+					[WeakViewport = EditorViewportContext->Viewport]() -> bool
+					{
+						if (const TSharedPtr<SEditorViewport> EditorViewport = WeakViewport.Pin())
 						{
-							if (const TSharedPtr<SEditorViewport> EditorViewport = WeakViewport.Pin())
-							{
-								return ShouldShowViewportRealtimeWarning(*EditorViewport->GetViewportClient());
-							}
-							return false;
+							return ShouldShowViewportRealtimeWarning(*EditorViewport->GetViewportClient());
 						}
-					));
-				}
+						return false;
+					}
+				));
+
+				ToggleRealtime.ToolBarData.ResizeParams.AllowClipping = TAttribute<bool>::CreateLambda(
+					[EditorViewportWeak]() -> bool
+					{
+						if (const TSharedPtr<SEditorViewport> EditorViewport = EditorViewportWeak.Pin())
+						{
+							// Don't allow this entry to be clipped from the toolbar when the viewport isn't realtime.
+							// This to avoid that the non-relatime-viewport warning is hidden as the toolbar is shrunk.
+							if (!EditorViewport->IsRealtime())
+							{
+								return false;
+							}
+						}
+
+						return true;
+					}
+				);
+
+				// We need the warning style when we've raised this entry to the top-level toolbar to draw
+				// attention to it. However, styles are not driven by an attribute, so they cannot be updated after an
+				// FToolMenuEntry has been created. Therefor we always apply the style instead because the style
+				// will not make this entry look different when it appears in a menu, but when it appears in a toolbar
+				// we get the desired warning effect.
+				ToggleRealtime.StyleNameOverride = "ViewportToolbarWarning";
 
 				InnerSection.AddEntry(ToggleRealtime);
 			}
 		)
+	);
+}
+
+FToolMenuEntry CreateRemoveRealtimeOverrideEntry(TWeakPtr<SEditorViewport> WeakViewport)
+{
+	FUIAction Action;
+	Action.ExecuteAction = FExecuteAction::CreateLambda(
+		[WeakViewport]()
+		{
+			if (TSharedPtr<SEditorViewport> ViewportPinned = WeakViewport.Pin())
+			{
+				ViewportPinned->GetViewportClient()->PopRealtimeOverride();
+			}
+		}
+	);
+	Action.IsActionVisibleDelegate = FIsActionButtonVisible::CreateLambda(
+		[WeakViewport]() -> bool
+		{
+			if (TSharedPtr<SEditorViewport> ViewportPinned = WeakViewport.Pin())
+			{
+				return ViewportPinned->GetViewportClient()->IsRealtimeOverrideSet();
+			}
+
+			return false;
+		}
+	);
+
+	TAttribute<FText> Tooltip = TAttribute<FText>::CreateLambda(
+		[WeakViewport]()
+		{
+			if (TSharedPtr<SEditorViewport> ViewportPinned = WeakViewport.Pin())
+			{
+				return FText::Format(
+					LOCTEXT(
+						"DisableRealtimeOverrideToolTip", "Realtime is currently overridden by \"{0}\". Click to remove that override."
+					),
+					ViewportPinned->GetViewportClient()->GetRealtimeOverrideMessage()
+				);
+			}
+
+			return FText::GetEmpty();
+		}
+	);
+
+	return FToolMenuEntry::InitMenuEntry(
+		"DisableRealtimeOverride", LOCTEXT("DisableRealtimeOverride", "Disable Realtime Override"), Tooltip, FSlateIcon(), Action
+	);
+}
+
+FOnViewportClientCamSpeedChanged& OnViewportClientCamSpeedChanged()
+{
+	static FOnViewportClientCamSpeedChanged OnViewportClientCamSpeedChangedDelegate;
+	return OnViewportClientCamSpeedChangedDelegate;
+}
+
+FOnViewportClientCamSpeedScalarChanged& OnViewportClientCamSpeedScalarChanged()
+{
+	static FOnViewportClientCamSpeedScalarChanged OnViewportClientCamSpeedScalarChangedDelegate;
+	return OnViewportClientCamSpeedScalarChangedDelegate;
+}
+
+FToolMenuEntry CreateCameraSpeedSlider(const TWeakPtr<::SEditorViewport>& InEditorViewportWeak)
+{
+	FToolMenuEntry CameraSpeedSliderEntry = FToolMenuEntry::InitMenuEntry(
+		"CameraSpeed", FUIAction(FExecuteAction()), CreateCameraSpeedSliderWidget(InEditorViewportWeak)
+	);
+	
+	CameraSpeedSliderEntry.ToolTip = LOCTEXT("CameraSpeedSliderTooltip", "Sets the speed of the camera in FPS mode.\n\nCan be changed on the fly by scrolling the mouse wheel\nwhile holding the left or right mouse button.");
+
+	return CameraSpeedSliderEntry;
+}
+
+FToolMenuEntry CreateCameraSpeedScalarSlider(TWeakPtr<::SEditorViewport> InEditorViewportWeak)
+{
+	constexpr float MinSpeed = 1.0f;
+	constexpr float MaxSpeed = 128.0f;
+
+	return UE::UnrealEd::CreateNumericEntry(
+		"CameraSpeedScalar",
+		LOCTEXT("CameraSpeedScalarLabel", "Speed Scalar"),
+		LOCTEXT("CameraSpeedScalarTooltip", "Multiplies the effective value of the camera slider.\n\nEffectively changes how quickly changing the slider changes camera speed."),
+		FCanExecuteAction(),
+		UE::UnrealEd::FNumericEntryExecuteActionDelegate::CreateLambda(
+			[InEditorViewportWeak](float InValue)
+			{
+				if (TSharedPtr<::SEditorViewport> LevelViewport = InEditorViewportWeak.Pin())
+				{
+					UE::UnrealEd::Private::SetCameraSpeedScalarValue(LevelViewport.ToSharedRef(), InValue);
+				}
+			}
+		),
+		TAttribute<float>::CreateLambda(
+			[InEditorViewportWeak]()
+			{
+				if (TSharedPtr<::SEditorViewport> Viewport = InEditorViewportWeak.Pin())
+				{
+					return UE::UnrealEd::Private::GetCamSpeedScalarSliderPosition(Viewport.ToSharedRef());
+				}
+
+				return MinSpeed;
+			}
+		),
+		MinSpeed,
+		MaxSpeed,
+		1
+	);
+}
+
+FToolMenuEntry CreateCameraSpeedMenu()
+{
+	return FToolMenuEntry::InitDynamicEntry(
+		"CameraSpeedMenuDynamicSection",
+		FNewToolMenuSectionDelegate::CreateLambda(
+			[](FToolMenuSection& InDynamicSection)
+			{
+				FToolMenuEntry& Entry = InDynamicSection.AddSubMenu(
+					"CameraSpeed",
+					LOCTEXT("CameraSpeedSubMenu", "Camera Speed"),
+					UE::UnrealEd::GetCameraSpeedTooltip(),
+					FNewToolMenuDelegate::CreateLambda(
+						[](UToolMenu* InMenu)
+						{
+							FToolMenuSection& CameraSpeedSection =
+								InMenu->AddSection("CameraSpeed", LOCTEXT("CameraSpeedLabel", "Camera Speed"));
+
+							if (UUnrealEdViewportToolbarContext* const Context =
+									InMenu->FindContext<UUnrealEdViewportToolbarContext>())
+							{
+								CameraSpeedSection.AddEntry(CreateCameraSpeedSlider(Context->Viewport));
+								CameraSpeedSection.AddEntry(CreateCameraSpeedScalarSlider(Context->Viewport));
+								CameraSpeedSection.AddMenuEntry(FEditorViewportCommands::Get().ToggleDistanceBasedCameraSpeed);
+							}
+						}
+					),
+					false,
+					FSlateIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.CameraSpeed"))
+				);
+
+				if (UUnrealEdViewportToolbarContext* Context =
+						InDynamicSection.FindContext<UUnrealEdViewportToolbarContext>())
+				{
+					Entry.ToolBarData.LabelOverride = TAttribute<FText>::CreateLambda(
+						[WeakViewport = Context->Viewport]()
+						{
+							return UE::UnrealEd::GetCameraSpeedLabel(WeakViewport);
+						}
+					);
+
+					// Don't show camera speed raised entry if viewport is orthographic (or missing)
+					Entry.SetShowInToolbarTopLevel(
+						TAttribute<bool>::CreateLambda(
+							[WeakViewport = Context->Viewport]() -> bool
+							{
+								if (const TSharedPtr<SEditorViewport>& ViewportPinned = WeakViewport.Pin())
+								{
+									if (const TSharedPtr<FEditorViewportClient>& ViewportClient =
+											ViewportPinned->GetViewportClient())
+									{
+										return ViewportClient->IsPerspective();
+									}
+								}
+
+								return false;
+							}
+						)
+					);
+				}
+
+				Entry.ToolBarData.PlacementOverride = MenuPlacement_BelowRightAnchor;
+			}
+		)
+	);
+}
+
+TAttribute<EVisibility> GetPerspectiveOnlyVisibility(const TSharedPtr<FEditorViewportClient>& InViewportClient)
+{
+	return TAttribute<EVisibility>::CreateLambda([IsPerspective = GetIsPerspectiveAttribute(InViewportClient)]
+	{
+		return IsPerspective.Get() ? EVisibility::Visible : EVisibility::Collapsed;
+	});
+}
+
+TAttribute<bool> GetIsPerspectiveAttribute(const TSharedPtr<FEditorViewportClient>& InViewportClient)
+{
+	if (!InViewportClient.IsValid())
+	{
+		return false;
+	}
+
+	return TAttribute<bool>::CreateLambda(
+		[WeakViewport = InViewportClient.ToWeakPtr()]
+		{
+			if (const TSharedPtr<FEditorViewportClient>& ViewportClient = WeakViewport.Pin())
+			{
+				return ViewportClient->IsPerspective();
+			}
+			return false;
+		}
 	);
 }
 

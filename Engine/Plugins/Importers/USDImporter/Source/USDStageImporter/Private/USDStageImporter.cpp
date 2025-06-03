@@ -2,6 +2,7 @@
 
 #include "USDStageImporter.h"
 
+#include "Objects/USDSchemaTranslator.h"
 #include "USDAssetCache3.h"
 #include "USDAssetImportData.h"
 #include "USDAssetUserData.h"
@@ -11,12 +12,10 @@
 #include "USDErrorUtils.h"
 #include "USDGeomMeshConversion.h"
 #include "USDInfoCacheObject.h"
-#include "USDLog.h"
 #include "USDObjectUtils.h"
 #include "USDPrimLinkCacheObject.h"
 #include "USDPrimTwin.h"
 #include "USDSchemasModule.h"
-#include "USDSchemaTranslator.h"
 #include "USDStageImportContext.h"
 #include "USDStageImportOptions.h"
 #include "USDTypesConversion.h"
@@ -82,7 +81,7 @@ namespace UE::USDStageImporter::Private
 			return;
 		}
 
-		UsdUtils::StartMonitoringErrors();
+		FScopedUsdMessageLog ScopedLog;
 
 		UE::FUsdStage Stage;
 		if (bNeedsMasking)
@@ -140,24 +139,14 @@ namespace UE::USDStageImporter::Private
 			);
 		}
 
-		TArray<FString> ErrorStrings = UsdUtils::GetErrorsAndStopMonitoring();
-		FString Error = FString::Join(ErrorStrings, TEXT("\n"));
-
-		if (Error.IsEmpty())
+		if (FUsdLogManager::HasAccumulatedErrors())
 		{
-			ImportContext.Stage = Stage;
+			ImportContext.Stage = UE::FUsdStage();
+			USD_LOG_USERERROR(FText::Format(LOCTEXT("CouldNotImportUSDFile", "Could not import USD file {0}"), FText::FromString(FilePath)));
 		}
 		else
 		{
-			ImportContext.Stage = UE::FUsdStage();
-			FUsdLogManager::LogMessage(
-				EMessageSeverity::Error,
-				FText::Format(
-					LOCTEXT("CouldNotImportUSDFile", "Could not import USD file {0}\n {1}"),
-					FText::FromString(FilePath),
-					FText::FromString(Error)
-				)
-			);
+			ImportContext.Stage = Stage;
 		}
 	}
 
@@ -199,7 +188,7 @@ namespace UE::USDStageImporter::Private
 		}
 
 		FActorSpawnParameters SpawnParameters;
-		SpawnParameters.ObjectFlags = ImportContext.ImportObjectFlags & ~RF_Standalone;
+		SpawnParameters.ObjectFlags = ImportContext.ImportObjectFlags & ~(RF_Standalone | RF_Public | RF_Transient);
 		SpawnParameters.OverrideLevel = Level;
 
 		// We always spawn another scene actor regardless of collision or whether the level already has one,
@@ -270,13 +259,11 @@ namespace UE::USDStageImporter::Private
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(CreateAssetsForPrims);
 
-		IUsdSchemasModule& UsdSchemasModule = FModuleManager::Get().LoadModuleChecked<IUsdSchemasModule>(TEXT("USDSchemas"));
-
 		FScopedSlowTask SlowTask(Prims.Num(), ProgressMessage);
 
 		for (const UE::FUsdPrim& Prim : Prims)
 		{
-			if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = UsdSchemasModule.GetTranslatorRegistry().CreateTranslatorForSchema(
+			if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = FUsdSchemaTranslatorRegistry::Get().CreateTranslatorForSchema(
 					TranslationContext.AsShared(),
 					UE::FUsdTyped(Prim)
 				))
@@ -321,11 +308,9 @@ namespace UE::USDStageImporter::Private
 			return;
 		}
 
-		IUsdSchemasModule& UsdSchemasModule = FModuleManager::Get().LoadModuleChecked<IUsdSchemasModule>(TEXT("USDSchemas"));
-
-		auto PruneCollapsedMeshes = [&UsdSchemasModule, &TranslationContext](const UE::FUsdPrim& UsdPrim) -> bool
+		auto PruneCollapsedMeshes = [&TranslationContext](const UE::FUsdPrim& UsdPrim) -> bool
 		{
-			if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = UsdSchemasModule.GetTranslatorRegistry().CreateTranslatorForSchema(
+			if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = FUsdSchemaTranslatorRegistry::Get().CreateTranslatorForSchema(
 					TranslationContext.AsShared(),
 					UE::FUsdTyped(UsdPrim)
 				))
@@ -377,8 +362,6 @@ namespace UE::USDStageImporter::Private
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(ImportActor);
 
-		IUsdSchemasModule& UsdSchemasModule = FModuleManager::Get().LoadModuleChecked<IUsdSchemasModule>(TEXT("USDSchemas"));
-
 		FScopedSlowTask SlowTask(3, LOCTEXT("ImportActor", "Importing Actor"));
 
 		bool bExpandChilren = true;
@@ -386,7 +369,7 @@ namespace UE::USDStageImporter::Private
 
 		// Spawn components and/or actors for this prim
 		UE::FSdfPath PrimPath = Prim.GetPrimPath();
-		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = UsdSchemasModule.GetTranslatorRegistry()
+		if (TSharedPtr<FUsdSchemaTranslator> SchemaTranslator = FUsdSchemaTranslatorRegistry::Get()
 																	.CreateTranslatorForSchema(TranslationContext.AsShared(), UE::FUsdTyped(Prim)))
 		{
 			Component = SchemaTranslator->CreateComponents();
@@ -630,14 +613,11 @@ namespace UE::USDStageImporter::Private
 		UPackage* Package = ExistingPackage ? ExistingPackage : CreatePackage(*TargetPackagePath);
 		if (!Package)
 		{
-			FUsdLogManager::LogMessage(
-				EMessageSeverity::Error,
-				FText::Format(
-					LOCTEXT("PublishFailure", "Failed to get destination package at '{0}' for imported asset '{1}'!"),
-					FText::FromString(TargetPackagePath),
-					FText::FromName(Asset->GetFName())
-				)
-			);
+			USD_LOG_USERERROR(FText::Format(
+				LOCTEXT("PublishFailure", "Failed to get destination package at '{0}' for imported asset '{1}'!"),
+				FText::FromString(TargetPackagePath),
+				FText::FromName(Asset->GetFName())
+			));
 			return nullptr;
 		}
 		Package->FullyLoad();
@@ -1202,10 +1182,7 @@ namespace UE::USDStageImporter::Private
 
 		if (!ImportContext.SceneActor)
 		{
-			FUsdLogManager::LogMessage(
-				EMessageSeverity::Error,
-				LOCTEXT("NoSceneActor", "Failed to publish actors as there was no scene actor available!")
-			);
+			USD_LOG_USERERROR(LOCTEXT("NoSceneActor", "Failed to publish actors as there was no scene actor available!"));
 			return;
 		}
 
@@ -1316,10 +1293,21 @@ namespace UE::USDStageImporter::Private
 
 		// Remap references held by assets that were moved directly to the destination package, and won't be in ProcessedObjectsToRemap
 		TSet<UObject*> Referencers = PublishedObjects;
-		if (AActor* SceneActor = ImportContext.SceneActor)
+		if (GEditor)
 		{
-			// Remap references to spawned actors
-			Referencers.Add(ImportContext.SceneActor->GetWorld()->GetCurrentLevel());
+			// Remap references to spawned assets/actors from all worlds.
+			// Checking EditorPreview worlds also lets us remap references from components inside Blueprint viewports
+			const TIndirectArray<FWorldContext> WorldContexts = GEngine->GetWorldContexts();
+			for (const FWorldContext& Context : WorldContexts)
+			{
+				if (Context.WorldType == EWorldType::Editor || Context.WorldType == EWorldType::EditorPreview)
+				{
+					if (UWorld* World = Context.World())
+					{
+						Referencers.Add(World);
+					}
+				}
+			}
 		}
 		for (const TPair<UObject*, UObject*>& Pair : ProcessedObjectsToRemap)
 		{
@@ -1331,7 +1319,8 @@ namespace UE::USDStageImporter::Private
 		// Note we don't care if transient assets reference each other, as we'll delete them all at once anyway
 		for (UObject* Referencer : Referencers)
 		{
-			if (!Referencer || Referencer->GetOutermost() == GetTransientPackage())
+			// Allow remapping references from transient worlds in particular because that's where the EditorPreview worlds live
+			if (!Referencer || (!Referencer->IsA<UWorld>() && Referencer->GetOutermost() == GetTransientPackage()))
 			{
 				continue;
 			}
@@ -1342,7 +1331,7 @@ namespace UE::USDStageImporter::Private
 		}
 	}
 
-	void CallAssetsPostEditChange(const TSet<UObject*>& PublishedObjects)
+	void PostRemapAssets(const TSet<UObject*>& PublishedObjects)
 	{
 		for (UObject* PublishedObject : PublishedObjects)
 		{
@@ -1355,6 +1344,18 @@ namespace UE::USDStageImporter::Private
 				// PostEditChange rebuilds those proxies from the UMaterialInstance's parameters, which *have* been
 				// remapped by our RemapReferences and RemapSoftReferences functions.
 				Material->PostEditChange();
+			}
+			else if (UAnimSequence* AnimSequence = Cast<UAnimSequence>(PublishedObject))
+			{
+				// Refresh AnimSequences: They contain internal transient ControlRigs that won't be remapped properly via RemapReferences or
+				// RemapSoftReferences and may be left trying to point at the original skeletons.
+				//
+				// Realistically we should probably do this with *every* asset type, as they may all have complex transient references to
+				// other assets that don't get picked up by the simple FProperty remapping mentioned above... The properties should be the
+				// only references that get serialized however, so if we remap the properties and then PostLoad() we should hopefully be able
+				// to achieve a valid state every time, as it should cause these assets to rebuild their transient info from their deserialized
+				// (and remapped) properties. It seems that only UAnimSequences are complex enough to require this at this time though
+				AnimSequence->PostLoad();
 			}
 		}
 	}
@@ -1565,7 +1566,7 @@ namespace UE::USDStageImporter::Private
 			FString EventName = Operation;
 			if (Asset)
 			{
-				FString ClassName = Asset->GetClass()->GetName();
+				const FString ClassName = IUsdClassesModule::GetClassNameForAnalytics(Asset);
 
 				// e.g. "Reimport.StaticMesh"
 				EventName = FString::Printf(TEXT("%s.%s"), *EventName, *ClassName);
@@ -1577,86 +1578,7 @@ namespace UE::USDStageImporter::Private
 				UsdUtils::AddAnalyticsAttributes(*ImportContext.ImportOptions, EventAttributes);
 			}
 
-			int32 NumStaticMeshes = 0;
-			int32 NumSkeletalMeshes = 0;
-			int32 NumMaterials = 0;
-			int32 NumAnimSequences = 0;
-			int32 NumLevelSequences = 0;
-			int32 NumTextures = 0;
-			int32 NumGeometryCaches = 0;
-			int32 NumGroomAssets = 0;
-			int32 NumGroomBindings = 0;
-			int32 NumGroomCaches = 0;
-			int32 NumSparseVolumeTextures = 0;
-			int32 NumSounds = 0;
-			for (UObject* ImportedAsset : ImportedAssets)
-			{
-				if (!ImportedAsset)
-				{
-					continue;
-				}
-
-				if (ImportedAsset->IsA<UStaticMesh>())
-				{
-					++NumStaticMeshes;
-				}
-				else if (ImportedAsset->IsA<USkeletalMesh>())
-				{
-					++NumSkeletalMeshes;
-				}
-				else if (ImportedAsset->IsA<UMaterialInterface>())
-				{
-					++NumMaterials;
-				}
-				else if (ImportedAsset->IsA<UAnimSequence>())
-				{
-					++NumAnimSequences;
-				}
-				else if (ImportedAsset->IsA<ULevelSequence>())
-				{
-					++NumLevelSequences;
-				}
-				else if (ImportedAsset->IsA<UTexture>())
-				{
-					++NumTextures;
-				}
-				else if (ImportedAsset->IsA<UGeometryCache>())
-				{
-					++NumGeometryCaches;
-				}
-				else if (ImportedAsset->IsA<UGroomAsset>())
-				{
-					++NumGroomAssets;
-				}
-				else if (ImportedAsset->IsA<UGroomBindingAsset>())
-				{
-					++NumGroomBindings;
-				}
-				else if (ImportedAsset->IsA<UGroomCache>())
-				{
-					++NumGroomCaches;
-				}
-				else if (ImportedAsset->IsA<USparseVolumeTexture>())
-				{
-					++NumSparseVolumeTextures;
-				}
-				else if (ImportedAsset->IsA<USoundBase>())
-				{
-					++NumSounds;
-				}
-			}
-			EventAttributes.Emplace(TEXT("NumStaticMeshes"), LexToString(NumStaticMeshes));
-			EventAttributes.Emplace(TEXT("NumSkeletalMeshes"), LexToString(NumSkeletalMeshes));
-			EventAttributes.Emplace(TEXT("NumMaterials"), LexToString(NumMaterials));
-			EventAttributes.Emplace(TEXT("NumAnimSequences"), LexToString(NumAnimSequences));
-			EventAttributes.Emplace(TEXT("NumLevelSequences"), LexToString(NumLevelSequences));
-			EventAttributes.Emplace(TEXT("NumTextures"), LexToString(NumTextures));
-			EventAttributes.Emplace(TEXT("NumGeometryCaches"), LexToString(NumGeometryCaches));
-			EventAttributes.Emplace(TEXT("NumGroomAssets"), LexToString(NumGroomAssets));
-			EventAttributes.Emplace(TEXT("NumGroomBindings"), LexToString(NumGroomBindings));
-			EventAttributes.Emplace(TEXT("NumGroomCaches"), LexToString(NumGroomCaches));
-			EventAttributes.Emplace(TEXT("NumSparseVolumeTextures"), LexToString(NumSparseVolumeTextures));
-			EventAttributes.Emplace(TEXT("NumSounds"), LexToString(NumSounds));
+			IUsdClassesModule::AddAssetCountAttributes(ImportedAssets, EventAttributes);
 
 			FString RootLayerIdentifier = ImportContext.FilePath;
 			if (ImportContext.Stage)
@@ -1788,10 +1710,7 @@ void UUsdStageImporter::ImportFromFile(FUsdStageImportContext& ImportContext)
 #if USE_USD_SDK
 	if (!ImportContext.World)
 	{
-		FUsdLogManager::LogMessage(
-			EMessageSeverity::Error,
-			LOCTEXT("NoWorldError", "Failed to import USD Stage because the target UWorld is invalid!")
-		);
+		USD_LOG_USERERROR(LOCTEXT("NoWorldError", "Failed to import USD Stage because the target UWorld is invalid!"));
 		return;
 	}
 
@@ -1819,7 +1738,7 @@ void UUsdStageImporter::ImportFromFile(FUsdStageImportContext& ImportContext)
 
 	if (!ImportContext.Stage)
 	{
-		FUsdLogManager::LogMessage(EMessageSeverity::Error, LOCTEXT("NoStageError", "Failed to open the USD Stage!"));
+		USD_LOG_USERERROR(LOCTEXT("NoStageError", "Failed to open the USD Stage!"));
 		return;
 	}
 
@@ -1941,6 +1860,7 @@ void UUsdStageImporter::ImportFromFile(FUsdStageImportContext& ImportContext)
 	TranslationContext->RenderContext = ImportContext.ImportOptions->RenderContextToImport;
 	TranslationContext->MaterialPurpose = ImportContext.ImportOptions->MaterialPurpose;
 	TranslationContext->RootMotionHandling = ImportContext.ImportOptions->RootMotionHandling;
+	TranslationContext->FallbackCollisionType = ImportContext.ImportOptions->FallbackCollisionType;
 	TranslationContext->SubdivisionLevel = ImportContext.ImportOptions->SubdivisionLevel;
 	TranslationContext->MetadataOptions = ImportContext.ImportOptions->MetadataOptions;
 	TranslationContext->ParentComponent = ImportContext.SceneActor ? ImportContext.SceneActor->GetRootComponent() : nullptr;
@@ -1988,7 +1908,7 @@ void UUsdStageImporter::ImportFromFile(FUsdStageImportContext& ImportContext)
 		ImportContext.ImportOptions->ExistingActorPolicy,
 		AssetsToFinalize
 	);
-	UE::USDStageImporter::Private::CallAssetsPostEditChange(PublishedAssets);
+	UE::USDStageImporter::Private::PostRemapAssets(PublishedAssets);
 	UE::USDStageImporter::Private::BroadcastImportEvents(PublishedAssets);
 	UE::USDStageImporter::Private::RefreshComponents(ImportContext.SceneActor, ImportContext.ImportOptions->bImportAtSpecificTimeCode);
 
@@ -2007,7 +1927,7 @@ void UUsdStageImporter::ImportFromFile(FUsdStageImportContext& ImportContext)
 	{
 		double ElapsedSeconds = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
 		UE::USDStageImporter::Private::SendAnalytics(ImportContext, nullptr, TEXT("Import"), PublishedAssets, ElapsedSeconds);
-		UE_LOG(LogUsd, Log, TEXT("Imported '%s' in %.3f seconds."), *ImportContext.FilePath, ElapsedSeconds);
+		USD_LOG_INFO(TEXT("Imported '%s' in %.3f seconds."), *ImportContext.FilePath, ElapsedSeconds);
 
 		UsdUnreal::Analytics::CollectSchemaAnalytics(ImportContext.Stage, TEXT("Import"));
 	}
@@ -2044,7 +1964,7 @@ bool UUsdStageImporter::ReimportSingleAsset(
 
 	if (!ImportContext.Stage)
 	{
-		FUsdLogManager::LogMessage(EMessageSeverity::Error, LOCTEXT("NoStageError", "Failed to open the USD Stage!"));
+		USD_LOG_USERERROR(LOCTEXT("NoStageError", "Failed to open the USD Stage!"));
 		return bSuccess;
 	}
 
@@ -2159,6 +2079,7 @@ bool UUsdStageImporter::ReimportSingleAsset(
 	TranslationContext->RenderContext = ImportContext.ImportOptions->RenderContextToImport;
 	TranslationContext->MaterialPurpose = ImportContext.ImportOptions->MaterialPurpose;
 	TranslationContext->RootMotionHandling = ImportContext.ImportOptions->RootMotionHandling;
+	TranslationContext->FallbackCollisionType = ImportContext.ImportOptions->FallbackCollisionType;
 	TranslationContext->SubdivisionLevel = ImportContext.ImportOptions->SubdivisionLevel;
 	TranslationContext->MetadataOptions = ImportContext.ImportOptions->MetadataOptions;
 	TranslationContext->KindsToCollapse = (EUsdDefaultKind)ImportContext.ImportOptions->KindsToCollapse;
@@ -2233,10 +2154,10 @@ bool UUsdStageImporter::ReimportSingleAsset(
 			AssetsToFinalize
 		);
 
-		TSet<UObject*> PublishedAssetsAndDependencies;
-		UE::USDStageImporter::Private::RemapReferences(ImportContext, {OutReimportedAsset}, ObjectsToRemap);
-		UE::USDStageImporter::Private::RemapSoftReferences(ImportContext, {OutReimportedAsset}, SoftObjectsToRemap);
-		UE::USDStageImporter::Private::CallAssetsPostEditChange(PublishedAssetsAndDependencies);
+		TSet<UObject*> PublishedAssetsAndDependencies{OutReimportedAsset};
+		UE::USDStageImporter::Private::RemapReferences(ImportContext, PublishedAssetsAndDependencies, ObjectsToRemap);
+		UE::USDStageImporter::Private::RemapSoftReferences(ImportContext, PublishedAssetsAndDependencies, SoftObjectsToRemap);
+		UE::USDStageImporter::Private::PostRemapAssets(PublishedAssetsAndDependencies);
 
 		bSuccess = OutReimportedAsset != nullptr && ActiveAssets.Contains(ReimportedObject);
 	}
@@ -2261,7 +2182,7 @@ bool UUsdStageImporter::ReimportSingleAsset(
 	{
 		double ElapsedSeconds = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
 		UE::USDStageImporter::Private::SendAnalytics(ImportContext, ReimportedObject, TEXT("Reimport"), {ReimportedObject}, ElapsedSeconds);
-		UE_LOG(LogUsd, Log, TEXT("Re-imported '%s' in %.3f seconds."), *ImportContext.FilePath, ElapsedSeconds);
+		USD_LOG_INFO(TEXT("Re-imported '%s' in %.3f seconds."), *ImportContext.FilePath, ElapsedSeconds);
 
 		UsdUnreal::Analytics::CollectSchemaAnalytics(ImportContext.Stage, TEXT("Reimport"));
 	}

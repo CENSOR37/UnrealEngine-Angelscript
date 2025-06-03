@@ -292,6 +292,31 @@ namespace BuildPatchServices
 		bool bAllowConcurrentExecution;
 		// Whether to gather individual file operation statistics during install
 		bool bTrackFileOperations;
+
+		// Whether the file constructor is allowed to spawn multiple threads for IO read/write servicing.
+		// Unset uses Engine.ini value [Portal.BuildPatch]ConstructorSpawnAdditionalIOThreads if present, FFileConstructorConfig::bDefaultSpawnAdditionalIOThreads otherwise.
+		TOptional<bool> ConstructorSpawnAdditionalIOThreads;
+		// File constructor batch size, in MB. File will attempt to fill/write this chunk size to disk. 
+		// Unset uses Engine.ini value [Portal.BuildPatch]ConstructorIOBatchSizeMB if present, FFileConstructorConfig::DefaultIOBatchSizeMB otherwise.
+		TOptional<int32> ConstructorIOBatchSizeMB;
+
+		// File constructor buffer size, in MB. This affects constructor performance heavily and must be at least big enough to fit a batch. 
+		// For purely disk->disk installs, this can be relatively small - even 2x batch size will facilitate multiple GB/s installations. However
+		// for cloud/download installs this needs to be fairly large to mitigate the effect of out of order download completion. 
+		// Unset uses Engine.ini value [Portal.BuildPatch]ConstructorIOBufferSizeMB if present, FFileConstructorConfig::DefaultIOBufferSizeMB otherwise.
+		TOptional<int32> ConstructorIOBufferSizeMB;
+
+		// Whether the file construction should adhere to file system write limits. If a write limit is hit, writing will stall until
+		// sufficient quota exists for the write. Inheritance for this property is:
+		// CVar BuildPatchFileConstructor.bStallWhenFileSystemThrottled, which defaults to true.
+		// if set, this member.
+		TOptional<bool> ConstructorStallWhenFileSystemThrottled;
+
+		// Whether to disable resume on clean installs below a given threshold, in megabytes. 0 means "never disable".
+		// Inheritance:
+		// CVar BuildPatchFileConstructor.DisableResumeBelowMB, which defaults to 0.
+		// if set, this member
+		TOptional<int32> ConstructorDisableResumeBelowMB;
 	};
 
 	/**

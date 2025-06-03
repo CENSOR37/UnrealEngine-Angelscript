@@ -322,10 +322,13 @@ void FTreeNode::BuildChildNodesRecursive(IFieldIterator& FieldIterator, IFieldEx
 	ChildNodes.Reset();
 
 	const UStruct* ChildStructType = nullptr;
+	const UStruct* CurrentFieldOwner = nullptr;
+	FName CurrentFieldName = NAME_None;
 	if (bIsStructProperty || bIsObjectProperty)
 	{
 		check(!PropertyName.IsNone());
-		const UStruct* CurrentFieldOwner = FieldOwner.Get();
+		CurrentFieldName = PropertyName;
+		CurrentFieldOwner = FieldOwner.Get();
 		FProperty* PropertyPtr = CurrentFieldOwner ? CurrentFieldOwner->FindPropertyByName(PropertyName) : nullptr;
 		if (const FStructProperty* StructProperty = CastField<const FStructProperty>(PropertyPtr))
 		{
@@ -362,7 +365,8 @@ void FTreeNode::BuildChildNodesRecursive(IFieldIterator& FieldIterator, IFieldEx
 	}
 	else if (!FunctionName.IsNone())
 	{
-		const UStruct* CurrentFieldOwner = FieldOwner.Get();
+		CurrentFieldOwner = FieldOwner.Get();
+		CurrentFieldName = FunctionName;
 		UFunction* FunctionPtr = CurrentFieldOwner ? CastChecked<const UClass>(CurrentFieldOwner)->FindFunctionByName(FunctionName) : nullptr;
 		if (FunctionPtr)
 		{
@@ -376,11 +380,12 @@ void FTreeNode::BuildChildNodesRecursive(IFieldIterator& FieldIterator, IFieldEx
 	else if (const TSharedPtr<FContainer> ContainerPin = Container.Pin())
 	{
 		ChildStructType = ContainerPin->GetStruct();
+		CurrentFieldName = FName(ContainerPin->GetDisplayName().Get(FText::GetEmpty()).ToString());
 	}
 
 	if (ChildStructType)
 	{
-		for (const FFieldVariant& FieldIt : FieldIterator.GetFields(ChildStructType))
+		for (const FFieldVariant& FieldIt : FieldIterator.GetFields(ChildStructType, CurrentFieldName, CurrentFieldOwner))
 		{
 			if (const FProperty* PropertyIt = FieldIt.Get<FProperty>())
 			{
@@ -517,6 +522,8 @@ TSharedRef<SWidget> FPropertyViewerImpl::Construct(const SPropertyViewer::FArgum
 	FilterHandler->SetFilter(SearchFilter.Get());
 	FilterHandler->SetRootItems(&TreeSource, &FilteredTreeSource);
 	FilterHandler->SetGetChildrenDelegate(FTreeFilter::FOnGetChildren::CreateRaw(this, &FPropertyViewerImpl::HandleGetChildren));
+
+	OverrideIconColorSettings = InArgs._OverrideIconColorSettings;
 
 	TSharedPtr<SHorizontalBox> SearchBox;
 	if (InArgs._bShowSearchBox || InArgs._SearchBoxPreSlot.Widget != SNullWidget::NullWidget || InArgs._SearchBoxPostSlot.Widget != SNullWidget::NullWidget)
@@ -969,14 +976,16 @@ TSharedRef<ITableRow> FPropertyViewerImpl::HandleGenerateRow(TSharedPtr<FTreeNod
 				ItemWidget = SNew(SFieldName, Class)
 					.bShowIcon(true)
 					.bSanitizeName(bSanitizeName)
-					.OverrideDisplayName(Item->GetOverrideDisplayName());
+					.OverrideDisplayName(Item->GetOverrideDisplayName())
+					.OverrideIconColorSettings(OverrideIconColorSettings);
 			}
 			if (const UScriptStruct* Struct = Cast<const UScriptStruct>(ContainerPin->GetStruct()))
 			{
 				ItemWidget = SNew(SFieldName, Struct)
 					.bShowIcon(true)
 					.bSanitizeName(bSanitizeName)
-					.OverrideDisplayName(Item->GetOverrideDisplayName());
+					.OverrideDisplayName(Item->GetOverrideDisplayName())
+					.OverrideIconColorSettings(OverrideIconColorSettings);
 			}
 		}
 	}
@@ -992,6 +1001,7 @@ TSharedRef<ITableRow> FPropertyViewerImpl::HandleGenerateRow(TSharedPtr<FTreeNod
 						.bShowIcon(bShowFieldIcon)
 						.bSanitizeName(bSanitizeName)
 						.OverrideDisplayName(Item->GetOverrideDisplayName())
+						.OverrideIconColorSettings(OverrideIconColorSettings)
 						.HighlightText(HighlightText);
 					Item->PropertyWidget = FieldName;
 					ItemWidget = FieldName;
@@ -1002,6 +1012,7 @@ TSharedRef<ITableRow> FPropertyViewerImpl::HandleGenerateRow(TSharedPtr<FTreeNod
 						.bShowIcon(bShowFieldIcon)
 						.bSanitizeName(bSanitizeName)
 						.OverrideDisplayName(Item->GetOverrideDisplayName())
+						.OverrideIconColorSettings(OverrideIconColorSettings)
 						.HighlightText(HighlightText);
 					Item->PropertyWidget = FieldName;
 					ItemWidget = FieldName;

@@ -8,12 +8,10 @@ public class IoStoreHttpClient : ModuleRules
 	{
 		PublicDependencyModuleNames.Add("Core");
 		PublicDependencyModuleNames.Add("TraceLog");
-		PrivateDependencyModuleNames.AddRange(
-			new string[] {
-				"OpenSSL",
-			}
-		);
 
-		UnsafeTypeCastWarningLevel = WarningLevel.Error; 
+		PrivateDependencyModuleNames.Add("OpenSSL");
+		PrivateDefinitions.Add("IAS_HTTP_HAS_OPENSSL=1");
+
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error; 
 	}
 }

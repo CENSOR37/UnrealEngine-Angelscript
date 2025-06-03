@@ -5,32 +5,40 @@
 #include "../LightFunctionAtlas/LightFunctionAtlasCommon.usf"
 #include "../Nanite/NaniteHZBCull.ush"
 
+uint VolumeDownsampleFactorMultShift;
+
 /** 
- * Returns sample jitter offset in the range [0, DOWNSAMPLE_FACTOR - 1]
+ * Returns sample jitter offset in the range [0, VOLUME_DOWNSAMPLE_FACTOR - 1]
  */
 uint3 GetSampleVoxelCoordJitter(uint3 DownsampledVolumeCoord)
 {
-	uint3 CellIndex = DownsampledVolumeCoord % 2;
-	uint LinearIndex = CellIndex.x + CellIndex.y * 2 + CellIndex.z * 4;
-	LinearIndex = (LinearIndex + MegaLightsStateFrameIndex) % 8;
+	uint3 Jitter = 0;
 
-	// #ml_todo: investigate whether this produces a good pattern
-	// 4-rooks sampling pattern
-	uint3 Jitter;
-	Jitter.x = LinearIndex & 0x04 ? 0 : 1;
-	Jitter.y = LinearIndex & 0x02 ? 1 : 0;
-	Jitter.z = LinearIndex & 0x01 ? 0 : 1;
-	return 0;
+	if (VolumeDownsampleFactorMultShift > 0)
+	{
+// 		uint3 CellIndex = DownsampledVolumeCoord % 2;
+// 		uint LinearIndex = CellIndex.x + CellIndex.y * 2 + CellIndex.z * 4;
+// 		LinearIndex = (LinearIndex + MegaLightsStateFrameIndex) % 8;
+// 
+// 		// #ml_todo: investigate whether this produces a good pattern
+// 		// 4-rooks sampling pattern
+// 		uint3 Jitter;
+// 		Jitter.x = LinearIndex & 0x04 ? 0 : 1;
+// 		Jitter.y = LinearIndex & 0x02 ? 1 : 0;
+// 		Jitter.z = LinearIndex & 0x01 ? 0 : 1;
+	}
+
+	return Jitter;
 }
 
 uint3 DownsampledVolumeCoordToVolumeCoord(uint3 DownsampledVolumeCoord)
 {
-	return DownsampledVolumeCoord * DOWNSAMPLE_FACTOR + GetSampleVoxelCoordJitter(DownsampledVolumeCoord);
+	return (DownsampledVolumeCoord << VolumeDownsampleFactorMultShift) + GetSampleVoxelCoordJitter(DownsampledVolumeCoord);
 }
 
 uint3 VolumeCoordToDownsampledVolumeCoord(uint3 VolumeCoord)
 {
-	return VolumeCoord / DOWNSAMPLE_FACTOR;
+	return VolumeCoord >> VolumeDownsampleFactorMultShift;
 }
 
 uint2 VolumeCoordToNoiseCoord(uint3 VolumeCoord)
@@ -40,12 +48,27 @@ uint2 VolumeCoordToNoiseCoord(uint3 VolumeCoord)
 	return VolumeCoord.xy + R2Sequence(VolumeCoord.z) * 128;
 }
 
+uint3 VolumeViewSize;
+
+float LightSoftFading;
+
+#if TRANSLUCENCY_LIGHTING_VOLUME
+
+uint TranslucencyVolumeCascadeIndex;
+float TranslucencyVolumeInvResolution;
+
+float3 ComputeCellTranslatedWorldPosition(uint3 GridCoordinate, float3 CellOffset, out float SceneDepth)
+{
+	SceneDepth = 0.0f;
+	return View.TranslucencyLightingVolumeMin[TranslucencyVolumeCascadeIndex].xyz + (GridCoordinate + 0.5f) * View.TranslucencyLightingVolumeInvSize[TranslucencyVolumeCascadeIndex].w;
+}
+
+#else // !TRANSLUCENCY_LIGHTING_VOLUME
+
 float4x4 UnjitteredClipToTranslatedWorld;
+float4x4 UnjitteredPrevTranslatedWorldToClip;
 float3 MegaLightsVolumeZParams;
 uint MegaLightsVolumePixelSize;
-uint MegaLightsVolumePixelSizeShift;
-uint3 VolumeViewSize;
-float LightSoftFading;
 
 float ComputeDepthFromZSlice(float ZSlice)
 {
@@ -69,6 +92,8 @@ float3 ComputeCellTranslatedWorldPosition(uint3 GridCoordinate, float3 CellOffse
 	return CenterPosition.xyz / CenterPosition.w;
 }
 
+#endif // !TRANSLUCENCY_LIGHTING_VOLUME
+
 float VolumePhaseG;
 
 float3 GetMegaLightsVolumeLighting(
@@ -76,21 +101,32 @@ float3 GetMegaLightsVolumeLighting(
 	float3 CameraVector,
 	float DistanceBiasSqr,
 	float LightVolumetricSoftFadeDistance,
-	FLocalLightData LocalLightData,
-	FDeferredLightData LightData)
+	FDeferredLightData LightData,
+	float VolumetricScatteringIntensity,
+	out float3 OutL)
 {
-	float3 LightScattering = 0.0f;
+	float3 Lighting = 0.0f;
 
-	const float VolumetricScatteringIntensity = UnpackVolumetricScatteringIntensity(LocalLightData);
+	OutL = 0.0f;
+
+#if !TRANSLUCENCY_LIGHTING_VOLUME
 	if (VolumetricScatteringIntensity > 0.0f)
+#endif
 	{
 		const bool bSoftFadeEnabled = LightSoftFading > 0;
 
-		float3 L = 0;
-		float3 ToLight = 0;
-		float LightMask = GetLocalLightAttenuation(TranslatedWorldPosition, LightData, ToLight, L);
+		float3 L = LightData.Direction;
+		float3 ToLight = L;
+		float LightMask = 1.0f;
 
-		float Lighting;
+		if (LightData.bRadialLight)
+		{
+			LightMask = GetLocalLightAttenuation(TranslatedWorldPosition, LightData, ToLight, L);
+		}
+
+		OutL = L;
+
+		float Attenuation;
 		if (LightData.bRectLight)
 		{
 			FRect Rect = GetRect(ToLight, LightData);
@@ -102,7 +138,7 @@ float3 GetMegaLightsVolumeLighting(
 				SoftFade *= GetRectLightVolumetricSoftFading(LightData, Rect, LightVolumetricSoftFadeDistance, ToLight);
 			}
 #endif
-			Lighting = SoftFade * IntegrateLight(Rect);
+			Attenuation = SoftFade * IntegrateLight(Rect);
 		}
 		else
 		{
@@ -116,7 +152,7 @@ float3 GetMegaLightsVolumeLighting(
 				SoftFade *= GetSpotLightVolumetricSoftFading(LightData, LightVolumetricSoftFadeDistance, ToLight);
 			}
 #endif
-			Lighting = SoftFade * IntegrateLight(Capsule, LightData.bInverseSquared);
+			Attenuation = SoftFade * IntegrateLight(Capsule, LightData.bInverseSquared);
 		}
 
 		FLightFunctionColor LightFunctionColor = 1.0f;
@@ -124,19 +160,25 @@ float3 GetMegaLightsVolumeLighting(
 		LightFunctionColor = GetLocalLightFunctionCommon(TranslatedWorldPosition, LightData.LightFunctionAtlasLightIndex);
 #endif
 
-		float CombinedAttenuation = Lighting * LightMask;
-		LightScattering += LightData.Color * LightFunctionColor * (HenyeyGreensteinPhase(VolumePhaseG, dot(L, -CameraVector)) * CombinedAttenuation * VolumetricScatteringIntensity);
+		float CombinedAttenuation = Attenuation * LightMask;
+#if TRANSLUCENCY_LIGHTING_VOLUME
+		Lighting += LightData.Color * LightFunctionColor * CombinedAttenuation / PI;
+#else
+		Lighting += LightData.Color * LightFunctionColor * (HenyeyGreensteinPhase(VolumePhaseG, dot(L, -CameraVector)) * CombinedAttenuation * VolumetricScatteringIntensity);
+#endif
 	}
 
-	return LightScattering;
+	return Lighting;
 }
 
 uint UseHZBOcclusionTest;
 
+#if !TRANSLUCENCY_LIGHTING_VOLUME
+
 FScreenRect ComputeFroxelCullRect(uint3 GridCoordinate, float MinTileZ, float MaxTileZ, float FootprintMargin)
 {
 	// Compute extent of tiles in clip-space. Note that the last tile may extend a bit outside of view if view size is not evenly divisible tile size.
-	const float2 InvCulledGridSizeF = (1u << MegaLightsVolumePixelSizeShift) * View.ViewSizeAndInvSize.zw;
+	const float2 InvCulledGridSizeF = MegaLightsVolumePixelSize * View.ViewSizeAndInvSize.zw;
 	const float2 TileSize = float2(2.0f, -2.0f) * InvCulledGridSizeF.xy;
 	const float2 UnitPlaneMin = float2(-1.0f, 1.0f);
 
@@ -163,8 +205,8 @@ bool IsFroxelVisible(uint3 GridCoordinate, float FootprintMargin)
 {
 	if (UseHZBOcclusionTest != 0)
 	{
-		float MinTileZ = ComputeDepthFromZSlice(GridCoordinate.z + 0 - FootprintMargin);
-		float MaxTileZ = ComputeDepthFromZSlice(GridCoordinate.z + 1 + FootprintMargin);
+		float MinTileZ = ComputeDepthFromZSlice(max(0, GridCoordinate.z + 0 - FootprintMargin));
+		float MaxTileZ = ComputeDepthFromZSlice(min(VolumeViewSize.z, GridCoordinate.z + 1 + FootprintMargin));
 
 		FScreenRect Rect = ComputeFroxelCullRect(GridCoordinate, MinTileZ, MaxTileZ, FootprintMargin);
 
@@ -172,4 +214,38 @@ bool IsFroxelVisible(uint3 GridCoordinate, float FootprintMargin)
 	}
 
 	return true;
+}
+
+#endif
+
+int VolumeDebugSliceIndex;
+
+FShaderPrintContext InitVolumeDebugContext(uint3 VolumeCoord, bool bDownsampled, float2 StartPos)
+{
+	FShaderPrintContext DebugContext;
+#if DEBUG_MODE
+#if TRANSLUCENCY_LIGHTING_VOLUME
+	const uint2 DebugScreenCoord = GetDebugScreenCoord();
+	const float2 DebugScreenUV = (DebugScreenCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
+	const float SceneDepth = CalcSceneDepth(DebugScreenUV);
+	float3 TranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(DebugScreenUV, SceneDepth);
+	int3 DebugVoxelCoord = (TranslatedWorldPosition - View.TranslucencyLightingVolumeMin[TranslucencyVolumeCascadeIndex].xyz) / View.TranslucencyLightingVolumeInvSize[TranslucencyVolumeCascadeIndex].w;
+	DebugVoxelCoord = DebugVoxelCoord >> (bDownsampled ? VolumeDownsampleFactorMultShift : 0);
+	DebugVoxelCoord.z += 1;
+	if (TranslucencyVolumeCascadeIndex != 0)
+	{
+		DebugVoxelCoord = -1;
+	}
+#else // !TRANSLUCENCY_LIGHTING_VOLUME
+	int3 DebugVoxelCoord = int3(GetDebugScreenCoord() / MegaLightsVolumePixelSize, VolumeDebugSliceIndex);
+	if (bDownsampled)
+	{
+		DebugVoxelCoord = DebugVoxelCoord >> VolumeDownsampleFactorMultShift;
+	}
+#endif // !TRANSLUCENCY_LIGHTING_VOLUME
+	DebugContext = InitShaderPrintContext(all(VolumeCoord == DebugVoxelCoord), StartPos);
+#else
+	DebugContext = InitShaderPrintContext(false, StartPos);
+#endif
+	return DebugContext;
 }

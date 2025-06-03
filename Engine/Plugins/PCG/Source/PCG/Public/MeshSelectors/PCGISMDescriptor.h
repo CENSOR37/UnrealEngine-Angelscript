@@ -18,10 +18,14 @@ struct FPCGSoftISMComponentDescriptor : public FSoftISMComponentDescriptor
 	PCG_API explicit FPCGSoftISMComponentDescriptor(const FISMComponentDescriptor& Other);
 	PCG_API virtual void InitFrom(const UStaticMeshComponent* Component, bool bInitBodyInstance = true) override;
 	PCG_API virtual void InitComponent(UInstancedStaticMeshComponent* ISMComponent) const override;
+	bool HasTags() const { return !ComponentTags.IsEmpty() || !AdditionalCommaSeparatedTags.IsEmpty(); }
 
 public:
 	UPROPERTY(EditAnywhere, Category="Component Settings|Tags", meta = (DisplayAfter = "ComponentClass"))
 	TArray<FName> ComponentTags;
+
+	UPROPERTY(EditAnywhere, Category="Component Settings|Tags", meta = (DisplayAfter = "ComponentTags", Tooltip="Comma-separated tag list. Normally should be left empty, and used as a property override instead."))
+	FString AdditionalCommaSeparatedTags;
 
 	PCG_API bool SerializeFromMismatchedTag(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot);
 };

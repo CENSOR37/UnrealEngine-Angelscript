@@ -116,15 +116,16 @@ namespace HordeServer.Tests.Issues
 
 		const string DevStreamName = "//UE4/Dev";
 		readonly StreamId _devStreamId = new StreamId("ue4-dev");
-		readonly IGraph _graph;
-		readonly PerforceServiceStub _perforce;
-		readonly UserId _timId;
-		readonly UserId _jerryId;
-		readonly UserId _bobId;
-		readonly DirectoryReference _autoSdkDir;
-		readonly DirectoryReference _workspaceDir;
+		IGraph _graph = default!;
+		PerforceServiceStub _perforce = default!;
+		UserId _jerryId;
+		UserId _bobId;
+		UserId _chrisId;
+		DirectoryReference _autoSdkDir = default!;
+		DirectoryReference _workspaceDir = default!;
 
-		public IssueServiceTests()
+		[TestInitialize]
+		public async Task SetupAsync()
 		{
 			if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
 			{
@@ -155,7 +156,7 @@ namespace HordeServer.Tests.Issues
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddBuildConfig(buildConfig);
 			globalConfig.Plugins.AddStorageConfig(storageConfig);
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			static StreamConfig CreateStream(StreamId streamId, string streamName)
 			{
@@ -173,16 +174,16 @@ namespace HordeServer.Tests.Issues
 				};
 			}
 
-			IUser bill = UserCollection.FindOrAddUserByLoginAsync("Bill").Result;
-			IUser anne = UserCollection.FindOrAddUserByLoginAsync("Anne").Result;
-			IUser bob = UserCollection.FindOrAddUserByLoginAsync("Bob").Result;
-			IUser jerry = UserCollection.FindOrAddUserByLoginAsync("Jerry").Result;
-			IUser chris = UserCollection.FindOrAddUserByLoginAsync("Chris").Result;
-			IUser tim = UserCollection.FindOrAddUserByLoginAsync("Tim").Result;
+			IUser bill = await UserCollection.FindOrAddUserByLoginAsync("Bill");
+			IUser anne = await UserCollection.FindOrAddUserByLoginAsync("Anne");
+			IUser bob = await UserCollection.FindOrAddUserByLoginAsync("Bob");
+			IUser jerry = await UserCollection.FindOrAddUserByLoginAsync("Jerry");
+			IUser chris = await UserCollection.FindOrAddUserByLoginAsync("Chris");
+			IUser tim = await UserCollection.FindOrAddUserByLoginAsync("Tim");
 
-			_timId = tim.Id;
-			_jerryId = UserCollection.FindOrAddUserByLoginAsync("Jerry").Result.Id;
-			_bobId = UserCollection.FindOrAddUserByLoginAsync("Bob").Result.Id;
+			_chrisId = chris.Id;
+			_jerryId = (await UserCollection.FindOrAddUserByLoginAsync("Jerry")).Id;
+			_bobId = (await UserCollection.FindOrAddUserByLoginAsync("Bob")).Id;
 
 			_perforce = PerforceService;
 			_perforce.AddChange(_mainStreamId, 100, bill, "Description", new string[] { "a/b.cpp" });
@@ -424,7 +425,7 @@ namespace HordeServer.Tests.Issues
 			// Scenario: Stream is deleted
 			// Expected: Issue is closed
 			{
-				UpdateConfig(x => x.Plugins.GetBuildConfig().Projects.Clear());
+				await UpdateConfigAsync(x => x.Plugins.GetBuildConfig().Projects.Clear());
 				await Clock.AdvanceAsync(TimeSpan.FromHours(1.0));
 
 				IReadOnlyList<IIssue> issues = await IssueCollection.FindIssuesAsync();
@@ -1019,7 +1020,7 @@ namespace HordeServer.Tests.Issues
 				//			Assert.AreEqual(null, Suspects[2].OriginatingChange);
 
 				Assert.AreEqual(120, suspects[0].CommitId.GetPerforceChange());
-				Assert.AreEqual(_timId, suspects[0].AuthorId);
+				Assert.AreEqual(_chrisId, suspects[0].AuthorId);
 				//				Assert.AreEqual(null, Suspects[0].OriginatingChange);
 
 				IReadOnlyList<IIssue> openIssues = await IssueCollection.FindIssuesAsync(resolved: false);
@@ -1048,7 +1049,7 @@ namespace HordeServer.Tests.Issues
 				Assert.AreEqual(2, suspects.Count);
 
 				Assert.AreEqual(120, suspects[0].CommitId.GetPerforceChange());
-				Assert.AreEqual(_timId, suspects[0].AuthorId);
+				Assert.AreEqual(_chrisId, suspects[0].AuthorId);
 
 				Assert.AreEqual(75, suspects[1].CommitId.GetPerforceChange());
 				Assert.AreEqual(_jerryId, suspects[1].AuthorId);
@@ -1163,7 +1164,7 @@ namespace HordeServer.Tests.Issues
 				List<UserId> primarySuspects = suspects.Select(x => x.AuthorId).ToList();
 				Assert.AreEqual(2, primarySuspects.Count);
 				Assert.IsTrue(primarySuspects.Contains(_jerryId)); // 115
-				Assert.IsTrue(primarySuspects.Contains(_timId)); // 120
+				Assert.IsTrue(primarySuspects.Contains(_chrisId)); // 120
 			}
 
 			// #3
@@ -1177,11 +1178,11 @@ namespace HordeServer.Tests.Issues
 				Assert.AreEqual(1, issues.Count);
 
 				IIssue issue = issues[0];
-				Assert.AreEqual(_timId, issue.OwnerId);
+				Assert.AreEqual(_chrisId, issue.OwnerId);
 
 				// Also check updating an issue doesn't clear the owner
 				Assert.IsTrue(await IssueService.UpdateIssueAsync(issue.Id));
-				Assert.AreEqual(_timId, issue!.OwnerId);
+				Assert.AreEqual(_chrisId, issue!.OwnerId);
 			}
 		}
 
@@ -1504,7 +1505,7 @@ namespace HordeServer.Tests.Issues
 				List<UserId> primarySuspects = suspects.Select(x => x.AuthorId).ToList();
 				Assert.AreEqual(2, primarySuspects.Count);
 				Assert.IsTrue(primarySuspects.Contains(_jerryId)); // 115
-				Assert.IsTrue(primarySuspects.Contains(_timId)); // 120
+				Assert.IsTrue(primarySuspects.Contains(_chrisId)); // 120
 			}
 
 			// #3
@@ -1513,7 +1514,7 @@ namespace HordeServer.Tests.Issues
 			{
 				IReadOnlyList<IIssue> issues = await IssueCollection.FindIssuesAsync();
 				Assert.AreEqual(1, issues.Count);
-				await IssueService.UpdateIssueAsync(issues[0].Id, declinedById: _timId);
+				await IssueService.UpdateIssueAsync(issues[0].Id, declinedById: _chrisId);
 
 				issues = await IssueCollection.FindIssuesAsync();
 				Assert.AreEqual(1, issues.Count);
@@ -2097,8 +2098,8 @@ namespace HordeServer.Tests.Issues
 				Assert.AreEqual("Automation fatal errors in Update Version Files, Compile UnrealHeaderTool Win64 and Compile ShooterGameEditor Win64", issues[0].Summary);
 			}
 			// #3
-			// Scenario: Gauntlet Test + Fatal event
-			// Expected: Gauntlet Test fingerprint using hash prefix and job step salt, Gauntlet Fatal is a separated issue
+			// Scenario: Gauntlet Test
+			// Expected: Gauntlet Test fingerprint using hash prefix and job step salt
 			{
 				string[] logErrors =
 				{
@@ -2117,7 +2118,6 @@ namespace HordeServer.Tests.Issues
 				IJob job = CreateJob(_mainStreamId, 130, "Test Build", _graph);
 				await using (TestJsonLogger logger = await CreateLoggerAsync(job, 0, 0))
 				{
-					logger.LogError(KnownLogEvents.Gauntlet_FatalEvent, "Some critical error");
 					foreach (string error in logErrors)
 					{
 						logger.LogError(KnownLogEvents.Gauntlet_TestEvent, "{Error}", error);
@@ -2128,13 +2128,109 @@ namespace HordeServer.Tests.Issues
 				await UpdateCompleteStepAsync(job, 0, 2, JobStepOutcome.Success);
 
 				IReadOnlyList<IIssue> issues = await IssueCollection.FindIssuesAsync();
-				Assert.AreEqual(2, issues.Count);
+				Assert.AreEqual(1, issues.Count);
 				Assert.AreEqual("Gauntlet:test", issues[0].Fingerprints[0].Type);
-				Assert.AreEqual("Gauntlet:fatal", issues[1].Fingerprints[0].Type);
 				Assert.AreEqual(10, issues[0].Fingerprints[0].Keys.Count);
 				Assert.AreEqual("hash:", issues[0].Fingerprints[0].Keys.First().Name.Substring(0, 5));
 				Assert.AreEqual($":{job.StreamId}:Update Version Files", issues[0].Fingerprints[0].Keys.First().Name.Substring(37));
 				Assert.AreEqual("Automation test errors in Update Version Files", issues[0].Summary);
+			}
+			// #4
+			// Scenario: Gauntlet Test + Fatal event + Gauntlet Test
+			// Expected: Fatal event will prune any issues that are not either a Fatal event or a Drop Build event
+			{
+				IJob job = CreateJob(_mainStreamId, 140, "Test Build", _graph);
+				await using (TestJsonLogger logger = await CreateLoggerAsync(job, 0, 0))
+				{
+					logger.LogError(KnownLogEvents.Gauntlet_TestEvent, "Expected 'SimpleValue::Get meta equality' to be true.");
+					logger.LogCritical(KnownLogEvents.Gauntlet_FatalEvent, "Some critical error");
+					logger.LogError(KnownLogEvents.Gauntlet_TestEvent, "Process encountered fatal error");
+				}
+				await UpdateCompleteStepAsync(job, 0, 0, JobStepOutcome.Failure);
+				await UpdateCompleteStepAsync(job, 0, 1, JobStepOutcome.Success);
+				await UpdateCompleteStepAsync(job, 0, 2, JobStepOutcome.Success);
+
+				IReadOnlyList<IIssue> issues = await IssueCollection.FindIssuesAsync();
+				Assert.AreEqual(1, issues.Count);
+				Assert.AreEqual("Gauntlet:fatal", issues[0].Fingerprints[0].Type);
+				Assert.AreEqual(1, issues[0].Fingerprints[0].Keys.Count);
+				Assert.AreEqual($"{job.StreamId}:Update Version Files", issues[0].Fingerprints[0].Keys.First().Name);
+				Assert.AreEqual("Automation fatal errors in Update Version Files", issues[0].Summary);
+			}
+			// #5
+			// Scenario: Fatal event + Gauntlet Test + Build Drop
+			// Expected: Both Fatal and Build Drop events are treated as severe errors and are the only 2 issues that are kept
+			{
+				IJob job = CreateJob(_mainStreamId, 150, "Test Build", _graph);
+				await using (TestJsonLogger logger = await CreateLoggerAsync(job, 0, 0))
+				{
+					logger.LogCritical(KnownLogEvents.Gauntlet_FatalEvent, "Some critical error");
+					logger.LogError(KnownLogEvents.Gauntlet_TestEvent, "Process encountered fatal error");
+					logger.LogError(KnownLogEvents.Gauntlet_BuildDropEvent, "Failed to find build");
+				}
+				await UpdateCompleteStepAsync(job, 0, 0, JobStepOutcome.Failure);
+				await UpdateCompleteStepAsync(job, 0, 1, JobStepOutcome.Success);
+				await UpdateCompleteStepAsync(job, 0, 2, JobStepOutcome.Success);
+
+				IReadOnlyList<IIssue> issues = await IssueCollection.FindIssuesAsync();
+				Assert.AreEqual(2, issues.Count);
+				Assert.AreEqual("Gauntlet:build drop", issues[0].Fingerprints[0].Type);
+				Assert.AreEqual("Gauntlet:fatal", issues[1].Fingerprints[0].Type);
+				Assert.AreEqual("Automation build drop errors in Update Version Files", issues[0].Summary);
+				Assert.AreEqual("Automation fatal errors in Update Version Files", issues[1].Summary);
+			}
+			// #6
+			// Scenario: 2 Test events + Gauntlet Framework + Device events
+			// Expected: Test events are treated as test errors and are the only 2 issues that are kept
+			{
+				IJob job = CreateJob(_mainStreamId, 160, "Test Build", _graph);
+				await using (TestJsonLogger logger = await CreateLoggerAsync(job, 0, 0))
+				{
+					logger.LogError(KnownLogEvents.Gauntlet_TestEvent, "Test encountered an error at some point");
+					logger.LogWarning(KnownLogEvents.Gauntlet_DeviceEvent, "Failed to setup device");
+					logger.LogError(KnownLogEvents.Gauntlet, "Generic Gauntlet failure");
+				}
+				IJob job2 = CreateJob(_mainStreamId, 170, "Test Build", _graph);
+				await using (TestJsonLogger logger = await CreateLoggerAsync(job2, 0, 0))
+				{
+					logger.LogError(KnownLogEvents.Gauntlet_TestEvent, "Test encountered an error at some point");
+					logger.LogError(KnownLogEvents.Gauntlet_UnrealEngineTestEvent, "Unreal Test encountered an error");
+					logger.LogWarning(KnownLogEvents.Gauntlet_DeviceEvent, "Failed to setup device");
+					logger.LogError(KnownLogEvents.Gauntlet, "Generic Gauntlet failure");
+				}
+				await UpdateCompleteStepAsync(job, 0, 0, JobStepOutcome.Failure);
+				await UpdateCompleteStepAsync(job2, 0, 0, JobStepOutcome.Failure);
+
+				IReadOnlyList<IIssue> issues = await IssueCollection.FindIssuesAsync();
+				Assert.AreEqual(2, issues.Count);
+				Assert.AreEqual("Gauntlet:test", issues[0].Fingerprints[0].Type);
+				Assert.AreEqual("Gauntlet:test", issues[1].Fingerprints[0].Type);
+				Assert.AreEqual("Automation test errors in Update Version Files", issues[0].Summary);
+				Assert.AreEqual("Automation test errors in Update Version Files", issues[1].Summary);
+			}
+			// #7
+			// Scenario: Gauntlet Framework + Device events
+			// Expected: Only one issue is generated
+			{
+				IJob job = CreateJob(_mainStreamId, 180, "Test Build", _graph);
+				await using (TestJsonLogger logger = await CreateLoggerAsync(job, 0, 0))
+				{
+					logger.LogWarning(KnownLogEvents.Gauntlet_DeviceEvent, "Failed to setup device");
+					logger.LogError(KnownLogEvents.Gauntlet, "Generic Gauntlet failure");
+				}
+				IJob job2 = CreateJob(_mainStreamId, 190, "Test Build", _graph);
+				await using (TestJsonLogger logger = await CreateLoggerAsync(job2, 0, 0))
+				{
+					logger.LogWarning(KnownLogEvents.Gauntlet_DeviceEvent, "Failed to setup device");
+					logger.LogError(KnownLogEvents.Gauntlet, "Generic Gauntlet failure");
+				}
+				await UpdateCompleteStepAsync(job, 0, 0, JobStepOutcome.Failure);
+				await UpdateCompleteStepAsync(job2, 0, 0, JobStepOutcome.Failure);
+
+				IReadOnlyList<IIssue> issues = await IssueCollection.FindIssuesAsync();
+				Assert.AreEqual(1, issues.Count);
+				Assert.AreEqual("Gauntlet:test framework", issues[0].Fingerprints[0].Type);
+				Assert.AreEqual("Automation test framework errors in Update Version Files", issues[0].Summary);
 			}
 		}
 

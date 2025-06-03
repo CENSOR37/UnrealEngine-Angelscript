@@ -8,23 +8,24 @@
 #include "MuT/ASTOpImagePixelFormat.h"
 #include "MuT/ASTOpImageLayer.h"
 #include "MuT/ASTOpImageLayerColor.h"
+#include "MuT/ASTOpImageResizeLike.h"
+#include "MuT/ASTOpImagePlainColor.h"
+#include "MuT/ASTOpImageDisplace.h"
 #include "MuT/ASTOpMeshMorph.h"
 #include "MuT/ASTOpInstanceAdd.h"
 #include "MuT/ASTOpLayoutFromMesh.h"
 #include "MuT/ASTOpParameter.h"
+#include "MuT/ASTOpConstantColor.h"
 #include "MuT/CodeOptimiser.h"
 #include "MuT/Compiler.h"
 #include "MuT/CompilerPrivate.h"
 #include "MuT/DataPacker.h"
-#include "MuT/Platform.h"
 #include "MuR/Image.h"
 #include "MuR/ImagePrivate.h"
 #include "MuR/MutableTrace.h"
 #include "MuR/Operations.h"
 #include "MuR/ParametersPrivate.h"
-#include "MuR/Platform.h"
 #include "MuR/Ptr.h"
-#include "MuR/RefCounted.h"
 #include "MuR/MutableRuntimeModule.h"
 
 #include "HAL/PlatformCrt.h"
@@ -40,153 +41,139 @@
 namespace mu
 {
 
-    //---------------------------------------------------------------------------------------------
-    //---------------------------------------------------------------------------------------------
-    //---------------------------------------------------------------------------------------------
-    RuntimeParameterVisitorAST::RuntimeParameterVisitorAST(const FStateCompilationData* pState)
-        : m_pState(pState)
+    RuntimeParameterVisitorAST::RuntimeParameterVisitorAST(const FStateCompilationData* InState)
+        : State(InState)
     {
     }
 
 
-    bool RuntimeParameterVisitorAST::HasAny( const Ptr<ASTOp>& root )
+    bool RuntimeParameterVisitorAST::HasAny( const Ptr<ASTOp>& Root )
     {
-        if (!m_pState->nodeState.RuntimeParams.Num())
+        if (!State->nodeState.RuntimeParams.Num())
         {
             return false;
         }
 
         // Shortcut flag: if true we already found a runtime parameter, don't process new ops,
         // but still store the results of processed ops.
-        bool found = false;
+        bool bRuntimeFound = false;
 
-        m_pending.clear();
+        Pending.Reset();
 
-        PENDING_ITEM start;
-        start.at = root;
-        start.itemType = 0;
-        start.onlyLayoutsRelevant = 0;
-        m_pending.push_back( start );
+        FPendingItem Start;
+		Start.Op = Root;
+		Start.ItemType = 0;
+		Start.OnlyLayoutsRelevant = 0;
+		Pending.Add(Start);
 
         // Don't early out to be able to complete parent op cached flags
-        while ( m_pending.size() )
+        while (!Pending.IsEmpty())
         {
-            PENDING_ITEM item = m_pending.back();
-            m_pending.pop_back();
-            Ptr<ASTOp> at = item.at;
+			FPendingItem Item = Pending.Pop(EAllowShrinking::No);
+            Ptr<ASTOp> Op = Item.Op;
 
-			if (!at)
+			if (!Op)
 			{
 				continue;
 			}
 
             // Not cached?
-            if ( m_visited[at]!=OP_STATE::VISITED_HASRUNTIME
-                 &&
-                 m_visited[at]!=OP_STATE::VISITED_FULL_DOESNTHAVERUNTIME )
+			EOpState* FoundCached = Visited.Find(Op);
+            if ( 
+				!FoundCached
+				||
+				(
+					*FoundCached !=EOpState::VisitedHasRuntime
+					&&
+					*FoundCached != EOpState::VisitedFullDoesntHaveRuntime
+					) 
+				)
             {
-                if (item.itemType)
+                if (Item.ItemType)
                 {
                     // Item indicating we finished with all the children of a parent
-                    check( m_visited[at]==OP_STATE::CHILDREN_PENDING_FULL
-                                    ||
-                                    m_visited[at]==OP_STATE::CHILDREN_PENDING_PARTIAL
-                                    ||
-                                    m_visited[at]==OP_STATE::VISITED_PARTIAL_DOESNTHAVERUNTIME );
+                    check(*FoundCached ==EOpState::ChildrenPendingFull
+                        ||
+						*FoundCached ==EOpState::ChildrenPendingPartial
+                        ||
+						*FoundCached ==EOpState::VisitedPartialDoesntHaveRuntime );
 
-                    bool subtreeFound = false;
-                    at->ForEachChild( [&](ASTChild& ref)
+                    bool bSubtreeFound = false;
+					Op->ForEachChild( [&](ASTChild& ref)
                     {
-                        subtreeFound = subtreeFound || m_visited[ref.child()]==OP_STATE::VISITED_HASRUNTIME;
+						EOpState* FoundChild = Visited.Find(ref.child());
+						if (FoundChild && *FoundChild == EOpState::VisitedHasRuntime)
+						{
+							bSubtreeFound = true;
+						}
                     });
 
-                    if (subtreeFound)
+                    if (bSubtreeFound)
                     {
-                        m_visited[at] = OP_STATE::VISITED_HASRUNTIME;
+						*FoundCached = EOpState::VisitedHasRuntime;
                     }
                     else
                     {
-                        m_visited[at] = item.onlyLayoutsRelevant
-                                ? OP_STATE::VISITED_PARTIAL_DOESNTHAVERUNTIME
-                                : OP_STATE::VISITED_FULL_DOESNTHAVERUNTIME;
+						*FoundCached = Item.OnlyLayoutsRelevant
+                                ? EOpState::VisitedPartialDoesntHaveRuntime
+                                : EOpState::VisitedFullDoesntHaveRuntime;
                     }
                 }
 
-                else if (!found)
+                else if (!bRuntimeFound)
                 {
                     // We need to process the subtree
-                    check( m_visited[at]==OP_STATE::NOT_VISITED
-                                    ||
-                                    ( m_visited[at]==OP_STATE::VISITED_PARTIAL_DOESNTHAVERUNTIME
-                                      &&
-                                      item.onlyLayoutsRelevant==0 )
-                                    );
+                    check(!FoundCached 
+						||
+						*FoundCached ==EOpState::NotVisited
+						||
+						(*FoundCached == EOpState::VisitedPartialDoesntHaveRuntime
+							&&
+							Item.OnlyLayoutsRelevant==0 )
+					);
 
                     // Request the processing of the end of this instruction
-                    PENDING_ITEM endItem = item;
-                    endItem.itemType = 1;
-                    m_pending.push_back( endItem );
-                    m_visited[at] = item.onlyLayoutsRelevant
-                            ? OP_STATE::CHILDREN_PENDING_PARTIAL
-                            : OP_STATE::CHILDREN_PENDING_FULL;
+					FPendingItem endItem = Item;
+                    endItem.ItemType = 1;
+                    Pending.Add( endItem );
+					Visited.Add(Op, Item.OnlyLayoutsRelevant
+						? EOpState::ChildrenPendingPartial
+						: EOpState::ChildrenPendingFull);
 
                     // Is it a special op type?
-                    switch ( at->GetOpType() )
+                    switch ( Op->GetOpType() )
                     {
 
-                    case OP_TYPE::BO_PARAMETER:
-                    case OP_TYPE::NU_PARAMETER:
-                    case OP_TYPE::SC_PARAMETER:
-                    case OP_TYPE::CO_PARAMETER:
-                    case OP_TYPE::PR_PARAMETER:
-                    case OP_TYPE::IM_PARAMETER:
-                    {
-						const ASTOpParameter* typed = static_cast<const ASTOpParameter*>(at.get());
-                        const TArray<FString>& params = m_pState->nodeState.RuntimeParams;
-                        if ( params.Find( typed->parameter.m_name)
+                    case EOpType::BO_PARAMETER:
+                    case EOpType::NU_PARAMETER:
+                    case EOpType::SC_PARAMETER:
+                    case EOpType::CO_PARAMETER:
+                    case EOpType::PR_PARAMETER:
+					case EOpType::IM_PARAMETER:
+					case EOpType::ME_PARAMETER:
+					case EOpType::MA_PARAMETER:
+					{
+						const ASTOpParameter* Typed = static_cast<const ASTOpParameter*>(Op.get());
+                        const TArray<FString>& Params = State->nodeState.RuntimeParams;
+                        if (Params.Find(Typed->Parameter.Name)
                              !=
                              INDEX_NONE )
                         {
-                            found = true;
-                            m_visited[at] = OP_STATE::VISITED_HASRUNTIME;
+							bRuntimeFound = true;
+                            Visited.Add(Op,EOpState::VisitedHasRuntime);
                         }
-                        break;
-                    }
-
-                    case OP_TYPE::ME_INTERPOLATE:
-                    {
-						const ASTOpFixed* typed = static_cast<const ASTOpFixed*>(at.get());
-                        PENDING_ITEM childItem;
-                        childItem.itemType = 0;
-                        childItem.onlyLayoutsRelevant = item.onlyLayoutsRelevant;
-
-                        if ( item.onlyLayoutsRelevant==0 )
-                        {
-                            childItem.at = typed->children[typed->op.args.MeshInterpolate.factor].child();
-                            AddIfNeeded(childItem);
-                        }
-
-                        childItem.at = typed->children[typed->op.args.MeshInterpolate.base].child();
-                        AddIfNeeded(childItem);
-
-                        for (int32 t=0;t<MUTABLE_OP_MAX_INTERPOLATE_COUNT-1;++t)
-                        {
-                            childItem.at = typed->children[typed->op.args.MeshInterpolate.targets[t]].child();
-                            AddIfNeeded(childItem);
-                        }
-
                         break;
                     }
 
                     default:
                     {
-                        at->ForEachChild([&](ASTChild& ref)
+                        Op->ForEachChild([&](ASTChild& ref)
                         {
-                            PENDING_ITEM childItem;
-                            childItem.itemType = 0;
-                            childItem.at = ref.child();
-                            childItem.onlyLayoutsRelevant = item.onlyLayoutsRelevant;
-                            AddIfNeeded(childItem);
+							FPendingItem ChildItem;
+                            ChildItem.ItemType = 0;
+                            ChildItem.Op = ref.child();
+                            ChildItem.OnlyLayoutsRelevant = Item.OnlyLayoutsRelevant;
+                            AddIfNeeded(ChildItem);
                         });
                         break;
                     }
@@ -198,34 +185,35 @@ namespace mu
                 else
                 {
                     // We won't process it.
-                    m_visited[at] = OP_STATE::NOT_VISITED;
+					Visited.Add(Op,EOpState::NotVisited);
                 }
             }
         }
 
-        return m_visited[root]==OP_STATE::VISITED_HASRUNTIME;
+        return Visited[Root]==EOpState::VisitedHasRuntime;
     }
 
 
-    void RuntimeParameterVisitorAST::AddIfNeeded( const PENDING_ITEM& item )
+    void RuntimeParameterVisitorAST::AddIfNeeded( const FPendingItem& Item )
     {
-        if (item.at)
+        if (Item.Op)
         {
-            if (m_visited[item.at]==OP_STATE::NOT_VISITED)
+			const EOpState* Found = Visited.Find(Item.Op);
+            if (!Found || *Found==EOpState::NotVisited)
             {
-                m_pending.push_back( item );
+                Pending.Add(Item);
             }
-            else if (m_visited[item.at]==OP_STATE::VISITED_PARTIAL_DOESNTHAVERUNTIME
-                     &&
-                     item.onlyLayoutsRelevant==0)
+            else if (*Found ==EOpState::VisitedPartialDoesntHaveRuntime
+				&&
+				Item.OnlyLayoutsRelevant==0)
             {
-                m_pending.push_back( item );
+				Pending.Add(Item);
             }
-            else if (m_visited[item.at]==OP_STATE::CHILDREN_PENDING_PARTIAL
-                     &&
-                     item.onlyLayoutsRelevant==0)
+            else if (*Found ==EOpState::ChildrenPendingPartial
+				&&
+				Item.OnlyLayoutsRelevant==0)
             {
-                m_pending.push_back( item );
+				Pending.Add(Item);
             }
         }
     }
@@ -234,34 +222,28 @@ namespace mu
     //---------------------------------------------------------------------------------------------
     //---------------------------------------------------------------------------------------------
     //---------------------------------------------------------------------------------------------
-    Ptr<ASTOp> EnsureValidMask( Ptr<ASTOp> mask, Ptr<ASTOp> base )
+    Ptr<ASTOp> EnsureValidMask( Ptr<ASTOp> Mask, Ptr<ASTOp> Base )
     {
-        if ( !mask )
+        if ( !Mask)
         {
-            Ptr<ASTOpFixed> whiteOp = new ASTOpFixed;
-            whiteOp->op.type = OP_TYPE::CO_CONSTANT;
-            whiteOp->op.args.ColourConstant.value[0] = 1;
-            whiteOp->op.args.ColourConstant.value[1] = 1;
-			whiteOp->op.args.ColourConstant.value[2] = 1;
-			whiteOp->op.args.ColourConstant.value[3] = 1;
+            Ptr<ASTOpConstantColor> whiteOp = new ASTOpConstantColor;
+            whiteOp->Value = FVector4f(1,1,1,1);
 
-            Ptr<ASTOpFixed> wplainOp = new ASTOpFixed;
-            wplainOp->op.type = OP_TYPE::IM_PLAINCOLOUR;
-            wplainOp->SetChild( wplainOp->op.args.ImagePlainColour.colour, whiteOp );
-            wplainOp->op.args.ImagePlainColour.format = EImageFormat::IF_L_UBYTE;
-            wplainOp->op.args.ImagePlainColour.size[0] = 4;
-			wplainOp->op.args.ImagePlainColour.size[1] = 4;
-			wplainOp->op.args.ImagePlainColour.LODs = 1;
+            Ptr<ASTOpImagePlainColor> wplainOp = new ASTOpImagePlainColor;
+            wplainOp->Color = whiteOp;
+            wplainOp->Format = EImageFormat::L_UByte;
+            wplainOp->Size[0] = 4;
+			wplainOp->Size[1] = 4;
+			wplainOp->LODs = 1;
 
-            Ptr<ASTOpFixed> wresizeOp = new ASTOpFixed;
-            wresizeOp->op.type = OP_TYPE::IM_RESIZELIKE;
-            wresizeOp->SetChild( wresizeOp->op.args.ImageResizeLike.source, wplainOp );
-            wresizeOp->SetChild( wresizeOp->op.args.ImageResizeLike.sizeSource, base );
+            Ptr<ASTOpImageResizeLike> ResizeOp = new ASTOpImageResizeLike;
+			ResizeOp->Source = wplainOp;
+			ResizeOp->SizeSource = Base;
 
-            mask = wresizeOp;
+			Mask = ResizeOp;
         }
 
-        return mask;
+        return Mask;
     }
 
 
@@ -272,10 +254,10 @@ namespace mu
 		FStateCompilationData& s,
             const FModelOptimizationOptions& optimisationOptions
             )
-            : m_stateProps(s)
-            , m_modified(false)
+            : StateProps(s)
+            , bModified(false)
             , OptimisationOptions(optimisationOptions)
-            , m_hasRuntimeParamVisitor(&s)
+            , HasRuntimeParamVisitor(&s)
     {
     }
 
@@ -284,87 +266,87 @@ namespace mu
     {
         MUTABLE_CPUPROFILER_SCOPE(ParameterOptimiserAST);
 
-        m_modified = false;
+        bModified = false;
 
         // Optimise the cloned tree
-        Traverse( m_stateProps.root );
+        Traverse( StateProps.root );
 
-        return m_modified;
+        return bModified;
     }
 
 
-    Ptr<ASTOp> ParameterOptimiserAST::Visit( Ptr<ASTOp> at, bool& processChildren )
+    Ptr<ASTOp> ParameterOptimiserAST::Visit( Ptr<ASTOp> At, bool& processChildren )
     {
         // Only process children if there are runtime parameters in the subtree
-        processChildren = m_hasRuntimeParamVisitor.HasAny(at);
+        processChildren = HasRuntimeParamVisitor.HasAny(At);
 
-        OP_TYPE type = at->GetOpType();
+        EOpType type = At->GetOpType();
         switch ( type )
         {
         //-------------------------------------------------------------------------------------
         // Be careful with changing merge options and "mergesurfaces" flags
-//        case OP_TYPE::ME_MERGE:
+//        case EOpType::ME_MERGE:
 //        {
-//            OP::MeshMergeArgs mergeArgs = program.m_code[at].args.MeshMerge;
+//            OP::MeshMergeArgs mergeArgs = program.m_code[At].args.MeshMerge;
 
 //            RuntimeParameterVisitor paramVis;
 
 //            switch ( program.m_code[ mergeArgs.base ].type )
 //            {
-//            case OP_TYPE::ME_CONDITIONAL:
+//            case EOpType::ME_CONDITIONAL:
 //            {
 //                OP::ADDRESS conditionAt =
 //                        program.m_code[ mergeArgs.base ].args.Conditional.condition;
-//                bool conditionConst = !paramVis.HasAny( m_pModel.get(),
+//                bool conditionConst = !paramVis.HasAny( Model.get(),
 //                                                        m_state,
 //                                                        conditionAt );
 //                if ( conditionConst )
 //                {
 //                    // TODO: this may unfold mesh combinations of some models increasing the size of
 //                    // the model data. Make this optimisation optional.
-//                    m_modified = true;
+//                    bModified = true;
 
-//                    OP yesOp = program.m_code[at];
+//                    OP yesOp = program.m_code[At];
 //                    yesOp.args.MeshMerge.base = program.m_code[ mergeArgs.base ].args.Conditional.yes;
 
-//                    OP noOp = program.m_code[at];
+//                    OP noOp = program.m_code[At];
 //                    noOp.args.MeshMerge.base = program.m_code[ mergeArgs.base ].args.Conditional.no;
 
 //                    OP op = program.m_code[ mergeArgs.base ];
 //                    op.args.Conditional.yes = program.AddOp( yesOp );
 //                    op.args.Conditional.no = program.AddOp( noOp );
-//                    at = program.AddOp( op );
+//                    At = program.AddOp( op );
 //                }
 
 //                break;
 //            }
 
-//            case OP_TYPE::ME_MERGE:
+//            case EOpType::ME_MERGE:
 //            {
 //                OP::ADDRESS childBaseAt = program.m_code[ mergeArgs.base ].args.MeshMerge.base;
-//                bool childBaseConst = !paramVis.HasAny( m_pModel.get(),
+//                bool childBaseConst = !paramVis.HasAny( Model.get(),
 //                                                        m_state,
 //                                                        childBaseAt );
 
 //                OP::ADDRESS childAddAt = program.m_code[ mergeArgs.base ].args.MeshMerge.added;
-//                bool childAddConst = !paramVis.HasAny( m_pModel.get(),
+//                bool childAddConst = !paramVis.HasAny( Model.get(),
 //                                                       m_state,
 //                                                       childAddAt );
 
-//                bool addConst = !paramVis.HasAny( m_pModel.get(),
+//                bool addConst = !paramVis.HasAny( Model.get(),
 //                                                  m_state,
 //                                                  mergeArgs.added );
 
 //                if ( !childBaseConst && childAddConst && addConst )
 //                {
-//                    m_modified = true;
+//                    bModified = true;
 
-//                    OP bottom = program.m_code[at];
+//                    OP bottom = program.m_code[At];
 //                    bottom.args.MeshMerge.base = childAddAt;
 
 //                    OP top = program.m_code[ mergeArgs.base ];
 //                    top.args.MeshMerge.added = program.AddOp( bottom );
-//                    at = program.AddOp( top );
+//                    At = program.AddOp( top );
 //                }
 //                break;
 //            }
@@ -379,30 +361,30 @@ namespace mu
         //-------------------------------------------------------------------------------------
         //-------------------------------------------------------------------------------------
         //-------------------------------------------------------------------------------------
-        case OP_TYPE::IM_CONDITIONAL:
+        case EOpType::IM_CONDITIONAL:
         {
-			const ASTOpConditional* typedAt = static_cast<const ASTOpConditional*>(at.get());
+			const ASTOpConditional* TypedOp = static_cast<const ASTOpConditional*>(At.get());
 
             // If the condition is not runtime, but the branches are, try to move the
             // conditional down
             bool optimised = false;
 
-            if ( !m_hasRuntimeParamVisitor.HasAny( typedAt->condition.child() ) )
+            if ( !HasRuntimeParamVisitor.HasAny( TypedOp->condition.child() ) )
             {
-                OP_TYPE yesType = typedAt->yes->GetOpType();
-                OP_TYPE noType = typedAt->no->GetOpType();
+                EOpType yesType = TypedOp->yes->GetOpType();
+                EOpType noType = TypedOp->no->GetOpType();
 
-                bool yesHasAny = m_hasRuntimeParamVisitor.HasAny( typedAt->yes.child() );
-                bool noHasAny = m_hasRuntimeParamVisitor.HasAny( typedAt->no.child() );
+                bool yesHasAny = HasRuntimeParamVisitor.HasAny( TypedOp->yes.child() );
+                bool noHasAny = HasRuntimeParamVisitor.HasAny( TypedOp->no.child() );
 
                 if ( !optimised && yesHasAny && noHasAny && yesType==noType)
                 {
                     switch (yesType)
                     {
-                        case OP_TYPE::IM_COMPOSE:
+                        case EOpType::IM_COMPOSE:
                         {
-						const ASTOpImageCompose* typedYes = static_cast<const ASTOpImageCompose*>(typedAt->yes.child().get());
-						const ASTOpImageCompose* typedNo = static_cast<const ASTOpImageCompose*>(typedAt->no.child().get());
+						const ASTOpImageCompose* typedYes = static_cast<const ASTOpImageCompose*>(TypedOp->yes.child().get());
+						const ASTOpImageCompose* typedNo = static_cast<const ASTOpImageCompose*>(TypedOp->no.child().get());
                         if ( typedYes->BlockId == typedNo->BlockId
                              &&
                              (
@@ -415,32 +397,32 @@ namespace mu
                                 // Move the conditional down
                                 Ptr<ASTOpImageCompose> compOp = mu::Clone<ASTOpImageCompose>(typedYes);
 
-                                Ptr<ASTOpConditional> baseCond = mu::Clone<ASTOpConditional>(typedAt);
+                                Ptr<ASTOpConditional> baseCond = mu::Clone<ASTOpConditional>(TypedOp);
                                 baseCond->yes = typedYes->Base.child();
                                 baseCond->no = typedNo->Base.child();
                                 compOp->Base = baseCond;
 
-                                Ptr<ASTOpConditional> blockCond = mu::Clone<ASTOpConditional>(typedAt);
+                                Ptr<ASTOpConditional> blockCond = mu::Clone<ASTOpConditional>(TypedOp);
                                 blockCond->yes = typedYes->BlockImage.child();
                                 blockCond->no = typedNo->BlockImage.child();
                                 compOp->BlockImage = blockCond;
 
                                 if (typedYes->Mask)
                                 {
-                                    Ptr<ASTOpConditional> maskCond = mu::Clone<ASTOpConditional>(typedAt);
+                                    Ptr<ASTOpConditional> maskCond = mu::Clone<ASTOpConditional>(TypedOp);
                                     maskCond->yes = typedYes->Mask.child();
                                     maskCond->no = typedNo->Mask.child();
                                     compOp->Mask = maskCond;
                                 }
 
-                                Ptr<ASTOpConditional> layCond = mu::Clone<ASTOpConditional>(typedAt);
-                                layCond->type = OP_TYPE::LA_CONDITIONAL;
+                                Ptr<ASTOpConditional> layCond = mu::Clone<ASTOpConditional>(TypedOp);
+                                layCond->type = EOpType::LA_CONDITIONAL;
                                 layCond->yes = typedYes->Layout.child();
                                 layCond->no = typedNo->Layout.child();
                                 compOp->Layout = layCond;
 
 
-                                at = compOp;
+                                At = compOp;
                                 optimised = true;
                             }
                             break;
@@ -456,79 +438,73 @@ namespace mu
                 {
                     switch (yesType)
                     {
-                        case OP_TYPE::IM_LAYERCOLOUR:
+                        case EOpType::IM_LAYERCOLOUR:
                         {
                             optimised = true;
 
-							const ASTOpImageLayerColor* typedYes = static_cast<const ASTOpImageLayerColor*>(typedAt->yes.child().get());
+							const ASTOpImageLayerColor* typedYes = static_cast<const ASTOpImageLayerColor*>(TypedOp->yes.child().get());
 
-                            Ptr<ASTOpFixed> blackOp = new ASTOpFixed;
-                            blackOp->op.type = OP_TYPE::CO_CONSTANT;
-                            blackOp->op.args.ColourConstant.value[0] = 0;
-                            blackOp->op.args.ColourConstant.value[1] = 0;
-							blackOp->op.args.ColourConstant.value[2] = 0;
-							blackOp->op.args.ColourConstant.value[3] = 1;
+                            Ptr<ASTOpConstantColor> blackOp = new ASTOpConstantColor;
+                            blackOp->Value = FVector4f(0,0,0,1);
 
-                            Ptr<ASTOpFixed> plainOp = new ASTOpFixed;
-                            plainOp->op.type = OP_TYPE::IM_PLAINCOLOUR;
-                            plainOp->SetChild( plainOp->op.args.ImagePlainColour.colour, blackOp );
-                            plainOp->op.args.ImagePlainColour.format = EImageFormat::IF_L_UBYTE;
-                            plainOp->op.args.ImagePlainColour.size[0] = 4;
-							plainOp->op.args.ImagePlainColour.size[1] = 4;
-							plainOp->op.args.ImagePlainColour.LODs = 1;
+                            Ptr<ASTOpImagePlainColor> plainOp = new ASTOpImagePlainColor;
+                            plainOp->Color = blackOp;
+                            plainOp->Format = EImageFormat::L_UByte;
+                            plainOp->Size[0] = 4;
+							plainOp->Size[1] = 4;
+							plainOp->LODs = 1;
 
-                            Ptr<ASTOpFixed> resizeOp = new ASTOpFixed;
-                            resizeOp->op.type = OP_TYPE::IM_RESIZELIKE;
-                            resizeOp->SetChild( resizeOp->op.args.ImageResizeLike.source, plainOp );
-                            resizeOp->SetChild( resizeOp->op.args.ImageResizeLike.sizeSource, typedYes->base );
+                            Ptr<ASTOpImageResizeLike> ResizeOp = new ASTOpImageResizeLike;
+							ResizeOp->Source = plainOp;
+							ResizeOp->SizeSource = typedYes->base.child();
 
-                            Ptr<ASTOpConditional> maskOp = mu::Clone<ASTOpConditional>(typedAt);
-                            maskOp->no = resizeOp;
+                            Ptr<ASTOpConditional> maskOp = mu::Clone<ASTOpConditional>(TypedOp);
+                            maskOp->no = ResizeOp;
 
                             // If there is no mask (because it is optional), we need to make a
                             // white plain image
                             maskOp->yes = EnsureValidMask( typedYes->mask.child(), typedYes->base.child() );
 
-							Ptr<ASTOpConditional> baseOp = mu::Clone<ASTOpConditional>(typedAt);
+							Ptr<ASTOpConditional> baseOp = mu::Clone<ASTOpConditional>(TypedOp);
                             baseOp->yes = typedYes->base.child();
 
                             Ptr<ASTOpImageLayerColor> softOp = mu::Clone<ASTOpImageLayerColor>(typedYes);
                             softOp->base = baseOp;
                             softOp->mask = maskOp;
 
-                            at = softOp;
+                            At = softOp;
                             break;
                         }
 
                         // TODO
                         // It seems this is not worth since it replaces a conditional by a compose
-                        // (but only at build time, not update?) and it introduces the use of masks
+                        // (but only At build time, not update?) and it introduces the use of masks
                         // and resize likes... plus masks can't always be used if BC formats.
-//						case OP_TYPE::IM_COMPOSE:
+//						case EOpType::IM_COMPOSE:
 //						{
 //							optimised = true;
 
 //							OP blackOp;
-//							blackOp.type = OP_TYPE::CO_CONSTANT;
+//							blackOp.type = EOpType::CO_CONSTANT;
 //							blackOp.args.ColourConstant.value[0] = 0;
 //							blackOp.args.ColourConstant.value[1] = 0;
 //							blackOp.args.ColourConstant.value[2] = 0;
 //							blackOp.args.ColourConstant.value[3] = 1;
 
 //							OP plainOp;
-//							plainOp.type = OP_TYPE::IM_PLAINCOLOUR;
+//							plainOp.type = EOpType::IM_PLAINCOLOUR;
 //							plainOp.args.ImagePlainColour.colour = program.AddOp( blackOp );
-//							plainOp.args.ImagePlainColour.format = IF_L_UBYTE;
+//							plainOp.args.ImagePlainColour.format = L_UByte;
 //							plainOp.args.ImagePlainColour.size = ;
 //							plainOp.args.ImagePlainColour.LODs = ;
 
 //							OP resizeOp;
-//							resizeOp.type = OP_TYPE::IM_RESIZELIKE;
+//							resizeOp.type = EOpType::IM_RESIZELIKE;
 //							resizeOp.args.ImageResizeLike.source = program.AddOp( plainOp );
 //							resizeOp.args.ImageResizeLike.sizeSource =
 //									program.m_code[args.yes].args.ImageCompose.blockImage;
 
-//							OP maskOp = program.m_code[at];
+//							OP maskOp = program.m_code[At];
 //							maskOp.args.Conditional.no = program.AddOp( resizeOp );
 
 //							// If there is no mask (because it is optional), we need to make a
@@ -538,7 +514,7 @@ namespace mu
 //									  program.m_code[args.yes].args.ImageCompose.base,
 //									  program );
 
-//							OP baseOp = program.m_code[at];
+//							OP baseOp = program.m_code[At];
 //							baseOp.args.Conditional.yes =
 //									program.m_code[args.yes].args.ImageCompose.base;
 
@@ -546,10 +522,10 @@ namespace mu
 //							composeOp.args.ImageCompose.base = program.AddOp( baseOp );
 //							composeOp.args.ImageCompose.mask = program.AddOp( maskOp );
 
-//							at = program.AddOp( composeOp );
+//							At = program.AddOp( composeOp );
 
 //							// Process the new children
-//							at = Recurse( at, program );
+//							At = Recurse( At, program );
 //							break;
 //						}
 
@@ -563,47 +539,41 @@ namespace mu
                 {
                     switch (noType)
                     {
-                        case OP_TYPE::IM_LAYERCOLOUR:
+                        case EOpType::IM_LAYERCOLOUR:
                         {
                             optimised = true;
 
-                            const ASTOpImageLayerColor* typedNo = static_cast<const ASTOpImageLayerColor*>(typedAt->no.child().get());
+                            const ASTOpImageLayerColor* typedNo = static_cast<const ASTOpImageLayerColor*>(TypedOp->no.child().get());
 
-                            Ptr<ASTOpFixed> blackOp = new ASTOpFixed;
-                            blackOp->op.type = OP_TYPE::CO_CONSTANT;
-                            blackOp->op.args.ColourConstant.value[0] = 0;
-                            blackOp->op.args.ColourConstant.value[1] = 0;
-							blackOp->op.args.ColourConstant.value[2] = 0;
-							blackOp->op.args.ColourConstant.value[3] = 1;
+                            Ptr<ASTOpConstantColor> blackOp = new ASTOpConstantColor;
+                            blackOp->Value = FVector4f(0,0,0,1);
 
-                            Ptr<ASTOpFixed> plainOp = new ASTOpFixed;
-                            plainOp->op.type = OP_TYPE::IM_PLAINCOLOUR;
-                            plainOp->SetChild( plainOp->op.args.ImagePlainColour.colour, blackOp );
-                            plainOp->op.args.ImagePlainColour.format = EImageFormat::IF_L_UBYTE;
-                            plainOp->op.args.ImagePlainColour.size[0] = 4;
-							plainOp->op.args.ImagePlainColour.size[1] = 4;
-							plainOp->op.args.ImagePlainColour.LODs = 1;
+                            Ptr<ASTOpImagePlainColor> plainOp = new ASTOpImagePlainColor;
+                            plainOp->Color = blackOp;
+                            plainOp->Format = EImageFormat::L_UByte;
+                            plainOp->Size[0] = 4;
+							plainOp->Size[1] = 4;
+							plainOp->LODs = 1;
 
-                            Ptr<ASTOpFixed> resizeOp = new ASTOpFixed;
-                            resizeOp->op.type = OP_TYPE::IM_RESIZELIKE;
-                            resizeOp->SetChild( resizeOp->op.args.ImageResizeLike.source, plainOp );
-                            resizeOp->SetChild( resizeOp->op.args.ImageResizeLike.sizeSource, typedNo->base );
+                            Ptr<ASTOpImageResizeLike> ResizeOp = new ASTOpImageResizeLike;
+							ResizeOp->Source = plainOp;
+							ResizeOp->SizeSource = typedNo->base.child();
 
-                            Ptr<ASTOpConditional> maskOp = mu::Clone<ASTOpConditional>(typedAt);
-                            maskOp->no = resizeOp;
+                            Ptr<ASTOpConditional> maskOp = mu::Clone<ASTOpConditional>(TypedOp);
+                            maskOp->no = ResizeOp;
 
                             // If there is no mask (because it is optional), we need to make a
                             // white plain image
                             maskOp->no = EnsureValidMask( typedNo->mask.child(), typedNo->base.child() );
 
-                            Ptr<ASTOpConditional> baseOp = mu::Clone<ASTOpConditional>(typedAt);
+                            Ptr<ASTOpConditional> baseOp = mu::Clone<ASTOpConditional>(TypedOp);
                             baseOp->no = typedNo->base.child();
 
                             Ptr<ASTOpImageLayerColor> softOp = mu::Clone<ASTOpImageLayerColor>(typedNo);
                             softOp->base = baseOp;
                             softOp->mask = maskOp;
 
-                            at = softOp;
+                            At = softOp;
                             break;
                         }
 
@@ -614,47 +584,47 @@ namespace mu
                 }
             }
 
-            m_modified |= optimised;
+            bModified |= optimised;
 
             break;
         }
 
 
         //-------------------------------------------------------------------------------------
-        case OP_TYPE::IM_SWITCH:
+        case EOpType::IM_SWITCH:
         {
             // If the switch is not runtime, but the branches are, try to move the
             // switch down
 //            bool optimised = false;
 
-//            OP::ADDRESS variable = program.m_code[at].args.Switch.variable;
+//            OP::ADDRESS variable = program.m_code[At].args.Switch.variable;
 
-//            if ( !m_hasRuntimeParamVisitor.HasAny( variable, program ) )
+//            if ( !HasRuntimeParamVisitor.HasAny( variable, program ) )
 //            {
-//                SWITCH_CHAIN chain = GetSwitchChain( program, at );
+//                SWITCH_CHAIN chain = GetSwitchChain( program, At );
 
 //                bool branchHasAny = false;
-//                OP_TYPE branchType = (OP_TYPE)program.m_code[program.m_code[at].args.Switch.values[0]].type;
+//                EOpType branchType = (EOpType)program.m_code[program.m_code[At].args.Switch.values[0]].type;
 //                for ( map<uint16,OP::ADDRESS>::const_iterator it=chain.cases.begin();
 //                      it != chain.cases.end();
 //                      ++it )
 //                {
 //                    if ( program.m_code[it->second].type != branchType )
 //                    {
-//                        branchType = OP_TYPE::NONE;
+//                        branchType = EOpType::NONE;
 //                    }
 //                    else
 //                    {
 //                        if (!branchHasAny)
 //                        {
-//                            branchHasAny = m_hasRuntimeParamVisitor.HasAny( it->second, program );
+//                            branchHasAny = HasRuntimeParamVisitor.HasAny( it->second, program );
 //                        }
 //                    }
 //                }
 
 //                if ( chain.def && program.m_code[chain.def].type != branchType )
 //                {
-//                    branchType = OP_TYPE::NONE;
+//                    branchType = EOpType::NONE;
 //                }
 
 //                // Some branch in runtime
@@ -664,8 +634,8 @@ namespace mu
 //                    {
 
 //                    // TODO: Other operations
-//                    case OP_TYPE::IM_BLEND:
-//                    case OP_TYPE::IM_MULTIPLY:
+//                    case EOpType::IM_BLEND:
+//                    case EOpType::IM_MULTIPLY:
 //                    {
 //                        // Move the switch down the base
 //                        OP::ADDRESS baseAt = 0;
@@ -674,7 +644,7 @@ namespace mu
 //                              )
 //                        {
 //                            OP bsw;
-//                            bsw.type = OP_TYPE::IM_SWITCH;
+//                            bsw.type = EOpType::IM_SWITCH;
 //                            bsw.args.Switch.variable = variable;
 
 //                            for ( int b=0;
@@ -698,7 +668,7 @@ namespace mu
 //                              )
 //                        {
 //                            OP bsw;
-//                            bsw.type = OP_TYPE::IM_SWITCH;
+//                            bsw.type = EOpType::IM_SWITCH;
 //                            bsw.args.Switch.variable = variable;
 
 //                            for ( int b=0;
@@ -722,7 +692,7 @@ namespace mu
 //                              )
 //                        {
 //                            OP bsw;
-//                            bsw.type = OP_TYPE::IM_SWITCH;
+//                            bsw.type = EOpType::IM_SWITCH;
 //                            bsw.args.Switch.variable = variable;
 
 //                            for ( int b=0;
@@ -744,14 +714,14 @@ namespace mu
 //                        top.args.ImageLayer.base = baseAt;
 //                        top.args.ImageLayer.mask = maskAt;
 //                        top.args.ImageLayer.blended = blendedAt;
-//                        at = program.AddOp( top );
+//                        At = program.AddOp( top );
 //                        optimised = true;
 //                        break;
 //                    }
 
 
 //                    // TODO: Other operations
-//                    case OP_TYPE::IM_SOFTLIGHTCOLOUR:
+//                    case EOpType::IM_SOFTLIGHTCOLOUR:
 //                    {
 //                        // Move the switch down the base
 //                        OP::ADDRESS baseAt = 0;
@@ -760,7 +730,7 @@ namespace mu
 //                              )
 //                        {
 //                            OP bsw;
-//                            bsw.type = OP_TYPE::IM_SWITCH;
+//                            bsw.type = EOpType::IM_SWITCH;
 //                            bsw.args.Switch.variable = variable;
 
 //                            for ( int b=0;
@@ -784,7 +754,7 @@ namespace mu
 //                              )
 //                        {
 //                            OP bsw;
-//                            bsw.type = OP_TYPE::IM_SWITCH;
+//                            bsw.type = EOpType::IM_SWITCH;
 //                            bsw.args.Switch.variable = variable;
 
 //                            for ( int b=0;
@@ -808,7 +778,7 @@ namespace mu
 //                              )
 //                        {
 //                            OP bsw;
-//                            bsw.type = OP_TYPE::CO_SWITCH;
+//                            bsw.type = EOpType::CO_SWITCH;
 //                            bsw.args.Switch.variable = variable;
 
 //                            for ( int b=0;
@@ -830,7 +800,7 @@ namespace mu
 //                        top.args.ImageLayerColour.base = baseAt;
 //                        top.args.ImageLayerColour.mask = maskAt;
 //                        top.args.ImageLayerColour.colour = colourAt;
-//                        at = program.AddOp( top );
+//                        At = program.AddOp( top );
 //                        optimised = true;
 //                        break;
 //                    }
@@ -844,33 +814,33 @@ namespace mu
 
 //            }
 
-//            m_modified |= optimised;
+//            bModified |= optimised;
 
             break;
         }
 
 
         //-----------------------------------------------------------------------------------------
-        case OP_TYPE::IM_COMPOSE:
+        case EOpType::IM_COMPOSE:
         {
-			const ASTOpImageCompose* typedAt = static_cast<const ASTOpImageCompose*>(at.get());
+			const ASTOpImageCompose* TypedOp = static_cast<const ASTOpImageCompose*>(At.get());
 
-            Ptr<ASTOp> blockAt = typedAt->BlockImage.child();
-			Ptr<ASTOp> baseAt = typedAt->Base.child();
-			Ptr<ASTOp> layoutAt = typedAt->Layout.child();
+            Ptr<ASTOp> blockAt = TypedOp->BlockImage.child();
+			Ptr<ASTOp> baseAt = TypedOp->Base.child();
+			Ptr<ASTOp> layoutAt = TypedOp->Layout.child();
 
 			if (!blockAt)
 			{
-				at = baseAt;
+				At = baseAt;
 				break;
 			}
 
-            OP_TYPE blockType = blockAt->GetOpType();
-            OP_TYPE baseType = baseAt->GetOpType();
+            EOpType blockType = blockAt->GetOpType();
+            EOpType baseType = baseAt->GetOpType();
 
-            bool baseHasRuntime = m_hasRuntimeParamVisitor.HasAny( baseAt );
-            bool blockHasRuntime = m_hasRuntimeParamVisitor.HasAny( blockAt );
-            bool layoutHasRuntime = m_hasRuntimeParamVisitor.HasAny( layoutAt );
+            bool baseHasRuntime = HasRuntimeParamVisitor.HasAny( baseAt );
+            bool blockHasRuntime = HasRuntimeParamVisitor.HasAny( blockAt );
+            bool layoutHasRuntime = HasRuntimeParamVisitor.HasAny( layoutAt );
 
             bool optimised = false;
 
@@ -881,7 +851,7 @@ namespace mu
                 {
                     switch ( blockType )
                     {
-                    case OP_TYPE::IM_LAYERCOLOUR:
+                    case EOpType::IM_LAYERCOLOUR:
                     {
                         optimised = true;
 
@@ -898,19 +868,17 @@ namespace mu
                         Ptr<ASTOpImageCompose> maskOp;
                         if (baseMask || blockMask)
                         {
-                            // \TODO: BLEH! This may create a discrepancy of number of mips between
-                            // the base image and the mask This is for now solved with emergy fix
-                            // c36adf47-e40d-490f-b709-41142bafad78
+                            // This may create a discrepancy of number of mips between the base image and the mask This is for now solved with emergy fix
 							Ptr<ASTOp> newBaseMask = EnsureValidMask(baseMask, baseImage);
 							Ptr<ASTOp> newBlockMask = EnsureValidMask(blockMask, blockImage);
 
-                            maskOp = mu::Clone<ASTOpImageCompose>(typedAt);
+                            maskOp = mu::Clone<ASTOpImageCompose>(TypedOp);
                             maskOp->Base = newBaseMask;
                             maskOp->BlockImage = newBlockMask;
                         }
 
                         // The base is composition of the bases of both layer effect
-						Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(typedAt);
+						Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(TypedOp);
                         baseOp->Base = baseImage;
                         baseOp->BlockImage = blockImage;
 
@@ -919,11 +887,11 @@ namespace mu
                         nop->base = baseOp;
 
                         // Done
-                        at = nop;
+                        At = nop;
                         break;
                     }
 
-                    case OP_TYPE::IM_LAYER:
+                    case EOpType::IM_LAYER:
                     {
                         optimised = true;
 
@@ -942,24 +910,22 @@ namespace mu
                         Ptr<ASTOpImageCompose> maskOp;
                         if (baseMask || blockMask)
                         {
-                            // \TODO: BLEH! This may create a discrepancy of number of mips between
-                            // the base image and the mask This is for now solved with emergy fix
-                            // c36adf47-e40d-490f-b709-41142bafad78
+                            // This may create a discrepancy of number of mips between the base image and the mask This is for now solved with emergy fix
 							Ptr<ASTOp> newBaseMask = EnsureValidMask(baseMask, baseImage);
 							Ptr<ASTOp> newBlockMask = EnsureValidMask(blockMask, blockImage);
 
-                            maskOp = mu::Clone<ASTOpImageCompose>(typedAt);
+                            maskOp = mu::Clone<ASTOpImageCompose>(TypedOp);
                             maskOp->Base = newBaseMask;
                             maskOp->BlockImage = newBlockMask;
                         }
 
                         // The base is composition of the bases of both layer effect
-						Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(typedAt);
+						Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(TypedOp);
                         baseOp->Base = baseImage;
                         baseOp->BlockImage = blockImage;
 
                         // The base is composition of the bases of both layer effect
-						Ptr<ASTOpImageCompose> blendedOp = mu::Clone<ASTOpImageCompose>(typedAt);
+						Ptr<ASTOpImageCompose> blendedOp = mu::Clone<ASTOpImageCompose>(TypedOp);
                         blendedOp->Base = baseBlended;
                         blendedOp->BlockImage = blockBlended;
 
@@ -969,7 +935,7 @@ namespace mu
                         nop->blend = blendedOp;
 
                         // Done
-                        at = nop;
+                        At = nop;
                         break;
                     }
 
@@ -983,24 +949,24 @@ namespace mu
             // Swap two composes
             if ( !optimised && baseHasRuntime && !blockHasRuntime
                  &&
-                 baseType == OP_TYPE::IM_COMPOSE )
+                 baseType == EOpType::IM_COMPOSE )
             {
 				const ASTOpImageCompose* typedBaseAt = static_cast<const ASTOpImageCompose*>(baseAt.get());
 
 				Ptr<ASTOp> baseBlockAt = typedBaseAt->BlockImage.child();
-                bool baseBlockHasAny = m_hasRuntimeParamVisitor.HasAny( baseBlockAt );
+                bool baseBlockHasAny = HasRuntimeParamVisitor.HasAny( baseBlockAt );
                 if ( baseBlockHasAny )
                 {
                     optimised = true;
 
                     // Swap
-					Ptr<ASTOpImageCompose> childCompose = mu::Clone<ASTOpImageCompose>(at);
+					Ptr<ASTOpImageCompose> childCompose = mu::Clone<ASTOpImageCompose>(At);
                     childCompose->Base = typedBaseAt->Base.child();
 
 					Ptr<ASTOpImageCompose> parentCompose = mu::Clone<ASTOpImageCompose>(baseAt);
                     parentCompose->Base = childCompose;
 
-                    at = parentCompose;
+                    At = parentCompose;
                 }
             }
 
@@ -1009,7 +975,7 @@ namespace mu
             // This optimisation requires a lot of memory for every target. Use only if
             // we are optimising for GPU processing.
             if ( !optimised && blockHasRuntime && !baseHasRuntime
-                 //&& m_stateProps.m_gpu.m_external
+                 //&& StateProps.m_gpu.m_external
                  // TODO BLEH
                  // Only worth in case of more than one block using the same operation. Move this
                  // optimisation to that test.
@@ -1018,7 +984,7 @@ namespace mu
             {
                 switch ( blockType )
                 {
-                case OP_TYPE::IM_LAYERCOLOUR:
+                case EOpType::IM_LAYERCOLOUR:
                 {
                     optimised = true;
 
@@ -1031,37 +997,31 @@ namespace mu
                     // no mask and the base of the layer opertation is a blanklayout, we can skip
                     // generating a mask.
                     Ptr<ASTOpImageCompose> maskOp;
-                    if (blockMask || baseType!=OP_TYPE::IM_BLANKLAYOUT)
+                    if (blockMask || baseType!=EOpType::IM_BLANKLAYOUT)
                     {
-                        maskOp = mu::Clone<ASTOpImageCompose>(at);
+                        maskOp = mu::Clone<ASTOpImageCompose>(At);
 						Ptr<ASTOp> newMaskBlock = EnsureValidMask(blockMask, blockImage);
                         maskOp->BlockImage = newMaskBlock;
 
-                        Ptr<ASTOpFixed> blackOp = new ASTOpFixed;
-                        blackOp->op.type = OP_TYPE::CO_CONSTANT;
-                        blackOp->op.args.ColourConstant.value[0] = 0;
-                        blackOp->op.args.ColourConstant.value[1] = 0;
-                        blackOp->op.args.ColourConstant.value[2] = 0;
-						blackOp->op.args.ColourConstant.value[3] = 1;
+                        Ptr<ASTOpConstantColor> blackOp = new ASTOpConstantColor;
+                        blackOp->Value = FVector4f(0,0,0,1);
 
-                        Ptr<ASTOpFixed> plainOp = new ASTOpFixed;
-                        plainOp->op.type = OP_TYPE::IM_PLAINCOLOUR;
-                        plainOp->SetChild( plainOp->op.args.ImagePlainColour.colour, blackOp );
-                        plainOp->op.args.ImagePlainColour.format = EImageFormat::IF_L_UBYTE;
-                        plainOp->op.args.ImagePlainColour.size[0] = 4;
-						plainOp->op.args.ImagePlainColour.size[1] = 4;
-						plainOp->op.args.ImagePlainColour.LODs = 1;
+                        Ptr<ASTOpImagePlainColor> plainOp = new ASTOpImagePlainColor;
+                        plainOp->Color = blackOp;
+                        plainOp->Format = EImageFormat::L_UByte;
+                        plainOp->Size[0] = 4;
+						plainOp->Size[1] = 4;
+						plainOp->LODs = 1;
 
-                        Ptr<ASTOpFixed> baseResizeOp = new ASTOpFixed;
-                        baseResizeOp->op.type = OP_TYPE::IM_RESIZELIKE;
-                        baseResizeOp->SetChild( baseResizeOp->op.args.ImageResizeLike.sizeSource, baseAt );
-                        baseResizeOp->SetChild( baseResizeOp->op.args.ImageResizeLike.source, plainOp );
+                        Ptr<ASTOpImageResizeLike> BaseResizeOp = new ASTOpImageResizeLike;
+						BaseResizeOp->SizeSource = baseAt;
+						BaseResizeOp->Source = plainOp;
 
-                        maskOp->Base = baseResizeOp;
+                        maskOp->Base = BaseResizeOp;
                     }
 
                     // The base is composition of the layer base on the compose base
-                    Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(at);
+                    Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(At);
                     baseOp->BlockImage = typedBlockAt->base.child();
 
                     Ptr<ASTOpImageLayerColor> nop = mu::Clone<ASTOpImageLayerColor>(blockAt);
@@ -1069,11 +1029,11 @@ namespace mu
                     nop->base = baseOp;
 
                     // Done
-                    at = nop;
+                    At = nop;
                     break;
                 }
 
-                case OP_TYPE::IM_LAYER:
+                case EOpType::IM_LAYER:
                 {
                     optimised = true;
 
@@ -1087,67 +1047,55 @@ namespace mu
                     // no mask and the base of the layer opertation is a blanklayout, we can skip
                     // generating a mask.
                     Ptr<ASTOpImageCompose> maskOp;
-                    if (blockMask || baseType != OP_TYPE::IM_BLANKLAYOUT)
+                    if (blockMask || baseType != EOpType::IM_BLANKLAYOUT)
                     {
-                        maskOp = mu::Clone<ASTOpImageCompose>(at);
+                        maskOp = mu::Clone<ASTOpImageCompose>(At);
 						Ptr<ASTOp> newMaskBlock = EnsureValidMask(blockMask, blockImage);
                         maskOp->BlockImage = newMaskBlock;
 
 
-                        Ptr<ASTOpFixed> blackOp = new ASTOpFixed;
-                        blackOp->op.type = OP_TYPE::CO_CONSTANT;
-                        blackOp->op.args.ColourConstant.value[0] = 0;
-                        blackOp->op.args.ColourConstant.value[1] = 0;
-                        blackOp->op.args.ColourConstant.value[2] = 0;
-						blackOp->op.args.ColourConstant.value[3] = 1;
+                        Ptr<ASTOpConstantColor> blackOp = new ASTOpConstantColor;
+                        blackOp->Value = FVector4f(0,0,0,1);
 
-                        Ptr<ASTOpFixed> plainOp = new ASTOpFixed;
-                        plainOp->op.type = OP_TYPE::IM_PLAINCOLOUR;
-                        plainOp->SetChild( plainOp->op.args.ImagePlainColour.colour, blackOp );
-                        plainOp->op.args.ImagePlainColour.format = EImageFormat::IF_L_UBYTE;
-                        plainOp->op.args.ImagePlainColour.size[0] = 4;
-						plainOp->op.args.ImagePlainColour.size[1] = 4;
-						plainOp->op.args.ImagePlainColour.LODs = 1;
+                        Ptr<ASTOpImagePlainColor> plainOp = new ASTOpImagePlainColor;
+                        plainOp->Color = blackOp;
+                        plainOp->Format = EImageFormat::L_UByte;
+                        plainOp->Size[0] = 4;
+						plainOp->Size[1] = 4;
+						plainOp->LODs = 1;
 
-                        Ptr<ASTOpFixed> baseResizeOp = new ASTOpFixed;
-                        baseResizeOp->op.type = OP_TYPE::IM_RESIZELIKE;
-                        baseResizeOp->SetChild( baseResizeOp->op.args.ImageResizeLike.sizeSource, baseAt );
-                        baseResizeOp->SetChild( baseResizeOp->op.args.ImageResizeLike.source, plainOp );
+                        Ptr<ASTOpImageResizeLike> BaseResizeOp = new ASTOpImageResizeLike;
+						BaseResizeOp->SizeSource = baseAt;
+						BaseResizeOp->Source = plainOp;
 
-                        maskOp->Base = baseResizeOp;
+                        maskOp->Base = BaseResizeOp;
                     }
 
                     // The blended is a compose of the blended image on a blank image
-					Ptr<ASTOpImageCompose> blendedOp = mu::Clone<ASTOpImageCompose>(at);
+					Ptr<ASTOpImageCompose> blendedOp = mu::Clone<ASTOpImageCompose>(At);
                     {
                         blendedOp->BlockImage = blockBlended;
 
-                        Ptr<ASTOpFixed> blackOp = new ASTOpFixed;
-                        blackOp->op.type = OP_TYPE::CO_CONSTANT;
-                        blackOp->op.args.ColourConstant.value[0] = 0;
-                        blackOp->op.args.ColourConstant.value[1] = 0;
-                        blackOp->op.args.ColourConstant.value[2] = 0;
-						blackOp->op.args.ColourConstant.value[3] = 1;
+                        Ptr<ASTOpConstantColor> blackOp = new ASTOpConstantColor;
+						blackOp->Value = FVector4f(0, 0, 0, 1);
 
-                        Ptr<ASTOpFixed> plainOp = new ASTOpFixed;
-                        plainOp->op.type = OP_TYPE::IM_PLAINCOLOUR;
-                        plainOp->SetChild( plainOp->op.args.ImagePlainColour.colour, blackOp );
+                        Ptr<ASTOpImagePlainColor> plainOp = new ASTOpImagePlainColor;
+                        plainOp->Color = blackOp;
                         FImageDesc blendedDesc = baseAt->GetImageDesc();
-                        plainOp->op.args.ImagePlainColour.format = blendedDesc.m_format;
-                        plainOp->op.args.ImagePlainColour.size[0] = 4;
-						plainOp->op.args.ImagePlainColour.size[1] = 4;
-						plainOp->op.args.ImagePlainColour.LODs = 1;
+                        plainOp->Format = blendedDesc.m_format;
+                        plainOp->Size[0] = 4;
+						plainOp->Size[1] = 4;
+						plainOp->LODs = 1;
 
-                        Ptr<ASTOpFixed> resizeOp = new ASTOpFixed;
-                        resizeOp->op.type = OP_TYPE::IM_RESIZELIKE;
-                        resizeOp->SetChild( resizeOp->op.args.ImageResizeLike.sizeSource, baseAt );
-                        resizeOp->SetChild( resizeOp->op.args.ImageResizeLike.source, plainOp );
+                        Ptr<ASTOpImageResizeLike> ResizeOp = new ASTOpImageResizeLike;
+						ResizeOp->SizeSource = baseAt;
+						ResizeOp->Source = plainOp;
 
-                        blendedOp->Base = resizeOp;
+                        blendedOp->Base = ResizeOp;
                     }
 
                     // The base is composition of the softlight base on the compose base
-                    Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(at);
+                    Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(At);
                     baseOp->BlockImage = typedBlockAt->base.child();
 
                     Ptr<ASTOpImageLayer> nop = mu::Clone<ASTOpImageLayer>(blockAt);
@@ -1156,12 +1104,12 @@ namespace mu
                     nop->blend = blendedOp;
 
                     // Done
-                    at = nop;
+                    At = nop;
                     break;
                 }
 
 
-//                case OP_TYPE::IM_INTERPOLATE:
+//                case EOpType::IM_INTERPOLATE:
 //                {
 //                    optimised = true;
 //                    OP op = program.m_code[blockAt];
@@ -1171,7 +1119,7 @@ namespace mu
 //                    {
 //                        if ( op.args.ImageInterpolate.targets[t] )
 //                        {
-//                            OP targetOp = program.m_code[at];
+//                            OP targetOp = program.m_code[At];
 //                            targetOp.args.ImageCompose.blockImage =
 //                                    op.args.ImageInterpolate.targets[t];
 //                            op.args.ImageInterpolate.targets[t] = program.AddOp( targetOp );
@@ -1179,10 +1127,10 @@ namespace mu
 //                    }
 
 //                    // Done
-//                    at = program.AddOp( op );
+//                    At = program.AddOp( op );
 
 //                    // Reprocess the new children
-//                    at = Recurse( at, program );
+//                    At = Recurse( At, program );
 
 //                    break;
 //                }
@@ -1195,46 +1143,40 @@ namespace mu
 
 
             // Try to optimise the base
-            if ( !optimised && baseHasRuntime /*&& m_stateProps.nodeState.m_optimisation.m_gpu.m_external*/ )
+            if ( !optimised && baseHasRuntime /*&& StateProps.nodeState.m_optimisation.m_gpu.m_external*/ )
             {
                 switch ( baseType )
                 {
-                case OP_TYPE::IM_LAYERCOLOUR:
+                case EOpType::IM_LAYERCOLOUR:
                 {
                     optimised = true;
 
                     const ASTOpImageLayerColor* typedBaseAt = static_cast<const ASTOpImageLayerColor*>(baseAt.get());
 
-					Ptr<ASTOpImageCompose> maskOp = mu::Clone<ASTOpImageCompose>(at);
+					Ptr<ASTOpImageCompose> maskOp = mu::Clone<ASTOpImageCompose>(At);
                     {
-                        Ptr<ASTOpFixed> blackOp = new ASTOpFixed;
-                        blackOp->op.type = OP_TYPE::CO_CONSTANT;
-                        blackOp->op.args.ColourConstant.value[0] = 0;
-                        blackOp->op.args.ColourConstant.value[1] = 0;
-                        blackOp->op.args.ColourConstant.value[2] = 0;
-						blackOp->op.args.ColourConstant.value[3] = 1;
+                        Ptr<ASTOpConstantColor> blackOp = new ASTOpConstantColor;
+                        blackOp->Value = FVector4f(0,0,0,1);
 
-                        Ptr<ASTOpFixed> plainOp = new ASTOpFixed;
-                        plainOp->op.type = OP_TYPE::IM_PLAINCOLOUR;
-                        plainOp->SetChild( plainOp->op.args.ImagePlainColour.colour, blackOp );
-                        plainOp->op.args.ImagePlainColour.format = EImageFormat::IF_L_UBYTE; //TODO: FORMAT_LIKE
-                        plainOp->op.args.ImagePlainColour.size[0] = 4;
-						plainOp->op.args.ImagePlainColour.size[1] = 4;
-						plainOp->op.args.ImagePlainColour.LODs = 1;
+                        Ptr<ASTOpImagePlainColor> plainOp = new ASTOpImagePlainColor;
+						plainOp->Color = blackOp;
+                        plainOp->Format = EImageFormat::L_UByte; //TODO: FORMAT_LIKE
+                        plainOp->Size[0] = 4;
+						plainOp->Size[1] = 4;
+						plainOp->LODs = 1;
 
-                        Ptr<ASTOpFixed> blockResizeOp = new ASTOpFixed;
-                        blockResizeOp->op.type = OP_TYPE::IM_RESIZELIKE;
-                        blockResizeOp->SetChild( blockResizeOp->op.args.ImageResizeLike.sizeSource, blockAt );
-                        blockResizeOp->SetChild( blockResizeOp->op.args.ImageResizeLike.source, plainOp );
+                        Ptr<ASTOpImageResizeLike> BlockResizeOp = new ASTOpImageResizeLike;
+						BlockResizeOp->SizeSource = blockAt;
+						BlockResizeOp->Source = plainOp;
 
                         // Blank out the block from the mask
 						Ptr<ASTOp> newMaskBase = EnsureValidMask( typedBaseAt->mask.child(), baseAt );
                         maskOp->Base = newMaskBase;
-                        maskOp->BlockImage = blockResizeOp;
+                        maskOp->BlockImage = BlockResizeOp;
                     }
 
                     // The base is composition of the softlight base on the compose base
-					Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(at);
+					Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(At);
                     baseOp->Base = typedBaseAt->base.child();
 
                     Ptr<ASTOpImageLayerColor> nop = mu::Clone<ASTOpImageLayerColor>(baseAt);
@@ -1242,46 +1184,40 @@ namespace mu
                     nop->mask = maskOp;
 
                     // Done
-                    at = nop;
+                    At = nop;
                     break;
                 }
 
-                case OP_TYPE::IM_LAYER:
+                case EOpType::IM_LAYER:
                 {
                     optimised = true;
 
                     const ASTOpImageLayer* typedBaseAt = static_cast<const ASTOpImageLayer*>(baseAt.get());
 
-					Ptr<ASTOpImageCompose> maskOp = mu::Clone<ASTOpImageCompose>(at);
+					Ptr<ASTOpImageCompose> maskOp = mu::Clone<ASTOpImageCompose>(At);
                     {
-                        Ptr<ASTOpFixed> blackOp = new ASTOpFixed;
-                        blackOp->op.type = OP_TYPE::CO_CONSTANT;
-                        blackOp->op.args.ColourConstant.value[0] = 0;
-                        blackOp->op.args.ColourConstant.value[1] = 0;
-                        blackOp->op.args.ColourConstant.value[2] = 0;
-						blackOp->op.args.ColourConstant.value[3] = 1;
+                        Ptr<ASTOpConstantColor> blackOp = new ASTOpConstantColor;
+						blackOp->Value = FVector4f(0, 0, 0, 1);
 
-                        Ptr<ASTOpFixed> plainOp = new ASTOpFixed;
-                        plainOp->op.type = OP_TYPE::IM_PLAINCOLOUR;
-                        plainOp->SetChild( plainOp->op.args.ImagePlainColour.colour, blackOp );
-                        plainOp->op.args.ImagePlainColour.format = EImageFormat::IF_L_UBYTE; //TODO: FORMAT_LIKE
-                        plainOp->op.args.ImagePlainColour.size[0] = 4;
-						plainOp->op.args.ImagePlainColour.size[1] = 4;
-						plainOp->op.args.ImagePlainColour.LODs = 1;
+                        Ptr<ASTOpImagePlainColor> plainOp = new ASTOpImagePlainColor;
+                        plainOp->Color = blackOp;
+                        plainOp->Format = EImageFormat::L_UByte; //TODO: FORMAT_LIKE
+                        plainOp->Size[0] = 4;
+						plainOp->Size[1] = 4;
+						plainOp->LODs = 1;
 
-                        Ptr<ASTOpFixed> blockResizeOp = new ASTOpFixed;
-                        blockResizeOp->op.type = OP_TYPE::IM_RESIZELIKE;
-                        blockResizeOp->SetChild( blockResizeOp->op.args.ImageResizeLike.sizeSource, blockAt );
-                        blockResizeOp->SetChild( blockResizeOp->op.args.ImageResizeLike.source, plainOp );
+                        Ptr<ASTOpImageResizeLike> BlockResizeOp = new ASTOpImageResizeLike;
+						BlockResizeOp->SizeSource = blockAt;
+						BlockResizeOp->Source = plainOp;
 
                         // Blank out the block from the mask
                         Ptr<ASTOp> newMaskBase = EnsureValidMask( typedBaseAt->mask.child(), baseAt );
                         maskOp->Base = newMaskBase;
-                        maskOp->BlockImage = blockResizeOp;
+                        maskOp->BlockImage = BlockResizeOp;
                     }
 
                     // The base is composition of the effect base on the compose base
-                    Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(at);
+                    Ptr<ASTOpImageCompose> baseOp = mu::Clone<ASTOpImageCompose>(At);
                     baseOp->Base = typedBaseAt->base.child();
 
                     Ptr<ASTOpImageLayer> nop = mu::Clone<ASTOpImageLayer>(baseAt);
@@ -1289,12 +1225,12 @@ namespace mu
                     nop->mask = maskOp;
 
                     // Done
-                    at = nop;
+                    At = nop;
                     break;
                 }
 
 
-//                case OP_TYPE::IM_INTERPOLATE:
+//                case EOpType::IM_INTERPOLATE:
 //                {
 //                    optimised = true;
 //                    OP op = program.m_code[baseAt];
@@ -1304,7 +1240,7 @@ namespace mu
 //                    {
 //                        if ( op.args.ImageInterpolate.targets[t] )
 //                        {
-//                            OP targetOp = program.m_code[at];
+//                            OP targetOp = program.m_code[At];
 //                            targetOp.args.ImageCompose.base =
 //                                    op.args.ImageInterpolate.targets[t];
 //                            op.args.ImageInterpolate.targets[t] = program.AddOp( targetOp );
@@ -1312,10 +1248,10 @@ namespace mu
 //                    }
 
 //                    // Done
-//                    at = program.AddOp( op );
+//                    At = program.AddOp( op );
 
 //                    // Reprocess the new children
-//                    at = Recurse( at, program );
+//                    At = Recurse( At, program );
 //                    break;
 //                }
 
@@ -1326,35 +1262,35 @@ namespace mu
             }
 
 
-            m_modified = m_modified || optimised;
+            bModified = bModified || optimised;
             break;
         }
 
 /*
         //-----------------------------------------------------------------------------------------
         // TODO: Other ops?
-        case OP_TYPE::IM_BLEND:
+        case EOpType::IM_BLEND:
         {
-            OP op = program.m_code[at];
+            OP op = program.m_code[At];
 
-            if ( !m_hasRuntimeParamVisitor.HasAny( op.args.ImageLayer.mask, program ) )
+            if ( !HasRuntimeParamVisitor.HasAny( op.args.ImageLayer.mask, program ) )
             {
                 // If both the base and the blended have the same image layer operation with
                 // similar parameters, we can move that operation up.
-                OP_TYPE baseType = program.m_code[ op.args.ImageLayer.base ].type;
-                OP_TYPE blendedType = program.m_code[ op.args.ImageLayer.blended ].type;
+                EOpType baseType = program.m_code[ op.args.ImageLayer.base ].type;
+                EOpType blendedType = program.m_code[ op.args.ImageLayer.blended ].type;
                 if ( baseType == blendedType )
                 {
                     switch ( baseType )
                     {
-                    case OP_TYPE::IM_BLENDCOLOUR:
-                    case OP_TYPE::IM_SOFTLIGHTCOLOUR:
-                    case OP_TYPE::IM_HARDLIGHTCOLOUR:
-                    case OP_TYPE::IM_BURNCOLOUR:
-                    case OP_TYPE::IM_SCREENCOLOUR:
-                    case OP_TYPE::IM_OVERLAYCOLOUR:
-                    case OP_TYPE::IM_DODGECOLOUR:
-                    case OP_TYPE::IM_MULTIPLYCOLOUR:
+                    case EOpType::IM_BLENDCOLOUR:
+                    case EOpType::IM_SOFTLIGHTCOLOUR:
+                    case EOpType::IM_HARDLIGHTCOLOUR:
+                    case EOpType::IM_BURNCOLOUR:
+                    case EOpType::IM_SCREENCOLOUR:
+                    case EOpType::IM_OVERLAYCOLOUR:
+                    case EOpType::IM_DODGECOLOUR:
+                    case EOpType::IM_MULTIPLYCOLOUR:
                     {
                         if ( OptimisationOptions.m_optimiseOverlappedMasks )
                         {
@@ -1375,10 +1311,10 @@ namespace mu
                                  && !AreMasksOverlapping( program, baseMaskAt, maskAt ) )
                             {
                                 // We can apply the transform
-                                m_modified = true;
+                                bModified = true;
 
                                 OP baseOp;
-                                baseOp.type = OP_TYPE::IM_BLEND;
+                                baseOp.type = EOpType::IM_BLEND;
                                 baseOp.args.ImageLayer.base =
                                         program.m_code[ op.args.ImageLayer.base ].args.ImageLayerColour.base;
                                 baseOp.args.ImageLayer.blended =
@@ -1387,11 +1323,11 @@ namespace mu
 
                                 // TODO: Find out why these are not equivalent
     //							OP maskOp;
-    //							maskOp.type = OP_TYPE::IM_SCREEN;
+    //							maskOp.type = EOpType::IM_SCREEN;
     //							maskOp.args.ImageLayer.base = baseMaskAt;
     //							maskOp.args.ImageLayer.blended = blendedMaskAt;
                                 OP maskOp;
-                                maskOp.type = OP_TYPE::IM_BLEND;
+                                maskOp.type = EOpType::IM_BLEND;
                                 maskOp.args.ImageLayer.base = baseMaskAt;
                                 maskOp.args.ImageLayer.blended = blendedMaskAt;
                                 maskOp.args.ImageLayer.mask = blendedMaskAt;
@@ -1402,7 +1338,7 @@ namespace mu
                                 top.args.ImageLayerColour.base = program.AddOp( baseOp );
                                 top.args.ImageLayerColour.mask = program.AddOp( maskOp );
                                 top.args.ImageLayerColour.colour = baseColourAt;
-                                at = program.AddOp( top );
+                                At = program.AddOp( top );
                             }
                         }
 
@@ -1422,39 +1358,39 @@ namespace mu
 
         //-----------------------------------------------------------------------------------------
         // Sink the mipmap if worth it.
-        case OP_TYPE::IM_MIPMAP:
+        case EOpType::IM_MIPMAP:
         {
-			const ASTOpImageMipmap* typedAt = static_cast<const ASTOpImageMipmap*>(at.get());
+			const ASTOpImageMipmap* TypedOp = static_cast<const ASTOpImageMipmap*>(At.get());
 
-			Ptr<ASTOp> sourceOp = typedAt->Source.child();
+			Ptr<ASTOp> sourceOp = TypedOp->Source.child();
 
             switch ( sourceOp->GetOpType() )
             {
-            case OP_TYPE::IM_LAYERCOLOUR:
+            case EOpType::IM_LAYERCOLOUR:
             {
                 const ASTOpImageLayerColor* typedSource = static_cast<const ASTOpImageLayerColor*>(sourceOp.get());
 
-                bool colourHasRuntime = m_hasRuntimeParamVisitor.HasAny( typedSource->color.child() );
+                bool colourHasRuntime = HasRuntimeParamVisitor.HasAny( typedSource->color.child() );
 
                 if (colourHasRuntime)
                 {
-                    m_modified = true;
+                    bModified = true;
 
 					Ptr<ASTOpImageLayerColor> top = mu::Clone<ASTOpImageLayerColor>(sourceOp);
 
-					Ptr<ASTOpImageMipmap> baseOp = mu::Clone<ASTOpImageMipmap>(at);
+					Ptr<ASTOpImageMipmap> baseOp = mu::Clone<ASTOpImageMipmap>(At);
                     baseOp->Source = typedSource->base.child();
                     top->base = baseOp;
 
 					Ptr<ASTOp> sourceMaskOp = typedSource->mask.child();
                     if (sourceMaskOp)
                     {
-						Ptr<ASTOpImageMipmap> maskOp = mu::Clone<ASTOpImageMipmap>(at);
+						Ptr<ASTOpImageMipmap> maskOp = mu::Clone<ASTOpImageMipmap>(At);
                         maskOp->Source = sourceMaskOp;
                         top->mask = maskOp;
                     }
 
-                    at = top;
+                    At = top;
                 }
 
                 break;
@@ -1472,12 +1408,12 @@ namespace mu
 
         }
 
-        return at;
+        return At;
     }
 
 
     class AccumulateAllImageFormatsOpAST
-            : public Visitor_TopDown_Unique_Const< std::array<uint8_t, size_t(EImageFormat::IF_COUNT)> >
+            : public Visitor_TopDown_Unique_Const< std::array<uint8_t, size_t(EImageFormat::Count)> >
     {
     public:
 
@@ -1486,98 +1422,98 @@ namespace mu
             MUTABLE_CPUPROFILER_SCOPE(AccumulateAllImageFormatsOpAST);
 
             // Initially, all formats are supported
-            m_allSupported.fill(1);
+            AllSupported.fill(1);
 
             // The initial traversal state is no format supported
-            m_initialState.fill(0);
-            Traverse( roots, m_initialState );
+            InitialState.fill(0);
+            Traverse( roots, InitialState );
         }
 
 
-        bool Visit( const Ptr<ASTOp>& at ) override
+        bool Visit( const Ptr<ASTOp>& At ) override
         {
             bool recurse = false;
 
-            const std::array<uint8_t, (size_t)EImageFormat::IF_COUNT>& currentFormats = GetCurrentState();
+            const std::array<uint8, SIZE_T(EImageFormat::Count)>& CurrentFormats = GetCurrentState();
 
             // Remove unsupported formats
-            if (GetOpDataType( at->GetOpType() )==DT_IMAGE)
+            if (GetOpDataType( At->GetOpType() )==EDataType::Image)
             {
-				std::array<uint8_t, (size_t)EImageFormat::IF_COUNT>* it = m_supportedFormats.Find(at);
+				std::array<uint8, SIZE_T(EImageFormat::Count)>* it = SupportedFormats.Find(At);
                 if (!it)
                 {
                     // Default to all supported
-                    m_supportedFormats.Add(at, m_allSupported);
-                    it = m_supportedFormats.Find(at);
+                    SupportedFormats.Add(At, AllSupported);
+                    it = SupportedFormats.Find(At);
                 }
 
-                for ( unsigned f=0; f< (unsigned)EImageFormat::IF_COUNT; ++f )
+                for ( int32 f=0; f< int32(EImageFormat::Count); ++f )
                 {
-                    if ( !currentFormats[f] )
+                    if ( !CurrentFormats[f] )
                     {
                         (*it)[f] = 0;
                     }
                 }
             }
 
-            switch ( at->GetOpType() )
+            switch ( At->GetOpType() )
             {
             // TODO: Code shared with the constant data format optimisation visitor
-            case OP_TYPE::IM_LAYERCOLOUR:
+            case EOpType::IM_LAYERCOLOUR:
             {
-                const ASTOpImageLayerColor* typedAt = static_cast<const ASTOpImageLayerColor*>(at.get());
+                const ASTOpImageLayerColor* TypedOp = static_cast<const ASTOpImageLayerColor*>(At.get());
 
-                RecurseWithCurrentState( typedAt->base.child() );
-                RecurseWithCurrentState( typedAt->color.child() );
+                RecurseWithCurrentState( TypedOp->base.child() );
+                RecurseWithCurrentState( TypedOp->color.child() );
 
-                if ( typedAt->mask )
+                if ( TypedOp->mask )
                 {
-                    std::array<uint8_t, (size_t)EImageFormat::IF_COUNT> newState;
-                    newState.fill(0);
-                    newState[(size_t)EImageFormat::IF_L_UBYTE ] = 1;
-                    newState[(size_t)EImageFormat::IF_L_UBYTE_RLE ] = 1;
+                    std::array<uint8, SIZE_T(EImageFormat::Count)> NewState;
+                    NewState.fill(0);
+                    NewState[SIZE_T(EImageFormat::L_UByte) ] = 1;
+                    NewState[SIZE_T(EImageFormat::L_UByteRLE) ] = 1;
 
-                    RecurseWithState( typedAt->mask.child(), newState );
+                    RecurseWithState( TypedOp->mask.child(), NewState );
                 }
                 break;
             }
 
-            case OP_TYPE::IM_LAYER:
+            case EOpType::IM_LAYER:
             {
-                const ASTOpImageLayer* typedAt = static_cast<const ASTOpImageLayer*>(at.get());
+                const ASTOpImageLayer* TypedOp = static_cast<const ASTOpImageLayer*>(At.get());
 
-                RecurseWithCurrentState( typedAt->base.child() );
-                RecurseWithCurrentState( typedAt->blend.child() );
+                RecurseWithCurrentState( TypedOp->base.child() );
+                RecurseWithCurrentState( TypedOp->blend.child() );
 
-                std::array<uint8_t, (size_t)EImageFormat::IF_COUNT> newState;
-                newState.fill(0);
+                std::array<uint8, SIZE_T(EImageFormat::Count)> NewState;
+                NewState.fill(0);
                 // TODO
-                //newState[ IF_L_UBYTE ] = 1;
-                //newState[ IF_L_UBYTE_RLE ] = 1;
+                //NewState[ L_UByte ] = 1;
+                //NewState[ L_UByteRLE ] = 1;
 
-                if ( typedAt->mask )
+                if ( TypedOp->mask )
                 {
-                    RecurseWithState( typedAt->mask.child(), newState );
+                    RecurseWithState( TypedOp->mask.child(), NewState );
                 }
                 break;
             }
 
-            case OP_TYPE::IM_DISPLACE:
+            case EOpType::IM_DISPLACE:
             {
-				const ASTOpFixed* typedAt = static_cast<const ASTOpFixed*>(at.get());
+				const ASTOpImageDisplace* TypedOp = static_cast<const ASTOpImageDisplace*>(At.get());
 
-                RecurseWithCurrentState( typedAt->children[typedAt->op.args.ImageDisplace.source].child() );
+                RecurseWithCurrentState( TypedOp->Source.child() );
 
-                std::array<uint8_t, (size_t)EImageFormat::IF_COUNT> newState;
-                newState.fill(0);
-                newState[(size_t)EImageFormat::IF_L_UBYTE ] = 1;
-                newState[(size_t)EImageFormat::IF_L_UBYTE_RLE ] = 1;
-                RecurseWithState( typedAt->children[typedAt->op.args.ImageDisplace.displacementMap].child(), newState );
+                std::array<uint8, SIZE_T(EImageFormat::Count)> NewState;
+                NewState.fill(0);
+                NewState[SIZE_T(EImageFormat::L_UByte) ] = 1;
+                NewState[SIZE_T(EImageFormat::L_UByteRLE) ] = 1;
+                RecurseWithState( TypedOp->DisplacementMap.child(), NewState );
                 break;
             }
 
             default:
-                SetCurrentState( m_initialState );
+                SetCurrentState( InitialState );
                 recurse = true;
                 break;
             }
@@ -1586,29 +1522,29 @@ namespace mu
         }
 
 
-        bool IsSupportedFormat( Ptr<ASTOp> at, EImageFormat format ) const
+        bool IsSupportedFormat( Ptr<ASTOp> Op, EImageFormat Format ) const
         {
-            const std::array<uint8_t, (size_t)EImageFormat::IF_COUNT>* it = m_supportedFormats.Find(at);
+            const std::array<uint8, SIZE_T(EImageFormat::Count)>* it = SupportedFormats.Find(Op);
             if (!it)
             {
                 return false;
             }
 
-            return (*it)[(size_t)format]!=0;
+            return (*it)[SIZE_T(Format)]!=0;
         }
 
 
     private:
 
         //! Formats known to be supported for every instruction.
-        //! IF_COUNT*code.size() entries
-        TMap< Ptr<ASTOp>, std::array<uint8_t, (size_t)EImageFormat::IF_COUNT> > m_supportedFormats;
+        //! Count*code.size() entries
+        TMap< Ptr<ASTOp>, std::array<uint8, SIZE_T(EImageFormat::Count)> > SupportedFormats;
 
         //! Constant convenience initial value
-        std::array<uint8_t, (size_t)EImageFormat::IF_COUNT> m_initialState;
+        std::array<uint8, SIZE_T(EImageFormat::Count)> InitialState;
 
         //! Constant convenience initial value
-        std::array<uint8_t, (size_t)EImageFormat::IF_COUNT> m_allSupported;
+        std::array<uint8, SIZE_T(EImageFormat::Count)> AllSupported;
 
     };
 
@@ -1617,10 +1553,10 @@ namespace mu
     void SubtreeRelevantParametersVisitorAST::Run( Ptr<ASTOp> root )
     {
         // Cached?
-		TSet<FString>* it = m_resultCache.Find( FState(root,false) );
+		TSet<FString>* it = ResultCache.Find( FState(root,false) );
         if (it)
         {
-            m_params = *it;
+            Parameters = *it;
             return;
         }
 
@@ -1628,67 +1564,67 @@ namespace mu
         {
             MUTABLE_CPUPROFILER_SCOPE(SubtreeRelevantParametersVisitorAST);
 
-            m_params.Empty();
+            Parameters.Empty();
 
             // The state is the onlyLayoutRelevant flag
             ASTOp::Traverse_TopDown_Unique_Imprecise_WithState<bool>( root, false,
-                [&]( Ptr<ASTOp>& at, bool& state, TArray<TPair<Ptr<ASTOp>,bool>>& pending )
+                [&]( Ptr<ASTOp>& At, bool& state, TArray<TPair<Ptr<ASTOp>,bool>>& Pending )
             {
                 (void)state;
 
-                switch ( at->GetOpType() )
+                switch ( At->GetOpType() )
                 {
-                case OP_TYPE::NU_PARAMETER:
-                case OP_TYPE::SC_PARAMETER:
-                case OP_TYPE::BO_PARAMETER:
-                case OP_TYPE::CO_PARAMETER:
-                case OP_TYPE::PR_PARAMETER:
-                case OP_TYPE::IM_PARAMETER:
-                {
-					const ASTOpParameter* typedAt = static_cast<const ASTOpParameter*>(at.get());
-                    m_params.Add(typedAt->parameter.m_name);
+                case EOpType::NU_PARAMETER:
+                case EOpType::SC_PARAMETER:
+                case EOpType::BO_PARAMETER:
+                case EOpType::CO_PARAMETER:
+                case EOpType::PR_PARAMETER:
+				case EOpType::IM_PARAMETER:
+				case EOpType::ME_PARAMETER:
+				case EOpType::MA_PARAMETER:
+				{
+					const ASTOpParameter* TypedOp = static_cast<const ASTOpParameter*>(At.get());
+                    Parameters.Add(TypedOp->Parameter.Name);
 
                     // Not interested in the parameters from the parameters decorators.
                     return false;
-
-                    break;
                 }
 
-				case OP_TYPE::LA_FROMMESH:
+				case EOpType::LA_FROMMESH:
 				{
 					// Manually choose how to recurse this op
-					const ASTOpLayoutFromMesh* pTyped = static_cast<const ASTOpLayoutFromMesh*>(at.get());
+					const ASTOpLayoutFromMesh* TypedOp = static_cast<const ASTOpLayoutFromMesh*>(At.get());
 
 					// For that mesh we only want to know about the layouts
-					if (const ASTChild& Mesh = pTyped->Mesh)
+					if (const ASTChild& Mesh = TypedOp->Mesh)
 					{
-						pending.Add({ Mesh.m_child, true });
+						Pending.Add({ Mesh.Child, true });
 					}
 
 					return false;
 				}
 
-                case OP_TYPE::ME_MORPH:
+                case EOpType::ME_MORPH:
                 {
                     // Manually choose how to recurse this op
-					const ASTOpMeshMorph* pTyped = static_cast<const ASTOpMeshMorph*>( at.get() );
+					const ASTOpMeshMorph* TypedOp = static_cast<const ASTOpMeshMorph*>( At.get() );
 
-                    if ( pTyped->Base )
+                    if ( TypedOp->Base )
                     {
-						pending.Add({ pTyped->Base.m_child, state });
+						Pending.Add({ TypedOp->Base.Child, state });
                     }
 
                     // Mesh morphs don't modify the layouts, so we can ignore the factor and morphs
                     if (!state)
                     {
-                        if ( pTyped->Factor )
+                        if ( TypedOp->Factor )
                         {
-							pending.Add({ pTyped->Factor.m_child, state });
+							Pending.Add({ TypedOp->Factor.Child, state });
                         }
 
-                        if ( pTyped->Target )
+                        if ( TypedOp->Target )
                         {
-							pending.Add({ pTyped->Target.m_child, state });
+							Pending.Add({ TypedOp->Target.Child, state });
                         }
                     }
 
@@ -1702,7 +1638,7 @@ namespace mu
                 return true;
             });
 
-            m_resultCache.Add( FState(root,false), m_params );
+            ResultCache.Add( FState(root,false), Parameters );
         }
     }
 
@@ -1719,25 +1655,25 @@ namespace mu
     {
     public:
 
-        StateCacheDetectorAST(FStateCompilationData* pState )
-            : m_hasRuntimeParamVisitor( pState )
+        StateCacheDetectorAST(FStateCompilationData* State )
+            : HasRuntimeParamVisitor( State )
         {
             ASTOpList roots;
-            roots.Add(pState->root);
+            roots.Add(State->root);
 			Traverse(roots, { false,false });
 
-            pState->m_updateCache.Empty();
-            pState->m_dynamicResources.Empty();
+            State->m_updateCache.Empty();
+            State->m_dynamicResources.Empty();
 
-            for( const TPair<Ptr<ASTOp>, bool>& i : m_cache )
+            for( const TPair<Ptr<ASTOp>, bool>& i : Cache )
             {
                 if ( i.Value )
                 {
-                    pState->m_updateCache.Add( i.Key );
+                    State->m_updateCache.Add( i.Key );
                 }
             }
 
-            for(const TPair<Ptr<ASTOp>, bool>& i : m_dynamicResourceRoot )
+            for(const TPair<Ptr<ASTOp>, bool>& i : DynamicResourceRoot )
             {
                 if ( i.Value )
                 {
@@ -1747,79 +1683,79 @@ namespace mu
 
 					// Temp copy
 					TArray<FString> ParamCopy;
-					for ( const FString& e: subtreeParams.m_params )
+					for ( const FString& e: subtreeParams.Parameters )
 					{
 						ParamCopy.Add(e);
 					}
 
-                    pState->m_dynamicResources.Emplace( i.Key, MoveTemp(ParamCopy) );
+                    State->m_dynamicResources.Emplace( i.Key, MoveTemp(ParamCopy) );
                 }
             }
         }
 
 
-        bool Visit( const Ptr<ASTOp>& at ) override
+        bool Visit( const Ptr<ASTOp>& At ) override
         {
-            bool thisIsRuntime = m_hasRuntimeParamVisitor.HasAny( at );
+            bool bThisIsRuntime = HasRuntimeParamVisitor.HasAny( At );
 
-            bool resourceRoot = GetCurrentState().Key;
-            bool parentIsRuntime = GetCurrentState().Value;
+            bool bResourceRoot = GetCurrentState().Key;
+            bool bParentIsRuntime = GetCurrentState().Value;
 
-			m_cache.FindOrAdd(at, false);
+			Cache.FindOrAdd(At, false);
 
-            OP_TYPE type = at->GetOpType();
-            if ( GetOpDesc( type ).cached )
+            EOpType Type = At->GetOpType();
+            if ( GetOpToolsDesc( Type ).bCached )
             {
                 // If parent is runtime, but we are not
-                if ( (!thisIsRuntime) && parentIsRuntime
+                if ( (!bThisIsRuntime) && bParentIsRuntime
                      &&
                      // Resource roots are special, and they don't need to be marked as updateCache
                      // since the dynamicResource flag takes care of everything.
-                     !resourceRoot )
+                     !bResourceRoot )
                 {
                     // We want to cache this result to update the instances.
                     // Mark this as update cache
-                    m_cache.Add(at, true);
+                    Cache.Add(At, true);
                 }
             }
 
-            if ( !m_cache[at] && resourceRoot && thisIsRuntime )
+            if ( !Cache[At] && bResourceRoot && bThisIsRuntime )
             {
-                m_dynamicResourceRoot.Add(at, true);
+                DynamicResourceRoot.Add(At, true);
             }
 
-            if ( !m_cache[at] && thisIsRuntime )
+            if ( !Cache[At] && bThisIsRuntime )
             {
-                switch( type )
+                switch(Type)
                 {
-                case OP_TYPE::IN_ADDIMAGE:
-                case OP_TYPE::IN_ADDMESH:
-                case OP_TYPE::IN_ADDVECTOR:
-                case OP_TYPE::IN_ADDSCALAR:
-                case OP_TYPE::IN_ADDSTRING:
+                case EOpType::IN_ADDIMAGE:
+                case EOpType::IN_ADDMESH:
+                case EOpType::IN_ADDVECTOR:
+                case EOpType::IN_ADDSCALAR:
+                case EOpType::IN_ADDSTRING:
                 {
-					const ASTOpInstanceAdd* typedAt = static_cast<const ASTOpInstanceAdd*>(at.get());
+					const ASTOpInstanceAdd* TypedOp = static_cast<const ASTOpInstanceAdd*>(At.get());
 
-                    TPair<bool,bool> newState;
-                    newState.Key = false; //resource root
-                    newState.Value = thisIsRuntime;
-                    RecurseWithState( typedAt->instance.child(), newState );
+                    TPair<bool,bool> NewState;
+                    NewState.Key = false; //resource root
+                    NewState.Value = bThisIsRuntime;
+                    RecurseWithState( TypedOp->instance.child(), NewState );
 
-                    if ( typedAt->value )
+                    if ( TypedOp->value )
                     {
-                        newState.Key = true; //resource root
-                        newState.Value = thisIsRuntime;
-                        RecurseWithState( typedAt->value.child(), newState );
+                        NewState.Key = true; //resource root
+                        NewState.Value = bThisIsRuntime;
+                        RecurseWithState( TypedOp->value.child(), NewState );
                     }
                     return false;
                 }
 
                 default:
                 {
-                    TPair<bool,bool> newState;
-                    newState.Key = false; //resource root
-                    newState.Value = thisIsRuntime;
-                    SetCurrentState(newState);
+                    TPair<bool,bool> NewState;
+                    NewState.Key = false; //resource root
+                    NewState.Value = bThisIsRuntime;
+                    SetCurrentState(NewState);
                     return true;
                 }
 
@@ -1832,10 +1768,10 @@ namespace mu
     private:
 
         //!
-        TMap<Ptr<ASTOp>,bool> m_cache;
-		TMap<Ptr<ASTOp>,bool> m_dynamicResourceRoot;
+        TMap<Ptr<ASTOp>,bool> Cache;
+		TMap<Ptr<ASTOp>,bool> DynamicResourceRoot;
 
-        RuntimeParameterVisitorAST m_hasRuntimeParamVisitor;
+        RuntimeParameterVisitorAST HasRuntimeParamVisitor;
     };
 
 
@@ -1858,11 +1794,11 @@ namespace mu
 
     protected:
 
-        Ptr<ASTOp> Visit( Ptr<ASTOp> at, bool& processChildren ) override
+        Ptr<ASTOp> Visit( Ptr<ASTOp> At, bool& processChildren ) override
         {
             processChildren = true;
 
-            bool isUpdateCache = m_state.m_updateCache.Contains(at);
+            bool isUpdateCache = m_state.m_updateCache.Contains(At);
 
             if ( isUpdateCache )
             {
@@ -1870,28 +1806,28 @@ namespace mu
                 processChildren = false;
 
                 // See if we can convert it to a more efficient format
-                if ( GetOpDataType( at->GetOpType() )==DT_IMAGE )
+                if ( GetOpDataType( At->GetOpType() )== EDataType::Image )
                 {
-                    FImageDesc desc = at->GetImageDesc();
+                    FImageDesc desc = At->GetImageDesc();
 
-                    if ( desc.m_format!=EImageFormat::IF_L_UBYTE_RLE
+                    if ( desc.m_format!=EImageFormat::L_UByteRLE
                          &&
-                         m_opFormats.IsSupportedFormat(at, EImageFormat::IF_L_UBYTE_RLE) )
+                         m_opFormats.IsSupportedFormat(At, EImageFormat::L_UByteRLE) )
                     {
                         Ptr<ASTOpImagePixelFormat> op = new ASTOpImagePixelFormat;
-                        op->Format = EImageFormat::IF_L_UBYTE_RLE;
+                        op->Format = EImageFormat::L_UByteRLE;
                         // Note: we have to clone here, to avoid a loop with the visitor system
                         // that updates visited children before processing a node.
 						ASTOp::MapChildFunc Identity = [](const Ptr<ASTOp>& o) {return o;};
-						op->Source = at->Clone(Identity);
+						op->Source = At->Clone(Identity);
 
-                        at = op;
+                        At = op;
                     }
                 }
 
             }
 
-            return at;
+            return At;
         }
 
     private:
@@ -1906,92 +1842,147 @@ namespace mu
     //---------------------------------------------------------------------------------------------
     //---------------------------------------------------------------------------------------------
     RuntimeTextureCompressionRemoverAST::RuntimeTextureCompressionRemoverAST(
-		FStateCompilationData* pState,
+		FStateCompilationData* State,
 		bool bInAlwaysUncompress
 	)
-        : m_hasRuntimeParamVisitor(pState)
+        : HasRuntimeParamVisitor(State)
 		, bAlwaysUncompress(bInAlwaysUncompress)
     {
-        Traverse( pState->root );
+        Traverse( State->root );
     }
 
 
-    Ptr<ASTOp> RuntimeTextureCompressionRemoverAST::Visit( Ptr<ASTOp> at, bool& processChildren )
+    Ptr<ASTOp> RuntimeTextureCompressionRemoverAST::Visit( Ptr<ASTOp> At, bool& processChildren )
     {
-        OP_TYPE type = at->GetOpType();
-        processChildren = GetOpDataType(type)==DT_INSTANCE;
+        EOpType type = At->GetOpType();
+        processChildren = GetOpDataType(type)== EDataType::Instance;
 
         // TODO: Finer grained: what if the runtime parameter just selects between compressed
         // textures? We don't want them uncompressed.
-        if( type==OP_TYPE::IN_ADDIMAGE )
+        if( type==EOpType::IN_ADDIMAGE )
         {
-			ASTOpInstanceAdd* typedAt = static_cast<ASTOpInstanceAdd*>(at.get());
-			Ptr<ASTOp> imageAt = typedAt->value.child();
+			ASTOpInstanceAdd* TypedOp = static_cast<ASTOpInstanceAdd*>(At.get());
+			
+			if (TypedOp && TypedOp->value)
+			{			
+				Ptr<ASTOp> ImageOp = TypedOp->value.child();
 
-            // Does it have a runtime parameter in its subtree?
-            bool hasRuntimeParameter = m_hasRuntimeParamVisitor.HasAny( imageAt );
+				// Does it have a runtime parameter in its subtree?
+				bool hasRuntimeParameter = HasRuntimeParamVisitor.HasAny(ImageOp);
 
-            if (bAlwaysUncompress || hasRuntimeParameter)
-            {
-                FImageDesc imageDesc = imageAt->GetImageDesc( true );
+				if (bAlwaysUncompress || hasRuntimeParameter)
+				{
+					FImageDesc imageDesc = ImageOp->GetImageDesc( true );
 
-                // Is it a compressed format?
-				EImageFormat format = imageDesc.m_format;
-				EImageFormat uncompressedFormat = GetUncompressedFormat( format );
-                bool isCompressedFormat = (uncompressedFormat != format);
+					// Is it a compressed format?
+					EImageFormat format = imageDesc.m_format;
+					EImageFormat uncompressedFormat = GetUncompressedFormat( format );
+					bool isCompressedFormat = (uncompressedFormat != format);
 
-                if (isCompressedFormat)
-                {
-                    Ptr<ASTOpInstanceAdd> newAt = mu::Clone<ASTOpInstanceAdd>(at);
+					if (isCompressedFormat)
+					{
+						Ptr<ASTOpInstanceAdd> NewOp = mu::Clone<ASTOpInstanceAdd>(At);
 
-                    // Add a new format operation to uncompress the image
-                    Ptr<ASTOpImagePixelFormat> fop = new ASTOpImagePixelFormat;
-                    fop->Format = uncompressedFormat;
-                    fop->FormatIfAlpha = uncompressedFormat;
-                    fop->Source = imageAt;
+						// Add a new format operation to uncompress the image
+						Ptr<ASTOpImagePixelFormat> fop = new ASTOpImagePixelFormat;
+						fop->Format = uncompressedFormat;
+						fop->FormatIfAlpha = uncompressedFormat;
+						fop->Source = ImageOp;
 
-                    newAt->value = fop;
-                    at = newAt;
-                }
-            }
+						NewOp->value = fop;
+						At = NewOp;
+					}
+				}
+			}
         }
 
-        return at;
+        return At;
     }
 
 
     //---------------------------------------------------------------------------------------------
     //---------------------------------------------------------------------------------------------
     //---------------------------------------------------------------------------------------------
-    LODCountReducerAST::LODCountReducerAST( Ptr<ASTOp>& root, int32 lodCount )
+
+	/** Recursively search for the first operation of the given type. */
+	class FFindMesh : public Visitor_TopDown_Unique_Const<uint8_t>
     {
-        m_lodCount = lodCount;
+    public:
+    	Ptr<ASTOpInstanceAdd> Result;
+    	
+    	FFindMesh(const ASTOpList& Roots)
+    	{
+    		Traverse(Roots, false);
+    	}
+
+    private:
+	    virtual bool Visit(const Ptr<ASTOp>& Node) override
+    	{
+	    	if (Result)
+	    	{
+	    		return false;
+	    	}
+
+		    const EOpType OpType = Node->GetOpType();
+
+	    	if (OpType == EOpType::IN_ADDMESH)
+	    	{
+	    		Result = static_cast<ASTOpInstanceAdd*>(Node.get());
+	    		return false;
+	    	}
+	    	
+	    	if (GetOpDataType(OpType) != EDataType::Instance)
+	    	{
+	    		return false;
+	    	}
+	    	
+    		return true;
+    	}
+    };
+
+
+	LODCountReducerAST::LODCountReducerAST( Ptr<ASTOp>& root, uint8 NumExtraLODsToBuildAfterFirstLOD )
+    {
+        NumExtraLODs = NumExtraLODsToBuildAfterFirstLOD;
         Traverse( root );
     }
 
 
-    Ptr<ASTOp> LODCountReducerAST::Visit( Ptr<ASTOp> at, bool& processChildren )
+    Ptr<ASTOp> LODCountReducerAST::Visit( Ptr<ASTOp> At, bool& processChildren )
     {
         processChildren = true;
 
-        if( at->GetOpType()==OP_TYPE::IN_ADDLOD )
+        if( At->GetOpType()==EOpType::IN_ADDLOD )
         {
-			ASTOpAddLOD* typedAt = static_cast<ASTOpAddLOD*>(at.get());
+			ASTOpAddLOD* TypedOp = static_cast<ASTOpAddLOD*>(At.get());
 
-            if (typedAt->lods.Num()>(size_t)m_lodCount)
+        	// Search for the first LOD that has a valid mesh.
+        	const int32 FirstLOD = TypedOp->lods.IndexOfByPredicate([](const ASTChild& Element)
+        	{
+        		TArray<mu::Ptr<ASTOp>> Roots;
+        		Roots.Add(Element.child());
+        		
+        		FFindMesh SearchMesh(Roots);
+        		
+       			return SearchMesh.Result.get() && SearchMesh.Result->value.child().get();
+        	});
+
+        	const int32 NumLODs = FirstLOD + NumExtraLODs + 1;
+        	
+            if (TypedOp->lods.Num() > NumLODs)
             {
-                Ptr<ASTOpAddLOD> newAt = mu::Clone<ASTOpAddLOD>(at);
-                while( newAt->lods.Num()>(size_t)m_lodCount )
+                Ptr<ASTOpAddLOD> NewOp = mu::Clone<ASTOpAddLOD>(At);
+                while (NewOp->lods.Num() > NumLODs)
                 {
-                    newAt->lods.Pop();
+                    NewOp->lods.Pop();
                 }
-                at = newAt;
+                At = NewOp;
             }
 
             processChildren = false;
         }
 
-        return at;
+        return At;
     }
 
 
@@ -2002,13 +1993,13 @@ namespace mu
     {
 		MUTABLE_CPUPROFILER_SCOPE(OptimiseStatesAST);
 
-		for ( int32 s=0; s<m_states.Num(); ++s )
+		for ( int32 s=0; s<States.Num(); ++s )
 		{
 			// Remove the unnecessary lods
-			FStateOptimizationOptions StateOptimization = m_states[s].nodeState.Optimisation;
+			FStateOptimizationOptions StateOptimization = States[s].nodeState.Optimisation;
 			if (StateOptimization.bOnlyFirstLOD)
 			{
-				LODCountReducerAST(m_states[s].root, StateOptimization.FirstLOD + 1 + StateOptimization.NumExtraLODsToBuildAfterFirstLOD);
+				LODCountReducerAST(States[s].root, StateOptimization.NumExtraLODsToBuildAfterFirstLOD);
 			}
 
 			// Apply texture compression strategy
@@ -2018,7 +2009,7 @@ namespace mu
 			case ETextureCompressionStrategy::DontCompressRuntime:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(RuntimeTextureCompressionRemover);
-				RuntimeTextureCompressionRemoverAST r(&m_states[s], false);
+				RuntimeTextureCompressionRemoverAST r(&States[s], false);
 				bModified = true;
 				break;
 			}
@@ -2026,7 +2017,7 @@ namespace mu
 			case ETextureCompressionStrategy::NeverCompress:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(RuntimeTextureCompressionRemover);
-				RuntimeTextureCompressionRemoverAST r(&m_states[s], true);
+				RuntimeTextureCompressionRemoverAST r(&States[s], true);
 				bModified = true;
 				break;
 			}
@@ -2036,87 +2027,82 @@ namespace mu
 			}
 
             // If a state has no runtime parameters, skip its optimisation alltogether
-            if (bModified || m_states[s].nodeState.RuntimeParams.Num())
+            if (bModified || States[s].nodeState.RuntimeParams.Num())
             {
                 // Promote the intructions that depend on runtime parameters, and sink new
                 // format instructions.
-                bool modified = true;
-                int32 numIterations = 0;
-                while (modified && (!m_optimizeIterationsMax || m_optimizeIterationsLeft>0 || !numIterations ))
+                bModified = true;
+                int32 NumIterations = 0;
+                while (bModified && ( OptimizeIterationsLeft>0 || !NumIterations))
                 {
-                    modified = false;
+					bModified = false;
 
-                    ++numIterations;
-                    --m_optimizeIterationsLeft;
-                    UE_LOG(LogMutableCore, Verbose, TEXT("State optimise iteration %d, max %d, left %d"),
-                            numIterations, m_optimizeIterationsMax, m_optimizeIterationsLeft);
+                    ++NumIterations;
+                    --OptimizeIterationsLeft;
+                    UE_LOG(LogMutableCore, Verbose, TEXT("State optimise iteration %d, left %d"), NumIterations, OptimizeIterationsLeft);
 
                     UE_LOG(LogMutableCore, Verbose, TEXT(" - before parameter optimiser"));
 
-                    ParameterOptimiserAST param( m_states[s], m_options->GetPrivate()->OptimisationOptions );
-                    modified = param.Apply();
+                    ParameterOptimiserAST param( States[s], Options->GetPrivate()->OptimisationOptions );
+					bModified = param.Apply();
 
-                    TArray<Ptr<ASTOp>> roots;
-                    roots.Add(m_states[s].root);
+                    TArray<Ptr<ASTOp>> Roots;
+                    Roots.Add(States[s].root);
 
                     UE_LOG(LogMutableCore, Verbose, TEXT(" - after parameter optimiser"));
-					//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
 
                     // All kind of optimisations that depend on the meaning of each operation
                     UE_LOG(LogMutableCore, Verbose, TEXT(" - semantic optimiser"));
-                    modified |= SemanticOptimiserAST( roots, m_options->GetPrivate()->OptimisationOptions, 1 );
-					//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-					//ASTOp::LogHistogram(roots);
+					bModified |= SemanticOptimiserAST(Roots, Options->GetPrivate()->OptimisationOptions, 1 );
 
                     UE_LOG(LogMutableCore, Verbose, TEXT(" - sink optimiser"));
-                    modified |= SinkOptimiserAST( roots, m_options->GetPrivate()->OptimisationOptions );
-					//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-					//ASTOp::LogHistogram(roots);
+					bModified |= SinkOptimiserAST(Roots, Options->GetPrivate()->OptimisationOptions );
 
                     // Image size operations are treated separately
                     UE_LOG(LogMutableCore, Verbose, TEXT(" - size optimiser"));
-                    modified |= SizeOptimiserAST( roots );
-					//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+					bModified |= SizeOptimiserAST(Roots);
 
-                    //LogicOptimiser log;
-                    //modified |= log.Apply( program, s );
+					// Some sink optimizations can only be applied after some constant reductions
+					for (Ptr<ASTOp>& Root : Roots)
+					{
+						bModified |= ConstantGenerator(Options->GetPrivate(), Root, 1);
+					}
+
                 }
 
-                TArray<Ptr<ASTOp>> roots;
-                roots.Add(m_states[s].root);
+                TArray<Ptr<ASTOp>> Roots;
+                Roots.Add(States[s].root);
 
                 UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated data remover"));
-                DuplicatedDataRemoverAST( roots );
-				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+				bModified |= DuplicatedDataRemoverAST(Roots);
 
                 UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated code remover"));
-                DuplicatedCodeRemoverAST( roots );
-				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+				bModified |= DuplicatedCodeRemoverAST(Roots);
 
-                m_states[s].root = roots[0];
+                States[s].root = Roots[0];
             }
         }
 
 
-		TArray<Ptr<ASTOp>> roots;
-		for (const FStateCompilationData& s : m_states)
+		TArray<Ptr<ASTOp>> Roots;
+		for (const FStateCompilationData& s : States)
 		{
-			roots.Add(s.root);
+			Roots.Add(s.root);
 		}
 
         // Mark the instructions that don't depend on runtime parameters to be cached. This is
-        // necessary at this stage before GPU optimisation.
+        // necessary At this stage before GPU optimisation.
         {
             AccumulateAllImageFormatsOpAST opFormats;
-            opFormats.Run(roots);
+            opFormats.Run(Roots);
 
 			// Reset the state root operations in case they have changed due to optimization
-			for (int32 RootIndex = 0; RootIndex < m_states.Num(); ++RootIndex)
+			for (int32 RootIndex = 0; RootIndex < States.Num(); ++RootIndex)
 			{
-				m_states[RootIndex].root = roots[RootIndex];
+				States[RootIndex].root = Roots[RootIndex];
 			}
 
-            for (FStateCompilationData& s: m_states )
+            for (FStateCompilationData& s: States )
             {
                 {
                     UE_LOG(LogMutableCore, Verbose, TEXT(" - state cache"));
@@ -2132,67 +2118,59 @@ namespace mu
             }
         }
 
-        // Reoptimise because of state cache reformats and gpuization
+        // Reoptimise because of state cache reformats
         {
             MUTABLE_CPUPROFILER_SCOPE(Reoptimise);
-            bool modified = true;
-            int32 numIterations = 0;
+            bool bModified = true;
+            int32 NumIterations = 0;
 			int32 Pass = 1;
-            while (modified && (!m_optimizeIterationsMax || m_optimizeIterationsLeft>0 || !numIterations ))
+            while (bModified && (OptimizeIterationsLeft>0 || !NumIterations))
             {
-                ++numIterations;
-                --m_optimizeIterationsLeft;
-                UE_LOG(LogMutableCore, Verbose, TEXT("State reoptimise iteration %d, max %d, left %d"),
-                        numIterations, m_optimizeIterationsMax, m_optimizeIterationsLeft);
+                ++NumIterations;
+                --OptimizeIterationsLeft;
+                UE_LOG(LogMutableCore, Verbose, TEXT("State reoptimise iteration %d, left %d"), NumIterations, OptimizeIterationsLeft);
 
-                modified = false;
+				bModified = false;
 
                 UE_LOG(LogMutableCore, Verbose, TEXT(" - semantic optimiser"));
-                modified |= SemanticOptimiserAST( roots, m_options->GetPrivate()->OptimisationOptions, Pass );
-				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+				bModified |= SemanticOptimiserAST( Roots, Options->GetPrivate()->OptimisationOptions, Pass );
 
                 // Image size operations are treated separately
                 UE_LOG(LogMutableCore, Verbose, TEXT(" - size optimiser"));
-                modified |= SizeOptimiserAST( roots );
-				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+				bModified |= SizeOptimiserAST( Roots );
 			}
 
-            for(Ptr<ASTOp>& Root : roots)
+            for(Ptr<ASTOp>& Root : Roots)
             {
                 UE_LOG(LogMutableCore, Verbose, TEXT(" - constant optimiser"));
-				modified = ConstantGeneratorAST( m_options->GetPrivate(), Root, Pass );
+				bModified = ConstantGenerator( Options->GetPrivate(), Root, Pass );
 			}
 
-			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-
             UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated data remover"));
-            DuplicatedDataRemoverAST( roots );
-			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+            DuplicatedDataRemoverAST( Roots );
 
             UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated code remover"));
-            DuplicatedCodeRemoverAST( roots );
-			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+            DuplicatedCodeRemoverAST( Roots );
 		}
 
 		// Reset the state root operations in case they have changed due to optimization
-		for (int32 RootIndex = 0; RootIndex < m_states.Num(); ++RootIndex)
+		for (int32 RootIndex = 0; RootIndex < States.Num(); ++RootIndex)
 		{
-			m_states[RootIndex].root = roots[RootIndex];
+			States[RootIndex].root = Roots[RootIndex];
 		}
 
         // Optimise the data formats
         {
             MUTABLE_CPUPROFILER_SCOPE(DataFormats);
 
-            DataOptimise( m_options.get(), roots);
+            DataOptimise( Options.get(), Roots);
 
             // After optimising the data formats, we may remove more constants
-            DuplicatedDataRemoverAST( roots );
-            DuplicatedCodeRemoverAST( roots );
+            DuplicatedDataRemoverAST( Roots );
+            DuplicatedCodeRemoverAST( Roots );
 
-            // Update the marks for the instructions that don't depend on runtime parameters to be
-            // cached.
-            for (FStateCompilationData& s:m_states)
+            // Update the marks for the instructions that don't depend on runtime parameters to be cached.
+            for (FStateCompilationData& s:States)
             {
                 StateCacheDetectorAST c( &s );
             }

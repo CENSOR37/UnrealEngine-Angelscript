@@ -85,7 +85,7 @@ namespace Metasound
 			
 			const FInputVertexInterfaceData& InputData = InParams.InputData;
 
-			FWaveTableReadRef InWaveTableReadRef = InputData.GetOrConstructDataReadReference<FWaveTable>("WaveTable");
+			FWaveTableReadRef InWaveTableReadRef = InputData.GetOrCreateDefaultDataReadReference<FWaveTable>("WaveTable", InParams.OperatorSettings);
 			FTriggerReadRef InPlayReadRef = InputData.GetOrCreateDefaultDataReadReference<FTrigger>("Play", InParams.OperatorSettings);
 			FTriggerReadRef InStopReadRef = InputData.GetOrCreateDefaultDataReadReference<FTrigger>("Stop", InParams.OperatorSettings);
 			FTriggerReadRef InSyncReadRef = InputData.GetOrCreateDefaultDataReadReference<FTrigger>("Sync", InParams.OperatorSettings);
@@ -142,23 +142,7 @@ namespace Metasound
 
 		virtual void BindOutputs(FOutputVertexInterfaceData& InOutVertexData) override
 		{
-			InOutVertexData.BindReadVertex("Out", TDataReadReference<FAudioBuffer>(OutBufferWriteRef));
-		}
-
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
+			InOutVertexData.BindReadVertex("Out", OutBufferWriteRef);
 		}
 
 		void Execute()
@@ -255,17 +239,7 @@ namespace Metasound
 		TDataWriteReference<FAudioBuffer> OutBufferWriteRef;
 	};
 
-	class FMetasoundWaveTableOscillatorNode : public FNodeFacade
-	{
-	public:
-		FMetasoundWaveTableOscillatorNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FMetasoundWaveTableOscillatorNodeOperator>())
-		{
-		}
-
-		virtual ~FMetasoundWaveTableOscillatorNode() = default;
-	};
-
+	using FMetasoundWaveTableOscillatorNode = TNodeFacade<FMetasoundWaveTableOscillatorNodeOperator>;
 	METASOUND_REGISTER_NODE(FMetasoundWaveTableOscillatorNode)
 } // namespace Metasound
 

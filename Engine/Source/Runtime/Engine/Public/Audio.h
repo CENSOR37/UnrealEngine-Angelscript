@@ -14,6 +14,7 @@
 #include "Sound/QuartzQuantizationUtilities.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundEffectSource.h"
+#include "Sound/SoundModulationDestination.h"
 #include "Sound/SoundSubmixSend.h"
 #include "Sound/SoundSourceBusSend.h"
 #include "IAudioExtensionPlugin.h"
@@ -526,6 +527,17 @@ public:
 
 	/** Retrieves the relative render cost of wave instance. */
 	float GetRelativeRenderCost() const { return RelativeRenderCost; }
+
+	ENGINE_API float GetEffectiveModulationValue(const EModulationDestination InDestination) const;
+
+	ENGINE_API FSoundModulationDestinationSettings GetEffectiveModulationSettings(const EModulationDestination InDestination) const;
+
+private:
+	static Audio::FModulationParameter GetParameterBasedOnDestination(const EModulationDestination InDestination);
+
+	/** This function calculates the effective modulation settings and current value, based on the currently configured modulation routing settings
+	 * (e.g. it will use inherited modulators if that destination's routing is set to Inherit). */
+	void CalculateInheritedModulationSettingsAndValue(const EModulationDestination InDestination, FSoundModulationDestinationSettings& InOutSettings, float& OutValue) const;
 };
 
 /*-----------------------------------------------------------------------------
@@ -618,8 +630,6 @@ public:
 		, LFEBleed(0.5f)
 		, LPFFrequency(MAX_FILTER_FREQUENCY)
 		, HPFFrequency(MIN_FILTER_FREQUENCY)
-		, LastLPFFrequency(MAX_FILTER_FREQUENCY)
-		, LastHPFFrequency(MIN_FILTER_FREQUENCY)
 		, PlaybackTime(0.0f)
 		, Pitch(1.0f)
 		, LastUpdate(0)
@@ -796,11 +806,13 @@ protected:
 	/** What frequency to set the HPF filter to. Note this could be caused by HPF distance attenuation. */
 	float HPFFrequency;
 
-	/** The last LPF frequency set. Used to avoid making API calls when parameter doesn't changing. */
-	float LastLPFFrequency;
+	/** The last LPF frequency set. Used to avoid making API calls when parameter doesn't changing. */	
+	UE_DEPRECATED(5.6, "This Variable duplicates cache behavior used at source voice level")
+	float LastLPFFrequency=MAX_FILTER_FREQUENCY;
 
 	/** The last HPF frequency set. Used to avoid making API calls when parameter doesn't changing. */
-	float LastHPFFrequency;
+	UE_DEPRECATED(5.6, "This Variable duplicates cache behavior used at source voice level")
+	float LastHPFFrequency=MIN_FILTER_FREQUENCY;
 
 	/** The virtual current playback time. Used to trigger notifications when finished. */
 	float PlaybackTime;
@@ -970,6 +982,7 @@ public:
 	/** Wave Chunk Id utils */
 	ENGINE_API static const TArray<uint32>& GetRequiredWaveChunkIds();
 	ENGINE_API static const TArray<uint32>& GetOptionalWaveChunkIds();
+	ENGINE_API static const uint32 GetChunkId(const char ChunkID[4]);
 
 	// Read headers and load all info pointers in WaveModInfo. 
 	// Returns 0 if invalid data encountered.

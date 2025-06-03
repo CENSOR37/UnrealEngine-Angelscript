@@ -2,21 +2,17 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
-#include "Engine/EngineTypes.h"
-#include "GameFramework/Actor.h"
-#include "UObject/ObjectMacros.h"
+#include "GameFramework/GameplayCameraActorBase.h"
 
 #include "GameplayCameraActor.generated.h"
 
-class APlayerController;
 class UGameplayCameraComponent;
 
 /**
  * An actor that can run a camera asset.
  */
 UCLASS(BlueprintType, MinimalAPI, ClassGroup=Camera, HideCategories=(Input, Rendering))
-class AGameplayCameraActor : public AActor
+class AGameplayCameraActor : public AGameplayCameraActorBase
 {
 	GENERATED_BODY()
 
@@ -34,6 +30,11 @@ public:
 
 	// AActor interface.
 	virtual USceneComponent* GetDefaultAttachComponent() const override;
+
+protected:
+
+	// AGameplayCameraActorBase interface.
+	virtual UGameplayCameraComponentBase* GetCameraComponentBase() const override;
 
 private:
 

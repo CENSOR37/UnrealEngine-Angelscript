@@ -2,12 +2,16 @@
 
 #pragma once
 
-#include "Core/CameraBuildStatus.h"
+#include "Build/CameraBuildStatus.h"
+#include "Core/CameraContextDataTableAllocationInfo.h"
 #include "Core/CameraEventHandler.h"
+#include "Core/CameraObjectInterfaceParameterDefinition.h"
 #include "Core/CameraRigTransition.h"
+#include "Core/CameraVariableTableAllocationInfo.h"
 #include "Core/ObjectTreeGraphObject.h"
 #include "Core/ObjectTreeGraphRootObject.h"
 #include "CoreTypes.h"
+#include "StructUtils/PropertyBag.h"
 #include "UObject/ObjectPtr.h"
 
 #include "CameraAsset.generated.h"
@@ -18,6 +22,8 @@ class UCameraRigAsset;
 
 namespace UE::Cameras
 {
+	class FCameraAssetBuilder;
+	class FCameraAssetParameterOverrideEvaluator;
 	class FCameraBuildLog;
 
 	/**
@@ -30,14 +36,31 @@ namespace UE::Cameras
 
 		/** Called when the camera director has been changed. */
 		virtual void OnCameraDirectorChanged(UCameraAsset* InCameraAsset, const TCameraPropertyChangedEvent<UCameraDirector*>& Event) {}
-		/** Changed when the camera rigs have been changed. */
-		virtual void OnCameraRigsChanged(UCameraAsset* InCameraAsset, const TCameraArrayChangedEvent<UCameraRigAsset*>& Event) {}
 		/* Changed when the enter transitions have been changed. */
 		virtual void OnEnterTransitionsChanged(UCameraAsset* InCameraAsset, const TCameraArrayChangedEvent<UCameraRigTransition*>& Event) {}
 		/* Changed when the exit transitions have been changed. */
 		virtual void OnExitTransitionsChanged(UCameraAsset* InCameraAsset, const TCameraArrayChangedEvent<UCameraRigTransition*>& Event) {}
 	};
 }
+
+/**
+ * Structure describing various allocations needed by a camera asset.
+ */
+USTRUCT()
+struct FCameraAssetAllocationInfo
+{
+	GENERATED_BODY()
+
+	/** Combined variable table allocation info for all the camera rigs. */
+	UPROPERTY()
+	FCameraVariableTableAllocationInfo VariableTableInfo;
+
+	/** Combined context data table allocation info for all the camera rigs. */
+	UPROPERTY()
+	FCameraContextDataTableAllocationInfo ContextDataTableInfo;
+
+	GAMEPLAYCAMERAS_API friend bool operator==(const FCameraAssetAllocationInfo& A, const FCameraAssetAllocationInfo& B);
+};
 
 /**
  * A complete camera asset.
@@ -58,13 +81,6 @@ public:
 	/** Sets the camera director. */
 	GAMEPLAYCAMERAS_API void SetCameraDirector(UCameraDirector* InCameraDirector);
 
-	/** Gets the camera rigs. */
-	TArrayView<const TObjectPtr<UCameraRigAsset>> GetCameraRigs() const { return CameraRigs; }
-	/** Adds a a camera rig. */
-	GAMEPLAYCAMERAS_API void AddCameraRig(UCameraRigAsset* InCameraRig);
-	/** Removes a camera rig. */
-	GAMEPLAYCAMERAS_API int32 RemoveCameraRig(UCameraRigAsset* InCameraRig);
-
 	/** Gets the enter transitions. */
 	TArrayView<const TObjectPtr<UCameraRigTransition>> GetEnterTransitions() const { return EnterTransitions; }
 	/** Adds an enter transition. */
@@ -78,6 +94,16 @@ public:
 	GAMEPLAYCAMERAS_API void AddExitTransition(UCameraRigTransition* InTransition);
 	/** Removes an exit transition. */
 	GAMEPLAYCAMERAS_API int32 RemoveExitTransition(UCameraRigTransition* InTransition);
+
+public:
+
+	/** Gets the default parameter values for all camera rigs. */
+	const FInstancedPropertyBag& GetDefaultParameters() const { return DefaultParameters; }
+	/** Gets the default parameter values for all camera rigs. */
+	FInstancedPropertyBag& GetDefaultParameters() { return DefaultParameters; }
+
+	/** Gets the definitions of parameters exposed on this camera asset. */
+	TConstArrayView<FCameraObjectInterfaceParameterDefinition> GetParameterDefinitions() const { return ParameterDefinitions; }
 
 public:
 
@@ -105,6 +131,9 @@ public:
 	/** Sets the build status. */
 	void SetBuildStatus(ECameraBuildStatus InBuildStatus) { BuildStatus = InBuildStatus; }
 
+	/** Gets the allocation info for this camera asset. */
+	const FCameraAssetAllocationInfo& GetAllocationInfo() const { return AllocationInfo; }
+
 protected:
 
 	// IObjectTreeGraphObject interface.
@@ -126,6 +155,7 @@ protected:
 	// UObject interface.
 	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	virtual void PostLoad() override;
+	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 #if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
@@ -137,31 +167,43 @@ public:
 
 private:
 
-#if WITH_EDITOR
-	void CleanUpStrayObjects();
-#endif
-
-private:
-
 	/** The camera director to use in this camera. */
 	UPROPERTY(Instanced)
 	TObjectPtr<UCameraDirector> CameraDirector;
 
-	/** The list of camera rigs used by this camera. */
-	UPROPERTY()
-	TArray<TObjectPtr<UCameraRigAsset>> CameraRigs;
-
 	/** A list of default enter transitions for all the camera rigs in this asset. */
-	UPROPERTY(meta=(ObjectTreeGraphPinDirection=Input))
+	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UCameraRigTransition>> EnterTransitions;
 
 	/** A list of default exit transitions for all the camera rigs in this asset. */
-	UPROPERTY(meta=(ObjectTreeGraphPinDirection=Output))
+	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UCameraRigTransition>> ExitTransitions;
 
 	/** The current build state of this camera asset. */
 	UPROPERTY(Transient)
 	ECameraBuildStatus BuildStatus = ECameraBuildStatus::Dirty;
+
+	/** Generated values for all camera rig parameters. */
+	UPROPERTY()
+	FInstancedPropertyBag DefaultParameters;
+
+	/** Generated list of all the camera rigs' parameters. */
+	UPROPERTY()
+	TArray<FCameraObjectInterfaceParameterDefinition> ParameterDefinitions;
+
+	/** Owner rigs for each parameter definition. */
+	UPROPERTY()
+	TArray<TObjectPtr<const UCameraRigAsset>> ParameterOwners;
+
+	/** Allocation info for the camera asset. */
+	UPROPERTY()
+	FCameraAssetAllocationInfo AllocationInfo;
+
+
+	// Deprecated.
+
+	UPROPERTY()
+	TArray<TObjectPtr<UCameraRigAsset>> CameraRigs_DEPRECATED;
 
 #if WITH_EDITORONLY_DATA
 
@@ -181,5 +223,8 @@ private:
 	friend class UCameraSharedTransitionGraphSchema;
 
 #endif  // WITH_EDITORONLY_DATA
+	
+	friend class UE::Cameras::FCameraAssetBuilder;
+	friend class UE::Cameras::FCameraAssetParameterOverrideEvaluator;
 };
 

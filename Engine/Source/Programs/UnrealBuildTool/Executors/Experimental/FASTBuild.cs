@@ -502,6 +502,7 @@ namespace UnrealBuildTool
 
 				bool result = ExecuteBffFile(FASTBuildFilePath, Logger);
 				telemetryEvent = new TelemetryExecutorEvent(Name, startTimeUTC, result, Actions.Count(), -1, -1, 0, 0, DateTime.UtcNow);
+				return result;
 			}
 
 			return await LocalExecutor.ExecuteActionsAsync(Actions, Logger, actionArtifactCache);
@@ -876,6 +877,7 @@ namespace UnrealBuildTool
 						SuppliedSdkDirectoryForVersion: null,
 						bUseCPPWinRT: false,
 						bAllowClangLinker: false,
+						bAllowRadLinker: false,
 						Logger);
 				}
 			}
@@ -1010,9 +1012,16 @@ namespace UnrealBuildTool
 				AddText($"\t\t'$Root$/msobj{platformVersionNumber}.dll'\n");
 				AddText($"\t\t'$Root$/mspdb{platformVersionNumber}.dll'\n");
 
-				List<string> PotentialMSVCRedistPaths = new List<string>(Directory.EnumerateDirectories(String.Format("{0}/Redist/MSVC", VCEnv.GetVCInstallDirectory())));
+				string RedistInstallDirectory = String.Format("{0}/Redist/MSVC", VCEnv.GetVCInstallDirectory());
+				List<string> PotentialMSVCRedistPaths = new List<string>(Directory.EnumerateDirectories(RedistInstallDirectory));
 				string? PrefferedMSVCRedistPath = null;
 				string? FinalMSVCRedistPath = "";
+
+				if (PotentialMSVCRedistPaths.Count == 0)
+				{
+					// We cannot possibly derive a FinalMSVCRedistPath, as all paths are predicated on there being at least 1 install directory within PotentialMSVCRedistPaths
+					throw new Exception($"Couldn't find any installations under the VC Redist install directory: {RedistInstallDirectory}");
+				}
 
 				if (MsvcCRTRedistVersion.Length > 0)
 				{
@@ -1025,7 +1034,8 @@ namespace UnrealBuildTool
 
 				if (PrefferedMSVCRedistPath == null)
 				{
-					PrefferedMSVCRedistPath = PotentialMSVCRedistPaths[^2];
+					// If upon Visual Studio installation the user selects "latest", two folders are created. If however the user only specifies one, only the selected folder is created.
+					PrefferedMSVCRedistPath = PotentialMSVCRedistPaths.Count == 1 ? PotentialMSVCRedistPaths[0] : PotentialMSVCRedistPaths[^2];
 
 					if (MsvcCRTRedistVersion.Length > 0)
 					{
@@ -1064,8 +1074,8 @@ namespace UnrealBuildTool
 
 			if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac)
 			{
-				AddText($".MacBaseSDKDir = '{MacToolChain.Settings.GetSDKPath()}'\n");
-				AddText($".MacToolchainDir = '{MacToolChain.Settings.ToolchainDir}'\n");
+				AddText($".MacBaseSDKDir = '{ApplePlatformSDK.GetPlatformSDKDirectory("MacOSX")}'\n");
+				AddText($".MacToolchainDir = '{ApplePlatformSDK.GetToolchainDirectory()}'\n");
 				AddText($"Compiler('UEAppleCompiler') \n{{\n");
 				AddText($"\t.Executable = '$MacToolchainDir$/clang++'\n");
 				AddText($"\t.ClangRewriteIncludes = false\n"); // This is to fix an issue with iOS clang builds, __has_include, and Objective-C #imports

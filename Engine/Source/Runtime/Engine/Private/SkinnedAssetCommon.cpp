@@ -14,20 +14,43 @@
 #include "SkeletalMeshLegacyCustomVersions.h"
 #include "UObject/CoreObjectVersion.h"
 #include "UObject/EditorObjectVersion.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
+#include "UObject/FortniteSeasonBranchObjectVersion.h"
 #include "UObject/RenderingObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SkinnedAssetCommon)
 
 
+DEFINE_STAT(STAT_ClothTotalTime);
+DEFINE_STAT(STAT_ClothWriteback);
+
 /*-----------------------------------------------------------------------------
 	FSkeletalMeshLODInfo
 -----------------------------------------------------------------------------*/
 
-#if WITH_EDITORONLY_DATA
+//Init static string
+FString FMorphTargetImportedSourceFileInfo::GeneratedByEnginePrefix = TEXT("GeneratedByEngine_");
 
 const FString& FMorphTargetImportedSourceFileInfo::GetSourceFilename() const
 {
-	return SourceFilename;
+	static FString EmptyString = FString();
+	if(!IsGeneratedByEngine())
+	{
+		return SourceFilename;
+	}
+	return EmptyString;
+}
+
+bool FMorphTargetImportedSourceFileInfo::IsGeneratedByEngine() const
+{
+	return SourceFilename.StartsWith(GeneratedByEnginePrefix);
+}
+
+void FMorphTargetImportedSourceFileInfo::SetGeneratedByEngine(bool bInGeneratedByEngine)
+{
+	FString NewSourceFilename = GeneratedByEnginePrefix;
+	NewSourceFilename += FGuid::NewGuid().ToString(EGuidFormats::Base36Encoded);
+	SetSourceFilename(NewSourceFilename);
 }
 
 void FMorphTargetImportedSourceFileInfo::SetSourceFilename(const FString& Filename)
@@ -56,6 +79,8 @@ FArchive& operator<<(FArchive& Ar, FMorphTargetImportedSourceFileInfo& MorphTarg
 	Ar << MorphTargetImportedSourceFileInfo.DerivedDataHash;
 	return Ar;
 }
+
+#if WITH_EDITORONLY_DATA
 
 static void SerializeReductionSettingsForDDC(FArchive& Ar, FSkeletalMeshOptimizationSettings& ReductionSettings)
 {
@@ -258,6 +283,7 @@ void FSkeletalMaterial::DeclareCustomVersions(FArchive& Ar)
 {
 	Ar.UsingCustomVersion(FEditorObjectVersion::GUID);
 	Ar.UsingCustomVersion(FCoreObjectVersion::GUID);
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
 }
 #endif
 
@@ -265,6 +291,7 @@ FArchive& operator<<(FArchive& Ar, FSkeletalMaterial& Elem)
 {
 	Ar.UsingCustomVersion(FEditorObjectVersion::GUID);
 	Ar.UsingCustomVersion(FCoreObjectVersion::GUID);
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
 
 	Ar << Elem.MaterialInterface;
 
@@ -313,5 +340,13 @@ FArchive& operator<<(FArchive& Ar, FSkeletalMaterial& Elem)
 		Ar << Elem.UVChannelData;
 	}
 
+	if (!Ar.IsLoading() || Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) >= FFortniteMainBranchObjectVersion::MeshMaterialSlotOverlayMaterialAdded)
+	{
+		Ar << Elem.OverlayMaterialInterface;
+	}
+	else
+	{
+		Elem.OverlayMaterialInterface = nullptr;
+	}
 	return Ar;
 }

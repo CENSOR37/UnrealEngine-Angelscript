@@ -88,31 +88,11 @@ namespace EpicGames.UHT.Tables
 	}
 
 	/// <summary>
-	/// The phase of UHT where the property is being resolved
-	/// </summary>
-	public enum UhtPropertyResolvePhase
-	{
-
-		/// <summary>
-		/// Resolved during the source processing phase.  Immediate property types only.
-		/// </summary>
-		Parsing,
-
-		/// <summary>
-		/// Resolved during the resolve phase.  Non-immedite property types only.
-		/// </summary>
-		Resolving,
-	}
-
-	/// <summary>
 	/// Delegate invoked to resolve a tokenized type into a UHTProperty type
 	/// </summary>
-	/// <param name="resolvePhase">Specifies if this is being resolved during the parsing phase or the resolution phase.  Type lookups can not happen during the parsing phase</param>
-	/// <param name="propertySettings">The configuration of the property</param>
-	/// <param name="tokenReader">The token reader containing the type</param>
-	/// <param name="matchedToken">The token that matched the delegate unless the delegate is the default resolver.</param>
-	/// <returns></returns>
-	public delegate UhtProperty? UhtResolvePropertyDelegate(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken);
+	/// <param name="args">Collection of arguments for property resolution</param>
+	/// <returns>Created property or null if the resolution must be delayed until after symbol table has been constructed</returns>
+	public delegate UhtProperty? UhtResolvePropertyDelegate(UhtPropertyResolveArgs args);
 
 	/// <summary>
 	/// Property type attribute

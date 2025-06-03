@@ -179,8 +179,9 @@ enum class EReplicationStateTraits : uint32
 	// Whether delta compression is supported or not
 	SupportsDeltaCompression			= HasPushBasedDirtiness << 1U,
 	UseSerializerIsEqual				= SupportsDeltaCompression << 1U,
-	// Whether this is a descriptor for a struct derived from something with a NetSerializer.
-	IsDerivedStruct						= UseSerializerIsEqual << 1U,
+	// Whether this is a descriptor for a struct derived from something with a NetSerializer, but doesn't have a custom NetSerializer itself.
+	IsDerivedFromStructWithCustomSerializer	= UseSerializerIsEqual << 1U,
+	IsStructWithCustomSerializer = IsDerivedFromStructWithCustomSerializer << 1U,
 };
 ENUM_CLASS_FLAGS(EReplicationStateTraits);
 
@@ -197,7 +198,6 @@ struct FReplicationStateDescriptor
 	// RefCounting required for runtime created descriptors
 	IRISCORE_API void AddRef() const;
 	IRISCORE_API void Release() const;
-	int32 GetRefCount() const { return RefCount; }
 
 	bool IsInitState() const { return EnumHasAnyFlags(Traits, EReplicationStateTraits::InitOnly); }
 	bool HasObjectReference() const { return EnumHasAnyFlags(Traits, EReplicationStateTraits::HasObjectReference); }

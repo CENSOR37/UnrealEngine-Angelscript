@@ -122,6 +122,11 @@ void UMovieSceneMediaSection::GetReferencedBindings(TArray<FGuid>& OutBindings)
 	OutBindings.Add(MediaSourceProxyBindingID.GetGuid());
 }
 
+UObject* UMovieSceneMediaSection::GetSourceObject() const
+{
+	return GetMediaSource();
+}
+
 UMediaSource* UMovieSceneMediaSection::GetMediaSource() const
 {
 	return MediaSource.Get();
@@ -140,8 +145,7 @@ UMediaSource* UMovieSceneMediaSection::GetMediaSourceOrProxy(IMovieScenePlayer& 
 	{
 		if (UObject* Object = WeakObject.Get())
 		{
-			AActor* Actor = Cast<AActor>(Object);
-			if (Actor != nullptr)
+			if (AActor* Actor = Cast<AActor>(Object))
 			{
 				// Loop over all the components and see if any are a proxy.
 				TArray<UActorComponent*> ActorComponents;
@@ -159,6 +163,11 @@ UMediaSource* UMovieSceneMediaSection::GetMediaSourceOrProxy(IMovieScenePlayer& 
 				{
 					break;
 				}
+			}
+			else if (IMediaPlayerProxyInterface* Proxy = Cast<IMediaPlayerProxyInterface>(Object))
+			{
+				OutMediaSource = Proxy->ProxyGetMediaSourceFromIndex(InMediaSourceProxyIndex);
+				break;
 			}
 		}
 	}

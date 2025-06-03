@@ -12,10 +12,11 @@
 #include "MuR/Platform.h"
 #include "MuT/AST.h"
 #include "MuT/ASTOpConstantBool.h"
+#include "MuT/ASTOpBoolEqualIntConst.h"
+#include "MuT/ASTOpBoolAnd.h"
 #include "MuT/ASTOpParameter.h"
 #include "MuT/CompilerPrivate.h"
 #include "MuT/ErrorLog.h"
-#include "MuT/ErrorLogPrivate.h"
 #include "MuT/NodeComponent.h"
 #include "MuT/NodeModifierMeshClipDeform.h"
 #include "MuT/NodeModifierMeshClipMorphPlane.h"
@@ -23,14 +24,12 @@
 #include "MuT/NodeModifierMeshClipWithUVMask.h"
 #include "MuT/NodeModifierSurfaceEdit.h"
 #include "MuT/NodeObject.h"
-#include "MuT/NodeObjectGroupPrivate.h"
 #include "MuT/NodeObjectNew.h"
-#include "MuT/NodePrivate.h"
 #include "MuT/NodeSurface.h"
 #include "MuT/NodeSurfaceNew.h"
 #include "MuT/NodeSurfaceVariation.h"
 #include "MuT/NodeSurfaceSwitch.h"
-#include "MuT/NodeScalarEnumParameterPrivate.h"
+#include "MuT/NodeScalarEnumParameter.h"
 
 namespace mu
 {
@@ -46,7 +45,7 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-    void FirstPassGenerator::Generate( Ptr<mu::ErrorLog> InErrorLog,
+    void FirstPassGenerator::Generate( TSharedPtr<FErrorLog> InErrorLog,
                                        const Node* Root,
 									   bool bIgnoreStates,
 									   CodeGenerator* InGenerator )
@@ -128,9 +127,9 @@ namespace mu
 
         if ( States.IsEmpty() )
         {
-            FObjectState data;
-            data.Name = "Default";
-            States.Emplace( data, Root );
+            FObjectState Data;
+            Data.Name = "Default";
+            States.Add( Data );
         }
 	}
 
@@ -188,6 +187,7 @@ namespace mu
 		}
 		else
 		{
+			// This node type is not supported in this pass.
 			check(false);
 		}
 	}
@@ -276,33 +276,33 @@ namespace mu
 
         case NodeSurfaceVariation::VariationType::State:
         {
-            int32 stateCount = States.Num();
+            int32 StateCount = States.Num();
 
             // Default
             {
                 // Store the states for the default branch here
-                StateCondition defaultStates;
+                StateCondition DefaultStates;
                 {
 					StateCondition AllTrue;
-					AllTrue.Init(true,stateCount);
-                    defaultStates = CurrentStateCondition.Last().IsEmpty()
+					AllTrue.Init(true, StateCount);
+					DefaultStates = CurrentStateCondition.Last().IsEmpty()
                             ? AllTrue
                             : CurrentStateCondition.Last();
 
                     for (const NodeSurfaceVariation::FVariation& v: InNode->Variations)
                     {
-                        for( size_t s=0; s<stateCount; ++s )
+                        for( int32 StateIndex=0; StateIndex < StateCount; ++StateIndex)
                         {
-                            if (States[s].Key.Name==v.Tag)
+                            if (States[StateIndex].Name==v.Tag)
                             {
                                 // Remove this state from the default options, since it has its own variation
-                                defaultStates[s] = false;
+								DefaultStates[StateIndex] = false;
                             }
                         }
                     }
                 }
 
-                CurrentStateCondition.Add(defaultStates);
+                CurrentStateCondition.Add(DefaultStates);
 
                 for (const Ptr<NodeSurface>& n : InNode->DefaultSurfaces)
                 {
@@ -321,11 +321,11 @@ namespace mu
             {
                 // Store the states for this variation here
 				StateCondition variationStates;
-				variationStates.Init(false,stateCount);
+				variationStates.Init(false,StateCount);
 
-                for( int32 StateIndex=0; StateIndex<stateCount; ++StateIndex)
+                for( int32 StateIndex=0; StateIndex< StateCount; ++StateIndex)
                 {
-                    if (States[StateIndex].Key.Name==v.Tag)
+                    if (States[StateIndex].Name==v.Tag)
                     {
                         variationStates[StateIndex] = true;
                     }
@@ -382,23 +382,23 @@ namespace mu
 		for (int32 t = 0; t < InNode->Options.Num(); ++t)
 		{
 			// Create a comparison operation as the boolean parameter for the child
-			Ptr<ASTOpFixed> ParamOp = new ASTOpFixed();
-			ParamOp->op.type = OP_TYPE::BO_EQUAL_INT_CONST;
-			ParamOp->SetChild(ParamOp->op.args.BoolEqualScalarConst.value, ScalarResult.op);
-			ParamOp->op.args.BoolEqualScalarConst.constant = (int16)t;
+			Ptr<ASTOpBoolEqualIntConst> ParamOp = new ASTOpBoolEqualIntConst;
+			ParamOp->Value = ScalarResult.op;
+			ParamOp->Constant = t;
+
+			Ptr<ASTOp> CurrentOp = ParamOp;
 
 			// Combine the new condition with previous conditions coming from parent objects
 			if (CurrentCondition.Last().ObjectCondition)
 			{
-				Ptr<ASTOpFixed> op = new ASTOpFixed();
-				op->op.type = OP_TYPE::BO_AND;
-				op->SetChild(op->op.args.BoolBinary.a, CurrentCondition.Last().ObjectCondition);
-				op->SetChild(op->op.args.BoolBinary.b, ParamOp);
-				ParamOp = op;
+				Ptr<ASTOpBoolAnd> op = new ASTOpBoolAnd();
+				op->A = CurrentCondition.Last().ObjectCondition;
+				op->B = CurrentOp;
+				CurrentOp = op;
 			}
 
 			FConditionContext data;
-			data.ObjectCondition = ParamOp;
+			data.ObjectCondition = CurrentOp;
 			CurrentCondition.Push(data);
 
 			if (InNode->Options[t])
@@ -514,23 +514,23 @@ namespace mu
 		for (int32 t = 0; t < InNode->Options.Num(); ++t)
 		{
 			// Create a comparison operation as the boolean parameter for the child
-			Ptr<ASTOpFixed> ParamOp = new ASTOpFixed();
-			ParamOp->op.type = OP_TYPE::BO_EQUAL_INT_CONST;
-			ParamOp->SetChild(ParamOp->op.args.BoolEqualScalarConst.value, ScalarResult.op);
-			ParamOp->op.args.BoolEqualScalarConst.constant = (int16)t;
+			Ptr<ASTOpBoolEqualIntConst> ParamOp = new ASTOpBoolEqualIntConst();
+			ParamOp->Value = ScalarResult.op;
+			ParamOp->Constant = t;
+
+			Ptr<ASTOp> CurrentOp = ParamOp;
 
 			// Combine the new condition with previous conditions coming from parent objects
 			if (CurrentCondition.Last().ObjectCondition)
 			{
-				Ptr<ASTOpFixed> op = new ASTOpFixed();
-				op->op.type = OP_TYPE::BO_AND;
-				op->SetChild(op->op.args.BoolBinary.a, CurrentCondition.Last().ObjectCondition);
-				op->SetChild(op->op.args.BoolBinary.b, ParamOp);
-				ParamOp = op;
+				Ptr<ASTOpBoolAnd> op = new ASTOpBoolAnd();
+				op->A = CurrentCondition.Last().ObjectCondition;
+				op->B = CurrentOp;
+				CurrentOp = op;
 			}
 
 			FConditionContext data;
-			data.ObjectCondition = ParamOp;
+			data.ObjectCondition = CurrentOp;
 			CurrentCondition.Push(data);
 
 			if (InNode->Options[t])
@@ -568,14 +568,14 @@ namespace mu
         // Accumulate the model states
         for ( const FObjectState& s: InNode->States )
         {
-            States.Emplace( s, InNode );
+            States.Add( s );
 
             if ( s.RuntimeParams.Num() > MUTABLE_MAX_RUNTIME_PARAMETERS_PER_STATE )
             {
                 FString Msg = FString::Printf( TEXT("State [%s] has more than %d runtime parameters. Their update may fail."), 
 					*s.Name,
                     MUTABLE_MAX_RUNTIME_PARAMETERS_PER_STATE);
-				ErrorLog->GetPrivate()->Add(Msg, ELMT_ERROR, InNode->GetMessageContext());
+				ErrorLog->Add(Msg, ELMT_ERROR, InNode->GetMessageContext());
             }
         }
 
@@ -609,70 +609,88 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	void FirstPassGenerator::Generate_ObjectGroup(const NodeObjectGroup* InNode)
+	void FirstPassGenerator::Generate_ObjectGroup(const NodeObjectGroup* Node)
 	{
-		const NodeObjectGroup::Private* Private = InNode->GetPrivate();
-
 		// Prepare the enumeration parameter if necessary
         Ptr<ASTOpParameter> enumOp;
-        if (Private->m_type==NodeObjectGroup::CS_ALWAYS_ONE ||
-			Private->m_type==NodeObjectGroup::CS_ONE_OR_NONE )
+        if (Node->Type==NodeObjectGroup::CS_ALWAYS_ONE ||
+			Node->Type==NodeObjectGroup::CS_ONE_OR_NONE )
         {
-            Ptr<ASTOpParameter> op = new ASTOpParameter();
-            op->type = OP_TYPE::NU_PARAMETER;
+			UE::TUniqueLock Lock(ParameterNodes.Mutex);
+			Ptr<ASTOpParameter>* Found = ParameterNodes.GenericParametersCache.Find(Node);
 
-            op->parameter.m_name = Private->Name;
-			const TCHAR* CStr = ToCStr(Private->Uid);
-			op->parameter.m_uid.ImportTextItem(CStr, 0, nullptr, nullptr);
-            op->parameter.m_type = PARAMETER_TYPE::T_INT;
-            op->parameter.m_defaultValue.Set<ParamIntType>(Private->DefaultValue);
+			if (!Found)
+			{
+				Ptr<ASTOpParameter> op = new ASTOpParameter();
+				op->Type = EOpType::NU_PARAMETER;
+				op->Parameter.DefaultValue.Set<FParamIntType>(Node->DefaultValue);
 
-            if (Private->m_type==NodeObjectGroup::CS_ONE_OR_NONE )
-            {
-                FParameterDesc::FIntValueDesc nullValue;
-                nullValue.m_value = -1;
-                nullValue.m_name = "None";
-                op->parameter.m_possibleValues.Add( nullValue );
-            }
+				op->Parameter.Name = Node->Name;
+				bool bParseOk = FGuid::Parse(Node->Uid, op->Parameter.UID);
+				check(bParseOk);
+				op->Parameter.Type = EParameterType::Int;
+				op->Parameter.DefaultValue.Set<FParamIntType>(Node->DefaultValue);
 
-			ParameterNodes.Add(InNode, op);
+				if (Node->Type == NodeObjectGroup::CS_ONE_OR_NONE)
+				{
+					FParameterDesc::FIntValueDesc nullValue;
+					nullValue.Value = -1;
+					nullValue.Name = "None";
+					op->Parameter.PossibleValues.Add(nullValue);
+				}
 
-            enumOp = op;
+				ParameterNodes.GenericParametersCache.Add(Node, op);
+
+				enumOp = op;
+			}
+			else
+			{
+				enumOp = *Found;
+			}
         }
 
 
         // Parse the child objects
-		for ( int32 t=0; t< Private->m_children.Num(); ++t )
+		for ( int32 t=0; t< Node->Children.Num(); ++t )
         {
-            if ( mu::Ptr<const NodeObject> pChildNode = Private->m_children[t] )
+            if ( mu::Ptr<const NodeObject> ChildNode = Node->Children[t] )
             {
                 // Overwrite the implicit condition
                 Ptr<ASTOp> paramOp = 0;
-                switch (Private->m_type )
+                switch (Node->Type )
                 {
                     case NodeObjectGroup::CS_TOGGLE_EACH:
                     {           
-						if (pChildNode->GetType() == NodeObjectGroup::GetStaticType())
+						if (ChildNode->GetType() == NodeObjectGroup::GetStaticType())
 						{
-							FString Msg = FString::Printf(TEXT("The Group Node [%s] has type Toggle and its direct child is a Group node, which is not allowed. Change the type or add a Child Object node in between them."),
-								*Private->Name);
-							ErrorLog->GetPrivate()->Add(Msg, ELMT_ERROR, InNode->GetMessageContext());
+							FString Msg = FString::Printf(TEXT("The Group Node [%s] has type Toggle and its direct child is a Group node, which is not allowed. Change the type or add a Child Object node in between them."), *Node->Name);
+							ErrorLog->Add(Msg, ELMT_ERROR, Node->GetMessageContext());
 						}
 						else
 						{
-							// Create a new boolean parameter
-							Ptr<ASTOpParameter> op = new ASTOpParameter();
-							op->type = OP_TYPE::BO_PARAMETER;
+							// Create a new boolean parameter			
+							UE::TUniqueLock Lock(ParameterNodes.Mutex);
+							Ptr<ASTOpParameter>* Found = ParameterNodes.GenericParametersCache.Find(ChildNode);
 
-							op->parameter.m_name = pChildNode->GetName();
-							const TCHAR* CStr = ToCStr(pChildNode->GetUid());
-							op->parameter.m_uid.ImportTextItem(CStr, 0, nullptr, nullptr);
-							op->parameter.m_type = PARAMETER_TYPE::T_BOOL;
-							op->parameter.m_defaultValue.Set<ParamBoolType>(false);
+							if (!Found)
+							{
+								Ptr<ASTOpParameter> op = new ASTOpParameter();
+								op->Type = EOpType::BO_PARAMETER;
 
-							ParameterNodes.Add(pChildNode, op);
+								op->Parameter.Name = ChildNode->GetName();
+								bool bParseOk = FGuid::Parse(ChildNode->GetUid(), op->Parameter.UID);
+								check(bParseOk);
+								op->Parameter.Type = EParameterType::Bool;
+								op->Parameter.DefaultValue.Set<FParamBoolType>(false);
 
-							paramOp = op;
+								ParameterNodes.GenericParametersCache.Add(ChildNode, op);
+
+								paramOp = op;
+							}
+							else
+							{
+								paramOp = *Found;
+							}
 						}
 
                         break;
@@ -681,10 +699,7 @@ namespace mu
                     case NodeObjectGroup::CS_ALWAYS_ALL:
                     {
                         // Create a constant true boolean that the optimiser will remove later.
-                        Ptr<ASTOpConstantBool> op = new ASTOpConstantBool();
-                        op->value = true;
-
-                        paramOp = op;
+                        paramOp = new ASTOpConstantBool(true);
                         break;
                     }
 
@@ -693,17 +708,16 @@ namespace mu
                     {
                         // Add the option to the enumeration parameter
                         FParameterDesc::FIntValueDesc value;
-                        value.m_value = (int16)t;
-                        value.m_name = pChildNode->GetName();
-                        enumOp->parameter.m_possibleValues.Add( value );
+                        value.Value = (int16)t;
+                        value.Name = ChildNode->GetName();
+                        enumOp->Parameter.PossibleValues.Add( value );
 
                         check(enumOp);
 
                         // Create a comparison operation as the boolean parameter for the child
-                        Ptr<ASTOpFixed> op = new ASTOpFixed();
-                        op->op.type = OP_TYPE::BO_EQUAL_INT_CONST;
-                        op->SetChild( op->op.args.BoolEqualScalarConst.value, enumOp);
-                        op->op.args.BoolEqualScalarConst.constant = (int16_t)t;
+                        Ptr<ASTOpBoolEqualIntConst> op = new ASTOpBoolEqualIntConst();
+                        op->Value = enumOp;
+                        op->Constant = t;
 
                         paramOp = op;
                         break;
@@ -716,10 +730,9 @@ namespace mu
                 // Combine the new condition with previous conditions coming from parent objects
                 if (CurrentCondition.Last().ObjectCondition)
                 {
-                    Ptr<ASTOpFixed> op = new ASTOpFixed();
-                    op->op.type = OP_TYPE::BO_AND;
-                    op->SetChild( op->op.args.BoolBinary.a,CurrentCondition.Last().ObjectCondition);
-                    op->SetChild( op->op.args.BoolBinary.b,paramOp);
+                    Ptr<ASTOpBoolAnd> op = new ASTOpBoolAnd();
+                    op->A = CurrentCondition.Last().ObjectCondition;
+                    op->B = paramOp;
                     paramOp = op;
                 }
 
@@ -727,7 +740,7 @@ namespace mu
                 data.ObjectCondition = paramOp;
                 CurrentCondition.Add( data );
 
-				Generate_Generic(pChildNode.get());
+				Generate_Generic(ChildNode.get());
 
                 CurrentCondition.Pop();
             }

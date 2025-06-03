@@ -49,9 +49,9 @@ EAlphaBlendOption FAlphaBlendPropertyCustomization::GetAlphaBlendOption() const
 		TArray<void*> RawData;
 		TypeProperty->AccessRawData(RawData);
 
-		for (void* Ptr : RawData)
+		if (RawData.Num() > 0)
 		{
-			return *((EAlphaBlendOption*)Ptr);
+			return *((EAlphaBlendOption*)RawData[0]);
 		}
 	}
 
@@ -96,7 +96,8 @@ void FAlphaBlendPropertyCustomization::CustomizeChildren(TSharedRef<IPropertyHan
 		.NameContent()
 		[
 			SNew(STextBlock)
-			.Text(FText::FromString("Mode"))
+			.Text(StructPropertyHandle->GetPropertyDisplayName())
+			.ToolTipText(StructPropertyHandle->GetToolTipText())
 			.Font(IDetailLayoutBuilder::GetDetailFont())
 		]
 		.ValueContent()

@@ -284,6 +284,7 @@
 #include "UDIMUtilities.h"
 #include "FileHelpers.h"
 #include "StaticMeshOperations.h"
+#include "UObject/OverridableManager.h"
 
 
 DEFINE_LOG_CATEGORY(LogEditorFactories);
@@ -1292,7 +1293,11 @@ UObject* ULevelFactory::FactoryCreateText
 				const FName OldPath = Actor->GetFolderPath();
 
 				Actor->PreEditChange(nullptr);
-				ImportObjectProperties( (uint8*)Actor, *PropText, Actor->GetClass(), Actor, Actor, Warn, 0, INDEX_NONE, NULL, &ExistingToNewMap );
+
+				// Remapping of sub-objects across actors is currently dependant on the order in which we import those actors 
+				// so for now make it unsupported for consistency by copying the ExistingToNewMap for every imported actor.
+				TMap<FSoftObjectPath, UObject*> CopyExistingToNewMap(ExistingToNewMap);
+				ImportObjectProperties( (uint8*)Actor, *PropText, Actor->GetClass(), Actor, Actor, Warn, 0, INDEX_NONE, NULL, &CopyExistingToNewMap);
 				bActorChanged = true;
 
 				// Path might have been set through OnLevelActorAdded (i.e. by UActorEditorContextSubsystem).
@@ -2086,6 +2091,9 @@ UObject* UPhysicalMaterialFactoryNew::FactoryCreateNew(UClass* Class, UObject* I
 	check(ClassToUse->IsChildOf(UPhysicalMaterial::StaticClass()));
 
 	UPhysicalMaterial* NewMaterial = NewObject<UPhysicalMaterial>(InParent, ClassToUse, Name, MaterialFlags);
+	// Assign a random debug color in the factory. The user can then change it at will : 
+	NewMaterial->DebugColor = FLinearColor::MakeRandomSeededColor(GetTypeHash(NewMaterial->GetPathName()));
+
 	// A call to get will ensure any physics-engine specific data is built
 	NewMaterial->GetPhysicsMaterial();
 	return NewMaterial;
@@ -2518,7 +2526,6 @@ static bool psd_ReadData( uint8* pOut, const uint8*& pBuffer, FPSDFileHeader& In
 	case 2:        
 		BytesPerPixel = 1;        
 		return false;  // until we support indexed...
-		break;
 	case 3: // 'RGBColor'
 		if (Info.nChannels == 3)
 			BytesPerPixel = 3 * BytesPerChannel;
@@ -2527,7 +2534,6 @@ static bool psd_ReadData( uint8* pOut, const uint8*& pBuffer, FPSDFileHeader& In
 		break;
 	default:
 		return false;
-		break;
 	}
 
 	// Get Compression Type
@@ -5307,6 +5313,8 @@ void FCustomizableTextObjectFactory::ProcessBuffer(UObject* InParent, EObjectFla
 	int32 NestedDepth     = 0;
 	int32 OmittedOuterObj = 0; // zero signifies "nothing omitted"
 
+	const bool bT3DOverrideEnabled = FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization);
+
 	FString StrLine;
 	while( FParse::Line(&Buffer,StrLine) )
 	{
@@ -5349,6 +5357,14 @@ void FCustomizableTextObjectFactory::ProcessBuffer(UObject* InParent, EObjectFla
 					ObjArchetype = LoadObject<UObject>(nullptr, *ObjArchetypeName, nullptr, LOAD_None, nullptr);
 				}
 
+				FName OverriddenOperationName = NAME_None;
+				TOptional<EOverriddenPropertyOperation> OverriddenOperation;
+				const bool bParsed = FParse::Value(Str,TEXT("OverriddenOperation="),OverriddenOperationName);
+				if (bParsed && bT3DOverrideEnabled)
+				{
+					OverriddenOperation = GetOverriddenOperationFromName(OverriddenOperationName);
+				}
+
 				UObject* ObjectParent = InParent ? InParent : GetParentForNewObject(ObjClass);
 
 				// Make sure we are allowed to create this object
@@ -5363,6 +5379,19 @@ void FCustomizableTextObjectFactory::ProcessBuffer(UObject* InParent, EObjectFla
 
 				// Spawn the object and reset it's archetype
 				UObject* CreatedObject = NewObject<UObject>(ObjectParent, ObjClass, ObjName, Flags, ObjArchetype, !!ObjectParent, &InstanceGraph);
+
+				// Overridable handling
+				if (bT3DOverrideEnabled)
+				{
+					if (OverriddenOperation.IsSet())
+					{
+						FOverridableManager::Get().RestoreOverrideOperation(CreatedObject, OverriddenOperation.GetValue(), /*bNeedsSubObjectTemplateInstantiation*/true);
+					}
+					else
+					{
+						FOverridableManager::Get().Disable(CreatedObject);
+					}
+				}
 
 				// Get property text for the new object.
 				FString PropText, PropLine;

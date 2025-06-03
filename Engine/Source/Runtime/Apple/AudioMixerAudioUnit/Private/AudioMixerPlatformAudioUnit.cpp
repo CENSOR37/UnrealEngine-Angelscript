@@ -114,6 +114,14 @@ namespace Audio
 			UE_LOG(LogAudioMixerAudioUnit, Display, TEXT("Error setting sample rate."));
 		}
 		
+#if PLATFORM_VISIONOS
+		Success = [AudioSession setIntendedSpatialExperience:AVAudioSessionSpatialExperienceBypassed options:nil error:&error];
+		if (!Success)
+		{
+			UE_LOG(LogAudioMixerAudioUnit, Display, TEXT("Error while setting spatial experience to bypass for VisionOS."));
+		}
+#endif
+
 		// By calling setPreferredIOBufferDuration, we indicate that we would prefer that the buffer size not change if possible.
 		float AudioMixerBufferSizeInSec = InternalPlatformSettings.CallbackBufferFrameSize / GraphSampleRate;
 		Success = [AudioSession setPreferredIOBufferDuration:AudioMixerBufferSizeInSec error: &error];
@@ -302,7 +310,8 @@ namespace Audio
         
         FCoreDelegates::ApplicationWillDeactivateDelegate.AddRaw(this, &FMixerPlatformAudioUnit::SuspendContext);
         FCoreDelegates::ApplicationHasReactivatedDelegate.AddRaw(this, &FMixerPlatformAudioUnit::ResumeContext);
-		
+		FCoreDelegates::AudioInterruptionDelegate.AddRaw(this, &FMixerPlatformAudioUnit::InterruptContext);
+
 		return true;
 	}
 	
@@ -315,7 +324,8 @@ namespace Audio
 		
 		AudioStreamInfo.StreamState = EAudioOutputStreamState::Closed;
         
-        FCoreDelegates::ApplicationWillDeactivateDelegate.RemoveAll(this);
+		FCoreDelegates::AudioInterruptionDelegate.RemoveAll(this);
+		FCoreDelegates::ApplicationWillDeactivateDelegate.RemoveAll(this);
         FCoreDelegates::ApplicationHasReactivatedDelegate.RemoveAll(this);
 		
 		return true;
@@ -380,8 +390,7 @@ namespace Audio
 	
 	void FMixerPlatformAudioUnit::SubmitBuffer(const uint8* Buffer)
 	{
-		
-		if(!Buffer)
+		if (!Buffer || bIsUsingNullDevice)
 		{
 			return;
 		}
@@ -463,6 +472,11 @@ namespace Audio
 		if (SuspendCounter > 0)
 		{
 			FPlatformAtomics::InterlockedDecrement(&SuspendCounter);
+			
+			if (bIsUsingNullDevice)
+			{
+				StopRunningNullDevice();
+			}
             
             if (AudioUnitGraph != NULL)
             {
@@ -527,6 +541,18 @@ namespace Audio
 		}
 	}
 	
+	void FMixerPlatformAudioUnit::InterruptContext(bool Interrupted)
+	{
+		if (Interrupted)
+		{
+			StartRunningNullDevice();
+		}
+		else
+		{
+			StopRunningNullDevice();
+		}
+	}
+
 	bool FMixerPlatformAudioUnit::PerformCallback(AudioBufferList* OutputBufferData)
 	{
 		bInCallback = true;

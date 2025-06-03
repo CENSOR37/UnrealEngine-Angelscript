@@ -5,13 +5,12 @@
 #include "AnimNextExecuteContext.h"
 #include "Graph/AnimNext_LODPose.h"
 #include "Graph/RigUnit_AnimNextBase.h"
-#include "Graph/AnimNextGraphInstancePtr.h"
 
 #include "RigUnit_AnimNextWriteSkeletalMeshComponentPose.generated.h"
 
 /** Writes a pose to a skeletal mesh component */
-USTRUCT(meta=(DisplayName="Write Pose", Category="Animation Graph", NodeColor="0, 1, 1", Keywords="Output,Pose,Port"))
-struct ANIMNEXT_API FRigUnit_AnimNextWriteSkeletalMeshComponentPose : public FRigUnit_AnimNextBase
+USTRUCT(meta=(DisplayName="Write Pose", Category="Animation Graph", NodeColor="0, 1, 1", Keywords="Output,Pose,Port", RequiredComponents="AnimNextSkeletalMeshComponentReferenceComponent"))
+struct FRigUnit_AnimNextWriteSkeletalMeshComponentPose : public FRigUnit_AnimNextBase
 {
 	GENERATED_BODY()
 
@@ -24,7 +23,7 @@ struct ANIMNEXT_API FRigUnit_AnimNextWriteSkeletalMeshComponentPose : public FRi
 	UPROPERTY(EditAnywhere, Category = "Graph", meta = (Input))
 	FAnimNextGraphLODPose Pose;
 
-	// Mesh to write to
+	// Mesh to write to. If this is not supplied, then the first skeletal mesh component of the current actor will be used
 	UPROPERTY(EditAnywhere, Category = "Graph", meta = (Input))
 	TObjectPtr<USkeletalMeshComponent> SkeletalMeshComponent;
 

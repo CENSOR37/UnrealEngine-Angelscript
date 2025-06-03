@@ -18,16 +18,13 @@ DECLARE_DELEGATE(FNewAppleHttpEventDelegate);
 /**
  * Apple implementation of an Http request
  */
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 class FAppleHttpRequest : public FHttpRequestCommon
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 {
 public:
 	// implementation friends
 	friend class FAppleHttpResponse;
 
 	//~ Begin IHttpBase Interface
-	virtual FString GetURL() const override;
 	virtual FString GetHeader(const FString& HeaderName) const override;
 	virtual TArray<FString> GetAllHeaders() const override;	
 	virtual FString GetContentType() const override;
@@ -38,7 +35,6 @@ public:
 	//~ Begin IHttpRequest Interface
 	virtual FString GetVerb() const override;
 	virtual void SetVerb(const FString& Verb) override;
-	virtual void SetURL(const FString& URL) override;
 	virtual void SetContent(const TArray<uint8>& ContentPayload) override;
 	virtual void SetContent(TArray<uint8>&& ContentPayload) override;
 	virtual void SetContentAsString(const FString& ContentString) override;
@@ -70,7 +66,6 @@ public:
 	virtual ~FAppleHttpRequest();
 
 PACKAGE_SCOPE:
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	using FHttpRequestCommon::StartProcessTime;
 	using FHttpRequestCommon::ConnectTime;
 	using FHttpRequestCommon::BroadcastResponseHeadersReceived;
@@ -80,7 +75,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	using FHttpRequestCommon::HandleStatusCodeReceived;
 	using FHttpRequestCommon::SetEffectiveURL;
 	using FHttpRequestCommon::PassReceivedDataToStream;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	bool IsInitializedWithValidStream() const;
 
@@ -118,13 +112,14 @@ private:
 	NSURLSessionTask* Task;
     
 	struct FAppleHttpStreamFactory;
-	using FNoStreamSource = FEmptyVariantState;
+	struct FNoStreamSource{};
+	struct FInvalidStreamSource{};
 	/** Source to create stream from
 		FNoStreamedSource: No streamed data
 		FString: Filename set from SetContentAsStreamedFile
 		TSharedRef<FArchive>: Stream set from SetContentFromStream
 	 */
-	TVariant<FNoStreamSource, FString, TSharedRef<FArchive>> StreamedContentSource;
+	TVariant<FNoStreamSource, FInvalidStreamSource, FString, TSharedRef<FArchive>> StreamedContentSource;
 
 	/** The request payload length in bytes. This must be tracked separately for a file stream */
 	uint64 ContentBytesLength;
@@ -137,6 +132,9 @@ private:
 
 	/** Last reported bytesread */
 	int32 LastReportedBytesRead;
+	
+	// UE-228716: This request should follow same logic as the rest of implementations
+	const bool bStartTaskInHttpThread;
 };
 
 @class FAppleHttpResponseDelegate;
@@ -144,9 +142,7 @@ private:
 /**
  * Apple implementation of an Http response
  */
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 class FAppleHttpResponse : public FHttpResponseCommon
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 {
 public:
 	//~ Begin IHttpBase Interface

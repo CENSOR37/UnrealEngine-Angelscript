@@ -194,9 +194,9 @@ TArray<FNiagaraVariableBase> FNiagaraCompilationGraphBridge::GraphGetStaticSwitc
 
 	StaticSwitchInputs.Reserve(Variables.Num());
 	Algo::Transform(Variables, StaticSwitchInputs, [](const FNiagaraVariable& InVar) -> FNiagaraVariableBase
-		{
-			return InVar;
-		});
+	{
+		return InVar;
+	});
 
 	return StaticSwitchInputs;
 }
@@ -207,9 +207,9 @@ void FNiagaraCompilationGraphBridge::FindOutputNodes(const FGraph* Graph, ENiaga
 	Graph->FindOutputNodes(ScriptUsage, MutableOutputNodes);
 	OutputNodes.Reserve(MutableOutputNodes.Num());
 	Algo::Transform(MutableOutputNodes, OutputNodes, [](FOutputNode* OutputNode) -> const FOutputNode*
-		{
-			return OutputNode;
-		});
+	{
+		return OutputNode;
+	});
 }
 
 void FNiagaraCompilationGraphBridge::FindOutputNodes(const FGraph* Graph, TArray<const FOutputNode*>& OutputNodes)
@@ -218,9 +218,21 @@ void FNiagaraCompilationGraphBridge::FindOutputNodes(const FGraph* Graph, TArray
 	Graph->FindOutputNodes(MutableOutputNodes);
 	OutputNodes.Reserve(MutableOutputNodes.Num());
 	Algo::Transform(MutableOutputNodes, OutputNodes, [](FOutputNode* OutputNode) -> const FOutputNode*
-		{
-			return OutputNode;
-		});
+	{
+		return OutputNode;
+	});
+}
+
+const FNiagaraCompilationGraphBridge::FOutputNode* FNiagaraCompilationGraphBridge::FindOutputNode(const FGraph* Graph, ENiagaraScriptUsage ScriptUsage, const FGuid& UsageId)
+{
+	TArray<FOutputNode*> MutableOutputNodes;
+	Graph->FindOutputNodes(MutableOutputNodes);
+	UNiagaraNodeOutput** FoundEntry = Algo::FindByPredicate(MutableOutputNodes, [ScriptUsage, UsageId](FOutputNode* OutputNode) -> bool
+	{
+		return OutputNode->GetUsage() == ScriptUsage && OutputNode->GetUsageId() == UsageId;
+	});
+
+	return FoundEntry ? *FoundEntry : nullptr;
 }
 
 void FNiagaraCompilationGraphBridge::BuildTraversal(const FGraph* Graph, const FNode* OutputNode, TArray<const FNode*>& TraversedNodes)
@@ -229,9 +241,9 @@ void FNiagaraCompilationGraphBridge::BuildTraversal(const FGraph* Graph, const F
 	Graph->BuildTraversal(MutableTraversedNodes, const_cast<FNode*>(OutputNode), true);
 	TraversedNodes.Reserve(MutableTraversedNodes.Num());
 	Algo::Transform(MutableTraversedNodes, TraversedNodes, [](UNiagaraNode* Node) -> const FNode*
-		{
-			return Node;
-		});
+	{
+		return Node;
+	});
 }
 
 const UNiagaraGraph* FNiagaraCompilationGraphBridge::GetEmitterGraph(const FEmitterNode* EmitterNode)
@@ -511,9 +523,32 @@ UNiagaraDataInterface* FNiagaraCompilationGraphBridge::GetCollectionDataInterfac
 	return Collection->GetDefaultInstance()->GetParameterStore().GetDataInterface(Variable);
 }
 
-UObject* FNiagaraCompilationGraphBridge::GetCollectionUObject(FParameterCollection Collection, const FNiagaraVariable& Variable)
+TObjectPtr<UObject> FNiagaraCompilationGraphBridge::GetCollectionUObject(FParameterCollection Collection, const FNiagaraVariable& Variable)
 {
 	return Collection->GetDefaultInstance()->GetParameterStore().GetUObject(Variable);
+}
+
+FNiagaraCompilationGraphBridge::FParameterCollection FNiagaraCompilationGraphBridge::IsParameterCollectionParameter(const FParamMapHistory& ParamMapHistory, const FNiagaraVariable& InVar, bool& bMissingParameter)
+{
+	if (ParamMapHistory.bParameterCollectionsSkipped)
+	{
+		UE_LOG(LogNiagaraEditor, Error, TEXT("NiagaraParameterCollection was skipped during history building.  History which require NPC data can not be generated during PostLoad()."));
+		return nullptr;
+	}
+
+	bMissingParameter = false;
+	FString VarName = InVar.GetName().ToString();
+	for (int32 i = 0; i < ParamMapHistory.EncounteredParameterCollections.Collections.Num(); ++i)
+	{
+		FNameBuilder CollectionNameBuilder(ParamMapHistory.EncounteredParameterCollections.CollectionNamespaces[i]);
+
+		if (VarName.StartsWith(CollectionNameBuilder))
+		{
+			bMissingParameter = !ParamMapHistory.EncounteredParameterCollections.CollectionVariables[i].Contains(InVar);
+			return ParamMapHistory.EncounteredParameterCollections.Collections[i];
+		}
+	}
+	return nullptr;
 }
 
 const UNiagaraNodeOutput* FNiagaraCompilationGraphBridge::AsOutputNode(const FNode* Node)

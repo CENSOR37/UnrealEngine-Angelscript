@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "GameFeatureData.h"
+#include "Algo/Accumulate.h"
 #include "AssetRegistry/AssetData.h"
 #include "Engine/AssetManager.h"
 #include "GameFeaturesSubsystem.h"
@@ -82,7 +83,7 @@ static TAutoConsoleVariable<bool> CVarAllowRuntimeDeviceProfiles(
 	TEXT("Allow game feature plugins to generate device profiles from config based on existing parents"),
 	ECVF_Default);
 
-void UGameFeatureData::InitializeBasePluginIniFile(const FString& PluginInstalledFilename) const
+void UGameFeatureData::InitializeBasePluginIniFile(const FString& PluginInstalledFilename)
 {
 	const FString PluginName = FPaths::GetBaseFilename(PluginInstalledFilename);
 
@@ -107,7 +108,7 @@ void UGameFeatureData::InitializeBasePluginIniFile(const FString& PluginInstalle
 		if (FConfigCacheIni::LoadExternalIniFile(PluginConfig, *PluginName, *EngineConfigDir, *PluginConfigDir, bIsBaseIniName, nullptr, bForceReloadFromDisk, bWriteDestIni))
 		{
 			// This is the deprecated loading path that doesn't handle cases like + in arrays
-			UE_LOG(LogGameFeatures, Log, TEXT("[GameFeatureData %s]: Loaded deprecated config %s, rename to start with Default for normal parsing"), *GetPathNameSafe(this), *PluginConfigFilename);
+			UE_LOG(LogGameFeatures, Log, TEXT("Loaded deprecated config %s, rename to start with Default for normal parsing"), *PluginConfigFilename);
 
 			// register this plugin, so the ConfigContext.Load, and future loads, know about it
 			if (bUseNewDynamicLayers)
@@ -172,7 +173,7 @@ void UGameFeatureData::InitializeBasePluginIniFile(const FString& PluginInstalle
 	}
 }
 
-void UGameFeatureData::InitializeHierarchicalPluginIniFiles(const FString& PluginInstalledFilename) const
+void UGameFeatureData::InitializeHierarchicalPluginIniFiles(const FString& PluginInstalledFilename)
 {
 	static bool bUseNewDynamicLayers = IConsoleManager::Get().FindConsoleVariable(TEXT("ini.UseNewDynamicLayers"))->GetInt() != 0;
 	if (bUseNewDynamicLayers)
@@ -191,9 +192,16 @@ void UGameFeatureData::InitializeHierarchicalPluginIniFiles(const FString& Plugi
 
 				// apply plugin modifications from this plugin to the everything
 				FConfigCacheIni::AddPluginToAllBranches(PluginName, ChangeTracker);
+			});
 
-				// give hotfix a chance to run at that point
+		UE::DynamicConfig::PerformDynamicConfig(PluginName, [PluginName](FConfigModificationTracker* ChangeTracker)
+			{
 				{
+					// set which sections to track for cvars, with their priority
+					ChangeTracker->CVars.Add(TEXT("ConsoleVariables")).CVarPriority = (int)ECVF_SetByHotfix;
+					ChangeTracker->CVars.Add(TEXT("ConsoleVariables_HighPriority")).CVarPriority = (int)ECVF_SetByHotfix;
+
+					// give hotfix a chance to run at that point
 #define HOTFIX_BRANCH(Ini) UE::DynamicConfig::HotfixPluginForBranch.Broadcast(PluginName, #Ini, ChangeTracker);
 					ENUMERATE_KNOWN_INI_FILES(HOTFIX_BRANCH);
 #undef HOTFIX_BRANCH
@@ -571,7 +579,65 @@ void UGameFeatureData::InitializeHierarchicalPluginIniFiles(const FString& Plugi
 	}
 }
 
-void UGameFeatureData::ReloadConfigs(FConfigFile& PluginConfig) const
+void UGameFeatureData::InitializeHierarchicalPluginIniFiles(const TArrayView<FString>& PluginInstalledFilenames)
+{
+	static bool bUseNewDynamicLayers = IConsoleManager::Get().FindConsoleVariable(TEXT("ini.UseNewDynamicLayers"))->GetInt() != 0;
+	if (bUseNewDynamicLayers)
+	{
+		TArray<FName> PluginNames;
+		PluginNames.Reserve(PluginInstalledFilenames.Num());
+		for (const FString& PluginInstalledFilename : PluginInstalledFilenames)
+		{
+			PluginNames.Emplace(*FPaths::GetBaseFilename(PluginInstalledFilename));
+		}
+
+		if (UE_GET_LOG_VERBOSITY(LogGameFeatures) >= ELogVerbosity::Verbose)
+		{
+			FString PluginList = FString::Printf(TEXT("[%s]"), *Algo::Accumulate(PluginInstalledFilenames, FString(), [](FString InResult, const FString& InName)
+			{
+				InResult = InResult.IsEmpty() ? InName : InResult + "," + InName;
+				return InResult;
+			}));
+			UE_LOG(LogGameFeatures, Verbose, TEXT("Loading GameFeature config modification for %s"), *PluginList);
+		}
+
+		UE::DynamicConfig::PerformDynamicConfig("InitializeHierarchicalPluginIniFiles", [&PluginNames](FConfigModificationTracker* ChangeTracker)
+			{
+				// set which sections to track for cvars, with their priority
+				ChangeTracker->CVars.Add(TEXT("ConsoleVariables")).CVarPriority = (int)ECVF_SetByPluginLowPriority;
+				ChangeTracker->CVars.Add(TEXT("ConsoleVariables_HighPriority")).CVarPriority = (int)ECVF_SetByPluginHighPriority;
+
+				// apply plugin modifications from this plugin to the everything
+				FConfigCacheIni::AddMultiplePluginsToAllBranches(PluginNames, ChangeTracker);
+			});
+
+		UE::DynamicConfig::PerformDynamicConfig("InitializeHierarchicalPluginIniFiles", [&PluginNames](FConfigModificationTracker* ChangeTracker)
+			{
+				{
+					// set which sections to track for cvars, with their priority
+					ChangeTracker->CVars.Add(TEXT("ConsoleVariables")).CVarPriority = (int)ECVF_SetByHotfix;
+					ChangeTracker->CVars.Add(TEXT("ConsoleVariables_HighPriority")).CVarPriority = (int)ECVF_SetByHotfix;
+
+					for (const FName PluginName : PluginNames)
+					{
+						// give hotfix a chance to run at that point
+#define HOTFIX_BRANCH(Ini) UE::DynamicConfig::HotfixPluginForBranch.Broadcast(PluginName, #Ini, ChangeTracker);
+						ENUMERATE_KNOWN_INI_FILES(HOTFIX_BRANCH);
+#undef HOTFIX_BRANCH
+					}
+				}
+			});
+	}
+	else
+	{
+		for (const FString& PluginInstalledFilename : PluginInstalledFilenames)
+		{
+			InitializeHierarchicalPluginIniFiles(PluginInstalledFilename);
+		}
+	}
+}
+
+void UGameFeatureData::ReloadConfigs(FConfigFile& PluginConfig)
 {
 	// Reload configs so objects get the changes
 	for (const auto& ConfigEntry : AsConst(PluginConfig))
@@ -609,7 +675,7 @@ void UGameFeatureData::ReloadConfigs(FConfigFile& PluginConfig) const
 			}
 			else
 			{
-				UE_LOG(LogGameFeatures, Warning, TEXT("[GameFeatureData %s]: Couldn't find PerObjectConfig class %s for %s while processing %s, config changes won't be reloaded."), *GetPathNameSafe(this), *ClassName, *ObjectName, *PluginConfig.Name.ToString());
+				UE_LOG(LogGameFeatures, Warning, TEXT("Couldn't find PerObjectConfig class %s for %s while processing %s, config changes won't be reloaded."), *ClassName, *ObjectName, *PluginConfig.Name.ToString());
 			}
 		}
 		// Standard INI section case

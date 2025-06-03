@@ -29,6 +29,7 @@ UDataLayerInstance::UDataLayerInstance(const FObjectInitializer& ObjectInitializ
 	, bIsLoadedInEditor(true)
 	, bIsLocked(false)
 	, OverrideBlockOnSlowStreaming(EOverrideBlockOnSlowStreaming::NoOverride)
+	, StreamingPriority(0)
 #endif
 	, InitialRuntimeState(EDataLayerRuntimeState::Unloaded)
 {}
@@ -492,6 +493,14 @@ bool UDataLayerInstance::IsParentDataLayerTypeCompatible(const UDataLayerInstanc
 		return false;
 	}
 	return true;
+}
+
+void UDataLayerInstance::SetInitialRuntimeState(EDataLayerRuntimeState InInitialRuntimeState)
+{
+	if (IsRuntime())
+	{
+		InitialRuntimeState = InInitialRuntimeState;
+	}
 }
 
 bool UDataLayerInstance::SetParent(UDataLayerInstance* InParent)

@@ -149,7 +149,7 @@ FShader* FGlobalShaderTypeCompiler::FinishCompileShader(const FGlobalShaderType*
 		EShaderPlatform Platform = CurrentJob.Input.Target.GetPlatform();
 		FGlobalShaderMapSection* Section = GGlobalShaderMap[Platform]->FindOrAddSection(ShaderType);
 
-		Section->GetResourceCode()->AddShaderCompilerOutput(CurrentJob.Output, CurrentJob.Key.ToString(), CurrentJob.Input.GenerateDebugInfo());
+		Section->GetResourceCode()->AddShaderCompilerOutput(CurrentJob.Output, CurrentJob.Key, CurrentJob.Input.GenerateDebugInfo());
 
 		if (ShaderPipelineType && !ShaderPipelineType->ShouldOptimizeUnusedOutputs(CurrentJob.Input.Target.GetPlatform()))
 		{
@@ -227,12 +227,13 @@ static void CompileGlobalShaderMapForRemote(
 	const TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes, 
 	const EShaderPlatform ShaderPlatform, 
 	const ITargetPlatform* TargetPlatform,
-	TArray<uint8>* OutArray)
+	TArray<uint8>* OutArray,
+	const FShaderCompilerFlags& InExtraCompilerFlags = {})
 {
 	UE_LOG(LogShaders, Display, TEXT("Recompiling global shaders."));
 
 	// Kick off global shader recompiles
-	BeginRecompileGlobalShaders(OutdatedShaderTypes, OutdatedShaderPipelineTypes, ShaderPlatform, TargetPlatform);
+	BeginRecompileGlobalShaders(OutdatedShaderTypes, OutdatedShaderPipelineTypes, ShaderPlatform, TargetPlatform, InExtraCompilerFlags);
 
 	// Block on global shaders
 	FinishRecompileGlobalShaders();
@@ -296,6 +297,7 @@ FArchive& operator<<(FArchive& Ar, FShaderRecompileData& RecompileData)
 
 	Ar << RecompileData.MaterialsToLoad;
 	Ar << RecompileData.ShaderTypesToLoad;
+	Ar << RecompileData.ExtraCompilerFlags;
 	Ar << iShaderPlatform;
 	Ar << iFeatureLevel;
 	Ar << iQualityLevel;
@@ -407,8 +409,9 @@ void RecompileShadersForRemote(
 				if (Args.CommandType == ODSCRecompileCommand::SingleShader &&
 					Args.ShaderTypesToLoad.Len() > 0)
 				{
-					TArray<const FShaderType*> ShaderTypes = FShaderType::GetShaderTypesByFilename(*Args.ShaderTypesToLoad);
-					TArray<const FShaderPipelineType*> ShaderPipelineTypes = FShaderPipelineType::GetShaderPipelineTypesByFilename(*Args.ShaderTypesToLoad);
+					constexpr bool bSearchAsRegexFilter = true;
+					TArray<const FShaderType*> ShaderTypes = FShaderType::GetShaderTypesByFilename(*Args.ShaderTypesToLoad, bSearchAsRegexFilter);
+					TArray<const FShaderPipelineType*> ShaderPipelineTypes = FShaderPipelineType::GetShaderPipelineTypesByFilename(*Args.ShaderTypesToLoad, bSearchAsRegexFilter);
 
 					for (const FShaderType* ShaderType : ShaderTypes)
 					{
@@ -417,7 +420,7 @@ void RecompileShadersForRemote(
 
 					UpdateReferencedUniformBufferNames(ShaderTypes, {}, ShaderPipelineTypes);
 
-					CompileGlobalShaderMapForRemote(ShaderTypes, ShaderPipelineTypes, ShaderPlatform, TargetPlatform, Args.GlobalShaderMap);
+					CompileGlobalShaderMapForRemote(ShaderTypes, ShaderPipelineTypes, ShaderPlatform, TargetPlatform, Args.GlobalShaderMap, Args.ExtraCompilerFlags);
 				}
 				else if (Args.CommandType == ODSCRecompileCommand::Global ||
 						 Args.CommandType == ODSCRecompileCommand::Changed)
@@ -438,7 +441,7 @@ void RecompileShadersForRemote(
 
 					UpdateReferencedUniformBufferNames(OutdatedShaderTypes, OutdatedFactoryTypes, OutdatedShaderPipelineTypes);
 
-					CompileGlobalShaderMapForRemote(OutdatedShaderTypes, OutdatedShaderPipelineTypes, ShaderPlatform, TargetPlatform, Args.GlobalShaderMap);
+					CompileGlobalShaderMapForRemote(OutdatedShaderTypes, OutdatedShaderPipelineTypes, ShaderPlatform, TargetPlatform, Args.GlobalShaderMap, Args.ExtraCompilerFlags);
 				}
 
 				// we only want to actually compile mesh shaders if a client directly requested it
@@ -580,38 +583,38 @@ void ProcessCompiledGlobalShaders(const TArray<FShaderCommonCompileJobPtr>& Comp
 
 	FShaderDiagnosticInfo ShaderDiagInfo(CompilationResults);
 
-	// Report unique errors for global shaders.
-	for (int32 ErrorIndex = 0; ErrorIndex < ShaderDiagInfo.UniqueErrors.Num(); ++ErrorIndex)
+
+
+	const int32 UniqueErrorCount = ShaderDiagInfo.UniqueErrors.Num();
+	if (UniqueErrorCount)
 	{
-		UE_LOGFMT_NSLOC(LogShaders, Error, "Shaders", "GlobalShaderCompileError", "{ErrorMessage}", 
-			("ErrorMessage", ShaderDiagInfo.UniqueErrors[ErrorIndex]));
+		// Report unique errors for global shaders.
+		FString AllUniqueErrors = FString::Join(ShaderDiagInfo.UniqueErrors, TEXT("\n"));
+
+		const TCHAR* RetryMsg = TEXT("\nEnable 'r.ShaderDevelopmentMode' in ConsoleVariables.ini for retries.");
+		if (AreShaderErrorsFatal())
+		{
+			UE_LOGFMT_NSLOC(LogShaders, Fatal, "Shaders", "GlobalShadersCompilationFailed", "{NumErrors} errors encountered compiling global shaders for platform {Platform}:\n{Errors}{RetryMsg}",
+				("NumErrors", UniqueErrorCount),
+				("Platform", ShaderDiagInfo.TargetShaderPlatformString),
+				("RetryMsg", IsRunningCommandlet() ? TEXT("") : RetryMsg),
+				("Errors", AllUniqueErrors)
+			);
+		}
+		else
+		{
+			UE_LOGFMT_NSLOC(LogShaders, Error, "Shaders", "GlobalShadersCompilationFailed", "{NumErrors} errors encountered compiling global shaders for platform {Platform}:\n{Errors}{RetryMsg}",
+				("NumErrors", UniqueErrorCount),
+				("Platform", ShaderDiagInfo.TargetShaderPlatformString),
+				("RetryMsg", IsRunningCommandlet() ? TEXT("") : RetryMsg),
+				("Errors", AllUniqueErrors)
+			);
+		}
 	}
 
 	for (const FString& WarningString : ShaderDiagInfo.UniqueWarnings)
 	{
 		UE_LOGFMT_NSLOC(LogShaders, Warning, "Shaders", "GlobalShaderCompileWarning", "{WarningMessage}", ("WarningMessage", WarningString));
-	}
-
-	const int32 UniqueErrorCount = ShaderDiagInfo.UniqueErrors.Num();
-	if (UniqueErrorCount)
-	{
-		const TCHAR* RetryMsg = TEXT(" Enable 'r.ShaderDevelopmentMode' in ConsoleVariables.ini for retries.");
-		if (AreShaderErrorsFatal())
-		{
-			UE_LOGFMT_NSLOC(LogShaders, Fatal, "Shaders", "GlobalShadersCompilationFailed", "{NumErrors} Shader compiler errors compiling GlobalShaders for platform {Platform}. {RetryMsg}",
-				("NumErrors", UniqueErrorCount),
-				("Platform", ShaderDiagInfo.TargetShaderPlatformString),
-				("RetryMsg", IsRunningCommandlet() ? TEXT("") : RetryMsg)
-			);
-		}
-		else
-		{
-			UE_LOGFMT_NSLOC(LogShaders, Error, "Shaders", "GlobalShadersCompilationFailed", "{NumErrors} Shader compiler errors compiling GlobalShaders for platform {Platform}. {RetryMsg}",
-				("NumErrors", UniqueErrorCount),
-				("Platform", ShaderDiagInfo.TargetShaderPlatformString),
-				("RetryMsg", IsRunningCommandlet() ? TEXT("") : RetryMsg)
-			);
-		}
 	}
 
 	TArray<EShaderPlatform> ShaderPlatformsProcessed;

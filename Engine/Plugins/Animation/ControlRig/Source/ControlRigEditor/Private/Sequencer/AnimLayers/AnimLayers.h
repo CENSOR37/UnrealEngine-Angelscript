@@ -10,6 +10,8 @@
 #include "ControlRig.h"
 #include "Styling/SlateTypes.h"
 #include "ISequencerPropertyKeyedStatus.h"
+#include "BakingAnimationKeySettings.h"
+#include "Misc/Guid.h"
 #include "AnimLayers.generated.h"
 
 class ULevelSequence;
@@ -19,9 +21,36 @@ class UMovieSceneSection;
 class ISequencer;
 class UMovieSceneControlRigParameterTrack;
 class UMovieSceneControlRigParameterSection;
-struct FBakingAnimationKeySettings;
 struct FMovieSceneFloatChannel;
 class IPropertyHandle;
+
+
+USTRUCT(BlueprintType)
+struct FMergeAnimLayerSettings
+{
+	GENERATED_BODY();
+
+	FMergeAnimLayerSettings()
+	{
+		BakingKeySettings = EBakingKeySettings::KeysOnly;
+		FrameIncrement = 1;
+		bReduceKeys = false;
+		TolerancePercentage = 5.0;
+	}
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Bake")
+	EBakingKeySettings BakingKeySettings;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Bake", meta = (ClampMin = "1", UIMin = "1", EditCondition = "BakingKeySettings == EBakingKeySettings::AllFrames"))
+	int32 FrameIncrement;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Bake", meta = (EditCondition = "BakingKeySettings == EBakingKeySettings::AllFrames"))
+	bool bReduceKeys;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Bake", meta = (EditCondition = "BakingKeySettings == EBakingKeySettings::AllFrames && bReduceKeys"))
+	float TolerancePercentage;
+};
+
+
 
 USTRUCT(BlueprintType)
 // Name of a property and control and the specific channels that make up the layer
@@ -46,6 +75,16 @@ struct FAnimLayerSelectionSet
 {
 	GENERATED_BODY()
 	FAnimLayerSelectionSet() :BoundObject(nullptr) {};
+
+	FAnimLayerSelectionSet& operator = (const FAnimLayerSelectionSet& Other)
+	{
+		BoundObject = Other.BoundObject;
+		for (const TPair<FName, FAnimLayerPropertyAndChannels>& Pair : Other.Names)
+		{
+			Names.Add(Pair.Key, Pair.Value);
+		}
+		return *this;
+	}
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data")
 	TWeakObjectPtr<UObject> BoundObject; //bound object is either a CR or a bound sequencer object
@@ -79,6 +118,12 @@ struct FAnimLayerItem
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data")
 	TArray< FAnimLayerSectionItem>  SectionItems;
+
+	UPROPERTY()
+	FGuid SequencerGuid;
+
+	//make copy with new guid
+	void MakeCopy(const FGuid& NewGuid, const TWeakObjectPtr<UObject>& NewObject,  FAnimLayerItem& OutCopy) const;
 
 	//find section that matches based upon incoming section (same type and property)
 	FAnimLayerSectionItem* FindMatchingSectionItem(UMovieSceneSection* InMovieSceneSection);
@@ -148,6 +193,8 @@ struct FAnimLayerSceneObject
 	//TArray<FName>  PropertyNames;
 };
 
+
+
 USTRUCT(BlueprintType)
 struct FAnimLayerObjects
 {
@@ -188,6 +235,7 @@ public:
 	UAnimLayer() {};
 
 	void GetAnimLayerObjects(FAnimLayerObjects& InLayerObjects) const;
+	void GetSections(TArray<UMovieSceneSection*>& OutSections) const;
 
 	UFUNCTION(BlueprintCallable, Category = "State")
 	ECheckBoxState GetKeyed() const;
@@ -230,13 +278,19 @@ public:
 	bool RemoveSelectedInSequencer();
 
 	bool RemoveAnimLayerItem(UObject* InObject);
-	void SetSelectedInList(bool bInValue) { bIsSelectedInList = bInValue; }
+	void SetSelectedInList(bool bInValue); 
 	bool GetSelectedInList() const { return bIsSelectedInList; }
+	ECheckBoxState GetSelected(TSet<UObject*>& OutSelectedObjects, TMap<UControlRig*, TArray<FName>>& OutSelectedControls) const;
 
 	//for key property status for weights
 	void SetKey(TSharedPtr<ISequencer>& Sequencer, const IPropertyHandle& KeyedPropertyHandle);
 	EPropertyKeyedStatus GetPropertyKeyedStatus(TSharedPtr<ISequencer>& Sequencer, const IPropertyHandle& PropertyHandle);
+	
+	//function to make sure we have Guids stored on the anim layers now so we can correctly keep track of spawned actors.
+	void UpdateSceneObjectorGuidsForItems(ISequencer* InSequencer);
+
 private:
+
 	UPROPERTY(VisibleAnywhere, Category = "Data")
 	TMap<TWeakObjectPtr<UObject>, FAnimLayerItem> AnimLayerItems;
 
@@ -277,10 +331,11 @@ public:
 	int32 DuplicateAnimLayer(ISequencer* InSequencer, int32 Index);
 	int32 AddAnimLayerFromSelection(ISequencer* InSequencer);
 	void GetAnimLayerStates(TArray<FAnimLayerState>& OutStates);
-	bool MergeAnimLayers(ISequencer* InSequencer, const TArray<int32>& Indices, const FBakingAnimationKeySettings* InSettings);
+	bool MergeAnimLayers(TSharedPtr<ISequencer>& InSequencerPtr, const TArray<int32>& Indices, const FMergeAnimLayerSettings* InSettings);
 	bool SetPassthroughKey(ISequencer* InSequencer, int32 Index);
+	bool SetKey(ISequencer* InSequencer, int32 Index);
 
-	//will always blend to base fo rnow
+	//will always blend to base for now
 	bool AdjustmentBlendLayers(ISequencer* InSequencer, int32 LayerIndex);
 
 	bool IsTrackOnSelectedLayer(const UMovieSceneTrack* InTrack)const; 
@@ -289,6 +344,8 @@ public:
 	//Get
 	static UAnimLayers* GetAnimLayers(ISequencer* InSequencer);
 	static UAnimLayers* GetAnimLayers(ULevelSequence* InLevelSequence);
+	static bool HasAnimLayers(ISequencer* InSequencer);
+
 	static 	TSharedPtr<ISequencer> GetSequencerFromAsset();
 public:
 	DECLARE_EVENT_OneParam(UAnimLayers, FAnimLayerListChanged, UAnimLayers*);
@@ -299,6 +356,7 @@ private:
 	void AnimLayerListChangedBroadcast();
 	FAnimLayerListChanged OnAnimLayerListChanged;
 	void AddBaseLayer();
+	bool SetKeyValueOrPassthrough(ISequencer* InSequencer, int32 Index, bool bJustValue);
 public:
 	void SetUpBaseLayerSections();
 

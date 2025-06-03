@@ -6,9 +6,13 @@
 
 #pragma once
 
+#include "AutoRTFM.h"
 #include "UObject/UObjectArray.h"
+#include "UObject/UObjectBaseUtility.h"
+#include "Misc/ScopeLock.h"
+#include "Misc/ScopeRWLock.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Misc/TransactionallySafeRWLock.h"
-#include "Misc/TransactionallySafeRWScopeLock.h"
 
 /**
 * FUObjectAnnotationSparse is a helper class that is used to store sparse, slow, temporary, editor only, external 
@@ -39,7 +43,7 @@ public:
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 		if (!bAutoRemove)
 		{
-			FTransactionallySafeScopeLock AnnotationMapLock(&AnnotationMapCritical);
+			UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_ReadOnly);
 			// in this case we are only verifying that the external assurances of removal are met
 			check(!AnnotationMap.Find(Object));
 		}
@@ -59,8 +63,7 @@ public:
 	/**
 	 * Constructor, initializes to nothing
 	 */
-	FUObjectAnnotationSparse() :
-		AnnotationCacheKey(NULL)
+	FUObjectAnnotationSparse()
 	{
 		// default constructor is required to be default annotation
 		check(AnnotationCacheValue.IsDefault());
@@ -71,7 +74,17 @@ public:
 	 */
 	virtual ~FUObjectAnnotationSparse()
 	{
-		RemoveAllAnnotations();		
+#if UE_AUTORTFM
+		if (bRegisteredAutoRTFMHandlers)
+		{
+			AutoRTFM::EContextStatus Status = AutoRTFM::Close([this]
+			{
+				AutoRTFM::PopOnCommitHandler(this);
+			});
+			checkSlow(Status == AutoRTFM::EContextStatus::OnTrack);
+		}
+#endif
+		RemoveAllAnnotations();
 	}
 
 private:
@@ -86,23 +99,11 @@ private:
 		}
 		else
 		{
-			FTransactionallySafeScopeLock AnnotationMapLock(&AnnotationMapCritical);
+			UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_Write);
 			const bool bWasEmpty = (AnnotationMap.Num() == 0);
 
-			// If we are not in a trasncation update our cache values with the correct information
-			// While in a transaction avoid updating these as it pulls from closed code memory and can cause memory stomps if we abort here
-			if (!AutoRTFM::IsTransactional())
-			{
-				AnnotationCacheKey = Object;
-				AnnotationCacheValue = MoveTemp(LocalAnnotation);
-				AnnotationMap.Add(AnnotationCacheKey, AnnotationCacheValue);
-			}
-			else
-			{
-				AnnotationMap.Add(Object, LocalAnnotation);
-				AnnotationCacheKey = nullptr;
-				AnnotationCacheValue = TAnnotation();
-			}
+			AnnotationMap.Add(Object, LocalAnnotation);
+			SetAnnotationCacheKeyAndValue(Object, MoveTemp(LocalAnnotation));
 
 			if (bWasEmpty)
 			{
@@ -111,15 +112,7 @@ private:
 				if (bAutoRemove)
 #endif
 				{
-					UE_AUTORTFM_OPEN
-					{
-						GUObjectArray.AddUObjectDeleteListener(this);
-					};
-
-					UE_AUTORTFM_ONABORT(this)
-					{
-						GUObjectArray.RemoveUObjectDeleteListener(this);
-					};
+					GUObjectArray.AddUObjectDeleteListener(this);
 				}
 			}
 		}
@@ -156,11 +149,11 @@ public:
 		// Avoid holding the lock while we call GUObjectArray.RemoveUObjectDeleteListener as it could deadlock
 		TAnnotation Result;
 		{
-			FTransactionallySafeScopeLock AnnotationMapLock(&AnnotationMapCritical);
-			AnnotationCacheKey = Object;
-			AnnotationCacheValue = TAnnotation();
+			SetAnnotationCacheKeyAndValue(Object, TAnnotation());
+
+			UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_Write);
 			bHadElements = (AnnotationMap.Num() > 0);
-			AnnotationMap.RemoveAndCopyValue(AnnotationCacheKey, Result);
+			AnnotationMap.RemoveAndCopyValue(Object, Result);
 			bIsNowEmpty = (AnnotationMap.Num() == 0);
 		}
 
@@ -183,31 +176,28 @@ public:
 	 */
 	void RemoveAnnotation(const UObjectBase *Object)
 	{
-		UE_AUTORTFM_ONCOMMIT(this, Object)
+		check(Object);
+		bool bHadElements = false;
+		bool bIsNowEmpty = false;
+		// Avoid holding the lock while we call GUObjectArray.RemoveUObjectDeleteListener as it could deadlock
 		{
-			check(Object);
-			bool bHadElements = false;
-			bool bIsNowEmpty = false;
-			// Avoid holding the lock while we call GUObjectArray.RemoveUObjectDeleteListener as it could deadlock
-			{
-				FTransactionallySafeScopeLock AnnotationMapLock(&AnnotationMapCritical);
-				AnnotationCacheKey = Object;
-				AnnotationCacheValue = TAnnotation();
-				bHadElements = (AnnotationMap.Num() > 0);
-				AnnotationMap.Remove(AnnotationCacheKey);
-				bIsNowEmpty = (AnnotationMap.Num() == 0);
-			}
-			if (bHadElements && bIsNowEmpty)
-			{
-				// we are removing the last one, so if we are auto removing or verifying removal, unregister now
+			SetAnnotationCacheKeyAndValue(Object, TAnnotation());
+
+			UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_Write);
+			bHadElements = (AnnotationMap.Num() > 0);
+			AnnotationMap.Remove(Object);
+			bIsNowEmpty = (AnnotationMap.Num() == 0);
+		}
+		if (bHadElements && bIsNowEmpty)
+		{
+			// we are removing the last one, so if we are auto removing or verifying removal, unregister now
 #if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
-				if (bAutoRemove)
+			if (bAutoRemove)
 #endif
-				{
-					GUObjectArray.RemoveUObjectDeleteListener(this);
-				}
+			{
+				GUObjectArray.RemoveUObjectDeleteListener(this);
 			}
-		};
+		}
 	}
 	/**
 	 * Removes all annotation from the annotation list. 
@@ -219,10 +209,9 @@ public:
 
 		// Avoid holding the lock while we call GUObjectArray.RemoveUObjectDeleteListener as it could deadlock
 		{
-			FTransactionallySafeScopeLock AnnotationMapLock(&AnnotationMapCritical);
-			AnnotationCacheKey = nullptr;
-			AnnotationCacheValue = TAnnotation();
+			SetAnnotationCacheKeyAndValue(nullptr, TAnnotation());
 			bHadElements = (AnnotationMap.Num() > 0);
+			UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_Write);
 			AnnotationMap.Empty();
 		}
 		if (bHadElements)
@@ -246,22 +235,31 @@ public:
 	{
 		check(Object);
 
-		FTransactionallySafeScopeLock AnnotationMapLock(&AnnotationMapCritical);
-		if (Object != AnnotationCacheKey)
-		{			
-			AnnotationCacheKey = Object;
-			TAnnotation* Entry = AnnotationMap.Find(AnnotationCacheKey);
-			if (Entry)
-			{
-				AnnotationCacheValue = *Entry;
-			}
-			else
-			{
-				AnnotationCacheValue = TAnnotation();
-			}
+		
+		// If we are within a transaction, we don't touch the annotation cache, as it can be altered from the open.
+		// Look up the annotation directly from the map.
+		if (AutoRTFM::IsTransactional())
+		{
+			UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_ReadOnly);
+			TAnnotation* Entry = AnnotationMap.Find(Object);
+			return Entry ? *Entry : TAnnotation();
 		}
 
-		return AnnotationCacheValue;
+		{
+			// Check cache
+			UE::TRWScopeLock AnnotationCacheLock(AnnotationMapCritical, SLT_ReadOnly);
+			if (Object == AnnotationCacheKey)
+			{
+				return AnnotationCacheValue;
+			}
+		}
+		
+		// Update the cache if it isn't a match.
+		UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_ReadOnly);
+		TAnnotation* Entry = AnnotationMap.Find(Object);
+		SetAnnotationCacheKeyAndValue(Object, Entry ? *Entry : TAnnotation());
+
+		return Entry ? *Entry : TAnnotation();
 	}
 
 	/**
@@ -278,33 +276,104 @@ public:
 	 */
 	void Reserve(int32 ExpectedNumElements)
 	{
-		FTransactionallySafeScopeLock AnnotationMapLock(&AnnotationMapCritical);
+		UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_Write);
 		AnnotationMap.Empty(ExpectedNumElements);
 	}
 
 	virtual SIZE_T GetAllocatedSize() const override
 	{
+		UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_ReadOnly);
 		return AnnotationMap.GetAllocatedSize();
 	}
 
 private:
+	// Sets the AnnotationCacheKey and AnnotationCacheValue if called outside of
+	// an AutoRTFM transaction.
+	// This is a no-op in a transaction to avoid writes to the same memory locations 
+	// from open and closed code. If a transaction is committed or aborted, we reset
+	// the cache to avoid reading back a stale value.
+	void SetAnnotationCacheKeyAndValue(const UObjectBase* Key, const TAnnotation& Value)
+	{
+		if (AutoRTFM::IsTransactional())
+		{
+			MaybeRegisterAutoRTFMHandlers();
+		}
+		else
+		{
+			UE::TRWScopeLock AnnotationCacheLock(AnnotationCacheCritical, SLT_Write);
+			AnnotationCacheKey = Key;
+			AnnotationCacheValue = Value;
+		}
+	}
 
+	void SetAnnotationCacheKeyAndValue(const UObjectBase* Key, TAnnotation&& Value)
+	{
+		if (AutoRTFM::IsTransactional())
+		{
+			MaybeRegisterAutoRTFMHandlers();
+		}
+		else
+		{
+			AnnotationCacheKey = Key;
+			AnnotationCacheValue = MoveTemp(Value);
+		}
+	}
+
+	void MaybeRegisterAutoRTFMHandlers()
+	{
+#if UE_AUTORTFM
+		if (!bRegisteredAutoRTFMHandlers)
+		{
+			checkSlow(AutoRTFM::IsTransactional());  // Precondition: our caller should have checked this
+
+			AutoRTFM::EContextStatus Status = AutoRTFM::Close([this]
+			{
+				bRegisteredAutoRTFMHandlers = true;
+
+				// We avoid touching the cache key and value within a transaction, so after a transaction completes,
+				// the cache value may be outdated. To avoid stale data, we null out the cache key at the end of a
+				// transaction. It will be automatically repopulated the next time GetAnnotation is called.
+				AutoRTFM::PushOnCommitHandler(this, [this] 
+				{ 
+					AnnotationCacheKey = nullptr; 
+					bRegisteredAutoRTFMHandlers = false;
+				});
+			});
+
+			checkSlow(Status == AutoRTFM::EContextStatus::OnTrack);
+		}
+#endif
+	}
+
+protected:
 	/**
-	 * Map from live objects to an annotation
+	 * Guards the annotation map, cache key and cache value.
 	 */
-	TMap<const UObjectBase *,TAnnotation> AnnotationMap;
-	FTransactionallySafeCriticalSection AnnotationMapCritical;
+	mutable FTransactionallySafeRWLock AnnotationMapCritical;
+	mutable FTransactionallySafeRWLock AnnotationCacheCritical;
 
 	/**
-	 * Key for a one-item cache of the last lookup into AnnotationMap.
+	 * Map from live objects to an annotation. Guarded by AnnotationMapCritical.
+	 */
+	TMap<const UObjectBase *, TAnnotation> AnnotationMap;
+
+	/**
+	 * Key for a one-item cache of the last lookup into AnnotationMap. Guarded by AnnotationCacheCritical.
 	 * Annotation are often called back-to-back so this is a performance optimization for that.
 	 */
-	const UObjectBase* AnnotationCacheKey;
+	const UObjectBase* AnnotationCacheKey = nullptr;
+
 	/**
-	 * Value for a one-item cache of the last lookup into AnnotationMap.
+	 * Value for a one-item cache of the last lookup into AnnotationMap. Guarded by AnnotationCacheCritical.
 	 */
 	TAnnotation AnnotationCacheValue;
 
+#if UE_AUTORTFM
+	/**
+	 * Tracks the presence of a AutoRTFM handlers for cleaning up the annotation cache.
+	 */
+	bool bRegisteredAutoRTFMHandlers = false;
+#endif
 };
 
 
@@ -356,7 +425,7 @@ public:
 	 */
 	UObject* Find(const TAnnotation& Annotation)
 	{
-		FTransactionallySafeScopeLock InverseAnnotationMapLock(&InverseAnnotationMapCritical);
+		UE::TScopeLock InverseAnnotationMapLock(InverseAnnotationMapCritical);
 		checkSlow(!Annotation.IsDefault()); // it is not legal to search for the default annotation
 		return (UObject*)InverseAnnotationMap.FindRef(Annotation);
 	}
@@ -365,7 +434,7 @@ private:
 	template<typename T> 
 	void AddAnnotationInternal(const UObjectBase* Object, T&& Annotation)
 	{
-		FTransactionallySafeScopeLock InverseAnnotationMapLock(&InverseAnnotationMapCritical);
+		UE::TScopeLock InverseAnnotationMapLock(InverseAnnotationMapCritical);
 		if (Annotation.IsDefault())
 		{
 			RemoveAnnotation(Object); // adding the default annotation is the same as removing an annotation
@@ -410,7 +479,7 @@ public:
 	 */
 	void RemoveAnnotation(const UObjectBase *Object)
 	{
-		FTransactionallySafeScopeLock InverseAnnotationMapLock(&InverseAnnotationMapCritical);
+		UE::TScopeLock InverseAnnotationMapLock(InverseAnnotationMapCritical);
 		TAnnotation Annotation = this->GetAndRemoveAnnotation(Object);
 		if (Annotation.IsDefault())
 		{
@@ -429,7 +498,7 @@ public:
 	 */
 	void RemoveAllAnnotations()
 	{
-		FTransactionallySafeScopeLock InverseAnnotationMapLock(&InverseAnnotationMapCritical);
+		UE::TScopeLock InverseAnnotationMapLock(InverseAnnotationMapCritical);
 		Super::RemoveAllAnnotations();
 		InverseAnnotationMap.Empty();
 	}
@@ -760,13 +829,13 @@ public:
 	 */
 	void AddAnnotation(int32 Index, const TAnnotation& Annotation)
 	{
-		FTransactionallySafeWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
+		UE::TWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
 		AddAnnotationInternal(Index, Annotation);
 	}
 
 	void AddAnnotation(int32 Index, TAnnotation&& Annotation)
 	{
-		FTransactionallySafeWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
+		UE::TWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
 		AddAnnotationInternal(Index, MoveTemp(Annotation));
 	}
 
@@ -783,7 +852,7 @@ public:
 	 */
 	TAnnotation& AddOrGetAnnotation(int32 Index, TFunctionRef<TAnnotation()> NewAnnotationFn)
 	{		
-		FTransactionallySafeWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
+		UE::TWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
 		
 		if (NumAnnotations == 0 && Chunks.Num() == 0)
 		{
@@ -836,7 +905,7 @@ public:
 	 */
 	void RemoveAnnotation(int32 Index)
 	{
-		FTransactionallySafeWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
+		UE::TWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
 		FreeAnnotation(Index);
 	}
 
@@ -864,7 +933,7 @@ public:
 
 		UE_AUTORTFM_OPEN
 		{
-			FTransactionallySafeReadScopeLock AnnotationArrayLock(AnnotationArrayCritical);
+			UE::TReadScopeLock AnnotationArrayLock(AnnotationArrayCritical);
 
 			const int32 ChunkIndex = Index / NumAnnotationsPerChunk;
 			if (ChunkIndex < Chunks.Num())
@@ -930,7 +999,7 @@ public:
 	void RemoveAllAnnotations()
 	{
 		bool bHadAnnotations = (NumAnnotations > 0);	
-		FTransactionallySafeWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
+		UE::TWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
 		FreeAllAnnotations();
 		if (bHadAnnotations)
 		{
@@ -949,7 +1018,7 @@ public:
 	 */
 	void TrimAnnotations()
 	{
-		FTransactionallySafeWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
+		UE::TWriteScopeLock AnnotationArrayLock(AnnotationArrayCritical);
 		for (TAnnotationChunk& Chunk : Chunks)
 		{
 			if (Chunk.Num == 0 && Chunk.Items)
@@ -1197,7 +1266,13 @@ public:
 	FORCEINLINE TAnnotation GetAnnotation(const UObjectBase *Object)
 	{
 		check(Object);
-		return GetAnnotation(GUObjectArray.ObjectToIndex(Object));
+		int32 Index = GUObjectArray.ObjectToIndex(Object);
+		// Since we are potentially dealing with a corrupt ptr validation is broken into two checks.
+		// First to tell if something is wrong and the second to try to provide
+		// more information to the user (however in a potentially unsafe way by reading the ptr).
+		ensureAlwaysMsgf(Index >= 0, TEXT("Corrupt object with negative Index passed to GetAnnotation: Index == %d"), Index);
+		checkf(Index >= 0, TEXT("Failed GetAnnotation for Object '%s'"), *static_cast<const UObjectBaseUtility*>(Object)->GetPathName());
+		return GetAnnotation(Index);
 	}
 
 	/**
@@ -1394,9 +1469,4 @@ private:
 	 * Map from live objects to an annotation
 	 */
 	TArray<TBitType> AnnotationArray;
-
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

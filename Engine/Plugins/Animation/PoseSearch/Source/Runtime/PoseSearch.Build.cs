@@ -16,19 +16,22 @@ public class PoseSearch : ModuleRules
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"AnimationCore",
+				"AnimGraphRuntime",
+				"BlendStack",
+				"Chooser",
 				"Core",
 				"CoreUObject",
 				"Engine",
-				"AnimationCore",
-				"TraceLog",
-				"AnimGraphRuntime",
-				"BlendStack"
+				"TraceLog"
 			}
 		);
 
 		PrivateDependencyModuleNames.AddRange(
 		new string[]{
-			"RewindDebuggerRuntimeInterface",
+			"AnimationWarpingRuntime",
+			"GameplayTags",
+			"RewindDebuggerRuntimeInterface"
 		}
 		);
 

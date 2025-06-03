@@ -7,6 +7,7 @@
 #include "Stateless/NiagaraStatelessEmitterDataBuildContext.h"
 #include "Stateless/NiagaraStatelessModuleShaderParameters.h"
 #include "Stateless/NiagaraStatelessParticleSimContext.h"
+#include "NiagaraParameterBinding.h"
 
 #include "NiagaraStatelessModule_ScaleSpriteSize.generated.h"
 
@@ -83,7 +84,7 @@ public:
 
 		FParameters* Parameters						= SetShaderParameterContext.GetParameterNestedStruct<FParameters>();
 		Parameters->ScaleSpriteSize_Distribution	= ModuleBuiltData->DistributionParameters;
-		SetShaderParameterContext.GetRendererParameterValue(Parameters->ScaleSpriteSize_CurveScale, ModuleBuiltData->CurveScaleOffset, ModuleBuiltData->CurveScale);
+		Parameters->ScaleSpriteSize_CurveScale		= SetShaderParameterContext.GetRendererParameterValue(ModuleBuiltData->CurveScaleOffset, ModuleBuiltData->CurveScale);
 	}
 
 	static void ParticleSimulate(const NiagaraStateless::FParticleSimulationContext& ParticleSimulationContext)

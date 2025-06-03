@@ -10,6 +10,7 @@
 #include "ShaderCompiler.h"
 
 #if WITH_EDITOR
+#include "Algo/AnyOf.h"
 #include "Interfaces/IShaderFormat.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #endif
@@ -411,7 +412,19 @@ void FComputeKernelShaderCompilationManager::FinishCompilation(const TCHAR* InKe
 	GShaderCompilingManager->FinishCompilation(NULL, ShaderMapIdsToFinishCompiling);
 	ProcessAsyncResults();	// grab compiled shader maps and assign them to their resources
 
-	check(ComputeKernelShaderMapJobs.Num() == 0);
+	check(!Algo::AnyOf(ShaderMapIdsToFinishCompiling, [this](int32 ShaderMapId) { return ComputeKernelShaderMapJobs.Contains(ShaderMapId); }));
+}
+
+void FComputeKernelShaderCompilationManager::CancelCompilation(const TCHAR* InKernelName, const TArray<int32>& ShaderMapIdsToCancelCompiling)
+{
+	check(!FPlatformProperties::RequiresCookedData());
+	GShaderCompilingManager->CancelCompilation(NULL, ShaderMapIdsToCancelCompiling);
+
+	for (int32 ShaderMapId : ShaderMapIdsToCancelCompiling)
+	{
+		JobQueue.RemoveAll([ShaderMapId](const FShaderCommonCompileJobPtr Job) { return Job->Id == ShaderMapId; });
+		ComputeKernelShaderMapJobs.Remove(ShaderMapId);
+	}
 }
 
 #endif // WITH_EDITOR

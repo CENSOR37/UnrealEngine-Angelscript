@@ -7,6 +7,8 @@
 
 #include "ConversationDatabase.generated.h"
 
+#define UE_API COMMONCONVERSATIONRUNTIME_API
+
 struct FEditedDocumentInfo;
 
 class UConversationGraph;
@@ -30,6 +32,9 @@ struct FConversationEntryList
 
 	UPROPERTY()
 	TArray<FGuid> DestinationList;
+
+	UPROPERTY()
+	FString EntryIdentifier;
 };
 
 //////////////////////////////////////////////////////////////////////
@@ -65,34 +70,30 @@ struct FCommonDialogueBankParticipant
 // at runtime to actually run a conversation rather than referencing these
 // database fragments directly.
 
-UCLASS()
-class COMMONCONVERSATIONRUNTIME_API UConversationDatabase : public UPrimaryDataAsset
+UCLASS(MinimalAPI)
+class UConversationDatabase : public UPrimaryDataAsset
 {
 	GENERATED_BODY()
 
 public:
-	UConversationDatabase(const FObjectInitializer& ObjectInitializer);
+	UE_API UConversationDatabase(const FObjectInitializer& ObjectInitializer);
 
-	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+	UE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
-	virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
+	UE_API virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
 
 #if WITH_EDITOR
-	virtual void PostDuplicate(bool bDuplicateForPIE) override;
-	virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
-	virtual EDataValidationResult ValidateOutBoundConnections(class FDataValidationContext& Context) const;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	UE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	UE_API virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
+	UE_API virtual EDataValidationResult ValidateOutBoundConnections(class FDataValidationContext& Context) const;
+	UE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 
 	const TMap<FGuid, TObjectPtr<UConversationNode>>& GetFullNodeMap() const { return FullNodeMap; }
 #endif
 
 	bool IsNodeReachable(const FGuid& NodeGUID) const { return ReachableNodeMap.Contains(NodeGUID); }
 
-	FLinearColor GetDebugParticipantColor(FGameplayTag ParticipantID) const;
+	UE_API FLinearColor GetDebugParticipantColor(FGameplayTag ParticipantID) const;
 
 private: // Compiled Data
 	
@@ -137,8 +138,8 @@ private:
 	TArray<TObjectPtr<UEdGraph>> SourceGraphs;
 
 public:
-	FGuid GetGuidFromNode(const UConversationNode* NodeToFind) const;
-	TObjectPtr<class UEdGraphNode> GetSourceGraphNodeFromGuid(FGuid NodeToFind) const;
+	UE_API FGuid GetGuidFromNode(const UConversationNode* NodeToFind) const;
+	UE_API TObjectPtr<class UEdGraphNode> GetSourceGraphNodeFromGuid(FGuid NodeToFind) const;
 
 	// Info about the graphs we last edited
 	UPROPERTY()
@@ -150,6 +151,4 @@ private:
 	friend UConversationRegistry;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Engine/Blueprint.h"
-#endif
+#undef UE_API

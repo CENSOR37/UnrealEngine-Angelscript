@@ -6,11 +6,12 @@
 
 #pragma once
 
+#include "Components.h"
 #include "CoreMinimal.h"
 #include "PackedNormal.h"
 #include "HitProxies.h"
+#include "RenderResource.h"
 #include "RenderUtils.h"
-#include "LocalVertexFactory.h"
 #include "RenderMath.h"
 
 class FMaterialRenderProxy;
@@ -121,6 +122,7 @@ struct FDynamicMeshBuilderSettings
 	bool bUseSelectionOutline = true;
 	bool bCanApplyViewModeOverrides = false;
 	bool bUseWireframeSelectionColoring = false;
+	bool bIsFirstPerson = false;
 };
 
 /**
@@ -225,7 +227,11 @@ private:
 class FDynamicMeshIndexBuffer32 : public FIndexBuffer
 {
 public:
+	ENGINE_API FDynamicMeshIndexBuffer32();
+	ENGINE_API virtual ~FDynamicMeshIndexBuffer32();
+
 	TArray<uint32> Indices;
+	EBufferUsageFlags UsageFlags = EBufferUsageFlags::Static;
 
 	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 };
@@ -233,7 +239,15 @@ public:
 class FDynamicMeshIndexBuffer16 : public FIndexBuffer
 {
 public:
+	ENGINE_API FDynamicMeshIndexBuffer16();
+	ENGINE_API virtual ~FDynamicMeshIndexBuffer16();
+
 	TArray<uint16> Indices;
+	EBufferUsageFlags UsageFlags = EBufferUsageFlags::Static;
 
 	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 };
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "LocalVertexFactory.h"
+#endif

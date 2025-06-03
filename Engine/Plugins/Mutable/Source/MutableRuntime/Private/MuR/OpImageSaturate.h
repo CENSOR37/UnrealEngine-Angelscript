@@ -9,7 +9,7 @@
 namespace mu
 {
 	template<bool bUseVectorImpl = false>
-	inline void ImageSaturate(Image* AImage, float Factor)
+	inline void ImageSaturate(FImage* AImage, float Factor)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(ImageSaturateInplace);
 
@@ -38,7 +38,7 @@ namespace mu
 
 			switch (AImage->GetFormat())
 			{
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				if constexpr (!bUseVectorImpl)
 				{
@@ -94,7 +94,7 @@ namespace mu
 				break;
 			}
 
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				if constexpr (!bUseVectorImpl)
 				{
@@ -151,7 +151,7 @@ namespace mu
 				break;
 			}
 
-			case EImageFormat::IF_BGRA_UBYTE:
+			case EImageFormat::BGRA_UByte:
 			{
 				if constexpr (!bUseVectorImpl)
 				{

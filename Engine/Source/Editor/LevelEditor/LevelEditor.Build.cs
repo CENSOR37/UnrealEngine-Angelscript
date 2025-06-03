@@ -6,6 +6,9 @@ public class LevelEditor : ModuleRules
 {
 	public LevelEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Enable truncation warnings in this module
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+
 		PrivateIncludePathModuleNames.AddRange(
 			new string[] {
 				"AssetTools",
@@ -77,7 +80,9 @@ public class LevelEditor : ModuleRules
 				"TranslationEditor",
 				"SubobjectEditor",
 				"SubobjectDataInterface",
+				"DerivedDataWidgets",
 				"DerivedDataEditor",
+				"ZenEditor",
 				"EditorWidgets",
 				"ToolWidgets",
 				"UnsavedAssetsTracker",

@@ -1,10 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
  
 #include "BaseGizmos/GizmoElementTorus.h"
+
+#include "GizmoPrivateUtil.h"
 #include "BaseGizmos/GizmoMath.h"
 #include "InputState.h"
 #include "Materials/MaterialInterface.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "VectorUtil.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GizmoElementTorus)
@@ -106,6 +108,13 @@ FInputRayHit UGizmoElementTorus::LineTrace(const UGizmoViewContext* ViewContext,
 				return FInputRayHit();
 			}
 
+			// due to numerical imprecision, the ray origin needs to be clamped in ortho views
+			// (cf. UEditorInteractiveToolsContext::GetRayFromMousePos)
+			FVector ClampedRayOrigin(RayOrigin);
+			const double DepthBias = UE::GizmoUtil::ClampRayOrigin(ViewContext, ClampedRayOrigin, RayDirection);
+
+			bool bDidIntersect = false;
+			
 			// Line trace against a set of cylinders approximating the shape of the torus
 			for (int32 i = 0; i < NumCylinders; i++)
 			{
@@ -130,14 +139,22 @@ FInputRayHit UGizmoElementTorus::LineTrace(const UGizmoViewContext* ViewContext,
 					CylinderDirection,
 					CylinderRadius,
 					CylinderHeight,
-					RayOrigin, RayDirection,
+					ClampedRayOrigin, RayDirection,
 					bIntersects, RayParam);
 
+				bDidIntersect |= bIntersects; 
+				
 				// Update with closest hit depth
 				if (bIntersects && (HitDepth < 0 || HitDepth > RayParam))
 				{
 					HitDepth = RayParam;
 				}
+			}
+
+			if (bDidIntersect)
+			{
+				// add the depth bias if any
+				HitDepth += DepthBias;
 			}
 		}
 		else

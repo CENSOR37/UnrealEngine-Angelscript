@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "AudioMixerSource.h"
 
+#include "Audio/AudioTimingLog.h"
 #include "AudioDefines.h"
 #include "AudioMixerSourceBuffer.h"
 #include "ActiveSound.h"
@@ -48,6 +49,13 @@ FAutoConsoleVariableRef CVarUseListenerOverrideForSpread(
 	TEXT("0: Use actual distance, 1: use listener override"),
 	ECVF_Default);
 
+static int32 bForceAudioLinkOnAllSourcesCVAr = 0;
+FAutoConsoleVariableRef CVarForceAudioLinkOnAllSources(
+	TEXT("au.AudioLink.ForceOnAllSource"),
+	bForceAudioLinkOnAllSourcesCVAr,
+	TEXT("0 (off), 1 (enabled). Will force AudioLink on all Sources (if the plugin is enabled)"),
+	ECVF_Default);
+
 static uint32 AudioMixerSourceFadeMinCVar = 512;
 static FAutoConsoleCommand GSetAudioMixerSourceFadeMin(
 	TEXT("au.SourceFadeMin"),
@@ -80,396 +88,52 @@ namespace Audio
 					return EMixerSourceSubmixSendStage::PostDistanceAttenuation;
 			}
 		}
-
-		const USoundClass* GetFallbackSoundClass(const FActiveSound& InActiveSound, const FWaveInstance& InWaveInstance)
-		{
-			const USoundClass* SoundClass = InActiveSound.GetSoundClass();
-			if (InWaveInstance.SoundClass)
-			{
-				SoundClass = InWaveInstance.SoundClass;
-			}
-
-			return SoundClass;
-		}
 		
 	} // namespace MixerSourcePrivate
 
 	namespace ModulationUtils
 	{
-		void MixInRoutedValue(const FModulationParameter& InParam, float& InOutValueA, float InValueB)
-		{
-			if (InParam.bRequiresConversion)
-			{
-				InParam.NormalizedFunction(InOutValueA);
-				InParam.NormalizedFunction(InValueB);
-			}
-			InParam.MixFunction(InOutValueA, InValueB);
-			if (InParam.bRequiresConversion)
-			{
-				InParam.UnitFunction(InOutValueA);
-			}
-		}
-
-		FSoundModulationDestinationSettings InitRoutedDestinationSettings(
-			const EModulationRouting& InActiveSoundRouting,
-			const FSoundModulationDestinationSettings& InActiveSoundSettings,
-			const EModulationRouting& InWaveRouting,
-			const FSoundModulationDestinationSettings& InWaveSettings,
-			const USoundClass* InSoundClass,
-			const FModulationParameter& InParam,
-			TFunctionRef<const FSoundModulationDestinationSettings* (const USoundClass&)> InGetSoundClassDestinationFunction)
-		{
-			auto UnionSoundClassSettings = [&](FSoundModulationDestinationSettings& InOutSettings)
-			{
-				if (InSoundClass)
-				{
-					const FSoundModulationDestinationSettings& ClassSettings = *InGetSoundClassDestinationFunction(*InSoundClass);
-					MixInRoutedValue(InParam, InOutSettings.Value, ClassSettings.Value);
-					InOutSettings.Modulators = InOutSettings.Modulators.Union(ClassSettings.Modulators);
-				}
-			};
-
-			switch (InActiveSoundRouting)
-			{
-				case EModulationRouting::Union:
-				{
-					FSoundModulationDestinationSettings UnionSettings = InActiveSoundSettings;
-					switch (InWaveRouting)
-					{
-						case EModulationRouting::Union:
-						{
-							MixInRoutedValue(InParam, UnionSettings.Value, InWaveSettings.Value);
-							UnionSettings.Modulators = UnionSettings.Modulators.Union(InWaveSettings.Modulators);
-							UnionSoundClassSettings(UnionSettings);
-							return UnionSettings;
-						}
-						break;
-
-						case EModulationRouting::Inherit:
-						{
-							UnionSoundClassSettings(UnionSettings);
-						}
-						break;
-
-						case EModulationRouting::Override:
-						{
-							MixInRoutedValue(InParam, UnionSettings.Value, InWaveSettings.Value);
-							UnionSettings.Modulators = UnionSettings.Modulators.Union(InWaveSettings.Modulators);
-						}
-						break;
-
-						case EModulationRouting::Disable:
-						default:
-						break;
-					}
-
-					return UnionSettings;
-				}
-				break;
-
-				case EModulationRouting::Inherit:
-				{
-					switch (InWaveRouting)
-					{
-						case EModulationRouting::Union:
-						{
-							FSoundModulationDestinationSettings UnionSettings = InWaveSettings;
-							UnionSoundClassSettings(UnionSettings);
-							return UnionSettings;
-						}
-						break;
-
-						case EModulationRouting::Inherit:
-						{
-							if (InSoundClass)
-							{
-								return *InGetSoundClassDestinationFunction(*InSoundClass);
-							}
-						}
-						break;
-
-						case EModulationRouting::Override:
-						{
-							return InWaveSettings;
-						}
-						break;
-
-						case EModulationRouting::Disable:
-						default:
-						break;
-					}
-				}
-				break;
-
-				case EModulationRouting::Override:
-				{
-					return InActiveSoundSettings;
-				}
-				break;
-
-				case EModulationRouting::Disable:
-				default:
-				break;
-			}
-
-			return { };
-		}
-
-		float GetRoutedDestinationValue(
-			const EModulationRouting& InActiveSoundRouting,
-			const FSoundModulationDestinationSettings& InActiveSoundSettings,
-			const EModulationRouting& InWaveRouting,
-			const FSoundModulationDestinationSettings& InWaveSettings,
-			const USoundClass* InSoundClass,
-			const FModulationParameter& InParam,
-			TFunctionRef<const FSoundModulationDestinationSettings* (const USoundClass&)> InGetSoundClassDestinationFunction)
-		{
-			auto MixInSoundClassValue = [&](float& InOutValue)
-			{
-				if (InSoundClass)
-				{
-					const FSoundModulationDestinationSettings& ClassSettings = *InGetSoundClassDestinationFunction(*InSoundClass);
-					MixInRoutedValue(InParam, InOutValue, ClassSettings.Value);
-				}
-			};
-
-			switch (InActiveSoundRouting)
-			{
-				case EModulationRouting::Union:
-				{
-					float UnionValue = InActiveSoundSettings.Value;
-					switch (InWaveRouting)
-					{
-						case EModulationRouting::Union:
-						{
-							MixInRoutedValue(InParam, UnionValue, InWaveSettings.Value);
-							MixInSoundClassValue(UnionValue);
-							return UnionValue;
-						}
-						break;
-
-						case EModulationRouting::Inherit:
-						{
-							MixInSoundClassValue(UnionValue);
-						}
-						break;
-
-						case EModulationRouting::Override:
-						{
-							MixInRoutedValue(InParam, UnionValue, InWaveSettings.Value);
-						}
-						break;
-
-						case EModulationRouting::Disable:
-						default:
-						break;
-					}
-
-					return UnionValue;
-				}
-				break;
-
-				case EModulationRouting::Inherit:
-				{
-					switch (InWaveRouting)
-					{
-						case EModulationRouting::Union:
-						{
-							float UnionValue = InWaveSettings.Value;
-							MixInSoundClassValue(UnionValue);
-							return UnionValue;
-						}
-						break;
-
-						case EModulationRouting::Inherit:
-						{
-							if (InSoundClass)
-							{
-								return InGetSoundClassDestinationFunction(*InSoundClass)->Value;
-							}
-						}
-						break;
-
-						case EModulationRouting::Override:
-						{
-							return InWaveSettings.Value;
-						}
-						break;
-
-						case EModulationRouting::Disable:
-						default:
-						break;
-					}
-				}
-				break;
-
-				case EModulationRouting::Override:
-				{
-					return InActiveSoundSettings.Value;
-				}
-				break;
-
-				case EModulationRouting::Disable:
-				default:
-				break;
-			}
-
-			return 1.0f;
-		}
-
 		FSoundModulationDestinationSettings InitRoutedVolumeModulation(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound& InActiveSound)
 		{
-			const EModulationRouting& ActiveSoundRouting = InActiveSound.ModulationRouting.VolumeRouting;
-			const FSoundModulationDestinationSettings& ActiveSoundSettings = InActiveSound.ModulationRouting.VolumeModulationDestination;
-
-			const EModulationRouting& WaveRouting = InWaveData.ModulationSettings.VolumeRouting;
-			const FSoundModulationDestinationSettings& WaveSettings = InWaveData.ModulationSettings.VolumeModulationDestination;
-
-			return InitRoutedDestinationSettings(
-				ActiveSoundRouting,
-				ActiveSoundSettings,
-				WaveRouting,
-				WaveSettings,
-				MixerSourcePrivate::GetFallbackSoundClass(InActiveSound, InWaveInstance),
-				Audio::GetModulationParameter("Volume"),
-				[](const USoundClass& InSoundClass) { return &InSoundClass.Properties.ModulationSettings.VolumeModulationDestination; }
-			);
+			return InWaveInstance.GetEffectiveModulationSettings(EModulationDestination::Volume);
 		}
 
 		float GetRoutedVolume(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound& InActiveSound)
 		{
-			const EModulationRouting& ActiveSoundRouting = InActiveSound.ModulationRouting.VolumeRouting;
-			const FSoundModulationDestinationSettings& ActiveSoundSettings = InActiveSound.ModulationRouting.VolumeModulationDestination;
-
-			const EModulationRouting& WaveRouting = InWaveData.ModulationSettings.VolumeRouting;
-			const FSoundModulationDestinationSettings& WaveSettings = InWaveData.ModulationSettings.VolumeModulationDestination;
-
-			return GetRoutedDestinationValue(
-				ActiveSoundRouting,
-				ActiveSoundSettings,
-				WaveRouting,
-				WaveSettings,
-				MixerSourcePrivate::GetFallbackSoundClass(InActiveSound, InWaveInstance),
-				Audio::GetModulationParameter("Volume"),
-				[](const USoundClass& InSoundClass) { return &InSoundClass.Properties.ModulationSettings.VolumeModulationDestination; }
-			);
+			return InWaveInstance.GetEffectiveModulationValue(EModulationDestination::Volume);
 		}
 
 		FSoundModulationDestinationSettings InitRoutedPitchModulation(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound& InActiveSound)
 		{
-			const EModulationRouting& ActiveSoundRouting = InActiveSound.ModulationRouting.PitchRouting;
-			const FSoundModulationDestinationSettings& ActiveSoundSettings = InActiveSound.ModulationRouting.PitchModulationDestination;
-
-			const EModulationRouting& WaveRouting = InWaveData.ModulationSettings.PitchRouting;
-			const FSoundModulationDestinationSettings& WaveSettings = InWaveData.ModulationSettings.PitchModulationDestination;
-
-			return InitRoutedDestinationSettings(
-				ActiveSoundRouting,
-				ActiveSoundSettings,
-				WaveRouting,
-				WaveSettings,
-				MixerSourcePrivate::GetFallbackSoundClass(InActiveSound, InWaveInstance),
-				Audio::GetModulationParameter("Pitch"),
-				[](const USoundClass& InSoundClass) { return &InSoundClass.Properties.ModulationSettings.PitchModulationDestination; }
-			);
+			return InWaveInstance.GetEffectiveModulationSettings(EModulationDestination::Pitch);
 		}
 
 		float GetRoutedPitch(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound& InActiveSound)
 		{
-			const EModulationRouting& ActiveSoundRouting = InActiveSound.ModulationRouting.PitchRouting;
-			const FSoundModulationDestinationSettings& ActiveSoundSettings = InActiveSound.ModulationRouting.PitchModulationDestination;
-
-			const EModulationRouting& WaveRouting = InWaveData.ModulationSettings.PitchRouting;
-			const FSoundModulationDestinationSettings& WaveSettings = InWaveData.ModulationSettings.PitchModulationDestination;
-
-			return GetRoutedDestinationValue(
-				ActiveSoundRouting,
-				ActiveSoundSettings,
-				WaveRouting,
-				WaveSettings,
-				MixerSourcePrivate::GetFallbackSoundClass(InActiveSound, InWaveInstance),
-				Audio::GetModulationParameter("Pitch"),
-				[](const USoundClass& InSoundClass) { return &InSoundClass.Properties.ModulationSettings.PitchModulationDestination; }
-			);
+			return InWaveInstance.GetEffectiveModulationValue(EModulationDestination::Pitch);
 		}
 
 		FSoundModulationDestinationSettings InitRoutedHighpassModulation(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound& InActiveSound)
 		{
-			const EModulationRouting& ActiveSoundRouting = InActiveSound.ModulationRouting.HighpassRouting;
-			const FSoundModulationDestinationSettings& ActiveSoundSettings = InActiveSound.ModulationRouting.HighpassModulationDestination;
-
-			const EModulationRouting& WaveRouting = InWaveData.ModulationSettings.HighpassRouting;
-			const FSoundModulationDestinationSettings& WaveSettings = InWaveData.ModulationSettings.HighpassModulationDestination;
-
-			return InitRoutedDestinationSettings(
-				ActiveSoundRouting,
-				ActiveSoundSettings,
-				WaveRouting,
-				WaveSettings,
-				MixerSourcePrivate::GetFallbackSoundClass(InActiveSound, InWaveInstance),
-				Audio::GetModulationParameter("HPFCutoffFrequency"),
-				[](const USoundClass& InSoundClass) { return &InSoundClass.Properties.ModulationSettings.HighpassModulationDestination; }
-			);
+			return InWaveInstance.GetEffectiveModulationSettings(EModulationDestination::Highpass);
 		}
 
 		float GetRoutedHighpass(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound& InActiveSound)
 		{
-			const EModulationRouting& ActiveSoundRouting = InActiveSound.ModulationRouting.HighpassRouting;
-			const FSoundModulationDestinationSettings& ActiveSoundSettings = InActiveSound.ModulationRouting.HighpassModulationDestination;
-
-			const EModulationRouting& WaveRouting = InWaveData.ModulationSettings.HighpassRouting;
-			const FSoundModulationDestinationSettings& WaveSettings = InWaveData.ModulationSettings.HighpassModulationDestination;
-
-			return GetRoutedDestinationValue(
-				ActiveSoundRouting,
-				ActiveSoundSettings,
-				WaveRouting,
-				WaveSettings,
-				MixerSourcePrivate::GetFallbackSoundClass(InActiveSound, InWaveInstance),
-				Audio::GetModulationParameter("HPFCutoffFrequency"),
-				[](const USoundClass& InSoundClass) { return &InSoundClass.Properties.ModulationSettings.HighpassModulationDestination; }
-			);
+			return InWaveInstance.GetEffectiveModulationValue(EModulationDestination::Highpass);
 		}
 
 		FSoundModulationDestinationSettings InitRoutedLowpassModulation(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound& InActiveSound)
 		{
-			const EModulationRouting& ActiveSoundRouting = InActiveSound.ModulationRouting.LowpassRouting;
-			const FSoundModulationDestinationSettings& ActiveSoundSettings = InActiveSound.ModulationRouting.LowpassModulationDestination;
-
-			const EModulationRouting& WaveRouting = InWaveData.ModulationSettings.LowpassRouting;
-			const FSoundModulationDestinationSettings& WaveSettings = InWaveData.ModulationSettings.LowpassModulationDestination;
-
-			return InitRoutedDestinationSettings(
-				ActiveSoundRouting,
-				ActiveSoundSettings,
-				WaveRouting,
-				WaveSettings,
-				MixerSourcePrivate::GetFallbackSoundClass(InActiveSound, InWaveInstance),
-				Audio::GetModulationParameter("LPFCutoffFrequency"),
-				[](const USoundClass& InSoundClass) { return &InSoundClass.Properties.ModulationSettings.LowpassModulationDestination; }
-			);
+			return InWaveInstance.GetEffectiveModulationSettings(EModulationDestination::Lowpass);
 		}
 
 		float GetRoutedLowpass(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound& InActiveSound)
 		{
-			const EModulationRouting& ActiveSoundRouting = InActiveSound.ModulationRouting.LowpassRouting;
-			const FSoundModulationDestinationSettings& ActiveSoundSettings = InActiveSound.ModulationRouting.LowpassModulationDestination;
-
-			const EModulationRouting& WaveRouting = InWaveData.ModulationSettings.LowpassRouting;
-			const FSoundModulationDestinationSettings& WaveSettings = InWaveData.ModulationSettings.LowpassModulationDestination;
-
-			return GetRoutedDestinationValue(
-				ActiveSoundRouting,
-				ActiveSoundSettings,
-				WaveRouting,
-				WaveSettings,
-				MixerSourcePrivate::GetFallbackSoundClass(InActiveSound, InWaveInstance),
-				Audio::GetModulationParameter("LPFCutoffFrequency"),
-				[](const USoundClass& InSoundClass) { return &InSoundClass.Properties.ModulationSettings.LowpassModulationDestination; }
-			);
+			return InWaveInstance.GetEffectiveModulationValue(EModulationDestination::Lowpass);
 		}
 
-		FSoundModulationDefaultSettings InitRoutedModulation(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, FActiveSound* InActiveSound)
+		FSoundModulationDefaultSettings InitRoutedModulation(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound* InActiveSound)
 		{
 			FSoundModulationDefaultSettings Settings;
 			if (InActiveSound)
@@ -483,7 +147,7 @@ namespace Audio
 			return Settings;
 		}
 
-		FSoundModulationDefaultRoutingSettings UpdateRoutedModulation(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, FActiveSound* InActiveSound)
+		FSoundModulationDefaultRoutingSettings UpdateRoutedModulation(const FWaveInstance& InWaveInstance, const USoundWave& InWaveData, const FActiveSound* InActiveSound)
 		{
 			FSoundModulationDefaultRoutingSettings NewRouting;
 
@@ -529,6 +193,10 @@ namespace Audio
 
 	FMixerSource::~FMixerSource()
 	{
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		FTraceAuxiliary::OnTraceStarted.RemoveAll(this);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 		FreeResources();
 	}
 
@@ -653,7 +321,7 @@ namespace Audio
 			InitParams.SourceBufferListener = WaveInstance->SourceBufferListener;
 			InitParams.bShouldSourceBufferListenerZeroBuffer = WaveInstance->bShouldSourceBufferListenerZeroBuffer;
 
-			if (WaveInstance->bShouldUseAudioLink)
+			if (WaveInstance->bShouldUseAudioLink || bForceAudioLinkOnAllSourcesCVAr)
 			{
 				if (IAudioLinkFactory* LinkFactory = MixerDevice->GetAudioLinkFactory())
 				{				
@@ -735,9 +403,10 @@ namespace Audio
 			// Toggle muting the source if sending only to output bus.
 			// This can get set even if the source doesn't have bus sends since bus sends can be dynamically enabled.
 			InitParams.bEnableBusSends = WaveInstance->bEnableBusSends;
-			InitParams.bEnableBaseSubmix = WaveInstance->bEnableBaseSubmix;
+			InitParams.bEnableBaseSubmix = WaveInstance->bEnableBaseSubmix && !bForceAudioLinkOnAllSourcesCVAr;
 			InitParams.bEnableSubmixSends = WaveInstance->bEnableSubmixSends;
 			InitParams.PlayOrder = WaveInstance->GetPlayOrder();
+			InitParams.ActiveSoundPlayOrder = WaveInstance->ActiveSound != nullptr ? WaveInstance->ActiveSound->GetPlayOrder() : INDEX_NONE;
 			bPreviousBusEnablement = WaveInstance->bEnableBusSends;
 			DynamicBusSendInfos.Reset();
 
@@ -842,6 +511,10 @@ namespace Audio
 			}
 #endif
 
+			UE_CLOG(Audio::MatchesLogFilter(*WaveInstance->GetName()), LogAudioTiming, Verbose,
+				TEXT("FMixerSource::Init Name=%s,BufferType=%d,CachedRealtimeFirstBuffer=0x%p"),*WaveInstance->GetName(),
+					(int32)MixerBuffer->GetType(),WaveData->CachedRealtimeFirstBuffer);
+
 			// Whether or not we're 3D
 			bIs3D = !UseObjectBasedSpatialization() && WaveInstance->GetUseSpatialization() && SoundBuffer->NumChannels < 3;
 
@@ -860,8 +533,9 @@ namespace Audio
 			// Grab the source's source data override plugin settings
 			InitParams.SourceDataOverridePluginSettings = UseSourceDataOverridePlugin() ? WaveInstance->SourceDataOverridePluginSettings : nullptr;
 
-			// Update the buffer sample rate to the wave instance sample rate in case it was serialized incorrectly
+			// Update the buffer sample rate to the wave instance sample rate, as it could have changed during decoder parse.
 			MixerBuffer->InitSampleRate(WaveData->GetSampleRateForCurrentPlatform());
+			MixerBuffer->InitNumFrames(WaveData->GetNumFrames());
 
 			// Retrieve the raw pcm buffer data and the precached buffers before initializing so we can avoid having USoundWave ptrs in audio renderer thread
 			EBufferType::Type BufferType = MixerBuffer->GetType();
@@ -888,6 +562,10 @@ namespace Audio
 				}
 			}
 #endif
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			FTraceAuxiliary::OnTraceStarted.AddRaw(this, &FMixerSource::OnTraceStarted);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 			// Pass the decompression state off to the mixer source buffer if it hasn't already done so
 			ICompressedAudioInfo* Decoder = MixerBuffer->GetDecompressionState(true);
@@ -1046,6 +724,11 @@ namespace Audio
 		}
 
 		++TickCount;
+		
+		UE_CLOG(Audio::MatchesLogFilter(*WaveInstance->GetName()), LogAudioTiming, Verbose,
+			TEXT("FMixerSource::Update, Name=%s, StartTime=%.2f bProcedural=%d, bIsSourceBus=%d, CachedRealTimeFirstBuffer=0x%p, MixerSourceBufferValid=%s, TickCount=%d"),
+			*WaveInstance->GetName(), WaveInstance->StartTime, WaveInstance->WaveData->bProcedural, WaveInstance->WaveData->bIsSourceBus,
+			WaveInstance->WaveData->CachedRealtimeFirstBuffer,ToCStr(LexToString(MixerSourceBuffer.IsValid())), TickCount);
 
 		// Allow plugins to override any data in a waveinstance
 		if (AudioDevice->SourceDataOverridePluginInterface && WaveInstance->bEnableSourceDataOverride)
@@ -1135,10 +818,8 @@ namespace Audio
 		WaveInstance = InWaveInstance;
 
 		LPFFrequency = MAX_FILTER_FREQUENCY;
-		LastLPFFrequency = FLT_MAX;
 
 		HPFFrequency = 0.0f;
-		LastHPFFrequency = FLT_MAX;
 
 		bIsDone = false;
 
@@ -1174,8 +855,10 @@ namespace Audio
 			bActiveSoundIsPreviewSound = ActiveSound->bIsPreviewSound;
 			if (Audio::IParameterTransmitter* Transmitter = ActiveSound->GetTransmitter())
 			{
-				DefaultParameters = Transmitter->GetParameters();
-				SoundWave.InitParameters(DefaultParameters);
+				// This copying of parameters is for the case of virtual loop realization. 
+				// The most up-to-date parameters exist on the instance transmitter. 
+				Transmitter->CopyParameters(DefaultParameters);
+ 				SoundWave.InitParameters(DefaultParameters);
 			}
 		}
 
@@ -1207,6 +890,11 @@ namespace Audio
 			}
 		}
 		
+		UE_CLOG(Audio::MatchesLogFilter(*WaveInstance->GetName()), LogAudioTiming, Verbose,
+			TEXT("FMixerSource::PrepareForInitialization, Name=%s, StartTime=%.2f bProcedural=%d, bIsSourceBus=%d, CachedRealTimeFirstBuffer=0x%p, MixerSourceBufferValid=%s"),
+			*WaveInstance->GetName(), WaveInstance->StartTime, WaveInstance->WaveData->bProcedural, WaveInstance->WaveData->bIsSourceBus,
+			WaveInstance->WaveData->CachedRealtimeFirstBuffer,ToCStr(LexToString(MixerSourceBuffer.IsValid())));
+		
 		return MixerSourceBuffer.IsValid();
 	}
 
@@ -1222,8 +910,13 @@ namespace Audio
 			// Check if we have a realtime audio task already (doing first decode)
 			if (MixerSourceBuffer->IsAsyncTaskInProgress())
 			{
+				const bool bAsyncTaskDone = MixerSourceBuffer->IsAsyncTaskDone();
+				UE_CLOG(Audio::MatchesLogFilter(*WaveInstance->GetName()), LogAudioTiming, Verbose,
+					TEXT("FMixerSource::IsPreparedToInit (not ready), Name=%s, StartTime=%.2f bProcedural=%d, bIsSourceBus=%d, CachedRealTimeFirstBuffer=0x%p, IsAyncTaskDone=%s, (IsAsyncTaskInProgress)"),
+					*WaveInstance->GetName(), WaveInstance->StartTime, WaveInstance->WaveData->bProcedural, WaveInstance->WaveData->bIsSourceBus, WaveInstance->WaveData->CachedRealtimeFirstBuffer,ToCStr(LexToString(bAsyncTaskDone)));
+				
 				// not ready
-				return MixerSourceBuffer->IsAsyncTaskDone();
+				return bAsyncTaskDone;
 			}
 			else if (WaveInstance)
 			{
@@ -1248,6 +941,10 @@ namespace Audio
 							}
 
 							check(MixerSourceBuffer.IsValid());
+									
+							UE_CLOG(Audio::MatchesLogFilter(*WaveInstance->GetName()), LogAudioTiming, Verbose,
+								TEXT("FMixerSource::IsPreparedToInit (not ready), Name=%s, StartTime=%.2f bProcecural=%d, bIsSourceBus=%d, CachedRealTimeFirstBuffer=0x%p, (Kicking Off Initial Async Decode)"),
+								*WaveInstance->GetName(), WaveInstance->StartTime, WaveInstance->WaveData->bProcedural, WaveInstance->WaveData->bIsSourceBus, WaveInstance->WaveData->CachedRealtimeFirstBuffer);
 
 							ICompressedAudioInfo* Decoder = MixerBuffer->GetDecompressionState(false);
 							MixerSourceBuffer->ReadMoreRealtimeData(Decoder, 0, EBufferReadMode::Asynchronous);
@@ -1261,7 +958,11 @@ namespace Audio
 
 			return true;
 		}
-
+		UE_CLOG(Audio::MatchesLogFilter(*WaveInstance->GetName()), LogAudioTiming, Verbose,
+			TEXT("FMixerSource::IsPreparedToInit (not ready), Name=%s, StartTime=%.2f bProcedural=%d, bIsSourceBus=%d, CachedRealTimeFirstBuffer=0x%p, MixerBuffer=0x%p, IsRealTimeSourceReady=%s (realtime source not ready, or no mixer buffer)"),
+			*WaveInstance->GetName(), WaveInstance->StartTime, WaveInstance->WaveData->bProcedural, WaveInstance->WaveData->bIsSourceBus, WaveInstance->WaveData->CachedRealtimeFirstBuffer,
+				MixerBuffer, ToCStr(LexToString(MixerBuffer->IsRealTimeSourceReady())));
+		
 		return false;
 	}
 
@@ -1292,10 +993,20 @@ namespace Audio
 
 		AUDIO_MIXER_TRACE_CPUPROFILER_EVENT_SCOPE(AudioMixerSource::Play);
 
+		UE_CLOG(WaveInstance && Audio::MatchesLogFilter(*WaveInstance->GetName()), LogAudioTiming, Verbose, 
+			TEXT("FMixerSource::Play, Name=%s, StartTime=%.2f bProcedural=%d, bIsSourceBus=%d, CachedRealTimeFirstBuffer=0x%p, MixerSourceBufferValid=%s, TickCount=%d, InitState=%s"),
+			*WaveInstance->GetName(), WaveInstance->StartTime, WaveInstance->WaveData->bProcedural, WaveInstance->WaveData->bIsSourceBus,
+			WaveInstance->WaveData->CachedRealtimeFirstBuffer,ToCStr(LexToString(MixerSourceBuffer.IsValid())), TickCount, ToCStr(LexToString(InitializationState)));
+
 		// It's possible if Pause and Play are called while a sound is async initializing. In this case
 		// we'll just not actually play the source here. Instead we'll call play when the sound finishes loading.
 		if (MixerSourceVoice && InitializationState == EMixerSourceInitializationState::Initialized)
 		{
+			UE_CLOG(WaveInstance && Audio::MatchesLogFilter(*WaveInstance->GetName()), LogAudioTiming, Verbose,
+				TEXT("FMixerSourceVoice::Play, Name=%s, StartTime=%.2f bProcedural=%d, bIsSourceBus=%d, CachedRealTimeFirstBuffer=0x%p, MixerSourceBufferValid=%s, TickCount=%d, InitState=%s"),
+				*WaveInstance->GetName(), WaveInstance->StartTime, WaveInstance->WaveData->bProcedural, WaveInstance->WaveData->bIsSourceBus,
+				WaveInstance->WaveData->CachedRealtimeFirstBuffer,ToCStr(LexToString(MixerSourceBuffer.IsValid())), TickCount, ToCStr(LexToString(InitializationState)));
+
 			MixerSourceVoice->Play();
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
@@ -1822,17 +1533,8 @@ namespace Audio
 		// Update the default LPF filter frequency
 		SetFilterFrequency();
 
-		if (LastLPFFrequency != LPFFrequency)
-		{
-			MixerSourceVoice->SetLPFFrequency(LPFFrequency);
-			LastLPFFrequency = LPFFrequency;
-		}
-
-		if (LastHPFFrequency != HPFFrequency)
-		{
-			MixerSourceVoice->SetHPFFrequency(HPFFrequency);
-			LastHPFFrequency = HPFFrequency;
-		}
+		MixerSourceVoice->SetLPFFrequency(LPFFrequency);
+		MixerSourceVoice->SetHPFFrequency(HPFFrequency);
 
 		check(WaveInstance);
 		FActiveSound* ActiveSound = WaveInstance->ActiveSound;
@@ -1930,10 +1632,12 @@ namespace Audio
 		{
 			MixerSourceVoice->ClearSubmixSendInfo(i);
 		}
-	
 		MixerSourceVoice->SetEnablement(WaveInstance->bEnableBusSends, WaveInstance->bEnableBaseSubmix, WaveInstance->bEnableSubmixSends);
-
+#if WITH_EDITOR
+		// The following can spam to the command queue. But is mostly here so that the editor live edits are immedately heard
+		// For anything less than editor this is perf waste, so predicate this only to be run in editor. 
 		MixerSourceVoice->SetSourceBufferListener(WaveInstance->SourceBufferListener, WaveInstance->bShouldSourceBufferListenerZeroBuffer);
+#endif	// WITH_EDITOR
 	}
 
 	void FMixerSource::UpdateModulation()
@@ -1957,6 +1661,10 @@ namespace Audio
 		}
 
 		ActiveSound->bModulationRoutingUpdated = false;
+
+		// Query a modulation value for the active sound to use during concurrency evaluation
+		const float SourceModVolume = MixerSourceVoice->GetVolumeModulationValue();
+		ActiveSound->MaxSourceModulationValue = FMath::Max(SourceModVolume, ActiveSound->MaxSourceModulationValue);
 	}
 
 	void FMixerSource::UpdateSourceBusSends()
@@ -2096,6 +1804,34 @@ namespace Audio
 	}
 #endif // if ENABLE_AUDIO_DEBUG
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	void FMixerSource::OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination)
+	{
+		// Make sure we send mixer source data to Audio Insights if it's opened in the middle of a PIE session
+		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
+		if (bChannelEnabled && WaveInstance)
+		{
+			if (const FActiveSound* ActiveSound = WaveInstance->ActiveSound;
+				ActiveSound && ActiveSound->IsPlayingAudio())
+			{
+				int32 TraceSourceId = INDEX_NONE;
+				if (MixerSourceVoice)
+				{
+					TraceSourceId = MixerSourceVoice->GetSourceId();
+				}
+
+				UE_TRACE_LOG(Audio, MixerSourceStart, AudioMixerChannel)
+					<< MixerSourceStart.DeviceId(MixerDevice->DeviceID)
+					<< MixerSourceStart.Timestamp(FPlatformTime::Cycles64())
+					<< MixerSourceStart.PlayOrder(WaveInstance->GetPlayOrder())
+					<< MixerSourceStart.SourceId(TraceSourceId)
+					<< MixerSourceStart.ComponentId(ActiveSound->GetAudioComponentID())
+					<< MixerSourceStart.Name(*WaveInstance->WaveData->GetPathName());
+			}
+		}
+	}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 	bool FMixerSource::ComputeMonoChannelMap(Audio::FAlignedFloatBuffer& OutChannelMap)
 	{
 		if (IsUsingObjectBasedSpatialization())
@@ -2114,10 +1850,106 @@ namespace Audio
 			// Don't need to compute the source channel map if the absolute azimuth hasn't changed much
 			PreviousAzimuth = WaveInstance->AbsoluteAzimuth;
 			OutChannelMap.Reset();
+			int32 NumOutputChannels = MixerDevice->GetNumDeviceChannels();
 
-			int32 NumDeviceChannels = MixerDevice->GetNumDeviceChannels();
-			float DefaultOmniAmount = 1.0f / NumDeviceChannels;
-			MixerDevice->Get3DChannelMap(NumDeviceChannels, WaveInstance, WaveInstance->AbsoluteAzimuth, SpatializationParams.NonSpatializedAmount, nullptr, DefaultOmniAmount, OutChannelMap);
+			if (WaveInstance->NonSpatializedRadiusMode == ENonSpatializedRadiusSpeakerMapMode::OmniDirectional)
+			{
+				float DefaultOmniAmount = 1.0f / NumOutputChannels;
+				MixerDevice->Get3DChannelMap(NumOutputChannels, WaveInstance, WaveInstance->AbsoluteAzimuth, SpatializationParams.NonSpatializedAmount, nullptr, DefaultOmniAmount, OutChannelMap);
+			}
+			else if (WaveInstance->NonSpatializedRadiusMode == ENonSpatializedRadiusSpeakerMapMode::Direct2D)
+			{
+				// Create some omni maps for left and right channels, note we're 
+				// taking into account mono upmix method
+				auto CreateOmniMap = [this]() -> TMap<EAudioMixerChannel::Type, float>
+				{
+					EMonoChannelUpmixMethod MonoUpmixMethod = MixerDevice->GetMonoChannelUpmixMethod();
+					TMap<EAudioMixerChannel::Type, float> OmniMap;
+
+					if (MonoUpmixMethod == EMonoChannelUpmixMethod::FullVolume)
+					{
+						OmniMap.Add(EAudioMixerChannel::FrontLeft, Audio::MonoUpmixFullVolume);
+						OmniMap.Add(EAudioMixerChannel::FrontRight, Audio::MonoUpmixFullVolume);
+					}
+					else if (MonoUpmixMethod == EMonoChannelUpmixMethod::EqualPower)
+					{
+						OmniMap.Add(EAudioMixerChannel::FrontLeft, Audio::MonoUpmixEqualPower);
+						OmniMap.Add(EAudioMixerChannel::FrontRight, Audio::MonoUpmixEqualPower);
+					}
+					else
+					{
+						check(MonoUpmixMethod == EMonoChannelUpmixMethod::Linear);
+						OmniMap.Add(EAudioMixerChannel::FrontLeft, Audio::MonoUpmixLinear);
+						OmniMap.Add(EAudioMixerChannel::FrontRight, Audio::MonoUpmixLinear);
+					}
+					return OmniMap;
+				};
+
+				static const TMap<EAudioMixerChannel::Type, float> OmniMap = CreateOmniMap();
+				MixerDevice->Get3DChannelMap(NumOutputChannels, WaveInstance, WaveInstance->AbsoluteAzimuth, SpatializationParams.NonSpatializedAmount, &OmniMap, 0.0f, OutChannelMap);
+			}
+			else if (WaveInstance->NonSpatializedRadiusMode == ENonSpatializedRadiusSpeakerMapMode::Surround2D)
+			{
+				// Create some omni maps for left and right channels, note we're 
+				// taking into account mono upmix method
+				auto CreateOmniMap = [this, &NumOutputChannels]() -> TMap<EAudioMixerChannel::Type, float>
+					{
+						EMonoChannelUpmixMethod MonoUpmixMethod = MixerDevice->GetMonoChannelUpmixMethod();
+
+						TMap<EAudioMixerChannel::Type, float> OmniMap;
+
+						if (MonoUpmixMethod == EMonoChannelUpmixMethod::FullVolume)
+						{
+							OmniMap.Add(EAudioMixerChannel::FrontLeft, Audio::MonoUpmixFullVolume);
+							OmniMap.Add(EAudioMixerChannel::FrontRight, Audio::MonoUpmixFullVolume);
+							if (NumOutputChannels == 8)
+							{
+								OmniMap.Add(EAudioMixerChannel::BackLeft, Audio::MonoUpmixFullVolume);
+								OmniMap.Add(EAudioMixerChannel::BackRight, Audio::MonoUpmixFullVolume);
+							}
+							else if (NumOutputChannels == 6)
+							{
+								OmniMap.Add(EAudioMixerChannel::SideLeft, Audio::MonoUpmixFullVolume);
+								OmniMap.Add(EAudioMixerChannel::SideRight, Audio::MonoUpmixFullVolume);
+							}
+						}
+						else if (MonoUpmixMethod == EMonoChannelUpmixMethod::EqualPower)
+						{
+							OmniMap.Add(EAudioMixerChannel::FrontLeft, Audio::MonoUpmixEqualPower);
+							OmniMap.Add(EAudioMixerChannel::FrontRight, Audio::MonoUpmixEqualPower);
+							if (NumOutputChannels == 8)
+							{
+								OmniMap.Add(EAudioMixerChannel::BackLeft, Audio::MonoUpmixEqualPower);
+								OmniMap.Add(EAudioMixerChannel::BackRight, Audio::MonoUpmixEqualPower);
+							}
+							else
+							{
+								OmniMap.Add(EAudioMixerChannel::SideLeft, Audio::MonoUpmixEqualPower);
+								OmniMap.Add(EAudioMixerChannel::SideRight, Audio::MonoUpmixEqualPower);
+							}
+						}
+						else
+						{
+							check(MonoUpmixMethod == EMonoChannelUpmixMethod::Linear);
+							OmniMap.Add(EAudioMixerChannel::FrontLeft, Audio::MonoUpmixLinear);
+							OmniMap.Add(EAudioMixerChannel::FrontRight, Audio::MonoUpmixLinear);
+							if (NumOutputChannels == 8)
+							{
+								OmniMap.Add(EAudioMixerChannel::BackLeft, Audio::MonoUpmixLinear);
+								OmniMap.Add(EAudioMixerChannel::BackRight, Audio::MonoUpmixLinear);
+							}
+							else if (NumOutputChannels == 6)
+							{
+								OmniMap.Add(EAudioMixerChannel::SideLeft, Audio::MonoUpmixLinear);
+								OmniMap.Add(EAudioMixerChannel::SideRight, Audio::MonoUpmixLinear);
+							}
+						}
+						return OmniMap;
+					};
+
+				static const TMap<EAudioMixerChannel::Type, float> OmniMap = CreateOmniMap();
+				MixerDevice->Get3DChannelMap(NumOutputChannels, WaveInstance, WaveInstance->AbsoluteAzimuth, SpatializationParams.NonSpatializedAmount, &OmniMap, 0.0f, OutChannelMap);
+			}
 			return true;
 		}
 		else if (!OutChannelMap.Num() || (IsSpatializationCVarEnabled() != bPrevAllowedSpatializationSetting))
@@ -2207,7 +2039,8 @@ namespace Audio
 				else
 				{
 					// If we are in 5.1, we need to use the side-channel speakers
-					if (NumOutputChannels == 6)
+					// If we are outputting stereo, omni-blend to a 5.1 output. This will get downmixed to stereo as a fallback.
+					if (NumOutputChannels == 2 || NumOutputChannels == 6)
 					{
 						// Create some omni maps for left and right channels
 						auto CreateLeftOmniMap = []() -> TMap<EAudioMixerChannel::Type, float>

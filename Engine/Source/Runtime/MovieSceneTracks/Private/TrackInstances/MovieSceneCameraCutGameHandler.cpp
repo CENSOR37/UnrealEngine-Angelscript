@@ -321,12 +321,12 @@ void FCameraCutGameHandler::SetCameraCut(
 			{
 				CameraManager->SetGameCameraCutThisFrame();
 			}
-
+		
 			if (CameraComponent)
 			{
 				CameraComponent->NotifyCameraCut();
 			}
-
+		
 			if (UMovieSceneMotionVectorSimulationSystem* MotionVectorSim = Linker->FindSystem<UMovieSceneMotionVectorSimulationSystem>())
 			{
 				MotionVectorSim->SimulateAllTransforms();
@@ -339,18 +339,30 @@ void FCameraCutGameHandler::SetCameraCut(
 	// Time to set the camera cut! How we do it depends on whether we need to do some blending, or a straight cut.
 	bool bDoSetViewTarget = true;
 	FViewTargetTransitionParams TransitionParams;
-	if (CameraCutParams.BlendType.IsSet())
+	const bool bDoBlend = (
+			CameraCutParams.BlendType.IsSet() &&
+			CameraCutParams.BlendTime > 0.f &&
+			CameraCutParams.PreviewBlendFactor < 1.f   // If the blend factor is already 100%, we should cut to that camera
+													   // instead of blending to it. This can happen when cutting back to
+													   // the middle of a camera cut section. Even if that section has an
+													   // ease-in, we should simply cut to it.
+			);  
+	if (bDoBlend)
 	{
+		// The playrate of sequences is defined as delta time * rate, so we need to match approach.
+		const float PlayRateFactor = Wrapper.CameraCutCapability ? Wrapper.CameraCutCapability->GetCameraBlendPlayRate() : 1.f;
+		const float BlendTime = CameraCutParams.BlendTime * (1 / FMath::Max(UE_SMALL_NUMBER, abs(PlayRateFactor)));
+
 		UE_LOG(LogMovieScene, Log, TEXT("Blending into new camera cut: '%s' -> '%s' (blend time: %f)"),
 			(ViewTarget ? *ViewTarget->GetName() : TEXT("None")),
 			(CameraActor ? *CameraActor->GetName() : TEXT("None")),
-			TransitionParams.BlendTime);
-
-		const float PlayRateFactor = Wrapper.CameraCutCapability ? Wrapper.CameraCutCapability->GetCameraBlendPlayRate() : 1.f;
+			BlendTime);
 
 		// Convert known easing functions to their corresponding view target blend parameters.
 		TTuple<EViewTargetBlendFunction, float> BlendFunctionAndExp = BuiltInEasingTypeToBlendFunction(CameraCutParams.BlendType.GetValue());
-		TransitionParams.BlendTime = CameraCutParams.BlendTime * PlayRateFactor;
+		
+		// The playrate of sequences is defined as delta time * rate, so we need to match approach.
+		TransitionParams.BlendTime = BlendTime;
 		TransitionParams.bLockOutgoing = CameraCutParams.bLockPreviousCamera;
 		TransitionParams.BlendFunction = BlendFunctionAndExp.Get<0>();
 		TransitionParams.BlendExp = BlendFunctionAndExp.Get<1>();
@@ -416,4 +428,3 @@ void FCameraCutGameHandler::SetCameraCut(
 }
 
 }  // namespace UE::MovieScene
-

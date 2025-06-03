@@ -26,6 +26,63 @@ enum class EOpcode : FOpcodeInt
 
 COREUOBJECT_API const char* ToString(EOpcode Opcode);
 
+inline bool IsBranch(EOpcode Opcode)
+{
+	switch (Opcode)
+	{
+		case EOpcode::Jump:
+		case EOpcode::JumpIfInitialized:
+		case EOpcode::JumpIfArchetype:
+		case EOpcode::Switch:
+		case EOpcode::EndTask:
+			return true;
+		default:
+			return false;
+	}
+}
+
+inline bool IsTerminal(EOpcode Opcode)
+{
+	switch (Opcode)
+	{
+		case EOpcode::Err:
+		case EOpcode::ResumeUnwind:
+		case EOpcode::Return:
+			return true;
+		default:
+			return false;
+	}
+}
+
+inline bool MightFallThrough(EOpcode Opcode)
+{
+	if (IsTerminal(Opcode))
+	{
+		return false;
+	}
+
+	if (!IsBranch(Opcode))
+	{
+		return true;
+	}
+
+	switch (Opcode)
+	{
+		case EOpcode::Jump:
+		case EOpcode::EndTask:
+		case EOpcode::Switch:
+			return false;
+		case EOpcode::JumpIfInitialized:
+		case EOpcode::JumpIfArchetype:
+			return true;
+		default:
+			break;
+	}
+
+	VERSE_UNREACHABLE();
+	return false;
+}
+
 /// This _must_ match up with the codegen in `VerseVMBytecodeGenerator.cs`.
 enum class EOperandRole : uint8
 {
@@ -35,16 +92,31 @@ enum class EOperandRole : uint8
 	UnifyDef,
 };
 
-// We align the bytecode stream to 8 bytes so we don't see tearing from the collector,
-// and in the future other concurrent threads, when writing to a VValue/pointer sized
-// entry.
-struct alignas(8) FOp
+inline bool IsAnyDef(EOperandRole Role)
 {
-	const EOpcode Opcode;
+	switch (Role)
+	{
+		case EOperandRole::Use:
+		case EOperandRole::Immediate:
+			return false;
+		case EOperandRole::ClobberDef:
+		case EOperandRole::UnifyDef:
+			return true;
+	}
+}
 
-	explicit FOp(const EOpcode InOpcode)
-		: Opcode(InOpcode) {}
-};
+inline bool IsAnyUse(EOperandRole Role)
+{
+	switch (Role)
+	{
+		case EOperandRole::Use:
+		case EOperandRole::UnifyDef:
+			return true;
+		case EOperandRole::Immediate:
+		case EOperandRole::ClobberDef:
+			return false;
+	}
+}
 
 struct FRegisterIndex
 {
@@ -56,25 +128,29 @@ struct FRegisterIndex
 	static constexpr uint32 PARAMETER_START = 2;
 
 	// Unsigned, but must be less than INT32_MAX
-	uint32 Index;
+	uint32 Index{UNINITIALIZED};
 
-	friend bool operator==(FRegisterIndex Left, FRegisterIndex Right)
+	explicit operator bool() const { return Index < UNINITIALIZED; }
+	friend bool operator==(FRegisterIndex Left, FRegisterIndex Right) { return Left.Index == Right.Index; }
+	friend bool operator!=(FRegisterIndex Left, FRegisterIndex Right) { return Left.Index != Right.Index; }
+	bool operator<(const FRegisterIndex& Other) const { return Index < Other.Index; }
+	bool operator>=(const FRegisterIndex& Other) const { return Index >= Other.Index; }
+	FRegisterIndex& operator++()
 	{
-		return Left.Index == Right.Index;
+		++Index;
+		return *this;
 	}
 
-	friend bool operator!=(FRegisterIndex Left, FRegisterIndex Right)
+	template <typename TVisitor>
+	friend void Visit(TVisitor& Visitor, FRegisterIndex& Value)
 	{
-		return Left.Index != Right.Index;
+		Visitor.Visit(Value.Index, TEXT("Index"));
 	}
 };
 
-template <>
-void Visit(FAbstractVisitor&, FRegisterIndex&, const TCHAR* ElementName);
-
-template <>
-inline void Visit(FMarkStackVisitor& Visitor, const FRegisterIndex& Value, FMarkStackVisitor::ConsumeElementName ElementName)
+inline uint32 GetTypeHash(FRegisterIndex Register)
 {
+	return ::GetTypeHash(Register.Index);
 }
 
 struct FConstantIndex
@@ -87,9 +163,18 @@ struct FValueOperand
 {
 	static constexpr uint32 UNINITIALIZED = INT32_MAX;
 
-	uint32 Index{UNINITIALIZED};
+	union
+	{
+		uint32 Index;
+		FRegisterIndex Register;
+	};
 
-	FValueOperand() = default;
+	static_assert(sizeof(Index) == sizeof(Register));
+
+	FValueOperand()
+		: Index(UNINITIALIZED)
+	{
+	}
 
 	FValueOperand(FRegisterIndex Register)
 		: Index(Register.Index)
@@ -104,19 +189,83 @@ struct FValueOperand
 		check(IsConstant());
 	}
 
-	bool IsRegister() const { return Index < UNINITIALIZED; }
-	bool IsConstant() const { return UNINITIALIZED < Index; }
+	FORCEINLINE bool IsRegister() const { return Index < UNINITIALIZED; }
+	FORCEINLINE bool IsConstant() const { return UNINITIALIZED < Index; }
 
-	FRegisterIndex AsRegister() const
+	FORCEINLINE FRegisterIndex& AsRegister()
 	{
 		checkSlow(IsRegister());
-		return FRegisterIndex{Index};
+		return Register;
 	}
-	FConstantIndex AsConstant() const
+
+	FORCEINLINE FConstantIndex AsConstant() const
 	{
 		checkSlow(IsConstant());
 		return FConstantIndex{~Index};
 	}
+
+	template <typename TVisitor>
+	friend void Visit(TVisitor& Visitor, FValueOperand& Value)
+	{
+		Visitor.Visit(Value.Index, TEXT("Index"));
+	}
+};
+
+template <typename OperandType>
+struct TOperandRange
+{
+	int32 Index;
+	int32 Num;
+
+	template <typename TVisitor>
+	friend void Visit(TVisitor& Visitor, TOperandRange& Value) {}
+};
+
+// We align the bytecode stream to 8 bytes so we don't see tearing from the collector,
+// and in the future other concurrent threads, when writing to a VValue/pointer sized
+// entry.
+constexpr uint8 OpAlignment = alignof(void*);
+
+struct FLabelOffset;
+
+struct alignas(OpAlignment) FOp
+{
+	EOpcode Opcode;
+
+	explicit FOp(const EOpcode InOpcode)
+		: Opcode(InOpcode) {}
+
+	// Function should take as parameters (EOperandRole, FRegisterIndex) where FRegisterIndex can be a reference or a value.
+	// This vends the registers used in this FOp.
+	template <typename FunctionType>
+	void ForEachReg(VProcedure& Procedure, FunctionType&& Function);
+
+	// Function should take as parameters (FLabelOffset, const TCHAR*) where FLabelOffset can be a reference or a value.
+	// This vends the jumps used in this FOp.
+	template <typename FunctionType>
+	void ForEachJump(VProcedure&, FunctionType&& Function);
+
+private:
+	template <typename FunctionType>
+	static void ForEachRegImpl(VProcedure&, FRegisterIndex& Register, FunctionType&& Function);
+
+	template <typename FunctionType>
+	static void ForEachRegImpl(VProcedure&, FValueOperand& Operand, FunctionType&& Function);
+
+	template <typename CellType, typename FunctionType>
+	static void ForEachRegImpl(VProcedure&, TWriteBarrier<CellType>&, FunctionType&&);
+
+	template <typename FunctionType>
+	static void ForEachRegImpl(VProcedure& Procedure, TOperandRange<FValueOperand> ValueOperands, FunctionType&& Function);
+
+	template <typename CellType, typename FunctionType>
+	static void ForEachRegImpl(VProcedure&, TOperandRange<TWriteBarrier<CellType>>, FunctionType&&);
+
+	template <typename FunctionType>
+	static void ForEachJumpImpl(VProcedure&, TOperandRange<FLabelOffset> LabelOffsets, const TCHAR* Name, FunctionType&&);
+
+	template <typename FunctionType>
+	static void ForEachJumpImpl(VProcedure&, FLabelOffset&, const TCHAR* Name, FunctionType&&);
 };
 
 struct FLabelOffset
@@ -127,13 +276,12 @@ struct FLabelOffset
 	{
 		return const_cast<FOp*>(BitCast<const FOp*>(BitCast<const uint8*>(this) + Offset));
 	}
-};
 
-template <typename OperandType>
-struct TOperandRange
-{
-	int32 Index;
-	int32 Num;
+	template <typename TVisitor>
+	friend void Visit(TVisitor& Visitor, FLabelOffset& Value)
+	{
+		Visitor.Visit(Value.Offset, TEXT("Index"));
+	}
 };
 
 // A range of opcode bytes, with a target label for unwinding from calls within that range.
@@ -143,6 +291,36 @@ struct FUnwindEdge
 	int32 Begin;
 	int32 End;
 	FLabelOffset OnUnwind;
+
+	template <typename TVisitor>
+	friend void Visit(TVisitor& Visitor, FUnwindEdge& Value)
+	{
+		Visitor.Visit(Value.Begin, TEXT("Begin"));
+		Visitor.Visit(Value.End, TEXT("End"));
+		Visitor.Visit(Value.OnUnwind, TEXT("OnUnwind"));
+	}
+};
+
+// Mapping of a parameter name to its corresponding register. VProcedures hold an array of such mappings.
+struct FNamedParam
+{
+	TWriteBarrier<VUniqueString> Name;
+	FRegisterIndex Index;
+
+	FNamedParam() = default;
+
+	FNamedParam(FAccessContext Context, VUniqueString& InName, FRegisterIndex InIndex)
+		: Name(Context, InName)
+		, Index(InIndex)
+	{
+	}
+
+	template <typename TVisitor>
+	friend void Visit(TVisitor& Visitor, FNamedParam& Value)
+	{
+		Visitor.Visit(Value.Name, TEXT("Name"));
+		Visitor.Visit(Value.Index, TEXT("Index"));
+	}
 };
 
 // Mapping from an opcode offset to a location.  VProcedure holds a sorted array of such
@@ -151,61 +329,64 @@ struct FOpLocation
 {
 	int32 Begin;
 	FLocation Location;
-};
 
-const FLocation* GetLocation(FOpLocation* First, FOpLocation* Last, uint32 OpOffset);
-
-template <>
-void Visit(FAbstractVisitor&, FOpLocation&, const TCHAR* ElementName);
-
-template <>
-inline void Visit(FMarkStackVisitor&, const FOpLocation&, FMarkStackVisitor::ConsumeElementName)
-{
-}
-
-// Mapping of a named parameter to its corresponding register. VProcedures hold an array of such mappings.
-struct FNamedParam
-{
-	FNamedParam() = default;
-	FNamedParam(FRegisterIndex InIndex, FAccessContext InContext, VUniqueString& InName)
-		: Index(InIndex)
-		, Name(InContext, InName)
+	template <typename TVisitor>
+	friend void Visit(TVisitor& Visitor, FOpLocation& Value)
 	{
+		Visitor.Visit(Value.Begin, TEXT("Begin"));
+		Visitor.Visit(Value.Location, TEXT("Location"));
 	}
-
-	FRegisterIndex Index;
-	TWriteBarrier<VUniqueString> Name;
 };
 
-template <>
-void Visit(FAbstractVisitor&, FNamedParam&, const TCHAR* ElementName);
-
-template <>
-inline void Visit(FMarkStackVisitor& Visitor, const FNamedParam& Value, FMarkStackVisitor::ConsumeElementName)
-{
-	Visit(Visitor, Value.Name, TEXT(""));
-}
+COREUOBJECT_API const FLocation* GetLocation(FOpLocation* First, FOpLocation* Last, uint32 OpOffset);
 
 // Mapping from register index to name. VProcedures hold an array of such mappings.
 struct FRegisterName
 {
-	FRegisterName(FRegisterIndex InIndex, FAccessContext InContext, VUniqueString& InName)
+	FRegisterIndex Index;
+	TWriteBarrier<VUniqueString> Name;
+
+	FRegisterName() = default;
+
+	FRegisterName(FAccessContext InContext, FRegisterIndex InIndex, VUniqueString& InName)
 		: Index(InIndex)
 		, Name(InContext, InName)
 	{
 	}
 
-	FRegisterIndex Index;
-	TWriteBarrier<VUniqueString> Name;
+	template <typename TVisitor>
+	friend void Visit(TVisitor& Visitor, FRegisterName& Value)
+	{
+		Visitor.Visit(Value.Index, TEXT("Index"));
+		Visitor.Visit(Value.Name, TEXT("Name"));
+	}
 };
 
-template <>
-void Visit(FAbstractVisitor&, FRegisterName&, const TCHAR* ElementName);
-
-template <>
-inline void Visit(FMarkStackVisitor& Visitor, const FRegisterName& Value, FMarkStackVisitor::ConsumeElementName)
+struct FFailureContextId
 {
-	Visit(Visitor, Value.Name, TEXT(""));
+private:
+	uint32 Id;
+
+public:
+	FFailureContextId(uint32 Id)
+		: Id(Id)
+	{
+	}
+	bool operator==(const FFailureContextId& Other) const
+	{
+		return Id == Other.Id;
+	}
+	uint32 GetTypeHash() const
+	{
+		using ::GetTypeHash;
+		return GetTypeHash(Id);
+	}
+};
+
+inline uint32 GetTypeHash(const FFailureContextId& Id)
+{
+	return Id.GetTypeHash();
 }
+
 } // namespace Verse
 #endif // WITH_VERSE_VM

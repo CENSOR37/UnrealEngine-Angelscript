@@ -6,6 +6,7 @@
 #include "MVVM/ViewModels/OutlinerViewModel.h"
 #include "MVVM/ViewModels/TrackAreaViewModel.h"
 #include "MVVM/Selection/SequencerCoreSelection.h"
+#include "MVVM/SharedViewModelData.h"
 #include "Scripting/SequencerScriptingLayer.h"
 #include "Misc/AssertionMacros.h"
 #include "Templates/TypeHash.h"
@@ -37,6 +38,8 @@ void FEditorViewModel::InitializeEditor()
 
 	PreInitializeEditorImpl();
 
+	RootDataModel = CreateRootModelImpl();
+
 	FViewModelChildren PanelChildren = GetEditorPanels();
 
 	Outliner = CreateOutlinerImpl();
@@ -45,7 +48,6 @@ void FEditorViewModel::InitializeEditor()
 	TrackArea = CreateTrackAreaImpl();
 	PanelChildren.AddChild(TrackArea);
 
-	RootDataModel = CreateRootModelImpl();
 	TWeakPtr<FViewModel> WeakRootDataModel(RootDataModel);
 	Outliner->Initialize(FWeakViewModelPtr(WeakRootDataModel));
 
@@ -56,6 +58,7 @@ void FEditorViewModel::InitializeEditor()
 
 	ScriptingLayer.Reset(Scripting);
 
+	SetSharedData(MakeShared<FSharedViewModelData>());
 	InitializeEditorImpl();
 }
 

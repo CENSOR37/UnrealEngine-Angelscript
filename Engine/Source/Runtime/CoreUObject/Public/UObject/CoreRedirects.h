@@ -13,20 +13,24 @@
 #include "Containers/UnrealString.h"
 #include "CoreMinimal.h"
 #include "CoreTypes.h"
-#include "HAL/CriticalSection.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "Misc/EnumClassFlags.h"
+#include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
 #include "UObject/UnrealNames.h"
-#include "UObject/CoreRedirects/PM-k.h"
+
+// TODO: Internal headers should not be included
+#include "Runtime/CoreUObject/Internal/UObject/CoreRedirects/PM-k.h"
 
 class FBlake3;
 class IPakFile;
 class UClass;
 struct FSoftObjectPath;
 struct FTopLevelAssetPath;
+struct FCoreRedirectsContext;
+struct FScopeCoreRedirectsReadLockedContext;
+struct FScopeCoreRedirectsWriteLockedContext;
 namespace UE::CoreRedirects::Private { struct FCoreRedirectObjectUtf8Name; }
-namespace UE::CoreRedirects::Private { class FRWWithExclusiveRecursionScopeLockForRead; }
-namespace UE::CoreRedirects::Private { class FRWWithExclusiveRecursionScopeLockForWrite; }
 
 DECLARE_LOG_CATEGORY_EXTERN(LogCoreRedirects, Log, All);
 
@@ -143,6 +147,7 @@ struct FCoreRedirectObjectName
 		 * Without this flag a Match returns true if and only if the complete string matches: LHS == RHS.
 		 * With this flag a Match returns true if and only if RHS.Contains(LHS).
 		 * This flag makes the match more expensive and should be avoided when possible.
+		 * This flag forces partial LHS matches, and will ignore the DisallowPartialLHSMatch flag when matching.
 		 */
 		CheckSubString = (1 << 2),
 		/**
@@ -150,6 +155,7 @@ struct FCoreRedirectObjectName
 		 * Without this flag a Match returns true if and only if the complete string matches: LHS == RHS.
 		 * With this flag a Match returns true if and only if RHS.StartsWith(LHS).
 		 * This flag makes the match more expensive and should be avoided when possible.
+		 * This flag forces partial LHS matches, and will ignore the DisallowPartialLHSMatch flag when matching.
 		 */
 		CheckPrefix = (1 << 3),
 		/**
@@ -157,6 +163,7 @@ struct FCoreRedirectObjectName
 		 * Without this flag a Match returns true if and only if the complete string matches: LHS == RHS.
 		 * With this flag a Match returns true if and only if RHS.EndsWith(LHS).
 		 * This flag makes the match more expensive and should be avoided when possible.
+		 * This flag forces partial LHS matches, and will ignore the DisallowPartialLHSMatch flag when matching.
 		 */
 		CheckSuffix = (1 << 4),
 	};
@@ -164,7 +171,7 @@ struct FCoreRedirectObjectName
 	COREUOBJECT_API bool Matches(const FCoreRedirectObjectName& Other, EMatchFlags MatchFlags = EMatchFlags::None) const;
 
 	/** Returns integer of degree of match. 0 if doesn't match at all, higher integer for better matches */
-	COREUOBJECT_API int32 MatchScore(const FCoreRedirectObjectName& Other) const;
+	COREUOBJECT_API int32 MatchScore(const FCoreRedirectObjectName& Other, ECoreRedirectFlags RedirectFlags, ECoreRedirectMatchFlags MatchFlags) const;
 
 	/** Fills in any empty fields on this with the corresponding fields from Other. */
 	COREUOBJECT_API void UnionFieldsInline(const FCoreRedirectObjectName& Other);
@@ -178,6 +185,11 @@ struct FCoreRedirectObjectName
 		return ObjectName != NAME_None || PackageName != NAME_None;
 	}
 
+	friend uint32 GetTypeHash(const FCoreRedirectObjectName& RedirectName)
+	{
+		return HashCombine(GetTypeHash(RedirectName.ObjectName), HashCombine(GetTypeHash(RedirectName.OuterName), GetTypeHash(RedirectName.PackageName)));
+	}
+
 	/** Returns true if all names have valid characters */
 	COREUOBJECT_API bool HasValidCharacters(ECoreRedirectFlags Type) const;
 
@@ -189,6 +201,15 @@ struct FCoreRedirectObjectName
 
 	/** Turn it back into an FString */
 	static COREUOBJECT_API FString CombineNames(FName NewName, FName NewOuter, FName NewPackage);
+
+	/** Given parent FCoreRedirectObjectName and FName of a child under it, return child's FCoreRedirectObjectName. */
+	static COREUOBJECT_API FCoreRedirectObjectName
+		AppendObjectName(const FCoreRedirectObjectName& Parent, FName ObjectName);
+	/**
+	 * Given a child FCoreRedirectObjectName, return its parent's FCoreRedirectObjectName.
+	 * If the input has no parent (empty or is package with no outer), returns an empty FCoreRedirectObjectName.
+	 */
+	static COREUOBJECT_API FCoreRedirectObjectName GetParent(const FCoreRedirectObjectName& Child);
 };
 ENUM_CLASS_FLAGS(FCoreRedirectObjectName::EMatchFlags);
 
@@ -378,14 +399,22 @@ struct FCoreRedirects
 #if WITH_EDITOR
 	/**
 	 * Iterate the list of PackageNames and append the hash of all redirects that affect the package, either
-	 * redirecting from or to the package. Used in iterative cooking to invalidate the cooked version of packages when
-	 * CoreRedirects change. 
+	 * redirecting from or to the package. Used in Incremental cooking to invalidate the cooked version of packages
+	 * when CoreRedirects change. 
 	 */
-	static COREUOBJECT_API void AppendHashOfRedirectsAffectingPackages(FBlake3& Hasher,
-		TConstArrayView<FName> PackageNames);
+	UE_DEPRECATED(5.6, "Use GetHashOfRedirectsAffectingPackages(const TConstArrayView<FName> PackageNames, TArray<FBlake3Hash>& Hashes) instead.")
+	static COREUOBJECT_API void AppendHashOfRedirectsAffectingPackages(FBlake3& Hasher, TConstArrayView<FName> PackageNames);
+
+	/**
+	 * For each package in PackageNames, compute the hash of all redirects that affect the package, either
+	 * redirecting from or to the package. It doesn't include the GlobalRedirects.
+	 * Used in Incremental cooking to invalidate the cooked version of packages when CoreRedirects change.
+	 */
+	static COREUOBJECT_API void GetHashOfRedirectsAffectingPackages(const TConstArrayView<FName>& PackageNames, TArray<FBlake3Hash>& Hashes);
+
 	/**
 	 * Append the hash of all redirects that can affect multiple packages, or for which the affected packages are unknown.
-	 * Used in iterative cooking to invalidate the cooked version of packages when CoreRedirects change.
+	 * Used in Incremental cooking to invalidate the cooked version of packages when CoreRedirects change.
 	 */
 	static COREUOBJECT_API void AppendHashOfGlobalRedirects(FBlake3& Hasher);
 
@@ -408,39 +437,37 @@ struct FCoreRedirects
 	static COREUOBJECT_API void RemoveAllAssetRedirects();
 	 
 private:
-	typedef UE::CoreRedirects::Private::FRWWithExclusiveRecursionScopeLockForRead FCoreRedirectorScopeLockForRead;
-	typedef UE::CoreRedirects::Private::FRWWithExclusiveRecursionScopeLockForWrite FCoreRedirectorScopeLockForWrite;
 
 	/** Static only class, never constructed */
 	COREUOBJECT_API FCoreRedirects();
 
 	/** Internal implementation for AddRedirectList that requires a write lock to already have been acquired */
 	static COREUOBJECT_API bool AddRedirectListUnderWriteLock(TArrayView<const FCoreRedirect> Redirects, 
-		const FString& SourceString, const FCoreRedirectorScopeLockForWrite& HeldLock);
+		const FString& SourceString, FScopeCoreRedirectsWriteLockedContext& LockedContext);
 
 	/** Internal implementation for AddSingleRedirect that requires a write lock to already have been acquired */
 	static COREUOBJECT_API bool AddSingleRedirectUnderWriteLock(const FCoreRedirect& NewRedirect, 
-		const FString& SourceString, const FCoreRedirectorScopeLockForWrite& HeldLock);
+		const FString& SourceString, FScopeCoreRedirectsWriteLockedContext& LockedContext);
 
 	/** Internal implementation for RemoveSingleRedirect that requires a write lock to already have been acquired */
 	static COREUOBJECT_API bool RemoveSingleRedirectUnderWriteLock(const FCoreRedirect& OldRedirect, 
-		const FString& SourceString, const FCoreRedirectorScopeLockForWrite& HeldLock);
+		const FString& SourceString, FScopeCoreRedirectsWriteLockedContext& LockedContext);
 
 	/** Add native redirects, called before ini is parsed for the first time */
-	static COREUOBJECT_API void RegisterNativeRedirectsUnderWriteLock(const FCoreRedirectorScopeLockForWrite& HeldLock);
+	static COREUOBJECT_API void RegisterNativeRedirectsUnderWriteLock(FScopeCoreRedirectsWriteLockedContext& LockedContext);
 
 	/** Internal implementation for GetMatchingRedirects that requires a read lock to already have been acquired */
 	static COREUOBJECT_API bool GetMatchingRedirectsUnderReadLock(ECoreRedirectFlags Type, 
 		const FCoreRedirectObjectName& OldObjectName, TArray<const FCoreRedirect*>& FoundRedirects, ECoreRedirectMatchFlags MatchFlags, 
-		const FCoreRedirectorScopeLockForRead& HeldLock);
+		FScopeCoreRedirectsReadLockedContext& LockedContext);
 
 	/** Internal implementation for RedirectNameAndValues that requires a read lock to already have been acquired */
 	static COREUOBJECT_API bool RedirectNameAndValuesUnderReadLock(ECoreRedirectFlags Type, const FCoreRedirectObjectName& OldObjectName,
 		FCoreRedirectObjectName& NewObjectName, const FCoreRedirect** FoundValueRedirect,
-		ECoreRedirectMatchFlags MatchFlags, const FCoreRedirectorScopeLockForRead& HeldLock);
+		ECoreRedirectMatchFlags MatchFlags, FScopeCoreRedirectsReadLockedContext& LockedContext);
 
 	/** Internal implementation for ValidateAssetRedirects that requires a read lock to already have been acquired */
-	static COREUOBJECT_API bool ValidateAssetRedirectsUnderReadLock(const FCoreRedirectorScopeLockForRead& HeldLock);
+	static COREUOBJECT_API bool ValidateAssetRedirectsUnderReadLock(FScopeCoreRedirectsReadLockedContext& LockedContext);
 
 	/** Container for managing Wildcard redirects (substrings, prefixes, suffixes) */
 	struct FWildcardData
@@ -467,64 +494,31 @@ private:
 		/** Map from name of thing being mapped to full list. List must be filtered further */
 		TMap<FName, TArray<FCoreRedirect>> RedirectMap;
 		/** Used to manage wildcard data and accelerate wildcard queries */
-		TUniquePtr<FWildcardData> Wildcards;
+		TSharedPtr<FWildcardData> Wildcards;
 	};
-
-	/** Whether this has been initialized at least once */
-	static COREUOBJECT_API std::atomic<bool> bInitialized;
-
-	/** True if we are in debug mode that does extra validation */
-	static COREUOBJECT_API std::atomic<bool> bInDebugMode;
-
-	/** True if we have done our initial validation. After initial validation, each change to redirects will validate independently */
-	static COREUOBJECT_API bool bValidatedOnce;
-
-	/** Map from config name to flag */
-	static COREUOBJECT_API TMap<FName, ECoreRedirectFlags> ConfigKeyMap;
 
 	/** Map from name of thing being mapped to full list. List must be filtered further */
 	struct FRedirectTypeMap
 	{
 	public:
+		FRedirectTypeMap() = default;
+		FRedirectTypeMap(const FRedirectTypeMap& Other);
+		FRedirectTypeMap& operator=(const FRedirectTypeMap& Other);
 		FRedirectNameMap& FindOrAdd(ECoreRedirectFlags Key);
 		FRedirectNameMap* Find(ECoreRedirectFlags Key);
 		void Empty();
 
 		TArray<TPair<ECoreRedirectFlags, FRedirectNameMap>>::RangedForIteratorType begin() { return FastIterable.begin(); }
 		TArray<TPair<ECoreRedirectFlags, FRedirectNameMap>>::RangedForIteratorType end() { return FastIterable.end(); }
+
+		FRedirectTypeMap(const FRedirectTypeMap&& Other) = delete;
+		FRedirectTypeMap& operator=(const FRedirectTypeMap&& Other) = delete;
 	private:
 		TMap<ECoreRedirectFlags, FRedirectNameMap*> Map;
 		TArray<TPair<ECoreRedirectFlags, FRedirectNameMap>> FastIterable;
 	};
-	static COREUOBJECT_API FRedirectTypeMap RedirectTypeMap;
 
-	/** This lock allows exclusive locking (WriteLock) and shared locking (ReadLock)
-	 *  Additionally, it permits limited types of recursion. It is possible to ReadLock() 
-	 *  or WriteLock() while locked for write. It is NOT possible to Read or WriteLock() while
-	 *  locked for read. I.e., if the lock is held exclusively, it re-acquiring it is always permitted.
-	 *  If the lock is held shared, re-acquiring it is never permitted.
-	 */
-	struct FRWLockWithExclusiveRecursion
-	{
-		void ReadLock();
-
-		void WriteLock();
-
-		void WriteUnlock();
-
-		void ReadUnlock();
-
-	private:
-		FRWLock InternalLock;
-		std::atomic<uint32> WriteLockOwnerThreadId = 0;
-		int32 RecursionCount = 0;
-	};
-	friend class UE::CoreRedirects::Private::FRWWithExclusiveRecursionScopeLockForRead;
-	friend class UE::CoreRedirects::Private::FRWWithExclusiveRecursionScopeLockForWrite;
-
-	/**
-	 * Lock to protect multithreaded access to the CoreRedirect system
-	 */
-	static COREUOBJECT_API FRWLockWithExclusiveRecursion RWLock;
+	friend struct FCoreRedirectsContext;
 };
+
 

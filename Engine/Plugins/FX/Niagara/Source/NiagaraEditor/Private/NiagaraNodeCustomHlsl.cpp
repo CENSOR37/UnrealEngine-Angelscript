@@ -120,7 +120,7 @@ bool UNiagaraNodeCustomHlsl::GetTokensFromString(const FString& InHlsl, TArray<F
 		return false;
 	}
 
-	FString Separators = TEXT(";/*+-=)(?:, []<>\"\t\r\n{}");
+	FString Separators = TEXT("!;/*+-=)(?:, []<>\"\t\r\n{}");
 	const int32 TargetLength = InHlsl.Len();
 
 	int32 TokenStart = 0;
@@ -289,7 +289,7 @@ bool UNiagaraNodeCustomHlsl::CallsImpureDataInterfaceFunctions() const
 		FNiagaraTypeDefinition NiagaraType = UEdGraphSchema_Niagara::PinToTypeDefinition(InputPin, ENiagaraStructConversion::Simulation);
 		if (NiagaraType.IsDataInterface())
 		{
-			if (UNiagaraDataInterface* DataInterfaceClass = CastChecked<UNiagaraDataInterface>(NiagaraType.GetClass()->ClassDefaultObject))
+			if (UNiagaraDataInterface* DataInterfaceClass = CastChecked<UNiagaraDataInterface>(NiagaraType.GetClass()->GetDefaultObject(false)))
 			{
 				TArray<FNiagaraFunctionSignature> FunctionSignatures;
 				DataInterfaceClass->GetFunctionSignatures(FunctionSignatures);

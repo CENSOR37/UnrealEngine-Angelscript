@@ -28,22 +28,20 @@ TSharedPtr< ISlateStyle > FStarshipCoreStyle::Instance = nullptr;
 
 using namespace CoreStyleConstants;
 
-#define FONT(...) FSlateFontInfo(FCoreStyle::GetDefaultFont(), __VA_ARGS__)
-
 TUniquePtr<FStyleFonts> FStyleFonts::Instance = nullptr;
 
 FStyleFonts::FStyleFonts()
-	: Normal(FONT(10, "Regular"))
-	, NormalItalic(FONT(10, "Italic"))
-	, NormalBold(FONT(10, "Bold"))
-	, NormalBoldItalic(FONT(10, "BoldItalic"))
-	, Small(FONT(8,  "Regular"))
-	, SmallBold(FONT(8,  "Bold"))
-	, Large(FONT(14, "Regular"))
-	, LargeBold(FONT(14, "Bold"))
-	, HeadingMedium(FONT(33, "BoldCondensed"))
-	, HeadingSmall(FONT(21, "BoldCondensed"))
-	, HeadingExtraSmall(FONT(15, "BoldCondensed"))
+	: Normal(DEFAULT_FONT("Regular", 10))
+	, NormalItalic(DEFAULT_FONT("Italic", 10))
+	, NormalBold(DEFAULT_FONT("Bold", 10))
+	, NormalBoldItalic(DEFAULT_FONT("BoldItalic", 10))
+	, Small(DEFAULT_FONT("Regular", 8))
+	, SmallBold(DEFAULT_FONT("Bold", 8))
+	, Large(DEFAULT_FONT("Regular", 14))
+	, LargeBold(DEFAULT_FONT("Bold", 14))
+	, HeadingMedium(DEFAULT_FONT("BoldCondensed", 33))
+	, HeadingSmall(DEFAULT_FONT("BoldCondensed", 21))
+	, HeadingExtraSmall(DEFAULT_FONT("BoldCondensed", 15))
 {
 };
 
@@ -295,7 +293,8 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 		Style->Set("Icons.Denied", new IMAGE_BRUSH("Icons/denied_16x", Icon16x16));
 	
 		Style->Set("Icons.Help", new IMAGE_BRUSH_SVG("Starship/Common/help", Icon16x16));
-	
+		Style->Set("Icons.Help.Solid", new IMAGE_BRUSH_SVG("Starship/Common/help-solid", Icon16x16));
+
 		Style->Set("Icons.Download", new IMAGE_BRUSH("Icons/icon_Downloads_16x", Icon16x16));
 		Style->Set("Icons.Server", new IMAGE_BRUSH_SVG("Starship/Common/server", Icon16x16));
 		Style->Set("Icons.Cloud", new IMAGE_BRUSH("Icons/icon_Downloads_16x", Icon16x16));
@@ -338,6 +337,7 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 		Style->Set("Icons.Cross", new IMAGE_BRUSH_SVG("Starship/Common/plus", Icon16x16));
 		Style->Set("Icons.Plus", new IMAGE_BRUSH_SVG("Starship/Common/plus", Icon16x16));
 		Style->Set("Icons.Minus", new IMAGE_BRUSH_SVG("Starship/Common/minus", Icon16x16));
+		Style->Set("Icons.AddCircle", new IMAGE_BRUSH_SVG("Starship/Common/add-circle", Icon16x16));
 		Style->Set("Icons.PlusCircle", new IMAGE_BRUSH_SVG("Starship/Common/plus-circle", Icon16x16));
 		Style->Set("Icons.MinusCircle", new IMAGE_BRUSH_SVG("Starship/Common/minus-circle", Icon16x16));
 		Style->Set("Icons.X", new IMAGE_BRUSH_SVG("Starship/Common/close", Icon16x16));
@@ -348,9 +348,12 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 		Style->Set("Icons.Favorites.Small", new IMAGE_BRUSH_SVG("Starship/Common/Favorite", Icon20x20));
 
 		Style->Set("Icons.Import", new IMAGE_BRUSH_SVG("Starship/Common/import", Icon16x16));
+		Style->Set("Icons.Reimport", new IMAGE_BRUSH_SVG("Starship/Common/reimport", Icon16x16));
 		Style->Set("Icons.Filter", new IMAGE_BRUSH_SVG("Starship/Common/filter", Icon16x16));
 		Style->Set("Icons.AutoFilter", new IMAGE_BRUSH_SVG("Starship/Common/FilterAuto", Icon16x16));
 
+		Style->Set("Icons.Tag", new IMAGE_BRUSH_SVG("Starship/Common/TagSimple_16", Icon16x16));
+		
 		Style->Set("Icons.Lock", new IMAGE_BRUSH_SVG("Starship/Common/lock", Icon16x16));
 		Style->Set("Icons.Unlock", new IMAGE_BRUSH_SVG("Starship/Common/lock-unlocked", Icon16x16));
 
@@ -393,6 +396,7 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 		Style->Set("Icons.Refresh", new IMAGE_BRUSH_SVG("Starship/Common/refresh", Icon16x16));
 
 		Style->Set("Icons.Star", new IMAGE_BRUSH_SVG("Starship/Common/Favorite", Icon16x16));
+		Style->Set("Icons.Star.Outline", new IMAGE_BRUSH_SVG("Starship/Common/FavoriteOutline", Icon16x16));
 		Style->Set("Icons.Link", new IMAGE_BRUSH_SVG("Starship/Common/Linked", Icon16x16));
 		Style->Set("Icons.Unlink", new IMAGE_BRUSH_SVG("Starship/Common/Unlinked", Icon16x16));
 
@@ -418,6 +422,8 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 		Style->Set("Icons.Badge", new IMAGE_BRUSH_SVG("Starship/Common/badge", Icon16x16));
 		Style->Set("Icons.BadgeModified", new IMAGE_BRUSH_SVG("Starship/Common/badge-modified", Icon16x16));
 
+		Style->Set("Icons.TokenTextBox", new IMAGE_BRUSH_SVG("Starship/Common/TokenTextBox_16", Icon16x16));
+
 		// Toolbar Size Icons
 		Style->Set("Icons.Toolbar.Settings", new IMAGE_BRUSH_SVG("Starship/Common/settings", Icon20x20));
 
@@ -429,6 +435,8 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 		Style->Set("Icons.Merge", new IMAGE_BRUSH_SVG("Starship/Common/Merge", Icon16x16));
 
 		Style->Set("Icons.Calendar", new IMAGE_BRUSH_SVG("Starship/Common/Calendar", Icon16x16));
+
+		Style->Set("Icons.Preview", new IMAGE_BRUSH_SVG("Starship/Common/preview-default", Icon10x10));
 	}
 
 	// Tool panels
@@ -457,8 +465,10 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 		Style->Set("GenericCommands.Delete", new IMAGE_BRUSH_SVG("Starship/Common/Delete", Icon16x16));
 		Style->Set("GenericCommands.Paste", new IMAGE_BRUSH_SVG("Starship/Common/Paste", Icon16x16));
 		Style->Set("GenericCommands.Duplicate", new IMAGE_BRUSH_SVG("Starship/Common/Duplicate", Icon16x16));
-		
+
 		Style->Set("GenericCommands.Rename", new IMAGE_BRUSH_SVG("Starship/Common/Rename", Icon16x16));
+
+		Style->Set("GenericCommands.SelectAll", new IMAGE_BRUSH_SVG("Starship/Common/SelectAll_16", Icon16x16));
 	}
 
 	// SVerticalBox Drag& Drop icon
@@ -556,6 +566,7 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 	{
 		Style->Set("Throbber.Chunk", new IMAGE_BRUSH("Common/Throbber_Piece", Icon16x16));
 		Style->Set("Throbber.CircleChunk", new IMAGE_BRUSH("Common/Throbber_Piece", Icon8x8));
+		Style->Set("Throbber.CircleChunk.Small", new IMAGE_BRUSH("Common/Throbber_Piece", Icon4x4));
 	}
 
 	// SExpandableArea defaults...
@@ -760,6 +771,16 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 			.SetHovered(IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/restore", FVector2f(42.0f, 23.0f), FStyleColors::ForegroundHover))
 			.SetPressed(IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/restore", FVector2f(42.0f, 23.0f), FStyleColors::Foreground));
 
+		const FButtonStyle EnterFullscreenButtonStyle = FButtonStyle(NoBorder)
+			.SetNormal( IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/enter_fullscreen", FVector2f(42.0f, 23.0f), FStyleColors::Foreground))
+			.SetHovered(IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/enter_fullscreen", FVector2f(42.0f, 23.0f), FStyleColors::ForegroundHover))
+			.SetPressed(IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/enter_fullscreen", FVector2f(42.0f, 23.0f), FStyleColors::Foreground));
+
+		const FButtonStyle ExitFullscreenButtonStyle = FButtonStyle(NoBorder)
+			.SetNormal( IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/exit_fullscreen", FVector2f(42.0f, 23.0f), FStyleColors::Foreground))
+			.SetHovered(IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/exit_fullscreen", FVector2f(42.0f, 23.0f), FStyleColors::ForegroundHover))
+			.SetPressed(IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/exit_fullscreen", FVector2f(42.0f, 23.0f), FStyleColors::Foreground));
+
 		const FButtonStyle CloseButtonStyle = FButtonStyle(NoBorder)
 			.SetNormal( IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/close", FVector2f(42.0f, 23.0f), FStyleColors::Foreground))
 			.SetHovered(IMAGE_BRUSH_SVG("Starship/CoreWidgets/Window/close", FVector2f(42.0f, 23.0f), FStyleColors::ForegroundHover))
@@ -771,6 +792,8 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 			.SetMinimizeButtonStyle(MinimizeButtonStyle)
 			.SetMaximizeButtonStyle(MaximizeButtonStyle)
 			.SetRestoreButtonStyle(RestoreButtonStyle)
+			.SetEnterFullscreenButtonStyle(EnterFullscreenButtonStyle)
+			.SetExitFullscreenButtonStyle(ExitFullscreenButtonStyle)
 			.SetCloseButtonStyle(CloseButtonStyle)
 #endif
 			.SetTitleTextStyle(NormalText)
@@ -1345,7 +1368,7 @@ void FStarshipCoreStyle::SetupTextStyles(TSharedRef<FStyle>& Style)
 	}
 
 	const FTextBlockStyle HintText = FTextBlockStyle(NormalText)
-		.SetFont(FONT(8, "Italic"))
+		.SetFont(DEFAULT_FONT("Italic", 8))
 		.SetColorAndOpacity(FSlateColor::UseSubduedForeground());
 	Style->Set("HintText", HintText);
 }
@@ -1365,9 +1388,8 @@ void FStarshipCoreStyle::SetupButtonStyles(TSharedRef<FStyle>& Style)
 		.SetNormalPadding(ButtonMargins)
 		.SetPressedPadding(PressedButtonMargins);
 
-	const FButtonStyle PrimaryButtonLabelAndIcon = FButtonStyle(PrimaryButton)
-		.SetNormalPadding(FMargin(4.f, 1.5f, 4.f, 1.5f))
-		.SetPressedPadding(FMargin(4.f, 2.5f, 4.f, 0.5f));
+	const FMargin PrimaryButtonLabelAndIconNormalPadding(4.f, 1.5f, 4.f, 1.5f);
+	const FMargin PrimaryButtonLabelAndIconPressedPadding(4.f, 2.5f, 4.f, 0.5f);
 
 	const FButtonStyle Button = FButtonStyle()
 		.SetNormal(FSlateRoundedBoxBrush(FStyleColors::Secondary, 4.0f, FStyleColors::Input, InputFocusThickness))
@@ -1412,7 +1434,8 @@ void FStarshipCoreStyle::SetupButtonStyles(TSharedRef<FStyle>& Style)
 		Style->Set("ButtonText", NormalText);
 
 		Style->Set("PrimaryButton", PrimaryButton);
-		Style->Set("PrimaryButtonLabelAndIcon", PrimaryButtonLabelAndIcon);
+		Style->Set("PrimaryButtonLabelAndIconNormalPadding", PrimaryButtonLabelAndIconNormalPadding);
+		Style->Set("PrimaryButtonLabelAndIconPressedPadding", PrimaryButtonLabelAndIconPressedPadding);
 		Style->Set("Button", Button);
 		Style->Set("EditorUtilityButton", EditorUtilityButton);
 		Style->Set("SimpleButton", SimpleButtonIconOnly);
@@ -1944,20 +1967,53 @@ void FStarshipCoreStyle::SetupColorPickerStyles(TSharedRef<FStyle>& Style)
 	// SColorPicker defaults...
 	{
 		Style->Set("ColorPicker.RoundedSolidBackground", new FSlateRoundedBoxBrush(FStyleColors::White, InputFocusRadius));
-		Style->Set("ColorPicker.RoundedAlphaBackground", new FSlateRoundedBoxBrush(FName(*RootToContentDir("Starship/Common/Checker", TEXT(".png"))), FLinearColor::White, InputFocusRadius, FLinearColor::White, 0.0f, Icon16x16, ESlateBrushTileType::Both));
+		Style->Set("ColorPicker.RoundedAlphaBackground", new FSlateRoundedBoxBrush(FName(*RootToContentDir("Starship/Common/Checker", TEXT(".png"))), FLinearColor::Transparent, InputFocusRadius, FLinearColor::Transparent, 0.0f, Icon16x16, ESlateBrushTileType::Both));
 		Style->Set("ColorPicker.RoundedInputBorder", new FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::InputOutline, InputFocusThickness));
+		Style->Set("ColorPicker.RoundedInputBorderActive", new FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::Primary, InputFocusThickness));
+		Style->Set("ColorPicker.RoundedInputBorderHovered", new FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::Hover, InputFocusThickness));
 		Style->Set("ColorPicker.MultipleValuesBackground", new FSlateRoundedBoxBrush(FStyleColors::Input, InputFocusRadius));
+		Style->Set("ColorPicker.RecessedBackground", new FSlateRoundedBoxBrush(FStyleColors::Recessed, InputFocusRadius * 2.0f));
+
+		Style->Set("ColorPicker.Font", FStyleFonts::Get().Normal);
+		Style->Set("ColorPicker.SmallFont", FStyleFonts::Get().Small);
+
 		Style->Set("ColorPicker.AlphaBackground", new IMAGE_BRUSH("Starship/Common/Checker", Icon16x16, FLinearColor::White, ESlateBrushTileType::Both));
 		Style->Set("ColorPicker.EyeDropper", new IMAGE_BRUSH("Icons/eyedropper_16px", Icon16x16));
-		Style->Set("ColorPicker.Font", FStyleFonts::Get().Normal);
+		Style->Set("ColorPicker.EyeDropperLarge", new IMAGE_BRUSH_SVG("Starship/Common/EyeDropper_20", Icon20x20));
 		Style->Set("ColorPicker.Mode", new IMAGE_BRUSH("Common/ColorPicker_Mode_16x", Icon16x16));
+		Style->Set("ColorPicker.ModeWheel", new IMAGE_BRUSH("Common/ColorWheel_20x", Icon20x20));
+		Style->Set("ColorPicker.ModeSpectrum", new IMAGE_BRUSH("Common/ColorSpectrum_20x", Icon20x20));
 		Style->Set("ColorPicker.Separator", new IMAGE_BRUSH("Common/ColorPicker_Separator", FVector2f(2.0f, 2.0f)));
 		Style->Set("ColorPicker.Selector", new IMAGE_BRUSH("Common/Circle", Icon8x8));
+		Style->Set("ColorPicker.SpinBoxSelectorVertical", new IMAGE_BRUSH("Starship/Common/color-grading-spinbox-selector", FVector2f(3.0f, 1.0f)));
+		Style->Set("ColorPicker.SpinBoxSelectorHorizontal", new IMAGE_BRUSH("Starship/Common/color-grading-spinbox-selector-v", FVector2f(1.0f, 3.0f)));
+
 		Style->Set("ColorPicker.Slider", FSliderStyle()
 			.SetDisabledThumbImage(IMAGE_BRUSH("Common/ColorPicker_SliderHandle", FVector2f(8.0f, 32.0f)))
 			.SetNormalThumbImage(IMAGE_BRUSH("Common/ColorPicker_SliderHandle", FVector2f(8.0f, 32.0f)))
 			.SetHoveredThumbImage(IMAGE_BRUSH("Common/ColorPicker_SliderHandle", FVector2f(8.0f, 32.0f)))
 		);
+
+		FButtonStyle ComboModeButtonStyle = FButtonStyle()
+			.SetNormal(FSlateRoundedBoxBrush(FStyleColors::Panel, InputFocusRadius, FStyleColors::Panel, InputFocusThickness))
+			.SetHovered(FSlateRoundedBoxBrush(FStyleColors::Panel, InputFocusRadius, FStyleColors::Panel, InputFocusThickness))
+			.SetPressed(FSlateRoundedBoxBrush(FStyleColors::Panel, InputFocusRadius, FStyleColors::Panel, InputFocusThickness));
+
+		FComboButtonStyle HexModeComboButton = Style->GetWidgetStyle<FComboButtonStyle>("ComboButton");
+		HexModeComboButton.SetContentPadding(FMargin(0.0f));
+		HexModeComboButton.SetButtonStyle(ComboModeButtonStyle);
+
+		Style->Set("ColorPicker.HexMode", HexModeComboButton);
+	}
+
+	// SColorSlider defaults...
+	{
+		FSpinBoxStyle ColorSliderSpinBox = Style->GetWidgetStyle<FSpinBoxStyle>("SpinBox");
+		ColorSliderSpinBox.SetActiveFillBrush(FSlateRoundedBoxBrush(FStyleColors::Input, InputFocusRadius, FLinearColor::Transparent, InputFocusThickness));
+		ColorSliderSpinBox.SetHoveredFillBrush(FSlateRoundedBoxBrush(FStyleColors::Input, InputFocusRadius, FLinearColor::Transparent, InputFocusThickness));
+		ColorSliderSpinBox.SetInactiveFillBrush(FSlateRoundedBoxBrush(FStyleColors::Input, InputFocusRadius, FLinearColor::Transparent, InputFocusThickness));
+
+		Style->Set("ColorSlider.SpinBox", ColorSliderSpinBox);
 	}
 
 	// SColorSpectrum defaults...
@@ -1968,7 +2024,39 @@ void FStarshipCoreStyle::SetupColorPickerStyles(TSharedRef<FStyle>& Style)
 
 	// SColorThemes defaults...
 	{
-		Style->Set("ColorThemes.DeleteButton", new IMAGE_BRUSH("Common/X", Icon16x16));
+		Style->Set("ColorPicker.ColorThemes", new IMAGE_BRUSH_SVG("Starship/Common/ColorThemes_20", Icon20x20));
+		Style->Set("ColorPicker.ColorThemesSmall", new IMAGE_BRUSH_SVG("Starship/Common/ColorThemes_16", Icon16x16));
+		Style->Set("ColorPicker.ColorThemesOff", new IMAGE_BRUSH_SVG("Starship/Common/ColorThemesOff_20", Icon20x20));
+
+		FWindowStyle CursorDecorator = FWindowStyle();
+		CursorDecorator.SetCornerRadius(4);
+		Style->Set("ColorPicker.CursorDecorator", CursorDecorator);
+
+		FComboButtonStyle ThemesComboButton = Style->GetWidgetStyle<FComboButtonStyle>("ComboButton");
+		ThemesComboButton.SetDownArrowPadding(FMargin(0.0f));
+		ThemesComboButton.ButtonStyle
+			.SetNormal(FSlateRoundedBoxBrush(FStyleColors::Dropdown, InputFocusRadius, FStyleColors::Input, InputFocusThickness))
+			.SetDisabled(FSlateRoundedBoxBrush(FStyleColors::Dropdown, InputFocusRadius, FStyleColors::Input, InputFocusThickness))
+			.SetHovered(FSlateRoundedBoxBrush(FStyleColors::Dropdown, InputFocusRadius, FStyleColors::Input, InputFocusThickness))
+			.SetPressed(FSlateRoundedBoxBrush(FStyleColors::Dropdown, InputFocusRadius, FStyleColors::Input, InputFocusThickness));
+
+		Style->Set("ColorPicker.ThemesComboButton", ThemesComboButton);
+
+		FButtonStyle AddButton = Style->GetWidgetStyle<FButtonStyle>("Button");
+		AddButton.SetNormalPadding(0.0);
+		AddButton.SetPressedPadding(0.0);
+		AddButton.SetNormal(FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::DropdownOutline, InputFocusThickness));
+		AddButton.SetDisabled(FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::DropdownOutline, InputFocusThickness));
+		AddButton.SetHovered(FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::Hover2, InputFocusThickness));
+		AddButton.SetPressed(FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::Hover2, InputFocusThickness));
+
+		Style->Set("ColorPicker.AddButton", AddButton);
+
+		FButtonStyle DeleteButton = AddButton;
+		DeleteButton.SetNormal(FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::Transparent, InputFocusThickness));
+		DeleteButton.SetHovered(FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::DropdownOutline, InputFocusThickness));
+
+		Style->Set("ColorPicker.DeleteButton", DeleteButton);
 	}
 
 	// SColorWheel defaults...
@@ -1981,6 +2069,17 @@ void FStarshipCoreStyle::SetupColorPickerStyles(TSharedRef<FStyle>& Style)
 	{
 		Style->Set("ColorGradingWheel.HueValueCircle", new IMAGE_BRUSH("Common/ColorGradingWheel", FVector2f(192.f, 192.f)));
 		Style->Set("ColorGradingWheel.Selector", new IMAGE_BRUSH("Common/Circle", FVector2f(8.f, 8.f)));
+	}
+
+	// Color Preview Button defaults...
+	{
+		FButtonStyle ColorPreviewButton = Style->GetWidgetStyle<FButtonStyle>("Button");
+		ColorPreviewButton.SetNormal(FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::Transparent, InputFocusThickness));
+		ColorPreviewButton.SetHovered(FSlateRoundedBoxBrush(FLinearColor(0.0, 0.0, 0.0, 0.4), InputFocusRadius, FStyleColors::Transparent, InputFocusThickness));
+		ColorPreviewButton.SetPressed(FSlateRoundedBoxBrush(FLinearColor(0.0, 0.0, 0.0, 0.4), InputFocusRadius, FStyleColors::Transparent, InputFocusThickness));
+		ColorPreviewButton.SetDisabled(FSlateRoundedBoxBrush(FStyleColors::Transparent, InputFocusRadius, FStyleColors::Transparent, InputFocusThickness));
+
+		Style->Set("ColorPicker.ColorPreviewButton", ColorPreviewButton);
 	}
 }
 
@@ -2129,8 +2228,8 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 
 	// MultiBox
 	{
-		Style->Set("MultiBox.GenericToolBarIcon", new IMAGE_BRUSH("Icons/icon_generic_toolbar", Icon40x40));
-		Style->Set("MultiBox.GenericToolBarIcon.Small", new IMAGE_BRUSH("Icons/icon_generic_toolbar", Icon20x20));
+		Style->Set("MultiBox.GenericToolBarIcon", new IMAGE_BRUSH_SVG("Starship/Common/EditToolbar", Icon40x40));
+		Style->Set("MultiBox.GenericToolBarIcon.Small", new IMAGE_BRUSH_SVG("Starship/Common/EditToolbar", Icon16x16));
 
 		Style->Set("MultiboxHookColor", FLinearColor(0.f, 1.f, 0.f, 1.f));
 	}
@@ -2141,7 +2240,6 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 			FToolBarStyle()
 			.SetBackground(FSlateColorBrush(FStyleColors::Panel))
 			.SetBackgroundPadding(FMargin(0.f, 4.f))
-			.SetExpandBrush(IMAGE_BRUSH("Icons/toolbar_expand_16x", Icon16x16))
 			.SetComboButtonPadding(FMargin(4.0f, 0.0f))
 			.SetButtonPadding(FMargin(2.0f, 0.f))
 			.SetCheckBoxPadding(FMargin(4.0f, 0.f))
@@ -2179,6 +2277,10 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 
 		NormalToolbarStyle.SetButtonStyle(ToolbarButton);
 		NormalToolbarStyle.SetIconSize(Icon40x40);
+		
+		NormalToolbarStyle.WrapButtonStyle
+			.SetIncludeSeparator(false)
+			.SetExpandBrush(IMAGE_BRUSH_SVG("Common/menu", Icon16x16));
 
 		Style->Set("ToolBar", NormalToolbarStyle);
 
@@ -2203,7 +2305,6 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 			FToolBarStyle()
 			.SetBackground(*SlimToolbarBackground)
 			.SetBackgroundPadding(FMargin(4.f, 6.f))
-			.SetExpandBrush(IMAGE_BRUSH("Icons/toolbar_expand_16x", Icon16x16))
 			.SetComboButtonPadding(FMargin(0.0f, 0.0f))
 			.SetButtonPadding(FMargin(4.0f, 0.0f))
 			.SetCheckBoxPadding(FMargin(8.0f, 0.0f))
@@ -2213,7 +2314,26 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 			.SetComboButtonStyle(SlimToolBarComboButton)
 			.SetLabelPadding(FMargin(4.f, 0.f, 0.f, 0.f))
 			.SetEditableTextStyle(FEditableTextBoxStyle(NormalEditableTextBoxStyle));
-
+			
+		SlimToolbarStyle.WrapButtonStyle
+			.SetWrapButtonPadding(FMargin(0.0f, -6.f, -4.f, -6.f))
+			.SetSeparatorPadding(0.f)
+			.SetComboButtonStyle(FComboButtonStyle(SlimToolbarStyle.ComboButtonStyle)
+			.SetContentPadding(FMargin(4.0f, 0.f, 0.f, 0.f))
+			.SetDownArrowPadding(FMargin(4.f, 0.f, 0.f, 0.f))
+			.SetButtonStyle(FButtonStyle()
+				.SetNormal(FSlateColorBrush(FStyleColors::Dropdown))
+				.SetHovered(FSlateColorBrush(FStyleColors::Hover))
+				.SetPressed(FSlateColorBrush(FStyleColors::Header))
+				.SetNormalForeground(FStyleColors::Foreground)
+				.SetHoveredForeground(FStyleColors::ForegroundHover)
+				.SetPressedForeground(FStyleColors::ForegroundHover)
+				.SetDisabledForeground(FStyleColors::Hover2)
+				.SetNormalPadding(FMargin(6.0f, 4.0f))
+				.SetPressedPadding(FMargin(6.0f, 4.0f))
+			))
+			.SetExpandBrush(IMAGE_BRUSH_SVG("Common/menu", Icon16x16));
+			
 		FCheckBoxStyle SlimToolBarToggleButtonCheckBoxStyle = FCheckBoxStyle(Style->GetWidgetStyle<FCheckBoxStyle>("ToggleButtonCheckbox"))
 			.SetPadding(FMargin(8.f, 4.f, 8.f, 4.f));
 
@@ -2246,7 +2366,8 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 		FComboButtonStyle SlimToolBarSettingsComboButton = FComboButtonStyle(SlimToolBarComboButton)
 			.SetContentPadding(0)
 			.SetButtonStyle(SlimToolBarButtonSettingsRegion)
-			.SetDownArrowImage(IMAGE_BRUSH_SVG("Starship/Common/ellipsis-vertical-narrow", FVector2f(6.f, 20.f)));
+			.SetDownArrowImage(IMAGE_BRUSH_SVG("Starship/Common/ellipsis-vertical-narrow", FVector2f(6.f, 20.f)))
+			.SetDownArrowPadding(FMargin(1.f, 0.f));
 
 		SlimToolbarStyle.SetSettingsComboButtonStyle(SlimToolBarSettingsComboButton);
 
@@ -2324,7 +2445,7 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 		Style->Set("Menu.Keybinding", FTextBlockStyle(NormalText).SetFont(FStyleFonts::Get().Small));
 
 
-		FSlateFontInfo XSFont(FONT(7, "Bold"));
+		FSlateFontInfo XSFont(DEFAULT_FONT("Bold", 7));
 		XSFont.LetterSpacing =  250;
 
 		Style->Set("Menu.Heading",
@@ -2452,4 +2573,3 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 }
 
 #undef RootToContentDir
-#undef FONT

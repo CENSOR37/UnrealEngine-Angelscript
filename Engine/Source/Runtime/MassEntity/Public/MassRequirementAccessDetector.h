@@ -8,11 +8,14 @@
 #include "MassEntityQuery.h"
 #include "Misc/MTAccessDetector.h"
 
-struct MASSENTITY_API FMassRequirementAccessDetector
+
+struct FMassEntityManager;
+
+struct FMassRequirementAccessDetector
 {
-	void Initialize();
-	void RequireAccess(const FMassEntityQuery& Query);
-	void ReleaseAccess(const FMassEntityQuery& Query);
+	MASSENTITY_API void Initialize();
+	MASSENTITY_API void RequireAccess(const FMassEntityQuery& Query);
+	MASSENTITY_API void ReleaseAccess(const FMassEntityQuery& Query);
 
 private:
 	using FDetectorMethod = bool (FRWAccessDetector::*)() const;
@@ -72,4 +75,25 @@ private:
 
 	TMap<const UStruct*, TSharedRef<FRWAccessDetector>> Detectors;
 };
+
+#else
+struct FMassEntityQuery;
 #endif // WITH_MASSENTITY_DEBUG
+
+namespace UE::Mass::Debug
+{
+	struct FScopedRequirementAccessDetector
+	{
+#if WITH_MASSENTITY_DEBUG
+		MASSENTITY_API FScopedRequirementAccessDetector(const FMassEntityQuery& InQuery);
+		MASSENTITY_API ~FScopedRequirementAccessDetector();
+
+		TSharedPtr<FMassEntityManager> EntityManager;
+		const FMassEntityQuery& Query;
+#else
+		FScopedRequirementAccessDetector(const FMassEntityQuery&)
+		{
+		}
+#endif // WITH_MASSENTITY_DEBUG
+	};
+}

@@ -7,12 +7,12 @@
 #include "VVMCell.h"
 #include "VVMEmergentTypeCreator.h"
 #include "VVMGlobalHeapPtr.h"
-#include "VVMType.h"
 #include <new>
 
 namespace Verse
 {
 struct VShape;
+struct VType;
 
 struct VEmergentType final : VCell
 {
@@ -58,6 +58,9 @@ struct VEmergentType final : VCell
 		Hash = HashCombineFast(Hash, ::GetTypeHash(EmergentType.CppClassInfo));
 		return Hash;
 	}
+
+	// Emergent types are not serialized; this also prevents them from being recorded.
+	static constexpr bool SerializeIdentity = false;
 
 private:
 	friend class VEmergentTypeCreator;

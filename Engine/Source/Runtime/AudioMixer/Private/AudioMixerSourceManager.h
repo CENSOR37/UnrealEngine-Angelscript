@@ -13,8 +13,10 @@
 #include "DSP/EnvelopeFollower.h"
 #include "DSP/InterpolatedOnePole.h"
 #include "DSP/ParamInterpolator.h"
+#include "DSP/RuntimeResampler.h"
 #include "IAudioExtensionPlugin.h"
 #include "ISoundfieldFormat.h"
+#include "Misc/SpinLock.h"
 #include "Sound/SoundModulationDestination.h"
 #include "Sound/QuartzQuantizationUtilities.h"
 #include "Stats/Stats.h"
@@ -43,7 +45,7 @@ DECLARE_CYCLE_STAT_EXTERN(TEXT("HRTF"), STAT_AudioMixerHRTF, STATGROUP_AudioMixe
 
 // For diagnostics, keep track of what phase of updating the Source manager is in currently.
 UENUM()
-enum ESourceManagerRenderThreadPhase: uint8
+enum class ESourceManagerRenderThreadPhase: uint8
 {
 	Begin,
 	
@@ -70,20 +72,6 @@ namespace Audio
 	class FMixerSourceBuffer;
 	class ISourceListener;
 	class FMixerSourceSubmixOutputBuffer;
-
-	/** Struct defining a source voice buffer. */
-	struct FMixerSourceVoiceBuffer
-	{
-		/** PCM float data. */
-		FAlignedFloatBuffer AudioData;
-
-		/** How many times this buffer will loop. */
-		int32 LoopCount = 0;
-
-		/** If this buffer is from real-time decoding and needs to make callbacks for more data. */
-		bool bRealTimeBuffer = false;
-	};
-
 
 	class ISourceListener
 	{
@@ -178,6 +166,7 @@ namespace Audio
 		bool bShouldSourceBufferListenerZeroBuffer = false;
 
 		uint32 PlayOrder = INDEX_NONE;
+		uint32 ActiveSoundPlayOrder = INDEX_NONE;
 	};
 
 	struct FSourceManagerInitParams
@@ -206,7 +195,10 @@ namespace Audio
 		void InitSource(const int32 SourceId, const FMixerSourceVoiceInitParams& InitParams);
 
 		// Creates and starts an audio bus manually.
+		UE_DEPRECATED(5.6, "Use the StartAudioBus version that requires an AudioBus name.")
 		void StartAudioBus(FAudioBusKey InAudioBusKey, int32 InNumChannels, bool bInIsAutomatic);
+
+		void StartAudioBus(FAudioBusKey InAudioBusKey, const FString& InAudioBusName, int32 InNumChannels, bool bInIsAutomatic);
 
 		// Stops an audio bus manually
 		void StopAudioBus(FAudioBusKey InAudioBusKey);
@@ -259,6 +251,9 @@ namespace Audio
 
 		int64 GetNumFramesPlayed(const int32 SourceId) const;
 		float GetEnvelopeValue(const int32 SourceId) const;
+
+		float GetVolumeModulationValue(const int32 SourceId) const;
+
 #if ENABLE_AUDIO_DEBUG
 		double GetCPUCoreUtilization(const int32 SourceId) const;
 #endif // ENABLE_AUDIO_DEBUG
@@ -266,6 +261,7 @@ namespace Audio
 		bool IsUsingHRTFSpatializer(const int32 SourceId) const;
 		bool NeedsSpeakerMap(const int32 SourceId) const;
 		void ComputeNextBlockOfSamples();
+		void UpdateSourceState();
 		void ClearStoppingSounds();
 		void MixOutputBuffers(const int32 SourceId, int32 InNumOutputChannels, const float InSendLevel, EMixerSourceSubmixSendStage InSubmixSendStage, FAlignedFloatBuffer& OutWetBuffer) const;
 
@@ -332,13 +328,16 @@ namespace Audio
 		void GenerateSourceAudio(const bool bGenerateBuses);
 		void GenerateSourceAudio(const bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd);
 
-		void ComputeSourceBuffersForIdRange(const bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd);
+		void ComputeSourceBuffer(const bool bGenerateBuses, const int32 SourceId);
 		void ComputePostSourceEffectBufferForIdRange(const bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd);
 		void ComputeOutputBuffersForIdRange(const bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd);
 
 		void ConnectBusPatches();
 		void ComputeBuses();
 		void UpdateBuses();
+
+		float GetFloatCompareTolerance() const;
+		float GetCommandQueueFillPercentage() const;
 
 		struct FAudioMixerThreadCommand
 		{
@@ -439,7 +438,7 @@ namespace Audio
 		
 		struct FSourceInfo
 		{
-			FSourceInfo() {}
+			FSourceInfo() : Resampler(1 /* NumChannels */) {}
 			~FSourceInfo() {}
 
 			// Object which handles source buffer decoding
@@ -447,8 +446,7 @@ namespace Audio
 			ISourceListener* SourceListener;
 
 			// Data used for rendering sources
-			TSharedPtr<FMixerSourceVoiceBuffer, ESPMode::ThreadSafe> CurrentPCMBuffer;
-			int32 CurrentAudioChunkNumFrames;
+			TSharedPtr<Audio::FAlignedFloatBuffer, ESPMode::ThreadSafe> CurrentPCMBuffer;
 
 			// The post-attenuation source buffer, used to send audio to submixes
 			Audio::FAlignedFloatBuffer SourceBuffer;
@@ -465,9 +463,6 @@ namespace Audio
 			float CurrentFrameAlpha;
 			int32 CurrentFrameIndex;
 			int64 NumFramesPlayed;
-
-			// The number of frames to wait before starting the source
-			double StartTime;
 
 			TArray<FMixerSourceSubmixSend> SubmixSends;
 
@@ -562,6 +557,7 @@ namespace Audio
 			uint8 bHasPreDistanceAttenuationSend:1;
 			uint8 bModFiltersUpdated : 1;
 			uint8 bShouldSourceBufferListenerZeroBuffer : 1;
+			uint8 bResampling : 1;
 
 			// Source format info
 			int32 NumInputChannels;
@@ -569,9 +565,13 @@ namespace Audio
 			int32 NumInputFrames;
 
 			uint32 PlayOrder;
+			uint32 ActiveSoundPlayOrder;
 
 			// ID for associated Audio Component if there is one, 0 otherwise
 			uint64 AudioComponentID;
+
+			// Resampler instance
+			FRuntimeResampler Resampler;
 
 			FORCEINLINE void ResetModulators(const Audio::FDeviceId InDeviceId)
 			{
@@ -593,6 +593,29 @@ namespace Audio
 			uint8 bIsDebugMode : 1;
 			FString DebugName;
 #endif // AUDIO_MIXER_ENABLE_DEBUG_MODE
+			FString GetDebugName() const
+			{
+#if AUDIO_MIXER_ENABLE_DEBUG_MODE
+				return DebugName;
+#else
+				return {};
+#endif //AUDIO_MIXER_ENABLE_DEBUG_MODE
+				
+			}
+
+			// return the number of sample frames in the current input PCM buffer (if any)
+			int32 GetCurrentAudioChunkNumFrames() const
+			{
+				if (CurrentPCMBuffer)
+				{
+					check(NumInputChannels != 0);
+					return CurrentPCMBuffer->Num() / NumInputChannels;
+				}
+				else
+				{
+					return 0;
+				}
+			}
 		};
 
 		static void ApplyDistanceAttenuation(FSourceInfo& InSourceInfo, int32 NumSamples);
@@ -637,6 +660,7 @@ namespace Audio
 			TArray<double> CPUCoreUtilization;
 #endif // #if ENABLE_AUDIO_DEBUG
 			TArray<float> RelativeRenderCost;
+			TArray<float> ModulationVolume;
 		} GameThreadInfo;
 
 		int32 NumActiveSources;

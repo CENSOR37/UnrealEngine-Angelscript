@@ -29,9 +29,19 @@ struct FAnimNextBlendTwoWayTraitSharedData : public FAnimNextTraitSharedData
 	UPROPERTY(EditAnywhere, Category = "Default")
 	float BlendWeight = 0.0f;
 
+	/** This reinitializes child when re-activated */
+	UPROPERTY(EditAnywhere, Category = "Default")
+	bool bResetChildOnActivation = true;
+
+	/** Always update children, regardless of whether or not that child has weight. */
+	UPROPERTY(EditAnywhere, Category = "Default")
+	bool bAlwaysUpdateChildren = false;
+
 	// Latent pin support boilerplate
 	#define TRAIT_LATENT_PROPERTIES_ENUMERATOR(GeneratorMacro) \
 		GeneratorMacro(BlendWeight) \
+		GeneratorMacro(bResetChildOnActivation) \
+		GeneratorMacro(bAlwaysUpdateChildren) \
 
 	GENERATE_TRAIT_LATENT_PROPERTIES(FAnimNextBlendTwoWayTraitSharedData, TRAIT_LATENT_PROPERTIES_ENUMERATOR)
 	#undef TRAIT_LATENT_PROPERTIES_ENUMERATOR
@@ -46,7 +56,7 @@ namespace UE::AnimNext
 	 */
 	struct FBlendTwoWayTrait : FBaseTrait, IEvaluate, IUpdate, IUpdateTraversal, IHierarchy, IContinuousBlend
 	{
-		DECLARE_ANIM_TRAIT(FBlendTwoWayTrait, 0x62f40e2b, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FBlendTwoWayTrait, FBaseTrait)
 
 		using FSharedData = FAnimNextBlendTwoWayTraitSharedData;
 
@@ -55,8 +65,11 @@ namespace UE::AnimNext
 			FTraitPtr ChildA;
 			FTraitPtr ChildB;
 
-			bool bWasChildARelevant = false;
-			bool bWasChildBRelevant = false;
+			bool bIsChildANewlyRelevant : 1 = false;
+			bool bIsChildBNewlyRelevant : 1 = false;
+			
+			bool bWasChildARelevant : 1 = false;
+			bool bWasChildBRelevant : 1 = false;
 		};
 
 		// IEvaluate impl

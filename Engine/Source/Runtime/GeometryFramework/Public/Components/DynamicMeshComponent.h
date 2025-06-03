@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Changes/MeshRegionChange.h"
 #include "CoreMinimal.h"
 #include "BaseDynamicMeshComponent.h"
 #include "MeshConversionOptions.h"
@@ -181,13 +182,13 @@ public:
 	 * @return pointer to internal mesh
 	 * @warning avoid usage of this function, access via GetDynamicMesh() instead
 	 */
-	virtual FDynamicMesh3* GetMesh() override { return MeshObject->GetMeshPtr(); }
+	virtual FDynamicMesh3* GetMesh() override { return MeshObject ? MeshObject->GetMeshPtr() : nullptr; }
 
 	/**
 	 * @return pointer to internal mesh
 	 * @warning avoid usage of this function, access via GetDynamicMesh() instead
 	 */
-	virtual const FDynamicMesh3* GetMesh() const override { return MeshObject->GetMeshPtr(); }
+	virtual const FDynamicMesh3* GetMesh() const override { return MeshObject ? MeshObject->GetMeshPtr() : nullptr; }
 
 	/**
 	 * @return the child UDynamicMesh
@@ -230,22 +231,22 @@ public:
 	 * If set to false, this blocks external code from being able to modify the internal mesh. It prevents modifications through methods on this UDynamicMeshComponent such as EditMesh/SetMesh,
 	 * However, this cannot prevent code from modifying the underlying UDynamicMesh through direct references (ex. via GetDynamicMesh()->SetMesh).
 	 */
-	GEOMETRYFRAMEWORK_API bool IsEditable() const { return bIsEditable; }
-	GEOMETRYFRAMEWORK_API void SetIsEditable(bool bInIsEditable) { bIsEditable = bInIsEditable; }
+	bool IsEditable() const { return bIsEditable; }
+	void SetIsEditable(bool bInIsEditable) { bIsEditable = bInIsEditable; }
 
 
 	/**
 	 * @return Whether geometry elements (triangles, edges, etc) of the dynamic mesh can be interactively selected.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Dynamic Mesh Component")
-	GEOMETRYFRAMEWORK_API bool AllowsGeometrySelection() const { return bAllowsGeometrySelection; }
+	bool AllowsGeometrySelection() const { return bAllowsGeometrySelection; }
 	/**
 	 * Enable/Disable interactive geometry element selection for the mesh. Useful to disable geometry selection on procedural meshes where the selection will be frequently invalidated.
 	 * 
 	 * @param bInAllowsGeometrySelection Whether geometry elements (triangles, edges, etc) of the dynamic mesh will be interactively selectable.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Dynamic Mesh Component")
-	GEOMETRYFRAMEWORK_API void SetAllowsGeometrySelection(bool bInAllowsGeometrySelection) { bAllowsGeometrySelection = bInAllowsGeometrySelection; }
+	void SetAllowsGeometrySelection(bool bInAllowsGeometrySelection) { bAllowsGeometrySelection = bInAllowsGeometrySelection; }
 
 protected:
 	/**
@@ -401,6 +402,13 @@ public:
 	 */
 	DECLARE_MULTICAST_DELEGATE_ThreeParams(FMeshVerticesModified, UDynamicMeshComponent*, const FMeshVertexChange*, bool);
 	FMeshVerticesModified OnMeshVerticesChanged;
+
+	/**
+	 * This delegate fires when the mesh has been changed via an FMeshRegionChange-derived change -- FMeshChange, FMeshVertexChange, or FMeshReplacementChange
+	 * Note that in the case of an FMeshVertexChange, the OnMeshVerticesChanged delegate will also fire
+	 */
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FMeshRegionModified, UDynamicMeshComponent*, const FMeshRegionChangeBase*, bool);
+	FMeshRegionModified OnMeshRegionChanged;
 
 	/**
 	 * When a FMeshChange or FMeshVertexChange is applied, by default we currently fully invalidate the render proxy. However in certain
@@ -668,20 +676,17 @@ protected:
 	// Distance Field Support
 	//
 protected:
+	UE_DEPRECATED(5.6, "Dynamic Mesh distance field support has been deprecated")
 	FCriticalSection DistanceFieldLock;
+	UE_DEPRECATED(5.6, "Dynamic Mesh distance field support has been deprecated")
 	TSharedPtr<FDistanceFieldVolumeData> CurrentDistanceField;
-
-	GEOMETRYFRAMEWORK_API virtual void UpdateDistanceField();
-
+	UE_DEPRECATED(5.6, "Dynamic Mesh distance field support has been deprecated")
+	virtual void UpdateDistanceField() {}
+	UE_DEPRECATED(5.6, "Dynamic Mesh distance field support has been deprecated")
 	TAsyncComponentDataComputeQueue<FDistanceFieldVolumeData> DistanceFieldComputeQueue;
-	GEOMETRYFRAMEWORK_API virtual void OnNewDistanceFieldData_Async(TUniquePtr<FDistanceFieldVolumeData> NewData);
+	UE_DEPRECATED(5.6, "Dynamic Mesh distance field support has been deprecated")
+	virtual void OnNewDistanceFieldData_Async(TUniquePtr<FDistanceFieldVolumeData> NewData) {}
 
-	// UBaseDynamicMeshComponent API
-	GEOMETRYFRAMEWORK_API virtual void OnNewDistanceFieldMode() override;
-
-private:
-	// Internal method to compute the distance field, run in a background thread.
-	TUniquePtr<FDistanceFieldVolumeData> ComputeNewDistanceField_TaskFunction(FProgressCancel& Progress, const FDynamicMesh3& Mesh, bool bMostlyTwoSided);
 
 
 	//===============================================================================================================
@@ -768,6 +773,10 @@ public:
 	/** If true, updates to the mesh will not result in immediate collision regeneration. Useful when the mesh will be modified multiple times before collision is needed. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dynamic Mesh Component|Collision");
 	bool bDeferCollisionUpdates = false;
+
+	/** If true, UV hit results will not be enabled for this mesh's complex collision even if they are enabled for the project settings generally. This can make the complex build faster and take less memory. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dynamic Mesh Component|Collision");
+	bool bDisableMeshUVHitResults = false;
 
 	/**
 	 * The bDeferCollisionUpdates property is a serialized Component setting that controls when collision is regenerated.
@@ -880,5 +889,7 @@ public:
 private:
 	// Internal helper to be called when mesh data is updated
 	void InternalOnMeshUpdated();
+
+	void BroadcastMeshPropertyChangeEvent();
 
 };

@@ -74,9 +74,6 @@
 #include "TextureResource.h"
 #include "Serialization/ArchiveCrc32.h"
 #include "SceneRendererInterface.h"
-#if WITH_EDITOR
-#include "MaterialHLSLGenerator.h"
-#endif
 
 #if !UE_BUILD_SHIPPING
 #include "DrawDebugHelpers.h"
@@ -167,12 +164,6 @@ static FAutoConsoleVariableRef CVarDisableGPUCull(
 	GDisableGPUCull,
 	TEXT("For debugging. Set this to zero to see where the grass is generated. Useful for tweaking the guard bands."));
 
-static int32 GPrerenderGrassmaps = 1;
-static FAutoConsoleVariableRef CVarPrerenderGrassmaps(
-	TEXT("grass.PrerenderGrassmaps"),
-	GPrerenderGrassmaps,
-	TEXT("1: Pre-render grass maps for all components in the editor; 0: Generate grass maps on demand while moving through the editor"));
-
 static int32 GDisableDynamicShadows = 0;
 static FAutoConsoleVariableRef CVarDisableDynamicShadows(
 	TEXT("grass.DisableDynamicShadows"),
@@ -220,16 +211,16 @@ static FAutoConsoleVariableRef CVarGGrassDensityQualityLevelCVar(
 
 static FAutoConsoleCommand ConsoleCommandDumpLandscapeGrassData(
 	TEXT("grass.DumpGrassData"),
-	TEXT("[optional: -csv -detailed -byproxy -bycomponent -bygrasstype -full] - Dumps a report of all grass data being currently used on landscape components. \
-		-csv formats the report in a CSV-friendly way. \
-		-fullnames displays the listed objects' full names, rather than the user-friendly version. \
-		-showempty will dump info even from components with no grass data \
-		-detailed shows a detailed report of all grass data, for all grass types, in all landscape components. \
-		-byproxy shows a report of grass data per landscape proxy. \
-		-bycomponent shows a report of grass data per landscape component. \
-		-bygrasstype shows a report of grass data per grass type. \
-		-full enables all sub-reports. \
-		If no report type option specified, assume full report is requested."),
+	TEXT("[optional: -csv -detailed -byproxy -bycomponent -bygrasstype -full] - Dumps a report of all grass data being currently used on landscape components. \n"
+		"-csv formats the report in a CSV-friendly way. \n"
+		"-fullnames displays the listed objects' full names, rather than the user-friendly version. \n"
+		"-showempty will dump info even from components with no grass data \n"
+		"-detailed shows a detailed report of all grass data, for all grass types, in all landscape components. \n"
+		"-byproxy shows a report of grass data per landscape proxy. \n"
+		"-bycomponent shows a report of grass data per landscape component. \n"
+		"-bygrasstype shows a report of grass data per grass type. \n"
+		"-full enables all sub-reports. \n"
+		"If no report type option specified, assume full report is requested."),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		bool bCSV = false;
@@ -913,24 +904,6 @@ bool ULandscapeComponent::UpdateGrassTypes(bool bForceUpdate)
 	return bChanged;
 }
 
-#if WITH_EDITOR
-
-namespace UE::Landscape
-{
-	extern uint32 ComputeGrassMapGenerationHash(const ULandscapeComponent* Component, UMaterialInterface* Material);
-	extern void SubmitGPUCommands(bool bBlockUntilRTComplete, bool bBlockRTUntilGPUComplete);
-}
-
-uint32 ULandscapeComponent::ComputeGrassMapGenerationHash() const
-{
-	return UE::Landscape::ComputeGrassMapGenerationHash(this, GetLandscapeMaterial());
-}
-
-bool ULandscapeComponent::IsGrassMapOutdated() const
-{
-	return GrassData->HasValidData() && (ComputeGrassMapGenerationHash() != GrassData->GenerationHash);
-}
-
 bool ULandscapeComponent::CanRenderGrassMap() const
 {
 	// Check we can render
@@ -960,6 +933,24 @@ bool ULandscapeComponent::CanRenderGrassMap() const
 	}
 
 	return true;
+}
+
+#if WITH_EDITOR
+
+namespace UE::Landscape
+{
+	extern uint32 ComputeGrassMapGenerationHash(const ULandscapeComponent* Component, UMaterialInterface* Material);
+	extern void SubmitGPUCommands(bool bBlockUntilRTComplete, bool bBlockRTUntilGPUComplete);
+}
+
+uint32 ULandscapeComponent::ComputeGrassMapGenerationHash() const
+{
+	return UE::Landscape::ComputeGrassMapGenerationHash(this, GetLandscapeMaterial());
+}
+
+bool ULandscapeComponent::IsGrassMapOutdated() const
+{
+	return GrassData->HasValidData() && (ComputeGrassMapGenerationHash() != GrassData->GenerationHash);
 }
 
 TArray<uint16> ULandscapeComponent::RenderWPOHeightmap(int32 LOD)
@@ -1031,27 +1022,38 @@ void ALandscapeProxy::UpdateGrassTypeSummary()
 
 	bool bGrassQualityLevelEnabled = GEngine && GEngine->UseGrassVarityPerQualityLevels;
 
-	bool bAnyGrass = false;
+	bool bProxyHasAnyGrass = false;
 	double ProxyMaxGrassCullDistance = 0.0;
 	for (ULandscapeComponent* Component : LandscapeComponents)
 	{
+		if (Component == nullptr)
+		{
+			continue;
+		}
+
 		double ComponentMaxGrassCullDistance;
+		int32 ComponentGrassVarietyCount = 0;
 		if (Component->GrassTypeSummary.bInvalid)
 		{
-			// Update the component cache
+			// Update the component grass type summary
 			ComponentMaxGrassCullDistance = 0.0;
 			for (ULandscapeGrassType* GrassType : Component->GetGrassTypes())
 			{
-				if (GrassType)
+				if (GrassType != nullptr)
 				{
 					for (FGrassVariety& GrassVariety : GrassType->GrassVarieties)
 					{
-						int32 EndCullDistance = bGrassQualityLevelEnabled ? GrassVariety.EndCullDistanceQuality.GetValue(GGrassQualityLevel) : GrassVariety.EndCullDistance.GetValue();
-						ComponentMaxGrassCullDistance = FMath::Max(ComponentMaxGrassCullDistance, EndCullDistance);
+						if (GrassVariety.GrassMesh != nullptr)
+						{
+							int32 EndCullDistance = bGrassQualityLevelEnabled ? GrassVariety.EndCullDistanceQuality.GetValue(GGrassQualityLevel) : GrassVariety.EndCullDistance.GetValue();
+							ComponentMaxGrassCullDistance = FMath::Max(ComponentMaxGrassCullDistance, EndCullDistance);
+							ComponentGrassVarietyCount++;
+						}
 					}
 				}
 			}
 			Component->GrassTypeSummary.MaxInstanceDiscardDistance = ComponentMaxGrassCullDistance;
+			Component->GrassTypeSummary.bHasAnyGrass = (ComponentGrassVarietyCount > 0);
 			Component->GrassTypeSummary.bInvalid = false;
 		}
 		else
@@ -1059,11 +1061,11 @@ void ALandscapeProxy::UpdateGrassTypeSummary()
 			ComponentMaxGrassCullDistance = Component->GrassTypeSummary.MaxInstanceDiscardDistance;
 		}
 
-		bAnyGrass |= (Component->GetGrassTypes().Num() > 0);
+		bProxyHasAnyGrass = bProxyHasAnyGrass || Component->GrassTypeSummary.bHasAnyGrass;
 		ProxyMaxGrassCullDistance = FMath::Max(ProxyMaxGrassCullDistance, ComponentMaxGrassCullDistance);
 	}
 
-	GrassTypeSummary.bHasAnyGrass = bAnyGrass;
+	GrassTypeSummary.bHasAnyGrass = bProxyHasAnyGrass;
 	GrassTypeSummary.MaxInstanceDiscardDistance = ProxyMaxGrassCullDistance;
 	GrassTypeSummary.LandscapeComponentCount = LandscapeComponents.Num();
 }
@@ -1137,22 +1139,6 @@ int32 UMaterialExpressionLandscapeGrassOutput::Compile(class FMaterialCompiler* 
 	}
 
 	return INDEX_NONE;
-}
-
-bool UMaterialExpressionLandscapeGrassOutput::GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const
-{
-	if (!GrassTypes.IsValidIndex(OutputIndex))
-	{
-		return Generator.Error(TEXT("Invalid LandscapeGrassOutput OutputIndex."));
-	}
-
-	OutExpression = GrassTypes[OutputIndex].Input.AcquireHLSLExpressionOrConstant(Generator, Scope, 0.f);
-	return true;
-}
-
-UE::Shader::EValueType UMaterialExpressionLandscapeGrassOutput::GetCustomOutputType(int32 OutputIndex) const
-{
-	return UE::Shader::EValueType::Float1;
 }
 
 void UMaterialExpressionLandscapeGrassOutput::GetCaption(TArray<FString>& OutCaptions) const
@@ -1809,7 +1795,7 @@ struct FLandscapeComponentGrassAccess
 	{
 		return LandscapeDataAccess::GetLocalHeight(HeightData[IdxX + Stride*IdxY]);
 	}
-	FORCEINLINE float GetWeight(int32 IdxX, int32 IdxY)
+	FORCEINLINE float GetWeight(int32 IdxX, int32 IdxY) // usages
 	{
 		return ((float)WeightData[IdxX + Stride*IdxY]) / 255.f;
 	}
@@ -2369,6 +2355,7 @@ void ALandscapeProxy::FlushGrassComponents(const TSet<ULandscapeComponent*>* Onl
 					Used->ClearInstances();
 					Used->DetachFromComponent(FDetachmentTransformRules(EDetachmentRule::KeepRelative, false));
 					Used->DestroyComponent();
+					FoliageComponents.RemoveSwap(Used);
 				}
 				Iter.RemoveCurrent();
 			}
@@ -2497,7 +2484,7 @@ void ALandscapeProxy::DebugDrawExclusionBoxes(const UWorld* InWorld)
 
 #if WITH_EDITOR
 
-void ALandscapeProxy::BuildGrassMaps(FScopedSlowTask* InSlowTask)
+void ALandscapeProxy::BuildGrassMaps()
 {
 	check(!HasAnyFlags(RF_ClassDefaultObject));
 
@@ -2516,7 +2503,7 @@ void ALandscapeProxy::BuildGrassMaps(FScopedSlowTask* InSlowTask)
 	if (Subsystem)
 	{
 		const bool bMarkDirty = true;
-		Subsystem->GetGrassMapBuilder()->BuildGrassMapsNowForComponents(LandscapeComponents, InSlowTask, bMarkDirty);
+		Subsystem->GetGrassMapBuilder()->BuildGrassMapsNowForComponents(LandscapeComponents, /*InSlowTask = */nullptr, bMarkDirty);
 	}
 }
 

@@ -10,12 +10,31 @@ FRHIViewableResource* GetViewableResource(const FRHITransitionInfo& Info)
 {
 	switch (Info.Type)
 	{
-	case FRHITransitionInfo::EType::Buffer:
-	case FRHITransitionInfo::EType::Texture:
-		return Info.ViewableResource;
+		case FRHITransitionInfo::EType::Buffer:
+		{
+			return Info.Buffer;
+		}
 
-	case FRHITransitionInfo::EType::UAV:
-		return Info.UAV ? Info.UAV->GetResource() : nullptr;
+		case FRHITransitionInfo::EType::Texture:
+		{
+			if (!Info.Texture)
+			{
+				return nullptr;
+			}
+
+			FRHITextureReference* TextureReference = Info.Texture->GetTextureReference(); 
+			if (TextureReference)
+			{
+				return TextureReference->GetReferencedTexture();
+			}
+
+			return Info.Texture;
+		}
+
+		case FRHITransitionInfo::EType::UAV:
+		{
+			return Info.UAV ? Info.UAV->GetResource() : nullptr;
+		}
 	}
 
 	return nullptr;
@@ -28,5 +47,5 @@ void FRHITransition::Cleanup() const
 
 	// Explicit destruction of the transition.
 	Transition->~FRHITransition();
-	FConcurrentLinearAllocator::Free(Transition);
+	FRHICmdListBaseLinearAllocator::Free(Transition);
 }

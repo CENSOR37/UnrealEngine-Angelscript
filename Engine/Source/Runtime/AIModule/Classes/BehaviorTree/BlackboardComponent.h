@@ -67,7 +67,7 @@ public:
 	AIMODULE_API int32 GetNumKeys() const;
 
 	/** @return true if blackboard have valid data asset */
-	AIMODULE_API bool HasValidAsset() const;
+	bool HasValidAsset() const;
 
 	/** register observer for blackboard key */
 	AIMODULE_API FDelegateHandle RegisterObserver(FBlackboard::FKey KeyID, const UObject* NotifyOwner, FOnBlackboardChangeNotification ObserverDelegate);
@@ -180,6 +180,9 @@ public:
 
 	/** Copy content from SourceKeyID to DestinationID and return true if it worked */
 	AIMODULE_API bool CopyKeyValue(FBlackboard::FKey SourceKeyID, FBlackboard::FKey DestinationID);
+
+	template<class TDataClass>
+	bool IsKeyOfType(const FName& KeyName) const;
 
 	template<class TDataClass>
 	bool IsKeyOfType(FBlackboard::FKey KeyID) const;
@@ -312,6 +315,13 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS // re BlackboardAsset
 FORCEINLINE bool UBlackboardComponent::HasValidAsset() const
 {
 	return BlackboardAsset && BlackboardAsset->IsValid();
+}
+
+template<class TDataClass>
+bool UBlackboardComponent::IsKeyOfType(const FName& KeyName) const
+{
+	const FBlackboard::FKey KeyID = GetKeyID(KeyName);
+	return IsKeyOfType<TDataClass>(KeyID);
 }
 
 template<class TDataClass>

@@ -5,18 +5,20 @@
 #include "Engine/DeveloperSettings.h"
 #include "UIFLocalSettings.generated.h"
 
+#define UE_API UIFRAMEWORK_API
+
 class UObject;
 
 /**
  * 
  */
-UCLASS(config=Game, defaultconfig, meta = (DisplayName = "UI Framework Local Settings"))
-class UIFRAMEWORK_API UUIFrameworkLocalSettings : public UDeveloperSettings
+UCLASS(MinimalAPI, config=Game, defaultconfig, meta = (DisplayName = "UI Framework Local Settings"))
+class UUIFrameworkLocalSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
 
 public:
-	UUIFrameworkLocalSettings();
+	UE_API UUIFrameworkLocalSettings();
 
 	UObject* GetErrorResource() const
 	{
@@ -28,9 +30,9 @@ public:
 		return LoadingResourcePtr;
 	}
 
-	void LoadResources() const;
+	UE_API void LoadResources() const;
 	
-	virtual FName GetCategoryName() const override;
+	UE_API virtual FName GetCategoryName() const override;
 
 	virtual bool NeedsLoadForServer() const override
 	{
@@ -38,7 +40,7 @@ public:
 	}
 
 #if WITH_EDITOR
-	virtual void PostEditChangeChainProperty(struct FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeChainProperty(struct FPropertyChangedChainEvent& PropertyChangedEvent) override;
 #endif //WITH_EDITOR
 
 private:
@@ -62,6 +64,4 @@ private:
 	mutable bool bResourceLoaded = false;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

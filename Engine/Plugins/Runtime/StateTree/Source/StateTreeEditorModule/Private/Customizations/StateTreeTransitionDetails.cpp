@@ -24,6 +24,8 @@
 #include "Widgets/Input/SButton.h"
 #include "TextStyleDecorator.h"
 #include "Framework/Application/SlateApplication.h"
+#include "StateTreeBindingExtension.h"
+#include "StateTreeScopedEditorDataFixer.h"
 
 #define LOCTEXT_NAMESPACE "StateTreeEditor"
 
@@ -55,6 +57,7 @@ void FStateTreeTransitionDetails::CustomizeHeader(TSharedRef<IPropertyHandle> St
 	TriggerProperty = StructProperty->GetChildHandle(GET_MEMBER_NAME_CHECKED(FStateTreeTransition, Trigger));
 	PriorityProperty = StructProperty->GetChildHandle(GET_MEMBER_NAME_CHECKED(FStateTreeTransition, Priority));
 	RequiredEventProperty = StructProperty->GetChildHandle(GET_MEMBER_NAME_CHECKED(FStateTreeTransition, RequiredEvent));
+	DelegateListener = StructProperty->GetChildHandle(GET_MEMBER_NAME_CHECKED(FStateTreeTransition, DelegateListener));
 	StateProperty = StructProperty->GetChildHandle(GET_MEMBER_NAME_CHECKED(FStateTreeTransition, State));
 	DelayTransitionProperty = StructProperty->GetChildHandle(GET_MEMBER_NAME_CHECKED(FStateTreeTransition, bDelayTransition));
 	DelayDurationProperty = StructProperty->GetChildHandle(GET_MEMBER_NAME_CHECKED(FStateTreeTransition, DelayDuration));
@@ -70,7 +73,8 @@ void FStateTreeTransitionDetails::CustomizeHeader(TSharedRef<IPropertyHandle> St
 			// Border to capture mouse clicks on the row (used for right click menu).
 			SAssignNew(RowBorder, SBorder)
 			.BorderImage(FStyleDefaults::GetNoBrush())
-			.Padding(0)
+			.Padding(0.f)
+			.ForegroundColor(this, &FStateTreeTransitionDetails::GetContentRowColor)
 			.OnMouseButtonDown(this, &FStateTreeTransitionDetails::OnRowMouseDown)
 			.OnMouseButtonUp(this, &FStateTreeTransitionDetails::OnRowMouseUp)
 			[
@@ -81,7 +85,7 @@ void FStateTreeTransitionDetails::CustomizeHeader(TSharedRef<IPropertyHandle> St
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
-				.Padding(FMargin(0, 0, 4, 0))
+				.Padding(FMargin(0.f, 0.f, 4.f, 0.f))
 				[
 					SNew(SImage)
 					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
@@ -92,7 +96,7 @@ void FStateTreeTransitionDetails::CustomizeHeader(TSharedRef<IPropertyHandle> St
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
-				.Padding(FMargin(0, 1, 0, 0))
+				.Padding(FMargin(0.f, 1.f, 0.f, 0.f))
 				[
 					SNew(SRichTextBlock)
 					.Text(this, &FStateTreeTransitionDetails::GetDescription)
@@ -108,7 +112,7 @@ void FStateTreeTransitionDetails::CustomizeHeader(TSharedRef<IPropertyHandle> St
 				.FillContentWidth(1.0f, 0.0f) // grow, no shrinking
 				.VAlign(VAlign_Center)
 				.HAlign(HAlign_Right)
-				.Padding(FMargin(8, 0, 2, 0))
+				.Padding(FMargin(8.f, 0.f, 2.f, 0.f))
 				[
 					SNew(SHorizontalBox)
 					// Debugger labels
@@ -148,6 +152,7 @@ void FStateTreeTransitionDetails::CustomizeChildren(TSharedRef<class IPropertyHa
 {
 	check(TriggerProperty);
 	check(RequiredEventProperty);
+	check(DelegateListener);
 	check(DelayTransitionProperty);
 	check(DelayDurationProperty);
 	check(DelayRandomVarianceProperty);
@@ -156,7 +161,7 @@ void FStateTreeTransitionDetails::CustomizeChildren(TSharedRef<class IPropertyHa
 	check(IDProperty);
 
 	TWeakPtr<FStateTreeTransitionDetails> WeakSelf = SharedThis(this);
-	auto IsTickOrEventTransition = [WeakSelf]()
+	auto IsNotCompletionTransition = [WeakSelf]()
 	{
 		if (const TSharedPtr<FStateTreeTransitionDetails> Self = WeakSelf.Pin())
 		{
@@ -184,20 +189,34 @@ void FStateTreeTransitionDetails::CustomizeChildren(TSharedRef<class IPropertyHa
 			return EVisibility::Collapsed;
 		})));
 
+	IDetailPropertyRow& DelegateDispatcherRow = StructBuilder.AddProperty(DelegateListener.ToSharedRef())
+		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda([WeakSelf]()
+		{
+			if (const TSharedPtr<FStateTreeTransitionDetails> Self = WeakSelf.Pin())
+			{
+				return (Self->GetTrigger() == EStateTreeTransitionTrigger::OnDelegate) ? EVisibility::Visible : EVisibility::Collapsed;
+			}
+			return EVisibility::Collapsed;
+		})));
+
+	FGuid ID;
+	UE::StateTree::PropertyHelpers::GetStructValue<FGuid>(IDProperty, ID);
+	DelegateListener->SetInstanceMetaData(UE::PropertyBinding::MetaDataStructIDName, LexToString(ID));
+
 	// State
 	StructBuilder.AddProperty(StateProperty.ToSharedRef());
 
 	// Priority
 	StructBuilder.AddProperty(PriorityProperty.ToSharedRef())
-		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(IsTickOrEventTransition)));
+		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(IsNotCompletionTransition)));
 
 	// Delay
 	StructBuilder.AddProperty(DelayTransitionProperty.ToSharedRef())
-		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(IsTickOrEventTransition)));
+		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(IsNotCompletionTransition)));
 	StructBuilder.AddProperty(DelayDurationProperty.ToSharedRef())
-		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(IsTickOrEventTransition)));
+		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(IsNotCompletionTransition)));
 	StructBuilder.AddProperty(DelayRandomVarianceProperty.ToSharedRef())
-		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(IsTickOrEventTransition)));
+		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda(IsNotCompletionTransition)));
 
 	// Show conditions always expanded, with simplified header (remove item count)
 	IDetailPropertyRow& ConditionsRow = StructBuilder.AddProperty(ConditionsProperty.ToSharedRef());
@@ -237,6 +256,13 @@ void FStateTreeTransitionDetails::CustomizeChildren(TSharedRef<class IPropertyHa
 				]
 			]
 		];
+}
+
+FSlateColor FStateTreeTransitionDetails::GetContentRowColor() const
+{
+	return UE::StateTreeEditor::DebuggerExtensions::IsTransitionEnabled(StructProperty)
+		? FSlateColor::UseForeground()
+		: FSlateColor::UseSubduedForeground();
 }
 
 FReply FStateTreeTransitionDetails::OnRowMouseDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
@@ -337,7 +363,16 @@ void FStateTreeTransitionDetails::OnDeleteTransition() const
 	{
 		if (const TSharedPtr<IPropertyHandleArray> ArrayHandle = ParentHandle->AsArray())
 		{
-			ArrayHandle->DeleteItem(Index);
+			if (UStateTreeEditorData* EditorData = GetEditorData())
+			{
+				FScopedTransaction Transaction(LOCTEXT("DeleteTransition", "Delete Transition"));
+				EditorData->Modify();
+
+				ArrayHandle->DeleteItem(Index);
+
+				UE::StateTreeEditor::FScopedEditorDataFixer DataFixer(EditorData);
+				DataFixer.bRemoveInvalidBindings = true;
+			}
 		}
 	}
 }
@@ -348,19 +383,61 @@ void FStateTreeTransitionDetails::OnDeleteAllTransitions() const
 	{
 		if (const TSharedPtr<IPropertyHandleArray> ArrayHandle = ParentHandle->AsArray())
 		{
-			ArrayHandle->EmptyArray();
+			if (UStateTreeEditorData* EditorData = GetEditorData())
+			{
+				FScopedTransaction Transaction(LOCTEXT("DeleteAllTransitions", "Delete All Transitions"));
+				EditorData->Modify();
+
+				ArrayHandle->EmptyArray();
+
+				UE::StateTreeEditor::FScopedEditorDataFixer DataFixer(EditorData);
+				DataFixer.bRemoveInvalidBindings = true;
+			}
 		}
 	}
 }
 
 void FStateTreeTransitionDetails::OnDuplicateTransition() const
 {
-	const int32 Index = StructProperty->GetArrayIndex();
+	TArray<UObject*> OuterObjects;
+	StructProperty->GetOuterObjects(OuterObjects);
+	if (OuterObjects.IsEmpty())
+	{
+		return;
+	}
+
+	const int32 ArrayIndex = StructProperty->GetArrayIndex();
 	if (const TSharedPtr<IPropertyHandle> ParentHandle = StructProperty->GetParentHandle())
 	{
 		if (const TSharedPtr<IPropertyHandleArray> ArrayHandle = ParentHandle->AsArray())
 		{
-			ArrayHandle->DuplicateItem(Index);
+			if (UStateTreeEditorData* EditorData = GetEditorData())
+			{
+				FScopedTransaction Transaction(LOCTEXT("DuplicateTransition", "Duplicate Transition"));
+
+				EditorData->Modify();
+
+				ArrayHandle->DuplicateItem(ArrayIndex);
+
+				TSharedRef<IPropertyHandle> DuplicatedStructHandle = ArrayHandle->GetElement(ArrayIndex);
+
+				{
+					UE::StateTreeEditor::FScopedEditorDataFixer DataFixer(EditorData);
+
+					TArray<void*> RawNodeData;
+					StructProperty->AccessRawData(RawNodeData);
+					for (int32 Index = 0; Index < RawNodeData.Num(); ++Index)
+					{
+						if (FStateTreeTransition* Transition = static_cast<FStateTreeTransition*>(RawNodeData[Index]))
+						{
+							constexpr bool bShouldCopyBindings = true;
+							constexpr bool bShouldReinstantiateInstanceObjects = false; // ArrayHandle has already deep copied UObjects
+							constexpr bool bShouldRegenerateGUID = true;
+							DataFixer.TransitionsToFix.Emplace(OuterObjects[Index], *Transition, bShouldCopyBindings, bShouldReinstantiateInstanceObjects, bShouldRegenerateGUID);
+						}
+					}
+				}
+			}
 		}
 	}
 }
@@ -431,13 +508,9 @@ UStateTreeEditorData* FStateTreeTransitionDetails::GetEditorData() const
 
 void FStateTreeTransitionDetails::OnPasteTransition() const
 {
-	UStateTreeEditorData* EditorData = GetEditorData();
-	if (!EditorData)
-	{
-		return;
-	}
-	FStateTreeEditorPropertyBindings* Bindings = EditorData->GetPropertyEditorBindings();
-	if (!Bindings)
+	TArray<UObject*> OuterObjects;
+	StructProperty->GetOuterObjects(OuterObjects);
+	if (OuterObjects.IsEmpty())
 	{
 		return;
 	}
@@ -450,36 +523,38 @@ void FStateTreeTransitionDetails::OnPasteTransition() const
 		return;
 	}
 
-	FScopedTransaction Transaction(LOCTEXT("PasteTransition", "Paste Transition"));
-
-	StructProperty->NotifyPreChange();
-
-	// Make sure we instantiate new objects when setting the value.
-	StructProperty->SetValueFromFormattedString(PastedText, EPropertyValueSetFlags::InstanceObjects);
-
-	// Reset GUIDs on paste
-	TArray<void*> RawData;
-	StructProperty->AccessRawData(RawData);
-	for (int32 Index = 0; Index < RawData.Num(); Index++)
+	if (UStateTreeEditorData* EditorData = GetEditorData())
 	{
-		if (FStateTreeTransition* Transition = static_cast<FStateTreeTransition*>(RawData[Index]))
-		{
-			Transition->ID = FGuid::NewGuid();
+		FScopedTransaction Transaction(LOCTEXT("PasteTransition", "Paste Transition"));
 
-			for (FStateTreeEditorNode& Condition : Transition->Conditions)
+		TArray<void*> RawData;
+		StructProperty->AccessRawData(RawData);
+
+		// Might modify the bindings
+		EditorData->Modify();
+
+		// Make sure we instantiate new objects when setting the value.
+		// Calls NotifyPreChange for us, will also call NotifyFinishedChangingProperties
+		StructProperty->SetValueFromFormattedString(PastedText, EPropertyValueSetFlags::InstanceObjects);
+
+		{
+			UE::StateTreeEditor::FScopedEditorDataFixer DataFixer(EditorData);
+
+			for (int32 Index = 0; Index < RawData.Num(); Index++)
 			{
-				const FGuid OldStructID = Condition.ID;
-				Condition.ID = FGuid::NewGuid();
-				if (OldStructID.IsValid())
+				if (FStateTreeTransition* Transition = static_cast<FStateTreeTransition*>(RawData[Index]))
 				{
-					Bindings->CopyBindings(OldStructID, Condition.ID);
+					constexpr bool bShouldCopyBindings = true;
+					constexpr bool bShouldReinstantiateInstanceData = false; // StructProperty has already done UObject deep copies
+					constexpr bool bShouldRegenerateGUID = true;
+					DataFixer.TransitionsToFix.Emplace(OuterObjects[Index], *Transition, bShouldCopyBindings, bShouldReinstantiateInstanceData, bShouldRegenerateGUID);
 				}
 			}
 		}
-	}
 
-	StructProperty->NotifyPostChange(EPropertyChangeType::ValueSet);
-	StructProperty->NotifyFinishedChangingProperties();
+		StructProperty->NotifyPostChange(EPropertyChangeType::ValueSet);
+		StructProperty->NotifyFinishedChangingProperties();
+	}
 
 	if (PropUtils)
 	{

@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ScriptableToolsEditorModeToolkit.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "ScriptableToolsEditorMode.h"
 #include "ScriptableToolsEditorModeManagerCommands.h"
 #include "ScriptableToolsEditorModeStyle.h"
@@ -35,6 +35,7 @@
 
 #define LOCTEXT_NAMESPACE "FScriptableToolsEditorModeToolkit"
 
+static const FName CustomToolsTabName(TEXT("Custom"));
 
 class SToolPaletteLoadBar : public SCompoundWidget
 {
@@ -362,19 +363,52 @@ void FScriptableToolsEditorModeToolkit::CustomizeModeDetailsViewArgs(FDetailsVie
 	//ArgsInOut.ColumnWidth = 0.3f;
 }
 
+void FScriptableToolsEditorModeToolkit::RegisterPalettes()
+{
+	UEdMode* ScriptableMode = GetScriptableEditorMode().Get();
+
+	ToolkitSections = MakeShared<FToolkitSections>();
+	FToolkitBuilderArgs ToolkitBuilderArgs(ScriptableMode->GetModeInfo().ToolbarCustomizationName);
+	ToolkitBuilderArgs.ToolkitCommandList = GetToolkitCommands();
+	ToolkitBuilderArgs.ToolkitSections = ToolkitSections;
+	ToolkitBuilderArgs.SelectedCategoryTitleVisibility = EVisibility::Collapsed;
+	// This lets us re-show the buttons if the user clicks a category with a tool still active.
+	ToolkitBuilderArgs.CategoryReclickBehavior = FToolkitBuilder::ECategoryReclickBehavior::TreatAsChanged;
+	ToolkitBuilder = MakeShared<FToolkitBuilder>(ToolkitBuilderArgs);
+	ToolkitBuilder->SetCategoryButtonLabelVisibility(true);
+
+	// Actual population of palettes is deferred to support async load of
+	// scriptable tools. Proper population should happen as part of
+	// ForceToolPaletteRebuild.
+	
+	// if selected palette changes, make sure we are showing the palette command buttons, which may be hidden by active Tool
+	ActivePaletteChangedHandle = ToolkitBuilder->OnActivePaletteChanged.AddLambda([this]()
+	{
+		ToolkitBuilder->SetActivePaletteCommandsVisibility(EVisibility::Visible);
+	});
+}
+
 void FScriptableToolsEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolkitHost, TWeakObjectPtr<UEdMode> InOwningMode)
 {
+	const UScriptableToolsModeCustomizationSettings* UISettings = GetDefault<UScriptableToolsModeCustomizationSettings>();
+	bUsesToolkitBuilder = !UISettings->bUseLegacyPalette;
+
 	// Have to create the ToolkitWidget here because FModeToolkit::Init() is going to ask for it and add
 	// it to the Mode panel, and not ask again afterwards. However we have to call Init() to get the 
 	// ModeDetailsView created, that we need to add to the ToolkitWidget. So, we will create the Widget
 	// here but only add the rows to it after we call Init()
+	
 	TSharedPtr<SVerticalBox> ToolkitWidgetVBox = SNew(SVerticalBox);
-	SAssignNew(ToolkitWidget, SBorder)
-		.HAlign(HAlign_Fill)
-		.Padding(4)
-		[
-			ToolkitWidgetVBox->AsShared()
-		];
+	
+	if ( !bUsesToolkitBuilder )
+	{
+		SAssignNew(ToolkitWidget, SBorder)
+			.HAlign(HAlign_Fill)
+			.Padding(4)
+			[
+				ToolkitWidgetVBox->AsShared()
+			];
+	}
 
 	FModeToolkit::Init(InitToolkitHost, InOwningMode);
 
@@ -400,26 +434,79 @@ void FScriptableToolsEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& Ini
 		.ColorAndOpacity(FSlateColor(FLinearColor(0.9f, 0.15f, 0.15f)));
 	ToolWarningArea->SetText(FText::GetEmpty());
 
-	// add the various sections to the mode toolbox
-	ToolkitWidgetVBox->AddSlot().AutoHeight().HAlign(HAlign_Fill).Padding(5)
+	ToolPaletteTagPanel = SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.FillWidth(1.f)
+		.Padding(1.f)
 		[
-			ModeWarningArea->AsShared()
+			SNew(SToolPaletteTagPanel, this)
 		];
-	ToolkitWidgetVBox->AddSlot().AutoHeight().HAlign(HAlign_Fill).Padding(5)
+
+	ToolPaletteLoadBar = SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.FillWidth(1.f)
+		.Padding(1.f)
 		[
-			ModeHeaderArea->AsShared()
+			SNew(SToolPaletteLoadBar, this)
 		];
-	ToolkitWidgetVBox->AddSlot().AutoHeight().HAlign(HAlign_Fill).Padding(5)
+
+	ToolPaletteHeader = SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
 		[
-			ToolWarningArea->AsShared()
-		];
-	ToolkitWidgetVBox->AddSlot().HAlign(HAlign_Fill).FillHeight(1.f)
+			ToolPaletteTagPanel->AsShared()
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
 		[
-			ModeDetailsView->AsShared()
+			ToolPaletteLoadBar->AsShared()
 		];
+
+	if (bUsesToolkitBuilder)
+	{
+		RegisterPalettes();
+	}
+	else
+	{
+		// add the various sections to the mode toolbox
+		ToolkitWidgetVBox->AddSlot().AutoHeight().HAlign(HAlign_Fill).Padding(5)
+			[
+				ModeWarningArea->AsShared()
+			];
+		ToolkitWidgetVBox->AddSlot().AutoHeight().HAlign(HAlign_Fill).Padding(5)
+			[
+				ModeHeaderArea->AsShared()
+			];
+		ToolkitWidgetVBox->AddSlot().AutoHeight().HAlign(HAlign_Fill).Padding(5)
+			[
+				ToolWarningArea->AsShared()
+			];
+		ToolkitWidgetVBox->AddSlot().HAlign(HAlign_Fill).FillHeight(1.f)
+			[
+				ModeDetailsView->AsShared()
+			];
+	}
 
 	ClearNotification();
 	ClearWarning();
+
+	if (HasToolkitBuilder())
+	{
+		ToolkitSections->ModeWarningArea = ModeWarningArea;
+		ToolkitSections->DetailsView = ModeDetailsView;
+		ToolkitSections->ToolWarningArea = ToolWarningArea;
+		ToolkitSections->Footer = ToolPaletteHeader;
+
+		SAssignNew(ToolkitWidget, SBorder)
+		.HAlign(HAlign_Fill)
+		.Padding(0)
+		.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
+		[
+			ToolkitBuilder->GenerateWidget()->AsShared()
+		];	
+	}
 
 	ActiveToolName = FText::GetEmpty();
 	ActiveToolMessage = FText::GetEmpty();
@@ -524,13 +611,23 @@ void FScriptableToolsEditorModeToolkit::UpdateActiveToolCategories()
 	ScriptableTools->ForEachScriptableTool( [&](UClass* ToolClass, UBaseScriptableToolBuilder* ToolBuilder) 
 	{
 		UScriptableInteractiveTool* ToolCDO = Cast<UScriptableInteractiveTool>(ToolClass->GetDefaultObject());
-		if (ToolCDO->ToolCategory.IsEmpty() == false)
+		const bool bIsCategoryEmpty = ToolCDO->ToolCategory.IsEmpty();
+
+		// For legacy UI, don't process empty categories here.
+		if (!HasToolkitBuilder() && bIsCategoryEmpty)
 		{
-			FName CategoryName(ToolCDO->ToolCategory.ToString());
-			if (ActiveToolCategories.Contains(CategoryName) == false)
-			{
-				ActiveToolCategories.Add(CategoryName, ToolCDO->ToolCategory);
-			}
+			return;
+		}
+
+		FName CategoryName = bIsCategoryEmpty ? CustomToolsTabName : FName(ToolCDO->ToolCategory.ToString()); 
+		if (ActiveToolCategories.Contains(CategoryName) == false)
+		{
+			ActiveToolCategories.Add(CategoryName, {});
+		}
+
+		if (TArray<FScriptableToolData>* CategoryTools = ActiveToolCategories.Find(CategoryName))
+		{
+			CategoryTools->Add(FScriptableToolData{ToolCDO->ToolCategory, ToolClass, ToolBuilder});
 		}
 	});
 }
@@ -602,15 +699,12 @@ FText FScriptableToolsEditorModeToolkit::GetBaseToolkitName() const
 	return NSLOCTEXT("ScriptableToolsEditorModeToolkit", "DisplayName", "ScriptableToolsEditorMode Tool");
 }
 
-static const FName CustomToolsTabName(TEXT("CustomTools"));
-
 void FScriptableToolsEditorModeToolkit::GetToolPaletteNames(TArray<FName>& PaletteNames) const
 {
 	PaletteNames.Reset();
 	bool bFoundUncategorized = false;
 
 	UScriptableToolsEditorMode* EditorMode = Cast<UScriptableToolsEditorMode>(GetScriptableEditorMode());
-	UInteractiveToolManager* ToolManager = EditorMode->GetToolManager();
 	UScriptableToolSet* ScriptableTools = EditorMode->GetActiveScriptableTools();
 	ScriptableTools->ForEachScriptableTool( [&](UClass* ToolClass, UBaseScriptableToolBuilder* ToolBuilder) 
 	{
@@ -646,16 +740,17 @@ void FScriptableToolsEditorModeToolkit::GetToolPaletteNames(TArray<FName>& Palet
 
 
 FText FScriptableToolsEditorModeToolkit::GetToolPaletteDisplayName(FName Palette) const
-{ 
-	if (ActiveToolCategories.Contains(Palette))
-	{
-		return ActiveToolCategories[Palette];
-	}
+{
 	return FText::FromName(Palette);
 }
 
 void FScriptableToolsEditorModeToolkit::BuildToolPalette(FName PaletteIndex, class FToolBarBuilder& ToolbarBuilder) 
 {
+	if (HasToolkitBuilder())
+	{
+		return;
+	}
+	
 	const FScriptableToolsEditorModeManagerCommands& Commands = FScriptableToolsEditorModeManagerCommands::Get();
 
 	static TArray<TSharedPtr<FUIAction>> ActionsHack;
@@ -780,6 +875,12 @@ void FScriptableToolsEditorModeToolkit::BuildToolPalette(FName PaletteIndex, cla
 void FScriptableToolsEditorModeToolkit::InvokeUI()
 {
 	FModeToolkit::InvokeUI();
+
+	// FModeToolkit::UpdatePrimaryModePanel() wrapped our GetInlineContent() output in a SScrollBar widget,
+	// however this doesn't make sense as we want to dock panels to the "top" and "bottom" of our mode panel area,
+	// and the details panel in the middle has it's own scrollbar already. The SScrollBar is hardcoded as the content
+	// of FModeToolkit::InlineContentHolder so we can just replace it here
+	InlineContentHolder->SetContent(GetInlineContent().ToSharedRef());
 }
 
 
@@ -788,6 +889,10 @@ void FScriptableToolsEditorModeToolkit::ForceToolPaletteRebuild()
 {
 	this->UpdateActiveToolCategories();
 
+	if (HasToolkitBuilder())
+	{
+		RebuildModeToolkitBuilderPalettes();
+	}
 	if (ModeUILayer.IsValid() && HasIntegratedToolPalettes() == false)
 	{
 		if (TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin())
@@ -811,15 +916,17 @@ void FScriptableToolsEditorModeToolkit::ForceToolPaletteRebuild()
 			}
 		}
 	}
-
 }
 
+void FScriptableToolsEditorModeToolkit::GetActiveToolPaletteNames(TArray<FName>& OutPaletteNames)
+{
+	UpdateActiveToolCategories();
+	GetToolPaletteNames(OutPaletteNames);
+}
 
 void FScriptableToolsEditorModeToolkit::OnToolPaletteChanged(FName PaletteName) 
 {
 }
-
-
 
 void FScriptableToolsEditorModeToolkit::EnableShowRealtimeWarning(bool bEnable)
 {
@@ -853,6 +960,18 @@ void FScriptableToolsEditorModeToolkit::OnToolStarted(UInteractiveToolManager* M
 		}
 	}
 
+	if (HasToolkitBuilder())
+	{
+		ToolkitBuilder->SetActiveToolDisplayName(ActiveToolName);
+		if (const UScriptableToolsModeCustomizationSettings* Settings = GetDefault<UScriptableToolsModeCustomizationSettings>())
+		{
+			if (Settings->bAlwaysShowToolButtons == false)
+			{
+				ToolkitBuilder->SetActivePaletteCommandsVisibility(EVisibility::Collapsed);
+			}
+		}
+	}
+
 	// try to update icon
 	FString ActiveToolIdentifier = GetScriptableEditorMode()->GetToolManager(EToolsContextScope::EdMode)->GetActiveToolName(EToolSide::Left);
 	ActiveToolIdentifier.InsertAt(0, ".");
@@ -871,6 +990,12 @@ void FScriptableToolsEditorModeToolkit::OnToolEnded(UInteractiveToolManager* Man
 
 	ModeDetailsView->SetObject(nullptr);
 	ActiveToolName = FText::GetEmpty();
+	if (HasToolkitBuilder())
+	{
+		ToolkitBuilder->SetActiveToolDisplayName(FText::GetEmpty());
+		ToolkitBuilder->SetActivePaletteCommandsVisibility(EVisibility::Visible);
+	}
+	
 	ModeHeaderArea->SetVisibility(EVisibility::Visible);
 	ModeHeaderArea->SetText(LOCTEXT("SelectToolLabel", "Select a Tool from the Toolbar"));
 	ClearNotification();
@@ -1051,6 +1176,63 @@ void FScriptableToolsEditorModeToolkit::RebuildModeToolPaletteWidgets()
 		}
 	}
 
+}
+
+void FScriptableToolsEditorModeToolkit::RebuildModeToolkitBuilderPalettes()
+{
+	ToolkitBuilder->InitializeCategoryToolbar(true);
+	
+	const FScriptableToolsEditorModeManagerCommands& Commands = FScriptableToolsEditorModeManagerCommands::Get();
+	const TSharedPtr<FUICommandList> CommandList = GetToolkitCommands();
+	TMap<FName, TArray<TSharedPtr<FUICommandInfo>>> CommandLists = OwningEditorMode->GetModeCommands();
+
+	TSharedPtr<FUICommandInfo> ActivePaletteOnLoad;
+	TArray<FName> PaletteNames;
+	GetToolPaletteNames(PaletteNames);
+	const int PaletteCount = PaletteNames.Num();
+	for (int32 PaletteId = 0; PaletteId < PaletteCount; ++PaletteId)
+	{
+		const FName PaletteName = PaletteNames[PaletteId];
+		if (const TArray<FScriptableToolData>* PaletteTools = ActiveToolCategories.Find(PaletteName))
+		{
+			TArray<TSharedPtr<FUICommandInfo>> PaletteCommandList;
+			for (const FScriptableToolData& Tool : *PaletteTools)
+			{
+				UScriptableInteractiveTool* ToolCDO = Cast<UScriptableInteractiveTool>(Tool.ToolClass->GetDefaultObject());
+				if (!ToolCDO)
+				{
+					continue;
+				}
+
+				bool bFoundToolCommand = false;
+				FString ToolIdentifier;
+				Tool.ToolClass->GetClassPathName().ToString(ToolIdentifier);
+				TSharedPtr<FUICommandInfo> ToolCommand = Commands.FindToolByName(ToolIdentifier, bFoundToolCommand);
+				if (bFoundToolCommand)
+				{
+					PaletteCommandList.Add(ToolCommand);
+				}
+			}
+
+			bool bFoundLoadPaletteCommand = false;
+			const FString LoadPaletteName = "LoadPalette" + PaletteName.ToString();
+			TSharedPtr<FUICommandInfo> LoadPaletteCommand = Commands.FindToolByName(LoadPaletteName, bFoundLoadPaletteCommand);
+			ActivePaletteOnLoad = LoadPaletteCommand;
+			ensure(bFoundLoadPaletteCommand);
+			ToolkitBuilder->AddPalette(
+				MakeShareable( new FToolPalette(LoadPaletteCommand.ToSharedRef(), PaletteCommandList)) );
+		}
+	}
+
+	if (ActivePaletteOnLoad)
+	{
+		ToolkitBuilder->SetActivePaletteOnLoad(ActivePaletteOnLoad.Get());
+	}
+	
+	// Invoke UpdateWidget to update the CategoryToolbarVisibility on the ToolkitBuilder.
+	// This must be called prior to RefreshCategoryToolbarWidget since the visibility is not registered as a lambda.
+	ToolkitBuilder->UpdateWidget();
+	ToolkitBuilder->RefreshCategoryToolbarWidget(true);
 }
 
 #undef LOCTEXT_NAMESPACE

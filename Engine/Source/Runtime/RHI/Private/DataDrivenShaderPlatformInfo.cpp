@@ -180,6 +180,7 @@ void FGenericDataDrivenShaderPlatformInfo::SetDefaultValues()
 	bSupportsAsyncPipelineCompilation = true;
 	bSupportsVertexShaderSRVs = true; // Explicitly overriden to false for ES 3.1 platforms via DDPI ini
 	bSupportsVertexShaderUAVs = uint32(ERHIFeatureSupport::Unsupported);
+	bSupportsTypedBufferSRVs = true;
 	bSupportsManualVertexFetch = true;
 	bSupportsVolumeTextureAtomics = true;
 	bSupportsClipDistance = true;
@@ -265,14 +266,14 @@ void FGenericDataDrivenShaderPlatformInfo::ParseDataDrivenShaderInfo(const FConf
 	GET_SECTION_BOOL_HELPER(bSupportsRayTracing);
 	GET_SECTION_BOOL_HELPER(bSupportsRayTracingShaders);
 	GET_SECTION_BOOL_HELPER(bSupportsInlineRayTracing);
+	GET_SECTION_BOOL_HELPER(bInlineRayTracingRequiresBindless);
 	GET_SECTION_BOOL_HELPER(bSupportsRayTracingCallableShaders);
 	GET_SECTION_BOOL_HELPER(bSupportsRayTracingProceduralPrimitive);
 	GET_SECTION_BOOL_HELPER(bSupportsRayTracingTraversalStatistics);
 	GET_SECTION_BOOL_HELPER(bSupportsRayTracingIndirectInstanceData);
 	GET_SECTION_BOOL_HELPER(bSupportsPathTracing);
-	GET_SECTION_BOOL_HELPER(bSupportsHighEndRayTracingEffects);
+	GET_SECTION_BOOL_HELPER(bSupportsShaderExecutionReordering);
 	GET_SECTION_BOOL_HELPER(bSupportsUnrestrictedHalfFloatBuffers)
-	GET_SECTION_BOOL_HELPER(bSupportsByteBufferComputeShaders);
 	GET_SECTION_BOOL_HELPER(bSupportsGPUScene);
 	GET_SECTION_BOOL_HELPER(bSupportsPrimitiveShaders);
 	GET_SECTION_BOOL_HELPER(bSupportsUInt64ImageAtomics);
@@ -320,6 +321,7 @@ void FGenericDataDrivenShaderPlatformInfo::ParseDataDrivenShaderInfo(const FConf
 	GET_SECTION_BOOL_HELPER(bSupportsAsyncPipelineCompilation);
 	GET_SECTION_BOOL_HELPER(bSupportsVertexShaderSRVs);
 	GET_SECTION_SUPPORT_HELPER(bSupportsVertexShaderUAVs);
+	GET_SECTION_BOOL_HELPER(bSupportsTypedBufferSRVs);
 	GET_SECTION_BOOL_HELPER(bSupportsManualVertexFetch);
 	GET_SECTION_BOOL_HELPER(bRequiresReverseCullingOnMobile);
 	GET_SECTION_BOOL_HELPER(bOverrideFMaterial_NeedsGBufferEnabled);
@@ -345,9 +347,11 @@ void FGenericDataDrivenShaderPlatformInfo::ParseDataDrivenShaderInfo(const FConf
 	GET_SECTION_BOOL_HELPER(bSupportsWave64);
 	GET_SECTION_BOOL_HELPER(bSupportsIndependentSamplers);
 	GET_SECTION_BOOL_HELPER(bSupportsWorkGraphs);
+	GET_SECTION_BOOL_HELPER(bSupportsWorkGraphsTier1_1);
 #if WITH_EDITOR
 	GET_SECTION_BOOL_HELPER(bCanUsePreviewPlatformForMaterialValidation);
 #endif
+	GET_SECTION_BOOL_HELPER(bSupportsDLSSShaders);
 #undef GET_SECTION_BOOL_HELPER
 #undef GET_SECTION_INT_HELPER
 #undef GET_SECTION_SUPPORT_HELPER
@@ -458,18 +462,22 @@ void FGenericDataDrivenShaderPlatformInfo::Initialize()
 				const FString& SectionName = Section.Key;
 				const FConfigSection& SectionSettings = Section.Value;
 
-				const FString ParentShaderPlatformName = GetSectionString(SectionSettings, "ParentShaderPlatform");
-				const EShaderPlatform ParentShaderPlatform = ParseShaderPlatform(*ParentShaderPlatformName);
-
 				// get enum value for the string name
 				const EShaderPlatform ShaderPlatform = EShaderPlatform(CustomShaderPlatform++);
-
 				FGenericDataDrivenShaderPlatformInfo& Info = Infos[ShaderPlatform];
-				if (IsValid(ParentShaderPlatform))
+
+				const FString ParentShaderPlatformName = GetSectionString(SectionSettings, "ParentShaderPlatform");
+				if (!ParentShaderPlatformName.IsEmpty())
 				{
-					const FGenericDataDrivenShaderPlatformInfo& ParentInfo = Infos[ParentShaderPlatform];
-					Info = ParentInfo;
+					const EShaderPlatform ParentShaderPlatform = ParseShaderPlatform(*ParentShaderPlatformName);
+					
+					if (IsValid(ParentShaderPlatform))
+					{
+						const FGenericDataDrivenShaderPlatformInfo& ParentInfo = Infos[ParentShaderPlatform];
+						Info = ParentInfo;
+					}
 				}
+
 				Info.Name = *SectionName.Mid(22);
 				
 				ParseDataDrivenShaderInfo(SectionSettings, ShaderPlatform);
@@ -563,11 +571,14 @@ void FGenericDataDrivenShaderPlatformInfo::UpdatePreviewPlatforms()
 				PREVIEW_USE_RUNTIME_VALUE(bSupportsSceneDataCompressedTransforms);
 				PREVIEW_USE_RUNTIME_VALUE(bSupportsVertexShaderSRVs);
 				PREVIEW_USE_RUNTIME_VALUE(bSupportsVertexShaderUAVs);
+				PREVIEW_USE_RUNTIME_VALUE(bSupportsTypedBufferSRVs);
 				PREVIEW_USE_RUNTIME_VALUE(bSupportsManualVertexFetch);
 				PREVIEW_USE_RUNTIME_VALUE(bSupportsRealTypes);
 				PREVIEW_USE_RUNTIME_VALUE(bSupportsUniformBufferObjects);
+				PREVIEW_USE_RUNTIME_VALUE(bRequiresBindfulUtilityShaders);
 
 				PREVIEW_USE_RUNTIME_VALUE(bSupportsInlineRayTracing);
+				PREVIEW_USE_RUNTIME_VALUE(bInlineRayTracingRequiresBindless);
 				PREVIEW_USE_RUNTIME_VALUE(bSupportsRayTracingShaders);
 
 				// Settings that will never be supported in preview

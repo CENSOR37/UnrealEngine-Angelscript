@@ -176,7 +176,7 @@ void BlurNormalForComposite(FImage& Image)
 FMutableSourceTextureData::FMutableSourceTextureData(const UTexture& Texture)
 {
 	check(IsInGameThread());
-		
+
 	Source = Texture.Source.CopyTornOff();
 	bFlipGreenChannel = Texture.bFlipGreenChannel;
 	bHasAlphaChannel = Texture.AdjustMinAlpha != Texture.AdjustMaxAlpha &&
@@ -217,7 +217,7 @@ bool FMutableSourceTextureData::IsNormalComposite() const
 }
 
 
-EUnrealToMutableConversionError ConvertTextureUnrealSourceToMutable(mu::Image* OutResult, FMutableSourceTextureData& Tex, uint8 MipmapsToSkip)
+EUnrealToMutableConversionError ConvertTextureUnrealSourceToMutable(mu::FImage* OutResult, FMutableSourceTextureData& Tex, uint8 MipmapsToSkip)
 {
 	MUTABLE_CPUPROFILER_SCOPE(ConvertTextureUnrealSourceToMutable);
 
@@ -295,7 +295,7 @@ EUnrealToMutableConversionError ConvertTextureUnrealSourceToMutable(mu::Image* O
 		MUTABLE_CPUPROFILER_SCOPE(NoConvert);
         check(LODs == 1);
 
-		OutResult->Init(SizeX, SizeY, LODs, mu::EImageFormat::IF_L_UBYTE, mu::EInitializationType::NotInitialized);
+		OutResult->Init(SizeX, SizeY, LODs, mu::EImageFormat::L_UByte, mu::EInitializationType::NotInitialized);
 		OutResult->DataStorage.GetInternalArray(0) = MoveTemp(TempImage.RawData);
 		break;
 	}
@@ -312,7 +312,7 @@ EUnrealToMutableConversionError ConvertTextureUnrealSourceToMutable(mu::Image* O
 		if (bHasAlphaChannel)
 		{
 			MUTABLE_CPUPROFILER_SCOPE(ToRGBA);
-			OutResult->Init(SizeX, SizeY, LODs, mu::EImageFormat::IF_RGBA_UBYTE, mu::EInitializationType::NotInitialized);
+			OutResult->Init(SizeX, SizeY, LODs, mu::EImageFormat::RGBA_UByte, mu::EInitializationType::NotInitialized);
             check(LODs == 1);
             uint8* DataDest = OutResult->GetLODData(0);
 
@@ -332,7 +332,7 @@ EUnrealToMutableConversionError ConvertTextureUnrealSourceToMutable(mu::Image* O
 			MUTABLE_CPUPROFILER_SCOPE(ToRGB);
 
 			// TODO: add support for a mu::IF_RGBX_UBYTE?			
-			OutResult->Init(SizeX, SizeY, LODs, mu::EImageFormat::IF_RGB_UBYTE, mu::EInitializationType::NotInitialized);
+			OutResult->Init(SizeX, SizeY, LODs, mu::EImageFormat::RGB_UByte, mu::EInitializationType::NotInitialized);
 			check(LODs == 1);
             uint8* DataDest = OutResult->GetLODData(0);
 
@@ -360,6 +360,13 @@ EUnrealToMutableConversionError ConvertTextureUnrealSourceToMutable(mu::Image* O
 	}
 
     return EUnrealToMutableConversionError::Success;
+}
+
+uint32 GetTypeHash(const FMutableSourceSurfaceMetadata& Key)
+{
+	uint32 MetadataKey = HashCombine(GetTypeHash(Key.Mesh.ToString()), (uint32)Key.LODIndex);
+	MetadataKey = HashCombine(MetadataKey, (uint32)Key.SectionIndex);
+	return MetadataKey;
 }
 
 #endif // WITH_EDITOR

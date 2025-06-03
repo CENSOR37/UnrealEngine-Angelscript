@@ -113,7 +113,7 @@ public:
 	* @param ConvexDataUpdateMethod	method to use to update internal convex data
 	*/
 	UE_DEPRECATED(5.4, "Use SetConvexMeshObject instead")
-	ENGINE_API void SetChaosConvexMesh(TSharedPtr<Chaos::FConvex, ESPMode::ThreadSafe>&& InChaosConvex, EConvexDataUpdateMethod ConvexDataUpdateMethod = EConvexDataUpdateMethod::AlwaysUpdateConvexData){check(false);}
+	void SetChaosConvexMesh(TSharedPtr<Chaos::FConvex, ESPMode::ThreadSafe>&& InChaosConvex, EConvexDataUpdateMethod ConvexDataUpdateMethod = EConvexDataUpdateMethod::AlwaysUpdateConvexData){check(false);}
 
 	ENGINE_API void SetConvexMeshObject(Chaos::FConvexPtr&& InChaosConvex, EConvexDataUpdateMethod ConvexDataUpdateMethod = EConvexDataUpdateMethod::AlwaysUpdateConvexData);
 
@@ -124,7 +124,7 @@ public:
 	ENGINE_API TArray<int32> GetChaosConvexIndices() const;
 
 	/** Get current transform applied to convex mesh vertices */
-	FTransform GetTransform() const
+	virtual FTransform GetTransform() const override final
 	{
 		return Transform;
 	};

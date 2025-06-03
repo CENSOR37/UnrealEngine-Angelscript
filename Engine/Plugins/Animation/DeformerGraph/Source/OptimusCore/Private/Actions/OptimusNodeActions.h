@@ -4,12 +4,14 @@
 
 #include "OptimusAction.h"
 #include "OptimusNodePin.h"
+#include "Types/SlateVector2.h"
 
 #include "OptimusNodeActions.generated.h"
 
 class UOptimusNode;
 class UOptimusNodePin;
 class IOptimusNodeAdderPinProvider;
+class UOptimusNode_Comment;
 
 USTRUCT()
 struct FOptimusNodeAction_RenameNode : 
@@ -64,12 +66,38 @@ private:
 	FString NodePath;
 
 	// The node's new position
-	FVector2D NewPosition;
+	FDeprecateSlateVector2D NewPosition;
 
 	// The node's old position
-	FVector2D OldPosition;
+	FDeprecateSlateVector2D OldPosition;
 };
 
+USTRUCT()
+struct FOptimusCommentNodeAction_ResizeNode :
+	public FOptimusAction
+{
+	GENERATED_BODY()
+
+public:
+	FOptimusCommentNodeAction_ResizeNode() = default;
+
+	FOptimusCommentNodeAction_ResizeNode(
+		UOptimusNode_Comment* InNode,
+		const UE::Slate::FDeprecateVector2DParameter& InNewSize
+	);
+
+protected:
+	bool Do(IOptimusPathResolver* InRoot) override;
+	bool Undo(IOptimusPathResolver* InRoot) override;
+
+private:
+	// The path of the node to be resized
+	FString NodePath;
+
+	FDeprecateSlateVector2D OldSize;
+
+	FDeprecateSlateVector2D NewSize;
+};
 
 USTRUCT()
 struct FOptimusNodeAction_SetPinValue :

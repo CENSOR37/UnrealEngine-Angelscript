@@ -10,10 +10,10 @@
 #include "Utilities/Utilities.h"
 #include "Utilities/TimeUtilities.h"
 #include "Utilities/UtilsMP4.h"
+#include "Utilities/BCP47-Helpers.h"
 #include "Utils/MPEG/ElectraUtilsMPEGAudio.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "ElectraPlayerPrivate.h"
-#include "Player/Manifest.h"
 #include "Player/PlayerStreamReader.h"
 #include "Player/AdaptiveStreamingPlayerABR.h"
 #include "Player/mpegaudio/ManifestMPEGAudio.h"
@@ -370,7 +370,7 @@ void FStreamReaderMPEGAudio::HandleRequest()
 	ds.ByteSize = -1;
 	ds.NumBytesDownloaded  = 0;
 	ds.bInsertedFillerData = false;
-	ds.URL = TimelineAsset->GetMediaURL();
+	ds.URL.URL = TimelineAsset->GetMediaURL();
 	ds.bIsMissingSegment = false;
 	ds.bParseFailure = false;
 	ds.RetryNumber = Request->NumOverallRetries;
@@ -427,7 +427,7 @@ void FStreamReaderMPEGAudio::HandleRequest()
 		{
 			LiveRequest->Handle->SetHeader(TEXT("Icy-Metadata"), TEXT("1"));
 		}
-		LiveRequest->MaxDataBytes = (int32) (PlayerSessionServices->GetOptionValue(MPEGAudio::OptionKeyMPEGAudioMaxPreloadBufferDuration).SafeGetTimeValue(FTimeValue().SetFromMilliseconds(1000 * 90)).GetAsSeconds() * Request->GetBitrate() / 8);
+		LiveRequest->MaxDataBytes = Utils::Min((int32) (PlayerSessionServices->GetOptionValue(MPEGAudio::OptionKeyMPEGAudioMaxPreloadBufferDuration).SafeGetTimeValue(FTimeValue().SetFromMilliseconds(1000 * 180)).GetAsSeconds() * Request->GetBitrate() / 8), (int32)(8<<20));
 		LiveRequest->Handle->SetActivityTimeout(PlayerSessionServices->GetOptionValue(MPEGAudio::OptionKeyMPEGAudioLoadNoDataTimeout).SafeGetTimeValue(FTimeValue().SetFromMilliseconds(1000 * 5)).GetAsSeconds());
 		LiveRequest->Handle->ProcessRequest();
 	}
@@ -553,7 +553,7 @@ void FStreamReaderMPEGAudio::HandleRequest()
 	TSharedPtrTS<FBufferSourceInfo> BufferSourceInfo = MakeSharedTS<FBufferSourceInfo>();
 	BufferSourceInfo->PeriodID = ds.MediaAssetID;
 	BufferSourceInfo->PeriodAdaptationSetID = ds.MediaAssetID + TEXT(".") + ds.AdaptationSetID;
-	BufferSourceInfo->Language = TEXT("und");
+	BCP47::ParseRFC5646Tag(BufferSourceInfo->LanguageTag, FString(TEXT("und")));
 	BufferSourceInfo->Codec = TEXT("mp4a.6b");
 	BufferSourceInfo->HardIndex = 0;
 	BufferSourceInfo->PlaybackSequenceID = Request->GetPlaybackSequenceID();
@@ -670,12 +670,6 @@ void FStreamReaderMPEGAudio::HandleRequest()
 
 					AccessUnit->AUSize = (uint32) NextAUFrameSize;
 					AccessUnit->AUCodecData = AUCodecData;
-					AccessUnit->DropState = FAccessUnit::EDropState::None;
-					if (AccessUnit->PTS >= AccessUnit->LatestPTS)
-					{
-						AccessUnit->DropState |= FAccessUnit::EDropState::TooLate;
-					}
-
 					// Set the sequence index member and update all timestamps with it as well.
 					AccessUnit->SequenceIndex = Request->TimestampSequenceIndex;
 					AccessUnit->DTS.SetSequenceIndex(Request->TimestampSequenceIndex);
@@ -808,10 +802,6 @@ void FStreamReaderMPEGAudio::HandleRequest()
 	}
 
 	// Set up download stat fields.
-	if (Request->ConnectionInfo.EffectiveURL.Len())
-	{
-		ds.URL = Request->ConnectionInfo.EffectiveURL;
-	}
 	ds.HTTPStatusCode = Request->ConnectionInfo.StatusInfo.HTTPStatus;
 	ds.TimeToFirstByte = Request->ConnectionInfo.TimeUntilFirstByte;
 	ds.TimeToDownload = (Request->ConnectionInfo.RequestEndTime - Request->ConnectionInfo.RequestStartTime).GetAsSeconds();
@@ -824,7 +814,7 @@ void FStreamReaderMPEGAudio::HandleRequest()
 		ds.FailureReason = ParsingErrorMessage;
 	}
 	ds.bWasSuccessful = !bHasErrored;
-	ds.URL = Request->ConnectionInfo.EffectiveURL;
+	ds.URL.URL = Request->ConnectionInfo.EffectiveURL;
 	ds.HTTPStatusCode = Request->ConnectionInfo.StatusInfo.HTTPStatus;
 	ds.DurationDownloaded = DurationSuccessfullyRead.GetAsSeconds();
 	ds.DurationDelivered = DurationSuccessfullyDelivered.GetAsSeconds();

@@ -2,132 +2,188 @@
 
 #include "GameFramework/CameraRigParameterInterop.h"
 
+#include "Blueprint/BlueprintExceptionInfo.h"
+#include "Core/CameraObjectInterfaceParameterDefinition.h"
 #include "Core/CameraRigAsset.h"
 #include "Core/CameraNodeEvaluator.h"
 #include "Core/CameraVariableTable.h"
-#include "GameFramework/BlueprintCameraVariableTable.h"
+#include "GameFramework/BlueprintCameraEvaluationDataRef.h"
 
 #define LOCTEXT_NAMESPACE "CameraRigParameterInterop"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CameraRigParameterInterop)
-
-namespace UE::Cameras::Private
-{
-
-template<typename VariableAssetType>
-void SetCameraRigParameter(FBlueprintCameraVariableTable& VariableTable, VariableAssetType* PrivateVariable, typename VariableAssetType::ValueType Value)
-{
-	if (!VariableTable.IsValid())
-	{
-		FFrame::KismetExecutionMessage(TEXT("Invalid camera variable table was passed."), ELogVerbosity::Error);
-		return;
-	}
-	if (PrivateVariable == nullptr)
-	{
-		FFrame::KismetExecutionMessage(TEXT("No camera rig was passed."), ELogVerbosity::Error);
-		return;
-	}
-
-	VariableTable.GetVariableTable()->SetValue(PrivateVariable, Value, true);
-}
-
-}  // namespace UE::Cameras::Private
 
 UCameraRigParameterInterop::UCameraRigParameterInterop(const FObjectInitializer& ObjectInit)
 	: Super(ObjectInit)
 {
 }
 
-void UCameraRigParameterInterop::SetBooleanParameter(FBlueprintCameraVariableTable& VariableTable, UCameraRigAsset* CameraRig, const FString& ParameterName, bool bParameterValue)
+void UCameraRigParameterInterop::GetCameraParameter(const FBlueprintCameraEvaluationDataRef& CameraData, UCameraRigAsset* CameraRig, FName ParameterName, int32& ReturnValue)
 {
-	UE::Cameras::Private::SetCameraRigParameter(
-			VariableTable, 
-			Cast<UBooleanCameraVariable>(GetParameterPrivateVariable(CameraRig, ParameterName)), 
-			bParameterValue);
+	checkNoEntry();
 }
 
-void UCameraRigParameterInterop::SetIntegerParameter(FBlueprintCameraVariableTable& VariableTable, UCameraRigAsset* CameraRig, const FString& ParameterName, int32 ParameterValue)
+void UCameraRigParameterInterop::SetCameraParameter(const FBlueprintCameraEvaluationDataRef& CameraData, UCameraRigAsset* CameraRig, FName ParameterName, const int32& NewValue)
 {
-	UE::Cameras::Private::SetCameraRigParameter(
-			VariableTable, 
-			Cast<UInteger32CameraVariable>(GetParameterPrivateVariable(CameraRig, ParameterName)), 
-			ParameterValue);
+	checkNoEntry();
 }
 
-void UCameraRigParameterInterop::SetFloatParameter(FBlueprintCameraVariableTable& VariableTable, UCameraRigAsset* CameraRig, const FString& ParameterName, double ParameterValue)
+DEFINE_FUNCTION(UCameraRigParameterInterop::execGetCameraParameter)
 {
-	UE::Cameras::Private::SetCameraRigParameter(
-			VariableTable, 
-			Cast<UFloatCameraVariable>(GetParameterPrivateVariable(CameraRig, ParameterName)),
-			(float)ParameterValue);
-}
+	P_GET_STRUCT_REF(FBlueprintCameraEvaluationDataRef, CameraData);
+	P_GET_OBJECT(UCameraRigAsset, CameraRig);
+	P_GET_STRUCT(FName, ParameterName);
 
-void UCameraRigParameterInterop::SetDoubleParameter(FBlueprintCameraVariableTable& VariableTable, UCameraRigAsset* CameraRig, const FString& ParameterName, double ParameterValue)
-{
-	UE::Cameras::Private::SetCameraRigParameter(
-			VariableTable, 
-			Cast<UDoubleCameraVariable>(GetParameterPrivateVariable(CameraRig, ParameterName)),
-			ParameterValue);
-}
+	// Read wildcard value input.
+	Stack.MostRecentPropertyAddress = nullptr;
+	Stack.MostRecentPropertyContainer = nullptr;
+	Stack.StepCompiledIn<FProperty>(nullptr);
 
-void UCameraRigParameterInterop::SetVector2Parameter(FBlueprintCameraVariableTable& VariableTable, UCameraRigAsset* CameraRig, const FString& ParameterName, FVector2D ParameterValue)
-{
-	UE::Cameras::Private::SetCameraRigParameter(
-			VariableTable, 
-			Cast<UVector2dCameraVariable>(GetParameterPrivateVariable(CameraRig, ParameterName)),
-			ParameterValue);
-}
+	const FProperty* TargetProperty = Stack.MostRecentProperty;
+	void* TargetPtr = Stack.MostRecentPropertyAddress;
 
-void UCameraRigParameterInterop::SetVector3Parameter(FBlueprintCameraVariableTable& VariableTable, UCameraRigAsset* CameraRig, const FString& ParameterName, FVector ParameterValue)
-{
-	UE::Cameras::Private::SetCameraRigParameter(
-			VariableTable, 
-			Cast<UVector3dCameraVariable>(GetParameterPrivateVariable(CameraRig, ParameterName)),
-			ParameterValue);
-}
+	P_FINISH;
 
-void UCameraRigParameterInterop::SetVector4Parameter(FBlueprintCameraVariableTable& VariableTable, UCameraRigAsset* CameraRig, const FString& ParameterName, FVector4 ParameterValue)
-{
-	UE::Cameras::Private::SetCameraRigParameter(
-			VariableTable, 
-			Cast<UVector4dCameraVariable>(GetParameterPrivateVariable(CameraRig, ParameterName)),
-			ParameterValue);
-}
-
-void UCameraRigParameterInterop::SetRotatorParameter(FBlueprintCameraVariableTable& VariableTable, UCameraRigAsset* CameraRig, const FString& ParameterName, FRotator ParameterValue)
-{
-	UE::Cameras::Private::SetCameraRigParameter(
-			VariableTable, 
-			Cast<URotator3dCameraVariable>(GetParameterPrivateVariable(CameraRig, ParameterName)),
-			ParameterValue);
-}
-
-void UCameraRigParameterInterop::SetTransformParameter(FBlueprintCameraVariableTable& VariableTable, UCameraRigAsset* CameraRig, const FString& ParameterName, FTransform ParameterValue)
-{
-	UE::Cameras::Private::SetCameraRigParameter(
-			VariableTable, 
-			Cast<UTransform3dCameraVariable>(GetParameterPrivateVariable(CameraRig, ParameterName)),
-			ParameterValue);
-}
-
-UCameraVariableAsset* UCameraRigParameterInterop::GetParameterPrivateVariable(UCameraRigAsset* CameraRig, const FString& ParameterName)
-{
-	UCameraRigInterfaceParameter* InterfaceParameter = CameraRig->Interface.FindInterfaceParameterByName(ParameterName);
-	if (!InterfaceParameter)
+	if (TargetProperty == nullptr || TargetPtr == nullptr)
 	{
-		const FText Text = LOCTEXT("NoSuchParameter", "No parameter '{0}' found on camera rig '{1}'. Setting this camera variable table value will most probably accomplish nothing.");
-		FFrame::KismetExecutionMessage(*FText::Format(Text, FText::FromString(ParameterName), FText::FromString(CameraRig->GetPathName())).ToString(), ELogVerbosity::Warning);
-		return nullptr;
+		FBlueprintExceptionInfo ExceptionInfo(
+			EBlueprintExceptionType::AbortExecution,
+			LOCTEXT("InvalidGetCameraParameterReturnValue", "Failed to resolve ReturnValue for GetCameraParameter")
+		);
+		FBlueprintCoreDelegates::ThrowScriptException(P_THIS, Stack, ExceptionInfo);
 	}
-
-	if (!InterfaceParameter->PrivateVariable)
+	else
 	{
-		const FText Text = LOCTEXT("CameraRigNeedsBuilding", "Parameter '{0}' isn't built. Please build camera rig '{1}'.");
-		FFrame::KismetExecutionMessage(*FText::Format(Text, FText::FromString(ParameterName), FText::FromString(CameraRig->GetPathName())).ToString(), ELogVerbosity::Warning);
-		return nullptr;
-	}
+		P_NATIVE_BEGIN
 
-	return InterfaceParameter->PrivateVariable;
+		using namespace UE::Cameras;
+
+		const FCameraObjectInterfaceParameterDefinition* ParameterDefinition = CameraRig->GetParameterDefinitions()
+			.FindByPredicate(
+				[ParameterName](const FCameraObjectInterfaceParameterDefinition& Item)
+				{
+					return Item.ParameterName == ParameterName;
+				});
+		if (!ParameterDefinition)
+		{
+			FBlueprintExceptionInfo ExceptionInfo(
+				EBlueprintExceptionType::NonFatalError,
+				FText::Format(LOCTEXT("ParameterDefinitionNotFound", "No such camera parameter: {0}"), FText::FromName(ParameterName))
+			);
+			FBlueprintCoreDelegates::ThrowScriptException(P_THIS, Stack, ExceptionInfo);
+		}
+		else if (!CameraData.IsValid())
+		{
+			FBlueprintExceptionInfo ExceptionInfo(
+				EBlueprintExceptionType::NonFatalError,
+				LOCTEXT("InvalidCameraData", "CameraData is an invalid reference")
+			);
+			FBlueprintCoreDelegates::ThrowScriptException(P_THIS, Stack, ExceptionInfo);
+		}
+		else
+		{
+			const FInstancedPropertyBag& DefaultParameters = CameraRig->GetDefaultParameters();
+			const UPropertyBag* PropertyBag = DefaultParameters.GetPropertyBagStruct();
+
+			if (ParameterDefinition->ParameterType == ECameraObjectInterfaceParameterType::Blendable)
+			{
+				const FCameraVariableTable& VariableTable = CameraData.GetResult()->VariableTable;
+				const uint8* RawValue = VariableTable.TryGetValue(ParameterDefinition->VariableID, ParameterDefinition->VariableType, ParameterDefinition->BlendableStructType);
+				if (RawValue)
+				{
+					TargetProperty->CopyCompleteValue(TargetPtr, RawValue);
+				}
+			}
+			else if (ParameterDefinition->ParameterType == ECameraObjectInterfaceParameterType::Data)
+			{
+				const FCameraContextDataTable& ContextDataTable = CameraData.GetResult()->ContextDataTable;
+				const uint8* RawValue = ContextDataTable.TryGetRawDataPtr(ParameterDefinition->DataID, ParameterDefinition->DataType, ParameterDefinition->DataTypeObject);
+				if (RawValue)
+				{
+					TargetProperty->CopyCompleteValue(TargetPtr, RawValue);
+				}
+			}
+		}
+
+		P_NATIVE_END
+	}
+}
+
+DEFINE_FUNCTION(UCameraRigParameterInterop::execSetCameraParameter)
+{
+	P_GET_STRUCT_REF(FBlueprintCameraEvaluationDataRef, CameraData);
+	P_GET_OBJECT(UCameraRigAsset, CameraRig);
+	P_GET_STRUCT(FName, ParameterName);
+
+	// Read wildcard value input.
+	Stack.MostRecentPropertyAddress = nullptr;
+	Stack.MostRecentPropertyContainer = nullptr;
+	Stack.StepCompiledIn<FProperty>(nullptr);
+
+	const FProperty* SourceProperty = Stack.MostRecentProperty;
+	const uint8* SourcePtr = Stack.MostRecentPropertyAddress;
+
+	P_FINISH;
+
+	if (SourceProperty == nullptr || SourcePtr == nullptr)
+	{
+		FBlueprintExceptionInfo ExceptionInfo(
+			EBlueprintExceptionType::AbortExecution,
+			LOCTEXT("InvalidSetCameraParameterNewValue", "Failed to resolve NewValue for SetCameraParameter")
+		);
+		FBlueprintCoreDelegates::ThrowScriptException(P_THIS, Stack, ExceptionInfo);
+	}
+	else
+	{
+		P_NATIVE_BEGIN
+
+		using namespace UE::Cameras;
+
+		const FCameraObjectInterfaceParameterDefinition* ParameterDefinition = CameraRig->GetParameterDefinitions()
+			.FindByPredicate(
+				[ParameterName](const FCameraObjectInterfaceParameterDefinition& Item)
+				{
+					return Item.ParameterName == ParameterName;
+				});
+		if (!ParameterDefinition)
+		{
+			FBlueprintExceptionInfo ExceptionInfo(
+				EBlueprintExceptionType::NonFatalError,
+				FText::Format(LOCTEXT("ParameterDefinitionNotFound", "No such camera parameter: {0}"), FText::FromName(ParameterName))
+			);
+			FBlueprintCoreDelegates::ThrowScriptException(P_THIS, Stack, ExceptionInfo);
+		}
+		else if (!CameraData.IsValid())
+		{
+			FBlueprintExceptionInfo ExceptionInfo(
+				EBlueprintExceptionType::NonFatalError,
+				LOCTEXT("InvalidCameraData", "CameraData is an invalid reference")
+			);
+			FBlueprintCoreDelegates::ThrowScriptException(P_THIS, Stack, ExceptionInfo);
+		}
+		else
+		{
+			const FInstancedPropertyBag& DefaultParameters = CameraRig->GetDefaultParameters();
+			const UPropertyBag* PropertyBag = DefaultParameters.GetPropertyBagStruct();
+
+			if (ParameterDefinition->ParameterType == ECameraObjectInterfaceParameterType::Blendable)
+			{
+				FCameraVariableTable& VariableTable = CameraData.GetResult()->VariableTable;
+				VariableTable.TrySetValue(ParameterDefinition->VariableID, ParameterDefinition->VariableType, ParameterDefinition->BlendableStructType, SourcePtr);
+			}
+			else if (ParameterDefinition->ParameterType == ECameraObjectInterfaceParameterType::Data)
+			{
+				FCameraContextDataTable& ContextDataTable = CameraData.GetResult()->ContextDataTable;
+				uint8* RawValue = ContextDataTable.TryGetMutableRawDataPtr(ParameterDefinition->DataID, ParameterDefinition->DataType, ParameterDefinition->DataTypeObject);
+				if (RawValue)
+				{
+					SourceProperty->CopyCompleteValue(RawValue, SourcePtr);
+				}
+			}
+		}
+
+		P_NATIVE_END
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

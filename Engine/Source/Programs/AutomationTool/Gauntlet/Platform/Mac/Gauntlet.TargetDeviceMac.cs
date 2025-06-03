@@ -50,7 +50,7 @@ namespace Gauntlet
 					// If the build already exists on this drive, we can skip installation
 					string BuildVolume = GetVolumeName(BuildDir);
 					string LocalRoot = GetVolumeName(Environment.CurrentDirectory);
-					if (BuildVolume.Equals(LocalRoot, StringComparison.OrdinalIgnoreCase))
+					if (!string.IsNullOrEmpty(BuildVolume) && BuildVolume.Equals(LocalRoot, StringComparison.OrdinalIgnoreCase))
 					{
 						Log.Info("Build exists on desired volume, skipping installation");
 						return;
@@ -92,7 +92,6 @@ namespace Gauntlet
 					throw new AutomationException("{0} is an invalid build type for {1}!", Build.GetType().Name, Platform);
 			}
 
-			InstallCache = Install;
 			return Install;
 		}
 
@@ -241,7 +240,7 @@ namespace Gauntlet
 			string LocalRoot = GetVolumeName(Environment.CurrentDirectory);
 
 			// Must be on our volume to run
-			if (BuildVolume.Equals(LocalRoot, StringComparison.OrdinalIgnoreCase) == false)
+			if (!string.IsNullOrEmpty(BuildVolume) && BuildVolume.Equals(LocalRoot, StringComparison.OrdinalIgnoreCase) == false)
 			{
 				string SubDir = string.IsNullOrEmpty(AppConfig.Sandbox) ? AppConfig.ProjectName : AppConfig.Sandbox;
 				string InstallDir = Path.Combine(InstallRoot, SubDir, AppConfig.ProcessType.ToString());
@@ -262,18 +261,13 @@ namespace Gauntlet
 			return BuildDir;
 		}
 
-		protected override string GetInstallArtifactPath()
-		{
-			return (InstallCache as DesktopCommonAppInstall<TargetDeviceMac>).ArtifactPath;
-		}
-
 		private string GetTargetBuildDirectory(string BasePath, string Sandbox, string Project, string ProcessType)
 		{
 			string TargetDir = BasePath;
 
 			string BuildVolume = GetVolumeName(TargetDir);
 			string LocalRoot = GetVolumeName(Environment.CurrentDirectory);
-			if (BuildVolume.Equals(LocalRoot, StringComparison.OrdinalIgnoreCase))
+			if (!string.IsNullOrEmpty(BuildVolume) && BuildVolume.Equals(LocalRoot, StringComparison.OrdinalIgnoreCase))
 			{
 				string SubDir = string.IsNullOrEmpty(Sandbox) ? Project : Sandbox;
 				string InstallDir = Path.Combine(InstallRoot, SubDir, ProcessType);

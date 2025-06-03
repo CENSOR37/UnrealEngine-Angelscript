@@ -526,7 +526,6 @@ FGameInstancePIEResult UGameInstance::StartPlayInEditorGameInstance(ULocalPlayer
 		{
 			FRegisterComponentContext Context(PlayWorld);
 			PlayWorld->InitializeActorsForPlay(URL, true, &Context);
-			Context.Process();
 		}
 		// calling it after InitializeActorsForPlay has been called to have all potential bounding boxed initialized
 		FNavigationSystem::AddNavigationSystemToWorld(*PlayWorld, FNavigationSystemRunMode::PIEMode);
@@ -930,14 +929,6 @@ ULocalPlayer* UGameInstance::CreateLocalPlayer(FPlatformUserId UserId, FString& 
 	return NewPlayer;
 }
 
-int32 UGameInstance::AddLocalPlayer(ULocalPlayer* NewLocalPlayer, int32 ControllerId)
-{
-	FPlatformUserId UserId = FGenericPlatformMisc::GetPlatformUserForUserIndex(ControllerId);
-	FInputDeviceId DummyInputDevice = INPUTDEVICEID_NONE;
-	IPlatformInputDeviceMapper::Get().RemapControllerIdToPlatformUserAndDevice(ControllerId, UserId, DummyInputDevice);
-	return AddLocalPlayer(NewLocalPlayer, UserId);
-}
-
 int32 UGameInstance::AddLocalPlayer(ULocalPlayer* NewLocalPlayer, FPlatformUserId UserId)
 {
 	if (NewLocalPlayer == nullptr)
@@ -1024,6 +1015,7 @@ bool UGameInstance::RemoveLocalPlayer(ULocalPlayer* ExistingPlayer)
 	if (!UObjectBaseUtility::IsGarbageEliminationEnabled())
 	{
 		ExistingPlayer->MarkAsGarbage();
+		GEngine->ForceGarbageCollection();
 	}
 
 	return true;
@@ -1181,6 +1173,12 @@ ULocalPlayer* UGameInstance::FindLocalPlayerFromPlatformUserId(const FPlatformUs
 	}
 
 	return nullptr;
+}
+
+ULocalPlayer* UGameInstance::FindLocalPlayerFromDeviceId(const FInputDeviceId DeviceID) const
+{
+	const FPlatformUserId UserId = IPlatformInputDeviceMapper::Get().GetUserForInputDevice(DeviceID);
+	return FindLocalPlayerFromPlatformUserId(UserId);
 }
 
 ULocalPlayer* UGameInstance::FindLocalPlayerFromUniqueNetId(const FUniqueNetId& UniqueNetId) const

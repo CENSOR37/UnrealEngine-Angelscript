@@ -58,7 +58,7 @@ protected:
 	virtual void OnFrameCaptured_AnyThread(const FCaptureBaseData& InBaseData, TSharedPtr<FMediaCaptureUserData, ESPMode::ThreadSafe> InUserData, const FMediaCaptureResourceData& InResourceData) override;
 	virtual bool SupportsAnyThreadCapture() const override;
 	virtual const FMatrix& GetRGBToYUVConversionMatrix() const override;
-
+	virtual void WaitForGPU(FRHITexture* InRHITexture) override;
 private:
 	struct FAjaOutputCallback;
 	friend FAjaOutputCallback;
@@ -126,9 +126,6 @@ private:
 	
 	/** Textures to release when the capture has stopped. Must be released after GPUTextureTransfer textures have been unregistered. */
 	TArray<FTextureRHIRef> TexturesToRelease;
-
-	/** Whether or not GPUTextureTransfer was initialized successfully. */
-	bool bGPUTextureTransferAvailable = false;
 
 	/** Handle for the delegate used to clean up AJA on editor shutdown. */
 	FDelegateHandle CanCloseEditorDelegateHandle;

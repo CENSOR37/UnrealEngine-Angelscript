@@ -5,17 +5,233 @@
 #include "Dataflow/DataflowConnectionTypes.h"
 #include "Dataflow/DataflowEditorModule.h"
 #include "Dataflow/DataflowRenderingFactory.h"
+#include "Dataflow/DataflowMesh.h"
 #include "DynamicMesh/DynamicMesh3.h"
+#include "DynamicMesh/MeshNormals.h"
 #include "Field/FieldSystemTypes.h"
 #include "GeometryCollection/GeometryCollectionUtility.h"
 #include "GeometryCollection/Facades/CollectionRenderingFacade.h"
 #include "GeometryCollection/Facades/CollectionExplodedVectorFacade.h"
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "GeometryCollection/GeometryCollectionAlgo.h"
+#include "Materials/MaterialInterface.h"
+#include "GeometryCollection/Facades/CollectionUVFacade.h"
+#include "GeometryCollection/Facades/CollectionMeshFacade.h"
 #include "UDynamicMesh.h"
 
 namespace UE::Dataflow
 {
+	namespace Private
+	{
+		int32 DataflowPointRenderLimit = 100000;
+		FAutoConsoleVariableRef CVARDataflowPointRenderLimit(TEXT("p.Dataflow.PointRenderLimit"), DataflowPointRenderLimit,
+			TEXT("Limit for the number of points rendered in a dataflow node visualization. Set to -1 to remove limit."));
+
+
+		void RenderDynamicMesh(GeometryCollection::Facades::FRenderingFacade& RenderCollection, 
+			const FString& GeometryGroupName, 
+			const UE::Geometry::FDynamicMesh3& DynamicMesh, 
+			const TArray<TObjectPtr<UMaterialInterface>>& Materials)
+		{
+			const int32 NumVertices = DynamicMesh.VertexCount();
+			const int32 NumTriangles = DynamicMesh.TriangleCount();
+
+			if (NumVertices > 0 && NumTriangles > 0)
+			{
+				// This will contain the valid triangles only
+				TArray<FIntVector> Tris; Tris.Reserve(DynamicMesh.TriangleCount());
+				TArray<int32> MaterialIDs; MaterialIDs.Reserve(DynamicMesh.TriangleCount());
+				const UE::Geometry::FDynamicMeshMaterialAttribute* const MaterialAttribute = DynamicMesh.Attributes()->GetMaterialID();
+
+				// DynamicMesh.TrianglesItr() returns the valid triangles only
+				for (const int32 TriangleID : DynamicMesh.TriangleIndicesItr())
+				{
+					const UE::Geometry::FIndex3i Tri = DynamicMesh.GetTriangle(TriangleID);
+					Tris.Add(FIntVector(Tri.A, Tri.B, Tri.C));
+					if (MaterialAttribute)
+					{
+						MaterialIDs.Add(MaterialAttribute->GetValue(TriangleID));
+					}
+				}
+
+				// This will contain all the vertices (invalid ones too)
+				// Otherwise the IDs need to be remaped
+				TArray<FVector3f> Vertices; Vertices.AddZeroed(DynamicMesh.MaxVertexID());
+
+				// DynamicMesh.VertexIndicesItr() returns the valid vertices only
+				for (int32 VertexID : DynamicMesh.VertexIndicesItr())
+				{
+					Vertices[VertexID] = (FVector3f)DynamicMesh.GetVertex(VertexID);
+				}
+
+				TArray<FVector3f> VertexNormals;
+				VertexNormals.AddUninitialized(Vertices.Num());
+				if (DynamicMesh.HasVertexNormals())
+				{
+					for (int32 VertexID : DynamicMesh.VertexIndicesItr())
+					{
+						VertexNormals[VertexID] = DynamicMesh.GetVertexNormal(VertexID);
+					}
+				}
+				else if (DynamicMesh.HasAttributes() && DynamicMesh.Attributes()->PrimaryNormals())
+				{
+					const UE::Geometry::FDynamicMeshNormalOverlay* const NormalOverlay = DynamicMesh.Attributes()->PrimaryNormals();
+					for (int32 VertexID : DynamicMesh.VertexIndicesItr())
+					{
+						TArray<int> OverlayElements;
+						NormalOverlay->GetVertexElements(VertexID, OverlayElements);
+
+						FVector3f AvgNormal(0.0f, 0.0f, 0.0f);
+						if (OverlayElements.Num() > 0)
+						{
+							for (int32 ElementID : OverlayElements)
+							{
+								AvgNormal += NormalOverlay->GetElement(ElementID);
+							}
+							AvgNormal /= (float)OverlayElements.Num();
+						}
+
+						VertexNormals[VertexID] = AvgNormal;
+					}
+				}
+				else
+				{
+					// No vertex normals and no overlay: compute per-vertex normals
+					UE::Geometry::FMeshNormals MeshNormals(&DynamicMesh);
+					MeshNormals.ComputeVertexNormals();
+					const TArray<FVector3d>& ComputedNormals = MeshNormals.GetNormals();
+					check(ComputedNormals.Num() == Vertices.Num());
+
+					for (int32 VertexIndex = 0; VertexIndex < Vertices.Num(); ++VertexIndex)
+					{
+						VertexNormals[VertexIndex] = (FVector3f)ComputedNormals[VertexIndex];
+					}
+				}
+
+				// Add VertexNormal and VertexColor
+				TArray<FLinearColor> VertexColors; VertexColors.AddUninitialized(Vertices.Num());
+				
+				if (DynamicMesh.HasVertexColors())
+				{
+					for (int32 VertexID : DynamicMesh.VertexIndicesItr())
+					{
+						VertexColors[VertexID] = DynamicMesh.GetVertexColor(VertexID);
+					}
+				}
+				else
+				{
+					for (int32 VertexIdx = 0; VertexIdx < VertexNormals.Num(); ++VertexIdx)
+					{
+						VertexColors[VertexIdx] = FLinearColor(FDataflowEditorModule::SurfaceColor);
+					}
+				}
+				const int32 NumUVLayers = DynamicMesh.Attributes()->NumUVLayers();
+
+				const int32 GeometryIndex = RenderCollection.StartGeometryGroup(GeometryGroupName);
+
+				if (MaterialIDs.Num() != Tris.Num() || Materials.IsEmpty() || NumUVLayers == 0)
+				{
+					// No materials.
+					RenderCollection.AddSurface(MoveTemp(Vertices), MoveTemp(Tris), MoveTemp(VertexNormals), MoveTemp(VertexColors));
+				}
+				else
+				{
+					// GetUVs and materials.
+					// The render facade currently assumes there are no internal uv seams (i.e., each vertex has one UV, instead of wedges). 
+					// This will be the case for meshes that come from SKMs/SMs/Cloth
+					TArray<const UE::Geometry::FDynamicMeshUVOverlay*> UVLayers;
+					UVLayers.SetNumUninitialized(NumUVLayers);
+					for (int32 Layer = 0; Layer < NumUVLayers; ++Layer)
+					{
+						UVLayers[Layer] = DynamicMesh.Attributes()->GetUVLayer(Layer);
+					}
+
+					TArray<FVector2f> DefaultUVs;
+					DefaultUVs.SetNumZeroed(NumUVLayers);
+
+					TArray<TArray<FVector2f>> UVs;
+					UVs.Init(DefaultUVs, Vertices.Num()); // RenderFacade->DynamicMesh code expects all vertices to have full UV sets.
+
+					for (const int32 TriangleIndex : DynamicMesh.TriangleIndicesItr())
+					{
+						const UE::Geometry::FIndex3i Tri = DynamicMesh.GetTriangle(TriangleIndex);
+
+						for (int32 TriangleVertexIndex = 0; TriangleVertexIndex < 3; ++TriangleVertexIndex)
+						{
+							const int32 VertexIndex = Tri[TriangleVertexIndex];
+
+							for (int32 Layer = 0; Layer < NumUVLayers; ++Layer)
+							{
+								if (UVLayers[Layer])
+								{
+									UVs[VertexIndex][Layer] = UVLayers[Layer]->GetElementAtVertex(TriangleIndex, VertexIndex);
+								}
+							}
+						}
+					}
+
+					TArray<FString> MaterialPaths;
+					MaterialPaths.Reserve(Materials.Num());
+					for (const TObjectPtr<UMaterialInterface>& Material : Materials)
+					{
+						MaterialPaths.Add(Material ? Material->GetPathName() : "");
+					}
+
+					RenderCollection.AddSurface(MoveTemp(Vertices), MoveTemp(Tris), MoveTemp(VertexNormals), MoveTemp(VertexColors), MoveTemp(UVs), MoveTemp(MaterialIDs), MoveTemp(MaterialPaths));
+
+				}
+
+				RenderCollection.EndGeometryGroup(GeometryIndex);
+			}
+		}
+
+
+		void RenderDynamicMeshUV(GeometryCollection::Facades::FRenderingFacade& RenderCollection,
+			const FString& GeometryGroupName,
+			const UE::Geometry::FDynamicMesh3& DynamicMesh,
+			int32 UVChannel)
+		{
+			using namespace UE::Geometry;
+
+			const int32 NumVertices = DynamicMesh.VertexCount();
+			const int32 NumTriangles = DynamicMesh.TriangleCount();
+			const int32 NumUVLayers = DynamicMesh.Attributes()->NumUVLayers();
+
+			if (NumVertices > 0 && NumTriangles > 0 && NumUVLayers > UVChannel)
+			{
+				const FDynamicMeshUVOverlay* const UVOverlay = DynamicMesh.Attributes()->GetUVLayer(UVChannel);
+
+				TArray<FIntVector> Tris; 
+				Tris.Reserve(DynamicMesh.TriangleCount());
+				for (const int32 TriangleID : DynamicMesh.TriangleIndicesItr())
+				{
+					const FIndex3i UVTriangle = UVOverlay->GetTriangle(TriangleID);
+					Tris.Add(FIntVector(UVTriangle.A, UVTriangle.B, UVTriangle.C));
+				}
+
+				TArray<FVector3f> UVVertices; 
+				UVVertices.AddZeroed(UVOverlay->ElementCount());
+				for (int32 ElementID : UVOverlay->ElementIndicesItr())
+				{
+					UVVertices[ElementID] = FVector3f(UVOverlay->GetElement(ElementID)[0], UVOverlay->GetElement(ElementID)[1], 0.0f);
+				}
+
+				TArray<FVector3f> VertexNormals;
+				VertexNormals.Init(FVector3f(0.0, 0.0, 1.0), UVVertices.Num());
+
+				TArray<FLinearColor> VertexColors;
+				VertexColors.Init(FLinearColor(0,0,0,0), UVVertices.Num());
+
+				const int32 GeometryIndex = RenderCollection.StartGeometryGroup(GeometryGroupName);
+
+				RenderCollection.AddSurface(MoveTemp(UVVertices), MoveTemp(Tris), MoveTemp(VertexNormals), MoveTemp(VertexColors));
+
+				RenderCollection.EndGeometryGroup(GeometryIndex);
+			}
+		}
+
+	}
+
 	void RenderBasicGeometryCollection(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const UE::Dataflow::FGraphRenderingState& State, TArray<FLinearColor>* VertexColorOverride = nullptr)
 	{
 		FManagedArrayCollection Default;
@@ -249,7 +465,68 @@ namespace UE::Dataflow
 		}
 	}
 
-	
+	void RenderGeometryCollectionUV(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const UE::Dataflow::FGraphRenderingState& State, TArray<FLinearColor>* VertexColorOverride = nullptr)
+	{
+		const TArray<FName>& RenderOutputs = State.GetRenderOutputs();
+		if (RenderOutputs.Num() == 0)
+		{
+			return; // no outputs
+		}
+		const FName PrimaryOutput = RenderOutputs[0]; // "Collection"
+		const FName UVChannelOutput = (RenderOutputs.Num() > 1)? RenderOutputs[1]: NAME_None; // "UVChannel"
+
+		const FManagedArrayCollection Default;
+		const FManagedArrayCollection& Collection = State.GetValue<FManagedArrayCollection>(PrimaryOutput, Default);
+
+		const int32 DefaultUVChannel = 0;
+		int32 UVChannel = (UVChannelOutput.IsNone())? DefaultUVChannel: State.GetValue<int32>(UVChannelOutput, DefaultUVChannel);
+
+		const GeometryCollection::Facades::FCollectionUVFacade UVFacade(Collection);
+		if (!UVFacade.IsValid())
+		{
+			return; // no UV data 
+		}
+		if (UVFacade.FindUVLayer(UVChannel) == nullptr)
+		{
+			UVChannel = 0;
+		}
+
+		const GeometryCollection::Facades::FCollectionMeshFacade MeshFacade(Collection);
+		if (!MeshFacade.IndicesAttribute.IsValid())
+		{
+			return; // no face nothing to render
+		}
+
+		TArray<FIntVector> Triangles;
+		Triangles.Reserve(MeshFacade.IndicesAttribute.Num());
+		for (int32 TriangleIdx = 0; TriangleIdx < MeshFacade.IndicesAttribute.Num(); ++TriangleIdx)
+		{
+			const bool IsVisible = (MeshFacade.VisibleAttribute.IsValid()) ? MeshFacade.VisibleAttribute.Get()[TriangleIdx] : true;
+			if (IsVisible)
+			{
+				Triangles.Add(MeshFacade.IndicesAttribute[TriangleIdx]);
+			}
+		}
+
+		const TManagedArray<FVector2f>& UVs = UVFacade.GetUVLayer(UVChannel);
+		TArray<FVector3f> UVVertices;
+		UVVertices.Reserve(UVs.Num());
+		for (int32 UvIdx = 0; UvIdx < UVs.Num(); ++UvIdx)
+		{
+			const FVector2f& Uv = UVs[UvIdx];
+			UVVertices.Add(FVector3f(Uv.X, Uv.Y, 0.f));
+		}
+
+		TArray<FVector3f> VertexNormals;
+		VertexNormals.Init(FVector3f(0.0, 0.0, 1.0), UVVertices.Num());
+
+		TArray<FLinearColor> VertexColors;
+		VertexColors.Init(FLinearColor(0, 0, 0, 0), UVVertices.Num());
+
+		const int32 GeometryIndex = RenderCollection.StartGeometryGroup(FGeometryCollection::GeometryGroup.ToString());
+		RenderCollection.AddSurface(MoveTemp(UVVertices), MoveTemp(Triangles), MoveTemp(VertexNormals), MoveTemp(VertexColors));
+		RenderCollection.EndGeometryGroup(GeometryIndex);
+	}
 
 	class FGeometryCollectionSurfaceRenderCallbacks : public FRenderingFactory::ICallbackInterface
 	{
@@ -260,7 +537,7 @@ namespace UE::Dataflow
 
 		virtual bool CanRender(const UE::Dataflow::IDataflowConstructionViewMode& ViewMode) const override
 		{
-			return (ViewMode.GetName() == FDataflowConstruction3DViewMode::Name);
+			return (ViewMode.GetName() == FDataflowConstruction3DViewMode::Name || ViewMode.GetName() == FDataflowConstructionUVViewMode::Name);
 		}
 
 		virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const FGraphRenderingState& State) override
@@ -276,7 +553,6 @@ namespace UE::Dataflow
 				const bool bFoundTransforms = Collection.FindAttributeTyped<FTransform3f>(FTransformCollection::TransformAttribute, FTransformCollection::TransformGroup) != nullptr;
 				const bool bFoundBoneMap = Collection.FindAttributeTyped<int32>("BoneMap", FGeometryCollection::VerticesGroup) != nullptr;
 				const bool bFoundParents = Collection.FindAttributeTyped<int32>(FTransformCollection::ParentAttribute, FTransformCollection::TransformGroup) != nullptr;
-				UE_LOG(LogTemp, Warning, TEXT("Render GC with found params = %d %d %d %d %d"), bFoundIndices, bFoundVertices, bFoundTransforms, bFoundBoneMap, bFoundParents);
 				bool bFoundRenderData = bFoundIndices && bFoundVertices && bFoundTransforms && bFoundBoneMap && bFoundParents
 					&& Collection.NumElements(FTransformCollection::TransformGroup) > 0;
 
@@ -284,17 +560,23 @@ namespace UE::Dataflow
 				const bool bFoundVertexCount = Collection.FindAttributeTyped<int32>("VertexCount", FGeometryCollection::GeometryGroup) != nullptr;
 				const bool bFoundFaceStart = Collection.FindAttributeTyped<int32>("FaceStart", FGeometryCollection::GeometryGroup) != nullptr;
 				const bool bFoundFaceCount = Collection.FindAttributeTyped<int32>("FaceCount", FGeometryCollection::GeometryGroup) != nullptr;
-				UE_LOG(LogTemp, Warning, TEXT("Render GC with found mesh group params = %d %d %d %d"), bFoundVertexStart, bFoundVertexCount, bFoundFaceStart, bFoundFaceCount);
 				bool bFoundGeometryAttributes = bFoundVertexStart && bFoundVertexCount && bFoundFaceStart && bFoundFaceCount
 					&& Collection.NumElements(FGeometryCollection::GeometryGroup) > 0;
 
-				if (bFoundRenderData && bFoundGeometryAttributes)
+				if (State.GetViewMode().GetName() == Dataflow::FDataflowConstruction3DViewMode::Name)
 				{
-					RenderMeshIndexedGeometryCollection(RenderCollection, State);
+					if (bFoundRenderData && bFoundGeometryAttributes)
+					{
+						RenderMeshIndexedGeometryCollection(RenderCollection, State);
+					}
+					else if (bFoundRenderData)
+					{
+						RenderBasicGeometryCollection(RenderCollection, State);
+					}
 				}
-				else if (bFoundRenderData)
+				else if (State.GetViewMode().GetName() == Dataflow::FDataflowConstructionUVViewMode::Name)
 				{
-					RenderBasicGeometryCollection(RenderCollection, State);
+					RenderGeometryCollectionUV(RenderCollection, State);
 				}
 			}
 		}
@@ -326,7 +608,6 @@ namespace UE::Dataflow
 				const bool bFoundTransforms = Collection.FindAttributeTyped<FTransform3f>(FTransformCollection::TransformAttribute, FTransformCollection::TransformGroup) != nullptr;
 				const bool bFoundBoneMap = Collection.FindAttributeTyped<int32>("BoneMap", FGeometryCollection::VerticesGroup) != nullptr;
 				const bool bFoundParents = Collection.FindAttributeTyped<int32>(FTransformCollection::ParentAttribute, FTransformCollection::TransformGroup) != nullptr;
-				UE_LOG(LogTemp, Warning, TEXT("Render GC with found params = %d %d %d %d %d"), bFoundIndices, bFoundVertices, bFoundTransforms, bFoundBoneMap, bFoundParents);
 				bool bFoundRenderData = bFoundIndices && bFoundVertices && bFoundTransforms && bFoundBoneMap && bFoundParents
 					&& Collection.NumElements(FTransformCollection::TransformGroup) > 0;
 
@@ -334,7 +615,6 @@ namespace UE::Dataflow
 				const bool bFoundVertexCount = Collection.FindAttributeTyped<int32>("VertexCount", FGeometryCollection::GeometryGroup) != nullptr;
 				const bool bFoundFaceStart = Collection.FindAttributeTyped<int32>("FaceStart", FGeometryCollection::GeometryGroup) != nullptr;
 				const bool bFoundFaceCount = Collection.FindAttributeTyped<int32>("FaceCount", FGeometryCollection::GeometryGroup) != nullptr;
-				UE_LOG(LogTemp, Warning, TEXT("Render GC with found mesh group params = %d %d %d %d"), bFoundVertexStart, bFoundVertexCount, bFoundFaceStart, bFoundFaceCount);
 				bool bFoundGeometryAttributes = bFoundVertexStart && bFoundVertexCount && bFoundFaceStart && bFoundFaceCount
 					&& Collection.NumElements(FGeometryCollection::GeometryGroup) > 0;
 
@@ -425,49 +705,71 @@ namespace UE::Dataflow
 				{
 					const UE::Geometry::FDynamicMesh3& DynamicMesh = Mesh->GetMeshRef();
 
-					const int32 NumVertices = DynamicMesh.VertexCount();
-					const int32 NumTriangles = DynamicMesh.TriangleCount();
-
-					if (NumVertices > 0 && NumTriangles > 0)
+					TArray<TObjectPtr<UMaterialInterface>> Materials;
+					if (State.GetRenderOutputs().IsValidIndex(1))
 					{
-						// This will contain the valid triangles only
-						TArray<FIntVector> Tris; Tris.Reserve(DynamicMesh.TriangleCount());
-
-						// DynamicMesh.TrianglesItr() returns the valid triangles only
-						for (UE::Geometry::FIndex3i Tri : DynamicMesh.TrianglesItr())
-						{
-							Tris.Add(FIntVector(Tri.A, Tri.B, Tri.C));
-						}
-
-						// This will contain all the vertices (invalid ones too)
-						// Otherwise the IDs need to be remaped
-						TArray<FVector3f> Vertices; Vertices.AddZeroed(DynamicMesh.MaxVertexID());
-
-						// DynamicMesh.VertexIndicesItr() returns the valid vertices only
-						for (int32 VertexID : DynamicMesh.VertexIndicesItr())
-						{
-							Vertices[VertexID] = (FVector3f)DynamicMesh.GetVertex(VertexID);
-						}
-
-						// Add VertexNormal and VertexColor
-						TArray<FVector3f> VertexNormals; VertexNormals.AddUninitialized(Vertices.Num());
-						TArray<FLinearColor> VertexColors; VertexColors.AddUninitialized(Vertices.Num());
-						for (int32 VertexIdx = 0; VertexIdx < VertexNormals.Num(); ++VertexIdx)
-						{
-							// TODO: Get the normal from FDynamicMesh3
-							VertexNormals[VertexIdx] = FVector3f(0.f);
-							VertexColors[VertexIdx] = FLinearColor(FDataflowEditorModule::SurfaceColor);
-						}
-
-						int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
-						RenderCollection.AddSurface(MoveTemp(Vertices), MoveTemp(Tris), MoveTemp(VertexNormals), MoveTemp(VertexColors));
-						RenderCollection.EndGeometryGroup(GeometryIndex);
+						TArray<TObjectPtr<UMaterialInterface>> MaterialsDefault;
+						Materials = State.GetValue<TArray<TObjectPtr<UMaterialInterface>>>(State.GetRenderOutputs()[1], MaterialsDefault);
 					}
+
+					Private::RenderDynamicMesh(RenderCollection, State.GetGuid().ToString(), DynamicMesh, Materials);
 				}
 			}
 		}
 	};
 
+
+	class FDataflowMeshSurfaceRenderCallbacks : public FRenderingFactory::ICallbackInterface
+	{
+		virtual UE::Dataflow::FRenderKey GetRenderKey() const override
+		{
+			return { "SurfaceRender", FName("UDataflowMesh") };
+		}
+
+		virtual bool CanRender(const UE::Dataflow::IDataflowConstructionViewMode& ViewMode) const override
+		{
+			return (ViewMode.GetName() == FDataflowConstruction3DViewMode::Name || ViewMode.GetName() == FDataflowConstructionUVViewMode::Name);
+		}
+
+		virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const FGraphRenderingState& State) override
+		{
+			if (State.GetRenderOutputs().Num())
+			{
+				const TArray<FName>& RenderOutputs = State.GetRenderOutputs();
+				if (RenderOutputs.Num() == 0)
+				{
+					return; // no outputs
+				}
+				FName PrimaryOutput = State.GetRenderOutputs()[0];
+
+				TObjectPtr<UDataflowMesh> Default;
+				if (const TObjectPtr<UDataflowMesh> Mesh = State.GetValue(PrimaryOutput, Default))
+				{
+					if (const UE::Geometry::FDynamicMesh3* const DynamicMesh = Mesh->GetDynamicMesh())
+					{
+						if (State.GetViewMode().GetName() == Dataflow::FDataflowConstruction3DViewMode::Name)
+						{
+							Private::RenderDynamicMesh(RenderCollection, State.GetGuid().ToString(), *DynamicMesh, Mesh->GetMaterials());
+						}
+						else if (State.GetViewMode().GetName() == Dataflow::FDataflowConstructionUVViewMode::Name)
+						{
+							if (DynamicMesh->HasAttributes())
+							{
+								const FName UVChannelOutput = (RenderOutputs.Num() > 1) ? RenderOutputs[1] : NAME_None; // "UVChannel"
+								const int32 DefaultUVChannel = 0;
+								const int32 UVChannel = (UVChannelOutput.IsNone()) ? DefaultUVChannel : State.GetValue<int32>(UVChannelOutput, DefaultUVChannel);
+
+								if (DynamicMesh->Attributes()->NumUVLayers() > UVChannel)
+								{
+									Private::RenderDynamicMeshUV(RenderCollection, State.GetGuid().ToString(), *DynamicMesh, UVChannel);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	};
 
 	class FBoxSurfaceRenderCallbacks : public FRenderingFactory::ICallbackInterface
 	{
@@ -490,51 +792,219 @@ namespace UE::Dataflow
 				FBox Default(ForceInit);
 				const FBox& Box = State.GetValue<FBox>(PrimaryOutput, Default);
 
-				const int32 NumVertices = 8;
-				const int32 NumTriangles = 12;
-
-				TArray<FVector3f> Vertices; Vertices.AddUninitialized(NumVertices);
-				TArray<FIntVector> Tris; Tris.AddUninitialized(NumTriangles);
-
-				FVector Min = Box.Min;
-				FVector Max = Box.Max;
-
-				// Add vertices
-				Vertices[0] = FVector3f(Min);
-				Vertices[1] = FVector3f(Max.X, Min.Y, Min.Z);
-				Vertices[2] = FVector3f(Max.X, Max.Y, Min.Z);
-				Vertices[3] = FVector3f(Min.X, Max.Y, Min.Z);
-				Vertices[4] = FVector3f(Min.X, Min.Y, Max.Z);
-				Vertices[5] = FVector3f(Max.X, Min.Y, Max.Z);
-				Vertices[6] = FVector3f(Max);
-				Vertices[7] = FVector3f(Min.X, Max.Y, Max.Z);
-
-				// Add triangles
-				Tris[0] = FIntVector(0, 1, 3); Tris[1] = FIntVector(1, 2, 3);
-				Tris[2] = FIntVector(0, 4, 1); Tris[3] = FIntVector(4, 5, 1);
-				Tris[4] = FIntVector(5, 2, 1); Tris[5] = FIntVector(5, 6, 2);
-				Tris[6] = FIntVector(3, 2, 6); Tris[7] = FIntVector(7, 3, 6);
-				Tris[8] = FIntVector(0, 3, 7); Tris[9] = FIntVector(4, 0, 7);
-				Tris[10] = FIntVector(5, 4, 7); Tris[11] = FIntVector(5, 7, 6);
-
-				TArray<FVector3f> VertexNormals; VertexNormals.AddUninitialized(NumVertices);
-				// TODO: Compute vertex normals
-
-				// Add VertexNormal and VertexColor
-				TArray<FLinearColor> VertexColors; VertexColors.AddUninitialized(Vertices.Num());
-				for (int32 VertexIdx = 0; VertexIdx < VertexNormals.Num(); ++VertexIdx)
-				{
-					VertexNormals[VertexIdx] = FVector3f(0.f);
-					VertexColors[VertexIdx] = FLinearColor(FDataflowEditorModule::SurfaceColor);
-				}
-
 				int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
-				RenderCollection.AddSurface(MoveTemp(Vertices), MoveTemp(Tris), MoveTemp(VertexNormals), MoveTemp(VertexColors));
+				RenderCollection.AddBox(FVector3f(Box.Min), FVector3f(Box.Max));
 				RenderCollection.EndGeometryGroup(GeometryIndex);
 			}
 		}
 	};
 
+
+	class FSphereSurfaceRenderCallbacks : public FRenderingFactory::ICallbackInterface
+	{
+		virtual UE::Dataflow::FRenderKey GetRenderKey() const override
+		{
+			return { "SurfaceRender", FName("FSphere") };
+		}
+
+		virtual bool CanRender(const UE::Dataflow::IDataflowConstructionViewMode& ViewMode) const override
+		{
+			return (ViewMode.GetName() == FDataflowConstruction3DViewMode::Name);
+		}
+
+		virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const FGraphRenderingState& State) override
+		{
+			if (State.GetRenderOutputs().Num())
+			{
+				FName PrimaryOutput = State.GetRenderOutputs()[0]; // "Sphere"
+
+				FSphere Default(ForceInit);
+				const FSphere& Sphere = State.GetValue<FSphere>(PrimaryOutput, Default);
+
+				int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
+				RenderCollection.AddSphere(FVector3f(Sphere.Center), float(Sphere.W), FLinearColor(FDataflowEditorModule::SurfaceColor));
+				RenderCollection.EndGeometryGroup(GeometryIndex);
+			}
+		}
+	};
+
+	class FPointRenderCallbacks : public FRenderingFactory::ICallbackInterface
+	{
+		virtual UE::Dataflow::FRenderKey GetRenderKey() const override
+		{
+			return { "PointRender", FName("FVector") };
+		}
+
+		virtual bool CanRender(const UE::Dataflow::IDataflowConstructionViewMode& ViewMode) const override
+		{
+			return (ViewMode.GetName() == FDataflowConstruction3DViewMode::Name);
+		}
+
+		virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const FGraphRenderingState& State) override
+		{
+			if (State.GetRenderOutputs().Num())
+			{
+				FName PrimaryOutput = State.GetRenderOutputs()[0]; // "Point"
+
+				FVector Default;
+				const FVector& Point = State.GetValue<FVector>(PrimaryOutput, Default);
+
+
+
+				int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
+				RenderCollection.AddPoint(FVector3f(Point));
+				RenderCollection.EndGeometryGroup(GeometryIndex);
+			}
+		}
+	};
+
+	class FPointsRenderCallbacks : public FRenderingFactory::ICallbackInterface
+	{
+		virtual UE::Dataflow::FRenderKey GetRenderKey() const override
+		{
+			return { "PointsRender", FName("TArray<FVector>") };
+		}
+
+		virtual bool CanRender(const UE::Dataflow::IDataflowConstructionViewMode& ViewMode) const override
+		{
+			return (ViewMode.GetName() == FDataflowConstruction3DViewMode::Name);
+		}
+
+		virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const FGraphRenderingState& State) override
+		{
+			if (State.GetRenderOutputs().Num())
+			{
+				FName PrimaryOutput = State.GetRenderOutputs()[0]; // "Points"
+
+				TArray<FVector> Default;
+				const TArray<FVector>& Points = State.GetValue<TArray<FVector>>(PrimaryOutput, Default);
+
+				int32 NumPointsToRender = Points.Num();
+				if (UE::Dataflow::Private::DataflowPointRenderLimit > -1 && NumPointsToRender > UE::Dataflow::Private::DataflowPointRenderLimit)
+				{
+					UE_LOG(LogChaosDataflow, Warning, TEXT("Limited the number of points rendered from %d to %d; to see all points, adjust CVAR: p.Dataflow.PointRenderLimit"),
+						NumPointsToRender, UE::Dataflow::Private::DataflowPointRenderLimit);
+					NumPointsToRender = UE::Dataflow::Private::DataflowPointRenderLimit;
+				}
+
+				TArray<FVector3f> PointsArr; PointsArr.AddUninitialized(NumPointsToRender);
+				for (int32 Idx = 0; Idx < NumPointsToRender; ++Idx)
+				{
+					PointsArr[Idx] = (FVector3f)Points[Idx];
+				}
+
+				int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
+				RenderCollection.AddPoints(MoveTemp(PointsArr));
+				RenderCollection.EndGeometryGroup(GeometryIndex);
+			}
+		}
+	};
+
+	void RenderTetrahedronGeometryCollection(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const UE::Dataflow::FGraphRenderingState& State, TArray<FLinearColor>* VertexColorOverride = nullptr)
+	{
+		auto ToD = [](FVector3f V) { return FVector3d(V.X, V.Y, V.Z); };
+		auto ToF = [](FVector3d V) { return FVector3f(V.X, V.Y, V.Z); };
+
+		FManagedArrayCollection Default;
+		FName PrimaryOutput = State.GetRenderOutputs()[0]; // "Collection"
+		const FManagedArrayCollection& Collection = State.GetValue<FManagedArrayCollection>(PrimaryOutput, Default);
+
+		const TManagedArray<int32>& BoneIndex = Collection.GetAttribute<int32>("BoneMap", FGeometryCollection::VerticesGroup);
+		const TManagedArray<int32>& Parents = Collection.GetAttribute<int32>(FTransformCollection::ParentAttribute, FTransformCollection::TransformGroup);
+		const TManagedArray<FTransform3f>& Transforms = Collection.GetAttribute<FTransform3f>(FTransformCollection::TransformAttribute, FTransformCollection::TransformGroup);
+		const TManagedArray<FString>& BoneNames = Collection.GetAttribute<FString>("BoneName", FGeometryCollection::TransformGroup);
+		const TManagedArray<FVector3f>& Vertex = Collection.GetAttribute<FVector3f>("Vertex", FGeometryCollection::VerticesGroup);
+		const TManagedArray<int32>& VertexStart = Collection.GetAttribute<int32>("VertexStart", FGeometryCollection::GeometryGroup);
+		const TManagedArray<int32>& VertexCount = Collection.GetAttribute<int32>("VertexCount", FGeometryCollection::GeometryGroup);
+		const TManagedArray<int32>& TetrahedronStart = Collection.GetAttribute<int32>("TetrahedronStart", FGeometryCollection::GeometryGroup);
+		const TManagedArray<int32>& TetrahedronCount = Collection.GetAttribute<int32>("TetrahedronCount", FGeometryCollection::GeometryGroup);
+		const TManagedArray<FIntVector4>& Tetrahedrons = Collection.GetAttribute<FIntVector4>("Tetrahedron", "Tetrahedral");
+
+		TArray<FTransform> M;
+		GeometryCollectionAlgo::GlobalMatrices(Transforms, Parents, M);
+
+		for (int GeometryIdx = 0; GeometryIdx < Collection.NumElements(FGeometryCollection::GeometryGroup); GeometryIdx++)
+		{
+			TArray<FVector3f> VerticesInCollectionSpace; VerticesInCollectionSpace.AddUninitialized(VertexCount[GeometryIdx]);
+			TArray<FVector3f> SplitVertices;
+
+			// Transform vertices to Collection space
+			for (int32 VertexIdx = VertexStart[GeometryIdx]; VertexIdx < VertexStart[GeometryIdx] + VertexCount[GeometryIdx]; ++VertexIdx)
+			{
+				VerticesInCollectionSpace[VertexIdx] = ToF(M[GeometryIdx].TransformPosition(ToD(Vertex[VertexIdx])));
+			}
+
+			TArray<FIntVector4> Tetras; Tetras.AddUninitialized(TetrahedronCount[GeometryIdx]);
+
+			for (int32 TetrahedronIdx = TetrahedronStart[GeometryIdx]; TetrahedronIdx < TetrahedronStart[GeometryIdx] + TetrahedronCount[GeometryIdx]; ++TetrahedronIdx)
+			{
+				const FIntVector4& Tetra = Tetrahedrons[TetrahedronIdx];
+				const int32 VtxStart = SplitVertices.Num();
+
+				SplitVertices.Add(VerticesInCollectionSpace[Tetra[0]]);
+				SplitVertices.Add(VerticesInCollectionSpace[Tetra[1]]);
+				SplitVertices.Add(VerticesInCollectionSpace[Tetra[2]]);
+				SplitVertices.Add(VerticesInCollectionSpace[Tetra[3]]);
+
+				Tetras[TetrahedronIdx] = { VtxStart, VtxStart + 1, VtxStart + 2, VtxStart + 3 };
+			}
+
+			if (SplitVertices.Num() && Tetras.Num())
+			{
+				FString GeometryName = State.GetGuid().ToString(); GeometryName.AppendChar('.').AppendInt(GeometryIdx);
+				if (BoneIndex[VertexStart[GeometryIdx]] != INDEX_NONE)
+				{
+					GeometryName = BoneNames[BoneIndex[VertexStart[GeometryIdx]]];
+				}
+				int32 GeometryIndex = RenderCollection.StartGeometryGroup(GeometryName);
+				RenderCollection.AddTetrahedrons(MoveTemp(SplitVertices), MoveTemp(Tetras));
+				RenderCollection.EndGeometryGroup(GeometryIndex);
+			}
+		}
+	}
+
+	class FGeometryCollectionTetrahedronRenderCallbacks : public FRenderingFactory::ICallbackInterface
+	{
+		virtual UE::Dataflow::FRenderKey GetRenderKey() const override
+		{
+			return { "TetrahedronRender", FGeometryCollection::StaticType() };
+		}
+
+		virtual bool CanRender(const UE::Dataflow::IDataflowConstructionViewMode& ViewMode) const override
+		{
+			return (ViewMode.GetName() == FDataflowConstruction3DViewMode::Name);
+		}
+
+		virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const FGraphRenderingState& State) override
+		{
+			if (State.GetRenderOutputs().Num())
+			{
+				FManagedArrayCollection Default;
+				FName PrimaryOutput = State.GetRenderOutputs()[0]; // "Collection"
+				const FManagedArrayCollection& Collection = State.GetValue<FManagedArrayCollection>(PrimaryOutput, Default);
+
+				const bool bFoundIndices = Collection.FindAttributeTyped<FIntVector>("Indices", FGeometryCollection::FacesGroup) != nullptr;
+				const bool bFoundVertices = Collection.FindAttributeTyped<FVector3f>("Vertex", FGeometryCollection::VerticesGroup) != nullptr;
+				const bool bFoundTransforms = Collection.FindAttributeTyped<FTransform3f>(FTransformCollection::TransformAttribute, FTransformCollection::TransformGroup) != nullptr;
+				const bool bFoundBoneMap = Collection.FindAttributeTyped<int32>("BoneMap", FGeometryCollection::VerticesGroup) != nullptr;
+				const bool bFoundParents = Collection.FindAttributeTyped<int32>(FTransformCollection::ParentAttribute, FTransformCollection::TransformGroup) != nullptr;
+				bool bFoundRenderData = bFoundIndices && bFoundVertices && bFoundTransforms && bFoundBoneMap && bFoundParents
+					&& Collection.NumElements(FTransformCollection::TransformGroup) > 0;
+
+				const bool bFoundVertexStart = Collection.FindAttributeTyped<int32>("VertexStart", FGeometryCollection::GeometryGroup) != nullptr;
+				const bool bFoundVertexCount = Collection.FindAttributeTyped<int32>("VertexCount", FGeometryCollection::GeometryGroup) != nullptr;
+				const bool bFoundFaceStart = Collection.FindAttributeTyped<int32>("FaceStart", FGeometryCollection::GeometryGroup) != nullptr;
+				const bool bFoundFaceCount = Collection.FindAttributeTyped<int32>("FaceCount", FGeometryCollection::GeometryGroup) != nullptr;
+				bool bFoundGeometryAttributes = bFoundVertexStart && bFoundVertexCount && bFoundFaceStart && bFoundFaceCount
+					&& Collection.NumElements(FGeometryCollection::GeometryGroup) > 0;
+
+				if (bFoundRenderData && bFoundGeometryAttributes)
+				{
+					RenderTetrahedronGeometryCollection(RenderCollection, State);
+				}
+			}
+		}
+	};
 
 	class FFieldVolumeRenderCallbacks : public FRenderingFactory::ICallbackInterface
 	{
@@ -553,40 +1023,45 @@ namespace UE::Dataflow
 			if (State.GetRenderOutputs().Num())
 			{
 				FName PrimaryOutput = State.GetRenderOutputs()[0]; // "VectorField"
-				if (PrimaryOutput.IsEqual(FName("VectorField")))
+				FFieldCollection Default;
+				const FFieldCollection& Collection = State.GetValue<FFieldCollection>(PrimaryOutput, Default);
+				TArray<TPair<FVector3f, FVector3f>> VectorField = Collection.GetVectorField();
+				TArray<FLinearColor> VertexColors = Collection.GetVectorColor();
+				const int32 NumVertices = 3 * VectorField.Num();
+				const int32 NumTriangles = VectorField.Num();
+
+				TArray<FVector3f> Vertices; Vertices.AddUninitialized(NumVertices);
+				TArray<FIntVector> Tris; Tris.AddUninitialized(NumTriangles);
+				TArray<FVector3f> VertexNormals; VertexNormals.AddUninitialized(NumVertices);
+
+				for (int32 i = 0; i < VectorField.Num(); i++)
 				{
-						FFieldCollection Default;
-						const FFieldCollection& Collection = State.GetValue<FFieldCollection>(PrimaryOutput, Default);
-						TArray<TPair<FVector3f, FVector3f>> VectorField = Collection.GetVectorField();
-						TArray<FLinearColor> VertexColors = Collection.GetVectorColor();
-						const int32 NumVertices = 3 * VectorField.Num();
-						const int32 NumTriangles = VectorField.Num();
-
-						TArray<FVector3f> Vertices; Vertices.AddUninitialized(NumVertices);
-						TArray<FIntVector> Tris; Tris.AddUninitialized(NumTriangles);
-						TArray<FVector3f> VertexNormals; VertexNormals.AddUninitialized(NumVertices);
-
-						for (int32 i = 0; i < VectorField.Num(); i++)
-						{
 							
-							FVector3f Dir = VectorField[i].Value - VectorField[i].Key;
-							FVector3f DirAdd = Dir;
-							DirAdd.X += 1.f;
-							FVector3f OrthogonalDir = (Dir^ DirAdd).GetSafeNormal();
-							Tris[i] = FIntVector(3*i, 3*i+1, 3*i+2);
-							Vertices[3*i] = VectorField[i].Key;
-							Vertices[3*i+1] = VectorField[i].Value;
-							Vertices[3*i+2] = VectorField[i].Key + float(0.1) * Dir.Size() * OrthogonalDir;
-							FVector3f TriangleNormal = (OrthogonalDir ^ Dir).GetSafeNormal();
-							VertexNormals[3*i] = TriangleNormal;
-							VertexNormals[3*i+1] = TriangleNormal;
-							VertexNormals[3*i+2] = TriangleNormal;
-						}
-
-					int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
-					RenderCollection.AddSurface(MoveTemp(Vertices), MoveTemp(Tris), MoveTemp(VertexNormals), MoveTemp(VertexColors));
-					RenderCollection.EndGeometryGroup(GeometryIndex);
+					FVector3f Dir = VectorField[i].Value - VectorField[i].Key;
+					FVector3f OrthogonalDir;
+					if (Dir[1] < UE_SMALL_NUMBER && Dir[2] < UE_SMALL_NUMBER && Dir[0] > UE_SMALL_NUMBER)
+					{
+						OrthogonalDir = FVector3f(0, 0, 1);
+					}
+					else
+					{
+						FVector3f DirAdd = Dir;
+						DirAdd.X += 1.f;
+						OrthogonalDir = (Dir ^ DirAdd).GetSafeNormal();
+					}
+					Tris[i] = FIntVector(3*i, 3*i+1, 3*i+2);
+					Vertices[3*i] = VectorField[i].Key;
+					Vertices[3*i+1] = VectorField[i].Value;
+					Vertices[3*i+2] = VectorField[i].Key + float(0.1) * Dir.Size() * OrthogonalDir;
+					FVector3f TriangleNormal = (OrthogonalDir ^ Dir).GetSafeNormal();
+					VertexNormals[3*i] = TriangleNormal;
+					VertexNormals[3*i+1] = TriangleNormal;
+					VertexNormals[3*i+2] = TriangleNormal;
 				}
+
+				int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
+				RenderCollection.AddSurface(MoveTemp(Vertices), MoveTemp(Tris), MoveTemp(VertexNormals), MoveTemp(VertexColors));
+				RenderCollection.EndGeometryGroup(GeometryIndex);
 			}
 		}
 	};
@@ -598,8 +1073,12 @@ namespace UE::Dataflow
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FGeometryCollectionSurfaceRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FGeometryCollectionSurfaceWeightsRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FDynamicMesh3SurfaceRenderCallbacks>());
+		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FDataflowMeshSurfaceRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FBoxSurfaceRenderCallbacks>());
+		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FSphereSurfaceRenderCallbacks>());
+		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FPointRenderCallbacks>());
+		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FPointsRenderCallbacks>());
+		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FGeometryCollectionTetrahedronRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FFieldVolumeRenderCallbacks>());
 	}
-
 }

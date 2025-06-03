@@ -111,8 +111,6 @@ public:
 	TSharedPtr< FUICommandInfo > RequiredTextureResolutionMode;
 	TSharedPtr< FUICommandInfo > RequiredTextureResolutionSingle[TEXSTREAM_MAX_NUM_TEXTURES_PER_MATERIAL];
 
-	TSharedPtr< FUICommandInfo > VirtualTexturePendingMipsMode;
-
 	/** Changes the viewport to stationary light overlap mode */
 	TSharedPtr< FUICommandInfo > StationaryLightOverlapMode;
 
@@ -145,6 +143,9 @@ public:
 
 	/** Changes the viewport to visualize virtual shadow map content */
 	TSharedPtr< FUICommandInfo > VisualizeVirtualShadowMapMode;
+
+	/** Changes the viewport to visualize virtual texture content */
+	TSharedPtr< FUICommandInfo > VisualizeVirtualTextureMode;
 
 	/** Changes the viewport to Skin Cache mode */
 	TSharedPtr< FUICommandInfo > VisualizeGPUSkinCacheMode;
@@ -212,6 +213,12 @@ public:
 	/** Local relative coordinate system */
 	TSharedPtr< FUICommandInfo > RelativeCoordinateSystem_Local;
 
+	/** Parent-relative coordinate system */
+	TSharedPtr<FUICommandInfo> RelativeCoordinateSystem_Parent;
+
+	/** Explicit coordinate system (Rotation Order/Gimbal or Parent-relative coordinate system */
+	TSharedPtr<FUICommandInfo> RelativeCoordinateSystem_Explicit;
+
 	TSharedPtr< FUICommandInfo > CycleTransformGizmos;
 	TSharedPtr< FUICommandInfo > CycleTransformGizmoCoordSystem;
 
@@ -254,6 +261,9 @@ public:
 
 	/** Enables or disables rotating to surface normal when snapping to surfaces */
 	TSharedPtr< FUICommandInfo > RotateToSurfaceNormal;
+
+	/** Enables or disables scaling the perspective camera speed, based on the distance between the camera and its look-at position */
+	TSharedPtr<FUICommandInfo> ToggleDistanceBasedCameraSpeed;
 
 public:
 	/** Registers our commands with the binding system */

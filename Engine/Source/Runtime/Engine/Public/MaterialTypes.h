@@ -32,16 +32,16 @@ struct FMaterialParameterInfo
 {
 	GENERATED_USTRUCT_BODY()
 
-		UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ParameterInfo)
-		FName Name;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ParameterInfo)
+	FName Name;
 
 	/** Whether this is a global parameter, or part of a layer or blend */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ParameterInfo)
-		TEnumAsByte<EMaterialParameterAssociation> Association;
+	TEnumAsByte<EMaterialParameterAssociation> Association;
 
 	/** Layer or blend index this parameter is part of. INDEX_NONE for global parameters. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ParameterInfo)
-		int32 Index;
+	int32 Index;
 
 	FMaterialParameterInfo(const TCHAR* InName, EMaterialParameterAssociation InAssociation = EMaterialParameterAssociation::GlobalParameter, int32 InIndex = INDEX_NONE)
 		: Name(InName)
@@ -56,7 +56,7 @@ struct FMaterialParameterInfo
 	{
 	}
 
-	ENGINE_API explicit FMaterialParameterInfo(const struct FMemoryImageMaterialParameterInfo& Rhs);
+	explicit FMaterialParameterInfo(const struct FMemoryImageMaterialParameterInfo& Rhs);
 
 	ENGINE_API void AppendString(FString& Out) const;
 	ENGINE_API void Append(FShaderKeyGenerator& KeyGen) const;
@@ -181,6 +181,7 @@ FORCEINLINE FMaterialParameterInfo::FMaterialParameterInfo(const struct FMemoryI
 // Backwards compat
 using FHashedMaterialParameterInfo = FMemoryImageMaterialParameterInfo;
 
+UENUM()
 enum class EMaterialParameterType : uint8
 {
 	Scalar = 0u,
@@ -203,11 +204,11 @@ enum class EMaterialParameterType : uint8
 };
 DECLARE_INTRINSIC_TYPE_LAYOUT(EMaterialParameterType);
 
-static const int32 NumMaterialParameterTypes = (int32)EMaterialParameterType::Num;
-static const int32 NumMaterialRuntimeParameterTypes = (int32)EMaterialParameterType::NumRuntime;
-static const int32 NumMaterialEditorOnlyParameterTypes = NumMaterialParameterTypes - NumMaterialRuntimeParameterTypes;
+inline constexpr int32 NumMaterialParameterTypes = (int32)EMaterialParameterType::Num;
+inline constexpr int32 NumMaterialRuntimeParameterTypes = (int32)EMaterialParameterType::NumRuntime;
+inline constexpr int32 NumMaterialEditorOnlyParameterTypes = NumMaterialParameterTypes - NumMaterialRuntimeParameterTypes;
 
-static inline bool IsNumericMaterialParameter(EMaterialParameterType InType)
+inline bool IsNumericMaterialParameter(EMaterialParameterType InType)
 {
 	switch (InType)
 	{
@@ -220,7 +221,7 @@ static inline bool IsNumericMaterialParameter(EMaterialParameterType InType)
 	}
 }
 
-static inline bool IsStaticMaterialParameter(EMaterialParameterType InType)
+inline bool IsStaticMaterialParameter(EMaterialParameterType InType)
 {
 	switch (InType)
 	{
@@ -233,6 +234,25 @@ static inline bool IsStaticMaterialParameter(EMaterialParameterType InType)
 }
 
 extern ENGINE_API UE::Shader::FType GetShaderValueType(EMaterialParameterType Type);
+
+inline const UEnum* GetStaticMaterialParameterTypeEnum()
+{
+	const UEnum* Enum = StaticEnum<EMaterialParameterType>();
+	check(Enum);
+	return Enum;
+}
+
+inline FString MaterialParameterTypeToString(EMaterialParameterType Type)
+{
+	const UEnum* Enum = GetStaticMaterialParameterTypeEnum();
+	return Enum->GetNameStringByValue(int64(Type));
+}
+
+inline EMaterialParameterType GetMaterialParameterTypeFromString(FString TypeName)
+{
+	const UEnum* Enum = GetStaticMaterialParameterTypeEnum();
+	return static_cast<EMaterialParameterType>(Enum->GetValueByName(FName(TypeName)));
+}
 
 enum class EMaterialGetParameterValueFlags : uint32
 {

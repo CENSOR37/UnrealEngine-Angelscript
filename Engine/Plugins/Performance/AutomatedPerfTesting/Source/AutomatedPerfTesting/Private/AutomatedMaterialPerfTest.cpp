@@ -11,6 +11,7 @@
 #include "Engine/Player.h"
 #include "GameFramework/Pawn.h"
 #include "Materials/MaterialInterface.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 
 UAutomatedMaterialPerfTestProjectSettings::UAutomatedMaterialPerfTestProjectSettings(const FObjectInitializer& Initializer)
 	: Super(Initializer)
@@ -97,6 +98,22 @@ void UAutomatedMaterialPerfTest::RunTest()
 FString UAutomatedMaterialPerfTest::GetTestID()
 {
 	return Super::GetTestID() + "_Materials";
+}
+
+bool UAutomatedMaterialPerfTest::TryStartCSVProfiler(FString CSVFileName)
+{
+#if CSV_PROFILER
+	if(FCsvProfiler* const CsvProfiler = FCsvProfiler::Get())
+	{
+		if (GetCSVOutputMode() == EAutomatedPerfTestCSVOutputMode::Granular)
+		{
+			CsvProfiler->SetMetadata(TEXT("Material"), *GetCurrentMaterialRegionName());
+		}
+		return Super::TryStartCSVProfiler(CSVFileName);
+	}
+#endif
+	UE_LOG(LogAutomatedPerfTest, Warning, TEXT("CSVProfiler Start requested, but not available."))
+	return false;
 }
 
 void UAutomatedMaterialPerfTest::SetUpNextMaterial()
@@ -238,8 +255,11 @@ void UAutomatedMaterialPerfTest::OnInit()
 void UAutomatedMaterialPerfTest::UnbindAllDelegates()
 {
 	Super::UnbindAllDelegates();
-	
-	GetWorld()->GetTimerManager().ClearAllTimersForObject(this);
+
+	if (UWorld* const World = GetWorld())
+	{
+		World->GetTimerManager().ClearAllTimersForObject(this);
+	}
 }
 
 void UAutomatedMaterialPerfTest::OpenMaterialPerformanceTestMap() const

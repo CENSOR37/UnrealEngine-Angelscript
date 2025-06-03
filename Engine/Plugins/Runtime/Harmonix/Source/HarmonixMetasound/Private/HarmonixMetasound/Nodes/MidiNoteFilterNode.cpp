@@ -119,7 +119,7 @@ namespace HarmonixMetasound::Nodes::MidiNoteFilter
 			FInputs Inputs
 			{
 				InputData.GetOrCreateDefaultDataReadReference<bool>(Inputs::EnableName, OperatorSettings),
-				InputData.GetOrConstructDataReadReference<FMidiStream>(Inputs::MidiStreamName),
+				InputData.GetOrCreateDefaultDataReadReference<FMidiStream>(Inputs::MidiStreamName, OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<int32>(Inputs::MinNoteNumberName, OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<int32>(Inputs::MaxNoteNumberName, OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<int32>(Inputs::MinVelocityName, OperatorSettings),
@@ -184,15 +184,7 @@ namespace HarmonixMetasound::Nodes::MidiNoteFilter
 		Harmonix::Midi::Ops::FMidiNoteFilter Filter;
 	};
 
-	class FMidiNoteFilterNode final : public Metasound::FNodeFacade
-	{
-	public:
-		explicit FMidiNoteFilterNode(const Metasound::FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, Metasound::TFacadeOperatorClass<FMidiNoteFilterOperator>())
-		{}
-		virtual ~FMidiNoteFilterNode() override = default;
-	};
-
+	using FMidiNoteFilterNode = Metasound::TNodeFacade<FMidiNoteFilterOperator>;
 	METASOUND_REGISTER_NODE(FMidiNoteFilterNode)
 }
 

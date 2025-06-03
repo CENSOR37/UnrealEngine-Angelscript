@@ -2,40 +2,44 @@
 
 #pragma once
 
+#include "Animation/AnimNotifies/AnimNotify.h"
 #include "Animation/AnimNotifies/AnimNotifyState.h"
 #include "BoneContainer.h"
+#include "GameplayTagContainer.h"
 #include "PoseSearchAnimNotifies.generated.h"
+
+#define UE_API POSESEARCH_API
 
 class UPoseSearchDatabase;
 
-// Base class for pose search anim notify states
-UCLASS(Abstract)
-class POSESEARCH_API UAnimNotifyState_PoseSearchBase : public UAnimNotifyState
+// Base class for ALL pose search anim notify states
+UCLASS(MinimalAPI, Abstract)
+class UAnimNotifyState_PoseSearchBase : public UAnimNotifyState
 {
 	GENERATED_BODY()
 };
 
 // Use this notify state to remove animation segments from the database completely, they will never play or return from
 // a search result
-UCLASS(Blueprintable, meta = (DisplayName = "Pose Search: Exclude From Database"))
-class POSESEARCH_API UAnimNotifyState_PoseSearchExcludeFromDatabase : public UAnimNotifyState_PoseSearchBase
+UCLASS(MinimalAPI, Blueprintable, meta = (DisplayName = "Pose Search: Exclude From Database"))
+class UAnimNotifyState_PoseSearchExcludeFromDatabase : public UAnimNotifyState_PoseSearchBase
 {
 	GENERATED_BODY()
 };
 
 // A pose search search will not return results that overlap this notify, but the animation segment can still play
 // if a previous search result advances into it.
-UCLASS(Blueprintable, meta = (DisplayName = "Pose Search: Block Transition In"))
-class POSESEARCH_API UAnimNotifyState_PoseSearchBlockTransition : public UAnimNotifyState_PoseSearchBase
+UCLASS(MinimalAPI, Blueprintable, meta = (DisplayName = "Pose Search: Block Transition In"))
+class UAnimNotifyState_PoseSearchBlockTransition : public UAnimNotifyState_PoseSearchBase
 {
 	GENERATED_BODY()
 };
 
 // Pose search cost will be affected by this, making the animation segment more or less likely to be selected based
 // on the notify parameters
-UCLASS(Blueprintable, meta = (DisplayName = "Pose Search: Override Base Cost Bias"))
+UCLASS(MinimalAPI, Blueprintable, meta = (DisplayName = "Pose Search: Override Base Cost Bias"))
 // @todo: rename into UAnimNotifyState_PoseSearchOverrideBaseCostBias
-class POSESEARCH_API UAnimNotifyState_PoseSearchModifyCost : public UAnimNotifyState_PoseSearchBase
+class UAnimNotifyState_PoseSearchModifyCost : public UAnimNotifyState_PoseSearchBase
 {
 	GENERATED_BODY()
 
@@ -49,8 +53,8 @@ public:
 
 // Pose search cost for the continuing pose will be affected by this, making the animation segment more or less 
 // likely to be continuing playing based on the notify parameters
-UCLASS(Blueprintable, meta = (DisplayName = "Pose Search: Override Continuing Pose Cost Bias"))
-class POSESEARCH_API UAnimNotifyState_PoseSearchOverrideContinuingPoseCostBias : public UAnimNotifyState_PoseSearchBase
+UCLASS(MinimalAPI, Blueprintable, meta = (DisplayName = "Pose Search: Override Continuing Pose Cost Bias"))
+class UAnimNotifyState_PoseSearchOverrideContinuingPoseCostBias : public UAnimNotifyState_PoseSearchBase
 {
 	GENERATED_BODY()
 
@@ -64,8 +68,8 @@ public:
 
 // UPoseSearchFeatureChannel(s) can use this UAnimNotifyState_PoseSearchSamplingEvent to demarcate events identified by SamplingAttributeId
 // during database indexing by specifying their SamplingAttributeId property to match UAnimNotifyState_PoseSearchSamplingAttribute::SamplingAttributeId
-UCLASS(Blueprintable, meta = (DisplayName = "Pose Search: Sampling Event"))
-class POSESEARCH_API UAnimNotifyState_PoseSearchSamplingEvent : public UAnimNotifyState_PoseSearchBase
+UCLASS(MinimalAPI, Blueprintable, meta = (DisplayName = "Pose Search: Sampling Event"))
+class UAnimNotifyState_PoseSearchSamplingEvent : public UAnimNotifyState_PoseSearchBase
 {
 	GENERATED_BODY()
 
@@ -81,8 +85,8 @@ public:
 
 // UPoseSearchFeatureChannel(s) can use this UAnimNotifyState_PoseSearchSamplingAttribute as animation space position, rotation, and linear velocity provider 
 // during database indexing by specifying their SamplingAttributeId property to match UAnimNotifyState_PoseSearchSamplingAttribute::SamplingAttributeId
-UCLASS(Blueprintable, meta = (DisplayName = "Pose Search: Sampling Attribute"))
-class POSESEARCH_API UAnimNotifyState_PoseSearchSamplingAttribute : public UAnimNotifyState_PoseSearchSamplingEvent
+UCLASS(MinimalAPI, Blueprintable, meta = (DisplayName = "Pose Search: Sampling Attribute"))
+class UAnimNotifyState_PoseSearchSamplingAttribute : public UAnimNotifyState_PoseSearchSamplingEvent
 {
 	GENERATED_BODY()
 
@@ -105,8 +109,8 @@ public:
 #endif // WITH_EDITORONLY_DATA
 };
 
-UCLASS(Blueprintable, meta = (DisplayName = "Pose Search: Motion Matched Branch In"))
-class POSESEARCH_API UAnimNotifyState_PoseSearchBranchIn : public UAnimNotifyState_PoseSearchBase
+UCLASS(MinimalAPI, Blueprintable, meta = (DisplayName = "Pose Search: Motion Matched Branch In"))
+class UAnimNotifyState_PoseSearchBranchIn : public UAnimNotifyState_PoseSearchBase
 {
 	GENERATED_BODY()
 
@@ -115,5 +119,66 @@ public:
 	UPROPERTY(EditAnywhere, Category = Config)
 	TObjectPtr<UPoseSearchDatabase> Database;
 
-	uint32 GetBranchInId() const;
+	UE_API uint32 GetBranchInId() const;
 };
+
+// multi character interaction notifies
+USTRUCT(Experimental, Blueprintable)
+struct FPoseSearchIKWindowConstraint
+{
+	GENERATED_BODY()
+	
+	UPROPERTY(EditAnywhere, Category = Config)
+	FName FromGoalName;
+
+	UPROPERTY(EditAnywhere, Category = Config)
+	FName FromGoalRole;
+	
+	UPROPERTY(EditAnywhere, Category = Config)
+	FName ToGoalName;
+	
+	UPROPERTY(EditAnywhere, Category = Config)
+	FName ToGoalRole;
+
+	UPROPERTY(EditAnywhere, Category = Config, meta = (ClampMin = "0", ClampMax = "1", UIMin = "0", UIMax = "1"))
+	float TranslationWeight = 0.f;
+	
+	UPROPERTY(EditAnywhere, Category = Config, meta = (ClampMin = "0", ClampMax = "1", UIMin = "0", UIMax = "1"))
+	float RotationWeight = 0.f;
+	
+	UPROPERTY(EditAnywhere, Category = Config, meta = (ClampMin = "0", UIMin = "0"))
+	float ActivationTime = 0.f;
+	
+	UPROPERTY(EditAnywhere, Category = Config, meta = (ClampMin = "0", UIMin = "0"))
+	float DeactivationTime = 0.f;
+};
+
+UCLASS(MinimalAPI, Experimental, Blueprintable, meta = (DisplayName = "Pose Search: IKWindow"))
+class UAnimNotifyState_PoseSearchIKWindow : public UAnimNotifyState_PoseSearchBase
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, Category = Config)
+	TArray<FPoseSearchIKWindowConstraint> Constraints;
+};
+
+// Base class for ALL pose search anim notifies
+UCLASS(MinimalAPI, Abstract)
+class UAnimNotify_PoseSearchBase : public UAnimNotify
+{
+	GENERATED_BODY()
+};
+
+UCLASS(MinimalAPI, Experimental, Blueprintable, meta = (DisplayName = "Pose Search: Event"))
+class UAnimNotify_PoseSearchEvent : public UAnimNotify_PoseSearchBase
+{
+	GENERATED_BODY()
+
+public:
+	// Tag identifying this event
+	UPROPERTY(EditAnywhere, Category = Config)
+	FGameplayTag EventTag;
+};
+
+#undef UE_API

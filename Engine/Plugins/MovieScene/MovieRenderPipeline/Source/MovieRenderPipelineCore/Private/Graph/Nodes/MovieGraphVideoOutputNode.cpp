@@ -21,14 +21,14 @@ UMovieGraphVideoOutputNode::UMovieGraphVideoOutputNode()
 	FileNameFormat = TEXT("{sequence_name}.{layer_name}");
 }
 
-void UMovieGraphVideoOutputNode::OnAllShotFramesSubmittedImpl(UMovieGraphPipeline* InPipeline, const UMoviePipelineExecutorShot* InShot, TObjectPtr<UMovieGraphEvaluatedConfig>& InShotEvaluatedGraph)
+void UMovieGraphVideoOutputNode::OnAllShotFramesSubmittedImpl(UMovieGraphPipeline* InPipeline, const UMoviePipelineExecutorShot* InShot, TObjectPtr<UMovieGraphEvaluatedConfig>& InShotEvaluatedGraph, const bool bFlushToDisk)
 {
 	constexpr bool bIncludeCDOs = true;
 	constexpr bool bExactMatch = true;
 	const UMovieGraphGlobalOutputSettingNode* OutputSettingsNode =
 		InShotEvaluatedGraph->GetSettingForBranch<UMovieGraphGlobalOutputSettingNode>(GlobalsPinName, bIncludeCDOs, bExactMatch);
 	
-	if (OutputSettingsNode->bFlushDiskWritesPerShot)
+	if (bFlushToDisk)
 	{
 		// If they don't have {shot_name} or {camera_name} in their output path, this probably doesn't do what they expect
 		// as it will finalize and then overwrite itself.
@@ -76,8 +76,15 @@ void UMovieGraphVideoOutputNode::OnReceiveImageDataImpl(UMovieGraphPipeline* InP
 			continue;
 		}
 
+		// Skip this layer if it's not part of the mask provided (ie, this node isn't part of the branch the layer is on).
+		if (!InMask.Contains(RenderPassData.Key))
+		{
+			continue;
+		}
+
+		// GetOrCreateOutputWriter() can set bHasError, so even if a writer was created, don't continue if there was an error initializing it
 		const FMovieGraphCodecWriterWithPromise* OutputWriter = GetOrCreateOutputWriter(InPipeline, InRawFrameData, RenderPassData, CompositedPasses);
-		if (!OutputWriter)
+		if (!OutputWriter || bHasError)
 		{
 			continue;
 		}
@@ -85,6 +92,46 @@ void UMovieGraphVideoOutputNode::OnReceiveImageDataImpl(UMovieGraphPipeline* InP
 		FImagePixelData* RawRenderPassData = RenderPassData.Value.Get();
 		const UE::MovieGraph::FMovieGraphSampleState* Payload = RawRenderPassData->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
 
+		// We can have multiple shots in one file, so we find/add the shot in case this is a new shot, and the counter will start over at zero.
+		MovieRenderGraph::IVideoCodecWriter::FLightweightSourceData& LightweightData = OutputWriter->CodecWriter->LightweightSourceData.FindOrAdd(Payload->TraversalContext.ShotIndex);
+		LightweightData.SubmittedFrameCount++;
+
+		// Pixel data pointer for the cropped result to ensure it stays in memory while the image write is processed
+		TUniquePtr<FImagePixelData> CroppedPixelData;
+		const bool bIsCropRectValid = !Payload->CropRectangle.IsEmpty();
+		const bool bCanCropResolution = RenderPassData.Value->GetSize() == Payload->OverscannedResolution;
+		if (ShouldCropOverscanImpl() && bIsCropRectValid && bCanCropResolution)
+		{
+			switch (RenderPassData.Value->GetType())
+			{
+			case EImagePixelType::Color:
+				{
+					TAsyncCropImage<FColor> CropImagePreprocessor(Payload->CropRectangle);
+					CropImagePreprocessor(RawRenderPassData);
+					CroppedPixelData = MoveTemp(CropImagePreprocessor.OutCroppedImage);
+				}
+				break;
+
+			case EImagePixelType::Float16:
+				{
+					TAsyncCropImage<FFloat16Color> CropImagePreprocessor(Payload->CropRectangle);
+					CropImagePreprocessor(RawRenderPassData);
+					CroppedPixelData = MoveTemp(CropImagePreprocessor.OutCroppedImage);
+				}
+				break;
+
+			case EImagePixelType::Float32:
+				{
+					TAsyncCropImage<FLinearColor> CropImagePreprocessor(Payload->CropRectangle);
+					CropImagePreprocessor(RawRenderPassData);
+					CroppedPixelData = MoveTemp(CropImagePreprocessor.OutCroppedImage);
+				}
+				break;
+			}
+			
+			RawRenderPassData = CroppedPixelData.Get();
+		}
+		
 		// Write this frame's beauty pass, and pass along other passes so the encoder can composite them
 		if (RenderPassData.Key.SubResourceName == TEXT("beauty"))
 		{
@@ -164,9 +211,11 @@ void UMovieGraphVideoOutputNode::OnAllFramesFinalizedImpl(UMovieGraphPipeline* I
 
 		Finalize_EncodeThread(RawWriter);
 
+		// Note: If there was an error, the promise should already be set to false, so we only set it to true here if there's no error. This isn't
+		// ideal and it would be nice to have another way of tracking this, but double-setting the promise will trigger a check().
 		if (!bHasError)
 		{
-			Writer.Promise.SetValue(true);
+			Writer.Promise.SetValue(!bHasError);
 		}
 	}
 
@@ -283,11 +332,21 @@ UMovieGraphVideoOutputNode::FMovieGraphCodecWriterWithPromise* UMovieGraphVideoO
 	
 	if (!OutputWriter)
 	{
+		FIntPoint OutputResolution = InRenderPassData.Value->GetSize();
+		
+		const bool bIsCropRectValid = !Payload->CropRectangle.IsEmpty();
+		const bool bCanCropResolution = InRenderPassData.Value->GetSize() == Payload->OverscannedResolution;
+		if (ShouldCropOverscanImpl() && bIsCropRectValid && bCanCropResolution)
+		{
+			OutputResolution = Payload->CropRectangle.Size();
+		}
+		
 		FMovieGraphVideoNodeInitializationContext InitializationContext;
 		InitializationContext.Pipeline = InPipeline;
 		InitializationContext.EvaluatedConfig = EvaluatedConfig;
 		InitializationContext.TraversalContext = &InRawFrameData->TraversalContext;
 		InitializationContext.PassData = &InRenderPassData;
+		InitializationContext.Resolution = OutputResolution;
 		InitializationContext.FileName = FinalFilePath;
 		InitializationContext.bAllowOCIO = Payload->bAllowOCIO;
 
@@ -301,6 +360,8 @@ UMovieGraphVideoOutputNode::FMovieGraphCodecWriterWithPromise* UMovieGraphVideoO
 			OutputData.Shot = InPipeline->GetActiveShotList()[Payload->TraversalContext.ShotIndex];
 			OutputData.DataIdentifier = InRenderPassData.Key;
 			OutputData.FilePath = FinalFilePath;
+			OutputData.OriginNodeClass = GetClass();
+			OutputData.RenderLayerIndex = Payload->RenderLayerIndex;
 
 			TPromise<bool> Completed;
 			InPipeline->AddOutputFuture(Completed.GetFuture(), OutputData);

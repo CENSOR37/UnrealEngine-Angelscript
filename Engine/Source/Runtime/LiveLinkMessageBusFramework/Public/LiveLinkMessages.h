@@ -6,12 +6,37 @@
 #include "LiveLinkTypes.h"
 #include "LiveLinkMessages.generated.h"
 
-struct LIVELINKMESSAGEBUSFRAMEWORK_API FLiveLinkMessageAnnotation
+#define UE_API LIVELINKMESSAGEBUSFRAMEWORK_API
+
+struct FLiveLinkMessageAnnotation
 {
-	static FName SubjectAnnotation;
-	static FName RoleAnnotation;
-	static FName OriginalSourceAnnotation;
+	static UE_API FName SubjectAnnotation;
+	static UE_API FName RoleAnnotation;
+	static UE_API FName OriginalSourceAnnotation;
+	/** Indicates what mode this instance is running in. */
+	static UE_API FName TopologyModeAnnotation;
+	/** Presense of this annotation informs providers that this client supports compressed animation payloads. */
+	static UE_API FName CompressedPayloadSupport;
 };
+
+UENUM()
+enum class ELiveLinkTopologyMode : uint8
+{
+	Hub   			UMETA(ToolTip = "LiveLinkHub instance that can receive data from other hub instances and transmit it to Unreal Editor instances."),
+	Spoke 			UMETA(ToolTip = "LiveLinkHub instance can only transmit data to other LiveLinkHub instances."),
+	UnrealClient 	UMETA(ToolTip = "Unreal Editor instance that can only receive data from LiveLinkHub"),
+	External 		UMETA(ToolTip = "Client that can transmit to Hubs, Spokes and UnrealClients. (Default mode for message bus providers)")
+};
+
+
+namespace UE::LiveLink::Messaging
+{
+	/** Whether the left hand side mode can receive from the right hand side mode LiveLink Source. */
+	LIVELINKMESSAGEBUSFRAMEWORK_API bool CanReceiveFrom(ELiveLinkTopologyMode LHSMode, ELiveLinkTopologyMode RHSMode);
+
+	/** Whether the left hand side mode can transmit to the right hand side mode Client. */
+	LIVELINKMESSAGEBUSFRAMEWORK_API bool CanTransmitTo(ELiveLinkTopologyMode LHSMode, ELiveLinkTopologyMode RHSMode);
+}
 
 USTRUCT()
 struct FLiveLinkPingMessage
@@ -125,3 +150,5 @@ struct UE_DEPRECATED(4.23, "FLiveLinkSubjectDataMessage is deprecated. Please us
 	double Time = 0.0;
 };
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

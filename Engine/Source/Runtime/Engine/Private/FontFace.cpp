@@ -196,7 +196,11 @@ void UFontFace::CookAdditionalFilesOverride(const TCHAR* PackageFilename, const 
 		// We replace the package name with the cooked font face name
 		// Note: This must match the replacement logic in UFontFace::GetCookedFilename
 		const FString CookedFontFilename = FPaths::GetPath(PackageFilename) / GetName() + TEXT(".ufont");
-		const TArray<uint8>& Data = FontFaceData->GetData();
+		
+		TArray<uint8> Data;
+		FMemoryWriter Ar(Data, true);
+		FontFaceData->Serialize(Ar);
+		
 		const int32 NumBytes = Data.Num() * Data.GetTypeSize();
 		WriteAdditionalFile(*CookedFontFilename, (void*)Data.GetData(), NumBytes);
 	}
@@ -209,6 +213,12 @@ void UFontFace::CacheSubFaces()
 	if (FSlateApplication::IsInitialized())
 	{
 		SubFaces = FSlateApplication::Get().GetRenderer()->GetFontCache()->GetAvailableFontSubFaces(FontFaceData);
+#if WITH_EDITOR && WITH_FREETYPE
+		if (bEnableDistanceFieldRendering && GetDefault<UUserInterfaceSettings>()->bEnableDistanceFieldFontRasterization && IsSlateSdfTextFeatureEnabled())
+		{
+			FSlateApplication::Get().GetRenderer()->GetFontCache()->EnsurePreprocessedFontGeometry(FontFaceData);
+		}
+#endif
 	}
 }
 #endif // WITH_EDITORONLY_DATA
@@ -302,7 +312,7 @@ FString UFontFace::GetCookedFilename() const
 void UFontFace::UpdateDeviceRasterizationSettings()
 {
 	DeviceRasterizationSettings = FFontRasterizationSettings();
-	if (bEnableDistanceFieldRendering && GetDefault<UUserInterfaceSettings>()->bEnableDistanceFieldFontRasterization && IsSlateSdfTextFeatureEnabled())
+	if (bEnableDistanceFieldRendering && GetDefault<UUserInterfaceSettings>()->bEnableDistanceFieldFontRasterization)
 	{
 		DeviceRasterizationSettings.Mode = GetDeviceFontFaceDistanceFieldRasterizationMode();
 		if (PlatformRasterizationModeOverrides.IsSet())

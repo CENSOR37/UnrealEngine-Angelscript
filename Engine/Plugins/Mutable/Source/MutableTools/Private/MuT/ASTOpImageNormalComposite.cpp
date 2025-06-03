@@ -78,26 +78,26 @@ namespace mu
 		// Already linked?
 		if (!linkedAddress)
 		{
-			OP::ImageNormalCompositeArgs args;
-			FMemory::Memset(&args, 0, sizeof(args));
+			OP::ImageNormalCompositeArgs Args;
+			FMemory::Memzero(Args);
 
 			if (Base)
 			{
-				args.base = Base->linkedAddress;
+				Args.base = Base->linkedAddress;
 			}
 
 			if (Normal)
 			{
-				args.normal = Normal->linkedAddress;
+				Args.normal = Normal->linkedAddress;
 			}
 
-			args.power = Power;
-			args.mode = Mode;
+			Args.power = Power;
+			Args.mode = Mode;
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-			program.m_opAddress.Add((uint32_t)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, OP_TYPE::IM_NORMALCOMPOSITE);
-			AppendCode(program.m_byteCode, args);
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
+			program.OpAddress.Add((uint32_t)program.ByteCode.Num());
+			AppendCode(program.ByteCode, EOpType::IM_NORMALCOMPOSITE);
+			AppendCode(program.ByteCode, Args);
 		}
 
 	}

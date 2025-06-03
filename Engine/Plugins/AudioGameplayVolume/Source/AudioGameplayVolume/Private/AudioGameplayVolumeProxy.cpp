@@ -19,16 +19,44 @@ namespace AudioGameplayVolumeConsoleVariables
 		TEXT("Skips physics body queries for proxies that are not close to the listener.\n0: Disable, 1: Enable (default)"),
 		ECVF_Default);
 
-	int32 ProxyReferenceType = 1;
-	FAutoConsoleVariableRef CVarProxyReferenceType(
-		TEXT("au.AudioGameplayVolumes.ProxyReferenceType"),
-		ProxyReferenceType,
-		TEXT("Denotes the type of reference the proxy object holds.\n0: WeakObject, 1: TObject uproperty (default)"),
+	int32 bAllowMultiplePrimitives = 1;
+	FAutoConsoleVariableRef CVarAllowMultiplePrimitives (
+		TEXT("au.AudioGameplayVolumes.AllowMultiplePrimitives"),
+		bAllowMultiplePrimitives,
+		TEXT("Allows consideration of all the primitives on an actor for intersection tests.\n")
+		TEXT("NOTE: The option to turn this off will be removed in the future. Use with caution!\n")
+		TEXT("0: Off, 1: On (default)"),
 		ECVF_Default);
 
 } // namespace AudioGameplayVolumeConsoleVariables
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AudioGameplayVolumeProxy)
+
+namespace AudioGameplayVolumeUtils
+{
+	bool NeedsPhysicsQuery(UPrimitiveComponent* PrimitiveComponent, const FVector& Position)
+	{
+		check(PrimitiveComponent);
+
+		if (!PrimitiveComponent->IsPhysicsStateCreated() || !PrimitiveComponent->HasValidPhysicsState())
+		{
+			return false;
+		}
+
+		// Temporary kill switch for distance culling
+		if (AudioGameplayVolumeConsoleVariables::bProxyDistanceCulling == 0)
+		{
+			return true;
+		}
+
+		// Early distance culling
+		const float BoundsRadiusSq = FMath::Square(PrimitiveComponent->Bounds.SphereRadius);
+		const float DistanceSq = FVector::DistSquared(PrimitiveComponent->Bounds.Origin, Position);
+
+		return DistanceSq <= BoundsRadiusSq;
+	}
+
+} // namespace AudioGameplayVolumeUtils
 
 UAudioGameplayVolumeProxy::UAudioGameplayVolumeProxy(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -137,84 +165,61 @@ bool UAGVPrimitiveComponentProxy::ContainsPosition(const FVector& Position) cons
 {
 	SCOPED_NAMED_EVENT(UAGVPrimitiveComponentProxy_ContainsPosition, FColor::Blue);
 
-	FBodyInstance* BodyInstancePointer = nullptr;
-	UPrimitiveComponent* PrimitiveComponent = nullptr;
+	bool ContainsPosition = false;
 
-	if (AudioGameplayVolumeConsoleVariables::ProxyReferenceType != 0)
+	for (const TObjectPtr<UPrimitiveComponent>& PrimitiveComponent : Primitives)
 	{
-		PrimitiveComponent = PrimitiveComp;
-	}
-	else
-	{
-		PrimitiveComponent = WeakPrimative.Get();
-	}
-	
-	if (PrimitiveComponent)
-	{
-		if (NeedsPhysicsQuery(PrimitiveComponent, Position))
+		if (!PrimitiveComponent)
 		{
-			BodyInstancePointer = PrimitiveComponent->GetBodyInstance();
+			continue;
+		}
+
+		const FBodyInstance* BodyInstance = PrimitiveComponent->GetBodyInstance();
+		if (!BodyInstance)
+		{
+			continue;
+		}
+
+		if (AudioGameplayVolumeUtils::NeedsPhysicsQuery(PrimitiveComponent, Position))
+		{
+			float DistanceSquared = 0.f;
+			FVector PointOnBody = FVector::ZeroVector;
+			if (BodyInstance->GetSquaredDistanceToBody(Position, DistanceSquared, PointOnBody) && FMath::IsNearlyZero(DistanceSquared))
+			{
+				ContainsPosition = true;
+				break;
+			}
 		}
 	}
 
-	if (!BodyInstancePointer)
-	{
-		return false;
-	}
-
-	float DistanceSquared = 0.f;
-	FVector PointOnBody = FVector::ZeroVector;
-	return BodyInstancePointer->GetSquaredDistanceToBody(Position, DistanceSquared, PointOnBody) && FMath::IsNearlyZero(DistanceSquared);
+	return ContainsPosition;
 }
 
 void UAGVPrimitiveComponentProxy::InitFromComponent(const UAudioGameplayVolumeComponent* Component)
 {
 	Super::InitFromComponent(Component);
+	Primitives.Reset();
 
 	if (Component)
 	{
 		TInlineComponentArray<UPrimitiveComponent*> PrimitiveComponents(Component->GetOwner());
-		const int32 PrimitiveComponentCount = PrimitiveComponents.Num();
+		int32 PrimitiveCount = PrimitiveComponents.Num();
 
-		if (PrimitiveComponentCount != 1)
+		if (PrimitiveCount > 0)
 		{
-			UE_LOG(AudioGameplayVolumeLog, Warning, TEXT("Was expecting exactly one Primitive Component on the owning actor, found %d - this could cause unexpected behavior"), PrimitiveComponentCount);
-		}
-
-		if (PrimitiveComponents.Num() > 0)
-		{
-			if (AudioGameplayVolumeConsoleVariables::ProxyReferenceType != 0)
+			// Using this console variable as a temporary rollback to give us time to respond in live development.
+			// Not expecting this rollback to live long as the (original) case it's protecting was non-deterministic
+			if (!AudioGameplayVolumeConsoleVariables::bAllowMultiplePrimitives)
 			{
-				PrimitiveComp = PrimitiveComponents[0];
+				Primitives.Emplace(PrimitiveComponents[0]);
 			}
 			else
 			{
-				WeakPrimative = PrimitiveComponents[0];
+				Primitives.Reserve(PrimitiveCount);
+				Algo::Copy(PrimitiveComponents, Primitives);
 			}
 		}
 	}
-}
-
-bool UAGVPrimitiveComponentProxy::NeedsPhysicsQuery(UPrimitiveComponent* PrimitiveComponent, const FVector& Position) const
-{
-	check(PrimitiveComponent);
-
-	if (!PrimitiveComponent->IsPhysicsStateCreated() || !PrimitiveComponent->HasValidPhysicsState())
-	{
-		return false;
-	}
-
-	// Temporary kill switch for distance culling
-	if (AudioGameplayVolumeConsoleVariables::bProxyDistanceCulling == 0)
-	{
-		return true;
-	}
-
-	// Early distance culling
-	const float BoundsRadiusSq = FMath::Square(PrimitiveComponent->Bounds.SphereRadius);
-	const float DistanceSq = FVector::DistSquared(PrimitiveComponent->Bounds.Origin, Position);
-
-	return DistanceSq <= BoundsRadiusSq;
 }
 
 UAGVConditionProxy::UAGVConditionProxy(const FObjectInitializer& ObjectInitializer)
@@ -226,20 +231,10 @@ bool UAGVConditionProxy::ContainsPosition(const FVector& Position) const
 {
 	SCOPED_NAMED_EVENT(UAGVConditionProxy_ContainsPosition, FColor::Blue);
 
-	const UObject* ObjectWithInterface = nullptr;
-	if (AudioGameplayVolumeConsoleVariables::ProxyReferenceType != 0)
+	if (ObjectPtr && ObjectPtr->Implements<UAudioGameplayCondition>())
 	{
-		ObjectWithInterface = ObjectPtr;
-	}
-	else
-	{
-		ObjectWithInterface = WeakObject.Get();
-	}
-
-	if (ObjectWithInterface && ObjectWithInterface->Implements<UAudioGameplayCondition>())
-	{
-		return IAudioGameplayCondition::Execute_ConditionMet(ObjectWithInterface)
-			|| IAudioGameplayCondition::Execute_ConditionMet_Position(ObjectWithInterface, Position);
+		return IAudioGameplayCondition::Execute_ConditionMet(ObjectPtr)
+			|| IAudioGameplayCondition::Execute_ConditionMet_Position(ObjectPtr, Position);
 	}
 
 	return false;
@@ -254,14 +249,7 @@ void UAGVConditionProxy::InitFromComponent(const UAudioGameplayVolumeComponent* 
 	{
 		if (OwnerActor->Implements<UAudioGameplayCondition>())
 		{
-			if (AudioGameplayVolumeConsoleVariables::ProxyReferenceType != 0)
-			{
-				ObjectPtr = OwnerActor;
-			}
-			else
-			{
-				WeakObject = MakeWeakObjectPtr(OwnerActor);
-			}
+			ObjectPtr = OwnerActor;
 		}
 		else
 		{
@@ -271,14 +259,7 @@ void UAGVConditionProxy::InitFromComponent(const UAudioGameplayVolumeComponent* 
 			{
 				if (ActorComponent && ActorComponent->Implements<UAudioGameplayCondition>())
 				{
-					if (AudioGameplayVolumeConsoleVariables::ProxyReferenceType != 0)
-					{
-						ObjectPtr = ActorComponent;
-					}
-					else
-					{
-						WeakObject = MakeWeakObjectPtr(ActorComponent);
-					}
+					ObjectPtr = ActorComponent;
 					break;
 				}
 			}

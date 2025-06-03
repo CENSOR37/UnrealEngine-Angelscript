@@ -46,7 +46,7 @@ struct FAIMessage
 	/** message param: custom flags */
 	uint8 MessageFlags;
 
-	FAIMessage() : MessageName(NAME_None), Sender(NULL), RequestID(0), Status(FAIMessage::Success), MessageFlags(0) {}
+	FAIMessage() : MessageName(NAME_None), Sender(nullptr), RequestID(0), Status(FAIMessage::Success), MessageFlags(0) {}
 	FAIMessage(FName InMessage, UObject* InSender) : MessageName(InMessage), Sender(InSender), RequestID(0), Status(FAIMessage::Success), MessageFlags(0) {}
 	FAIMessage(FName InMessage, UObject* InSender, FAIRequestID InID, EStatus InStatus) : MessageName(InMessage), Sender(InSender), RequestID(InID), Status(InStatus), MessageFlags(0) {}
 	FAIMessage(FName InMessage, UObject* InSender, FAIRequestID InID, bool bSuccess) : MessageName(InMessage), Sender(InSender), RequestID(InID), Status(bSuccess ? Success : Failure), MessageFlags(0) {}
@@ -192,7 +192,7 @@ public:
 	AIMODULE_API void CacheBlackboardComponent(UBlackboardComponent* BBComp);
 
 	/** @return blackboard used with this component */
-	AIMODULE_API UBlackboardComponent* GetBlackboardComponent();
+	UBlackboardComponent* GetBlackboardComponent();
 
 	/** @return blackboard used with this component */
 	AIMODULE_API const UBlackboardComponent* GetBlackboardComponent() const;

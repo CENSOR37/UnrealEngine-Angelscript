@@ -12,10 +12,12 @@
 #include "LandscapeEdit.h"
 #include "LandscapeComponent.h"
 #include "LandscapeDataAccess.h"
+#include "LandscapeEditorObject.h"
 #include "LandscapeHeightfieldCollisionComponent.h"
 #include "InstancedFoliageActor.h"
 #include "AI/NavigationSystemBase.h"
 #include "Landscape.h"
+#include "LandscapeEditLayer.h"
 #include "LandscapeEditorPrivate.h"
 #include "Logging/LogMacros.h"
 #include "VisualLogger/VisualLogger.h"
@@ -312,8 +314,10 @@ public:
 				int32 ValidX2 = X2;
 				int32 ValidY2 = Y2;
 				DataAccess.GetData(ValidX1, ValidY1, ValidX2, ValidY2, CachedData);
-				if (!ensureMsgf(ValidX1 <= ValidX2 && ValidY1 <= ValidY2, TEXT("Invalid cache area: X(%d-%d), Y(%d-%d) from region X(%d-%d), Y(%d-%d)"), ValidX1, ValidX2, ValidY1, ValidY2, X1, X2, Y1, Y2))
+
+				if (ValidX1 > ValidX2 || ValidY1 > ValidY2)
 				{
+					// there was no data in the requested region
 					bIsValid = false;
 					return;
 				}
@@ -497,7 +501,7 @@ public:
 
 			CacheData(NewCacheBounds.Min.X, NewCacheBounds.Min.Y, NewCacheBounds.Max.X, NewCacheBounds.Max.Y);
 		}
-		ensure(HasCachedData(X1, Y1, X2, Y2));
+		ensureMsgf(!bIsValid || HasCachedData(X1, Y1, X2, Y2), TEXT("Data failed to cache (X1:%i, Y1:%i, X2:%i, Y2:%i), (CachedX1:%i, CachedY1:%i, CachedX2:%i, CachedY2:%i)"), X1, Y1, X2, Y2, CachedX1, CachedY1, CachedX2, CachedY2);
 		return GetCachedData(X1, Y1, X2, Y2, OutData);
 	}
 
@@ -677,8 +681,11 @@ struct FXYOffsetmapAccessor
 	// accessors
 	void GetData(int32& X1, int32& Y1, int32& X2, int32& Y2, TMap<FIntPoint, FVector>& Data)
 	{
+		// NOTE: GetXYOffsetData may shrink X1/Y1/X2/Y2 to reflect the sub-range that contains valid data
 		LandscapeEdit->GetXYOffsetData(X1, Y1, X2, Y2, Data);
 
+		// NOTE: GetHeightData may shrink X1/Y1/X2/Y2 to reflect the sub-range that contains valid data
+		// In general, GetHeight should not further shrink the range, as anywhere the XYOffsets are valid, the Heights should also be valid.
 		TMap<FIntPoint, uint16> NewHeights;
 		LandscapeEdit->GetHeightData(X1, Y1, X2, Y2, NewHeights);
 		for (int32 Y = Y1; Y <= Y2; ++Y)
@@ -698,6 +705,9 @@ struct FXYOffsetmapAccessor
 	{
 		LandscapeEdit->GetXYOffsetDataFast(X1, Y1, X2, Y2, Data);
 
+		// NOTE: this can modify X1/Y1/X2/Y2 to reflect the region with valid height data, which may be a subset of the original range
+		// We rely on the fact that generally anywhere the XYOffsets are valid, the Heights should also be valid
+		// So in theory we should write the Z value for every XY Offset that was queried above.
 		TMap<FIntPoint, uint16> NewHeights;
 		LandscapeEdit->GetHeightData(X1, Y1, X2, Y2, NewHeights);
 		for (int32 Y = Y1; Y <= Y2; ++Y)
@@ -889,16 +899,16 @@ public:
 			if (bCombinedLayerOperation)
 			{
 				int32 I = 0;
-				for (const FLandscapeLayer& CurrentLayer : Landscape->GetLayers())
+				for (const ULandscapeEditLayerBase* EditLayer : Landscape->GetEditLayersConst())
 				{
-					BackupLayerVisibility.Add(CurrentLayer.bVisible);
-					if (CurrentLayer.Guid == EditingLayerGuid.GetValue())
+					BackupLayerVisibility.Add(EditLayer->IsVisible());
+					if (EditLayer->GetGuid() == EditingLayerGuid.GetValue())
 					{
 						EditingLayerIndex = I;
 					}
 					++I;
 				}
-				check(EditingLayerIndex < Landscape->GetLayerCount());
+				check(Landscape->GetEditLayersConst().IsValidIndex(EditingLayerIndex));
 			}
 			bIsInitialized = true;
 		}
@@ -912,9 +922,9 @@ public:
 		{
 			TArray<bool> NewLayerVisibility;
 			int32 I = 0;
-			for (const FLandscapeLayer& CurrentLayer : Landscape->GetLayers())
+			for (const ULandscapeEditLayerBase* EditLayer : Landscape->GetEditLayersConst())
 			{
-				NewLayerVisibility.Add((I > EditingLayerIndex) ? false : CurrentLayer.bVisible);
+				NewLayerVisibility.Add((I > EditingLayerIndex) ? false : EditLayer->IsVisible());
 				++I;
 			}
 
@@ -970,7 +980,10 @@ public:
 		check(bIsInitialized);
 		if (bCombinedLayerOperation)
 		{
-			const float Alpha = Landscape->GetLayerAlpha(EditingLayerIndex, bTargetIsHeightmap);
+			const ULandscapeEditLayerBase* EditLayer = Landscape->GetEditLayerConst(EditingLayerIndex);
+			check(EditLayer != nullptr);
+			check(bTargetIsHeightmap);
+			const float Alpha = EditLayer->GetAlphaForTargetType(ELandscapeToolTargetType::Heightmap);
 			const float InverseAlpha = (Alpha != 0.f) ? 1.f / Alpha : 1.f;
 			TArray<typename ToolTarget::CacheClass::DataType> DataContribution;
 			DataContribution.Empty(Data.Num());
@@ -984,8 +997,8 @@ public:
 
 			FGuid CacheAccessorLayerGuid = CacheUpToEditingLayer.DataAccess.GetEditLayer();
  			checkf(EditingLayerGuid.GetValue() == CacheAccessorLayerGuid, TEXT("Editing Layer has changed between Initialize and Write. Was: %s (%s). Is now: %s (%s)"),
- 				Landscape->GetLayerConst(*EditingLayerGuid) ? *(Landscape->GetLayerConst(*EditingLayerGuid)->Name.ToString()) : TEXT("<unknown>"), *EditingLayerGuid->ToString(),
- 				Landscape->GetLayerConst(CacheAccessorLayerGuid) ? *(Landscape->GetLayerConst(CacheAccessorLayerGuid)->Name.ToString()) : TEXT("<unknown>"), *CacheAccessorLayerGuid.ToString());
+ 				Landscape->GetEditLayerConst(*EditingLayerGuid) ? *(Landscape->GetEditLayerConst(*EditingLayerGuid)->GetName().ToString()) : TEXT("<unknown>"), *EditingLayerGuid->ToString(),
+ 				Landscape->GetEditLayerConst(CacheAccessorLayerGuid) ? *(Landscape->GetEditLayerConst(CacheAccessorLayerGuid)->GetName().ToString()) : TEXT("<unknown>"), *CacheAccessorLayerGuid.ToString());
 
 			// Restore layers visibility
 			SetLayersVisibility(BackupLayerVisibility);
@@ -1024,16 +1037,16 @@ private:
 
 	void SetLayersVisibility(const TArray<bool>& InLayerVisibility)
 	{
-		check(InLayerVisibility.Num() == Landscape->GetLayerCount());
+		check(InLayerVisibility.Num() == Landscape->GetEditLayersConst().Num());
 		for (int i = 0; i < InLayerVisibility.Num(); ++i)
 		{
-			if (const FLandscapeLayer* Layer = Landscape->GetLayerConst(i))
+			if (ULandscapeEditLayerBase* EditLayer = Landscape->GetEditLayer(i))
 			{
-				if (Layer->bVisible != InLayerVisibility[i])
+				if (EditLayer->IsVisible() != InLayerVisibility[i])
 				{
-					// Pass bInForIntermediateRender = true here, because we don't want to call Modify on the landscape, we don't actually want to truly change 
+					// Pass bInModify and bInBroadcastDataChange = false here, because we don't want to call Modify on the landscape, we don't actually want to truly change 
 					//  the layer visibility, only temporarily for the purpose of the intermediate render : 
-					Landscape->SetLayerVisibility(i, InLayerVisibility[i], /*bInForIntermediateRender = */true);
+					EditLayer->SetVisible(InLayerVisibility[i], /*bInModify = */ false, /*bInBroadcastDataChange = */false);
 					bVisibilityChanged = true;
 				}
 			}
@@ -1339,8 +1352,8 @@ struct FWeightmapToolTarget
 class FLandscapeToolStrokeBase : protected FGCObject
 {
 public:
-	// Whether to call Apply() every frame even if the mouse hasn't moved
-	enum { UseContinuousApply = false };
+	// Whether to call Apply() every frame even if the mouse hasn't moved.  May be overwritten by child classes.
+	bool bUseContinuousApply = false;
 
 	// This is also the expected signature of derived class constructor used by FLandscapeToolBase
 	FLandscapeToolStrokeBase(FEdModeLandscape* InEdMode, FEditorViewportClient* InViewportClient, const FLandscapeToolTarget& InTarget)
@@ -1348,6 +1361,7 @@ public:
 		, Target(InTarget)
 		, LandscapeInfo(InTarget.LandscapeInfo.Get())
 	{
+		bUseContinuousApply = (InTarget.TargetType == ELandscapeToolTargetType::Weightmap) ? InEdMode->UISettings->bApplyWithoutMovingPaint : InEdMode->UISettings->bApplyWithoutMovingSculpt;
 	}
 
 	virtual void SetEditLayer(const FGuid& EditLayerGUID)
@@ -1466,7 +1480,7 @@ public:
 				ViewportClient->Invalidate(false, false);
 				InteractorPositions.Empty(1);
 			}
-			else if (TStrokeClass::UseContinuousApply && TimeSinceLastInteractorMove >= 0.25f)
+			else if (ToolStroke->bUseContinuousApply && TimeSinceLastInteractorMove >= 0.25f)
 			{
 				InteractorPositions.Emplace(LastInteractorPosition, IsModifierPressed(ViewportClient));
 				ToolStroke->Apply(ViewportClient, EdMode->CurrentBrush, EdMode->UISettings, InteractorPositions);

@@ -170,10 +170,20 @@ void TMetalBaseShader<BaseResourceType, ShaderType>::Init(TArrayView<const uint8
 
 	bool bOfflineCompile = (OfflineCompiledFlag > 0);
 
+	bool bUseMetalShaderConverter = EnumHasAnyFlags(Header.Bindings.Flags, EMetalBindingsFlags::UseMetalShaderConverter); 
+	
 	const ANSICHAR* ShaderSource = ShaderCode.FindOptionalData(EShaderOptionalDataKey::SourceCode);
-	bool bHasShaderSource = (ShaderSource && FCStringAnsi::Strlen(ShaderSource) > 0);
-
-	static bool bForceTextShaders = Device.SupportsFeature(EMetalFeaturesGPUTrace);
+	bool bHasShaderSource = false;
+	static bool bForceTextShaders = false;
+	
+	static const auto CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shaders.Symbols"));
+	
+	if(!bUseMetalShaderConverter)
+	{
+		bForceTextShaders = CVar->GetInt() == 1 || FParse::Param(FCommandLine::Get(),TEXT("metalshaderdebug"));
+		bHasShaderSource = (ShaderSource && FCStringAnsi::Strlen(ShaderSource) > 0);
+	}
+	
 	if (!bHasShaderSource)
 	{
 		int32 LZMASourceSize = 0;
@@ -266,6 +276,8 @@ void TMetalBaseShader<BaseResourceType, ShaderType>::Init(TArrayView<const uint8
 		}
 		else
 		{
+			MTL_SCOPED_AUTORELEASE_POOL;
+			
 			METAL_GPUPROFILE(FScopedMetalCPUStats CPUStat(FString::Printf(TEXT("NewLibrarySource: %d_%d"), SourceLen, SourceCRC)));
 			NS::String* ShaderString = ((OfflineCompiledFlag == 0) ? NS::String::string(SourceCode, NS::UTF8StringEncoding) : GlslCodeNSString);
 
@@ -396,6 +408,8 @@ void TMetalBaseShader<BaseResourceType, ShaderType>::Destroy()
 template<typename BaseResourceType, int32 ShaderType>
 inline NS::String* TMetalBaseShader<BaseResourceType, ShaderType>::GetSourceCode()
 {
+	MTL_SCOPED_AUTORELEASE_POOL;
+	
 	if (!GlslCodeNSString && CodeSize && CompressedSource.Num())
 	{
 		GlslCodeNSString = DecodeMetalSourceCode(CodeSize, CompressedSource);
@@ -412,6 +426,8 @@ inline NS::String* TMetalBaseShader<BaseResourceType, ShaderType>::GetSourceCode
 template<typename BaseResourceType, int32 ShaderType>
 MTLFunctionPtr TMetalBaseShader<BaseResourceType, ShaderType>::GetCompiledFunction(bool const bAsync, const int32 FunctionIndex)
 {
+	MTL_SCOPED_AUTORELEASE_POOL;
+	
 	MTLFunctionPtr Func = Function;
 
 	bool bNeedToRecreateFunction = (LibraryFunctionIndex != FunctionIndex);
@@ -486,7 +502,7 @@ MTLFunctionPtr TMetalBaseShader<BaseResourceType, ShaderType>::GetCompiledFuncti
 			{
 				METAL_GPUPROFILE(FScopedMetalCPUStats CPUStat(FString::Printf(TEXT("NewFunctionAsync: %s"), *NSStringToFString(Name))));
 				METAL_GPUPROFILE(uint64 CPUStart = CPUStat.Stats ? CPUStat.Stats->CPUStartTime : 0);
-#if ENABLE_METAL_GPUPROFILE
+#if ENABLE_METAL_GPUPROFILE && RHI_NEW_GPU_PROFILER == 0
                 NS::String* nsName = Name;
                 const std::function<void(MTL::Function* pFunction, NS::Error* pError)> Handler = [Key, this, CPUStart, nsName](MTL::Function* NewFunction, NS::Error* Error){
 #else
@@ -497,7 +513,7 @@ MTLFunctionPtr TMetalBaseShader<BaseResourceType, ShaderType>::GetCompiledFuncti
 					UE_CLOG(NewFunction == nullptr, LogMetal, Fatal, TEXT("*********** Error\n%s"), *NSStringToFString(GetSourceCode()));
 
 					GetMetalCompiledShaderCache().Add(Key, Library, NS::RetainPtr(NewFunction));
-#if ENABLE_METAL_GPUPROFILE
+#if ENABLE_METAL_GPUPROFILE && RHI_NEW_GPU_PROFILER == 0
 					if (CompletionStat.Stats)
 					{
 						CompletionStat.Stats->CPUStartTime = CPUStart;

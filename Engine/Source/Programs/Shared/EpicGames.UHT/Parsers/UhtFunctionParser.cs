@@ -204,7 +204,7 @@ namespace EpicGames.UHT.Parsers
 					UhtProperty? returnValueProperty = null;
 					if (hasReturnValue)
 					{
-						topScope.HeaderParser.GetCachedPropertyParser().Parse(topScope, EPropertyFlags.None,
+						UhtPropertyParser.Parse(topScope, EPropertyFlags.None,
 							function.GetPropertyParseOptions(true), UhtPropertyCategory.Return,
 							(UhtParsingScope topScope, UhtProperty property, ref UhtToken nameToken, UhtLayoutMacroType layoutMacroType) =>
 							{
@@ -355,10 +355,16 @@ namespace EpicGames.UHT.Parsers
 						function.FunctionFlags |= EFunctionFlags.Event;
 					}
 
-					if ((topScope.HeaderParser.GetCurrentCompositeCompilerDirective() & UhtCompilerDirective.WithEditor) != 0)
+					UhtCompilerDirective compilerDirective = topScope.HeaderParser.GetCurrentCompositeCompilerDirective();
+					if ((compilerDirective & UhtCompilerDirective.WithEditor) != 0)
 					{
 						function.FunctionFlags |= EFunctionFlags.EditorOnly;
 						function.DefineScope |= UhtDefineScope.EditorOnlyData;
+					}
+
+					if ((compilerDirective & UhtCompilerDirective.WithTests) != 0)
+					{
+						function.DefineScope |= UhtDefineScope.Tests;
 					}
 
 					specifierParser.ParseDeferred();
@@ -432,7 +438,7 @@ namespace EpicGames.UHT.Parsers
 						// Get return type.  C++ style functions always have a return value type, even if it's void
 						UhtToken funcNameToken = new();
 						UhtProperty? returnValueProperty = null;
-						topScope.HeaderParser.GetCachedPropertyParser().Parse(topScope, EPropertyFlags.None,
+						UhtPropertyParser.Parse(topScope, EPropertyFlags.None,
 							function.GetPropertyParseOptions(true), UhtPropertyCategory.Return,
 							(UhtParsingScope topScope, UhtProperty property, ref UhtToken nameToken, UhtLayoutMacroType layoutMacroType) =>
 							{
@@ -441,6 +447,10 @@ namespace EpicGames.UHT.Parsers
 								if (property is not UhtVoidProperty)
 								{
 									returnValueProperty = property;
+								}
+								if (property.PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.TVerseTask))
+								{
+									function.FunctionExportFlags |= UhtFunctionExportFlags.VerseSuspends;
 								}
 							});
 
@@ -451,6 +461,12 @@ namespace EpicGames.UHT.Parsers
 
 						// Get function or operator name.
 						function.SourceName = funcNameToken.Value.ToString();
+
+						// If the function is a verse function, then we need to apply the source name to the verse name
+						if (function.IsVerseField && String.IsNullOrEmpty(function.VerseName))
+						{
+							function.VerseName = function.SourceName;
+						}
 
 						scopeName = $"{scopeName} '{function.SourceName}'";
 						tokenContext.Reset(scopeName);
@@ -579,7 +595,7 @@ namespace EpicGames.UHT.Parsers
 
 			topScope.TokenReader.RequireList(')', ',', false, () =>
 			{
-				topScope.HeaderParser.GetCachedPropertyParser().Parse(topScope, disallowFlags, options, propertyCategory,
+				UhtPropertyParser.Parse(topScope, disallowFlags, options, propertyCategory,
 					(UhtParsingScope topScope, UhtProperty property, ref UhtToken nameToken, UhtLayoutMacroType layoutMacroType) =>
 					{
 						property.PropertyFlags |= EPropertyFlags.Parm;

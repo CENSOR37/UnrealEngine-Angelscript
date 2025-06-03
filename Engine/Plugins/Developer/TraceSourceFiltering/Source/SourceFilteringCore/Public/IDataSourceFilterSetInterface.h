@@ -7,14 +7,14 @@
 
 enum class EFilterSetMode : uint8;
 
-UINTERFACE(Blueprintable)
-class SOURCEFILTERINGCORE_API UDataSourceFilterSetInterface : public UInterface
+UINTERFACE(MinimalAPI, Blueprintable)
+class UDataSourceFilterSetInterface : public UInterface
 {
 	GENERATED_BODY()
 };
 
 /** Interface used for implementing Engine and UnrealInsights versions respectively UDataSourceFilterSet and UTraceDataSourceFilterSet */
-class SOURCEFILTERINGCORE_API IDataSourceFilterSetInterface
+class IDataSourceFilterSetInterface
 {
 	GENERATED_BODY()
 
@@ -22,9 +22,3 @@ public:
 	/** Return the current Filter Set operation mode */
 	virtual EFilterSetMode GetFilterSetMode() const = 0;
 };
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "DataSourceFiltering.h"
-#include "IDataSourceFilterInterface.h"
-#endif

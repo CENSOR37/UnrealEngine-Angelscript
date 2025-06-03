@@ -1,10 +1,12 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
 #include "Tickable.h"
 
 #include "CustomizableObjectInstanceUsagePrivate.generated.h"
+
+#define UE_API CUSTOMIZABLEOBJECT_API
 
 class UCustomizableObjectInstance;
 class UCustomizableObjectInstanceUsage;
@@ -13,56 +15,40 @@ class UPhysicsAsset;
 class USkeletalMesh;
 class USkeletalMeshComponent;
 
-UCLASS()
-class CUSTOMIZABLEOBJECT_API UCustomizableObjectInstanceUsagePrivate : public UObject, public FTickableGameObject
+UCLASS(MinimalAPI)
+class UCustomizableObjectInstanceUsagePrivate : public UObject
 {
 	GENERATED_BODY()
 
 public:
-	// FTickableGameObject interface
-	virtual void Tick(float DeltaTime) override;
-	virtual ETickableTickType GetTickableTickType() const override;
-	virtual TStatId GetStatId() const override;
-	virtual bool IsTickableWhenPaused() const override;
-	virtual bool IsTickableInEditor() const override;
-	virtual bool IsTickable() const override;
-	
 	// Own interface
 	
 	/** Common end point of all updates. Even those which failed. */
-	void Callbacks() const;
-
-	void SetSkeletalMeshAndOverrideMaterials(USkeletalMeshComponent& Parent, USkeletalMesh* SkeletalMesh, const UCustomizableObjectInstance& CustomizableObjectInstance, bool* bOutSkeletalMeshUpdated, bool* bOutMaterialsUpdated);
+	UE_API void Callbacks();
 
 #if WITH_EDITOR
 	// Used to generate instances outside the CustomizableObject editor and PIE
-	void UpdateDistFromComponentToLevelEditorCamera(const FVector& CameraPosition);
-	void EditorUpdateComponent();
+	UE_API void UpdateDistFromComponentToLevelEditorCamera(const FVector& CameraPosition);
 #endif
 
-	USkeletalMesh* GetSkeletalMesh() const;
+	UE_API USkeletalMesh* GetSkeletalMesh() const;
 
-	USkeletalMesh* GetAttachedSkeletalMesh() const;
-
-	void SetSkeletalMesh(USkeletalMesh* SkeletalMesh, bool* bOutSkeletalMeshUpdated = nullptr, bool* bOutMaterialsUpdated = nullptr);
-
-	void SetPhysicsAsset(UPhysicsAsset* PhysicsAsset, bool* bOutPhysicsAssetUpdated = nullptr);
-
-	void UpdateDistFromComponentToPlayer(const AActor* const Pawn, bool bForceEvenIfNotBegunPlay = false);
-
-	/** Set to true to replace the SkeletalMesh of the parent component by the ReferenceSkeletalMesh or the generated SkeletalMesh. */
-	void SetPendingSetSkeletalMesh(bool bIsActive);
+	UE_API USkeletalMesh* GetAttachedSkeletalMesh() const;
 	
-	bool GetPendingSetSkeletalMesh() const;
-
-	UCustomizableSkeletalComponent* GetCustomizableSkeletalComponent();
-
-	void SetCustomizableSkeletalComponent(UCustomizableSkeletalComponent* Component);
+	UE_API void UpdateDistFromComponentToPlayer(const AActor* const Pawn, bool bForceEvenIfNotBegunPlay = false);
 	
-	UCustomizableObjectInstanceUsage* GetPublic();
+	/** Return a valid pointer if this Usage is being used inside a UCustomizableSkeletalComponent. Nullptr if it is being used in Standalone mode. */
+	UE_API UCustomizableSkeletalComponent* GetCustomizableSkeletalComponent() const;
+	
+	UE_API UCustomizableObjectInstanceUsage* GetPublic();
 
-	const UCustomizableObjectInstanceUsage* GetPublic() const;
+	UE_API const UCustomizableObjectInstanceUsage* GetPublic() const;
 
 	// Returns true if the NetMode of the associated UCustomizableSkeletalComponent (or the associated SkeletalMeshComponent if the former does not exist) is equal to InNetMode
-	bool IsNetMode(ENetMode InNetMode) const;
+	UE_API bool IsNetMode(ENetMode InNetMode) const;
+
+	/** Used to replace the Skeletal Mesh of the parent component by the Reference Skeletal Mesh or the generated Skeletal Mesh. */ 
+	bool bPendingSetSkeletalMesh = true;
 };
+
+#undef UE_API

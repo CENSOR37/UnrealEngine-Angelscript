@@ -36,8 +36,10 @@
 #include "InterchangeTexture2DNode.h"
 #include "InterchangeTextureLightProfileNode.h"
 #include "InterchangeTextureLightProfileFactoryNode.h"
+#include "InterchangeTranslatorHelper.h"
 #include "InterchangeVariantSetNode.h"
 #include "StaticMeshOperations.h"
+#include "Nodes/InterchangeSourceNode.h"
 
 #include "Async/ParallelFor.h"
 #include "HAL/ConsoleManager.h"
@@ -56,10 +58,81 @@
 
 #define LOCTEXT_NAMESPACE "DatasmithInterchange"
 
+static TSet<FString> ExcludedFormats{
+	TEXT("catpart"),
+	TEXT("catproduct"),
+	TEXT("catshape"),
+	TEXT("cgr"),
+	TEXT("3dxml"),
+	TEXT("3drep"),
+	TEXT("model"),
+	TEXT("session"),
+	TEXT("exp"),
+	TEXT("dlv"),
+	TEXT("asm.*s"),
+	TEXT("creo.*"),
+	TEXT("creo"),
+	TEXT("neu.*"),
+	TEXT("neu"),
+	TEXT("prt.*"),
+	TEXT("xas"),
+	TEXT("xpr"),
+	TEXT("iam"),
+	TEXT("ipt"),
+	TEXT("iges"),
+	TEXT("igs"),
+	TEXT("jt"),
+	TEXT("sat"),
+	TEXT("sab"),
+	TEXT("sldasm"),
+	TEXT("sldprt"),
+	TEXT("step"),
+	TEXT("stp"),
+	TEXT("stpz"),
+	TEXT("stpx"),
+	TEXT("stpxz"),
+	TEXT("xml"),
+	TEXT("x_t"),
+	TEXT("x_b"),
+	TEXT("xmt"),
+	TEXT("xmt_txt"),
+	TEXT("asm"),
+	TEXT("prt"),
+	TEXT("par"),
+	TEXT("psm"),
+	TEXT("dwg"),
+	TEXT("dxf"),
+	TEXT("ifc"),
+	TEXT("ifczip"),
+	TEXT("hsf"),
+	TEXT("prc"),
+	TEXT("3mf"),
+	TEXT("3ds"),
+	TEXT("dae"),
+	TEXT("dwf"),
+	TEXT("dwfx"),
+	TEXT("nwd"),
+	TEXT("mf1"),
+	TEXT("arc"),
+	TEXT("unv"),
+	TEXT("pkg"),
+	TEXT("dgn"),  // available with Hoops Exchange 2023
+	TEXT("stl"),
+	TEXT("u3d"),
+	TEXT("vda"),
+	TEXT("vrml"),
+	TEXT("wrl"),
+	TEXT("wire"),
+	TEXT("3dm"),
+};
+
 FRWLock UInterchangeDatasmithTranslator::StaticMeshDataNodeLock;
 
 TArray<FString> UInterchangeDatasmithTranslator::GetSupportedFormats() const
 {
+	IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Interchange.FeatureFlags.Import.CAD"), false);
+	bool bInterchangeCADEnabled = CVar ? CVar->GetBool() : false;
+
 	const TArray<FString> DatasmithFormats = FDatasmithTranslatorManager::Get().GetSupportedFormats();
 	TArray<FString> Formats;
 	Formats.Reserve(DatasmithFormats.Num() - 1);
@@ -67,6 +140,11 @@ TArray<FString> UInterchangeDatasmithTranslator::GetSupportedFormats() const
 	for (const FString& Format : DatasmithFormats)
 	{
 		if (Format.Contains(TEXT("gltf")) || Format.Contains(TEXT("glb")) || Format.Contains(TEXT("fbx")))
+		{
+			continue;
+		}
+
+		if (bInterchangeCADEnabled && ExcludedFormats.Contains(Format.ToLower()))
 		{
 			continue;
 		}
@@ -81,11 +159,19 @@ bool UInterchangeDatasmithTranslator::CanImportSourceData(const UInterchangeSour
 {
 	using namespace UE::DatasmithImporter;
 
+	IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Interchange.FeatureFlags.Import.CAD"), false);
+	bool bInterchangeCADEnabled = CVar ? CVar->GetBool() : false;
+
 	const FString FilePath = InSourceData->GetFilename();
 	const FString FileExtension = FPaths::GetExtension(FilePath);
 	if (FileExtension.Equals(TEXT("gltf"), ESearchCase::IgnoreCase) || FileExtension.Equals(TEXT("glb"), ESearchCase::IgnoreCase) || FileExtension.Equals(TEXT("fbx"), ESearchCase::IgnoreCase))
 	{
 		// Do not translate gltf since there is already a native gltf interchange translator. 
+		return false;
+	}
+
+	if (bInterchangeCADEnabled && ExcludedFormats.Contains(FileExtension.ToLower()))
+	{
 		return false;
 	}
 
@@ -148,6 +234,17 @@ bool UInterchangeDatasmithTranslator::Translate(UInterchangeBaseNodeContainer& B
 
 	}
 
+	{
+		// File Creator Meta Data Information
+		if (UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::FindOrCreateUniqueInstance(&BaseNodeContainer))
+		{
+			using namespace UE::Interchange;
+			SourceNode->SetExtraInformation(FSourceNodeExtraInfoStaticData::GetApplicationVendorExtraInfoKey(), DatasmithScene->GetVendor());
+			SourceNode->SetExtraInformation(FSourceNodeExtraInfoStaticData::GetApplicationNameExtraInfoKey(), DatasmithScene->GetProductName());
+			SourceNode->SetExtraInformation(FSourceNodeExtraInfoStaticData::GetApplicationVersionExtraInfoKey(), DatasmithScene->GetProductVersion());
+		}
+	}
+
 	// Add container for static mesh's additional data
 	{
 		const FString SceneName = DatasmithScene->GetName();
@@ -155,9 +252,7 @@ bool UInterchangeDatasmithTranslator::Translate(UInterchangeBaseNodeContainer& B
 
 		StaticMeshDataNode = NewObject<UDatasmithInterchangeStaticMeshDataNode>(&BaseNodeContainer);
 
-		StaticMeshDataNode->InitializeNode(StaticMeshDataNodeUid, TEXT("StaticMesh_AdditonalData"), EInterchangeNodeContainerType::TranslatedAsset);
-
-		BaseNodeContainer.AddNode(StaticMeshDataNode.Get());
+		BaseNodeContainer.SetupNode(StaticMeshDataNode.Get(), StaticMeshDataNodeUid, TEXT("StaticMesh_AdditonalData"), EInterchangeNodeContainerType::TranslatedAsset);
 	}
 
 	// Texture Nodes
@@ -176,9 +271,7 @@ bool UInterchangeDatasmithTranslator::Translate(UInterchangeBaseNodeContainer& B
 				const FString TextureNodeUid = NodeUtils::TexturePrefix + TextureElement->GetName();
 				const FString DisplayLabel = TextureNameProvider.GenerateUniqueName(TextureElement->GetLabel());
 
-				TextureNode->InitializeNode(TextureNodeUid, DisplayLabel, EInterchangeNodeContainerType::TranslatedAsset);
-
-				BaseNodeContainer.AddNode(TextureNode);
+				BaseNodeContainer.SetupNode(TextureNode, TextureNodeUid, DisplayLabel, EInterchangeNodeContainerType::TranslatedAsset);
 
 				if (bIsIesProfile)
 				{
@@ -245,7 +338,7 @@ bool UInterchangeDatasmithTranslator::Translate(UInterchangeBaseNodeContainer& B
 				const FString MeshNodeUid = NodeUtils::MeshPrefix + MeshElement->GetName();
 				const FString DisplayLabel = StaticMeshNameProvider.GenerateUniqueName(MeshElement->GetLabel());
 
-				MeshNode->InitializeNode(MeshNodeUid, DisplayLabel, EInterchangeNodeContainerType::TranslatedAsset);
+				BaseNodeContainer.SetupNode(MeshNode, MeshNodeUid, DisplayLabel, EInterchangeNodeContainerType::TranslatedAsset);
 				MeshNode->SetPayLoadKey(LexToString(MeshIndex), EInterchangeMeshPayLoadType::STATIC);
 				MeshNode->SetSkinnedMesh(false);
 				MeshNode->SetCustomHasVertexNormal(true);
@@ -286,8 +379,6 @@ bool UInterchangeDatasmithTranslator::Translate(UInterchangeBaseNodeContainer& B
 						}
 					}
 				}
-
-				BaseNodeContainer.AddNode(MeshNode);
 			}
 		}
 	}
@@ -298,10 +389,8 @@ bool UInterchangeDatasmithTranslator::Translate(UInterchangeBaseNodeContainer& B
 		UInterchangeSceneNode* SceneNode = NewObject< UInterchangeSceneNode >(&BaseNodeContainer);
 		const FString SceneName = DatasmithScene->GetName();
 		const FString SceneNodeUid = NodeUtils::ScenePrefix + SceneName;
-		SceneNode->InitializeNode(SceneNodeUid, DatasmithScene->GetLabel(), EInterchangeNodeContainerType::TranslatedScene);
+		BaseNodeContainer.SetupNode(SceneNode, SceneNodeUid, DatasmithScene->GetLabel(), EInterchangeNodeContainerType::TranslatedScene);
 		// TODO: This should be the instantiation of the DatasmithScene asset, and create a DatasmithSceneActor.
-		
-		BaseNodeContainer.AddNode(SceneNode);
 
 		for (int32 ActorIndex = 0, ActorNum = DatasmithScene->GetActorsCount(); ActorIndex < ActorNum; ++ActorIndex)
 		{
@@ -380,10 +469,8 @@ void UInterchangeDatasmithTranslator::HandleDatasmithActor(UInterchangeBaseNodeC
 	const FString NodeUid = NodeUtils::GetActorUid(*NodeName);
 
 	UInterchangeSceneNode* InterchangeSceneNode = NewObject<UInterchangeSceneNode>(&BaseNodeContainer);
-	InterchangeSceneNode->InitializeNode(NodeUid, ActorElement->GetLabel(), EInterchangeNodeContainerType::TranslatedScene);
+	BaseNodeContainer.SetupNode(InterchangeSceneNode, NodeUid, ActorElement->GetLabel(), EInterchangeNodeContainerType::TranslatedScene, ParentNodeUid);
 	InterchangeSceneNode->SetAssetName(NodeName);
-	BaseNodeContainer.AddNode(InterchangeSceneNode);
-	BaseNodeContainer.SetNodeParentUid(NodeUid, ParentNodeUid);
 
 	const FTransform ActorTransform = ActorElement->GetRelativeTransform();
 	InterchangeSceneNode->SetCustomLocalTransform(&BaseNodeContainer, ActorElement->GetRelativeTransform(), false);
@@ -470,8 +557,7 @@ UInterchangePhysicalCameraNode* UInterchangeDatasmithTranslator::AddCameraNode(U
 
 	UInterchangePhysicalCameraNode* CameraNode = NewObject<UInterchangePhysicalCameraNode>(&BaseNodeContainer);
 	const FString CameraUid = NodeUtils::CameraPrefix + CameraActor->GetName();
-	CameraNode->InitializeNode(CameraUid, CameraActor->GetLabel(), EInterchangeNodeContainerType::TranslatedAsset);
-	BaseNodeContainer.AddNode(CameraNode);
+	BaseNodeContainer.SetupNode(CameraNode, CameraUid, CameraActor->GetLabel(), EInterchangeNodeContainerType::TranslatedAsset);
 
 	CameraNode->SetCustomFocalLength(CameraActor->GetFocalLength());
 	CameraNode->SetCustomSensorWidth(CameraActor->GetSensorWidth());
@@ -511,7 +597,7 @@ UInterchangeBaseLightNode* UInterchangeDatasmithTranslator::AddLightNode(UInterc
 		UInterchangeDatasmithAreaLightNode* AreaLightNode = NewObject<UInterchangeDatasmithAreaLightNode>(&BaseNodeContainer);
 
 		const FString LightUid = NodeUtils::LightPrefix + LightActor->GetName();
-		AreaLightNode->InitializeNode(LightUid, LightActor->GetLabel(), EInterchangeNodeContainerType::TranslatedAsset);
+		BaseNodeContainer.SetupNode(AreaLightNode, LightUid, LightActor->GetLabel(), EInterchangeNodeContainerType::TranslatedAsset);
 
 		AreaLightNode->SetCustomLightType(static_cast<EDatasmithAreaLightActorType>(AreaLightElement->GetLightType()));
 		AreaLightNode->SetCustomLightShape(static_cast<EDatasmithAreaLightActorShape>(AreaLightElement->GetLightShape()));
@@ -531,7 +617,6 @@ UInterchangeBaseLightNode* UInterchangeDatasmithTranslator::AddLightNode(UInterc
 		AreaLightNode->SetCustomSpotlightOuterAngle(AreaLightElement->GetOuterConeAngle());
 
 		LightNode = AreaLightNode;
-		BaseNodeContainer.AddNode(LightNode);
 		return LightNode;
 	}
 	else if (LightActor->IsA(EDatasmithElementType::SpotLight))
@@ -560,8 +645,7 @@ UInterchangeBaseLightNode* UInterchangeDatasmithTranslator::AddLightNode(UInterc
 	ProcessIesProfile(BaseNodeContainer, *LightActor, Cast<UInterchangeLightNode>(LightNode));
 
 	const FString LightUid = NodeUtils::LightPrefix + LightActor->GetName();
-	LightNode->InitializeNode(LightUid, LightActor->GetLabel(), EInterchangeNodeContainerType::TranslatedAsset);
-	BaseNodeContainer.AddNode(LightNode);
+	BaseNodeContainer.SetupNode(LightNode, LightUid, LightActor->GetLabel(), EInterchangeNodeContainerType::TranslatedAsset);
 
 	return LightNode;
 }
@@ -584,17 +668,15 @@ void UInterchangeDatasmithTranslator::ProcessIesProfile(UInterchangeBaseNodeCont
 	if (FPaths::FileExists(LightElement.GetIesTexturePathName()))
 	{
 		UInterchangeTextureNode* TextureNode = NewObject<UInterchangeTextureLightProfileNode>(&BaseNodeContainer);
-		TextureNode->InitializeNode(ProfileNodeUid, DisplayLabel, EInterchangeNodeContainerType::TranslatedAsset);
-		BaseNodeContainer.AddNode(TextureNode);
+		BaseNodeContainer.SetupNode(TextureNode, ProfileNodeUid, DisplayLabel, EInterchangeNodeContainerType::TranslatedAsset);
 		bUpdateLightNode = true;
 	}
 	else if(FSoftObjectPath(LightElement.GetIesTexturePathName()).IsValid())
 	{
 		FString IESFactoryTextureId = UInterchangeFactoryBaseNode::BuildFactoryNodeUid(ProfileNodeUid);
 		UInterchangeTextureLightProfileFactoryNode* FactoryNode = NewObject<UInterchangeTextureLightProfileFactoryNode>(&BaseNodeContainer);
-		FactoryNode->InitializeNode(IESFactoryTextureId, DisplayLabel, EInterchangeNodeContainerType::FactoryData);
+		BaseNodeContainer.SetupNode(FactoryNode, IESFactoryTextureId, DisplayLabel, EInterchangeNodeContainerType::FactoryData);
 		FactoryNode->SetCustomReferenceObject(FSoftObjectPath(LightElement.GetIesTexturePathName()));
-		BaseNodeContainer.AddNode(FactoryNode);
 		bUpdateLightNode = true;
 	}
 	else
@@ -622,8 +704,7 @@ UInterchangeDecalNode* UInterchangeDatasmithTranslator::AddDecalNode(UInterchang
 
 	UInterchangeDecalNode* DecalNode = NewObject<UInterchangeDecalNode>(&BaseNodeContainer);
 	const FString DecalUid = NodeUtils::DecalPrefix + DecalActor->GetName();
-	DecalNode->InitializeNode(DecalUid, DecalActor->GetLabel(), EInterchangeNodeContainerType::TranslatedAsset);
-	BaseNodeContainer.AddNode(DecalNode);
+	BaseNodeContainer.SetupNode(DecalNode, DecalUid, DecalActor->GetLabel(), EInterchangeNodeContainerType::TranslatedAsset);
 
 	DecalNode->SetCustomSortOrder(DecalActor->GetSortOrder());
 	DecalNode->SetCustomDecalSize(DecalActor->GetDimensions());
@@ -663,26 +744,13 @@ TOptional<UE::Interchange::FImportImage> UInterchangeDatasmithTranslator::GetTex
 		return TOptional<UE::Interchange::FImportImage>();
 	}
 
-	UInterchangeSourceData* PayloadSourceData = UInterchangeManager::GetInterchangeManager().CreateSourceData(TextureElement->GetFile());
-	FGCObjectScopeGuard ScopedSourceData(PayloadSourceData);
+	UE::Interchange::Private::FScopedTranslator ScopedTranslator(TextureElement->GetFile(), Results, AnalyticsHelper);
+	const IInterchangeTexturePayloadInterface* TextureTranslator = ScopedTranslator.GetPayLoadInterface< IInterchangeTexturePayloadInterface >();
 
-	if (!PayloadSourceData)
-	{
-		return TOptional<UE::Interchange::FImportImage>();
-	}
-
-	PayloadSourceData->ClearInternalFlags(EInternalObjectFlags::Async);
-
-	UInterchangeTranslatorBase* SourceTranslator = UInterchangeManager::GetInterchangeManager().GetTranslatorForSourceData(PayloadSourceData);
-	FGCObjectScopeGuard ScopedSourceTranslator(SourceTranslator);
-	const IInterchangeTexturePayloadInterface* TextureTranslator = Cast< IInterchangeTexturePayloadInterface >(SourceTranslator);
 	if (!ensure(TextureTranslator))
 	{
 		return TOptional<UE::Interchange::FImportImage>();
 	}
-
-	SourceTranslator->ClearInternalFlags(EInternalObjectFlags::Async);
-	SourceTranslator->SetResultsContainer(Results);
 
 	AlternateTexturePath = TextureElement->GetFile();
 
@@ -697,24 +765,12 @@ TOptional<UE::Interchange::FImportLightProfile> UInterchangeDatasmithTranslator:
 	}
 
 	UInterchangeSourceData* PayloadSourceData = UInterchangeManager::GetInterchangeManager().CreateSourceData(PayloadKey);
-	FGCObjectScopeGuard ScopedSourceData(PayloadSourceData);
-	if (!PayloadSourceData)
-	{
-		return TOptional<UE::Interchange::FImportLightProfile>();
-	}
-
-	PayloadSourceData->ClearInternalFlags(EInternalObjectFlags::Async);
-
-	UInterchangeTranslatorBase* SourceTranslator = UInterchangeManager::GetInterchangeManager().GetTranslatorForSourceData(PayloadSourceData);
-	FGCObjectScopeGuard ScopedSourceTranslator(SourceTranslator);
-	const IInterchangeTextureLightProfilePayloadInterface* TextureTranslator = Cast< IInterchangeTextureLightProfilePayloadInterface >(SourceTranslator);
+	UE::Interchange::Private::FScopedTranslator ScopedTranslator(PayloadKey, Results, AnalyticsHelper);
+	const IInterchangeTextureLightProfilePayloadInterface* TextureTranslator = ScopedTranslator.GetPayLoadInterface< IInterchangeTextureLightProfilePayloadInterface >();
 	if (!ensure(TextureTranslator))
 	{
 		return TOptional<UE::Interchange::FImportLightProfile>();
 	}
-
-	SourceTranslator->ClearInternalFlags(EInternalObjectFlags::Async);
-	SourceTranslator->SetResultsContainer(Results);
 
 	AlternateTexturePath = PayloadKey;
 
@@ -723,9 +779,12 @@ TOptional<UE::Interchange::FImportLightProfile> UInterchangeDatasmithTranslator:
 	return TextureTranslator->GetLightProfilePayloadData(PayloadKey, AlternateTexturePath);
 }
 
-TOptional<UE::Interchange::FMeshPayloadData> UInterchangeDatasmithTranslator::GetMeshPayloadData(const FInterchangeMeshPayLoadKey& PayLoadKey, const FTransform& MeshGlobalTransform) const
+TOptional<UE::Interchange::FMeshPayloadData> UInterchangeDatasmithTranslator::GetMeshPayloadData(const FInterchangeMeshPayLoadKey& PayLoadKey, const UE::Interchange::FAttributeStorage& PayloadAttributes) const
 {
 	using namespace UE::DatasmithInterchange;
+	using namespace UE::Interchange;
+	FTransform MeshGlobalTransform;
+	PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{ MeshPayload::Attributes::MeshGlobalTransform }, MeshGlobalTransform);
 
 	TOptional<UE::Interchange::FMeshPayloadData> EmptyPayload = TOptional<UE::Interchange::FMeshPayloadData>();
 

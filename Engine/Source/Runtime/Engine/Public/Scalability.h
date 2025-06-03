@@ -175,7 +175,11 @@ namespace Scalability
 	ENGINE_API void SetQualityLevels(const FQualityLevels& QualityLevels, bool bForce = false);
 
 #if WITH_EDITOR
-	ENGINE_API void ApplyCachedQualityLevelForShaderPlatform(const EShaderPlatform& ShaderPlatform);
+	ENGINE_API void ApplyCachedQualityLevels();
+	/** Gets the default quality level from the Device Profile or system defaults */
+	ENGINE_API FQualityLevels GetDefaultQualityLevels();
+	/** Resets the Quality Levels to the Device Profile or system defaults */
+	ENGINE_API void ResetQualityLevelsToDefault();
 #endif
 
 	/** This is the only suggested way to get the current state - don't get CVars directly */
@@ -199,9 +203,21 @@ namespace Scalability
 
 	/** @param IniName e.g. GEditorPerProjectIni or GGameUserSettingsIni */
 	ENGINE_API void LoadState(const FString& IniName);
+
+	/**
+	 * @param IniName e.g. GEditorPerProjectIni or GGameUserSettingsIni
+	 * @param Section the section to load from
+	 */
+	ENGINE_API void LoadState(const FString& IniName, const TCHAR* Section);
 	
 	/** @param IniName e.g. GEditorPerProjectIni or GGameUserSettingsIni */
 	ENGINE_API void SaveState(const FString& IniName);
+	
+	/** 
+	 * @param IniName e.g. GEditorPerProjectIni or GGameUserSettingsIni 
+	 * @param Section the section to save into
+	 */
+	ENGINE_API void SaveState(const FString& IniName, const TCHAR* Section);
 
 	/**
 	 * Sends an analytic event with all quality level data
@@ -223,10 +239,10 @@ namespace Scalability
 	ENGINE_API FQualityLevels GetQualityLevelCounts();
 
 	/** Minimum single axis scale for render resolution */
-	static const float MinResolutionScale = 0.0f;
+	inline constexpr float MinResolutionScale = 0.0f;
 
 	/** Maximum single axis scale for render resolution */
-	static const float MaxResolutionScale = 100.0f;
+	inline constexpr float MaxResolutionScale = 100.0f;
 
 	UE_DEPRECATED(5.3, "Uses FLegacyScreenPercentageDriver::GetCVarResolutionFraction() instead")
 	ENGINE_API float GetResolutionScreenPercentage();

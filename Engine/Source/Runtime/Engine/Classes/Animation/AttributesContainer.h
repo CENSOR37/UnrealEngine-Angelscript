@@ -53,8 +53,9 @@ namespace UE
 			template<>
 			inline FMeshPoseBoneIndex MakeIndex(FCompactPoseBoneIndex BoneIndex, const FBoneContainer& BoneContainer)
 			{
-				
-				return BoneContainer.MakeMeshPoseIndex(BoneIndex);
+				// Guard against invalid compact-pose indexing
+				const bool bValidBoneIndex = BoneContainer.GetBoneIndicesArray().IsValidIndex(BoneIndex.GetInt());
+				return bValidBoneIndex ? BoneContainer.MakeMeshPoseIndex(BoneIndex) : FMeshPoseBoneIndex(INDEX_NONE);
 			}
 			
 			template<>
@@ -92,6 +93,45 @@ namespace UE
 			}
 					
 		public:
+			template<class OtherBoneIndexType, typename OtherAllocator>
+			void CopyFrom(const TAttributeContainer<OtherBoneIndexType, OtherAllocator>& Other, const TMap<OtherBoneIndexType, BoneIndexType>& IndexMapping)
+			{
+				UniqueTypes = Other.UniqueTypes;
+				AttributeIdentifiers.Empty(Other.AttributeIdentifiers.Num());
+				UniqueTypedBoneIndices.Empty(Other.UniqueTypedBoneIndices.Num());
+				Values.Empty(Other.Values.Num());
+				
+				const int32 NumTypes = Other.UniqueTypedBoneIndices.Num();
+				for (int32 TypeIndex = 0; TypeIndex < NumTypes; ++TypeIndex)
+				{					
+					const TWeakObjectPtr<const UScriptStruct>& WeakScriptStruct = UniqueTypes[TypeIndex];
+					const TArray<FAttributeId>& OtherTypeAttributeIdentifiers = Other.AttributeIdentifiers[TypeIndex];
+					const TArray<TWrappedAttribute<OtherAllocator>>& OtherValuesArray = Other.Values[TypeIndex];					
+
+					// Populate an array entry for the type
+					TArray<FAttributeId>& TypeAttributeIdentifiers = AttributeIdentifiers.AddDefaulted_GetRef();
+					TArray<TWrappedAttribute<InAllocator>>& ValuesArray = Values.AddDefaulted_GetRef();
+					TArray<int32>& TypeBoneIndices = UniqueTypedBoneIndices.AddDefaulted_GetRef();
+
+					const int32 NumOtherAttributes = OtherTypeAttributeIdentifiers.Num();
+					for (int32 AttributeIndex = 0; AttributeIndex < NumOtherAttributes; ++AttributeIndex)
+					{
+						const FAttributeId& Id = OtherTypeAttributeIdentifiers[AttributeIndex];
+						const TWrappedAttribute<OtherAllocator>& Value = OtherValuesArray[AttributeIndex];
+
+						// If the bone index was mapped successfully - add the remapped attribute
+						if (const BoneIndexType* MyIndexPtr = IndexMapping.Find(OtherBoneIndexType(Id.GetIndex())))
+						{
+							FAttributeId MappedId(Id.GetName(), MyIndexPtr->GetInt(), Id.GetNamespace());
+							TypeAttributeIdentifiers.Add(MappedId);
+							TWrappedAttribute<InAllocator>& StructData = ValuesArray.Add_GetRef(WeakScriptStruct.Get());							
+							WeakScriptStruct->CopyScriptStruct(StructData.template GetPtr<void>(), Value.template GetPtr<void>());
+							
+							TypeBoneIndices.AddUnique(MyIndexPtr->GetInt());
+						}
+					}	
+				}
+			}
 
 			template<class OtherBoneIndexType, typename OtherAllocator>
 			void CopyFrom(const TAttributeContainer<OtherBoneIndexType, OtherAllocator>& Other, const FBoneContainer& BoneContainer)
@@ -616,8 +656,7 @@ namespace UE
 						// If removing the last one, remove all data for the attribute type
 						if (TypedArray.Num() == 1)
 						{
-							AttributeIdentifiers.RemoveAtSwap(TypeIndex);
-
+							UniqueTypes.RemoveAtSwap(TypeIndex);
 							UniqueTypedBoneIndices.RemoveAtSwap(TypeIndex);
 							AttributeIdentifiers.RemoveAtSwap(TypeIndex);
 							Values.RemoveAtSwap(TypeIndex);
@@ -743,61 +782,7 @@ namespace UE
 				
 			return NumAttributes;
 		}
-
-		public:
-			/* Deprecated API */
-			template<typename DataType> 
-			UE_DEPRECATED(5.0, "Deprecated behaviour, see new API")
-			TArray<DataType>& GetValuesArray()
-			{
-				static TArray<DataType, InAllocator> Array;
-				return Array;
-			}
-
-			template<typename DataType>
-			UE_DEPRECATED(5.0, "Deprecated behaviour, see new API")
-			const TArray<DataType, InAllocator>& GetValuesArray() const
-			{
-				static TArray<DataType, InAllocator> Array;
-				return Array;
-			}
-
-
-			template<typename DataType>
-			UE_DEPRECATED(5.0, "Deprecated behaviour, see new API")
-			int32 AddBoneAttribute(const BoneIndexType& BoneIndex, const FName& AttributeName, ECustomAttributeBlendType BlendType, const DataType& Value) { return INDEX_NONE; }
-
-			template<typename DataType>
-			UE_DEPRECATED(5.0, "Deprecated behaviour, see new API")
-			int32 AddBoneAttribute(const FAttributeId& AttributeInfo, const DataType& Value) { return INDEX_NONE; }
-
-			template<typename DataType>
-			UE_DEPRECATED(5.0, "Deprecated behaviour, see new API")
-			bool GetBoneAttribute(const BoneIndexType& BoneIndex, const FName& AttributeName, DataType& OutValue) const { return false; }
 			
-			template<typename DataType>
-			UE_DEPRECATED(5.0, "Deprecated behaviour, see new API")
-			int32 IndexOfBoneAttribute(uint32 BoneAttributeHash, int32 BoneIndexInt) const { return INDEX_NONE; }
-
-			template<typename DataType>
-			UE_DEPRECATED(5.0, "Deprecated behaviour, see new API")
-			bool ContainsBoneAttribute(uint32 BoneAttributeHash, int32 BoneIndexInt) const { return false; 	}
-
-			template<typename DataType>
-			UE_DEPRECATED(5.0, "Deprecated behaviour, see new API")
-			const TArray<FAttributeId>& GetAttributeInfo() const
-			{
-				static TArray<FAttributeId> Array;
-				return Array;
-			}
-
-			template<typename DataType>
-			UE_DEPRECATED(5.0, "Deprecated behaviour, see new API")
-			const TArray<int32>& GetUniqueBoneIndices() const
-			{
-				static TArray<int32> Array;
-				return Array;
-			}
 		protected:
 
 			/*
@@ -845,12 +830,3 @@ namespace UE
 		};
 	}
 }
-
-struct ENGINE_API UE_DEPRECATED(5.0, "FCustomAttributeInfo has been deprecated use UE::Anim::FAttributeId instead") FCustomAttributeInfo : public UE::Anim::FAttributeId
-{
-	UE_DEPRECATED(5.0, "Deprecated constructor, see  UE::Anim::FAttributeId")
-	FCustomAttributeInfo(const FName& InName, const FCompactPoseBoneIndex& InCompactBoneIndex, const ECustomAttributeBlendType& InBlendType) : UE::Anim::FAttributeId(InName, InCompactBoneIndex) {}
-	
-	FCustomAttributeInfo(const FName& InName, const FCompactPoseBoneIndex& InCompactBoneIndex) : UE::Anim::FAttributeId(InName, InCompactBoneIndex) {}
-	FCustomAttributeInfo(const FName& InName, int32 InIndex) : UE::Anim::FAttributeId(InName, InIndex, UE::Anim::BoneAttributeNamespace) {}
-};

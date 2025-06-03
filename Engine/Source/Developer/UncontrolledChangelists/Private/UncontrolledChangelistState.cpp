@@ -93,18 +93,35 @@ TArray<FString> FUncontrolledChangelistState::GetFilenames() const
 
 bool FUncontrolledChangelistState::ContainsFilename(const FString& PackageFilename) const
 {
-	return  OfflineFiles.Contains(PackageFilename) || Algo::AnyOf(Files, [&PackageFilename](const TSharedRef<ISourceControlState>& FileState){ return FileState->GetFilename() == PackageFilename; });
+	if (OfflineFiles.Contains(PackageFilename))
+	{
+		return true;
+	}
+
+	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+
+	if (FSourceControlStatePtr FileState = SourceControlProvider.GetState(PackageFilename, EStateCacheUsage::Use))
+	{
+		return Files.Contains(FileState.ToSharedRef());
+	}
+
+	return  false;
 }
 
-void FUncontrolledChangelistState::Serialize(TSharedRef<FJsonObject> OutJsonObject) const
+void FUncontrolledChangelistState::Serialize(TSharedRef<FJsonObject> OutJsonObject, const TFunction<bool(const FString&)>& FilenameFilter) const
 {
 	TArray<TSharedPtr<FJsonValue>> FileValues;
 
 	OutJsonObject->SetStringField(DESCRIPTION_NAME, Description.ToString());
 
-	Algo::Transform(Files, FileValues, [](const FSourceControlStateRef& File) { return MakeShareable(new FJsonValueString(File->GetFilename())); });
-	Algo::Transform(OfflineFiles, FileValues, [](const FString& OfflineFile) { return MakeShareable(new FJsonValueString(OfflineFile)); });
-	Algo::Transform(DeletedOfflineFiles, FileValues, [](const FString& DeletedOfflineFile) { return MakeShareable(new FJsonValueString(DeletedOfflineFile)); });
+	auto ApplyFilenameFilter = [&FilenameFilter](const FString& Filename)
+	{
+		return !FilenameFilter || FilenameFilter(Filename);
+	};
+
+	Algo::TransformIf(Files, FileValues, [&ApplyFilenameFilter](const FSourceControlStateRef& File) { return ApplyFilenameFilter(File->GetFilename()); }, [](const FSourceControlStateRef& File) { return MakeShareable(new FJsonValueString(File->GetFilename())); });
+	Algo::TransformIf(OfflineFiles, FileValues, ApplyFilenameFilter, [](const FString& OfflineFile) { return MakeShareable(new FJsonValueString(OfflineFile)); });
+	Algo::TransformIf(DeletedOfflineFiles, FileValues, ApplyFilenameFilter, [](const FString& DeletedOfflineFile) { return MakeShareable(new FJsonValueString(DeletedOfflineFile)); });
 
 	OutJsonObject->SetArrayField(FILES_NAME, MoveTemp(FileValues));
 }
@@ -221,6 +238,25 @@ bool FUncontrolledChangelistState::RemoveFiles(const TArray<FSourceControlStateR
 	for (const FSourceControlStateRef& FileState : InFileStates)
 	{
 		bOutChanged |= (Files.Remove(FileState) > 0);
+	}
+
+	return bOutChanged;
+}
+
+bool FUncontrolledChangelistState::RemoveFiles(const TArray<FString>& InFilenames)
+{
+	bool bOutChanged = false;
+
+	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+
+	for (const FString& Filename : SourceControlHelpers::AbsoluteFilenames(InFilenames))
+	{
+		bOutChanged |= (OfflineFiles.Remove(Filename) > 0);
+		
+		if (FSourceControlStatePtr FileState = SourceControlProvider.GetState(Filename, EStateCacheUsage::Use))
+		{
+			bOutChanged |= (Files.Remove(FileState.ToSharedRef()) > 0);
+		}
 	}
 
 	return bOutChanged;

@@ -31,7 +31,7 @@ static const TMap<FName,FString>& GetDeviceSelectorParams()
 		auto GetParam = [](const FString& DefaultParam, const TCHAR* ConfRuleVarName)
 		{
 #if PLATFORM_ANDROID
-			if (FString* ConfRuleVarValue = FAndroidMisc::GetConfigRulesVariable(ConfRuleVarName))
+			if (const FString* ConfRuleVarValue = FPlatformMisc::GetConfigRulesVariable(ConfRuleVarName))
 			{
 				return *ConfRuleVarValue;
 			}
@@ -51,7 +51,7 @@ static const TMap<FName,FString>& GetDeviceSelectorParams()
 		// which on Android has a different rounding algo. See GenericPlatformMemory::GetMemorySizeBucket.
 		uint64 MemoryBucketRoundingAddition = 384;
 #if PLATFORM_ANDROID
-		if (FString* MemoryBucketRoundingAdditionVar = FAndroidMisc::GetConfigRulesVariable(TEXT("MemoryBucketRoundingAddition")))
+		if (const FString* MemoryBucketRoundingAdditionVar = FPlatformMisc::GetConfigRulesVariable(TEXT("MemoryBucketRoundingAddition")))
 		{
 			MemoryBucketRoundingAddition = FCString::Atoi64(**MemoryBucketRoundingAdditionVar);
 		}
@@ -81,7 +81,7 @@ static const TMap<FName,FString>& GetDeviceSelectorParams()
 
 #if PLATFORM_ANDROID
 		// allow ConfigRules to override cvars first
-		const TMap<FString, FString>& ConfigRules = FAndroidMisc::GetConfigRulesTMap();
+		const TMap<FString, FString>& ConfigRules = FPlatformMisc::GetConfigRuleVars();
 		for (const TPair<FString, FString>& Pair : ConfigRules)
 		{
 			const FString& VariableName = Pair.Key;
@@ -121,9 +121,33 @@ FString const FAndroidDeviceProfileSelectorRuntimeModule::GetRuntimeDeviceProfil
 		const FString& DeviceModel = AndroidParams.FindChecked(FAndroidProfileSelectorSourceProperties::SRC_DeviceModel);
 
 		CheckForJavaSurfaceViewWorkaround(DeviceMake, DeviceModel);
+#if !UE_BUILD_SHIPPING
 
+		{
+			bool bForceEmulatorProfileSelectionInNonShippingBuilds = true;
+			GConfig->GetBool(TEXT("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings"), TEXT("bForceEmulatorProfileSelectionInNonShippingBuilds"), bForceEmulatorProfileSelectionInNonShippingBuilds, GEngineIni);
+			
+			if (bForceEmulatorProfileSelectionInNonShippingBuilds && DeviceMake == TEXT("Google"))
+			{
+				if (DeviceModel == TEXT("HPE device"))
+				{
+					ProfileName = TEXT("Android_PC_Emulator");
+					UE_LOG(LogAndroid, Log, TEXT("Forced Profile: [Android_PC_Emulator]"));
+					return ProfileName;
+				}
+				
+				if (AndroidParams.FindChecked(FAndroidProfileSelectorSourceProperties::SRC_GPUFamily).StartsWith(TEXT("Android Emulator")))
+				{
+					ProfileName = TEXT("Android_Emulator");
+					UE_LOG(LogAndroid, Log, TEXT("Forced Profile: [Android_Emulator]"));
+					return ProfileName;
+				}
+			}
+		}
+#endif
+		
 		// Use override from ConfigRules if set
-		FString* ConfigProfile = FAndroidMisc::GetConfigRulesVariable(TEXT("Profile"));
+		const FString* ConfigProfile = FPlatformMisc::GetConfigRulesVariable(TEXT("Profile"));
 		if (ConfigProfile != nullptr)
 		{
 			ProfileName = *ConfigProfile;

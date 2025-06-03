@@ -42,11 +42,15 @@ UAnimationModifier::UAnimationModifier()
 {
 }
 
-void UAnimationModifier::ApplyToAnimationSequence(class UAnimSequence* AnimSequence) const
+void UAnimationModifier::ApplyToAnimationSequence(UAnimSequence* AnimSequence) const
 {
 	FEditorScriptExecutionGuard ScriptGuard;
 
 	checkf(AnimSequence, TEXT("Invalid Animation Sequence supplied"));
+
+	//Make sure Anim sequence compression is done
+	AnimSequence->WaitOnExistingCompression();
+
 	USkeleton* Skeleton = AnimSequence->GetSkeleton();
 	checkf(Skeleton, TEXT("Invalid Skeleton for supplied Animation Sequence"));
 
@@ -156,7 +160,7 @@ void UAnimationModifier::ApplyToAnimationSequence(class UAnimSequence* AnimSeque
 
 void UAnimationModifier::UpdateCompressedAnimationData()
 {
-	if (CurrentAnimSequence->DoesNeedRecompress())
+	if (CurrentAnimSequence->IsCompressedDataOutOfDate())
 	{
 		CurrentAnimSequence->CacheDerivedDataForCurrentPlatform();
 	}
@@ -481,14 +485,20 @@ void UAnimationModifier::ApplyToAll(TSubclassOf<UAnimationModifier> ModifierSubC
 	{
 		// Make sure all packages (in this case UAnimSequences) are loaded to ensure the TObjectIterator has any instances to iterate over
 		LoadModifierReferencers(ModifierSubClass);
-		
-		const FScopedTransaction Transaction(LOCTEXT("UndoAction_ApplyModifiers", "Applying Animation Modifier to Animation Sequence(s)"));		
+
 		for (UAnimationModifiersAssetUserData* AssetUserData : TObjectRange<UAnimationModifiersAssetUserData>{})
 		{
 			UAnimSequence* AnimSequence = Cast<UAnimSequence>(AssetUserData->GetOuter());
 			USkeleton* Skeleton = Cast<USkeleton>(AssetUserData->GetOuter());
 			ensure(AnimSequence || Skeleton);
 
+			TUniquePtr<IAnimationDataController::FScopedBracket> ScopedBracket;
+			if (AnimSequence)
+			{
+				IAnimationDataController& Controller = AnimSequence->GetController();
+				ScopedBracket = MakeUnique<IAnimationDataController::FScopedBracket>(Controller, LOCTEXT("ApplyingAnimationModifier", "Applying Animation Modifiers"));
+			}
+			
 			for (UAnimationModifier* Modifier : AssetUserData->AnimationModifierInstances)
 			{
 				if (Modifier->GetClass() == ModifierClass && IsValidChecked(Modifier))

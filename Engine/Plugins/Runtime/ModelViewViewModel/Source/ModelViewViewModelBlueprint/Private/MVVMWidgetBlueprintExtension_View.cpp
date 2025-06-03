@@ -190,17 +190,26 @@ void UMVVMWidgetBlueprintExtension_View::VerifyWidgetExtensions()
 	}
 }
 
-void UMVVMWidgetBlueprintExtension_View::RenameWidgetExtensions(FName OldName, FName NewName)
+void UMVVMWidgetBlueprintExtension_View::OnFieldRenamed(UClass* FieldOwnerClass, FName OldName, FName NewName)
+{
+	const UWidgetBlueprint* WidgetBlueprint = GetWidgetBlueprint();
+	if (WidgetBlueprint != nullptr && WidgetBlueprint->GeneratedClass == FieldOwnerClass)
+	{
+		RenameWidgetExtensions(OldName, NewName);
+	}
+}
+
+void UMVVMWidgetBlueprintExtension_View::RenameWidgetExtensions(FName OldWidgetName, FName NewWidgetName)
 {
 	for (FMVVMExtensionItem& Extension : BlueprintExtensions)
 	{
-		if (Extension.WidgetName == OldName)
+		if (Extension.WidgetName == OldWidgetName)
 		{
 			Modify();
-			Extension.WidgetName = NewName;
+			Extension.WidgetName = NewWidgetName;
 			if (Extension.ExtensionObj)
 			{
-				Extension.ExtensionObj->WidgetRenamed(OldName, NewName);
+				Extension.ExtensionObj->WidgetRenamed(OldWidgetName, NewWidgetName);
 			}
 		}
 	}
@@ -245,6 +254,19 @@ void UMVVMWidgetBlueprintExtension_View::HandleBeginCompilation(FWidgetBlueprint
 
 	for (const FMVVMBlueprintViewModelContext& AvailableViewModel : BlueprintView->GetViewModels())
 	{
+#if WITH_EDITORONLY_DATA
+		UWidgetBlueprint* WidgetBlueprint = GetWidgetBlueprint();
+		UClass* ViewModelClass = AvailableViewModel.GetViewModelClass();
+		if (WidgetBlueprint && ViewModelClass)
+		{
+			if (UBlueprint* ViewModelBP = Cast<UBlueprint>(ViewModelClass->ClassGeneratedBy))
+			{
+				ViewModelBP->CachedDependents.Add(WidgetBlueprint);
+				WidgetBlueprint->CachedDependencies.Add(ViewModelBP);
+			}
+		}
+#endif // WITH_EDITORONLY_DATA
+		
 		if (AvailableViewModel.InstancedViewModel)
 		{
 			AvailableViewModel.InstancedViewModel->GenerateClass(false);
@@ -279,6 +301,14 @@ void UMVVMWidgetBlueprintExtension_View::HandleCleanAndSanitizeClass(UWidgetBlue
 	{
 		CurrentCompilerContext->CleanOldData(ClassToClean, OldCDO);
 	}
+}
+
+
+void UMVVMWidgetBlueprintExtension_View::HandlePopulateGeneratedVariables(const FWidgetBlueprintCompilerContext::FPopulateGeneratedVariablesContext& Context)
+{
+	Super::HandlePopulateGeneratedVariables(Context);
+
+	CurrentCompilerContext->GatherGeneratedVariables(Context);
 }
 
 
@@ -330,12 +360,12 @@ void UMVVMWidgetBlueprintExtension_View::HandleFinishCompilingClass(UWidgetBluep
 			check(ViewExtension);
 
 			// Does it have any bindings
-			if (ViewExtension->GetBindings().Num() > 0 || ViewExtension->GetEvents().Num() > 0 || ViewExtension->GetConditions().Num() > 0)
+			if (ViewExtension->GetBindings().Num() > 0 || ViewExtension->GetEvents().Num() > 0 || ViewExtension->GetConditions().Num() > 0 || (GetBlueprintView()->GetViewModels().Num() > 0 && ViewExtension->IsCreatedWithoutBindings()))
 			{
 				// Test if parent also has a view
 				if (Class->GetExtension<UMVVMViewClass>(true))
 				{
-					CurrentCompilerContext->GetCompilerContext().MessageLog.Warning(*LOCTEXT("MoreThanOneViewWarning", "There is more than one view.").ToString());
+					CurrentCompilerContext->GetCompilerContext().MessageLog.Warning(*LOCTEXT("MoreThanOneViewWarning", "There is more than one view. This can happen when inheriting from a widget blueprint that also contains a view. Please be aware that the parent view model is not available to the child widget.").ToString());
 				}
 
 				// If we are not allowed to add the view class

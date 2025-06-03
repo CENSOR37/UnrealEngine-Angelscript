@@ -15,7 +15,7 @@ class UMaterialExpressionChannelMaskParameter : public UMaterialExpressionVector
 	GENERATED_UCLASS_BODY()
 
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionChannelMaskParameter)
-	TEnumAsByte<EChannelMaskParameterColor::Type> MaskChannel;
+	TEnumAsByte<EChannelMaskParameterColor::Type> MaskChannel = EChannelMaskParameterColor::Red;
 
 	UPROPERTY()
 	FExpressionInput Input;
@@ -34,13 +34,13 @@ class UMaterialExpressionChannelMaskParameter : public UMaterialExpressionVector
 	virtual bool SetParameterValue(FName InParameterName, FLinearColor InValue, EMaterialExpressionSetParameterValueFlags Flags) override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 
+	virtual void Build(MIR::FEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	
 	virtual bool IsInputConnectionRequired(int32 InputIndex) const override {return true;}
-	virtual uint32 GetInputType(int32 InputIndex) override {return MCT_Float4;}
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override {return MCT_Float4;}
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 
 	virtual bool IsUsedAsChannelMask() const override {return true;}

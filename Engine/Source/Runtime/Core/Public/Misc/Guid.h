@@ -263,6 +263,13 @@ public:
 		return true;
 	}
 
+	// Allows a FGuid to be returned from AutoRTFM::Open().
+	// See AutoRTFM::Open().
+	static inline void AutoRTFMAssignFromOpenToClosed(FGuid& Closed, FGuid Open)
+	{
+		Closed = Open;
+	}
+
 public:
 
 	/**
@@ -386,7 +393,9 @@ public:
 	 * @return true if the string was converted successfully, false otherwise.
 	 * @see ParseExact, ToString
 	 */
+	static CORE_API bool Parse(const TCHAR* GuidString, FGuid& OutGuid);
 	static CORE_API bool Parse(const FString& GuidString, FGuid& OutGuid);
+	static CORE_API bool Parse(FStringView GuidString, FGuid& OutGuid);
 
 	/**
 	 * Converts a string with the specified format to a GUID.
@@ -397,7 +406,9 @@ public:
 	 * @return true if the string was converted successfully, false otherwise.
 	 * @see Parse, ToString
 	 */
+	static CORE_API bool ParseExact(const TCHAR* GuidString, EGuidFormats Format, FGuid& OutGuid);
 	static CORE_API bool ParseExact(const FString& GuidString, EGuidFormats Format, FGuid& OutGuid);
+	static CORE_API bool ParseExact(FStringView GuidString, EGuidFormats Format, FGuid& OutGuid);
 
 //private:
 public:

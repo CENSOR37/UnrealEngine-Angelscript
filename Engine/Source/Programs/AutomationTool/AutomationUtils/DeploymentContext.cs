@@ -641,6 +641,7 @@ public class DeploymentContext //: ProjectParams
 			"gameusersettings.ini",
 			"hardware.ini",
 			"input.ini",
+			"materialexpressions.ini",
 			"scalability.ini",
 			"runtimeoptions.ini",
 			"installbundle.ini"

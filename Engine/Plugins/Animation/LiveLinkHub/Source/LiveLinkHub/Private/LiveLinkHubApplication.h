@@ -2,62 +2,142 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
-#include "Commandlets/Commandlet.h"
-#include "Engine/Engine.h"
-#include "Framework/Application/SlateApplication.h"
-#include "LiveLinkHub.h"
-#include "LiveLinkHubInputProcessor.h"
-#include "LiveLinkHubTicker.h"
-#include "Misc/App.h"
-#include "Misc/CoreDelegates.h"
-#include "Runtime/Launch/Resources/Version.h"
-#include "Settings/LiveLinkHubSettings.h"
-#include "UObject/UObjectGlobals.h"
+#include "LiveLinkHubApplicationBase.h"
+#include "WorkflowOrientedApp/WorkflowCentricApplication.h"
+#include "Math/Color.h"
+#include "Misc/Optional.h"
 
-#if PLATFORM_MAC
-#include "HAL/PlatformApplicationMisc.h"
-#endif
+class FLiveLinkHubApplicationMode;
 
-DEFINE_LOG_CATEGORY_STATIC(LogLiveLinkHubApplication, Log, All);
-
-void LiveLinkHubLoop(const TSharedPtr<FLiveLinkHub>& LiveLinkHub)
+/** Cached information about a given application mode. Used to populate the mode switcher widget. */
+struct FLiveLinkHubAppModeInfo
 {
-	check(FSlateApplication::IsInitialized());
-	FSlateApplication::Get().RegisterInputPreProcessor(MakeShared<FLiveLinkHubInputProcessor>());
+	/** Icon of the mode. */
+	FSlateIcon Icon;
+	/** Display name for the mode. */
+	FText DisplayName;
+	/** Whether this is a user layout mode. */
+	bool bUserLayout = false;
+};
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnApplicationModeChanged, /*CurrentMode*/FName);
+
+class FLiveLinkHubApplication : public FLiveLinkHubApplicationBase
+{
+public:
+	FLiveLinkHubApplication();
+
+	/** Get the delegate called when the app mode has changed. */
+	FOnApplicationModeChanged& OnApplicationModeChanged() { return AppModeChangedDelegate; }
+
+	/** Get information about a given mode. Returns an empty optional if the mode wasn't found or if it wasn't added to the app using AddLiveLinkHubApplicationMode. */
+	TOptional<FLiveLinkHubAppModeInfo> GetModeInfo(FName ModeName) const;
+
+	/** Get the name of the TabLayout for a given mode. */
+	FName GetLayoutName(FName ModeName);
+	
+	/** Get the list of modes that were registered with the app. */
+	TArray<FName> GetApplicationModes() const;
+
+	/** Add a LiveLinkHub application mode. */
+	virtual void AddLiveLinkHubApplicationMode(FName ModeName, TSharedRef<FLiveLinkHubApplicationMode> Mode);
+
+	/** Push tab factories for the given mode. */
+	virtual void PushTabFactories(const FWorkflowAllowedTabSet& FactorySetToPush, TSharedPtr<FLiveLinkHubApplicationMode> ApplicationMode);
+
+	/** Save a user layout to disk. */
+	void PersistUserLayout(const FString& LayoutName, const TSharedPtr<FJsonObject>& JsonLayout);
+
+	/** Prompt the user to save the current layout file to disk. */
+	void SaveLayoutAs();
+
+	/**  Prompt the user to load a layout file from disk.*/
+	void LoadLayout();
+
+	/** Reset the current layout to its code-defined version. (Only available for non-user layouts) */
+	void ResetLayout();
+
+	/** Get the list of user layouts. */
+	TArray<FString> GetUserLayouts();
+
+	/** Delete a user layout. This will also delete the file on disk. */
+	void DeleteUserLayout(const FString& LayoutName);
+
+	//~ Begin FWorkflowCentricApplication interface
+	virtual void SetCurrentMode(FName NewMode) override;
+	//~ End FWorkflowCentricApplication interface
+
+protected:
+	/** Get the path to the user settings. */
+	static FString UserSettingsDir()
 	{
-		UE_LOG(LogLiveLinkHubApplication, Display, TEXT("LiveLinkHub Initialized (Version: %d.%d)"), ENGINE_MAJOR_VERSION, ENGINE_MINOR_VERSION);
-
-		double LastTime = FPlatformTime::Seconds();
-
-		const double IdealFrameTime = 1 / GetDefault<ULiveLinkHubSettings>()->TargetFrameRate;
-
-		while (!IsEngineExitRequested())
-		{
-			const double CurrentTime = FPlatformTime::Seconds();
-			const double DeltaTime = CurrentTime - LastTime;
-
-			FApp::SetDeltaTime(DeltaTime);
-			GEngine->UpdateTimeAndHandleMaxTickRate();
-
-			CommandletHelpers::TickEngine(nullptr, DeltaTime);
-
-			FSlateApplication::Get().PollGameDeviceState();
-
-			// Run garbage collection for the UObjects for the rest of the frame or at least to 2 ms
-			IncrementalPurgeGarbage(true, FMath::Max<float>(0.002f, IdealFrameTime - (FPlatformTime::Seconds() - LastTime)));
-
-#if PLATFORM_MAC
-			// Pumps the message from the main loop. (On Mac, we have a full application to get a proper console window to output logs)
-			FPlatformApplicationMisc::PumpMessages(true);
-#endif
-
-			FCoreDelegates::OnEndFrame.Broadcast();
-
-			// Throttle main thread main fps by sleeping if we still have time
-			FPlatformProcess::Sleep(FMath::Max<float>(0.0f, IdealFrameTime - (FPlatformTime::Seconds() - LastTime)));
-
-			LastTime = CurrentTime;
-		}
+		static const FString UserDir = FPaths::Combine(FPlatformProcess::UserSettingsDir(), *FApp::GetEpicProductIdentifier(), TEXT("LiveLinkHub"));
+		return UserDir;
 	}
-}
+
+	//~ Begin FWorkflowCentricApplication interface
+	virtual FName GetToolkitFName() const override { return "LiveLinkHub"; }
+	virtual FText GetBaseToolkitName() const override { return INVTEXT("LiveLinkHub Editor"); }
+	virtual FString GetWorldCentricTabPrefix() const override { return TEXT("LiveLinkHub"); }
+	FLinearColor GetWorldCentricTabColorScale() const
+	{
+		return FLinearColor::White;
+	}
+	//~ End FWorkflowCentricApplication interface
+
+	//~ Begin AssetEditorToolkit interface
+	virtual UToolMenu* GenerateCommonActionsToolbar(FToolMenuContext& MenuContext) override;
+	virtual UE::Editor::Toolbars::ECreateStatusBarOptions GetStatusBarCreationOptions() const override;
+	virtual TSharedPtr<SWidget> CreateMenuBar(const TSharedPtr<FTabManager>& InTabManager, const FName InMenuName, FToolMenuContext& InToolMenuContext) override;
+	virtual void MapToolkitCommands() {}
+	virtual FText GetToolkitName() const override;
+	virtual FText GetToolkitToolTipText() const override;
+	//~ End AssetEditorToolkit interface
+
+	/** Iterate through layout directories to find .llhlayout files. */
+	void DiscoverLayouts();
+
+	/** Creates a user layout app mode from a layout file. */
+	bool RegisterUserLayout(const FString& LayoutName, const FString& LayoutFile);
+
+private:
+	/** Don't allow LiveLinkHub to call this directly since it wouldn't register the cached mode info. */
+	virtual void AddApplicationMode(FName ModeName, TSharedRef<FApplicationMode> Mode) override;
+
+	/** Register and populate the file menu with the config commands. */
+	void RegisterFileMenu(UToolMenu* Menu);
+	/** Create the main menu bar. */
+	void RegisterMainMenu();
+	/** When in dev mode, creates the tool menu that contains the widget reflector and automation window. */
+	void CreateToolsMenu(FMenuBuilder& MenuBuilder, UToolMenu*) const;
+	void FillWindowMenu(FMenuBuilder& MenuBuilder, UToolMenu*);
+
+	/** Used to populate the status toolbar with widgets of the current mode. */
+	void AddToolbarExtenders(FToolBarBuilder&);
+
+	/** Persist layout and save it to the specified path. */
+	void SaveLayoutToFile(const FString& SavePath = TEXT(""), TSharedPtr<FJsonObject> JsonLayout = TSharedPtr<FJsonObject>{});
+
+	TArray<FString> GetLayoutDirectories() const;
+
+	/** Read the layout file and convert it to a JsonObject. */
+	TOptional<struct FLiveLinkHubUserLayout> ParseUserLayout(const FString& LayoutName);
+
+	/** Get an application mode from  */
+	TSharedPtr<FLiveLinkHubApplicationMode> FindApplicationMode(const FString& ModeName);
+
+	void RemoveLiveLinkHubApplicationMode(FName ModeName);
+
+private:
+	/** Delegate called when the active app mode has changed. */
+	FOnApplicationModeChanged AppModeChangedDelegate;
+
+	/** Map of mode name to cached mode info. */
+	TMap<FName, FLiveLinkHubAppModeInfo> CachedModeInfo;
+
+	/** Path to the last saved layout. */
+	FString LastLayoutPath;
+
+	/** Layout name to file path */
+	TMap<FString, FString> CachedLayouts;
+};

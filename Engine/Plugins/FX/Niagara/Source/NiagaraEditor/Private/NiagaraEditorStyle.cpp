@@ -312,6 +312,9 @@ void FNiagaraEditorStyle::InitParameters()
 	Set("NiagaraEditor.Pins.StaticDisconnected", new IMAGE_BRUSH("Icons/StaticPin_Disconnected", Icon16x16));
 	Set("NiagaraEditor.Pins.StaticConnectedHovered", new IMAGE_BRUSH("Icons/StaticPin_Connected", Icon16x16, FLinearColor(0.8f, 0.8f, 0.8f)));
 	Set("NiagaraEditor.Pins.StaticDisconnectedHovered", new IMAGE_BRUSH("Icons/StaticPin_Disconnected", Icon16x16, FLinearColor(0.8f, 0.8f, 0.8f)));
+
+	Set("NiagaraEditor.Verse.Private",	new IMAGE_BRUSH_SVG("Icons/Verse_Icon", Icon20x20, FLinearColor(0.2f, 0.2f, 0.2f)));
+	Set("NiagaraEditor.Verse.Public",	new IMAGE_BRUSH_SVG("Icons/Verse_Icon", Icon20x20, FLinearColor(1.0f, 1.0f, 1.0f)));
 }
 
 void FNiagaraEditorStyle::InitParameterMapView()
@@ -402,6 +405,7 @@ void FNiagaraEditorStyle::InitSelectedEmitter()
 
 void FNiagaraEditorStyle::InitToolbarIcons()
 {
+	Set("NiagaraEditor.ToggleOriginAxis", new IMAGE_BRUSH_SVG("Icons/OriginAxis_16", Icon16x16));
 	Set("NiagaraEditor.ApplyScratchPadChanges", new IMAGE_BRUSH_SVG("Icons/Commands/ApplyScratch", Icon40x40));
 	Set("NiagaraEditor.OverviewNode.IsolatedColor", FLinearColor::Yellow);
 	Set("NiagaraEditor.OverviewNode.NotIsolatedColor", FLinearColor::Transparent);
@@ -414,7 +418,6 @@ void FNiagaraEditorStyle::InitIcons()
 	Set("NiagaraEditor.Module.Pin.TypeSelector", new IMAGE_BRUSH("Icons/Scratch", Icon16x16, FLinearColor::Gray));
 	Set("NiagaraEditor.Module.AddPin", new IMAGE_BRUSH("Icons/PlusSymbol_12x", Icon12x12, FLinearColor::Gray));
 	Set("NiagaraEditor.Module.RemovePin", new IMAGE_BRUSH("Icons/MinusSymbol_12x", Icon12x12, FLinearColor::Gray));
-	Set("NiagaraEditor.Message.CustomNote", new IMAGE_BRUSH("Icons/icon_custom_note_16x", Icon16x16));
 	Set("NiagaraEditor.Module.DynamicInput", new IMAGE_BRUSH_SVG("Icons/DynamicInput", Icon16x16));
 	Set("NiagaraEditor.Module.TypeIconPill", new IMAGE_BRUSH_SVG("Icons/TypeIconPill", FVector2D(5.0f, 16.0f)));
 
@@ -431,8 +434,6 @@ void FNiagaraEditorStyle::InitIcons()
 	Set("NiagaraEditor.Stateless.SpawnIcon", new IMAGE_BRUSH("Icons/Spawn", Icon12x12, FLinearColor::White));
 	Set("NiagaraEditor.Stateless.UpdateIcon", new IMAGE_BRUSH("Icons/Update", Icon12x12, FLinearColor::White));
 	Set("NiagaraEditor.Stateless.RenderIcon", new IMAGE_BRUSH("Icons/Render", Icon12x12, FLinearColor::White));
-	
-	Set("NiagaraEditor.HierarchyEditor.RootDropIcon", new IMAGE_BRUSH_SVG("Icons/caret-down", Icon20x20));
 	
 	FSlateBrush* SlateBrush = new FSlateBrush();
 	*SlateBrush = FAppStyle::Get().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox").BackgroundImageNormal;
@@ -458,11 +459,6 @@ void FNiagaraEditorStyle::InitIcons()
 void FNiagaraEditorStyle::InitTextStyles()
 {
 	const FTextBlockStyle NormalText = FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText");
-
-	FInlineEditableTextBlockStyle HierarchyEditorCategoryStyle = FAppStyle::GetWidgetStyle<FInlineEditableTextBlockStyle>("InlineEditableTextBlockStyle");
-	HierarchyEditorCategoryStyle.TextStyle = FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("DetailsView.CategoryTextStyle");
-	HierarchyEditorCategoryStyle.TextStyle.SetFontSize(10.f);
-	Set("NiagaraEditor.HierarchyEditor.CategoryTextStyle", HierarchyEditorCategoryStyle);
 
 	FSlateFontInfo SummaryViewInputOverrideFontInfo = DEFAULT_FONT("Italic", 9);
 	FTextBlockStyle SummaryViewInputOverrideTextBlockStyle = FTextBlockStyle(NormalText)
@@ -558,9 +554,7 @@ void FNiagaraEditorStyle::InitStackWidgets()
 	
 	FTextBlockStyle NoteHeaderStyle;
 	
-	FFontOutlineSettings NoteHeaderOutlineSettings;
-	NoteHeaderOutlineSettings.OutlineSize = 1;
-	NoteHeaderStyle.SetFont(DEFAULT_FONT("Regular", 12.f, NoteHeaderOutlineSettings));
+	NoteHeaderStyle.SetFont(DEFAULT_FONT("Regular", 11.f));
 	NoteHeaderStyle.SetColorAndOpacity(FSlateColor(FStyleColors::White));
 	FInlineEditableTextBlockStyle NoteHeaderInlineEditableStyle;
 	NoteHeaderInlineEditableStyle.SetTextStyle(NoteHeaderStyle);
@@ -665,14 +659,17 @@ void FNiagaraEditorStyle::InitDropTarget()
 {
 	Set("NiagaraEditor.DropTarget.BackgroundColor", FLinearColor(1.0f, 1.0f, 1.0f, 0.25f));
 	Set("NiagaraEditor.DropTarget.BackgroundColorHover", FLinearColor(1.0f, 1.0f, 1.0f, 0.1f));
-	Set("NiagaraEditor.DropTarget.BorderVertical", new IMAGE_BRUSH("Icons/StackDropTargetBorder_Vertical", FVector2D(2, 8), FLinearColor::White, ESlateBrushTileType::Vertical));
-	Set("NiagaraEditor.DropTarget.BorderHorizontal", new IMAGE_BRUSH("Icons/StackDropTargetBorder_Horizontal", FVector2D(8, 2), FLinearColor::White, ESlateBrushTileType::Horizontal));
 }
 
 void FNiagaraEditorStyle::InitScriptGraph()
 {
 	Set("NiagaraEditor.ScriptGraph.SearchBorderColor", FLinearColor(.1f, .1f, .1f, 1.f));
 	Set("NiagaraEditor.ScriptGraph.AffectedAssetsWarningColor", FLinearColor(FColor(255, 184, 0)));
+
+	FSearchBoxStyle SearchBoxStyle = FCoreStyle::Get().GetWidgetStyle<FSearchBoxStyle>("SearchBox");
+	SearchBoxStyle.SetLeftAlignGlassImageAndClearButton(true);
+	SearchBoxStyle.SetLeftAlignSearchResultButtons(false);
+	Set("NiagaraEditor.ScriptGraph.SearchBoxStyle", SearchBoxStyle);
 }
 
 void FNiagaraEditorStyle::InitDebuggerStyle()
@@ -828,67 +825,6 @@ void FNiagaraEditorStyle::InitScalabilityIcons()
 	Set("NiagaraEditor.Scalability.Preview.ResetPlatform", new IMAGE_BRUSH("Icons/Scalability/ResetPreviewPlatform", Icon20x20));
 }
 
-void FNiagaraEditorStyle::InitHierarchyEditor()
-{
-	const FTextBlockStyle NormalText = FAppStyle::GetWidgetStyle<FTextBlockStyle>("NormalText");
-	FSlateFontInfo CategoryFont = FAppStyle::Get().GetFontStyle(TEXT("DetailsView.CategoryFontStyle"));
-	CategoryFont.Size = 11;
-	// const FEditableTextBoxStyle NormalEditableTextBox = FStarshipCoreStyle::GetCoreStyle().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox");
-	const FEditableTextBoxStyle NormalEditableTextBox = FAppStyle::Get().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox");
-	
-	FEditableTextBoxStyle CategoryEditableText = FEditableTextBoxStyle(NormalEditableTextBox)
-		.SetFont(CategoryFont)
-		.SetForegroundColor(FStyleColors::AccentWhite);
-	
-	FTextBlockStyle CategoryText = FTextBlockStyle(NormalText)
-		.SetFont(CategoryFont);
-	FInlineEditableTextBlockStyle HierarchyCategoryTextStyle = FInlineEditableTextBlockStyle()
-		.SetTextStyle(CategoryText)
-		.SetEditableTextBoxStyle(CategoryEditableText);
-
-	Set("NiagaraEditor.HierarchyEditor.CategoryTextBlock", CategoryText);
-	Set("NiagaraEditor.HierarchyEditor.Category", HierarchyCategoryTextStyle);
-
-	Set("NiagaraEditor.Stack.DropTarget.BorderVertical", new IMAGE_BRUSH("Icons/StackDropTargetBorder_Vertical", FVector2D(2, 8), FLinearColor::White, ESlateBrushTileType::Vertical));
-	Set("NiagaraEditor.Stack.DropTarget.BorderHorizontal", new IMAGE_BRUSH("Icons/StackDropTargetBorder_Horizontal", FVector2D(8, 2), FLinearColor::White, ESlateBrushTileType::Horizontal));
-
-	FButtonStyle SimpleButtonStyle = FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton");
-	FButtonStyle ButtonStyle = FButtonStyle(SimpleButtonStyle)
-		.SetNormalForeground(FStyleColors::Foreground)
-		.SetPressedForeground(FStyleColors::ForegroundHover)
-		.SetHoveredForeground(FStyleColors::ForegroundHover)
-		.SetDisabledForeground(FStyleColors::Foreground)
-		.SetNormalPadding(FMargin(8.f, 2.f, 8.f, 2.f))
-		.SetPressedPadding(FMargin(8.f, 3.f, 8.f, 1.f));
-
-	Set("NiagaraEditor.HierarchyEditor.ButtonStyle", ButtonStyle);
-
-	const FSlateColor SelectorColor = FAppStyle::GetSlateColor("SelectorColor");
-	const FSlateColor SelectionColor = FAppStyle::GetSlateColor("SelectionColor");
-	const FSlateColor SelectionColor_Inactive = FAppStyle::GetSlateColor("SelectionColor_Inactive");
-	FLinearColor HighlightColor = FLinearColor(0.068f, 0.068f, 0.068f);
-	
-	Set("NiagaraEditor.Color.Highlight", HighlightColor);
-	
-	FTableRowStyle HierarchyEditorCategoryRowStyle = FTableRowStyle()
-		.SetEvenRowBackgroundBrush(*FAppStyle::GetBrush("DetailsView.CategoryTop"))
-		.SetOddRowBackgroundBrush(*FAppStyle::GetBrush("DetailsView.CategoryTop"))
-		.SetEvenRowBackgroundHoveredBrush(*FAppStyle::GetBrush("DetailsView.CategoryTop_Hovered"))
-		.SetOddRowBackgroundHoveredBrush(*FAppStyle::GetBrush("DetailsView.CategoryTop_Hovered"))
-		.SetSelectorFocusedBrush( CORE_BORDER_BRUSH( "Common/Selector", FMargin(4.f/16.f), SelectorColor))
-		.SetActiveBrush( CORE_IMAGE_BRUSH( "Common/Selection", Icon8x8, SelectionColor))
-		.SetActiveHoveredBrush( CORE_IMAGE_BRUSH( "Common/Selection", Icon8x8, SelectionColor))
-		.SetInactiveBrush( CORE_IMAGE_BRUSH( "Common/Selection", Icon8x8, SelectionColor_Inactive))
-		.SetInactiveHoveredBrush( CORE_IMAGE_BRUSH( "Common/Selection", Icon8x8, SelectionColor_Inactive))
-		.SetActiveHighlightedBrush( CORE_IMAGE_BRUSH("Common/Selection", Icon8x8, HighlightColor))
-		.SetInactiveHighlightedBrush( CORE_IMAGE_BRUSH("Common/Selection", Icon8x8, HighlightColor))
-		.SetDropIndicator_Above(CORE_BOX_BRUSH("Common/DropZoneIndicator_Above", FMargin(10.0f / 16.0f, 10.0f / 16.0f, 0, 0), FStarshipCoreStyle::GetCoreStyle().GetSlateColor("SelectorColor")))
-		.SetDropIndicator_Onto(CORE_BOX_BRUSH("Common/DropZoneIndicator_Onto", FMargin(4.0f / 16.0f), FStarshipCoreStyle::GetCoreStyle().GetSlateColor("SelectorColor")))
-		.SetDropIndicator_Below(CORE_BOX_BRUSH("Common/DropZoneIndicator_Below", FMargin(10.0f / 16.0f, 0, 0, 10.0f / 16.0f), FStarshipCoreStyle::GetCoreStyle().GetSlateColor("SelectorColor")));
-	
-	Set("NiagaraEditor.HierarchyEditor.Row.Category", HierarchyEditorCategoryRowStyle);
-}
-
 void FNiagaraEditorStyle::InitSimCacheEditor()
 {
 	const FSlateColor SelectionColor = FAppStyle::GetSlateColor("SelectionColor");
@@ -989,7 +925,6 @@ FNiagaraEditorStyle::FNiagaraEditorStyle() : FSlateStyleSet("NiagaraEditorStyle"
 	InitScalabilityIcons();
 	InitViewportStyle();
 	InitScratchStyle();
-	InitHierarchyEditor();
 	InitSimCacheEditor();
 }
 

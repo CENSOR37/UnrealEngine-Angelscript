@@ -36,13 +36,13 @@
 #include "FXRenderingUtils.h"
 #include "Rendering/RenderCommandPipes.h"
 #include "GPUSkinCache.h"
+#include "SkeletalMeshUpdater.h"
 
 #include "NiagaraDataChannel.h"
 
 DECLARE_CYCLE_STAT(TEXT("GPU Dispatch Setup [RT]"), STAT_NiagaraGPUDispatchSetup_RT, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("GPU Emitter Dispatch [RT]"), STAT_NiagaraGPUSimTick_RT, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("GPU Data Readback [RT]"), STAT_NiagaraGPUReadback_RT, STATGROUP_Niagara);
-DECLARE_FLOAT_COUNTER_STAT(TEXT("Niagara GPU Sim"), STAT_GPU_NiagaraSim, STATGROUP_GPU);
 DECLARE_DWORD_COUNTER_STAT(TEXT("# GPU Particles"), STAT_NiagaraGPUParticles, STATGROUP_Niagara);
 DECLARE_DWORD_COUNTER_STAT(TEXT("# GPU Sorted Particles"), STAT_NiagaraGPUSortedParticles, STATGROUP_Niagara);
 DECLARE_DWORD_COUNTER_STAT(TEXT("# GPU Sorted Buffers"), STAT_NiagaraGPUSortedBuffers, STATGROUP_Niagara);
@@ -440,10 +440,23 @@ void FNiagaraGpuComputeDispatch::ProcessPendingTicksFlush(FRHICommandListImmedia
 			FDeferredUpdateResource::UpdateResources(RHICmdList);
 			FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions();
 
-			// Flush all batched up skin cache dispatches
-			if (FGPUSkinCache* GPUSkinCache = GetSceneInterface()->GetGPUSkinCache())
+			FSkeletalMeshUpdater* SkeletalMeshUpdater = GetSceneInterface()->GetSkeletalMeshUpdater();
+			FGPUSkinCache* GPUSkinCache = GetSceneInterface()->GetGPUSkinCache();
+
+			if (SkeletalMeshUpdater || GPUSkinCache)
 			{
-				GPUSkinCache->DoDispatch(RHICmdList);
+				const ERHIPipeline GPUSkinCachePipeline = ERHIPipeline::Graphics;
+
+				FRDGBuilder GraphBuilder(RHICmdList);
+				if (SkeletalMeshUpdater)
+				{
+					SkeletalMeshUpdater->Submit(GraphBuilder, GPUSkinCachePipeline);
+				}
+				if (GPUSkinCache)
+				{
+					GPUSkinCache->Dispatch(GraphBuilder, {}, GPUSkinCachePipeline);
+				}
+				GraphBuilder.Execute();
 			}
 
 			// Make a temporary ViewInfo
@@ -834,7 +847,7 @@ void FNiagaraGpuComputeDispatch::PrepareTicksForProxy(FRHICommandListImmediate& 
 					if (bRaisedWarningThisFrame == false)
 					{
 						bRaisedWarningThisFrame = true;
-						GEngine->AddOnScreenDebugMessage(uint64(this), 1.f, FColor::White, *FString::Printf(TEXT("GPU Simulation(%s) will not show in preview mode, as we may sample from wrong SceneTextures buffer."), *ComputeContext->GetDebugSimName()));
+						GEngine->AddOnScreenDebugMessage(uint64(this), 1.f, FColor::White, *FString::Printf(TEXT("GPU Simulation(%s) will not show in preview mode, as we may sample from wrong SceneTextures buffer."), ComputeContext->GetDebugSimName()));
 					}
 					continue;
 				}
@@ -1156,6 +1169,7 @@ void FNiagaraGpuComputeDispatch::ExecuteTicks(FRDGBuilder& GraphBuilder, TConstS
 		const bool bIsLastGroup = &DispatchGroup == &DispatchList.DispatchGroups.Last();
 
 		bIsExecutingFirstDispatchGroup = bIsFirstGroup;
+		bIsExecutingLastDispatchGroup = bIsLastGroup;
 
 		// Consume per tick data from the game thread
 		//-TODO: This does not work currently as some senders assume the data will not be deferred processed
@@ -1320,14 +1334,14 @@ void FNiagaraGpuComputeDispatch::ExecuteTicks(FRDGBuilder& GraphBuilder, TConstS
 				ComputeContext->SetTranslucentDataToRender(nullptr);
 				ComputeContext->SetDataToRender(CurrentData);
 
-#if WITH_MGPU
+			#if WITH_MGPU
 				if (bCrossGPUTransferEnabled)
 				{
 					AddCrossGPUTransfer(GraphBuilder.RHICmdList, CurrentData->GetGPUBufferFloat().Buffer);
 					AddCrossGPUTransfer(GraphBuilder.RHICmdList, CurrentData->GetGPUBufferHalf().Buffer);
 					AddCrossGPUTransfer(GraphBuilder.RHICmdList, CurrentData->GetGPUBufferInt().Buffer);
 				}
-#endif // WITH_MGPU
+			#endif // WITH_MGPU
 
 				if (bIsLastViewFamily)
 				{
@@ -1336,10 +1350,12 @@ void FNiagaraGpuComputeDispatch::ExecuteTicks(FRDGBuilder& GraphBuilder, TConstS
 				}
 				else
 				{
+				#if WITH_MGPU
 					// Track the previous data to render for multi-view, so additional view families can render using consistent data with
 					// the first view family, and add it to array marking that we need to clean it up on the last view family.
 					ComputeContext->SetMultiViewPreviousDataToRender(FinalSimStageDataBuffer);
 					NeedsMultiViewPreviousDataClear.Emplace(ComputeContext);
+				#endif //WITH_MGPU
 
 					// Mark CurrentData as not to be used until PostOpaqueRender.  Render data generated before PostOpaqueRender should use
 					// previous frame data (MultiViewPreviousDataToRender, set above), instead of CurrentData.  Setting the ready stage back to
@@ -1987,10 +2003,16 @@ void FNiagaraGpuComputeDispatch::PreInitViews(FRDGBuilder& GraphBuilder, bool bA
 
 			ExecuteTicks(GraphBuilder, TConstStridedView<FSceneView>(), ENiagaraGpuComputeTickStage::PreInitViews);
 		}
+		else
+		{
+			// We need to update the count buffer with the requested estimate from our proxies as they may still run compute work
+			// Not doing this means a system which assumes it has a free count can fail due to the buffer being zero sized for example
+			GPUInstanceCounterManager.ResizeBuffers(GraphBuilder.RHICmdList, ProxyGpuCountBufferEstimate);
+		}
 	}
 	else
 	{
-		GPUInstanceCounterManager.ResizeBuffers(GraphBuilder.RHICmdList, 0);
+		GPUInstanceCounterManager.ResizeBuffers(GraphBuilder.RHICmdList, ProxyGpuCountBufferEstimate);
 		FinishDispatches();
 	}
 

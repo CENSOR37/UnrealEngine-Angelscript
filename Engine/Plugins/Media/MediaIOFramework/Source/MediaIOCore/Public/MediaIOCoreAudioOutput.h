@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -20,7 +20,7 @@ class FAudioDeviceHandle;
 DECLARE_DELEGATE_TwoParams(FOnBufferReceived, uint8* Buffer, int32 BufferSize);
 
 class MEDIAIOCORE_API FMediaIOAudioOutput
-{ 
+{
 public:
 	struct FAudioOptions
 	{
@@ -53,20 +53,14 @@ public:
 			ConvertedBuffer.SetNumZeroed(FMath::CeilToInt32(ChannelRatio * InBuffer.Num()));
 
 			OutputType* ConvertedBufferPtr = ConvertedBuffer.GetData();
+			const TSampleConverter<OutputType> SamplerConverter;
 
 			for (int32 Index = 0; Index < InBuffer.Num(); Index += InNumInputChannels)
 			{
-				constexpr double Scale = TNumericLimits<OutputType>::Max();
-
-				// @Note: While this conversion is a common approach, it can introduce distortion. 
-				// See: https://www.cs.cmu.edu/~rbd/papers/cmj-float-to-int.html
 				// Convert values for each channel
 				for (int32 ChannelIndex = 0; ChannelIndex < InNumInputChannels; ++ChannelIndex)
 				{
-					const float FloatValue = InBuffer[Index + ChannelIndex];
-					OutputType ConvertedValue = static_cast<OutputType>((FloatValue * Scale) + 0.5);
-
-					*(ConvertedBufferPtr + ChannelIndex) = ConvertedValue;
+					*(ConvertedBufferPtr + ChannelIndex) = SamplerConverter.ConvertSample(InBuffer[Index + ChannelIndex]);
 				}
 
 				ConvertedBufferPtr += InNumOutputChannels;
@@ -115,6 +109,7 @@ public:
 		return ConvertAndUpmixBuffer<OutputType>(FloatBuffer, NumInputChannels, NumOutputChannels);
 	}
 
+	UE_DEPRECATED(5.6, "This function is deprecated because it is not implemented. Use UMediaIOCoreSubsystem::OnBufferReceived() instead.")
 	FOnBufferReceived& OnBufferReceived()
 	{
 		return BufferReceivedDelegate;
@@ -141,12 +136,40 @@ private:
 	int32 GetAudioBuffer(int32 InNumSamplesToPop, float* OutBuffer) const;
 	Audio::FAlignedFloatBuffer GetFloatBuffer(uint32 NumSamplesToGet) const;
 
+	/** Sample conversion helper template. */
+	template <typename OutputType>
+	struct TSampleConverter
+	{
+		const double Scale;
+
+		constexpr TSampleConverter()
+			: Scale(TNumericLimits<OutputType>::Max())
+		{}
+		
+		OutputType ConvertSample(const float InFloatValue) const
+		{
+			// @Note: While this conversion is a common approach, it can introduce distortion. 
+			// See: https://www.cs.cmu.edu/~rbd/papers/cmj-float-to-int.html
+			return static_cast<OutputType>((InFloatValue * Scale) + 0.5);
+		}
+	};
+
 private:
 	/** The buffer accumulating audio samples. */
 	Audio::FPatchOutputStrongPtr PatchOutput;
 
-	/** Callback called when a buffer is received. */
+	/** Callback called when a buffer is received. (Not used, deprecated) */
 	FOnBufferReceived BufferReceivedDelegate;
+};
+
+/** Specialization for float buffers. */
+template <>
+struct FMediaIOAudioOutput::TSampleConverter<float>
+{
+	float ConvertSample(const float InFloatValue) const
+	{
+		return InFloatValue; // no op for float.
+	}
 };
 
 /**
@@ -159,26 +182,32 @@ public:
 
 	FMediaIOAudioCapture() = default;
 
-	UE_DEPRECATED(5.4, "This constructor is deprecated. Use Initialize(InAudioDeviceHandle) instead after constructing it.")
-	FMediaIOAudioCapture(const FAudioDeviceHandle& InAudioDeviceHandle);
+	virtual ~FMediaIOAudioCapture() override;
 
-	virtual ~FMediaIOAudioCapture();
-
-	//~ ISubmixBufferListener interface
+	//~ Begin ISubmixBufferListener
 	virtual void OnNewSubmixBuffer(const USoundSubmix* InOwningSubmix, float* InAudioData, int32 InNumSamples, int32 InNumChannels, const int32 InSampleRate, double InAudioClock) override;
 	virtual const FString& GetListenerName() const override;
-
-	/** Initializes audio capture for the given audio device */
+	//~ End ISubmixBufferListener
+	
+	UE_DEPRECATED(5.6, "Use the version that takes in the AudioCapturedDelegate.")
 	void Initialize(const FAudioDeviceHandle& InAudioDeviceHandle);
+	
+	/**
+	 * Initializes audio capture for the given audio device
+	 * The audio capture delegate can't be changed post Initialize.
+	 */
+	void Initialize(const FAudioDeviceHandle& InAudioDeviceHandle, const FOnAudioCaptured& InAudioCapturedDelegate);
 
 	/** Create an audio output that will receive audio samples. */
 	TSharedPtr<FMediaIOAudioOutput> CreateAudioOutput(int32 InNumOutputChannels, FFrameRate InTargetFrameRate, uint32 InMaxSampleLatency, uint32 InOutputSampleRate);
 
+	UE_DEPRECATED(5.6, "This function is not thread safe. AudioCapturedDelegate must be passed as parameter to Initialize instead.")
 	FOnAudioCaptured& OnAudioCaptured_RenderThread()
 	{
 		return AudioCapturedDelegate;
 	}
 
+	/** Returns the number of channels from the audio mixer device (engine side). */
 	int32 GetNumInputChannels() const
 	{
 		return NumChannels;
@@ -191,6 +220,9 @@ protected:
 	void RegisterAudioDevice(const FAudioDeviceHandle& InAudioDeviceHandle);
 	void UnregisterAudioDevice();
 
+	/** This must be called in Initialize only, and before calling RegisterBufferListener. */
+	void SetAudioCapturedDelegate(const FOnAudioCaptured& InAudioCapturedDelegate);
+
 private:
 	/** Audio device Id this buffer listener is registered to. */
 	Audio::FDeviceId RegisteredDeviceId = INDEX_NONE;
@@ -198,7 +230,13 @@ private:
 	/** Sample rate on the engine side. */ 
 	uint32 SampleRate = 0;
 
-	// Used to make sure we only accumulate audio from the primary submix. 
+	/** Internal implementation of ISubmixBufferListener. */
+	class FSubmixBufferListenerProxy;
+
+	/** We need to proxy the submit buffer listener to be able to unregister it in the destructor. */
+	TSharedPtr<ISubmixBufferListener> SubmixBufferListenerProxy;
+	
+	/** Used to make sure we only accumulate audio from the primary submix. */ 
 	FName PrimarySubmixName;
 
 	/** Number of channels on the engine side. */
@@ -223,8 +261,11 @@ public:
 	FMainMediaIOAudioCapture();
 	virtual ~FMainMediaIOAudioCapture() override;
 
-	/** Initializes audio capture for the main audio device */
+	UE_DEPRECATED(5.6, "Use the version that takes in the AudioCapturedDelegate.")
 	void Initialize();
+
+	/** Initializes audio capture for the main audio device */
+	void Initialize(const FOnAudioCaptured& InAudioCapturedDelegate);
 
 private:
 #if WITH_EDITOR

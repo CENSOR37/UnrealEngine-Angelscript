@@ -165,10 +165,23 @@ public:
 	virtual int32 GetCurrentChunkOffset() const {return -1;}
 
 	/** Return the streaming sound wave used by this decoder. Returns nullptr if there is not a streaming sound wave. */
-	virtual const FSoundWaveProxyPtr& GetStreamingSoundWave() { return StreamingSoundWave; }
+	virtual const FSoundWaveProxyPtr& GetStreamingSoundWave() const { return StreamingSoundWave; }
 
 protected:
 	mutable bool bHasError = false;
+
+#if !UE_BUILD_SHIPPING
+	bool bWantsFilteredLogging = false;
+#endif //UE_BUILD_SHIPPING
+	bool WantsFilteredLogging() const 
+	{
+#if UE_BUILD_SHIPPING
+		return false;
+#else
+		return bWantsFilteredLogging;
+#endif //UE_BUILD_SHIPPING		
+	}
+	
 	FSoundWaveProxyPtr StreamingSoundWave;
 };
 
@@ -286,6 +299,8 @@ protected:
 	 */
 	ENGINE_API const uint8* GetLoadedChunk(const FSoundWaveProxyPtr& InSoundWave, uint32 ChunkIndex, uint32& OutChunkSize);
 
+	void RetainNextChunkInSequence(const FSoundWaveProxyPtr& InSoundWave,const uint32 InChunkIndex);
+
 	/**
 	 * Gets the current chunks seektable instance (or creates one)
 	 * @return the currently loaded chunk seektable
@@ -325,14 +340,12 @@ protected:
 	bool bStoringEndOfFile;
 	/** The current chunk index in the streamed chunks. */
 	int32 CurrentChunkIndex;
-	/** Whether or not to print the chunk fail message. */
-	int32 PrintChunkFailMessageCount = 0;
-	/** A counter of when we started the last request (for gauging latency) */
-	uint64 StartTimeInCycles = 0;
 	/** Number of bytes of padding used, overridden in some implementations. Defaults to 0. */
 	uint32 SrcBufferPadding;
 	/** Chunk Handle to ensure that this chunk of streamed audio is not deleted while we are using it. */
-	FAudioChunkHandle CurCompressedChunkHandle;		
+	FAudioChunkHandle CurCompressedChunkHandle;
+	/** Handle to the next chunk in sequence. Added once we're playing, to prevent it being dropped before it's played.  */
+	FAudioChunkHandle NextPlayingChunkHandle;
 	/** If there's a chunked seek-table present, this contains the current chunks portion. */
 	TPimplPtr<FStreamedAudioChunkSeekTable> CurrentChunkSeekTable;
 	/** 
@@ -349,6 +362,11 @@ protected:
 
 	/** If using the Chunked seek-tables, we request the seek in samples so we can resolve after the chunk table loads. */
 	uint32 StreamSeekToAudioFrames = INDEX_NONE;	
+
+private:
+	/** Attempts a seek to the frame by consuming decoded PCM data. Returns true
+	 * if future seeks should no longer be attempted. */
+	bool SeekToDecodedPCMFrame(uint32 InTargetAudioFrame);
 };
 
 struct IAudioInfoFactory 

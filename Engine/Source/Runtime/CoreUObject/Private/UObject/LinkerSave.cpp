@@ -6,6 +6,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Optional.h"
 #include "Misc/PackageName.h"
+#include "Misc/StringBuilder.h"
 #include "Serialization/BulkData.h"
 #include "Serialization/LargeMemoryWriter.h"
 #include "UObject/Package.h"
@@ -27,186 +28,116 @@
 	FLinkerSave.
 ----------------------------------------------------------------------------*/
 
-/** A mapping of package name to generated script SHA keys */
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TMap<FString, TArray<uint8> > FLinkerSave::PackagesToScriptSHAMap;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+FLinkerSave::FLinkerSave(UPackage* InParent)
+	: FLinker(ELinkerType::Save, InParent)
+{
+	check(InParent);
+}
 
 FLinkerSave::FLinkerSave(UPackage* InParent, const TCHAR* InFilename, bool bForceByteSwapping, bool bInSaveUnversioned)
-:	FLinker(ELinkerType::Save, InParent)
-,	Saver(nullptr)
+	: FLinkerSave(InParent)
+{
+	(void) TryAssignFileSaver(FStringView(InFilename), bForceByteSwapping, bInSaveUnversioned);
+}
+
+FLinkerSave::FLinkerSave(UPackage* InParent, FArchive* InSaver, bool bForceByteSwapping, bool bInSaveUnversioned)
+	: FLinkerSave(InParent)
+{
+	AssignSaver(InSaver, bForceByteSwapping, bInSaveUnversioned);
+}
+
+FLinkerSave::FLinkerSave(UPackage* InParent, bool bForceByteSwapping, bool bInSaveUnversioned)
+	: FLinkerSave(InParent)
+{
+	AssignMemorySaver(bForceByteSwapping, bInSaveUnversioned);
+}
+
+void FLinkerSave::AssignSaver(FArchive* InSaver, bool bForceByteSwapping, bool bInSaveUnversioned)
+{
+	SetFilename(TEXT("$$Memory$$"));
+	AssignSaverInternal(InSaver, bForceByteSwapping, bInSaveUnversioned);
+}
+
+void FLinkerSave::AssignMemorySaver(bool bForceByteSwapping, bool bInSaveUnversioned)
+{
+	check(LinkerRoot); // Must be non-null in constructor
+
+	SetFilename(TEXT("$$Memory$$"));
+	FArchive* LocalSaver = new FLargeMemoryWriter(0, false, *LinkerRoot->GetLoadedPath().GetDebugName());
+	AssignSaverInternal(LocalSaver, bForceByteSwapping, bInSaveUnversioned);
+}
+
+bool FLinkerSave::TryAssignFileSaver(FStringView InFilename, bool bForceByteSwapping, bool bInSaveUnversioned)
 {
 	SetFilename(InFilename);
-
-	if (FPlatformProperties::HasEditorOnlyData())
+	// Create file saver.
+	FArchive* LocalSaver = IFileManager::Get().CreateFileWriter(*WriteToString<256>(InFilename), 0);
+	if (!LocalSaver)
 	{
-		// Create file saver.
-		Saver = IFileManager::Get().CreateFileWriter( InFilename, 0 );
-		if( !Saver )
+		TCHAR LastErrorText[1024];
+		uint32 LastError = FPlatformMisc::GetLastError();
+		if (LastError != 0)
 		{
-			TCHAR LastErrorText[1024];
-			uint32 LastError = FPlatformMisc::GetLastError();
-			if (LastError != 0)
-			{
-				FPlatformMisc::GetSystemErrorMessage(LastErrorText, UE_ARRAY_COUNT(LastErrorText), LastError);
-			}
-			else
-			{
-				FCString::Strcpy(LastErrorText, TEXT("Unknown failure reason."));
-			}
-			UE_LOG(LogLinker, Error, TEXT("Error opening file '%s': %s"), InFilename, LastErrorText);
-			return; // Caller must test this->Saver to detect the failure
+			FPlatformMisc::GetSystemErrorMessage(LastErrorText, UE_ARRAY_COUNT(LastErrorText), LastError);
 		}
-
-		UPackage* Package = dynamic_cast<UPackage*>(LinkerRoot);
-
-		// Set main summary info.
-		Summary.Tag = PACKAGE_FILE_TAG;
-		Summary.SetToLatestFileVersions(bInSaveUnversioned);
-		Summary.SavedByEngineVersion = FEngineVersion::Current();
-		Summary.CompatibleWithEngineVersion = FEngineVersion::CompatibleWith();
-		Summary.SetPackageFlags(Package ? Package->GetPackageFlags() : 0);
-
-#if USE_STABLE_LOCALIZATION_KEYS
-		if (GIsEditor)
+		else
 		{
-			Summary.LocalizationId = TextNamespaceUtil::GetPackageNamespace(LinkerRoot);
+			FCString::Strcpy(LastErrorText, TEXT("Unknown failure reason."));
 		}
-#endif // USE_STABLE_LOCALIZATION_KEYS
-
-		if (Package)
-		{
-#if WITH_EDITORONLY_DATA
-			Summary.PackageName = Package->GetName();
-#endif
-			Summary.ChunkIDs = Package->GetChunkIDs();
-		}
-
-		// Set status info.
-		this->SetIsSaving(true);
-		this->SetIsPersistent(true);
-		ArForceByteSwapping		= bForceByteSwapping;
-
-#if USE_STABLE_LOCALIZATION_KEYS
-		if (GIsEditor)
-		{
-			SetLocalizationNamespace(Summary.LocalizationId);
-		}
-#endif // USE_STABLE_LOCALIZATION_KEYS
+		UE_LOG(LogLinker, Error, TEXT("Error opening file '%.*s': %s"),
+			InFilename.Len(), InFilename.GetData(), LastErrorText);
+		return false;
 	}
+	AssignSaverInternal(LocalSaver, bForceByteSwapping, bInSaveUnversioned);
+	return true;
 }
 
-
-FLinkerSave::FLinkerSave(UPackage* InParent, FArchive *InSaver, bool bForceByteSwapping, bool bInSaveUnversioned)
-: FLinker(ELinkerType::Save, InParent)
-, Saver(nullptr)
+void FLinkerSave::AssignSaverInternal(FArchive* InSaver, bool bForceByteSwapping, bool bInSaveUnversioned)
 {
-	SetFilename(TEXT("$$Memory$$"));
-	if (FPlatformProperties::HasEditorOnlyData())
+	check(InSaver);
+	check(LinkerRoot); // Must be non-null in constructor
+
+	Saver = InSaver;
+	UPackage* Package = LinkerRoot;
+
+	// Set main summary info.
+	Summary.Tag = PACKAGE_FILE_TAG;
+	Summary.SetToLatestFileVersions(bInSaveUnversioned);
+	Summary.SavedByEngineVersion = FEngineVersion::Current();
+	Summary.CompatibleWithEngineVersion = FEngineVersion::CompatibleWith();
+	Summary.SetPackageFlags(Package ? Package->GetPackageFlags() : 0);
+
+#if USE_STABLE_LOCALIZATION_KEYS
+	if (GIsEditor)
 	{
-		// Create file saver.
-		Saver = InSaver;
-		check(Saver);
+		Summary.LocalizationId = TextNamespaceUtil::GetPackageNamespace(LinkerRoot);
+		SetLocalizationNamespace(Summary.LocalizationId);
+	}
+#endif // USE_STABLE_LOCALIZATION_KEYS
+
+#if WITH_EDITORONLY_DATA
+	Summary.PackageName = Package->GetName();
+#endif
+	Summary.ChunkIDs = Package->GetChunkIDs();
+
+	// Set FArchive flags.
+	this->SetIsSaving(true);
+	this->SetIsPersistent(true);
+	ArForceByteSwapping = bForceByteSwapping;
 #if WITH_EDITOR
-		ArDebugSerializationFlags = Saver->ArDebugSerializationFlags;
+	ArDebugSerializationFlags = Saver->ArDebugSerializationFlags;
 #endif
-		
-
-		UPackage* Package = dynamic_cast<UPackage*>(LinkerRoot);
-
-		// Set main summary info.
-		Summary.Tag = PACKAGE_FILE_TAG;
-		Summary.SetToLatestFileVersions(bInSaveUnversioned);
-		Summary.SavedByEngineVersion = FEngineVersion::Current();
-		Summary.CompatibleWithEngineVersion = FEngineVersion::CompatibleWith();
-		Summary.SetPackageFlags(Package ? Package->GetPackageFlags() : 0);
-
-#if USE_STABLE_LOCALIZATION_KEYS
-		if (GIsEditor)
-		{
-			Summary.LocalizationId = TextNamespaceUtil::GetPackageNamespace(LinkerRoot);
-		}
-#endif // USE_STABLE_LOCALIZATION_KEYS
-
-		if (Package)
-		{
-#if WITH_EDITORONLY_DATA
-			Summary.PackageName = Package->GetName();
-#endif
-			Summary.ChunkIDs = Package->GetChunkIDs();
-		}
-
-		// Set status info.
-		this->SetIsSaving(true);
-		this->SetIsPersistent(true);
-		ArForceByteSwapping = bForceByteSwapping;
-
-#if USE_STABLE_LOCALIZATION_KEYS
-		if (GIsEditor)
-		{
-			SetLocalizationNamespace(Summary.LocalizationId);
-		}
-#endif // USE_STABLE_LOCALIZATION_KEYS
-	}
-}
-
-FLinkerSave::FLinkerSave(UPackage* InParent, bool bForceByteSwapping, bool bInSaveUnversioned )
-:	FLinker(ELinkerType::Save, InParent)
-,	Saver(nullptr)
-{
-	SetFilename(TEXT("$$Memory$$"));
-	if (FPlatformProperties::HasEditorOnlyData())
-	{
-		// Create file saver.
-		Saver = new FLargeMemoryWriter( 0, false, *InParent->GetLoadedPath().GetDebugName() );
-		check(Saver);
-
-		UPackage* Package = dynamic_cast<UPackage*>(LinkerRoot);
-
-		// Set main summary info.
-		Summary.Tag = PACKAGE_FILE_TAG;
-		Summary.SetToLatestFileVersions(bInSaveUnversioned);
-		Summary.SavedByEngineVersion = FEngineVersion::Current();
-		Summary.CompatibleWithEngineVersion = FEngineVersion::CompatibleWith();
-		Summary.SetPackageFlags(Package ? Package->GetPackageFlags() : 0);
-
-#if USE_STABLE_LOCALIZATION_KEYS
-		if (GIsEditor)
-		{
-			Summary.LocalizationId = TextNamespaceUtil::GetPackageNamespace(LinkerRoot);
-		}
-#endif // USE_STABLE_LOCALIZATION_KEYS
-
-		if (Package)
-		{
-#if WITH_EDITORONLY_DATA
-			Summary.PackageName = Package->GetName();
-#endif
-			Summary.ChunkIDs = Package->GetChunkIDs();
-		}
-
-		// Set status info.
-		this->SetIsSaving(true);
-		this->SetIsPersistent(true);
-		ArForceByteSwapping		= bForceByteSwapping;
-
-#if USE_STABLE_LOCALIZATION_KEYS
-		if (GIsEditor)
-		{
-			SetLocalizationNamespace(Summary.LocalizationId);
-		}
-#endif // USE_STABLE_LOCALIZATION_KEYS
-	}
 }
 
 bool FLinkerSave::CloseAndDestroySaver()
 {
-	bool bSuccess = true;
-	if (Saver)
-	{
-		// first, do an explicit close to check for archive errors
-		delete Saver;
-	}
+	delete Saver;
 	Saver = nullptr;
-	return bSuccess;
+	return true;
 }
 
 FLinkerSave::~FLinkerSave()
@@ -330,10 +261,6 @@ int64 FLinkerSave::Tell()
 
 void FLinkerSave::Serialize( void* V, int64 Length )
 {
-#if WITH_EDITOR
-	Saver->ArDebugSerializationFlags = ArDebugSerializationFlags;
-	Saver->SetSerializedPropertyChain(GetSerializedPropertyChain(), GetSerializedProperty());
-#endif
 	Saver->Serialize( V, Length );
 }
 
@@ -354,18 +281,12 @@ FString FLinkerSave::GetDebugName() const
 
 const FString& FLinkerSave::GetFilename() const
 {
-	// When the deprecated Filename is removed from FLinker, add a separate Filename variable to FLinkerSave
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	return Filename;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void FLinkerSave::SetFilename(FStringView InFilename)
 {
-	// When the deprecated Filename is removed from FLinker, add a separate Filename variable to FLinkerSave
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Filename = FString(InFilename);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 FString FLinkerSave::GetArchiveName() const
@@ -417,21 +338,49 @@ FArchive& FLinkerSave::operator<<( FName& InName )
 	return Ar << Save << Number;
 }
 
-FArchive& FLinkerSave::operator<<( UObject*& Obj )
+FArchive& FLinkerSave::operator<<(UObject*& Obj)
+{
+	SerializeObjectPointer(FObjectPtr(Obj));
+	return *this;
+}
+
+FArchive& FLinkerSave::operator<<(FObjectPtr& Value)
+{
+	SerializeObjectPointer(Value);
+	return *this;
+}
+
+void FLinkerSave::SerializeObjectPointer(const FObjectPtr& Obj)
 {
 	FPackageIndex Save;
 	if (Obj)
 	{
-		Save = MapObject(Obj);
+		Save = MapObject(TObjectPtr<const UObject>(Obj));
 	}
-	return *this << Save;
+	*this << Save;
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+FArchive& FLinkerSave::operator<<(Verse::VCell*& Cell)
+{
+	FPackageIndex Save;
+	if (Cell)
+	{
+		if (const FPackageIndex* Found = CellIndicesMap.Find(Cell))
+		{
+			Save = *Found;
+		}
+	}
+	*this << Save;
+	return *this;
+}
+#endif
 
 FArchive& FLinkerSave::operator<<(FSoftObjectPath& SoftObjectPath)
 {
 	// Map soft object path to indices if we aren't currently serializing the list itself
 	// and we actually built one, cooking might want to serialize soft object path directly for example
-	if (!bIsWritingHeader && SoftObjectPathList.Num() > 0)
+	if (!bIsWritingHeaderSoftObjectPaths && SoftObjectPathList.Num() > 0)
 	{
 		int32 Save = MapSoftObjectPath(SoftObjectPath);
 		bool bPathMapped = Save != INDEX_NONE;
@@ -523,51 +472,47 @@ void FLinkerSave::UsingCustomVersion(const struct FGuid& Guid)
 
 void FLinkerSave::SetUseUnversionedPropertySerialization(bool bInUseUnversioned)
 {
+	check(Saver); // Must be set before calling FArchive functions
+	check(LinkerRoot); // Must be non-null in constructor
+
 	FArchiveUObject::SetUseUnversionedPropertySerialization(bInUseUnversioned);
-	if (Saver)
-	{
-		Saver->SetUseUnversionedPropertySerialization(bInUseUnversioned);
-	}
+	Saver->SetUseUnversionedPropertySerialization(bInUseUnversioned);
 	if (bInUseUnversioned)
 	{
 		Summary.SetPackageFlags(Summary.GetPackageFlags() | PKG_UnversionedProperties);
-		if (LinkerRoot)
-		{
-			LinkerRoot->SetPackageFlags(PKG_UnversionedProperties);
-		}
+		LinkerRoot->SetPackageFlags(PKG_UnversionedProperties);
 	}
 	else
 	{
 		Summary.SetPackageFlags(Summary.GetPackageFlags() & ~PKG_UnversionedProperties);
-		if (LinkerRoot)
-		{
-			LinkerRoot->ClearPackageFlags(PKG_UnversionedProperties);
-		}
+		LinkerRoot->ClearPackageFlags(PKG_UnversionedProperties);
 	}
+}
+
+void FLinkerSave::SetDebugSerializationFlags(uint32 InCustomFlags)
+{
+	check(Saver); // Must be set before calling FArchive functions
+
+	FArchiveUObject::SetDebugSerializationFlags(InCustomFlags);
+	Saver->SetDebugSerializationFlags(InCustomFlags);
 }
 
 void FLinkerSave::SetFilterEditorOnly(bool bInFilterEditorOnly)
 {
+	check(Saver); // Must be set before calling FArchive functions
+	check(LinkerRoot); // Must be non-null in constructor
+
 	FArchiveUObject::SetFilterEditorOnly(bInFilterEditorOnly);
-	if (Saver)
-	{
-		Saver->SetFilterEditorOnly(bInFilterEditorOnly);
-	}
+	Saver->SetFilterEditorOnly(bInFilterEditorOnly);
 	if (bInFilterEditorOnly)
 	{
 		Summary.SetPackageFlags(Summary.GetPackageFlags() | PKG_FilterEditorOnly);
-		if (LinkerRoot)
-		{
-			LinkerRoot->SetPackageFlags(PKG_FilterEditorOnly);
-		}
+		LinkerRoot->SetPackageFlags(PKG_FilterEditorOnly);
 	}
 	else
 	{
 		Summary.SetPackageFlags(Summary.GetPackageFlags() & ~PKG_FilterEditorOnly);
-		if (LinkerRoot)
-		{
-			LinkerRoot->ClearPackageFlags(PKG_FilterEditorOnly);
-		}
+		LinkerRoot->ClearPackageFlags(PKG_FilterEditorOnly);
 	}
 }
 
@@ -870,13 +815,10 @@ const TMap<FBulkDataCookedIndex, TUniquePtr<FFileRegionMemoryWriter>>& FLinkerSa
 		case EBulkDataPayloadType::AppendToExports:
 		case EBulkDataPayloadType::MemoryMapped:
 			return MemoryMappedBulkDataAr;
-			break;
 		case EBulkDataPayloadType::BulkSegment:
 			return BulkDataAr;
-			break;
 		case EBulkDataPayloadType::Optional:
 			return OptionalBulkDataAr;
-			break;
 		default:
 			checkNoEntry();
 	}
@@ -900,3 +842,35 @@ void FLinkerSave::OnPostSaveBulkData()
 	SerializedBulkData.Empty();
 #endif //WITH_EDITOR
 }
+
+void FLinkerSave::SetSerializedProperty(FProperty* InProperty)
+{
+	FArchiveUObject::SetSerializedProperty(InProperty);
+	Saver->SetSerializedProperty(InProperty);
+}
+
+void FLinkerSave::SetSerializedPropertyChain(const FArchiveSerializedPropertyChain* InSerializedPropertyChain,
+	class FProperty* InSerializedPropertyOverride)
+{
+	FArchiveUObject::SetSerializedPropertyChain(InSerializedPropertyChain, InSerializedPropertyOverride);
+	Saver->SetSerializedPropertyChain(InSerializedPropertyChain, InSerializedPropertyOverride);
+}
+
+void FLinkerSave::PushSerializedProperty(class FProperty* InProperty, const bool bIsEditorOnlyProperty)
+{
+	FArchive::PushSerializedProperty(InProperty, bIsEditorOnlyProperty);
+	Saver->PushSerializedProperty(InProperty, bIsEditorOnlyProperty);
+}
+
+void FLinkerSave::PopSerializedProperty(class FProperty* InProperty, const bool bIsEditorOnlyProperty)
+{
+	FArchive::PopSerializedProperty(InProperty, bIsEditorOnlyProperty);
+	Saver->PopSerializedProperty(InProperty, bIsEditorOnlyProperty);
+}
+
+#if WITH_EDITORONLY_DATA
+bool FLinkerSave::IsEditorOnlyPropertyOnTheStack() const
+{
+	return Saver->IsEditorOnlyPropertyOnTheStack();
+}
+#endif

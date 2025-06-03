@@ -25,6 +25,7 @@
 #include "EngineUtils.h"
 #include "Net/NetworkProfiler.h"
 #include "Engine/PackageMapClient.h"
+#include "Net/NetIDVariant.h"
 #include "Net/RepLayout.h"
 #include "Net/DataReplication.h"
 #include "Engine/ControlChannel.h"
@@ -50,6 +51,7 @@
 #include "Net/NetworkMetricsConfig.h"
 #include "Net/NetSubObjectRegistryGetter.h"
 #include "Net/NetworkGranularMemoryLogging.h"
+#include "UObject/RemoteExecutor.h"
 #include "UObject/Stack.h"
 #if UE_WITH_IRIS
 #include "Iris/IrisConfig.h"
@@ -57,6 +59,7 @@
 #include "Iris/Core/IrisProfiler.h"
 #include "Iris/Core/IrisMemoryTracker.h"
 #include "Net/Experimental/Iris/DataStreamChannel.h"
+#include "Iris/ReplicationSystem/ObjectReplicationBridge.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/ReplicationView.h"
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
@@ -67,6 +70,8 @@
 #include "Iris/ReplicationSystem/StringTokenStore.h"
 #include "GameplayTagTokenStore.h"
 #endif // UE_WITH_IRIS
+#include "Interfaces/ReplicatedObjectInterface.h"
+
 
 #if USE_SERVER_PERF_COUNTERS
 #endif
@@ -461,6 +466,13 @@ static FAutoConsoleVariableRef CVarEnableNetStats(
 	TEXT("Enable the calculation of network stats and storing them in the network metrics database."),
 	ECVF_Default);
 
+static bool GbEnableSupportForNoPawnConnection = false;
+static FAutoConsoleVariableRef CVarEnableSupportForNoPawnConnection(
+	TEXT("net.EnableSupportForNoPawnConnection"),
+	GbEnableSupportForNoPawnConnection,
+	TEXT("Enable server support for NMT_JoinNoPawn and NMT_JoinNoPawnSplit control messages."),
+	ECVF_Default);
+
 namespace UE::Net
 {
 	static FString GRequiredEncryptionNetDriverDefNames_Internal = TEXT("all");
@@ -674,20 +686,16 @@ void UNetDriver::PostInitProperties()
 		RoleProperty		= FindFieldChecked<FProperty>( AActor::StaticClass(), TEXT("Role"      ) );
 		RemoteRoleProperty	= FindFieldChecked<FProperty>( AActor::StaticClass(), TEXT("RemoteRole") );
 
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		GuidCache			= TSharedPtr< FNetGUIDCache >( new FNetGUIDCache( this ) );
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 		NetCache			= TSharedPtr< FClassNetCacheMgr >( new FClassNetCacheMgr() );
 
 		ProfileStats		= FParse::Param(FCommandLine::Get(),TEXT("profilestats"));
 
-#if !UE_BUILD_SHIPPING
-		bNoTimeouts = bNoTimeouts || FParse::Param(FCommandLine::Get(), TEXT("NoTimeouts")) ? true : false;
-#endif // !UE_BUILD_SHIPPING
+		EvaluateNoTimeouts();
 
-#if WITH_EDITOR
-		// Do not time out in PIE since the server is local.
-		bNoTimeouts = bNoTimeouts || (GEditor && GEditor->PlayWorld);
-#endif // WITH_EDITOR
-	
 		OnLevelRemovedFromWorldHandle = FWorldDelegates::LevelRemovedFromWorld.AddUObject(this, &UNetDriver::OnLevelRemovedFromWorld);
 		OnLevelAddedToWorldHandle = FWorldDelegates::LevelAddedToWorld.AddUObject(this, &UNetDriver::OnLevelAddedToWorld);
 		PostGarbageCollectHandle = FCoreUObjectDelegates::GetPostGarbageCollect().AddUObject(this, &UNetDriver::PostGarbageCollect);
@@ -699,9 +707,27 @@ void UNetDriver::PostInitProperties()
 	NotifyGameInstanceUpdated();
 }
 
+void UNetDriver::EvaluateNoTimeouts()
+{
+#if !UE_BUILD_SHIPPING
+	bNoTimeouts = bNoTimeouts || FParse::Param(FCommandLine::Get(), TEXT("NoTimeouts")) ? true : false;
+#endif // !UE_BUILD_SHIPPING
+
+#if WITH_EDITOR
+	// Do not time out in PIE since the server is local.
+	bNoTimeouts = bNoTimeouts || (GEditor && GEditor->PlayWorld);
+#endif // WITH_EDITOR
+}
+
 void UNetDriver::PostReloadConfig(FProperty* PropertyToLoad)
 {
 	Super::PostReloadConfig(PropertyToLoad);
+
+	if (!HasAnyFlags(RF_ClassDefaultObject))
+	{
+		EvaluateNoTimeouts();
+	}
+
 	LoadChannelDefinitions();
 }
 
@@ -770,6 +796,30 @@ void UNetDriver::NotifyGameInstanceUpdated()
 #endif
 }
 
+bool UNetDriver::HasSupportForNoPawnConnection()
+{
+	return GbEnableSupportForNoPawnConnection || bSupportNoPawnConnection;
+}
+
+TObjectPtr<UNetConnection> UNetDriver::FindConnection(FUniqueNetIdRepl& PlayerId)
+{
+	UNetConnection* FoundConnection = nullptr;
+
+	// Find the connection with the same PlayerId.
+	ForEachClientConnection([PlayerId, &FoundConnection](UNetConnection* ClientConnection)
+	{
+		if (ClientConnection->PlayerId == PlayerId)
+		{
+			FoundConnection = ClientConnection;
+			return true;
+		}
+
+		return false;
+	});
+
+	return FoundConnection;
+}
+
 void UNetDriver::AssertValid()
 {
 }
@@ -782,8 +832,10 @@ void UNetDriver::AssertValid()
 
 void UNetDriver::AddNetworkActor(AActor* Actor)
 {
-	LLM_SCOPE(ELLMTag::Networking);
+	LLM_SCOPE_BYTAG(NetDriver);
 	ensureMsgf(Actor == nullptr || !(Actor->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject)), TEXT("%s is a CDO or Archetype and should not be replicated."), *GetFullNameSafe(Actor));
+
+	UE_LOG(LogNetLifecycle, Log, TEXT("Registering for replication: Actor: %s"), *GetFullNameSafe(Actor));
 
 #if UE_WITH_IRIS
 	// We currently only want to do this on the server as we want to replicate the actor to the client
@@ -1009,12 +1061,27 @@ void UNetDriver::TickFlush(float DeltaSeconds)
 		{
 			UpdateIrisReplicationViews();
 			SendClientMoveAdjustments();
-			ReplicationSystem->PreSendUpdate(UReplicationSystem::FSendUpdateParams { .SendPass = UE::Net::EReplicationSystemSendPass::TickFlush, .DeltaSeconds = DeltaSeconds });
+			ReplicationSystem->NetUpdate(DeltaSeconds);
 		}
 		else
 #endif // UE_WITH_IRIS
 		{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			if (bReplicateTransactionally)
+			{
+				static FName TransactionalWorkName(TEXT("ServerReplicateActors"));
+				UE::RemoteExecutor::ExecuteTransactional(TransactionalWorkName, [this, DeltaSeconds]()
+				{
+					ServerReplicateActors(DeltaSeconds);
+				});
+			}
+			else
+			{
+				ServerReplicateActors(DeltaSeconds);
+			}
+#else
 			ServerReplicateActors(DeltaSeconds);
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 		}
 #endif // WITH_SERVER_CODE
 	}
@@ -1024,7 +1091,7 @@ void UNetDriver::TickFlush(float DeltaSeconds)
 		if (ReplicationSystem)
 		{
 			UpdateIrisReplicationViews();
-			ReplicationSystem->PreSendUpdate(UReplicationSystem::FSendUpdateParams { .SendPass = UE::Net::EReplicationSystemSendPass::TickFlush, .DeltaSeconds = DeltaSeconds });
+			ReplicationSystem->NetUpdate(DeltaSeconds);
 		}
 	}
 #endif // UE_WITH_IRIS
@@ -1086,11 +1153,11 @@ void UNetDriver::UpdateUnmappedObjects()
 	CSV_SCOPED_TIMING_STAT(Networking, UpdateUnmappedObjects);
 	SCOPE_CYCLE_COUNTER(STAT_NetUpdateUnmappedObjectsTime);
 
-	if (CVarOptimizedRemapping.GetValueOnAnyThread() && GuidCache.IsValid())
+	if (CVarOptimizedRemapping.GetValueOnAnyThread() && GetNetGuidCache().IsValid())
 	{
 		// Go over recently imported network guids, and see if there are any replicators that need to map them
-		TSet<FNetworkGUID>& ImportedNetGuidsRef = GuidCache->ImportedNetGuids;
-		TMap<FNetworkGUID, TSet<FNetworkGUID>>& PendingOuterNetGuidsRef = GuidCache->PendingOuterNetGuids;
+		TSet<FNetworkGUID>& ImportedNetGuidsRef = GetNetGuidCache()->ImportedNetGuids;
+		TMap<FNetworkGUID, TSet<FNetworkGUID>>& PendingOuterNetGuidsRef = GetNetGuidCache()->PendingOuterNetGuids;
 
 		GetMetrics()->SetInt(UE::Net::Metric::ImportedNetGuids, ImportedNetGuidsRef.Num());
 		GetMetrics()->SetInt(UE::Net::Metric::PendingOuterNetGuids, PendingOuterNetGuidsRef.Num());
@@ -1120,7 +1187,7 @@ void UNetDriver::UpdateUnmappedObjects()
 				const FNetworkGUID NetworkGuid = *It;
 				bool bMappedOrBroken = false;
 
-				if (GuidCache->GetObjectFromNetGUID(NetworkGuid, false) != nullptr)
+				if (GetNetGuidCache()->GetObjectFromNetGUID(NetworkGuid, false) != nullptr)
 				{
 					if (UE::Net::Private::bRemapStableSubobjects)
 					{
@@ -1129,7 +1196,7 @@ void UNetDriver::UpdateUnmappedObjects()
 						// Import any unmapped, stably-named guids that are inners of the GUID that just mapped.
 						// These are tracked separately from the normal ImportedNetGuids since they are often
 						// default subobjects created in constructors and there's no other hook to import them.
-						const TArray<FNetworkGUID>* Inners = GuidCache->FindUnmappedStablyNamedGuidsWithOuter(NetworkGuid);
+						const TArray<FNetworkGUID>* Inners = GetNetGuidCache()->FindUnmappedStablyNamedGuidsWithOuter(NetworkGuid);
 
 						if (Inners)
 						{
@@ -1137,7 +1204,7 @@ void UNetDriver::UpdateUnmappedObjects()
 							PendingGuidsRef.Append(*Inners);
 
 							// Now that they're on the pending import list, they will stay there until mapped. Can remove from the outer-to-inner map.
-							GuidCache->RemoveUnmappedStablyNamedGuidsWithOuter(NetworkGuid);
+							GetNetGuidCache()->RemoveUnmappedStablyNamedGuidsWithOuter(NetworkGuid);
 						}
 					}
 
@@ -1145,7 +1212,7 @@ void UNetDriver::UpdateUnmappedObjects()
 					bMappedOrBroken = true;
 				}
 
-				if (GuidCache->IsGUIDBroken(NetworkGuid, false))
+				if (GetNetGuidCache()->IsGUIDBroken(NetworkGuid, false))
 				{
 					bMappedOrBroken = true;
 				}
@@ -1154,12 +1221,12 @@ void UNetDriver::UpdateUnmappedObjects()
 
 				if (!bMappedOrBroken)
 				{
-					const FNetworkGUID OuterGUID = GuidCache->GetOuterNetGUID(NetworkGuid);
+					const FNetworkGUID OuterGUID = GetNetGuidCache()->GetOuterNetGUID(NetworkGuid);
 
 					// we're missing the outer, stop checking until we map it
-					if ((UE::Net::FilterGuidRemapping != 0) && OuterGUID.IsValid() && !OuterGUID.IsDefault() && !GuidCache->IsGUIDLoaded(OuterGUID) && !GuidCache->IsGUIDPending(OuterGUID))
+					if ((UE::Net::FilterGuidRemapping != 0) && OuterGUID.IsValid() && !OuterGUID.IsDefault() && !GetNetGuidCache()->IsGUIDLoaded(OuterGUID) && !GetNetGuidCache()->IsGUIDPending(OuterGUID))
 					{
-						UE_LOG(LogNetPackageMap, Log, TEXT("Missing outer (%s) for unmapped guid (%s), marking pending"), *GuidCache->Describe(OuterGUID), *GuidCache->Describe(NetworkGuid));
+						UE_LOG(LogNetPackageMap, Log, TEXT("Missing outer (%s) for unmapped guid (%s), marking pending"), *GetNetGuidCache()->Describe(OuterGUID), *GetNetGuidCache()->Describe(NetworkGuid));
 
 						TSet<FNetworkGUID>& PendingGuidsRef = PendingOuterNetGuidsRef.FindOrAdd(OuterGUID);
 						PendingGuidsRef.Add(NetworkGuid);
@@ -1186,7 +1253,7 @@ void UNetDriver::UpdateUnmappedObjects()
 			{
 				if (TSet<FNetworkGUID>* DependentGuids = PendingOuterNetGuidsRef.Find(NetGuid))
 				{
-					UE_LOG(LogNetPackageMap, Log, TEXT("Newly mapped outer (%s) removing from pending"), *GuidCache->FullNetGUIDPath(NetGuid));
+					UE_LOG(LogNetPackageMap, Log, TEXT("Newly mapped outer (%s) removing from pending"), *GetNetGuidCache()->FullNetGUIDPath(NetGuid));
 
 					ImportedNetGuidsRef.Append(*DependentGuids);
 					PendingOuterNetGuidsRef.Remove(NetGuid);
@@ -1263,7 +1330,7 @@ void UNetDriver::CleanupStaleDormantReplicators()
 
 		for (auto It = ReplicationChangeListMap.CreateIterator(); It; ++It)
 		{
-			if (!It.Value().IsObjectValid())
+			if (!It.Key().GetWeakObjectPtr().IsValid())
 			{
 				It.RemoveCurrent();
 			}
@@ -1459,20 +1526,26 @@ void UNetDriver::ProcessLocalClientPackets()
 
 void UNetDriver::PostTickFlush()
 {
-#if UE_WITH_IRIS
-	if (ReplicationSystem && (ServerConnection != nullptr || ClientConnections.Num() > 0))
+	// We are still ticking here
 	{
-		ReplicationSystem->PostSendUpdate();
-	}
+		TGuardValue<bool> GuardInNetTick(bInTick, true);
+#if UE_WITH_IRIS
+		if (ReplicationSystem && (ServerConnection != nullptr || ClientConnections.Num() > 0))
+		{
+			ReplicationSystem->PostSendUpdate();
+		}
 #endif // UE_WITH_IRIS
 
-	if (World && !bSkipClearVoicePackets)
-	{
-		UOnlineEngineInterface::Get()->ClearVoicePackets(World);
+		if (World && !bSkipClearVoicePackets)
+		{
+			UOnlineEngineInterface::Get()->ClearVoicePackets(World);
+		}
 	}
 
+	// All ticks are finished, look if a destruction request was queued
 	if (bPendingDestruction)
 	{
+		check(IsInTick() == false);
 		if (World)
 		{
 			GEngine->DestroyNamedNetDriver(World, NetDriverName);
@@ -1597,6 +1670,7 @@ bool UNetDriver::InitBase(bool bInitAsClient, FNetworkNotify* InNotify, const FU
 		NetTokenStore->CreateAndRegisterDataStore<FStringTokenStore>();
 		NetTokenStore->CreateAndRegisterDataStore<FNameTokenStore>();
 		NetTokenStore->CreateAndRegisterDataStore<FGameplayTagTokenStore>();
+		OnNetTokenStoreReadyDelegate.Broadcast(this);
 	}
 #endif
 	
@@ -1908,7 +1982,7 @@ void UNetDriver::SetupNetworkMetricsListeners()
 		}
 
 		GetMetrics()->Register(MetricConfig.MetricName, Listener->Get());
-		UE_LOG(LogNet, Log, TEXT("Registering network metrics listener %s for metric %s"), *ListenerClassName.ToString(), *MetricConfig.MetricName.ToString());
+		UE_LOG(LogNet, Verbose, TEXT("Registering network metrics listener %s for metric %s"), *ListenerClassName.ToString(), *MetricConfig.MetricName.ToString());
 	}
 
 	// The listeners for the Stats system are hardcoded here because Stats is always expected to be running and some/all of the metrics should
@@ -2039,6 +2113,36 @@ void UNetDriver::FlushHandler()
 	}
 }
 
+void UNetDriver::EnableExecuteRPCFunctions(bool bEnable)
+{
+	bExecuteRPCFunctions = bEnable;
+}
+
+bool UNetDriver::IsExecuteRPCFunctionsEnabled() const
+{
+	return bExecuteRPCFunctions;
+}
+
+void UNetDriver::EnablePreReplication(bool bEnable)
+{
+	bCallPreReplication = bEnable;
+}
+
+bool UNetDriver::IsPreReplicationEnabled() const
+{
+	return bCallPreReplication;
+}
+
+void UNetDriver::ReplicateAutonomousAsSimulated(bool bEnabled)
+{
+	bReplicatingAutonomousAsSimulated = bEnabled;
+}
+
+bool UNetDriver::IsReplicatingAutonomousAsSimulated() const
+{
+	return bReplicatingAutonomousAsSimulated;
+}
+
 ENetMode UNetDriver::GetNetMode() const
 {
 	// Special case for PIE and game worlds - forcing dedicated server behavior if requested
@@ -2075,15 +2179,30 @@ void UNetDriver::UnregisterTickEvents(class UWorld* InWorld)
 	{
 		InWorld->OnTickDispatch ().Remove(TickDispatchDelegateHandle);
 		InWorld->OnPostTickDispatch().Remove(PostTickDispatchDelegateHandle);
-		InWorld->OnTickFlush    ().Remove(TickFlushDelegateHandle);
-		InWorld->OnPostTickFlush   ().Remove(PostTickFlushDelegateHandle);
+		InWorld->OnTickFlush().Remove(TickFlushDelegateHandle);
+		InWorld->OnPostTickFlush().Remove(PostTickFlushDelegateHandle);
 	}
 }
 
 void UNetDriver::InternalTickDispatch(float DeltaSeconds)
 {
 	TGuardValue<bool> GuardInNetTick(bInTick, true);
+
+#if UE_WITH_IRIS
+	if (ReplicationSystem)
+	{
+		ReplicationSystem->PreReceiveUpdate();
+	}
+#endif
+
 	TickDispatch(DeltaSeconds);
+
+#if UE_WITH_IRIS
+	if (ReplicationSystem)
+	{
+		ReplicationSystem->PostReceiveUpdate();
+	}
+#endif
 }
 
 void UNetDriver::InternalTickFlush(float DeltaSeconds)
@@ -2259,6 +2378,12 @@ EEngineNetworkRuntimeFeatures UNetDriver::GetNetworkRuntimeFeatures() const
 	if (IsUsingIrisReplication())
 	{
 		EnumAddFlags(NetDriverFeatures, EEngineNetworkRuntimeFeatures::IrisEnabled);
+	}
+
+	const bool bWithRemoteObjectReferences = !!UE_WITH_REMOTE_OBJECT_HANDLE;
+	if (bWithRemoteObjectReferences && bUseRemoteObjectRefs)	
+	{
+		EnumAddFlags(NetDriverFeatures, EEngineNetworkRuntimeFeatures::UseRemoteObjectReferences);
 	}
 
 	return NetDriverFeatures;
@@ -2481,6 +2606,8 @@ void UNetDriver::TickDispatch( float DeltaTime )
 
 void UNetDriver::PostTickDispatch()
 {
+	TGuardValue<bool> GuardInNetTick(bInTick, true);
+
 	// Flush out of order packet caches for connections that did not receive the missing packets during TickDispatch
 	if (ServerConnection != nullptr)
 	{
@@ -2512,19 +2639,6 @@ void UNetDriver::PostTickDispatch()
 	{
 		GRPCCSVTracker.EndTickDispatch();
 		GReceiveRPCTimingEnabled = false;
-	}
-
-	if (bPendingDestruction)
-	{
-		if (World)
-		{ 
-			GEngine->DestroyNamedNetDriver(World, NetDriverName);
-		}
-		else
-		{
-			UE_LOG(LogNet, Error, TEXT("NetDriver %s pending destruction without valid world."), *NetDriverName.ToString());
-		}
-		bPendingDestruction = false;
 	}
 }
 
@@ -2605,7 +2719,7 @@ void UNetDriver::InternalProcessRemoteFunctionPrivate(
 	}
 
 	// If saturated and function is unimportant, skip it. Note unreliable multicasts are queued at the actor channel level so they are not gated here.
-	if (!(Function->FunctionFlags & FUNC_NetReliable) && (!(Function->FunctionFlags & FUNC_NetMulticast)) && (!Connection->IsNetReady(0)))
+	if (!(Function->FunctionFlags & FUNC_NetReliable) && (!(Function->FunctionFlags & FUNC_NetMulticast)) && (!Connection->IsNetReady()))
 	{
 		DEBUG_REMOTEFUNCTION(TEXT("Network saturated, not calling %s::%s"), *GetNameSafe(Actor), *GetNameSafe(Function));
 		return;
@@ -2745,6 +2859,9 @@ void UNetDriver::ProcessRemoteFunctionForChannelPrivate(
 	// This function should be kept fast! Assume this is getting called multiple times at once. Don't look things up/recalc them if they do not change per connection/actor.
 	// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+	// The connection must be part of the same driver.
+	ensure(Connection->GetDriver() == this);
+
 	if (Ch->Closing)
 	{
 		return;
@@ -2774,7 +2891,12 @@ void UNetDriver::ProcessRemoteFunctionForChannelPrivate(
 		if (!EnumHasAnyFlags(RemoteFunctionFlags, EProcessRemoteFunctionFlags::ReplicatedActor))
 		{
 			ReplicationFrame++;
-			Ch->GetActor()->CallPreReplication(this);
+
+			if (bCallPreReplication)
+			{
+				Ch->GetActor()->CallPreReplication(this);
+			}
+
 			RemoteFunctionFlags |= EProcessRemoteFunctionFlags::ReplicatedActor;
 		}
 
@@ -3128,15 +3250,6 @@ void UNetDriver::SetAnalyticsProvider(TSharedPtr<IAnalyticsProvider> InProvider)
 	}
 }
 
-void UNetDriver::FReplicationChangelistMgrWrapper::CountBytes(FArchive& Ar) const
-{
-	if (FReplicationChangelistMgr const * const ChangelistMgr = ReplicationChangelistMgr.Get())
-	{
-		Ar.CountBytes(sizeof(FReplicationChangelistMgr), sizeof(FReplicationChangelistMgr));
-		ChangelistMgr->CountBytes(Ar);
-	}
-}
-
 void UNetDriver::Serialize( FArchive& Ar )
 {
 	GRANULAR_NETWORK_MEMORY_TRACKING_INIT(Ar, "UNetDriver::Serialize");
@@ -3158,7 +3271,7 @@ void UNetDriver::Serialize( FArchive& Ar )
 		GRANULAR_NETWORK_MEMORY_TRACKING_TRACK("MappedClientConnection", MappedClientConnections.CountBytes(Ar));
 		GRANULAR_NETWORK_MEMORY_TRACKING_TRACK("RecentlyDisconnectedClients", RecentlyDisconnectedClients.CountBytes(Ar));
 		GRANULAR_NETWORK_MEMORY_TRACKING_TRACK("GuidCache",
-			if (FNetGUIDCache const * const LocalGuidCache = GuidCache.Get())
+			if (FNetGUIDCache const * const LocalGuidCache = GetNetGuidCache().Get())
 			{
 				LocalGuidCache->CountBytes(Ar);
 			}
@@ -3220,7 +3333,11 @@ void UNetDriver::Serialize( FArchive& Ar )
 
 			for (const auto& ReplicationChangeListPair : ReplicationChangeListMap)
 			{
-				ReplicationChangeListPair.Value.CountBytes(Ar);
+				if (FReplicationChangelistMgr const* const ChangelistMgr = ReplicationChangeListPair.Value.Get())
+				{
+					Ar.CountBytes(sizeof(FReplicationChangelistMgr), sizeof(FReplicationChangelistMgr));
+					ChangelistMgr->CountBytes(Ar);
+				}
 			}
 		);
 
@@ -3280,7 +3397,7 @@ void UNetDriver::FinishDestroy()
 		LowLevelDestroy();
 
 		// Delete the guid cache
-		GuidCache.Reset();
+		GetNetGuidCache().Reset();
 
 		FWorldDelegates::LevelRemovedFromWorld.Remove(OnLevelRemovedFromWorldHandle);
 		FWorldDelegates::LevelAddedToWorld.Remove(OnLevelAddedToWorldHandle);
@@ -3291,7 +3408,7 @@ void UNetDriver::FinishDestroy()
 	{
 		check(ServerConnection==NULL);
 		check(ClientConnections.Num()==0);
-		check(!GuidCache.IsValid());
+		check(!GetNetGuidCache().IsValid());
 	}
 
 	// Make sure we've properly shut down all of the FObjectReplicator's
@@ -3308,9 +3425,9 @@ void UNetDriver::LowLevelDestroy()
 	// Sever the link with UWorld to ensure we don't tick again
 	SetWorld(NULL);
 
-	if(GuidCache.IsValid())
+	if(GetNetGuidCache().IsValid())
 	{
-		GuidCache->ReportSyncLoadedGUIDs();
+		GetNetGuidCache()->ReportSyncLoadedGUIDs();
 	}
 }
 
@@ -3875,7 +3992,7 @@ bool UNetDriver::SendDestructionInfoForLevelUnloadIfDormant(AActor* ThisActor, U
 
 			FActorDestructionInfo DestructInfo;
 			DestructInfo.DestroyedPosition = ThisActor->GetActorLocation();
-			DestructInfo.NetGUID = GuidCache->GetNetGUID(ThisActor);
+			DestructInfo.NetGUID = GetNetGuidCache()->GetNetGUID(ThisActor);
 			DestructInfo.Level = ThisActor->GetLevel();
 			DestructInfo.ObjOuter = ThisActor->GetOuter();
 			DestructInfo.PathName = ThisActor->GetName();
@@ -3898,7 +4015,7 @@ FActorDestructionInfo* UNetDriver::CreateDestructionInfo(AActor* ThisActor, FAct
 		return DestructionInfo;
 	}
 
-	FNetworkGUID NetGUID = GuidCache->GetOrAssignNetGUID( ThisActor );
+	FNetworkGUID NetGUID = GetNetGuidCache()->GetOrAssignNetGUID( ThisActor );
 	if (NetGUID.IsDefault())
 	{
 		UE_LOG(LogNet, Error, TEXT("CreateDestructionInfo got an invalid NetGUID for %s"), *ThisActor->GetName());
@@ -3942,6 +4059,11 @@ FActorDestructionInfo* UNetDriver::CreateDestructionInfo(AActor* ThisActor, FAct
 	return &NewInfo;
 }
 
+bool UNetDriver::CanCreateDestructionInfo() const
+{
+	return !GIsReconstructingBlueprintInstances && !UE::Net::ShouldIgnoreStaticActorDestruction();
+}
+
 void UNetDriver::NotifyActorDestroyed(AActor* ThisActor, bool IsSeamlessTravel)
 {
 #if UE_WITH_IRIS
@@ -3951,16 +4073,22 @@ void UNetDriver::NotifyActorDestroyed(AActor* ThisActor, bool IsSeamlessTravel)
 		if (ReplicationSystem->IsServer())
 		{
 			const bool bActorHasRole = ThisActor->GetRemoteRole() != ROLE_None;
-			const bool bShouldCreateDestructionInfoForInitiallyDormantActor = IsDormInitialStartupActor(ThisActor) && bActorHasRole && !IsSeamlessTravel && !GIsReconstructingBlueprintInstances && !UE::Net::ShouldIgnoreStaticActorDestruction();
+			const bool bShouldCreateDestructionInfoForInitiallyDormantActor = IsDormInitialStartupActor(ThisActor) && bActorHasRole && !IsSeamlessTravel;
 
-			if (bShouldCreateDestructionInfoForInitiallyDormantActor)
+			if (bShouldCreateDestructionInfoForInitiallyDormantActor && CanCreateDestructionInfo())
 			{
 				if (UEngineReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UEngineReplicationBridge>())
 				{
 					const UE::Net::FNetObjectReference Reference = Bridge->GetOrCreateObjectReference(ThisActor);
 					if (Reference.GetRefHandle().IsValid() && Reference.GetRefHandle().IsStatic())
 					{
-						const UReplicationBridge::FEndReplicationParameters Params = { .Location = ThisActor->GetActorLocation(), .Level = ThisActor->GetLevel(), .bUseDistanceBasedPrioritization = true };
+						const UReplicationBridge::FDestructionParameters Params
+						{ 
+							.Location = ThisActor->GetActorLocation(), 
+							.Level = ThisActor->GetLevel(), 
+							.bUseDistanceBasedPrioritization = true,
+							.NetFactoryId = Bridge->GetActorFactoryId()
+						};
 						Bridge->AddStaticDestructionInfo(ThisActor->GetName(), ThisActor->GetOuter(), Params);
 					}
 				}
@@ -3977,12 +4105,17 @@ void UNetDriver::NotifyActorDestroyed(AActor* ThisActor, bool IsSeamlessTravel)
 	if (bIsServer)
 	{
 		FActorDestructionInfo* DestructionInfo = nullptr;
+		bool IsStaticReplicator = false;
+		if (IReplicatedObjectInterface* ReplicatedObject = Cast<IReplicatedObjectInterface>(ThisActor))
+		{
+			IsStaticReplicator = ReplicatedObject->IsStaticReplicator();
+		}
 
-		const bool bIsActorStatic = !GuidCache->IsDynamicObject( ThisActor );
+		const bool bIsActorStatic = !GetNetGuidCache()->IsDynamicObject( ThisActor ) || IsStaticReplicator;
 		const bool bActorHasRole = ThisActor->GetRemoteRole() != ROLE_None;
-		const bool bShouldCreateDestructionInfo = bIsServer && bIsActorStatic && bActorHasRole && !IsSeamlessTravel && !GIsReconstructingBlueprintInstances && !UE::Net::ShouldIgnoreStaticActorDestruction();
+		const bool bShouldCreateDestructionInfo = bIsServer && bIsActorStatic && bActorHasRole && !IsSeamlessTravel;
 
-		if (bShouldCreateDestructionInfo)
+		if (bShouldCreateDestructionInfo && CanCreateDestructionInfo())
 		{
 			UE_LOG(LogNet, VeryVerbose, TEXT("NotifyActorDestroyed %s - StartupActor"), *ThisActor->GetPathName() );
 			DestructionInfo = CreateDestructionInfo(ThisActor, DestructionInfo);
@@ -4040,6 +4173,9 @@ void UNetDriver::NotifySubObjectDestroyed(UObject* SubObject)
 
 void UNetDriver::RemoveNetworkActor(AActor* Actor)
 {
+	LLM_SCOPE_BYTAG(NetDriver);
+	UE_LOG(LogNetLifecycle, Log, TEXT("Deregistering for replication: Actor: %s"), *GetFullNameSafe(Actor));
+
 	// This is a hack: Sometimes world streaming will stream out levels even though some players can still see them
 	// Usually this is not a problem since the clients will remove the actors when it's told the level is gone. 
 	// But when SerializeNewActorOverrideLevel is off, the client thinks the actors are in the main level, so they don't get removed.
@@ -4122,7 +4258,7 @@ void UNetDriver::NotifyActorRenamed(AActor* ThisActor, UObject* PreviousOuter, F
 	LLM_SCOPE_BYTAG(NetDriver);
 
 	const bool bIsServer = IsServer();
-	const bool bIsActorStatic = !GuidCache->IsDynamicObject(ThisActor);
+	const bool bIsActorStatic = !GetNetGuidCache()->IsDynamicObject(ThisActor);
 	const bool bActorHasRole = ThisActor->GetRemoteRole() != ROLE_None;
 
 #if WITH_EDITOR
@@ -4508,7 +4644,7 @@ void UNetDriver::PostGarbageCollect()
 
 	for (auto It = ReplicationChangeListMap.CreateIterator(); It; ++It)
 	{
-		if (!It.Value().IsObjectValid())
+		if (!It.Key().GetWeakObjectPtr().IsValid())
 		{
 			It.RemoveCurrent();
 		}
@@ -4547,9 +4683,9 @@ void UNetDriver::AddReferencedObjects(UObject* InThis, FReferenceCollector& Coll
 		Collector.AddStableReference(&Pair.Value);
 	}
 
-	if (This->GuidCache.IsValid())
+	if (This->GetNetGuidCache().IsValid())
 	{
-		This->GuidCache->CollectReferences(Collector);
+		This->GetNetGuidCache()->CollectReferences(Collector);
 	}
 }
 
@@ -5079,6 +5215,7 @@ void UNetDriver::ServerReplicateActors_BuildConsiderList( TArray<FNetworkObjectI
 
 		if ( Actor->GetRemoteRole() == ROLE_None )
 		{
+			UE_LOG(LogNetTraffic, VeryVerbose, TEXT("Skipping Actor %s - it has no remote role!"), *Actor->GetName());
 			ActorsToRemove.Add( Actor );
 			continue;
 		}
@@ -5096,6 +5233,7 @@ void UNetDriver::ServerReplicateActors_BuildConsiderList( TArray<FNetworkObjectI
 		// Verify the actor is actually initialized (it might have been intentionally spawn deferred until a later frame)
 		if ( !Actor->IsActorInitialized() )
 		{
+			UE_LOG(LogNetTraffic, VeryVerbose, TEXT("Skipping Actor %s - it not initialized!"), *Actor->GetName());
 			continue;
 		}
 
@@ -5103,6 +5241,7 @@ void UNetDriver::ServerReplicateActors_BuildConsiderList( TArray<FNetworkObjectI
 		ULevel* Level = Actor->GetLevel();
 		if ( Level->HasVisibilityChangeRequestPending() || Level->bIsAssociatingLevel )
 		{
+			UE_LOG(LogNetTraffic, VeryVerbose, TEXT("Skipping Actor %s - it has a pending visibility change!"), *Actor->GetName());
 			continue;
 		}
 
@@ -5113,7 +5252,7 @@ void UNetDriver::ServerReplicateActors_BuildConsiderList( TArray<FNetworkObjectI
 			SCOPE_CYCLE_COUNTER( STAT_NetInitialDormantCheckTime );
 			NumInitiallyDormant++;
 			ActorsToRemove.Add( Actor );
-			//UE_LOG(LogNetTraffic, Log, TEXT("Skipping Actor %s - its initially dormant!"), *Actor->GetName() );
+			UE_LOG(LogNetTraffic, VeryVerbose, TEXT("Skipping Actor %s - its initially dormant!"), *Actor->GetName() );
 			continue;
 		}
 
@@ -5123,6 +5262,7 @@ void UNetDriver::ServerReplicateActors_BuildConsiderList( TArray<FNetworkObjectI
 		// Set defaults if this actor is replicating for first time
 		if ( ActorInfo->LastNetReplicateTime == 0 )
 		{
+			UE_LOG(LogNetTraffic, VeryVerbose, TEXT("Setting Actor %s - initial replication update time!"), *Actor->GetName());
 			ActorInfo->LastNetReplicateTime = World->TimeSeconds;
 			ActorInfo->OptimalNetUpdateDelta = 1.0f / Actor->GetNetUpdateFrequency();
 		}
@@ -5177,7 +5317,10 @@ void UNetDriver::ServerReplicateActors_BuildConsiderList( TArray<FNetworkObjectI
 		OutConsiderList.Add( ActorInfo );
 
 		// Call PreReplication on all actors that will be considered
-		Actor->CallPreReplication( this );
+		if (bCallPreReplication)
+		{
+			Actor->CallPreReplication(this);
+		}
 	}
 
 	for ( AActor* Actor : ActorsToRemove )
@@ -5420,7 +5563,7 @@ int32 UNetDriver::ServerReplicateActors_ProcessPrioritizedActorsRange( UNetConne
 	int32 ActorUpdatesThisConnectionSent	= 0;
 	int32 FinalRelevantCount				= 0;
 
-	if (!Connection->IsNetReady( 0 ) && !bIgnoreSaturation)
+	if (!Connection->IsNetReady() && !bIgnoreSaturation)
 	{
 		GNumSaturatedConnections++;
 		// Connection saturated, don't process any actors
@@ -5471,11 +5614,12 @@ int32 UNetDriver::ServerReplicateActors_ProcessPrioritizedActorsRange( UNetConne
 
 			const bool bLevelInitializedForActor = IsLevelInitializedForActor( Actor, Connection );
 
-			// only check visibility on already visible actors every 1.0 + 0.5R seconds
+			// only check visibility on already visible actors every 1.0 + 0.5R seconds or every RelevantTimeout if it's lower then 1sec.
 			// bTearOff actors should never be checked
 			if ( bLevelInitializedForActor )
 			{
-				if ( !Actor->GetTearOff() && ( !Channel || ElapsedTime - Channel->RelevantTime > 1.0 ) )
+				const float MinVisibilityTimeout = FMath::Min(RelevantTimeout, 1.0f);
+				if ( !Actor->GetTearOff() && ( !Channel || ElapsedTime - Channel->RelevantTime >= MinVisibilityTimeout) )
 				{
 					if ( IsActorRelevantToConnection( Actor, ConnectionViewers ) )
 					{
@@ -5513,7 +5657,7 @@ int32 UNetDriver::ServerReplicateActors_ProcessPrioritizedActorsRange( UNetConne
 				// we can't create the channel if the client is in a different world than we are
 				// or the package map doesn't support the actor's class/archetype (or the actor itself in the case of serializable actors)
 				// or it's an editor placed actor and the client hasn't initialized the level it's in
-				if ( Channel == NULL && GuidCache->SupportsObject( Actor->GetClass() ) && GuidCache->SupportsObject( Actor->IsNetStartupActor() ? Actor : Actor->GetArchetype() ) )
+				if ( Channel == NULL && GetNetGuidCache()->SupportsObject( Actor->GetClass() ) && GetNetGuidCache()->SupportsObject( Actor->IsNetStartupActor() ? Actor : Actor->GetArchetype() ) )
 				{
 					if ( bLevelInitializedForActor )
 					{
@@ -5540,7 +5684,7 @@ int32 UNetDriver::ServerReplicateActors_ProcessPrioritizedActorsRange( UNetConne
 						Channel->RelevantTime = ElapsedTime + 0.5 * UpdateDelayRandomStream.FRand();
 					}
 					// if the channel isn't saturated
-					if ( Channel->IsNetReady( 0 ) || bIgnoreSaturation)
+					if ( Channel->IsNetReady() || bIgnoreSaturation)
 					{
 						// replicate the actor
 						UE_LOG( LogNetTraffic, Log, TEXT( "- Replicate %s. %d" ), *Actor->GetName(), PriorityActors[j]->Priority );
@@ -5592,7 +5736,7 @@ int32 UNetDriver::ServerReplicateActors_ProcessPrioritizedActorsRange( UNetConne
 						Actor->ForceNetUpdate();
 					}
 					// second check for channel saturation
-					if (!Connection->IsNetReady( 0 ) && !bIgnoreSaturation)
+					if (!Connection->IsNetReady() && !bIgnoreSaturation)
 					{
 						// We can bail out now since this connection is saturated, we'll return how far we got though
 						GNumSaturatedConnections++;
@@ -5673,6 +5817,8 @@ int64 UNetDriver::SendDestructionInfo(UNetConnection* Connection, FActorDestruct
 	checkf(Connection, TEXT("SendDestructionInfo called with invalid connection: %s"), *GetDescription());
 	checkf(DestructionInfo, TEXT("SendDestructionInfo called with invalid destruction info: %s"), *GetDescription());
 
+	UE_LOG(LogNetTraffic, VeryVerbose, TEXT("Sending Destruction Info %s"), *GetDescription());
+
 	FScopedRepContext RepContext(Connection, DestructionInfo->Level.Get());
 
 	if (GNetControlChannelDestructionInfo != 0 && !Connection->IsReplay())
@@ -5705,8 +5851,8 @@ int64 UNetDriver::SendDestructionInfo(UNetConnection* Connection, FActorDestruct
 					NET_CHECKSUM(CloseBunch); // This is to mirror the Checksum in UPackageMapClient::SerializeNewActor
 					Connection->PackageMap->WriteObject(CloseBunch, ObjOuter, DestructionInfo->NetGUID, DestructionInfo->PathName);
 
-					UE_LOG(LogNetTraffic, Log, TEXT("SendDestructionInfo: Channel %d. NetGUID <%s> Path: %s. Bits: %d"), Channel->ChIndex, *DestructionInfo->NetGUID.ToString(), *DestructionInfo->PathName, CloseBunch.GetNumBits());
-					UE_LOG(LogNetDormancy, Verbose, TEXT("SendDestructionInfo: Channel %d. NetGUID <%s> Path: %s. Bits: %d"), Channel->ChIndex, *DestructionInfo->NetGUID.ToString(), *DestructionInfo->PathName, CloseBunch.GetNumBits());
+					UE_LOG(LogNetTraffic, Log, TEXT("SendDestructionInfo: Channel %d. NetGUID <%s> Path: %s. Bits: %" INT64_FMT), Channel->ChIndex, *DestructionInfo->NetGUID.ToString(), *DestructionInfo->PathName, CloseBunch.GetNumBits());
+					UE_LOG(LogNetDormancy, Verbose, TEXT("SendDestructionInfo: Channel %d. NetGUID <%s> Path: %s. Bits: %" INT64_FMT), Channel->ChIndex, *DestructionInfo->NetGUID.ToString(), *DestructionInfo->PathName, CloseBunch.GetNumBits());
 
 					constexpr bool bDontMerge = false;
 					Channel->SendBunch(&CloseBunch, bDontMerge);
@@ -6335,10 +6481,9 @@ void UNetDriver::DrawNetDriverDebug()
 	}
 
 	ULocalPlayer*	LocalPlayer = NULL;
-	for(FLocalPlayerIterator It(GEngine, LocalWorld);It;++It)
+	if(FLocalPlayerIterator It(GEngine, LocalWorld);It)
 	{
 		LocalPlayer = *It;
-		break;
 	}
 	if (!LocalPlayer)
 	{
@@ -6554,6 +6699,25 @@ void UNetDriver::AddClientConnection(UNetConnection* NewConnection)
 	UpdateCrashContext();
 }
 
+void UNetDriver::ForEachClientConnection(TFunction<bool(TObjectPtr<UNetConnection>)> Func)
+{
+	for (TObjectPtr<UNetConnection> ParentConnection : ClientConnections)
+	{
+		if (Func(ParentConnection))
+		{
+			return;
+		}
+		
+		for (TObjectPtr<UNetConnection> ChildConnection : ParentConnection->Children)
+		{
+			if (Func(ChildConnection))
+			{
+				return;
+			}
+		}
+	}
+}
+
 void UNetDriver::UpdateCrashContext(ECrashContextUpdate UpdateType)
 {
 	if (NetDriverDefinition != NAME_GameNetDriver)
@@ -6594,12 +6758,15 @@ void UNetDriver::CreateReplicatedStaticActorDestructionInfo(ULevel* Level, const
 	if (ReplicationSystem)
 	{
 		if (UEngineReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UEngineReplicationBridge>())
-		{			
+		{
 			// Add explicit destruction info for this object
-			UReplicationBridge::FEndReplicationParameters Params;
-			Params.Level = Level;
-			Params.Location = Info.DestroyedPosition;
-			Params.bUseDistanceBasedPrioritization = true;
+			const UReplicationBridge::FDestructionParameters Params
+			{
+				.Location = Info.DestroyedPosition,
+				.Level = Level,				
+				.bUseDistanceBasedPrioritization = true,
+				.NetFactoryId = Bridge->GetActorFactoryId()
+			};
 
 			Bridge->AddStaticDestructionInfo(Info.PathName.ToString(), Info.ObjOuter.Get(), Params);
 		}
@@ -6607,7 +6774,7 @@ void UNetDriver::CreateReplicatedStaticActorDestructionInfo(ULevel* Level, const
 	}
 #endif // UE_WITH_IRIS
 
-	FNetworkGUID NetGUID = GuidCache->AssignNewNetGUIDFromPath_Server(Info.PathName.ToString(), Info.ObjOuter.Get(), Info.ObjClass);
+	FNetworkGUID NetGUID = GetNetGuidCache()->AssignNewNetGUIDFromPath_Server(Info.PathName.ToString(), Info.ObjOuter.Get(), Info.ObjClass);
 	if (NetGUID.IsDefault())
 	{
 		UE_LOG(LogNet, Error, TEXT("CreateReplicatedStaticActorDestructionInfo got an invalid NetGUID for %s"), *Info.PathName.ToString());
@@ -6802,7 +6969,7 @@ void UNetDriver::SetWorld(class UWorld* InWorld)
 			}
 			else
 			{
-				UE::Net::FReplicationSystemUtil::BeginReplicationForActorsInWorld(InWorld);
+				UE::Net::FReplicationSystemUtil::BeginReplicationForActorsInWorldForNetDriver(InWorld, this);
 			}
 		}
 		else
@@ -6858,9 +7025,9 @@ void UNetDriver::ResetGameWorldState()
 
 void UNetDriver::CleanPackageMaps()
 {
-	if ( GuidCache.IsValid() )
+	if ( GetNetGuidCache().IsValid() )
 	{ 
-		GuidCache->CleanReferences();
+		GetNetGuidCache()->CleanReferences();
 	}
 
 	if (GNetResetAckStatePostSeamlessTravel)
@@ -6928,6 +7095,9 @@ void UNetDriver::CleanupWorldForSeamlessTravel()
 void UNetDriver::PreSeamlessTravelGarbageCollect()
 {
 	ResetGameWorldState();
+
+	// Clear out the network objects list, the traveling actors are in SeamlessTravelingObjects
+	NetworkObjects->Reset();
 }
 
 void UNetDriver::PostSeamlessTravelGarbageCollect()
@@ -7082,7 +7252,7 @@ void UNetDriver::SetReplicationSystem(UReplicationSystem* InReplicationSystem)
 		// When we run using Iris, we use ReplicationSystemId as our unique identifier
 		NetTraceId = ReplicationSystem->GetId();
 
-		UE::Net::FReplicationSystemUtil::BeginReplicationForActorsInWorld(GetWorld());
+		UE::Net::FReplicationSystemUtil::BeginReplicationForActorsInWorldForNetDriver(GetWorld(), this);
 	}
 }
 
@@ -7301,34 +7471,36 @@ void UNetDriver::SendClientMoveAdjustments()
 
 void UNetDriver::PostDispatchSendUpdate()
 {
-	if (ReplicationSystem)
+	if (!ReplicationSystem)
 	{
-		if (!IsKnownChannelName(NAME_DataStream))
+		return;
+	}
+	
+	if (!IsKnownChannelName(NAME_DataStream))
+	{
+		return;
+	}
+
+	ReplicationSystem->TickPostReceive();
+
+	ReplicationSystem->SendUpdate([this](TArrayView<uint32> ConnectionsToSend)
+	{
+		const int32 DataStreamChannelIndex = ChannelDefinitionMap[NAME_DataStream].StaticChannelIndex;
+
+		for (uint32 ConnId : ConnectionsToSend)
 		{
-			return;
-		}
-
-		ReplicationSystem->PreSendUpdate(UReplicationSystem::FSendUpdateParams { .SendPass = UE::Net::EReplicationSystemSendPass::PostTickDispatch });
-
-		ReplicationSystem->SendUpdate([this](TArrayView<uint32> ConnectionsToSend)
-		{
-			const int32 DataStreamChannelIndex = ChannelDefinitionMap[NAME_DataStream].StaticChannelIndex;
-
-			for (uint32 ConnId : ConnectionsToSend)
+			UNetConnection* NetConnection = GetConnectionByHandle(UE::Net::FConnectionHandle(ConnId));
+			if (NetConnection && NetConnection->Channels.IsValidIndex(DataStreamChannelIndex))
 			{
-				UNetConnection* NetConnection = GetConnectionByHandle(UE::Net::FConnectionHandle(ConnId));
-				if (NetConnection && NetConnection->Channels.IsValidIndex(DataStreamChannelIndex))
+				if (UDataStreamChannel* DataStreamChannel = Cast<UDataStreamChannel>(NetConnection->Channels[DataStreamChannelIndex]))
 				{
-					if (UDataStreamChannel* DataStreamChannel = Cast<UDataStreamChannel>(NetConnection->Channels[DataStreamChannelIndex]))
-					{
-						DataStreamChannel->PostTickDispatch();
-					}
+					DataStreamChannel->PostTickDispatch();
 				}
 			}
-		});
+		}
+	});
 
-		ReplicationSystem->PostSendUpdate();
-	}
+	ReplicationSystem->PostSendUpdate();
 }
 
 #endif // UE_WITH_IRIS
@@ -7422,27 +7594,19 @@ TSharedPtr<FRepLayout> UNetDriver::GetStructRepLayout( UStruct * Struct )
 	return *RepLayoutPtr;
 }
 
-TSharedPtr< FReplicationChangelistMgr > UNetDriver::GetReplicationChangeListMgr( UObject* Object )
+TSharedPtr<FReplicationChangelistMgr> UNetDriver::GetReplicationChangeListMgr(UObject* Object)
 {
 	check(IsServer() || MaySendProperties());
 
-	FReplicationChangelistMgrWrapper* ReplicationChangeListMgrPtr = ReplicationChangeListMap.Find(Object);
-
-	// Object can be a new object with a pointer that matches an old, no longer valid, object
-	if (ReplicationChangeListMgrPtr != nullptr && !ReplicationChangeListMgrPtr->IsObjectValid())
-	{
-		ReplicationChangeListMap.Remove(Object);
-		ReplicationChangeListMgrPtr = nullptr;
-	}
+	TSharedPtr<FReplicationChangelistMgr>* ReplicationChangeListMgrPtr = ReplicationChangeListMap.Find(Object);
 
 	if (!ReplicationChangeListMgrPtr)
 	{
 		const TSharedPtr<const FRepLayout> RepLayout = GetObjectClassRepLayout(Object->GetClass());
-		FReplicationChangelistMgrWrapper Wrapper(Object, RepLayout->CreateReplicationChangelistMgr(Object, GetCreateReplicationChangelistMgrFlags()));
-		ReplicationChangeListMgrPtr = &ReplicationChangeListMap.Add(Object, Wrapper);
+		ReplicationChangeListMgrPtr = &ReplicationChangeListMap.Add(Object, RepLayout->CreateReplicationChangelistMgr(Object, GetCreateReplicationChangelistMgrFlags()));
 	}
 
-	return ReplicationChangeListMgrPtr->ReplicationChangelistMgr;
+	return *ReplicationChangeListMgrPtr;
 }
 
 void UNetDriver::RemoveDestroyedGuidsByLevel(const ULevel* Level, const TArray<FNetworkGUID>& RemovedGUIDs)
@@ -7540,6 +7704,35 @@ bool UNetDriver::ShouldSkipRepNotifies() const
 	return false;
 }
 
+void UNetDriver::RequestNetDriverDestruction()
+{
+	if (GetPendingDestruction())
+	{
+		// destruction already queued
+		return;
+	}
+
+	// If we are ticking, wait before triggering our destruction 
+	if (IsInTick())
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		SetPendingDestruction(true);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+	else
+	{
+		if (ensureMsgf(World, TEXT("RequestNetDriverDestruction on %s failed due to no world assigned"), *GetDescription()))
+		{
+			GEngine->DestroyNamedNetDriver(World, NetDriverName);
+		}		
+	}
+}
+
+void UNetDriver::SetPendingDestruction(bool bDestroy)
+{
+	UE_LOG(LogNet, Log, TEXT("SetPendingDestruction: %d on %s)"), bDestroy, *GetDescription());
+	bPendingDestruction = bDestroy;
+}
 // --------------------------------------------------------------------------------------------------------------------------------------------
 // --------------------------------------------------------------------------------------------------------------------------------------------
 // --------------------------------------------------------------------------------------------------------------------------------------------
@@ -7730,6 +7923,10 @@ void UNetDriver::ProcessRemoteFunction(
 		Connection = Actor->GetNetConnection();
 		if (Connection)
 		{
+			if (ServerConnection)
+			{
+				Connection = ServerConnection;
+			}
 			InternalProcessRemoteFunction(Actor, SubObject, Connection, Function, Parameters, OutParms, Stack, bIsServer);
 		}
 		else
@@ -7878,7 +8075,7 @@ void UNetDriver::NotifyActorTornOff(AActor* Actor)
 
 void UNetDriver::ConsumeAsyncLoadDelinquencyAnalytics(FNetAsyncLoadDelinquencyAnalytics& Out)
 {
-	if (FNetGUIDCache* LocalGuidCache = GuidCache.Get())
+	if (FNetGUIDCache* LocalGuidCache = GetNetGuidCache().Get())
 	{
 		LocalGuidCache->ConsumeAsyncLoadDelinquencyAnalytics(Out);
 	}
@@ -7892,7 +8089,7 @@ const FNetAsyncLoadDelinquencyAnalytics& UNetDriver::GetAsyncLoadDelinquencyAnal
 {
 	static const FNetAsyncLoadDelinquencyAnalytics Empty(0);
 
-	if (FNetGUIDCache const * const LocalGuidCache = GuidCache.Get())
+	if (FNetGUIDCache const * const LocalGuidCache = GetNetGuidCache().Get())
 	{
 		return LocalGuidCache->GetAsyncLoadDelinquencyAnalytics();
 	}
@@ -7902,7 +8099,7 @@ const FNetAsyncLoadDelinquencyAnalytics& UNetDriver::GetAsyncLoadDelinquencyAnal
 
 void UNetDriver::ResetAsyncLoadDelinquencyAnalytics()
 {
-	if (FNetGUIDCache* LocalGuidCache = GuidCache.Get())
+	if (FNetGUIDCache* LocalGuidCache = GetNetGuidCache().Get())
 	{
 		LocalGuidCache->ResetAsyncLoadDelinquencyAnalytics();
 	}
@@ -7959,7 +8156,7 @@ void UNetDriver::MoveMappedObjectToUnmapped(const UObject* Object)
 
 	// Find all replicators that are referencing this object, and make sure to mark the references as unmapped
 	// This is so when/if this object is instantiated again (using same network guid), we can re-establish the old references
-	FNetworkGUID NetGuid = GuidCache->NetGUIDLookup.FindRef(const_cast<UObject*>(Object));
+	FNetworkGUID NetGuid = GetNetGuidCache()->NetGUIDLookup.FindRef(const_cast<UObject*>(Object));
 
 	if (NetGuid.IsValid())
 	{
@@ -8202,7 +8399,7 @@ void UNetDriver::UpdateNetworkStats()
 #if STATS
 					ServerConnection->PackageMap->GetNetGUIDStats(AckCount, UnAckCount, PendingCount);
 #endif
-					NetSaturated = ServerConnection->IsNetReady(false) ? 0 : 1;
+					NetSaturated = ServerConnection->IsNetReady() ? 0 : 1;
 				}
 				else
 				{
@@ -8220,7 +8417,7 @@ void UNetDriver::UpdateNetworkStats()
 						UnAckCount += ClientUnAckCount;
 						PendingCount += ClientPendingCount;
 #endif
-						NetSaturated |= ClientConnections[i]->IsNetReady(false) ? 0 : 1;
+						NetSaturated |= ClientConnections[i]->IsNetReady() ? 0 : 1;
 					}
 					// Subtract out the duplicate counted dormant actors
 					NumDormantActors -= FMath::Max(0, ClientConnections.Num() - 1) * SharedDormantActors;
@@ -8336,8 +8533,20 @@ void UNetDriver::UpdateNetworkStats()
 
 						if (Connection != nullptr)
 						{
-							if (Connection->PlayerController != nullptr && Connection->PlayerController->PlayerState != nullptr)
+							if (Connection->PlayerController && Connection->PlayerController->PlayerState)
 							{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+								if (Connection->PlayerController.IsRemote())
+								{
+									ensureMsgf(false, TEXT("Expecting the Connection's PlayerController to be locally owned by now"));
+									continue;
+								}
+								else if (Connection->PlayerController->PlayerState.IsRemote())
+								{
+									continue;
+								}
+#endif
+
 								// Ping value calculated per client
 								float ConnPing = Connection->PlayerController->PlayerState->ExactPing;
 
@@ -8512,6 +8721,89 @@ void UNetDriver::UpdateNetworkStats()
 	}
 }
 
+UE::Net::FNetIDVariant UNetDriver::CreateNetIDForObject(UObject* Object)
+{
+	using namespace UE::Net;
+
+#if UE_WITH_IRIS
+	if (bIsUsingIris)
+	{
+		if (ReplicationSystem)
+		{
+			UObjectReplicationBridge* ObjectBridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>();
+			if (ObjectBridge)
+			{
+				FNetRefHandle AllocatedRefHandle = ObjectBridge->PreRegisterNewObjectReferenceHandle(Object);
+				return FNetIDVariant(AllocatedRefHandle);
+			}
+			else
+			{
+				UE_LOG(LogNet, Warning, TEXT("UNetDriver::CreateNetIDForObject: failed to assign a NetRefHandle for object %s, no ObjectBridge. NetDriver %s."), *GetFullNameSafe(Object), *GetFullName());
+			}
+		}
+		else
+		{
+			UE_LOG(LogNet, Warning, TEXT("UNetDriver::CreateNetIDForObject: failed to assign a NetRefHandle for object %s, no ReplicationSystem. NetDriver %s."), *GetFullNameSafe(Object), *GetFullName());
+			ensureMsgf(false, TEXT("ReplicationSystem is null"));
+		}
+
+		return FNetIDVariant(FNetRefHandle());
+	}
+	else
+#endif
+	{
+		FNetworkGUID GUID = GuidCache->AssignNewNetGUID_Server(Object);
+		return FNetIDVariant(GUID);
+	}
+}
+
+void UNetDriver::AssignNetIDToObject(UE::Net::FNetIDVariant NetID, const UObject* Object)
+{
+#if UE_WITH_IRIS
+	if (bIsUsingIris)
+	{
+		if (NetID.GetVariant().IsType<UE::Net::FNetRefHandle>())
+		{
+			if (ReplicationSystem)
+			{
+				UObjectReplicationBridge* ObjectBridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>();
+				if (ObjectBridge)
+				{
+					ObjectBridge->PreRegisterObjectWithReferenceHandle(Object, NetID.GetVariant().Get<UE::Net::FNetRefHandle>());
+				}
+				else
+				{
+					UE_LOG(LogNet, Warning, TEXT("UNetDriver::AssignNetIDToObject: failed to register NetID %s for object %s with net driver %s, no ObjectBridge."), *NetID.ToString(), *GetFullNameSafe(Object), *GetFullName());
+				}
+			}
+			else
+			{
+				UE_LOG(LogNet, Warning, TEXT("UNetDriver::AssignNetIDToObject: failed to register NetID %s for object %s with net driver %s, no ReplicationSystem."), *NetID.ToString(), *GetFullNameSafe(Object), *GetFullName());
+				ensureMsgf(false, TEXT("NReplicationSystem is null"));
+			}
+		}
+		else
+		{
+			UE_LOG(LogNet, Warning, TEXT("UNetDriver::AssignNetIDToObject: NetID %s for object %s is not an FNetRefHandle but NetDriver %s is using Iris."), *NetID.ToString(), *GetFullNameSafe(Object), *GetFullName());
+			ensureMsgf(false, TEXT("NetID is not an FNetRefHandle"));
+		}
+	}
+	else
+#endif
+	{
+		if (NetID.GetVariant().IsType<FNetworkGUID>())
+		{
+			GuidCache->RegisterNetGUID_Client(NetID.GetVariant().Get<FNetworkGUID>(), Object);
+		}
+		else
+		{
+			const FString ErrorMessage = FString::Printf(TEXT("UNetDriver::AssignNetIDToObject: NetID %s for object %s is not a NetGUID but NetDriver %s is using generic replication."), *NetID.ToString(), *GetFullNameSafe(Object), *GetFullName());
+			UE_LOG(LogNet, Warning, TEXT("%s"), *ErrorMessage);
+			ensureMsgf(false, TEXT("%s"), *ErrorMessage);
+		}
+	}
+}
+
 #if NET_DEBUG_RELEVANT_ACTORS
 FAutoConsoleCommandWithWorld	DumpRelevantActorsCommand(
 	TEXT("net.DumpRelevantActors"), 
@@ -8599,11 +8891,20 @@ FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray< FString >& Args)
 		{
 			UE_LOG(LogNet, Display, TEXT("Printing Server Connection for: %s (Definition=%s)"), *NetDriver->NetDriverName.ToString(), *NetDriver->GetNetDriverDefinition().ToString());
 
-			UE_LOG(LogNet, Display, TEXT("\tServerConnection: ConnectionId=%u ViewTarget=%s FullDescription=%s"), 
+			UE_LOG(LogNet, Display, TEXT("\tServerConnection: ConnectionId=%u ViewTarget=%s FullDescription=%s Child=false"), 
 				NetDriver->ServerConnection->GetConnectionHandle().GetParentConnectionId(), 
 				*GetNameSafe(NetDriver->ServerConnection->ViewTarget),
 				*NetDriver->ServerConnection->Describe()
 			);
+
+			for (UNetConnection* ChildNetConnection : NetDriver->ServerConnection->Children)
+			{
+				UE_LOG(LogNet, Display, TEXT("\tServerConnection: ConnectionId=%u ViewTarget=%s FullDescription=%s Child=true"), 
+					   ChildNetConnection->GetConnectionHandle().GetParentConnectionId(), 
+					   *GetNameSafe(ChildNetConnection->ViewTarget),
+					   *ChildNetConnection->Describe()
+				);
+			}
 		}
 		else
 		{
@@ -8611,12 +8912,22 @@ FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray< FString >& Args)
 
 			for (UNetConnection* NetConnection : NetDriver->ClientConnections)
 			{
-				UE_LOG(LogNet, Display, TEXT("\tClientConnection: ConnectionId=%u ViewTarget=%s NetId=%s FullDescription=%s"), 
+				UE_LOG(LogNet, Display, TEXT("\tClientConnection: ConnectionId=%u ViewTarget=%s NetId=%s FullDescription=%s Child=false"), 
 					NetConnection->GetConnectionHandle().GetParentConnectionId(), 
 					*GetNameSafe(NetConnection->ViewTarget),
 					*NetConnection->PlayerId.ToDebugString(), 
 					*NetConnection->Describe()
 				);
+
+				for (UNetConnection* ChildNetConnection : NetConnection->Children)
+				{
+					UE_LOG(LogNet, Display, TEXT("\tClientConnection: ConnectionId=%u ViewTarget=%s NetId=%s FullDescription=%s Child=true"), 
+						   ChildNetConnection->GetConnectionHandle().GetParentConnectionId(), 
+						   *GetNameSafe(ChildNetConnection->ViewTarget),
+						   *ChildNetConnection->PlayerId.ToDebugString(), 
+						   *ChildNetConnection->Describe()
+					);
+				}
 			}
 		}
 	};

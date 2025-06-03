@@ -8,6 +8,7 @@
 
 // Dependencies
 #include "CoreMinimal.h"
+#include "Containers/IndirectArray.h"
 #include "Misc/ScopeLock.h"
 #include "RHI.h"
 #include "RenderUtils.h"
@@ -31,15 +32,14 @@
 #include "GPUProfiler.h"
 #include "VulkanQueue.h"
 #include "VulkanCommandBuffer.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 
 class FVulkanQueue;
-class FVulkanCmdBuffer;
+class FVulkanCommandBuffer;
 class FVulkanShader;
 class FVulkanDescriptorSetsLayout;
 class FVulkanGfxPipeline;
 class FVulkanRenderPass;
-class FVulkanCommandBufferManager;
 class FValidationContext;
 
 
@@ -243,7 +243,6 @@ protected:
 	}
 
 	bool bCalculatedHash = false;
-	void CalculateRenderPassHashes(const FRHISetRenderTargetsInfo& RTInfo);
 
 	friend class FVulkanPipelineStateCacheManager;
 	friend struct FGfxPipelineDesc;
@@ -380,7 +379,7 @@ union UNvidiaDriverVersion
 };
 
 // Transitions an image to the specified layout. This does not update the layout cached internally by the RHI; the calling code must do that explicitly via FVulkanCommandListContext::GetLayoutManager() if necessary.
-void VulkanSetImageLayout(FVulkanCmdBuffer* CmdBuffer, VkImage Image, VkImageLayout OldLayout, VkImageLayout NewLayout, const VkImageSubresourceRange& SubresourceRange);
+void VulkanSetImageLayout(FVulkanCommandBuffer* CmdBuffer, VkImage Image, VkImageLayout OldLayout, VkImageLayout NewLayout, const VkImageSubresourceRange& SubresourceRange);
 
 
 
@@ -906,7 +905,6 @@ inline bool ValidateShadingRateDataType()
 	return false;
 }
 
-extern int32 GVulkanSubmitAfterEveryEndRenderPass;
 extern int32 GWaitForIdleOnSubmit;
 
 #if VULKAN_HAS_DEBUGGING_ENABLED

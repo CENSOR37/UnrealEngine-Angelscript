@@ -21,9 +21,10 @@ class FGeometryCollection;
 /**
  *
  * Returns the specified element from an array
+ * DEPRECATED 5.6 - use the generic GetArrayElement node instead
  *
  */
-USTRUCT()
+USTRUCT(meta = (Deprecated = 5.6))
 struct FGetFloatArrayElementDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
@@ -115,9 +116,10 @@ public:
 /**
  *
  * Returns the specified element from an array
+ * DEPRECATED 5.6 - use the generic GetArrayElement node instead
  *
  */
-USTRUCT()
+USTRUCT(meta = (Deprecated = 5.6))
 struct FGetArrayElementDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
@@ -152,9 +154,10 @@ public:
 /**
  *
  * Returns the number of elements in an array
- *
+ * DEPRECATED 5.6 - use the generic GetArraySize node instead
+ * 
  */
-USTRUCT()
+USTRUCT(meta = (Deprecated = 5.6))
 struct FGetNumArrayElementsDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
@@ -531,6 +534,86 @@ public:
 	}
 
 	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+};
+
+/**
+ * Get size of an array
+ */
+USTRUCT()
+struct FDataflowGetArraySizeNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowGetArraySizeNode, "GetArraySize", "Utilities|Array", "")
+
+private:
+	/** Array to get size from */
+	UPROPERTY(meta = (DataflowInput, DataflowIntrinsic))
+	FDataflowArrayTypes Array;
+
+	/** Computed value */
+	UPROPERTY(meta = (DataflowOutput))
+	int32 Size = 0;
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+public:
+	FDataflowGetArraySizeNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
+};
+
+/**
+ * Get an element from an array
+ */
+USTRUCT()
+struct FDataflowGetArrayElementNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowGetArrayElementNode, "GetArrayElement", "Utilities|Array", "")
+
+private:
+	/** Array to get size from */
+	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Array", DataflowIntrinsic))
+	FDataflowArrayTypes Array;
+
+	/** Array to get size from */
+	UPROPERTY(EditAnywhere, Category = "Array", meta = (DataflowInput))
+	int32 Index = 0;
+
+	/** Element from the array at the specified index */
+	UPROPERTY(meta = (DataflowOutput))
+	FDataflowAllTypes Element;
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+	virtual FName GetDependentConnectionType(const FDataflowConnection& SourceConnection, const FDataflowConnection& DependentConnection) const override;
+
+public:
+	FDataflowGetArrayElementNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
+};
+
+
+
+/**
+ * Append an element to an array of ManagedArrayCollections.
+ */
+USTRUCT()
+struct FDataflowMakeManagedArrayCollectionArrayNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowMakeManagedArrayCollectionArrayNode, "MakeManagedArrayCollectionArray", "Utilities|Array", "Make Managed Array Collection")
+
+private:
+	/** Array to append to. If no input connection, a new array will be created */
+	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Array", DataflowIntrinsic))
+	TArray<FManagedArrayCollection> Array;
+
+	/** The element to append.*/
+	UPROPERTY(meta = (DataflowInput))
+	FManagedArrayCollection Element;
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+public:
+	FDataflowMakeManagedArrayCollectionArrayNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
 };
 
 namespace UE::Dataflow

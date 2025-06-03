@@ -252,7 +252,7 @@ URigVMEdGraphNode* URigVMEdGraphUnitNodeSpawner::SpawnNode(UEdGraph* ParentGraph
 		Controller->OpenUndoBracket(FString::Printf(TEXT("Add '%s' Node"), *Name.ToString()));
 
 		FRigVMUnitNodeCreatedContext& UnitNodeCreatedContext = Controller->GetUnitNodeCreatedContext();
-		FRigVMUnitNodeCreatedContext::FScope ReasonScope(UnitNodeCreatedContext, ERigVMNodeCreatedReason::NodeSpawner);
+		FRigVMUnitNodeCreatedContext::FScope ReasonScope(UnitNodeCreatedContext, ERigVMNodeCreatedReason::NodeSpawner, RigBlueprint);
 
 		if (URigVMUnitNode* ModelNode = Controller->AddUnitNode(StructTemplate, InMethodName, Location, Name.ToString(), true, true))
 		{
@@ -385,7 +385,7 @@ void URigVMEdGraphUnitNodeSpawner::HookupMutableNode(URigVMNode* InModelNode, UR
 	{
 		if (Pin->GetScriptStruct())
 		{
-			if (Pin->GetScriptStruct()->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+			if (Pin->GetScriptStruct()->IsChildOf(FRigVMExecutePin::StaticStruct()))
 			{
 				if (Pin->GetDirection() == ERigVMPinDirection::IO || Pin->GetDirection() == ERigVMPinDirection::Input)
 				{
@@ -400,7 +400,6 @@ void URigVMEdGraphUnitNodeSpawner::HookupMutableNode(URigVMNode* InModelNode, UR
 	if (ModelNodeExecutePin)
 	{
 		URigVMPin* ClosestOtherModelNodeExecutePin = nullptr;
-		float ClosestDistance = FLT_MAX;
 
 		const URigVMEdGraphSchema* Schema = GetDefault<URigVMEdGraphSchema>();
 		if (Schema->LastPinForCompatibleCheck)
@@ -419,6 +418,8 @@ void URigVMEdGraphUnitNodeSpawner::HookupMutableNode(URigVMNode* InModelNode, UR
 
 		if (ClosestOtherModelNodeExecutePin == nullptr)
 		{
+			double ClosestDistance = DBL_MAX;
+			
 			for (URigVMNode* OtherModelNode : Controller->GetGraph()->GetNodes())
 			{
 				if (OtherModelNode == InModelNode)
@@ -428,21 +429,18 @@ void URigVMEdGraphUnitNodeSpawner::HookupMutableNode(URigVMNode* InModelNode, UR
 
 				for (URigVMPin* Pin : OtherModelNode->GetPins())
 				{
-					if (Pin->GetScriptStruct())
+					if (Pin->IsExecuteContext())
 					{
-						if (Pin->GetScriptStruct()->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+						if (Pin->GetDirection() == ERigVMPinDirection::IO || Pin->GetDirection() == ERigVMPinDirection::Output)
 						{
-							if (Pin->GetDirection() == ERigVMPinDirection::IO || Pin->GetDirection() == ERigVMPinDirection::Output)
+							if (Pin->GetLinkedTargetPins().Num() == 0)
 							{
-								if (Pin->GetLinkedTargetPins().Num() == 0)
+								double Distance = (OtherModelNode->GetPosition() - InModelNode->GetPosition()).Size();
+								if (Distance < ClosestDistance)
 								{
-									float Distance = (OtherModelNode->GetPosition() - InModelNode->GetPosition()).Size();
-									if (Distance < ClosestDistance)
-									{
-										ClosestOtherModelNodeExecutePin = Pin;
-										ClosestDistance = Distance;
-										break;
-									}
+									ClosestOtherModelNodeExecutePin = Pin;
+									ClosestDistance = Distance;
+									break;
 								}
 							}
 						}

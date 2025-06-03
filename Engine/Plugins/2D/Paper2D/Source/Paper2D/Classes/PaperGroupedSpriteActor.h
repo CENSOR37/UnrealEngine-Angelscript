@@ -5,6 +5,8 @@
 #include "GameFramework/Actor.h"
 #include "PaperGroupedSpriteActor.generated.h"
 
+#define UE_API PAPER2D_API
+
 class UPaperGroupedSpriteComponent;
 
 /**
@@ -13,8 +15,8 @@ class UPaperGroupedSpriteComponent;
  * This actor is created when you Merge several sprite components together.
  * it is just a thin wrapper around a UPaperGroupedSpriteComponent.
  */
-UCLASS(ComponentWrapperClass)
-class PAPER2D_API APaperGroupedSpriteActor : public AActor
+UCLASS(MinimalAPI, ComponentWrapperClass)
+class APaperGroupedSpriteActor : public AActor
 {
 	GENERATED_UCLASS_BODY()
 
@@ -25,7 +27,7 @@ private:
 public:
 	// AActor interface
 #if WITH_EDITOR
-	virtual bool GetReferencedContentObjects(TArray<UObject*>& Objects) const override;
+	UE_API virtual bool GetReferencedContentObjects(TArray<UObject*>& Objects) const override;
 #endif
 	// End of AActor interface
 
@@ -33,7 +35,4 @@ public:
 	FORCEINLINE UPaperGroupedSpriteComponent* GetRenderComponent() const { return RenderComponent; }
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "UObject/ObjectMacros.h"
-#endif
+#undef UE_API

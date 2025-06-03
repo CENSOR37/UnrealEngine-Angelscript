@@ -2,7 +2,8 @@
 #pragma once
 
 #include "ActiveSound.h"
-
+#include "AudioMixerTrace.h"
+#include "Sound/SoundModulationDestination.h"
 
 /**
  * Class that tracks virtualized looping active sounds that are eligible to revive re-trigger
@@ -16,6 +17,12 @@ private:
 	float UpdateInterval;
 
 	FActiveSound* ActiveSound;
+
+	/**
+	 * Array of Modulation Destinations for virtualized ActiveSounds to use when evaluating volume for concurrency
+	 * For sounds with multiple wave instance (e.g. Sound Cues), each WaveInstance needs its own Modulation Destination.
+	 */
+	TArray<Audio::FModulationDestination> VolumeConcurrencyDestinations;
 
 	/**
 	  * Check if provided active sound is in audible range.
@@ -77,4 +84,8 @@ public:
 	  * Returns whether or not the sound is ready to be realized.
 	  */
 	ENGINE_API bool Update(float DeltaTime, bool bForceUpdate);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	ENGINE_API void OnTraceStarted();
+#endif
 };

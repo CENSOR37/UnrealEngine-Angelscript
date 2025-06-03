@@ -12,8 +12,10 @@
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceLayout.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceGroupProjector.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceTransform.h"
+#include "MuCOE/GenerateMutableSource/GenerateMutableSourceMacro.h"
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/MutableUtils.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierClipDeform.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierClipMorph.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierClipWithMesh.h"
@@ -29,6 +31,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatConstant.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierTransformInMesh.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeTunnel.h"
 #include "MuR/Mesh.h"
 #include "MuT/NodeMeshTransform.h"
 #include "MuT/NodeModifierMeshClipDeform.h"
@@ -42,7 +46,6 @@
 #include "Rendering/SkeletalMeshLODModel.h"
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
-
 
 mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin, FMutableGraphGenerationContext & GenerationContext)
 {
@@ -63,19 +66,22 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 	
 	mu::Ptr<mu::NodeModifier> Result;
 
-	bool bDoNotAddToGeneratedCache = false; // TODO Remove on MTBL-829 
+	// Bool that determines if a node can be added to the cache of nodes.
+	// Most nodes need to be added to the cache but there are some that don't. For exampel, MacroInstanceNodes
+	bool bCacheNode = true; 
 
-	
 	if (const UCustomizableObjectNodeModifierClipMorph* TypedNodeClip = Cast<UCustomizableObjectNodeModifierClipMorph>(Node))
 	{
 		const EMutableMeshConversionFlags ModifiersMeshFlags =
 			EMutableMeshConversionFlags::IgnoreSkinning |
-			EMutableMeshConversionFlags::IgnorePhysics;
+			EMutableMeshConversionFlags::IgnorePhysics |
+			EMutableMeshConversionFlags::IgnoreMorphs |
+			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 		GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
 
 		// This modifier can be connected to multiple nodes at the same time and, when that happens and if the cache is being used, only the first node to be processed does work. 
 		// By not caching the mutable node we avoid this from even happening
-		bDoNotAddToGeneratedCache = true;
+		bCacheNode = false;
 		
 		mu::Ptr<mu::NodeModifierMeshClipMorphPlane> ClipNode = new mu::NodeModifierMeshClipMorphPlane();
 		Result = ClipNode;
@@ -87,10 +93,10 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 		ClipNode->SetParams(TypedNodeClip->B, TypedNodeClip->Exponent);
 		ClipNode->SetMorphEllipse(TypedNodeClip->Radius, TypedNodeClip->Radius2, TypedNodeClip->RotationAngle);
 
-		ClipNode->SetVertexSelectionBone(GenerationContext.GetBoneUnique(TypedNodeClip->BoneName), TypedNodeClip->MaxEffectRadius);
+		ClipNode->SetVertexSelectionBone(GenerationContext.CompilationContext.GetBoneUnique(TypedNodeClip->BoneName), TypedNodeClip->MaxEffectRadius);
 
 		ClipNode->MultipleTagsPolicy = TypedNodeClip->MultipleTagPolicy;
-		ClipNode->RequiredTags = TypedNodeClip->RequiredTags;
+		ClipNode->RequiredTags = TypedNodeClip->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
 		ClipNode->Parameters.FaceCullStrategy = TypedNodeClip->FaceCullStrategy;
 
@@ -101,7 +107,9 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 	{
 		const EMutableMeshConversionFlags ModifiersMeshFlags =
 			EMutableMeshConversionFlags::IgnoreSkinning |
-			EMutableMeshConversionFlags::IgnorePhysics;
+			EMutableMeshConversionFlags::IgnorePhysics |
+			EMutableMeshConversionFlags::IgnoreMorphs |
+			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 		GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
 
 		mu::Ptr<mu::NodeModifierMeshClipDeform> ClipNode = new mu::NodeModifierMeshClipDeform();
@@ -111,8 +119,7 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeClipDeform->ClipShapePin()))
 		{
-			FMutableGraphMeshGenerationData DummyMeshData;
-			mu::Ptr<mu::NodeMesh> ClipMesh = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, DummyMeshData, 0, false, true);
+			mu::Ptr<mu::NodeMesh> ClipMesh = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, FMutableSourceMeshData(), false, true);
 
 			ClipNode->ClipMesh = ClipMesh;
 
@@ -143,7 +150,7 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 		}
 	
 		ClipNode->MultipleTagsPolicy = TypedNodeClipDeform->MultipleTagPolicy;
-		ClipNode->RequiredTags = TypedNodeClipDeform->RequiredTags;
+		ClipNode->RequiredTags = TypedNodeClipDeform->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
 		GenerationContext.MeshGenerationFlags.Pop();
 	}
@@ -152,56 +159,30 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 	{
 		const EMutableMeshConversionFlags ModifiersMeshFlags =
 			EMutableMeshConversionFlags::IgnoreSkinning |
-			EMutableMeshConversionFlags::IgnorePhysics;
+			EMutableMeshConversionFlags::IgnorePhysics |
+			EMutableMeshConversionFlags::IgnoreMorphs |
+			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 		GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
 
 		// MeshClipWithMesh can be connected to multiple objects, so the compiled NodeModifierMeshClipWithMesh
 		// needs to be different for each object. If it were added to the Generated cache, all the objects would get the same.
-		bDoNotAddToGeneratedCache = true;
+		bCacheNode = false;
 
 		mu::Ptr<mu::NodeModifierMeshClipWithMesh> ClipNode = new mu::NodeModifierMeshClipWithMesh();
 		Result = ClipNode;
 
 		ClipNode->FaceCullStrategy = TypedNodeClipMesh->FaceCullStrategy;
 
-		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeClipMesh->ClipMeshPin()))
+		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeClipMesh->GetClipMeshPin()))
 		{
-			FMutableGraphMeshGenerationData DummyMeshData;
-
-			mu::NodeMeshPtr ClipMesh = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, DummyMeshData, 0, false, true);
-
-			FPinDataValue* PinData = GenerationContext.PinData.Find(ConnectedPin);
-			for (const FMeshData& MeshData : PinData->MeshesData)
-			{
-				bool bClosed = true;
-				if (const USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(MeshData.Mesh))
-				{
-					bClosed = IsMeshClosed(SkeletalMesh, MeshData.LOD, MeshData.MaterialIndex);
-				}
-				else if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(MeshData.Mesh))
-				{
-					bClosed = IsMeshClosed(StaticMesh, MeshData.LOD, MeshData.MaterialIndex);
-				}
-				else
-				{
-					// TODO: We support the clip mesh not being constant. This message is not precise enough. It should say that it hasn't been 
-					// possible to check if the mesh is closed or not.
-					GenerationContext.Log(LOCTEXT("UnimplementedNode", "Node type not implemented yet."), MeshData.Node);
-				}
-
-				if (!bClosed)
-				{
-					FText ErrorMsg = FText::Format(LOCTEXT("Clipping mesh", "Clipping mesh [{0}] not closed (i.e., it does not enclose a volume)."), FText::FromName(MeshData.Mesh->GetFName()));
-					GenerationContext.Log(ErrorMsg, MeshData.Node, EMessageSeverity::Warning);
-				}
-			}
+			mu::NodeMeshPtr ClipMesh = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, FMutableSourceMeshData(), false, true);
 
 			if (FMatrix Matrix = TypedNodeClipMesh->Transform.ToMatrixWithScale(); Matrix != FMatrix::Identity)
 			{
-				mu::NodeMeshTransformPtr TransformMesh = new mu::NodeMeshTransform();
-				TransformMesh->SetSource(ClipMesh.get());
+				mu::Ptr<mu::NodeMeshTransform> TransformMesh = new mu::NodeMeshTransform();
+				TransformMesh->Source = ClipMesh;
 
-				TransformMesh->SetTransform(FMatrix44f(Matrix));
+				TransformMesh->Transform = FMatrix44f(Matrix);
 				ClipMesh = TransformMesh;
 			}
 
@@ -215,7 +196,7 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 		}
 
 		ClipNode->MultipleTagsPolicy = TypedNodeClipMesh->MultipleTagPolicy;
-		ClipNode->RequiredTags = TypedNodeClipMesh->RequiredTags;
+		ClipNode->RequiredTags = TypedNodeClipMesh->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
 		GenerationContext.MeshGenerationFlags.Pop();
 	}
@@ -224,12 +205,14 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 	{
 		const EMutableMeshConversionFlags ModifiersMeshFlags =
 			EMutableMeshConversionFlags::IgnoreSkinning |
-			EMutableMeshConversionFlags::IgnorePhysics;
+			EMutableMeshConversionFlags::IgnorePhysics |
+			EMutableMeshConversionFlags::IgnoreMorphs |
+			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 		GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
 
 		// This modifier can be connected to multiple objects, so the compiled node
 		// needs to be different for each object. If it were added to the Generated cache, all the objects would get the same.
-		bDoNotAddToGeneratedCache = true;
+		bCacheNode = false;
 
 		mu::Ptr<mu::NodeModifierMeshClipWithUVMask> ClipNode = new mu::NodeModifierMeshClipWithUVMask();
 		Result = ClipNode;
@@ -238,8 +221,6 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeClipUVMask->ClipMaskPin()))
 		{
-			FMutableGraphMeshGenerationData DummyMeshData;
-
 			mu::Ptr<mu::NodeImage> ClipMask = GenerateMutableSourceImage(ConnectedPin, GenerationContext, 0);
 
 			ClipNode->ClipMask = ClipMask;
@@ -254,7 +235,7 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 		ClipNode->LayoutIndex = TypedNodeClipUVMask->UVChannelForMask;
 
 		ClipNode->MultipleTagsPolicy = TypedNodeClipUVMask->MultipleTagPolicy;
-		ClipNode->RequiredTags = TypedNodeClipUVMask->RequiredTags;
+		ClipNode->RequiredTags = TypedNodeClipUVMask->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
 		GenerationContext.MeshGenerationFlags.Pop();
 	}
@@ -271,19 +252,18 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 		const int32 LOD = Node->IsAffectedByLOD() ? GenerationContext.CurrentLOD : 0;
 
 		SurfNode->MultipleTagsPolicy = TypedNodeExt->MultipleTagPolicy;
-		SurfNode->RequiredTags = TypedNodeExt->RequiredTags;
+		SurfNode->RequiredTags = TypedNodeExt->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
 		// Is this enough? Should we try to narrow down with potential mesh sections modified by this?
-		int32 LODCount = GenerationContext.NumLODsInRoot;
+		int32 LODCount = GenerationContext.NumLODs[GenerationContext.CurrentMeshComponent];
 		SurfNode->LODs.SetNum(LODCount);
 
-		for (int32 LODIndex=0; LODIndex<LODCount; ++LODIndex)
+		for (int32 LODIndex= TypedNodeExt->FirstLOD; LODIndex<LODCount; ++LODIndex)
 		{
-			GenerationContext.FromLOD = 0;
+			GenerationContext.FromLOD = TypedNodeExt->FirstLOD;
 			GenerationContext.CurrentLOD = LODIndex;
 
 			mu::Ptr<mu::NodeMesh> AddMeshNode;
-			FMutableGraphMeshGenerationData MeshData;
 			if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeExt->AddMeshPin()))
 			{
 				// Flags to know which UV channels need layout
@@ -292,73 +272,39 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 
 				GenerationContext.LayoutGenerationFlags.Push(LayoutGenerationFlags);
 
-				// Generate surface metadata for this fragment.
-				uint32 SurfaceMetadataUniqueHash = 0;	
-				if (ConnectedPin)
+				FMutableSourceMeshData MeshData;
+
+				// Find reference mesh used to generate the surface metadata for this fragment.
+				if(ConnectedPin)
 				{
 					//NOTE: This is the same is done in GenerateMutableSourceSurface. 
-					if (const UEdGraphPin* SkeletalMeshPin = FindMeshBaseSource(*ConnectedPin, false))
+					if (const UEdGraphPin* SkeletalMeshPin = FindMeshBaseSource(*ConnectedPin, false, &GenerationContext.MacroNodesStack))
 					{
-						FSkeletalMaterial* SkeletalMaterial = nullptr;
-						const FSkelMeshSection* ReferenceSkelMeshSection = nullptr;
-						
+						int32 MetadataLODIndex, MetadataSectionIndex, MetadataLayoutIndex;
+						MetadataLODIndex = MetadataSectionIndex = MetadataLayoutIndex = INDEX_NONE;
+
 						if (const UCustomizableObjectNodeSkeletalMesh* SkeletalMeshNode = Cast<UCustomizableObjectNodeSkeletalMesh>(SkeletalMeshPin->GetOwningNode()))
 						{
-							SkeletalMaterial = SkeletalMeshNode->GetSkeletalMaterialFor(*SkeletalMeshPin);
-							ReferenceSkelMeshSection = SkeletalMeshNode->GetSkeletalMeshSectionFor(*SkeletalMeshPin);
+							MeshData.Metadata.Mesh = SkeletalMeshNode->GetMesh().ToSoftObjectPath();
+							SkeletalMeshNode->GetPinSection(*SkeletalMeshPin, MetadataLODIndex, MetadataSectionIndex, MetadataLayoutIndex);
 						}
-
 						else if (const UCustomizableObjectNodeTable* TableNode = Cast<UCustomizableObjectNodeTable>(SkeletalMeshPin->GetOwningNode()))
 						{
-							SkeletalMaterial = TableNode->GetDefaultSkeletalMaterialFor(*SkeletalMeshPin);
-							ReferenceSkelMeshSection = TableNode->GetDefaultSkeletalMeshSectionFor(*SkeletalMeshPin);
+							MeshData.Metadata.Mesh = TableNode->GetColumnDefaultAssetByType<USkeletalMesh>(SkeletalMeshPin);
+							TableNode->GetPinLODAndSection(SkeletalMeshPin, MetadataLODIndex, MetadataSectionIndex);
 						}
 
-						SurfaceMetadataUniqueHash = AddUniqueSurfaceMetadata(SkeletalMaterial, ReferenceSkelMeshSection, GenerationContext.SurfaceMetadata);
+						MeshData.Metadata.LODIndex = MetadataLODIndex;
+						MeshData.Metadata.SectionIndex = MetadataSectionIndex;
 					}
-				}	
-
-				AddMeshNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, MeshData, SurfaceMetadataUniqueHash, true, false);
+				}
+				
+				AddMeshNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, MeshData, true, false);
 
 				GenerationContext.LayoutGenerationFlags.Pop();
 			}
 
-			if (AddMeshNode)
-			{
-				mu::Ptr<mu::NodeMesh> MeshPtr = AddMeshNode;
-
-				const TArray<UCustomizableObjectLayout*> Layouts = TypedNodeExt->GetLayouts();
-
-				if (Layouts.Num())
-				{
-					mu::Ptr<mu::NodeMeshFragment> MeshFrag = new mu::NodeMeshFragment();
-
-					MeshFrag->SourceMesh = MeshPtr;
-					//TODO: Implement support for multiple UV channels (e.g. Add warning for vertices which have a block in a layout but not in the other)
-					MeshFrag->LayoutIndex = 0;
-
-					// For this case we don't want to create another layout: we will use the one defined in the mesh to be added since we want to add
-					// any block defined there.
-					//bool bWasEmpty = false;
-					//MeshFrag->Layout = CreateMutableLayoutNode(GenerationContext, Layouts[MeshFrag->LayoutIndex], true, bWasEmpty);
-
-					MeshPtr = MeshFrag;
-				}
-				else
-				{
-					GenerationContext.Log(LOCTEXT("ExtendMaterialLayoutMissing", "Skeletal Mesh without Layout Node linked to an Extend Material. A 4x4 layout will be added as default layout."), Node);
-				}
-
-				mu::Ptr<mu::NodeMeshFormat> MeshFormat = new mu::NodeMeshFormat();
-				SetSurfaceFormat(GenerationContext,
-					MeshFormat->GetVertexBuffers(), MeshFormat->GetIndexBuffers(), MeshData,
-					GenerationContext.Options.CustomizableObjectNumBoneInfluences,
-					GenerationContext.Options.b16BitBoneWeightsEnabled);
-
-				MeshFormat->SetSource(MeshPtr.get());
-
-				SurfNode->LODs[LODIndex].MeshAdd = MeshFormat;
-			}
+			SurfNode->LODs[LODIndex].MeshAdd = AddMeshNode;
 
 			const int32 NumImages = TypedNodeExt->GetNumParameters(EMaterialParameterType::Texture);
 			SurfNode->LODs[LODIndex].Textures.SetNum(NumImages);
@@ -374,12 +320,9 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 
 					if (ProjectorInfo)
 					{
-						ensure(LOD > GenerationContext.FirstLODAvailable);
+						ensure(LOD > GenerationContext.FirstLODAvailable[GenerationContext.CurrentMeshComponent]);
 						check(ProjectorInfo->SurfNode->Images[ImageIndex].Image == ProjectorInfo->ImageNode);
 						ImageNode = ProjectorInfo->ImageNode;
-
-						//TextureNameToProjectionResFactor.Add(ProjectorInfo->RealTextureName, ProjectorInfo->AlternateProjectionResolutionFactor);
-						//AlternateResStateName = ProjectorInfo->AlternateResStateName;
 					}
 				}
 
@@ -388,12 +331,10 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 					bool bShareProjectionTexturesBetweenLODs = false;
 					bool bIsGroupProjectorImage = false;
 					UTexture2D* GroupProjectionReferenceTexture = nullptr;
-					TMap<FString, float> TextureNameToProjectionResFactor;
-					FString AlternateResStateName;
 
 					ImageNode = GenerateMutableSourceGroupProjector(LOD, ImageIndex, AddMeshNode, GenerationContext,
 						nullptr, TypedNodeExt, bShareProjectionTexturesBetweenLODs, bIsGroupProjectorImage,
-						GroupProjectionReferenceTexture, TextureNameToProjectionResFactor, AlternateResStateName);
+						GroupProjectionReferenceTexture);
 				}
 
 				if (!ImageNode) // Else if
@@ -423,7 +364,7 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 			}
 		}
 
-		SurfNode->EnableTags = TypedNodeExt->Tags;
+		SurfNode->EnableTags = TypedNodeExt->GetEnableTags(&GenerationContext.MacroNodesStack);
 		SurfNode->EnableTags.AddUnique(TypedNodeExt->GetInternalTag());
 
 		GenerationContext.MeshGenerationFlags.Pop();
@@ -436,19 +377,21 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 	{
 		const EMutableMeshConversionFlags ModifiersMeshFlags =
 			EMutableMeshConversionFlags::IgnoreSkinning |
-			EMutableMeshConversionFlags::IgnorePhysics;
+			EMutableMeshConversionFlags::IgnorePhysics |
+			EMutableMeshConversionFlags::IgnoreMorphs |
+			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 		GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
 
 		mu::Ptr<mu::NodeModifierSurfaceEdit> SurfNode = new mu::NodeModifierSurfaceEdit();
 		Result = SurfNode;
 
 		SurfNode->MultipleTagsPolicy = TypedNodeRem->MultipleTagPolicy;
-		SurfNode->RequiredTags = TypedNodeRem->RequiredTags;
+		SurfNode->RequiredTags = TypedNodeRem->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeRem->RemoveMeshPin()))
 		{
 			// Is this enough? Should we try to narrow down with potential mesh sections modified by this?
-			int32 LODCount = GenerationContext.NumLODsInRoot;
+			int32 LODCount = GenerationContext.NumLODs[GenerationContext.CurrentMeshComponent];
 			SurfNode->LODs.SetNum(LODCount);
 
 			SurfNode->FaceCullStrategy = TypedNodeRem->FaceCullStrategy;
@@ -458,8 +401,7 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 				GenerationContext.FromLOD = 0;
 				GenerationContext.CurrentLOD = LODIndex;
 
-				FMutableGraphMeshGenerationData DummyMeshData;
-				mu::Ptr<mu::NodeMesh> RemoveMeshNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, DummyMeshData, 0, false, true);
+				mu::Ptr<mu::NodeMesh> RemoveMeshNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, FMutableSourceMeshData(), false, true);
 				SurfNode->LODs[LODIndex].MeshRemove = RemoveMeshNode;
 			}
 		}
@@ -473,7 +415,9 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 	{
 		const EMutableMeshConversionFlags ModifiersMeshFlags =
 			EMutableMeshConversionFlags::IgnoreSkinning |
-			EMutableMeshConversionFlags::IgnorePhysics;
+			EMutableMeshConversionFlags::IgnorePhysics |
+			EMutableMeshConversionFlags::IgnoreMorphs |
+			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 		GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
 
 		mu::Ptr<mu::NodeModifierMeshClipWithUVMask> ClipNode = new mu::NodeModifierMeshClipWithUVMask();
@@ -482,7 +426,7 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 		ClipNode->FaceCullStrategy = TypedNodeRemBlocks->FaceCullStrategy;
 
 		ClipNode->MultipleTagsPolicy = TypedNodeRemBlocks->MultipleTagPolicy;
-		ClipNode->RequiredTags = TypedNodeRemBlocks->RequiredTags;
+		ClipNode->RequiredTags = TypedNodeRemBlocks->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
 		bool bWasEmpty = false;
 		mu::Ptr<mu::NodeLayout> SourceLayout = CreateMutableLayoutNode(GenerationContext, TypedNodeRemBlocks->Layout, true, bWasEmpty);
@@ -495,18 +439,20 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 	else if (UCustomizableObjectNodeModifierEditMeshSection* TypedNodeEdit = Cast<UCustomizableObjectNodeModifierEditMeshSection>(Node))
 	{
 		const EMutableMeshConversionFlags ModifiersMeshFlags =
-				EMutableMeshConversionFlags::IgnoreSkinning |
-				EMutableMeshConversionFlags::IgnorePhysics;
+			EMutableMeshConversionFlags::IgnoreSkinning |
+			EMutableMeshConversionFlags::IgnorePhysics |
+			EMutableMeshConversionFlags::IgnoreMorphs |
+			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 		GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
 
 		mu::Ptr<mu::NodeModifierSurfaceEdit> SurfNode = new mu::NodeModifierSurfaceEdit();
 		Result = SurfNode;
 
 		SurfNode->MultipleTagsPolicy = TypedNodeEdit->MultipleTagPolicy;
-		SurfNode->RequiredTags = TypedNodeEdit->RequiredTags;
+		SurfNode->RequiredTags = TypedNodeEdit->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
 		// Is this enough? Should we try to narrow down with potential mesh sections modified by this?
-		int32 LODCount = GenerationContext.NumLODsInRoot;
+		int32 LODCount = GenerationContext.NumLODs[GenerationContext.CurrentMeshComponent];
 		SurfNode->LODs.SetNum(LODCount);
 
 		for (int32 LODIndex = 0; LODIndex < LODCount; ++LODIndex)
@@ -573,7 +519,9 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 	{
 		const EMutableMeshConversionFlags ModifiersMeshFlags =
 			EMutableMeshConversionFlags::IgnoreSkinning |
-			EMutableMeshConversionFlags::IgnorePhysics;
+			EMutableMeshConversionFlags::IgnorePhysics |
+			EMutableMeshConversionFlags::IgnoreMorphs |
+			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 		GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
 
 		mu::Ptr<mu::NodeModifierSurfaceEdit> SurfNode = new mu::NodeModifierSurfaceEdit();
@@ -583,48 +531,75 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 		SurfNode->bApplyBeforeNormalOperations = true;
 
 		SurfNode->MultipleTagsPolicy = TypedNodeMorph->MultipleTagPolicy;
-		SurfNode->RequiredTags = TypedNodeMorph->RequiredTags;
+		SurfNode->RequiredTags = TypedNodeMorph->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
-		SurfNode->MeshMorph = TypedNodeMorph->MorphTargetName;
+		FString MorphTargetName = TypedNodeMorph->MorphTargetName;
+
+		if (UEdGraphPin* MorphTargetNamePin = TypedNodeMorph->MorphTargetNamePin())
+		{
+			if (const UEdGraphPin* ConnectedStringPin = FollowInputPin(*MorphTargetNamePin))
+			{
+				if (const UEdGraphPin* SourceStringPin = GraphTraversal::FindIOPinSourceThroughMacroContext(*ConnectedStringPin, &GenerationContext.MacroNodesStack))
+				{
+					if (const UCustomizableObjectNodeStaticString* StringNode = Cast<UCustomizableObjectNodeStaticString>(SourceStringPin->GetOwningNode()))
+					{
+						MorphTargetName = StringNode->Value;
+					}
+				}
+				else
+				{
+					GenerationContext.Log(LOCTEXT("ModifierNodeTagError", "Could not find a linked String node."), Node);
+				}
+			}
+		}
+
+		SurfNode->MeshMorph = MorphTargetName;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeMorph->FactorPin()))
 		{
-			UEdGraphNode* floatNode = ConnectedPin->GetOwningNode();
+			// Checking if it's linked to a Macro or tunnel node
+			const UEdGraphPin* FloatPin = GraphTraversal::FindIOPinSourceThroughMacroContext(*ConnectedPin, &GenerationContext.MacroNodesStack);
 			bool validStaticFactor = true;
-			if (const UCustomizableObjectNodeFloatParameter* floatParameterNode = Cast<UCustomizableObjectNodeFloatParameter>(floatNode))
+
+			if (FloatPin)
 			{
-				if (floatParameterNode->DefaultValue < -1.0f || floatParameterNode->DefaultValue > 1.0f)
+				UEdGraphNode* floatNode = FloatPin->GetOwningNode();
+				if (const UCustomizableObjectNodeFloatParameter* floatParameterNode = Cast<UCustomizableObjectNodeFloatParameter>(floatNode))
 				{
-					validStaticFactor = false;
-					FString msg = FString::Printf(TEXT("Mesh morph nodes only accept factors between -1.0 and 1.0 inclusive but the default value of the float parameter node is (%f). Factor will be ignored."), floatParameterNode->DefaultValue);
-					GenerationContext.Log(FText::FromString(msg), Node);
+					if (floatParameterNode->DefaultValue < -1.0f || floatParameterNode->DefaultValue > 1.0f)
+					{
+						validStaticFactor = false;
+						FString msg = FString::Printf(TEXT("Mesh morph nodes only accept factors between -1.0 and 1.0 inclusive but the default value of the float parameter node is (%f). Factor will be ignored."), floatParameterNode->DefaultValue);
+						GenerationContext.Log(FText::FromString(msg), Node);
+					}
+					if (floatParameterNode->ParamUIMetadata.MinimumValue < -1.0f)
+					{
+						validStaticFactor = false;
+						FString msg = FString::Printf(TEXT("Mesh morph nodes only accept factors between -1.0 and 1.0 inclusive but the minimum UI value for the input float parameter node is (%f). Factor will be ignored."), floatParameterNode->ParamUIMetadata.MinimumValue);
+						GenerationContext.Log(FText::FromString(msg), Node);
+					}
+					if (floatParameterNode->ParamUIMetadata.MaximumValue > 1.0f)
+					{
+						validStaticFactor = false;
+						FString msg = FString::Printf(TEXT("Mesh morph nodes only accept factors between -1.0 and 1.0 inclusive but the maximum UI value for the input float parameter node is (%f). Factor will be ignored."), floatParameterNode->ParamUIMetadata.MaximumValue);
+						GenerationContext.Log(FText::FromString(msg), Node);
+					}
 				}
-				if (floatParameterNode->ParamUIMetadata.MinimumValue < -1.0f)
+				else if (const UCustomizableObjectNodeFloatConstant* floatConstantNode = Cast<UCustomizableObjectNodeFloatConstant>(floatNode))
 				{
-					validStaticFactor = false;
-					FString msg = FString::Printf(TEXT("Mesh morph nodes only accept factors between -1.0 and 1.0 inclusive but the minimum UI value for the input float parameter node is (%f). Factor will be ignored."), floatParameterNode->ParamUIMetadata.MinimumValue);
-					GenerationContext.Log(FText::FromString(msg), Node);
-				}
-				if (floatParameterNode->ParamUIMetadata.MaximumValue > 1.0f)
-				{
-					validStaticFactor = false;
-					FString msg = FString::Printf(TEXT("Mesh morph nodes only accept factors between -1.0 and 1.0 inclusive but the maximum UI value for the input float parameter node is (%f). Factor will be ignored."), floatParameterNode->ParamUIMetadata.MaximumValue);
-					GenerationContext.Log(FText::FromString(msg), Node);
-				}
-			}
-			else if (const UCustomizableObjectNodeFloatConstant* floatConstantNode = Cast<UCustomizableObjectNodeFloatConstant>(floatNode))
-			{
-				if (floatConstantNode->Value < -1.0f || floatConstantNode->Value > 1.0f)
-				{
-					validStaticFactor = false;
-					FString msg = FString::Printf(TEXT("Mesh morph nodes only accept factors between -1.0 and 1.0 inclusive but the value of the float constant node is (%f). Factor will be ignored."), floatConstantNode->Value);
-					GenerationContext.Log(FText::FromString(msg), Node);
+					if (floatConstantNode->Value < -1.0f || floatConstantNode->Value > 1.0f)
+					{
+						validStaticFactor = false;
+						FString msg = FString::Printf(TEXT("Mesh morph nodes only accept factors between -1.0 and 1.0 inclusive but the value of the float constant node is (%f). Factor will be ignored."), floatConstantNode->Value);
+						GenerationContext.Log(FText::FromString(msg), Node);
+					}
 				}
 			}
 
+			// If is a valid factor, continue the Generation
 			if (validStaticFactor)
 			{
-				mu::NodeScalarPtr FactorNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
+				mu::Ptr<mu::NodeScalar> FactorNode = GenerateMutableSourceFloat(ConnectedPin, GenerationContext);
 				SurfNode->MorphFactor = FactorNode;
 			}
 		}
@@ -636,60 +611,34 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 	{
 		const EMutableMeshConversionFlags ModifiersMeshFlags =
 			EMutableMeshConversionFlags::IgnoreSkinning |
-			EMutableMeshConversionFlags::IgnorePhysics;
+			EMutableMeshConversionFlags::IgnorePhysics |
+			EMutableMeshConversionFlags::IgnoreMorphs |
+			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 		GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
 
 		// MeshTransformInMesh can be connected to multiple objects, so the compiled NodeModifierMeshTransformInMesh
 		// needs to be different for each object. If it were added to the Generated cache, all the objects would get the same.
-		bDoNotAddToGeneratedCache = true;
+		bCacheNode = false;
 
 		mu::Ptr<mu::NodeModifierMeshTransformInMesh> TransformNode = new mu::NodeModifierMeshTransformInMesh();
 		Result = TransformNode;
 
-		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeTransformMesh->TransformPin()))
+		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeTransformMesh->GetTransformPin()))
 		{
 			TransformNode->MatrixNode = GenerateMutableSourceTransform(ConnectedPin, GenerationContext);
 		}
 
 		// If no bounding mesh is provided, we transform the entire mesh.
-		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeTransformMesh->BoundingMeshPin()))
+		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeTransformMesh->GetBoundingMeshPin()))
 		{
-			FMutableGraphMeshGenerationData DummyMeshData;
-
-			mu::NodeMeshPtr BoundingMesh = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, DummyMeshData, 0, false, true);
-
-			const FPinDataValue* PinData = GenerationContext.PinData.Find(ConnectedPin);
-			for (const FMeshData& MeshData : PinData->MeshesData)
-			{
-				bool bClosed = true;
-				if (const USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(MeshData.Mesh))
-				{
-					bClosed = IsMeshClosed(SkeletalMesh, MeshData.LOD, MeshData.MaterialIndex);
-				}
-				else if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(MeshData.Mesh))
-				{
-					bClosed = IsMeshClosed(StaticMesh, MeshData.LOD, MeshData.MaterialIndex);
-				}
-				else
-				{
-					// TODO: We support the bounding mesh not being constant. This message is not precise enough. It should say that it hasn't been 
-					// possible to check if the mesh is closed or not.
-					GenerationContext.Log(LOCTEXT("UnimplementedNode", "Node type not implemented yet."), MeshData.Node);
-				}
-
-				if (!bClosed)
-				{
-					FText ErrorMsg = FText::Format(LOCTEXT("Bounding mesh", "The bounding [{0}] not watertight (i.e. it does not fully enclose a volume)."), FText::FromName(MeshData.Mesh->GetFName()));
-					GenerationContext.Log(ErrorMsg, MeshData.Node, EMessageSeverity::Warning);
-				}
-			}
+			mu::Ptr<mu::NodeMesh> BoundingMesh = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, FMutableSourceMeshData(), false, true);
 
 			if (FMatrix Matrix = TypedNodeTransformMesh->BoundingMeshTransform.ToMatrixWithScale(); Matrix != FMatrix::Identity)
 			{
-				mu::NodeMeshTransformPtr TransformMesh = new mu::NodeMeshTransform();
-				TransformMesh->SetSource(BoundingMesh.get());
+				mu::Ptr<mu::NodeMeshTransform> TransformMesh = new mu::NodeMeshTransform();
+				TransformMesh->Source = BoundingMesh;
 
-				TransformMesh->SetTransform(FMatrix44f(Matrix));
+				TransformMesh->Transform = FMatrix44f(Matrix);
 				BoundingMesh = TransformMesh;
 			}
 
@@ -697,9 +646,21 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 		}
 
 		TransformNode->MultipleTagsPolicy = TypedNodeTransformMesh->MultipleTagPolicy;
-		TransformNode->RequiredTags = TypedNodeTransformMesh->RequiredTags;
+		TransformNode->RequiredTags = TypedNodeTransformMesh->GetNodeRequiredTags(&GenerationContext.MacroNodesStack);
 
 		GenerationContext.MeshGenerationFlags.Pop();
+	}
+
+	else if (const UCustomizableObjectNodeMacroInstance* TypedNodeMacro = Cast<UCustomizableObjectNodeMacroInstance>(Node))
+	{
+		bCacheNode = false;
+		Result = GenerateMutableSourceMacro<mu::NodeModifier>(*Pin, GenerationContext, GenerateMutableSourceModifier);
+	}
+
+	else if (const UCustomizableObjectNodeTunnel* TypedNodeTunnel = Cast<UCustomizableObjectNodeTunnel>(Node))
+	{
+		bCacheNode = false;
+		Result = GenerateMutableSourceMacro<mu::NodeModifier>(*Pin, GenerationContext, GenerateMutableSourceModifier);
 	}
 
 	else
@@ -716,7 +677,7 @@ mu::Ptr<mu::NodeModifier> GenerateMutableSourceModifier(const UEdGraphPin * Pin,
 		Result->RequiredComponentId = ComponentId;
 	}
 
-	if (!bDoNotAddToGeneratedCache)
+	if (bCacheNode)
 	{
 		GenerationContext.Generated.Add(Key, FGeneratedData(Node, Result));
 	}

@@ -6,6 +6,8 @@
 #include "ComponentSources/OptimusSkinnedMeshComponentSource.h"
 #include "ComputeFramework/ShaderParamTypeDefinition.h"
 #include "OptimusDataDomain.h"
+#include "OptimusSettings.h"
+#include "OptimusCoreModule.h"
 #include "RenderGraphBuilder.h"
 #include "Rendering/SkeletalMeshLODRenderData.h"
 #include "Rendering/SkeletalMeshRenderData.h"
@@ -111,8 +113,6 @@ void UOptimusHalfEdgeDataInterface::GetSupportedInputs(TArray<FShaderFunctionDef
 BEGIN_SHADER_PARAMETER_STRUCT(FHalfEdgeDataInterfaceParameters, )
 	SHADER_PARAMETER(uint32, NumVertices)
 	SHADER_PARAMETER(uint32, NumTriangles)
-	SHADER_PARAMETER(uint32, IndexBufferStart)
-	SHADER_PARAMETER(uint32, InputStreamStart)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, VertexToEdgeBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, EdgeToTwinEdgeBuffer)
 
@@ -188,9 +188,59 @@ bool UOptimusHalfEdgeDataProvider::IsReadyForFinishDestroy()
 
 FComputeDataProviderRenderProxy* UOptimusHalfEdgeDataProvider::GetRenderProxy()
 {
+#if WITH_EDITOR
+	if (Optimus::IsAssetValidationEnabled())
+	{
+		FFunctionGraphTask::CreateAndDispatchWhenReady([WeakThis = TWeakObjectPtr(this)]()
+		{
+			if (UOptimusHalfEdgeDataProvider* DataProvider = Cast<UOptimusHalfEdgeDataProvider>(WeakThis))
+			{
+				DataProvider->ValidateSkinnedAsset();
+			}
+		}, TStatId(), NULL, ENamedThreads::GameThread);
+	}
+#endif
+		
 	return new FOptimusHalfEdgeDataProviderProxy(SkinnedMesh, OnDemandHalfEdgeBuffers);
 }
 
+void UOptimusHalfEdgeDataProvider::SetOptimusDeformerAssetPath(const FTopLevelAssetPath& InPath)
+{
+#if WITH_EDITOR
+	DeformerAssetPath = InPath;
+#endif
+}
+
+#if WITH_EDITOR
+void UOptimusHalfEdgeDataProvider::ValidateSkinnedAsset()
+{
+	check(IsInGameThread());
+	if (USkinnedAsset* Asset = SkinnedMesh->GetSkinnedAsset())
+	{
+		if (!ValidatedAssets.Contains(Asset))
+		{
+			ValidatedAssets.Add(Asset);
+					
+			if (FSkeletalMeshObject* MeshObject = SkinnedMesh->MeshObject)
+			{
+				if (!Asset->HasHalfEdgeBuffer(MeshObject->GetLOD()))
+				{
+					UE_LOG(LogOptimusCore, Warning,
+						   TEXT("Please add Deformer Graph %s to TargetMeshDeformers of Skeletal Mesh Asset %s to "
+							   "make sure extra data required by the Deformer is cooked for non-editor builds"
+							   "This warning can be turned off with %s 0"
+						   ),
+						   *DeformerAssetPath.GetPackageName().ToString(),
+						   *Asset->GetPackage()->GetName(),
+						   *Optimus::GetEnableAssetValidationCVarName().ToString()
+						   );
+				}
+			}
+		}
+	}		
+}
+
+#endif
 
 FOptimusHalfEdgeDataProviderProxy::FOptimusHalfEdgeDataProviderProxy(
 	USkinnedMeshComponent* InSkinnedMeshComponent, 
@@ -217,11 +267,6 @@ bool FOptimusHalfEdgeDataProviderProxy::IsValid(FValidationData const& InValidat
 
 	FSkeletalMeshLODRenderData const* LodRenderData = &SkeletalMeshObject->GetSkeletalMeshRenderData().LODRenderData[SkeletalMeshObject->GetLOD()];	
 	
-	if (LodRenderData->RenderSections.Num() != InValidationData.NumInvocations)
-	{
-		return false;
-	}
-
 	// Invalid if there is no cooked buffer and run time generation isn't possible either
 	const FRawStaticIndexBuffer16or32Interface* IndexBuffer = LodRenderData->MultiSizeIndexContainer.GetIndexBuffer();
 	const FPositionVertexBuffer& VertexBuffer = LodRenderData->StaticVertexBuffers.PositionVertexBuffer;
@@ -283,13 +328,9 @@ void FOptimusHalfEdgeDataProviderProxy::GatherDispatchData(FDispatchData const& 
 	const TStridedView<FParameters> ParameterArray = MakeStridedParameterView<FParameters>(InDispatchData);
 	for (int32 InvocationIndex = 0; InvocationIndex < ParameterArray.Num(); ++InvocationIndex)
 	{
-		FSkelMeshRenderSection const& RenderSection = LodRenderData->RenderSections[InvocationIndex];
-
 		FParameters& Parameters = ParameterArray[InvocationIndex];
-		Parameters.NumVertices = InDispatchData.bUnifiedDispatch ? LodRenderData->GetNumVertices() : RenderSection.NumVertices;
-		Parameters.NumTriangles = InDispatchData.bUnifiedDispatch ? LodRenderData->GetTotalFaces() : RenderSection.NumTriangles;
-		Parameters.IndexBufferStart = InDispatchData.bUnifiedDispatch ? 0 :RenderSection.BaseIndex;
-		Parameters.InputStreamStart = InDispatchData.bUnifiedDispatch ? 0 : RenderSection.BaseVertexIndex;
+		Parameters.NumVertices = LodRenderData->GetNumVertices();
+		Parameters.NumTriangles = LodRenderData->GetTotalFaces();
 		Parameters.VertexToEdgeBuffer = VertexToEdgeBufferSRV;
 		Parameters.EdgeToTwinEdgeBuffer = EdgeToTwinEdgeBufferSRV;
 

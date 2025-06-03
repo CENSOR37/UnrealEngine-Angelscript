@@ -1,9 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MassEntityManager.h"
-#include "MassProcessingTypes.h"
+#include "MassProcessingContext.h"
 #include "MassEntityTestTypes.h"
 #include "MassExecutor.h"
+#include "MassProcessingContext.h"
 
 #define LOCTEXT_NAMESPACE "MassTest"
 
@@ -57,26 +58,6 @@ struct FExecution_EmptyPipeline : FExecutionTestBase
 IMPLEMENT_AI_INSTANT_TEST(FExecution_EmptyPipeline, "System.Mass.Execution.EmptyPipeline");
 
 
-struct FExecution_InvalidProcessingContext : FExecutionTestBase
-{
-	virtual bool InstantTest() override
-	{
-		CA_ASSUME(EntityManager);
-		const float DeltaSeconds = 0.f;
-		FMassProcessingContext ProcessingContext;
-		// test assumption
-		AITEST_NULL("FMassProcessingContext\'s default constructor is expected to set FMassProcessingContext.EntitySubsystem to null", ProcessingContext.EntityManager.Get());
-		
-		AITEST_SCOPED_CHECK(TEXT("ProcessingContext.EntityManager is null"), 1);
-		// note that using RunProcessorsView is to bypass reasonable tests UE::Mass::Executor::Run(Pipeline,...) does that are 
-		// reported via ensures which are not handled by the automation framework
-		UE::Mass::Executor::RunProcessorsView(TArrayView<UMassProcessor*>(), ProcessingContext);
-		return true;
-	}
-};
-IMPLEMENT_AI_INSTANT_TEST(FExecution_InvalidProcessingContext, "System.Mass.Execution.InvalidProcessingContext");
-
-
 #if WITH_MASSENTITY_DEBUG
 struct FExecution_SingleNullProcessor : FExecutionTestBase
 {
@@ -105,7 +86,7 @@ struct FExecution_SingleValidProcessor : FExecutionTestBase
 		CA_ASSUME(EntityManager);
 		const float DeltaSeconds = 0.f;
 		FMassProcessingContext ProcessingContext(EntityManager, DeltaSeconds);
-		UMassTestProcessorBase* Processor = NewObject<UMassTestProcessorBase>();
+		UMassTestProcessorBase* Processor = NewTestProcessor<UMassTestProcessorBase>(EntityManager);
 		check(Processor);
 		// need to set up some requirements to make EntityQuery valid
 		Processor->EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
@@ -148,7 +129,7 @@ struct FExecution_Sparse : FEntityTestBase
 		CA_ASSUME(EntityManager);
 		const float DeltaSeconds = 0.f;
 		FMassProcessingContext ProcessingContext(*EntityManager, DeltaSeconds);
-		UMassTestProcessorBase* Processor = NewObject<UMassTestProcessorBase>();
+		UMassTestProcessorBase* Processor = NewTestProcessor<UMassTestProcessorBase>(EntityManager);
 		check(Processor);
 		// need to set up some requirements to make EntityQuery valid
 		Processor->EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
@@ -157,7 +138,7 @@ struct FExecution_Sparse : FEntityTestBase
 		{
 			TArray<UMassProcessor*> Processors;
 			Processors.Add(Processor);
-			Pipeline.SetProcessors(MoveTemp(Processors));
+			Pipeline.SetProcessors(Processors);
 		}
 
 		FMassArchetypeEntityCollection EntityCollection(FloatsArchetype);

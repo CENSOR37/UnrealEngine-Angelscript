@@ -2,6 +2,8 @@
 
 //------------------------------------------------------- INCLUDES
 
+#define CONFIG_THIN_GEOMETRY_DETECTION (DIM_THIN_GEOMETRY_DETECTION)
+
 #include "TSRShadingAnalysis.ush"
 #include "TSRReprojectionField.ush"
 
@@ -39,6 +41,7 @@ float2 ResurrectionJacobianYAdd;
 float2 TranslucencyTextureUVMin;
 float2 TranslucencyTextureUVMax;
 float3 HistoryGuideQuantizationError;
+float3 SceneColorOutputQuantizationError;
 float TheoricBlendFactor;
 uint TileOverscan;
 uint bEnableResurrection;
@@ -57,6 +60,7 @@ Texture2D<tsr_half4> ReprojectedHistoryMoireTexture;
 #endif
 Texture2D<tsr_half2> DecimateMaskTexture;
 Texture2D<tsr_ushort> IsMovingMaskTexture;
+Texture2D<tsr_ushort> ThinGeometryTexture;
 Texture2D<float2> ClosestDepthTexture;
 
 RWTexture2DArray<tsr_half4> HistoryGuideOutput;
@@ -115,6 +119,25 @@ tsr_short2 ComputeElementOutputPixelPos(const uint ElementIndex)
 		GGroupThreadIndex,
 		ElementIndex);
 }
+
+void FetchThinGeometryEdge(
+	tsr_tensor_short2 PixelPos,
+	out tsr_tensor_half HistoryRelaxationWeight,
+	out tsr_tensor_bool IsClusterHoleRegion)
+{
+	UNROLL_N(SIMD_SIZE)
+	for (uint ElementIndex = 0; ElementIndex < SIMD_SIZE; ElementIndex++)
+	{
+		tsr_short2 ClampedFetchPixelPos = PixelPos.GetElement(ElementIndex);
+		uint EncodedThinGeometryWeight = ThinGeometryTexture[ClampedFetchPixelPos];
+		
+		tsr_half Weight = tsr_half(EncodedThinGeometryWeight >> 1) * rcp(tsr_half(127.0));
+		bool UseMultiplyOperation = bool(EncodedThinGeometryWeight & 0x1u);
+
+		HistoryRelaxationWeight.SetElement(ElementIndex, Weight);
+		IsClusterHoleRegion.SetElement(ElementIndex, UseMultiplyOperation);
+	}
+} // FetchMoireInput()
 
 void FetchDecimateMask(
 	tsr_tensor_short2 PixelPos,
@@ -568,8 +591,20 @@ void MainCS(
 			for (uint ElementIndex = 0; ElementIndex < SIMD_SIZE; ElementIndex++)
 			{
 				const tsr_short2 OutputPixelPos = ComputeElementOutputPixelPos(ElementIndex);
-		
+				
+			#if CONFIG_ENABLE_STOCASTIC_QUANTIZATION
+				// Banding removal due to loss of precision when saving 16 bit float data into 11_11_10 float.
+				// Adding dithering based on mantissa bits precision stored in SceneColorOutputQuantizationError
+				uint2 Random = Rand3DPCG16(int3(OutputPixelPos.xy, View.StateFrameIndexMod8)).xy;
+				tsr_half E = tsr_half(Hammersley16(0, 1, Random).x);
+				tsr_halfC DitheredColor = CenterFinalSceneColor.GetElement(ElementIndex);
+				DitheredColor.xyz = (tsr_half3)QuantizeForFloatRenderTarget(DitheredColor.xyz, E, SceneColorOutputQuantizationError);
+
+				InputSceneColorOutput[OutputPixelPos] = DitheredColor;
+			#else
 				InputSceneColorOutput[OutputPixelPos] = CenterFinalSceneColor.GetElement(ElementIndex);
+			#endif
+				
 				InputSceneColorLdrLumaOutput[OutputPixelPos] = CenterLumaLDR.GetElement(ElementIndex);
 			}
 		}
@@ -589,6 +624,14 @@ void MainCS(
 	tsr_tensor_half RejectionBlendFinal = tsr_tensor_half::Const(1.0);
 	tsr_tensor_half RejectionClampBlend = tsr_tensor_half::Const(1.0);
 	tsr_tensor_bool bAliasingIsVisible = tsr_tensor_bool::Const(false);
+#if CONFIG_THIN_GEOMETRY_DETECTION
+	tsr_tensor_half HistoryRelaxationFactor = tsr_tensor_half::Const(0);
+	{
+		tsr_tensor_short2 PixelPos = ComputePixelPos();
+		tsr_tensor_bool IsClusterHoleRegion;
+		FetchThinGeometryEdge(PixelPos, HistoryRelaxationFactor, IsClusterHoleRegion);
+	}
+#endif
 	#if CONFIG_HISTORY_RESURRECTION
 		tsr_tensor_bool bResurrectionIsCloser;
 	#endif
@@ -638,6 +681,10 @@ void MainCS(
 			/* InputC2 = */    ClampedInput,
 			/* HistoryC2 = */  ClampedHistory,
 			/* MoireError = */ MoireError,
+#if CONFIG_THIN_GEOMETRY_DETECTION
+			HistoryRelaxationFactor ,
+			true,
+#endif
 			/* bEnableMoireError = */ CONFIG_MOIRE_DETECTION != 0 && bEnableFlickeringHeuristic != 0,
 			/* out */ RejectionBlendFinal,
 			/* out */ RejectionClampBlend);
@@ -694,6 +741,10 @@ void MainCS(
 			/* InputC2 = */    ClampedResurrectedInput,
 			/* HistoryC2 = */  ClampedResurrectedHistory,
 			/* MoireError = */ tsr_tensor_half::Const(0.0),
+#if CONFIG_THIN_GEOMETRY_DETECTION
+			/*HistoryRelaxationFactor */tsr_tensor_half::Const(0),
+			false,
+#endif
 			/* bEnableMoireError = */ CONFIG_MOIRE_DETECTION != 0 && bEnableFlickeringHeuristic != 0,
 			/* out */ ResurrectionRejectionBlendFinal,
 			/* out */ ResurrectionRejectionClampBlend);

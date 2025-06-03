@@ -102,6 +102,8 @@ struct FLevelEditorViewportInstanceSettings
 		, SubstrateVisualizationMode()
 		, GroomVisualizationMode()
 		, VirtualShadowMapVisualizationMode()
+		, VirtualTextureVisualizationMode()
+		, RayTracingDebugVisualizationMode()
 		, GPUSkinCacheVisualizationMode()
 		, ExposureSettings()
 		, FOVAngle(EditorViewportDefs::DefaultPerspectiveFOVAngle)
@@ -163,6 +165,10 @@ struct FLevelEditorViewportInstanceSettings
 	/** The virtual shadow map visualization mode for the viewport. */
 	UPROPERTY(config)
 	FName VirtualShadowMapVisualizationMode;
+
+	/** The virtual texture visualization mode for the viewport. */
+	UPROPERTY(config)
+	FName VirtualTextureVisualizationMode;
 
 	/** The buffer visualization mode for the viewport. */
 	UPROPERTY(config)
@@ -320,6 +326,10 @@ class ULevelEditorViewportSettings
 	/** If true, viewport will show actor editor context (current level, current data layer(s), current folder) */
 	UPROPERTY(EditAnywhere, config, Category = LookAndFeel, meta=(AdvancedDisplay))
 	uint32 bShowActorEditorContext : 1;
+
+	/** If true, show translucent marker polygons on the builder brush and volumes. */
+	UPROPERTY(EditAnywhere, config, Category=LookAndFeel)
+	uint32 bShowBrushMarkerPolys:1;
 
 	/** If true, the Edit widget of a transform will display the axis */
 	UPROPERTY(EditAnywhere, config, Category=LookAndFeel, meta=( DisplayName = "Enable Axis drawing for transform Edit Widget" ))
@@ -511,6 +521,12 @@ public:
 	UPROPERTY(EditAnywhere, config, Category=LookAndFeel, meta=(DisplayName = "Link Orthographic Viewport Movement"))
 	uint32 bUseLinkedOrthographicViewports:1;
 
+	// bUseLODViewLocking is added to keep around a legacy command from FLevelEditorCommands, as we are removing the Level Editor Settings menu.
+	// LOD View Locking is possibly presenting some bugs.
+	/** If true, same type views will be camera tied, and ortho views will use perspective view for LOD parenting */
+	UPROPERTY(EditAnywhere, config, Category=LookAndFeel, meta=(DisplayName = "Enable LOD View Locking"))
+	uint32 bUseLODViewLocking:1;
+
 	/** True if viewport box selection requires objects to be fully encompassed by the selection box to be selected */
 	UPROPERTY(config)
 	uint32 bStrictBoxSelection:1;
@@ -555,8 +571,9 @@ public:
 	float BillboardScale;
 
 	/** The size adjustment to apply to the translate/rotate/scale widgets (in Unreal units). */
-	UPROPERTY(EditAnywhere, config, Category=LookAndFeel, AdvancedDisplay, meta=(ClampMin="-10",ClampMax="150") )
-	int32 TransformWidgetSizeAdjustment;
+	UE_DEPRECATED(5.6, "TransformWidgetSizeAdjustment. See UTransformGizmoEditorSettings::TransformGizmoSize")
+	UPROPERTY(config)
+	int32 TransformWidgetSizeAdjustment_DEPRECATED;
 
 	/** When enabled, engine stats that are enabled in level viewports are preserved between editor sessions */
 	UPROPERTY(EditAnywhere, config, AdvancedDisplay, Category = LookAndFeel)

@@ -5,9 +5,10 @@
 #include "Async/Async.h"
 #include "Engine/GameViewportClient.h"
 #include "Framework/Application/SlateApplication.h"
-#include "IPixelStreaming2Module.h"
+#include "IPixelStreaming2InputHandler.h"
 #include "LevelEditor.h"
 #include "LevelEditorViewport.h"
+#include "Modules/ModuleManager.h"
 #include "PixelCaptureBufferFormat.h"
 #include "PixelCaptureCapturerRHI.h"
 #include "PixelCaptureInputFrameRHI.h"
@@ -15,6 +16,7 @@
 #include "SLevelViewport.h"
 #include "UnrealClient.h"
 #include "Utils.h"
+
 
 namespace UE::EditorPixelStreaming2
 {
@@ -152,9 +154,14 @@ namespace UE::EditorPixelStreaming2
 			return;
 		}
 
+		TSharedPtr<FVideoProducerUserData> UserData = MakeShared<FVideoProducerUserData>();
+		UserData->ProducerName = TEXT("FVideoProducerViewport");
+		UserData->ProductionBeginCycles = FPlatformTime::Cycles64();
+
 		ENQUEUE_RENDER_COMMAND(StreamViewportTextureCommand)
-		([this, FrameBuffer](FRHICommandList& RHICmdList) {
-			PushFrame(FPixelCaptureInputFrameRHI(FrameBuffer));
+		([this, FrameBuffer, UserData](FRHICommandList& RHICmdList) {
+			UserData->ProductionEndCycles = FPlatformTime::Cycles64();
+			PushFrame(FPixelCaptureInputFrameRHI(FrameBuffer, UserData));
 		});
 	}
 

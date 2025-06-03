@@ -15,8 +15,8 @@
 /**
  * Implements the settings for the Linux target platform.
  */
-UCLASS(config=Engine, defaultconfig)
-class LINUXTARGETPLATFORMSETTINGS_API ULinuxTargetSettings
+UCLASS(MinimalAPI, config=Engine, defaultconfig)
+class ULinuxTargetSettings
 	: public UObject
 {
 public:
@@ -49,6 +49,10 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, config, Category=Rendering)
 	TArray<FString> TargetedRHIs;
+
+	/** Whether to include Nanite Fallback Meshes in cooked builds for Linux. Can be overriden for specific assets in Static Mesh Editor. */
+	UPROPERTY(config, EditAnywhere, Category = "Renderer", meta = (DisplayName = "Generate Nanite Fallback Meshes", ConfigRestartRequired = true))
+	bool bGenerateNaniteFallbackMeshes = true;
 
 	void virtual OverrideConfigSection(FString& InOutSectionName) override
 	{

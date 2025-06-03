@@ -8,7 +8,7 @@
  * Enum that can be any type in the UI. Helper class to deal with any enum in property binding.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeAnyEnum
+struct FStateTreeAnyEnum
 {
 	GENERATED_BODY()
 
@@ -37,8 +37,3 @@ struct STATETREEMODULE_API FStateTreeAnyEnum
 	UPROPERTY(EditAnywhere, Category = Enum)
 	TObjectPtr<UEnum> Enum = nullptr;
 };
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

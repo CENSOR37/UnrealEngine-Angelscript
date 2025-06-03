@@ -4,6 +4,7 @@
 #include "GameFeaturesSubsystemSettings.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/Paths.h"
+#include "Engine/Engine.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GameFeaturesProjectPolicies)
 
@@ -50,6 +51,23 @@ const TArray<FName> UDefaultGameFeaturesProjectPolicies::GetPreloadBundleStateFo
 	return FeatureBundles;
 }
 
+bool UGameFeaturesProjectPolicies::IsLoadingStartupPlugins() const
+{
+	if (GIsRunning && GFrameCounter > 2)
+	{
+		// Initial loading can take 2 frames
+		return false;
+	}
+
+	if (IsRunningCommandlet() && GEngine && GEngine->IsInitialized())
+	{
+		// Commandlets may not tick, so done after initialization
+		return false;
+	}
+
+	return true;
+}
+
 bool UGameFeaturesProjectPolicies::GetGameFeaturePluginURL(const TSharedRef<IPlugin>& Plugin, FString& OutPluginURL) const
 {
 	// It could still be a GFP, but state machine may not have been created for it yet
@@ -75,6 +93,12 @@ bool UGameFeaturesProjectPolicies::WillPluginBeCooked(const FString& PluginFilen
 	return true;
 }
 
+TValueOrError<FString, FString> UGameFeaturesProjectPolicies::ResolvePluginDependency(const FString& PluginURL, const FString& DependencyName, FPluginDependencyDetails& OutDetails) const
+{
+	OutDetails = {};
+	return ResolvePluginDependency(PluginURL, DependencyName);
+}
+
 TValueOrError<FString, FString> UGameFeaturesProjectPolicies::ResolvePluginDependency(const FString& PluginURL, const FString& DependencyName) const
 {
 	FString DependencyURL;
@@ -97,6 +121,18 @@ TValueOrError<FString, FString> UGameFeaturesProjectPolicies::ResolvePluginDepen
 	}
 
 	return MakeError(TEXT("NotFound"));
+}
+
+TValueOrError<TArray<EStreamingAssetInstallMode>, FString> UGameFeaturesProjectPolicies::GetStreamingAssetInstallModes(FStringView PluginURL, TConstArrayView<FName> InstallBundleNames) const
+{
+	TArray<EStreamingAssetInstallMode> InstallModes;
+	InstallModes.Reserve(InstallBundleNames.Num());
+	while (InstallModes.Num() < InstallBundleNames.Num())
+	{
+		InstallModes.Emplace(EStreamingAssetInstallMode::Full);
+	}
+
+	return MakeValue(MoveTemp(InstallModes));
 }
 
 void UGameFeaturesProjectPolicies::ExplicitLoadGameFeaturePlugin(const FString& PluginURL, const FGameFeaturePluginLoadComplete& CompleteDelegate, const bool bActivateGameFeatures)

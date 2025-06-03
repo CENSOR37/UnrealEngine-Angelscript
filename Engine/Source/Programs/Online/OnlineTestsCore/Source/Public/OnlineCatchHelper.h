@@ -39,7 +39,7 @@ public:
 
 #if ONLINETESTS_USEEXTERNAUTH
 	/* Returning accounts to the pool */
-	static bool ReturnAccounts(int32 TemplateRequestedNum = -1);
+	static bool ReturnAccounts(int32 TestAccountIndex = -1);
 #endif
 
 	FTestPipeline& GetLoginPipeline(std::initializer_list<std::reference_wrapper<FAccountId>> AccountIds) const;
@@ -49,11 +49,11 @@ public:
 	typedef UE::Online::FAccountId FAccountId;
 public:
 
-	/* Attempts to assgin OutAccountId to what LocalUserId is logged in as. */
+	/* Attempts to assign OutAccountId to what LocalUserId is logged in as. */
 	void AssignLoginUsers(int32 LocalUserId, FAccountId& OutAccountId) const;
 
 #if ONLINETESTS_USEEXTERNAUTH
-	TArray<FString> GetExternalAuthAccountIds(int32 TemplateRequestedNum) const;
+	TArray<FString> GetExternalAuthAccountIds(int32 TestAccountIndex) const;
 #endif
 
 	FTestPipeline& GetPipeline() const;
@@ -62,37 +62,37 @@ protected:
 	OnlineTestBase();
 
 	/* Helper function to delete accounts from TestDataService */
-	bool DeleteAccounts(int32 TemplateRequestedNum = -1) const;
+	bool DeleteAccounts(int32 TestAccountIndex = -1) const;
 
 	/* Helper function to destroy the current OnlineService module which stores some state that maybe needs to be reset */
 	void DestroyCurrentServiceModule() const;
 
 	/* Proxy function to the DestroyCurrentServiceModule() */
-	bool ResetAccountStatus(int32 TemplateRequestedNum = -1) const;
+	bool ResetAccountStatus(int32 TestAccountIndex = -1) const;
 
 	/* Returns the name of the service we're currently testing */
 	FString GetService() const;
 	UE::Online::EOnlineServices GetServiceType() const;
-	SubsystemType GetSubsystem() const;
+	IOnlineServicesPtr GetSubsystem() const;
 
 // If you define a custom credentials path you must define these in your own Auth.cpp file
 #if ONLINETESTS_USEEXTERNAUTH
-	// This will provide a paramters to pass to the OSS Auth interface.
+	// This will provide a parameters to pass to the OSS Auth interface.
 	TArray<UE::Online::FAuthLogin::Params> CustomCredentials(int32 LocalUserNum, int32 NumUsers) const;
 
 	// When called should "reset" accounts to default state for Stats, Achivements, Lobbies and other
 	// stateful interfaces to work.
-	bool CustomResetAccounts(int32 TemplateRequestedNum) const;
+	bool CustomResetAccounts(int32 TestAccountIndex) const;
 
 	// When called will *remove* the account from the underlying service.
 	// This is generally called to test new-user login or first-time setup.
 	// To be called rare-ly.
-	bool CustomDeleteAccounts(int32 TemplateRequestedNum) const;
+	bool CustomDeleteAccounts(int32 TestAccountIndex) const;
 
 #endif
-	TArray<UE::Online::FAuthLogin::Params> GetIniCredentials(int32 LocalUserNum) const;
+	TArray<UE::Online::FAuthLogin::Params> GetIniCredentials(int32 TestAccountIndex) const;
 
-	TArray<UE::Online::FAuthLogin::Params> GetCredentials(int32 LocalUserNum, int32 NumUsers) const;
+	TArray<UE::Online::FAuthLogin::Params> GetCredentials(int32 TestAccountIndex, int32 NumUsers) const;
 
 	/* Returns the ini login category name for the configured service */
 	FString GetLoginCredentialCategory() const;
@@ -110,7 +110,7 @@ private:
 	mutable FTestDriver Driver;
 	mutable TSharedPtr<FTestPipeline> Pipeline;
 	mutable uint32 NumLocalUsers = -1;
-	mutable uint32 UserNumToLogout = -1;
+	mutable uint32 TestAccountID = -1;
 };
 
 typedef OnlineTestBase* (*OnlineTestConstructor)();

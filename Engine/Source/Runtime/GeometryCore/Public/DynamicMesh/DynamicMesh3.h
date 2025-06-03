@@ -205,7 +205,7 @@ protected:
 
 public:
 	/** Default constructor */
-	GEOMETRYCORE_API FDynamicMesh3() : FDynamicMesh3(false, false, false, false) {}
+	GEOMETRYCORE_API FDynamicMesh3();
 
 	/** Copy/Move construction */
 	GEOMETRYCORE_API FDynamicMesh3(const FDynamicMesh3& CopyMesh);
@@ -221,12 +221,7 @@ public:
 
 	/** Construct an empty mesh with specified attributes */
 	GEOMETRYCORE_API explicit FDynamicMesh3(bool bWantNormals, bool bWantColors, bool bWantUVs, bool bWantTriGroups);
-	GEOMETRYCORE_API explicit FDynamicMesh3(EMeshComponents flags)
-	    : FDynamicMesh3(((int)flags & (int)EMeshComponents::VertexNormals) != 0,
-	                    ((int)flags & (int)EMeshComponents::VertexColors) != 0,
-	                    ((int)flags & (int)EMeshComponents::VertexUVs) != 0,
-	                    ((int)flags & (int)EMeshComponents::FaceGroups) != 0)
-	{}
+	GEOMETRYCORE_API explicit FDynamicMesh3(EMeshComponents flags);
 
 	/** Construction from Mesh Generator */
 	GEOMETRYCORE_API FDynamicMesh3(const FMeshShapeGenerator* Generator);
@@ -240,6 +235,33 @@ public:
 	  * @return false if any triangles defined in Generator were skipped due to invalid topology
 	  */
 	GEOMETRYCORE_API bool Copy(const FMeshShapeGenerator* Generator);
+
+	// Tracks how IDs are offset and number of elements appended by a mesh append operation
+	struct FAppendInfo
+	{
+		// Offsets for base mesh element IDs
+		int32 VertexOffset = 0, TriangleOffset = 0, EdgeOffset = 0, GroupOffset = 0;
+
+		// Offsets for normals/tangents overlay element; will remain zero if the corresponding 'normal layer' is not present
+		int32 NormalOverlayOffsets[3]{ 0,0,0 };
+
+		// The number appended of each element type -- including 'invalid' slots, i.e. the amount by which MaxID increased
+		int32 NumVertex = 0, NumTriangle = 0, NumEdge = 0;
+	};
+
+	/**
+	 * Append the ToAppend mesh geometry to this mesh, preserving element IDs aside from a constant offset.
+	 *
+	 * Attributes from the ToAppend mesh will only be included if they already exist on this mesh. 
+	 * If more attributes are needed, consider calling EnableMatchingAttributes.
+	 * 
+	 * Note that OutAppendInfo optionally provides some offsets for convenience, but callers may also compute the offset for any element type
+	 * by storing the corresponding MaxID before calling AppendWithOffsets.
+	 * 
+	 * @param ToAppend Mesh to append
+	 * @param OutAppendInfo Optionally stores offsets and number of IDs appended for mesh elements.
+	 */
+	GEOMETRYCORE_API void AppendWithOffsets(const FDynamicMesh3& ToAppend, FAppendInfo* OutAppendInfo = nullptr);
 
 	/** 
 	 * Copy input mesh while compacting, i.e. removing unused vertices/triangles/edges. 
@@ -274,7 +296,7 @@ public:
 	 * @param Mesh Mesh to serialize.
 	 * @returns Passing down serializing archive.
 	 */
-	friend GEOMETRYCORE_API FArchive& operator<<(FArchive& Ar, FDynamicMesh3& Mesh)
+	friend FArchive& operator<<(FArchive& Ar, FDynamicMesh3& Mesh)
 	{
 		Mesh.Serialize(Ar);
 		return Ar;
@@ -1440,7 +1462,7 @@ public:
 	/**
 	 * Weld DiscardVid to KeepVid. Equivalent to calling the options overload with default options.
 	 */
-	GEOMETRYCORE_API virtual EMeshResult MergeVertices(int KeepVid, int DiscardVid, double InterpolationT, FMergeVerticesInfo& MergeInfo)
+	virtual EMeshResult MergeVertices(int KeepVid, int DiscardVid, double InterpolationT, FMergeVerticesInfo& MergeInfo)
 	{
 		return MergeVertices(KeepVid, DiscardVid, InterpolationT, FMergeVerticesOptions(), MergeInfo);
 	}
@@ -1448,7 +1470,7 @@ public:
 	/**
 	 * Weld DiscardVid to KeepVid. Equivalent to calling the options overload with default options and 0 for InterpolationT.
 	 */
-	GEOMETRYCORE_API virtual EMeshResult MergeVertices(int KeepVid, int DiscardVid, FMergeVerticesInfo& MergeInfo)
+	virtual EMeshResult MergeVertices(int KeepVid, int DiscardVid, FMergeVerticesInfo& MergeInfo)
 	{
 		return MergeVertices(KeepVid, DiscardVid, 0, FMergeVerticesOptions(), MergeInfo);
 	}
@@ -1476,6 +1498,8 @@ public:
 	 * Returns a debug string that contains mesh statistics and other information
 	 */
 	GEOMETRYCORE_API virtual FString MeshInfoString() const;
+
+	GEOMETRYCORE_API SIZE_T GetByteCount() const;
 
 	/**
 	 * Options for the IsSameAs check
@@ -1774,6 +1798,8 @@ protected:
 private:
 	virtual EMeshResult CanCollapseEdgeInternal(int vKeep, int vRemove, double collapse_t,
 		const FCollapseEdgeOptions& Options, FEdgeCollapseInfo* OutCollapseInfo) const;
+
+	friend class FDynamicMeshAttributeSet;
 };
 
 

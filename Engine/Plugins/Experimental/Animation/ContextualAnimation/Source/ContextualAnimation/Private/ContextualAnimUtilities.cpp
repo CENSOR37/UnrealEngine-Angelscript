@@ -12,10 +12,11 @@
 #include "ContextualAnimActorInterface.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "MotionWarpingComponent.h"
 #include "AnimNotifyState_MotionWarping.h"
 #include "RootMotionModifier.h"
+#include "ContextualAnimSceneActorComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ContextualAnimUtilities)
 
@@ -52,12 +53,12 @@ FTransform UContextualAnimUtilities::ExtractRootMotionFromAnimation(const UAnimS
 {
 	if (const UAnimMontage* Anim = Cast<UAnimMontage>(Animation))
 	{
-		return Anim->ExtractRootMotionFromTrackRange(StartTime, EndTime);
+		return Anim->ExtractRootMotionFromTrackRange(StartTime, EndTime, FAnimExtractContext());
 	}
 
 	if (const UAnimSequence* Anim = Cast<UAnimSequence>(Animation))
 	{
-		return Anim->ExtractRootMotionFromRange(StartTime, EndTime);
+		return Anim->ExtractRootMotionFromRange(StartTime, EndTime, FAnimExtractContext());
 	}
 
 	return FTransform::Identity;
@@ -72,13 +73,13 @@ FTransform UContextualAnimUtilities::ExtractRootTransformFromAnimation(const UAn
 			if (const UAnimSequence* AnimSequence = Cast<UAnimSequence>(Segment->GetAnimReference()))
 			{
 				const float AnimSequenceTime = Segment->ConvertTrackPosToAnimPos(Time);
-				return AnimSequence->ExtractRootTrackTransform(AnimSequenceTime, nullptr);
+				return AnimSequence->ExtractRootTrackTransform(FAnimExtractContext(static_cast<double>(AnimSequenceTime)), nullptr);
 			}
 		}
 	}
 	else if (const UAnimSequence* AnimSequence = Cast<UAnimSequence>(Animation))
 	{
-		return AnimSequence->ExtractRootTrackTransform(Time, nullptr);
+		return AnimSequence->ExtractRootTrackTransform(FAnimExtractContext(static_cast<double>(Time)), nullptr);
 	}
 
 	return FTransform::Identity;
@@ -520,4 +521,54 @@ FTransform UContextualAnimUtilities::BP_SceneBindings_GetAlignmentTransformFromB
 	AnimTrack.GetStartAndEndTimeForWarpSection(WarpPoint.Name, StartTime, EndTime);
 
 	return Bindings.GetSceneAsset()->GetAlignmentTransform(AnimTrack, WarpPoint.Name, EndTime) * WarpPoint.Transform;
+}
+
+void UContextualAnimUtilities::BP_SceneBindings_GetSectionAndAnimSetNames(const FContextualAnimSceneBindings& Bindings, FName& SectionName, FName& AnimSetName)
+{
+	SectionName = NAME_None;
+	AnimSetName = NAME_None;
+
+	if (!Bindings.IsValid())
+	{
+		UE_LOG(LogContextualAnim, Warning, TEXT("UContextualAnimUtilities::BP_SceneBindings_GetSectionAndAnimSetNames Failed. Reason: Invalid Bindings. SceneAsset: %s"), *GetNameSafe(Bindings.GetSceneAsset()));
+		return;
+	}
+
+	const FContextualAnimSceneSection* Section = Bindings.GetSceneAsset()->GetSection(Bindings.GetSectionIdx());
+	if (Section == nullptr)
+	{
+		UE_LOG(LogContextualAnim, Warning, TEXT("UContextualAnimUtilities::BP_SceneBindings_GetSectionAndAnimSetNames Failed. Reason: '%d' is not a valid section idx in '%s'"), 
+			Bindings.GetSectionIdx(), *GetNameSafe(Bindings.GetSceneAsset()));
+		return;
+	}
+
+	const FContextualAnimSet* AnimSet = Section->GetAnimSet(Bindings.GetAnimSetIdx());
+	if (AnimSet == nullptr)
+	{
+		UE_LOG(LogContextualAnim, Warning, TEXT("UContextualAnimUtilities::BP_SceneBindings_GetSectionAndAnimSetNames Failed. Reason: '%d' is not a valid anim set idx in '%s'"),
+			Bindings.GetAnimSetIdx(), *GetNameSafe(Bindings.GetSceneAsset()));
+		return;
+	}
+
+	SectionName = Section->GetName();
+	AnimSetName = AnimSet->Name;
+}
+
+void UContextualAnimUtilities::BP_SceneBindingContext_GetCurrentSectionAndAnimSetNames(const FContextualAnimSceneBindingContext& BindingContext, FName& SectionName, FName& AnimSetName)
+{
+	SectionName = NAME_None;
+	AnimSetName = NAME_None;
+
+	const UContextualAnimSceneActorComponent* SceneComp = BindingContext.GetSceneActorComponent();
+	if (SceneComp == nullptr)
+	{
+		UE_LOG(LogContextualAnim, Warning, TEXT("UContextualAnimUtilities::BP_SceneBindingContext_GetCurrentSectionAndAnimSetNames Failed. Reason: Missing SceneActorComp. Actor: %s"), *GetNameSafe(BindingContext.GetActor()));
+		return;
+	}
+
+	const FContextualAnimSceneBindings& Bindings = SceneComp->GetBindings();
+	if (Bindings.IsValid())
+	{
+		UContextualAnimUtilities::BP_SceneBindings_GetSectionAndAnimSetNames(Bindings, SectionName, AnimSetName);
+	}
 }

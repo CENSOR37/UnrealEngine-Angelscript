@@ -125,6 +125,24 @@ struct FInputDeviceProperty
 	FName Name;
 };
 
+/** A generic gyro calibration property for input devices whose gyroscopes (angular velocity sensors) can have their calibration enabled or disabled */
+struct FInputDeviceGyroAutoCalibrationProperty : public FInputDeviceProperty
+{
+	FInputDeviceGyroAutoCalibrationProperty()
+		: FInputDeviceProperty(PropertyName())
+	{}
+
+	FInputDeviceGyroAutoCalibrationProperty(bool bInEnable)
+		: FInputDeviceProperty(PropertyName())
+		, bEnable(bInEnable)
+	{}
+
+	static FName PropertyName() { return FName("InputDeviceGyroAutoCalibration"); }
+
+	/** If gyro auto calibration should be enabled. */
+	bool bEnable = true;
+};
+
 /** A generic light color property for input devices that have lights on them */
 struct FInputDeviceLightColorProperty : public FInputDeviceProperty
 {
@@ -258,6 +276,30 @@ struct FInputDeviceAnalogStickDeadZoneProperty : public FInputDeviceAnalogStickP
 	static FName PropertyName() { return FName("InputDeviceAnalogStickDeadZone"); }
 
 	float DeadZone = 0;
+};
+
+/**
+ * A generic input device property that sets "Dynamic Release DeadZones" for Analog Triggers.
+ * 
+ * NOTE: Dynamic Triggers allow for Release and Press to be triggered even if the user fails to fully release the trigger before beginning another press.
+ * Smaller deadzones increase this effect. A deadzone of 1.0 isn't dynamic at all.
+ */
+struct FInputDeviceTriggerDynamicReleaseDeadZoneProperty : public FInputDeviceTriggerProperty
+{
+	FInputDeviceTriggerDynamicReleaseDeadZoneProperty()
+		: FInputDeviceTriggerProperty(PropertyName())
+	{}
+
+	FInputDeviceTriggerDynamicReleaseDeadZoneProperty(EInputDeviceTriggerMask InAffectedTriggers, float InDeadZone)
+		: FInputDeviceTriggerProperty(PropertyName())
+		, DeadZone(InDeadZone)
+	{
+		AffectedTriggers = InAffectedTriggers;
+	}
+
+	static FName PropertyName() { return FName("InputDeviceTriggerDynamicReleaseDeadZone"); }
+
+	float DeadZone = 1.0f;
 };
 
 /**

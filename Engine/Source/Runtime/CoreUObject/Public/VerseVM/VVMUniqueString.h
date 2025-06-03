@@ -12,10 +12,13 @@
 #include "VerseVM/VVMContext.h"
 #include "VerseVM/VVMGlobalHeapCensusRoot.h"
 #include "VerseVM/VVMGlobalTrivialEmergentTypePtr.h"
+#include "VerseVM/VVMLazyInitialized.h"
 #include "VerseVM/VVMWeakBarrier.h"
 
 namespace Verse
 {
+enum class EValueStringFormat;
+
 struct VUniqueString;
 class VUniqueStringSetInternPool;
 
@@ -96,7 +99,9 @@ struct VUniqueString final : VArray
 		return FUtf8StringView(GetData<UTF8CHAR>(), Num());
 	}
 
-	static void SerializeImpl(VUniqueString*& This, FAllocationContext Context, FAbstractVisitor& Visitor);
+	static constexpr bool SerializeIdentity = false;
+	static void SerializeLayout(FAllocationContext Context, VUniqueString*& This, FStructuredArchiveVisitor& Visitor);
+	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
 
 private:
 	static VUniqueString& Make(FAllocationContext Context, FUtf8StringView String)
@@ -162,9 +167,7 @@ struct VUniqueStringSet : VCell
 
 	bool IsValidId(const FSetElementId& Id) const;
 
-	COREUOBJECT_API void ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter);
-
-	static void SerializeImpl(VUniqueStringSet*& This, FAllocationContext Context, FAbstractVisitor& Visitor);
+	COREUOBJECT_API void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
 
 private:
 	static SetType FormSet(FAllocationContext Context, const TSet<VUniqueString*>& InSet);
@@ -184,7 +187,7 @@ private:
 	friend struct FHashableUniqueStringSetKeyFuncs;
 };
 
-uint32 GetTypeHash(const TSet<VUniqueString*>& Set);
+uint32 GetSetVUniqueStringTypeHash(const TSet<VUniqueString*>& Set);
 uint32 GetTypeHash(const VUniqueStringSet& Set);
 
 struct FHashableUniqueStringSetKey

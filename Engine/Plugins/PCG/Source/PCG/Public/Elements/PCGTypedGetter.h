@@ -7,6 +7,8 @@
 
 #include "PCGTypedGetter.generated.h"
 
+#define UE_API PCG_API
+
 /** Builds a collection of landscape data from the selected actors. */
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
 class UPCGGetLandscapeSettings : public UPCGDataFromActorSettings
@@ -50,6 +52,10 @@ public:
 	FPCGLandscapeDataProps SamplingProperties;
 
 #if WITH_EDITORONLY_DATA
+	// Editor only: If true, the intersected landscape bounds are going to be used to prepare the landscape cache, otherwise the PCG Component's grid bounds will be used.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
+	bool bUnbounded = true;
+
 	UPROPERTY()
 	bool bGetHeightOnly_DEPRECATED = false;
 
@@ -61,28 +67,29 @@ public:
 class FPCGGetLandscapeDataElement : public FPCGDataFromActorElement
 {
 protected:
+	virtual void ProcessActors(FPCGContext* Context, const UPCGDataFromActorSettings* Settings, const TArray<AActor*>& FoundActors, TArray<FPCGTaskId>& OutDynamicDependencies) const override;
 	virtual void ProcessActors(FPCGContext* Context, const UPCGDataFromActorSettings* Settings, const TArray<AActor*>& FoundActors) const override;
 	virtual void ProcessActor(FPCGContext* Context, const UPCGDataFromActorSettings* Settings, AActor* FoundActor) const override;
 };
 
 /** Builds a collection of spline data from the selected actors. */
-UCLASS(BlueprintType, ClassGroup = (Procedural))
-class PCG_API UPCGGetSplineSettings : public UPCGDataFromActorSettings
+UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
+class UPCGGetSplineSettings : public UPCGDataFromActorSettings
 {
 	GENERATED_BODY()
 
 public:
-	UPCGGetSplineSettings();
+	UE_API UPCGGetSplineSettings();
 
 	//~Begin UPCGSettings interface
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return FName(TEXT("GetSplineData")); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGGetSplineElement", "NodeTitle", "Get Spline Data"); }
-	virtual FText GetNodeTooltipText() const override;
+	UE_API virtual FText GetNodeTooltipText() const override;
 #endif
 
 protected:
-	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
+	UE_API virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
 	//~End UPCGSettings
 
 	//~Begin UPCGDataFromActorSettings interface
@@ -193,3 +200,39 @@ protected:
 #endif
 	//~End UPCGDataFromActorSettings
 };
+
+/** Builds a collection of virtual texture data from the selected actors. */
+UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
+class UPCGGetVirtualTextureSettings : public UPCGDataFromActorSettings
+{
+	GENERATED_BODY()
+
+public:
+	UPCGGetVirtualTextureSettings();
+
+	//~Begin UPCGSettings interface
+#if WITH_EDITOR
+	virtual FName GetDefaultNodeName() const override { return FName(TEXT("GetVirtualTextureData")); }
+	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGGetVirtualTextureElement", "NodeTitle", "Get Virtual Texture Data"); }
+	virtual FText GetNodeTooltipText() const override;
+#endif
+
+	virtual FString GetAdditionalTitleInformation() const override;
+
+protected:
+	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
+	//~End UPCGSettings
+
+	//~Begin UPCGDataFromActorSettings interface
+public:
+	virtual EPCGDataType GetDataFilter() const override { return EPCGDataType::VirtualTexture; }
+	virtual TSubclassOf<AActor> GetDefaultActorSelectorClass() const override;
+
+protected:
+#if WITH_EDITOR
+	virtual bool DisplayModeSettings() const override { return false; }
+#endif
+	//~End UPCGDataFromActorSettings
+};
+
+#undef UE_API

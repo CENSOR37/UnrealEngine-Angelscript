@@ -528,7 +528,7 @@ public:
 		int64 TotalNumRead = 0;
 		do
 		{
-			uint32 BytesToRead32 = (uint32)FMath::Min<int64>(BytesToRead, int64(UINT32_MAX));
+			uint32 BytesToRead32 = (uint32)FMath::Min<int64>(BytesToRead, FWindowsPlatformMisc::IsWine() ? int64(0x7ffff000) : int64(UINT32_MAX));
 			uint32 NumRead = 0;
 
 			UE::WindowsPlatformFile::Private::UpdateOverlappedPos(LocalOverlappedIO, Offset);
@@ -550,8 +550,21 @@ public:
 				}
 			}
 
-			BytesToRead -= BytesToRead32;
+			BytesToRead -= NumRead;
 			TotalNumRead += NumRead;
+			Destination += NumRead;
+
+			if (NumRead == 0)
+			{
+				// Reading less than requested bytes can occur due to an internal limit, but we always expect
+				// at least some bytes to be read. If 0 bytes were read repeatedly, we could deadlock. So return
+				// false when NumRead is 0 rather than continuing to try.
+				// Pick an error we can use to report to the caller why we failed. We arbitrarily use
+				// ERROR_CAN_NOT_COMPLETE, since it seems like one that ReadFile does not normally return.
+				SetLastError(ERROR_CAN_NOT_COMPLETE);
+				TRACE_PLATFORMFILE_END_READ(&LocalOverlappedIO, TotalNumRead);
+				return false;
+			}
 		} while (BytesToRead > 0);
 
 		TRACE_PLATFORMFILE_END_READ(&LocalOverlappedIO, TotalNumRead);
@@ -737,7 +750,7 @@ public:
 		int64 TotalNumRead = 0;
 		do
 		{
-			uint32 BytesToRead32 = (uint32)FMath::Min<int64>(BytesToRead, int64(UINT32_MAX));
+			uint32 BytesToRead32 = (uint32)FMath::Min<int64>(BytesToRead, FWindowsPlatformMisc::IsWine() ? int64(0x7ffff000) : int64(UINT32_MAX));
 			uint32 NumRead = 0;
 
 			if (!ReadFile(FileHandle, Destination, BytesToRead32, (::DWORD*)&NumRead, &OverlappedIO))
@@ -759,20 +772,24 @@ public:
 				}
 			}
 
-			BytesToRead -= BytesToRead32;
-			Destination += BytesToRead32;
+			BytesToRead -= NumRead;
 			TotalNumRead += NumRead;
+			Destination += NumRead;
 			// Update where we are in the file
 			FilePos += NumRead;
 			UE::WindowsPlatformFile::Private::UpdateOverlappedPos(OverlappedIO, FilePos);
-			
-			// Early out as a failure case if we did not read all of the bytes that we expected to read
-			if (BytesToRead32 != NumRead)
+
+			if (NumRead == 0 && BytesToRead32 != 0)
 			{
+				// Reading less than requested bytes can occur due to an internal limit, but we always expect
+				// at least some bytes to be read. If 0 bytes were read repeatedly, we could deadlock. So return
+				// false when NumRead is 0 rather than continuing to try.
+				// Pick an error we can use to report to the caller why we failed. We arbitrarily use
+				// ERROR_CAN_NOT_COMPLETE, since it seems like one that ReadFile does not normally return.
+				SetLastError(ERROR_CAN_NOT_COMPLETE);
 				TRACE_PLATFORMFILE_END_READ(&OverlappedIO, TotalNumRead);
 				return false;
-			}	
-					
+			}
 		} while (BytesToRead > 0);
 		TRACE_PLATFORMFILE_END_READ(&OverlappedIO, TotalNumRead);
 		return true;
@@ -798,7 +815,8 @@ public:
 		int64 TotalNumRead = 0;
 		do
 		{
-			uint32 BytesToRead32 = (uint32)FMath::Min<int64>(BytesToRead, int64(UINT32_MAX));
+			uint32 BytesToRead32 = (uint32)FMath::Min<int64>(BytesToRead, FWindowsPlatformMisc::IsWine() ? int64(0x7ffff000) : int64(UINT32_MAX));
+			
 			uint32 NumRead = 0;
 
 			UE::WindowsPlatformFile::Private::UpdateOverlappedPos(LocalOverlappedIO, Offset);
@@ -809,16 +827,21 @@ public:
 				return false;
 			}
 
-			BytesToRead -= BytesToRead32;
+			BytesToRead -= NumRead;
 			TotalNumRead += NumRead;
+			Destination += NumRead;
 
-			// Early out as a failure case if we did not read all of the bytes that we expected to read
-			if (BytesToRead32 != NumRead)
+			if (NumRead == 0)
 			{
+				// Reading less than requested bytes can occur due to an internal limit, but we always expect
+				// at least some bytes to be read. If 0 bytes were read repeatedly, we could deadlock. So return
+				// false when NumRead is 0 rather than continuing to try.
+				// Pick an error we can use to report to the caller why we failed. We arbitrarily use
+				// ERROR_CAN_NOT_COMPLETE, since it seems like one that ReadFile does not normally return.
+				SetLastError(ERROR_CAN_NOT_COMPLETE);
 				TRACE_PLATFORMFILE_END_READ(&OverlappedIO, TotalNumRead);
 				return false;
 			}
-
 		} while (BytesToRead > 0);
 
 		TRACE_PLATFORMFILE_END_READ(&LocalOverlappedIO, TotalNumRead);
@@ -833,7 +856,7 @@ public:
 		int64 TotalNumWritten = 0;
 		do
 		{
-			uint32 BytesToWrite32 = (uint32)FMath::Min<int64>(BytesToWrite, int64(UINT32_MAX));
+			uint32 BytesToWrite32 = (uint32)FMath::Min<int64>(BytesToWrite, FWindowsPlatformMisc::IsWine() ? int64(0x7ffff000) : int64(UINT32_MAX));
 			uint32 NumWritten = 0;
 			// Now kick off an async write
 			if (!WriteFile(FileHandle, Source, BytesToWrite32, (::DWORD*)&NumWritten, &OverlappedIO))
@@ -854,22 +877,26 @@ public:
 					return false;
 				}
 			}
-	
-			BytesToWrite -= BytesToWrite32;
-			Source += BytesToWrite32;
+
+			BytesToWrite -= NumWritten;
+			Source += NumWritten;
 			TotalNumWritten += NumWritten;
 			// Update where we are in the file
 			FilePos += NumWritten;
 			UE::WindowsPlatformFile::Private::UpdateOverlappedPos(OverlappedIO, FilePos);
 			FileSize = FMath::Max(FilePos, FileSize);
-			
-			// Early out as a failure case if we didn't write all of the data we expected
-			if (BytesToWrite32 != NumWritten)
+
+			if (NumWritten == 0 && BytesToWrite32 != 0)
 			{
+				// Writing less than requested bytes can occur due to an internal limit, but we always expect
+				// at least some bytes to be written. If 0 bytes were written repeatedly, we could deadlock. So return
+				// false when NumWritten is 0 rather than continuing to try.
+				// Pick an error we can use to report to the caller why we failed. We arbitrarily use
+				// ERROR_CAN_NOT_COMPLETE, since it seems like one that WriteFile does not normally return.
+				SetLastError(ERROR_CAN_NOT_COMPLETE);
 				TRACE_PLATFORMFILE_END_WRITE(this, TotalNumWritten);
 				return false;
 			}
-			
 		} while (BytesToWrite > 0);
 
 		TRACE_PLATFORMFILE_END_WRITE(this, TotalNumWritten);
@@ -967,7 +994,7 @@ class FMappedFileHandleWindows final : public IMappedFileHandle
 	HANDLE Handle;
 	HANDLE MappingHandle;
 	FString DebugFilename;
-	int32 NumOutstandingRegions;
+	std::atomic<int32> NumOutstandingRegions;
 public:
 	FMappedFileHandleWindows(HANDLE InHandle, HANDLE InMappingHandle, int64 Size, const TCHAR* InDebugFilename)
 		: IMappedFileHandle(Size)
@@ -981,7 +1008,13 @@ public:
 	}
 	~FMappedFileHandleWindows()
 	{
-		check(!NumOutstandingRegions); // can't delete the file before you delete all outstanding regions
+		// can't delete the file before you delete all outstanding regions
+#if UE_BUILD_SHIPPING
+		UE_CLOG(NumOutstandingRegions.load(std::memory_order_relaxed), LogHAL, Error, TEXT("Cleaning mapped file with alive mapped regions: %s"), *DebugFilename);
+#else
+		UE_CLOG(NumOutstandingRegions.load(std::memory_order_relaxed), LogHAL, Fatal, TEXT("Cleaning mapped file with alive mapped regions: %s"), *DebugFilename);
+#endif
+
 		CloseHandle(MappingHandle);
 		TRACE_PLATFORMFILE_BEGIN_CLOSE(Handle);
 		BOOL CloseResult = CloseHandle(Handle);
@@ -998,13 +1031,17 @@ public:
 		(void)CloseResult;
 #endif
 	}
-	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, bool bPreloadHint = false) override
+	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, FFileMappingFlags Flags = EMappedFileFlags::ENone) override
 	{
 		check(Offset < GetFileSize()); // don't map zero bytes and don't map off the end of the file
 		BytesToMap = FMath::Min<int64>(BytesToMap, GetFileSize() - Offset);
 		check(BytesToMap > 0); // don't map zero bytes
 
 		DWORD OpenMappingAccess = FILE_MAP_READ;
+		if (EnumHasAnyFlags(Flags.Flags, EMappedFileFlags::EFileWritable))
+		{
+			OpenMappingAccess |= FILE_MAP_WRITE;
+		}
 
 		SIZE_T VirtualMemoryGranularity = FWindowsPlatformMemory::GetConstants().OsAllocationGranularity;
 		int64 AlignedOffset = AlignDown(Offset, VirtualMemoryGranularity);
@@ -1013,21 +1050,21 @@ public:
 		ULARGE_INTEGER LI;
 		LI.QuadPart = AlignedOffset;
 
-		const uint8* AlignedMapPtr = (const uint8*)MapViewOfFile(MappingHandle, FILE_MAP_READ, LI.HighPart, LI.LowPart, AlignedSize + AlignedOffset > GetFileSize() ? 0 : AlignedSize);
+		const uint8* AlignedMapPtr = (const uint8*)MapViewOfFile(MappingHandle, OpenMappingAccess, LI.HighPart, LI.LowPart, AlignedSize + AlignedOffset > GetFileSize() ? 0 : AlignedSize);
 		if (!AlignedMapPtr)
 		{
 			return nullptr;
 		}
 		const uint8* MapPtr = AlignedMapPtr + Offset - AlignedOffset;
 		FMappedFileRegionWindows* Result = new FMappedFileRegionWindows(MapPtr, AlignedMapPtr, BytesToMap, AlignedSize, DebugFilename, Offset, this);
-		NumOutstandingRegions++;
+		NumOutstandingRegions.fetch_add(1, std::memory_order_relaxed);
 		return Result;
 	}
 
 	void UnMap(FMappedFileRegionWindows* Region)
 	{
-		check(NumOutstandingRegions > 0);
-		NumOutstandingRegions--;
+		int32 OldNumOutstandingRegions = NumOutstandingRegions.fetch_sub(1, std::memory_order_relaxed);
+		check(OldNumOutstandingRegions > 0);
 	}
 };
 
@@ -1346,10 +1383,10 @@ bool FWindowsPlatformFile::SetMarkOfTheWeb(FStringView Filename, bool bNewStatus
 }
 
 #if USE_WINDOWS_ASYNC_IMPL
-IAsyncReadFileHandle* FWindowsPlatformFile::OpenAsyncRead(const TCHAR* Filename)
+IAsyncReadFileHandle* FWindowsPlatformFile::OpenAsyncRead(const TCHAR* Filename, bool bAllowWrite /*= false*/)
 {
 	uint32  Access = GENERIC_READ;
-	uint32  WinFlags = FILE_SHARE_READ;
+	uint32  WinFlags = FILE_SHARE_READ | (bAllowWrite ? FILE_SHARE_WRITE : 0);
 	uint32  Create = OPEN_EXISTING;
 
 
@@ -1409,30 +1446,26 @@ FFileOpenResult FWindowsPlatformFile::OpenRead(const TCHAR* Filename, EOpenReadF
 		else
 		{
 			delete FileHandle;
-			return MakeError(TEXTVIEW("Failed to create FFileHandleWindows"));
+			return MakeError(TEXT("Failed to create FFileHandleWindows"));
 		}
 	}
 #endif //USE_OVERLAPPED_IO
 	else
 	{
 		TRACE_PLATFORMFILE_FAIL_OPEN(Filename);
-		return MakeError(TEXTVIEW("Failed to open file for reading"), FPlatformMisc::GetLastError());
+		return MakeError(TEXT("Failed to open file for reading"), FPlatformMisc::GetLastError());
 	}
 }
 
 IFileHandle* FWindowsPlatformFile::OpenRead(const TCHAR* Filename, bool bAllowWrite)
 {
 	const EOpenReadFlags Flags = bAllowWrite ? EOpenReadFlags::AllowWrite : EOpenReadFlags::None;
-
 	FFileOpenResult Result = OpenRead(Filename, Flags);
-	if (Result.IsValid())
-	{
-		return Result.StealValue().Release();
-	}
-	else
+	if (Result.HasError())
 	{
 		return nullptr;
 	}
+	return Result.StealValue().Release();
 }
 
 IFileHandle* FWindowsPlatformFile::OpenReadNoBuffering(const TCHAR* Filename, bool bAllowWrite)
@@ -1504,18 +1537,34 @@ IFileHandle* FWindowsPlatformFile::OpenWrite(const TCHAR* Filename, bool bAppend
 	}
 }
 
-IMappedFileHandle* FWindowsPlatformFile::OpenMapped(const TCHAR* Filename)
+FOpenMappedResult FWindowsPlatformFile::OpenMappedEx(const TCHAR* Filename, EOpenReadFlags OpenOptions, int64 MaximumSize)
 {
 	int64 Size = FileSize(Filename);
-	if (Size < 1)
-	{
-		return nullptr;
-	}
 	uint32  Access = GENERIC_READ;
 	uint32  WinFlags = FILE_SHARE_READ;
 	uint32  Create = OPEN_EXISTING;
+	DWORD	Protect = PAGE_READONLY;
+
+	if (EnumHasAnyFlags(OpenOptions, EOpenReadFlags::AllowWrite))
+	{
+		Access = GENERIC_READ | GENERIC_WRITE;
+		WinFlags = FILE_SHARE_READ | FILE_SHARE_WRITE;
+		Create = CREATE_ALWAYS;
+		Protect = PAGE_READWRITE;
+		Size = MaximumSize;
+	}
+	else
+	{
+		if (Size < 1)
+		{
+			return MakeError(TEXT("File size is 0"));
+		}
+	}
+
+	FNormalizedFilename NormalizedFilename = FNormalizedFilename(Filename);
+
 	TRACE_PLATFORMFILE_BEGIN_OPEN(Filename);
-	HANDLE Handle = CreateFileW(*FNormalizedFilename(Filename), Access, WinFlags, NULL, Create, FILE_ATTRIBUTE_NORMAL, NULL);
+	HANDLE Handle = CreateFileW(*NormalizedFilename, Access, WinFlags, NULL, Create, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (Handle != INVALID_HANDLE_VALUE)
 	{
 		TRACE_PLATFORMFILE_END_OPEN(Handle);
@@ -1523,9 +1572,13 @@ IMappedFileHandle* FWindowsPlatformFile::OpenMapped(const TCHAR* Filename)
 	else
 	{
 		TRACE_PLATFORMFILE_FAIL_OPEN(Filename);
-		return nullptr;
+		return MakeError(FString::Printf(TEXT("Failed to open file '%s'"), *NormalizedFilename));
 	}
-	HANDLE MappingHandle = CreateFileMapping(Handle, NULL, PAGE_READONLY, 0, 0, NULL);
+	if (MaximumSize == 0)
+	{
+		MaximumSize = Size;
+	}
+	HANDLE MappingHandle = CreateFileMapping(Handle, NULL, Protect, (DWORD)(MaximumSize >> 32), (DWORD)(MaximumSize), NULL);
 	if (MappingHandle == NULL)
 	{
 		TRACE_PLATFORMFILE_BEGIN_CLOSE(Handle);
@@ -1546,9 +1599,9 @@ IMappedFileHandle* FWindowsPlatformFile::OpenMapped(const TCHAR* Filename)
 #else
 		(void)CloseResult;
 #endif
-		return nullptr;
+		return MakeError(FString::Printf(TEXT("Failed to create file mapping for a file'%s'"), *NormalizedFilename));
 	}
-	return new FMappedFileHandleWindows(Handle, MappingHandle, Size, Filename);
+	return MakeValue(new FMappedFileHandleWindows(Handle, MappingHandle, Size, Filename));
 }
 
 bool FWindowsPlatformFile::DirectoryExists(const TCHAR* Directory)

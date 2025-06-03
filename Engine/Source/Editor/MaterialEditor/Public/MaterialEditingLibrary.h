@@ -11,6 +11,7 @@
 
 class UMaterialFunction;
 class UMaterialInstance;
+class FMaterialUpdateContext;
 class UMaterialInstanceConstant;
 class URuntimeVirtualTexture;
 
@@ -164,6 +165,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "MaterialEditing")
 	static void RecompileMaterial(UMaterial* Material);
 
+	/** Item complete callback for use when processing arrays of items. Allows higher level to tick UI etc. */
+	DECLARE_DELEGATE(FOnItemComplete)
+
+	/** 
+	 *	Trigger a recompile of an array of materials.
+	 * 	Faster than individual calls to RecompileMaterial().
+	 *  Calls OnItemComplete after each material is processed.
+	 */
+	static void RecompileMaterials(TArray<UMaterial*>& Materials, FOnItemComplete const& OnItemComplete);
+
 	/**
 	 *	Layouts the expressions in a grid pattern
 	 */
@@ -255,6 +266,14 @@ public:
 	static void UpdateMaterialFunction(UMaterialFunctionInterface* MaterialFunction, UMaterial* PreviewMaterial = nullptr);
 
 	/**
+	 *	Update an array of Material Functions after edits have been made.
+	 *	Will recompile any Materials that use the supplied Material Function.
+	 *  Faster than individual calls to UpdateMaterialFunction().
+	 *  Calls OnItemComplete after each material function is processed.
+	 */
+	static void UpdateMaterialFunctions(TArray<UMaterialFunctionInterface*>& MaterialFunctions, FOnItemComplete const& OnItemComplete);
+
+	/**
 	 *	Layouts the expressions in a grid pattern
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MaterialEditing")
@@ -321,7 +340,7 @@ public:
 
 	/** Set the static switch parameter value for a Material Instance */
 	UFUNCTION(BlueprintCallable, Category = "MaterialEditing")
-	static bool SetMaterialInstanceStaticSwitchParameterValue(UMaterialInstanceConstant* Instance, FName ParameterName, bool Value, EMaterialParameterAssociation Association = EMaterialParameterAssociation::GlobalParameter);
+	static bool SetMaterialInstanceStaticSwitchParameterValue(UMaterialInstanceConstant* Instance, FName ParameterName, bool Value, EMaterialParameterAssociation Association = EMaterialParameterAssociation::GlobalParameter, bool bUpdateMaterialInstance = true);
 
 	/** Called after making modifications to a Material Instance to recompile shaders etc. */
 	UFUNCTION(BlueprintCallable, Category = "MaterialEditing")
@@ -394,4 +413,8 @@ public:
 	/** Returns any nanite override material for the given material */
 	UFUNCTION(BlueprintCallable, Category = "MaterialEditing")
 	static UMaterialInterface* GetNaniteOverrideMaterial(UMaterialInterface* Material);
+
+private:
+	static void RecompileMaterialInternal(FMaterialUpdateContext& UpdateContext, UMaterial* Material);
+	static void UpdateMaterialFunctionInternal(FMaterialUpdateContext& UpdateContext, UMaterialFunctionInterface* MaterialFunction, UMaterial* PreviewMaterial);
 };

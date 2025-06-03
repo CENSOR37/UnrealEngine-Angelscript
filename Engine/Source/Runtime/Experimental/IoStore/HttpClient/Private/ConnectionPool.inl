@@ -25,7 +25,7 @@ public:
 					FHost(const FParams& Params);
 	void			SetBufferSize(EDirection Dir, int32 Size);
 	int32			GetBufferSize(EDirection Dir) const;
-	FOutcome		Connect(FTlsPeer& Peer);
+	FOutcome		Connect(FSocket& Socket);
 	int32			IsResolved() const;
 	FOutcome		ResolveHostName();
 	FCertRootsRef	GetVerifyCert() const		{ return VerifyCert; }
@@ -35,7 +35,6 @@ public:
 	uint32			GetPort() const				{ return Port; }
 
 private:
-	FOutcome		Connect(FSocket& Socket);
 	FCertRootsRef	VerifyCert;
 	const ANSICHAR*	HostName;
 	uint32			IpAddresses[4] = {};
@@ -82,13 +81,13 @@ FOutcome FHost::ResolveHostName()
 	IpAddresses[0] = 1;
 
 	addrinfo* Info = nullptr;
-	ON_SCOPE_EXIT { if (Info != nullptr) freeaddrinfo(Info); };
+	ON_SCOPE_EXIT { if (Info != nullptr) Socket_FreeAddrInfo(Info); };
 
 	addrinfo Hints = {};
 	Hints.ai_family = AF_INET;
 	Hints.ai_socktype = SOCK_STREAM;
 	Hints.ai_protocol = IPPROTO_TCP;
-	auto Result = getaddrinfo(HostName, nullptr, &Hints, &Info);
+	auto Result = Socket_GetAddrInfo(HostName, nullptr, &Hints, &Info);
 	if (uint32(Result) || Info == nullptr)
 	{
 		return FOutcome::Error("Error encountered resolving");
@@ -116,7 +115,7 @@ FOutcome FHost::ResolveHostName()
 			break;
 		}
 
-		IpAddresses[AddressCount] = htonl(IpAddress);
+		IpAddresses[AddressCount] = Socket_HtoNl(IpAddress);
 		if (++AddressCount >= UE_ARRAY_COUNT(IpAddresses))
 		{
 			break;
@@ -143,29 +142,10 @@ int32 FHost::IsResolved() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-FOutcome FHost::Connect(FTlsPeer& Peer)
-{
-	FSocket Socket;
-	FOutcome Outcome = Connect(Socket);
-
-	if (Outcome.IsError())
-	{
-		return Outcome;
-	}
-
-	if (VerifyCert == ECertRootsRefType::None)
-	{
-		Peer = FTlsPeer(MoveTemp(Socket));
-		return Outcome;
-	}
-
-	Peer = FTlsPeer(MoveTemp(Socket), VerifyCert, HostName);
-	return Outcome;
-}
-
-////////////////////////////////////////////////////////////////////////////////
 FOutcome FHost::Connect(FSocket& Socket)
 {
+	check(Socket.IsValid());
+
 	FOutcome Outcome = FOutcome::None();
 
 	if (IsResolved() <= 0)
@@ -177,18 +157,11 @@ FOutcome FHost::Connect(FSocket& Socket)
 	}
 
 	check(IsResolved() > 0);
-	check(!Socket.IsValid());
 
 	uint32 IpAddress = GetIpAddress();
 
-	FSocket Candidate;
-	if (!Candidate.Create())
-	{
-		return FOutcome::Error("Failed to create socket");
-	}
-
 	// Attempt a SOCKS connect
-	Outcome = MaybeConnectSocks(Candidate, IpAddress, Port);
+	Outcome = MaybeConnectSocks(Socket, IpAddress, Port);
 	if (Outcome.IsError())
 	{
 		return Outcome;
@@ -197,36 +170,35 @@ FOutcome FHost::Connect(FSocket& Socket)
 	bool bSocksConnected = (Outcome.GetResult() == 1);
 
 	// Condition the socket
-	if (!Candidate.SetBlocking(false))
+	if (!Socket.SetBlocking(false))
 	{
 		return FOutcome::Error("Unable to set socket non-blocking");
 	}
 
 	if (int32 OptValue = GetBufferSize(FHost::EDirection::Send); OptValue >= 0)
 	{
-		Candidate.SetSendBufSize(OptValue);
+		Socket.SetSendBufSize(OptValue);
 	}
 
 	if (int32 OptValue = GetBufferSize(FHost::EDirection::Recv); OptValue >= 0)
 	{
-		Candidate.SetRecvBufSize(OptValue);
+		Socket.SetRecvBufSize(OptValue);
 	}
 
 	// Socks connect in a blocking fashion so we're all set (ret=1)
 	if (bSocksConnected)
 	{
-		Socket = MoveTemp(Candidate);
+		Socket = MoveTemp(Socket);
 		return FOutcome::Ok();
 	}
 
 	// Issue the connect - this is done non-blocking so we need to wait (ret=0)
-	if (Outcome = Candidate.Connect(IpAddress, Port); Outcome.IsError())
+	if (Outcome = Socket.Connect(IpAddress, Port); Outcome.IsError())
 	{
 		return Outcome;
 	}
 
-	Socket = MoveTemp(Candidate);
-	return FOutcome::Waiting();
+	return Outcome;
 }
 
 

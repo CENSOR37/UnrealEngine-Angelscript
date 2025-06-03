@@ -11,6 +11,8 @@
 #include "TriangleTypes.h"
 #include "GeometryCollection/Facades/CollectionMeshFacade.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogDataflowMuscleActivationFacade, Log, All);
+
 namespace GeometryCollection::Facades
 {
 	// Attributes
@@ -21,9 +23,14 @@ namespace GeometryCollection::Facades
 	const FName FMuscleActivationFacade::OriginInsertionRestLength("OriginInsertionRestLength");
 	const FName FMuscleActivationFacade::FiberDirectionMatrix("FiberDirectionMatrix");
 	const FName FMuscleActivationFacade::ContractionVolumeScale("ContractionVolumeScale");
+	const FName FMuscleActivationFacade::FiberLengthRatioAtMaxActivation("FiberLengthRatioAtMaxActivation");
+	const FName FMuscleActivationFacade::MuscleLengthRatioThresholdForMaxActivation("MuscleLengthRatioThresholdForMaxActivation");
+	const FName FMuscleActivationFacade::InflationVolumeScale("InflationVolumeScale");
 	const FName FMuscleActivationFacade::FiberStreamline("FiberStreamline");
 	const FName FMuscleActivationFacade::FiberStreamlineRestLength("FiberStreamlineRestLength");
-
+	const FName FMuscleActivationFacade::MuscleActivationCurveName("MuscleActivationCurveName");
+	const FName FMuscleActivationFacade::LengthActivationCurve("LengthActivationCurve");
+	
 	FMuscleActivationFacade::FMuscleActivationFacade(FManagedArrayCollection& InCollection)
 		: ConstCollection(InCollection)
 		, Collection(&InCollection)
@@ -33,8 +40,13 @@ namespace GeometryCollection::Facades
 		, OriginInsertionRestLengthAttribute(InCollection, OriginInsertionRestLength, GroupName)
 		, FiberDirectionMatrixAttribute(InCollection, FiberDirectionMatrix, GroupName)
 		, ContractionVolumeScaleAttribute(InCollection, ContractionVolumeScale, GroupName)
+		, FiberLengthRatioAtMaxActivationAttribute(InCollection, FiberLengthRatioAtMaxActivation, GroupName)
+		, MuscleLengthRatioThresholdForMaxActivationAttribute(InCollection, MuscleLengthRatioThresholdForMaxActivation, GroupName)
+		, InflationVolumeScaleAttribute(InCollection, InflationVolumeScale, GroupName)
 		, FiberStreamlineAttribute(InCollection, FiberStreamline, GroupName)
 		, FiberStreamlineRestLengthAttribute(InCollection, FiberStreamlineRestLength, GroupName)
+		, MuscleActivationCurveNameAttribute(InCollection, MuscleActivationCurveName, GroupName)
+		, LengthActivationCurveAttribute(InCollection, LengthActivationCurve, GroupName)
 	{
 		DefineSchema();
 	}
@@ -48,8 +60,13 @@ namespace GeometryCollection::Facades
 		, OriginInsertionRestLengthAttribute(InCollection, OriginInsertionRestLength, GroupName)
 		, FiberDirectionMatrixAttribute(InCollection, FiberDirectionMatrix, GroupName)
 		, ContractionVolumeScaleAttribute(InCollection, ContractionVolumeScale, GroupName)
+		, FiberLengthRatioAtMaxActivationAttribute(InCollection, FiberLengthRatioAtMaxActivation, GroupName)
+		, MuscleLengthRatioThresholdForMaxActivationAttribute(InCollection, MuscleLengthRatioThresholdForMaxActivation, GroupName)
+		, InflationVolumeScaleAttribute(InCollection, InflationVolumeScale, GroupName)
 		, FiberStreamlineAttribute(InCollection, FiberStreamline, GroupName)
 		, FiberStreamlineRestLengthAttribute(InCollection, FiberStreamlineRestLength, GroupName)
+		, MuscleActivationCurveNameAttribute(InCollection, MuscleActivationCurveName, GroupName)
+		, LengthActivationCurveAttribute(InCollection, LengthActivationCurve, GroupName)
 	{
 		
 	}
@@ -57,8 +74,9 @@ namespace GeometryCollection::Facades
 	bool FMuscleActivationFacade::IsValid() const
 	{
 		return GeometryGroupIndexAttribute.IsValid() && MuscleActivationElementAttribute.IsValid() && OriginInsertionPairAttribute.IsValid() &&
-			OriginInsertionRestLengthAttribute.IsValid() && FiberDirectionMatrixAttribute.IsValid() && ContractionVolumeScaleAttribute.IsValid()
-			&& FiberStreamlineAttribute.IsValid() && FiberStreamlineRestLengthAttribute.IsValid();
+			OriginInsertionRestLengthAttribute.IsValid() && FiberDirectionMatrixAttribute.IsValid() && ContractionVolumeScaleAttribute.IsValid() &&
+			FiberLengthRatioAtMaxActivationAttribute.IsValid() && MuscleLengthRatioThresholdForMaxActivationAttribute.IsValid() &&
+			InflationVolumeScaleAttribute.IsValid();
 	}
 
 	void FMuscleActivationFacade::DefineSchema()
@@ -70,8 +88,13 @@ namespace GeometryCollection::Facades
 		OriginInsertionRestLengthAttribute.Add();
 		FiberDirectionMatrixAttribute.Add();
 		ContractionVolumeScaleAttribute.Add();
+		FiberLengthRatioAtMaxActivationAttribute.Add(); 
+		MuscleLengthRatioThresholdForMaxActivationAttribute.Add();
+		InflationVolumeScaleAttribute.Add();
 		FiberStreamlineAttribute.Add();
 		FiberStreamlineRestLengthAttribute.Add();
+		MuscleActivationCurveNameAttribute.Add();
+		LengthActivationCurveAttribute.Add();
 	}
 
 	int32 FMuscleActivationFacade::AddMuscleActivationData(const FMuscleActivationData& InputData)
@@ -80,24 +103,16 @@ namespace GeometryCollection::Facades
 		if (IsValid())
 		{
 			int32 NewIndex = MuscleActivationElementAttribute.AddElements(1);
-			GeometryGroupIndexAttribute.Modify()[NewIndex] = InputData.GeometryGroupIndex;
-			MuscleActivationElementAttribute.Modify()[NewIndex] = InputData.MuscleActivationElement;
-			MuscleActivationElementAttribute.Modify()[NewIndex] = InputData.MuscleActivationElement;
-			OriginInsertionPairAttribute.Modify()[NewIndex] = InputData.OriginInsertionPair;
-			OriginInsertionRestLengthAttribute.Modify()[NewIndex] = InputData.OriginInsertionRestLength;
-			FiberDirectionMatrixAttribute.Modify()[NewIndex] = InputData.FiberDirectionMatrix;
-			ContractionVolumeScaleAttribute.Modify()[NewIndex] = InputData.ContractionVolumeScale;
-			FiberStreamlineAttribute.Modify()[NewIndex] = InputData.FiberStreamline;
-			FiberStreamlineRestLengthAttribute.Modify()[NewIndex] = InputData.FiberStreamlineRestLength;
+			UpdateMuscleActivationData(NewIndex, InputData);
 			return NewIndex;
 		}
 		return INDEX_NONE;
 	}
 
-	bool FMuscleActivationFacade::UpdateMuscleActivationData(int32 DataIndex, FMuscleActivationData& InputData)
+	bool FMuscleActivationFacade::UpdateMuscleActivationData(int32 DataIndex, const FMuscleActivationData& InputData)
 	{
 		check(!IsConst());
-		if (IsValid() && 0 <= DataIndex && DataIndex < NumMuscles())
+		if (IsValid() && IsValidMuscleIndex(DataIndex))
 		{
 			GeometryGroupIndexAttribute.Modify()[DataIndex] = InputData.GeometryGroupIndex;
 			MuscleActivationElementAttribute.Modify()[DataIndex] = InputData.MuscleActivationElement;
@@ -105,6 +120,9 @@ namespace GeometryCollection::Facades
 			OriginInsertionRestLengthAttribute.Modify()[DataIndex] = InputData.OriginInsertionRestLength;
 			FiberDirectionMatrixAttribute.Modify()[DataIndex] = InputData.FiberDirectionMatrix;
 			ContractionVolumeScaleAttribute.Modify()[DataIndex] = InputData.ContractionVolumeScale;
+			FiberLengthRatioAtMaxActivationAttribute.Modify()[DataIndex] = InputData.FiberLengthRatioAtMaxActivation;
+			MuscleLengthRatioThresholdForMaxActivationAttribute.Modify()[DataIndex] = InputData.MuscleLengthRatioThresholdForMaxActivation;
+			InflationVolumeScaleAttribute.Modify()[DataIndex] = InputData.InflationVolumeScale;
 			FiberStreamlineAttribute.Modify()[DataIndex] = InputData.FiberStreamline;
 			FiberStreamlineRestLengthAttribute.Modify()[DataIndex] = InputData.FiberStreamlineRestLength;
 			return true;
@@ -115,37 +133,178 @@ namespace GeometryCollection::Facades
 	FMuscleActivationData FMuscleActivationFacade::GetMuscleActivationData(const int32 DataIndex) const
 	{
 		FMuscleActivationData ReturnData;
-		if (IsValid())
+		if (IsValid() && IsValidMuscleIndex(DataIndex))
 		{
-			if (0 <= DataIndex && DataIndex < NumMuscles())
-			{
-				ReturnData.GeometryGroupIndex = GeometryGroupIndexAttribute.Get()[DataIndex];
-				ReturnData.MuscleActivationElement = MuscleActivationElementAttribute.Get()[DataIndex];
-				ReturnData.OriginInsertionPair = OriginInsertionPairAttribute.Get()[DataIndex];
-				ReturnData.OriginInsertionRestLength = OriginInsertionRestLengthAttribute.Get()[DataIndex];
-				ReturnData.FiberDirectionMatrix = FiberDirectionMatrixAttribute.Get()[DataIndex];
-				ReturnData.ContractionVolumeScale = ContractionVolumeScaleAttribute.Get()[DataIndex];
-				ReturnData.FiberStreamline = FiberStreamlineAttribute.Get()[DataIndex];
-				ReturnData.FiberStreamlineRestLength = FiberStreamlineRestLengthAttribute.Get()[DataIndex];
-			}
+			ReturnData.GeometryGroupIndex = GeometryGroupIndexAttribute[DataIndex];
+			ReturnData.MuscleActivationElement = MuscleActivationElementAttribute[DataIndex];
+			ReturnData.OriginInsertionPair = OriginInsertionPairAttribute[DataIndex];
+			ReturnData.OriginInsertionRestLength = OriginInsertionRestLengthAttribute[DataIndex];
+			ReturnData.FiberDirectionMatrix = FiberDirectionMatrixAttribute[DataIndex];
+			ReturnData.ContractionVolumeScale = ContractionVolumeScaleAttribute[DataIndex];
+			ReturnData.FiberLengthRatioAtMaxActivation = FiberLengthRatioAtMaxActivationAttribute[DataIndex];
+			ReturnData.MuscleLengthRatioThresholdForMaxActivation = MuscleLengthRatioThresholdForMaxActivationAttribute[DataIndex];
+			ReturnData.InflationVolumeScale = InflationVolumeScaleAttribute[DataIndex];
+			ReturnData.FiberStreamline = FiberStreamlineAttribute[DataIndex];
+			ReturnData.FiberStreamlineRestLength = FiberStreamlineRestLengthAttribute[DataIndex];
 		}
 		return ReturnData;
 	}
 
-	bool FMuscleActivationFacade::SetUpMuscleActivation(const TArray<int32>& InOrigin, const TArray<int32>& Insertion,
-		float InContractionVolumeScale)
+	int32 FMuscleActivationFacade::MuscleVertexOffset(const int32 MuscleIndex) const
 	{
-		// Vertices and fiber field
-		if (!(InOrigin.Num() > 0
-			&& Insertion.Num() > 0
-			&& ConstCollection.FindAttribute<FVector3f>("Vertex", "Vertices")
-			&& ConstCollection.FindAttribute<FIntVector4>("Tetrahedron", "Tetrahedral")
-			&& ConstCollection.FindAttribute<FVector3f>("FiberDirection", "Tetrahedral")))
+		const TManagedArray<int32>* VertexStart = ConstCollection.FindAttributeTyped<int32>("VertexStart", FGeometryCollection::GeometryGroup);
+		if (IsValid() && GeometryGroupIndexAttribute.IsValidIndex(MuscleIndex) && VertexStart->IsValidIndex(GeometryGroupIndexAttribute[MuscleIndex]))
 		{
+			return (*VertexStart)[GeometryGroupIndexAttribute[MuscleIndex]];
+		}
+		return 0;
+	}
+	
+	int32 FMuscleActivationFacade::NumMuscleVertices(const int32 MuscleIndex) const
+	{
+		const TManagedArray<int32>* VertexCount = ConstCollection.FindAttributeTyped<int32>("VertexCount", FGeometryCollection::GeometryGroup);
+		if (IsValid() && GeometryGroupIndexAttribute.IsValidIndex(MuscleIndex) && VertexCount->IsValidIndex(GeometryGroupIndexAttribute[MuscleIndex]))
+		{
+			return (*VertexCount)[GeometryGroupIndexAttribute[MuscleIndex]];
+		}
+		return 0;
+	}
+
+	FString FMuscleActivationFacade::FindMuscleName(const int32 MuscleIndex) const
+	{
+		const TManagedArray<FString>* BoneName = ConstCollection.FindAttributeTyped<FString>("BoneName", FTransformCollection::TransformGroup);
+		const TManagedArray<int32>* TransformIndex = ConstCollection.FindAttributeTyped<int32>("TransformIndex", FGeometryCollection::GeometryGroup);
+		if (IsValid() && GeometryGroupIndexAttribute.IsValidIndex(MuscleIndex))
+		{
+			int32 MuscleGeometryIndex = GeometryGroupIndexAttribute[MuscleIndex];
+			if (BoneName && TransformIndex && TransformIndex->IsValidIndex(MuscleGeometryIndex) && BoneName->IsValidIndex((*TransformIndex)[MuscleGeometryIndex]))
+			{
+				return (*BoneName)[(*TransformIndex)[MuscleGeometryIndex]];
+			}
+		}
+		return FString();
+	}
+
+	int32 FMuscleActivationFacade::FindMuscleIndexByName(const FString MuscleName) const
+	{
+		if (IsValid())
+		{
+			const TManagedArray<FString>* BoneName = ConstCollection.FindAttributeTyped<FString>("BoneName", FTransformCollection::TransformGroup);
+			const TManagedArray<int32>* TransformIndex = ConstCollection.FindAttributeTyped<int32>("TransformIndex", FGeometryCollection::GeometryGroup);
+			if (BoneName && TransformIndex)
+			{
+				int32 MuscleTransformIndex = BoneName->Find(MuscleName);
+				if (MuscleTransformIndex >= 0)
+				{
+					int32 MuscleGeometryIndex = TransformIndex->Find(MuscleTransformIndex);
+					if (MuscleGeometryIndex >= 0)
+					{
+						return GeometryGroupIndexAttribute.Get().Find(MuscleGeometryIndex);
+					}
+				}
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	int32 FMuscleActivationFacade::FindMuscleGeometryIndex(const int32 MuscleIndex) const
+	{
+		if (IsValid() && GeometryGroupIndexAttribute.IsValidIndex(MuscleIndex))
+		{
+			return GeometryGroupIndexAttribute[MuscleIndex];
+		}
+		return INDEX_NONE;
+	}
+
+	int32 FMuscleActivationFacade::RemoveInvalidMuscles()
+	{
+		check(!IsConst());
+		TArray<int32> InvalidMuscleIndices;
+		if (IsValid())
+		{
+			for (int32 MuscleIndex = 0; MuscleIndex < GeometryGroupIndexAttribute.Num(); ++MuscleIndex)
+			{
+				if (GeometryGroupIndexAttribute[MuscleIndex] < 0)
+				{
+					InvalidMuscleIndices.Add(MuscleIndex);
+				}
+			}
+			Collection->RemoveElements(GroupName, InvalidMuscleIndices);
+		}
+		return InvalidMuscleIndices.Num();
+	}
+
+	bool FMuscleActivationFacade::SetUpMuscleActivation(const TArray<int32>& InOrigin, const TArray<int32>& Insertion, float InContractionVolumeScale)
+	{
+		check(!IsConst());
+		// Vertices and fiber field
+		if (InOrigin.Num() == 0)
+		{
+			UE_LOG(LogDataflowMuscleActivationFacade, Error, TEXT("Muscle activation setup failed: No origins given"));
+			return false;
+		}
+		if (Insertion.Num() == 0)
+		{
+			UE_LOG(LogDataflowMuscleActivationFacade, Error, TEXT("Muscle activation setup failed: No insertions given"));
+			return false;
+		}
+		if (!ConstCollection.FindAttribute<FVector3f>("Vertex", FGeometryCollection::VerticesGroup))
+		{
+			UE_LOG(LogDataflowMuscleActivationFacade, Error, TEXT("Muscle activation setup failed: Collection has no Vertex attribute"));
+			return false;
+		}
+		if (!ConstCollection.FindAttribute<FIntVector4>("Tetrahedron", "Tetrahedral"))
+		{
+			UE_LOG(LogDataflowMuscleActivationFacade, Error, TEXT("Muscle activation setup failed: Collection has no Tetrahedron attribute"));
+			return false;
+		}
+		if (!ConstCollection.FindAttribute<FVector3f>("FiberDirection", "Tetrahedral"))
+		{
+			UE_LOG(LogDataflowMuscleActivationFacade, Error, TEXT("Muscle activation setup failed: Collection has no FiberDirection attribute"));
+			return false;
+		}
+		// Check if origins and insertions have overlaps
+		int32 OverlapCount = 0;
+		const TManagedArray<int32>* TransformIndex = ConstCollection.FindAttribute<int32>("TransformIndex", FGeometryCollection::GeometryGroup);
+		const TManagedArray<FString>* BoneName = ConstCollection.FindAttribute<FString>("BoneName", FGeometryCollection::TransformGroup);
+		const TManagedArray<int32>* VertexStart = ConstCollection.FindAttribute<int32>("VertexStart", FGeometryCollection::GeometryGroup);
+		const TManagedArray<int32>* VertexCount = ConstCollection.FindAttribute<int32>("VertexCount", FGeometryCollection::GeometryGroup);
+		TSet<int32> OverlapGeometries;
+		for (int32 OriginIdx : InOrigin)
+		{
+			if (Insertion.Contains(OriginIdx))
+			{
+				OverlapCount++;
+				if (VertexStart && VertexCount)
+				{
+					for (int32 GeomIdx = 0; GeomIdx < VertexStart->Num(); ++GeomIdx)
+					{
+						if ((*VertexStart)[GeomIdx] <= OriginIdx && OriginIdx < (*VertexStart)[GeomIdx] + (*VertexCount)[GeomIdx])
+						{
+							OverlapGeometries.Add(GeomIdx);
+							break;
+						}
+					}
+				}
+			}
+		}
+		if (OverlapCount)
+		{
+			UE_LOG(LogDataflowMuscleActivationFacade, Error, TEXT("Muscle activation setup failed: origins and insertions have %d common indices out of total %d, please check if they are from different sources."), OverlapCount, InOrigin.Num());
+			if (TransformIndex && BoneName)
+			{
+				for (const int32 GeomIdx : OverlapGeometries)
+				{
+					if (ensure(TransformIndex->IsValidIndex(GeomIdx) && BoneName->IsValidIndex((*TransformIndex)[GeomIdx])))
+					{
+						UE_LOG(LogDataflowMuscleActivationFacade, Error, TEXT("Overlapped origins and insertions are from transform indexed %d, bone name %s."), (*TransformIndex)[GeomIdx], *(*BoneName)[(*TransformIndex)[GeomIdx]]);
+					}
+				}
+			}
 			return false;
 		}
 		TArray<int32> Origin = InOrigin;
-		const TArray<FVector3f>& Vertices = ConstCollection.FindAttribute<FVector3f>("Vertex", "Vertices")->GetConstArray();
+		const TArray<FVector3f>& Vertices = ConstCollection.FindAttribute<FVector3f>("Vertex", FGeometryCollection::VerticesGroup)->GetConstArray();
 		const TArray<FIntVector4>& Elements = ConstCollection.FindAttribute<FIntVector4>("Tetrahedron", "Tetrahedral")->GetConstArray();
 		const TArray<FVector3f>& FiberDirections = ConstCollection.FindAttribute<FVector3f>("FiberDirection", "Tetrahedral")->GetConstArray();
 		TArray<TArray<int32>> MuscleActivationElements;
@@ -171,16 +330,21 @@ namespace GeometryCollection::Facades
 			}
 		}
 		ComponentInsertions.SetNum(ComponentOrigins.Num());
+		TSet<int32> InsertionOnlyComponents;
 		for (int32 i = 0; i < Insertion.Num(); i++)
 		{
 			if (!ComponentToMuscleIndex.Contains(ComponentIndex[Insertion[i]]))
 			{
-				ensureMsgf(false, TEXT("No origin in this component"));
+				InsertionOnlyComponents.Add(ComponentIndex[Insertion[i]]);
 			}
 			else
 			{
 				ComponentInsertions[ComponentToMuscleIndex[ComponentIndex[Insertion[i]]]].Add(Insertion[i]);
 			}
+		}
+		for (int32 ComponentIdx: InsertionOnlyComponents)
+		{
+			UE_LOG(LogDataflowMuscleActivationFacade, Warning, TEXT("Geometry %d has only insertions but no origins."), ComponentIdx);
 		}
 		MuscleActivationElements.SetNum(ComponentOrigins.Num());
 		for (int32 ElemIdx = 0; ElemIdx < Elements.Num(); ElemIdx++)
@@ -231,13 +395,78 @@ namespace GeometryCollection::Facades
 					FVector3f U = (V ^ W).GetSafeNormal();
 					W = (U ^ V).GetSafeNormal();
 					MuscleActivationData.FiberDirectionMatrix[LocalElemIdx] = Chaos::PMatrix33d(V, W, U);
-					//Muscle contraction volume scale
-					MuscleActivationData.ContractionVolumeScale[LocalElemIdx] = InContractionVolumeScale;
 				}
+				MuscleActivationData.ContractionVolumeScale.Init(InContractionVolumeScale, MuscleActivationElements[MuscleComponentIdx].Num());
 				AddMuscleActivationData(MuscleActivationData);
 			}
 		}
 		return true;
+	}
+
+	void FMuscleActivationFacade::UpdateGlobalMuscleActivationParameters(
+		float InGlobalContractionVolumeScale,
+		float InGlobalFiberLengthRatioAtMaxActivation,
+		float InGlobalMuscleLengthRatioThresholdForMaxActivation,
+		float InGlobalInflationVolumeScale)
+	{
+		check(!IsConst());
+		for (int32 MuscleIndex = 0; MuscleIndex < NumMuscles(); ++MuscleIndex)
+		{
+			UpdateMuscleActivationParameters(
+				MuscleIndex,
+				InGlobalContractionVolumeScale,
+				InGlobalFiberLengthRatioAtMaxActivation,
+				InGlobalMuscleLengthRatioThresholdForMaxActivation,
+				InGlobalInflationVolumeScale);
+		}
+	}
+
+	bool FMuscleActivationFacade::UpdateMuscleActivationParameters(
+		int32 MuscleIndex,
+		float InContractionVolumeScale,
+		float InFiberLengthRatioAtMaxActivation,
+		float InMuscleLengthRatioThresholdForMaxActivation,
+		float InInflationVolumeScale)
+	{
+		check(!IsConst());
+		if (IsValidMuscleIndex(MuscleIndex))
+		{
+			FMuscleActivationData MuscleActivationData = GetMuscleActivationData(MuscleIndex);
+			MuscleActivationData.ContractionVolumeScale.Init(InContractionVolumeScale, MuscleActivationData.MuscleActivationElement.Num());
+			MuscleActivationData.FiberLengthRatioAtMaxActivation = InFiberLengthRatioAtMaxActivation;
+			MuscleActivationData.MuscleLengthRatioThresholdForMaxActivation = InMuscleLengthRatioThresholdForMaxActivation;
+			MuscleActivationData.InflationVolumeScale = InInflationVolumeScale;
+			UpdateMuscleActivationData(MuscleIndex, MuscleActivationData);
+			return true;
+		}
+		return false;
+	}
+
+	void FMuscleActivationFacade::UpdateGlobalLengthActivationCurve(const Chaos::FLinearCurve& InGlobalLengthActivationCurve)
+	{
+		check(!IsConst());
+		for (int32 MuscleIndex = 0; MuscleIndex < NumMuscles(); ++MuscleIndex)
+		{
+			UpdateLengthActivationCurve(MuscleIndex, InGlobalLengthActivationCurve);
+		}
+	}
+
+	void FMuscleActivationFacade::UpdateLengthActivationCurve(int32 MuscleIndex, const Chaos::FLinearCurve& InLengthActivationCurve)
+	{
+		check(!IsConst());
+		if (LengthActivationCurveAttribute.IsValid() && IsValidMuscleIndex(MuscleIndex))
+		{
+			LengthActivationCurveAttribute.Modify()[MuscleIndex] = InLengthActivationCurve;
+		}
+	}
+
+	Chaos::FLinearCurve FMuscleActivationFacade::GetLengthActivationCurve(int32 MuscleIndex) const
+	{
+		if (LengthActivationCurveAttribute.IsValid() && LengthActivationCurveAttribute.IsValidIndex(MuscleIndex))
+		{
+			return LengthActivationCurveAttribute[MuscleIndex];
+		}
+		return Chaos::FLinearCurve();
 	}
 
 	TArray<TArray<TArray<FVector3f>>> FMuscleActivationFacade::BuildStreamlines(const TArray<int32>& Origin, const TArray<int32>& Insertion,
@@ -247,7 +476,7 @@ namespace GeometryCollection::Facades
 		TArray<TArray<TArray<FVector3f>>> MuscleLineSegments;
 		TArray<int32> StreamlineStartElements;
 		// Vertices and fiber field
-		if (!(ConstCollection.FindAttribute<FVector3f>("Vertex", "Vertices")
+		if (!(ConstCollection.FindAttribute<FVector3f>("Vertex", FGeometryCollection::VerticesGroup)
 			&& ConstCollection.FindAttribute<FIntVector4>("Tetrahedron", "Tetrahedral")
 			&& ConstCollection.FindAttribute<FVector3f>("FiberDirection", "Tetrahedral")
 			&& ConstCollection.FindAttribute<int32>("TetrahedronStart", FGeometryCollection::GeometryGroup)
@@ -255,7 +484,7 @@ namespace GeometryCollection::Facades
 		{
 			return MuscleLineSegments;
 		}
-		const TArray<FVector3f>& Vertices = ConstCollection.FindAttribute<FVector3f>("Vertex", "Vertices")->GetConstArray();
+		const TArray<FVector3f>& Vertices = ConstCollection.FindAttribute<FVector3f>("Vertex", FGeometryCollection::VerticesGroup)->GetConstArray();
 		const TArray<FIntVector4>& Elements = ConstCollection.FindAttribute<FIntVector4>("Tetrahedron", "Tetrahedral")->GetConstArray();
 		const TArray<FVector3f>& FiberDirections = ConstCollection.FindAttribute<FVector3f>("FiberDirection", "Tetrahedral")->GetConstArray();
 		const TArray<int32>& TetrahedronStart = ConstCollection.FindAttribute<int32>("TetrahedronStart", FGeometryCollection::GeometryGroup)->GetConstArray();
@@ -511,4 +740,33 @@ namespace GeometryCollection::Facades
 		}
 		return MuscleLineSegments;
 	}
-}
+
+	int32 FMuscleActivationFacade::AssignCurveName(const FString& CurveName, const FString& MuscleName)
+	{
+		check(!IsConst());
+		const int32 MuscleIdx = FindMuscleIndexByName(MuscleName);
+		if (MuscleActivationCurveNameAttribute.IsValidIndex(MuscleIdx))
+		{
+			MuscleActivationCurveNameAttribute.Modify()[MuscleIdx] = CurveName;
+		}
+		return MuscleIdx;
+	}
+
+	TArray<int32> FMuscleActivationFacade::FindMuscleIndexByCurveName(const FString& CurveName) const
+	{
+		TArray<int32> MuscleIndices;
+		if (MuscleActivationCurveNameAttribute.IsValid())
+		{
+			for (int32 MuscleIdx = 0; MuscleIdx < NumMuscles(); ++MuscleIdx)
+			{
+				//Animation curve name becomes lower case somehow after update, IgnoreCase here
+				if (MuscleActivationCurveNameAttribute[MuscleIdx].Equals(CurveName, ESearchCase::IgnoreCase)) 
+				{
+					MuscleIndices.Add(MuscleIdx);
+				}
+			}
+		}
+		return MuscleIndices;
+	}
+} // end namespace GeometryCollection::Facades
+

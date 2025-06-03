@@ -48,7 +48,7 @@ private:
 			return MakeUnique<FTCPTransport>();
 		}
 
-		if (HostIp.StartsWith(TEXT("platform://")))
+		if (HostIp.StartsWith(TEXT("platform://")) || HostIp.Equals(TEXT("PlatformProtocol"), ESearchCase::IgnoreCase))
 		{
 			if (FPlatformMisc::GetPlatformHostCommunication().Available())
 			{
@@ -127,7 +127,7 @@ private:
 			ServerStartupWaitTime = FTimespan::FromSeconds(ServerWaitTimeInSeconds);
 		}
 
-		if (FParse::Param(FCommandLine::Get(), TEXT("ZenPlatformProtocol")))
+		if (FParse::Param(FCommandLine::Get(), TEXT("ZenPlatformProtocol")) || FParse::Param(FCommandLine::Get(), TEXT("PlatformProtocol")))
 		{
 			HostIpList.Add("platform://");
 		}

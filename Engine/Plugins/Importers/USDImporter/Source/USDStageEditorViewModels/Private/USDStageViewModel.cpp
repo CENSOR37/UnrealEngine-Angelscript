@@ -8,7 +8,6 @@
 #include "USDConversionUtils.h"
 #include "USDErrorUtils.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDStageActor.h"
 #include "USDStageImportContext.h"
@@ -56,7 +55,7 @@ void FUsdStageViewModel::NewStage()
 {
 	FScopedTransaction Transaction(LOCTEXT("NewStageTransaction", "Created new USD stage"));
 
-	UsdUtils::StartMonitoringErrors();
+	FScopedUsdMessageLog ScopedLog;
 
 	if (!UsdStageActor.IsValid())
 	{
@@ -69,13 +68,11 @@ void FUsdStageViewModel::NewStage()
 		StageActor->Modify();
 		StageActor->NewStage();
 	}
-
-	UsdUtils::ShowErrorsAndStopMonitoring();
 }
 
 void FUsdStageViewModel::OpenStage(const TCHAR* FilePath)
 {
-	UsdUtils::StartMonitoringErrors();
+	FScopedUsdMessageLog ScopedLog;
 
 	if (!UsdStageActor.IsValid())
 	{
@@ -90,10 +87,83 @@ void FUsdStageViewModel::OpenStage(const TCHAR* FilePath)
 	}
 	else
 	{
-		UE_LOG(LogUsd, Error, TEXT("Failed to find a AUsdStageActor that could open stage '%s'!"), FilePath);
+		USD_LOG_ERROR(TEXT("Failed to find a AUsdStageActor that could open stage '%s'!"), FilePath);
+	}
+}
+
+void FUsdStageViewModel::SetLoadAllRule()
+{
+#if USE_USD_SDK
+	if (!UsdStageActor.IsValid())
+	{
+		return;
 	}
 
-	UsdUtils::ShowErrorsAndStopMonitoring();
+	// This will set what happens to payloads on any other future stages this stage actor opens
+	UsdStageActor->SetInitialLoadSet(EUsdInitialLoadSet::LoadAll);
+
+	// This will toggle all current payloads, and set what happens to any future payloads that
+	// are created on the currently opened stage
+	if (UE::FUsdStage Stage = UsdStageActor->GetOrOpenUsdStage())
+	{
+		FScopedUsdAllocs Allocs;
+
+		pxr::SdfChangeBlock Block;
+
+		pxr::UsdStageRefPtr UsdStage = pxr::UsdStageRefPtr(Stage);
+		UsdStage->SetLoadRules(pxr::UsdStageLoadRules::LoadAll());
+	}
+#endif	  // USE_USD_SDK
+}
+
+void FUsdStageViewModel::SetLoadNoneRule()
+{
+#if USE_USD_SDK
+	if (!UsdStageActor.IsValid())
+	{
+		return;
+	}
+
+	UsdStageActor->SetInitialLoadSet(EUsdInitialLoadSet::LoadNone);
+
+	// This will toggle all current payloads, and set what happens to any future payloads that
+	// are created on the currently opened stage
+	if (UE::FUsdStage Stage = UsdStageActor->GetOrOpenUsdStage())
+	{
+		FScopedUsdAllocs Allocs;
+
+		pxr::SdfChangeBlock Block;
+
+		pxr::UsdStageRefPtr UsdStage = pxr::UsdStageRefPtr(Stage);
+		UsdStage->SetLoadRules(pxr::UsdStageLoadRules::LoadNone());
+	}
+#endif	  // USE_USD_SDK
+}
+
+bool FUsdStageViewModel::HasDefaultLoadRule()
+{
+#if USE_USD_SDK
+	if (!UsdStageActor.IsValid())
+	{
+		return true;
+	}
+
+	// This will toggle all current payloads, and set what happens to any future payloads that
+	// are created on the currently opened stage
+	if (UE::FUsdStage Stage = UsdStageActor->GetOrOpenUsdStage())
+	{
+		FScopedUsdAllocs Allocs;
+
+		pxr::UsdStageRefPtr UsdStage = pxr::UsdStageRefPtr(Stage);
+
+		pxr::UsdStageLoadRules Rules = UsdStage->GetLoadRules();
+		Rules.Minimize();
+
+		return Rules == pxr::UsdStageLoadRules::LoadNone() || Rules == pxr::UsdStageLoadRules::LoadAll();
+	}
+#endif	  // USE_USD_SDK
+
+	return true;
 }
 
 void FUsdStageViewModel::ReloadStage()
@@ -116,7 +186,8 @@ void FUsdStageViewModel::ReloadStage()
 
 	if (UsdStage)
 	{
-		UsdUtils::StartMonitoringErrors();
+		FScopedUsdMessageLog ScopedLog;
+
 		{
 			FScopedUsdAllocs Allocs;
 
@@ -154,7 +225,7 @@ void FUsdStageViewModel::ReloadStage()
 			UsdUtils::GetUEPersistentStateSublayer(Stage, bCreateIfNeeded);
 		}
 
-		if (UsdUtils::ShowErrorsAndStopMonitoring())
+		if (FUsdLogManager::HasAccumulatedErrors())
 		{
 			return;
 		}
@@ -212,7 +283,7 @@ void FUsdStageViewModel::SaveStage()
 		{
 			FScopedUsdAllocs UsdAllocs;
 
-			UsdUtils::StartMonitoringErrors();
+			FScopedUsdMessageLog ScopedLog;
 
 			// Save layers manually instead of calling UsdStage::Save(). This is roughly the same implementation anyway, except
 			// that UsdStage::Save() will ignore a layer if it also happens to be added as a sublayer to a session layer, and
@@ -226,8 +297,6 @@ void FUsdStageViewModel::SaveStage()
 			}
 
 			UsdViewModelImpl::SaveUEStateLayer(UsdStage);
-
-			UsdUtils::ShowErrorsAndStopMonitoring(LOCTEXT("USDSaveError", "Failed to save current USD Stage!\nCheck the Output Log for details."));
 		}
 	}
 #endif	  // #if USE_USD_SDK
@@ -243,11 +312,11 @@ void FUsdStageViewModel::SaveStageAs(const TCHAR* FilePath)
 	{
 		if (UE::FUsdStage UsdStage = UsdStageActor->GetOrOpenUsdStage())
 		{
-			UsdUtils::StartMonitoringErrors();
+			FScopedUsdMessageLog ScopedLog;
 
 			if (UE::FSdfLayer RootLayer = UsdStage.GetRootLayer())
 			{
-				if (pxr::SdfLayerRefPtr(RootLayer)->Export(TCHAR_TO_ANSI(FilePath)))
+				if (pxr::SdfLayerRefPtr(RootLayer)->Export(TCHAR_TO_UTF8(FilePath)))
 				{
 					FScopedUnrealAllocs UEAllocs;
 
@@ -287,9 +356,6 @@ void FUsdStageViewModel::SaveStageAs(const TCHAR* FilePath)
 					UsdViewModelImpl::SaveUEStateLayer(UsdStage);
 				}
 			}
-
-			UsdUtils::ShowErrorsAndStopMonitoring(LOCTEXT("USDSaveAsError", "Failed to SaveAs current USD Stage!\nCheck the Output Log for details.")
-			);
 		}
 	}
 #endif	  // #if USE_USD_SDK
@@ -325,6 +391,7 @@ void FUsdStageViewModel::ImportStage(const TCHAR* TargetContentFolder, UUsdStage
 		ImportContext.ImportOptions->ImportTimeCode = StageActor->GetTime();
 		ImportContext.ImportOptions->NaniteTriangleThreshold = StageActor->NaniteTriangleThreshold;
 		ImportContext.ImportOptions->RootMotionHandling = StageActor->RootMotionHandling;
+		ImportContext.ImportOptions->FallbackCollisionType = StageActor->FallbackCollisionType;
 		ImportContext.ImportOptions->SubdivisionLevel = StageActor->SubdivisionLevel;
 		ImportContext.ImportOptions->MetadataOptions = StageActor->MetadataOptions;
 		ImportContext.ImportOptions->KindsToCollapse = StageActor->KindsToCollapse;

@@ -5,6 +5,7 @@
 #include "ChaosLog.h"
 #include "Dataflow/DataflowInputOutput.h"
 #include "Dataflow/DataflowArchive.h"
+#include "Dataflow/DataflowGraph.h"
 #include "Serialization/ObjectWriter.h"
 #include "Serialization/ObjectReader.h"
 #include "Templates/TypeHash.h"
@@ -21,6 +22,10 @@ const FLinearColor FDataflowNode::DefaultNodeTitleColor = FLinearColor(1.f, 1.f,
 const FLinearColor FDataflowNode::DefaultNodeBodyTintColor = FLinearColor(0.f, 0.f, 0.f, 0.5f);
 
 const FName FDataflowAnyType::TypeName = TEXT("FDataflowAnyType");
+
+bool bDataflowEnableGraphEval = true;
+FAutoConsoleVariableRef CVARDataflowEnableGraphEval(TEXT("p.Dataflow.EnableGraphEval"), bDataflowEnableGraphEval,
+	TEXT("Enable automatic graph evaluation in the Dataflow Editor. [def:true]"));
 
 namespace UE::Dataflow::Private
 {
@@ -104,6 +109,54 @@ static TArray<FString> GetPinMetaDataFromProperty(const FProperty* Property)
 	return MetaDataStrArr;
 }
 };
+
+FDataflowNode::FDataflowNode()
+	: Guid(FGuid())
+	, Name("Invalid")
+	, LastModifiedTimestamp(UE::Dataflow::FTimestamp::Invalid)
+{
+}
+
+FDataflowNode::FDataflowNode(const UE::Dataflow::FNodeParameters& Param, FGuid InGuid)
+	: Guid(InGuid)
+	, Name(Param.Name)
+	, LastModifiedTimestamp(UE::Dataflow::FTimestamp::Invalid)
+{
+	if (IDataflowGraphInterface* Interface = Cast<IDataflowGraphInterface>(Param.OwningObject))
+	{
+		WeakDataflowGraph = Interface->GetDataflowGraph().ToWeakPtr();
+	}
+}
+
+FDataflowConnection* FDataflowNode::FindConnection(const UE::Dataflow::FConnectionKey& Key)
+{
+	FDataflowConnection* Connection = FindInput(Key);
+	if (!Connection)
+	{
+		Connection = FindOutput(Key);
+	}
+	return Connection;
+}
+
+const FDataflowConnection* FDataflowNode::FindConnection(const UE::Dataflow::FConnectionKey& Key) const
+{
+	const FDataflowConnection* Connection = FindInput(Key);
+	if (!Connection)
+	{
+		Connection = FindOutput(Key);
+	}
+	return Connection;
+}
+
+FDataflowConnection* FDataflowNode::FindConnection(const UE::Dataflow::FConnectionReference& Reference)
+{
+	FDataflowConnection* Connection = FindInput(Reference);
+	if (!Connection)
+	{
+		Connection = FindOutput(Reference);
+	}
+	return Connection;
+}
 
 //
 // Inputs
@@ -272,6 +325,7 @@ void FDataflowNode::ClearInputs()
 		delete Con;
 	}
 	ExpandedInputs.Reset();
+	InputArrayProperties.Reset();
 }
 
 bool FDataflowNode::HasHideableInputs() const
@@ -309,9 +363,7 @@ void FDataflowNode::AddOutput(FDataflowOutput* InPtr)
 {
 	if (InPtr)
 	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-		for (const TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 		{
 			const FDataflowOutput* const Out = Elem.Value;
 			ensureMsgf(!Out->GetName().IsEqual(InPtr->GetName()), TEXT("Add Output Failed: Existing Node output already defined with name (%s)"), *InPtr->GetName().ToString());
@@ -319,21 +371,20 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		check(InPtr->GetOwningNode() == this);
 
-		const uint32 PropertyOffset = InPtr->GetOffset();
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-		if (ensure(!Outputs.Contains(PropertyOffset)))
+
+		check(InPtr->GetOwningNode() == this);
+
+		const UE::Dataflow::FConnectionKey Key(InPtr->GetOffset(), InPtr->GetContainerIndex(), InPtr->GetContainerElementOffset());
+		if (ensure(!ExpandedOutputs.Contains(Key)))
 		{
-			Outputs.Add(PropertyOffset, InPtr);
+			ExpandedOutputs.Add(Key, InPtr);
 		}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 }
 
 FDataflowOutput* FDataflowNode::FindOutput(uint32 InGuidHash)
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 	{
 		FDataflowOutput* const Con = Elem.Value;
 		if (GetTypeHash(Con->GetGuid()) == InGuidHash)
@@ -347,9 +398,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 FDataflowOutput* FDataflowNode::FindOutput(FName InName)
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 	{
 		FDataflowOutput* const Con = Elem.Value;
 		if (Con->GetName().IsEqual(InName))
@@ -362,9 +411,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 const FDataflowOutput* FDataflowNode::FindOutput(FName InName) const
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (const TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 	{
 		const FDataflowOutput* const Con = Elem.Value;
 		if (Con->GetName().IsEqual(InName))
@@ -377,9 +424,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 const FDataflowOutput* FDataflowNode::FindOutput(uint32 InGuidHash) const
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (const TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 	{
 		const FDataflowOutput* const Con = Elem.Value;
 		if (GetTypeHash(Con->GetGuid()) == InGuidHash)
@@ -392,9 +437,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 const FDataflowOutput* FDataflowNode::FindOutput(const UE::Dataflow::FConnectionKey& Key) const
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	if (const FDataflowOutput* const* Con = Outputs.Find(Key.Offset))
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	if (const FDataflowOutput* const* Con = ExpandedOutputs.Find(Key))
 	{
 		check(*Con);
 		return *Con;
@@ -410,14 +453,24 @@ const FDataflowOutput* FDataflowNode::FindOutput(const UE::Dataflow::FConnection
 		check(Con->RealAddress() == Reference.Reference);
 		return Con;
 	}
+	if (Reference.ContainerReference == nullptr && !OutputArrayProperties.IsEmpty())
+	{
+		// Search through all connections to see if Reference is the RealAddress of an array property.
+		for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
+		{
+			FDataflowOutput* const Con = Elem.Value;
+			if (Con->RealAddress() == Reference.Reference)
+			{
+				return Con;
+			}
+		}
+	}
 	return nullptr;
 }
 
 FDataflowOutput* FDataflowNode::FindOutput(const UE::Dataflow::FConnectionKey& Key)
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	if (FDataflowOutput* const* Con = Outputs.Find(Key.Offset))
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	if (FDataflowOutput* const* Con = ExpandedOutputs.Find(Key))
 	{
 		check(*Con);
 		return *Con;
@@ -433,14 +486,24 @@ FDataflowOutput* FDataflowNode::FindOutput(const UE::Dataflow::FConnectionRefere
 		check(Con->RealAddress() == Reference.Reference);
 		return Con;
 	}
+	if (Reference.ContainerReference == nullptr && !OutputArrayProperties.IsEmpty())
+	{
+		// Search through all connections to see if Reference is the RealAddress of an array property.
+		for (TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
+		{
+			FDataflowOutput* Con = Elem.Value;
+			if (Con->RealAddress() == Reference.Reference)
+			{
+				return Con;
+			}
+		}
+	}
 	return nullptr;
 }
 
 const FDataflowOutput* FDataflowNode::FindOutput(const FGuid& InGuid) const
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (const TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 	{
 		const FDataflowOutput* const Con = Elem.Value;
 		if (Con->GetGuid() == InGuid)
@@ -453,41 +516,32 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 int32 FDataflowNode::NumOutputs() const
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	return Outputs.Num();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return ExpandedOutputs.Num();
 }
 
 
 TArray< FDataflowOutput* > FDataflowNode::GetOutputs() const
 {
 	TArray< FDataflowOutput* > Result;
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	Outputs.GenerateValueArray(Result);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	ExpandedOutputs.GenerateValueArray(Result);
 	return Result;
 }
 
 
 void FDataflowNode::ClearOutputs()
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 	{
 		FDataflowOutput* const Con = Elem.Value;
 		delete Con;
 	}
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	Outputs.Reset();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	ExpandedOutputs.Reset();
+	OutputArrayProperties.Reset();
 }
 
 bool FDataflowNode::HasHideableOutputs() const
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (const TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 	{
 		const FDataflowOutput* const Con = Elem.Value;
 		if (Con->GetCanHidePin())
@@ -500,15 +554,53 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool FDataflowNode::HasHiddenOutputs() const
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (const TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 	{
 		const FDataflowOutput* const Con = Elem.Value;
 		if (Con->GetPinIsHidden())
 		{
 			return true;
 		}
+	}
+	return false;
+}
+
+bool FDataflowNode::TryRenameInput(const UE::Dataflow::FConnectionReference& Reference, FName NewName)
+{
+	if (FDataflowInput* InputToRename = FindInput(Reference))
+	{
+		return TryRenameInput(*InputToRename, NewName);
+	}
+	return false;
+}
+
+bool FDataflowNode::TryRenameInput(FDataflowInput& InputToRename, FName NewName)
+{
+	const FDataflowInput* ExistingInputFromName = FindInput(NewName);
+	if (ExistingInputFromName == nullptr || ExistingInputFromName == &InputToRename)
+	{
+		InputToRename.Rename(NewName);
+		return true;
+	}
+	return false;
+}
+
+bool FDataflowNode::TryRenameOutput(const UE::Dataflow::FConnectionReference& Reference, FName NewName)
+{
+	if (FDataflowOutput* OutputToRename = FindOutput(Reference))
+	{
+		return TryRenameOutput(*OutputToRename, NewName);
+	}
+	return false;
+}
+
+bool FDataflowNode::TryRenameOutput(FDataflowOutput& OutputToRename, FName NewName)
+{
+	const FDataflowOutput* ExistingOutputFromName = FindOutput(NewName);
+	if (ExistingOutputFromName == nullptr || ExistingOutputFromName == &OutputToRename)
+	{
+		OutputToRename.Rename(NewName);
+		return true;
 	}
 	return false;
 }
@@ -521,9 +613,7 @@ TArray<UE::Dataflow::FPin> FDataflowNode::GetPins() const
 		const FDataflowInput* const Con = Elem.Value;
 		RetVal.Add({ UE::Dataflow::FPin::EDirection::INPUT,Con->GetType(), Con->GetName(), Con->GetPinIsHidden()});
 	}
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (const TPair<int32, FDataflowOutput*>& Elem : Outputs)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 	{
 		const FDataflowOutput* const Con = Elem.Value;
 		RetVal.Add({ UE::Dataflow::FPin::EDirection::OUTPUT,Con->GetType(), Con->GetName(), Con->GetPinIsHidden() });
@@ -551,9 +641,7 @@ void FDataflowNode::UnregisterPinConnection(const UE::Dataflow::FPin& Pin)
 	}
 	else if (Pin.Direction == UE::Dataflow::FPin::EDirection::OUTPUT)
 	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-		for (TMap<int32, FDataflowOutput*>::TIterator Iter = Outputs.CreateIterator(); Iter; ++Iter)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		for (TMap<UE::Dataflow::FConnectionKey, FDataflowOutput*>::TIterator Iter = ExpandedOutputs.CreateIterator(); Iter; ++Iter)
 		{
 			FDataflowOutput* Con = Iter.Value();
 			if (Con->GetName().IsEqual(Pin.Name) && Con->GetType().IsEqual(Pin.Type))
@@ -567,6 +655,33 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 		}
 	}
+}
+
+void FDataflowNode::Freeze(UE::Dataflow::FContext& Context)
+{
+	bIsFrozen = true;
+	for (FDataflowOutput* const Output : GetOutputs())
+	{
+		if (Output && Output->HasConcreteType())
+		{
+			Output->Freeze(Context, FrozenProperties);
+		}
+	}
+}
+
+void FDataflowNode::Unfreeze(UE::Dataflow::FContext& Context)
+{
+	FrozenProperties.Reset();
+	bIsFrozen = false;
+
+	Invalidate();
+}
+
+bool FDataflowNode::IsActive(bool bCheckFlagOnly) const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return bActive && (bCheckFlagOnly || bDataflowEnableGraphEval);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void FDataflowNode::Invalidate(const UE::Dataflow::FTimestamp& InModifiedTimestamp)
@@ -583,16 +698,21 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until LastModifiedTimestamp becomes priv
 	if (LastModifiedTimestamp < InModifiedTimestamp)
 	{
 		LastModifiedTimestamp = InModifiedTimestamp;
-		for (TPair<int32, FDataflowOutput*>& Elem : Outputs)
+
+		if (OnNodeInvalidatedDelegate.IsBound())
+		{
+			OnNodeInvalidatedDelegate.Broadcast(this);
+		}
+
+		// propagate to downstream
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		for (TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Elem : ExpandedOutputs)
 		{
 			FDataflowOutput* const Con = Elem.Value;
 			Con->Invalidate(InModifiedTimestamp);
 		}
 
 		OnInvalidate();
-
-		OnNodeInvalidatedDelegate.Broadcast(this);
 	}
 }
 
@@ -616,7 +736,14 @@ const FProperty* FDataflowNode::FindProperty(const UStruct* Struct, const FName&
 	{
 		TArray<const FProperty*> PropertyChain;
 		PropertyIt.GetPropertyChain(PropertyChain);
-		if (GetPropertyFullNameString(PropertyChain, INDEX_NONE) == PropertyFullNameStringIndexNone)
+		const FString FullName = GetPropertyFullNameString(PropertyChain, INDEX_NONE);
+		
+		if (PropertyFullNameStringIndexNone.Left(FullName.Len()) != FullName)
+		{
+			PropertyIt.SkipRecursiveProperty();
+			continue;
+		}
+		if(PropertyFullNameStringIndexNone.Len() == FullName.Len())
 		{
 			Property = PropertyIt.Key();
 			if (OutPropertyChain)
@@ -667,6 +794,10 @@ UE::Dataflow::FConnectionKey FDataflowNode::GetKeyFromReference(const UE::Datafl
 	Key.ContainerIndex = Reference.Index;
 	Key.ContainerElementOffset = INDEX_NONE;
 	if (const FArrayProperty* const* ArrayProperty = InputArrayProperties.Find(Key.Offset))
+	{
+		Key.ContainerElementOffset = UE::Dataflow::Private::GetArrayElementOffsetFromReference(*ArrayProperty, Reference);
+	}
+	if (const FArrayProperty* const* ArrayProperty = OutputArrayProperties.Find(Key.Offset))
 	{
 		Key.ContainerElementOffset = UE::Dataflow::Private::GetArrayElementOffsetFromReference(*ArrayProperty, Reference);
 	}
@@ -776,9 +907,8 @@ void FDataflowNode::InitConnectionParametersFromPropertyReference(const FStructO
 	TArray<const FProperty*> PropertyChain;
 	const FProperty& Property = FindPropertyChecked(Struct, PropertyRef, PropertyName, &PropertyChain);
 	check(PropertyChain.Num());
-	FString ExtendedType;
-	const FString CPPType = Property.GetCPPType(&ExtendedType);
-	OutParams.Type = FName(CPPType + ExtendedType);
+
+	OutParams.Type = FDataflowConnection::GetTypeNameFromProperty(&Property);
 	OutParams.Name = GetPropertyFullName(PropertyChain);
 	OutParams.Property = &Property;
 	OutParams.Owner = this;
@@ -796,6 +926,13 @@ FDataflowInput& FDataflowNode::RegisterInputConnectionInternal(const UE::Dataflo
 	check(Input->RealAddress() == Reference.Reference);
 	AddInput(Input);
 	check(FindInput(Reference) == Input);
+
+#if WITH_EDITORONLY_DATA
+	if (Input->GetProperty()->HasMetaData("DataflowIntrinsic"))
+	{
+		Input->SetIsRequired(true);
+	}
+#endif
 
 	return *Input;
 }
@@ -842,9 +979,7 @@ FDataflowInput& FDataflowNode::RegisterInputArrayConnectionInternal(const UE::Da
 	check(InputParams.Property);
 
 	PropertyChain.Append(ArrayPropertyChain);
-	FString ExtendedType;
-	const FString CPPType = InputParams.Property->GetCPPType(&ExtendedType);
-	InputParams.Type = FName(CPPType + ExtendedType);
+	InputParams.Type = FDataflowConnection::GetTypeNameFromProperty(InputParams.Property);
 	InputParams.Name = GetPropertyFullName(PropertyChain, Reference.Index);
 	InputParams.InnerOffset = UE::Dataflow::Private::GetArrayElementOffsetFromReference(InputParams.ArrayProperty, Reference);
 
@@ -856,11 +991,73 @@ FDataflowInput& FDataflowNode::RegisterInputArrayConnectionInternal(const UE::Da
 	return *Input;
 }
 
+FDataflowOutput& FDataflowNode::RegisterOutputArrayConnectionInternal(const UE::Dataflow::FConnectionReference& Reference, const FName& ElementPropertyName, const FName& ArrayPropertyName)
+{
+	TUniquePtr<FStructOnScope> ScriptOnStruct = TUniquePtr<FStructOnScope>(NewStructOnScope());
+	check(ScriptOnStruct);
+	const UStruct* Struct = ScriptOnStruct->GetStruct();
+	check(Struct);
+	UE::Dataflow::FArrayOutputParameters OutputParams;
+	OutputParams.Owner = this;
+
+	// Find the Array property.
+	TArray<const FProperty*> ArrayPropertyChain;
+	for (FPropertyValueIterator PropertyIt(FArrayProperty::StaticClass(), Struct, this); PropertyIt; ++PropertyIt)
+	{
+		if (Reference.ContainerReference == PropertyIt.Value() && (ArrayPropertyName == NAME_None || ArrayPropertyName == PropertyIt.Key()->GetName()))
+		{
+			OutputParams.ArrayProperty = CastFieldChecked<FArrayProperty>(PropertyIt.Key());
+			OutputParams.Offset = GetConnectionOffsetFromReference(Reference.ContainerReference);
+			PropertyIt.GetPropertyChain(ArrayPropertyChain);
+			break;
+		}
+	}
+
+	check(OutputParams.ArrayProperty);
+
+	// Find the element property
+	TArray<const FProperty*> PropertyChain;
+	const void* const AddressAtIndex = OutputParams.ArrayProperty->GetValueAddressAtIndex_Direct(OutputParams.ArrayProperty->Inner, const_cast<void*>(Reference.ContainerReference), Reference.Index);
+	if (AddressAtIndex == Reference.Reference && (ElementPropertyName == NAME_None || ElementPropertyName == OutputParams.ArrayProperty->Inner->GetName()))
+	{
+		OutputParams.Property = OutputParams.ArrayProperty->Inner;
+		PropertyChain = { OutputParams.ArrayProperty->Inner };
+	}
+	else if (const FStructProperty* const InnerStruct = CastField<FStructProperty>(OutputParams.ArrayProperty->Inner))
+	{
+		OutputParams.Property = &UE::Dataflow::Private::FindPropertyChecked(InnerStruct->Struct, AddressAtIndex, Reference.Reference, ElementPropertyName, &PropertyChain);
+		PropertyChain.Add(InnerStruct);
+	}
+
+	check(OutputParams.Property);
+
+	PropertyChain.Append(ArrayPropertyChain);
+	OutputParams.Type = FDataflowConnection::GetTypeNameFromProperty(OutputParams.Property);
+	OutputParams.Name = GetPropertyFullName(PropertyChain, Reference.Index);
+	OutputParams.InnerOffset = UE::Dataflow::Private::GetArrayElementOffsetFromReference(OutputParams.ArrayProperty, Reference);
+
+	InputArrayProperties.Emplace(OutputParams.Offset, OutputParams.ArrayProperty);
+
+	FDataflowOutput* const Output = new FDataflowArrayOutput(Reference.Index, OutputParams);
+	AddOutput(Output);
+	check(FindOutput(Reference) == Output);
+	return *Output;
+}
+
 void FDataflowNode::UnregisterInputConnection(const UE::Dataflow::FConnectionKey& Key)
 {
 	if (ExpandedInputs.Remove(Key))
 	{
 		// Invalidate graph as this input might have had connections
+		Invalidate();
+	}
+}
+
+void FDataflowNode::UnregisterOutputConnection(const UE::Dataflow::FConnectionKey& Key)
+{
+	if (ExpandedOutputs.Remove(Key))
+	{
+		// Invalidate graph as this output might have had connections
 		Invalidate();
 	}
 }
@@ -1064,7 +1261,7 @@ bool FDataflowNode::ValidateConnections()
 			}
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-			for (const TPair<int, FDataflowOutput*>& Output : Outputs)
+			for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& Output : ExpandedOutputs)
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			{
 				FDataflowOutput* OutputVal = Output.Value;
@@ -1221,6 +1418,11 @@ void FDataflowNode::CopyNodeProperties(const TSharedPtr<FDataflowNode> CopyFromD
 	this->SerializeInternal(ArReader);
 }
 
+TSharedPtr<UE::Dataflow::FGraph> FDataflowNode::GetDataflowGraph() const
+{
+	return WeakDataflowGraph.Pin();
+}
+
 void FDataflowNode::ForwardInput(UE::Dataflow::FContext& Context, const UE::Dataflow::FConnectionReference& InputReference, const UE::Dataflow::FConnectionReference& Reference) const
 {
 	if (const FDataflowOutput* Output = FindOutput(Reference))
@@ -1228,7 +1430,6 @@ void FDataflowNode::ForwardInput(UE::Dataflow::FContext& Context, const UE::Data
 		if (const FDataflowInput* Input = FindInput(InputReference))
 		{
 			// we need to pull the value first so the upstream of the graph evaluate 
-			Input->PullValue(Context);
 			Output->ForwardInput(Input, Context);
 		}
 		else
@@ -1242,15 +1443,56 @@ void FDataflowNode::ForwardInput(UE::Dataflow::FContext& Context, const UE::Data
 	}
 }
 
+void FDataflowNode::SetArraySizeFromInput(UE::Dataflow::FContext& Context, const UE::Dataflow::FConnectionReference& InputReference, const int32* OutputReference) const
+{
+	int32 OutSize = 0;
+	if (const FDataflowInput* ArrayInput = FindInput(InputReference))
+	{
+		if (ArrayInput->IsConnected())
+		{
+			// Pull the value to populate the cache
+			ArrayInput->PullValue(Context);
+
+			OutSize = Context.GetArraySizeFromData(ArrayInput->GetConnection()->CacheKey());
+		}
+	}
+	SetValue(Context, OutSize, OutputReference);
+}
+
+void FDataflowNode::SetArrayElementFromInput(UE::Dataflow::FContext& Context, const UE::Dataflow::FConnectionReference& InputReference, int32 Index, const void* OutputReference) const
+{
+	if (const FDataflowOutput* Output = FindOutput(OutputReference))
+	{
+		if (const FDataflowInput* ArrayInput = FindInput(InputReference))
+		{
+			if (ArrayInput->IsConnected())
+			{
+				// Pull the value to populate the cache
+				ArrayInput->PullValue(Context);
+
+				const UE::Dataflow::FContextCacheKey ArrayKey = ArrayInput->GetConnection()->CacheKey();
+				const UE::Dataflow::FContextCacheKey ElementKey = Output->CacheKey();
+
+				Context.SetArrayElementFromData(ArrayKey, Index, ElementKey, Output->GetProperty(), Output->GetOwningNodeGuid(), Output->GetOwningNodeValueHash(), Output->GetOwningNodeTimestamp());
+				return;
+			}
+		}
+		// at least return a default value 
+		Output->SetNullValue(Context);
+	}
+}
+
 bool FDataflowNode::TrySetConnectionType(FDataflowConnection* Connection, FName NewType)
 {
 	if (Connection)
 	{
 		if (Connection->IsAnyType() && Connection->GetType() != NewType && !FDataflowConnection::IsAnyType(NewType))
 		{
-			Connection->SetConcreteType(NewType);
-			NotifyConnectionTypeChanged(Connection);
-			return true;
+			if (SetConnectionConcreteType(Connection, NewType))
+			{
+				NotifyConnectionTypeChanged(Connection);
+				return true;
+			}
 		}
 	}
 	return false;
@@ -1258,8 +1500,11 @@ bool FDataflowNode::TrySetConnectionType(FDataflowConnection* Connection, FName 
 
 void FDataflowNode::NotifyConnectionTypeChanged(FDataflowConnection* Connection)
 {
-	if (Connection->IsAnyType())
+	if (Connection && Connection->IsAnyType())
 	{
+		OnConnectionTypeChanged(*Connection);
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		if (Connection->GetDirection() == UE::Dataflow::FPin::EDirection::INPUT)
 		{
 			OnInputTypeChanged((FDataflowInput*)Connection);
@@ -1268,31 +1513,62 @@ void FDataflowNode::NotifyConnectionTypeChanged(FDataflowConnection* Connection)
 		{
 			OnOutputTypeChanged((FDataflowOutput*)Connection);
 		}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
+}
+
+FName FDataflowNode::GetDependentConnectionType(const FDataflowConnection& SourceConnection, const FDataflowConnection& DependentConnection) const
+{
+	// by default return the same type 
+	return SourceConnection.GetType();
+}
+
+bool FDataflowNode::OnConnectionTypeChanged(const FDataflowConnection& Connection)
+{
+	// detect if any of the dependent connections is connected
+	// because we do not allow connected connectio nto change type
+	const FName DependencyGroup = Connection.GetTypeDependencyGroup();
+	if (DependencyGroup.IsNone())
+	{
+		return false; // no changes
+	}
+
+	// checks if any connection is connected 
+	if (IsAnytypeDependencyConnected(DependencyGroup, &Connection))
+	{
+		return false; // no changes
+	}
+
+	// Change all connection that share the same type dependecy group
+	bool bTypeChanged = false;
+	ForEachConnection(
+		[this, &Connection, &bTypeChanged, &DependencyGroup](FDataflowConnection* OtherConnection)
+		{
+			if (OtherConnection && (OtherConnection->GetTypeDependencyGroup() == DependencyGroup))
+			{
+				const FName NewType = GetDependentConnectionType(Connection, *OtherConnection);
+				SetConnectionConcreteType(OtherConnection, NewType);
+				bTypeChanged = true;
+			}
+			return true;
+		});
+
+	return bTypeChanged;
+}
+
+bool FDataflowNode::SetConnectionConcreteType(const UE::Dataflow::FConnectionKey& ConnectionKey, FName NewType)
+{
+	return SetConnectionConcreteType(FindConnection(ConnectionKey), NewType);
 }
 
 bool FDataflowNode::SetInputConcreteType(const UE::Dataflow::FConnectionReference& InputReference, FName NewType)
 {
-	if (FDataflowInput* Input = FindInput(InputReference))
-	{
-		if (Input->GetType() != NewType)
-		{
-			return Input->SetConcreteType(NewType);
-		}
-	}
-	return false;
+	return SetConnectionConcreteType(FindInput(InputReference), NewType);
 }
 
 bool FDataflowNode::SetOutputConcreteType(const UE::Dataflow::FConnectionReference& OutputReference, FName NewType)
 {
-	if (FDataflowOutput* Output = FindOutput(OutputReference))
-	{
-		if (Output->GetType() != NewType)
-		{
-			return Output->SetConcreteType(NewType);
-		}
-	}
-	return false;
+	return SetConnectionConcreteType(FindOutput(OutputReference), NewType);
 }
 
 bool FDataflowNode::SetAllConnectionConcreteType(FName NewType)
@@ -1300,23 +1576,81 @@ bool FDataflowNode::SetAllConnectionConcreteType(FName NewType)
 	bool bChanged = false;
 	for (const TPair<UE::Dataflow::FConnectionKey, FDataflowInput*>& InputEntry : ExpandedInputs)
 	{
-		FDataflowInput* const Input = InputEntry.Value;
-		if (Input && Input->GetType() != NewType)
-		{
-			bChanged |= Input->SetConcreteType(NewType);
-		}
+		bChanged |= SetConnectionConcreteType(InputEntry.Value, NewType);
 	}
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until Outputs becomes private
-	for (const TPair<int32, FDataflowOutput*>& OutputEntry : Outputs)
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	for (const TPair<UE::Dataflow::FConnectionKey, FDataflowOutput*>& OutputEntry : ExpandedOutputs)
 	{
-		FDataflowOutput* const Output = OutputEntry.Value;
-		if (Output && Output->GetType() != NewType)
+		bChanged |= SetConnectionConcreteType(OutputEntry.Value, NewType);
+	}
+	return bChanged;
+}
+
+bool FDataflowNode::SetConnectionConcreteType(FDataflowConnection* Connection, FName NewType, FName InTypeDependencyGroup)
+{
+	bool bSuccess = false;
+	if (Connection)
+	{
+		if (Connection->GetType() != NewType)
 		{
-			bChanged |= Output->SetConcreteType(NewType);
+			if (TSharedPtr<UE::Dataflow::FGraph> DataflowGraph = GetDataflowGraph())
+			{
+				// first save connections  and disconnect fomr them 
+				TArray<FDataflowConnection*> RemoteConnections;
+				Connection->GetConnections(RemoteConnections);
+				DataflowGraph->ClearConnections(Connection);
+
+				// try changing the type
+				const bool bWasTypeLocked = Connection->IsTypeLocked();
+				Connection->UnlockType();
+
+				bSuccess = Connection->SetConcreteType(NewType);
+
+				// we need to set the lock state before reconnecting because the connect logic will use it 
+				// to know which side of the connection allows changes
+				if (bWasTypeLocked)
+				{
+					Connection->LockType();
+				}
+
+				// now try to reconnect (if the types are no longer compatible, connection will be dropped)
+				for (FDataflowConnection* RemoteConnection : RemoteConnections)
+				{
+					DataflowGraph->Connect(Connection, RemoteConnection);
+				}
+			}
+		}
+		if (InTypeDependencyGroup != NAME_None && Connection->GetTypeDependencyGroup() == NAME_None)
+		{
+			Connection->ForceTypeDependencyGroup(InTypeDependencyGroup);
 		}
 	}
+	return bSuccess;
+}
 
-	return bChanged;
+bool FDataflowNode::IsAnytypeDependencyConnected(FName DependencyGroup, const FDataflowConnection* IgnoreConnection) const
+{
+	if (DependencyGroup.IsNone())
+	{
+		return false; 
+	}
+
+	// first check if any connection is connected 
+	bool bIsAnyDependencyConnected = false;
+	ForEachConnection(
+		[&bIsAnyDependencyConnected, &IgnoreConnection, &DependencyGroup](const FDataflowConnection* Connection)
+		{
+			// ignore the connection that is actively being notified
+			if (Connection
+				&& (Connection->GetTypeDependencyGroup() == DependencyGroup)
+				&& (IgnoreConnection == nullptr || Connection != IgnoreConnection)
+				&& Connection->IsConnected()
+				)
+			{
+				bIsAnyDependencyConnected = true;
+				return false; // stop the iteration
+			}
+			return true;
+		});
+	return bIsAnyDependencyConnected;
 }

@@ -18,6 +18,22 @@
 
 #include "WorldPartition/RuntimeHashSet/StaticSpatialIndex.h"
 
+#if WITH_EDITOR
+TObjectPtr<URuntimePartition> FRuntimePartitionDesc::GetFirstSpatiallyLoadedHLODPartitionAncestor(int32 HLODSetupsIndex)
+{
+	check(HLODSetupsIndex < HLODSetups.Num());
+
+	for (int32 Index = HLODSetupsIndex - 1; Index >= 0; Index--)
+	{
+		if (HLODSetups[Index].bIsSpatiallyLoaded)
+		{
+			return HLODSetups[Index].PartitionLayer;
+		}
+	}
+	return MainLayer;
+}
+#endif
+
 void FRuntimePartitionStreamingData::CreatePartitionsSpatialIndex() const
 {
 	if (!SpatialIndex)
@@ -125,6 +141,53 @@ void URuntimeHashSetExternalStreamingObject::DestroyPartitionsSpatialIndex() con
 		StreamingData.DestroyPartitionsSpatialIndex();
 	}
 }
+
+#if WITH_EDITOR
+void URuntimeHashSetExternalStreamingObject::DumpStateLog(FHierarchicalLogArchive& Ar)
+{
+	Super::DumpStateLog(Ar);
+
+	TArray<const UWorldPartitionRuntimeCell*> StreamingCells;
+	for (const FRuntimePartitionStreamingData& StreamingData : RuntimeStreamingData)
+	{
+		auto HandleStreamingCell = [&StreamingCells](UWorldPartitionRuntimeCell* StreamingCell)
+		{
+			if (!StreamingCell->IsAlwaysLoaded() || !IsRunningCookCommandlet())
+			{
+				StreamingCells.Add(StreamingCell);
+			}
+		};
+
+		for (UWorldPartitionRuntimeCell* StreamingCell : StreamingData.SpatiallyLoadedCells)
+		{
+			HandleStreamingCell(StreamingCell);
+		}
+
+		for (UWorldPartitionRuntimeCell* StreamingCell : StreamingData.NonSpatiallyLoadedCells)
+		{
+			HandleStreamingCell(StreamingCell);
+		}
+	}
+				
+	StreamingCells.Sort([this](const UWorldPartitionRuntimeCell& A, const UWorldPartitionRuntimeCell& B)
+	{
+		if (A.IsAlwaysLoaded() ==  B.IsAlwaysLoaded())
+		{
+			return A.GetFName().LexicalLess(B.GetFName());
+		}
+
+		return A.IsAlwaysLoaded() > B.IsAlwaysLoaded();
+	});
+
+	for (const UWorldPartitionRuntimeCell* StreamingCell : StreamingCells)
+	{
+		FHierarchicalLogArchive::FIndentScope CellIndentScope = Ar.PrintfIndent(TEXT("Content of Cell %s (%s)"), *StreamingCell->GetDebugName(), *StreamingCell->GetName());
+		StreamingCell->DumpStateLog(Ar);
+	}
+
+	Ar.Printf(TEXT(""));
+}
+#endif
 
 void URuntimeHashSetExternalStreamingObject::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
 {
@@ -247,6 +310,11 @@ void UWorldPartitionRuntimeHashSet::FlushStreamingContent()
 	Super::FlushStreamingContent();
 	RuntimeStreamingData.Empty();
 	UpdateRuntimeDataGridMap();
+}
+
+FName UWorldPartitionRuntimeHashSet::GetDefaultGrid() const
+{
+	return RuntimePartitions.Num() ? RuntimePartitions[0].Name : NAME_None;
 }
 
 bool UWorldPartitionRuntimeHashSet::IsValidGrid(FName GridName, const UClass* ActorClass) const
@@ -501,11 +569,11 @@ void UWorldPartitionRuntimeHashSet::ForEachStreamingCellsQuery(const FWorldParti
 		return false;
 	};
 
-	auto ForEachSpatiallyLoadedCells = [&ShouldAddCell, QueryCache, &QuerySource, &Func]<typename SpatialIndexType>(SpatialIndexType* InSpatialIndex, int32 InLoadingRange, FName InGridName)
+	auto ForEachSpatiallyLoadedCells = [&ShouldAddCell, QueryCache, &QuerySource, &Func]<typename SpatialIndexType>(SpatialIndexType* InSpatialIndex, int32 InLoadingRange)
 	{
 		if (InSpatialIndex)
 		{
-			QuerySource.ForEachShape(InLoadingRange, InGridName, false, [InSpatialIndex, QueryCache, &ShouldAddCell, &QuerySource, &Func](const FSphericalSector& Shape)
+			QuerySource.ForEachShape(InLoadingRange, false, [InSpatialIndex, QueryCache, &ShouldAddCell, &QuerySource, &Func](const FSphericalSector& Shape)
 			{
 				auto ForEachIntersectingElement = [InSpatialIndex, QueryCache, &ShouldAddCell, &Shape, &QuerySource, &Func]<typename ShapeType>(const ShapeType& InShape)
 				{
@@ -553,9 +621,13 @@ void UWorldPartitionRuntimeHashSet::ForEachStreamingCellsQuery(const FWorldParti
 
 	ForEachStreamingData([&QuerySource, &ForEachSpatiallyLoadedCells, &ForEachNonSpatiallyLoadedCells](const FRuntimePartitionStreamingData& StreamingData)
 	{
-		return ForEachSpatiallyLoadedCells(StreamingData.SpatialIndex.Get(), StreamingData.GetLoadingRange(), StreamingData.Name) && 
-			   ForEachSpatiallyLoadedCells(StreamingData.SpatialIndex2D.Get(), StreamingData.GetLoadingRange(), StreamingData.Name) &&
-			   ForEachNonSpatiallyLoadedCells(StreamingData.NonSpatiallyLoadedCells);
+        if (FStreamingSourceShapeHelper::IsSourceAffectingGrid(QuerySource.TargetGrids, QuerySource.TargetBehavior, StreamingData.Name))
+        {
+			return ForEachSpatiallyLoadedCells(StreamingData.SpatialIndex.Get(), StreamingData.GetLoadingRange()) && 
+				   ForEachSpatiallyLoadedCells(StreamingData.SpatialIndex2D.Get(), StreamingData.GetLoadingRange()) &&
+				   ForEachNonSpatiallyLoadedCells(StreamingData.NonSpatiallyLoadedCells);
+		}
+		return true;
 	});
 }
 
@@ -699,22 +771,28 @@ FGuid UWorldPartitionRuntimeHashSet::RegisterWorldAssetStreaming(const UWorldPar
 	}
 
 	FName RuntimePartitionName;
-	const URuntimePartition* RuntimePartition = ResolveRuntimePartition(InParams.TargetGrid);
+	const URuntimePartition* RuntimePartition = ResolveRuntimePartition(InParams.WorldAssetDesc.TargetGrid);
 	if (!RuntimePartition)
 	{
-		UE_LOG(LogWorldPartition, Error, TEXT("RegisterWorldAssetStreaming: Unable to resolve TargetGrid '%s'."), *InParams.TargetGrid.ToString());
+		UE_LOG(LogWorldPartition, Error, TEXT("RegisterWorldAssetStreaming: Unable to resolve TargetGrid '%s'."), *InParams.WorldAssetDesc.TargetGrid.ToString());
 		return FGuid();
 	}
 
-	FName HLODRuntimePartitionName;
-	const URuntimePartition* HLODRuntimePartition = nullptr;
-	if (!InParams.WorldAssetHLOD.IsNull() && !InParams.TargetGridHLOD.IsNone())
+	TArray<TPair<const URuntimePartition*, const TSoftObjectPtr<UWorld>>> HLODRuntimePartitions;
+	for (const UWorldPartition::FRegisterWorldAssetStreamingParams::FWorldAssetDesc& HLODWorldAssetDesc : InParams.HLODWorldAssetDescs)
 	{
-		HLODRuntimePartition = ResolveRuntimePartition(InParams.TargetGridHLOD);
-		if (!HLODRuntimePartition)
+		if (!HLODWorldAssetDesc.WorldAsset.IsNull() && !HLODWorldAssetDesc.TargetGrid.IsNone())
 		{
-			UE_LOG(LogWorldPartition, Error, TEXT("RegisterWorldAssetStreaming: Unable to resolve TargetGridHLOD '%s'."), *InParams.TargetGridHLOD.ToString());
-			return FGuid();
+			const URuntimePartition* HLODRuntimePartition = ResolveRuntimePartition(HLODWorldAssetDesc.TargetGrid);
+			if (!HLODRuntimePartition)
+			{
+				UE_LOG(LogWorldPartition, Error, TEXT("RegisterWorldAssetStreaming: Unable to resolve TargetGridHLOD '%s'."), *HLODWorldAssetDesc.TargetGrid.ToString());
+				return FGuid();
+			}
+			else
+			{
+				HLODRuntimePartitions.Add({ HLODRuntimePartition, HLODWorldAssetDesc.WorldAsset });
+			}
 		}
 	}
 
@@ -727,15 +805,10 @@ FGuid UWorldPartitionRuntimeHashSet::RegisterWorldAssetStreaming(const UWorldPar
 
 	FGuid SourceCellGuid;
 		
-	// 2 passes : 1st for target grid, 2nd for HLOD target grid
-	for (const bool bIsHLODPass : { false, true })
+	auto CreateStreamingCell = [&InParams, &SourceCellGuid, StreamingObject, this](const URuntimePartition* TargetPartition, const TSoftObjectPtr<UWorld>& WorldAsset, bool bIsHLODPass) -> bool
 	{
-		const URuntimePartition* TargetPartition = bIsHLODPass ? HLODRuntimePartition : RuntimePartition;
-		if (!TargetPartition)
-		{
-			continue;
-		}
-
+		check(TargetPartition);
+		
 		bool bClientOnlyVisible = TargetPartition->bClientOnlyVisible;
 		bool bBlockOnSlowStreaming = TargetPartition->bBlockOnSlowStreaming;
 
@@ -756,7 +829,6 @@ FGuid UWorldPartitionRuntimeHashSet::RegisterWorldAssetStreaming(const UWorldPar
 		}
 
 		const FString CellName = FString::Printf(TEXT("InjectedCell_%s"), *CellGuid.ToString());
-		const TSoftObjectPtr<UWorld>& WorldAsset = bIsHLODPass ? InParams.WorldAssetHLOD : InParams.WorldAsset;
 
 		if (UWorldPartitionRuntimeLevelStreamingCell* RuntimeCell = Cast<UWorldPartitionRuntimeLevelStreamingCell>(
 			CreateRuntimeCell(UWorldPartitionRuntimeLevelStreamingCell::StaticClass(), UWorldPartitionRuntimeCellDataHashSet::StaticClass(), CellName, InParams.CellInstanceSuffix, StreamingObject)))
@@ -789,12 +861,26 @@ FGuid UWorldPartitionRuntimeHashSet::RegisterWorldAssetStreaming(const UWorldPar
 			else
 			{
 				UE_LOG(LogWorldPartition, Error, TEXT("Error creating streaming cell %s for world asset %s at %s"), *RuntimeCell->GetName(), *WorldAsset.ToString(), *InParams.Transform.ToString());
-				return FGuid();
+				return false;
 			}
 		}		
 		else
 		{
 			UE_LOG(LogWorldPartition, Error, TEXT("Error creating streaming cell %s for world asset %s at %s"), *CellName, *WorldAsset.ToString(), *InParams.Transform.ToString());
+			return false;
+		}
+
+		return true;
+	};
+
+	if (CreateStreamingCell(RuntimePartition, InParams.WorldAssetDesc.WorldAsset, false /* bIsHLODPass */) == false)
+	{
+		return FGuid();
+	}
+	for (const TPair<const URuntimePartition*, const TSoftObjectPtr<UWorld>>& HLODRuntimePartition : HLODRuntimePartitions)
+	{
+		if (CreateStreamingCell(HLODRuntimePartition.Key, HLODRuntimePartition.Value, true /* bIsHLODPass */) == false)
+		{
 			return FGuid();
 		}
 	}
@@ -880,6 +966,7 @@ void UWorldPartitionRuntimeHashSet::PostEditChangeChainProperty(FPropertyChanged
 		
 		RuntimePartitionDesc.MainLayer = nullptr;
 
+		// Recreate the partition with the new class
 		if (RuntimePartitionDesc.Class)
 		{
 			RuntimePartitionDesc.Name = *FString::Printf(TEXT("%s_%d"), *RuntimePartitionDesc.Class->GetName(), RuntimePartitionIndex);
@@ -887,6 +974,9 @@ void UWorldPartitionRuntimeHashSet::PostEditChangeChainProperty(FPropertyChanged
 			RuntimePartitionDesc.MainLayer->SetDefaultValues();
 			RuntimePartitionDesc.MainLayer->Name = RuntimePartitionDesc.Name;
 		}
+		
+		// Recreate the HLOD partitions as they must use the same class
+		FixupHLODSetup(RuntimePartitionDesc);
 	}
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(FRuntimePartitionDesc, Name))
 	{
@@ -942,7 +1032,7 @@ void UWorldPartitionRuntimeHashSet::PostEditChangeChainProperty(FPropertyChanged
 			if (RuntimePartitionDesc.HLODSetups.IsValidIndex(HLODSetupsIndex))
 			{
 				FRuntimePartitionHLODSetup& RuntimePartitionHLODSetup = RuntimePartitionDesc.HLODSetups[HLODSetupsIndex];
-				URuntimePartition* ParentRuntimePartition = HLODSetupsIndex ? RuntimePartitionDesc.HLODSetups[HLODSetupsIndex - 1].PartitionLayer : RuntimePartitionDesc.MainLayer;
+				URuntimePartition* ParentRuntimePartition = RuntimePartitionDesc.GetFirstSpatiallyLoadedHLODPartitionAncestor(HLODSetupsIndex);
 				RuntimePartitionHLODSetup.Name = *FString::Printf(TEXT("HLOD_%d"), HLODSetupsIndex);
 				RuntimePartitionHLODSetup.bIsSpatiallyLoaded = true;
 				RuntimePartitionHLODSetup.PartitionLayer = ParentRuntimePartition->CreateHLODRuntimePartition(HLODSetupsIndex);
@@ -999,7 +1089,7 @@ void UWorldPartitionRuntimeHashSet::PostEditChangeChainProperty(FPropertyChanged
 
 				if (RuntimePartitionHLODSetup.bIsSpatiallyLoaded)
 				{
-					URuntimePartition* ParentRuntimePartition = HLODSetupsIndex ? RuntimePartitionDesc.HLODSetups[HLODSetupsIndex - 1].PartitionLayer : RuntimePartitionDesc.MainLayer;
+					URuntimePartition* ParentRuntimePartition = RuntimePartitionDesc.GetFirstSpatiallyLoadedHLODPartitionAncestor(HLODSetupsIndex);
 					RuntimePartitionHLODSetup.PartitionLayer = ParentRuntimePartition->CreateHLODRuntimePartition(HLODSetupsIndex);
 					RuntimePartitionHLODSetup.PartitionLayer->Name = RuntimePartitionHLODSetup.Name;
 				}
@@ -1052,14 +1142,52 @@ void UWorldPartitionRuntimeHashSet::PostLoad()
 {
 	Super::PostLoad();
 
-	// Make sure that HLOD partitions settings are updated to match the main layer settings
-	for (const FRuntimePartitionDesc& RuntimePartition : RuntimePartitions)
+	// Perform fixup for potentially wrong HLOD setups
+	for (FRuntimePartitionDesc& RuntimePartition : RuntimePartitions)
 	{
-		for (const FRuntimePartitionHLODSetup& HLODSetup : RuntimePartition.HLODSetups)
+		FixupHLODSetup(RuntimePartition);
+	}
+}
+
+void UWorldPartitionRuntimeHashSet::FixupHLODSetup(FRuntimePartitionDesc& RuntimePartition)
+{
+	if (RuntimePartition.MainLayer)
+	{
+		for (int32 HLODSetupIndex = 0; HLODSetupIndex < RuntimePartition.HLODSetups.Num(); HLODSetupIndex++)
 		{
+			FRuntimePartitionHLODSetup& HLODSetup = RuntimePartition.HLODSetups[HLODSetupIndex];
 			if (HLODSetup.PartitionLayer)
 			{
+				// If needed, recreate the HLOD partition to use the same class as the main partition
+				if (HLODSetup.PartitionLayer->GetClass() != RuntimePartition.MainLayer->GetClass())
+				{
+					if (HLODSetup.bIsSpatiallyLoaded)
+					{
+						URuntimePartition* ParentRuntimePartition = RuntimePartition.GetFirstSpatiallyLoadedHLODPartitionAncestor(HLODSetupIndex);
+						HLODSetup.PartitionLayer = ParentRuntimePartition->CreateHLODRuntimePartition(HLODSetupIndex);
+						HLODSetup.PartitionLayer->Name = HLODSetup.Name;
+					}
+				}
+
+				// Make sure that HLOD partitions settings are updated to match the main layer settings
 				HLODSetup.PartitionLayer->UpdateHLODRuntimePartitionFrom(RuntimePartition.MainLayer);
+			}
+		}
+	}
+}
+
+void UWorldPartitionRuntimeHashSet::ForEachHLODLayer(TFunctionRef<bool(FName, FName, int32)> Func) const
+{
+	for (const FRuntimePartitionDesc& RuntimePartition : RuntimePartitions)
+	{
+		if (RuntimePartition.MainLayer)
+		{
+			for (int32 HLODSetupIndex = 0; HLODSetupIndex < RuntimePartition.HLODSetups.Num(); HLODSetupIndex++)
+			{
+				if (!Func(RuntimePartition.Name, RuntimePartition.HLODSetups[HLODSetupIndex].Name, HLODSetupIndex))
+				{
+					return;
+				}
 			}
 		}
 	}
@@ -1185,4 +1313,9 @@ void UWorldPartitionRuntimeHashSet::UpdateRuntimeDataGridMap()
 	{
 		RuntimeNonSpatiallyLoadedDataGridList.Empty();
 	}
+}
+
+const FGuid* UWorldPartitionRuntimeHashSet::GetStandaloneHLODActorSourceCellOverride(const FGuid& InActorGuid) const
+{
+	return StandaloneHLODActorToSourceCellsMap.Find(InActorGuid);
 }

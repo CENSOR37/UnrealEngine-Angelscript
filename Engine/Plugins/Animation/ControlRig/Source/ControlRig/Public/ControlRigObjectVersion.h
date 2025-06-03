@@ -3,8 +3,10 @@
 
 #include "Misc/Guid.h"
 
+#define UE_API CONTROLRIG_API
+
 // Custom serialization version for changes made in Dev-Anim stream
-struct CONTROLRIG_API FControlRigObjectVersion
+struct FControlRigObjectVersion
 {
 	enum Type
 	{
@@ -107,14 +109,34 @@ struct CONTROLRIG_API FControlRigObjectVersion
 		// Moved the element storage into separate buffers
 		RigHierarchyIndirectElementStorage,
 
+		// Compress the rig hierarchy when storing to disk
+		RigHierarchyCompressElements,
+
+		// Added the notion of components to the rig hierarchy
+		RigHierarchyStoresComponents,
+
+		// Improve transform compactness when serializing the hierarchy
+		RigHierarchyCompactTransformSerialization,
+
+		// Connectors to support arrays
+		RigHierarchyArrayConnectors,
+
+		// Parent constraints offering a display label
+		RigHierarchyParentContraintWithLabel,
+
+		// Previous name and parent maps serialized as FRigHierarchyKey
+		RigHierarchyPreviousNameAndParentMapUsingHierarchyKey,
+
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
 		LatestVersion = VersionPlusOne - 1
 	};
 
 	// The GUID for this custom version number
-	const static FGuid GUID;
+	UE_API const static FGuid GUID;
 
 private:
 	FControlRigObjectVersion() {}
 };
+
+#undef UE_API

@@ -18,6 +18,7 @@
 #include "StaticMeshResources.h"
 #include "Math/Bounds.h"
 #include "NaniteBuilder.h"
+#include "NaniteHelper.h"
 #include "Rendering/NaniteResources.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "RenderMath.h"
@@ -102,25 +103,6 @@ static void ComputeBoundsFromVertexList(const TArray<FStaticMeshBuildVertex>& Ve
 	BoundsOut.SphereRadius = FMath::Sqrt( RadiusSqr );
 }
 
-static void CorrectFallbackSettings( FMeshNaniteSettings& NaniteSettings, int32 NumTris )
-{
-	static const auto CVarFallbackThreshold = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Nanite.Builder.FallbackTriangleThreshold"));
-
-	switch( NaniteSettings.FallbackTarget )
-	{
-	case ENaniteFallbackTarget::Auto:
-		NaniteSettings.FallbackPercentTriangles = 1.0f;
-		NaniteSettings.FallbackRelativeError = NumTris <= CVarFallbackThreshold->GetValueOnAnyThread() ? 0.0f : 1.0f;
-		break;
-	case ENaniteFallbackTarget::PercentTriangles:
-		NaniteSettings.FallbackRelativeError = 0.0f;
-		break;
-	case ENaniteFallbackTarget::RelativeError:
-		NaniteSettings.FallbackPercentTriangles = 1.0f;
-		break;
-	}
-}
-
 static void ScaleStaticMeshVertex(
 	FVector3f& Position,
 	FVector3f& TangentX,
@@ -166,6 +148,8 @@ struct FStaticMeshNaniteBuildContext
 	const FStaticMeshSourceModel* SourceModel	= nullptr;
 	Nanite::IBuilderModule* Builder 			= nullptr;
 
+	bool bIsAssembly 			: 1	= false;
+	bool bIsAssemblyPart		: 1	= false;
 	bool bHiResSourceModel 		: 1	= false;
 
 	bool IsValid() const { return StaticMesh != nullptr; }
@@ -174,17 +158,37 @@ struct FStaticMeshNaniteBuildContext
 static bool PrepareNaniteStaticMeshBuild(
 	FStaticMeshNaniteBuildContext& OutContext,
 	UStaticMesh* StaticMesh,
-	const ITargetPlatform* TargetPlatform)
+	const ITargetPlatform* TargetPlatform,
+	FStaticMeshNaniteBuildContext* ParentContext = nullptr)
 {
-	if (!StaticMesh->IsNaniteEnabled())
+	check(ParentContext == nullptr || ParentContext->IsValid());
+
+	if (ParentContext == nullptr && !StaticMesh->IsNaniteEnabled())
 	{
 		// We don't need to build Nanite for this static mesh
 		return false;
 	}
 
+#if NANITE_ASSEMBLY_DATA
+	const bool bIsAssembly = StaticMesh->NaniteSettings.NaniteAssemblyData.IsValid();
+#else
+	const bool bIsAssembly = false;
+#endif
 	const bool bTargetSupportsNanite = DoesTargetPlatformSupportNanite(TargetPlatform);
 	FStaticMeshSourceModel& LOD0SourceModel = StaticMesh->GetSourceModel(0);
 	FStaticMeshSourceModel& HiResSourceModel = StaticMesh->GetHiResSourceModel();
+	const bool bHasHiResSourceModel = HiResSourceModel.IsMeshDescriptionValid();
+
+	if (!bTargetSupportsNanite && bHasHiResSourceModel)
+	{
+		// If the target we're building for doesn't support Nanite and we have a hi-res source model, then we don't need to build
+		// Nanite, since LOD0 will remain unsimplified.
+		// NOTE: This is an optimization for non-Nanite build times and is only valid because we know the DDC key for static mesh
+		// cache will be different for meshes with hi-res source data between Nanite and non-Nanite platforms. Otherwise, this
+		// would have the potential to cause non-Nanite platforms to cache static mesh data without Nanite resources that Nanite
+		// platforms would subsequently load from the DDC.
+		return false;
+	}
 
 	const FMeshDescription* LOD0MeshDescription = LOD0SourceModel.GetOrCacheMeshDescription();
 	if (LOD0MeshDescription == nullptr)
@@ -204,7 +208,7 @@ static bool PrepareNaniteStaticMeshBuild(
 	// NOTE: We also want to use LOD0 for targets that do not support Nanite (even if a hi-res source model was provided)
 	// so that it generates the fallback, in which case the Nanite bulk will be stripped
 	bool bUseHiResSourceModel = false;
-	if (bTargetSupportsNanite && HiResSourceModel.IsMeshDescriptionValid())
+	if (bTargetSupportsNanite && bHasHiResSourceModel)
 	{
 		if (const FMeshDescription* HiResMeshDescription = HiResSourceModel.GetOrCacheMeshDescription())
 		{
@@ -212,28 +216,29 @@ static bool PrepareNaniteStaticMeshBuild(
 			{
 				UE_LOG(LogStaticMeshBuilder, Display,
 					TEXT("Invalid hi-res mesh description during Nanite build [%s]. The hi-res mesh is empty. ")
-					TEXT("This is not supported and LOD 0 will be used as a fallback to build nanite data."),
+					TEXT("This is not supported and LOD 0 will be used as a fallback to build Nanite data."),
 					*StaticMesh->GetFullName());
 			}
 			else
 			{
 				// Make sure hi-res mesh data has the same amount of sections. If not, rendering bugs and issues will show
-				// up because the nanite render must use the LOD 0 sections.
-				if (HiResMeshDescription->PolygonGroups().Num() > LOD0MeshDescription->PolygonGroups().Num())
+				// up because the Nanite render must use the LOD 0 sections.
+				const int32 NumLOD0PolyGroups = LOD0MeshDescription->PolygonGroups().Num();
+				if (HiResMeshDescription->PolygonGroups().Num() > NumLOD0PolyGroups)
 				{
 					UE_LOG(LogStaticMeshBuilder, Display,
 						TEXT("Invalid hi-res mesh description during Nanite build [%s]. ")
 						TEXT("The number of sections from the hires mesh is higher than LOD 0 section count. ")
-						TEXT("This is not supported and LOD 0 will be used as a fallback to build nanite data."),
+						TEXT("This is not supported and LOD 0 will be used as a fallback to build Nanite data."),
 						*StaticMesh->GetFullName());
 				}
 				else
 				{
-					if (HiResMeshDescription->PolygonGroups().Num() < LOD0MeshDescription->PolygonGroups().Num())
+					if (HiResMeshDescription->PolygonGroups().Num() < NumLOD0PolyGroups)
 					{
 						UE_LOG(LogStaticMeshBuilder, Display,
 							TEXT("Nanite hi-res mesh description for [%s] has fewer sections than lod 0. ")
-							TEXT("Verify you have the proper material id result when nanite is turned on."),
+							TEXT("Verify you have the proper material id result when Nanite is turned on."),
 							*StaticMesh->GetFullName());
 					}
 					bUseHiResSourceModel = true;
@@ -243,12 +248,23 @@ static bool PrepareNaniteStaticMeshBuild(
 	}
 	
 	OutContext.Settings = StaticMesh->NaniteSettings;
-	CorrectFallbackSettings(OutContext.Settings, LOD0MeshDescription->Triangles().Num());
+	Nanite::CorrectFallbackSettings(OutContext.Settings, LOD0MeshDescription->Triangles().Num(), bIsAssembly, /* bIsRayTracing */ false);
+
+	const bool bIsAssemblyPart = ParentContext != nullptr;
+	if (bIsAssemblyPart)
+	{
+		// For now, inherit these from the parent settings
+		// TODO: Nanite-Assemblies - These overrides have to be considered if/when we cache the part intermediates in DDC.
+		OutContext.Settings.bPreserveArea = ParentContext->Settings.bPreserveArea;
+		OutContext.Settings.bExplicitTangents = ParentContext->Settings.bExplicitTangents;
+	}
 
 	OutContext.StaticMesh 				= StaticMesh;
 	OutContext.SourceModel				= bUseHiResSourceModel ? &HiResSourceModel : &LOD0SourceModel;
 	OutContext.TargetPlatform			= TargetPlatform;
-	OutContext.Builder					= &Nanite::IBuilderModule::Get();
+	OutContext.Builder					= bIsAssemblyPart ? ParentContext->Builder : &Nanite::IBuilderModule::Get();
+	OutContext.bIsAssembly 				= bIsAssembly;
+	OutContext.bIsAssemblyPart 			= bIsAssemblyPart;
 	OutContext.bHiResSourceModel		= bUseHiResSourceModel;
 
 	return true;
@@ -257,8 +273,7 @@ static bool PrepareNaniteStaticMeshBuild(
 static bool InitNaniteBuildInput(
 	FStaticMeshNaniteBuildContext& Context,
 	Nanite::IBuilderModule::FInputMeshData& OutData,
-	FBoxSphereBounds& OutBounds,
-	bool& bOutNeeds32BitIndices)
+	FBoxSphereBounds& OutVertexBounds)
 {
 	FMeshDescription MeshDescription; 
 	if (!Context.SourceModel->CloneMeshDescription(MeshDescription))
@@ -282,6 +297,7 @@ static bool InitNaniteBuildInput(
 	// Only build tangents if they are explicitly enabled or we're going to be injecting this vertex data directly into
 	// LOD0 of a generated fallback
 	const bool bFallbackUsesInputMeshData =
+		!Context.bIsAssemblyPart &&
 		!Context.bHiResSourceModel &&
 		Context.Settings.FallbackPercentTriangles == 1.0f &&
 		Context.Settings.FallbackRelativeError == 0.0f;
@@ -291,10 +307,17 @@ static bool InitNaniteBuildInput(
 	FMeshDescriptionHelper MeshDescriptionHelper(&BuildSettings);
 	MeshDescriptionHelper.SetupRenderMeshDescription(Context.StaticMesh, MeshDescription, true, bNeedTangents);
 
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
+
 	// Prepare the PerSectionIndices array so we can optimize the index buffer for the GPU
 	TArray<TArray<uint32>> PerSectionIndices;
 	PerSectionIndices.AddDefaulted(MeshDescription.PolygonGroups().Num());
-	OutData.Sections.Empty(MeshDescription.PolygonGroups().Num());
+
+	FStaticMeshSectionArray StaticMeshSections;
+	StaticMeshSections.Empty(MeshDescription.PolygonGroups().Num());
 
 	// We only need this to de-duplicate vertices inside of BuildVertexBuffer
 	// (And only if there are overlapping corners in the mesh description).
@@ -310,22 +333,24 @@ static bool InitNaniteBuildInput(
 		MeshDescription,
 		BuildSettings,
 		WedgeMap,
-		OutData.Sections,
+		StaticMeshSections,
 		PerSectionIndices,
 		OutData.Vertices,
 		MeshDescriptionHelper.GetOverlappingCorners(),
 		RemapVerts,
-		OutBounds,
+		OutVertexBounds,
 		bNeedTangents,
 		bNeedWedgeMap);
 
 	// Concatenate the per-section index buffers.
-	bOutNeeds32BitIndices = false;
+	bool bNeeds32BitIndices = false;
 	UE::Private::StaticMeshBuilder::BuildCombinedSectionIndices(
 		PerSectionIndices,
-		OutData.Sections,
+		StaticMeshSections,
 		OutData.TriangleIndices,
-		bOutNeeds32BitIndices);
+		bNeeds32BitIndices);
+
+	OutData.Sections = Nanite::BuildMeshSections(StaticMeshSections);
 
 	// Nanite build requires the section material indices to have already been resolved from the SectionInfoMap
 	// as the indices are baked into the FMaterialTriangles.
@@ -334,8 +359,8 @@ static bool InitNaniteBuildInput(
 		OutData.Sections[SectionIndex].MaterialIndex = Context.StaticMesh->GetSectionInfoMap().Get(0, SectionIndex).MaterialIndex;
 	}
 
-	OutData.VertexBounds.Min = FVector4f(FVector3f(OutBounds.Origin - OutBounds.BoxExtent), 0.0f);
-	OutData.VertexBounds.Max = FVector4f(FVector3f(OutBounds.Origin + OutBounds.BoxExtent), 0.0f);
+	OutData.VertexBounds.Min = FVector3f(OutVertexBounds.Origin - OutVertexBounds.BoxExtent);
+	OutData.VertexBounds.Max = FVector3f(OutVertexBounds.Origin + OutVertexBounds.BoxExtent);
 
 	TVertexInstanceAttributesRef<FVector2f const> VertexInstanceUVs = MeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector2f>(MeshAttribute::VertexInstance::TextureCoordinate);
 	OutData.NumTexCoords = VertexInstanceUVs.IsValid() ? VertexInstanceUVs.GetNumChannels() : 0;
@@ -345,11 +370,114 @@ static bool InitNaniteBuildInput(
 
 	if (!Context.Builder->BuildMaterialIndices(OutData.Sections, TriangleCount, OutData.MaterialIndices))
 	{
-		UE_LOGFMT_NSLOC(LogStaticMesh, Warning, "StaticMesh", "NaniteBuildError", "Failed to build Nanite from static mesh. See previous line(s) for details.");
+		UE_LOGFMT_NSLOC(LogStaticMesh, Warning, "StaticMesh", "NaniteBuildStaticMeshError", "Failed to build Nanite from static mesh. See previous line(s) for details.");
 		return false;
 	}
 
 	return true;
+}
+
+#if NANITE_ASSEMBLY_DATA
+
+static Nanite::FAssemblyPartResourceRef BuildNaniteAssemblyPart(FStaticMeshNaniteBuildContext& ParentContext, UStaticMesh* PartMesh)
+{
+	FStaticMeshNaniteBuildContext ChildContext;
+	if (!PrepareNaniteStaticMeshBuild(ChildContext, PartMesh, ParentContext.TargetPlatform, &ParentContext))
+	{
+		return nullptr;
+	}
+
+	Nanite::IBuilderModule::FInputMeshData InputMeshData;
+	FBoxSphereBounds VertexBounds;
+	if (!InitNaniteBuildInput(ChildContext, InputMeshData, VertexBounds))
+	{
+		return nullptr;
+	}
+
+	return ChildContext.Builder->BuildAssemblyPart(
+		InputMeshData,
+		ChildContext.Settings
+	);
+}
+
+#endif // NANITE_ASSEMBLY_DATA
+
+static bool InitNaniteAssemblyData(
+	FStaticMeshNaniteBuildContext& Context,
+	Nanite::FInputAssemblyData& OutData)
+{
+#if NANITE_ASSEMBLY_DATA
+	if (!Context.StaticMesh->HasCachedNaniteAssemblyReferences())
+	{
+		UE_LOGFMT_NSLOC(LogStaticMesh, Warning, "StaticMesh", "NaniteBuildAssemblyUncachedError",
+			"Failed to build Nanite Assembly static mesh {MeshPath}. The referenced static meshes were not cached before build.",
+			("MeshPath", Context.StaticMesh->GetPathName()));
+		return false;
+	}
+
+	// Get the assembly references that should have been resolved before build
+	const FNaniteAssemblyData& AssemblyData = Context.Settings.NaniteAssemblyData;
+	const TArray<TObjectPtr<UStaticMesh>>& PartReferences = Context.StaticMesh->GetCachedNaniteAssemblyReferences();
+	check(PartReferences.Num() == AssemblyData.Parts.Num());
+
+	TMap<UStaticMesh*, Nanite::FAssemblyPartResourceRef> ResourceLookup;
+	ResourceLookup.Reserve(PartReferences.Num());
+
+	for (int32 PartIndex = 0; PartIndex < AssemblyData.Parts.Num(); ++PartIndex)
+	{
+		Nanite::FAssemblyPartResourceRef Resource;
+
+		if (UStaticMesh* PartMesh = PartReferences[PartIndex])
+		{
+			if (Nanite::FAssemblyPartResourceRef* ExistingResource = ResourceLookup.Find(PartMesh))
+			{
+				Resource = *ExistingResource;
+			}
+			else
+			{
+				Resource = BuildNaniteAssemblyPart(Context, PartMesh);
+				ResourceLookup.Add(PartMesh, Resource);
+			}
+		}
+
+		if (!Resource.IsValid())
+		{
+			UE_LOGFMT_NSLOC(LogStaticMesh, Warning, "StaticMesh", "NaniteBuildAssemblyPartError",
+				"Failed to build Nanite assembly part from static mesh ({PartPath}). See previous line(s) for details.",
+				("PartPath", AssemblyData.Parts[PartIndex].MeshObjectPath.GetAssetName()));
+			return false;
+		}
+
+		auto& OutPart = OutData.Parts.AddDefaulted_GetRef();
+		OutPart.Resource = Resource;
+		
+		// Apply the material remap
+		const TArray<int32>& MaterialRemap = AssemblyData.Parts[PartIndex].MaterialRemap;
+		for (int32 i = 0; i < Nanite::MaxSectionArraySize; ++i)
+		{
+			if (MaterialRemap.Num() == 0)
+			{
+				// No remaps = match indices
+				OutPart.MaterialRemap[i] = i;
+			}
+			else if (MaterialRemap.IsValidIndex(i))
+			{
+				OutPart.MaterialRemap[i] = MaterialRemap[i];
+			}
+			else
+			{
+				// Index is unrepresented in the remap (may not be a valid index). Fallback on a valid material index
+				OutPart.MaterialRemap[i] = 0;
+			}
+		}
+	}
+
+	OutData.Nodes = AssemblyData.Nodes;
+
+	return true;
+#else
+	return false;
+#endif
 }
 
 static void BuildNaniteFallbackMeshDescription(
@@ -438,7 +566,7 @@ static void BuildNaniteFallbackMeshDescription(
 	}
 
 	const TArray<FStaticMaterial>& StaticMaterials = Context.StaticMesh->GetStaticMaterials();
-	for (const FStaticMeshSection& Section : InMeshData.Sections)
+	for (const Nanite::FMeshDataSection& Section : InMeshData.Sections)
 	{
 		const FPolygonGroupID PolygonGroupID = OutMesh.CreatePolygonGroup();
 		const FName MaterialSlotName = StaticMaterials.IsValidIndex(Section.MaterialIndex) ?
@@ -458,12 +586,24 @@ static void BuildNaniteFallbackMeshDescription(
 	}
 }
 
+struct FRayTracingFallbackBuildContext
+{
+	TArray<float, TInlineAllocator<2>> PercentTriangles;
+	TArray<FMeshDescription> MeshDescriptions;
+	Nanite::FRayTracingFallbackBuildSettings Settings;
+
+	int32 NumFallbackLODs() const
+	{
+		return MeshDescriptions.Num();
+	}
+};
+
 static bool BuildNanite(
 	FStaticMeshNaniteBuildContext& Context,
 	FStaticMeshLODResources& LOD0Resources,
 	FMeshDescription& LOD0MeshDescription,
 	Nanite::FResources& NaniteResources,
-	FBoxSphereBounds& BoundsOut
+	FRayTracingFallbackBuildContext& RayTracingFallbackBuildContext
 )
 {
 	if (!ensure(Context.IsValid()))
@@ -473,51 +613,56 @@ static bool BuildNanite(
 
 	TRACE_CPUPROFILER_EVENT_SCOPE( FStaticMeshBuilder::BuildNanite );
 	
-	// Build new vertex buffers
-	bool bNeeds32BitIndices;
-	Nanite::IBuilderModule::FInputMeshData InputMeshData;
-	if (!InitNaniteBuildInput(Context, InputMeshData, BoundsOut, bNeeds32BitIndices))
+	// If applicable, recursively gather and build assembly references, and form their final hierarchy
+	Nanite::FInputAssemblyData InputAssemblyData;
+	if (Context.bIsAssembly && !InitNaniteAssemblyData(Context, InputAssemblyData))
 	{
 		return false;
 	}
 
-	// Free up what we can from the input data as soon as the builder tells us it's done with it
-	auto OnFreeInputMeshData = Nanite::IBuilderModule::FOnFreeInputMeshData::CreateLambda([&InputMeshData](bool bFallbackIsReduced)
+	// Build new vertex buffers
+	Nanite::IBuilderModule::FInputMeshData InputMeshData;
+	if (!InitNaniteBuildInput(Context, InputMeshData, LOD0Resources.SourceMeshBounds))
 	{
-		if (bFallbackIsReduced)
-		{
-			InputMeshData.Vertices.Empty();
-			InputMeshData.TriangleIndices.Empty();
-		}
-
-		InputMeshData.MaterialIndices.Empty();
-	});
+		return false;
+	}
 
 	// We don't need to generate a fallback when using a high res source model. Regular static mesh build will handle it
 	const bool bGenerateFallback = !Context.bHiResSourceModel;
+	const bool bGenerateRayTracingFallback = RayTracingFallbackBuildContext.NumFallbackLODs() > 0;
 	Nanite::IBuilderModule::FOutputMeshData FallbackMeshData;
+	Nanite::IBuilderModule::FOutputMeshData RayTracingFallbackMeshData;
 	
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
+
 	if (!Context.Builder->Build(
 			NaniteResources,
 			InputMeshData,
 			bGenerateFallback ? &FallbackMeshData : nullptr,
+			bGenerateRayTracingFallback ? &RayTracingFallbackMeshData : nullptr,
+			bGenerateRayTracingFallback ? &RayTracingFallbackBuildContext.Settings : nullptr,
 			Context.Settings,
-			OnFreeInputMeshData
+			&InputAssemblyData
 	))
 	{
+		if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+		{
+			return false;
+		}
+
 		UE_LOGFMT_NSLOC(LogStaticMesh, Warning, "StaticMesh", "NaniteHiResBuildError", "Failed to build Nanite for HiRes static mesh. See previous line(s) for details.");
 		return false;
 	}
 
 	const FMeshBuildSettings& BuildSettings = Context.StaticMesh->GetSourceModel(0).BuildSettings;
 
-	// Copy over the output data to the static mesh LOD data
-	// Certain output LODs might be empty if the builder decided it wasn't needed (then remove these LODs again)
-	// TODO: Is this ever the case with LOD 0 though?
-	if (bGenerateFallback)
+	auto HasValidSections = [](Nanite::IBuilderModule::FOutputMeshData& MeshData)
 	{
 		bool bHasValidSections = false;
-		for (FStaticMeshSection& Section : FallbackMeshData.Sections)
+		for (const Nanite::FMeshDataSection& Section : MeshData.Sections)
 		{
 			if (Section.NumTriangles > 0)
 			{
@@ -525,15 +670,29 @@ static bool BuildNanite(
 				break;
 			}
 		}
+		return bHasValidSections;
+	};
 
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
+
+	// Copy over the output data to the static mesh LOD data
+	// Certain output LODs might be empty if the builder decided it wasn't needed (then remove these LODs again)
+	// TODO: Is this ever the case with LOD 0 though?
+	if (bGenerateFallback)
+	{
 		// If there are valid sections then copy over data to the LODResource
-		if (bHasValidSections)
+		if (HasValidSections(FallbackMeshData))
 		{
-			LOD0Resources.Sections.Empty(FallbackMeshData.Sections.Num());
-			for (FStaticMeshSection& Section : FallbackMeshData.Sections)
+			bool bNeeds32BitIndices = false;
+			for (Nanite::FMeshDataSection& Section : FallbackMeshData.Sections)
 			{
-				LOD0Resources.Sections.Add(Section);
+				bNeeds32BitIndices |= Section.MaxVertexIndex > MAX_uint16;
 			}
+
+			LOD0Resources.Sections = Nanite::BuildStaticMeshSections(FallbackMeshData.Sections);
 
 			TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshBuilder::Build::BufferInit);
 
@@ -548,7 +707,6 @@ static bool BuildNanite(
 			LOD0Resources.VertexBuffers.PositionVertexBuffer.Init(OutputMeshVertices);
 			LOD0Resources.VertexBuffers.ColorVertexBuffer.Init(OutputMeshVertices);
 
-			// Why is the 'bNeeds32BitIndices' used from the original index buffer? Is that needed?
 			const EIndexBufferStride::Type IndexBufferStride = bNeeds32BitIndices ? EIndexBufferStride::Force32Bit : EIndexBufferStride::Force16Bit;
 			LOD0Resources.IndexBuffer.SetIndices(FallbackMeshData.TriangleIndices, IndexBufferStride);
 
@@ -564,9 +722,73 @@ static bool BuildNanite(
 		}
 	}
 
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
+
+	if (bGenerateRayTracingFallback)
+	{
+		if (HasValidSections(RayTracingFallbackMeshData))
+		{
+			// Fill out the mesh description for ray tracing fallback build/reduction
+			BuildNaniteFallbackMeshDescription(Context, RayTracingFallbackMeshData, RayTracingFallbackBuildContext.MeshDescriptions[0]);
+		}
+		else
+		{
+			// Initialize the mesh description as empty
+			FStaticMeshAttributes(RayTracingFallbackBuildContext.MeshDescriptions[0]).Register();
+		}
+	}
+
 	return true;
 }
 
+bool PrepareRayTracingFallbackBuild(
+	const FStaticMeshNaniteBuildContext& NaniteBuildContext,
+	FRayTracingFallbackBuildContext& OutBuildContext)
+{
+	const UStaticMesh* StaticMesh = NaniteBuildContext.StaticMesh;
+	const ITargetPlatform* TargetPlatform = NaniteBuildContext.TargetPlatform;
+	check(StaticMesh && TargetPlatform);
+
+	if (StaticMesh->bSupportRayTracing && TargetPlatform->UsesRayTracing())
+	{
+		static const TConsoleVariableData<bool>* CVarRayTracingProxies = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("r.StaticMesh.RayTracingProxies"));
+
+		const FMeshRayTracingProxySettings& Settings = StaticMesh->RayTracingProxySettings;
+		const bool bNeedsRayTracingProxy =
+			(CVarRayTracingProxies && CVarRayTracingProxies->GetValueOnAnyThread())
+			&& (Settings.bEnabled || ShouldGenerateRayTracingProxiesByDefault());
+
+		if (bNeedsRayTracingProxy)
+		{
+			// LOD0 is generated by Nanite build and is already simplified so no need to reduce
+			OutBuildContext.PercentTriangles.Add(1.f);
+			OutBuildContext.PercentTriangles.Add(Settings.LOD1PercentTriangles);
+			OutBuildContext.MeshDescriptions.SetNum(OutBuildContext.PercentTriangles.Num());
+
+			FMeshNaniteSettings NaniteSettings;
+			NaniteSettings.FallbackTarget = Settings.FallbackTarget;
+			NaniteSettings.FallbackPercentTriangles = Settings.FallbackPercentTriangles;
+			NaniteSettings.FallbackRelativeError = Settings.FallbackRelativeError;
+			const FMeshDescription* InputMeshDescription = NaniteBuildContext.SourceModel->GetCachedMeshDescription();
+			check(InputMeshDescription);
+
+			Nanite::CorrectFallbackSettings(NaniteSettings, InputMeshDescription->Triangles().Num(), NaniteBuildContext.bIsAssembly, /* bIsRayTracing */ true);
+
+			OutBuildContext.Settings.FallbackPercentTriangles = NaniteSettings.FallbackPercentTriangles;
+			OutBuildContext.Settings.FallbackRelativeError = NaniteSettings.FallbackRelativeError;
+
+			// limit FoliageOverOcclusionBias since setting it to 1.0 removes all triangles and causes issues at runtime code paths.
+			OutBuildContext.Settings.FoliageOverOcclusionBias = FMath::Min(Settings.FoliageOverOcclusionBias, 0.9f);
+
+			return true;
+		}
+	}
+
+	return false;
+}
 
 bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, const FStaticMeshBuildParameters& BuildParameters)
 {
@@ -579,10 +801,20 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 	UStaticMesh* StaticMesh = BuildParameters.StaticMesh;
 	const FStaticMeshLODGroup& LODGroup = BuildParameters.LODGroup;
 
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
+
 	if (!StaticMesh->IsMeshDescriptionValid(0))
 	{
 		//Warn the user that there is no mesh description data
 		UE_LOG(LogStaticMeshBuilder, Error, TEXT("Cannot find a valid mesh description to build the asset."));
+		return false;
+	}
+
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
 		return false;
 	}
 
@@ -605,7 +837,21 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 	FStaticMeshNaniteBuildContext NaniteBuildContext;
 	const bool bBuildNanite = PrepareNaniteStaticMeshBuild(NaniteBuildContext, StaticMesh, BuildParameters.TargetPlatform);
 
-	const int32 NumTasks = NaniteBuildContext.bHiResSourceModel ? (NumSourceModels + 1) : NumSourceModels;
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
+
+	FRayTracingFallbackBuildContext RayTracingFallbackBuildContext;
+	bool bBuildRayTracingFallback = false;
+	if (bBuildNanite)
+	{
+		bBuildRayTracingFallback = PrepareRayTracingFallbackBuild(NaniteBuildContext, RayTracingFallbackBuildContext);
+	}
+
+	int32 NumTasks = NumSourceModels;
+	NumTasks += NaniteBuildContext.bHiResSourceModel ? 1 : 0;
+	NumTasks += RayTracingFallbackBuildContext.NumFallbackLODs();
 	FScopedSlowTask SlowTask(NumTasks, NSLOCTEXT("StaticMeshEditor", "StaticMeshBuilderBuild", "Building static mesh render data."));
 	SlowTask.MakeDialog();
 
@@ -624,17 +870,21 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 		SlowTask.EnterProgressFrame( 1 );
 
 		Nanite::FResources& NaniteResources = *StaticMeshRenderData.NaniteResourcesPtr.Get();
-		FBoxSphereBounds NaniteBounds;
 		bool bBuildSuccess = BuildNanite(
 			NaniteBuildContext,
 			StaticMeshRenderData.LODResources[0],
 			MeshDescriptions[0],
 			NaniteResources,
-			NaniteBounds);
+			RayTracingFallbackBuildContext);
 
 		if (bBuildSuccess)
 		{
+			FBoxSphereBounds NaniteBounds;
+			NaniteBounds.Origin = FVector(NaniteResources.MeshBounds.Origin);
+			NaniteBounds.BoxExtent = FVector(NaniteResources.MeshBounds.BoxExtent);
+			NaniteBounds.SphereRadius = NaniteResources.MeshBounds.SphereRadius;
 			MeshBoundsBuilder += NaniteBounds;
+
 			if (!NaniteBuildContext.bHiResSourceModel)
 			{
 				// We don't need to build LOD 0 below if the Nanite build generated it
@@ -643,11 +893,31 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 		}
 	}
 
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
+
+	TFunction<void(const FMeshDescription&, const FMeshDescription&)> CheckReduction = [&](const FMeshDescription& InitMesh, const FMeshDescription& ReducedMesh)
+	{
+		FBox BBoxInitMesh = InitMesh.ComputeBoundingBox();
+		double BBoxInitMeshSize = (BBoxInitMesh.Max - BBoxInitMesh.Min).Length();
+
+		FBox BBoxReducedMesh = ReducedMesh.ComputeBoundingBox();
+		double BBoxReducedMeshSize = (BBoxReducedMesh.Max - BBoxReducedMesh.Min).Length();
+
+		constexpr double ThresholdForAbnormalGrowthOfBBox = UE_DOUBLE_SQRT_3; // the reduced mesh must stay in the bounding sphere 
+		if (BBoxReducedMeshSize > BBoxInitMeshSize * ThresholdForAbnormalGrowthOfBBox)
+		{
+			UE_LOG(LogStaticMeshBuilder, Warning, TEXT("The generation of LOD could have generated spikes on the mesh for %s"), *StaticMesh->GetName());
+		}
+	};
+
 	// Build non-Nanite render data for each LOD
 	for (int32 LodIndex = NaniteBuiltLevels; LodIndex < NumSourceModels; ++LodIndex)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE_STR("FStaticMeshBuilder::Build LOD");
-		SlowTask.EnterProgressFrame(1);
+		SlowTask.EnterProgressFrame((LodIndex > 0 || !bBuildNanite) ? 1.0f : 0.0f);
 		FScopedSlowTask BuildLODSlowTask(3);
 		BuildLODSlowTask.EnterProgressFrame(1);
 
@@ -672,6 +942,12 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 		if (bIsMeshDescriptionValid)
 		{
 			MeshDescriptionHelper.SetupRenderMeshDescription(StaticMesh, MeshDescriptions[LodIndex], false, true);
+
+			if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+			{
+				return false;
+			}
+
 			//Make sure the cache is good before looking for the active reduction
 			if (SrcModel.CacheMeshDescriptionTrianglesCount == MAX_uint32)
 			{
@@ -698,6 +974,12 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 				//Set the overlapping threshold
 				float ComparisonThreshold = StaticMesh->GetSourceModel(BaseReduceLodIndex).BuildSettings.bRemoveDegenerates ? THRESH_POINTS_ARE_SAME : 0.0f;
 				MeshDescriptionHelper.FindOverlappingCorners(MeshDescriptions[LodIndex], ComparisonThreshold);
+
+				if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+				{
+					return false;
+				}
+
 				if (LodIndex > 0)
 				{
 					
@@ -727,6 +1009,11 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 			}
 		}
 
+		if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+		{
+			return false;
+		}
+
 		// Reduce LODs
 		if (bUseReduction)
 		{
@@ -736,22 +1023,12 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 			FOverlappingCorners OverlappingCorners;
 			FStaticMeshOperations::FindOverlappingCorners(OverlappingCorners, MeshDescriptions[BaseReduceLodIndex], OverlappingThreshold);
 
-			int32 OldSectionInfoMapCount = StaticMesh->GetSectionInfoMap().GetSectionNumber(LodIndex);
-
-			TFunction<void(const FMeshDescription&, const FMeshDescription&)> CheckReduction = [&](const FMeshDescription& InitMesh, const FMeshDescription& ReducedMesh)
+			if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
 			{
-				FBox BBoxInitMesh = InitMesh.ComputeBoundingBox();
-				double BBoxInitMeshSize = (BBoxInitMesh.Max - BBoxInitMesh.Min).Length();
+				return false;
+			}
 
-				FBox BBoxReducedMesh = ReducedMesh.ComputeBoundingBox();
-				double BBoxReducedMeshSize = (BBoxReducedMesh.Max - BBoxReducedMesh.Min).Length();
-
-				constexpr double ThresholdForAbnormalGrowthOfBBox = UE_DOUBLE_SQRT_3; // the reduced mesh must stay in the bounding sphere 
-				if (BBoxReducedMeshSize > BBoxInitMeshSize * ThresholdForAbnormalGrowthOfBBox)
-				{
-					UE_LOG(LogStaticMeshBuilder, Warning, TEXT("The generation of LOD could have generated spikes on the mesh for %s"), *StaticMesh->GetName());
-				}
-			};
+			int32 OldSectionInfoMapCount = StaticMesh->GetSectionInfoMap().GetSectionNumber(LodIndex);
 
 			if (LodIndex == BaseReduceLodIndex)
 			{
@@ -861,7 +1138,10 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 		TArray<TArray<uint32> > PerSectionIndices;
 		PerSectionIndices.AddDefaulted(MeshDescriptions[LodIndex].PolygonGroups().Num());
 
-		FBoxSphereBounds LODBounds;
+		if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+		{
+			return false;
+		}
 
 		// Build the vertex and index buffer
 		UE::Private::StaticMeshBuilder::BuildVertexBuffer(
@@ -874,12 +1154,12 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 			BuildVertexData,
 			MeshDescriptionHelper.GetOverlappingCorners(),
 			RemapVerts,
-			LODBounds,
+			StaticMeshLOD.SourceMeshBounds,
 			true /* bNeedTangents */,
 			true /* bNeedWedgeMap */
 		);
 
-		MeshBoundsBuilder += LODBounds;
+		MeshBoundsBuilder += StaticMeshLOD.SourceMeshBounds;
 
 		TVertexInstanceAttributesRef<FVector2f> VertexInstanceUVs = MeshDescriptions[LodIndex].VertexInstanceAttributes().GetAttributesRef<FVector2f>(MeshAttribute::VertexInstance::TextureCoordinate);
 		const uint32 NumTextureCoord = VertexInstanceUVs.IsValid() ? VertexInstanceUVs.GetNumChannels() : 0;
@@ -923,30 +1203,198 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 	// Update the render data bounds
 	StaticMeshRenderData.Bounds = MeshBoundsBuilder;
 
+	if (bBuildRayTracingFallback)
+	{
+		const int32 NumRayTracingLODs = RayTracingFallbackBuildContext.NumFallbackLODs();
+
+		checkf(!StaticMeshRenderData.RayTracingProxy, TEXT("RayTracingProxy expected to be null. Was the static mesh ray tracing representation already initialized?"));
+		StaticMeshRenderData.RayTracingProxy = new FStaticMeshRayTracingProxy();
+		StaticMeshRenderData.RayTracingProxy->bUsingRenderingLODs = false;
+
+		FStaticMeshRayTracingProxyLODArray& RayTracingLODs = StaticMeshRenderData.RayTracingProxy->LODs;
+		RayTracingLODs.Reserve(NumRayTracingLODs);
+
+		StaticMeshRenderData.RayTracingProxy->LODVertexFactories = new FStaticMeshVertexFactoriesArray;
+		FStaticMeshVertexFactoriesArray& RayTracingLODVertexFactories = *StaticMeshRenderData.RayTracingProxy->LODVertexFactories;
+		RayTracingLODVertexFactories.Reserve(NumRayTracingLODs);
+
+		for (int32 LodIndex = 0; LodIndex < NumRayTracingLODs; ++LodIndex)
+		{
+			if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+			{
+				return false;
+			}
+
+			TRACE_CPUPROFILER_EVENT_SCOPE_STR("FStaticMeshBuilder::Build Ray Tracing Proxy");
+			SlowTask.EnterProgressFrame(1);
+			FScopedSlowTask BuildLODSlowTask(3);
+			BuildLODSlowTask.EnterProgressFrame(1);
+
+			const int32 BaseReduceLodIndex = 0;
+			// NOTE: Make a local copy on the stack, as build settings are used to generate the DDC key for static mesh, and
+			// the mesh description helper might make changes to validate some settings
+			FMeshBuildSettings LODBuildSettings = StaticMesh->GetSourceModel(BaseReduceLodIndex).BuildSettings;
+
+			FMeshDescriptionHelper MeshDescriptionHelper(&LODBuildSettings);
+
+			FMeshReductionSettings ReductionSettings;
+			ReductionSettings.PercentTriangles = FMath::Max(RayTracingFallbackBuildContext.PercentTriangles[LodIndex], .001);
+			ReductionSettings.TerminationCriterion = EStaticMeshReductionTerimationCriterion::Triangles;
+
+			const bool bUseReduction = ReductionSettings.PercentTriangles < 1.f;
+			TArray<FMeshDescription>& RayTracingMeshDescriptions = RayTracingFallbackBuildContext.MeshDescriptions;
+
+			// Reduce LODs
+			if (bUseReduction)
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE_STR("FStaticMeshBuilder::Build - Reduce Ray Tracing LOD");
+
+				FStaticMeshAttributes(RayTracingMeshDescriptions[LodIndex]).Register();
+
+				const float OverlappingThreshold = LODBuildSettings.bRemoveDegenerates ? THRESH_POINTS_ARE_SAME : 0.0f;
+				FOverlappingCorners OverlappingCorners;
+				FStaticMeshOperations::FindOverlappingCorners(OverlappingCorners, RayTracingMeshDescriptions[BaseReduceLodIndex], OverlappingThreshold);
+
+				float MaxDeviation = 0.f;
+				if (LodIndex == BaseReduceLodIndex)
+				{
+					//When using LOD 0, we use a copy of the mesh description since reduce do not support inline reducing
+					FMeshDescription BaseMeshDescription = RayTracingMeshDescriptions[BaseReduceLodIndex];
+					MeshDescriptionHelper.ReduceLOD(BaseMeshDescription, RayTracingMeshDescriptions[LodIndex], ReductionSettings, OverlappingCorners, MaxDeviation);
+					CheckReduction(BaseMeshDescription, RayTracingMeshDescriptions[LodIndex]);
+				}
+				else
+				{
+					MeshDescriptionHelper.ReduceLOD(RayTracingMeshDescriptions[BaseReduceLodIndex], RayTracingMeshDescriptions[LodIndex], ReductionSettings, OverlappingCorners, MaxDeviation);
+					CheckReduction(RayTracingMeshDescriptions[BaseReduceLodIndex], RayTracingMeshDescriptions[LodIndex]);
+				}
+
+				// Recompute adjacency information. Since we change the vertices when we reduce
+				MeshDescriptionHelper.FindOverlappingCorners(RayTracingMeshDescriptions[LodIndex], OverlappingThreshold);
+			}
+			else
+			{
+				// Nanite build has already generated LOD0 mesh description
+				if (LodIndex > BaseReduceLodIndex)
+				{
+					RayTracingMeshDescriptions[LodIndex] = RayTracingMeshDescriptions[BaseReduceLodIndex];
+				}
+
+				//Set the overlapping threshold
+				const float ComparisonThreshold = LODBuildSettings.bRemoveDegenerates ? THRESH_POINTS_ARE_SAME : 0.0f;
+				MeshDescriptionHelper.FindOverlappingCorners(RayTracingMeshDescriptions[LodIndex], ComparisonThreshold);
+			}
+
+			BuildLODSlowTask.EnterProgressFrame(1);
+			const FPolygonGroupArray& PolygonGroups = RayTracingMeshDescriptions[LodIndex].PolygonGroups();
+
+			// Build new vertex buffers
+			FMeshBuildVertexData BuildVertexData;
+			FStaticMeshSectionArray Sections;
+			TArray<int32> RemapVerts; //Because we will remove MeshVertex that are redundant, we need a remap
+			TArray<int32> WedgeMap;
+			TArray<TArray<uint32>> PerSectionIndices;
+			FBoxSphereBounds LODBounds;
+
+			Sections.Empty(PolygonGroups.Num());
+			PerSectionIndices.AddDefaulted(PolygonGroups.Num());
+
+			// Build the vertex and index buffer
+			UE::Private::StaticMeshBuilder::BuildVertexBuffer(
+				StaticMesh,
+				RayTracingMeshDescriptions[LodIndex],
+				LODBuildSettings,
+				WedgeMap,
+				Sections,
+				PerSectionIndices,
+				BuildVertexData,
+				MeshDescriptionHelper.GetOverlappingCorners(),
+				RemapVerts,
+				LODBounds,
+				true /* bNeedTangents */,
+				true /* bNeedWedgeMap */
+			);
+
+			if (LodIndex == NumRayTracingLODs - 1)
+			{
+				RayTracingMeshDescriptions.Empty();
+			}
+
+			// Concatenate the per-section index buffers.
+			TArray<uint32> CombinedIndices;
+			bool bNeeds32BitIndices = false;
+			UE::Private::StaticMeshBuilder::BuildCombinedSectionIndices(PerSectionIndices, Sections, CombinedIndices, bNeeds32BitIndices);
+
+			bool bHasValidSections = false;
+			for (const FStaticMeshSection& Section : Sections)
+			{
+				if (Section.NumTriangles > 0)
+				{
+					bHasValidSections = true;
+					break;
+				}
+			}
+
+			// If there are valid sections then copy over data to the RayTracingProxy
+			if (bHasValidSections)
+			{
+				RayTracingLODVertexFactories.Add(FStaticMeshVertexFactories(GMaxRHIFeatureLevel));
+
+				FStaticMeshRayTracingProxyLOD* RayTracingLOD = new FStaticMeshRayTracingProxyLOD;
+				RayTracingLODs.Add(RayTracingLOD);
+				RayTracingLOD->Sections = new FStaticMeshSectionArray;
+				RayTracingLOD->VertexBuffers = new FStaticMeshVertexBuffers;
+				RayTracingLOD->IndexBuffer = new FRawStaticIndexBuffer;
+				RayTracingLOD->bOwnsBuffers = true;
+				RayTracingLOD->bOwnsRayTracingGeometry = true;
+				RayTracingLOD->RayTracingGeometry = new FRayTracingGeometry;
+
+				RayTracingLOD->Sections->Empty(Sections.Num());
+				for (const FStaticMeshSection& Section : Sections)
+				{
+					RayTracingLOD->Sections->Add(Section);
+				}
+
+				TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshBuilder::Build::BufferInit);
+
+				FStaticMeshVertexBufferFlags StaticMeshVertexBufferFlags;
+				StaticMeshVertexBufferFlags.bNeedsCPUAccess = true;
+				StaticMeshVertexBufferFlags.bUseBackwardsCompatibleF16TruncUVs = LODBuildSettings.bUseBackwardsCompatibleF16TruncUVs;
+
+				const FConstMeshBuildVertexView OutputMeshVertices = MakeConstMeshBuildVertexView(BuildVertexData);
+				RayTracingLOD->VertexBuffers->StaticMeshVertexBuffer.SetUseHighPrecisionTangentBasis(LODBuildSettings.bUseHighPrecisionTangentBasis);
+				RayTracingLOD->VertexBuffers->StaticMeshVertexBuffer.SetUseFullPrecisionUVs(LODBuildSettings.bUseFullPrecisionUVs);
+				RayTracingLOD->VertexBuffers->StaticMeshVertexBuffer.Init(OutputMeshVertices, StaticMeshVertexBufferFlags);
+				RayTracingLOD->VertexBuffers->PositionVertexBuffer.Init(OutputMeshVertices);
+				RayTracingLOD->VertexBuffers->ColorVertexBuffer.Init(OutputMeshVertices);
+
+				// Why is the 'bNeeds32BitIndices' used from the original index buffer? Is that needed?
+				const EIndexBufferStride::Type IndexBufferStride = bNeeds32BitIndices ? EIndexBufferStride::Force32Bit : EIndexBufferStride::Force16Bit;
+				RayTracingLOD->IndexBuffer->SetIndices(CombinedIndices, IndexBufferStride);
+
+				BuildLODSlowTask.EnterProgressFrame(1);
+			}
+		}
+	}
+
 	if (StaticMesh->bSupportRayTracing && BuildParameters.TargetPlatform->UsesRayTracing())
 	{
-		const bool bUsingRenderingLODs = true;
-
-		if (bUsingRenderingLODs)
+		if (!StaticMeshRenderData.RayTracingProxy)
 		{
 			StaticMeshRenderData.InitializeRayTracingRepresentationFromRenderingLODs();
 		}
 		else
 		{
-			unimplemented();
+			check(!StaticMeshRenderData.RayTracingProxy->bUsingRenderingLODs);
 		}
 	}
 	
-	return true;
-}
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
 
-bool FStaticMeshBuilder::Build(
-	FStaticMeshRenderData& OutRenderData,
-	UStaticMesh* StaticMesh,
-	const FStaticMeshLODGroup& LODGroup,
-	bool bAllowNanite)
-{
-	return Build(OutRenderData, FStaticMeshBuildParameters(StaticMesh, nullptr, LODGroup));
+	return true;
 }
 
 bool FStaticMeshBuilder::BuildMeshVertexPositions(
@@ -979,6 +1427,11 @@ bool FStaticMeshBuilder::BuildMeshVertexPositions(
 
 	FMeshDescriptionHelper MeshDescriptionHelper(&BuildSettings);
 	MeshDescriptionHelper.SetupRenderMeshDescription(StaticMesh, MeshDescription, false, false);
+	
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
 
 	const FPolygonGroupArray& PolygonGroups = MeshDescription.PolygonGroups();
 
@@ -1087,6 +1540,7 @@ bool AreVerticesEqual(const FPendingVertex& Vertex, const FMeshBuildVertexData& 
 
 	return true;
 }
+
 
 void BuildVertexBuffer(
 	UStaticMesh* StaticMesh,

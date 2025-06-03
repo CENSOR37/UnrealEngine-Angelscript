@@ -31,12 +31,13 @@
 #include "Blueprint/BlueprintSupport.h"
 #include "Blueprint/BlueprintExceptionInfo.h"
 #include "UObject/ScriptMacros.h"
+#include "UObject/ScriptTimeLimiter.h"
 #include "UObject/UObjectThreadContext.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "HAL/LowLevelMemStats.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 // AS FIX(LV): Runtime generated classes (angelscript)
 #include "UObject/CoreNet.h"
@@ -104,7 +105,19 @@ thread_local static FFrame* GTopTrackingStackFrame = nullptr;
 
 #if DO_BLUEPRINT_GUARD
 
-#define CHECK_RUNAWAY { FBlueprintContextTracker::Get().AddRunaway(); }
+static FORCEINLINE void CheckRunaway()
+{
+	FBlueprintContextTracker& ContextTracker = FBlueprintContextTracker::Get();
+	int32 RunawayCount = ContextTracker.AddRunaway(); 
+
+	// We need to periodically check that we're still within the script time limit.
+	// For every 1 out of 256 runaway counter increments, we do a timeout check here.
+	if (UNLIKELY((RunawayCount & 0xFF) == 0))
+	{
+		ContextTracker.EnforceScriptTimeLimit();
+	}
+}
+
 COREUOBJECT_API void GInitRunaway() 
 {
 	FBlueprintContextTracker::Get().ResetRunaway();
@@ -112,7 +125,7 @@ COREUOBJECT_API void GInitRunaway()
 
 #else
 
-#define CHECK_RUNAWAY
+static FORCEINLINE void CheckRunaway() {}
 COREUOBJECT_API void GInitRunaway() {}
 
 #endif // DO_BLUEPRINT_GUARD
@@ -295,6 +308,7 @@ void FBlueprintContextTracker::ResetRunaway()
 	Runaway = 0;
 	Recurse = 0;
 	bRanaway = false;
+	bScriptTimedOut = false;
 }
 
 void FBlueprintContextTracker::EnterScriptContext(const UObject* ContextObject, const UFunction* ContextFunction)
@@ -318,6 +332,17 @@ void FBlueprintContextTracker::ExitScriptContext()
 	ScriptEntryTag--;
 
 	check(ScriptEntryTag >= 0);
+}
+
+void FBlueprintContextTracker::EnforceScriptTimeLimit()
+{
+	if (GMaximumScriptLoopIterations < INT32_MAX && UE::FScriptTimeLimiter::Get().HasExceededTimeLimit())
+	{
+		// Force the existing runaway checks to trigger.
+		Runaway = GMaximumScriptLoopIterations + 1;
+		bRanaway = true;
+		bScriptTimedOut = true;
+	}
 }
 
 bool FBlueprintContextTracker::RecordAccessViolation(const UObject* Object)
@@ -380,6 +405,8 @@ extern CORE_API void (*GPrintScriptCallStackFn)();
 FEditorScriptExecutionGuard::FEditorScriptExecutionGuard()
 	: bOldGAllowScriptExecutionInEditor(GAllowActorScriptExecutionInEditor)
 {
+	check(IsInGameThread());
+
 	GAllowActorScriptExecutionInEditor = true;
 
 	if( GIsEditor && !FApp::IsGame() )
@@ -699,7 +726,7 @@ void FFrame::Serialize( const TCHAR* V, ELogVerbosity::Type Verbosity, const cla
 	if( Verbosity==ELogVerbosity::Error )
 	{
 		UE_LOG(LogScriptCore, Fatal,
-			TEXT("%s\r\n\t%s\r\n\t%s:%04X\r\n\t%s"),
+			TEXT("%s\r\n\t%s\r\n\t%s:%04" SIZE_T_X_FMT "\r\n\t%s"),
 			V,
 			*Object->GetFullName(),
 			*Node->GetFullName(),
@@ -713,7 +740,7 @@ void FFrame::Serialize( const TCHAR* V, ELogVerbosity::Type Verbosity, const cla
 		if (GShortScriptWarnings)
 		{
 			UE_LOG(LogScript, Warning,
-				TEXT("%s Object(%s)  %s:%04X"),
+				TEXT("%s Object(%s)  %s:%04" SIZE_T_X_FMT),
 				V,
 				*Object->GetName(),
 				*Node->GetName(),
@@ -723,7 +750,7 @@ void FFrame::Serialize( const TCHAR* V, ELogVerbosity::Type Verbosity, const cla
 		else
 		{
 			UE_LOG(LogScript, Warning,
-				TEXT("%s\r\n\t%s\r\n\t%s:%04X%s"),
+				TEXT("%s\r\n\t%s\r\n\t%s:%04" SIZE_T_X_FMT "%s"),
 				V,
 				*Object->GetFullName(),
 				*Node->GetFullName(),
@@ -1067,7 +1094,7 @@ DEFINE_FUNCTION(UObject::execCallMathFunction)
 	checkSlow(Function->FunctionFlags & FUNC_Native);
 	// ProcessContext is the arbiter of net callspace, so we can't call net functions using this instruction:
 	checkSlow(!Function->HasAnyFunctionFlags(FUNC_NetFuncFlags|FUNC_BlueprintAuthorityOnly|FUNC_BlueprintCosmetic|FUNC_NetRequest|FUNC_NetResponse));
-	UObject* NewContext = Function->GetOuterUClassUnchecked()->ClassDefaultObject;
+	UObject* NewContext = Function->GetOuterUClassUnchecked()->GetDefaultObject(false);
 	checkSlow(NewContext);
 	{
 #if PER_FUNCTION_SCRIPT_STATS
@@ -1094,6 +1121,7 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 
 	SCOPE_CYCLE_UOBJECT(ContextScope, GVerboseScriptStats ? this : nullptr);
 	LLM_SCOPE(ELLMTag::UObject);
+	LLM_SCOPE_BYNAME(TEXT("UObject/UObjectInternals"));
 	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(GetPackage(), ELLMTagSet::Assets);
 	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(GetClass(), ELLMTagSet::AssetClasses);
 	UE_TRACE_METADATA_SCOPE_ASSET(this, GetClass());
@@ -1198,7 +1226,7 @@ void ProcessLocalScriptFunction(UObject* Context, FFrame& Stack, RESULT_DECL)
 
 #if DO_BLUEPRINT_GUARD
 	FBlueprintContextTracker& BpET = FBlueprintContextTracker::Get();
-	if(BpET.bRanaway)
+	if (BpET.bRanaway)
 	{
 		// If we have a return property, return a zeroed value in it, to try and save execution as much as possible
 		FProperty* ReturnProp = (Function)->GetReturnProperty();
@@ -1232,25 +1260,31 @@ void ProcessLocalScriptFunction(UObject* Context, FFrame& Stack, RESULT_DECL)
 	while (*Stack.Code != EX_Return && !Stack.bAbortingExecution)
 	{
 #if DO_BLUEPRINT_GUARD
-		if(BpET.Runaway > GMaximumScriptLoopIterations )
+		if (BpET.Runaway > GMaximumScriptLoopIterations)
 		{
 			// If we have a return property, return a zeroed value in it, to try and save execution as much as possible
 			FProperty* ReturnProp = (Function)->GetReturnProperty();
 			ClearReturnValue(ReturnProp, RESULT_PARAM);
 
 			// Notify anyone who cares that we've had a fatal error, so we can shut down PIE, etc
-			FBlueprintExceptionInfo RunawayLoopExceptionInfo(
-				EBlueprintExceptionType::InfiniteLoop, 
-				FText::Format(
+			FText ExceptionMessage;
+			if (BpET.bScriptTimedOut)
+			{
+				ExceptionMessage = LOCTEXT("TimedOut", "Computation timed out - see log for stack trace");
+			}
+			else
+			{
+				ExceptionMessage = FText::Format(
 					LOCTEXT("RunawayLoop", "Runaway loop detected (over {0} iterations) - see log for stack trace"),
 					FText::AsNumber(GMaximumScriptLoopIterations)
-				)
-			);
+				);
+			}
 
 			// Need to reset Runaway counter BEFORE throwing script exception, because the exception causes a modal dialog,
 			// and other scripts running will then erroneously think they are also "runaway".
 			BpET.Runaway = 0;
 
+			FBlueprintExceptionInfo RunawayLoopExceptionInfo(EBlueprintExceptionType::InfiniteLoop, ExceptionMessage);
 			FBlueprintCoreDelegates::ThrowScriptException(Context, Stack, RunawayLoopExceptionInfo);
 			return;
 		}
@@ -1318,6 +1352,7 @@ void ProcessLocalFunction(UObject* Context, UFunction* Fn, FFrame& Stack, RESULT
 	if (Context && FLowLevelMemTracker::IsEnabled())
 	{
 		LLM_SCOPE(ELLMTag::UObject);
+		LLM_SCOPE_BYNAME(TEXT("UObject/UObjectInternals"));
 		LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Context->GetPackage(), ELLMTagSet::Assets);
 		LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(Context->GetClass(), ELLMTagSet::AssetClasses);
 		UE_TRACE_METADATA_SCOPE_ASSET(Context, Context->GetClass());
@@ -2034,7 +2069,7 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 #endif // TOTAL_OVERHEAD_SCRIPT_STATS
 
 	// Reject.
-	if (!IsValid(this))
+	if (!IsValidChecked(this))
 	{
 		return;
 	}
@@ -2080,6 +2115,7 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 	SCOPE_CYCLE_UOBJECT(ContextScope, GVerboseScriptStats ? this : nullptr);
 
 	LLM_SCOPE(ELLMTag::UObject);
+	LLM_SCOPE_BYNAME(TEXT("UObject/UObjectInternals"));
 	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(GetPackage(), ELLMTagSet::Assets);
 	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(GetClass(), ELLMTagSet::AssetClasses);
 	UE_TRACE_METADATA_SCOPE_ASSET(this, GetClass());
@@ -2638,7 +2674,7 @@ IMPLEMENT_VM_FUNCTION( EX_EndFunctionParms, execEndFunctionParms );
 
 DEFINE_FUNCTION(UObject::execJump)
 {
-	CHECK_RUNAWAY;
+	CheckRunaway();
 
 	// Jump immediate.
 	CodeSkipSizeType Offset = Stack.ReadCodeSkipCount();
@@ -2648,7 +2684,7 @@ IMPLEMENT_VM_FUNCTION( EX_Jump, execJump );
 
 DEFINE_FUNCTION(UObject::execComputedJump)
 {
-	CHECK_RUNAWAY;
+	CheckRunaway();
 
 	// Get the jump offset expression
 	int32 ComputedOffset = 0;
@@ -2662,7 +2698,7 @@ IMPLEMENT_VM_FUNCTION( EX_ComputedJump, execComputedJump );
 	
 DEFINE_FUNCTION(UObject::execJumpIfNot)
 {
-	CHECK_RUNAWAY;
+	CheckRunaway();
 
 	// Get code offset.
 	CodeSkipSizeType Offset = Stack.ReadCodeSkipCount();
@@ -2718,7 +2754,7 @@ IMPLEMENT_VM_FUNCTION( EX_PushExecutionFlow, execPushExecutionFlow );
 DEFINE_FUNCTION(UObject::execPopExecutionFlow)
 {
 	// Since this is a branch function, check for runaway script execution
-	CHECK_RUNAWAY;
+	CheckRunaway();
 
 	// Try to pop an entry off the stack and go there
 	if (Stack.FlowStack.Num())
@@ -2737,7 +2773,7 @@ IMPLEMENT_VM_FUNCTION( EX_PopExecutionFlow, execPopExecutionFlow );
 DEFINE_FUNCTION(UObject::execPopExecutionFlowIfNot)
 {
 	// Since this is a branch function, check for runaway script execution
-	CHECK_RUNAWAY;
+	CheckRunaway();
 
 	// Get boolean test value.
 	bool Value=0;
@@ -3240,14 +3276,20 @@ void UObject::ProcessContextOpcode( FFrame& Stack, RESULT_DECL, bool bCanFailSil
 				}
 				else if (Stack.MostRecentProperty != NULL)
 				{
-					FBlueprintExceptionInfo ExceptionInfo(
-						EBlueprintExceptionType::AccessViolation,
-						FText::Format(
-							LOCTEXT("AccessNoneContext", "Accessed None trying to read property {0}"),
-							FText::FromString(Stack.MostRecentProperty->GetName())
-						)
-					);
-					FBlueprintCoreDelegates::ThrowScriptException(this, Stack, ExceptionInfo);
+						FBlueprintExceptionInfo ExceptionInfo(
+							EBlueprintExceptionType::AccessViolation,
+							Stack.MostRecentProperty->GetOwner<UClass>()
+							? FText::Format(
+								LOCTEXT("AccessNoneUClassContext", "Accessed None trying to read {2} property {0} in {1}"),
+								FText::FromString(Stack.MostRecentProperty->GetName()),
+								FText::FromString(Stack.MostRecentProperty->GetOwner<UClass>()->GetName()),
+								FText::FromString(Stack.MostRecentProperty->HasAllPropertyFlags(CPF_Virtual)?"(virtual)":"(real)"))
+							: FText::Format(
+								LOCTEXT("AccessNoneContext", "Accessed None trying to read {1} property {0} in not an UClass"),
+								FText::FromString(Stack.MostRecentProperty->GetName()),
+								FText::FromString(Stack.MostRecentProperty->HasAllPropertyFlags(CPF_Virtual) ? "(virtual)" : "(real)"))
+						);
+						FBlueprintCoreDelegates::ThrowScriptException(this, Stack, ExceptionInfo);
 				}
 				else
 				{

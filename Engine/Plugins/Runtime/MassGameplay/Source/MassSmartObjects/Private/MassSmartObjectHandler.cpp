@@ -7,7 +7,6 @@
 #include "SmartObjectSubsystem.h"
 #include "VisualLogger/VisualLogger.h"
 #include "MassCommandBuffer.h"
-#include "MassCommonFragments.h"
 #include "MassSignalSubsystem.h"
 #include "MassSmartObjectFragments.h"
 #include "Engine/World.h"
@@ -50,8 +49,7 @@ namespace UE::Mass::SmartObject
 		UMassSignalSubsystem* SignalSubsystem = Payload.SignalSubsystem.Get();
 		if (SmartObjectSubsystem != nullptr && EntityManager != nullptr && SignalSubsystem != nullptr && EntityManager->IsEntityActive(Payload.Entity))
 		{
-			const FMassEntityView EntityView(*EntityManager, Payload.Entity);
-			const FMassBehaviorEntityContext Context(EntityView, *SmartObjectSubsystem);
+			const FMassBehaviorEntityContext Context(FMassEntityView(*EntityManager, Payload.Entity), *SmartObjectSubsystem);
 
 			StopInteraction(EntityManager->Defer(), Context, ClaimHandle, EMassSmartObjectInteractionStatus::Aborted);
 			if (EntityManager->IsProcessing() == false)
@@ -69,7 +67,7 @@ namespace UE::Mass::SmartObject
 //----------------------------------------------------------------------//
 FMassSmartObjectRequestID FMassSmartObjectHandler::FindCandidatesAsync(const FMassEntityHandle RequestingEntity, const FGameplayTagContainer& UserTags, const FGameplayTagQuery& ActivityRequirements, const FVector& Location) const
 {
-	const FMassEntityHandle ReservedEntity = EntityManager.ReserveEntity();
+	const FMassEntityHandle ReservedEntity = ExecutionContext.GetEntityManagerChecked().ReserveEntity();
 
 	FMassSmartObjectWorldLocationRequestFragment RequestFragment;
 	RequestFragment.SearchOrigin = Location;
@@ -86,7 +84,7 @@ FMassSmartObjectRequestID FMassSmartObjectHandler::FindCandidatesAsync(const FMa
 
 FMassSmartObjectRequestID FMassSmartObjectHandler::FindCandidatesAsync(const FMassEntityHandle RequestingEntity, const FGameplayTagContainer& UserTags, const FGameplayTagQuery& ActivityRequirements, const FZoneGraphCompactLaneLocation& LaneLocation) const
 {
-	const FMassEntityHandle ReservedEntity = EntityManager.ReserveEntity();
+	const FMassEntityHandle ReservedEntity = ExecutionContext.GetEntityManagerChecked().ReserveEntity();
 
 	FMassSmartObjectLaneLocationRequestFragment RequestFragment;
 	RequestFragment.CompactLaneLocation = LaneLocation;
@@ -104,6 +102,8 @@ FMassSmartObjectRequestID FMassSmartObjectHandler::FindCandidatesAsync(const FMa
 const FMassSmartObjectCandidateSlots* FMassSmartObjectHandler::GetRequestCandidates(const FMassSmartObjectRequestID& RequestID) const
 {
 	const FMassEntityHandle RequestEntity = static_cast<FMassEntityHandle>(RequestID);
+	const FMassEntityManager& EntityManager = ExecutionContext.GetEntityManagerChecked();
+
 	if (!ensureMsgf(EntityManager.IsEntityValid(RequestEntity), TEXT("Invalid request.")))
 	{
 		return nullptr;
@@ -174,7 +174,7 @@ FSmartObjectClaimHandle FMassSmartObjectHandler::ClaimSmartObject(const FMassEnt
 	// Callback will be unregistered by UMassSmartObjectUserFragmentDeinitializer
 	UE::Mass::SmartObject::FPayload Payload;
 	Payload.Entity = Entity;
-	Payload.EntityManager = EntityManager.AsShared();
+	Payload.EntityManager = ExecutionContext.GetEntityManagerChecked().AsShared();
 	Payload.SmartObjectSubsystem = &SmartObjectSubsystem;
 	Payload.SignalSubsystem = &SignalSubsystem;
 	SmartObjectSubsystem.RegisterSlotInvalidationCallback(ClaimHandle, FOnSlotInvalidated::CreateStatic(&UE::Mass::SmartObject::OnSlotInvalidated, Payload));
@@ -207,8 +207,7 @@ bool FMassSmartObjectHandler::StartUsingSmartObject(
 	User.InteractionHandle = ClaimHandle;
 
 	// Activate behavior
-	const FMassEntityView EntityView(EntityManager, Entity);
-	const FMassBehaviorEntityContext Context(EntityView, SmartObjectSubsystem);
+	const FMassBehaviorEntityContext Context(FMassEntityView(ExecutionContext.GetEntityManagerChecked(), Entity), SmartObjectSubsystem);
 	BehaviorDefinition->Activate(ExecutionContext.Defer(), Context);
 
 	return true;
@@ -264,8 +263,7 @@ void FMassSmartObjectHandler::StopUsingSmartObject(const FMassEntityHandle Entit
 	}
 #endif
 
-	const FMassEntityView EntityView(EntityManager, Entity);
-	const FMassBehaviorEntityContext Context(EntityView, SmartObjectSubsystem);
+	const FMassBehaviorEntityContext Context(FMassEntityView(ExecutionContext.GetEntityManagerChecked(), Entity), SmartObjectSubsystem);
 	UE::Mass::SmartObject::StopInteraction(ExecutionContext.Defer(), Context, User.InteractionHandle, NewStatus);
 }
 
@@ -289,8 +287,7 @@ void FMassSmartObjectHandler::ReleaseSmartObject(const FMassEntityHandle Entity,
 	}
 #endif
 
-	const FMassEntityView EntityView(EntityManager, Entity);
-	const FMassBehaviorEntityContext Context(EntityView, SmartObjectSubsystem);
+	const FMassBehaviorEntityContext Context(FMassEntityView(ExecutionContext.GetEntityManagerChecked(), Entity), SmartObjectSubsystem);
 
 	SmartObjectSubsystem.UnregisterSlotInvalidationCallback(ClaimHandle);
 

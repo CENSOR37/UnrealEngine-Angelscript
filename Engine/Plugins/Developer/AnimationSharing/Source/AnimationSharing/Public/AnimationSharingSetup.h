@@ -9,8 +9,8 @@
 /**
  * The Animation Sharing Setup asset contains all the information that will be shared across the specified Actors
  */
-UCLASS(hidecategories = Object, Blueprintable, config = Engine)
-class ANIMATIONSHARING_API UAnimationSharingSetup : public UObject
+UCLASS(MinimalAPI, hidecategories = Object, Blueprintable, config = Engine)
+class UAnimationSharingSetup : public UObject
 {
 	GENERATED_UCLASS_BODY()
 public:
@@ -21,7 +21,3 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = AnimationSharing)
 	FAnimationSharingScalability ScalabilitySettings;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

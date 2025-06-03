@@ -2,14 +2,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "SCommonEditorViewportToolbarBase.h"
+#include "Dataflow/DataflowEditorViewportToolBarBase.h"
 
 // ----------------------------------------------------------------------------------
 class SDataflowConstructionViewport;
 class SEditorViewportToolbarMenu;
 
 /** Base toolbar for the dataflow. Should be extended to add more features */
-class SDataflowConstructionViewportSelectionToolBar : public SCommonEditorViewportToolbarBase
+class SDataflowConstructionViewportSelectionToolBar : public SDataflowEditorViewportToolBarBase
 {
 public:
 	SLATE_BEGIN_ARGS(SDataflowConstructionViewportSelectionToolBar) {}

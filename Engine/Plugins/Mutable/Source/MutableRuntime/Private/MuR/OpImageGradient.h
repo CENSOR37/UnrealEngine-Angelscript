@@ -9,9 +9,9 @@
 namespace mu
 {
 
-	inline void ImageGradient( Image* pDest, const FVector4f& c0, const FVector4f& c1 )
+	inline void ImageGradient( FImage* pDest, const FVector4f& c0, const FVector4f& c1 )
 	{
-		check(pDest && pDest->GetFormat()==EImageFormat::IF_RGBA_UBYTE);
+		check(pDest && pDest->GetFormat()==EImageFormat::RGBA_UByte);
 
         uint8* pDestBuf = pDest->GetLODData(0);
 

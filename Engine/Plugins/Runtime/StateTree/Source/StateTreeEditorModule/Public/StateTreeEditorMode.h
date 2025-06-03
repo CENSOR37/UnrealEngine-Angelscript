@@ -31,6 +31,7 @@ protected:
 	void OnStateTreeChanged();
 	void BindToolkitCommands(const TSharedRef<FUICommandList>& ToolkitCommands);
 
+	void OnPropertyBindingChanged(const FPropertyBindingPath& SourcePath, const FPropertyBindingPath& TargetPath);
 	void OnIdentifierChanged(const UStateTree& InStateTree);
 	void OnSchemaChanged(const UStateTree& InStateTree);
 	void ForceRefreshDetailsView() const;
@@ -44,6 +45,7 @@ protected:
 
 	void Compile();
 	bool CanCompile() const;
+	bool IsCompileVisible() const;
 
 	bool HasValidStateTree() const;
 	
@@ -51,9 +53,26 @@ protected:
 	void HandleModelSelectionChanged(const TArray<TWeakObjectPtr<UStateTreeState>>& SelectedStates) const;
 	void HandleModelBringNodeToFocus(const UStateTreeState* State, const FGuid NodeID) const;
 
-	void HandleStateAdded(UStateTreeState* , UStateTreeState*) { UpdateAsset(); }
-	void HandleStatesRemoved(const TSet<UStateTreeState*>&) { UpdateAsset(); }
-	void HandleOnStatesMoved(const TSet<UStateTreeState*>&, const TSet<UStateTreeState*>&) { UpdateAsset(); }
+	void HandleStateAdded(UStateTreeState* , UStateTreeState*)
+	{
+		UpdateAsset();
+	}
+
+	void HandleStatesRemoved(const TSet<UStateTreeState*>&)
+	{
+		UpdateAsset();
+	}
+
+	void HandleOnStatesMoved(const TSet<UStateTreeState*>&, const TSet<UStateTreeState*>&)
+	{
+		UpdateAsset();
+	}
+
+	void HandleOnStateNodesChanged(const UStateTreeState*)
+	{
+		UpdateAsset();
+	}
+
 	/** Resolve the internal editor data and fixup the StateTree nodes. */
 	void UpdateAsset();
 
@@ -71,6 +90,9 @@ protected:
 	uint32 EditorDataHash = 0;
 	bool bLastCompileSucceeded = true;
 	bool bForceAssetDetailViewToRefresh = false;
+
+	mutable FTimerHandle SetObjectTimerHandle;
+	mutable FTimerHandle HighlightTimerHandle;
 
 	TWeakObjectPtr<UStateTree> CachedStateTree = nullptr;
 

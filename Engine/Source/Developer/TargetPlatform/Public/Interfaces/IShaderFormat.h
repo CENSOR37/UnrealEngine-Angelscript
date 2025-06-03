@@ -9,6 +9,7 @@
 
 class FSerializedShaderArchive;
 class FShaderPreprocessOutput;
+class FCompressedBuffer;
 class FSharedBuffer;
 struct FShaderCompilerEnvironment;
 struct FShaderCompilerInput;
@@ -20,9 +21,6 @@ struct FShaderCompilerOutput;
 class IShaderFormat
 {
 public:
-
-	UE_DEPRECATED(5.4, "Monolithic CompileShader is deprecated. Please implement separate compilation and preprocess via PreprocessShader/CompilePreprocessedShader")
-	virtual void CompileShader(FName Format, const FShaderCompilerInput& Input, FShaderCompilerOutput& Output, const FString& WorkingDirectory) const {};
 
 	/**
 	 * Gets the current version of the specified shader format.
@@ -120,11 +118,14 @@ public:
 	 */
 	virtual void ModifyShaderCompilerInput(FShaderCompilerInput& Input) const { }
 
+	UE_DEPRECATED(5.6, "Use overload accepting a const FCompressedBuffer& for symbol data")
+	virtual void NotifyShaderCompiled(const TConstArrayView<uint8>& SymbolData, FName Format, const FString& DebugInfo = FString()) const { }
+
 	/**
 	 * Called when a shader resource is cooked, so the shader format can perform platform-specific operations on the debug data.
-	 * Does nothing on platforms that make no use of the platform debug data.
+	 * Does nothing on platforms that make no use of the symbol data.
 	 */
-	virtual void NotifyShaderCompiled(const TConstArrayView<uint8>& PlatformDebugData, FName Format, const FString& DebugInfo = FString()) const { }
+	virtual void NotifyShaderCompiled(const FCompressedBuffer& SymbolData, FName Format, const FString& DebugInfo = FString()) const { }
 
 	/** Called at the end of a cook to free resources and finalize artifacts created during the cook. */
 	virtual void NotifyShaderCompilersShutdown(FName Format) const { }
@@ -213,8 +214,8 @@ public:
 		const FShaderCompilerOutput& Output,
 		const FShaderCompilerOutput& SecondaryOutput) const {};
 
-	UE_DEPRECATED(5.4, "SupportsIndependentPreprocessing is no longer called now that all shader backends have been migrated.")
-	virtual bool SupportsIndependentPreprocessing() const { return false; }
+	/* Implement to output a minimal set of debug info based solely on the compile input. This is invoked when preprocessing fails. */
+	virtual void OutputDebugDataMinimal(const FShaderCompilerInput& Input) const {};
 
 public:
 	/** Virtual destructor. */

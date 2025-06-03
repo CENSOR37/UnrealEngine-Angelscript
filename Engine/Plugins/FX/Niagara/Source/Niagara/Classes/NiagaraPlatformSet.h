@@ -309,8 +309,8 @@ struct FNiagaraPlatformSet
 {
 	GENERATED_BODY();
 
-	static NIAGARA_API FORCEINLINE int32 QualityLevelFromMask(int32 QLMask);
-	static NIAGARA_API FORCEINLINE int32 CreateQualityLevelMask(int32 QL);
+	static FORCEINLINE int32 QualityLevelFromMask(int32 QLMask);
+	static FORCEINLINE int32 CreateQualityLevelMask(int32 QL);
 	static NIAGARA_API FText GetQualityLevelText(int32 QualityLevel);
 	static NIAGARA_API FText GetQualityLevelMaskText(int32 QualityLevelMask);
 
@@ -457,6 +457,8 @@ private:
 	static NIAGARA_API int32 QualityLevelOverride;
 
 #if WITH_EDITOR
+	static NIAGARA_API FCriticalSection CachedPlatformIniCritSec;
+
 	//Cached data read from platform ini files.
 	static NIAGARA_API TMap<FName, FPlatformIniSettings> CachedPlatformIniSettings;
 

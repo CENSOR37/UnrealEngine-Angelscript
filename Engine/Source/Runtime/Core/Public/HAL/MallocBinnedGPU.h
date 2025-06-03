@@ -11,13 +11,14 @@
 #include "Templates/MemoryOps.h"
 
 #if PLATFORM_64BITS && PLATFORM_HAS_FPlatformVirtualMemoryBlock
+#include "Async/UniqueLock.h"
 #include "HAL/Allocators/CachedOSPageAllocator.h"
 #include "HAL/Allocators/PooledVirtualMemoryAllocator.h"
-#include "HAL/CriticalSection.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "HAL/MallocBinnedCommon.h"
 #include "HAL/MemoryBase.h"
 #include "HAL/PlatformMath.h"
+#include "HAL/PlatformMutex.h"
 #include "HAL/PlatformTLS.h"
 #include "HAL/UnrealMemory.h"
 #include "Math/NumericLimits.h"
@@ -75,7 +76,7 @@ struct FArenaParams
 	uint32 MaximumAlignmentForSmallBlock;
 };
 
-class CORE_API FMallocBinnedGPU final : public FMalloc
+class FMallocBinnedGPU final : public FMalloc
 {
 	struct FGlobalRecycler;
 	struct FPoolInfoLarge;
@@ -478,8 +479,8 @@ class CORE_API FMallocBinnedGPU final : public FMalloc
 		check(Ptr + BlockOfBlocksSize <= PoolStart + ArenaParams.MaxMemoryPerBlockSize);
 		return Ptr;
 	}
-	FPoolInfoSmall* PushNewPoolToFront(FMallocBinnedGPU& Allocator, uint32 InBlockSize, uint32 InPoolIndex, uint32& OutBlockOfBlocksIndex);
-	FPoolInfoSmall* GetFrontPool(FPoolTable& Table, uint32 InPoolIndex, uint32& OutBlockOfBlocksIndex);
+	CORE_API FPoolInfoSmall* PushNewPoolToFront(FMallocBinnedGPU& Allocator, uint32 InBlockSize, uint32 InPoolIndex, uint32& OutBlockOfBlocksIndex);
+	CORE_API FPoolInfoSmall* GetFrontPool(FPoolTable& Table, uint32 InPoolIndex, uint32& OutBlockOfBlocksIndex);
 
 	FORCEINLINE bool AdjustSmallBlockSizeForAlignment(SIZE_T& InOutSize, uint32 Alignment)
 	{
@@ -509,18 +510,18 @@ class CORE_API FMallocBinnedGPU final : public FMalloc
 public:
 
 
-	FMallocBinnedGPU();
+	CORE_API FMallocBinnedGPU();
 	FArenaParams& GetParams()
 	{
 		return ArenaParams;
 	}
-	void InitMallocBinned();
+	CORE_API void InitMallocBinned();
 
-	virtual ~FMallocBinnedGPU();
+	CORE_API virtual ~FMallocBinnedGPU();
 
 
 	// FMalloc interface.
-	virtual bool IsInternallyThreadSafe() const override;
+	CORE_API virtual bool IsInternallyThreadSafe() const override;
 	FORCEINLINE virtual void* Malloc(SIZE_T Size, uint32 Alignment) override
 	{
 		Alignment = FMath::Max<uint32>(Alignment, ArenaParams.MinimumAlignment);
@@ -604,22 +605,22 @@ public:
 		return SizeOut;
 	}
 
-	virtual bool ValidateHeap() override;
-	virtual void Trim(bool bTrimThreadCaches) override;
-	virtual void SetupTLSCachesOnCurrentThread() override;
-	virtual void ClearAndDisableTLSCachesOnCurrentThread() override;
-	virtual const TCHAR* GetDescriptiveName() override;
+	CORE_API virtual bool ValidateHeap() override;
+	CORE_API virtual void Trim(bool bTrimThreadCaches) override;
+	CORE_API virtual void SetupTLSCachesOnCurrentThread() override;
+	CORE_API virtual void ClearAndDisableTLSCachesOnCurrentThread() override;
+	CORE_API virtual const TCHAR* GetDescriptiveName() override;
 	// End FMalloc interface.
 
-	void FlushCurrentThreadCache();
-	void* MallocExternal(SIZE_T Size, uint32 Alignment);
-	void FreeExternal(void *Ptr);
-	bool GetAllocationSizeExternal(void* Ptr, SIZE_T& SizeOut);
+	CORE_API void FlushCurrentThreadCache();
+	CORE_API void* MallocExternal(SIZE_T Size, uint32 Alignment);
+	CORE_API void FreeExternal(void *Ptr);
+	CORE_API bool GetAllocationSizeExternal(void* Ptr, SIZE_T& SizeOut);
 
 	MBG_STAT(int64 GetTotalAllocatedSmallPoolMemory();)
-	virtual void GetAllocatorStats(FGenericMemoryStats& out_Stats) override;
+	CORE_API virtual void GetAllocatorStats(FGenericMemoryStats& out_Stats) override;
 	/** Dumps current allocator stats to the log. */
-	virtual void DumpAllocatorStats(class FOutputDevice& Ar) override;
+	CORE_API virtual void DumpAllocatorStats(class FOutputDevice& Ar) override;
 
 	FORCEINLINE uint32 BoundSizeToPoolIndex(SIZE_T Size)
 	{
@@ -634,8 +635,8 @@ public:
 		return uint32(SmallBlockSizesReversedShifted[ArenaParams.PoolCount - PoolIndex - 1]) << ArenaParams.MinimumAlignmentShift;
 	}
 
-	void Commit(uint32 InPoolIndex, void *Ptr, SIZE_T Size);
-	void Decommit(uint32 InPoolIndex, void *Ptr, SIZE_T Size);
+	CORE_API void Commit(uint32 InPoolIndex, void *Ptr, SIZE_T Size);
+	CORE_API void Decommit(uint32 InPoolIndex, void *Ptr, SIZE_T Size);
 
 
 	// Pool tables for different pool sizes
@@ -647,7 +648,7 @@ public:
 	PoolHashBucket* HashBucketFreeList;
 	uint64 NumLargePoolsPerPage;
 
-	FCriticalSection Mutex;
+	UE::FPlatformRecursiveMutex Mutex;
 	FGlobalRecycler GGlobalRecycler;
 	FPtrToPoolMapping PtrToPoolMapping;
 
@@ -678,8 +679,8 @@ public:
 		TAtomic<int64> GPUProxyMemory;
 	)
 
-	FCriticalSection FreeBlockListsRegistrationMutex;
-	FCriticalSection& GetFreeBlockListsRegistrationMutex()
+	UE::FPlatformRecursiveMutex FreeBlockListsRegistrationMutex;
+	UE::FPlatformRecursiveMutex& GetFreeBlockListsRegistrationMutex()
 	{
 		return FreeBlockListsRegistrationMutex;
 	}
@@ -690,12 +691,12 @@ public:
 	}
 	void RegisterThreadFreeBlockLists(FPerThreadFreeBlockLists* FreeBlockLists)
 	{
-		FScopeLock Lock(&GetFreeBlockListsRegistrationMutex());
+		UE::TUniqueLock Lock(GetFreeBlockListsRegistrationMutex());
 		GetRegisteredFreeBlockLists().Add(FreeBlockLists);
 	}
 	int64 UnregisterThreadFreeBlockLists(FPerThreadFreeBlockLists* FreeBlockLists)
 	{
-		FScopeLock Lock(&GetFreeBlockListsRegistrationMutex());
+		UE::TUniqueLock Lock(GetFreeBlockListsRegistrationMutex());
 		GetRegisteredFreeBlockLists().Remove(FreeBlockLists);
 		return FreeBlockLists->AllocatedMemory;
 	}
@@ -704,5 +705,9 @@ public:
 };
 
 PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#	include "HAL/CriticalSection.h"
+#endif
 
 #endif

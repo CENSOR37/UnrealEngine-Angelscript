@@ -288,7 +288,7 @@ struct FEditedDocumentInfo
 
 	/** Saved view position */
 	UPROPERTY()
-	FVector2D SavedViewOffset;
+	FDeprecateSlateVector2D SavedViewOffset;
 
 	/** Saved zoom amount */
 	UPROPERTY()
@@ -307,7 +307,7 @@ struct FEditedDocumentInfo
 		, EditedObject_DEPRECATED(nullptr)
 	{ }
 
-	FEditedDocumentInfo(UObject* InEditedObject, FVector2D& InSavedViewOffset, float InSavedZoomAmount)
+	FEditedDocumentInfo(UObject* InEditedObject, const UE::Slate::FDeprecateVector2DParameter& InSavedViewOffset, float InSavedZoomAmount)
 		: EditedObjectPath(InEditedObject)
 		, SavedViewOffset(InSavedViewOffset)
 		, SavedZoomAmount(InSavedZoomAmount)
@@ -366,14 +366,6 @@ struct FBPEditorBookmarkNode
 	{
 		return LHS.NodeGuid == RHS.NodeGuid;
 	}
-};
-
-UENUM()
-enum class UE_DEPRECATED(5.0, "Blueprint Nativization has been removed as a supported feature. This type will eventually be removed.") EBlueprintNativizationFlag : uint8
-{
-	Disabled,
-	Dependency, // conditionally enabled (set from sub-class as a dependency)
-	ExplicitlyEnabled
 };
 
 UENUM()
@@ -503,13 +495,6 @@ class UBlueprint : public UBlueprintCore, public IBlueprintPropertyGuidProvider
 	ENGINE_API bool ShouldCookPropertyGuids() const;
 
 public:
-	/** When exclusive nativization is enabled, then this asset will be nativized. All super classes must be also nativized. */
-	UE_DEPRECATED(5.0, "Blueprint Nativization has been removed as a supported feature. This property will eventually be removed.")
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UPROPERTY(transient)
-	EBlueprintNativizationFlag NativizationFlag;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 	/** The mode that will be used when compiling this class. */
 	UPROPERTY(EditAnywhere, Category=ClassOptions, AdvancedDisplay)
 	EBlueprintCompileMode CompileMode;
@@ -600,7 +585,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Array of new variables to be added to generated class */
 	UPROPERTY()
-	TArray<struct FBPVariableDescription> NewVariables;
+	TArray<FBPVariableDescription> NewVariables;
+
+	/** Array of generated variables to be added to generated class */
+	UPROPERTY()
+	TArray<FBPVariableDescription> GeneratedVariables;
 
 	/** Array of user sorted categories */
 	UPROPERTY()
@@ -811,8 +800,6 @@ public:
 
 	static ENGINE_API void ForceLoadMembers(UObject* InObject, const UBlueprint* InBlueprint);
 
-	static ENGINE_API void ForceLoadMetaData(UObject* InObject);
-
 	static ENGINE_API bool ValidateGeneratedClass(const UClass* InClass);
 
 	/** Find the object in the TemplateObjects array with the supplied name */
@@ -881,23 +868,12 @@ public:
 	 */
 	ENGINE_API virtual bool CanAlwaysRecompileWhilePlayingInEditor() const;
 
-	UE_DEPRECATED(5.0, "CanRecompileWhilePlayingInEditor was renamed to CanAlwaysRecompileWhilePlayingInEditor to better explain usage.")
-	bool CanRecompileWhilePlayingInEditor() const
-	{
-		return CanAlwaysRecompileWhilePlayingInEditor();
-	}
-
-	/**
-	 * Check whether this blueprint can be nativized or not
-	 */
-	UE_DEPRECATED(5.0, "Blueprint Nativization has been removed as a supported feature. This API will eventually be removed.")
-	virtual bool SupportsNativization(FText* OutReason = nullptr) const { return false; }
-
 private:
 
 	/** Sets the current object being debugged */
 	ENGINE_API void DebuggingWorldRegistrationHelper(UObject* ObjectProvidingWorld, UObject* ValueToRegister);
 	
+	static void ForceLoadGraph(UObject* Object);
 public:
 
 	/** @return the current object being debugged, which can be nullptr */
@@ -1000,13 +976,12 @@ public:
 
 	//~ Begin UObject Interface
 #if WITH_EDITORONLY_DATA
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	ENGINE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	ENGINE_API virtual void GetPreloadDependencies(TArray<UObject*>& OutDeps) override;
 #endif // WITH_EDITORONLY_DATA
+#if WITH_EDITOR
+	ENGINE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
+#endif
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual FString GetDesc(void) override;
 	ENGINE_API virtual void TagSubobjects(EObjectFlags NewFlags) override;

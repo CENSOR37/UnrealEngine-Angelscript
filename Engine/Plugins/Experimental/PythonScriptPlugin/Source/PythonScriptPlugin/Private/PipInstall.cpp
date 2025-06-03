@@ -3,17 +3,203 @@
 #include "PipInstall.h"
 #include "PipRunnable.h"
 
+#include "PyGIL.h"
 #include "PyUtil.h"
 #include "PythonScriptPluginSettings.h"
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformFileManager.h"
+#include "Async/Mutex.h"
+#include "Async/ParallelFor.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FeedbackContext.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
-#include "Misc/ScopedSlowTask.h"
 
 #define LOCTEXT_NAMESPACE "PipInstall"
+
+IPipInstall& IPipInstall::Get()
+{
+	static FPipInstall Instance;
+	return Instance;
+}
+
+
+bool FPipInstall::InitPipInstall()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::InitPipInstaller);
+
+#if WITH_PYTHON
+	// Init Pip installer for python dependencies (if any)
+	if (IsInitialized())
+	{
+		return true;
+	}
+	
+	CheckInvalidPipEnv();
+
+	// Generate the input listing files of plugins with python dependencies and the listing of all requirements (installed or not)
+	TArray<TSharedRef<IPlugin>> PythonPlugins;
+	WritePluginsListing(PythonPlugins);
+
+	for (const TSharedRef<IPlugin>& PyPlugin : PythonPlugins)
+	{
+		// TODO: Get site-package dir listing from PyUtil instead of duplicating
+		// Remove leftover __pycache__ folders from plugins that use pip, but previously used packaged dependencies
+		const FString LibDir = PyPlugin->GetContentDir() / TEXT("Python") / TEXT("Lib");
+		CheckRemoveOrphanedPackages(LibDir / TEXT("site-packages"));
+		CheckRemoveOrphanedPackages(LibDir / FPlatformMisc::GetUBTPlatform() / TEXT("site-packages"));
+	}
+
+	TArray<FString> ReqInLines;
+	TArray<FString> ExtraUrls;
+	const FString ReqsInFile = WritePluginDependencies(PythonPlugins, ReqInLines, ExtraUrls);
+
+	ClearCachedInstallRequirements();
+	if (ReqInLines.IsEmpty())
+	{
+		UE_LOG(LogPython, Display, TEXT("No pip-enabled plugins with python dependencies found, skipping"));
+		// Remove outdated parsed dependency files if there's nothing to install
+		RemoveParsedDependencyFiles();
+		return true;
+	}
+
+	// Some dependencies may need installing
+	FFeedbackContext* Context = GWarn;
+	if (!SetupPipEnv(Context))
+	{
+		return false;
+	}
+
+	if (!CacheDetectInstallDeps(Context))
+	{
+		return false;
+	}
+
+	bInitialized.Store(true);
+	return true;
+#else
+	return false;
+#endif // WITH_PYTHON
+}
+
+bool FPipInstall::LaunchPipInstall(bool RunAsync, TSharedPtr<ICmdProgressNotifier> CmdProgressNotifier)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::LaunchPipInstallAsync);
+
+#if WITH_PYTHON
+	if (!IsInitialized())
+	{
+		// Must explicitly initialize pip installer before use
+		return false;
+	}
+	
+	if (CountCachedInstallRequirements() <= 0)
+	{
+		// Nothing to install
+		return true;
+	}
+
+	FFeedbackContext* Context = GWarn;
+
+	// Run install of all python dependencies for enabled plugins
+	return LaunchPipInstallDependencies(RunAsync, CmdProgressNotifier, Context);
+#else
+	return false;
+#endif
+}
+
+bool FPipInstall::IsInstalling()
+{
+#if WITH_PYTHON
+	return IsInitialized() && IsBackgroundInstalling();
+#else
+	return false;
+#endif //WITH_PYTHON
+}
+
+int32 FPipInstall::GetNumPackagesToInstall()
+{
+#if WITH_PYTHON
+	if (!IsInitialized())
+	{
+		// TODO: Possibly use TOptional instead
+		return -1;
+	}
+	return CountCachedInstallRequirements();
+#else
+	return -1;
+#endif // WITH_PYTHON
+}
+
+
+bool FPipInstall::GetPackageInstallList(TArray<FString>& PyPackages)
+{
+	PyPackages.Reset();
+#if WITH_PYTHON
+	if (!IsInitialized())
+	{
+		return false;
+	}
+
+	{
+		FScopeLock ScopeLock(&GuardCacheCS);
+		PyPackages = CachedInstallRequirements;
+	}
+	
+	return true;
+#else
+	return false;
+#endif // WITH_PYTHON
+}
+
+bool FPipInstall::RegisterPipSitePackagesPath() const
+{
+#if WITH_PYTHON
+	const FString PipSitePackagePath = GetPipSitePackagesPath();
+	{
+		FPyScopedGIL GIL;
+		PyUtil::AddSitePackagesPath(PipSitePackagePath);
+	}
+	return true;
+#else
+	return false;
+#endif //WITH_PYTHON
+}
+
+
+FPipInstall::FPipInstall()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::FPipInstall);
+
+#if WITH_PYTHON
+	// TODO: Verify this is necessary
+	ensure(IsInGameThread());
+	
+	bInitialized.Store(false);
+	BackgroundInstallRunnable = nullptr;
+
+	// Default install path: <ProjectDir>/PipInstall
+	PipInstallPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir() / TEXT("PipInstall"));
+
+	// Check for UE_PIPINSTALL_PATH install path override
+	const FString EnvInstallPath = FPlatformMisc::GetEnvironmentVariable(TEXT("UE_PIPINSTALL_PATH"));
+	if (!EnvInstallPath.IsEmpty())
+	{
+		FText ErrReason;
+		if (FPaths::ValidatePath(EnvInstallPath, &ErrReason))
+		{
+			PipInstallPath = FPaths::ConvertRelativePathToFull(EnvInstallPath);
+		}
+		else
+		{
+			UE_LOG(LogPython, Warning, TEXT("UE_PIPINSTALL_PATH: Invalid path specified: %s"), *ErrReason.ToString());
+		}
+	}
+	
+	VenvInterp = GetVenvInterpreter(PipInstallPath);
+#endif //WITH_PYTHON
+}
+
 
 #if WITH_PYTHON
 
@@ -27,21 +213,14 @@ const FString FPipInstall::RequirementsInputFilename = TEXT("merged_requirements
 const FString FPipInstall::ExtraUrlsFilename = TEXT("extra_urls.txt");
 const FString FPipInstall::ParsedRequirementsFilename = TEXT("merged_requirements.txt");
 
-FPipInstall& FPipInstall::Get()
+bool FPipInstall::IsInitialized() const
 {
-	static FPipInstall Instance;
-	return Instance;
+	return bInitialized.Load();
 }
 
-
-bool FPipInstall::IsEnabled() const
+bool FPipInstall::IsBackgroundInstalling() const
 {
-	return bRunOnStartup && !bCmdLineDisable;
-}
-
-bool FPipInstall::IsCmdLineDisabled() const
-{
-	return bCmdLineDisable;
+	return BackgroundInstallRunnable.IsValid() && BackgroundInstallRunnable->IsRunning();
 }
 
 FString FPipInstall::WritePluginsListing(TArray<TSharedRef<IPlugin>>& OutPythonPlugins) const
@@ -87,6 +266,11 @@ FString FPipInstall::WritePluginDependencies(const TArray<TSharedRef<IPlugin>>& 
 		{
 			const TSharedPtr<FJsonObject>& JsonObj = JsonVal->AsObject();
 			if (!CheckCompatiblePlatform(JsonObj, FPlatformMisc::GetUBTPlatform()))
+			{
+				continue;
+			}
+
+			if (!CheckCompatibleArch(JsonObj, PyUtil::GetArchString()))
 			{
 				continue;
 			}
@@ -236,47 +420,49 @@ void FPipInstall::CheckInvalidPipEnv() const
 	PlatformFile.DeleteDirectoryRecursively(*PipInstallPath);
 }
 
-void FPipInstall::SetupPipEnv(FFeedbackContext* Context, bool bForceRebuild /* = false */) const
+bool FPipInstall::SetupPipEnv(FFeedbackContext* Context, bool bForceRebuild /* = false */) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::SetupPipEnv);
 
 	const FString EngineInterp = PyUtil::GetInterpreterExecutablePath();
 #ifdef PYTHON_CHECK_SYSEXEC
-	// HACK: Set this compiler variable to check what sys.executable python subproceses get (should match python executable unreal was built against)
+	// HACK: Set this compiler variable to check what sys.executable python subprocesses get (should match python executable unreal was built against)
 	RunPythonCmd(LOCTEXT("PipInstall.DebugInterpWeirdness", "Check Python sys.executable..."), EngineInterp, TEXT("-c \"import sys; print(f'sys.executable: {sys.executable}')\""), Context);
 #endif //PYTHON_CHECK_SYSEXEC
 
 	if (!bForceRebuild && FPaths::FileExists(VenvInterp))
 	{
-		SetupPipInstallUtils(Context);
-		return;
+		return SetupPipInstallUtils(Context);
 	}
 
-	if (bForceRebuild && FPaths::DirectoryExists(PipInstallPath))
+	if (bForceRebuild)
 	{
-		// TODO: Need to cache generated files before deleting the directory (or only delete subdirs)
 		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
 		PlatformFile.DeleteDirectoryRecursively(*PipInstallPath);
+		
+		// Regen the initial files needed here (it's a waste of time, but this is a rare scenario)
+		TArray<TSharedRef<IPlugin>> PythonPlugins;
+		WritePluginsListing(PythonPlugins);
+
+		TArray<FString> ReqInLines;
+		TArray<FString> ExtraUrls;
+		const FString ReqsInFile = WritePluginDependencies(PythonPlugins, ReqInLines, ExtraUrls);
 	}
 
 	const FString VenvCmd = FString::Printf(TEXT("-m venv \"%s\""), *FPaths::ConvertRelativePathToFull(PipInstallPath));
-
-	FScopedSlowTask SubprocTask(0.0f, LOCTEXT("PipInstall.SetupVenv", "Setting up pip install environment..."), true, *Context);
-	SubprocTask.MakeDialog();
-
 	int32 Res = RunPythonCmd(EngineInterp, VenvCmd, Context);
 	if (Res != 0)
 	{
 		UE_LOG(LogPython, Error, TEXT("Unable to create pip install environment (%d)"), Res);
-		return;
+		return false;
 	}
 
-	SetupPipInstallUtils(Context);
+	return SetupPipInstallUtils(Context);
 }
 
 void FPipInstall::RemoveParsedDependencyFiles() const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::ParsePluginDependencies);
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::RemoveParsedDependencyFiles);
 
 	const FString ParsedReqsFile = PipInstallPath / ParsedRequirementsFilename;
 	if (FPaths::FileExists(ParsedReqsFile))
@@ -286,7 +472,7 @@ void FPipInstall::RemoveParsedDependencyFiles() const
 	}
 }
 
-FString FPipInstall::ParsePluginDependencies(const FString& MergedInRequirementsFile, FFeedbackContext* Context) const
+bool FPipInstall::ParsePluginDependencies(const FString& MergedInRequirementsFile, FFeedbackContext* Context) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::ParsePluginDependencies);
 
@@ -300,35 +486,30 @@ FString FPipInstall::ParsePluginDependencies(const FString& MergedInRequirements
 		DisableHashes = TEXT("--disable-hashes");
 	}
 
-	FScopedSlowTask SubprocTask(0.0f, LOCTEXT("PipInstall.ParseRequirements", "Parsing pip requirements..."), true, *Context);
-	SubprocTask.MakeDialog(false,false);
-
 	const FString Cmd = FString::Printf(TEXT("-m ue_parse_plugin_reqs %s -vv \"%s\" \"%s\""), *DisableHashes, *MergedInRequirementsFile, *ParsedReqsFile);
-	RunPythonCmd(VenvInterp, Cmd, Context);
-
-	return FPaths::ConvertRelativePathToFull(ParsedReqsFile);
+	return (RunPythonCmd(VenvInterp, Cmd, Context) == 0);
 }
 
-bool FPipInstall::RunPipInstall(FFeedbackContext* Context) const
+bool FPipInstall::LaunchPipInstallDependencies(bool RunAsync, TSharedPtr<ICmdProgressNotifier> CmdProgressNotifier, FFeedbackContext* Context)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::RunPipInstall);
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::LaunchPipInstallDependencies);
 
-	const FString ParsedReqsFile = PipInstallPath / ParsedRequirementsFilename;
-	const FString ExtraUrlsFile = PipInstallPath / ExtraUrlsFilename;
-
-	if (!FPaths::FileExists(ParsedReqsFile))
-	{
-		return true;
-	}
-
-	TArray<FString> ParsedReqLines;
-	if ( !FFileHelper::LoadFileToStringArray(ParsedReqLines, *ParsedReqsFile) )
+	if (IsBackgroundInstalling())
 	{
 		return false;
 	}
 
-	int ReqCount = CountInstallLines(ParsedReqLines);
-	if (ReqCount < 1)
+	const FString ParsedReqsFile = GetParsedRequirementsPath();
+	const FString ExtraUrlsFile = GetExtraUrlsPath();
+
+	if (!FPaths::FileExists(ParsedReqsFile))
+	{
+		UE_LOG(LogPython, Warning, TEXT("PipInstaller background task already running"));
+		return true;
+	}
+
+	int ReqCount = CountCachedInstallRequirements();
+	if ( ReqCount == 0 )
 	{
 		return true;
 	}
@@ -340,40 +521,19 @@ bool FPipInstall::RunPipInstall(FFeedbackContext* Context) const
 	}
 
 	const FString Cmd = SetupPipInstallCmd(ParsedReqsFile, ExtraUrls);
-	
-	TSharedRef<ICmdProgressNotifier> PipNotifier = MakeShared<FSlowTaskNotifier>(ReqCount, LOCTEXT("PipInstall.InstallRequirements", "Installing pip requirements..."), Context);
-	TSharedPtr<ICmdProgressParser> ProgParser = MakeShared<FPipProgressParser>(ReqCount, PipNotifier);
 
-	int32 Result = RunPythonCmd(VenvInterp, Cmd, Context, ProgParser);
-	return (Result == 0);
-}
-
-int FPipInstall::NumPackagesToInstall() const
-{
-	const FString ParsedReqsFile = FPaths::ConvertRelativePathToFull(PipInstallPath / ParsedRequirementsFilename);
-
-	TArray<FString> ParsedReqLines;
-	if (!FPaths::FileExists(ParsedReqsFile) || !FFileHelper::LoadFileToStringArray(ParsedReqLines, *ParsedReqsFile))
+	TSharedPtr<ICmdProgressParser> ProgressParser = nullptr;
+	if (CmdProgressNotifier.IsValid())
 	{
-		return 0;
+		ProgressParser = MakeShared<FPipProgressParser>(ReqCount, CmdProgressNotifier.ToSharedRef());
 	}
 
-	return FPipInstall::CountInstallLines(ParsedReqLines);
-}
-
-int FPipInstall::CountInstallLines(const TArray<FString>& RequirementLines)
-{
-	int Count = 0;
-	for (const FStringView Line : RequirementLines)
+	if (RunAsync)
 	{
-		bool bCommentLine = Line.TrimStart().StartsWith(TCHAR('#'));
-		if (!bCommentLine && !Line.Contains(TEXT("# [pkg:check]")))
-		{
-			Count += 1;
-		}
+		return RunPipCmdAsync(VenvInterp, Cmd, Context, ProgressParser);
 	}
 
-	return Count;
+	return RunPipCmdSync(VenvInterp, Cmd, Context, ProgressParser);
 }
 
 FString FPipInstall::GetPipInstallPath() const
@@ -393,103 +553,169 @@ FString FPipInstall::GetPipSitePackagesPath() const
 #endif
 }
 
-
-FPipInstall::FPipInstall()
+bool FPipInstall::CacheDetectInstallDeps(FFeedbackContext* Context)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::FPipInstall);
-
-	// Check settings/cmd-line for whether pip installer is enabled
-	bRunOnStartup = GetDefault<UPythonScriptPluginSettings>()->bRunPipInstallOnStartup;
-	bCmdLineDisable = FParse::Param(FCommandLine::Get(), TEXT("DisablePipInstall"));
-
-	// Default install path: <ProjectDir>/PipInstall
-	PipInstallPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir() / TEXT("PipInstall"));
-
-	// Check for UE_PIPINSTALL_PATH install path override
-	const FString EnvInstallPath = FPlatformMisc::GetEnvironmentVariable(TEXT("UE_PIPINSTALL_PATH"));
-	if (!EnvInstallPath.IsEmpty())
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::CacheDetectInstallDeps);
+	
+	const FString ReqsInFile = GetInputRequirementsPath();
+	if (!ParsePluginDependencies(ReqsInFile, Context))
 	{
-		FText ErrReason;
-		if (FPaths::ValidatePath(EnvInstallPath, &ErrReason))
-		{
-			PipInstallPath = FPaths::ConvertRelativePathToFull(EnvInstallPath);
-		}
-		else
-		{
-			UE_LOG(LogPython, Warning, TEXT("UE_PIPINSTALL_PATH: Invalid path specified: %s"), *ErrReason.ToString());
-		}
+		return false;
 	}
-
-	VenvInterp = GetVenvInterpreter(PipInstallPath);
+	
+	return UpdateCachedInstallRequirements();
 }
 
 
+int32 FPipInstall::CountCachedInstallRequirements()
+{
+	FScopeLock ScopeLock(&GuardCacheCS);
+	return CachedInstallRequirements.Num();
+}
+
+void FPipInstall::ClearCachedInstallRequirements()
+{
+	FScopeLock ScopeLock(&GuardCacheCS);
+	CachedInstallRequirements.Empty();
+}
+
+
+bool FPipInstall::UpdateCachedInstallRequirements()
+{
+	FScopeLock ScopeLock(&GuardCacheCS);
+	CachedInstallRequirements.Empty();
+	
+	const FString ParsedReqsFile = GetParsedRequirementsPath();
+	if (!FPaths::FileExists(ParsedReqsFile))
+	{
+		return false;
+	}
+
+	TArray<FString> ParsedReqLines;
+	if ( !FFileHelper::LoadFileToStringArray(ParsedReqLines, *ParsedReqsFile) )
+	{
+		return false;
+	}
+
+	for (const FStringView Line : ParsedReqLines)
+	{
+		bool bCommentLine = Line.TrimStart().StartsWith(TCHAR('#'));
+		if (!bCommentLine && !Line.Contains(TEXT("# [pkg:check]")))
+		{
+			CachedInstallRequirements.Add(FString(Line));
+		}
+	}
+
+	return true;
+}
+
+FString FPipInstall::GetInputRequirementsPath() const
+{
+	return FPaths::ConvertRelativePathToFull(PipInstallPath / RequirementsInputFilename);
+}
+
+FString FPipInstall::GetParsedRequirementsPath() const
+{
+	return FPaths::ConvertRelativePathToFull(PipInstallPath / ParsedRequirementsFilename);
+}
+
+FString FPipInstall::GetExtraUrlsPath() const
+{
+	return FPaths::ConvertRelativePathToFull(PipInstallPath / ExtraUrlsFilename);
+}
+
 void FPipInstall::WriteSitePackagePthFile() const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::WriteSitePackagePthFile);
+
 	// Write all paths from script-plugin
 	// TODO: Should we directly use PyUtil::GetSystemPaths instead?
 	// TArray<FString> PluginSitePackagePaths = PyUtil::GetSystemPaths();
 
 	// List of enabled plugins' site-packages folders
 	TArray<FString> PluginSitePackagePaths;
-	for ( const TSharedRef<IPlugin>& Plugin : IPluginManager::Get().GetEnabledPlugins() )
-	{
-		const FString PythonContentPath = FPaths::ConvertRelativePathToFull(Plugin->GetContentDir() / TEXT("Python"));
-		const FString PluginPlatformSitePackagesPath = PythonContentPath / TEXT("Lib") / FPlatformMisc::GetUBTPlatform() / TEXT("site-packages");
-		const FString PluginGeneralSitePackagesPath = PythonContentPath / TEXT("Lib") / TEXT("site-packages");
+	UE::FMutex Mutex;
 
-		// Write platform/general site-packages paths per-plugin to .pth file to account for packaged python dependencies during pip install
-		if (FPaths::DirectoryExists(PluginPlatformSitePackagesPath))
+	TArray<TSharedRef<IPlugin>> Plugins = IPluginManager::Get().GetEnabledPlugins();
+	ParallelFor(Plugins.Num(),
+		[&PluginSitePackagePaths, &Plugins, &Mutex](int32 Index)
 		{
-			PluginSitePackagePaths.Add(PluginPlatformSitePackagesPath);
-		}
+			TSharedRef<IPlugin> Plugin = Plugins[Index];
+			const FString PythonContentPath = FPaths::ConvertRelativePathToFull(Plugin->GetContentDir() / TEXT("Python"));
+			
+			TArray<TTuple<bool,FString>> SitePackagePathChecks;
+			SitePackagePathChecks.Reserve(PyUtil::GetSitePackageSubdirs().Num());
 
-		if (FPaths::DirectoryExists(PluginGeneralSitePackagesPath))
-		{
-			PluginSitePackagePaths.Add(PluginGeneralSitePackagesPath);
+			// Write platform/general site-packages paths per-plugin to .pth file to account for packaged python dependencies during pip install
+			bool AnySitePackages = false;
+			for (const FString& SitePkgDir : PyUtil::GetSitePackageSubdirs())
+			{
+				FString ChkPath = PythonContentPath / SitePkgDir;
+				bool bPathExists = FPaths::DirectoryExists(ChkPath);
+				
+				SitePackagePathChecks.Emplace(bPathExists, MoveTemp(ChkPath));
+				AnySitePackages |= bPathExists;
+			}
+
+			if (AnySitePackages)
+			{
+				UE::TUniqueLock ScopeLock(Mutex);
+				for (auto& Check : SitePackagePathChecks)
+				{
+					if (Check.Get<0>())
+					{
+						PluginSitePackagePaths.Emplace(MoveTemp(Check.Get<1>()));
+					}
+				}
+			}
 		}
-	}
+	);
 
 	// Additional paths
 	for (const FDirectoryPath& AdditionalPath : GetDefault<UPythonScriptPluginSettings>()->AdditionalPaths)
 	{
-		const FString AddPath = FPaths::ConvertRelativePathToFull(AdditionalPath.Path);
+		FString AddPath = FPaths::ConvertRelativePathToFull(AdditionalPath.Path);
 		if (FPaths::DirectoryExists(AddPath))
 		{
-			PluginSitePackagePaths.Add(AddPath);
+			PluginSitePackagePaths.Emplace(MoveTemp(AddPath));
 		}
 	}
 
 	// UE_PYTHONPATH
-	TArray<FString> SystemEnvPaths;
-	FPlatformMisc::GetEnvironmentVariable(TEXT("UE_PYTHONPATH")).ParseIntoArray(SystemEnvPaths, FPlatformMisc::GetPathVarDelimiter());
-	for (const FString& SystemEnvPath : SystemEnvPaths)
 	{
-		if (FPaths::DirectoryExists(SystemEnvPath))
+		TArray<FString> SystemEnvPaths;
+		FPlatformMisc::GetEnvironmentVariable(TEXT("UE_PYTHONPATH")).ParseIntoArray(SystemEnvPaths, FPlatformMisc::GetPathVarDelimiter());
+		for (FString& SystemEnvPath : SystemEnvPaths)
 		{
-			PluginSitePackagePaths.Add(SystemEnvPath);
+			if (FPaths::DirectoryExists(SystemEnvPath))
+			{
+				PluginSitePackagePaths.Emplace(MoveTemp(SystemEnvPath));
+			}
 		}
 	}
 
+	// Make sure the order in the file is deterministic
+	PluginSitePackagePaths.Sort();
+
 	// Create .pth file in PipInstall/Lib/site-packages to account for plugins with packaged dependencies
 	const FString PyPluginsSitePackageFile = FPaths::ConvertRelativePathToFull(GetPipSitePackagesPath() / PluginsSitePackageFilename);
-	FFileHelper::SaveStringArrayToFile(PluginSitePackagePaths, *PyPluginsSitePackageFile);
+	FFileHelper::SaveStringArrayToFile(PluginSitePackagePaths, *PyPluginsSitePackageFile, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }
 
 
-void FPipInstall::SetupPipInstallUtils(FFeedbackContext* Context) const
+bool FPipInstall::SetupPipInstallUtils(FFeedbackContext* Context) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::SetupPipInstallUtils);
 
 	if (CheckPipInstallUtils(Context))
 	{
-		return;
+		return true;
 	}
 
 	const FString PythonScriptDir = GetPythonScriptPluginPath();
 	if (PythonScriptDir.IsEmpty())
 	{
-		return;
+		return false;
 	}
 
 	const FString PipWheelsDir = FPaths::ConvertRelativePathToFull(PythonScriptDir / TEXT("Content/Python/Lib/wheels"));
@@ -498,10 +724,7 @@ void FPipInstall::SetupPipInstallUtils(FFeedbackContext* Context) const
 	const FString PipInstallReq = TEXT("ue-pipinstall-utils==") + PipInstallUtilsVer;
 	const FString Cmd = FString::Printf(TEXT("-m pip install --upgrade --no-index --find-links \"%s\" -r \"%s\" %s"), *PipWheelsDir, *InstallRequirements, *PipInstallReq);
 
-	FScopedSlowTask SubprocTask(0.0f, LOCTEXT("PipInstall.SetupPipInstallUtils", "Setting up pip install utils"), true, *Context);
-	SubprocTask.MakeDialog(false,false);
-
-	RunPythonCmd(VenvInterp, Cmd, Context);
+	return (RunPythonCmd(VenvInterp, Cmd, Context) == 0);
 }
 
 
@@ -509,9 +732,6 @@ bool FPipInstall::CheckPipInstallUtils(FFeedbackContext* Context) const
 {
 	// Verify that correct version of pip install utils is already available
 	const FString Cmd = FString::Printf(TEXT("-c \"import pkg_resources;dist=pkg_resources.working_set.find(pkg_resources.Requirement.parse('ue-pipinstall-utils'));exit(dist.version!='%s' if dist is not None else 1)\""), *PipInstallUtilsVer);
-	FScopedSlowTask SubprocTask(0.0f, LOCTEXT("PipInstall.CheckPipInstallUtils", "Check pip install utils installed"), true, *Context);
-	SubprocTask.MakeDialog(false,false);
-
 	return (RunPythonCmd(VenvInterp, Cmd, Context) == 0);
 }
 
@@ -569,6 +789,36 @@ int32 FPipInstall::RunPythonCmd(const FString& PythonInterp, const FString& Cmd,
 	return OutResult;
 }
 
+bool FPipInstall::RunPipCmdAsync(const FString& PythonInterp, const FString& Cmd, FFeedbackContext* Context, TSharedPtr<ICmdProgressParser> CmdParser)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPipInstall::RunPythonCmd);
+	
+	UE_LOG(LogPython, Log, TEXT("Running background pip install: python %s"), *Cmd);
+	BackgroundInstallRunnable = MakeShared<FLoggedSubprocessThread>(FPaths::ConvertRelativePathToFull(PythonInterp), Cmd, Context, CmdParser);
+	BackgroundInstallRunnable->OnCompleted().BindLambda([this](int32 ReturnCode)
+	{
+		if (ReturnCode == 0)
+		{
+			CacheDetectInstallDeps();
+		}
+	});
+	
+	return BackgroundInstallRunnable->Launch();
+}
+
+bool FPipInstall::RunPipCmdSync(const FString& PythonInterp, const FString& Cmd, FFeedbackContext* Context, TSharedPtr<ICmdProgressParser> CmdParser)
+{
+	int Res = RunPythonCmd(VenvInterp, Cmd, Context, CmdParser);
+	if (Res == 0)
+	{
+		// TODO: Update regardless of success?
+		return CacheDetectInstallDeps();
+	}
+
+	return false;
+}
+
+
 FString FPipInstall::GetPythonScriptPluginPath()
 {
 	TSharedPtr<IPlugin> PythonPlugin = IPluginManager::Get().FindPlugin("PythonScriptPlugin");
@@ -623,8 +873,13 @@ FString FPipInstall::GetVenvInterpreter(const FString& InstallPath)
 bool FPipInstall::CheckCompatiblePlatform(const TSharedPtr<FJsonObject>& JsonObject, const FString& PlatformName)
 {
 	FString JsonPlatform;
-
 	return !JsonObject->TryGetStringField(TEXT("Platform"), JsonPlatform) || JsonPlatform.Equals(TEXT("All"), ESearchCase::IgnoreCase) || JsonPlatform.Equals(PlatformName, ESearchCase::IgnoreCase);
+}
+
+bool FPipInstall::CheckCompatibleArch(const TSharedPtr<FJsonObject>& JsonObject, const FString& ArchName)
+{
+	FString JsonArch;
+	return !JsonObject->TryGetStringField(TEXT("Architecture"), JsonArch) || JsonArch.Equals(TEXT("All"), ESearchCase::IgnoreCase) || JsonArch.Equals(ArchName, ESearchCase::IgnoreCase);
 }
 
 #endif //WITH_PYTHON

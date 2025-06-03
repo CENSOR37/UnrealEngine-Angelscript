@@ -7,6 +7,7 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace.h"
 #include "Animation/DebugSkelMeshComponent.h"
+#include "Animation/TrajectoryTypes.h"
 #include "Animation/MirrorDataTable.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -22,7 +23,6 @@
 #include "PoseSearch/PoseSearchDerivedData.h"
 #include "PoseSearch/PoseSearchHistory.h"
 #include "PoseSearch/PoseSearchSchema.h"
-#include "PoseSearch/PoseSearchTrajectoryTypes.h"
 #include "PoseSearchDatabaseAssetTreeNode.h"
 #include "PoseSearchDatabaseDataDetails.h"
 #include "PoseSearchDatabasePreviewScene.h"
@@ -32,9 +32,14 @@
 namespace UE::PoseSearch
 {
 #if ENABLE_ANIM_DEBUG
-static TAutoConsoleVariable<float> CVarDatabasePreviewDebugDrawSamplerSize(TEXT("a.DatabasePreview.DebugDrawSamplerSize"), 0.f, TEXT("Debug Draw Sampler Positions Size"));
-static TAutoConsoleVariable<float> CVarDatabasePreviewDebugDrawSamplerTimeOffset(TEXT("a.DatabasePreview.DebugDrawSamplerTimeOffset"), 0.f, TEXT("Debug Draw Sampler Positions At Time Offset"));
-static TAutoConsoleVariable<float> CVarDatabasePreviewDebugDrawSamplerRootAxisLength(TEXT("a.DatabasePreview.DebugDrawSamplerRootAxisLength"), 0.f, TEXT("Debug Draw Sampler Root Axis Length"));
+static float GVarDatabasePreviewDebugDrawSamplerSize = 0.f;
+static FAutoConsoleVariableRef CVarDatabasePreviewDebugDrawSamplerSize(TEXT("a.DatabasePreview.DebugDrawSamplerSize"), GVarDatabasePreviewDebugDrawSamplerSize, TEXT("Debug Draw Sampler Positions Size"));
+
+static float GVarDatabasePreviewDebugDrawSamplerTimeOffset = 0.f;
+static FAutoConsoleVariableRef CVarDatabasePreviewDebugDrawSamplerTimeOffset(TEXT("a.DatabasePreview.DebugDrawSamplerTimeOffset"), GVarDatabasePreviewDebugDrawSamplerTimeOffset, TEXT("Debug Draw Sampler Positions At Time Offset"));
+
+static float GVarDatabasePreviewDebugDrawSamplerRootAxisLength = 0.f;
+static FAutoConsoleVariableRef CVarDatabasePreviewDebugDrawSamplerRootAxisLength(TEXT("a.DatabasePreview.DebugDrawSamplerRootAxisLength"), GVarDatabasePreviewDebugDrawSamplerRootAxisLength, TEXT("Debug Draw Sampler Root Axis Length"));
 #endif
 
 // FDatabasePreviewActor
@@ -42,17 +47,17 @@ bool FDatabasePreviewActor::SpawnPreviewActor(UWorld* World, const UPoseSearchDa
 {
 	check(PoseSearchDatabase && PoseSearchDatabase->Schema);
 	const FSearchIndex& SearchIndex = PoseSearchDatabase->GetSearchIndex();
-
+	const FSearchIndexAsset& IndexAsset = SearchIndex.Assets[IndexAssetIdx];
+	const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = PoseSearchDatabase->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(IndexAsset.GetSourceAssetIdx());
+	check(DatabaseAnimationAsset);
+		
 	USkeleton* Skeleton = PoseSearchDatabase->Schema->GetSkeleton(Role);
 	if (!Skeleton)
 	{
-		UE_LOG(LogPoseSearchEditor, Error, TEXT("Couldn't spawn preview Actor because of missing Role '%s' in Schema '%s'"), *Role.ToString(), *PoseSearchDatabase->Schema->GetName());
+		UE_LOG(LogPoseSearchEditor, Log, TEXT("Couldn't spawn preview Actor for asset %s because its Role '%s' is missing in Schema '%s'"), *GetNameSafe(DatabaseAnimationAsset->GetAnimationAsset()), *Role.ToString(), *PoseSearchDatabase->Schema->GetName());
 		return false;
 	}
 
-	const FSearchIndexAsset& IndexAsset = SearchIndex.Assets[IndexAssetIdx];
-
-	const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = PoseSearchDatabase->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(IndexAsset.GetSourceAssetIdx());
 	UAnimationAsset* PreviewAsset = Cast<UAnimationAsset>(DatabaseAnimationAsset->GetAnimationAssetForRole(Role));
 	if (!PreviewAsset)
 	{
@@ -75,8 +80,17 @@ bool FDatabasePreviewActor::SpawnPreviewActor(UWorld* World, const UPoseSearchDa
 	Mesh->PreviewInstance = AnimInstance;
 	AnimInstance->InitializeAnimation();
 
-	USkeletalMesh* DatabasePreviewMesh = PoseSearchDatabase->PreviewMesh;
-	Mesh->SetSkeletalMesh(DatabasePreviewMesh ? DatabasePreviewMesh : Skeleton->GetPreviewMesh(true));
+	USkeletalMesh* PreviewMesh = DatabaseAnimationAsset->GetPreviewMeshForRole(Role);
+	if (!PreviewMesh)
+	{
+		PreviewMesh = PoseSearchDatabase->PreviewMesh;
+		if (!PreviewMesh)
+		{
+			PreviewMesh = Skeleton->GetPreviewMesh(true);
+		}
+	}
+	
+	Mesh->SetSkeletalMesh(PreviewMesh);
 	Mesh->EnablePreview(true, PreviewAsset);
 		
 	AnimInstance->SetAnimationAsset(PreviewAsset, IndexAsset.IsLooping(), 0.f);
@@ -123,26 +137,27 @@ bool FDatabasePreviewActor::SpawnPreviewActor(UWorld* World, const UPoseSearchDa
 	Trajectory.Samples.SetNumUninitialized(NumPoses);
 	TrajectorySpeed.SetNumUninitialized(NumPoses);
 
-	if (NumPoses > 1)
+	for (int32 Index = 0; Index < NumPoses; ++Index)
 	{
-		for (int32 Index = 0; Index < NumPoses; ++Index)
-		{
-			const int32 IndexAssetPoseIdx = Index + IndexAsset.GetFirstPoseIdx();
-			const float IndexAssetPoseTime = IndexAsset.GetTimeFromPoseIndex(IndexAssetPoseIdx, PoseSearchDatabase->Schema->SampleRate);
-			const FTransform IndexAssetPoseTransform = MirrorDataCache.MirrorTransform(Sampler.ExtractRootTransform(IndexAssetPoseTime));
+		const int32 IndexAssetPoseIdx = Index + IndexAsset.GetFirstPoseIdx();
+		const float IndexAssetPoseTime = IndexAsset.GetTimeFromPoseIndex(IndexAssetPoseIdx, PoseSearchDatabase->Schema->SampleRate);
+		const FTransform IndexAssetPoseTransform = MirrorDataCache.MirrorTransform(Sampler.ExtractRootTransform(IndexAssetPoseTime));
 
-			Trajectory.Samples[Index].SetTransform(IndexAssetPoseTransform);
-			Trajectory.Samples[Index].AccumulatedSeconds = IndexAssetPoseTime;
-		}
+		Trajectory.Samples[Index].SetTransform(IndexAssetPoseTransform);
+		Trajectory.Samples[Index].TimeInSeconds = IndexAssetPoseTime;
+	}
 
-		for (int32 Index = 1; Index < NumPoses; ++Index)
-		{
-			const float DeltaAccumulatedSeconds = FMath::Max(UE_KINDA_SMALL_NUMBER, Trajectory.Samples[Index].AccumulatedSeconds - Trajectory.Samples[Index - 1].AccumulatedSeconds);
-			const FVector& Start = Trajectory.Samples[Index - 1].Position;
-			const FVector& End = Trajectory.Samples[Index].Position;
-			TrajectorySpeed[Index] = (Start - End).Length() / DeltaAccumulatedSeconds;
-		}
-		TrajectorySpeed[0] = TrajectorySpeed[1];
+	for (int32 Index = 1; Index < NumPoses; ++Index)
+	{
+		const float DeltaAccumulatedSeconds = FMath::Max(UE_KINDA_SMALL_NUMBER, Trajectory.Samples[Index].TimeInSeconds - Trajectory.Samples[Index - 1].TimeInSeconds);
+		const FVector& Start = Trajectory.Samples[Index - 1].Position;
+		const FVector& End = Trajectory.Samples[Index].Position;
+		TrajectorySpeed[Index] = (Start - End).Length() / DeltaAccumulatedSeconds;
+	}
+	
+	if (NumPoses > 0)
+	{
+		TrajectorySpeed[0] = NumPoses > 1 ? TrajectorySpeed[1] : 0.f;
 	}
 
 	UE_LOG(LogPoseSearchEditor, Log, TEXT("Spawned preview Actor: %s"), *GetNameSafe(ActorPtr.Get()));
@@ -156,7 +171,7 @@ void FDatabasePreviewActor::UpdatePreviewActor(const UPoseSearchDatabase* PoseSe
 	const FSearchIndex& SearchIndex = PoseSearchDatabase->GetSearchIndex();
 
 	UAnimPreviewInstance* AnimInstance = GetAnimPreviewInstanceInternal();
-	if (!AnimInstance || IndexAssetIndex >= SearchIndex.Assets.Num())
+	if (!AnimInstance || !SearchIndex.Assets.IsValidIndex(IndexAssetIndex))
 	{
 		return;
 	}
@@ -167,13 +182,39 @@ void FDatabasePreviewActor::UpdatePreviewActor(const UPoseSearchDatabase* PoseSe
 		return;
 	}
 
-	CurrentTime = 0.f;
+	UDebugSkelMeshComponent* Mesh = GetDebugSkelMeshComponent();
+	if (!Mesh)
+	{
+		return;
+	}
+
 	const FSearchIndexAsset& IndexAsset = SearchIndex.Assets[IndexAssetIndex];
+	const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = PoseSearchDatabase->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(IndexAsset.GetSourceAssetIdx());
+
+	USkeletalMesh* PreviewMesh = DatabaseAnimationAsset->GetPreviewMeshForRole(ActorRole);
+	if (!PreviewMesh)
+	{
+		PreviewMesh = PoseSearchDatabase->PreviewMesh;
+		if (!PreviewMesh)
+		{
+			if (USkeleton* Skeleton = PoseSearchDatabase->Schema->GetSkeleton(ActorRole))
+			{
+				PreviewMesh = Skeleton->GetPreviewMesh(true);
+			}
+		}
+	}
+
+	if (Mesh->GetSkeletalMeshAsset() != PreviewMesh)
+	{
+		Mesh->SetSkeletalMesh(PreviewMesh);
+	}	
+
+	CurrentTime = 0.f;
 	float CurrentPlayTime = PlayTime + IndexAsset.GetFirstSampleTime(PoseSearchDatabase->Schema->SampleRate) + PlayTimeOffset;
 	FAnimationRuntime::AdvanceTime(false, CurrentPlayTime, CurrentTime, IndexAsset.GetLastSampleTime(PoseSearchDatabase->Schema->SampleRate));
 			 
 	// time to pose index
-	CurrentPoseIndex = PoseSearchDatabase->GetPoseIndexFromTime(CurrentTime, IndexAsset);
+	CurrentPoseIndex = IndexAsset.GetPoseIndexFromTime(CurrentTime, PoseSearchDatabase->Schema->SampleRate);
 
 	QuantizedTime = CurrentPoseIndex >= 0 ? PoseSearchDatabase->GetRealAssetTime(CurrentPoseIndex) : CurrentTime;
 	if (bQuantizeAnimationToPoseData)
@@ -198,7 +239,7 @@ void FDatabasePreviewActor::Destroy()
 	}
 }
 
-bool FDatabasePreviewActor::DrawPreviewActors(TConstArrayView<FDatabasePreviewActor> PreviewActors, const UPoseSearchDatabase* PoseSearchDatabase, bool bDisplayRootMotionSpeed, bool bDisplayBlockTransition, TConstArrayView<float> QueryVector)
+bool FDatabasePreviewActor::DrawPreviewActors(TConstArrayView<FDatabasePreviewActor> PreviewActors, const UPoseSearchDatabase* PoseSearchDatabase, bool bDisplayRootMotionSpeed, bool bDisplayBlockTransition, bool bDisplayEventData, TConstArrayView<float> QueryVector)
 {
 	using namespace UE::PoseSearch;
 
@@ -208,7 +249,9 @@ bool FDatabasePreviewActor::DrawPreviewActors(TConstArrayView<FDatabasePreviewAc
 	int32 CommonIndexAssetIndex = INDEX_NONE;
 #endif // DO_CHECK
 
-	TArray<const USkinnedMeshComponent*, TInlineAllocator<PreallocatedRolesNum>> Meshes;
+	
+	TArray<FChooserEvaluationContext, TInlineAllocator<PreallocatedRolesNum>> AnimContextsData;
+	TArray<FChooserEvaluationContext*, TInlineAllocator<PreallocatedRolesNum>> AnimContexts;
 	FRoleToIndex RoleToIndex;
 	TArray<FArchivedPoseHistory, TInlineAllocator<PreallocatedRolesNum>> ArchivedPoseHistories;
 	TArray<const IPoseHistory*, TInlineAllocator<PreallocatedRolesNum>> PoseHistories;
@@ -217,11 +260,13 @@ bool FDatabasePreviewActor::DrawPreviewActors(TConstArrayView<FDatabasePreviewAc
 	if (NumPreviewActors > PreallocatedRolesNum)
 	{
 		// reserve the needed amount of memory for containers
-		Meshes.Reserve(NumPreviewActors);
+		AnimContexts.Reserve(NumPreviewActors);
 		RoleToIndex.Reserve(NumPreviewActors);
 		ArchivedPoseHistories.Reserve(NumPreviewActors);
 		PoseHistories.Reserve(NumPreviewActors);
 	}
+	
+	AnimContextsData.SetNum(NumPreviewActors);
 
 	for (const FDatabasePreviewActor& PreviewActor : PreviewActors)
 	{
@@ -274,8 +319,10 @@ bool FDatabasePreviewActor::DrawPreviewActors(TConstArrayView<FDatabasePreviewAc
 		}
 #endif // DO_CHECK
 
-		RoleToIndex.Add(PreviewActor.ActorRole) = Meshes.Num();
-		Meshes.Add(Mesh);
+		int Index = AnimContexts.Num();
+		RoleToIndex.Add(PreviewActor.ActorRole) = AnimContexts.Num();
+		AnimContexts.Add(&AnimContextsData[Index]);
+		AnimContextsData[Index].AddObjectParam(const_cast<UDebugSkelMeshComponent*>(Mesh));
 
 		FArchivedPoseHistory& ArchivedPoseHistory = ArchivedPoseHistories.AddDefaulted_GetRef();
 		ArchivedPoseHistory.Trajectory = PreviewActor.Trajectory;
@@ -295,15 +342,15 @@ bool FDatabasePreviewActor::DrawPreviewActors(TConstArrayView<FDatabasePreviewAc
 			PoseHistoryEntry.SetComponentSpaceTransform(RootBoneIndexType, RefRootBone);
 		}
 
-		for (FPoseSearchQueryTrajectorySample& TrajectorySample : ArchivedPoseHistory.Trajectory.Samples)
+		for (FTransformTrajectorySample& TrajectorySample : ArchivedPoseHistory.Trajectory.Samples)
 		{
-			TrajectorySample.AccumulatedSeconds -= PreviewActor.QuantizedTime;
+			TrajectorySample.TimeInSeconds -= PreviewActor.QuantizedTime;
 		}
 
 		PoseHistories.Add(&ArchivedPoseHistory);
 	}
 
-	UE::PoseSearch::FDebugDrawParams DrawParams(Meshes, PoseHistories, RoleToIndex, PoseSearchDatabase);
+	UE::PoseSearch::FDebugDrawParams DrawParams(AnimContexts, PoseHistories, RoleToIndex, PoseSearchDatabase);
 	DrawParams.DrawFeatureVector(CommonCurrentPoseIndex);
 
 	if (!QueryVector.IsEmpty())
@@ -363,11 +410,36 @@ bool FDatabasePreviewActor::DrawPreviewActors(TConstArrayView<FDatabasePreviewAc
 			}
 		}
 
+		if (bDisplayEventData && !SearchIndex.EventData.GetData().IsEmpty())
+		{
+			const int NumPoses = IndexAsset.GetNumPoses();
+			if (NumPoses == SamplesNum)
+			{
+				TSet<int32, DefaultKeyFuncs<int32>, TInlineSetAllocator<256>> AllEventEventDataPoseIndexes;
+				for (const FEventData::FTagToPoseIndexes& TagToPoseIndexes : SearchIndex.EventData.GetData())
+				{
+					for (int32 PoseIdx : TagToPoseIndexes.Value)
+					{
+						AllEventEventDataPoseIndexes.Add(PoseIdx);
+					}
+				}
+				
+				for (int32 Index = 0; Index < SamplesNum; ++Index)
+				{
+					const int32 IndexAssetPoseIdx = Index + IndexAsset.GetFirstPoseIdx();
+					if (AllEventEventDataPoseIndexes.Find(IndexAssetPoseIdx))
+					{
+						DrawParams.DrawPoint(PreviewActor.Trajectory.Samples[Index].Position, FColor::Blue, 8.f);
+					}
+				}
+			}
+		}
+
 #if ENABLE_ANIM_DEBUG
-		const float DebugDrawSamplerSize = CVarDatabasePreviewDebugDrawSamplerSize.GetValueOnAnyThread();
+		const float DebugDrawSamplerSize = GVarDatabasePreviewDebugDrawSamplerSize;
 		if (DebugDrawSamplerSize > UE_KINDA_SMALL_NUMBER)
 		{
-			const float DebugDrawSamplerTimeOffset = CVarDatabasePreviewDebugDrawSamplerTimeOffset.GetValueOnAnyThread();
+			const float DebugDrawSamplerTimeOffset = GVarDatabasePreviewDebugDrawSamplerTimeOffset;
 			
 			const int32 NumDrawPasses = FMath::IsNearlyZero(DebugDrawSamplerTimeOffset) ? 1 : 2;
 
@@ -390,7 +462,7 @@ bool FDatabasePreviewActor::DrawPreviewActors(TConstArrayView<FDatabasePreviewAc
 				ComponentSpacePose.InitPose(MoveTemp(Pose));
 
 				const FTransform RootTransform = MirrorDataCache.MirrorTransform(PreviewActor.Sampler.ExtractRootTransform(SamplerTime));
-				const float DebugDrawSamplerRootAxisLength = CVarDatabasePreviewDebugDrawSamplerRootAxisLength.GetValueOnAnyThread();
+				const float DebugDrawSamplerRootAxisLength = GVarDatabasePreviewDebugDrawSamplerRootAxisLength;
 				if (DebugDrawSamplerRootAxisLength > 0.f)
 				{
 					DrawParams.DrawLine(RootTransform.GetTranslation(), RootTransform.GetTranslation() + RootTransform.GetScaledAxis(EAxis::X) * DebugDrawSamplerRootAxisLength, FColor::Red);
@@ -411,6 +483,15 @@ bool FDatabasePreviewActor::DrawPreviewActors(TConstArrayView<FDatabasePreviewAc
 }
 
 const UDebugSkelMeshComponent* FDatabasePreviewActor::GetDebugSkelMeshComponent() const
+{
+	if (ActorPtr != nullptr)
+	{
+		return Cast<UDebugSkelMeshComponent>(ActorPtr->GetRootComponent());
+	}
+	return nullptr;
+}
+
+UDebugSkelMeshComponent* FDatabasePreviewActor::GetDebugSkelMeshComponent()
 {
 	if (ActorPtr != nullptr)
 	{
@@ -518,24 +599,21 @@ void FDatabaseViewModel::Tick(float DeltaSeconds)
 		const UPoseSearchDatabase* Database = GetPoseSearchDatabase();
 		if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(Database, ERequestAsyncBuildFlag::ContinueRequest))
 		{
-			if (!FMath::IsNearlyZero(DeltaPlayTime))
-			{
-				PlayTime += DeltaPlayTime;
-				PlayTime = FMath::Clamp(PlayTime, MinPreviewPlayLength, MaxPreviewPlayLength);
+			PlayTime += DeltaPlayTime;
+			PlayTime = FMath::Clamp(PlayTime, MinPreviewPlayLength, MaxPreviewPlayLength);
 
-				for (TArray<FDatabasePreviewActor>& PreviewActorGroup : PreviewActors)
+			for (TArray<FDatabasePreviewActor>& PreviewActorGroup : PreviewActors)
+			{
+				for (FDatabasePreviewActor& PreviewActor : PreviewActorGroup)
 				{
-					for (FDatabasePreviewActor& PreviewActor : PreviewActorGroup)
-					{
-						PreviewActor.UpdatePreviewActor(Database, PlayTime, bQuantizeAnimationToPoseData);
-					}
+					PreviewActor.UpdatePreviewActor(Database, PlayTime, bQuantizeAnimationToPoseData);
 				}
 			}
 
 			bool bShouldDrawQueryVector = ShouldDrawQueryVector();
 			for (TArray<FDatabasePreviewActor>& PreviewActorGroup : PreviewActors)
 			{
-				bShouldDrawQueryVector &= !FDatabasePreviewActor::DrawPreviewActors(PreviewActorGroup, Database, bDisplayRootMotionSpeed, bDisplayBlockTransition, bShouldDrawQueryVector ? GetQueryVector() : TConstArrayView<float>());
+				bShouldDrawQueryVector &= !FDatabasePreviewActor::DrawPreviewActors(PreviewActorGroup, Database, bDisplayRootMotionSpeed, bDisplayBlockTransition, bDisplayEventData, bShouldDrawQueryVector ? GetQueryVector() : TConstArrayView<float>());
 			}
 		}
 	}
@@ -637,8 +715,11 @@ bool FDatabaseViewModel::DeleteFromDatabase(int32 AnimationAssetIndex)
 					for (int32 NotifyIndex = AnimSequenceBase->Notifies.Num() - 1; NotifyIndex >= 0; --NotifyIndex)
 					{
 						const FAnimNotifyEvent& NotifyEvent = AnimSequenceBase->Notifies[NotifyIndex];
-						if (const UAnimNotifyState_PoseSearchBranchIn* PoseSearchBranchIn = Cast<UAnimNotifyState_PoseSearchBranchIn>(NotifyEvent.NotifyStateClass))
+						if (NotifyEvent.NotifyStateClass && NotifyEvent.NotifyStateClass->GetClass()->IsChildOf<UAnimNotifyState_PoseSearchBranchIn>())
 						{
+							const UAnimNotifyState_PoseSearchBranchIn* PoseSearchBranchIn = Cast<UAnimNotifyState_PoseSearchBranchIn>(NotifyEvent.NotifyStateClass);
+							check(PoseSearchBranchIn);
+
 							if (PoseSearchBranchIn->Database == Database && PoseSearchBranchIn->GetBranchInId() == DatabaseAnimationAssetBase->BranchInId)
 							{
 								if (!bModified)
@@ -850,7 +931,7 @@ int32 FDatabaseViewModel::SetSelectedNode(int32 PoseIdx, bool bClearSelection, b
 
 							MaxPreviewPlayLength = FMath::Max(MaxPreviewPlayLength, IndexAsset.GetLastSampleTime(Database->Schema->SampleRate) - PreviewActor.GetPlayTimeOffset());
 							MinPreviewPlayLength = FMath::Min(MinPreviewPlayLength, IndexAsset.GetFirstSampleTime(Database->Schema->SampleRate) - PreviewActor.GetPlayTimeOffset());
-							PreviewActors[PreviewActorGroupIndex].Add(PreviewActor);
+							PreviewActors[PreviewActorGroupIndex].Add(MoveTemp(PreviewActor));
 							SelectedSourceAssetIdx = IndexAsset.GetSourceAssetIdx();
 						}
 					}
@@ -912,7 +993,7 @@ void FDatabaseViewModel::SetSelectedNodes(const TArrayView<TSharedPtr<FDatabaseA
 							}
 
 							MaxPreviewPlayLength = FMath::Max(MaxPreviewPlayLength, IndexAsset.GetLastSampleTime(Database->Schema->SampleRate) - IndexAsset.GetFirstSampleTime(Database->Schema->SampleRate));
-							PreviewActors[PreviewActorGroupIndex].Add(PreviewActor);
+							PreviewActors[PreviewActorGroupIndex].Add(MoveTemp(PreviewActor));
 						}
 					}
 				}
@@ -988,23 +1069,18 @@ float FDatabaseViewModel::GetPlayTime() const
 
 void FDatabaseViewModel::SetPlayTime(float NewPlayTime, bool bInTickPlayTime)
 {
-	NewPlayTime = FMath::Clamp(NewPlayTime, MinPreviewPlayLength, MaxPreviewPlayLength);
+	PlayTime = FMath::Clamp(NewPlayTime, MinPreviewPlayLength, MaxPreviewPlayLength);
 	DeltaTimeMultiplier = bInTickPlayTime ? DeltaTimeMultiplier : 0.f;
 
-	if (!FMath::IsNearlyEqual(PlayTime, NewPlayTime))
+	if (const UPoseSearchDatabase* Database = GetPoseSearchDatabase())
 	{
-		PlayTime = NewPlayTime;
-		
-		if (const UPoseSearchDatabase* Database = GetPoseSearchDatabase())
+		if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(Database, ERequestAsyncBuildFlag::ContinueRequest))
 		{
-			if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(Database, ERequestAsyncBuildFlag::ContinueRequest))
+			for (TArray<FDatabasePreviewActor>& PreviewActorGroup : PreviewActors)
 			{
-				for (TArray<FDatabasePreviewActor>& PreviewActorGroup : PreviewActors)
+				for (FDatabasePreviewActor& PreviewActor : PreviewActorGroup)
 				{
-					for (FDatabasePreviewActor& PreviewActor : PreviewActorGroup)
-					{
-						PreviewActor.UpdatePreviewActor(Database, PlayTime, bQuantizeAnimationToPoseData);
-					}
+					PreviewActor.UpdatePreviewActor(Database, PlayTime, bQuantizeAnimationToPoseData);
 				}
 			}
 		}

@@ -11,23 +11,26 @@
 
 class FNotifyHook;
 class FPropertyRestriction;
-
+	
 class FObjectBaseAddress
 {
 public:
 	FObjectBaseAddress() = default;
-	FObjectBaseAddress(UObject* InObject, uint8* InStructAddress, uint8* InBaseAddress)
+	FObjectBaseAddress(UObject* InObject, uint8* InStructAddress, uint8* InBaseAddress, bool bInIsStruct)
 		: Object(InObject)
 		, StructAddress(InStructAddress)
 		, BaseAddress(InBaseAddress)
+		, bIsStruct(bInIsStruct)
 	{}
 
-	/** Object associated with the value, or null when editing a struct. */
+	/** Object associated with the value, or owner object when editing a struct. */
 	UObject* Object = nullptr;
 	/** Pointer to the object/struct instance that actually owns the value (may be pointing to sidecar data). */
 	uint8* StructAddress = nullptr;
 	/** Pointer to the base address of the value within StructAddress. */
 	uint8* BaseAddress = nullptr;
+	/** Editing a struct */
+	bool bIsStruct = false;
 };
 
 /**
@@ -149,7 +152,7 @@ public:
 	void SetOnPropertyValueChanged( const FSimpleDelegate& InOnPropertyValueChanged );
 	void SetOnPropertyValueChangedWithData(const TDelegate<void(const FPropertyChangedEvent&)>& InOnPropertyValueChanged);
 	/**
-	 * Sets a delegate to call when the propery value of a child changes
+	 * Sets a delegate to call when the property value of a child changes
 	 */
 	void SetOnChildPropertyValueChanged( const FSimpleDelegate& InOnChildPropertyValueChanged );
 	void SetOnChildPropertyValueChangedWithData(const TDelegate<void(const FPropertyChangedEvent&)>& InOnChildPropertyValueChanged);
@@ -159,7 +162,7 @@ public:
 	void SetOnPropertyValuePreChange(const FSimpleDelegate& InOnPropertyValuePreChange);
 
 	/**
-	 * Sets a delegate to call when the propery value of a child is about to change
+	 * Sets a delegate to call when the property value of a child is about to change
 	 */
 	void SetOnChildPropertyValuePreChange(const FSimpleDelegate& InOnChildPropertyValuePreChange);
 
@@ -523,6 +526,7 @@ public:
 	virtual void SetIgnoreValidation(bool bInIgnore) override;
 	virtual TArray<TSharedPtr<IPropertyHandle>> AddChildStructure(TSharedRef<FStructOnScope> ChildStructure) override;
 	virtual TArray<TSharedPtr<IPropertyHandle>> AddChildStructure(TSharedRef<IStructureDataProvider> ChildStructProvider) override;
+	virtual void RemoveChildren() override;
 	virtual bool CanResetToDefault() const override;
 	virtual void ExecuteCustomResetToDefault(const FResetToDefaultOverride& InOnCustomResetToDefault) override;
 	virtual FName GetDefaultCategoryName() const override;
@@ -691,6 +695,8 @@ public:
 	static bool Supports( TSharedRef<FPropertyNode> PropertyNode );
 	virtual FPropertyAccess::Result GetValue( FRotator& OutValue ) const override;
 	virtual FPropertyAccess::Result SetValue( const FRotator& InValue, EPropertyValueSetFlags::Type Flags = EPropertyValueSetFlags::DefaultFlags ) override;
+	virtual FPropertyAccess::Result GetValue(FQuat& OutValue) const override;
+	virtual FPropertyAccess::Result SetValue(const FQuat& InValue, EPropertyValueSetFlags::Type Flags = EPropertyValueSetFlags::DefaultFlags) override;
 
 	virtual FPropertyAccess::Result SetRoll( double InValue, EPropertyValueSetFlags::Type Flags = EPropertyValueSetFlags::DefaultFlags );
 	virtual FPropertyAccess::Result SetPitch( double InValue, EPropertyValueSetFlags::Type Flags = EPropertyValueSetFlags::DefaultFlags );
@@ -716,7 +722,7 @@ public:
 	FPropertyHandleArray( TSharedRef<FPropertyNode> PropertyNode, FNotifyHook* NotifyHook, TSharedPtr<IPropertyUtilities> PropertyUtilities );
 	static bool Supports( TSharedRef<FPropertyNode> PropertyNode );
 	/** IPropertyHandleArray interface */
-	virtual FPropertyAccess::Result AddItem() override;
+	virtual FPropertyHandleItemAddResult AddItem() override;
 	virtual FPropertyAccess::Result EmptyArray() override;
 	virtual FPropertyAccess::Result Insert( int32 Index ) override;
 	virtual FPropertyAccess::Result DuplicateItem( int32 Index ) override;
@@ -739,7 +745,7 @@ public:
 	static bool Supports(TSharedRef<FPropertyNode> PropertyNode);
 	/** IPropertyHandleOptional interface */
 	virtual FPropertyAccess::Result GetOptionalValue(FProperty*& OutValue) override;
-	virtual FPropertyAccess::Result SetOptionalValue(FProperty* NewValue) override;
+	virtual FPropertyAccess::Result SetOptionalValue(FProperty* NewProperty, const UClass* NewObjectClass) override;
 	virtual FPropertyAccess::Result ClearOptionalValue() override;
 	virtual TSharedPtr<IPropertyHandleOptional> AsOptional() override;
 	virtual bool IsEditable() const override;
@@ -770,7 +776,7 @@ public:
 
 	/** IPropertyHandleSet Interface */
 	virtual bool HasDefaultElement() override;
-	virtual FPropertyAccess::Result AddItem() override;
+	virtual FPropertyHandleItemAddResult AddItem() override;
 	virtual FPropertyAccess::Result Empty() override;
 	virtual FPropertyAccess::Result DeleteItem(int32 Index) override;
 	virtual FPropertyAccess::Result GetNumElements(uint32& OutNumElements) override;
@@ -794,7 +800,7 @@ public:
 
 	/** IPropertyHandleMap Interface */
 	virtual bool HasDefaultKey() override;
-	virtual FPropertyAccess::Result AddItem() override;
+	virtual FPropertyHandleItemAddResult AddItem() override;
 	virtual FPropertyAccess::Result Empty() override;
 	virtual FPropertyAccess::Result DeleteItem(int32 Index) override;
 	virtual FPropertyAccess::Result GetNumElements(uint32& OutNumElements) override;
@@ -805,6 +811,9 @@ public:
 	virtual FString GetDocumentationLink() override { return FString("Engine/UI/LevelEditor/Details/Properties/Map/"); }
 	virtual FString GetDocumentationExcerptName() override { return FString("Maps"); }
 	virtual bool IsEditable() const override;
+
+private:
+	int32 AddItemWithKey(const FString& Value);
 };
 
 class FPropertyHandleFieldPath : public FPropertyHandleBase

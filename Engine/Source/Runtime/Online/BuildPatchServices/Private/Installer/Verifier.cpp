@@ -6,11 +6,11 @@
 #include "Common/FileSystem.h"
 #include "BuildPatchVerify.h"
 #include "BuildPatchUtil.h"
+#include "HAL/UESemaphore.h"
 #include "IBuildManifestSet.h"
 #include "Misc/ConfigCacheIni.h"
 
-DECLARE_LOG_CATEGORY_EXTERN(LogVerifier, Warning, All);
-DEFINE_LOG_CATEGORY(LogVerifier);
+DEFINE_LOG_CATEGORY_STATIC(LogVerifier, Log, All);
 
 namespace BuildPatchServices
 {
@@ -81,16 +81,16 @@ namespace BuildPatchServices
 		};
 
 		FEvent* AllThreadsDoneEvent;
-		std::atomic_int32_t ThreadsCreated;
-		std::atomic_int32_t ThreadsCompleted;
 		std::atomic_int64_t ThreadProcessedBytes;
-		std::atomic_int32_t ThreadPullIndex;
 		TArray<EVerifyResult> ThreadJobResults;
+
+		UE::FMutex ThreadJobListLock;
+		int32 NextThreadJobListIndex = 0;		
 		TArray<FThreadVerifyJob> ThreadJobList;
 
 		TArray<IBuildInstallerThread*> SecondaryProcessThreads;
 
-		void ProcessVerifyJobs();
+		void ProcessVerifyJobs(FSemaphore* ThreadDoneSem);
 	};
 
 	FVerifier::FVerifier(IFileSystem* InFileSystem, IVerifierStat* InVerificationStat, EVerifyMode InVerifyMode, IBuildInstallerSharedContextPtr InSharedContext, IBuildManifestSet* InManifestSet, FString InVerifyDirectory, FString InStagedFileDirectory)
@@ -108,10 +108,9 @@ namespace BuildPatchServices
 
 	}
 
-	void FVerifier::ProcessVerifyJobs()
+	void FVerifier::ProcessVerifyJobs(FSemaphore* ThreadDoneSem)
 	{
 		TArray<uint8> FileReadBuffer;
-		FileReadBuffer.SetNumUninitialized(4 << 20); // 4MB chunked reads.
 
 		for (;;)
 		{
@@ -121,19 +120,24 @@ namespace BuildPatchServices
 			}
 
 			// Get a thread index.
-			int32 PossiblePullIndex = ThreadPullIndex.load();
-			if (!ThreadPullIndex.compare_exchange_strong(PossiblePullIndex, PossiblePullIndex +1))
+			int32 OurJobIndex = -1;
 			{
-				// Couldn't claim this job, try again
-				continue;
+				UE::TUniqueLock _(ThreadJobListLock);
+				if (NextThreadJobListIndex < ThreadJobList.Num())
+				{
+					OurJobIndex = NextThreadJobListIndex;
+					NextThreadJobListIndex++;
+				}
 			}
 
-			int32 OurJobIndex = PossiblePullIndex;
-			if (OurJobIndex >= ThreadJobList.Num())
+			if (OurJobIndex == -1)
 			{
-				// Ran out of jobs to do.
+				// No work to do.
 				break;
 			}
+
+			// Only allocate our buffer when we get a job
+			FileReadBuffer.SetNumUninitialized(4 << 20); // 4MB chunked reads.
 
 			FThreadVerifyJob& OurJob = ThreadJobList[OurJobIndex];
 
@@ -146,11 +150,13 @@ namespace BuildPatchServices
 			ThreadJobResults[OurJobIndex] = FileVerifyResult;
 		}
 
-		if ((ThreadsCompleted.fetch_add(1) + 1) == ThreadsCreated.load(std::memory_order_relaxed))
+		if (ThreadDoneSem)
 		{
-			// We're the last one.
-			AllThreadsDoneEvent->Trigger();
+			ThreadDoneSem->Release(1);
 		}
+		
+		// We can't touch _anything_ after here because the outer class holding the lambda could
+		// be destroyed.
 	}
 
 	void FVerifier::SetPaused(bool bInIsPaused)
@@ -188,7 +194,7 @@ namespace BuildPatchServices
 		ThreadJobList.Reset();
 		ThreadJobResults.Reset();
 		ThreadProcessedBytes = 0;
-		ThreadPullIndex = 0;
+		NextThreadJobListIndex = 0;
 
 		for (const FString& BuildFile : VerifyList)
 		{
@@ -201,8 +207,12 @@ namespace BuildPatchServices
 			ThreadJobResults.Add(EVerifyResult::Aborted);
 		}
 
-		ThreadsCompleted = 0;
 		AllThreadsDoneEvent = FPlatformProcess::GetSynchEventFromPool();
+
+		// Events get reset when they are returned to the pool but if there are any outstanding
+		// triggers due to races in the previous user we would have a triggered event, so we Reset here. 
+		// This doesn't really remove the race but it prevents it from sitting latent for long periods of time.
+		AllThreadsDoneEvent->Reset();
 
 		if (SharedContext)
 		{
@@ -211,33 +221,39 @@ namespace BuildPatchServices
 			int32 ThreadsToCreate = 1;
 			GConfig->GetInt(TEXT("BuildPatchTool"), TEXT("VerificationThreadCount"), ThreadsToCreate, GEngineIni);
 
-			ThreadsCreated = ThreadsToCreate;
+			int32 ThreadsRemaining = ThreadsToCreate;
 
+			FSemaphore ThreadDoneSem(0, ThreadsToCreate);
+			
 			// We wait to create our threads so that the shared threads from file construction are returned.
 			for (int i = 0; i < ThreadsToCreate; i++)
 			{
 				SecondaryProcessThreads.Add(SharedContext->CreateThread());
-				SecondaryProcessThreads[i]->RunTask([this]() { ProcessVerifyJobs(); });
+				SecondaryProcessThreads[i]->RunTask([this, &ThreadDoneSem]() { ProcessVerifyJobs(&ThreadDoneSem); });
 			}
 
 			for (;;)
 			{
-				if (AllThreadsDoneEvent->Wait(100))
+				if (ThreadDoneSem.TryAcquire(100))
 				{
-					// triggered which means we're all done.
-					break;
-				}
-
-				if (bShouldAbort)
-				{
-					// if we aborted without a trigger, then the threads could still be working and
-					// we need to wait until they are done.
-					AllThreadsDoneEvent->Wait();
-					break;
+					ThreadsRemaining--;
+					if (ThreadsRemaining == 0)
+					{
+						// We acquired all the counts so we're done.
+						break;
+					}
 				}
 
 				// Update our overall progress tracker.
 				VerifierStat->OnProcessedDataUpdated(ThreadProcessedBytes.load(std::memory_order_acquire));
+			}
+
+			// If our event is triggered then something has gone very wrong since we could not have triggered it.
+			// This is still here to try and figure out what's been going wrong with it before we switched to a semaphore.
+			bool bEventIsTriggered = AllThreadsDoneEvent->Wait(0);
+			if (!ensure(!bEventIsTriggered))
+			{
+				UE_LOG(LogVerifier, Error, TEXT("Verifier has a triggered event!"));
 			}
 
 			for (int i = 0; i < ThreadsToCreate; i++)
@@ -249,8 +265,7 @@ namespace BuildPatchServices
 		else
 		{
 			// Can't create threads, just do the work here.
-			ThreadsCreated = 1;
-			ProcessVerifyJobs();
+			ProcessVerifyJobs(nullptr);
 		}
 
 		FPlatformProcess::ReturnSynchEventToPool(AllThreadsDoneEvent);
@@ -264,6 +279,7 @@ namespace BuildPatchServices
 			if (FileVerifyResult != EVerifyResult::Success)
 			{
 				CorruptFiles.Add(ThreadJobList[i].FileName);
+				UE_LOG(LogVerifier, Warning, TEXT("File verification failed on: %s (cause = %d)"), *ThreadJobList[i].FileName, FileVerifyResult);
 				if (VerifyResult == EVerifyResult::Success)
 				{
 					VerifyResult = FileVerifyResult;

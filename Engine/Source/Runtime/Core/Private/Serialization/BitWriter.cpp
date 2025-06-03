@@ -94,6 +94,12 @@ void FBitWriter::SerializeBits( void* Src, int64 LengthBits )
 				Buffer[Num>>3] |= GShift[Num&7];
 			Num++;
 		}
+		else if (Num == 0)
+		{
+			// Just use memcpy when setting bits directy after Reset()
+			FMemory::Memcpy(Buffer.GetData(), Src, (LengthBits + 7) / 8);
+			Num = LengthBits;
+		}
 		else
 		{
 			appBitsCpy(Buffer.GetData(), Num, (uint8*)Src, 0, LengthBits);
@@ -214,7 +220,7 @@ void FBitWriter::SetOverflowed(int32 LengthBits)
 {
 	if (!bAllowOverflow)
 	{
-		UE_LOG(LogNetSerialization, Error, TEXT("FBitWriter overflowed! (WriteLen: %i, Remaining: %i, Max: %i)"),
+		UE_LOG(LogNetSerialization, Error, TEXT("FBitWriter overflowed! (WriteLen: %" INT64_X_FMT ", Remaining: %" INT64_X_FMT ", Max: %" INT64_X_FMT ")"),
 				LengthBits, (Max-Num), Max);
 	}
 

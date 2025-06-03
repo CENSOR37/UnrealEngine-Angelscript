@@ -3,27 +3,29 @@
 #include "LocateBy.h"
 #include "Locators/SlateWidgetLocatorByDelegate.h"
 #include "Locators/SlateWidgetLocatorByPath.h"
+#include "Locators/WidgetLocatorByFilter.h"
 #include "AutomationDriverTypeDefs.h"
 #include "Framework/Application/SlateApplication.h"
+#include "IApplicationElement.h"
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Delegate(const FLocateSlateWidgetElementDelegate& Value)
+TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Delegate(const FLocateSlateWidgetElementDelegate& Value, FStringView DebugName)
 {
-	return FSlateWidgetLocatorByDelegateFactory::Create(Value);
+	return FSlateWidgetLocatorByDelegateFactory::Create(Value, DebugName);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Delegate(const FLocateSlateWidgetPathElementDelegate& Value)
+TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Delegate(const FLocateSlateWidgetPathElementDelegate& Value, FStringView DebugName)
 {
-	return FSlateWidgetLocatorByDelegateFactory::Create(Value);
+	return FSlateWidgetLocatorByDelegateFactory::Create(Value, DebugName);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::WidgetLambda(const TFunction<void(TArray<TSharedRef<SWidget>>&)>& Value)
+TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::WidgetLambda(const TFunction<void(TArray<TSharedRef<SWidget>>&)>& Value, FStringView DebugName)
 {
-	return FSlateWidgetLocatorByDelegateFactory::Create(FLocateSlateWidgetElementDelegate::CreateLambda(Value));
+	return FSlateWidgetLocatorByDelegateFactory::Create(FLocateSlateWidgetElementDelegate::CreateLambda(Value), DebugName);
 }
 
-TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::WidgetPathLambda(const TFunction<void(TArray<FWidgetPath>&)>& Value)
+TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::WidgetPathLambda(const TFunction<void(TArray<FWidgetPath>&)>& Value, FStringView DebugName)
 {
-	return FSlateWidgetLocatorByDelegateFactory::Create(FLocateSlateWidgetPathElementDelegate::CreateLambda(Value));
+	return FSlateWidgetLocatorByDelegateFactory::Create(FLocateSlateWidgetPathElementDelegate::CreateLambda(Value), DebugName);
 }
 
 TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Id(const FString& Value)
@@ -118,4 +120,55 @@ TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::Cursor()
 			OutWidgetPaths.Add(WidgetPath);
 		}
 	});
+}
+
+TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::KeyboardFocus()
+{
+	return WidgetLambda([](TArray<TSharedRef<SWidget>>& OutWidgets) -> void {
+		if (const TSharedPtr<SWidget> Widget = FSlateApplication::Get().GetKeyboardFocusedWidget())
+		{
+			OutWidgets.Add(Widget.ToSharedRef());
+		}
+	});
+}
+
+TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::UserFocus(uint32 UserIndex)
+{
+	return WidgetLambda([UserIndex](TArray<TSharedRef<SWidget>>& OutWidgets) -> void {
+		if (const TSharedPtr<SWidget> Widget = FSlateApplication::Get().GetUserFocusedWidget(UserIndex))
+		{
+			OutWidgets.Add(Widget.ToSharedRef());
+		}
+	});
+}
+
+TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::TextFilter::Contains(
+	const FElementLocatorRef& RootLocator,
+	const FString& Value,
+	ESearchCase::Type SearchCase,
+	ESearchDir::Type SearchDir)
+{
+	return FWidgetLocatorByFilterFactory::Create(
+		TEXT("[By::TextFilter::Contains] ") + Value,
+		RootLocator,
+		[Value, SearchCase, SearchDir](const TSharedRef<IApplicationElement>& Element)
+		{
+			return Element->GetText().ToString().Contains(Value, SearchCase, SearchDir);
+		}
+	);
+}
+
+TSharedRef<IElementLocator, ESPMode::ThreadSafe> By::TextFilter::Equals(
+	const FElementLocatorRef& RootLocator,
+	const FString& Value,
+	ESearchCase::Type SearchCase)
+{
+	return FWidgetLocatorByFilterFactory::Create(
+		TEXT("[By::TextFilter::Equals] ") + Value,
+		RootLocator,
+		[Value, SearchCase](const TSharedRef<IApplicationElement>& Element)
+		{
+			return Element->GetText().ToString().Equals(Value, SearchCase);
+		}
+	);
 }

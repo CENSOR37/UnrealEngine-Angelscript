@@ -70,32 +70,35 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
 	uint8 bOverride_ScalabilityQualityLevel : 1;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (ScriptName="Override_DisableTextureStreaming;Override_bDisableTextureStreaming", InlineEditConditionToggle))
 	uint8 bOverride_bDisableTextureStreaming : 1;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (ScriptName="Override_DisableLods;Override_bDisableLODs", InlineEditConditionToggle))
 	uint8 bOverride_bDisableLODs : 1;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (ScriptName="Override_DisableHlods;Override_bDisableHLODs", InlineEditConditionToggle))
 	uint8 bOverride_bDisableHLODs : 1;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (ScriptName="Override_FlushLevelStreaming;Override_bFlushLevelStreaming", InlineEditConditionToggle))
 	uint8 bOverride_bFlushLevelStreaming : 1;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (ScriptName="Override_FlushAssetCompiler;Override_bFlushAssetCompiler", InlineEditConditionToggle))
 	uint8 bOverride_bFlushAssetCompiler: 1;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (ScriptName="Override_FlushShaderCompiler;Override_bFlushShaderCompiler", InlineEditConditionToggle))
 	uint8 bOverride_bFlushShaderCompiler : 1;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (ScriptName="Override_FlushGrassStreaming;Override_bFlushGrassStreaming", InlineEditConditionToggle))
 	uint8 bOverride_bFlushGrassStreaming : 1;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (ScriptName="Override_FlushStreamingManagers;Override_bFlushStreamingManagers", InlineEditConditionToggle))
 	uint8 bOverride_bFlushStreamingManagers : 1;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
 	uint8 bOverride_VirtualTextureFeedbackFactor : 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	uint8 bOverride_bRebuildLumenSceneBetweenRenderLayers : 1;
 
 	/**
 	 * Optional game mode to override the map's default game mode with. This can be useful if the game's normal mode
@@ -139,14 +142,14 @@ public:
 	 * - foliage.DitheredLOD
 	 * - foliage.ForceLOD
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (EditCondition = "bOverride_bDisableLODs"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (ScriptName="bDisableLods;DisableLODs", EditCondition = "bOverride_bDisableLODs"))
 	bool bDisableLODs;
 
 	/**
 	 * Determines if hierarchical LODs should be disabled and their real meshes used instead, regardless of distance.
 	 * Note that this does not affect World Partition HLODs.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (EditCondition = "bOverride_bDisableHLODs"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (ScriptName="bDisableHlods;bDisableHLODs", EditCondition = "bOverride_bDisableHLODs"))
 	bool bDisableHLODs;
 
 	/**
@@ -201,6 +204,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (EditCondition = "bOverride_VirtualTextureFeedbackFactor"))
 	int32 VirtualTextureFeedbackFactor;
 
+	/**
+	 * When rendering multiple Render Layers, Lumen's surface cache may not be able to keep up with content switching between hidden/visible
+	 * states. This setting mitigates the problem by resetting the surface cache for each Render Layer on each frame. Enabling this setting
+	 * has a performance cost. Disabling Screen Traces can also improve consistency when using Render Layers with Lumen. This setting may be
+	 * removed in a future engine release if it is no longer needed.
+	 *
+	 * Configures the following Console Variables:
+	 *
+	 * - r.LumenScene.Radiosity.UpdateFactor = 1
+	 * - r.LumenScene.SurfaceCache.CardCaptureFactor = 1
+	 * - r.LumenScene.SurfaceCache.Feedback = 0
+	 * - r.LumenScene.SurfaceCache.RecaptureEveryFrame = 1
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lumen Render Layers (Experimental)", meta = (EditCondition = "bOverride_bRebuildLumenSceneBetweenRenderLayers"))
+	bool bRebuildLumenSceneBetweenRenderLayers;
+
 private:
 	Scalability::FQualityLevels PreviousQualityLevels;
 	int32 PreviousTextureStreaming;
@@ -210,6 +229,10 @@ private:
 	int32 PreviousFoliageDitheredLOD;
 	int32 PreviousFoliageForceLOD;
 	int32 PreviousStreamingManagerSyncState;
+	int32 PreviousLumenRadiosityUpdateFactor;
+	int32 PreviousLumenSurfaceCacheCardCaptureFactor;
+	int32 PreviousLumenSurfaceCacheFeedback;
+	int32 PreviousLumenSurfaceCacheRecaptureEveryFrame;
 	int32 PreviousAnimationUROEnabled;
 	int32 PreviousSkyLightRealTimeReflectionCaptureTimeSlice;
 	int32 PreviousVolumetricRenderTarget;
@@ -220,6 +243,7 @@ private:
 	int32 PreviousChaosClothUseTimeStepSmoothing;
 	int32 PreviousSkipWaterInfoTextureRenderWhenWorldRenderingDisabled;
 	int32 PreviousNaniteVSMInvalidateOnLODDelta;
+	int32 PreviousAlphaOutput;
 
 #if WITH_EDITOR
 	int32 PreviousGeoCacheStreamerShowNotification;

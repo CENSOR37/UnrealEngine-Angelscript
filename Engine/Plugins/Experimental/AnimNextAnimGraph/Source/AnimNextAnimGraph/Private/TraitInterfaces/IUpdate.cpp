@@ -5,8 +5,8 @@
 #include "TraitInterfaces/IHierarchy.h"
 #include "Graph/GraphInstanceComponent.h"
 #include "AnimNextAnimGraphStats.h"
-
-DEFINE_STAT(STAT_AnimNext_UpdateGraph);
+#include "Graph/AnimNextGraphInstance.h"
+#include "TraitCore/TraitEventRaising.h"
 
 namespace UE::AnimNext
 {
@@ -472,10 +472,12 @@ namespace UE::AnimNext
 	// perform as much useful work as possible while waiting for memory, hiding its slow latency by fully
 	// leveraging out-of-order CPU execution.
 
-	void UpdateGraph(const FAnimNextGraphInstancePtr& GraphInstance, float DeltaTime, FTraitEventList& InputEventList, FTraitEventList& OutputEventList)
+	void UpdateGraph(FUpdateGraphContext& UpdateGraphContext)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_AnimNext_UpdateGraph);
+		SCOPED_NAMED_EVENT(AnimNext_UpdateGraph, FColor::Orange);
 		
+		FAnimNextGraphInstance& GraphInstance = UpdateGraphContext.GetGraphInstance(); 
+
 		if (!GraphInstance.IsValid())
 		{
 			return;	// Nothing to update
@@ -486,9 +488,14 @@ namespace UE::AnimNext
 			return;	// We can only update starting at the root
 		}
 
+		FTraitEventList& InputEventList = UpdateGraphContext.GetInputEventList();
+		FTraitEventList& OutputEventList = UpdateGraphContext.GetOutputEventList();
+		const float DeltaTime = UpdateGraphContext.GetDeltaTime();
+
 		FUpdateTraversalContext TraversalContext;
 		TraversalContext.InputEventList = &InputEventList;
 		TraversalContext.OutputEventList = &OutputEventList;
+		TraversalContext.SetBindingObject(UpdateGraphContext.GetBindingObject());
 
 		FMemStack& MemStack = TraversalContext.GetMemStack();
 		FMemMark Mark(MemStack);
@@ -507,8 +514,8 @@ namespace UE::AnimNext
 			FTraitUpdateState(DeltaTime)
 			.AsNewlyRelevant(!GraphInstance.HasUpdated());
 
-		// Update the graph instance itself
-		GraphInstance.Update();
+		// Mark the graph instance itself as updated
+		GraphInstance.MarkAsUpdated();
 
 		// Before we start the traversal, we give the graph instance components the chance to do some work
 		TraversalContext.BindTo(GraphInstance);

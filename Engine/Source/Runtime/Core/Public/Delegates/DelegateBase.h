@@ -144,7 +144,7 @@ private:
 	template <bool, class, ESPMode, typename, typename, typename...>
 	friend class TBaseSPMethodDelegateInstance;
 
-	template <typename, ESPMode, typename, typename, typename, typename...>
+	template <ESPMode, typename, typename, typename, typename...>
 	friend class TBaseSPLambdaDelegateInstance;
 
 	template <bool, class, typename, typename, typename...>
@@ -159,7 +159,7 @@ private:
 	template <typename, typename, typename, typename...>
 	friend class TBaseFunctorDelegateInstance;
 
-	template <typename, typename, typename, typename, typename...>
+	template <typename, typename, typename, typename...>
 	friend class TWeakBaseFunctorDelegateInstance;
 
 	friend class FWriteLockedDelegateAllocation;
@@ -296,7 +296,7 @@ public:
 	 *
 	 * @return True if this delegate is bound to InUserObject, false otherwise.
 	 */
-	FORCEINLINE bool IsBoundToObject( void const* InUserObject ) const
+	FORCEINLINE bool IsBoundToObject(FDelegateUserObjectConst InUserObject) const
 	{
 		if (!InUserObject)
 		{
@@ -410,4 +410,9 @@ template <typename ThreadSafetyMode>
 FORCEINLINE void* operator new(size_t Size, const TWriteLockedDelegateAllocation<ThreadSafetyMode>& LockedAllocation)
 {
 	return UE::Core::Private::DelegateAllocate(Size, LockedAllocation.Allocation);
+}
+
+template <typename ThreadSafetyMode>
+FORCEINLINE void operator delete(void*, const TWriteLockedDelegateAllocation<ThreadSafetyMode>& LockedAllocation)
+{
 }

@@ -118,14 +118,14 @@ namespace Metasound
 			{
 				using namespace MaxVertexNames;
 				const FInputVertexInterfaceData& InputData = InParams.InputData;
-				return InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAValue), InParams.OperatorSettings);
+				return InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAValue), InParams.OperatorSettings);
 			}
 
 			static TDataReadReference<FAudioBuffer> CreateInRefB(const FBuildOperatorParams& InParams)
 			{
 				using namespace MaxVertexNames;				
 				const FInputVertexInterfaceData& InputData = InParams.InputData;
-				return InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputBValue), InParams.OperatorSettings);
+				return InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputBValue), InParams.OperatorSettings);
 			}
 		};
 	}
@@ -208,22 +208,6 @@ namespace Metasound
 			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutputValue), OutputValue);
 		}
 
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
 		void GetMax()
 		{
 			using namespace MetasoundMaxNodePrivate;
@@ -253,18 +237,7 @@ namespace Metasound
 	 *  Returns the min of both inputs
 	 */
 	template<typename ValueType>
-	class METASOUNDSTANDARDNODES_API TMaxNode : public FNodeFacade
-	{
-	public:
-		/**
-		 * Constructor used by the Metasound Frontend.
-		 */
-		TMaxNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<TMaxNodeOperator<ValueType>>())
-		{}
-
-		virtual ~TMaxNode() = default;
-	};
+	using TMaxNode = TNodeFacade<TMaxNodeOperator<ValueType>>;
 
 	using FMaxNodeInt32 = TMaxNode<int32>;
  	METASOUND_REGISTER_NODE(FMaxNodeInt32)

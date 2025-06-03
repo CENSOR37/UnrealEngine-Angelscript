@@ -5,15 +5,22 @@
 #include "InterchangeTranslatorBase.h"
 #include "Containers/UnrealString.h"
 
+#define UE_API INTERCHANGEIMPORT_API
+
 class UInterchangeResultsContainer;
+
+namespace UE::Interchange
+{
+	struct FAnalyticsHelper;
+}
 
 namespace UE::Interchange::Private
 {
-	struct INTERCHANGEIMPORT_API FScopedTranslator
+	struct FScopedTranslator
 	{
 	public:
-		FScopedTranslator(const FString& PayLoadKey, UInterchangeResultsContainer* Results);
-		~FScopedTranslator();
+		UE_API FScopedTranslator(const FString& PayLoadKey, UInterchangeResultsContainer* Results, TSharedPtr<UE::Interchange::FAnalyticsHelper> AnalyticsHelper);
+		UE_API ~FScopedTranslator();
 
 		template <class T>
 		const T* GetPayLoadInterface() const
@@ -27,9 +34,11 @@ namespace UE::Interchange::Private
 		}
 	
 	private:
-		bool IsValid() const;
+		UE_API bool IsValid() const;
 
 		TObjectPtr<UInterchangeTranslatorBase> SourceTranslator = nullptr;
 		TObjectPtr<UInterchangeSourceData> PayloadSourceData = nullptr;
 	};
 } //namespace UE::Interchange::Private
+
+#undef UE_API

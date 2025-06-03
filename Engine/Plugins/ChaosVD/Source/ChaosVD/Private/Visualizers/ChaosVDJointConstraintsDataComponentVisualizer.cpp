@@ -8,7 +8,7 @@
 #include "ChaosVDStyle.h"
 #include "ChaosVDTabsIDs.h"
 #include "EditorViewportClient.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "SceneView.h"
 #include "Actors/ChaosVDSolverInfoActor.h"
 #include "Components/ChaosVDSolverJointConstraintDataComponent.h"
@@ -150,7 +150,7 @@ void FChaosVDJointConstraintsDataComponentVisualizer::DrawVisualization(const UA
 		return;
 	}
 
-	const TSharedPtr<FChaosVDRecording> CVDRecording = CVDScene->LoadedRecording;
+	const TSharedPtr<FChaosVDRecording> CVDRecording = CVDScene->GetLoadedRecording();
 	if (!CVDRecording)
 	{
 		return;
@@ -225,7 +225,7 @@ void FChaosVDJointConstraintsDataComponentVisualizer::DrawJointConstraint(const 
 
 	if (!VisualizationContext.IsVisualizationFlagEnabled(EChaosVDJointsDataVisualizationFlags::DrawDisabled))
 	{
-		if (InJointConstraintData.JointState.bDisabled)
+		if (InJointConstraintData.PhysicsThreadJointState.bDisabled)
 		{
 			return;
 		}
@@ -254,12 +254,12 @@ void FChaosVDJointConstraintsDataComponentVisualizer::DrawJointConstraint(const 
 	TSharedPtr<const FChaosVDParticleDataWrapper> ParticleData0 = nullptr;
 	TSharedPtr<const FChaosVDParticleDataWrapper> ParticleData1 = nullptr;
 
-	if (AChaosVDParticleActor* Particle0 = VisualizationContext.SolverInfoActor->GetParticleActor(InJointConstraintData.ParticleParIndexes[0]))
+	if (TSharedPtr<FChaosVDSceneParticle> Particle0 = VisualizationContext.SolverInfoActor->GetParticleInstance(InJointConstraintData.ParticleParIndexes[0]))
 	{
 		ParticleData0 = Particle0->GetParticleData();
 	}
 
-	if (AChaosVDParticleActor* Particle1 = VisualizationContext.SolverInfoActor->GetParticleActor(InJointConstraintData.ParticleParIndexes[1]))
+	if (TSharedPtr<FChaosVDSceneParticle> Particle1 = VisualizationContext.SolverInfoActor->GetParticleInstance(InJointConstraintData.ParticleParIndexes[1]))
 	{
 		ParticleData1 = Particle1->GetParticleData();
 	}
@@ -286,7 +286,7 @@ void FChaosVDJointConstraintsDataComponentVisualizer::DrawJointConstraint(const 
 
 	// Create a sphere containing the two particle positions to use as a pseudo bounds to determine if we should draw this joint data
 	FVector DiameterSphereViewVector = ParticleData1->ParticlePositionRotation.MX - ParticleData0->ParticlePositionRotation.MX;
-	float ViewRadius = DiameterSphereViewVector.Size() * 0.5f;
+	float ViewRadius = static_cast<float>(DiameterSphereViewVector.Size() * 0.5f);
 	FVector MiddleViewPoint = ParticleData0->ParticlePositionRotation.MX + DiameterSphereViewVector.GetSafeNormal() * ViewRadius;
 
 	bool bCurrentViewContainsBothLocations = View->ViewFrustum.IntersectSphere(MiddleViewPoint, ViewRadius);
@@ -391,7 +391,7 @@ void FChaosVDJointConstraintsDataComponentVisualizer::DrawJointConstraint(const 
 	if (VisualizationContext.IsVisualizationFlagEnabled(EChaosVDJointsDataVisualizationFlags::PushOut))
 	{
 		FLinearColor PushOutImpulseColor = FColor(0, 250, 250);
-		FChaosVDDebugDrawUtils::DrawLine(PDI, Xa, Xa + VisualizationContext.DebugDrawSettings->LinearImpulseScale * VisualizationContext.SpaceTransform.TransformVectorNoScale(InJointConstraintData.JointState.LinearImpulse), GenerateSelectionAwareDebugColor(PushOutImpulseColor, bIsSelected), FText::GetEmpty(), VisualizationContext.DebugDrawSettings->DepthPriority, LineThickness);
+		FChaosVDDebugDrawUtils::DrawLine(PDI, Xa, Xa + VisualizationContext.DebugDrawSettings->LinearImpulseScale * VisualizationContext.SpaceTransform.TransformVectorNoScale(InJointConstraintData.PhysicsThreadJointState.LinearImpulse), GenerateSelectionAwareDebugColor(PushOutImpulseColor, bIsSelected), FText::GetEmpty(), VisualizationContext.DebugDrawSettings->DepthPriority, LineThickness);
 	}
 
 	//TODO: Should we draw the Angular Impulse

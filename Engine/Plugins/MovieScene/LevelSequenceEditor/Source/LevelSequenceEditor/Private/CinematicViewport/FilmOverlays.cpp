@@ -95,7 +95,7 @@ struct FFilmOverlay_Grid : IFilmOverlay
 		: NumDivsH(InNumDivsH)
 		, NumDivsV(InNumDivsV)
 	{
-		BrushName = *FString::Printf(TEXT("FilmOverlay.%dx%dGrid"), NumDivsH, NumDivsV);
+		BrushName = *FString::Printf(TEXT("FilmOverlay.Grid%dx%d"), NumDivsH, NumDivsV);
 	}
 
 	FText GetDisplayName() const
@@ -498,58 +498,90 @@ int32 SFilmOverlay::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeo
 	return LayerId;
 }
 
-void SFilmOverlayOptions::Construct(const FArguments& InArgs)
+void SFilmOverlayOptions::Construct(const FArguments& InArgs, TSharedPtr<SFilmOverlay> InFilmOverlay)
 {
 	PrimaryColorTint = FLinearColor(1.f, 1.f, 1.f, .5f);
 
-	PrimaryOverlays.Add(MakeShareable(new FFilmOverlay_None));
-	UFilmOverlayToolkit::RegisterPrimaryFilmOverlay(NAME_None, PrimaryOverlays.Last());
-
-	PrimaryOverlays.Add(MakeShareable(new FFilmOverlay_Grid(3, 3)));
-	UFilmOverlayToolkit::RegisterPrimaryFilmOverlay("Grid3x3", PrimaryOverlays.Last());
-
-	PrimaryOverlays.Add(MakeShareable(new FFilmOverlay_Grid(2, 2)));
-	UFilmOverlayToolkit::RegisterPrimaryFilmOverlay("Grid2x2", PrimaryOverlays.Last());
-
-	PrimaryOverlays.Add(MakeShareable(new FFilmOverlay_Crosshair));
-	UFilmOverlayToolkit::RegisterPrimaryFilmOverlay("Crosshair", PrimaryOverlays.Last());
-
-	PrimaryOverlays.Add(MakeShareable(new FFilmOverlay_Rabatment));
-	UFilmOverlayToolkit::RegisterPrimaryFilmOverlay("Rabatment", PrimaryOverlays.Last());
-
-	ToggleableOverlays.Add(MakeShareable(new FFilmOverlay_SafeFrame(LOCTEXT("ActionSafe", "Action Safe"), 95.f, FLinearColor::Red)));
-	UFilmOverlayToolkit::RegisterToggleableFilmOverlay("ActionSafe", ToggleableOverlays.Last());
-
-	ToggleableOverlays.Add(MakeShareable(new FFilmOverlay_SafeFrame(LOCTEXT("TitleSafe", "Title Safe"), 90.f, FLinearColor::Yellow)));
-	UFilmOverlayToolkit::RegisterToggleableFilmOverlay("TitleSafe", ToggleableOverlays.Last());
-
-	ToggleableOverlays.Add(MakeShareable(new FFilmOverlay_SafeFrame(LOCTEXT("CustomSafe", "Custom Safe"), 85.f, FLinearColor::Green)));
-	UFilmOverlayToolkit::RegisterToggleableFilmOverlay("CustomSafe", ToggleableOverlays.Last());
+	auto& ExistingPrimaryOverlays = UFilmOverlayToolkit::GetPrimaryFilmOverlays();
 	
-	ToggleableOverlays.Add(MakeShareable(new FFilmOverlay_LetterBox));
-	UFilmOverlayToolkit::RegisterToggleableFilmOverlay("LetterBox",	ToggleableOverlays.Last());
+#define PREPARE_PRIMARY_OVERLAY(Name, Construct) { TSharedPtr<IFilmOverlay> Overlay = ExistingPrimaryOverlays.FindRef(Name); \
+	if (!Overlay) { UFilmOverlayToolkit::RegisterPrimaryFilmOverlay(Name, Construct); }}
+	
+	PREPARE_PRIMARY_OVERLAY(NAME_None, MakeShared<FFilmOverlay_None>());
+	PREPARE_PRIMARY_OVERLAY("Grid3x3", MakeShared<FFilmOverlay_Grid>(3, 3));
+	PREPARE_PRIMARY_OVERLAY("Grid2x2", MakeShared<FFilmOverlay_Grid>(2, 2));
+	PREPARE_PRIMARY_OVERLAY("Crosshair", MakeShared<FFilmOverlay_Crosshair>());
+	PREPARE_PRIMARY_OVERLAY("Rabatment", MakeShared<FFilmOverlay_Rabatment>());
+	
+#undef PREPARE_PRIMARY_OVERLAY
 
-	OverlayWidget = SNew(SFilmOverlay)
-		.Visibility(EVisibility::HitTestInvisible)
-		.FilmOverlays(this, &SFilmOverlayOptions::GetActiveFilmOverlays);
+	auto& ExistingToggleableOverplays = UFilmOverlayToolkit::GetToggleableFilmOverlays();
+
+#define PREPARE_TOGGLEABLE_OVERLAY(Name, Construct) { TSharedPtr<IFilmOverlay> Overlay = ExistingToggleableOverplays.FindRef(Name); \
+	if (!Overlay) { UFilmOverlayToolkit::RegisterToggleableFilmOverlay(Name, Construct); }}
+	
+	PREPARE_TOGGLEABLE_OVERLAY("ActionSafe", MakeShared<FFilmOverlay_SafeFrame>(LOCTEXT("ActionSafe", "Action Safe"), 95.f, FLinearColor::Red));
+	PREPARE_TOGGLEABLE_OVERLAY("TitleSafe", MakeShared<FFilmOverlay_SafeFrame>(LOCTEXT("TitleSafe", "Title Safe"), 90.f, FLinearColor::Yellow));
+	PREPARE_TOGGLEABLE_OVERLAY("CustomSafe", MakeShared<FFilmOverlay_SafeFrame>(LOCTEXT("CustomSafe", "Custom Safe"), 85.f, FLinearColor::Green));
+	PREPARE_TOGGLEABLE_OVERLAY("LetterBox", MakeShared<FFilmOverlay_LetterBox>());
+	
+#undef PREPARE_TOGGLEABLE_OVERLAY
+
+	// used to choose between creating the whole button + menu widget, or just the menu widget
+	// e.g. Old toolbar uses the combo button, while the new one does not
+	const bool bIsComboButton = InArgs._IsComboButton.Get();
+
+	TSharedPtr<SWidget> MainWidget;
+	if (bIsComboButton)
+	{
+		// Styling replicates the same from the other old toolbar menu buttons
+		MainWidget =
+			SNew(SComboButton)
+			.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("EditorViewportToolBar.Button"))
+			.ForegroundColor(FSlateColor::UseStyle())
+			.HasDownArrow(false)
+			.ContentPadding(FMargin(0.0f, 0.0f))
+			.OnGetMenuContent(this, &SFilmOverlayOptions::GetMenuContent)
+			.ButtonContent()
+			[
+				SNew(SBox)
+				.VAlign(VAlign_Center)
+				.HAlign(HAlign_Center)
+				.WidthOverride(24)
+				.HeightOverride(16)
+				.ToolTipText(LOCTEXT("FilmOverlaysToolTip", "Displays a list of available film overlays to apply to this viewport."))
+				[
+					SNew(SImage)
+					.Image(this, &SFilmOverlayOptions::GetCurrentThumbnail)
+					.ColorAndOpacity(FSlateColor::UseForeground())
+				]
+			];
+	}
+	else
+	{
+		MainWidget = GetMenuContent();
+	}
+
+	OverlayWidget = InFilmOverlay;
+	if (TSharedPtr<SFilmOverlay> OverlayWidgetPinned = OverlayWidget.Pin())
+	{
+		OverlayWidgetPinned->SetFilmOverlays(TAttribute<TArray<IFilmOverlay*>>::CreateSP(this, &SFilmOverlayOptions::GetActiveFilmOverlays));
+
+		// CurrentPrimaryOverlay (and therefore Thumbnail) resets for non button version of this widget every time we create it, so let's keep it up to date
+		if (!bIsComboButton)
+		{
+			FName WidgetPrimaryOverlay = OverlayWidgetPinned->GetPrimaryFilmOverlay();
+
+			if (!WidgetPrimaryOverlay.IsNone())
+			{
+				SetPrimaryFilmOverlay(WidgetPrimaryOverlay);
+			}
+		}
+	}
 
 	ChildSlot
 	[
-		SNew(SComboButton)
-		.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
-		.ForegroundColor(FAppStyle::GetColor("InvertedForeground"))
-		.OnGetMenuContent(this, &SFilmOverlayOptions::GetMenuContent)
-		.ButtonContent()
-		[
-			SNew(SBox)
-			.WidthOverride(36)
-			.HeightOverride(24)
-			.ToolTipText(LOCTEXT("FilmOverlaysToolTip", "Displays a list of available film overlays to apply to this viewport."))
-			[
-				SNew(SImage)
-				.Image(this, &SFilmOverlayOptions::GetCurrentThumbnail)
-			]
-		]
+		MainWidget.ToSharedRef()
 	];
 }
 
@@ -753,7 +785,12 @@ TSharedRef<SWidget> SFilmOverlayOptions::ConstructToggleableOverlaysMenu()
 
 FReply SFilmOverlayOptions::SetPrimaryFilmOverlay(FName InName)
 {
-	CurrentPrimaryOverlay = InName;
+	if (TSharedPtr<SFilmOverlay> OverlayWidgetPinned = OverlayWidget.Pin())
+	{
+		OverlayWidgetPinned->SetFilmOverlays(TAttribute<TArray<IFilmOverlay*>>::CreateSP(this, &SFilmOverlayOptions::GetActiveFilmOverlays));
+		OverlayWidgetPinned->SetPrimaryFilmOverlay(InName);
+	}
+
 	IFilmOverlay* Overlay = GetPrimaryFilmOverlay();
 	if (Overlay)
 	{
@@ -773,9 +810,9 @@ FReply SFilmOverlayOptions::ToggleFilmOverlay(FName InName)
 	return FReply::Unhandled();
 }
 
-TSharedRef<SFilmOverlay> SFilmOverlayOptions::GetFilmOverlayWidget() const
+TSharedPtr<SFilmOverlay> SFilmOverlayOptions::GetFilmOverlayWidget() const
 {
-	return OverlayWidget.ToSharedRef();
+	return OverlayWidget.Pin();
 }
 
 TArray<IFilmOverlay*> SFilmOverlayOptions::GetActiveFilmOverlays() const
@@ -806,9 +843,10 @@ TArray<IFilmOverlay*> SFilmOverlayOptions::GetActiveFilmOverlays() const
 
 const FSlateBrush* SFilmOverlayOptions::GetCurrentThumbnail() const
 {
-	if (!CurrentPrimaryOverlay.IsNone())
+	FName PrimaryOverlay = GetFilmOverlayWidget()->GetPrimaryFilmOverlay();
+	if (!PrimaryOverlay.IsNone())
 	{
-		return UFilmOverlayToolkit::GetPrimaryFilmOverlays()[CurrentPrimaryOverlay].Get()->GetThumbnail();
+		return UFilmOverlayToolkit::GetPrimaryFilmOverlays()[PrimaryOverlay].Get()->GetThumbnail();
 	}
 
 	return FLevelSequenceEditorStyle::Get()->GetBrush("FilmOverlay.DefaultThumbnail");
@@ -816,9 +854,13 @@ const FSlateBrush* SFilmOverlayOptions::GetCurrentThumbnail() const
 
 IFilmOverlay* SFilmOverlayOptions::GetPrimaryFilmOverlay() const
 {
-	if (!CurrentPrimaryOverlay.IsNone())
+	if (TSharedPtr<SFilmOverlay> FilmOverlayWidget = GetFilmOverlayWidget())
 	{
-		return UFilmOverlayToolkit::GetPrimaryFilmOverlays()[CurrentPrimaryOverlay].Get();
+		FName CurrentPrimaryOverlay = FilmOverlayWidget->GetPrimaryFilmOverlay();
+		if (!CurrentPrimaryOverlay.IsNone())
+		{
+			return UFilmOverlayToolkit::GetPrimaryFilmOverlays()[CurrentPrimaryOverlay].Get();
+		}
 	}
 	return nullptr;
 }

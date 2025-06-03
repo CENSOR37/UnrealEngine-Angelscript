@@ -11,6 +11,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/QueuedThreadPool.h"
+#include "Misc/ScopeRWLock.h"
 #include "PerforceConnection.h"
 #include "PerforceConnectionInfo.h"
 #include "PerforceSourceControlCommand.h"
@@ -69,6 +70,7 @@ FPerforceSourceControlProvider::FPerforceSourceControlProvider()
 	, InitialSettings(FSourceControlInitSettings::EBehavior::OverrideExisting, FSourceControlInitSettings::ECmdLineFlags::ReadAll)
 	, OwnerName(TEXT("Default"))
 	, bServerAvailable(false)
+	, bIsWorkspaceValidForProject(true)
 	, bLoginError(false)
 	, PersistentConnection(nullptr)
 {
@@ -82,6 +84,7 @@ FPerforceSourceControlProvider::FPerforceSourceControlProvider(const FStringView
 	, InitialSettings(InInitialSettings)
 	, OwnerName(InOwnerName)
 	, bServerAvailable(false)
+	, bIsWorkspaceValidForProject(true)
 	, bLoginError(false)
 	, PersistentConnection(nullptr)
 {
@@ -118,14 +121,22 @@ void FPerforceSourceControlProvider::Close()
 	}
 
 	// clear the cache
-	StateCache.Empty();
+	{
+		FWriteScopeLock WriteToStateCacheLock(StateCacheLock);
+		StateCache.Empty();
+	}
 
 	bServerAvailable = false;
 }
 
 TSharedRef<FPerforceSourceControlState, ESPMode::ThreadSafe> FPerforceSourceControlProvider::GetStateInternal(const FString& Filename)
 {
-	TSharedRef<FPerforceSourceControlState, ESPMode::ThreadSafe>* State = StateCache.Find(Filename);
+	TSharedRef<FPerforceSourceControlState, ESPMode::ThreadSafe>* State;
+	{
+		FReadScopeLock ReadFromStateCacheLock(StateCacheLock);
+		State = StateCache.Find(Filename);
+	}
+
 	if(State != NULL)
 	{
 		// found cached item
@@ -133,6 +144,8 @@ TSharedRef<FPerforceSourceControlState, ESPMode::ThreadSafe> FPerforceSourceCont
 	}
 	else
 	{
+		FWriteScopeLock WriteToStateCacheLock(StateCacheLock);
+
 		// cache an unknown state for this item
 		TSharedRef<FPerforceSourceControlState, ESPMode::ThreadSafe> NewState = MakeShared<FPerforceSourceControlState>(Filename);
 		StateCache.Add(Filename, NewState);
@@ -142,7 +155,12 @@ TSharedRef<FPerforceSourceControlState, ESPMode::ThreadSafe> FPerforceSourceCont
 
 TSharedRef<FPerforceSourceControlChangelistState, ESPMode::ThreadSafe> FPerforceSourceControlProvider::GetStateInternal(const FPerforceSourceControlChangelist& InChangelist)
 {
-	TSharedRef<FPerforceSourceControlChangelistState, ESPMode::ThreadSafe>* State = ChangelistsStateCache.Find(InChangelist);
+	TSharedRef<FPerforceSourceControlChangelistState, ESPMode::ThreadSafe>* State;
+	{
+		FReadScopeLock ReadFromChangelistsStateCacheLock(ChangelistsStateCacheLock);
+		State = ChangelistsStateCache.Find(InChangelist);
+	}
+
 	if (State != NULL)
 	{
 		// found cached item
@@ -150,6 +168,8 @@ TSharedRef<FPerforceSourceControlChangelistState, ESPMode::ThreadSafe> FPerforce
 	}
 	else
 	{
+		FWriteScopeLock WriteToChangelistsStateCacheLock(ChangelistsStateCacheLock);
+
 		// cache an unknown state for this item
 		TSharedRef<FPerforceSourceControlChangelistState, ESPMode::ThreadSafe> NewState = MakeShared<FPerforceSourceControlChangelistState>(InChangelist);
 		ChangelistsStateCache.Add(InChangelist, NewState);
@@ -202,6 +222,10 @@ TMap<ISourceControlProvider::EStatus, FString> FPerforceSourceControlProvider::G
 			Result.Add(EStatus::WorkspacePath, Connection.ClientRoot);
 		}
 	}
+	if (!Settings.GetChangelistNumber().IsEmpty())
+	{
+		Result.Add(EStatus::Changeset, Settings.GetChangelistNumber());
+	}
 
 	return Result;
 }
@@ -213,24 +237,24 @@ bool FPerforceSourceControlProvider::IsEnabled() const
 
 bool FPerforceSourceControlProvider::IsAvailable() const
 {
-	return bServerAvailable && !IsLoginError();
+	return bServerAvailable && !IsLoginError() && bIsWorkspaceValidForProject;
 }
 
-bool FPerforceSourceControlProvider::EstablishPersistentConnection()
+bool FPerforceSourceControlProvider::EstablishPersistentConnection(FSourceControlResultInfo* OutResultInfo)
 {
 	FPerforceConnectionInfo ConnectionInfo = AccessSettings().GetConnectionInfo();
 
 	bool bIsValidConnection = false;
 	if (!PersistentConnection)
 	{
-		PersistentConnection = MakeUnique<FPerforceConnection>(ConnectionInfo, *this);
+		PersistentConnection = MakeUnique<FPerforceConnection>(ConnectionInfo, *this, OutResultInfo);
 	}
 
 	bIsValidConnection = PersistentConnection->IsValidConnection();
 	if (!bIsValidConnection)
 	{
 		PersistentConnection.Reset();
-		PersistentConnection = MakeUnique<FPerforceConnection>(ConnectionInfo, *this);
+		PersistentConnection = MakeUnique<FPerforceConnection>(ConnectionInfo, *this, OutResultInfo);
 		bIsValidConnection = PersistentConnection->IsValidConnection();
 	}
 
@@ -370,6 +394,11 @@ bool FPerforceSourceControlProvider::IsLoginError() const
 	return bLoginError;
 }
 
+void FPerforceSourceControlProvider::SetIsWorkspaceValidForProject(const bool bInIsWorkspaceValidForProject)
+{
+	bIsWorkspaceValidForProject = bInIsWorkspaceValidForProject;
+}
+
 TArray<FText> FPerforceSourceControlProvider::GetLastErrors() const
 {
 	FScopeLock Lock(&LastErrorsCriticalSection);
@@ -431,16 +460,20 @@ ECommandResult::Type FPerforceSourceControlProvider::GetState(const TArray<FSour
 
 bool FPerforceSourceControlProvider::RemoveFileFromCache(const FString& Filename)
 {
+	FWriteScopeLock WriteToStateCacheLock(StateCacheLock);
 	return StateCache.Remove(Filename) > 0;
 }
 
 bool FPerforceSourceControlProvider::RemoveChangelistFromCache(const FPerforceSourceControlChangelist& Changelist)
 {
+	FWriteScopeLock WriteToChangelistsStateCacheLock(ChangelistsStateCacheLock);
 	return ChangelistsStateCache.Remove(Changelist) > 0;
 }
 
 TArray<FSourceControlStateRef> FPerforceSourceControlProvider::GetCachedStateByPredicate(TFunctionRef<bool(const FSourceControlStateRef&)> Predicate) const
 {
+	FReadScopeLock ReadFromStateCacheLock(StateCacheLock);
+
 	TArray<FSourceControlStateRef> Result;
 	for (const auto& CacheItem : StateCache)
 	{
@@ -455,6 +488,8 @@ TArray<FSourceControlStateRef> FPerforceSourceControlProvider::GetCachedStateByP
 
 TArray<FSourceControlChangelistStateRef> FPerforceSourceControlProvider::GetCachedStateByPredicate(TFunctionRef<bool(const FSourceControlChangelistStateRef&)> Predicate) const
 {
+	FReadScopeLock ReadFromChangelistsStateCacheLock(ChangelistsStateCacheLock);
+
 	TArray<FSourceControlChangelistStateRef> Result;
 	for (const auto& CacheItem : ChangelistsStateCache)
 	{
@@ -621,21 +656,34 @@ void FPerforceSourceControlProvider::OutputCommandMessages(const FPerforceSource
 	{
 		FMessageLog SourceControlLog("SourceControl");
 
-		for (int32 ErrorIndex = 0; ErrorIndex < InCommand.ResultInfo.ErrorMessages.Num(); ++ErrorIndex)
+		if (InCommand.Operation->ShouldLogErrors())
 		{
-			SourceControlLog.Error(FText::Format(LOCTEXT("OutputCommandMessagesFormatError", "CommandMessage Command: {0}, Error: {1}"), FText::FromName(InCommand.Operation->GetName()), InCommand.ResultInfo.ErrorMessages[ErrorIndex]));
+			for (int32 ErrorIndex = 0; ErrorIndex < InCommand.ResultInfo.ErrorMessages.Num(); ++ErrorIndex)
+			{
+				SourceControlLog.Error(FText::Format(LOCTEXT("OutputCommandMessagesFormatError", "CommandMessage Command: {0}, Error: {1}"), FText::FromName(InCommand.Operation->GetName()), InCommand.ResultInfo.ErrorMessages[ErrorIndex]));
+			}
 		}
 
-		for (int32 InfoIndex = 0; InfoIndex < InCommand.ResultInfo.InfoMessages.Num(); ++InfoIndex)
+		if (InCommand.Operation->ShouldLogInfos())
 		{
-			SourceControlLog.Info(FText::Format(LOCTEXT("OutputCommandMessagesFormatInfo", "CommandMessage Command: {0}, Info: {1}"), FText::FromName(InCommand.Operation->GetName()), InCommand.ResultInfo.InfoMessages[InfoIndex]));
+			for (int32 InfoIndex = 0; InfoIndex < InCommand.ResultInfo.InfoMessages.Num(); ++InfoIndex)
+			{
+				SourceControlLog.Info(FText::Format(
+					LOCTEXT("OutputCommandMessagesFormatInfo", "CommandMessage Command: {0}, Info: {1}"),
+					FText::FromName(InCommand.Operation->GetName()),
+					InCommand.ResultInfo.InfoMessages[InfoIndex]
+				));
+			}
 		}
 	}
 	else // On background threads we must log directly as FMessageLog internals cannot be assumed to be thread safe
 	{
-		for (const FText& Error : InCommand.ResultInfo.ErrorMessages)
+		if (InCommand.Operation->ShouldLogErrors())
 		{
-			UE_LOG(LogSourceControl, Error, TEXT("Command: %s, Error: %s"), *InCommand.Operation->GetName().ToString(), *Error.ToString());
+			for (const FText& Error : InCommand.ResultInfo.ErrorMessages)
+			{
+				UE_LOG(LogSourceControl, Error, TEXT("Command: %s, Error: %s"), *InCommand.Operation->GetName().ToString(), *Error.ToString());
+			}
 		}
 
 		for (const FText& Info : InCommand.ResultInfo.InfoMessages)
@@ -784,10 +832,13 @@ TArray<FSourceControlChangelistRef> FPerforceSourceControlProvider::GetChangelis
 	}
 
 	TArray<FSourceControlChangelistRef> Changelists;
-	Algo::Transform(ChangelistsStateCache, Changelists, [](const TPair<FPerforceSourceControlChangelist, TSharedRef<FPerforceSourceControlChangelistState, ESPMode::ThreadSafe>>& Pair)
 	{
-		return MakeShared<FPerforceSourceControlChangelist, ESPMode::ThreadSafe>(Pair.Key);
-	});
+		FReadScopeLock ReadFromChangelistsStateCacheLock(ChangelistsStateCacheLock);
+		Algo::Transform(ChangelistsStateCache, Changelists, [](const TPair<FPerforceSourceControlChangelist, TSharedRef<FPerforceSourceControlChangelistState, ESPMode::ThreadSafe>>& Pair)
+		{
+			return MakeShared<FPerforceSourceControlChangelist, ESPMode::ThreadSafe>(Pair.Key);
+		});
+	}
 
 	// NOTE: Sort in ascending number. If this behavior needs to be configurable, we could have 3-state enum param: 'default, ascending, descending'. For P4, the 'default'
 	//       should be ascending. The changelists are source control agnostics, so sorting a changelist files is probably not a notion that should be leaked in the generic interface.

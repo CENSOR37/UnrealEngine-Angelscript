@@ -7,13 +7,15 @@
 
 #include "MetasoundOutputSubsystem.generated.h"
 
+#define UE_API METASOUNDENGINE_API
+
 class UAudioComponent;
 
 /**
  * Provides access to a playing Metasound generator's outputs
  */
-UCLASS()
-class METASOUNDENGINE_API UMetaSoundOutputSubsystem : public UWorldSubsystem
+UCLASS(MinimalAPI)
+class UMetaSoundOutputSubsystem : public UWorldSubsystem
 {
 	GENERATED_BODY()
 
@@ -31,14 +33,29 @@ public:
 	 * @returns true if the watch setup succeeded, false otherwise
 	 */
 	UFUNCTION(BlueprintCallable, Category="MetaSoundOutput", meta=(AdvancedDisplay = "3"))
-	bool WatchOutput(
+	UE_API bool WatchOutput(
 		UAudioComponent* AudioComponent,
 		FName OutputName,
 		const FOnMetasoundOutputValueChanged& OnOutputValueChanged,
 		FName AnalyzerName = NAME_None,
 		FName AnalyzerOutputName = NAME_None);
 
-	bool WatchOutput(
+	UE_API bool WatchOutput(
+		UAudioComponent* AudioComponent,
+		FName OutputName,
+		const FOnMetasoundOutputValueChangedNative& OnOutputValueChanged,
+		FName AnalyzerName = NAME_None,
+		FName AnalyzerOutputName = NAME_None);
+
+	UFUNCTION(BlueprintCallable, Category = "MetaSoundOutput", meta = (AdvancedDisplay = "3"))
+	UE_API bool UnwatchOutput(
+		UAudioComponent* AudioComponent,
+		FName OutputName,
+		const FOnMetasoundOutputValueChanged& OnOutputValueChanged,
+		FName AnalyzerName = NAME_None,
+		FName AnalyzerOutputName = NAME_None);
+
+	UE_API bool UnwatchOutput(
 		UAudioComponent* AudioComponent,
 		FName OutputName,
 		const FOnMetasoundOutputValueChangedNative& OnOutputValueChanged,
@@ -46,8 +63,10 @@ public:
 		FName AnalyzerOutputName = NAME_None);
 
 private:
-	TSharedPtr<Metasound::FMetasoundGeneratorHandle> GetOrCreateGeneratorHandle(UAudioComponent* AudioComponent);
-	void CleanUpInvalidGeneratorHandles();
+	UE_API TSharedPtr<Metasound::FMetasoundGeneratorHandle> GetOrCreateGeneratorHandle(UAudioComponent* AudioComponent);
+	UE_API void CleanUpInvalidGeneratorHandles();
 
 	TArray<TSharedPtr<Metasound::FMetasoundGeneratorHandle>> TrackedGenerators;
 };
+
+#undef UE_API

@@ -23,9 +23,7 @@ protected:
 	// UCameraDirector interface.
 	virtual FCameraDirectorEvaluatorPtr OnBuildEvaluator(FCameraDirectorEvaluatorBuilder& Builder) const override;
 	virtual void OnBuildCameraDirector(UE::Cameras::FCameraBuildLog& BuildLog) override;
-#if WITH_EDITOR
-	virtual void OnFactoryCreateAsset(const FCameraDirectorFactoryCreateParams& InParams) override;
-#endif
+	virtual void OnGatherRigUsageInfo(FCameraDirectorRigUsageInfo& UsageInfo) const override;
 
 public:
 

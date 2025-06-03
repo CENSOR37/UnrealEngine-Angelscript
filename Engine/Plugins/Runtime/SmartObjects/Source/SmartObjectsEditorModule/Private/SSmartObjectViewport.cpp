@@ -1,7 +1,8 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SSmartObjectViewport.h"
 
+#include "EditorViewportCommands.h"
 #include "PreviewProfileController.h"
 #include "SmartObjectAssetEditorViewportClient.h"
 #include "SSmartObjectViewportToolbar.h"
@@ -26,6 +27,14 @@ void SSmartObjectViewport::Construct(const FArguments& InArgs)
 void SSmartObjectViewport::BindCommands()
 {
 	SEditorViewport::BindCommands();
+
+	// We don't support scaling widget mode (see  FSmartObjectAssetEditorViewportClient::CanSetWidgetMode)
+	// so we also disable scale grid snap
+	CommandList->MapAction(
+		FEditorViewportCommands::Get().ScaleGridSnap,
+		FExecuteAction(),
+		FCanExecuteAction::CreateLambda([] { return false; }),
+		FIsActionChecked::CreateLambda([] { return false; }));
 }
 
 TSharedRef<FEditorViewportClient> SSmartObjectViewport::MakeEditorViewportClient()
@@ -35,12 +44,7 @@ TSharedRef<FEditorViewportClient> SSmartObjectViewport::MakeEditorViewportClient
 
 TSharedPtr<SWidget> SSmartObjectViewport::MakeViewportToolbar()
 {
-	return SAssignNew(ViewportToolbar, SSmartObjectViewportToolBar, SharedThis(this))
-		.Visibility_Lambda([]()
-			{
-				return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
-			}
-		);
+	return SAssignNew(ViewportToolbar, SSmartObjectViewportToolBar, SharedThis(this));
 }
 
 TSharedPtr<SWidget> SSmartObjectViewport::BuildViewportToolbar()
@@ -58,43 +62,18 @@ TSharedPtr<SWidget> SSmartObjectViewport::BuildViewportToolbar()
 
 		// Add the left-aligned part of the viewport toolbar.
 		{
-			FToolMenuSection& LeftSection = ViewportToolbarMenu->FindOrAddSection("Left");
+			FToolMenuSection& LeftSection = ViewportToolbarMenu->AddSection("Left");
+			LeftSection.AddEntry(UE::UnrealEd::CreateTransformsSubmenu());
+			LeftSection.AddEntry(UE::UnrealEd::CreateSnappingSubmenu());
 		}
 
 		// Add the right-aligned part of the viewport toolbar.
 		{
-			// Add the submenus of this section as EToolMenuInsertType::Last to sort them after any
-			// default-positioned submenus external code might add.
-			FToolMenuSection& RightSection = ViewportToolbarMenu->FindOrAddSection("Right");
+			FToolMenuSection& RightSection = ViewportToolbarMenu->AddSection("Right");
 			RightSection.Alignment = EToolMenuSectionAlign::Last;
 
 			// Add the "Camera" submenu.
-			{
-				const FName GrandParentSubmenuName = "UnrealEd.ViewportToolbar.Camera";
-				const FName ParentSubmenuName = "SmartObjectEditor.ViewportToolbar.Camera";
-				const FName SubmenuName = "SmartObjectEditor.ViewportToolbar.CameraOptions";
-
-				// Create our grandparent menu.
-				if (!UToolMenus::Get()->IsMenuRegistered(GrandParentSubmenuName))
-				{
-					UToolMenus::Get()->RegisterMenu(GrandParentSubmenuName);
-				}
-
-				// Create our parent menu.
-				if (!UToolMenus::Get()->IsMenuRegistered(ParentSubmenuName))
-				{
-					UToolMenus::Get()->RegisterMenu(ParentSubmenuName, GrandParentSubmenuName);
-				}
-
-				// Create our menu.
-				UToolMenus::Get()->RegisterMenu(SubmenuName, ParentSubmenuName);
-
-				UE::UnrealEd::ExtendCameraSubmenu(SubmenuName);
-
-				FToolMenuEntry CameraSubmenu = UE::UnrealEd::CreateViewportToolbarCameraSubmenu();
-				CameraSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(CameraSubmenu);
-			}
+			RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(UE::UnrealEd::FViewportCameraMenuOptions().ShowAll()));
 
 			// Add the "View Modes" sub menu.
 			{
@@ -111,37 +90,12 @@ TSharedPtr<SWidget> SSmartObjectViewport::BuildViewportToolbar()
 					UToolMenus::Get()->RegisterMenu("SmartObjectEditor.ViewportToolbar.ViewModes", ParentSubmenuName);
 				}
 
-				FToolMenuEntry ViewModesSubmenu = UE::UnrealEd::CreateViewportToolbarViewModesSubmenu();
-				ViewModesSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(ViewModesSubmenu);
-
-				FToolMenuEntry PerformanceAndScalabilitySubmenu = UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu();
-				PerformanceAndScalabilitySubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(PerformanceAndScalabilitySubmenu);
+				RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
 			}
 
-			// Add the Show submenu.
-			{
-				FToolMenuEntry ShowSubmenu = UE::UnrealEd::CreateDefaultShowSubmenu();
-				ShowSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(ShowSubmenu);
-			}
-
-			// Add the Performance and Scalability submenu.
-			{
-				FToolMenuEntry PerformanceAndScalabilitySubmenu = UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu();
-				PerformanceAndScalabilitySubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(PerformanceAndScalabilitySubmenu);
-			}
-
-			// Add the "Preview Profile" sub menu.
-			{
-				PreviewProfileController = MakeShared<FPreviewProfileController>();
-				FToolMenuEntry PreviewProfileSubmenu =
-					UE::UnrealEd::CreateViewportToolbarAssetViewerProfileSubmenu(PreviewProfileController);
-				PreviewProfileSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-				RightSection.AddEntry(PreviewProfileSubmenu);
-			}
+			RightSection.AddEntry(UE::UnrealEd::CreateDefaultShowSubmenu());
+			RightSection.AddEntry(UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu());
+			RightSection.AddEntry(UE::UnrealEd::CreateAssetViewerProfileSubmenu());
 		}
 	}
 
@@ -153,6 +107,11 @@ TSharedPtr<SWidget> SSmartObjectViewport::BuildViewportToolbar()
 		{
 			UUnrealEdViewportToolbarContext* const ContextObject = NewObject<UUnrealEdViewportToolbarContext>();
 			ContextObject->Viewport = SharedThis(this);
+
+			// No support for multiple coordinate systems
+			ContextObject->bShowCoordinateSystemControls = false;
+			// No surface snap
+			ContextObject->bShowSurfaceSnap = false;
 
 			// Hook up our toolbar's filter for supported view modes.
 			ContextObject->IsViewModeSupported = UE::UnrealEd::IsViewModeSupportedDelegate::CreateLambda(
@@ -178,20 +137,12 @@ TSharedPtr<SWidget> SSmartObjectViewport::BuildViewportToolbar()
 		}
 	}
 
-	// clang-format off
-	const TSharedRef<SWidget> NewViewportToolbar = SNew(SBox)
-		.Visibility_Lambda(
-		[]() -> EVisibility
-		{
-			return  UE::UnrealEd::ShowNewViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
-		}
-	)
-	[
-		UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext)
-	];
-	// clang-format on
+	return UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext);
+}
 
-	return NewViewportToolbar;
+TSharedPtr<IPreviewProfileController> SSmartObjectViewport::CreatePreviewProfileController()
+{
+	return MakeShared<FPreviewProfileController>();
 }
 
 TSharedRef<SEditorViewport> SSmartObjectViewport::GetViewportWidget()

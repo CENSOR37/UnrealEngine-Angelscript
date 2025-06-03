@@ -33,6 +33,7 @@ IMPLEMENT_MODULE(FTurnkeySupportModuleEmpty, TurnkeySupport)
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Interfaces/IProjectManager.h"
+#include "Interfaces/IPluginManager.h"
 #include "SourceControlHelpers.h"
 #include "ISourceControlModule.h"
 #include "ITargetDeviceProxy.h"
@@ -226,6 +227,11 @@ public:
 		return FString::Printf(TEXT("-ReportFilename=\"%s\" -log=\"%s\""), *ReportFilename, *LogFilename);
 	}
 
+	static void OpenLegacyProjectLauncher()
+	{
+		FGlobalTabmanager::Get()->TryInvokeTab(FTabId("LegacyProjectLauncher"));
+	}
+
 	static void OpenProjectLauncher()
 	{
 		FGlobalTabmanager::Get()->TryInvokeTab(FTabId("ProjectLauncher"));
@@ -379,7 +385,7 @@ public:
 			BuildCookRunParams += TEXT(" -installed");
 		}
 
-		if (PackagingSettings->bUseZenStore)
+		if (PackagingSettings->GetUseZenStoreEffective())
 		{
 #if WITH_EDITOR && UE_WITH_ZEN
 			static UE::Zen::FScopeZenService TurnkeyStaticZenService;
@@ -390,6 +396,34 @@ public:
 		// gather analytics
 		const ITargetPlatform* TargetPlatform = GetTargetPlatformManager()->FindTargetPlatform(PlatformInfo->Name);
 		TargetPlatform->GetPlatformSpecificProjectAnalytics( AnalyticsParamArray );
+
+
+		// append the architecture
+		FString Architecture = PlatformsSettings->GetArchitectureForPlatform(IniPlatformName);
+		if (!Architecture.IsEmpty())
+		{
+			switch (BuildTargetInfo->Type)
+			{
+				case EBuildTargetType::Server:
+				{
+					BuildCookRunParams += FString::Printf(TEXT(" -serverarchitecture=%s"), *Architecture);
+				}
+				break;
+
+				case EBuildTargetType::Editor:
+				{
+					BuildCookRunParams += FString::Printf(TEXT(" -editorarchitecture=%s"), *Architecture);
+				}
+				break;
+
+				default:
+				{
+					BuildCookRunParams += FString::Printf(TEXT(" -clientarchitecture=%s"), *Architecture);
+				}
+				break;
+			}
+		}
+
 
 		// per mode settings
 		FText ContentPrepDescription;
@@ -526,12 +560,12 @@ public:
 				 GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportSecondaryMac"), bSupportSecondaryMac, GEngineIni);
 				 if (bSupportSecondaryMac)
 				 {
-					 FString OtherCommandLine = FString::Printf(TEXT("SetSecondaryRemoteMac -platform=%s -ProjectFilePath=%s"), *IniPlatformName.ToString().ToLower(), *ProjectPath);
+					 FString OtherCommandLine = FString::Printf(TEXT("SetSecondaryRemoteMac -platform=%s -ProjectFilePath=\"%s\""), *IniPlatformName.ToString().ToLower(), *ProjectPath);
 					 FTurnkeyEditorSupport::RunUAT(OtherCommandLine, PlatformInfo->DisplayName, ContentPrepDescription, ContentPrepTaskName, ContentPrepIcon, &AnalyticsParamArray);
 				 }
 				 else
 				 {
-					 FString CommandLine = FString::Printf(TEXT("WrangleContentForDebugging -platform=%s -ProjectFilePath=%s"), *IniPlatformName.ToString().ToLower(), *ProjectPath);
+					 FString CommandLine = FString::Printf(TEXT("WrangleContentForDebugging -platform=%s -ProjectFilePath=\"%s\""), *IniPlatformName.ToString().ToLower(), *ProjectPath);
 					 FTurnkeyEditorSupport::RunUAT(CommandLine, PlatformInfo->DisplayName, ContentPrepDescription, ContentPrepTaskName, ContentPrepIcon, &AnalyticsParamArray);
 				 }
 
@@ -540,7 +574,7 @@ public:
 #elif PLATFORM_MAC
 		 if (IniPlatformName == TEXT("IOS") || IniPlatformName == TEXT("TvOS"))
 		 {
-			 FString CommandLine = FString::Printf(TEXT("WrangleContentForDebugging -platform=%s -ProjectFilePath=%s"), *IniPlatformName.ToString().ToLower(), *ProjectPath);
+			 FString CommandLine = FString::Printf(TEXT("WrangleContentForDebugging -platform=%s -ProjectFilePath=\"%s\""), *IniPlatformName.ToString().ToLower(), *ProjectPath);
 			 FTurnkeyEditorSupport::RunUAT(CommandLine, PlatformInfo->DisplayName, ContentPrepDescription, ContentPrepTaskName, ContentPrepIcon, &AnalyticsParamArray);
 			 return;
 		 }
@@ -734,6 +768,23 @@ public:
 	static bool SetActiveFlavorIsChecked(const PlatformInfo::FTargetPlatformInfo* Info)
 	{
 		return GetDefault<UPlatformsMenuSettings>()->GetTargetFlavorForPlatform(Info->IniPlatformName) == Info->Name;
+	}
+
+	static void SetActiveArchitecture(const PlatformInfo::FTargetPlatformInfo* VanillaInfo, FString Architecture)
+	{
+		UPlatformsMenuSettings* PlatformsSettings = GetMutableDefault<UPlatformsMenuSettings>();
+		PlatformsSettings->SetArchitectureForPlatform(VanillaInfo->IniPlatformName, Architecture);
+		PlatformsSettings->SaveConfig();
+	}
+
+	static bool CanSetActiveArchitecture(const PlatformInfo::FTargetPlatformInfo* Info, FString Architecture)
+	{
+		return true;
+	}
+
+	static bool SetActiveArchitectureIsChecked(const PlatformInfo::FTargetPlatformInfo* Info, FString Architecture)
+	{
+		return GetDefault<UPlatformsMenuSettings>()->GetArchitectureForPlatform(Info->IniPlatformName) == Architecture;
 	}
 
 	static void SetPackageBuildTarget(const PlatformInfo::FTargetPlatformInfo* Info, FString TargetName)
@@ -1014,6 +1065,8 @@ static FSlateIcon MakePlatformSdkIconAttribute(FName IniPlatformName, TSharedPtr
 			else
 			{
 				UE_LOG(LogTurnkeySupport, Warning, TEXT("Unknown ConnectionType:%s"), *DeviceProxy->GetConnectionType());
+				// Default to platform icon
+				Icon = FSlateIcon(FAppStyle::Get().GetStyleSetName(), FDataDrivenPlatformInfoRegistry::GetPlatformInfo(IniPlatformName).GetIconStyleName(EPlatformIconSize::Normal));
 			}
 
 			// Verify that the icon exists by checking it's not using the "DefaultBrush" icon resource
@@ -1029,8 +1082,20 @@ static FSlateIcon MakePlatformSdkIconAttribute(FName IniPlatformName, TSharedPtr
 	}
 }
 
+// Special fake UUID used to run iOS app natively on local Apple Silicon mac, see also FIOSDeviceHelper::LocalMacDummyUUID
+static const FString LocalMacDummyUUID = TEXT("10CA18AC-10CA18AC10CA18AC");
+
 static void FormatSdkInfo(const FString& PlatformOrDevice, const FTurnkeySdkInfo& SdkInfo, FText& OutInfo, FText& OutToolTip)
 {
+#if PLATFORM_MAC_ARM64
+	if (PlatformOrDevice == TEXT("IOS@") + LocalMacDummyUUID)
+	{
+		OutInfo = LOCTEXT("SdkInfo_LocalMac", "Run native iOS app on local Mac");
+		OutToolTip = LOCTEXT("SdkInfo_LocalMacToolTip", "Use this device to run native iOS app on local Mac. It is still built for iOS platform");
+		return;
+	}
+#endif
+	
 	TArray<FText> Lines;
 
 	for (TPair<FString, FTurnkeySdkInfo::Version> Pair : SdkInfo.SDKVersions)
@@ -1165,6 +1230,8 @@ static void MakeTurnkeyPlatformMenu(UToolMenu* ToolMenu, FName IniPlatformName, 
 
 	const PlatformInfo::FTargetPlatformInfo* VanillaInfo = PlatformInfo::FindVanillaPlatformInfo(IniPlatformName);
 
+	const ITargetPlatform* TargetPlatform = GetTargetPlatformManager()->FindTargetPlatform(IniPlatformName);
+
 	if (VanillaInfo != nullptr)
 	{
 		FToolMenuSection& Section = ToolMenu->AddSection("ContentManagement", LOCTEXT("TurnkeySection_Content", "Content Management"));
@@ -1268,18 +1335,11 @@ static void MakeTurnkeyPlatformMenu(UToolMenu* ToolMenu, FName IniPlatformName, 
 
 		FToolMenuSection& ConfigSection = ToolMenu->AddSection("BuildConfig", LOCTEXT("TurnkeySection_BuildConfig", "Binary Configuration"));
 		
-		EProjectPackagingBuildConfigurations BuildConfig = GetMutableDefault<UPlatformsMenuSettings>()->GetBuildConfigurationForPlatform(IniPlatformName);
-		// if PPBC_MAX is set, then the project default should be used instead of the per platform build config
-		if (BuildConfig == EProjectPackagingBuildConfigurations::PPBC_MAX)
-		{
-			BuildConfig = PackagingSettings->BuildConfiguration;
-		}
-
-		const UProjectPackagingSettings::FConfigurationInfo& ConfigInfo = UProjectPackagingSettings::ConfigurationInfo[static_cast<int32>(BuildConfig)];
+		const UProjectPackagingSettings::FConfigurationInfo& DefaultConfigInfo = UProjectPackagingSettings::ConfigurationInfo[static_cast<int32>(PackagingSettings->BuildConfiguration)];
 		ConfigSection.AddMenuEntry(
 			NAME_None,
-			FText::Format(LOCTEXT("DefaultConfiguration",  "Use Project Setting ({0})"), ConfigInfo.Name),
-			ConfigInfo.ToolTip,
+			FText::Format(LOCTEXT("DefaultConfiguration",  "Use Project Setting ({0})"), DefaultConfigInfo.Name),
+			DefaultConfigInfo.ToolTip,
 			FSlateIcon(),
 			FUIAction(
 				FExecuteAction::CreateStatic(&FTurnkeySupportCallbacks::SetPackageBuildConfiguration, VanillaInfo, EProjectPackagingBuildConfigurations::PPBC_MAX),
@@ -1385,6 +1445,54 @@ static void MakeTurnkeyPlatformMenu(UToolMenu* ToolMenu, FName IniPlatformName, 
 				}
 			}
 		}
+
+
+		{
+			// gather all possible architectures
+			TArray<FString> Architectures;
+			TargetPlatform->GetPossibleArchitectures(Architectures);
+			
+			if (Architectures.Num() > 1)
+			{
+				FToolMenuSection& ArchitectureSection = ToolMenu->AddSection("ArchitectureSelection", LOCTEXT("TurnkeySection_ArchitectureSelection", "Architecture Selection"));
+
+				ArchitectureSection.AddMenuEntry(
+					NAME_None,
+					LOCTEXT("DefaultArchitectureName", "Project Default"),
+					FText(),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateStatic(&FTurnkeySupportCallbacks::SetActiveArchitecture, VanillaInfo, FString()),
+						FCanExecuteAction::CreateStatic(&FTurnkeySupportCallbacks::CanSetActiveArchitecture, VanillaInfo, FString()),
+						FIsActionChecked::CreateStatic(&FTurnkeySupportCallbacks::SetActiveArchitectureIsChecked, VanillaInfo, FString())
+					),
+					EUserInterfaceActionType::RadioButton
+				);
+
+				for (const FString& Architecture : Architectures)
+				{
+					bool bIsHostArchitecture = (TargetPlatform->IniPlatformName() == FPlatformProperties::IniPlatformName()) && (Architecture == TargetPlatform->GetHostArchitecture());
+
+					FText ArchLabel = bIsHostArchitecture 
+						? FText::Format(LOCTEXT("HostArchLabel", "{0} (this platform)"), FText::FromString(Architecture)) 
+						: FText::FromString(Architecture);
+
+					ArchitectureSection.AddMenuEntry(
+						NAME_None,
+						ArchLabel,
+						FText(),
+						FSlateIcon(),
+						FUIAction(
+							FExecuteAction::CreateStatic(&FTurnkeySupportCallbacks::SetActiveArchitecture, VanillaInfo, Architecture),
+							FCanExecuteAction::CreateStatic(&FTurnkeySupportCallbacks::CanSetActiveArchitecture, VanillaInfo, Architecture),
+							FIsActionChecked::CreateStatic(&FTurnkeySupportCallbacks::SetActiveArchitectureIsChecked, VanillaInfo, Architecture)
+						),
+						EUserInterfaceActionType::RadioButton
+					);
+				}
+			}
+		}
+
 
 		FToolMenuSection& DevicesSection = ToolMenu->AddSection("AllDevices", LOCTEXT("TurnkeySection_AllDevices", "All Devices"));
 
@@ -1629,30 +1737,30 @@ bool CanLaunchOnDevice(const FString& DeviceName)
 	return false;
 }
 
-static void LaunchOnDevice(const FString& DeviceId, const FString& DeviceName, bool bUseTurnkey)
+static void LaunchOnDevice(const FString& DeviceId, const FString& DeviceName, bool bUseTurnkey, FStringView Architecture)
 {
-	FTurnkeyEditorSupport::LaunchRunningMap(DeviceId, DeviceName, GetProjectPathForTurnkey(), bUseTurnkey);
+	FTurnkeyEditorSupport::LaunchRunningMap(DeviceId, DeviceName, GetProjectPathForTurnkey(), bUseTurnkey, false, Architecture);
 }
 
-static void LaunchOnSimulator(const FString& DeviceId, const FString& DeviceName, bool bUseTurnkey)
+static void LaunchOnSimulator(const FString& DeviceId, const FString& DeviceName, bool bUseTurnkey, FStringView Architecture)
 {								
-	FTurnkeyEditorSupport::LaunchRunningMap(DeviceId, DeviceName, GetProjectPathForTurnkey(), false, true);
+	FTurnkeyEditorSupport::LaunchRunningMap(DeviceId, DeviceName, GetProjectPathForTurnkey(), false, true, Architecture);
 }
 
-static void PrepareLaunchOn(FString DeviceId, FString DeviceName)
+static void PrepareLaunchOn(const FString& DeviceId, const FString& DeviceName)
 {
 	FTurnkeyEditorSupport::PrepareToLaunchRunningMap(DeviceId, DeviceName);
 }
 
-static void HandleLaunchOnDeviceActionExecute(FString DeviceId, FString DeviceName, bool bUseTurnkey)
+static void HandleLaunchOnDeviceActionExecute(const FString& DeviceId, const FString& DeviceName, bool bUseTurnkey, FStringView Architecture)
 {
 	PrepareLaunchOn(DeviceId, DeviceName);
-	LaunchOnDevice(DeviceId, DeviceName, bUseTurnkey);
+	LaunchOnDevice(DeviceId, DeviceName, bUseTurnkey, Architecture);
 }
 
-static void HandleLaunchOnSimulatorActionExecute(FString DeviceId, FString DeviceName, bool bUseTurnkey)
+static void HandleLaunchOnSimulatorActionExecute(const FString& DeviceId, const FString& DeviceName, bool bUseTurnkey, FStringView Architecture)
 {
-	LaunchOnSimulator(DeviceId, DeviceName, bUseTurnkey);
+	LaunchOnSimulator(DeviceId, DeviceName, bUseTurnkey, Architecture);
 }
 
 static bool HandleLaunchOnDeviceActionCanExecute(FString DeviceName)
@@ -1681,6 +1789,11 @@ static void GenerateDeviceProxyMenuParams(TSharedPtr<ITargetDeviceProxy> DeviceP
 	OutAction = FUIAction(
 		FExecuteAction::CreateLambda([DeviceProxy, PlatformName, ExternalOnClickDelegate]()
 			{
+				if (!DeviceProxy->IsConnected())
+				{
+					DeviceProxy->PowerOn();
+				}
+			
 				// only game and client devices are supported for launch on but devices only signal if they target client builds by their name e.g. "WindowsClient"
 				// if the user has a EBuildTargetType::Client target selected we will launch on a client device, otherwise we fall back to the default game device
 
@@ -1731,12 +1844,12 @@ static void GenerateDeviceProxyMenuParams(TSharedPtr<ITargetDeviceProxy> DeviceP
 				if (DeviceProxy->IsSimulated())
 				{
 					PerPlatformLastSimChosen[*DeviceProxy->GetType()] = DeviceProxy->GetName();
-					HandleLaunchOnSimulatorActionExecute(DeviceId, DeviceProxy->GetName(), true);
+					HandleLaunchOnSimulatorActionExecute(DeviceId, DeviceProxy->GetName(), true, DeviceProxy->GetArchitecture());
 				}
 				else
 				{
 					PerPlatformLastChosen[PlatformName] = DeviceProxy->GetName();
-					HandleLaunchOnDeviceActionExecute(DeviceId, DeviceProxy->GetName(), true);
+					HandleLaunchOnDeviceActionExecute(DeviceId, DeviceProxy->GetName(), true, DeviceProxy->GetArchitecture());
 				}
 				ExternalOnClickDelegate.ExecuteIfBound(DeviceId);
 			}
@@ -2259,13 +2372,26 @@ TSharedRef<SWidget> FTurnkeySupportModule::MakeTurnkeyMenuWidget() const
 		// options section
 		FToolMenuSection& OptionsSection = Menu->AddSection("TurnkeyOptions", LOCTEXT("TurnkeySection_Options", "Options and Settings"));
 		{
+			if (IPluginManager::Get().FindEnabledPlugin(TEXT("ProjectLauncher")) != nullptr)
+			{
+				OptionsSection.AddMenuEntry(
+					NAME_None,
+					LOCTEXT("OpenProjectLauncher", "Project Launcher..."),
+					LOCTEXT("OpenProjectLauncher_ToolTip", "Open the Project Launcher for advanced packaging, deploying and launching of your projects"),
+					FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Launcher.TabIcon"),
+					FUIAction(FExecuteAction::CreateStatic(&FTurnkeySupportCallbacks::OpenProjectLauncher))
+				);
+			}
+
 			OptionsSection.AddMenuEntry(
 				NAME_None,
-				LOCTEXT("OpenProjectLauncher", "Project Launcher..."),
-				LOCTEXT("OpenProjectLauncher_ToolTip", "Open the Project Launcher for advanced packaging, deploying and launching of your projects"),
+				LOCTEXT("OpenLegacyProjectLauncher", "Legacy Project Launcher..."),
+				LOCTEXT("OpenLegacyProjectLauncher_ToolTip", "Open the legacy Project Launcher for advanced packaging, deploying and launching of your projects"),
 				FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Launcher.TabIcon"),
-				FUIAction(FExecuteAction::CreateStatic(&FTurnkeySupportCallbacks::OpenProjectLauncher))
+				FUIAction(FExecuteAction::CreateStatic(&FTurnkeySupportCallbacks::OpenLegacyProjectLauncher))
 			);
+
+
 
 			OptionsSection.AddMenuEntry(
 				NAME_None,
@@ -2708,6 +2834,11 @@ void FTurnkeySupportModule::UpdateSdkInfoForProxy(const TSharedRef<ITargetDevice
 
 void FTurnkeySupportModule::UpdateSdkInfoForDevices(TArray<FString> PlatformDeviceIds)
 {
+#if PLATFORM_MAC_ARM64
+	// Dummy local mac device UUID, no need to update
+	PlatformDeviceIds.Remove(TEXT("IOS@") + LocalMacDummyUUID);
+#endif
+	
 	if (PlatformDeviceIds.Num() == 0)
 	{
 		return;
@@ -2824,11 +2955,11 @@ void FTurnkeySupportModule::RepeatQuickLaunch(FString DeviceId)
 	{				
 		if (Proxy->IsSimulated())
 		{
-			HandleLaunchOnSimulatorActionExecute(DeviceId, Proxy->GetName(), true);
+			HandleLaunchOnSimulatorActionExecute(DeviceId, Proxy->GetName(), true, Proxy->GetArchitecture());
 		}
 		else
 		{
-			HandleLaunchOnDeviceActionExecute(DeviceId, Proxy->GetName(), true);
+			HandleLaunchOnDeviceActionExecute(DeviceId, Proxy->GetName(), true, Proxy->GetArchitecture());
 		}
 	}
 	else
@@ -2848,6 +2979,21 @@ FTurnkeySdkInfo FTurnkeySupportModule::GetSdkInfo(FName PlatformName, bool bBloc
 
 FTurnkeySdkInfo FTurnkeySupportModule::GetSdkInfoForDeviceId(const FString& DeviceId) const
 {
+#if PLATFORM_MAC_ARM64
+	// Dummy info for fake local mac device
+	if (DeviceId == TEXT("IOS@") + LocalMacDummyUUID)
+	{
+		FTurnkeySdkInfo DummyInfo;
+		DummyInfo.Status = ETurnkeyPlatformSdkStatus::Valid;
+		DummyInfo.DeviceStatus = ETurnkeyDeviceStatus::SoftwareValid;
+		DummyInfo.DeviceAutoSoftwareUpdates = ETurnkeyDeviceAutoSoftwareUpdateMode::Unknown;
+		DummyInfo.bCanInstallFullSdk = false;
+		DummyInfo.bCanInstallAutoSdk = false;
+		DummyInfo.bHasBestSdk = true;
+		return DummyInfo;
+	}
+#endif
+	
 	FScopeLock Lock(&GTurnkeySection);
 
 	// return the status, or Unknown info if not known

@@ -62,6 +62,14 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
 	bool bCopyAllAttributes = false;
 
+	/** If checked, it is copying all attributes from all domains, as long as the source domain is supported on the target data.*/
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (EditCondition="bCopyAllAttributes", PCG_Overridable))
+	bool bCopyAllDomains = false;
+
+	/** When copying all attributes, a mapping can be specified. If it is empty, it's going to be Default -> Default. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (EditCondition="bCopyAllAttributes && !bCopyAllDomains", EditConditionHides))
+	TMap<FName, FName> MetadataDomainsMapping;
+
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	FName SourceParamAttributeName_DEPRECATED = NAME_None;
@@ -92,13 +100,21 @@ public:
 	virtual FName GetDefaultNodeName() const override;
 	virtual FText GetDefaultNodeTitle() const override;
 	virtual EPCGSettingsType GetType() const override { return EPCGSettingsType::Param; }
+	virtual TArray<FText> GetNodeTitleAliases() const override;
+	virtual FText GetNodeTooltipText() const override;
+	virtual TArray<FPCGPreConfiguredSettingsInfo> GetPreconfiguredInfo() const override;
+	virtual bool GroupPreconfiguredSettings() const override { return true; }
+	virtual bool OnlyExposePreconfiguredSettings() const override { return false; }
 #endif
 	virtual FString GetAdditionalTitleInformation() const override;
+	virtual void ApplyPreconfiguredSettings(const FPCGPreConfiguredSettingsInfo& PreconfigureInfo) override;
 
 protected:
 #if WITH_EDITOR
 	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override { return Super::GetChangeTypeForProperty(InPropertyName) | EPCGChangeType::Cosmetic; }
+	virtual TArray<FPCGPreconfiguredInfo> GetConversionInfo() const override;
 #endif
+	virtual bool ConvertNode(const FPCGPreconfiguredInfo& ConversionInfo) override;
 	//~End UPCGSettings interface
 
 public:
@@ -123,6 +139,7 @@ class FPCGCreateAttributeElement : public IPCGElement
 {
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };
 
 class FPCGAddAttributeElement : public IPCGElement
@@ -130,4 +147,5 @@ class FPCGAddAttributeElement : public IPCGElement
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
 	virtual EPCGElementExecutionLoopMode ExecutionLoopMode(const UPCGSettings* Settings) const override { return EPCGElementExecutionLoopMode::SinglePrimaryPin; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };

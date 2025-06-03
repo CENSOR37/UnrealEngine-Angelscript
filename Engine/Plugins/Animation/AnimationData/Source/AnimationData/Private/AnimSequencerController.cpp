@@ -108,61 +108,63 @@ void UAnimSequencerController::ResizeNumberOfFrames(FFrameNumber NewLength, FFra
 {
 	ValidateModel();
 
-	const TRange<FFrameNumber> PlayRange = Model->GetMovieScene()->GetPlaybackRange();
-	if (NewLength >= 1)
+	if (UMovieScene* MovieScene = Model->GetMovieScene())
 	{
-		if (NewLength != Model->GetNumberOfFrames())
+		const TRange<FFrameNumber> PlayRange = MovieScene->GetPlaybackRange();
+		if (NewLength >= 1)
 		{
-			// Ensure that T0 is within the current play range
-			if (PlayRange.Contains(T0))
+			if (NewLength != Model->GetNumberOfFrames())
 			{
-				// Ensure that the start and end length of either removal or insertion are valid
-				if (T0 < T1)
+				// Ensure that T0 is within the current play range
+				if (PlayRange.Contains(T0))
 				{
-					IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
-					FTransaction Transaction = ConditionalTransaction(LOCTEXT("ResizePlayLength", "Resizing Play Length"), bShouldTransact);
-					
-					const TObjectPtr<UMovieScene>& MovieScene = Model->MovieScene;
-					const FFrameRate CurrentFrameRate = MovieScene->GetDisplayRate();
-					const FFrameNumber CurrentNumberOfFrames = Model->GetNumberOfFrames();
+					// Ensure that the start and end length of either removal or insertion are valid
+					if (T0 < T1)
+					{
+						IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
+						FTransaction Transaction = ConditionalTransaction(LOCTEXT("ResizePlayLength", "Resizing Play Length"), bShouldTransact);
+						
+						const FFrameRate CurrentFrameRate = MovieScene->GetDisplayRate();
+						const FFrameNumber CurrentNumberOfFrames = Model->GetNumberOfFrames();
 
-					ConditionalAction<UE::Anim::FResizePlayLengthInFramesAction>(bShouldTransact, Model.Get(), T0, T1);
-					
-					SetMovieSceneRange(NewLength);
+						ConditionalAction<UE::Anim::FResizePlayLengthInFramesAction>(bShouldTransact, Model.Get(), T0, T1);
+						
+						SetMovieSceneRange(NewLength);
 
-					FSequenceLengthChangedPayload Payload;
+						FSequenceLengthChangedPayload Payload;
 
-					PRAGMA_DISABLE_DEPRECATION_WARNINGS
-					Payload.T0 = static_cast<float>(CurrentFrameRate.AsSeconds(T0));
-					Payload.T1 = static_cast<float>(CurrentFrameRate.AsSeconds(T1));
-					Payload.PreviousLength = static_cast<float>(CurrentFrameRate.AsSeconds(CurrentNumberOfFrames));
-					PRAGMA_ENABLE_DEPRECATION_WARNINGS
+						PRAGMA_DISABLE_DEPRECATION_WARNINGS
+						Payload.T0 = static_cast<float>(CurrentFrameRate.AsSeconds(T0));
+						Payload.T1 = static_cast<float>(CurrentFrameRate.AsSeconds(T1));
+						Payload.PreviousLength = static_cast<float>(CurrentFrameRate.AsSeconds(CurrentNumberOfFrames));
+						PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-					Payload.PreviousNumberOfFrames = CurrentNumberOfFrames;
-					Payload.Frame0 = T0;
-					Payload.Frame1 = T1;
-					
-					Model->GetNotifier().Notify<FSequenceLengthChangedPayload>(EAnimDataModelNotifyType::SequenceLengthChanged, Payload);
+						Payload.PreviousNumberOfFrames = CurrentNumberOfFrames;
+						Payload.Frame0 = T0;
+						Payload.Frame1 = T1;
+						
+						Model->GetNotifier().Notify<FSequenceLengthChangedPayload>(EAnimDataModelNotifyType::SequenceLengthChanged, Payload);
+					}
+					else
+					{
+						ReportErrorf(LOCTEXT("InvalidEndTimeError", "Invalid T1, smaller that T0 value: T0 {0}, T1 {1}"), FText::AsNumber(T0.Value), FText::AsNumber(T0.Value));
+					}
 				}
 				else
 				{
-					ReportErrorf(LOCTEXT("InvalidEndTimeError", "Invalid T1, smaller that T0 value: T0 {0}, T1 {1}"), FText::AsNumber(T0.Value), FText::AsNumber(T0.Value));
+					ReportErrorf(LOCTEXT("InvalidStartTimeError", "Invalid T0, not within existing play range: T0 {0}, Play Length {1}"), FText::AsNumber(T0.Value), FText::AsNumber(Model->GetPlayLength()));
 				}
 			}
-			else
+			else if (Model->bPopulated)
 			{
-				ReportErrorf(LOCTEXT("InvalidStartTimeError", "Invalid T0, not within existing play range: T0 {0}, Play Length {1}"), FText::AsNumber(T0.Value), FText::AsNumber(Model->GetPlayLength()));
+				Reportf(ELogVerbosity::Display, LOCTEXT("SamePlayLengthWarning", "New play length is same as existing one: {0} frames"), FText::AsNumber(NewLength.Value));
 			}
 		}
-		else if (Model->bPopulated)
+		else
 		{
-			Reportf(ELogVerbosity::Display, LOCTEXT("SamePlayLengthWarning", "New play length is same as existing one: {0} frames"), FText::AsNumber(NewLength.Value));
+			ReportErrorf(LOCTEXT("InvalidPlayLengthError", "Invalid play length value provided: {0} frames"), FText::AsNumber(NewLength.Value));
 		}
-	}
-	else
-	{
-		ReportErrorf(LOCTEXT("InvalidPlayLengthError", "Invalid play length value provided: {0} frames"), FText::AsNumber(NewLength.Value));
-	}
+	}	
 }
 
 void UAnimSequencerController::ResizeInFrames(FFrameNumber NewLength, FFrameNumber T0, FFrameNumber T1, bool bShouldTransact)
@@ -170,45 +172,48 @@ void UAnimSequencerController::ResizeInFrames(FFrameNumber NewLength, FFrameNumb
 	ValidateModel();
 
 	const int32 CurrentNumberOFrames = Model->GetNumberOfFrames();
-	
-	const TRange<FFrameNumber> PlayRange = Model->GetMovieScene()->GetPlaybackRange();
-	if (NewLength >= 1)
-	{
-		if (NewLength != Model->GetNumberOfFrames())
-		{
-			// Ensure that T0 is within the current play range
-			if (PlayRange.Contains(T0))
-			{
-				// Ensure that the start and end length of either removal or insertion are valid
-				if (T0 < T1)
-				{
-					IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
-					FBracket Bracket = ConditionalBracket(LOCTEXT("ResizeModel", "Resizing Animation Data"), bShouldTransact);
-					const bool bInserted = NewLength > CurrentNumberOFrames;
-					ResizeNumberOfFrames(NewLength, T0, T1, bShouldTransact);
 
-					const FFrameRate CurrentFrameRate = Model->GetMovieScene()->GetDisplayRate();
-					ResizeCurves(static_cast<float>(CurrentFrameRate.AsSeconds(NewLength)), bInserted, static_cast<float>(CurrentFrameRate.AsSeconds(T0)), static_cast<float>(CurrentFrameRate.AsSeconds(T1)), bShouldTransact);
-					ResizeAttributes(static_cast<float>(CurrentFrameRate.AsSeconds(NewLength)), bInserted, static_cast<float>(CurrentFrameRate.AsSeconds(T0)), static_cast<float>(CurrentFrameRate.AsSeconds(T1)), bShouldTransact);
+	if (UMovieScene* MovieScene = Model->GetMovieScene())
+	{
+		const TRange<FFrameNumber> PlayRange = MovieScene->GetPlaybackRange();
+		if (NewLength >= 1)
+		{
+			if (NewLength != Model->GetNumberOfFrames())
+			{
+				// Ensure that T0 is within the current play range
+				if (PlayRange.Contains(T0))
+				{
+					// Ensure that the start and end length of either removal or insertion are valid
+					if (T0 < T1)
+					{
+						IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
+						FBracket Bracket = ConditionalBracket(LOCTEXT("ResizeModel", "Resizing Animation Data"), bShouldTransact);
+						const bool bInserted = NewLength > CurrentNumberOFrames;
+						ResizeNumberOfFrames(NewLength, T0, T1, bShouldTransact);
+
+						const FFrameRate CurrentFrameRate = MovieScene->GetDisplayRate();
+						ResizeCurves(static_cast<float>(CurrentFrameRate.AsSeconds(NewLength)), bInserted, static_cast<float>(CurrentFrameRate.AsSeconds(T0)), static_cast<float>(CurrentFrameRate.AsSeconds(T1)), bShouldTransact);
+						ResizeAttributes(static_cast<float>(CurrentFrameRate.AsSeconds(NewLength)), bInserted, static_cast<float>(CurrentFrameRate.AsSeconds(T0)), static_cast<float>(CurrentFrameRate.AsSeconds(T1)), bShouldTransact);
+					}
+					else
+					{
+						ReportErrorf(LOCTEXT("InvalidEndTimeError", "Invalid T1, smaller that T0 value: T0 {0}, T1 {1}"), FText::AsNumber(T0.Value), FText::AsNumber(T1.Value));
+					}
 				}
 				else
 				{
-					ReportErrorf(LOCTEXT("InvalidEndTimeError", "Invalid T1, smaller that T0 value: T0 {0}, T1 {1}"), FText::AsNumber(T0.Value), FText::AsNumber(T1.Value));
-				}
+					ReportErrorf(LOCTEXT("InvalidStartTimeError", "Invalid T0, not within existing play range: T0 {0}, Play Length {1}"), FText::AsNumber(T0.Value), FText::AsNumber(CurrentNumberOFrames));
+				}			
 			}
-			else
+			else if (Model->bPopulated)
 			{
-				ReportErrorf(LOCTEXT("InvalidStartTimeError", "Invalid T0, not within existing play range: T0 {0}, Play Length {1}"), FText::AsNumber(T0.Value), FText::AsNumber(CurrentNumberOFrames));
-			}			
+				Reportf(ELogVerbosity::Display,LOCTEXT("SameGetPlayLengthWarning", "New play length is same as existing one: {0} frames"), FText::AsNumber(CurrentNumberOFrames));
+			}
 		}
-		else if (Model->bPopulated)
+		else
 		{
-			Reportf(ELogVerbosity::Display,LOCTEXT("SameGetPlayLengthWarning", "New play length is same as existing one: {0} frames"), FText::AsNumber(CurrentNumberOFrames));
+			ReportErrorf(LOCTEXT("InvalidGetPlayLengthError", "Invalid play length value provided: {0} frames"), FText::AsNumber(CurrentNumberOFrames));
 		}
-	}
-	else
-	{
-		ReportErrorf(LOCTEXT("InvalidGetPlayLengthError", "Invalid play length value provided: {0} frames"), FText::AsNumber(CurrentNumberOFrames));
 	}
 }
 
@@ -237,7 +242,7 @@ void UAnimSequencerController::SetMovieSceneRange(FFrameNumber InFrameNumber) co
 
 	if (UMovieSceneControlRigParameterSection* Section = Model->GetFKControlRigSection())
 	{
-		Section->SetRange(DataRange);
+		Section->SectionRange = DataRange;
 	}
 }
 
@@ -285,40 +290,41 @@ void UAnimSequencerController::SetFrameRate(FFrameRate FrameRate, bool bShouldTr
 	const float FrameRateInterval = static_cast<float>(FrameRate.AsInterval());
 	if (FrameRate.IsValid() && !FMath::IsNearlyZero(FrameRateInterval) && FrameRateInterval > 0.f)
 	{
-		const TObjectPtr<UMovieScene>& MovieScene = Model->MovieScene;
-		
-		// Need to verify frame-rate
-		const FFrameRate CurrentFrameRate = MovieScene->GetDisplayRate();
-
-		if (FrameRate.IsMultipleOf(CurrentFrameRate) || FrameRate.IsFactorOf(CurrentFrameRate) || !Model->bPopulated)
+		if (UMovieScene* MovieScene = Model->GetMovieScene())
 		{
-			IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
-			FTransaction Transaction = ConditionalTransaction(LOCTEXT("SetFrameRate", "Setting Frame Rate"), bShouldTransact);
-			ConditionalAction<UE::Anim::FSetFrameRateAction>(bShouldTransact, Model.Get());
+			// Need to verify frame-rate
+			const FFrameRate CurrentFrameRate = MovieScene->GetDisplayRate();
 
-			const FFrameNumber CurrentNumberOfFrames = Model->GetNumberOfFrames();
+			if (FrameRate.IsMultipleOf(CurrentFrameRate) || FrameRate.IsFactorOf(CurrentFrameRate) || !Model->bPopulated)
+			{
+				IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
+				FTransaction Transaction = ConditionalTransaction(LOCTEXT("SetFrameRate", "Setting Frame Rate"), bShouldTransact);
+				ConditionalAction<UE::Anim::FSetFrameRateAction>(bShouldTransact, Model.Get());
+
+				const FFrameNumber CurrentNumberOfFrames = Model->GetNumberOfFrames();
 		
-			MovieScene->SetDisplayRate(FrameRate);
-			MovieScene->SetTickResolutionDirectly(FrameRate);
+				MovieScene->SetDisplayRate(FrameRate);
+				MovieScene->SetTickResolutionDirectly(FrameRate);
 
-			const FFrameTime TransformedFrameTime = FFrameRate::TransformTime(CurrentNumberOfFrames, CurrentFrameRate, FrameRate);
-			if (Model->bPopulated && !FMath::IsNearlyZero(TransformedFrameTime.GetSubFrame(), KINDA_SMALL_NUMBER))
-			{ 
-				static const FNumberFormattingOptions DurationFormatOptions = FNumberFormattingOptions()
-					.SetMinimumFractionalDigits(8)
-					.SetMaximumFractionalDigits(8);
-				ReportWarningf(LOCTEXT("TransformedFrametimePrecisionWarning", "Insufficient precision while converting between frame rates {0} and {1}: previous number of frames {2}, converted frame-time {3}"), CurrentFrameRate.ToPrettyText(), FrameRate.ToPrettyText(), FText::AsNumber(CurrentNumberOfFrames.Value), FText::AsNumber(TransformedFrameTime.AsDecimal(), &DurationFormatOptions));
+				const FFrameTime TransformedFrameTime = FFrameRate::TransformTime(CurrentNumberOfFrames, CurrentFrameRate, FrameRate);
+				if (Model->bPopulated && !FMath::IsNearlyZero(TransformedFrameTime.GetSubFrame(), KINDA_SMALL_NUMBER))
+				{ 
+					static const FNumberFormattingOptions DurationFormatOptions = FNumberFormattingOptions()
+						.SetMinimumFractionalDigits(8)
+						.SetMaximumFractionalDigits(8);
+					ReportWarningf(LOCTEXT("TransformedFrametimePrecisionWarning", "Insufficient precision while converting between frame rates {0} and {1}: previous number of frames {2}, converted frame-time {3}"), CurrentFrameRate.ToPrettyText(), FrameRate.ToPrettyText(), FText::AsNumber(CurrentNumberOfFrames.Value), FText::AsNumber(TransformedFrameTime.AsDecimal(), &DurationFormatOptions));
+				}
+
+				SetMovieSceneRange(TransformedFrameTime.GetFrame());
+
+				FFrameRateChangedPayload Payload;
+				Payload.PreviousFrameRate = CurrentFrameRate;
+				Model->GetNotifier().Notify(EAnimDataModelNotifyType::FrameRateChanged, Payload);
 			}
-
-			SetMovieSceneRange(TransformedFrameTime.GetFrame());
-
-			FFrameRateChangedPayload Payload;
-			Payload.PreviousFrameRate = CurrentFrameRate;
-			Model->GetNotifier().Notify(EAnimDataModelNotifyType::FrameRateChanged, Payload);
-		}
-		else
-		{
-			ReportErrorf(LOCTEXT("NonCompatibleFrameRateError", "Incompatible frame rate provided: {0} not a multiple or factor of {1}"), FrameRate.ToPrettyText(), CurrentFrameRate.ToPrettyText());
+			else
+			{
+				ReportErrorf(LOCTEXT("NonCompatibleFrameRateError", "Incompatible frame rate provided: {0} not a multiple or factor of {1}"), FrameRate.ToPrettyText(), CurrentFrameRate.ToPrettyText());
+			}
 		}
 	}	
 	else
@@ -1344,7 +1350,7 @@ bool UAnimSequencerController::SetCurveAttributes(const FAnimationCurveIdentifie
 
 			if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
 			{
-				const URigHierarchy* Hierarchy = FKRig->GetHierarchy();
+				const URigHierarchy* Hierarchy = Model->GetControlRigHierarchy();
 				if (Hierarchy ||  IgnoreSkeletonValidation())
 				{
 					const FRigElementKey CurveKey(URigHierarchy::GetSanitizedName(CurveId.CurveName), ERigElementType::Curve);
@@ -1580,7 +1586,7 @@ bool UAnimSequencerController::SetBoneTrackKeys(FName BoneName, const TArray<FVe
 			{
 				if (UControlRig* ControlRig = Model->GetControlRig())
 				{
-					if (URigHierarchy* Hierarchy = ControlRig->GetHierarchy())
+					if (URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 					{
 						const FRigElementKey BoneKey(URigHierarchy::GetSanitizedName(BoneName), ERigElementType::Bone);
 						const FRigElementKey BoneNameControlKey(UFKControlRig::GetControlName(BoneKey.Name, ERigElementType::Bone), ERigElementType::Control);
@@ -1638,6 +1644,10 @@ bool UAnimSequencerController::SetBoneTrackKeys(FName BoneName, const TArray<FVe
 	TArray<FVector3f> FloatPositionalKeys;
 	TArray<FQuat4f> FloatRotationalKeys;
 	TArray<FVector3f> FloatScalingKeys;
+
+	FloatPositionalKeys.Reserve(PositionalKeys.Num());
+	FloatRotationalKeys.Reserve(RotationalKeys.Num());
+	FloatScalingKeys.Reserve(ScalingKeys.Num());
 
 	Algo::Transform(PositionalKeys, FloatPositionalKeys, [](const FVector& V) { return FVector3f(V); });
 	Algo::Transform(RotationalKeys, FloatRotationalKeys, [](const FQuat& Q) { return FQuat4f(Q); });
@@ -1767,6 +1777,9 @@ bool UAnimSequencerController::UpdateBoneTrackKeys(FName BoneName, const FInt32R
 	TArray<FVector3f> FloatPositionalKeys;
 	TArray<FQuat4f> FloatRotationalKeys;
 	TArray<FVector3f> FloatScalingKeys;
+	FloatPositionalKeys.Reserve(PositionalKeys.Num());
+	FloatRotationalKeys.Reserve(RotationalKeys.Num());
+	FloatScalingKeys.Reserve(ScalingKeys.Num());
 
 	Algo::Transform(PositionalKeys, FloatPositionalKeys, [](const FVector& V) { return FVector3f(V); });
 	Algo::Transform(RotationalKeys, FloatRotationalKeys, [](const FQuat& Q) { return FQuat4f(Q); });
@@ -2187,7 +2200,7 @@ void UAnimSequencerController::RemoveUnusedControlsAndCurves() const
 	{
 		if (UControlRig* ControlRig = Model->GetControlRig())
 		{
-			if (URigHierarchy* Hierarchy = ControlRig->GetHierarchy())
+			if (URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 			{
 				TArray<FRigElementKey> ElementsToRemove;
 				
@@ -2241,18 +2254,59 @@ void UAnimSequencerController::UpdateWithSkeleton(USkeleton* TargetSkeleton, boo
 	{
 		OpenBracket(LOCTEXT("SettingNewskeleton", "Updating Skeleton for Animation Data Model"), bShouldTransact);
 		{
-			// (re-)generate the rig hierarchy
-			Model->InitializeFKControlRig(CastChecked<UFKControlRig>(Model->GetControlRig()), TargetSkeleton);
+			// Work out if any work has to be performed.
+			TArray<FName> BonesToBeRemoved;
+			TArray<FName> CurvesToBeRemoved;
 
-			// Remove any bone tracks that do not exist in the new hierarchy
-			RemoveBoneTracksMissingFromSkeleton(TargetSkeleton, bShouldTransact);
+			if(TargetSkeleton)
+			{
+			    const FReferenceSkeleton& ReferenceSkeleton = TargetSkeleton->GetReferenceSkeleton();
+			    IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
+			    if (UMovieSceneControlRigParameterSection* Section = Model->GetFKControlRigSection())
+			    {
+				    const TArray<FTransformParameterNameAndCurves>& BoneTrackCurves = Section->GetTransformParameterNamesAndCurves();
+				    for (const FTransformParameterNameAndCurves& BoneCurve : BoneTrackCurves)
+				    {
+					    const FName ExpectedBoneName = UFKControlRig::GetControlTargetName(BoneCurve.ParameterName, ERigElementType::Bone);
+					    
+					    if (ReferenceSkeleton.FindBoneIndex(ExpectedBoneName) == INDEX_NONE)
+					    {
+						    // Bone no longer exists on skeleton
+						    BonesToBeRemoved.Add(ExpectedBoneName);
+					    }
+				    }
 
-			// Remove any control/curves which were created in InitializeFKControlRig which are no longer keyed
-			RemoveUnusedControlsAndCurves();		
+				    TArray<FName> SkeletonCurveNames;
+				    TargetSkeleton->GetCurveMetaDataNames(SkeletonCurveNames);
 
-			// Forcefully re-generate legacy data structures
-			Model->RegenerateLegacyCurveData();
+				    const TArray<FScalarParameterNameAndCurve>& SectionCurves = Section->GetScalarParameterNamesAndCurves();
+				    for (const FScalarParameterNameAndCurve& SectionCurve : SectionCurves)
+				    {
+					    const FName ExpectedCurveName = UFKControlRig::GetControlTargetName(SectionCurve.ParameterName, ERigElementType::Curve);
+					    if (!SkeletonCurveNames.Contains(ExpectedCurveName))
+					    {
+						    // Curve no longer exists on skeleton
+						    CurvesToBeRemoved.Add(ExpectedCurveName);
+					    }
+				    }
+			    }
+			}
 
+			if (BonesToBeRemoved.Num() || CurvesToBeRemoved.Num())
+			{
+				// (re-)generate the rig hierarchy
+				Model->InitializeFKControlRig(CastChecked<UFKControlRig>(Model->GetControlRig()), TargetSkeleton, true);
+				
+				// Remove any bone tracks that do not exist in the new hierarchy
+				RemoveBoneTracksMissingFromSkeleton(TargetSkeleton, bShouldTransact);
+
+				// Remove any control/curves which were created in InitializeFKControlRig which are no longer keyed
+				RemoveUnusedControlsAndCurves();
+
+				// Forcefully re-generate legacy data structures
+				Model->RegenerateLegacyCurveData();
+			}
+			
 			// Notify of skeleton change
 			Model->GetNotifier().Notify(EAnimDataModelNotifyType::SkeletonChanged);
 		}
@@ -2420,7 +2474,7 @@ void UAnimSequencerController::InitializeModel()
 				{
 					if(UFKControlRig* ControlRig = NewObject<UFKControlRig>(Track, UFKControlRig::StaticClass(), NAME_None, RF_Transactional))
 					{
-						Model->InitializeFKControlRig(ControlRig, Model->GetSkeleton());
+						Model->InitializeFKControlRig(ControlRig, Model->GetSkeleton(), true);
 
 						// Remove all control elements (start fresh)
 						if (URigHierarchy* Hierarchy = ControlRig->GetHierarchy())
@@ -2488,7 +2542,7 @@ bool UAnimSequencerController::AddBoneControl(const FName& BoneName) const
 	{
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(Section->GetControlRig()))
 		{
-			if(URigHierarchy* Hierarchy = FKRig->GetHierarchy())
+			if(URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 			{
 				const FRigElementKey BoneKey(URigHierarchy::GetSanitizedName(BoneName), ERigElementType::Bone);
 				const FRigElementKey BoneNameControlKey(UFKControlRig::GetControlName(BoneKey.Name, ERigElementType::Bone), ERigElementType::Control);
@@ -2593,7 +2647,7 @@ bool UAnimSequencerController::RemoveBoneControl(const FName& BoneName) const
 	{
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(Section->GetControlRig()))
 		{
-			if(URigHierarchy* Hierarchy = FKRig->GetHierarchy())
+			if(URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 			{
 				const FRigElementKey BoneNameControlKey(UFKControlRig::GetControlName(URigHierarchy::GetSanitizedName(BoneName), ERigElementType::Bone), ERigElementType::Control);
 				
@@ -2650,7 +2704,7 @@ bool UAnimSequencerController::SetBoneCurveKeys(const FName& BoneName, const TAr
 		UControlRig* ControlRig = Section->GetControlRig();
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
 		{
-			const URigHierarchy* Hierarchy = FKRig->GetHierarchy();
+			const URigHierarchy* Hierarchy = Model->GetControlRigHierarchy();
 			if(Hierarchy || IgnoreSkeletonValidation())
 			{
 				const FRigElementKey BoneKey(URigHierarchy::GetSanitizedName(BoneName), ERigElementType::Bone);
@@ -2842,7 +2896,7 @@ bool UAnimSequencerController::UpdateBoneCurveKeys(const FName& BoneName, const 
 		UControlRig* ControlRig = Section->GetControlRig();
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
 		{
-			if(URigHierarchy* Hierarchy = FKRig->GetHierarchy())
+			if(URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 			{
 				const FRigElementKey BoneKey(URigHierarchy::GetSanitizedName(BoneName), ERigElementType::Bone);
 				const FRigElementKey BoneNameControlKey(UFKControlRig::GetControlName(BoneKey.Name, ERigElementType::Bone), ERigElementType::Control);
@@ -2851,62 +2905,118 @@ bool UAnimSequencerController::UpdateBoneCurveKeys(const FName& BoneName, const 
 				const bool bContainsBoneControl = Hierarchy->Contains(BoneNameControlKey);
 				const bool bContainsParameter = Section->HasTransformParameter(BoneNameControlKey.Name);
 
-				if (bContainsBone && bContainsBoneControl && bContainsParameter)
-				{			
+				const bool bIsSorted = Algo::IsSorted(TimeValues);
+				if (bContainsBone && bContainsBoneControl && bContainsParameter && bIsSorted)
+				{
 					FTransformParameterNameAndCurves* ParameterCurvePair = Section->GetTransformParameterNamesAndCurves().FindByPredicate([BoneNameControlKey](const FTransformParameterNameAndCurves& Parameter)
 					{
 						return Parameter.ParameterName == BoneNameControlKey.Name;
 					});
 					check(ParameterCurvePair);
-					
-					const FTransform Offset = Hierarchy->GetControlOffsetTransform(Hierarchy->FindChecked<FRigControlElement>(BoneNameControlKey), ERigTransformType::InitialLocal);
 
+					const FTransform Offset = Hierarchy->GetControlOffsetTransform(Hierarchy->FindChecked<FRigControlElement>(BoneNameControlKey), ERigTransformType::InitialLocal);
 					const int32 NumKeys = Keys.Num();
+					TArray<FFrameNumber> InTimes;
+					TArray<FMovieSceneFloatValue> LocationX;
+					TArray<FMovieSceneFloatValue> LocationY;
+					TArray<FMovieSceneFloatValue> LocationZ;
+					TArray<FMovieSceneFloatValue> EulerX;
+					TArray<FMovieSceneFloatValue> EulerY;
+					TArray<FMovieSceneFloatValue> EulerZ;
+					TArray<FMovieSceneFloatValue> ScaleX;
+					TArray<FMovieSceneFloatValue> ScaleY;
+					TArray<FMovieSceneFloatValue> ScaleZ;
+					InTimes.Reserve(NumKeys);
+					LocationX.Reserve(NumKeys);
+					LocationY.Reserve(NumKeys);
+					LocationZ.Reserve(NumKeys);
+					EulerX.Reserve(NumKeys);
+					EulerY.Reserve(NumKeys);
+					EulerZ.Reserve(NumKeys);
+					ScaleX.Reserve(NumKeys);
+					ScaleY.Reserve(NumKeys);
+					ScaleZ.Reserve(NumKeys);
+
 					for (int32 KeyIndex = 0; KeyIndex < NumKeys; ++KeyIndex)
 					{
 						const FTransform& Transform = Keys[KeyIndex];
-						
+
 						FTransform OffsetTransform = UAnimationSequencerDataModel::UseDirectFKControlRigMode ? Transform : Transform.GetRelativeTransform(Offset);
 						OffsetTransform.NormalizeRotation();
-						
+
 						const FFrameNumber& FrameNumber = Model->MovieScene->GetTickResolution().AsFrameTime(TimeValues[KeyIndex]).RoundToFrame();
 						const FVector& Location = OffsetTransform.GetLocation();
 						const FVector& EulerAngles = OffsetTransform.GetRotation().Euler();
 						const FVector& Scale = OffsetTransform.GetScale3D();
-						
-						for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
-						{
-							// Translation
-							AddKeyToChannel(&ParameterCurvePair->Translation[ChannelIndex], FrameNumber, static_cast<float>(Location[ChannelIndex]), EMovieSceneKeyInterpolation::Linear);
-							ParameterCurvePair->Translation[ChannelIndex].ClearDefault();
-						
-							// Rotation
-							AddKeyToChannel(&ParameterCurvePair->Rotation[ChannelIndex], FrameNumber, static_cast<float>(EulerAngles[ChannelIndex]), EMovieSceneKeyInterpolation::Linear);
-							ParameterCurvePair->Rotation[ChannelIndex].ClearDefault();
-							
-							// Scaling							
-							AddKeyToChannel(&ParameterCurvePair->Scale[ChannelIndex], FrameNumber, static_cast<float>(Scale[ChannelIndex]), EMovieSceneKeyInterpolation::Linear);
-							ParameterCurvePair->Scale[ChannelIndex].ClearDefault();
-						}
+
+						FMovieSceneFloatValue LocationValueX(Location.X);
+						FMovieSceneFloatValue LocationValueY(Location.Y);
+						FMovieSceneFloatValue LocationValueZ(Location.Z);
+						LocationValueX.InterpMode = ERichCurveInterpMode::RCIM_Linear;
+						LocationValueY.InterpMode = ERichCurveInterpMode::RCIM_Linear;
+						LocationValueZ.InterpMode = ERichCurveInterpMode::RCIM_Linear;
+						FMovieSceneFloatValue EulerValueX(EulerAngles.X);
+						FMovieSceneFloatValue EulerValueY(EulerAngles.Y);
+						FMovieSceneFloatValue EulerValueZ(EulerAngles.Z);
+						EulerValueX.InterpMode = ERichCurveInterpMode::RCIM_Linear;
+						EulerValueY.InterpMode = ERichCurveInterpMode::RCIM_Linear;
+						EulerValueZ.InterpMode = ERichCurveInterpMode::RCIM_Linear;
+						FMovieSceneFloatValue ScaleValueX(Scale.X);
+						FMovieSceneFloatValue ScaleValueY(Scale.Y);
+						FMovieSceneFloatValue ScaleValueZ(Scale.Z);
+						ScaleValueX.InterpMode = ERichCurveInterpMode::RCIM_Linear;
+						ScaleValueY.InterpMode = ERichCurveInterpMode::RCIM_Linear;
+						ScaleValueZ.InterpMode = ERichCurveInterpMode::RCIM_Linear;
+						InTimes.Add(FrameNumber);
+						LocationX.Add(LocationValueX);
+						LocationY.Add(LocationValueY);
+						LocationZ.Add(LocationValueZ);
+						EulerX.Add(EulerValueX);
+						EulerY.Add(EulerValueY);
+						EulerZ.Add(EulerValueZ);
+						ScaleX.Add(ScaleValueX);
+						ScaleY.Add(ScaleValueY);
+						ScaleZ.Add(ScaleValueZ);
 					}
-					
+
+					ParameterCurvePair->Translation[0].UpdateOrAddKeys(InTimes, LocationX);
+					ParameterCurvePair->Translation[1].UpdateOrAddKeys(InTimes, LocationY);
+					ParameterCurvePair->Translation[2].UpdateOrAddKeys(InTimes, LocationZ);
+					ParameterCurvePair->Rotation[0].UpdateOrAddKeys(InTimes, EulerX);
+					ParameterCurvePair->Rotation[1].UpdateOrAddKeys(InTimes, EulerY);
+					ParameterCurvePair->Rotation[2].UpdateOrAddKeys(InTimes, EulerZ);
+					ParameterCurvePair->Scale[0].UpdateOrAddKeys(InTimes, ScaleX);
+					ParameterCurvePair->Scale[1].UpdateOrAddKeys(InTimes, ScaleY);
+					ParameterCurvePair->Scale[2].UpdateOrAddKeys(InTimes, ScaleZ);
+					ParameterCurvePair->Translation[0].ClearDefault();
+					ParameterCurvePair->Translation[1].ClearDefault();
+					ParameterCurvePair->Translation[2].ClearDefault();
+					ParameterCurvePair->Rotation[0].ClearDefault();
+					ParameterCurvePair->Rotation[1].ClearDefault();
+					ParameterCurvePair->Rotation[2].ClearDefault();
+					ParameterCurvePair->Scale[0].ClearDefault();
+					ParameterCurvePair->Scale[1].ClearDefault();
+					ParameterCurvePair->Scale[2].ClearDefault();
 					return true;
 				}
 				else
 				{
 					if (!bContainsBone)
 					{
-						ReportWarningf(LOCTEXT("FailedToFindHierarchyBone", "Unable to find RigBone with name {0}"), FText::FromName(BoneName));						
+						ReportWarningf(LOCTEXT("FailedToFindHierarchyBone", "Unable to find RigBone with name {0}"), FText::FromName(BoneName));
 					}
-
 					if (!bContainsBoneControl)
 					{
-						ReportWarningf(LOCTEXT("BoneControlElementNotFound", "Failed to find Bone control with name {0}"), FText::FromName(BoneNameControlKey.Name));			
+						ReportWarningf(LOCTEXT("BoneControlElementNotFound", "Failed to find Bone control with name {0}"), FText::FromName(BoneNameControlKey.Name));
 					}
-					
+
 					if (!bContainsParameter)
 					{
-						ReportWarningf(LOCTEXT("BoneControlParameterNotFound", "Failed to find Bone control curve with name {0}"), FText::FromName(BoneNameControlKey.Name));			
+						ReportWarningf(LOCTEXT("BoneControlParameterNotFound", "Failed to find Bone control curve with name {0}"), FText::FromName(BoneNameControlKey.Name));
+					}
+					if (!bIsSorted)
+					{
+						ReportWarning(LOCTEXT("TimeValuesNotSorted", "Given Time Values are not sorted"));
 					}
 				}
 			}
@@ -2941,7 +3051,7 @@ bool UAnimSequencerController::RemoveBoneCurveKey(const FName& BoneName, float T
 	
 			if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
 			{
-				if(const URigHierarchy* Hierarchy = FKRig->GetHierarchy())
+				if(const URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 				{
 					const FRigElementKey BoneKey(URigHierarchy::GetSanitizedName(BoneName), ERigElementType::Bone);
 					const FRigElementKey BoneNameControlKey(UFKControlRig::GetControlName(BoneKey.Name, ERigElementType::Bone), ERigElementType::Control);
@@ -3014,7 +3124,7 @@ bool UAnimSequencerController::AddCurveControl(const FName& CurveName) const
 		UControlRig* ControlRig = Section->GetControlRig();
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
 		{
-			if(URigHierarchy* Hierarchy = FKRig->GetHierarchy())
+			if(URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 			{				
 				const FRigElementKey CurveKey(URigHierarchy::GetSanitizedName(CurveName), ERigElementType::Curve);
 				const FRigElementKey CurveControlKey(UFKControlRig::GetControlName(CurveKey.Name, ERigElementType::Curve), ERigElementType::Control);
@@ -3096,7 +3206,7 @@ bool UAnimSequencerController::RenameCurveControl(const FName& CurveName, const 
 	{
 		if (UControlRig* ControlRig = Section->GetControlRig())
 		{
-			if (URigHierarchy* RigHierarchy = ControlRig->GetHierarchy())
+			if (URigHierarchy* RigHierarchy = Model->GetControlRigHierarchy())
 			{
 				if (URigHierarchyController* Controller = RigHierarchy->GetController())
 				{
@@ -3185,7 +3295,7 @@ bool UAnimSequencerController::RemoveCurveControl(const FName& CurveName) const
 
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
 		{
-			if(URigHierarchy* Hierarchy = FKRig->GetHierarchy())
+			if(URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 			{									
 				const FRigElementKey CurveKey(URigHierarchy::GetSanitizedName(CurveName), ERigElementType::Curve);
 				const FRigElementKey CurveControlKey(UFKControlRig::GetControlName(CurveKey.Name, ERigElementType::Curve), ERigElementType::Control);
@@ -3249,7 +3359,7 @@ bool UAnimSequencerController::SetCurveControlKeys(const FName& CurveName, const
 
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
 		{
-			const URigHierarchy* Hierarchy = FKRig->GetHierarchy();
+			const URigHierarchy* Hierarchy = Model->GetControlRigHierarchy();
 
 			if (Hierarchy ||  IgnoreSkeletonValidation())
 			{
@@ -3337,7 +3447,7 @@ bool UAnimSequencerController::SetCurveControlKey(const FName& CurveName, const 
 
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
 		{
-			if(const URigHierarchy* Hierarchy = FKRig->GetHierarchy())
+			if(const URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 			{
 				const FRigElementKey CurveKey(URigHierarchy::GetSanitizedName(CurveName), ERigElementType::Curve);
 				const FRigElementKey CurveControlKey(UFKControlRig::GetControlName(CurveKey.Name, ERigElementType::Curve), ERigElementType::Control);
@@ -3378,7 +3488,7 @@ bool UAnimSequencerController::SetCurveControlKey(const FName& CurveName, const 
 					if(bOffFrameCurveKey)
 					{
 						const FFrameRate MaxChannelRate = FFrameRate(240000, 1);
-						ParameterCurvePair->ParameterCurve.ChangeFrameResolution(CurveRate, MaxChannelRate);
+						ParameterCurvePair->ParameterCurve.RemapTimes(UE::MovieScene::FFrameRateRetiming{ CurveRate, MaxChannelRate });
 						ParameterCurvePair->ParameterCurve.SetTickResolution(MaxChannelRate);
 					}					
 
@@ -3426,7 +3536,7 @@ bool UAnimSequencerController::RemoveCurveControlKey(const FName& CurveName, flo
 
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
 		{
-			if(const URigHierarchy* Hierarchy = FKRig->GetHierarchy())
+			if(const URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 			{
 				const FFrameNumber FrameNumber = Model->MovieScene->GetTickResolution().AsFrameNumber(Time);
 				const FRigElementKey CurveKey(URigHierarchy::GetSanitizedName(CurveName), ERigElementType::Curve);
@@ -3490,7 +3600,7 @@ bool UAnimSequencerController::DuplicateCurveControl(const FName& CurveName, con
 	{
 		if (UFKControlRig* FKRig = Cast<UFKControlRig>(Section->GetControlRig()))
 		{
-			if (URigHierarchy* Hierarchy = FKRig->GetHierarchy())
+			if (URigHierarchy* Hierarchy = Model->GetControlRigHierarchy())
 			{
 				if (URigHierarchyController* HierarchyController = Hierarchy->GetController())
 				{

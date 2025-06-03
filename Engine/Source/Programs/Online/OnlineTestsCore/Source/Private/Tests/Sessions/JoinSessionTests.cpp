@@ -55,9 +55,7 @@ SESSIONS_TEST_CASE("If I call JoinSession with an empty session name, I get an e
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
 
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId AccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -80,7 +78,7 @@ SESSIONS_TEST_CASE("If I call JoinSession with an empty session name, I get an e
 	JoinSessionHelperParams.OpParams = &OpJoinParams;
 	JoinSessionHelperParams.ExpectedError = TOnlineResult<FJoinSession>(Errors::InvalidParams());
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { AccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { AccountId });
 
 	CreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
 	JoinSessionHelperParams.OpParams->LocalAccountId = AccountId;
@@ -88,7 +86,7 @@ SESSIONS_TEST_CASE("If I call JoinSession with an empty session name, I get an e
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&JoinSessionHelperParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&JoinSessionHelperParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("EmptySessionNameJoin") });
@@ -106,9 +104,7 @@ SESSIONS_TEST_CASE("If I call JoinSession with an name already in use, I get an 
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
 
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpFirstCreateParams;
@@ -126,6 +122,10 @@ SESSIONS_TEST_CASE("If I call JoinSession with an name already in use, I get an 
 	SecondCreateSessionHelperParams.OpParams->bPresenceEnabled = false;
 	SecondCreateSessionHelperParams.OpParams->SessionSettings.SchemaName = TEXT("SessionNameInUseSchemaName1");
 	SecondCreateSessionHelperParams.OpParams->SessionSettings.NumMaxConnections = 4;
+
+	// Friends Only for the second session, because otherwise it defaults to public.
+	// For LAN sessions, we will try to host public ones and only 1 can be hosted at a time, which should be occupied by the first session.
+	SecondCreateSessionHelperParams.OpParams->SessionSettings.JoinPolicy = ESessionJoinPolicy::FriendsOnly;
 
 	FAddSessionMember::Params OpFirstAddParams;
 	FAddSessionMemberHelper::FHelperParams FirstAddSessionMemberHelperParams;
@@ -165,7 +165,7 @@ SESSIONS_TEST_CASE("If I call JoinSession with an name already in use, I get an 
 	SecondLeaveSessionHelperParams.OpParams->SessionName = TEXT("SessionNameInUseJoin1");
 	SecondLeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	FirstCreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 	SecondCreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
@@ -182,15 +182,14 @@ SESSIONS_TEST_CASE("If I call JoinSession with an name already in use, I get an 
 	FirstLeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 	SecondLeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 
-	const uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(FirstCreateSessionHelperParams))
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(SecondCreateSessionHelperParams))
-		.EmplaceStep<FTickForTime>(FTimespan::FromMilliseconds(6000))
 		.EmplaceStep<FAddSessionMemberHelper>(MoveTemp(FirstAddSessionMemberHelperParams))
 		.EmplaceStep<FAddSessionMemberHelper>(MoveTemp(SecondAddSessionMemberHelperParams))
-		.EmplaceLambda([&FirstFindSessionsHelperParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&FirstFindSessionsHelperParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("SessionNameInUseJoin") });
@@ -198,7 +197,7 @@ SESSIONS_TEST_CASE("If I call JoinSession with an name already in use, I get an 
 
 				FirstFindSessionsHelperParams.OpParams->SessionId = Result.GetOkValue().Session->GetSessionId();
 			})
-		.EmplaceLambda([&JoinSessionHelperParams, &SecondFindSessionsHelperParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&JoinSessionHelperParams, &SecondFindSessionsHelperParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("SessionNameInUseJoin1") });
@@ -224,9 +223,7 @@ SESSIONS_TEST_CASE("If I call JoinSession with a valid but unregistered session 
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogOnlineServices, ELogVerbosity::NoLogging);
 
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -272,7 +269,7 @@ SESSIONS_TEST_CASE("If I call JoinSession with a valid but unregistered session 
 	SecondLeaveSessionHelperParams.OpParams->SessionName = TEXT("SessionIdNotFoundJoinName");
 	SecondLeaveSessionHelperParams.ExpectedError = TOnlineResult<FLeaveSession>(Errors::InvalidState());
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 
@@ -285,11 +282,11 @@ SESSIONS_TEST_CASE("If I call JoinSession with a valid but unregistered session 
 	FirstLeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 	SecondLeaveSessionHelperParams.OpParams->LocalAccountId = SecondAccountId;
 
-	const uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&FirstJoinSessionHelperParams, &SecondJoinSessionHelperParams, &FirstFindSessionsHelperParams, &SecondFindSessionsHelperParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&FirstJoinSessionHelperParams, &SecondJoinSessionHelperParams, &FirstFindSessionsHelperParams, &SecondFindSessionsHelperParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("SessionIdNotFoundJoinName") });
@@ -315,8 +312,6 @@ SESSIONS_TEST_CASE("If I call JoinSession with a valid but unregistered session 
 
 SESSIONS_TEST_CASE("If I call JoinSession for a session I'm already registered in, I get an error", EG_SESSIONS_JOINSESSIONSEOS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -365,11 +360,11 @@ SESSIONS_TEST_CASE("If I call JoinSession for a session I'm already registered i
 
 	FindSessionsHelperParams.OpParams->LocalAccountId = SecondAccountId;
 
-	const uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&FirstJoinSessionHelperParams, &SecondJoinSessionHelperParams, &FindSessionsHelperParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&FirstJoinSessionHelperParams, &SecondJoinSessionHelperParams, &FindSessionsHelperParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("AlreadyInSessionJoinName") });
@@ -392,9 +387,7 @@ SESSIONS_TEST_CASE("If I call JoinSession for a session I'm already registered i
 
 SESSIONS_TEST_CASE("If I call JoinSession for a session that is not joinable, I get an error", EG_SESSIONS_JOINSESSIONSEOS_TAG)
 {
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -430,7 +423,7 @@ SESSIONS_TEST_CASE("If I call JoinSession for a session that is not joinable, I 
 	JoinSessionHelperParams.OpParams->SessionName = TEXT("SessionNotJoinableName1");
 	JoinSessionHelperParams.ExpectedError = TOnlineResult<FJoinSession>(Errors::AccessDenied());
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 	UpdateSessionSettingsHelperParams.OpParams->LocalAccountId = FirstAccountId;
@@ -438,11 +431,11 @@ SESSIONS_TEST_CASE("If I call JoinSession for a session that is not joinable, I 
 	JoinSessionHelperParams.OpParams->LocalAccountId = SecondAccountId;
 	LeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 
-	const uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&FindSessionsHelperParams, &JoinSessionHelperParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&FindSessionsHelperParams, &JoinSessionHelperParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("SessionNotJoinableName") });
@@ -463,8 +456,6 @@ SESSIONS_TEST_CASE("If I call JoinSession for a session that is not joinable, I 
 
 SESSIONS_TEST_CASE("If I call JoinSession with presence enabled when there is already a presence session, I get an error", EG_SESSIONS_JOINSESSIONS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -497,7 +488,7 @@ SESSIONS_TEST_CASE("If I call JoinSession with presence enabled when there is al
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&JoinSessionHelperParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&JoinSessionHelperParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("PresenceJoinName") });
@@ -513,8 +504,6 @@ SESSIONS_TEST_CASE("If I call JoinSession with presence enabled when there is al
 
 SESSIONS_TEST_CASE("If I call JoinSession with valid information, the operation completes successfully", EG_SESSIONS_JOINSESSIONSEOS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -549,11 +538,11 @@ SESSIONS_TEST_CASE("If I call JoinSession with valid information, the operation 
 	JoinSessionHelperParams.OpParams->LocalAccountId = SecondAccountId;
 	LeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 
-	const uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&FindSessionsHelperParams, &JoinSessionHelperParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&FindSessionsHelperParams, &JoinSessionHelperParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("SessionValidJoinName") });

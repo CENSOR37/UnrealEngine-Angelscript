@@ -8,7 +8,7 @@ namespace UnrealBuildTool.Rules
 	{
 		public StateTreeTestSuite(ReadOnlyTargetRules Target) : base(Target)
 		{
-			UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
 
 			PublicIncludePaths.AddRange(
 				new string[] {
@@ -25,6 +25,8 @@ namespace UnrealBuildTool.Rules
 					"StateTreeEditorModule",
 					"AITestSuite",
 					"GameplayTags",
+					"PropertyBindingUtils",
+					"PropertyBindingUtilsEditor"
 				}
 			);
 

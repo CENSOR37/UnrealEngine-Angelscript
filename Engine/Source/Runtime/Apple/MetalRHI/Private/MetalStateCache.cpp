@@ -14,6 +14,7 @@
 #include "RHIShaderParametersShared.h"
 #include "MetalResourceCollection.h"
 #include "MetalDynamicRHI.h"
+#include "RHIUniformBufferUtilities.h"
 
 #if PLATFORM_MAC
 	#ifndef UINT128_MAX
@@ -273,6 +274,12 @@ void FMetalStateCache::Reset()
 			ShaderTextures[Frequency].Usage[i] = MTL::ResourceUsage(0);
 		}
 		ShaderTextures[Frequency].Bound = 0;
+		
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		HeapsUsedByStage[Frequency].Reset();
+		ROResourcesByStage[Frequency].Reset();
+		RWResourcesByStage[Frequency].Reset();
+#endif
 	}
 	
 	VisibilityResults = nullptr;
@@ -331,14 +338,6 @@ void FMetalStateCache::Reset()
 					CBVTable[Frequency][i] = 0ull;
 				}
 			}
-			
-			// Free temporary allocations
-			for (FMetalBufferPtr TemporaryBuffer : TemporaryBuffers)
-			{
-				FMetalDynamicRHI::Get().DeferredDelete(TemporaryBuffer);
-			}
-			TemporaryBuffers.Reset();
-			UniformBufferVAs.Reset();
 		}
 	}
 #endif
@@ -1573,7 +1572,7 @@ void FMetalStateCache::IRMakeUAVResident(EMetalShaderStages const Frequency, FMe
     switch (UAV->GetMetalType())
     {
         case FMetalResourceViewBase::EMetalType::Null:
-            checkf(false, TEXT("Attempt to bind a null UAV."));
+            checkf(false, TEXT("Attempt to bind a null UAV. %s"), *UAV->GetOwnerName().ToString());
             break;
             
         case FMetalResourceViewBase::EMetalType::TextureView:
@@ -1709,25 +1708,10 @@ void FMetalStateCache::IRBindPackedUniforms(EMetalShaderStages const Frequency, 
 
 void FMetalStateCache::IRBindUniformBuffer(EMetalShaderStages const Frequency, int32 Index, FMetalUniformBuffer* UB)
 {
-	FMetalBufferPtr Buffer = GetOrCreateBackingBufferCopy(UB);
+	FMetalBufferPtr Buffer = UB->BackingBuffer;
 	CacheOrSkipResourceResidencyUpdate(Buffer->GetMTLBuffer(), Frequency, true);
 
 	CBVTable[Frequency][Index] = Buffer->GetGPUAddress();
-}
-	
-FMetalBufferPtr FMetalStateCache::GetOrCreateBackingBufferCopy(FMetalUniformBuffer* UB)
-{
-	FMetalBufferPtr* CachedCopy = UniformBufferVAs.Find(UB->BackingBuffer.Get());
-	if (CachedCopy != nullptr)
-	{
-		return *CachedCopy;
-	}
-	
-	uint8* ConstantSpace =  reinterpret_cast<uint8*>(UB->BackingBuffer->Contents());
-	FMetalBufferPtr Buffer = IRSideUploadToBuffer(ConstantSpace, UB->GetSize());
-	UniformBufferVAs.Add(UB->BackingBuffer.Get(), Buffer);
-	
-	return Buffer;
 }
 #endif
 
@@ -1961,7 +1945,7 @@ void FMetalStateCache::SetResourcesFromTables(ShaderType Shader, CrossCompiler::
 #endif
 		};
 
-		UE::RHICore::SetResourcesFromTables(
+		UE::RHI::Private::SetUniformBufferResourcesFromTables(
 			  FUniformResourceBinder { *this, Frequency }
 			, *Shader
 			, DirtyUniformBuffers[Frequency]
@@ -2032,7 +2016,15 @@ void FMetalStateCache::IRBindResourcesToEncoder(ShaderType Shader, FMetalCommand
 	
     // Bind Standard/Sampler descriptor heaps.
     FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-    BindlessDescriptorManager->BindDescriptorHeapsToEncoder(Encoder, FunctionType, Frequency);
+	
+	if(!OverriddenDescriptorHeap)
+	{
+		BindlessDescriptorManager->BindDescriptorHeapsToEncoder(Encoder, FunctionType, Frequency);
+	}
+	else
+	{
+		OverriddenDescriptorHeap->BindHeap(Encoder, FunctionType, kIRStandardHeapBindPoint);
+	}
 
     // Bind CBV Table
     Encoder->SetShaderBytes(FunctionType, (const uint8*)CBVTable[Frequency], sizeof(uint64) * Shader->Bindings.RSNumCBVs, kIRArgumentBufferBindPoint);
@@ -2130,7 +2122,11 @@ void FMetalStateCache::CommitComputeResources(FMetalCommandEncoder* Compute)
 	check(IsValidRef(ComputeShader));
 	SetResourcesFromTables(ComputeShader, CrossCompiler::SHADER_STAGE_COMPUTE);
 	
-	GetShaderParameters(EMetalShaderStages::Compute).CommitPackedGlobals(this, Compute, EMetalShaderStages::Compute, ComputeShader->Bindings);
+	if(!OverriddenDescriptorHeap)
+	{
+		GetShaderParameters(EMetalShaderStages::Compute).CommitPackedGlobals(this, Compute, EMetalShaderStages::Compute, ComputeShader->Bindings);
+	}
+	
 #if METAL_USE_METAL_SHADER_CONVERTER
 	if(IsMetalBindlessEnabled())
 	{
@@ -2139,8 +2135,10 @@ void FMetalStateCache::CommitComputeResources(FMetalCommandEncoder* Compute)
 #endif
 }
 
-bool FMetalStateCache::StartRenderPass(const FRHIRenderPassInfo& InInfo, FMetalQueryBuffer* QueryBuffer)
+void FMetalStateCache::StartRenderPass(const FRHIRenderPassInfo& InInfo, FMetalQueryBuffer* QueryBuffer, MTL::RenderPassDescriptor* InDesc, bool bInIsParallelContext)
 {
+	bIsParallelContext = bInIsParallelContext;
+	
 	FRHIRenderPassInfo Info = InInfo;
 	
 	ERenderTargetActions DepthActions = GetDepthActions(Info.DepthStencilRenderTarget.Action);
@@ -2192,8 +2190,27 @@ bool FMetalStateCache::StartRenderPass(const FRHIRenderPassInfo& InInfo, FMetalQ
 		RenderTargetView.Action = MakeRenderTargetActions(LoadAction, StoreAction);
 	}
 	
+	check(!bIsParallelContext || InDesc);
+	
 	InvalidateRenderTargets();
-	return SetRenderPassInfo(Info, QueryBuffer);
+	if(InDesc)
+	{
+		RenderPassDesc = InDesc;
+	}
+	else
+	{
+		SetRenderPassInfo(Info, QueryBuffer);
+	}
+}
+
+void FMetalStateCache::EndRenderPass()
+{
+	// If we are running 
+	if(bIsParallelContext)
+	{
+		RenderPassDesc = nullptr;
+		bIsParallelContext = false;
+	}
 }
 
 void FMetalStateCache::SetStateDirty(void)
@@ -2215,7 +2232,7 @@ void FMetalStateCache::SetShaderBufferDirty(EMetalShaderStages const Frequency, 
 
 void FMetalStateCache::SetRenderStoreActions(FMetalCommandEncoder& CommandEncoder, bool const bConditionalSwitch)
 {
-	check(CommandEncoder.IsRenderCommandEncoderActive())
+	check(CommandEncoder.IsRenderCommandEncoderActive() || CommandEncoder.IsParallelRenderCommandEncoderActive())
 	{
 		if (bConditionalSwitch)
 		{

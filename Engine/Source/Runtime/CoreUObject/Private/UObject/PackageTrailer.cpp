@@ -50,7 +50,7 @@ void LogPackageOpenFailureMessage(const FString& DebugName)
 	if (SystemError != 0)
 	{
 		TCHAR SystemErrorMsg[2048] = { 0 };
-		FPlatformMisc::GetSystemErrorMessage(SystemErrorMsg, sizeof(SystemErrorMsg), SystemError);
+		FPlatformMisc::GetSystemErrorMessage(SystemErrorMsg, UE_ARRAY_COUNT(SystemErrorMsg), SystemError);
 		UE_LOG(LogSerialization, Error, TEXT("Could not open the file '%s' for reading due to system error: '%s' (%d))"), *DebugName, SystemErrorMsg, SystemError);
 	}
 	else
@@ -726,20 +726,16 @@ EPayloadStatus FPackageTrailer::FindPayloadStatus(const FIoHash& Id) const
 	{
 		case EPayloadAccessMode::Local:
 			return EPayloadStatus::StoredLocally;
-			break;
 
 		case EPayloadAccessMode::Referenced:
 			return EPayloadStatus::StoredAsReference;
-			break;
 
 		case EPayloadAccessMode::Virtualized:
 			return EPayloadStatus::StoredVirtualized;
-			break;
 
 		default:
 			checkNoEntry();
 			return EPayloadStatus::NotFound;
-			break;
 	}
 }
 
@@ -758,20 +754,16 @@ int64 FPackageTrailer::FindPayloadOffsetInFile(const FIoHash& Id) const
 		{
 			case EPayloadAccessMode::Local:
 				return TrailerPositionInFile + Header.HeaderLength + Entry->OffsetInFile;
-				break;
 
 			case EPayloadAccessMode::Referenced:
 				return Entry->OffsetInFile;
-				break;
 
 			case EPayloadAccessMode::Virtualized:
 				return INDEX_NONE;
-				break;
 
 			default:
 				checkNoEntry();
 				return INDEX_NONE;
-				break;
 		}
 	}
 	else

@@ -16,10 +16,16 @@
 
 #include "PCGProceduralISMComponent.generated.h"
 
+#define UE_API PCG_API
+
 class FPrimitiveSceneProxy;
 class UPCGComponent;
 class UPCGManagedProceduralISMComponent;
+struct FInstancedStaticMeshSceneProxyDesc;
+struct FPCGContext;
 struct FPCGSoftISMComponentDescriptor;
+struct FPrimitiveSceneDesc;
+struct FPrimitiveSceneProxyDesc;
 
 /** Experimental instanced primitive that is not backed by CPU instance data. Instance data must be written direct to the GPU scene. */
 UCLASS(ClassGroup = Rendering, meta = (BlueprintSpawnableComponent), Blueprintable, MinimalAPI, hideCategories = (Collision, Cooking, HLOD, MeshPainting, Navigation, Physics, RayTracing))
@@ -28,6 +34,10 @@ class UPCGProceduralISMComponent : public UStaticMeshComponent
 	GENERATED_UCLASS_BODY()
 
 public:
+	//~Begin UObject interface
+	UE_API virtual void PostLoad() override;
+	//~End UObject interface
+
 #if WITH_EDITOR
 	//~Begin UActorComponent Interface
 	virtual void OnRegister() override;
@@ -49,11 +59,15 @@ public:
 	void SetNumCustomDataFloats(int32 InNumCustomDataFloats);
 
 	/** Get local bounds that were previously set for all instances of this component. */
-	void GetLocalBounds(FBox& OutLocalBounds) { OutLocalBounds = LocalBounds; }
+	FBox GetLocalBounds();
 
-	/** Set local bounds for all instances of this component (bounds are not computed automatically from instances). */
+	/** Get world bounds for all instances of this component. */
 	UFUNCTION(BlueprintCallable, Category = "Components|PCGProceduralISMC")
-	void SetLocalBounds(const FBox& InLocalBounds);
+	void GetBounds(FBox& OutWorldBounds);
+
+	/** Set world bounds for all instances of this component (bounds are not computed automatically from instances and must be set using this function). */
+	UFUNCTION(BlueprintCallable, Category = "Components|PCGProceduralISMC")
+	void SetBounds(const FBox& InWorldBounds);
 
 	/** Clear all instances being rendered by this component. */
 	UFUNCTION(BlueprintCallable, Category="Components|PCGProceduralISMC")
@@ -66,6 +80,14 @@ public:
 	/** Gets the fading start and culling end distances for this component. */
 	UFUNCTION(BlueprintCallable, Category = "Components|PCGProceduralISMC")
 	void GetCullDistances(int32& OutStartCullDistance, int32& OutEndCullDistance) const { OutStartCullDistance = InstanceStartCullDistance; OutEndCullDistance = InstanceEndCullDistance; }
+
+	/** Sets the minimum distance at which instances will render for this component. */
+	UFUNCTION(BlueprintCallable, Category = "Components|PCGProceduralISMC")
+	void SetMinDrawDistance(int32 InMinDrawDistance);
+
+	/** Gets the minimum distance at which instances will render for this component. */
+	UFUNCTION(BlueprintCallable, Category = "Components|PCGProceduralISMC")
+	void GetMinDrawDistance(int32& OutMinDrawDistance) const { OutMinDrawDistance = InstanceMinDrawDistance; }
 
 	//~ Begin UActorComponent Interface
 	bool ShouldCreatePhysicsState() const override { return false; }
@@ -103,6 +125,11 @@ protected:
 #endif
 	//~ End UObject Interface
 
+public:
+	void GetSceneProxyDesc(FInstancedStaticMeshSceneProxyDesc& OutSceneProxyDesc) const;
+
+	void BuildSceneDesc(FPrimitiveSceneProxyDesc* InSceneProxyDesc, FPrimitiveSceneDesc& OutPrimitiveSceneDesc);
+
 protected:
 	/** Validate component setup, disable features that are not supported (typically those that require instance transforms on CPU). */
 	virtual void ValidateComponentSetup();
@@ -124,7 +151,11 @@ protected:
 	static inline const float DefaultBoundsExtent = 500.0f;
 
 	UPROPERTY(EditAnywhere, Category = Instances)
-	FBox LocalBounds = FBox(-FVector::OneVector * DefaultBoundsExtent, FVector::OneVector * DefaultBoundsExtent);
+	FBox WorldBounds = FBox(-FVector::OneVector * DefaultBoundsExtent, FVector::OneVector * DefaultBoundsExtent);
+
+	/** Distance from camera at which each instance begins to draw. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Culling)
+	int32 InstanceMinDrawDistance;
 
 	/** Distance from camera at which each instance begins to fade out. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Culling)
@@ -138,6 +169,14 @@ protected:
 	/** Used for dynamic stats */
 	TStatId StatId;
 #endif
+
+	UE_DEPRECATED(5.6, "Use WorldBounds instead.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Use WorldBounds instead."))
+	FBox LocalBounds;
+
+	UE_DEPRECATED(5.6, "Use SetBounds to set world-space bounds instead.")
+	UFUNCTION(BlueprintCallable, Category = "Components|PCGProceduralISMC", meta = (DeprecatedProperty, DeprecationMessage = "Use SetBounds to set world-space bounds instead."))
+	void SetLocalBounds(const FBox& InWorldBounds) {}
 };
 
 /** Struct that holds properties that can be used to initialize Procedural ISM Components. */
@@ -148,7 +187,15 @@ struct FPCGProceduralISMComponentDescriptor
 
 public:
 	FPCGProceduralISMComponentDescriptor();
+
+	// Note: We need to explicitly disable warnings on these constructors/operators for clang to be happy with deprecated variables
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	virtual ~FPCGProceduralISMComponentDescriptor() = default;
+	FPCGProceduralISMComponentDescriptor(const FPCGProceduralISMComponentDescriptor&) = default;
+	FPCGProceduralISMComponentDescriptor(FPCGProceduralISMComponentDescriptor&&) = default;
+	FPCGProceduralISMComponentDescriptor& operator=(const FPCGProceduralISMComponentDescriptor&) = default;
+	FPCGProceduralISMComponentDescriptor& operator=(FPCGProceduralISMComponentDescriptor&&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FPCGProceduralISMComponentDescriptor& operator=(const FPCGSoftISMComponentDescriptor& Other);
 
@@ -180,7 +227,7 @@ public:
 	mutable uint32 Hash = 0;
 
 	UPROPERTY()
-	TObjectPtr<UStaticMesh> StaticMesh = nullptr;
+	TSoftObjectPtr<UStaticMesh> StaticMesh = nullptr;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UMaterialInterface>> OverrideMaterials;
@@ -198,7 +245,10 @@ public:
 	int32 NumCustomFloats;
 
 	UPROPERTY()
-	FBox LocalBounds;
+	FBox WorldBounds;
+
+	UPROPERTY()
+	int32 InstanceMinDrawDistance;
 
 	UPROPERTY()
 	int32 InstanceStartCullDistance;
@@ -229,6 +279,15 @@ public:
 
 	UPROPERTY()
 	int32 CustomDepthStencilValue;
+
+	UPROPERTY()
+	uint8 bVisibleInRayTracing : 1;
+
+	UPROPERTY()
+	int32 RayTracingGroupId;
+
+	UPROPERTY()
+	ERayTracingGroupCullingPriority RayTracingGroupCullingPriority;
 
 	UPROPERTY()
 	uint8 bCastShadow : 1;
@@ -274,6 +333,10 @@ public:
 
 	UPROPERTY()
 	TEnumAsByte<enum EDetailMode> DetailMode;
+
+	UE_DEPRECATED(5.6, "Use WorldBounds instead.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Use WorldBounds instead."))
+	FBox LocalBounds;
 };
 
 struct FPCGProceduralISMCBuilderParameters
@@ -290,35 +353,34 @@ struct FPCGProceduralISMCBuilderParameters
 	bool bAllowDescriptorChanges = true;
 };
 
-UCLASS(BlueprintType)
-class PCG_API UPCGManagedProceduralISMComponent : public UPCGManagedComponent
+UCLASS(MinimalAPI, BlueprintType)
+class UPCGManagedProceduralISMComponent : public UPCGManagedComponent
 {
 	GENERATED_BODY()
 
 public:
 	//~Begin UObject interface
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 	//~End UObject interface
 
 	//~Begin UPCGManagedResource interface
-	virtual bool ReleaseIfUnused(TSet<TSoftObjectPtr<AActor>>& OutActorsToDelete) override;
+	UE_API virtual bool ReleaseIfUnused(TSet<TSoftObjectPtr<AActor>>& OutActorsToDelete) override;
 	//~End UPCGManagedResource interface
 
 	//~Begin UPCGManagedComponents interface
-	virtual void ResetComponent() override;
+	UE_API virtual void ResetComponent() override;
 	virtual bool SupportsComponentReset() const override { return true; }
-	virtual void MarkAsUsed() override;
-	virtual void MarkAsReused() override;
-	virtual void ForgetComponent() override;
+	UE_API virtual void MarkAsUsed() override;
+	UE_API virtual void MarkAsReused() override;
 	//~End UPCGManagedComponents interface
 
-	UPCGProceduralISMComponent* GetComponent() const;
-	void SetComponent(UPCGProceduralISMComponent* InComponent);
+	UE_API UPCGProceduralISMComponent* GetComponent() const;
+	UE_API void SetComponent(UPCGProceduralISMComponent* InComponent);
 
-	void SetDescriptor(const FPCGProceduralISMComponentDescriptor& InDescriptor);
+	UE_API void SetDescriptor(const FPCGProceduralISMComponentDescriptor& InDescriptor);
 	const FPCGProceduralISMComponentDescriptor& GetDescriptor() const { return Descriptor; }
 
-	void SetRootLocation(const FVector& InRootLocation);
+	UE_API void SetRootLocation(const FVector& InRootLocation);
 
 	uint64 GetSettingsUID() const { return SettingsUID; }
 	void SetSettingsUID(uint64 InSettingsUID) { SettingsUID = InSettingsUID; }
@@ -335,12 +397,11 @@ protected:
 
 	UPROPERTY(Transient)
 	uint64 SettingsUID = -1; // purposefully a value that will never happen in data
-
-	// Cached raw pointer to ISM component
-	mutable UPCGProceduralISMComponent* CachedRawComponentPtr = nullptr;
 };
 
 namespace PCGManagedProceduralISMComponent
 {
-	UPCGManagedProceduralISMComponent* GetOrCreateManagedProceduralISMC(AActor* InTargetActor, UPCGComponent* InSourceComponent, uint64 InSettingsUID, const FPCGProceduralISMCBuilderParameters& InParams);
+	UPCGManagedProceduralISMComponent* GetOrCreateManagedProceduralISMC(AActor* InTargetActor, UPCGComponent* InSourceComponent, uint64 InSettingsUID, const FPCGProceduralISMCBuilderParameters& InParams, FPCGContext* OptionalContext = nullptr);
 }
+
+#undef UE_API

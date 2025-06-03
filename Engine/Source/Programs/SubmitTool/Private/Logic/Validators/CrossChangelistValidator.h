@@ -4,6 +4,7 @@
 
 #include "ValidatorBase.h"
 #include "ISourceControlChangelistState.h"
+
 class FCrossChangelistValidator : public FValidatorBase
 {
 public:
@@ -14,4 +15,10 @@ public:
 
 private:
 	bool CheckHeaderAndCppInDifferentChangelist(const TArray<FSourceControlChangelistStatePtr>& OtherChangelistsStates);
+	bool CheckForFilesInUncontrolledCLFile(const TSet<FString>& InUProjects, const TSet<FString>& InUEFNProjects);
+	TMap<FString, TArray<FString>> LoadUncontrolledCLs(const FString& InFile) const;
+
+	TSet<FString> ExtractUProjectFiles(const TArray<FString>& InFiles);
+	TSet<FString> ExtractUEFNProjectFiles(const TArray<FString>& InFiles);
+
 };

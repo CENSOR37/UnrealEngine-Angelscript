@@ -14,9 +14,11 @@
 
 namespace Chaos
 {
-	namespace Private
+
+namespace Private
 	{
-		class FPBDJointContainerSolver;
+		template <typename JointSolverType>
+		class TPBDJointContainerSolver;
 	}
 
 	/**
@@ -35,6 +37,8 @@ namespace Chaos
 
 		CHAOS_API void CalculateConstraintSpace(FVec3& OutXa, FMatrix33& OutRa, FVec3& OutXb, FMatrix33& OutRb) const;
 
+		
+
 		CHAOS_API bool IsConstraintEnabled() const;
 		CHAOS_API bool IsConstraintBroken() const;
 		CHAOS_API bool IsConstraintBreaking() const;
@@ -50,6 +54,8 @@ namespace Chaos
 
 		CHAOS_API const FPBDJointSettings& GetSettings() const;
 		const FPBDJointSettings& GetJointSettings() const { return GetSettings(); }	//needed for property macros
+	
+		void SetJointState(const class FPBDJointState& NewState);
 
 		// Note that this is the "regular" way to change any settings, but note that if it results
 		// in a change of state/mode there may be some overhead. For simple/numerical changes, it
@@ -115,6 +121,9 @@ namespace Chaos
 		UE_DEPRECATED(5.2, "No longer used")
 		CHAOS_API int32 GetConstraintColor() const;
 
+		void SetConstraintContainer(FPBDConstraintContainer* NewConstraintContainer) { ConstraintContainer = NewConstraintContainer;  }
+		bool IsInContainer(FPBDConstraintContainer* TestContainer) { return TestContainer == ConstraintContainer;  }
+
 	protected:
 		using Base::ConstraintIndex;
 		using Base::ConcreteContainer;
@@ -169,7 +178,7 @@ namespace Chaos
 		CHAOS_API virtual ~FPBDJointConstraints();
 
 		/**
-		 * Get the solver settings (used by FPBDJointContainerSolver)
+		 * Get the solver settings (used by TPBDJointContainerSolver)
 		*/
 		CHAOS_API const FPBDJointSolverSettings& GetSettings() const;
 
@@ -180,9 +189,10 @@ namespace Chaos
 
 		/**
 		* Whether to use a linear or non-linear joint solver. Non-linear is more stable but much more expensive.
-		* A linear solver is used by default (see FPBDJointSolverSettings).
+		* A linear solver is used by default. This API is deprecated. See FPBDJointSettings::bUseLinearSolver instead. 
 		*/
-		void SetUseLinearJointSolver(const bool bInEnable) { Settings.bUseLinearSolver = bInEnable; }
+		UE_DEPRECATED(5.5, "No longer used, see per-constraint flag in FPBDJointSettings::bUseLinearSolver")
+		void SetUseLinearJointSolver(const bool bInEnable) { }
 
 		/**
 		* Whether to use simd in single precision on the linear joint solver. 
@@ -207,6 +217,8 @@ namespace Chaos
 		CHAOS_API FConstraintContainerHandle* AddConstraint(const FParticlePair& InConstrainedParticles, const FRigidTransform3& WorldConstraintFrame);
 		CHAOS_API FConstraintContainerHandle* AddConstraint(const FParticlePair& InConstrainedParticles, const FTransformPair& ConnectorTransforms);
 		CHAOS_API FConstraintContainerHandle* AddConstraint(const FParticlePair& InConstrainedParticles, const FPBDJointSettings& InConstraintSettings);
+
+		void SetConstraintState(int32 ConstraintIndex, const FPBDJointState& InState);
 
 		/**
 		 * Remove the specified constraint.
@@ -347,6 +359,11 @@ namespace Chaos
 		CHAOS_API void SetAngularDrivePositionTarget(int32 ConstraintIndex, FRotation3 InAngularDrivePositionTarget);
 
 		/**
+		 * Set the option to use linear solver for a constraint by index
+		*/
+		CHAOS_API void SetUseLinearSolver(int32 ConstraintIndex, bool InbUseLinearSolver);
+
+		/**
 		* The total linear impulse applied by the constraint
 		*/
 		CHAOS_API FVec3 GetConstraintLinearImpulse(int32 ConstraintIndex) const;
@@ -387,38 +404,48 @@ namespace Chaos
 		CHAOS_API int32 GetConstraintLevel(int32 ConstraintIndex) const;
 		CHAOS_API int32 GetConstraintColor(int32 ConstraintIndex) const;
 
-		// @todo(chaos): functionality no longer supported here (see FPBDJointContainerSolver)
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		// This will force a re-evaluation of the sorting of constraints - needed if objects switch
+		// between kinematic/dynamic, for example.
+		void MarkJointsDirty() { bJointsDirty = true; }
+
+		// @todo(chaos): functionality no longer supported here (see TPBDJointContainerSolver)
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void AddBodies(FSolverBodyContainer& SolverBodyContainer) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void GatherInput(const FReal Dt){}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void ScatterOutput(const FReal Dt){}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void ApplyPositionConstraints(const FReal Dt, const int32 It, const int32 NumIts) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void ApplyVelocityConstraints(const FReal Dt, const int32 It, const int32 NumIts) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void ApplyProjectionConstraints(const FReal Dt, const int32 It, const int32 NumIts) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void AddBodies(const TArrayView<int32>& ConstraintIndices, FSolverBodyContainer& SolverBodyContainer) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void GatherInput(const TArrayView<int32>& ConstraintIndices, const FReal Dt) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void ScatterOutput(const TArrayView<int32>& ConstraintIndices, const FReal Dt) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void ApplyPositionConstraints(const TArrayView<int32>& ConstraintIndices, const FReal Dt, const int32 It, const int32 NumIts) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void ApplyVelocityConstraints(const TArrayView<int32>& ConstraintIndices, const FReal Dt, const int32 It, const int32 NumIts) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void ApplyProjectionConstraints(const TArrayView<int32>& ConstraintIndices, const FReal Dt, const int32 It, const int32 NumIts) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void GatherInput(const int32 ConstraintIndex, const FReal Dt) {}
-		UE_DEPRECATED(5.2, "Joint Solver API moved to FPBDJointContainerSolver")
+		UE_DEPRECATED(5.2, "Joint Solver API moved to TPBDJointContainerSolver")
 		void ScatterOutput(const int32 ConstraintIndex, const FReal Dt) {}
+
+		bool GetUseLinearSolver() { return bUseLinearSolver; }
+
+		void SetUseLinearSolver(const bool bUseLinearSolverIn) { bUseLinearSolver = bUseLinearSolverIn; }
 
 	private:
 		friend class FPBDJointConstraintHandle;
+
+		friend struct FPBDJointCombinedConstraints;
 
 		CHAOS_API void GetConstrainedParticleIndices(const int32 ConstraintIndex, int32& Index0, int32& Index1) const;
 		CHAOS_API void CalculateConstraintSpace(int32 ConstraintIndex, FVec3& OutX0, FMatrix33& OutR0, FVec3& OutX1, FMatrix33& OutR1) const;
@@ -444,6 +471,23 @@ namespace Chaos
 		bool bJointsDirty;
 
 		FJointBreakCallback BreakCallback;
+
+		bool bUseLinearSolver;
+
 	};
+
+	struct FPBDJointCombinedConstraints
+	{
+		CHAOS_API FPBDJointCombinedConstraints();
+		void ConvertLinearConstraintToNonLinear(const int32 LinearConstraintIndex);
+		void ConvertNonLinearConstraintToLinear(const int32 NonLinearConstraintIndex);
+		CHAOS_API void MergeLinearConstraintsIntoNonLinearConstraints();
+		CHAOS_API void MergeNonLinearConstraintsIntoLinearConstraints();
+		int32 NumConstraints() { return LinearConstraints.NumConstraints() + NonLinearConstraints.NumConstraints(); }
+
+		FPBDJointConstraints LinearConstraints;
+		FPBDJointConstraints NonLinearConstraints;
+	};
+	
 
 }

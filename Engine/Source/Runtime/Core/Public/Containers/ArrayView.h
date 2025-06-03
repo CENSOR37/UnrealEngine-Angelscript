@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Containers/ContainersFwd.h" // IWYU pragma: export
 #include "Misc/AssertionMacros.h"
 #include "Misc/ReverseIterate.h"
 #include "Misc/IntrusiveUnsetOptionalState.h"
@@ -142,14 +143,14 @@ public:
 	static_assert(std::is_signed_v<SizeType>, "TArrayView only supports signed index types");
 
 	// Defaulted object behavior - we want compiler-generated functions rather than going through the generic range constructor.
-	TArrayView(const TArrayView&) = default;
+	[[nodiscard]] TArrayView(const TArrayView&) = default;
 	TArrayView& operator=(const TArrayView&) = default;
 	~TArrayView() = default;
 
 	/**
 	 * Constructor.
 	 */
-	TArrayView()
+	[[nodiscard]] TArrayView()
 		: DataPtr(nullptr)
 		, ArrayNum(0)
 	{
@@ -183,7 +184,7 @@ public:
 			!std::is_same_v<CVUnqualifiedOtherRangeType, TArrayView>
 		)
 	>
-	FORCEINLINE TArrayView(OtherRangeType&& Other)
+	[[nodiscard]] FORCEINLINE TArrayView(OtherRangeType&& Other)
 		: DataPtr(std::conditional_t<
 						TIsCompatibleRangeType<OtherRangeType>::Value,
 						TIsCompatibleRangeType<OtherRangeType>,
@@ -215,7 +216,7 @@ public:
 			!TIsTArrayView_V<CVUnqualifiedOtherRangeType>
 		)
 	>
-	FORCEINLINE TArrayView(OtherRangeType&& Other UE_LIFETIMEBOUND)
+	[[nodiscard]] FORCEINLINE TArrayView(OtherRangeType&& Other UE_LIFETIMEBOUND)
 		: DataPtr(std::conditional_t<
 			TIsCompatibleRangeType<OtherRangeType>::Value,
 			TIsCompatibleRangeType<OtherRangeType>,
@@ -245,7 +246,7 @@ public:
 		typename OtherElementType
 		UE_REQUIRES(UE::Core::ArrayView::Private::TIsCompatibleElementType_V<OtherElementType, ElementType>)
 	>
-	FORCEINLINE TArrayView(OtherElementType* InData UE_LIFETIMEBOUND, SizeType InCount)
+	[[nodiscard]] FORCEINLINE TArrayView(OtherElementType* InData UE_LIFETIMEBOUND, SizeType InCount)
 		: DataPtr(InData)
 		, ArrayNum(InCount)
 	{
@@ -257,7 +258,7 @@ public:
 	 *
 	 * The caller is responsible for ensuring that the view does not outlive the initializer list.
 	 */
-	FORCEINLINE TArrayView(std::initializer_list<ElementType> List UE_LIFETIMEBOUND)
+	[[nodiscard]] FORCEINLINE TArrayView(std::initializer_list<ElementType> List UE_LIFETIMEBOUND)
 		: DataPtr(UE::Core::ArrayView::Private::GetDataHelper(List))
 		, ArrayNum(GetNum(List))
 	{
@@ -270,12 +271,12 @@ public:
 	constexpr static bool bHasIntrusiveUnsetOptionalState = true;
 	using IntrusiveUnsetOptionalStateType = TArrayView;
 
-	explicit TArrayView(FIntrusiveUnsetOptionalState)
+	[[nodiscard]] explicit TArrayView(FIntrusiveUnsetOptionalState)
 		: DataPtr(nullptr)
 		, ArrayNum(-1)
 	{
 	}
-	bool operator==(FIntrusiveUnsetOptionalState) const
+	[[nodiscard]] bool operator==(FIntrusiveUnsetOptionalState) const
 	{
 		return ArrayNum == -1;
 	}
@@ -290,7 +291,7 @@ public:
 	 *
 	 * @returns Pointer to first array entry.
 	 */
-	FORCEINLINE ElementType* GetData() const
+	[[nodiscard]] FORCEINLINE ElementType* GetData() const
 	{
 		return DataPtr;
 	}
@@ -300,7 +301,7 @@ public:
 	 *
 	 * @returns Size in bytes of array type.
 	 */
-	FORCEINLINE static constexpr size_t GetTypeSize()
+	[[nodiscard]] FORCEINLINE static constexpr size_t GetTypeSize()
 	{
 		return sizeof(ElementType);
 	}
@@ -308,7 +309,7 @@ public:
 	/** 
 	 * Helper function returning the alignment of the inner type.
 	 */
-	FORCEINLINE static constexpr size_t GetTypeAlignment()
+	[[nodiscard]] FORCEINLINE static constexpr size_t GetTypeAlignment()
 	{
 		return alignof(ElementType);
 	}
@@ -354,7 +355,7 @@ public:
 	 *
 	 * @returns True if index is valid. False otherwise.
 	 */
-	FORCEINLINE bool IsValidIndex(SizeType Index) const
+	[[nodiscard]] FORCEINLINE bool IsValidIndex(SizeType Index) const
 	{
 		return (Index >= 0) && (Index < ArrayNum);
 	}
@@ -365,7 +366,7 @@ public:
 	 * @returns True if the array view is empty.
 	 * @see Num
 	 */
-	bool IsEmpty() const
+	[[nodiscard]] bool IsEmpty() const
 	{
 		return ArrayNum == 0;
 	}
@@ -375,13 +376,13 @@ public:
 	 *
 	 * @returns Number of elements in array.
 	 */
-	FORCEINLINE SizeType Num() const
+	[[nodiscard]] FORCEINLINE SizeType Num() const
 	{
 		return ArrayNum;
 	}
 
 	/** @returns Number of bytes used, excluding slack */
-	FORCEINLINE SIZE_T NumBytes() const
+	[[nodiscard]] FORCEINLINE SIZE_T NumBytes() const
 	{
 		return static_cast<SIZE_T>(ArrayNum) * sizeof(ElementType);
 	}
@@ -391,7 +392,7 @@ public:
 	 *
 	 * @returns Reference to indexed element.
 	 */
-	FORCEINLINE ElementType& operator[](SizeType Index) const
+	[[nodiscard]] FORCEINLINE ElementType& operator[](SizeType Index) const
 	{
 		RangeCheck(Index);
 		return GetData()[Index];
@@ -405,7 +406,7 @@ public:
 	 *
 	 * @returns Reference to n-th last element from the array.
 	 */
-	FORCEINLINE ElementType& Last(SizeType IndexFromTheEnd = 0) const
+	[[nodiscard]] FORCEINLINE ElementType& Last(SizeType IndexFromTheEnd = 0) const
 	{
 		RangeCheck(ArrayNum - IndexFromTheEnd - 1);
 		return GetData()[ArrayNum - IndexFromTheEnd - 1];
@@ -512,7 +513,7 @@ public:
 	 *
 	 * @returns True if found. False otherwise.
 	 */
-	FORCEINLINE bool Find(const ElementType& Item, SizeType& Index) const
+	[[nodiscard]] FORCEINLINE bool Find(const ElementType& Item, SizeType& Index) const
 	{
 		Index = this->Find(Item);
 		return Index != static_cast<SizeType>(INDEX_NONE);
@@ -525,7 +526,7 @@ public:
 	 *
 	 * @returns Index of the found element. INDEX_NONE otherwise.
 	 */
-	SizeType Find(const ElementType& Item) const
+	[[nodiscard]] SizeType Find(const ElementType& Item) const
 	{
 		const ElementType* RESTRICT Start = GetData();
 		for (const ElementType* RESTRICT Data = Start, *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
@@ -546,10 +547,29 @@ public:
 	 *
 	 * @returns True if found. False otherwise.
 	 */
-	FORCEINLINE bool FindLast(const ElementType& Item, SizeType& Index) const
+	[[nodiscard]] FORCEINLINE bool FindLast(const ElementType& Item, SizeType& Index) const
 	{
 		Index = this->FindLast(Item);
 		return Index != static_cast<SizeType>(INDEX_NONE);
+	}
+
+	/**
+	 * Finds element within the array starting from the end.
+	 *
+	 * @param Item Item to look for.
+	 * @returns Index of the found element. INDEX_NONE otherwise.
+	 */
+	[[nodiscard]] SizeType FindLast(const ElementType& Item) const
+	{
+		for (const ElementType* RESTRICT Start = GetData(), *RESTRICT Data = Start + ArrayNum; Data != Start; )
+		{
+			--Data;
+			if (*Data == Item)
+			{
+				return static_cast<SizeType>(Data - Start);
+			}
+		}
+		return static_cast<SizeType>(INDEX_NONE);
 	}
 
 	/**
@@ -561,7 +581,7 @@ public:
 	 * @returns Index of the found element. INDEX_NONE otherwise.
 	 */
 	template <typename Predicate>
-	SizeType FindLastByPredicate(Predicate Pred, SizeType StartIndex) const
+	[[nodiscard]] SizeType FindLastByPredicate(Predicate Pred, SizeType StartIndex) const
 	{
 		check(StartIndex >= 0 && StartIndex <= this->Num());
 		for (const ElementType* RESTRICT Start = GetData(), *RESTRICT Data = Start + StartIndex; Data != Start; )
@@ -583,7 +603,7 @@ public:
 	* @returns Index of the found element. INDEX_NONE otherwise.
 	*/
 	template <typename Predicate>
-	FORCEINLINE SizeType FindLastByPredicate(Predicate Pred) const
+	[[nodiscard]] FORCEINLINE SizeType FindLastByPredicate(Predicate Pred) const
 	{
 		return FindLastByPredicate(Pred, ArrayNum);
 	}
@@ -598,7 +618,7 @@ public:
 	 *          found.
 	 */
 	template <typename KeyType>
-	SizeType IndexOfByKey(const KeyType& Key) const
+	[[nodiscard]] SizeType IndexOfByKey(const KeyType& Key) const
 	{
 		const ElementType* RESTRICT Start = GetData();
 		for (const ElementType* RESTRICT Data = Start, *RESTRICT DataEnd = Start + ArrayNum; Data != DataEnd; ++Data)
@@ -620,7 +640,7 @@ public:
 	 *          found.
 	 */
 	template <typename Predicate>
-	SizeType IndexOfByPredicate(Predicate Pred) const
+	[[nodiscard]] SizeType IndexOfByPredicate(Predicate Pred) const
 	{
 		const ElementType* RESTRICT Start = GetData();
 		for (const ElementType* RESTRICT Data = Start, *RESTRICT DataEnd = Start + ArrayNum; Data != DataEnd; ++Data)
@@ -642,7 +662,7 @@ public:
 	 * @returns Pointer to the first matching element, or nullptr if none is found.
 	 */
 	template <typename KeyType>
-	ElementType* FindByKey(const KeyType& Key) const
+	[[nodiscard]] ElementType* FindByKey(const KeyType& Key) const
 	{
 		for (ElementType* RESTRICT Data = GetData(), *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
 		{
@@ -664,7 +684,7 @@ public:
 	 *         true, or nullptr if none is found.
 	 */
 	template <typename Predicate>
-	ElementType* FindByPredicate(Predicate Pred) const
+	[[nodiscard]] ElementType* FindByPredicate(Predicate Pred) const
 	{
 		for (ElementType* RESTRICT Data = GetData(), *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
 		{
@@ -686,7 +706,7 @@ public:
 	 *          the subset of elements for which the functor returns true.
 	 */
 	template <typename Predicate>
-	TArray<std::remove_const_t<ElementType>> FilterByPredicate(Predicate Pred) const
+	[[nodiscard]] TArray<std::remove_const_t<ElementType>> FilterByPredicate(Predicate Pred) const
 	{
 		TArray<std::remove_const_t<ElementType>> FilterResults;
 		for (const ElementType* RESTRICT Data = GetData(), *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
@@ -705,7 +725,7 @@ public:
 	 * @returns	True if found. False otherwise.
 	 */
 	template <typename ComparisonType>
-	bool Contains(const ComparisonType& Item) const
+	[[nodiscard]] bool Contains(const ComparisonType& Item) const
 	{
 		for (const ElementType* RESTRICT Data = GetData(), *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
 		{
@@ -725,7 +745,7 @@ public:
 	 * @returns	True if found. False otherwise.
 	 */
 	template <typename Predicate>
-	FORCEINLINE bool ContainsByPredicate(Predicate Pred) const
+	[[nodiscard]] FORCEINLINE bool ContainsByPredicate(Predicate Pred) const
 	{
 		return FindByPredicate(Pred) != nullptr;
 	}
@@ -735,10 +755,10 @@ public:
 	 * DO NOT USE DIRECTLY
 	 * STL-like iterators to enable range-based for loop support.
 	 */
-	FORCEINLINE ElementType*                         begin () const { return GetData(); }
-	FORCEINLINE ElementType*                         end   () const { return GetData() + Num(); }
-	FORCEINLINE TReversePointerIterator<ElementType> rbegin() const { return TReversePointerIterator<ElementType>(GetData() + Num()); }
-	FORCEINLINE TReversePointerIterator<ElementType> rend  () const { return TReversePointerIterator<ElementType>(GetData()); }
+	[[nodiscard]] FORCEINLINE ElementType*                         begin () const { return GetData(); }
+	[[nodiscard]] FORCEINLINE ElementType*                         end   () const { return GetData() + Num(); }
+	[[nodiscard]] FORCEINLINE TReversePointerIterator<ElementType> rbegin() const { return TReversePointerIterator<ElementType>(GetData() + Num()); }
+	[[nodiscard]] FORCEINLINE TReversePointerIterator<ElementType> rend  () const { return TReversePointerIterator<ElementType>(GetData()); }
 
 public:
 	/**
@@ -826,7 +846,7 @@ template <
 	typename CVUnqualifiedOtherRangeType = std::remove_cv_t<std::remove_reference_t<OtherRangeType>>
 	UE_REQUIRES(TIsContiguousContainer<CVUnqualifiedOtherRangeType>::Value && TIsTArrayView_V<CVUnqualifiedOtherRangeType>)
 >
-auto MakeArrayView(OtherRangeType&& Other)
+[[nodiscard]] auto MakeArrayView(OtherRangeType&& Other)
 {
 	return TArrayView<std::remove_pointer_t<decltype(GetData(DeclVal<OtherRangeType&>()))>>(Forward<OtherRangeType>(Other));
 }
@@ -835,19 +855,19 @@ template <
 	typename CVUnqualifiedOtherRangeType = std::remove_cv_t<std::remove_reference_t<OtherRangeType>>
 	UE_REQUIRES(TIsContiguousContainer<CVUnqualifiedOtherRangeType>::Value && !TIsTArrayView_V<CVUnqualifiedOtherRangeType>)
 >
-auto MakeArrayView(OtherRangeType&& Other UE_LIFETIMEBOUND)
+[[nodiscard]] auto MakeArrayView(OtherRangeType&& Other UE_LIFETIMEBOUND)
 {
 	return TArrayView<std::remove_pointer_t<decltype(GetData(DeclVal<OtherRangeType&>()))>>(Forward<OtherRangeType>(Other));
 }
 
 template<typename ElementType>
-TArrayView<ElementType> MakeArrayView(ElementType* Pointer UE_LIFETIMEBOUND, int32 Size)
+[[nodiscard]] TArrayView<ElementType> MakeArrayView(ElementType* Pointer UE_LIFETIMEBOUND, int32 Size)
 {
 	return TArrayView<ElementType>(Pointer, Size);
 }
 
 template <typename ElementType>
-TArrayView<const ElementType> MakeArrayView(std::initializer_list<ElementType> List UE_LIFETIMEBOUND)
+[[nodiscard]] TArrayView<const ElementType> MakeArrayView(std::initializer_list<ElementType> List UE_LIFETIMEBOUND)
 {
 	return TArrayView<const ElementType>(List.begin(), List.size());
 }
@@ -857,7 +877,7 @@ template <
 	typename CVUnqualifiedOtherRangeType = std::remove_cv_t<std::remove_reference_t<OtherRangeType>>
 	UE_REQUIRES(TIsContiguousContainer<CVUnqualifiedOtherRangeType>::Value && TIsTArrayView_V<CVUnqualifiedOtherRangeType>)
 >
-auto MakeConstArrayView(OtherRangeType&& Other)
+[[nodiscard]] auto MakeConstArrayView(OtherRangeType&& Other)
 {
 	return TArrayView<const std::remove_pointer_t<decltype(GetData(DeclVal<OtherRangeType&>()))>>(Forward<OtherRangeType>(Other));
 }
@@ -866,19 +886,19 @@ template <
 	typename CVUnqualifiedOtherRangeType = std::remove_cv_t<std::remove_reference_t<OtherRangeType>>
 	UE_REQUIRES(TIsContiguousContainer<CVUnqualifiedOtherRangeType>::Value && !TIsTArrayView_V<CVUnqualifiedOtherRangeType>)
 >
-auto MakeConstArrayView(OtherRangeType&& Other UE_LIFETIMEBOUND)
+[[nodiscard]] auto MakeConstArrayView(OtherRangeType&& Other UE_LIFETIMEBOUND)
 {
 	return TArrayView<const std::remove_pointer_t<decltype(GetData(DeclVal<OtherRangeType&>()))>>(Forward<OtherRangeType>(Other));
 }
 
 template<typename ElementType>
-TArrayView<const ElementType> MakeConstArrayView(const ElementType* Pointer UE_LIFETIMEBOUND, int32 Size)
+[[nodiscard]] TArrayView<const ElementType> MakeConstArrayView(const ElementType* Pointer UE_LIFETIMEBOUND, int32 Size)
 {
 	return TArrayView<const ElementType>(Pointer, Size);
 }
 
 template <typename ElementType>
-TArrayView<const ElementType> MakeConstArrayView(std::initializer_list<ElementType> List UE_LIFETIMEBOUND)
+[[nodiscard]] TArrayView<const ElementType> MakeConstArrayView(std::initializer_list<ElementType> List UE_LIFETIMEBOUND)
 {
 	return TArrayView<const ElementType>(List.begin(), List.size());
 }
@@ -904,7 +924,7 @@ template <
 	typename ElementType
 	UE_REQUIRES(std::is_convertible_v<decltype(GetData(std::declval<RangeType&>())), const ElementType*>)
 >
-bool operator==(RangeType&& Lhs, TArrayView<ElementType> Rhs)
+[[nodiscard]] bool operator==(RangeType&& Lhs, TArrayView<ElementType> Rhs)
 {
 	auto Count = GetNum(Lhs);
 	return Count == Rhs.Num() && CompareItems(GetData(Lhs), Rhs.GetData(), Count);
@@ -915,7 +935,7 @@ template <
 	typename ElementType
 	UE_REQUIRES(std::is_convertible_v<decltype(GetData(std::declval<RangeType&>())), const ElementType*>)
 >
-bool operator==(TArrayView<ElementType> Lhs, RangeType&& Rhs)
+[[nodiscard]] bool operator==(TArrayView<ElementType> Lhs, RangeType&& Rhs)
 {
 	return (Rhs == Lhs);
 }
@@ -932,7 +952,7 @@ template <
 	typename ElementType
 	UE_REQUIRES(std::is_convertible_v<decltype(GetData(std::declval<RangeType&>())), const ElementType*>)
 >
-bool operator!=(RangeType&& Lhs, TArrayView<ElementType> Rhs)
+[[nodiscard]] bool operator!=(RangeType&& Lhs, TArrayView<ElementType> Rhs)
 {
 	return !(Lhs == Rhs);
 }
@@ -942,7 +962,7 @@ template <
 	typename ElementType
 	UE_REQUIRES(std::is_convertible_v<decltype(GetData(std::declval<RangeType&>())), const ElementType*>)
 >
-bool operator!=(TArrayView<ElementType> Lhs, RangeType&& Rhs)
+[[nodiscard]] bool operator!=(TArrayView<ElementType> Lhs, RangeType&& Rhs)
 {
 	return !(Rhs == Lhs);
 }
@@ -950,7 +970,7 @@ bool operator!=(TArrayView<ElementType> Lhs, RangeType&& Rhs)
 
 template<typename InElementType, typename InAllocatorType>
 template<typename OtherElementType, typename OtherSizeType>
-FORCEINLINE TArray<InElementType, InAllocatorType>::TArray(const TArrayView<OtherElementType, OtherSizeType>& Other)
+[[nodiscard]] FORCEINLINE TArray<InElementType, InAllocatorType>::TArray(const TArrayView<OtherElementType, OtherSizeType>& Other)
 {
 	CopyToEmpty(Other.GetData(), Other.Num(), 0);
 }

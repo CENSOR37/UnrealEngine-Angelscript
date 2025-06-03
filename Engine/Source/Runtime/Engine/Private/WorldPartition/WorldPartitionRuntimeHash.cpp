@@ -13,6 +13,7 @@
 #include "WorldPartition/DataLayer/DataLayerInstanceNames.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
 #include "Misc/ArchiveMD5.h"
+#include "Cooker/CookEvents.h"
 #if WITH_EDITOR
 #include "WorldPartition/Cook/WorldPartitionCookPackage.h"
 #include "WorldPartition/Cook/WorldPartitionCookPackageContextInterface.h"
@@ -23,6 +24,18 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WorldPartitionRuntimeHash)
 
 #define LOCTEXT_NAMESPACE "WorldPartition"
+
+ENGINE_API float GSlowStreamingRatio = 0.25f;
+static FAutoConsoleVariableRef CVarSlowStreamingRatio(
+	TEXT("wp.Runtime.SlowStreamingRatio"),
+	GSlowStreamingRatio,
+	TEXT("Ratio of DistanceToCell / LoadingRange to use to determine if World Partition streaming is considered to be slow"));
+
+ENGINE_API float GSlowStreamingWarningFactor = 2.f;
+static FAutoConsoleVariableRef CVarSlowStreamingWarningFactor(
+	TEXT("wp.Runtime.SlowStreamingWarningFactor"),
+	GSlowStreamingWarningFactor,
+	TEXT("Factor of wp.Runtime.SlowStreamingRatio we want to start notifying the user"));
 
 ENGINE_API float GBlockOnSlowStreamingRatio = 0.25f;
 static FAutoConsoleVariableRef CVarBlockOnSlowStreamingRatio(
@@ -35,6 +48,23 @@ static FAutoConsoleVariableRef CVarBlockOnSlowStreamingWarningFactor(
 	TEXT("wp.Runtime.BlockOnSlowStreamingWarningFactor"),
 	GBlockOnSlowStreamingWarningFactor,
 	TEXT("Factor of wp.Runtime.BlockOnSlowStreamingRatio we want to start notifying the user"));
+
+const TCHAR* EnumToString(EWorldPartitionStreamingPerformance InStreamingPerformance)
+{
+	switch (InStreamingPerformance)
+	{
+	case EWorldPartitionStreamingPerformance::Immediate:
+		return TEXT("Immediate");
+	case EWorldPartitionStreamingPerformance::Critical:
+		return TEXT("Critical");
+	case EWorldPartitionStreamingPerformance::Slow:
+		return TEXT("Slow");
+	case EWorldPartitionStreamingPerformance::Good:
+		return TEXT("Good");
+	}
+	ensure(false);
+	return TEXT("Unknown");
+}
 
 #if DO_CHECK
 void URuntimeHashExternalStreamingObjectBase::BeginDestroy()
@@ -202,21 +232,52 @@ UWorldPartitionRuntimeCell* UWorldPartitionRuntimeHash::CreateRuntimeCell(UClass
 
 EWorldPartitionStreamingPerformance UWorldPartitionRuntimeHash::GetStreamingPerformanceForCell(const UWorldPartitionRuntimeCell* Cell) const
 {
-	check(Cell->GetBlockOnSlowLoading());
+	return EWorldPartitionStreamingPerformance::Good;
+}
 
-	if (Cell->RuntimeCellData->bCachedWasRequestedByBlockingSource)
+EWorldPartitionStreamingPerformance UWorldPartitionRuntimeHash::GetStreamingPerformanceForCell(const UWorldPartitionRuntimeCell* Cell, bool& bOutShouldBlock) const
+{
+	EWorldPartitionStreamingPerformance BlockingPerformance = EWorldPartitionStreamingPerformance::Good;
+	if (Cell->GetBlockOnSlowLoading() && Cell->RuntimeCellData->bCachedWasRequestedByBlockingSource)
 	{
-		if (Cell->RuntimeCellData->CachedMinBlockOnSlowStreamingRatio < GBlockOnSlowStreamingRatio)
+		if (Cell->RuntimeCellData->CachedMinBlockOnSlowStreamingRatio <= 0.0)
 		{
-			return EWorldPartitionStreamingPerformance::Critical;
+			BlockingPerformance = EWorldPartitionStreamingPerformance::Immediate;
+		}
+		else if (Cell->RuntimeCellData->CachedMinBlockOnSlowStreamingRatio < GBlockOnSlowStreamingRatio)
+		{
+			BlockingPerformance = EWorldPartitionStreamingPerformance::Critical;
 		}
 		else if (Cell->RuntimeCellData->CachedMinBlockOnSlowStreamingRatio < (GBlockOnSlowStreamingRatio * GBlockOnSlowStreamingWarningFactor))
 		{
-			return EWorldPartitionStreamingPerformance::Slow;
+			BlockingPerformance = EWorldPartitionStreamingPerformance::Slow;
 		}
 	}
 
-	return EWorldPartitionStreamingPerformance::Good;
+	EWorldPartitionStreamingPerformance NonBlockingPerformance = EWorldPartitionStreamingPerformance::Good;
+	if (Cell->RuntimeCellData->CachedMinSlowStreamingRatio <= 0.0)
+	{
+		NonBlockingPerformance = EWorldPartitionStreamingPerformance::Immediate;
+	}
+	else if (Cell->RuntimeCellData->CachedMinSlowStreamingRatio < GSlowStreamingRatio)
+	{
+		NonBlockingPerformance = EWorldPartitionStreamingPerformance::Critical;
+	}
+	else if (Cell->RuntimeCellData->CachedMinSlowStreamingRatio < (GSlowStreamingRatio * GSlowStreamingWarningFactor))
+	{
+		NonBlockingPerformance = EWorldPartitionStreamingPerformance::Slow;
+	}
+
+	if (BlockingPerformance >= NonBlockingPerformance)
+	{
+		bOutShouldBlock = BlockingPerformance >= EWorldPartitionStreamingPerformance::Critical;
+		return BlockingPerformance;
+	}
+	else
+	{
+		bOutShouldBlock = false;
+		return NonBlockingPerformance;
+	}
 }
 
 URuntimeHashExternalStreamingObjectBase* UWorldPartitionRuntimeHash::CreateExternalStreamingObject(TSubclassOf<URuntimeHashExternalStreamingObjectBase> InClass, UObject* InOuter, UWorld* InOuterWorld)
@@ -231,19 +292,13 @@ void UWorldPartitionRuntimeHash::PrepareEditorGameWorld()
 {
 	// Mark always loaded actors so that the Level will force reference to these actors for PIE.
 	// These actor will then be duplicated for PIE during the PIE world duplication process
-	ForceExternalActorLevelReference(/*bForceExternalActorLevelReferenceForPIE*/true);
+	ForceExternalActorLevelReference(/*bForceExternalActorLevelReference*/true);
 }
 
 void UWorldPartitionRuntimeHash::ShutdownEditorGameWorld()
 {
 	// Unmark always loaded actors
-	ForceExternalActorLevelReference(/*bForceExternalActorLevelReferenceForPIE*/false);
-
-	// Release references (will unload actors that were not already loaded in the Editor)
-	{
-		FWorldPartitionLoadingContext::FDeferred LoadingContext;
-		AlwaysLoadedActorsForPIE.Empty();
-	}
+	ForceExternalActorLevelReference(/*bForceExternalActorLevelReference*/false);
 }
 
 bool UWorldPartitionRuntimeHash::GenerateStreaming(class UWorldPartitionStreamingPolicy* StreamingPolicy, const IStreamingGenerationContext* StreamingGenerationContext, TArray<FString>* OutPackagesToGenerate)
@@ -254,6 +309,12 @@ bool UWorldPartitionRuntimeHash::GenerateStreaming(class UWorldPartitionStreamin
 void UWorldPartitionRuntimeHash::FlushStreamingContent()
 {
 	PackagesToGenerateForCook.Empty();
+
+	// Release references (will unload actors that were not already loaded in the editor)
+	{
+		FWorldPartitionLoadingContext::FDeferred LoadingContext;
+		EditorAlwaysLoadedActor.Empty();
+	}
 }
 
 bool UWorldPartitionRuntimeHash::PopulateCellActorInstances(const TArray<const IStreamingGenerationContext::FActorSetInstance*>& ActorSetInstances, bool bIsMainWorldPartition, bool bIsCellAlwaysLoaded, TArray<IStreamingGenerationContext::FActorInstance>& OutCellActorInstances)
@@ -307,7 +368,7 @@ bool UWorldPartitionRuntimeHash::PopulateCellActorInstances(const TArray<const I
 	{
 		if (AActor* AlwaysLoadedActor = FindObject<AActor>(nullptr, *ActorDescView->GetActorSoftPath().ToString()))
 		{
-			AlwaysLoadedActorsForPIE.Emplace(Reference, AlwaysLoadedActor);
+			EditorAlwaysLoadedActor.Emplace(Reference, AlwaysLoadedActor);
 		}
 	}
 
@@ -346,15 +407,6 @@ void UWorldPartitionRuntimeHash::PopulateRuntimeCell(UWorldPartitionRuntimeCell*
 			if (AActor* Actor = FindObject<AActor>(nullptr, *ActorDescView.GetActorSoftPath().ToString()))
 			{
 				RuntimeCell->UnsavedActorsContainer->Actors.Add(Actor->GetFName(), Actor);
-
-				// Handle child actors
-				Actor->ForEachComponent<UChildActorComponent>(true, [RuntimeCell](UChildActorComponent* ChildActorComponent)
-				{
-					if (AActor* ChildActor = ChildActorComponent->GetChildActor())
-					{
-						RuntimeCell->UnsavedActorsContainer->Actors.Add(ChildActor->GetFName(), ChildActor);
-					}
-				});
 			}
 		}
 	}
@@ -425,7 +477,7 @@ void UWorldPartitionRuntimeHash::DumpStateLog(FHierarchicalLogArchive& Ar) const
 
 		if (!IsRunningCookCommandlet())
 		{
-			for (const FAlwaysLoadedActorForPIE& AlwaysLoadedActor : AlwaysLoadedActorsForPIE)
+			for (const FEditorAlwaysLoadedActor& AlwaysLoadedActor : EditorAlwaysLoadedActor)
 			{
 				if (AlwaysLoadedActor.Actor.IsValid())
 				{
@@ -466,16 +518,16 @@ void UWorldPartitionRuntimeHash::DumpStateLog(FHierarchicalLogArchive& Ar) const
 	Ar.Printf(TEXT(""));
 }
 
-void UWorldPartitionRuntimeHash::ForceExternalActorLevelReference(bool bForceExternalActorLevelReferenceForPIE)
+void UWorldPartitionRuntimeHash::ForceExternalActorLevelReference(bool bForceExternalActorLevelReference)
 {
 	// Do this only on non game worlds prior to PIE so that always loaded actors get duplicated with the world
 	if (!GetWorld()->IsGameWorld())
 	{
-		for (const FAlwaysLoadedActorForPIE& AlwaysLoadedActor : AlwaysLoadedActorsForPIE)
+		for (const FEditorAlwaysLoadedActor& AlwaysLoadedActor : EditorAlwaysLoadedActor)
 		{
 			if (AActor* Actor = AlwaysLoadedActor.Actor.Get())
 			{
-				Actor->SetForceExternalActorLevelReferenceForPIE(bForceExternalActorLevelReferenceForPIE);
+				Actor->SetForceExternalActorLevelReferenceForPIE(bForceExternalActorLevelReference);
 			}
 		}
 	}
@@ -504,6 +556,44 @@ bool UWorldPartitionRuntimeHash::ResolveBlockOnSlowStreamingForCell(bool bInOwne
 	const bool bBlockOnSlowStreaming = DataLayersOverrideBlockOnSlowStreaming.IsSet() ? DataLayersOverrideBlockOnSlowStreaming.GetValue() : bInOwnerBlockOnSlowStreaming;
 	return bBlockOnSlowStreaming;
 }
+
+int32 UWorldPartitionRuntimeHash::GetDataLayersStreamingPriority(const TArray<const UDataLayerInstance*>& InCellDataLayerInstances) const
+{
+	if (InCellDataLayerInstances.Num() == 0)
+	{
+		return 0;
+	}
+
+	bool bDetectedMismatch = false;
+	int32 StreamingPriority = InCellDataLayerInstances[0]->GetStreamingPriority();
+	for (const UDataLayerInstance* DataLayerInstance : InCellDataLayerInstances)
+	{
+		bDetectedMismatch |= (StreamingPriority != DataLayerInstance->GetStreamingPriority());
+		StreamingPriority = FMath::Min(StreamingPriority, DataLayerInstance->GetStreamingPriority());
+	}
+
+#if !NO_LOGGING
+	if (bDetectedMismatch)
+	{
+		FStringBuilderBase HighestPriorityLayers;
+		FStringBuilderBase MismatchedLayers;
+		for (const UDataLayerInstance* DataLayerInstance : InCellDataLayerInstances)
+		{
+			if (StreamingPriority == DataLayerInstance->GetStreamingPriority())
+			{
+				HighestPriorityLayers.Appendf(TEXT("%s "), *DataLayerInstance->GetDataLayerShortName());
+			}
+			else
+			{
+				MismatchedLayers.Appendf(TEXT("%s "), *DataLayerInstance->GetDataLayerShortName());
+			}
+		}
+		UE_LOG(LogWorldPartition, Log, TEXT("Found data layers streaming priority mismatch. The following data layers (%s) have lower priority than (%s) - using the highest found priority (%d) for this cell."), MismatchedLayers.ToString(), HighestPriorityLayers.ToString(), StreamingPriority);
+	}
+#endif
+
+	return StreamingPriority;
+}
 #endif
 
 bool UWorldPartitionRuntimeHash::IsCellRelevantFor(bool bClientOnlyVisible) const
@@ -526,7 +616,13 @@ bool UWorldPartitionRuntimeHash::IsCellRelevantFor(bool bClientOnlyVisible) cons
 
 EWorldPartitionStreamingPerformance UWorldPartitionRuntimeHash::GetStreamingPerformance(const TSet<const UWorldPartitionRuntimeCell*>& CellsToActivate) const
 {
+	return EWorldPartitionStreamingPerformance::Good;
+}
+
+EWorldPartitionStreamingPerformance UWorldPartitionRuntimeHash::GetStreamingPerformance(const TSet<const UWorldPartitionRuntimeCell*>& CellsToActivate, bool& bOutShouldBlock) const
+{
 	EWorldPartitionStreamingPerformance StreamingPerformance = EWorldPartitionStreamingPerformance::Good;
+	bOutShouldBlock = false;
 
 	if (!CellsToActivate.IsEmpty() && GetWorld()->bMatchStarted)
 	{
@@ -534,15 +630,17 @@ EWorldPartitionStreamingPerformance UWorldPartitionRuntimeHash::GetStreamingPerf
 
 		for (const UWorldPartitionRuntimeCell* Cell : CellsToActivate)
 		{
-			if (Cell->GetBlockOnSlowLoading() && !Cell->IsAlwaysLoaded() && Cell->GetStreamingStatus() != LEVEL_Visible)
+			if (!Cell->IsAlwaysLoaded() && Cell->GetStreamingStatus() != LEVEL_Visible)
 			{
-				EWorldPartitionStreamingPerformance CellPerformance = GetStreamingPerformanceForCell(Cell);
+				bool bOutShouldBlockCell;
+				EWorldPartitionStreamingPerformance CellPerformance = GetStreamingPerformanceForCell(Cell, bOutShouldBlockCell);
+				bOutShouldBlock |= bOutShouldBlockCell;
 				// Cell Performance is worst than previous cell performance
 				if (CellPerformance > StreamingPerformance)
 				{
 					StreamingPerformance = CellPerformance;
 					// Early out performance is critical
-					if (StreamingPerformance == EWorldPartitionStreamingPerformance::Critical)
+					if (bOutShouldBlockCell && StreamingPerformance >= EWorldPartitionStreamingPerformance::Critical)
 					{
 						return StreamingPerformance;
 					}
@@ -765,5 +863,13 @@ EDataLayerRuntimeState FWorldPartitionStreamingContext::ResolveDataLayerRuntimeS
 	}
 	return Result;
 }
+
+#if WITH_EDITOR
+FWorldPartitionPackageHash URuntimeHashExternalStreamingObjectBase::GetGenerationHash() const
+{
+	// Dependencies URuntimeHashExternalStreamingObjectBase are correctly handled the standard discovery through UObjects mechanisms
+	return FWorldPartitionPackageHash();
+}
+#endif
 
 #undef LOCTEXT_NAMESPACE

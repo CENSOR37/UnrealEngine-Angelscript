@@ -10,7 +10,7 @@ namespace UnrealBuildTool.Rules
 	{
 		public GoogleARCoreBase(ReadOnlyTargetRules Target) : base(Target)
 		{
-			DeterministicWarningLevel = WarningLevel.Off; // __DATE__ __TIME__ in Private/GoogleARCoreXRTrackingSystem.cpp
+			CppCompileWarningSettings.DeterministicWarningLevel = WarningLevel.Off; // __DATE__ __TIME__ in Private/GoogleARCoreXRTrackingSystem.cpp
 
 			PublicIncludePathModuleNames.Add("TargetPlatform");
 
@@ -54,6 +54,10 @@ namespace UnrealBuildTool.Rules
 				PrivateDependencyModuleNames.AddRange(
 					new string[]
 					{
+						// Vulkan support for ARCore
+						"Vulkan",
+						"VulkanRHI",
+
 						"Launch",
 						"OpenGLDrv"
 					}

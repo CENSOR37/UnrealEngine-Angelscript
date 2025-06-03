@@ -4,23 +4,21 @@
 
 #include "Algo/Find.h"
 #include "Commandlets/AssetRegistryGenerator.h"
-#include "Containers/AnsiString.h"
 #include "Cooker/CompactBinaryTCP.h"
 #include "Cooker/CookDirector.h"
 #include "Cooker/CookGenerationHelper.h"
+#include "Cooker/CookLogPrivate.h"
 #include "Cooker/CookPackageData.h"
 #include "Cooker/CookPlatformManager.h"
 #include "HAL/Platform.h"
 #include "HAL/PlatformProcess.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
-#include "Logging/StructuredLog.h"
-#include "Logging/StructuredLogFormat.h"
 #include "Math/NumericLimits.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Char.h"
-#include "Misc/FeedbackContext.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Optional.h"
 #include "Misc/Parse.h"
 #include "Misc/ScopeLock.h"
 #include "PackageResultsMessage.h"
@@ -251,13 +249,14 @@ void FCookWorkerServer::AppendAssignments(TArrayView<FPackageData*> Assignments,
 	PackagesToAssignInfoPackages.Append(InfoPackages);
 }
 
-void FCookWorkerServer::AbortAllAssignments(TSet<FPackageData*>& OutPendingPackages, ECookDirectorThread TickThread)
+void FCookWorkerServer::AbortAllAssignments(TSet<FPackageData*>& OutPendingPackages, ECookDirectorThread TickThread,
+	int32 CurrentHeartbeat)
 {
 	FCommunicationScopeLock ScopeLock(this, TickThread, ETickAction::Queue);
-	AbortAllAssignmentsInLock(OutPendingPackages);
+	AbortAllAssignmentsInLock(OutPendingPackages, CurrentHeartbeat);
 }
 
-void FCookWorkerServer::AbortAllAssignmentsInLock(TSet<FPackageData*>& OutPendingPackages)
+void FCookWorkerServer::AbortAllAssignmentsInLock(TSet<FPackageData*>& OutPendingPackages, int32 CurrentHeartbeat)
 {
 	if (PendingPackages.Num())
 	{
@@ -282,14 +281,14 @@ void FCookWorkerServer::AbortAllAssignmentsInLock(TSet<FPackageData*>& OutPendin
 }
 
 void FCookWorkerServer::AbortAssignment(FPackageData& PackageData, ECookDirectorThread TickThread,
-	ENotifyRemote NotifyRemote)
+	int32 CurrentHeartbeat, ENotifyRemote NotifyRemote)
 {
 	FPackageData* PackageDataPtr = &PackageData;
-	AbortAssignments(TConstArrayView<FPackageData*>(&PackageDataPtr, 1), TickThread, NotifyRemote);
+	AbortAssignments(TConstArrayView<FPackageData*>(&PackageDataPtr, 1), TickThread, CurrentHeartbeat, NotifyRemote);
 }
 
 void FCookWorkerServer::AbortAssignments(TConstArrayView<FPackageData*> PackageDatas, ECookDirectorThread TickThread,
-	ENotifyRemote NotifyRemote)
+	int32 CurrentHeartbeat, ENotifyRemote NotifyRemote)
 {
 	FCommunicationScopeLock ScopeLock(this, TickThread, ETickAction::Queue);
 
@@ -315,13 +314,15 @@ void FCookWorkerServer::AbortAssignments(TConstArrayView<FPackageData*> PackageD
 	{
 		SendMessageInLock(FAbortPackagesMessage(MoveTemp(PackageNamesToMessage)));
 	}
+	LastAbortHeartbeatNumber = CurrentHeartbeat;
 }
 
-void FCookWorkerServer::AbortWorker(TSet<FPackageData*>& OutPendingPackages, ECookDirectorThread TickThread)
+void FCookWorkerServer::AbortWorker(TSet<FPackageData*>& OutPendingPackages, ECookDirectorThread TickThread,
+	int32 CurrentHeartbeat)
 {
 	FCommunicationScopeLock ScopeLock(this, TickThread, ETickAction::Tick);
 
-	AbortAllAssignmentsInLock(OutPendingPackages);
+	AbortAllAssignmentsInLock(OutPendingPackages, CurrentHeartbeat);
 	switch (ConnectStatus)
 	{
 	case EConnectStatus::Uninitialized: // Fall through
@@ -640,6 +641,7 @@ void FCookWorkerServer::TickWaitForDisconnect()
 		UE_CLOG(!bTerminateImmediately, LogCook, Warning,
 			TEXT("CookWorker process of CookWorkerServer %d failed to disconnect within %.0f seconds; we will terminate it."),
 			ProfileId, WaitForDisconnectTimeout);
+		bNeedCrashDiagnostics = true;
 		ShutdownRemoteProcess();
 		SendToState(EConnectStatus::LostConnection);
 	}
@@ -661,6 +663,17 @@ void FCookWorkerServer::PumpSendMessages()
 
 void FCookWorkerServer::SendPendingMessages()
 {
+	// If we aborted any packages, do not allow any new assignment messages to be sent until we receive an acknowledge of
+	// the abort. This prevents us from incorrectly assuming a package results message that was sent before the abort is
+	// the package results message after reassignment of that package, with new requested platforms, that we sent after
+	// the abort.
+	// Because we contractually are not allowed to send QueuedMessagesToSendAfterPackagesToAssign until after we have sent
+	// the assignment message, do not allow those to be sent out either.
+	if (LastReceivedHeartbeatNumber <= LastAbortHeartbeatNumber)
+	{
+		return;
+	}
+
 	SendPendingPackages();
 	for (UE::CompactBinaryTCP::FMarshalledMessage& MarshalledMessage : QueuedMessagesToSendAfterPackagesToAssign)
 	{
@@ -681,9 +694,12 @@ void FCookWorkerServer::SendPendingPackages()
 
 	TArray<FAssignPackageData> AssignDatas;
 	AssignDatas.Reserve(PackagesToAssign.Num());
-	TBitArray<> SessionPlatformNeedsCook;
+	TBitArray<> SessionPlatformNeedsCommit;
 	TArray<FPackageDataExistenceInfo> ExistenceInfos;
 	ExistenceInfos.Reserve(PackagesToAssignInfoPackages.Num());
+
+	ECookPhase CookPhase = Director.COTFS.GetCookPhase();
+	EReachability Reachability = CookPhase == ECookPhase::Cook ? EReachability::Runtime : EReachability::Build;
 
 	for (FPackageData* PackageData : PackagesToAssign)
 	{
@@ -691,20 +707,56 @@ void FCookWorkerServer::SendPendingPackages()
 		AssignData.ConstructData = PackageData->CreateConstructData();
 		AssignData.ParentGenerator = PackageData->GetParentGenerator();
 		AssignData.DoesGeneratedRequireGenerator = PackageData->DoesGeneratedRequireGenerator();
-		AssignData.Instigator = PackageData->GetInstigator();
+		AssignData.Reachability = Reachability;
+		AssignData.Instigator = PackageData->GetInstigator(Reachability);
 		AssignData.Urgency = PackageData->GetUrgency();
-		SessionPlatformNeedsCook.Init(false, OrderedSessionPlatforms.Num());
+		SessionPlatformNeedsCommit.Init(false, OrderedSessionPlatforms.Num());
+
 		int32 PlatformIndex = 0;
+		int32 NumNeedCommitPlatforms = 0;
 		for (const ITargetPlatform* SessionPlatform : OrderedSessionPlatforms)
 		{
 			FPackagePlatformData* PlatformData = PackageData->FindPlatformData(SessionPlatform);
-			SessionPlatformNeedsCook[PlatformIndex++] = PlatformData && PlatformData->NeedsCooking(SessionPlatform);
+			if (PlatformData && PlatformData->NeedsCommit(SessionPlatform, CookPhase))
+			{
+				SessionPlatformNeedsCommit[PlatformIndex] = true;
+				++NumNeedCommitPlatforms;
+			}
+			++PlatformIndex;
 		}
-		AssignData.NeedCookPlatforms = FDiscoveredPlatformSet(SessionPlatformNeedsCook);
+		// It should not have been added to PackagesToAssign if there are no platforms to commit
+		if (NumNeedCommitPlatforms == 0)
+		{
+			TStringBuilder<256> PlatformDataText;
+			for (const TPair<const ITargetPlatform*, FPackagePlatformData>& PlatformPair : PackageData->GetPlatformDatas())
+			{
+				PlatformDataText.Appendf(TEXT("{ %s: Reachable=%s, Committed=%s }, "),
+					PlatformPair.Key == CookerLoadingPlatformKey ? TEXT("CookerLoadingPlatform") : *PlatformPair.Key->PlatformName(),
+					PlatformPair.Value.IsReachable(CookPhase == ECookPhase::Cook
+						? EReachability::Runtime : EReachability::Build) ? TEXT("true") : TEXT("false"),
+					PlatformPair.Value.IsCommitted() ? TEXT("true") : TEXT("false"));
+			}
+			checkf(false,
+				TEXT("Package %s was assigned to worker, but at sendmessage time it has no platforms needing commit. State = %s. CookPhase = %s. [ %s ]"),
+				*PackageData->GetPackageName().ToString(), LexToString(PackageData->GetState()),
+					LexToString(CookPhase), *PlatformDataText);
+		}
+		AssignData.NeedCommitPlatforms = FDiscoveredPlatformSet(SessionPlatformNeedsCommit);
 		FAssignPackageExtraData* ExtraData = PackagesToAssignExtraDatas.Find(PackageData);
 		if (ExtraData)
 		{
-			AssignData.GeneratorPreviousGeneratedPackages = MoveTemp(ExtraData->GeneratorPreviousGeneratedPackages);
+			AssignData.GeneratorPerPlatformPreviousGeneratedPackages.Reserve(
+				ExtraData->GeneratorPerPlatformPreviousGeneratedPackages.Num());
+			for (TPair<const ITargetPlatform*, TMap<FName, FAssetPackageData>>& PlatformPair
+				: ExtraData->GeneratorPerPlatformPreviousGeneratedPackages)
+			{
+				int32 PlatformIdInt = OrderedSessionPlatforms.IndexOfByKey(PlatformPair.Key);
+				check(0 <= PlatformIdInt && PlatformIdInt <= MAX_uint8);
+				uint8 PlatformId = static_cast<uint8>(PlatformIdInt);
+				TMap<FName, FAssetPackageData>& DestMap
+					= AssignData.GeneratorPerPlatformPreviousGeneratedPackages.Add(PlatformId);
+				DestMap = MoveTemp(PlatformPair.Value);
+			}
 			AssignData.PerPackageCollectorMessages = MoveTemp(ExtraData->PerPackageCollectorMessages);
 		}
 	}
@@ -881,27 +933,105 @@ void FCookWorkerServer::HandleReceivedPackagePlatformMessages(FPackageData& Pack
 
 void FCookWorkerServer::SendMessage(const IMPCollectorMessage& Message, ECookDirectorThread TickThread)
 {
+	SendMessage(MarshalToCompactBinaryTCP(Message), TickThread);
+}
+
+void FCookWorkerServer::SendMessage(UE::CompactBinaryTCP::FMarshalledMessage&& Message,
+	ECookDirectorThread TickThread)
+{
 	FCommunicationScopeLock ScopeLock(this, TickThread, ETickAction::Tick);
-	SendMessageInLock(Message);
+	SendMessageInLock(MoveTemp(Message));
 }
 
 void FCookWorkerServer::AppendMessage(const IMPCollectorMessage& Message, ECookDirectorThread TickThread)
 {
+	AppendMessage(MarshalToCompactBinaryTCP(Message), TickThread);
+}
+
+void FCookWorkerServer::AppendMessage(UE::CompactBinaryTCP::FMarshalledMessage&& Message,
+	ECookDirectorThread TickThread)
+{
 	FCommunicationScopeLock ScopeLock(this, TickThread, ETickAction::Queue);
-	QueuedMessagesToSendAfterPackagesToAssign.Add(MarshalToCompactBinaryTCP(Message));
+	QueuedMessagesToSendAfterPackagesToAssign.Add(MoveTemp(Message));
 }
 
 void FCookWorkerServer::SendMessageInLock(const IMPCollectorMessage& Message)
 {
+	SendMessageInLock(MarshalToCompactBinaryTCP(Message));
+}
+
+void FCookWorkerServer::SendMessageInLock(UE::CompactBinaryTCP::FMarshalledMessage&& Message)
+{
 	if (TickState.TickAction == ETickAction::Tick)
 	{
-		UE::CompactBinaryTCP::TryWritePacket(Socket, SendBuffer, MarshalToCompactBinaryTCP(Message));
+		UE::CompactBinaryTCP::TryWritePacket(Socket, SendBuffer, MoveTemp(Message));
 	}
 	else
 	{
 		check(TickState.TickAction == ETickAction::Queue);
-		UE::CompactBinaryTCP::QueueMessage(SendBuffer, MarshalToCompactBinaryTCP(Message));
+		UE::CompactBinaryTCP::QueueMessage(SendBuffer, MoveTemp(Message));
 	}
+}
+
+FString WriteCookStatus(FPackageData& PackageData, TConstArrayView<const ITargetPlatform*> SessionPlatforms)
+{
+	FString Result;
+	Result.Reserve(256);
+	auto BoolToString = [](bool bValue)
+		{
+			return bValue ? TEXT("true") : TEXT("false");
+		};
+	for (const ITargetPlatform* TargetPlatform : SessionPlatforms)
+	{
+		FPackagePlatformData* PlatformData = PackageData.FindPlatformData(TargetPlatform);
+		Result.Appendf(TEXT("[ %s: { Reachable: %s, Cookable: %s, CookResult: %s }, "),
+			*TargetPlatform->PlatformName(),
+			BoolToString(PlatformData && PlatformData->IsReachable(EReachability::Runtime)),
+			BoolToString(PlatformData && PlatformData->IsCookable()),
+			(PlatformData ? ::LexToString(PlatformData->GetCookResults()) : TEXT("<NotCooked>")));
+	}
+	if (Result.Len() >= 2)
+	{
+		Result.LeftChopInline(2); // Remove the trailing ", "
+		Result.Append(TEXT(" ]"));
+	}
+
+	return Result;
+}
+
+TArray<const ITargetPlatform*> GetCommittedPlatformListFromPlatformResults(
+	TConstArrayView<const ITargetPlatform*> OrderedPlatforms,
+	TConstArrayView<FPackageRemoteResult::FPlatformResult> PlatformResults)
+{
+	TArray<const ITargetPlatform*> PlatformList;
+	int32 NumPlatforms = OrderedPlatforms.Num();
+	if (NumPlatforms != PlatformResults.Num())
+	{
+		return PlatformList;
+	}
+	for (int32 PlatformIndex = 0; PlatformIndex < NumPlatforms; ++PlatformIndex)
+	{
+		const FPackageRemoteResult::FPlatformResult& PlatformResult = PlatformResults[PlatformIndex];
+		if (PlatformResult.WasCommitted())
+		{
+			PlatformList.Add(OrderedPlatforms[PlatformIndex]);
+		}
+	}
+	return PlatformList;
+}
+
+FString PlatformListToString(TConstArrayView<const ITargetPlatform*> Platforms)
+{
+	TStringBuilder<256> Result;
+	for (const ITargetPlatform* TargetPlatform : Platforms)
+	{
+		Result << TargetPlatform->PlatformName() << TEXT(", ");
+	}
+	if (Result.Len() > 0)
+	{
+		Result.RemoveSuffix(2); // ", "
+	}
+	return FString(Result);
 }
 
 void FCookWorkerServer::RecordResults(FPackageResultsMessage& Message)
@@ -922,14 +1052,95 @@ void FCookWorkerServer::RecordResults(FPackageResultsMessage& Message)
 		if (PendingPackages.Remove(PackageData) != 1)
 		{
 			UE_LOG(LogCook, Display,
-				TEXT("CookWorkerServer %d received FPackageResultsMessage for package %s which is not a pending package. Ignoring it."),
-				ProfileId, *Result.GetPackageName().ToString());
+				TEXT("CookWorkerServer %d received FPackageResultsMessage for package %s which is not a pending package. Ignoring it.")
+				TEXT("\n\tState = %s, WorkerId = %s, CookResults = { %s }, Result.GetSuppressCookReason = %s"),
+				ProfileId, *Result.GetPackageName().ToString(),
+				LexToString(PackageData->GetState()), *Director.GetDisplayName(PackageData->GetWorkerAssignment()),
+				*WriteCookStatus(*PackageData, COTFS.GetSessionPlatforms()), LexToString(Result.GetSuppressCookReason()));
+			continue;
+		}
+		int32 NumPlatforms = OrderedSessionPlatforms.Num();
+		if (Result.GetPlatforms().Num() != NumPlatforms)
+		{
+			UE_LOG(LogCook, Error,
+				TEXT("CookWorkerServer %d received FPackageResultsMessage for package %s with an invalid number of platform results: expected %d, actual %d. Ignoring it."),
+				ProfileId, *Result.GetPackageName().ToString(), NumPlatforms, Result.GetPlatforms().Num());
 			continue;
 		}
 		bRetiredAnyPackages = true;
-		PackageData->SetWorkerAssignment(FWorkerId::Invalid(), ESendFlags::QueueNone);
 
-		if (PackageData->IsGenerated())
+		bool bResultIsSaveResult = Result.GetSuppressCookReason() == ESuppressCookReason::NotSuppressed;
+		EStateChangeReason StateChangeReason;
+		bool bTerminalStateChange;
+		if (bResultIsSaveResult)
+		{
+			StateChangeReason = EStateChangeReason::Saved;
+			bTerminalStateChange = true;
+		}
+		else
+		{
+			StateChangeReason = ConvertToStateChangeReason(Result.GetSuppressCookReason());
+			bTerminalStateChange = IsTerminalStateChange(StateChangeReason);
+		}
+
+		// MPCOOKTODO: Refactor FSaveCookedPackageContext::FinishPlatform and ::FinishPackage so we can call them from
+		// here to reduce duplication
+		if (bResultIsSaveResult)
+		{
+			HandleReceivedPackagePlatformMessages(*PackageData, nullptr, Result.ReleaseMessages());
+			for (int32 PlatformIndex = 0; PlatformIndex < NumPlatforms; ++PlatformIndex)
+			{
+				ITargetPlatform* TargetPlatform = OrderedSessionPlatforms[PlatformIndex];
+				FPackageRemoteResult::FPlatformResult& PlatformResult = Result.GetPlatforms()[PlatformIndex];
+				FPackagePlatformData& ExistingData = PackageData->FindOrAddPlatformData(TargetPlatform);
+				if (ExistingData.IsCommitted())
+				{
+					if (PlatformResult.WasCommitted())
+					{
+						UE_LOG(LogCook, Display,
+							TEXT("CookWorkerServer %d received FPackageResultsMessage for package %s, platform %s, but that platform has already been committed. Ignoring the results for that platform."),
+							ProfileId, *Result.GetPackageName().ToString(), *TargetPlatform->PlatformName());
+					}
+				}
+				else
+				{
+					bool bWasCooked = PlatformResult.GetCookResults() != ECookResult::Invalid
+						&& PlatformResult.GetCookResults() != ECookResult::NotAttempted;
+					if (!ExistingData.NeedsCooking(TargetPlatform) && bWasCooked)
+					{
+						UE_LOG(LogCook, Display,
+							TEXT("CookWorkerServer %d received FPackageResultsMessage for package %s, platform %s, but that platform has already been cooked. Ignoring the results for that platform."),
+							ProfileId, *Result.GetPackageName().ToString(), *TargetPlatform->PlatformName());
+					}
+					else
+					{
+						if (bWasCooked)
+						{
+							PackageData->SetPlatformCooked(TargetPlatform, PlatformResult.GetCookResults());
+						}
+						else if (PlatformResult.WasCommitted())
+						{
+							PackageData->SetPlatformCommitted(TargetPlatform);
+						}
+						HandleReceivedPackagePlatformMessages(*PackageData, TargetPlatform,
+							PlatformResult.ReleaseMessages());
+					}
+				}
+			}
+			COTFS.RecordExternalActorDependencies(Result.GetExternalActorDependencies());
+		}
+
+		// For generator and generated packages, after we handle all of their save recording above, execute their state
+		// changes in the required order:
+		// *) Defer the GenerationHelper's events so that we don't yet complete it if this was the last save.
+		// *) Mark saved on the generator, so that the generator has full context for the save.
+		// *) Transition the PackageData state to complete. The code to automatically mark generated as saved with the
+		//    generator will be skipped since we already did it in the step above.
+		// *) Unfreeze the GenerationHelper's events and call OnAllSavesCompleted if necessary.
+		TOptional<FGenerationHelper::FScopeDeferEvents> DeferGenerationHelperEvents;
+
+		// If generated or generator, and this is a save or other end-of-cook signal, defer events and mark saved
+		if (PackageData->IsGenerated() && bTerminalStateChange)
 		{
 			TRefCountPtr<FGenerationHelper> ParentGenerationHelper = PackageData->GetOrFindParentGenerationHelper();
 			if (!ParentGenerationHelper)
@@ -940,72 +1151,86 @@ void FCookWorkerServer::RecordResults(FPackageResultsMessage& Message)
 			}
 			else
 			{
-				ParentGenerationHelper->MarkPackageSavedRemotely(COTFS, *PackageData, GetWorkerId());
-				EStateChangeReason StateChangeReason =
-					Result.GetSuppressCookReason() == ESuppressCookReason::NotSuppressed
-					? EStateChangeReason::Saved
-					: ConvertToStateChangeReason(Result.GetSuppressCookReason());
+				DeferGenerationHelperEvents.Emplace(ParentGenerationHelper);
+				for (int32 PlatformIndex = 0; PlatformIndex < NumPlatforms; ++PlatformIndex)
+				{
+					ITargetPlatform* TargetPlatform = OrderedSessionPlatforms[PlatformIndex];
+					FPackageRemoteResult::FPlatformResult& PlatformResult = Result.GetPlatforms()[PlatformIndex];
+					if (!bResultIsSaveResult || PlatformResult.WasCommitted())
+					{
+						ParentGenerationHelper->MarkPackageSavedRemotely(COTFS, *PackageData, TargetPlatform, GetWorkerId());
+					}
+				}
 				PackageData->SetParentGenerationHelper(nullptr, StateChangeReason);
 			}
 		}
 		TRefCountPtr<FGenerationHelper> GenerationHelper = PackageData->GetGenerationHelper();
 		if (GenerationHelper)
 		{
-			GenerationHelper->MarkPackageSavedRemotely(COTFS, *PackageData, GetWorkerId());
+			DeferGenerationHelperEvents.Emplace(GenerationHelper);
+			if (bTerminalStateChange)
+			{
+				for (int32 PlatformIndex = 0; PlatformIndex < NumPlatforms; ++PlatformIndex)
+				{
+					ITargetPlatform* TargetPlatform = OrderedSessionPlatforms[PlatformIndex];
+					FPackageRemoteResult::FPlatformResult& PlatformResult = Result.GetPlatforms()[PlatformIndex];
+					if (!bResultIsSaveResult || PlatformResult.WasCommitted())
+					{
+						GenerationHelper->MarkPackageSavedRemotely(COTFS, *PackageData, TargetPlatform, GetWorkerId());
+					}
+				}
+			}
 			GenerationHelper.SafeRelease();
 		}
 
-		// MPCOOKTODO: Refactor FSaveCookedPackageContext::FinishPlatform and ::FinishPackage so we can call them from
-		// here to reduce duplication
-		if (Result.GetSuppressCookReason() == ESuppressCookReason::NotSuppressed)
+		// For all packages, transition them to their next state
+		PackageData->SetWorkerAssignment(FWorkerId::Invalid(), ESendFlags::QueueNone);
+		if (bResultIsSaveResult)
 		{
-			int32 NumPlatforms = OrderedSessionPlatforms.Num();
-			if (Result.GetPlatforms().Num() != NumPlatforms)
+			ECookPhase CookPhase = COTFS.GetCookPhase();
+			if (PackageData->GetPlatformsNeedingCommitNum(CookPhase) > 0)
 			{
-				UE_LOG(LogCook, Warning,
-					TEXT("CookWorkerServer %d received FPackageResultsMessage for package %s with an invalid number of platform results: expected %d, actual %d. Ignoring it."),
-					ProfileId, *Result.GetPackageName().ToString(), NumPlatforms, Result.GetPlatforms().Num());
-				continue;
+				TArray<const ITargetPlatform*> Remaining;
+				PackageData->GetPlatformsNeedingCommit(Remaining, CookPhase);
+				UE_LOG(LogCook, Display, TEXT("Package %s was completed by CookWorker %d for platforms { %s }, but it still needs to commit platforms { %s }.")
+					TEXT(" Sending it back to the request state."),
+					*PackageData->GetPackageName().ToString(), ProfileId,
+					*PlatformListToString(GetCommittedPlatformListFromPlatformResults(OrderedSessionPlatforms, Result.GetPlatforms())),
+					*PlatformListToString(Remaining));
+				PackageData->SendToState(EPackageState::Request, ESendFlags::QueueAddAndRemove, EStateChangeReason::Discovered);
 			}
-
-			HandleReceivedPackagePlatformMessages(*PackageData, nullptr, Result.ReleaseMessages());
-			for (int32 PlatformIndex = 0; PlatformIndex < NumPlatforms; ++PlatformIndex)
+			else
 			{
-				ITargetPlatform* TargetPlatform = OrderedSessionPlatforms[PlatformIndex];
-				FPackageRemoteResult::FPlatformResult& PlatformResult = Result.GetPlatforms()[PlatformIndex];
-				FPackagePlatformData& ExistingData = PackageData->FindOrAddPlatformData(TargetPlatform);
-				if (!ExistingData.NeedsCooking(TargetPlatform))
-				{
-					if (PlatformResult.GetCookResults() != ECookResult::Invalid)
-					{
-						UE_LOG(LogCook, Display,
-							TEXT("CookWorkerServer %d received FPackageResultsMessage for package %s, platform %s, but that platform has already been cooked. Ignoring the results for that platform."),
-							ProfileId, *Result.GetPackageName().ToString(), *TargetPlatform->PlatformName());
-					}
-					continue;
-				}
-				else
-				{
-					if (PlatformResult.GetCookResults() != ECookResult::Invalid)
-					{
-						PackageData->SetPlatformCooked(TargetPlatform, PlatformResult.GetCookResults());
-					}
-					HandleReceivedPackagePlatformMessages(*PackageData, TargetPlatform,
-						PlatformResult.ReleaseMessages());
-				}
+				COTFS.PromoteToSaveComplete(*PackageData, ESendFlags::QueueAddAndRemove);
 			}
-			COTFS.RecordExternalActorDependencies(Result.GetExternalActorDependencies());
-			if (Result.IsReferencedOnlyByEditorOnlyData())
+		}
+		else if (Result.GetSuppressCookReason() == ESuppressCookReason::RetractedByCookDirector)
+		{
+			UE_LOG(LogCook, Error,
+				TEXT("Package %s was retracted by CookWorker %d, but it still sent a RecordResults message for the package which is supposed to be omitted for RetractedByCookDirector suppressions."),
+				*PackageData->GetPackageName().ToString(), ProfileId);
+			if (PackageData->GetWorkerAssignment() == GetWorkerId())
 			{
-				COTFS.PackageTracker->UncookedEditorOnlyPackages.AddUnique(Result.GetPackageName());
+				PackageData->SendToState(EPackageState::Request, ESendFlags::QueueAddAndRemove, EStateChangeReason::Retraction);
 			}
-			COTFS.PromoteToSaveComplete(*PackageData, ESendFlags::QueueAddAndRemove);
+		}
+		else if (!bTerminalStateChange)
+		{
+			// Non-terminal SuppressCookReasons send it back to request via COTFS.DemoteToRequest. 
+			// DemoteToRequest will also handle any request data changes indicated by the SuppressCookReason
+			COTFS.DemoteToRequest(*PackageData, ESendFlags::QueueAddAndRemove, Result.GetSuppressCookReason());
 		}
 		else
 		{
+			// Terminal SuppressCookReasons send it to idle via DemoteToIdle.
+			// DemoteToIdle will also handle any required logging.
 			COTFS.DemoteToIdle(*PackageData, ESendFlags::QueueAddAndRemove, Result.GetSuppressCookReason());
 		}
+
+		// For generated packages, undefer events and process AllSavesCompleted if necessary.
+		DeferGenerationHelperEvents.Reset();
 	}
+
 	Director.ResetFinalIdleHeartbeatFence();
 	if (bRetiredAnyPackages)
 	{
@@ -1032,6 +1257,8 @@ void FCookWorkerServer::QueueDiscoveredPackage(FDiscoveredPackageReplication&& D
 
 	TArray<const ITargetPlatform*, TInlineAllocator<ExpectedMaxNumPlatforms>> BufferPlatforms;
 	TConstArrayView<const ITargetPlatform*> DiscoveredPlatforms;
+	EReachability DiscoveredReachability =
+		Instigator.Category == EInstigator::BuildDependency ? EReachability::Build : EReachability::Runtime;
 	if (!COTFS.bSkipOnlyEditorOnly)
 	{
 		DiscoveredPlatforms = OrderedSessionAndSpecialPlatforms;
@@ -1039,25 +1266,26 @@ void FCookWorkerServer::QueueDiscoveredPackage(FDiscoveredPackageReplication&& D
 	else
 	{
 		DiscoveredPlatforms = Platforms.GetPlatforms(COTFS, &Instigator, OrderedSessionAndSpecialPlatforms,
-			&BufferPlatforms);
+			DiscoveredReachability, BufferPlatforms);
 	}
 
 	if (Instigator.Category != EInstigator::ForceExplorableSaveTimeSoftDependency &&
-		PackageData.HasReachablePlatforms(DiscoveredPlatforms))
+		PackageData.HasReachablePlatforms(DiscoveredReachability, DiscoveredPlatforms))
 	{
 		// The CookWorker thought there were some new reachable platforms, but the Director already knows about
 		// all of them; ignore the report
 		return;
 	}
+
 	if (COTFS.bSkipOnlyEditorOnly &&
 		Instigator.Category == EInstigator::Unsolicited &&
 		Platforms.GetSource() == EDiscoveredPlatformSet::CopyFromInstigator &&
-		PackageData.FindOrAddPlatformData(CookerLoadingPlatformKey).IsReachable())
+		PackageData.FindOrAddPlatformData(CookerLoadingPlatformKey).IsReachable(EReachability::Runtime))
 	{
 		// The CookWorker thought this package was new (previously unreachable even by editoronly references),
 		// and it is not marked as a known used-in-game or editor-only issue, so it fell back to reporting it
 		// as used-in-game-because-its-not-a-known-issue (see UCookOnTheFlyServer::ProcessUnsolicitedPackages's
-		// use of PackageData->FindOrAddPlatformData(CookerLoadingPlatformKey).IsReachable()).
+		// use of PackageData->FindOrAddPlatformData(CookerLoadingPlatformKey).IsReachable(EReachability::Runtime)).
 		// But we only do that fall back for unexpected packages not found by the search of editor-only AssetRegistry
 		// dependencies. And this package was found by that search; the director has already marked it as reachable by
 		// editoronly references. Correct the heuristic: ignore the unmarked load because the load is expected as an
@@ -1223,14 +1451,25 @@ void FAssignPackageData::Write(FCbWriter& Writer,
 	Writer << Instigator;
 	Writer << static_cast<uint8>(Urgency);
 	static_assert(sizeof(EUrgency) <= sizeof(uint8), "We are storing it in a uint8");
-	WriteToCompactBinary(Writer, NeedCookPlatforms, OrderedSessionPlatforms);
+	Writer << static_cast<uint8>(Reachability);
+	static_assert(sizeof(EReachability) <= sizeof(uint8), "We are storing it in a uint8");
+	WriteToCompactBinary(Writer, NeedCommitPlatforms, OrderedSessionPlatforms);
 	{
 		Writer.BeginArray();
-		for (const TPair<FName, FAssetPackageData>& Pair : GeneratorPreviousGeneratedPackages)
+		for (const TPair<uint8, TMap<FName, FAssetPackageData>>& PlatformPair
+			: GeneratorPerPlatformPreviousGeneratedPackages)
 		{
 			Writer.BeginArray();
-			Writer << Pair.Key;
-			Pair.Value.NetworkWrite(Writer);
+			Writer << PlatformPair.Key;
+			Writer.BeginArray();
+			for (const TPair<FName, FAssetPackageData>& PackagePair : PlatformPair.Value)
+			{
+				Writer.BeginArray();
+				Writer << PackagePair.Key;
+				PackagePair.Value.NetworkWrite(Writer);
+				Writer.EndArray();
+			}
+			Writer.EndArray();
 			Writer.EndArray();
 		}
 		Writer.EndArray();
@@ -1257,35 +1496,66 @@ bool FAssignPackageData::TryRead(FCbFieldView Field, TConstArrayView<const ITarg
 	{
 		bOk = false;
 	}
-	bOk = LoadFromCompactBinary(*It++, NeedCookPlatforms, OrderedSessionPlatforms) & bOk;
+	uint8 ReachabilityInt = It->AsUInt8();
+	if (!(It++)->HasError() && ReachabilityInt < (static_cast<uint8>(EReachability::MaxBit) << 1))
 	{
-		FCbFieldView ArrayFieldView = *It++;
+		Reachability = static_cast<EReachability>(ReachabilityInt);
+	}
+	else
+	{
+		bOk = false;
+	}
+	bOk = LoadFromCompactBinary(*It++, NeedCommitPlatforms, OrderedSessionPlatforms) & bOk;
+	{
+		FCbFieldView PlatformArrayFieldView = *It++;
 		bool bGeneratorPreviousGeneratedPackagesOk = false;
-		const uint64 Length = ArrayFieldView.AsArrayView().Num();
-		if (Length <= MAX_int32)
+		const uint64 PlatformLength = PlatformArrayFieldView.AsArrayView().Num();
+		if (PlatformLength <= MAX_int32)
 		{
-			GeneratorPreviousGeneratedPackages.Empty((int32)Length);
-			bGeneratorPreviousGeneratedPackagesOk = !ArrayFieldView.HasError();
-			for (const FCbFieldView& ElementField : ArrayFieldView)
+			GeneratorPerPlatformPreviousGeneratedPackages.Empty((int32)PlatformLength);
+			bGeneratorPreviousGeneratedPackagesOk = !PlatformArrayFieldView.HasError();
+			for (const FCbFieldView& PlatformIt : PlatformArrayFieldView)
 			{
-				FCbFieldViewIterator PairIt = ElementField.CreateViewIterator();
-				bool bElementOk = false;
-				FName Key;
-				FAssetPackageData Value;
-				if (LoadFromCompactBinary(*PairIt++, Key))
+				bool bPlatformPairOk = false;
+				FCbFieldViewIterator PlatformPairIt = PlatformIt.CreateViewIterator();
+				uint8 PlatformIndex;
+				TMap<FName, FAssetPackageData> PackagesMap;
+				if (LoadFromCompactBinary(*PlatformPairIt++, PlatformIndex))
 				{
-					if (Value.TryNetworkRead(*PairIt++))
+					FCbFieldView PackagesArrayFieldView = *PlatformPairIt++;
+					const uint64 PackagesLength = PackagesArrayFieldView.AsArrayView().Num();
+					if (PackagesLength <= MAX_int32)
 					{
-						GeneratorPreviousGeneratedPackages.Add(Key, MoveTemp(Value));
-						bElementOk = true;
+						PackagesMap.Empty((int32)PackagesLength);
+						bPlatformPairOk = !PackagesArrayFieldView.HasError();
+						for (const FCbFieldView& PackagesElementField : PackagesArrayFieldView)
+						{
+							FCbFieldViewIterator PairIt = PackagesElementField.CreateViewIterator();
+							bool bElementOk = false;
+							FName Key;
+							FAssetPackageData Value;
+							if (LoadFromCompactBinary(*PairIt++, Key))
+							{
+								if (Value.TryNetworkRead(*PairIt++))
+								{
+									PackagesMap.Add(Key, MoveTemp(Value));
+									bElementOk = true;
+								}
+							}
+							bPlatformPairOk &= bElementOk;
+						}
 					}
 				}
-				bGeneratorPreviousGeneratedPackagesOk &= bElementOk;
+				if (bPlatformPairOk)
+				{
+					GeneratorPerPlatformPreviousGeneratedPackages.Add(PlatformIndex, MoveTemp(PackagesMap));
+				}
+				bGeneratorPreviousGeneratedPackagesOk &= bPlatformPairOk;
 			}
 		}
 		else
 		{
-			GeneratorPreviousGeneratedPackages.Empty();
+			GeneratorPerPlatformPreviousGeneratedPackages.Empty();
 		}
 		bOk &= bGeneratorPreviousGeneratedPackagesOk;
 	}
@@ -1623,245 +1893,17 @@ bool FGeneratorEventMessage::TryRead(FCbObjectView Object)
 
 FGuid FGeneratorEventMessage::MessageType(TEXT("B6EE94CA70EC4F40B0D2214EDC11ED03"));
 
-FCbWriter& operator<<(FCbWriter& Writer, const FReplicatedLogData& LogData)
-{
-	// Serializing as an array of unnamed fields and using the quantity of fields
-	// as the discriminator between structured and unstructured log data.
-	Writer.BeginArray();
-	if (LogData.LogDataVariant.IsType<FReplicatedLogData::FUnstructuredLogData>())
-	{
-		const FReplicatedLogData::FUnstructuredLogData& UnstructuredLogData = LogData.LogDataVariant.Get<FReplicatedLogData::FUnstructuredLogData>();
-		Writer << UnstructuredLogData.Category;
-		uint8 Verbosity = static_cast<uint8>(UnstructuredLogData.Verbosity);
-		Writer << Verbosity;
-		Writer << UnstructuredLogData.Message;
-	}
-	else if (LogData.LogDataVariant.IsType<FCbObject>())
-	{
-		Writer << LogData.LogDataVariant.Get<FCbObject>();
-	}
-	else
-	{
-		checkNoEntry();
-	}
-	Writer.EndArray();
-	return Writer;
-}
-
-bool LoadFromCompactBinary(FCbFieldView Field, FReplicatedLogData& OutLogData)
-{
-	bool bOk = true;
-	FCbArrayView ArrayView = Field.AsArrayView();
-	switch (ArrayView.Num())
-	{
-	case 3:
-	{
-		OutLogData.LogDataVariant.Emplace<FReplicatedLogData::FUnstructuredLogData>();
-		FReplicatedLogData::FUnstructuredLogData& UnstructuredLogData = OutLogData.LogDataVariant.Get<FReplicatedLogData::FUnstructuredLogData>();
-		FCbFieldViewIterator It = ArrayView.CreateViewIterator();
-		bOk = LoadFromCompactBinary(*It++, UnstructuredLogData.Category) & bOk;
-		uint8 Verbosity;
-		if (LoadFromCompactBinary(*It++, Verbosity))
-		{
-			UnstructuredLogData.Verbosity = static_cast<ELogVerbosity::Type>(Verbosity);
-		}
-		else
-		{
-			bOk = false;
-			UnstructuredLogData.Verbosity = static_cast<ELogVerbosity::Type>(0);
-		}
-		bOk = LoadFromCompactBinary(*It++, UnstructuredLogData.Message) & bOk;
-		break;
-	}
-	case 1:
-	{
-		OutLogData.LogDataVariant.Emplace<FCbObject>();
-		FCbObject& StructuredLogData = OutLogData.LogDataVariant.Get<FCbObject>();
-		FCbFieldViewIterator It = ArrayView.CreateViewIterator();
-		if (It->IsObject())
-		{
-			StructuredLogData = FCbObject::Clone(It->AsObjectView());
-		}
-		else
-		{
-			bOk = false;
-		}
-		break;
-	}
-	default:
-		bOk = false;
-	}
-	return bOk;
-}
-
-FCbWriter& FLogMessagesMessageHandler::FLogRecordSerializationContext::Serialize(FCbWriter& Writer, const FLogRecord& LogRecord)
-{
-	Writer.BeginArray();
-	Writer << LogRecord.GetCategory();
-	Writer << static_cast<uint8>(LogRecord.GetVerbosity());
-	Writer << LogRecord.GetTime().GetUtcTime();
-	Writer << LogRecord.GetFormat();
-	Writer << LogRecord.GetFields();
-	Writer << LogRecord.GetFile();
-	Writer << LogRecord.GetLine();
-	Writer << LogRecord.GetTextNamespace();
-	Writer << LogRecord.GetTextKey();
-	Writer.EndArray();
-	return Writer;
-}
-
-bool FLogMessagesMessageHandler::FLogRecordSerializationContext::Deserialize(FCbFieldView Field, FLogRecord& OutLogRecord, int32 ProfileId)
-{
-	bool bOk = true;
-	FCbFieldViewIterator It = Field.CreateViewIterator();
-	if (FName Category; LoadFromCompactBinary(*It++, Category))
-	{
-		OutLogRecord.SetCategory(Category);
-	}
-	else
-	{
-		bOk = false;
-	}
-	if (uint8 Verbosity; LoadFromCompactBinary(*It++, Verbosity) && Verbosity < ELogVerbosity::NumVerbosity)
-	{
-		OutLogRecord.SetVerbosity(static_cast<ELogVerbosity::Type>(Verbosity));
-	}
-	else
-	{
-		bOk = false;
-	}
-	if (FDateTime Time; LoadFromCompactBinary(*It++, Time))
-	{
-		OutLogRecord.SetTime(FLogTime::FromUtcTime(Time));
-	}
-	else
-	{
-		bOk = false;
-	}
-	if (FString SerializedString; LoadFromCompactBinary(*It++, SerializedString))
-	{
-		FString& FormatString = StringTable.AddDefaulted_GetRef();
-		FormatString = FString::Printf(TEXT("[CookWorker %d]: %s"), ProfileId, *SerializedString);
-		OutLogRecord.SetFormat(*FormatString);
-	}
-	else
-	{
-		bOk = false;
-	}
-
-	FCbObject Object(FCbObject::Clone(It->AsObjectView()));
-	OutLogRecord.SetFields(MoveTemp(Object));
-	bOk = !It->HasError() && bOk;
-	It++;
-
-	if (TUtf8StringBuilder<64> FileStringBuilder; LoadFromCompactBinary(*It++, FileStringBuilder))
-	{
-		FAnsiString& FileString = AnsiStringTable.AddDefaulted_GetRef();
-		FileString = FileStringBuilder.ToString();
-		OutLogRecord.SetFile(*FileString);
-	}
-	else
-	{
-		bOk = false;
-	}
-	if (int32 Line; LoadFromCompactBinary(*It++, Line))
-	{
-		OutLogRecord.SetLine(Line);
-	}
-	else
-	{
-		bOk = false;
-	}
-	if (FString TextNamespaceString; LoadFromCompactBinary(*It++, TextNamespaceString))
-	{
-		if (!TextNamespaceString.IsEmpty())
-		{
-			OutLogRecord.SetTextNamespace(*StringTable.Emplace_GetRef(MoveTemp(TextNamespaceString)));
-		}
-		else
-		{
-			OutLogRecord.SetTextNamespace(nullptr);
-		}
-	}
-	else
-	{
-		bOk = false;
-	}
-	bool bHasTextKey = false;
-	if (FString TextKeyString; LoadFromCompactBinary(*It++, TextKeyString))
-	{
-		if (!TextKeyString.IsEmpty())
-		{
-			bHasTextKey = true;
-			OutLogRecord.SetTextKey(*StringTable.Emplace_GetRef(MoveTemp(TextKeyString)));
-		}
-		else
-		{
-			OutLogRecord.SetTextKey(nullptr);
-		}
-	}
-	else
-	{
-		bOk = false;
-	}
-
-	if (bHasTextKey)
-	{
-		FLogTemplate* LogTemplate = CreateLogTemplate(OutLogRecord.GetTextNamespace(), OutLogRecord.GetTextKey(), OutLogRecord.GetFormat());
-		TemplateTable.Add(LogTemplate);
-		OutLogRecord.SetTemplate(LogTemplate);
-	}
-	else
-	{
-		FLogTemplate* LogTemplate = CreateLogTemplate(OutLogRecord.GetFormat());
-		TemplateTable.Add(LogTemplate);
-		OutLogRecord.SetTemplate(LogTemplate);
-	}
-
-	return bOk;
-}
-
-void FLogMessagesMessageHandler::FLogRecordSerializationContext::ConditionalFlush(int32 TableSize)
-{
-	if ((StringTable.Num() > TableSize) || (AnsiStringTable.Num() > TableSize) || (TemplateTable.Num() > TableSize))
-	{
-		Flush();
-	}
-}
-
-void FLogMessagesMessageHandler::FLogRecordSerializationContext::Flush()
-{
-	if (!StringTable.IsEmpty() || !AnsiStringTable.IsEmpty() || !TemplateTable.IsEmpty())
-	{
-		// NOTE: We only call FlushThreadedLogs on GLog even though we might serialize structured logs via GLog or GWarn.
-		// GWarn is an output device, but GLog is a an output redirector, and only the redirector has/needs FlushThreadedLogs.
-		// Output devices are expected to not use any pointer on a structured log record after completion of the SerializeRecord call.
-		GLog->FlushThreadedLogs();
-	}
-	for (FLogTemplate* LogTemplate : TemplateTable)
-	{
-		DestroyLogTemplate(LogTemplate);
-	}
-
-	StringTable.Empty();
-	AnsiStringTable.Empty();
-	TemplateTable.Empty();
-}
-
 FGuid FLogMessagesMessageHandler::MessageType(TEXT("DB024D28203D4FBAAAF6AAD7080CF277"));
 
-FLogMessagesMessageHandler::~FLogMessagesMessageHandler()
+FLogMessagesMessageHandler::FLogMessagesMessageHandler(ILogHandler& InCOTFSLogHandler)
+	: COTFSLogHandler(InCOTFSLogHandler)
 {
-	if (bRegistered && GLog)
-	{
-		GLog->RemoveOutputDevice(this);
-	}
 }
-void FLogMessagesMessageHandler::InitializeClient()
+
+void FLogMessagesMessageHandler::ClientReportLogMessage(const FReplicatedLogData& LogData)
 {
-	check(!bRegistered);
-	GLog->AddOutputDevice(this);
-	bRegistered = true;
+	FScopeLock QueueScopeLock(&QueueLock);
+	QueuedLogs.Add(LogData);
 }
 
 void FLogMessagesMessageHandler::ClientTick(FMPCollectorClientTickContext& Context)
@@ -1892,87 +1934,12 @@ void FLogMessagesMessageHandler::ServerReceiveMessage(FMPCollectorServerMessageC
 		return;
 	}
 
+	int32 CookWorkerProfileId = Context.GetProfileId();
 	for (FReplicatedLogData& LogData : Messages)
 	{
-		if (const FReplicatedLogData::FUnstructuredLogData* UnStructuredLogData = LogData.LogDataVariant.TryGet<FReplicatedLogData::FUnstructuredLogData>())
-		{
-			if (UnStructuredLogData->Category == LogCookName && UnStructuredLogData->Message.Contains(HeartbeatCategoryText))
-			{
-				// Do not spam heartbeat messages into the CookDirector log
-				continue;
-			}
-
-			FMsg::Logf(__FILE__, __LINE__, UnStructuredLogData->Category, UnStructuredLogData->Verbosity, TEXT("[CookWorker %d]: %s"),
-			Context.GetProfileId(), *UnStructuredLogData->Message);
-		}
-		else if (const FCbObject* StructuredLogObject = LogData.LogDataVariant.TryGet<FCbObject>())
-		{
-			FLogRecord LogRecord;
-			if (LogRecordSerializationContext.Deserialize((*StructuredLogObject)["S"], LogRecord, Context.GetProfileId()))
-			{
-				FOutputDevice* LogOverride = nullptr;
-				switch (LogRecord.GetVerbosity())
-				{
-				case ELogVerbosity::Error:
-				case ELogVerbosity::Warning:
-				case ELogVerbosity::Display:
-				case ELogVerbosity::SetColor:
-					LogOverride = GWarn;
-					break;
-				default:
-					break;
-				}
-				if (LogOverride)
-				{
-					LogOverride->SerializeRecord(LogRecord);
-				}
-				else
-				{
-					GLog->SerializeRecord(LogRecord);
-				}
-			}
-		}
-		else
-		{
-			checkNoEntry();
-		}
+		COTFSLogHandler.ReplayLogFromCookWorker(MoveTemp(LogData), CookWorkerProfileId);
 	}
-
-	// Flush if the tables in the serialization context have exceeded 100 entries
-	const int32 TableSizeToFlushAt = 100;
-	LogRecordSerializationContext.ConditionalFlush(TableSizeToFlushAt);
-}
-
-void FLogMessagesMessageHandler::Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity,
-	const FName& Category)
-{
-	FScopeLock QueueScopeLock(&QueueLock);
-	FReplicatedLogData& LogData = QueuedLogs.Emplace_GetRef();
-	LogData.LogDataVariant.Emplace<FReplicatedLogData::FUnstructuredLogData>();
-	FReplicatedLogData::FUnstructuredLogData& NewVal = LogData.LogDataVariant.Get<FReplicatedLogData::FUnstructuredLogData>();
-	NewVal.Message = V;
-	NewVal.Category = Category;
-	NewVal.Verbosity = Verbosity;
-}
-
-void FLogMessagesMessageHandler::Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity,
-	const FName& Category, const double Time)
-{
-	Serialize(V, Verbosity, Category);
-}
-
-void FLogMessagesMessageHandler::SerializeRecord(const UE::FLogRecord& Record)
-{
-	FCbWriter Writer;
-	Writer.BeginObject();
-	Writer << "S";
-	FLogRecordSerializationContext::Serialize(Writer, Record);
-	Writer.EndObject();
-	FCbObject Object = Writer.Save().AsObject();
-
-	FScopeLock QueueScopeLock(&QueueLock);
-	FReplicatedLogData& LogData = QueuedLogs.Emplace_GetRef();
-	LogData.LogDataVariant.Emplace<FCbObject>(MoveTemp(Object));
+	COTFSLogHandler.ConditionalPruneReplay();
 }
 
 FGuid FHeartbeatMessage::MessageType(TEXT("C08FFAF07BF34DD3A2FFB8A287CDDE83"));

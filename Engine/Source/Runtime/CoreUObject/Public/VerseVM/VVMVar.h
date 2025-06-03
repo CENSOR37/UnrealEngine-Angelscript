@@ -10,10 +10,11 @@
 
 namespace Verse
 {
+enum class EValueStringFormat;
 
-struct VVar : VCell
+struct VVar : VHeapValue
 {
-	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VCell);
+	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VHeapValue);
 	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
 	static VVar& New(FAllocationContext Context)
@@ -26,20 +27,20 @@ struct VVar : VCell
 		return Value.Get(Context);
 	}
 
-	void Set(FAccessContext Context, VValue NewValue);
+	void Set(FAllocationContext Context, VValue NewValue);
 
 	void SetNonTransactionally(FAccessContext Context, VValue NewValue)
 	{
 		return Value.Set(Context, NewValue);
 	}
 
-	COREUOBJECT_API void ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter);
+	COREUOBJECT_API void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
 
 private:
 	VRestValue Value;
 
 	VVar(FAllocationContext Context)
-		: VCell(Context, &GlobalTrivialEmergentType.Get(Context))
+		: VHeapValue(Context, &GlobalTrivialEmergentType.Get(Context))
 		// TODO: Figure out what split depth meets here.
 		, Value(0)
 	{

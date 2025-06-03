@@ -4,8 +4,9 @@
 * Control Rig Edit Mode Toolkit
 */
 #include "EditMode/ControlRigEditModeToolkit.h"
+
+#include "AnimDetails/Views/SAnimDetailsView.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
-#include "Widgets/SWidget.h"
 #include "EditorModes.h"
 #include "Toolkits/BaseToolkit.h"
 #include "EditorModeManager.h"
@@ -13,18 +14,26 @@
 #include "EditMode/ControlRigEditMode.h"
 #include "Modules/ModuleManager.h"
 #include "EditMode/SControlRigBaseListWidget.h"
-#include "EditMode/SControlRigTweenWidget.h"
 #include "EditMode/SControlRigSnapper.h"
 #include "Tools/SMotionTrailOptions.h"
 #include "Toolkits/AssetEditorModeUILayer.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "EditMode/ControlRigEditModeSettings.h"
-#include "EditMode/SControlRigDetails.h"
 #include "EditMode/SControlRigOutliner.h"
 #include "EditMode/SControlRigSpacePicker.h"
 #include "LevelEditor.h"
+#include "PropertyEditorModule.h"
 #include "SLevelViewport.h"
 #include "Sequencer/AnimLayers/SAnimLayers.h"
+#include "Sequencer/AnimLayers/AnimLayers.h"
+#include "Tween/SControlRigTweenWidget.h"
+#include "Tools/MotionTrailOptions.h"
+
+class SAnimDetailsView;
+namespace UE::ControlRigEditor
+{
+	class SAnimDetailsView;
+}
 
 #define LOCTEXT_NAMESPACE "FControlRigEditModeToolkit"
 
@@ -34,7 +43,7 @@ namespace
 	const TArray<FName> AnimationPaletteNames = { AnimationName };
 }
 
-bool FControlRigEditModeToolkit::bMotionTrailsTabOpen = false;
+bool FControlRigEditModeToolkit::bMotionTrailsOn = false;
 bool FControlRigEditModeToolkit::bAnimLayerTabOpen = false;
 bool FControlRigEditModeToolkit::bPoseTabOpen = false;
 bool FControlRigEditModeToolkit::bSnapperTabOpen = false;
@@ -49,7 +58,7 @@ const FName FControlRigEditModeToolkit::OutlinerTabName = FName(TEXT("ControlRig
 const FName FControlRigEditModeToolkit::DetailsTabName = FName(TEXT("ControlRigDetailsTab"));
 const FName FControlRigEditModeToolkit::SpacePickerTabName = FName(TEXT("ControlRigSpacePicker"));
 
-TSharedPtr<SControlRigDetails> FControlRigEditModeToolkit::Details = nullptr;
+TSharedPtr<UE::ControlRigEditor::SAnimDetailsView> FControlRigEditModeToolkit::Details = nullptr;
 TSharedPtr<SControlRigOutliner> FControlRigEditModeToolkit::Outliner = nullptr;
 
 FControlRigEditModeToolkit::~FControlRigEditModeToolkit()
@@ -91,7 +100,7 @@ FText FControlRigEditModeToolkit::GetToolPaletteDisplayName(FName PaletteName) c
 {
 	if (PaletteName == AnimationName)
 	{
-		FText::FromName(AnimationName);
+		return FText::FromName(AnimationName);
 	}
 	return FText();
 }
@@ -233,7 +242,7 @@ TSharedRef<SDockTab> SpawnDetailsTab(const FSpawnTabArgs& Args, FControlRigEditM
 {
 	return SNew(SDockTab)
 		[
-			SAssignNew(FControlRigEditModeToolkit::Details,SControlRigDetails, *InEditorMode)
+			SAssignNew(FControlRigEditModeToolkit::Details, UE::ControlRigEditor::SAnimDetailsView)
 		];
 }
 
@@ -244,7 +253,7 @@ void FControlRigEditModeToolkit::CreateAndShowTweenOverlay()
 
 	if (NewTweenWidgetLocation.IsZero())
 	{
-		const FVector2D ActiveViewportSize = GetToolkitHost()->GetActiveViewportSize();
+		const FVector2f ActiveViewportSize = GetToolkitHost()->GetActiveViewportWidgetSize();
 		NewTweenWidgetLocation.X = ActiveViewportSize.X / 2.0f;
 		NewTweenWidgetLocation.Y = FMath::Max(ActiveViewportSize.Y - 100.0f, 0);
 	}
@@ -259,7 +268,7 @@ void FControlRigEditModeToolkit::CreateAndShowTweenOverlay()
 		.HAlign(HAlign_Left)
 		.Padding(TAttribute<FMargin>(this, &FControlRigEditModeToolkit::GetTweenWidgetPadding))
 		[
-			SAssignNew(TweenWidget, SControlRigTweenWidget)
+			SAssignNew(TweenWidget, UE::ControlRigEditor::SControlRigTweenWidget)
 			.InOwningToolkit(SharedThis(this))
 			.InOwningEditMode(SharedThis(&EditMode))
 		];
@@ -267,40 +276,6 @@ void FControlRigEditModeToolkit::CreateAndShowTweenOverlay()
 	TryShowTweenOverlay();
 }
 
-void FControlRigEditModeToolkit::GetToNextActiveSlider()
-{
-	if (TweenWidgetParent && TweenWidget)
-	{
-		TweenWidget->GetToNextActiveSlider();
-	}
-}
-bool FControlRigEditModeToolkit::CanChangeAnimSliderTool() const
-{
-	return (TweenWidgetParent && TweenWidget);
-}
-
-void FControlRigEditModeToolkit::DragAnimSliderTool(double Val)
-{
-	if (TweenWidgetParent && TweenWidget)
-	{
-		TweenWidget->DragAnimSliderTool(Val);
-	}
-}
-void FControlRigEditModeToolkit::ResetAnimSlider()
-{
-	if (TweenWidgetParent && TweenWidget)
-	{
-		TweenWidget->ResetAnimSlider();
-	}
-}
-
-void FControlRigEditModeToolkit::StartAnimSliderTool()
-{
-	if (TweenWidgetParent && TweenWidget)
-	{
-		TweenWidget->StartAnimSliderTool();
-	}
-}
 void FControlRigEditModeToolkit::TryShowTweenOverlay()
 {
 	if (TweenWidgetParent)
@@ -344,7 +319,7 @@ void FControlRigEditModeToolkit::TryRemoveTweenOverlay()
 
 void FControlRigEditModeToolkit::UpdateTweenWidgetLocation(const FVector2D InLocation)
 {
-	const FVector2D ActiveViewportSize = GetToolkitHost()->GetActiveViewportSize();
+	const FVector2f ActiveViewportSize = GetToolkitHost()->GetActiveViewportWidgetSize();
 	FVector2D ScreenPos = InLocation;
 
 	const float EdgeFactor = 0.97f;
@@ -357,7 +332,7 @@ void FControlRigEditModeToolkit::UpdateTweenWidgetLocation(const FVector2D InLoc
 	{
 		// reset the location if it was placed out of bounds
 		ScreenPos.X = ActiveViewportSize.X / 2.0f;
-		ScreenPos.Y = FMath::Max(ActiveViewportSize.Y - 100.0f, 0);
+		ScreenPos.Y = FMath::Max(ActiveViewportSize.Y - 100.0f, 0.f);
 	}
 	InViewportTweenWidgetLocation = ScreenPos;
 	UControlRigEditModeSettings* ControlRigEditModeSettings = GetMutableDefault<UControlRigEditModeSettings>();
@@ -433,12 +408,6 @@ void FControlRigEditModeToolkit::RequestModeUITabs()
 			.SetGroup(MenuGroup)
 			.SetIcon(FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.AnimLayers")));
 		ModeUILayerPtr->GetTabManager()->RegisterDefaultTabWindowSize(AnimLayerTabName, FVector2D(425, 200));
-
-
-
-		ModeUILayer.Pin()->ToolkitHostShutdownUI().BindSP(this, &FControlRigEditModeToolkit::UnregisterAndRemoveFloatingTabs);
-
-
 	}
 };
 
@@ -456,13 +425,17 @@ void FControlRigEditModeToolkit::InvokeUI()
 		{
 			CreateAndShowTweenOverlay();
 		}
-		if (bMotionTrailsTabOpen)
-		{
-			TryInvokeToolkitUI(MotionTrailTabName);
-		}
 		if (bAnimLayerTabOpen)
 		{
 			TryInvokeToolkitUI(AnimLayerTabName);
+		}
+		else if (TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset())
+		{
+			//wasn't open but there are layers in open level sequence we try to open it
+			if (UAnimLayers::HasAnimLayers(SequencerPtr.Get()))
+			{
+				TryInvokeToolkitUI(AnimLayerTabName);
+			}
 		}
 		if (bSnapperTabOpen)
 		{
@@ -472,7 +445,24 @@ void FControlRigEditModeToolkit::InvokeUI()
 		{
 			TryInvokeToolkitUI(PoseTabName);
 		}
+
+		if (bMotionTrailsOn)
+		{
+			if (UMotionTrailToolOptions* Settings = GetMutableDefault<UMotionTrailToolOptions>())
+			{
+				Settings->bShowTrails = true;
+				FPropertyChangedEvent ShowTrailEvent(UMotionTrailToolOptions::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMotionTrailToolOptions, bShowTrails)));
+				Settings->PostEditChangeProperty(ShowTrailEvent);
+			}
+		}
 	}	
+}
+
+void FControlRigEditModeToolkit::ShutdownUI()
+{
+	FModeToolkit::ShutdownUI();
+
+	UnregisterAndRemoveFloatingTabs();
 }
 
 void FControlRigEditModeToolkit::UnregisterAndRemoveFloatingTabs()
@@ -492,16 +482,18 @@ void FControlRigEditModeToolkit::UnregisterAndRemoveFloatingTabs()
 		{
 			TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
 
-			TSharedPtr<SDockTab> MotionTrailTab = ModeUILayerPtr->GetTabManager()->FindExistingLiveTab(FTabId(MotionTrailTabName));
-			if (MotionTrailTab)
+			bMotionTrailsOn = false;
+			if (UMotionTrailToolOptions* Settings = GetMutableDefault<UMotionTrailToolOptions>())
 			{
-				bMotionTrailsTabOpen = true;
-				MotionTrailTab->RequestCloseTab();
+				if (Settings->bShowTrails)
+				{
+					bMotionTrailsOn = true;
+					Settings->bShowTrails = false;
+					FPropertyChangedEvent ShowTrailEvent(UMotionTrailToolOptions::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMotionTrailToolOptions, bShowTrails)));
+					Settings->PostEditChangeProperty(ShowTrailEvent);
+				}
 			}
-			else
-			{
-				bMotionTrailsTabOpen = false;
-			}
+
 			ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(MotionTrailTabName);
 
 			TSharedPtr<SDockTab> AnimLayerTab = ModeUILayerPtr->GetTabManager()->FindExistingLiveTab(FTabId(AnimLayerTabName));

@@ -2,6 +2,7 @@
 
 #include "Compute/PCGDataForGPU.h"
 
+#include "PCGContext.h"
 #include "PCGData.h"
 #include "PCGEdge.h"
 #include "PCGNode.h"
@@ -11,14 +12,27 @@
 #include "Compute/PCGComputeCommon.h"
 #include "Compute/PCGComputeGraph.h"
 #include "Compute/PCGDataBinding.h"
+#include "Compute/Data/PCGProxyForGPUData.h"
 #include "Data/PCGPointData.h"
+#include "Elements/Metadata/PCGMetadataElementCommon.h"
 #include "Helpers/PCGAsync.h"
 #include "Metadata/PCGMetadata.h"
 #include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
+#include "Utils/PCGLogErrors.h"
 
+#include "RenderGraphResources.h"
 #include "Async/ParallelFor.h"
 
+#define LOCTEXT_NAMESPACE "PCGDataForGPU"
+
 using namespace PCGComputeConstants;
+
+#if WITH_EDITOR
+static TAutoConsoleVariable<bool> CVarWarnOnGPUReadbacks(
+	TEXT("pcg.Graph.GPU.WarnOnGPUReadbacks"),
+	false,
+	TEXT("Emits warnings on nodes which trigger a readback of data from GPU to CPU."));
+#endif
 
 namespace PCGDataForGPUConstants
 {
@@ -105,7 +119,7 @@ namespace PCGDataForGPUHelpers
 
 		const PCGMetadataValueKey ValueKey = InAttributeBase->GetValueKey(InEntryKey);
 		const int16 TypeId = InAttributeBase->GetTypeId();
-		const int StrideBytes = PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(InAttributeDesc.Type);
+		const int StrideBytes = PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(InAttributeDesc.AttributeKey.Type);
 
 		switch (TypeId)
 		{
@@ -206,7 +220,11 @@ namespace PCGDataForGPUHelpers
 			const FTransform Transform = Attribute->GetValue(ValueKey);
 
 			const bool bIsRotationNormalized = Transform.IsRotationNormalized();
-			ensureMsgf(bIsRotationNormalized, TEXT("Tried to pack transform for GPU data collection, but the transform's rotation is not normalized. Using identity instead."));
+			if (!bIsRotationNormalized)
+			{
+				UE_LOG(LogPCG, Error, TEXT("Tried to pack attribute '%s' of type Transform for GPU data collection, but the transform's rotation is not normalized (%f, %f, %f, %f). Using identity instead."),
+					*InAttributeBase->Name.ToString(), Transform.GetRotation().X, Transform.GetRotation().Y, Transform.GetRotation().Z, Transform.GetRotation().W);
+			}
 
 			// Note: ToMatrixWithScale() crashes if the transform is not normalized.
 			const FMatrix Matrix = bIsRotationNormalized ? Transform.ToMatrixWithScale() : FMatrix::Identity;
@@ -276,51 +294,58 @@ namespace PCGDataForGPUHelpers
 
 	FPCGMetadataAttributeBase* CreateAttributeFromAttributeDesc(UPCGMetadata* Metadata, const FPCGKernelAttributeDesc& AttributeDesc)
 	{
-		switch (AttributeDesc.Type)
+		check(Metadata);
+		FPCGMetadataDomain* MetadataDomain = Metadata->GetMetadataDomain(AttributeDesc.AttributeKey.Identifier.MetadataDomain);
+		if (!MetadataDomain)
+		{
+			return nullptr;
+		}
+		
+		switch (AttributeDesc.AttributeKey.Type)
 		{
 		case EPCGKernelAttributeType::Bool:
 		{
-			return Metadata->FindOrCreateAttribute<bool>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<bool>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::Int:
 		{
-			return Metadata->FindOrCreateAttribute<int>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<int>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::Float:
 		{
-			return Metadata->FindOrCreateAttribute<float>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<float>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::Float2:
 		{
-			return Metadata->FindOrCreateAttribute<FVector2D>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<FVector2D>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::Float3:
 		{
-			return Metadata->FindOrCreateAttribute<FVector>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<FVector>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::Float4:
 		{
-			return Metadata->FindOrCreateAttribute<FVector4>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<FVector4>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::Rotator:
 		{
-			return Metadata->FindOrCreateAttribute<FRotator>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<FRotator>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::Quat:
 		{
-			return Metadata->FindOrCreateAttribute<FQuat>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<FQuat>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::Transform:
 		{
-			return Metadata->FindOrCreateAttribute<FTransform>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<FTransform>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::StringKey:
 		{
-			return Metadata->FindOrCreateAttribute<FString>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<FString>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		case EPCGKernelAttributeType::Name:
 		{
-			return Metadata->FindOrCreateAttribute<FName>(AttributeDesc.Name);
+			return MetadataDomain->FindOrCreateAttribute<FName>(AttributeDesc.AttributeKey.Identifier.Name);
 		}
 		default:
 			return nullptr;
@@ -329,20 +354,16 @@ namespace PCGDataForGPUHelpers
 
 	bool UnpackAttributeHelper(FPCGContext* InContext, const void* InPackedData, const FPCGKernelAttributeDesc& InAttributeDesc, const TArray<FString>& InStringTable, uint32 InAddressUints, uint32 InNumElements, UPCGData* OutData)
 	{
-		if (InNumElements == 0)
-		{
-			return true;
-		}
-
 		check(InPackedData);
 		check(OutData);
 
 		const float* DataAsFloat = static_cast<const float*>(InPackedData);
 		const int32* DataAsInt = static_cast<const int32*>(InPackedData);
 
-		FPCGAttributePropertyOutputSelector Selector = FPCGAttributePropertySelector::CreateAttributeSelector<FPCGAttributePropertyOutputSelector>(InAttributeDesc.Name);
+		FPCGAttributePropertyOutputSelector Selector = FPCGAttributePropertySelector::CreateAttributeSelector<FPCGAttributePropertyOutputSelector>(InAttributeDesc.AttributeKey.Identifier.Name);
+		OutData->SetDomainFromDomainID(InAttributeDesc.AttributeKey.Identifier.MetadataDomain, Selector);
 
-		switch (InAttributeDesc.Type)
+		switch (InAttributeDesc.AttributeKey.Type)
 		{
 		case EPCGKernelAttributeType::Bool:
 		{
@@ -544,123 +565,217 @@ namespace PCGDataForGPUHelpers
 	}
 
 	void ComputeCustomFloatPacking(
+		FPCGContext* InContext,
+		const UPCGSettings* InSettings,
 		TArray<FName>& InAttributeNames,
 		const UPCGDataBinding* InBinding,
-		const FPCGDataCollectionDesc& InDataCollectionDescription,
+		const FPCGDataCollectionDesc* InDataCollectionDescription,
 		uint32& OutCustomFloatCount,
 		TArray<FUint32Vector4>& OutAttributeIdOffsetStrides)
 	{
 		check(InBinding);
 		check(InBinding->Graph);
-		const TMap<FName, FPCGKernelAttributeIDAndType>& GlobalAttributeLookupTable = InBinding->GetAttributeLookupTable();
+		check(InDataCollectionDescription);
 
 		uint32 OffsetFloats = 0;
 
 		for (FName AttributeName : InAttributeNames)
 		{
-			const FPCGKernelAttributeIDAndType* FoundAttribute = GlobalAttributeLookupTable.Find(AttributeName);
-			if (!FoundAttribute)
+			// We need to do a lookup here as the user does not provide the full attribute description, only the attribute name. So we see what we can
+			// find in the input data similar to the CPU SM Spawner.
+			FPCGKernelAttributeDesc AttributeDesc;
+			bool bConflictingTypesInData = false;
+			InDataCollectionDescription->GetAttributeDesc(AttributeName, AttributeDesc, bConflictingTypesInData);
+
+			if (bConflictingTypesInData)
 			{
-				continue;
+				// TODO: in future we could partition the execution - run it once per attribute type in input data.
+				PCG_KERNEL_VALIDATION_ERR(InContext, InSettings,
+					FText::Format(LOCTEXT("AttributePackingTypeConflict", "Attribute '{0}' encountered with multiple different types in input data, custom float packing failed."), FText::FromName(AttributeName)));
+
+				OutAttributeIdOffsetStrides.Empty();
+				OutCustomFloatCount = 0;
+
+				return;
 			}
 
-			const EPCGKernelAttributeType AttributeType = FoundAttribute->Type;
-			if (AttributeType == EPCGKernelAttributeType::None)
-			{
-				continue;
-			}
+			const uint32 StrideFloats = GetAttributeTypeStrideBytes(AttributeDesc.AttributeKey.Type) / sizeof(float);
 
-			const uint32 AttributeId = static_cast<uint32>(FoundAttribute->Id);
-			const uint32 StrideFloats = GetAttributeTypeStrideBytes(AttributeType) / sizeof(float);
-
-			OutAttributeIdOffsetStrides.Emplace(AttributeId, OffsetFloats, StrideFloats, /*Unused*/0);
+			OutAttributeIdOffsetStrides.Emplace(static_cast<uint32>(AttributeDesc.AttributeId), OffsetFloats, StrideFloats, /*Unused*/0);
 
 			OffsetFloats += StrideFloats;
 		}
 
 		OutCustomFloatCount = OffsetFloats;
 	}
+}
 
-	FPCGDataCollectionDesc ComputeInputPinDataDesc(const UPCGSettings* Settings, const FName& InputPinLabel, const UPCGDataBinding* Binding)
+FPCGKernelAttributeKey::FPCGKernelAttributeKey(const FPCGAttributePropertySelector& InSelector, EPCGKernelAttributeType InType)
+	: Type(InType)
+{
+	SetSelector(InSelector);
+}
+
+void FPCGKernelAttributeKey::SetSelector(const FPCGAttributePropertySelector& InSelector)
+{
+	Name.ImportFromOtherSelector(InSelector);
+	UpdateIdentifierFromSelector();
+}
+
+bool FPCGKernelAttributeKey::UpdateIdentifierFromSelector()
+{
+	// @todo_pcg: When we support more domains, we'll need to have a way to convert it to a proper identifier.
+	// For now, only support default metadata domain, and mark the identifier invalid if it is anything else.
+	if (Name.GetSelection() != EPCGAttributePropertySelection::Attribute)
 	{
-		check(Settings);
-
-		const UPCGNode* Node = Cast<UPCGNode>(Settings->GetOuter());
-		const UPCGPin* InputPin = Node ? Node->GetInputPin(InputPinLabel) : nullptr;
-
-		if (ensure(InputPin))
-		{
-			return ComputeInputPinDataDesc(InputPin, Binding);
-		}
-		else
-		{
-			return {};
-		}
+		UE_LOG(LogPCG, Error, TEXT("While updating FPCGKernelAttributeKey with %s, the selector was not targeting an attribute. Discarded."), *Name.ToString());
+		Identifier.MetadataDomain = PCGMetadataDomainID::Invalid;
+		return true;
 	}
 
-	FPCGDataCollectionDesc ComputeInputPinDataDesc(const UPCGPin* InputPin, const UPCGDataBinding* Binding)
+	const FName DomainName = Name.GetDomainName();
+	if (DomainName != NAME_None)// && DomainName != PCGDataConstants::DataDomainName)
 	{
-		check(InputPin);
-		check(Binding);
-
-		FPCGDataCollectionDesc PinDesc;
-
-		// Grab data from all incident edges.
-		for (const UPCGEdge* Edge : InputPin->Edges)
-		{
-			// InputPin is upstream output pin.
-			const UPCGPin* UpstreamOutputPin = Edge->InputPin;
-			if (!UpstreamOutputPin)
-			{
-				continue;
-			}
-
-			const UPCGSettings* UpstreamSettings = UpstreamOutputPin->Node ? UpstreamOutputPin->Node->GetSettings() : nullptr;
-			check(UpstreamSettings);
-
-			// Add data from connected upstream output pin.
-			FPCGDataCollectionDesc EdgeDesc;
-			if (ensure(UpstreamSettings->ComputeOutputPinDataDesc(UpstreamOutputPin, Binding, EdgeDesc)))
-			{
-				PinDesc.Combine(EdgeDesc);
-			}
-		}
-
-		return PinDesc;
+		//UE_LOG(LogPCG, Error, TEXT("While updating FPCGKernelAttributeKey with %s, the selector was targeting a domain that is not the @Data domain which is unsupported at the moment. Discarded."), *Name.ToString());
+		UE_LOG(LogPCG, Error, TEXT("While updating FPCGKernelAttributeKey with %s, the selector was targeting a domain which is unsupported at the moment. Discarded."), *Name.ToString());
+		Identifier.MetadataDomain = PCGMetadataDomainID::Invalid;
+		return true;
 	}
+
+	FPCGAttributeIdentifier NewIdentifier{Name.GetAttributeName(), DomainName == PCGDataConstants::DataDomainName ? PCGMetadataDomainID::Data : PCGMetadataDomainID::Default};
+	bool bHasChanged = NewIdentifier != Identifier;
+	if (bHasChanged)
+	{
+		Identifier = std::move(NewIdentifier);
+	}
+	
+	return bHasChanged;
+}
+
+bool FPCGKernelAttributeKey::IsValid() const
+{
+	return Identifier.MetadataDomain.IsValid();
 }
 
 bool FPCGKernelAttributeKey::operator==(const FPCGKernelAttributeKey& Other) const
 {
-	return Type == Other.Type && Name == Other.Name;
+	return Type == Other.Type && Identifier == Other.Identifier;
 }
 
 uint32 GetTypeHash(const FPCGKernelAttributeKey& In)
 {
-	return HashCombine(GetTypeHash(In.Type), GetTypeHash(In.Name));
+	return HashCombine(GetTypeHash(In.Type), GetTypeHash(In.Identifier));
+}
+
+int32 FPCGKernelAttributeTable::GetAttributeId(const FPCGKernelAttributeKey& InAttribute) const
+{
+	const int TableIndex = AttributeTable.IndexOfByKey(InAttribute);
+	if (TableIndex >= 0)
+	{
+		return PCGComputeHelpers::GetAttributeIdFromMetadataAttributeIndex(TableIndex);
+	}
+	else
+	{
+		// Attribute with the given name and type is not present. If this is unexpected, check this attribute table for attributes
+		// in case the supplied name or type is wrong, and ensure any attribute created by a kernel is declared using GetKernelAttributeKeys().
+		return INDEX_NONE;
+	}
+}
+
+int32 FPCGKernelAttributeTable::GetAttributeId(FPCGAttributeIdentifier InIdentifier, EPCGKernelAttributeType InType) const
+{
+	return GetAttributeId(FPCGKernelAttributeKey(InIdentifier, InType));
+}
+
+int32 FPCGKernelAttributeTable::AddAttribute(const FPCGKernelAttributeKey& Key)
+{
+	int32 Index = AttributeTable.Find(Key);
+
+	if (Index == INDEX_NONE && AttributeTable.Num() < PCGComputeConstants::MAX_NUM_CUSTOM_ATTRS)
+	{
+		Index = AttributeTable.Num();
+		AttributeTable.Add(Key);
+	}
+
+	return Index;
+}
+
+int32 FPCGKernelAttributeTable::AddAttribute(FPCGAttributeIdentifier InIdentifier, EPCGKernelAttributeType InType)
+{
+	return AddAttribute(FPCGKernelAttributeKey(InIdentifier, InType));
+}
+
+#if PCG_KERNEL_LOGGING_ENABLED
+void FPCGKernelAttributeTable::DebugLog() const
+{
+	const UEnum* PCGKernelAttributeTypeEnum = StaticEnum<EPCGKernelAttributeType>();
+
+	for (const FPCGKernelAttributeKey& Attribute : AttributeTable)
+	{
+		UE_LOG(LogPCG, Display, TEXT("\tName: %s\t\tID: %d\t\tType: %s"),
+			*Attribute.Identifier.ToString(),
+			GetAttributeId(Attribute),
+			*PCGKernelAttributeTypeEnum->GetDisplayNameTextByValue(static_cast<int64>(Attribute.Type)).ToString());
+	}
+}
+#endif
+
+void FPCGKernelAttributeDesc::AddUniqueStringKeys(const TArray<int32>& InOtherStringKeys)
+{
+	for (int32 OtherStringKey : InOtherStringKeys)
+	{
+		UniqueStringKeys.AddUnique(OtherStringKey);
+	}
+}
+
+void FPCGKernelAttributeDesc::SetStringKeys(const TArrayView<int32>& InStringKeys)
+{
+	UniqueStringKeys = InStringKeys;
 }
 
 bool FPCGKernelAttributeDesc::operator==(const FPCGKernelAttributeDesc& Other) const
 {
-	return Index == Other.Index && Type == Other.Type && Name == Other.Name;
+	return AttributeId == Other.AttributeId && AttributeKey == Other.AttributeKey;
+}
+
+FPCGDataDesc::FPCGDataDesc(EPCGDataType InType)
+	: FPCGDataDesc(InType, 0, FIntPoint::ZeroValue)
+{
 }
 
 FPCGDataDesc::FPCGDataDesc(EPCGDataType InType, int InElementCount)
-	: Type(InType)
-	, ElementCount(InElementCount)
+	: FPCGDataDesc(InType, InElementCount, FIntPoint::ZeroValue)
 {
-	TArray<FString> StringTableDummy;
-	InitializeAttributeDescs(nullptr, {}, StringTableDummy);
 }
 
-FPCGDataDesc::FPCGDataDesc(const UPCGData* InData, const TMap<FName, FPCGKernelAttributeIDAndType>& InGlobalAttributeLookupTable, const TArray<FString>& InStringTable)
+FPCGDataDesc::FPCGDataDesc(EPCGDataType InType, int InElementCount, FIntPoint InElementCount2D)
+	: Type(InType)
+	, ElementCount(InElementCount)
+	, ElementCount2D(InElementCount2D)
 {
-	check(InData);
+	InitializeAttributeDescs(/*InData=*/nullptr, /*InBinding*/nullptr);
+}
 
-	Type = InData->GetDataType();
-	ElementCount = PCGComputeHelpers::GetElementCount(InData);
+FPCGDataDesc::FPCGDataDesc(const FPCGTaggedData& InTaggedData, const UPCGDataBinding* InBinding)
+{
+	check(InTaggedData.Data);
 
-	InitializeAttributeDescs(InData, InGlobalAttributeLookupTable, InStringTable);
+	Type = InTaggedData.Data->GetDataType();
+	ElementCount = PCGComputeHelpers::GetElementCount(InTaggedData.Data);
+	ElementCount2D = PCGComputeHelpers::GetElementCount2D(InTaggedData.Data);
+
+	TagStringKeys.Reserve(InTaggedData.Tags.Num());
+
+	for (const FString& Tag : InTaggedData.Tags)
+	{
+		const int Index = InBinding->GetStringTable().IndexOfByKey(Tag);
+		if (Index != INDEX_NONE)
+		{
+			TagStringKeys.Add(Index);
+		}
+	}
+
+	InitializeAttributeDescs(InTaggedData.Data, InBinding);
 }
 
 uint64 FPCGDataDesc::ComputePackedSize() const
@@ -671,21 +786,68 @@ uint64 FPCGDataDesc::ComputePackedSize() const
 
 	for (const FPCGKernelAttributeDesc& AttributeDesc : AttributeDescs)
 	{
-		DataSizeBytes += static_cast<uint64>(PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(AttributeDesc.Type)) * static_cast<uint64>(ElementCount);
+		const uint64 NumValues = static_cast<uint64>(GetElementCountForAttribute(AttributeDesc));
+		DataSizeBytes += static_cast<uint64>(PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(AttributeDesc.AttributeKey.Type)) * NumValues;
 	}
 
 	return DataSizeBytes;
 }
 
-bool FPCGDataDesc::HasMetadataAttributes() const
+bool FPCGDataDesc::HasElementsMetadataDomainAttributes() const
 {
 	return AttributeDescs.ContainsByPredicate([](const FPCGKernelAttributeDesc& AttributeDesc)
 	{
-		return AttributeDesc.Index >= NUM_RESERVED_ATTRS;
+		return AttributeDesc.AttributeId >= NUM_RESERVED_ATTRS && AttributeDesc.AttributeKey.Identifier.MetadataDomain != PCGMetadataDomainID::Data;
 	});
 }
 
-void FPCGDataDesc::InitializeAttributeDescs(const UPCGData* InData, const TMap<FName, FPCGKernelAttributeIDAndType>& InGlobalAttributeLookupTable, const TArray<FString>& InStringTable)
+bool FPCGDataDesc::ContainsAttribute(FPCGAttributeIdentifier InAttributeIdentifier) const
+{
+	return AttributeDescs.ContainsByPredicate([InAttributeIdentifier](const FPCGKernelAttributeDesc& AttributeDesc)
+	{
+		return AttributeDesc.AttributeKey.Identifier == InAttributeIdentifier;
+	});
+}
+
+bool FPCGDataDesc::ContainsAttribute(FPCGAttributeIdentifier InAttributeIdentifier, EPCGKernelAttributeType InAttributeType) const
+{
+	return AttributeDescs.ContainsByPredicate([InAttributeKey = FPCGKernelAttributeKey(InAttributeIdentifier, InAttributeType)](const FPCGKernelAttributeDesc& AttributeDesc)
+	{
+		return AttributeDesc.AttributeKey == InAttributeKey;
+	});
+}
+
+void FPCGDataDesc::AddAttribute(FPCGKernelAttributeKey InAttribute, const UPCGDataBinding* InBinding, const TArray<int32>* InOptionalUniqueStringKeys)
+{
+	const int32 AttributeId = InBinding->GetAttributeId(InAttribute);
+	if (AttributeId == INDEX_NONE)
+	{
+		return;
+	}
+
+	// Remove existing attributes if they collide with the new attribute (that is, if they have the same Identifier). The new attribute will stomp them,
+	// which is consistent with the general behavior on CPU. The node is authoritative on its attributes types.
+	// @todo_pcg: We should probably encapsulate the AttributeDescs, and they can only be added through AddAttribute() to ensure consistent behavior (w.r.t. stomping existing attributes).
+	for (int AttributeIndex = AttributeDescs.Num() - 1; AttributeIndex >= 0; --AttributeIndex)
+	{
+		FPCGKernelAttributeDesc& ExistingAttributeDesc = AttributeDescs[AttributeIndex];
+
+		if (ExistingAttributeDesc.AttributeKey.Identifier == InAttribute.Identifier)
+		{
+			AttributeDescs.RemoveAtSwap(AttributeIndex);
+		}
+	}
+
+	AttributeDescs.Emplace(AttributeId, InAttribute.Type, InAttribute.Identifier, InOptionalUniqueStringKeys);
+}
+
+int32 FPCGDataDesc::GetElementCountForAttribute(const FPCGKernelAttributeDesc& AttributeDesc) const
+{
+	// Data domain only have a single element.
+	return AttributeDesc.AttributeKey.Identifier.MetadataDomain == PCGMetadataDomainID::Data ? 1 : ElementCount;
+}
+
+void FPCGDataDesc::InitializeAttributeDescs(const UPCGData* InData, const UPCGDataBinding* InBinding)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGDataDesc::InitializeAttributeDescs);
 
@@ -695,18 +857,36 @@ void FPCGDataDesc::InitializeAttributeDescs(const UPCGData* InData, const TMap<F
 	}
 	else { /* TODO: More types! */ }
 
-	if (const UPCGMetadata* Metadata = InData ? InData->ConstMetadata() : nullptr)
+	const UPCGMetadata* Metadata = (InData && PCGComputeHelpers::ShouldImportAttributesFromData(InData)) ? InData->ConstMetadata() : nullptr;
+
+	if (InBinding && Metadata)
 	{
-		TArray<FName> AttributeNames;
+		const FPCGMetadataDomainID MetadataDefaultDomainID = Metadata->GetConstDefaultMetadataDomain()->GetDomainID();
+		
+		TArray<FPCGAttributeIdentifier> AttributeIdentifiers;
 		TArray<EPCGMetadataTypes> AttributeTypes;
-		Metadata->GetAttributes(AttributeNames, AttributeTypes);
+		Metadata->GetAllAttributes(AttributeIdentifiers, AttributeTypes);
 
-		TArray<TPair<FPCGKernelAttributeKey, TArray<int32>>> DelayedAttributeKeysAndStringKeys; // Attribute keys that don't exist in the global lookup table must be delayed so we can append them at the end.
-		int NumAttributesFromLUT = 0; // Keep track of how many attributes come from the LUT. This will help give us the starting index for our delayed attributes.
+		// Cache the keys to a given domain, so we don't recreate them
+		TMap<FPCGMetadataDomainID, TUniquePtr<const IPCGAttributeAccessorKeys>> AllKeys;
 
-		for (int CustomAttributeIndex = 0; CustomAttributeIndex < AttributeNames.Num(); ++CustomAttributeIndex)
+		for (int CustomAttributeIndex = 0; CustomAttributeIndex < AttributeIdentifiers.Num(); ++CustomAttributeIndex)
 		{
-			const FName AttributeName = AttributeNames[CustomAttributeIndex];
+			// @todo_pcg: Attributes on other domains than the default are ignored at the moment, until we have a better way of representing
+			// different domains in the GPU header.
+			// It means those are lost.
+			FPCGAttributeIdentifier AttributeIdentifier = AttributeIdentifiers[CustomAttributeIndex];
+			if (AttributeIdentifier.MetadataDomain != PCGMetadataDomainID::Default && AttributeIdentifier.MetadataDomain != MetadataDefaultDomainID)
+			{
+				continue;
+			}
+
+			// If the domain is the default domain, force it to the default identifier.
+			if (AttributeIdentifier.MetadataDomain == MetadataDefaultDomainID)
+			{
+				AttributeIdentifier.MetadataDomain = PCGMetadataDomainID::Default;
+			}
+			
 			const EPCGKernelAttributeType AttributeType = PCGDataForGPUHelpers::GetAttributeTypeFromMetadataType(AttributeTypes[CustomAttributeIndex]);
 
 			if (AttributeType == EPCGKernelAttributeType::Invalid)
@@ -714,8 +894,11 @@ void FPCGDataDesc::InitializeAttributeDescs(const UPCGData* InData, const TMap<F
 				const UEnum* EnumClass = StaticEnum<EPCGMetadataTypes>();
 				check(EnumClass);
 
+				FPCGAttributePropertySelector Selector = FPCGAttributePropertySelector::CreateAttributeSelector(AttributeIdentifier.Name);
+				InData->SetDomainFromDomainID(AttributeIdentifier.MetadataDomain, Selector);
+
 				UE_LOG(LogPCG, Warning, TEXT("Skipping attribute '%s'. '%s' type attributes are not supported on GPU."),
-					*AttributeName.ToString(),
+					*Selector.ToString(),
 					*EnumClass->GetNameStringByValue(static_cast<int64>(AttributeTypes[CustomAttributeIndex])));
 
 				continue;
@@ -733,145 +916,56 @@ void FPCGDataDesc::InitializeAttributeDescs(const UPCGData* InData, const TMap<F
 
 			if (AttributeType == EPCGKernelAttributeType::StringKey || AttributeType == EPCGKernelAttributeType::Name)
 			{
-				const FPCGMetadataAttributeBase* AttributeBase = Metadata->GetConstAttribute(AttributeName);
-				check(AttributeBase);
+				const FPCGMetadataDomain* MetadataDomain = Metadata->GetConstMetadataDomain(AttributeIdentifier.MetadataDomain);
+				const FPCGMetadataAttributeBase* AttributeBase = MetadataDomain->GetConstAttribute(AttributeIdentifier.Name);
+				check(MetadataDomain && AttributeBase);
 
-				if (Type == EPCGDataType::Point && ensure(InData->IsA<UPCGPointData>()))
+				const TUniquePtr<const IPCGAttributeAccessor> Accessor = PCGAttributeAccessorHelpers::CreateConstAccessor(AttributeBase, MetadataDomain);
+				TUniquePtr<const IPCGAttributeAccessorKeys>& Keys = AllKeys.FindOrAdd(AttributeIdentifier.MetadataDomain);
+				if (!Keys.IsValid())
 				{
-					const UPCGPointData* PointData = CastChecked<UPCGPointData>(InData);
-
-					for (int32 PointIndex = 0; PointIndex < PointData->GetPoints().Num(); ++PointIndex)
-					{
-						const PCGMetadataValueKey ValueKey = AttributeBase->GetValueKey(PointData->GetPoints()[PointIndex].MetadataEntry);
-
-						int StringTableIndex = INDEX_NONE;
-
-						if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FSoftObjectPath>::Id)
-						{
-							StringTableIndex = InStringTable.IndexOfByKey(static_cast<const FPCGMetadataAttribute<FSoftObjectPath>*>(AttributeBase)->GetValue(ValueKey).ToString());
-						}
-						else if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FString>::Id)
-						{
-							StringTableIndex = InStringTable.IndexOfByKey(static_cast<const FPCGMetadataAttribute<FString>*>(AttributeBase)->GetValue(ValueKey));
-						}
-						else if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FSoftClassPath>::Id)
-						{
-							StringTableIndex = InStringTable.IndexOfByKey(static_cast<const FPCGMetadataAttribute<FSoftClassPath>*>(AttributeBase)->GetValue(ValueKey).ToString());
-						}
-						else if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FName>::Id)
-						{
-							StringTableIndex = InStringTable.IndexOfByKey(static_cast<const FPCGMetadataAttribute<FName>*>(AttributeBase)->GetValue(ValueKey).ToString());
-						}
-						else
-						{
-							// Should not get here if attribute type is string key.
-							checkNoEntry();
-						}
-
-						if (StringTableIndex != INDEX_NONE)
-						{
-							UniqueStringKeys.AddUnique(StringTableIndex);
-						}
-					}
+					FPCGAttributePropertySelector Selector = FPCGAttributePropertySelector::CreateAttributeSelector(AttributeIdentifier.Name);
+					InData->SetDomainFromDomainID(AttributeIdentifier.MetadataDomain, Selector);
+					Keys = PCGAttributeAccessorHelpers::CreateConstKeys(InData, Selector);
 				}
-				else if (Type == EPCGDataType::Param && ensure(InData->IsA<UPCGParamData>()))
+
+				check(Accessor && Keys);
+
+				PCGMetadataElementCommon::ApplyOnAccessor<FString>(*Keys, *Accessor, [&UniqueStringKeys, &StringTable = InBinding->GetStringTable()](const FString& InValue, int32)
 				{
-					const int32 NumElements = Metadata->GetItemCountForChild();
-
-					for (int64 MetadataKey = 0; MetadataKey < NumElements; ++MetadataKey)
+					const int StringTableIndex = StringTable.IndexOfByKey(InValue);
+					if (StringTableIndex != INDEX_NONE)
 					{
-						int StringTableIndex = INDEX_NONE;
-
-						if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FSoftObjectPath>::Id)
-						{
-							StringTableIndex = InStringTable.IndexOfByKey(static_cast<const FPCGMetadataAttribute<FSoftObjectPath>*>(AttributeBase)->GetValue(MetadataKey).ToString());
-						}
-						else if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FString>::Id)
-						{
-							StringTableIndex = InStringTable.IndexOfByKey(static_cast<const FPCGMetadataAttribute<FString>*>(AttributeBase)->GetValue(MetadataKey));
-						}
-						else if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FSoftClassPath>::Id)
-						{
-							StringTableIndex = InStringTable.IndexOfByKey(static_cast<const FPCGMetadataAttribute<FSoftClassPath>*>(AttributeBase)->GetValue(MetadataKey).ToString());
-						}
-						else if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FName>::Id)
-						{
-							StringTableIndex = InStringTable.IndexOfByKey(static_cast<const FPCGMetadataAttribute<FName>*>(AttributeBase)->GetValue(MetadataKey).ToString());
-						}
-						else
-						{
-							// Should not get here if attribute type is string key.
-							checkNoEntry();
-						}
-
-						if (StringTableIndex != INDEX_NONE)
-						{
-							UniqueStringKeys.AddUnique(StringTableIndex);
-						}
+						UniqueStringKeys.AddUnique(StringTableIndex);
 					}
-				}
-				else { /* TODO: More types! */ }
+				});
 			}
 
-			if (const FPCGKernelAttributeIDAndType* AttributeIdAndType = InGlobalAttributeLookupTable.Find(AttributeName))
-			{
-				AttributeDescs.Emplace(AttributeIdAndType->Id, AttributeType, AttributeName, MoveTemp(UniqueStringKeys));
-				++NumAttributesFromLUT;
-			}
-			else
-			{
-				TPair<FPCGKernelAttributeKey, TArray<int32>> AttributeAndStringKeys;
-				AttributeAndStringKeys.Get<0>() = FPCGKernelAttributeKey(AttributeName, AttributeType);
-				AttributeAndStringKeys.Get<1>() = MoveTemp(UniqueStringKeys);
-				DelayedAttributeKeysAndStringKeys.Add(MoveTemp(AttributeAndStringKeys));
-			}
-		}
+			const int32 AttributeId = InBinding->GetAttributeId(AttributeIdentifier, AttributeType);
+			ensureMsgf(AttributeId != INDEX_NONE, TEXT("Attribute '%s' type %d was missing from attribute table."), *AttributeIdentifier.Name.ToString(), (int32)AttributeType);
 
-		for (int DelayedAttributeIndex = 0; DelayedAttributeIndex < DelayedAttributeKeysAndStringKeys.Num(); ++DelayedAttributeIndex)
-		{
-			const FPCGKernelAttributeKey& AttributeKey = DelayedAttributeKeysAndStringKeys[DelayedAttributeIndex].Get<0>();
-			AttributeDescs.Emplace(NUM_RESERVED_ATTRS + DelayedAttributeIndex + NumAttributesFromLUT + InGlobalAttributeLookupTable.Num(), AttributeKey.Type, AttributeKey.Name, MoveTemp(DelayedAttributeKeysAndStringKeys[DelayedAttributeIndex].Get<1>()));
+			if (AttributeId != INDEX_NONE)
+			{
+				AttributeDescs.Emplace(AttributeId, AttributeType, AttributeIdentifier, &UniqueStringKeys);
+			}
 		}
 	}
 }
 
 FPCGDataCollectionDesc FPCGDataCollectionDesc::BuildFromDataCollection(
 	const FPCGDataCollection& InDataCollection,
-	const TMap<FName, FPCGKernelAttributeIDAndType>& InAttributeLookupTable,
-	const TArray<FString>& InStringTable)
+	const UPCGDataBinding* InBinding)
 {
 	FPCGDataCollectionDesc CollectionDesc;
 
 	for (const FPCGTaggedData& Data : InDataCollection.TaggedData)
 	{
-		if (!Data.Data || !PCGComputeHelpers::IsTypeAllowedInDataCollection(Data.Data->GetDataType()))
+		if (!Data.Data || !PCGComputeHelpers::IsTypeAllowedAsOutput(Data.Data->GetDataType()))
 		{
 			continue;
 		}
 
-		CollectionDesc.DataDescs.Emplace(Data.Data, InAttributeLookupTable, InStringTable);
-	}
-
-	return CollectionDesc;
-}
-
-FPCGDataCollectionDesc FPCGDataCollectionDesc::BuildFromInputDataCollectionAndInputPinLabel(
-	const FPCGDataCollection& InDataCollection,
-	FName InputPinLabel,
-	const TMap<FName, FPCGKernelAttributeIDAndType>& InAttributeLookupTable,
-	const TArray<FString>& InStringTable)
-{
-	FPCGDataCollectionDesc CollectionDesc;
-	TArray<FPCGTaggedData> DataForPin = InDataCollection.GetInputsByPin(InputPinLabel);
-
-	for (const FPCGTaggedData& Data : DataForPin)
-	{
-		if (!Data.Data || !PCGComputeHelpers::IsTypeAllowedInDataCollection(Data.Data->GetDataType()))
-		{
-			continue;
-		}
-
-		CollectionDesc.DataDescs.Emplace(Data.Data, InAttributeLookupTable, InStringTable);
+		CollectionDesc.DataDescs.Emplace(Data, InBinding);
 	}
 
 	return CollectionDesc;
@@ -914,6 +1008,9 @@ void FPCGDataCollectionDesc::WriteHeader(TArray<uint32>& OutPackedDataCollection
 
 	uint32 WriteAddressUints = 0;
 
+	// Start at end of header
+	uint32 DataStartAddressBytes = HeaderSizeBytes;
+
 	// Num data
 	OutPackedDataCollectionHeader[WriteAddressUints++] = DataDescs.Num();
 
@@ -943,31 +1040,20 @@ void FPCGDataCollectionDesc::WriteHeader(TArray<uint32>& OutPackedDataCollection
 		for (int32 AttrIndex = 0; AttrIndex < DataDesc.AttributeDescs.Num(); ++AttrIndex)
 		{
 			const FPCGKernelAttributeDesc& AttributeDesc = DataDesc.AttributeDescs[AttrIndex];
+			const int AttributeStride = PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(AttributeDesc.AttributeKey.Type);
+			const int AttributeElementsCount = DataDesc.GetElementCountForAttribute(AttributeDesc);
 
 			// Scatter from attributes that are present into header which has slots for all possible attributes.
-			WriteAddressUints = (AttributeDesc.Index * ATTRIBUTE_HEADER_SIZE_BYTES + DataAttributesHeaderStartAddressBytes) >> 2;
+			WriteAddressUints = (AttributeDesc.AttributeId * ATTRIBUTE_HEADER_SIZE_BYTES + DataAttributesHeaderStartAddressBytes) >> 2;
 
 			// Data i element j: packed ID and stride
-			const uint32 AttributeId = AttributeDesc.Index;
-			const uint32 AttributeStride = PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(AttributeDesc.Type);
+			const uint32 AttributeId = AttributeDesc.AttributeId;
 			const uint32 PackedIdAndStride = (AttributeId << 8) + AttributeStride;
 			OutPackedDataCollectionHeader[WriteAddressUints++] = PackedIdAndStride;
-
-			// Data i element j: data start address bytes
-			// TODO: Accumulate rather than calculate from scratch.
-			uint32 DataStartAddressBytes = HeaderSizeBytes; // Start at end of header
-			for (int32 PreviousDataIndex = 0; PreviousDataIndex < DataIndex; ++PreviousDataIndex) // Fast forward past previous data
-			{
-				for (const FPCGKernelAttributeDesc& AttrDesc : DataDescs[PreviousDataIndex].AttributeDescs)
-				{
-					DataStartAddressBytes += DataDescs[PreviousDataIndex].ElementCount * PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(AttrDesc.Type);
-				}
-			}
-			for (int32 PreviousAttrIndex = 0; PreviousAttrIndex < AttrIndex; ++PreviousAttrIndex) // Fast forward past previous attributes
-			{
-				DataStartAddressBytes += DataDesc.ElementCount * PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(DataDesc.AttributeDescs[PreviousAttrIndex].Type);
-			}
 			OutPackedDataCollectionHeader[WriteAddressUints++] = DataStartAddressBytes;
+
+			// Move the DataStartAddress to the beginning of the next attribute by skipping all the bytes of the current attribute.
+			DataStartAddressBytes += AttributeElementsCount * AttributeStride;
 		}
 
 		// After scattering in attribute headers, fast forward to end of section.
@@ -988,7 +1074,7 @@ static uint32 GetElementDataStartAddressUints(const uint32* InPackedDataCollecti
 	return InPackedDataCollection[ReadAddressBytes >> 2] >> 2;
 }
 
-void FPCGDataCollectionDesc::PackDataCollection(const FPCGDataCollection& InDataCollection, FName InPin, const TArray<FString>& InStringTable, TArray<uint32>& OutPackedDataCollection) const
+void FPCGDataCollectionDesc::PackDataCollection(const FPCGDataCollection& InDataCollection, FName InPin, const UPCGDataBinding* InDataBinding, TArray<uint32>& OutPackedDataCollection) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGDataCollectionDesc::PackDataCollection);
 
@@ -1006,6 +1092,12 @@ void FPCGDataCollectionDesc::PackDataCollection(const FPCGDataCollection& InData
 	for (int32 DataIndex = 0; DataIndex < InputData.Num(); ++DataIndex)
 	{
 		const FPCGDataDesc& DataDesc = DataDescs[DataIndex];
+
+		if (Cast<UPCGProxyForGPUData>(InputData[DataIndex].Data))
+		{
+			UE_LOG(LogPCG, Error, TEXT("Attempted to pack a data that is not resident on the CPU. Uploaded data will be uninitialized."));
+			continue;
+		}
 
 		// No work to do if there are no elements to process.
 		if (DataDesc.ElementCount <= 0)
@@ -1031,9 +1123,10 @@ void FPCGDataCollectionDesc::PackDataCollection(const FPCGDataCollection& InData
 
 			for (const FPCGKernelAttributeDesc& AttributeDesc : DataDesc.AttributeDescs)
 			{
-				const uint32 AttributeId = AttributeDesc.Index;
+				const uint32 AttributeId = AttributeDesc.AttributeId;
 
-				const FPCGMetadataAttributeBase* AttributeBase = (AttributeId >= NUM_RESERVED_ATTRS) ? Metadata->GetConstAttribute(AttributeDesc.Name) : nullptr;
+				const FPCGMetadataDomain* MetadataDomain = Metadata->GetConstMetadataDomain(AttributeDesc.AttributeKey.Identifier.MetadataDomain);
+				const FPCGMetadataAttributeBase* AttributeBase = (AttributeId >= NUM_RESERVED_ATTRS && MetadataDomain) ? MetadataDomain->GetConstAttribute(AttributeDesc.AttributeKey.Identifier.Name) : nullptr;
 
 				uint32 AddressUints = GetElementDataStartAddressUints(OutPackedDataCollection.GetData(), DataIndex, AttributeId);
 
@@ -1145,10 +1238,17 @@ void FPCGDataCollectionDesc::PackDataCollection(const FPCGDataCollection& InData
 				else
 				{
 					// Pack attribute. Validate first element only for perf.
-					ensure(PCGDataForGPUHelpers::PackAttributeHelper(AttributeBase, AttributeDesc, Points[0].MetadataEntry, InStringTable, OutPackedDataCollection, AddressUints));
-					for (uint32 ElementIndex = 1; ElementIndex < NumElements; ++ElementIndex)
+					if (AttributeBase->GetMetadataDomain()->GetDomainID() == PCGMetadataDomainID::Data)
 					{
-						PCGDataForGPUHelpers::PackAttributeHelper(AttributeBase, AttributeDesc, Points[ElementIndex].MetadataEntry, InStringTable, OutPackedDataCollection, AddressUints);
+						ensure(PCGDataForGPUHelpers::PackAttributeHelper(AttributeBase, AttributeDesc, /*InEntryKey*/0, InDataBinding->GetStringTable(), OutPackedDataCollection, AddressUints));
+					}
+					else
+					{
+						ensure(PCGDataForGPUHelpers::PackAttributeHelper(AttributeBase, AttributeDesc, Points[0].MetadataEntry, InDataBinding->GetStringTable(), OutPackedDataCollection, AddressUints));
+						for (uint32 ElementIndex = 1; ElementIndex < NumElements; ++ElementIndex)
+						{
+							PCGDataForGPUHelpers::PackAttributeHelper(AttributeBase, AttributeDesc, Points[ElementIndex].MetadataEntry, InDataBinding->GetStringTable(), OutPackedDataCollection, AddressUints);
+						}
 					}
 				}
 			}
@@ -1157,19 +1257,20 @@ void FPCGDataCollectionDesc::PackDataCollection(const FPCGDataCollection& InData
 		{
 			for (const FPCGKernelAttributeDesc& AttributeDesc : DataDesc.AttributeDescs)
 			{
-				const FPCGMetadataAttributeBase* AttributeBase = Metadata->GetConstAttribute(AttributeDesc.Name);
+				const FPCGMetadataDomain* MetadataDomain = Metadata->GetConstMetadataDomain(AttributeDesc.AttributeKey.Identifier.MetadataDomain);
+				const FPCGMetadataAttributeBase* AttributeBase = MetadataDomain ? MetadataDomain->GetConstAttribute(AttributeDesc.AttributeKey.Identifier.Name) : nullptr;
 				if (!AttributeBase)
 				{
 					continue;
 				}
 
-				uint32 AddressUints = GetElementDataStartAddressUints(OutPackedDataCollection.GetData(), DataIndex, AttributeDesc.Index);
+				uint32 AddressUints = GetElementDataStartAddressUints(OutPackedDataCollection.GetData(), DataIndex, AttributeDesc.AttributeId);
 
 				// Pack attribute. Validate first element only for perf.
-				ensure(PCGDataForGPUHelpers::PackAttributeHelper(AttributeBase, AttributeDesc, /*InEntryKey*/0, InStringTable, OutPackedDataCollection, AddressUints));
-				for (int32 ElementIndex = 1; ElementIndex < DataDesc.ElementCount; ++ElementIndex)
+				ensure(PCGDataForGPUHelpers::PackAttributeHelper(AttributeBase, AttributeDesc, /*InEntryKey*/0, InDataBinding->GetStringTable(), OutPackedDataCollection, AddressUints));
+				for (int32 ElementIndex = 1; ElementIndex < DataDesc.GetElementCountForAttribute(AttributeDesc); ++ElementIndex)
 				{
-					PCGDataForGPUHelpers::PackAttributeHelper(AttributeBase, AttributeDesc, /*InEntryKey*/ElementIndex, InStringTable, OutPackedDataCollection, AddressUints);
+					PCGDataForGPUHelpers::PackAttributeHelper(AttributeBase, AttributeDesc, /*InEntryKey*/ElementIndex, InDataBinding->GetStringTable(), OutPackedDataCollection, AddressUints);
 				}
 			}
 		}
@@ -1204,6 +1305,7 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 	}
 
 	TArray<FPCGTaggedData>& OutData = OutDataCollection.TaggedData;
+	TStaticArray<FPCGMetadataAttributeBase*, MAX_NUM_ATTRS> MetadataAttributes;
 
 	for (uint32 DataIndex = 0; DataIndex < NumData; ++DataIndex)
 	{
@@ -1211,46 +1313,58 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 
 		const uint32 TypeId =        DataAsUint[DataHeaderAddress + 0];
 		const uint32 NumAttributes = DataAsUint[DataHeaderAddress + 1];
-		const uint32 NumElements =   DataAsUint[DataHeaderAddress + 2];
+		
+		uint32 NumElements = DataAsUint[DataHeaderAddress + 2];
+		// Use tighter/more refined element count if we have one:
+		if (DataDescs[DataIndex].ElementCount >= 0)
+		{
+			NumElements = FMath::Min(NumElements, static_cast<uint32>(DataDescs[DataIndex].ElementCount));
+		}
 
 		const FPCGDataDesc& DataDesc = DataDescs[DataIndex];
 		const TArray<FPCGKernelAttributeDesc>& AttributeDescs = DataDesc.AttributeDescs;
 		check(NumAttributes == AttributeDescs.Num());
+		check(AttributeDescs.Num() <= MAX_NUM_ATTRS);
 
 		if (TypeId == POINT_DATA_TYPE_ID)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(UnpackPointDataItem);
 
-			UPCGPointData* OutPointData = NewObject<UPCGPointData>();
+			UPCGBasePointData* OutPointData = FPCGContext::NewPointData_AnyThread(InContext);
 			UPCGMetadata* Metadata = OutPointData->MutableMetadata();
-			TArray<FPCGPoint>& OutPoints = OutPointData->GetMutablePoints();
-
-			OutPoints.SetNumUninitialized(NumElements);
+			OutPointData->SetNumPoints(NumElements, /*bInitializeValues=*/false);
 
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(InitializeOutput);
 
 				// We only need to add the entry keys if there are actually attributes to unpack.
-				if (DataDesc.HasMetadataAttributes())
+				if (DataDesc.HasElementsMetadataDomainAttributes())
 				{
+					TPCGValueRange<int64> MetadataEntryRange = OutPointData->GetMetadataEntryValueRange(/*bAllocate=*/true);
 					TArray<PCGMetadataEntryKey*> ParentEntryKeys;
 					ParentEntryKeys.Reserve(NumElements);
 
 					for (uint32 ElementIndex = 0; ElementIndex < NumElements; ++ElementIndex)
 					{
-						PCGMetadataEntryKey& EntryKey = OutPoints[ElementIndex].MetadataEntry;
+						PCGMetadataEntryKey& EntryKey = MetadataEntryRange[ElementIndex];
 						EntryKey = PCGInvalidEntryKey;
 						ParentEntryKeys.Add(&EntryKey);
 					}
 
 					Metadata->AddEntriesInPlace(ParentEntryKeys);
 				}
+				else if(OutPointData->IsA<UPCGPointData>())
+				{
+					// Special case so that we can use ParallelFor (UPCGPointArrayData doesn't need this)
+					TPCGValueRange<int64> MetadataEntryRange = OutPointData->GetMetadataEntryValueRange(/*bAllocate=*/true);
+					ParallelFor(NumElements, [&MetadataEntryRange](int32 ElementIndex)
+					{
+						MetadataEntryRange[ElementIndex] = -1;
+					});
+				}
 				else
 				{
-					ParallelFor(NumElements, [&OutPoints](int32 ElementIndex)
-					{
-						OutPoints[ElementIndex].MetadataEntry = -1;
-					});
+					OutPointData->SetMetadataEntry(-1);
 				}
 			}
 
@@ -1258,24 +1372,33 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 			OutTaggedData.Data = OutPointData;
 			OutTaggedData.Pin = InPin;
 
-			// If there are no elements, just initialize the metadata attributes and skip further work.
+			for (const int32 TagStringKey : DataDesc.TagStringKeys)
+			{
+				if (ensure(InStringTable.IsValidIndex(TagStringKey)))
+				{
+					OutTaggedData.Tags.Add(InStringTable[TagStringKey]);
+				}
+			}
+
+			for (const FPCGKernelAttributeDesc& AttributeDesc : AttributeDescs)
+			{
+				if (AttributeDesc.AttributeId >= NUM_RESERVED_ATTRS)
+				{
+					MetadataAttributes[AttributeDesc.AttributeId] = PCGDataForGPUHelpers::CreateAttributeFromAttributeDesc(Metadata, AttributeDesc);
+				}
+			}
+
+			// No work to do if there are no elements to process.
 			if (NumElements == 0)
 			{
-				for (const FPCGKernelAttributeDesc& AttributeDesc : AttributeDescs)
-				{
-					if (AttributeDesc.Index >= NUM_RESERVED_ATTRS)
-					{
-						PCGDataForGPUHelpers::CreateAttributeFromAttributeDesc(Metadata, AttributeDesc);
-					}
-				}
-
 				continue;
 			}
 
 			// Loop over attributes.
 			for (const FPCGKernelAttributeDesc& AttributeDesc : AttributeDescs)
 			{
-				const uint32 AttributeId = AttributeDesc.Index;
+				const uint32 AttributeId = AttributeDesc.AttributeId;
+				const uint32 AttributeStrideUints = PCGDataForGPUHelpers::GetAttributeTypeStrideBytes(AttributeDesc.AttributeKey.Type) >> 2;
 				const uint32 AddressUints = GetElementDataStartAddressUints(DataAsUint, DataIndex, AttributeId);
 
 				if (AttributeId < NUM_RESERVED_ATTRS)
@@ -1287,20 +1410,22 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 					{
 					case POINT_POSITION_ATTRIBUTE_ID:
 					{
-						ParallelFor(NumElements, [DataAsFloat, AddressUints, &OutPoints](int32 ElementIndex)
+						TPCGValueRange<FTransform> TransformRange = OutPointData->GetTransformValueRange(/*bAlocate=*/true);
+						ParallelFor(NumElements, [DataAsFloat, AddressUints, &TransformRange](int32 ElementIndex)
 						{
 							const FVector Location = FVector(
 								DataAsFloat[AddressUints + ElementIndex * 3 + 0],
 								DataAsFloat[AddressUints + ElementIndex * 3 + 1],
 								DataAsFloat[AddressUints + ElementIndex * 3 + 2]);
 
-							OutPoints[ElementIndex].Transform.SetLocation(Location);
+							TransformRange[ElementIndex].SetLocation(Location);
 						});
 						break;
 					}
 					case POINT_ROTATION_ATTRIBUTE_ID:
 					{
-						ParallelFor(NumElements, [DataAsFloat, AddressUints, &OutPoints](int32 ElementIndex)
+						TPCGValueRange<FTransform> TransformRange = OutPointData->GetTransformValueRange(/*bAlocate=*/true);
+						ParallelFor(NumElements, [DataAsFloat, AddressUints, &TransformRange](int32 ElementIndex)
 						{
 							const FQuat Rotation = FQuat(
 								DataAsFloat[AddressUints + ElementIndex * 4 + 0],
@@ -1309,13 +1434,14 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 								DataAsFloat[AddressUints + ElementIndex * 4 + 3]);
 
 							// Normalize here with default tolerance (zero quat will return identity).
-							OutPoints[ElementIndex].Transform.SetRotation(Rotation.GetNormalized());
+							TransformRange[ElementIndex].SetRotation(Rotation.GetNormalized());
 						});
 						break;
 					}
 					case POINT_SCALE_ATTRIBUTE_ID:
 					{
-						ParallelFor(NumElements, [DataAsFloat, AddressUints, &OutPoints](int32 ElementIndex)
+						TPCGValueRange<FTransform> TransformRange = OutPointData->GetTransformValueRange(/*bAlocate=*/true);
+						ParallelFor(NumElements, [DataAsFloat, AddressUints, &TransformRange](int32 ElementIndex)
 						{
 							const FVector Scale = FVector
 							(
@@ -1323,39 +1449,42 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 								DataAsFloat[AddressUints + ElementIndex * 3 + 1],
 								DataAsFloat[AddressUints + ElementIndex * 3 + 2]);
 
-							OutPoints[ElementIndex].Transform.SetScale3D(Scale);
+							TransformRange[ElementIndex].SetScale3D(Scale);
 						});
 						break;
 					}
 					case POINT_BOUNDS_MIN_ATTRIBUTE_ID:
 					{
-						ParallelFor(NumElements, [DataAsFloat, AddressUints, &OutPoints](int32 ElementIndex)
+						TPCGValueRange<FVector> BoundsMinRange = OutPointData->GetBoundsMinValueRange(/*bAllocate=*/true);
+						ParallelFor(NumElements, [DataAsFloat, AddressUints, &BoundsMinRange](int32 ElementIndex)
 						{
 							const FVector BoundsMin = FVector(
 								DataAsFloat[AddressUints + ElementIndex * 3 + 0],
 								DataAsFloat[AddressUints + ElementIndex * 3 + 1],
 								DataAsFloat[AddressUints + ElementIndex * 3 + 2]);
 
-							OutPoints[ElementIndex].BoundsMin = BoundsMin;
+							BoundsMinRange[ElementIndex] = BoundsMin;
 						});
 						break;
 					}
 					case POINT_BOUNDS_MAX_ATTRIBUTE_ID:
 					{
-						ParallelFor(NumElements, [DataAsFloat, AddressUints, &OutPoints](int32 ElementIndex)
+						TPCGValueRange<FVector> BoundsMaxRange = OutPointData->GetBoundsMaxValueRange(/*bAllocate=*/true);
+						ParallelFor(NumElements, [DataAsFloat, AddressUints, &BoundsMaxRange](int32 ElementIndex)
 						{
 							const FVector BoundsMax = FVector(
 								DataAsFloat[AddressUints + ElementIndex * 3 + 0],
 								DataAsFloat[AddressUints + ElementIndex * 3 + 1],
 								DataAsFloat[AddressUints + ElementIndex * 3 + 2]);
 
-							OutPoints[ElementIndex].BoundsMax = BoundsMax;
+							BoundsMaxRange[ElementIndex] = BoundsMax;
 						});
 						break;
 					}
 					case POINT_COLOR_ATTRIBUTE_ID:
 					{
-						ParallelFor(NumElements, [DataAsFloat, AddressUints, &OutPoints](int32 ElementIndex)
+						TPCGValueRange<FVector4> ColorRange = OutPointData->GetColorValueRange(/*bAllocate=*/true);
+						ParallelFor(NumElements, [DataAsFloat, AddressUints, &ColorRange](int32 ElementIndex)
 						{
 							const FVector4 Color = FVector4(
 								DataAsFloat[AddressUints + ElementIndex * 4 + 0],
@@ -1363,31 +1492,34 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 								DataAsFloat[AddressUints + ElementIndex * 4 + 2],
 								DataAsFloat[AddressUints + ElementIndex * 4 + 3]);
 
-							OutPoints[ElementIndex].Color = Color;
+							ColorRange[ElementIndex] = Color;
 						});
 						break;
 					}
 					case POINT_DENSITY_ATTRIBUTE_ID:
 					{
-						ParallelFor(NumElements, [DataAsFloat, AddressUints, &OutPoints](int32 ElementIndex)
+						TPCGValueRange<float> DensityRange = OutPointData->GetDensityValueRange(/*bAllocate=*/true);
+						ParallelFor(NumElements, [DataAsFloat, AddressUints, &DensityRange](int32 ElementIndex)
 						{
-							OutPoints[ElementIndex].Density = DataAsFloat[AddressUints + ElementIndex];
+							DensityRange[ElementIndex] = DataAsFloat[AddressUints + ElementIndex];
 						});
 						break;
 					}
 					case POINT_SEED_ATTRIBUTE_ID:
 					{
-						ParallelFor(NumElements, [DataAsInt, AddressUints, &OutPoints](int32 ElementIndex)
+						TPCGValueRange<int32> SeedRange = OutPointData->GetSeedValueRange(/*bAllocate=*/true);
+						ParallelFor(NumElements, [DataAsInt, AddressUints, &SeedRange](int32 ElementIndex)
 						{
-							OutPoints[ElementIndex].Seed = DataAsInt[AddressUints + ElementIndex];
+							SeedRange[ElementIndex] = DataAsInt[AddressUints + ElementIndex];
 						});
 						break;
 					}
 					case POINT_STEEPNESS_ATTRIBUTE_ID:
 					{
-						ParallelFor(NumElements, [DataAsFloat, AddressUints, &OutPoints](int32 ElementIndex)
+						TPCGValueRange<float> SteepnessRange = OutPointData->GetSteepnessValueRange(/*bAllocate=*/true);
+						ParallelFor(NumElements, [DataAsFloat, AddressUints, &SteepnessRange](int32 ElementIndex)
 						{
-							OutPoints[ElementIndex].Steepness = DataAsFloat[AddressUints + ElementIndex];
+							SteepnessRange[ElementIndex] = DataAsFloat[AddressUints + ElementIndex];
 						});
 						break;
 					}
@@ -1400,35 +1532,64 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(UnpackAttribute);
 
-					if (FPCGMetadataAttributeBase* AttributeBase = PCGDataForGPUHelpers::CreateAttributeFromAttributeDesc(Metadata, AttributeDesc))
+					if (FPCGMetadataAttributeBase* AttributeBase = MetadataAttributes[AttributeDesc.AttributeId])
 					{
-						ensure(PCGDataForGPUHelpers::UnpackAttributeHelper(InContext, PackedData, AttributeDesc, InStringTable, AddressUints, NumElements, OutPointData));
+						ensure(PCGDataForGPUHelpers::UnpackAttributeHelper(InContext, PackedData, AttributeDesc, InStringTable, AddressUints, DataDesc.GetElementCountForAttribute(AttributeDesc), OutPointData));
 					}
 				}
 			}
 
 			// TODO: It may be more efficient to create a mapping from input point index to final output point index and do everything in one pass.
-			auto DiscardInvalidPoints = [&OutPoints](int32 Index, FPCGPoint& OutPoint) -> bool
+			auto ProcessRangeFunc = [OutPointData](int32 StartReadIndex, int32 StartWriteIndex, int32 Count)
 			{
-				if (OutPoints[Index].Density == PCGComputeConstants::INVALID_DENSITY)
+				int32 NumWritten = 0;
+
+				const FConstPCGPointValueRanges InRanges(OutPointData);
+				FPCGPointValueRanges OutRanges(OutPointData, /*bAllocate=*/false);
+
+				for (int32 ReadIndex = StartReadIndex; ReadIndex < StartReadIndex + Count; ++ReadIndex)
 				{
-					return false;
+					if (InRanges.DensityRange[ReadIndex] == PCGComputeConstants::INVALID_DENSITY)
+					{
+						continue;
+					}
+
+					const int32 WriteIndex = StartWriteIndex + NumWritten;
+					OutRanges.SetFromValueRanges(WriteIndex, InRanges, ReadIndex);
+					++NumWritten;
 				}
 
-				OutPoint = OutPoints[Index];
-				return true;
+				return NumWritten;
+			};
+
+			auto MoveDataRangeFunc = [OutPointData](int32 RangeStartIndex, int32 MoveToIndex, int32 NumElements)
+			{
+				OutPointData->MoveRange(RangeStartIndex, MoveToIndex, NumElements);
+			};
+
+			auto FinishedFunc = [OutPointData](int32 NumWritten)
+			{
+				OutPointData->SetNumPoints(NumWritten);
 			};
 
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(DiscardInvalidPoints);
-				FPCGAsync::AsyncPointProcessing(InContext, OutPoints.Num(), OutPoints, DiscardInvalidPoints);
+				FPCGAsyncState* AsyncState = InContext ? &InContext->AsyncState : nullptr;
+				FPCGAsync::AsyncProcessingRangeEx(
+					AsyncState, 
+					OutPointData->GetNumPoints(),
+					[]{},
+					ProcessRangeFunc,
+					MoveDataRangeFunc,
+					FinishedFunc,
+					/*bEnableTimeSlicing=*/false);
 			}
 		}
 		else if (TypeId == PARAM_DATA_TYPE_ID)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(UnpackParamDataItem);
 
-			UPCGParamData* OutParamData = NewObject<UPCGParamData>();
+			UPCGParamData* OutParamData = FPCGContext::NewObject_AnyThread<UPCGParamData>(InContext);
 			UPCGMetadata* Metadata = OutParamData->MutableMetadata();
 
 			{
@@ -1449,14 +1610,14 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 			OutTaggedData.Data = OutParamData;
 			OutTaggedData.Pin = InPin;
 
-			// If there are no elements, just initialize the metadata attributes and skip further work.
+			for (const FPCGKernelAttributeDesc& AttributeDesc : AttributeDescs)
+			{
+				MetadataAttributes[AttributeDesc.AttributeId] = PCGDataForGPUHelpers::CreateAttributeFromAttributeDesc(Metadata, AttributeDesc);
+			}
+
+			// No work to do if there are no elements to process.
 			if (NumElements == 0)
 			{
-				for (const FPCGKernelAttributeDesc& AttributeDesc : AttributeDescs)
-				{
-					PCGDataForGPUHelpers::CreateAttributeFromAttributeDesc(Metadata, AttributeDesc);
-				}
-
 				continue;
 			}
 
@@ -1465,9 +1626,9 @@ EPCGUnpackDataCollectionResult FPCGDataCollectionDesc::UnpackDataCollection(FPCG
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(UnpackAttribute);
 
-				if (FPCGMetadataAttributeBase* AttributeBase = PCGDataForGPUHelpers::CreateAttributeFromAttributeDesc(Metadata, AttributeDesc))
+				if (FPCGMetadataAttributeBase* AttributeBase = MetadataAttributes[AttributeDesc.AttributeId])
 				{
-					const uint32 AddressUints = GetElementDataStartAddressUints(DataAsUint, DataIndex, AttributeDesc.Index);
+					const uint32 AddressUints = GetElementDataStartAddressUints(DataAsUint, DataIndex, AttributeDesc.AttributeId);
 					ensure(PCGDataForGPUHelpers::UnpackAttributeHelper(InContext, PackedData, AttributeDesc, InStringTable, AddressUints, NumElements, OutParamData));
 				}
 			}
@@ -1486,7 +1647,14 @@ uint32 FPCGDataCollectionDesc::ComputeDataElementCount(EPCGDataType InDataType) 
 	{
 		if (!!(DataDesc.Type & InDataType))
 		{
-			ElementCount += DataDesc.ElementCount;
+			if (!!(DataDesc.Type & EPCGDataType::BaseTexture))
+			{
+				ElementCount += DataDesc.ElementCount2D.X * DataDesc.ElementCount2D.Y;
+			}
+			else
+			{
+				ElementCount += DataDesc.ElementCount;
+			}
 		}
 	}
 
@@ -1497,3 +1665,217 @@ void FPCGDataCollectionDesc::Combine(const FPCGDataCollectionDesc& Other)
 {
 	DataDescs.Append(Other.DataDescs);
 }
+
+bool FPCGDataCollectionDesc::GetAttributeDesc(FPCGAttributeIdentifier InAttributeIdentifier, FPCGKernelAttributeDesc& OutAttributeDesc, bool& bOutConflictingTypesFound) const
+{
+	// Will be set to the type of the first attribute across all the data which has a matching name, and then is used to detect if subsequent
+	// attributes are found with conflicting type.
+	EPCGKernelAttributeType FoundType = EPCGKernelAttributeType::Invalid;
+
+	for (const FPCGDataDesc& DataDesc : DataDescs)
+	{
+		for (const FPCGKernelAttributeDesc& AttributeDesc : DataDesc.AttributeDescs)
+		{
+			if (AttributeDesc.AttributeKey.Identifier == InAttributeIdentifier && ensure(AttributeDesc.AttributeKey.Type != EPCGKernelAttributeType::Invalid))
+			{
+				if (FoundType == EPCGKernelAttributeType::Invalid)
+				{
+					// Take the first matching attribute.
+					OutAttributeDesc = AttributeDesc;
+					FoundType = AttributeDesc.AttributeKey.Type;
+				}
+				else if (FoundType != AttributeDesc.AttributeKey.Type)
+				{
+					// Signal conflict found.
+					bOutConflictingTypesFound = true;
+
+					// Can stop iterating once we find a conflict. Signal that a matching attribute was found (despite the conflict).
+					return true;
+				}
+			}
+		}
+	}
+
+	// Signal no conflict found.
+	bOutConflictingTypesFound = false;
+
+	// Signal attribute found or not.
+	return FoundType != EPCGKernelAttributeType::Invalid;
+}
+
+bool FPCGDataCollectionDesc::ContainsAttributeOnAnyData(FPCGAttributeIdentifier InAttributeIdentifier) const
+{
+	return DataDescs.ContainsByPredicate([InAttributeIdentifier](const FPCGDataDesc& DataDesc)
+	{
+		return DataDesc.ContainsAttribute(InAttributeIdentifier);
+	});
+}
+
+void FPCGDataCollectionDesc::AddAttributeToAllData(FPCGKernelAttributeKey InAttribute, const UPCGDataBinding* InBinding, const TArray<int32>* InOptionalUniqueStringKeys)
+{
+	for (FPCGDataDesc& DataDesc : DataDescs)
+	{
+		DataDesc.AddAttribute(InAttribute, InBinding, InOptionalUniqueStringKeys);
+	}
+}
+
+void FPCGDataCollectionDesc::GetUniqueStringKeyValues(int32 InAttributeId, TArray<int32>& OutUniqueStringKeys) const
+{
+	for (const FPCGDataDesc& DataDesc : DataDescs)
+	{
+		for (const FPCGKernelAttributeDesc& AttributeDesc : DataDesc.AttributeDescs)
+		{
+			if (AttributeDesc.AttributeId == InAttributeId)
+			{
+				for (int32 StringKey : AttributeDesc.GetUniqueStringKeys())
+				{
+					OutUniqueStringKeys.AddUnique(StringKey);
+				}
+
+				break;
+			}
+		}
+	}
+}
+
+FPCGProxyForGPUDataCollection::FPCGProxyForGPUDataCollection(TRefCountPtr<FRDGPooledBuffer> InBuffer, uint32 InBufferSizeBytes, const FPCGDataCollectionDesc& InDescription, const TArray<FString>& InStringTable)
+	: Buffer(InBuffer)
+	, BufferSizeBytes(InBufferSizeBytes)
+	, Description(InDescription)
+	, StringTable(InStringTable)
+{
+}
+
+bool FPCGProxyForGPUDataCollection::GetCPUData(FPCGContext* InContext, int32 InDataIndex, FPCGTaggedData& OutData)
+{
+	UE::TScopeLock Lock(ReadbackLock);
+
+	if (bReadbackDataProcessed)
+	{
+		OutData = ReadbackData.IsValidIndex(InDataIndex) ? ReadbackData[InDataIndex] : FPCGTaggedData();
+		return true;
+	}
+
+	if (!ReadbackRequest && !bReadbackDataArrived)
+	{
+#if WITH_EDITOR
+		if (CVarWarnOnGPUReadbacks.GetValueOnAnyThread())
+		{
+			PCGLog::LogWarningOnGraph(LOCTEXT("PerformingReadback", "Performing readback"), InContext);
+		}
+#endif
+
+		ReadbackRequest = MakeShared<FRHIGPUBufferReadback>(TEXT("FPCGProxyForGPUDataCollectionReadback"));
+
+		ENQUEUE_RENDER_COMMAND(ReadbackDataCollection)([WeakThis=AsWeak(), ReadbackRequest=ReadbackRequest, Buffer=Buffer, BufferSizeBytes=BufferSizeBytes](FRHICommandListImmediate& RHICmdList)
+		{
+			FRDGPooledBuffer* RDGBuffer = Buffer.GetReference();
+
+			ReadbackRequest->EnqueueCopy(RHICmdList, Buffer->GetRHI());
+
+			auto ExecuteAsync = [](auto&& RunnerFunc) -> void
+			{
+				if (IsInActualRenderingThread())
+				{
+					AsyncTask(ENamedThreads::ActualRenderingThread, [RunnerFunc]()
+					{
+						RunnerFunc(RunnerFunc);
+					});
+				}
+				else
+				{
+					// In specific cases (Server, -onethread, etc) the RenderingThread is actually the same as the GameThread.
+					// When this happens we want to avoid calling AsyncTask which could put us in a infinite task execution loop. 
+					// The reason is that if we are running this callback through the task graph we might stay in an executing loop until it has no tasks to execute,
+					// since we are pushing a new task as long as our data isn't ready and we are not advancing the GameThread as we are already on the GameThread this causes a infinite task execution.
+					// Instead delay to GameThread with ExecuteOnGameThread
+					ExecuteOnGameThread(UE_SOURCE_LOCATION, [RunnerFunc]()
+					{
+						RunnerFunc(RunnerFunc);
+					});
+				}
+			};
+
+			auto RunnerFunc = [WeakThis, ReadbackRequest, BufferSizeBytes, ExecuteAsync](auto&& RunnerFunc) -> void
+			{
+				if (TSharedPtr<FPCGProxyForGPUDataCollection> This = WeakThis.Pin())
+				{
+					if (ReadbackRequest->IsReady())
+					{
+						if (void* RawData = ReadbackRequest->Lock(BufferSizeBytes))
+						{
+							uint32* DataAsUint = static_cast<uint32*>(RawData);
+
+							This->RawReadbackData.SetNumUninitialized(BufferSizeBytes);
+							FMemory::Memcpy(This->RawReadbackData.GetData(), RawData, BufferSizeBytes);
+						}
+
+						ReadbackRequest->Unlock();
+
+						This->bReadbackDataArrived = true;
+					}
+					else
+					{
+						ExecuteAsync(RunnerFunc);
+					}
+				}
+			};
+
+			ExecuteAsync(RunnerFunc);
+
+		});
+	}
+
+	if (!bReadbackDataArrived)
+	{
+		OutData = FPCGTaggedData();
+		return false;
+	}
+
+	ReadbackRequest.Reset();
+
+	bReadbackDataProcessed = true;
+
+	if (!RawReadbackData.IsEmpty())
+	{
+		FPCGDataCollection DataFromGPU;
+		const EPCGUnpackDataCollectionResult Result = Description.UnpackDataCollection(InContext, RawReadbackData, /*OutputPinLabelAlias*/NAME_None, StringTable, DataFromGPU);
+
+		RawReadbackData.Empty();
+
+		if (Result != EPCGUnpackDataCollectionResult::Success)
+		{
+			OutData = FPCGTaggedData();
+			return true;
+		}
+
+		ReadbackData.Reset();
+		ReadbackDataRefs.Reset();
+
+		for (const FPCGTaggedData& TaggedData : DataFromGPU.TaggedData)
+		{
+			ReadbackData.Add(TaggedData);
+			ReadbackDataRefs.Add(TStrongObjectPtr<const UPCGData>(TaggedData.Data));
+		}
+	}
+
+	OutData = ReadbackData.IsValidIndex(InDataIndex) ? ReadbackData[InDataIndex] : FPCGTaggedData();
+	return true;
+}
+
+void FPCGProxyForGPUDataCollection::UpdateElementCountsFromReadback(const TArray<uint32>& InElementCounts)
+{
+	uint32 DataCounter = 0;
+
+	if (!ensure(Description.DataDescs.Num() == InElementCounts.Num()))
+	{
+		return;
+	}
+
+	for (FPCGDataDesc& DataDesc : Description.DataDescs)
+	{
+		DataDesc.ElementCount = InElementCounts[DataCounter++];
+	}
+}
+
+#undef LOCTEXT_NAMESPACE

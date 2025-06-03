@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "AutoRTFM.h"
 #include "Async/Fundamental/Scheduler.h"
 #include "Async/Fundamental/Task.h"
 #include "Async/TaskGraphInterfaces.h"
@@ -29,7 +30,6 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/TagTrace.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "Templates/Function.h"
 #include "Templates/RefCounting.h"
 #include "Templates/SharedPointer.h"
@@ -40,6 +40,7 @@
 namespace UE { namespace LLMPrivate { class FTagData; } }
 
 extern CORE_API int32 GParallelForBackgroundYieldingTimeoutMs;
+extern CORE_API bool GParallelForDisableOversubscription;
 
 // Flags controlling the ParallelFor's behavior.
 enum class EParallelForFlags
@@ -125,6 +126,12 @@ namespace ParallelForImpl
 		SCOPE_CYCLE_COUNTER(STAT_ParallelFor);
 		TRACE_CPUPROFILER_EVENT_SCOPE(ParallelFor);
 		check(Num >= 0);
+
+		// If we are executing the parallel for from within a transaction, run it single-threaded.
+		if (AutoRTFM::IsClosed())
+		{
+			Flags = EParallelForFlags::ForceSingleThread;
+		}
 
 		int32 NumWorkers = GetNumberOfThreadTasks(Num, MinBatchSize, Flags);
 
@@ -447,7 +454,17 @@ namespace ParallelForImpl
 				// FinishedSignal waits here if some other thread finishes the last item
 				// Data must live on until all of the tasks are cleared which might be long after this function exits
 				TRACE_CPUPROFILER_EVENT_SCOPE(ParallelFor.Wait);
-				FinishedSignal->Wait();
+
+				if (GParallelForDisableOversubscription)
+				{
+					LowLevelTasks::Private::FOversubscriptionAllowedScope Scope(false);
+					FinishedSignal->Wait();
+				}
+				else
+				{
+					// This can spawn new threads to handle tasks
+					FinishedSignal->Wait();
+				}
 			}
 		}
 		checkSlow(LocalExecutor.GetData()->BatchItem.load(std::memory_order_relaxed) * LocalExecutor.GetData()->BatchSize >= LocalExecutor.GetData()->Num);

@@ -20,15 +20,15 @@ struct FVTPhysicalSpaceDescription
 	uint8 NumLayers;
 	TEnumAsByte<EPixelFormat> Format[VIRTUALTEXTURE_SPACE_MAXLAYERS];
 	bool bHasLayerSrgbView[VIRTUALTEXTURE_SPACE_MAXLAYERS];
-	bool bContinuousUpdate;
+	bool bCanSplit;
 };
 
 inline bool operator==(const FVTPhysicalSpaceDescription& Lhs, const FVTPhysicalSpaceDescription& Rhs)
 {
 	if (Lhs.TileSize != Rhs.TileSize ||
 		Lhs.NumLayers != Rhs.NumLayers || 
-		Lhs.Dimensions != Rhs.Dimensions || 
-		Lhs.bContinuousUpdate != Rhs.bContinuousUpdate)
+		Lhs.Dimensions != Rhs.Dimensions ||
+		Lhs.bCanSplit != Rhs.bCanSplit)
 	{
 		return false;
 	}
@@ -57,7 +57,7 @@ inline uint32 GetTypeHash(const FVTPhysicalSpaceDescription& Desc)
 	uint32 Hash = Desc.TileSize;
 	Hash = HashCombine(Hash, GetTypeHash(Desc.Dimensions));
 	Hash = HashCombine(Hash, GetTypeHash(Desc.NumLayers));
-	Hash = HashCombine(Hash, GetTypeHash(Desc.bContinuousUpdate));
+	Hash = HashCombine(Hash, GetTypeHash(Desc.bCanSplit));
 	for (int32 Layer = 0; Layer < Desc.NumLayers; ++Layer)
 	{
 		Hash = HashCombine(Hash, GetTypeHash(Desc.Format[Layer]));
@@ -72,11 +72,13 @@ struct FVTPhysicalSpaceDescriptionExt
 	int32 TileWidthHeight = 0;
 	int32 PoolCount = 1;
 	bool bEnableResidencyMipMapBias = false;
+	int32 ResidencyMipMapBiasGroup = 0;
 };
 
 inline bool operator==(const FVTPhysicalSpaceDescriptionExt& Lhs, const FVTPhysicalSpaceDescriptionExt& Rhs)
 {
-	return Lhs.TileWidthHeight == Rhs.TileWidthHeight && Lhs.PoolCount == Rhs.PoolCount && Lhs.bEnableResidencyMipMapBias == Rhs.bEnableResidencyMipMapBias;
+	return Lhs.TileWidthHeight == Rhs.TileWidthHeight && Lhs.PoolCount == Rhs.PoolCount && 
+		Lhs.bEnableResidencyMipMapBias == Rhs.bEnableResidencyMipMapBias && Lhs.ResidencyMipMapBiasGroup == Rhs.ResidencyMipMapBiasGroup;
 }
 
 /** Virtual texture physical space that contains the physical texture and the page pool that tracks residency. */
@@ -121,23 +123,17 @@ public:
 	inline uint32 ReleaseResourceRef() { check(NumResourceRefs > 0u); return --NumResourceRefs; }
 	inline uint32 GetResourceRefCount() const { return NumResourceRefs; }
 
-	FRHITexture* GetPhysicalTexture(int32 Layer) const
+	inline TRefCountPtr<IPooledRenderTarget> GetPhysicalTexture(int32 Layer) const
 	{
-		check(PooledRenderTarget[Layer].IsValid());
-		return PooledRenderTarget[Layer]->GetRHI();
+		return PooledRenderTarget[Layer];
 	}
 
-	FRHIShaderResourceView* GetPhysicalTextureSRV(int32 Layer, bool bSRGB) const
+	inline FRHIShaderResourceView* GetPhysicalTextureSRV(int32 Layer, bool bSRGB) const
 	{
 		return bSRGB ? TextureSRV_SRGB[Layer] : TextureSRV[Layer];
 	}
 
-	TRefCountPtr<IPooledRenderTarget> GetPhysicalTexturePooledRenderTarget(int32 Layer) const
-	{
-		check(PooledRenderTarget[Layer].IsValid());
-		return PooledRenderTarget[Layer];
-	}
-
+	/** Gather the necessary physical texture transitions back to SRVMask after the producer Finalize() point in the frame. */
 	void FinalizeTextures(FRDGBuilder& GraphBuilder, FRDGExternalAccessQueue& ExternalAccessQueue);
 
 	/** Update internal tracking of residency. This is used to update stats and to calculate a mip bias to keep within the pool budget. */

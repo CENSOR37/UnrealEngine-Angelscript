@@ -9,11 +9,13 @@
 #include "Containers/UnrealString.h"
 #include "CoreMinimal.h"
 #include "Delegates/Delegate.h"
+#include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/Platform.h"
 #include "Internationalization/Text.h"
 #include "Misc/DateTime.h"
 #include "Misc/EnumClassFlags.h"
 #include "Misc/EnumRange.h"
+#include "Misc/TVariant.h"
 #include "UObject/NameTypes.h"
 
 #if !defined(WITH_PLATFORM_INSTALL_BUNDLE_SOURCE)
@@ -112,6 +114,7 @@ INSTALLBUNDLEMANAGER_API const TCHAR* LexToString(EInstallBundleInstallState Sta
 struct FInstallBundleCombinedInstallState
 {
 	TMap<FName, EInstallBundleInstallState> IndividualBundleStates;
+	TSet<FName> BundlesWithIoStoreOnDemand;
 
 	INSTALLBUNDLEMANAGER_API bool GetAllBundlesHaveState(EInstallBundleInstallState State, TArrayView<const FName> ExcludedBundles = TArrayView<const FName>()) const;
 	INSTALLBUNDLEMANAGER_API bool GetAnyBundleHasState(EInstallBundleInstallState State, TArrayView<const FName> ExcludedBundles = TArrayView<const FName>()) const;
@@ -124,15 +127,62 @@ struct FInstallBundleContentState
 	TMap<FInstallBundleSourceType, FString> Version;
 };
 
+struct FInstallBundleContentSize
+{
+	// Size remaining to download
+	uint64 DownloadSize = 0;
+	// Size needed to install the remaining download.
+	uint64 SpaceRequiredForInstall = 0;
+	// size of bundle currently on disk.
+	uint64 CurrentSizeOnDisk = 0;
+
+	FInstallBundleContentSize operator+(const FInstallBundleContentSize& Other) const
+	{
+		FInstallBundleContentSize Result;
+		Result.DownloadSize = DownloadSize + Other.DownloadSize;
+		Result.SpaceRequiredForInstall = SpaceRequiredForInstall + Other.SpaceRequiredForInstall;
+		Result.CurrentSizeOnDisk = CurrentSizeOnDisk + Other.CurrentSizeOnDisk;
+		return Result;
+	}
+	FInstallBundleContentSize& operator+=(const FInstallBundleContentSize& Other)
+	{
+		*this = *this + Other;
+		return *this;
+	}
+};
+
+// TODO: Create a per-source version of this struct so that its clear what data bundle sources
+// are responsible for populating.
 struct FInstallBundleCombinedContentState
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FInstallBundleCombinedContentState() = default;
+	FInstallBundleCombinedContentState(FInstallBundleCombinedContentState&&) = default;
+	FInstallBundleCombinedContentState& operator=(FInstallBundleCombinedContentState&&) = default;
+	FInstallBundleCombinedContentState(const FInstallBundleCombinedContentState&) = default;
+	FInstallBundleCombinedContentState& operator=(const FInstallBundleCombinedContentState&) = default;
+	~FInstallBundleCombinedContentState() = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	
 	TMap<FName, FInstallBundleContentState> IndividualBundleStates;
+	// Bundle Sources don't need to populate this, bundle manager can determine it from init data
+	TSet<FName> BundlesWithIoStoreOnDemand;
 	TMap<FInstallBundleSourceType, FString> CurrentVersion;
+	
+#if !UE_BUILD_SHIPPING
+	UE_DEPRECATED(5.6, "Please switch to using ContentSize and BackgroundDownloadContentSize")
 	uint64 DownloadSize = 0;
+	UE_DEPRECATED(5.6, "Please switch to using ContentSize")
 	uint64 InstallSize = 0;
+	UE_DEPRECATED(5.6, "Please switch to using ContentSize")
 	uint64 InstallOverheadSize = 0;
+	UE_DEPRECATED(5.6, "Please switch to using BackgroundDownloadContentSize")
 	uint64 MaxDiskSpaceRequired = 0;
+#endif
+	
 	uint64 FreeSpace = 0;
+	FInstallBundleContentSize ContentSize;
+	TOptional<FInstallBundleContentSize> BackgroundDownloadContentSize;
 
 	INSTALLBUNDLEMANAGER_API bool GetAllBundlesHaveState(EInstallBundleInstallState State, TArrayView<const FName> ExcludedBundles = TArrayView<const FName>()) const;	
 	INSTALLBUNDLEMANAGER_API bool GetAnyBundleHasState(EInstallBundleInstallState State, TArrayView<const FName> ExcludedBundles = TArrayView<const FName>()) const;
@@ -285,8 +335,7 @@ struct FInstallBundleSourceUpdateBundleInfo
 	FDateTime LastAccessTime = FDateTime::MinValue(); // If cached, used to decide eviction order
 	EInstallBundleInstallState BundleContentState = EInstallBundleInstallState::NotInstalled; // Whether this bundle is up to date
 	bool bIsCached = false; // Whether this bundle should be cached if this source has a bundle cache
-	// TODO: this appears to be unused
-	bool bUseChunkDBs = false; // Whether this bundle should attempt to use ChunkDBs at all
+	bool bContainsIoStoreOnDemandToc = false; // Whether this bundle contains an an IoStoreOnDemand Toc
 };
 
 struct FInstallBundleSourceUpdateBundleInfoResult
@@ -318,8 +367,18 @@ enum class EInstallBundleSourceUpdateBundleInfoResult : uint8
 };
 INSTALLBUNDLEMANAGER_API const TCHAR* LexToString(EInstallBundleSourceUpdateBundleInfoResult Result);
 
+namespace UE::IoStore
+{
+	struct FOnDemandMountArgs;
+}
+
 struct FInstallBundleSourceUpdateContentResultInfo
 {
+	INSTALLBUNDLEMANAGER_API FInstallBundleSourceUpdateContentResultInfo();
+	FInstallBundleSourceUpdateContentResultInfo(const FInstallBundleSourceUpdateContentResultInfo&) = delete;
+	INSTALLBUNDLEMANAGER_API FInstallBundleSourceUpdateContentResultInfo(FInstallBundleSourceUpdateContentResultInfo&&);
+	INSTALLBUNDLEMANAGER_API ~FInstallBundleSourceUpdateContentResultInfo();
+
 	FName BundleName;
 	EInstallBundleResult Result = EInstallBundleResult::OK;
 
@@ -330,8 +389,10 @@ struct FInstallBundleSourceUpdateContentResultInfo
 
 	TArray<FString> ContentPaths;
 	TArray<FString> AdditionalRootDirs;
-	// Support platforms that need shaderlibs in the physical FS
+	UE_DEPRECATED(5.6, "All shader libs are now packaged and avialable via UFS")
 	TSet<FString> NonUFSShaderLibPaths;
+	TArray<TUniquePtr<UE::IoStore::FOnDemandMountArgs>> OnDemandMountArgs;
+	FPakMountOptions MountOptions;
 	FString ProjectName;
 
 	uint64 CurrentInstallSize = 0;
@@ -354,11 +415,23 @@ struct FInstallBundleSourceReleaseContentResultInfo
 	bool bContentWasRemoved = false;
 };
 
+// Useful to store any kind of information about the build installer
+struct FBuildInstallerStat
+{
+	FName BundleName; // To known which Bundle this stat was for even after all the stats are aggregated
+	FName StatName;
+	TVariant<bool, int32, int64, float, double, FString> StatValue;
+};
+
 struct FInstallBundleSourceProgress
 {
 	FName BundleName;
 
-	float Install_Percent = 0;
+	float BackgroundDownload_Percent = 0;
+	float InstallOnly_Percent = -1; // -1 means the value is not valid and Install_Percent should be used instead
+	float Install_Percent = 0; // Download and Install progress combined
+	
+	TArray<FBuildInstallerStat> Stats; // Used for additional information about the install
 };
 
 struct FInstallBundleSourcePauseInfo
@@ -378,6 +451,17 @@ enum class EInstallBundleSourceBundleSkipReason : uint32
 };
 ENUM_CLASS_FLAGS(EInstallBundleSourceBundleSkipReason);
 
+struct FInstallBundleCacheBundleStats
+{
+	FName BundleName;
+	uint64 FullInstallSize = 0;
+	uint64 InstallOverheadSize = 0;
+	uint64 CurrentInstallSize = 0;
+	FDateTime TimeStamp = FDateTime::MinValue();
+	double AgeScalar = 1.0;
+	bool bReserved = false;
+};
+
 struct FInstallBundleCacheStats
 {
 	FName CacheName;
@@ -385,9 +469,20 @@ struct FInstallBundleCacheStats
 	uint64 UsedSize = 0;
 	uint64 ReservedSize = 0;
 	uint64 FreeSize = 0;
+	// EInstallBundleCacheStatsFlags::DumpToResults must be used to populate BundleStats
+	TArray<FInstallBundleCacheBundleStats> BundleStats;
 };
 
-enum class EInstallBundleCacheDumpToLog : int8
+enum class EInstallBundleCacheStatsFlags : uint8
+{
+	None = 0,
+	DumpToLog = (1 << 0),
+	CSVFormat = (1 << 1),
+	DumpToResults = (1 << 2)
+};
+ENUM_CLASS_FLAGS(EInstallBundleCacheStatsFlags);
+
+enum class UE_DEPRECATED(5.7, "Use EInstallBundleCacheStatsFlags") EInstallBundleCacheDumpToLog : int8
 {
 	None = 0,
 	Default,

@@ -127,6 +127,9 @@ void FGeometryCollectionMeshDescription::Serialize(FArchive& Ar)
 {
 	Ar << NumVertices << NumTriangles << PreSkinnedBounds << Sections << SectionsNoInternal;
 	
+	// need subsection data on cooked builds when using ray tracing
+	// to be able to build one BLAS per subsection
+#if !RHI_RAYTRACING
 	if (Ar.IsCooking())
 	{
 		// No need for SubSections in cooked build.
@@ -134,6 +137,7 @@ void FGeometryCollectionMeshDescription::Serialize(FArchive& Ar)
 		Ar << Dummy;
 	}
 	else
+#endif
 	{
 		Ar << SubSections;
 	}
@@ -662,23 +666,13 @@ void CreateNaniteData(FGeometryCollectionBuiltMeshData&& InMeshData, FGeometryCo
 	InputMeshData.NumTexCoords = InMeshData.NumTexCoords;
 	InputMeshData.VertexBounds = InMeshData.VertexBounds;
 
-	auto OnFreeInputMeshData = Nanite::IBuilderModule::FOnFreeInputMeshData::CreateLambda([&InputMeshData](bool bFallbackIsReduced)
-	{
-		if (bFallbackIsReduced)
-		{
-			InputMeshData.Vertices.Empty();
-			InputMeshData.TriangleIndices.Empty();
-		}
-
-		InputMeshData.MaterialIndices.Empty();
-	});
-
 	if (!NaniteBuilderModule.Build(
 		*OutRenderData.NaniteResourcesPtr.Get(),
 		InputMeshData,
 		nullptr, // OutFallbackMeshData
-		NaniteSettings,
-		OnFreeInputMeshData))
+		nullptr, // OutRayTracingFallbackMeshData
+		nullptr, // RayTracingFallbackBuildSettings
+		NaniteSettings))
 	{
 		UE_LOG(LogStaticMesh, Error, TEXT("Failed to build Nanite for geometry collection. See previous line(s) for details."));
 	}
@@ -712,11 +706,8 @@ TUniquePtr<FGeometryCollectionRenderData> FGeometryCollectionRenderData::Create(
 
 FGeometryCollectionRenderData::~FGeometryCollectionRenderData()
 {
-	ReleaseResources();
-
-	FRenderCommandFence Fence;
-	Fence.BeginFence();
-	Fence.Wait();
+	// We should have released any resources before now.
+	check(!bIsInitialized);
 }
 
 void FGeometryCollectionRenderData::Serialize(FArchive& Ar, UGeometryCollection& Owner)
@@ -817,14 +808,7 @@ void FGeometryCollectionRenderData::ReleaseResources()
 
 	if (bHasNaniteData)
 	{
-		if (NaniteResourcesPtr->ReleaseResources())
-		{
-			// HACK: Make sure the renderer is done processing the command, and done using NaniteResource, before we continue.
-			// This code could really use a refactor.
-			FRenderCommandFence Fence;
-			Fence.BeginFence();
-			Fence.Wait();
-		}
+		NaniteResourcesPtr->ReleaseResources();
 	}
 
 	bIsInitialized = false;

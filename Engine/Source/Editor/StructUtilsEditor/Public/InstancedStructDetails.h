@@ -68,6 +68,8 @@ public:
 	virtual FName GetName() const override;
 	//~ End IDetailCustomNodeBuilder interface
 
+	// Called when a group is added, override to customize a group row.
+	virtual void OnGroupRowAdded(IDetailGroup& GroupRow, int32 Level, const FString& Category) const {}
 	// Called when a child is added, override to customize a child row.
 	virtual void OnChildRowAdded(IDetailPropertyRow& ChildRow) {}
 
@@ -96,14 +98,11 @@ private:
 	/** Handle to the struct property being edited */
 	TSharedPtr<IPropertyHandle> StructProperty;
 
-	/** Struct provider for the structs. */
-	TSharedPtr<FInstancedStructProvider> StructProvider;
-
 	/** Delegate that can be used to refresh the child rows of the current struct (eg, when changing struct type) */
 	FSimpleDelegate OnRegenerateChildren;
 
-	/** True if we're currently handling a StructValuePostChange */
-	bool bIsHandlingStructValuePostChange = false;
+	/** True if we're allowed to handle a StructValuePostChange */
+	bool bCanHandleStructValuePostChange = false;
 	
 	FDelegateHandle UserDefinedStructReinstancedHandle;
 

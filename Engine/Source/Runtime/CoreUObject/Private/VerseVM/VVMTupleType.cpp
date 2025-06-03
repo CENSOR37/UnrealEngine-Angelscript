@@ -3,8 +3,10 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
 #include "VerseVM/VVMTupleType.h"
+#include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
 #include "VerseVM/VVMEngineEnvironment.h"
 #include "VerseVM/VVMPackage.h"
+#include "VerseVM/VVMPackageName.h"
 #include "VerseVM/VVMVerse.h"
 
 namespace Verse
@@ -17,51 +19,52 @@ template <typename TVisitor>
 void VTupleType::VisitReferencesImpl(TVisitor& Visitor)
 {
 	Visitor.Visit(UEMangledName, TEXT("UEMangledName"));
+	Visitor.Visit(GetElementTypes(), NumElements, TEXT("ElementTypes"));
 
-	TWriteBarrier<VPropertyType>* ElementTypes = GetElementTypes();
-	if constexpr (TVisitor::bIsAbstractVisitor)
-	{
-		uint64 NumElementsScratch = NumElements;
-		Visitor.BeginArray(TEXT("ElementTypes"), NumElementsScratch);
-		for (uint32 Index = 0; Index < NumElements; ++Index)
-		{
-			Visitor.Visit(ElementTypes[Index], TEXT("ElementType"));
-		}
-		Visitor.EndArray();
-
-		uint64 NumAssociatedUStructs = AssociatedUStructs.Num();
-		Visitor.BeginMap(TEXT("AssociatedUStructs"), NumAssociatedUStructs);
-		for (auto It = AssociatedUStructs.CreateIterator(); It; ++It)
-		{
-			Visitor.VisitPair([&Visitor, &It] {
-				if (Visitor.IsMarked(It->Key.Get(), TEXT("Key")))
-				{
-					Visitor.Visit(It->Value, TEXT("Value"));
-				}
-			});
-		}
-		Visitor.EndMap();
-	}
-	else
-	{
-		for (uint32 Index = 0; Index < NumElements; ++Index)
-		{
-			Visitor.Visit(ElementTypes[Index], TEXT("ElementType"));
-		}
-
-		for (auto It = AssociatedUStructs.CreateIterator(); It; ++It)
-		{
-			Visitor.Visit(It->Key, TEXT("Key"));
-			Visitor.Visit(It->Value, TEXT("Value"));
-		}
-	}
+	UE::FExternalMutex ExternalMutex(Mutex);
+	UE::TUniqueLock Lock(ExternalMutex);
+	Visitor.Visit(AssociatedUStructs, TEXT("AssociatedUStructs"));
 }
 
-void VTupleType::CreateUStruct(FAllocationContext Context, VPackage* Scope, TWriteBarrier<VValue>& Result)
+UVerseStruct* VTupleType::CreateUStruct(FAllocationContext Context, VPackage* Scope, bool bIsInstanced)
 {
 	IEngineEnvironment* Environment = VerseVM::GetEngineEnvironment();
 	check(Environment);
-	Environment->CreateUStruct(Context, this, Scope, Result);
+
+	// Create package for the struct
+	UPackage* Package = Scope->GetOrCreateUPackage(Context);
+
+	// Create the UE struct
+	UVerseStruct* UeStruct = NewObject<UVerseStruct>(Package, FName(GetUEMangledName().AsStringView()), RF_Public /* | RF_Transient*/);
+	{
+		UE::FExternalMutex ExternalMutex(Mutex);
+		UE::TUniqueLock Lock(ExternalMutex);
+		AssociatedUStructs.Add({Context, Scope}, {Context, UeStruct});
+	}
+
+	UeStruct->VerseClassFlags |= VCLASS_Tuple;
+
+#if WITH_EDITOR
+	UeStruct->SetMetaData(TEXT("IsBlueprintBase"), TEXT("false"));
+#endif
+
+	// Generate properties
+	FField::FLinkedListBuilder PropertyListBuilder(&UeStruct->ChildProperties);
+	for (uint32 Index = 0; Index < NumElements; ++Index)
+	{
+		VValue TypeValue = GetElementTypes()[Index].Follow();
+		V_DIE_IF(TypeValue.IsPlaceholder());
+
+		VType& ElementType = TypeValue.StaticCast<VType>();
+		FProperty* FieldProperty = Environment->CreateProperty(Context, Scope, UeStruct, FUtf8String::Printf("Elem%d", Index), FUtf8String::Printf("Elem%d", Index), &ElementType, true, bIsInstanced);
+		PropertyListBuilder.AppendNoTerminate(*FieldProperty);
+	}
+
+	// Finalize struct
+	UeStruct->Bind();
+	UeStruct->StaticLink(/*bRelinkExistingProperties =*/true);
+
+	return UeStruct;
 }
 
 } // namespace Verse

@@ -1,11 +1,13 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
 #include "CoreTypes.h"
 #include "Misc/Guid.h"
 
+#define UE_API IKRIG_API
+
 // Custom serialization version for backwards compatibility during de-serialization
-struct IKRIG_API FIKRigObjectVersion
+struct FIKRigObjectVersion
 {
 	FIKRigObjectVersion() = delete;
 	
@@ -19,6 +21,19 @@ struct IKRIG_API FIKRigObjectVersion
 
 		// Chain settings moved to struct to be used in profiles
 		ChainSettingsConvertedToStruct,
+		
+		// Pin Bone "Pin Type" converted into separate trans/rot/scale toggles
+		// Pin Bone "Maintain Offset" converted from bool to enum
+		PinBoneTypeAndOffsetsUpgraded,
+
+		// we switched "Use Attach Parent" from a bool to an enum on retarget pose from mesh node
+		UseAttachedParentDeprecated,
+
+		// modularized retargeting internals (converted phases to ops)
+		ModularRetargeterOps,
+
+		// ops control their own chain mapping (no more global chain map on retarget asset)
+		OpsOwnChainMapping,
 
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
@@ -26,5 +41,7 @@ struct IKRIG_API FIKRigObjectVersion
 	};
 
 	// The GUID for this custom version number
-	const static FGuid GUID;
+	UE_API const static FGuid GUID;
 };
+
+#undef UE_API

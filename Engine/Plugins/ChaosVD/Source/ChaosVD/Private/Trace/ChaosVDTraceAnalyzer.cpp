@@ -3,6 +3,8 @@
 #include "Trace/ChaosVDTraceAnalyzer.h"
 
 #include "ChaosVDModule.h"
+#include "Containers/Ticker.h"
+#include "Misc/MessageDialog.h"
 #include "Trace/ChaosVDTraceProvider.h"
 #include "TraceServices/Model/AnalysisSession.h"
 #include "TraceServices/Model/Frames.h"
@@ -22,10 +24,10 @@ void FChaosVDTraceAnalyzer::OnAnalysisBegin(const FOnAnalysisContext& Context)
 	Builder.RouteEvent(RouteId_ChaosVDBinaryDataContent, "ChaosVDLogger", "ChaosVDBinaryDataContent");
 	Builder.RouteEvent(RouteId_ChaosVDBinaryDataEnd, "ChaosVDLogger", "ChaosVDBinaryDataEnd");
 	Builder.RouteEvent(RouteId_ChaosVDSolverSimulationSpace, "ChaosVDLogger", "ChaosVDSolverSimulationSpace");
-	
-	Builder.RouteEvent(RouteId_ChaosVDNonSolverLocation, "ChaosVDLogger", "ChaosVDNonSolverLocation");
-	Builder.RouteEvent(RouteId_ChaosVDNonSolverTransform, "ChaosVDLogger", "ChaosVDNonSolverTransform");
+
 	Builder.RouteEvent(RouteId_ChaosVDNetworkTickOffset, "ChaosVDLogger", "ChaosVDNetworkTickOffset");
+	Builder.RouteEvent(RouteId_ChaosVDRolledBackDataID, "ChaosVDLogger", "ChaosVDRolledBackDataID");
+	Builder.RouteEvent(RouteId_ChaosVDUsesAutoRTFM, "ChaosVDLogger", "ChaosVDUsesAutoRTFM");
 
 	Builder.RouteEvent(RouteId_BeginFrame, "Misc", "BeginFrame");
 	Builder.RouteEvent(RouteId_EndFrame, "Misc", "EndFrame");
@@ -39,6 +41,42 @@ void FChaosVDTraceAnalyzer::OnAnalysisEnd()
 	ChaosVDTraceProvider->HandleAnalysisComplete();
 
 	OnAnalysisComplete().Broadcast();
+}
+
+void FChaosVDTraceAnalyzer::PushSimulatedSolverTrackForGTData(const UE::Trace::IAnalyzer::FOnEventContext& Context, const UE::Trace::IAnalyzer::FEventData& EventData)
+{
+	FChaosVDSolverFrameData NewFrameData;
+
+	int32 CurrentGTTrackID = ChaosVDTraceProvider->GetCurrentGameThreadTrackID();
+	if (CurrentGTTrackID == INDEX_NONE)
+	{
+		CurrentGTTrackID = ChaosVDTraceProvider->RemapSolverID(0);
+		ChaosVDTraceProvider->SetCurrentGameThreadTrackID(CurrentGTTrackID);
+	}
+
+	NewFrameData.SolverID = CurrentGTTrackID;
+	NewFrameData.FrameCycle = EventData.GetValue<uint64>("Cycle");
+	NewFrameData.bIsKeyFrame = true;
+	NewFrameData.bIsResimulated = false;
+	NewFrameData.StartTime = Context.EventTime.AsSeconds(NewFrameData.FrameCycle);
+
+	static FString GeneratedStageName = TEXT("Stage 0");
+	NewFrameData.SolverSteps.AddDefaulted_GetRef().StepName = GeneratedStageName;
+
+	NewFrameData.GetCustomData().GetOrAddDefaultData<FChaosVDGameFrameDataWrapper>()->FrameData = MakeShared<FChaosVDGameFrameData>();
+
+	NewFrameData.DebugFName = FName(TEXT("Additional Game Frame Data Track"));
+	
+	NewFrameData.AddAttributes(EChaosVDSolverFrameAttributes::HasGTDataToReRoute);
+
+	{
+		if (FChaosVDSolverFrameData* PrevFrameData = ChaosVDTraceProvider->GetCurrentSolverFrame(CurrentGTTrackID))
+		{
+			PrevFrameData->EndTime = NewFrameData.StartTime;
+		}
+	}
+					
+	ChaosVDTraceProvider->StartSolverFrame(NewFrameData.SolverID, MoveTemp(NewFrameData));
 }
 
 bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context)
@@ -56,11 +94,23 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 			uint8 FrameType = EventData.GetValue<uint8>("FrameType");
 			if (static_cast<ETraceFrameType>(FrameType) == TraceFrameType_Game)
 			{
-				TSharedPtr<FChaosVDGameFrameData> FrameData = MakeShared<FChaosVDGameFrameData>();
-				FrameData->FirstCycle = EventData.GetValue<uint64>("Cycle");
-				FrameData->StartTime = Context.EventTime.AsSeconds(FrameData->FirstCycle);
+				// TODO: Currently, CVD does not support multiple GT tracks -
+				// The proper long term solution is remove the concept of GT tracks altogether, and just have 
+				// a dedicated solver data track, that happens to represent GT data.
+				// Until that is done, we generate fake solver track to hold the data in multi recording/session mode
 
-				ChaosVDTraceProvider->StartGameFrame(FrameData);
+				if (ChaosVDTraceProvider->DoesOwnRecordingInstance())
+				{
+					TSharedPtr<FChaosVDGameFrameData> FrameData = MakeShared<FChaosVDGameFrameData>();
+					FrameData->FirstCycle = EventData.GetValue<uint64>("Cycle");
+					FrameData->StartTime = Context.EventTime.AsSeconds(FrameData->FirstCycle);
+
+					ChaosVDTraceProvider->StartGameFrame(FrameData);
+				}
+				else
+				{
+					PushSimulatedSolverTrackForGTData(Context, EventData);
+				}
 			}
 
 			break;
@@ -90,7 +140,9 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 			NewFrameData.bIsResimulated = EventData.GetValue<bool>("IsReSimulated");
 			NewFrameData.StartTime = Context.EventTime.AsSeconds(NewFrameData.FrameCycle);
 
-			if (int32* TickOffsetPtr = ChaosVDTraceProvider->GetCurrentTickOffsetsBySolverID().Find(NewFrameData.SolverID))
+			int32 RemappedExistingSolverID = ChaosVDTraceProvider->GetRemappedSolverID(NewFrameData.SolverID);
+
+			if (int32* TickOffsetPtr = ChaosVDTraceProvider->GetCurrentTickOffsetsBySolverID().Find(RemappedExistingSolverID))
 			{
 				NewFrameData.NetworkTickOffset = *TickOffsetPtr;
 			}
@@ -100,12 +152,20 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 			NewFrameData.DebugFName = FName(DebugNameView);
 
 			// Currently not all solvers have an end frame event, so lets just set the end frame time of the previous frame, with the start of this new one.
+			if (RemappedExistingSolverID != INDEX_NONE)
 			{
-				if (FChaosVDSolverFrameData* PrevFrameData = ChaosVDTraceProvider->GetCurrentSolverFrame(NewFrameData.SolverID))
+				if (FChaosVDSolverFrameData* PrevFrameData = ChaosVDTraceProvider->GetCurrentSolverFrame(RemappedExistingSolverID))
 				{
 					PrevFrameData->EndTime = NewFrameData.StartTime;
 				}
 			}
+
+			if (RemappedExistingSolverID == INDEX_NONE)
+			{
+				RemappedExistingSolverID = ChaosVDTraceProvider->RemapSolverID(NewFrameData.SolverID);	
+			}
+
+			NewFrameData.SolverID = RemappedExistingSolverID;
 
 			// Add an empty frame. It will be filled out by the solver trace events
 			ChaosVDTraceProvider->StartSolverFrame(NewFrameData.SolverID, MoveTemp(NewFrameData));
@@ -117,14 +177,14 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 		}
 	case RouteId_ChaosVDSolverStepStart:
 		{
-			const int32 SolverID = EventData.GetValue<int32>("SolverID");
+			const int32 SolverID = ChaosVDTraceProvider->GetRemappedSolverID(EventData.GetValue<int32>("SolverID"));
 
 			// This can be null if the recording started Mid-Frame. In this case we just discard the data for now
 			if (FChaosVDSolverFrameData* FrameData = ChaosVDTraceProvider->GetCurrentSolverFrame(SolverID))
 			{
 				if (FrameData->SolverSteps.Num() > 0)
 				{
-					FChaosVDStepData& LastSolverStage = FrameData->SolverSteps.Last();
+					FChaosVDFrameStageData& LastSolverStage = FrameData->SolverSteps.Last();
 					if (EnumHasAnyFlags(LastSolverStage.StageFlags, EChaosVDSolverStageFlags::Open) && ensure(!EnumHasAnyFlags(LastSolverStage.StageFlags, EChaosVDSolverStageFlags::ExplicitStage)))
 					{
 						// If the current Solver stage was implicitly generated, we need to close it before starting a new one.
@@ -134,7 +194,7 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 				}
 
 				// Add an empty step. It will be filled out by the particle (and later on other objects/elements) events
-				FChaosVDStepData& NewSolverStageData = FrameData->SolverSteps.AddDefaulted_GetRef();
+				FChaosVDFrameStageData& NewSolverStageData = FrameData->SolverSteps.AddDefaulted_GetRef();
 
 				FWideStringView DebugNameView;
 				EventData.GetString("StepName", DebugNameView);
@@ -147,7 +207,7 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 		}
 	case RouteId_ChaosVDSolverStepEnd:
 		{
-			const int32 SolverID = EventData.GetValue<int32>("SolverID");
+			const int32 SolverID = ChaosVDTraceProvider->GetRemappedSolverID(EventData.GetValue<int32>("SolverID"));
 			if (FChaosVDSolverFrameData* FrameData = ChaosVDTraceProvider->GetCurrentSolverFrame(SolverID))
 			{
 				if (FrameData->SolverSteps.Num() > 0)
@@ -159,7 +219,7 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 		}
 	case RouteId_ChaosVDParticleDestroyed:
 		{
-			const int32 SolverID = EventData.GetValue<int32>("SolverID");
+			const int32 SolverID = ChaosVDTraceProvider->GetRemappedSolverID(EventData.GetValue<int32>("SolverID"));
 
 			if (FChaosVDSolverFrameData* FrameData = ChaosVDTraceProvider->GetCurrentSolverFrame(SolverID))
 			{
@@ -182,7 +242,7 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 		{
 			const int32 DataID = EventData.GetValue<int32>("DataID");
 			
-			FChaosVDBinaryDataContainer& DataContainer = ChaosVDTraceProvider->FindOrAddUnprocessedData(DataID);
+			FChaosVDTraceProvider::FBinaryDataContainer& DataContainer = ChaosVDTraceProvider->FindOrAddUnprocessedData(DataID);
 			DataContainer.bIsCompressed = EventData.GetValue<bool>("IsCompressed");
 			DataContainer.UncompressedSize = EventData.GetValue<uint32>("OriginalSize");
 			DataContainer.DataID = EventData.GetValue<int32>("DataID");
@@ -198,7 +258,7 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 		{
 			const int32 DataID = EventData.GetValue<int32>("DataID");	
 
-			FChaosVDBinaryDataContainer& DataContainer = ChaosVDTraceProvider->FindOrAddUnprocessedData(DataID);
+			FChaosVDTraceProvider::FBinaryDataContainer& DataContainer = ChaosVDTraceProvider->FindOrAddUnprocessedData(DataID);
 
 			const TArrayView<const uint8> SerializedDataChunk = EventData.GetArrayView<uint8>("RawData");
 			DataContainer.RawData.Append(SerializedDataChunk.GetData(), SerializedDataChunk.Num());
@@ -220,7 +280,7 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 		}
 	case RouteId_ChaosVDSolverSimulationSpace:
 		{
-			const int32 SolverID = EventData.GetValue<int32>("SolverID");
+			const int32 SolverID = ChaosVDTraceProvider->GetRemappedSolverID(EventData.GetValue<int32>("SolverID"));
 
 			FVector Position;
 			CVD_READ_TRACE_VECTOR(Position, Position, float, EventData);
@@ -236,41 +296,48 @@ bool FChaosVDTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEvent
 			}
 			break;
 		}
-	case RouteId_ChaosVDNonSolverLocation:
-		{
-			FChaosVDTrackedLocation TrackedLocation;
-			CVD_READ_TRACE_VECTOR(TrackedLocation.Location, Position, float, EventData);
-
-			EventData.GetString("DebugName", TrackedLocation.DebugName);
-			
-			if (TSharedPtr<FChaosVDGameFrameData> CurrentFrameData = ChaosVDTraceProvider->GetCurrentGameFrame().Pin())
-			{
-				CurrentFrameData->RecordedNonSolverLocationsByID.Add(FName(TrackedLocation.DebugName), MoveTemp(TrackedLocation));
-			}
-
-			break;
-		}
-	case RouteId_ChaosVDNonSolverTransform:
-		{
-			FChaosVDTrackedTransform TrackedTransform;
-			CVD_READ_TRACE_TRANSFORM(TrackedTransform.Transform, float, EventData);
-
-			EventData.GetString("DebugName", TrackedTransform.DebugName);
-			if (TSharedPtr<FChaosVDGameFrameData> CurrentFrameData = ChaosVDTraceProvider->GetCurrentGameFrame().Pin())
-			{
-				CurrentFrameData->RecordedNonSolverTransformsByID.Add(FName(TrackedTransform.DebugName), MoveTemp(TrackedTransform));
-			}
-
-			break;
-		}
 	case RouteId_ChaosVDNetworkTickOffset:
 		{
 			FChaosVDTrackedTransform TrackedTransform;
 
 			const int32 TickOffset = EventData.GetValue<int32>("Offset");
-			const int32 SolverID = EventData.GetValue<int32>("SolverID");
+			const int32 SolverID = ChaosVDTraceProvider->GetRemappedSolverID(EventData.GetValue<int32>("SolverID"));
 
-			ChaosVDTraceProvider->GetCurrentTickOffsetsBySolverID().FindOrAdd(SolverID, TickOffset);
+			if (SolverID != INDEX_NONE)
+			{
+				ChaosVDTraceProvider->GetCurrentTickOffsetsBySolverID().FindOrAdd(SolverID, TickOffset);
+			}
+
+			break;
+		}
+	case RouteId_ChaosVDRolledBackDataID:
+		{
+			const int32 DataID = EventData.GetValue<int32>("DataID");
+			ChaosVDTraceProvider->RemoveUnprocessedData(DataID);
+
+			break;
+		}	
+	case RouteId_ChaosVDUsesAutoRTFM:
+		{
+			const bool bUsingAutoRTFM = EventData.GetValue<bool>("bUsingAutoRTFM");
+
+			if (bUsingAutoRTFM)
+			{
+				FText AutoRTFMWarning = NSLOCTEXT("ChaosVisualDebugger","AutoRTFMWarningMessage", "This recording was made with AutoRTFM enabled. \n\nAutoRTFM is not fully supported and framing/timing of recorded data during transactions might be off.");
+
+				if (EnumHasAnyFlags(ChaosVDTraceProvider->GetRecordingForSession()->GetAttributes(), EChaosVDRecordingAttributes::Merged))
+				{
+					UE_LOG(LogChaosVDEditor, Warning, TEXT("[%s]"), *AutoRTFMWarning.ToString())
+				}
+				else
+				{
+					FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([AutoRTFMWarning](float DeltaTime)
+					{
+						FMessageDialog::Open(EAppMsgCategory::Warning, EAppMsgType::Ok, AutoRTFMWarning, NSLOCTEXT("ChaosVisualDebugger", "AutoRTFMWarningMessageTitle", "Partially unsupported CVD Recording"));
+						return false;
+					}));
+				}
+			}
 
 			break;
 		}

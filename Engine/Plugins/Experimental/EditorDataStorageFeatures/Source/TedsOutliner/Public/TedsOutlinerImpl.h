@@ -6,9 +6,14 @@
 #include "ISceneOutlinerHierarchy.h"
 #include "ISceneOutlinerMode.h"
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
+#include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
 
-class IEditorDataStorageUiProvider;
-class IEditorDataStorageCompatibilityProvider;
+namespace UE::Editor::DataStorage
+{
+	class IUiProvider;
+	class ICompatibilityProvider;
+} // namespace UE::Editor::DataStorage
+
 struct FTypedElementWidgetConstructor;
 class SWidget;
 
@@ -18,14 +23,18 @@ namespace UE::Editor::Outliner
 struct FTedsOutlinerHierarchyData
 {
 	/** A delegate used to get the parent row handle for a given row */
-	DECLARE_DELEGATE_RetVal_OneParam(DataStorage::RowHandle, FGetParentRowHandle, void* /* InColumnData */);
+	DECLARE_DELEGATE_RetVal_OneParam(DataStorage::RowHandle, FGetParentRowHandle, const void* /* InColumnData */);
+
+	/** A delegate used to get the children row handles for a given row */
+	DECLARE_DELEGATE_RetVal_OneParam(TArrayView<DataStorage::RowHandle>, FGetChildrenRowsHandles, void* /* InColumnData */);
 	
 	/** A delegate used to set the parent row handle for a given row */
 	DECLARE_DELEGATE_TwoParams(FSetParentRowHandle, void* /* InColumnData */, DataStorage::RowHandle /* InParentRowHandle */);
 
-	FTedsOutlinerHierarchyData(const UScriptStruct* InHierarchyColumn, const FGetParentRowHandle& InGetParent, const FSetParentRowHandle& InSetParent)
+	FTedsOutlinerHierarchyData(const UScriptStruct* InHierarchyColumn, const FGetParentRowHandle& InGetParent, const FSetParentRowHandle& InSetParent, const FGetChildrenRowsHandles& InGetChildren)
 		: HierarchyColumn(InHierarchyColumn)
 		, GetParent(InGetParent)
+		, GetChildren(InGetChildren)
 		, SetParent(InSetParent)
 	{
 	
@@ -37,15 +46,18 @@ struct FTedsOutlinerHierarchyData
 	// Function to get parent row handle
 	FGetParentRowHandle GetParent;
 
+	// Function to get the children row handle
+	FGetChildrenRowsHandles GetChildren;
+
 	// Function to set the parent row handle
 	FSetParentRowHandle SetParent;
 	
 	// Get the default hierarchy data for the TEDS Outliner that uses FTableRowParentColumn to get the parent
 	static FTedsOutlinerHierarchyData GetDefaultHierarchyData()
 	{
-		const FGetParentRowHandle RowHandleGetter = FGetParentRowHandle::CreateLambda([](void* InColumnData)
+		const FGetParentRowHandle RowHandleGetter = FGetParentRowHandle::CreateLambda([](const void* InColumnData)
 			{
-				if(const FTableRowParentColumn* ParentColumn = static_cast<FTableRowParentColumn *>(InColumnData))
+				if(const FTableRowParentColumn* ParentColumn = static_cast<const FTableRowParentColumn *>(InColumnData))
 				{
 					return ParentColumn->Parent;
 				}
@@ -60,23 +72,15 @@ struct FTedsOutlinerHierarchyData
 				{
 					ParentColumn->Parent = InRowHandle;
 				}
-
 			});
 		
-		return FTedsOutlinerHierarchyData(FTableRowParentColumn::StaticStruct(), RowHandleGetter, RowHandleSetter);
+		return FTedsOutlinerHierarchyData(FTableRowParentColumn::StaticStruct(), RowHandleGetter, RowHandleSetter, FGetChildrenRowsHandles());
 	}
 };
 
 struct FTedsOutlinerParams
 {
-	FTedsOutlinerParams(SSceneOutliner* InSceneOutliner)
-	: SceneOutliner(InSceneOutliner)
-	, QueryDescription()
-	, bUseDefaultTedsFilters(false)
-	, bShowRowHandleColumn(true)
-	, HierarchyData(FTedsOutlinerHierarchyData::GetDefaultHierarchyData())
-	, CellWidgetPurposes{TEXT("SceneOutliner.Cell"), TEXT("General.Cell")}
-	{}
+	TEDSOUTLINER_API FTedsOutlinerParams(SSceneOutliner* InSceneOutliner);
 
 	SSceneOutliner* SceneOutliner;
 
@@ -94,6 +98,12 @@ struct FTedsOutlinerParams
 	// If true, this Outliner will include a column for row handle
 	bool bShowRowHandleColumn;
 
+	// If true, parent nodes will be remain visible if a child passes all filters even if the parent fails a filter
+	bool bForceShowParents;
+
+	// If true, the Teds Outliner will create observers to track addition/removal of rows and update the Outliner
+	bool bUseDefaultObservers;
+
 	// If specified, this is how the TEDS Outliner will handle hierarchies. If not specified - there will be no hierarchies shown as a
 	// parent-child relation in the tree view
 	TOptional<FTedsOutlinerHierarchyData> HierarchyData;
@@ -101,8 +111,14 @@ struct FTedsOutlinerParams
 	// The selection set to use for this Outliner, unset = don't propagate tree selection to the TEDS column
 	TOptional<FName> SelectionSetOverride;
 
-	// The purposes to use when generating widgets for the columns through TEDS UI
-	TArray<FName> CellWidgetPurposes;
+	// The purpose to use when generating widgets for row/column pairs through TEDS UI
+	DataStorage::IUiProvider::FPurposeID CellWidgetPurpose;
+
+	// The purpose to use when generating widgets for column headers through TEDS UI
+	DataStorage::IUiProvider::FPurposeID HeaderWidgetPurpose;
+
+	// The purpose to use when generating widgets for the "Item Label" column through TEDS UI
+	DataStorage::IUiProvider::FPurposeID LabelWidgetPurpose;
 };
 
 
@@ -113,6 +129,15 @@ class TEDSOUTLINER_API FTedsOutlinerImpl : public TSharedFromThis<FTedsOutlinerI
 {
 
 public:
+	// Helper function to create a label widget for a given row
+	static TSharedRef<SWidget> CreateLabelWidget(
+		DataStorage::ICoreProvider& Storage,
+		DataStorage::IUiProvider& StorageUi,
+		ISceneOutliner& Outliner,
+		DataStorage::IUiProvider::FPurposeID LabelWidgetPurpose,
+		DataStorage::RowHandle Row,
+		const STableRow<FSceneOutlinerTreeItemPtr>& RowItem,
+		bool bIsInteractable = true);
 
 	FTedsOutlinerImpl(const FTedsOutlinerParams& InParams, ISceneOutlinerMode* InMode);
 	virtual ~FTedsOutlinerImpl();
@@ -120,9 +145,9 @@ public:
 	void Init();
 
 	// TEDS construct getters
-	IEditorDataStorageProvider* GetStorage() const;
-	IEditorDataStorageUiProvider* GetStorageUI() const;
-	IEditorDataStorageCompatibilityProvider* GetStorageCompatibility() const;
+	DataStorage::ICoreProvider* GetStorage() const;
+	DataStorage::IUiProvider* GetStorageUI() const;
+	DataStorage::ICompatibilityProvider* GetStorageCompatibility() const;
 
 	TOptional<FName> GetSelectionSetName() const;
 
@@ -141,7 +166,7 @@ public:
 	void SetSelection(const TArray<DataStorage::RowHandle>& InSelectedRows);
 
 	// Helper function to create a label widget for a given row
-	TSharedRef<SWidget> CreateLabelWidgetForItem(DataStorage::RowHandle InRowHandle, const STableRow<FSceneOutlinerTreeItemPtr>& InRow) const;
+	TSharedRef<SWidget> CreateLabelWidgetForItem(DataStorage::RowHandle InRowHandle, const STableRow<FSceneOutlinerTreeItemPtr>& InRow, bool bIsInteractable = true) const;
 
 	// Get the hierarchy data associated with this table viewer
 	const TOptional<FTedsOutlinerHierarchyData>& GetHierarchyData();
@@ -164,15 +189,18 @@ public:
 	// Get the parent row for a given row
 	DataStorage::RowHandle GetParentRow(DataStorage::RowHandle InRowHandle);
 
+	bool ShouldForceShowParentRows();
+
 	// Recompile all queries used by this table viewer
 	void RecompileQueries();
+
+	// Unregister all queries used by this table viewer
+	void UnregisterQueries();
 
 protected:
 	
 	void OnItemAdded(DataStorage::RowHandle ItemRowHandle);
 	void OnItemRemoved(DataStorage::RowHandle ItemRowHandle);
-
-	void UnregisterQueries() const;
 	void ClearSelection() const;
 	void Tick();
 
@@ -180,17 +208,20 @@ protected:
 
 	// Check if this row can be displayed in this table viewer
 	bool CanDisplayRow(DataStorage::RowHandle ItemRowHandle) const;
-	
+
 protected:
 	// TEDS Storage Constructs
-	IEditorDataStorageProvider* Storage{ nullptr };
-	IEditorDataStorageUiProvider* StorageUi{ nullptr };
-	IEditorDataStorageCompatibilityProvider* StorageCompatibility{ nullptr };
+	DataStorage::ICoreProvider* Storage{ nullptr };
+	DataStorage::IUiProvider* StorageUi{ nullptr };
+	DataStorage::ICompatibilityProvider* StorageCompatibility{ nullptr };
 
 	FTedsOutlinerParams CreationParams;
 
-	// Widget purposes this table viewer supports
-	TArray<FName> CellWidgetPurposes;
+	// The purpose to use when generating widgets for row/column pairs through TEDS UI
+	DataStorage::IUiProvider::FPurposeID CellWidgetPurpose;
+
+	// The purpose to use when generating widgets for the "Item Label" column through TEDS UI
+	DataStorage::IUiProvider::FPurposeID LabelWidgetPurpose;
 	
 	// Initial query provided by user
 	TAttribute<DataStorage::FQueryDescription> InitialQueryDescription;
@@ -216,9 +247,15 @@ protected:
 	DataStorage::QueryHandle SelectedRowsQuery = DataStorage::InvalidQueryHandle;
 	DataStorage::QueryHandle SelectionAddedQuery = DataStorage::InvalidQueryHandle;
 	DataStorage::QueryHandle SelectionRemovedQuery = DataStorage::InvalidQueryHandle;
+
+	// Query to track when a row's label gets changed
+	DataStorage::QueryHandle LabelUpdateQuery = DataStorage::InvalidQueryHandle;
 	
 	TOptional<FName> SelectionSetName;
 	bool bSelectionDirty = false;
+
+	// If true, parent nodes will remain visible if a child passes all filters even if the parent fails a filter
+	bool bForceShowParents = true;
 	
 	// Ticker for selection updates so we don't fire the delegate multiple times in one frame for multi select
 	FTSTicker::FDelegateHandle TickerHandle;
@@ -234,5 +271,13 @@ protected:
 
 	// Delegate to check if an item is compatible with this table viewer
 	FIsItemCompatible IsItemCompatibleWithTeds;
+
+	// Whether the row query is using the FConditions syntax (TColumn<FMyColumn>()) or the old syntax (.All().Any().None())
+	bool bUsingQueryConditionsSyntax = false;
+
+	// Addition and Label Updates are deferred because they access data storage implicitly
+	// Deletion is currently not deferred to work nicely with object lifecycles in some cases - but can be once everything goes through the query stack
+	TSet<DataStorage::RowHandle> RowsPendingAddition;
+	TSet<DataStorage::RowHandle> RowsPendingLabelUpdate;
 };
 } // namsepace UE::Editor::Outliner

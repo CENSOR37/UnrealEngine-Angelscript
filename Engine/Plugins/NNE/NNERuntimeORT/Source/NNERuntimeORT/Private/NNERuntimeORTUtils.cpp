@@ -60,6 +60,15 @@ Microsoft::WRL::ComPtr<ID3D12Device1> CreateD3D12Device(IUnknown* AdapterPtr)
 }
 #endif // PLATFORM_WINDOWS
 
+bool IsRHID3D12Available()
+{
+#if PLATFORM_WINDOWS
+	return IsRHID3D12();
+#else
+	return false;
+#endif // PLATFORM_WINDOWS
+}
+
 // Check for DirectX 12-compatible hardware.
 // Use DXGI to enumerate adapters and try to create a d3d12 device using the default adapter
 bool IsD3D12Available()
@@ -182,6 +191,56 @@ Microsoft::WRL::ComPtr<IUnknown> GetAdapterNpu(bool bVerbose)
 	{
 		UE_LOG(LogNNERuntimeORT, Log, TEXT("Failed to create DXCore Adapter Factory, DxCoreCreateAdapterFactory error code :%x"), Hr);
 		return {};
+	}
+
+	// New path from Windows 11, version 24H2 on
+	{
+#ifdef ORT_USE_NEW_DXCORE_FEATURES
+		const GUID DxGUIDs[] = { DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML };
+#else
+		const GUID DxGUIDs[] = { { 0xb71b0d41, 0x1088, 0x422f, { 0xa2, 0x7c, 0x2, 0x50, 0xb7, 0xd3, 0xa9, 0x88 } } }; // Value of DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML
+#endif
+
+		ComPtr<IDXCoreAdapterList> AdapterList;
+		Hr = Factory->CreateAdapterList(ARRAYSIZE(DxGUIDs), DxGUIDs, IID_PPV_ARGS(&AdapterList));
+		if (FAILED(Hr))
+		{
+			UE_LOG(LogNNERuntimeORT, Log, TEXT("Failed to create DXCore Adapter List, IDXCoreAdapterFactory::CreateAdapterList error code :%x"), Hr);
+			return {};
+		}
+
+		if (bVerbose)
+		{
+			UE_LOG(LogNNERuntimeORT, Log, TEXT("Available graphics and compute adapters:"));
+		}
+
+		ComPtr<IDXCoreAdapter> Adapter;
+		for (uint32_t i = 0, AdapterCount = AdapterList->GetAdapterCount(); i < AdapterCount; i++)
+		{
+			Hr = AdapterList->GetAdapter(static_cast<uint32_t>(i), IID_PPV_ARGS(&Adapter));
+			if (FAILED(Hr))
+			{
+				UE_LOG(LogNNERuntimeORT, Warning, TEXT("%d: Failed to get adapter, IDXCoreAdapterList::GetAdapter error code: %x"), i, Hr);
+			}
+			else
+			{
+				break;
+			}
+		}
+
+		if (!Adapter)
+		{
+			UE_LOG(LogNNERuntimeORT, Log, TEXT("No NPU adapter found with attribute DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML (Windows 11 Version 24H2 or newer)!"));
+		}
+		else
+		{
+			if (bVerbose)
+			{
+				UE_LOG(LogNNERuntimeORT, Log, TEXT("Selecting NPU adapter: %s"), *(GetAdapterName(Adapter.Get())));
+			}
+
+			return Adapter;
+		}
 	}
 
 	const GUID DxGUIDs[] = { DXCORE_ADAPTER_ATTRIBUTE_D3D12_CORE_COMPUTE };

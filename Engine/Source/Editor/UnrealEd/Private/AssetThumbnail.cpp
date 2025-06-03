@@ -46,12 +46,15 @@
 #include "ClassIconFinder.h"
 #include "IAssetSystemInfoProvider.h"
 #include "IVREditorModule.h"
+#include "SAssetThumbnailEditModeTools.h"
 #include "SDocumentationToolTip.h"
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/Images/SLayeredImage.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/Text/SRichTextBlock.h"
+#include "ContentBrowserUtils.h"
+#include "Widgets/Colors/SColorBlock.h"
 
 namespace AssetThumbnailPool
 {
@@ -90,12 +93,14 @@ public:
 		, _ClassThumbnailBrushOverride(NAME_None)
 		, _AssetTypeColorOverride()
 		, _Padding(0)
+		, _BorderPadding(FMargin(2.f))
 		, _GenericThumbnailSize(64)
-#if UE_CONTENTBROWSER_NEW_STYLE
 		, _AllowAssetStatusThumbnailOverlay(false)
-		, _ShowAssetChip(false)
-		, _AssetChipBorderImageOverride()
-#endif
+		, _AdditionalTooltipInSmallView(SNullWidget::NullWidget)
+		, _ShowAssetColor(false)
+		, _AssetBorderImageOverride()
+		, _ShowAssetBorder(false)
+		, _AlwaysExpandTooltip(false)
 		, _ColorStripOrientation(EThumbnailColorStripOrientation::HorizontalBottomEdge)
 		{}
 
@@ -105,7 +110,8 @@ public:
 		SLATE_ARGUMENT(bool, AllowFadeIn)
 		SLATE_ARGUMENT(bool, ForceGenericThumbnail)
 		SLATE_ARGUMENT(bool, AllowHintText)
-		SLATE_ARGUMENT(bool, AllowAssetSpecificThumbnailOverlay)
+		SLATE_ATTRIBUTE(bool, AllowAssetSpecificThumbnailOverlay)
+		SLATE_ATTRIBUTE(bool, AllowAssetSpecificThumbnailOverlayIndicator)
 		SLATE_ARGUMENT(bool, AllowRealTimeOnHovered)
 		SLATE_ARGUMENT(EThumbnailLabel::Type, Label)
 		SLATE_ATTRIBUTE(FText, HighlightedText)
@@ -113,14 +119,17 @@ public:
 		SLATE_ARGUMENT(FName, ClassThumbnailBrushOverride)
 		SLATE_ARGUMENT(TOptional<FLinearColor>, AssetTypeColorOverride)
 		SLATE_ARGUMENT(FMargin, Padding)
+		SLATE_ATTRIBUTE(FMargin, BorderPadding)
 		SLATE_ATTRIBUTE(int32, GenericThumbnailSize)
-#if UE_CONTENTBROWSER_NEW_STYLE
 		SLATE_ARGUMENT(TSharedPtr<IAssetSystemInfoProvider>, AssetSystemInfoProvider)
-		SLATE_ARGUMENT(bool, AllowAssetStatusThumbnailOverlay)
-		SLATE_ATTRIBUTE(TSharedPtr<IToolTip>, TooltipOverride)
-		SLATE_ARGUMENT(bool, ShowAssetChip)
-		SLATE_ARGUMENT(TAttribute<const FSlateBrush*>, AssetChipBorderImageOverride)
-#endif
+		SLATE_ATTRIBUTE(bool, AllowAssetStatusThumbnailOverlay)
+		SLATE_ATTRIBUTE(TSharedPtr<SWidget>, AdditionalTooltipInSmallView)
+		SLATE_ATTRIBUTE(bool, ShowAssetColor)
+		SLATE_ATTRIBUTE(const FSlateBrush*, AssetBorderImageOverride)
+		SLATE_ARGUMENT(bool, ShowAssetBorder)
+		SLATE_ARGUMENT(bool, CanDisplayEditModePrimitiveTools)
+		SLATE_ATTRIBUTE(EVisibility, IsEditModeVisible)
+		SLATE_ATTRIBUTE(bool, AlwaysExpandTooltip)
 		SLATE_ARGUMENT(EThumbnailColorStripOrientation, ColorStripOrientation)
 
 	SLATE_END_ARGS()
@@ -142,13 +151,17 @@ public:
 		GenericThumbnailBorderPadding = 2.f;
 		GenericThumbnailSize = InArgs._GenericThumbnailSize;
 		ColorStripOrientation = InArgs._ColorStripOrientation;
-#if UE_CONTENTBROWSER_NEW_STYLE
 		AssetSystemInfoProvider = InArgs._AssetSystemInfoProvider;
-		bShowAssetChip = InArgs._ShowAssetChip;
-		AssetChipBorderImageOverride = InArgs._AssetChipBorderImageOverride;
-#endif
+		AllowAssetSpecificThumbnailOverlay = InArgs._AllowAssetSpecificThumbnailOverlay;
+		AllowAssetSpecificThumbnailOverlayIndicator = InArgs._AllowAssetSpecificThumbnailOverlayIndicator;
+		AllowAssetStatusThumbnailOverlay = InArgs._AllowAssetStatusThumbnailOverlay;
+		AssetBorderImageOverride = InArgs._AssetBorderImageOverride;
+		ShowAssetColor = InArgs._ShowAssetColor;
+		EditModeVisibility = InArgs._IsEditModeVisible;
+		AlwaysExpandTooltip = InArgs._AlwaysExpandTooltip;
+		AdditionalTooltipInSmallView = InArgs._AdditionalTooltipInSmallView;
+		BorderPadding = InArgs._BorderPadding;
 		AssetThumbnail->OnAssetDataChanged().AddSP(this, &SAssetThumbnail::OnAssetDataChanged);
-
 		const FAssetData& AssetData = AssetThumbnail->GetAssetData();
 
 		UClass* Class = FindObjectSafe<UClass>(AssetData.AssetClassPath);
@@ -172,17 +185,13 @@ public:
 
 		TSharedRef<SOverlay> OverlayWidget = SNew(SOverlay);
 
-#if UE_CONTENTBROWSER_NEW_STYLE
-		if (InArgs._TooltipOverride.IsSet())
-		{
-			SetToolTip(InArgs._TooltipOverride);
-		}
-		else
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
 		{
 			// Set our tooltip - this will refresh each time it's opened to make sure it's up-to-date
-			SetToolTip(SNew(SAssetThumbnailToolTip).AssetThumbnail(SharedThis(this)));
+			SetToolTip(SNew(SAssetThumbnailToolTip)
+				.AssetThumbnail(SharedThis(this))
+				.AlwaysExpandTooltip(AlwaysExpandTooltip));
 		}
-#endif
 
 		UpdateThumbnailClass(AssetTypeActions.Get());
 
@@ -193,7 +202,9 @@ public:
 
 		// The generic representation of the thumbnail, for use before the rendered version, if it exists
 		OverlayWidget->AddSlot()
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		.Padding(InArgs._Padding)
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		[
 			SAssignNew(AssetBackgroundWidget, SBorder)
 			.BorderImage(GetAssetBackgroundBrush())
@@ -252,7 +263,9 @@ public:
 			OverlayWidget->AddSlot()
 			[
 				SAssignNew(RenderedThumbnailWidget, SBorder)
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				.Padding(InArgs._Padding)
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				.BorderImage(FStyleDefaults::GetNoBrush())
 				.ColorAndOpacity(this, &SAssetThumbnail::GetViewportColorAndOpacity)
 				.HAlign(HAlign_Center)
@@ -263,20 +276,32 @@ public:
 			];
 		}
 
-		if( ThumbnailClass.Get() && bIsClassType )
+		if (ThumbnailClass.Get() && bIsClassType)
 		{
-			OverlayWidget->AddSlot()
-			.VAlign(VAlign_Bottom)
-			.HAlign(HAlign_Right)
-			.Padding(GetClassIconPadding())
-			[
-				SAssignNew(ClassIconWidget, SBorder)
-				.BorderImage(FAppStyle::GetNoBrush())
+			if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+			{
+				FAssetDisplayInfo ClassInfo;
+				ClassInfo.StatusIcon = MakeAttributeSP(this, &SAssetThumbnail::GetClassIconBrush);
+				ClassInfo.Priority = FAssetStatusPriority(EStatusSeverity::Info, 1);
+				ClassInfo.StatusDescription = MakeAttributeSP(this, &SAssetThumbnail::GetClassName);
+				ClassInfo.IsVisible = EVisibility::Visible;
+				OverlayInfo.Add(ClassInfo);
+			}
+			else
+			{
+				OverlayWidget->AddSlot()
+				.VAlign(VAlign_Bottom)
+				.HAlign(HAlign_Right)
+				.Padding(GetClassIconPadding())
 				[
-					SNew(SImage)
-					.Image(this, &SAssetThumbnail::GetClassIconBrush)
-				]
-			];
+					SAssignNew(ClassIconWidget, SBorder)
+					.BorderImage(FAppStyle::GetNoBrush())
+					[
+						SNew(SImage)
+						.Image(this, &SAssetThumbnail::GetClassIconBrush)
+					]
+				];
+			}
 		}
 
 		if( bAllowHintText )
@@ -302,61 +327,80 @@ public:
 				];
 		}
 
-#if UE_CONTENTBROWSER_NEW_STYLE
 		TSharedRef<SWidget> ContentWidget = OverlayWidget;
 
-		if (bShowAssetChip)
+		auto AddAssetColor = [&]()
 		{
-			// The asset color chip
-			LayeredImage = SNew(SLayeredImage)
-				.Image(FAppStyle::GetBrush(Style, ".AssetTileViewWhiteChipBorder"))
-				.ColorAndOpacity(FStyleColors::Secondary);
-			LayeredImage->AddLayer(FAppStyle::GetBrush(Style, ".AssetTileViewWhiteChip"), AssetColor);
-
+			// The asset color strip
 			OverlayWidget->AddSlot()
-				.HAlign(HAlign_Right)
-				.VAlign(VAlign_Top)
-				[
-					LayeredImage.ToSharedRef()
-				];
-
-			const TSharedRef<SImage> OverlayBorder = SNew(SImage)
-				.Image(FAppStyle::GetBrush(Style, ".AssetBorder"))
-				.Visibility(EVisibility::HitTestInvisible);
-			
-			OverlayWidget->AddSlot()
+			.HAlign(ColorStripOrientation == EThumbnailColorStripOrientation::HorizontalBottomEdge ? HAlign_Fill : HAlign_Right)
+			.VAlign(ColorStripOrientation == EThumbnailColorStripOrientation::HorizontalBottomEdge ? VAlign_Bottom : VAlign_Fill)
 			[
-				OverlayBorder
+				SAssignNew(AssetColorStripBlockWidget, SColorBlock)
+				.Color_Lambda([this] () { return AssetColor; })
+				.Size(2.f)
+				.Visibility(TAttribute<EVisibility>::CreateSP(this, &SAssetThumbnail::GetAssetColorVisibility))
 			];
-
-			if (AssetChipBorderImageOverride.IsSet())
+		};
+		
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			if (ShowAssetColor.IsSet())
 			{
-				const TSharedRef<SBorder> ThumbnailWidgetBorder = SNew(SBorder)
-					.Padding(0)
-					.BorderImage(FAppStyle::GetBrush(Style, ".AssetBorder"))
-					[
-						OverlayWidget
-					];
-
-				OverlayBorder->SetImage(AssetChipBorderImageOverride);
-				ThumbnailWidgetBorder->SetBorderImage(AssetChipBorderImageOverride);
-				ContentWidget = ThumbnailWidgetBorder;
+				AddAssetColor();
 			}
 		}
-#else
-		// The asset color strip
-		OverlayWidget->AddSlot()
-		.HAlign(ColorStripOrientation == EThumbnailColorStripOrientation::HorizontalBottomEdge ? HAlign_Fill : HAlign_Right)
-		.VAlign(ColorStripOrientation == EThumbnailColorStripOrientation::HorizontalBottomEdge ? VAlign_Bottom : VAlign_Fill)
-		[
-			SAssignNew(AssetColorStripWidget, SBorder)
-			.BorderImage(FAppStyle::GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(AssetColor)
-			.Padding(this, &SAssetThumbnail::GetAssetColorStripPadding)
-		];
-#endif
+		else
+		{
+			AddAssetColor();
+		}
 
-#if UE_CONTENTBROWSER_NEW_STYLE
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			// Default border creation
+			if (InArgs._ShowAssetBorder || AssetBorderImageOverride.IsSet())
+			{
+				// Image overlay to match the Hovered/Selected status, by design only part of the asset color should be highlighted
+				const TSharedRef<SImage> OverlayImage = SNew(SImage)
+					.Image(this, &SAssetThumbnail::GetThumbnailBorderBrush)
+					.Visibility(EVisibility::HitTestInvisible);
+
+				OverlayWidget->AddSlot()
+				.Padding(TAttribute<FMargin>::CreateSP(this, &SAssetThumbnail::GetOverlayThumbnailBorderPadding))
+				[
+					OverlayImage
+				];
+
+				// Border used to contain the Thumbnail in the ratio
+				const TSharedRef<SBorder> ThumbnailBorder = SNew(SBorder)
+					.Padding(TAttribute<FMargin>::CreateSP(this, &SAssetThumbnail::GetThumbnailBorderPadding))
+					.BorderImage(this, &SAssetThumbnail::GetThumbnailBorderBrush);
+
+				if (AssetBorderImageOverride.IsSet())
+				{
+					OverlayImage->SetImage(AssetBorderImageOverride);
+					ThumbnailBorder->SetBorderImage(AssetBorderImageOverride);
+				}
+
+				ThumbnailBorder->SetContent(OverlayWidget);
+				ContentWidget = ThumbnailBorder;
+			}
+		}
+
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			// AssetEditMode, do not create it if there is no config argument to show it
+			if (EditModeVisibility.IsSet())
+			{
+				OverlayWidget->AddSlot()
+				[
+					SAssignNew(AssetThumbnailEditMode, SAssetThumbnailEditModeTools, AssetThumbnail)
+					.SmallView(InArgs._CanDisplayEditModePrimitiveTools)
+					.Visibility(EditModeVisibility)
+				];
+			}
+		}
+
 		const UAssetDefinition* AssetDefinition = UAssetDefinitionRegistry::Get()->GetAssetDefinitionForClass(Class);
 
 		if (!AssetDefinition)
@@ -364,120 +408,164 @@ public:
 			AssetDefinition = GetDefault<UAssetDefinitionDefault>();
 		}
 
-		if (InArgs._AllowAssetStatusThumbnailOverlay && AssetDefinition)
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
 		{
-			const TSharedPtr<FAssetStatusAssetDataInfoProvider> AssetDataInfoProvider = MakeShared<FAssetStatusAssetDataInfoProvider>(AssetData);
-			AssetDefinition->GetAssetStatusInfo(AssetDataInfoProvider, OverlayInfo);
-			// Sort the list based on Status Priority
-			auto SortStatus = [] (const FAssetDisplayInfo& InFirstStatus, const FAssetDisplayInfo& InSecondStatus)
+			if (AllowAssetStatusThumbnailOverlay.IsSet() && AssetDefinition)
 			{
-				if (!InFirstStatus.Priority.IsSet())
+				const TSharedPtr<FAssetStatusAssetDataInfoProvider> AssetDataInfoProvider = MakeShared<FAssetStatusAssetDataInfoProvider>(AssetData);
+				AssetDefinition->GetAssetStatusInfo(AssetDataInfoProvider, OverlayInfo);
+				// Sort the list based on Status Priority
+				auto SortStatus = [] (const FAssetDisplayInfo& InFirstStatus, const FAssetDisplayInfo& InSecondStatus)
 				{
-					return false;
-				}
+					if (!InFirstStatus.Priority.IsSet())
+					{
+						return false;
+					}
 
-				if (!InSecondStatus.Priority.IsSet())
+					if (!InSecondStatus.Priority.IsSet())
+					{
+						return true;
+					}
+
+					return InSecondStatus.Priority.Get() < InFirstStatus.Priority.Get();
+				};
+				OverlayInfo.Sort(SortStatus);
+
+				const TSharedRef<SHorizontalBox> HorizontalBox = SNew(SHorizontalBox);
+				for (int32 StatusIndex = 0; StatusIndex < OverlayInfo.Num(); StatusIndex++)
 				{
-					return true;
-				}
-
-				return InSecondStatus.Priority.Get() < InFirstStatus.Priority.Get();
-			};
-			OverlayInfo.Sort(SortStatus);
-
-			const TSharedRef<SHorizontalBox> HorizontalBox = SNew(SHorizontalBox);
-			for (int32 StatusIndex = 0; StatusIndex < OverlayInfo.Num(); StatusIndex++)
-			{
-				Statuses.Add(CreateStatusWidget(StatusIndex, OverlayInfo[StatusIndex]));
-				HorizontalBox->AddSlot()
-				[
-					Statuses[StatusIndex].ToSharedRef()
-				];
-			}
-
-			StatusOverflowWidget = CreateStatusOverflowWidget();
-			HorizontalBox->AddSlot()
-			[
-				StatusOverflowWidget.ToSharedRef()
-			];
-
-			OverlayWidget->AddSlot()
-			.HAlign(HAlign_Left)
-			.VAlign(VAlign_Bottom)
-			.Padding(StatusPadding)
-			[
-				SNew(SBorder)
-				.BorderImage(FAppStyle::GetBrush(Style, ".AssetThumbnailStatusBar"))
-				.Visibility(this, &SAssetThumbnail::GetStatusBorderVisibility)
-				[
-					HorizontalBox
-				]
-			];
-		}
-#endif
-		if( InArgs._AllowAssetSpecificThumbnailOverlay && AssetTypeActions.IsValid() )
-		{
-#if UE_CONTENTBROWSER_NEW_STYLE
-			FAssetActionThumbnailOverlayInfo OutThumbnailInfo;
-			if (AssetDefinition && AssetDefinition->GetThumbnailActionOverlay(AssetData, OutThumbnailInfo))
-			{
-				constexpr int32 OverlayZOrder = 1;
-				if (OutThumbnailInfo.ActionImageWidget.IsValid())
-				{
-					constexpr float PaddingFromTopLeftBorder = 2.f;
-					constexpr float TopLeftImageSize = 20.f;
-
-					OverlayWidget->AddSlot()
-					.ZOrder(OverlayZOrder)
-					.VAlign(VAlign_Top)
-					.HAlign(HAlign_Left)
-					.Padding(PaddingFromTopLeftBorder, PaddingFromTopLeftBorder, 0.f, 0.f)
+					Statuses.Add(CreateStatusWidget(StatusIndex, OverlayInfo[StatusIndex]));
+					HorizontalBox->AddSlot()
 					[
-						SNew(SBorder)
-						.BorderImage(FAppStyle::GetBrush(Style, ".AssetThumbnailBar"))
-						.Visibility_Lambda([this] () { return IsHovered() ? EVisibility::Collapsed : EVisibility::Visible; })
-						[
-							SNew(SBox)
-							.WidthOverride(TopLeftImageSize)
-							.HeightOverride(TopLeftImageSize)
-							[
-								OutThumbnailInfo.ActionImageWidget.ToSharedRef()
-							]
-						]
+						Statuses[StatusIndex].ToSharedRef()
 					];
 				}
 
-				if (OutThumbnailInfo.ActionButtonWidget.IsValid())
-				{
-					constexpr float CenterImageSize = 32.f;
+				StatusOverflowWidget = CreateStatusOverflowWidget();
+				HorizontalBox->AddSlot()
+				[
+					StatusOverflowWidget.ToSharedRef()
+				];
 
-					OverlayWidget->AddSlot()
-					.ZOrder(OverlayZOrder)
-					.VAlign(VAlign_Center)
-					.HAlign(HAlign_Center)
+				OverlayWidget->AddSlot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Bottom)
+				.Padding(StatusPadding)
+				[
+					SNew(SBorder)
+					.Padding(StatusBorderPadding)
+					.BorderImage(FAppStyle::GetBrush(Style, ".AssetThumbnailStatusBar"))
+					.Visibility(this, &SAssetThumbnail::GetStatusBorderVisibility)
 					[
-						SNew(SBorder)
-						.BorderImage(FAppStyle::GetBrush(Style, ".AssetThumbnailBar"))
-						.Visibility_Lambda([this] () { return IsHovered() ? EVisibility::Visible : EVisibility::Collapsed; })
+						HorizontalBox
+					]
+				];
+			}
+		}
+
+		if (AllowAssetSpecificThumbnailOverlay.IsSet())
+		{
+			FAssetActionThumbnailOverlayInfo OutThumbnailInfo;
+			// Skip ALL older overlay if the new style is enabled
+			if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+			{
+				if (AssetDefinition && AssetDefinition->GetThumbnailActionOverlay(AssetData, OutThumbnailInfo))
+				{
+					constexpr int32 OverlayZOrder = 1;
+					if (OutThumbnailInfo.ActionImageWidget.IsValid())
+					{
+						constexpr float PaddingFromTopLeftBorder = 4.f;
+
+						OverlayWidget->AddSlot()
+						.ZOrder(OverlayZOrder)
+						.VAlign(VAlign_Top)
+						.HAlign(HAlign_Left)
+						.Padding(PaddingFromTopLeftBorder, PaddingFromTopLeftBorder, 0.f, 0.f)
+						[
+							SNew(SBox)
+							.WidthOverride(this, &SAssetThumbnail::GetPlayIndicatorSize)
+							.HeightOverride(this, &SAssetThumbnail::GetPlayIndicatorSize)
+							[
+								SNew(SBorder)
+								.BorderImage(FAppStyle::GetBrush(Style, ".AssetThumbnailBar"))
+								.Padding(this, &SAssetThumbnail::GetPlayIndicatorPadding)
+								.Visibility(this, &SAssetThumbnail::GetActionIconOverlayVisibility)
+								[
+									OutThumbnailInfo.ActionImageWidget.ToSharedRef()
+								]
+							]
+						];
+					}
+
+					PRAGMA_DISABLE_DEPRECATION_WARNINGS
+					if (OutThumbnailInfo.ActionButtonWidget.IsValid())
+					{
+						constexpr float CenterImageSize = 32.f;
+
+						OverlayWidget->AddSlot()
+						.ZOrder(OverlayZOrder)
+						.VAlign(VAlign_Center)
+						.HAlign(HAlign_Center)
+						[
+							SNew(SBorder)
+							.Padding(0.f)
+							.BorderImage(FStyleDefaults::GetNoBrush())
+							.Visibility(this, &SAssetThumbnail::GetActionButtonVisibility)
+							[
+								SNew(SBox)
+								.WidthOverride(CenterImageSize)
+								.HeightOverride(CenterImageSize)
+								[
+									OutThumbnailInfo.ActionButtonWidget.ToSharedRef()
+								]
+							]
+						];
+					}
+					PRAGMA_ENABLE_DEPRECATION_WARNINGS
+					else
+					{
+						// Set the default style and padding for the Button
+						OutThumbnailInfo.ActionButtonArgs
+							.ButtonStyle(&FAppStyle::GetWidgetStyle<FButtonStyle>(Style, ".Action.Button"))
+							.ContentPadding(this, &SAssetThumbnail::GetPlayButtonContentPadding);
+
+						TAttribute<EVisibility> ActionVisibility = TAttribute<EVisibility>::CreateSP(this, &SAssetThumbnail::GetActionButtonVisibility);
+						TSharedRef<SButton> ActionButton = SNew(SButton);
+						ActionButton->Construct(OutThumbnailInfo.ActionButtonArgs);
+						ActionButton->SetVisibility(ActionVisibility);
+						ActionButton->SetToolTipText(OutThumbnailInfo.ActionButtonArgs._ToolTipText);
+						ActionButton->SetToolTip(OutThumbnailInfo.ActionButtonArgs._ToolTip);
+						ActionButton->SetCursor(EMouseCursor::Default);
+						TSharedRef<SWidget> ActionImageWidget = OutThumbnailInfo.ActionImageWidget.IsValid()
+							? OutThumbnailInfo.ActionImageWidget.ToSharedRef()
+							: SNew(SImage).Image(FAppStyle::GetBrush("ContentBrowser.AssetAction.PlayIcon"));
+
+						ActionButton->SetContent(ActionImageWidget);
+
+						constexpr float CenterImageSize = 32.f;
+
+						OverlayWidget->AddSlot()
+						.ZOrder(OverlayZOrder)
+						.VAlign(VAlign_Center)
+						.HAlign(HAlign_Center)
 						[
 							SNew(SBox)
 							.WidthOverride(CenterImageSize)
 							.HeightOverride(CenterImageSize)
 							[
-								OutThumbnailInfo.ActionButtonWidget.ToSharedRef()
+								ActionButton
 							]
-						]
-					];
+						];
+					}
 				}
 			}
-			else
-#endif
+			else if (AssetTypeActions.IsValid())
 			{
 				// Does the asset provide an additional thumbnail overlay?
 				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				TSharedPtr<SWidget> AssetSpecificThumbnailOverlay = AssetTypeActions->GetThumbnailOverlay(AssetData);
 				PRAGMA_ENABLE_DEPRECATION_WARNINGS
-				if( AssetSpecificThumbnailOverlay.IsValid() )
+				if (AssetSpecificThumbnailOverlay.IsValid())
 				{
 					OverlayWidget->AddSlot()
 					[
@@ -487,14 +575,20 @@ public:
 			}
 		}
 
-		ChildSlot
-		[
-#if UE_CONTENTBROWSER_NEW_STYLE
-			ContentWidget
-#else
-			OverlayWidget
-#endif
-		];
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			ChildSlot
+			[
+				ContentWidget
+			];
+		}
+		else
+		{
+			ChildSlot
+			[
+				OverlayWidget
+			];
+		}
 
 		UpdateThumbnailVisibilities();
 
@@ -504,10 +598,16 @@ public:
 	{
 		const FAssetData& AssetData = AssetThumbnail->GetAssetData();
 		ThumbnailClass = MakeWeakObjectPtr(const_cast<UClass*>(FClassIconFinder::GetIconClassForAssetData(AssetData, &bIsClassType)));
+		if (ThumbnailClass.IsValid())
+		{
+			ClassName = FText::FromString(ThumbnailClass->GetName());
+		}
+
 		const FName AssetClassName = AssetThumbnail->GetAssetData().AssetClassPath.GetAssetName();
 
 		ClassIconBrush = nullptr;
 		ThumbnailBrush = nullptr;
+
 		if (AssetTypeActions)
 		{
 			if (const FSlateBrush* AssetTypeThumbnail = AssetTypeActions->GetThumbnailBrush(AssetData, AssetClassName))
@@ -544,6 +644,11 @@ public:
 	{
 		SCompoundWidget::OnMouseEnter( MyGeometry, MouseEvent );
 
+		if (AssetThumbnailEditMode.IsValid())
+		{
+			SetHover(true);
+		}
+
 		if ( bAllowRealTimeOnHovered )
 		{
 			AssetThumbnail->SetRealTime( true );
@@ -553,6 +658,11 @@ public:
 	virtual void OnMouseLeave( const FPointerEvent& MouseEvent ) override
 	{
 		SCompoundWidget::OnMouseLeave( MouseEvent );
+
+		if (AssetThumbnailEditMode.IsValid())
+		{
+			SetHover(AssetThumbnailEditMode->IsEditingThumbnail());
+		}
 
 		if ( bAllowRealTimeOnHovered )
 		{
@@ -578,34 +688,75 @@ public:
 				HintTextBlock->SetFont( GetHintTextFont() );
 				HintTextBlock->SetWrapTextAt( GetTextWrapWidth() );
 			}
+
+			if (!OverlayInfo.IsEmpty())
+			{
+				const float ThumbnailWidth = WidthLastFrame - (StatusPadding * 2) - (StatusBorderPadding * 2) - GetAssetThumbnailBorderPadding();
+				const int32 MaxShownStatus = FMath::FloorToInt32(ThumbnailWidth / DefaultStatusSize);
+				constexpr int32 CutoffNumberBeforeResizing = 3;
+
+				if (MaxShownStatus < CutoffNumberBeforeResizing)
+				{
+					StatusSize = ThumbnailWidth / 3.f;
+				}
+				else
+				{
+					StatusSize = DefaultStatusSize;
+				}
+
+				StatusSize = FMath::FloorToFloat(StatusSize);
+			}
+
+			if (WidthLastFrame < PlayIndicatorMaxSizeThreshold)
+			{
+				PlayIndicatorSize = (PlayIndicatorDefaultSize * WidthLastFrame) / PlayIndicatorMaxSizeThreshold;
+				PlayIndicatorPadding = (PlayIndicatorDefaultPadding * WidthLastFrame) / PlayIndicatorMaxSizeThreshold;
+				PlayButtonContentPadding = (PlayButtonContentDefaultPadding * WidthLastFrame) / PlayIndicatorMaxSizeThreshold;
+			}
+			else
+			{
+				PlayIndicatorSize = PlayIndicatorDefaultSize;
+				PlayIndicatorPadding = PlayIndicatorDefaultPadding;
+				PlayButtonContentPadding = PlayButtonContentDefaultPadding;
+			}
+
+			PlayButtonContentPadding = FMath::FloorToFloat(PlayButtonContentDefaultPadding);
+			PlayIndicatorPadding = FMath::FloorToFloat(PlayIndicatorPadding);
+			PlayIndicatorSize = FMath::FloorToFloat(PlayIndicatorSize);
 		}
 	}
 
-#if UE_CONTENTBROWSER_NEW_STYLE
-	TSharedRef<SWidget> GetDefaultTooltip() const
+	FOptionalSize GetPlayIndicatorSize() const
+	{
+		return FOptionalSize(PlayIndicatorSize);
+	}
+
+	FMargin GetPlayIndicatorPadding() const
+	{
+		return FMargin(PlayIndicatorPadding);
+	}
+
+	FMargin GetPlayButtonContentPadding() const
+	{
+		return FMargin(PlayButtonContentPadding);
+	}
+
+	TSharedRef<SDocumentationToolTip> GetDefaultToolTip() const
 	{
 		const FAssetData& AssetData = AssetThumbnail->GetAssetData();
 
 		const UClass* Class = FindObjectSafe<UClass>(AssetData.AssetClassPath);
 
 		TArray<FAssetDisplayInfo> OutSystemInfo;
+		TSharedRef<SBox> PromptBox = SNew(SBox);
 		TSharedRef<SVerticalBox> OverallTooltipVBox = SNew(SVerticalBox);
 		{
 			const FSlateBrush* ClassIcon = FAppStyle::GetDefaultBrush();
 			TOptional<FLinearColor> Color;
-			TArray<FAssetDisplayInfo> OutStatusInfo;
 			if (const UAssetDefinition* AssetDefinition = UAssetDefinitionRegistry::Get()->GetAssetDefinitionForClass(AssetData.GetClass()))
 			{
-				TSharedRef<FAssetStatusAssetDataInfoProvider> Provider = MakeShared<FAssetStatusAssetDataInfoProvider>(AssetData);
-				AssetDefinition->GetAssetStatusInfo(Provider, OutStatusInfo);
 				ClassIcon = AssetDefinition->GetIconBrush(AssetData, AssetData.AssetClassPath.GetAssetName());
 				Color = AssetDefinition->GetAssetColor();
-			}
-			// Get the default asset definition to retrieve some default information on it (ex: SourceControl)
-			else if (const UAssetDefinition* AssetDefinitionDefaultUObject = GetDefault<UAssetDefinitionDefault>())
-			{
-				TSharedRef<FAssetStatusAssetDataInfoProvider> Provider = MakeShared<FAssetStatusAssetDataInfoProvider>(AssetData);
-				AssetDefinitionDefaultUObject->GetAssetStatusInfo(Provider, OutStatusInfo);
 			}
 
 			if (AssetSystemInfoProvider.IsValid())
@@ -645,6 +796,7 @@ public:
 				]
 
 				+ SVerticalBox::Slot()
+				.Padding(0.f, 0.f, 0.f, 6.f)
 				.AutoHeight()
 				[
 					SNew(SHorizontalBox)
@@ -673,22 +825,25 @@ public:
 				]
 			];
 
-			// Separator
-			OverallTooltipVBox->AddSlot()
-			.Padding(0.f,6.f)
-			.AutoHeight()
-			[
-				SNew(SSeparator)
-				.Orientation(Orient_Horizontal)
-				.Thickness(1.f)
-				.ColorAndOpacity(COLOR("#484848FF"))
-				.SeparatorImage(FAppStyle::Get().GetBrush("WhiteBrush"))
-			];
+			if (AdditionalTooltipInSmallView.IsSet())
+			{
+				OverallTooltipVBox->AddSlot()
+				[
+					SNew(SBox)
+					.Padding(this, &SAssetThumbnail::GetAdditionalSmallViewTooltipMargin)
+					[
+						AdditionalTooltipInSmallView.Get().ToSharedRef()
+					]
+				];
+			}
 
 			TSharedRef<SVerticalBox> StatusVerticalBox = SNew(SVerticalBox);
 
-			for (const FAssetDisplayInfo& AssetStatusInfo : OutStatusInfo)
+			for (const FAssetDisplayInfo& AssetStatusInfo : OverlayInfo)
 			{
+				TSharedRef<SLayeredImage> StatusLayeredImage = SNew(SLayeredImage).Image(AssetStatusInfo.StatusIcon);
+				StatusLayeredImage->AddLayer(AssetStatusInfo.StatusIconOverlay);
+
 				StatusVerticalBox->AddSlot()
 					.Padding(0.f, 0.f, 0.f, 6.f)
 					.AutoHeight()
@@ -704,8 +859,7 @@ public:
 						   .WidthOverride(16.f)
 						   .HeightOverride(16.f)
 						   [
-							   SNew(SImage)
-							   .Image(AssetStatusInfo.StatusIcon)
+								StatusLayeredImage
 						   ]
 						]
 
@@ -726,24 +880,29 @@ public:
 				StatusVerticalBox
 			];
 
+			// Separator
+			OverallTooltipVBox->AddSlot()
+			.Padding(0.f,0.f, 0.f, 6.f)
+			.AutoHeight()
+			[
+				SNew(SSeparator)
+				.Orientation(Orient_Horizontal)
+				.Thickness(1.f)
+				.ColorAndOpacity(COLOR("#484848FF"))
+				.SeparatorImage(FAppStyle::Get().GetBrush("WhiteBrush"))
+			];
+
 			// More info
 			if (!OutSystemInfo.IsEmpty())
 			{
-				OverallTooltipVBox->AddSlot()
-				.Padding(0.f, 2.f, 0.f, 0.f)
-				.AutoHeight()
-				.VAlign(VAlign_Center)
-				[
+				PromptBox->SetPadding(FMargin(0.f, 2.f, 0.f, 0.f));
+				PromptBox->SetContent(
 					SNew(SRichTextBlock)
-					.Visibility_Lambda([] ()
-					{
-						const FModifierKeysState ModifierKeys = FSlateApplication::Get().GetModifierKeys();
-						return ModifierKeys.IsAltDown() && ModifierKeys.IsControlDown() ? EVisibility::Collapsed : EVisibility::Visible;
-					})
+					.TextStyle(&FAppStyle::GetWidgetStyle<FTextBlockStyle>(Style, ".Tooltip.MoreInfoText"))
 					.Justification(ETextJustify::Center)
-					.Text(NSLOCTEXT("AssetThumbnail", "MoreInfoTooltip", "Hold <WrappedCommand/> for more"))
-					+ SRichTextBlock::WidgetDecorator( TEXT("WrappedCommand"), this, &SAssetThumbnail::OnCreateWidgetDecoratorWidget )
-				];
+					.Text(NSLOCTEXT("AssetThumbnail", "MoreInfoTooltip", "Hold<WrappedCommand/>for more"))
+					+ SRichTextBlock::WidgetDecorator(TEXT("WrappedCommand"), this, &SAssetThumbnail::OnCreateWidgetDecoratorWidget)
+				);
 			}
 		}
 
@@ -754,6 +913,7 @@ public:
 				ExtendedToolTipVerticalBox
 			];
 
+		bool bWasSeparatorAddedForCollection = false;
 		for (const FAssetDisplayInfo& SystemInfo : OutSystemInfo)
 		{
 			if (!SystemInfo.StatusTitle.IsSet() || !SystemInfo.StatusDescription.IsSet())
@@ -761,6 +921,26 @@ public:
 				continue;
 			}
 
+			// StatusTitle currently used to add a separator for Collection, need to be changed in future version to allow more configurability
+			const FName TitleName = FName(SystemInfo.StatusTitle.Get().ToString());
+			if (!bWasSeparatorAddedForCollection && TitleName == TEXT("Collection(s)"))
+			{
+				bWasSeparatorAddedForCollection = true;
+			
+				// Separator
+				ExtendedToolTipVerticalBox->AddSlot()
+				.Padding(0.f,0.f, 0.f, 6.f)
+				.AutoHeight()
+				[
+					SNew(SSeparator)
+					.Orientation(Orient_Horizontal)
+					.Thickness(1.f)
+					.ColorAndOpacity(COLOR("#484848FF"))
+					.SeparatorImage(FAppStyle::Get().GetBrush("WhiteBrush"))
+				];
+				continue;
+			}
+			
 			if ((SystemInfo.IsVisible.IsSet() && SystemInfo.IsVisible.Get().IsVisible()) || !SystemInfo.IsVisible.IsSet())
 			{
 				AddToExtendedToolTipInfoBox(ExtendedToolTipVerticalBox, SystemInfo.StatusIcon, SystemInfo.StatusTitle.Get(), SystemInfo.StatusDescription.Get());
@@ -769,23 +949,43 @@ public:
 
 		return SNew(SDocumentationToolTip)
 				.OverrideExtendedToolTipContent(ExtendedToolTip)
+				.OverridePromptContent(PromptBox)
+				.AlwaysExpandTooltip(AlwaysExpandTooltip)
 				[
 					OverallTooltipVBox
 				];
 	}
-#endif
 
 private:
-#if UE_CONTENTBROWSER_NEW_STYLE
+
+	FMargin GetAdditionalSmallViewTooltipMargin() const
+	{
+		if (AdditionalTooltipInSmallView.IsSet())
+		{
+			const TSharedPtr<SWidget> AdditionalTooltip = AdditionalTooltipInSmallView.Get();
+			const bool bIsValidAndNotNullWidget = AdditionalTooltip.IsValid() && AdditionalTooltip != SNullWidget::NullWidget;
+			return bIsValidAndNotNullWidget && AdditionalTooltip->GetVisibility().IsVisible() ? FMargin(0.f, 0.f, 0.f, 6.f) : FMargin(0.f);
+		}
+		return FMargin(0.f);
+	}
+
 	FSlateWidgetRun::FWidgetRunInfo OnCreateWidgetDecoratorWidget(const FTextRunInfo& InRunInfo, const ISlateStyle* InStyle) const
 	{
-		TSharedRef<SWidget> CtrlAltWidget = SNew(SBorder)
-			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Center)
-			.BorderImage(FAppStyle::GetBrush(Style, ".ToolTip.CommandBorder"))
+		TSharedRef<SWidget> CtrlAltWidget = SNew(SBox)
+			.Padding(5.f, 0.f)
 			[
-				SNew(STextBlock)
-				.Text(NSLOCTEXT("AssetThumbnail", "CtrlAltLabel", " Ctrl + Alt "))
+				SNew(SBorder)
+				.VAlign(VAlign_Center)
+				.BorderImage(FAppStyle::GetBrush(Style, ".ToolTip.CommandBorder"))
+				[
+					SNew(STextBlock)
+					.TextStyle(&FAppStyle::GetWidgetStyle<FTextBlockStyle>(Style, ".Tooltip.MoreInfoText"))
+#if PLATFORM_MAC
+					.Text(NSLOCTEXT("AssetThumbnail", "CommandOptionLabel", " Command + Option "))
+#else
+					.Text(NSLOCTEXT("AssetThumbnail", "CtrlAltLabel", " Ctrl + Alt "))
+#endif
+				]
 			];
 		const TSharedRef<FSlateFontMeasure> FontMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
 		const int16 Baseline = FontMeasure->GetBaseline(FStyleDefaults::GetFontInfo());
@@ -807,7 +1007,7 @@ private:
 			.Padding(0, 0, 4, 0)
 			[
 				SNew(SBox)
-				.Visibility(Icon.IsSet()? EVisibility::Visible : EVisibility::Collapsed)
+				.Visibility(Icon.IsSet() && Icon.Get() != nullptr? EVisibility::Visible : EVisibility::Collapsed)
 				.WidthOverride(16.f)
 				.HeightOverride(16.f)
 				[
@@ -830,32 +1030,91 @@ private:
 				SNew(STextBlock)
 				.ColorAndOpacity(FStyleColors::White)
 				.Text(Value)
+				.WrapTextAt(700.0f)
 			]
 		];
 	}
 
+	const FSlateBrush* GetThumbnailBorderBrush() const
+	{
+		const FString ThumbnailBorder = TEXT(".AssetBorder");
+		return FAppStyle::GetBrush(Style, StringCast<ANSICHAR>(*ThumbnailBorder).Get());
+	}
+
+	EVisibility GetAssetColorVisibility() const
+	{
+		// if the new style is not enabled always show it
+		return !UE::Editor::ContentBrowser::IsNewStyleEnabled() || ShowAssetColor.Get() ? EVisibility::Visible : EVisibility::Collapsed;
+	}
+
+	FMargin GetOverlayThumbnailBorderPadding() const
+	{
+		constexpr float DefaultPadding = -2.f;
+		// Need this to be negative for the Overlay so that it overlaps with the actual border which will keep the ratio correct and won't let the thumbnail over the limits.
+		if (BorderPadding.IsSet())
+		{
+			// Get the negative of it so that the overlay border is always aligned correctly
+			return BorderPadding.Get() * -1.f;
+		}
+		return FMargin(DefaultPadding);
+	}
+
+	FMargin GetThumbnailBorderPadding() const
+	{
+		constexpr float DefaultPadding = 2.f;
+		// Asset strip margin
+		if (BorderPadding.IsSet())
+		{
+			return BorderPadding.Get();
+		}
+		return FMargin(DefaultPadding);
+	}
+
 	EVisibility GetStatusBorderVisibility() const
 	{
-		for (const FAssetDisplayInfo& AssetStatus : OverlayInfo)
+		// If not allowed hide it
+		if (AllowAssetStatusThumbnailOverlay.Get())
 		{
-			if (AssetStatus.IsVisible.IsSet() && AssetStatus.IsVisible.Get().IsVisible())
+			for (const FAssetDisplayInfo& AssetStatus : OverlayInfo)
 			{
-				return EVisibility::Visible;
+				if (AssetStatus.IsVisible.IsSet() && AssetStatus.IsVisible.Get().IsVisible())
+				{
+					if (!EditModeVisibility.IsSet() || !EditModeVisibility.Get().IsVisible())
+					{
+						return EVisibility::Visible;
+					}
+				}
 			}
 		}
 		return EVisibility::Collapsed;
 	}
 
+	EVisibility GetActionIconOverlayVisibility() const
+	{
+		const bool bIsEditModeVisible = EditModeVisibility.IsSet() && EditModeVisibility.Get().IsVisible();
+		return AllowAssetSpecificThumbnailOverlayIndicator.Get() && !IsHovered() && !bIsEditModeVisible ? EVisibility::Visible : EVisibility::Collapsed;
+	}
+
+	EVisibility GetActionButtonVisibility() const
+	{
+		return IsHovered() && AllowAssetSpecificThumbnailOverlay.Get() && (!EditModeVisibility.IsSet() || !EditModeVisibility.Get().IsVisible()) ? EVisibility::Visible : EVisibility::Collapsed;
+	}
+
 	TSharedRef<SWidget> CreateStatusWidget(int32 StatusIndex, const FAssetDisplayInfo& InStatusInfo) const
 	{
+		TSharedRef<SLayeredImage> StatusLayeredImage = SNew(SLayeredImage)
+			.Image(InStatusInfo.StatusIcon)
+			.DesiredSizeOverride(this, &SAssetThumbnail::GetStatusSizeForImage);
+		StatusLayeredImage->AddLayer(InStatusInfo.StatusIconOverlay);
+
 		return SNew(SBox)
-			.WidthOverride(StatusSize)
-			.HeightOverride(StatusSize)
+			.WidthOverride(this, &SAssetThumbnail::GetStatusSize)
+			.HeightOverride(this, &SAssetThumbnail::GetStatusSize)
 			.Visibility(this, &SAssetThumbnail::GetStatusVisibility, StatusIndex)
+			.HAlign(HAlign_Center)
 			.VAlign(VAlign_Center)
 			[
-				SNew(SImage)
-				.Image(InStatusInfo.StatusIcon)
+				StatusLayeredImage
 			];
 	}
 
@@ -875,22 +1134,58 @@ private:
 	TSharedRef<SWidget> CreateStatusOverflowWidget() const
 	{
 		return SNew(SBox)
-			.WidthOverride(StatusSize)
-			.HeightOverride(StatusSize)
+			.WidthOverride(this, &SAssetThumbnail::GetStatusSize)
+			.HeightOverride(this, &SAssetThumbnail::GetStatusSize)
 			.HAlign(HAlign_Center)
 			.VAlign(VAlign_Center)
 			.Visibility(this, &SAssetThumbnail::GetStatusOverflowVisibility)
 			[
 				SNew(STextBlock)
-				.Font(FSlateFontInfo( FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Bold.ttf"), 9))
+				.Font(this, &SAssetThumbnail::GetStatusOverflowFont)
 				.Text(this, &SAssetThumbnail::GetStatusOverflowText)
+				.ColorAndOpacity(FStyleColors::Foreground)
 			];
+	}
+
+	FSlateFontInfo GetStatusOverflowFont() const
+	{
+		FString FontStyle = TEXT(".StatusOverflowFont");
+		if (StatusSize != DefaultStatusSize)
+		{
+			FontStyle = TEXT(".StatusOverflowFontSmall");
+		}
+		return FAppStyle::GetFontStyle(Style, StringCast<ANSICHAR>(*FontStyle).Get());
+	}
+
+	FOptionalSize GetStatusSize() const
+	{
+		return FOptionalSize(StatusSize);
+	}
+
+	TOptional<FVector2D> GetStatusSizeForImage() const
+	{
+		return TOptional(FVector2D(StatusSize));
+	}
+
+	float GetAssetThumbnailBorderPadding() const
+	{
+		// Already take into account Left and Right
+		constexpr float DefaultPadding = 0.f;
+
+		// Asset strip margin
+		if (BorderPadding.IsSet())
+		{
+			// Get the negative of it so that the overlay border is always aligned correctly
+			const FMargin BorderMargin = BorderPadding.Get();
+			return BorderMargin.Left + BorderMargin.Right;
+		}
+		return DefaultPadding;
 	}
 
 	EVisibility GetStatusOverflowVisibility() const
 	{
 		const FGeometry ThumbnailGeometry = GetPaintSpaceGeometry();
-		const float ThumbnailWidth = ThumbnailGeometry.GetAbsoluteSize().X - (StatusPadding * 2);
+		const float ThumbnailWidth = ThumbnailGeometry.GetAbsoluteSize().X - (StatusPadding * 2) - (StatusBorderPadding * 2) - GetAssetThumbnailBorderPadding();
 		const int32 MaxShownStatus = FMath::FloorToInt32(ThumbnailWidth / StatusSize);
 
 		int32 ShownStatus = 0;
@@ -907,7 +1202,7 @@ private:
 	FText GetStatusOverflowText() const
 	{
 		FGeometry ThumbnailGeometry = GetPaintSpaceGeometry();
-		const float ThumbnailWidth = ThumbnailGeometry.GetAbsoluteSize().X - (StatusPadding * 2);
+		const float ThumbnailWidth = ThumbnailGeometry.GetAbsoluteSize().X - (StatusPadding * 2) - (StatusBorderPadding * 2) - GetAssetThumbnailBorderPadding();
 		const int32 MaxShownStatus = FMath::FloorToInt32(ThumbnailWidth / StatusSize);
 
 		int32 ShownStatus = 0;
@@ -934,13 +1229,12 @@ private:
 		}
 
 		const FGeometry ThumbnailGeometry = GetPaintSpaceGeometry();
-		const float ThumbnailWidth = ThumbnailGeometry.GetAbsoluteSize().X - (StatusPadding * 2);
+		const float ThumbnailWidth = ThumbnailGeometry.GetAbsoluteSize().X - (StatusPadding * 2) - (StatusBorderPadding * 2) - GetAssetThumbnailBorderPadding();
 		const int32 StatusIndexConsideringHiddenOnes = (InStatusIndex - CollapsedStatusBeforeThis);
 		const int32 ShownStatus = FMath::FloorToInt32(ThumbnailWidth / StatusSize);
 		const int32 StatusIndexConsideringClippedStatusIfVisible = StatusOverflowWidget.IsValid() && StatusOverflowWidget->GetVisibility().IsVisible() ? StatusIndexConsideringHiddenOnes + 1 : StatusIndexConsideringHiddenOnes;
 		return StatusIndexConsideringClippedStatusIfVisible < ShownStatus ? EVisibility::Visible : EVisibility::Collapsed;
 	}
-#endif
 
 	void OnAssetDataChanged()
 	{
@@ -996,17 +1290,6 @@ private:
 			AssetColor = AssetTypeActions->GetTypeColor();
 		}
 
-		//AssetBackgroundWidget->SetBorderBackgroundColor(AssetColor.CopyWithNewOpacity(0.3f));
-#if UE_CONTENTBROWSER_NEW_STYLE
-		if (LayeredImage.IsValid())
-		{
-			constexpr int32 ColoredChipLayerIndex = 1;
-			LayeredImage->SetLayerColor(ColoredChipLayerIndex, AssetColor);
-		}
-#else
-		AssetColorStripWidget->SetBorderBackgroundColor(AssetColor);
-#endif
-
 		UpdateThumbnailVisibilities();
 	}
 
@@ -1046,24 +1329,19 @@ private:
 		return bHasRenderedThumbnail ? EVisibility::Visible : EVisibility::Collapsed;
 	}
 
-	/** The height of the color strip (if it's oriented along the bottom edge) or its width (if it's oriented along the right edge) */
-	float GetAssetColorStripThickness() const
+	/** The height of the color element (if it's oriented along the bottom edge) or its width (if it's oriented along the right edge) */
+	float GetAssetColorThickness() const
 	{
-		return 2.0f;
-	}
+		if (BorderPadding.IsSet())
+		{
+			// Get half the vertical or horizontal padding value
+			// The user specifies the intended line thickness with a uniform padding value, so we need to compensate
+			return ColorStripOrientation == EThumbnailColorStripOrientation::HorizontalBottomEdge
+				? BorderPadding.Get().GetTotalSpaceAlong<EOrientation::Orient_Vertical>() / 2.f
+				: BorderPadding.Get().GetTotalSpaceAlong<Orient_Horizontal>() / 2.f;
+		}
 
-	FMargin GetAssetColorStripPadding() const
-	{
-		if (ColorStripOrientation == EThumbnailColorStripOrientation::HorizontalBottomEdge)
-		{
-			const float Height = GetAssetColorStripThickness();
-			return FMargin(0, Height, 0, 0);
-		}
-		else
-		{
-			const float Width = GetAssetColorStripThickness();
-			return FMargin(Width, 0, 0, 0);
-		}
+		return 2.0f;
 	}
 
 	const FSlateBrush* GetClassThumbnailBrush() const
@@ -1100,6 +1378,11 @@ private:
 		return (bHasRenderedThumbnail && ViewportFadeAnimation.IsAtEnd()) ? EVisibility::Collapsed : EVisibility::Visible;
 	}
 
+	FText GetClassName() const
+	{
+		return ClassName;
+	}
+
 	const FSlateBrush* GetClassIconBrush() const
 	{
 		return ClassIconBrush;
@@ -1109,12 +1392,12 @@ private:
 	{
 		if (ColorStripOrientation == EThumbnailColorStripOrientation::HorizontalBottomEdge)
 		{
-			const float Height = GetAssetColorStripThickness();
+			const float Height = GetAssetColorThickness();
 			return FMargin(0, 0, 0, Height);
 		}
 		else
 		{
-			const float Width = GetAssetColorStripThickness();
+			const float Width = GetAssetColorThickness();
 			return FMargin(0, 0, Width, 0);
 		}
 	}
@@ -1319,7 +1602,17 @@ private:
 			RenderedThumbnailWidget->SetVisibility( ViewportVisibility );
 			if( ClassIconWidget.IsValid() )
 			{
-				ClassIconWidget->SetVisibility( ViewportVisibility );
+				static const IConsoleVariable* CVarEnableContentBrowserNewStyle = IConsoleManager::Get().FindConsoleVariable(TEXT("ContentBrowser.EnableNewStyle"));
+				const bool bEnableContentBrowserNewStyle = CVarEnableContentBrowserNewStyle && CVarEnableContentBrowserNewStyle->GetBool();
+
+				if (bEnableContentBrowserNewStyle)
+				{
+					ClassIconWidget->SetVisibility(TAttribute<EVisibility>::CreateLambda([this, ViewportVisibility] () { return !EditModeVisibility.IsSet() || !EditModeVisibility.Get().IsVisible() ? ViewportVisibility : EVisibility::Collapsed; }));
+				}
+				else
+				{
+					ClassIconWidget->SetVisibility( ViewportVisibility );
+				}
 			}
 		}
 	}
@@ -1332,18 +1625,18 @@ private:
 	}
 
 private:
+	TSharedPtr<SAssetThumbnailEditModeTools> AssetThumbnailEditMode;
 	TSharedPtr<STextBlock> GenericLabelTextBlock;
 	TSharedPtr<STextBlock> HintTextBlock;
 	TSharedPtr<SImage> GenericThumbnailImage;
 	TSharedPtr<SBorder> ClassIconWidget;
 	TSharedPtr<SBorder> RenderedThumbnailWidget;
 	TSharedPtr<SBorder> AssetBackgroundWidget;
-	TSharedPtr<SBorder> AssetColorStripWidget;
+	TSharedPtr<SColorBlock> AssetColorStripBlockWidget;
 	TSharedPtr<FAssetThumbnail> AssetThumbnail;
 	FCurveSequence ViewportFadeAnimation;
 	FCurveHandle ViewportFadeCurve;
 
-	TSharedPtr<SLayeredImage> LayeredImage;
 	FLinearColor AssetColor;
 	TOptional<FLinearColor> AssetTypeColorOverride;
 
@@ -1357,17 +1650,30 @@ private:
 	TAttribute< FLinearColor > HintColorAndOpacity;
 	TAttribute<int32> GenericThumbnailSize;
 	EThumbnailColorStripOrientation ColorStripOrientation;
-#if UE_CONTENTBROWSER_NEW_STYLE
 	TSharedPtr<SWidget> StatusOverflowWidget;
-	const float StatusSize = 16.f;
+	float StatusSize = 16.f;
+	const float DefaultStatusSize = 16.f;
 	const float StatusPadding = 4.f;
+	const float StatusBorderPadding = 2.f;
+	float PlayIndicatorPadding = 4.f;
+	const float PlayIndicatorDefaultPadding = 4.f;
+	float PlayButtonContentPadding = 8.f;
+	const float PlayButtonContentDefaultPadding = 8.f;
+	float PlayIndicatorSize = 20.f;
+	const float PlayIndicatorMaxSizeThreshold = 64.f;
+	const float PlayIndicatorDefaultSize = 20.f;
+	TAttribute<FMargin> BorderPadding;
 	TArray<FAssetDisplayInfo> OverlayInfo;
 	TArray<TSharedPtr<SWidget>> Statuses;
 	TSharedPtr<IAssetSystemInfoProvider> AssetSystemInfoProvider;
-	bool bShowAssetChip;
-	TAttribute<const FSlateBrush*> AssetChipBorderImageOverride;
-#endif
-
+	TAttribute<bool> ShowAssetColor;
+	TAttribute<const FSlateBrush*> AssetBorderImageOverride;
+	TAttribute<EVisibility> EditModeVisibility;
+	TAttribute<bool> AlwaysExpandTooltip;
+	TAttribute<TSharedPtr<SWidget>> AdditionalTooltipInSmallView;
+	TAttribute<bool> AllowAssetSpecificThumbnailOverlay;
+	TAttribute<bool> AllowAssetSpecificThumbnailOverlayIndicator;
+	TAttribute<bool> AllowAssetStatusThumbnailOverlay;
 	bool bAllowHintText;
 	bool bAllowRealTimeOnHovered;
 
@@ -1380,6 +1686,7 @@ private:
 	const FSlateBrush* ThumbnailBrush;
 
 	const FSlateBrush* ClassIconBrush;
+	FText ClassName;
 
 	/** The class to use when finding the thumbnail. */
 	TWeakObjectPtr<UClass> ThumbnailClass;
@@ -1405,18 +1712,39 @@ bool SAssetThumbnailToolTip::IsEmpty() const
 
 void SAssetThumbnailToolTip::OnOpening()
 {
-#if UE_CONTENTBROWSER_NEW_STYLE
-	TSharedPtr<SAssetThumbnail> AssetViewItemPin = AssetThumbnail.Pin();
-	if (AssetViewItemPin.IsValid())
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
 	{
-		SetContentWidget(AssetViewItemPin->GetDefaultTooltip());
+		TSharedPtr<SAssetThumbnail> AssetViewItemPin = AssetThumbnail.Pin();
+		if (AssetViewItemPin.IsValid())
+		{
+			TSharedRef<SDocumentationToolTip> AssetToolTipRef = AssetViewItemPin->GetDefaultToolTip();
+			SetContentWidget(AssetToolTipRef);
+			AssetToolTip = AssetToolTipRef.ToSharedPtr();
+		}
 	}
-#endif
 }
 
 void SAssetThumbnailToolTip::OnClosed()
 {
 	ResetContentWidget();
+}
+
+bool SAssetThumbnailToolTip::IsInteractive() const
+{
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		TSharedPtr<SAssetThumbnail> AssetViewItemPin = AssetThumbnail.Pin();
+
+		// Use the SDocumentationTooltip IsInteractive only if we have something to show and if it should not be expanded by default.
+		// This way we can avoid our tooltip to be kept in place when hovering.
+		const bool bShouldAlwaysBeExpanded = AlwaysExpandTooltip.IsSet() && AlwaysExpandTooltip.Get();
+		if (!IsEmpty() && AssetViewItemPin.IsValid() && AssetToolTip.IsValid() && !bShouldAlwaysBeExpanded)
+		{
+			return AssetToolTip->IsInteractive();
+		}
+		return false;
+	}
+	return false;
 }
 
 FAssetThumbnail::FAssetThumbnail( UObject* InAsset, uint32 InWidth, uint32 InHeight, const TSharedPtr<class FAssetThumbnailPool>& InThumbnailPool )
@@ -1518,30 +1846,77 @@ void FAssetThumbnail::SetAsset( const FAssetData& InAssetData )
 
 TSharedRef<SWidget> FAssetThumbnail::MakeThumbnailWidget( const FAssetThumbnailConfig& InConfig )
 {
-	return
-		SNew(SAssetThumbnail)
-		.AssetThumbnail(SharedThis(this))
-		.ThumbnailPool(ThumbnailPool.Pin())
-		.AllowFadeIn(InConfig.bAllowFadeIn)
-		.ForceGenericThumbnail(InConfig.bForceGenericThumbnail)
-		.Label(InConfig.ThumbnailLabel)
-		.HighlightedText(InConfig.HighlightedText)
-		.HintColorAndOpacity(InConfig.HintColorAndOpacity)
-		.AllowHintText(InConfig.bAllowHintText)
-		.AllowRealTimeOnHovered(InConfig.bAllowRealTimeOnHovered)
-		.ClassThumbnailBrushOverride(InConfig.ClassThumbnailBrushOverride)
-		.AllowAssetSpecificThumbnailOverlay(InConfig.bAllowAssetSpecificThumbnailOverlay)
-		.AssetTypeColorOverride(InConfig.AssetTypeColorOverride)
-		.Padding(InConfig.Padding)
-		.GenericThumbnailSize(InConfig.GenericThumbnailSize)
-#if UE_CONTENTBROWSER_NEW_STYLE
-		.AssetSystemInfoProvider(InConfig.AssetSystemInfoProvider)
-		.TooltipOverride(InConfig.TooltipOverride)
-		.AllowAssetStatusThumbnailOverlay(InConfig.bAllowAssetStatusThumbnailOverlay)
-		.ShowAssetChip(InConfig.bShowAssetChip)
-		.AssetChipBorderImageOverride(InConfig.AssetChipBorderImageOverride)
-#endif
-		.ColorStripOrientation(InConfig.ColorStripOrientation);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	const TAttribute<bool> AssetThumbnailOverlayAttribute =
+		InConfig.AllowAssetSpecificThumbnailOverlay.IsSet()
+		? InConfig.AllowAssetSpecificThumbnailOverlay
+		: InConfig.bAllowAssetSpecificThumbnailOverlay;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	// If not set use the PlayButton attribute instead
+	const TAttribute<bool> AssetThumbnailOverlayIndicatorAttribute =
+		InConfig.AllowAssetSpecificThumbnailOverlayIndicator.IsSet()
+		? InConfig.AllowAssetSpecificThumbnailOverlayIndicator
+		: AssetThumbnailOverlayAttribute;
+
+	TSharedPtr<SWidget> ThumbnailWidget = nullptr;
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		ThumbnailWidget =
+			SNew(SAssetThumbnail)
+			.AssetThumbnail(SharedThis(this))
+			.ThumbnailPool(ThumbnailPool.Pin())
+			.AllowFadeIn(InConfig.bAllowFadeIn)
+			.ForceGenericThumbnail(InConfig.bForceGenericThumbnail)
+			.Label(InConfig.ThumbnailLabel)
+			.HighlightedText(InConfig.HighlightedText)
+			.HintColorAndOpacity(InConfig.HintColorAndOpacity)
+			.AllowHintText(InConfig.bAllowHintText)
+			.AllowRealTimeOnHovered(InConfig.bAllowRealTimeOnHovered)
+			.ClassThumbnailBrushOverride(InConfig.ClassThumbnailBrushOverride)
+			.AllowAssetSpecificThumbnailOverlay(AssetThumbnailOverlayAttribute)
+			.AllowAssetSpecificThumbnailOverlayIndicator(AssetThumbnailOverlayIndicatorAttribute)
+			.AssetTypeColorOverride(InConfig.AssetTypeColorOverride)
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			.Padding(InConfig.Padding)
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			.BorderPadding(InConfig.BorderPadding)
+			.GenericThumbnailSize(InConfig.GenericThumbnailSize)
+			.AssetSystemInfoProvider(InConfig.AssetSystemInfoProvider)
+			.AdditionalTooltipInSmallView(InConfig.AdditionalTooltipInSmallView)
+			.AllowAssetStatusThumbnailOverlay(InConfig.AllowAssetStatusThumbnailOverlay)
+			.ShowAssetColor(InConfig.ShowAssetColor)
+			.CanDisplayEditModePrimitiveTools(InConfig.bCanDisplayEditModePrimitiveTools)
+			.IsEditModeVisible(InConfig.IsEditModeVisible)
+			.AssetBorderImageOverride(InConfig.AssetBorderImageOverride)
+			.ShowAssetBorder(InConfig.ShowAssetBorder)
+			.AlwaysExpandTooltip(InConfig.AlwaysExpandTooltip)
+			.ColorStripOrientation(InConfig.ColorStripOrientation);
+	}
+	else
+	{
+		ThumbnailWidget =
+			SNew(SAssetThumbnail)
+			.AssetThumbnail(SharedThis(this))
+			.ThumbnailPool(ThumbnailPool.Pin())
+			.AllowFadeIn(InConfig.bAllowFadeIn)
+			.ForceGenericThumbnail(InConfig.bForceGenericThumbnail)
+			.Label(InConfig.ThumbnailLabel)
+			.HighlightedText(InConfig.HighlightedText)
+			.HintColorAndOpacity(InConfig.HintColorAndOpacity)
+			.AllowHintText(InConfig.bAllowHintText)
+			.AllowRealTimeOnHovered(InConfig.bAllowRealTimeOnHovered)
+			.ClassThumbnailBrushOverride(InConfig.ClassThumbnailBrushOverride)
+			.AllowAssetSpecificThumbnailOverlay(AssetThumbnailOverlayAttribute)
+			.AssetTypeColorOverride(InConfig.AssetTypeColorOverride)
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			.Padding(InConfig.Padding)
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			.GenericThumbnailSize(InConfig.GenericThumbnailSize)
+			.ColorStripOrientation(InConfig.ColorStripOrientation);
+	}
+
+	return ThumbnailWidget.ToSharedRef();
 }
 
 void FAssetThumbnail::RefreshThumbnail()
@@ -1578,7 +1953,7 @@ FAssetThumbnailPool::~FAssetThumbnailPool()
 {
 	UThumbnailManager* ThumbnailManager = UThumbnailManager::TryGet();
 	if ( IsValid( ThumbnailManager ) &&
-		 !ThumbnailManager->HasAnyFlags( RF_BeginDestroyed | RF_FinishDestroyed ) )
+		!ThumbnailManager->HasAnyFlags( RF_BeginDestroyed | RF_FinishDestroyed ) )
 	{
 		ThumbnailManager->GetOnThumbnailDirtied().RemoveAll(this);
 	}
@@ -1928,10 +2303,12 @@ bool FAssetThumbnailPool::LoadThumbnail(TSharedRef<FThumbnailInfo> ThumbnailInfo
 
 	if (FoundThumbnail)
 	{
-		if (FoundThumbnail->GetImageWidth() > 0 && FoundThumbnail->GetImageHeight() > 0 && FoundThumbnail->GetUncompressedImageData().Num() > 0)
+		FImageView Image = FoundThumbnail->GetImage();
+
+		if ( Image.GetNumPixels() > 0 )
 		{
 			// Make bulk data for updating the texture memory later
-			FSlateTextureData* BulkData = new FSlateTextureData(FoundThumbnail->GetImageWidth(), FoundThumbnail->GetImageHeight(), GPixelFormats[PF_B8G8R8A8].BlockBytes, FoundThumbnail->AccessImageData());
+			FSlateTextureData* BulkData = new FSlateTextureData(Image);
 
 			// Update the texture RHI
 			FThumbnailInfo_RenderThread ThumbInfo = ThumbnailInfo.Get();
@@ -2014,7 +2391,7 @@ FSlateTexture2DRHIRef* FAssetThumbnailPool::AccessTexture( const FAssetData& Ass
 				ThumbnailInfo = MakeShareable( new FThumbnailInfo );
 				
 				// Set the thumbnail and asset on the info. It is NOT safe to change or NULL these pointers until ReleaseResources.
-				ThumbnailInfo->ThumbnailTexture = new FSlateTexture2DRHIRef( Width, Height, PF_B8G8R8A8, NULL, TexCreate_Dynamic );
+				ThumbnailInfo->ThumbnailTexture = new FSlateTexture2DRHIRef( Width, Height, PF_B8G8R8A8, NULL, TexCreate_None );
 				ThumbnailInfo->ThumbnailRenderTarget = new FSlateTextureRenderTarget2DResource(FLinearColor::Black, Width, Height, PF_B8G8R8A8, SF_Point, TA_Wrap, TA_Wrap, 0.0f);
 
 				BeginInitResource( ThumbnailInfo->ThumbnailTexture );

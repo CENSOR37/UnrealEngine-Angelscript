@@ -842,7 +842,7 @@ FOpenXRRenderBridge* FOXRVisionOS::GetCustomRenderBridge(XrInstance InInstance)
 	return RenderBridge;
 }
 
-void FOXRVisionOS::OnBeginRendering_GameThread(XrSession InSession)
+void FOXRVisionOS::OnBeginRendering_GameThread(XrSession InSession, FSceneViewFamily& InViewFamily, TArrayView<const uint32> VisibleLayers)
 {
     if (!FOXRVisionOSInstance::CheckSession(InSession))
     {
@@ -852,14 +852,14 @@ void FOXRVisionOS::OnBeginRendering_GameThread(XrSession InSession)
     Session->OnBeginRendering_GameThread();
 }
 
-void FOXRVisionOS::OnBeginRendering_RenderThread(XrSession InSession)
+void FOXRVisionOS::OnBeginRendering_RenderThread_PreDeviceLocationUpdate(XrSession InSession, FRDGBuilder& GraphBuilder)
 {
 	if (!FOXRVisionOSInstance::CheckSession(InSession))
 	{
 		return;
 	}
 	FOXRVisionOSSession* Session = (FOXRVisionOSSession*)InSession;
-	Session->OnBeginRendering_RenderThread();
+	Session->OnBeginRendering_RenderThread_PreDeviceLocationUpdate();
 }
 
 FOXRVisionOS* FOXRVisionOS::Get()

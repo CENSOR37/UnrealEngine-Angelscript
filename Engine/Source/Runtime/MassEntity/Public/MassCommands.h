@@ -3,11 +3,11 @@
 #pragma once
 
 #include "ProfilingDebugging/CsvProfilerConfig.h"
-#include "Misc/MTAccessDetector.h"
+#include "AutoRTFM.h"
+#include "Misc/MTTransactionallySafeAccessDetector.h"
 #include "MassEntityTypes.h"
 #include "MassEntityUtils.h"
 #include "MassEntityManager.h"
-
 #include "MassCommands.generated.h"
 
 /**
@@ -75,7 +75,7 @@ namespace UE::Mass::Utils
 	}
 } // namespace UE::Mass::Utils
 
-struct MASSENTITY_API FMassBatchedCommand
+struct FMassBatchedCommand
 {
 	FMassBatchedCommand() = default;
 	explicit FMassBatchedCommand(EMassCommandOperationType OperationType)
@@ -89,7 +89,7 @@ struct MASSENTITY_API FMassBatchedCommand
 #endif // CSV_PROFILER_STATS || WITH_MASSENTITY_DEBUG
 	virtual ~FMassBatchedCommand() { Reset(); }
 
-	virtual void Execute(FMassEntityManager& System) const = 0;
+	virtual void Execute(FMassEntityManager& EntityManager) const = 0;
 	virtual void Reset()
 	{
 		bHasWork = false;
@@ -97,8 +97,9 @@ struct MASSENTITY_API FMassBatchedCommand
 
 	bool HasWork() const { return bHasWork; }
 	EMassCommandOperationType GetOperationType() const { return OperationType; }
-
+	
 	template<typename T>
+	UE_AUTORTFM_ALWAYS_OPEN
 	static uint32 GetCommandIndex()
 	{
 		static const uint32 ThisTypesStaticIndex = CommandsCounter++;
@@ -123,7 +124,7 @@ protected:
 #endif // CSV_PROFILER_STATS || WITH_MASSENTITY_DEBUG
 
 private:
-	static std::atomic<uint32> CommandsCounter;
+	static MASSENTITY_API std::atomic<uint32> CommandsCounter;
 };
 
 struct FMassBatchedEntityCommand : public FMassBatchedCommand
@@ -149,6 +150,13 @@ struct FMassBatchedEntityCommand : public FMassBatchedCommand
 		bHasWork = true;
 	}
 
+	void Add(TArray<FMassEntityHandle>&& Entities)
+	{
+		UE_MT_SCOPED_WRITE_ACCESS(EntitiesAccessDetector);
+		TargetEntities.Append(Forward<TArray<FMassEntityHandle>>(Entities));
+		bHasWork = true;
+	}
+
 protected:
 	virtual SIZE_T GetAllocatedSize() const
 	{
@@ -165,13 +173,13 @@ protected:
 	virtual int32 GetNumOperationsStat() const override { return TargetEntities.Num(); }
 #endif // CSV_PROFILER_STATS || WITH_MASSENTITY_DEBUG
 
-	UE_MT_DECLARE_RW_ACCESS_DETECTOR(EntitiesAccessDetector); 
+	UE_MT_DECLARE_TS_RW_ACCESS_DETECTOR(EntitiesAccessDetector); 
 	TArray<FMassEntityHandle> TargetEntities;
 };
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // Entity destruction
-
+//-----------------------------------------------------------------------------
 struct FMassCommandDestroyEntities : public FMassBatchedEntityCommand
 {
 	using Super = FMassBatchedEntityCommand;
@@ -182,19 +190,19 @@ struct FMassCommandDestroyEntities : public FMassBatchedEntityCommand
 	}
 
 protected:
-	virtual void Execute(FMassEntityManager& System) const override
+	virtual void Execute(FMassEntityManager& EntityManager) const override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandDestroyEntities_Execute);
 
 		TArray<FMassArchetypeEntityCollection> EntityCollectionsToDestroy;
-		UE::Mass::Utils::CreateEntityCollections(System, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, EntityCollectionsToDestroy);
-		System.BatchDestroyEntityChunks(EntityCollectionsToDestroy);
+		UE::Mass::Utils::CreateEntityCollections(EntityManager, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, EntityCollectionsToDestroy);
+		EntityManager.BatchDestroyEntityChunks(EntityCollectionsToDestroy);
 	}
 };
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // Simple fragment composition change
-
+//-----------------------------------------------------------------------------
 template<EMassCommandCheckTime CheckTime, typename... TTypes>
 struct FMassCommandAddFragmentsInternal : public FMassBatchedEntityCommand
 {
@@ -205,12 +213,12 @@ struct FMassCommandAddFragmentsInternal : public FMassBatchedEntityCommand
 	{}
 
 protected:
-	virtual void Execute(FMassEntityManager& System) const override
+	virtual void Execute(FMassEntityManager& EntityManager) const override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandAddFragments_Execute);
 		TArray<FMassArchetypeEntityCollection> EntityCollections;
-		UE::Mass::Utils::CreateEntityCollections(System, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, EntityCollections);
-		System.BatchChangeFragmentCompositionForEntities(EntityCollections, FragmentsAffected, FMassFragmentBitSet());
+		UE::Mass::Utils::CreateEntityCollections(EntityManager, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, EntityCollections);
+		EntityManager.BatchChangeFragmentCompositionForEntities(EntityCollections, FragmentsAffected, FMassFragmentBitSet());
 	}
 	FMassFragmentBitSet FragmentsAffected;
 };
@@ -228,12 +236,12 @@ struct FMassCommandRemoveFragmentsInternal : public FMassBatchedEntityCommand
 	{}
 
 protected:
-	virtual void Execute(FMassEntityManager& System) const override
+	virtual void Execute(FMassEntityManager& EntityManager) const override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandRemoveFragments_Execute);
 		TArray<FMassArchetypeEntityCollection> EntityCollections;
-		UE::Mass::Utils::CreateEntityCollections(System, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, EntityCollections);
-		System.BatchChangeFragmentCompositionForEntities(EntityCollections, FMassFragmentBitSet(), FragmentsAffected);
+		UE::Mass::Utils::CreateEntityCollections(EntityManager, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, EntityCollections);
+		EntityManager.BatchChangeFragmentCompositionForEntities(EntityCollections, FMassFragmentBitSet(), FragmentsAffected);
 	}
 	FMassFragmentBitSet FragmentsAffected;
 };
@@ -241,9 +249,9 @@ protected:
 template<typename... TTypes>
 using FMassCommandRemoveFragments = FMassCommandRemoveFragmentsInternal<EMassCommandCheckTime::CompileTimeCheck, TTypes...>;
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // Simple tag composition change
-
+//-----------------------------------------------------------------------------
 struct FMassCommandChangeTags : public FMassBatchedEntityCommand
 {
 	using Super = FMassBatchedEntityCommand;
@@ -258,13 +266,13 @@ struct FMassCommandChangeTags : public FMassBatchedEntityCommand
 	{}
 
 protected:
-	virtual void Execute(FMassEntityManager& System) const override
+	virtual void Execute(FMassEntityManager& EntityManager) const override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandChangeTags_Execute);
 		TArray<FMassArchetypeEntityCollection> EntityCollections;
-		UE::Mass::Utils::CreateEntityCollections(System, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, EntityCollections);
+		UE::Mass::Utils::CreateEntityCollections(EntityManager, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, EntityCollections);
 
-		System.BatchChangeTagsForEntities(EntityCollections, TagsToAdd, TagsToRemove);
+		EntityManager.BatchChangeTagsForEntities(EntityCollections, TagsToAdd, TagsToRemove);
 	}
 
 	virtual SIZE_T GetAllocatedSize() const override
@@ -330,9 +338,9 @@ struct FMassCommandSwapTagsInternal : public FMassCommandChangeTags
 template<typename TOld, typename TNew>
 using FMassCommandSwapTags = FMassCommandSwapTagsInternal<EMassCommandCheckTime::CompileTimeCheck, TOld, TNew>;
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // Struct Instances adding and setting
-
+//-----------------------------------------------------------------------------
 template<typename... TOthers>
 struct FMassCommandAddFragmentInstances : public FMassBatchedEntityCommand
 {
@@ -361,7 +369,7 @@ protected:
 		return Super::GetAllocatedSize() + Fragments.GetAllocatedSize() + FragmentsAffected.GetAllocatedSize();
 	}
 
-	virtual void Execute(FMassEntityManager& System) const override
+	virtual void Execute(FMassEntityManager& EntityManager) const override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandAddFragmentInstances_Execute);
 
@@ -370,10 +378,10 @@ protected:
 		Fragments.GetAsGenericMultiArray(GenericMultiArray);
 
 		TArray<FMassArchetypeEntityCollectionWithPayload> EntityCollections;
-		FMassArchetypeEntityCollectionWithPayload::CreateEntityRangesWithPayload(System, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates
+		FMassArchetypeEntityCollectionWithPayload::CreateEntityRangesWithPayload(EntityManager, TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates
 			, FMassGenericPayloadView(GenericMultiArray), EntityCollections);
 
-		System.BatchAddFragmentInstancesForEntities(EntityCollections, FragmentsAffected);
+		EntityManager.BatchAddFragmentInstancesForEntities(EntityCollections, FragmentsAffected);
 	}
 
 	mutable UE::Mass::TMultiArray<TOthers...> Fragments;
@@ -392,7 +400,7 @@ struct FMassCommandBuildEntity : public FMassCommandAddFragmentInstances<TOthers
 
 protected:
 
-	virtual void Execute(FMassEntityManager& System) const override
+	virtual void Execute(FMassEntityManager& EntityManager) const override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandBuildEntity_Execute);
 
@@ -401,13 +409,13 @@ protected:
 		Super::Fragments.GetAsGenericMultiArray(GenericMultiArray);
 
 		TArray<FMassArchetypeEntityCollectionWithPayload> EntityCollections;
-		FMassArchetypeEntityCollectionWithPayload::CreateEntityRangesWithPayload(System, Super::TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates
+		FMassArchetypeEntityCollectionWithPayload::CreateEntityRangesWithPayload(EntityManager, Super::TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates
 			, FMassGenericPayloadView(GenericMultiArray), EntityCollections);
 
 		check(EntityCollections.Num() <= 1);
 		if (EntityCollections.Num())
 		{
-			System.BatchBuildEntities(EntityCollections[0], Super::FragmentsAffected, FMassArchetypeSharedFragmentValues());
+			EntityManager.BatchBuildEntities(EntityCollections[0], Super::FragmentsAffected, FMassArchetypeSharedFragmentValues());
 		}
 	}
 };
@@ -455,7 +463,7 @@ protected:
 		return TotalSize;
 	}
 
-	virtual void Execute(FMassEntityManager& System) const 
+	virtual void Execute(FMassEntityManager& EntityManager) const 
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandBuildEntityWithSharedFragments_Execute);
 
@@ -468,13 +476,13 @@ protected:
 			It.Value.Fragments.GetAsGenericMultiArray(GenericMultiArray);
 
 			TArray<FMassArchetypeEntityCollectionWithPayload> EntityCollections;
-			FMassArchetypeEntityCollectionWithPayload::CreateEntityRangesWithPayload(System, It.Value.TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates
+			FMassArchetypeEntityCollectionWithPayload::CreateEntityRangesWithPayload(EntityManager, It.Value.TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates
 				, FMassGenericPayloadView(GenericMultiArray), EntityCollections);
 			checkf(EntityCollections.Num() <= 1, TEXT("We expect TargetEntities to only contain archetype-less entities, ones that need to be \'build\'"));
 
 			if (EntityCollections.Num())
 			{
-				System.BatchBuildEntities(EntityCollections[0], FragmentsAffected, It.Value.SharedFragmentValues);
+				EntityManager.BatchBuildEntities(EntityCollections[0], FragmentsAffected, It.Value.SharedFragmentValues);
 			}
 
 			GenericMultiArray.Reset();
@@ -521,14 +529,14 @@ protected:
 	TMap<uint32, FPerSharedFragmentsHashData> Data;
 };
 
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // Commands that really can't know the types at compile time
-
+//-----------------------------------------------------------------------------
 template<EMassCommandOperationType OpType>
 struct FMassDeferredCommand : public FMassBatchedCommand
 {
 	using Super = FMassBatchedCommand;
-	using FExecFunction = TFunction<void(FMassEntityManager& System)>;
+	using FExecFunction = TFunction<void(FMassEntityManager& EntityManager)>;
 
 	FMassDeferredCommand()
 		: Super(OpType DEBUG_NAME("BatchedDeferredCommand"))
@@ -552,13 +560,13 @@ protected:
 		return DeferredFunctions.GetAllocatedSize();
 	}
 
-	virtual void Execute(FMassEntityManager& System) const override
+	virtual void Execute(FMassEntityManager& EntityManager) const override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassDeferredCommand_Execute);
 
 		for (const FExecFunction& ExecFunction : DeferredFunctions)
 		{
-			ExecFunction(System);
+			ExecFunction(EntityManager);
 		}
 	}
 

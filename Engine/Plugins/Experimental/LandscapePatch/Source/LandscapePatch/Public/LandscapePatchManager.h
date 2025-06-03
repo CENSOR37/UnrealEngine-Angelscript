@@ -37,21 +37,21 @@ public:
 
 	// IEditLayerRendererProvider
 	// Called by the batched-merge application path.
-	virtual TArray<FEditLayerRendererState> GetEditLayerRendererStates(const ULandscapeInfo* InLandscapeInfo, bool bInSkipBrush) override;
+	virtual TArray<FEditLayerRendererState> GetEditLayerRendererStates(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) override;
 
 	// ILandscapeEditLayerRenderer
 	//~ In batched merge, the manager relies on being a renderer provider. It does not need to have its 
 	//~  RenderLayer_Native method called, so we override the implementations of ILandscapeEditLayerRenderer
 	//~  inherited from ALandscapeBlueprintBrushBase to do nothing.
-	virtual void GetRendererStateInfo(const ULandscapeInfo* InLandscapeInfo,
+	virtual void GetRendererStateInfo(const UE::Landscape::EditLayers::FMergeContext* InMergeContext,
 		UE::Landscape::EditLayers::FEditLayerTargetTypeState& OutSupportedTargetTypeState,
 		UE::Landscape::EditLayers::FEditLayerTargetTypeState& OutEnabledTargetTypeState,
-		TArray<TSet<FName>>& OutRenderGroups) const override {}
-	virtual TArray<UE::Landscape::EditLayers::FEditLayerRenderItem> GetRenderItems(const ULandscapeInfo* InLandscapeInfo) const override
-	{
-		return {};
-	}
-	virtual void RenderLayer(ILandscapeEditLayerRenderer::FRenderParams& InRenderParams) override { };
+		TArray<TBitArray<>>& OutTargetLayerGroups) const override {}
+	virtual TArray<UE::Landscape::EditLayers::FEditLayerRenderItem> GetRenderItems(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const override { return {}; }
+	virtual bool RenderLayer(UE::Landscape::EditLayers::FRenderParams& RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder) override { return false; };
+
+	// In 5.6 users should not be able to add new Patch Managers anywhere in the editor
+	virtual bool SupportsBlueprintBrushTool() const { return false; }
 #endif // WITH_EDITOR
 
 	// Adds the brush to the given landscape, removing it from any previous one. This differs from SetOwningLandscape
@@ -90,6 +90,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = LandscapePatch)
 	void MovePatchToIndex(ULandscapePatchComponent* Patch, int32 Index);
 
+	// This patch manager has been migrated out of and should no longer be accessible.
+	bool IsDead() const {
+#if WITH_EDITOR
+		return bDead;
+#else
+		return false;
+#endif
+	}
+
 #if WITH_EDITOR
 
 	/**
@@ -111,6 +120,7 @@ public:
 
 	// AActor
 	virtual void CheckForErrors() override;
+	virtual void PostRegisterAllComponents() override;
 
 	// UObject
 	virtual void PostEditUndo() override;
@@ -125,6 +135,8 @@ public:
 	// patch manager list are applied before other edit layer patches.
 	inline static const double LEGACY_PATCH_PRIORITY_BASE = ULandscapePatchEditLayer::PATCH_PRIORITY_BASE - 10;
 private:
+
+	void MigrateToPrioritySystemAndDeleteInternal(bool bAllowUI);
 
 	UPROPERTY()
 	TArray<TSoftObjectPtr<ULandscapePatchComponent>> PatchComponents;
@@ -142,13 +154,11 @@ private:
 	TObjectPtr<ALandscape> DetailPanelLandscape = nullptr;
 
 	bool bIssuedPatchOwnershipWarning = false;
+
+	bool bDead = false;
 #endif
 
 	// Transient table to speed up Contains and IndexOf queries, which are very slow for an array of TSoftObjectPtr's.
 	UPROPERTY(Transient)
 	TMap<TSoftObjectPtr<ULandscapePatchComponent>, int32> PatchToIndex;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

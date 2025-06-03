@@ -92,9 +92,18 @@ void FTransformCollection::Append(const FManagedArrayCollection& InCollection)
 		for (int Idx = Offset; Idx < Size; Idx++)
 		{
 			if (Parent[Idx] != INDEX_NONE)
-				Parent[Idx] += Offset;			
-			for (int32& Val : Children[Idx])
+			{
+				Parent[Idx] += Offset;
+			}
+			//Modify the temporary copied array to avoid directly changing values in the TSet
+			//Hash value depends on the value of the elements in the TSet
+			//If only the value is changed, Find() will not be able to find the value
+			TArray<int32> ChildrenArray = Children[Idx].Array();
+			for (int32& Val : ChildrenArray)
+			{
 				Val += Offset;
+			}
+			Children[Idx] = TSet<int32>(ChildrenArray);
 		}
 	}
 	else
@@ -285,7 +294,7 @@ void FTransformCollection::MergeElements(const FName& Group, const TArray<int32>
 				const int32 Index = SortedMergeList[Sdx];
 				if (ensure(0 <= Index && Index < ParentArray.Num()))
 				{
-					const int32 RemapId = MergeRemapIndex[Index];
+					const int32 RemapId = MergeRemapIndex[Sdx];
 					const int32 ParentID = ParentArray[Index];
 					if (ensure(0 <= RemapId && RemapId < ParentArray.Num()))
 					{

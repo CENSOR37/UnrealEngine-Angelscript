@@ -4,10 +4,10 @@
 
 #include "Helper/NNERuntimeRDGLogHelper.h"
 #include "Helper/NNERuntimeRDGOperatorHelper.h"
-#include "NNEAttributeTensor.h"
 #include "NNEHlslShadersLog.h"
+#include "NNERuntimeRDGDataAttributeTensor.h"
 #include "NNERuntimeRDGHlslHelper.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 
 namespace UE::NNERuntimeRDG::Private::Hlsl
@@ -24,16 +24,15 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	private:
 
-		FNNEAttributeValue Attribute;
+		FNNERuntimeRDGDataAttributeValue Attribute;
 
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			using NNE::FTensorShape;
-			using NNE::Internal::FTensor;
-			using NNE::Internal::FAttributeTensor;
+			using NNERuntimeRDGData::Internal::FAttributeTensor;
 
 			check(InputTensors.Num() == 0);
 			check(OutputTensors.Num() == 1);
@@ -42,7 +41,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 			switch (Attribute.GetType())
 			{
-				case ENNEAttributeDataType::Float:
+				case ENNERuntimeRDGDataAttributeDataType::Float:
 				{
 					if (Output.GetDataType() != ENNETensorDataType::Float)
 					{
@@ -56,7 +55,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 					Output.SetShape(FTensorShape::Make(Shape));
 					Output.SetPreparedData(Data);
 				} break;
-				case ENNEAttributeDataType::FloatArray:
+				case ENNERuntimeRDGDataAttributeDataType::FloatArray:
 				{
 					if (Output.GetDataType() != ENNETensorDataType::Float)
 					{
@@ -70,7 +69,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 					Output.SetShape(FTensorShape::Make(Shape));
 					Output.SetPreparedData(MakeArrayView(Values));
 				} break;
-				case ENNEAttributeDataType::Tensor:
+				case ENNERuntimeRDGDataAttributeDataType::Tensor:
 				{
 					const FAttributeTensor AttributeTensor = Attribute.GetValue<FAttributeTensor>();
 					if (Output.GetDataType() != AttributeTensor.GetDataType())
@@ -80,7 +79,8 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 												*LogHelper::GetTensorDataTypeName(AttributeTensor.GetDataType()));
 						return -1;
 					}
-					AttributeTensor.FillFTensorWithShapeAndData(Output);
+					Output.SetShape(AttributeTensor.GetShape());
+					Output.SetPreparedData(AttributeTensor.GetData());
 				} break;
 				default:
 					check(false);
@@ -90,7 +90,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		};
 
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			check(InputTensorDescs.Num() == 0);
 			check(OutputTensorDescs.Num() == 1);
@@ -107,14 +107,14 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		}
 	};
 
-	bool ValidateConstantOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateConstantOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddOptional(TEXT("value"), ENNEAttributeDataType::Tensor);
-		AttributeValidator.AddOptional(TEXT("value_float"), ENNEAttributeDataType::Float);
-		AttributeValidator.AddOptional(TEXT("value_floats"), ENNEAttributeDataType::FloatArray);
+		AttributeValidator.AddOptional(TEXT("value"), ENNERuntimeRDGDataAttributeDataType::Tensor);
+		AttributeValidator.AddOptional(TEXT("value_float"), ENNERuntimeRDGDataAttributeDataType::Float);
+		AttributeValidator.AddOptional(TEXT("value_floats"), ENNERuntimeRDGDataAttributeDataType::FloatArray);
 		if (!AttributeValidator.Validate(AttributeMap))
 		{
 			return false;

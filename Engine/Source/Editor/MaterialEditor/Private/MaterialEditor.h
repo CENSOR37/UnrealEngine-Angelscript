@@ -44,7 +44,6 @@ class UMaterialInstance;
 class UMaterialGraphNode;
 struct FGraphAppearanceInfo;
 class UMaterialFunctionInstance;
-class FMaterialCachedHLSLTree;
 struct FMaterialCachedExpressionData;
 class SMaterialEditorSubstrateWidget;
 
@@ -156,9 +155,6 @@ public:
 	virtual UMaterialInterface* GetMaterialInterface() const override;
 
 	virtual void NotifyCompilationFinished() override;
-
-	virtual const FMaterialCachedHLSLTree* GetCachedHLSLTree() const override;
-	virtual bool IsUsingControlFlow() const override;
 	virtual bool IsUsingNewHLSLGenerator() const override;
 
 	friend FArchive& operator<< ( FArchive& Ar, FMatExpressionPreview& V )
@@ -184,7 +180,6 @@ public:
 
 private:
 	TUniquePtr<FMaterialCachedExpressionData> CachedExpressionData;
-	TUniquePtr<FMaterialCachedHLSLTree> CachedHLSLTree;
 	TWeakObjectPtr<UMaterialExpression> Expression;
 	TArray<TObjectPtr<UObject>> ReferencedTextures;
 	TArray<TObjectPtr<UTextureCollection>> ReferencedTextureCollections;
@@ -282,18 +277,6 @@ public:
 
 	/** The material instance applied to the preview mesh. */
 	virtual UMaterialInterface* GetMaterialInterface() const override;
-	
-	/**
-	 * Draws material info strings such as instruction count and current errors onto the canvas.
-	 */
-	static void DrawMaterialInfoStrings(
-		FCanvas* Canvas,
-		const UMaterial* Material,
-		const FMaterialResource* MaterialResource,
-		const TArray<FString>& CompileErrors,
-		int32 &DrawPositionY,
-		bool bDrawInstructions,
-		bool bGeneratedNewShaders = false);
 	
 	/**
 	 * Draws messages on the specified viewport and canvas.
@@ -553,7 +536,7 @@ protected:
 	 *
 	 * @return	FReply	Whether chord was handled
 	 */
-	FReply OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2D& InPosition, UEdGraph* InGraph);
+	FReply OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2f& InPosition, UEdGraph* InGraph);
 
 	/** Calls Modify() on the Material and its editor only data, as well as MaterialFunction (and its editor only data) if present */
 	void ModifyMaterial();
@@ -568,7 +551,7 @@ protected:
 	/** Delete only the currently selected nodes that can be duplicated */
 	void DeleteSelectedDuplicatableNodes();
 	/** Recursively deletes nodes if needed */
-	void DeleteNodesInternal(const TArray<class UEdGraphNode*>& NodesToDelete, bool& bHaveExpressionsToDelete, bool& bPreviewExpressionDeleted);
+	void DeleteNodesInternal(const TArray<class UEdGraphNode*>& NodesToDelete, bool& bHaveExpressionsToDelete, bool& bPreviewExpressionDeleted, bool bForceDeletion = false);
 
 	/** Copy the currently selected nodes */
 	void CopySelectedNodes();
@@ -734,6 +717,9 @@ private:
 	/** Create array of derived material instances used in conjunction with preview material in material stats */
 	void CreateDerivedMaterialInstancesPreviews();
 
+	/** Returns nullptr if nothing selected */
+	UMaterialGraphNode* GetFirstSelectedGraphNode() const;
+
 public:
 private:
 	/**
@@ -806,12 +792,23 @@ private:
 	void OnSelectNamedRerouteDeclaration();
 	/** Command to select local variable usages */
 	void OnSelectNamedRerouteUsages();
+	/** Command to create reroute usage node from declaration */
+	void OnCreateRerouteUsageFromDeclaration();
 	/** Command to convert a reroute node to local variables */
 	void OnConvertRerouteToNamedReroute();
 	/** Command to convert local variables to a reroute node */
 	void OnConvertNamedRerouteToReroute();
 	/** Command for previewing a selected node */
 	void OnPreviewNode();
+	/** Command for previewing the currently-hovered node */
+	void OnPreviewHoveredNode();
+
+	/** 
+	 *	Call to Preview a InGraphNode.
+	 *	If InGraphNode is the currently-previewed node, will stop previewing
+	 */
+	virtual void PreviewNode(UMaterialGraphNode* InGraphNode) override;
+
 	/** Command for toggling real time preview of selected node */
 	void OnToggleRealtimePreview();
 	/** Command to select nodes downstream of selected node */
@@ -841,13 +838,20 @@ private:
 
 	/** Will reset selected pin to it's default value */
 	void OnResetToDefault(const FToolMenuContext& InMenuContext) const;
+
+	/** Used to know if we can delete the selected pin */
+	bool OnCanDeletePin(const FToolMenuContext& InMenuContext) const;
+
+	/** Will delete the selected pin */
+	void OnDeletePin(const FToolMenuContext& InMenuContext) const;
 	
 	enum class ESubstrateNodeForPin : uint8
 	{
 		Slab,
 		HorizontalMix,
 		VerticalLayer,
-		Weight
+		Weight,
+		Select
 	};
 	/** Will create a Substrate node as input to the pin */
 	void OnCreateSubstrateNodeForPin(const FToolMenuContext& InMenuContext, ESubstrateNodeForPin NodeForPin) const;
@@ -858,6 +862,11 @@ private:
 	void OnGoToDocumentation();
 	/** Can we open documentation for the selected node */
 	bool CanGoToDocumentation();
+
+	/** Open C++ header for the selected node class */
+	void OnGoToDefinition();
+	/** Can we open the C++ header for the selected node */
+	bool CanGoToDefinition() const;
 
 	/** Util to try and get doc link for the currently selected node */
 	FString GetDocLinkForSelectedNode();
@@ -928,6 +937,16 @@ private:
 	void CleanUnusedExpressions();
 
 	/**
+	 * Cleans up any referenced resources.
+	 */
+	void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
+
+	/**
+	 * Refreshes editor after world cleanup.
+	 */
+	void OnPostWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
+
+	/**
 	 * Perform a deep copy of all expressions within the given graph.
 	 *
 	 * @param	CopyGraph, graph whose expression's need a deep copy
@@ -951,6 +970,12 @@ private:
 	/** Adds the selected expression to the favorites list. */
 	void AddSelectedExpressionToFavorites();
 
+	/* Updates internal material editor widgets */
+	void SetEditorInstanceForWidgets() const;
+
+	/* Jumps to and selects the node corresponding to the given guid, even if it exists in another asset. */
+	void JumpToNodeByGuid(const FGuid& InGuid);
+
 private:
 	TSharedRef<SDockTab> SpawnTab_Preview(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_MaterialProperties(const FSpawnTabArgs& Args);
@@ -961,6 +986,7 @@ private:
 	TSharedRef<SDockTab> SpawnTab_CustomPrimitiveData(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_LayerProperties(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_Substrate(const FSpawnTabArgs& Args);
+	TSharedRef<SDockTab> SpawnTab_MaterialExpressionsOverview(const FSpawnTabArgs& Args);
 
 	void OnFinishedChangingProperties(const FPropertyChangedEvent& PropertyChangedEvent);
 	void OnFinishedChangingParametersFromOverview(const FPropertyChangedEvent& PropertyChangedEvent);
@@ -1000,14 +1026,15 @@ private:
 	/** Parameter overview list View */
 	TSharedPtr<class SMaterialParametersOverviewPanel> MaterialParametersOverviewWidget;
 
+	/** Shared texture samplers list view **/
+	TSharedPtr<class SMaterialExpressionsOverviewPanel> MaterialExpressionsOverviewWidget;
+
+	/** Custom primitive data widget **/
 	TSharedPtr<class SMaterialCustomPrimitiveDataPanel> MaterialCustomPrimitiveDataWidget;
 
 	/** Layer Properties View */
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-	TSharedPtr<class SMaterialLayersFunctionsInstanceWrapper> MaterialLayersFunctionsInstance;
-#else
-	TSharedPtr<class SMaterialLayersFunctionsMaterialWrapper> MaterialLayersFunctionsInstance;
-#endif
+	TSharedPtr<class SMaterialLayersFunctionsWrapper> MaterialLayersFunctionsInstance;
+	
 	/** The current transaction. */
 	FScopedTransaction* ScopedTransaction;
 
@@ -1080,4 +1107,8 @@ private:
 	TArray< FAssetData > FunctionChildList;
 
 	TSharedPtr<class IPropertyRowGenerator> Generator;
+
+	/** Delegate handles for FWorldDelegates registrations. */
+	FDelegateHandle OnWorldCleanupDelegateHandle;
+	FDelegateHandle OnPostWorldCleanupDelegateHandle;
 };

@@ -6,6 +6,7 @@
 #include "Containers/StringView.h"
 #include "Containers/UnrealString.h"
 #include "HAL/PreprocessorHelpers.h"
+#include "Logging/LogVerbosity.h"
 #include "Serialization/CompactBinary.h"
 #include "Templates/Function.h"
 #include "Templates/UniquePtr.h"
@@ -24,12 +25,15 @@ struct FARFilter;
 namespace UE::Cook
 {
 
-/** Context passed into FCookDependencyFunction to provide calling flags and receive their hash output. */
+/** Context passed into UE_COOK_DEPENDENCY_FUNCTION functions to provide calling flags and receive hash output. */
 struct FCookDependencyContext
 {
 public:
 	/** InHasher is void* to mask the implementation details of the hashbuilder. See Update function. */
-	explicit FCookDependencyContext(void* InHasher, TUniqueFunction<void(FString&&)>&& InOnLogError, FName InPackageName);
+	explicit FCookDependencyContext(void* InHasher,
+		TUniqueFunction<void(ELogVerbosity::Type, FString&&)>&& InOnLog,
+		TUniqueFunction<void(ELogVerbosity::Type)>&& InOnInvalidated,
+		FName InPackageName);
 
 	/**
 	 * Update the hashbuilder for the key being constructed (e.g. TargetDomainKey for cooked packages)
@@ -38,12 +42,30 @@ public:
 	COREUOBJECT_API void Update(const void* Data, uint64 Size);
 
 	/**
-	 * Reports failure to compute the hash (e.g. because a file cannot be read).
-	 * When calculating the initial hash during package save, this error will be logged as an error
-	 * and the package will be recooked on the next cook. When calculating the hash during an incremental cook
-	 * the message will be logged at Log level and will cause the package to be recooked.
+	 * Reports that current evaluation of the function is different from all previous evaluations for a reason that
+	 * cannot be reported as data passed into Update. When called while calculating the initial hash this call is
+	 * ignored. When called while testing incrementally skippable the package is marked modified and recooked.
 	 */
-	COREUOBJECT_API void LogError(FString Message);
+	COREUOBJECT_API void ReportInvalidated();
+
+	/**
+	 * Reports failure to compute the hash (e.g. because a file cannot be read).
+	 * When called while calculating the initial hash the storage of the key fails and the package will be recooked on
+	 * the next cook. When called while testing incrementally skippable the package is marked modified and recooked.
+	 */
+	COREUOBJECT_API void ReportError();
+
+	/**
+	 * Send a message to the cook dependency context with the given severity. The message may be suppressed or
+	 * reduced in verbosity based on the calling context.
+	 */
+	COREUOBJECT_API void Log(ELogVerbosity::Type, FString Message);
+
+	/** Calls Log(Error, Message) and ReportError. */
+	void LogError(FString Message);
+
+	/** Calls Log(Display, Message) and ReportInvalidated. */
+	void LogInvalidated(FString Message);
 
 	/**
 	 * Private implementation struct used for AddErrorHandlerScope. Should only be used via
@@ -58,6 +80,7 @@ public:
 		friend FCookDependencyContext;
 		FCookDependencyContext& Context;
 	};
+
 	/**
 	 * Add a function that will be removed when the return value goes out of scope, to modify error strings reported
 	 * inside the scope before passing them on to higher scopes or the error consumer.
@@ -71,9 +94,14 @@ public:
 	/**
 	 * Get the name of the package being considered
 	 */
-	COREUOBJECT_API FName GetPackageName() const { return PackageName; }
+	FName GetPackageName() const { return PackageName; }
+
+	/** Set a new hasher and return the old one. */
+	void* SetHasher(void* NewHasher);
+
 private:
-	TUniqueFunction<void(FString&&)> OnLogError;
+	TUniqueFunction<void(ELogVerbosity::Type, FString&&)> OnLog;
+	TUniqueFunction<void(ELogVerbosity::Type)> OnInvalidated;
 	TArray<TUniqueFunction<FString(FString&&)>, TInlineAllocator<1>> ErrorHandlers;
 	FName PackageName;
 	void* Hasher; // Type is void* to mask the implementation detail
@@ -95,9 +123,64 @@ enum class ECookDependency : uint8
 	SettingsObject			= 7,
 	NativeClass				= 8,
 	AssetRegistryQuery		= 9,
+	RedirectionTarget		= 10,
 
 	Count,
 };
+
+namespace ResultProjection
+{
+/**
+ * FName passed into FCookDependency::ResultProjection or UE_COOK_RESULTPROJECTION_SCOPED to indicate
+ * the entire target package can contribute to the source package's cook. This is the default projection
+ * used TObjectPtr resolves when no more limited scope has been declared. It causes a transitive dependency;
+ * all cook dependencies declared by the target package are also used as dependencies of the source package.
+ */
+extern COREUOBJECT_API FName All;
+/*
+ * FName passed into FCookDependency::ResultProjection or UE_COOK_RESULTPROJECTION_SCOPED to indicate the bytes
+ * within the target package, and the native class used by objects referenced from it, can contribute to the
+ * source package's cook. This is more limited than the transitive dependency indicated by BuildProjectionAll
+ * because it does not include e.g. other packages that the target package depends on for its cook.
+ * This ResultProjection is applied automatically for all hard imports saved into the source cooked package;
+ * the SavePackage code applies it because generic LinkerLoad code can cause those imports to be included
+ * or excluded from the package based on values of e.g. NeedsLoadForClient.
+ */
+extern COREUOBJECT_API FName PackageAndClass;
+/*
+ * FName passed into UE_COOK_RESULTPROJECTION_SCOPED to indicate that dereferences of TObjectPtr within the scope
+ * should not be automatically added as dependencies of any kind. The calling code for those scopes either
+ * knows that the resolves are spurious or is declaring the proper ResultProjection dependency manually.
+ */
+extern COREUOBJECT_API FName None;
+
+}	
+
+/**
+ * BuildResults are groups of data collected during BuildOperations during incremental cooks. Each BuildResult is owned
+ * by a BuildOperation and stored in the cook's oplog, and it has a name, a set of dependencies used to create it, and
+ * an explicit or implicit data object that was created by the build operation. In Unreal, most examples of
+ * BuildOperations are package BuildOperations: the load of a package, the transform of its data into the format that
+ * will be used at runtime, and the save of the package.
+ * 
+ * The generic BuildResults are @see UE::Cook::BuildResult::NAME_Load and UE::Cook::BuildResult::NAME_Save. Other
+ * BuildResults are system-specific. The declaration of system-specific build results, and the reporting of
+ * dependencies for the generic and system-specific BuildResults, are done during native UClass's overrides of
+ * UObject::OnCookEvent(UE::Cook::ECookEvent::PlatformCookDependencies,...).
+ */
+namespace BuildResult
+{
+
+/** The BuildResult that is the bytes of the cooked package. */
+extern COREUOBJECT_API FName NAME_Save;
+
+/**
+ * The BuildResult that is the loaded bytes of editor package in memory. This is the default BuildResult used
+ * in transitive build dependencies.
+ */
+extern COREUOBJECT_API FName NAME_Load;
+
+}
 
 /**
  * TargetDomain dependencies that can be reported from the class instances in a package. These dependencies are
@@ -130,11 +213,9 @@ public:
 	 * Create a transitive build dependency on another package. In an incremental cook if the other package was not
 	 * cooked in a previous cook session, or its previous cook result was invalidated, the current package will also
 	 * have its cook result invalidated.
-	 *
-	 * This version of the function also adds a runtime dependency - the requested package will be staged for the
-	 * current platform. Adding a transitive build dependency without adding a runtime dependency is not yet supported
-	 * due to limitations in the cooker.
 	 */
+	COREUOBJECT_API static FCookDependency TransitiveBuild(FName PackageName);
+	UE_DEPRECATED(5.6, "Add a TransitiveBuild and a Runtime dependency separately.")
 	COREUOBJECT_API static FCookDependency TransitiveBuildAndRuntime(FName PackageName);
 
 	/**
@@ -170,6 +251,9 @@ public:
 	COREUOBJECT_API static FCookDependency NativeClass(const UClass* InClass);
 	COREUOBJECT_API static FCookDependency NativeClass(FStringView ClassPath);
 
+	/** Adds a dependency on the ObjectRedirectors and CoreRedirects that affect the given PackageName. */
+	COREUOBJECT_API static FCookDependency RedirectionTarget(FName PackageName);
+
 	/** Adds a dependency on the results reported by an AssetRegistry query. */
 	COREUOBJECT_API static FCookDependency AssetRegistryQuery(FARFilter Filter);
 
@@ -195,9 +279,11 @@ public:
 
 	/** PackageName if GetType() == TransitiveBuild or GetType() == Package, else NAME_None. */
 	FName GetPackageName() const;
-	/** If GetType() == TransitiveBuild, whether AlsoAddRuntimeDependency was selected, otherwise false. */
+	UE_DEPRECATED(5.6, "This function is only needed for TransitiveBuildAndRuntime dependencies, which are deprecated.")
 	bool IsAlsoAddRuntimeDependency() const;
 
+	/** Returns the ConfigAccess in its struct form (File,Section,Key) if GetType() == Config, else empty. */
+	COREUOBJECT_API UE::ConfigAccessTracking::FConfigAccessData GetConfigAccessData() const;
 	/**
 	 * Returns the full path of the config access (e.g. Platform.Filename.Section.ValueName)
 	 * if GetType() == Config, else empty.
@@ -219,6 +305,9 @@ public:
 	/** Returns the FARFilter if GetType() == AssetRegistryQuery, else nullptr. */
 	const FARFilter* GetARFilter() const;
 
+	/** Returns the value of the dependency. It's an array of size FCookDependency::VALUE_MAX_BYTES_SIZE */
+	COREUOBJECT_API const uint8* GetRawValue() const;
+
 	/**
 	 * Comparison operator for e.g. deterministic ordering of dependencies.
 	 * Uses persistent comparison data and is somewhat expensive.
@@ -229,7 +318,13 @@ public:
 	bool operator!=(const FCookDependency& Other) const;
 
 	/** Calculate the current hash of this CookDependency, and add it into Context. */
-	COREUOBJECT_API void UpdateHash(FCookDependencyContext& Context) const;
+	COREUOBJECT_API void UpdateHash(FCookDependencyContext& Context);
+
+	COREUOBJECT_API void SetValue(const FIoHash& Hash);
+	COREUOBJECT_API void SetValue(const FBlake3Hash& Hash);
+	COREUOBJECT_API void SetValue(const FUtf8String& String);
+
+	static const uint8 ValueSizeInBytes = 32;
 
 private:
 	explicit FCookDependency(ECookDependency InType);
@@ -245,15 +340,15 @@ private:
 	static COREUOBJECT_API bool ARFilterEqual(const FARFilter& A, const FARFilter& B);
 
 	/** Public hidden friend for operator<< into an FCbWriter. */
-	friend FCbWriter& operator<<(FCbWriter& Writer, const FCookDependency& CookDependencies)
+	friend FCbWriter& operator<<(FCbWriter& Writer, const FCookDependency& CookDependency)
 	{
-		CookDependencies.Save(Writer);
+		CookDependency.Save(Writer);
 		return Writer;
 	}
 	/** Public hidden friend for LoadFromCompactBinary. */
-	friend bool LoadFromCompactBinary(FCbFieldView Value, FCookDependency& CookDependencies)
+	friend bool LoadFromCompactBinary(FCbFieldView Value, FCookDependency& CookDependency)
 	{
-		return CookDependencies.Load(Value);
+		return CookDependency.Load(Value);
 	}
 
 private:
@@ -266,7 +361,7 @@ private:
 	struct FTransitiveBuildData
 	{
 		FName PackageName;
-		bool bAlsoAddRuntimeDependency = true;
+		bool bAlsoAddRuntimeDependency = false;
 	};
 	union
 	{
@@ -277,6 +372,16 @@ private:
 		const UObject* ObjectPtr;
 		TUniquePtr<UE::ConfigAccessTracking::FConfigAccessData> ConfigAccessData;
 		TUniquePtr<FARFilter> ARFilter;
+	};
+
+	/** 
+	 * This is the value of the dependency stored as 32 bytes. Other types can be added to the union as long as it
+	 * doesn't go above 32 bytes.
+	 */
+	union
+	{
+		uint8 RawValue[ValueSizeInBytes];
+		FBlake3Hash HashedValue;
 	};
 };
 
@@ -345,6 +450,7 @@ struct FCookDependencyFunctionRegistration
 
 #else // WITH_EDITOR
 
+#define UE_COOK_RESULTPROJECTION_SCOPED(ProjectionName)
 #define UE_COOK_DEPENDENCY_FUNCTION(Name, Function)
 #define UE_COOK_DEPENDENCY_FUNCTION_CALL(Name) NAME_None
 
@@ -353,6 +459,18 @@ struct FCookDependencyFunctionRegistration
 #if WITH_EDITOR
 namespace UE::Cook
 {
+
+inline void FCookDependencyContext::LogError(FString Message)
+{
+	Log(ELogVerbosity::Error, MoveTemp(Message));
+	ReportError();
+}
+
+inline void FCookDependencyContext::LogInvalidated(FString Message)
+{
+	Log(ELogVerbosity::Display, MoveTemp(Message));
+	ReportInvalidated();
+}
 
 inline ECookDependency FCookDependency::GetType() const
 {
@@ -376,20 +494,26 @@ inline FCbFieldViewIterator FCookDependency::GetFunctionArgs() const
 
 inline FName FCookDependency::GetPackageName() const
 {
+	PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	switch (GetType())
 	{
 	case ECookDependency::TransitiveBuild:
 		return TransitiveBuildData.PackageName;
 	case ECookDependency::Package:
 		return NameData;
+	case ECookDependency::RedirectionTarget:
+		return NameData;
 	default:
 		return NAME_None;
 	};
+	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 }
 
 inline bool FCookDependency::IsAlsoAddRuntimeDependency() const
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
 	return Type == ECookDependency::TransitiveBuild ? TransitiveBuildData.bAlsoAddRuntimeDependency : false;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 }
 
 inline const UObject* FCookDependency::GetSettingsObject() const
@@ -447,10 +571,6 @@ inline bool FCookDependency::operator<(const FCookDependency& Other) const
 		{
 			return Compare < 0;
 		}
-		if (TransitiveBuildData.bAlsoAddRuntimeDependency != Other.TransitiveBuildData.bAlsoAddRuntimeDependency)
-		{
-			return TransitiveBuildData.bAlsoAddRuntimeDependency == false;
-		}
 		return false;
 	}
 	case ECookDependency::Package:
@@ -478,6 +598,9 @@ inline bool FCookDependency::operator<(const FCookDependency& Other) const
 			return false; // equal
 		}
 		return ARFilterLessThan(*ARFilter, *Other.ARFilter);
+	case ECookDependency::RedirectionTarget:
+		return NameData.Compare(Other.NameData) < 0;
+	case ECookDependency::Count:
 	default:
 		checkNoEntry();
 		return false;
@@ -523,7 +646,7 @@ inline bool FCookDependency::operator==(const FCookDependency& Other) const
 		{
 			return false;
 		}
-		return TransitiveBuildData.bAlsoAddRuntimeDependency == Other.TransitiveBuildData.bAlsoAddRuntimeDependency;
+		return true;
 	}
 	case ECookDependency::Package:
 		return NameData.Compare(Other.NameData) == 0;
@@ -553,6 +676,9 @@ inline bool FCookDependency::operator==(const FCookDependency& Other) const
 
 		return ARFilterEqual(*ARFilter, *Other.ARFilter);
 	}
+	case ECookDependency::RedirectionTarget:
+		return NameData.Compare(Other.NameData) == 0;
+	case ECookDependency::Count:
 	default:
 		checkNoEntry();
 		return false;
@@ -564,8 +690,12 @@ inline bool FCookDependency::operator!=(const FCookDependency& Other) const
 	return !(*this == Other);
 }
 
-inline FCookDependencyContext::FCookDependencyContext(void* InHasher, TUniqueFunction<void(FString&&)>&& InOnLogError, FName InPackageName)
-	: OnLogError(MoveTemp(InOnLogError))
+inline FCookDependencyContext::FCookDependencyContext(void* InHasher,
+	TUniqueFunction<void(ELogVerbosity::Type, FString&&)>&& InOnLog,
+	TUniqueFunction<void(ELogVerbosity::Type)>&& InOnInvalidated,
+	FName InPackageName)
+	: OnLog(MoveTemp(InOnLog))
+	, OnInvalidated(MoveTemp(InOnInvalidated))
 	, PackageName(InPackageName)
 	, Hasher(InHasher)
 {

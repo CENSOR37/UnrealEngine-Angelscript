@@ -7,7 +7,6 @@
 
 namespace Audio
 {
-	struct FMixerSourceVoiceBuffer;
 	struct FMixerSourceVoiceFilterParams;
 	struct FMixerSourceVoiceInitParams;
 	class FMixerDevice;
@@ -117,6 +116,9 @@ namespace Audio
 		// Retrieves the envelope value of the source.
 		float GetEnvelopeValue() const;
 
+		// Retrieves final mixed Modulation value of the source.
+		float GetVolumeModulationValue() const;
+
 #if ENABLE_AUDIO_DEBUG
 		double GetCPUCoreUtilization() const;
 #endif // ENABLE_AUDIO_DEBUG
@@ -149,9 +151,6 @@ namespace Audio
 
 		// Set the source bus send levels
 		void SetAudioBusSendInfo(EBusSendType InBusSendType, uint32 AudioBusId, float BusSendLevel);
-
-		// Called when the source is a bus and needs to mix other sources together to generate output
-		void OnMixBus(FMixerSourceVoiceBuffer* OutMixerSourceBuffer);
 
 	private:
 

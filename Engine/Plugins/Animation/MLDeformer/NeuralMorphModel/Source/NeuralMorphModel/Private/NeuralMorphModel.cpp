@@ -48,9 +48,8 @@ UMLDeformerModelInstance* UNeuralMorphModel::CreateModelInstance(UMLDeformerComp
 
 UMLDeformerInputInfo* UNeuralMorphModel::CreateInputInfo()
 {
-	return NewObject<UNeuralMorphInputInfo>(this);
+	return NewObject<UNeuralMorphInputInfo>(this, NAME_None, RF_Transactional);
 }
-
 
 namespace
 {
@@ -270,6 +269,7 @@ void UNeuralMorphModel::PostLoad()
 {
 	Super::PostLoad();
 	UpdateMissingGroupNames();
+	check(SupportsGlobalModeOnly() ? Mode == ENeuralMorphMode::Global : true);
 }
 
 void UNeuralMorphModel::SetNeuralMorphNetwork(UNeuralMorphNetwork* Net)
@@ -323,6 +323,7 @@ void UNeuralMorphModel::GetAssetRegistryTags(FAssetRegistryTagsContext Context) 
 	Context.AddTag(FAssetRegistryTag("MLDeformer.NeuralMorphModel.RegularizationFactor", FString::Printf(TEXT("%f"), RegularizationFactor), FAssetRegistryTag::TT_Numerical));
 	Context.AddTag(FAssetRegistryTag("MLDeformer.NeuralMorphModel.SmoothLossBeta", FString::Printf(TEXT("%f"), SmoothLossBeta), FAssetRegistryTag::TT_Numerical));
 	Context.AddTag(FAssetRegistryTag("MLDeformer.NeuralMorphModel.EnableBoneMasks", bEnableBoneMasks ? TEXT("True") : TEXT("False"), FAssetRegistryTag::TT_Alphabetical));
+	Context.AddTag(FAssetRegistryTag("MLDeformer.NeuralMorphModel.UseDualQuaternions", SkinningMode == EMLDeformerSkinningMode::DualQuaternion ? TEXT("True") : TEXT("False"), FAssetRegistryTag::TT_Alphabetical));
 }
 
 #undef LOCTEXT_NAMESPACE

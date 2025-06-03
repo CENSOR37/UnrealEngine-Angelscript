@@ -6,6 +6,7 @@
 #include "Engine/Blueprint.h"
 #include "Math/RandomStream.h"
 #include "PCGComponent.h"
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
 #include "Helpers/PCGAsync.h"
 #include "Helpers/PCGHelpers.h"
@@ -28,6 +29,30 @@
 namespace PCGBlueprintConstants
 {
 	constexpr int32 RunawayResetFrequency = 1024;
+}
+
+FPCGContextBlueprintScope::FPCGContextBlueprintScope(FPCGContext* InContext)
+	: Context(InContext)
+{
+	if (Context)
+	{
+		// Make sure handle is not copied when calling ExecuteWithContext which creates a FPCGContext copy on the stack
+		ContextHandle = Context->Handle;
+		Context->Handle = nullptr;
+
+		// Similarly we don't want to register to GC-protection on release.
+		GraphExecutor = Context->GraphExecutor;
+		Context->GraphExecutor = nullptr;
+	}
+}
+
+FPCGContextBlueprintScope::~FPCGContextBlueprintScope()
+{
+	if (Context)
+	{
+		Context->Handle = ContextHandle;
+		Context->GraphExecutor = GraphExecutor;
+	}
 }
 
 #if WITH_EDITOR
@@ -373,10 +398,7 @@ void UPCGBlueprintSettings::SetupBlueprintEvent()
 #if WITH_EDITOR
 	if (BlueprintElementType)
 	{
-		if (UBlueprint* Blueprint = Cast<UBlueprint>(BlueprintElementType->ClassGeneratedBy))
-		{
-			Blueprint->OnChanged().AddUObject(this, &UPCGBlueprintSettings::OnBlueprintChanged);
-		}
+		FCoreUObjectDelegates::OnObjectsReplaced.AddUObject(this, &UPCGBlueprintSettings::OnObjectsReplaced);
 	}
 #endif
 }
@@ -386,10 +408,7 @@ void UPCGBlueprintSettings::TeardownBlueprintEvent()
 #if WITH_EDITOR
 	if (BlueprintElementType)
 	{
-		if (UBlueprint* Blueprint = Cast<UBlueprint>(BlueprintElementType->ClassGeneratedBy))
-		{
-			Blueprint->OnChanged().RemoveAll(this);
-		}
+		FCoreUObjectDelegates::OnObjectsReplaced.RemoveAll(this);
 	}
 #endif
 }
@@ -494,23 +513,32 @@ void UPCGBlueprintSettings::PostEditChangeProperty(FPropertyChangedEvent& Proper
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
 
-void UPCGBlueprintSettings::OnBlueprintChanged(UBlueprint* InBlueprint)
+void UPCGBlueprintSettings::OnObjectsReplaced(const TMap<UObject*, UObject*>& InOldToNewInstances)
 {
-	// When the blueprint changes, the element gets recreated, so we must rewire it here.
-	DirtyCache();
-	TeardownBlueprintElementEvent();
-	SetupBlueprintElementEvent();
-
-	// We are responsible for calling Initialize on the newly recreated element
-	if (BlueprintElementInstance)
+	if (!BlueprintElementInstance)
 	{
-		BlueprintElementInstance->Initialize();
+		return;
 	}
 
-	// Also, reconstruct overrides
-	InitializeCachedOverridableParams(/*bReset=*/true);
+	if (UObject* NewObject = InOldToNewInstances.FindRef(BlueprintElementInstance))
+	{
+		// When the blueprint changes, the element gets recreated, so we must rewire it here.
+		TeardownBlueprintElementEvent();
+		BlueprintElementInstance = Cast<UPCGBlueprintElement>(NewObject);
+		SetupBlueprintElementEvent();
+		
+		DirtyCache();
 
-	OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Settings);
+		if (BlueprintElementInstance)
+		{
+			BlueprintElementInstance->Initialize();
+		}
+
+		// Also, reconstruct overrides
+		InitializeCachedOverridableParams(/*bReset=*/true);
+
+		OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Settings);
+	}
 }
 
 void UPCGBlueprintSettings::OnBlueprintElementChanged(UPCGBlueprintElement* InElement)
@@ -807,16 +835,20 @@ bool FPCGExecuteBlueprintElement::ExecuteInternal(FPCGContext* InContext) const
 		/** Finally, execute the actual blueprint */
 		Context->BlueprintElementInstance->SetCurrentContext(Context);
 		
-		// When running outside of main thread make sure GC can't run (BP Nodes might create objects which can't happen while GC runs)
-		if(!IsInGameThread())
 		{
-			ensure(!Context->AsyncState.bIsRunningOnMainThread);
-			FGCScopeGuard Scope;
-			Context->BlueprintElementInstance->ExecuteWithContext(*Context, Context->InputData, Context->OutputData);
-		}
-		else
-		{
-			Context->BlueprintElementInstance->ExecuteWithContext(*Context, Context->InputData, Context->OutputData);
+			FPCGContextBlueprintScope BlueprintScope(Context);
+
+			// When running outside of main thread make sure GC can't run (BP Nodes might create objects which can't happen while GC runs)
+			if (!IsInGameThread())
+			{
+				ensure(!Context->AsyncState.bIsRunningOnMainThread);
+				FGCScopeGuard Scope;
+				Context->BlueprintElementInstance->ExecuteWithContext(*Context, Context->InputData, Context->OutputData);
+			}
+			else
+			{
+				Context->BlueprintElementInstance->ExecuteWithContext(*Context, Context->InputData, Context->OutputData);
+			}
 		}
 
 		Context->BlueprintElementInstance->SetCurrentContext(nullptr);
@@ -854,10 +886,11 @@ void FPCGExecuteBlueprintElement::PostExecuteInternal(FPCGContext* InContext) co
 		// Log info on outputs
 		for (int32 OutputIndex = 0; OutputIndex < Context->OutputData.TaggedData.Num(); ++OutputIndex)
 		{
-			const FPCGTaggedData& Output = Context->OutputData.TaggedData[OutputIndex];
-			if (const UPCGPointData* PointData = Cast<UPCGPointData>(Output.Data))
+			FPCGTaggedData& Output = Context->OutputData.TaggedData[OutputIndex];
+
+			if (const UPCGBasePointData* PointData = Cast<UPCGBasePointData>(Output.Data))
 			{
-				PCGE_LOG(Verbose, LogOnly, FText::Format(LOCTEXT("OutputPointInfo", "Output {0} has {1} points"), OutputIndex, PointData->GetPoints().Num()));
+				PCGE_LOG(Verbose, LogOnly, FText::Format(LOCTEXT("OutputPointInfo", "Output {0} has {1} points"), OutputIndex, PointData->GetNumPoints()));
 			}
 
 			// Important implementation note:
@@ -910,6 +943,15 @@ void FPCGExecuteBlueprintElement::PostExecuteInternal(FPCGContext* InContext) co
 						UObject* OuterObject = Metadata->GetParent()->GetOuter();
 						ReOuterToTransientPackageIfCreatedFromThis(OuterObject);
 						Metadata = Metadata->GetParent();
+					}
+				}
+
+				// @todo_pcg: expose PointArrayData to the Blueprint API but for now if we have PointArrayData enabled convert any PointData output to PointArrayData
+				if (CVarPCGEnablePointArrayData.GetValueOnAnyThread())
+				{
+					if (const UPCGPointData* PointData = Cast<UPCGPointData>(Output.Data))
+					{
+						Output.Data = PointData->ToPointArrayData(Context);
 					}
 				}
 			}
@@ -1081,13 +1123,11 @@ void FPCGBlueprintExecutionContext::AddExtraStructReferencedObjects(FReferenceCo
 	}
 }
 
-FPCGContext* FPCGExecuteBlueprintElement::Initialize(const FPCGDataCollection& InputData, TWeakObjectPtr<UPCGComponent> SourceComponent, const UPCGNode* Node)
+FPCGContext* FPCGExecuteBlueprintElement::Initialize(const FPCGInitializeElementParams& InParams)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGExecuteBlueprintElement::Initialize);
 	FPCGBlueprintExecutionContext* Context = new FPCGBlueprintExecutionContext();
-	Context->InputData = InputData;
-	Context->SourceComponent = SourceComponent;
-	Context->Node = Node;
+	Context->InitFromParams(InParams);
 
 	const UPCGBlueprintSettings* Settings = Context->GetInputSettings<UPCGBlueprintSettings>();
 	if (Settings && Settings->BlueprintElementInstance)
@@ -1095,9 +1135,9 @@ FPCGContext* FPCGExecuteBlueprintElement::Initialize(const FPCGDataCollection& I
 		Context->BlueprintElementInstance = CastChecked<UPCGBlueprintElement>(StaticDuplicateObject(Settings->BlueprintElementInstance, GetTransientPackage(), FName()));
 
 #if !WITH_EDITOR
-		if (SourceComponent.IsValid() && SourceComponent->GetOwner())
+		if (Context->ExecutionSource.IsValid())
 		{
-			Context->BlueprintElementInstance->SetInstanceWorld(SourceComponent->GetOwner()->GetWorld());
+			Context->BlueprintElementInstance->SetInstanceWorld(Context->ExecutionSource->GetExecutionState().GetWorld());
 		}
 #endif
 	}

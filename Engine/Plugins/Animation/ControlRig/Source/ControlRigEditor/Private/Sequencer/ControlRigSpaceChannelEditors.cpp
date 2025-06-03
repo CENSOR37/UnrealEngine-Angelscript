@@ -95,7 +95,7 @@ static FKeyHandle SequencerOpenSpaceSwitchDialog(UControlRig* ControlRig, TArray
 		Handle = FControlRigSpaceChannelHelpers::SequencerKeyControlRigSpaceChannel(ControlRig, Sequencer, Channel, SectionToKey, Time, RigHierarchy, ControlKey, SpaceKey);
 
 	})
-	.OnSpaceListChanged_Lambda([SelectedControls, ControlRig](URigHierarchy* InHierarchy, const FRigElementKey& InControlKey, const TArray<FRigElementKey>& InSpaceList)
+	.OnSpaceListChanged_Lambda([SelectedControls, ControlRig](URigHierarchy* InHierarchy, const FRigElementKey& InControlKey, const TArray<FRigElementKeyWithLabel>& InSpaceList)
 	{
 		check(SelectedControls.Contains(InControlKey));
 				
@@ -111,11 +111,11 @@ static FKeyHandle SequencerOpenSpaceSwitchDialog(UControlRig* ControlRig, TArray
 			ControlCustomization.RemovedSpaces.Reset();
 
 			// remember  the elements which are in the asset's available list but removed by the user
-			for (const FRigElementKey& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
+			for (const FRigElementKeyWithLabel& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
 			{
-				if (!ControlCustomization.AvailableSpaces.Contains(AvailableSpace))
+				if (ControlCustomization.AvailableSpaces.FindByKey(AvailableSpace.Key) == nullptr)
 				{
-					ControlCustomization.RemovedSpaces.Add(AvailableSpace);
+					ControlCustomization.RemovedSpaces.Add(AvailableSpace.Key);
 				}
 			}
 
@@ -671,8 +671,8 @@ static EControlRigContextChannelToKey GetCurrentTransformKeysAtThisTime(UControl
 void  FControlRigSpaceChannelHelpers::SequencerSpaceChannelKeyDeleted(UControlRig* ControlRig, ISequencer* Sequencer, FName ControlName, FMovieSceneControlRigSpaceChannel* Channel, UMovieSceneControlRigParameterSection* SectionToKey,
 	FFrameNumber TimeOfDeletion)
 {
-	if (bDoNotCompensate == true)
-	{
+	if (bDoNotCompensate == true || IsInGameThread() == false) //this may happen in an non game thread via a parallel for when we are deleting many channels
+	{															//if that's the case we assume the user may not want to compensate
 		return;
 	}
 	FMovieSceneControlRigSpaceBaseKey ExistingValue, PreviousValue;
@@ -1328,6 +1328,12 @@ void FControlRigSpaceChannelHelpers::CompensateIfNeeded(
 {
 	if (bDoNotCompensate == true)
 	{
+		return;
+	}
+
+	if (!ControlRig || ControlRig->IsEvaluating())
+	{
+		// avoid reentrant evaluation: space switching evaluates the rig at T-1, but this must not happen if it's already being evaluated.
 		return;
 	}
 

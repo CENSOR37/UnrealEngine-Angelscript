@@ -12,10 +12,7 @@
 
 #include "SceneCulling.ush"
 
-RWStructuredBuffer<float4> OutExplicitCellBoundsBuffer;
-
-
-void TransformAABB(float4x4 Transform, float3 Center, float3 Extent, inout float3 OutTransformedBoundsMin, inout float3 OutTransformedBoundsMax)
+FAabb TransformAABB(float4x4 Transform, float3 Center, float3 Extent)
 {
 	float3 NewCenter = mul(float4(Center, 1.0f), Transform).xyz;
 
@@ -23,86 +20,157 @@ void TransformAABB(float4x4 Transform, float3 Center, float3 Extent, inout float
 		+ abs(Extent.yyy * Transform[1].xyz)
 		+ abs(Extent.zzz * Transform[2].xyz);
 
-	OutTransformedBoundsMin = NewCenter - NewExtent;
-	OutTransformedBoundsMax = NewCenter + NewExtent;
+	FAabb Result;
+	Result.Min = NewCenter - NewExtent;
+	Result.Max = NewCenter + NewExtent;
+	return Result;
 }
 
-StructuredBuffer<uint> UpdatedCellIds;
-
-[numthreads(NUM_THREADS_PER_GROUP, 1, 1)]
-void ComputeExplicitCellBounds(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
+// pack a normalized FInstanceChunkAttributes to an uint2, using BitsPerElement for each dimension
+// rounds the upper bounds up, and the lower down to ensure conservative bounds.
+uint2 PackNormToUint2(FAabb NormAabb, uint BitsPerElement)
 {
-#if DO_FULL_REBUILD
-	const uint CellId = GetUnWrappedDispatchGroupId(GroupId);
+	checkSlow(all(NormAabb.Min >= 0.0f) && all(NormAabb.Min <= 1.0f));
+	checkSlow(all(NormAabb.Max >= 0.0f) && all(NormAabb.Max <= 1.0f));
 
-	if (CellId < MaxCells)
+	uint2 Result = {
+		PackNormToUintFloor(NormAabb.Min, BitsPerElement),
+		PackNormToUintCeil(NormAabb.Max, BitsPerElement)
+	};
+	return Result;
+}
+
+// pack a normalized FInstanceChunkAttributes to an uint2, using BitsPerElement for each dimension
+// rounds the upper bounds up, and the lower down to ensure conservative bounds.
+FPackedChunkAttributes PackNormToUint2(FInstanceChunkAttributes InstanceCellAttributes)
+{
+	FPackedChunkAttributes Result;
+	Result.Aabb = PackNormToUint2(InstanceCellAttributes.Aabb, SCENE_CULL_EXPLICIT_BOUNDS_BITS_PER_ELEMENT);
+	Result.InstanceDrawDistanceMinMaxSquared = InstanceCellAttributes.InstanceDrawDistanceMinMaxSquared;
+	Result.Aabb.x |= InstanceCellAttributes.AnyFlags << 24u;
+	return Result;
+}
+
+FInstanceChunkAttributes ThreadGroupReduce(FInstanceChunkAttributes InstanceCellAttributes, uint GroupThreadIndex)
+{
+	FInstanceChunkAttributes Result;
+	GroupMemoryBarrierWithGroupSync();
+	Result.Aabb.Min.x = ThreadGroupReduceMin(InstanceCellAttributes.Aabb.Min.x, GroupThreadIndex); 
+	GroupMemoryBarrierWithGroupSync();
+	Result.Aabb.Max.x = ThreadGroupReduceMax(InstanceCellAttributes.Aabb.Max.x, GroupThreadIndex); 
+
+	GroupMemoryBarrierWithGroupSync();
+	Result.Aabb.Min.y = ThreadGroupReduceMin(InstanceCellAttributes.Aabb.Min.y, GroupThreadIndex); 
+	GroupMemoryBarrierWithGroupSync();
+	Result.Aabb.Max.y = ThreadGroupReduceMax(InstanceCellAttributes.Aabb.Max.y, GroupThreadIndex); 
+
+	GroupMemoryBarrierWithGroupSync();
+	Result.Aabb.Min.z = ThreadGroupReduceMin(InstanceCellAttributes.Aabb.Min.z, GroupThreadIndex); 
+	GroupMemoryBarrierWithGroupSync();
+	Result.Aabb.Max.z = ThreadGroupReduceMax(InstanceCellAttributes.Aabb.Max.z, GroupThreadIndex); 
+	GroupMemoryBarrierWithGroupSync();
+
+	Result.InstanceDrawDistanceMinMaxSquared.x = ThreadGroupReduceMin(InstanceCellAttributes.InstanceDrawDistanceMinMaxSquared.x, GroupThreadIndex); 
+	GroupMemoryBarrierWithGroupSync();
+	Result.InstanceDrawDistanceMinMaxSquared.y = ThreadGroupReduceMax(InstanceCellAttributes.InstanceDrawDistanceMinMaxSquared.y, GroupThreadIndex); 
+	GroupMemoryBarrierWithGroupSync();
+	Result.AnyFlags = ThreadGroupReduceOr(InstanceCellAttributes.AnyFlags, GroupThreadIndex); 
+	GroupMemoryBarrierWithGroupSync();
+	return Result;
+}
+
+void ProcessInstance(uint InstanceId, FDFVector3 WorldToBlockRelativeTranslation, inout FInstanceChunkAttributes InOutAttributes)
+{
+	uint PrimitiveId = 0u;
+	uint InstanceFlags = 0u;
+	LoadInstancePrimitiveIdAndFlags(InstanceId, PrimitiveId, InstanceFlags);
+
+	if (PrimitiveId != INVALID_PRIMITIVE_ID)
 	{
-#else
-	const uint CellIdIndex = GetUnWrappedDispatchGroupId(GroupId);
+		FInstanceSceneData InstanceData = GetInstanceSceneDataUnchecked(InstanceId);
+		float4x4 LocalToBlockRelativeWorld = DFFastMultiplyTranslationDemote(InstanceData.LocalToWorld, WorldToBlockRelativeTranslation);
+		FAabb RelBounds = TransformAABB(LocalToBlockRelativeWorld, InstanceData.LocalBoundsCenter, InstanceData.LocalBoundsExtent);
+		InOutAttributes.Aabb.Min = min(InOutAttributes.Aabb.Min, RelBounds.Min);
+		InOutAttributes.Aabb.Max = max(InOutAttributes.Aabb.Max, RelBounds.Max);
 
-	if (CellIdIndex < MaxCells)
-	{
-		uint CellId = UpdatedCellIds[CellIdIndex];
-#endif
-		FSceneHiearchyCellData CellData = GetSceneHiearchyCellData(CellId, /*bAllowExplicitBounds*/ false);
-
-		float3 BoundsMin = float3(POSITIVE_INFINITY, POSITIVE_INFINITY, POSITIVE_INFINITY);
-		float3 BoundsMax = float3(NEGATIVE_INFINITY, NEGATIVE_INFINITY, NEGATIVE_INFINITY);
-
-		FDFVector3 WorldToBlockRelativeTranslation = DFNegate(CellData.BlockData.WorldPos);
-
-		FCellHeader CellHeader = GetCellHeader(CellId);
-		for (uint Index = 0u; Index < CellHeader.NumItemChunks; ++Index)
+		FPrimitiveSceneData PrimitiveData = GetPrimitiveData(InstanceData.PrimitiveId);
+		const bool bDrawDistance = (PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_INSTANCE_DRAW_DISTANCE_CULL) != 0u;
+		if (bDrawDistance)
 		{
-			uint PackedItemChunkDesc = InstanceHierarchyItemChunks[CellHeader.ItemChunksOffset + Index];
-
-			bool bIsRLEPackedChunk = false;
-			uint GroupNumInstances =  UnpackChunkInstanceCount(PackedItemChunkDesc, bIsRLEPackedChunk);
-
-			if (GroupThreadIndex >= GroupNumInstances)
-			{
-				continue;
-			}
-
-			uint InstanceId = UnpackChunkInstanceId(bIsRLEPackedChunk, PackedItemChunkDesc, GroupThreadIndex);
-
-			uint PrimitiveId;
-			uint InstanceFlags;
-			LoadInstancePrimitiveIdAndFlags(InstanceId, Scene.GPUScene.InstanceDataSOAStride, PrimitiveId, InstanceFlags);
-
-			if (PrimitiveId == INVALID_PRIMITIVE_ID)
-			{
-				continue;
-			}
-
-			FInstanceSceneData InstanceData = GetInstanceSceneData(InstanceId, Scene.GPUScene.InstanceDataSOAStride, false);
-			
-			float3 RelBoundsMin;
-			float3 RelBoundsMax;
-
-			float4x4 LocalToBlockRelativeWorld = DFFastMultiplyTranslationDemote(InstanceData.LocalToWorld, WorldToBlockRelativeTranslation);
-			TransformAABB(LocalToBlockRelativeWorld, InstanceData.LocalBoundsCenter, InstanceData.LocalBoundsExtent, RelBoundsMin, RelBoundsMax);
-			BoundsMin = min(BoundsMin, RelBoundsMin);
-			BoundsMax = max(BoundsMax, RelBoundsMax);
-
-			// TODO: Maybe do a group reduce here & store per chunk bounds as well? TBD Per chunk is a lot more data, and also more logic in the unpack may lead to very unbalanced workloads
-			//       Also, if implementing this it would make more sense to go wide over the chunks & then reduce the final values (atomically, probably).
+			InOutAttributes.InstanceDrawDistanceMinMaxSquared.x = min(InOutAttributes.InstanceDrawDistanceMinMaxSquared.x, PrimitiveData.InstanceDrawDistanceMinMaxSquared.x);
+			InOutAttributes.InstanceDrawDistanceMinMaxSquared.y = max(InOutAttributes.InstanceDrawDistanceMinMaxSquared.y, PrimitiveData.InstanceDrawDistanceMinMaxSquared.y);
 		}
-
-		float3 GroupBoundsMin = BoundsMin;
-		float3 GroupBoundsMax = BoundsMax;
-
-		if (CellHeader.NumItemChunks > 0)
+		else
 		{
-			GroupBoundsMin = float3(ThreadGroupReduceMin(BoundsMin.x, GroupThreadIndex), ThreadGroupReduceMin(BoundsMin.y, GroupThreadIndex), ThreadGroupReduceMin(BoundsMin.z, GroupThreadIndex)); 
-			GroupBoundsMax = float3(ThreadGroupReduceMax(BoundsMax.x, GroupThreadIndex), ThreadGroupReduceMax(BoundsMax.y, GroupThreadIndex), ThreadGroupReduceMax(BoundsMax.z, GroupThreadIndex)); 
+			InOutAttributes.InstanceDrawDistanceMinMaxSquared.x = 0.0f;
+			InOutAttributes.InstanceDrawDistanceMinMaxSquared.y = POSITIVE_INFINITY;
 		}
-
-		if (GroupThreadIndex == 0)
+		if ((PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_CAST_SHADOWS) != 0u)
 		{
-			// TODO: Pack into far fewer bits! The bounds are _cell_ relative and thus need very few bits
-			OutExplicitCellBoundsBuffer[CellId * 2 + 0] = float4((GroupBoundsMin + GroupBoundsMax) * 0.5f - CellData.LocalBoundsCenter, CellId);
-			OutExplicitCellBoundsBuffer[CellId * 2 + 1] = float4((GroupBoundsMax - GroupBoundsMin) * 0.5f, CellId);
-		}
+			InOutAttributes.AnyFlags |= PCAF_ANY_CAST_SHADOW;
+		}	
 	}
 }
+
+#ifdef ComputeExplicitChunkBounds
+
+int DirtyChunkCount;
+StructuredBuffer<uint2> DirtyChunkBoundsData;
+RWStructuredBuffer<FPackedChunkAttributes> OutExplicitChunkBoundsBuffer;
+RWStructuredBuffer<uint> OutExplicitChunkCellIdsBuffer;
+
+[numthreads(NUM_THREADS_PER_GROUP, 1, 1)]
+void ComputeExplicitChunkBounds(uint3 GroupId : SV_GroupID, uint GroupThreadIndex : SV_GroupIndex)
+{
+	const uint ChunkIdIndex = GetUnWrappedDispatchGroupId(GroupId);
+
+	if (ChunkIdIndex >= DirtyChunkCount)
+	{
+		return;
+	}
+	uint CellId  = DirtyChunkBoundsData[ChunkIdIndex].x;
+	uint ChunkId = DirtyChunkBoundsData[ChunkIdIndex].y;
+
+	// Load cell data
+	FSceneHiearchyCellData CellData = GetSceneHiearchyCellData(CellId);
+	FDFVector3 WorldToBlockRelativeTranslation = DFNegate(CellData.BlockData.WorldPos);
+
+	// Load chunk bounds (max 64)
+	uint PackedItemChunkDesc = InstanceHierarchyItemChunks[ChunkId];
+
+	bool bIsRLEPackedChunk = false;
+	uint ChunkNumInstances =  UnpackChunkInstanceCount(PackedItemChunkDesc, bIsRLEPackedChunk);
+
+	FInstanceChunkAttributes Attribs;
+	Attribs.Aabb.Min = float3(POSITIVE_INFINITY, POSITIVE_INFINITY, POSITIVE_INFINITY);
+	Attribs.Aabb.Max = float3(NEGATIVE_INFINITY, NEGATIVE_INFINITY, NEGATIVE_INFINITY);
+	Attribs.InstanceDrawDistanceMinMaxSquared = float2(POSITIVE_INFINITY, 0.0f);
+	Attribs.AnyFlags = 0u;
+
+	if (GroupThreadIndex < ChunkNumInstances)
+	{
+		uint InstanceId = UnpackChunkInstanceId(bIsRLEPackedChunk, PackedItemChunkDesc, GroupThreadIndex);
+		ProcessInstance(InstanceId, WorldToBlockRelativeTranslation, Attribs);
+	}
+
+	FInstanceChunkAttributes GroupAttribs = ThreadGroupReduce(Attribs, GroupThreadIndex);
+
+	if (GroupThreadIndex == 0)
+	{
+		// store offset from min corner instead of center to get positive range [0, CellData.LocalBoundsExtent * 2]
+		float3 CellMin = CellData.LocalBoundsCenter - CellData.LocalBoundsExtent;
+
+		// min/max in positive range [0, CellData.LocalBoundsExtent * 2] -> normalized [0,1.0f)
+		FInstanceChunkAttributes CellRelativeNorm;
+		CellRelativeNorm.Aabb.Min = saturate((GroupAttribs.Aabb.Min - CellMin) / (CellData.LocalBoundsExtent * 2.0f));
+		CellRelativeNorm.Aabb.Max = saturate((GroupAttribs.Aabb.Max - CellMin) / (CellData.LocalBoundsExtent * 2.0f));
+		
+		CellRelativeNorm.InstanceDrawDistanceMinMaxSquared = GroupAttribs.InstanceDrawDistanceMinMaxSquared;
+		CellRelativeNorm.AnyFlags = GroupAttribs.AnyFlags;
+
+		OutExplicitChunkBoundsBuffer[ChunkId] = PackNormToUint2(CellRelativeNorm);
+		OutExplicitChunkCellIdsBuffer[ChunkId] = CellId;
+	}
+}
+
+#endif // ComputeExplicitChunkBounds

@@ -465,16 +465,10 @@ class AddressComboBox(NonScrollableComboBox):
         if self.resolving:
             return False
 
-        try:
-            self.runnable.signals.result.disconnect(self.on_resolver_result)
-        except RuntimeError:
-            pass  # non-existent signal connections raise (seems excessive)
-
         name = self.lineEdit().text()
         self.runnable = AddressComboBox.ResolverRunnable(name)
         self.runnable.signals.result.connect(self.on_resolver_result)
         QtCore.QThreadPool.globalInstance().start(self.runnable)
-        LOGGER.debug(f'starting resolve: "{name}"')
         self.resolving = True
         return True
 
@@ -513,8 +507,6 @@ class AddressComboBox(NonScrollableComboBox):
             # Resolver result was stale, issue a new one
             self.start_resolve()
             return
-
-        LOGGER.debug(f'resolved: "{", ".join(addrs)}"')
 
         if len(addrs) == 0:
             set_qt_property(self, 'validation', 'invalid')

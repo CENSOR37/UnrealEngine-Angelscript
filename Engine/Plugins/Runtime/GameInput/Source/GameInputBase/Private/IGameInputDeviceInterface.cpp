@@ -63,19 +63,47 @@ void IGameInputDeviceInterface::Initialize()
 
 void IGameInputDeviceInterface::Tick(float DeltaTime)
 {
-	// Required by IInputDevice
+#if GAME_INPUT_SUPPORT
+
+	FScopeLock Lock(&DeviceInfoCS);
+
+	// At this point we normally will have a valid game input object.
+	// However, during boot it may be still getting created in the background, 
+	// so early exit in that case.
+	if (!GameInput)
+	{
+		return;
+	}
+	
+	// Process any input devices so long as we are not constrained
+	if (!bIsAppCurrentlyConstrained)
+	{
+		// Handle any device connection/disconnection state changes first before attempting to process any devices
+		ProcessDeferredDeviceConnectionChanges();
+	}
+	
+#endif // GAME_INPUT_SUPPORT
 }
 
 void IGameInputDeviceInterface::SendControllerEvents()
 {
 #if GAME_INPUT_SUPPORT
 
-	ensureAlwaysMsgf(bWasinitialized, TEXT("A Game Input Device was not initalized. You must call IGameInputDeviceInterface::Initialize after creating a new device!"));
+	// At this point we normally will have a valid game input object.
+	// However, during boot it may be still getting created in the background, 
+	// so early exit in that case.
+	
+	if (!bWasinitialized)
+	{
+		return;
+	}
+	
+	if (!GameInput)
+	{
+		return;
+	}
 
 	FScopeLock Lock(&DeviceInfoCS);
-
-	// At this point we should always have a valid Game Input object
-	check(GameInput);
 
 	// On the first update coming back from being constrained, we want to reset
 	// the state of inputs
@@ -87,9 +115,6 @@ void IGameInputDeviceInterface::SendControllerEvents()
 	// Process any input devices so long as we are not constrained
 	if (!bIsAppCurrentlyConstrained)
 	{
-		// Handle any device connection/disconnection state changes first before attempting to process any devices
-		ProcessDeferredDeviceConnectionChanges();
-		
 		// A map of Platform users to a bitmask of any reading kinds that were processed this frame.
 		// This is used by the devices to keep track of which users had which readings, and use that
 		// state to determine if we can process a given reading.

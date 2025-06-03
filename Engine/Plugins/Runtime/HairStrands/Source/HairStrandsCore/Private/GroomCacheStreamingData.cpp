@@ -8,6 +8,7 @@
 #include "GroomPluginSettings.h"
 #include "Misc/ScopeLock.h"
 #include "Serialization/MemoryReader.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
 
 DEFINE_LOG_CATEGORY(LogGroomCacheStreaming);
 
@@ -168,7 +169,7 @@ void FGroomCacheStreamingData::UpdateStreamingStatus(bool bAsyncDeletionAllowed)
 			}
 
 			// If not requested yet, then request a load
-			if (!ChunksRequested.Contains(NeededIndex))
+			if (!ChunksRequested.Contains(NeededIndex) && GroomCache->GetChunks().IsValidIndex(NeededIndex))
 			{
 				const FGroomCacheChunk& Chunk = GroomCache->GetChunks()[NeededIndex];
 
@@ -226,6 +227,7 @@ void FGroomCacheStreamingData::UpdateStreamingStatus(bool bAsyncDeletionAllowed)
 				
 				// Start the read request
 				EAsyncIOPriorityAndFlags AsyncIOPriority = AIOP_BelowNormal;
+				TRACE_IOSTORE_METADATA_SCOPE_TAG("GroomCache");
 				ResidentChunk.IORequest = Chunk.BulkData.CreateStreamingRequest(AsyncIOPriority, &AsyncFileCallBack, nullptr);
 				if (!ResidentChunk.IORequest)
 				{
@@ -450,9 +452,10 @@ void FGroomCacheStreamingData::UnmapAnimationData(uint32 ChunkIndex)
 	FScopeLock Lock(&CriticalSection);
 
 	FResidentGroomCacheChunk* ResidentChunk = Chunks.Find(ChunkIndex);
-	if (ResidentChunk != nullptr )
+	// If the unmap is done from RT and GT at the same time (init resource...) even if the critical section is preventing a race condition
+	// we could end up with already a refcount = 0 in that function
+	if (ResidentChunk != nullptr && ResidentChunk->Refcount > 0)
 	{
-		checkf(ResidentChunk->Refcount > 0, TEXT("Map/Unmap out of balance. Make sure you unmap once fore every map."));
 		checkf(ChunksAvailable.Contains(ChunkIndex) || ChunksEvicted.Contains(ChunkIndex), TEXT("Tried to unmap a chunk in an invalid state."));
 		--ResidentChunk->Refcount;
 	}

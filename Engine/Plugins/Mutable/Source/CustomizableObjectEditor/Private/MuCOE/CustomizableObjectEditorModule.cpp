@@ -2,6 +2,7 @@
 
 #include "MuCOE/CustomizableObjectEditorModule.h"
 
+#include "Animation/AnimBlueprint.h"
 #include "AssetToolsModule.h"
 #include "GameFramework/Pawn.h"
 #include "ISettingsModule.h"
@@ -27,12 +28,15 @@
 #include "MuCOE/CustomizableObjectIdentifierCustomization.h"
 #include "MuCOE/CustomizableObjectInstanceEditor.h"
 #include "MuCOE/CustomizableObjectInstanceFactory.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroDetails.h"
 #include "MuCOE/CustomizableObjectVersionBridge.h"
 #include "MuCOE/CustomizableObjectNodeObjectGroupDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeCopyMaterial.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeExternalPin.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeExternalPinDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeLayoutBlocks.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMacroInstanceDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterial.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshSectionDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierEditMeshSection.h"
@@ -52,6 +56,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierClipWithUVMask.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierClipDeform.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierTransformInMesh.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshMorph.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshMorphDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshReshapeCommon.h"
@@ -59,18 +64,28 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeObjectDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObjectGroup.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeDetails.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeParameterDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeProjectorConstant.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeProjectorParameterDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMeshDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticMesh.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameter.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameterDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTableDetails.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeTunnel.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentMeshDetails.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeVariation.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeTexture.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureVariation.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeTextureProject.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeTextureTransform.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeAnimationPose.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeCurve.h"
 #include "MuCOE/Widgets/CustomizableObjectVariationCustomization.h"
 #include "MuCOE/Widgets/CustomizableObjectLODReductionSettings.h"
+#include "MuCOE/Widgets/CustomizableObjectNodeTableCompilationFilterEditor.h"
 #include "PropertyEditorModule.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "MuCO/CustomizableObjectInstance.h"
@@ -81,10 +96,16 @@
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/CustomizableObjectInstanceBaker.h"
 #include "Editor.h"
+#include "MuCO/CustomizableObjectCustomVersion.h"
+#include "MuCO/CustomizableObjectInstancePrivate.h"
 #include "MuCO/CustomizableObjectSystemPrivate.h"
+#include "MuCOE/CompileRequest.h"
 #include "MuCOE/CustomizableObjectGraph.h"
 #include "Nodes/CustomizableObjectNodeComponentMeshDetails.h"
 #include "Nodes/CustomizableObjectNodeModifierTransformInMeshDetails.h"
+#include "MuCOE/GenerateMutableSource/GenerateMutableSourceTable.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+
 
 class AActor;
 class FString;
@@ -94,110 +115,44 @@ class ICustomizableObjectInstanceEditor;
 class IToolkitHost;
 class UObject;
 
+#define LOCTEXT_NAMESPACE "MutableSettings"
+
 
 const FName CustomizableObjectEditorAppIdentifier = FName(TEXT("CustomizableObjectEditorApp"));
 const FName CustomizableObjectInstanceEditorAppIdentifier = FName(TEXT("CustomizableObjectInstanceEditorApp"));
 const FName CustomizableObjectDebuggerAppIdentifier = FName(TEXT("CustomizableObjectDebuggerApp"));
+const FName CustomizableObjectMacroLibraryEditorAppIdentifier = FName(TEXT("CustomizableObjectMacroLibraryApp"));
 
-#define LOCTEXT_NAMESPACE "MutableSettings"
 
 /** Max timespan in days before a Saved/MutableStreamedDataEditor file is deleted. */
 constexpr int32 MaxAccessTimespan = 30;
 
-constexpr float ShowOnScreenCompileWarningsTickerTime = 1.0f;
+TAutoConsoleVariable<bool> CVarMutableDerivedDataCacheUsage(
+	TEXT("mutable.DerivedDataCacheUsage"),
+	true,
+	TEXT("Derived data cache access for compiled data.")
+	TEXT("true - Allows DDC access according to the DDC policies specified in the plugin settings."),
+	ECVF_Default);
 
+IMPLEMENT_MODULE( FCustomizableObjectEditorModule, CustomizableObjectEditor );
 
-void ShowOnScreenCompileWarnings()
+// TODO UE-226453: UPackage and FAssetPackageData originally had an FGuid PackageGuid, but this was changed to
+// FIoHash PackageSavedHash for SavePackage determinism. We wrote our ParticipatingObject change detection in terms of
+// PackageGuid, and we need to instead save and compare FIoHashes. Change our TMap<FName,FGuid> into
+// TMap<FName,FIoHash>. In the meantime, we change the format back to an FGuid by truncating the FIoHash.
+static FGuid TruncatePackageSavedHash(const FIoHash& PackageSavedHash)
 {
-	TSet<const UCustomizableObject*> Objects;
-	
-	for (TObjectIterator<UCustomizableObjectInstanceUsage> CustomizableObjectInstanceUsage; CustomizableObjectInstanceUsage; ++CustomizableObjectInstanceUsage)
-	{
-		if (!IsValid(*CustomizableObjectInstanceUsage) || CustomizableObjectInstanceUsage->IsTemplate())
-		{
-			continue;
-		}
-		
-		const UCustomizableObjectInstance* Instance = CustomizableObjectInstanceUsage->GetCustomizableObjectInstance();
-		if (!Instance)
-		{
-			continue;
-		}
-
-		const UCustomizableObject* Object = Cast<UCustomizableObject>(Instance->GetCustomizableObject());
-		if (!Object)
-		{
-			continue;
-		}
-		
-		const USkeletalMeshComponent* Parent = Cast<USkeletalMeshComponent>(CustomizableObjectInstanceUsage->GetAttachParent());
-		if (!Parent)
-		{
-			continue;
-		}
-
-		const UWorld* World = Parent->GetWorld();
-		if (!World)
-		{
-			continue;
-		}
-
-		if (World->WorldType != EWorldType::PIE)
-		{
-			continue;
-		}
-
-		Objects.Add(Object);
-	}
-
-	for (const UCustomizableObject* Object : Objects)
-	{
-		if (Object->GetPrivate()->Status.Get() != FCustomizableObjectStatus::EState::ModelLoaded)
-		{
-			continue;
-		}
-	
-		// Show a warning if the compilation was not done with optimizations.
-		const uint64 KeyCompiledWithOptimization = reinterpret_cast<uint64>(Object);
-		if (!Object->GetPrivate()->GetModelResources().bIsCompiledWithOptimization)
-		{
-			FString Msg = FString::Printf(TEXT("Customizable Object [%s] was compiled without optimization."), *Object->GetName());
-			GEngine->AddOnScreenDebugMessage(KeyCompiledWithOptimization, ShowOnScreenCompileWarningsTickerTime * 2.0f, FColor::Yellow, Msg);
-		}
-		else
-		{
-			GEngine->RemoveOnScreenDebugMessage(KeyCompiledWithOptimization);
-		}
-		
-		const uint64 KeyCompiledOutOfDate = reinterpret_cast<uint64>(Object) + KEY_OFFSET_COMPILATION_OUT_OF_DATE; // Offset added to avoid collision with bIsCompiledWithOptimization warning
-		TArray<FName> OutOfDatePackages;
-		TArray<FName> AddedPackages;
-		TArray<FName> RemovedPackages;
-		bool bReleaseVersion;
-		if (Object->GetPrivate()->IsCompilationOutOfDate(true, OutOfDatePackages, AddedPackages, RemovedPackages, bReleaseVersion))
-		{
-			FString Msg = FString::Printf(TEXT("Customizable Object [%s] compilation out of date. See the Output Log for more information."), *Object->GetName());
-			GEngine->AddOnScreenDebugMessage(KeyCompiledOutOfDate, ShowOnScreenCompileWarningsTickerTime * 2.0f, FColor::Yellow, Msg);
-			
-			if (!GEngine->OnScreenDebugMessageExists(KeyCompiledOutOfDate))
-			{
-				UE_LOG(LogMutable, Display, TEXT("Customizable Object [%s] compilation out of date. Changes since last compilation:"), *Object->GetName());
-
-				PrintParticipatingPackagesDiff(OutOfDatePackages, AddedPackages, RemovedPackages, bReleaseVersion);
-			}
-		}
-		else
-		{
-			GEngine->RemoveOnScreenDebugMessage(KeyCompiledOutOfDate);
-		}
-	}
+	FGuid Result;
+	static_assert(sizeof(Result) < sizeof(PackageSavedHash.GetBytes()), "We copy sizeof(FGuid) bytes from FIoHash.GetBytes");
+	FMemory::Memcpy(&Result, PackageSavedHash.GetBytes(), sizeof(Result));
+	return Result;
 }
 
 void DeleteUnusedMutableStreamedDataEditorFiles()
 {
 	const FDateTime CurrentTime = FDateTime::Now();
 
-	const FString CompiledDataFolder = UCustomizableObjectPrivate::GetCompiledDataFolderPath();
+	const FString CompiledDataFolder = GetCompiledDataFolderPath();
 	const FString FileExtension = TEXT(".mut");
 
 	TArray<FString> Files;
@@ -222,19 +177,62 @@ void DeleteUnusedMutableStreamedDataEditorFiles()
 	}
 }
 
-
-IMPLEMENT_MODULE( FCustomizableObjectEditorModule, CustomizableObjectEditor );
-
-
-static void* CustomMalloc(std::size_t Size_t, uint32_t Alignment)
+int32 ConvertOptimizationLevel(ECustomizableObjectOptimizationLevel OptimizationLevel)
 {
-	return FMemory::Malloc(Size_t, Alignment);
+	switch (OptimizationLevel)
+	{
+	case ECustomizableObjectOptimizationLevel::None:
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	case ECustomizableObjectOptimizationLevel::Minimal:
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		return 0;
+
+	case ECustomizableObjectOptimizationLevel::Maximum:
+		return UE_MUTABLE_MAX_OPTIMIZATION;
+		
+	default:
+		unimplemented();
+		return 0;
+	}
 }
 
 
-static void CustomFree(void* mem)
+TMap<FString, FString> GetCompileOnlySelectedParameters(const UCustomizableObjectInstance& Instance)
 {
-	return FMemory::Free(mem);
+	TMap<FString, FString> Parameters;
+	
+	const TArray<FCustomizableObjectIntParameterValue>& IntParameters = Instance.GetPrivate()->GetDescriptor().GetIntParameters();
+	Parameters.Reserve(IntParameters.Num());
+
+	for (const FCustomizableObjectIntParameterValue& IntParam : IntParameters)
+	{
+		Parameters.Add(IntParam.ParameterName, IntParam.ParameterValueName);
+	}
+
+	return Parameters;
+}
+
+
+UE::DerivedData::ECachePolicy ConvertDerivedDataCachePolicy(ECustomizableObjectDDCPolicy InPolicy)
+{
+	switch (InPolicy)
+	{
+	case ECustomizableObjectDDCPolicy::Default: return UE::DerivedData::ECachePolicy::Default;
+	case ECustomizableObjectDDCPolicy::Local: return UE::DerivedData::ECachePolicy::Local;
+	default: return UE::DerivedData::ECachePolicy::None;
+	}
+}
+
+
+UE::DerivedData::ECachePolicy GetDerivedDataCachePolicyForEditor()
+{
+	if (UCustomizableObjectSystem::IsCreated() && CVarMutableDerivedDataCacheUsage.GetValueOnAnyThread())
+	{
+		UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstance();
+		return ConvertDerivedDataCachePolicy(System->GetPrivate()->EditorSettings.EditorDerivedDataCachePolicy);
+	}
+
+	return UE::DerivedData::ECachePolicy::None;
 }
 
 
@@ -269,21 +267,30 @@ void FCustomizableObjectEditorModule::StartupModule()
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeMaterial::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeMeshSectionDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeSkeletalMesh::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeSkeletalMeshDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeStaticMesh::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeDetails::MakeInstance));
+	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeMeshParameter::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeMeshParameterDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeTable::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeTableDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeComponentMesh::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeComponentMeshDetails::MakeInstance));
+	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeMacroInstance::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeMacroInstanceDetails::MakeInstance));
+	RegisterCustomDetails(PropertyModule, UCustomizableObjectNodeParameter::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectNodeParameterDetails::MakeInstance));
 
 	// Other Objects
 	RegisterCustomDetails(PropertyModule, UCustomizableObject::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomizableObjectInstance::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableInstanceDetails::MakeInstance));
 	RegisterCustomDetails(PropertyModule, UCustomSettings::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectCustomSettingsDetails::MakeInstance));
+	RegisterCustomDetails(PropertyModule, UCustomizableObjectMacro::StaticClass(), FOnGetDetailCustomizationInstance::CreateStatic(&FCustomizableObjectMacroDetails::MakeInstance));
+
+	// We need to cache those two FNames as if we want to get them on "ShutdownModule" we get "None" FNames and an ASAN error in Linux.
+	MeshReshapeBoneReferenceUStructName = FMeshReshapeBoneReference::StaticStruct()->GetFName();
+	BoneToRemoveUStructName = FBoneToRemove::StaticStruct()->GetFName();
 
 	// Custom properties
 	PropertyModule.RegisterCustomPropertyTypeLayout("CustomizableObjectIdentifier", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectIdentifierCustomization::MakeInstance));
-	PropertyModule.RegisterCustomPropertyTypeLayout(FMeshReshapeBoneReference::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FMeshReshapeBonesReferenceCustomization::MakeInstance));
-	PropertyModule.RegisterCustomPropertyTypeLayout(FBoneToRemove::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectLODReductionSettings::MakeInstance));
+	PropertyModule.RegisterCustomPropertyTypeLayout(MeshReshapeBoneReferenceUStructName, FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FMeshReshapeBonesReferenceCustomization::MakeInstance));
+	PropertyModule.RegisterCustomPropertyTypeLayout(BoneToRemoveUStructName, FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectLODReductionSettings::MakeInstance));
 	PropertyModule.RegisterCustomPropertyTypeLayout(NAME_StrProperty, FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectStateParameterSelector::MakeInstance), MakeShared<FStatePropertyTypeIdentifier>());
 	PropertyModule.RegisterCustomPropertyTypeLayout(FCustomizableObjectVariation::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectVariationCustomization::MakeInstance));
 	PropertyModule.RegisterCustomPropertyTypeLayout(FCustomizableObjectTextureVariation::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectVariationCustomization::MakeInstance));
+	PropertyModule.RegisterCustomPropertyTypeLayout(FTableNodeCompilationFilter::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FCustomizableObjectNodeTableCompilationFilterEditor::MakeInstance));
 
 	PropertyModule.NotifyCustomizationModuleChanged();
 
@@ -306,13 +313,7 @@ void FCustomizableObjectEditorModule::StartupModule()
 		TEXT("mutable.OpenCOIE"),
 		TEXT("Looks for a Customizable Object Instance within the player pawn and opens its Customizable Object Instance Editor. Specify slot ID to control which component is edited."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&FCustomizableObjectEditorModule::OpenCOIE));
-
-	WarningsTickerHandle = FTSTicker::GetCoreTicker().AddTicker(TEXT("ShowOnScreenCompileWarnings"), ShowOnScreenCompileWarningsTickerTime, [](float)
-	{
-		ShowOnScreenCompileWarnings();
-		return true;
-	});
-
+	
 	FEditorDelegates::PreBeginPIE.AddRaw(this, &FCustomizableObjectEditorModule::OnPreBeginPIE);
 }
 
@@ -320,9 +321,7 @@ void FCustomizableObjectEditorModule::StartupModule()
 void FCustomizableObjectEditorModule::ShutdownModule()
 {
 	FEditorDelegates::PreBeginPIE.RemoveAll(this);
-
-	check(Compiler.GetNumRemainingWork() == 0);
-
+	
 	if( FModuleManager::Get().IsModuleLoaded( "PropertyEditor" ) )
 	{
 		FPropertyEditorModule& PropertyModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
@@ -335,8 +334,8 @@ void FCustomizableObjectEditorModule::ShutdownModule()
 
 		// Unregister Custom properties
 		PropertyModule.UnregisterCustomPropertyTypeLayout("CustomizableObjectIdentifier");
-		PropertyModule.UnregisterCustomPropertyTypeLayout(FMeshReshapeBoneReference::StaticStruct()->GetFName());
-		PropertyModule.UnregisterCustomPropertyTypeLayout(FBoneToRemove::StaticStruct()->GetFName());
+		PropertyModule.UnregisterCustomPropertyTypeLayout(MeshReshapeBoneReferenceUStructName);
+		PropertyModule.UnregisterCustomPropertyTypeLayout(BoneToRemoveUStructName);
 		PropertyModule.UnregisterCustomPropertyTypeLayout(NAME_StrProperty);
 
 		PropertyModule.NotifyCustomizationModuleChanged();
@@ -348,8 +347,6 @@ void FCustomizableObjectEditorModule::ShutdownModule()
 	FCoreDelegates::OnPostEngineInit.RemoveAll(this);
 
 	FCustomizableObjectEditorStyle::Shutdown();
-
-	FTSTicker::GetCoreTicker().RemoveTicker(WarningsTickerHandle);
 }
 
 
@@ -372,7 +369,9 @@ bool FCustomizableObjectEditorModule::HandleSettingsSaved()
 		CompileSettings.bEnableAutomaticCompilation = CustomizableObjectSettings->bEnableAutomaticCompilation;
 		CompileSettings.bCompileObjectsSynchronously = CustomizableObjectSettings->bCompileObjectsSynchronously;
 		CompileSettings.bCompileRootObjectsOnStartPIE = CustomizableObjectSettings->bCompileRootObjectsOnStartPIE;
-		
+		CompileSettings.EditorDerivedDataCachePolicy = CustomizableObjectSettings->EditorDerivedDataCachePolicy;
+		CompileSettings.CookDerivedDataCachePolicy = CustomizableObjectSettings->CookDerivedDataCachePolicy;
+
 		UCustomizableObjectSystem::GetInstance()->EditorSettingsChanged(CompileSettings);
 	}
 
@@ -407,7 +406,9 @@ void FCustomizableObjectEditorModule::RegisterSettings()
 				CompileSettings.bEnableAutomaticCompilation = CustomizableObjectSettings->bEnableAutomaticCompilation;
 				CompileSettings.bCompileObjectsSynchronously = CustomizableObjectSettings->bCompileObjectsSynchronously;
 				CompileSettings.bCompileRootObjectsOnStartPIE = CustomizableObjectSettings->bCompileRootObjectsOnStartPIE;
-				
+				CompileSettings.EditorDerivedDataCachePolicy = CustomizableObjectSettings->EditorDerivedDataCachePolicy;
+				CompileSettings.CookDerivedDataCachePolicy = CustomizableObjectSettings->CookDerivedDataCachePolicy;
+
 				UCustomizableObjectSystem::GetInstance()->EditorSettingsChanged(CompileSettings);
 			}
 		}
@@ -512,6 +513,12 @@ void GetReferencingCustomizableObjects(FName CustomizableObjectName, TArray<FNam
 
 	AssetRegistryModule.Get().GetAssets(Filter, AssetDataArray);
 
+	// Required to be deterministic.
+	AssetDataArray.Sort([](const FAssetData& A, const FAssetData& B)
+		{
+			return A.PackageName.LexicalLess(B.PackageName);
+		});
+
 	for (FAssetData AssetData : AssetDataArray)
 	{
 		if (AssetData.GetClass() == UCustomizableObject::StaticClass())
@@ -538,7 +545,7 @@ void GetReferencingPackages(const UCustomizableObject& Object, TArray<FAssetData
 	{
 		const TSoftObjectPtr SoftObjectPtr(ReferencingCustomizableObject.ToSoftObjectPath());
 
-		const UCustomizableObject* ChildCustomizableObject = Cast<UCustomizableObject>(SoftObjectPtr.LoadSynchronous());
+		const UCustomizableObject* ChildCustomizableObject = Cast<UCustomizableObject>(MutablePrivate::LoadObject(SoftObjectPtr));
 		if (!ChildCustomizableObject)
 		{
 			continue;
@@ -566,91 +573,173 @@ void GetReferencingPackages(const UCustomizableObject& Object, TArray<FAssetData
 }
 
 
-bool FCustomizableObjectEditorModule::IsCompilationOutOfDate(const UCustomizableObject& Object, bool bSkipIndirectReferences, TArray<FName>& OutOfDatePackages, TArray<FName>& AddedPackages, TArray<FName>& RemovedPackages, bool& bReleaseVersion) const
+bool FCustomizableObjectEditorModule::IsCompilationOutOfDate(const UCustomizableObject& Object, bool bSkipIndirectReferences, TArray<FName>& OutOfDatePackages, TArray<FName>& OutAddedPackages, TArray<FName>& OutRemovedPackages, bool& bOutReleaseVersion) const
 {
-	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectEditorModule::IsCompilationOutOfDate)
+	bool Result;
 	
-	// TODO CO Custom version
-	// TODO List of plugins and their custom versions
-	// Maybe use BuildDerivedDataKey? BuildDerivedDataKey should also consider bSkipIndirectReferences
-	
-	const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
-
-	const TMap<FName, FGuid>& OldParticipatingObjects = Object.GetPrivate()->GetModelResources().ParticipatingObjects;
-	
-	for (const TTuple<FName, FGuid>& ParticipatingObject : OldParticipatingObjects)
+	auto Callback = [&](bool bOutOfDate, bool bVersionDiff, TArray<FName> OfDatePackages, TArray<FName> AddedPackages, TArray<FName> RemovedPackages)
 	{
+		Result = bOutOfDate;
+		OutOfDatePackages = OfDatePackages;
+		OutAddedPackages = AddedPackages;
+		OutRemovedPackages = RemovedPackages;
+		bOutReleaseVersion = bVersionDiff;
+	};
+
+	IsCompilationOutOfDate(Object, bSkipIndirectReferences, TNumericLimits<float>::Max(), Callback);
+	
+	return Result;
+}
+
+
+struct FCompilationOutOfDateContext
+{
+	TArray<TPair<FName, FGuid>> ParticipatingObjects;
+
+	int32 IndexParticipatingObject = 0;
+
+	float MaxTime = 0;
+	
+	TArray<FName> OutOfDatePackages;
+	TArray<FName> AddedPackages;
+	TArray<FName> RemovedPackages;
+
+	bool bVersionDiff = false;
+	
+	ICustomizableObjectEditorModule::IsCompilationOutOfDateCallback Callback;
+};
+
+
+/** Async because work is split in between ticks. */
+void IsCompilationOutOfDate_Async(const TSharedRef<FCompilationOutOfDateContext>& Context)
+{
+	MUTABLE_CPUPROFILER_SCOPE(IsCompilationOutOfDate_Async)
+
+	check(IsInGameThread());
+	
+	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+	
+	const double StartTime = FPlatformTime::Seconds();
+	
+	while (FPlatformTime::Seconds() - StartTime < Context->MaxTime &&
+		Context->IndexParticipatingObject < Context->ParticipatingObjects.Num())
+	{
+		const TPair<FName, FGuid>& ParticipatingObject = Context->ParticipatingObjects[Context->IndexParticipatingObject];
+			
 		TSoftObjectPtr SoftObjectPtr(FSoftObjectPath(ParticipatingObject.Key.ToString()));
 		if (SoftObjectPtr) // If loaded
 		{
-			PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			const FGuid PackageGuid = SoftObjectPtr->GetPackage()->GetGuid();
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
-			
+			const FGuid PackageGuid = TruncatePackageSavedHash(SoftObjectPtr->GetPackage()->GetSavedHash());
 			if (PackageGuid != ParticipatingObject.Value)
 			{
-				OutOfDatePackages.AddUnique(ParticipatingObject.Key);
+				Context->OutOfDatePackages.Add(ParticipatingObject.Key);
 			}
 		}
 		else // Not loaded
 		{
 			FAssetPackageData AssetPackageData;
-			const UE::AssetRegistry::EExists Result = AssetRegistryModule.Get().TryGetAssetPackageData(ParticipatingObject.Key, AssetPackageData);
+			const UE::AssetRegistry::EExists Result = AssetRegistry.TryGetAssetPackageData(ParticipatingObject.Key, AssetPackageData);
 				
 			if (Result != UE::AssetRegistry::EExists::Exists)
 			{
-				OutOfDatePackages.AddUnique(ParticipatingObject.Key);
+				Context->RemovedPackages.Add(ParticipatingObject.Key);
 			}
 
-			PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			const FGuid PackageGuid = AssetPackageData.PackageGuid;
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
-			
+			const FGuid PackageGuid = TruncatePackageSavedHash(AssetPackageData.GetPackageSavedHash());
 			if (PackageGuid != ParticipatingObject.Value)
 			{
-				OutOfDatePackages.AddUnique(ParticipatingObject.Key);
+				Context->OutOfDatePackages.Add(ParticipatingObject.Key);
 			}
 		}
+
+		++Context->IndexParticipatingObject;
 	}
+
+	if (Context->IndexParticipatingObject == Context->ParticipatingObjects.Num())
+	{
+		const bool bOutOfDate = Context->bVersionDiff || !Context->OutOfDatePackages.IsEmpty() || !Context->AddedPackages.IsEmpty() || !Context->RemovedPackages.IsEmpty();
+		Context->Callback(bOutOfDate, Context->bVersionDiff, Context->OutOfDatePackages, Context->AddedPackages, Context->RemovedPackages);
+	}
+	else
+	{
+		GEditor->GetTimerManager()->SetTimerForNextTick([=]()
+		{
+			IsCompilationOutOfDate_Async(Context);
+		});
+	}
+}
+
+
+void FCustomizableObjectEditorModule::IsCompilationOutOfDate(const UCustomizableObject& Object, bool bSkipIndirectReferences, float MaxTime, const IsCompilationOutOfDateCallback& Callback) const
+{
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectEditorModule::IsCompilationOutOfDate)
+
+	check(IsInGameThread());
 	
+	// TODO CO Custom version
+	// TODO List of plugins and their custom versions
+	// Maybe use BuildDerivedDataKey? BuildDerivedDataKey should also consider bSkipIndirectReferences
+	
+	const UModelResources* ModelResources = Object.GetPrivate()->GetModelResources();
+	if (!ModelResources)
+	{
+		Callback(true, false, {}, {}, {});
+		return;
+	}
+
+	TSharedRef<FCompilationOutOfDateContext> Context = MakeShared<FCompilationOutOfDateContext>();
+	Context->ParticipatingObjects = ModelResources->ParticipatingObjects.Array();
+	Context->MaxTime = MaxTime;
+	Context->Callback = Callback;
+	
+	Context->bVersionDiff = false;
+	if (ICustomizableObjectVersionBridgeInterface* VersionBridge = Cast<ICustomizableObjectVersionBridgeInterface>(Object.VersionBridge))
+	{
+		Context->bVersionDiff = ModelResources->ReleaseVersion != VersionBridge->GetCurrentVersionAsString();
+	}
+
+	check(MaxTime == TNumericLimits<float>::Max()  || bSkipIndirectReferences); // If async, bSkipIndirectReferences must be false since it is very expensive and can not be split in subtasks.
+
 	// Check that we have the exact same set of participating object as before. This can change due to indirect references and versioning.
 	if (!bSkipIndirectReferences)
 	{
+		IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+
+		const TMap<FName, FGuid>& OldParticipatingObjects = ModelResources->ParticipatingObjects;
+
+		const int32 Num = OldParticipatingObjects.Num();
+
+		Context->AddedPackages.Reserve(Num);
+		
 		// Due to performance issues, we will skip loading all objects. We can do that since loading/not loading objects do not affect the number of indirect objects discovered
 		// (e.g., we will traverse the same number of COs/Tables regardless if we do not load meshes/textures...). 
-		TMap<FName, FGuid> ParticipatingObjects = GetParticipatingObjects(&Object, false);
+		TMap<FName, FGuid> ParticipatingObjects = GetParticipatingObjects(&Object);
 		
 		for (const TTuple<FName, FGuid>& ParticipatingObject : ParticipatingObjects)
 		{
-			// Since here we are if the smaller set (objects found now without loading all objects) is contained in the larger set (objects found in the compilation pass),
+			// Since here we are checking if the smaller set (objects found now without loading all objects) is contained in the larger set (objects found in the compilation pass),
 			// there is no need to check if the asset is a indirect reference (CO or Table).
 			if (!OldParticipatingObjects.Contains(ParticipatingObject.Key))
 			{
-				AddedPackages.AddUnique(ParticipatingObject.Key);
+				Context->AddedPackages.AddUnique(ParticipatingObject.Key);
 			}
 		}
 
 		for (const TTuple<FName, FGuid>& OldParticipatingObject : OldParticipatingObjects)
 		{
-			FAssetData AssetData = AssetRegistryModule.Get().GetAssetByObjectPath(FSoftObjectPath(OldParticipatingObject.Key.ToString()));
+			FAssetData AssetData = AssetRegistry.GetAssetByObjectPath(FSoftObjectPath(OldParticipatingObject.Key.ToString()));
 			if (AssetData.AssetClassPath == UCustomizableObject::StaticClass()->GetClassPathName() ||
 				AssetData.AssetClassPath == UDataTable::StaticClass()->GetClassPathName())
 			{
 				if (!ParticipatingObjects.Contains(OldParticipatingObject.Key))
 				{
-					RemovedPackages.AddUnique(OldParticipatingObject.Key);
+					Context->RemovedPackages.AddUnique(OldParticipatingObject.Key);
 				}
 			}
 		}
 	}
 
-	bReleaseVersion = false;
-	if (ICustomizableObjectVersionBridgeInterface* VersionBridge = Cast<ICustomizableObjectVersionBridgeInterface>(Object.VersionBridge))
-	{
-		bReleaseVersion = Object.GetPrivate()->GetModelResources().ReleaseVersion != VersionBridge->GetCurrentVersionAsString();
-	}
-
-	return bReleaseVersion || !OutOfDatePackages.IsEmpty() || !AddedPackages.IsEmpty() || !RemovedPackages.IsEmpty();
+	IsCompilationOutOfDate_Async(Context);
 }
 
 
@@ -687,6 +776,51 @@ const UCustomizableObject* FCustomizableObjectEditorModule::GetRootObject(const 
 }
 
 
+void FCustomizableObjectEditorModule::GetRelatedObjects(UCustomizableObject* CO, TSet<UCustomizableObject*>& OutRelated) const
+{
+	UCustomizableObject* RootObject = GraphTraversal::GetRootObject(CO);
+	GetAllObjectsInGraph(RootObject, OutRelated);
+}
+
+
+void FCustomizableObjectEditorModule::OnUpstreamCOsLoaded(UCustomizableObject* Object) const
+{
+	check(Object)
+	const int32 CustomVersion = Object->GetLinkerCustomVersion(FCustomizableObjectCustomVersion::GUID);
+	for (int32 Version = CustomVersion + 1; Version <= FCustomizableObjectCustomVersion::LatestVersion; ++Version)
+	{
+		OnUpstreamCOsLoadedFixup(Object, Version);
+	}
+}
+
+
+void FCustomizableObjectEditorModule::OnUpstreamCOsLoadedFixup(UCustomizableObject* Object, int32 CustomizableObjectCustomVersion) const
+{
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::MovedLODSettingsToMeshComponentNode)
+	{
+		check(Object)
+		const UCustomizableObject* RootObject = GetRootObject(Object);
+		check(RootObject);
+		
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FMutableLODSettings RootObjectLODSettings = RootObject->LODSettings;
+		Object->LODSettings = RootObjectLODSettings;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		// Override the LOD Settings found in the UCustomizableObjectNodeComponentMesh of this CO using the LODSettings of the parent CO
+		{
+			TArray<UCustomizableObjectNodeComponentMesh*> ComponentMeshNodes;
+			Object->GetPrivate()->GetSource()->GetNodesOfClass<UCustomizableObjectNodeComponentMesh>(ComponentMeshNodes);
+			for (UCustomizableObjectNodeComponentMesh* ComponentNode : ComponentMeshNodes)
+			{
+				ComponentNode->LODSettings = RootObjectLODSettings;
+			}
+		}
+	}
+}
+
+
+
 void FCustomizableObjectEditorModule::BakeCustomizableObjectInstance(UCustomizableObjectInstance* InTargetInstance, const FBakingConfiguration& InBakingConfig)
 {
 	UCustomizableObjectInstanceBaker* InstanceBaker = NewObject<UCustomizableObjectInstanceBaker>();
@@ -719,7 +853,7 @@ USkeletalMesh* FCustomizableObjectEditorModule::GetReferenceSkeletalMesh(const U
 		{
 			if (UCustomizableObjectNodeComponentMesh* NodeComponentMesh = Cast<UCustomizableObjectNodeComponentMesh>(Node))
 			{
-				if (NodeComponentMesh->ComponentName == ComponentName)
+				if (NodeComponentMesh->GetComponentName() == ComponentName)
 				{
 					return NodeComponentMesh->ReferenceSkeletalMesh;
 				}
@@ -731,19 +865,214 @@ USkeletalMesh* FCustomizableObjectEditorModule::GetReferenceSkeletalMesh(const U
 }
 
 
-TMap<FName, FGuid> FCustomizableObjectEditorModule::GetParticipatingObjects(const UCustomizableObject* Object, bool bLoadObjects, const FCompilationOptions* InOptions) const
+TMap<FName, FGuid> FCustomizableObjectEditorModule::GetParticipatingObjects(const UCustomizableObject* Object, const FCompilationOptions* InOptions) const
 {
-	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectEditorModule::GetParticipatingObjects)
+	MUTABLE_CPUPROFILER_SCOPE(FCustomizableObjectEditorModule::GetParticipatingObjects);
 
 	FCompilationOptions Options = InOptions ? *InOptions : Object->GetPrivate()->GetCompileOptions();
+	FMutableCompilationContext CompilationContext(Object, nullptr, Options);
+	FMutableGraphGenerationContext Context(CompilationContext);
+
+	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+	
+	// Store the list of participating assets here
+	TMap<FName, FGuid> Result;
 		
-	FMutableGraphGenerationContext Context(Object, nullptr, Options);
-	Context.bParticipatingObjectsPass = true;
-	Context.bLoadObjects = bLoadObjects;
+	auto VisitDependencies = [&AssetRegistry](const FSoftObjectPath& RootAsset, const TArray<UClass*>& FilterClasses, bool bRecursively, const TFunction<void(const FSoftObjectPath&)>& VisitFunc)
+	{
+		TArray<FSoftObjectPath> References;
+		
+		TArray<FName> PackageDependencies;
+		AssetRegistry.GetDependencies(RootAsset.GetLongPackageFName(), PackageDependencies);
 
-	GenerateMutableRoot(Object, Context);
+		FARFilter Filter;
+		Filter.bRecursivePaths = bRecursively;
+		
+		for (const FName& PackageName : PackageDependencies)
+		{
+			if (!PackageName.ToString().StartsWith(TEXT("/TempAutosave")))
+			{
+				Filter.PackageNames.Add(PackageName);
+			}
+		}
 
-	return Context.ParticipatingObjects;
+		TArray<FAssetData> AssetDataArray;
+		AssetRegistry.GetAssets(Filter, AssetDataArray);
+
+		// Required to be deterministic.
+		AssetDataArray.Sort([](const FAssetData& A, const FAssetData& B)
+			{
+				return A.PackageName.LexicalLess(B.PackageName);
+			});
+
+		for (const FAssetData& Asset : AssetDataArray)
+		{
+			if (!FilterClasses.Contains(Asset.GetClass(EResolveClass::Yes)))
+			{
+				VisitFunc(Asset.GetSoftObjectPath());
+			}
+		}
+	};
+	
+	// Use these 2 helpers to add assets to the list.
+	auto AddObject = [&Result](UObject* Candidate)
+	{
+		if (Candidate)
+		{
+			// TODO UE-226453
+			const FGuid PackageGuid = TruncatePackageSavedHash(Candidate->GetPackage()->GetSavedHash());
+			FName PackageName = Candidate->GetPackage()->GetFName();
+			Result.Emplace(PackageName, PackageGuid);
+		}
+	};
+
+	auto AddObjectSoft = [&Result, &AssetRegistry](const FSoftObjectPath& SoftPath)
+	{
+		FAssetPackageData AssetPackageData;
+		const UE::AssetRegistry::EExists Query = AssetRegistry.TryGetAssetPackageData(SoftPath.GetLongPackageFName(), AssetPackageData);
+		if (Query != UE::AssetRegistry::EExists::Exists)
+		{
+			return;
+		}
+
+		const FGuid PackageGuid = TruncatePackageSavedHash(AssetPackageData.GetPackageSavedHash());
+		Result.Emplace(SoftPath.GetLongPackageFName(), PackageGuid);
+	};
+	
+	auto Visit = [&](UCustomizableObjectNode& Node)
+	{
+		if (UCustomizableObjectNodeObject* NodeObject = Cast<UCustomizableObjectNodeObject>(&Node))
+		{
+			AddObject(GraphTraversal::GetObject(*NodeObject));
+		}
+		
+		if (UCustomizableObjectNodeSkeletalMesh* SkeletalNode = Cast<UCustomizableObjectNodeSkeletalMesh>(&Node))
+		{
+			{
+				const FSoftObjectPath SoftObjectPath = SkeletalNode->AnimInstance.ToSoftObjectPath();
+				AddObjectSoft(SoftObjectPath);
+				VisitDependencies(SoftObjectPath, { UAnimBlueprint::StaticClass() }, false, AddObjectSoft);
+			}
+
+			{
+				const FSoftObjectPath SoftObjectPath = SkeletalNode->SkeletalMesh.ToSoftObjectPath();
+				AddObjectSoft(SoftObjectPath);
+				VisitDependencies(SoftObjectPath, { UPhysicsAsset::StaticClass(), USkeleton::StaticClass() }, false, AddObjectSoft);
+				VisitDependencies(SoftObjectPath, { UTexture::StaticClass() }, true, AddObjectSoft);
+			}
+		}
+
+		else if (UCustomizableObjectNodeStaticMesh* StaticMeshNode = Cast<UCustomizableObjectNodeStaticMesh>(&Node))
+		{
+			const FSoftObjectPath SoftObjectPath = StaticMeshNode->StaticMesh.ToSoftObjectPath();
+
+			AddObjectSoft(SoftObjectPath);
+		}
+
+		else if (UCustomizableObjectNodeAnimationPose* PoseNode = Cast<UCustomizableObjectNodeAnimationPose>(&Node))
+		{
+			AddObjectSoft(PoseNode->PoseAsset);
+		}
+
+		else if (UCustomizableObjectNodeCurve* CurveNode = Cast<UCustomizableObjectNodeCurve>(&Node))
+		{
+			AddObjectSoft(CurveNode->CurveAsset);
+		}
+
+		else if (UCustomizableObjectNodeComponentMesh* CompNode = Cast<UCustomizableObjectNodeComponentMesh>(&Node))
+		{
+			AddObjectSoft(CompNode->ReferenceSkeletalMesh);
+		}
+
+		else if (UCustomizableObjectNodeTexture* TexNode = Cast<UCustomizableObjectNodeTexture>(&Node))
+		{
+			AddObjectSoft(TexNode->Texture);
+		}
+
+		else if (UCustomizableObjectNodeTextureProject* ProjectNode = Cast<UCustomizableObjectNodeTextureProject>(&Node))
+		{
+			AddObjectSoft(ProjectNode->ReferenceTexture);
+		}
+
+		else if (UCustomizableObjectNodeTextureTransform* TransformNode = Cast<UCustomizableObjectNodeTextureTransform>(&Node))
+		{
+			AddObjectSoft(TransformNode->ReferenceTexture);
+		}
+
+		else if (UCustomizableObjectNodeMeshParameter* MeshParamNode = Cast<UCustomizableObjectNodeMeshParameter>(&Node))
+		{
+			AddObjectSoft(MeshParamNode->DefaultValue.ToSoftObjectPath());
+		}
+
+		else if (UCustomizableObjectNodeMaterial* MatNode = Cast<UCustomizableObjectNodeMaterial>(&Node))
+		{
+			AddObjectSoft(MatNode->GetMaterial());
+			int32 NumImages = MatNode->GetNumParameters(EMaterialParameterType::Texture);
+			for (int32 ImageIndex = 0; ImageIndex < NumImages; ++ImageIndex)
+			{
+				AddObject(MatNode->GetImageReferenceTexture(ImageIndex));
+			}
+		}
+
+		else if (UCustomizableObjectNodeTable* TableNode = Cast<UCustomizableObjectNodeTable>(&Node))
+		{
+			UDataTable* DataTable = nullptr;
+				
+			if (TableNode->TableDataGatheringMode == ETableDataGatheringSource::ETDGM_AssetRegistry)
+			{
+				DataTable = GenerateDataTableFromStruct(TableNode, Context);
+			}
+			else
+			{
+				DataTable = MutablePrivate::LoadObject(TableNode->Table);
+			}
+
+			if (DataTable)
+			{
+				AddObject(DataTable);
+
+				TArray<FName> RowNames = TableNode->GetEnabledRows(*DataTable);
+
+				TArray<FName> ExpectedPropNames = DataTableUtils::GetStructPropertyNames(DataTable->RowStruct);
+				for (const FName& ColumnName : ExpectedPropNames)
+				{
+					FProperty* ColumnProperty = DataTable->FindTableProperty(ColumnName);
+					if (!ColumnProperty)
+					{
+						continue;
+					}
+
+					const FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(ColumnProperty);
+					if (!SoftObjectProperty)
+					{
+						continue;
+					}
+
+					for (const FName& RowName : RowNames )
+					{
+						uint8* RowData = DataTable->FindRowUnchecked(RowName);
+						if (RowData)
+						{
+							uint8* CellData = ColumnProperty->ContainerPtrToValuePtr<uint8>(RowData, 0);
+							if (CellData)
+							{
+								const FSoftObjectPtr& Path = SoftObjectProperty->GetPropertyValue(CellData);
+								AddObjectSoft(Path.ToSoftObjectPath());
+							}
+						}
+					}
+				}
+			}
+		}
+	};
+
+	TArray<const UCustomizableObject*> VisitedObjects;
+    UCustomizableObjectNodeObject* RootNode = GraphTraversal::GetFullGraphRootNode(Object, VisitedObjects);
+
+	GraphTraversal::VisitNodes(*RootNode, Visit);
+	
+	// Done
+	return Result;
 }
 
 
@@ -765,71 +1094,163 @@ void FCustomizableObjectEditorModule::PostBackwardsCompatibleFixup(UEdGraph& Gra
 }
 
 
-void FCustomizableObjectEditorModule::CompileCustomizableObject(const TSharedRef<FCompilationRequest>& InCompilationRequest, bool bForceRequest)
+void FCustomizableObjectEditorModule::EnqueueCompileRequest(const TSharedRef<FCompilationRequest>& InCompilationRequest, bool bForceRequest)
 {
-	if (IsRunningGame())
-	{
-		return;
-	}
-
-	CompileCustomizableObjects({ InCompilationRequest }, bForceRequest);
+	Compiler->EnqueueCompileRequest(InCompilationRequest, bForceRequest);
 }
 
-void FCustomizableObjectEditorModule::CompileCustomizableObjects(const TArray<TSharedRef<FCompilationRequest>>& InCompilationRequests, bool bForceRequests)
-{
-	check(IsInGameThread());
 
-	if (IsRunningGame())
+void FCustomizableObjectEditorModule::CompileCustomizableObject(UCustomizableObject& Object, const FCompileParams* Params, bool bSilent, bool bForce)
+{
+	UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstance();
+	if (!System)
 	{
+		if (Params)
+		{
+			FCompileCallbackParams CallbackParams;
+			CallbackParams.bRequestFailed = true;
+			CallbackParams.bCompiled = Object.IsCompiled();
+		
+			Params->Callback.ExecuteIfBound(CallbackParams);
+			Params->CallbackNative.ExecuteIfBound(CallbackParams);
+		}
+		
 		return;
 	}
 
-	TArray<TSharedRef<FCompilationRequest>> FilteredAsyncRequests;
-	FilteredAsyncRequests.Reserve(InCompilationRequests.Num());
+	TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(Object);
 
-	for (const TSharedRef<FCompilationRequest>& Request : InCompilationRequests)
+	if (Params)
 	{
-		const UCustomizableObject* CustomizableObject = Request->GetCustomizableObject();
-		if (!CustomizableObject)
+		CompileRequest->bAsync = Params->bAsync;
+		CompileRequest->bSkipIfCompiled = Params->bSkipIfCompiled;
+		CompileRequest->bSkipIfOutOfDate = Params->bSkipIfOutOfDate;
+		CompileRequest->Options.TextureCompression = Params->TextureCompression;
+		CompileRequest->Options.bGatherReferences = Params->bGatherReferneces;
+		CompileRequest->Callback = Params->Callback;
+		CompileRequest->CallbackNative = Params->CallbackNative;
+
+		// Override the optimization level provided in the request with the one set in the CO
+		if (Params->OptimizationLevel == ECustomizableObjectOptimizationLevel::FromCustomizableObject)
 		{
-			continue;
+			CompileRequest->Options.OptimizationLevel = Object.GetPrivate()->OptimizationLevel;
 		}
-		
-		if (!Request->IsAsyncCompilation())
+		else
 		{
-			FCustomizableObjectCompiler* SyncCompiler = new FCustomizableObjectCompiler();
-			SyncCompiler->Compile(Request);
-			delete SyncCompiler;
+			CompileRequest->Options.OptimizationLevel = ConvertOptimizationLevel(Params->OptimizationLevel);
 		}
 
-		else if (bForceRequests ||
-			(!CustomizableObject->GetPrivate()->IsLocked() && !Compiler.IsRequestQueued(Request)))
+		if (Params->CompileOnlySelectedInstance)
 		{
-			FilteredAsyncRequests.Add(Request);
+			CompileRequest->Options.ParamNamesToSelectedOptions = GetCompileOnlySelectedParameters(*Params->CompileOnlySelectedInstance);
 		}
 	}
 
-	Compiler.Compile(FilteredAsyncRequests);
+	
+	CompileRequest->SetDerivedDataCachePolicy(GetDerivedDataCachePolicyForEditor());
+	CompileRequest->bSilentCompilation = bSilent;
+	
+	EnqueueCompileRequest(CompileRequest, bForce);
 }
 
 
 int32 FCustomizableObjectEditorModule::Tick(bool bBlocking)
 {
-	Compiler.Tick(bBlocking);
-	return Compiler.GetNumRemainingWork();
+	Compiler->Tick(bBlocking);
+	return Compiler->GetNumRemainingWork();
+}
+
+
+void FCustomizableObjectEditorModule::BeginCacheForCookedPlatformData(UCustomizableObject& Object, const ITargetPlatform* TargetPlatform)
+{
+	if (!TargetPlatform)
+	{
+		return;
+	}
+
+	TArray<TSharedRef<FCompilationRequest>>& ObjectCompileRequests = CookCompileRequests.FindOrAdd(&Object);
+	
+	const bool Exists = ObjectCompileRequests.ContainsByPredicate([&TargetPlatform](const TSharedPtr<FCompilationRequest>& Request)
+	{
+		return Request->Options.TargetPlatform == TargetPlatform;
+	});
+
+	if (Exists)
+	{
+		return;
+	}
+
+	if (!IsRootObject(Object))
+	{
+		Object.GetPrivate()->SetIsChildObject(true);
+		return;
+	}
+
+	const bool bAsync = CVarMutableAsyncCook.GetValueOnAnyThread();
+
+	TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(Object);
+	CompileRequest->bAsync = bAsync;
+	CompileRequest->Options.OptimizationLevel = UE_MUTABLE_MAX_OPTIMIZATION; // Force max optimization when packaging.
+	CompileRequest->Options.TextureCompression = ECustomizableObjectTextureCompression::HighQuality;
+	CompileRequest->Options.bIsCooking = true;
+	CompileRequest->Options.bUseBulkData = CVarMutableUseBulkData.GetValueOnAnyThread();
+	CompileRequest->Options.TargetPlatform = TargetPlatform;
+
+	if (CVarMutableDerivedDataCacheUsage.GetValueOnAnyThread())
+	{
+		UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstanceChecked();
+		CompileRequest->SetDerivedDataCachePolicy(ConvertDerivedDataCachePolicy(System->GetPrivate()->EditorSettings.CookDerivedDataCachePolicy));
+	}
+
+	ObjectCompileRequests.Add(CompileRequest);
+
+	EnqueueCompileRequest(CompileRequest, true);
+}
+
+
+bool FCustomizableObjectEditorModule::IsCachedCookedPlatformDataLoaded(UCustomizableObject& Object, const ITargetPlatform* TargetPlatform)
+{
+	if (!TargetPlatform)
+	{
+		return true;
+	}
+
+	TArray<TSharedRef<FCompilationRequest>>* ObjectCompileRequests = CookCompileRequests.Find(&Object);
+	if (!ObjectCompileRequests)
+	{
+		return true;
+	}
+	
+	const TSharedRef<FCompilationRequest>* CompileRequest = ObjectCompileRequests->FindByPredicate([&TargetPlatform](const TSharedRef<FCompilationRequest>& Request)
+	{
+		return Request->Options.TargetPlatform == TargetPlatform;
+	});
+	
+	if (CompileRequest)
+	{
+		return CompileRequest->Get().GetCompilationState() == ECompilationStatePrivate::Completed;
+	}
+
+	return true;
 }
 
 
 void FCustomizableObjectEditorModule::CancelCompileRequests()
 {
-	Compiler.ForceFinishCompilation();
-	Compiler.ClearCompileRequests();
+	Compiler->ForceFinishCompilation();
+	Compiler->ClearCompileRequests();
 }
 
 
 int32 FCustomizableObjectEditorModule::GetNumCompileRequests()
 {
-	return Compiler.GetNumRemainingWork();
+	return Compiler->GetNumRemainingWork();
+}
+
+
+bool FCustomizableObjectEditorModule::IsCompiling(const UCustomizableObject& Object) const
+{
+	return Object.GetPrivate()->IsLocked() || Compiler->IsRequestQueued(Object);
 }
 
 
@@ -841,7 +1262,7 @@ void FCustomizableObjectEditorModule::OnPreBeginPIE(const bool bIsSimulatingInEd
 	}
 
 	UCustomizableObjectSystem* System = UCustomizableObjectSystem::GetInstanceChecked();
-	if (!System->EditorSettings.bCompileRootObjectsOnStartPIE)
+	if (!System->GetPrivate()->EditorSettings.bCompileRootObjectsOnStartPIE)
 	{
 		return;
 	}
@@ -864,15 +1285,17 @@ void FCustomizableObjectEditorModule::OnPreBeginPIE(const bool bIsSimulatingInEd
 			continue;
 		}
 
-		UCustomizableObject* Object = Cast<UCustomizableObject>(Asset.GetAsset());
+		UCustomizableObject* Object = Cast<UCustomizableObject>(MutablePrivate::LoadObject(Asset));
 		if (!Object || Object->IsCompiled() || Object->GetPrivate()->IsLocked())
 		{
 			continue;
 		}
 
 		// Add uncompiled objects to the objects to cook list
-		TSharedRef<FCompilationRequest> NewRequest = MakeShared<FCompilationRequest>(*Object, true);
-		NewRequest->GetCompileOptions().bSilentCompilation = true;
+		TSharedRef<FCompilationRequest> NewRequest = MakeShared<FCompilationRequest>(*Object);
+		NewRequest->SetDerivedDataCachePolicy(GetDerivedDataCachePolicyForEditor());
+		NewRequest->bSilentCompilation = true;
+
 		Requests.Add(NewRequest);
 	}
 
@@ -881,7 +1304,10 @@ void FCustomizableObjectEditorModule::OnPreBeginPIE(const bool bIsSimulatingInEd
 		const FText Msg = FText::FromString(TEXT("Warning: one or more Customizable Objects used in PIE are uncompiled.\n\nDo you want to compile them?"));
 		if (FMessageDialog::Open(EAppMsgType::OkCancel, Msg) == EAppReturnType::Ok)
 		{
-			CompileCustomizableObjects(Requests);
+			for (const TSharedRef<FCompilationRequest>& Request : Requests)
+			{
+				EnqueueCompileRequest(Request);
+			}
 		}
 	}
 }

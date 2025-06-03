@@ -29,7 +29,6 @@ public:
 	{
 	}
 
-
 	virtual ~FOnlineErrorDetails() {}
 
 	virtual FString GetFriendlyErrorCode(const FOnlineError&) const override
@@ -48,6 +47,10 @@ public:
 	}
 
 protected:
+	FOnlineErrorDetails()
+	{
+	}
+
 	FString FriendlyErrorCode;
 	FString LogString;
 	FText Text;
@@ -148,7 +151,12 @@ public:
 
 	const FOnlineError* GetInner() const
 	{
-		return Inner.IsValid() ? Inner.Get() : nullptr;
+		return Inner.Get();
+	}
+
+	const IOnlineErrorDetails* GetErrorDetails() const
+	{
+		return Details.Get();
 	}
 
 	ErrorCodeType GetSystem() const
@@ -202,7 +210,3 @@ inline FString ToLogString(const FOnlineError& Error)
 } // namespace UE::Online
 
 #undef LOCTEXT_NAMESPACE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

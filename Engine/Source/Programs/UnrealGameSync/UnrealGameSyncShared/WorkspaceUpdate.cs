@@ -15,7 +15,10 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.Core;
+using EpicGames.OIDC;
 using EpicGames.Perforce;
+using EpicGames.ProjectStore;
+using Google.Protobuf.WellKnownTypes;
 using Microsoft.Extensions.Logging;
 
 namespace UnrealGameSync
@@ -41,6 +44,8 @@ namespace UnrealGameSync
 		Clobber = 0x8000,
 		Refilter = 0x10000,
 		UprojectSpecificSolution = 0x20000,
+		FastSync = 0x40000,
+		ImportSnapshots = 0x80000
 	}
 
 	public enum WorkspaceUpdateResult
@@ -68,6 +73,9 @@ namespace UnrealGameSync
 		public const int DefaultNumSyncErrorRetries = 0;
 		public const int DefaultSyncErrorRetryDelay = 0;
 
+		public const bool DefaultUseFastSync = false;
+		public const bool DefaultUseNativeLibrary = true;
+
 		public int? NumThreads { get; set; }
 
 		public int? MaxCommandsPerBatch { get; set; }
@@ -75,6 +83,10 @@ namespace UnrealGameSync
 
 		public int? NumSyncErrorRetries { get; set; }
 		public int? SyncErrorRetryDelay { get; set; }
+
+		public bool? UseFastSync { get; set; }
+
+		public bool? UseNativeClient { get; set; }
 
 		public PerforceSyncOptions Clone()
 		{
@@ -98,6 +110,9 @@ namespace UnrealGameSync
 		public Dictionary<string, string> AdditionalVariables { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		public PerforceSyncOptions? PerforceSyncOptions { get; set; }
 		public List<HaveRecord> HaveFiles { get; } = new List<HaveRecord>(); // Cached when sync filter has changed
+		public List<SnapshotSettings> Snapshots {  get; } = new List<SnapshotSettings>();
+		public string SnapshotHost { get; set; } = "";
+		public string SnapshotNamespace { get; set; } = "";
 
 		// May be updated during sync
 		public ConfigFile? ProjectConfigFile { get; set; }
@@ -137,6 +152,10 @@ namespace UnrealGameSync
 			if (workspaceSettings.Filter.UprojectSpecificSln ?? globalSettings.Filter.UprojectSpecificSln ?? false)
 			{
 				options |= WorkspaceUpdateOptions.UprojectSpecificSolution;
+			}
+			if (globalSettings.Perforce.UseFastSync is true)
+			{
+				options |= WorkspaceUpdateOptions.FastSync;
 			}
 			return options;
 		}
@@ -342,9 +361,11 @@ namespace UnrealGameSync
 			{
 				throw new ArgumentException("Project path must start with a slash", nameof(projectPath));
 			}
-			if (!projectPath.EndsWith(".uproject", StringComparison.OrdinalIgnoreCase) && !projectPath.EndsWith(".uprojectdirs", StringComparison.OrdinalIgnoreCase))
+			if (!projectPath.EndsWith(".uproject", StringComparison.OrdinalIgnoreCase) && 
+				!projectPath.EndsWith(".uprojectdirs", StringComparison.OrdinalIgnoreCase) &&
+				!projectPath.EndsWith(".uefnproject", StringComparison.OrdinalIgnoreCase))
 			{
-				throw new ArgumentException("Project path must be to a .uproject or .uprojectdirs file", nameof(projectPath));
+				throw new ArgumentException("Project path must be to a .uproject, .uefnproject or .uprojectdirs file", nameof(projectPath));
 			}
 		}
 	}
@@ -443,15 +464,17 @@ namespace UnrealGameSync
 		class SyncTree
 		{
 			public bool CanUseWildcard;
+			public bool CanContainExcludedFiles { get; set; } = false;
 			public int TotalIncludedFiles;
 			public long TotalSize;
 			public int TotalExcludedFiles;
 			public Dictionary<string, long> IncludedFiles = new Dictionary<string, long>();
 			public Dictionary<string, SyncTree> NameToSubTree = new Dictionary<string, SyncTree>(StringComparer.OrdinalIgnoreCase);
 
-			public SyncTree(bool canUseWildcard)
+			public SyncTree(bool canUseWildcard, bool canContainExcludedFiles)
 			{
 				CanUseWildcard = canUseWildcard;
+				CanContainExcludedFiles = canContainExcludedFiles;
 			}
 
 			public SyncTree FindOrAddSubTree(string name)
@@ -459,7 +482,7 @@ namespace UnrealGameSync
 				SyncTree? result;
 				if (!NameToSubTree.TryGetValue(name, out result))
 				{
-					result = new SyncTree(CanUseWildcard);
+					result = new SyncTree(CanUseWildcard, CanContainExcludedFiles);
 					NameToSubTree.Add(name, result);
 				}
 				return result;
@@ -488,6 +511,11 @@ namespace UnrealGameSync
 
 			public void ExcludeFile(string path)
 			{
+				if (!CanContainExcludedFiles)
+				{
+					return;
+				}
+
 				int idx = path.IndexOf('/', StringComparison.Ordinal);
 				if (idx != -1)
 				{
@@ -499,20 +527,46 @@ namespace UnrealGameSync
 
 			public void GetOptimizedSyncCommands(string prefix, int changeNumber, SyncBatchBuilder builder)
 			{
-				if (CanUseWildcard && TotalExcludedFiles == 0 && TotalSize < builder.MaxSizePerList)
+				if (CanContainExcludedFiles)
 				{
-					builder.Add(String.Format("{0}/...@{1}", prefix, changeNumber), TotalSize);
+					GetOptimizedSyncCommandsWithExcludedFiles(prefix, changeNumber, builder);
+				}
+				else
+				{
+					GetOptimizedSyncCommandsWithoutExcludedFiles(prefix, changeNumber, builder);
+				}
+			}
+
+			private void GetOptimizedSyncCommandsWithExcludedFiles(string prefix, int changeNumber, SyncBatchBuilder builder)
+			{
+				if (CanUseWildcard
+				 && TotalExcludedFiles == 0
+				 && TotalSize < builder.MaxSizePerList)
+				{
+					builder.Add($"{prefix}/...@{changeNumber}", TotalSize);
 				}
 				else
 				{
 					foreach (KeyValuePair<string, long> file in IncludedFiles)
 					{
-						builder.Add(String.Format("{0}/{1}@{2}", prefix, file.Key, changeNumber), file.Value);
+						builder.Add($"{prefix}/{file.Key}@{changeNumber}", file.Value);
 					}
 					foreach (KeyValuePair<string, SyncTree> pair in NameToSubTree)
 					{
-						pair.Value.GetOptimizedSyncCommands(String.Format("{0}/{1}", prefix, PerforceUtils.EscapePath(pair.Key)), changeNumber, builder);
+						pair.Value.GetOptimizedSyncCommandsWithExcludedFiles($"{prefix}/{PerforceUtils.EscapePath(pair.Key)}", changeNumber, builder);
 					}
+				}
+			}
+
+			private void GetOptimizedSyncCommandsWithoutExcludedFiles(string prefix, int changeNumber, SyncBatchBuilder builder)
+			{
+				foreach (KeyValuePair<string, long> file in IncludedFiles)
+				{
+					builder.Add($"{prefix}/{file.Key}@{changeNumber}", file.Value);
+				}
+				foreach (KeyValuePair<string, SyncTree> pair in NameToSubTree)
+				{
+					pair.Value.GetOptimizedSyncCommandsWithoutExcludedFiles($"{prefix}/{PerforceUtils.EscapePath(pair.Key)}", changeNumber, builder);
 				}
 			}
 		}
@@ -643,6 +697,10 @@ namespace UnrealGameSync
 					// If the hash differs, enumerate everything in the workspace to find what needs to be removed
 					if (nextSyncFilterHash != state.CurrentSyncFilterHash || (Context.Options & WorkspaceUpdateOptions.Refilter) != 0)
 					{
+						// disable fast sync to make sure that all the files are considered
+						logger.LogInformation("Disabling fast sync as filters are being reconsidered.");
+						Context.Options &= ~WorkspaceUpdateOptions.FastSync;
+
 						using (TelemetryStopwatch filterStopwatch = new TelemetryStopwatch("Workspace_Sync_FilterChanged", project.TelemetryProjectIdentifier))
 						{
 							logger.LogInformation("Filter has changed ({PrevHash} -> {NextHash}); finding files in workspace that need to be removed.", (String.IsNullOrEmpty(state.CurrentSyncFilterHash)) ? "None" : state.CurrentSyncFilterHash, nextSyncFilterHash);
@@ -755,6 +813,8 @@ namespace UnrealGameSync
 
 							// Update the sync filter hash. We've removed any files we need to at this point.
 							state = stateMgr.Modify(x => x.CurrentSyncFilterHash = nextSyncFilterHash);
+
+							times.Add(new Tuple<string, TimeSpan>("Sync Filters Changed", filterStopwatch.Stop("Success")));
 						}
 					}
 
@@ -768,7 +828,8 @@ namespace UnrealGameSync
 					}
 
 					// Create a tree to store the sync path
-					SyncTree syncTree = new SyncTree(false);
+					bool canContainExcludedFiles = !Context.Options.HasFlag(WorkspaceUpdateOptions.FastSync);
+					SyncTree syncTree = new SyncTree(false, canContainExcludedFiles);
 					if (!Context.Options.HasFlag(WorkspaceUpdateOptions.SyncSingleChange))
 					{
 						foreach (string relativeSyncPath in relativeSyncPaths)
@@ -794,111 +855,164 @@ namespace UnrealGameSync
 					List<string> syncDepotPaths = new List<string>();
 					using (RecordCounter counter = new RecordCounter(Progress, "Filtering files..."))
 					{
-						// Track the total new bytes that will be required on disk when syncing. Add an extra 100MB for padding.
-						long requiredFreeSpace = 100 * 1024 * 1024;
-
-						foreach (string syncPath in syncPaths)
+						using (TelemetryStopwatch filterStopwatch = new TelemetryStopwatch("Workspace_Sync_FilteringFiles", project.TelemetryProjectIdentifier))
 						{
+							filterStopwatch.AddData(new { MachineName = System.Net.Dns.GetHostName(), DomainName = Environment.UserDomainName, ServerAndPort = perforce.Settings.ServerAndPort, ClientName = perforce.Settings.ClientName, UserName = perforce.Settings.UserName });
+
+							// Track the total new bytes that will be required on disk when syncing. Add an extra 100MB for padding.
+							long requiredFreeSpace = 100 * 1024 * 1024;
+
 							string syncFilter = Context.Options.HasFlag(WorkspaceUpdateOptions.Sync) ? $"{Context.ChangeNumber}" : $"={Context.ChangeNumber}";
 
-							List<SyncFile> syncFiles = new List<SyncFile>();
-							await foreach (PerforceResponse<SyncRecord> response in perforce.TrySyncAsync(SyncOptions.PreviewOnly, -1, 0, -1, -1, -1, -1, $"{syncPath}@{syncFilter}", cancellationToken))
+							if (Context.Options.HasFlag(WorkspaceUpdateOptions.Sync) && Context.Options.HasFlag(WorkspaceUpdateOptions.FastSync))
 							{
-								if (!response.Succeeded)
+								if (state.CurrentChangeNumber > 0 && Context.ChangeNumber >= state.CurrentChangeNumber)
 								{
-									return (WorkspaceUpdateResult.FailedToSync, $"Couldn't enumerate changes matching {syncPath}.");
+									syncFilter = $"{state.CurrentChangeNumber},{Context.ChangeNumber}";
+									logger.LogInformation("Using Fast Sync between current changelist {CurrentChangelist} and target changelist {TargetChangelist}", state.CurrentChangeNumber, Context.ChangeNumber);
 								}
-								if (response.Info != null)
+								else
 								{
-									logger.LogInformation("Note: {Note}", response.Info.Data);
-									continue;
-								}
-
-								SyncRecord record = response.Data;
-
-								// Get the full local path
-								string relativePath;
-								try
-								{
-									FileReference syncFile = new FileReference(record.Path.ToString());
-									relativePath = PerforceUtils.GetClientRelativePath(project.LocalRootPath, syncFile);
-								}
-								catch (PathTooLongException)
-								{
-									logger.LogInformation("The local path for {Path} exceeds the maximum allowed by Windows. Re-sync your workspace to a directory with a shorter name, or delete the file from the server.", record.Path);
-									return (WorkspaceUpdateResult.FailedToSync, "File exceeds maximum path length allowed by Windows.");
-								}
-
-								// Create the sync record
-								long syncSize = (record.Action == SyncAction.Deleted) ? 0 : record.FileSize;
-								syncFiles.Add(new SyncFile(record.DepotFile.ToString(), relativePath, syncSize));
-								counter.Increment();
-							}
-
-							// Also sync the currently open files
-							await foreach (PerforceResponse<OpenedRecord> response in perforce.TryOpenedAsync(OpenedOptions.None, FileSpecList.Any, cancellationToken))
-							{
-								if (!response.Succeeded)
-								{
-									return (WorkspaceUpdateResult.FailedToSync, $"Couldn't enumerate changes matching {syncPath}.");
-								}
-
-								OpenedRecord record = response.Data;
-								if (!String.IsNullOrEmpty(record.DepotFile) && !String.IsNullOrEmpty(record.ClientFile))
-								{
-									if (record.Action != FileAction.Add && record.Action != FileAction.Branch && record.Action != FileAction.MoveAdd)
+									if (state.CurrentChangeNumber <= 0)
 									{
-										string relativePath = PerforceUtils.GetClientRelativePath(record.ClientFile);
-										syncFiles.Add(new SyncFile(record.DepotFile, relativePath, 0));
+										logger.LogInformation("Fast Sync cannot be used with current changelist {CurrentChangelist} and target changelist {TargetChangelist} because there is no current change list to compare to.", state.CurrentChangeNumber, Context.ChangeNumber);
+									}
+
+									if (Context.ChangeNumber < state.CurrentChangeNumber)
+									{
+										logger.LogInformation("Fast Sync cannot be used with current changelist {CurrentChangelist} and target changelist {TargetChangelist} because workspace syncing backwards.", state.CurrentChangeNumber, Context.ChangeNumber);
 									}
 								}
 							}
 
-							// Enumerate all the files to be synced. NOTE: depotPath is escaped, whereas clientPath is not.
-							List<string> syncRelativePaths = new();
-							foreach (SyncFile syncRecord in syncFiles)
+							foreach (string syncPath in syncPaths)
 							{
-								if (filter.Matches(syncRecord.RelativePath))
+								async Task<(WorkspaceUpdateResult, string)> inlineGetSyncRecords(bool firstTry)
 								{
-									syncTree.IncludeFile(PerforceUtils.EscapePath(syncRecord.RelativePath), syncRecord.Size, logger);
-									syncDepotPaths.Add(syncRecord.DepotFile);
-									syncRelativePaths.Add(syncRecord.RelativePath);
-									requiredFreeSpace += syncRecord.Size;
+									List<SyncFile> syncFiles = new List<SyncFile>();
+									await foreach (PerforceResponse<SyncRecord> response in perforce.TrySyncAsync(SyncOptions.PreviewOnly, -1, 0, -1, -1, -1, -1, $"{syncPath}@{syncFilter}", cancellationToken))
+									{
+										if (!response.Succeeded)
+										{
+											// if there is a failure retry without fast sync
+											if (firstTry 
+											&& Context.Options.HasFlag(WorkspaceUpdateOptions.Sync)
+											&& Context.Options.HasFlag(WorkspaceUpdateOptions.FastSync))
+											{
+												// change sync filter
+												syncFilter = Context.Options.HasFlag(WorkspaceUpdateOptions.Sync) ? $"{Context.ChangeNumber}" : $"={Context.ChangeNumber}";
+												Context.Options &= ~WorkspaceUpdateOptions.FastSync;
+												syncTree.CanContainExcludedFiles = false;
+												logger.LogWarning("Couldn't enumerate changes matching with fast sync enabled: {SyncPath}. Disabling fast sync and retrying.", syncPath);
+
+												return await inlineGetSyncRecords(false);
+											}
+
+											return (WorkspaceUpdateResult.FailedToSync, $"Couldn't enumerate changes matching {syncPath}.");
+										}
+										if (response.Info != null)
+										{
+											logger.LogInformation("Note: {Note}", response.Info.Data);
+											continue;
+										}
+
+										SyncRecord record = response.Data;
+
+										// Get the full local path
+										string relativePath;
+										try
+										{
+											FileReference syncFile = new FileReference(record.Path.ToString());
+											relativePath = PerforceUtils.GetClientRelativePath(project.LocalRootPath, syncFile);
+										}
+										catch (PathTooLongException)
+										{
+											logger.LogInformation("The local path for {Path} exceeds the maximum allowed by Windows. Re-sync your workspace to a directory with a shorter name, or delete the file from the server.", record.Path);
+											return (WorkspaceUpdateResult.FailedToSync, "File exceeds maximum path length allowed by Windows.");
+										}
+
+										// Create the sync record
+										long syncSize = (record.Action == SyncAction.Deleted) ? 0 : record.FileSize;
+										syncFiles.Add(new SyncFile(record.DepotFile.ToString(), relativePath, syncSize));
+										counter.Increment();
+									}
+									// Also sync the currently open files
+									await foreach (PerforceResponse<OpenedRecord> response in perforce.TryOpenedAsync(OpenedOptions.None, FileSpecList.Any, cancellationToken))
+									{
+										if (!response.Succeeded)
+										{
+											return (WorkspaceUpdateResult.FailedToSync, $"Couldn't enumerate changes matching {syncPath}.");
+										}
+
+										OpenedRecord record = response.Data;
+										if (!String.IsNullOrEmpty(record.DepotFile) && !String.IsNullOrEmpty(record.ClientFile))
+										{
+											if (record.Action != FileAction.Add && record.Action != FileAction.Branch && record.Action != FileAction.MoveAdd)
+											{
+												string relativePath = PerforceUtils.GetClientRelativePath(record.ClientFile);
+												syncFiles.Add(new SyncFile(record.DepotFile, relativePath, 0));
+											}
+										}
+									}
+
+									// Enumerate all the files to be synced. NOTE: depotPath is escaped, whereas clientPath is not.
+									List<string> syncRelativePaths = new();
+									foreach (SyncFile syncRecord in syncFiles)
+									{
+										if (filter.Matches(syncRecord.RelativePath))
+										{
+											syncTree.IncludeFile(PerforceUtils.EscapePath(syncRecord.RelativePath), syncRecord.Size, logger);
+											syncDepotPaths.Add(syncRecord.DepotFile);
+											syncRelativePaths.Add(syncRecord.RelativePath);
+											requiredFreeSpace += syncRecord.Size;
+										}
+										else
+										{
+											syncTree.ExcludeFile(PerforceUtils.EscapePath(syncRecord.RelativePath));
+										}
+									}
+
+									Parallel.ForEach(syncRelativePaths, syncRelativePath =>
+									{
+										// If the file exists the required free space can be reduced as those bytes will be replaced.
+										FileInfo localFileInfo = FileReference.Combine(project.LocalRootPath, syncRelativePath).ToFileInfo();
+										if (localFileInfo.Exists)
+										{
+											Interlocked.Add(ref requiredFreeSpace, -localFileInfo.Length);
+										}
+									});
+
+									// return success
+									return (WorkspaceUpdateResult.Success, String.Empty);
 								}
-								else
+
+								(WorkspaceUpdateResult, string) ret = await inlineGetSyncRecords(true);
+								if (ret.Item1 != WorkspaceUpdateResult.Success)
 								{
-									syncTree.ExcludeFile(PerforceUtils.EscapePath(syncRecord.RelativePath));
+									return ret;
 								}
 							}
 
-							Parallel.ForEach(syncRelativePaths, syncRelativePath =>
+							try
 							{
-								// If the file exists the required free space can be reduced as those bytes will be replaced.
-								FileInfo localFileInfo = FileReference.Combine(project.LocalRootPath, syncRelativePath).ToFileInfo();
-								if (localFileInfo.Exists)
+								DirectoryInfo localRootInfo = project.LocalRootPath.ToDirectoryInfo();
+								DriveInfo drive = new DriveInfo(localRootInfo.FullName);
+
+								if (drive.AvailableFreeSpace < requiredFreeSpace)
 								{
-									Interlocked.Add(ref requiredFreeSpace, -localFileInfo.Length);
+									logger.LogInformation("Syncing requires {RequiredSpace} which exceeds the {AvailableSpace} available free space on {Drive}.", StringUtils.FormatBytesString(requiredFreeSpace), StringUtils.FormatBytesString(drive.AvailableFreeSpace), drive.Name);
+									return (WorkspaceUpdateResult.FailedToSync, "Not enough available free space.");
 								}
-							});
-
-						}
-
-						try
-						{
-							DirectoryInfo localRootInfo = project.LocalRootPath.ToDirectoryInfo();
-							DriveInfo drive = new DriveInfo(localRootInfo.FullName);
-
-							if (drive.AvailableFreeSpace < requiredFreeSpace)
-							{
-								logger.LogInformation("Syncing requires {RequiredSpace} which exceeds the {AvailableSpace} available free space on {Drive}.", StringUtils.FormatBytesString(requiredFreeSpace), StringUtils.FormatBytesString(drive.AvailableFreeSpace), drive.Name);
-								return (WorkspaceUpdateResult.FailedToSync, "Not enough available free space.");
 							}
-						}
-						catch (SystemException)
-						{
-							logger.LogInformation("Unable to check available free space for {RootPath}.", project.LocalRootPath);
+							catch (SystemException)
+							{
+								logger.LogInformation("Unable to check available free space for {RootPath}.", project.LocalRootPath);
+							}
+
+							times.Add(new Tuple<string, TimeSpan>("Sync Filtering Files", filterStopwatch.Stop("Success")));
 						}
 					}
+
 					syncTree.GetOptimizedSyncCommands(project.ClientRootPath, Context.ChangeNumber, batchBuilder);
 
 					// Clear the current sync changelist, in case we cancel
@@ -926,8 +1040,10 @@ namespace UnrealGameSync
 							return syncResult;
 						}
 
-						transferStopwatch.Stop("Ok");
+						TimeSpan stop = transferStopwatch.Stop("Ok");
 						transferStopwatch.AddData(new { TransferRate = syncTree.TotalSize / Math.Max(transferStopwatch.Elapsed.TotalSeconds, 0.0001f) });
+
+						times.Add(new Tuple<string, TimeSpan>("Sync Files Transfer", stop));
 					}
 
 					int versionChangeNumber = -1;
@@ -970,49 +1086,62 @@ namespace UnrealGameSync
 						int codeChangeNumber = Context.CodeChangeNumber ?? 0;
 						if (codeChangeNumber == 0)
 						{
-							logger.LogInformation("Finding last code change for CL {Number}...", Context.ChangeNumber);
-
-							// If we are syncing to a newer change than the last code change we found (and it is not the first sync in a workspace)
-							// go head and use the last code change we found as the minimum change in our query
-							int? minChangeNumber = null;
-							if ((Context.ChangeNumber >= state.CurrentCodeChangeNumber) && (state.CurrentCodeChangeNumber > 0))
+							using (TelemetryStopwatch findingLastCodeChangeStopwatch = new TelemetryStopwatch("Workspace_Sync_FindingLastCodeChange", project.TelemetryProjectIdentifier))
 							{
-								minChangeNumber = state.CurrentCodeChangeNumber;
-							}
-
-							string[] codeRules = Utility.GetCodeFilter(Context.ProjectConfigFile);
-
-							try
-							{
-								await foreach (PerforceChangeDetails details in Utility.EnumerateChangeDetails(perforce, minChangeNumber, maxChangeNumber: Context.ChangeNumber, syncPaths, codeRules, cancellationToken))
+								findingLastCodeChangeStopwatch.AddData(new
 								{
-									if (details.ContainsCode)
+									MachineName = System.Net.Dns.GetHostName(),
+									DomainName = Environment.UserDomainName,
+									ServerAndPort = perforce.Settings.ServerAndPort,
+									ClientName = perforce.Settings.ClientName,
+									UserName = perforce.Settings.UserName
+								});
+
+								logger.LogInformation("Finding last code change for CL {Number}...", Context.ChangeNumber);
+
+								// If we are syncing to a newer change than the last code change we found (and it is not the first sync in a workspace)
+								// go head and use the last code change we found as the minimum change in our query
+								int? minChangeNumber = null;
+								if ((Context.ChangeNumber >= state.CurrentCodeChangeNumber) && (state.CurrentCodeChangeNumber > 0))
+								{
+									minChangeNumber = state.CurrentCodeChangeNumber;
+								}
+
+								string[] codeRules = Utility.GetCodeFilter(Context.ProjectConfigFile);
+
+								try
+								{
+									await foreach (PerforceChangeDetails details in Utility.EnumerateChangeDetails(perforce, minChangeNumber, maxChangeNumber: Context.ChangeNumber, syncPaths, codeRules, cancellationToken))
 									{
-										codeChangeNumber = details.Number;
-										break;
+										if (details.ContainsCode)
+										{
+											codeChangeNumber = details.Number;
+											break;
+										}
 									}
 								}
-							}
-							catch (EpicGames.Perforce.PerforceException)
-							{
-								logger.LogInformation("Falling back to the slow way of finding last code change for CL {Number}...", Context.ChangeNumber);
-
-								await foreach (PerforceChangeDetails details in Utility.EnumerateChangeDetails(perforce, null, maxChangeNumber: Context.ChangeNumber, syncPaths, codeRules, cancellationToken))
+								catch (EpicGames.Perforce.PerforceException)
 								{
-									if (details.ContainsCode)
+									logger.LogInformation("Falling back to the slow way of finding last code change for CL {Number}...", Context.ChangeNumber);
+
+									await foreach (PerforceChangeDetails details in Utility.EnumerateChangeDetails(perforce, null, maxChangeNumber: Context.ChangeNumber, syncPaths, codeRules, cancellationToken))
 									{
-										codeChangeNumber = details.Number;
-										break;
+										if (details.ContainsCode)
+										{
+											codeChangeNumber = details.Number;
+											break;
+										}
 									}
 								}
-							}
 
-							if (codeChangeNumber == 0)
-							{
-								return (WorkspaceUpdateResult.FailedToSync, $"Could not find any code changes before CL {Context.ChangeNumber}.");
-							}
+								if (codeChangeNumber == 0)
+								{
+									return (WorkspaceUpdateResult.FailedToSync, $"Could not find any code changes before CL {Context.ChangeNumber}.");
+								}
 
-							logger.LogInformation("Using code CL {Number}", codeChangeNumber);
+								logger.LogInformation("Using code CL {Number}", codeChangeNumber);
+								times.Add(new Tuple<string, TimeSpan>("Sync Finding Last Code Change", findingLastCodeChangeStopwatch.Stop("Success")));
+							}
 						}
 
 						// Set the version change
@@ -1110,32 +1239,51 @@ namespace UnrealGameSync
 						string[]? postSyncSteps = Context.ProjectConfigFile.GetValues("Sync.Step", null);
 						if (postSyncSteps != null)
 						{
-							logger.LogInformation("");
-							logger.LogInformation("Executing post-sync steps...");
-
-							Dictionary<string, string> postSyncVariables = ConfigUtils.GetWorkspaceVariables(project, Context.ChangeNumber, versionChangeNumber, null, Context.ProjectConfigFile, perforceSettings);
-							foreach (string postSyncStep in postSyncSteps.Select(x => x.Trim()))
+							using (TelemetryStopwatch postSyncStopwatch = new TelemetryStopwatch("Workspace_Sync_PostSyncSteps", project.TelemetryProjectIdentifier))
 							{
-								ConfigObject postSyncStepObject = new ConfigObject(postSyncStep);
-
-								string toolFileName = Utility.ExpandVariables(postSyncStepObject.GetValue("FileName", ""), postSyncVariables);
-								if (toolFileName != null)
+								postSyncStopwatch.AddData(new
 								{
-									string toolArguments = Utility.ExpandVariables(postSyncStepObject.GetValue("Arguments", ""), postSyncVariables);
+									MachineName = System.Net.Dns.GetHostName(),
+									DomainName = Environment.UserDomainName,
+									ServerAndPort = perforce.Settings.ServerAndPort,
+									ClientName = perforce.Settings.ClientName,
+									UserName = perforce.Settings.UserName
+								});
 
-									logger.LogInformation("post-sync> Running {FileName} {Arguments}", toolFileName, toolArguments);
+								logger.LogInformation("");
+								logger.LogInformation("Executing post-sync steps...");
 
-									if (!File.Exists(toolFileName))
+								Dictionary<string, string> postSyncVariables = ConfigUtils.GetWorkspaceVariables(project, Context.ChangeNumber,
+									versionChangeNumber, null, Context.ProjectConfigFile, perforceSettings);
+								foreach (string postSyncStep in postSyncSteps.Select(x => x.Trim()))
+								{
+									ConfigObject postSyncStepObject = new ConfigObject(postSyncStep);
+
+									string toolFileName = Utility.ExpandVariables(postSyncStepObject.GetValue("FileName", ""), postSyncVariables);
+									if (toolFileName != null)
 									{
-										return (WorkspaceUpdateResult.FailedToSync, $"Unable to find {toolFileName}. You may have an incomplete sync; try cleaning your workspace.");
-									}
+										string toolArguments =
+											Utility.ExpandVariables(postSyncStepObject.GetValue("Arguments", ""), postSyncVariables);
 
-									int resultFromTool = await Utility.ExecuteProcessAsync(toolFileName, null, toolArguments, line => ProcessOutput(line, "post-sync> ", Progress, logger), cancellationToken);
-									if (resultFromTool != 0)
-									{
-										return (WorkspaceUpdateResult.FailedToSync, $"Post-sync step terminated with exit code {resultFromTool}.");
+										logger.LogInformation("post-sync> Running {FileName} {Arguments}", toolFileName, toolArguments);
+
+										if (!File.Exists(toolFileName))
+										{
+											return (WorkspaceUpdateResult.FailedToSync,
+												$"Unable to find {toolFileName}. You may have an incomplete sync; try cleaning your workspace.");
+										}
+
+										int resultFromTool = await Utility.ExecuteProcessAsync(toolFileName, null, toolArguments,
+											line => ProcessOutput(line, "post-sync> ", Progress, logger), cancellationToken);
+										if (resultFromTool != 0)
+										{
+											return (WorkspaceUpdateResult.FailedToSync,
+												$"Post-sync step terminated with exit code {resultFromTool}.");
+										}
 									}
 								}
+
+								times.Add(new Tuple<string, TimeSpan>("Sync Post Sync Steps", postSyncStopwatch.Stop("Success")));
 							}
 						}
 					}
@@ -1155,7 +1303,7 @@ namespace UnrealGameSync
 					});
 
 					// Update the timing info
-					times.Add(new Tuple<string, TimeSpan>("Sync", syncTelemetryStopwatch.Stop("Success")));
+					times.Add(new Tuple<string, TimeSpan>("Sync Total", syncTelemetryStopwatch.Stop("Success")));
 
 					// Save the number of files synced
 					numFilesSynced = syncDepotPaths.Count;
@@ -1185,9 +1333,15 @@ namespace UnrealGameSync
 					// Sync and extract (or just remove) the given archives
 					foreach ((string archiveType, IArchive? archive) in Context.ArchiveTypeToArchive)
 					{
+						// the archive type does not require cleaning we skip this
+						bool removeOldBinaries = true;
+						if (archive != null && archive.RemoveOldBinaries.HasValue)
+						{
+							removeOldBinaries = archive.RemoveOldBinaries.HasValue;
+						}
 						// Remove any existing binaries
 						FileReference manifestFileName = FileReference.Combine(manifestDirectoryName, String.Format("{0}.zipmanifest", archiveType));
-						if (FileReference.Exists(manifestFileName))
+						if (removeOldBinaries && FileReference.Exists(manifestFileName))
 						{
 							bool isNotLastSyncedEditorArchive = archiveType != IArchiveChannel.EditorArchiveType || (archive != null && archive.Key != state.LastSyncEditorArchive);
 							if (isNotLastSyncedEditorArchive)
@@ -1237,6 +1391,94 @@ namespace UnrealGameSync
 
 					// Add the finish time
 					times.Add(new Tuple<string, TimeSpan>("Archive", stopwatch.Stop("Success")));
+				}
+			}
+
+			if (Context.Options.HasFlag(WorkspaceUpdateOptions.ImportSnapshots))
+			{
+				if (project.ProjectDir == null)
+				{
+					logger.LogWarning("Unable to determine project directory to use for snapshot import - snapshot import will be skipped");
+				}
+				else if (project.StreamName == null)
+				{
+					logger.LogWarning("Unable to determine stream to use for snapshot import - snapshot import will be skipped");
+				}
+				else
+				{
+					using (TelemetryStopwatch stopwatch = new TelemetryStopwatch("Workspace_ImportSnapshots", project.TelemetryProjectIdentifier))
+					{
+						stopwatch.AddData(new { MachineName = System.Net.Dns.GetHostName(), DomainName = Environment.UserDomainName, ServerAndPort = perforce.Settings.ServerAndPort, ClientName = perforce.Settings.ClientName, UserName = perforce.Settings.UserName });
+						List<Task<int>> snapshotTasks = new List<Task<int>>();
+
+						string hostPlatform;
+
+						if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+						{
+							hostPlatform = "Win64";
+						}
+						else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+						{
+							hostPlatform = "Mac";
+						}
+						else
+						{
+							hostPlatform = "Linux";
+						}
+
+						// If we're not syncing a precompiled editor archive, make sure ZenLaunch is built and up to date.
+						// Slightly annoying that we can't just use Context.Options.HasFlag(WorkspaceUpdateOptions.SyncArchives) here,
+						// as that flag gets set sometimes even if precompiled binaries are disabled, in order to indicate that some
+						// old archives should be cleaned up.
+						//
+						// So instead, we just check if we have any editor archives that are requested to sync to a new version,
+						// indicated by a non-null value in ArchiveTypeToArchive.
+						if (!Context.ArchiveTypeToArchive.Any(x => x.Key == IArchiveChannel.EditorArchiveType && x.Value != null))
+						{
+							DirectoryReference batchFilesDir = DirectoryReference.Combine(project.EngineDir, "Build", "BatchFiles");
+							FileReference runUbt = FileReference.Combine(batchFilesDir, $"RunUBT.{ShellScriptExt}");
+
+							string ubtCommandLine = $"\"{runUbt}\" ZenLaunch {hostPlatform} development";
+							logger.LogInformation("ubt> Building ZenLaunch with command line {CommandLine}", ubtCommandLine);
+							await ExecuteShellCommandAsync(ubtCommandLine, line => ProcessOutput(line, "ubt> ", Progress, logger), cancellationToken);
+						}
+
+						FileReference zenLaunchExe = new FileReference(Path.Combine(project.EngineDir.FullName, "Binaries", hostPlatform, String.Format("ZenLaunch{0}", RuntimePlatform.ExeExtension)));
+						string zenLaunchCommandline = $"\"{zenLaunchExe}\" \"{project.LocalFileName.FullName}\" -SponsorProcessID={Environment.ProcessId}";
+						logger.LogInformation("zen> Running ZenLaunch with command line {CommandLine}", zenLaunchCommandline);
+						await ExecuteShellCommandAsync(zenLaunchCommandline, line => ProcessOutput(line, "zen> ", Progress, logger), cancellationToken);
+
+						Action<string, string> runApp = (string app, string cmdLine) =>
+						{
+							logger.LogInformation("zen> Running Zen command {App} {CommandLine}", app, cmdLine);
+							snapshotTasks.Add(ExecuteShellCommandAsync(app + " " + cmdLine, line => ProcessOutput(line, "zen> ", Progress, logger), cancellationToken));
+						};
+
+						try
+						{
+							BuildIndex buildIndex = await UnrealCloudDDCBuildIndex.CreateBuildIndexAsync(Context.SnapshotHost, Context.SnapshotNamespace, (string app, string cmdLine) => runApp(app, cmdLine), true);
+							DirectoryReference cookedPlatformDir = DirectoryReference.Combine(project.ProjectDir, "Saved", "Cooked", "{Platform}");
+
+							foreach (SnapshotSettings snapshot in Context.Snapshots)
+							{
+								Build build = buildIndex.GetBuild(project.StreamName, project.LocalFileName.GetFileNameWithoutAnyExtensions(), snapshot.Platform, snapshot.Runtime, Context.ChangeNumber, true);
+								if (build.GetChangelist() != Context.ChangeNumber)
+								{
+									logger.LogWarning("No exact match found for target changelist {}. Closest changelist found was {}. You may require an incremental cook for this snapshot to function properly.", Context.ChangeNumber, build.GetChangelist());
+								}
+
+								build.Import(project.LocalFileName, project.LocalRootPath, project.EngineDir, cookedPlatformDir, false, false);
+							}
+
+							await Task.WhenAll(snapshotTasks);
+
+							times.Add(new Tuple<string, TimeSpan>("ImportSnapshots", stopwatch.Stop("Success")));
+						}
+						catch (BuildIndexException e)
+						{
+							logger.LogWarning("Failed to import snapshots: {}", e.Message);
+						}
+					}
 				}
 			}
 
@@ -1502,7 +1744,7 @@ namespace UnrealGameSync
 			logger.LogInformation("Total time: {TotalTime}", FormatTime(times.Sum(x => (long)(x.Item2.TotalMilliseconds / 1000))));
 			foreach (Tuple<string, TimeSpan> time in times)
 			{
-				logger.LogInformation("   {Name,-8}: {TimeSeconds}", time.Item1, FormatTime((long)(time.Item2.TotalMilliseconds / 1000)));
+				logger.LogInformation("    {TimeSeconds-16} {Name}", FormatTime((long)(time.Item2.TotalMilliseconds / 1000)), time.Item1);
 			}
 			if (numFilesSynced > 0)
 			{
@@ -1555,9 +1797,18 @@ namespace UnrealGameSync
 
 			// Add the default project paths
 			int lastSlashIdx = project.ClientFileName.LastIndexOf('/');
-			if (syncAllProjects || !project.ClientFileName.EndsWith(".uproject", StringComparison.OrdinalIgnoreCase) || lastSlashIdx <= project.ClientRootPath.Length)
+			if (syncAllProjects ||
+				(!project.ClientFileName.EndsWith(".uproject", StringComparison.OrdinalIgnoreCase) &&
+				!project.ClientFileName.EndsWith(".uefnproject", StringComparison.OrdinalIgnoreCase))
+				|| lastSlashIdx <= project.ClientRootPath.Length)
 			{
 				syncPaths.Add("/...");
+			}
+			else if (project.ClientFileName.EndsWith(".uefnproject", StringComparison.OrdinalIgnoreCase))
+			{
+				syncPaths.Add("/*");
+				syncPaths.Add("/Engine/...");
+				syncPaths.Add(project.ClientFileName.Substring(project.ClientRootPath.Length, lastSlashIdx - project.ClientRootPath.Length) + "/...");
 			}
 			else
 			{

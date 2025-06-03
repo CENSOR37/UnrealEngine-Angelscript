@@ -9,6 +9,7 @@
 #include "MuT/ASTOpConditional.h"
 #include "MuT/ASTOpMeshRemoveMask.h"
 #include "MuT/ASTOpMeshAddTags.h"
+#include "MuT/ASTOpMeshPrepareLayout.h"
 #include "MuT/ASTOpSwitch.h"
 
 
@@ -92,19 +93,19 @@ namespace mu
 		// Already linked?
 		if (!linkedAddress)
 		{
-			OP::MeshMaskClipUVMaskArgs args;
-			FMemory::Memzero(args);
+			OP::MeshMaskClipUVMaskArgs Args;
+			FMemory::Memzero(Args);
 
-			if (Source) args.Source = Source->linkedAddress;
-			if (UVSource) args.UVSource = UVSource->linkedAddress;
-			if (MaskImage) args.MaskImage = MaskImage->linkedAddress;
-			if (MaskLayout) args.MaskLayout = MaskLayout->linkedAddress;
-			args.LayoutIndex = LayoutIndex;
+			if (Source) Args.Source = Source->linkedAddress;
+			if (UVSource) Args.UVSource = UVSource->linkedAddress;
+			if (MaskImage) Args.MaskImage = MaskImage->linkedAddress;
+			if (MaskLayout) Args.MaskLayout = MaskLayout->linkedAddress;
+			Args.LayoutIndex = LayoutIndex;
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-			program.m_opAddress.Add((uint32)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, OP_TYPE::ME_MASKCLIPUVMASK);
-			AppendCode(program.m_byteCode, args);
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
+			program.OpAddress.Add((uint32)program.ByteCode.Num());
+			AppendCode(program.ByteCode, EOpType::ME_MASKCLIPUVMASK);
+			AppendCode(program.ByteCode, Args);
 		}
 	}
 
@@ -122,14 +123,14 @@ namespace mu
 
 			mu::Ptr<ASTOp> Apply(const ASTOpMeshMaskClipUVMask* root)
 			{
-				m_root = root;
+				Root = root;
 				m_oldToNew.Empty();
 
-				m_initialSource = root->Source.child();
-				mu::Ptr<ASTOp> NewSource = Visit(m_initialSource);
+				InitialSource = root->Source.child();
+				mu::Ptr<ASTOp> NewSource = Visit(InitialSource);
 
 				// If there is any change, it is the new root.
-				if (NewSource != m_initialSource)
+				if (NewSource != InitialSource)
 				{
 					return NewSource;
 				}
@@ -139,8 +140,8 @@ namespace mu
 
 		protected:
 
-			const ASTOpMeshMaskClipUVMask* m_root;
-			mu::Ptr<ASTOp> m_initialSource;
+			const ASTOpMeshMaskClipUVMask* Root;
+			mu::Ptr<ASTOp> InitialSource;
 			TMap<mu::Ptr<ASTOp>, mu::Ptr<ASTOp>> m_oldToNew;
 			TArray<mu::Ptr<ASTOp>> m_newOps;
 
@@ -168,12 +169,12 @@ namespace mu
 				// This cannot be sunk since the result is different. Since the clipping is now correctly
 				// generated at the end of the chain when really necessary, this wrong optimisation is no 
 				// longer needed.
-				//case OP_TYPE::ME_MORPH:
+				//case EOpType::ME_MORPH:
 		        //{
 		        //    break;
 		        //}
 
-				case OP_TYPE::ME_REMOVEMASK:
+				case EOpType::ME_REMOVEMASK:
 				{
 					// Remove this op:
 					// This may lead to the mask being bigger than needed since it will include
@@ -185,7 +186,7 @@ namespace mu
 					break;
 				}
 
-				case OP_TYPE::ME_ADDTAGS:
+				case EOpType::ME_ADDTAGS:
 				{
 					Ptr<ASTOpMeshAddTags> newOp = mu::Clone<ASTOpMeshAddTags>(at);
 					newOp->Source = Visit(newOp->Source.child());
@@ -193,7 +194,15 @@ namespace mu
 					break;
 				}
 
-				case OP_TYPE::ME_CONDITIONAL:
+				case EOpType::ME_PREPARELAYOUT:
+				{
+					// Ignore the prepare op in the source: it doesn't contribute to the mask generation (the one in the SourceUV is used for UVs).
+					const ASTOpMeshPrepareLayout* typedAt = static_cast<const ASTOpMeshPrepareLayout*>(at.get());
+					newAt = Visit(typedAt->Mesh.child());
+					break;
+				}
+
+				case EOpType::ME_CONDITIONAL:
 				{
 					// We move the mask creation down the two paths
 					// It always needs to be a clone because otherwise we could be modifying an
@@ -206,14 +215,14 @@ namespace mu
 					break;
 				}
 
-				case OP_TYPE::ME_SWITCH:
+				case EOpType::ME_SWITCH:
 				{
 					// We move the mask creation down all the paths
 					Ptr<ASTOpSwitch> newOp = mu::Clone<ASTOpSwitch>(at);
-					newOp->def = Visit(newOp->def.child());
-					for (ASTOpSwitch::FCase& c : newOp->cases)
+					newOp->Default = Visit(newOp->Default.child());
+					for (ASTOpSwitch::FCase& c : newOp->Cases)
 					{
-						c.branch = Visit(c.branch.child());
+						c.Branch = Visit(c.Branch.child());
 					}
 					newAt = newOp;
 					break;
@@ -222,7 +231,7 @@ namespace mu
 				// This cannot be sunk since the result is different. Since the clipping is now correctly
 				// generated at the end of the chain when really necessary, this wrong optimisation is no 
 				// longer needed.
-				//case OP_TYPE::ME_CLIPMORPHPLANE:
+				//case EOpType::ME_CLIPMORPHPLANE:
 	   //         {
 	   //             // We move the mask creation down the Source
 	   //             auto typedAt = dynamic_cast<const ASTOpMeshClipMorphPlane*>(at.get());
@@ -233,9 +242,9 @@ namespace mu
 				default:
 				{
 					//
-					if (at != m_initialSource)
+					if (at != InitialSource)
 					{
-						Ptr<ASTOpMeshMaskClipUVMask> newOp = mu::Clone<ASTOpMeshMaskClipUVMask>(m_root);
+						Ptr<ASTOpMeshMaskClipUVMask> newOp = mu::Clone<ASTOpMeshMaskClipUVMask>(Root);
 						newOp->Source = at;
 						newAt = newOp;
 					}
@@ -259,7 +268,7 @@ namespace mu
 
 			mu::Ptr<ASTOp> Apply(const ASTOpMeshMaskClipUVMask* root)
 			{
-				m_root = root;
+				Root = root;
 				m_oldToNew.Empty();
 
 				m_initialClip = root->MaskImage.child();
@@ -276,7 +285,7 @@ namespace mu
 
 		protected:
 
-			const ASTOpMeshMaskClipUVMask* m_root;
+			const ASTOpMeshMaskClipUVMask* Root;
 			mu::Ptr<ASTOp> m_initialClip;
 			TMap<mu::Ptr<ASTOp>, mu::Ptr<ASTOp>> m_oldToNew;
 			TArray<mu::Ptr<ASTOp>> m_newOps;
@@ -302,7 +311,7 @@ namespace mu
 				switch (at->GetOpType())
 				{
 
-				case OP_TYPE::ME_CONDITIONAL:
+				case EOpType::ME_CONDITIONAL:
 				{
 					// We move the mask creation down the two paths
 					// It always needs to be a clone because otherwise we could be modifying an
@@ -315,14 +324,14 @@ namespace mu
 					break;
 				}
 
-				case OP_TYPE::ME_SWITCH:
+				case EOpType::ME_SWITCH:
 				{
 					// We move the mask creation down all the paths
 					Ptr<ASTOpSwitch> newOp = mu::Clone<ASTOpSwitch>(at);
-					newOp->def = Visit(newOp->def.child());
-					for (ASTOpSwitch::FCase& c : newOp->cases)
+					newOp->Default = Visit(newOp->Default.child());
+					for (ASTOpSwitch::FCase& c : newOp->Cases)
 					{
-						c.branch = Visit(c.branch.child());
+						c.Branch = Visit(c.Branch.child());
 					}
 					newAt = newOp;
 					break;
@@ -334,7 +343,7 @@ namespace mu
 					//
 					if (at != m_initialClip)
 					{
-						Ptr<ASTOpMeshMaskClipUVMask> newOp = mu::Clone<ASTOpMeshMaskClipUVMask>(m_root);
+						Ptr<ASTOpMeshMaskClipUVMask> newOp = mu::Clone<ASTOpMeshMaskClipUVMask>(Root);
 						newOp->MaskImage = at;
 						newAt = newOp;
 					}

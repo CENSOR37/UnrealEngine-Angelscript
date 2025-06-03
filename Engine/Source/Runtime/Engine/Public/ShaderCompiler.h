@@ -26,6 +26,7 @@
 #include "Containers/List.h"
 #include "Containers/Deque.h"
 #include "Hash/Blake3.h"
+#include "Hash/CityHash.h"
 #include "SceneTypes.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -50,9 +51,16 @@ DECLARE_LOG_CATEGORY_EXTERN(LogShaderCompilers, Log, All);
 #define DEBUG_INFINITESHADERCOMPILE 0
 
 bool AreShaderErrorsFatal();
+bool CreateShadersOnLoad();
 
 extern ENGINE_API bool IsShaderJobCacheDDCEnabled();
 extern ENGINE_API bool IsMaterialMapDDCEnabled();
+
+/**
+ * Returns true if we should compile shaders that are only compiled in on demand shader compilation
+ * modes and not stored in cooked shader maps. This can be useful for debug shaders.
+ */
+extern ENGINE_API bool ShouldCompileODSCOnlyShaders();
 
 struct FJobObjectLimitationInfo;
 
@@ -75,7 +83,7 @@ public:
 	/** Called for all completed jobs, including those that were cache hits, duplicates of other in flight jobs, or skipped due to failed preprocessing.
 	 * Can be called from multiple threads.
 	 */
-	void ProcessFinishedJob(FShaderCommonCompileJob* FinishedJob, bool bCompilationSkipped = false);
+	void ProcessFinishedJob(FShaderCommonCompileJob* FinishedJob, EShaderCompileJobStatus Status);
 
 	/** Adds the job to cache. */
 	void AddToCacheAndProcessPending(FShaderCommonCompileJob* FinishedJob);
@@ -137,6 +145,12 @@ class FShaderCompileThreadRunnableBase : public FRunnable
 {
 	friend class FShaderCompilingManager;
 
+	/** 64-bit hash value of the worker states to detect hung shader compile jobs. */
+	uint64 WorkerStateHash;
+
+	/** Timestamp of the last point in time the worker states have changed. */
+	double WorkerStateChangeTimestamp;
+
 protected:
 	/** The manager for this thread */
 	class FShaderCompilingManager* Manager;
@@ -163,17 +177,18 @@ protected:
 		return TEXT("ShaderCompilingThread");
 	}
 
+	/**
+	Returns false if the new worker state hash hasn't changed in a certain period of time. If false, a warning is printed.
+	An input hash of 0 will always succeed and effectively reset the timer. A value of 0 should be used when no jobs are pending.
+	*/
+	bool WorkerStateHeartbeat(uint64 InWorkerStateHash);
+
 public:
 	FShaderCompileThreadRunnableBase(class FShaderCompilingManager* InManager);
 	virtual ~FShaderCompileThreadRunnableBase()
 	{}
 
-	inline void SetPriorityRange(EShaderCompileJobPriority MinPriority, EShaderCompileJobPriority MaxPriority)
-	{
-		MinPriorityIndex = (int32)MinPriority;
-		MaxPriorityIndex = (int32)MaxPriority;
-		check(MaxPriorityIndex >= MinPriorityIndex);
-	}
+	void SetPriorityRange(EShaderCompileJobPriority MinPriority, EShaderCompileJobPriority MaxPriority);
 
 	void StartThread();
 
@@ -190,6 +205,9 @@ public:
 
 	/** Main work loop. */
 	virtual int32 CompilingLoop() = 0;
+
+	/** Returns the type of shader workers this thread represents. */
+	virtual EShaderCompilerWorkerType GetWorkerType() const = 0;
 
 	/** Events from the manager */
 	virtual void OnMachineResourcesChanged() {}
@@ -232,6 +250,11 @@ public:
 	/** Initialization constructor. */
 	FShaderCompileThreadRunnable(class FShaderCompilingManager* InManager);
 	virtual ~FShaderCompileThreadRunnable();
+
+	virtual EShaderCompilerWorkerType GetWorkerType() const override final
+	{
+		return EShaderCompilerWorkerType::LocalThread;
+	}
 
 protected:
 	virtual bool PrintWorkerMemoryUsage(bool bAllowToWaitForLock = true) override;
@@ -310,7 +333,7 @@ class FShaderCompileUtilities
 {
 public:
 	static bool DoWriteTasks(const TArray<FShaderCommonCompileJobPtr>& QueuedJobs, FArchive& TransferFile, IDistributedBuildController* BuildDistributionController = nullptr, bool bUseRelativePaths = false, bool bCompressTaskFile = false);
-	static FSCWErrorCode::ECode DoReadTaskResults(const TArray<FShaderCommonCompileJobPtr>& QueuedJobs, FArchive& OutputFile);
+	static FSCWErrorCode::ECode DoReadTaskResults(const TArray<FShaderCommonCompileJobPtr>& QueuedJobs, FArchive& OutputFile, FShaderCompileWorkerDiagnostics* OutWorkerDiagnostics = nullptr);
 
 	/** Execute the specified (single or pipeline) shader compile job. */
 	static void ExecuteShaderCompileJob(FShaderCommonCompileJob& Job);
@@ -343,9 +366,6 @@ class FShaderCompileDistributedThreadRunnable_Interface : public FShaderCompileT
 
 	TSparseArray<class FDistributedShaderCompilerTask*> DispatchedTasks;
 
-	/** Last time we received a task back. */
-	double LastTimeTaskCompleted;
-
 	/** Whether we consider this controller hung / out of order. */
 	bool bIsHung;
 
@@ -353,6 +373,11 @@ public:
 	/** Initialization constructor. */
 	FShaderCompileDistributedThreadRunnable_Interface(class FShaderCompilingManager* InManager, class IDistributedBuildController& InController);
 	virtual ~FShaderCompileDistributedThreadRunnable_Interface();
+
+	virtual EShaderCompilerWorkerType GetWorkerType() const override final
+	{
+		return EShaderCompilerWorkerType::Distributed;
+	}
 
 	/** Main work loop. */
 	virtual int32 CompilingLoop() override;
@@ -602,7 +627,8 @@ struct FShaderCompilerMaterialCounters
 	void GatherAnalytics(TArray<FAnalyticsEventAttribute>& Attributes);
 };
 
-/** Structure used to describe compiling time of a shader type (for all the instances of it that we have seen). */
+/** Structure used to describe compiling time of a shader type (for all the instances of it that we have seen).
+	Can be dumped to CSV file via 'r.ShaderCompiler.DumpShaderTimeStats' CVar. */
 USTRUCT()
 struct FShaderTimings
 {
@@ -642,15 +668,26 @@ struct FShaderCompilerSinglePermutationStat
 	GENERATED_BODY()
 
 	FShaderCompilerSinglePermutationStat()
-		: PermutationString()
+		: PermutationHash(0)
 		, Compiled(0)
 		, Cooked(0)
 		, CompiledDouble(0)
 		, CookedDouble(0)
 	{}
 
+	UE_DEPRECATED(5.6, "Use constructor accepting a u64 permutationstring hash instead of a string")
 	FShaderCompilerSinglePermutationStat(FString PermutationString, uint32 Compiled, uint32 Cooked)
-		: PermutationString(PermutationString)
+		: Compiled(Compiled)
+		, Cooked(Cooked)
+		, CompiledDouble(0)
+		, CookedDouble(0)
+
+	{
+		PermutationHash = GetPermutationHash(PermutationString);
+	}
+
+	FShaderCompilerSinglePermutationStat(uint64 PermutationHash, uint32 Compiled, uint32 Cooked)
+		: PermutationHash(PermutationHash)
 		, Compiled(Compiled)
 		, Cooked(Cooked)
 		, CompiledDouble(0)
@@ -658,20 +695,38 @@ struct FShaderCompilerSinglePermutationStat
 
 	{}
 
-	UPROPERTY()
-	FString PermutationString;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// Explicitly-defaulted ctors & assignment operators are needed temporarily due to deprecation
+	// of PermutationString field. Can be removed once the deprecation window for said field ends.
+	FShaderCompilerSinglePermutationStat(FShaderCompilerSinglePermutationStat&&) = default;
+	FShaderCompilerSinglePermutationStat(const FShaderCompilerSinglePermutationStat&) = default;
+	FShaderCompilerSinglePermutationStat& operator=(FShaderCompilerSinglePermutationStat&&) = default;
+	FShaderCompilerSinglePermutationStat& operator=(const FShaderCompilerSinglePermutationStat&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	static uint64 GetPermutationHash(const FString& PermutationString)
+	{
+		return CityHash64(reinterpret_cast<const char*>(*PermutationString), PermutationString.Len() * sizeof(TCHAR));
+	}
 
 	UPROPERTY()
-	uint32 Compiled;
+	uint64 PermutationHash;
+
+	UE_DEPRECATED(5.6, "PermutationString is no longer stored due to memory overhead; use PermutationHash to uniquely identify permutation stats")
+	UPROPERTY()
+	uint32 PermutationString = 0u;
 
 	UPROPERTY()
-	uint32 Cooked;
+	uint32 Compiled = 0u;
 
 	UPROPERTY()
-	uint32 CompiledDouble;
+	uint32 Cooked = 0u;
 
 	UPROPERTY()
-	uint32 CookedDouble;
+	uint32 CompiledDouble = 0u;
+
+	UPROPERTY()
+	uint32 CookedDouble = 0u;
 };
 
 USTRUCT()
@@ -761,6 +816,14 @@ public:
 		Distributed
 	};
 
+	struct FWorkerDiagnosticsInfo
+	{
+		FShaderCompileWorkerDiagnostics WorkerDiagnosticsOutput;
+		FString BatchLabel;
+		int32 BatchSize = 0;
+		uint32 WorkerId = 0; // Worker process ID or 0 if it came from a distributed job
+	};
+
 	/** Informs statistics about a time a local ShaderCompileWorker spent idle. */
 	void RegisterLocalWorkerIdleTime(double IdleTime);
 
@@ -779,6 +842,9 @@ public:
 	/** Informs about current distributed build statistics. */
 	void RegisterDistributedBuildStats(const FDistributedBuildStats& InStats);
 
+	/** Informs statistics about a new worker diagnostics for a finished job batch. */
+	void RegisterWorkerDiagnostics(const FShaderCompileWorkerDiagnostics& InDiagnostics, FString&& InBatchLabel, int32 InBatchSize, uint32 InWorkerId);
+
 	ENGINE_API void GatherAnalytics(const FString& BaseName, TArray<FAnalyticsEventAttribute>& Attributes);
 
 private:
@@ -794,6 +860,9 @@ private:
 
 	/** Map of shader names to their compilation timings */
 	TMap<FString, FShaderTimings> ShaderTimings;
+
+	/** Array of diagnostics information per batch. */
+	TArray<FWorkerDiagnosticsInfo> WorkerDiagnostics;
 
 	bool bMultiProcessAggregated = false;
 };
@@ -876,6 +945,8 @@ private:
 	bool bAllowCompilingThroughWorkers;
 	/** Whether to allow shaders to compile in the background or to block after each material. */
 	bool bAllowAsynchronousShaderCompiling;
+	/** Whether shaders are compiled exclusively through the distributed shader controller and no local shader compiling thread is allocated. Ignored if 'bAllowCompilingThroughWorkers' is false. */
+	bool bUseOnlyDistributedCompilationThread = false;
 	/** Whether to ask to retry a failed shader compile error. */
 	bool bPromptToRetryFailedShaderCompiles;
 	/** If enabled when we enter the prompt to retry we will break in the debugger if one is attached rather than prompting. */
@@ -912,7 +983,7 @@ private:
 	bool bIsEngineLoopInitialized;
 
 	/** Interface to the build distribution controller (XGE/SN-DBS) */
-	IDistributedBuildController* BuildDistributionController;
+	IDistributedBuildController* BuildDistributionController = nullptr;
 
 	/** Opt out of material shader compilation and instead place an empty shader map. */
 	bool bNoShaderCompilation;
@@ -934,7 +1005,7 @@ private:
 	void CalculateNumberOfCompilingThreads(int32 NumberOfCores, int32 NumberOfCoresIncludingHyperthreads);
 
 	/** Launches the worker, returns the launched process handle. */
-	FProcHandle LaunchWorker(const FString& WorkingDirectory, uint32 ProcessId, uint32 ThreadId, const FString& WorkerInputFile, const FString& WorkerOutputFile);
+	FProcHandle LaunchWorker(const FString& WorkingDirectory, uint32 InParentProcessId, uint32 ThreadId, const FString& WorkerInputFile, const FString& WorkerOutputFile, uint32* OutWorkerProcessId = nullptr);
 
 	/** Blocks on completion of the given shader maps. */
 	void BlockOnShaderMapCompletion(const TArray<int32>& ShaderMapIdsToFinishCompiling, TMap<int32, FShaderMapFinalizeResults>& CompiledShaderMaps);
@@ -954,8 +1025,8 @@ private:
 	/** Propagate the completed compile to primitives that might be using the materials compiled. */
 	void PropagateMaterialChangesToPrimitives(TMap<TRefCountPtr<FMaterial>, TRefCountPtr<FMaterialShaderMap>>& MaterialsToUpdate);
 
-	/** Recompiles shader jobs with errors if requested, and returns true if a retry was needed. */
-	bool HandlePotentialRetryOnError(TMap<int32, FShaderMapFinalizeResults>& CompletedShaderMaps);
+	/** Recompiles shader jobs if requested (either interactively for failed jobs via msgbox in editor, or for jobs with errors/warnings due to r.DumpShaderDebugInfo=2/3), and returns true if a retry was needed. */
+	bool HandlePotentialRetry(TMap<int32, FShaderMapFinalizeResults>& CompletedShaderMaps);
 	
 	/** Checks if any target platform down't support remote shader compiling */
 	bool AllTargetPlatformSupportsRemoteShaderCompiling();
@@ -969,6 +1040,18 @@ private:
 	/** Prints out the memory usage for shader compile worker processes, if they exist. */
 	void ReportMemoryUsage();
 
+	/** Takes the ownership of the new shader compiling thread and returns its non-owning pointer. If 'bDelayThreadExecution' is false, the thread is started immediately. */
+	FShaderCompileThreadRunnableBase* LaunchShaderCompilingThread(TUniquePtr<FShaderCompileThreadRunnableBase>&& NewShaderCompilingThread, bool bDelayThreadExecution = false);
+
+	/** Launches the thread for remote shader compilation. */
+	FShaderCompileThreadRunnableBase* LaunchRemoteShaderCompilingThread(bool bDelayThreadExecution = false);
+
+	/** Launches the thread for local shader compilation. If the distributed shader controller supports local workers, this *might not* be invoked until this condition changes. */
+	FShaderCompileThreadRunnableBase* LaunchLocalShaderCompilingThread(bool bDelayThreadExecution = false);
+
+	/** Returns the shader compiling thread of the specified kind or null if there is none. */
+	FShaderCompileThreadRunnableBase* FindShaderCompilingThread(EShaderCompilerWorkerType InWorkerType);
+
 public:
 	
 	ENGINE_API FShaderCompilingManager();
@@ -977,11 +1060,11 @@ public:
 	/** Called by external systems that have updated the number of worker threads available. */
 	ENGINE_API void OnMachineResourcesChanged(int32 NumberOfCores, int32 NumberOfCoresIncludingHyperthreads);
 
+	/** Called when CVars are changed at runtime that determine whether or not the distributed shader compiler supports local workers (e.g. 'r.XGEController.AvoidUsingLocalMachine' can be changed at runtime). */
+	ENGINE_API void OnDistributedShaderCompilingChanged();
+
 	ENGINE_API int32 GetNumPendingJobs() const;
 	ENGINE_API int32 GetNumOutstandingJobs() const;
-
-	UE_DEPRECATED(5.4, "FShaderCompilingManager::GatherAnalytics is deprecated; use GatherShaderAnalytics function from ShaderAnalytics.h instead")
-	inline void GatherAnalytics(TArray<FAnalyticsEventAttribute>& Attributes) const {}
 
 	/** 
 	 * Returns whether to display a notification that shader compiling is happening in the background. 
@@ -1015,6 +1098,15 @@ public:
 	bool IsRemoteCompilingEnabled() const
 	{
 		return BuildDistributionController != nullptr;
+	}
+
+	/**
+	 * Returns whether shaders are exclusively compiled through distributed controller, i.e. no local shader compiling thread is allocated.
+	 * If this is true, the distributed controller must not refuse job batches below a minimum threshold, otherwise those jobs will never get picked up.
+	 */
+	bool IsExclusiveDistributedCompilingEnabled() const
+	{
+		return bUseOnlyDistributedCompilationThread;
 	}
 
 	/**
@@ -1080,7 +1172,7 @@ public:
 
 	const FString& GetAbsoluteShaderDebugInfoDirectory() const
 	{
-		return AbsoluteShaderDebugInfoDirectory;
+		return GetShaderDebugInfoPath();
 	}
 
 	bool AreWarningsSuppressed(const EShaderPlatform Platform) const
@@ -1119,8 +1211,12 @@ public:
 	ENGINE_API FShaderCompileJob* PrepareShaderCompileJob(uint32 Id, const FShaderCompileJobKey& Key, EShaderCompileJobPriority Priority);
 	ENGINE_API FShaderPipelineCompileJob* PreparePipelineCompileJob(uint32 Id, const FShaderPipelineCompileJobKey& Key, EShaderCompileJobPriority Priority);
 
+
+	UE_DEPRECATED(5.6, "ProcessFinishedJob must now be passed an EShaderCompileJobStatus")
+	void ProcessFinishedJob(FShaderCommonCompileJob* FinishedJob) {}
+
 	/** This is an entry point for all jobs that have finished the compilation. Can be called from multiple threads.*/
-	ENGINE_API void ProcessFinishedJob(FShaderCommonCompileJob* FinishedJob);
+	ENGINE_API void ProcessFinishedJob(FShaderCommonCompileJob* FinishedJob, EShaderCompileJobStatus Status);
 
 	/** 
 	 * Adds shader jobs to be asynchronously compiled. 
@@ -1154,9 +1250,6 @@ public:
 	 * Prints stats related to shader compilation to the log.
 	 */
 	ENGINE_API void PrintStats();
-
-	UE_DEPRECATED(5.4, "PrintStats no longer accepts a 'force' boolean since printing on an interval has become the responsibility of FShaderStatsCollector. Call the no-argument version instead.")
-	inline void PrintStats(bool bForceLogIgnoringTimeInterval) { PrintStats(); }
 
 	/** Retrieve compiler statistics for all compilation done in this process.
 	  *	Note that this will not include stats for any compilation that occurs in worker processes in a multiprocess cook. 
@@ -1252,10 +1345,10 @@ extern ENGINE_API FOnGlobalShadersCompilation& GetOnGlobalShaderCompilation();
 * @param	OutdatedShaderPipelineTypes		Optional list of shader pipeline types, will trigger compilation job for shader pipeline types found in this list even if the map already has the pipeline.
 */
 extern ENGINE_API void VerifyGlobalShaders(EShaderPlatform Platform, bool bLoadedFromCacheFile, const TArray<const FShaderType*>* OutdatedShaderTypes = nullptr, const TArray<const FShaderPipelineType*>* OutdatedShaderPipelineTypes = nullptr);
-extern ENGINE_API void VerifyGlobalShaders(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, bool bLoadedFromCacheFile, const TArray<const FShaderType*>* OutdatedShaderTypes = nullptr, const TArray<const FShaderPipelineType*>* OutdatedShaderPipelineTypes = nullptr);
+extern ENGINE_API void VerifyGlobalShaders(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, bool bLoadedFromCacheFile, const TArray<const FShaderType*>* OutdatedShaderTypes = nullptr, const TArray<const FShaderPipelineType*>* OutdatedShaderPipelineTypes = nullptr, const FShaderCompilerFlags& InExtraCompilerFlags = {});
 
 /** Precreates compute PSOs for global shaders. Separate from Compile/VerifyGlobalShaders to avoid blocking loads. */
-extern ENGINE_API void PrecacheComputePipelineStatesForGlobalShaders(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform);
+extern ENGINE_API void PrecacheComputePipelineStatesForGlobalShaders(ERHIFeatureLevel::Type FeatureLevel, const ITargetPlatform* TargetPlatform);
 
 /**
 * Forces a recompile of the global shaders.
@@ -1274,7 +1367,7 @@ extern ENGINE_API bool RecompileChangedShadersForPlatform(const FString& Platfor
 * Begins recompiling the specified global shader types, and flushes their bound shader states.
 * FinishRecompileGlobalShaders must be called after this and before using the global shaders for anything.
 */
-extern ENGINE_API void BeginRecompileGlobalShaders(const TArray<const FShaderType*>& OutdatedShaderTypes, const TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes, EShaderPlatform ShaderPlatform, const ITargetPlatform* TargetPlatform = nullptr);
+extern ENGINE_API void BeginRecompileGlobalShaders(const TArray<const FShaderType*>& OutdatedShaderTypes, const TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes, EShaderPlatform ShaderPlatform, const ITargetPlatform* TargetPlatform = nullptr, const FShaderCompilerFlags& InExtraCompilerFlags = {});
 
 /** Finishes recompiling global shaders.  Must be called after BeginRecompileGlobalShaders. */
 extern ENGINE_API void FinishRecompileGlobalShaders();
@@ -1372,6 +1465,9 @@ struct FShaderRecompileData
 
 	EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::High;
 
+	/** Additional compiler flags for debugging, e.g. for ODSC shader requests to skip optimizations for individual shaders or enable bindless during development. */
+	FShaderCompilerFlags ExtraCompilerFlags = FShaderCompilerFlags();
+
 	/** All filenames that have been changed during the shader compilation. */
 	TArray<FString>* ModifiedFiles = nullptr;
 
@@ -1442,8 +1538,6 @@ extern ENGINE_API const FString& GetMaterialShaderMapDDCKey();
 extern ENGINE_API const FGuid& GetMaterialShaderMapDDCGuid();
 
 extern ENGINE_API bool ShouldDumpShaderDDCKeys();
-UE_DEPRECATED(5.4, "DumpShaderDDCKeyToFile now takes DebugGroupName as parameter (these files now go into the ShaderDebugInfo folder alongside other debug artifacts).")
-extern ENGINE_API void DumpShaderDDCKeyToFile(const EShaderPlatform InPlatform, bool bWithEditor, const FString& FileName, const FString& DDCKey);
 extern ENGINE_API void DumpShaderDDCKeyToFile(const EShaderPlatform InPlatform, bool bWithEditor, const TCHAR* DebugGroupName, const FString& DDCKey);
 
 /**
@@ -1454,9 +1548,3 @@ extern ENGINE_API void DumpShaderDDCKeyToFile(const EShaderPlatform InPlatform, 
 * @param GlobalShaderMap				Byte array that contains the serialized global shadermap from across the network.
 **/
 extern ENGINE_API void ProcessCookOnTheFlyShaders(bool bReloadGlobalShaders, const TArray<uint8>& MeshMaterialMaps, const TArray<FString>& MaterialsToLoad, const TArray<uint8>& GlobalShaderMap);
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4
-#include "CoreMinimal.h"
-#include "AsyncCompilationHelpers.h"
-#include "AssetCompilingManager.h"
-#endif

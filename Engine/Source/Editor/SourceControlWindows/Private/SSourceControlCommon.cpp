@@ -11,6 +11,8 @@
 #include "AssetDefinitionRegistry.h"
 #include "AssetToolsModule.h"
 #include "Styling/AppStyle.h"
+#include "RevisionControlStyle/RevisionControlStyle.h"
+#include "IAssetTools.h"
 #include "ISourceControlModule.h"
 #include "SourceControlAssetDataCache.h"
 #include "SourceControlHelpers.h"
@@ -65,6 +67,8 @@ void IChangelistTreeItem::RemoveAllChildren()
 	Children.Reset();
 }
 
+namespace SSourceControlCommonPrivate
+{
 static FString RetrieveAssetName(const FAssetData& InAssetData)
 {
 	static const FName NAME_ActorLabel(TEXT("ActorLabel"));
@@ -121,72 +125,113 @@ static FString RetrieveAssetTypeName(const FAssetData& InAssetData)
 	return InAssetData.AssetClassPath.ToString();
 }
 
-static void RefreshAssetInformationInternal(const TArray<FAssetData>& Assets, const FString& InFilename, FString& OutAssetName, FString& OutAssetPath, FString& OutAssetType, FString& OutAssetTypeName, FText& OutPackageName, FColor& OutAssetTypeColor)
+static const FAssetData* GetUserFacingAsset(const TArray<FAssetData>* Assets, int32& OutNumUserFacingAssets)
+{
+	if (Assets == nullptr || Assets->IsEmpty())
+	{
+		OutNumUserFacingAssets = 0;
+		return nullptr;
+	}
+
+	auto IsNotRedirector = [](const FAssetData& InAssetData) { return !InAssetData.IsRedirector(); };
+	OutNumUserFacingAssets = Algo::CountIf(*Assets, IsNotRedirector);
+
+	if (OutNumUserFacingAssets == 1)
+	{
+		return Algo::FindByPredicate(*Assets, IsNotRedirector);
+	}
+	else
+	{
+		return Assets->GetData();
+	}
+}
+
+static bool RefreshAssetVersePathInternal(const TArray<FAssetData>* Assets, UE::Core::FVersePath& InOutAssetVersePath)
+{
+	UE::Core::FVersePath TempAssetVersePath;
+
+	{
+		int32 NumUserFacingAsset = 0;
+		const FAssetData* AssetData = GetUserFacingAsset(Assets, NumUserFacingAsset);
+		if (AssetData != nullptr && NumUserFacingAsset == 1)
+		{
+			TempAssetVersePath = AssetData->GetVersePath();
+		}
+	}
+
+	if (TempAssetVersePath != InOutAssetVersePath)
+	{
+		InOutAssetVersePath = MoveTemp(TempAssetVersePath);
+		return true;
+	}
+
+	return false;
+}
+
+static void RefreshAssetInformationInternal(const TArray<FAssetData>* Assets, const FString& InFilename, FString& OutAssetName, FString& OutAssetPath, UE::Core::FVersePath& OutAssetVersePath, FString& OutAssetType, FString& OutAssetTypeName, FString& OutPackageName, FColor& OutAssetTypeColor)
 {
 	// Initialize display-related members
-	FString Filename = InFilename;
-	FString Extension = FPaths::GetExtension(Filename);
 	FString TempAssetName = SSourceControlCommon::GetDefaultAssetName().ToString();
-	FString TempAssetPath = Filename;
+	FString TempAssetPath;
+	UE::Core::FVersePath TempAssetVersePath;
 	FString TempAssetType = SSourceControlCommon::GetDefaultAssetType().ToString();
 	FString TempAssetTypeName = SSourceControlCommon::GetDefaultAssetType().ToString();
-	FString TempPackageName = Filename;
+	FString TempPackageName;
 	FColor TempAssetColor = FColor(		// Copied from ContentBrowserCLR.cpp
 		127 + FColor::Red.R / 2,	// Desaturate the colors a bit (GB colors were too.. much)
 		127 + FColor::Red.G / 2,
 		127 + FColor::Red.B / 2,
 		200); // Opacity
 
-
+	const FString Extension = FPaths::GetExtension(InFilename);
 	bool bIsPackageExtension = 
 		FPackageName::IsPackageExtension(*Extension) ||
 		FPackageName::IsVerseExtension(*Extension);
 
-	if (Assets.Num() > 0)
+	int32 NumUserFacingAsset = 0;
+	const FAssetData* AssetData = GetUserFacingAsset(Assets, NumUserFacingAsset);
+	if (AssetData != nullptr)
 	{
-		auto IsNotRedirector = [](const FAssetData& InAssetData) { return !InAssetData.IsRedirector(); };
-		int32 NumUserFacingAsset = Algo::CountIf(Assets, IsNotRedirector);
+		FAssetToolsModule& AssetToolsModule = FAssetToolsModule::GetModule();
 
-		if (NumUserFacingAsset == 1)
+		TempAssetName = RetrieveAssetName(*AssetData);
+		TempAssetPath = RetrieveAssetPath(*AssetData);
+		TempAssetTypeName = RetrieveAssetTypeName(*AssetData);
+		TempAssetColor = FColor::White;
+
+		if (NumUserFacingAsset > 1)
 		{
-			const FAssetData& AssetData = *Algo::FindByPredicate(Assets, IsNotRedirector);
+			TempAssetType = SSourceControlCommon::GetDefaultMultipleAsset().ToString();
 
-			TempAssetName = RetrieveAssetName(AssetData);
-			TempAssetPath = RetrieveAssetPath(AssetData);
-			TempAssetType = AssetData.AssetClassPath.ToString();
-			TempAssetTypeName = RetrieveAssetTypeName(AssetData);
+			for (const FAssetData& OtherAssetData : *Assets)
+			{
+				if (AssetData != &OtherAssetData)
+				{
+					TempAssetName += TEXT(";") + RetrieveAssetName(OtherAssetData);
+				}
+			}			
+		}
+		else
+		{
+			TempAssetType = AssetData->AssetClassPath.ToString();
 
-			const FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
-			const TSharedPtr<IAssetTypeActions> AssetTypeActions = AssetToolsModule.Get().GetAssetTypeActionsForClass(AssetData.GetClass()).Pin();
+			if (AssetToolsModule.Get().GetOnShowingContentVersePath().IsBound())
+			{
+				TempAssetVersePath = AssetData->GetVersePath();
+			}
+
+			const TSharedPtr<IAssetTypeActions> AssetTypeActions = AssetToolsModule.Get().GetAssetTypeActionsForClass(AssetData->GetClass()).Pin();
 
 			if (AssetTypeActions.IsValid())
 			{
 				TempAssetColor = AssetTypeActions->GetTypeColor();
 			}
-			else
-			{
-				TempAssetColor = FColor::White;
-			}
-		}
-		else
-		{
-			TempAssetName = RetrieveAssetName(Assets[0]);
-			TempAssetPath = RetrieveAssetPath(Assets[0]);
-			TempAssetTypeName = RetrieveAssetTypeName(Assets[0]);
-
-			for (int32 i = 1; i < Assets.Num(); ++i)
-			{
-				TempAssetName += TEXT(";") + RetrieveAssetName(Assets[i]);
-			}
-
-			TempAssetType = SSourceControlCommon::GetDefaultMultipleAsset().ToString();
-			TempAssetColor = FColor::White;
 		}
 
 		// Beautify the package name
 		TempPackageName = TempAssetPath + "." + TempAssetName;
 	}
-	else if (bIsPackageExtension && FPackageName::TryConvertFilenameToLongPackageName(Filename, TempPackageName))
+	else if (bIsPackageExtension && FPackageName::TryConvertFilenameToLongPackageName(InFilename, TempPackageName))
 	{
 		// Fake asset name, asset path from the package name
 		TempAssetPath = TempPackageName;
@@ -200,9 +245,10 @@ static void RefreshAssetInformationInternal(const TArray<FAssetData>& Assets, co
 	}
 	else
 	{
-		TempAssetName = FPaths::GetCleanFilename(Filename);
-		TempPackageName = Filename; // Put back original package name if the try failed
-		TempAssetType = FText::Format(SSourceControlCommon::GetDefaultUnknownAssetType(), FText::FromString(FPaths::GetExtension(Filename).ToUpper())).ToString();
+		TempAssetName = FPaths::GetCleanFilename(InFilename);
+		TempAssetPath = InFilename;
+		TempPackageName = InFilename; // Put back original package name if the try failed
+		TempAssetType = FText::Format(SSourceControlCommon::GetDefaultUnknownAssetType(), FText::FromString(Extension.ToUpper())).ToString();
 		TempAssetTypeName = TempAssetType;
 
 		// Attempt to make package name relative to one of the project roots instead of a full absolute path
@@ -216,21 +262,25 @@ static void RefreshAssetInformationInternal(const TArray<FAssetData>& Assets, co
 				break;
 			}
 		}
+
+		FPaths::MakePlatformFilename(TempAssetPath);
+		FPaths::MakePlatformFilename(TempPackageName);
 	}
 
 	// Finally, assign the temp variables to the member variables
-	OutAssetName = TempAssetName;
-	OutAssetPath = TempAssetPath;
-	OutAssetType = TempAssetType;
-	OutAssetTypeName = TempAssetTypeName;
+	OutAssetName = MoveTemp(TempAssetName);
+	OutAssetPath = MoveTemp(TempAssetPath);
+	OutAssetVersePath = MoveTemp(TempAssetVersePath);
+	OutAssetType = MoveTemp(TempAssetType);
+	OutAssetTypeName = MoveTemp(TempAssetTypeName);
 	OutAssetTypeColor = TempAssetColor;
-	OutPackageName = FText::FromString(TempPackageName);
+	OutPackageName = MoveTemp(TempPackageName);
+}
 }
 
 //////////////////////////////////////////////////////////////////////////
 
-FString IFileViewTreeItem::DefaultStrValue; // Default is an empty string.
-FDateTime IFileViewTreeItem::DefaultDateTimeValue; // Default is FDateTime::MinValue().
+const FString IFileViewTreeItem::DefaultStrValue; // Default is an empty string.
 
 void IFileViewTreeItem::SetLastModifiedDateTime(const FDateTime& Timestamp)
 {
@@ -258,12 +308,11 @@ FString FUnsavedAssetsTreeItem::GetDisplayString() const
 FFileTreeItem::FFileTreeItem(FSourceControlStateRef InFileState, bool bBeautifyPaths, bool bIsShelvedFile)
 	: IFileViewTreeItem(bIsShelvedFile ? IChangelistTreeItem::ShelvedFile : IChangelistTreeItem::File)
 	, FileState(InFileState)
+	, CheckBoxState(ECheckBoxState::Checked)
 	, MinTimeBetweenUpdate(FTimespan::FromSeconds(5.f))
 	, LastUpdateTime()
 	, bAssetsUpToDate(false)
 {
-	CheckBoxState = ECheckBoxState::Checked;
-
 	// Initialize asset data first
 
 	if (bBeautifyPaths)
@@ -304,15 +353,28 @@ FText FFileTreeItem::GetCheckedOutByUser() const
 	return FText::FromString(GetCheckedOutBy());
 }
 
+FText FFileTreeItem::GetFileName() const
+{
+	FString Filename = FileState->GetFilename();
+	FPaths::MakePlatformFilename(Filename);
+	return FText::FromString(MoveTemp(Filename));
+}
+
 void FFileTreeItem::RefreshAssetInformation()
 {
 	// Initialize display-related members
-	static TArray<FAssetData> NoAssets;
-	RefreshAssetInformationInternal(Assets.IsValid() ? *Assets : NoAssets, FileState->GetFilename(), AssetNameStr, AssetPathStr, AssetTypeStr, AssetTypeNameStr, PackageName, AssetTypeColor);
+	SSourceControlCommonPrivate::RefreshAssetInformationInternal(Assets.Get(), FileState->GetFilename(), AssetNameStr, AssetPathStr, AssetVersePathStruct, AssetTypeStr, AssetTypeNameStr, AssetPackageNameStr, AssetTypeColor);
 	AssetName = FText::FromString(AssetNameStr);
 	AssetPath = FText::FromString(AssetPathStr);
+	AssetVersePath = FText::FromString(AssetVersePathStruct.ToString());
 	AssetType = FText::FromString(AssetTypeStr);
 	AssetTypeName = FText::FromString(AssetTypeNameStr);
+	AssetPackageName = FText::FromString(AssetPackageNameStr);
+}
+
+bool FFileTreeItem::RefreshVersePath()
+{
+	return SSourceControlCommonPrivate::RefreshAssetVersePathInternal(Assets.Get(), AssetVersePathStruct);
 }
 
 FText FFileTreeItem::GetAssetName() const
@@ -350,16 +412,9 @@ FText FShelvedChangelistTreeItem::GetDisplayText() const
 
 FOfflineFileTreeItem::FOfflineFileTreeItem(const FString& InFilename)
 	: IFileViewTreeItem(IChangelistTreeItem::OfflineFile)
-	, Assets()
+	, CheckBoxState(ECheckBoxState::Checked)
 	, Filename(InFilename)
-	, PackageName(FText::FromString(InFilename)) 
-	, AssetName(SSourceControlCommon::GetDefaultAssetName())
-	, AssetPath()
-	, AssetType(SSourceControlCommon::GetDefaultAssetType())
-	, AssetTypeColor()
 {
-	FString TempString;
-
 	USourceControlHelpers::GetAssetData(InFilename, Assets);
 
 	RefreshAssetInformation();
@@ -367,43 +422,37 @@ FOfflineFileTreeItem::FOfflineFileTreeItem(const FString& InFilename)
 
 void FOfflineFileTreeItem::RefreshAssetInformation()
 {
-	RefreshAssetInformationInternal(Assets, Filename, AssetNameStr, AssetPathStr, AssetTypeStr, AssetTypeNameStr, PackageName, AssetTypeColor);
+	SSourceControlCommonPrivate::RefreshAssetInformationInternal(&Assets, Filename, AssetNameStr, AssetPathStr, AssetVersePathStruct, AssetTypeStr, AssetTypeNameStr, AssetPackageNameStr, AssetTypeColor);
 	AssetName = FText::FromString(AssetNameStr);
 	AssetPath = FText::FromString(AssetPathStr);
+	AssetVersePath = FText::FromString(AssetVersePathStruct.ToString());
 	AssetType = FText::FromString(AssetTypeStr);
 	AssetTypeName = FText::FromString(AssetTypeNameStr);
+	AssetPackageName = FText::FromString(AssetPackageNameStr);
+}
+
+bool FOfflineFileTreeItem::RefreshVersePath()
+{
+	return SSourceControlCommonPrivate::RefreshAssetVersePathInternal(&Assets, AssetVersePathStruct);
 }
 
 //////////////////////////////////////////////////////////////////////////
 namespace SSourceControlCommon
 {
 
-TSharedRef<SWidget> GetSCCFileWidget(FSourceControlStateRef InFileState, bool bIsShelvedFile)
+TSharedRef<SWidget> GetSCCStatusWidget(FSourceControlStateRef InFileState)
 {
-	const FSlateBrush* IconBrush = FAppStyle::GetBrush("ContentBrowser.ColumnViewAssetIcon");
-
-	// Make icon overlays (eg, SCC and dirty status) a reasonable size in relation to the icon size (note: it is assumed this icon is square)
-	const float ICON_SCALING_FACTOR = 0.7f;
-	const float IconOverlaySize = IconBrush->ImageSize.X * ICON_SCALING_FACTOR;
+	const float SizeOverride = 16;
 
 	return SNew(SOverlay)
-		// The actual icon
-		+ SOverlay::Slot()
-		[
-			SNew(SImage)
-			.Image(IconBrush)
-			.ColorAndOpacity_Lambda([bIsShelvedFile]() -> FSlateColor {
-				return FSlateColor(bIsShelvedFile ? FColor::Yellow : FColor::White);
-			})
-		]
 		// Source control state
 		+ SOverlay::Slot()
-		.HAlign(HAlign_Left)
-		.VAlign(VAlign_Top)
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
 		[
 			SNew(SBox)
-			.WidthOverride(IconOverlaySize)
-			.HeightOverride(IconOverlaySize)
+			.WidthOverride(SizeOverride)
+			.HeightOverride(SizeOverride)
 			[
 				SNew(SLayeredImage, InFileState->GetIcon())
 				.ToolTipText(InFileState->GetDisplayTooltip())
@@ -411,31 +460,45 @@ TSharedRef<SWidget> GetSCCFileWidget(FSourceControlStateRef InFileState, bool bI
 		];
 }
 
-TSharedRef<SWidget> GetSCCFileWidget()
+TSharedRef<SWidget> GetSCCStatusWidget()
 {
-	const FSlateBrush* IconBrush = FAppStyle::GetBrush("ContentBrowser.ColumnViewAssetIcon");
-
-	// Make icon overlays (eg, SCC and dirty status) a reasonable size in relation to the icon size (note: it is assumed this icon is square)
-	const float ICON_SCALING_FACTOR = 0.7f;
-	const float IconOverlaySize = IconBrush->ImageSize.X * ICON_SCALING_FACTOR;
+	const float SizeOverride = 16;
 
 	return SNew(SOverlay)
-		// The actual icon
+		// Source control state
 		+ SOverlay::Slot()
-		[
-			SNew(SImage)
-			.Image(IconBrush)
-		.ColorAndOpacity(FSlateColor(FColor::White))
-		]
-	// Source control state
-	+ SOverlay::Slot()
-		.HAlign(HAlign_Left)
-		.VAlign(VAlign_Top)
-		[
-			SNew(SBox)
-			.WidthOverride(IconOverlaySize)
-		.HeightOverride(IconOverlaySize)
-		];
+			.HAlign(HAlign_Left)
+			.VAlign(VAlign_Top)
+			[
+				SNew(SBox)
+				.WidthOverride(SizeOverride)
+				.HeightOverride(SizeOverride)
+			];
+}
+
+TSharedRef<SWidget> GetSCCShelveWidget(bool bIsShelvedFile)
+{
+	if (bIsShelvedFile)
+	{
+		const FSlateBrush* IconBrush = FRevisionControlStyleManager::Get().GetBrush("RevisionControl.Shelved");
+
+		return SNew(SOverlay)
+			// Source control shelved
+			+ SOverlay::Slot()
+			[
+				SNew(SImage)
+				.Image(IconBrush)
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+				.ToolTipText(LOCTEXT("SourceControl_Shelved", "Shelved"))
+			];
+	}
+
+	return SNullWidget::NullWidget;
+}
+
+TSharedRef<SWidget> GetSCCShelveWidget()
+{
+	return GetSCCShelveWidget(/*bIsShelvedFile=*/false);
 }
 
 FText GetDefaultAssetName()
@@ -515,20 +578,39 @@ void ExecuteUncontrolledChangelistOperationWithSlowTaskWrapper(const FText& Mess
 	ExecuteChangelistOperationWithSlowTaskWrapper(Message, UncontrolledChangelistTask);
 }
 
-/** Displays toast notification to report the status of task. */
-void DisplaySourceControlOperationNotification(const FText& Message, SNotificationItem::ECompletionState CompletionState)
+TOptional<FNotificationInfo> ConstructSourceControlOperationNotification(const FText& Message)
 {
 	if (Message.IsEmpty())
 	{
-		return;
+		return {};
 	}
-
-	FMessageLog("SourceControl").Message(CompletionState == SNotificationItem::ECompletionState::CS_Fail ? EMessageSeverity::Error : EMessageSeverity::Info, Message);
 
 	FNotificationInfo NotificationInfo(Message);
 	NotificationInfo.ExpireDuration = 6.0f;
 	NotificationInfo.Hyperlink = FSimpleDelegate::CreateLambda([]() { FGlobalTabmanager::Get()->TryInvokeTab(FName("OutputLog")); });
 	NotificationInfo.HyperlinkText = LOCTEXT("ShowOutputLogHyperlink", "Show Output Log");
+	
+	return NotificationInfo;
+}
+
+/** Displays toast notification to report the status of task. */
+void DisplaySourceControlOperationNotification(const FText& Message, SNotificationItem::ECompletionState CompletionState)
+{
+	if (TOptional<FNotificationInfo> NotificationInfo = ConstructSourceControlOperationNotification(Message))
+	{
+		DisplaySourceControlOperationNotification(NotificationInfo.GetValue(), CompletionState);
+	}
+}
+
+void DisplaySourceControlOperationNotification(const FNotificationInfo& NotificationInfo, SNotificationItem::ECompletionState CompletionState)
+{
+	if (!NotificationInfo.Text.IsSet())
+	{
+		return;
+	}
+
+	FMessageLog("SourceControl").Message(CompletionState == SNotificationItem::ECompletionState::CS_Fail ? EMessageSeverity::Error : EMessageSeverity::Info, NotificationInfo.Text.Get());
+
 	FSlateNotificationManager::Get().AddNotification(NotificationInfo)->SetCompletionState(CompletionState);
 }
 

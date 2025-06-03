@@ -20,7 +20,9 @@ struct FSubsurfaceTiles
 	// Support two types of acceleration. It is independent of SSS profile
 	// AFIS: adaptive filtered importance sampling
 	// SEPARABLE: two pass separable filter
-	enum class ETileType : uint8 {AFIS, SEPARABLE, All, Count};
+	// PASSTHROUGH: directly pass through because of subpixel SSS
+	// AllNonPassthrough: all subsurface tiles but without passthrough tiles
+	enum class ETileType : uint8 {AFIS, SEPARABLE, PASSTHROUGH, AllNonPassthrough, All, Count};
 	static const uint32 TileTypeCount = uint32(ETileType::Count);
 
 	FIntPoint			BufferResolution = FIntPoint(0, 0);
@@ -156,3 +158,12 @@ void AddSubsurfaceTiledScreenPass(
 /** Clear the UAV texture to black only when ConditionBuffer[Offset] > 0 */
 void AddConditionalClearBlackUAVPass(FRDGBuilder& GraphBuilder, FRDGEventName&& PassName, 
 	FRDGTextureRef Texture, const FScreenPassTextureViewport& ScreenPassViewport, FRDGBufferRef ConditionBuffer, uint32 Offset);
+
+/**
+* Code adapted from ScreenSpaceReflectionTiles to reduce Setup SSS cost.
+* Build lists of 8x8 tiles used by SSS pixels
+* Mark and build list steps are separated in order to build a more coherent list (z-ordered over a larger region), which is important for the performance of future passes due to neighbor diffusion.
+*/
+FSubsurfaceTiles ClassifySSSTiles(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FSceneTextures& SceneTextures, 
+	const FScreenPassTextureViewportParameters SceneViewportParameters, const FScreenPassTextureViewportParameters SubsurfaceViewportParameters, const bool IsHalfRes);
+

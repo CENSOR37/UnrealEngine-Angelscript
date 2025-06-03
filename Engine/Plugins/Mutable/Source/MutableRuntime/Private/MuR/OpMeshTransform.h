@@ -13,7 +13,7 @@ namespace mu
     //---------------------------------------------------------------------------------------------
     //! Reference version
     //---------------------------------------------------------------------------------------------
-    inline void MeshTransform(Mesh* Result, const Mesh* pBase, const FMatrix44f& transform, bool& bOutSuccess)
+    inline void MeshTransform(FMesh* Result, const FMesh* pBase, const FMatrix44f& transform, bool& bOutSuccess)
 	{
 		bOutSuccess = true;
 
@@ -43,47 +43,53 @@ namespace mu
 
                 switch ( sem )
                 {
-                case MBS_POSITION:
+                case EMeshBufferSemantic::Position:
                     for ( uint32_t v=0; v<vcount; ++v )
                     {
                         FVector4f value( 0.0f, 0.0f, 0.0f, 1.0f );
                         for( int i=0; i<it.GetComponents(); ++i )
                         {
-                            ConvertData( i, &value[0], MBF_FLOAT32, it.ptr(), it.GetFormat() );
+                            ConvertData( i, &value[0], EMeshBufferFormat::Float32, it.ptr(), it.GetFormat() );
                         }
 
                         value = transform.TransformFVector4( value );
 
                         for( int i=0; i<it.GetComponents(); ++i )
                         {
-                            ConvertData( i, it.ptr(), it.GetFormat(), &value[0], MBF_FLOAT32 );
+                            ConvertData( i, it.ptr(), it.GetFormat(), &value[0], EMeshBufferFormat::Float32 );
                         }
 
                         ++it;
                     }
                     break;
 
-                case MBS_NORMAL:
-                case MBS_TANGENT:
-                case MBS_BINORMAL:
-                    for ( uint32_t v=0; v<vcount; ++v )
-                    {
-						FVector4f value( 0.0f, 0.0f, 0.0f, 1.0f );
-                        for( int i=0; i<it.GetComponents(); ++i )
-                        {
-                            ConvertData( i, &value[0], MBF_FLOAT32, it.ptr(), it.GetFormat() );
-                        }
+                case EMeshBufferSemantic::Normal:
+                case EMeshBufferSemantic::Tangent:
+                case EMeshBufferSemantic::Binormal:
+	                {
+                		const uint8 NumComponents = FMath::Min(it.GetComponents(), 3); // Due to quantization, the serialized component W may not be zero. Must be zero to avoid being affected by the transform position.
 
-                        value = transformIT.TransformFVector4(value);
+                		for ( uint32_t v=0; v<vcount; ++v )
+                		{
+                			FVector4f value( 0.0f, 0.0f, 0.0f, 0.0f );
+                        
+                			for (uint8 i = 0; i < NumComponents; ++i)
+                			{
+                				ConvertData( i, &value[0],  EMeshBufferFormat::Float32, it.ptr(), it.GetFormat() );
+                			}
 
-                        for( int i=0; i<it.GetComponents(); ++i )
-                        {
-                            ConvertData( i, it.ptr(), it.GetFormat(), &value[0], MBF_FLOAT32 );
-                        }
+                			value = transformIT.TransformFVector4(value);
 
-                        ++it;
-                    }
-                    break;
+                			// Notice that 4th component is not modified.
+                			for (uint8 i = 0; i < NumComponents; ++i)
+                			{
+                				ConvertData( i, it.ptr(), it.GetFormat(), &value[0],  EMeshBufferFormat::Float32 );
+                			}
+
+                			++it;
+                		}
+	                }
+                	break;
 
                 default:
                     break;

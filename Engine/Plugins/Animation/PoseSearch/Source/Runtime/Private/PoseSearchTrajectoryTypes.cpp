@@ -7,6 +7,15 @@
 #include "DrawDebugHelpers.h"
 #include "PoseSearch/PoseSearchDefines.h"
 #include "Math/Axis.h"
+#include "VisualLogger/VisualLogger.h"
+#include "Animation/TrajectoryTypes.h"
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+FPoseSearchQueryTrajectorySample::FPoseSearchQueryTrajectorySample(const FQuat& InFacing, const FVector& InPosition, float InAccumulatedSeconds)
+	: Facing(InFacing), Position(InPosition), AccumulatedSeconds(InAccumulatedSeconds)
+{
+}
 
 FPoseSearchQueryTrajectorySample FPoseSearchQueryTrajectorySample::Lerp(const FPoseSearchQueryTrajectorySample& Other, float Alpha) const
 {
@@ -152,6 +161,51 @@ void FPoseSearchQueryTrajectory::DebugDrawTrajectory(FAnimInstanceProxy& AnimIns
 	}
 }
 
+void FPoseSearchQueryTrajectory::DebugDrawTrajectory(const UObject* Owner, const FLogCategoryBase& Category, ELogVerbosity::Type Verbosity, const float DebugThickness, float HeightOffset) const
+{
+#if ENABLE_VISUAL_LOG
+
+	UWorld* World = nullptr;
+	FVisualLogEntry* CurrentEntry = nullptr;
+	if (FVisualLogger::CheckVisualLogInputInternal(Owner, Category.GetCategoryName(), Verbosity, &World, &CurrentEntry) == false)
+	{
+		return;
+	}
+
+	const FVector OffsetVector = FVector::UpVector * HeightOffset;
+
+	const int32 LastIndex = Samples.Num() - 1;
+	if (LastIndex >= 0)
+	{
+		for (int32 Index = 0; ; ++Index)
+		{
+			const FVector Pos = Samples[Index].Position + OffsetVector;
+
+			CurrentEntry->AddSphere(Pos, 1, Category.GetCategoryName(), Verbosity, FColor::Black, TEXT(""), true);
+
+			const FRotationMatrix R(FRotator(Samples[Index].Facing));
+			const FVector X = R.GetScaledAxis(EAxis::X);
+			const FVector Y = R.GetScaledAxis(EAxis::Y);
+
+			const float Scale = 12.f;
+
+			const bool IsPast = Samples[Index].AccumulatedSeconds <= 0.f;
+
+			CurrentEntry->AddSegment(Pos, Pos + X * Scale, Category.GetCategoryName(), Verbosity, IsPast ? FColor::Red : FColor::Blue, TEXT(""), DebugThickness);
+			CurrentEntry->AddSegment(Pos, Pos + Y * Scale, Category.GetCategoryName(), Verbosity, IsPast ? FColor::Orange : FColor::Turquoise, TEXT(""), DebugThickness);
+
+			if (Index == LastIndex)
+			{
+				break;
+			}
+
+			const FVector NextPos = Samples[Index + 1].Position + OffsetVector;
+			CurrentEntry->AddSegment(Pos, NextPos, Category.GetCategoryName(), Verbosity, FColor::Black, TEXT(""), DebugThickness);
+		}
+	}
+#endif // ENABLE_VISUAL_LOG
+}
+
 #endif // ENABLE_ANIM_DEBUG
 
 FArchive& operator<<(FArchive& Ar, FPoseSearchQueryTrajectorySample& TrajectorySample)
@@ -162,8 +216,34 @@ FArchive& operator<<(FArchive& Ar, FPoseSearchQueryTrajectorySample& TrajectoryS
 	return Ar;
 }
 
+FPoseSearchQueryTrajectory::FPoseSearchQueryTrajectory(const FTransformTrajectory& InTrajectory)
+{
+	Samples.Reset(InTrajectory.Samples.Num());
+		
+	for (int i = 0; i < InTrajectory.Samples.Num(); ++i)
+	{
+		Samples[i].Position = InTrajectory.Samples[i].Position;
+		Samples[i].Facing = InTrajectory.Samples[i].Facing;
+		Samples[i].AccumulatedSeconds = InTrajectory.Samples[i].TimeInSeconds;
+	}
+}
+
+FPoseSearchQueryTrajectory::operator FTransformTrajectory() const
+{
+	FTransformTrajectory OutTrajectory;
+
+	for (const FPoseSearchQueryTrajectorySample& Sample : Samples)
+	{
+		OutTrajectory.Samples.Add({ Sample.Facing, Sample.Position, Sample.AccumulatedSeconds });
+	}
+
+	return OutTrajectory;
+}
+
 FArchive& operator<<(FArchive& Ar, FPoseSearchQueryTrajectory& Trajectory)
 {
 	Ar << Trajectory.Samples;
 	return Ar;
 }
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

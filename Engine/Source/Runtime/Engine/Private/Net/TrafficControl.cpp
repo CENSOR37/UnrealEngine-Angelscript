@@ -36,7 +36,7 @@ void FNetworkCongestionControl::OnAck(const FAckSample& AckSample)
 	UpdateMinRTT(AckSample.Timestamp);
 }
 
-bool FNetworkCongestionControl::IsReadyToSend(double Timestamp)
+bool FNetworkCongestionControl::IsReadyToSend(double Timestamp) const
 {
 	uint32 BytesInFlight = Analyzer.GetBytesInFlight();
 	uint32 PacketsInFlight = Analyzer.GetPacketsInFlight();
@@ -44,7 +44,7 @@ bool FNetworkCongestionControl::IsReadyToSend(double Timestamp)
 	if (BytesInFlight >= CongestionWindow || PacketsInFlight >= MaxPacketsAllowedInFlight)
 	{
 		UE_LOG(LogNetTraffic, Verbose,
-			TEXT("%d: Not ready to send, BytesInFlight: %d, PacketsInFlight: %d, CongestionWindow: %f, MinRTT: %f"),
+			TEXT("%" UINT64_FMT ": Not ready to send, BytesInFlight: %d, PacketsInFlight: %d, CongestionWindow: %f, MinRTT: %f"),
 			GFrameCounter, BytesInFlight, PacketsInFlight, CongestionWindow, GetMinRTT());
 		return false;
 	}

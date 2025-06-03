@@ -26,16 +26,20 @@
 #include "Templates/SubclassOf.h"
 #include "MovieRenderPipelineStyle.h"
 #include "MoviePipelineCommands.h"
+#include "MoviePipelineDeferredPasses.h"
 #include "MoviePipelineQueue.h"
 #include "MoviePipelineQueueSubsystem.h"
+#include "MoviePipelineQuickRenderMenu.h"
 #include "MoviePipelineEditorBlueprintLibrary.h"
 #include "MovieSceneSection.h"
 #include "Sections/MovieSceneCinematicShotSection.h"
 #include "MoviePipelineConsoleVariableSetting.h"
 #include "PropertyEditorModule.h"
 #include "Customizations/ConsoleVariableCustomization.h"
-#include "Graph/MovieGraphPinFactory.h"
 #include "LevelSequence.h"
+#include "ToolMenus.h"
+#include "Graph/MovieGraphDataTypes.h"
+#include "Graph/MovieGraphPinFactory.h"
 
 #define LOCTEXT_NAMESPACE "FMovieRenderPipelineEditorModule"
 
@@ -231,6 +235,20 @@ void FMovieRenderPipelineEditorModule::UnregisterTypeCustomizations()
 	}
 }
 
+void FMovieRenderPipelineEditorModule::RegisterToolbarItem()
+{
+	UToolMenu* Menu = UToolMenus::Get()->ExtendMenu("LevelEditor.LevelEditorToolBar.AssetsToolBar");
+	
+	UnregisterToolbarItem();
+	
+	FMoviePipelineQuickRenderMenu::AddQuickRenderButtonToToolMenu(Menu);
+}
+
+void FMovieRenderPipelineEditorModule::UnregisterToolbarItem()
+{
+	FMoviePipelineQuickRenderMenu::RemoveQuickRenderButtonToolMenu();
+}
+
 void FMovieRenderPipelineEditorModule::StartupModule()
 {
 	// Initialize our custom style
@@ -241,6 +259,7 @@ void FMovieRenderPipelineEditorModule::StartupModule()
 	RegisterSettings();
 	RegisterTypeCustomizations();
 	RegisterMovieRenderer();
+	RegisterToolbarItem();
 
 	GraphPanelPinFactory = MakeShared<FMovieGraphPanelPinFactory>();
 	FEdGraphUtilities::RegisterVisualPinFactory(GraphPanelPinFactory);
@@ -248,6 +267,7 @@ void FMovieRenderPipelineEditorModule::StartupModule()
 
 void FMovieRenderPipelineEditorModule::ShutdownModule()
 {
+	UnregisterToolbarItem();
 	UnregisterMovieRenderer();
 	UnregisterTypeCustomizations();
 	UnregisterSettings();

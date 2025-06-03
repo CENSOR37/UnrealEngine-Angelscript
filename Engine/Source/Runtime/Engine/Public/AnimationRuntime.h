@@ -15,17 +15,18 @@
 #include "Animation/AnimCurveTypes.h"
 #include "Animation/AnimSequenceBase.h"
 #include "Animation/SkeletonRemapping.h"
-#include "Components/SkinnedMeshComponent.h"
 #include "BonePose.h"
 #include "Containers/ArrayView.h"
 
 class UBlendSpace;
 class USkeletalMeshComponent;
 class UMirrorDataTable;
+class UMorphTarget;
 struct FA2CSPose;
 struct FA2Pose;
 struct FInputBlendPose;
 struct FAnimationPoseData;
+using FMorphTargetWeightMap = TMap<const UMorphTarget*, int32>;
 
 namespace UE { namespace Anim { struct FStackAttributeContainer; }}
 
@@ -350,6 +351,7 @@ public:
 		None = 0,
 		MeshSpaceRotation = (1 << 0),	//! Blend bone rotations in mesh space instead of local space
 		MeshSpaceScale    = (1 << 1),	//! Blend bone scales in mesh space instead of local space
+		RootSpaceRotation = (1 << 2),	//! Blend bone rotations in root space instead of local space
 	};
 
 	/**
@@ -451,6 +453,10 @@ private:
 
 	/** Accumulate a MeshSpaceRotation Additive pose to a local pose. Rotations are NOT normalized */
 	static ENGINE_API void AccumulateMeshSpaceRotationAdditiveToLocalPoseInternal(FCompactPose& BasePose, const FCompactPose& MeshSpaceRotationAdditive, float Weight);
+
+	/** Accumulate a RootSpaceRotation Additive pose to a local pose. Rotations are NOT normalized */
+	static ENGINE_API void AccumulateRootSpaceAdditivePoseInternal(FCompactPose& BasePose, const FCompactPose& RootSpaceAdditivePose, float Weight);
+
 public:
 
 	/** Accumulates weighted AdditivePose to BasePose. Rotations are NOT normalized. */
@@ -465,6 +471,7 @@ public:
 
 	static ENGINE_API void AccumulateMeshSpaceRotationAdditiveToLocalPose(FAnimationPoseData& BaseAnimationPoseData, const FAnimationPoseData& MeshSpaceRotationAdditiveAnimationPoseData, float Weight);
 
+	static ENGINE_API void AccumulateRootSpaceRotationAdditiveToLocalPose(FAnimationPoseData& BaseAnimationPoseData, const FAnimationPoseData& MeshSpaceRotationAdditiveAnimationPoseData, float Weight);
 
 	/** Lerp for FCompactPose. Stores results in PoseA. Performs PoseA = Lerp(PoseA, PoseB, Alpha); */
 	static ENGINE_API void LerpPoses(FCompactPose& PoseA, const FCompactPose& PoseB, FBlendedCurve& CurveA, const FBlendedCurve& CurveB, float Alpha);
@@ -609,6 +616,21 @@ public:
 	static ENGINE_API void MakeSkeletonRefPoseFromMesh(const USkeletalMesh* InMesh, const USkeleton* InSkeleton, TArray<FTransform>& OutBoneBuffer);
 
 	/**
+	 * Get the translational retargeting mode for a given bone on the target skeleton when sampling a given source animation.
+	 * If bUseSourceRetargetModes is set to true, and SourceSkeletonBoneIndex is INDEX_NONE, then the target bone and target skeleton are used instead.
+	 * If bUseSourceRetargetModes is set to false, the SourceSkeleton and SourceSkeletonBoneIndex values are ignored and we get the retarget mode directly from the target skeleton using the target bone index.
+	 * 
+	 * @param	bUseSourceRetargetModes		Set to true when you wish to extract the retarget mode from the source skeleton instead of the target skeleton.
+	 * @param	SourceSkeletonBoneIndex		The skeleton bone index of the bone on the source skeleton to get the retarget mode from.
+	 * @param	TargetSkeletonBoneIndex		The target bone index of the bone on the target skeleton to get the retarget mode from.
+	 * @param	SourceSkeleton				A pointer to the skeleton of the source (the animation's skeleton for example).
+	 * @param	TargetSkeleton				A pointer to the target skeleton, which is the skeleton to apply transforms to.
+	 * @param	bDisableRetargeting			Is translational retargeting disabled?
+	 * @return	The retargeting mode for the specific bone.
+	 */
+	static ENGINE_API EBoneTranslationRetargetingMode::Type GetBoneTranslationRetargetingMode(const bool bUseSourceRetargetModes, const int32 SourceSkeletonBoneIndex, const int32 TargetSkeletonBoneIndex, const USkeleton* SourceSkeleton, const USkeleton* TargetSkeleton, const bool bDisableRetargeting);
+
+	/**
 	 * Calculate the component-space bone transform for the specified bone. This is similar to GetComponentSpaceTransform(), but uses a cached array of 
 	 * transforms to prevent re-calculations when requesting transforms for multiple bones with shared parents. This is only likely to be more efficient than
 	 * FillUpComponentSpaceTransforms if you only need a relatively small number of bone transforms.
@@ -655,3 +677,7 @@ public:
 };
 
 ENUM_CLASS_FLAGS(FAnimationRuntime::EBlendPosesPerBoneFilterFlags);
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "Components/SkinnedMeshComponent.h"
+#endif

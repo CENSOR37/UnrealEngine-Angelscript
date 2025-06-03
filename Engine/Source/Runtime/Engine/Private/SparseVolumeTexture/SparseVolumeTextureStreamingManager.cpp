@@ -13,6 +13,7 @@
 #include "SparseVolumeTextureUpload.h"
 #include "SparseVolumeTextureStreamingInstance.h"
 #include "GlobalRenderResources.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
 
 #if WITH_EDITORONLY_DATA
 #include "DerivedDataCache.h"
@@ -22,6 +23,18 @@
 DEFINE_LOG_CATEGORY(LogSparseVolumeTextureStreamingManager);
 
 DECLARE_GPU_STAT(SVTStreaming);
+
+DECLARE_MEMORY_STAT(TEXT("Total CPU Memory"), STAT_SVTCPUMemoryTotal, STATGROUP_SparseVolumeTextureMemory);
+DECLARE_MEMORY_STAT_POOL(TEXT("PageTable GPU Memory"), STAT_SVTPageTableMemory, STATGROUP_SparseVolumeTextureMemory, FPlatformMemory::MCR_GPU);
+DEFINE_STAT(STAT_SVTGPUMemoryTotal);
+
+static int32 GSVTEnabled = 1;
+static FAutoConsoleVariableRef CVarSVTEnabled(
+	TEXT("r.SparseVolumeTexture"),
+	GSVTEnabled,
+	TEXT("Whether SparseVolumeTextures are supported at all. Toggles support for streaming and rendering SVTs."),
+	ECVF_RenderThreadSafe | ECVF_ReadOnly
+);
 
 static int32 GSVTStreamingForceBlockingRequests = 0;
 static FAutoConsoleVariableRef CVarSVTStreamingForceBlockingRequests(
@@ -117,12 +130,6 @@ IStreamingManager& GetStreamingManager()
 	return GStreamingManager;
 }
 
-static bool DoesPlatformSupportSparseVolumeTexture(EShaderPlatform Platform)
-{
-	// There are currently no hard platform restrictions for SVT support
-	return true;
-}
-
 struct FStreamingUpdateParameters
 {
 	FStreamingManager* StreamingManager = nullptr;
@@ -154,7 +161,7 @@ void FStreamingManager::InitRHI(FRHICommandListBase& RHICmdList)
 {
 	using namespace UE::DerivedData;
 
-	if (!DoesPlatformSupportSparseVolumeTexture(GMaxRHIShaderPlatform))
+	if (!UseSparseVolumeTextures(GMaxRHIShaderPlatform))
 	{
 		return;
 	}
@@ -171,7 +178,7 @@ void FStreamingManager::InitRHI(FRHICommandListBase& RHICmdList)
 
 void FStreamingManager::ReleaseRHI()
 {
-	if (!DoesPlatformSupportSparseVolumeTexture(GMaxRHIShaderPlatform))
+	if (!UseSparseVolumeTextures(GMaxRHIShaderPlatform))
 	{
 		return;
 	}
@@ -179,7 +186,7 @@ void FStreamingManager::ReleaseRHI()
 
 void FStreamingManager::Add_GameThread(UStreamableSparseVolumeTexture* SparseVolumeTexture)
 {
-	if (!DoesPlatformSupportSparseVolumeTexture(GMaxRHIShaderPlatform) || !SparseVolumeTexture)
+	if (!UseSparseVolumeTextures(GMaxRHIShaderPlatform) || !SparseVolumeTexture)
 	{
 		return;
 	}
@@ -222,7 +229,7 @@ void FStreamingManager::Add_GameThread(UStreamableSparseVolumeTexture* SparseVol
 
 void FStreamingManager::Remove_GameThread(UStreamableSparseVolumeTexture* SparseVolumeTexture)
 {
-	if (!DoesPlatformSupportSparseVolumeTexture(GMaxRHIShaderPlatform) || !SparseVolumeTexture)
+	if (!UseSparseVolumeTextures(GMaxRHIShaderPlatform) || !SparseVolumeTexture)
 	{
 		return;
 	}
@@ -235,7 +242,7 @@ void FStreamingManager::Remove_GameThread(UStreamableSparseVolumeTexture* Sparse
 
 void FStreamingManager::Request_GameThread(UStreamableSparseVolumeTexture* SparseVolumeTexture, uint32 StreamingInstanceKey, float FrameRate, float FrameIndex, float MipLevel, EStreamingRequestFlags Flags)
 {
-	if (!DoesPlatformSupportSparseVolumeTexture(GMaxRHIShaderPlatform) || !SparseVolumeTexture)
+	if (!UseSparseVolumeTextures(GMaxRHIShaderPlatform) || !SparseVolumeTexture)
 	{
 		return;
 	}
@@ -248,7 +255,7 @@ void FStreamingManager::Request_GameThread(UStreamableSparseVolumeTexture* Spars
 
 void FStreamingManager::Update_GameThread()
 {
-	if (!DoesPlatformSupportSparseVolumeTexture(GMaxRHIShaderPlatform))
+	if (!UseSparseVolumeTextures(GMaxRHIShaderPlatform))
 	{
 		return;
 	}
@@ -266,7 +273,7 @@ void FStreamingManager::Update_GameThread()
 void FStreamingManager::Request(UStreamableSparseVolumeTexture* SparseVolumeTexture, uint32 StreamingInstanceKey, float FrameRate, float FrameIndex, float MipLevel, EStreamingRequestFlags Flags)
 {
 	check(IsInRenderingThread());
-	if (!DoesPlatformSupportSparseVolumeTexture(GMaxRHIShaderPlatform) || !SparseVolumeTexture)
+	if (!UseSparseVolumeTextures(GMaxRHIShaderPlatform) || !SparseVolumeTexture)
 	{
 		return;
 	}
@@ -334,7 +341,7 @@ void FStreamingManager::BeginAsyncUpdate(FRDGBuilder& GraphBuilder, bool bUseAsy
 {
 	check(IsInRenderingThread());
 	check(!AsyncState.bUpdateActive);
-	if (!DoesPlatformSupportSparseVolumeTexture(GMaxRHIShaderPlatform) || StreamingInfo.IsEmpty())
+	if (!UseSparseVolumeTextures(GMaxRHIShaderPlatform) || StreamingInfo.IsEmpty())
 	{
 		return;
 	}
@@ -506,7 +513,7 @@ void FStreamingManager::BeginAsyncUpdate(FRDGBuilder& GraphBuilder, bool bUseAsy
 void FStreamingManager::EndAsyncUpdate(FRDGBuilder& GraphBuilder)
 {
 	check(IsInRenderingThread());
-	if (!DoesPlatformSupportSparseVolumeTexture(GMaxRHIShaderPlatform) || StreamingInfo.IsEmpty())
+	if (!UseSparseVolumeTextures(GMaxRHIShaderPlatform) || StreamingInfo.IsEmpty())
 	{
 		return;
 	}
@@ -539,6 +546,8 @@ void FStreamingManager::EndAsyncUpdate(FRDGBuilder& GraphBuilder)
 	++UpdateIndex;
 	AsyncState.bUpdateActive = false;
 	AsyncState.bUpdateIsAsync = false;
+
+	SET_MEMORY_STAT(STAT_SVTCPUMemoryTotal, GetAllocatedSize());
 }
 
 const FStreamingDebugInfo* FStreamingManager::GetStreamingDebugInfo(FRDGBuilder& GraphBuilder) const
@@ -558,10 +567,6 @@ const FStreamingDebugInfo* FStreamingManager::GetStreamingDebugInfo(FRDGBuilder&
 		}
 		const int32 NumFrames = SVTInfo->PerFrameInfo.Num();
 		const int32 NumInstances = SVTInfo->StreamingInstances.Num();
-		const int32 NameStrLength = SVTInfo->SVTName.GetStringLength() + 1;
-
-		TCHAR* AssetName = GraphBuilder.AllocPODArray<TCHAR>(NameStrLength);
-		SVTInfo->SVTName.ToString(AssetName, NameStrLength);
 		
 		float* ResidencyPercentages = GraphBuilder.AllocPODArray<float>(NumFrames);
 		float* StreamingPercentages = GraphBuilder.AllocPODArray<float>(NumFrames);
@@ -592,7 +597,7 @@ const FStreamingDebugInfo* FStreamingManager::GetStreamingDebugInfo(FRDGBuilder&
 		}
 
 		FStreamingDebugInfo::FSVT& SVT = DebugInfoSVTs[SVTArrayWriteSlot++];
-		SVT.AssetName = AssetName;
+		SVT.AssetName = SVTInfo->SVTName;
 		SVT.FrameResidencyPercentages = ResidencyPercentages;
 		SVT.FrameStreamingPercentages = StreamingPercentages;
 		SVT.Instances = Instances;
@@ -757,6 +762,11 @@ void FStreamingManager::AddInternal(FRDGBuilder& GraphBuilder, FNewSparseVolumeT
 
 				FrameInfo.PageTableTexture = GraphBuilder.ConvertToExternalTexture(PageTableRDG);
 				GraphBuilder.UseExternalAccessMode(PageTableRDG, ERHIAccess::SRVMask, ERHIPipeline::All);
+#if STATS
+				const int64 MemorySize = static_cast<int64>(RHICalcTexturePlatformSize(FrameInfo.PageTableTexture->GetRHI()->GetDesc()).Size);
+				INC_MEMORY_STAT_BY(STAT_SVTPageTableMemory, MemorySize);
+				INC_MEMORY_STAT_BY(STAT_SVTGPUMemoryTotal, MemorySize);
+#endif
 			}
 
 			// Initialize TextureRenderResources
@@ -865,6 +875,11 @@ void FStreamingManager::RemoveInternal(UStreamableSparseVolumeTexture* SparseVol
 		// Release resources
 		for (FFrameInfo& FrameInfo : SVTInfo->PerFrameInfo)
 		{
+#if STATS
+			const int64 MemorySize = static_cast<int64>(RHICalcTexturePlatformSize(FrameInfo.PageTableTexture->GetRHI()->GetDesc()).Size);
+			DEC_MEMORY_STAT_BY(STAT_SVTPageTableMemory, MemorySize);
+			DEC_MEMORY_STAT_BY(STAT_SVTGPUMemoryTotal, MemorySize);
+#endif
 			FrameInfo.PageTableTexture.SafeRelease();
 			InvalidatedSVTFrames.Remove(&FrameInfo);
 		}
@@ -1051,7 +1066,7 @@ void FStreamingManager::FilterRequests()
 			// When the priority changes, we need to create tile ranges based on the currently set bets in RequestedTilesInCurrentPriority.
 			if (Priority != PrevPriority)
 			{
-				MakeTileRanges(Priority);
+				MakeTileRanges(PrevPriority);
 				RequestedTilesInCurrentPriority.SetRange(0, NumTiles, false);
 			}
 			PrevPriority = Priority;
@@ -1330,6 +1345,7 @@ void FStreamingManager::IssueRequests()
 					const EAsyncIOPriorityAndFlags Priority = PendingRequest.bBlocking ? AIOP_CriticalPath : AIOP_Low;
 					// SVT_TODO: We're currently using a single batch per request so we can individually cancel and wait on requests.
 					// This isn't ideal and should be revisited in the future.
+					TRACE_IOSTORE_METADATA_SCOPE_TAG("SparseVolumeTexture");
 					FBulkDataBatchRequest::FScatterGatherBuilder Batch = FBulkDataBatchRequest::ScatterGather(1);
 					Batch.Read(BulkData, ReadOffset, ReadSize);
 					Batch.Issue(PendingRequest.RequestBuffer, Priority, [](FBulkDataRequest::EStatus){}, PendingRequest.Request);
@@ -1477,6 +1493,7 @@ int32 FStreamingManager::DetermineReadyRequests()
 							*SVTInfo->SVTName.ToString(), PendingRequest.FrameIndex, PendingRequest.TileOffset, PendingRequest.TileCount, ReadOffset, ReadSize);
 					}
 					
+					TRACE_IOSTORE_METADATA_SCOPE_TAG("SparseVolumeTexture (retry)");
 					FBulkDataBatchRequest::FScatterGatherBuilder Batch = FBulkDataBatchRequest::ScatterGather(1);
 					Batch.Read(Resources->StreamableMipLevels, ReadOffset, ReadSize);
 					Batch.Issue(PendingRequest.RequestBuffer, AIOP_Low, [](FBulkDataRequest::EStatus) {}, PendingRequest.Request);
@@ -1508,7 +1525,6 @@ void FStreamingManager::InstallReadyRequests()
 
 	UploadTasks.Reset();
 	UploadTasks.Reserve(AsyncState.NumReadyRequests * 2 /*slack for splitting large uploads*/);
-	RequestsToCleanUp.Reset();
 
 #if WITH_EDITORONLY_DATA
 	TMap<const FResources*, const uint8*> ResourceToBulkPointer;
@@ -1611,11 +1627,6 @@ void FStreamingManager::InstallReadyRequests()
 			FrameInfo.ResidentTiles[TileIndex] = true;
 		}
 
-		// Cleanup
-		{
-			RequestsToCleanUp.Add(PendingRequestIndex);
-		}
-
 		InvalidatedSVTFrames.Add(&FrameInfo);
 	}
 
@@ -1644,21 +1655,6 @@ void FStreamingManager::InstallReadyRequests()
 	});
 
 	// Clean up requests
-	for (int32 PendingRequestIndex : RequestsToCleanUp)
-	{
-		FPendingRequest& PendingRequest = PendingRequests[PendingRequestIndex];
-		LOCK_PENDING_REQUEST(PendingRequest);
-#if WITH_EDITORONLY_DATA
-		PendingRequest.SharedBuffer.Reset();
-#endif
-		if (!PendingRequest.Request.IsNone())
-		{
-			check(PendingRequest.Request.IsCompleted());
-			PendingRequest.Request.Reset();
-		}
-	}
-
-#if DO_CHECK // Clear processed pending requests for better debugging
 	for (int32 i = 0; i < AsyncState.NumReadyRequests; ++i)
 	{
 		const int32 PendingRequestIndex = (StartPendingRequestIndex + i) % MaxPendingRequests;
@@ -1666,7 +1662,6 @@ void FStreamingManager::InstallReadyRequests()
 		LOCK_PENDING_REQUEST(PendingRequest);
 		PendingRequest.Reset();
 	}
-#endif
 
 #if WITH_EDITORONLY_DATA
 	// Unlock BulkData
@@ -1936,6 +1931,21 @@ void FStreamingManager::RequestDDCData(TConstArrayView<UE::DerivedData::FCacheGe
 
 #endif // WITH_EDITORONLY_DATA
 
+SIZE_T FStreamingManager::GetAllocatedSize() const
+{
+	SIZE_T AllocatedSize = 0;
+	AllocatedSize += SparseVolumeTextureToHandle.GetAllocatedSize();
+	AllocatedSize += StreamingInfo.GetAllocatedSize();
+	for (const auto& Info : StreamingInfo)
+	{
+		AllocatedSize += Info->GetAllocatedSize();
+	}
+	AllocatedSize += RequestsHashTable.GetAllocatedSize();
+	AllocatedSize += PendingRequests.GetAllocatedSize();
+	
+	return AllocatedSize;
+}
+
 FStreamingInstance* FStreamingManager::FStreamingInfo::GetAndUpdateStreamingInstance(uint64 StreamingInstanceKey, const FStreamingInstanceRequest& Request)
 {
 	// Try to find a FStreamingInstance around the requested frame index and matching the same key
@@ -1955,6 +1965,31 @@ FStreamingInstance* FStreamingManager::FStreamingInfo::GetAndUpdateStreamingInst
 		StreamingInstance = StreamingInstances[StreamingInstances.Emplace(MakeUnique<FStreamingInstance>(StreamingInstanceKey, PerFrameInfo.Num(), TArrayView<uint32>(MipLevelStreamingSize), Request))].Get();
 	}
 	return StreamingInstance;
+}
+
+SIZE_T FStreamingManager::FFrameInfo::GetAllocatedSize() const
+{
+	return TileAllocations.GetAllocatedSize()
+		+ ResidentPages.GetAllocatedSize()
+		+ InvalidatedPages.GetAllocatedSize()
+		+ ResidentTiles.GetAllocatedSize()
+		+ StreamingTiles.GetAllocatedSize()
+		+ TileIndexToPendingRequestIndex.GetAllocatedSize();
+}
+
+SIZE_T FStreamingManager::FStreamingInfo::GetAllocatedSize() const
+{
+	SIZE_T AllocatedSize = 0;
+	for (const FFrameInfo& FrameInfo : PerFrameInfo)
+	{
+		AllocatedSize += FrameInfo.GetAllocatedSize();
+	}
+	AllocatedSize += PerFrameInfo.GetAllocatedSize();
+	AllocatedSize += StreamingInstances.GetAllocatedSize() + StreamingInstances.Num() * sizeof(*StreamingInstances[0]); // StreamingInstances only stores pointers, but each FStreamingInstance has the same size.
+	AllocatedSize += MipLevelStreamingSize.GetAllocatedSize();
+	AllocatedSize += TileAllocator.GetAllocatedSize();
+	AllocatedSize += sizeof(*TileDataTexture);
+	return AllocatedSize;
 }
 
 void FTileAllocator::Init(const FIntVector3& InResolutionInTiles)
@@ -2079,6 +2114,13 @@ void FTileAllocator::Free(uint32 TileCoord)
 
 	check(NumAllocated > 1); // Null tile is permanently allocated
 	--NumAllocated;
+}
+
+SIZE_T FTileAllocator::GetAllocatedSize() const
+{
+	// FBinaryHeap unfortunately does not support querying the allocated size, so we just compute it ourselves here.
+	const SIZE_T HeapSize = FreeHeap.GetHeapSize() * sizeof(uint32) + FreeHeap.GetIndexSize() * (sizeof(uint64) + sizeof(uint32));
+	return HeapSize + Allocations.GetAllocatedSize();
 }
 
 }

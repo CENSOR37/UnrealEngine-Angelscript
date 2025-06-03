@@ -14,9 +14,6 @@
 
 #include "NiagaraCompileHashVisitor.h"
 #include "ShaderCompilerCore.h"
-#include "SystemTextures.h"
-#include "RenderGraphUtils.h"
-#include "NiagaraModule.h"
 #include "NiagaraShaderParametersBuilder.h"
 
 #include "NiagaraDataChannel.h"
@@ -287,12 +284,16 @@ struct FNDIDataChannelWriteInstanceData
 	//Buffer we're currently writing into this frame.
 	FNiagaraDataBuffer* DestinationData = nullptr;
 
+	FNiagaraSystemInstance* Owner = nullptr;
+
 	~FNDIDataChannelWriteInstanceData()
 	{
 	}
 
 	bool Init(UNiagaraDataInterfaceDataChannelWrite* Interface, FNiagaraSystemInstance* Instance)
 	{
+		Owner = Instance;
+		
 		//In non test/shipping builds we gather and log and missing parameters that cause us to fail to find correct bindings.
 		TArray<FNiagaraVariableBase> MissingParams;
 
@@ -312,6 +313,7 @@ struct FNDIDataChannelWriteInstanceData
 		DynamicAllocationCount = 0;
 		AtomicNumInstances = 0;
 		DestinationData = nullptr;
+		Owner = Instance;
 		
 		LwcTile = Instance->GetLWCTile();
 		if (Interface->ShouldPublish())
@@ -470,6 +472,10 @@ struct FNDIDataChannelWriteInstanceData
 				PublishRequest.DebugSource = FString::Format(TEXT("{0} ({1})"), { Instance->GetSystem()->GetName(), GetPathNameSafe(Interface) });
 #endif
 				DataChannelData->Publish(PublishRequest);
+			}
+			else
+			{
+				DestinationData->Unlock();
 			}
 			
 			AtomicNumInstances = 0;
@@ -758,6 +764,7 @@ bool UNiagaraDataInterfaceDataChannelWrite::Equals(const UNiagaraDataInterface* 
 			bPublishToCPU == OtherTyped->bPublishToCPU &&
 			bPublishToGPU == OtherTyped->bPublishToGPU &&
 			Channel == OtherTyped->Channel &&
+			bOnlyWriteOnceOnSubticks == OtherTyped->bOnlyWriteOnceOnSubticks &&
 			bUpdateDestinationDataEveryTick == OtherTyped->bUpdateDestinationDataEveryTick)
 		{
 			return true;
@@ -850,8 +857,7 @@ bool UNiagaraDataInterfaceDataChannelWrite::SimCacheWriteFrame(UObject* StorageO
 
 		if (InstanceData->DataChannelData && ShouldPublish())
 		{
-			FNiagaraDataChannelGameData GameData;
-			GameData.Init(Channel->Get());
+			FNiagaraDataChannelGameData GameData(Channel->Get()->GetLayoutInfo());
 
 			if(InstanceData->DestinationData && InstanceData->DestinationData->GetNumInstances() > 0)
 			{
@@ -923,12 +929,14 @@ bool UNiagaraDataInterfaceDataChannelWrite::SimCacheWriteFrame(UObject* StorageO
 	return false;
 }
 
-bool UNiagaraDataInterfaceDataChannelWrite::SimCacheReadFrame(UObject* StorageObject, int FrameA, int FrameB, float Interp, FNiagaraSystemInstance* SystemInstance, void* OptionalPerInstanceData)
+bool UNiagaraDataInterfaceDataChannelWrite::SimCacheReadFrame(const FNiagaraSimCacheDataInterfaceReadContext& ReadContext)
 {
 	if (Channel == nullptr || Channel->Get() == nullptr)
 	{
 		return false;
 	}
+
+	FNiagaraSystemInstance* SystemInstance = ReadContext.GetSystemInstance();
 
 	FNiagaraDataChannelDataPtr DataChannelData;
 	if (FNiagaraWorldManager* WorldMan = FNiagaraWorldManager::Get(SystemInstance->GetWorld()))
@@ -944,26 +952,59 @@ bool UNiagaraDataInterfaceDataChannelWrite::SimCacheReadFrame(UObject* StorageOb
 		return false;
 	}
 	
-	if (UNDIDataChannelWriteSimCacheData* Storage = Cast<UNDIDataChannelWriteSimCacheData>(StorageObject))
+	if (UNDIDataChannelWriteSimCacheData* Storage = ReadContext.GetOptionalStorageObject<UNDIDataChannelWriteSimCacheData>())
 	{
-		if (Storage->FrameData.IsValidIndex(FrameA))
+		const int32 FrameIndex = ReadContext.GetFrameIndexA();
+		if (Storage->FrameData.IsValidIndex(FrameIndex))
 		{
-			FNDIDataChannelWriteSimCacheFrame& Frame = Storage->FrameData[FrameA];
+			FNDIDataChannelWriteSimCacheFrame& Frame = Storage->FrameData[FrameIndex];
 			FNiagaraDataChannelPublishRequest PublishRequest;
 			PublishRequest.bVisibleToGame = Frame.bVisibleToGame;
 			PublishRequest.bVisibleToCPUSims = Frame.bVisibleToCPUSims;
 			PublishRequest.bVisibleToGPUSims = Frame.bVisibleToGPUSims;
 #if WITH_NIAGARA_DEBUGGER
-			PublishRequest.DebugSource = FString::Format(TEXT("{0} (Sim cache {1})"), {SystemInstance->GetSystem()->GetName(), GetPathNameSafe(StorageObject->GetOuter())});
+			PublishRequest.DebugSource = FString::Format(TEXT("{0} (Sim cache {1})"), {SystemInstance->GetSystem()->GetName(), GetPathNameSafe(Storage->GetOuter())});
 #endif
 
-			PublishRequest.GameData = MakeShared<FNiagaraDataChannelGameData>();
-			PublishRequest.GameData->Init(Channel->Get());
+			PublishRequest.GameData = MakeShared<FNiagaraDataChannelGameData>(Channel->Get()->GetLayoutInfo());
 			PublishRequest.GameData->SetNum(Frame.NumElements);
-			for (int32 i = 0; i < Frame.VariableData.Num(); i++)
+			PublishRequest.LwcTile = ReadContext.GetLWCTileA();
+
+			if (ReadContext.ShouldRebaseData(true))
 			{
-				const FNDIDataChannelWriteSimCacheFrameBuffer& Buffer = Frame.VariableData[i];
-				PublishRequest.GameData->SetFromSimCache(Buffer.SourceVar, Buffer.Data, Buffer.Size);
+				const FNiagaraTypeDefinition& PositionTypeDef = FNiagaraTypeDefinition::GetPositionDef();
+				for (int32 i = 0; i < Frame.VariableData.Num(); ++i)
+				{
+					const FNDIDataChannelWriteSimCacheFrameBuffer& Buffer = Frame.VariableData[i];
+					if (Buffer.SourceVar.GetType() == PositionTypeDef)
+					{
+						check(Buffer.Size == sizeof(FVector));
+
+						//-OPT: Could set directly to avoid the copy
+						TArray<uint8> TempData;
+						TempData.AddUninitialized(Buffer.Data.Num());
+						for (int32 Element=0; Element < Frame.NumElements; ++Element)
+						{
+							FVector Position;
+							FMemory::Memcpy(&Position, Buffer.Data.GetData() + (sizeof(FVector) * Element), sizeof(FVector));
+							Position  = ReadContext.GetRebaseTransformA().TransformPosition(Position);
+							FMemory::Memcpy(TempData.GetData() + (sizeof(FVector) * Element), &Position, sizeof(FVector));
+						}
+						PublishRequest.GameData->SetFromSimCache(Buffer.SourceVar, TempData, sizeof(FVector));
+					}
+					else
+					{
+						PublishRequest.GameData->SetFromSimCache(Buffer.SourceVar, Buffer.Data, Buffer.Size);
+					}
+				}
+			}
+			else
+			{
+				for (int32 i = 0; i < Frame.VariableData.Num(); ++i)
+				{
+					const FNDIDataChannelWriteSimCacheFrameBuffer& Buffer = Frame.VariableData[i];
+					PublishRequest.GameData->SetFromSimCache(Buffer.SourceVar, Buffer.Data, Buffer.Size);
+				}
 			}
 			
 			DataChannelData->Publish(PublishRequest);
@@ -1052,6 +1093,7 @@ bool UNiagaraDataInterfaceDataChannelWrite::CopyToInternal(UNiagaraDataInterface
 		DestTyped->Channel = Channel;
 		DestTyped->CompiledData = CompiledData;
 		DestTyped->bUpdateDestinationDataEveryTick = bUpdateDestinationDataEveryTick;
+		DestTyped->bOnlyWriteOnceOnSubticks = bOnlyWriteOnceOnSubticks;
 		return true;
 	}
 
@@ -1150,9 +1192,15 @@ void UNiagaraDataInterfaceDataChannelWrite::Write(FVectorVMExternalFunctionConte
 	FNDIOutputParam<FNiagaraBool> OutSuccess(Context);
 
 	std::atomic<uint32>& AtomicNumInstances = InstData->AtomicNumInstances;
+	bool bProcessCurrentTick = true;
+	if (bOnlyWriteOnceOnSubticks && InstData->Owner)
+	{
+		const FNiagaraTickInfo& TickInfo = InstData->Owner->GetSystemSimulation()->GetTickInfo();
+		bProcessCurrentTick = TickInfo.TickNumber == TickInfo.TickCount - 1;
+	}
 
 	bool bAllFailedFallback = true;
-	if (InstData->DestinationData && BindingInfo && INiagaraModule::DataChannelsEnabled())
+	if (InstData->DestinationData && BindingInfo && INiagaraModule::DataChannelsEnabled() && bProcessCurrentTick)
 	{
 		if(FNiagaraDataBuffer* Data = InstData->DestinationData)
 		{			
@@ -1260,8 +1308,15 @@ void UNiagaraDataInterfaceDataChannelWrite::Append(FVectorVMExternalFunctionCont
 
 	std::atomic<uint32>& AtomicNumInstances = InstData->AtomicNumInstances;
 
+	bool bProcessCurrentTick = true;
+	if (bOnlyWriteOnceOnSubticks && InstData->Owner)
+	{
+		const FNiagaraTickInfo& TickInfo = InstData->Owner->GetSystemSimulation()->GetTickInfo();
+		bProcessCurrentTick = TickInfo.TickNumber == TickInfo.TickCount - 1;
+	}
+
 	bool bAllFailedFallback = true;
-	if (InstData->DestinationData && BindingInfo &&  INiagaraModule::DataChannelsEnabled())
+	if (InstData->DestinationData && BindingInfo && INiagaraModule::DataChannelsEnabled() && bProcessCurrentTick)
 	{
 		if(FNiagaraDataBuffer* Data = InstData->DestinationData)
 		{
@@ -1472,14 +1527,14 @@ void UNiagaraDataInterfaceDataChannelWrite::GetCommonHLSL(FString& OutHLSL)
  	OutHLSL.Appendf(TEXT("#include \"%s\"\n"), NDIDataChannelWriteLocal::CommonShaderFile);
 }
 
-bool UNiagaraDataInterfaceDataChannelWrite::GetFunctionHLSL(FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL)
+bool UNiagaraDataInterfaceDataChannelWrite::GetFunctionHLSL(const FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL)
 {
  	return	HlslGenContext.GetFunctionInfo().DefinitionName == GET_FUNCTION_NAME_CHECKED(UNiagaraDataInterfaceDataChannelWrite, Num) ||
  		//HlslGenContext.GetFunctionInfo().DefinitionName == GET_FUNCTION_NAME_CHECKED(UNiagaraDataInterfaceDataChannelWrite, Write) ||
  		HlslGenContext.GetFunctionInfo().DefinitionName == GET_FUNCTION_NAME_CHECKED(UNiagaraDataInterfaceDataChannelWrite, Append);
 }
 
-void UNiagaraDataInterfaceDataChannelWrite::GetParameterDefinitionHLSL(FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL)
+void UNiagaraDataInterfaceDataChannelWrite::GetParameterDefinitionHLSL(const FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL)
 {
 	Super::GetParameterDefinitionHLSL(HlslGenContext, OutHLSL);
 

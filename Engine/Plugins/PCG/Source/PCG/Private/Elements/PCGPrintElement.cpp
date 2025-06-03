@@ -69,7 +69,12 @@ bool FPCGPrintElement::ExecuteInternal(FPCGContext* Context) const
 	const UPCGPrintElementSettings* Settings = Context->GetInputSettings<UPCGPrintElementSettings>();
 	check(Settings);
 
-	if (!Settings->bEnablePrint)
+	if (!Settings->bEnablePrint
+		|| (Settings->Verbosity == EPCGPrintVerbosity::NoLogging
+#if WITH_EDITOR
+			&& !Settings->bPrintToScreen
+#endif // WITH_EDITOR
+		))
 	{
 		return true;
 	}
@@ -77,7 +82,8 @@ bool FPCGPrintElement::ExecuteInternal(FPCGContext* Context) const
 	TArray<FString> Prefixes;
 
 	// Build the message prefixes
-	const UPCGComponent* Component = Context->SourceComponent->GetOriginalComponent();
+	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
+	const UPCGComponent* Component = SourceComponent ? SourceComponent->GetOriginalComponent() : nullptr;
 	if (Settings->bPrintPerComponent && Component)
 	{
 		if (Settings->bPrefixWithOwner)
@@ -116,20 +122,40 @@ bool FPCGPrintElement::ExecuteInternal(FPCGContext* Context) const
 	switch (Settings->Verbosity)
 	{
 		case EPCGPrintVerbosity::Error:
-			PCGLog::LogErrorOnGraph(FText::FromString(FinalString), Settings->bDisplayOnNode ? Context : nullptr);
+			if (Settings->bDisplayOnNode)
+			{
+				PCGE_LOG_C(Error, GraphAndLog, Context, FText::FromString(FinalString));
+			}
+			else
+			{
+				PCGE_LOG_C(Error, LogOnly, Context, FText::FromString(FinalString));
+			}
 			break;
 		case EPCGPrintVerbosity::Warning:
-			PCGLog::LogWarningOnGraph(FText::FromString(FinalString), Settings->bDisplayOnNode ? Context : nullptr);
+			if (Settings->bDisplayOnNode)
+			{
+				PCGE_LOG_C(Warning, GraphAndLog, Context, FText::FromString(FinalString));
+			}
+			else
+			{
+				PCGE_LOG_C(Warning, LogOnly, Context, FText::FromString(FinalString));
+			}
 			break;
 		case EPCGPrintVerbosity::Log:
 			PCGE_LOG_C(Log, LogOnly, Context, FText::FromString(FinalString));
 			break;
+		case EPCGPrintVerbosity::Display:
+			PCGE_LOG_C(Display, LogOnly, Context, FText::FromString(FinalString));
+			break;
+		case EPCGPrintVerbosity::NoLogging:
+			break;
 		default:
-			checkNoEntry();
+			PCGLog::LogErrorOnGraph(LOCTEXT("InvalidVerbosity", "Invalid verbosity selected. Please use Log, Display, Warning, or Error. See EPCGPrintVerbosity for more details."), Context);
+			return true;
 	}
 
 #if WITH_EDITOR
-	if (Settings->bPrintToScreen && GEngine)
+	if (Settings->bPrintToScreen && GEngine && SourceComponent)
 	{
 		if (UEditorEngine* Editor = static_cast<UEditorEngine*>(GEngine))
 		{
@@ -141,13 +167,13 @@ bool FPCGPrintElement::ExecuteInternal(FPCGContext* Context) const
 			}
 
 			// Add the stack hash to include the loop indices
-			HashKey32 = HashCombine(HashKey32, GetTypeHash(Context->Stack));
+			HashKey32 = HashCombine(HashKey32, GetTypeHash(Context->GetStack()));
 
-			check(Context->SourceComponent.IsValid());
-			UPCGManagedDebugStringMessageKey* ManagedMessageKey = FPCGContext::NewObject_AnyThread<UPCGManagedDebugStringMessageKey>(Context, Context->SourceComponent.Get());
+			check(SourceComponent);
+			UPCGManagedDebugStringMessageKey* ManagedMessageKey = FPCGContext::NewObject_AnyThread<UPCGManagedDebugStringMessageKey>(Context, SourceComponent);
 			ManagedMessageKey->HashKey = static_cast<uint64>(HashKey32);
 
-			Context->SourceComponent->AddToManagedResources(ManagedMessageKey);
+			SourceComponent->AddToManagedResources(ManagedMessageKey);
 
 			// Count 0 as infinite duration to match other debug features in PCG
 			const double Duration = Settings->PrintToScreenDuration > 0.0 ? Settings->PrintToScreenDuration : std::numeric_limits<double>::max();

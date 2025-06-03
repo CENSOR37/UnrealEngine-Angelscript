@@ -86,7 +86,7 @@ bool FHttpListener::StartListening()
 	{
 		UE_LOG(LogHttpListener, Error,
 			TEXT("HttpListener detected invalid port %u"),
-			ListenPort, *Config.BindAddress, ListenPort);
+			ListenPort);
 		return false;
 	}
 	BindAddress->SetPort(ListenPort);
@@ -136,7 +136,7 @@ void FHttpListener::StopListening()
 	if (ListenSocket)
 	{
 		UE_LOG(LogHttpListener, Log,
-			TEXT("HttListener stopping listening on Port %u"), ListenPort);
+			TEXT("HttpListener stopping listening on Port %u"), ListenPort);
 
 		ListenSocket.Reset();
 	}

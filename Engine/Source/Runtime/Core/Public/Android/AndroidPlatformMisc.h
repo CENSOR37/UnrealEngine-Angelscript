@@ -9,7 +9,6 @@
 #include "CoreTypes.h"
 #include "Android/AndroidSystemIncludes.h"
 #include "GenericPlatform/GenericPlatformMisc.h"
-//@todo android: this entire file
 
 template <typename FuncType>
 class TFunction;
@@ -20,6 +19,10 @@ class TFunction;
 #define UE_DEBUG_BREAK_IMPL()	PLATFORM_BREAK()
 
 #define ANDROID_HAS_RTSIGNALS PLATFORM_USED_NDK_VERSION_INTEGER >= 21
+
+#ifndef ANDROID_PROFILING_ENABLED
+#define ANDROID_PROFILING_ENABLED !(UE_BUILD_SHIPPING)
+#endif
 
 enum class ECrashContextType;
 
@@ -156,6 +159,9 @@ public:
 	static CORE_API void UnregisterForRemoteNotifications();
 	static CORE_API bool IsAllowedRemoteNotifications();
 
+	static CORE_API void HandleNewIntentUri(const FString& IntentUri);
+	static CORE_API FString GetPendingActivationProtocol();
+
 	/** @return Memory representing a true type or open type font provided by the platform as a default font for unreal to consume; empty array if the default font failed to load. */
 	static CORE_API TArray<uint8> GetSystemFontBytes();
 
@@ -191,8 +197,8 @@ public:
 #endif
 	static CORE_API bool IsSupportedAndroidDevice();
 	static CORE_API void SetForceUnsupported(bool bInOverride);
-	static CORE_API const TMap<FString, FString>& GetConfigRulesTMap();
-	static CORE_API FString* GetConfigRulesVariable(const FString& Key);
+	
+	static CORE_API const TMap<FString, FString>& GetConfigRuleVars();
 
 	/* HasVulkanDriverSupport
 	 * @return true if this Android device supports a Vulkan API Unreal could use
@@ -212,6 +218,7 @@ public:
 	static CORE_API bool ShouldUseVulkan();
 	static CORE_API bool ShouldUseDesktopVulkan();
 	static CORE_API FString GetVulkanVersion();
+	static CORE_API bool IsExternalMemoryAndroidHardwareBufferExtensionLoaded();
 	typedef TFunction<void(void* NewNativeHandle)> ReInitWindowCallbackType;
 	static CORE_API ReInitWindowCallbackType GetOnReInitWindowCallback();
 	static CORE_API void SetOnReInitWindowCallback(ReInitWindowCallbackType InOnReInitWindowCallback);
@@ -241,14 +248,15 @@ public:
 		__sync_synchronize();
 	}
 
+	// If this true the RHI will not be blocked while the app is in the background. Instead the RHI will detach the window and any further draw operations will be made to an offscreen surface.
+	// false, standard blocking background behavior will be used...
+	static CORE_API bool UseNewWindowBehavior();
 
 #if STATS || ENABLE_STATNAMEDEVENTS
-	static CORE_API void BeginNamedEventFrame();
+	/** Override to add Android features when stats are on, otherwise use version on FGenericPlatformMisc. */
 	static CORE_API void BeginNamedEvent(const struct FColor& Color, const TCHAR* Text);
 	static CORE_API void BeginNamedEvent(const struct FColor& Color, const ANSICHAR* Text);
 	static CORE_API void EndNamedEvent();
-	static CORE_API void CustomNamedStat(const TCHAR* Text, float Value, const TCHAR* Graph, const TCHAR* Unit);
-	static CORE_API void CustomNamedStat(const ANSICHAR* Text, float Value, const ANSICHAR* Graph, const ANSICHAR* Unit);
 #endif
 
 #if (STATS || ENABLE_STATNAMEDEVENTS)
@@ -327,6 +335,8 @@ public:
 
 	static CORE_API FDelegateHandle AddNetworkListener(FOnNetworkConnectionChangedDelegate&& InNewDelegate);
 	static CORE_API bool RemoveNetworkListener(FDelegateHandle Handle);
+
+	static CORE_API float GetVirtualKeyboardInputHeight();
 
 private:
 	static CORE_API const ANSICHAR* CodeToString(int Signal, int si_code);

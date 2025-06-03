@@ -7,8 +7,9 @@
 #include "PCGContext.h"
 #include "PCGManagedResource.h"
 #include "PCGPin.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGSplineData.h"
+#include "Elements/PCGSplineSampler.h"
 #include "Helpers/PCGActorHelpers.h"
 #include "Helpers/PCGHelpers.h"
 #include "Metadata/PCGMetadata.h"
@@ -20,6 +21,16 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGCreateSpline)
 
 #define LOCTEXT_NAMESPACE "PCGCreateSpline"
+
+UPCGCreateSplineSettings::UPCGCreateSplineSettings()
+{
+	// Change the default for Arrive and Leave tangent
+	if (PCGHelpers::IsNewObjectAndNotDefault(this))
+	{
+		ArriveTangentAttribute = PCGSplineSamplerConstants::ArriveTangentAttributeName;
+		LeaveTangentAttribute = PCGSplineSamplerConstants::LeaveTangentAttributeName;
+	}
+}
 
 #if WITH_EDITOR
 FText UPCGCreateSplineSettings::GetNodeTooltipText() const
@@ -61,7 +72,7 @@ bool FPCGCreateSplineElement::ExecuteInternal(FPCGContext* Context) const
 	const UPCGCreateSplineSettings* Settings = Context->GetInputSettings<UPCGCreateSplineSettings>();
 	check(Settings);
 
-	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputs();
+	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 
 	EPCGCreateSplineMode Mode = Settings->Mode;
@@ -83,7 +94,7 @@ bool FPCGCreateSplineElement::ExecuteInternal(FPCGContext* Context) const
 			continue;
 		}
 
-		const UPCGPointData* PointData = SpatialData->ToPointData(Context);
+		const UPCGBasePointData* PointData = SpatialData->ToBasePointData(Context);
 
 		if (!PointData)
 		{
@@ -123,11 +134,16 @@ bool FPCGCreateSplineElement::ExecuteInternal(FPCGContext* Context) const
 		}
 
 		UPCGSplineData* SplineData = FPCGContext::NewObject_AnyThread<UPCGSplineData>(Context);
+		SplineData->InitializeFromData(PointData);
 		AActor* SplineActor = TargetActor;
 
-		const TArray<FPCGPoint>& Points = PointData->GetPoints();
+		const int32 NumPoints = PointData->GetNumPoints();
 		TArray<FSplinePoint> SplinePoints;
-		SplinePoints.Reserve(Points.Num());
+		SplinePoints.Reserve(NumPoints);
+
+		TArray<PCGMetadataEntryKey> SplineEntryKeys;
+		SplineEntryKeys.Reserve(NumPoints);
+		bool bHasAValidEntry = false;
 
 		const FTransform SplineActorTransform = SplineActor->GetTransform();
 		
@@ -141,41 +157,59 @@ bool FPCGCreateSplineElement::ExecuteInternal(FPCGContext* Context) const
 			PointType = ESplinePointType::CurveCustomTangent;
 		}
 
-		for(int32 PointIndex = 0; PointIndex < Points.Num(); ++PointIndex)
+		FConstPCGPointValueRanges InRanges(PointData);
+
+		for(int32 PointIndex = 0; PointIndex < NumPoints; ++PointIndex)
 		{
-			const FPCGPoint& Point = Points[PointIndex];
-			const FTransform& PointTransform = Point.Transform;
+			const FTransform& PointTransform = InRanges.TransformRange[PointIndex];
 			const FVector LocalPosition = PointTransform.GetLocation() - SplineActorTransform.GetLocation();
 
+			int64 PointMetadataEntry = InRanges.MetadataEntryRange[PointIndex];
 			SplinePoints.Emplace(static_cast<float>(PointIndex),
 				LocalPosition,
-				ArriveTangentAttribute ? ArriveTangentAttribute->GetValueFromItemKey(Point.MetadataEntry) : FVector::ZeroVector,
-				LeaveTangentAttribute ? LeaveTangentAttribute->GetValueFromItemKey(Point.MetadataEntry) : FVector::ZeroVector,
+				ArriveTangentAttribute ? ArriveTangentAttribute->GetValueFromItemKey(PointMetadataEntry) : FVector::ZeroVector,
+				LeaveTangentAttribute ? LeaveTangentAttribute->GetValueFromItemKey(PointMetadataEntry) : FVector::ZeroVector,
 				PointTransform.GetRotation().Rotator(),
 				PointTransform.GetScale3D(),
 				PointType);
+
+			SplineEntryKeys.Emplace(PointMetadataEntry);
+			bHasAValidEntry |= (PointMetadataEntry != PCGInvalidEntryKey);
 		}
 
-		SplineData->Initialize(SplinePoints, Settings->bClosedLoop, FTransform(SplineActorTransform.GetLocation()));
+		if (!bHasAValidEntry)
+		{
+			SplineEntryKeys.Empty();
+		}
+
+		SplineData->Initialize(SplinePoints, Settings->bClosedLoop, FTransform(SplineActorTransform.GetLocation()), std::move(SplineEntryKeys));
 
 		USplineComponent* SplineComponent = nullptr;
 
 		if (Settings->Mode != EPCGCreateSplineMode::CreateDataOnly)
 		{
 			check(IsInGameThread());
-			SplineComponent = NewObject<USplineComponent>(SplineActor);
-			SplineComponent->ComponentTags.Add(Context->SourceComponent.Get()->GetFName());
-			SplineComponent->ComponentTags.Add(PCGHelpers::DefaultPCGTag);
+			if (UPCGComponent* SourceComponent = CastChecked<UPCGComponent>(Context->ExecutionSource.Get()))
+			{
+				SplineComponent = NewObject<USplineComponent>(SplineActor);
+				SplineComponent->ComponentTags.Add(SourceComponent->GetFName());
+				SplineComponent->ComponentTags.Add(PCGHelpers::DefaultPCGTag);
 
-			SplineComponent->RegisterComponent();
-			SplineActor->AddInstanceComponent(SplineComponent);
-			SplineComponent->AttachToComponent(SplineActor->GetRootComponent(), FAttachmentTransformRules(EAttachmentRule::KeepRelative, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, false));
+				SplineComponent->RegisterComponent();
+				SplineActor->AddInstanceComponent(SplineComponent);
 
-			SplineData->ApplyTo(SplineComponent);
+				if (!SplineComponent->AttachToComponent(SplineActor->GetRootComponent(), FAttachmentTransformRules(EAttachmentRule::KeepRelative, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, false)))
+				{
+					PCGLog::Component::LogComponentAttachmentFailedWarning(Context);
+				}
 
-			UPCGManagedComponent* ManagedComponent = NewObject<UPCGManagedComponent>(Context->SourceComponent.Get());
-			ManagedComponent->GeneratedComponent = SplineComponent;
-			Context->SourceComponent->AddToManagedResources(ManagedComponent);
+				SplineData->ApplyTo(SplineComponent);
+
+				UPCGManagedComponent* ManagedComponent = NewObject<UPCGManagedComponent>(SourceComponent);
+				ManagedComponent->GeneratedComponent = SplineComponent;
+
+				SourceComponent->AddToManagedResources(ManagedComponent);
+			}
 		}
 
 		// Execute PostProcess Functions

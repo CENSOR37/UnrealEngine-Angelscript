@@ -137,6 +137,9 @@ void UGameplayDebuggerLocalController::Initialize(AGameplayDebuggerCategoryRepli
 	AddonManager.OnCategoriesChanged.AddUObject(this, &UGameplayDebuggerLocalController::OnCategoriesChanged);
 	OnCategoriesChanged();
 
+	// Restore shown categories from last session
+	RestoreCategories();
+
 	bNeedsCleanup = true;
 }
 
@@ -198,6 +201,35 @@ void UGameplayDebuggerLocalController::OnCategoriesChanged()
 	DataPackMap.Reset();
 }
 
+void UGameplayDebuggerLocalController::RestoreCategories()
+{
+	// Retrieve from config which categories were enabled last session
+	const TSet<FName>& EnabledCategories = GetDefault<UGameplayDebuggerUserSettings>()->EnabledCategories;
+
+	// If saved category list is empty, use the category's default visibility. This is when 
+	// the user has never toggled a category or if they turned them all off.
+	if (EnabledCategories.IsEmpty())
+	{
+		return;
+	}
+
+	// Restore enabled and disabled categories from last session
+	const int32 NumReplicatorCategories = CachedReplicator->GetNumCategories();
+	for (int32 i = 0; i < NumReplicatorCategories; ++i)
+	{
+		// Get the category's name: this is saved to disk since id's are unstable
+		const TSharedRef<FGameplayDebuggerCategory>& Category = CachedReplicator->GetCategory(i);
+		const FName CategoryName = Category->GetCategoryName();
+
+		// Restore the category's enabled state
+		const bool bWasEnabledLastSession = EnabledCategories.Contains(CategoryName);
+		if (bWasEnabledLastSession != CachedReplicator->IsCategoryEnabled(i))
+		{
+			CachedReplicator->SetCategoryEnabled(i, bWasEnabledLastSession);
+		}
+	}
+}
+
 #if WITH_GAMEPLAY_DEBUGGER_MENU
 void UGameplayDebuggerLocalController::OnDebugDraw(UCanvas* Canvas, APlayerController* PC)
 {
@@ -232,7 +264,7 @@ void UGameplayDebuggerLocalController::OnDebugDraw(UCanvas* Canvas, APlayerContr
 		RebuildDataPackMap();
 	}
 
-	if (Canvas->SceneView->ViewActor == nullptr)
+	if (!Canvas->SceneView->ViewActor.IsSet())
 	{
 		CachedReplicator->SetViewPoint(Canvas->SceneView->ViewLocation, Canvas->SceneView->ViewRotation.Vector());
 	}
@@ -856,8 +888,23 @@ void UGameplayDebuggerLocalController::ToggleSlotState(int32 SlotIdx)
 		const bool bIsEnabled = CachedReplicator->IsCategoryEnabled(SlotCategoryIds[SlotIdx][0]);
 		for (int32 Idx = 0; Idx < SlotCategoryIds[SlotIdx].Num(); Idx++)
 		{
+			// Inform server of category's new enabled state
+			const bool bNewEnabled = !bIsEnabled;
 			const int32 CategoryId = SlotCategoryIds[SlotIdx][Idx];
-			CachedReplicator->SetCategoryEnabled(CategoryId, !bIsEnabled);
+			CachedReplicator->SetCategoryEnabled(CategoryId, bNewEnabled);
+
+			// Save new enabled state to disk
+			const FName CategoryName = CachedReplicator->GetCategory(CategoryId)->GetCategoryName();
+			UGameplayDebuggerUserSettings* UserSettings = GetMutableDefault<UGameplayDebuggerUserSettings>();
+			if (bNewEnabled)
+			{
+				UserSettings->EnabledCategories.Add(CategoryName);
+			}
+			else
+			{
+				UserSettings->EnabledCategories.Remove(CategoryName);
+			}
+			UserSettings->SaveConfig();
 		}
 		// removed call to MarkComponentsRenderStateDirty since CachedReplicator->SetCategoryEnabled
 		// calls it already 
@@ -915,7 +962,7 @@ void UGameplayDebuggerLocalController::OnSelectedObject(UObject* Object)
 	}
 
 	AController* SelectedController = Cast<AController>(Object);
-	APawn* SelectedPawn = SelectedController ? SelectedController->GetPawn() : Cast<APawn>(Object);
+	APawn* SelectedPawn = SelectedController ? SelectedController->GetPawn().Get() : Cast<APawn>(Object);
 	if (CachedReplicator && SelectedPawn && SelectedPawn->IsSelected())
 	{
 		CachedReplicator->SetDebugActor(SelectedPawn, false);

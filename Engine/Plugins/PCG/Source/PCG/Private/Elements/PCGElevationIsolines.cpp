@@ -5,7 +5,7 @@
 #include "PCGComponent.h"
 #include "PCGContext.h"
 #include "Data/PCGIntersectionData.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGSplineData.h"
 #include "Data/PCGSurfaceData.h"
 #include "Elements/PCGSurfaceSampler.h"
@@ -37,7 +37,7 @@ TArray<FPCGPinProperties> UPCGElevationIsolinesSettings::InputPinProperties() co
 	FPCGPinProperties& InputPin = Properties.Emplace_GetRef(PCGPinConstants::DefaultInputLabel, EPCGDataType::Surface);
 	InputPin.SetRequiredPin();
 
-	Properties.Emplace_GetRef(TEXT("BoundingShape"), EPCGDataType::Spatial);
+	Properties.Emplace(TEXT("BoundingShape"), EPCGDataType::Spatial);
 
 	return Properties;
 }
@@ -67,10 +67,10 @@ bool FPCGElevationIsolinesElement::ExecuteInternal(FPCGContext* InContext) const
 	const UPCGSpatialData* BoundingShape = InContext->InputData.GetSpatialUnionOfInputsByPin(InContext, TEXT("BoundingShape"), bOutUnionDataCreated);
 
 	// Fallback to getting bounds from actor
-	if (!BoundingShape && InContext->SourceComponent.IsValid())
+	if (!BoundingShape && InContext->ExecutionSource.IsValid())
 	{
 		check(!bOutUnionDataCreated);
-		BoundingShape = Cast<UPCGSpatialData>(InContext->SourceComponent->GetActorPCGData());
+		BoundingShape = Cast<UPCGSpatialData>(InContext->ExecutionSource->GetExecutionState().GetSelfData());
 	}
 
 	if (!BoundingShape)
@@ -286,17 +286,19 @@ bool FPCGElevationIsolinesElement::ExecuteInternal(FPCGContext* InContext) const
 				}
 				else
 				{
-					UPCGPointData* OutPointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(InContext);
-					TArray<FPCGPoint>& OutPoints = OutPointData->GetMutablePoints();
-					OutPoints.Reserve(Result.LinkedGridCoordinates.Num());
-					OutputData.Data = OutPointData;
-
-					for (const FTransform& Transform : FinalTransforms)
+					UPCGBasePointData* OutPointData = FPCGContext::NewPointData_AnyThread(InContext);
+					OutPointData->SetNumPoints(FinalTransforms.Num());
+					OutPointData->SetBoundsMin(CellBounds.Min);
+					OutPointData->SetBoundsMax(CellBounds.Max);
+					OutPointData->AllocateProperties(EPCGPointNativeProperties::Transform);
+					
+					TPCGValueRange<FTransform> TransformRange = OutPointData->GetTransformValueRange(/*bAllocate=*/false);
+					for (int32 Index = 0; Index < FinalTransforms.Num(); ++Index)
 					{
-						FPCGPoint& Point = OutPoints.Emplace_GetRef();
-						Point.Transform = Transform;
-						Point.SetLocalBounds(CellBounds);
+						TransformRange[Index] = FinalTransforms[Index];
 					}
+
+					OutputData.Data = OutPointData;
 				}
 			}
 

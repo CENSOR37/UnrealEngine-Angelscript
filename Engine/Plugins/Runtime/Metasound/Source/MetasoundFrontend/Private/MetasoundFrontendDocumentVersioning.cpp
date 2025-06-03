@@ -12,6 +12,7 @@
 #include "MetasoundFrontendDocumentController.h"
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundFrontendSearchEngine.h"
+#include "MetasoundFrontendTransform.h"
 #include "MetasoundLog.h"
 #include "MetasoundTrace.h"
 #include "Misc/App.h"
@@ -19,6 +20,8 @@
 
 namespace Metasound::Frontend
 {
+#define METASOUND_VERSIONING_LOG(Verbosity, Format, ...) if (DocumentTransform::GetVersioningLoggingEnabled()) { UE_LOG(LogMetaSound, Verbosity, Format, ##__VA_ARGS__); }
+
 	namespace VersioningPrivate
 	{
 		class FMigratePagePropertiesTransform : public FMetaSoundFrontendDocumentBuilder::IPropertyVersionTransform
@@ -47,11 +50,16 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				};
 
 				FMetasoundFrontendDocument& Document = GetDocumentUnsafe(OutBuilder);
+				// For all class definitions we are going to access the default interface instead of inspecting the
+				// interface override. This is safe here because the class interface override did not exist in this
+				// version of the document. 
+				checkf(Document.Metadata.Version.Number <= FMetasoundFrontendVersionNumber(1, 14), TEXT("Migration of page properties needs to happen before the introduction of node configuration to the document"));
+
 				FMetasoundFrontendGraphClass& GraphClass = Document.RootGraph;
-				MigrateInterfaceInputDefaults(GraphClass.Interface);
+				MigrateInterfaceInputDefaults(GraphClass.GetDefaultInterface());
 				for (FMetasoundFrontendClass& Dependency : Document.Dependencies)
 				{
-					MigrateInterfaceInputDefaults(Dependency.Interface);
+					MigrateInterfaceInputDefaults(Dependency.GetDefaultInterface());
 				}
 
 				struct FMigratePageGraphs : public FMetasoundFrontendGraphClass::IPropertyVersionTransform
@@ -222,7 +230,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					}
 				}
 	#else
-				UE_LOG(LogMetaSound, Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
+				METASOUND_VERSIONING_LOG(Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
 	#endif // !WITH_EDITOR
 			}
 		};
@@ -257,7 +265,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				Metadata.SetDisplayName(FText::FromString(Name.ToString()));
 				InDocument->GetRootGraph()->SetGraphMetadata(Metadata);
 	#else
-				UE_LOG(LogMetaSound, Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
+				METASOUND_VERSIONING_LOG(Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
 	#endif // !WITH_EDITOR
 			}
 		};
@@ -336,14 +344,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 					if (const FMetasoundFrontendInterface* Interface = FindMostSimilarInterfaceSupportingEnvironment(RootGraph, Dependencies, Subgraphs, CandidateInterfaces))
 					{
-						UE_LOG(LogMetaSound, Display, TEXT("Assigned interface [InterfaceVersion:%s] to document [RootGraphClassName:%s]"),
-							*Interface->Version.ToString(), *RootGraph.Metadata.GetClassName().ToString());
+						METASOUND_VERSIONING_LOG(Display, TEXT("Assigned interface [InterfaceVersion:%s] to document [RootGraphClassName:%s]"),
+							*Interface->Metadata.Version.ToString(), *RootGraph.Metadata.GetClassName().ToString());
 
-						InDocument->AddInterfaceVersion(Interface->Version);
+						InDocument->AddInterfaceVersion(Interface->Metadata.Version);
 					}
 					else
 					{
-						UE_LOG(LogMetaSound, Warning, TEXT("Failed to find interface for document [RootGraphClassName:%s]"),
+						METASOUND_VERSIONING_LOG(Warning, TEXT("Failed to find interface for document [RootGraphClassName:%s]"),
 							*RootGraph.Metadata.GetClassName().ToString());
 					}
 				}
@@ -381,7 +389,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					InDocument->GetRootGraph()->SetGraphMetadata(NewMetadata);
 				}
 	#else
-				UE_LOG(LogMetaSound, Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
+				METASOUND_VERSIONING_LOG(Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
 	#endif // !WITH_EDITOR
 			}
 		};
@@ -455,7 +463,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				InDocument->GetRootGraph()->IterateNodes(RenameTransform, EMetasoundFrontendClassType::Input);
 				InDocument->GetRootGraph()->IterateNodes(RenameTransform, EMetasoundFrontendClassType::Output);
 	#else
-				UE_LOG(LogMetaSound, Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
+				METASOUND_VERSIONING_LOG(Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
 	#endif // !WITH_EDITOR
 			}
 		};
@@ -482,6 +490,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			void TransformInternal(FDocumentHandle InDocument) const override
 			{
 	#if WITH_EDITOR
+				// For all class definitions we are going to access the default interface instead of inspecting the
+				// interface override. This is safe here because the class interface override did not exist in this
+				// version of the document. 
+				checkf(InDocument->GetMetadata()->Version.Number <= FMetasoundFrontendVersionNumber(1, 14), TEXT("Migration of page properties needs to happen before the introduction of node configuration to the document"));
+
 				// Do not serialize MetaData text for dependencies as
 				// CacheRegistryData dynamically provides this.
 				InDocument->IterateDependencies([](FMetasoundFrontendClass& Dependency)
@@ -489,12 +502,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					constexpr bool bSerializeText = false;
 					Dependency.Metadata.SetSerializeText(bSerializeText);
 
-					for (FMetasoundFrontendClassInput& Input : Dependency.Interface.Inputs)
+					for (FMetasoundFrontendClassInput& Input : Dependency.GetDefaultInterface().Inputs)
 					{
 						Input.Metadata.SetSerializeText(false);
 					}
 
-					for (FMetasoundFrontendClassOutput& Output : Dependency.Interface.Outputs)
+					for (FMetasoundFrontendClassOutput& Output : Dependency.GetDefaultInterface().Outputs)
 					{
 						Output.Metadata.SetSerializeText(false);
 					}
@@ -527,14 +540,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 				// Only serialize MetaData text for inputs owned by the graph (not by interfaces)
 				FMetasoundFrontendGraphClass RootGraphClass = InDocument->GetRootGraphClass();
-				for (FMetasoundFrontendClassInput& Input : RootGraphClass.Interface.Inputs)
+				for (FMetasoundFrontendClassInput& Input : RootGraphClass.GetDefaultInterface().Inputs)
 				{
 					const bool bSerializeText = !InterfaceInputs.Contains(FNameDataTypePair(Input.Name, Input.TypeName));
 					Input.Metadata.SetSerializeText(bSerializeText);
 				}
 
 				// Only serialize MetaData text for outputs owned by the graph (not by interfaces)
-				for (FMetasoundFrontendClassOutput& Output : RootGraphClass.Interface.Outputs)
+				for (FMetasoundFrontendClassOutput& Output : RootGraphClass.GetDefaultInterface().Outputs)
 				{
 					const bool bSerializeText = !InterfaceOutputs.Contains(FNameDataTypePair(Output.Name, Output.TypeName));
 					Output.Metadata.SetSerializeText(bSerializeText);
@@ -542,7 +555,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 				InDocument->SetRootGraphClass(MoveTemp(RootGraphClass));
 	#else
-			UE_LOG(LogMetaSound, Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
+			METASOUND_VERSIONING_LOG(Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
 	#endif // !WITH_EDITOR
 			}
 		};
@@ -576,7 +589,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				RootGraphClass.Metadata.SetDisplayName(FText());
 				InDocument->SetRootGraphClass(MoveTemp(RootGraphClass));
 	#else
-				UE_LOG(LogMetaSound, Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
+				METASOUND_VERSIONING_LOG(Error, TEXT("Asset '%s' at '%s' must be saved with editor enabled in order to version document to target version '%s'."), *Name.ToString(), *Path, *GetTargetVersion().ToString());
 	#endif // !WITH_EDITOR
 			}
 		};
@@ -652,13 +665,16 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 				if (IsRunningCookCommandlet())
 				{
-					UE_LOG(LogMetaSound, Display, TEXT("Resave recommended: Asset '%s' at '%s' skipped migrated editor data/creation of input template nodes during cook to target document version '%s'."), *Name.ToString(), *Path->ToString(), *GetTargetVersion().ToString());
+					if (DocumentTransform::GetVersioningLoggingEnabled())
+					{
+						METASOUND_VERSIONING_LOG(Display, TEXT("Resave recommended: Asset '%s' at '%s' skipped migrated editor data/creation of input template nodes during cook to target document version '%s'."), *Name.ToString(), *Path->ToString(), *GetTargetVersion().ToString());
+					}
 				}
 				else
 				{
 					FMigratePagePropertiesTransform().Transform(OutBuilder);
 					OutBuilder.GetMetasoundAsset().MigrateEditorGraph(OutBuilder);
-					UE_LOG(LogMetaSound, Display, TEXT("Resave recommended: Asset '%s' at '%s' successfully migrated editor data in target document version '%s'."), *Name.ToString(), *Path->ToString(), *GetTargetVersion().ToString());
+					METASOUND_VERSIONING_LOG(Display, TEXT("Resave recommended: Asset '%s' at '%s' successfully migrated editor data in target document version '%s'."), *Name.ToString(), *Path->ToString(), *GetTargetVersion().ToString());
 				}
 			}
 		};
@@ -698,7 +714,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				// to a MetaSound Asset by removing any extraneous default data (early values in the
 				// array were stale).
 				FMetasoundFrontendDocument& Document = const_cast<FMetasoundFrontendDocument&>(OutBuilder.GetConstDocumentChecked());
-				for (FMetasoundFrontendClassInput& Input : Document.RootGraph.Interface.Inputs)
+
+				// For all class definitions we are going to access the default interface instead of inspecting the
+				// interface override. This is safe here because the class interface override did not exist in this
+				// version of the document. 
+				checkf(Document.Metadata.Version.Number <= FMetasoundFrontendVersionNumber(1, 14), TEXT("Migration of page properties needs to happen before the introduction of node configuration to the document"));
+
+				for (FMetasoundFrontendClassInput& Input : Document.RootGraph.GetDefaultInterface().Inputs)
 				{
 					int32 PageIDIndex = INDEX_NONE;
 					TArray<FMetasoundFrontendClassInputDefault>& Defaults = const_cast<TArray<FMetasoundFrontendClassInputDefault>&>(Input.GetDefaults());
@@ -790,11 +812,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			if (bWasUpdated)
 			{
 				const FMetasoundFrontendVersionNumber& NewVersionNumber = Builder.GetConstDocumentChecked().Metadata.Version.Number;
-				UE_LOG(LogMetaSound, Verbose, TEXT("MetaSound at '%s' Document Versioned: '%s' --> '%s'"), *Path, *InitVersionNumber.ToString(), *NewVersionNumber.ToString());
+				METASOUND_VERSIONING_LOG(Verbose, TEXT("MetaSound at '%s' Document Versioned: '%s' --> '%s'"), *Path, *InitVersionNumber.ToString(), *NewVersionNumber.ToString());
 			}
 		}
 
 		return bWasUpdated;
 	}
+#undef METASOUND_VERSIONING_LOG
 } // namespace Metasound::Frontend
 #endif // WITH_EDITORONLY_DATA

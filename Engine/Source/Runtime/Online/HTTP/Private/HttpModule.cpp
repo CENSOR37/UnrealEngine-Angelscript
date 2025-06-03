@@ -6,9 +6,21 @@
 #include "HttpManager.h"
 #include "Http.h"
 #include "NullHttp.h"
+#include "TransactionallySafeHttpRequest.h"
 #include "HttpTests.h"
 #include "Misc/CommandLine.h"
 #include "Misc/CoreDelegates.h"
+
+// TODO: Create a public common header, similar to BSDSocketTypesPrivate.h to support more platforms
+#if UE_HTTP_SOCKET_TEST_COMMAND_ENABLED
+#include "Logging/StructuredLog.h"
+
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <dirent.h>
+#include <arpa/inet.h>
+#endif
 
 #if !UE_BUILD_SHIPPING
 #include "HAL/IConsoleManager.h"
@@ -28,7 +40,7 @@ DEFINE_LOG_CATEGORY(LogHttp);
 
 IMPLEMENT_MODULE(FHttpModule, HTTP);
 
-FHttpModule* FHttpModule::Singleton = NULL;
+FHttpModule* FHttpModule::Singleton = nullptr;
 
 static bool ShouldLaunchUrl(const TCHAR* Url)
 {
@@ -75,7 +87,7 @@ void FHttpModule::UpdateConfigs()
 }
 
 void FHttpModule::StartupModule()
-{	
+{
 	Singleton = this;
 
 	MaxReadBufferSize = 256 * 1024;
@@ -91,7 +103,7 @@ void FHttpModule::StartupModule()
 	HttpThreadActiveFrameTimeInSeconds = 1.0f / 200.0f; // 200Hz
 	HttpThreadActiveMinimumSleepTimeInSeconds = 0.0f;
 	HttpThreadIdleFrameTimeInSeconds = 1.0f / 30.0f; // 30Hz
-	HttpThreadIdleMinimumSleepTimeInSeconds = 0.0f;	
+	HttpThreadIdleMinimumSleepTimeInSeconds = 0.0f;
 	HttpEventLoopThreadTickIntervalInSeconds = 1.f / 10.f; // 10Hz
 
 	// override the above defaults from configs
@@ -185,20 +197,20 @@ bool FHttpModule::HandleHTTPCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 {
 	if (FParse::Command(&Cmd, TEXT("TEST")))
 	{
-		int32 Iterations=1;
+		int32 Iterations = 1;
 		FString IterationsStr;
 		FParse::Token(Cmd, IterationsStr, true);
 		if (!IterationsStr.IsEmpty())
 		{
 			Iterations = FCString::Atoi(*IterationsStr);
-		}		
+		}
 		FString Url;
 		FParse::Token(Cmd, Url, true);
 		if (Url.IsEmpty())
 		{
 			Url = TEXT("http://www.google.com");
-		}		
-		FHttpTest* HttpTest = new FHttpTest(TEXT("GET"),TEXT(""),Url,Iterations);
+		}
+		FHttpTest* HttpTest = new FHttpTest(TEXT("GET"), TEXT(""), Url, Iterations);
 		HttpTest->Run();
 	}
 	else if (FParse::Command(&Cmd, TEXT("DUMPREQ")))
@@ -264,28 +276,103 @@ bool FHttpModule::HandleHTTPCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 			}
 		}
 	}
+#if UE_HTTP_SOCKET_TEST_COMMAND_ENABLED
+	else if (FParse::Command(&Cmd, TEXT("DUMPFDS")))
+	{
+		DIR* Dir = opendir("/proc/self/fd");
+		if (!Dir)
+		{
+			UE_LOG(LogHttp, Warning, TEXT("Failed to open directory /proc/self/fd"));
+		}
+		else
+		{
+			struct dirent* Entry = nullptr;
+			while ((Entry = readdir(Dir)) != nullptr)
+			{
+				if (strcmp(Entry->d_name, ".") == 0 || strcmp(Entry->d_name, "..") == 0)
+				{
+					continue;
+				}
+
+				char FullPath[2048];
+				snprintf(FullPath, sizeof(FullPath), "/proc/self/fd/%s", Entry->d_name);
+				FUtf8StringView FullPathStringView(FullPath);
+
+				char Dest[1024] = { 0 };
+
+				int32 Len = readlink(FullPath, Dest, sizeof(Dest));
+
+				if (Len == -1)
+				{
+					UE_LOGFMT(LogHttp, Warning, "{FullPathStringView}", FullPathStringView);
+					continue;
+				}
+
+				FUtf8StringView DestStringView(Dest, Len);
+				UE_LOGFMT(LogHttp, Warning, "{FullPathStringView} -> {DestStringView}", FullPathStringView, DestStringView);
+			}
+
+			closedir(Dir);
+		}
+	}
+	else if (FParse::Command(&Cmd, TEXT("LEAKSOCKET")))
+	{
+		// Leak sockets in purpose to verify high File Descriptor number can be handled properly in different places
+		int NumLeakedSockets = 0;
+		while (true)
+		{
+			NumLeakedSockets += 1;
+			int Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+			UE_LOG(LogHttp, Log, TEXT("Leaking socket, Socket=%i, NumLeakedSockets=%i"), Socket, NumLeakedSockets);
+			if (Socket > 1024)
+			{
+				break;
+			}
+		}
+	}
+	else if (FParse::Command(&Cmd, TEXT("SHOWLATESTFD")))
+	{
+		int Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		if (Socket == 0)
+		{
+			UE_LOG(LogHttp, Warning, TEXT("Failed to open new socket!"));
+		}
+		else
+		{
+			UE_LOG(LogHttp, Warning, TEXT("Latest socket fd is %i"), Socket);
+			close(Socket);
+		}
+	}
+#endif // UE_HTTP_SOCKET_TEST_COMMAND_ENABLED
 
 	return true;
 }
 
 bool FHttpModule::Exec_Runtime(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar)
 {
-	// Ignore any execs that don't start with HTTP
-	if (FParse::Command(&Cmd, TEXT("HTTP")))
+	if (FCString::Strnicmp(Cmd, TEXT("HTTP."), 5) == 0)
 	{
-		return HandleHTTPCommand( Cmd, Ar );
+		// It's changing console variable
+		return false;
 	}
-	return false;
+
+	if (!FParse::Command(&Cmd, TEXT("HTTP")))
+	{
+		// Ignore any execs that don't start with HTTP
+		return false;
+	}
+
+	return HandleHTTPCommand(Cmd, Ar);
 }
 
 FHttpModule& FHttpModule::Get()
 {
-	if (Singleton == NULL)
+	if (Singleton == nullptr)
 	{
 		check(IsInGameThread());
 		FModuleManager::LoadModuleChecked<FHttpModule>("HTTP");
 	}
-	check(Singleton != NULL);
+	check(Singleton != nullptr);
 	return *Singleton;
 }
 
@@ -293,11 +380,14 @@ TSharedRef<IHttpRequest, ESPMode::ThreadSafe> FHttpModule::CreateRequest()
 {
 	if (bUseNullHttp)
 	{
-		return TSharedRef<IHttpRequest, ESPMode::ThreadSafe>(new FNullHttpRequest());
+		return MakeShared<FNullHttpRequest, ESPMode::ThreadSafe>();
 	}
-	else
+
+	if (AutoRTFM::IsClosed())
 	{
-		// Create the platform specific Http request instance
-		return TSharedRef<IHttpRequest, ESPMode::ThreadSafe>(FPlatformHttp::ConstructRequest());
+		return MakeShared<FTransactionallySafeHttpRequest, ESPMode::ThreadSafe>();
 	}
+
+	// Create the platform specific Http request instance
+	return TSharedRef<IHttpRequest, ESPMode::ThreadSafe>(FPlatformHttp::ConstructRequest());
 }

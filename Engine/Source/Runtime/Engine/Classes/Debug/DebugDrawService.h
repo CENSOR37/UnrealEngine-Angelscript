@@ -3,7 +3,7 @@
 
 #include "ShowFlags.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
-#include "HAL/CriticalSection.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "DebugDrawService.generated.h"
 
 class APlayerController;
@@ -39,13 +39,13 @@ private:
 	 *		primitives added in batch through
 	 *			ParallelFor(AddPrimitiveBatches.Num(), [&](int32 Index)
 	 *			{
-	 *				FOptionalTaskTagScope Scope(ETaskTag::EParallelGameThread);
+	 *				FTaskTagScope Scope(ETaskTag::EParallelGameThread);
 	 *				Scene->AddPrimitive(...);
 	 *			}
 	 *		or
 	 *			RecreateRenderState_Concurrent that will unregister and register delegates from multiple threads.
 	 */
-	static FCriticalSection DelegatesLock;
+	static FTransactionallySafeCriticalSection DelegatesLock;
 
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FDebugDrawMulticastDelegate, UCanvas*, APlayerController*);
 

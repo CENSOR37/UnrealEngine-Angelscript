@@ -18,14 +18,20 @@
 #include "GameplayTagsModule.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
+#include "Misc/AsciiSet.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/FileHelper.h"
+#include "Misc/CommandLine.h"
 #include "HAL/IConsoleManager.h"
 #include "NativeGameplayTags.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 #if WITH_EDITOR
 #include "SourceControlHelpers.h"
 #include "ISourceControlModule.h"
+#include "Algo/Sort.h"
+#include "Cooker/CookDependency.h"
+#include "UObject/ICookInfo.h"
 #include "Editor.h"
 #include "PropertyHandle.h"
 FSimpleMulticastDelegate UGameplayTagsManager::OnEditorRefreshGameplayTagTree;
@@ -116,6 +122,76 @@ namespace GameplayTagUtil
 			}
 		}
 	}
+
+#if !UE_BUILD_SHIPPING
+	static void GatherGameplayTagStringsRecursive(const FGameplayTagNode& RootNode, TArray<FString>& Out)
+	{
+		Out.Add(RootNode.GetCompleteTagString());
+
+		for (const TSharedPtr<FGameplayTagNode>& ChildNode : RootNode.GetChildTagNodes())
+		{
+			GatherGameplayTagStringsRecursive(*ChildNode, Out);
+		}
+	}
+
+	static void DumpGameplayTagStrings(const FGameplayTagNode& RootNode, const FString& Filename)
+	{
+		TArray<FString> Lines;
+		GatherGameplayTagStringsRecursive(RootNode, Lines);
+		Lines.Sort();
+
+		FString TagDumpFilename = FPaths::ProjectSavedDir() / Filename;
+		if (!FFileHelper::SaveStringArrayToFile(Lines, *TagDumpFilename, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		{
+			UE_LOG(LogGameplayTags, Display, TEXT("Wrote Tag Dump: %s"), *TagDumpFilename);
+		}
+	}	
+
+	static void DumpRegisteredSearchPaths(const TMap<FString, FGameplayTagSearchPathInfo>& RegisteredSearchPaths, const FString& Filename)
+	{
+		TArray<FString> Lines;
+		for (const TPair<FString, FGameplayTagSearchPathInfo>& Pair : RegisteredSearchPaths)
+		{
+			Lines.Add(FString::Printf(TEXT("%s bWasSearched:%d bWasAddedToTree:%d"), *Pair.Key, int32(Pair.Value.bWasSearched), int32(Pair.Value.bWasAddedToTree)));
+
+			for (int32 Idx = 0; Idx < Pair.Value.SourcesInPath.Num(); ++Idx)
+			{
+				Lines.Add(FString::Printf(TEXT("%s SourcesInPath[%d]: %s"), *Pair.Key, Idx, *Pair.Value.SourcesInPath[Idx].ToString()));
+			}
+
+			for (int32 Idx = 0; Idx < Pair.Value.TagIniList.Num(); ++Idx)
+			{
+				Lines.Add(FString::Printf(TEXT("%s TagIniList[%d]: %s"), *Pair.Key, Idx, *Pair.Value.TagIniList[Idx]));
+			}
+		}
+
+		Lines.Sort();
+
+		FString DumpFilename = FPaths::ProjectSavedDir() / Filename;
+		if (!FFileHelper::SaveStringArrayToFile(Lines, *DumpFilename, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		{
+			UE_LOG(LogGameplayTags, Display, TEXT("Wrote RegisteredSearchPaths Dump: %s"), *DumpFilename);
+		}
+	}
+
+	static void DumpRestrictedGameplayTagSourceNames(const TSet<FName>& RestrictedGameplayTagSourceNames, const FString& Filename)
+	{
+		TArray<FString> Lines;
+
+		for (const FName Name : RestrictedGameplayTagSourceNames)
+		{
+			Lines.Add(Name.ToString());
+		}
+
+		Lines.Sort();
+
+		FString DumpFilename = FPaths::ProjectSavedDir() / Filename;
+		if (!FFileHelper::SaveStringArrayToFile(Lines, *DumpFilename, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		{
+			UE_LOG(LogGameplayTags, Display, TEXT("Wrote RestrictedGameplayTagSourceNames Dump: %s"), *DumpFilename);
+		}
+	}
+#endif
 }
 
 
@@ -210,14 +286,14 @@ void UGameplayTagsManager::LoadGameplayTagTables(bool bAllowAsyncLoad)
 {
 	SCOPE_CYCLE_COUNTER(STAT_GameplayTags_LoadGameplayTags);
 
-	UGameplayTagsSettings* MutableDefault = GetMutableDefault<UGameplayTagsSettings>();
+	const UGameplayTagsSettings* Default = GetDefault<UGameplayTagsSettings>();
 	GameplayTagTables.Empty();
 
 #if !WITH_EDITOR
 	// If we're a cooked build and in a safe spot, start an async load so we can pipeline it
-	if (bAllowAsyncLoad && !IsLoading() && MutableDefault->GameplayTagTableList.Num() > 0)
+	if (bAllowAsyncLoad && !IsLoading() && Default->GameplayTagTableList.Num() > 0)
 	{
-		for (FSoftObjectPath DataTablePath : MutableDefault->GameplayTagTableList)
+		for (FSoftObjectPath DataTablePath : Default->GameplayTagTableList)
 		{
 			LoadPackageAsync(DataTablePath.GetLongPackageName());
 		}
@@ -227,7 +303,7 @@ void UGameplayTagsManager::LoadGameplayTagTables(bool bAllowAsyncLoad)
 #endif // !WITH_EDITOR
 
 	SCOPE_LOG_GAMEPLAYTAGS(TEXT("UGameplayTagsManager::LoadGameplayTagTables"));
-	for (FSoftObjectPath DataTablePath : MutableDefault->GameplayTagTableList)
+	for (FSoftObjectPath DataTablePath : Default->GameplayTagTableList)
 	{
 		UDataTable* TagTable = LoadObject<UDataTable>(nullptr, *DataTablePath.ToString(), nullptr, LOAD_None, nullptr);
 
@@ -246,7 +322,7 @@ void UGameplayTagsManager::LoadGameplayTagTables(bool bAllowAsyncLoad)
 	}
 }
 
-void UGameplayTagsManager::AddTagIniSearchPath(const FString& RootDir)
+void UGameplayTagsManager::AddTagIniSearchPath(const FString& RootDir, const TSet<FString>* PluginConfigsCache)
 {
 	SCOPE_SECONDS_ACCUMULATOR(STAT_GameplayTags_AddTagIniSearchPath);
 
@@ -262,21 +338,37 @@ void UGameplayTagsManager::AddTagIniSearchPath(const FString& RootDir)
 		PathInfo->Reset();
 		
 		// Read all tags from the ini
-		TArray<FString> FilesInDirectory;
-		IFileManager::Get().FindFilesRecursive(FilesInDirectory, *RootDir, TEXT("*.ini"), true, false);
-
-		if (FilesInDirectory.Num() > 0)
+		// Use slower path and check the filesystem if our PluginConfigsCache is null
+		if (PluginConfigsCache == nullptr)
 		{
-			FilesInDirectory.Sort();
+			TArray<FString> FilesInDirectory;
+			IFileManager::Get().FindFilesRecursive(FilesInDirectory, *RootDir, TEXT("*.ini"), true, false);
 
-			for (const FString& IniFilePath : FilesInDirectory)
+			if (FilesInDirectory.Num() > 0)
 			{
-				const FName TagSource = FName(*FPaths::GetCleanFilename(IniFilePath));
-				PathInfo->SourcesInPath.Add(TagSource);
-				PathInfo->TagIniList.Add(FConfigCacheIni::NormalizeConfigIniPath(IniFilePath));
+				FilesInDirectory.Sort();
+
+				for (const FString& IniFilePath : FilesInDirectory)
+				{
+					const FName TagSource = FName(*FPaths::GetCleanFilename(IniFilePath));
+					PathInfo->SourcesInPath.Add(TagSource);
+					PathInfo->TagIniList.Add(FConfigCacheIni::NormalizeConfigIniPath(IniFilePath));
+				}
 			}
 		}
-		
+		else
+		{
+			for (const FString& IniFilePath : *PluginConfigsCache)
+			{
+				// Only grab ini files that part of the root dir we are looking for
+				if (IniFilePath.StartsWith(RootDir))
+				{
+					const FName TagSource = FName(*FPaths::GetCleanFilename(IniFilePath));
+					PathInfo->SourcesInPath.Add(TagSource);
+					PathInfo->TagIniList.Add(FConfigCacheIni::NormalizeConfigIniPath(IniFilePath));
+				}
+			}
+		}
 		PathInfo->bWasSearched = true;
 	}
 
@@ -402,6 +494,8 @@ void UGameplayTagsManager::AddTagsFromAdditionalLooseIniFiles(const TArray<FStri
 			// since LoadConfig can't take an existing FConfigFile* to load from, we put it into GConfig, then remove it
 			GConfig->Remove(IniFilePath);
 
+			FGameplayTagRedirectors::Get().AddRedirectsFromSource(FoundSource);
+
 #if WITH_EDITOR
 			if (GIsEditor || IsRunningCommandlet()) // Sort tags for UI Purposes but don't sort in -game scenario since this would break compat with noneditor cooked builds
 			{
@@ -420,15 +514,14 @@ void UGameplayTagsManager::AddTagsFromAdditionalLooseIniFiles(const TArray<FStri
 void UGameplayTagsManager::ConstructGameplayTagTree()
 {
 	SCOPE_LOG_GAMEPLAYTAGS(TEXT("UGameplayTagsManager::ConstructGameplayTagTree"));
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 	TGuardValue<bool> GuardRebuilding(bIsConstructingGameplayTagTree, true);
 	if (!GameplayRootTag.IsValid())
 	{
 		GameplayRootTag = MakeShareable(new FGameplayTagNode());
 
-		UGameplayTagsSettings* MutableDefault = GetMutableDefault<UGameplayTagsSettings>();
-
 		// Copy invalid characters, then add internal ones
-		InvalidTagCharacters = MutableDefault->InvalidTagCharacters;
+		InvalidTagCharacters = GetDefault<UGameplayTagsSettings>()->InvalidTagCharacters;
 		InvalidTagCharacters.Append(TEXT("\r\n\t"));
 
 		// Add prefixes first
@@ -461,12 +554,6 @@ void UGameplayTagsManager::ConstructGameplayTagTree()
 			}
 		}
 
-		// If we didn't load any tables it might be async loading, so load again with a flush
-		if (GameplayTagTables.Num() == 0)
-		{
-			LoadGameplayTagTables(false);
-		}
-		
 		{
 			SCOPE_LOG_GAMEPLAYTAGS(TEXT("UGameplayTagsManager::ConstructGameplayTagTree: Construct from data asset"));
 			for (UDataTable* DataTable : GameplayTagTables)
@@ -486,13 +573,15 @@ void UGameplayTagsManager::ConstructGameplayTagTree()
 			SCOPE_LOG_GAMEPLAYTAGS(TEXT("UGameplayTagsManager::ConstructGameplayTagTree: ImportINI tags"));
 
 #if WITH_EDITOR
-			MutableDefault->SortTags();
+			GetMutableDefault<UGameplayTagsSettings>()->SortTags();
 #endif
+
+			const UGameplayTagsSettings* Default = GetDefault<UGameplayTagsSettings>();
 
 			FName TagSource = FGameplayTagSource::GetDefaultName();
 			FGameplayTagSource* DefaultSource = FindOrAddTagSource(TagSource, EGameplayTagSourceType::DefaultTagList);
 
-			for (const FGameplayTagTableRow& TableRow : MutableDefault->GameplayTagList)
+			for (const FGameplayTagTableRow& TableRow : Default->GameplayTagList)
 			{
 				AddTagTableRow(TableRow, TagSource);
 			}
@@ -525,9 +614,12 @@ void UGameplayTagsManager::ConstructGameplayTagTree()
 #endif
 		{
 			SCOPE_LOG_GAMEPLAYTAGS(TEXT("UGameplayTagsManager::ConstructGameplayTagTree: Request common tags"));
+
+			const UGameplayTagsSettings* Default = GetDefault<UGameplayTagsSettings>();
+
 			// Grab the commonly replicated tags
 			CommonlyReplicatedTags.Empty();
-			for (FName TagName : MutableDefault->CommonlyReplicatedTags)
+			for (FName TagName : Default->CommonlyReplicatedTags)
 			{
 				if (TagName.IsNone())
 				{
@@ -546,21 +638,21 @@ void UGameplayTagsManager::ConstructGameplayTagTree()
 				}
 			}
 
-			bUseFastReplication = MutableDefault->FastReplication;
-			bUseDynamicReplication = MutableDefault->bDynamicReplication;
-			bShouldWarnOnInvalidTags = MutableDefault->WarnOnInvalidTags;
-			NumBitsForContainerSize = MutableDefault->NumBitsForContainerSize;
-			NetIndexFirstBitSegment = MutableDefault->NetIndexFirstBitSegment;
+			bUseFastReplication = Default->FastReplication;
+			bUseDynamicReplication = Default->bDynamicReplication;
+			bShouldWarnOnInvalidTags = Default->WarnOnInvalidTags;
+			NumBitsForContainerSize = Default->NumBitsForContainerSize;
+			NetIndexFirstBitSegment = Default->NetIndexFirstBitSegment;
 
 #if WITH_EDITOR
 			if (GIsEditor)
 			{
-				bShouldAllowUnloadingTags = MutableDefault->AllowEditorTagUnloading;
+				bShouldAllowUnloadingTags = Default->AllowEditorTagUnloading;
 			}
 			else
 #endif
 			{
-				bShouldAllowUnloadingTags = MutableDefault->AllowGameTagUnloading;
+				bShouldAllowUnloadingTags = Default->AllowGameTagUnloading;
 			}
 
 		}
@@ -582,7 +674,7 @@ int32 PrintNetIndiceAssignment = 0;
 static FAutoConsoleVariableRef CVarPrintNetIndiceAssignment(TEXT("GameplayTags.PrintNetIndiceAssignment"), PrintNetIndiceAssignment, TEXT("Logs GameplayTag NetIndice assignment"), ECVF_Default );
 void UGameplayTagsManager::ConstructNetIndex()
 {
-	FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 
 	bNetworkIndexInvalidated = false;
 
@@ -695,21 +787,7 @@ void UGameplayTagsManager::PopDeferOnGameplayTagTreeChangedBroadcast()
 
 bool UGameplayTagsManager::ShouldImportTagsFromINI() const
 {
-	UGameplayTagsSettings* MutableDefault = GetMutableDefault<UGameplayTagsSettings>();
-
-	// Deprecated path
-	bool ImportFromINI = false;
-	if (GConfig->GetBool(TEXT("GameplayTags"), TEXT("ImportTagsFromConfig"), ImportFromINI, GEngineIni))
-	{
-		if (ImportFromINI)
-		{
-			MutableDefault->ImportTagsFromConfig = ImportFromINI;
-			UE_LOG(LogGameplayTags, Log, TEXT("ImportTagsFromConfig is in a deprecated location, open and save GameplayTag settings to fix"));
-		}
-		return ImportFromINI;
-	}
-
-	return MutableDefault->ImportTagsFromConfig;
+	return GetDefault<UGameplayTagsSettings>()->ImportTagsFromConfig;
 }
 
 bool UGameplayTagsManager::ShouldUnloadTags() const
@@ -764,11 +842,11 @@ void UGameplayTagsManager::ClearShouldDeferGameplayTagTreeRebuilds(bool bRebuild
 
 void UGameplayTagsManager::GetRestrictedTagConfigFiles(TArray<FString>& RestrictedConfigFiles) const
 {
-	UGameplayTagsSettings* MutableDefault = GetMutableDefault<UGameplayTagsSettings>();
+	const UGameplayTagsSettings* Default = GetDefault<UGameplayTagsSettings>();
 
-	if (MutableDefault)
+	if (Default)
 	{
-		for (const FRestrictedConfigInfo& Config : MutableDefault->RestrictedConfigFiles)
+		for (const FRestrictedConfigInfo& Config : Default->RestrictedConfigFiles)
 		{
 			RestrictedConfigFiles.Add(FString::Printf(TEXT("%sTags/%s"), *FPaths::SourceConfigDir(), *Config.RestrictedConfigName));
 		}
@@ -801,11 +879,11 @@ void UGameplayTagsManager::GetRestrictedTagSources(TArray<const FGameplayTagSour
 
 void UGameplayTagsManager::GetOwnersForTagSource(const FString& SourceName, TArray<FString>& OutOwners) const
 {
-	UGameplayTagsSettings* MutableDefault = GetMutableDefault<UGameplayTagsSettings>();
+	const UGameplayTagsSettings* Default = GetDefault<UGameplayTagsSettings>();
 
-	if (MutableDefault)
+	if (Default)
 	{
-		for (const FRestrictedConfigInfo& Config : MutableDefault->RestrictedConfigFiles)
+		for (const FRestrictedConfigInfo& Config : Default->RestrictedConfigFiles)
 		{
 			if (Config.RestrictedConfigName.Equals(SourceName))
 			{
@@ -984,34 +1062,19 @@ UE_AUTORTFM_ALWAYS_OPEN void UGameplayTagsManager::InitializeManager()
 	SingletonManager = NewObject<UGameplayTagsManager>(GetTransientPackage(), NAME_None);
 	SingletonManager->AddToRoot();
 
-	UGameplayTagsSettings* MutableDefault = nullptr;
-	{
-		SCOPE_LOG_GAMEPLAYTAGS(TEXT("UGameplayTagsManager::InitializeManager: Load settings"));
-		MutableDefault = GetMutableDefault<UGameplayTagsSettings>();
-	}
-
-	{
-		SCOPE_LOG_GAMEPLAYTAGS(TEXT("UGameplayTagsManager::InitializeManager: Load deprecated"));
-
-		TArray<FString> GameplayTagTablePaths;
-		GConfig->GetArray(TEXT("GameplayTags"), TEXT("+GameplayTagTableList"), GameplayTagTablePaths, GEngineIni);
-
-		// Report deprecation
-		if (GameplayTagTablePaths.Num() > 0)
-		{
-			UE_LOG(LogGameplayTags, Log, TEXT("GameplayTagTableList is in a deprecated location, open and save GameplayTag settings to fix"));
-			for (const FString& DataTable : GameplayTagTablePaths)
-			{
-				MutableDefault->GameplayTagTableList.AddUnique(DataTable);
-			}
-		}
-	}
-
-	SingletonManager->LoadGameplayTagTables(true);
+	//This is always going to be a synchronous load this early in init, so save some time by not attempting anything async
+	SingletonManager->LoadGameplayTagTables(false);
 	SingletonManager->ConstructGameplayTagTree();
 
 	// Bind to end of engine init to be done adding native tags
 	FCoreDelegates::OnPostEngineInit.AddUObject(SingletonManager, &UGameplayTagsManager::DoneAddingNativeTags);
+
+#if WITH_EDITOR
+	if (IsRunningCookCommandlet())
+	{
+		UE::Cook::FDelegates::CookStarted.AddUObject(SingletonManager, &UGameplayTagsManager::UpdateIncrementalCookHash);
+	}
+#endif
 }
 
 void UGameplayTagsManager::PopulateTreeFromDataTable(class UDataTable* InTable)
@@ -1038,7 +1101,7 @@ void UGameplayTagsManager::PopulateTreeFromDataTable(class UDataTable* InTable)
 void UGameplayTagsManager::AddTagTableRow(const FGameplayTagTableRow& TagRow, FName SourceName, bool bIsRestrictedTag)
 {
 	TSharedPtr<FGameplayTagNode> CurNode = GameplayRootTag;
-	TArray<TSharedPtr<FGameplayTagNode>> AncestorNodes;
+	TArray<TSharedPtr<FGameplayTagNode>, TInlineAllocator<6>> AncestorNodes;
 	bool bAllowNonRestrictedChildren = true;
 
 	const FRestrictedGameplayTagTableRow* RestrictedTagRow = static_cast<const FRestrictedGameplayTagTableRow*>(&TagRow);
@@ -1048,20 +1111,20 @@ void UGameplayTagsManager::AddTagTableRow(const FGameplayTagTableRow& TagRow, FN
 	}
 
 	// Split the tag text on the "." delimiter to establish tag depth and then insert each tag into the gameplay tag tree
-	// We try to avoid as many FString->FName conversions as possible as they are slow
+	// We try to avoid as many string->FName conversions as possible as they are slow
 	FName OriginalTagName = TagRow.Tag;
-	FString FullTagString = OriginalTagName.ToString();
+	FNameBuilder FullTagString(OriginalTagName);
 
 #if WITH_EDITOR
 	{
 		// In editor builds, validate string
 		// These must get fixed up cooking to work properly
 		FText ErrorText;
-		FString FixedString;
+		FNameBuilder FixedString;
 
 		if (!IsValidGameplayTagString(FullTagString, &ErrorText, &FixedString))
 		{
-			if (FixedString.IsEmpty())
+			if (FixedString.Len() == 0)
 			{
 				// No way to fix it
 				UE_LOG(LogGameplayTags, Error, TEXT("Invalid tag %s from source %s: %s!"), *FullTagString, *SourceName.ToString(), *ErrorText.ToString());
@@ -1070,51 +1133,87 @@ void UGameplayTagsManager::AddTagTableRow(const FGameplayTagTableRow& TagRow, FN
 			else
 			{
 				UE_LOG(LogGameplayTags, Error, TEXT("Invalid tag %s from source %s: %s! Replacing with %s, you may need to modify InvalidTagCharacters"), *FullTagString, *SourceName.ToString(), *ErrorText.ToString(), *FixedString);
-				FullTagString = FixedString;
+				FullTagString.Reset();
+				FullTagString << FixedString;
 				OriginalTagName = FName(*FixedString);
 			}
 		}
 	}
 #endif
 
-	TArray<FString> SubTags;
-	FullTagString.ParseIntoArray(SubTags, TEXT("."), true);
+	struct FRequiredTag
+	{
+		FName ShortTagName;
+		FName FullTagName;
+		bool bIsExplicitTag;
+	};
 
-	// We will build this back up as we go
-	FullTagString.Reset();
+	TArray<FRequiredTag, TInlineAllocator<6>> RequiredTags;
 
-	int32 NumSubTags = SubTags.Num();
+	{
+		// don't need to lock if we are constructing the gameplay tag tree as it's already handled in an outer scope
+		UE::TConditionalScopeLock Lock(GameplayTagMapCritical, !bIsConstructingGameplayTagTree);
+
+		constexpr FAsciiSet Period(".");
+
+		// first try and push parents to see how far back we need to go, to be able to early out and not over-process the parent nodes
+		// and avoids unnecessary String -> FName lookup
+		const FStringView FullTagView(FullTagString);
+		FStringView Remainder(FullTagView);
+		while (!Remainder.IsEmpty())
+		{
+			const FStringView CurrentFullTag = Remainder;
+
+			const FStringView SubTag = FAsciiSet::FindSuffixWithout(Remainder, Period);
+			Remainder.LeftChopInline(SubTag.Len());
+
+			// Skip the delimiter, if present.
+			const FStringView Skip = FAsciiSet::FindSuffixWith(Remainder, Period);
+			Remainder.LeftChopInline(Skip.Len());
+
+			// Skip any empty sub tags in the hierarchy.
+			if (SubTag.IsEmpty())
+			{
+				continue;
+			}
+
+			const bool bIsExplicitTag = CurrentFullTag.Len() == FullTagView.Len();
+			const FName FullTagName = bIsExplicitTag ? OriginalTagName : FName(CurrentFullTag);
+			
+			// editor builds need everything to be pushed in order to track additional data (SourceName associated with every node)
+#if !WITH_EDITOR
+			if (!bIsExplicitTag) // we assume the most explicit tag isn't in the tree already
+			{
+				TSharedPtr<FGameplayTagNode> *FoundNode = GameplayTagNodeMap.Find(FGameplayTag(FullTagName));
+				if (FoundNode && FoundNode->IsValid())
+				{
+					// this early out leaves us with only missing tags from the tree in RequiredTags and CurNode set to the parent to start pushing into
+					CurNode = *FoundNode;
+					break;
+				}
+			}
+#endif
+
+			RequiredTags.Emplace(
+				FRequiredTag
+				{
+					.ShortTagName = FName(SubTag),
+					.FullTagName = FullTagName,
+					.bIsExplicitTag = bIsExplicitTag
+				}
+			);
+		}
+	}
+
 	bool bHasSeenConflict = false;
 
-	for (int32 SubTagIdx = 0; SubTagIdx < NumSubTags; ++SubTagIdx)
+	// process backwards as required tags is a LIFO stack
+	while (!RequiredTags.IsEmpty())
 	{
-		bool bIsExplicitTag = (SubTagIdx == (NumSubTags - 1));
-		FName ShortTagName = *SubTags[SubTagIdx];
-		FName FullTagName;
+		const FRequiredTag CurrentTag = RequiredTags.Pop();
 
-		if (bIsExplicitTag)
-		{
-			// We already know the final name
-			FullTagName = OriginalTagName;
-		}
-		else if (SubTagIdx == 0)
-		{
-			// Full tag is the same as short tag, and start building full tag string
-			FullTagName = ShortTagName;
-			FullTagString = SubTags[SubTagIdx];
-		}
-		else
-		{
-			// Add .Tag and use that as full tag
-			FullTagString += TEXT(".");
-			FullTagString += SubTags[SubTagIdx];
-
-			FullTagName = FName(*FullTagString);
-		}
-			
-		TArray< TSharedPtr<FGameplayTagNode> >& ChildTags = CurNode.Get()->GetChildTagNodes();
-		int32 InsertionIdx = InsertTagIntoNodeArray(ShortTagName, FullTagName, CurNode, ChildTags, SourceName, TagRow.DevComment, bIsExplicitTag, bIsRestrictedTag, bAllowNonRestrictedChildren);
-
+		TArray< TSharedPtr<FGameplayTagNode> >& ChildTags = CurNode.Get()->GetChildTagNodes();		
+		int32 InsertionIdx = InsertTagIntoNodeArray(CurrentTag.ShortTagName, CurrentTag.FullTagName, CurNode, ChildTags, SourceName, TagRow.DevComment, CurrentTag.bIsExplicitTag, bIsRestrictedTag, bAllowNonRestrictedChildren);
 		CurNode = ChildTags[InsertionIdx];
 
 		// Tag conflicts only affect the editor so we don't look for them in the game
@@ -1124,7 +1223,7 @@ void UGameplayTagsManager::AddTagTableRow(const FGameplayTagTableRow& TagRow, FN
 			CurNode->bAncestorHasConflict = bHasSeenConflict;
 
 			// If the sources don't match and the tag is explicit and we should've added the tag explicitly here, we have a conflict
-			if (CurNode->GetFirstSourceName() != SourceName && (CurNode->bIsExplicitTag && bIsExplicitTag))
+			if (CurNode->GetFirstSourceName() != SourceName && (CurNode->bIsExplicitTag && CurrentTag.bIsExplicitTag))
 			{
 				// mark all ancestors as having a bad descendant
 				for (TSharedPtr<FGameplayTagNode> CurAncestorNode : AncestorNodes)
@@ -1207,6 +1306,10 @@ void UGameplayTagsManager::HandleGameplayTagTreeChanged(bool bRecreateTree)
 			BroadcastOnGameplayTagTreeChanged();
 		}
 	}
+	else if (bRecreateTree)
+	{
+		bNeedsTreeRebuildOnDoneAddingGameplayTags = true;
+	}
 }
 
 UGameplayTagsManager::~UGameplayTagsManager()
@@ -1217,7 +1320,7 @@ UGameplayTagsManager::~UGameplayTagsManager()
 
 void UGameplayTagsManager::DestroyGameplayTagTree()
 {
-	FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 
 	if (GameplayRootTag.IsValid())
 	{
@@ -1303,7 +1406,7 @@ int32 UGameplayTagsManager::InsertTagIntoNodeArray(FName Tag, FName FullTag, TSh
 		{
 			// This critical section is to handle an issue where tag requests come from another thread when async loading from a background thread in FGameplayTagContainer::Serialize.
 			// This function is not generically threadsafe.
-			FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+			UE::TConditionalScopeLock Lock(GameplayTagMapCritical, !bIsConstructingGameplayTagTree);
 			GameplayTagNodeMap.Add(GameplayTag, TagNode);
 		}
 	}
@@ -1327,7 +1430,7 @@ void UGameplayTagsManager::PrintReplicationIndices()
 
 	UE_LOG(LogGameplayTags, Display, TEXT("::PrintReplicationIndices (TOTAL %d)"), GameplayTagNodeMap.Num());
 
-	FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 
 	for (auto It : GameplayTagNodeMap)
 	{
@@ -1648,7 +1751,7 @@ FString UGameplayTagsManager::GetCategoriesMetaFromFunction(const UFunction* Thi
 
 void UGameplayTagsManager::GetAllTagsFromSource(FName TagSource, TArray< TSharedPtr<FGameplayTagNode> >& OutTagArray) const
 {
-	FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 
 	for (const TPair<FGameplayTag, TSharedPtr<FGameplayTagNode>>& NodePair : GameplayTagNodeMap)
 	{
@@ -1820,6 +1923,101 @@ bool UGameplayTagsManager::ShowGameplayTagAsHyperLinkEditor(FString TagName)
 	return false;
 }
 
+class UGameplayTagsManagerIncrementalCookFunctions
+{
+public:
+	static void GetIncrementalCookHash(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context)
+	{
+		UGameplayTagsManager& Manager = UGameplayTagsManager::Get();
+
+		// IncrementalCookHash is set only once at cook start; if it changes after that in a way that impacts
+		// cooked packages, we will not capture that dependency. We need to ensure instead that all data is
+		// up to date during the call to UpdateIncrementalCookHash at start of cook. This will be true only if
+		// all GameplayFeaturePlugins are properly Registered before CookStarted event. We currently rely on
+		// that for other uses during the cook as well.
+		Context.Update(&Manager.IncrementalCookHash, sizeof(Manager.IncrementalCookHash));
+	}
+};
+
+UE_COOK_DEPENDENCY_FUNCTION(GameplayTagsManager, UGameplayTagsManagerIncrementalCookFunctions::GetIncrementalCookHash);
+
+UE::Cook::FCookDependency UGameplayTagsManager::CreateCookDependency()
+{
+	return UE::Cook::FCookDependency::Function(UE_COOK_DEPENDENCY_FUNCTION_CALL(GameplayTagsManager), FCbFieldIterator());
+}
+
+void UGameplayTagsManager::UpdateIncrementalCookHash(UE::Cook::ICookInfo& CookInfo)
+{
+	UE::TScopeLock Lock(GameplayTagMapCritical);
+
+	// Hash all the data that can effect the bytes or cook errors for a package using GameplayTags
+	FBlake3 Hasher;
+
+	// Redirectors
+	FGameplayTagRedirectors::Get().Hash(Hasher);
+
+	// GameplayTagNodeMap
+	TArray<FGameplayTag> SortedKeys;
+	GameplayTagNodeMap.GenerateKeyArray(SortedKeys);
+	SortedKeys.Sort([](const FGameplayTag& A, const FGameplayTag& B)
+		{
+			return A.GetTagName().LexicalLess(B.GetTagName());
+		});
+	for (FGameplayTag& Key : SortedKeys)
+	{
+		TSharedPtr<FGameplayTagNode>* Value = GameplayTagNodeMap.Find(Key);
+		check(Value);
+		{
+			FNameBuilder Builder;
+			Builder << Key.GetTagName();
+			for (TCHAR& C : Builder)
+			{
+				C = FChar::ToLower(C);
+			}
+			Hasher.Update(*Builder, Builder.Len() * sizeof(**Builder));
+		}
+		(*Value)->Hash(Hasher);
+	}
+
+	IncrementalCookHash = Hasher.Finalize();
+}
+
+void FGameplayTagNode::Hash(FBlake3& Hasher)
+{
+	FNameBuilder Builder;
+	Builder << Tag;
+	for (TCHAR& C : Builder)
+	{
+		C = FChar::ToLower(C);
+	}
+	Hasher.Update(*Builder, Builder.Len() * sizeof(**Builder));
+	TArray<FName> SortedNames = SourceNames;
+	Algo::Sort(SortedNames, FNameLexicalLess());
+	for (FName SourceName : SortedNames)
+	{
+		Builder.Reset();
+		Builder << SourceName;
+		for (TCHAR& C : Builder)
+		{
+			C = FChar::ToLower(C);
+		}
+		Hasher.Update(*Builder, Builder.Len() * sizeof(**Builder));
+	}
+	Hasher.Update(*DevComment, DevComment.Len() * sizeof(**DevComment));
+
+	uint8 Flags = 0;
+	int32 BitCount = 0;
+	Flags |= (bIsRestrictedTag ? 1 : 0) << BitCount++;
+	Flags |= (bAllowNonRestrictedChildren ? 1 : 0) << BitCount++;
+	Flags |= (bIsExplicitTag ? 1 : 0) << BitCount++;
+
+	// These flags are transient and only used for UI display in the interactive editor
+	// Flags |= (bDescendantHasConflict ? 1 : 0) << BitCount++;
+	// Flags |= (bNodeHasConflict ? 1 : 0) << BitCount++;
+	// Flags |= (bAncestorHasConflict ? 1 : 0) << BitCount++;
+	check(BitCount <= sizeof(Flags) * 8);
+	Hasher.Update(&Flags, sizeof(Flags));
+}
 #endif // WITH_EDITOR
 
 const FGameplayTagSource* UGameplayTagsManager::FindTagSource(FName TagSourceName) const
@@ -1970,7 +2168,7 @@ FGameplayTag UGameplayTagsManager::RequestGameplayTag(FName TagName, bool ErrorI
 
 	// This critical section is to handle an issue where tag requests come from another thread when async loading from a background thread in FGameplayTagContainer::Serialize.
 	// This function is not generically threadsafe.
-	FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 
 	// Check if there are redirects for this tag. If so and the redirected tag is in the node map, return it.
 	// Redirects take priority, even if the tag itself may exist.
@@ -2020,80 +2218,132 @@ FGameplayTag UGameplayTagsManager::RequestGameplayTag(FName TagName, bool ErrorI
 	return FGameplayTag();
 }
 
-bool UGameplayTagsManager::IsValidGameplayTagString(const FString& TagString, FText* OutError, FString* OutFixedString)
+namespace UE::GameplayTags::Private
+{
+
+template <typename FixedStringType>
+bool IsValidGameplayTagString(const FStringView& TagString, FText* OutError, FixedStringType* OutFixedString, const FString& InvalidTagCharacters)
 {
 	bool bIsValid = true;
-	FString FixedString = TagString;
-	FText ErrorText;
+	FStringView FixedString = TagString;
+	TArray<FText> Errors;
 
 	if (FixedString.IsEmpty())
 	{
-		ErrorText = LOCTEXT("EmptyStringError", "Tag is empty");
+		Errors.Add(LOCTEXT("EmptyStringError", "Tag may not be empty"));
 		bIsValid = false;
 	}
 
-	while (FixedString.StartsWith(TEXT("."), ESearchCase::CaseSensitive))
-	{
-		ErrorText = LOCTEXT("StartWithPeriod", "Tag starts with .");
-		FixedString.RemoveAt(0);
-		bIsValid = false;
-	}
+	constexpr FAsciiSet Period(".");
+	constexpr FAsciiSet Space(" ");
+	constexpr FAsciiSet TrimSet = Period | Space;
 
-	while (FixedString.EndsWith(TEXT("."), ESearchCase::CaseSensitive))
+	if (const FStringView Trimmed = FAsciiSet::TrimPrefixWith(FixedString, TrimSet); Trimmed.Len() != FixedString.Len())
 	{
-		ErrorText = LOCTEXT("EndWithPeriod", "Tag ends with .");
-		FixedString.RemoveAt(FixedString.Len() - 1);
-		bIsValid = false;
-	}
-
-	while (FixedString.StartsWith(TEXT(" "), ESearchCase::CaseSensitive))
-	{
-		ErrorText = LOCTEXT("StartWithSpace", "Tag starts with space");
-		FixedString.RemoveAt(0);
-		bIsValid = false;
-	}
-
-	while (FixedString.EndsWith(TEXT(" "), ESearchCase::CaseSensitive))
-	{
-		ErrorText = LOCTEXT("EndWithSpace", "Tag ends with space");
-		FixedString.RemoveAt(FixedString.Len() - 1);
-		bIsValid = false;
-	}
-
-	FText TagContext = LOCTEXT("GameplayTagContext", "Tag");
-	if (!FName::IsValidXName(TagString, InvalidTagCharacters, &ErrorText, &TagContext))
-	{
-		for (TCHAR& TestChar : FixedString)
+		if (OutError)
 		{
-			for (TCHAR BadChar : InvalidTagCharacters)
+			const FStringView Removed = FixedString.LeftChop(Trimmed.Len());
+			if (FAsciiSet::HasAny(Removed, Period))
 			{
-				if (TestChar == BadChar)
+				Errors.Add(LOCTEXT("StartWithPeriod", "Tag may not begin with a period ('.')"));
+			}
+			if (FAsciiSet::HasAny(Removed, Space))
+			{
+				Errors.Add(LOCTEXT("StartWithSpace", "Tag may not begin with a space"));
+			}
+		}
+		bIsValid = false;
+		FixedString = Trimmed;
+	}
+
+	if (const FStringView Trimmed = FAsciiSet::TrimSuffixWith(FixedString, TrimSet); Trimmed.Len() != FixedString.Len())
+	{
+		if (OutError)
+		{
+			const FStringView Removed = FixedString.RightChop(Trimmed.Len());
+			if (FAsciiSet::HasAny(Removed, Period))
+			{
+				Errors.Add(LOCTEXT("EndWithPeriod", "Tag may not end with a period ('.')"));
+			}
+			if (FAsciiSet::HasAny(Removed, Space))
+			{
+				Errors.Add(LOCTEXT("EndWithSpace", "Tag may not end with a space"));
+			}
+		}
+		bIsValid = false;
+		FixedString = Trimmed;
+	}
+
+	FText ErrorText;
+	const FText TagContext = LOCTEXT("GameplayTagContext", "Tag");
+	if (!FName::IsValidXName(FixedString, InvalidTagCharacters, OutError ? &ErrorText : nullptr, &TagContext))
+	{
+		if (OutError)
+		{
+			Errors.Add(MoveTemp(ErrorText));
+		}
+		if (OutFixedString)
+		{
+			OutFixedString->Reset();
+			OutFixedString->Reserve(FixedString.Len());
+			for (const TCHAR& Char : FixedString)
+			{
+				int32 CharIndex;
+				if (InvalidTagCharacters.FindChar(Char, CharIndex))
 				{
-					TestChar = TEXT('_');
+					*OutFixedString += TEXT('_');
+				}
+				else
+				{
+					*OutFixedString += Char;
 				}
 			}
 		}
-
 		bIsValid = false;
+	}
+	else if (OutFixedString)
+	{
+		OutFixedString->Reset();
+		*OutFixedString += FixedString;
 	}
 
 	if (OutError)
 	{
-		*OutError = ErrorText;
-	}
-	if (OutFixedString)
-	{
-		*OutFixedString = FixedString;
+		if (!Errors.IsEmpty())
+		{
+			*OutError = FText::Join(LOCTEXT("ErrorDelimiter", ", "), Errors);
+		}
+		else
+		{
+			*OutError = FText();
+		}
 	}
 
 	return bIsValid;
+}
+
+} // namespace UE::GameplayTags::Private
+
+bool UGameplayTagsManager::IsValidGameplayTagString(const TCHAR* TagString, FText* OutError /*= nullptr*/, FString* OutFixedString /*= nullptr*/)
+{
+	return UE::GameplayTags::Private::IsValidGameplayTagString(FStringView(TagString), OutError, OutFixedString, InvalidTagCharacters);
+}
+
+bool UGameplayTagsManager::IsValidGameplayTagString(const FString& TagString, FText* OutError /*= nullptr*/, FString* OutFixedString /*= nullptr*/)
+{
+	return UE::GameplayTags::Private::IsValidGameplayTagString(FStringView(TagString), OutError, OutFixedString, InvalidTagCharacters);
+}
+
+bool UGameplayTagsManager::IsValidGameplayTagString(const FStringView& TagString, FText* OutError /*= nullptr*/, FStringBuilderBase* OutFixedString /*= nullptr*/)
+{
+	return UE::GameplayTags::Private::IsValidGameplayTagString(FStringView(TagString), OutError, OutFixedString, InvalidTagCharacters);
 }
 
 FGameplayTag UGameplayTagsManager::FindGameplayTagFromPartialString_Slow(FString PartialString) const
 {
 	// This critical section is to handle an issue where tag requests come from another thread when async loading from a background thread in FGameplayTagContainer::Serialize.
 	// This function is not generically threadsafe.
-	FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 
 	// Exact match first
 	FGameplayTag PossibleTag(*PartialString);
@@ -2209,9 +2459,34 @@ void UGameplayTagsManager::DoneAddingNativeTags()
 		OnLastChanceToAddNativeTags().Broadcast();
 		bDoneAddingNativeTags = true;
 
-		// We may add native tags that are needed for redirectors, so reconstruct the GameplayTag tree
-		DestroyGameplayTagTree();
-		ConstructGameplayTagTree();
+		bool bNeedsRebuild = bNeedsTreeRebuildOnDoneAddingGameplayTags;
+		if (!bNeedsRebuild)
+		{
+			for (const TPair<FString, FGameplayTagSearchPathInfo>& Pair : RegisteredSearchPaths)
+			{
+				if (!Pair.Value.bWasSearched || !Pair.Value.bWasAddedToTree)
+				{
+					bNeedsRebuild = true;
+					break;
+				}
+			}
+		}
+
+		if (bNeedsRebuild)
+		{
+			// We may add native tags that are needed for redirectors, so reconstruct the GameplayTag tree
+			DestroyGameplayTagTree();
+			ConstructGameplayTagTree();
+		}
+
+#if !UE_BUILD_SHIPPING
+		if (FParse::Param(FCommandLine::Get(), TEXT("DumpStartupGameplayTagManagerState")))
+		{
+			GameplayTagUtil::DumpGameplayTagStrings(*GameplayRootTag, TEXT("GameplayTagManager/Tags.txt"));
+			GameplayTagUtil::DumpRegisteredSearchPaths(RegisteredSearchPaths, TEXT("GameplayTagManager/RegisteredSearchPaths.txt"));
+			GameplayTagUtil::DumpRestrictedGameplayTagSourceNames(RestrictedGameplayTagSourceNames, TEXT("GameplayTagManager/RestrictedGameplayTagSourceNames.txt"));			
+		}
+#endif
 
 		OnDoneAddingNativeTagsDelegate().Broadcast();
 	}
@@ -2219,7 +2494,7 @@ void UGameplayTagsManager::DoneAddingNativeTags()
 
 FGameplayTagContainer UGameplayTagsManager::RequestGameplayTagParents(const FGameplayTag& GameplayTag) const
 {
-	FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 
 	const FGameplayTagContainer* ParentTags = GetSingleTagContainerPtr(GameplayTag);
 
@@ -2251,7 +2526,7 @@ bool UGameplayTagsManager::ExtractParentTags(const FGameplayTag& GameplayTag, TA
 	int32 OldSize = UniqueParentTags.Num();
 	FName RawTag = GameplayTag.GetTagName();
 
-	FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 
 	// This code does not check redirectors because that was already handled by GameplayTagContainerLoaded
 	const TSharedPtr<FGameplayTagNode>*Node = GameplayTagNodeMap.Find(GameplayTag);
@@ -2281,7 +2556,7 @@ bool UGameplayTagsManager::ExtractParentTags(const FGameplayTag& GameplayTag, TA
 
 void UGameplayTagsManager::RequestAllGameplayTags(FGameplayTagContainer& TagContainer, bool OnlyIncludeDictionaryTags) const
 {
-	FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 
 	for (const TPair<FGameplayTag, TSharedPtr<FGameplayTagNode>>& NodePair : GameplayTagNodeMap)
 	{

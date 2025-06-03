@@ -96,10 +96,7 @@ FVector FBoneData::CalculateAngularVelocity(float Dt) const
 	}
 
 	// Note that quats multiply in the opposite order to TMs, and must be in the same hemisphere.
-	const FQuat Q = CurrentTM.GetRotation();
-	FQuat PrevQ = PreviousTM.GetRotation();
-	PrevQ.EnforceShortestArcWith(Q);
-	const FQuat DeltaQ = Q * PrevQ.Inverse();
+	const FQuat DeltaQ = (CurrentTM.GetRotation() * PreviousTM.GetRotation().Inverse()).GetShortestArcWith(FQuat::Identity);
 	return DeltaQ.ToRotationVector() / Dt;
 }
 

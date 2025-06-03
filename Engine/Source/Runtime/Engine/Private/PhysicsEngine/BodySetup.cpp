@@ -39,6 +39,8 @@
 #include "PhysicsEngine/Experimental/ChaosCooking.h"
 #include "PhysicsEngine/SphylElem.h"
 #include "PhysicsEngine/TaperedCapsuleElem.h"
+#include "PhysicsEngine/MLLevelSetElem.h"
+#include "PhysicsEngine/SkinnedTriangleMeshElem.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
@@ -184,6 +186,7 @@ void UBodySetup::AddCollisionFrom(const FKAggregateGeom& FromAggGeom)
 	}
 
 	AggGeom.LevelSetElems.Append(FromAggGeom.LevelSetElems);
+	AggGeom.MLLevelSetElems.Append(FromAggGeom.MLLevelSetElems);
 }
 
 namespace
@@ -524,7 +527,6 @@ void UBodySetup::FinishCreatePhysicsMeshesAsync(FAsyncCookHelper* AsyncPhysicsCo
 	if(AsyncPhysicsCookHelper)
 	{
 		FinishCreatingPhysicsMeshes_Chaos(*AsyncPhysicsCookHelper);
-		UVInfo = AsyncPhysicsCookHelper->UVInfo;
 
 		delete AsyncPhysicsCookHelper;
 	}
@@ -719,7 +721,7 @@ void UBodySetup::AddShapesToRigidActor_AssumesLocked(
 
 	{
 		SCOPE_CYCLE_COUNTER(STAT_AddGeomToSolver);
-		FPhysicsInterface::AddGeometry(OwningInstance->ActorHandle, AddParams, NewShapes);
+		FPhysicsInterface::AddGeometry(OwningInstance->GetPhysicsActor(), AddParams, NewShapes);
 	}
 }
 
@@ -792,7 +794,10 @@ void UBodySetup::RescaleSimpleCollision( FVector BuildScale )
 void UBodySetup::InvalidatePhysicsData()
 {
 	ClearPhysicsMeshes();
-	BodySetupGuid = FGuid::NewGuid(); // change the guid
+	// We use the BodySetupGuid as a change indicator for DDC. It would be better to create it deterministically
+	// from the physics data but that is not yet implemented. As a workaround we assign it an arbitrary unique value
+	// every time the physics data changes.
+	BodySetupGuid = FGuid::NewGuid();
 	if (!bSharedCookedData)
 	{
 		CookedFormatData.FlushData();
@@ -826,11 +831,18 @@ void UBodySetup::Serialize(FArchive& Ar)
 	Ar << BodySetupGuid;
 
 	// If we loaded a ZERO Guid, fix that
-	if(Ar.IsLoading() && !BodySetupGuid.IsValid())
+	if (Ar.IsLoading() && !BodySetupGuid.IsValid())
 	{
 		MarkPackageDirty();
-		UE_LOG(LogPhysics, Log, TEXT("FIX GUID FOR: %s"), *GetPathName());
-		BodySetupGuid = FGuid::NewGuid();
+		FString PathName = GetPathName();
+		UE_LOG(LogPhysics, Log, TEXT("FIX GUID FOR: %s"), *PathName);
+		// For the autocreated guid for an old version, we construct it to a constant value; this is important
+		// for determinism during cooking if a legacy BodySetup is encountered during cooking. The BodySetupGuid is used
+		// as a change-indicator for the BodySetup's DDC key, so this constant value would ordinarily be a problem, but
+		// it is okay in this legacy-version handling because the physics data stored in the package will always be the
+		// same, unless the package is resaved. And when the package is resaved, the new code will calculate a unique
+		// BodySetupGuid for it and store that BodySetupGuid in the serialized data.
+		BodySetupGuid = FGuid::NewDeterministicGuid(PathName);
 	}
 
 	bool bCooked = Ar.IsCooking();
@@ -1426,30 +1438,47 @@ UBodySetup::FBodySetupTryCookResult UBodySetup::TryGetCookedData(FName Format)
 	FFormatContainer* UseCookedData = CookedFormatDataOverride ? CookedFormatDataOverride : &CookedFormatData;
 #endif
 
-	bool bContainedData = UseCookedData->Contains(Format);
 	FByteBulkData* Result = nullptr;
-	bool bIsRuntime = IsRuntime(this);
+	const bool bIsRuntime = IsRuntime(this);
 
 #if WITH_EDITOR
-	if(!bContainedData)
+	if(!UseCookedData->Contains(Format))
 	{
 		SCOPE_CYCLE_COUNTER(STAT_PhysXCooking);
 
 		// Note: Check ContainsPhysicsTriMeshData before looking at the number of convex elems, to ensure the side effects of ContainsPhysicsTriMeshData happen
 		// (specifically, for static mesh this will ensure the mesh render data is already built)
-		if((CDP == nullptr || CDP->ContainsPhysicsTriMeshData(bMeshCollideAll) == false) && AggGeom.ConvexElems.Num() == 0)
+		// Note: We also do this *before* the below scope lock, to avoid deadlock 
+		// (because ContainsPhysicsTriMeshData can call GetRenderData() for static mesh, which will wait for async build to run, 
+		//  which will try to take this same lock on a separate thread when the async mesh build calls this same method)
+		if ((CDP == nullptr || CDP->ContainsPhysicsTriMeshData(bMeshCollideAll) == false) && AggGeom.ConvexElems.Num() == 0)
 		{
 			return { nullptr, CookDataResult };
 		}
 
-		// We do not want a FGCObject to be created to prevent garbage collection of our own UBodySetup*
-		// because the scope and lifetime is well defined and FGCObject can't be created on other threads
-		// during garbage collection, which would prevent this function from being run asynchronously.
-		const bool bUseRefHolder = false;
-		FChaosDerivedDataCooker* PhysicsDerivedCooker = new FChaosDerivedDataCooker(this, Format, bUseRefHolder);
+		// Only one thread should build the physics data. Below calling GetFormat and TryGetDDCBuiltData will
+		// both mutate shared state so we protect this operation with a lock.
+		FScopeLock ScopeLock(&CookedFormatDataMutex);
 
-		Result = &UseCookedData->GetFormat(Format);
-		CookDataResult = TryGetDDCBuiltData(Result, *PhysicsDerivedCooker, this, bIsRuntime);
+		// Check the lock condition again, we only want the first thread in here to actually build the data,
+		// while it's building other threads should wait and proceed after the build completes.
+		// Double-checked locking avoids always taking the lock - we only do it for unbuilt data
+		if(!UseCookedData->Contains(Format))
+		{
+			// We do not want a FGCObject to be created to prevent garbage collection of our own UBodySetup*
+			// because the scope and lifetime is well defined and FGCObject can't be created on other threads
+			// during garbage collection, which would prevent this function from being run asynchronously.
+			const bool bUseRefHolder = false;
+			FChaosDerivedDataCooker* PhysicsDerivedCooker = new FChaosDerivedDataCooker(this, Format, bUseRefHolder);
+
+			Result = &UseCookedData->GetFormat(Format);
+			CookDataResult = TryGetDDCBuiltData(Result, *PhysicsDerivedCooker, this, bIsRuntime);
+		}
+		else
+		{
+			// We were a waiting thread while another thread built the data, just take it from the container now
+			Result = &UseCookedData->GetFormat(Format);
+		}
 	}
 	else
 #endif // #if WITH_EDITOR
@@ -1499,9 +1528,14 @@ void UBodySetup::PostInitProperties()
 {
 	Super::PostInitProperties();
 
-	if(!IsTemplate())
+	if (!IsTemplate())
 	{
-		BodySetupGuid = FGuid::NewGuid();
+		// When constructing a BodySetup, we initialize its guid to a constant value; this is important
+		// for determinism during cooking if a new BodySetup is created during cooking. The BodySetupGuid is used
+		// as a change-indicator for the BodySetup's DDC key, so it is not possible to use a constant value for it
+		// for changes to the BodySetup, but since a new BodySetup is created into an initial state that never varies,
+		// making the initial value of BodySetupGuid a constant is okay.
+		BodySetupGuid = FGuid::NewDeterministicGuid(GetPathName());
 	}
 }
 
@@ -2325,6 +2359,20 @@ void FKSkinnedLevelSetElem::CloneElem(const FKSkinnedLevelSetElem& Other)
 {
 	Super::CloneElem(Other);
 	WeightedLatticeLevelSet = Other.WeightedLatticeLevelSet;
+}
+
+void FKMLLevelSetElem::CloneElem(const FKMLLevelSetElem& Other)
+{
+	Super::CloneElem(Other);
+	MLLevelSet = Other.MLLevelSet;
+	NNESignedDistanceModelData = Other.NNESignedDistanceModelData;
+	NNEIncorrectZoneModelData = Other.NNEIncorrectZoneModelData;
+}
+
+void FKSkinnedTriangleMeshElem::CloneElem(const FKSkinnedTriangleMeshElem& Other)
+{
+	Super::CloneElem(Other);
+	SkinnedTriangleMesh = Other.SkinnedTriangleMesh;
 }
 
 #if WITH_EDITOR

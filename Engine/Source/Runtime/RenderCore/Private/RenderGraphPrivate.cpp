@@ -29,16 +29,6 @@ FAutoConsoleVariableRef CVarRDGValidation(
 	TEXT(" 1: enabled (default);\n"),
 	ECVF_RenderThreadSafe);
 
-int32 GRDGDebug = 0;
-FAutoConsoleVariableRef CVarRDGDebug(
-	TEXT("r.RDG.Debug"),
-	GRDGDebug,
-	TEXT("Allow to output warnings for inefficiencies found during wiring and execution of the passes.\n")
-	TEXT(" 0: disabled;\n")
-	TEXT(" 1: emit warning once (default);\n")
-	TEXT(" 2: emit warning everytime issue is detected."),
-	ECVF_RenderThreadSafe);
-
 int32 GRDGDebugFlushGPU = 0;
 FAutoConsoleVariableRef CVarRDGDebugFlushGPU(
 	TEXT("r.RDG.Debug.FlushGPU"),
@@ -213,31 +203,6 @@ uint8 GetClobberStencil()
 	return 123;
 }
 
-void EmitRDGWarning(const FString& WarningMessage)
-{
-	if (!GRDGDebug)
-	{
-		return;
-	}
-
-	static TSet<FString> GAlreadyEmittedWarnings;
-
-	const int32 kRDGEmitWarningsOnce = 1;
-
-	if (GRDGDebug == kRDGEmitWarningsOnce)
-	{
-		if (!GAlreadyEmittedWarnings.Contains(WarningMessage))
-		{
-			GAlreadyEmittedWarnings.Add(WarningMessage);
-			UE_LOG(LogRDG, Warning, TEXT("%s"), *WarningMessage);
-		}
-	}
-	else
-	{
-		UE_LOG(LogRDG, Warning, TEXT("%s"), *WarningMessage);
-	}
-}
-
 bool GRDGAllowRHIAccess = false;
 bool GRDGAllowRHIAccessAsync = false;
 
@@ -258,11 +223,6 @@ FAutoConsoleVariableSink CVarRDGAsyncComputeSink(FConsoleCommandDelegate::Create
 	GRDGAsyncCompute = CVarRDGAsyncCompute.GetValueOnGameThread();
 
 	if (GRDGDebugFlushGPU)
-	{
-		GRDGAsyncCompute = 0;
-	}
-
-	if (!IsAsyncComputeSupported())
 	{
 		GRDGAsyncCompute = 0;
 	}
@@ -340,6 +300,12 @@ FAutoConsoleVariableRef CVarRDGParallelSetup(
 	TEXT("RDG will setup passes in parallel when prompted by calls to FRDGBuilder::FlushSetupQueue.")
 	TEXT(" 0: pass setup is done synchronously in AddPass;")
 	TEXT(" 1: pass setup is done asynchronously (default);"),
+	ECVF_RenderThreadSafe);
+
+int32 GRDGParallelSetupTaskPriorityBias = 1;
+FAutoConsoleVariableRef CVarRDGParallelSetupTaskPriorityBias(
+	TEXT("r.RDG.ParallelSetup.TaskPriorityBias"), GRDGParallelSetupTaskPriorityBias,
+	TEXT("Biases the task priority of all setup tasks. Useful as a tweak when contention from game thread tasks is high."),
 	ECVF_RenderThreadSafe);
 
 int32 GRDGParallelExecute = 2;
@@ -523,11 +489,6 @@ void InitRenderGraph()
 		GRDGValidation = ValidationValue;
 	}
 
-	if (FParse::Param(FCommandLine::Get(), TEXT("rdgdebug")))
-	{
-		GRDGDebug = 1;
-	}
-
 	if (FParse::Param(FCommandLine::Get(), TEXT("rdgdebugextendresourcelifetimes")))
 	{
 		GRDGDebugExtendResourceLifetimes = 1;
@@ -621,17 +582,16 @@ void ShutdownRenderGraph()
 	FRDGBuilder::WaitForAsyncDeleteTask();
 }
 
-bool IsParallelExecuteEnabled()
+bool IsParallelExecuteEnabled(EShaderPlatform ShaderPlatform)
 {
 	return GRDGParallelExecute > 0
 		&& !GRHICommandList.Bypass()
 		&& !IsImmediateMode()
-		&& !GRDGDebug
 		&& !GRDGDebugFlushGPU
 		&& !GRDGTransitionLog
-		&& !IsMobilePlatform(GMaxRHIShaderPlatform)
-		&& !IsOpenGLPlatform(GMaxRHIShaderPlatform)
-		&& !IsVulkanMobileSM5Platform(GMaxRHIShaderPlatform)
+		&& !IsMobilePlatform(ShaderPlatform)
+		&& !IsOpenGLPlatform(ShaderPlatform)
+		&& !IsVulkanMobileSM5Platform(ShaderPlatform)
 		&& GRHISupportsMultithreadedShaderCreation
 #if WITH_DUMPGPU
 		&& !UE::RenderCore::DumpGPU::IsDumpingFrame()
@@ -641,16 +601,15 @@ bool IsParallelExecuteEnabled()
 		;
 }
 
-bool IsParallelSetupEnabled()
+bool IsParallelSetupEnabled(EShaderPlatform ShaderPlatform)
 {
 	return GRDGParallelSetup > 0
 		&& !GRHICommandList.Bypass()
 		&& !IsImmediateMode()
-		&& !GRDGDebug
 		&& !GRDGTransitionLog
-		&& !IsMobilePlatform(GMaxRHIShaderPlatform)
-		&& !IsOpenGLPlatform(GMaxRHIShaderPlatform)
-		&& !IsVulkanMobileSM5Platform(GMaxRHIShaderPlatform)
+		&& !IsMobilePlatform(ShaderPlatform)
+		&& !IsOpenGLPlatform(ShaderPlatform)
+		&& !IsVulkanMobileSM5Platform(ShaderPlatform)
 		&& GRHISupportsMultithreadedShaderCreation
 #if WITH_DUMPGPU
 		&& !UE::RenderCore::DumpGPU::IsDumpingFrame()
@@ -684,7 +643,7 @@ FRDGScopeState::FState::FState(bool bInImmediate, bool bInParallelExecute)
 		case ERDGScopeMode::TopLevelOnly:
 		case ERDGScopeMode::AllEvents:
 			// Override to a higher level in some cases
-			if (GRDGDebug != 0 || bRDGChannelEnabled != 0)
+			if (bRDGChannelEnabled != 0)
 			{
 				LocalScopeMode = ERDGScopeMode::AllEventsAndPassNames;
 			}

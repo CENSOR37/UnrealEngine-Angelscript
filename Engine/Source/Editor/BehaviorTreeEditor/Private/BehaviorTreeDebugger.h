@@ -9,7 +9,7 @@
 #include "Delegates/Delegate.h"
 #include "HAL/Platform.h"
 #include "Internationalization/Text.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/SharedPointer.h"
 #include "Tickable.h"
 #include "UObject/NameTypes.h"
@@ -21,7 +21,9 @@ class FBehaviorTreeEditor;
 class UBehaviorTree;
 class UBehaviorTreeGraphNode;
 class UBlackboardData;
+class UBTNode;
 class UObject;
+struct FBehaviorTreeNodeDebugContext;
 
 class FBehaviorTreeDebugger : public FTickableGameObject
 {
@@ -64,11 +66,15 @@ public:
 	void StepForwardInto();
 	void StepForwardOver();
 	void StepOut();
+	void OpenParentTree();
+	void OpenSubtree();
 	bool CanStepBackInto() const;
 	bool CanStepBackOver() const;
 	bool CanStepForwardInto() const;
 	bool CanStepForwardOver() const;
 	bool CanStepOut() const;
+	bool CanOpenParentTree() const;
+	bool CanOpenSubtree() const;
 
 	static void StopPlaySession();
 	static void PausePlaySession();
@@ -87,7 +93,7 @@ public:
 	bool HasContinuousNextStep() const;
 	bool HasContinuousPrevStep() const;
 
-	UBehaviorTree* GetDynamicSubtreeTaskBehaviorTree(const UBTTask_RunBehaviorDynamic* Node) const;
+	TOptional<FBehaviorTreeNodeDebugContext> GetDebugContextForNode(const UBTNode* Node) const;
 
 	/**
 	 * Find a (display) value for a given key.
@@ -159,6 +165,7 @@ private:
 	/** Debugger timestamps */
 	double SavedTimestamp;
 	double CurrentTimestamp;
+	double RewindDebuggerTimestamp;
 
 	/** set value of DebuggerInstanceIndex variable */
 	void UpdateDebuggerInstance();
@@ -175,6 +182,9 @@ private:
 
 	/** find index on execution instance stack of matching tree asset */
 	int32 FindMatchingDebuggerStack(UBehaviorTreeComponent& TestInstance) const;
+
+	/** Return StepId of the step at that TimeStamp. */
+	int32 FindDebuggerStepForTimeStamp(double Timestamp) const;
 
 	/** find BT component in given actor */
 	UBehaviorTreeComponent* FindInstanceInActor(AActor* TestActor);
@@ -215,7 +225,7 @@ private:
 	void UpdateCurrentSubtree();
 
 	/** updates currently displayed execution step */
-	void UpdateCurrentStep(int32 PrevStepIdx, int32 NewStepIdx);
+	void UpdateCurrentStep(int32 PrevStepIdx, int32 NewStepIdx, bool bSwitchAsset = true);
 
 	/** updates button states */
 	void UpdateAvailableActions();

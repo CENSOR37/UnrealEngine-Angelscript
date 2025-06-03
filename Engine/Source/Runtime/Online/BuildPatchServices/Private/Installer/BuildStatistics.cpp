@@ -2,6 +2,7 @@
 
 #include "Installer/BuildStatistics.h"
 #include "Installer/Statistics/FileOperationTracker.h"
+#include "Installer/Statistics/ChunkDbChunkSourceStatistics.h"
 #include "Installer/Statistics/CloudChunkSourceStatistics.h"
 #include "Installer/Statistics/FileConstructorStatistics.h"
 #include "Installer/Statistics/MemoryChunkStoreStatistics.h"
@@ -36,10 +37,6 @@ namespace BuildPatchServices
 		virtual const FBuildInstallerConfiguration& GetConfiguration() const override;
 		virtual int64 GetDownloadSize() const override;
 		virtual int64 GetBuildSize() const override;
-		virtual int32 GetMemoryChunkStoreSize() const override;
-		virtual int32 GetMemoryChunksInStore() const override;
-		virtual int32 GetMemoryChunksBooted() const override;
-		virtual int32 GetMemoryChunksRetained() const override;
 		virtual FString GetCurrentWorkingFileName() const override;
 		virtual float GetCurrentWorkingFileProgress() const override;
 		virtual FGuid GetCurrentWorkingData() const override;
@@ -51,7 +48,6 @@ namespace BuildPatchServices
 		virtual const TArray<FFileOperation>& GetFileOperationStates() const override;
 		virtual double GetDownloadByteSpeed() const override;
 		virtual double GetDiskReadByteSpeed() const override;
-		virtual double GetChunkDbReadByteSpeed() const override;
 		virtual double GetDiskWriteByteSpeed() const override;
 		virtual int32 GetNumVerifyErrors() const override;
 		virtual TMap<EVerifyError, int32> GetVerifyErrorCounts() const override;
@@ -79,26 +75,6 @@ namespace BuildPatchServices
 	int64 FBuildStatistics::GetBuildSize() const
 	{
 		return Installer->GetFileConstructorStatistics()->GetRequiredConstructSize();
-	}
-
-	int32 FBuildStatistics::GetMemoryChunkStoreSize() const
-	{
-		return Installer->GetMemoryChunkStoreStatistics()->GetStoreSize();
-	}
-
-	int32 FBuildStatistics::GetMemoryChunksInStore() const
-	{
-		return Installer->GetMemoryChunkStoreStatistics()->GetStoreUse();
-	}
-
-	int32 FBuildStatistics::GetMemoryChunksBooted() const
-	{
-		return Installer->GetMemoryChunkStoreStatistics()->GetNumBooted();
-	}
-
-	int32 FBuildStatistics::GetMemoryChunksRetained() const
-	{
-		return Installer->GetMemoryChunkStoreStatistics()->GetStoreRetained();
 	}
 
 	FString FBuildStatistics::GetCurrentWorkingFileName() const
@@ -140,7 +116,8 @@ namespace BuildPatchServices
 	{
 		return Installer->GetFileConstructorStatistics()->IsCurrentlyReading()
 			|| Installer->GetInstallChunkSourceStatistics()->IsCurrentlyReading()
-			|| Installer->GetVerifierStatistics()->IsCurrentlyReading();
+			|| Installer->GetVerifierStatistics()->IsCurrentlyReading()
+			|| Installer->GetChunkDbChunkSourceStatistics()->IsCurrentlyReading();
 	}
 
 	const TArray<FFileOperation>& FBuildStatistics::GetFileOperationStates() const
@@ -156,11 +133,6 @@ namespace BuildPatchServices
 	double FBuildStatistics::GetDiskReadByteSpeed() const
 	{
 		return Installer->GetDiskReadSpeedRecorder()->GetAverageSpeed(10.0f);
-	}
-
-	double FBuildStatistics::GetChunkDbReadByteSpeed() const
-	{
-		return Installer->GetChunkDbReadSpeedRecorder()->GetAverageSpeed(10.0f);
 	}
 
 	double FBuildStatistics::GetDiskWriteByteSpeed() const

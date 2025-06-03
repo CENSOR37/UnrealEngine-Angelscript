@@ -8,8 +8,6 @@
 #include "NiagaraRenderableMeshInterface.h"
 #include "NiagaraSimCacheCustomStorageInterface.h"
 
-#include "Serialization/BulkData.h"
-#include "Serialization/BulkDataBuffer.h"
 #include "VectorVM.h"
 
 #include "NiagaraDataInterfaceMemoryBuffer.generated.h"
@@ -72,7 +70,7 @@ public:
 	virtual UObject* SimCacheBeginWrite(UObject* SimCache, FNiagaraSystemInstance* NiagaraSystemInstance, const void* OptionalPerInstanceData, FNiagaraSimCacheFeedbackContext& FeedbackContext) const override;
 	virtual bool SimCacheWriteFrame(UObject* StorageObject, int FrameIndex, FNiagaraSystemInstance* SystemInstance, const void* OptionalPerInstanceData, FNiagaraSimCacheFeedbackContext& FeedbackContext) const override;
 	//virtual bool SimCacheEndWrite(UObject* StorageObject) const override;
-	virtual bool SimCacheReadFrame(UObject* StorageObject, int FrameA, int FrameB, float Interp, FNiagaraSystemInstance* SystemInstance, void* OptionalPerInstanceData) override;
+	virtual bool SimCacheReadFrame(const FNiagaraSimCacheDataInterfaceReadContext& ReadContext) override;
 	//~ UNiagaraDataInterface interface END
 };
 

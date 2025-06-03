@@ -8,16 +8,29 @@
 #include "Containers/StaticArray.h"
 #include "HAL/IConsoleManager.h"
 #include "SlateFontRenderer.h"
+#include "PreprocessedFontGeometry.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Stats/StatsMisc.h"
-#include "ThirdParty/msdfgen/msdfgen.h"
 
-// Disable msdfgen FreeType features if FreeType is not available
-#if defined(MSDFGEN_USE_FREETYPE) && !WITH_FREETYPE
-#undef MSDFGEN_USE_FREETYPE
+// This option will log the time it took to generate SDF for each glyph
+//#define SLATE_LOG_SDF_GENERATOR_TIME 1
+
+// Only enable Skia-dependent features of MSDFgen for Editor build
+#if WITH_EDITOR
+#define MSDFGEN_USE_SKIA
+// Include Windows.h before Skia so that its unnecessary defines are cleaned up and Skia's include will be ignored
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
 #endif
-
+#include "ThirdParty/skia/skia-simplify.h"
 // Including source file directly, as seen in dlmalloc third-party dependency
+#include "ThirdParty/skia/skia-simplify.cpp"
+#endif // WITH_EDITOR
+
+#define MSDFGEN_PARENT_NAMESPACE SlateMsdfgen
+#if !WITH_FREETYPE
+#define MSDFGEN_NO_FREETYPE
+#endif
 #include "ThirdParty/msdfgen/msdfgen.cpp"
 
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(SLATECORE_API, Slate);
@@ -34,6 +47,8 @@ static constexpr double SDF_BOUNDS_MITER_LIMIT = 1.0;
 
 namespace SdfUtils
 {
+
+using namespace SlateMsdfgen;
 
 /**
  * Specifies how the glyph's shape geometry will be mapped into the distance field's pixel coordinate system
@@ -211,29 +226,42 @@ bool FFreeTypeShapeBuilder::Build(TSharedPtr<FFreeTypeFace> InFace,
 		return false;
 	}
 
-	FT_Error Error = ::FT_Load_Glyph(InFace->GetFace(), 
-									 InGlyphIndex, 
-									 FT_LOAD_NO_SCALE
-									 | FT_LOAD_IGNORE_TRANSFORM
-									 | FT_LOAD_NO_HINTING
-									 | FT_LOAD_NO_AUTOHINT
-									 | FT_LOAD_NO_BITMAP);
-	if (Error != 0)
+	UE::Slate::FPreprocessedGlyphGeometryView PreprocessedGlyphGeometry;
+	if (const UE::Slate::FPreprocessedFontGeometry* PreprocessedFontGeometry = InFace->GetPreprocessedFontGeometry())
 	{
-		return false;
-	}
-	if (!FreeTypeUtils::IsGlyphEligibleForSdf(InFace->GetFace()->glyph)
-		|| InFace->GetFace()->glyph->metrics.width <= 0
-		|| InFace->GetFace()->glyph->metrics.height <= 0
-		|| InFace->GetFace()->glyph->outline.n_points <= 0)
-	{
-		return false;
+		PreprocessedGlyphGeometry = PreprocessedFontGeometry->ViewGlyph(InGlyphIndex);
 	}
 
-	Error = msdfgen::readFreetypeOutline(OutMsdfgenShape, &InFace->GetFace()->glyph->outline, 1);
-	if (Error != 0 || OutMsdfgenShape.contours.empty())
+	// Preprocessed glyph geometry may contain the full shape, only load it from FreeType if it does not
+	if (!PreprocessedGlyphGeometry.UpdateGeometry(OutMsdfgenShape))
 	{
-		return false;
+		FT_Error Error = ::FT_Load_Glyph(InFace->GetFace(), 
+										 InGlyphIndex, 
+										 FT_LOAD_NO_SCALE
+										 | FT_LOAD_IGNORE_TRANSFORM
+										 | FT_LOAD_NO_HINTING
+										 | FT_LOAD_NO_AUTOHINT
+										 | FT_LOAD_NO_BITMAP);
+		if (Error != 0)
+		{
+			return false;
+		}
+		if (!FreeTypeUtils::IsGlyphEligibleForSdf(InFace->GetFace()->glyph)
+			|| InFace->GetFace()->glyph->metrics.width <= 0
+			|| InFace->GetFace()->glyph->metrics.height <= 0
+			|| InFace->GetFace()->glyph->outline.n_points <= 0)
+		{
+			return false;
+		}
+
+		Error = msdfgen::readFreetypeOutline(OutMsdfgenShape, &InFace->GetFace()->glyph->outline, 1);
+		if (Error != 0 || OutMsdfgenShape.contours.empty())
+		{
+			return false;
+		}
+
+		// Preprocessed glyph data may also contain information about reversed contour windings. If not, this will have no effect.
+		PreprocessedGlyphGeometry.UpdateWindings(OutMsdfgenShape);
 	}
 
 	// MSDFgen uses bottom-up Y coordinates but UE uses top-down.
@@ -300,10 +328,7 @@ public:
 
 	void DoOutlineDecomposition();
 
-	void BeginCsvTrace(TSharedPtr<FFreeTypeFace> InFace, uint32 InGlyphIndex);
-	void EndCsvTrace();
-
-	FSlateSdfGenerator::ERequestResponse Prepare(const FSlateSdfGenerator::FRequestDescriptor& InDescriptor, FSlateSdfGenerator::FRequestOutputInfo& OutOutputInfo, bool bCsvTrace);
+	FSlateSdfGenerator::ERequestResponse Prepare(const FSlateSdfGenerator::FRequestDescriptor& InDescriptor, FSlateSdfGenerator::FRequestOutputInfo& OutOutputInfo);
 	void End(const FSlateSdfGenerator::FForEachRequestDoneCallback& Callback);
 	void Reset();
 
@@ -326,7 +351,7 @@ static int32 GetNumSdfChannels(FSlateSdfGenerator::ESdfType InSdfType)
 	return 0;
 }
 
-FSlateSdfGenerator::ERequestResponse FSdfGeneratorTask::Prepare(const FSlateSdfGenerator::FRequestDescriptor& InDescriptor, FSlateSdfGenerator::FRequestOutputInfo& OutOutputInfo, bool bCsvTrace)
+FSlateSdfGenerator::ERequestResponse FSdfGeneratorTask::Prepare(const FSlateSdfGenerator::FRequestDescriptor& InDescriptor, FSlateSdfGenerator::FRequestOutputInfo& OutOutputInfo)
 {
 	#if WITH_FREETYPE
 	TSharedPtr<FFreeTypeFace> FontFace = InDescriptor.FontFace.Pin();
@@ -351,10 +376,6 @@ FSlateSdfGenerator::ERequestResponse FSdfGeneratorTask::Prepare(const FSlateSdfG
 			OutOutputInfo.BearingX = GlyphSdfMapping.GetBearingX();
 			OutOutputInfo.BearingY = GlyphSdfMapping.GetBearingY();
 
-			if (bCsvTrace)
-			{
-				BeginCsvTrace(FontFace, InDescriptor.GlyphIndex);
-			}
 			return FSlateSdfGenerator::ERequestResponse::SUCCESS;
 		}
 	}
@@ -364,7 +385,6 @@ FSlateSdfGenerator::ERequestResponse FSdfGeneratorTask::Prepare(const FSlateSdfG
 
 void FSdfGeneratorTask::End(const FSlateSdfGenerator::FForEachRequestDoneCallback& Callback)
 {
-	EndCsvTrace();
 	Callback(Descriptor, MoveTemp(OutputPixels));
 	Descriptor = {};
 	MsdfgenShape.contours.clear();
@@ -372,56 +392,16 @@ void FSdfGeneratorTask::End(const FSlateSdfGenerator::FForEachRequestDoneCallbac
 
 void FSdfGeneratorTask::Reset()
 {
-	EndCsvTrace();
 	Descriptor = {};
 	MsdfgenShape.contours.clear();
 	OutputPixels.Empty();
 }
 
-void FSdfGeneratorTask::BeginCsvTrace(TSharedPtr<FFreeTypeFace> InFace, uint32 InGlyphIndex)
-{
-	#if SLATE_CSV_TRACKER
-	if (DebugName.IsEmpty())
-	{
-		#if WITH_FREETYPE
-		DebugName = FString("Sdf/");
-		DebugName += FString(InFace->GetFace()->family_name ? InFace->GetFace()->family_name : "FontNotDef");
-		DebugName += FString("/");
-		char GlyphDebugName[16];
-		GlyphDebugName[0] = GlyphDebugName[15] = '\0';
-		if (FT_HAS_GLYPH_NAMES(InFace->GetFace())
-			&& 0 == ::FT_Get_Glyph_Name(InFace->GetFace(), InGlyphIndex, GlyphDebugName, sizeof(GlyphDebugName))
-			&& FCStringAnsi::Strnlen(GlyphDebugName, sizeof(GlyphDebugName)) > 0)
-		{
-			DebugName += FString(GlyphDebugName);
-		}
-		else
-		{
-			DebugName += FString::FromInt(InGlyphIndex);
-		}
-		#else
-		DebugName = FString("Sdf/FontNotDef/");
-		DebugName += FString::FromInt(InGlyphIndex);
-		#endif
-		FCsvProfiler::BeginStat(TCHAR_TO_ANSI(*DebugName), CSV_CATEGORY_INDEX(Slate));
-	}
-	#endif // SLATE_CSV_TRACKER
-}
-
-void FSdfGeneratorTask::EndCsvTrace()
-{
-	#if SLATE_CSV_TRACKER
-	if (!DebugName.IsEmpty())
-	{
-		FCsvProfiler::EndStat(TCHAR_TO_ANSI(*DebugName), CSV_CATEGORY_INDEX(Slate));
-		DebugName.Empty();
-	}
-	#endif
-}
-
 void FSdfGeneratorTask::DoWork()
 {
+	#ifdef SLATE_LOG_SDF_GENERATOR_TIME
 	SCOPE_LOG_TIME("FSdfGeneratorTask", NULL);
+	#endif
 	DoOutlineDecomposition();
 }
 
@@ -620,7 +600,7 @@ FSlateSdfGenerator::ERequestResponse FSlateSdfGeneratorImpl::Spawn(const FReques
 		return ERequestResponse::BUSY;
 	}
 	FAsyncTask<SdfUtils::FSdfGeneratorTask>* Task = FreeTasks.Pop(EAllowShrinking::No);
-	const ERequestResponse Result = Task->GetTask().Prepare(InRequest, OutCharInfo, true);
+	const ERequestResponse Result = Task->GetTask().Prepare(InRequest, OutCharInfo);
 	if (Result == ERequestResponse::SUCCESS)
 	{
 		StartedTasks.Push(Task);
@@ -645,7 +625,7 @@ FSlateSdfGenerator::ERequestResponse FSlateSdfGeneratorImpl::SpawnWithPlaceholde
 		return Result;
 	}
 	FAsyncTask<SdfUtils::FSdfGeneratorTask>* Task = FreeTasks.Pop(EAllowShrinking::No);
-	const ERequestResponse Result = Task->GetTask().Prepare(InRequest, OutCharInfo, true);
+	const ERequestResponse Result = Task->GetTask().Prepare(InRequest, OutCharInfo);
 	if (Result == ERequestResponse::SUCCESS)
 	{
 		Task->GetTask().MakePlaceholder(OutRawPixels);
@@ -667,7 +647,7 @@ FSlateSdfGenerator::ERequestResponse FSlateSdfGeneratorImpl::Respawn(const FRequ
 	}
 	FRequestOutputInfo OutCharInfo = {};
 	FAsyncTask<SdfUtils::FSdfGeneratorTask>* Task = FreeTasks.Pop(EAllowShrinking::No);
-	ERequestResponse Result = Task->GetTask().Prepare(InRequest, OutCharInfo, true);
+	ERequestResponse Result = Task->GetTask().Prepare(InRequest, OutCharInfo);
 	if (Result == ERequestResponse::SUCCESS)
 	{
 		if (
@@ -695,7 +675,7 @@ FSlateSdfGenerator::ERequestResponse FSlateSdfGeneratorImpl::Respawn(const FRequ
 FSlateSdfGenerator::ERequestResponse FSlateSdfGeneratorImpl::MakePlaceholder(const FRequestDescriptor& InRequest, FRequestOutputInfo& OutCharInfo, TArray<uint8>& OutRawPixels)
 {
 	SdfUtils::FSdfGeneratorTask PlaceholderTask;
-	const ERequestResponse Result = PlaceholderTask.Prepare(InRequest, OutCharInfo, false);
+	const ERequestResponse Result = PlaceholderTask.Prepare(InRequest, OutCharInfo);
 	if (Result == ERequestResponse::SUCCESS)
 	{
 		PlaceholderTask.MakePlaceholder(OutRawPixels);

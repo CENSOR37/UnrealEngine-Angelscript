@@ -8,6 +8,7 @@
 #include "Elements/Interfaces/TypedElementObjectInterface.h"
 #include "PreviewScene.h"
 #include "HAL/FileManager.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/CoreDelegates.h"
@@ -62,12 +63,13 @@
 #include "BufferVisualizationData.h"
 #include "NaniteVisualizationData.h"
 #include "LumenVisualizationData.h"
+#include "RayTracingVisualizationData.h"
 #include "SubstrateVisualizationData.h"
 #include "GroomVisualizationData.h"
 #include "VirtualShadowMapVisualizationData.h"
+#include "VT/VirtualTextureVisualizationData.h"
 #include "GPUSkinCacheVisualizationData.h"
 #include "UnrealWidget.h"
-#include "EdModeInteractiveToolsContext.h"
 #include "Engine/World.h"
 #include "ProfilingDebugging/MiscTrace.h"
 #include "ProfilingDebugging/TraceScreenshot.h"
@@ -77,6 +79,10 @@
 #include "GlobalRenderResources.h"
 #include "Settings/EditorStyleSettings.h"
 #include "GameFramework/ActorPrimitiveColorHandler.h"
+#include "LandscapeRender.h"
+#include "LandscapeSettings.h"
+#include "TransformGizmoEditorSettings.h"
+#include "Misc/AxisDisplayInfo.h"
 
 #define LOCTEXT_NAMESPACE "EditorViewportClient"
 
@@ -106,6 +112,14 @@ static TAutoConsoleVariable<float> CVarOrthoEditorDebugClipPlaneScale(
 	TEXT("Set the scale to proportionally alter the near plane based on current Ortho width that is set.\n")
 	TEXT("This changes when geometry clips in the scene as the Orthozoom is changed. Helpful for varying mesh sizes.\n")
 	TEXT("Other light artefacts may appear when this value changes, this is unavoidable for now.\n"),
+	ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarEditorViewGPUMirrorTest(
+	TEXT("r.Test.EditorViewGPUMirror"),
+	0,
+	TEXT("Tests FSceneViewStateInterface system memory mirror functionality in the editor viewport for debugging.\n")
+	TEXT("Mirroring is used for Movie Render Queue high resolution tiled rendering, but debugging it there can be\n")
+	TEXT("difficult, due to lack of interactivity, and multiple scene renders happening per frame.\n"),
 	ECVF_RenderThreadSafe);
 
 static bool GetDefaultLowDPIPreviewValue()
@@ -256,11 +270,12 @@ FViewportCameraTransform::FViewportCameraTransform()
 	, LookAt( FVector::ZeroVector )
 	, StartLocation( FVector::ZeroVector )
 	, OrthoZoom( DEFAULT_ORTHOZOOM )
+	, MaxLocation( UE_DOUBLE_HUGE_DISTANCE )
 {}
 
 void FViewportCameraTransform::SetLocation( const FVector& Position )
 {
-	FVector ClampedPosition = Position.BoundToCube(WORLD_MAX);
+	FVector ClampedPosition = Position.BoundToCube(MaxLocation);
 	ViewLocation = ClampedPosition;
 	DesiredLocation = ViewLocation;
 }
@@ -382,12 +397,12 @@ void InitViewOptionsArray()
 {
 	ViewOptions.Empty();
 
-	ELevelViewportType Front = ELevelViewportType::LVT_OrthoXZ;
-	ELevelViewportType Back = ELevelViewportType::LVT_OrthoNegativeXZ;
-	ELevelViewportType Top = ELevelViewportType::LVT_OrthoXY;
-	ELevelViewportType Bottom = ELevelViewportType::LVT_OrthoNegativeXY;
-	ELevelViewportType Left = ELevelViewportType::LVT_OrthoYZ;
-	ELevelViewportType Right = ELevelViewportType::LVT_OrthoNegativeYZ;
+	ELevelViewportType Left = ELevelViewportType::LVT_OrthoLeft;
+	ELevelViewportType Right = ELevelViewportType::LVT_OrthoRight;
+	ELevelViewportType Top = ELevelViewportType::LVT_OrthoTop;
+	ELevelViewportType Bottom = ELevelViewportType::LVT_OrthoBottom;
+	ELevelViewportType Back = ELevelViewportType::LVT_OrthoBack;
+	ELevelViewportType Front = ELevelViewportType::LVT_OrthoFront;
 
 	ViewOptions.Add(Front);
 	ViewOptions.Add(Back);
@@ -416,6 +431,7 @@ FEditorViewportClient::FEditorViewportClient(FEditorModeTools* InModeTools, FPre
 	, CurrentSubstrateVisualizationMode(NAME_None)
 	, CurrentGroomVisualizationMode(NAME_None)
 	, CurrentVirtualShadowMapVisualizationMode(NAME_None)
+	, CurrentVirtualTextureVisualizationMode(NAME_None)
 	, CurrentRayTracingDebugVisualizationMode(NAME_None)
 	, CurrentGPUSkinCacheVisualizationMode(NAME_None)
 	, FramesSinceLastDraw(0)
@@ -538,6 +554,19 @@ FEditorViewportClient::FEditorViewportClient(FEditorModeTools* InModeTools, FPre
 	RequestUpdateDPIScale();
 
 	FSlateApplication::Get().OnWindowDPIScaleChanged().AddRaw(this, &FEditorViewportClient::HandleWindowDPIScaleChanged);
+
+	double MaxViewLocation = HALF_WORLD_MAX;
+	if(GetScene() != nullptr && GetScene()->GetWorld() != nullptr)
+	{
+		AWorldSettings* WorldSettings = GetScene()->GetWorld()->GetWorldSettings(false);
+		bool bEnableWorldBoundsChecks = WorldSettings ? WorldSettings->bEnableWorldBoundsChecks : true;
+		if (!bEnableWorldBoundsChecks)
+		{
+			MaxViewLocation = UE_DOUBLE_HUGE_DISTANCE;
+		}
+	}
+	ViewTransformPerspective.SetMaxLocation(MaxViewLocation);
+	ViewTransformOrthographic.SetMaxLocation(MaxViewLocation);
 }
 
 FEditorViewportClient::~FEditorViewportClient()
@@ -620,7 +649,7 @@ bool FEditorViewportClient::RemoveRealtimeOverride(FText SystemDisplayName, bool
 			break;
 		}
 	}
-	ensureMsgf(!bCheckMissingOverride || bRemoved, TEXT("No realtime override was found with the given SystemDisplayName"));
+	ensureMsgf(!bCheckMissingOverride || bRemoved, TEXT("No realtime override was found with %s"), *SystemDisplayString);
 	
 	if (bRemoved)
 	{
@@ -654,6 +683,11 @@ void FEditorViewportClient::SetRealtime(bool bInRealtime)
 {
 	bIsRealtime = bInRealtime;
 	bShouldInvalidateViewportWidget = true;
+}
+
+bool FEditorViewportClient::DoRealtimeAndOverridesMatch(bool bInValue) const
+{
+	return bIsRealtime == bInValue && (RealtimeOverrides.Num() == 0 || RealtimeOverrides.Last().bIsRealtime == bInValue);
 }
 
 FText FEditorViewportClient::GetRealtimeOverrideMessage() const
@@ -732,8 +766,9 @@ void FEditorViewportClient::SetInitialViewTransform(ELevelViewportType InViewpor
 {
 	check(InViewportType < LVT_MAX);
 
-	FViewportCameraTransform& ViewTransform = (InViewportType == LVT_Perspective) ? ViewTransformPerspective : ViewTransformOrthographic;
+	const bool bUsingLUFCoordinateSysem = AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward;
 
+	FViewportCameraTransform& ViewTransform = (InViewportType == LVT_Perspective) ? ViewTransformPerspective : ViewTransformOrthographic;
 	ViewTransform.SetLocation(ViewLocation);
 	ViewTransform.SetRotation(ViewRotation);
 
@@ -804,7 +839,7 @@ void FEditorViewportClient::FocusViewportOnBox( const FBox& BoundingBox, bool bI
 	}
 
 	const FVector Position = BoundingBox.GetCenter();
-	float Radius = FMath::Max<FVector::FReal>(BoundingBox.GetExtent().Size(), 10.f);
+	float Radius = FMath::Max<FVector::FReal>(BoundingBox.GetExtent().Size(), MinimumFocusRadius);
 
 	float AspectToUse = AspectRatio;
 	const FIntPoint ViewportSize = Viewport->GetSizeXY();
@@ -994,7 +1029,16 @@ FSceneView* FEditorViewportClient::CalcSceneView(FSceneViewFamily* ViewFamily, c
 	// no matter how we are drawn (forced or otherwise), reset our time here
 	TimeForForceRedraw = 0.0;
 
-	const bool bConstrainAspectRatio = bUseControllingActorViewInfo && ControllingActorViewInfo.bConstrainAspectRatio;
+	bool bConstrainAspectRatio = bUseControllingActorViewInfo && ControllingActorViewInfo.bConstrainAspectRatio;
+	if (GEditor != nullptr && GEditor->IsFeatureLevelPreviewActive() && GEditor->GetAllowConstrainedAspectRatioInPreview())
+	{
+		FSlateApplication::Get().OnConstrainedAspectRatioChanged.Broadcast(GEditor->PreviewPlatform.GetConstrainedAspectRatio());
+	}
+	else
+	{
+		FSlateApplication::Get().OnConstrainedAspectRatioChanged.Broadcast(0.f);
+	}
+
 	EAspectRatioAxisConstraint AspectRatioAxisConstraint = GetDefault<ULevelEditorViewportSettings>()->AspectRatioAxisConstraint;
 	if (bUseControllingActorViewInfo && ControllingActorAspectRatioAxisConstraint.IsSet())
 	{
@@ -1014,7 +1058,7 @@ FSceneView* FEditorViewportClient::CalcSceneView(FSceneViewFamily* ViewFamily, c
 	if (bUseControllingActorViewInfo)
 	{
 		// @todo vreditor: Not stereo friendly yet
-		ViewInitOptions.ViewRotationMatrix = FInverseRotationMatrix(ModifiedViewRotation) * FMatrix(
+		ViewInitOptions.ViewRotationMatrix = CalcViewRotationMatrixForControllingActorView(ModifiedViewRotation) * FMatrix(
 			FPlane(0, 0, 1, 0),
 			FPlane(1, 0, 0, 0),
 			FPlane(0, 1, 0, 0),
@@ -1164,8 +1208,8 @@ FSceneView* FEditorViewportClient::CalcSceneView(FSceneViewFamily* ViewFamily, c
 			if (EffectiveViewportType == LVT_OrthoXY)
 			{
 				ViewInitOptions.ViewRotationMatrix = FMatrix(
-					FPlane(1, 0, 0, 0),
 					FPlane(0, -1, 0, 0),
+					FPlane(-1, 0, 0, 0),
 					FPlane(0, 0, -1, 0),
 					FPlane(0, 0, 0, 1));
 			}
@@ -1188,10 +1232,10 @@ FSceneView* FEditorViewportClient::CalcSceneView(FSceneViewFamily* ViewFamily, c
 			else if (EffectiveViewportType == LVT_OrthoNegativeXY)
 			{
 				ViewInitOptions.ViewRotationMatrix = FMatrix(
-					FPlane(-1, 0, 0, 0),
-					FPlane(0, -1, 0, 0),
-					FPlane(0, 0, 1, 0),
-					FPlane(0, 0, 0, 1));
+						FPlane(0, -1, 0, 0),
+						FPlane(1, 0, 0, 0),
+						FPlane(0, 0, 1, 0),
+						FPlane(0, 0, 0, 1));
 			}
 			else if (EffectiveViewportType == LVT_OrthoNegativeXZ)
 			{
@@ -1289,6 +1333,17 @@ FSceneView* FEditorViewportClient::CalcSceneView(FSceneViewFamily* ViewFamily, c
 	ViewInitOptions.SceneViewStateInterface = ( (ViewStateIndex == 0) ? ViewState.GetReference() : StereoViewStates[ViewStateIndex].GetReference() );
 	ViewInitOptions.StereoViewIndex = StereoViewIndex;
 
+	if (CVarEditorViewGPUMirrorTest.GetValueOnGameThread())
+	{
+		static TPimplPtr<FSceneViewStateSystemMemoryMirror> Mirror;
+		if (!Mirror)
+		{
+			Mirror = FSceneViewStateInterface::SystemMemoryMirrorAllocate();
+		}
+		ViewInitOptions.SceneViewStateInterface->SystemMemoryMirrorBackup(Mirror.Get());
+		ViewInitOptions.SceneViewStateInterface->SystemMemoryMirrorRestore(Mirror.Get());
+	}
+
 	ViewInitOptions.ViewElementDrawer = this;
 
 	ViewInitOptions.BackgroundColor = GetBackgroundColor();
@@ -1303,6 +1358,7 @@ FSceneView* FEditorViewportClient::CalcSceneView(FSceneViewFamily* ViewFamily, c
 		ViewInitOptions.FirstPersonParams = FFirstPersonParameters(ControllingActorViewInfo.CalculateFirstPersonFOVCorrectionFactor(), ControllingActorViewInfo.FirstPersonScale, ControllingActorViewInfo.bUseFirstPersonParameters);
 		ViewInitOptions.OverscanResolutionFraction = ControllingActorViewInfo.OverscanResolutionFraction;
 		ViewInitOptions.CropFraction = ControllingActorViewInfo.CropFraction;
+		ViewInitOptions.AsymmetricCropFraction = ControllingActorViewInfo.AsymmetricCropFraction;
 	}
 
 	ViewInitOptions.OverrideFarClippingPlaneDistance = FarPlane;
@@ -1608,11 +1664,11 @@ void FEditorViewportClient::UpdateCameraMovementFromJoystick(const bool bRelativ
 				}
 				else if (Key == EKeys::Gamepad_LeftTriggerAxis)
 				{
-					CameraUserImpulseData->MoveUpDownImpulse -= GetFilteredDelta(UnfilteredDelta, ViewportDeadZoneConstants::STANDARD_DEAD_ZONE, StandardDeadZone) * InConfig.TranslationMultiplier;
+					CameraUserImpulseData->MoveWorldUpDownImpulse -= GetFilteredDelta(UnfilteredDelta, ViewportDeadZoneConstants::STANDARD_DEAD_ZONE, StandardDeadZone) * InConfig.TranslationMultiplier;
 				}
 				else if (Key == EKeys::Gamepad_RightTriggerAxis)
 				{
-					CameraUserImpulseData->MoveUpDownImpulse += GetFilteredDelta(UnfilteredDelta, ViewportDeadZoneConstants::STANDARD_DEAD_ZONE, StandardDeadZone) * InConfig.TranslationMultiplier;
+					CameraUserImpulseData->MoveWorldUpDownImpulse += GetFilteredDelta(UnfilteredDelta, ViewportDeadZoneConstants::STANDARD_DEAD_ZONE, StandardDeadZone) * InConfig.TranslationMultiplier;
 				}
 			}
 		}
@@ -1851,7 +1907,8 @@ void FEditorViewportClient::UpdateCameraMovement( float DeltaTime )
 		// Apply impulse from magnify gesture and reset impulses if we're using WASD keys
 		CameraUserImpulseData->MoveForwardBackwardImpulse = GestureMoveForwardBackwardImpulse;
 		CameraUserImpulseData->MoveRightLeftImpulse = 0.0f;
-		CameraUserImpulseData->MoveUpDownImpulse = 0.0f;
+		CameraUserImpulseData->MoveWorldUpDownImpulse = 0.0f;
+		CameraUserImpulseData->MoveLocalUpDownImpulse = 0.0f;
 		CameraUserImpulseData->ZoomOutInImpulse = 0.0f;
 		CameraUserImpulseData->RotateYawImpulse = 0.0f;
 		CameraUserImpulseData->RotatePitchImpulse = 0.0f;
@@ -1864,8 +1921,10 @@ void FEditorViewportClient::UpdateCameraMovement( float DeltaTime )
 		bool bRightKeyState = false;
 		bool bLeftKeyState = false;
 
-		bool bUpKeyState = false;
-		bool bDownKeyState = false;
+		bool bWorldUpKeyState = false;
+		bool bWorldDownKeyState = false;
+		bool bLocalUpKeyState = false;
+		bool bLocalDownKeyState = false;
 		bool bZoomOutKeyState = false;
 		bool bZoomInKeyState = false;
 
@@ -1882,8 +1941,10 @@ void FEditorViewportClient::UpdateCameraMovement( float DeltaTime )
 			bRightKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().Right->GetActiveChord(ChordIndex)->Key);
 			bLeftKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().Left->GetActiveChord(ChordIndex)->Key);
 
-			bUpKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().Up->GetActiveChord(ChordIndex)->Key);
-			bDownKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().Down->GetActiveChord(ChordIndex)->Key);
+			bWorldUpKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().WorldUp->GetActiveChord(ChordIndex)->Key);
+			bWorldDownKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().WorldDown->GetActiveChord(ChordIndex)->Key);
+			bLocalUpKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().LocalUp->GetActiveChord(ChordIndex)->Key);
+			bLocalDownKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().LocalDown->GetActiveChord(ChordIndex)->Key);
 			bZoomOutKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().FovZoomOut->GetActiveChord(ChordIndex)->Key);
 			bZoomInKeyState |= Viewport->KeyState(FViewportNavigationCommands::Get().FovZoomIn->GetActiveChord(ChordIndex)->Key);
 
@@ -1926,18 +1987,28 @@ void FEditorViewportClient::UpdateCameraMovement( float DeltaTime )
 			CameraUserImpulseData->MoveRightLeftImpulse -= 1.0f;
 		}
 
-		// Up/down
-		if( ( bRemapWASDKeys && bUpKeyState) ||
+		// World up/down
+		if( ( bRemapWASDKeys && bWorldUpKeyState) ||
 			( bUnmodifiedPress && Viewport->KeyState( EKeys::PageUp ) ) ||
 			( bUnmodifiedPress && bUseNumpadCameraControl && ( Viewport->KeyState( EKeys::NumPadNine ) || Viewport->KeyState( EKeys::Add ) ) ) )
 		{
-			CameraUserImpulseData->MoveUpDownImpulse += 1.0f;
+			CameraUserImpulseData->MoveWorldUpDownImpulse += 1.0f;
 		}
-		if( ( bRemapWASDKeys && bDownKeyState) ||
+		if( ( bRemapWASDKeys && bWorldDownKeyState) ||
 			( bUnmodifiedPress && Viewport->KeyState( EKeys::PageDown ) ) ||
 			( bUnmodifiedPress && bUseNumpadCameraControl && ( Viewport->KeyState( EKeys::NumPadSeven ) || Viewport->KeyState( EKeys::Subtract ) ) ) )
 		{
-			CameraUserImpulseData->MoveUpDownImpulse -= 1.0f;
+			CameraUserImpulseData->MoveWorldUpDownImpulse -= 1.0f;
+		}
+
+		// Local up/down
+		if( ( bRemapWASDKeys && bLocalUpKeyState) )
+		{
+			CameraUserImpulseData->MoveLocalUpDownImpulse += 1.0f;
+		}
+		if( ( bRemapWASDKeys && bLocalDownKeyState) )
+		{
+			CameraUserImpulseData->MoveLocalUpDownImpulse -= 1.0f;
 		}
 
 		// Zoom FOV out/in
@@ -1981,7 +2052,7 @@ void FEditorViewportClient::UpdateCameraMovement( float DeltaTime )
 		{
 			FEditorViewportStats::Using(FEditorViewportStats::CAT_PERSPECTIVE_KEYBOARD_WASD);
 		}
-		else if ( CameraUserImpulseData->MoveUpDownImpulse != 0 )
+		else if ( CameraUserImpulseData->MoveWorldUpDownImpulse != 0 || CameraUserImpulseData->MoveLocalUpDownImpulse != 0 )
 		{
 			FEditorViewportStats::Using(FEditorViewportStats::CAT_PERSPECTIVE_KEYBOARD_UP_DOWN);
 		}
@@ -2030,7 +2101,8 @@ void FEditorViewportClient::UpdateCameraMovement( float DeltaTime )
 			(*CameraUserImpulseData).RotateRollVelocityModifier != 0.0f ||
 			(*CameraUserImpulseData).MoveForwardBackwardImpulse != 0.0f ||
 			(*CameraUserImpulseData).MoveRightLeftImpulse != 0.0f ||
-			(*CameraUserImpulseData).MoveUpDownImpulse != 0.0f ||
+			(*CameraUserImpulseData).MoveWorldUpDownImpulse != 0.0f ||
+			(*CameraUserImpulseData).MoveLocalUpDownImpulse != 0.0f ||
 			(*CameraUserImpulseData).ZoomOutInImpulse != 0.0f ||
 			(*CameraUserImpulseData).RotateYawImpulse != 0.0f ||
 			(*CameraUserImpulseData).RotatePitchImpulse != 0.0f ||
@@ -2302,7 +2374,7 @@ void FEditorViewportClient::HandleViewportStatDisabled(const TCHAR* InName)
 		if (SetStatEnabled(InName, false) == 0)
 		{
 			SetShowStats(false);
-			RemoveRealtimeOverride(LOCTEXT("RealtimeOverrideMessage_Stats", "Stats Display"));
+			RemoveRealtimeOverride(LOCTEXT("RealtimeOverrideMessage_Stats", "Stats Display"), /*bCheckMissingOverride*/false);
 		}
 	}
 }
@@ -2504,8 +2576,14 @@ void FEditorViewportClient::InputAxisForOrbit(FViewport* InViewport, const FVect
 {
 	FVector OrbitPoint;
 	bool bHasCustomOrbitPivot = GetPivotForOrbit(OrbitPoint);
-	if ( GetDefault<ULevelEditorViewportSettings>()->bOrbitCameraAroundSelection && IsOrbitRotationMode( InViewport ) && bHasCustomOrbitPivot )
+
+	if ( GetDefault<ULevelEditorViewportSettings>()->bOrbitCameraAroundSelection && IsOrbitRotationMode( InViewport ))
 	{
+		if (bHasCustomOrbitPivot)
+		{
+			DefaultOrbitLocation = OrbitPoint;
+		}
+		
 		// Override the default orbit behavior to allow orbiting around a given pivot
 		// This uses different computations from the default orbit behavior so it must not ToggleOrbitCamera
 		const bool bEnable = false;
@@ -2516,8 +2594,8 @@ void FEditorViewportClient::InputAxisForOrbit(FViewport* InViewport, const FVect
 		const FRotator ViewRotation = GetViewRotation();
 
 		// Compute the look-at and view location centered on the orbit point
-		const FVector LookAtOffset = GetLookAtLocation() - OrbitPoint;
-		const FVector ViewLocationOffset = GetViewLocation() - OrbitPoint;
+		const FVector LookAtOffset = GetLookAtLocation() - DefaultOrbitLocation;
+		const FVector ViewLocationOffset = GetViewLocation() - DefaultOrbitLocation;
 
 		// When the roll is at 180 degrees, it means the view is upside down, so invert the yaw rotation
 		if (ViewRotation.Roll == 180.f)
@@ -2561,12 +2639,12 @@ void FEditorViewportClient::InputAxisForOrbit(FViewport* InViewport, const FVect
 
 		// Set the new rotated look-at
 		FVector RotatedLookAtOffset = DeltaRotationTransform.TransformVector(LookAtOffset);
-		FVector RotatedLookAt = OrbitPoint + RotatedLookAtOffset;
+		FVector RotatedLookAt = DefaultOrbitLocation + RotatedLookAtOffset;
 		SetLookAtLocation(RotatedLookAt);
 
 		// Set the new rotated view location
 		FVector RotatedViewOffset = DeltaRotationTransform.TransformVector(ViewLocationOffset);
-		FVector RotatedViewLocation = OrbitPoint + RotatedViewOffset;
+		FVector RotatedViewLocation = DefaultOrbitLocation + RotatedViewOffset;
 		SetViewLocation(RotatedViewLocation);
 
 		FEditorViewportStats::Using(IsPerspective() ? FEditorViewportStats::CAT_PERSPECTIVE_MOUSE_ORBIT_ROTATION : FEditorViewportStats::CAT_ORTHOGRAPHIC_MOUSE_ORBIT_ROTATION);
@@ -2709,8 +2787,10 @@ bool FEditorViewportClient::IsFlightCameraActive() const
 			|| Viewport->KeyState(FViewportNavigationCommands::Get().Backward->GetActiveChord(ChordIndex)->Key)
 			|| Viewport->KeyState(FViewportNavigationCommands::Get().Left->GetActiveChord(ChordIndex)->Key)
 			|| Viewport->KeyState(FViewportNavigationCommands::Get().Right->GetActiveChord(ChordIndex)->Key)
-			|| Viewport->KeyState(FViewportNavigationCommands::Get().Up->GetActiveChord(ChordIndex)->Key)
-			|| Viewport->KeyState(FViewportNavigationCommands::Get().Down->GetActiveChord(ChordIndex)->Key)
+			|| Viewport->KeyState(FViewportNavigationCommands::Get().WorldUp->GetActiveChord(ChordIndex)->Key)
+			|| Viewport->KeyState(FViewportNavigationCommands::Get().WorldDown->GetActiveChord(ChordIndex)->Key)
+			|| Viewport->KeyState(FViewportNavigationCommands::Get().LocalUp->GetActiveChord(ChordIndex)->Key)
+			|| Viewport->KeyState(FViewportNavigationCommands::Get().LocalDown->GetActiveChord(ChordIndex)->Key)
 			|| Viewport->KeyState(FViewportNavigationCommands::Get().FovZoomIn->GetActiveChord(ChordIndex)->Key)
 			|| Viewport->KeyState(FViewportNavigationCommands::Get().FovZoomOut->GetActiveChord(ChordIndex)->Key)
 			|| Viewport->KeyState(FViewportNavigationCommands::Get().RotateUp->GetActiveChord(ChordIndex)->Key)
@@ -2820,6 +2900,23 @@ FText FEditorViewportClient::GetCurrentVirtualShadowMapVisualizationModeDisplayN
 {
 	checkf(IsViewModeEnabled(VMI_VisualizeVirtualShadowMap), TEXT("In order to call GetCurrentVirtualShadowMapVisualizationMode(), first you must set ViewMode to VMI_VisualizeVirtualShadowMap."));
 	return GetVirtualShadowMapVisualizationData().GetModeDisplayName(CurrentVirtualShadowMapVisualizationMode);
+}
+
+void FEditorViewportClient::ChangeVirtualTextureVisualizationMode(FName InName)
+{
+	SetViewMode(VMI_VisualizeVirtualTexture);
+	CurrentVirtualTextureVisualizationMode = InName;
+}
+
+bool FEditorViewportClient::IsVirtualTextureVisualizationModeSelected(FName InName) const
+{
+	return IsViewModeEnabled(VMI_VisualizeVirtualTexture) && CurrentVirtualTextureVisualizationMode == InName;
+}
+
+FText FEditorViewportClient::GetCurrentVirtualTextureVisualizationModeDisplayName() const
+{
+	checkf(IsViewModeEnabled(VMI_VisualizeVirtualTexture), TEXT("In order to call GetCurrentVirtualTextureVisualizationMode(), first you must set ViewMode to VMI_VisualizeVirtualTexture."));
+	return GetVirtualTextureVisualizationData().GetModeDisplayName(CurrentVirtualTextureVisualizationMode);
 }
 
 void FEditorViewportClient::ChangeActorColorationVisualizationMode(FName InName)
@@ -3054,16 +3151,6 @@ bool FEditorViewportClient::ShouldScaleCameraSpeedByDistance() const
 {
 	return GetDefault<ULevelEditorViewportSettings>()->bUseDistanceScaledCameraSpeed;
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool FEditorViewportClient::InputKey(FViewport* InViewport, int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed, bool bGamepad)
-{
-	FInputKeyEventArgs Args(InViewport, ControllerId, Key, Event);
-	Args.AmountDepressed = AmountDepressed;
-
-	return Internal_InputKey(Args);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool FEditorViewportClient::InputKey(const FInputKeyEventArgs& EventArgs)
 {
@@ -3579,50 +3666,108 @@ void FEditorViewportClient::DrawAxes(FViewport* InViewport, FCanvas* Canvas, con
 
 	const int32 SizeY = InViewport->GetSizeXY().Y / Canvas->GetDPIScale();
 
-	const FIntPoint AxisOrigin( 30, SizeY - 30 );
-	const float AxisSize = 25.f;
+	const FIntPoint AxisOrigin(45.0f, SizeY - 45.0f);
+	const float AxisSize = 25.0f;
 
 	UFont* Font = GEngine->GetSmallFont();
 	int32 XL, YL;
 	StringSize(Font, XL, YL, TEXT("Z"));
 
 	FVector AxisVec;
+	FVector TextVec;
 	FIntPoint AxisEnd;
+	FIntPoint TextCenter;
+	const float TextDistance = 12.0f;
 	FCanvasLineItem LineItem;
+	LineItem.LineThickness = 1.0f;
 	FCanvasTextItem TextItem( FVector2D::ZeroVector, FText::GetEmpty(), Font, FLinearColor::White );
-	if( ( InAxis & EAxisList::X ) ==  EAxisList::X)
+	const FVector2D InsideCenterSize = FVector2D(2, 2);
+	FCanvasTileItem InsideTileItem(FVector2D::ZeroVector, InsideCenterSize, FLinearColor(0.2f, 0.2f, 0.2f));
+	const FVector2D OutsideCenterSize = FVector2D(4, 4);
+	FCanvasTileItem OutsideTileItem(FVector2D::ZeroVector, OutsideCenterSize, FLinearColor(0.05f, 0.05f, 0.05f));
+	
+	auto GetShadowColor = [](const FLinearColor& Color) -> FLinearColor
+		{
+			FLinearColor ColorHSV = Color.LinearRGBToHSV();
+			ColorHSV.B *= .2f;
+			return ColorHSV.HSVToLinearRGB();
+		};
+
+	// If LUF isn't being used, it will automatically translate to its correlating XYZ value
+	const FLinearColor XBaseColor = AxisDisplayInfo::GetAxisColor(EAxisList::Forward);
+	const FLinearColor XShadowColor = GetShadowColor(XBaseColor);
+	const FLinearColor YBaseColor = AxisDisplayInfo::GetAxisColor(EAxisList::Left);
+	const FLinearColor YShadowColor = GetShadowColor(YBaseColor);
+	const FLinearColor ZBaseColor = AxisDisplayInfo::GetAxisColor(EAxisList::Up);
+	const FLinearColor ZShadowColor = GetShadowColor(ZBaseColor);
+
+	auto GetShadowOffset = [this](FIntPoint EndPoint, FIntPoint OriginPoint) -> FIntPoint
+		{
+			int32 X = (FMath::Abs(EndPoint.X - OriginPoint.X) > FMath::Abs(EndPoint.Y - OriginPoint.Y)) ? 0 : 1;
+			int32 Y = (FMath::Abs(EndPoint.X - OriginPoint.X) > FMath::Abs(EndPoint.Y - OriginPoint.Y)) ? 1 : 0;
+			return FIntPoint(X, Y);
+		};
+		
+	if ((InAxis & EAxisList::X) == EAxisList::X || (InAxis & EAxisList::Forward) == EAxisList::Forward)
 	{
 		AxisVec = AxisSize * ViewTM.InverseTransformVector( FVector(1,0,0) );
 		AxisEnd = AxisOrigin + FIntPoint( AxisVec.Y, -AxisVec.Z );
-		LineItem.SetColor( FLinearColor::Red );
-		TextItem.SetColor( FLinearColor::Red );
+		TextVec = (AxisSize + TextDistance) * ViewTM.InverseTransformVector(FVector(1, 0, 0));
+		TextCenter = AxisOrigin + FIntPoint(TextVec.Y, -TextVec.Z);
+		LineItem.SetColor(XShadowColor);
+		LineItem.Draw(Canvas, AxisOrigin + GetShadowOffset(AxisEnd, AxisOrigin), AxisEnd + GetShadowOffset(AxisEnd, AxisOrigin));
+		LineItem.SetColor(XBaseColor);
 		LineItem.Draw( Canvas, AxisOrigin, AxisEnd );
-		TextItem.Text = LOCTEXT("XAxis","X");
-		TextItem.Draw( Canvas, FVector2D(AxisEnd.X + 2, AxisEnd.Y - 0.5*YL) );
+		TextItem.Text = AxisDisplayInfo::GetAxisDisplayNameShort(EAxisList::Forward);
+		TextItem.SetColor(XBaseColor);
+		TextItem.EnableShadow(XShadowColor);
+		TextItem.Draw( Canvas, FVector2D(TextCenter.X - 0.5*XL, TextCenter.Y - 0.5*YL) );
 	}
 
-	if( ( InAxis & EAxisList::Y ) == EAxisList::Y)
+	if ((InAxis & EAxisList::Y) == EAxisList::Y || (InAxis & EAxisList::Left) == EAxisList::Left)
+	{
+		// If we are using the LUF coordinate system, we need to reflect the Y axis
+		if (AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward)
+		{
+			AxisVec = AxisSize * ViewTM.InverseTransformVector(FVector(0, -1, 0));
+			TextVec = (AxisSize + TextDistance) * ViewTM.InverseTransformVector(FVector(0, -1, 0));
+		}
+		else
 	{
 		AxisVec = AxisSize * ViewTM.InverseTransformVector( FVector(0,1,0) );
-		AxisEnd = AxisOrigin + FIntPoint( AxisVec.Y, -AxisVec.Z );
-		LineItem.SetColor( FLinearColor::Green );
-		TextItem.SetColor( FLinearColor::Green );
-		LineItem.Draw( Canvas, AxisOrigin, AxisEnd );
-		TextItem.Text = LOCTEXT("YAxis","Y");
-		TextItem.Draw( Canvas, FVector2D(AxisEnd.X + 2, AxisEnd.Y - 0.5*YL) );
+			TextVec = (AxisSize + TextDistance) * ViewTM.InverseTransformVector(FVector(0, 1, 0));
+		}
 
+		AxisEnd = AxisOrigin + FIntPoint( AxisVec.Y, -AxisVec.Z );
+		TextCenter = AxisOrigin + FIntPoint(TextVec.Y, -TextVec.Z);
+		LineItem.SetColor(YShadowColor);
+		LineItem.Draw(Canvas, AxisOrigin + GetShadowOffset(AxisEnd, AxisOrigin), AxisEnd + GetShadowOffset(AxisEnd, AxisOrigin));
+		LineItem.SetColor(YBaseColor);
+		LineItem.Draw( Canvas, AxisOrigin, AxisEnd );
+		TextItem.Text = AxisDisplayInfo::GetAxisDisplayNameShort(EAxisList::Left);
+		TextItem.SetColor(YBaseColor);
+		TextItem.EnableShadow(YShadowColor);
+		TextItem.Draw( Canvas, FVector2D(TextCenter.X - 0.5*XL, TextCenter.Y - 0.5*YL) );
 	}
 
-	if( ( InAxis & EAxisList::Z ) == EAxisList::Z )
+	if ((InAxis & EAxisList::Z) == EAxisList::Z || (InAxis & EAxisList::Up) == EAxisList::Up)
 	{
 		AxisVec = AxisSize * ViewTM.InverseTransformVector( FVector(0,0,1) );
 		AxisEnd = AxisOrigin + FIntPoint( AxisVec.Y, -AxisVec.Z );
-		LineItem.SetColor( FLinearColor::Blue );
-		TextItem.SetColor( FLinearColor::Blue );
+		TextVec = (AxisSize + TextDistance) * ViewTM.InverseTransformVector(FVector(0, 0, 1));
+		TextCenter = AxisOrigin + FIntPoint(TextVec.Y, -TextVec.Z);
+		LineItem.SetColor(ZShadowColor);
+		LineItem.Draw(Canvas, AxisOrigin + GetShadowOffset(AxisEnd, AxisOrigin), AxisEnd + GetShadowOffset(AxisEnd, AxisOrigin));
+		LineItem.SetColor(ZBaseColor);
 		LineItem.Draw( Canvas, AxisOrigin, AxisEnd );
-		TextItem.Text = LOCTEXT("ZAxis","Z");
-		TextItem.Draw( Canvas, FVector2D(AxisEnd.X + 2, AxisEnd.Y - 0.5*YL) );
+		TextItem.Text = AxisDisplayInfo::GetAxisDisplayNameShort(EAxisList::Up);
+		TextItem.SetColor(ZBaseColor);
+		TextItem.EnableShadow(ZShadowColor);
+		TextItem.Draw( Canvas, FVector2D(TextCenter.X - 0.5*XL, TextCenter.Y - 0.5*YL) );
 	}
+
+	OutsideTileItem.Draw(Canvas, FIntPoint(AxisOrigin.X - FMath::Floor(OutsideCenterSize.X * 0.5), AxisOrigin.Y - FMath::Floor(OutsideCenterSize.Y * 0.5)));
+	InsideTileItem.Draw(Canvas, FIntPoint(AxisOrigin.X - FMath::Floor(InsideCenterSize.X * 0.5), AxisOrigin.Y - FMath::Floor(InsideCenterSize.Y * 0.5) ));
 }
 
 /** Convert the specified number (in cm or unreal units) into a readable string with relevant si units */
@@ -3692,7 +3837,7 @@ void FEditorViewportClient::DrawScaleUnits(FViewport* InViewport, FCanvas* Canva
 	StringSize(Font, TextWidth, TextHeight, *DisplayText);
 
 	// Origin is the bottom left of the scale
-	const FIntPoint StartPoint(80, InViewport->GetSizeXY().Y/Canvas->GetDPIScale() - 30);
+	const FIntPoint StartPoint(130, InViewport->GetSizeXY().Y/Canvas->GetDPIScale() - 45);
 	const FIntPoint EndPoint = StartPoint + (UnitsPerPixel != 0 ? FIntPoint(SegmentWidthUnits / UnitsPerPixel, 0) : FIntPoint(0,0));
 
 	// Sort out the color for the text and widget
@@ -3721,10 +3866,10 @@ void FEditorViewportClient::OnOrthoZoom( const struct FInputEventState& InputSta
 	FKey Key = InputState.GetKey();
 
 	// Scrolling the mousewheel up/down zooms the orthogonal viewport in/out.
-	int32 Delta = 25 * Scale;
+	float NewOrthoRatio = 1 + ((25 * Scale) / CAMERA_ZOOM_DAMPEN);
 	if( Key == EKeys::MouseScrollUp || Key == EKeys::Add )
 	{
-		Delta *= -1;
+		NewOrthoRatio = 1 / NewOrthoRatio;
 	}
 
 	//Extract current state
@@ -3751,24 +3896,25 @@ void FEditorViewportClient::OnOrthoZoom( const struct FInputEventState& InputSta
 		}
 		int32 DeltaFromCenterX = -(CenterX - (ViewportWidth>>1));
 		int32 DeltaFromCenterY =  (CenterY - (ViewportHeight>>1));
+		const bool bIsUsingLUFCoordinates = AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward;
 		switch( GetViewportType() )
 		{
-		case LVT_OrthoXY:
-			OldOffsetFromCenter.Set(DeltaFromCenterX, -DeltaFromCenterY, 0.0f);
+		case LVT_OrthoTop:
+			OldOffsetFromCenter.Set(DeltaFromCenterX, bIsUsingLUFCoordinates ? DeltaFromCenterY : -DeltaFromCenterY, 0.0f);
 			break;
-		case LVT_OrthoXZ:
+		case LVT_OrthoLeft:
 			OldOffsetFromCenter.Set(DeltaFromCenterX, 0.0f, DeltaFromCenterY);
 			break;
-		case LVT_OrthoYZ:
+		case LVT_OrthoBack:
 			OldOffsetFromCenter.Set(0.0f, DeltaFromCenterX, DeltaFromCenterY);
 			break;
-		case LVT_OrthoNegativeXY:
-			OldOffsetFromCenter.Set(-DeltaFromCenterX, -DeltaFromCenterY, 0.0f);
+		case LVT_OrthoBottom:
+			OldOffsetFromCenter.Set(-DeltaFromCenterX, bIsUsingLUFCoordinates ? DeltaFromCenterY : -DeltaFromCenterY, 0.0f);
 			break;
-		case LVT_OrthoNegativeXZ:
+		case LVT_OrthoRight:
 			OldOffsetFromCenter.Set(-DeltaFromCenterX, 0.0f, DeltaFromCenterY);
 			break;
-		case LVT_OrthoNegativeYZ:
+		case LVT_OrthoFront:
 			OldOffsetFromCenter.Set(0.0f, -DeltaFromCenterX, DeltaFromCenterY);
 			break;
 		case LVT_OrthoFreelook:
@@ -3783,7 +3929,7 @@ void FEditorViewportClient::OnOrthoZoom( const struct FInputEventState& InputSta
 	const float OldUnitsPerPixel = GetOrthoUnitsPerPixel(Viewport);
 
 	//update zoom based on input
-	const float Zoom = GetOrthoZoom() + (GetOrthoZoom() / CAMERA_ZOOM_DAMPEN) * Delta;
+	const float Zoom = GetOrthoZoom() * NewOrthoRatio;
 	SetOrthoZoom( FMath::Clamp<float>( Zoom, GetMinimumOrthoZoom(), MAX_ORTHOZOOM ) );
 
 	if (bCenterZoomAroundCursor)
@@ -4094,7 +4240,7 @@ void FEditorViewportClient::SetupViewForRendering(FSceneViewFamily& ViewFamily, 
 		View.DiffuseOverrideParameter = FVector4f(0.f, 0.f, 0.f, 0.f);
 		View.SpecularOverrideParameter = FVector4f(1, 1, 1, 0.0f);
 		View.NormalOverrideParameter = FVector4f(0, 0, 1, 0.0f);
-		View.RoughnessOverrideParameter = FVector2D(0.0f, 0.0f);
+		View.RoughnessOverrideParameter = FVector2f(0.0f, 0.0f);
 	}
 
 	if (!ViewFamily.EngineShowFlags.Diffuse)
@@ -4107,12 +4253,23 @@ void FEditorViewportClient::SetupViewForRendering(FSceneViewFamily& ViewFamily, 
 		View.SpecularOverrideParameter = FVector4f(0.f, 0.f, 0.f, 0.f);
 	}
 
+	if (!ViewFamily.EngineShowFlags.MaterialNormal)
+	{
+		View.NormalOverrideParameter = FVector4f(0.0f, 0.0f, 1.0f, 0.0f);
+	}
+
+	if (!ViewFamily.EngineShowFlags.MaterialAmbientOcclusion)
+	{
+		View.AmbientOcclusionOverrideParameter = FVector2f(1.0f, 0.0f);
+	}
+
 	View.CurrentBufferVisualizationMode = CurrentBufferVisualizationMode;
 	View.CurrentNaniteVisualizationMode = CurrentNaniteVisualizationMode;
 	View.CurrentLumenVisualizationMode = CurrentLumenVisualizationMode;
 	View.CurrentSubstrateVisualizationMode = CurrentSubstrateVisualizationMode;
 	View.CurrentGroomVisualizationMode = CurrentGroomVisualizationMode;
 	View.CurrentVirtualShadowMapVisualizationMode = CurrentVirtualShadowMapVisualizationMode;
+	View.CurrentVirtualTextureVisualizationMode = CurrentVirtualTextureVisualizationMode;
 	View.CurrentGPUSkinCacheVisualizationMode = CurrentGPUSkinCacheVisualizationMode;
 	View.CurrentRayTracingDebugVisualizationMode = CurrentRayTracingDebugVisualizationMode;
 
@@ -4151,11 +4308,11 @@ void FEditorViewportClient::SetupViewForRendering(FSceneViewFamily& ViewFamily, 
 		// Ready to send a request
 		FSceneInterface *SceneInterface = GetScene();
 
-		FVector2D InspectViewportUV(
-			(InspectViewportPos.X + 0.5f) / float(View.UnscaledViewRect.Width()),
-			(InspectViewportPos.Y + 0.5f) / float(View.UnscaledViewRect.Height()));
+		FVector2f InspectViewportUV = FVector2f(InspectViewportPos.X + 0.5f, InspectViewportPos.Y + 0.5f);
+		InspectViewportUV -= FVector2f(View.UnscaledViewRect.Min); // Offset for aspect ratio constrained viewports
+		InspectViewportUV /= FVector2f(View.UnscaledViewRect.Size());
 
-		PixelInspectorModule.CreatePixelInspectorRequest(InspectViewportUV, View.State->GetViewKey(), SceneInterface, bInGameViewMode, View.State->GetPreExposure());
+		PixelInspectorModule.CreatePixelInspectorRequest(FDeprecateSlateVector2D(InspectViewportUV), View.State->GetViewKey(), SceneInterface, bInGameViewMode, View.State->GetPreExposure());
 	}
 	else if (!View.bUsePixelInspector && CurrentMousePos != FIntPoint(-1, -1))
 	{
@@ -4216,6 +4373,12 @@ void FEditorViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 
 	ViewFamily.EngineShowFlags = UseEngineShowFlags;
 
+	// Set the view hit proxies flag as early as possible so that view extensions can check whether they render 
+	if (Canvas->IsHitTesting())
+	{
+		ViewFamily.EngineShowFlags.SetHitProxies(1);
+	}
+
 	ViewFamily.bIsHDR = Viewport->IsHDRViewport();
 	
 	// The view is in focus if it is currently in editing
@@ -4252,7 +4415,7 @@ void FEditorViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 	const bool bVisualizeBufferEnabled = CurrentViewMode == VMI_VisualizeBuffer && CurrentBufferVisualizationMode != NAME_None;
 	const bool bRayTracingDebugEnabled = CurrentViewMode == VMI_RayTracingDebug && CurrentRayTracingDebugVisualizationMode != NAME_None;
 	const bool bVisualizeGPUSkinCache = CurrentViewMode == VMI_VisualizeGPUSkinCache && CurrentGPUSkinCacheVisualizationMode != NAME_None;
-	const bool bCanDisableTonemapper = bVisualizeBufferEnabled || bVisualizeGPUSkinCache || (bRayTracingDebugEnabled && !FRayTracingDebugVisualizationMenuCommands::DebugModeShouldBeTonemapped(CurrentRayTracingDebugVisualizationMode));
+	const bool bCanDisableTonemapper = bVisualizeBufferEnabled || bVisualizeGPUSkinCache || (bRayTracingDebugEnabled && !GetRayTracingVisualizationData().GetModeTonemapped(CurrentRayTracingDebugVisualizationMode));
 	
 	EngineShowFlagOverride(ESFIM_Editor, ViewFamily.ViewMode, ViewFamily.EngineShowFlags, bCanDisableTonemapper);
 	EngineShowFlagOrthographicOverride(IsPerspective(), ViewFamily.EngineShowFlags);
@@ -4262,6 +4425,11 @@ void FEditorViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 	ViewFamily.ExposureSettings = ExposureSettings;
 
 	ViewFamily.LandscapeLODOverride = LandscapeLODOverride;
+	// Landscape brushes don't play well with TAA : 
+	if (GLandscapeEditModeActive && GetDefault<ULandscapeSettings>()->ShouldDisableTemporalAntiAliasingInLandscapeMode())
+	{
+		ViewFamily.EngineShowFlags.SetTemporalAA(false);
+	}
 
 	// Setup the screen percentage and upscaling method for the view family.
 	{
@@ -4356,16 +4524,11 @@ void FEditorViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 
 	// Remove temporary debug lines.
 	// Possibly a hack. Lines may get added without the scene being rendered etc.
-	if (World && World->LineBatcher != NULL && (World->LineBatcher->BatchedLines.Num() || World->LineBatcher->BatchedPoints.Num() || World->LineBatcher->BatchedMeshes.Num() ) )
+	if (World)
 	{
-		World->LineBatcher->Flush();
+		constexpr const UWorld::ELineBatcherType LineBatchersToFlush[] = { UWorld::ELineBatcherType::World, UWorld::ELineBatcherType::Foreground };
+		World->FlushLineBatchers(LineBatchersToFlush);
 	}
-
-	if (World && World->ForegroundLineBatcher != NULL && (World->ForegroundLineBatcher->BatchedLines.Num() || World->ForegroundLineBatcher->BatchedPoints.Num() || World->ForegroundLineBatcher->BatchedMeshes.Num() ) )
-	{
-		World->ForegroundLineBatcher->Flush();
-	}
-
 
 	// Draw the widget.
 	if (Widget && bShowWidget)
@@ -4375,73 +4538,56 @@ void FEditorViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 
 	// Axes indicators
 	const bool bShouldDrawAxes = (bDrawAxes && !ViewFamily.EngineShowFlags.Game) || (bDrawAxesGame && ViewFamily.EngineShowFlags.Game);
-	if (bShouldDrawAxes && !GLevelEditorModeTools().IsViewportUIHidden() && !IsVisualizeCalibrationMaterialEnabled())
+	const bool bIsViewportUIHidden = ModeTools && ModeTools->IsViewportUIHidden();
+	const EAxisList::Type AxisDisplayCoordinateSystem = AxisDisplayInfo::GetAxisDisplayCoordinateSystem();
+
+	auto DrawAxesInOrthoViewport = [this, AxisDisplayCoordinateSystem, Canvas, View](FRotator Rotator, EAxisList::Type AxisType)
+		{
+			DrawAxes(Viewport, Canvas, &Rotator, AxisType);
+
+			if (View)
+			{
+				DrawScaleUnits(Viewport, Canvas, *View);
+			}
+		};
+
+	if (bShouldDrawAxes && !bIsViewportUIHidden && !IsVisualizeCalibrationMaterialEnabled())
 	{
 		switch (GetViewportType())
 		{
 		case LVT_OrthoXY:
 			{
-				const FRotator XYRot(-90.0f, -90.0f, 0.0f);
-				DrawAxes(Viewport, Canvas, &XYRot, EAxisList::XY);
-				if (View)
-				{
-					DrawScaleUnits(Viewport, Canvas, *View);
-				}
+				DrawAxesInOrthoViewport(FRotator(-90.0f, -90.0f, -90.0f), EAxisList::LF);
 				break;
 			}
 		case LVT_OrthoXZ:
 			{
-				const FRotator XZRot(0.0f, -90.0f, 0.0f);
-				DrawAxes(Viewport, Canvas, &XZRot, EAxisList::XZ);
-				if (View)
-				{
-					DrawScaleUnits(Viewport, Canvas, *View);
-				}
+				DrawAxesInOrthoViewport(FRotator(0.0f, -90.0f, 0.0f), EAxisList::UF);
 				break;
 			}
 		case LVT_OrthoYZ:
 			{
-				const FRotator YZRot(0.0f, 0.0f, 0.0f);
-				DrawAxes(Viewport, Canvas, &YZRot, EAxisList::YZ);
-				if (View)
-				{
-					DrawScaleUnits(Viewport, Canvas, *View);
-				}
+				DrawAxesInOrthoViewport(FRotator(0.0f, 0.0f, 0.0f), EAxisList::LU);
 				break;
 			}
 		case LVT_OrthoNegativeXY:
 			{
-				const FRotator XYRot(90.0f, 90.0f, 0.0f);
-				DrawAxes(Viewport, Canvas, &XYRot, EAxisList::XY);
-				if (View)
-				{
-					DrawScaleUnits(Viewport, Canvas, *View);
-				}
+				DrawAxesInOrthoViewport(FRotator(90.0f, 90.0f, 90.0f), EAxisList::LF);
 				break;
 			}
 		case LVT_OrthoNegativeXZ:
 			{
-				const FRotator XZRot(0.0f, 90.0f, 0.0f);
-				DrawAxes(Viewport, Canvas, &XZRot, EAxisList::XZ);
-				if (View)
-				{
-					DrawScaleUnits(Viewport, Canvas, *View);
-				}
+				DrawAxesInOrthoViewport(FRotator(0.0f, 90.0f, 0.0f), EAxisList::UF);
 				break;
 			}
 		case LVT_OrthoNegativeYZ:
 			{
-				const FRotator YZRot(0.0f, 180.0f, 0.0f);
-				DrawAxes(Viewport, Canvas, &YZRot, EAxisList::YZ);
-				if (View)
-				{
-					DrawScaleUnits(Viewport, Canvas, *View);
-				}
+				DrawAxesInOrthoViewport(FRotator(0.0f, 180.0f, 0.0f), EAxisList::LU);
 				break;
 			}
 		default:
 			{
-				DrawAxes(Viewport, Canvas);
+				DrawAxes(Viewport, Canvas, nullptr, AxisDisplayCoordinateSystem);
 				break;
 			}
 		}
@@ -4653,22 +4799,22 @@ FVector FEditorViewportClient::TranslateDelta( FKey InKey, float InDelta, bool I
 				{
 					switch( GetViewportType() )
 					{
-					case LVT_OrthoXY:
-						vec.Y *= -1.0f;
+					case LVT_OrthoTop:
+						vec = FVector (-Y * UnitsPerPixel, -X * UnitsPerPixel, 0.0f);
 						break;
-					case LVT_OrthoXZ:
+					case LVT_OrthoLeft:
 						vec = FVector(X * UnitsPerPixel, 0.f, Y * UnitsPerPixel);
 						break;
-					case LVT_OrthoYZ:
+					case LVT_OrthoBack:
 						vec = FVector(0.f, X * UnitsPerPixel, Y * UnitsPerPixel);
 						break;
- 					case LVT_OrthoNegativeXY:
- 						vec = FVector(-X * UnitsPerPixel, -Y * UnitsPerPixel, 0.0f);
+ 					case LVT_OrthoBottom:
+ 						vec = FVector(-Y * UnitsPerPixel, X * UnitsPerPixel, 0.0f);
  						break;
-					case LVT_OrthoNegativeXZ:
+					case LVT_OrthoRight:
 						vec = FVector(-X * UnitsPerPixel, 0.f, Y * UnitsPerPixel);
 						break;
-					case LVT_OrthoNegativeYZ:
+					case LVT_OrthoFront:
 						vec = FVector(0.f, -X * UnitsPerPixel, Y * UnitsPerPixel);
 						break;
 					case LVT_OrthoFreelook:
@@ -4700,20 +4846,16 @@ FVector FEditorViewportClient::TranslateDelta( FKey InKey, float InDelta, bool I
 	return vec;
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool FEditorViewportClient::InputAxis(FViewport* InViewport, int32 ControllerId, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
+bool FEditorViewportClient::InputAxis(const FInputKeyEventArgs& Args)
 {
-	FInputDeviceId DeviceID = INPUTDEVICEID_NONE;
-	FPlatformUserId UserId = FGenericPlatformMisc::GetPlatformUserForUserIndex(ControllerId);
-	IPlatformInputDeviceMapper::Get().RemapControllerIdToPlatformUserAndDevice(ControllerId, UserId, DeviceID);
-	
-	return Internal_InputAxis(InViewport, DeviceID, Key, Delta, DeltaTime, NumSamples, bGamepad);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-bool FEditorViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId DeviceID, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
-{
-	return Internal_InputAxis(InViewport, DeviceID, Key, Delta, DeltaTime, NumSamples, bGamepad);
+	return Internal_InputAxis(
+		Args.Viewport,
+		Args.InputDevice,
+		Args.Key,
+		Args.AmountDepressed,
+		Args.DeltaTime,
+		Args.NumSamples,
+		Args.IsGamepad());
 }
 
 bool FEditorViewportClient::Internal_InputAxis(FViewport* InViewport, FInputDeviceId DeviceID, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
@@ -4791,7 +4933,7 @@ static float AdjustGestureCameraRotation(float Delta, float AdjustLimit, float D
 	return bIsUsingTrackpad ? Delta : FMath::Clamp(Delta, -DeltaCutoff, DeltaCutoff);
 }
 
-bool FEditorViewportClient::InputGesture(FViewport* InViewport, EGestureEvent GestureType, const FVector2D& GestureDelta, bool bIsDirectionInvertedFromDevice)
+bool FEditorViewportClient::InputGesture(FViewport* InViewport, const FInputDeviceId DeviceId, EGestureEvent GestureType, const FVector2D& GestureDelta, bool bIsDirectionInvertedFromDevice, const uint64 Timestamp)
 {
 	if (bDisableInput)
 	{
@@ -5120,7 +5262,7 @@ bool FEditorViewportClient::ShouldOrbitCamera() const
 
 		if (!GetDefault<ULevelEditorViewportSettings>()->bUseUE3OrbitControls)
 		{
-			bDesireOrbit = IsAltPressed() && !IsCtrlPressed() && !IsShiftPressed();
+			bDesireOrbit = (IsAltPressed() && !ModeTools->HasOngoingTransform()) && !IsCtrlPressed() && !IsShiftPressed();
 		}
 		else
 		{
@@ -5362,9 +5504,10 @@ void FEditorViewportClient::SetCurrentWidgetAxis(EAxisList::Type InAxis)
 
 void FEditorViewportClient::AdjustTransformWidgetSize(const int32 SizeDelta)
 {
-	 ULevelEditorViewportSettings &ViewportSettings = *GetMutableDefault<ULevelEditorViewportSettings>();
-	 ViewportSettings.TransformWidgetSizeAdjustment = FMath::Clamp(ViewportSettings.TransformWidgetSizeAdjustment + SizeDelta, -10, 150);
-	 ViewportSettings.PostEditChange();
+	 if (UTransformGizmoEditorSettings* TransformEditorSettings = GetMutableDefault<UTransformGizmoEditorSettings>())
+	 {
+		 TransformEditorSettings->SetTransformGizmoSize(FMath::Clamp(TransformEditorSettings->TransformGizmoSize + SizeDelta, -10.0f, 150.0f));
+	 }
 }
 
 float FEditorViewportClient::GetNearClipPlane() const
@@ -5425,7 +5568,8 @@ void FEditorViewportClient::ShowWidget(const bool bShow)
 
 void FEditorViewportClient::MoveViewportCamera(const FVector& InDrag, const FRotator& InRot, bool bDollyCamera)
 {
-	switch( GetViewportType() )
+	const ELevelViewportType EffectiveViewportType = GetViewportType();
+	switch( EffectiveViewportType )
 	{
 	case LVT_OrthoXY:
 	case LVT_OrthoXZ:
@@ -5440,12 +5584,18 @@ void FEditorViewportClient::MoveViewportCamera(const FVector& InDrag, const FRot
 
 			if( ( LeftMouseButtonDown || bIsUsingTrackpad ) && RightMouseButtonDown )
 			{
-				const float Zoom = GetOrthoZoom() + (GetOrthoZoom() / CAMERA_ZOOM_DAMPEN) * InDrag.Z;
+				float NewOrthoRatio = 1 + (FMath::Abs(InDrag.Z) / CAMERA_ZOOM_DAMPEN);
+				if ( InDrag.Z < 0 )
+				{
+					NewOrthoRatio = 1 / NewOrthoRatio;
+				}
+				const float Zoom = GetOrthoZoom() * NewOrthoRatio;
 				SetOrthoZoom( FMath::Clamp<float>( Zoom, GetMinimumOrthoZoom(), MAX_ORTHOZOOM ) );
 			}
 			else
 			{
-				SetViewLocation( GetViewLocation() + InDrag );
+				const FVector ViewLocationAdjustment = InDrag;
+				SetViewLocation( GetViewLocation() + ViewLocationAdjustment );
 			}
 
 			// Update any linked orthographic viewports.
@@ -6570,6 +6720,11 @@ float FEditorViewportClient::UpdateViewportClientWindowDPIScale() const
 	return DPIScale;
 }
 
+FMatrix FEditorViewportClient::CalcViewRotationMatrixForControllingActorView(const FRotator& InViewRotation) const
+{
+	return FInverseRotationMatrix(InViewRotation);
+}
+
 FMatrix FEditorViewportClient::CalcViewRotationMatrix(const FRotator& InViewRotation) const
 {
 	const FViewportCameraTransform& ViewTransform = GetViewTransform();
@@ -6716,8 +6871,10 @@ void FViewportNavigationCommands::RegisterCommands()
 	UI_COMMAND(Left, "Left", "Moves the camera Left", EUserInterfaceActionType::Button, FInputChord(EKeys::A));
 	UI_COMMAND(Right, "Right", "Moves the camera Right", EUserInterfaceActionType::Button, FInputChord(EKeys::D));
 
-	UI_COMMAND(Up, "Up", "Moves the camera Up", EUserInterfaceActionType::Button, FInputChord(EKeys::E));
-	UI_COMMAND(Down, "Down", "Moves the camera Down", EUserInterfaceActionType::Button, FInputChord(EKeys::Q));
+	UI_COMMAND(WorldUp, "World Up", "Moves the camera Up in world space", EUserInterfaceActionType::Button, FInputChord(EKeys::E));
+	UI_COMMAND(WorldDown, "World Down", "Moves the camera Down in world space", EUserInterfaceActionType::Button, FInputChord(EKeys::Q));
+	UI_COMMAND(LocalUp, "Local Up", "Moves the camera Up in local space", EUserInterfaceActionType::Button, FInputChord(EKeys::R));
+	UI_COMMAND(LocalDown, "Local Down", "Moves the camera Down in local space", EUserInterfaceActionType::Button, FInputChord(EKeys::F));
 
 	UI_COMMAND(FovZoomIn, "FOV Zoom In", "Narrows the camers FOV", EUserInterfaceActionType::Button, FInputChord(EKeys::C));
 	UI_COMMAND(FovZoomOut, "FOV Zoom Out", "Widens the camera FOV", EUserInterfaceActionType::Button, FInputChord(EKeys::Z));

@@ -20,7 +20,7 @@ namespace mu
 	//! It only converts position and normal data.
 	//! Reference version, that can be optimized with some assumptions on how Vertex IDs are generated.
 	//---------------------------------------------------------------------------------------------
-	inline TSharedPtr<UE::Geometry::FDynamicMesh3> MutableToDynamicMesh(const Mesh* MutableMesh, TArray<int>& VertexMutableToDyn)
+	inline TSharedPtr<UE::Geometry::FDynamicMesh3> MutableToDynamicMesh(const FMesh* MutableMesh, TArray<int>& VertexMutableToDyn)
 	{
 		if (!MutableMesh)
 		{
@@ -41,8 +41,8 @@ namespace mu
 			TriangleMutableToDyn.SetNum(TriangleCount);
 
 			// \TODO: Simple but inefficient
-			UntypedMeshBufferIteratorConst ItPosition(MutableMesh->GetVertexBuffers(), MBS_POSITION);
-			UntypedMeshBufferIteratorConst ItNormal(MutableMesh->GetVertexBuffers(), MBS_NORMAL);
+			UntypedMeshBufferIteratorConst ItPosition(MutableMesh->GetVertexBuffers(), EMeshBufferSemantic::Position);
+			UntypedMeshBufferIteratorConst ItNormal(MutableMesh->GetVertexBuffers(), EMeshBufferSemantic::Normal);
 			for (int32 VertexIndex = 0; VertexIndex < VertexCount; ++VertexIndex)
 			{
 				FVector3d Position = ItPosition.GetAsVec3d();
@@ -55,7 +55,7 @@ namespace mu
 				VertexMutableToDyn[VertexIndex] = DynId;
 			}
 
-			UntypedMeshBufferIteratorConst ItIndices(MutableMesh->GetIndexBuffers(), MBS_VERTEXINDEX);
+			UntypedMeshBufferIteratorConst ItIndices(MutableMesh->GetIndexBuffers(), EMeshBufferSemantic::VertexIndex);
 			for (int32 TriangleIndex = 0; TriangleIndex < TriangleCount; ++TriangleIndex)
 			{
 				UE::Geometry::FIndex3i Triangle;
@@ -78,13 +78,13 @@ namespace mu
 	//---------------------------------------------------------------------------------------------
 	//! Apply an example geometric operation (twist)
 	//---------------------------------------------------------------------------------------------
-	inline void UpdateMutableMesh(Mesh* MutableMesh, const UE::Geometry::FDynamicMesh3* DynMesh, const TArray<int>& VertexMutableToDyn)
+	inline void UpdateMutableMesh(FMesh* MutableMesh, const UE::Geometry::FDynamicMesh3* DynMesh, const TArray<int>& VertexMutableToDyn)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(DynamicMeshToMutable);
 
 		// \TODO: Simple but inefficient
-		UntypedMeshBufferIterator ItPosition(MutableMesh->GetVertexBuffers(), MBS_POSITION);
-		UntypedMeshBufferIterator ItNormal(MutableMesh->GetVertexBuffers(), MBS_NORMAL);
+		UntypedMeshBufferIterator ItPosition(MutableMesh->GetVertexBuffers(), EMeshBufferSemantic::Position);
+		UntypedMeshBufferIterator ItNormal(MutableMesh->GetVertexBuffers(), EMeshBufferSemantic::Normal);
 		
 		int32 VertexCount = MutableMesh->GetVertexCount();
 		for (int32 VertexIndex = 0; VertexIndex < VertexCount; ++VertexIndex)
@@ -105,7 +105,7 @@ namespace mu
     //---------------------------------------------------------------------------------------------
     //! Apply an example geometric operation (twist)
     //---------------------------------------------------------------------------------------------
-    inline void MeshGeometryOperation(Mesh* Result, const Mesh* MeshA, const Mesh* MeshB, float ScalarA, float ScalarB, bool& bOutSuccess)
+    inline void MeshGeometryOperation(FMesh* Result, const FMesh* MeshA, const FMesh* MeshB, float ScalarA, float ScalarB, bool& bOutSuccess)
     {
 		MUTABLE_CPUPROFILER_SCOPE(MeshGeometryOperation);
 		bOutSuccess = true;

@@ -226,7 +226,7 @@ class IOnlineIdentity
 {
 
 protected:
-	ONLINESUBSYSTEM_API IOnlineIdentity() {};
+	IOnlineIdentity() {};
 
 public:
 
@@ -258,7 +258,7 @@ public:
 		NetworkConnectionUnavailable =	1 << 10,
 	};
 
-	ONLINESUBSYSTEM_API virtual ~IOnlineIdentity() {};
+	virtual ~IOnlineIdentity() {};
 
 	/**
 	 * Delegate called when a player logs in/out
@@ -556,8 +556,3 @@ ONLINESUBSYSTEM_API FString ToDebugString(IOnlineIdentity::EPrivilegeResults Pri
 ONLINESUBSYSTEM_API FString ToDebugString(EUserPrivileges::Type UserPrivilege);
 
 ONLINESUBSYSTEM_API FString ToDebugString(const FControllerPairingChangedUserInfo& ControllerPairingChangedUserInfo);
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "OnlineIdentityErrors.h"
-#endif

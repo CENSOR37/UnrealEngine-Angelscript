@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Core/CameraContextDataTable.h"
 #include "Core/CameraObjectRtti.h"
 #include "Core/CameraPose.h"
 #include "Core/CameraRigEvaluationInfo.h"
@@ -40,7 +41,7 @@ enum class ECameraNodeEvaluatorFlags
 	NeedsSerialize = 1 << 1,
 	SupportsOperations = 1 << 2,
 
-	Default = NeedsSerialize
+	Default = NeedsParameterUpdate | NeedsSerialize | SupportsOperations
 };
 ENUM_CLASS_FLAGS(ECameraNodeEvaluatorFlags)
 
@@ -57,7 +58,7 @@ struct FCameraNodeEvaluatorBuildParams
 	{}
 
 	/** Builds an evaluator for the given camera node. */
-	FCameraNodeEvaluator* BuildEvaluator(const UCameraNode* InNode) const;
+	GAMEPLAYCAMERAS_API FCameraNodeEvaluator* BuildEvaluator(const UCameraNode* InNode) const;
 
 	/** Builds an evaluator for the given camera node, and down-cast it to the given type. */
 	template<typename EvaluatorType>
@@ -132,8 +133,15 @@ enum class ECameraNodeEvaluationType
 {
 	/** Normal evaluation. */
 	Standard,
+	/** View rotation evaluation. */
+	ViewRotationPreview,
 	/** Evaluation for IK aiming. */
-	IK
+	IK,
+
+#if WITH_EDITOR
+	/** Evaluation for editor preview. */
+	EditorPreview
+#endif  // WITH_EDITOR
 };
 
 /**
@@ -151,6 +159,12 @@ struct FCameraNodeEvaluationParams
 	ECameraNodeEvaluationType EvaluationType = ECameraNodeEvaluationType::Standard;
 	/** Whether this is the first evaluation of this camera node hierarchy. */
 	bool bIsFirstFrame = false;
+
+	bool IsStatelessEvaluation() const
+	{
+		return EvaluationType == ECameraNodeEvaluationType::IK ||
+			EvaluationType == ECameraNodeEvaluationType::ViewRotationPreview;
+	}
 };
 
 /**
@@ -163,6 +177,9 @@ struct GAMEPLAYCAMERAS_API FCameraNodeEvaluationResult
 
 	/** The variable table. */
 	FCameraVariableTable VariableTable;
+
+	/** The context data table. */
+	FCameraContextDataTable ContextDataTable;
 
 	/** The list of joints in the current camera rig. */
 	FCameraRigJoints CameraRigJoints;
@@ -181,14 +198,39 @@ public:
 	/** Reset this result to its default (non-valid) state.  */
 	void Reset();
 
+	/** Reset all written-this-frame flags on the camera pose and tables. */
+	void ResetFrameFlags();
+
 	/** Override this result with the given other result. */
-	void OverrideAll(const FCameraNodeEvaluationResult& OtherResult);
+	void OverrideAll(const FCameraNodeEvaluationResult& OtherResult, bool bIncludePrivateValues = false);
 
 	/** Interpolate this result towards the other given result. */
-	void LerpAll(const FCameraNodeEvaluationResult& ToResult, float BlendFactor);
+	void LerpAll(const FCameraNodeEvaluationResult& ToResult, float BlendFactor, bool bIncludePrivateValues = false);
 
 	/** Serializes this result to the given archive. */
 	void Serialize(FArchive& Ar);
+
+public:
+
+	/** Collects objects from the context data table. */
+	void AddReferencedObjects(FReferenceCollector& Collector);
+
+#if WITH_EDITOR || UE_GAMEPLAY_CAMERAS_DEBUG
+
+public:
+
+	// Internal API.
+
+	void AddCameraPoseTrailPointIfNeeded();
+	void AddCameraPoseTrailPointIfNeeded(const FVector3d& Point);
+	void AppendCameraPoseLocationTrail(const FCameraNodeEvaluationResult& InResult);
+	TConstArrayView<FVector3d> GetCameraPoseLocationTrail() const;
+
+private:
+
+	TArray<FVector3d> CameraPoseLocationTrail;
+
+#endif  // WITH_EDITOR || UE_GAMEPLAY_CAMERAS_DEBUG
 };
 
 /**
@@ -208,6 +250,17 @@ struct FCameraOperationParams
 struct GAMEPLAYCAMERAS_API FCameraNodeEvaluatorSerializeParams
 {
 };
+
+#if WITH_EDITOR
+
+/**
+ * Parameter structure for drawing editor preview.
+ */
+struct FCameraEditorPreviewDrawParams
+{
+};
+
+#endif  // WITH_EDITOR
 
 /**
  * Base class for objects responsible for running a camera node.
@@ -237,7 +290,7 @@ public:
 	void UpdateParameters(const FCameraBlendedParameterUpdateParams& Params, FCameraBlendedParameterUpdateResult& OutResult);
 
 	/** Run this evaluator. */
-	void Run(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult);
+	GAMEPLAYCAMERAS_API void Run(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult);
 
 	/** Execute an IK operation. */
 	void ExecuteOperation(const FCameraOperationParams& Params, FCameraOperation& Operation);
@@ -258,6 +311,10 @@ public:
 		return Cast<CameraNodeType>(PrivateCameraNode);
 	}
 
+#if WITH_EDITOR
+	void DrawEditorPreview(const FCameraEditorPreviewDrawParams& Params, FCameraDebugRenderer& Renderer);
+#endif  // WITH_EDITOR
+
 #if UE_GAMEPLAY_CAMERAS_DEBUG
 	/** Called to create debug blocks for this node evaluator. */
 	void BuildDebugBlocks(const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder);
@@ -270,11 +327,18 @@ public:
 
 protected:
 
-	/** Adds flags for this evaluator. */
-	void AddNodeEvaluatorFlags(ECameraNodeEvaluatorFlags InFlags);
-
-	/** Sets the flags for this evaluator. */
+	/**
+	 * Sets the flags for this evaluator.
+	 * Can be called from the constructor, or during OnInitialize().
+	 */
 	void SetNodeEvaluatorFlags(ECameraNodeEvaluatorFlags InFlags);
+
+	/**
+	 * Adds flags for this evaluator.
+	 * Evaluators default to having all flags enabled, so this is mostly only for re-adding a
+	 * flag that was removed by a base class.
+	 */
+	void AddNodeEvaluatorFlags(ECameraNodeEvaluatorFlags InFlags);
 
 protected:
 
@@ -313,10 +377,23 @@ protected:
 	 */
 	GAMEPLAYCAMERAS_API virtual void OnSerialize(const FCameraNodeEvaluatorSerializeParams& Params, FArchive& Ar) {}
 
+#if WITH_EDITOR
+	GAMEPLAYCAMERAS_API virtual void OnDrawEditorPreview(const FCameraEditorPreviewDrawParams& Params, FCameraDebugRenderer& Renderer) {}
+#endif  // WITH_EDITOR
+
 #if UE_GAMEPLAY_CAMERAS_DEBUG
 	/** Called to create debug blocks for this node evaluator. */
 	GAMEPLAYCAMERAS_API virtual void OnBuildDebugBlocks(const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder);
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG
+
+#if WITH_EDITOR || UE_GAMEPLAY_CAMERAS_DEBUG
+
+protected:
+
+	/** Whether to automatically add points to the debug trail after this evaluation has run. */
+	bool bAutoCameraPoseMovementTrail = true;
+
+#endif  // WITH_EDITOR || UE_GAMEPLAY_CAMERAS_DEBUG
 
 private:
 

@@ -7,17 +7,17 @@
 #include "Elements/Common/TypedElementHandles.h"
 #include "Templates/SharedPointer.h"
 #include "TypedElementUITypes.h"
+#include "TedsQueryStackInterfaces.h"
+#include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
 #include "UObject/NameTypes.h"
-
-class IEditorDataStorageCompatibilityProvider;
-class IEditorDataStorageUiProvider;
-class IEditorDataStorageProvider;
 
 namespace UE::Editor::DataStorage
 {
 	class FTedsTableViewerColumn;
-	class IQueryStackNode_Row;
-
+	class ICompatibilityProvider;
+	class IUiProvider;
+	class ICoreProvider;
+	
 	// Typedef for an item in the table viewer
 	using TableViewerItemPtr = FTedsRowHandle;
 
@@ -30,8 +30,8 @@ namespace UE::Editor::DataStorage
 		DECLARE_DELEGATE_RetVal_OneParam(bool, FIsItemVisible, TableViewerItemPtr);
 		DECLARE_MULTICAST_DELEGATE(FOnModelChanged);
 
-		TEDSTABLEVIEWER_API FTedsTableViewerModel(const TSharedPtr<IQueryStackNode_Row>& RowQueryStack, const TArray<TWeakObjectPtr<const UScriptStruct>>& RequestedColumns,
-			const TArray<FName>& CellWidgetPurposes, const FIsItemVisible& InIsItemVisibleDelegate);
+		TEDSTABLEVIEWER_API FTedsTableViewerModel(const TSharedPtr<QueryStack::IRowNode>& RowQueryStack, const TArray<TWeakObjectPtr<const UScriptStruct>>& RequestedColumns,
+			const IUiProvider::FPurposeID& CellWidgetPurpose, const IUiProvider::FPurposeID& HeaderWidgetPurpose, const FIsItemVisible& InIsItemVisibleDelegate);
 
 		~FTedsTableViewerModel();
 
@@ -47,6 +47,9 @@ namespace UE::Editor::DataStorage
 		// Get a specific column that the table viewer is displaying by name
 		TEDSTABLEVIEWER_API TSharedPtr<FTedsTableViewerColumn> GetColumn(const FName& ColumnName) const;
 
+		// Get the index of a column by name (INDEX_NONE if column doesn't exist)
+		TEDSTABLEVIEWER_API int32 GetColumnIndex(const FName& ColumnName) const;
+
 		// Execute a delegate for each column in the model
 		TEDSTABLEVIEWER_API void ForEachColumn(const TFunctionRef<void(const TSharedRef<FTedsTableViewerColumn>&)>& Delegate) const;
 
@@ -59,7 +62,12 @@ namespace UE::Editor::DataStorage
 		// Add a custom column to display in the table viewer, that doesn't necessarily map to a Teds column
 		TEDSTABLEVIEWER_API void AddCustomColumn(const TSharedRef<FTedsTableViewerColumn>& InColumn);
 
-		TEDSTABLEVIEWER_API IEditorDataStorageProvider* GetDataStorageInterface() const;
+		TEDSTABLEVIEWER_API ICoreProvider* GetDataStorageInterface() const;
+
+		TEDSTABLEVIEWER_API IUiProvider* GetDataStorageUiProvider() const;
+
+		// Check whether a row is allowed to be displayed in the table viewer
+		TEDSTABLEVIEWER_API bool IsRowDisplayable(RowHandle InRowHandle) const;
 
 	protected:
 
@@ -73,13 +81,12 @@ namespace UE::Editor::DataStorage
 
 		void Refresh();
 
-		// Check whether a row is allowed to be displayed in the table viewer
-		bool IsRowDisplayable(RowHandle InRowHandle) const;
+		void ValidateRequestedColumns();
 
 	private:
 
 		// The row query stack used to supply the rows to display
-		TSharedPtr<IQueryStackNode_Row> RowQueryStack;
+		TSharedPtr<QueryStack::IRowNode> RowQueryStack;
 
 		// The cached list of rows we are currently displaying
 		TArray<TableViewerItemPtr> Items;
@@ -91,7 +98,8 @@ namespace UE::Editor::DataStorage
 		TArray<TWeakObjectPtr<const UScriptStruct>> RequestedTedsColumns;
 
 		// The widget purposes used to create widgets in this table viewer
-		TArray<FName> CellWidgetPurposes;
+		IUiProvider::FPurposeID CellWidgetPurpose;
+		IUiProvider::FPurposeID HeaderWidgetPurpose;
 
 		// Cached revision ID for the query stack used to check when the table viewer needs a refresh
 		uint32 CachedRowQueryStackRevision = 0;
@@ -105,8 +113,8 @@ namespace UE::Editor::DataStorage
 		FOnModelChanged OnModelChanged;
 		
 		// Teds Constructs
-		IEditorDataStorageProvider* Storage = nullptr;
-		IEditorDataStorageUiProvider* StorageUi = nullptr;
-		IEditorDataStorageCompatibilityProvider* StorageCompatibility = nullptr;
+		ICoreProvider* Storage = nullptr;
+		IUiProvider* StorageUi = nullptr;
+		ICompatibilityProvider* StorageCompatibility = nullptr;
 	};
 } // namespace UE::Editor::DataStorage

@@ -2,166 +2,23 @@
 
 #pragma once
 
+#include "IKRetargetChainMapping.h"
 #include "IKRetargetProfile.h"
 #include "Rig/IKRigDefinition.h"
 #include "IKRetargetSettings.h"
 
 #include "IKRetargeter.generated.h"
 
+#define UE_API IKRIG_API
+
 #if WITH_EDITOR
 class FIKRetargetEditorController;
 #endif
-struct FIKRetargetPose;
-class URetargetChainSettings;
-class URetargetRootSettings;
+
 class URetargetOpStack;
 
-struct UE_DEPRECATED(5.1, "Use URetargetChainSettings instead.") FRetargetChainMap;
-USTRUCT()
-struct IKRIG_API FRetargetChainMap
-{
-	GENERATED_BODY()
-
-	FRetargetChainMap() = default;
-	FRetargetChainMap(const FName& TargetChain) : TargetChain(TargetChain){}
-	
-	UPROPERTY(EditAnywhere, Category = Offsets)
-	FName SourceChain = NAME_None;
-	
-	UPROPERTY(EditAnywhere, Category = Offsets)
-	FName TargetChain = NAME_None;
-};
-
-UCLASS(BlueprintType)
-class IKRIG_API URetargetChainSettings : public UObject
-{
-	GENERATED_BODY()
-
-public:
-	
-	URetargetChainSettings() = default;
-	
-	URetargetChainSettings(const FName& TargetChain) : TargetChain(TargetChain){}
-	
-	// UObject 
-	virtual void Serialize(FArchive& Ar) override;
-	// END UObject 
-	
-	// The chain on the Source IK Rig asset to copy animation FROM. 
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = "Chain Mapping")
-	FName SourceChain;
-
-	// The chain on the Target IK Rig asset to copy animation TO. 
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = "Chain Mapping")
-	FName TargetChain;
-
-	// The settings used to control the motion on this target chain. 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings")
-	FTargetChainSettings Settings;
-
-#if WITH_EDITORONLY_DATA
-	// Deprecated properties from before FTargetChainSettings / profile refactor  (July 2022)
-	UPROPERTY()
-	bool CopyPoseUsingFK_DEPRECATED = true;
-	UPROPERTY()
-	ERetargetRotationMode RotationMode_DEPRECATED;
-	UPROPERTY()
-	float RotationAlpha_DEPRECATED = 1.0f;
-	UPROPERTY()
-	ERetargetTranslationMode TranslationMode_DEPRECATED;
-	UPROPERTY()
-	float TranslationAlpha_DEPRECATED = 1.0f;
-	UPROPERTY()
-	bool DriveIKGoal_DEPRECATED = true;
-	UPROPERTY()
-	float BlendToSource_DEPRECATED = 0.0f;
-	UPROPERTY()
-	FVector BlendToSourceWeights_DEPRECATED = FVector::OneVector;
-	UPROPERTY()
-	FVector StaticOffset_DEPRECATED;
-	UPROPERTY()
-	FVector StaticLocalOffset_DEPRECATED;
-	UPROPERTY()
-	FRotator StaticRotationOffset_DEPRECATED;
-	UPROPERTY()
-	float Extension_DEPRECATED = 1.0f;
-	UPROPERTY()
-	bool UseSpeedCurveToPlantIK_DEPRECATED = false;
-	UPROPERTY()
-	FName SpeedCurveName_DEPRECATED;
-	UPROPERTY()
-	float VelocityThreshold_DEPRECATED = 15.0f;
-	UPROPERTY()
-	float UnplantStiffness_DEPRECATED = 250.0f;
-	UPROPERTY()
-	float UnplantCriticalDamping_DEPRECATED = 1.0f;
-	// END deprecated properties 
-#endif
-
-	// pointer to editor for details customization
-	#if WITH_EDITOR
-	TWeakPtr<FIKRetargetEditorController> EditorController;
-	#endif
-};
-
-UCLASS(BlueprintType)
-class IKRIG_API URetargetRootSettings: public UObject
-{
-	GENERATED_BODY()
-	
-public:
-	
-	// UObject 
-	virtual void Serialize(FArchive& Ar) override;
-	// END UObject 
-
-	// The settings used to control the motion of the target root bone. 
-	UPROPERTY(EditAnywhere, Category = "Settings")
-	FTargetRootSettings Settings;
-
-	// pointer to editor for details customization
-	#if WITH_EDITOR
-	TWeakPtr<FIKRetargetEditorController> EditorController;
-	#endif
-
-private:
-#if WITH_EDITORONLY_DATA
-	// Deprecated properties from before FTargetRootSettings / profile refactor 
-	UPROPERTY()
-	bool RetargetRootTranslation_DEPRECATED = true;
-	UPROPERTY()
-	float GlobalScaleHorizontal_DEPRECATED = 1.0f;
-	UPROPERTY()
-	float GlobalScaleVertical_DEPRECATED = 1.0f;
-	UPROPERTY()
-	FVector BlendToSource_DEPRECATED = FVector::ZeroVector;
-	UPROPERTY()
-	FVector StaticOffset_DEPRECATED = FVector::ZeroVector;
-	UPROPERTY()
-	FRotator StaticRotationOffset_DEPRECATED = FRotator::ZeroRotator;
-	// END deprecated properties 
-#endif
-};
-
-UCLASS(BlueprintType)
-class IKRIG_API UIKRetargetGlobalSettings: public UObject
-{
-	GENERATED_BODY()
-	
-public:
-
-	// Global retargeter settings. 
-	UPROPERTY(EditAnywhere, Category = "Settings")
-	FRetargetGlobalSettings Settings;
-
-	// pointer to editor for details customization
-	#if WITH_EDITOR
-	TWeakPtr<FIKRetargetEditorController> EditorController;
-	#endif
-};
-
 USTRUCT(BlueprintType)
-struct IKRIG_API FIKRetargetPose
+struct FIKRetargetPose
 {
 	GENERATED_BODY()
 	
@@ -169,21 +26,21 @@ public:
 	
 	FIKRetargetPose() = default;
 
-	FQuat GetDeltaRotationForBone(const FName BoneName) const;
-	void SetDeltaRotationForBone(FName BoneName, const FQuat& RotationDelta);
+	UE_API FQuat GetDeltaRotationForBone(const FName BoneName) const;
+	UE_API void SetDeltaRotationForBone(FName BoneName, const FQuat& RotationDelta);
 	const TMap<FName, FQuat>& GetAllDeltaRotations() const { return BoneRotationOffsets; };
 
-	FVector GetRootTranslationDelta() const;
-	void SetRootTranslationDelta(const FVector& TranslationDelta);
-	void AddToRootTranslationDelta(const FVector& TranslationDelta);
+	UE_API FVector GetRootTranslationDelta() const;
+	UE_API void SetRootTranslationDelta(const FVector& TranslationDelta);
+	UE_API void AddToRootTranslationDelta(const FVector& TranslationDelta);
 	
-	void SortHierarchically(const FIKRigSkeleton& Skeleton);
+	UE_API void SortHierarchically(const FIKRigSkeleton& Skeleton);
 	
 	int32 GetVersion() const { return Version; };
 	void IncrementVersion() { ++Version; };
 
 private:
-	// a translational delta in GLOBAL space, applied only to the retarget root bone
+	// a translational delta in GLOBAL space, applied only to the pelvis bone
 	UPROPERTY(EditAnywhere, Category = RetargetPose)
 	FVector RootTranslationOffset = FVector::ZeroVector;
 
@@ -198,114 +55,81 @@ private:
 	friend class UIKRetargeterController;
 };
 
-// which skeleton are we referring to?
-UENUM()
-enum class ERetargetSourceOrTarget : uint8
-{
-	// the SOURCE skeleton (to copy FROM)
-	Source,
-	// the TARGET skeleton (to copy TO)
-	Target,
-};
-
-UCLASS(BlueprintType)
-class IKRIG_API UIKRetargeter : public UObject
+UCLASS(MinimalAPI, BlueprintType)
+class UIKRetargeter : public UObject
 {
 	GENERATED_BODY()
 	
 public:
 	
-	UIKRetargeter(const FObjectInitializer& ObjectInitializer);
+	UE_API UIKRetargeter(const FObjectInitializer& ObjectInitializer);
 
 	// Get read-only access to the source or target IK Rig asset 
-	const UIKRigDefinition* GetIKRig(ERetargetSourceOrTarget SourceOrTarget) const;
+	UE_API const UIKRigDefinition* GetIKRig(ERetargetSourceOrTarget SourceOrTarget) const;
 	// Get read-write access to the source IK Rig asset.
 	// WARNING: do not use for editing the data model. Use Controller class instead. 
-	UIKRigDefinition* GetIKRigWriteable(ERetargetSourceOrTarget SourceOrTarget) const;
+	UE_API UIKRigDefinition* GetIKRigWriteable(ERetargetSourceOrTarget SourceOrTarget) const;
 	#if WITH_EDITORONLY_DATA
 	// Get read-only access to preview meshes
-	USkeletalMesh* GetPreviewMesh(ERetargetSourceOrTarget SourceOrTarget) const;
+	UE_API USkeletalMesh* GetPreviewMesh(ERetargetSourceOrTarget SourceOrTarget) const;
 	#endif
-
-	// Get read-only access to the chain mapping 
-	const TArray<TObjectPtr<URetargetChainSettings>>& GetAllChainSettings() const { return ChainSettings; };
-	// Get read-only access to the chain map for a given chain (null if chain not in retargeter) 
-	const TObjectPtr<URetargetChainSettings> GetChainMapByName(const FName& TargetChainName) const;
-	// Get read-only access to the chain settings for a given chain (null if chain not in retargeter) 
-	const FTargetChainSettings* GetChainSettingsByName(const FName& TargetChainName) const;
-	// Get access to the root settings 
-	URetargetRootSettings* GetRootSettingsUObject() const { return RootSettings; };
-	// Get access to the global settings uobject
-	UIKRetargetGlobalSettings* GetGlobalSettingsUObject() const { return GlobalSettings; };
-	// Get access to the global settings itself 
-	const FRetargetGlobalSettings& GetGlobalSettings() const { return GlobalSettings->Settings; };
-	// Get access to the post settings uobject
-	URetargetOpStack* GetPostSettingsUObject() const { return OpStack; };
-
-	// Get read-only access to a retarget pose 
-	const FIKRetargetPose* GetCurrentRetargetPose(const ERetargetSourceOrTarget& SourceOrTarget) const;
-	// Get name of the current retarget pose 
-	FName GetCurrentRetargetPoseName(const ERetargetSourceOrTarget& SourceOrTarget) const;
-	// Get read-only access to a retarget pose 
-	const FIKRetargetPose* GetRetargetPoseByName(const ERetargetSourceOrTarget& SourceOrTarget, const FName PoseName) const;
-	// Get name of default pose 
-	static const FName GetDefaultPoseName();
 	
-	// Fill the provided profile with settings from this asset
-	void FillProfileWithAssetSettings(FRetargetProfile& InOutProfile) const;
+	// Get access to the stack of retargeting operations
+	const TArray<FInstancedStruct>& GetRetargetOps() const { return RetargetOps; };
+	/** Get the first op in the stack of the given type */
+	template <typename T>
+	T* GetFirstRetargetOpOfType()
+	{
+		for (FInstancedStruct& OpStruct : RetargetOps)
+		{
+			if (OpStruct.GetScriptStruct()->IsChildOf(T::StaticStruct()))
+			{
+				return OpStruct.GetMutablePtr<T>();
+			}
+		}
+
+		return nullptr;
+	}
+	/** Get all ops in the stack of the given type */
+	template <typename T>
+	TArray<T*> GetAllRetargetOpsOfType()
+	{
+		TArray<T*> Results;
+    
+		for (FInstancedStruct& OpStruct : RetargetOps)
+		{
+			if (OpStruct.GetScriptStruct()->IsChildOf(T::StaticStruct()))
+			{
+				if (T* Instance = OpStruct.GetMutablePtr<T>())
+				{
+					Results.Add(Instance);
+				}
+			}
+		}
+    
+		return Results;
+	}
+	// Get a retarget op by name
+	UE_API const FIKRetargetOpBase* GetRetargetOpByName(const FName& InOpName) const;
+	// Get read-only access to a retarget pose 
+	UE_API const FIKRetargetPose* GetCurrentRetargetPose(const ERetargetSourceOrTarget& SourceOrTarget) const;
+	// Get name of the current retarget pose 
+	UE_API FName GetCurrentRetargetPoseName(const ERetargetSourceOrTarget& SourceOrTarget) const;
+	// Get read-only access to a retarget pose 
+	UE_API const FIKRetargetPose* GetRetargetPoseByName(const ERetargetSourceOrTarget& SourceOrTarget, const FName PoseName) const;
+	// Get name of default pose 
+	static UE_API const FName GetDefaultPoseName();
+	
 	// Get the current retarget profile (may be null) 
-	const FRetargetProfile* GetCurrentProfile() const;
+	UE_API const FRetargetProfile* GetCurrentProfile() const;
 	// Get the retarget profile by name (may be null) 
-	const FRetargetProfile* GetProfileByName(const FName& ProfileName) const;
+	UE_API const FRetargetProfile* GetProfileByName(const FName& ProfileName) const;
 
 	// get current version of the data (to compare against running processor instances)
 	int32 GetVersion() const { return Version; };
 	// do this after any edit that would require running instance to reinitialize
-	void IncrementVersion() { ++Version; };
-
-	// BLUEPRINT GETTERS 
-
-	// Returns the chain settings associated with a given Goal in an IK Retargeter Asset using the given profile name (optional) 
-	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetAsset)
-	static FTargetChainSettings GetChainUsingGoalFromRetargetAsset(
-		const UIKRetargeter* RetargetAsset,
-		const FName IKGoalName);
+	void IncrementVersion() const { ++Version; };
 	
-	// Returns the chain settings associated with a given target chain in an IK Retargeter Asset using the given profile name (optional) 
-	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetAsset)
-	static FTargetChainSettings GetChainSettingsFromRetargetAsset(
-		const UIKRetargeter* RetargetAsset,
-		const FName TargetChainName,
-		const FName OptionalProfileName);
-
-	// Returns the chain settings associated with a given target chain in the supplied Retarget Profile. 
-	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetProfile)
-	static FTargetChainSettings GetChainSettingsFromRetargetProfile(
-		UPARAM(ref) FRetargetProfile& RetargetProfile,
-		const FName TargetChainName);
-
-	// Returns the root settings in an IK Retargeter Asset using the given profile name (optional) 
-	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetAsset)
-	static void GetRootSettingsFromRetargetAsset(
-		const UIKRetargeter* RetargetAsset,
-		const FName OptionalProfileName,
-		UPARAM(DisplayName = "ReturnValue") FTargetRootSettings& OutSettings);
-
-	// Returns the root settings in the supplied Retarget Profile. 
-	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetProfile)
-	static FTargetRootSettings GetRootSettingsFromRetargetProfile(UPARAM(ref) FRetargetProfile& RetargetProfile);
-
-	// Returns the global settings in an IK Retargeter Asset using the given profile name (optional) 
-	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetAsset)
-	static void GetGlobalSettingsFromRetargetAsset(
-		const UIKRetargeter* RetargetAsset,
-		const FName OptionalProfileName,
-		UPARAM(DisplayName = "ReturnValue") FRetargetGlobalSettings& OutSettings);
-
-	// Returns the global settings in the supplied Retarget Profile. 
-	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetProfile)
-	static FRetargetGlobalSettings GetGlobalSettingsFromRetargetProfile(UPARAM(ref) FRetargetProfile& RetargetProfile);
-
 	// Returns true if the source IK Rig has been assigned
 	UFUNCTION(BlueprintPure, Category=RetargetProfile)
 	bool HasSourceIKRig() const { return SourceIKRigAsset != nullptr; }
@@ -313,113 +137,212 @@ public:
 	// Returns true if the target IK Rig has been assigned
 	UFUNCTION(BlueprintPure, Category=RetargetProfile)
 	bool HasTargetIKRig() const { return TargetIKRigAsset != nullptr; }
-	
-	// BLUEPRINT SETTERS 
-
-	// Set the global settings in a retarget profile (will set bApplyGlobalSettings to true). 
-	UFUNCTION(BlueprintCallable, Category=RetargetProfile)
-	static void SetGlobalSettingsInRetargetProfile(
-		UPARAM(ref) FRetargetProfile& RetargetProfile,
-		const FRetargetGlobalSettings& GlobalSettings);
-
-	// Set the root settings in a retarget profile (will set bApplyRootSettings to true). 
-	UFUNCTION(BlueprintCallable, Category=RetargetProfile)
-	static void SetRootSettingsInRetargetProfile(
-		UPARAM(ref) FRetargetProfile& RetargetProfile,
-		const FTargetRootSettings& RootSettings);
-	
-	// Set the chain settings in a retarget profile (will set bApplyChainSettings to true). 
-	UFUNCTION(BlueprintCallable, Category=RetargetProfile)
-	static void SetChainSettingsInRetargetProfile(
-		UPARAM(ref) FRetargetProfile& RetargetProfile,
-		const FTargetChainSettings& ChainSettings,
-		const FName TargetChainName);
-
-	// Set the chain FK settings in a retarget profile (will set bApplyChainSettings to true). 
-	UFUNCTION(BlueprintCallable, Category=RetargetProfile)
-	static void SetChainFKSettingsInRetargetProfile(
-		UPARAM(ref) FRetargetProfile& RetargetProfile,
-		const FTargetChainFKSettings& FKSettings,
-		const FName TargetChainName);
-
-	// Set the chain IK settings in a retarget profile (will set bApplyChainSettings to true). 
-	UFUNCTION(BlueprintCallable, Category=RetargetProfile)
-	static void SetChainIKSettingsInRetargetProfile(
-		UPARAM(ref) FRetargetProfile& RetargetProfile,
-		const FTargetChainIKSettings& IKSettings,
-		const FName TargetChainName);
-
-	// Set the chain Speed Plant settings in a retarget profile (will set bApplyChainSettings to true). 
-	UFUNCTION(BlueprintCallable, Category=RetargetProfile)
-	static void SetChainSpeedPlantSettingsInRetargetProfile(
-		UPARAM(ref) FRetargetProfile& RetargetProfile,
-		const FTargetChainSpeedPlantSettings& SpeedPlantSettings,
-		const FName TargetChainName);
 
 	// UObject
-	virtual void PostDuplicate(bool bDuplicateForPIE) override;
-	virtual void Serialize(FArchive& Ar) override;
-	virtual void PostLoad() override;
+	UE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	UE_API virtual void Serialize(FArchive& Ar) override;
+	UE_API virtual void PostLoad() override;
 	// END UObject
 	#if WITH_EDITORONLY_DATA
-    	static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
+    	static UE_API void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
     #endif
 
 #if WITH_EDITOR
 	// Get name of Source IK Rig property 
-	static const FName GetSourceIKRigPropertyName();
+	static UE_API const FName GetSourceIKRigPropertyName();
 	// Get name of Target IK Rig property 
-	static const FName GetTargetIKRigPropertyName();
+	static UE_API const FName GetTargetIKRigPropertyName();
 	// Get name of Source Preview Mesh property 
-	static const FName GetSourcePreviewMeshPropertyName();
+	static UE_API const FName GetSourcePreviewMeshPropertyName();
 	// Get name of Target Preview Mesh property 
-	static const FName GetTargetPreviewMeshPropertyName();
-	// Get the names of the all the speed curves the retargeter will be looking for 
-	void GetSpeedCurveNames(TArray<FName>& OutSpeedCurveNames) const;
+	static UE_API const FName GetTargetPreviewMeshPropertyName();
 #endif
+
+	//
+	// BEGIN DEPRECATED API
+	
+	// (5.6 pre ops refactor)
+	//
+	// These were used to get/set Root/Chain/Global settings from outside systems
+	// Because these settings are now scattered across the various ops that perform the equivalent functions,
+	// we cannot provide backwards compatibility.
+	// Instead you can use the new op controller API to get a controller for any retarget op and get/set it's settings.
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+	// Get read/write access to the chain mapping
+	UE_DEPRECATED(5.6, "Chain mappings are managed by individual ops now. Use the asset or op controllers to edit them.")
+	FRetargetChainMapping& GetChainMapping() { return ChainMap_DEPRECATED; };
+
+	// Get read-only access to the chain mapping
+	UE_DEPRECATED(5.6, "Chain mappings are managed by individual ops now. Use Op controllers to edit them.")
+	const FRetargetChainMapping& GetChainMapping() const { return ChainMap_DEPRECATED; };
+	
+	// Get read-only access to the per-chain settings
+	UE_DEPRECATED(5.6, "Chain settings are now accessed through an Op controller.")
+	const TArray<TObjectPtr<URetargetChainSettings>>& GetAllChainSettings() const { return ChainSettings_DEPRECATED; };
+	
+	// Get read-only access to the chain map for a given chain (null if chain not in retargeter)
+	UE_DEPRECATED(5.6, "Chain mappings are now accessed from GetChainMapping().")
+	UE_API const TObjectPtr<URetargetChainSettings> GetChainMapByName(const FName& TargetChainName) const;
+	
+	// Get read-only access to the chain settings for a given chain (null if chain not in retargeter)
+	UE_DEPRECATED(5.6, "Chain settings are now accessed through an Op controller.")
+	UE_API const FTargetChainSettings* GetChainSettingsByName(const FName& TargetChainName) const;
+	
+	// Get access to the root settings
+	UE_DEPRECATED(5.6, "Root settings are now accessed through a Pelvis Motion Op.")
+	URetargetRootSettings* GetRootSettingsUObject() const { return RootSettings_DEPRECATED; };
+	
+	// Get access to the global settings uobject
+	UE_DEPRECATED(5.6, "Global settings are now accessed through various Ops depending on the feature.")
+	UIKRetargetGlobalSettings* GetGlobalSettingsUObject() const { return GlobalSettings_DEPRECATED; };
+	
+	// Get access to the global settings itself
+	UE_DEPRECATED(5.6, "Global settings are now accessed through various Ops depending on the feature.")
+	const FRetargetGlobalSettings& GetGlobalSettings() const { return GlobalSettings_DEPRECATED->Settings; };
+	
+	// Returns the chain settings associated with a given Goal in an IK Retargeter Asset using the given profile name (optional)
+	UE_DEPRECATED(5.6, "Chain settings are now accessed through an Op.")
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetAsset, meta = (DeprecatedFunction, DeprecationMessage = "Use IK Chain Op controller to get chains with goals."))
+	static UE_API FTargetChainSettings GetChainUsingGoalFromRetargetAsset(
+		const UIKRetargeter* RetargetAsset,
+		const FName IKGoalName);
+	
+	// Returns the chain settings associated with a given target chain in an IK Retargeter Asset using the given profile name (optional)
+	UE_DEPRECATED(5.6, "Chain settings are now accessed through an Op.")
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetAsset, meta = (DeprecatedFunction, DeprecationMessage = "Use op profiles to get/set chain settings."))
+	static UE_API FTargetChainSettings GetChainSettingsFromRetargetAsset(
+		const UIKRetargeter* RetargetAsset,
+		const FName TargetChainName,
+		const FName OptionalProfileName);
+	
+	// Returns the chain settings associated with a given target chain in the supplied Retarget Profile.
+	UE_DEPRECATED(5.6, "Chain settings are now accessed through an Op.")
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetProfile, meta = (DeprecatedFunction, DeprecationMessage = "Use op profiles to get/set chain settings."))
+	static UE_API FTargetChainSettings GetChainSettingsFromRetargetProfile(
+		UPARAM(ref) FRetargetProfile& RetargetProfile,
+		const FName TargetChainName);
+	
+	// Returns the root settings in an IK Retargeter Asset using the given profile name (optional)
+	UE_DEPRECATED(5.6, "Root settings are now accessed through a Pelvis Motion Op.")
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetAsset, meta = (DeprecatedFunction, DeprecationMessage = "Use op profiles to get/set pelvis settings."))
+	static UE_API void GetRootSettingsFromRetargetAsset(
+		const UIKRetargeter* RetargetAsset,
+		const FName OptionalProfileName,
+		UPARAM(DisplayName = "ReturnValue") FTargetRootSettings& OutSettings);
+	
+	// Returns the root settings in the supplied Retarget Profile.
+	UE_DEPRECATED(5.6, "Root settings are now accessed through a Pelvis Motion Op.")
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetProfile, meta = (DeprecatedFunction, DeprecationMessage = "Use op profiles to get/set pelvis settings."))
+	static UE_API FTargetRootSettings GetRootSettingsFromRetargetProfile(UPARAM(ref) FRetargetProfile& RetargetProfile);
+	
+	// Returns the global settings in an IK Retargeter Asset using the given profile name (optional)
+	UE_DEPRECATED(5.6, "Global settings are now accessed through various Op.")
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetAsset, meta = (DeprecatedFunction, DeprecationMessage = "Use op profiles to get/set settings that previously used global settings."))
+	static UE_API void GetGlobalSettingsFromRetargetAsset(
+		const UIKRetargeter* RetargetAsset,
+		const FName OptionalProfileName,
+		UPARAM(DisplayName = "ReturnValue") FRetargetGlobalSettings& OutSettings);
+	
+	// Returns the global settings in the supplied Retarget Profile.
+	UE_DEPRECATED(5.6, "Global settings are now accessed through various Op.")
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category=RetargetProfile, meta = (DeprecatedFunction, DeprecationMessage = "Use op profiles to get/set settings that previously used global settings."))
+	static UE_API FRetargetGlobalSettings GetGlobalSettingsFromRetargetProfile(UPARAM(ref) FRetargetProfile& RetargetProfile);
+	
+	// Set the global settings in a retarget profile (will set bApplyGlobalSettings to true). 
+	UFUNCTION(BlueprintCallable, Category=RetargetProfile, meta = (DeprecatedFunction, DeprecationMessage = "Use op profiles to get/set settings that previously used global settings."))
+	UE_DEPRECATED(5.6, "Global settings are now accessed through various Op.")
+	static UE_API void SetGlobalSettingsInRetargetProfile(
+		UPARAM(ref) FRetargetProfile& RetargetProfile,
+		const FRetargetGlobalSettings& GlobalSettings);
+	
+	// Set the root settings in a retarget profile (will set bApplyRootSettings to true).
+	UE_DEPRECATED(5.6, "Root settings are now accessed through a Pelvis Motion Op.")
+	UFUNCTION(BlueprintCallable, Category=RetargetProfile, meta = (DeprecatedFunction, DeprecationMessage = "Use op profiles to get/set settings that previously used root settings."))
+	static UE_API void SetRootSettingsInRetargetProfile(
+		UPARAM(ref) FRetargetProfile& RetargetProfile,
+		const FTargetRootSettings& RootSettings);
+	
+	// Set the chain settings in a retarget profile (will set bApplyChainSettings to true).
+	UE_DEPRECATED(5.6, "Chain settings are now accessed through an Op controller.")
+	UFUNCTION(BlueprintCallable, Category=RetargetProfile, meta = (DeprecatedFunction, DeprecationMessage = "Use op profiles to get/set chain settings."))
+	static UE_API void SetChainSettingsInRetargetProfile(
+		UPARAM(ref) FRetargetProfile& RetargetProfile,
+		const FTargetChainSettings& ChainSettings,
+		const FName TargetChainName);
+	
+	// Set the chain FK settings in a retarget profile (will set bApplyChainSettings to true).
+	UE_DEPRECATED(5.6, "FK Chain settings are now accessed through an FK Chain Op.")
+	UFUNCTION(BlueprintCallable, Category=RetargetProfile, meta = (DeprecatedFunction, DeprecationMessage = "Use FK Chain Op profiles to get/set FK chain settings."))
+	static UE_API void SetChainFKSettingsInRetargetProfile(
+		UPARAM(ref) FRetargetProfile& RetargetProfile,
+		const FTargetChainFKSettings& FKSettings,
+		const FName TargetChainName);
+	
+	// Set the chain IK settings in a retarget profile (will set bApplyChainSettings to true).
+	UE_DEPRECATED(5.6, "IK Chain settings are now accessed through an IK Chain Op.")
+	UFUNCTION(BlueprintCallable, Category=RetargetProfile, meta = (DeprecatedFunction, DeprecationMessage = "Use IK Chain Op profiles to get/set IK chain settings."))
+	static UE_API void SetChainIKSettingsInRetargetProfile(
+		UPARAM(ref) FRetargetProfile& RetargetProfile,
+		const FTargetChainIKSettings& IKSettings,
+		const FName TargetChainName);
+	
+	// Set the chain Speed Plant settings in a retarget profile (will set bApplyChainSettings to true).
+	UE_DEPRECATED(5.6, "Speed Plant settings are now accessed through a Speed Plant Op.")
+	UFUNCTION(BlueprintCallable, Category=RetargetProfile, meta = (DeprecatedFunction, DeprecationMessage = "Use Speed Plant Op profiles to get/set speed plant settings."))
+	static UE_API void SetChainSpeedPlantSettingsInRetargetProfile(
+		UPARAM(ref) FRetargetProfile& RetargetProfile,
+		const FTargetChainSpeedPlantSettings& SpeedPlantSettings,
+		const FName TargetChainName);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	//
+	// END DEPRECATED API
+	//
 
 private:
 
-	void CleanAndInitialize();
+#if WITH_EDITOR
+	// upgrade old assets to new data formats
+	void PostLoadOldSettingsToNew();
+	UE_API void PostLoadOldOpsToNewStructOps();
+	UE_API void PostLoadConvertEverythingToOps();
+	UE_API void PostLoadPutChainMappingInOps();
+#endif
+	UE_API void CleanRetargetPoses();
+	UE_API void CleanOpStack();
+	
+	// make the provided op name valid and unique
+	// NOTE: if InIndexOfOp is INDEX_None, then it assumes this is a new op
+	UE_API FName GetCleanAndUniqueOpName(const FName& InOpName, const int32 InIndexOfOp);
 	
 	// incremented by any edits that require re-initialization
 	UPROPERTY(Transient)
-	int32 Version = INDEX_NONE;
+	mutable int32 Version = INDEX_NONE;
 
 	// The rig to copy animation FROM.
 	UPROPERTY(EditAnywhere, Category = Source)
-	TSoftObjectPtr<UIKRigDefinition> SourceIKRigAsset = nullptr;
+	TObjectPtr<UIKRigDefinition> SourceIKRigAsset = nullptr;
 
 #if WITH_EDITORONLY_DATA
 	// Optional. Override the Skeletal Mesh to copy animation from. Uses the preview mesh from the Source IK Rig asset by default. 
-	UPROPERTY(EditAnywhere, Category = Source, meta = (EditCondition = "HasSourceIKRig"))
+	UPROPERTY(EditAnywhere, Category = Source)
 	TSoftObjectPtr<USkeletalMesh> SourcePreviewMesh = nullptr;
 #endif
 	
-	// The rig to copy animation TO.
-	UPROPERTY(EditAnywhere, Category = Target)
-	TSoftObjectPtr<UIKRigDefinition> TargetIKRigAsset = nullptr;
+	/** The rig to copy animation TO. Note that this is only the default target IK Rig and ops can be setup to use other IK Rigs as desired. */  
+	UPROPERTY(EditAnywhere, Category = Target, DisplayName="Default Target IK Rig")
+	TObjectPtr<UIKRigDefinition> TargetIKRigAsset = nullptr;
 
 #if WITH_EDITORONLY_DATA
 	// Optional. Override the Skeletal Mesh to preview the retarget on. Uses the preview mesh from the Target IK Rig asset by default. 
-	UPROPERTY(EditAnywhere, Category = Target, meta = (EditCondition = "HasTargetIKRig"))
+	UPROPERTY(EditAnywhere, Category = Target)
 	TSoftObjectPtr<USkeletalMesh> TargetPreviewMesh = nullptr;
 #endif
 	
 public:
 
 #if WITH_EDITORONLY_DATA
-	UPROPERTY()
-	bool bRetargetRoot_DEPRECATED = true;
-	UPROPERTY()
-	bool bRetargetFK_DEPRECATED = true;
-	UPROPERTY()
-	bool bRetargetIK_DEPRECATED = true;
-	UPROPERTY()
-	float TargetActorOffset_DEPRECATED = 0.0f;
-	UPROPERTY()
-	float TargetActorScale_DEPRECATED = 0.0f;
-
+	
 	// The offset applied to the target mesh in the editor viewport. 
 	UPROPERTY(EditAnywhere, Category = PreviewSettings)
 	FVector TargetMeshOffset;
@@ -441,38 +364,6 @@ public:
 	// Toggle debug drawing for retargeting in the viewport. 
 	UPROPERTY(EditAnywhere, Category = DebugSettings)
 	bool bDebugDraw = true;
-
-	// Draw lines on each bone chain. 
-	UPROPERTY(EditAnywhere, Category = DebugSettings)
-	bool bDrawChainLines = true;
-
-	// Draw spheres on single bone chains. 
-	UPROPERTY(EditAnywhere, Category = DebugSettings)
-	bool bDrawSingleBoneChains = false;
-	
-	// Draw final IK goal locations. 
-	UPROPERTY(EditAnywhere, Category = DebugSettings)
-	bool bDrawFinalGoals = true;
-
-	// Draw goal locations from source skeleton. 
-	UPROPERTY(EditAnywhere, Category = DebugSettings)
-	bool bDrawSourceLocations = true;
-
-	// Draw circle on the floor below the retarget root. 
-	UPROPERTY(EditAnywhere, Category = DebugSettings)
-	bool bDrawRootCircle = true;
-
-	// Draw coordinate frame used to define stride warping directions.  
-	UPROPERTY(EditAnywhere, Category = DebugSettings)
-	bool bDrawWarpingFrame = false;
-	
-	// The visual size of the IK goals in the viewport. 
-	UPROPERTY(EditAnywhere, Category = DebugSettings)
-	float ChainDrawSize = 5.0f;
-
-	// The thickness of lines on the IK goals in the viewport. 
-	UPROPERTY(EditAnywhere, Category = DebugSettings)
-	float ChainDrawThickness = 0.5f;
 	
 	// The visual size of the bones in the viewport (saved between sessions). This is set from the viewport Character>Bones menu
 	UPROPERTY()
@@ -490,34 +381,17 @@ private:
 	
 private:
 
-	// (OLD VERSION) Mapping of chains to copy animation between source and target rigs.
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UPROPERTY()
-	TArray<FRetargetChainMap> ChainMapping_DEPRECATED;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	/** polymorphic stack of retargeting operations
+	 * executed in serial fashion where output of prior operation is input to the next */
+	UPROPERTY(meta = (ExcludeBaseStruct, BaseStruct = "/Script/IKRig.RetargetOpBase"))
+	TArray<FInstancedStruct> RetargetOps;
 	
-	// Settings for how to map source chains to target chains.
-	UPROPERTY()
-	TArray<TObjectPtr<URetargetChainSettings>> ChainSettings;
-	
-	// the retarget root settings 
-	UPROPERTY()
-	TObjectPtr<URetargetRootSettings> RootSettings;
-
-	// the retarget root settings 
-	UPROPERTY()
-	TObjectPtr<UIKRetargetGlobalSettings> GlobalSettings;
-
-	// the stack of ops to run after the retarget
-	UPROPERTY()
-	TObjectPtr<URetargetOpStack> OpStack;
-
 	// settings profiles stored in this asset 
 	UPROPERTY()
 	TMap<FName, FRetargetProfile> Profiles;
 	UPROPERTY()
 	FName CurrentProfile = NAME_None;
-	
+
 	// The set of retarget poses for the SOURCE skeleton.
 	UPROPERTY()
 	TMap<FName, FIKRetargetPose> SourceRetargetPoses;
@@ -532,13 +406,51 @@ private:
 	UPROPERTY()
 	FName CurrentTargetRetargetPose;
 
-	// (OLD VERSION) Before retarget poses were stored for target AND source.
+	//
+	// BEGIN DEPRECATED DATA
+	//
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UPROPERTY()
-	TMap<FName, FIKRetargetPose> RetargetPoses_DEPRECATED;
-	UPROPERTY()
-	FName CurrentRetargetPose_DEPRECATED;
+	UPROPERTY(meta = (DeprecatedProperty))
+	bool bRetargetRoot_DEPRECATED = true;
+	UPROPERTY(meta = (DeprecatedProperty))
+	bool bRetargetFK_DEPRECATED = true;
+	UPROPERTY(meta = (DeprecatedProperty))
+	bool bRetargetIK_DEPRECATED = true;
+	UPROPERTY(meta = (DeprecatedProperty))
+	float TargetActorOffset_DEPRECATED = 0.0f;
+	UPROPERTY(meta = (DeprecatedProperty))
+	float TargetActorScale_DEPRECATED = 0.0f;
+	// (OLD VERSION) Before retarget poses were stored for target AND source.
+	UPROPERTY(meta = (DeprecatedProperty))
+	TMap<FName, FIKRetargetPose> RetargetPoses;
+	UPROPERTY(meta = (DeprecatedProperty))
+	FName CurrentRetargetPose;
+	//
+	// BEGIN deprecated data from 5.6 refactor
+	//
+	UPROPERTY(meta = (DeprecatedProperty))
+	FRetargetChainMapping ChainMap_DEPRECATED;
+	// Settings for how to map source chains to target chains.
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Use FK Chain and IK Chain Op settings instead to affect chain settings."))
+	TArray<TObjectPtr<URetargetChainSettings>> ChainSettings_DEPRECATED;
+	// the retarget root settings 
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Use Pelvis Op settings to affect the pelvis motion instead."))
+	TObjectPtr<URetargetRootSettings> RootSettings_DEPRECATED;
+	// the retarget global settings 
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Toggled 'phases' is now done by enable/disabling ops. Warping now in Stride Warp Op."))
+	TObjectPtr<UIKRetargetGlobalSettings> GlobalSettings_DEPRECATED;
+	// the stack of UObject-based ops
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "The pre 5.6 stack of UObject based solvers. Use RetargetOps instead."))
+	TObjectPtr<URetargetOpStack> OpStack_DEPRECATED;
+	//
+	// END deprecated data from 5.6 refactor
+	//
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	//
+	// END DEPRECATED DATA
+	//
 
 	friend class UIKRetargeterController;
 };
+
+#undef UE_API

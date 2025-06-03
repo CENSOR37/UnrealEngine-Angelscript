@@ -11,6 +11,8 @@
 #include "VulkanConfiguration.h"
 #include "VulkanThirdParty.h"
 
+#define UE_API VULKANRHI_API
+
 //enable to store FILE/LINE, and optionally a stacktrace via r.vulkan.backtrace
 #if !UE_BUILD_SHIPPING
 #define VULKAN_MEMORY_TRACK 1
@@ -24,11 +26,15 @@
 #define VULKAN_MEMORY_HIGHER_PRIORITY 0.75f
 #define VULKAN_MEMORY_HIGHEST_PRIORITY 1.f
 
+class FVulkanContextCommon;
 class FVulkanCommandListContext;
 class FVulkanDevice;
 class FVulkanQueue;
-class FVulkanCmdBuffer;
+class FVulkanCommandBuffer;
 class FVulkanTexture;
+
+using FVulkanSyncPoint = FGraphEvent;
+using FVulkanSyncPointRef = TRefCountPtr<FVulkanSyncPoint>;
 
 #if !VULKAN_OBJECT_TRACKING
 #define VULKAN_TRACK_OBJECT_CREATE(Type, Ptr) do{}while(0)
@@ -113,7 +119,6 @@ enum class EDelayAcquireImageType
 {
 	None,			// acquire next image on frame start
 	DelayAcquire,	// acquire next image just before presenting, rendering is done to intermediate image which is copied to real backbuffer
-	LazyAcquire,	// acquire next image on first use
 };
 
 extern EDelayAcquireImageType GVulkanDelayAcquireImage;
@@ -968,7 +973,7 @@ namespace VulkanRHI
 		FStagingBuffer* AcquireBuffer(uint32 Size, VkBufferUsageFlags InUsageFlags = VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VkMemoryPropertyFlagBits InMemoryReadFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 
 		// Sets pointer to nullptr
-		void ReleaseBuffer(FVulkanCmdBuffer* CmdBuffer, FStagingBuffer*& StagingBuffer);
+		void ReleaseBuffer(FVulkanContextCommon* Context, FStagingBuffer*& StagingBuffer);
 
 		void ProcessPendingFree(bool bImmediately, bool bFreeToOS);
 
@@ -978,25 +983,11 @@ namespace VulkanRHI
 
 	protected:
 		friend class FMemoryManager;
-		struct FPendingItemsPerCmdBuffer
-		{
-			FVulkanCmdBuffer* CmdBuffer;
-			struct FPendingItems
-			{
-				uint64 FenceCounter;
-				TArray<FStagingBuffer*> Resources;
-			};
-
-
-			inline FPendingItems* FindOrAddItemsForFence(uint64 Fence);
-
-			TArray<FPendingItems> PendingItems;
-		};
 
 		FCriticalSection StagingLock;
 
 		TArray<FStagingBuffer*> UsedStagingBuffers;
-		TArray<FPendingItemsPerCmdBuffer> PendingFreeStagingBuffers;
+		TMap<FVulkanSyncPointRef, TArray<FStagingBuffer*>> PendingFreeStagingBuffers;
 		struct FFreeEntry
 		{
 			FStagingBuffer* StagingBuffer;
@@ -1006,8 +997,6 @@ namespace VulkanRHI
 
 		uint64 PeakUsedMemory;
 		uint64 UsedMemory;
-
-		FPendingItemsPerCmdBuffer* FindOrAdd(FVulkanCmdBuffer* CmdBuffer);
 
 		void ProcessPendingFreeNoLock(bool bImmediately, bool bFreeToOS);
 
@@ -1080,6 +1069,7 @@ namespace VulkanRHI
 		}
 
 		// Returns false if it timed out
+		bool WaitForAnyFence(TArrayView<FFence*> Fences, uint64 TimeInNanoseconds);
 		bool WaitForFence(FFence* Fence, uint64 TimeInNanoseconds);
 
 		void ResetFence(FFence* Fence);
@@ -1130,7 +1120,7 @@ namespace VulkanRHI
 			VkDeviceAddress BufferAddress = 0;
 
 			// Used by owners to suballocate
-			TMap<FVulkanCmdBuffer*, uint64> Fences;
+			TArray<FVulkanSyncPointRef> SyncPoints;
 			std::atomic<uint32> CurrentOffset = 0;
 		};
 
@@ -1143,14 +1133,15 @@ namespace VulkanRHI
 		FTempBlockAllocator(FVulkanDevice* InDevice, uint32 InBlockSize, uint32 InBlockAlignment, VkBufferUsageFlags InBufferUsage);
 		virtual ~FTempBlockAllocator();
 
-		uint8* Alloc(uint32 InSize, FVulkanCmdBuffer* CmdBuffer, VkDescriptorBufferBindingInfoEXT& OutBindingInfo, VkDeviceSize& OutOffset);
-		uint8* Alloc(uint32 InSize, uint32 InAlignment, FVulkanCmdBuffer* CmdBuffer, FVulkanAllocation& OutAllocation, VkDescriptorAddressInfoEXT* OutDescriptorAddressInfo = nullptr);
+		uint8* Alloc(uint32 InSize, FVulkanContextCommon& Context, VkDescriptorBufferBindingInfoEXT& OutBindingInfo, VkDeviceSize& OutOffset);
+		uint8* Alloc(uint32 InSize, uint32 InAlignment, FVulkanContextCommon& Context, FVulkanAllocation& OutAllocation, VkDescriptorAddressInfoEXT* OutDescriptorAddressInfo = nullptr);
+		uint8* Alloc(uint32 InSize, FVulkanContextCommon& Context, VkStridedDeviceAddressRegionKHR* OutStridedDeviceAddressRegion);
 
 		void UpdateBlocks();
 
 	protected:
 		FTempMemoryBlock* AllocBlock();
-		FInternalAlloc InternalAlloc(uint32 InSize, FVulkanCmdBuffer* CmdBuffer);
+		FInternalAlloc InternalAlloc(uint32 InSize, FVulkanContextCommon& Context);
 
 		const uint32 BlockSize;
 		const uint32 BlockAlignment;
@@ -1162,28 +1153,58 @@ namespace VulkanRHI
 		FRWLock RWLock;
 	};
 
+	enum class EVulkanSemaphoreFlags : uint8
+	{
+		None = 0,
 
-	class VULKANRHI_API FSemaphore : public FRefCount
+		// Will not delete handle on destruction
+		ExternallyOwned    = 1 << 1,    
+
+		// Inform submission pipeline that the signal will not come from a payload (acquired image semaphore for example)
+		ExternallySignaled = 1 << 2,
+
+		// Create a timeline semaphore (must be supported)
+		Timeline           = 1 << 3,
+
+		// Will not be queued for deferred deletion
+		ImmediateDeletion  = 1 << 4
+	};
+	ENUM_CLASS_FLAGS(EVulkanSemaphoreFlags);
+
+	class FSemaphore : public FRefCount
 	{
 	public:
-		FSemaphore(FVulkanDevice& InDevice);
-		FSemaphore(FVulkanDevice& InDevice, const VkSemaphore& InExternalSemaphore);
-		virtual ~FSemaphore();
+		UE_API FSemaphore(FVulkanDevice& InDevice, EVulkanSemaphoreFlags InFlags=EVulkanSemaphoreFlags::None, uint64 InInitialTimelineValue=0);
+		UE_API FSemaphore(FVulkanDevice& InDevice, const VkSemaphore& InExternalSemaphore);
+		UE_API virtual ~FSemaphore();
 
-		inline VkSemaphore GetHandle() const
+		VkSemaphore GetHandle() const
 		{
 			return SemaphoreHandle;
 		}
 
-		inline bool IsExternallyOwned() const
+		bool IsExternallyOwned() const
 		{
-			return bExternallyOwned;
+			return EnumHasAnyFlags(Flags, EVulkanSemaphoreFlags::ExternallyOwned);
 		}
+
+		bool IsExternallySignaled() const
+		{
+			return EnumHasAnyFlags(Flags, EVulkanSemaphoreFlags::ExternallySignaled);
+		}
+
+		bool IsTimeline() const
+		{
+			return EnumHasAnyFlags(Flags, EVulkanSemaphoreFlags::Timeline);
+		}
+
+		UE_API uint64 GetTimelineSemaphoreValue();
+		UE_API bool WaitForTimelineSemaphoreValue(uint64 Value, uint64 Timeout);
 
 	private:
 		FVulkanDevice& Device;
 		VkSemaphore SemaphoreHandle;
-		bool bExternallyOwned;
+		const EVulkanSemaphoreFlags Flags;
 	};
 }
 
@@ -1215,3 +1236,5 @@ struct FVulkanCustomMemManager
 	static FType& GetType(void* pUserData, VkSystemAllocationScope AllocScope);
 };
 #endif
+
+#undef UE_API

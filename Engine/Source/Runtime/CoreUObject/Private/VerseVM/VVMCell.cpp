@@ -9,6 +9,8 @@
 #include "VerseVM/VVMEmergentType.h"
 #include "VerseVM/VVMHeap.h"
 #include "VerseVM/VVMOpResult.h"
+#include "VerseVM/VVMStructuredArchiveVisitor.h"
+#include "VerseVM/VVMValue.h"
 #include "VerseVM/VVMWeakKeyMapGuard.h"
 #include <type_traits>
 
@@ -19,12 +21,18 @@ DEFINE_DERIVED_VCPPCLASSINFO(VHeapValue);
 
 static_assert(std::is_trivially_destructible_v<VCell>);
 
-VCell::VCell(FAccessContext Context, const VEmergentType* EmergentType)
+TNeverDestroyed<TOptional<FStrongCellRegistry>> VCell::GlobalStrongCellRegistry;
+
+VCell::VCell(FAllocationContext Context, const VEmergentType* EmergentType)
 	: EmergentTypeOffset(FHeap::EmergentTypePtrToOffset(EmergentType))
 {
 	checkSlow(FHeap::OwnsAddress(this));
 	// TODO: assert that if the emergent type has a destructor, that this cell is allocated in an appropriate subspace
 	Context.RunWriteBarrierNonNull(EmergentType);
+
+#if WITH_EDITORONLY_DATA
+	Context.RecordCell(this);
+#endif
 }
 
 void VCell::SetEmergentType(FAccessContext Context, VEmergentType* EmergentType)
@@ -50,7 +58,7 @@ void VCell::RunDestructor()
 	CppClassInfo->RunDestructor(this);
 }
 
-bool VCell::Equal(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder)
+ECompares VCell::Equal(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder)
 {
 	return GetEmergentType()->CppClassInfo->Equal(Context, this, Other, HandlePlaceholder);
 }
@@ -60,7 +68,7 @@ VValue VCell::Melt(FAllocationContext Context)
 	return GetEmergentType()->CppClassInfo->Melt(Context, this);
 }
 
-VValue VCell::Freeze(FAllocationContext Context)
+FOpResult VCell::Freeze(FAllocationContext Context)
 {
 	return GetEmergentType()->CppClassInfo->Freeze(Context, this);
 }
@@ -70,43 +78,69 @@ bool VCell::Subsumes(FAllocationContext Context, VValue Value)
 	return GetEmergentType()->CppClassInfo->Subsumes(Context, this, Value);
 }
 
+void VCell::VisitMembers(FAllocationContext Context, FDebuggerVisitor& Visitor)
+{
+	GetEmergentType()->CppClassInfo->VisitMembers(Context, this, Visitor);
+}
+
+void VCell::Serialize(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
+{
+	GetEmergentType()->CppClassInfo->Serialize(Context, this, Visitor);
+}
+
+void VCell::Serialize(FAllocationContext Context, FArchive& Ar)
+{
+	FStructuredArchiveFromArchive StructuredArchive(Ar);
+	FStructuredArchiveVisitor Visitor(Context, StructuredArchive.GetSlot().EnterRecord());
+	Serialize(Context, Visitor);
+}
+
+void VCell::InitializeGlobals(FAllocationContext Context)
+{
+	GlobalStrongCellRegistry.Get().Emplace();
+}
+
 void VCell::ConductCensusImpl()
 {
 }
 
-bool VCell::EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder)
+ECompares VCell::EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder)
 {
 	V_DIE("VCell subtype without `EqualImpl` override called! Either this type should have an override "
 		  "if comparable OR a non-comparable type is being compared which is an error.");
-	return false;
-}
-
-VValue VCell::MeltImpl(FAllocationContext Context)
-{
-	V_DIE("VCell subtype without `MeltImpl` override called! Either this type should have an override "
-		  "or an invalid subtype is being melted.");
-	return VValue();
-}
-
-VValue VCell::FreezeImpl(FAllocationContext Context)
-{
-	V_DIE("VCell subtype '%s' without `FreezeImpl` override called! Either this type should have an override "
-		  "or an invalid subtype is being frozen.",
-		GetCppClassInfo()->Name);
-	return VValue();
-}
-
-bool VCell::SubsumesImpl(FAllocationContext, VValue)
-{
-	V_DIE("VCell subtype without `SubsumesImpl` override called!");
-	return false;
 }
 
 uint32 VCell::GetTypeHashImpl()
 {
 	V_DIE("VCell subtype without `GetTypeHashImpl` override called! Either this type should have an override "
 		  "if hashable OR a non-hashable type is being hashed which is an error.");
-	return 0;
+}
+
+VValue VCell::MeltImpl(FAllocationContext Context)
+{
+	V_DIE("VCell subtype without `MeltImpl` override called! Either this type should have an override "
+		  "or an invalid subtype is being melted.");
+}
+
+FOpResult VCell::FreezeImpl(FAllocationContext Context)
+{
+	V_DIE("VCell subtype '%s' without `FreezeImpl` override called! Either this type should have an override "
+		  "or an invalid subtype is being frozen.",
+		GetCppClassInfo()->Name);
+}
+
+bool VCell::SubsumesImpl(FAllocationContext, VValue)
+{
+	V_DIE("VCell subtype without `SubsumesImpl` override called!");
+}
+
+void VCell::VisitMembersImpl(FAllocationContext, FDebuggerVisitor&)
+{
+}
+
+void VCell::SerializeImpl(FAllocationContext, FStructuredArchiveVisitor&)
+{
+	V_DIE("VCell subtype '%s' without `SerializeImpl` override called!", GetCppClassInfo()->Name);
 }
 
 void VCell::AddWeakMapping(VCell* Map, VCell* Value)

@@ -103,19 +103,16 @@ public:
 		const bool bExplicitConstructor = true;
 		return TAttribute( InGetter, bExplicitConstructor );
 	}
-	
+
 	/**
-	 * Creates an attribute by binding an arbitrary function that will be called to generate this attribute's value on demand. 
-	 * After binding, the attribute will no longer have a value that can be accessed directly, and instead the bound
-	 * function will always be called to generate the value.
+	 * Static: Creates an attribute that's pre-bound to the specified 'getter' delegate
 	 *
-	 * @param  InFuncPtr Member function to bind.  The function's structure (return value, arguments, etc) must match IBoundAttributeDelegate's definition.
+	 * @param  InGetter		Delegate to bind
 	 */
-	template <typename... VarTypes >
-	[[nodiscard]] static TAttribute CreateStatic( TIdentity_T< typename FGetter::template TFuncPtr< VarTypes... > > InFuncPtr, VarTypes... Vars )
+	[[nodiscard]] static TAttribute Create(FGetter&& InGetter)
 	{
 		const bool bExplicitConstructor = true;
-		return TAttribute( FGetter::CreateStatic( InFuncPtr, Vars... ), bExplicitConstructor );
+		return TAttribute(MoveTemp(InGetter), bExplicitConstructor);
 	}
 
 	/**
@@ -486,6 +483,13 @@ private:
 		: Value()		
 		, bIsSet( true )
 		, Getter(InGetter)
+	{ }
+
+	/** Special explicit constructor for TAttribute::Create() */
+	TAttribute(FGetter&& InGetter, bool bExplicitConstructor)
+		: Value()
+		, bIsSet(true)
+		, Getter(MoveTemp(InGetter))
 	{ }
 
 	// We declare ourselves as a friend (templated using OtherType) so we can access members as needed

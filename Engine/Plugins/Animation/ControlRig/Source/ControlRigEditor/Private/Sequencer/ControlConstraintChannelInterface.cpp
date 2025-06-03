@@ -10,7 +10,7 @@
 #include "LevelSequence.h"
 #include "MovieSceneToolHelpers.h"
 
-#include "TransformConstraint.h"
+#include "Transform/TransformConstraint.h"
 #include "Algo/Copy.h"
 #include "ConstraintsManager.h"
 #include "ScopedTransaction.h"
@@ -71,6 +71,11 @@ bool FControlConstraintChannelInterface::SmartConstraintKey(
 	UTickableTransformConstraint* InConstraint, const TOptional<bool>& InOptActive,
 	const FFrameNumber& InTime, const TSharedPtr<ISequencer>& InSequencer)
 {
+	if (!InConstraint)
+	{
+		return false;
+	}
+
 	const UTransformableControlHandle* ControlHandle = Cast<UTransformableControlHandle>(InConstraint->ChildTRSHandle);
 	if (!ControlHandle)
 	{
@@ -98,6 +103,7 @@ bool FControlConstraintChannelInterface::SmartConstraintKey(
 	}
 
 	// add the channel
+	const bool bHadConstraintChannel = InConstraint && ConstraintSection->HasConstraintChannel(InConstraint->ConstraintID);
 	ConstraintSection->AddConstraintChannel(InConstraint);
 
 	// add key if needed
@@ -129,10 +135,24 @@ bool FControlConstraintChannelInterface::SmartConstraintKey(
 				FramesToCompensate.Add(InTime);
 			}
 
-
+			FCompensationEvaluator::FEvalParameters EvalParams(InSequencer, FramesToCompensate);
+			EvalParams.bToActive = ActiveValueToBeSet;
+			if (bHadConstraintChannel && ActiveValueToBeSet)
+			{
+				const TMovieSceneChannelData<const bool> ChannelData = Channel->ActiveChannel.GetData();
+				if (ChannelData.GetTimes().IsEmpty())
+				{
+					// this means that the channel already existed but there was no existing key
+					// e.g., when the user deletes keys directly in sequencer without deleting the constraint
+					const FFrameTime FrameTime = InSequencer->GetLocalTime().ConvertTo(TickResolution);
+					const FFrameNumber Time = FrameTime.GetFrame();
+					EvalParams.bKeepCurrent = !FramesToCompensate.IsEmpty() && FramesToCompensate[0] == Time;
+				}
+			}
+			
 			// store child and space transforms for these frames
 			FCompensationEvaluator Evaluator(InConstraint);
-			Evaluator.ComputeLocalTransforms(ControlRig->GetWorld(), InSequencer, FramesToCompensate, ActiveValueToBeSet);
+			Evaluator.ComputeLocalTransforms(ControlRig->GetWorld(), EvalParams);
 			TArray<FTransform>& ChildLocals = Evaluator.ChildLocals;
 			
 			// store tangents at this time
@@ -192,6 +212,21 @@ bool FControlConstraintChannelInterface::SmartConstraintKey(
 					SetTangentsAtThisTime<FMovieSceneFloatChannel>(ChannelIndex, NumChannels, TransformSection, InTime, Tangents);
 				}
 			}
+
+			// cleanup next keys that have the same value as they are useless 
+			{
+				TArray<FFrameNumber> TimesRemoved;
+				CleanDuplicates(Channel->ActiveChannel, InTime, ActiveValueToBeSet, TimesRemoved);
+
+				// as compensation has been disabled earlier (FMovieSceneConstraintChannelHelper::bDoNotCompensate set to true),
+				// previous transform compensation keys must be explicitly removed as HandleConstraintKeyDeleted won't do it
+				for (const FFrameNumber& TimeToRemove: TimesRemoved)
+				{
+					const FFrameNumber TimeMinusOne(TimeToRemove - 1);
+					FMovieSceneConstraintChannelHelper::DeleteTransformKeys(Channels, TimeMinusOne);
+				}
+			}
+			
 			return true;
 		}
 	}
@@ -278,6 +313,28 @@ UMovieSceneControlRigParameterSection* FControlConstraintChannelInterface::GetCo
 	}
 
 	return Cast<UMovieSceneControlRigParameterSection>(Section);
+}
+
+void FControlConstraintChannelInterface::UnregisterTrack(UMovieSceneTrack* InTrack, UWorld* InWorld)
+{
+	ITransformConstraintChannelInterface::UnregisterTrack(InTrack, InWorld);
+	
+	UMovieSceneControlRigParameterTrack* ControlRigTrack = Cast<UMovieSceneControlRigParameterTrack>(InTrack);
+	if (!ControlRigTrack)
+	{
+		return;
+	}
+
+	const TArray<UMovieSceneSection*>& AllSections = ControlRigTrack->GetAllSections();
+	UMovieSceneControlRigParameterSection* Section =
+		AllSections.IsEmpty() ? nullptr : Cast<UMovieSceneControlRigParameterSection>(AllSections[0]);
+	
+	if (!Section)
+	{
+		return;
+	}
+
+	UnregisterConstraints(Section, InWorld);
 }
 
 #undef LOCTEXT_NAMESPACE

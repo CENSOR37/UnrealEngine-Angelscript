@@ -72,7 +72,8 @@ namespace UE::MovieGraph::Private
 		}
 		
 		constexpr bool bIsBranch = false;
-		const FEdGraphPinType PinType = UMoviePipelineEdGraphNodeBase::GetPinType(InGraphVariable->GetValueType(), bIsBranch, InGraphVariable->GetValueTypeObject());
+		constexpr bool bIsWildcard = false;
+		const FEdGraphPinType PinType = UMoviePipelineEdGraphNodeBase::GetPinType(InGraphVariable->GetValueType(), bIsBranch, bIsWildcard, InGraphVariable->GetValueTypeObject());
 
 		OutPrimaryBrush = FAppStyle::GetBrush("Kismet.AllClasses.VariableIcon");
 		OutIconColor = UMovieGraphSchema::GetTypeColor(PinType.PinCategory, PinType.PinSubCategory);
@@ -164,7 +165,7 @@ TSharedRef<SWidget> SMovieGraphMembersTabContent::CreateActionWidget(FCreateWidg
 			static_cast<FMovieGraphSchemaAction_NewVariableNode*>(InCreateData->Action.Get());
 		const UMovieGraphVariable* Variable = Cast<UMovieGraphVariable>(VariableAction->ActionTarget);
 		const FEdGraphPinType PinType = Variable
-			? UMoviePipelineEdGraphNodeBase::GetPinType(Variable->GetValueType(), false, Variable->GetValueTypeObject())
+			? UMoviePipelineEdGraphNodeBase::GetPinType(Variable->GetValueType(), false, false, Variable->GetValueTypeObject())
 			: FEdGraphPinType();
 		const FLinearColor PinColor = CurrentGraph->PipelineEdGraph->GetSchema()->GetPinTypeColor(PinType);
 		
@@ -517,7 +518,18 @@ void SMovieGraphMembersTabContent::RefreshMemberActions(UMovieGraphMember* Updat
 	// automatically based on action name, but the member may have been renamed (so an explicit re-select is needed).
 	if (SelectedMember && (SelectedMember == UpdatedMember))
 	{
-		ActionMenu->SelectItemByName(FName(SelectedMember->GetMemberName()));
+		// Members can potentially have the same name (in different sections), so when re-selecting, make sure the right section is used.
+		int32 SectionId = static_cast<int32>(EActionSection::Variables);
+		if (SelectedMember->IsA<UMovieGraphInput>())
+		{
+			SectionId = static_cast<int32>(EActionSection::Inputs);
+		}
+		else if (SelectedMember->IsA<UMovieGraphOutput>())
+		{
+			SectionId = static_cast<int32>(EActionSection::Outputs);
+		}
+		
+		ActionMenu->SelectItemByName(FName(SelectedMember->GetMemberName()), ESelectInfo::Direct, SectionId);
 	}
 }
 
@@ -612,7 +624,7 @@ FReply FMovieGraphDragAction_Variable::DroppedOnCategory(FText Category)
 }
 
 FReply FMovieGraphDragAction_Variable::DroppedOnPanel(
-	const TSharedRef<SWidget>& InPanel, FVector2D InScreenPosition, FVector2D InGraphPosition, UEdGraph& InGraph)
+	const TSharedRef<SWidget>& InPanel, const FVector2f& InScreenPosition, const FVector2f& InGraphPosition, UEdGraph& InGraph)
 {
 	const UMovieGraphVariable* VariableMember = WeakVariable.Get();
 	if (!VariableMember)
@@ -627,7 +639,7 @@ FReply FMovieGraphDragAction_Variable::DroppedOnPanel(
 	
 	constexpr UEdGraphPin* FromPin = nullptr;
 	constexpr bool bSelectNewNode = true;
-	NewAction->PerformAction(&InGraph, FromPin, InGraphPosition, bSelectNewNode);
+	NewAction->PerformAction(&InGraph, FromPin, FDeprecateSlateVector2D(InGraphPosition), bSelectNewNode);
 
 	return FReply::Handled();
 }

@@ -3,13 +3,17 @@
 #pragma once
 
 #include "PCGSettings.h"
-#include "Compute/PCGPinPropertiesGPU.h"
-
 #include "Compute/IPCGNodeSourceTextProvider.h"
+
+#include "Compute/PCGPinPropertiesGPU.h"
 
 #include "PCGCustomHLSL.generated.h"
 
+class UPCGComputeKernel;
+class UPCGComputeSource;
 class UPCGPin;
+
+class UComputeSource;
 
 /** Type of kernel allows us to make decisions about execution automatically, streamlining authoring. */
 UENUM()
@@ -17,6 +21,8 @@ enum class EPCGKernelType : uint8
 {
 	PointProcessor UMETA(Tooltip = "Kernel executes on each point in first input pin."),
 	PointGenerator UMETA(Tooltip = "Kernel executes for fixed number of points, configurable on node."),
+	TextureProcessor UMETA(Tooltip = "Kernel executes on each texel in the first input pin."),
+	TextureGenerator UMETA(Tooltip = "Kernel executes for each texel in a fixed size texture, configurable on node."),
 	Custom UMETA(Tooltip = "Execution thread counts and output buffer sizes configurable on node. All data read/write indices must be manually bounds checked."),
 };
 
@@ -40,10 +46,13 @@ class UPCGCustomHLSLSettings
 public:
 	UPCGCustomHLSLSettings();
 
+#if WITH_EDITOR
 	//~Begin UObject interface
 	virtual void PostLoad() override;
 	virtual void PostInitProperties() override;
+	virtual void BeginDestroy() override;
 	//~End UObject interface
+#endif
 
 	//~Begin UPCGSettings interface
 	virtual TArray<FPCGPinProperties> InputPinProperties() const override { return InputPins; }
@@ -56,6 +65,7 @@ public:
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCustomHLSLElement", "NodeTitle", "Custom HLSL"); }
 	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCustomHLSLElement", "NodeTooltip", "[EXPERIMENTAL] Produces a HLSL compute shader which will be executed on the GPU."); }
 	virtual EPCGSettingsType GetType() const override { return EPCGSettingsType::GPU; }
+	void CreateKernels(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<UPCGComputeKernel*>& OutKernels, TArray<FPCGKernelEdge>& OutEdges) const override;
 
 	virtual TArray<FPCGPreConfiguredSettingsInfo> GetPreconfiguredInfo() const override;
 	virtual bool OnlyExposePreconfiguredSettings() const override { return true; }
@@ -63,12 +73,6 @@ public:
 
 	virtual FString GetAdditionalTitleInformation() const override;
 	virtual void ApplyPreconfiguredSettings(const FPCGPreConfiguredSettingsInfo& PreconfigureInfo) override;
-
-	virtual bool IsKernelValid(FPCGContext* InContext = nullptr, bool bQuiet = true) const override;
-	virtual FString GetCookedKernelSource(const TMap<FName, FPCGKernelAttributeIDAndType>& GlobalAttributeLookupTable) const override;
-	virtual void GetKernelAttributeKeys(TArray<FPCGKernelAttributeKey>& OutKeys) const override { OutKeys.Append(KernelAttributeKeys); }
-	virtual int ComputeKernelThreadCount(const UPCGDataBinding* Binding) const override;
-	virtual bool ComputeOutputPinDataDesc(const UPCGPin* OutputPin, const UPCGDataBinding* Binding, FPCGDataCollectionDesc& OutDesc) const override;
 
 protected:
 #if WITH_EDITOR
@@ -98,17 +102,18 @@ protected:
 	/** Gets the GPU pin properties for the output pin with the given label. */
 	const FPCGPinPropertiesGPU* GetOutputPinPropertiesGPU(const FName& InPinLabel) const;
 
-	/** Enforce required pin settings and set display toggles to drive UI. */
-	void UpdatePinSettings();
-
-	/** Update the kernel keys read/written/created by this node. */
-	void UpdateAttributeKeys();
-
 #if WITH_EDITOR
 	void UpdateDeclarations();
 	void UpdateInputDeclarations();
 	void UpdateOutputDeclarations();
 	void UpdateHelperDeclarations();
+
+	/** Enforce required pin settings and set display toggles to drive UI. */
+	void UpdatePinSettings();
+	void UpdateAttributeKeys();
+
+	/** Called when a compute source is modified to propagate graph refreshes. */
+	void OnComputeSourceModified(const UPCGComputeSource* InModifiedComputeSource);
 
 	/** List of all non-advanced input pin names. */
 	UFUNCTION()
@@ -122,25 +127,25 @@ protected:
 	const UPCGPin* GetInputPin(FName Label) const;
 	const UPCGPin* GetOutputPin(FName Label) const;
 	const UPCGPin* GetFirstInputPin() const;
-	const UPCGPin* GetPointProcessingInputPin() const;
 	const UPCGPin* GetFirstOutputPin() const;
-	const UPCGPin* GetFirstPointOutputPin() const;
-	int GetProcessingElemCountForInputPin(const UPCGPin* InputPin, const UPCGDataBinding* Binding) const;
-	bool AreKernelAttributesValid(FPCGContext* InContext, FText* OutErrorText) const;
-	bool AreAllOutputPinsWritten(FText* OutErrorText) const;
 
 	/** Will the ThreadCountMultiplier value be applied when calculating the dispatch thread count. */
 	bool IsThreadCountMultiplierInUse() const { return KernelType == EPCGKernelType::Custom && DispatchThreadCount != EPCGDispatchThreadCount::Fixed; }
 
-	/** Generate any functions that require code-gen for the shader source. */
-	virtual bool GetGeneratedFunctions(FString* OutFunctions, FText* OutErrorText = nullptr) const;
+	bool IsProcessorKernel() const { return KernelType == EPCGKernelType::PointProcessor || KernelType == EPCGKernelType::TextureProcessor; }
+	bool IsGeneratorKernel() const { return KernelType == EPCGKernelType::PointGenerator || KernelType == EPCGKernelType::TextureGenerator; }
+	bool IsTextureKernel() const { return KernelType == EPCGKernelType::TextureProcessor || KernelType == EPCGKernelType::TextureGenerator; }
+	bool IsPointKernel() const { return KernelType == EPCGKernelType::PointProcessor || KernelType == EPCGKernelType::PointGenerator; }
 
 protected:
 	UPROPERTY(EditAnywhere, Category = "Settings")
 	EPCGKernelType KernelType = EPCGKernelType::PointProcessor;
 
-	UPROPERTY(EditAnywhere, DisplayName = "Number of Points", Category = "Settings", meta = (EditCondition = "KernelType == EPCGKernelType::PointGenerator", EditConditionHides))
+	UPROPERTY(EditAnywhere, DisplayName = "Num Elements", Category = "Settings", meta = (EditCondition = "KernelType == EPCGKernelType::PointGenerator", EditConditionHides))
 	int PointCount = 256;
+
+	UPROPERTY(EditAnywhere, DisplayName = "Num Elements", Category = "Settings", meta = (EditCondition = "KernelType == EPCGKernelType::TextureGenerator", EditConditionHides))
+	FIntPoint NumElements2D = FIntPoint(64, 64);
 
 	UPROPERTY(EditAnywhere, Category = "Settings|Thread Count", meta = (EditCondition = "KernelType == EPCGKernelType::Custom", EditConditionHides))
 	EPCGDispatchThreadCount DispatchThreadCount = EPCGDispatchThreadCount::FromFirstOutputPin;
@@ -167,35 +172,45 @@ public:
 #endif
 
 protected:
-	/** Mute uninitialized data warnings. */
+#if WITH_EDITORONLY_DATA
+	/** Override your kernel with a PCG compute source asset. */
+	UPROPERTY(EditAnywhere, Category = "Settings", meta = (AllowedClasses = "/Script/PCG.PCGComputeSource"))
+	TObjectPtr<UComputeSource> KernelSourceOverride;
+
+	/** Additional source files to use in your kernel. */
+	UPROPERTY(EditAnywhere, Category = "Settings", meta = (AllowedClasses = "/Script/PCG.PCGComputeSource"))
+	TArray<TObjectPtr<UComputeSource>> AdditionalSources;
+#endif
+
+	/** Mute uninitialized data errors. */
 	UPROPERTY(EditAnywhere, Category = "Settings")
 	bool bMuteUnwrittenPinDataErrors = false;
 
-	/** Optional functions that can be called from the source. Intended to be edited using the Node Source Editor window. */
-	UPROPERTY(EditAnywhere, Category = "Settings", AdvancedDisplay, meta = (MultiLine = true))
+#if WITH_EDITORONLY_DATA
+	// Shader source and declarations are entirely editor-only, and should never be serialized outside of the editor.
+
+	/** Optional functions that can be called from the source. Intended to be edited using the HLSL Source Editor window. */
+	UPROPERTY()
 	FString ShaderFunctions = "/** CUSTOM SHADER FUNCTIONS **/\n";
 
-	/** Shader code that forms the body of the kernel. Intended to be edited using the Node Source Editor window. */
-	UPROPERTY(EditAnywhere, Category = "Settings", AdvancedDisplay, meta = (MultiLine = true))
+	/** Shader code that forms the body of the kernel. Intended to be edited using the HLSL Source Editor window. */
+	UPROPERTY()
 	FString ShaderSource;
 
-	/** Inputs data accessors that can be used from the shader code. Intended to be viewed using the Node Source Editor window. */
-	UPROPERTY(Transient, VisibleAnywhere, Category = "Settings", AdvancedDisplay, meta = (MultiLine = true))
+	/** Inputs data accessors that can be used from the shader code. Intended to be viewed using the HLSL Source Editor window. */
+	UPROPERTY(Transient)
 	FString InputDeclarations;
 
-	/** Output data accessors that can be used from the shader code. Intended to be viewed using the Node Source Editor window. */
-	UPROPERTY(Transient, VisibleAnywhere, Category = "Settings", AdvancedDisplay, meta = (MultiLine = true))
+	/** Output data accessors that can be used from the shader code. Intended to be viewed using the HLSL Source Editor window. */
+	UPROPERTY(Transient)
 	FString OutputDeclarations;
 
-	/** Helper data and functions that can be used from the shader code. Intended to be viewed using the Node Source Editor window. */
-	UPROPERTY(Transient, VisibleAnywhere, Category = "Settings", AdvancedDisplay, meta = (MultiLine = true))
+	/** Helper data and functions that can be used from the shader code. Intended to be viewed using the HLSL Source Editor window. */
+	UPROPERTY(Transient)
 	FString HelperDeclarations;
+#endif
 
-	/** Attributes statically detected as being read, written, or created by this node. */
-	TArray<FPCGKernelAttributeKey> KernelAttributeKeys;
-
-	/** Maps pins to their attribute keys and whether or not they were created on the GPU. */
-	TMap<FName, TArray<TTuple<FPCGKernelAttributeKey, bool /*bCreatedOnGPU*/>>> PinToAttributeKeys;
+	friend class UPCGCustomHLSLKernel;
 };
 
 class FPCGCustomHLSLElement : public IPCGElement

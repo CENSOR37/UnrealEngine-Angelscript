@@ -72,7 +72,7 @@ struct FRigVMActionKey
 /**
  * The action wrapper is used to extract an action from a serialized key.
  */
-struct FRigVMActionWrapper
+struct RIGVMDEVELOPER_API FRigVMActionWrapper
 {
 public:
 	FRigVMActionWrapper(const FRigVMActionKey& Key);
@@ -112,7 +112,7 @@ struct FRigVMActionNodeContent
  * base implementations.
  */
 USTRUCT()
-struct FRigVMBaseAction
+struct RIGVMDEVELOPER_API FRigVMBaseAction
 {
 	GENERATED_BODY()
 
@@ -317,7 +317,7 @@ public:
 	// a potential merge of this action with the previous action to
 	// compact the stack.
 	template<class ActionType>
-	void AddAction(const ActionType& InAction, bool bPerformMerge = false)
+	void AddAction(const ActionType& InAction, bool bPerformMerge = false, bool bMarkDirty = true)
 	{
 		if(IsDisabled())
 		{
@@ -382,7 +382,7 @@ public:
 #if WITH_EDITOR
 				const FScopedTransaction Transaction(FText::FromString(InAction.GetTitle()));
 				SetFlags(RF_Transactional);
-				Modify();
+				Modify(bMarkDirty);
 #endif
 
 				ActionIndex = ActionIndex + 1;
@@ -614,6 +614,34 @@ public:
 
 	UPROPERTY()
 	FVector2D NewSize;
+};
+
+/**
+ * An action setting a node's title in the graph.
+ */
+USTRUCT()
+struct FRigVMSetNodeTitleAction : public FRigVMBaseAction
+{
+	GENERATED_BODY()
+
+public:
+
+	FRigVMSetNodeTitleAction();
+	FRigVMSetNodeTitleAction(URigVMController* InController, URigVMNode* InNode, const FString& InNewTitle);
+	virtual ~FRigVMSetNodeTitleAction() = default;
+	virtual UScriptStruct* GetScriptStruct() const override { return FRigVMSetNodeTitleAction::StaticStruct(); }
+	virtual bool Merge(const FRigVMBaseAction* Other);
+	virtual bool Undo() override;
+	virtual bool Redo() override;
+
+	UPROPERTY()
+	FString NodePath;
+
+	UPROPERTY()
+	FString OldTitle;
+
+	UPROPERTY()
+	FString NewTitle;
 };
 
 /**

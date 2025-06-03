@@ -1,6 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "AudioWidgetsStyle.h"
+
+#include "AudioMeter.h"
+#include "AudioOscilloscopePanelStyle.h"
+#include "AudioSpectrumPlotStyle.h"
+#include "AudioVectorscopePanelStyle.h"
 #include "AudioWidgetsSlateTypes.h"
 #include "AudioMaterialSlate/AudioMaterialSlateTypes.h"
 #include "Brushes/SlateBoxBrush.h"
@@ -8,7 +13,9 @@
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Engine/Texture2D.h"
 #include "Misc/Paths.h"
+#include "Styling/AppStyle.h"
 #include "Styling/StyleColors.h"
+#include "Styling/SlateStyleMacros.h"
 #include "Styling/SlateStyleRegistry.h"
 
 FName FAudioWidgetsStyle::StyleName("AudioWidgetsStyle");
@@ -21,9 +28,10 @@ namespace AudioWidgetsStylePrivate
 FAudioWidgetsStyle::FAudioWidgetsStyle()
 	: FSlateStyleSet(StyleName)
 {
-	SetParentStyleName("CoreStyle");
+	SetParentStyleName(FAppStyle::GetAppStyleSetName());
 	SetContentRoot(FPaths::EnginePluginsDir() / TEXT("Runtime/AudioWidgets/Content"));
 	SetResources();
+	SetupStyles();
 
 	/** 
 	* AudioTextBox Style
@@ -154,11 +162,45 @@ FAudioWidgetsStyle::FAudioWidgetsStyle()
 	Set("AudioMaterialSlider.Style", FAudioMaterialSliderStyle()
 		.SetTextBoxStyle(FAudioTextBoxStyle::GetDefault()));
 
+	/**
+	**Analyzer widget styles
+	*/
+	Set("AudioMeter.DefaultColorStyle", FAudioMeterDefaultColorStyle());
+	Set("AudioMeter.Style", FAudioMeterStyle());
+	Set("AudioOscilloscope.PanelStyle", FAudioOscilloscopePanelStyle());
+	Set("AudioSpectrumPlot.Style", FAudioSpectrumPlotStyle());
+	Set("AudioVectorscope.PanelStyle", FAudioVectorscopePanelStyle());
+	Set("SampledSequenceVectorViewer.Style", FSampledSequenceVectorViewerStyle());
+	Set("TriggerThresholdLine.Style", FTriggerThresholdLineStyle());
+
+	Set("AudioAnalyzerRack.BackgroundColor", FLinearColor::Transparent);
+
 	FSlateStyleRegistry::RegisterSlateStyle(*this);
 }
 void FAudioWidgetsStyle::SetResources()
 {
 	Set(AudioWidgetsStylePrivate::ScrubHandleBrushName, new FSlateBoxBrush(LoadObject<UTexture2D>(nullptr, TEXT("/AudioWidgets/Resources/ScrubHandleDown_Clamped.ScrubHandleDown_Clamped")), FMargin(6.f / 13.f, 3.f / 12.f, 6.f / 13.f, 7.f / 12.f)));
+}
+
+void FAudioWidgetsStyle::SetupStyles()
+{
+	const FVector2f Icon16x16 = FVector2f(16.0f, 16.0f);
+	const FVector2f Icon20x20 = FVector2f(20.0f, 20.0f);
+
+	Set("AudioWidgetsStyle.FadeIn", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeIn_20"), Icon20x20));
+	Set("AudioWidgetsStyle.FadeInLinear", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeInLinear_16"), Icon16x16));
+	Set("AudioWidgetsStyle.FadeInLogarithmic", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeInLogarithmic_16"), Icon16x16));
+	Set("AudioWidgetsStyle.FadeInExponential", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeInExponential_16"), Icon16x16));
+	Set("AudioWidgetsStyle.FadeInSigmoid", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeInSigmoid_16"), Icon16x16));
+	
+	Set("AudioWidgetsStyle.FadeOut", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeOut_20"), Icon20x20));
+	Set("AudioWidgetsStyle.FadeOutLinear", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeOutLinear_16"), Icon16x16));
+	Set("AudioWidgetsStyle.FadeOutLogarithmic", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeOutLogarithmic_16"), Icon16x16));
+	Set("AudioWidgetsStyle.FadeOutExponential", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeOutExponential_16"), Icon16x16));
+	Set("AudioWidgetsStyle.FadeOutSigmoid", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/FadeOutSigmoid_16"), Icon16x16));
+
+	Set("AudioWidgetsStyle.MarkerAdd", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/Marker_20"), Icon20x20));
+	Set("AudioWidgetsStyle.MarkerDelete", new IMAGE_BRUSH_SVG(TEXT("Slate/Icons/MarkerDelete_20"), Icon20x20));
 }
 
 FAudioWidgetsStyle::~FAudioWidgetsStyle()

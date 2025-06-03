@@ -794,7 +794,7 @@ namespace UE::PoseSearch
 		OnSelectionChanged.Add(Delegate);
 	}
 
-	void SDatabaseAssetTree::UnregisterOnSelectionChanged(void* Unregister)
+	void SDatabaseAssetTree::UnregisterOnSelectionChanged(FDelegateUserObject Unregister)
 	{
 		OnSelectionChanged.RemoveAll(Unregister);
 	}
@@ -1090,7 +1090,7 @@ namespace UE::PoseSearch
 								bModified = true;
 							}
 							
-							const FFloatInterval SamplingRange = DatabaseAnimationAssetBase->GetEffectiveSamplingRange();
+							const FFloatInterval SamplingRange = DatabaseAnimationAssetBase->GetEffectiveSamplingRange(FVector::ZeroVector);
 							const float StartTime = SamplingRange.Min;
 							const float Duration = SamplingRange.Max - SamplingRange.Min;
 							const FName TrackName = "PoseSearch";

@@ -48,10 +48,12 @@
 #include "MegaLights/MegaLightsViewState.h"
 #include "StochasticLighting/StochasticLightingViewState.h"
 #include "VolumetricRenderTargetViewStateData.h"
+#include "TranslucentLightingViewState.h"
 #include "GPUScene.h"
 #include "DynamicBVH.h"
 #include "OIT/OIT.h"
 #include "ShadingEnergyConservation.h"
+#include "Substrate/Substrate.h"
 #include "Substrate/Glint/GlintShadingLUTs.h"
 #include "Experimental/Containers/RobinHoodHashTable.h"
 #include "SpanAllocator.h"
@@ -85,6 +87,7 @@ class UStaticMesh;
 class UStaticMeshComponent;
 class UTextureCube;
 class UWindDirectionalSourceComponent;
+class FDeferredDecalProxy;
 class FRHIGPUBufferReadback;
 class FRHIGPUTextureReadback;
 class FRuntimeVirtualTextureSceneProxy;
@@ -96,8 +99,11 @@ struct FPathTracingState;
 class FSparseVolumeTextureViewerSceneProxy;
 class FExponentialHeightFogSceneInfo;
 class FStaticMeshBatch;
-class FShadowScene;
-class FSceneCulling;
+enum class EVTInvalidatePriority : uint8;
+namespace DiaphragmDOF
+{
+	class FDOFViewState;
+}
 
 /** Holds information about a single primitive's occlusion. */
 class FPrimitiveOcclusionHistory
@@ -687,7 +693,7 @@ public:
 	/** Renders the current batch and resets the batch state. */
 	void SubmitOcclusionDraws(FRHICommandList& RHICmdList, FViewInfo& View);
 
-	void ReadbackResults(FRHICommandList& RHICmdList);
+	void ReadbackResults(FRHICommandListImmediate& RHICmdList);
 	void AdvanceFrame(uint32 OcclusionFrameCounter);
 
 	inline FRDGBuffer* GetGPUFeedbackBuffer() const
@@ -807,8 +813,7 @@ public:
 
 	uint32		PendingPrevFrameNumber;
 	uint32		PrevFrameNumber;
-	float		LastRenderTime;
-	float		LastRenderTimeDelta;
+	double		LastRenderTime;
 	float		MotionBlurTimeScale;
 	float		MotionBlurTargetDeltaTime;
 	FMatrix44f	PrevViewMatrixForOcclusionQuery;
@@ -819,8 +824,6 @@ public:
 
 	/** For this view, the set of primitives that are currently fading, either in or out. */
 	FPrimitiveFadingStateMap PrimitiveFadingStates;
-
-	FIndirectLightingCacheAllocation* TranslucencyLightingCacheAllocations[TVC_MAX];
 
 	TMap<int32, FIndividualOcclusionHistory> PlanarReflectionOcclusionHistories;
 
@@ -934,6 +937,8 @@ private:
 
 	} EyeAdaptationManager;
 
+	FSubstrateViewDebugData SubstrateViewDebugData;
+
 	// The LUT used by tonemapping.  In stereo this is only computed and stored by the Left Eye.
 	TRefCountPtr<IPooledRenderTarget> CombinedLUTRenderTarget;
 
@@ -1004,23 +1009,25 @@ public:
 	// Shared by Lumen and Mega Lights
 	FStochasticLightingViewState StochasticLighting;
 
+	FTranslucencyLightingViewState TranslucencyLighting;
+
 	// Heterogeneous Volumes cached data stores
 	TRDGUniformBufferRef<FOrthoVoxelGridUniformBufferParameters> OrthoVoxelGridUniformBuffer = nullptr;
 	TRDGUniformBufferRef<FFrustumVoxelGridUniformBufferParameters> FrustumVoxelGridUniformBuffer = nullptr;
 
+	FAdaptiveVolumetricShadowMapUniformBufferParameters* AdaptiveVolumetricCameraMapUniformBufferParameters = nullptr;
 	TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters> AdaptiveVolumetricCameraMapUniformBuffer = nullptr;
 	TMap<int32, TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters>> AdaptiveVolumetricShadowMapUniformBufferMap;
 
 	// Map from Light ID in GPU Scene to index in the View's ForwardLightData array
 	// This is stored in ViewState so we can access previous frame mapping
-	TMap<int32, int32> LightSceneIdToLocalLightIndex;
+	TMap<int32, int32> LightSceneIdToForwardLightIndex;
 
 	// Pre-computed filter in spectral (i.e. FFT) domain along with data to determine if we need to up date it
 	struct {
 		/// @cond DOXYGEN_WARNINGS
 		void SafeRelease()
 		{
-			Physical = nullptr;
 			PhysicalRHI = nullptr;
 			Spectral.SafeRelease();
 			ConstantsBuffer.SafeRelease();
@@ -1032,7 +1039,6 @@ public:
 		TRefCountPtr<FRDGPooledBuffer> ConstantsBuffer;
 
 		// The physical space source texture
-		TObjectPtr<UTexture2D> Physical = nullptr;
 		FRHITexture* PhysicalRHI = nullptr;
 
 		// The Scale * 100 = percentage of the image space that the physical kernel represents.
@@ -1053,16 +1059,16 @@ public:
 		/// @cond DOXYGEN_WARNINGS
 		void SafeRelease()
 		{
-			Texture = nullptr;
 			TextureRHI = nullptr;
 			ConstantsBuffer.SafeRelease();
 		}
 		/// @endcond
-
-		TObjectPtr<UTexture2D> Texture = nullptr;
+		// Cache View.FilmGrainTexture in TextureRHI and compare it every frame in case a new one is set (and rebuild constant buffers if this is the case)
 		FRHITexture* TextureRHI = nullptr;
 		TRefCountPtr<FRDGPooledBuffer> ConstantsBuffer;
 	} FilmGrainCache;
+
+	TPimplPtr<DiaphragmDOF::FDOFViewState> DepthOfFieldState;
 
 	// Cached material texture samplers
 	float MaterialTextureCachedMipBias;
@@ -1085,10 +1091,6 @@ public:
 	TRefCountPtr<FRDGPooledBuffer> SkyLightVisibilityRaysBuffer;
 	FIntVector SkyLightVisibilityRaysDimensions;
 
-	// Last valid RTPSO is saved, so it could be used as fallback in future frames if background PSO compilation is enabled.
-	// This RTPSO can be used only if the only difference from previous PSO is the material hit shaders.
-	FRayTracingPipelineStateSignature LastRayTracingMaterialPipelineSignature;
-
 	// List of landscape ray tracing state associated with this view, so it can be cleaned up if the view gets deleted.
 	TPimplPtr<FLandscapeRayTracingStateList> LandscapeRayTracingStates;
 
@@ -1110,19 +1112,6 @@ public:
 	/** Potentially shared to save memory in cases where multiple view states share a common origin, such as cube map capture faces. */
 	TRefCountPtr<FPersistentGlobalDistanceFieldData> GlobalDistanceFieldData;
 
-	/** This is float since it is derived off of UWorld::RealTimeSeconds, which is relative to BeginPlay time. */
-	float LastAutoDownsampleChangeTime;
-	float SmoothedHalfResTranslucencyGPUDuration;
-	float SmoothedFullResTranslucencyGPUDuration;
-
-	/** Current desired state of auto-downsampled separate translucency for this view. */
-	bool bShouldAutoDownsampleTranslucency;
-
-	// Is DOFHistoryRT set from DepthOfField?
-	bool bDOFHistory;
-	// Is DOFHistoryRT2 set from DepthOfField?
-	bool bDOFHistory2;
-
 	// Sequencer state for view management
 	ESequencerState SequencerState;
 
@@ -1138,6 +1127,16 @@ public:
 	virtual FRDGTextureRef GetVolumetricCloudTexture(FRDGBuilder& GraphBuilder) override
 	{
 		return VolumetricCloudRenderTarget.GetDstVolumetricReconstructRT(GraphBuilder);
+	}
+
+	virtual FVector2f GetVolumetricCloudTextureUVScale() const override
+	{
+		return VolumetricCloudRenderTarget.GetDstVolumetricReconstructUVScale();
+	}
+
+	virtual FVector2f GetVolumetricCloudTextureUVMax() const override
+	{
+		return VolumetricCloudRenderTarget.GetDstVolumetricReconstructUVMax();
 	}
 
 	FHairStrandsViewStateData HairStrandsViewStateData;
@@ -1214,17 +1213,15 @@ public:
 	/** Default constructor. */
 	FSceneViewState(ERHIFeatureLevel::Type FeatureLevel, FSceneViewState* ShareOriginTarget);
 
+private:
+	// May only be called via Destroy (ensuring it happens on the RT)
 	virtual ~FSceneViewState();
 
+public:
 	// called every frame after the view state was updated
 	void UpdateLastRenderTime(const FSceneViewFamily& Family)
 	{
-		// The editor can trigger multiple update calls within a frame
-		if(Family.Time.GetRealTimeSeconds() != LastRenderTime)
-		{
-			LastRenderTimeDelta = Family.Time.GetRealTimeSeconds() - LastRenderTime;
-			LastRenderTime = Family.Time.GetRealTimeSeconds();
-		}
+		LastRenderTime = Family.Time.GetRealTimeSeconds();
 	}
 
 	// InScene is passed in, as the Scene pointer in the class itself may be null, if it was allocated without a scene.
@@ -1414,6 +1411,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return CombinedLUTRenderTarget.GetReference();
 	}
 
+	FSubstrateViewDebugData& GetSubstrateViewDebugData()
+	{
+		return SubstrateViewDebugData;
+	}
+
 	// FRenderResource interface.
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
@@ -1432,18 +1434,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override
 	{
-
 		Collector.AddReferencedObjects(MIDPool);
-
-		if (BloomFFTKernel.Physical)
-		{
-			Collector.AddReferencedObject(BloomFFTKernel.Physical);
-		}
-
-		if (FilmGrainCache.Texture)
-		{
-			Collector.AddReferencedObject(FilmGrainCache.Texture);
-		}
 	}
 
 	// needed for GetReusableMID()
@@ -1631,6 +1622,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		uint32 NumRequestedQueries = 0;
 	
 	} Occlusion;
+
+	virtual void SystemMemoryMirrorBackup(FSceneViewStateSystemMemoryMirror* SystemMemoryMirror) override final;
+	virtual void SystemMemoryMirrorRestore(FSceneViewStateSystemMemoryMirror* SystemMemoryMirror) override final;
 };
 
 /** Rendering resource class that manages a cubemap array for reflections. */
@@ -2105,10 +2099,7 @@ public:
 	void UpdateDistanceFieldAtlas(
 		FRDGBuilder& GraphBuilder,
 		FRDGExternalAccessQueue& ExternalAccessQueue,
-		const FViewInfo& View,
-		FScene* Scene,
-		bool bLumenEnabled,
-		FGlobalShaderMap* GlobalShaderMap,
+		const FSceneRenderUpdateInputs& SceneUpdateInputs,
 		TArray<FDistanceFieldAssetMipId>& DistanceFieldAssetAdds,
 		TArray<FSetElementId>& DistanceFieldAssetRemoves);
 
@@ -2243,15 +2234,15 @@ private:
 
 	void AsyncUpdate(FRHICommandListBase& RHICmdList, FDistanceFieldAsyncUpdateParameters& UpdateParameters);
 
-	void GenerateStreamingRequests(
-		FRDGBuilder& GraphBuilder, 
-		const FViewInfo& View,
-		FScene* Scene,
-		bool bLumenEnabled,
-		FGlobalShaderMap* GlobalShaderMap);
+	void GenerateStreamingRequests(FRDGBuilder& GraphBuilder, const FSceneRenderUpdateInputs& SceneUpdateInputs);
 
 	friend class FDistanceFieldStreamingUpdateTask;
 };
+
+/**
+ * Prepares the distance field scene for all scene renderers.
+ */
+extern void PrepareDistanceFieldScene(FRDGBuilder& GraphBuilder, FRDGExternalAccessQueue& ExternalAccessQueue, const FSceneRenderUpdateInputs& SceneUpdateInputs);
 
 /** Stores data for an allocation in the FIndirectLightingCache. */
 class FIndirectLightingCacheBlock
@@ -2509,8 +2500,10 @@ namespace EOcclusionFlags
 		AllowApproximateOcclusion = 0x4,
 		/** Indicates the primitive has a valid ID for precomputed visibility. */
 		HasPrecomputedVisibility = 0x8,
-		/** Indicates the primitive has a valid ID for precomputed visibility. */
+		/** Indicates the primitive supports subprimitive occlusion queries. */
 		HasSubprimitiveQueries = 0x10,
+		/** Indicates that the primitive is forced hidden and does not need to be occlusion tested. */
+		IsForceHidden = 0x20,
 	};
 };
 
@@ -2782,20 +2775,8 @@ public:
 };
 
 #if RHI_RAYTRACING
-struct FMeshComputeDispatchCommand
-{
-	FMeshDrawShaderBindings ShaderBindings;
-	TShaderRef<class FRayTracingDynamicGeometryConverterCS> MaterialShader;
 
-	uint32 NumMaxVertices;
-	FRWBuffer* TargetBuffer;
-};
-
-enum class ERayTracingMeshCommandsMode : uint8 {
-	RAY_TRACING,
-	PATH_TRACING,
-	LIGHTMAP_TRACING,
-};
+enum class ERayTracingType : uint8;
 
 #endif
 
@@ -2869,8 +2850,6 @@ struct FUpdateLightColorParameters: public FSceneLightInfoUpdates::TPayloadBase<
 
 /**
  * Describes all light modifications to the scene by recording the light scene IDs.
- * TODO: If needed, we could add a reference to the FLightUpdates (which contains the commands) since this would enable systems to consume out the delta updates as they come in.
- *       If this is useful we must ensure FLightUpdates are kept alive as long as any async tasks might require.
  */
 struct FLightSceneChangeSet
 {
@@ -2878,7 +2857,18 @@ struct FLightSceneChangeSet
 	TConstArrayView<int32> RemovedLightIds;
 	// IDs of all lights added to the scene, only available after all lights are added to the scene, may contain the same ID's as removed, as they may be reused.
 	TConstArrayView<int32> AddedLightIds;
-	FSceneLightInfoUpdates *SceneLightInfoUpdates = nullptr;
+	FSceneLightInfoUpdates& SceneLightInfoUpdates;
+	// Bit-array of at least size PreUpdateMaxIndex, with a bit set for each removed light
+	const TBitArray<SceneRenderingAllocator>& RemovedLightsMask;
+	int32 PreUpdateMaxIndex = 0;
+	int32 PostUpdateMaxIndex = 0;
+};
+
+struct FViewSceneChangeSet
+{
+	TArray<FPersistentViewId, SceneRenderingAllocator> AddedViewIds;
+	TArray<FPersistentViewId> RemovedViewIds;
+	bool bIsRequiresDebugMaterialChanged = false;
 };
 
 /** 
@@ -2898,6 +2888,17 @@ public:
 
 	/** List of view states associated with the scene. */
 	TArray<FSceneViewState*> ViewStates;
+
+	/**
+	 * Unique IDs of view states that are tracked by the (ever been rendered & not deleted), indexed by their persistent ID. 
+	 * The sparse array defines a semi-compact range that can be used to maintain data for each view state in e.g., scene extensions.
+	 */
+	TSparseArray<int32> PersistentViewStateUniqueIDs;
+
+	/** 
+	 * Get the upper bound on the persistent view index. 
+	 */
+	int32 GetMaxPersistentViewId() const { return PersistentViewStateUniqueIDs.GetMaxIndex(); }
 
 	FPersistentUniformBuffers UniformBuffers;
 
@@ -2969,10 +2970,6 @@ public:
 	TScenePrimitiveArray<FBoxSphereBounds> PrimitiveOcclusionBounds;
 	/** Packed array of primitive components associated with the primitive. */
 	TArray<FPrimitiveComponentId> PrimitiveComponentIds;
-	/** Packed array of runtime virtual texture flags. */
-	TArray<FPrimitiveVirtualTextureFlags> PrimitiveVirtualTextureFlags;
-	/** Packed array of runtime virtual texture lod info. */
-	TArray<FPrimitiveVirtualTextureLodInfo> PrimitiveVirtualTextureLod;
 #if RHI_RAYTRACING
 	/** Packed array of ray tracing primitive caching flags*/
 	TArray<ERayTracingPrimitiveFlags> PrimitiveRayTracingFlags;
@@ -3025,10 +3022,6 @@ public:
 	using FLightSceneInfoCompactSparseArray = TSparseArray<FLightSceneInfoCompact, TAlignedSparseArrayAllocator<alignof(FLightSceneInfoCompact)>>;
 	FLightSceneInfoCompactSparseArray Lights;
 
-	/** Used for compacting light IDs for Lumen lights. */
-	TArray<int32> LumenLightIdRemap;
-	int32 LumenLightIdRemapAllocator = 0;
-
 	/** 
 	 * Lights in the scene which are invisible, but still needed by the editor for previewing. 
 	 * Lights in this array cannot be in the Lights array.  They also are not fully set up, as AddLightSceneInfo_RenderThread is not called for them.
@@ -3053,6 +3046,9 @@ public:
 	/** Previous frame SkyLight state. */
 	bool bCachedShouldRenderSkylightInBasePass;
 
+	/** Previous frame was using skylight realtime capture or not */
+	bool bCachedSkyLightRealTimeCapture;
+
 	/** True if a change to SkyLight / Lighting has occurred that requires static draw lists to be updated. */
 	bool bScenesPrimitivesNeedStaticMeshElementUpdate;
 
@@ -3061,7 +3057,7 @@ public:
 
 #if RHI_RAYTRACING
 	/** What mode was the cached RT commands prepared for last? */
-	ERayTracingMeshCommandsMode CachedRayTracingMeshCommandsMode;
+	ERayTracingType CachedRayTracingMeshCommandsType;
 #endif
 
 	/** The scene's sky light, if any. */
@@ -3084,6 +3080,9 @@ public:
 
 	/** The index of the ConvolvedSkyRenderTarget to use when rendering meshes. -1 when not initialised. */
 	int32 ConvolvedSkyRenderTargetReadyIndex;
+
+	/** Return true if the real time sky light captured data is ready to be sampled */
+	bool CanSampleSkyLightRealTimeCaptureData() const;
 
 	struct FRealTimeSlicedReflectionCapture
 	{
@@ -3124,6 +3123,11 @@ public:
 
 	/** Used to track the order that skylights were enabled in. */
 	TArray<FSkyLightSceneProxy*> SkyLightStack;
+
+	/** Mobile renderer: used to readback the sky irradiance in order to set it onto the view constant UB */
+	TQueue<TSharedPtr<FRHIGPUBufferReadback>> MobileSkyLightRealTimeCaptureIrradianceReadBackQueries;
+	/** Mobile renderer: store a ready-to-copy to view UB sky irradiance environment map */
+	FVector4f MobileSkyLightRealTimeCaptureIrradianceEnvironmentMap[SKY_IRRADIANCE_ENVIRONMENT_MAP_VEC4_COUNT];
 
 	/** The directional light to use for simple dynamic lighting, if any. */
 	FLightSceneInfo* SimpleDirectionalLight;
@@ -3172,11 +3176,15 @@ public:
 	FRayTracingScene RayTracingScene;
 	FRayTracingScene HeterogeneousVolumesRayTracingScene;
 	
+	// Last valid RTPSO is saved, so it could be used as fallback in future frames if background PSO compilation is enabled.
+	// This RTPSO can be used only if the only difference from previous PSO is the material hit shaders.
+	FRayTracingPipelineStateSignature LastRayTracingMaterialPipelineSignature;
+	
 	/** SBT object to be used with hardware ray tracing */
 	FRayTracingShaderBindingTable RayTracingSBT;
-
-	bool bHasLightsWithRayTracedShadows = false;
-	void UpdateRayTracedLights(const FSceneViewFamily& ViewFamily);
+	FRayTracingPersistentShaderBindingTableID MaterialRayTracingSBTID = INDEX_NONE;
+	FRayTracingPersistentShaderBindingTableID LumenRayTracingSBTID = INDEX_NONE;
+	FRayTracingPersistentShaderBindingTableID InlineRayTracingSBTID = INDEX_NONE;
 #endif // RHI_RAYTRACING
 
 	/** Distance field object scene data. */
@@ -3184,6 +3192,9 @@ public:
 
 	FLumenSceneData* DefaultLumenSceneData;
 	FLumenSceneDataMap PerViewOrGPULumenSceneData;
+
+	/** Maps regular landscape component IDs to their Nanite proxies. */
+	TMap<FPrimitiveComponentId, FPrimitiveSceneInfo*> LandscapeToNaniteProxyMap;
 
 	/** Map from light id to the cached shadowmap data for that light. */
 	TMap<int32, TArray<FCachedShadowMapData>> CachedShadowMaps;
@@ -3196,11 +3207,6 @@ public:
 
 	/** Preshadows that are currently cached in the PreshadowCache render target. */
 	TArray<TRefCountPtr<FProjectedShadowInfo> > CachedPreshadows;
-
-	/**
-	 * Stores scene-aspects needed for shadow rendering.
-	 */
-	FShadowScene* ShadowScene;
 
 	/** Texture layout that tracks current allocations in the PreshadowCache render target. */
 	FTextureLayout PreshadowCacheLayout;
@@ -3260,6 +3266,10 @@ public:
 	/** Whether this is an editor scene. */
 	bool bIsEditorScene;
 
+	/** Determines whether primitives that draw to a runtime virtual texture should also be drawn in the main pass. */
+	bool bRuntimeVirtualTexturePrimitiveHideEditor;
+	bool bRuntimeVirtualTexturePrimitiveHideGame;
+
 	/** Set by the rendering thread to signal to the game thread that the scene needs a static lighting build. */
 	volatile mutable int32 NumUncachedStaticLightingInteractions;
 
@@ -3273,6 +3283,7 @@ public:
 
 	/** GPU Skinning cache, if enabled */
 	class FGPUSkinCache* GPUSkinCache;
+	class FSkeletalMeshUpdater* SkeletalMeshUpdater;
 
 	/* Array of registered compute work schedulers*/
 	TArray<class IComputeTaskWorker*> ComputeTaskWorkers;
@@ -3291,10 +3302,6 @@ public:
 
 	LightFunctionAtlas::FLightFunctionAtlasSceneData LightFunctionAtlasSceneData;
 
-	/** Mask used to determine whether primitives that draw to a runtime virtual texture should also be drawn in the main pass. */
-	uint8 RuntimeVirtualTexturePrimitiveHideMaskEditor;
-	uint8 RuntimeVirtualTexturePrimitiveHideMaskGame;
-
 	float DefaultMaxDistanceFieldOcclusionDistance;
 
 	float GlobalDistanceFieldViewDistance;
@@ -3309,8 +3316,7 @@ public:
 #endif //WITH_EDITOR
 
 #if RHI_RAYTRACING
-	class FRayTracingDynamicGeometryCollection* RayTracingDynamicGeometryCollection;
-	class FRayTracingSkinnedGeometryUpdateQueue* RayTracingSkinnedGeometryUpdateQueue;
+	class FRayTracingDynamicGeometryUpdateManager* RayTracingDynamicGeometryUpdateManager;
 #endif
 
 	/** Collection of scene render extensions. */
@@ -3330,6 +3336,7 @@ public:
 
 	struct FUpdateParameters
 	{
+		FViewSceneChangeSet* ViewUpdateChangeSet = nullptr;
 		EUpdateAllPrimitiveSceneInfosAsyncOps AsyncOps = EUpdateAllPrimitiveSceneInfosAsyncOps::None;
 		UE::Tasks::FTask GPUSceneUpdateTaskPrerequisites;
 		bool bDestruction = false;
@@ -3340,6 +3347,12 @@ public:
 
 		} Callbacks;
 	};
+
+
+	/**
+	 * Determines added & removed view states based on the rendered views passed in & the RemovedViews.
+	 */
+	FViewSceneChangeSet* ProcessViewChanges(FRDGBuilder& GraphBuilder, TConstArrayView<FViewInfo*> AllViews);
 
 	void Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Parameters);
 
@@ -3352,7 +3365,8 @@ public:
 	virtual void BatchReleasePrimitives(TArrayView<UPrimitiveComponent*> InPrimitives) override;
 	virtual void UpdateAllPrimitiveSceneInfos(FRDGBuilder& GraphBuilder, EUpdateAllPrimitiveSceneInfosAsyncOps AsyncOps = EUpdateAllPrimitiveSceneInfosAsyncOps::None) override;
 	virtual void UpdatePrimitiveTransform(UPrimitiveComponent* Primitive) override;
-	virtual void UpdatePrimitiveInstances(UInstancedStaticMeshComponent* Primitive) override;
+	virtual void UpdatePrimitiveInstances(UPrimitiveComponent* Primitive) override;
+	virtual void UpdatePrimitiveInstancesFromCompute(FPrimitiveSceneDesc* Primitive, FGPUSceneWriteDelegate&& DataWriterGPU) override;
 	virtual void UpdatePrimitiveOcclusionBoundsSlack(UPrimitiveComponent* Primitive, float NewSlack) override;
 	virtual void UpdatePrimitiveDrawDistance(UPrimitiveComponent* Primitive, float MinDrawDistance, float MaxDrawDistance, float VirtualTextureMaxDrawDistance) override;
 	virtual void UpdateInstanceCullDistance(UPrimitiveComponent* Primitive, float StartCullDistance, float EndCullDistance) override;
@@ -3384,9 +3398,9 @@ public:
 	virtual void AddPlanarReflection(class UPlanarReflectionComponent* Component) override;
 	virtual void RemovePlanarReflection(UPlanarReflectionComponent* Component) override;
 	virtual void UpdatePlanarReflectionTransform(UPlanarReflectionComponent* Component) override;
-	virtual void UpdateSceneCaptureContents(class USceneCaptureComponent2D* CaptureComponent) override;
-	virtual void UpdateSceneCaptureContents(class USceneCaptureComponentCube* CaptureComponent) override;
-	virtual void UpdatePlanarReflectionContents(UPlanarReflectionComponent* CaptureComponent, FSceneRenderer& MainSceneRenderer) override;
+	virtual void UpdateSceneCaptureContents(class USceneCaptureComponent2D* CaptureComponent, ISceneRenderBuilder& SceneRenderBuilder) override;
+	virtual void UpdateSceneCaptureContents(class USceneCaptureComponentCube* CaptureComponent, ISceneRenderBuilder& SceneRenderBuilder) override;
+	virtual void UpdatePlanarReflectionContents(UPlanarReflectionComponent* CaptureComponent, FSceneRenderer& MainSceneRenderer, ISceneRenderBuilder& SceneRenderBuilder) override;
 	virtual void AllocateReflectionCaptures(const TArray<UReflectionCaptureComponent*>& NewCaptures, const TCHAR* CaptureReason, bool bVerifyOnlyCapturing, bool bCapturingForMobile, bool bInsideTick) override;
 	virtual void ResetReflectionCaptures(bool bOnlyIfOOM) override;
 	virtual void UpdateSkyCaptureContents(const USkyLightComponent* CaptureComponent, bool bCaptureEmissiveOnly, UTextureCube* SourceCubemap, FTexture* OutProcessedTexture, float& OutAverageBrightness, FSHVectorRGB3& OutIrradianceEnvironmentMap, TArray<FFloat16Color>* OutRadianceMap, FLinearColor* SpecifiedCubemapColorScale) override;
@@ -3401,14 +3415,15 @@ public:
 	virtual void AddRuntimeVirtualTexture(class URuntimeVirtualTextureComponent* Component) override;
 	virtual void RemoveRuntimeVirtualTexture(class URuntimeVirtualTextureComponent* Component) override;
 	virtual void GetRuntimeVirtualTextureHidePrimitiveMask(uint8& bHideMaskEditor, uint8& bHideMaskGame) const override;
-	virtual void InvalidateRuntimeVirtualTexture(class URuntimeVirtualTextureComponent* Component, FBoxSphereBounds const& WorldBounds) override;
-	virtual void InvalidatePathTracedOutput() override;
+	virtual void InvalidateRuntimeVirtualTexture(class URuntimeVirtualTextureComponent* Component, FBoxSphereBounds const& WorldBounds, EVTInvalidatePriority InvalidatePriority) override;
+	virtual void RequestPreloadRuntimeVirtualTexture(class URuntimeVirtualTextureComponent* Component, FBoxSphereBounds const& WorldBounds, int32 Level) override;
+	virtual void InvalidatePathTracedOutput(PathTracing::EInvalidateReason InvalidateReason = PathTracing::EInvalidateReason::Uncategorized) override;
 	virtual void InvalidateLumenSurfaceCache_GameThread(UPrimitiveComponent* Component) override;
 	virtual void GetPrimitiveUniformShaderParameters_RenderThread(const FPrimitiveSceneInfo* PrimitiveSceneInfo, bool& bHasPrecomputedVolumetricLightmap, FMatrix& PreviousLocalToWorld, int32& SingleCaptureIndex, bool& bOutputVelocity) const override;
 	virtual void UpdateLightTransform(ULightComponent* Light) override;
 	virtual void UpdateLightColorAndBrightness(ULightComponent* Light) override;
-	virtual void AddExponentialHeightFog(UExponentialHeightFogComponent* FogComponent) override;
-	virtual void RemoveExponentialHeightFog(UExponentialHeightFogComponent* FogComponent) override;
+	virtual void AddExponentialHeightFog(uint64 Id, const FExponentialHeightFogDynamicState& State) override;
+	virtual void RemoveExponentialHeightFog(uint64 Id) override;
 	virtual bool HasAnyExponentialHeightFog() const override;
 
 	virtual void AddHairStrands(FHairStrandsInstance* Proxy) override;
@@ -3428,6 +3443,9 @@ public:
 
 	virtual void AddSparseVolumeTextureViewer(FSparseVolumeTextureViewerSceneProxy* SVTV) override;
 	virtual void RemoveSparseVolumeTextureViewer(FSparseVolumeTextureViewerSceneProxy* SVTV) override;
+
+	virtual TArray<FAnimBankRecordHandle> RegisterAnimBank(const TConstArrayView<struct FAnimBankDesc> Descs) override;
+	virtual void UnregisterAnimBank(const TConstArrayView<FAnimBankRecordHandle> Handles) override;
 
 	virtual void SetPhysicsField(class FPhysicsFieldSceneProxy* PhysicsFieldSceneProxy) override;
 	virtual void ResetPhysicsField() override;
@@ -3493,10 +3511,13 @@ public:
 	virtual void BatchAddPrimitives(TArrayView<FPrimitiveSceneDesc*> InPrimitives) override;
 	virtual void BatchRemovePrimitives(TArrayView<FPrimitiveSceneDesc*> InPrimitives) override;
 	virtual void BatchReleasePrimitives(TArrayView<FPrimitiveSceneDesc*> InPrimitives) override;
+
+	virtual void BatchRemovePrimitives(TArray<FPrimitiveSceneProxy*>&& InPrimitives) override;
 		
 	virtual void UpdateCustomPrimitiveData(FPrimitiveSceneDesc* Primitive, const FCustomPrimitiveData& CustomPrimitiveData) override;
 
 	virtual void UpdatePrimitiveInstances(FInstancedStaticMeshSceneDesc* Primitive) override;
+	virtual void UpdatePrimitiveInstances(FPrimitiveSceneDesc* Primitive) override;
 
 	bool HasSkyAtmosphere() const
 	{
@@ -3587,6 +3608,11 @@ public:
 		return GPUSkinCache;
 	}
 
+	virtual class FSkeletalMeshUpdater* GetSkeletalMeshUpdater() override
+	{
+		return SkeletalMeshUpdater;
+	}
+
 	virtual void GetComputeTaskWorkers(TArray<class IComputeTaskWorker*>& OutWorkers) const override
 	{
 		OutWorkers = ComputeTaskWorkers;
@@ -3594,13 +3620,9 @@ public:
 
 #if RHI_RAYTRACING
 	virtual void UpdateCachedRayTracingState(class FPrimitiveSceneProxy* SceneProxy) override;
-	virtual FRayTracingDynamicGeometryCollection* GetRayTracingDynamicGeometryCollection() override
+	FRayTracingDynamicGeometryUpdateManager* GetRayTracingDynamicGeometryUpdateManager()
 	{
-		return RayTracingDynamicGeometryCollection;
-	}
-	virtual FRayTracingSkinnedGeometryUpdateQueue* GetRayTracingSkinnedGeometryUpdateQueue() override
-	{
-		return RayTracingSkinnedGeometryUpdateQueue;
+		return RayTracingDynamicGeometryUpdateManager;
 	}
 #endif
 
@@ -3657,9 +3679,6 @@ public:
 	{
 		return PrimitiveComponentIds;
 	}
-
-	/** Get the scene index of the FRuntimeVirtualTextureSceneProxy associated with the producer. */
-	uint32 GetRuntimeVirtualTextureSceneIndex(uint32 ProducerId);
 
 	/** Flush any dirty runtime virtual texture pages */
 	void FlushDirtyRuntimeVirtualTextures();
@@ -3758,18 +3777,17 @@ public:
 		CreateLightPrimitiveInteractionsTask.Wait();
 	}
 
-	UE::Tasks::FTask GetCreateLightPrimitiveInteractionsTask() const
+	const UE::Tasks::FTask& GetCreateLightPrimitiveInteractionsTask() const
 	{
 		return CreateLightPrimitiveInteractionsTask;
 	}
 
-	void WaitForGPUSkinCacheTask()
+	const UE::Tasks::FTask& GetGPUSkinUpdateTask() const
 	{
-		CSV_SCOPED_SET_WAIT_STAT(GPUSkinCache);
-		GPUSkinCacheTask.Wait();
+		return GPUSkinUpdateTask;
 	}
 
-	UE::Tasks::FTask GetGPUSkinCacheTask() const
+	const UE::Tasks::FTask& GetGPUSkinCacheTask() const
 	{
 		return GPUSkinCacheTask;
 	}
@@ -3780,7 +3798,7 @@ public:
 		CacheMeshDrawCommandsTask.Wait();
 	}
 
-	UE::Tasks::FTask GetCacheMeshDrawCommandsTask() const
+	const UE::Tasks::FTask& GetCacheMeshDrawCommandsTask() const
 	{
 		return CacheMeshDrawCommandsTask;
 	}
@@ -3791,7 +3809,7 @@ public:
 		CacheNaniteMaterialBinsTask.Wait();
 	}
 
-	UE::Tasks::FTask GetCacheNaniteMaterialBinsTask() const
+	const UE::Tasks::FTask& GetCacheNaniteMaterialBinsTask() const
 	{
 		return CacheNaniteMaterialBinsTask;
 	}
@@ -3803,7 +3821,7 @@ public:
 		CacheRayTracingPrimitivesTask.Wait();
 	}
 
-	UE::Tasks::FTask GetCacheRayTracingPrimitivesTask()
+	const UE::Tasks::FTask& GetCacheRayTracingPrimitivesTask()
 	{
 		return CacheRayTracingPrimitivesTask;
 	}
@@ -3828,8 +3846,6 @@ public:
 	const TExtension& GetExtension() const { return SceneExtensions.GetExtension<TExtension>(); }
 
 	virtual bool AddCustomRenderPass(const FSceneViewFamily* ViewFamily, const FCustomRenderPassRendererInput& CustomRenderPassInput);
-
-	FSceneCulling* SceneCulling = nullptr;
 
 	class FInstanceCullingOcclusionQueryRenderer* InstanceCullingOcclusionQueryRenderer = nullptr;
 
@@ -3859,10 +3875,18 @@ public:
 	 */
 	void GetRelevantLights_RenderThread( const FPrimitiveSceneProxy* PrimitiveSceneProxy, TArray<const FLightSceneProxy*> &OutRelevantLights ) const;
 
+	/** Updates a primitive's transform, called on the rendering thread. */
+	void UpdatePrimitiveTransform_RenderThread(FPrimitiveSceneProxy* PrimitiveSceneProxy, const FBoxSphereBounds& WorldBounds, const FBoxSphereBounds& LocalBounds, const FMatrix& LocalToWorld, const FVector& OwnerPosition, const TOptional<FTransform>& PreviousTransform);
+
+	/** Returns true if the scene requires the use of debug material permutations. */
+	bool RequiresDebugMaterials() const { return PersistentViewStateDebugFlags != 0; }
+
+     /** Update the DrawnInGame flag on the provided scene proxies */
+	virtual void UpdatePrimitivesDrawnInGame_RenderThread(TArrayView<FPrimitiveSceneProxy*> PrimitiveSceneProxies, bool bDrawnInGame) override;
+
 protected:
 
 private:
-	friend class FSceneComputeUpdates;
 	void UpdatePrimitiveInstancesFromCompute(FPrimitiveSceneInfo* PrimitiveSceneInfo, FGPUSceneWriteDelegate&& DataWriterGPU);
 
 	template<class T> 	
@@ -3900,8 +3924,6 @@ private:
 	 */
 	void RemovePrimitiveSceneInfo_RenderThread(FPrimitiveSceneInfo* PrimitiveSceneInfo);
 
-	/** Updates a primitive's transform, called on the rendering thread. */
-	void UpdatePrimitiveTransform_RenderThread(FPrimitiveSceneProxy* PrimitiveSceneProxy, const FBoxSphereBounds& WorldBounds, const FBoxSphereBounds& LocalBounds, const FMatrix& LocalToWorld, const FVector& OwnerPosition, const TOptional<FTransform>& PreviousTransform);
 
 	void UpdatePrimitiveOcclusionBoundsSlack_RenderThread(const FPrimitiveSceneProxy* PrimitiveSceneProxy, float NewSlack);
 
@@ -3945,15 +3967,6 @@ private:
 	/** Updates all static draw lists. */
 	void UpdateStaticDrawLists_RenderThread(FRHICommandListImmediate& RHICmdList);
 
-	/** Add a runtime virtual texture proxy to the scene. Called in the rendering thread by AddRuntimeVirtualTexture. */
-	void AddRuntimeVirtualTexture_RenderThread(FRuntimeVirtualTextureSceneProxy* SceneProxy);
-	/** Update a runtime virtual texture proxy to the scene. Called in the rendering thread by AddRuntimeVirtualTexture. */
-	void UpdateRuntimeVirtualTexture_RenderThread(FRuntimeVirtualTextureSceneProxy* SceneProxy, FRuntimeVirtualTextureSceneProxy* SceneProxyToReplace);
-	/** Remove a runtime virtual texture proxy from the scene. Called in the rendering thread by RemoveRuntimeVirtualTexture. */
-	void RemoveRuntimeVirtualTexture_RenderThread(FRuntimeVirtualTextureSceneProxy* SceneProxy);
-	/** Update the scene primitive data after completing operations that add or remove runtime virtual textures. This can be slow and should be called rarely. */
-	void UpdateRuntimeVirtualTextureForAllPrimitives_RenderThread();
-
 	/**
 	 * Shifts scene data by provided delta
 	 * Called on world origin changes
@@ -3968,7 +3981,7 @@ private:
 	/**
 	 * Process all scene updates for lights.
 	 */
-	void UpdateAllLightSceneInfos(FRDGBuilder& GraphBuilder);
+	void UpdateLights(FRDGBuilder& GraphBuilder, FSceneExtensionsUpdaters& SceneExtensionsUpdaters);
 
 private:
 	template <typename UpdatePayloadType>
@@ -4008,6 +4021,7 @@ private:
 	TArray<FLevelCommand> LevelCommands;
 
 	UE::Tasks::FTask CreateLightPrimitiveInteractionsTask;
+	UE::Tasks::FTask GPUSkinUpdateTask;
 	UE::Tasks::FTask GPUSkinCacheTask;
 	UE::Tasks::FTask CacheMeshDrawCommandsTask;
 	UE::Tasks::FTask CacheNaniteMaterialBinsTask;
@@ -4016,6 +4030,9 @@ private:
 #endif
 
 	FSceneLightInfoUpdates *SceneLightInfoUpdates;
+
+	/** Bit mask of debug request flags for all the views in PersistentViewStateUniqueIDs. */
+	uint64 PersistentViewStateDebugFlags;
 
 	/** 
 	 * The number of visible lights in the scene

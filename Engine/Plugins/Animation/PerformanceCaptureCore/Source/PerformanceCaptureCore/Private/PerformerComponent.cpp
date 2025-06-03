@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "PerformerComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "LiveLinkInstance.h"
 
 // Sets default values for this component's properties
@@ -17,7 +18,7 @@ void UPerformerComponent::DestroyComponent(bool bPromoteChildren)
 {
 	//Reset all the skeletal meshes in the owner actor 
 	TArray<USkeletalMeshComponent*> SkeletalMeshComponents;
-	GetOwner()->GetComponents(SkeletalMeshComponents);
+	GetOwner()->GetComponents<USkeletalMeshComponent>(SkeletalMeshComponents);
 	for (USkeletalMeshComponent* SkeletalMeshComponent : SkeletalMeshComponents)
 	{
 		SkeletalMeshComponent->SetUpdateAnimationInEditor(false/* NewUpdateState */);
@@ -122,15 +123,36 @@ void UPerformerComponent::SetEvaluateLiveLinkData(bool bEvaluateLinkLink)
 	}
 }
 
-bool UPerformerComponent::GetEvaluateLiveLinkData()
+bool UPerformerComponent::GetEvaluateLiveLinkData() const
 {
 	return bEvaluateAnimation;
+}
+
+bool UPerformerComponent::SetControlledMesh(USkeletalMeshComponent* SkeletalMesh)
+{
+	if (SkeletalMesh)
+	{
+		if (SkeletalMesh->GetOwner() == this->GetOwner()) //Check the given skeletal mesh component belongs to the same actor as this performer component and is valid
+		{
+			ControlledSkeletalMesh.OverrideComponent = SkeletalMesh;
+			bIsDirty=true; // Mark bIsDirty true so that next frame InitiateAnimation is called.
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void UPerformerComponent::SetForceMeshesFollowLeader(bool bInBool)
+{
+	bForceOtherMeshesToFollowControlledMesh = bInBool;
+	bIsDirty=true; // Mark bIsDirty true so that next frame InitiateAnimation is called.
 }
 
 void UPerformerComponent::InitiateAnimation()
 {
 	TArray<USkeletalMeshComponent*> OwnerSkeletalMeshComponents;
-	GetOwner()->GetComponents(OwnerSkeletalMeshComponents);
+	GetOwner()->GetComponents<USkeletalMeshComponent>(OwnerSkeletalMeshComponents);
 
 	//Set the mesh that will be controlled
 	USkeletalMeshComponent* ControlledMesh = Cast<USkeletalMeshComponent>(ControlledSkeletalMesh.GetComponent(GetOwner()));

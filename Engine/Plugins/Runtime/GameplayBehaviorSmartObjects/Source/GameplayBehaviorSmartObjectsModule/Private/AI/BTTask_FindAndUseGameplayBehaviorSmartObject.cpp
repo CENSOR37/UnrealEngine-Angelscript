@@ -3,12 +3,13 @@
 #include "AI/BTTask_FindAndUseGameplayBehaviorSmartObject.h"
 #include "AI/AITask_UseGameplayBehaviorSmartObject.h"
 #include "AIController.h"
-#include "GameplayTagAssetInterface.h"
-#include "GameplayBehaviorSmartObjectBehaviorDefinition.h"
-#include "SmartObjectSubsystem.h"
-#include "VisualLogger/VisualLogger.h"
 #include "EnvironmentQuery/EnvQueryManager.h"
 #include "EnvQueryItemType_SmartObject.h"
+#include "GameplayBehaviorSmartObjectBehaviorDefinition.h"
+#include "GameplayTagAssetInterface.h"
+#include "SmartObjectRequestTypes.h"
+#include "SmartObjectSubsystem.h"
+#include "VisualLogger/VisualLogger.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BTTask_FindAndUseGameplayBehaviorSmartObject)
 
@@ -89,7 +90,7 @@ EBTNodeResult::Type UBTTask_FindAndUseGameplayBehaviorSmartObject::ExecuteTask(U
 					UseClaimedSmartObject(OwnerComp, ClaimHandle, *MyMemory);
 
 					NodeResult = EBTNodeResult::InProgress;
-					UE_VLOG_UELOG(MyController, LogSmartObject, Verbose, TEXT("%s claimed smart object: %s"), *GetNodeName(), *LexToString(ClaimHandle));
+					UE_VLOG_UELOG(MyController, LogSmartObject, Log, TEXT("%s claimed smart object: %s"), *GetNodeName(), *LexToString(ClaimHandle));
 					break;
 				}
 			}
@@ -235,7 +236,7 @@ void UBTTask_FindAndUseGameplayBehaviorSmartObject::OnQueryFinished(TSharedPtr<F
 					UseClaimedSmartObject(*BTComponent, ClaimHandle, *MyMemory);
 					bSmartObjectClaimed = true;
 
-					UE_VLOG_UELOG(BTComponent, LogSmartObject, Verbose, TEXT("%s claimed EQS-found smart object: %s"), *GetNodeName(), *LexToString(ClaimHandle));
+					UE_VLOG_UELOG(BTComponent, LogSmartObject, Log, TEXT("%s claimed EQS-found smart object: %s"), *GetNodeName(), *LexToString(ClaimHandle));
 					break;
 				}
 			}

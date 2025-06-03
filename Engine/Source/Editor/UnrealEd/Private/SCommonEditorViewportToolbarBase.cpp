@@ -29,6 +29,88 @@
 
 #define LOCTEXT_NAMESPACE "SCommonEditorViewportToolbarBase"
 
+namespace UE::UnrealEd::Private
+{
+// Used internally:
+// - by old viewport toolbar menu SCommonEditorViewportToolbarBase::GenerateOptionsMenu()
+// - by deprecated API function SCommonEditorViewportToolbarBase::ConstructScreenPercentageMenu(FMenuBuilder& MenuBuilder, FEditorViewportClient* InViewportClient)
+void AddScreenPercentageMenu(FMenuBuilder& InMenuBuilder, const FEditorViewportClient* InViewportClient)
+{
+	if (!InViewportClient)
+	{
+		return;
+	}
+
+	TSharedPtr<SEditorViewport> EditorViewport = InViewportClient->GetEditorViewportWidget();
+	if (!EditorViewport)
+	{
+		return;
+	}
+
+	FName OldScreenPercentageMenuName = "CommonEditorViewport.OldViewportToolbar.ScreenPercentage";
+	if (!UToolMenus::Get()->IsMenuRegistered(OldScreenPercentageMenuName))
+	{
+		UToolMenu* Menu =
+			UToolMenus::Get()->RegisterMenu(OldScreenPercentageMenuName, NAME_None, EMultiBoxType::Menu, false);
+
+		FToolMenuSection& UnnamedSection = Menu->FindOrAddSection(NAME_None);
+		UnnamedSection.AddEntry(CreateScreenPercentageSubmenu());
+	}
+
+	FToolMenuContext MenuContext;
+	{
+		MenuContext.AppendCommandList(EditorViewport->GetCommandList());
+
+		// Add the UnrealEd viewport toolbar context.
+		{
+			UUnrealEdViewportToolbarContext* const ContextObject =
+				UE::UnrealEd::CreateViewportToolbarDefaultContext(EditorViewport);
+
+			MenuContext.AddObject(ContextObject);
+		}
+	}
+
+	InMenuBuilder.AddWidget(UToolMenus::Get()->GenerateWidget(OldScreenPercentageMenuName, MenuContext), FText());
+}
+
+TSharedPtr<const SCommonEditorViewportToolbarBase> FindToolbarWidget(UToolMenu* ToolMenu)
+{
+	if (const UCommonViewportToolbarBaseMenuContext* Context = ToolMenu->FindContext<UCommonViewportToolbarBaseMenuContext>())
+	{
+		if (TSharedPtr<const SCommonEditorViewportToolbarBase> ToolbarWidget = Context->ToolbarWidget.Pin())
+		{
+			return ToolbarWidget;
+		}
+	}
+	return nullptr;
+}
+
+TSharedPtr<const SCommonEditorViewportToolbarBase> FindToolbarWidget(const FToolMenuSection& ToolSection)
+{
+	if (const UCommonViewportToolbarBaseMenuContext* Context = ToolSection.FindContext<UCommonViewportToolbarBaseMenuContext>())
+	{
+		if (TSharedPtr<const SCommonEditorViewportToolbarBase> ToolbarWidget = Context->ToolbarWidget.Pin())
+		{
+			return ToolbarWidget;
+		}
+	}
+	return nullptr;
+}
+
+} // namespace UE::UnrealEd::Private
+
+TSharedPtr<IPreviewProfileController> UCommonViewportToolbarBaseMenuContext::GetPreviewProfileController() const
+{
+	if (TSharedPtr<const SCommonEditorViewportToolbarBase> Toolbar = ToolbarWidget.Pin())
+	{
+		if (TSharedPtr<IPreviewProfileController> Controller = Toolbar->GetPreviewProfileController())
+		{
+			return Controller;
+		}
+	}
+	return UUnrealEdViewportToolbarContext::GetPreviewProfileController();
+}
+
 //////////////////////////////////////////////////////////////////////////
 // SPreviewSceneProfileSelector
 
@@ -144,24 +226,17 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 {
 	InfoProviderPtr = InInfoProvider;
 
-	TSharedRef<SEditorViewport> ViewportRef = GetInfoProvider().GetViewportWidget();
-	TSharedPtr<SHorizontalBox> MainBoxPtr;
+	// Create a blank menu to be treated as "null" for the purposes of detecting whether a custom view menu has been defined.
+	BlankViewMenu = MakeShared<SEditorViewportViewMenu>();
 
 	const FMargin ToolbarSlotPadding(4.0f, 1.0f);
 	const FMargin ToolbarButtonPadding(4.0f, 0.0f);
 
-	ChildSlot
-	[
-		SNew( SBorder )
-		.BorderImage(FAppStyle::Get().GetBrush("EditorViewportToolBar.Background"))
-		.Cursor(EMouseCursor::Default)
-		[
-			SAssignNew( MainBoxPtr, SHorizontalBox )
-		]
-	];
+	TSharedRef<SEditorViewport> ViewportRef = GetInfoProvider().GetViewportWidget();
+	TSharedRef<SHorizontalBox> MainBox = SNew(SHorizontalBox);
 
 	// Options menu
-	MainBoxPtr->AddSlot()
+	MainBox->AddSlot()
 		.AutoWidth()
 		.Padding(ToolbarSlotPadding)
 		[
@@ -173,7 +248,7 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 		];
 
 	// Camera mode menu
-	MainBoxPtr->AddSlot()
+	MainBox->AddSlot()
 		.AutoWidth()
 		.Padding(ToolbarSlotPadding)
 		[
@@ -185,7 +260,7 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 		];
 
 	// View menu
-	MainBoxPtr->AddSlot()
+	MainBox->AddSlot()
 		.AutoWidth()
 		.Padding(ToolbarSlotPadding)
 		[
@@ -193,7 +268,7 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 		];
 
 	// Show menu
-	MainBoxPtr->AddSlot()
+	MainBox->AddSlot()
 		.AutoWidth()
 		.Padding(ToolbarSlotPadding)
 		[
@@ -207,18 +282,19 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 	// Profile menu (Controls the Preview Scene Settings)
 	if (InArgs._PreviewProfileController)
 	{
-		MainBoxPtr->AddSlot()
+		PreviewProfileController = InArgs._PreviewProfileController;
+		MainBox->AddSlot()
 			.AutoWidth()
 			.Padding(ToolbarSlotPadding)
 			[
-				SNew(SPreviewSceneProfileSelector).PreviewProfileController(InArgs._PreviewProfileController)
+				SNew(SPreviewSceneProfileSelector).PreviewProfileController(PreviewProfileController)
 			];
 	}
 
 	// Realtime button
 	if (InArgs._AddRealtimeButton)
 	{
-		MainBoxPtr->AddSlot()
+		MainBox->AddSlot()
 			.AutoWidth()
 			.Padding(ToolbarSlotPadding)
 			[
@@ -238,7 +314,7 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 			];
 	}
 
-	MainBoxPtr->AddSlot()
+	MainBox->AddSlot()
 		.AutoWidth()
 		.Padding(ToolbarSlotPadding)
 		[
@@ -250,25 +326,25 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 			.OnGetMenuContent(this, &SCommonEditorViewportToolbarBase::GenerateViewModeOptionsMenu)
 		];
 
-	MainBoxPtr->AddSlot()
+	MainBox->AddSlot()
 		.AutoWidth()
 		.Padding(ToolbarSlotPadding)
 		[
 			// Button to show scalability warnings
 			SNew(SEditorViewportToolbarMenu)
 			.ParentToolBar(SharedThis(this))
-			.Label(this, &SCommonEditorViewportToolbarBase::GetScalabilityWarningLabel)
+			.Label_Static(&UE::UnrealEd::GetScalabilityWarningLabel)
 			.MenuStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("EditorViewportToolBar.WarningButton"))
 			.OnGetMenuContent(this, &SCommonEditorViewportToolbarBase::GetScalabilityWarningMenuContent)
 			.Visibility(this, &SCommonEditorViewportToolbarBase::GetScalabilityWarningVisibility)
-			.ToolTipText(LOCTEXT("ScalabilityWarning_ToolTip", "Non-default scalability settings could be affecting what is shown in this viewport.\nFor example you may experience lower visual quality, reduced particle counts, and other artifacts that don't match what the scene would look like when running outside of the editor. Click to make changes."))
+			.ToolTipText_Static(&UE::UnrealEd::GetScalabilityWarningTooltip)
 		];
 
 	// Add optional toolbar slots to be added by child classes inherited from this common viewport toolbar
-	ExtendLeftAlignedToolbarSlots(MainBoxPtr, SharedThis(this));
+	ExtendLeftAlignedToolbarSlots(MainBox, SharedThis(this));
 
 	// Transform toolbar
-	MainBoxPtr->AddSlot()
+	MainBox->AddSlot()
 		.Padding(ToolbarSlotPadding)
 		.HAlign(HAlign_Right)
 		[
@@ -279,70 +355,226 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 			.Visibility(ViewportRef, &SEditorViewport::GetTransformToolbarVisibility)
 		];
 
+	// Custom view menus and widgets added to the left side of the menu will retain
+	// the old toolbar widget appearance. Simply including them alongside new elements
+	// will mix styles undesirably, ultimately looking more broken than just using the old
+	// toolbar.
+	// Thus, the automatic toolbar upgrade is only enabled when customizations (e.g. show menus)
+	// can be incorporated into the new design.
+	const bool bUseUpgradedToolbar = !bHasExtendedLeftSide && bUsesDefaultViewMenu;
+	if (bUseUpgradedToolbar)
+	{
+		const FName ViewportToolbarName = "UnrealEd.ViewportToolbar";
+		
+		if (!UToolMenus::Get()->IsMenuRegistered(ViewportToolbarName))
+		{
+			UToolMenu* const ViewportToolbarMenu = UToolMenus::Get()->RegisterMenu(
+				ViewportToolbarName, NAME_None, EMultiBoxType::SlimHorizontalToolBar
+			);
+			
+			ViewportToolbarMenu->StyleName = "ViewportToolbar";
+			
+			FToolMenuSection& LeftSection = ViewportToolbarMenu->AddSection("Left");
+			{
+				LeftSection.AddEntry(UE::UnrealEd::CreateTransformsSubmenu());
+				LeftSection.AddEntry(UE::UnrealEd::CreateSnappingSubmenu());
+			}
+			
+			FToolMenuSection& RightSection = ViewportToolbarMenu->AddSection("Right");
+			RightSection.Alignment = EToolMenuSectionAlign::Last;
+			{
+				// Camera Menu
+				RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(UE::UnrealEd::FViewportCameraMenuOptions().ShowAll()));
+				
+				// View Menu
+				{
+					// Include backwards-compatability with earlier toolbars
+					// Create our grandparent menu.
+					if (!UToolMenus::Get()->IsMenuRegistered("UnrealEd.ViewportToolbar.View"))
+					{
+						UToolMenus::Get()->RegisterMenu("UnrealEd.ViewportToolbar.View");
+					}
+					
+					// Create our menu.
+					UToolMenus::Get()->RegisterMenu(
+						"UnrealEd.ViewportToolbar.ViewModes", "UnrealEd.ViewportToolbar.View"
+					);
+					
+					RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
+				}
+				
+				// Show Menu
+				{
+					// Include backwards-compatability with earlier toolbars
+					if (!UToolMenus::Get()->IsMenuRegistered("ViewportToolbarBase.Show"))
+					{
+						UToolMenus::Get()->RegisterMenu("ViewportToolbarBase.Show");
+					}
+					UToolMenus::Get()->RegisterMenu(UToolMenus::JoinMenuPaths(ViewportToolbarName, "Show"), "ViewportToolbarBase.Show");
+				
+					RightSection.AddEntry(UE::UnrealEd::CreateShowSubmenu(
+						FNewToolMenuDelegate::CreateLambda([](UToolMenu* Submenu)
+						{
+							Submenu->AddDynamicSection("Flags", FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
+							{
+								TSharedPtr<const SCommonEditorViewportToolbarBase> ToolbarWidget = UE::UnrealEd::Private::FindToolbarWidget(Menu);
+								if (!ToolbarWidget)
+								{
+									return;
+								}
+									
+								if (!ToolbarWidget->bIsGeneratingToolMenuWidget)
+								{
+									if (TSharedPtr<SWidget> LegacyWidget = ToolbarWidget->MakeLegacyShowMenu())
+									{
+										// Display legacy menu
+										Menu->AddSection("LegacyWidget").AddEntry(FToolMenuEntry::InitWidget(
+											"LegacyWidget",
+											LegacyWidget.ToSharedRef(),
+											FText::GetEmpty(), // No label
+											true, // No indent
+											true, // Searchable
+											true // No padding
+										));
+									}
+									else
+									{
+										ToolbarWidget->FillShowFlagsMenu(Menu);	
+									}
+								}
+							}));
+						})
+					));
+				}
+				
+				RightSection.AddEntry(UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu());
+				
+				RightSection.AddEntry(UE::UnrealEd::CreateAssetViewerProfileSubmenu());
+					
+				RightSection.AddDynamicEntry("LegacyOptionsMenu", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& Section)
+				{
+					TSharedPtr<const SCommonEditorViewportToolbarBase> ToolbarWidget = UE::UnrealEd::Private::FindToolbarWidget(Section);
+					if (!ToolbarWidget)
+					{
+						return;
+					}
+					
+					if (ToolbarWidget->ShouldCreateOptionsMenu())
+					{
+						Section.AddSubMenu(
+							"Settings",
+							LOCTEXT("SettingsSubmenuLabel", "Settings"),
+							LOCTEXT("SettingsSubmenuTooltip", "Viewport-related settings"),
+							FNewToolMenuDelegate::CreateLambda([](UToolMenu* Submenu)
+							{
+								Submenu->AddDynamicSection("Settings", FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
+								{
+									TSharedPtr<const SCommonEditorViewportToolbarBase> Toolbar = UE::UnrealEd::Private::FindToolbarWidget(Menu);
+									if (!Toolbar)
+									{
+										return;
+									}
+								
+									FToolMenuSection& Section = Menu->FindOrAddSection("Settings", LOCTEXT("SettingsSectionLabel", "Settings"));	
+									FMenuBuilder LegacyMenuBuilder(true, nullptr);
+									Toolbar->ExtendOptionsMenu(LegacyMenuBuilder);
+									Section.AddEntry(FToolMenuEntry::InitWidget(
+										"LegacySettingsMenus",
+										LegacyMenuBuilder.MakeWidget(),
+										FText::GetEmpty(), // No label
+										true, // No indent
+										true, // Searchable
+										true // No padding
+									));
+								}));
+							})
+						);
+					}
+				}));
+			}
+		}
+		
+		FToolMenuContext ViewportToolbarContext;
+		{
+			ViewportToolbarContext.AppendCommandList(GetInfoProvider().GetViewportWidget()->GetCommandList());
+		
+			UCommonViewportToolbarBaseMenuContext* Context = NewObject<UCommonViewportToolbarBaseMenuContext>();
+			Context->ToolbarWidget = SharedThis(this);
+			
+			Context->Viewport = GetInfoProvider().GetViewportWidget();
+			Context->IsViewModeSupported.BindSP(this, &SCommonEditorViewportToolbarBase::IsViewModeSupported);
+			
+			ViewportToolbarContext.AddObject(Context);
+			ViewportToolbarContext.AddExtender(GetViewMenuExtender());
+		}
+		
+		bIsGeneratingToolMenuWidget = true;
+		TSharedRef<SWidget> ToolMenuWidget = UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext);
+		bIsGeneratingToolMenuWidget = false;
+
+		// Allow the new toolbar to fall back to the old look & behavior
+		ChildSlot
+		[
+			SNew( SBorder )
+			.BorderImage(FAppStyle::Get().GetBrush("EditorViewportToolBar.Background"))
+			.Cursor(EMouseCursor::Default)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SBox)
+					.Visibility_Lambda([]
+					{
+						return UE::UnrealEd::ShowNewViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
+					})
+					[
+						ToolMenuWidget
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SBox)
+					.Visibility_Lambda([]
+					{
+						return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
+					})
+					[
+						MainBox
+					]
+				]
+			]
+		];
+		
+		// Register the child widget as automatically upgradeable in the viewport
+		if (InInfoProvider)
+		{
+			if (TSharedPtr<SEditorViewport> Viewport = InInfoProvider->GetViewportWidget())
+            {
+            	Viewport->MarkLegacyToolbarChildAsAutomaticallyUpgradable(ChildSlot.GetWidget());
+            }
+		}
+	}
+	else
+	{
+		ChildSlot
+		[
+			SNew( SBorder )
+			.BorderImage(FAppStyle::Get().GetBrush("EditorViewportToolBar.Background"))
+			.Cursor(EMouseCursor::Default)
+			[
+				MainBox	
+			]
+		];
+	}
+
 	SViewportToolBar::Construct(SViewportToolBar::FArguments());
 }
 
 void SCommonEditorViewportToolbarBase::ConstructScreenPercentageMenu(FMenuBuilder& MenuBuilder, FEditorViewportClient* InViewportClient)
 {
-	FEditorViewportClient& ViewportClient = *InViewportClient;
-
-	FMargin CommonPadding(26.0f, 3.0f);
-
-	const int32 PreviewScreenPercentageMin = ISceneViewFamilyScreenPercentage::kMinTSRResolutionFraction * 100.0f;
-	const int32 PreviewScreenPercentageMax = ISceneViewFamilyScreenPercentage::kMaxTSRResolutionFraction * 100.0f;
-
-	const FEditorViewportCommands& BaseViewportCommands = FEditorViewportCommands::Get();
-
-	MenuBuilder.BeginSection("Summary", LOCTEXT("Summary", "Summary"));
-	{
-		MenuBuilder.AddWidget(
-			UE::UnrealEd::CreateCurrentPercentageWidget(ViewportClient),
-			FText::GetEmpty()
-		);
-
-		MenuBuilder.AddWidget(
-			UE::UnrealEd::CreateResolutionsWidget(ViewportClient),
-			FText::GetEmpty()
-		);
-		MenuBuilder.AddWidget(
-			UE::UnrealEd::CreateActiveViewportWidget(ViewportClient),
-			FText::GetEmpty()
-		);
-		MenuBuilder.AddWidget(
-			UE::UnrealEd::CreateSetFromWidget(ViewportClient),
-			FText::GetEmpty()
-		);
-		MenuBuilder.AddWidget(
-			UE::UnrealEd::CreateCurrentScreenPercentageSettingWidget(ViewportClient),
-			FText::GetEmpty()
-		);
-	}
-	MenuBuilder.EndSection();
-
-	MenuBuilder.BeginSection("ScreenPercentage", LOCTEXT("ScreenPercentage_ViewportOverride", "Viewport Override"));
-	{
-		MenuBuilder.AddMenuEntry(BaseViewportCommands.ToggleOverrideViewportScreenPercentage);
-		MenuBuilder.AddWidget(
-			UE::UnrealEd::CreateCurrentScreenPercentageWidget(ViewportClient),
-			LOCTEXT("ScreenPercentage", "Screen Percentage")
-		);
-	}
-	MenuBuilder.EndSection();
-
-	MenuBuilder.BeginSection("ScreenPercentageSettings", LOCTEXT("ScreenPercentage_ViewportSettings", "Viewport Settings"));
-	{
-		MenuBuilder.AddMenuEntry(BaseViewportCommands.OpenEditorPerformanceProjectSettings,
-			/* InExtensionHook = */ NAME_None,
-			/* InLabelOverride = */ TAttribute<FText>(),
-			/* InToolTipOverride = */ TAttribute<FText>(),
-			FSlateIcon(FAppStyle::GetAppStyleSetName(), "ProjectSettings.TabIcon"));
-		MenuBuilder.AddMenuEntry(BaseViewportCommands.OpenEditorPerformanceEditorPreferences,
-			/* InExtensionHook = */ NAME_None,
-			/* InLabelOverride = */ TAttribute<FText>(),
-			/* InToolTipOverride = */ TAttribute<FText>(),
-			FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorPreferences.TabIcon"));
-	}
-	MenuBuilder.EndSection();
+	UE::UnrealEd::Private::AddScreenPercentageMenu(MenuBuilder, InViewportClient);
 }
 
 FText SCommonEditorViewportToolbarBase::GetCameraMenuLabel() const
@@ -350,6 +582,10 @@ FText SCommonEditorViewportToolbarBase::GetCameraMenuLabel() const
 	return UE::UnrealEd::GetCameraSubmenuLabelFromViewportType(GetViewportClient().GetViewportType());
 }
 
+FSlateIcon SCommonEditorViewportToolbarBase::GetCameraMenuIcon() const
+{
+	return FSlateIcon(FAppStyle::GetAppStyleSetName(), UE::UnrealEd::GetCameraSubmenuIconFNameFromViewportType(GetViewportClient().GetViewportType()));
+}
 
 EVisibility SCommonEditorViewportToolbarBase::GetViewModeOptionsVisibility() const
 {
@@ -380,7 +616,7 @@ TSharedRef<SWidget> SCommonEditorViewportToolbarBase::GenerateOptionsMenu() cons
 	TSharedRef<SEditorViewport> ViewportRef = GetInfoProvider().GetViewportWidget();
 
 	const bool bIsPerspective = GetViewportClient().GetViewportType() == LVT_Perspective;
-	
+
 	const bool bInShouldCloseWindowAfterMenuSelection = true;
 	FMenuBuilder OptionsMenuBuilder(bInShouldCloseWindowAfterMenuSelection, ViewportRef->GetCommandList());
 	{
@@ -396,10 +632,7 @@ TSharedRef<SWidget> SCommonEditorViewportToolbarBase::GenerateOptionsMenu() cons
 				OptionsMenuBuilder.AddWidget( UE::UnrealEd::CreateFarViewPlaneMenuWidget(ViewportRef), LOCTEXT("FarViewPlane", "Far View Plane") );
 			}
 
-			OptionsMenuBuilder.AddSubMenu(
-				LOCTEXT("ScreenPercentageSubMenu", "Screen Percentage"),
-				LOCTEXT("ScreenPercentageSubMenu_ToolTip", "Customize the viewport's screen percentage"),
-				FNewMenuDelegate::CreateStatic(&SCommonEditorViewportToolbarBase::ConstructScreenPercentageMenu, &GetViewportClient()));
+			UE::UnrealEd::Private::AddScreenPercentageMenu(OptionsMenuBuilder, &GetViewportClient());
 		}
 		OptionsMenuBuilder.EndSection();
 
@@ -432,6 +665,12 @@ TSharedRef<SWidget> SCommonEditorViewportToolbarBase::GenerateCameraMenu() const
 
 TSharedRef<SWidget> SCommonEditorViewportToolbarBase::GenerateShowMenu() const
 {
+	if (bIsBuildingToolMenu)
+	{
+		// Defer to the newer system
+		return SNullWidget::NullWidget;
+	}
+
 	GetInfoProvider().OnFloatingButtonClicked();
 
 	static const FName MenuName("ViewportToolbarBase.Show");
@@ -611,6 +850,9 @@ FEditorViewportClient& SCommonEditorViewportToolbarBase::GetViewportClient() con
 
 TSharedRef<SEditorViewportViewMenu> SCommonEditorViewportToolbarBase::MakeViewMenu()
 {
+	// Mark that the viewport uses the default view menu, and is potentially upgradable.
+	bUsesDefaultViewMenu = true;
+	
 	TSharedRef<SEditorViewport> ViewportRef = GetInfoProvider().GetViewportWidget();
 
 	return SNew(SEditorViewportViewMenu, ViewportRef, SharedThis(this))
@@ -631,8 +873,8 @@ FText SCommonEditorViewportToolbarBase::GetScalabilityWarningLabel() const
 
 EVisibility SCommonEditorViewportToolbarBase::GetScalabilityWarningVisibility() const
 {
-	//This method returns magic numbers. 3 means epic
-	return GetDefault<UEditorPerformanceSettings>()->bEnableScalabilityWarningIndicator && GetShowScalabilityMenu() && Scalability::GetQualityLevels().GetMinQualityLevel() != 3 ? EVisibility::Visible : EVisibility::Collapsed;
+	return UE::UnrealEd::IsScalabilityWarningVisible() && GetShowScalabilityMenu() ? EVisibility::Visible
+																				   : EVisibility::Collapsed;
 }
 
 TSharedRef<SWidget> SCommonEditorViewportToolbarBase::GetScalabilityWarningMenuContent() const
@@ -643,6 +885,40 @@ TSharedRef<SWidget> SCommonEditorViewportToolbarBase::GetScalabilityWarningMenuC
 		[
 			SNew(SScalabilitySettings)
 		];
+}
+
+//////////////////////////////////////////////////////////////////////////
+/// Automatic Legacy Upgrade support
+/// --------------------------------------------------------------------
+/// These functions are seriously hairy so that clients of this widget
+/// with simple needs are converted directly to the new form.
+//////////////////////////////////////////////////////////////////////////
+TSharedPtr<SWidget> SCommonEditorViewportToolbarBase::MakeLegacyShowMenu() const
+{
+	bIsBuildingToolMenu = true;
+	const TSharedRef<SWidget> Menu = GenerateShowMenu();
+	bIsBuildingToolMenu = false;
+	
+	return Menu == SNullWidget::NullWidget ? TSharedPtr<SWidget>(nullptr) : Menu.ToSharedPtr();
+}
+
+void SCommonEditorViewportToolbarBase::ExtendOptionsMenu(FMenuBuilder& OptionsMenuBuilder) const
+{
+	// This flag allows the new toolbar to detect whether a settings menu needs to be created.
+	bHasExtendedSettingsMenu = false;
+}
+
+void SCommonEditorViewportToolbarBase::ExtendLeftAlignedToolbarSlots(TSharedPtr<SHorizontalBox> MainBoxPtr, TSharedPtr<SViewportToolBar> ParentToolBarPtr) const
+{
+	// This flag allows detection on whether the client intends to extend the left side. 
+	bHasExtendedLeftSide = false;
+}
+
+bool SCommonEditorViewportToolbarBase::ShouldCreateOptionsMenu() const
+{
+	FMenuBuilder LegacyMenuBuilder(true, nullptr);
+	ExtendOptionsMenu(LegacyMenuBuilder);
+	return bHasExtendedSettingsMenu;
 }
 
 #undef LOCTEXT_NAMESPACE

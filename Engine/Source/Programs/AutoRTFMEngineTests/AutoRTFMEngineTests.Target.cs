@@ -45,6 +45,17 @@ public class AutoRTFMEngineTestsTarget : TargetRules
 		// Load time profiling brings object construction to a crawl.
 		GlobalDefinitions.Add("LOADTIMEPROFILERTRACE_ENABLED=0");
 
+		GlobalDefinitions.Add("UNIX_PLATFORM_FILE_SPEEDUP_FILE_OPERATIONS=1");
+
+		// Disable crashreporter to improve startup time.
+		GlobalDefinitions.Add("NOINITCRASHREPORTER=1");
+
+		// Enable the UE_STORE_OBJECT_LIST_INTERNAL_INDEX optimization, as this
+		// has caused trouble with UObject reconstruction in transactions (SOL-7852)
+		bFNameOutlineNumber = true;
+		GlobalDefinitions.Add("WITH_CASE_PRESERVING_NAME=0");
+		GlobalDefinitions.Add("UE_STORE_OBJECT_LIST_INTERNAL_INDEX=1");
+
 		if (!bGenerateProjectFiles)
 		{
 			bUseAutoRTFMCompiler = true;

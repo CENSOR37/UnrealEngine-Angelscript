@@ -7,7 +7,6 @@
 #include "Misc/AssertionMacros.h"
 #include "MuR/Model.h"
 #include "MuR/ModelPrivate.h"
-#include "MuR/MutableMemory.h"
 #include "MuR/Operations.h"
 #include "MuR/ParametersPrivate.h"
 #include "MuR/Ptr.h"
@@ -17,34 +16,31 @@
 namespace mu
 {
 
-    //---------------------------------------------------------------------------------------------
-    //! Decide what operations are an "add resource" since they are handled differently sometimes.
-    //---------------------------------------------------------------------------------------------
-    inline bool VisitorIsAddResource(const OP_TYPE& type)
+    /** Decide what operations are an "add resource" since they are handled differently sometimes. */
+    inline bool VisitorIsAddResource(const EOpType& type)
     {
-        return  type == OP_TYPE::IN_ADDIMAGE ||
-                type == OP_TYPE::IN_ADDMESH;
+        return  type == EOpType::IN_ADDIMAGE ||
+                type == EOpType::IN_ADDMESH;
     }
 
 
-    //---------------------------------------------------------------------------------------------
-    //! Code visitor that:
-    //! - is top-down
-    //! - cannot change the visited instructions.
-    //! - will not visit twice the same instruction with the same state.
-    //! - Its iterative
-    //---------------------------------------------------------------------------------------------
-    template<typename STATE=int>
+    /** Code visitor that:
+    * - is top-down
+    * - cannot change the visited instructions.
+    * - will not visit twice the same instruction with the same state.
+    * - Its iterative
+	*/
+    template<typename STATE=int32>
     class UniqueConstCodeVisitorIterative
     {
     public:
 
-        UniqueConstCodeVisitorIterative( bool skipResources=false )
+        UniqueConstCodeVisitorIterative( bool bInSkipResources=false )
         {
             // Default state
-            m_states.Add(STATE());
-            m_currentState = 0;
-            m_skipResources = skipResources;
+            States.Add(STATE());
+            CurrentState = 0;
+            bSkipResources = bInSkipResources;
         }
 
         //! Ensure virtual destruction
@@ -53,325 +49,145 @@ namespace mu
     protected:
 
         //!
-        void SetDefaultState(const STATE& s)
+        void SetDefaultState(const STATE& State)
         {
-            m_states[0] = s;
+            States[0] = State;
         }
 
         //!
         const STATE& GetDefaultState() const
         {
-            return m_states[0];
+            return States[0];
         }
 
         //! Use this from visit to access the state at the time of processing the current
         //! instruction.
         STATE GetCurrentState() const
         {
-            return m_states[m_currentState];
+            return States[CurrentState];
         }
 
         //! For manual recursion that changes the state for a specific path.
-        void RecurseWithState(OP::ADDRESS at, const STATE& newState)
+        void RecurseWithState(OP::ADDRESS Address, const STATE& NewState)
         {
-			int32 it = m_states.Find(newState);
-            if (it==INDEX_NONE)
+			int32 StateIndex = States.Find(NewState);
+            if (StateIndex==INDEX_NONE)
             {
-                m_states.Add(newState);
+				StateIndex = States.Add(NewState);
             }
-            int stateIndex = m_states.IndexOfByKey(newState);
-
-            m_pending.Add( PENDING(at,stateIndex) );
+            Pending.Emplace( Address, StateIndex );
         }
 
         //! For manual recursion that doesn't change the state for a specific path.
-        void RecurseWithCurrentState(OP::ADDRESS at)
+        void RecurseWithCurrentState(OP::ADDRESS Address)
         {
-            m_pending.Add( PENDING(at,m_currentState) );
-        }
-
-        //! Can be called from visit to set the state to visit all children ops
-        void SetCurrentState(const STATE& newState)
-        {
-            int32 it = m_states.Find(newState);
-            if (it==INDEX_NONE)
-            {
-                m_states.Add(newState);
-            }
-            m_currentState = m_states.Find(newState);
-        }
-
-
-        void Traverse( OP::ADDRESS root, FProgram& program )
-        {
-            m_pending.Reserve( program.m_opAddress.Num() );
-
-            // Visit the given root
-            m_pending.Add( PENDING(root,0) );
-            Recurse( program );
-         }
-
-        void FullTraverse( FProgram& program )
-        {
-            // Visit all the state roots
-            for ( int32 p=0; p<program.m_states.Num(); ++p )
-            {
-                m_pending.Add(PENDING(program.m_states[p].m_root,0) );
-                Recurse( program );
-            }
-        }
-
-
-    private:
-
-        //! Do the actual work by overriding this in the derived classes.
-        //! Return true if the traverse has to continue with the children of "at"
-        virtual bool Visit( OP::ADDRESS at, FProgram& program ) = 0;
-
-        //! Operations to be processed
-        struct PENDING
-        {
-            PENDING()
-            {
-                at = 0;
-                stateIndex = 0;
-            }
-            PENDING(OP::ADDRESS _at, int _stateIndex)
-            {
-                at = _at;
-                stateIndex = _stateIndex;
-            }
-
-            OP::ADDRESS at;
-            int stateIndex;
-        };
-		TArray<PENDING> m_pending;
-
-        //! States found so far
-		TArray<STATE> m_states;
-
-        //! Index of the current state, from the m_states array.
-        int m_currentState;
-
-        //! If true, operations adding resources (meshes or images) will only
-        //! have the base operation recursed, but not the resources.
-        bool m_skipResources;
-
-        //! Array of states visited for each operation.
-        //! Empty array means operation not visited at all.
-		TArray<TArray<int>> m_visited;
-
-        //! Process all the pending operations and visit all children if necessary
-        void Recurse( FProgram& program )
-        {
-			m_visited.Empty();
-			m_visited.SetNum(program.m_opAddress.Num());
-
-            while ( m_pending.Num() )
-            {
-                OP::ADDRESS at = m_pending.Last().at;
-                m_currentState = m_pending.Last().stateIndex;
-                m_pending.Pop();
-
-                bool recurse = false;
-
-                bool visitedInThisState = m_visited[at].Contains(m_currentState);
-                if (!visitedInThisState)
-                {
-                    m_visited[at].Add(m_currentState);
-
-                    // Visit may change current state
-                    recurse = Visit( at, program );
-                }
-
-                if (recurse)
-                {
-                    ForEachReference( program, at, [&](OP::ADDRESS ref)
-                    {
-                        if (ref)
-                        {
-                            m_pending.Add( PENDING(ref,m_currentState) );
-                        }
-                    });
-                }
-            }
-        }
-
-    };
-
-
-    //---------------------------------------------------------------------------------------------
-    //! Code visitor that:
-    //! - is top-down
-    //! - cannot change the instructions.
-    //! - will repeat visits to the instructions that have multiple references.
-    //! - Its iterative
-    //---------------------------------------------------------------------------------------------
-    template<class STATE=int>
-    class RepeatConstCodeVisitorIterative
-    {
-    public:
-
-        RepeatConstCodeVisitorIterative( bool skipResources=false )
-        {
-            // Default state
-            m_states.Add(STATE());
-            m_currentState = 0;
-            m_skipResources = skipResources;
-        }
-
-        //! Ensure virtual destruction
-        virtual ~RepeatConstCodeVisitorIterative() {}
-
-    protected:
-
-        //!
-        void SetDefaultState(const STATE& s)
-        {
-            m_states[0] = s;
-        }
-
-        //!
-        const STATE& GetDefaultState() const
-        {
-            return m_states[0];
-        }
-
-        //! Use this from visit to access the state at the time of processing the current
-        //! instruction.
-        const STATE& GetCurrentState() const
-        {
-            return m_states[m_currentState];
-        }
-
-        //! For manual recursion that changes the state for a specific path.
-        void RecurseWithState(OP::ADDRESS At, const STATE& NewState)
-        {
-            int32 StateIndex = m_states.Find(NewState);
-            if (StateIndex ==INDEX_NONE)
-            {
-				StateIndex = m_states.Add(NewState);
-            }
-
-            //check(at<1000000);
-            m_pending.Add( PENDING(At,StateIndex) );
-        }
-
-        //! For manual recursion that doesn't change the state for a specific path.
-        void RecurseWithCurrentState(OP::ADDRESS at)
-        {
-            //check(at<1000000);
-            m_pending.Add( PENDING(at,m_currentState) );
+            Pending.Emplace( Address, CurrentState );
         }
 
         //! Can be called from visit to set the state to visit all children ops
         void SetCurrentState(const STATE& NewState)
         {
-			int32 StateIndex = m_states.Find(NewState);
-			if (StateIndex == INDEX_NONE)
-			{
-				StateIndex = m_states.Add(NewState);
-			}
-
-			m_currentState = StateIndex;
+			CurrentState = States.Find(NewState);
+            if (CurrentState ==INDEX_NONE)
+            {
+				CurrentState = States.Add(NewState);
+            }
         }
 
 
         void Traverse( OP::ADDRESS Root, FProgram& Program )
         {
-            m_pending.reserve(Program.m_opAddress.Num() );
+            Pending.Reserve( Program.OpAddress.Num() );
 
             // Visit the given root
-            m_pending.Add( PENDING(Root,0) );
-            Recurse(Program);
-        }
+            Pending.Emplace(Root, 0);
+            Recurse( Program );
+         }
 
-        void FullTraverse( FProgram& Program)
+        void FullTraverse( FProgram& Program )
         {
             // Visit all the state roots
-            for ( int32 p=0; p<Program.m_states.Num(); ++p )
+            for ( int32 StateIndex=0; StateIndex<Program.States.Num(); ++StateIndex)
             {
-                m_pending.Add(PENDING(Program.m_states[p].m_root,0) );
-                Recurse(Program);
+                Pending.Add(FPending(Program.States[StateIndex].Root,0) );
+                Recurse( Program );
             }
         }
 
 
     private:
 
-        //! Do the actual work by overriding this in the derived classes.
-        //! Return true if the traverse has to continue with the children of "at"
-        virtual bool Visit( OP::ADDRESS at, FProgram& program ) = 0;
+        /** Do the actual work by overriding this in the derived classes.
+         * Return true if the traverse has to continue with the children of the given address.
+		 */
+        virtual bool Visit( OP::ADDRESS, FProgram& ) = 0;
 
         //! Operations to be processed
-        struct PENDING
+        struct FPending
         {
-            PENDING()
-            {
-                at = 0;
-                stateIndex = 0;
-            }
-            PENDING(OP::ADDRESS _at, int _stateIndex)
-            {
-                at = _at;
-                stateIndex = _stateIndex;
-            }
+			FPending()
+			{
+				Address = 0;
+				StateIndex = 0;
+			}
 
-            OP::ADDRESS at;
-            int stateIndex;
+			FPending(OP::ADDRESS InAddress, int32 InStateIndex)
+			{
+				Address = InAddress;
+				StateIndex = InStateIndex;
+			}
+			
+			OP::ADDRESS Address=0;
+            int32 StateIndex=0;
         };
-        TArray<PENDING> m_pending;
+		TArray<FPending> Pending;
 
         //! States found so far
-		TArray<STATE> m_states;
+		TArray<STATE> States;
 
-        //! Index of the current state, from the m_states array.
-        int m_currentState;
+        //! Index of the current state, from the States array.
+        int32 CurrentState;
 
         //! If true, operations adding resources (meshes or images) will only
         //! have the base operation recursed, but not the resources.
-        bool m_skipResources;
+        bool bSkipResources;
 
+        //! Array of states visited for each operation.
+        //! Empty array means operation not visited at all.
+		TArray<TArray<int32>> Visited;
 
         //! Process all the pending operations and visit all children if necessary
-        void Recurse( FProgram& program )
+        void Recurse( FProgram& Program )
         {
-            while ( m_pending.Num() )
+			Visited.Empty();
+			Visited.SetNum(Program.OpAddress.Num());
+
+            while ( Pending.Num() )
             {
-                OP::ADDRESS at = m_pending.back().at;
-                m_currentState = m_pending.back().stateIndex;
-                m_pending.pop_back();
+                OP::ADDRESS Address = Pending.Last().Address;
+                CurrentState = Pending.Last().StateIndex;
+                Pending.Pop();
 
-                bool recurse = false;
+                bool bRecurse = false;
 
-                // Visit may change current state
-                recurse = Visit( at, program );
-
-                if (recurse)
+                bool bVisitedInThisState = Visited[Address].Contains(CurrentState);
+                if (!bVisitedInThisState)
                 {
-                    if (m_skipResources && VisitorIsAddResource(program.GetOpType(at)))
-                    {
-						OP::InstanceAddArgs args = program.GetOpArgs<OP::InstanceAddArgs>(at);
+                    Visited[Address].Add(CurrentState);
 
-                        // Recurse only the base
-                        OP::ADDRESS base = args.instance;
-                        if (base)
-                        {
-							check(base<program.m_opAddress.Num());
-                            m_pending.Add( PENDING(base,m_currentState) );
-                        }
-                    }
-                    else
+                    // Visit may change current state
+                    bRecurse = Visit(Address, Program );
+                }
+
+                if (bRecurse)
+                {
+                    ForEachReference( Program, Address, [&](OP::ADDRESS Ref)
                     {
-                        ForEachReference( program, at, [&](OP::ADDRESS ref)
+                        if (Ref)
                         {
-                            if (ref)
-                            {
-								check(ref<program.m_opAddress.Num());
-                                m_pending.Add( PENDING(ref,m_currentState) );
-                            }
-                        });
-                    }
+                            Pending.Emplace(Ref, CurrentState);
+                        }
+                    });
                 }
             }
         }
@@ -404,18 +220,18 @@ namespace mu
 
         DiscreteCoveredCodeVisitorBase
             (
-                System::Private* pSystem,
-                const TSharedPtr<const Model>& pModel,
-                const ParametersPtrConst& pParams,
-                unsigned lodMask,
-                bool skipResources=false
+                FSystem::Private* InSystem,
+                const TSharedPtr<const FModel>& InModel,
+                const TSharedPtr<const FParameters>& InParams,
+                unsigned InLodMask,
+                bool bSkipResources=false
             )
-            : PARENT(skipResources)
+            : PARENT(bSkipResources)
         {
-            m_pSystem = pSystem;
-            m_pModel = pModel;
-            m_pParams = pParams.get();
-            m_lodMask = lodMask;
+            System = InSystem;
+            Model = InModel;
+            Params = InParams.Get();
+            LODMask = InLodMask;
 
             // Visiting state
             PARENT::SetDefaultState( STATE() );
@@ -425,96 +241,96 @@ namespace mu
         {
             PARENT::SetDefaultState( STATE() );
 
-            PARENT::Traverse( at, m_pModel->GetPrivate()->m_program );
+            PARENT::Traverse( at, Model->GetPrivate()->Program );
         }
 
     protected:
 
-        virtual bool Visit( OP::ADDRESS at, FProgram& program )
+        virtual bool Visit( OP::ADDRESS Address, FProgram& Program )
         {
-            bool recurse = true;
+            bool bRecurse = true;
 
-            OP_TYPE type = program.GetOpType(at);
+            EOpType Type = Program.GetOpType(Address);
 
-            switch ( type )
+            switch ( Type )
             {
-            case OP_TYPE::NU_CONDITIONAL:
-            case OP_TYPE::SC_CONDITIONAL:
-            case OP_TYPE::CO_CONDITIONAL:
-            case OP_TYPE::IM_CONDITIONAL:
-            case OP_TYPE::ME_CONDITIONAL:
-            case OP_TYPE::LA_CONDITIONAL:
-            case OP_TYPE::IN_CONDITIONAL:
-			case OP_TYPE::ED_CONDITIONAL:
+            case EOpType::NU_CONDITIONAL:
+            case EOpType::SC_CONDITIONAL:
+            case EOpType::CO_CONDITIONAL:
+            case EOpType::IM_CONDITIONAL:
+            case EOpType::ME_CONDITIONAL:
+            case EOpType::LA_CONDITIONAL:
+            case EOpType::IN_CONDITIONAL:
+			case EOpType::ED_CONDITIONAL:
             {
-				OP::ConditionalArgs args = program.GetOpArgs<OP::ConditionalArgs>(at);
+				OP::ConditionalArgs Args = Program.GetOpArgs<OP::ConditionalArgs>(Address);
 
-                recurse = false;
+                bRecurse = false;
 
-                PARENT::RecurseWithCurrentState( args.condition );
+                PARENT::RecurseWithCurrentState( Args.condition );
 
                 // If there is no expression, we'll assume true.
-                bool value = true;
+                bool bValue = true;
 
-                if (args.condition)
+                if (Args.condition)
                 {
-                    value = m_pSystem->BuildBool(m_pModel, m_pParams, args.condition);
+					bValue = System->BuildBool(Model, Params, Args.condition);
                 }
 
-                if (value)
+                if (bValue)
                 {
-                    PARENT::RecurseWithCurrentState( args.yes );
+                    PARENT::RecurseWithCurrentState( Args.yes );
                 }
                 else
                 {
-                    PARENT::RecurseWithCurrentState( args.no );
+                    PARENT::RecurseWithCurrentState( Args.no );
                 }
                 break;
             }
 
-            case OP_TYPE::NU_SWITCH:
-            case OP_TYPE::SC_SWITCH:
-            case OP_TYPE::CO_SWITCH:
-            case OP_TYPE::IM_SWITCH:
-            case OP_TYPE::ME_SWITCH:
-            case OP_TYPE::LA_SWITCH:
-            case OP_TYPE::IN_SWITCH:
-			case OP_TYPE::ED_SWITCH:
+            case EOpType::NU_SWITCH:
+            case EOpType::SC_SWITCH:
+            case EOpType::CO_SWITCH:
+            case EOpType::IM_SWITCH:
+            case EOpType::ME_SWITCH:
+            case EOpType::LA_SWITCH:
+            case EOpType::IN_SWITCH:
+			case EOpType::ED_SWITCH:
             {
-                recurse = false;
+                bRecurse = false;
 
-				const uint8* data = program.GetOpArgsPointer(at);
+				const uint8* Data = Program.GetOpArgsPointer(Address);
 				
 				OP::ADDRESS VarAddress;
-				FMemory::Memcpy( &VarAddress, data, sizeof(OP::ADDRESS));
-				data += sizeof(OP::ADDRESS);
+				FMemory::Memcpy( &VarAddress, Data, sizeof(OP::ADDRESS));
+				Data += sizeof(OP::ADDRESS);
 
                 if (VarAddress)
                 {
 					OP::ADDRESS DefAddress;
-					FMemory::Memcpy( &DefAddress, data, sizeof(OP::ADDRESS));
-					data += sizeof(OP::ADDRESS);
+					FMemory::Memcpy( &DefAddress, Data, sizeof(OP::ADDRESS));
+					Data += sizeof(OP::ADDRESS);
 
 					uint32 CaseCount;
-					FMemory::Memcpy( &CaseCount, data, sizeof(uint32));
-					data += sizeof(uint32);
+					FMemory::Memcpy( &CaseCount, Data, sizeof(uint32));
+					Data += sizeof(uint32);
 
                     PARENT::RecurseWithCurrentState( VarAddress );
 
-                    int var = m_pSystem->BuildInt( m_pModel, m_pParams, VarAddress );
+                    int32 var = System->BuildInt( Model, Params, VarAddress );
 
 					OP::ADDRESS valueAt = DefAddress;
-					for (uint32 C = 0; C < CaseCount; ++C)
+					for (uint32 CaseIndex = 0; CaseIndex < CaseCount; ++CaseIndex)
 					{
 						int32 Condition;
-						FMemory::Memcpy( &Condition, data, sizeof(int32));		
-						data += sizeof(int32);
+						FMemory::Memcpy( &Condition, Data, sizeof(int32));		
+						Data += sizeof(int32);
 
 						OP::ADDRESS At;
-						FMemory::Memcpy( &At, data, sizeof(OP::ADDRESS));
-						data += sizeof(OP::ADDRESS);
+						FMemory::Memcpy( &At, Data, sizeof(OP::ADDRESS));
+						Data += sizeof(OP::ADDRESS);
 
-						if (At && var == (int)Condition)
+						if (At && var == (int32)Condition)
 						{
 							valueAt = At;
 							break;	
@@ -528,11 +344,11 @@ namespace mu
             }
 
 
-            case OP_TYPE::IN_ADDLOD:
+            case EOpType::IN_ADDLOD:
             {
-                recurse = false;
+                bRecurse = false;
 
-				const uint8* Data = program.GetOpArgsPointer(at);
+				const uint8* Data = Program.GetOpArgsPointer(Address);
 
 				uint8 LODCount;
 				FMemory::Memcpy(&LODCount, Data, sizeof(uint8));
@@ -547,7 +363,7 @@ namespace mu
 					
 					if (LODAddress)
                     {
-                        bool bSelected = ( (1<< LODIndex) & m_lodMask ) != 0;
+                        bool bSelected = ( (1<< LODIndex) & LODMask ) != 0;
                         if (bSelected)
                         {
                             PARENT::RecurseWithState(LODAddress, NewState);
@@ -558,41 +374,41 @@ namespace mu
             }
 
 
-            case OP_TYPE::IN_ADDMESH:
+            case EOpType::IN_ADDMESH:
             {
-				OP::InstanceAddArgs args = program.GetOpArgs<OP::InstanceAddArgs>(at);
+				OP::InstanceAddArgs Args = Program.GetOpArgs<OP::InstanceAddArgs>(Address);
 
-                recurse = false;
+                bRecurse = false;
 
-                PARENT::RecurseWithCurrentState(args.instance);
+                PARENT::RecurseWithCurrentState(Args.instance);
 
-                STATE newState = PARENT::GetCurrentState();
-                newState.m_underResourceCount=1;
+                STATE NewState = PARENT::GetCurrentState();
+                NewState.m_underResourceCount=1;
 
-                OP::ADDRESS meshAt = args.value;
-                if (meshAt)
+                OP::ADDRESS MeshAddress = Args.value;
+                if (MeshAddress)
                 {
-                    PARENT::RecurseWithState(meshAt, newState);
+                    PARENT::RecurseWithState(MeshAddress, NewState);
                 }
                 break;
             }
 
 
-            case OP_TYPE::IN_ADDIMAGE:
+            case EOpType::IN_ADDIMAGE:
             {
-				OP::InstanceAddArgs args = program.GetOpArgs<OP::InstanceAddArgs>(at);
+				OP::InstanceAddArgs Args = Program.GetOpArgs<OP::InstanceAddArgs>(Address);
 
-                recurse = false;
+                bRecurse = false;
 
-                PARENT::RecurseWithCurrentState(args.instance);
+                PARENT::RecurseWithCurrentState(Args.instance);
 
-                STATE newState = PARENT::GetCurrentState();
-                newState.m_underResourceCount=1;
+                STATE NewState = PARENT::GetCurrentState();
+				NewState.m_underResourceCount=1;
 
-                OP::ADDRESS imageAt = args.value;
-                if (imageAt)
+                OP::ADDRESS ImageAddress = Args.value;
+                if (ImageAddress)
                 {
-                    PARENT::RecurseWithState(imageAt, newState);
+                    PARENT::RecurseWithState(ImageAddress, NewState);
                 }
                 break;
             }
@@ -601,28 +417,27 @@ namespace mu
                 break;
             }
 
-            return recurse;
+            return bRecurse;
         }
 
 
     protected:
-        System::Private* m_pSystem = nullptr;
-		TSharedPtr<const Model> m_pModel;
-        const Parameters* m_pParams = nullptr;
-        unsigned m_lodMask = 0;
+        FSystem::Private* System = nullptr;
+		TSharedPtr<const FModel> Model;
+        const FParameters* Params = nullptr;
+        uint32 LODMask = 0;
     };
 
 
-    //---------------------------------------------------------------------------------------------
-    //! Code visitor that:
-    //! - only traverses the operations that are relevant for a given set of parameter values. It
-    //! only considers the discrete parameters like integers and booleans. In the case of forks
-    //! caused by continuous parameters like float weights for interpolation, all the branches are
-    //! traversed.
-    //! - cannot change the instructions
-    //! - will not repeat visits to instructions with the same state
-    //! - the state has to be a compatible with COVERED_CODE_VISITOR_STATE
-    //---------------------------------------------------------------------------------------------
+    /** Code visitor that :
+    * - only traverses the operations that are relevant for a given set of parameter values. It
+    * only considers the discrete parameters like integers and booleans. In the case of forks
+    * caused by continuous parameters like float weights for interpolation, all the branches are
+    * traversed.
+    * - cannot change the instructions
+    * - will not repeat visits to instructions with the same state
+    * - the state has to be a compatible with COVERED_CODE_VISITOR_STATE
+    */
     template<typename COVERED_STATE=COVERED_CODE_VISITOR_STATE>
     class UniqueDiscreteCoveredCodeVisitor :
             public DiscreteCoveredCodeVisitorBase
@@ -637,9 +452,9 @@ namespace mu
 
         UniqueDiscreteCoveredCodeVisitor
             (
-                System::Private* InSystem,
-				const TSharedPtr<const Model>& InModel,
-                const ParametersPtrConst& InParams,
+                FSystem::Private* InSystem,
+				const TSharedPtr<const FModel>& InModel,
+                const TSharedPtr<const FParameters>& InParams,
                 uint32 InLodMask
             )
             : PARENT(InSystem, InModel, InParams, InLodMask )
@@ -647,32 +462,6 @@ namespace mu
         }
 
     };
-
-
-
-    //---------------------------------------------------------------------------------------------
-    //! Calculate all the parameters found under a particular operation
-    //! It has an internal cache, so don't reuse objects of this class if the program changes.
-    //---------------------------------------------------------------------------------------------
-    class MUTABLERUNTIME_API SubtreeParametersVisitor
-    {
-    public:
-
-        void Run( OP::ADDRESS Root, const FProgram& );
-
-        //! After Run, list of relevant parameters.
-		TArray<int32> RelevantParams;
-
-    private:
-
-		TArray<int32> CurrentParams;
-		TArray<uint8> Visited;
-		TArray<OP::ADDRESS> Pending;
-
-        // Result cache
-        TMap< OP::ADDRESS, TArray<int32> > ResultCache;
-    };
-
 
 }
 

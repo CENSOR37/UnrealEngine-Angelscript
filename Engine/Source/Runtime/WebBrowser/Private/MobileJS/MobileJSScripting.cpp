@@ -311,7 +311,7 @@ void FMobileJSScripting::UnbindUObject(const FString& Name, UObject* Object, boo
 	}
 }
 
-void FMobileJSScripting::BindUObject(TSharedRef<class IWebBrowserWindow> InWindow, const FString& Name, UObject* Object, bool bIsPermanent)
+void FMobileJSScripting::BindUObject(const TSharedRef<class IWebBrowserWindow>& InWindow, const FString& Name, UObject* Object, bool bIsPermanent)
 {
 	WindowPtr = InWindow;
 
@@ -327,7 +327,7 @@ void FMobileJSScripting::BindUObject(TSharedRef<class IWebBrowserWindow> InWindo
 	InWindow->ExecuteJavascript(SetValueScript);
 }
 
-void FMobileJSScripting::UnbindUObject(TSharedRef<class IWebBrowserWindow> InWindow, const FString& Name, UObject* Object, bool bIsPermanent)
+void FMobileJSScripting::UnbindUObject(const TSharedRef<class IWebBrowserWindow>& InWindow, const FString& Name, UObject* Object, bool bIsPermanent)
 {
 	WindowPtr = InWindow;
 
@@ -579,7 +579,7 @@ bool FMobileJSScripting::HandleExecuteUObjectMethodMessage(const TArray<FString>
 	return true;
 }
 
-void FMobileJSScripting::InitializeScript(TSharedRef<class IWebBrowserWindow> InWindow)
+void FMobileJSScripting::InitializeScript(const TSharedRef<class IWebBrowserWindow>& InWindow)
 {
 	WindowPtr = InWindow;
 
@@ -589,11 +589,11 @@ void FMobileJSScripting::InitializeScript(TSharedRef<class IWebBrowserWindow> In
 	int32 ScreenWidth = Viewport.X;
 	int32 ScreenHeight = Viewport.Y;
 #if PLATFORM_ANDROID
-	if (FString* ScreenWidthVar = FAndroidMisc::GetConfigRulesVariable(TEXT("ScreenWidth")))
+	if (const FString* ScreenWidthVar = FAndroidMisc::GetConfigRulesVariable(TEXT("ScreenWidth")))
 	{
 		ScreenWidth = FCString::Atoi(**ScreenWidthVar);
 	}
-	if (FString* ScreenHeightVar = FAndroidMisc::GetConfigRulesVariable(TEXT("ScreenHeight")))
+	if (const FString* ScreenHeightVar = FAndroidMisc::GetConfigRulesVariable(TEXT("ScreenHeight")))
 	{
 		ScreenHeight = FCString::Atoi(**ScreenHeightVar);
 	}
@@ -613,10 +613,28 @@ void FMobileJSScripting::InitializeScript(TSharedRef<class IWebBrowserWindow> In
 	InWindow->ExecuteJavascript(Script);
 }
 
-void FMobileJSScripting::PageLoaded(TSharedRef<class IWebBrowserWindow> InWindow)
+void FMobileJSScripting::PageStarted(const TSharedRef<class IWebBrowserWindow>& InWindow)
 {
-	WindowPtr = InWindow;
+	SetWindow(InWindow);
 
+	if (bInjectJSOnPageStarted )
+	{
+		InjectJavascript(InWindow);
+	}
+}
+
+void FMobileJSScripting::PageLoaded(const TSharedRef<class IWebBrowserWindow>& InWindow)
+{
+	SetWindow(InWindow);
+
+	if (!bInjectJSOnPageStarted)
+	{
+		InjectJavascript(InWindow);
+	}
+}
+
+void FMobileJSScripting::InjectJavascript(const TSharedRef<class IWebBrowserWindow>& Window)
+{
 	// Expunge temporary objects.
 	for (TMap<TObjectPtr<UObject>, ObjectBinding>::TIterator It(BoundObjects); It; ++It)
 	{
@@ -626,21 +644,22 @@ void FMobileJSScripting::PageLoaded(TSharedRef<class IWebBrowserWindow> InWindow
 		}
 	}
 
-	InitializeScript(InWindow);
+	InitializeScript(Window);
 	FString Script;
 	for (auto& Item : PermanentUObjectsByName)
 	{
 		Script.Append(*FString::Printf(TEXT("window.ue['%s'] = %s;"), *Item.Key.ReplaceCharWithEscapedChar(), *ConvertObject(Item.Value)));
 	}
-	InWindow->ExecuteJavascript(Script);
+	Window->ExecuteJavascript(Script);
 }
 
-FMobileJSScripting::FMobileJSScripting(bool bJSBindingToLoweringEnabled)
+FMobileJSScripting::FMobileJSScripting(bool bJSBindingToLoweringEnabled, bool bInjectJSOnPageStarted)
 	: FWebJSScripting(bJSBindingToLoweringEnabled)
+	, bInjectJSOnPageStarted(bInjectJSOnPageStarted)
 {
 }
 
-void FMobileJSScripting::SetWindow(TSharedRef<class IWebBrowserWindow> InWindow)
+void FMobileJSScripting::SetWindow(const TSharedRef<class IWebBrowserWindow>& InWindow)
 {
 	WindowPtr = InWindow;
 }

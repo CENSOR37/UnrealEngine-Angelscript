@@ -14,12 +14,15 @@
 #include "RHICommandList.h"
 #include "Tasks/Task.h"
 
-static inline EPixelFormat GetBlockCompressedFormatUAVAliasFormat(EPixelFormat Format)
+inline EPixelFormat GetBlockCompressedFormatUAVAliasFormat(EPixelFormat Format)
 {
 	switch (Format)
 	{
 	case PF_DXT1:
 	case PF_BC4:
+	case PF_ETC1:
+	case PF_ETC2_RGB:
+	case PF_ETC2_R11_EAC:
 		return PF_R32G32_UINT;
 
 	case PF_DXT3:
@@ -27,13 +30,15 @@ static inline EPixelFormat GetBlockCompressedFormatUAVAliasFormat(EPixelFormat F
 	case PF_BC5:
 	case PF_BC6H:
 	case PF_BC7:
+	case PF_ETC2_RGBA:
+	case PF_ETC2_RG11_EAC:
 		return PF_R32G32B32A32_UINT;
 	}
 
 	return Format;
 }
 
-static bool IsUnormFormat(EPixelFormat Format)
+inline bool IsUnormFormat(EPixelFormat Format)
 {
 	switch (Format)
 	{
@@ -48,7 +53,7 @@ static bool IsUnormFormat(EPixelFormat Format)
 	return false;
 }
 
-static bool IsSnormFormat(EPixelFormat Format)
+inline bool IsSnormFormat(EPixelFormat Format)
 {
 	switch (Format)
 	{
@@ -63,7 +68,7 @@ static bool IsSnormFormat(EPixelFormat Format)
 	return false;
 }
 
-static bool IsUintFormat(EPixelFormat Format)
+inline bool IsUintFormat(EPixelFormat Format)
 {
 	switch (Format)
 	{
@@ -83,7 +88,7 @@ static bool IsUintFormat(EPixelFormat Format)
 	return false;
 }
 
-static bool IsSintFormat(EPixelFormat Format)
+inline bool IsSintFormat(EPixelFormat Format)
 {
 	switch (Format)
 	{
@@ -132,8 +137,8 @@ struct FTextureRWBuffer
 		FRHICommandListBase& RHICmdList = FRHICommandListImmediate::Get();
 
 		Buffer = RHICreateTexture(Desc);
-		UAV = RHICmdList.CreateUnorderedAccessView(Buffer, 0);
-		SRV = RHICmdList.CreateShaderResourceView(Buffer, 0);
+		UAV = RHICmdList.CreateUnorderedAccessView(Buffer, FRHIViewDesc::CreateTextureUAV().SetDimensionFromTexture(Buffer));
+		SRV = RHICmdList.CreateShaderResourceView(Buffer, FRHIViewDesc::CreateTextureSRV().SetDimensionFromTexture(Buffer));
 	}
 
 	void Initialize3D(const TCHAR* InDebugName, uint32 BytesPerElement, uint32 SizeX, uint32 SizeY, uint32 SizeZ, EPixelFormat Format, ETextureCreateFlags Flags = DefaultTextureInitFlag)
@@ -147,8 +152,8 @@ struct FTextureRWBuffer
 		FRHICommandListBase& RHICmdList = FRHICommandListImmediate::Get();
 
 		Buffer = RHICreateTexture(Desc);
-		UAV = RHICmdList.CreateUnorderedAccessView(Buffer, 0);
-		SRV = RHICmdList.CreateShaderResourceView(Buffer, 0);
+		UAV = RHICmdList.CreateUnorderedAccessView(Buffer, FRHIViewDesc::CreateTextureUAV().SetDimensionFromTexture(Buffer));
+		SRV = RHICmdList.CreateShaderResourceView(Buffer, FRHIViewDesc::CreateTextureSRV().SetDimensionFromTexture(Buffer));
 	}
 
 	void Release()
@@ -217,24 +222,75 @@ struct FRWBuffer
 		Release();
 	}
 
-	// @param AdditionalUsage passed down to RHICreateVertexBuffer(), get combined with "BUF_UnorderedAccess | BUF_ShaderResource" e.g. BUF_Static
+	// @param AdditionalUsage passed down to RHICreateBuffer(), get combined with "BUF_UnorderedAccess | BUF_ShaderResource" e.g. BUF_Static
 	void Initialize(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 BytesPerElement, uint32 NumElements, EPixelFormat Format, ERHIAccess InResourceState, EBufferUsageFlags AdditionalUsage = BUF_None, FResourceArrayUploadInterface* InResourceArray = nullptr)
 	{
 		// Provide a debug name if using Fast VRAM so the allocators diagnostics will work
 		ensure(!(EnumHasAnyFlags(AdditionalUsage, BUF_FastVRAM) && !InDebugName));
+
 		NumBytes = BytesPerElement * NumElements;
-		FRHIResourceCreateInfo CreateInfo(InDebugName);
-		CreateInfo.ClassName = ClassName;
-		CreateInfo.OwnerName = OwnerName;
-		CreateInfo.ResourceArray = InResourceArray;
-		Buffer = RHICmdList.CreateBuffer(NumBytes, BUF_VertexBuffer | BUF_UnorderedAccess | BUF_ShaderResource | AdditionalUsage, 0, InResourceState, CreateInfo);
-		UAV = RHICmdList.CreateUnorderedAccessView(Buffer, UE_PIXELFORMAT_TO_UINT8(Format));
-		SRV = RHICmdList.CreateShaderResourceView(Buffer, BytesPerElement, UE_PIXELFORMAT_TO_UINT8(Format));
+
+		FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(InDebugName, NumBytes)
+			.AddUsage(EBufferUsageFlags::UnorderedAccess | EBufferUsageFlags::ShaderResource | AdditionalUsage)
+			.SetInitialState(InResourceState)
+			.SetClassName(ClassName)
+			.SetOwnerName(OwnerName);
+
+		if (InResourceArray)
+		{
+			CreateDesc.SetInitActionResourceArray(InResourceArray);
+		}
+
+		Buffer = RHICmdList.CreateBuffer(CreateDesc);
+		UAV = RHICmdList.CreateUnorderedAccessView(
+			Buffer,
+			FRHIViewDesc::CreateBufferUAV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(Format));
+
+		SRV = RHICmdList.CreateShaderResourceView(
+			Buffer,
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(Format));
 	}
 
 	void Initialize(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 BytesPerElement, uint32 NumElements, EPixelFormat Format, EBufferUsageFlags AdditionalUsage = BUF_None, FResourceArrayUploadInterface* InResourceArray = nullptr)
 	{
 		Initialize(RHICmdList, InDebugName, BytesPerElement, NumElements, Format, ERHIAccess::UAVCompute, AdditionalUsage, InResourceArray);
+	}
+
+	template<typename LAMBDA>
+	void InitializeWithData(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 BytesPerElement, uint32 NumElements, EPixelFormat Format, ERHIAccess InResourceState, EBufferUsageFlags AdditionalUsage, LAMBDA&& InitializerFunction)
+	{
+		// Provide a debug name if using Fast VRAM so the allocators diagnostics will work
+		ensure(!(EnumHasAnyFlags(AdditionalUsage, BUF_FastVRAM) && !InDebugName));
+
+		NumBytes = BytesPerElement * NumElements;
+
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(InDebugName, NumBytes)
+			.AddUsage(EBufferUsageFlags::UnorderedAccess | EBufferUsageFlags::ShaderResource | AdditionalUsage)
+			.SetInitialState(InResourceState)
+			.SetClassName(ClassName)
+			.SetOwnerName(OwnerName)
+			.SetInitActionInitializer();
+
+		FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+		InitializerFunction(Initializer);
+		Buffer = Initializer.Finalize();
+
+		UAV = RHICmdList.CreateUnorderedAccessView(
+			Buffer,
+			FRHIViewDesc::CreateBufferUAV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(Format));
+		SRV = RHICmdList.CreateShaderResourceView(
+			Buffer,
+			FRHIViewDesc::CreateBufferSRV()
+			.SetType(FRHIViewDesc::EBufferType::Typed)
+			.SetFormat(Format));
 	}
 
 	void Release()
@@ -275,8 +331,7 @@ struct FTextureReadBuffer2D
 			.SetBulkData(InBulkData);
 
 		Buffer = RHICreateTexture(Desc);
-		
-		SRV = RHICmdList.CreateShaderResourceView(Buffer, 0);
+		SRV = RHICmdList.CreateShaderResourceView(Buffer, FRHIViewDesc::CreateTextureSRV().SetDimensionFromTexture(Buffer));
 	}
 
 	void Release()
@@ -299,10 +354,46 @@ struct FReadBuffer
 	void Initialize(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 BytesPerElement, uint32 NumElements, EPixelFormat Format, EBufferUsageFlags AdditionalUsage = BUF_None, FResourceArrayUploadInterface* InResourceArray = nullptr)
 	{
 		NumBytes = BytesPerElement * NumElements;
-		FRHIResourceCreateInfo CreateInfo(InDebugName);
-		CreateInfo.ResourceArray = InResourceArray;
-		Buffer = RHICmdList.CreateVertexBuffer(NumBytes, BUF_ShaderResource | AdditionalUsage, ERHIAccess::SRVMask, CreateInfo);
-		SRV = RHICmdList.CreateShaderResourceView(Buffer, BytesPerElement, UE_PIXELFORMAT_TO_UINT8(Format));
+
+		FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(InDebugName, NumBytes)
+			.AddUsage(EBufferUsageFlags::ShaderResource | AdditionalUsage)
+			.SetInitialState(ERHIAccess::SRVMask);
+
+		if (InResourceArray)
+		{
+			CreateDesc.SetInitActionResourceArray(InResourceArray);
+		}
+
+		Buffer = RHICmdList.CreateBuffer(CreateDesc);
+		SRV = RHICmdList.CreateShaderResourceView(
+			Buffer, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(Format));
+	}
+
+	template<typename LAMBDA>
+	void InitializeWithData(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 BytesPerElement, uint32 NumElements, EPixelFormat Format, EBufferUsageFlags AdditionalUsage, LAMBDA&& InitializerFunction)
+	{
+		NumBytes = BytesPerElement * NumElements;
+
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(InDebugName, NumBytes)
+			.AddUsage(EBufferUsageFlags::ShaderResource | AdditionalUsage)
+			.SetInitialState(ERHIAccess::SRVMask)
+			.SetInitActionInitializer();
+
+		FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+		InitializerFunction(Initializer);
+		Buffer = Initializer.Finalize();
+
+
+		SRV = RHICmdList.CreateShaderResourceView(
+			Buffer, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(Format));
 	}
 
 	void Release()
@@ -328,16 +419,53 @@ struct FRWBufferStructured
 		Release();
 	}
 
-	void Initialize(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 BytesPerElement, uint32 NumElements, EBufferUsageFlags AdditionalUsage = BUF_None, bool bUseUavCounter = false, bool bAppendBuffer = false, ERHIAccess InitialState = ERHIAccess::UAVMask)
+	void Initialize(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 BytesPerElement, uint32 NumElements, EBufferUsageFlags AdditionalUsage = EBufferUsageFlags::None, bool bUseUavCounter = false, bool bAppendBuffer = false, ERHIAccess InitialState = ERHIAccess::UAVMask)
 	{
 		// Provide a debug name if using Fast VRAM so the allocators diagnostics will work
-		ensure(!(EnumHasAnyFlags(AdditionalUsage, BUF_FastVRAM) && !InDebugName));
+		ensure(!(EnumHasAnyFlags(AdditionalUsage, EBufferUsageFlags::FastVRAM) && !InDebugName));
 
 		NumBytes = BytesPerElement * NumElements;
-		FRHIResourceCreateInfo CreateInfo(InDebugName);
-		Buffer = RHICmdList.CreateStructuredBuffer(BytesPerElement, NumBytes, BUF_UnorderedAccess | BUF_ShaderResource | AdditionalUsage, InitialState, CreateInfo);
-		UAV = RHICmdList.CreateUnorderedAccessView(Buffer, bUseUavCounter, bAppendBuffer);
-		SRV = RHICmdList.CreateShaderResourceView(Buffer);
+
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateStructured(InDebugName, NumBytes, BytesPerElement)
+			.AddUsage(EBufferUsageFlags::UnorderedAccess | EBufferUsageFlags::ShaderResource | AdditionalUsage)
+			.SetInitialState(InitialState);
+
+		Buffer = RHICmdList.CreateBuffer(CreateDesc);
+		UAV = RHICmdList.CreateUnorderedAccessView(
+			Buffer,
+			FRHIViewDesc::CreateBufferUAV()
+				.SetTypeFromBuffer(Buffer)
+				.SetAtomicCounter(bUseUavCounter)
+				.SetAppendBuffer(bAppendBuffer));
+		SRV = RHICmdList.CreateShaderResourceView(Buffer, FRHIViewDesc::CreateBufferSRV().SetTypeFromBuffer(Buffer));
+	}
+
+	template<typename LAMBDA>
+	void InitializeWithData(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 BytesPerElement, uint32 NumElements, LAMBDA&& InitializerFunction, EBufferUsageFlags AdditionalUsage = EBufferUsageFlags::None, bool bUseUavCounter = false, bool bAppendBuffer = false, ERHIAccess InitialState = ERHIAccess::UAVMask)
+	{
+		// Provide a debug name if using Fast VRAM so the allocators diagnostics will work
+		ensure(!(EnumHasAnyFlags(AdditionalUsage, EBufferUsageFlags::FastVRAM) && !InDebugName));
+
+		NumBytes = BytesPerElement * NumElements;
+
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateStructured(InDebugName, NumBytes, BytesPerElement)
+			.AddUsage(EBufferUsageFlags::UnorderedAccess | EBufferUsageFlags::ShaderResource | AdditionalUsage)
+			.SetInitialState(InitialState)
+			.SetInitActionInitializer();
+
+		FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+		InitializerFunction(Initializer);
+		Buffer = Initializer.Finalize();
+
+		UAV = RHICmdList.CreateUnorderedAccessView(
+			Buffer,
+			FRHIViewDesc::CreateBufferUAV()
+				.SetTypeFromBuffer(Buffer)
+				.SetAtomicCounter(bUseUavCounter)
+				.SetAppendBuffer(bAppendBuffer));
+		SRV = RHICmdList.CreateShaderResourceView(Buffer, FRHIViewDesc::CreateBufferSRV().SetTypeFromBuffer(Buffer));
 	}
 
 	void Release()
@@ -357,13 +485,18 @@ struct FByteAddressBuffer
 
 	FByteAddressBuffer(): NumBytes(0) {}
 
-	void Initialize(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 InNumBytes, EBufferUsageFlags AdditionalUsage = BUF_None)
+	void Initialize(FRHICommandListBase& RHICmdList, const TCHAR* InDebugName, uint32 InNumBytes, EBufferUsageFlags AdditionalUsage = EBufferUsageFlags::None)
 	{
 		NumBytes = InNumBytes;
 		check( NumBytes % 4 == 0 );
-		FRHIResourceCreateInfo CreateInfo(InDebugName);
-		Buffer = RHICmdList.CreateStructuredBuffer(4, NumBytes, BUF_ShaderResource | BUF_ByteAddressBuffer | AdditionalUsage, ERHIAccess::SRVMask, CreateInfo);
-		SRV = RHICmdList.CreateShaderResourceView(Buffer);
+
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateStructured(InDebugName, NumBytes, 4)
+			.AddUsage(EBufferUsageFlags::ShaderResource | EBufferUsageFlags::ByteAddressBuffer | AdditionalUsage)
+			.SetInitialState(ERHIAccess::SRVMask);
+
+		Buffer = RHICmdList.CreateBuffer(CreateDesc);
+		SRV = RHICmdList.CreateShaderResourceView(Buffer, FRHIViewDesc::CreateBufferSRV().SetType(FRHIViewDesc::EBufferType::Raw));
 	}
 
 	void Release()
@@ -382,7 +515,7 @@ struct FRWByteAddressBuffer : public FByteAddressBuffer
 	void Initialize(FRHICommandListBase& RHICmdList, const TCHAR* DebugName, uint32 InNumBytes, EBufferUsageFlags AdditionalUsage = BUF_None)
 	{
 		FByteAddressBuffer::Initialize(RHICmdList, DebugName, InNumBytes, BUF_UnorderedAccess | AdditionalUsage);
-		UAV = RHICmdList.CreateUnorderedAccessView(Buffer, false, false);
+		UAV = RHICmdList.CreateUnorderedAccessView(Buffer, FRHIViewDesc::CreateBufferUAV().SetType(FRHIViewDesc::EBufferType::Raw));
 	}
 
 	void Release()
@@ -410,10 +543,11 @@ struct FDynamicReadBuffer : public FReadBuffer
 
 	void Initialize(FRHICommandListBase& RHICmdList, const TCHAR* DebugName, uint32 BytesPerElement, uint32 NumElements, EPixelFormat Format, EBufferUsageFlags AdditionalUsage = BUF_None)
 	{
-		ensure(
-			EnumHasAnyFlags(AdditionalUsage, BUF_Dynamic | BUF_Volatile | BUF_Static) &&					// buffer should be Dynamic or Volatile or Static
-			EnumHasAnyFlags(AdditionalUsage, BUF_Dynamic) != EnumHasAnyFlags(AdditionalUsage, BUF_Volatile) // buffer should not be both
-			);
+		// Commented out due to the hack made in FGlobalDynamicReadBuffer::AllocateInternal to use static in D3D11.
+		//ensure(
+		//	EnumHasAnyFlags(AdditionalUsage, BUF_Dynamic | BUF_Volatile | BUF_Static) &&					// buffer should be Dynamic or Volatile or Static
+		//	EnumHasAnyFlags(AdditionalUsage, BUF_Dynamic) != EnumHasAnyFlags(AdditionalUsage, BUF_Volatile) // buffer should not be both
+		//	);
 
 		FReadBuffer::Initialize(RHICmdList, DebugName, BytesPerElement, NumElements, Format, AdditionalUsage);
 	}

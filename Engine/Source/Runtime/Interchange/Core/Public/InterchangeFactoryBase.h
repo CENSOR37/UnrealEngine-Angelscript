@@ -35,7 +35,7 @@ enum class EInterchangeFactoryAssetType : uint8
  * Post import tasks are execute by the InterchangeManager when there is no import task to execute.
  * See more detail in the Interchange manager header.
  */
-class INTERCHANGECORE_API FInterchangePostImportTask
+class FInterchangePostImportTask
 {
 public:
 	virtual void Execute() {};
@@ -79,6 +79,7 @@ public:
 	/**
 	 * Return the asset type this factory can create.
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Factory")
 	virtual EInterchangeFactoryAssetType GetFactoryAssetType() { return EInterchangeFactoryAssetType::None; }
 
 	/**
@@ -221,7 +222,7 @@ public:
 		 * If not null, the factory must perform a reimport of the scene node.
 		 */
 		UObject* ReimportObject = nullptr;
-	
+
 		/**
 		 * Factory base node associated with the reimported scene node.
 		 */
@@ -231,6 +232,19 @@ public:
 		 * Get all assets we are importing the actor could point on
 		 */
 		TArray<TObjectPtr<UObject>> ImportAssets;
+
+		/**
+		 * true if we are re-importing
+		 */
+		bool bIsReimport = false;
+
+		/*
+		 * This represent the async helper unique id in case a factory need to retrieve the asynchelper associate to the import task
+		 * 
+		 * TODO create a base class for FAsyncHelper in Interchange/Core so we can reference it here instead of using the unique identifier.
+		 * The asynchelper is currently declare in Interchange/Engine so we can't refer to it here.
+		 */
+		int32 AsyncHelperUid = INDEX_NONE;
 	};
 
 	/**
@@ -266,7 +280,6 @@ public:
 		UInterchangeTranslatorBase* Translator;
 		
 		bool bIsReimport  = false;
-;
 	};
 
 	/*
@@ -277,7 +290,7 @@ public:
 	{
 		check(IsInGameThread());
 	}
-	
+
 	/*
 	 * Build the asset if it can be built.
 	 * 
@@ -286,7 +299,7 @@ public:
 	 * @note - This function is called when starting the pre-completion task.
 	 * @note - The default implementation for asset that do not have any build step is to call PostEditChange and set OutPostEditchangeCalled to true.
 	 */
-	virtual void BuildObject_GameThread(const FSetupObjectParams& Arguments, bool &OutPostEditchangeCalled)
+	virtual void BuildObject_GameThread(const FSetupObjectParams& Arguments, bool& OutPostEditchangeCalled)
 	{
 		check(IsInGameThread());
 #if WITH_EDITOR
@@ -311,6 +324,7 @@ public:
 	 * Fills the OutSourceFilenames array with the list of source files contained in the asset source data.
 	 * Returns true if the operation was successful.
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Factory")
 	virtual bool GetSourceFilenames(const UObject* Object, TArray<FString>& OutSourceFilenames) const
 	{
 		return false;
@@ -319,6 +333,7 @@ public:
 	/**
 	 * Sets the object's source at the specified index to the given SourceFileName.
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Factory")
 	virtual bool SetSourceFilename(const UObject* Object, const FString& SourceFilename, int32 SourceIndex) const
 	{
 		return false;
@@ -370,16 +385,50 @@ public:
 		check(Results != nullptr);
 		Results->Add(Item);
 	}
-	
+
 
 	void SetResultsContainer(UInterchangeResultsContainer* InResults)
 	{
 		Results = InResults;
 	}
 
+	/**
+	 * Called before resetting object properties. 
+	 * Restores all the tracked custom attribute delegates.
+	 */
+	void PreResetObjectProperties(const UInterchangeBaseNodeContainer* BaseNodeContainer, UInterchangeFactoryBaseNode* FactoryNode, UObject* ImportedObject)
+	{
+		// Restore delegates and force make the re-import strategy to apply pipeline properties.
+		FactoryNode->RestoreAllCustomAttributeDelegates();
+		
+		ExecutePreResetObjectProperties(BaseNodeContainer, FactoryNode, ImportedObject);
+	}
 
-	UPROPERTY()
-	TObjectPtr<UInterchangeResultsContainer> Results;
+	/**
+	 * Re-apply all the custom attributes that were set on the Factory Node to the Object.
+	 * Useful when resetting the object to its original imported state, unless the factory node's attributes have been changed.
+	 */
+	void ResetObjectProperties(const UInterchangeBaseNodeContainer* BaseNodeContainer, UInterchangeFactoryBaseNode* FactoryNode, UObject* ImportedObject)
+	{
+		// Force use of ApplyPipelineProperties Reimport Strategy to apply attributes through the attribute delegates.
+		EReimportStrategyFlags CachedReimportStrategyFlags = FactoryNode->GetReimportStrategyFlags();
+		FactoryNode->SetReimportStrategyFlags(EReimportStrategyFlags::ApplyPipelineProperties);
+		
+		ExecuteResetObjectProperties(BaseNodeContainer, FactoryNode, ImportedObject);
+		
+		// Restore Previous State
+		FactoryNode->SetReimportStrategyFlags(CachedReimportStrategyFlags);
+	}
+
+	/**
+	 * Called after resetting object properties. 
+	 * Useful for doing any cleanup required.
+	 */
+	void PostResetObjectProperties(const UInterchangeBaseNodeContainer* BaseNodeContainer, UInterchangeFactoryBaseNode* FactoryNode, UObject* ImportedObject)
+	{
+		ExecutePostResetObjectProperties(BaseNodeContainer, FactoryNode, ImportedObject);		
+		FactoryNode->RemoveAllCustomAttributeDelegates();
+	}
 
 	/**
 	* Acquires the Object to be re-imported.
@@ -391,4 +440,33 @@ public:
 	{
 		return ReimportObject;
 	}
+
+protected:
+
+	/**
+	 * Override this method in the child classes, to support custom behavior for PreResetObjectProperties
+	 */
+	virtual void ExecutePreResetObjectProperties(const UInterchangeBaseNodeContainer* BaseNodeContainer, UInterchangeFactoryBaseNode* FactoryNode, UObject* ImportedObject)
+	{
+	}
+
+	/**
+	 * Override this method in the child classes if the Custom Attributes are not directly applied to the imported object
+	 * E.g. Actor Factories need root component/other components in the hierarchy. Actor Factory overrides this method for custom behavior
+	 */
+	virtual void ExecuteResetObjectProperties(const UInterchangeBaseNodeContainer* BaseNodeContainer, UInterchangeFactoryBaseNode* FactoryNode, UObject* ImportedObject)
+	{
+		FactoryNode->ApplyAllCustomAttributeToObject(ImportedObject);
+	}
+
+	/**
+	 * Override this method in the child classes, to support custom behavior for PostResetObjectProperties
+	 */
+	virtual void ExecutePostResetObjectProperties(const UInterchangeBaseNodeContainer* BaseNodeContainer, UInterchangeFactoryBaseNode* FactoryNode, UObject* ImportedObject)
+	{
+	}
+
+public:
+	UPROPERTY()
+	TObjectPtr<UInterchangeResultsContainer> Results;
 };

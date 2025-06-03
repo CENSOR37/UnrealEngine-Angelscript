@@ -1,5 +1,7 @@
 // Copyright 2011-2020 Molecular Matters GmbH, all rights reserved.
 
+#if LC_VERSION == 1
+
 // BEGIN EPIC MOD
 //#include PCH_INCLUDE
 // END EPIC MOD
@@ -1152,6 +1154,9 @@ void LiveModule::Load(symbols::Provider* provider, symbols::DiaCompilandDB* diaC
 			symbols::ObjPath objPath;
 
 			GatherResult(void) = default;
+			// BEGIN EPIC MOD
+			GatherResult(coff::CoffDB* _database, symbols::ObjPath _objPath) : database(_database), objPath(_objPath) {}
+			// END EPIC MOD
 			GatherResult(const GatherResult& other) = default;
 			GatherResult(GatherResult&& other) = default;
 
@@ -1346,7 +1351,6 @@ void LiveModule::UpdateDirectoryCache(DirectoryCache* cache)
 		dependency->parentDirectory->hadChange |= dependency->hadInitialChange;
 	}
 }
-
 
 // BEGIN EPIC MOD
 LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, DirectoryCache* directoryCache, UpdateType::Enum updateType, const types::vector<symbols::ModifiedObjFile>& modifiedOrNewObjFiles, const types::vector<std::wstring>& additionalLibraries)
@@ -2023,9 +2027,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 		LC_LOG_DEV("Finding set of .obj files");
 		LC_LOG_INDENT_DEV;
 
-		struct Helper
-		{
-			static void UpdateExternalSymbolsAndNeededFiles
+		auto UpdateExternalSymbolsAndNeededFiles = [&]
 			(
 				const symbols::ObjPath& objPath, const symbols::Compiland* compiland, uint32_t compilandUniqueId, const types::StringMap<ImmutableString>& pchSymbolToCompilandName,
 				types::StringMap<CompilandInfo>& externalSymbols, types::StringSet& neededCompilands
@@ -2081,8 +2083,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 						}
 					}
 				}
-			}
-		};
+			};
 
 		if (modifiedOrNewObjFiles.size() == 0u)
 		{
@@ -2100,7 +2101,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 					LC_LOG_DEV("%s is recompiled", objPath.c_str());
 					neededCompilands.emplace(objPath);
 
-					Helper::UpdateExternalSymbolsAndNeededFiles(objPath, compiland, compiland->uniqueId, m_pchSymbolToCompilandName, externalSymbols, neededCompilands);
+					UpdateExternalSymbolsAndNeededFiles(objPath, compiland, compiland->uniqueId, m_pchSymbolToCompilandName, externalSymbols, neededCompilands);
 				}
 				else
 				{
@@ -2138,7 +2139,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 				LC_LOG_DEV("%s %s", objPath.c_str(), compiland ? "was recompiled" : "is new");
 				neededCompilands.emplace(objPath);
 
-				Helper::UpdateExternalSymbolsAndNeededFiles(objPath, compiland, compilandUniqueId, m_pchSymbolToCompilandName, externalSymbols, neededCompilands);
+				UpdateExternalSymbolsAndNeededFiles(objPath, compiland, compilandUniqueId, m_pchSymbolToCompilandName, externalSymbols, neededCompilands);
 			}
 		}
 	}
@@ -2954,6 +2955,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 		const uint32_t compilandUniqueId = symbols::GetCompilandId(compiland, wideObjPath.c_str(), modifiedOrNewObjFiles);
 
 		coff::ObjFile* coffFile = coff::OpenObj(wideObjPath.c_str());
+		
 		if (coffFile && coffFile->memoryFile)
 		{
 			coff::ExternalSymbolDB* externalSymbolDb = coff::GatherExternalSymbolDatabase(coffFile, compilandUniqueId);
@@ -3012,6 +3014,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 		isExeOrPdbFileStillThere = false;
 		pdbPath = string::Replace(originalPdbPath, L".pdb", patchInstanceStr + std::wstring(L".pdb"));
 		exePath = string::Replace(originalPdbPath, L".pdb", patchInstanceStr + std::wstring(L".exe"));
+		
 		const Filesystem::PathAttributes& pdbAttributes = Filesystem::GetAttributes(pdbPath.c_str());
 		const Filesystem::PathAttributes& exeAttributes = Filesystem::GetAttributes(exePath.c_str());
 
@@ -3136,8 +3139,8 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 
 	telemetry::Scope linkScope("Linking");
 
-	const std::wstring linkerPath = GetLinkerPath(m_linkerDB);
-	const std::wstring linkerWorkingDirectory = (m_linkerDB->workingDirectory.GetLength() != 0u)
+	std::wstring linkerPath = GetLinkerPath(m_linkerDB);
+	std::wstring linkerWorkingDirectory = (m_linkerDB->workingDirectory.GetLength() != 0u)
 		? string::ToWideString(m_linkerDB->workingDirectory)	// we have a valid working directory
 		: Filesystem::GetDirectory(linkerPath.c_str()).GetString();						// no valid working directory, take the linker directory instead
 
@@ -3147,15 +3150,34 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 	const Filesystem::Path responseFilePath = Filesystem::GenerateTempFilename();
 	Filesystem::CreateFileWithData(responseFilePath.GetString(), linkerOptions.c_str(), linkerOptions.size() * sizeof(wchar_t));
 
-	std::wstring linkerCommandLine = Filesystem::GetFilename(linkerPath.c_str()).GetString();
+	// BEGIN EPIC MOD
+	const Process::Environment linkerEnvironment = compiler::GetEnvironmentFromCache(linkerPath.c_str());
+	const void* linkerEnvironmentData = linkerEnvironment.data;
+
+	std::wstring linkerCommandLine;
+
+	// If there are vfs entries, we need to run the linker through ubacli with -vfs options to make sure linker result is the same as when running through UBT
+	if (!Filesystem::GetVfsEntries().empty())
+	{
+		for (auto& entry : Filesystem::GetVfsEntries())
+		{
+			linkerCommandLine += L" -vfs=\"" + entry.virtualPath + L";" + entry.localPath + L"\"";
+		}
+		linkerCommandLine += L" local \"";
+		linkerCommandLine += linkerPath.c_str();
+		linkerCommandLine += '\"';
+		linkerPath = *FPaths::ConvertRelativePathToFull(FPaths::EngineDir() / L"Binaries/Win64/UnrealBuildAccelerator/x64/UbaCli.exe");
+		linkerWorkingDirectory = Filesystem::Devirtualize(linkerWorkingDirectory);
+	}
+	else
+	{
+		linkerCommandLine = Filesystem::GetFilename(linkerPath.c_str()).GetString();
+	}
+
 	linkerCommandLine += L" @\"";
 	linkerCommandLine += responseFilePath.GetString();
 	linkerCommandLine += L"\"";
 
-	const Process::Environment linkerEnvironment = compiler::GetEnvironmentFromCache(linkerPath.c_str());
-	const void* linkerEnvironmentData = linkerEnvironment.data;
-
-	// BEGIN EPIC MOD
 	GLiveCodingServer->GetStatusChangeDelegate().ExecuteIfBound(L"Linking patch...");
 	// END EPIC MOD
 
@@ -3177,6 +3199,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 			Filesystem::Delete(originalPath.c_str());
 			Filesystem::Move(bakPath.c_str(), originalPath.c_str());
 		}
+		// END EPIC MOD
 	}
 
 	const std::wstring linkerProcessStdout = Process::GetStdOutData(linkerProcessContext);
@@ -3278,7 +3301,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 			const PerProcessData& data = processData[i];
 
 			commands::LoadPatch cmd = {};
-			wcscpy_s(cmd.path, exePath.c_str());
+			wcscpy_s(cmd.path, Filesystem::Devirtualize(exePath).c_str());
 
 #if LC_64_BIT
 			// before doing anything further, we need to ensure that the patch can be loaded into the address space at a suitable location.
@@ -3306,7 +3329,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 				// this image needs to be copied. create a new name based on the process ID, which must be unique
 				rebasedExePath = string::Replace(rebasedExePath, L".exe", std::wstring(L"_PID_") + std::to_wstring(+data.liveProcess->GetProcessId()) + L".exe");
 				Filesystem::Copy(exePath.c_str(), rebasedExePath.c_str());
-				wcscpy_s(cmd.path, rebasedExePath.c_str());
+				wcscpy_s(cmd.path, Filesystem::Devirtualize(rebasedExePath).c_str());
 			}
 			
 			if (imageNeedsToBeRebased)
@@ -3414,7 +3437,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 
 	telemetry::Scope loadPatchPDBScope("Loading PDB database");
 
-	symbols::Provider* patchSymbolProvider = symbols::OpenEXE(exePath.c_str(), symbols::OpenOptions::ACCUMULATE_SIZE);
+	symbols::Provider* patchSymbolProvider = symbols::OpenEXE(Filesystem::Devirtualize(exePath).c_str(), symbols::OpenOptions::ACCUMULATE_SIZE);
 	symbols::DiaCompilandDB* patch_diaCompilandDb = symbols::GatherDiaCompilands(patchSymbolProvider);
 	IDiaSymbol* patch_linkerSymbol = symbols::FindLinkerSymbol(patch_diaCompilandDb);
 
@@ -3432,7 +3455,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 
 	auto taskPatch_contributionDB = scheduler::CreateTask(taskRootPatchLoading, [exePath]()
 	{
-		symbols::Provider* localProvider = symbols::OpenEXE(exePath.c_str(), symbols::OpenOptions::NONE);
+		symbols::Provider* localProvider = symbols::OpenEXE(Filesystem::Devirtualize(exePath).c_str(), symbols::OpenOptions::NONE);
 		symbols::DiaCompilandDB* localDiaCompilandDb = symbols::GatherDiaCompilands(localProvider);
 
 		auto db = symbols::GatherContributions(localProvider);
@@ -3450,7 +3473,7 @@ LiveModule::ErrorType::Enum LiveModule::Update(FileAttributeCache* fileCache, Di
 	// the original executable.
 	auto taskPatch_compilandDB = scheduler::CreateTask(taskRootPatchLoading, [this, exePath]()
 	{
-		symbols::Provider* localProvider = symbols::OpenEXE(exePath.c_str(), symbols::OpenOptions::NONE);
+		symbols::Provider* localProvider = symbols::OpenEXE(Filesystem::Devirtualize(exePath).c_str(), symbols::OpenOptions::NONE);
 		symbols::DiaCompilandDB* localDiaCompilandDb = symbols::GatherDiaCompilands(localProvider);
 
 		uint32_t options = 0u;
@@ -4934,3 +4957,5 @@ bool LiveModule::IsModifiedSource(const wchar_t* sourceFile) const
 	return true;
 }
 // END EPIC MOD
+
+#endif

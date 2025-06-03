@@ -125,6 +125,10 @@ struct FTAAPassParameters
 	// Optional information that get anti aliased, such as separate CoC for DOF.
 	FRDGTexture* SceneMetadataInput = nullptr;
 
+	// If 1, a bilateral filter based on the circle-of-confusion for depth-of-field is used to reject history.
+	// If 0, this is disabled.
+	float CoCBilateralFilterStrength = 1.0;
+
 
 	FTAAPassParameters(const FViewInfo& View)
 		: InputViewRect(View.ViewRect)
@@ -150,15 +154,6 @@ struct FTAAPassParameters
 			OutputViewRect = InputViewRect;
 		}
 	}
-
-	// Shifts input and output view rect to top left corner
-	FORCEINLINE void TopLeftCornerViewRects()
-	{
-		InputViewRect.Max -= InputViewRect.Min;
-		InputViewRect.Min = FIntPoint::ZeroValue;
-		OutputViewRect.Max -= OutputViewRect.Min;
-		OutputViewRect.Min = FIntPoint::ZeroValue;
-	}
 	
 	/** Returns the texture resolution that will be output. */
 	FIntPoint GetOutputExtent() const;
@@ -181,15 +176,18 @@ bool IsTSRLensDistortionSupported(EShaderPlatform ShaderPlatform);
 /** Returns whether TSR lens distortion is enabled (for runtime toggle). */
 bool IsTSRLensDistortionEnabled(EShaderPlatform ShaderPlatform);
 
-/** Returns whether a given view need to measure luminance of the scene color for moire anti-flickering. */
-bool NeedTSRMoireLuma(const FViewInfo& View);
+/** Returns whether a given view need to measure the scene for moire anti-flickering. */
+bool NeedTSRAntiFlickeringPass(const FViewInfo& View);
 
 /** Returns whether TSR internal visualization is enabled on the view. */
 bool IsVisualizeTSREnabled(const FViewInfo& View);
 
-/** Measure luminance of the scene color for anti-flickering. */
+/** Measure different metrics of the scene for anti-flickering */
+FScreenPassTexture AddTSRMainAntiFlickeringPass(FRDGBuilder& GraphBuilder, FGlobalShaderMap* ShaderMap, FScreenPassTexture SceneColor, const FSceneTextures& SceneTextures);
+
 FScreenPassTexture AddTSRMeasureFlickeringLuma(FRDGBuilder& GraphBuilder, FGlobalShaderMap* ShaderMap, FScreenPassTexture SceneColor);
 
+void AddTSRMeasureThinGeometryCoverage(FRDGBuilder& GraphBuilder, FGlobalShaderMap* ShaderMap, const FSceneTextures& SceneTextures, const FScreenPassTexture& ThinGeometryCoverage); 
 
 EMainTAAPassConfig GetMainTAAPassConfig(const FViewInfo& View);
 
@@ -228,7 +226,64 @@ FDefaultTemporalUpscaler::FOutputs AddGen4MainTemporalAAPasses(
 	const FViewInfo& View,
 	const FDefaultTemporalUpscaler::FInputs& PassInputs);
 
-FDefaultTemporalUpscaler::FOutputs AddTemporalSuperResolutionPasses(
+/** List of TSR configurations. */
+enum class ETSRPassConfig
+{
+	// Permutations for main scene color TSR.
+	Main,				// Temporal accumulation without upscaling
+	MainUpsampling,		// Temporal accumulation with upsampling
+
+	MAX
+};
+
+struct FTSRPassConfig
+{
+	bool  ResurrectionEnable = true;
+	int32 ResurrectionPersistentFrameCount = 2;
+	int32 ResurrectionPersistentFrameInterval = 31;
+
+	int32 AlphaChannel = -1;
+
+	bool  ShadingRejectionFlickering = true;
+	int32 ShadingRejectionFlickeringAdjustToFrameRate = 1;
+	float ShadingRejectionFlickeringFrameRateCap = 60;
+	float ShadingRejectionFlickeringPeriod = 2.0f;
+	float ShadingRejectionFlickeringMaxParallaxVelocity = 10.0f;
+
+	bool  ThinGeometryDetectionEnable = false;
+	float ThinGeometryErrorMultiplier = 200.0f;
+
+	// Spatial antialiasing
+	int32 RejectionAntiAliasingQuality = 3;
+
+	float HistoryRejectionSampleCount = 2.0f;
+	float HistoryScreenPercentage = 100.0f;
+	float HistorySampleCount = 16.0f;
+	int32 HistoryUpdateQuality = 3;
+	int32 HistoryR11G11B10 = 1;
+
+	int32 ReprojectionField = 0;
+	float ReprojectionFieldAntiAliasPixelSpeed = 0.125f;
+
+	float VelocityWeightClampingSampleCount = 4.0f;
+	float VelocityWeightClampingPixelSpeed = 1.0f;
+
+	int32  Visualize = -1;
+
+	ETSRPassConfig Pass = ETSRPassConfig::MainUpsampling;
+};
+
+FTSRPassConfig GetTSRMainPassConfig(const FViewInfo& View);
+
+FDefaultTemporalUpscaler::FOutputs  AddTemporalSuperResolutionPasses(
+	FRDGBuilder& GraphBuilder,
+	const FViewInfo& View,
+	const FDefaultTemporalUpscaler::FInputs& PassInputs,
+	const FTSRPassConfig& PassConfig,
+	const FTSRHistory& InputHistory,
+	FTSRHistory& OutputHistory);
+
+FDefaultTemporalUpscaler::FOutputs AddMainTemporalSuperResolutionPasses(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	const FDefaultTemporalUpscaler::FInputs& PassInputs);

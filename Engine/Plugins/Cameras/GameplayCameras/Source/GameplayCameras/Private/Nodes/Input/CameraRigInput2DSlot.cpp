@@ -2,10 +2,10 @@
 
 #include "Nodes/Input/CameraRigInput2DSlot.h"
 
-#include "Core/CameraBuildLog.h"
+#include "Build/CameraBuildLog.h"
+#include "Build/CameraObjectBuildContext.h"
 #include "Core/CameraOperation.h"
 #include "Core/CameraRigAsset.h"
-#include "Core/CameraRigBuildContext.h"
 #include "Core/CameraVariableAssets.h"
 #include "Core/CameraVariableTable.h"
 #include "Nodes/Input/Input2DCameraNode.h"
@@ -19,7 +19,10 @@ UE_DEFINE_CAMERA_NODE_EVALUATOR(FCameraRigInput2DSlotEvaluator)
 
 FCameraRigInput2DSlotEvaluator::FCameraRigInput2DSlotEvaluator()
 {
-	AddNodeEvaluatorFlags(ECameraNodeEvaluatorFlags::NeedsParameterUpdate | ECameraNodeEvaluatorFlags::SupportsOperations);
+	SetNodeEvaluatorFlags(
+			ECameraNodeEvaluatorFlags::NeedsParameterUpdate | 
+			ECameraNodeEvaluatorFlags::NeedsSerialize | 
+			ECameraNodeEvaluatorFlags::SupportsOperations);
 }
 
 void FCameraRigInput2DSlotEvaluator::OnInitialize(const FCameraNodeEvaluatorInitializeParams& Params, FCameraNodeEvaluationResult& OutResult)
@@ -97,7 +100,7 @@ void FCameraRigInput2DSlotEvaluator::OnSerialize(const FCameraNodeEvaluatorSeria
 
 }  // namespace UE::Cameras
 
-void UCameraRigInput2DSlot::OnBuild(FCameraRigBuildContext& BuildContext)
+void UCameraRigInput2DSlot::OnBuild(FCameraObjectBuildContext& BuildContext)
 {
 	using namespace UE::Cameras;
 
@@ -107,9 +110,9 @@ void UCameraRigInput2DSlot::OnBuild(FCameraRigBuildContext& BuildContext)
 	{
 		VariableDefinition = FBuiltInCameraVariables::Get().GetDefinition(BuiltInVariable);
 	}
-	else if (CustomVariable.IsValid())
+	else if (CustomVariable.HasVariable())
 	{
-		VariableDefinition = CustomVariable.Get()->GetVariableDefinition();
+		VariableDefinition = CustomVariable.Variable->GetVariableDefinition();
 	}
 	else if (InputSlotParameters.bIsPreBlended)
 	{

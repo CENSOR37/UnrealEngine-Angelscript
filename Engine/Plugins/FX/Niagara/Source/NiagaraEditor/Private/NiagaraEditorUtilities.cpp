@@ -7,6 +7,7 @@
 #include "ContentBrowserModule.h"
 #include "EdGraphSchema_Niagara.h"
 #include "GeneralProjectSettings.h"
+#include "NiagaraCompileHashVisitor.h"
 #include "Styling/AppStyle.h"
 #include "IContentBrowserSingleton.h"
 #include "INiagaraEditorTypeUtilities.h"
@@ -79,8 +80,8 @@
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
 #include "ViewModels/NiagaraEmitterViewModel.h"
 #include "ViewModels/NiagaraParameterPanelViewModel.h"
-#include "Widgets/SNiagaraHierarchyEditor.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyScriptParametersViewModel.h"
+#include "Widgets/SDataHierarchyEditor.h"
+#include "ViewModels/HierarchyEditor/NiagaraScriptParametersHierarchyViewModel.h"
 #include "Widgets/SToolTip.h"
 
 #define LOCTEXT_NAMESPACE "FNiagaraEditorUtilities"
@@ -167,7 +168,7 @@ void FNiagaraEditorUtilities::InitializeParameterInputNode(UNiagaraNodeInput& In
 	else if(Type.IsDataInterface())
 	{
 		InputNode.Input.AllocateData(); // Frees previously used memory if we're switching from a struct to a class type.
-		InputNode.SetDataInterface(NewObject<UNiagaraDataInterface>(&InputNode, Type.GetClass(), NAME_None, RF_Transactional | RF_Public));
+		InputNode.SetDataInterface(NewObject<UNiagaraDataInterface>(&InputNode, Type.GetClass(), NAME_None, UNiagaraDataInterface::BuildObjectFlagsForOwner(&InputNode, RF_Transactional)));
 	}
 	else if (Type.IsUObject())
 	{
@@ -1392,13 +1393,19 @@ void FNiagaraEditorUtilities::GetFilteredScriptAssets(FGetFilteredScriptAssetsOp
 	TArray<FAssetData> FilteredScriptAssets;
 	AssetRegistryModule.Get().GetAssets(ScriptFilter, FilteredScriptAssets);
 
+	FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
 	const UNiagaraEditorSettings* NiagaraEditorSettings = GetDefault<UNiagaraEditorSettings>();
 	for (int i = 0; i < FilteredScriptAssets.Num(); ++i)
 	{
+		if(AssetToolsModule.Get().IsAssetVisible(FilteredScriptAssets[i], true) == false)
+		{
+			continue;
+		}
+			
 		// Get the custom version the asset was saved with so it can be used below.
 		int32 NiagaraVersion = INDEX_NONE;
 		FilteredScriptAssets[i].GetTagValue(UNiagaraScript::NiagaraCustomVersionTagName, NiagaraVersion);
-
+		
 		// Check if the script is deprecated
 		if (InFilter.bIncludeDeprecatedScripts == false)
 		{
@@ -1648,7 +1655,7 @@ bool FNiagaraEditorUtilities::IsEnginePluginAsset(const FTopLevelAssetPath& InTo
 		FPaths::IsUnderDirectory(PackagePathLocal, FPaths::EnginePluginsDir() + "FX/Niagara");
 }
 
-int32 FNiagaraEditorUtilities::GetWeightForItem(const TSharedPtr<FNiagaraMenuAction_Generic>& InCurrentAction, const TArray<FString>& InFilterTerms)
+int32 FNiagaraEditorUtilities::GetWeightForItem(const TSharedPtr<FNiagaraMenuAction_Generic>& InCurrentAction, FName FavoriteActionsProfile, const TArray<FString>& InFilterTerms)
 {
 	// The overall 'weight'
 	int32 TotalWeight = 0;
@@ -1874,11 +1881,14 @@ int32 FNiagaraEditorUtilities::GetWeightForItem(const TSharedPtr<FNiagaraMenuAct
 		}
 	}
 
-	// suggested actions get favored massively
-	if(InCurrentAction->Section == ENiagaraMenuSections::Suggested)
+	// favorite actions get favored massively
+	if(InCurrentAction->FavoritesActionData.IsSet())
 	{
-		//TotalWeight *= TotalWeight;
-		TotalWeight += (int32)FMath::Pow(10.0f, 4.0f);
+		FNiagaraFavoritesActionData ActionData = InCurrentAction->FavoritesActionData.GetValue();
+		if(UNiagaraFavoriteActionsConfig::Get()->GetActionsProfile(FavoriteActionsProfile).IsFavorite(ActionData))
+		{
+			TotalWeight += (int32)FMath::Pow(10.0f, 4.0f);
+		}
 	}
 	
 	return TotalWeight > 0.f ? TotalWeight : INDEX_NONE;
@@ -2106,8 +2116,17 @@ const FGuid FNiagaraEditorUtilities::AddEmitterToSystem(UNiagaraSystem& InSystem
 	FNiagaraEmitterHandle EmitterHandle;
 	if (SystemEditorData->GetOwningSystemIsPlaceholder() == false)
 	{
+		// FNiagaraUtilities::GetUniqueName will produce a unique emitter name (i.e. Empty -> Empty001 -> Empty002, etc)
+		// but it will not produce a unique number so if that UObject is already taken by another object type we need to find a unique number
+		// The number is not important to the stack / emitter name as it's not displayed but is important to avoid colliding between UNiagaraEmitter and UNiagaraStatelessEmitter types
+		FName EmitterName = FNiagaraUtilities::GetUniqueName(InEmitterToAdd.GetFName(), EmitterHandleNames);
+		while (FindObjectFast<UObject>(&InSystem, EmitterName))
+		{
+			EmitterName.SetNumber(EmitterName.GetNumber() + 1);
+		}
+
 		InSystem.Modify();
-		EmitterHandle = InSystem.AddEmitterHandle(InEmitterToAdd, FNiagaraUtilities::GetUniqueName(InEmitterToAdd.GetFName(), EmitterHandleNames), EmitterVersion);
+		EmitterHandle = InSystem.AddEmitterHandle(InEmitterToAdd, EmitterName, EmitterVersion);
 	}
 	else if (bCreateCopy)
 	{
@@ -2607,50 +2626,6 @@ void FNiagaraEditorUtilities::ToggleSelectedEmittersIsolated(TSharedRef<FNiagara
 	SystemViewModel->IsolateEmitters(EmittersToIsolate);
 }
 
-ECheckBoxState FNiagaraEditorUtilities::GetSelectedEmittersEmitterModeCheckState(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, ENiagaraEmitterMode EmitterMode)
-{
-	TOptional<ENiagaraEmitterMode> CurrentEmitterMode;
-	const TArray<FGuid>& SelectedEmitterHandleIds = SystemViewModel->GetSelectionViewModel()->GetSelectedEmitterHandleIds();
-	for (const TSharedRef<FNiagaraEmitterHandleViewModel>& EmitterHandleViewModel : SystemViewModel->GetEmitterHandleViewModels())
-	{
-		if (SelectedEmitterHandleIds.Contains(EmitterHandleViewModel->GetId()) == false)
-		{
-			continue;
-		}
-		if (CurrentEmitterMode.IsSet() == false)
-		{
-			CurrentEmitterMode = EmitterHandleViewModel->GetEmitterHandle()->GetEmitterMode();
-		}
-		else
-		{
-			if (CurrentEmitterMode.GetValue() != EmitterHandleViewModel->GetEmitterHandle()->GetEmitterMode())
-			{
-				return ECheckBoxState::Undetermined;
-			}
-		}
-	}
-	if (CurrentEmitterMode.IsSet())
-	{
-		return CurrentEmitterMode.GetValue() == EmitterMode ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-	}
-	return ECheckBoxState::Unchecked;
-}
-
-void FNiagaraEditorUtilities::SetSelectedEmittersEmitterMode(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, ENiagaraEmitterMode EmitterMode)
-{
-	FScopedTransaction ScopedTransaction(LOCTEXT("ChangeEmitterMode", "Change emitter mode"));
-	SystemViewModel->GetSystem().Modify();
-
-	const TArray<FGuid>& SelectedEmitterHandleIds = SystemViewModel->GetSelectionViewModel()->GetSelectedEmitterHandleIds();
-	for (const TSharedRef<FNiagaraEmitterHandleViewModel>& EmitterHandleViewModel : SystemViewModel->GetEmitterHandleViewModels())
-	{
-		if (SelectedEmitterHandleIds.Contains(EmitterHandleViewModel->GetId()))
-		{
-			EmitterHandleViewModel->GetEmitterHandle()->SetEmitterMode(SystemViewModel->GetSystem(), EmitterMode);
-		}
-	}
-}
-
 void FNiagaraEditorUtilities::CreateAssetFromEmitter(TSharedRef<FNiagaraEmitterHandleViewModel> EmitterHandleViewModel)
 {
 	TSharedRef<FNiagaraSystemViewModel> SystemViewModel = EmitterHandleViewModel->GetOwningSystemViewModel();
@@ -3108,6 +3083,19 @@ void FNiagaraEditorUtilities::GetAvailableParameterCollections(TArray<UNiagaraPa
 		if (UNiagaraParameterCollection* ParameterCollection = CachedParameterCollectionAsset.Get())
 		{
 			OutParameterCollections.Add(ParameterCollection);
+		}
+	}
+}
+
+void FNiagaraEditorUtilities::GetAvailableParameterDefinitions(TArray<UNiagaraParameterDefinitions*>& OutParameterDefinitions)
+{
+	const TArray<TWeakObjectPtr<UNiagaraParameterDefinitions>>& CachedParameterDefinitionAssets = FNiagaraEditorModule::Get().GetCachedParameterDefinitionsAssets();
+
+	for (const TWeakObjectPtr<UNiagaraParameterDefinitions>& CachedParameterDefinitionAsset : CachedParameterDefinitionAssets)
+	{
+		if (UNiagaraParameterDefinitions* ParameterDefinition = CachedParameterDefinitionAsset.Get())
+		{
+			OutParameterDefinitions.Add(ParameterDefinition);
 		}
 	}
 }
@@ -4172,6 +4160,13 @@ bool FNiagaraParameterUtilities::TestCanRenameWithMessage(FName ParameterName, F
 
 TSharedRef<SWidget> FNiagaraParameterUtilities::GetParameterWidget(FNiagaraVariable Variable, bool bAddTypeIcon, bool bShowValue)
 {
+	if(Variable.IsValid() == false)
+	{
+		return SNew(STextBlock)
+			.Text(LOCTEXT("InvalidParameterWidgetName", "Invalid Parameter"))
+			.ToolTipText(LOCTEXT("InvalidParameterWidgetTooltip", "This parameter is invalid. If there is a source, check where it might be coming from."));
+	}
+	
 	FNiagaraTypeDefinition Type = Variable.GetType();
 	const FLinearColor TypeColor = UEdGraphSchema_Niagara::GetTypeColor(Type);
 	TSharedPtr<INiagaraEditorTypeUtilities> TypeUtilities = FNiagaraEditorModule::Get().GetTypeUtilities(Type);
@@ -4651,6 +4646,23 @@ UNiagaraDataInterface* FNiagaraEditorUtilities::GetResolvedRuntimeInstanceForEdi
 	return nullptr;
 }
 
+EAxisList::Type FNiagaraEditorUtilities::VectorComponentToAxis(int32 NumComponents, int32 ComponentIndex)
+{
+	if (NumComponents == 3)
+	{
+		switch (ComponentIndex)
+		{
+		case 0:
+			return EAxisList::X;
+		case 1:
+			return EAxisList::Y;
+		case 2:
+			return EAxisList::Z;
+		}
+	}
+	return EAxisList::None;
+}
+
 FNiagaraVariable FNiagaraEditorUtilities::UserParameters::DuplicateUserParameter(FNiagaraVariable ParameterToDuplicate, UNiagaraSystem& System)
 {
 	FScopedTransaction AddTransaction(LOCTEXT("DuplicateUserParameter", "Duplicate User Parameter"));
@@ -4694,12 +4706,12 @@ FNiagaraVariable FNiagaraEditorUtilities::UserParameters::DuplicateUserParameter
 	return FNiagaraVariable();
 }
 
-TSharedRef<SWidget> FNiagaraEditorUtilities::HierarchyEditor::Scripts::GenerateRowContentForScriptParameterHierarchyEditor(TSharedRef<FNiagaraHierarchyItemViewModelBase> HierarchyItem)
+TSharedRef<SWidget> FNiagaraEditorUtilities::HierarchyEditor::Scripts::GenerateRowContentForScriptParameterHierarchyEditor(TSharedRef<FHierarchyElementViewModel> HierarchyItem)
 {
-	if(HierarchyItem->GetDataMutable()->IsA<UNiagaraHierarchyCategory>())
+	if(HierarchyItem->GetDataMutable()->IsA<UHierarchyCategory>())
 	{
-		TSharedRef<FNiagaraHierarchyCategoryViewModel> TreeViewCategory = StaticCastSharedRef<FNiagaraHierarchyCategoryViewModel>(HierarchyItem);
-		return SNew(SNiagaraHierarchyCategory, TreeViewCategory);
+		TSharedRef<FHierarchyCategoryViewModel> TreeViewCategory = StaticCastSharedRef<FHierarchyCategoryViewModel>(HierarchyItem);
+		return SNew(SHierarchyCategory, TreeViewCategory);
 	}
 	else if(const UNiagaraHierarchyScriptParameter* ScriptParameter = Cast<UNiagaraHierarchyScriptParameter>(HierarchyItem->GetData()))
 	{
@@ -4708,7 +4720,7 @@ TSharedRef<SWidget> FNiagaraEditorUtilities::HierarchyEditor::Scripts::GenerateR
 		WidgetOptions.bShowEditConditionIcon = true;
 		WidgetOptions.bShowVisibilityConditionIcon = true;
 		WidgetOptions.bShowAdvanced = true;
-		TSharedRef<SWidget> ParameterWidget = FNiagaraParameterUtilities::GetParameterWidget(ScriptParameter->GetVariable(), ScriptParameter->GetScriptVariable()->Metadata, WidgetOptions);
+		TSharedRef<SWidget> ParameterWidget = FNiagaraParameterUtilities::GetParameterWidget(ScriptParameter->GetVariable().Get(FNiagaraVariable()), ScriptParameter->GetScriptVariable()->Metadata, WidgetOptions);
 		const UNiagaraScriptVariable* ScriptVariable = ScriptParameter->GetScriptVariable();
 
 		ParameterWidget->SetToolTipText(TAttribute<FText>::CreateLambda([ScriptVariable]()
@@ -4746,7 +4758,8 @@ TSharedRef<SToolTip> FNiagaraEditorUtilities::Tooltips::CreateStackNoteTooltip(U
 			.VAlign(VAlign_Center)
 			[
 				SNew(SImage)
-				.Image(FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.Message.CustomNote"))
+				.Image(FAppStyle::GetBrush("Icons.Comment"))
+				.ColorAndOpacity(StackNote.GetColor())
 			]
 		]
 		+ SHorizontalBox::Slot()
@@ -5117,7 +5130,7 @@ FText FNiagaraEditorUtilities::AssetBrowser::GetAssetTagSectionNameFromSource(EA
 
 void FNiagaraParameterUtilities::FilterToRelevantStaticVariables(TConstArrayView<FNiagaraVariable> InVars, TArray<FNiagaraVariable>& OutVars, FName InOldEmitterAlias, FName InNewEmitterAlias, bool bFilterByEmitterAliasAndConvertToUnaliased)
 {
-	FNiagaraAliasContext RenameContext(ENiagaraScriptUsage::ParticleSpawnScript);
+	FNiagaraAliasContext RenameContext(FNiagaraAliasContext::ERapidIterationParameterMode::StaticVariables);
 	RenameContext.ChangeEmitterName(InOldEmitterAlias.ToString(), InNewEmitterAlias.ToString());
 
 	for (const FNiagaraVariable& InVar : InVars)

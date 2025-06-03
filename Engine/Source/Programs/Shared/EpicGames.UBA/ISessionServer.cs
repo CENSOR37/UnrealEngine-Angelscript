@@ -1,90 +1,74 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
+using EpicGames.UBA.Impl;
 
 namespace EpicGames.UBA
 {
 	/// <summary>
 	/// Information needed to create a session server
 	/// </summary>
-	public readonly struct SessionServerCreateInfo
+	/// <param name="rootDirectory">Root directory to store content addressable data</param>
+	/// <param name="traceOutputFile">Path to a trace file that records the build</param>
+	/// <param name="disableCustomAllocator">If the custom allocator should be disabled</param>
+	/// <param name="launchVisualizer">If the visualizer should be launched</param>
+	/// <param name="resetCas">If the content addressable storage should be reset</param>
+	/// <param name="writeToDisk">If intermediate/output files should be written to disk</param>
+	/// <param name="detailedTrace">More detailed trace information</param>
+	/// <param name="allowWaitOnMem">Wait for memory before starting new processes</param>
+	/// <param name="allowKillOnMem">Kill processes when close to run out of memory</param>
+	/// <param name="storeObjFilesCompressed">Store .obj files compressed on disk</param>
+	public readonly struct SessionServerCreateInfo(string rootDirectory, string traceOutputFile, bool disableCustomAllocator, bool launchVisualizer, bool resetCas, bool writeToDisk, bool detailedTrace, bool allowWaitOnMem, bool allowKillOnMem, bool storeObjFilesCompressed)
 	{
 		/// <summary>
 		/// Root directory to store content addressable data
 		/// </summary>
-		public string RootDirectory { get; init; }
+		public string RootDirectory { get; } = rootDirectory;
 
 		/// <summary>
 		/// Path to a trace file that records the build
 		/// </summary>
-		public string TraceOutputFile { get; init; }
+		public string TraceOutputFile { get; } = traceOutputFile;
 
 		/// <summary>
 		/// If the custom allocator should be disabled
 		/// </summary>
-		public bool DisableCustomAllocator { get; init; }
+		public bool DisableCustomAllocator { get; } = disableCustomAllocator;
 
 		/// <summary>
 		/// If the visualizer should be launched
 		/// </summary>
-		public bool LaunchVisualizer { get; init; }
+		public bool LaunchVisualizer { get; } = launchVisualizer;
 
 		/// <summary>
 		/// If the content addressable storage should be reset
 		/// </summary>
-		public bool ResetCas { get; init; }
+		public bool ResetCas { get; } = resetCas;
 
 		/// <summary>
 		/// If intermediate/output files should be written to disk
 		/// </summary>
-		public bool WriteToDisk { get; init; }
+		public bool WriteToDisk { get; } = writeToDisk;
 
 		/// <summary>
 		/// More detailed trace information
 		/// </summary>
-		public bool DetailedTrace { get; init; }
+		public bool DetailedTrace { get; } = detailedTrace;
 
 		/// <summary>
 		/// Wait for memory before starting new processes
 		/// </summary>
-		public bool AllowWaitOnMem { get; init; }
+		public bool AllowWaitOnMem { get; } = allowWaitOnMem;
 
 		/// <summary>
 		/// Kill processes when close to run out of memory
 		/// </summary>
-		public bool AllowKillOnMem { get; init; }
+		public bool AllowKillOnMem { get; } = allowKillOnMem;
 
 		/// <summary>
 		/// Store .obj files compressed on disk
 		/// </summary>
-		public bool StoreObjFilesCompressed { get; init; }
-
-		/// <summary>
-		/// Constructor
-		/// </summary>
-		/// <param name="rootDirectory">Root directory to store content addressable data</param>
-		/// <param name="traceOutputFile">Path to a trace file that records the build</param>
-		/// <param name="disableCustomAllocator">If the custom allocator should be disabled</param>
-		/// <param name="launchVisualizer">If the visualizer should be launched</param>
-		/// <param name="resetCas">If the content addressable storage should be reset</param>
-		/// <param name="writeToDisk">If intermediate/output files should be written to disk</param>
-		/// <param name="detailedTrace">More detailed trace information</param>
-		/// <param name="allowWaitOnMem">Wait for memory before starting new processes</param>
-		/// <param name="allowKillOnMem">Kill processes when close to run out of memory</param>
-		/// <param name="storeObjFilesCompressed">Store .obj files compressed on disk</param>
-		public SessionServerCreateInfo(string rootDirectory, string traceOutputFile, bool disableCustomAllocator, bool launchVisualizer, bool resetCas, bool writeToDisk, bool detailedTrace, bool allowWaitOnMem, bool allowKillOnMem, bool storeObjFilesCompressed)
-		{
-			RootDirectory = rootDirectory;
-			TraceOutputFile = traceOutputFile;
-			DisableCustomAllocator = disableCustomAllocator;
-			LaunchVisualizer = launchVisualizer;
-			ResetCas = resetCas;
-			WriteToDisk = writeToDisk;
-			DetailedTrace = detailedTrace;
-			AllowWaitOnMem = allowWaitOnMem;
-			AllowKillOnMem = allowKillOnMem;
-			StoreObjFilesCompressed = storeObjFilesCompressed;
-		}
+		public bool StoreObjFilesCompressed { get; } = storeObjFilesCompressed;
 	}
 
 	/// <summary>
@@ -109,28 +93,26 @@ namespace EpicGames.UBA
 	/// <summary>
 	/// Event args for remote process slot available event
 	/// </summary>
-	public class RemoteProcessSlotAvailableEventArgs : EventArgs
+	/// <param name="isCrossArchitecture">Is true if the available remote process slot is on a cross architecture machine</param>
+	public class RemoteProcessSlotAvailableEventArgs(bool isCrossArchitecture) : EventArgs
 	{
+		/// <summary>
+		/// Is true if the available remote process slot is on a cross architecture machine
+		/// </summary>
+		public bool IsCrossArchitecture { get; } = isCrossArchitecture;
 	}
 
 	/// <summary>
 	/// Event args for remote process returned event
 	/// </summary>
-	public class RemoteProcessReturnedEventArgs : EventArgs
+	/// <param name="process">The process being returned</param>
+	public class RemoteProcessReturnedEventArgs(IProcess process) : EventArgs
 	{
-		/// <summary>
-		/// Constructor
-		/// </summary>
-		/// <param name="process">The process being returned</param>
-		public RemoteProcessReturnedEventArgs(IProcess process)
-		{
-			Process = process;
-		}
 
 		/// <summary>
 		/// The remote process that was returned
 		/// </summary>
-		public IProcess Process { get; init; }
+		public IProcess Process { get; } = process;
 	}
 
 	/// <summary>
@@ -192,8 +174,17 @@ namespace EpicGames.UBA
 		/// <param name="weight">Number of cores this process uses</param>
 		/// <param name="knownInputs">Optionally contains input that we know process will need. Memory block containing zero-terminated strings with an extra termination in the end.</param>
 		/// <param name="knownInputsCount">Number of strings in known inputs</param>
+		/// <param name="canExecuteCrossArchitecture">True means that this process can run on a different architecture and expects a mapping to exist</param>
 		/// <returns>The remote process being run</returns>
-		public abstract IProcess RunProcessRemote(ProcessStartInfo info, IProcess.ExitedEventHandler? exitedEventHandler, double weight = 1.0, byte[]? knownInputs = null, uint knownInputsCount = 0);
+		public abstract IProcess RunProcessRemote(ProcessStartInfo info, IProcess.ExitedEventHandler? exitedEventHandler, double weight = 1.0, byte[]? knownInputs = null, uint knownInputsCount = 0, bool canExecuteCrossArchitecture = false);
+
+		/// <summary>
+		/// Register roots data and get handle back
+		/// </summary>
+		/// <param name="rootsData">Buffer containing roots used for cache and vfs. Format is multiples of byte/utf8string/utf8string. rootindex/vfspath/localpath</param>
+		/// <param name="rootsDataSize">Size of buffer in bytes</param>
+		/// <returns>The remote process being run</returns>
+		public abstract ulong RegisterRoots(byte[] rootsData, uint rootsDataSize);
 
 		/// <summary>
 		/// Refresh cached information about directories
@@ -206,6 +197,15 @@ namespace EpicGames.UBA
 		/// </summary>
 		/// <param name="files">The files to register</param>
 		public abstract void RegisterNewFiles(params string[] files);
+
+		/// <summary>
+		/// Registers virtual files that are part of other files (mapped into sections of existing file)
+		/// </summary>
+		/// <param name="name">Name of the virtual file</param>
+		/// <param name="sourceFile">Name of the source file</param>
+		/// <param name="sourceOffset">Offset inside the source file</param>
+		/// <param name="sourceSize">Size of the segment inside the source file</param>
+		public abstract bool RegisterVirtualFile(string name, string sourceFile, ulong sourceOffset, ulong sourceSize);
 
 		/// <summary>
 		/// Registers the start of an external process

@@ -110,14 +110,15 @@ public:
 	void InitializeBuffersFromOverlays(
 		FMeshRenderBufferSet* RenderBuffers,
 		const FDynamicMesh3* Mesh,
-		int NumTriangles, TriangleEnumerable Enumerable,
+		int NumTriangles, const TriangleEnumerable& Enumerable,
 		const FDynamicMeshUVOverlay* UVOverlay,
 		const FDynamicMeshNormalOverlay* NormalOverlay,
 		const FDynamicMeshColorOverlay* ColorOverlay,
 		TFunctionRef<void(int, int, int, const FVector3f&, FVector3f&, FVector3f&)> TangentsFunc,
-		bool bTrackTriangles = false)
+		bool bTrackTriangles = false,
+		bool bParallel = false)
 	{
-		MeshRenderBufferSetConverter.InitializeBuffersFromOverlays(RenderBuffers, Mesh, NumTriangles, Enumerable, UVOverlay, NormalOverlay, ColorOverlay, TangentsFunc, bTrackTriangles);
+		MeshRenderBufferSetConverter.InitializeBuffersFromOverlays(RenderBuffers, Mesh, NumTriangles, Enumerable, UVOverlay, NormalOverlay, ColorOverlay, TangentsFunc, bTrackTriangles, bParallel);
 	}
 
 
@@ -130,14 +131,15 @@ public:
 	void InitializeBuffersFromOverlays(
 		FMeshRenderBufferSet* RenderBuffers,
 		const FDynamicMesh3* Mesh,
-		int NumTriangles, TriangleEnumerable Enumerable,
+		int NumTriangles, const TriangleEnumerable& Enumerable,
 		const TArray<const FDynamicMeshUVOverlay*, UVOverlayListAllocator>& UVOverlays,
 		const FDynamicMeshNormalOverlay* NormalOverlay,
 		const FDynamicMeshColorOverlay* ColorOverlay,
 		TFunctionRef<void(int, int, int, const FVector3f&, FVector3f&, FVector3f&)> TangentsFunc,
-		bool bTrackTriangles = false)
+		bool bTrackTriangles = false,
+		bool bParallel = false)
 	{
-		MeshRenderBufferSetConverter.InitializeBuffersFromOverlays(RenderBuffers, Mesh, NumTriangles, Enumerable, UVOverlays, NormalOverlay, ColorOverlay, TangentsFunc, bTrackTriangles);
+		MeshRenderBufferSetConverter.InitializeBuffersFromOverlays(RenderBuffers, Mesh, NumTriangles, Enumerable, UVOverlays, NormalOverlay, ColorOverlay, TangentsFunc, bTrackTriangles, bParallel);
 	}
 
 
@@ -179,7 +181,7 @@ public:
 	void UpdateVertexBuffersFromOverlays(
 		FMeshRenderBufferSet* RenderBuffers,
 		const FDynamicMesh3* Mesh,
-		int NumTriangles, TriangleEnumerable Enumerable,
+		int NumTriangles, const TriangleEnumerable& Enumerable,
 		const FDynamicMeshNormalOverlay* NormalOverlay,
 		const FDynamicMeshColorOverlay* ColorOverlay,
 		TFunctionRef<void(int, int, int, const FVector3f&, FVector3f&, FVector3f&)> TangentsFunc,
@@ -198,7 +200,7 @@ public:
 	void UpdateVertexUVBufferFromOverlays(
 		FMeshRenderBufferSet* RenderBuffers,
 		const FDynamicMesh3* Mesh,
-		int32 NumTriangles, TriangleEnumerable Enumerable,
+		int32 NumTriangles, const TriangleEnumerable& Enumerable,
 		const TArray<const FDynamicMeshUVOverlay*, UVOverlayListAllocator>& UVOverlays)
 	{
 		MeshRenderBufferSetConverter.UpdateVertexUVBufferFromOverlays(RenderBuffers, Mesh, NumTriangles, Enumerable, UVOverlays);
@@ -278,7 +280,11 @@ public:
 		int ViewIndex,
 		FDynamicPrimitiveUniformBuffer& DynamicPrimitiveUniformBuffer) const;
 
-
+	// Like FStaticMeshSceneProxy, only override CreateHitProxies in editor, where component may have CreateMeshHitProxy
+#if WITH_EDITOR
+	GEOMETRYFRAMEWORK_API virtual HHitProxy* CreateHitProxies(UPrimitiveComponent* Component, TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) override;
+	GEOMETRYFRAMEWORK_API virtual HHitProxy* CreateHitProxies(IPrimitiveComponent* ComponentInterface, TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) override;
+#endif // WITH_EDITOR
 
 	//
 	// Raytracing APIs
@@ -318,29 +324,28 @@ public:
 
 protected:
 	TPimplPtr<FCardRepresentationData> MeshCards;
+
+	UE_DEPRECATED(5.6, "Use MeshCards.IsValid() instead")
 	bool bMeshCardsValid = false;
 
 	// Helper to set lumen cards
 	void UpdateLumenCardsFromBounds();
 
 
-public:
-	GEOMETRYFRAMEWORK_API virtual void GetDistanceFieldAtlasData(const class FDistanceFieldVolumeData*& OutDistanceFieldData, float& SelfShadowBias) const;
-	GEOMETRYFRAMEWORK_API virtual void GetDistanceFieldInstanceData(TArray<FRenderTransform>& InstanceLocalToPrimitiveTransforms) const override;
-	GEOMETRYFRAMEWORK_API virtual bool HasDistanceFieldRepresentation() const override;
-	GEOMETRYFRAMEWORK_API virtual bool HasDynamicIndirectShadowCasterRepresentation() const override;
-
-
 protected:
+	UE_DEPRECATED(5.6, "Distance field support is deprecated for dynamic mesh components")
 	TSharedPtr<FDistanceFieldVolumeData> DistanceField;
+	UE_DEPRECATED(5.6, "Distance field support is deprecated for dynamic mesh components")
 	bool bDistanceFieldValid = false;
 public:
+	UE_DEPRECATED(5.6, "Distance field support is deprecated for dynamic mesh components")
 	static TUniquePtr<FDistanceFieldVolumeData> ComputeDistanceFieldForMesh(
 		const FDynamicMesh3& Mesh, 
 		FProgressCancel& Progress,
 		float DistanceFieldResolutionScale = 1.0, 
 		bool bGenerateAsIfTwoSided = false );
 
+	UE_DEPRECATED(5.6, "Distance field support is deprecated for dynamic mesh components")
 	GEOMETRYFRAMEWORK_API void SetNewDistanceField(TSharedPtr<FDistanceFieldVolumeData> NewDistanceField, bool bInInitialize);
 
 public:

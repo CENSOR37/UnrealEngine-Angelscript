@@ -15,11 +15,16 @@
 #if WITH_EDITORONLY_DATA
 #include "EditorFramework/AssetImportData.h"
 #endif
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#endif
 
 //////////////////////////////////////////////////////////////
 //
 // private helper class for reading a std midi file into a UMidiFile
 //
+
+#define LOCTEXT_NAMESPACE "Harmonix_MidiFile"
 
 class FMidiEventReceiver : public IMidiReceiver
 {
@@ -130,7 +135,7 @@ void UMidiFile::PostInitProperties()
 #endif
 }
 
-void UMidiFile::LoadStdMidiFile(
+UMidiFile::ELoadResult UMidiFile::LoadStdMidiFile(
 	const FString& FilePath,
 	int32 DesiredTicksPerQuarterNote,
 	Harmonix::Midi::Constants::EMidiTextEventEncoding InTextEncoding,
@@ -140,8 +145,13 @@ void UMidiFile::LoadStdMidiFile(
 	IPlatformFile& PlatformFileApi = FPlatformFileManager::Get().GetPlatformFile();
 	IFileHandle* FileHandle = PlatformFileApi.OpenRead(*FilePath);
 	TSharedPtr<FArchiveFileReaderGeneric> Archive = MakeShared<FArchiveFileReaderGeneric>(FileHandle, *Filename, FileHandle->Size());
-	LoadStdMidiFile(Archive, Filename, DesiredTicksPerQuarterNote, InTextEncoding, EnsureNotFailed);
+	const ELoadResult Result = LoadStdMidiFile(Archive, Filename, DesiredTicksPerQuarterNote, InTextEncoding, EnsureNotFailed);
 
+	if (Result != ELoadResult::Success)
+	{
+		return Result;
+	}
+	
 #if WITH_EDITORONLY_DATA
 	if (!AssetImportData)
 	{
@@ -149,9 +159,11 @@ void UMidiFile::LoadStdMidiFile(
 	}
 	AssetImportData->Update(FilePath);
 #endif
+
+	return Result;
 }
 
-void UMidiFile::LoadStdMidiFile(
+UMidiFile::ELoadResult UMidiFile::LoadStdMidiFile(
 	void* Buffer,
 	int32 BufferSize,
 	const FString& Filename,
@@ -160,16 +172,17 @@ void UMidiFile::LoadStdMidiFile(
 	bool EnsureNotFailed)
 {
 	TSharedPtr<FBufferReader> BufferArchive = MakeShared<FBufferReader>(Buffer, BufferSize, false);
-	LoadStdMidiFile(BufferArchive, Filename, DesiredTicksPerQuarterNote, InTextEncoding, EnsureNotFailed);
+	return LoadStdMidiFile(BufferArchive, Filename, DesiredTicksPerQuarterNote, InTextEncoding, EnsureNotFailed);
 }
 
-void UMidiFile::LoadStdMidiFile(
+UMidiFile::ELoadResult UMidiFile::LoadStdMidiFile(
 	TSharedPtr<FArchive> Archive,
 	const FString& Filename,
 	int32 DesiredTicksPerQuarterNote,
 	Harmonix::Midi::Constants::EMidiTextEventEncoding InTextEncoding,
 	bool EnsureNotFailed)
 {
+	
 	TheMidiData.TicksPerQuarterNote = DesiredTicksPerQuarterNote;
 	TheMidiData.SongMaps.Init(TheMidiData.TicksPerQuarterNote);
 	TheMidiData.Tracks.Empty();
@@ -197,11 +210,13 @@ void UMidiFile::LoadStdMidiFile(
 			UE_LOG(LogMIDI, Error, TEXT("%s MIDI import failed. Midi data is malformed. Check the log for details."), *Filename);
 		}
 		TheMidiData.Empty();
+		return ELoadResult::Failed;
 	}
-
+	
 	// we are now "dirty"... so make sure any new requests for renderable data 
 	// get a new copy...
 	RenderableCopyOfMidiFileData = nullptr;
+	return ELoadResult::Success;
 }
 
 void UMidiFile::SaveStdMidiFile(const FString& FilePath) const
@@ -220,6 +235,37 @@ void UMidiFile::SaveStdMidiFile(TSharedPtr<FArchive> Archive, const FString& Fil
 {
 	FMidiWriter Writer(*Archive, TheMidiData.TicksPerQuarterNote);
 	Algo::ForEach(TheMidiData.Tracks, [&](const FMidiTrack& track) { track.WriteStdMidi(Writer); });
+}
+
+void UMidiFile::CreateFrameBasedMusicMap(UFrameBasedMusicMap* Map) const
+{
+	return TheMidiData.SongMaps.FillInFrameBasedMusicMap(Map);
+}
+
+FMarkerProviderResults UMidiFile::GatherMarkers(const UFrameBasedMusicMap* Map) const
+{
+	FMarkerProviderResults Results;
+
+	if (TheMidiData.Tracks.Num() > 0)
+	{
+		const FMidiTrack& ConductorTrack = TheMidiData.Tracks[0];
+		const FMidiEventList& Events = ConductorTrack.GetEvents();
+		for (const FMidiEvent& Event : Events)
+		{
+			const FMidiMsg& Msg = Event.GetMsg();
+			if (Msg.IsText() && (Msg.GetTextType() == Harmonix::Midi::Constants::GMeta_CuePoint || Msg.GetTextType() == Harmonix::Midi::Constants::GMeta_Marker))
+			{
+				if (Results.Channels.IsEmpty())
+				{
+					Results.Channels.Emplace(TEXT("Conductor"));
+				}
+				float Ms = TheMidiData.SongMaps.TickToMs(static_cast<float>(Event.GetTick()));
+				FFrameNumber Location = Map->FrameResolution.AsFrameNumber(static_cast<double>(Ms) / 1000.0);;
+				Results.Channels[0].Markers.Emplace(ConductorTrack.GetTextForMsg(Msg), Location);
+			}
+		}
+	}
+	return Results;
 }
 
 FMidiTrack* UMidiFile::AddTrack(const FString& Name)
@@ -528,6 +574,20 @@ void UMidiFile::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEve
 		TheMidiData.SongMaps.SetStartBar(StartBar);
 	}
 }
+#endif
+
+#if WITH_EDITOR
+
+EDataValidationResult UMidiFile::IsDataValid(FDataValidationContext& Context) const
+{
+	if (TheMidiData.IsEmpty())
+	{
+		Context.AddError(LOCTEXT("MidiFile_DatIsEmpty", "MidiFile data is empty"));
+		return EDataValidationResult::Invalid;
+	}
+	return EDataValidationResult::Valid;
+}
+
 #endif
 
 FMidiEventReceiver::FMidiEventReceiver(UMidiFile& file)
@@ -947,3 +1007,5 @@ bool FMidiFileData::LengthIsAPerfectSubdivision() const
 	return SongMaps.LengthIsAPerfectSubdivision();
 }
 
+
+#undef LOCTEXT_NAMESPACE // Harmonix_MidiFile

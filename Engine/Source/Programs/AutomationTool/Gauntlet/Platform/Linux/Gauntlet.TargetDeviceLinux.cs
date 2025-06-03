@@ -37,12 +37,12 @@ namespace Gauntlet
 
 			if (LinuxApp == null)
 			{
-				throw new DeviceException("AppInstance is of incorrect type!");
+				throw new AutomationException("AppInstance is of incorrect type!");
 			}
 
 			if (File.Exists(LinuxApp.ExecutablePath) == false)
 			{
-				throw new DeviceException("Specified path {0} not found!", LinuxApp.ExecutablePath);
+				throw new AutomationException("Specified path {0} not found!", LinuxApp.ExecutablePath);
 			}
 
 			ILongProcessResult Result = null;
@@ -111,13 +111,7 @@ namespace Gauntlet
 
 		protected override IAppInstall CreateStagedInstall(UnrealAppConfig AppConfig, StagedBuild Build)
 		{
-			string BuildDir = Build.BuildPath;
-			if (SystemHelpers.IsNetworkPath(BuildDir))
-			{
-				string SubDir = string.IsNullOrEmpty(AppConfig.Sandbox) ? AppConfig.ProjectName : AppConfig.Sandbox;
-				string InstallDir = Path.Combine(InstallRoot, SubDir, AppConfig.ProcessType.ToString());
-				BuildDir = InstallDir;
-			}
+			string BuildDir = GetStagedBuildDirectory(AppConfig, Build);
 
 			PopulateDirectoryMappings(Path.Combine(BuildDir, AppConfig.ProjectName));
 
@@ -144,11 +138,6 @@ namespace Gauntlet
 			LinuxApp.SetDefaultCommandLineArguments(AppConfig, RunOptions, LinuxApp.WorkingDirectory);
 
 			return LinuxApp;
-		}
-
-		protected override string GetInstallArtifactPath()
-		{
-			return (InstallCache as DesktopCommonAppInstall<TargetDeviceLinux>).ArtifactPath;
 		}
 
 		#region Legacy Implementations

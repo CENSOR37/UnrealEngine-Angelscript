@@ -62,19 +62,19 @@ template <typename ContainerType, typename ElementType, typename SizeType>
 class TIndexedContainerIterator
 {
 public:
-	TIndexedContainerIterator(ContainerType& InContainer, SizeType StartIndex = 0)
+	UE_NODEBUG [[nodiscard]] TIndexedContainerIterator(ContainerType& InContainer, SizeType StartIndex = 0)
 		: Container(InContainer)
 		, Index    (StartIndex)
 	{
 	}
 
 	/** Advances iterator to the next element in the container. */
-	TIndexedContainerIterator& operator++()
+	UE_NODEBUG TIndexedContainerIterator& operator++()
 	{
 		++Index;
 		return *this;
 	}
-	TIndexedContainerIterator operator++(int)
+	UE_NODEBUG TIndexedContainerIterator operator++(int)
 	{
 		TIndexedContainerIterator Tmp(*this);
 		++Index;
@@ -82,12 +82,12 @@ public:
 	}
 
 	/** Moves iterator to the previous element in the container. */
-	TIndexedContainerIterator& operator--()
+	UE_NODEBUG TIndexedContainerIterator& operator--()
 	{
 		--Index;
 		return *this;
 	}
-	TIndexedContainerIterator operator--(int)
+	UE_NODEBUG TIndexedContainerIterator operator--(int)
 	{
 		TIndexedContainerIterator Tmp(*this);
 		--Index;
@@ -95,65 +95,65 @@ public:
 	}
 
 	/** iterator arithmetic support */
-	TIndexedContainerIterator& operator+=(SizeType Offset)
+	UE_NODEBUG TIndexedContainerIterator& operator+=(SizeType Offset)
 	{
 		Index += Offset;
 		return *this;
 	}
 
-	TIndexedContainerIterator operator+(SizeType Offset) const
+	UE_NODEBUG [[nodiscard]] TIndexedContainerIterator operator+(SizeType Offset) const
 	{
 		TIndexedContainerIterator Tmp(*this);
 		return Tmp += Offset;
 	}
 
-	TIndexedContainerIterator& operator-=(SizeType Offset)
+	UE_NODEBUG TIndexedContainerIterator& operator-=(SizeType Offset)
 	{
 		return *this += -Offset;
 	}
 
-	TIndexedContainerIterator operator-(SizeType Offset) const
+	UE_NODEBUG [[nodiscard]] TIndexedContainerIterator operator-(SizeType Offset) const
 	{
 		TIndexedContainerIterator Tmp(*this);
 		return Tmp -= Offset;
 	}
 
-	FORCEINLINE ElementType& operator* () const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType& operator* () const
 	{
 		return Container[ Index ];
 	}
 
-	FORCEINLINE ElementType* operator->() const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType* operator->() const
 	{
 		return &Container[ Index ];
 	}
 
 	/** conversion to "bool" returning true if the iterator has not reached the last element. */
-	FORCEINLINE explicit operator bool() const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE explicit operator bool() const
 	{
 		return Container.IsValidIndex(Index);
 	}
 
 	/** Returns an index to the current element. */
-	SizeType GetIndex() const
+	UE_NODEBUG [[nodiscard]] SizeType GetIndex() const
 	{
 		return Index;
 	}
 
 	/** Resets the iterator to the first element. */
-	void Reset()
+	UE_NODEBUG void Reset()
 	{
 		Index = 0;
 	}
 
 	/** Sets the iterator to one past the last element. */
-	void SetToEnd()
+	UE_NODEBUG void SetToEnd()
 	{
 		Index = Container.Num();
 	}
-	
+
 	/** Removes current element in array. This invalidates the current iterator value and it must be incremented */
-	void RemoveCurrent()
+	UE_NODEBUG void RemoveCurrent()
 	{
 		Container.RemoveAt(Index);
 		Index--;
@@ -164,17 +164,24 @@ public:
 	 * This invalidates the current iterator value and it must be incremented.
 	 * Note this modifies the order of the remaining elements in the array.
 	 */
-	void RemoveCurrentSwap()
+	UE_NODEBUG void RemoveCurrentSwap()
 	{
 		Container.RemoveAtSwap(Index);
 		Index--;
 	}
 
-	FORCEINLINE bool operator==(const TIndexedContainerIterator& Rhs) const { return &Container == &Rhs.Container && Index == Rhs.Index; }
-	FORCEINLINE bool operator!=(const TIndexedContainerIterator& Rhs) const { return &Container != &Rhs.Container || Index != Rhs.Index; }
+	UE_NODEBUG [[nodiscard]] FORCEINLINE bool operator==(const TIndexedContainerIterator& Rhs) const
+	{
+		return &Container == &Rhs.Container && Index == Rhs.Index;
+	}
+#if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
+	UE_NODEBUG [[nodiscard]] FORCEINLINE bool operator!=(const TIndexedContainerIterator& Rhs) const
+	{
+		return &Container != &Rhs.Container || Index != Rhs.Index;
+	}
+#endif
 
 private:
-
 	ContainerType& Container;
 	SizeType      Index;
 };
@@ -182,7 +189,7 @@ private:
 
 /** operator + */
 template <typename ContainerType, typename ElementType, typename SizeType>
-FORCEINLINE TIndexedContainerIterator<ContainerType, ElementType, SizeType> operator+(SizeType Offset, TIndexedContainerIterator<ContainerType, ElementType, SizeType> RHS)
+UE_NODEBUG [[nodiscard]] FORCEINLINE TIndexedContainerIterator<ContainerType, ElementType, SizeType> operator+(SizeType Offset, TIndexedContainerIterator<ContainerType, ElementType, SizeType> RHS)
 {
 	return RHS + Offset;
 }
@@ -201,14 +208,14 @@ FORCEINLINE TIndexedContainerIterator<ContainerType, ElementType, SizeType> oper
 		//
 		// We do add an operator-- to help FString implementation
 
-		explicit TCheckedPointerIterator(const SizeType& InNum, ElementType* InPtr)
+		UE_NODEBUG [[nodiscard]] explicit TCheckedPointerIterator(const SizeType& InNum, ElementType* InPtr)
 			: Ptr       (InPtr)
 			, CurrentNum(InNum)
 			, InitialNum(InNum)
 		{
 		}
 
-		FORCEINLINE ElementType& operator*() const
+		UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType& operator*() const
 		{
 			if constexpr (bReverse)
 			{
@@ -220,7 +227,7 @@ FORCEINLINE TIndexedContainerIterator<ContainerType, ElementType, SizeType> oper
 			}
 		}
 
-		FORCEINLINE TCheckedPointerIterator& operator++()
+		UE_NODEBUG FORCEINLINE TCheckedPointerIterator& operator++()
 		{
 			if constexpr (bReverse)
 			{
@@ -233,7 +240,7 @@ FORCEINLINE TIndexedContainerIterator<ContainerType, ElementType, SizeType> oper
 			return *this;
 		}
 
-		FORCEINLINE TCheckedPointerIterator& operator--()
+		UE_NODEBUG FORCEINLINE TCheckedPointerIterator& operator--()
 		{
 			if constexpr (bReverse)
 			{
@@ -246,7 +253,7 @@ FORCEINLINE TIndexedContainerIterator<ContainerType, ElementType, SizeType> oper
 			return *this;
 		}
 
-		FORCEINLINE bool operator!=(const TCheckedPointerIterator& Rhs) const
+		UE_NODEBUG [[nodiscard]] FORCEINLINE bool operator!=(const TCheckedPointerIterator& Rhs) const
 		{
 			// We only need to do the check in this operator, because no other operator will be
 			// called until after this one returns.
@@ -268,23 +275,23 @@ FORCEINLINE TIndexedContainerIterator<ContainerType, ElementType, SizeType> oper
 template <typename ElementType, typename IteratorType>
 struct TDereferencingIterator
 {
-	explicit TDereferencingIterator(IteratorType InIter)
+	UE_NODEBUG [[nodiscard]] explicit TDereferencingIterator(IteratorType InIter)
 		: Iter(InIter)
 	{
 	}
 
-	FORCEINLINE ElementType& operator*() const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType& operator*() const
 	{
 		return *(ElementType*)*Iter;
 	}
 
-	FORCEINLINE TDereferencingIterator& operator++()
+	UE_NODEBUG FORCEINLINE TDereferencingIterator& operator++()
 	{
 		++Iter;
 		return *this;
 	}
 
-	FORCEINLINE bool operator!=(const TDereferencingIterator& Rhs) const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE bool operator!=(const TDereferencingIterator& Rhs) const
 	{
 		return Iter != Rhs.Iter;
 	}
@@ -298,13 +305,13 @@ namespace UE::Core::Private
 	// Simply forwards to an unqualified GetData(), but can be called from within a container or view
 	// where GetData() is already a member and so hides any others.
 	template <typename T>
-	FORCEINLINE decltype(auto) GetDataHelper(T&& Arg)
+	[[nodiscard]] FORCEINLINE decltype(auto) GetDataHelper(T&& Arg)
 	{
 		return GetData(Forward<T>(Arg));
 	}
 
 	template <typename FromArrayType, typename ToArrayType>
-	constexpr bool CanMoveTArrayPointersBetweenArrayTypes()
+	UE_NODEBUG [[nodiscard]] constexpr bool CanMoveTArrayPointersBetweenArrayTypes()
 	{
 		using FromAllocatorType          = typename FromArrayType::AllocatorType;
 		using ToAllocatorType            = typename ToArrayType::AllocatorType;
@@ -317,7 +324,7 @@ namespace UE::Core::Private
 		if constexpr (std::is_same_v<FromAllocatorType, ToAllocatorType> || TCanMoveBetweenAllocators<FromAllocatorType, ToAllocatorType>::Value)
 		{
 			return
-				!TLosesQualifiersFromTo<FromElementType, ToElementType>::Value &&
+				!TLosesQualifiersFromTo_V<FromElementType, ToElementType> &&
 				(
 					std::is_same_v         <const ToElementType, const FromElementType> ||               // The element type of the container must be the same, or...
 					TIsBitwiseConstructible<UnqualifiedToElementType, UnqualifiedFromElementType>::Value // ... the element type of the source container must be bitwise constructible from the element type in the destination container
@@ -342,14 +349,290 @@ namespace UE::Core::Private
 	constexpr bool TArrayElementsAreCompatible_V = std::disjunction_v<std::is_same<DestType, std::decay_t<SourceType>>, std::is_constructible<DestType, SourceType>>;
 
 	template <typename ElementType, typename AllocatorType>
-	static char (&ResolveIsTArrayPtr(const volatile TArray<ElementType, AllocatorType>*))[2];
-
-	static char(&ResolveIsTArrayPtr(...))[1];
+	UE_NODEBUG static char (&ResolveIsTArrayPtr(const volatile TArray<ElementType, AllocatorType>*))[2];
+	UE_NODEBUG static char(&ResolveIsTArrayPtr(...))[1];
 
 	template <typename T>
 	constexpr bool TIsTArrayOrDerivedFromTArray_V = sizeof(ResolveIsTArrayPtr((T*)nullptr)) == 2;
 
 	[[noreturn]] CORE_API void OnInvalidArrayNum(unsigned long long NewNum);
+
+	// A hacky way to get the SizeType, since it's defined in the
+	// (outer) allocator type, not the (inner) allocator instance type
+	template <typename AllocatorInstanceType>
+	using TAllocatorSizeType_T = decltype(std::declval<AllocatorInstanceType&>().GetInitialCapacity());
+
+	// Flags are passed as a uint32 to minimize PDB impact of these generated symbols.
+	//
+	// 1 == TAllocatorTraits<>::SupportsElementAlignment
+	// 2 == TAllocatorTraits<>::SupportsSlackTracking
+	//
+	// When C++20 is guaranteed, concept checks can be used instead.
+	template <typename AllocatorType>
+	UE_NODEBUG [[nodiscard]] constexpr uint32 GetAllocatorFlags()
+	{
+		uint32 Result = 0;
+		if constexpr (TAllocatorTraits<AllocatorType>::SupportsElementAlignment)
+		{
+			Result |= 1;
+		}
+		if constexpr (TAllocatorTraits<AllocatorType>::SupportsSlackTracking)
+		{
+			Result |= 2;
+		}
+		return Result;
+	}
+
+	
+	// Called only when we KNOW we are going to do a realloc increasing by 1.
+	// In this case, we know that max == num and can simplify things in a very 
+	// hot location in the code.
+	// This returns the old ArrayMax in order to save a register clobber/reload.
+	template <uint32 Flags, typename AllocatorInstanceType>
+	FORCEINLINE TAllocatorSizeType_T<AllocatorInstanceType> ReallocGrow1_DoAlloc_Impl(
+		uint32                                       ElementSize,
+		uint32                                       ElementAlignment,
+		AllocatorInstanceType&                       AllocatorInstance,
+		TAllocatorSizeType_T<AllocatorInstanceType>& ArrayMax
+	)
+	{		
+		using SizeType  = TAllocatorSizeType_T<AllocatorInstanceType>;
+		using USizeType = std::make_unsigned_t<SizeType>;
+
+		const USizeType UOldMax = (USizeType)ArrayMax;
+		const USizeType UNewNum = UOldMax + 1U;
+		const SizeType  OldMax  = (SizeType)UOldMax;
+		const SizeType  NewNum  = (SizeType)UNewNum;
+		
+		// This should only happen when we've underflowed or overflowed SizeType
+		if (NewNum < OldMax)
+		{
+			OnInvalidArrayNum((unsigned long long)UNewNum);
+		}
+
+		SizeType NewMax;
+		if constexpr (!!(Flags & 1)) // TAllocatorTraits<AllocatorType>::SupportsElementAlignment
+		{
+			NewMax = AllocatorInstance.CalculateSlackGrow(NewNum, OldMax, ElementSize, ElementAlignment);
+			AllocatorInstance.ResizeAllocation(UOldMax, NewMax, ElementSize, ElementAlignment);
+		}
+		else
+		{
+			NewMax = AllocatorInstance.CalculateSlackGrow(NewNum, OldMax, ElementSize);
+			AllocatorInstance.ResizeAllocation(UOldMax, NewMax, ElementSize);
+		}
+		ArrayMax = NewMax;
+		#if UE_ENABLE_ARRAY_SLACK_TRACKING
+		if constexpr (!!(Flags & 2)) // TAllocatorTraits<AllocatorType>::SupportsSlackTracking
+		{
+			AllocatorInstance.SlackTrackerLogNum(NewNum);
+		}
+		#endif
+
+		return OldMax;
+	}
+
+	// Version for small sizes/alignments. This allows the parameter setup to be a single instruction
+	// note the uint16 limitation allows for a single instruction setup on arm.
+	template <uint32 Flags, typename AllocatorInstanceType>
+	FORCENOINLINE TAllocatorSizeType_T<AllocatorInstanceType> ReallocGrow1_DoAlloc_Tiny(
+		uint16                                       ElementSizeAndAlignment,
+		AllocatorInstanceType&                       AllocatorInstance,
+		TAllocatorSizeType_T<AllocatorInstanceType>& ArrayMax
+	)
+	{
+		return ReallocGrow1_DoAlloc_Impl<Flags, AllocatorInstanceType>(ElementSizeAndAlignment & 0xff, ElementSizeAndAlignment >> 8, AllocatorInstance, ArrayMax);		
+	}
+
+	template <uint32 Flags, typename AllocatorInstanceType>
+	FORCENOINLINE TAllocatorSizeType_T<AllocatorInstanceType> ReallocGrow1_DoAlloc(
+		uint32                                       ElementSize,
+		uint32                                       ElementAlignment,
+		AllocatorInstanceType&                       AllocatorInstance,
+		TAllocatorSizeType_T<AllocatorInstanceType>& ArrayMax
+	)
+	{
+		return ReallocGrow1_DoAlloc_Impl<Flags, AllocatorInstanceType>(ElementSize, ElementAlignment, AllocatorInstance, ArrayMax);		
+	}
+
+	// This should be used for repeated growing operations when reallocations are to be amortized over multiple inserts.
+	template <uint32 Flags, typename AllocatorInstanceType>
+	FORCENOINLINE TAllocatorSizeType_T<AllocatorInstanceType> ReallocGrow(
+		uint32                                       ElementSize,
+		uint32                                       ElementAlignment,
+		TAllocatorSizeType_T<AllocatorInstanceType>  Count,
+		AllocatorInstanceType&                       AllocatorInstance,
+		TAllocatorSizeType_T<AllocatorInstanceType>& ArrayNum,
+		TAllocatorSizeType_T<AllocatorInstanceType>& ArrayMax
+	)
+	{
+		using SizeType  = TAllocatorSizeType_T<AllocatorInstanceType>;
+		using USizeType = std::make_unsigned_t<SizeType>;
+
+		const USizeType UCount  = (USizeType)Count;
+		const USizeType UOldNum = (USizeType)ArrayNum;
+		const USizeType UOldMax = (USizeType)ArrayMax;
+		const USizeType UNewNum = UOldNum + UCount;
+		const SizeType  OldNum  = (SizeType)UOldNum;
+		const SizeType  OldMax  = (SizeType)UOldMax;
+		const SizeType  NewNum  = (SizeType)UNewNum;
+
+		checkSlow((OldNum >= 0) & (OldMax >= OldNum) & (Count >= 0)); // & for one branch
+
+		ArrayNum = NewNum;
+
+#if DO_GUARD_SLOW
+		if (UNewNum > UOldMax)
+#else
+		// SECURITY - This check will guard against negative counts too, in case the checkSlow above is compiled out.
+		// However, it results in slightly worse code generation.
+		if (UCount > UOldMax - UOldNum)
+#endif
+		{
+			// This should only happen when we've underflowed or overflowed SizeType
+			if (NewNum < OldNum)
+			{
+				OnInvalidArrayNum((unsigned long long)UNewNum);
+			}
+			SizeType NewMax;
+			if constexpr (!!(Flags & 1)) // TAllocatorTraits<AllocatorType>::SupportsElementAlignment
+			{
+				NewMax = AllocatorInstance.CalculateSlackGrow(NewNum, OldMax, ElementSize, ElementAlignment);
+				AllocatorInstance.ResizeAllocation(UOldNum, NewMax, ElementSize, ElementAlignment);
+			}
+			else
+			{
+				NewMax = AllocatorInstance.CalculateSlackGrow(NewNum, OldMax, ElementSize);
+				AllocatorInstance.ResizeAllocation(UOldNum, NewMax, ElementSize);
+			}
+			ArrayMax = NewMax;
+#if UE_ENABLE_ARRAY_SLACK_TRACKING
+			if constexpr (!!(Flags & 2)) // TAllocatorTraits<AllocatorType>::SupportsSlackTracking
+			{
+				AllocatorInstance.SlackTrackerLogNum(NewNum);
+			}
+#endif
+		}
+
+		return OldNum;
+	}
+
+	// This should be used for repeated shrinking operations when reallocations are to be amortized over multiple removals.
+	template <uint32 Flags, typename AllocatorInstanceType>
+	FORCENOINLINE void ReallocShrink(
+		uint32                                       ElementSize,
+		uint32                                       ElementAlignment,
+		AllocatorInstanceType&                       AllocatorInstance,
+		TAllocatorSizeType_T<AllocatorInstanceType>  ArrayNum,
+		TAllocatorSizeType_T<AllocatorInstanceType>& ArrayMax
+	)
+	{
+		using SizeType  = TAllocatorSizeType_T<AllocatorInstanceType>;
+
+		SizeType OldArrayMax = ArrayMax;
+
+		if constexpr (!!(Flags & 1)) // TAllocatorTraits<AllocatorType>::SupportsElementAlignment
+		{
+			SizeType NewArrayMax = AllocatorInstance.CalculateSlackShrink(ArrayNum, OldArrayMax, ElementSize, ElementAlignment);
+			if (NewArrayMax != OldArrayMax)
+			{
+				ArrayMax = NewArrayMax;
+				AllocatorInstance.ResizeAllocation(ArrayNum, NewArrayMax, ElementSize, ElementAlignment);
+			}
+		}
+		else
+		{
+			SizeType NewArrayMax = AllocatorInstance.CalculateSlackShrink(ArrayNum, OldArrayMax, ElementSize);
+			if (NewArrayMax != OldArrayMax)
+			{
+				ArrayMax = NewArrayMax;
+				AllocatorInstance.ResizeAllocation(ArrayNum, NewArrayMax, ElementSize);
+			}
+		}
+	}
+
+	// This should be used for setting an allocation to a specific size.
+	// Precondition: NewMax >= ArrayNum.
+	template <uint32 Flags, typename AllocatorInstanceType>
+	FORCENOINLINE void ReallocTo(
+		uint32                                       ElementSize,
+		uint32                                       ElementAlignment,
+		TAllocatorSizeType_T<AllocatorInstanceType>  NewMax,
+		AllocatorInstanceType&                       AllocatorInstance,
+		TAllocatorSizeType_T<AllocatorInstanceType>  ArrayNum,
+		TAllocatorSizeType_T<AllocatorInstanceType>& ArrayMax
+	)
+	{
+		if constexpr (!!(Flags & 1)) // TAllocatorTraits<AllocatorType>::SupportsElementAlignment
+		{
+			if (NewMax)
+			{
+				NewMax = AllocatorInstance.CalculateSlackReserve(NewMax, ElementSize, ElementAlignment);
+			}
+			if (NewMax != ArrayMax)
+			{
+				ArrayMax = NewMax;
+				AllocatorInstance.ResizeAllocation(ArrayNum, NewMax, ElementSize, ElementAlignment);
+			}
+		}
+		else
+		{
+			if (NewMax)
+			{
+				NewMax = AllocatorInstance.CalculateSlackReserve(NewMax, ElementSize);
+			}
+			if (NewMax != ArrayMax)
+			{
+				ArrayMax = NewMax;
+				AllocatorInstance.ResizeAllocation(ArrayNum, NewMax, ElementSize);
+			}
+		}
+	}
+
+	template <uint32 Flags, typename AllocatorInstanceType>
+	FORCENOINLINE void ReallocForCopy(
+		uint32                                       ElementSize,
+		uint32                                       ElementAlignment,
+		TAllocatorSizeType_T<AllocatorInstanceType>  NewMax,
+		TAllocatorSizeType_T<AllocatorInstanceType>  PrevMax,
+		AllocatorInstanceType&                       AllocatorInstance,
+		TAllocatorSizeType_T<AllocatorInstanceType>  ArrayNum,
+		TAllocatorSizeType_T<AllocatorInstanceType>& ArrayMax
+	)
+	{
+		if constexpr (!!(Flags & 1)) // TAllocatorTraits<AllocatorType>::SupportsElementAlignment
+		{
+			if (NewMax)
+			{
+				NewMax = AllocatorInstance.CalculateSlackReserve(NewMax, ElementSize, ElementAlignment);
+			}
+			if (NewMax > PrevMax)
+			{
+				AllocatorInstance.ResizeAllocation(0, NewMax, ElementSize, ElementAlignment);
+			}
+			else
+			{
+				NewMax = PrevMax;
+			}
+		}
+		else
+		{
+			if (NewMax)
+			{
+				NewMax = AllocatorInstance.CalculateSlackReserve(NewMax, ElementSize);
+			}
+			if (NewMax > PrevMax)
+			{
+				AllocatorInstance.ResizeAllocation(0, NewMax, ElementSize);
+			}
+			else
+			{
+				NewMax = PrevMax;
+			}
+		}
+		ArrayMax = NewMax;
+	}
+
 }
 
 
@@ -390,10 +673,11 @@ public:
 	/**
 	 * Constructor, initializes element number counters.
 	 */
-	FORCEINLINE TArray()
+	[[nodiscard]] FORCEINLINE TArray()
 		: ArrayNum(0)
 		, ArrayMax(AllocatorInstance.GetInitialCapacity())
-	{}
+	{
+	}
 
 	/**
 	 * Constructor from a raw array of elements.
@@ -402,7 +686,7 @@ public:
 	 * @param Count The number of elements to copy from Ptr.
 	 * @see Append
 	 */
-	FORCEINLINE TArray(const ElementType* Ptr, SizeType Count)
+	[[nodiscard]] FORCEINLINE TArray(const ElementType* Ptr, SizeType Count)
 	{
 		if (Count < 0)
 		{
@@ -416,12 +700,12 @@ public:
 	}
 
 	template <typename OtherElementType, typename OtherSizeType>
-	explicit TArray(const TArrayView<OtherElementType, OtherSizeType>& Other);
+	[[nodiscard]] explicit TArray(const TArrayView<OtherElementType, OtherSizeType>& Other);
 
 	/**
 	 * Initializer list constructor
 	 */
-	TArray(std::initializer_list<InElementType> InitList)
+	[[nodiscard]] TArray(std::initializer_list<InElementType> InitList)
 	{
 		// This is not strictly legal, as std::initializer_list's iterators are not guaranteed to be pointers, but
 		// this appears to be the case on all of our implementations.  Also, if it's not true on a new implementation,
@@ -439,7 +723,7 @@ public:
 		typename OtherAllocator
 		UE_REQUIRES(UE::Core::Private::TArrayElementsAreCompatible_V<ElementType, const OtherElementType&>)
 	>
-	FORCEINLINE explicit TArray(const TArray<OtherElementType, OtherAllocator>& Other)
+	[[nodiscard]] FORCEINLINE explicit TArray(const TArray<OtherElementType, OtherAllocator>& Other)
 	{
 		CopyToEmpty(Other.GetData(), Other.Num(), 0);
 	}
@@ -449,7 +733,7 @@ public:
 	 *
 	 * @param Other The source array to copy.
 	 */
-	FORCEINLINE TArray(const TArray& Other)
+	[[nodiscard]] FORCEINLINE TArray(const TArray& Other)
 	{
 		CopyToEmpty(Other.GetData(), Other.Num(), 0);
 	}
@@ -461,7 +745,7 @@ public:
 	 * @param ExtraSlack Tells how much extra memory should be preallocated
 	 *                   at the end of the array in the number of elements.
 	 */
-	FORCEINLINE TArray(const TArray& Other, SizeType ExtraSlack)
+	[[nodiscard]] FORCEINLINE TArray(const TArray& Other, SizeType ExtraSlack)
 	{
 		CopyToEmptyWithSlack(Other.GetData(), Other.Num(), 0, ExtraSlack);
 	}
@@ -627,7 +911,7 @@ public:
 	 *
 	 * @param Other Array to move from.
 	 */
-	FORCEINLINE TArray(TArray&& Other)
+	[[nodiscard]] FORCEINLINE TArray(TArray&& Other)
 	{
 		MoveOrCopy(*this, Other, 0);
 	}
@@ -642,7 +926,7 @@ public:
 		typename OtherAllocator
 		UE_REQUIRES(UE::Core::Private::TArrayElementsAreCompatible_V<ElementType, OtherElementType&&>)
 	>
-	FORCEINLINE explicit TArray(TArray<OtherElementType, OtherAllocator>&& Other)
+	[[nodiscard]] FORCEINLINE explicit TArray(TArray<OtherElementType, OtherAllocator>&& Other)
 	{
 		MoveOrCopy(*this, Other, 0);
 	}
@@ -658,7 +942,7 @@ public:
 		typename OtherElementType
 		UE_REQUIRES(UE::Core::Private::TArrayElementsAreCompatible_V<ElementType, OtherElementType&&>)
 	>
-	TArray(TArray<OtherElementType, AllocatorType>&& Other, SizeType ExtraSlack)
+	[[nodiscard]] TArray(TArray<OtherElementType, AllocatorType>&& Other, SizeType ExtraSlack)
 	{
 		MoveOrCopyWithSlack(*this, Other, 0, ExtraSlack);
 	}
@@ -693,13 +977,13 @@ public:
 	constexpr static bool bHasIntrusiveUnsetOptionalState = true;
 	using IntrusiveUnsetOptionalStateType = TArray;
 
-	explicit TArray(FIntrusiveUnsetOptionalState Tag)
+	UE_NODEBUG [[nodiscard]] explicit TArray(FIntrusiveUnsetOptionalState Tag)
 		: ArrayNum(0)
 		, ArrayMax(-1)
 	{
 		// Use ArrayMax == -1 as our intrusive state so that the destructor still works without change, as it doesn't use ArrayMax.
 	}
-	bool operator==(FIntrusiveUnsetOptionalState Tag) const
+	UE_NODEBUG [[nodiscard]] bool operator==(FIntrusiveUnsetOptionalState Tag) const
 	{
 		return ArrayMax == -1;
 	}
@@ -712,7 +996,7 @@ public:
 	 *
 	 * @returns Pointer to first array entry or nullptr if ArrayMax == 0.
 	 */
-	FORCEINLINE ElementType* GetData() UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType* GetData() UE_LIFETIMEBOUND
 	{
 		return (ElementType*)AllocatorInstance.GetAllocation();
 	}
@@ -722,7 +1006,7 @@ public:
 	 *
 	 * @returns Pointer to first array entry or nullptr if ArrayMax == 0.
 	 */
-	FORCEINLINE const ElementType* GetData() const UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE const ElementType* GetData() const UE_LIFETIMEBOUND
 	{
 		return (const ElementType*)AllocatorInstance.GetAllocation();
 	}
@@ -732,7 +1016,7 @@ public:
 	 *
 	 * @returns Size in bytes of array type.
 	 */
-	FORCEINLINE static constexpr uint32 GetTypeSize()
+	UE_NODEBUG [[nodiscard]] FORCEINLINE static constexpr uint32 GetTypeSize()
 	{
 		return sizeof(ElementType);
 	}
@@ -744,7 +1028,7 @@ public:
 	 *
 	 * @returns Number of bytes allocated by this container.
 	 */
-	FORCEINLINE SIZE_T GetAllocatedSize(void) const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE SIZE_T GetAllocatedSize(void) const
 	{
 		return AllocatorInstance.GetAllocatedSize(ArrayMax, sizeof(ElementType));
 	}
@@ -754,7 +1038,7 @@ public:
 	 *
 	 * @see Num, Shrink
 	 */
-	FORCEINLINE SizeType GetSlack() const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE SizeType GetSlack() const
 	{
 		return ArrayMax - ArrayNum;
 	}
@@ -763,7 +1047,7 @@ public:
 	 * Checks array invariants: if array size is greater than or equal to zero and less
 	 * than or equal to the maximum.
 	 */
-	FORCEINLINE void CheckInvariants() const
+	UE_NODEBUG FORCEINLINE void CheckInvariants() const
 	{
 		checkSlow((ArrayNum >= 0) & (ArrayMax >= ArrayNum)); // & for one branch
 	}
@@ -807,7 +1091,7 @@ public:
 	 * @param Index Index to test.
 	 * @returns True if index is valid. False otherwise.
 	 */
-	FORCEINLINE bool IsValidIndex(SizeType Index) const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE bool IsValidIndex(SizeType Index) const
 	{
 		return Index >= 0 && Index < ArrayNum;
 	}
@@ -818,7 +1102,7 @@ public:
 	 * @returns True if the array is empty.
 	 * @see Num
 	 */
-	bool IsEmpty() const
+	[[nodiscard]] bool IsEmpty() const
 	{
 		return ArrayNum == 0;
 	}
@@ -829,13 +1113,13 @@ public:
 	 * @returns Number of elements in array.
 	 * @see GetSlack
 	 */
-	FORCEINLINE SizeType Num() const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE SizeType Num() const
 	{
 		return ArrayNum;
 	}
 
 	/** @returns Number of bytes used, excluding slack */
-	FORCEINLINE SIZE_T NumBytes() const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE SIZE_T NumBytes() const
 	{
 		return static_cast<SIZE_T>(ArrayNum) * sizeof(ElementType);
 	}
@@ -846,7 +1130,7 @@ public:
 	 * @returns Maximum number of elements in array.
 	 * @see GetSlack
 	 */
-	FORCEINLINE SizeType Max() const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE SizeType Max() const
 	{
 		return ArrayMax;
 	}
@@ -856,7 +1140,7 @@ public:
 	 *
 	 * @returns Reference to indexed element.
 	 */
-	FORCEINLINE ElementType& operator[](SizeType Index) UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType& operator[](SizeType Index) UE_LIFETIMEBOUND
 	{
 		RangeCheck(Index);
 		return GetData()[Index];
@@ -869,7 +1153,7 @@ public:
 	 *
 	 * @returns Reference to indexed element.
 	 */
-	FORCEINLINE const ElementType& operator[](SizeType Index) const UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE const ElementType& operator[](SizeType Index) const UE_LIFETIMEBOUND
 	{
 		RangeCheck(Index);
 		return GetData()[Index];
@@ -881,19 +1165,25 @@ public:
 	 * @param AllowShrinking If this call allows shrinking of the array during element remove.
 	 * @returns Popped element.
 	 */
-	ElementType Pop(EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	ElementType Pop(EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		RangeCheck(0);
 		ElementType Result = MoveTempIfPossible(GetData()[ArrayNum - 1]);
 		RemoveAtImpl(ArrayNum - 1);
 		if (AllowShrinking == EAllowShrinking::Yes)
 		{
-			ResizeShrink();
+			UE::Core::Private::ReallocShrink<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 		}
 		return Result;
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("Pop")
-	FORCEINLINE ElementType Pop(bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE ElementType Pop(bool bAllowShrinking)
 	{
 		return Pop(bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -903,7 +1193,7 @@ public:
 	 *
 	 * @param Item Item to push.
 	 */
-	FORCEINLINE void Push(ElementType&& Item)
+	UE_NODEBUG FORCEINLINE void Push(ElementType&& Item)
 	{
 		Add(MoveTempIfPossible(Item));
 	}
@@ -916,7 +1206,7 @@ public:
 	 * @param Item Item to push.
 	 * @see Pop, Top
 	 */
-	FORCEINLINE void Push(const ElementType& Item)
+	UE_NODEBUG FORCEINLINE void Push(const ElementType& Item)
 	{
 		Add(Item);
 	}
@@ -927,7 +1217,7 @@ public:
 	 * @returns Reference to the top element.
 	 * @see Pop, Push
 	 */
-	FORCEINLINE ElementType& Top() UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType& Top() UE_LIFETIMEBOUND
 	{
 		return Last();
 	}
@@ -940,7 +1230,7 @@ public:
 	 * @returns Reference to the top element.
 	 * @see Pop, Push
 	 */
-	FORCEINLINE const ElementType& Top() const UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE const ElementType& Top() const UE_LIFETIMEBOUND
 	{
 		return Last();
 	}
@@ -951,7 +1241,7 @@ public:
 	 * @param IndexFromTheEnd (Optional) Index from the end of array (default = 0).
 	 * @returns Reference to n-th last element from the array.
 	 */
-	FORCEINLINE ElementType& Last(SizeType IndexFromTheEnd = 0) UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType& Last(SizeType IndexFromTheEnd = 0) UE_LIFETIMEBOUND
 	{
 		RangeCheck(ArrayNum - IndexFromTheEnd - 1);
 		return GetData()[ArrayNum - IndexFromTheEnd - 1];
@@ -965,7 +1255,7 @@ public:
 	 * @param IndexFromTheEnd (Optional) Index from the end of array (default = 0).
 	 * @returns Reference to n-th last element from the array.
 	 */
-	FORCEINLINE const ElementType& Last(SizeType IndexFromTheEnd = 0) const UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE const ElementType& Last(SizeType IndexFromTheEnd = 0) const UE_LIFETIMEBOUND
 	{
 		RangeCheck(ArrayNum - IndexFromTheEnd - 1);
 		return GetData()[ArrayNum - IndexFromTheEnd - 1];
@@ -981,7 +1271,14 @@ public:
 		CheckInvariants();
 		if (ArrayMax != ArrayNum)
 		{
-			ResizeTo(ArrayNum);
+			UE::Core::Private::ReallocTo<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				ArrayNum,
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 		}
 	}
 
@@ -993,7 +1290,7 @@ public:
 	 * @returns True if found. False otherwise.
 	 * @see FindLast, FindLastByPredicate
 	 */
-	FORCEINLINE bool Find(const ElementType& Item, SizeType& Index) const
+	UE_NODEBUG FORCEINLINE bool Find(const ElementType& Item, SizeType& Index) const
 	{
 		Index = this->Find(Item);
 		return Index != INDEX_NONE;
@@ -1006,7 +1303,7 @@ public:
 	 * @returns Index of the found element. INDEX_NONE otherwise.
 	 * @see FindLast, FindLastByPredicate
 	 */
-	SizeType Find(const ElementType& Item) const
+	[[nodiscard]] SizeType Find(const ElementType& Item) const
 	{
 		const ElementType* RESTRICT Start = GetData();
 		for (const ElementType* RESTRICT Data = Start, *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
@@ -1027,7 +1324,7 @@ public:
 	 * @returns True if found. False otherwise.
 	 * @see Find, FindLastByPredicate
 	 */
-	FORCEINLINE bool FindLast(const ElementType& Item, SizeType& Index) const
+	UE_NODEBUG FORCEINLINE bool FindLast(const ElementType& Item, SizeType& Index) const
 	{
 		Index = this->FindLast(Item);
 		return Index != INDEX_NONE;
@@ -1039,7 +1336,7 @@ public:
 	 * @param Item Item to look for.
 	 * @returns Index of the found element. INDEX_NONE otherwise.
 	 */
-	SizeType FindLast(const ElementType& Item) const
+	[[nodiscard]] SizeType FindLast(const ElementType& Item) const
 	{
 		for (const ElementType* RESTRICT Start = GetData(), *RESTRICT Data = Start + ArrayNum; Data != Start; )
 		{
@@ -1060,7 +1357,7 @@ public:
 	 * @returns Index of the found element. INDEX_NONE otherwise.
 	 */
 	template <typename Predicate>
-	SizeType FindLastByPredicate(Predicate Pred, SizeType Count) const
+	[[nodiscard]] SizeType FindLastByPredicate(Predicate Pred, SizeType Count) const
 	{
 		check(Count >= 0 && Count <= this->Num());
 		for (const ElementType* RESTRICT Start = GetData(), *RESTRICT Data = Start + Count; Data != Start; )
@@ -1081,7 +1378,7 @@ public:
 	 * @returns Index of the found element. INDEX_NONE otherwise.
 	 */
 	template <typename Predicate>
-	FORCEINLINE SizeType FindLastByPredicate(Predicate Pred) const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE SizeType FindLastByPredicate(Predicate Pred) const
 	{
 		return FindLastByPredicate(Pred, ArrayNum);
 	}
@@ -1094,7 +1391,7 @@ public:
 	 * @returns Index to the first matching element, or INDEX_NONE if none is found.
 	 */
 	template <typename KeyType>
-	SizeType IndexOfByKey(const KeyType& Key) const
+	[[nodiscard]] SizeType IndexOfByKey(const KeyType& Key) const
 	{
 		const ElementType* RESTRICT Start = GetData();
 		for (const ElementType* RESTRICT Data = Start, *RESTRICT DataEnd = Start + ArrayNum; Data != DataEnd; ++Data)
@@ -1114,7 +1411,7 @@ public:
 	 * @returns Index to the first matching element, or INDEX_NONE if none is found.
 	 */
 	template <typename Predicate>
-	SizeType IndexOfByPredicate(Predicate Pred) const
+	[[nodiscard]] SizeType IndexOfByPredicate(Predicate Pred) const
 	{
 		const ElementType* RESTRICT Start = GetData();
 		for (const ElementType* RESTRICT Data = Start, *RESTRICT DataEnd = Start + ArrayNum; Data != DataEnd; ++Data)
@@ -1136,7 +1433,7 @@ public:
 	 * @see Find
 	 */
 	template <typename KeyType>
-	FORCEINLINE const ElementType* FindByKey(const KeyType& Key) const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE const ElementType* FindByKey(const KeyType& Key) const
 	{
 		return const_cast<TArray*>(this)->FindByKey(Key);
 	}
@@ -1150,7 +1447,7 @@ public:
 	 * @see Find
 	 */
 	template <typename KeyType>
-	ElementType* FindByKey(const KeyType& Key)
+	[[nodiscard]] ElementType* FindByKey(const KeyType& Key)
 	{
 		for (ElementType* RESTRICT Data = GetData(), *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
 		{
@@ -1171,7 +1468,7 @@ public:
 	 * @see FilterByPredicate, ContainsByPredicate
 	 */
 	template <typename Predicate>
-	FORCEINLINE const ElementType* FindByPredicate(Predicate Pred) const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE const ElementType* FindByPredicate(Predicate Pred) const
 	{
 		return const_cast<TArray*>(this)->FindByPredicate(Pred);
 	}
@@ -1183,7 +1480,7 @@ public:
 	 * @see FilterByPredicate, ContainsByPredicate
 	 */
 	template <typename Predicate>
-	ElementType* FindByPredicate(Predicate Pred)
+	[[nodiscard]] ElementType* FindByPredicate(Predicate Pred)
 	{
 		for (ElementType* RESTRICT Data = GetData(), *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
 		{
@@ -1205,7 +1502,7 @@ public:
 	 * @see FindByPredicate, ContainsByPredicate
 	 */
 	template <typename Predicate>
-	TArray<ElementType> FilterByPredicate(Predicate Pred) const
+	[[nodiscard]] TArray<ElementType> FilterByPredicate(Predicate Pred) const
 	{
 		TArray<ElementType> FilterResults;
 		for (const ElementType* RESTRICT Data = GetData(), *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
@@ -1225,7 +1522,7 @@ public:
 	 * @see ContainsByPredicate, FilterByPredicate, FindByPredicate
 	 */
 	template <typename ComparisonType>
-	bool Contains(const ComparisonType& Item) const
+	[[nodiscard]] bool Contains(const ComparisonType& Item) const
 	{
 		for (const ElementType* RESTRICT Data = GetData(), *RESTRICT DataEnd = Data + ArrayNum; Data != DataEnd; ++Data)
 		{
@@ -1245,7 +1542,7 @@ public:
 	 * @see Contains, Find
 	 */
 	template <typename Predicate>
-	FORCEINLINE bool ContainsByPredicate(Predicate Pred) const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE bool ContainsByPredicate(Predicate Pred) const
 	{
 		return FindByPredicate(Pred) != nullptr;
 	}
@@ -1256,7 +1553,7 @@ public:
 	 * @param OtherArray Array to compare.
 	 * @returns True if this array is the same as OtherArray. False otherwise.
 	 */
-	bool operator==(const TArray& OtherArray) const
+	UE_NODEBUG [[nodiscard]] bool operator==(const TArray& OtherArray) const
 	{
 		SizeType Count = Num();
 
@@ -1270,13 +1567,11 @@ public:
 	 * @returns True if this array is NOT the same as OtherArray. False otherwise.
 	 */
 #if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
-	FORCEINLINE bool operator!=(const TArray& OtherArray) const
+	UE_NODEBUG [[nodiscard]] FORCEINLINE bool operator!=(const TArray& OtherArray) const
 	{
 		return !(*this == OtherArray);
 	}
 #endif
-
-
 
 	/**
 	 * Bulk serialize array as a single memory blob when loading. Uses regular serialization code for saving
@@ -1358,7 +1653,7 @@ public:
 	 *
 	 * @param Ar Archive to count for.
 	 */
-	void CountBytes(FArchive& Ar) const
+	UE_NODEBUG void CountBytes(FArchive& Ar) const
 	{
 		Ar.CountBytes(ArrayNum*sizeof(ElementType), ArrayMax*sizeof(ElementType));
 	}
@@ -1375,99 +1670,107 @@ public:
 	 */
 	FORCEINLINE SizeType AddUninitialized()
 	{
-		CheckInvariants();
+		// Begin sensitive code! Single element additions/insertions get inlined _everywhere_ and thus
+		// punch above their weight with respect to exe size, so we pay a lot of attention to every instruction
+		// here until we get in to the NOINLINE functions that actually handle the growth.
 
-		const USizeType OldNum = (USizeType)ArrayNum;
-		const USizeType NewNum = OldNum + (USizeType)1;
-		ArrayNum = (SizeType)NewNum;
-		if (NewNum > (USizeType)ArrayMax)
-		{
-			ResizeGrow((SizeType)OldNum);
-		}
-		else
-		{
-			SlackTrackerNumChanged();
-		}
+		// Modulo some register allocation and pointer offsets, inlined sites on x64 for the "Tiny" path should look roughly like:
+		// 
+		// mov eax, dword ptr [array + 8h] // load arraynum
+		// cmp eax, dword ptr [array + 0Ch] // load arraymax
+		// jne [to ArrayNum++]
+		// mov ecx, immediate representing size/alignment
+		// lea r8, [array + 0Ch]] // array max
+		// lea rdx, [array] // allocator instance
+		// call
+		// lea ecx, [rax+1] // ArrayNum++
+		// mov dword ptr [array + 8h], ecx // Save ArrayNum
+		//
 
-		return OldNum;
+		// Single cmp, which we can assume because we are adding a single element.
+		if (ArrayNum == ArrayMax)
+		{
+			// Both branches here write the return in to ArrayNum. This is because the function call clobbers the registers
+			// and if we assign as part of the return into something we need, the compiler doesn't have to reload the data 
+			// into the clobbered register.
+
+			// When we can pack size and alignment into a single 16 bit load, we save a parameter setup instruction
+			// for the function call. The 16 bit part is load-bearing for arm codegen.
+			// PVS believes this is overwrought because technically sizeof() <= 255 implies alignof <= 255. I think this is far more
+			// clear and costs nothing.
+			if constexpr (sizeof(ElementType) <= 255 && alignof(ElementType) <= 255) // -V590 
+			{
+				// Note that the realloc functions are templated ONLY on allocator instance so they are not duplicated
+				// in the code for every type!
+				ArrayNum = UE::Core::Private::ReallocGrow1_DoAlloc_Tiny<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(sizeof(ElementType) | (alignof(ElementType) << 8), AllocatorInstance, ArrayMax);
+			}
+			else
+			{
+				ArrayNum = UE::Core::Private::ReallocGrow1_DoAlloc<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(sizeof(ElementType), alignof(ElementType), AllocatorInstance, ArrayMax);
+			}
+		}
+		// End sensitive code!
+
+		SizeType OldArrayNum = ArrayNum;
+		ArrayNum++;
+		return OldArrayNum;	
 	}
 	FORCEINLINE SizeType AddUninitialized(SizeType Count)
 	{
-		CheckInvariants();
-		checkSlow(Count >= 0);
-
-		const USizeType OldNum = (USizeType)ArrayNum;
-		const USizeType NewNum = OldNum + (USizeType)Count;
-		ArrayNum = (SizeType)NewNum;
-
-#if DO_GUARD_SLOW
-		if (NewNum > (USizeType)ArrayMax)
-#else
-		// SECURITY - This check will guard against negative counts too, in case the checkSlow(Count >= 0) above is compiled out.
-		// However, it results in slightly worse code generation.
-		if ((USizeType)Count > (USizeType)ArrayMax - OldNum)
-#endif
-		{
-			ResizeGrow((SizeType)OldNum);
-		}
-		else
-		{
-			SlackTrackerNumChanged();
-		}
-
-		return OldNum;
+		// Should be SetNumUninitialized?
+		return UE::Core::Private::ReallocGrow<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+			sizeof(ElementType),
+			alignof(ElementType),
+			Count,
+			AllocatorInstance,
+			ArrayNum,
+			ArrayMax
+		);
 	}
 
 private:
 	void InsertUninitializedImpl(SizeType Index)
 	{
-		CheckInvariants();
-		checkSlow((Index >= 0) & (Index <= ArrayNum));
-
-		const USizeType OldNum = (USizeType)ArrayNum;
-		const USizeType NewNum = OldNum + (USizeType)1;
-		ArrayNum = (SizeType)NewNum;
-
-		if (NewNum > (USizeType)ArrayMax)
+		// Begin sensitive code! See comments in AddUninitialized() before touching!
+		if (ArrayNum == ArrayMax)
 		{
-			ResizeGrow((SizeType)OldNum);
+			if constexpr (sizeof(ElementType) <= 255 && alignof(ElementType) <= 255) // -V590 
+			{
+				ArrayNum = UE::Core::Private::ReallocGrow1_DoAlloc_Tiny<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(sizeof(ElementType) | (alignof(ElementType) << 8), AllocatorInstance, ArrayMax);
+			}
+			else
+			{
+				ArrayNum = UE::Core::Private::ReallocGrow1_DoAlloc<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(sizeof(ElementType), alignof(ElementType), AllocatorInstance, ArrayMax);
+			}
 		}
-		else
-		{
-			SlackTrackerNumChanged();
-		}
+		// End sensitive code!
+		SizeType OldNum = ArrayNum;
+		ArrayNum++;		
 		ElementType* Data = GetData() + Index;
 		RelocateConstructItems<ElementType>((void*)(Data + 1), Data, OldNum - Index);
 	}
-	template <typename OtherSizeType>
-	void InsertUninitializedImpl(SizeType Index, OtherSizeType Count)
+	void InsertUninitializedImpl(SizeType Index, SizeType Count)
 	{
-		CheckInvariants();
-		checkSlow((Count >= 0) & (Index >= 0) & (Index <= ArrayNum));
-
-		SizeType ConvertedCount = Count;
-		checkf((OtherSizeType)ConvertedCount == Count, TEXT("Invalid number of elements to add to this array type: %lld"), (long long)ConvertedCount);
-
-		const USizeType OldNum = (USizeType)ArrayNum;
-		const USizeType NewNum = OldNum + (USizeType)Count;
-		ArrayNum = (SizeType)NewNum;
-
-#if DO_GUARD_SLOW
-		if (NewNum > (USizeType)ArrayMax)
-#else
-		// SECURITY - This check will guard against negative counts too, in case the checkSlow(Count >= 0) above is compiled out.
-		// However, it results in slightly worse code generation.
-		if ((USizeType)Count > (USizeType)ArrayMax - OldNum)
-#endif
-		{
-			ResizeGrow((SizeType)OldNum);
-		}
-		else
-		{
-			SlackTrackerNumChanged();
-		}
+		// Should be SetNumUninitialized?
+		SizeType OldNum = UE::Core::Private::ReallocGrow<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+			sizeof(ElementType),
+			alignof(ElementType),
+			Count,
+			AllocatorInstance,
+			ArrayNum,
+			ArrayMax
+		);
 		ElementType* Data = GetData() + Index;
 		RelocateConstructItems<ElementType>((void*)(Data + Count), Data, OldNum - Index);
+	}
+	template <
+		typename OtherSizeType
+		UE_REQUIRES(sizeof(OtherSizeType) > sizeof(SizeType))
+	>
+	UE_NODEBUG void InsertUninitializedImpl(SizeType Index, OtherSizeType Count)
+	{
+		checkf((OtherSizeType)(SizeType)Count == Count, TEXT("Invalid number of elements to add to this array type: %lld"), (long long)(SizeType)Count);
+		return InsertUninitializedImpl(Index, (SizeType)Count);
 	}
 
 public:
@@ -1483,11 +1786,11 @@ public:
 	 * @param Count Number of elements to add.
 	 * @see Insert, InsertZeroed, InsertDefaulted
 	 */
-	FORCEINLINE void InsertUninitialized(SizeType Index)
+	UE_NODEBUG FORCEINLINE void InsertUninitialized(SizeType Index)
 	{
 		InsertUninitializedImpl(Index);
 	}
-	FORCEINLINE void InsertUninitialized(SizeType Index, SizeType Count)
+	UE_NODEBUG FORCEINLINE void InsertUninitialized(SizeType Index, SizeType Count)
 	{
 		InsertUninitializedImpl(Index, Count);
 	}
@@ -1658,7 +1961,7 @@ public:
 	 */
 	FORCEINLINE void CheckAddress(const ElementType* Addr) const
 	{
-		checkf(Addr < GetData() || Addr >= (GetData() + ArrayMax), TEXT("Attempting to use a container element (%p) which already comes from the container being modified (%p, ArrayMax: %lld, ArrayNum: %lld, SizeofElement: %d)!"), Addr, GetData(), (long long)ArrayMax, (long long)ArrayNum, sizeof(ElementType));
+		checkf(Addr < GetData() || Addr >= (GetData() + ArrayMax), TEXT("Attempting to use a container element (%p) which already comes from the container being modified (%p, ArrayMax: %lld, ArrayNum: %lld, SizeofElement: %zu)!"), Addr, GetData(), (long long)ArrayMax, (long long)ArrayNum, sizeof(ElementType));
 	}
 
 	/**
@@ -1709,7 +2012,7 @@ public:
 	 * @return A reference to the newly-inserted element.
 	 * @see Add, Remove
 	 */
-	ElementType& Insert_GetRef(ElementType&& Item, SizeType Index) UE_LIFETIMEBOUND
+	[[nodiscard]] ElementType& Insert_GetRef(ElementType&& Item, SizeType Index) UE_LIFETIMEBOUND
 	{
 		CheckAddress(&Item);
 
@@ -1729,7 +2032,7 @@ public:
 	 * @return A reference to the newly-inserted element.
 	 * @see Add, Remove
 	 */
-	ElementType& Insert_GetRef(const ElementType& Item, SizeType Index) UE_LIFETIMEBOUND
+	[[nodiscard]] ElementType& Insert_GetRef(const ElementType& Item, SizeType Index) UE_LIFETIMEBOUND
 	{
 		CheckAddress(&Item);
 
@@ -1784,13 +2087,19 @@ public:
 	 * @param Index Location in array of the element to remove.
 	 * @param AllowShrinking (Optional) Tells if this call can shrink array if suitable after remove. Default is yes.
 	 */
-	void RemoveAt(SizeType Index, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void RemoveAt(SizeType Index, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		RangeCheck(Index);
 		RemoveAtImpl(Index);
 		if (AllowShrinking == EAllowShrinking::Yes)
 		{
-			ResizeShrink();
+			UE::Core::Private::ReallocShrink<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 		}
 	}
 
@@ -1806,7 +2115,7 @@ public:
 		typename CountType
 		UE_REQUIRES(std::is_integral_v<CountType>)
 	>
-	FORCEINLINE void RemoveAt(SizeType Index, CountType Count, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	FORCEINLINE void RemoveAt(SizeType Index, CountType Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		static_assert(!std::is_same_v<CountType, bool>, "TArray::RemoveAt: unexpected bool passed as the Count argument");
 		RangeCheck(Index, Count);
@@ -1815,7 +2124,13 @@ public:
 			RemoveAtImpl(Index, (SizeType)Count);
 			if (AllowShrinking == EAllowShrinking::Yes)
 			{
-				ResizeShrink();
+				UE::Core::Private::ReallocShrink<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+					sizeof(ElementType),
+					alignof(ElementType),
+					AllocatorInstance,
+					ArrayNum,
+					ArrayMax
+				);
 			}
 		}
 	}
@@ -1877,13 +2192,19 @@ public:
 	 * @param AllowShrinking (Optional) Tells if this call can shrink array if
 	 *                        suitable after remove. Default is yes.
 	 */
-	FORCEINLINE void RemoveAtSwap(SizeType Index, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	FORCEINLINE void RemoveAtSwap(SizeType Index, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		RangeCheck(Index);
 		RemoveAtSwapImpl(Index);
 		if (AllowShrinking == EAllowShrinking::Yes)
 		{
-			ResizeShrink();
+			UE::Core::Private::ReallocShrink<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 		}
 	}
 
@@ -1903,22 +2224,28 @@ public:
 		typename CountType
 		UE_REQUIRES(std::is_integral_v<CountType>)
 	>
-	FORCEINLINE void RemoveAtSwap(SizeType Index, CountType Count, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	FORCEINLINE void RemoveAtSwap(SizeType Index, CountType Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		static_assert(!std::is_same_v<CountType, bool>, "TArray::RemoveAtSwap: unexpected bool passed as the Count argument");
 		RangeCheck(Index, Count);
 		if (Count)
 		{
-		    RemoveAtSwapImpl(Index, Count);
-		    if (AllowShrinking == EAllowShrinking::Yes)
-		    {
-			    ResizeShrink();
-		    }
+			RemoveAtSwapImpl(Index, Count);
+			if (AllowShrinking == EAllowShrinking::Yes)
+			{
+				UE::Core::Private::ReallocShrink<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+					sizeof(ElementType),
+					alignof(ElementType),
+					AllocatorInstance,
+					ArrayNum,
+					ArrayMax
+				);
+			}
 		}
 	}
 	template <typename CountType>
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveAtSwap")
-	FORCEINLINE void RemoveAtSwap(SizeType Index, CountType Count, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE void RemoveAtSwap(SizeType Index, CountType Count, bool bAllowShrinking)
 	{
 		RemoveAtSwap(Index, Count, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -1973,7 +2300,14 @@ public:
 
 		if (ArrayMax != Slack)
 		{
-			ResizeTo(Slack);
+			UE::Core::Private::ReallocTo<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				Slack,
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 		}
 	}
 
@@ -1983,7 +2317,7 @@ public:
 	 * @param NewNum New size of the array.
 	 * @param AllowShrinking Tell if this function can shrink the memory in-use if suitable.
 	 */
-	void SetNum(SizeType NewNum, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void SetNum(SizeType NewNum, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		if (NewNum > Num())
 		{
@@ -2002,7 +2336,7 @@ public:
 		}
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("SetNum")
-	FORCEINLINE void SetNum(SizeType NewNum, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE void SetNum(SizeType NewNum, bool bAllowShrinking)
 	{
 		SetNum(NewNum, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -2014,7 +2348,7 @@ public:
 	 * @param NewNum New size of the array.
 	 * @param AllowShrinking Tell if this function can shrink the memory in-use if suitable.
 	 */
-	void SetNumZeroed(SizeType NewNum, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void SetNumZeroed(SizeType NewNum, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		if (NewNum > Num())
 		{
@@ -2031,7 +2365,7 @@ public:
 		}
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("SetNumZeroed")
-	FORCEINLINE void SetNumZeroed(SizeType NewNum, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE void SetNumZeroed(SizeType NewNum, bool bAllowShrinking)
 	{
 		SetNumZeroed(NewNum, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -2042,7 +2376,7 @@ public:
 	 * @param NewNum New size of the array.
 	 * @param AllowShrinking Tell if this function can shrink the memory in-use if suitable.
 	 */
-	void SetNumUninitialized(SizeType NewNum, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void SetNumUninitialized(SizeType NewNum, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		if (NewNum > Num())
 		{
@@ -2059,7 +2393,7 @@ public:
 		}
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("SetNumUninitialized")
-	FORCEINLINE void SetNumUninitialized(SizeType NewNum, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE void SetNumUninitialized(SizeType NewNum, bool bAllowShrinking)
 	{
 		SetNumUninitialized(NewNum, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -2198,7 +2532,7 @@ public:
 	 *
 	 * @param Other The array to append.
 	 */
-	TArray& operator+=(TArray&& Other)
+	UE_NODEBUG TArray& operator+=(TArray&& Other)
 	{
 		Append(MoveTemp(Other));
 		return *this;
@@ -2210,7 +2544,7 @@ public:
 	 *
 	 * @param Other The array to append.
 	 */
-	TArray& operator+=(const TArray& Other)
+	UE_NODEBUG TArray& operator+=(const TArray& Other)
 	{
 		Append(Other);
 		return *this;
@@ -2221,7 +2555,7 @@ public:
 	 *
 	 * @param InitList The initializer list to append.
 	 */
-	TArray& operator+=(std::initializer_list<ElementType> InitList)
+	UE_NODEBUG TArray& operator+=(std::initializer_list<ElementType> InitList)
 	{
 		Append(InitList);
 		return *this;
@@ -2236,8 +2570,6 @@ public:
 	template <typename... ArgsType>
 	FORCEINLINE SizeType Emplace(ArgsType&&... Args)
 	{
-		const SizeType Index = AddUninitialized();
-
 		// If this fails to compile when trying to call Emplace with a non-public constructor,
 		// do not make TArray a friend.
 		//
@@ -2260,8 +2592,25 @@ public:
 		//     // Won't compile if the caller doesn't have access to FMyType::FPrivateToken
 		//     Arr.Emplace(FMyType::FPrivateToken{}, 5, 3.14f, TEXT("Banana"));
 		//
-		::new((void*)(GetData() + Index)) ElementType(Forward<ArgsType>(Args)...);
-		return Index;
+
+		// Begin sensitive code! See comments in AddUninitialized() before touching!
+		if (ArrayNum == ArrayMax)
+		{
+			if constexpr (sizeof(ElementType) <= 255 && alignof(ElementType) <= 255) // -V590 
+			{
+				ArrayNum = UE::Core::Private::ReallocGrow1_DoAlloc_Tiny<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(sizeof(ElementType) | (alignof(ElementType) << 8), AllocatorInstance, ArrayMax);
+			}
+			else
+			{
+				ArrayNum = UE::Core::Private::ReallocGrow1_DoAlloc<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(sizeof(ElementType), alignof(ElementType), AllocatorInstance, ArrayMax);
+			}
+		}
+		// End sensitive code!
+		SizeType OldArrayNum = ArrayNum;
+		ArrayNum++;		
+		void* Ptr = (char*)AllocatorInstance.GetAllocation() + sizeof(ElementType) * OldArrayNum;
+		(void)new (Ptr) ElementType(Forward<ArgsType>(Args)...);
+		return OldArrayNum;
 	}
 
 	/**
@@ -2271,12 +2620,49 @@ public:
 	 * @return A reference to the newly-inserted element.
 	 */
 	template <typename... ArgsType>
-	FORCEINLINE ElementType& Emplace_GetRef(ArgsType&&... Args) UE_LIFETIMEBOUND
+	[[nodiscard]] FORCEINLINE ElementType& Emplace_GetRef(ArgsType&&... Args) UE_LIFETIMEBOUND
 	{
-		const SizeType Index = AddUninitialized();
-		ElementType* Ptr = GetData() + Index;
-		::new((void*)Ptr) ElementType(Forward<ArgsType>(Args)...);
-		return *Ptr;
+		// If this fails to compile when trying to call Emplace with a non-public constructor,
+		// do not make TArray a friend.
+		//
+		// Instead, prefer this pattern:
+		//
+		//     class FMyType
+		//     {
+		//     private:
+		//         struct FPrivateToken { explicit FPrivateToken() = default; };
+		//
+		//     public:
+		//         // This has an equivalent access level to a private constructor,
+		//         // as only friends of FMyType will have access to FPrivateToken,
+		//         // but Emplace can legally call it since it's public.
+		//         explicit FMyType(FPrivateToken, int32 Int, float Real, const TCHAR* String);
+		//     };
+		//
+		//     TArray<FMyType> Arr:
+		//
+		//     // Won't compile if the caller doesn't have access to FMyType::FPrivateToken
+		//     Arr.Emplace(FMyType::FPrivateToken{}, 5, 3.14f, TEXT("Banana"));
+		//
+		// Begin sensitive code! See comments in AddUninitialized() before touching!
+		if (ArrayNum == ArrayMax)
+		{
+			if constexpr (sizeof(ElementType) <= 255 && alignof(ElementType) <= 255) // -V590 
+			{
+				// Looks weird but saves the register reload
+				ArrayNum = UE::Core::Private::ReallocGrow1_DoAlloc_Tiny<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(sizeof(ElementType) | (alignof(ElementType) << 8), AllocatorInstance, ArrayMax);
+			}
+			else
+			{
+				// Looks weird but saves the register reload
+				ArrayNum = UE::Core::Private::ReallocGrow1_DoAlloc<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(sizeof(ElementType), alignof(ElementType), AllocatorInstance, ArrayMax);
+			}
+		}
+		// End sensitive code!
+		SizeType OldArrayNum = ArrayNum;
+		ArrayNum++;
+		void* Ptr = (char*)AllocatorInstance.GetAllocation() + sizeof(ElementType) * OldArrayNum;
+		return *new (Ptr) ElementType(Forward<ArgsType>(Args)...);
 	}
 
 	/**
@@ -2300,7 +2686,7 @@ public:
 	 * @return A reference to the newly-inserted element.
 	 */
 	template <typename... ArgsType>
-	FORCEINLINE ElementType& EmplaceAt_GetRef(SizeType Index, ArgsType&&... Args) UE_LIFETIMEBOUND
+	[[nodiscard]] FORCEINLINE ElementType& EmplaceAt_GetRef(SizeType Index, ArgsType&&... Args) UE_LIFETIMEBOUND
 	{
 		InsertUninitializedImpl(Index, 1);
 		ElementType* Ptr = GetData() + Index;
@@ -2317,7 +2703,7 @@ public:
 	 * @return Index to the new item
 	 * @see AddDefaulted, AddUnique, AddZeroed, Append, Insert
 	 */
-	FORCEINLINE SizeType Add(ElementType&& Item)
+	UE_NODEBUG FORCEINLINE SizeType Add(ElementType&& Item)
 	{
 		CheckAddress(&Item);
 		return Emplace(MoveTempIfPossible(Item));
@@ -2330,7 +2716,7 @@ public:
 	 * @return Index to the new item
 	 * @see AddDefaulted, AddUnique, AddZeroed, Append, Insert
 	 */
-	FORCEINLINE SizeType Add(const ElementType& Item)
+	UE_NODEBUG FORCEINLINE SizeType Add(const ElementType& Item)
 	{
 		CheckAddress(&Item);
 		return Emplace(Item);
@@ -2345,7 +2731,7 @@ public:
 	 * @return A reference to the newly-inserted element.
 	 * @see AddDefaulted_GetRef, AddUnique_GetRef, AddZeroed_GetRef, Insert_GetRef
 	 */
-	FORCEINLINE ElementType& Add_GetRef(ElementType&& Item) UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType& Add_GetRef(ElementType&& Item) UE_LIFETIMEBOUND
 	{
 		CheckAddress(&Item);
 		return Emplace_GetRef(MoveTempIfPossible(Item));
@@ -2358,7 +2744,7 @@ public:
 	 * @return A reference to the newly-inserted element.
 	 * @see AddDefaulted_GetRef, AddUnique_GetRef, AddZeroed_GetRef, Insert_GetRef
 	 */
-	FORCEINLINE ElementType& Add_GetRef(const ElementType& Item) UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] FORCEINLINE ElementType& Add_GetRef(const ElementType& Item) UE_LIFETIMEBOUND
 	{
 		CheckAddress(&Item);
 		return Emplace_GetRef(Item);
@@ -2400,7 +2786,7 @@ public:
 	 * @return A reference to the newly-inserted element.
 	 * @see Add_GetRef, AddDefaulted_GetRef, AddUnique_GetRef, Insert_GetRef
 	 */
-	ElementType& AddZeroed_GetRef() UE_LIFETIMEBOUND
+	[[nodiscard]] ElementType& AddZeroed_GetRef() UE_LIFETIMEBOUND
 	{
 		const SizeType Index = AddUninitialized();
 		ElementType* Ptr = GetData() + Index;
@@ -2436,7 +2822,7 @@ public:
 	 * @return A reference to the newly-inserted element.
 	 * @see Add_GetRef, AddZeroed_GetRef, AddUnique_GetRef, Insert_GetRef
 	 */
-	ElementType& AddDefaulted_GetRef() UE_LIFETIMEBOUND
+	[[nodiscard]] ElementType& AddDefaulted_GetRef() UE_LIFETIMEBOUND
 	{
 		const SizeType Index = AddUninitialized();
 		ElementType* Ptr = GetData() + Index;
@@ -2450,7 +2836,7 @@ public:
 		typename AliasElementType = ElementType
 		UE_REQUIRES(TIsContainerElementTypeReinterpretable_V<AliasElementType>)
 	>
-	operator TArray<typename TContainerElementTypeCompatibility<AliasElementType>::ReinterpretType, AllocatorType>& ()
+	[[nodiscard]] operator TArray<typename TContainerElementTypeCompatibility<AliasElementType>::ReinterpretType, AllocatorType>& ()
 	{
 		using ElementCompat = TContainerElementTypeCompatibility<ElementType>;
 		ElementCompat::ReinterpretRangeContiguous(begin(), end(), Num());
@@ -2463,7 +2849,7 @@ public:
 		typename AliasElementType = ElementType
 		UE_REQUIRES(TIsContainerElementTypeReinterpretable_V<AliasElementType>)
 	>
-	operator const TArray<typename TContainerElementTypeCompatibility<AliasElementType>::ReinterpretType, AllocatorType>& () const
+	[[nodiscard]] operator const TArray<typename TContainerElementTypeCompatibility<AliasElementType>::ReinterpretType, AllocatorType>& () const
 	{
 		using ElementCompat = TContainerElementTypeCompatibility<ElementType>;
 		ElementCompat::ReinterpretRangeContiguous(begin(), end(), Num());
@@ -2647,7 +3033,14 @@ public:
 		}
 		else if (Number > ArrayMax)
 		{
-			ResizeTo(Number);
+			UE::Core::Private::ReallocTo<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				Number,
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 		}
 	}
 
@@ -2776,7 +3169,7 @@ public:
 	 * @see Remove, RemoveSingle, RemoveSingleSwap, RemoveSwap
 	 */
 	template <class PREDICATE_CLASS>
-	SizeType RemoveAllSwap(const PREDICATE_CLASS& Predicate, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	SizeType RemoveAllSwap(const PREDICATE_CLASS& Predicate, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		bool bRemoved = false;
 		const SizeType OriginalNum = ArrayNum;
@@ -2795,14 +3188,20 @@ public:
 
 		if (bRemoved && AllowShrinking == EAllowShrinking::Yes)
 		{
-			ResizeShrink();
+			UE::Core::Private::ReallocShrink<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 		}
 
 		return OriginalNum - ArrayNum;
 	}
 	template <class PREDICATE_CLASS>
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveAllSwap")
-	FORCEINLINE SizeType RemoveAllSwap(const PREDICATE_CLASS& Predicate, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE SizeType RemoveAllSwap(const PREDICATE_CLASS& Predicate, bool bAllowShrinking)
 	{
 		return RemoveAllSwap(Predicate, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -2817,7 +3216,7 @@ public:
 	 * @returns The number of items removed. For RemoveSingleItem, this is always either 0 or 1.
 	 * @see Add, Insert, Remove, RemoveAll, RemoveAllSwap, RemoveSwap
 	 */
-	SizeType RemoveSingleSwap(const ElementType& Item, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	SizeType RemoveSingleSwap(const ElementType& Item, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		SizeType Index = Find(Item);
 		if (Index == INDEX_NONE)
@@ -2831,7 +3230,7 @@ public:
 		return 1;
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveSingleSwap")
-	FORCEINLINE SizeType RemoveSingleSwap(const ElementType& Item, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE SizeType RemoveSingleSwap(const ElementType& Item, bool bAllowShrinking)
 	{
 		return RemoveSingleSwap(Item, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -2849,7 +3248,7 @@ public:
 	 * @returns Number of elements removed.
 	 * @see Add, Insert, Remove, RemoveAll, RemoveAllSwap
 	 */
-	SizeType RemoveSwap(const ElementType& Item, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	SizeType RemoveSwap(const ElementType& Item, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		CheckAddress(&Item);
 
@@ -2866,13 +3265,19 @@ public:
 
 		if (bRemoved && AllowShrinking == EAllowShrinking::Yes)
 		{
-			ResizeShrink();
+			UE::Core::Private::ReallocShrink<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 		}
 
 		return OriginalNum - ArrayNum;
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveSwap")
-	FORCEINLINE SizeType RemoveSwap(const ElementType& Item, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE SizeType RemoveSwap(const ElementType& Item, bool bAllowShrinking)
 	{
 		return RemoveSwap(Item, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -2954,7 +3359,7 @@ public:
 	 *
 	 * @returns The iterator.
 	 */
-	TIterator CreateIterator()
+	UE_NODEBUG [[nodiscard]] TIterator CreateIterator()
 	{
 		return TIterator(*this);
 	}
@@ -2964,7 +3369,7 @@ public:
 	 *
 	 * @returns The const iterator.
 	 */
-	TConstIterator CreateConstIterator() const
+	UE_NODEBUG [[nodiscard]] TConstIterator CreateConstIterator() const
 	{
 		return TConstIterator(*this);
 	}
@@ -2988,23 +3393,23 @@ public:
 	 * STL-like iterators to enable range-based for loop support.
 	 */
 	#if TARRAY_RANGED_FOR_CHECKS
-		FORCEINLINE RangedForIteratorType             begin ()       { return RangedForIteratorType            (ArrayNum, GetData()); }
-		FORCEINLINE RangedForConstIteratorType        begin () const { return RangedForConstIteratorType       (ArrayNum, GetData()); }
-		FORCEINLINE RangedForIteratorType             end   ()       { return RangedForIteratorType            (ArrayNum, GetData() + Num()); }
-		FORCEINLINE RangedForConstIteratorType        end   () const { return RangedForConstIteratorType       (ArrayNum, GetData() + Num()); }
-		FORCEINLINE RangedForReverseIteratorType      rbegin()       { return RangedForReverseIteratorType     (ArrayNum, GetData() + Num()); }
-		FORCEINLINE RangedForConstReverseIteratorType rbegin() const { return RangedForConstReverseIteratorType(ArrayNum, GetData() + Num()); }
-		FORCEINLINE RangedForReverseIteratorType      rend  ()       { return RangedForReverseIteratorType     (ArrayNum, GetData()); }
-		FORCEINLINE RangedForConstReverseIteratorType rend  () const { return RangedForConstReverseIteratorType(ArrayNum, GetData()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForIteratorType             begin ()       { return RangedForIteratorType            (ArrayNum, GetData()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForConstIteratorType        begin () const { return RangedForConstIteratorType       (ArrayNum, GetData()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForIteratorType             end   ()       { return RangedForIteratorType            (ArrayNum, GetData() + Num()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForConstIteratorType        end   () const { return RangedForConstIteratorType       (ArrayNum, GetData() + Num()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForReverseIteratorType      rbegin()       { return RangedForReverseIteratorType     (ArrayNum, GetData() + Num()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForConstReverseIteratorType rbegin() const { return RangedForConstReverseIteratorType(ArrayNum, GetData() + Num()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForReverseIteratorType      rend  ()       { return RangedForReverseIteratorType     (ArrayNum, GetData()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForConstReverseIteratorType rend  () const { return RangedForConstReverseIteratorType(ArrayNum, GetData()); }
 	#else
-		FORCEINLINE RangedForIteratorType             begin ()       { return                                   GetData(); }
-		FORCEINLINE RangedForConstIteratorType        begin () const { return                                   GetData(); }
-		FORCEINLINE RangedForIteratorType             end   ()       { return                                   GetData() + Num(); }
-		FORCEINLINE RangedForConstIteratorType        end   () const { return                                   GetData() + Num(); }
-		FORCEINLINE RangedForReverseIteratorType      rbegin()       { return RangedForReverseIteratorType     (GetData() + Num()); }
-		FORCEINLINE RangedForConstReverseIteratorType rbegin() const { return RangedForConstReverseIteratorType(GetData() + Num()); }
-		FORCEINLINE RangedForReverseIteratorType      rend  ()       { return RangedForReverseIteratorType     (GetData()); }
-		FORCEINLINE RangedForConstReverseIteratorType rend  () const { return RangedForConstReverseIteratorType(GetData()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForIteratorType             begin ()       { return                                   GetData(); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForConstIteratorType        begin () const { return                                   GetData(); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForIteratorType             end   ()       { return                                   GetData() + Num(); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForConstIteratorType        end   () const { return                                   GetData() + Num(); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForReverseIteratorType      rbegin()       { return RangedForReverseIteratorType     (GetData() + Num()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForConstReverseIteratorType rbegin() const { return RangedForConstReverseIteratorType(GetData() + Num()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForReverseIteratorType      rend  ()       { return RangedForReverseIteratorType     (GetData()); }
+		[[nodiscard]] UE_NODEBUG FORCEINLINE RangedForConstReverseIteratorType rend  () const { return RangedForConstReverseIteratorType(GetData()); }
 	#endif
 
 public:
@@ -3017,7 +3422,7 @@ public:
 	 *        If this is not desirable, please use Algo::Sort(MyArray) directly instead.
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
-	void Sort()
+	UE_NODEBUG void Sort()
 	{
 		Algo::Sort(*this, TDereferenceWrapper<ElementType, TLess<>>(TLess<>()));
 	}
@@ -3033,7 +3438,7 @@ public:
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
 	template <class PREDICATE_CLASS>
-	void Sort(const PREDICATE_CLASS& Predicate)
+	UE_NODEBUG void Sort(const PREDICATE_CLASS& Predicate)
 	{
 		TDereferenceWrapper<ElementType, PREDICATE_CLASS> PredicateWrapper(Predicate);
 		Algo::Sort(*this, PredicateWrapper);
@@ -3049,7 +3454,7 @@ public:
 	 *        If this is not desirable, please use Algo::StableSort(MyArray) directly instead.
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
-	void StableSort()
+	UE_NODEBUG void StableSort()
 	{
 		Algo::StableSort(*this, TDereferenceWrapper<ElementType, TLess<>>(TLess<>()));
 	}
@@ -3067,7 +3472,7 @@ public:
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
 	template <class PREDICATE_CLASS>
-	void StableSort(const PREDICATE_CLASS& Predicate)
+	UE_NODEBUG void StableSort(const PREDICATE_CLASS& Predicate)
 	{
 		TDereferenceWrapper<ElementType, PREDICATE_CLASS> PredicateWrapper(Predicate);
 		Algo::StableSort(*this, PredicateWrapper);
@@ -3081,115 +3486,13 @@ private:
 	 * @param Index Position to get.
 	 * @returns Reference to the element at given position.
 	 */
-	FORCENOINLINE const ElementType& DebugGet(SizeType Index) const
+	[[nodiscard]] FORCENOINLINE const ElementType& DebugGet(SizeType Index) const
 	{
 		return GetData()[Index];
 	}
 #endif
 
 private:
-	void AllocatorResizeAllocation(SizeType CurrentArrayNum, SizeType NewArrayMax)
-	{
-		if constexpr (TAllocatorTraits<AllocatorType>::SupportsElementAlignment)
-		{
-			AllocatorInstance.ResizeAllocation(CurrentArrayNum, NewArrayMax, sizeof(ElementType), alignof(ElementType));
-		}
-		else
-		{
-			AllocatorInstance.ResizeAllocation(CurrentArrayNum, NewArrayMax, sizeof(ElementType));
-		}
-		SlackTrackerNumChanged();
-	}
-
-	SizeType AllocatorCalculateSlackShrink(SizeType CurrentArrayNum, SizeType NewArrayMax)
-	{
-		if constexpr (TAllocatorTraits<AllocatorType>::SupportsElementAlignment)
-		{
-			return AllocatorInstance.CalculateSlackShrink(CurrentArrayNum, NewArrayMax, sizeof(ElementType), alignof(ElementType));
-		}
-		else
-		{
-			return AllocatorInstance.CalculateSlackShrink(CurrentArrayNum, NewArrayMax, sizeof(ElementType));
-		}
-	}
-
-	SizeType AllocatorCalculateSlackGrow(SizeType CurrentArrayNum, SizeType NewArrayMax)
-	{
-		if constexpr (TAllocatorTraits<AllocatorType>::SupportsElementAlignment)
-		{
-			return AllocatorInstance.CalculateSlackGrow(CurrentArrayNum, NewArrayMax, sizeof(ElementType), alignof(ElementType));
-		}
-		else
-		{
-			return AllocatorInstance.CalculateSlackGrow(CurrentArrayNum, NewArrayMax, sizeof(ElementType));
-		}
-	}
-
-	SizeType AllocatorCalculateSlackReserve(SizeType NewArrayMax)
-	{
-		if constexpr (TAllocatorTraits<AllocatorType>::SupportsElementAlignment)
-		{
-			return AllocatorInstance.CalculateSlackReserve(NewArrayMax, sizeof(ElementType), alignof(ElementType));
-		}
-		else
-		{
-			return AllocatorInstance.CalculateSlackReserve(NewArrayMax, sizeof(ElementType));
-		}
-	}
-
-	FORCENOINLINE void ResizeGrow(SizeType OldNum)
-	{
-		SizeType LocalArrayNum = ArrayNum;
-
-		// This should only happen when we've underflowed or overflowed SizeType in the caller
-		if (LocalArrayNum < OldNum)
-		{
-			// Cast to USizeType first to prevent sign extension on negative sizes, producing unusually large values.
-			UE::Core::Private::OnInvalidArrayNum((unsigned long long)(USizeType)LocalArrayNum);
-		}
-		ArrayMax = AllocatorCalculateSlackGrow(LocalArrayNum, ArrayMax);
-		AllocatorResizeAllocation(OldNum, ArrayMax);
-	}
-	FORCENOINLINE void ResizeShrink()
-	{
-		const SizeType NewArrayMax = AllocatorCalculateSlackShrink(ArrayNum, ArrayMax);
-		if (NewArrayMax != ArrayMax)
-		{
-			ArrayMax = NewArrayMax;
-			check(ArrayMax >= ArrayNum);
-			AllocatorResizeAllocation(ArrayNum, ArrayMax);
-		}
-	}
-	FORCENOINLINE void ResizeTo(SizeType NewMax)
-	{
-		if (NewMax)
-		{
-			NewMax = AllocatorCalculateSlackReserve(NewMax);
-		}
-		if (NewMax != ArrayMax)
-		{
-			ArrayMax = NewMax;
-			AllocatorResizeAllocation(ArrayNum, ArrayMax);
-		}
-	}
-	FORCENOINLINE void ResizeForCopy(SizeType NewMax, SizeType PrevMax)
-	{
-		if (NewMax)
-		{
-			NewMax = AllocatorCalculateSlackReserve(NewMax);
-		}
-		if (NewMax > PrevMax)
-		{
-			AllocatorResizeAllocation(0, NewMax);
-			ArrayMax = NewMax;
-		}
-		else
-		{
-			ArrayMax = PrevMax;
-		}
-	}
-
-
 	/**
 	 * Copies data from one array into this array. Uses the fast path if the
 	 * data in question does not need a constructor.
@@ -3206,7 +3509,15 @@ private:
 		ArrayNum = NewNum;
 		if (OtherNum || PrevMax)
 		{
-			ResizeForCopy(NewNum, PrevMax);
+			UE::Core::Private::ReallocForCopy<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				NewNum,
+				PrevMax,
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 			ConstructItems<ElementType>((void*)GetData(), OtherData, OtherNum);
 		}
 		else
@@ -3243,7 +3554,15 @@ private:
 				UE::Core::Private::OnInvalidArrayNum((unsigned long long)NewMax);
 			}
 
-			ResizeForCopy(NewNum + ExtraSlack, PrevMax);
+			UE::Core::Private::ReallocForCopy<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+				sizeof(ElementType),
+				alignof(ElementType),
+				NewNum + ExtraSlack,
+				PrevMax,
+				AllocatorInstance,
+				ArrayNum,
+				ArrayMax
+			);
 			ConstructItems<ElementType>((void*)GetData(), OtherData, OtherNum);
 		}
 		else
@@ -3325,7 +3644,7 @@ public:
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
 	template <class PREDICATE_CLASS>
-	FORCEINLINE void Heapify(const PREDICATE_CLASS& Predicate)
+	UE_NODEBUG FORCEINLINE void Heapify(const PREDICATE_CLASS& Predicate)
 	{
 		TDereferenceWrapper<ElementType, PREDICATE_CLASS> PredicateWrapper(Predicate);
 		Algo::Heapify(*this, PredicateWrapper);
@@ -3339,7 +3658,7 @@ public:
 	 *        Therefore, your array will be heapified by the values being pointed to, rather than the pointers' values.
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
-	void Heapify()
+	UE_NODEBUG void Heapify()
 	{
 		Heapify(TLess<ElementType>());
 	}
@@ -3399,7 +3718,7 @@ public:
 	 *        Therefore, your array will be heapified by the values being pointed to, rather than the pointers' values.
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
-	SizeType HeapPush(ElementType&& InItem)
+	UE_NODEBUG SizeType HeapPush(ElementType&& InItem)
 	{
 		return HeapPush(MoveTempIfPossible(InItem), TLess<ElementType>());
 	}
@@ -3415,7 +3734,7 @@ public:
 	 *        Therefore, your array will be heapified by the values being pointed to, rather than the pointers' values.
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
-	SizeType HeapPush(const ElementType& InItem)
+	UE_NODEBUG SizeType HeapPush(const ElementType& InItem)
 	{
 		return HeapPush(InItem, TLess<ElementType>());
 	}
@@ -3432,7 +3751,7 @@ public:
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
 	template <class PREDICATE_CLASS>
-	void HeapPop(ElementType& OutItem, const PREDICATE_CLASS& Predicate, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void HeapPop(ElementType& OutItem, const PREDICATE_CLASS& Predicate, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		OutItem = MoveTemp((*this)[0]);
 		RemoveAtSwap(0, 1, AllowShrinking);
@@ -3442,7 +3761,7 @@ public:
 	}
 	template <class PREDICATE_CLASS>
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("HeapPop")
-	FORCEINLINE void HeapPop(ElementType& OutItem, const PREDICATE_CLASS& Predicate, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE void HeapPop(ElementType& OutItem, const PREDICATE_CLASS& Predicate, bool bAllowShrinking)
 	{
 		HeapPop(OutItem, Predicate, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -3458,12 +3777,12 @@ public:
 	 *        Therefore, your array will be heapified by the values being pointed to, rather than the pointers' values.
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
-	void HeapPop(ElementType& OutItem, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	UE_NODEBUG void HeapPop(ElementType& OutItem, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		HeapPop(OutItem, TLess<ElementType>(), AllowShrinking);
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("HeapPop")
-	FORCEINLINE void HeapPop(ElementType& OutItem, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE void HeapPop(ElementType& OutItem, bool bAllowShrinking)
 	{
 		HeapPop(OutItem, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -3474,7 +3793,7 @@ public:
 	 * @param Predicate Predicate class instance.
 	 */
 	template <class PREDICATE_CLASS>
-	void VerifyHeap(const PREDICATE_CLASS& Predicate)
+	UE_NODEBUG void VerifyHeap(const PREDICATE_CLASS& Predicate)
 	{
 		check(Algo::IsHeap(*this, Predicate));
 	}
@@ -3490,7 +3809,7 @@ public:
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
 	template <class PREDICATE_CLASS>
-	void HeapPopDiscard(const PREDICATE_CLASS& Predicate, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void HeapPopDiscard(const PREDICATE_CLASS& Predicate, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		RemoveAtSwap(0, 1, AllowShrinking);
 		TDereferenceWrapper< ElementType, PREDICATE_CLASS> PredicateWrapper(Predicate);
@@ -3498,7 +3817,7 @@ public:
 	}
 	template <class PREDICATE_CLASS>
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("HeapPopDiscard")
-	FORCEINLINE void HeapPopDiscard(const PREDICATE_CLASS& Predicate, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE void HeapPopDiscard(const PREDICATE_CLASS& Predicate, bool bAllowShrinking)
 	{
 		HeapPopDiscard(Predicate, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -3513,12 +3832,12 @@ public:
 	 *        Therefore, your array will be heapified by the values being pointed to, rather than the pointers' values.
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
-	void HeapPopDiscard(EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	UE_NODEBUG void HeapPopDiscard(EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		HeapPopDiscard(TLess<ElementType>(), AllowShrinking);
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("HeapPopDiscard")
-	FORCEINLINE void HeapPopDiscard(bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE void HeapPopDiscard(bool bAllowShrinking)
 	{
 		HeapPopDiscard(TLess<ElementType>(), bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -3530,7 +3849,7 @@ public:
 	 *
 	 * @returns The reference to the top element from the heap.
 	 */
-	const ElementType& HeapTop() const UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] const ElementType& HeapTop() const UE_LIFETIMEBOUND
 	{
 		return (*this)[0];
 	}
@@ -3540,7 +3859,7 @@ public:
 	 *
 	 * @returns The reference to the top element from the heap.
 	 */
-	ElementType& HeapTop() UE_LIFETIMEBOUND
+	UE_NODEBUG [[nodiscard]] ElementType& HeapTop() UE_LIFETIMEBOUND
 	{
 		return (*this)[0];
 	}
@@ -3558,7 +3877,7 @@ public:
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
 	template <class PREDICATE_CLASS>
-	void HeapRemoveAt(SizeType Index, const PREDICATE_CLASS& Predicate, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void HeapRemoveAt(SizeType Index, const PREDICATE_CLASS& Predicate, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		RemoveAtSwap(Index, 1, AllowShrinking);
 
@@ -3568,7 +3887,7 @@ public:
 	}
 	template <class PREDICATE_CLASS>
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("HeapRemoveAt")
-	void HeapRemoveAt(SizeType Index, const PREDICATE_CLASS& Predicate, bool bAllowShrinking)
+	UE_NODEBUG void HeapRemoveAt(SizeType Index, const PREDICATE_CLASS& Predicate, bool bAllowShrinking)
 	{
 		HeapRemoveAt(Index, Predicate, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -3584,12 +3903,12 @@ public:
 	 *        Therefore, your array will be heapified by the values being pointed to, rather than the pointers' values.
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
-	void HeapRemoveAt(SizeType Index, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	UE_NODEBUG void HeapRemoveAt(SizeType Index, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		HeapRemoveAt(Index, TLess< ElementType >(), AllowShrinking);
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("HeapRemoveAt")
-	FORCEINLINE void HeapRemoveAt(SizeType Index, bool bAllowShrinking)
+	UE_NODEBUG FORCEINLINE void HeapRemoveAt(SizeType Index, bool bAllowShrinking)
 	{
 		HeapRemoveAt(Index, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -3604,7 +3923,7 @@ public:
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
 	template <class PREDICATE_CLASS>
-	void HeapSort(const PREDICATE_CLASS& Predicate)
+	UE_NODEBUG void HeapSort(const PREDICATE_CLASS& Predicate)
 	{
 		TDereferenceWrapper<ElementType, PREDICATE_CLASS> PredicateWrapper(Predicate);
 		Algo::HeapSort(*this, PredicateWrapper);
@@ -3618,13 +3937,19 @@ public:
 	 *        Therefore, your array will be heapified by the values being pointed to, rather than the pointers' values.
 	 *        The auto-dereferencing behavior does not occur with smart pointers.
 	 */
-	void HeapSort()
+	UE_NODEBUG void HeapSort()
 	{
 		HeapSort(TLess<ElementType>());
 	}
 
-	const ElementAllocatorType& GetAllocatorInstance() const { return AllocatorInstance; }
-	ElementAllocatorType& GetAllocatorInstance() { return AllocatorInstance; }
+	UE_NODEBUG [[nodiscard]] const ElementAllocatorType& GetAllocatorInstance() const
+	{
+		return AllocatorInstance;
+	}
+	UE_NODEBUG [[nodiscard]] ElementAllocatorType& GetAllocatorInstance()
+	{
+		return AllocatorInstance;
+	}
 
 	friend struct TArrayPrivateFriend;
 };
@@ -3633,33 +3958,33 @@ public:
 namespace Freeze
 {
 	template<typename T, typename AllocatorType>
-	void IntrinsicWriteMemoryImage(FMemoryImageWriter& Writer, const TArray<T, AllocatorType>& Object, const FTypeLayoutDesc&)
+	UE_NODEBUG void IntrinsicWriteMemoryImage(FMemoryImageWriter& Writer, const TArray<T, AllocatorType>& Object, const FTypeLayoutDesc&)
 	{
 		Object.WriteMemoryImage(Writer);
 	}
 
 	template<typename T, typename AllocatorType>
-	uint32 IntrinsicUnfrozenCopy(const FMemoryUnfreezeContent& Context, const TArray<T, AllocatorType>& Object, void* OutDst)
+	UE_NODEBUG [[nodiscard]] uint32 IntrinsicUnfrozenCopy(const FMemoryUnfreezeContent& Context, const TArray<T, AllocatorType>& Object, void* OutDst)
 	{
 		Object.CopyUnfrozen(Context, OutDst);
 		return sizeof(Object);
 	}
 
 	template<typename T, typename AllocatorType>
-	uint32 IntrinsicAppendHash(const TArray<T, AllocatorType>* DummyObject, const FTypeLayoutDesc& TypeDesc, const FPlatformTypeLayoutParameters& LayoutParams, FSHA1& Hasher)
+	UE_NODEBUG [[nodiscard]] uint32 IntrinsicAppendHash(const TArray<T, AllocatorType>* DummyObject, const FTypeLayoutDesc& TypeDesc, const FPlatformTypeLayoutParameters& LayoutParams, FSHA1& Hasher)
 	{
 		return AppendHashForNameAndSize(TypeDesc.Name, sizeof(TArray<T, AllocatorType>), Hasher);
 	}
 
 	template<typename T, typename AllocatorType>
-	uint32 IntrinsicGetTargetAlignment(const TArray<T, AllocatorType>* DummyObject, const FTypeLayoutDesc& TypeDesc, const FPlatformTypeLayoutParameters& LayoutParams)
+	UE_NODEBUG [[nodiscard]] uint32 IntrinsicGetTargetAlignment(const TArray<T, AllocatorType>* DummyObject, const FTypeLayoutDesc& TypeDesc, const FPlatformTypeLayoutParameters& LayoutParams)
 	{
 		// Assume alignment of array is drive by pointer
 		return FMath::Min(8u, LayoutParams.MaxFieldAlignment);
 	}
 
 	template<typename T, typename AllocatorType>
-	void IntrinsicToString(const TArray<T, AllocatorType>& Object, const FTypeLayoutDesc& TypeDesc, const FPlatformTypeLayoutParameters& LayoutParams, FMemoryToStringContext& OutContext)
+	UE_NODEBUG void IntrinsicToString(const TArray<T, AllocatorType>& Object, const FTypeLayoutDesc& TypeDesc, const FPlatformTypeLayoutParameters& LayoutParams, FMemoryToStringContext& OutContext)
 	{
 		Object.ToString(LayoutParams, OutContext);
 	}
@@ -3699,13 +4024,15 @@ struct TIsTArray
 //
 // Array operator news.
 //
-template <typename T,typename AllocatorType> void* operator new(size_t Size, TArray<T, AllocatorType>& Array)
+template <typename T,typename AllocatorType>
+UE_NODEBUG void* operator new(size_t Size, TArray<T, AllocatorType>& Array)
 {
 	check(Size == sizeof(T));
 	const auto Index = Array.AddUninitialized();
 	return &Array[Index];
 }
-template <typename T,typename AllocatorType> void* operator new( size_t Size, TArray<T,AllocatorType>& Array, typename TArray<T, AllocatorType>::SizeType Index )
+template <typename T,typename AllocatorType>
+UE_NODEBUG void* operator new(size_t Size, TArray<T,AllocatorType>& Array, typename TArray<T, AllocatorType>::SizeType Index)
 {
 	check(Size == sizeof(T));
 	Array.InsertUninitialized(Index);
@@ -3743,8 +4070,6 @@ struct TArrayPrivateFriend
 			return Ar;
 		}
 
-		check(SerializeNum >= 0);
-
 		if (Ar.IsError() || SerializeNum < 0 || !ensure(!Ar.IsNetArchive() || SerializeNum <= MaxNetArraySerialize))
 		{
 			Ar.SetError();
@@ -3759,7 +4084,15 @@ struct TArrayPrivateFriend
 			// Serialize simple bytes which require no construction or destruction.
 			if ((A.ArrayNum || A.ArrayMax) && Ar.IsLoading())
 			{
-				A.ResizeForCopy(A.ArrayNum, A.ArrayMax);
+				UE::Core::Private::ReallocForCopy<UE::Core::Private::GetAllocatorFlags<AllocatorType>()>(
+					sizeof(ElementType),
+					alignof(ElementType),
+					A.ArrayNum,
+					A.ArrayMax,
+					A.AllocatorInstance,
+					A.ArrayNum,
+					A.ArrayMax
+				);
 			}
 
 			if constexpr (TIsUECoreVariant<ElementType, double>::Value)
@@ -3812,14 +4145,14 @@ struct TArrayPrivateFriend
 
 
 template<typename ElementType, typename AllocatorType>
-FArchive& operator<<(FArchive& Ar, TArray<ElementType, AllocatorType>& A)
+UE_NODEBUG FArchive& operator<<(FArchive& Ar, TArray<ElementType, AllocatorType>& A)
 {
 	return TArrayPrivateFriend::Serialize(Ar, A);
 }
 
 /** Returns a unique hash by combining those of each array element. */
 template<typename InElementType, typename InAllocatorType>
-uint32 GetTypeHash(const TArray<InElementType, InAllocatorType>& A)
+[[nodiscard]] uint32 GetTypeHash(const TArray<InElementType, InAllocatorType>& A)
 {
 	uint32 Hash = 0;
 	for (const InElementType& V : A)

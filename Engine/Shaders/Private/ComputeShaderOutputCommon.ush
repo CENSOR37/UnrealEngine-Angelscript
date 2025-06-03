@@ -10,6 +10,7 @@ COMPILER_ALLOW_CS_DERIVATIVES
 
 #if IS_NANITE_PASS
 MAX_OCCUPANCY
+DISABLE_TARGET_OCCUPANCY_WARNING
 #endif
 
 #include "ShaderOutputCommon.ush"
@@ -28,7 +29,7 @@ uint GetQuadBinning()		{ return GetRootConstant1(); }
 uint GetHighPrecision()		{ return GetRootConstant2(); }
 uint GetDataByteOffset()	{ return GetRootConstant3(); }
 
-#if SUBSTRATE_OPAQUE_DEFERRED
+#if SUBSTRATE_OPAQUE_DEFERRED && SUBTRATE_GBUFFER_FORMAT==1
 	#if SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT != 3
 		#error Substrate SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT has been updated but not the uint MRTs
 	#endif
@@ -40,7 +41,7 @@ uint GetDataByteOffset()	{ return GetRootConstant3(); }
 	#endif
 #endif
 
-FPixelShaderOut ShadePixel(const float2 SVPositionXY, uint QuadIndex, uint PixelWriteMask)
+FPixelShaderOut ShadePixel(const float2 SVPositionXY, uint QuadIndex, uint QuadPixelWriteMask)
 {
 	// Note: Driven by bHighPrecisionGBuffers in GBufferInfo.cpp
 	const bool bHighPrecision = GetHighPrecision() != 0u;
@@ -55,14 +56,20 @@ FPixelShaderOut ShadePixel(const float2 SVPositionXY, uint QuadIndex, uint Pixel
 #endif
 
 	const float4 SvPosition = float4(SVPositionXY, 0.0f, 1.0f);
+	uint EyeIndex = 0;
 
 #if IS_NANITE_PASS && (PIXELSHADEROUTPUT_INTERPOLANTS || PIXELSHADEROUTPUT_BASEPASS)
 	FVertexFactoryInterpolantsVSToPS Interpolants = (FVertexFactoryInterpolantsVSToPS)0;
+	Interpolants.PixelPos = int2(SVPositionXY);
 	Interpolants.ViewIndex = NaniteInterpolants.ViewIndex; // TODO: NANITE_MATERIAL_MULTIVIEW
 
 #if INSTANCED_STEREO
 	// Revisit if we need to support > 1 instanced view or non side-by-side views
 	Interpolants.EyeIndex = (SvPosition.x >= (View.ViewRectMin.x + View.ViewSizeAndInvSize.x)) ? 1 : 0;
+	StereoSetupCS(Interpolants.EyeIndex);
+	EyeIndex = Interpolants.EyeIndex;
+#else
+	StereoSetupCS();
 #endif
 #endif
 
@@ -76,41 +83,29 @@ FPixelShaderOut ShadePixel(const float2 SVPositionXY, uint QuadIndex, uint Pixel
 
 #if PIXELSHADEROUTPUT_BASEPASS
 	FBasePassInterpolantsVSToPS BasePassInterpolants = (FBasePassInterpolantsVSToPS)0;
-	FPixelShaderInOut_MainPS(Interpolants, BasePassInterpolants, PixelShaderIn, PixelShaderOut, PixelWriteMask != 0);
+	FPixelShaderInOut_MainPS(Interpolants, BasePassInterpolants, PixelShaderIn, PixelShaderOut, EyeIndex, QuadPixelWriteMask);
 #endif
 
+#if !SUBSTRATE_ENABLED
 	if (!bHighPrecision)
 	{
 		PixelShaderOut.MRT[3] = float4(LinearToSrgb(PixelShaderOut.MRT[3].rgb), PixelShaderOut.MRT[3].a); // BaseColor is sRGB
 	}
+#endif
 
 	return PixelShaderOut;
 }
 
-#define CONDITIONAL_EXPORT 1
-
 #if SUBSTRATE_OPAQUE_DEFERRED
 
-void ConditionalExport(bool Forced, uint2 PixelPos, FPixelShaderOut ShadedPixel, uint Index)
+void SubstrateExport(uint2 PixelPos, FPixelShaderOut ShadedPixel, uint Index)
 {
-#if CONDITIONAL_EXPORT
-	BRANCH
-	if (Forced || ShadedPixel.SubstrateOutput[Index] != 0)
-#endif
-	{
-		ComputeShadingOutputs.OutTargets[uint3(PixelPos, Index)] = ShadedPixel.SubstrateOutput[Index];
-	}
+	ComputeShadingOutputs.OutTargets[uint3(PixelPos, Index)] = ShadedPixel.SubstrateOutput[Index];
 }
 
-void ConditionalExport(bool Forced, uint2 PixelPos, SUBSTRATE_TOP_LAYER_TYPE TopLayerData)
+void SubstrateExport(uint2 PixelPos, SUBSTRATE_TOP_LAYER_TYPE TopLayerData)
 {
-#if CONDITIONAL_EXPORT
-	BRANCH
-	if (Forced || any(TopLayerData != 0))
-#endif
-	{
-		ComputeShadingOutputs.OutTopLayerTarget[PixelPos] = TopLayerData;
-	}
+	ComputeShadingOutputs.OutTopLayerTarget[PixelPos] = TopLayerData;
 }
 
 #endif
@@ -149,10 +144,15 @@ void ExportPixel(const uint2 PixelPos, FPixelShaderOut ShadedPixel)
 	// MRT2 is precomputed shadow if both velocity and prec shadow are enabled.
 	// After, Substrate top layer data appended. Remaining Substrate outputs are in the 2d array UAV
 
-	ConditionalExport(true,  PixelPos, ShadedPixel, 0);
-	ConditionalExport(false, PixelPos, ShadedPixel, 1);
-	ConditionalExport(false, PixelPos, ShadedPixel, 2);
-	ConditionalExport(true,  PixelPos, ShadedPixel.SubstrateTopLayerData);
+	// Export Substrate data
+	// * We unconditionally write all required MRTs. Because, for instance, simple/fast material encoding can have F0=Diffuse=Black making the second uint be 0 when we DO want to write that data. Same for other encoding types.
+	// * SubstrateTopLayerData is also always exported for the same reason
+	UNROLL 
+	for (uint LayerIt=0; LayerIt<SUBSTRATE_BASE_PASS_MRT_OUTPUT_COUNT; ++LayerIt)
+	{
+		SubstrateExport(PixelPos, ShadedPixel, LayerIt);
+	}
+	SubstrateExport(PixelPos, ShadedPixel.SubstrateTopLayerData);
 
 #else // SUBSTRATE_OPAQUE_DEFERRED
 
@@ -278,14 +278,40 @@ void MainCS(
 	}
 	else
 	{
-		const uint PackedElement= NaniteShading.ShadingBinData.Load(DataByteOffset + (ShadingBinMeta.z * 4 + ElementIndex * 4));
-		PixelPos				= uint2(BitFieldExtractU32(PackedElement, 13, 0), BitFieldExtractU32(PackedElement, 13, 13));
-		VRSShift				= uint2(BitFieldExtractU32(PackedElement, 1, 26), BitFieldExtractU32(PackedElement, 1, 27));
-		PixelWriteMask			= PackedElement >> 28;
-		HelperLaneCount		= 0;
+		// See format description in PackShadingPixel(...)
+		uint PackedElement = NaniteShading.ShadingBinData.Load(DataByteOffset + (ShadingBinMeta.z * 4 + ElementIndex * 4));
+		
+		VRSShift = uint2(BitFieldExtractU32(PackedElement, 1, 30), BitFieldExtractU32(PackedElement, 1, 31));
+
+		PackedElement = (PackedElement & 0x3FFFFFFFu);		// Clear VRSShift bits so they don't become part of PixelWriteMask
+		PackedElement = PackedElement << VRSShift.x;		// Add implicit low zero bit if this is a VRS coarse offset (13 -> 14 bit value)
+		PixelPos.x = PackedElement & 0x3fff;				// 14 bit result
+		
+		PackedElement = PackedElement >> 14;				// Advance to next packed data member
+		PackedElement = PackedElement << VRSShift.y;		// Add implicit low zero bit if this is a VRS coarse offset (13 -> 14 bit value)
+		PixelPos.y = PackedElement & 0x3fff;				// 14 bit result
+		
+		PixelWriteMask = PackedElement >> 14;				// Advance to next packed data member, and store it out
+
+		HelperLaneCount = 0;
 	}
 
+#if 0
+	// The VRS shift into coarse pixel center causes mismatches between
+	// SvPosition used for base pass shading vs raster. Base pass shading
+	// could follow the barycentrics approached used by raster to match,
+	// but this would be a pretty significant cost compared to how it currently
+	// works. While ignoring the shift does not exactly match HW VRS,
+	// it doesn't seem super important outside of a direct A/B test.
 	const float2 SVPositionXY = PixelPos + ((1u << VRSShift) * 0.5f);
+#elif 0
+	// Always shade as top-left. For VRS this could be outside the rasterized triangle.
+	const float2 SVPositionXY = PixelPos + 0.5f;
+#else
+	// Centroid-like sampling. Move the sampling point to the center of the first live pixel.
+	const uint WriteMaskFirstIndex = PixelWriteMask ? firstbitlow(PixelWriteMask) : 0u;	// PixelWriteMask can be 0 in quad mode.
+	const float2 SVPositionXY = PixelPos + int2(WriteMaskFirstIndex & 1, (WriteMaskFirstIndex >> 1) & 1) + 0.5f;
+#endif
 
 #if WORKGRAPH_NODE
 	// Fix for GPU hang. Without this a lack of out of bounds checking in Work Graph shaders causes out of bounds access of VisBuffer.

@@ -22,6 +22,14 @@ struct FDisplayClusterViewport_PreviewSettings
 	bool bPreviewInGameEnable = false;
 	bool bPreviewInGameRenderFrustum = false;
 
+	/** Enables the use of 'HoldoutComposite' plugin for the preview rendering. */
+	bool bPreviewEnableHoldoutComposite = true;
+
+	/** Enable TemporalAA/TSR in preview.
+	* Increases memory consumption. This will impact editor performance.
+	*/
+	bool bPreviewEnableTSR = false;
+
 	// Preview uses techvis mode for rendering
 	bool bEnablePreviewTechvis = false;
 
@@ -32,6 +40,9 @@ struct FDisplayClusterViewport_PreviewSettings
 	// In a scene, PostProcess always renders on top of the preview textures.
 	// But in it, PostProcess is also rendered with the flag turned off.
 	bool bPreviewEnablePostProcess = false;
+
+	// Enable OCIO on preview
+	bool bPreviewEnableOCIO = false;
 
 	// Show overlay material on the preview mesh when preview rendering is enabled (UMeshComponent::OverlayMaterial)
 	bool bPreviewEnableOverlayMaterial = true;

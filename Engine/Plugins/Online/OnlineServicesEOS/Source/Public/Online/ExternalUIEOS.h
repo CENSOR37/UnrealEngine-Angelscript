@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "Online/ExternalUIEOSGS.h"
 
 #if defined(EOS_PLATFORM_BASE_FILE_NAME)
@@ -18,19 +17,18 @@ struct FExternalUIEOSConfig
 	bool bShowLoginUIEnabled = true;
 };
 
-class FOnlineServicesEOS;
+class FOnlineServicesEpicCommon;
 
-class ONLINESERVICESEOS_API FExternalUIEOS : public FExternalUIEOSGS
+class FExternalUIEOS : public FExternalUIEOSGS
 {
 public:
 	using Super = FExternalUIEOSGS;
 
-	FExternalUIEOS(FOnlineServicesEOS& InOwningSubsystem);
-	virtual void Initialize() override;
-	virtual void UpdateConfig() override;
-	virtual void PreShutdown() override;
-	virtual TOnlineAsyncOpHandle<FExternalUIShowLoginUI> ShowLoginUI(FExternalUIShowLoginUI::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FExternalUIShowFriendsUI> ShowFriendsUI(FExternalUIShowFriendsUI::Params&& Params) override;
+	ONLINESERVICESEOS_API FExternalUIEOS(FOnlineServicesEpicCommon& InOwningSubsystem);
+	ONLINESERVICESEOS_API virtual void Initialize() override;
+	ONLINESERVICESEOS_API virtual void UpdateConfig() override;
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FExternalUIShowLoginUI> ShowLoginUI(FExternalUIShowLoginUI::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FExternalUIShowFriendsUI> ShowFriendsUI(FExternalUIShowFriendsUI::Params&& Params) override;
 
 protected:
 	/** Handle to EOS UI */

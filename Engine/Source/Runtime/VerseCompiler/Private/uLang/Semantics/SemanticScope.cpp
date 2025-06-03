@@ -17,6 +17,11 @@
 #include "uLang/Semantics/TypeVariable.h"
 #include "uLang/Semantics/VisitStamp.h"
 
+#ifdef _MSC_VER
+// needed for alloca, with arm64
+#include <malloc.h>
+#endif
+
 namespace uLang
 {
 
@@ -228,6 +233,19 @@ const CLogicalScope& CScope::GetLogicalScope() const
 
         Scope = Scope->_Parent;
     }
+}
+
+uLang::CLogicalScope* CScope::GetEnclosingClassOrInterface()
+{
+    for (CScope* Scope = this; Scope; Scope = Scope->_Parent)
+    {
+        if (Scope->_Kind == EKind::Class || Scope->_Kind == EKind::Interface)
+        {
+            return static_cast<CLogicalScope*>(Scope);
+        }
+    }
+
+    return nullptr;
 }
 
 bool CScope::IsSameOrChildOf(const CScope* Other) const
@@ -601,21 +619,21 @@ bool CScope::CanAccess(const CDefinition& Definition, const SAccessLevel& Defini
         return false;
     }
 
-    auto GetScopeClass = [](const CScope* Scope) -> const CClass*
+    auto GetScopeClassOrInterface = [](const CScope* Scope) -> const CLogicalScope*
     {
-        const CClass* CallingClass = nullptr;
+        const CLogicalScope* CallingScope = nullptr;
         const CScope* QueryingScope = Scope;
         while (QueryingScope)
         {
-            if (QueryingScope->GetKind() == CScope::EKind::Class)
+            if (QueryingScope->GetKind() == Cases<CScope::EKind::Class, CScope::EKind::Interface>)
             {
-                CallingClass = static_cast<const CClass*>(QueryingScope);
+                CallingScope = static_cast<const CLogicalScope*>(QueryingScope);
                 break;
             }
             QueryingScope = QueryingScope->GetParentScope();
         }
 
-        return CallingClass;
+        return CallingScope;
     };
 
     switch (DefinitionAccessLevel._Kind)
@@ -645,17 +663,36 @@ bool CScope::CanAccess(const CDefinition& Definition, const SAccessLevel& Defini
     }
     case SAccessLevel::EKind::Protected:
     {
-        const CClass* ReferencingClass = GetScopeClass(this);
-
-        // Must be in same class or subclass
-        return ReferencingClass
-            && DefinitionScope.GetKind() == CScope::EKind::Class
-            && ReferencingClass->IsClass(*static_cast<const CClass*>(&DefinitionScope));
+        const CLogicalScope* ReferencingScope = GetScopeClassOrInterface(this);
+        if (ReferencingScope == nullptr)
+        {
+            return false;
+        }
+            
+        if (ReferencingScope->GetKind() == CScope::EKind::Class)
+        {
+            if (DefinitionScope.GetKind() == CScope::EKind::Class)
+            {
+                return static_cast<const CClass*>(ReferencingScope)->IsClass(*static_cast<const CClass*>(&DefinitionScope));
+            }
+            if (DefinitionScope.GetKind() == CScope::EKind::Interface)
+            {
+                return static_cast<const CClass*>(ReferencingScope)->ImplementsInterface(*static_cast<const CInterface*>(&DefinitionScope));
+            }
+        }
+        else if (ReferencingScope->GetKind() == CScope::EKind::Interface)
+        {
+            if (DefinitionScope.GetKind() == CScope::EKind::Interface)
+            {
+                return static_cast<const CInterface*>(ReferencingScope)->IsInterface(*static_cast<const CInterface*>(&DefinitionScope));
+            }
+        }
+        return false;
     }
     case SAccessLevel::EKind::Private:
     {
-        // Must be in same class
-        return GetScopeClass(this) == &DefinitionScope;
+        // Must be in same class or interface
+        return GetScopeClassOrInterface(this) == &DefinitionScope;
     }
     case SAccessLevel::EKind::EpicInternal:
     {
@@ -791,6 +828,18 @@ void CLogicalScope::SetRevision(SemanticRevision Revision)
     }
 }
 
+const CDefinition* CLogicalScope::FindOverrideFor(const CDefinition& Definition) const
+{
+    for (const uLang::CDefinition* LocalDefinition : GetDefinitions())
+    {
+        if (LocalDefinition->GetOverriddenDefinition() == &Definition)
+        {
+            return LocalDefinition;
+        }
+    }
+    return nullptr;
+}
+
 SQualifier CLogicalScope::AsQualifier() const
 {
     if (IsControlScope())
@@ -799,7 +848,7 @@ SQualifier CLogicalScope::AsQualifier() const
     }
     else if (const CTypeBase* Scope = ScopeAsType())
     {
-        return SQualifier::NominalType(*static_cast<const CNominalType*>(Scope));
+        return SQualifier::NominalType(Scope->GetNormalType().AsNominalType());
     }
     else
     {

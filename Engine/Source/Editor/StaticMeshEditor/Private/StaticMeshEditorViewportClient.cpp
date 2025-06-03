@@ -95,16 +95,10 @@ FStaticMeshEditorViewportClient::FStaticMeshEditorViewportClient(TWeakPtr<IStati
 	AdvancedPreviewScene = static_cast<FAdvancedPreviewScene*>(PreviewScene);
 
 	SetPreviewMesh(InPreviewStaticMesh, InPreviewStaticMeshComponent);
-
-	// Register delegate to update the show flags when the post processing is turned on or off
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().AddRaw(this, &FStaticMeshEditorViewportClient::OnAssetViewerSettingsChanged);
-	// Set correct flags according to current profile settings
-	SetAdvancedShowFlagsForScene(UAssetViewerSettings::Get()->Profiles[GetMutableDefault<UEditorPerProjectUserSettings>()->AssetViewerProfileIndex].bPostProcessingEnabled);
 }
 
 FStaticMeshEditorViewportClient::~FStaticMeshEditorViewportClient()
 {
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().RemoveAll(this);
 }
 
 void FStaticMeshEditorViewportClient::Tick(float DeltaSeconds)
@@ -173,47 +167,50 @@ bool FStaticMeshEditorViewportClient::InputWidgetDelta( FViewport* InViewport, E
 	{
 		if (CurrentAxis != EAxisList::None)
 		{
-			UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSocket();
-			if(SelectedSocket)
+			const TArray<UStaticMeshSocket*> SelectedSockets = StaticMeshEditorPtr.Pin()->GetSelectedSockets();
+			if (SelectedSockets.Num())
 			{
-				FProperty* ChangedProperty = NULL;
-				const UE::Widget::EWidgetMode MoveMode = GetWidgetMode();
-				if(MoveMode == UE::Widget::WM_Rotate)
+				for (UStaticMeshSocket* SelectedSocket : SelectedSockets)
 				{
-					ChangedProperty = FindFProperty<FProperty>( UStaticMeshSocket::StaticClass(), "RelativeRotation" );
-					SelectedSocket->PreEditChange(ChangedProperty);
+					FProperty* ChangedProperty = NULL;
+					const UE::Widget::EWidgetMode MoveMode = GetWidgetMode();
+					if (MoveMode == UE::Widget::WM_Rotate)
+					{
+						ChangedProperty = FindFProperty<FProperty>(UStaticMeshSocket::StaticClass(), "RelativeRotation");
+						SelectedSocket->PreEditChange(ChangedProperty);
 
-					FRotator CurrentRot = SelectedSocket->RelativeRotation;
-					FRotator SocketWinding, SocketRotRemainder;
-					CurrentRot.GetWindingAndRemainder(SocketWinding, SocketRotRemainder);
+						const FRotator CurrentRot = SelectedSocket->RelativeRotation;
+						FRotator SocketWinding, SocketRotRemainder;
+						CurrentRot.GetWindingAndRemainder(SocketWinding, SocketRotRemainder);
 
-					const FQuat ActorQ = SocketRotRemainder.Quaternion();
-					const FQuat DeltaQ = Rot.Quaternion();
-					const FQuat ResultQ = DeltaQ * ActorQ;
-					const FRotator NewSocketRotRem = FRotator( ResultQ );
-					FRotator DeltaRot = NewSocketRotRem - SocketRotRemainder;
-					DeltaRot.Normalize();
+						const FQuat ActorQ = SocketRotRemainder.Quaternion();
+						const FQuat DeltaQ = Rot.Quaternion();
+						const FQuat ResultQ = DeltaQ * ActorQ;
+						const FRotator NewSocketRotRem = FRotator(ResultQ);
+						FRotator DeltaRot = NewSocketRotRem - SocketRotRemainder;
+						DeltaRot.Normalize();
 
-					SelectedSocket->RelativeRotation += DeltaRot;
-					SelectedSocket->RelativeRotation = SelectedSocket->RelativeRotation.Clamp();
+						SelectedSocket->RelativeRotation += DeltaRot;
+						SelectedSocket->RelativeRotation = SelectedSocket->RelativeRotation.Clamp();
+					}
+					else if (MoveMode == UE::Widget::WM_Translate)
+					{
+						ChangedProperty = FindFProperty<FProperty>(UStaticMeshSocket::StaticClass(), "RelativeLocation");
+						SelectedSocket->PreEditChange(ChangedProperty);
+
+						//FRotationMatrix SocketRotTM( SelectedSocket->RelativeRotation );
+						//FVector SocketMove = SocketRotTM.TransformVector( Drag );
+
+						SelectedSocket->RelativeLocation += Drag;
+					}
+					if (ChangedProperty)
+					{
+						FPropertyChangedEvent PropertyChangedEvent(ChangedProperty);
+						SelectedSocket->PostEditChangeProperty(PropertyChangedEvent);
+					}
+
+					StaticMeshEditorPtr.Pin()->GetStaticMesh()->MarkPackageDirty();
 				}
-				else if(MoveMode == UE::Widget::WM_Translate)
-				{
-					ChangedProperty = FindFProperty<FProperty>( UStaticMeshSocket::StaticClass(), "RelativeLocation" );
-					SelectedSocket->PreEditChange(ChangedProperty);
-
-					//FRotationMatrix SocketRotTM( SelectedSocket->RelativeRotation );
-					//FVector SocketMove = SocketRotTM.TransformVector( Drag );
-
-					SelectedSocket->RelativeLocation += Drag;
-				}
-				if ( ChangedProperty )
-				{			
-					FPropertyChangedEvent PropertyChangedEvent( ChangedProperty );
-					SelectedSocket->PostEditChangeProperty(PropertyChangedEvent);
-				}
-
-				StaticMeshEditorPtr.Pin()->GetStaticMesh()->MarkPackageDirty();
 			}
 			else
 			{
@@ -253,8 +250,8 @@ void FStaticMeshEditorViewportClient::TrackingStarted( const struct FInputEventS
 	if( !bManipulating && bIsDraggingWidget && !bTrackingHandledExternally)
 	{
 		Widget->SetSnapEnabled(true);
-		const UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSocket();
-		if (SelectedSocket)
+		const TArray<UStaticMeshSocket*> SelectedSockets = StaticMeshEditorPtr.Pin()->GetSelectedSockets();
+		if (SelectedSockets.Num())
 		{
 			FText TransText;
 			if( GetWidgetMode() == UE::Widget::WM_Rotate )
@@ -269,7 +266,7 @@ void FStaticMeshEditorViewportClient::TrackingStarted( const struct FInputEventS
 					if ( bAltDown )
 					{
 						// Rather than moving/rotating the selected socket, copy it and move the copy instead
-						StaticMeshEditorPtr.Pin()->DuplicateSelectedSocket();
+						StaticMeshEditorPtr.Pin()->DuplicateSelectedSockets();
 					}
 				}
 
@@ -329,7 +326,7 @@ UE::Widget::EWidgetMode FStaticMeshEditorViewportClient::GetWidgetMode() const
 	{
 		return ModeTools->GetWidgetMode();
 	}
-	else if(StaticMeshEditorPtr.Pin()->GetSelectedSocket())
+	else if (StaticMeshEditorPtr.Pin()->HasSelectedSockets())
 	{
 		return WidgetMode;
 	}
@@ -369,11 +366,7 @@ bool FStaticMeshEditorViewportClient::CanSetWidgetMode(UE::Widget::EWidgetMode N
 		}
 		else if (NewMode != UE::Widget::WM_Scale)	// Sockets don't support scaling
 		{
-			const UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSocket();
-			if (SelectedSocket)
-			{
-				return true;
-			}
+			return StaticMeshEditorPtr.Pin()->HasSelectedSockets();
 		}
 	}
 	return false;
@@ -383,9 +376,9 @@ bool FStaticMeshEditorViewportClient::CanCycleWidgetMode() const
 {
 	if (!Widget->IsDragging())
 	{
-		const UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSocket();
+		const bool bHasSelectedSockets = StaticMeshEditorPtr.Pin()->HasSelectedSockets();
 		const bool bSelectedPrim = StaticMeshEditorPtr.Pin()->HasSelectedPrims();
-		if ((SelectedSocket || bSelectedPrim || IsCustomModeUsingWidget()))
+		if ((bHasSelectedSockets || bSelectedPrim || IsCustomModeUsingWidget()))
 		{
 			return true;
 		}
@@ -410,8 +403,9 @@ FVector FStaticMeshEditorViewportClient::GetWidgetLocation() const
 	{
 		return ModeTools->GetWidgetLocation();
 	}
-	else if (const UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSocket())
+	else if (StaticMeshEditorPtr.Pin()->HasSelectedSockets())
 	{
+		const UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSockets()[0];
 		FMatrix SocketTM;
 		SelectedSocket->GetSocketMatrix(SocketTM, StaticMeshComponent);
 
@@ -438,12 +432,12 @@ FMatrix FStaticMeshEditorViewportClient::GetWidgetCoordSystem() const
 		return ModeTools->GetCustomInputCoordinateSystem();
 	}
 
-	if(const UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSocket())
+	if (StaticMeshEditorPtr.Pin()->HasSelectedSockets())
 	{
 		//FMatrix SocketTM;
 		//SelectedSocket->GetSocketMatrix(SocketTM, StaticMeshComponent);
-
-		return FRotationMatrix( SelectedSocket->RelativeRotation );
+		const UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSockets()[0];
+		return FRotationMatrix(SelectedSocket->RelativeRotation);
 	}
 
 	FTransform PrimTransform = FTransform::Identity;
@@ -502,8 +496,11 @@ void FStaticMeshEditorViewportClient::Draw(const FSceneView* View,FPrimitiveDraw
 		return;
 	}
 
+	UBodySetup* MeshBodySetup = StaticMesh->GetBodySetup();
+	const bool bHasCookedPhysicsState = MeshBodySetup && !MeshBodySetup->bNeverNeedsCookedCollisionData;
+
 	// Draw simple shapes if we are showing simple, or showing complex but using simple as complex
-	if (StaticMesh->GetBodySetup() && (bShowSimpleCollision || (bShowComplexCollision && StaticMesh->GetBodySetup()->CollisionTraceFlag == ECollisionTraceFlag::CTF_UseSimpleAsComplex)))
+	if (StaticMesh->GetBodySetup() && bHasCookedPhysicsState && (bShowSimpleCollision || (bShowComplexCollision && StaticMesh->GetBodySetup()->CollisionTraceFlag == ECollisionTraceFlag::CTF_UseSimpleAsComplex)))
 	{
 		// Ensure physics mesh is created before we try and draw it
 		StaticMesh->GetBodySetup()->CreatePhysicsMeshes();
@@ -582,7 +579,7 @@ void FStaticMeshEditorViewportClient::Draw(const FSceneView* View,FPrimitiveDraw
 		}
 	}
 
-	if (bShowComplexCollision && StaticMesh->ComplexCollisionMesh && StaticMesh->GetBodySetup()->CollisionTraceFlag != ECollisionTraceFlag::CTF_UseSimpleAsComplex)
+	if (bShowComplexCollision && bHasCookedPhysicsState && StaticMesh->ComplexCollisionMesh && StaticMesh->GetBodySetup()->CollisionTraceFlag != ECollisionTraceFlag::CTF_UseSimpleAsComplex)
 	{
 		const FColor UnselectedColor(0, 0, 125);
 
@@ -593,17 +590,20 @@ void FStaticMeshEditorViewportClient::Draw(const FSceneView* View,FPrimitiveDraw
 
 	if( bShowSockets )
 	{
-		const FColor SocketColor = FColor(255, 128, 128);
+		const FColor UnselectedSocketColor = FColor(255, 128, 128);
+		const FColor SelectedSocketColor = FColor(255, 220, 220);
 
 		for(int32 i=0; i < StaticMesh->Sockets.Num(); i++)
 		{
 			UStaticMeshSocket* Socket = StaticMesh->Sockets[i];
 			if(Socket)
 			{
+				const bool bIsSocketSelected = StaticMeshEditor->GetSelectedSockets().Contains(Socket);
+
 				FMatrix SocketTM;
 				Socket->GetSocketMatrix(SocketTM, StaticMeshComponent);
 				PDI->SetHitProxy( new HSMESocketProxy(i) );
-				DrawWireDiamond(PDI, SocketTM, 5.f, SocketColor, SDPG_Foreground);
+				DrawWireDiamond(PDI, SocketTM, 5.f, bIsSocketSelected ? SelectedSocketColor : UnselectedSocketColor, SDPG_Foreground);
 				PDI->SetHitProxy( NULL );
 			}
 		}
@@ -750,7 +750,7 @@ void FStaticMeshEditorViewportClient::DrawCanvas(FViewport& InViewport, FSceneVi
 {
 	auto StaticMeshEditor = StaticMeshEditorPtr.Pin();
 	auto StaticMeshEditorViewport = StaticMeshEditorViewportPtr.Pin();
-	if (!StaticMeshEditor.IsValid() || !StaticMeshEditorViewport.IsValid())
+	if (!StaticMeshEditor.IsValid() || !StaticMeshEditorViewport.IsValid() || !StaticMesh || StaticMesh->IsCompiling())
 	{
 		return;
 	}
@@ -778,8 +778,7 @@ void FStaticMeshEditorViewportClient::DrawCanvas(FViewport& InViewport, FSceneVi
 					FCanvasTextItem TextItem(FVector2D(XPos, YPos), FText::FromString(Socket->SocketName.ToString()), GEngine->GetSmallFont(), FLinearColor(FColor(255, 196, 196)));
 					Canvas.DrawItem(TextItem);
 
-					const UStaticMeshSocket* SelectedSocket = StaticMeshEditor->GetSelectedSocket();
-					if (bManipulating && SelectedSocket == Socket)
+					if (bManipulating && StaticMeshEditor->GetSelectedSockets().Contains(Socket))
 					{
 						//Figure out the text height
 						FTextSizingParameters Parameters(GEngine->GetSmallFont(), 1.0f, 1.0f);
@@ -882,23 +881,49 @@ void FStaticMeshEditorViewportClient::DrawCanvas(FViewport& InViewport, FSceneVi
 	const FText StaticMeshTriangleCount = FText::AsNumber(StaticMeshEditorPtr.Pin()->GetNumTriangles(CurrentLODLevel));
 	const FText StaticMeshVertexCount = FText::AsNumber(StaticMeshEditorPtr.Pin()->GetNumVertices(CurrentLODLevel));
 
-	if (StaticMesh->IsNaniteEnabled())
+	if (StaticMesh->IsNaniteEnabled() && StaticMesh->GetRenderData())
 	{
-		if (StaticMesh->GetRenderData())
+		const Nanite::FResources& Resources = *StaticMesh->GetRenderData()->NaniteResourcesPtr.Get();
+		if (Resources.RootData.Num() > 0)
 		{
-			const Nanite::FResources& Resources = *StaticMesh->GetRenderData()->NaniteResourcesPtr.Get();
-			if (Resources.RootData.Num() > 0)
+			// Nanite Mesh Information
+			const FText NaniteTriangleCount = FText::AsNumber(Resources.NumInputTriangles);
+			const FText NaniteVertexCount = FText::AsNumber(Resources.NumInputVertices);
+
+			TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "Nanite_Triangles_F", "Nanite Triangles:  {0}"), NaniteTriangleCount));
+			TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "Nanite_Vertices_F", "Nanite Vertices:  {0}"), NaniteVertexCount));
+
+			// Fallback Mesh Information
+			TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "Fallback_Triangles_F", "Fallback Triangles:  {0}"), StaticMeshTriangleCount));
+			TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "Fallback_Vertices_F", "Fallback Vertices:  {0}"), StaticMeshVertexCount));
+
+			// Ray Tracing Fallback Mesh Information
+			const FStaticMeshRayTracingProxy* RayTracingProxy = StaticMesh->GetRenderData()->RayTracingProxy;
+			if (RayTracingProxy && !RayTracingProxy->bUsingRenderingLODs && RayTracingProxy->LODs.Num() > 0)
 			{
-				// Nanite Mesh Information
-				const FText NaniteTriangleCount = FText::AsNumber(Resources.NumInputTriangles);
-				const FText NaniteVertexCount = FText::AsNumber(Resources.NumInputVertices);
+				const int32 PreviewLODIndex = FMath::Clamp(RayTracingProxy->PreviewLODLevel, 0, RayTracingProxy->LODs.Num() - 1);
+				const FStaticMeshRayTracingProxyLOD& PreviewLOD = RayTracingProxy->LODs[PreviewLODIndex];
+				const FStaticMeshVertexBuffers* VertexBuffers = RayTracingProxy->LODs[PreviewLODIndex].VertexBuffers;
+				const FRawStaticIndexBuffer* IndexBuffer = RayTracingProxy->LODs[PreviewLODIndex].IndexBuffer;
 
-				TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "Nanite_Triangles_F", "Nanite Triangles:  {0}"), NaniteTriangleCount));
-				TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "Nanite_Vertices_F", "Nanite Vertices:  {0}"), NaniteVertexCount));
+				uint32 RayTracingFallbackTriangleCount = 0;
+				uint32 RayTracingFallbackVertexCount = 0;
 
-				// Fallback Mesh Information
-				TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "Fallback_Triangles_F", "Fallback Triangles:  {0}"), StaticMeshTriangleCount));
-				TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "Fallback_Vertices_F", "Fallback Vertices:  {0}"), StaticMeshVertexCount));
+				if (VertexBuffers && IndexBuffer)
+				{
+					RayTracingFallbackTriangleCount = IndexBuffer->GetNumIndices() / 3;
+					RayTracingFallbackVertexCount = VertexBuffers->PositionVertexBuffer.GetNumVertices();
+				}
+
+				if (RayTracingFallbackTriangleCount > 0 && RayTracingFallbackVertexCount > 0)
+				{
+					TextItems.Emplace(FText::Format(
+						NSLOCTEXT("UnrealEd", "RayTracingFallback_Triangles_F", "Ray Tracing Fallback Triangles:  {0}"),
+						FText::AsNumber(RayTracingFallbackTriangleCount)));
+					TextItems.Emplace(FText::Format(
+						NSLOCTEXT("UnrealEd", "RayTracingFallback_Vertices_F", "Ray Tracing Fallback Vertices:  {0}"),
+						FText::AsNumber(RayTracingFallbackVertexCount)));
+				}
 			}
 		}
 	}
@@ -938,7 +963,13 @@ void FStaticMeshEditorViewportClient::DrawCanvas(FViewport& InViewport, FSceneVi
 	// Show the number of collision primitives
 	if (StaticMesh->GetBodySetup())
 	{
-		TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "NumPrimitives_F", "Num Collision Primitives:  {0}"), FText::AsNumber(StaticMesh->GetBodySetup()->AggGeom.GetElementCount())));
+		UBodySetup* MeshBodySetup = StaticMesh->GetBodySetup();
+		TextItems.Emplace(FText::Format(NSLOCTEXT("UnrealEd", "NumPrimitives_F", "Num Collision Primitives:  {0}"), FText::AsNumber(MeshBodySetup->AggGeom.GetElementCount())));
+
+		if(MeshBodySetup->bNeverNeedsCookedCollisionData)
+		{
+			TextItems.Emplace(NSLOCTEXT("UnrealEd", "NumPrimitivesCookWarning", "\tbNeverNeedsCookedCollisionData Enabled, no collision data will be used."), true);
+		}
 	}
 
 	// Estimated compressed size
@@ -970,7 +1001,7 @@ void FStaticMeshEditorViewportClient::DrawCanvas(FViewport& InViewport, FSceneVi
 		Canvas.DrawShadowedText(static_cast<float>(X), static_cast<float>(Y), Message, GetStatsFont(), FLinearColor(1.0, 0.05, 0.05, 1.0));
 	}
 
-	if (bDrawUVs && StaticMesh->GetRenderData()->LODResources.Num() > 0)
+	if (bDrawUVs && StaticMesh->GetRenderData() && StaticMesh->GetRenderData()->LODResources.Num() > 0)
 	{
 		const int32 YPos = 160;
 		DrawUVsForMesh(Viewport, &Canvas, YPos);
@@ -1006,20 +1037,20 @@ bool FStaticMeshEditorViewportClient::InputKey(const FInputKeyEventArgs& EventAr
 	return bHandled;
 }
 
-bool FStaticMeshEditorViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId DeviceId, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
+bool FStaticMeshEditorViewportClient::InputAxis(const FInputKeyEventArgs& Args)
 {
 	bool bResult = true;
 	
 	if (!bDisableInput)
 	{
-		bResult = AdvancedPreviewScene->HandleViewportInput(InViewport, DeviceId, Key, Delta, DeltaTime, NumSamples, bGamepad);
+		bResult = AdvancedPreviewScene->HandleViewportInput(Args.Viewport, Args.InputDevice, Args.Key, Args.AmountDepressed, Args.DeltaTime, Args.NumSamples, Args.IsGamepad());
 		if (bResult)
 		{
 			Invalidate();
 		}
 		else
 		{
-			bResult = FEditorViewportClient::InputAxis(InViewport, DeviceId, Key, Delta, DeltaTime, NumSamples, bGamepad);
+			bResult = FEditorViewportClient::InputAxis(Args);
 		}
 	}
 
@@ -1049,7 +1080,22 @@ void FStaticMeshEditorViewportClient::ProcessClick(class FSceneView& InView, cla
 
 			if(Socket)
 			{
-				StaticMeshEditorPtr.Pin()->SetSelectedSocket(Socket);
+				if (!bCtrlDown)
+				{
+					StaticMeshEditorPtr.Pin()->SetSelectedSocket(Socket);
+				}
+				else
+				{
+					//Select the socket if it is unselected and vice versa
+					if (StaticMeshEditorPtr.Pin()->GetSelectedSockets().Contains(Socket))
+					{
+						StaticMeshEditorPtr.Pin()->RemoveSelectedSocket(Socket);
+					}
+					else
+					{
+						StaticMeshEditorPtr.Pin()->AddSelectedSocket(Socket);
+					}
+				}
 			}
 
 			ClearSelectedSockets = false;
@@ -1084,9 +1130,9 @@ void FStaticMeshEditorViewportClient::ProcessClick(class FSceneView& InView, cla
 		}
 		else if (IsShowSocketsChecked() && HitProxy->IsA(HSMEVertexProxy::StaticGetType()))
 		{
-			UStaticMeshSocket* Socket = StaticMeshEditorPtr.Pin()->GetSelectedSocket();
+			TArray<UStaticMeshSocket*> Sockets = StaticMeshEditorPtr.Pin()->GetSelectedSockets();
 
-			if (Socket)
+			for (UStaticMeshSocket* Socket : Sockets)
 			{
 				HSMEVertexProxy* VertexProxy = (HSMEVertexProxy*)HitProxy;
 				TSharedPtr<IStaticMeshEditor> StaticMeshEditor = StaticMeshEditorPtr.Pin();
@@ -1330,7 +1376,7 @@ void FStaticMeshEditorViewportClient::ProcessClick(class FSceneView& InView, cla
 		}
 	}
 
-	if (ClearSelectedSockets && StaticMeshEditorPtr.Pin()->GetSelectedSocket())
+	if (ClearSelectedSockets && StaticMeshEditorPtr.Pin()->HasSelectedSockets())
 	{
 		StaticMeshEditorPtr.Pin()->SetSelectedSocket(NULL);
 	}
@@ -1379,31 +1425,6 @@ void FStaticMeshEditorViewportClient::PerspectiveCameraMoved()
 		);
 
 	ToggleOrbitCamera(bWasOrbit);
-}
-
-void FStaticMeshEditorViewportClient::OnAssetViewerSettingsChanged(const FName& InPropertyName)
-{
-	if (InPropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bPostProcessingEnabled) || InPropertyName == NAME_None)
-	{
-		UAssetViewerSettings* Settings = UAssetViewerSettings::Get();
-		const int32 ProfileIndex = AdvancedPreviewScene->GetCurrentProfileIndex();
-		if (Settings->Profiles.IsValidIndex(ProfileIndex))
-		{
-			SetAdvancedShowFlagsForScene(Settings->Profiles[ProfileIndex].bPostProcessingEnabled);
-		}		
-	}
-}
-
-void FStaticMeshEditorViewportClient::SetAdvancedShowFlagsForScene(const bool bAdvancedShowFlags)
-{	
-	if (bAdvancedShowFlags)
-	{
-		EngineShowFlags.EnableAdvancedFeatures();
-	}
-	else
-	{
-		EngineShowFlags.DisableAdvancedFeatures();
-	}
 }
 
 void FStaticMeshEditorViewportClient::UpdateSimpleCollisionDisplay()

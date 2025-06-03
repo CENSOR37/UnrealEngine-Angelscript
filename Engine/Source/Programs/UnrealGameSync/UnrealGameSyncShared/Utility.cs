@@ -488,6 +488,24 @@ namespace UnrealGameSync
 			}
 		}
 
+		public static async Task<int> ExecuteProcessAsync(string fileName, string? workingDir, string commandLine, Action<string> outputLine, IReadOnlyDictionary<string, string>? env = null, CancellationToken cancellationToken = default)
+		{
+			using (ManagedProcessGroup newProcessGroup = new ManagedProcessGroup())
+			using (ManagedProcess newProcess = new ManagedProcess(newProcessGroup, fileName, commandLine, workingDir, env, null, ProcessPriorityClass.Normal))
+			{
+				for (; ; )
+				{
+					string? line = await newProcess.ReadLineAsync(cancellationToken);
+					if (line == null)
+					{
+						await newProcess.WaitForExitAsync(cancellationToken);
+						return newProcess.ExitCode;
+					}
+					outputLine(line);
+				}
+			}
+		}
+
 		public static async Task<int> ExecuteProcessAsync(string fileName, string? workingDir, string commandLine, Action<string> outputLine, CancellationToken cancellationToken)
 		{
 			using (ManagedProcessGroup newProcessGroup = new ManagedProcessGroup())
@@ -627,9 +645,9 @@ namespace UnrealGameSync
 			}
 		}
 
-		private static void AddLocalConfigPaths_WithExtensionDirs(DirectoryInfo baseDir, string relativePath, string fileName, List<FileInfo> files)
+		private static void AddLocalConfigPaths_WithExtensionDirs(DirectoryInfo? baseDir, string relativePath, string fileName, List<FileInfo> files)
 		{
-			if (baseDir.Exists)
+			if (baseDir != null && baseDir.Exists)
 			{
 				AddLocalConfigPaths_WithSubFolders(new DirectoryInfo(Path.Combine(baseDir.FullName, relativePath)), fileName, files);
 
@@ -662,6 +680,10 @@ namespace UnrealGameSync
 			{
 				AddLocalConfigPaths_WithExtensionDirs(projectFile.Directory!, "Build", "UnrealGameSync.ini", searchPaths);
 			}
+			else if (projectFile.Name.EndsWith(".uefnproject", StringComparison.OrdinalIgnoreCase))
+			{
+				AddLocalConfigPaths_WithExtensionDirs(projectFile.Directory?.Parent, "Build", "UnrealGameSync.ini", searchPaths);
+			}
 			else
 			{
 				AddLocalConfigPaths_WithExtensionDirs(engineDir, "Programs/UnrealGameSync", "DefaultEngine.ini", searchPaths);
@@ -692,6 +714,13 @@ namespace UnrealGameSync
 			if (projectPath.EndsWith(".uproject", StringComparison.OrdinalIgnoreCase))
 			{
 				AddDepotConfigPaths_PlatformExtensions(projectPath.Substring(0, projectPath.LastIndexOf('/')), "/Build", "UnrealGameSync.ini", searchPaths);
+			}
+			else if (projectPath.EndsWith(".uefnproject", StringComparison.OrdinalIgnoreCase))
+			{
+				string parentFolder = projectPath.Substring(0, projectPath.LastIndexOf('/'));
+				parentFolder = parentFolder.Substring(0, parentFolder.LastIndexOf('/'));
+
+				AddDepotConfigPaths_PlatformExtensions(parentFolder, "/Build", "UnrealGameSync.ini", searchPaths);
 			}
 			else
 			{

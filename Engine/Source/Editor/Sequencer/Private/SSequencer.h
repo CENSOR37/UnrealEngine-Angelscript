@@ -47,6 +47,7 @@ class SSidebarContainer;
 class SWindow;
 class USequencerSettings;
 class SSequencerGroupManager;
+class SSequencerSearchBox;
 class SSequencerTreeFilterStatusBar;
 class SFilterSearchBox;
 enum class ESequencerFilterChange : uint8;
@@ -96,15 +97,6 @@ namespace SequencerLayoutConstants
  */
 struct FSequencerBreadcrumb
 {
-	enum Type
-	{
-		ShotType,
-		MovieSceneType,
-	};
-
-	/** The type of breadcrumb this is */
-	FSequencerBreadcrumb::Type BreadcrumbType;
-
 	/** The movie scene this may point to */
 	FMovieSceneSequenceID SequenceID;
 
@@ -112,13 +104,7 @@ struct FSequencerBreadcrumb
 	FText BreadcrumbName;
 
 	FSequencerBreadcrumb(FMovieSceneSequenceIDRef InSequenceID, FText CrumbName)
-		: BreadcrumbType(FSequencerBreadcrumb::MovieSceneType)
-		, SequenceID(InSequenceID)
-		, BreadcrumbName(CrumbName)
-	{ }
-
-	FSequencerBreadcrumb(FText CrumbName)
-		: BreadcrumbType(FSequencerBreadcrumb::ShotType)
+		: SequenceID(InSequenceID)
 		, BreadcrumbName(CrumbName)
 	{ }
 };
@@ -350,9 +336,6 @@ public:
 	/** Access this widget's track area widget */
 	TSharedPtr<UE::Sequencer::STrackAreaView> GetTrackAreaWidget() const { return TrackArea; }
 
-	/** @return a numeric type interface that will parse and display numbers as frames and times correctly */
-	TSharedRef<INumericTypeInterface<double>> GetNumericTypeInterface() const;
-
 	void OpenTickResolutionOptions();
 
 	/** Sets the play time for the sequence but clamped by the working range. This is useful for cases where we can't clamp via the UI control. */
@@ -439,15 +422,6 @@ private:
 	/** Makes the snapping menu for the toolbar. */
 	TSharedRef<SWidget> MakeSnapMenu();
 
-	/** Makes the auto-change menu for the toolbar. */
-	TSharedRef<SWidget> MakeAutoChangeMenu();
-
-	/** Makes the allow edits menu for the toolbar. */
-	TSharedRef<SWidget> MakeAllowEditsMenu();
-
-	/** Makes the key group menu for the toolbar. */
-	TSharedRef<SWidget> MakeKeyGroupMenu();
-
 	void OpenTaggedBindingManager();
 
 	/** Makes the advanced menu for the toolbar. */
@@ -467,7 +441,7 @@ private:
 
 public:
 	/** Makes the time display format menu for the toolbar and the play rate menu. */
-	void FillTimeDisplayFormatMenu(FMenuBuilder& MenuBuilder);
+	static void FillTimeDisplayFormatMenu(UToolMenu* InMenu);
 
 	void OpenNodeGroupsManager();
 
@@ -481,6 +455,9 @@ public:
 	TSharedPtr<ITimeSlider> GetTopTimeSliderWidget() const;
 
 private:
+
+	TRange<FFrameNumber> GetViewSpacePlaybackRange(TAttribute<TRange<FFrameNumber>> Range) const;
+	void OnViewSpacePlaybackRangeChanged(TRange<FFrameNumber> NewRange, FOnFrameRangeChanged OnPlaybackRangeChanged);
 
 	/**
 	 * Called when any outliner column's visibily is modified.
@@ -727,6 +704,8 @@ private:
 
 	void OnSidebarStateChanged(const FSidebarState& InNewState);
 
+	void OnFilterBarStateChanged(const bool bInIsVisible, const EFilterBarLayout InNewLayout);
+
 	void OnTrackFiltersChanged(const ESequencerFilterChange InChangeType, const TSharedRef<FSequencerTrackFilter>& InFilter);
 
 	/** This is the main container widget for the Sequencer (minus the toolbar). This is the parent of
@@ -766,7 +745,7 @@ private:
 	TSharedPtr<SBreadcrumbTrail<FSequencerBreadcrumb>> BreadcrumbTrail;
 
 	/** The search box for filtering tracks. */
-	TSharedPtr<SFilterSearchBox> SearchBox;
+	TSharedPtr<SSequencerSearchBox> SearchBox;
 
 	/** The current playback time display. */
 	TSharedPtr<STemporarilyFocusedSpinBox<double>> PlayTimeDisplay;
@@ -828,9 +807,6 @@ private:
 
 	/** Extender to use for the view menu */
 	TArray<TSharedPtr<FExtender>> ViewMenuExtenders;
-
-	/** Numeric type interface used for converting parsing and generating strings from numbers */
-	TSharedPtr<INumericTypeInterface<double>> NumericTypeInterface;
 
 	/** Time slider controller for this sequencer */
 	TSharedPtr<FSequencerTimeSliderController> TimeSliderController;
@@ -913,8 +889,6 @@ private:
 	/** The button that displays view options */
 	TSharedPtr<SComboButton> ViewOptionsComboButton;
 	TSharedPtr<FSequencerViewOptionsMenu> ViewOptionsMenu;
-
-	SSplitter::FSlot* FilterSplitterSlot = nullptr;
 
 	TSharedPtr<SVerticalBox> SearchAndFilterRow;
 };

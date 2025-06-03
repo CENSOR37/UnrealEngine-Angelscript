@@ -8,9 +8,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Styling/AppStyle.h"
 #include "Algo/Count.h"
-#include "BlueprintEditor.h"
 #include "RigVMEditorBlueprintLibrary.h"
-#include "Editor/RigVMEditor.h"
+#include "Editor/RigVMNewEditor.h"
 #include "Misc/UObjectToken.h"
 #include "RigVMModel/RigVMControllerActions.h"
 
@@ -118,6 +117,9 @@ void SRigVMSwapAssetReferencesWidget::Construct(const FArguments& InArgs)
 		FRigVMTreeDeveloperContentFilter::Create()
 	};
 	static const TSharedRef<FRigVMTreeFilter> DefaultPathFilter = FRigVMTreePathFilter::Create();
+
+	// enable show engine content by default (this filter has to be inverted)
+	DefaultFilters[0]->SetEnabled(false);
 
 	OnGetReferences = InArgs._OnGetReferences;
 	OnSwapReference = InArgs._OnSwapReference;
@@ -442,7 +444,7 @@ FReply SRigVMSwapAssetReferencesWidget::OnNodeDoubleClicked(TSharedRef<FRigVMTre
 						GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(TopLevelObject);
 						if(IAssetEditorInstance* Editor = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(TopLevelObject, true))
 						{
-							if(FRigVMEditor* RigVMEditor = static_cast<FRigVMEditor*>(Editor))
+							if (FRigVMEditorBase* RigVMEditor = FRigVMEditorBase::GetFromAssetEditorInstance(Editor))
 							{
 								RigVMEditor->HandleJumpToHyperlink(ObjectReference);
 								return FReply::Handled();

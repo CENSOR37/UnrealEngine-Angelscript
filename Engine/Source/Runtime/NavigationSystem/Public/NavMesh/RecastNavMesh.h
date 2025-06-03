@@ -326,6 +326,12 @@ namespace ERecastNamedFilter
 
 struct FNavigationWallEdge
 {
+	FNavigationWallEdge() = default;
+	FNavigationWallEdge(const FVector& InStart, const FVector& InEnd)
+		: Start(InStart)
+		, End(InEnd)
+	{
+	}
 	FVector Start = FVector::ZeroVector;
 	FVector End = FVector::ZeroVector;
 };
@@ -349,10 +355,16 @@ struct FRecastNavMeshTileGenerationDebug
 	UPROPERTY(Transient, EditAnywhere, Category = Debug)
 	uint32 bEnabled : 1;
 
-	/** Selected tile coordinate, only this tile will have it's internal data kept.
-	 *  Tip: displaying the navmesh using 'Draw Tile Labels' show tile coordinates. */ 
+	/** Selected tile coordinate, only this tile will have it's internal data kept. 
+	 *  When MaxTileCoordinate is enabled, this defines the lower bound of a rectangle.
+	 *  Tip: displaying the navmesh using 'Draw Tile Labels' show tile coordinates. */
 	UPROPERTY(EditAnywhere, Category = Debug)
 	FIntVector TileCoordinate = FIntVector::ZeroValue;
+
+	/** Optional: Highest bound included tile to define a rectangle with TileCoordinate for which the internal data is kept.
+	 *  Tip: displaying the navmesh using 'Draw Tile Labels' show tile coordinates. */
+	UPROPERTY(EditAnywhere, Category = Debug, meta=(EditCondition="bUseMaxTileCoordinate"))
+	FIntVector MaxTileCoordinate = FIntVector::ZeroValue;
 
 	/** If set, the generator will only generate the tile selected to debug (set in TileCoordinate).*/
 	UPROPERTY(EditAnywhere, Category = Debug)
@@ -412,12 +424,19 @@ struct FRecastNavMeshTileGenerationDebug
 	UPROPERTY(EditAnywhere, Category = Debug)
 	uint32 bTileCacheDetailMesh : 1;
 
+	UPROPERTY(EditAnywhere, Category = Debug, meta=(InlineEditConditionToggle))
+	uint32 bUseMaxTileCoordinate : 1;
+
 	UPROPERTY(EditAnywhere, Category = Debug, meta = (Bitmask, BitmaskEnum = "/Script/NavigationSystem.ELinkGenerationDebugFlags"))
 	uint16 LinkGenerationDebugFlags;
 
 	/** Using -1 as no selected edge. */
 	UPROPERTY(EditAnywhere, Category = Debug, meta=(UIMin=-1, ClampMin=-1))
 	int32 LinkGenerationSelectedEdge;
+
+	/** Indicates if the tile coordinate in parameter is within the tile coordinate selected to debug.
+	 *  Either equal to TileCoordinate or inside the rectangle formed by TileCoordinate and MaxTileCoordinate. */
+	NAVIGATIONSYSTEM_API bool IsWithinTileCoordinates(const int32 TileX, const int32 TileY) const;
 };
 
 /**
@@ -731,6 +750,10 @@ class ARecastNavMesh : public ANavigationData
 	 *	@note TileNumberHardLimit is always rounded up to the closest power of 2 */
 	UPROPERTY(EditAnywhere, Category = Generation, config, meta = (ClampMin = "1", UIMin = "1"), AdvancedDisplay)
 	int32 TileNumberHardLimit;
+
+	/** Used when connecting segment links across layers to determine how much memory to allocate to hold skipped layers */
+	UPROPERTY(EditAnywhere, Category = Generation, config, meta = (ClampMin = "1", UIMin = "1"), AdvancedDisplay)
+	int32 ExpectedMaxLayersPerTile;
 
 	UPROPERTY(VisibleAnywhere, Category = Generation, AdvancedDisplay)
 	int32 PolyRefTileBits;
@@ -1146,6 +1169,11 @@ public:
 	/** called after regenerating tiles */
 	NAVIGATIONSYSTEM_API virtual void OnNavMeshTilesUpdated(const TArray<FNavTileRef>& ChangedTiles);
 
+#if WITH_NAVMESH_SEGMENT_LINKS
+	/** Creates segment link connections for the given tiles. Called after navigation tiles are finished generating. */
+	NAVIGATIONSYSTEM_API virtual void CreateSegmentLinkConnections(TSet<FNavTileRef>& TilesPendingSegmentLinks);
+#endif
+
 	/** Event from generator that navmesh build has finished */
 	NAVIGATIONSYSTEM_API virtual void OnNavMeshGenerationFinished();
 
@@ -1272,7 +1300,7 @@ public:
 	/** Finds the polygons along the navigation graph that touch the specified circle. */
 	NAVIGATIONSYSTEM_API bool FindPolysAroundCircle(const FVector& CenterPos, const NavNodeRef CenterNodeRef, const FVector::FReal Radius, const FSharedConstNavQueryFilter& Filter, const UObject* QueryOwner, TArray<NavNodeRef>* OutPolys = nullptr, TArray<NavNodeRef>* OutPolysParent = nullptr, TArray<float>* OutPolysCost = nullptr, int32* OutPolysCount = nullptr) const;
 	
-	/** Returns nearest navmesh polygon to Loc, or INVALID_NAVMESHREF if Loc is not on the navmesh. */
+	/** Returns nearest navmesh polygon to Loc, or INVALID_NAVNODEREF if Loc is not on the navmesh. */
 	NAVIGATIONSYSTEM_API NavNodeRef FindNearestPoly(FVector const& Loc, FVector const& Extent, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const;
 
 	/** Finds the distance to the closest wall, limited to MaxDistance
@@ -1361,6 +1389,9 @@ public:
 	/** Find up to 64 navmesh eges in up to 64 polys around the center */
 	NAVIGATIONSYSTEM_API bool FindEdges(const NavNodeRef CenterNodeRef, const FVector Center, const FVector::FReal Radius, const FSharedConstNavQueryFilter Filter, TArray<FNavigationWallEdge>& OutEdges) const;
 
+	/** Get all  navmesh edges from tile that form the border of the passed in Filter */
+	NAVIGATIONSYSTEM_API void GetTilePolyEdgesForFilter(FNavTileRef TileRef, FSharedConstNavQueryFilter Filter, TArray<FNavigationWallEdge>& OutEdges) const;
+
 	/** Get all exterior nav mesh edges from tile */
 	NAVIGATIONSYSTEM_API bool GetEdgesInTile(FNavTileRef TileRef, TArray<FNavigationWallEdge>& OutEdges) const;
 
@@ -1376,8 +1407,8 @@ public:
 	static NAVIGATIONSYSTEM_API bool TestPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query, int32* NumVisitedNodes);
 	static NAVIGATIONSYSTEM_API bool TestHierarchicalPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query, int32* NumVisitedNodes);
 	static NAVIGATIONSYSTEM_API bool NavMeshRaycast(const ANavigationData* Self, const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier, FRaycastResult& Result);
-	static NAVIGATIONSYSTEM_API bool NavMeshRaycast(const ANavigationData* Self, const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL);
-	static NAVIGATIONSYSTEM_API bool NavMeshRaycast(const ANavigationData* Self, const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FNavigationRaycastAdditionalResults* AdditionalResults, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL);
+	static bool NavMeshRaycast(const ANavigationData* Self, const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL);
+	static bool NavMeshRaycast(const ANavigationData* Self, const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FNavigationRaycastAdditionalResults* AdditionalResults, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL);
 	static NAVIGATIONSYSTEM_API bool NavMeshRaycast(const ANavigationData* Self, NavNodeRef RayStartNode, const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL);
 	static NAVIGATIONSYSTEM_API bool NavMeshRaycast(const ANavigationData* Self, NavNodeRef RayStartNode, const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FNavigationRaycastAdditionalResults* AdditionalResults, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL);
 
@@ -1440,6 +1471,8 @@ public:
 #if RECAST_INTERNAL_DEBUG_DATA
 	NAVIGATIONSYSTEM_API const TMap<FIntPoint, struct FRecastInternalDebugData>* GetDebugDataMap() const;
 #endif
+
+	const FNavLinkGenerationJumpDownConfig& GetNavLinkJumpDownConfig() const { return NavLinkJumpDownConfig; }
 
 protected:
 

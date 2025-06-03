@@ -7,6 +7,8 @@
 
 #include "AnimationSharingTypes.generated.h"
 
+#define UE_API ANIMATIONSHARING_API
+
 class UAnimSequence;
 class UAnimSharingAdditiveInstance;
 class UAnimSharingStateInstance;
@@ -90,20 +92,20 @@ public:
 	bool bRequiresCurves;
 };
 
-UCLASS(Blueprintable)
-class ANIMATIONSHARING_API UAnimationSharingStateProcessor : public UObject
+UCLASS(MinimalAPI, Blueprintable)
+class UAnimationSharingStateProcessor : public UObject
 {
 	GENERATED_BODY()
 public:
 	UFUNCTION(BlueprintNativeEvent, Category = AnimationSharing)
-	void ProcessActorState(int32& OutState, AActor* InActor, uint8 CurrentState, uint8 OnDemandState, bool& bShouldProcess);
+	UE_API void ProcessActorState(int32& OutState, AActor* InActor, uint8 CurrentState, uint8 OnDemandState, bool& bShouldProcess);
 	virtual void ProcessActorState_Implementation(int32& OutState, AActor* InActor, uint8 CurrentState, uint8 OnDemandState, bool& bShouldProcess)
 	{
 		ProcessActorState_Internal(OutState, InActor, CurrentState, OnDemandState, bShouldProcess);
 	}
 
 	UFUNCTION(BlueprintNativeEvent, Category = AnimationSharing)
-	UEnum* GetAnimationStateEnum();
+	UE_API UEnum* GetAnimationStateEnum();
 	virtual UEnum* GetAnimationStateEnum_Implementation()
 	{
 		return GetAnimationStateEnum_Internal();
@@ -129,7 +131,7 @@ struct FPerSkeletonAnimationSharingSetup
 {
 	GENERATED_BODY()
 public:
-	FPerSkeletonAnimationSharingSetup() : Skeleton(nullptr), SkeletalMesh(nullptr), BlendAnimBlueprint(nullptr), AdditiveAnimBlueprint(nullptr), StateProcessorClass(nullptr) {}
+	FPerSkeletonAnimationSharingSetup() : Skeleton(nullptr), SkeletalMesh(nullptr), BlendAnimBlueprint(nullptr), AdditiveAnimBlueprint(nullptr), StateProcessorClass(nullptr), bEnableMaterialParameterCaching(false){}
 
 	/** Skeleton compatible with the animation sharing setup */
 	UPROPERTY(EditAnywhere, Category = AnimationSharing)
@@ -150,6 +152,10 @@ public:
 	/** Interface class used when determining which state an actor is in */
 	UPROPERTY(EditAnywhere, Category = AnimationSharing)
 	TSubclassOf<UAnimationSharingStateProcessor> StateProcessorClass;
+
+	/** Whether or not to enable material parameter caching on the skeletal mesh components created for each state */
+	UPROPERTY(EditAnywhere, Category = AnimationSharing)
+	bool bEnableMaterialParameterCaching;
 
 	/** Definition of different animation states */
 	UPROPERTY(EditAnywhere, Category = AnimationSharing)
@@ -180,7 +186,4 @@ public:
 	FPerPlatformFloat TickSignificanceValue;
 };
 
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "AnimationSharingInstances.h"
-#endif
+#undef UE_API

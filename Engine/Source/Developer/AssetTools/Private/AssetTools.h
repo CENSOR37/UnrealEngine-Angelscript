@@ -145,14 +145,24 @@ public:
 	virtual TSharedRef<FPathPermissionList>& GetFolderPermissionList() override;
 	virtual TSharedRef<FPathPermissionList>& GetWritableFolderPermissionList() override;
 	virtual bool IsAssetVisible(const FAssetData& AssetData, bool bCheckAliases = true) const override;
+	virtual bool IsAssetReadOnly(const FAssetData& AssetData) const override;
+	virtual FAssetData FindAssetByVersePath(const UE::Core::FVersePath& VersePath, bool bIncludeOnlyOnDiskAssets = false, bool bSkipARFilteredAssets = true) const override;
+	virtual bool ShowingContentVersePath() const override;
+	virtual UE::AssetTools::FShowingContentVersePath& GetOnShowingContentVersePath() override;
 	virtual bool AllPassWritableFolderFilter(const TArray<FString>& InPaths) const override;
 	virtual void NotifyBlockedByWritableFolderFilter() const;
 	virtual bool IsNameAllowed(const FString& Name, FText* OutErrorMessage = nullptr) const override;
 	virtual void RegisterIsNameAllowedDelegate(const FName OwnerName, FIsNameAllowed Delegate) override;
 	virtual void UnregisterIsNameAllowedDelegate(const FName OwnerName) override;
+	virtual bool IsObjectPathAllowed(const FString& FullPathWithName, FText* OutErrorMessage = nullptr) const override;
+	virtual void RegisterIsObjectPathAllowedDelegate(const FName OwnerName, FIsObjectPathAllowed Delegate) override;
+	virtual void UnregisterIsObjectPathAllowedDelegate(const FName OwnerName) override;
 	virtual bool SanitizeName(FString& NameToSanitize) override;
 	virtual void RegisterSanitizeNameDelegate(const FName OwnerName, FSanitizeName Delegate) override;
 	virtual void UnregisterSanitizeNameDelegate(const FName OwnerName) override;
+	virtual TOptional<FString> GetDefaultAssetNameForClass(const UClass* Class) override;
+	virtual void RegisterDefaultAssetNameForClass(const UClass* Class, const FString& DefaultName) override;
+	virtual void UnregisterDefaultAssetNameForClass(const UClass* Class) override;
 	virtual void RegisterCanMigrateAsset(const FName OwnerName, UE::AssetTools::FCanMigrateAsset Delegate) override;
 	virtual void UnregisterCanMigrateAsset(const FName OwnerName) override;
 	virtual bool CanAssetBePublic(FStringView AssetPath) const override;
@@ -173,6 +183,9 @@ public:
 
 	/** The manager to handle fixing up redirectors */
 	TSharedPtr<FAssetFixUpRedirectors> AssetFixUpRedirectors;
+
+	/** Check if the Application can currently show dialogs, meaning the App is attended, Slate is initialized and we are not running an unattended or automation scripts */
+	static bool CanShowDialogs();
 private:
 	static FString GenerateAdvancedCopyDestinationPackageName(const FString& SourcePackage, const FString& SourcePath, const FString& DestinationFolder);
 
@@ -275,10 +288,16 @@ private:
 	/** List of sub content paths denied for every mount. */
 	TArray<FString> SubContentDenyListPaths;
 
+	/** Default names to use when creating new assets */
+	TMap<const UClass*, FString> DefaultNewAssetNames;
+
 	bool CreateAssetsAsExternallyReferenceable;
 	UE::AssetTools::FShouldCreateAssetsAsExternallyReferenceableForPath CreateAssetsAsExternallyReferenceableForPathDelegate;
 
+	UE::AssetTools::FShowingContentVersePath ShowingContentVersePathDelegate;
+
 	TMap<FName, FIsNameAllowed> IsNameAllowedDelegates;
+	TMap<FName, FIsObjectPathAllowed> IsObjectPathAllowedDelegates;
 	TMap<FName, FSanitizeName> SanitizeNameDelegates;
 
 	UE::AssetTools::FOnPackageMigration OnPackageMigration;

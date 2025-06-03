@@ -5,6 +5,7 @@
 =============================================================================*/
 
 #include "Net/DataReplication.h"
+#include "AutoRTFM.h"
 #include "Containers/StaticBitArray.h"
 #include "EngineStats.h"
 #include "Engine/World.h"
@@ -25,6 +26,8 @@
 #include "HAL/LowLevelMemStats.h"
 #include "Net/Core/PushModel/Types/PushModelPerNetDriverState.h"
 #include "Net/RPCDoSDetection.h"
+#include "UObject/CoreNetContext.h"
+#include "UObject/RemoteExecutor.h"
 
 DECLARE_LLM_MEMORY_STAT(TEXT("NetObjReplicator"), STAT_NetObjReplicatorLLM, STATGROUP_LLMFULL);
 LLM_DEFINE_TAG(NetObjReplicator, NAME_None, TEXT("Networking"), GET_STATFNAME(STAT_NetObjReplicatorLLM), GET_STATFNAME(STAT_NetworkingSummaryLLM));
@@ -362,6 +365,12 @@ bool FObjectReplicator::SendCustomDeltaProperty(UObject* InObject, uint16 Custom
 	Parms.CustomDeltaIndex = CustomDeltaIndex;
 	Parms.bSupportsFastArrayDeltaStructSerialization = bSupportsFastArrayDelta;
 	Parms.Connection = Connection;
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+	if (ConnectionDriver && ConnectionDriver->GetWorld())
+	{
+		Parms.bCallFastArrayClientCallbacks = ConnectionDriver->GetWorld()->IsActorTickAndUserCallbacksEnabled();
+	}
+#endif
 	Parms.bInternalAck = Connection->IsInternalAck();
 
 	// When initializing baselines we should not modify the source data if it originates from the CDO or archetype
@@ -399,6 +408,7 @@ void FObjectReplicator::InitRecentProperties(uint8* Source)
 	// If acting as a server and are IsInternalAck, that means we're recording.
 	// In that case, we don't need to create any receiving state, as no one will be sending data to us.
 	ECreateRepStateFlags Flags = (Connection->IsInternalAck() && bIsServer) ? ECreateRepStateFlags::SkipCreateReceivingState : ECreateRepStateFlags::None;
+
 	UE_AUTORTFM_OPEN
 	{
 		RepState = LocalRepLayout.CreateRepState(Source, RepChangedPropertyTracker, Flags);
@@ -512,11 +522,11 @@ void FObjectReplicator::InitWithObject(UObject* InObject, UNetConnection* InConn
 
 	SetObject(InObject);
 
-	if (GetObject() == nullptr)
+	if (!WeakObjectPtr.IsValid())
 	{
 		// This may seem weird that we're checking for nullptr, but the SetObject above will wrap this object with TWeakObjectPtr
 		// If the object is pending kill, it will switch to nullptr, we're just making sure we handle this invalid edge case
-		UE_LOG(LogRep, Error, TEXT("InitWithObject: Object == nullptr"));
+		UE_LOG(LogRep, Error, TEXT("InitWithObject: Invalid Object pointer %p with name `%s`"), InObject, ToCStr(GetNameSafe(InObject)));
 		return;
 	}
 
@@ -532,7 +542,7 @@ void FObjectReplicator::InitWithObject(UObject* InObject, UNetConnection* InConn
 	RepLayout = Connection->Driver->GetObjectClassRepLayout(ObjectClass);
 
 	// Make a copy of the net properties
-	uint8* Source = bUseDefaultState ? (uint8*)GetObject()->GetArchetype() : (uint8*)InObject;
+	uint8* Source = bUseDefaultState ? (uint8*)InObject->GetArchetype() : (uint8*)InObject;
 
 	if ((Source == nullptr) && bUseDefaultState)
 	{
@@ -652,7 +662,7 @@ void FObjectReplicator::StartReplicating(class UActorChannel * InActorChannel)
 	UNetDriver* const ConnectionNetDriver = Connection->GetDriver();
 
 	// Cache off netGUID so if this object gets deleted we can close it
-	ObjectNetGUID = ConnectionNetDriver->GuidCache->GetOrAssignNetGUID( Object );
+	ObjectNetGUID = ConnectionNetDriver->GetNetGuidCache()->GetOrAssignNetGUID( Object );
 
 	const bool bIsValidToReplicate = !ObjectNetGUID.IsDefault() && ObjectNetGUID.IsValid();
 	if (UNLIKELY(!bIsValidToReplicate))
@@ -1126,6 +1136,12 @@ bool FObjectReplicator::ReceivedBunch(FNetBitReader& Bunch, const FReplicationFl
 			Parms.Reader = &Reader;
 			Parms.NetSerializeCB = &NetSerializeCB;
 			Parms.Connection = Connection;
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+			if (ConnectionNetDriver && ConnectionNetDriver->GetWorld())
+			{
+				Parms.bCallFastArrayClientCallbacks = ConnectionNetDriver->GetWorld()->IsActorTickAndUserCallbacksEnabled();
+			}
+#endif
 			Parms.bInternalAck = Connection->IsInternalAck();
 			Parms.Object = Object;
 
@@ -1380,9 +1396,11 @@ bool FObjectReplicator::ReceivedRPC(FNetBitReader& Reader, const FReplicationFla
 			RPC_ResetLastFailedReason();
 
 			{
-				UE::Net::FScopedNetContextRPC CallingRPC;
 				// Call the function.
-				Object->ProcessEvent(Function, Parms);
+				if (Connection->Driver->IsExecuteRPCFunctionsEnabled())
+				{
+					CallProcessEventForReceivedRPC(Object, Function, Parms);
+				}
 			}
 		}
 
@@ -1407,6 +1425,14 @@ bool FObjectReplicator::ReceivedRPC(FNetBitReader& Reader, const FReplicationFla
 	}
 
 	return true;
+}
+
+void FObjectReplicator::CallProcessEventForReceivedRPC(UObject* Object, UFunction* Function, uint8* Params)
+{
+	UE::Net::FScopedNetContextRPC CallingRPC;
+	UE::Net::Private::FScopedRemoteRPCMode ReceivingRemoteRPC(Function, UE::Net::Private::ERemoteFunctionMode::Receiving);
+
+	Object->ProcessEvent(Function, Params);
 }
 
 void FObjectReplicator::UpdateGuidToReplicatorMap()
@@ -1494,6 +1520,16 @@ bool FObjectReplicator::MoveMappedObjectToUnmapped(const FNetworkGUID& GUID)
 	FNetSerializeCB NetSerializeCB(Connection->Driver);
 	FNetDeltaSerializeInfo Parms;
 	Parms.Connection = Connection;
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+	if (Connection)
+	{
+		UNetDriver* ConnectionDriver = Connection->GetDriver();
+		if (ConnectionDriver && ConnectionDriver->GetWorld())
+		{
+			Parms.bCallFastArrayClientCallbacks = ConnectionDriver->GetWorld()->IsActorTickAndUserCallbacksEnabled();
+		}
+	}
+#endif
 	Parms.bInternalAck = Connection->IsInternalAck();
 	Parms.Map = Connection->PackageMap;
 	Parms.Object = GetObject();
@@ -2396,6 +2432,16 @@ void FObjectReplicator::UpdateUnmappedObjects(bool & bOutHasMoreUnmapped)
 	FNetDeltaSerializeInfo Parms;
 	Parms.Object = Object;
 	Parms.Connection = Connection;
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+	if (Connection)
+	{
+		UNetDriver* ConnectionDriver = Connection->GetDriver();
+		if (ConnectionDriver && ConnectionDriver->GetWorld())
+		{
+			Parms.bCallFastArrayClientCallbacks = ConnectionDriver->GetWorld()->IsActorTickAndUserCallbacksEnabled();
+		}
+	}
+#endif
 	Parms.bInternalAck = Connection->IsInternalAck();
 	Parms.Map = Connection->PackageMap;
 	Parms.NetSerializeCB = &NetSerializeCB;

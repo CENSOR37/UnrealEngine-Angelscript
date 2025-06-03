@@ -8,6 +8,7 @@
 #include "Serialization/Archive.h"
 #include "Serialization/StructuredArchive.h"
 #include "UObject/NameTypes.h"
+#include "ImageCore.h"
 
 /**
  * Thumbnail compression interface for packages.  The engine registers a class that can compress and
@@ -123,13 +124,13 @@ public:
 	{
 		return bIsDirty;
 	}
-	
+
 	/** Marks the thumbnail as dirty. */
 	void MarkAsDirty()
 	{
 		bIsDirty = true;
 	}
-	
+
 	/** Access the image data in place (does not decompress). */
 	TArray< uint8 >& AccessImageData()
 	{
@@ -154,14 +155,79 @@ public:
 		return ImageWidth == 0 || ImageHeight == 0;
 	}
 
+	/**
+	 * Returns if the thumbnail actually has any valid image data or not.
+	 * Note that it is possible for ::IsEmpty to return true and this method
+	 * to return false if there was a problem during serialization or the 
+	 * thumbnail data has otherwise become corrupted.
+	 */
+	bool HasValidImageData() const
+	{
+		return !ImageData.IsEmpty() || !CompressedImageData.IsEmpty();
+	}
+
 	/** Returns thumbnail compressor used on current compressed image data. */
 	CORE_API FThumbnailCompressionInterface* GetCompressor() const;
 
 	/** Returns thumbnail compressor that would be used on current uncompressed image data. */
 	CORE_API FThumbnailCompressionInterface* ChooseNewCompressor() const;
 
-	/** Returns uncompressed image data, decompressing it on demand if needed. */
+	/** Returns uncompressed image data, decompressing it on demand if needed.
+	
+		Prefer GetImage and use FImage/FImageView for image data.
+	
+		Not actually a const function, may change the "ImageData" member.
+	*/
 	CORE_API const TArray< uint8 >& GetUncompressedImageData() const;
+
+	/** Returns uncompressed image data as an FImageView, decompressing it on demand if needed.
+
+		Note the FImageView does not have a copy of the data, it points at the Thumbnail UncompressedImageData.
+		If the UncompressedImageData is freed or changed, the FImageView will be affected.
+		
+		Not actually a const function, may change the "ImageData" member.
+	*/
+	FImageView GetImage() const
+	{
+		const TArray< uint8 >& Data = FObjectThumbnail::GetUncompressedImageData();
+		if ( Data.Num() == 0 )
+		{
+			return FImageView();
+		}
+
+		return FImageView( (void *)&Data[0],ImageWidth,ImageHeight,ERawImageFormat::BGRA8 );
+	}
+
+	/** Copy Image into Thumbnail uncompressed image data.
+		Existing compressed data, if any, is freed.
+	
+		Thumbnails are always BGRA8-sRGB.  The passed in Image can be other formats and conversion will be done if needed.
+	*/
+	void SetImage(const FImageView & Image)
+	{
+		// Image must be converted to BGRA8 to store in Thumbnail
+		// if Image is already BGRA8-SRGB then this is just a memcpy
+		//	which is what we need anyway to copy the bytes into a new array
+		//	so there is no inefficiency in just always using the FImage copy here
+		FImage ImageBGRA8;
+		Image.CopyTo(ImageBGRA8,ERawImageFormat::BGRA8,EGammaSpace::sRGB);
+		SetImage( MoveTemp(ImageBGRA8) );
+	}
+	
+	/** Move Image data into Thumbnail (convert to BGRA8-SRGB if necessary) */
+	void SetImage(FImage && Image)
+	{
+		// change format if needed, nop if not
+		// MoveFrom is discardable so it's okay if we just change it in place
+		Image.ChangeFormat(ERawImageFormat::BGRA8,EGammaSpace::sRGB);
+
+		ImageWidth  = Image.SizeX;
+		ImageHeight = Image.SizeY;
+		CompressedImageData.Reset();
+		bIsJPEG = false;
+		ImageData = MoveTemp(Image.RawData); // array move
+		Image.Reset();
+	}
 
 	/** Serializers */
 	CORE_API void Serialize(FArchive& Ar);

@@ -72,17 +72,68 @@ struct FAssetGatherDiagnostics
 	int32 NumUncachedAssetFiles;
 };
 
+namespace UE::AssetDataGather
+{
+
+/** Structure to accumulate the results of the gather. Appended to from calls to FAssetDataGatherer::GetAndTrimSearchResults. */
+struct FResults
+{
+	TMultiMap<FName, TUniquePtr<FAssetData>> Assets;
+	TMultiMap<FName, TUniquePtr<FAssetData>> AssetsForGameThread;
+	TRingBuffer<FString> Paths;
+	TMultiMap<FName, FPackageDependencyData> Dependencies;
+	TMultiMap<FName, FPackageDependencyData> DependenciesForGameThread;
+	TRingBuffer<FString> CookedPackageNamesWithoutAssetData;
+	TRingBuffer<FName> VerseFiles;
+	TArray<FString> BlockedFiles;
+
+	SIZE_T GetAllocatedSize() const
+	{
+		return Assets.GetAllocatedSize() + AssetsForGameThread.GetAllocatedSize() + Paths.GetAllocatedSize() + Dependencies.GetAllocatedSize() +
+			DependenciesForGameThread.GetAllocatedSize() + CookedPackageNamesWithoutAssetData.GetAllocatedSize() + VerseFiles.GetAllocatedSize() +
+			BlockedFiles.GetAllocatedSize();
+	}
+	void Shrink()
+	{
+		Assets.Shrink();
+		AssetsForGameThread.Shrink();
+		Paths.Trim();
+		Dependencies.Shrink();
+		DependenciesForGameThread.Shrink();
+		CookedPackageNamesWithoutAssetData.Trim();
+		VerseFiles.Trim();
+		BlockedFiles.Shrink();
+	}
+};
+
+/**
+ * Structure to receive transient data about the current state of the gather. Repopulated during every call to
+ * FAssetDataGatherer::GetAndTrimSearchResults.
+ */
+struct FResultContext
+{
+	bool bIsSearching = false;
+	bool bAbleToProgress = false;
+	TArray<double> SearchTimes;
+	int32 NumFilesToSearch = 0;
+	int32 NumPathsToSearch = 0;
+	bool bIsDiscoveringFiles = false;
+};
+
+} // namespace UE::AssetDataGather
+
+
 /**
  * Async task for gathering asset data from from the file list in FAssetRegistry
  */
 class FAssetDataGatherer : public FRunnable
 {
 public:
-	FAssetDataGatherer(const TArray<FString>& InLongPackageNamesDenyList,
-		const TArray<FString>& InMountRelativePathsDenyList, bool bInAsyncEnabled, UE::AssetRegistry::FAssetRegistryImpl& InRegistryImpl);
+	FAssetDataGatherer(UE::AssetRegistry::FAssetRegistryImpl& InRegistryImpl);
 	virtual ~FAssetDataGatherer();
 
 	void OnInitialSearchCompleted();
+	void OnAdditionalMountSearchCompleted();
 
 	// Controlling Async behavior
 
@@ -101,51 +152,13 @@ public:
 	void EnsureCompletion();
 
 
-	// Receiving Results (possibly while tick is running)
-	struct FResults
-	{
-		TMultiMap<FName, TUniquePtr<FAssetData>> Assets;
-		TMultiMap<FName, TUniquePtr<FAssetData>> AssetsForGameThread;
-		TRingBuffer<FString> Paths;
-		TMultiMap<FName, FPackageDependencyData> Dependencies;
-		TMultiMap<FName, FPackageDependencyData> DependenciesForGameThread;
-		TRingBuffer<FString> CookedPackageNamesWithoutAssetData;
-		TRingBuffer<FName> VerseFiles;
-		TArray<FString> BlockedFiles;
-
-		SIZE_T GetAllocatedSize() const
-		{
-			return Assets.GetAllocatedSize() + AssetsForGameThread.GetAllocatedSize() + Paths.GetAllocatedSize() + Dependencies.GetAllocatedSize() +
-				DependenciesForGameThread.GetAllocatedSize() + 	CookedPackageNamesWithoutAssetData.GetAllocatedSize() + VerseFiles.GetAllocatedSize() +
-				BlockedFiles.GetAllocatedSize();
-		}
-		void Shrink()
-		{
-			Assets.Shrink();
-			AssetsForGameThread.Shrink();
-			Paths.Trim();
-			Dependencies.Shrink();
-			DependenciesForGameThread.Shrink();
-			CookedPackageNamesWithoutAssetData.Trim();
-			VerseFiles.Trim();
-			BlockedFiles.Shrink();
-		}
-	};
-	struct FResultContext
-	{
-		bool bIsSearching = false;
-		bool bAbleToProgress = false;
-		TArray<double> SearchTimes;
-		int32 NumFilesToSearch = 0;
-		int32 NumPathsToSearch = 0;
-		bool bIsDiscoveringFiles = false;
-	};
 	/** Gets search results from the data gatherer. */
-	void GetAndTrimSearchResults(FResults& InOutResults, FResultContext& OutContext);
+	void GetAndTrimSearchResults(UE::AssetDataGather::FResults& InOutResults,
+		UE::AssetDataGather::FResultContext& OutContext);
 	/** Get diagnostics for telemetry or logging. */
 	FAssetGatherDiagnostics GetDiagnostics();
 	/** Gets just the Assets, AssetsForGameThread, Dependencies, and DependenciesForGameThread from the data gatherer. */
-	void GetPackageResults(FResults& InOutResults);
+	void GetPackageResults(UE::AssetDataGather::FResults& InOutResults);
 	/**
 	 * Wait for all monitored assets under the given path to be added to search results.
 	 * Returns immediately if the given path is not monitored.
@@ -250,6 +263,11 @@ public:
 	void SetGatherOnGameThreadOnly(bool bValue);
 	bool IsGatherOnGameThreadOnly() const;
 
+	/*
+	* Mark that the gatherer is in the process of handling an additional search.
+	*/
+	void SetIsAdditionalMountSearchInProgress(bool bIsInProgress);
+
 private:
 	enum class ETickResult
 	{
@@ -262,7 +280,7 @@ private:
 	 * Helper function to run the tick in a loop-within-a-loop to minimize critical section entry, and to move expensive
 	 * operations out of the critical section
 	 */
-	void InnerTickLoop(bool bInSynchronousTick, bool bContributeToCacheSave, double EndTimeSeconds);
+	ETickResult InnerTickLoop(bool bInSynchronousTick, bool bContributeToCacheSave, double EndTimeSeconds);
 	/**
 	 * Tick function to pump scanning and push results into the search results structure. May be called from devoted
 	 * thread or inline from synchronous functions on other threads.
@@ -448,7 +466,7 @@ private:
 	/** Sum of all SearchTimes. */
 	float CumulativeGatherTime = 0.f;
 
-	/** The directories found during the search, unless they are hidden by DirLongPackageNamesToNotReport. */
+	/** The directories found during the search. */
 	TArray<FString> DiscoveredPaths;
 
 	/** The time spent in TickInternal since the last idle time. Used for performance metrics when reporting results. */
@@ -475,6 +493,8 @@ private:
 	bool bFinishedInitialDiscovery;
 	/** True if OnInitialSearchCompleted has been called. */
 	std::atomic<bool> bIsInitialSearchCompleted;
+	/** True if we have begun discovering files after the initial search. */
+	std::atomic<bool> bIsAdditionalMountSearchInProgress;
 	std::atomic<bool> bGatherOnGameThreadOnly;
 
 	// Variable section for variables that are read/writable only within TickLock.
@@ -526,4 +546,9 @@ inline void FAssetDataGatherer::SetGatherOnGameThreadOnly(bool bValue)
 inline bool FAssetDataGatherer::IsGatherOnGameThreadOnly() const
 {
 	return bGatherOnGameThreadOnly.load(std::memory_order_relaxed);
+}
+
+inline void FAssetDataGatherer::SetIsAdditionalMountSearchInProgress(bool bIsInProgress)
+{
+	bIsAdditionalMountSearchInProgress.store(bIsInProgress, std::memory_order_relaxed);
 }

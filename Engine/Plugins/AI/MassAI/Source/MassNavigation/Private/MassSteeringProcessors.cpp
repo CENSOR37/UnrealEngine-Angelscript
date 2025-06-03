@@ -3,16 +3,18 @@
 #include "Steering/MassSteeringProcessors.h"
 #include "MassCommonUtils.h"
 #include "MassCommandBuffer.h"
+#include "MassDebugLogging.h"
 #include "MassCommonFragments.h"
+#include "MassDebugger.h"
 #include "MassExecutionContext.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
 #include "Steering/MassSteeringFragments.h"
 #include "Math/UnrealMathUtility.h"
 #include "MassSimulationLOD.h"
-
-#define UNSAFE_FOR_MT 0
-#define MOVEMENT_DEBUGDRAW 0	// Set to 1 to see heading debugdraw
+#if WITH_MASSGAMEPLAY_DEBUG
+#include "MassNavigationDebug.h"
+#endif // WITH_MASSGAMEPLAY_DEBUG
 
 namespace UE::MassNavigation
 {
@@ -59,7 +61,7 @@ UMassSteerToMoveTargetProcessor::UMassSteerToMoveTargetProcessor()
 	ExecutionOrder.ExecuteBefore.Add(UE::Mass::ProcessorGroupNames::Avoidance);
 }
 
-void UMassSteerToMoveTargetProcessor::ConfigureQueries()
+void UMassSteerToMoveTargetProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadWrite);
@@ -67,10 +69,14 @@ void UMassSteerToMoveTargetProcessor::ConfigureQueries()
 	EntityQuery.AddRequirement<FMassStandingSteeringFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FMassGhostLocationFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FMassForceFragment>(EMassFragmentAccess::ReadWrite);
-	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite);
+	EntityQuery.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite);	// Note this is read-write because this processor will sometimes zero the desired velocity, but normally it affects it via the FForceFragment
 	EntityQuery.AddConstSharedRequirement<FMassMovementParameters>(EMassFragmentPresence::All);
 	EntityQuery.AddConstSharedRequirement<FMassMovingSteeringParameters>(EMassFragmentPresence::All);
 	EntityQuery.AddConstSharedRequirement<FMassStandingSteeringParameters>(EMassFragmentPresence::All);
+	
+#if WITH_MASSGAMEPLAY_DEBUG
+	EntityQuery.DebugEnableEntityOwnerLogging();
+#endif
 
 	// No need for Off LOD to do steering, applying move target directly
 	EntityQuery.AddTagRequirement<FMassOffLODTag>(EMassFragmentPresence::None);
@@ -78,12 +84,14 @@ void UMassSteerToMoveTargetProcessor::ConfigureQueries()
 
 void UMassSteerToMoveTargetProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+	const UWorld* World = EntityManager.GetWorld();
+	ensure(World);
+	
+	EntityQuery.ForEachEntityChunk(Context, [this, World](FMassExecutionContext& Context)
 	{
-		const int32 NumEntities = Context.GetNumEntities();
 		const TConstArrayView<FTransformFragment> TransformList = Context.GetFragmentView<FTransformFragment>();
 		const TArrayView<FMassMoveTargetFragment> MoveTargetList = Context.GetMutableFragmentView<FMassMoveTargetFragment>();
-		const TArrayView<FMassVelocityFragment> VelocityList = Context.GetMutableFragmentView<FMassVelocityFragment>();
+		const TArrayView<FMassDesiredMovementFragment> MovementList = Context.GetMutableFragmentView<FMassDesiredMovementFragment>();
 		const TArrayView<FMassForceFragment> ForceList = Context.GetMutableFragmentView<FMassForceFragment>();
 		const TArrayView<FMassSteeringFragment> SteeringList = Context.GetMutableFragmentView<FMassSteeringFragment>();
 		const TArrayView<FMassStandingSteeringFragment> StandingSteeringList = Context.GetMutableFragmentView<FMassStandingSteeringFragment>();
@@ -95,16 +103,16 @@ void UMassSteerToMoveTargetProcessor::Execute(FMassEntityManager& EntityManager,
 		const FVector::FReal SteerK = 1. / MovingSteeringParams.ReactionTime;
 		const float DeltaTime = Context.GetDeltaTimeSeconds();
 
-		for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+		for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 		{
-			const FTransformFragment& TransformFragment = TransformList[EntityIndex];
-			FMassSteeringFragment& Steering = SteeringList[EntityIndex];
-			FMassStandingSteeringFragment& StandingSteering = StandingSteeringList[EntityIndex];
-			FMassGhostLocationFragment& Ghost = GhostList[EntityIndex];
-			FMassMoveTargetFragment& MoveTarget = MoveTargetList[EntityIndex];
-			FMassForceFragment& Force = ForceList[EntityIndex];
-			FMassVelocityFragment& Velocity = VelocityList[EntityIndex];
-			const FMassEntityHandle Entity = Context.GetEntity(EntityIndex);
+			const FTransformFragment& TransformFragment = TransformList[EntityIt];
+			FMassSteeringFragment& Steering = SteeringList[EntityIt];
+			FMassStandingSteeringFragment& StandingSteering = StandingSteeringList[EntityIt];
+			FMassGhostLocationFragment& Ghost = GhostList[EntityIt];
+			FMassMoveTargetFragment& MoveTarget = MoveTargetList[EntityIt];
+			FMassForceFragment& Force = ForceList[EntityIt];
+			FMassDesiredMovementFragment& DesiredMovement = MovementList[EntityIt];
+			const FMassEntityHandle Entity = Context.GetEntity(EntityIt);
 
 			const FTransform& Transform = TransformFragment.GetTransform();;
 
@@ -113,6 +121,12 @@ void UMassSteerToMoveTargetProcessor::Execute(FMassEntityManager& EntityManager,
 			const FVector CurrentForward = Transform.GetRotation().GetForwardVector();
 
 			const FVector::FReal LookAheadDistance = FMath::Max(1.0f, MovingSteeringParams.LookAheadTime * MoveTarget.DesiredSpeed.Get());
+
+#if WITH_MASSGAMEPLAY_DEBUG
+			UE::MassNavigation::Debug::FDebugContext NavigationDebugContext(Context, this, LogMassNavigation, World, Entity, EntityIt); 
+			const bool bDisplayDebug = NavigationDebugContext.ShouldLogEntity();
+			const UObject* LogOwner = NavigationDebugContext.GetLogOwner();
+#endif
 
 			if (MoveTarget.GetCurrentAction() == EMassMovementAction::Move)
 			{
@@ -145,29 +159,46 @@ void UMassSteerToMoveTargetProcessor::Execute(FMassEntityManager& EntityManager,
 				{
 					SteerDirection *= 1. / DistanceToSteerTarget;
 				}
-				
-				const FVector::FReal DirSpeedScale = UE::MassNavigation::CalcDirectionalSpeedScale(CurrentForward, SteerDirection);
-				FVector::FReal DesiredSpeed = MoveTarget.DesiredSpeed.Get() * DirSpeedScale;
 
-				// Control speed based relation to the forward axis of the move target.
-				FVector::FReal CatchupDesiredSpeed = DesiredSpeed;
-				if (ForwardOffset < 0.)
+#if WITH_MASSGAMEPLAY_DEBUG
+				if (bDisplayDebug)
 				{
-					// Falling behind, catch up
-					const FVector::FReal T = FMath::Min(-ForwardOffset / LookAheadDistance, 1.);
-					CatchupDesiredSpeed = FMath::Lerp(DesiredSpeed, MovementParams.MaxSpeed, T);
+					// Display SteerDirection
+					const FVector ZOffset(0,0,25);
+					UE_VLOG_SEGMENT_THICK(LogOwner, LogMassNavigation, Log, CurrentLocation + ZOffset, CurrentLocation + ZOffset + 100.*SteerDirection,
+						FColor::Red, /*Thickness*/2, TEXT("SteerDirection"));
 				}
-				else if (ForwardOffset > 0.)
+#endif //WITH_MASSGAMEPLAY_DEBUG
+
+				FVector::FReal DesiredSpeed = MoveTarget.DesiredSpeed.Get();
+
+				// When being animation driven, animation has authority over the movement, so it might be useful to disable
+				// this catchup mechanic to avoid subtle speed variations affecting animation.
+				if (MovingSteeringParams.bAllowSpeedVariance)
 				{
-					// Ahead, slow down.
-					const FVector::FReal T = FMath::Min(ForwardOffset / LookAheadDistance, 1.);
-					CatchupDesiredSpeed = FMath::Lerp(DesiredSpeed, DesiredSpeed * 0., 1. - FMath::Square(1. - T));
+					const FVector::FReal DirSpeedScale = UE::MassNavigation::CalcDirectionalSpeedScale(CurrentForward, SteerDirection);
+					DesiredSpeed *= DirSpeedScale;
+
+					// Control speed based relation to the forward axis of the move target.
+					FVector::FReal CatchupDesiredSpeed = DesiredSpeed;
+					if (ForwardOffset < 0.)
+					{
+						// Falling behind, catch up
+						const FVector::FReal T = FMath::Min(-ForwardOffset / LookAheadDistance, 1.);
+						CatchupDesiredSpeed = FMath::Lerp(DesiredSpeed, MovementParams.MaxSpeed, T);
+					}
+					else if (ForwardOffset > 0.)
+					{
+						// Ahead, slow down.
+						const FVector::FReal T = FMath::Min(ForwardOffset / LookAheadDistance, 1.);
+						CatchupDesiredSpeed = FMath::Lerp(DesiredSpeed, DesiredSpeed * 0., 1. - FMath::Square(1. - T));
+					}
+
+					// Control speed based on distance to move target. This allows to catch up even if speed above reaches zero.
+					const FVector::FReal DeviantSpeed = FMath::Min(FMath::Abs(SidewaysOffset) / LookAheadDistance, 1.) * DesiredSpeed;
+
+					DesiredSpeed = FMath::Max(CatchupDesiredSpeed, DeviantSpeed);
 				}
-
-				// Control speed based on distance to move target. This allows to catch up even if speed above reaches zero.
-				const FVector::FReal DeviantSpeed = FMath::Min(FMath::Abs(SidewaysOffset) / LookAheadDistance, 1.) * DesiredSpeed;
-
-				DesiredSpeed = FMath::Max(CatchupDesiredSpeed, DeviantSpeed);
 
 				// Slow down towards the end of path.
 				if (MoveTarget.IntentAtGoal == EMassMovementAction::Stand)
@@ -176,11 +207,24 @@ void UMassSteerToMoveTargetProcessor::Execute(FMassEntityManager& EntityManager,
 					DesiredSpeed *= UE::MassNavigation::ArrivalSpeedEnvelope(FMath::Max(ArrivalFade, NormalizedDistanceToSteerTarget));
 				}
 
-				MoveTarget.bSteeringFallingBehind = ForwardOffset < -LookAheadDistance * 0.8;
+				constexpr FVector::FReal FallingBehindScale = 0.8;
+				if (MoveTarget.EntityDistanceToGoal != FMassMoveTargetFragment::UnsetDistance)
+				{
+					MoveTarget.bSteeringFallingBehind = (MoveTarget.EntityDistanceToGoal - MoveTarget.DistanceToGoal) > LookAheadDistance * FallingBehindScale;	
+				}
+				else
+				{
+					// If EntityDistanceToGoal is not available, use ForwardOffset. 
+					MoveTarget.bSteeringFallingBehind = ForwardOffset < -LookAheadDistance * FallingBehindScale;
+				}
 
 				// @todo: This current completely overrides steering, we probably should have one processor that resets the steering at the beginning of the frame.
 				Steering.DesiredVelocity = SteerDirection * DesiredSpeed;
-				Force.Value = SteerK * (Steering.DesiredVelocity - Velocity.Value); // Goal force
+
+				// Important: we want steering force to be stable against noisy velocity, so we use
+				// the difference between current desired velocity and target desired velocity.
+				// We dont want to read the actual agent velocity directly since this can create a feedback loop for animated characters
+				Force.Value = SteerK * (Steering.DesiredVelocity - DesiredMovement.DesiredVelocity); // Goal force
 			}
 			else if (MoveTarget.GetCurrentAction() == EMassMovementAction::Stand)
 			{
@@ -244,6 +288,13 @@ void UMassSteerToMoveTargetProcessor::Execute(FMassEntityManager& EntityManager,
 				const FVector::FReal Distance = Delta.Size();
 				if (Distance > StandingSteeringParams.DeadZoneRadius)
 				{
+#if WITH_MASSGAMEPLAY_DEBUG
+					if (bDisplayDebug)
+					{
+						UE_VLOG_UELOG(LogOwner, LogMassNavigation, Verbose, TEXT("Standing steering: out of deadzone (Distance: %.2f)"), Distance);
+					}
+#endif
+					
 					SteerDirection = Delta / Distance;
 					if (StandingSteering.bEnteredFromMoveAction)
 					{
@@ -262,15 +313,15 @@ void UMassSteerToMoveTargetProcessor::Execute(FMassEntityManager& EntityManager,
 					
 					// @todo: This current completely overrides steering, we probably should have one processor that resets the steering at the beginning of the frame.
 					Steering.DesiredVelocity = SteerDirection * DesiredSpeed;
-					Force.Value = SteerK * (Steering.DesiredVelocity - Velocity.Value); // Goal force
-
+					Force.Value = SteerK * (Steering.DesiredVelocity - DesiredMovement.DesiredVelocity); // Goal force
+					Force.Value = Force.Value.GetClampedToMaxSize(MovementParams.MaxAcceleration); 
 				}
 				else
 				{
-					// When reached destination, clamp small velocities to zero to avoid tiny drifting.
-					if (Velocity.Value.SquaredLength() < FMath::Square(StandingSteeringParams.LowSpeedThreshold))
+					// When reached destination, clamp small desired velocities to zero to avoid tiny drifting.
+					if (DesiredMovement.DesiredVelocity.SquaredLength() < FMath::Square(StandingSteeringParams.LowSpeedThreshold))
 					{
-						Velocity.Value = FVector::ZeroVector;
+						DesiredMovement.DesiredVelocity = FVector::ZeroVector;
 						Force.Value = FVector::ZeroVector;
 					}
 				}
@@ -283,46 +334,55 @@ void UMassSteerToMoveTargetProcessor::Execute(FMassEntityManager& EntityManager,
 				Steering.Reset();
 				MoveTarget.bSteeringFallingBehind = false;
 				Force.Value = FVector::ZeroVector;
-				Velocity.Value = FVector::ZeroVector;
+				DesiredMovement.DesiredVelocity = FVector::ZeroVector;
 			}
 
-#if WITH_MASSGAMEPLAY_DEBUG && UNSAFE_FOR_MT
+#if WITH_MASSGAMEPLAY_DEBUG
 			FColor EntityColor = FColor::White;
-			const bool bDisplayDebug = UE::Mass::Debug::IsDebuggingEntity(Entity, &EntityColor);
 			if (bDisplayDebug)
 			{
 				const FVector ZOffset(0,0,25);
 
-				const FColor DarkEntityColor = UE::MassNavigation::Debug::MixColors(EntityColor, FColor::Black);
 				const FColor LightEntityColor = UE::MassNavigation::Debug::MixColors(EntityColor, FColor::White);
 				
 				const FVector MoveTargetCenter = MoveTarget.Center + ZOffset;
 
-				// MoveTarget slack boundary
-				UE_VLOG_CIRCLE_THICK(this, LogMassNavigation, Log, MoveTargetCenter, FVector::UpVector, LookAheadDistance, EntityColor, /*Thickness*/2,
-					TEXT("%s MoveTgt %s"), *Entity.DebugGetDescription(), *UEnum::GetDisplayValueAsText(MoveTarget.IntentAtGoal).ToString());
+				// Display MoveTarget location
+				UE_VLOG_CIRCLE_THICK(LogOwner, LogMassNavigation, Log, MoveTargetCenter, FVector::UpVector, 5.f, EntityColor, /*Thickness*/2,
+					TEXT("MoveTarget\ngoal: %s"), *UEnum::GetDisplayValueAsText(MoveTarget.IntentAtGoal).ToString());
 
-				// MoveTarget orientation
-				UE_VLOG_SEGMENT_THICK(this, LogMassNavigation, Log, MoveTargetCenter, MoveTargetCenter + MoveTarget.Forward * LookAheadDistance, EntityColor, /*Thickness*/2, TEXT(""));
+				// Display ghost location
+				UE_VLOG_CIRCLE_THICK(LogOwner, LogMassNavigation, Log, Ghost.Location, FVector::UpVector, 5.f, FColor::Silver, /*Thickness*/2, TEXT("Ghost"));
 
-				// MoveTarget - current location relation.
-				if (FVector::Dist2D(CurrentLocation, MoveTarget.Center) > LookAheadDistance * 1.5f)
+				// Display MoveTarget orientation
+				UE_VLOG_SEGMENT_THICK(LogOwner, LogMassNavigation, Log, MoveTargetCenter, MoveTargetCenter + MoveTarget.Forward * 100, EntityColor, /*Thickness*/1,
+					TEXT("MoveTarget\nforward"));
+
+				// Display MoveTarget - current location relation
+				if (MoveTarget.DesiredSpeed.Get() > 0.f && FVector::Dist2D(CurrentLocation, MoveTarget.Center) > LookAheadDistance * 1.5f)
 				{
-					UE_VLOG_SEGMENT_THICK(this, LogMassNavigation, Log, MoveTargetCenter, CurrentLocation + ZOffset, FColor::Red, /*Thickness*/1, TEXT("LOST"));
+					UE_VLOG_SEGMENT_THICK(LogOwner, LogMassNavigation, Log, MoveTargetCenter, CurrentLocation + ZOffset, FColor::Red, /*Thickness*/1, TEXT("LOST"));
 				}
 				else
 				{
-					UE_VLOG_SEGMENT_THICK(this, LogMassNavigation, Log, MoveTargetCenter, CurrentLocation + ZOffset, DarkEntityColor, /*Thickness*/1, TEXT(""));
+					UE_VLOG_SEGMENT_THICK(LogOwner, LogMassNavigation, Log, MoveTargetCenter, CurrentLocation + ZOffset, LightEntityColor, /*Thickness*/1, TEXT(""));
 				}
 
-				// Steering
-				UE_VLOG_SEGMENT_THICK(this, LogMassNavigation, Log, CurrentLocation + ZOffset, CurrentLocation + Steering.DesiredVelocity + ZOffset, LightEntityColor, /*Thickness*/2,
-					TEXT("%s Steer %.1f"), *Entity.DebugGetDescription(), Steering.DesiredVelocity.Length());
+				// Display DesiredMovement DesiredVelocity
+				UE_VLOG_SEGMENT_THICK(LogOwner, LogMassNavigation, Log, CurrentLocation + ZOffset, CurrentLocation + ZOffset + DesiredMovement.DesiredVelocity, FColor::Yellow, /*Thickness*/4,
+					TEXT("Mvt DesiredVelocity %.1f"), DesiredMovement.DesiredVelocity.Length());
+
+				// Display Steering internal DesiredVelocity
+				UE_VLOG_SEGMENT_THICK(LogOwner, LogMassNavigation, Log, CurrentLocation + ZOffset + FVector(0,0,2),
+					CurrentLocation + Steering.DesiredVelocity + ZOffset + FVector(0,0,2), FColor::Orange, /*Thickness*/4,
+					TEXT("Steering DesiredVelocity %.1f"), Steering.DesiredVelocity.Length());
+
+				// Display Force
+				UE_VLOG_SEGMENT_THICK(LogOwner, LogMassNavigation, Log, CurrentLocation + ZOffset, CurrentLocation + Force.Value + ZOffset, FColor::Emerald, /*Thickness*/4,
+					TEXT("Steering Force %.1f"), Force.Value.Length());
 			}
 #endif // WITH_MASSGAMEPLAY_DEBUG
 			
 		}
 	});
 }
-
-#undef UNSAFE_FOR_MT

@@ -81,8 +81,6 @@ public:
 	FTimeRange GetSeekableTimeRange() const override
 	{ return GetTotalTimeRange(); }
 	FTimeRange GetPlaybackRange(EPlaybackRangeType InRangeType) const override;
-	void GetSeekablePositions(TArray<FTimespan>& OutPositions) const override
-	{ }
 	FTimeValue GetDuration() const override
 	{ return MediaAsset.IsValid() ? MediaAsset->GetDuration() : FTimeValue(); }
 	FTimeValue GetDefaultStartTime() const override
@@ -104,6 +102,8 @@ public:
 	void UpdateDynamicRefetchCounter() override;
 	void TriggerClockSync(EClockSyncType InClockSyncType) override;
 	void TriggerPlaylistRefresh() override;
+	void ReachedStableBuffer() override
+	{ }
 
 	IStreamReader* CreateStreamReaderHandler() override;
 	FResult FindPlayPeriod(TSharedPtrTS<IPlayPeriod>& OutPlayPeriod, const FPlayStartPosition& StartPosition, ESearchType SearchType) override;
@@ -131,10 +131,15 @@ public:
 		{ return Name; }
 		void SetName(const FString& InNewName)
 		{ Name = InNewName; }
+		const FString& GetLanguage() const
+		{ return Language639_2; }
+		void SetLanguage(const FString& InNewName)
+		{ Language639_2 = InNewName; }
 	private:
 		FStreamCodecInformation CodecInformation;
 		FString UniqueIdentifier;
 		FString Name;
+		FString Language639_2;
 		int32 Bitrate = 0;
 	};
 
@@ -150,8 +155,8 @@ public:
 		{ return UniqueIdentifier; }
 		FString GetListOfCodecs() const override
 		{ return CodecRFC6381; }
-		FString GetLanguage() const override
-		{ return Language; }
+		const BCP47::FLanguageTag& GetLanguageTag() const override
+		{ return LanguageTag; }
 		int32 GetNumberOfRepresentations() const override
 		{ return Representation.IsValid() ? 1 : 0; }
 		bool IsLowLatencyEnabled() const override;
@@ -161,7 +166,7 @@ public:
 		{ return Representation.IsValid() && Representation->GetUniqueIdentifier() == InUniqueIdentifier ? Representation : TSharedPtrTS<IPlaybackAssetRepresentation>(); }
 	private:
 		TSharedPtrTS<FRepresentationMPEGAudio> Representation;
-		FString Language;
+		BCP47::FLanguageTag LanguageTag;
 		FString CodecRFC6381;
 		FString UniqueIdentifier;
 		bool bIsLivecast = false;
@@ -214,7 +219,7 @@ public:
 				{
 					FTrackMetadata tm;
 					tm.ID = AdaptSet->GetUniqueIdentifier();
-					tm.Language = AdaptSet->GetLanguage();
+					tm.LanguageTagRFC5646 = AdaptSet->GetLanguageTag();
 					tm.Kind = i==0 ? TEXT("main") : TEXT("translation");
 
 					for(int32 j=0, jMax=AdaptSet->GetNumberOfRepresentations(); j<jMax; ++j)
@@ -267,7 +272,7 @@ public:
 		FResult GetRetrySegment(TSharedPtrTS<IStreamSegment>& OutSegment, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FPlayStartOptions& Options, bool bReplaceWithFillerData);
 		FResult GetLoopingSegment(TSharedPtrTS<IStreamSegment>& OutSegment, const FPlayerSequenceState& InSequenceState, const FPlayStartPosition& StartPosition, ESearchType SearchType);
 
-		void GetSegmentInformation(TArray<IManifest::IPlayPeriod::FSegmentInformation>& OutSegmentInformation, FTimeValue& OutAverageSegmentDuration, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FTimeValue& LookAheadTime, const FString& AdaptationSetID, const FString& RepresentationID);
+		void GetAverageSegmentDuration(FTimeValue& OutAverageSegmentDuration, const FString& AdaptationSetID, const FString& RepresentationID);
 		const FString& GetMediaURL() const
 		{ return MediaURL; }
 
@@ -302,7 +307,7 @@ public:
 		FResult GetRetrySegment(TSharedPtrTS<IStreamSegment>& OutSegment, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FPlayStartOptions& Options, bool bReplaceWithFillerData) override;
 		FResult GetLoopingSegment(TSharedPtrTS<IStreamSegment>& OutSegment, const FPlayerSequenceState& InSequenceState, const FPlayStartPosition& StartPosition, ESearchType SearchType) override;
 		void IncreaseSegmentFetchDelay(const FTimeValue& IncreaseAmount) override;
-		void GetSegmentInformation(TArray<FSegmentInformation>& OutSegmentInformation, FTimeValue& OutAverageSegmentDuration, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FTimeValue& LookAheadTime, const FString& AdaptationSetID, const FString& RepresentationID) override;
+		void GetAverageSegmentDuration(FTimeValue& OutAverageSegmentDuration, const FString& AdaptationSetID, const FString& RepresentationID) override;
 
 	private:
 		void SelectInitialStream(EStreamType StreamType);

@@ -26,7 +26,14 @@ class UCaptureData : public UObject
 
 public:
 	/** Returns true is the capture data is fully initialized with all required information present */
-	virtual bool IsInitialized() const PURE_VIRTUAL(UCaptureData::IsInitialized, return false;);
+
+	enum EInitializedCheck
+	{
+		Full = 0,
+		ImageSequencesOnly,
+	};
+
+	virtual bool IsInitialized(EInitializedCheck InInitializedCheck) const PURE_VIRTUAL(UCaptureData::IsInitialized, return false;);
 
 	FOnCaptureDataInternalsChanged& OnCaptureDataInternalsChanged()
 	{
@@ -69,7 +76,7 @@ class CAPTUREDATACORE_API UMeshCaptureData : public UCaptureData
 
 public:
 	// UCaptureData interface
-	virtual bool IsInitialized() const override;
+	virtual bool IsInitialized(EInitializedCheck InInitializedCheck) const override;
 
 public:
 	/** Gets the data in the format expected by the face fitting API */
@@ -100,11 +107,11 @@ struct CAPTUREDATACORE_API FFootageCaptureMetadata
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Metadata")
-	int32 Width = 0;
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Redundant property"))
+	int32 Width_DEPRECATED = 0;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Metadata")
-	int32 Height = 0;
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Redundant property"))
+	int32 Height_DEPRECATED = 0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Metadata")
 	double FrameRate = 0.0;
@@ -196,7 +203,7 @@ public:
 	using FVerifyResult = TValueOrError<void, FString>;
 
 	//~Begin UCaptureData interface
-	virtual bool IsInitialized() const override;
+	virtual bool IsInitialized(EInitializedCheck InInitializedCheck) const override;
 	//~End UCaptureData interface
 
 	//~Begin UObject interface
@@ -215,9 +222,12 @@ public:
 	TArray<TObjectPtr<class UImgMediaSource>> DepthSequences;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Capture")
-	TArray<TObjectPtr<class USoundWave>> Audios;
+	TArray<TObjectPtr<class USoundWave>> AudioTracks;
 
-	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Audio is deprecated. Please use Audios instead."))
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Audios is deprecated. Please use AudioTracks instead."))
+	TArray<TObjectPtr<class USoundWave>> Audios_DEPRECATED;
+
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Audio is deprecated. Please use AudioTracks instead."))
 	TObjectPtr<class USoundWave> Audio_DEPRECATED;
 
 	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "AudioTimecodePresent is deprecated."))
@@ -262,7 +272,7 @@ public:
 	FTimecode GetEffectiveAudioTimecode() const;
 	FFrameRate GetEffectiveAudioTimecodeRate() const;
 
-	FVerifyResult VerifyData() const;
+	FVerifyResult VerifyData(EInitializedCheck InInitializedCheck) const;
 
 	struct FPathAssociation
 	{
@@ -278,9 +288,11 @@ public:
 	/** List of all RGB cameras (views) in the footage capture data. Ensures InOutCamera is a valid camera name. */
 	static void PopulateCameraNames(UFootageCaptureData* InFootageCaptureData, FString& InOutCamera, TArray<TSharedPtr<FString>>& OutCameraNames);
 
+	int32 GetViewIndexByCameraName(const FString& InName) const;
+
 private:
 	/** Checks if camera calibration and views are valid. */
-	FVerifyResult ViewsContainsValidData() const;
+	FVerifyResult ViewsContainsValidData(EInitializedCheck InInitializedCheck) const;
 	FVerifyResult MetadataContainsValidData() const;
 	FVerifyResult CalibrationContainsValidData() const;
 

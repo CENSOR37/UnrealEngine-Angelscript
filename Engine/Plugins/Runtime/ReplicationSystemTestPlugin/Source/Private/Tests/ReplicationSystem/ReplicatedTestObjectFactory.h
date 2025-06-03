@@ -39,7 +39,30 @@ public:
 
 	virtual FInstantiateResult InstantiateReplicatedObjectFromHeader(const FInstantiateContext& Context, const UE::Net::FNetObjectCreationHeader* InHeader) override;
 
+	// UNetObjectFactory interface
 	virtual void PostInit(const FPostInitContext& Context) override;
+	virtual void DestroyReplicatedObject(const FDestroyedContext& Context) override;
+	virtual void GetWorldInfo(const FWorldInfoContext& Context, FWorldInfoData& OutData) override;
+	virtual void SubObjectCreatedFromReplication(UE::Net::FNetRefHandle RootObject, UE::Net::FNetRefHandle SubObjectCreated) override;
+	virtual void SubObjectDestroyedFromReplication(const FDestroyedContext& Context) override;
+
+	//------------------------------------------------------------------------
+
+	void SetCreatedObjectsOnNode(TArray<TStrongObjectPtr<UObject>>* InCreatedObjectsOnNode)
+	{
+		CreatedObjectsOnNode = InCreatedObjectsOnNode;
+	}
+
+	//------------------------------------------------------------------------
+
+	void SetWorldUpdateFunctor(TFunction<void(UE::Net::FNetRefHandle, const UObject*, FVector&, float&)> LocUpdateFunctor)
+	{
+		GetInstanceWorldObjectInfoFunction = LocUpdateFunctor;
+	}
+
+public:
+
+	TArray<TStrongObjectPtr<UObject>>* CreatedObjectsOnNode = nullptr;
 
 protected:
 
@@ -49,6 +72,9 @@ protected:
 
 	virtual TUniquePtr<UE::Net::FNetObjectCreationHeader> CreateAndDeserializeHeader(const UE::Net::FCreationHeaderContext& Context) override;
 
+private:
+
+	TFunction<void(UE::Net::FNetRefHandle, const UObject*, FVector&, float&)> GetInstanceWorldObjectInfoFunction;
 };
 
 	

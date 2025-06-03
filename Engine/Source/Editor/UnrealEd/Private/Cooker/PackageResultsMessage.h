@@ -37,6 +37,9 @@ public:
 		TConstArrayView<UE::CompactBinaryTCP::FMarshalledMessage> GetMessages() const;
 		TArray<UE::CompactBinaryTCP::FMarshalledMessage> ReleaseMessages();
 
+		bool WasCommitted() const;
+		void SetWasCommitted(bool bValue);
+
 		ECookResult GetCookResults() const;
 		void SetCookResults(ECookResult Value);
 
@@ -44,6 +47,7 @@ public:
 		TArray<UE::CompactBinaryTCP::FMarshalledMessage> Messages;
 		const ITargetPlatform* Platform = nullptr;
 		ECookResult CookResults = ECookResult::NotAttempted;
+		bool bWasCommitted = false;
 
 		friend FPackageRemoteResult;
 		friend FPackageResultsMessage;
@@ -60,9 +64,6 @@ public:
 
 	ESuppressCookReason GetSuppressCookReason() const;
 	void SetSuppressCookReason(ESuppressCookReason InSuppressCookReason);
-
-	bool IsReferencedOnlyByEditorOnlyData() const;
-	void SetReferencedOnlyByEditorOnlyData(bool bInReferencedOnlyByEditorOnlyData);
 
 	void AddPackageMessage(const FGuid& MessageType, FCbObject&& Object);
 	void AddAsyncPackageMessage(const FGuid& MessageType, TFuture<FCbObject>&& ObjectFuture);
@@ -125,7 +126,6 @@ private:
 	FName PackageName;
 	/** If failure reason is NotSuppressed, it was saved. Otherwise, holds the suppression reason */
 	ESuppressCookReason SuppressCookReason;
-	bool bReferencedOnlyByEditorOnlyData = false;
 
 	// Fields guarded by AsyncSupport->AsyncWorkLock. They can only be read or written if either AsyncSupport is nullptr
 	// or if within AsyncSupport->AsyncWorkLock.
@@ -187,6 +187,16 @@ FPackageRemoteResult::FPlatformResult::GetMessages() const
 	return Messages;
 }
 
+inline bool FPackageRemoteResult::FPlatformResult::WasCommitted() const
+{
+	return bWasCommitted;
+}
+
+inline void FPackageRemoteResult::FPlatformResult::SetWasCommitted(bool bValue)
+{
+	bWasCommitted = bValue;
+}
+
 inline ECookResult FPackageRemoteResult::FPlatformResult::GetCookResults() const
 {
 	return CookResults;
@@ -215,16 +225,6 @@ inline ESuppressCookReason FPackageRemoteResult::GetSuppressCookReason() const
 inline void FPackageRemoteResult::SetSuppressCookReason(ESuppressCookReason InSuppressCookReason)
 {
 	SuppressCookReason = InSuppressCookReason;
-}
-
-inline bool FPackageRemoteResult::IsReferencedOnlyByEditorOnlyData() const
-{
-	return bReferencedOnlyByEditorOnlyData;
-}
-
-inline void FPackageRemoteResult::SetReferencedOnlyByEditorOnlyData(bool bInReferencedOnlyByEditorOnlyData)
-{
-	bReferencedOnlyByEditorOnlyData = bInReferencedOnlyByEditorOnlyData;
 }
 
 inline TConstArrayView<UE::CompactBinaryTCP::FMarshalledMessage> FPackageRemoteResult::GetMessages() const

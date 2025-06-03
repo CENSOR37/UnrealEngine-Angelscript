@@ -679,7 +679,7 @@ void SDockTab::Construct( const FArguments& InArgs )
 						SAssignNew(LabelWidget, STextBlock)
 						.TextStyle(&GetCurrentStyle().TabTextStyle)
 						.Text(this, &SDockTab::GetTabLabel)
-						.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+						.OverflowPolicy(InArgs._LabelOverflowPolicy)
 					]
 
 					// Tab Label Suffix
@@ -912,6 +912,14 @@ void SDockTab::SetTabLabelSuffix(const TAttribute<FText>& InTabLabelSuffix)
 	TabLabelSuffix = InTabLabelSuffix;
 }
 
+void SDockTab::SetTabLabelOverflowPolicy(ETextOverflowPolicy InOverflowPolicy) const
+{
+	if (LabelWidget.IsValid())
+	{
+		LabelWidget->SetOverflowPolicy(InOverflowPolicy);
+	}
+}
+
 const FSlateBrush* SDockTab::GetTabIcon() const
 {
 	return TabIcon.Get();
@@ -984,6 +992,11 @@ bool SDockTab::CanCloseTab() const
 {
 	// Check the below conditions separately and early out to prevent the OnCanCloseTab delegate
 	// from being called if we already know we cannot close the tab.
+
+	if (!bCanEverClose)
+	{
+		return false;
+	}
 
 	if (TSharedPtr<FTabManager> Manager = MyTabManager.Pin();
 		Manager && !Manager->IsTabCloseable(SharedThis(this)))

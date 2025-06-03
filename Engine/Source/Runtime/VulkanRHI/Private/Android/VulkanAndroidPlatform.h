@@ -3,6 +3,7 @@
 #pragma once
 
 #include "RHI.h"
+#include "Android/AndroidWindow.h"
 
 #define VK_USE_PLATFORM_ANDROID_KHR					1
 
@@ -39,7 +40,68 @@
 	EnumMacro(PFN_vkGetPastPresentationTimingGOOGLE, vkGetPastPresentationTimingGOOGLE)
 
 // and now, include the GenericPlatform class
-#include "../VulkanGenericPlatform.h"
+#include "VulkanGenericPlatform.h"
+
+extern bool IsInAndroidEventThread();
+
+class FVulkanAndroidPlatformWindowContext
+{
+public:
+	FVulkanAndroidPlatformWindowContext(void* InWindowHandle)
+	{
+		AndroidWindow = (FAndroidWindow*)InWindowHandle;
+		// in this case FVulkanAndroidPlatformWindowContext owns the FNativeAccessor.
+		if (InWindowHandle)
+		{
+			if(FAndroidMisc::UseNewWindowBehavior())
+			{
+				// the context should be locked at the beginning of the update process, this overload is used for GT initiated events.
+				check(IsInGameThread());
+				WindowContainer = AndroidWindow->GetANativeAccessor(false);
+				NativeWindow = WindowContainer.IsSet() ? WindowContainer->GetANativeWindow() : nullptr;
+			}
+		}
+	}
+	
+	FVulkanAndroidPlatformWindowContext(TOptional<FAndroidWindow::FNativeAccessor> WindowContainerIn)
+	{
+		// in this case the FNativeAccessor has come from the event thread
+		if(WindowContainerIn.IsSet())
+		{
+			check(FAndroidMisc::UseNewWindowBehavior());
+			// the context should be locked at the beginning of the update process, this overload is used for ET initiated events.
+			check(IsInAndroidEventThread());
+			WindowContainer = MoveTemp(WindowContainerIn);
+			NativeWindow = WindowContainer->GetANativeWindow();
+			AndroidWindow = WindowContainer.GetValue().Get();
+		}
+	}
+
+	// we dont have a locked window to create swapchains during present, android will use the 
+	// SetRHIOnReleaseWindowCallback / SetRHIOnReInitWindowCallback to create as required.
+	static bool CanCreateSwapchainOnDemand() { return false; }
+	bool IsValid() const
+	{
+		return FAndroidMisc::UseNewWindowBehavior() ? GetANativeWindow() != nullptr : true;
+	}
+
+	ANativeWindow* GetANativeWindow() const
+	{
+		return NativeWindow;
+	}
+
+	void* GetWindowHandle() const 
+	{ 
+		return AndroidWindow;
+	}
+
+private:
+	ANativeWindow* NativeWindow = nullptr;
+	FAndroidWindow* AndroidWindow = nullptr;
+	TOptional<FAndroidWindow::FNativeAccessor> WindowContainer;
+};
+
+using FVulkanPlatformWindowContext = FVulkanAndroidPlatformWindowContext;
 
 class FVulkanAndroidPlatform : public FVulkanGenericPlatform
 {
@@ -57,7 +119,7 @@ public:
 	static void GetDeviceLayers(TArray<const ANSICHAR*>& OutLayers);
 	static void NotifyFoundDeviceLayersAndExtensions(VkPhysicalDevice PhysicalDevice, const TArray<const ANSICHAR*>& Layers, const TArray<const ANSICHAR*>& Extensions);
 
-	static void CreateSurface(void* WindowHandle, VkInstance Instance, VkSurfaceKHR* OutSurface);
+	static void CreateSurface(FVulkanPlatformWindowContext& WindowContext, VkInstance Instance, VkSurfaceKHR* OutSurface);
 
 	static void* GetHardwareWindowHandle();
 
@@ -120,7 +182,11 @@ public:
 	//#todo-rco: Detect Mali?
 	static bool RequiresPresentLayoutFix() { return true; }
 
+#if PLATFORM_ANDROID_X64 	
+	static bool HasUnifiedMemory();
+#else
 	static bool HasUnifiedMemory() { return true; }
+#endif
 
 	static bool RegisterGPUWork() { return false; }
 
@@ -135,14 +201,15 @@ public:
 	// Does the platform allow a nullptr Pixelshader on the pipeline
 	static bool SupportsNullPixelShader() { return false; }
 
-	//#todo-rco: Detect Mali? Does the platform require depth to be written on stencil clear
-	static bool RequiresDepthWriteOnStencilClear() { return true; }
+	// Does the platform require depth to be written on stencil clear
+	static bool RequiresDepthStencilFullWrite() { return bRequiresDepthStencilFullWrite; }
+	static void SetupRequiresDepthStencilFullWriteWorkaround(const FVulkanDevice& Device);
 
 	static bool FramePace(FVulkanDevice& Device, void* WindowHandle, VkSwapchainKHR Swapchain, uint32 PresentID, VkPresentInfoKHR& Info);
 
 	static VkResult Present(VkQueue Queue, VkPresentInfoKHR& PresentInfo);
 
-	static VkResult CreateSwapchainKHR(void* WindowHandle, VkPhysicalDevice PhysicalDevice, VkDevice Device, const VkSwapchainCreateInfoKHR* CreateInfo, const VkAllocationCallbacks* Allocator, VkSwapchainKHR* Swapchain);
+	static VkResult CreateSwapchainKHR(FVulkanPlatformWindowContext& WindowContext, VkPhysicalDevice PhysicalDevice, VkDevice Device, const VkSwapchainCreateInfoKHR* CreateInfo, const VkAllocationCallbacks* Allocator, VkSwapchainKHR* Swapchain);
 
 	static void DestroySwapchainKHR(VkDevice Device, VkSwapchainKHR Swapchain, const VkAllocationCallbacks* Allocator);
 
@@ -155,6 +222,11 @@ public:
 
 	// Do not attempt to immediately recreate swapchain
 	static bool RecreateSwapchainOnFail() { return false; }
+
+	// original window behavior swapchain functions.
+	// ignored with the new window method.
+	static void RecreateSwapChain(void* NewNativeWindow);
+	static void DestroySwapChain();
 
 	static VkFormat GetPlatform5551FormatWithFallback(VkFormat& OutFallbackFormat0, VkFormat& OutFallbackFormat1) 
 	{ 
@@ -176,7 +248,9 @@ public:
 		return VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 	}
 
-	static void WriteCrashMarker(const FOptionalVulkanDeviceExtensions& OptionalExtensions, FVulkanCmdBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding);
+	static void WriteCrashMarker(const FOptionalVulkanDeviceExtensions& OptionalExtensions, FVulkanCommandBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding);
+
+	static VkTimeDomainKHR GetTimeDomain() { return VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR; }
 
 #if USE_ANDROID_VULKAN_SWAPPY
 	static bool bSwappyEnabledAtRHIInit;
@@ -203,6 +277,8 @@ protected:
 
 	static int32 AFBCWorkaroundOption;
 	static int32 ASTCWorkaroundOption;
+
+	static bool bRequiresDepthStencilFullWrite;
 };
 
 #if VULKAN_SUPPORTS_GOOGLE_DISPLAY_TIMING

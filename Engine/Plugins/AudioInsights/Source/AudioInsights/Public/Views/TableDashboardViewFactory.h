@@ -60,8 +60,8 @@ namespace UE::Audio::Insights
 	public:
 		virtual TSharedRef<SWidget> GenerateWidgetForColumn(TSharedRef<IDashboardDataViewEntry> InRowData, const FName& Column);
 		virtual FReply OnDataRowKeyInput(const FGeometry& Geometry, const FKeyEvent& KeyEvent) const;
-		virtual TSharedRef<SWidget> MakeWidget() override;
-		virtual void RebuildFilteredEntriesListView();
+		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
+		virtual void RefreshFilteredEntriesListView();
 
 		enum class EProcessReason : uint8
 		{
@@ -100,14 +100,6 @@ namespace UE::Audio::Insights
 						};
 						Algo::TransformIf(*DeviceData, DataViewEntries, FilterEntry, TransformEntry);
 					}
-
-					// Temp fix for UE-201431 (SoundAsset entries with empty name are displayed in the Sources tab)
-					DataViewEntries.RemoveAll([](const TSharedPtr<IDashboardDataViewEntry>& Item)
-					{
-						const TSharedPtr<FSoundAssetDashboardEntry> SoundAssetDashboardEntry = StaticCastSharedPtr<FSoundAssetDashboardEntry>(Item);
-
-						return SoundAssetDashboardEntry.IsValid() && SoundAssetDashboardEntry->Name.IsEmpty();
-					});
 					
 					// Sort list
 					RequestSort();
@@ -161,6 +153,7 @@ namespace UE::Audio::Insights
 		TMap<FName, uint64> UpdateIds;
 
 		TSharedPtr<SWidget> DashboardWidget;
+		TSharedPtr<SHeaderRow> HeaderRowWidget;
 		TSharedPtr<SListView<TSharedPtr<IDashboardDataViewEntry>>> FilteredEntriesListView;
 
 		FName SortByColumn;
@@ -185,7 +178,7 @@ namespace UE::Audio::Insights
 
 		virtual TSharedRef<SWidget> GenerateWidgetForColumn(TSharedRef<IDashboardDataViewEntry> InRowData, const FName& Column) override;
 		virtual FReply OnDataRowKeyInput(const FGeometry& Geometry, const FKeyEvent& KeyEvent) const override;
-		virtual TSharedRef<SWidget> MakeWidget() override;
+		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
 
 	protected:
 #if WITH_EDITOR

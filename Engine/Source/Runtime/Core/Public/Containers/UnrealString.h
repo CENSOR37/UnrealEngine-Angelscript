@@ -66,12 +66,22 @@ inline int32 StringToBytes( const FString& String, uint8* OutBytes, int32 MaxBuf
 	return NumBytes;
 }
 
-/** Returns Char value of Nibble */
+/** Returns uppercase Char value of Nibble */
 [[nodiscard]] inline TCHAR NibbleToTChar(uint8 Num)
 {
 	if (Num > 9)
 	{
 		return (TCHAR)('A' + (Num - 10));
+	}
+	return (TCHAR)('0' + Num);
+}
+
+/** Returns lowercase Char value of Nibble */
+[[nodiscard]] inline TCHAR NibbleToTCharLower(uint8 Num)
+{
+	if (Num > 9)
+	{
+		return (TCHAR)('a' + (Num - 10));
 	}
 	return (TCHAR)('0' + Num);
 }
@@ -145,7 +155,7 @@ template <
 [[nodiscard]] StringType LexToString(const T& Value)
 {
 	// std::remove_cv_t to remove potential volatile decorations. Removing const is pointless, but harmless because it's specified in the param declaration.
-	return StringType::Printf(TFormatSpecifier<std::remove_cv_t<T>>::GetFormatSpecifier(), Value);
+	return StringType::Printf(TFormatSpecifier<std::remove_cv_t<T>>::template GetFormatSpecifier<typename StringType::FmtCharType>(), Value);
 }
 
 template <

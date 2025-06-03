@@ -87,6 +87,7 @@ UAnimStateTransitionNode::UAnimStateTransitionNode(const FObjectInitializer& Obj
 	SharedCrossfadeIdx = INDEX_NONE;
 	SharedCrossfadeGuid.Invalidate();
 	Bidirectional = false;
+	bDisabled = false;
 	PriorityOrder = 1;
 	LogicType = ETransitionLogicType::TLT_StandardBlend;
 }
@@ -149,24 +150,31 @@ void UAnimStateTransitionNode::PostLoad()
 			ParentGraph->SubGraphs.AddUnique(BoundGraph);
 		}
 	}
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (BlendProfile_DEPRECATED)
+	{
+		BlendProfileWrapper.SetSkeletonBlendProfile(BlendProfile_DEPRECATED);
+
+		BlendProfile_DEPRECATED = nullptr;
+
+		Modify();
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 bool UAnimStateTransitionNode::ValidateBlendProfile()
 {
-	if(BlendProfile)
+	if(TObjectPtr<UBlendProfile> BlendProfile = BlendProfileWrapper.GetBlendProfile())
 	{
 		// validate the skeleton of our blend profile
 		UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForNodeChecked(this);
 		UAnimBlueprint* AnimBP = CastChecked<UAnimBlueprint>(Blueprint);
 
-		if(AnimBP->TargetSkeleton && !AnimBP->TargetSkeleton->BlendProfiles.Contains(BlendProfile))
-		{
-			BlendProfile = nullptr;
-			return false;
-		}
+		return AnimBP->TargetSkeleton == BlendProfile->GetSkeleton();
 	}
 
-	return true;
+	return false;
 }
 
 void UAnimStateTransitionNode::PostPasteNode()
@@ -202,7 +210,7 @@ void UAnimStateTransitionNode::PostPasteNode()
 		GraphNode->PostPasteNode();
 		GraphNode->ReconstructNode();
 	}
-
+	
 	if(CustomTransitionGraph)
 	{
 		// Needs to be added to the parent graph
@@ -215,6 +223,13 @@ void UAnimStateTransitionNode::PostPasteNode()
 
 		// Transactional flag is lost in copy/paste, restore it.
 		CustomTransitionGraph->SetFlags(RF_Transactional);
+
+		for (UEdGraphNode* TransitionGraphNode : CustomTransitionGraph->Nodes)
+		{
+			TransitionGraphNode->CreateNewGuid();
+			TransitionGraphNode->PostPasteNode();
+			TransitionGraphNode->ReconstructNode();
+		}
 	}
 
 	ValidateBlendProfile();
@@ -425,7 +440,7 @@ void UAnimStateTransitionNode::PostEditChangeProperty(struct FPropertyChangedEve
 	if (PropertyName == GET_MEMBER_NAME_CHECKED(UAnimStateTransitionNode, CrossfadeDuration) || 
 		PropertyName == GET_MEMBER_NAME_CHECKED(UAnimStateTransitionNode, BlendMode) ||
 		PropertyName == GET_MEMBER_NAME_CHECKED(UAnimStateTransitionNode, CustomBlendCurve) ||
-		PropertyName == GET_MEMBER_NAME_CHECKED(UAnimStateTransitionNode, BlendProfile))
+		PropertyName == GET_MEMBER_NAME_CHECKED(UAnimStateTransitionNode, BlendProfileWrapper))
 	{
 		PropagateCrossfadeSettings();
 	}
@@ -571,7 +586,7 @@ void UAnimStateTransitionNode::CopyCrossfadeSettings(const UAnimStateTransitionN
 	CrossfadeMode_DEPRECATED = SrcNode->CrossfadeMode_DEPRECATED;
 	BlendMode = SrcNode->BlendMode;
 	CustomBlendCurve = SrcNode->CustomBlendCurve;
-	BlendProfile = SrcNode->BlendProfile;
+	BlendProfileWrapper = SrcNode->BlendProfileWrapper;
 	SharedCrossfadeIdx = SrcNode->SharedCrossfadeIdx;
 	SharedCrossfadeName = SrcNode->SharedCrossfadeName;
 	SharedCrossfadeGuid = SrcNode->SharedCrossfadeGuid;

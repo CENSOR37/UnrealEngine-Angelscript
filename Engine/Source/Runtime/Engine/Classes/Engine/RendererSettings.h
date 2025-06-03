@@ -393,16 +393,9 @@ class URendererSettings : public UDeveloperSettings
 	 */
 	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
 		ConsoleVariable = "r.VirtualTextures", DisplayName = "Enable virtual texture support",
-		ToolTip = "When enabled, Textures can be streamed using the virtual texture system. Changing this setting requires restarting the editor.",
+		ToolTip = "When enabled, textures can be streamed using the virtual texture system. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired = true))
 	uint32 bVirtualTextures : 1;
-
-	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
-		EditCondition = "bVirtualTextures",
-		ConsoleVariable = "r.VT.EnableAutoImport", DisplayName = "Enable virtual texture on texture import",
-		ToolTip = "Set the 'Virtual Texture Streaming' setting for imported textures based on 'Auto Virtual Texturing Size' in the texture import settings.",
-		ConfigRestartRequired = false))
-	uint32 bVirtualTextureEnableAutoImport : 1;
 
 	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
 		EditCondition = "bVirtualTextures",
@@ -410,25 +403,6 @@ class URendererSettings : public UDeveloperSettings
 		ToolTip = "When enabled, lightmaps will be streamed using the virtual texture system. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired = true))
 	uint32 bVirtualTexturedLightmaps : 1;
-
-	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
-		EditCondition = "bVirtualTextures",
-		ConsoleVariable = "r.VT.AnisotropicFiltering", DisplayName = "Enable virtual texture anisotropic filtering",
-		ToolTip = "When enabled, virtual textures will use anisotropic filtering. This adds a cost to all shaders using virtual textures. Changing this setting requires restarting the editor.",
-		ConfigRestartRequired = true))
-	uint32 bVirtualTextureAnisotropicFiltering : 1;
-
-	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
-		EditCondition = "bVirtualTextures",
-		DisplayName = "Enable virtual textures for Opacity Mask",
-		ToolTip = "Relax restriction on virtual textures contributing to Opacity Mask. In some edge cases this can lead to low resolution shadow edges."))
-		uint32 bEnableVirtualTextureOpacityMask : 1;
-
-	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
-		EditCondition = "bVirtualTextures",
-		DisplayName = "Enable virtual textures for Post Processing Materials",
-		ToolTip = "Relax restriction on virtual textures being sampled in Post Processing Materials. There is no feedback from the Post Processing passes, so virtual textures will only have pages in the cache that are triggered by feedback in another pass."))
-		uint32 bEnableVirtualTexturePostProcessing : 1;
 
 	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
 		EditCondition = "bVirtualTextures",
@@ -446,45 +420,66 @@ class URendererSettings : public UDeveloperSettings
 
 	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
 		EditCondition = "bVirtualTextures",
-		ConsoleVariable = "r.vt.FeedbackFactor", DisplayName = "Feedback resolution factor",
-		ToolTip = "Lower factor will increase virtual texture feedback resolution which increases CPU/GPU overhead, but may decrease streaming latency, especially if materials use many virtual textures."))
-	uint32 VirtualTextureFeedbackFactor;
+		ConsoleVariable = "r.VT.AnisotropicFiltering", DisplayName = "Enable virtual texture anisotropic filtering",
+		ToolTip = "When enabled, virtual textures will use anisotropic filtering. This adds a cost to all shaders using virtual textures. Changing this setting requires restarting the editor.",
+		ConfigRestartRequired = true))
+	uint32 bVirtualTextureAnisotropicFiltering : 1;
 
 	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
 		EditCondition = "bVirtualTextures",
+		ConsoleVariable = "r.VT.EnableAutoImport", DisplayName = "Enable virtual texture on texture import",
+		ToolTip = "Enable virtual texture streaming for imported textures based on the 'Auto Virtual Texturing Size' in the texture import settings.",
+		ConfigRestartRequired = false))
+	uint32 bVirtualTextureEnableAutoImport : 1;
+
+	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
+		EditCondition = "bVirtualTextures",
+		DisplayName = "Enable virtual texture for opacity mask on material import.",
+		ToolTip = "When virtual textures contribute to opacity mask it can sometimes lead to low resolution shadow edges."))
+	uint32 bEnableVirtualTextureOpacityMask : 1;
+
+	UPROPERTY(config, EditAnywhere, Category = MeshPaintVirtualTextures, meta = (
+		EditCondition = "bVirtualTextures",
+		ConsoleVariable = "r.MeshPaintVirtualTexture.Support", DisplayName = "Enable virtual texture mesh painting",
+		ToolTip = "When enabled, mesh paint virtual textures are supported. Changing this setting requires restarting the editor.",
+		ConfigRestartRequired = true))
+	uint32 bMeshPaintVirtualTextureSupport : 1;
+		
+	UPROPERTY(config, EditAnywhere, Category = MeshPaintVirtualTextures, meta = (
+		EditCondition = "bVirtualTextures && bMeshPaintVirtualTextureSupport",
 		ConsoleVariable = "r.MeshPaintVirtualTexture.TileSize", DisplayName = "Mesh paint tile size",
 		ToolTip = "Size in pixels for mesh paint virtual texture tiles. Will be rounded to next power-of-2. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired = true))
 	uint32 MeshPaintVirtualTextureTileSize;
 
-	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
-		EditCondition = "bVirtualTextures",
+	UPROPERTY(config, EditAnywhere, Category = MeshPaintVirtualTextures, meta = (
+		EditCondition = "bVirtualTextures && bMeshPaintVirtualTextureSupport",
 		ConsoleVariable = "r.MeshPaintVirtualTexture.TileBorderSize", DisplayName = "Mesh paint tile border size",
 		ToolTip = "Size in pixels for virtual texture tile borders. Will be rounded next to multiple-of-2. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired = true))
 	uint32 MeshPaintVirtualTextureTileBorderSize;
 
-	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
-		EditCondition = "bVirtualTextures",
+	UPROPERTY(config, EditAnywhere, Category = MeshPaintVirtualTextures, meta = (
+		EditCondition = "bVirtualTextures && bMeshPaintVirtualTextureSupport",
 		ConsoleVariable = "r.MeshPaintVirtualTexture.UseCompression", DisplayName = "Mesh paint use compressed textures",
 		ToolTip = "Whether to use a compressed texture format for storing mesh paint textures.",
 		ConfigRestartRequired = true))
 	bool MeshPaintVirtualTextureUseCompression;
 
-	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
-		EditCondition = "bVirtualTextures",
+	UPROPERTY(config, EditAnywhere, Category = MeshPaintVirtualTextures, meta = (
+		EditCondition = "bVirtualTextures && bMeshPaintVirtualTextureSupport",
 		ConsoleVariable = "r.StaticMesh.DefaultMeshPaintTextureSupport", DisplayName = "Mesh paint default static mesh support",
 		ToolTip = "Default setting for whether static mesh assets support mesh paint textures."))
 	bool MeshPaintDefaultOnStaticMesh;
 
-	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
-		EditCondition = "bVirtualTextures",
+	UPROPERTY(config, EditAnywhere, Category = MeshPaintVirtualTextures, meta = (
+		EditCondition = "bVirtualTextures && bMeshPaintVirtualTextureSupport",
 		ConsoleVariable = "r.MeshPaintVirtualTexture.DefaultTexelsPerVertex", DisplayName = "Mesh paint texels per vertex",
 		ToolTip = "Default ratio of texels to vertices when creating a mesh paint texture for a mesh."))
 	int32 MeshPaintDefaultTexelsPerVertex;
 
-	UPROPERTY(config, EditAnywhere, Category = VirtualTextures, meta = (
-		EditCondition = "bVirtualTextures",
+	UPROPERTY(config, EditAnywhere, Category = MeshPaintVirtualTextures, meta = (
+		EditCondition = "bVirtualTextures && bMeshPaintVirtualTextureSupport",
 		ConsoleVariable = "r.MeshPaintVirtualTexture.MaxTextureSize", DisplayName = "Mesh paint maximum texture size",
 		ToolTip = "Maximum size in pixels for mesh paint virtual textures. Will be rounded to next power-of-2."))
 	int32 MeshPaintVirtualTextureMaxTextureSize;
@@ -657,6 +652,12 @@ class URendererSettings : public UDeveloperSettings
 		ConfigRestartRequired = true))
 		uint32 bEnableRayTracing : 1;
 
+	UPROPERTY(config, EditAnywhere, Category = HardwareRayTracing, meta = (
+		ConsoleVariable = "r.RayTracing.RayTracingProxies.ProjectEnabled", DisplayName = "Generate Ray Tracing Proxies",
+		ToolTip = "Whether to generate dedicated ray tracing proxies for Nanite meshes by default (instead of using the fallback mesh).\nIt's recommended to enable this setting as it guarantees that static meshes have multiple ray tracing LODs to support streaming.",
+		ConfigRestartRequired = true))
+		uint32 bGenerateRayTracingProxies : 1;
+
 	UPROPERTY()
 		uint32 bEnableRayTracingSkylight_DEPRECATED : 1;
 
@@ -694,7 +695,7 @@ class URendererSettings : public UDeveloperSettings
 
 	UPROPERTY(config, EditAnywhere, Category=MiscLighting, meta=(
 		ConsoleVariable="r.AllowStaticLighting",
-		ToolTip="Whether to allow any static lighting to be generated and used, like lightmaps and shadowmaps. Games that only use dynamic lighting should set this to 0 to save some static lighting overhead. Disabling allows Material AO and Material BentNormal to work with Lumen Global Illumination.  Changing this setting requires restarting the editor.",
+		ToolTip="Whether to allow any static lighting to be generated and used, like lightmaps and shadowmaps. Games that only use dynamic lighting should set this to 0 to save some static lighting overhead. Disabling allows Material AO and Material BentNormal to work with Lumen Global Illumination. When StaticLighting is disabled, it also enables certain effects related to first person rendering, such as player shadows on the ground. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired=true))
 	uint32 bAllowStaticLighting:1;
 
@@ -731,9 +732,10 @@ class URendererSettings : public UDeveloperSettings
 		ToolTip="The axis that sorting will occur along when Translucent Sort Policy is set to SortAlongAxis."))
 	FVector TranslucentSortAxis;
 
-	UPROPERTY(config, EditAnywhere, Category=Translucency, meta=(
+	UPROPERTY(config, EditAnywhere, Category=Translucency, meta=( 
 		ConsoleVariable="r.LocalFogVolume.ApplyOnTranslucent",
-		ToolTip="Allow local fog volumes to be combined and rendered over translucent meshes. Only per vertex evaluation is supported as of today. It requires r.SupportLocalFogVolumes to be true"))
+		ToolTip="Allow local fog volumes to be combined and rendered over translucent meshes. Only per vertex evaluation is supported as of today. It requires r.SupportLocalFogVolumes to be true",
+		ConfigRestartRequired = true))
 	uint32 bLocalFogVolumeApplyOnTranslucent:1;
 
 	UPROPERTY(config, EditAnywhere, Category = VR, meta = (
@@ -851,7 +853,7 @@ class URendererSettings : public UDeveloperSettings
 
 	UPROPERTY(config, EditAnywhere, AdvancedDisplay, Category = DefaultSettings, meta = (
 		ConsoleVariable = "r.DefaultBackBufferPixelFormat",DisplayName = "Frame Buffer Pixel Format",
-		ToolTip = "Pixel format used for back buffer, when not specified",
+		ToolTip = "Pixel format used for back buffer, when not specified. This setting is currently incompatible with variable DisplayGamma and HDR mode.",
 		ConfigRestartRequired=true))
 	TEnumAsByte<EDefaultBackBufferPixelFormat::Type> DefaultBackBufferPixelFormat;
 	
@@ -1082,6 +1084,15 @@ class URendererSettings : public UDeveloperSettings
 		ConfigRestartRequired = true))
 		uint32 bSupportRectLightOnTranslucent : 1;
 
+	/**
+	"Enable local light shadow evaluation on translucent materials when using the Forward Shading mode."
+	*/
+	UPROPERTY(config, EditAnywhere, Category = Optimizations, meta = (
+		ConsoleVariable = "r.Translucent.UsesShadowedLocalLights", DisplayName = "Support Local Light Shadow On Translucent Materials (When Using ForwardShading)",
+		ToolTip = "Enable local light shadow evaluation on translucent materials when using the Forward Shading mode.",
+		ConfigRestartRequired = true))
+		uint32 bSupportShadowedLocalLightOnTranslucent : 1;
+
 	UPROPERTY(config, EditAnywhere, Category = Debugging, meta = (
 		ConsoleVariable = "r.GPUCrashDebugging", DisplayName = "Enable vendor specific and in-engine GPU crash analysis tools.",
 		ToolTip = "Enables vendor specific and in-engine GPU crash analysis tools.",
@@ -1204,8 +1215,8 @@ class URendererSettings : public UDeveloperSettings
 	"Enable Substrate opaque material rough refractions effect from top layers over layers below."
 	*/
 	UPROPERTY(config, EditAnywhere, Category = Substrate, meta = (
-		ConsoleVariable = "r.Substrate.OpaqueMaterialRoughRefraction", DisplayName = "Substrate opaque material rough refraction",
-		ToolTip = "Enable Substrate opaque material rough refractions effect from top layers over layers below.",
+		ConsoleVariable = "r.Substrate.OpaqueMaterialRoughRefraction", DisplayName = "Substrate opaque material rough refraction (Experimental)",
+		ToolTip = "Enable Substrate opaque material rough refractions effect from top layers over layers below. (Experimental for now since this is not a path validated in production)",
 		ConfigRestartRequired = true))
 		uint32 SubstrateOpaqueMaterialRoughRefraction : 1;
 		
@@ -1222,10 +1233,20 @@ class URendererSettings : public UDeveloperSettings
 	"Enable advanced Substrate material debug visualization shaders. Base pas shaders can output such advanced data."
 	*/
 	UPROPERTY(config, EditAnywhere, Category = Substrate, meta = (
-		ConsoleVariable = "r.Substrate.Debug.AdvancedVisualizationShaders", DisplayName = "Substrate advanced visualization shaders",
-		ToolTip = "Enable advanced Substrate material debug visualization shaders. Base pass shaders can output such advanced data.",
+		ConsoleVariable = "r.Substrate.Debug.AdvancedVisualizationShaders", DisplayName = "Substrate advanced visualization shaders (Editor/Win64/DX12 Only)",
+		ToolTip = "Enable advanced Substrate material debug visualization shaders. Base pass shaders can output such advanced data. Only available for Editors built for Win64 and running with the DX12 graphic API for now.",
 		ConfigRestartRequired = true))
 		uint32 SubstrateDebugAdvancedVisualizationShaders : 1;
+
+	/**
+	"Enable substrate layer support."
+	*/
+	UPROPERTY(config, EditAnywhere, Category = Substrate, meta = (
+		ConsoleVariable = "r.Substrate.EnableLayerSupport", DisplayName = "Substrate enable material layer support (Experimental)",
+		ToolTip = "Enable Substrate material layering and UI(Experimental).Note: This support is one way; the legacy layer materials auto-upgrade and can only be reversed manually after assets are re - saved.",
+		ConfigRestartRequired = true,
+		EditCondition = "bEnableSubstrate"))
+		uint32 SubstrateEnableLayerSupport : 1;
 
 	/**
 	"Enable rough diffuse material."
@@ -1418,11 +1439,9 @@ class URendererSettings : public UDeveloperSettings
 		ClampMin = "12", UIMin = "12"))
 		FPerPlatformInt MaxSkinBones;
 	
-	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
-		ConsoleVariable = "r.Mobile.PlanarReflectionMode", DisplayName = "Planar Reflection Mode",
-		ToolTip = "The PlanarReflection will work differently on different mode on mobile platform, choose the proper mode as expect. Changing this setting requires restarting the editor.",
-		ConfigRestartRequired = true))
-		TEnumAsByte<EMobilePlanarReflectionMode::Type> MobilePlanarReflectionMode;
+	UE_DEPRECATED(5.6, "MobilePlanarReflectionMode is deprecated. The screen space reflections on mobile is supported and the pixel projected reflection is removed.")
+	UPROPERTY()
+	uint8 MobilePlanarReflectionMode;
 
 	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
 		ConsoleVariable = "r.Mobile.ScreenSpaceReflections", DisplayName = "Support Screen Space Reflections on mobile",

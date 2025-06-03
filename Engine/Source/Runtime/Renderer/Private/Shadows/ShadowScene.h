@@ -6,6 +6,8 @@
 #include "Containers/ArrayView.h"
 #include "Containers/Array.h"
 #include "Tasks/Task.h"
+#include "SceneExtensions.h"
+#include "LightSceneInfo.h"
 
 class FProjectedShadowInfo;
 class FScene;
@@ -21,18 +23,11 @@ class FScenePostUpdateChangeSet;
 /**
  * Persistent scene-representation of for shadow rendering.
  */
-class FShadowScene
+class FShadowScene : public ISceneExtension
 {
+	DECLARE_SCENE_EXTENSION(RENDERER_API, FShadowScene);
 public:
-	FShadowScene(FScene &InScene);
-
-	// Handle all scene changes wrt lights, attached to the FScene::OnPostLigtSceneInfoUpdate delegate.
-	void PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet &LightSceneChangeSet);
-
-	/**
-	 * Handle scene changes, notably track all primitives that always invalidate the shadows.
-	 */
-	void PostSceneUpdate(const FScenePreUpdateChangeSet& ScenePreUpdateChangeSet, const FScenePostUpdateChangeSet& ScenePostUpdateChangeSet);
+	using ISceneExtension::ISceneExtension;
 
 	/**
 	 * Fetch the "mobility factor" for the light, [0,1] where 0.0 means not moving, and 1.0 means was updated this frame.
@@ -50,12 +45,48 @@ public:
 	// List of always invalidating primitives, if this gets too popular perhaps a TSet or some such is more appropriate for performance scaling.
 	TArrayView<FPrimitiveSceneInfo*> GetAlwaysInvalidatingPrimitives() { return AlwaysInvalidatingPrimitives; }
 
+	/**
+	 * Wait for any scene update task started in the PostLightsUpdate.
+	 */
+	void WaitForSceneLightsUpdateTask();
+
+	static bool ShouldCreateExtension(FScene& InScene);
+
 private:
-	//friend class FShadowSceneRenderer;
+
+	class FUpdater : public ISceneExtensionUpdater
+	{
+	public:
+		DECLARE_SCENE_EXTENSION_UPDATER(FUpdater, FShadowScene);
+
+		FUpdater(FShadowScene& InShadowScene) : ShadowScene(InShadowScene) {}
+
+		// Handle all scene changes wrt lights
+		virtual void PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) override;
+		virtual void PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet &LightSceneChangeSet) override;
+
+		/**
+		 * Handle scene changes, notably track all primitives that always invalidate the shadows.
+		 */
+		virtual void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet, FSceneUniformBuffer& SceneUniforms) override;
+		virtual void PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet) override;
+
+		FShadowScene& ShadowScene;
+	};
+
+	friend class FShadowSceneRenderer;
+	friend class FUpdater;
+
+	virtual void InitExtension(FScene& InScene) override;
+	virtual ISceneExtensionUpdater* CreateUpdater() override;
+	virtual ISceneExtensionRenderer* CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags) override;
 
 	inline bool IsActive(int32 LightId) const { return ActiveLights[LightId]; }
 
-	struct FLightData
+	/**
+	 * Data common to all light types, indexed by light scene ID
+	 */
+	struct FLightCommonData
 	{
 		/**
 		 * Scene rendering frame number of the first frame that the scene was rendered after being modified (moved/added).
@@ -63,23 +94,37 @@ private:
 		int32 FirstActiveFrameNumber;
 		float MobilityFactor;
 	};
-	TSparseArray<FLightData> Lights;
+	TSparseArray<FLightCommonData> LightsCommonData;
 
-	inline FLightData& GetOrAddLight(int32 LightId)
+	FLightCommonData& GetOrAddLightCommon(int32 LightId)
 	{
-		if (!Lights.IsValidIndex(LightId))
+		if (!LightsCommonData.IsValidIndex(LightId))
 		{
-			Lights.EmplaceAt(LightId, FLightData{});
+			LightsCommonData.EmplaceAt(LightId, FLightCommonData{});
 		}
-		return Lights[LightId];
-	}
+		return LightsCommonData[LightId];
+	}	
+
+	/**
+	 * Directional light data, not indexed by light scene ID but instead linearly searched as there are typically very few.
+	 */
+	struct FDirectionalLightData
+	{
+		FLightSceneInfo::FPersistentId LightId = -1;
+	};
+	TArray<FDirectionalLightData> DirectionalLights;
+
 	// Bit-array marking active lights, those we deem active are ones that have been modified in a recent frame and thus need some kind of active update.
 	TBitArray<> ActiveLights;
 
 	// Links to other systems etc.
-	FScene& Scene;
 	mutable UE::Tasks::FTask SceneChangeUpdateTask;
 
 	// List of always invalidating primitives, if this gets too popular perhaps a TSet or some such is more appropriate for performance scaling.
 	TArray<FPrimitiveSceneInfo*> AlwaysInvalidatingPrimitives;
+
+	// List of primitives that are marked as "first person world-space" meaning they are to cast shadows only onto the world but not the FP geo itself
+	TArray<FPrimitiveSceneInfo*> FirstPersonWorldSpacePrimitives;
+
+	bool bEnableVirtualShadowMapFirstPersonClipmap = false;
 };

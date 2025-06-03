@@ -11,6 +11,11 @@
 #include "UObject/Package.h"
 #include "Engine/World.h"
 #include "Misc/Paths.h"
+#include "Misc/FileHelper.h"
+
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 
 FLearningAgentsRecorderPathSettings::FLearningAgentsRecorderPathSettings()
 {
@@ -72,7 +77,7 @@ void ULearningAgentsRecorder::FAgentRecordBuffer::Empty()
 
 void ULearningAgentsRecorder::FAgentRecordBuffer::CopyToRecord(FLearningAgentsRecord& Record) const
 {
-	UE_LEARNING_CHECK(StepNum > 0);
+	check(StepNum > 0);
 
 	Record.StepNum = StepNum;
 	Record.ObservationDimNum = GetObservation(0).Num();
@@ -207,6 +212,8 @@ void ULearningAgentsRecorder::SetupRecorder(
 		RecordBuffers.Emplace(ObservationCompatibilityHash, ActionCompatibilityHash);
 	}
 
+	SaveSchemaConfig();
+
 	bIsSetup = true;
 
 	Manager->AddListener(this);
@@ -281,7 +288,7 @@ void ULearningAgentsRecorder::AddExperience()
 			continue;
 		}
 
-		RecordBuffers[AgentId].Push(Interactor->GetObservationVectorArrayView()[AgentId], Interactor->GetActionVectorArrayView()[AgentId]);
+		RecordBuffers[AgentId].Push(Interactor->GetObservationVectorsArrayView()[AgentId], Interactor->GetActionVectorsArrayView()[AgentId]);
 	}
 }
 
@@ -373,4 +380,18 @@ const ULearningAgentsRecording* ULearningAgentsRecorder::GetRecordingAsset() con
 	}
 
 	return Recording;
+}
+
+void ULearningAgentsRecorder::SaveSchemaConfig()
+{
+	TSharedRef<FJsonObject> ConfigObject = MakeShared<FJsonObject>();
+	ConfigObject->SetObjectField(TEXT("ObservationSchema"),
+		UE::Learning::Trainer::ConvertObservationSchemaToJSON(Interactor->GetObservationSchema()->ObservationSchema, Interactor->GetObservationSchemaElement().SchemaElement));
+	ConfigObject->SetObjectField(TEXT("ActionSchema"),
+		UE::Learning::Trainer::ConvertActionSchemaToJSON(Interactor->GetActionSchema()->ActionSchema, Interactor->GetActionSchemaElement().SchemaElement));
+
+	FString ConfigString;
+	TSharedRef<TJsonWriter<>> JsonWriter = TJsonWriterFactory<>::Create(&ConfigString, 0);
+	FJsonSerializer::Serialize(ConfigObject, JsonWriter, true);
+	FFileHelper::SaveStringToFile(ConfigString, *(RecordingDirectory / "schema-config.json"));
 }

@@ -1,7 +1,8 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "GameplayInteractionSyncSlotTagTransition.h"
 #include "StateTreeExecutionContext.h"
+#include "StateTreeAsyncExecutionContext.h"
 #include "SmartObjectSubsystem.h"
 #include "StateTreeLinker.h"
 #include "VisualLogger/VisualLogger.h"
@@ -25,31 +26,6 @@ bool FGameplayInteractionSyncSlotTagTransitionTask::Link(FStateTreeLinker& Linke
 	return true;
 }
 
-EDataValidationResult FGameplayInteractionSyncSlotTagTransitionTask::Compile(FStateTreeDataView InstanceDataView, TArray<FText>& ValidationMessages)
-{
-	EDataValidationResult Result = EDataValidationResult::Valid;
-
-	if (!TransitionFromTag.IsValid())
-	{
-		ValidationMessages.Add(LOCTEXT("MissingTransitionFromTag", "TransitionFromTag property is empty, expecting valid tag."));
-		Result = EDataValidationResult::Invalid;
-	}
-
-	if (!TransitionToTag.IsValid())
-	{
-		ValidationMessages.Add(LOCTEXT("MissingTransitionToTag", "TransitionToTag property is empty, expecting valid tag."));
-		Result = EDataValidationResult::Invalid;
-	}
-
-	if (!TransitionEventTag.IsValid())
-	{
-		ValidationMessages.Add(LOCTEXT("MissingTransitionEventTag", "TransitionEventTag property is empty, expecting valid tag."));
-		Result = EDataValidationResult::Invalid;
-	}
-
-	return Result;
-}
-
 EStateTreeRunStatus FGameplayInteractionSyncSlotTagTransitionTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
 {
 	USmartObjectSubsystem& SmartObjectSubsystem = Context.GetExternalData(SmartObjectSubsystemHandle);
@@ -70,29 +46,39 @@ EStateTreeRunStatus FGameplayInteractionSyncSlotTagTransitionTask::EnterState(FS
 		return EStateTreeRunStatus::Failed;
 	}
 
-	FStateTreeEventQueue& EventQueue = Context.GetMutableEventQueue();
+	bool bHasTransitionToTag = false;
+	bool bHasTransitionFromTag = false;
+	const bool bValidSlowView = SmartObjectSubsystem.ReadSlotData(InstanceData.TargetSlot
+		, [this, &bHasTransitionToTag, &bHasTransitionFromTag](const FConstSmartObjectSlotView& SlotView)
+		{
+			if (SlotView.GetTags().HasTag(TransitionToTag))
+			{
+				bHasTransitionToTag = true;
+			}
+			else if (SlotView.GetTags().HasTag(TransitionFromTag))
+			{
+				bHasTransitionFromTag = true;
+			}
+		});
 
-	// Check initial state
-	const FSmartObjectSlotView SlotView = SmartObjectSubsystem.GetSlotView(InstanceData.TargetSlot);
-	if (!SlotView.IsValid())
+	if (!bValidSlowView)
 	{
 		UE_VLOG_UELOG(Context.GetOwner(), LogStateTree, Error, TEXT("[GameplayInteractionSyncSlotTagTransitionTask] Expected valid slot view."));
 		return EStateTreeRunStatus::Failed;
 	}
 
+	// Check initial state
 	InstanceData.State = EGameplayInteractionSyncSlotTransitionState::WaitingForFromTag;
-
-	// Check initial state.
-	if (SlotView.GetTags().HasTag(TransitionToTag))
+	if (bHasTransitionToTag)
 	{
 		// Signal the other slot to change.
-		EventQueue.SendEvent(Context.GetOwner(), TransitionEventTag);
+		Context.SendEvent(TransitionEventTag);
 		InstanceData.State = EGameplayInteractionSyncSlotTransitionState::Completed;
 
 		UE_VLOG_UELOG(Context.GetOwner(), LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagTransitionTask] Sync transition (initial): (%s) WaitingForToTag match [%s] -> Event %s"),
 			*LexToString(InstanceData.TargetSlot), *TransitionToTag.ToString(), *TransitionEventTag.ToString());
 	}
-	else if (SlotView.GetTags().HasTag(TransitionFromTag))
+	else if (bHasTransitionFromTag)
 	{
 		// Signal the other slot to change.
 		SmartObjectSubsystem.SendSlotEvent(InstanceData.TargetSlot, TransitionEventTag);
@@ -107,14 +93,14 @@ EStateTreeRunStatus FGameplayInteractionSyncSlotTagTransitionTask::EnterState(FS
 	if (InstanceData.State != EGameplayInteractionSyncSlotTransitionState::Completed)
 	{
 		InstanceData.OnEventHandle = OnEventDelegate->AddLambda(
-			[this, TargetSlot = InstanceData.TargetSlot, &EventQueue, InstanceDataRef = Context.GetInstanceDataStructRef(*this), SmartObjectSubsystem = &SmartObjectSubsystem, Owner = Context.GetOwner()](const FSmartObjectEventData& Data) mutable
+			[this, TargetSlot = InstanceData.TargetSlot, InstanceDataRef = Context.GetInstanceDataStructRef(*this), SmartObjectSubsystem = &SmartObjectSubsystem, WeakExecutionContext = Context.MakeWeakExecutionContext()](const FSmartObjectEventData& Data) mutable
 			{
 				if (TargetSlot == Data.SlotHandle
 					&& Data.Reason == ESmartObjectChangeReason::OnTagAdded)
 				{
 					if (FInstanceDataType* InstanceData = InstanceDataRef.GetPtr())
 					{
-						UE_VLOG_UELOG(Owner, LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagTransitionTask] Sync transition: (%s) Tag %s added"),
+						UE_VLOG_UELOG(WeakExecutionContext.GetOwner().Get(), LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagTransitionTask] Sync transition: (%s) Tag %s added"),
 							*LexToString(InstanceData->TargetSlot), *Data.Tag.ToString());
 
 						if (InstanceData->State == EGameplayInteractionSyncSlotTransitionState::WaitingForFromTag)
@@ -124,7 +110,7 @@ EStateTreeRunStatus FGameplayInteractionSyncSlotTagTransitionTask::EnterState(FS
 								SmartObjectSubsystem->SendSlotEvent(InstanceData->TargetSlot, TransitionEventTag);
 								InstanceData->State = EGameplayInteractionSyncSlotTransitionState::WaitingForToTag;
 
-								UE_VLOG_UELOG(Owner, LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagTransitionTask] Sync transition: (%s) WaitingForFromTag match [%s] -> SOEvent %s"),
+								UE_VLOG_UELOG(WeakExecutionContext.GetOwner().Get(), LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagTransitionTask] Sync transition: (%s) WaitingForFromTag match [%s] -> SOEvent %s"),
 									*LexToString(InstanceData->TargetSlot), *TransitionFromTag.ToString(), *TransitionEventTag.ToString());
 							}
 						}
@@ -132,10 +118,10 @@ EStateTreeRunStatus FGameplayInteractionSyncSlotTagTransitionTask::EnterState(FS
 						{
 							if (Data.Tag.MatchesTag(TransitionToTag))
 							{
-								EventQueue.SendEvent(Owner, TransitionEventTag);
+								WeakExecutionContext.SendEvent(TransitionEventTag);
 								InstanceData->State = EGameplayInteractionSyncSlotTransitionState::Completed;
 
-								UE_VLOG_UELOG(Owner, LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagTransitionTask] Sync transition: (%s) WaitingForToTag match [%s] -> Event %s"),
+								UE_VLOG_UELOG(WeakExecutionContext.GetOwner().Get(), LogStateTree, VeryVerbose, TEXT("[GameplayInteractionSyncSlotTagTransitionTask] Sync transition: (%s) WaitingForToTag match [%s] -> Event %s"),
 									*LexToString(InstanceData->TargetSlot), *TransitionToTag.ToString(), *TransitionEventTag.ToString());
 							}
 						}
@@ -164,13 +150,38 @@ void FGameplayInteractionSyncSlotTagTransitionTask::ExitState(FStateTreeExecutio
 }
 
 #if WITH_EDITOR
+EDataValidationResult FGameplayInteractionSyncSlotTagTransitionTask::Compile(UE::StateTree::ICompileNodeContext& Context)
+{
+	EDataValidationResult Result = EDataValidationResult::Valid;
+
+	if (!TransitionFromTag.IsValid())
+	{
+		Context.AddValidationError(LOCTEXT("MissingTransitionFromTag", "TransitionFromTag property is empty, expecting valid tag."));
+		Result = EDataValidationResult::Invalid;
+	}
+
+	if (!TransitionToTag.IsValid())
+	{
+		Context.AddValidationError(LOCTEXT("MissingTransitionToTag", "TransitionToTag property is empty, expecting valid tag."));
+		Result = EDataValidationResult::Invalid;
+	}
+
+	if (!TransitionEventTag.IsValid())
+	{
+		Context.AddValidationError(LOCTEXT("MissingTransitionEventTag", "TransitionEventTag property is empty, expecting valid tag."));
+		Result = EDataValidationResult::Invalid;
+	}
+
+	return Result;
+}
+
 FText FGameplayInteractionSyncSlotTagTransitionTask::GetDescription(const FGuid& ID, FStateTreeDataView InstanceDataView, const IStateTreeBindingLookup& BindingLookup, EStateTreeNodeFormatting Formatting) const
 {
 	const FInstanceDataType* InstanceData = InstanceDataView.GetPtr<FInstanceDataType>();
 	check(InstanceData);
 
 	// Slot
-	FText SlotValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TargetSlot)), Formatting);
+	FText SlotValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TargetSlot)), Formatting);
 	if (SlotValue.IsEmpty())
 	{
 		SlotValue = LOCTEXT("None", "None");

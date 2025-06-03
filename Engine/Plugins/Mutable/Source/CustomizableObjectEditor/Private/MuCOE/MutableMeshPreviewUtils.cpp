@@ -10,6 +10,7 @@
 #include "MuCO/UnrealConversionUtils.h"
 #include "MuCO/UnrealPortabilityHelpers.h"
 #include "MuR/Skeleton.h"
+#include "MuR/Mesh.h"
 #include "MuR/OpMeshFormat.h"
 #include "Engine/SkeletalMesh.h"
 #include "MuCO/CustomizableObject.h"
@@ -29,10 +30,10 @@ namespace MutableMeshPreviewUtils
 		 * @return An identical mutable mesh to the provided one in terms of data but with the buffer structure that UE
 		 * requires
 		 */
-		mu::MeshPtrConst GenerateCompatibleMutableMesh(mu::MeshPtrConst InMutableMesh)
+		TSharedPtr<const mu::FMesh> GenerateCompatibleMutableMesh(const mu::FMesh* InMutableMesh)
 		{
 			// 1) Generate a mutable mesh to be the one hosting the buffer format we desire (it will be required for 
-			mu::MeshPtr FormattedMutableMesh = new::mu::Mesh();
+			TSharedPtr<mu::FMesh> FormattedMutableMesh = MakeShared<mu::FMesh>();
 			mu::FMeshBufferSet& FormattedVertexBuffers = FormattedMutableMesh->GetVertexBuffers();
 			mu::FMeshBufferSet& FormattedIndexBuffers = FormattedMutableMesh->GetIndexBuffers();
 			
@@ -59,8 +60,8 @@ namespace MutableMeshPreviewUtils
 					const int32 BufferChannelCount = OriginVertexBuffers.GetBufferChannelCount(BufferIndex);
 					for (int32 ChannelIndex = 0; ChannelIndex < BufferChannelCount; ChannelIndex ++)
 					{
-						mu::EMeshBufferSemantic BufferSemantic = mu::EMeshBufferSemantic::MBS_NONE;
-						mu::EMeshBufferFormat BufferFormat = mu::EMeshBufferFormat::MBF_NONE;
+						mu::EMeshBufferSemantic BufferSemantic = mu::EMeshBufferSemantic::None;
+						mu::EMeshBufferFormat BufferFormat = mu::EMeshBufferFormat::None;
 						int32 BufferComponentCount = 0;
 						int32 SemanticIndex = 0;
 
@@ -78,14 +79,14 @@ namespace MutableMeshPreviewUtils
 
 						switch (BufferSemantic)
 						{
-							case mu::EMeshBufferSemantic::MBS_COLOUR:
+							case mu::EMeshBufferSemantic::Color:
 							{
 								// Does the original mesh have vert color data?
 								bOriginDoesHaveVertexColorData = true;
 								break;
 							}
 
-							case mu::EMeshBufferSemantic::MBS_TEXCOORDS:
+							case mu::EMeshBufferSemantic::TexCoords:
 							{
 								// Store the texture semantic index to be later used during the buffer formatting process on  mu::MeshFormat
 								TextureSemanticIndices[NumbOfTextCoordChannels] = SemanticIndex;
@@ -95,18 +96,18 @@ namespace MutableMeshPreviewUtils
 								break;
 							}
 
-							case mu::EMeshBufferSemantic::MBS_BONEINDICES:
+							case mu::EMeshBufferSemantic::BoneIndices:
 							{
 								// Store the amount of bones a vertex can be skinned to.
 								MaxNumBonesPerVertex = BufferComponentCount;
-								BoneIndicesSizeBytes = BufferFormat == mu::EMeshBufferFormat::MBF_INT16 ? 2 : 1;
+								BoneIndicesSizeBytes = BufferFormat == mu::EMeshBufferFormat::Int16 ? 2 : 1;
 								break;
 							}
 
-							case mu::EMeshBufferSemantic::MBS_BONEWEIGHTS:
+							case mu::EMeshBufferSemantic::BoneWeights:
 							{
 								// Store the amount of bones a vertex can be skinned to.
-								BoneWeightsSizeBytes = BufferFormat == mu::EMeshBufferFormat::MBF_NUINT16 ? 2 : 1;
+								BoneWeightsSizeBytes = BufferFormat == mu::EMeshBufferFormat::NUInt16 ? 2 : 1;
 								break;
 							}
 
@@ -150,7 +151,8 @@ namespace MutableMeshPreviewUtils
 					CurrentVertexBuffer++;
 				
 					// Texture coords buffer
-					MutableMeshBufferUtils::SetupTexCoordinatesBuffer(CurrentVertexBuffer,NumbOfTextCoordChannels,FormattedVertexBuffers, TextureSemanticIndices);
+					const bool bHighPrecision = true;
+					MutableMeshBufferUtils::SetupTexCoordinatesBuffer(CurrentVertexBuffer,NumbOfTextCoordChannels, bHighPrecision, FormattedVertexBuffers, TextureSemanticIndices);
 					CurrentVertexBuffer++;
 				
 					// Skin buffer
@@ -173,10 +175,10 @@ namespace MutableMeshPreviewUtils
 			// Skeletal mesh is ready to be used as an argument for the process of reformatting the Mutable Mesh we want to preview
 
 			// 3) Call mu::MeshFormat to get the mesh with the wanted buffer structure to have the data of the original mesh
-			mu::Ptr<mu::Mesh> FormatResult = new mu::Mesh();
+			TSharedPtr<mu::FMesh> FormatResult = MakeShared<mu::FMesh>();
 
 			bool bOutSuccess = false;
-			mu::MeshFormat(FormatResult.get(), InMutableMesh.get(), FormattedMutableMesh.get(),
+			mu::MeshFormat(FormatResult.Get(), InMutableMesh, FormattedMutableMesh.Get(),
 				false, true, true, false,
 				bOutSuccess);
 		
@@ -190,7 +192,7 @@ namespace MutableMeshPreviewUtils
 		 * badly located inside the buffer set.
 		 * @return True if the buffers are where they should be, false if not correctly placed or missing.
 		 */
-		bool AreVertexBuffersCorrectlyLocated(const mu::MeshPtrConst InMutableMesh, bool bLogFindingsToConsole = false )
+		bool AreVertexBuffersCorrectlyLocated(const mu::FMesh* InMutableMesh, bool bLogFindingsToConsole = false )
 		{
 			bool bCanBeConverted = true;
 
@@ -202,7 +204,7 @@ namespace MutableMeshPreviewUtils
 			int32 Channel = -1;
 
 			// POSITION BUFFER INDEX CHECK
-			VertexBuffers.FindChannel(mu::EMeshBufferSemantic::MBS_POSITION, 0, &Buffer, &Channel);
+			VertexBuffers.FindChannel(mu::EMeshBufferSemantic::Position, 0, &Buffer, &Channel);
 			if (Buffer == -1)
 			{
 				if (bLogFindingsToConsole)
@@ -225,8 +227,20 @@ namespace MutableMeshPreviewUtils
 				bCanBeConverted = false;
 			}
 
+			// SKIN WEIGHTS CHECK
+			VertexBuffers.FindChannel(mu::EMeshBufferSemantic::BoneIndices, 0, &Buffer, &Channel);
+			if (Buffer == -1)
+			{
+				if (bLogFindingsToConsole)
+				{
+					UE_LOG(LogMutable, Warning, TEXT("\tSkinning Buffer not found."));
+				}
+
+				bCanBeConverted = false;
+			}
+
 			// TANGENT BUFFER INDEX CHECK
-			VertexBuffers.FindChannel(mu::EMeshBufferSemantic::MBS_TANGENT, 0, &Buffer, &Channel);
+			VertexBuffers.FindChannel(mu::EMeshBufferSemantic::Tangent, 0, &Buffer, &Channel);
 			if (Buffer == -1)
 			{
 				if (bLogFindingsToConsole)
@@ -250,7 +264,7 @@ namespace MutableMeshPreviewUtils
 			}
 
 			// TEX COORDS BUFFER INDEX CHECK
-			VertexBuffers.FindChannel(mu::EMeshBufferSemantic::MBS_TEXCOORDS, 0, &Buffer, &Channel);
+			VertexBuffers.FindChannel(mu::EMeshBufferSemantic::TexCoords, 0, &Buffer, &Channel);
 			if (Buffer == -1)
 			{
 				if (bLogFindingsToConsole)
@@ -281,7 +295,7 @@ namespace MutableMeshPreviewUtils
 		 * @param OutSkeletalMesh - The skeletal mesh whose skeleton we want to generate.
 		 * @return True if the operation could be performed successfully, false if not.
 		 */
-		bool BuildSkeletalMeshSkeletonData(mu::MeshPtrConst InMutableMesh, USkeletalMesh* OutSkeletalMesh)
+		bool BuildSkeletalMeshSkeletonData(const mu::FMesh* InMutableMesh, USkeletalMesh* OutSkeletalMesh)
 		{
 			if (!InMutableMesh || !OutSkeletalMesh)
 			{
@@ -321,7 +335,7 @@ namespace MutableMeshPreviewUtils
 				}
 
 				Bounds = FBoxSphereBounds(Points.GetData(), Points.Num());
-				Bounds.ExpandBy(1.2f);
+				Bounds = Bounds.ExpandBy(1.2f);
 			}
 			else
 			{
@@ -339,7 +353,7 @@ namespace MutableMeshPreviewUtils
 		 * @param InMutableMesh - The reference mutable mesh to be reading data from
 		 * @param OutSkeletalMesh - The skeletal mesh to be getting it's materials set up.
 		 */
-		void BuildSkeletalMeshElementData(const mu::MeshPtrConst InMutableMesh, USkeletalMesh* OutSkeletalMesh)
+		void BuildSkeletalMeshElementData(const mu::FMesh* InMutableMesh, USkeletalMesh* OutSkeletalMesh)
 		{
 			// Set up Unreal's default material
 			UMaterialInterface* UnrealMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
@@ -366,7 +380,7 @@ namespace MutableMeshPreviewUtils
 		 * @param OutSkeletalMesh - The skeletal mesh to set up.
 		 * @return True if the operation could be performed successfully, false if not.
 		 */
-		bool BuildSkeletalMeshRenderData(const mu::MeshPtrConst InMutableMesh, USkeletalMesh* OutSkeletalMesh)
+		bool BuildSkeletalMeshRenderData(const mu::FMesh* InMutableMesh, USkeletalMesh* OutSkeletalMesh)
 		{
 			OutSkeletalMesh->SetHasVertexColors(false);
 
@@ -414,8 +428,19 @@ namespace MutableMeshPreviewUtils
 			LODResource.ActiveBoneIndices.Add(0);
 			LODResource.RequiredBones.Add(0);
 			
+			// SurfaceIDs. Required to copy index buffers with padding
+			const int32 NumSurfaces = InMutableMesh->Surfaces.Num();
+			TArray<uint32> SurfaceIDs;
+			SurfaceIDs.SetNum(NumSurfaces);
+
+			for (int32 SurfaceIndex = 0; SurfaceIndex < NumSurfaces; ++SurfaceIndex)
+			{
+				SurfaceIDs[SurfaceIndex] = InMutableMesh->GetSurfaceId(SurfaceIndex);
+			}
+
 			// Copy index buffers or fail to generate the mesh
-			if (!UnrealConversionUtils::CopyMutableIndexBuffers(LODResource, InMutableMesh))
+			bool bMarkRenderStateDirty = false;
+			if (!UnrealConversionUtils::CopyMutableIndexBuffers(LODResource, InMutableMesh, SurfaceIDs, bMarkRenderStateDirty))
 			{
 				return false;
 			}
@@ -432,12 +457,19 @@ namespace MutableMeshPreviewUtils
 	 * Publicly accessible functions of MutableMeshPreviewUtils
 	 */
 
-	USkeletalMesh* GenerateSkeletalMeshFromMutableMesh(mu::MeshPtrConst InMutableMesh)
+	USkeletalMesh* GenerateSkeletalMeshFromMutableMesh(const mu::FMesh* InMutableMesh)
 	{
 		if (!InMutableMesh)
 		{
 			return nullptr;
 		}
+
+		if (InMutableMesh->GetVertexCount() == 0 || InMutableMesh->GetVertexBuffers().IsDescriptor())
+		{
+			return nullptr;
+		}
+
+		TSharedPtr<const mu::FMesh> MeshCopy;
 
 		// Buffer structures checks and corrective operations
 		{
@@ -451,7 +483,8 @@ namespace MutableMeshPreviewUtils
 				       ));
 				
 				// Since we know the mesh does not have the required buffer structure do format it to match our requirements
-				InMutableMesh = GenerateCompatibleMutableMesh(InMutableMesh);
+				MeshCopy = GenerateCompatibleMutableMesh(InMutableMesh);
+				InMutableMesh = MeshCopy.Get();
 
 				// If the conversion was required then make sure all went well
 				if (!AreVertexBuffersCorrectlyLocated(InMutableMesh,true))

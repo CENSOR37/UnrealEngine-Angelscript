@@ -7,27 +7,29 @@
 
 #include "MovieSceneLiveLinkSubSectionProperties.generated.h"
 
+#define UE_API LIVELINKMOVIESCENE_API
+
 
 /**
  * A LiveLinkSubSection managing properties marked as Interp in the data struct associated with the subject role
  */
-UCLASS()
-class LIVELINKMOVIESCENE_API UMovieSceneLiveLinkSubSectionProperties : public UMovieSceneLiveLinkSubSection
+UCLASS(MinimalAPI)
+class UMovieSceneLiveLinkSubSectionProperties : public UMovieSceneLiveLinkSubSection
 {
 	GENERATED_BODY()
 
 public:
 
-	UMovieSceneLiveLinkSubSectionProperties(const FObjectInitializer& ObjectInitializer);
+	UE_API UMovieSceneLiveLinkSubSectionProperties(const FObjectInitializer& ObjectInitializer);
 
-	virtual void Initialize(TSubclassOf<ULiveLinkRole> InSubjectRole, const TSharedPtr<FLiveLinkStaticDataStruct>& InStaticData) override;
-	virtual int32 CreateChannelProxy(int32 InChannelIndex, TArray<bool>& OutChannelMask, FMovieSceneChannelProxyData& OutChannelData) override;
-	virtual void RecordFrame(FFrameNumber InFrameNumber, const FLiveLinkFrameDataStruct& InFrameData) override;
-	virtual void FinalizeSection(bool bReduceKeys, const FKeyDataOptimizationParams& OptimizationParams) override;
+	UE_API virtual void Initialize(TSubclassOf<ULiveLinkRole> InSubjectRole, const TSharedPtr<FLiveLinkStaticDataStruct>& InStaticData) override;
+	UE_API virtual int32 CreateChannelProxy(int32 InChannelIndex, TArray<bool>& OutChannelMask, FMovieSceneChannelProxyData& OutChannelData) override;
+	UE_API virtual void RecordFrame(FFrameNumber InFrameNumber, const FLiveLinkFrameDataStruct& InFrameData) override;
+	UE_API virtual void FinalizeSection(bool bReduceKeys, const FKeyDataOptimizationParams& OptimizationParams) override;
 
 public:
 
-	virtual bool IsRoleSupported(const TSubclassOf<ULiveLinkRole>& RoleToSupport) const override;
+	UE_API virtual bool IsRoleSupported(const TSubclassOf<ULiveLinkRole>& RoleToSupport) const override;
 
 protected:
 
@@ -43,8 +45,4 @@ protected:
 	TArray<TSharedPtr<IMovieSceneLiveLinkPropertyHandler>> PropertyHandlers;
 };
 
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "LiveLinkRole.h"
-#include "MovieScene/MovieSceneLiveLinkPropertyHandler.h"
-#endif
+#undef UE_API

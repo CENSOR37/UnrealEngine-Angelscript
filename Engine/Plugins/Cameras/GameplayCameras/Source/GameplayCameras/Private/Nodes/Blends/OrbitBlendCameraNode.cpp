@@ -24,6 +24,13 @@ class FOrbitBlendCameraNodeEvaluator : public FBlendCameraNodeEvaluator
 {
 	UE_DECLARE_BLEND_CAMERA_NODE_EVALUATOR(GAMEPLAYCAMERAS_API, FOrbitBlendCameraNodeEvaluator)
 
+public:
+
+	FOrbitBlendCameraNodeEvaluator()
+	{
+		SetNodeEvaluatorFlags(ECameraNodeEvaluatorFlags::NeedsSerialize);
+	}
+
 protected:
 
 	// FCameraNodeEvaluator interface.
@@ -90,7 +97,7 @@ void FOrbitBlendCameraNodeEvaluator::OnBlendParameters(const FCameraNodePreBlend
 	else
 	{
 		const FCameraVariableTable& ChildVariableTable(Params.ChildVariableTable);
-		OutResult.VariableTable.Override(ChildVariableTable, ECameraVariableTableFilter::Input);
+		OutResult.VariableTable.Override(ChildVariableTable, Params.VariableTableFilter);
 
 		OutResult.bIsBlendFinished = true;
 		OutResult.bIsBlendFull = true;
@@ -338,6 +345,12 @@ bool FOrbitBlendCameraNodeEvaluator::ClosestPoints(const FRay3d& A, const FRay3d
 }
 
 }  // namespace UE::Cameras
+
+UOrbitBlendCameraNode::UOrbitBlendCameraNode(const FObjectInitializer& ObjInit)
+	: Super(ObjInit)
+{
+	AddNodeFlags(ECameraNodeFlags::CustomGetChildren);
+}
 
 FCameraNodeChildrenView UOrbitBlendCameraNode::OnGetChildren()
 {

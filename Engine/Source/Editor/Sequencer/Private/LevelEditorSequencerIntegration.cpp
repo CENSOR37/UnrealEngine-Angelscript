@@ -174,6 +174,25 @@ private:
 	TArray<TWeakPtr<ISequencer>> Sequencers;
 };
 
+void FLevelEditorSequencerUpdateGizmoTickFunction::ExecuteTick(float DeltaTime, enum ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
+{
+	if (bSequencerEvaluated)
+	{
+		GUnrealEd->UpdatePivotLocationForSelection();
+		bSequencerEvaluated = false;
+	}
+}
+
+FString FLevelEditorSequencerUpdateGizmoTickFunction::DiagnosticMessage()
+{
+	return TEXT("[SequencerUpdateGizmoPosition]");
+}
+
+FName FLevelEditorSequencerUpdateGizmoTickFunction::DiagnosticContext(bool bDetailed)
+{
+	return FName(TEXT("SequencerUpdateGizmoPosition"));
+}
+
 static const FName DetailsTabIdentifiers[] = { "LevelEditorSelectionDetails", "LevelEditorSelectionDetails2", "LevelEditorSelectionDetails3", "LevelEditorSelectionDetails4" };
 
 FLevelEditorSequencerIntegration::FLevelEditorSequencerIntegration()
@@ -283,7 +302,7 @@ void FLevelEditorSequencerIntegration::Initialize(const FLevelEditorSequencerInt
 		});
 	}
 
-	ActivateDetailHandler(Options);
+	BindDetailHandler(Options);
 
 	{
 		FLevelEditorModule& LevelEditorModule = FModuleManager::Get().GetModuleChecked<FLevelEditorModule>("LevelEditor");
@@ -367,8 +386,13 @@ void RenameBindingRecursive(FSequencer* Sequencer, UMovieScene* MovieScene, FMov
 
 void FLevelEditorSequencerIntegration::OnActorLabelChanged(AActor* ChangedActor)
 {
-	// Sync up the spawnable or possessable name with the actor label if it is changed in editor (but not in PIE)
-	const bool bPIEWorld = ChangedActor != nullptr && ChangedActor->GetWorld() != nullptr && ChangedActor->GetWorld()->IsPlayInEditor();
+	// Sync up the spawnable or possessable name with the actor label if it is changed in editor (but not in PIE or for preview actors)
+	if (ChangedActor == nullptr || ChangedActor->bIsEditorPreviewActor)
+	{
+		return;
+	}
+
+	const bool bPIEWorld = ChangedActor->GetWorld() != nullptr && ChangedActor->GetWorld()->IsPlayInEditor();
 	if (bPIEWorld)
 	{
 		return;
@@ -462,7 +486,7 @@ void FLevelEditorSequencerIntegration::OnLevelAdded(ULevel* InLevel, UWorld* InW
 		{
 			if (Options.bRequiresLevelEvents)
 			{
-				In.State.ClearObjectCaches(In);
+				In.GetEvaluationState()->ClearObjectCaches(In);
 			}
 		}
 	);
@@ -475,7 +499,7 @@ void FLevelEditorSequencerIntegration::OnLevelRemoved(ULevel* InLevel, UWorld* I
 		{
 			if (Options.bRequiresLevelEvents)
 			{
-				In.State.ClearObjectCaches(In);
+				In.GetEvaluationState()->ClearObjectCaches(In);
 			}
 		}
 	);
@@ -544,7 +568,7 @@ void FLevelEditorSequencerIntegration::OnSequencerEvaluated()
 	}
 
 	// If realtime is off, this needs to be called to update the pivot location when scrubbing.
-	GUnrealEd->UpdatePivotLocationForSelection();
+	UpdateGizmoTickFunction.bSequencerEvaluated = true;
 }
 
 void FLevelEditorSequencerIntegration::OnBeginDeferUpdates()
@@ -709,7 +733,7 @@ void FLevelEditorSequencerIntegration::OnPreBeginPIE(bool bIsSimulating)
 			{
 				In.OnPlaybackContextChanged();
 				In.RestorePreAnimatedState();
-				In.State.ClearObjectCaches(In);
+				In.GetEvaluationState()->ClearObjectCaches(In);
 				In.RequestEvaluate();
 			}
 		}
@@ -746,7 +770,7 @@ void FLevelEditorSequencerIntegration::OnEndPlayMap()
 			{
 				// Update and clear any stale bindings 
 				In.OnPlaybackContextChanged();
-				In.State.ClearObjectCaches(In);
+				In.GetEvaluationState()->ClearObjectCaches(In);
 				In.ForceEvaluate();
 			}
 		}
@@ -901,12 +925,8 @@ void FLevelEditorSequencerIntegration::MakeBrowseToSelectedActorSubMenu(UToolMen
 	}
 }
 
-void FLevelEditorSequencerIntegration::ActivateDetailHandler(const FLevelEditorSequencerIntegrationOptions& Options)
+void FLevelEditorSequencerIntegration::ActivateDetailHandler()
 {
-	static FName DetailHandlerName("DetailHandler");
-
-	AcquiredResources.Release(DetailHandlerName);
-
 	// Add sequencer detail keyframe handler
 	FPropertyEditorModule& EditModule = FModuleManager::Get().GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
 
@@ -919,18 +939,26 @@ void FLevelEditorSequencerIntegration::ActivateDetailHandler(const FLevelEditorS
 			DetailsView->SetIsPropertyReadOnlyDelegate(FIsPropertyReadOnly::CreateRaw(this, &FLevelEditorSequencerIntegration::IsPropertyReadOnly));
 		}
 	}
+}
 
-	FDelegateHandle OnPropertyEditorOpenedHandle = EditModule.OnPropertyEditorOpened().AddRaw(this, &FLevelEditorSequencerIntegration::OnPropertyEditorOpened);
+void FLevelEditorSequencerIntegration::BindDetailHandler(const FLevelEditorSequencerIntegrationOptions& Options)
+{
+	static const FName DetailHandlerName("DetailHandler");
+	// NOTE: this should already have been done in Initialize
+	AcquiredResources.Release(DetailHandlerName);
 
-	auto DeactivateDetailKeyframeHandler =
-		[this, OnPropertyEditorOpenedHandle]()
+	// bind keyframe handler
+	FPropertyEditorModule& EditModule = FModuleManager::Get().GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
+	FDelegateHandle OnPropertyEditorOpenedHandle = EditModule.OnPropertyEditorOpened().AddLambda([this]()
+	{
+		ActivateDetailHandler();
+	});
+
+	// unbind keyframe handler
+	auto DeactivateDetailKeyframeHandler = [this, OnPropertyEditorOpenedHandle]()
+	{		
+		if (FPropertyEditorModule* EditModulePtr = FModuleManager::Get().GetModulePtr<FPropertyEditorModule>("PropertyEditor"))
 		{
-			FPropertyEditorModule* EditModulePtr = FModuleManager::Get().GetModulePtr<FPropertyEditorModule>("PropertyEditor");
-			if (!EditModulePtr)
-			{
-				return;
-			}
-
 			EditModulePtr->OnPropertyEditorOpened().Remove(OnPropertyEditorOpenedHandle);
 
 			for (const FName& DetailsTabIdentifier : DetailsTabIdentifiers)
@@ -946,41 +974,32 @@ void FLevelEditorSequencerIntegration::ActivateDetailHandler(const FLevelEditorS
 					DetailsView->GetIsPropertyReadOnlyDelegate().Unbind();
 				}
 			}
-		};
-
+		}
+	};
 	AcquiredResources.Add(DetailHandlerName, DeactivateDetailKeyframeHandler);
 
-	FName DetailHandlerRefreshName("DetailHandlerRefresh");
-	auto RefreshDetailHandler =
-		[]()
+	static const FName DetailHandlerRefreshName("DetailHandlerRefresh");
+	// NOTE: this should already have been done in Initialize
+	AcquiredResources.Release(DetailHandlerRefreshName);
+	
+	if (Options.bForceRefreshDetails)
+	{
+		auto RefreshDetailHandler = []()
 		{
-			FPropertyEditorModule* EditModulePtr = FModuleManager::Get().GetModulePtr<FPropertyEditorModule>("PropertyEditor");
-			if (!EditModulePtr)
+			if (FPropertyEditorModule* EditModulePtr = FModuleManager::Get().GetModulePtr<FPropertyEditorModule>("PropertyEditor"))
 			{
-				return;
-			}
-
-			for (const FName& DetailsTabIdentifier : DetailsTabIdentifiers)
-			{
-				TSharedPtr<IDetailsView> DetailsView = EditModulePtr->FindDetailView(DetailsTabIdentifier);
-				if (DetailsView.IsValid())
+				for (const FName& DetailsTabIdentifier : DetailsTabIdentifiers)
 				{
-					DetailsView->ForceRefresh();
+					TSharedPtr<IDetailsView> DetailsView = EditModulePtr->FindDetailView(DetailsTabIdentifier);
+					if (DetailsView.IsValid())
+					{
+						DetailsView->ForceRefresh();
+					}
 				}
 			}
 		};
-
-
-	if (Options.bForceRefreshDetails)
-	{
 		AcquiredResources.Add(DetailHandlerRefreshName, RefreshDetailHandler);
 	}
-}
-
-void FLevelEditorSequencerIntegration::OnPropertyEditorOpened()
-{
-	FLevelEditorSequencerIntegrationOptions Options;
-	ActivateDetailHandler(Options);
 }
 
 void FLevelEditorSequencerIntegration::BrowseToSelectedActor(AActor* Actor, FSequencer* Sequencer, FMovieSceneSequenceID SequenceID)
@@ -1280,7 +1299,7 @@ void FLevelEditorSequencerIntegration::OnMapChanged(UWorld* World, EMapChangeTyp
 			{
 				In.OnPlaybackContextChanged();
 				In.RestorePreAnimatedState();
-				In.State.ClearObjectCaches(In);
+				In.GetEvaluationState()->ClearObjectCaches(In);
 
 				// Notify data changed to enqueue an evaluate
 				In.NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::Unknown);
@@ -1361,6 +1380,22 @@ void FLevelEditorSequencerIntegration::AddSequencer(TSharedRef<ISequencer> InSeq
 	if (!BoundSequencers.Num())
 	{
 		Initialize(Options);
+	}
+	if (UObject* PlaybackContext = InSequencer->GetSharedPlaybackState()->GetPlaybackContext())
+	{
+		if (UWorld* World = PlaybackContext->GetWorld())
+		{
+			if (World->PersistentLevel)
+			{
+				if (!UpdateGizmoTickFunction.IsTickFunctionRegistered())
+				{
+					UpdateGizmoTickFunction.TickGroup = TG_PostUpdateWork;
+					UpdateGizmoTickFunction.bCanEverTick = true;
+					UpdateGizmoTickFunction.bStartWithTickEnabled = true;
+					UpdateGizmoTickFunction.RegisterTickFunction(World->PersistentLevel);
+				}
+			}
+		}
 	}
 
 	KeyFrameHandler->Add(InSequencer);
@@ -1650,7 +1685,11 @@ void FLevelEditorSequencerBindingData::UpdateActorBindingsData(TWeakPtr<FSequenc
 		const FMovieSceneSequenceHierarchy*        Hierarchy    = RootInstance.GetCompiledDataManager()->FindHierarchy(RootInstance.GetCompiledDataID());
 
 		UMovieSceneSequence* RootSequence = Pinned->GetRootMovieSceneSequence();
-		AddActorsToBindingsMapRecursive(*Pinned, RootSequence, MovieSceneSequenceID::Root, Hierarchy, ActorBindingsMap);
+		
+		if (RootSequence)
+		{
+			AddActorsToBindingsMapRecursive(*Pinned, RootSequence, MovieSceneSequenceID::Root, Hierarchy, ActorBindingsMap);
+		}
 
 		bActorBindingsDirty = false;
 

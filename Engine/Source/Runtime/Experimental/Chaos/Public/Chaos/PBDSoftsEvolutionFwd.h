@@ -73,11 +73,16 @@ namespace Chaos
 		class FPBDAnimDriveConstraint;
 		class FPBDShapeConstraints;
 		class FPBDCollisionSpringConstraints;
+		class FPBDSkinnedTriangleMeshCollisionConstraints;
 		class FPBDTriangleMeshIntersections;
 		class FPBDTriangleMeshCollisions;
 		class FPBDSelfCollisionSphereConstraints;
 		class FPBDSoftBodyCollisionConstraint;
 		class FMultiResConstraints;
+		class FXPBDVertexConstraints;
+		class FXPBDVertexFaceConstraints;
+		class FXPBDFaceConstraints;
+		class FPBDVertexFaceRepulsionConstraints;
 
 		// Softs solver forces
 		class FVelocityAndPressureField;
@@ -85,5 +90,8 @@ namespace Chaos
 
 		// Linear system solver
 		class FEvolutionLinearSystem;
+
+		// Property facade
+		class FCollectionPropertyConstFacade;
 	}  // End namespace Softs
 }  // End namespace Chaos

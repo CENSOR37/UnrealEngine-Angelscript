@@ -22,11 +22,11 @@
 #include "Dataflow/DataflowRenderingViewMode.h"
 #include "Dataflow/DataflowSimulationScene.h"
 #include "Dataflow/DataflowSimulationViewportClient.h"
-#include "Dataflow/DataflowSNode.h"
+#include "Dataflow/DataflowGraphSchemaAction.h"
 #include "Dataflow/DataflowToolTarget.h"
 #include "Dataflow/DataflowToolRegistry.h"
 #include "EditorModeManager.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "Elements/Framework/EngineElementsLibrary.h"
 #include "EngineAnalytics.h"
 #include "MeshSelectionTool.h"
@@ -84,6 +84,8 @@ void UDataflowEditorMode::Enter()
 {
 	UBaseCharacterFXEditorMode::Enter();
 
+	FViewport::ViewportResizedEvent.AddUObject(this, &UDataflowEditorMode::ViewportResized);
+
 	// Register gizmo ContextObject for use inside interactive tools
 	UE::TransformGizmoUtil::RegisterTransformGizmoContextObject(GetInteractiveToolsContext());
 
@@ -99,6 +101,9 @@ void UDataflowEditorMode::Enter()
 		FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.DataflowEditor.Enter"), EventAttributes);
 	}
 
+	// Reset tracking of whether we've seen a valid mesh in 2D or 3D viewports
+	bFirstValid2DMesh = true;
+	bFirstValid3DMesh = true;
 }
 
 void UDataflowEditorMode::SetDataflowEditor(UDataflowEditor* InDataflowEditor) 
@@ -166,7 +171,7 @@ void UDataflowEditorMode::RegisterDataflowTool(TSharedPtr<FUICommandInfo> UIComm
 					}
 
 					bool bHadSingleSelectedMesh = false;
-					if (const USelection* const SelectedComponents = GetModeManager()->GetSelectedComponents())
+					if (const USelection* const SelectedComponents = FDataflowPreviewSceneBase::GetSelectedComponents(ConstructionScene))
 					{
 						bHadSingleSelectedMesh = (SelectedComponents->Num() == 1);
 					}
@@ -180,7 +185,7 @@ void UDataflowEditorMode::RegisterDataflowTool(TSharedPtr<FUICommandInfo> UIComm
 						const TArray<UDynamicMeshComponent*> DynamicMeshComponents = ConstructionScene->GetDynamicMeshComponents();
 						if (DynamicMeshComponents.Num() == 1)
 						{
-							if (USelection* const SelectedComponents = GetModeManager()->GetSelectedComponents())
+							if (USelection* const SelectedComponents = FDataflowPreviewSceneBase::GetSelectedComponents(ConstructionScene))
 							{
 								SelectedComponents->Select(DynamicMeshComponents[0]);
 							}
@@ -240,14 +245,47 @@ void UDataflowEditorMode::AddNode(FName NewNodeType)
 	const UEdGraphNode* const NewNode = CreateAndConnectNewNode(NewNodeType, *CurrentlySelectedNode, ConnectionType, ConnectionName);
 	verifyf(NewNode, TEXT("Failed to create a new node: %s"), *NewNodeType.ToString());
 
+	// Wait for FDataflowEditorToolkit::OnNodeSelectionChanged to execute before actually starting the tool
+	bPendingNodeSelectionChanged = true;
+
+	// This will queue the tool to start after FDataflowEditorToolkit::OnNodeSelectionChanged finishes
 	StartToolForSelectedNode(NewNode);
 }
 
 bool UDataflowEditorMode::CanAddNode(FName NewNodeType) const
 {
 	const UEdGraphNode* const CurrentlySelectedNode = GetSingleSelectedNodeWithOutputType(FManagedArrayCollection::StaticType());
-	return (CurrentlySelectedNode != nullptr);
+	if (CurrentlySelectedNode && GetToolManager())
+	{
+		const bool bToolActive = GetToolManager()->HasActiveTool(EToolSide::Left);
+		return !bToolActive;
+	}
+	return false;
 }
+
+const TArray<FName>& UDataflowEditorMode::GetToolCategories()
+{
+	const UDataflowEditor* LocalEditor = DataflowEditor;
+	if(!LocalEditor)
+	{
+		if(ConstructionScene)
+		{
+			LocalEditor = ConstructionScene->GetDataflowEditor();
+		}
+		else if(FAssetEditorModeManager* ModeManager = StaticCast<FAssetEditorModeManager*>(Owner))
+		{
+			// The local construction scene is not yet set when calling that function.
+			// We then have to rely on the mode manager one 
+			if(FDataflowConstructionScene* ManagerScene = StaticCast<FDataflowConstructionScene*>(ModeManager->GetPreviewScene()))
+			{
+				LocalEditor = ManagerScene->GetDataflowEditor();
+			}
+		}
+	}
+	static TArray<FName> EmptyToolCategories;
+	return LocalEditor ? LocalEditor->GetToolCategories() : EmptyToolCategories;
+}
+
 
 void UDataflowEditorMode::RegisterTools()
 {
@@ -257,24 +295,30 @@ void UDataflowEditorMode::RegisterTools()
 
 	UE::Dataflow::FDataflowToolRegistry& ToolRegistry = UE::Dataflow::FDataflowToolRegistry::Get();
 	const TArray<FName> NodeNames = ToolRegistry.GetNodeNames();
+	const TArray<FName> ToolCategories = GetToolCategories();
+	
 	for (const FName& RegisteredNodeName : NodeNames)
 	{
-		const TSharedPtr<FUICommandInfo> CommandInfo = ToolRegistry.GetToolCommandForNode(RegisteredNodeName);
-		UInteractiveToolBuilder* const Builder = ToolRegistry.GetToolBuilderForNode(RegisteredNodeName);
-
-		// TODO: This is here only so the Tool can hide the all meshes in the DataflowConstructionScene. That should probably be handed in this class instead.
-		if (UDataflowEditorWeightMapPaintToolBuilder* WeightMapPaintToolBuilder = Cast<UDataflowEditorWeightMapPaintToolBuilder>(Builder))
+		if(ToolCategories.IsEmpty() || ToolCategories.Contains(ToolRegistry.GetToolCategoryForNode(RegisteredNodeName)))
 		{
-			WeightMapPaintToolBuilder->SetEditorMode(this);
+			const TSharedPtr<FUICommandInfo> CommandInfo = ToolRegistry.GetToolCommandForNode(RegisteredNodeName);
+			UInteractiveToolBuilder* const Builder = ToolRegistry.GetToolBuilderForNode(RegisteredNodeName);
+
+			// TODO: This is here only so the Tool can hide the all meshes in the DataflowConstructionScene. That should probably be handed in this class instead.
+			if (UDataflowEditorWeightMapPaintToolBuilder* WeightMapPaintToolBuilder = Cast<UDataflowEditorWeightMapPaintToolBuilder>(Builder))
+			{
+				WeightMapPaintToolBuilder->SetEditorMode(this);
+			}
+
+			RegisterDataflowTool(CommandInfo, RegisteredNodeName.ToString() + FString(TEXT("Tool")), Builder, ConstructionViewportToolsContext);
+
+			NodeTypeToToolCommandMap.Add(RegisteredNodeName, CommandInfo);
+
+			// Register "Add Node" commands for buttons in the UI. The EditorToolkit will construct the actual toolbar buttons.
+			NodeTypeToAddNodeCommandMap.Add(RegisteredNodeName, ToolRegistry.GetAddNodeCommandForNode(RegisteredNodeName));
 		}
-
-		RegisterDataflowTool(CommandInfo, RegisteredNodeName.ToString() + FString(TEXT("Tool")), Builder, ConstructionViewportToolsContext);
-
-		NodeTypeToToolCommandMap.Add(RegisteredNodeName, CommandInfo);
 	}
 
-	// Register "Add Node" commands for buttons in the UI. The EditorToolkit will construct the actual toolbar buttons.
-	NodeTypeToAddNodeCommandMap.Add(FDataflowCollectionAddScalarVertexPropertyNode::StaticType(), CommandInfos.AddWeightMapNode);
 }
 
 bool UDataflowEditorMode::ShouldToolStartBeAllowed(const FString& ToolIdentifier) const
@@ -464,9 +508,9 @@ void UDataflowEditorMode::CreateToolTargets(const TArray<TObjectPtr<UObject>>& A
 
 bool UDataflowEditorMode::IsComponentSelected(const UPrimitiveComponent* InComponent)
 {
-	if (const FEditorModeTools* const ModeManager = GetModeManager())
+	if (ConstructionScene && ConstructionScene->GetDataflowModeManager())
 	{
-		if (const UTypedElementSelectionSet* const TypedElementSelectionSet = ModeManager->GetEditorSelectionSet())
+		if (const UTypedElementSelectionSet* const TypedElementSelectionSet = ConstructionScene->GetDataflowModeManager()->GetEditorSelectionSet())
 		{
 			if (const FTypedElementHandle ComponentElement = UEngineElementsLibrary::AcquireEditorComponentElementHandle(InComponent))
 			{
@@ -499,15 +543,15 @@ void UDataflowEditorMode::RefocusConstructionViewportClient()
 void UDataflowEditorMode::RefocusSimulationViewportClient()
 {
 	TSharedPtr<FDataflowSimulationViewportClient, ESPMode::ThreadSafe> PinnedVC = SimulationViewportClient.Pin();
-	if (PinnedVC.IsValid())
+	if (PinnedVC.IsValid() && SimulationScene)
 	{
 		// This will happen in FocusViewportOnBox anyways; do it now to get a consistent end result
 		PinnedVC->ToggleOrbitCamera(false);
 
-		const FBox SceneBounds = SceneBoundingBox();
+		const FBox SceneBounds = SimulationScene->GetBoundingBox();
 
-		// 3D space
-		PinnedVC->SetInitialViewTransform(ELevelViewportType::LVT_Perspective, FVector(0, 150, 200), FRotator(0, 0, 0), DEFAULT_ORTHOZOOM);
+		// Set up camera for an angled view by default 
+		PinnedVC->SetInitialViewTransform(ELevelViewportType::LVT_Perspective, FVector(0.0, 0.0, 0.0), FRotator(-15.0, -40.0, 0.0), DEFAULT_ORTHOZOOM);
 
 		constexpr bool bInstant = true;
 		PinnedVC->FocusViewportOnBox(SceneBounds, bInstant);
@@ -580,7 +624,17 @@ void UDataflowEditorMode::ModeTick(float DeltaTime)
 		}
 	}
 
-	if (!NodeTypeForPendingToolStart.IsNone() && !GetToolManager()->HasActiveTool(EToolSide::Left))
+	checkf(ConstructionScene, TEXT("Null ConstructionScene in DataflowEditorMode"));
+	if (const UDataflowBaseContent* const EditorContent = ConstructionScene->GetEditorContent())
+	{
+		if (EditorContent->IsConstructionDirty())
+		{
+			ConstructionScene->UpdateConstructionScene();
+			FirstTimeFocusConstructionViewport();
+		}
+	}
+
+	if (!NodeTypeForPendingToolStart.IsNone() && !GetToolManager()->HasActiveTool(EToolSide::Left) && !bPendingNodeSelectionChanged)
 	{
 		const TSharedRef<FUICommandList> CommandList = Toolkit->GetToolkitCommands();
 		const FDataflowEditorCommandsImpl& CommandInfos = FDataflowEditorCommandsImpl::Get();
@@ -609,7 +663,7 @@ void UDataflowEditorMode::ModeTick(float DeltaTime)
 				const TArray<UDynamicMeshComponent*> DynamicMeshComponents = ConstructionScene->GetDynamicMeshComponents();
 				if (DynamicMeshComponents.Num() == 1)
 				{
-					if (USelection* const SelectedComponents = GetModeManager()->GetSelectedComponents())
+					if (USelection* const SelectedComponents = FDataflowPreviewSceneBase::GetSelectedComponents(ConstructionScene))
 					{
 						SelectedComponents->Select(DynamicMeshComponents[0]);
 					}
@@ -631,25 +685,38 @@ void UDataflowEditorMode::ModeTick(float DeltaTime)
 	}
 }
 
-void UDataflowEditorMode::ConstructionViewportResized(FViewport* ConstructionViewport, uint32 /*Unused*/)
+void UDataflowEditorMode::ViewportResized(FViewport* Viewport, uint32 /*Unused*/)
 {
-	// We'd like to call RefocusConstructionViewportClient() when the viewport is first created, however in Ortho mode the
-	// viewport needs to have non-zero size for FocusViewportOnBox() to work properly. So we wait until the viewport is resized here.
-	if (bShouldFocusConstructionView && ConstructionViewport && ConstructionViewport->GetSizeXY().X > 0 && ConstructionViewport->GetSizeXY().Y > 0)
-	{
-		RefocusConstructionViewportClient();
-		bShouldFocusConstructionView = false;
-	}
-}
+	// We'd like to call Refocus*ViewportClient() when the viewport is first created, however the viewport needs to have non-zero size for FocusViewportOnBox() to work properly. 
+	// So we wait until the viewport is resized and call it here.
 
-void UDataflowEditorMode::SimulationViewportResized(FViewport* SimulationViewport, uint32 /*Unused*/)
-{
-	// We'd like to call RefocusConstructionViewportClient() when the viewport is first created, however in Ortho mode the
-	// viewport needs to have non-zero size for FocusViewportOnBox() to work properly. So we wait until the viewport is resized here.
-	if (bShouldFocusSimulationView && SimulationViewport && SimulationViewport->GetSizeXY().X > 0 && SimulationViewport->GetSizeXY().Y > 0)
+	// Construction
+
+	if (TSharedPtr<FDataflowConstructionViewportClient> PinnedConstructionViewportClient = ConstructionViewportClient.Pin())
 	{
-		RefocusSimulationViewportClient();
-		bShouldFocusSimulationView = false;
+		if (PinnedConstructionViewportClient->Viewport == Viewport)
+		{
+			if (bShouldFocusConstructionView && Viewport->GetSizeXY().X > 0 && Viewport->GetSizeXY().Y > 0)
+			{
+				RefocusConstructionViewportClient();
+				bShouldFocusConstructionView = false;
+				return;
+			}
+		}
+	}
+
+	// Simulation
+
+	if (TSharedPtr<FDataflowSimulationViewportClient> PinnedSimulationViewportClient = SimulationViewportClient.Pin())
+	{
+		if (PinnedSimulationViewportClient->Viewport == Viewport)
+		{
+			if (bShouldFocusSimulationView && Viewport->GetSizeXY().X > 0 && Viewport->GetSizeXY().Y > 0)
+			{
+				RefocusSimulationViewportClient();
+				bShouldFocusSimulationView = false;
+			}
+		}
 	}
 }
 
@@ -703,7 +770,7 @@ void UDataflowEditorMode::SetConstructionViewMode(const FName& NewViewModeName)
 
 	if (UInteractiveTool* const ActiveTool = ToolManager->GetActiveTool(EToolSide::Left))
 	{
-		if (const USelection* const SelectedComponents = GetModeManager()->GetSelectedComponents())
+		if (const USelection* const SelectedComponents = FDataflowPreviewSceneBase::GetSelectedComponents(ConstructionScene))
 		{
 			if (SelectedComponents->Num() == 1)			// TODO: Extend this to handle multiple selected components
 			{
@@ -777,7 +844,7 @@ void UDataflowEditorMode::SetConstructionViewMode(const FName& NewViewModeName)
 			const TArray<UDynamicMeshComponent*> DynamicMeshComponents = ConstructionScene->GetDynamicMeshComponents();
 			if (DynamicMeshComponents.Num() == 1)
 			{
-				if (USelection* const SelectedComponents = GetModeManager()->GetSelectedComponents())
+				if (USelection* const SelectedComponents = FDataflowPreviewSceneBase::GetSelectedComponents(ConstructionScene))
 				{
 					SelectedComponents->Select(DynamicMeshComponents[0]);
 				}
@@ -795,6 +862,33 @@ void UDataflowEditorMode::SetConstructionViewMode(const FName& NewViewModeName)
 			DataflowToolBuilder->SceneStateChanged(ActiveTool, SceneState);
 		}
 	}
+
+
+	if (const TSharedPtr<const SDataflowGraphEditor> PinnedDataflowGraphEditor = DataflowGraphEditor.Pin())
+	{
+		if (const UEdGraphNode* const SelectedNode = PinnedDataflowGraphEditor->GetSingleSelectedNode())
+		{
+			if (const UDataflowEdNode* const SelectedDataflowEdNode = Cast<UDataflowEdNode>(SelectedNode))
+			{
+				if (const TObjectPtr<UDataflowBaseContent>& EditorContent = ConstructionScene->GetEditorContent())
+				{
+					TArray<FName> ViewModesForNode;
+					UE::Dataflow::GetViewModesForNode(*SelectedDataflowEdNode, *EditorContent, ViewModesForNode);
+
+					if (ViewModesForNode.Contains(NewViewModeName))
+					{
+						ViewModesForNode.Sort([](const FName& A, const FName& B)
+						{
+							return A.FastLess(B);
+						});
+
+						NodeViewModeHistory.FindOrAdd(ViewModesForNode) = NewViewModeName;
+					}
+				}
+			}
+		}
+	}
+
 }
 
 const UE::Dataflow::IDataflowConstructionViewMode* UDataflowEditorMode::GetConstructionViewMode() const
@@ -887,26 +981,12 @@ void UDataflowEditorMode::SetConstructionViewportClient(TWeakPtr<FDataflowConstr
 	{
 		VC->SetConstructionViewMode(ConstructionViewMode);
 		VC->SetToolCommandList(ToolCommandList);
-
-		if (VC->Viewport)
-		{
-			VC->Viewport->ViewportResizedEvent.AddUObject(this, &UDataflowEditorMode::ConstructionViewportResized);
-		}
 	}
 }
 
 void UDataflowEditorMode::SetSimulationViewportClient(TWeakPtr<FDataflowSimulationViewportClient, ESPMode::ThreadSafe> InViewportClient)
 {
 	SimulationViewportClient = InViewportClient;
-
-	TSharedPtr<FDataflowSimulationViewportClient> VC = SimulationViewportClient.Pin();
-	if (VC.IsValid())
-	{
-		if (VC->Viewport)
-		{
-			VC->Viewport->ViewportResizedEvent.AddUObject(this, &UDataflowEditorMode::SimulationViewportResized);
-		}
-	}
 }
 
 void UDataflowEditorMode::InitializeContextObject()
@@ -1018,7 +1098,7 @@ UEdGraphNode* UDataflowEditorMode::CreateNewNode(const FName& NewNodeTypeName)
 				FAssetSchemaAction_Dataflow_CreateNode_DataflowEdNode::CreateAction(DataflowGraph, NewNodeTypeName);
 			constexpr UEdGraphPin* FromPin = nullptr;
 			constexpr bool bSelectNewNode = true;
-			return NodeAction->PerformAction(DataflowGraph, FromPin, PinnedDataflowGraphEditor->GetPasteLocation(), bSelectNewNode);
+			return NodeAction->PerformAction(DataflowGraph, FromPin, PinnedDataflowGraphEditor->GetPasteLocation2f(), bSelectNewNode);
 		}
 	}
 	return nullptr;
@@ -1098,6 +1178,16 @@ UEdGraphNode* UDataflowEditorMode::CreateAndConnectNewNode(const FName& NewNodeT
 		}
 	}
 	return nullptr;
+}
+
+const FName* UDataflowEditorMode::FindRecentlyUsedViewMode(const TArray<FName>& AvailableViewModes) const
+{
+	TArray<FName> Key = AvailableViewModes;
+	Key.Sort([](const FName& A, const FName& B)
+	{
+		return A.FastLess(B);
+	});
+	return NodeViewModeHistory.Find(Key);
 }
 
 #undef LOCTEXT_NAMESPACE

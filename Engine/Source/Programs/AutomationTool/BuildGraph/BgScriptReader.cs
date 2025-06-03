@@ -327,6 +327,12 @@ namespace AutomationTool
 		readonly Dictionary<string, BgScriptMacro> _macroNameToDefinition = new Dictionary<string, BgScriptMacro>();
 
 		/// <summary>
+		/// Set of scripts that have been previously read via an include element
+		/// This is used to prevent duplicate reads of a script if it has been guarded against
+		/// </summary>
+		readonly HashSet<FileReference> _includedScripts = new HashSet<FileReference>();
+
+		/// <summary>
 		/// The current graph
 		/// </summary>
 		readonly BgGraphDef _graph = new BgGraphDef();
@@ -457,6 +463,8 @@ namespace AutomationTool
 				NumErrors++;
 				return false;
 			}
+
+			_includedScripts.Add(file);
 
 			// Read the root BuildGraph element
 			await ReadGraphBodyAsync(document.DocumentElement!);
@@ -693,8 +701,31 @@ namespace AutomationTool
 
 				foreach (FileReference file in files.OrderBy(x => x.FullName, StringComparer.OrdinalIgnoreCase))
 				{
-					Logger.LogDebug("Including file {File}", file);
-					await TryReadAsync(file);
+					// Check if duplicate includes should be guarded against
+					bool ignoreDuplicateIncludes = false;
+					const string AttributeName = "IgnoreDuplicateIncludes";
+					if (element.HasAttribute(AttributeName))
+					{
+						try
+						{
+							string text = ExpandProperties(element, element.GetAttribute(AttributeName));
+							if (await BgCondition.EvaluateAsync(text, new BgConditionContext(_rootDir)))
+							{
+								ignoreDuplicateIncludes = true;
+							}
+						}
+						catch (BgConditionException ex)
+						{
+							LogError(element, "Error in condition: {Message}", ex.Message);
+							return;
+						}
+					}
+
+					if(!ignoreDuplicateIncludes || !_includedScripts.Contains(file))
+					{
+						Logger.LogDebug("Including file {File}", file);
+						await TryReadAsync(file);
+					}	
 				}
 			}
 		}
@@ -1021,7 +1052,7 @@ namespace AutomationTool
 				if (ValidateName(element, name))
 				{
 					string envVarName = name;
-					if (!RuntimePlatform.IsWindows)
+					if (!OperatingSystem.IsWindows())
 					{
 						// Non-windows platforms don't allow dashes in variable names. The engine platform layer substitutes underscores for them.
 						envVarName = envVarName.Replace("-", "_", StringComparison.Ordinal);
@@ -1748,6 +1779,10 @@ namespace AutomationTool
 				{
 					AddArtifactFromTask(element, info.Arguments);
 				}
+				if (info.Name.Equals("CreateCloudArtifact", StringComparison.OrdinalIgnoreCase))
+				{
+					AddCloudArtifactFromTask(element, info.Arguments);
+				}
 			}
 		}
 
@@ -1774,6 +1809,37 @@ namespace AutomationTool
 			string[] metadataArray = (metadata ?? String.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
 			BgArtifactDef artifact = new BgArtifactDef(name, type, description, null, _enclosingNode!.Name, null, keysArray, metadataArray);
+			_graph.Artifacts.Add(artifact);
+		}
+
+		void AddCloudArtifactFromTask(BgScriptElement element, Dictionary<string, string> arguments)
+		{
+			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.Name), out string? name);
+			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.HordeArtifactName), out string? hordeArtifactName);
+			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.Type), out string? type);
+			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.Description), out string? description);
+			arguments.TryGetValue(nameof(CreateCloudArtifactTaskParameters.Metadata), out string? metadata);
+
+			string? artifactName = String.IsNullOrEmpty(hordeArtifactName) ? name : hordeArtifactName;
+			if (String.IsNullOrEmpty(artifactName))
+			{
+				LogError(element, "Missing artifact name");
+				return;
+			}
+			if (String.IsNullOrEmpty(type))
+			{
+				LogError(element, "Missing artifact type");
+				return;
+			}
+
+			string[] metadataArray = (metadata ?? String.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+			List<string> metadataList =
+			[
+				..metadataArray,
+				"Backend=Zen"
+			];
+
+			BgArtifactDef artifact = new BgArtifactDef(artifactName, type, description, null, _enclosingNode!.Name, null, Array.Empty<string>(), metadataList.ToArray());
 			_graph.Artifacts.Add(artifact);
 		}
 
@@ -2126,7 +2192,11 @@ namespace AutomationTool
 		protected string[] ReadListAttribute(BgScriptElement element, string name, char separator = ';')
 		{
 			string value = ReadAttribute(element, name);
-			return value.Split(new char[] { separator }).Select(x => x.Trim()).Where(x => x.Length > 0).ToArray();
+
+			// The main assumption here is that if there are separators within quotes
+			// in the string, we want to ignore those and only split with the separators
+			// outside quotes. 
+			return SplitIgnoreSeparatorInQuotes(value, separator);
 		}
 
 		/// <summary>
@@ -2139,6 +2209,56 @@ namespace AutomationTool
 		{
 			string[] pairs = ReadListAttribute(element, name);
 			return ParseAnnotations(element, pairs);
+		}
+
+		/// <summary>
+		/// Split string with given separator into a list of strings while ignoring any 
+		/// separators within quotes
+		/// </summary>
+		/// <param name="value"></param>
+		/// <param name="separator"></param>
+		/// <returns>
+		/// An array of strings split by given separator while ignoring
+		/// separators within quotes (if present).
+		/// For example, if <br /> 
+		/// <code> separator='+' </code> and 
+		/// <code> value = "Path=\"D:\\Path+A\\To\\Dir\"+Path=\\"D:\\Path+B\\To\\Dir\"" </code> 
+		/// This will return the following list of strings <br />
+		/// <code>
+		/// [ 
+		/// "Path=\"D:\\Path+A\\To\\Dir\"",
+		/// "Path=\"D:\\Path+B\\To\\Dir\"" 
+		/// ] 
+		/// </code>
+		/// While ensuring the strings are not split by the separator chars within the quotes. 
+		/// </returns>
+		private static string[] SplitIgnoreSeparatorInQuotes(string value, char separator = ';')
+		{
+			const char EscapeValue = (char)127; 
+			StringBuilder stringBuilder = new StringBuilder(value);
+
+			// Find quote strings within given string and replace separator chars if present with escape value.
+			// The final resulting string can be easily split using the given separator.
+			for (int idx = value.IndexOf('\"', StringComparison.Ordinal); idx != -1; idx = value.IndexOf('\"', idx + 1))
+			{
+				int endIdx = value.ToString().IndexOf('\"', idx + 1);
+				if (endIdx == -1)
+				{
+					break;
+				}
+
+				stringBuilder = stringBuilder.Replace(separator, EscapeValue, idx + 1, endIdx - (idx + 1)); 
+				idx = endIdx;
+			}
+
+			value = stringBuilder.ToString();
+
+			// Once we have split the string using the separator, ensure we replace 
+			// the escape values.
+			return value.Split(new char[] { separator })
+				.Select(x => x.Replace(EscapeValue, separator).Trim())
+				.Where(x => x.Length > 0)
+				.ToArray();
 		}
 
 		/// <summary>

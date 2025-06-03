@@ -767,13 +767,13 @@ static void GenerateBlueprintAPIUtils::DumpPalette(uint32 Indent, UBlueprint* Bl
 //------------------------------------------------------------------------------
 static void GenerateBlueprintAPIUtils::DumpActionList(uint32 Indent, FGraphActionListBuilderBase& ActionList, FArchive* FileOutWriter)
 {
-	TArray< TSharedPtr<FEdGraphSchemaAction> const > SortedActions;
+	TArray< TSharedPtr<FEdGraphSchemaAction> > SortedActions;
 	const TArray<FString>& CategoryFilter = GenerateBlueprintAPIUtils::CommandOptions.CategoryFilter;
 	bool HasCategoryFilter = CategoryFilter.Num() > 0;
 
 	for (int32 ActionIndex = 0; ActionIndex < ActionList.GetNumActions(); ++ActionIndex)
 	{
-		TSharedPtr<FEdGraphSchemaAction> Action = ActionList.GetSchemaAction(ActionIndex);
+		TSharedPtr<FEdGraphSchemaAction>& Action = ActionList.GetSchemaAction(ActionIndex);
 		if (!Action.IsValid())
 		{
 			continue;

@@ -13,6 +13,13 @@
 
 namespace CrossCompiler
 {
+	namespace AST
+	{
+		class FNode;
+		struct FFunctionDefinition;
+		class FIdentifier;
+	}
+
 	namespace Memory
 	{
 		struct FPage
@@ -46,6 +53,8 @@ namespace CrossCompiler
 
 	struct FLinearAllocator
 	{
+		UE_NONCOPYABLE(FLinearAllocator);
+
 		FLinearAllocator()
 		{
 			auto* Initial = Memory::FPage::AllocatePage(Memory::MinPageSize);
@@ -83,23 +92,29 @@ namespace CrossCompiler
 			return (void*)Address;
 		}
 
-		/*inline*/ TCHAR* Strdup(const TCHAR* String)
+		TCHAR* Strdup(const TCHAR* String, int32 Length = -1)
 		{
 			if (!String)
 			{
 				return nullptr;
 			}
 
-			const auto Length = FCString::Strlen(String);
+			if (Length < 0)
+			{
+				Length = FCString::Strlen(String);
+			}
+
 			const auto Size = (Length + 1) * sizeof(TCHAR);
 			auto* Data = (TCHAR*)Alloc(Size, sizeof(TCHAR));
-			FCString::Strcpy(Data, Length, String);
+
+			FCString::Strncpy(Data, String, Length + 1);
+
 			return Data;
 		}
 
-		inline TCHAR* Strdup(const FString& String)
+		inline TCHAR* Strdup(const FStringView String)
 		{
-			return Strdup(*String);
+			return Strdup(String.GetData(), String.Len());
 		}
 
 		TArray<Memory::FPage*, TInlineAllocator<8> > Pages;
@@ -213,6 +228,27 @@ namespace CrossCompiler
 		}
 	};
 
+	struct FNodeContainer
+	{
+		UE_NONCOPYABLE(FNodeContainer);
+
+		FNodeContainer()
+			: Nodes(&Allocator)
+		{
+		}
+
+		template <typename T, typename... ArgsType>
+		T* AllocNode(ArgsType&&... Args)
+		{
+			static_assert(std::is_base_of_v<CrossCompiler::AST::FNode, T>, "Type must inherit from CrossCompiler::AST::FNode");
+			T* Result = new(&Allocator) T(&Allocator, Forward<ArgsType>(Args)...);
+			return Result;
+		}
+
+		FLinearAllocator Allocator;
+		TLinearArray<CrossCompiler::AST::FNode*> Nodes;
+	};
+
 	/*
 	template <typename TType>
 	struct TLinearSet : public TSet<typename TType, DefaultKeyFuncs<typename TType>, FLinearSetAllocator>
@@ -258,11 +294,11 @@ namespace CrossCompiler
 		{
 			if (SourceInfo.Filename)
 			{
-				AddMessage(true, FString::Printf(TEXT("%s(%d): (%d) %s\n"), **SourceInfo.Filename, SourceInfo.Line, SourceInfo.Column, String));
+				AddMessage(true, FString::Printf(TEXT("%s(%d,%d): %s\n"), **SourceInfo.Filename, SourceInfo.Line, SourceInfo.Column, String));
 			}
 			else
 			{
-				AddMessage(true, FString::Printf(TEXT("<unknown>(%d): (%d) %s\n"), SourceInfo.Line, SourceInfo.Column, String));
+				AddMessage(true, FString::Printf(TEXT("<unknown>(%d,%d): %s\n"), SourceInfo.Line, SourceInfo.Column, String));
 			}
 		}
 
@@ -275,11 +311,11 @@ namespace CrossCompiler
 		{
 			if (SourceInfo.Filename)
 			{
-				AddMessage(false, FString::Printf(TEXT("%s(%d): (%d) %s\n"), **SourceInfo.Filename, SourceInfo.Line, SourceInfo.Column, String));
+				AddMessage(false, FString::Printf(TEXT("%s(%d,%d): %s\n"), **SourceInfo.Filename, SourceInfo.Line, SourceInfo.Column, String));
 			}
 			else
 			{
-				AddMessage(false, FString::Printf(TEXT("<unknown>(%d): (%d) %s\n"), SourceInfo.Line, SourceInfo.Column, String));
+				AddMessage(false, FString::Printf(TEXT("<unknown>(%d,%d): %s\n"), SourceInfo.Line, SourceInfo.Column, String));
 			}
 		}
 

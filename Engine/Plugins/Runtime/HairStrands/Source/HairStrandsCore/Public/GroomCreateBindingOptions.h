@@ -6,8 +6,8 @@
 #include "GroomBindingAsset.h"
 #include "GroomCreateBindingOptions.generated.h"
 
-UCLASS(BlueprintType, config = EditorPerProjectUserSettings, autoCollapseCategories = (Conversion), hideCategories = (Hidden))
-class HAIRSTRANDSCORE_API UGroomCreateBindingOptions : public UObject
+UCLASS(MinimalAPI, BlueprintType, config = EditorPerProjectUserSettings, autoCollapseCategories = (Conversion), hideCategories = (Hidden))
+class UGroomCreateBindingOptions : public UObject
 {
 	GENERATED_UCLASS_BODY()
 
@@ -45,4 +45,8 @@ public:
 	/** Section to pick to transfer the position */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, meta = (ShowOnlyInnerProperties), Category = Conversion)
 	int32 MatchingSection;
+
+	/** Optional mesh attribute used to filter triangles to bind groom to */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ShowOnlyInnerProperties), Category = BuildSettings)
+	FName TargetBindingAttribute = NAME_None;
 };

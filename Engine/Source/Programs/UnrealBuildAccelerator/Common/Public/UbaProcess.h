@@ -27,6 +27,7 @@ namespace uba
 		virtual bool IsRemote() const { UBA_ASSERT(false); return false; }
 		virtual ProcessExecutionType GetExecutionType() const { UBA_ASSERT(false); return ProcessExecutionType_Native; }
 		virtual bool IsChild() { UBA_ASSERT(false); return false; }
+		virtual bool IsArm() { UBA_ASSERT(false); return false; }
 
 	protected:
 		void AddRef();
@@ -36,7 +37,7 @@ namespace uba
 		friend ProcessHandle;
 	};
 
-	class ProcessImpl : public Process
+	class ProcessImpl final : public Process
 	{
 	public:
 
@@ -53,15 +54,16 @@ namespace uba
 		virtual void Cancel(bool terminate) override;
 		virtual const tchar* GetExecutingHost() const override { return TC(""); }
 		virtual bool IsRemote() const override { return false; }
-		virtual ProcessExecutionType GetExecutionType() const override { return m_detourEnabled ? ProcessExecutionType_Detoured : ProcessExecutionType_Native; }
+		virtual ProcessExecutionType GetExecutionType() const override { return m_detourEnabled ? ProcessExecutionType_Local : ProcessExecutionType_Native; }
 		virtual bool IsChild() override { return m_parentProcess != nullptr; }
+		virtual bool IsArm() override { return m_isArmBinary; }
 
-		ProcessImpl(Session& session, u32 id, ProcessImpl* parent);
+		ProcessImpl(Session& session, u32 id, ProcessImpl* parent, bool detourEnabled);
 		~ProcessImpl();
 
 		struct PipeReader;
 
-		bool Start(const ProcessStartInfo& startInfo, bool runningRemote, void* environment, bool async, bool enableDetour);
+		bool Start(const ProcessStartInfo& startInfo, bool runningRemote, void* environment, bool async);
 
 		bool IsActive();
 		bool IsCancelled();
@@ -70,7 +72,7 @@ namespace uba
 		bool WaitForRead(PipeReader& outReader, PipeReader& errReader);
 		void SetWritten();
 
-		void ThreadRun(bool runningRemote, void* environment);
+		void ThreadRun(void* environment);
 		void ThreadExit();
 
 		bool HandleMessage(BinaryReader& reader, BinaryWriter& writer);
@@ -83,7 +85,7 @@ namespace uba
 		void LogLine(bool printInSession, TString&& line, LogEntryType logType);
 		bool CreateTempFile(BinaryReader& reader, ProcHandle nativeProcessHandle, const tchar* application);
 		bool OpenTempFile(BinaryReader& reader, BinaryWriter& writer, const tchar* application);
-		bool WriteFilesToDisk();
+		bool WriteFilesToDisk(bool isExiting);
 
 		const tchar* InternalGetChildLogFile(StringBufferBase& temp);
 		
@@ -91,15 +93,18 @@ namespace uba
 		bool PollStdPipes(PipeReader& outReader, PipeReader& errReader, int timeoutMs = -1);
 		#endif
 
-		u32 InternalCreateProcess(bool runningRemote, void* environment, FileMappingHandle communicationHandle, u64 communicationOffset);
+		u32 InternalCreateProcess(void* environment, FileMappingHandle communicationHandle, u64 communicationOffset);
 		u32	InternalExitProcess(bool cancel);
+		void InternalLogLine(bool printInSession, TString&& line, LogEntryType logType);
 		void ClearTempFiles();
 		void WaitForParent();
+		void WaitForChildrenExit();
+		bool CancelWithError(bool dummy = true);
 
 		ProcessStartInfoHolder m_startInfo;
 		Session& m_session;
 		ProcessImpl* m_parentProcess;
-		ReaderWriterLock m_initLock;
+		Futex m_initLock;
 		u32 m_id;
 		FileMappingAllocator::Allocation m_comMemory;
 
@@ -108,11 +113,11 @@ namespace uba
 		Event m_writeEvent;
 		Event m_readEvent;
 	#else
-		ReaderWriterLock m_comMemoryLock;
+		Futex m_comMemoryLock;
 		Atomic<bool> m_cancelled;
-		Event& m_cancelEvent;
-		Event& m_writeEvent;
-		Event& m_readEvent;
+		SharedEvent& m_cancelEvent;
+		SharedEvent& m_writeEvent;
+		SharedEvent& m_readEvent;
 
 		int m_stdOutPipe = -1;
 		int m_stdErrPipe = -1;
@@ -126,34 +131,44 @@ namespace uba
 		HANDLE m_accountingJobObject = NULL;
 		#endif
 
+		struct Shared
+		{
+			Futex writtenFilesLock;
+			UnorderedMap<StringKey, WrittenFile> writtenFiles;
+			ReaderWriterLock tempFilesLock;
+			UnorderedMap<StringKey, WrittenFile> tempFiles;
+		};
+
 		u32 m_nativeProcessId = 0;
 		u32 m_nativeProcessExitCode = ~0u;
 		u32 m_exitCode = ~0u;
 		u32 m_messageCount = 0;
 		Atomic<bool> m_hasExited;
+		bool m_runningRemote = false;
 		bool m_messageSuccess = true;
 		bool m_echoOn = true;
 		bool m_gotExitMessage = false;
 		bool m_parentReportedExit = false;
 		bool m_detourEnabled = true;
+		bool m_isArmBinary = false;
 		TString m_realApplication;
 		const tchar* m_realWorkingDir = nullptr;
 		u64 m_startTime = 0;
 		Event m_waitForParent;
-		ReaderWriterLock m_logLinesLock;
+		Futex m_logLinesLock;
 		Vector<ProcessLogLine> m_logLines;
 		Vector<u8> m_trackedInputs;
 		Vector<u8> m_trackedOutputs;
 		Vector<ProcessHandle> m_childProcesses;
-		ReaderWriterLock& m_writtenFilesLock;
-		UnorderedMap<TString, WrittenFile>& m_writtenFiles;
-		ReaderWriterLock& m_tempFilesLock;
-		UnorderedMap<StringKey, WrittenFile>& m_tempFiles;
+		Shared& m_shared;
 		Atomic<u32> m_tempFilesModified;
 		SessionStats m_sessionStats;
 		StorageStats m_storageStats;
 		ProcessStats m_processStats;
 		KernelStats m_kernelStats;
+
+		Futex m_usedFileMappingsLock;
+		UnorderedSet<StringKey> m_usedFileMappings;
 
 		Thread m_messageThread;
 

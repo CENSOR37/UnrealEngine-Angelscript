@@ -3,6 +3,12 @@
 #include "Dataflow/GeometryCollectionSelectionNodes.h"
 #include "Dataflow/DataflowCore.h"
 
+#if WITH_EDITOR
+#include "Dataflow/DataflowRenderingViewMode.h"
+#endif
+
+#include "Dataflow/DataflowDebugDrawInterface.h"
+
 #include "Engine/StaticMesh.h"
 #include "GeometryCollection/GeometryCollectionObject.h"
 #include "GeometryCollection/ManagedArrayCollection.h"
@@ -28,6 +34,8 @@
 #include "FractureEngineClustering.h"
 #include "FractureEngineSelection.h"
 #include "GeometryCollection/Facades/CollectionTransformSelectionFacade.h"
+#include "GeometryCollection/Facades/CollectionHierarchyFacade.h"
+#include "Internationalization/Regex.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GeometryCollectionSelectionNodes)
 
@@ -36,16 +44,13 @@ namespace UE::Dataflow
 
 	void GeometryCollectionSelectionNodes()
 	{
-		static const FLinearColor CDefaultNodeBodyTintColor = FLinearColor(0.f, 0.f, 0.f, 0.5f);
-
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionAllDataflowNode);
-		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionSetOperationDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionInfoDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionNoneDataflowNode);
-		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionInvertDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionRandomDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionRootDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionCustomDataflowNode);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionCustomDataflowNode_v2);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionFromIndexArrayDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionParentDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionByPercentageDataflowNode);
@@ -67,13 +72,20 @@ namespace UE::Dataflow
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionVertexSelectionCustomDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionFaceSelectionCustomDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectionConvertDataflowNode);
-		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionFaceSelectionInvertDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionVertexSelectionByPercentageDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionVertexSelectionSetOperationDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectionByAttrDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FGeometrySelectionToVertexSelectionDataflowNode);
-		// GeometryCollection|Selection
-		DATAFLOW_NODE_REGISTER_CREATION_FACTORY_NODE_COLORS_BY_CATEGORY("GeometryCollection|Selection", FLinearColor(1.f, 1.f, 0.05f), CDefaultNodeBodyTintColor);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectInternalFacesDataflowNode);
+
+		// generic input nodes
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectionSetOperationDataflowNode);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectionInvertDataflowNode);
+
+		// deprecated
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionInvertDataflowNode);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionFaceSelectionInvertDataflowNode);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionTransformSelectionSetOperationDataflowNode);
 	}
 }
 
@@ -138,7 +150,6 @@ void FCollectionTransformSelectionSetOperationDataflowNode::Evaluate(UE::Dataflo
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
 	}
 }
-
 
 namespace {
 	struct BoneInfo {
@@ -409,6 +420,122 @@ void FCollectionTransformSelectionCustomDataflowNode::Evaluate(UE::Dataflow::FCo
 	}
 }
 
+namespace UE::Dataflow::Private
+{
+	const static uint32 Error_InvalidChars = 1;
+	const static uint32 Error_InvalidFormatInSegment = 2;
+
+	/* e.g. "0, 2, 5-10, 12-15". If left empty, all will be used */
+	static bool ParseIndicesStr(const FString& InFramesString, TArray<int32>& OutIndices, uint32& OutErrorCode)
+	{
+		static const FRegexPattern AllowedCharsPattern(TEXT("^[-,0-9\\s]+$"));
+
+		if (!FRegexMatcher(AllowedCharsPattern, InFramesString).FindNext())
+		{
+			// Input contains invalid characters
+			OutErrorCode = Error_InvalidChars;
+			return false;
+		}
+
+		static const FRegexPattern SingleNumberPattern(TEXT("^\\s*(\\d+)\\s*$"));
+		static const FRegexPattern RangePattern(TEXT("^\\s*(\\d+)\\s*-\\s*(\\d+)\\s*$"));
+
+		TArray<FString> Segments;
+		InFramesString.ParseIntoArray(Segments, TEXT(","), true);
+		for (const FString& Segment : Segments)
+		{
+			bool bSegmentValid = false;
+
+			FRegexMatcher SingleNumberMatcher(SingleNumberPattern, Segment);
+			if (SingleNumberMatcher.FindNext())
+			{
+				const int32 SingleNumber = FCString::Atoi(*SingleNumberMatcher.GetCaptureGroup(1));
+				OutIndices.Add(SingleNumber);
+				bSegmentValid = true;
+			}
+			else
+			{
+				FRegexMatcher RangeMatcher(RangePattern, Segment);
+				if (RangeMatcher.FindNext())
+				{
+					const int32 RangeStart = FCString::Atoi(*RangeMatcher.GetCaptureGroup(1));
+					const int32 RangeEnd = FCString::Atoi(*RangeMatcher.GetCaptureGroup(2));
+
+					for (int32 i = RangeStart; i <= RangeEnd; ++i)
+					{
+						OutIndices.Add(i);
+					}
+					bSegmentValid = true;
+				}
+			}
+
+			if (!bSegmentValid)
+			{
+				// Invalid format in segment
+				OutErrorCode = Error_InvalidFormatInSegment;
+				return false;
+			}
+		}
+
+		return true;
+	}
+}
+
+FCollectionTransformSelectionCustomDataflowNode_v2::FCollectionTransformSelectionCustomDataflowNode_v2(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&Collection);
+	RegisterInputConnection(&BoneIndices);
+
+	RegisterOutputConnection(&Collection, &Collection);
+	RegisterOutputConnection(&TransformSelection);
+}
+
+void FCollectionTransformSelectionCustomDataflowNode_v2::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if (Out->IsA(&TransformSelection))
+	{
+		const FManagedArrayCollection& InCollection = GetValue(Context, &Collection);
+
+		if (InCollection.HasGroup(FGeometryCollection::TransformGroup))
+		{
+			const int32 NumTransforms = InCollection.NumElements(FGeometryCollection::TransformGroup);
+
+			FDataflowTransformSelection NewTransformSelection;
+			NewTransformSelection.Initialize(NumTransforms, false);
+
+			const FString InBoneIndices = GetValue(Context, &BoneIndices);
+
+			TArray<int32> Indices;
+			uint32 ErrorCode = 0;
+			if (UE::Dataflow::Private::ParseIndicesStr(InBoneIndices, Indices, ErrorCode))
+			{
+				NewTransformSelection.SetSelected(Indices);
+			}
+			else
+			{
+				if (ErrorCode == UE::Dataflow::Private::Error_InvalidChars)
+				{
+					// Handle Error				
+				}
+				else if (ErrorCode == UE::Dataflow::Private::Error_InvalidFormatInSegment)
+				{
+					// Handle Error				
+				}
+			}
+
+			SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
+		}
+		else
+		{
+			SetValue(Context, FDataflowTransformSelection(), &TransformSelection);
+		}
+	}
+	else if (Out->IsA(&Collection))
+	{
+		SafeForwardInput(Context, &Collection, &Collection);
+	}
+}
 
 void FCollectionTransformSelectionFromIndexArrayDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
@@ -537,46 +664,55 @@ void FCollectionTransformSelectionSiblingsDataflowNode::Evaluate(UE::Dataflow::F
 
 void FCollectionTransformSelectionLevelDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
-	if (Out->IsA<FDataflowTransformSelection>(&TransformSelection))
+	if (Out->IsA(&TransformSelection) || Out->IsA(&Collection))
 	{
-		const FManagedArrayCollection& InCollection = GetValue<FManagedArrayCollection>(Context, &Collection);
-		FDataflowTransformSelection InTransformSelection = GetValue<FDataflowTransformSelection>(Context, &TransformSelection);
+		FManagedArrayCollection OutCollection = GetValue(Context, &Collection);
+		FDataflowTransformSelection InTransformSelection = GetValue(Context, &TransformSelection);
 
-		GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(InCollection);
+		// make sure there's a level attribute
+		Chaos::Facades::FCollectionHierarchyFacade HierarchyFacade(OutCollection);
+		if (!HierarchyFacade.HasLevelAttribute())
+		{
+			HierarchyFacade.GenerateLevelAttribute();
+		}
+
+		GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(OutCollection);
 		TArray<int32> SelectionArr = InTransformSelection.AsArray();
 
 		TransformSelectionFacade.SelectLevel(SelectionArr);
 		InTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(InTransformSelection), &TransformSelection);
-	}
-	else if (Out->IsA<FManagedArrayCollection>(&Collection))
-	{
-		SafeForwardInput(Context, &Collection, &Collection);
+		SetValue(Context, MoveTemp(OutCollection), &Collection);
 	}
 }
 
 
 void FCollectionTransformSelectionTargetLevelDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
-	if (Out->IsA(&TransformSelection))
+	if (Out->IsA(&TransformSelection) || Out->IsA(&Collection))
 	{
-		const FManagedArrayCollection& InCollection = GetValue(Context, &Collection);
-		GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(InCollection);
+		FManagedArrayCollection OutCollection = GetValue(Context, &Collection);
 
-		int InTargetLevel = GetValue(Context, &TargetLevel);
+		// make sure there's a level attribute
+		Chaos::Facades::FCollectionHierarchyFacade HierarchyFacade(OutCollection);
+		if (!HierarchyFacade.HasLevelAttribute())
+		{
+			HierarchyFacade.GenerateLevelAttribute();
+		}
 
-		TArray<int32> AllAtLevel = TransformSelectionFacade.GetBonesExactlyAtLevel(InTargetLevel, bSkipEmbedded);
+		GeometryCollection::Facades::FCollectionTransformSelectionFacade TransformSelectionFacade(OutCollection);
+
+		const int32 InTargetLevel = GetValue(Context, &TargetLevel);
+
+		const TArray<int32> AllAtLevel = TransformSelectionFacade.GetBonesExactlyAtLevel(InTargetLevel, bSkipEmbedded);
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.Initialize(OutCollection.NumElements(FGeometryCollection::TransformGroup), false);
 		NewTransformSelection.SetFromArray(AllAtLevel);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
-	}
-	else if (Out->IsA(&Collection))
-	{
-		SafeForwardInput(Context, &Collection, &Collection);
+		SetValue(Context, MoveTemp(OutCollection), &Collection);
 	}
 }
 
@@ -694,6 +830,7 @@ void FCollectionTransformSelectionBySizeDataflowNode::Evaluate(UE::Dataflow::FCo
 	}
 }
 
+//////////////////////////////////////////////////////////////////////////////////////////////////
 
 void FCollectionTransformSelectionByVolumeDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
@@ -718,7 +855,6 @@ void FCollectionTransformSelectionByVolumeDataflowNode::Evaluate(UE::Dataflow::F
 		SafeForwardInput(Context, &Collection, &Collection);
 	}
 }
-
 
 void FCollectionTransformSelectionInBoxDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
@@ -756,6 +892,34 @@ void FCollectionTransformSelectionInBoxDataflowNode::Evaluate(UE::Dataflow::FCon
 	}
 }
 
+#if WITH_EDITOR
+
+bool FCollectionTransformSelectionInBoxDataflowNode::CanDebugDrawViewMode(const FName& ViewModeName) const
+{
+	return ViewModeName == UE::Dataflow::FDataflowConstruction3DViewMode::Name;
+}
+
+void FCollectionTransformSelectionInBoxDataflowNode::DebugDraw(UE::Dataflow::FContext& Context,	IDataflowDebugDrawInterface& DataflowRenderingInterface, const FDebugDrawParameters& DebugDrawParameters) const
+{
+	if ((DebugDrawParameters.bNodeIsSelected || DebugDrawParameters.bNodeIsPinned))
+	{
+		const FBox& InBox = GetValue<FBox>(Context, &Box);
+		const FTransform& InTransform = GetValue<FTransform>(Context, &Transform);
+
+		DataflowRenderingInterface.SetLineWidth(1.0);
+		DataflowRenderingInterface.SetWireframe(true);
+		DataflowRenderingInterface.SetWorldPriority();
+		DataflowRenderingInterface.SetColor(FLinearColor::Red);
+
+		const FVector TransformedCenter = InBox.GetCenter() + InTransform.GetTranslation();
+		const FVector ScaledExtent = InBox.GetExtent() * InTransform.GetScale3D();
+		DataflowRenderingInterface.DrawBox(ScaledExtent, InTransform.GetRotation(), TransformedCenter, 1.0);
+	}
+}
+
+#endif
+
+//////////////////////////////////////////////////////////////////////////////////////////////////
 
 void FCollectionTransformSelectionInSphereDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
@@ -793,6 +957,34 @@ void FCollectionTransformSelectionInSphereDataflowNode::Evaluate(UE::Dataflow::F
 	}
 }
 
+#if WITH_EDITOR
+
+bool FCollectionTransformSelectionInSphereDataflowNode::CanDebugDrawViewMode(const FName& ViewModeName) const
+{
+	return ViewModeName == UE::Dataflow::FDataflowConstruction3DViewMode::Name;
+}
+
+void FCollectionTransformSelectionInSphereDataflowNode::DebugDraw(UE::Dataflow::FContext& Context, IDataflowDebugDrawInterface& DataflowRenderingInterface, const FDebugDrawParameters& DebugDrawParameters) const
+{
+	if ((DebugDrawParameters.bNodeIsSelected || DebugDrawParameters.bNodeIsPinned))
+	{
+		const FSphere& InSphere = GetValue<FSphere>(Context, &Sphere);
+		const FTransform& InTransform = GetValue<FTransform>(Context, &Transform);
+
+		DataflowRenderingInterface.SetLineWidth(1.0);
+		DataflowRenderingInterface.SetWireframe(true);
+		DataflowRenderingInterface.SetWorldPriority();
+		DataflowRenderingInterface.SetColor(FLinearColor::Red);
+
+		const FVector TransformedCenter = InSphere.Center + InTransform.GetTranslation();
+		const double ScaledRadius = InSphere.W * InTransform.GetScale3D().GetMax();
+		DataflowRenderingInterface.DrawSphere(TransformedCenter, ScaledRadius);
+	}
+}
+
+#endif
+
+//////////////////////////////////////////////////////////////////////////////////////////////////
 
 void FCollectionTransformSelectionByFloatAttrDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
@@ -1122,7 +1314,6 @@ void FCollectionVertexSelectionByPercentageDataflowNode::Evaluate(UE::Dataflow::
 	}
 }
 
-
 void FCollectionVertexSelectionSetOperationDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
 	if (Out->IsA<FDataflowVertexSelection>(&VertexSelection))
@@ -1172,23 +1363,64 @@ static void CreateSelectionFromAttr(const FManagedArrayCollection& InCollection,
 	const FManagedArrayCollection::EArrayType ArrayType = InCollection.GetAttributeType(InAttribute, InGroup);
 	const int32 NumElements = InCollection.NumElements(InGroup);
 
+	const bool bIsMinOrMaxOperation = (InOperation == ESelectionByAttrOperation::Maximum) || (InOperation == ESelectionByAttrOperation::Minimum);
+
 	if (ArrayType == FManagedArrayCollection::EArrayType::FFloatType)
 	{
 		const TManagedArray<float>* const Array = InCollection.FindAttributeTyped<float>(InAttribute, InGroup);
-		if (InValue.IsNumeric())
+		if (InValue.IsNumeric() || bIsMinOrMaxOperation)
 		{
-			float FloatValue = FCString::Atof(*InValue);
-
-			for (int32 Idx = 0; Idx < NumElements; ++Idx)
+			if (InOperation == ESelectionByAttrOperation::Maximum)
 			{
-				if ((InOperation == ESelectionByAttrOperation::Equal && (*Array)[Idx] == FloatValue) ||
-					(InOperation == ESelectionByAttrOperation::NotEqual && (*Array)[Idx] != FloatValue) ||
-					(InOperation == ESelectionByAttrOperation::Greater && (*Array)[Idx] > FloatValue) ||
-					(InOperation == ESelectionByAttrOperation::GreaterOrEqual && (*Array)[Idx] >= FloatValue) ||
-					(InOperation == ESelectionByAttrOperation::Smaller && (*Array)[Idx] < FloatValue) ||
-					(InOperation == ESelectionByAttrOperation::SmallerOrEqual && (*Array)[Idx] <= FloatValue))
+				float MaxValue = TNumericLimits<float>::Lowest();
+				int32 MaxIndex = INDEX_NONE;
+				for (int32 Idx = 0; Idx < NumElements; ++Idx)
 				{
-					OutSelection.SetSelected(Idx);
+					const float ValueAtIdx = (*Array)[Idx];
+					if (ValueAtIdx >= MaxValue)
+					{
+						MaxValue = ValueAtIdx;
+						MaxIndex = Idx;
+					}
+				}
+				if (MaxIndex != INDEX_NONE)
+				{
+					OutSelection.SetSelected(MaxIndex);
+				}
+			}
+			else if (InOperation == ESelectionByAttrOperation::Minimum)
+			{
+				float MinValue = TNumericLimits<float>::Max();
+				int32 MinIndex = INDEX_NONE;
+				for (int32 Idx = 0; Idx < NumElements; ++Idx)
+				{
+					const float ValueAtIdx = (*Array)[Idx];
+					if (ValueAtIdx <= MinValue)
+					{
+						MinValue = ValueAtIdx;
+						MinIndex = Idx;
+					}
+				}
+				if (MinIndex != INDEX_NONE)
+				{
+					OutSelection.SetSelected(MinIndex);
+				}
+			}
+			else
+			{
+				float FloatValue = FCString::Atof(*InValue);
+
+				for (int32 Idx = 0; Idx < NumElements; ++Idx)
+				{
+					if ((InOperation == ESelectionByAttrOperation::Equal && (*Array)[Idx] == FloatValue) ||
+						(InOperation == ESelectionByAttrOperation::NotEqual && (*Array)[Idx] != FloatValue) ||
+						(InOperation == ESelectionByAttrOperation::Greater && (*Array)[Idx] > FloatValue) ||
+						(InOperation == ESelectionByAttrOperation::GreaterOrEqual && (*Array)[Idx] >= FloatValue) ||
+						(InOperation == ESelectionByAttrOperation::Smaller && (*Array)[Idx] < FloatValue) ||
+						(InOperation == ESelectionByAttrOperation::SmallerOrEqual && (*Array)[Idx] <= FloatValue))
+					{
+						OutSelection.SetSelected(Idx);
+					}
 				}
 			}
 		}
@@ -1201,20 +1433,59 @@ static void CreateSelectionFromAttr(const FManagedArrayCollection& InCollection,
 	else if (ArrayType == FManagedArrayCollection::EArrayType::FInt32Type)
 	{
 		const TManagedArray<int32>* const Array = InCollection.FindAttributeTyped<int32>(InAttribute, InGroup);
-		if (InValue.IsNumeric())
+		if (InValue.IsNumeric() || bIsMinOrMaxOperation)
 		{
-			float IntValue = FCString::Atoi(*InValue);
-
-			for (int32 Idx = 0; Idx < NumElements; ++Idx)
+			if (InOperation == ESelectionByAttrOperation::Maximum)
 			{
-				if ((InOperation == ESelectionByAttrOperation::Equal && (*Array)[Idx] == IntValue) ||
-					(InOperation == ESelectionByAttrOperation::NotEqual && (*Array)[Idx] != IntValue) ||
-					(InOperation == ESelectionByAttrOperation::Greater && (*Array)[Idx] > IntValue) ||
-					(InOperation == ESelectionByAttrOperation::GreaterOrEqual && (*Array)[Idx] >= IntValue) ||
-					(InOperation == ESelectionByAttrOperation::Smaller && (*Array)[Idx] < IntValue) ||
-					(InOperation == ESelectionByAttrOperation::SmallerOrEqual && (*Array)[Idx] <= IntValue))
+				int32 MaxValue = TNumericLimits<int32>::Lowest();
+				int32 MaxIndex = INDEX_NONE;
+				for (int32 Idx = 0; Idx < NumElements; ++Idx)
 				{
-					OutSelection.SetSelected(Idx);
+					const int32 ValueAtIdx = (*Array)[Idx];
+					if (ValueAtIdx >= MaxValue)
+					{
+						MaxValue = ValueAtIdx;
+						MaxIndex = Idx;
+					}
+				}
+				if (MaxIndex != INDEX_NONE)
+				{
+					OutSelection.SetSelected(MaxIndex);
+				}
+			}
+			else if (InOperation == ESelectionByAttrOperation::Minimum)
+			{
+				int32 MinValue = TNumericLimits<int32>::Max();
+				int32 MinIndex = INDEX_NONE;
+				for (int32 Idx = 0; Idx < NumElements; ++Idx)
+				{
+					const int32 ValueAtIdx = (*Array)[Idx];
+					if (ValueAtIdx <= MinValue)
+					{
+						MinValue = ValueAtIdx;
+						MinIndex = Idx;
+					}
+				}
+				if (MinIndex != INDEX_NONE)
+				{
+					OutSelection.SetSelected(MinIndex);
+				}
+			}
+			else
+			{
+				float IntValue = FCString::Atoi(*InValue);
+
+				for (int32 Idx = 0; Idx < NumElements; ++Idx)
+				{
+					if ((InOperation == ESelectionByAttrOperation::Equal && (*Array)[Idx] == IntValue) ||
+						(InOperation == ESelectionByAttrOperation::NotEqual && (*Array)[Idx] != IntValue) ||
+						(InOperation == ESelectionByAttrOperation::Greater && (*Array)[Idx] > IntValue) ||
+						(InOperation == ESelectionByAttrOperation::GreaterOrEqual && (*Array)[Idx] >= IntValue) ||
+						(InOperation == ESelectionByAttrOperation::Smaller && (*Array)[Idx] < IntValue) ||
+						(InOperation == ESelectionByAttrOperation::SmallerOrEqual && (*Array)[Idx] <= IntValue))
+					{
+						OutSelection.SetSelected(Idx);
+					}
 				}
 			}
 		}
@@ -1269,17 +1540,16 @@ static void CreateSelectionFromAttr(const FManagedArrayCollection& InCollection,
 	}
 }
 
-
 void FCollectionSelectionByAttrDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
-	if (Out->IsA<FDataflowVertexSelection>(&VertexSelection) ||
-		Out->IsA<FDataflowFaceSelection>(&FaceSelection) ||
-		Out->IsA<FDataflowTransformSelection>(&TransformSelection) ||
-		Out->IsA<FDataflowGeometrySelection>(&GeometrySelection) ||
-		Out->IsA<FDataflowMaterialSelection>(&MaterialSelection))
+	if (Out->IsA(&VertexSelection) ||
+		Out->IsA(&FaceSelection) ||
+		Out->IsA(&TransformSelection) ||
+		Out->IsA(&GeometrySelection) ||
+		Out->IsA(&MaterialSelection))
 	{
-		const FManagedArrayCollection& InCollection = GetValue<FManagedArrayCollection>(Context, &Collection);
-		FCollectionAttributeKey InAttributeKey = GetValue<FCollectionAttributeKey>(Context, &AttributeKey);
+		const FManagedArrayCollection& InCollection = GetValue(Context, &Collection);
+		FCollectionAttributeKey InAttributeKey = GetValue(Context, &AttributeKey);
 		FName GroupName = UE::Dataflow::Private::GetAttributeFromEnumAsName(Group);
 		FName AttributeName = FName(Attribute);
 		if (IsConnected(&AttributeKey))
@@ -1294,31 +1564,62 @@ void FCollectionSelectionByAttrDataflowNode::Evaluate(UE::Dataflow::FContext& Co
 			{
 				const int32 NumFaces = InCollection.NumElements(GroupName);
 
-				FDataflowSelection NewSelection;
-				NewSelection.Initialize(NumFaces, false);
+				FDataflowSelection NewGenericSelection;
+				NewGenericSelection.Initialize(NumFaces, false);
 
 				CreateSelectionFromAttr(InCollection,
 					GroupName,
 					AttributeName,
 					Value,
 					Operation,
-					NewSelection);
+					NewGenericSelection);
 
-				SetValue(Context, GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Vertices) ? MoveTemp(NewSelection) : FDataflowSelection(), &VertexSelection);
-				SetValue(Context, GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Faces) ? MoveTemp(NewSelection) : FDataflowSelection(), &FaceSelection);
-				SetValue(Context, GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Transform) ? MoveTemp(NewSelection) : FDataflowSelection(), &TransformSelection);
-				SetValue(Context, GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Geometry) ? MoveTemp(NewSelection) : FDataflowSelection(), &GeometrySelection);
-				SetValue(Context, GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Material) ? MoveTemp(NewSelection) : FDataflowSelection(), &MaterialSelection);
+				using namespace UE::Dataflow::Private;
+
+				FDataflowVertexSelection OutVertexSelection;
+				if (GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Vertices))
+				{
+					OutVertexSelection.Initialize(NewGenericSelection);
+				}
+				SetValue(Context, MoveTemp(OutVertexSelection), &VertexSelection);
+
+				FDataflowFaceSelection OutFaceSelection;
+				if (GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Faces))
+				{
+					OutFaceSelection.Initialize(NewGenericSelection);
+				}
+				SetValue(Context, MoveTemp(OutFaceSelection), &FaceSelection);
+
+				FDataflowTransformSelection OutTransformSelection;
+				if (GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Transform))
+				{
+					OutTransformSelection.Initialize(NewGenericSelection);
+				}
+				SetValue(Context, MoveTemp(OutTransformSelection), &TransformSelection);
+
+				FDataflowGeometrySelection OutGeometrySelection;
+				if (GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Geometry))
+				{
+					OutGeometrySelection.Initialize(NewGenericSelection);
+				}
+				SetValue(Context, MoveTemp(OutGeometrySelection), &GeometrySelection);
+
+				FDataflowMaterialSelection OutMaterialSelection;
+				if (GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Material))
+				{
+					OutMaterialSelection.Initialize(NewGenericSelection);
+				}
+				SetValue(Context, MoveTemp(OutMaterialSelection), &MaterialSelection);
 
 				return;
 			}
 		}
 
-		SetValue(Context, FDataflowSelection(), &VertexSelection);
-		SetValue(Context, FDataflowSelection(), &FaceSelection);
-		SetValue(Context, FDataflowSelection(), &TransformSelection);
-		SetValue(Context, FDataflowSelection(), &GeometrySelection);
-		SetValue(Context, FDataflowSelection(), &MaterialSelection);
+		SetValue(Context, FDataflowVertexSelection(), &VertexSelection);
+		SetValue(Context, FDataflowFaceSelection(), &FaceSelection);
+		SetValue(Context, FDataflowTransformSelection(), &TransformSelection);
+		SetValue(Context, FDataflowGeometrySelection(), &GeometrySelection);
+		SetValue(Context, FDataflowMaterialSelection(), &MaterialSelection);
 	}
 	else if (Out->IsA<FManagedArrayCollection>(&Collection))
 	{
@@ -1345,9 +1646,8 @@ void FGeometrySelectionToVertexSelectionDataflowNode::Evaluate(UE::Dataflow::FCo
 		}
 		else
 		{
-			const FString InGeometryIndices = GetValue<FString>(Context, &GeometryIndices);
 			TArray<FString> Indices;
-			InGeometryIndices.ParseIntoArray(Indices, TEXT(" "), true);
+			GeometryIndices.ParseIntoArray(Indices, TEXT(" "), true);
 			for (FString IndexStr : Indices)
 			{
 				if (IndexStr.IsNumeric())
@@ -1384,5 +1684,164 @@ void FGeometrySelectionToVertexSelectionDataflowNode::Evaluate(UE::Dataflow::FCo
 			InVertexSelection.SetFromArray(VertexIndices);
 		}
 		SetValue(Context, MoveTemp(InVertexSelection), &VertexSelection);
+	}
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FCollectionSelectionSetOperationDataflowNode::FCollectionSelectionSetOperationDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	static const FName TypeDependencyGroup("Main");
+	RegisterInputConnection(&SelectionA)
+		.SetTypeDependencyGroup(TypeDependencyGroup);
+	RegisterInputConnection(&SelectionB)
+		.SetTypeDependencyGroup(TypeDependencyGroup);
+	RegisterOutputConnection(&Selection, &SelectionA)
+		.SetTypeDependencyGroup(TypeDependencyGroup);
+}
+
+void FCollectionSelectionSetOperationDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if (Out->IsA(&Selection))
+	{
+		const FDataflowSelection& InSelectionA = GetValue(Context, &SelectionA);
+		const FDataflowSelection& InSelectionB = GetValue(Context, &SelectionB);
+		ensure(FindInput(&SelectionA)->GetType() == FindInput(&SelectionB)->GetType());
+		ensure(FindOutput(&Selection)->GetType() == FindInput(&SelectionA)->GetType());
+
+		FDataflowSelection OutSelection;
+
+		if (InSelectionA.Num() == InSelectionB.Num())
+		{
+			switch (Operation)
+			{
+			case ESetOperationEnum::Dataflow_SetOperation_AND:
+				InSelectionA.AND(InSelectionB, OutSelection);
+				break;
+			case ESetOperationEnum::Dataflow_SetOperation_OR:
+				InSelectionA.OR(InSelectionB, OutSelection);
+				break;
+			case ESetOperationEnum::Dataflow_SetOperation_XOR:
+				InSelectionA.XOR(InSelectionB, OutSelection);
+				break;
+			case ESetOperationEnum::Dataflow_SetOperation_Subtract:
+				InSelectionA.Subtract(InSelectionB, OutSelection);
+				break;
+			}
+		}
+		else
+		{
+			UE_LOG(LogTemp, Error, TEXT("Dataflow: CollectionSelectionSetOperationDataflowNode : Input Selections have different number of elements."));
+		}
+
+		SetValue(Context, MoveTemp(OutSelection), &Selection);
+	}
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FCollectionSelectionInvertDataflowNode::FCollectionSelectionInvertDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	static const FName TypeDependencyGroup("Main");
+	RegisterInputConnection(&Selection)
+		.SetTypeDependencyGroup(TypeDependencyGroup);
+	RegisterOutputConnection(&Selection, &Selection)
+		.SetTypeDependencyGroup(TypeDependencyGroup);
+}
+
+void FCollectionSelectionInvertDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if (Out->IsA(&Selection))
+	{
+		ensure(FindOutput(&Selection)->GetType() == FindInput(&Selection)->GetType());
+
+		FDataflowSelection InSelection = GetValue(Context, &Selection);
+		InSelection.Invert();
+		SetValue(Context, MoveTemp(InSelection), &Selection);
+	}
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FCollectionSelectInternalFacesDataflowNode::FCollectionSelectInternalFacesDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&Collection);
+	RegisterInputConnection(&TransformSelection);
+	RegisterOutputConnection(&Collection, &Collection);
+	RegisterOutputConnection(&FaceSelection);
+}
+
+void FCollectionSelectInternalFacesDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	static const FName InternalAttributeName(TEXT("Internal"));
+
+	if (Out->IsA(&Collection))
+	{
+		SafeForwardInput(Context, &Collection, &Collection);
+	}
+	else if (Out->IsA(&FaceSelection))
+	{
+		const FManagedArrayCollection& InCollection = GetValue(Context, &Collection);
+		const FDataflowTransformSelection& InTransformSelection = GetValue(Context, &TransformSelection);
+
+		struct FFaceRange
+		{
+			int32 Start;
+			int32 Count;
+		};
+
+		const TManagedArray<int32>* TransformIndexFromGeometry = InCollection.FindAttribute<int32>("TransformIndex", FGeometryCollection::GeometryGroup);
+		const TManagedArray<int32>* FaceStart = InCollection.FindAttribute<int32>("FaceStart", FGeometryCollection::GeometryGroup);
+		const TManagedArray<int32>* FaceCount = InCollection.FindAttribute<int32>("FaceCount", FGeometryCollection::GeometryGroup);
+		const TManagedArray<bool>* InternalFaces = InCollection.FindAttribute<bool>(InternalAttributeName, FGeometryCollection::FacesGroup);
+
+		const int32 TotalNumFaces = InCollection.NumElements(FGeometryCollection::FacesGroup);
+
+		FDataflowFaceSelection OutFaceSelection;
+		OutFaceSelection.Initialize(TotalNumFaces, false);
+
+		if (TransformIndexFromGeometry && FaceStart && FaceCount && InternalFaces)
+		{
+			TArray<FFaceRange> FaceRanges;
+			if (IsConnected(&TransformSelection))
+			{
+				for (int32 GeoIdx = 0; GeoIdx < TransformIndexFromGeometry->Num(); ++GeoIdx)
+				{
+					const int32 TransformIndex = (*TransformIndexFromGeometry)[GeoIdx];
+					if (InTransformSelection.IsSelected(TransformIndex))
+					{
+						FaceRanges.Emplace( 
+							FFaceRange { 
+								.Start=(*FaceStart)[GeoIdx],
+								.Count=(*FaceCount)[GeoIdx] 
+							});
+					}
+				}
+			}
+			else
+			{
+				FaceRanges.Emplace(
+					FFaceRange{ 
+						.Start = 0,
+						.Count = TotalNumFaces
+					});
+			}
+
+			for (const FFaceRange& FaceRange : FaceRanges)
+			{
+				for (int32 Idx = 0; Idx < FaceRange.Count; ++Idx)
+				{
+					const int32 FaceIndex = (FaceRange.Start + Idx);
+					if ((*InternalFaces)[FaceIndex])
+					{
+						OutFaceSelection.SetSelected(FaceRange.Start + Idx);
+					}
+				}
+			}
+		}
+		SetValue(Context, OutFaceSelection, &FaceSelection);
 	}
 }

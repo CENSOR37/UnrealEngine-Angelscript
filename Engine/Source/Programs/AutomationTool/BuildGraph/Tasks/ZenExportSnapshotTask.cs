@@ -14,6 +14,8 @@ using System.Xml;
 using EpicGames.Core;
 using EpicGames.Horde;
 using EpicGames.ProjectStore;
+using EpicGames.Serialization;
+using UnrealBuildTool;
 using Microsoft.Extensions.Logging;
 
 namespace AutomationTool.Tasks
@@ -28,9 +30,13 @@ namespace AutomationTool.Tasks
 		/// </summary>
 		Invalid,
 		/// <summary>
-		/// Snapshot stored in cloud repositories such as Unreal Cloud DDC.
+		/// Snapshot stored in cloud repository such as Unreal Cloud DDC.
 		/// </summary>
 		Cloud,
+		/// <summary>
+		/// Snapshot stored in builds repository such as Unreal Cloud DDC.
+		/// </summary>
+		Builds,
 		/// <summary>
 		/// Snapshot stored in a zenserver.
 		/// </summary>
@@ -57,6 +63,12 @@ namespace AutomationTool.Tasks
 		/// </summary>
 		[TaskParameter(Optional = true)]
 		public string Platform { get; set; }
+
+		/// <summary>
+		/// The metadata to associate with the snapshot
+		/// </summary>
+		[TaskParameter(Optional = true)]
+		public string Metadata { get; set; }
 
 		/// <summary>
 		/// A file to read with information about the snapshot that should be used as a base when exporting this new snapshot
@@ -322,49 +334,63 @@ namespace AutomationTool.Tasks
 			return name.Replace('/', '_').Replace(' ', '_').Replace('+', '_').Replace('-', '_');
 		}
 
-		private void WriteExportSource(JsonWriter writer, SnapshotStorageType destinationStorageType, ExportSourceData exportSource, string name)
+		private string GetCloudBucketName()
+		{
+			string bucketName = _parameters.DestinationCloudBucket;
+			string projectNameAsBucketName = _parameters.Project.GetFileNameWithoutAnyExtensions().ToLowerInvariant();
+			if (String.IsNullOrEmpty(bucketName))
+			{
+				bucketName = projectNameAsBucketName;
+			}
+			bucketName = SanitizeBucketName(bucketName);
+			return bucketName;
+		}
+
+		private void WriteExportSource(JsonWriter writer, SnapshotStorageType destinationStorageType, ExportSourceData exportSource, string name, string destinationId)
 		{
 			string targetPlatform = _parameters.SnapshotDescriptorPlatform;
-			if (string.IsNullOrEmpty(targetPlatform))
+			if (String.IsNullOrEmpty(targetPlatform))
 			{
 				targetPlatform = exportSource._targetPlatform;
 			}
 			writer.WriteObjectStart();
 			switch (destinationStorageType)
 			{
+				case SnapshotStorageType.Builds:
 				case SnapshotStorageType.Cloud:
-					string bucketName = _parameters.DestinationCloudBucket;
-					string projectNameAsBucketName = _parameters.Project.GetFileNameWithoutAnyExtensions().ToLowerInvariant();
-					if (string.IsNullOrEmpty(bucketName))
-					{
-						bucketName = projectNameAsBucketName;
-					}
-					bucketName = SanitizeBucketName(bucketName);
+					string bucketName = GetCloudBucketName();
 
 					string hostName = _parameters.SnapshotDescriptorCloudHost;
-					if (string.IsNullOrEmpty(hostName))
+					if (String.IsNullOrEmpty(hostName))
 					{
 						hostName = _parameters.DestinationCloudHost;
 					}
 
 					string httpVersion = _parameters.SnapshotDescriptorCloudHttpVersion;
-					if (string.IsNullOrEmpty(httpVersion))
+					if (String.IsNullOrEmpty(httpVersion))
 					{
 						httpVersion = _parameters.DestinationCloudHttpVersion;
 					}
 
-					IoHash destinationKeyHash = IoHash.Compute(Encoding.UTF8.GetBytes(name));
+					string storageTypeName = "cloud";
+					string storageIdentifierName = "key";
+					if (destinationStorageType == SnapshotStorageType.Builds)
+					{
+						storageTypeName = "builds";
+						storageIdentifierName = "builds-id";
+					}
+
 					writer.WriteValue("name", name);
-					writer.WriteValue("type", "cloud");
+					writer.WriteValue("type", storageTypeName);
 					writer.WriteValue("targetplatform", targetPlatform);
 					writer.WriteValue("host", hostName);
-					if (!string.IsNullOrEmpty(httpVersion) && !httpVersion.Equals("None", StringComparison.OrdinalIgnoreCase))
+					if (!String.IsNullOrEmpty(httpVersion) && !httpVersion.Equals("None", StringComparison.OrdinalIgnoreCase))
 					{
 						writer.WriteValue("httpversion", httpVersion);
 					}
 					writer.WriteValue("namespace", _parameters.DestinationCloudNamespace);
 					writer.WriteValue("bucket", bucketName);
-					writer.WriteValue("key", destinationKeyHash.ToString().ToLowerInvariant());
+					writer.WriteValue(storageIdentifierName, destinationId);
 					break;
 				case SnapshotStorageType.Zen:
 					string projectName = _parameters.Project.GetFileNameWithoutAnyExtensions().ToLowerInvariant() + ".oplog";
@@ -456,7 +482,7 @@ namespace AutomationTool.Tasks
 			foreach (string platform in _parameters.Platform.Split('+'))
 			{
 				DirectoryReference platformCookedDirectory;
-				if (string.IsNullOrEmpty(_parameters.OverridePlatformCookedDir))
+				if (String.IsNullOrEmpty(_parameters.OverridePlatformCookedDir))
 				{
 					platformCookedDirectory = DirectoryReference.Combine(projectFile.Directory, "Saved", "Cooked", platform);
 				}
@@ -505,6 +531,7 @@ namespace AutomationTool.Tasks
 			}
 			int exportIndex;
 			string[] exportNames = new string[exportSources.Count];
+			string[] exportIds = new string[exportSources.Count];
 			List<ExportSourceData> successfullyExportedSources = new List<ExportSourceData>();
 
 			// Get the Zen executable path
@@ -520,31 +547,47 @@ namespace AutomationTool.Tasks
 
 			switch (destinationStorageType)
 			{
+				case SnapshotStorageType.Builds:
 				case SnapshotStorageType.Cloud:
-					if (string.IsNullOrEmpty(_parameters.DestinationCloudHost))
+					ProjectProperties properties = ProjectUtils.GetProjectProperties(_parameters.Project);
+					ConfigHierarchy config = properties.EngineConfigs[HostPlatform.Current.HostEditorPlatform];
+					bool foundConfig = config.TryGetValueGeneric("StorageServers", "Cloud", out CloudConfiguration cloudConfig);
+
+					if (String.IsNullOrEmpty(_parameters.DestinationCloudHost))
 					{
-						throw new AutomationException("Missing destination cloud host");
+						if (!foundConfig || String.IsNullOrEmpty(cloudConfig.Host))
+						{
+							throw new AutomationException("Missing destination cloud host");
+						}
+
+						_parameters.DestinationCloudHost = cloudConfig.Host.Split(";")[0];
 					}
-					if (string.IsNullOrEmpty(_parameters.DestinationCloudNamespace))
+					if (String.IsNullOrEmpty(_parameters.DestinationCloudNamespace))
 					{
-						throw new AutomationException("Missing destination cloud namespace");
+						if (!foundConfig || String.IsNullOrEmpty(cloudConfig.BuildsNamespace))
+						{
+							throw new AutomationException(String.Format("Missing destination cloud namespace {0}", cloudConfig.BuildsNamespace));
+						}
+
+						_parameters.DestinationCloudNamespace = cloudConfig.BuildsNamespace;
 					}
-					if (string.IsNullOrEmpty(_parameters.DestinationIdentifier))
+					if (String.IsNullOrEmpty(_parameters.DestinationIdentifier))
 					{
 						throw new AutomationException("Missing destination identifier when exporting to cloud");
 					}
 
-					string bucketName = _parameters.DestinationCloudBucket;
-					string projectNameAsBucketName = projectFile.GetFileNameWithoutAnyExtensions().ToLowerInvariant();
-					if (string.IsNullOrEmpty(bucketName))
+					string bucketName = GetCloudBucketName();
+
+					string storageTypeName = "cloud";
+					string storageIdentifierName = "key";
+					if (destinationStorageType == SnapshotStorageType.Builds)
 					{
-						bucketName = projectNameAsBucketName;
+						storageTypeName = "builds";
+						storageIdentifierName = "builds-id";
 					}
-					bucketName = SanitizeBucketName(bucketName);
+					oplogExportCommandline.AppendFormat(" --{0} {1} --namespace {2} --bucket {3}", storageTypeName, _parameters.DestinationCloudHost, _parameters.DestinationCloudNamespace, bucketName);
 
-					oplogExportCommandline.AppendFormat(" --cloud {0} --namespace {1} --bucket {2}", _parameters.DestinationCloudHost, _parameters.DestinationCloudNamespace, bucketName);
-
-					if (!string.IsNullOrEmpty(_parameters.DestinationCloudHttpVersion))
+					if (!String.IsNullOrEmpty(_parameters.DestinationCloudHttpVersion))
 					{
 						if (_parameters.DestinationCloudHttpVersion.Equals("http2-only", StringComparison.OrdinalIgnoreCase))
 						{
@@ -559,10 +602,10 @@ namespace AutomationTool.Tasks
 					exportIndex = 0;
 					foreach (ExportSourceData exportSource in exportSources)
 					{
-						string hostUrlArg = string.Format("--hosturl http://{0}:{1}", exportSource._isLocalHost ? "localhost" : exportSource._hostName, exportSource._hostPort);
+						string hostUrlArg = String.Format("--hosturl http://{0}:{1}", exportSource._isLocalHost ? "localhost" : exportSource._hostName, exportSource._hostPort);
 
-						string baseKeyArg = string.Empty;
-						if ((exportSource._snapshotBaseDescriptor != null) && !string.IsNullOrEmpty(exportSource._snapshotBaseDescriptor.Key))
+						string baseKeyArg = String.Empty;
+						if ((destinationStorageType == SnapshotStorageType.Cloud) && (exportSource._snapshotBaseDescriptor != null) && !String.IsNullOrEmpty(exportSource._snapshotBaseDescriptor.Key))
 						{
 							if (exportSource._snapshotBaseDescriptor.Type == SnapshotStorageType.Cloud)
 							{
@@ -577,12 +620,28 @@ namespace AutomationTool.Tasks
 						StringBuilder exportSingleSourceCommandline = new StringBuilder(oplogExportCommandline.Length);
 						exportSingleSourceCommandline.Append(oplogExportCommandline);
 
-						StringBuilder destinationKeyBuilder = new StringBuilder();
-						destinationKeyBuilder.AppendFormat("{0}.{1}.{2}", projectNameAsBucketName, _parameters.DestinationIdentifier, exportSource._oplogId);
-						exportNames[exportIndex] = destinationKeyBuilder.ToString().ToLowerInvariant();
-						IoHash destinationKeyHash = IoHash.Compute(Encoding.UTF8.GetBytes(exportNames[exportIndex]));
+						StringBuilder destinationNameBuilder = new StringBuilder();
+						destinationNameBuilder.AppendFormat("{0}.{1}.{2}", bucketName, _parameters.DestinationIdentifier, exportSource._oplogId);
+						exportNames[exportIndex] = destinationNameBuilder.ToString().ToLowerInvariant();
 
-						exportSingleSourceCommandline.AppendFormat(" {0} --key {1} {2} {3} {4}", hostUrlArg, destinationKeyHash.ToString().ToLowerInvariant(), baseKeyArg, exportSource._projectId, exportSource._oplogId);
+						string destinationId;
+						if (destinationStorageType == SnapshotStorageType.Builds)
+						{
+							if (!String.IsNullOrEmpty(_parameters.Metadata))
+							{
+								exportSingleSourceCommandline.AppendFormat(" --builds-metadata \"{0}\"", _parameters.Metadata);
+							}
+							CbObjectId objectId = CbObjectId.NewObjectId();
+							destinationId = objectId.ToString().ToLowerInvariant();
+						}
+						else
+						{
+							IoHash destinationKeyHash = IoHash.Compute(Encoding.UTF8.GetBytes(exportNames[exportIndex]));
+							destinationId = destinationKeyHash.ToString().ToLowerInvariant();
+						}
+
+						exportIds[exportIndex] = destinationId;
+						exportSingleSourceCommandline.AppendFormat(" {0} --{1} {2} {3} {4} {5}", hostUrlArg, storageIdentifierName, destinationId, baseKeyArg, exportSource._projectId, exportSource._oplogId);
 						if (_parameters.SkipExport || TryExportOplogCommand(zenExe.FullName, exportSingleSourceCommandline.ToString()))
 						{
 							successfullyExportedSources.Add(exportSource);
@@ -593,11 +652,11 @@ namespace AutomationTool.Tasks
 
 					break;
 				case SnapshotStorageType.Zen:
-					if (string.IsNullOrEmpty(_parameters.DestinationZenHost))
+					if (String.IsNullOrEmpty(_parameters.DestinationZenHost))
 					{
 						throw new AutomationException("Missing destination zen host");
 					}
-					if (string.IsNullOrEmpty(_parameters.DestinationIdentifier))
+					if (String.IsNullOrEmpty(_parameters.DestinationIdentifier))
 					{
 						throw new AutomationException("Missing destination identifier when exporting to zen");
 					}
@@ -613,7 +672,7 @@ namespace AutomationTool.Tasks
 					exportIndex = 0;
 					foreach (ExportSourceData exportSource in exportSources)
 					{
-						string hostUrlArg = string.Format("--hosturl http://{0}:{1}", exportSource._isLocalHost ? "localhost" : exportSource._hostName, exportSource._hostPort);
+						string hostUrlArg = String.Format("--hosturl http://{0}:{1}", exportSource._isLocalHost ? "localhost" : exportSource._hostName, exportSource._hostPort);
 
 						StringBuilder exportSingleSourceCommandline = new StringBuilder(oplogExportCommandline.Length);
 						exportSingleSourceCommandline.Append(oplogExportCommandline);
@@ -646,15 +705,15 @@ namespace AutomationTool.Tasks
 						exportSingleSourceCommandline.Append(oplogExportCommandline);
 
 						string destinationFileName = exportSource._oplogId;
-						if (!string.IsNullOrEmpty(_parameters.DestinationFileName))
+						if (!String.IsNullOrEmpty(_parameters.DestinationFileName))
 						{
 							destinationFileName = _parameters.DestinationFileName.Replace("{Platform}", exportSource._targetPlatform, StringComparison.InvariantCultureIgnoreCase);
 						}
 
-						string projectId = string.IsNullOrEmpty(exportSource._projectId) ? defaultProjectId : exportSource._projectId;
-						string baseNameArg = string.Empty;
+						string projectId = String.IsNullOrEmpty(exportSource._projectId) ? defaultProjectId : exportSource._projectId;
+						string baseNameArg = String.Empty;
 						DirectoryReference platformDestinationFileDir = new DirectoryReference(_parameters.DestinationFileDir.FullName.Replace("{Platform}", exportSource._targetPlatform, StringComparison.InvariantCultureIgnoreCase));
-						if ((exportSource._snapshotBaseDescriptor != null) && !string.IsNullOrEmpty(exportSource._snapshotBaseDescriptor.Directory) && !string.IsNullOrEmpty(exportSource._snapshotBaseDescriptor.Filename))
+						if ((exportSource._snapshotBaseDescriptor != null) && !String.IsNullOrEmpty(exportSource._snapshotBaseDescriptor.Directory) && !String.IsNullOrEmpty(exportSource._snapshotBaseDescriptor.Filename))
 						{
 							if (exportSource._snapshotBaseDescriptor.Type == SnapshotStorageType.File)
 							{
@@ -701,7 +760,7 @@ namespace AutomationTool.Tasks
 						{
 							writer.WriteObjectStart();
 							writer.WriteArrayStart("snapshots");
-							WriteExportSource(writer, destinationStorageType, exportSource, exportNames[exportIndex]);
+							WriteExportSource(writer, destinationStorageType, exportSource, exportNames[exportIndex], exportIds[exportIndex]);
 							writer.WriteArrayEnd();
 							writer.WriteObjectEnd();
 						}
@@ -720,7 +779,7 @@ namespace AutomationTool.Tasks
 						exportIndex = 0;
 						foreach (ExportSourceData exportSource in successfullyExportedSources)
 						{
-							WriteExportSource(writer, destinationStorageType, exportSource, exportNames[exportIndex]);
+							WriteExportSource(writer, destinationStorageType, exportSource, exportNames[exportIndex], exportIds[exportIndex]);
 							exportIndex = exportIndex + 1;
 						}
 
@@ -758,5 +817,16 @@ namespace AutomationTool.Tasks
 		{
 			yield break;
 		}
+	}
+
+	struct CloudConfiguration
+	{
+#pragma warning disable IDE1006 // Static analysis wants these to be named differently, but they must be named the same as the config file properties
+		public string Host = "";
+		public string BuildsNamespace = "";
+		public string BuildsBaselineBranch = "";
+#pragma warning restore IDE1006
+
+		public CloudConfiguration() {}
 	}
 }

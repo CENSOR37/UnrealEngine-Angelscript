@@ -2,10 +2,22 @@
 
 #pragma once
 
+#include "GeometryFlowCoreNodes.h"
 #include "DataTypes/MeshImageBakingData.h"
 #include "DataTypes/NormalMapData.h"
 #include "DynamicMesh/MeshTangents.h"
 
+#include "BakeMeshNormalMapNode.generated.h"
+
+USTRUCT()
+struct GEOMETRYFLOWMESHPROCESSING_API FBakeMeshNormalMapSettings 
+{
+	GENERATED_USTRUCT_BODY()
+	DECLARE_GEOMETRYFLOW_DATA_TYPE_IDENTIFIER(UE::GeometryFlow::EMeshProcessingDataTypes::BakeNormalMapSettings);
+
+	UPROPERTY(EditAnywhere, Category = "Geometry Flow")
+	double MaxDistance = 0.0;
+};
 
 namespace UE
 {
@@ -14,18 +26,15 @@ namespace GeometryFlow
 
 using namespace UE::Geometry;
 
-struct GEOMETRYFLOWMESHPROCESSING_API FBakeMeshNormalMapSettings
-{
-	DECLARE_GEOMETRYFLOW_DATA_TYPE_IDENTIFIER(EMeshProcessingDataTypes::BakeNormalMapSettings);
-
-	double MaxDistance = 0.0;
-};
-GEOMETRYFLOW_DECLARE_SETTINGS_TYPES(FBakeMeshNormalMapSettings, BakeMeshNormalMap);
+GEOMETRYFLOW_DECLARE_USTRUCT_SETTINGS_TYPES(FBakeMeshNormalMapSettings, BakeMeshNormalMap, 1);
 
 
 
 class GEOMETRYFLOWMESHPROCESSING_API FBakeMeshNormalMapNode : public FNode
 {
+	static constexpr int Version = 1;
+	GEOMETRYFLOW_NODE_INTERNAL(FBakeMeshNormalMapNode, Version, FNode)
+
 protected:
 	using SettingsDataType = TMovableData<FBakeMeshNormalMapSettings, FBakeMeshNormalMapSettings::DataTypeIdentifier>;
 
@@ -59,8 +68,3 @@ public:
 
 }	// end namespace GeometryFlow
 }	// end namespace UE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "MeshProcessingNodes/MeshProcessingBaseNodes.h"
-#include "MeshProcessingNodes/MeshTangentsNodes.h"
-#endif

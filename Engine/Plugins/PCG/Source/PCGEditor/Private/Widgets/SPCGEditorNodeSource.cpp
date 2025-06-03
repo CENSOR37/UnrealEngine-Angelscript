@@ -21,7 +21,7 @@ SPCGEditorNodeSource::SPCGEditorNodeSource()
 {
 }
 
-void SPCGEditorNodeSource::Construct(const FArguments& InArgs, TSharedPtr<FPCGEditor> InPCGEditor)
+void SPCGEditorNodeSource::Construct(const FArguments& InArgs)
 {
 	SExpandableArea::FArguments ExpandableAreaArgs;
 	ExpandableAreaArgs.AreaTitleFont(FAppStyle::GetFontStyle("DetailsView.CategoryFontStyle"));
@@ -94,6 +94,9 @@ void SPCGEditorNodeSource::Construct(const FArguments& InArgs, TSharedPtr<FPCGEd
 void SPCGEditorNodeSource::SetTextProviderObject(UObject* InProviderObject)
 {
 	ShaderTextProviderObject = InProviderObject;
+
+	ShaderFunctionsTextBox->SetTextProviderObject(InProviderObject);
+	ShaderTextTextBox->SetTextProviderObject(InProviderObject);
 
 	ShaderFunctionsText = GetShaderFunctionsAsText();
 	ShaderSourceText = GetShaderTextAsText();

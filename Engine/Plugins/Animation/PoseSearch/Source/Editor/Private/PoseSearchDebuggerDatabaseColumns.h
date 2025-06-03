@@ -11,6 +11,8 @@
 #include "PoseSearchDatabaseViewModel.h"
 #include "PoseSearchDebuggerDatabaseRowData.h"
 #include "PoseSearchDebuggerViewModel.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Preferences/PersonaOptions.h"
 #include "Styling/AppStyle.h"
 #include "Subsystems/AssetEditorSubsystem.h"
@@ -21,6 +23,8 @@
 
 namespace UE::PoseSearch::DebuggerDatabaseColumns
 {
+constexpr float ColumnWidthPadding = 10.f;
+constexpr float ColumnSortWidthPadding = 20.f;
 	
 /** Column struct to represent each column in the debugger database */
 struct IColumn : TSharedFromThis<IColumn>
@@ -52,6 +56,8 @@ struct IColumn : TSharedFromThis<IColumn>
 	virtual FSortPredicate GetSortPredicate() const = 0;
 
 	virtual TSharedRef<SWidget> GenerateWidget(const FRowDataRef& RowData) const = 0;
+
+	virtual float ComputeColumnWidth(TConstArrayView<FRowDataRef> Rows) const = 0;
 };
 
 /** Column struct to represent each column in the debugger database */
@@ -85,6 +91,21 @@ protected:
 	virtual FSlateColor GetColorAndOpacity(const FRowDataRef& Row) const
 	{
 		return FSlateColor(FLinearColor::White);
+	}
+	
+	virtual float ComputeColumnWidth(TConstArrayView<TSharedRef<FDebuggerDatabaseRowData>> Rows) const override
+	{
+		const TSharedRef<FSlateFontMeasure> FontMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+		const FSlateFontInfo & CellTextStyle = FAppStyle::GetFontStyle("SmallText");
+
+		float MinWidth = FontMeasure->Measure(GetLabel(), CellTextStyle).X + ColumnWidthPadding;
+		
+		for (const TSharedRef<FDebuggerDatabaseRowData>& Row : Rows)
+		{
+			MinWidth = FMath::Max((FontMeasure->Measure(GetRowText(Row), CellTextStyle).X + ColumnWidthPadding), MinWidth);
+		}
+		
+		return MinWidth;
 	}
 };
 
@@ -217,6 +238,21 @@ struct FDatabaseName : IColumn
 			}
 		});
 	}
+
+	virtual float ComputeColumnWidth(TConstArrayView<FRowDataRef> Rows) const override
+	{
+		const TSharedRef<FSlateFontMeasure> FontMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+		const FSlateFontInfo & CellTextStyle = FAppStyle::GetFontStyle("SmallText");
+
+		float MinWidth = FontMeasure->Measure(GetLabel(), CellTextStyle).X + ColumnWidthPadding;
+		
+		for (const TSharedRef<FDebuggerDatabaseRowData>& Row : Rows)
+		{
+			MinWidth = FMath::Max(FontMeasure->Measure(Row->SharedData->DatabaseName, CellTextStyle).X + ColumnWidthPadding, MinWidth);
+		}
+		
+		return MinWidth;
+	}
 };
 
 struct FAssetName : IColumn
@@ -290,6 +326,21 @@ struct FAssetName : IColumn
 						}
 					}
 				});
+	}
+
+	virtual float ComputeColumnWidth(TConstArrayView<FRowDataRef> Rows) const override
+	{
+		const TSharedRef<FSlateFontMeasure> FontMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+		const FSlateFontInfo & CellTextStyle = FAppStyle::GetFontStyle("SmallText");
+
+		float MinWidth = FontMeasure->Measure(GetLabel(), CellTextStyle).X + ColumnWidthPadding;
+		
+		for (const TSharedRef<FDebuggerDatabaseRowData>& Row : Rows)
+		{
+			MinWidth = FMath::Max(FontMeasure->Measure(Row->AssetName, CellTextStyle).X, MinWidth);
+		}
+		
+		return MinWidth;
 	}
 };
 
@@ -391,7 +442,7 @@ struct FCost : ITextColumn
 	{
 		if (Row->PoseCost.IsValid())
 		{
-			return FText::AsNumber(Row->PoseCost.GetTotalCost());
+			return FText::AsNumber(Row->PoseCost);
 		}
 		else
 		{
@@ -505,6 +556,82 @@ struct FCostModifier : ITextColumn
 		return FText::AsNumber(Row->PoseCost.GetCostAddend());
 	}
 };
+
+struct FContinuingPoseCost : ITextColumn
+{
+	using ITextColumn::ITextColumn;
+
+	virtual FText GetLabel() const override
+	{
+		return LOCTEXT("ColumnLabelContinuingPoseCost", "ContinuingPoseCost");
+	}
+
+	virtual FText GetLabelTooltip() const override
+	{
+		return LOCTEXT("ColumnLabelTooltipContinuingPoseCost", "Continuing Pose Cost Bias contribution");
+	}
+
+	virtual FSortPredicate GetSortPredicate() const override
+	{
+		return [](const FRowDataRef& Row0, const FRowDataRef& Row1) -> bool { return Row0->PoseCost.GetContinuingPoseCostAddend() < Row1->PoseCost.GetContinuingPoseCostAddend(); };
+	}
+
+	virtual FText GetRowText(const FRowDataRef& Row) const override
+	{
+		return FText::AsNumber(Row->PoseCost.GetContinuingPoseCostAddend());
+	}
+};
+
+struct FContinuingInteractionCost : ITextColumn
+{
+	using ITextColumn::ITextColumn;
+
+	virtual FText GetLabel() const override
+	{
+		return LOCTEXT("ColumnLabelContinuingInteractionCost", "ContinuingInteractionCost");
+	}
+
+	virtual FText GetLabelTooltip() const override
+	{
+		return LOCTEXT("ColumnLabelTooltipContinuingInteractionCost", "Continuing Interaction Cost Bias contribution");
+	}
+
+	virtual FSortPredicate GetSortPredicate() const override
+	{
+		return [](const FRowDataRef& Row0, const FRowDataRef& Row1) -> bool { return Row0->PoseCost.GetContinuingInteractionCostAddend() < Row1->PoseCost.GetContinuingInteractionCostAddend(); };
+	}
+
+	virtual FText GetRowText(const FRowDataRef& Row) const override
+	{
+		return FText::AsNumber(Row->PoseCost.GetContinuingInteractionCostAddend());
+	}
+};
+
+struct FNotifyCost : ITextColumn
+{
+	using ITextColumn::ITextColumn;
+
+	virtual FText GetLabel() const override
+	{
+		return LOCTEXT("ColumnLabelNotifyCost", "NotifyCost");
+	}
+
+	virtual FText GetLabelTooltip() const override
+	{
+		return LOCTEXT("ColumnLabelTooltipNotifyCost", "Notify Cost Bias contribution");
+	}
+
+	virtual FSortPredicate GetSortPredicate() const override
+	{
+		return [](const FRowDataRef& Row0, const FRowDataRef& Row1) -> bool { return Row0->PoseCost.GetNotifyCostAddend() < Row1->PoseCost.GetNotifyCostAddend(); };
+	}
+
+	virtual FText GetRowText(const FRowDataRef& Row) const override
+	{
+		return FText::AsNumber(Row->PoseCost.GetNotifyCostAddend());
+	}
+};
+
 
 struct FMirrored : ITextColumn
 {

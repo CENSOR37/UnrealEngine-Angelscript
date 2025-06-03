@@ -6,7 +6,7 @@ namespace UnrealBuildTool.Rules
 	{
 		public StateTreeModule(ReadOnlyTargetRules Target) : base(Target)
 		{
-			UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
 
 			PublicIncludePaths.AddRange(
 				new string[] {
@@ -20,7 +20,8 @@ namespace UnrealBuildTool.Rules
 					"DeveloperSettings",
 					"Engine",
 					"AIModule",
-					"GameplayTags"
+					"GameplayTags",
+					"PropertyBindingUtils"
 				}
 			);
 
@@ -30,7 +31,7 @@ namespace UnrealBuildTool.Rules
 				}
 			);
 
-			UnsafeTypeCastWarningLevel = WarningLevel.Error;
+			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 
 			if (Target.bBuildEditor)
 			{

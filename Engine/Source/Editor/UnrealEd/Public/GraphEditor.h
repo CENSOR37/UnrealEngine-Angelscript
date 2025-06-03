@@ -105,17 +105,25 @@ public:
 
 	DECLARE_DELEGATE_OneParam( FOnFocused, const TSharedRef<SGraphEditor>& );
 
+	UE_DEPRECATED(5.6, "Please use the delegate accepting FVector2f.")
 	DECLARE_DELEGATE_ThreeParams( FOnDropActor, const TArray< TWeakObjectPtr<class AActor> >&, class UEdGraph*, const FVector2D& );
-	
+	DECLARE_DELEGATE_ThreeParams( FOnDropActors, const TArray< TWeakObjectPtr<class AActor> >&, class UEdGraph*, const FVector2f& );
+
+	UE_DEPRECATED(5.6, "Please use the delegate accepting FVector2f.")
 	DECLARE_DELEGATE_ThreeParams( FOnDropStreamingLevel, const TArray< TWeakObjectPtr<class ULevelStreaming> >&, class UEdGraph*, const FVector2D& );
+	DECLARE_DELEGATE_ThreeParams( FOnDropStreamingLevels, const TArray< TWeakObjectPtr<class ULevelStreaming> >&, class UEdGraph*, const FVector2f& );
 
 	DECLARE_DELEGATE( FActionMenuClosed );
 
+	UE_DEPRECATED(5.6, "Please use the delegate accepting FVector2f.")
 	DECLARE_DELEGATE_RetVal_FiveParams( FActionMenuContent, FOnCreateActionMenu, UEdGraph*, const FVector2D&, const TArray<UEdGraphPin*>&, bool, FActionMenuClosed );
+	DECLARE_DELEGATE_RetVal_FiveParams( FActionMenuContent, FOnCreateActionMenuAtLocation, UEdGraph*, const FVector2f&, const TArray<UEdGraphPin*>&, bool, FActionMenuClosed );
 
 	DECLARE_DELEGATE_RetVal_FiveParams( FActionMenuContent, FOnCreateNodeOrPinMenu, UEdGraph*, const UEdGraphNode*, const UEdGraphPin*, FMenuBuilder*, bool);
 
+	UE_DEPRECATED(5.6, "Please use the delegate accepting FVector2f.")
 	DECLARE_DELEGATE_RetVal_TwoParams( FReply, FOnSpawnNodeByShortcut, FInputChord, const FVector2D& );
+	DECLARE_DELEGATE_RetVal_TwoParams( FReply, FOnSpawnNodeByShortcutAtLocation, FInputChord, const FVector2f& );
 
 	DECLARE_DELEGATE( FOnNodeSpawnedByKeymap );
 
@@ -130,6 +138,12 @@ public:
 	/** Info about events occurring in/on the graph */
 	struct FGraphEditorEvents
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FGraphEditorEvents() = default;
+		FGraphEditorEvents(const FGraphEditorEvents& InEvents) = default;
+		~FGraphEditorEvents() = default;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 		/** Called when selection changes */
 		FOnSelectionChanged OnSelectionChanged;
 		/** Called when a node is double clicked */
@@ -137,19 +151,23 @@ public:
 		/* Called when focus moves to graph */
 		FOnFocused OnFocused;
 		/* Called when an actor is dropped on graph */
-		FOnDropActor OnDropActor;
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS FOnDropActor OnDropActor; PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		FOnDropActors OnDropActors;
 		/* Called when a streaming level is dropped on graph */
-		FOnDropStreamingLevel OnDropStreamingLevel;
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS FOnDropStreamingLevel OnDropStreamingLevel; PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		FOnDropStreamingLevels OnDropStreamingLevels;
 		/** Called when text is being committed on the graph to verify */
 		FOnNodeVerifyTextCommit OnVerifyTextCommit;
 		/** Called when text is committed on the graph */
 		FOnNodeTextCommitted OnTextCommitted;
 		/** Called to create context menu for right clicking in empty area */
-		FOnCreateActionMenu OnCreateActionMenu;
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS FOnCreateActionMenu OnCreateActionMenu; PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		FOnCreateActionMenuAtLocation OnCreateActionMenuAtLocation;
 		/** Called to create context menu for right clicking a node or pin, same parameters as GetContextMenuActions on schema */
 		FOnCreateNodeOrPinMenu OnCreateNodeOrPinMenu;
 		/** Called to spawn a node in the graph using a shortcut */
-		FOnSpawnNodeByShortcut OnSpawnNodeByShortcut;
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS FOnSpawnNodeByShortcut OnSpawnNodeByShortcut; PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		FOnSpawnNodeByShortcutAtLocation OnSpawnNodeByShortcutAtLocation;
 		/** Called when a keymap spawns a node */
 		FOnNodeSpawnedByKeymap OnNodeSpawnedByKeymap;
 		/** Called when the user generates a warning tooltip because a connection was invalid */
@@ -189,8 +207,10 @@ public:
 	
 		SLATE_ARGUMENT( TSharedPtr<TArray<FDiffSingleResult>>, DiffResults )
 		SLATE_ATTRIBUTE( int32, FocusedDiffResult )
-	
+
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		SLATE_ARGUMENT( FGraphEditorEvents, GraphEvents)
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		SLATE_ARGUMENT( bool, AutoExpandActionMenu )
 		SLATE_ARGUMENT( TWeakPtr<FAssetEditorToolkit>, AssetEditorToolkit)
 		SLATE_EVENT(FSimpleDelegate, OnNavigateHistoryBack)
@@ -213,25 +233,39 @@ public:
 		return EdGraphObj;
 	}
 
-	virtual FVector2D GetPasteLocation() const
+	UE_DEPRECATED(5.6, "Slate positions are represented in floats. Please use the function returning FVector2f.")
+	virtual FVector2D GetPasteLocation() const UE_SLATE_DEPRECATED_VECTOR_VIRTUAL_FUNCTION
 	{
 		if (Implementation.IsValid())
 		{
-			return Implementation->GetPasteLocation();
+			return FVector2D(Implementation->GetPasteLocation2f());
 		}
 		else
 		{
 			return FVector2D::ZeroVector;
 		}
 	}
+	virtual UE::Slate::FDeprecateVector2DResult GetPasteLocation2f() const
+	{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return UE::Slate::CastToVector2f(GetPasteLocation());
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 
 	/* Set new viewer location and optionally set the current bookmark */
-	virtual void SetViewLocation(const FVector2D& Location, float ZoomAmount, const FGuid& BookmarkId = FGuid())
+	UE_DEPRECATED(5.6, "Slate positions are represented in floats. Please use the function returning FVector2f.")
+	virtual void SetViewLocation(const FVector2D& Location, float ZoomAmount, const FGuid& BookmarkId = FGuid()) UE_SLATE_DEPRECATED_VECTOR_VIRTUAL_FUNCTION
 	{
 		if (Implementation.IsValid())
 		{
-			Implementation->SetViewLocation(Location, ZoomAmount, BookmarkId);
+			Implementation->SetViewLocation(UE::Slate::CastToVector2f(Location), ZoomAmount, BookmarkId);
 		}
+	}
+	virtual void SetViewLocation(const FVector2f& Location, float ZoomAmount, const FGuid& BookmarkId = FGuid())
+	{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		SetViewLocation(FVector2D(Location), ZoomAmount, BookmarkId);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	/**
@@ -240,12 +274,23 @@ public:
 	 * @param OutLocation		Will have the current view location
 	 * @param OutZoomAmount		Will have the current zoom amount
 	 */
+	UE_DEPRECATED(5.6, "Slate positions are represented in floats. Please use the function returning FVector2f.")
 	virtual void GetViewLocation(FVector2D& OutLocation, float& OutZoomAmount)
 	{
 		if (Implementation.IsValid())
 		{
-			Implementation->GetViewLocation(OutLocation, OutZoomAmount);
+			FVector2f TempLocation;
+			Implementation->GetViewLocation(TempLocation, OutZoomAmount);
+			OutLocation = FVector2D(TempLocation);
 		}
+	}
+	virtual void GetViewLocation(FVector2f& OutLocation, float& OutZoomAmount)
+	{
+		FVector2D TempLocation;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		GetViewLocation(TempLocation, OutZoomAmount);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		OutLocation = UE::Slate::CastToVector2f(TempLocation);
 	}
 
 	/**
@@ -628,6 +673,21 @@ public:
 		}
 	}
 
+	virtual void OnStackNodesH()
+	{
+		if (Implementation.IsValid())
+		{
+			Implementation->OnStackNodesH();
+		}
+	}
+
+	virtual void OnStackNodesV()
+	{
+		if (Implementation.IsValid())
+		{
+			Implementation->OnStackNodesV();
+		}
+	}
 
 	virtual int32 GetNumberOfSelectedNodes() const
 	{
@@ -676,7 +736,8 @@ protected:
 private:
 	static void RegisterGraphEditor(const TSharedRef<SGraphEditor>& InGraphEditor);
 
-	void ConstructImplementation( const FArguments& InArgs );
+	void ConstructImplementation(const FArguments& InArgs);
+	static void UpgradeDeprecatedDelegates(FGraphEditorEvents& EventsToUpdate);
 protected:
 	/** The Graph we are currently editing */
 	UEdGraph* EdGraphObj;

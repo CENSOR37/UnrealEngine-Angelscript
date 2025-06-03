@@ -20,6 +20,7 @@
 #include "AnimNextRigVMAsset.h"
 #include "IWorkspaceEditor.h"
 #include "WorkspaceAssetRegistryInfo.h"
+#include "Common/AnimNextFunctionItemDetails.h"
 #include "Outliner/VariablesOutlinerAssetItem.h"
 
 #define LOCTEXT_NAMESPACE "SVariablesView"
@@ -249,26 +250,43 @@ void SVariablesView::HandleWorkspaceOutlinerSelectionChanged(TConstArrayView<FWo
 	TArray<FSoftObjectPath> AssetsToAsyncLoad;
 	for(const FWorkspaceOutlinerItemExport& Export : InExports)
 	{
-		if(Export.GetAssetPath().IsAsset() && Export.GetData().GetScriptStruct()->IsChildOf(FAnimNextRigVMAssetOutlinerData::StaticStruct()))
+		const FSoftObjectPath FirstAssetPath = Export.GetFirstAssetPath();
+		if(FirstAssetPath.IsAsset())
 		{
-			Assets.Add(TSoftObjectPtr<UAnimNextRigVMAsset>(Export.GetAssetPath()));
-			UAnimNextRigVMAsset* ResolvedAsset = Cast<UAnimNextRigVMAsset>(Export.GetAssetPath().ResolveObject());
-			if(ResolvedAsset == nullptr)
+			Assets.Add(TSoftObjectPtr<UAnimNextRigVMAsset>(FirstAssetPath));
+
+			UObject* ResolvedObject = FirstAssetPath.ResolveObject();
+			UAnimNextRigVMAsset* ResolvedAsset = Cast<UAnimNextRigVMAsset>(ResolvedObject);
+			if(ResolvedObject == nullptr)
 			{
-				AssetsToAsyncLoad.Add(Export.GetAssetPath());
+				AssetsToAsyncLoad.Add(FirstAssetPath);
 			}
 		}
-		else if(Export.GetData().GetScriptStruct()->IsChildOf(FAnimNextAssetEntryOutlinerData::StaticStruct()))
+		else if(Export.HasData() && Export.GetData().GetScriptStruct()->IsChildOf(FAnimNextAssetEntryOutlinerData::StaticStruct()))
 		{
 			// TODO: As we are not showing references in the workspace yet, we are just traversing the outer here and showing the containing asset's
 			// variables. Eventually we would want to recurse up to the root of the export hierarchy, which will entail changing the signature of
 			// FOnOutlinerSelectionChanged to include parent items somehow, or adding parent query functionality to the workspace API
 			const FAnimNextAssetEntryOutlinerData& EntryData = Export.GetData().Get<FAnimNextAssetEntryOutlinerData>();
-			if(EntryData.Entry)
+			if(EntryData.SoftEntryPtr.IsValid())
 			{
-				if(UAnimNextRigVMAsset* Asset = EntryData.Entry->GetTypedOuter<UAnimNextRigVMAsset>())
+				if(UAnimNextRigVMAsset* Asset = EntryData.GetEntry()->GetTypedOuter<UAnimNextRigVMAsset>())
 				{
 					Assets.Add(TSoftObjectPtr<UAnimNextRigVMAsset>(Asset));
+				}
+			}
+		}
+		else if(Export.HasData() && Export.GetData().GetScriptStruct()->IsChildOf(FAnimNextGraphFunctionOutlinerData::StaticStruct()))
+		{
+			const FAnimNextGraphFunctionOutlinerData& EntryData = Export.GetData().Get<FAnimNextGraphFunctionOutlinerData>();
+			if(EntryData.SoftEditorObject.IsValid())
+			{
+				if(URigVMEdGraph* EdGraph = EntryData.SoftEditorObject.Get())
+				{
+					if(UAnimNextRigVMAsset* Asset = EdGraph->GetTypedOuter<UAnimNextRigVMAsset>())
+					{
+						Assets.Add(TSoftObjectPtr<UAnimNextRigVMAsset>(Asset));
+					}
 				}
 			}
 		}

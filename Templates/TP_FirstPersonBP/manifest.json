@@ -57,21 +57,21 @@
 	],
 	"AdditionalFeaturePacks": [
 		{
-			"MountName": "FPWeapon",
-			"DetailLevels": [
-				"Standard"
-			]
-		},
-		{
 			"MountName": "LevelPrototyping",
 			"DetailLevels": [
 				"High"
 			]
 		},
 		{
-			"MountName": "FirstPersonArms",
+			"MountName": "Characters",
 			"DetailLevels": [
-				"Standard"
+				"High"
+			]
+		},
+		{
+			"MountName": "Input",
+			"DetailLevels": [
+				"High"
 			]
 		}
 	]

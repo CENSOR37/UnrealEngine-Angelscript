@@ -66,7 +66,7 @@ namespace CSVTools
 			"       -showAllEventNames <1|0> - don't filter out event names if they're too dense\n" +
 			"       -hideStatPrefix <list>\n" +
 			"       -hierarchySeparator <character>\n" +
-			"       -highlightEventRegions <startEventName,endEventName>\n" +
+			"       -highlightEventRegions <startEventName0;endEventName0;...>\n" +
 			"       -ignoreStats <list> (can include wildcards. Separate states with stat1;stat2;etc)\n" +
 			"       -interactive\n" +
 			"       -legend <list> \n" +
@@ -105,10 +105,11 @@ namespace CSVTools
             "       -percentile90 \n" +
             "       -percentile99 \n" +
 			"       -uniqueId <string> : unique ID for JS (needed if this is getting embedded in HTML alongside other graphs)\n" +
-			"       -nocommandlineEmbed : don't embed the commandline in the SVG" +
-			"       -lineDecimalPlaces <N> (only effective with with -fixedPointGraphs 0. Default=3)" +
-			"       -frameOffset <N> : offset used for frame display name (default 0)" +
-            "";
+			"       -nocommandlineEmbed : don't embed the commandline in the SVG\n" +
+			"       -lineDecimalPlaces <N> (only effective with with -fixedPointGraphs 0. Default=3)\n" +
+			"       -frameOffset <N> : offset used for frame display name (default 0)\n" +
+			"       -csvColors <list> : list of hex colors. Applied in order to corresponding csvs when used with a list of csv files or csvDir\n" +
+			"";
 
 		void Run(string[] args)
 		{
@@ -234,7 +235,14 @@ namespace CSVTools
 					{
 						svgFilename += "_";
 					}
-					svgFilename += graphParams.statNames[0].Replace('*', 'X').Replace('/', '_');
+					string statName = graphParams.statNames[0];
+					// If this is a stat expression and we've defined the name via the = operator then use that
+					int idx = statName.IndexOf('=');
+					if (idx > 0)
+					{
+						statName = statName[..idx];
+					}
+					svgFilename += statName.Replace('*', 'X').Replace('/', '_').Replace("(", "").Replace(")", "");
 				}
 				svgFilename += ".svg";
 			}
@@ -325,6 +333,11 @@ namespace CSVTools
 			graphParams.ignoreStats = GetListArg("ignoreStats");
 			graphParams.themeName = GetArg("theme").ToLower();
 			graphParams.colorOffset = GetIntArg("colorOffset", GetIntArg("colourOffset", 0) );
+			graphParams.csvColors = GetListArg("csvColors");
+			if(graphParams.csvColors.Count == 0)
+			{
+				graphParams.csvColors = GetListArg("csvColours");
+			}
 
 			// Events
 			graphParams.showEventNames = GetListArg("showEvents");
@@ -336,7 +349,7 @@ namespace CSVTools
 			{
 				graphParams.showEventNameTextMode = ShowEventTextMode.ShowAll;
 			}
-			graphParams.highlightEventRegions = GetListArg("highlightEventRegions", ',');
+			graphParams.highlightEventRegions = GetListArg("highlightEventRegions");
 
 			// Start/end event
 			graphParams.startEvent = GetArg("startEvent", null);
@@ -442,15 +455,26 @@ namespace CSVTools
         {
             int numRowsToSkip = GetIntArg("skipRows",0);
 
+			// If we have derived stat expressions then load all stats
+			bool bHasDerivedStatExpression = false;
+			foreach (string stat in statNames)
+			{
+				if ( CsvStats.IsDerivedStatExpression(stat) )
+				{
+					bHasDerivedStatExpression = true; 
+					break;
+				}
+			}
+
 			// Read the file from the cache if we have one
 			CsvStats csvStats = null;
 			if (csvCache != null)
 			{
-				csvStats = csvCache.ReadCSVFile(csvFilename, statNames, numRowsToSkip);
+				csvStats = csvCache.ReadCSVFile(csvFilename, bHasDerivedStatExpression ? null : statNames, numRowsToSkip);
 			}
 			else
 			{
-				csvStats = CsvStats.ReadCSVFile(csvFilename, statNames, numRowsToSkip);
+				csvStats = CsvStats.ReadCSVFile(csvFilename, bHasDerivedStatExpression ? null : statNames, numRowsToSkip);
 			}
             return csvStats;
         }

@@ -1,5 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "Widgets/SGroomEditorViewport.h"
+#include "FinalPostProcessSettings.h"
+#include "SceneView.h"
 #include "Widgets/Layout/SBox.h"
 #include "Editor/UnrealEdEngine.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
@@ -11,8 +13,10 @@
 #include "Engine/Canvas.h"
 #include "Engine/Font.h"
 #include "CanvasItem.h"
+#include "ToolMenus.h"
 #include "DrawDebugHelpers.h"
 #include "AdvancedPreviewScene.h"
+#include "AdvancedPreviewSceneMenus.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "GroomComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -22,7 +26,11 @@
 #include "GroomVisualizationMenuCommands.h"
 #include "EditorViewportCommands.h"
 #include "AssetViewerSettings.h"
+#include "PreviewProfileController.h"
+#include "SLevelViewport.h"
 #include "Editor/EditorPerProjectUserSettings.h"
+#include "Tests/ToolMenusTestUtilities.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "SGroomEditorViewport"
 
@@ -34,8 +42,6 @@ class FGroomEditorViewportClient : public FEditorViewportClient
 public:
 	FGroomEditorViewportClient(FAdvancedPreviewScene& InPreviewScene, const TSharedRef<SGroomEditorViewport>& InGroomEditorViewport);
 	virtual ~FGroomEditorViewportClient() override;
-
-	void OnAssetViewerSettingsChanged(const FName& InPropertyName);
 
 	// FEditorViewportClient interface
 	virtual FLinearColor GetBackgroundColor() const override;
@@ -49,8 +55,7 @@ public:
 	virtual bool CanCycleWidgetMode() const override { return false; }
 
 	void SetShowGrid(bool bShowGrid);
-	void SetAdvancedShowFlagsForScene(const bool bAdvancedShowFlags);
-
+	
 	virtual void SetIsSimulateInEditorViewport(bool bInIsSimulateInEditorViewport)override;
 	
 	TWeakPtr<SGroomEditorViewport> GroomEditorViewportPtr;	
@@ -84,49 +89,16 @@ FGroomEditorViewportClient::FGroomEditorViewportClient(FAdvancedPreviewScene& In
 	//This seems to be needed to get the correct world time in the preview.
 	SetIsSimulateInEditorViewport(true);	
 
-	// Register delegate to update the show flags when the post-processing is turned on or off
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().AddRaw(this, &FGroomEditorViewportClient::OnAssetViewerSettingsChanged);
-
 	UEditorPerProjectUserSettings* PerProjectSettings = GetMutableDefault<UEditorPerProjectUserSettings>();
 	UAssetViewerSettings* DefaultSettings = UAssetViewerSettings::Get();
 	PerProjectSettings->AssetViewerProfileIndex = DefaultSettings->Profiles.IsValidIndex(PerProjectSettings->AssetViewerProfileIndex) ? PerProjectSettings->AssetViewerProfileIndex : 0;
 
 	FAdvancedPreviewScene* PreviewSceneCasted = static_cast<FAdvancedPreviewScene*>(PreviewScene);
 	PreviewSceneCasted->SetProfileIndex(PerProjectSettings->AssetViewerProfileIndex);
-
-	// Set correct flags according to current profile settings
-	SetAdvancedShowFlagsForScene(UAssetViewerSettings::Get()->Profiles[PerProjectSettings->AssetViewerProfileIndex].bPostProcessingEnabled);
 }
 
 FGroomEditorViewportClient::~FGroomEditorViewportClient()
 {
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().RemoveAll(this);
-}
-
-void FGroomEditorViewportClient::OnAssetViewerSettingsChanged(const FName& InPropertyName)
-{
-	if (InPropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bPostProcessingEnabled) || InPropertyName == NAME_None)
-	{
-		FAdvancedPreviewScene* PreviewSceneCasted = static_cast<FAdvancedPreviewScene*>(PreviewScene);
-		UAssetViewerSettings* Settings = UAssetViewerSettings::Get();
-		const int32 ProfileIndex = PreviewSceneCasted->GetCurrentProfileIndex();
-		if (Settings->Profiles.IsValidIndex(ProfileIndex))
-		{
-			SetAdvancedShowFlagsForScene(Settings->Profiles[ProfileIndex].bPostProcessingEnabled);
-		}		
-	}
-}
-
-void FGroomEditorViewportClient::SetAdvancedShowFlagsForScene(const bool bAdvancedShowFlags)
-{	
-	if (bAdvancedShowFlags)
-	{
-		EngineShowFlags.EnableAdvancedFeatures();
-	}
-	else
-	{
-		EngineShowFlags.DisableAdvancedFeatures();
-	}
 }
 
 void FGroomEditorViewportClient::Tick(float DeltaSeconds)
@@ -183,6 +155,8 @@ void SGroomEditorViewport::Construct(const FArguments& InArgs)
 	FGroomViewportLODCommands::Register();
 
 	SEditorViewport::Construct( SEditorViewport::FArguments() );
+	
+	UE::AdvancedPreviewScene::BindDefaultOnSettingsChangedHandler(AdvancedPreviewScene, Client);
 }
 
 SGroomEditorViewport::~SGroomEditorViewport()
@@ -225,16 +199,16 @@ void SGroomEditorViewport::BindCommands()
 	//LOD Auto
 	CommandList->MapAction(
 		ViewportLODMenuCommands.LODAuto,
-		FExecuteAction::CreateSP(this, &SGroomEditorViewport::OnSetLODModel, -1),
+		FExecuteAction::CreateSP(this, &SGroomEditorViewport::SetLODLevel, -1),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(this, &SGroomEditorViewport::IsLODModelSelected, -1));
+		FIsActionChecked::CreateSP(this, &SGroomEditorViewport::IsLODSelected, -1));
 
 	// LOD 0
 	CommandList->MapAction(
 		ViewportLODMenuCommands.LOD0,
-		FExecuteAction::CreateSP(this, &SGroomEditorViewport::OnSetLODModel, 0),
+		FExecuteAction::CreateSP(this, &SGroomEditorViewport::SetLODLevel, 0),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(this, &SGroomEditorViewport::IsLODModelSelected, 0));
+		FIsActionChecked::CreateSP(this, &SGroomEditorViewport::IsLODSelected, 0));
 	// all other LODs will be added dynamically
 	
 	const FGroomVisualizationMenuCommands& GroomCommands = FGroomVisualizationMenuCommands::Get();
@@ -247,22 +221,46 @@ void SGroomEditorViewport::RefreshViewport()
 	SceneViewport->Invalidate();
 }
 
-void SGroomEditorViewport::OnSetLODModel(int32 InLODSelection)
+void SGroomEditorViewport::SetLODLevel(int32 LODIndex)
 {
 	if (GroomComponent)
 	{
-		GroomComponent->SetForcedLOD(InLODSelection);
+		GroomComponent->SetForcedLOD(LODIndex);
 		RefreshViewport();
-	}
+	}	
 }
 
-bool SGroomEditorViewport::IsLODModelSelected(int32 InLODSelection) const
+bool SGroomEditorViewport::IsLODSelected(int32 InLODSelection) const
 {
 	if (GroomComponent)
 	{
 		return GroomComponent->GetForcedLOD() == InLODSelection;
 	}
 	return false;
+}
+
+int32 SGroomEditorViewport::GetCurrentLOD() const
+{
+	if (GroomComponent)
+	{
+		return GroomComponent->GetForcedLOD();
+	}
+	return -1;
+}
+
+int32 SGroomEditorViewport::GetLODCount() const
+{
+	if (GroomComponent)
+	{
+		return GroomComponent->GetNumLODs();
+	}
+	return -1;
+}
+
+void SGroomEditorViewport::FillLODCommands(TArray<TSharedPtr<FUICommandInfo>>& Commands)
+{
+	Commands.Add(FGroomViewportLODCommands::Get().LODAuto);
+	Commands.Add(FGroomViewportLODCommands::Get().LOD0);
 }
 
 void SGroomEditorViewport::OnFocusViewportToSelection()
@@ -354,6 +352,85 @@ TSharedPtr<SWidget> SGroomEditorViewport::MakeViewportToolbar()
 	return SNew(SGroomEditorViewportToolbar, SharedThis(this));
 }
 
+TSharedPtr<SWidget> SGroomEditorViewport::BuildViewportToolbar()
+{
+	const FName ViewportToolbarName = "GroomEditor.ViewportToolbar";
+	
+	if (!UToolMenus::Get()->IsMenuRegistered(ViewportToolbarName))
+	{
+		UToolMenu* ToolMenu = UToolMenus::Get()->RegisterMenu(ViewportToolbarName, NAME_None, EMultiBoxType::SlimHorizontalToolBar);
+		ToolMenu->StyleName = "ViewportToolbar";
+		
+		ToolMenu->AddSection("Left");
+		
+		FToolMenuSection& RightSection = ToolMenu->AddSection("Right");
+		RightSection.Alignment = EToolMenuSectionAlign::Last;
+		
+		
+		RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu());
+		
+		{
+			// View Modes
+			RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
+			UToolMenu* ViewMenu = UToolMenus::Get()->ExtendMenu(UToolMenus::JoinMenuPaths(ViewportToolbarName, "ViewModes"));
+			FToolMenuSection& GroomViewSection = ViewMenu->FindOrAddSection("Groom", LOCTEXT("GroomViewSectionName", "Groom"));
+			
+			GroomViewSection.AddDynamicEntry("GroomDynamicViewModes", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& Section)
+			{
+				const UUnrealEdViewportToolbarContext* ToolbarContext = Section.Context.FindContext<UUnrealEdViewportToolbarContext>();
+				if (!ToolbarContext || !ToolbarContext->Viewport.IsValid())
+				{
+					return;
+				}
+				
+				FToolMenuEntry Entry = FGroomVisualizationMenuCommands::BuildVisualizationSubMenuItemForGroomEditor(ToolbarContext->Viewport); 
+				
+				Entry.SetShowInToolbarTopLevel(true);
+				
+				// Customize the top-level menu to include the option to return to lit
+				Entry.ToolBarData.ComboButtonContextMenuGenerator.NewMenuLegacy.BindLambda([](FMenuBuilder& MenuBuilder)
+				{
+					MenuBuilder.AddMenuEntry(FEditorViewportCommands::Get().LitMode, NAME_None, UViewModeUtils::GetViewModeDisplayName(VMI_Lit));
+					MenuBuilder.AddSeparator();
+					FGroomVisualizationMenuCommands::BuildVisualisationSubMenuForGroomEditor(MenuBuilder);
+				});
+				
+				Section.AddEntry(Entry);
+			}));
+		}
+		
+		{
+			// LOD Menu
+			RightSection.AddDynamicEntry("DynamicLOD", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& Section)
+			{
+				if (const UUnrealEdViewportToolbarContext* Context = Section.FindContext<UUnrealEdViewportToolbarContext>())
+				{
+					const TWeakPtr<SGroomEditorViewport> GroomViewport = StaticCastWeakPtr<SGroomEditorViewport>(Context->Viewport);
+					Section.AddEntry(UE::UnrealEd::CreatePreviewLODSelectionSubmenu(GroomViewport));
+				}
+			}));
+		}
+		
+		RightSection.AddEntry(UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu());
+		RightSection.AddEntry(UE::UnrealEd::CreateAssetViewerProfileSubmenu());
+	}
+	
+	FToolMenuContext ViewportToolbarContext;
+	ViewportToolbarContext.AppendCommandList(GetCommandList());
+	ViewportToolbarContext.AddExtender(GetExtenders());
+	
+	UUnrealEdViewportToolbarContext* const ContextObject = UE::UnrealEd::CreateViewportToolbarDefaultContext(SharedThis(this));
+	
+	ViewportToolbarContext.AddObject(ContextObject);
+	
+	return UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext);
+}
+
+TSharedPtr<IPreviewProfileController> SGroomEditorViewport::CreatePreviewProfileController()
+{
+	return MakeShared<FPreviewProfileController>();
+}
+
 EVisibility SGroomEditorViewport::OnGetViewportContentVisibility() const
 {
 	EVisibility BaseVisibility = SEditorViewport::OnGetViewportContentVisibility();
@@ -362,15 +439,6 @@ EVisibility SGroomEditorViewport::OnGetViewportContentVisibility() const
 		return BaseVisibility;
 	}
 	return IsVisible() ? EVisibility::Visible : EVisibility::Collapsed;
-}
-
-void SGroomEditorViewport::PopulateViewportOverlays(TSharedRef<class SOverlay> Overlay)
-{	
-		Overlay->AddSlot()
-		.VAlign(VAlign_Top)
-		[
-			SNew(SGroomEditorViewportToolbar, SharedThis(this))
-		];	
 }
 
 TSharedRef<class SEditorViewport> SGroomEditorViewport::GetViewportWidget()
@@ -387,17 +455,6 @@ TSharedPtr<FExtender> SGroomEditorViewport::GetExtenders() const
 void SGroomEditorViewport::OnFloatingButtonClicked()
 {
 
-}
-
-int32 SGroomEditorViewport::GetLODSelection() const
-{
-	return GroomComponent->GetForcedLOD();
-}
-
-int32 SGroomEditorViewport::GetLODModelCount() const
-{
-	
-	return GroomComponent->GetNumLODs();
 }
 
 #undef LOCTEXT_NAMESPACE

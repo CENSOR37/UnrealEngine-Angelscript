@@ -16,7 +16,7 @@
 #include "EdGraphUtilities.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Framework/Commands/GenericCommands.h"
-#include "MaterialNodes/SGraphNodeMaterialComposite.h"
+#include "MaterialEditor/MaterialNodes/SGraphNodeMaterialComposite.h"
 
 #define LOCTEXT_NAMESPACE "MaterialGraphNode_Composite"
 
@@ -57,19 +57,6 @@ void UMaterialGraphNode_Composite::PostCopyNode()
 UObject* UMaterialGraphNode_Composite::GetJumpTargetForDoubleClick() const
 {
 	return BoundGraph;
-}
-
-bool UMaterialGraphNode_Composite::CanJumpToDefinition() const
-{
-	return GetJumpTargetForDoubleClick() != nullptr;
-}
-
-void UMaterialGraphNode_Composite::JumpToDefinition() const
-{
-	if (UObject* HyperlinkTarget = GetJumpTargetForDoubleClick())
-	{
-		FMaterialEditorUtilities::BringFocusAttentionOnObject(HyperlinkTarget);
-	}
 }
 
 void UMaterialGraphNode_Composite::DestroyNode()

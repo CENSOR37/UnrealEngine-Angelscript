@@ -3,6 +3,7 @@
 
 #include "DefaultMovementSet/Modes/NavWalkingMode.h"
 #include "MoverComponent.h"
+#include "NavigationSystem.h"
 #include "AI/NavigationSystemBase.h"
 #include "AI/Navigation/NavigationDataInterface.h"
 #include "Components/ShapeComponent.h"
@@ -23,13 +24,14 @@ UNavWalkingMode::UNavWalkingMode()
 	, NavMeshProjectionInterpSpeed(12.f)
 	, NavMeshProjectionTimer(0)
 	, NavMoverComponent(nullptr)
+	, NavDataInterface(nullptr)
 	, bProjectNavMeshOnBothWorldChannels(true)
 {
 	GameplayTags.AddTag(Mover_IsOnGround);
 	GameplayTags.AddTag(Mover_IsNavWalking);
 }
 
-void UNavWalkingMode::OnGenerateMove(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
+void UNavWalkingMode::GenerateMove_Implementation(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
 {
 	const UMoverComponent* MoverComp = GetMoverComponent();
 	const FCharacterDefaultInputs* CharacterInputs = StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
@@ -39,6 +41,7 @@ void UNavWalkingMode::OnGenerateMove(const FMoverTickStartData& StartState, cons
 	const float DeltaSeconds = TimeStep.StepMs * 0.001f;
 	FFloorCheckResult LastFloorResult;
 	FVector MovementNormal;
+	FVector UpDirection = MoverComp->GetUpDirection();
 
 	UMoverBlackboard* SimBlackboard = MoverComp->GetSimBlackboard_Mutable();
 
@@ -62,6 +65,8 @@ void UNavWalkingMode::OnGenerateMove(const FMoverTickStartData& StartState, cons
 	{
 		IntendedOrientation_WorldSpace = CharacterInputs->GetOrientationIntentDir_WorldSpace().ToOrientationRotator();
 	}
+
+	IntendedOrientation_WorldSpace = UMovementUtils::ApplyGravityToOrientationIntent(IntendedOrientation_WorldSpace, MoverComp->GetWorldToGravityTransform(), CommonLegacySettings->bShouldRemainVertical);
 	
 	FGroundMoveParams Params;
 
@@ -72,7 +77,7 @@ void UNavWalkingMode::OnGenerateMove(const FMoverTickStartData& StartState, cons
 	}
 	else
 	{
-		Params.MoveInputType = EMoveInputType::Invalid;
+		Params.MoveInputType = EMoveInputType::None;
 		Params.MoveInput = FVector::ZeroVector;
 	}
 
@@ -86,7 +91,10 @@ void UNavWalkingMode::OnGenerateMove(const FMoverTickStartData& StartState, cons
 	Params.Acceleration = CommonLegacySettings->Acceleration;
 	Params.Deceleration = CommonLegacySettings->Deceleration;
 	Params.DeltaSeconds = DeltaSeconds;
-	
+	Params.WorldToGravityQuat = MoverComp->GetWorldToGravityTransform();
+	Params.UpDirection = UpDirection;
+	Params.bUseAccelerationForVelocityMove = CommonLegacySettings->bUseAccelerationForVelocityMove;
+
 	if (Params.MoveInput.SizeSquared() > 0.f && !UMovementUtils::IsExceedingMaxSpeed(Params.PriorVelocity, CommonLegacySettings->MaxSpeed))
 	{
 		Params.Friction = CommonLegacySettings->GroundFriction;
@@ -105,16 +113,19 @@ void UNavWalkingMode::OnGenerateMove(const FMoverTickStartData& StartState, cons
 	}
 }
 
-void UNavWalkingMode::OnSimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
+void UNavWalkingMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
 	const UMoverComponent* MoverComp = Cast<UMoverComponent>(GetMoverComponent());
-	ensureMsgf(MoverComp, TEXT("Nav Walking Mode couldn't find a valid MoverComponent!"));
+	if (!ensureMsgf(MoverComp, TEXT("Nav Walking Mode couldn't find a valid MoverComponent!")))
+	{
+		return;
+	}
 	
 	const FMoverTickStartData& StartState = Params.StartState;
 	USceneComponent* UpdatedComponent = Params.MovingComps.UpdatedComponent.Get();
 	UPrimitiveComponent* UpdatedPrimitive = Params.MovingComps.UpdatedPrimitive.Get();
-	FProposedMove ProposedMove = Params.ProposedMove;
-	FVector UpDirection = MoverComp->GetUpDirection();
+	const FProposedMove& ProposedMove = Params.ProposedMove;
+	const FVector UpDirection = MoverComp->GetUpDirection();
 
 	if (!UpdatedComponent || !UpdatedPrimitive)
 	{
@@ -141,25 +152,35 @@ void UNavWalkingMode::OnSimulationTick(const FSimulationTickParams& Params, FMov
 	const FRotator StartingOrient = StartingSyncState->GetOrientation_WorldSpace();
 	FRotator TargetOrient = StartingOrient;
 
+	bool bIsOrientationChanging = false;
+
 	// Apply orientation changes (if any)
 	if (!UMovementUtils::IsAngularVelocityZero(ProposedMove.AngularVelocity))
 	{ 
 		TargetOrient += (ProposedMove.AngularVelocity * DeltaSeconds);
+		bIsOrientationChanging = true;
 	}
 	
-	const FQuat TargetOrientQuat = TargetOrient.Quaternion();
-
+	FQuat TargetOrientQuat = TargetOrient.Quaternion();
+	if (CommonLegacySettings->bShouldRemainVertical)
+	{
+		TargetOrientQuat = FRotationMatrix::MakeFromZX(UpDirection, TargetOrientQuat.GetForwardVector()).ToQuat();
+	}
 	
 	FVector StartingLocation = NavMoverComponent->GetFeetLocation();
 	FVector AdjustedDest = StartingLocation + OrigMoveDelta;
-	
-	FFloorCheckResult CurrentFloor; 
+
 	const bool bDeltaMoveNearlyZero = OrigMoveDelta.IsNearlyZero();
 	FNavLocation DestNavLocation;
 
 	float SimpleRadius = 0;
 	float SimpleHalfHeight = 0;
 	NavMoverComponent->GetSimpleCollisionCylinder(SimpleRadius, SimpleHalfHeight);
+	
+	if (!NavDataInterface.IsValid())
+	{
+		NavDataInterface = GetNavData();
+	}
 	
 	bool bSameNavLocation = false;
 	if (CachedNavLocation.NodeRef != INVALID_NAVNODEREF)
@@ -182,9 +203,9 @@ void UNavWalkingMode::OnSimulationTick(const FSimulationTickParams& Params, FMov
 
 		if (bDeltaMoveNearlyZero && bSameNavLocation)
 		{
-			if (const INavigationDataInterface* NavData = GetNavData())
+			if (NavDataInterface.IsValid())
 			{
-				if (!NavData->IsNodeRefValid(CachedNavLocation.NodeRef))
+				if (!NavDataInterface->IsNodeRefValid(CachedNavLocation.NodeRef))
 				{
 					CachedNavLocation.NodeRef = INVALID_NAVNODEREF;
 					bSameNavLocation = false;
@@ -207,16 +228,68 @@ void UNavWalkingMode::OnSimulationTick(const FSimulationTickParams& Params, FMov
 		{
 			UMovementUtils::SetGravityVerticalComponent(AdjustedDest, CachedNavLocation.Location.Dot(UpDirection), UpDirection);
 		}
-
+		
 		// Find the point on the NavMesh
-		const bool bHasNavigationData = FindNavFloor(AdjustedDest, DestNavLocation);
+		bool bHasNavigationData = false;
+
+		if (NavDataInterface.IsValid())
+		{
+			if (bSlideAlongNavMeshEdge && CachedNavLocation.HasNodeRef())
+			{
+				bool bHasValidCachedNavLocation = NavDataInterface->IsNodeRefValid(CachedNavLocation.NodeRef);
+				if (!bHasValidCachedNavLocation)
+				{
+					bHasValidCachedNavLocation = FindNavFloor(AdjustedDest, OUT CachedNavLocation, NavDataInterface.Get());
+				}
+
+				if (bHasValidCachedNavLocation)
+				{
+					bHasNavigationData = NavDataInterface->FindMoveAlongSurface(CachedNavLocation, AdjustedDest, OUT DestNavLocation);
+
+					if (bHasNavigationData)
+					{
+						AdjustedDest = UMovementUtils::ProjectToGravityFloor(DestNavLocation.Location, UpDirection) + UMovementUtils::GetGravityVerticalComponent(AdjustedDest, UpDirection);
+					}
+				}
+			}
+			else
+			{
+				bHasNavigationData = FindNavFloor(AdjustedDest, DestNavLocation, NavDataInterface.Get());
+			}
+		}
+
+
 		if (!bHasNavigationData)
 		{
-			OutputState.MovementEndState.NextModeName = DefaultModeNames::Walking;
-			OutputState.MovementEndState.RemainingMs = Params.TimeStep.StepMs;
-			MoveRecord.SetDeltaSeconds((Params.TimeStep.StepMs - OutputState.MovementEndState.RemainingMs) * 0.001f);
-			
-			CaptureFinalState(UpdatedComponent, true, CurrentFloor, MoveRecord, OutputSyncState);
+			// Can't find nav mesh at this location, so we need to do something else
+			switch (BehaviorOffNavMesh)
+			{
+				default:	// fall through
+				case EOffNavMeshBehavior::SwitchToWalking:
+					UE_LOG(LogMover, Verbose, TEXT("%s could not find valid navigation data at location %s. Switching to walking mode."), *GetNameSafe(MoverComp->GetOwner()), *AdjustedDest.ToCompactString());
+					OutputState.MovementEndState.NextModeName = DefaultModeNames::Walking;
+					OutputState.MovementEndState.RemainingMs = Params.TimeStep.StepMs;
+					MoveRecord.SetDeltaSeconds(0.0f);
+					break;
+
+				case EOffNavMeshBehavior::MoveWithoutNavMesh:
+					// allow the full move to occur 
+					// TODO: Need to actually move the updated component and add the movement to the move record
+					ensureMsgf(false, TEXT("NavWalkingMode does not yet support MoveWithoutNavMesh"));
+					break;
+
+				case EOffNavMeshBehavior::DoNotMove:
+					UE_LOG(LogMover, Verbose, TEXT("%s could not find valid navigation data at location %s. Cannot move."), *GetNameSafe(MoverComp->GetOwner()), *AdjustedDest.ToCompactString());
+					// nothing to be done
+					break;
+
+				case EOffNavMeshBehavior::RotateOnly:
+					FHitResult MoveHitResult;
+					UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, FVector::ZeroVector, TargetOrientQuat, /*bSweep?*/ false, MoveHitResult, ETeleportType::None, MoveRecord);
+					break;
+			}
+
+			CaptureFinalState(UpdatedComponent, MoveRecord, OutputSyncState);
 			return;
 		}
 
@@ -233,10 +306,18 @@ void UNavWalkingMode::OnSimulationTick(const FSimulationTickParams& Params, FMov
 			const float DownOffset = TotalCapsuleHeight * FMath::Max(0.f, NavMeshProjectionHeightScaleDown);
 			NewLocation = ProjectLocationFromNavMesh(DeltaSeconds, StartingLocation, NewLocation, UpOffset, DownOffset);
 		}
+		else
+		{
+			if (UMoverBlackboard* SimBlackboard = MoverComp->GetSimBlackboard_Mutable())
+			{
+				const FFloorCheckResult EmptyFloorCheckResult;
+				SimBlackboard->Set(CommonBlackboard::LastFloorResult, EmptyFloorCheckResult);
+			}	
+		}
 
 		FVector AdjustedDelta = NewLocation - StartingLocation;
 		
-		if (!AdjustedDelta.IsNearlyZero())
+		if (!AdjustedDelta.IsNearlyZero() || bIsOrientationChanging)
 		{
 			FHitResult MoveHitResult;
 			UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, AdjustedDelta, TargetOrientQuat, bSweepWhileNavWalking, MoveHitResult, ETeleportType::None, MoveRecord);
@@ -244,17 +325,17 @@ void UNavWalkingMode::OnSimulationTick(const FSimulationTickParams& Params, FMov
 	}
 	else
 	{
+		// Can't find nav destination, so revert to a different mode and let it process the intended movement
 		OutputState.MovementEndState.NextModeName = CommonLegacySettings->AirMovementModeName;
 		OutputState.MovementEndState.RemainingMs = Params.TimeStep.StepMs;
-		MoveRecord.SetDeltaSeconds((Params.TimeStep.StepMs - OutputState.MovementEndState.RemainingMs) * 0.001f);
+		MoveRecord.SetDeltaSeconds(0.0f);
 	}
 
-	CaptureFinalState(UpdatedComponent, true, CurrentFloor, MoveRecord, OutputSyncState);
+	CaptureFinalState(UpdatedComponent, MoveRecord, OutputSyncState);
 }
 
-bool UNavWalkingMode::FindNavFloor(const FVector& TestLocation, FNavLocation& NavFloorLocation) const
+bool UNavWalkingMode::FindNavFloor(const FVector& TestLocation, FNavLocation& OutNavFloorLocation, const INavigationDataInterface* NavData) const
 {
-	const INavigationDataInterface* NavData = GetNavData();
 	if (NavData == nullptr || NavMoverComponent == nullptr)
 	{
 		return false;
@@ -264,7 +345,7 @@ bool UNavWalkingMode::FindNavFloor(const FVector& TestLocation, FNavLocation& Na
 	const float SearchRadius = AgentProps.AgentRadius * 2.0f;
 	const float SearchHeight = AgentProps.AgentHeight * AgentProps.NavWalkingSearchHeightScale;
 
-	return NavData->ProjectPoint(TestLocation, NavFloorLocation, FVector(SearchRadius, SearchRadius, SearchHeight));
+	return NavData->ProjectPoint(TestLocation, OutNavFloorLocation, FVector(SearchRadius, SearchRadius, SearchHeight));
 }
 
 UObject* UNavWalkingMode::GetTurnGenerator()
@@ -292,17 +373,21 @@ void UNavWalkingMode::SetCollisionForNavWalking(bool bEnable)
 		{
 			if (bEnable)
 			{
+				CollideVsWorldStatic = UpdatedCompAsPrimitive->GetCollisionResponseToChannel(ECC_WorldStatic);
+				CollideVsWorldDynamic = UpdatedCompAsPrimitive->GetCollisionResponseToChannel(ECC_WorldDynamic);
+
 				// TODO NS: Eventually might want make the new collision response an option so they trigger certain things while still not colliding 
 				UpdatedCompAsPrimitive->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Ignore);
 				UpdatedCompAsPrimitive->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Ignore);
-			
+
 				if (UNavWalkingMode* NavWalkingMode = Cast<UNavWalkingMode>(MoverComponent->FindMovementMode(UNavWalkingMode::StaticClass())))
 				{
 					if (UMoverBlackboard* SimBlackboard = MoverComponent->GetSimBlackboard_Mutable())
 					{
-						SimBlackboard->Invalidate(NavWalkingBlackBoard::ProjectedNavMeshHitResult);
+						const FFloorCheckResult EmptyFloorCheckResult;
+						SimBlackboard->Set(CommonBlackboard::LastFloorResult, EmptyFloorCheckResult);
 					}
-					
+
 					// Stagger timed updates so many different characters spawned at the same time don't update on the same frame.
 					// Initially we want an immediate update though, so set time to a negative randomized range.
 					NavWalkingMode->NavMeshProjectionTimer = (NavWalkingMode->NavMeshProjectionInterval > 0.f) ? FMath::FRandRange(-NavWalkingMode->NavMeshProjectionInterval, 0.f) : 0.f;
@@ -313,45 +398,45 @@ void UNavWalkingMode::SetCollisionForNavWalking(bool bEnable)
 				// Grabbing the original shape settings and reverting to our old collision responses
 				if (const UShapeComponent* OriginalShapeComp = UMovementUtils::GetOriginalComponentType<UShapeComponent>(MoverComponent->GetOwner()))
 				{
-					UpdatedCompAsPrimitive->SetCollisionResponseToChannel(ECC_WorldStatic, OriginalShapeComp->GetCollisionResponseToChannel(ECC_WorldStatic));
-					UpdatedCompAsPrimitive->SetCollisionResponseToChannel(ECC_WorldDynamic, OriginalShapeComp->GetCollisionResponseToChannel(ECC_WorldDynamic));
+					CollideVsWorldStatic = OriginalShapeComp->GetCollisionResponseToChannel(ECC_WorldStatic);
+					CollideVsWorldDynamic = OriginalShapeComp->GetCollisionResponseToChannel(ECC_WorldDynamic);
 				}
+
+				UpdatedCompAsPrimitive->SetCollisionResponseToChannel(ECC_WorldStatic, CollideVsWorldStatic);
+				UpdatedCompAsPrimitive->SetCollisionResponseToChannel(ECC_WorldDynamic, CollideVsWorldDynamic);
 			}
 		}
 	}
 }
 
-void UNavWalkingMode::OnActivate()
+void UNavWalkingMode::Activate()
 {
+	Super::Activate();
 	SetCollisionForNavWalking(true);
+
+	NavDataInterface = GetNavData();
 }
 
-void UNavWalkingMode::OnDeactivate()
+void UNavWalkingMode::Deactivate()
 {
 	SetCollisionForNavWalking(false);
+	Super::Deactivate();
 }
 
 const INavigationDataInterface* UNavWalkingMode::GetNavData() const
 {
-	const UWorld* World = GetWorld();
+	ANavigationData* NavData = nullptr;
 	
-	const AActor* MoverComponentOwner;
-	if (const UMoverComponent* MoverComponent = GetMoverComponent())
+	if (const UWorld* World = GetWorld())
 	{
-		MoverComponentOwner = MoverComponent->GetOwner();
-		if (World == nullptr || World->GetNavigationSystem() == nullptr || MoverComponentOwner == nullptr)
+		const UNavigationSystemV1* NavSys = Cast<UNavigationSystemV1>(World->GetNavigationSystem());
+		if (NavSys && NavMoverComponent)
 		{
-			return nullptr;
+			const FNavAgentProperties& AgentProps = NavMoverComponent->GetNavAgentPropertiesRef();
+			NavData = NavSys->GetNavDataForProps(AgentProps, NavMoverComponent->GetNavLocation());
 		}
 	}
-	else
-	{
-		return nullptr;
-	}
 	
-
-	const INavigationDataInterface* NavData = FNavigationSystem::GetNavDataForActor(*MoverComponentOwner);
-
 	return NavData;
 }
 
@@ -431,17 +516,19 @@ FVector UNavWalkingMode::ProjectLocationFromNavMesh(float DeltaSeconds, const FV
 	const FVector TraceStart = TargetNavLocation + UpOffset * UpDirection;
 	const FVector TraceEnd   = TargetNavLocation + DownOffset * -UpDirection;
 
-	FHitResult CachedProjectedNavMeshHitResult;
+	FFloorCheckResult CachedFloorCheckResult;
 	UMoverBlackboard* SimBlackboard = MoverComp->GetSimBlackboard_Mutable();
-	SimBlackboard->TryGet(NavWalkingBlackBoard::ProjectedNavMeshHitResult, CachedProjectedNavMeshHitResult);
+	bool bHasValidFloorResult = SimBlackboard->TryGet(CommonBlackboard::LastFloorResult, CachedFloorCheckResult);
+	FHitResult CachedProjectedNavMeshHitResult = CachedFloorCheckResult.HitResult;
 	
 	// We can skip this trace if we are checking at the same location as the last trace (ie, we haven't moved).
 	const bool bCachedLocationStillValid = (CachedProjectedNavMeshHitResult.bBlockingHit &&
 											CachedProjectedNavMeshHitResult.TraceStart == TraceStart &&
 											CachedProjectedNavMeshHitResult.TraceEnd == TraceEnd);
 
+	// Check periodically or if we have no information about our last floor result
 	NavMeshProjectionTimer -= DeltaSeconds;
-	if (NavMeshProjectionTimer <= 0.0f)
+	if (NavMeshProjectionTimer <= 0.0f || !bHasValidFloorResult)
 	{
 		if (!bCachedLocationStillValid)
 		{
@@ -454,12 +541,21 @@ FVector UNavWalkingMode::ProjectLocationFromNavMesh(float DeltaSeconds, const FV
 			if (HitResult.bStartPenetrating || !HitResult.bBlockingHit)
 			{
 				CachedProjectedNavMeshHitResult.Reset();
-				SimBlackboard->Invalidate(NavWalkingBlackBoard::ProjectedNavMeshHitResult);
+				const FFloorCheckResult EmptyFloorCheckResult;
+				SimBlackboard->Set(CommonBlackboard::LastFloorResult, EmptyFloorCheckResult);
 			}
 			else
 			{
 				CachedProjectedNavMeshHitResult = HitResult;
-				SimBlackboard->Set(NavWalkingBlackBoard::ProjectedNavMeshHitResult, CachedProjectedNavMeshHitResult);
+				
+				FFloorCheckResult FloorCheckResult;
+				FloorCheckResult.bBlockingHit = HitResult.bBlockingHit;
+				FloorCheckResult.bLineTrace = true;
+				FloorCheckResult.bWalkableFloor = true;
+				FloorCheckResult.LineDist = FMath::Abs((CurrentFeetLocation - CachedProjectedNavMeshHitResult.ImpactPoint).Dot(UpDirection));
+				FloorCheckResult.FloorDist = FloorCheckResult.LineDist; // This is usually set from a sweep trace but it doesn't really hurt setting it. 
+				FloorCheckResult.HitResult = HitResult;
+				SimBlackboard->Set(CommonBlackboard::LastFloorResult, FloorCheckResult);
 			}
 		}
 		else
@@ -533,65 +629,24 @@ void UNavWalkingMode::OnRegistered(const FName ModeName)
 void UNavWalkingMode::OnUnregistered()
 {
 	CommonLegacySettings = nullptr;
+	NavDataInterface = nullptr;
 
 	Super::OnUnregistered();
 }
 
-void UNavWalkingMode::CaptureFinalState(USceneComponent* UpdatedComponent, bool bDidAttemptMovement, const FFloorCheckResult& FloorResult, const FMovementRecord& Record, FMoverDefaultSyncState& OutputSyncState) const
+void UNavWalkingMode::CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, FMoverDefaultSyncState& OutputSyncState) const
 {
-	FRelativeBaseInfo PriorBaseInfo;
-
 	UMoverBlackboard* SimBlackboard = GetMoverComponent()->GetSimBlackboard_Mutable();
 
-	const bool bHasPriorBaseInfo = SimBlackboard->TryGet(CommonBlackboard::LastFoundDynamicMovementBase, PriorBaseInfo);
+	SimBlackboard->Invalidate(CommonBlackboard::LastFoundDynamicMovementBase);
 
-	FRelativeBaseInfo CurrentBaseInfo = UpdateFloorAndBaseInfo(FloorResult);
-
-	// If we're on a dynamic base and we're not trying to move, keep using the same relative actor location. This prevents slow relative 
-	//  drifting that can occur from repeated floor sampling as the base moves through the world.
-	if (CurrentBaseInfo.HasRelativeInfo() 
-		&& bHasPriorBaseInfo && !bDidAttemptMovement 
-		&& PriorBaseInfo.UsesSameBase(CurrentBaseInfo))
-	{
-		CurrentBaseInfo.ContactLocalPosition = PriorBaseInfo.ContactLocalPosition;
-	}
-	
-	if (CurrentBaseInfo.HasRelativeInfo())
-	{
-		SimBlackboard->Set(CommonBlackboard::LastFoundDynamicMovementBase, CurrentBaseInfo);
-
-		OutputSyncState.SetTransforms_WorldSpace( UpdatedComponent->GetComponentLocation(),
-												  UpdatedComponent->GetComponentRotation(),
-												  Record.GetRelevantVelocity(),
-												  CurrentBaseInfo.MovementBase.Get(), CurrentBaseInfo.BoneName);
-	}
-	else
-	{
-		SimBlackboard->Invalidate(CommonBlackboard::LastFoundDynamicMovementBase);
-
-		OutputSyncState.SetTransforms_WorldSpace( UpdatedComponent->GetComponentLocation(),
-												  UpdatedComponent->GetComponentRotation(),
-												  Record.GetRelevantVelocity(),
-												  nullptr);	// no movement base
-	}
+	OutputSyncState.SetTransforms_WorldSpace(UpdatedComponent->GetComponentLocation(),
+		UpdatedComponent->GetComponentRotation(),
+		Record.GetRelevantVelocity(),
+		nullptr);	// no movement base
 
 	UpdatedComponent->ComponentVelocity = OutputSyncState.GetVelocity_WorldSpace();
 }
 
-FRelativeBaseInfo UNavWalkingMode::UpdateFloorAndBaseInfo(const FFloorCheckResult& FloorResult) const
-{
-	FRelativeBaseInfo ReturnBaseInfo;
-
-	UMoverBlackboard* SimBlackboard = GetMoverComponent()->GetSimBlackboard_Mutable();
-
-	SimBlackboard->Set(CommonBlackboard::LastFloorResult, FloorResult);
-
-	if (FloorResult.IsWalkableFloor() && UBasedMovementUtils::IsADynamicBase(FloorResult.HitResult.GetComponent()))
-	{
-		ReturnBaseInfo.SetFromFloorResult(FloorResult);
-	}
-
-	return ReturnBaseInfo;
-}
 
 

@@ -32,7 +32,7 @@ public:
 	virtual FDelegateHandle RegisterChannelChangeDelegate(FOnRemoteSessionChannelChange::FDelegate InDelegate) = 0;
 
 	/* Unregister all delegates for the specified object */
-	virtual void RemoveAllDelegates(void* UserObject) = 0;
+	virtual void RemoveAllDelegates(FDelegateUserObject UserObject) = 0;
 
 	virtual TSharedPtr<IRemoteSessionChannel> GetChannel(const TCHAR* Type) = 0;
 
@@ -59,7 +59,3 @@ public:
 	virtual void Tick(float DeltaTime) = 0;
 	virtual void Close(const FString& InReason) = 0;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

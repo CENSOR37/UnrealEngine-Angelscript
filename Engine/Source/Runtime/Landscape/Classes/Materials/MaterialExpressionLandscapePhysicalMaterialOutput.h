@@ -34,6 +34,9 @@ class UMaterialExpressionLandscapePhysicalMaterialOutput : public UMaterialExpre
 {
 	GENERATED_UCLASS_BODY()
 
+	// Maximum number of supported grass types on a given landscape material. Whenever adjusting this, make sure to update LandscapeGrassWeight.usf accordingly:
+	static constexpr int32 MaxPhysicalMaterials = 16;
+
 	/** Array of physical material inputs. */
 	UPROPERTY(EditAnywhere, Category = PhysicalMaterial)
 	TArray< FPhysicalMaterialInput > Inputs;
@@ -48,19 +51,15 @@ class UMaterialExpressionLandscapePhysicalMaterialOutput : public UMaterialExpre
 	LANDSCAPE_API virtual TArrayView<FExpressionInput*> GetInputsView() override;
 	LANDSCAPE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	LANDSCAPE_API virtual FName GetInputName(int32 InputIndex) const override;
-	virtual uint32 GetInputType(int32 InputIndex) override { return MCT_Float; }
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override { return MCT_Float; }
 	LANDSCAPE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 	//~ End UMaterialExpression Interface
 #endif
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override { return Inputs.Num(); }
+	virtual int32 GetMaxOutputs() const { return MaxPhysicalMaterials; };
 	virtual FString GetFunctionName() const override { return TEXT("GetPhysicalMaterial"); }
-
-#if WITH_EDITOR
-	virtual UE::Shader::EValueType GetCustomOutputType(int32 OutputIndex) const override;
-#endif
 	//~ End UMaterialExpressionCustomOutput Interface
 };

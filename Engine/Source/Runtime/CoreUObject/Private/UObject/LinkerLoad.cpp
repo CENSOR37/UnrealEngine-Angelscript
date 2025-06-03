@@ -23,6 +23,7 @@
 #include "UObject/PropertyBagRepository.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/UObjectHash.h"
+#include "UObject/UObjectSerializeContext.h"
 #include "Misc/PackageName.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "Misc/PackageAccessTrackingOps.h"
@@ -69,6 +70,8 @@
 #include "Internationalization/GatherableTextData.h"
 #include "Async/MappedFileHandle.h"
 #include "Async/UniqueLock.h"
+#include "CoreGlobalsInternal.h"
+
 class FTexture2DResourceMem;
 
 #define LOCTEXT_NAMESPACE "LinkerLoad"
@@ -89,6 +92,7 @@ DECLARE_FLOAT_ACCUMULATOR_STAT(TEXT("Fixup editor-only flags time"), STAT_Editor
 FName FLinkerLoad::NAME_LoadErrors("LoadErrors");
 
 LLM_DEFINE_TAG(UObject_Linker);
+LLM_DEFINE_TAG(UObject_FLinkerLoad);
 
 /**
 * Helper function to determine and trace the most important asset class.
@@ -170,6 +174,17 @@ static FAutoConsoleVariableRef CVarAllowCookedDataInEditorBuilds(
 	TEXT("If true, allows cooked assets to be loaded in the editor."),
 	ECVF_Default
 );
+
+#if WITH_EDITOR
+// force the cvar value in HybridCookerEditor mode
+FDelayedAutoRegisterHelper GInitDevice(EDelayedRegisterRunPhase::IniSystemReady, []
+	{
+		if (IsRunningHybridCookedEditor())
+		{
+			GAllowCookedDataInEditorBuilds = 1;
+		}
+	});
+#endif
 
 int32 GSkipAsyncLoaderForCookedData = 0;
 static FAutoConsoleVariableRef CVarSkipAsyncLoaderForCookedData(
@@ -415,7 +430,6 @@ void FLinkerLoad::CreateActiveRedirectsMap(const FString& GEngineIniName)
 FScopedCreateImportCounter::FScopedCreateImportCounter(FLinkerLoad* Linker, int32 Index)
 {
 	LoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-	check(LoadContext);
 
 	// Remember the old linker and index
 	PreviousLinker = LoadContext->SerializedImportLinker;
@@ -444,7 +458,6 @@ struct FScopedCreateExportCounter
 	FScopedCreateExportCounter(FLinkerLoad* Linker, int32 Index)
 	{
 		LoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-		check(LoadContext);
 
 		// Remember the old linker and index
 		PreviousLinker = LoadContext->SerializedExportLinker;
@@ -500,11 +513,6 @@ static FORCEINLINE bool IsCoreUObjectPackage(const FName& PackageName)
 /*----------------------------------------------------------------------------
 	FLinkerLoad.
 ----------------------------------------------------------------------------*/
-
-FLinkerLoad* FLinkerLoad::CreateLinker(FUObjectSerializeContext* LoadContext, UPackage* Parent, const TCHAR* Filename, uint32 LoadFlags, FArchive* InLoader, const FLinkerInstancingContext* InstancingContext)
-{
-	return CreateLinker(LoadContext, Parent, FPackagePath::FromLocalPath(Filename), LoadFlags, InLoader, InstancingContext);
-}
 
 /**
  * Creates and returns a FLinkerLoad object.
@@ -570,9 +578,6 @@ FLinkerLoad* FLinkerLoad::CreateLinker(FUObjectSerializeContext* LoadContext, UP
 void FLinkerLoad::SetPackagePath(const FPackagePath& InPackagePath)
 {
 	PackagePath = InPackagePath;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	Filename = PackagePath.GetLocalFullPath();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void FLinkerLoad::SetLoader(FArchive* InLoader, bool bInLoaderNeedsEngineVersionChecks)
@@ -637,6 +642,19 @@ FLinkerLoad* FLinkerLoad::FindExistingLinkerForImport(int32 Index) const
 	return FoundLinker;
 }
 
+
+void FLinkerLoad::PRIVATE_PatchNewObjectIntoExport(UObject* OldObject, UObject* NewObject,
+	FUObjectSerializeContext* InLoadContext, bool bHideGarbageObjects)
+{
+	FLinkerLoad* OldObjectLinker = OldObject->GetLinker();
+	// if this thing doesn't have a linker, then it wasn't loaded off disk and all of this is moot
+	if (OldObjectLinker)
+	{
+		OldObjectLinker->PRIVATE_PatchNewObjectIntoExport(OldObject->GetLinkerIndex(), NewObject, InLoadContext,
+			bHideGarbageObjects);
+	}
+}
+
 /**
  * !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
  * CAUTION:  This function is potentially DANGEROUS.  Should only be used when you're really, really sure you know what you're doing.
@@ -650,36 +668,109 @@ FLinkerLoad* FLinkerLoad::FindExistingLinkerForImport(int32 Index) const
  * WARNING!!!	This function is potentially very dangerous!  It should only be used at very specific times, and in very specific cases.
  *				If you're unsure, DON'T TRY TO USE IT!!!
  */
-void FLinkerLoad::PRIVATE_PatchNewObjectIntoExport(UObject* OldObject, UObject* NewObject)
+void FLinkerLoad::PRIVATE_PatchNewObjectIntoExport(int32 OldExportIndex, UObject* NewObject,
+	FUObjectSerializeContext* InLoadContext, bool bHideGarbageObjects)
 {
-	// Cache off the old object's linker and export index.  We'll slide the new object in here.
-	FLinkerLoad* OldObjectLinker = OldObject->GetLinker();
-	// if this thing doesn't have a linker, then it wasn't loaded off disk and all of this is moot
-	if (OldObjectLinker)
+	if (!ExportMap.IsValidIndex(OldExportIndex))
 	{
-		const int32 CachedLinkerIndex = OldObject->GetLinkerIndex();
-		FObjectExport& ObjExport = OldObjectLinker->ExportMap[CachedLinkerIndex];
-		
-		// Since we don't copy the internal flags, the mirrored flags need can't be set on the new object as well
-		const EObjectFlags OldObjectFlags = OldObject->GetFlags() & ~(RF_MirroredGarbage);
+		return;
+	}
 
-		// Detach the old object to make room for the new
-		OldObject->ClearFlags(RF_NeedLoad|RF_NeedPostLoad|RF_NeedPostLoadSubobjects);
-		OldObject->SetLinker(nullptr, INDEX_NONE, true);
+	FObjectExport& ObjExport = ExportMap[OldExportIndex];
+	UObject* OldObject = ObjExport.Object;
 
-		// Copy flags from the old CDO.
-		NewObject->SetFlags(OldObjectFlags);
+	// MarkAsGarbage on an object will make it return IsValidChecked == false, and it should not be used.
+	// SavePackage will refuse to save it in this case, so we likewise should not give a pointer to it to
+	// imports from other packages; it should be treated as if it was deleted and InvalidateExport called
+	// on it instead. This is important during cook for imports of archetype objects that were deleted during
+	// blueprint compile.
+	bool bHideNewObject = bHideGarbageObjects && !IsValidChecked(NewObject);
+
+	if (OldObject != NewObject)
+	{
+		if (OldObject)
+		{
+			// Since we don't copy the internal flags from Old to New, the mirrored flags for internal flags
+			// need to not be copied as well.
+			const EObjectFlags OldObjectFlags = OldObject->GetFlags() & ~(RF_MirroredGarbage);
+
+			// Detach the old object to make room for the new
+			OldObject->ClearFlags(RF_NeedLoad | RF_NeedPostLoad | RF_NeedPostLoadSubobjects);
+			OldObject->SetLinker(nullptr, INDEX_NONE, true /* bShouldDetachExisting */);
+
+			// Copy flags from the old CDO.
+			NewObject->SetFlags(OldObjectFlags);
+
+			// If the object was in the ObjLoaded queue (exported, but not yet serialized), swap out for our new object
+			FUObjectSerializeContext* LoadContext = InLoadContext ? InLoadContext
+				: FUObjectThreadContext::Get().GetSerializeContext();
+			if (!LoadContext->PRIVATE_PatchNewObjectIntoExport(OldObject, NewObject))
+			{
+				// Make sure the new object gets PostLoad called on it if it needs it:
+				// it wasn't in the queue so add it ObjLoaded list
+				if (OldObjectFlags & RF_NeedPostLoad)
+				{
+					LoadContext->AddLoadedObject(NewObject);
+				}
+			}
+		}
+
+		// bExportLoadFailed = true may have been previously set to true, and we now have a valid object, so should we
+		// set it to false? Answer: No. Anything reading bExportLoadFailed will have first checked ObjExport.Object and
+		// just returned that if non-null. So bExportLoadFailed is only used if garbage collection happens and the
+		// NewObject is garbage collected. In that case, reloading the old object would be invalid; we need to reexecute
+		// blueprint compile or whatever else figured out how to construct the NewObject, rather than using the data
+		// that was serialized to disk for the old object.
 
 		// Move the new object into the old object's slot, so any references to this object will now reference the new
-		NewObject->SetLinker(OldObjectLinker, CachedLinkerIndex);
-		ObjExport.Object = NewObject;
+		if (!bHideNewObject)
+		{
+			NewObject->SetLinker(this, OldExportIndex);
+			ObjExport.Object = NewObject;
+		}
+	}
+	if (bHideNewObject)
+	{
+		NewObject->ClearFlags(RF_NeedLoad | RF_NeedPostLoad | RF_NeedPostLoadSubobjects);
+		NewObject->SetLinker(nullptr, INDEX_NONE, true /* bShouldDetachExisting */);
+		ObjExport.bExportLoadFailed = true;
+	}
 
-		// If the object was in the ObjLoaded queue (exported, but not yet serialized), swap out for our new object
-		FUObjectThreadContext::Get().GetSerializeContext()->PRIVATE_PatchNewObjectIntoExport(OldObject, NewObject);
+	// Recursively call PRIVATE_PatchNewObjectIntoExport for every old child object in the linker map that matches
+	// a new child object, and recursively InvalidateExport for every old child object that doesn't have a match.
+	// We need to do this because a change in identity for the outer object implies a change in identity for the
+	// child objects.
+	// We have to use children in the linker map rather than children in the in-memory OldObject because children
+	// of the in-memory OldObject may have been renamed out of OldObject by e.g. blueprint reinstancing.
+	TArray<int32> OldChildExports;
+	FindDirectChildExportsFromExportTable(OldExportIndex, OldChildExports);
+	TMap<FName, UObject*> NewChildMap;
+	if (!bHideNewObject)
+	{
+		TArray<UObject*> NewChildren;
+		GetObjectsWithOuter(NewObject, NewChildren, false /* bIncludeNestedObjects */);
+		NewChildMap.Reserve(NewChildren.Num());
+		for (UObject* NewChild : NewChildren)
+		{
+			NewChildMap.Add(NewChild->GetFName(), NewChild);
+		}
+	}
+	for (int32 OldChildIndex : OldChildExports)
+	{
+		FObjectExport& OldChildExport = ExportMap[OldChildIndex];
+		UObject** NewChildPtr = NewChildMap.Find(OldChildExport.ObjectName);
+		if (NewChildPtr)
+		{
+			PRIVATE_PatchNewObjectIntoExport(OldChildIndex, *NewChildPtr, InLoadContext, bHideGarbageObjects);
+		}
+		else
+		{
+			InvalidateExportIndex(OldChildIndex, bHideGarbageObjects);
+		}
 	}
 }
 
-void FLinkerLoad::InvalidateExport(UObject* OldObject)
+void FLinkerLoad::InvalidateExport(UObject* OldObject, bool bHideGarbageObjects)
 {
 	FLinkerLoad* OldObjectLinker = OldObject->GetLinker();
 	const int32 CachedLinkerIndex = OldObject->GetLinkerIndex();
@@ -688,24 +779,64 @@ void FLinkerLoad::InvalidateExport(UObject* OldObject)
 	{
 		// Prevent any further loading as this export is now invalid
 		OldObject->ClearFlags(RF_NeedLoad | RF_NeedPostLoad | RF_NeedPostLoadSubobjects);
+		bool bHideObject = bHideGarbageObjects && !IsValidChecked(OldObject);
+		if (bHideObject)
+		{
+			OldObject->SetLinker(nullptr, INDEX_NONE, true /* bShouldDetachExisting */);
+		}
 
 		FObjectExport& ObjExport = OldObjectLinker->ExportMap[CachedLinkerIndex];
 		ObjExport.bExportLoadFailed = true;
-	}
 
-	ForEachObjectWithOuter(OldObject, [OldObjectLinker](UObject* SubObject)
+		// Recursively call InvalidateExport for every child object in the linker map.
+		// We need to do this because an invalidation of an outer implies an invalidation of the child objects.
+		// We have to use children in the linker map rather than children in the in-memory OldObject because children
+		// of the in-memory object may have been renamed out of the object by e.g. blueprint reinstancing.
+		TArray<int32> ChildExports;
+		OldObjectLinker->FindDirectChildExportsFromExportTable(CachedLinkerIndex, ChildExports);
+		for (int32 ChildExport : ChildExports)
 		{
-			FLinkerLoad* OldSubObjectLinker = SubObject->GetLinker();
-			if (OldSubObjectLinker == OldObjectLinker)
-			{
-				const int32 SubObjectCachedLinkerIndex = SubObject->GetLinkerIndex();
-				if (OldObjectLinker->ExportMap.IsValidIndex(SubObjectCachedLinkerIndex))
-				{
-					FObjectExport& ObjExport = OldObjectLinker->ExportMap[SubObjectCachedLinkerIndex];
-					ObjExport.bExportLoadFailed = true;
-				}
-			}
-		});
+			OldObjectLinker->InvalidateExportIndex(ChildExport, bHideGarbageObjects);
+		}
+	}
+}
+
+void FLinkerLoad::FindDirectChildExportsFromExportTable(int32 ExportIndex, TArray<int32>& OutChildExports)
+{
+	int32 NumExports = ExportMap.Num();
+	for (int32 ChildIndex = 0; ChildIndex < NumExports; ++ChildIndex)
+	{
+		const FObjectExport& ChildExport = ExportMap[ChildIndex];
+		if (ChildExport.OuterIndex.IsExport() && ChildExport.OuterIndex.ToExport() == ExportIndex)
+		{
+			OutChildExports.Add(ChildIndex);
+		}
+	}
+}
+
+void FLinkerLoad::InvalidateExportIndex(int32 ExportIndex, bool bHideGarbageObjects)
+{
+	FObjectExport& ObjExport = ExportMap[ExportIndex];
+	UObject* OldObject = ObjExport.Object;
+	if (OldObject)
+	{
+		// Prevent any further loading as this export is now invalid
+		OldObject->ClearFlags(RF_NeedLoad | RF_NeedPostLoad | RF_NeedPostLoadSubobjects);
+		bool bHideObject = bHideGarbageObjects && !IsValidChecked(OldObject);
+		if (bHideObject)
+		{
+			OldObject->SetLinker(nullptr, INDEX_NONE, true /* bShouldDetachExisting */);
+		}
+	}
+	ObjExport.bExportLoadFailed = true;
+
+	// Recursively call InvalidateExport for every child object in the linker map; see comment in InvalidateExport.
+	TArray<int32> ChildExports;
+	FindDirectChildExportsFromExportTable(ExportIndex, ChildExports);
+	for (int32 ChildExport : ChildExports)
+	{
+		InvalidateExportIndex(ChildExport, bHideGarbageObjects);
+	}
 }
 
 /**
@@ -860,6 +991,15 @@ FLinkerLoad::ELinkerStatus FLinkerLoad::ProcessPackageSummary(TMap<TPair<FName, 
 		Status = FixupExportMap();
 	}
 
+#if WITH_METADATA
+	// Serialize the meta data.
+	if( Status == LINKER_Loaded )
+	{
+		SCOPED_LOADTIMER(LinkerLoad_SerializeMetaData);
+		Status = SerializeMetaData();
+	}
+#endif
+
 	// Serialize the dependency map.
 	if( Status == LINKER_Loaded )
 	{
@@ -989,7 +1129,6 @@ FLinkerLoad::FLinkerLoad(UPackage* InParent, const FPackagePath& InPackagePath, 
 , TemplateForGetArchetypeFromLoader(nullptr)
 , bForceSimpleIndexToObject(false)
 , bLockoutLegacyOperations(false)
-, bSkipKnownProperties(false)
 , bIsAsyncLoader(false)
 , bIsDestroyingLoader(false)
 #if WITH_EDITOR
@@ -1006,6 +1145,11 @@ FLinkerLoad::FLinkerLoad(UPackage* InParent, const FPackagePath& InPackagePath, 
 , GatherableTextDataMapIndex(0)
 , ImportMapIndex(0)
 , ExportMapIndex(0)
+#if WITH_METADATA
+, MetaDataMapIndex(0)
+, NumObjectMetaDataMap(0)
+, NumRootMetaDataMap(0)
+#endif
 , DependsMapIndex(0)
 , ExportHashIndex(0)
 , bHasSerializedPackageFileSummary(false)
@@ -1543,6 +1687,7 @@ FLinkerLoad::ELinkerStatus FLinkerLoad::SerializePackageFileSummary()
 {
 	DECLARE_SCOPE_CYCLE_COUNTER( TEXT( "FLinkerLoad::SerializePackageFileSummary" ), STAT_LinkerLoad_SerializePackageFileSummary, STATGROUP_LinkerLoad );
 	LLM_SCOPE(ELLMTag::UObject);
+	LLM_SCOPE_BYTAG(UObject_FLinkerLoad);
 
 	if (bHasSerializedPackageFileSummary == false)
 	{
@@ -2018,7 +2163,7 @@ FLinkerLoad::ELinkerStatus FLinkerLoad::FixupImportMap()
 				}
 
 				FCoreRedirectObjectName OldObjectName(GetImportPathName(i)), NewObjectName;
-				ECoreRedirectFlags ObjectRedirectFlags = FCoreRedirects::GetFlagsForTypeName(Import->ClassPackage, Import->ClassName);
+				ECoreRedirectFlags ObjectRedirectFlags = FCoreRedirects::GetFlagsForTypeName(NewClassName.PackageName, NewClassName.ObjectName);
 				const FCoreRedirect* ValueRedirect = nullptr;
 					
 				FCoreRedirects::RedirectNameAndValues(ObjectRedirectFlags, OldObjectName, NewObjectName, &ValueRedirect);
@@ -2359,6 +2504,89 @@ FLinkerLoad::ELinkerStatus FLinkerLoad::ConstructExportsReaders()
 
 #endif // WITH_TEXT_ARCHIVE_SUPPORT
 
+#if WITH_METADATA
+/**
+ * Serializes the meta data.
+ */
+FLinkerLoad::ELinkerStatus FLinkerLoad::SerializeMetaData()
+{
+	DECLARE_SCOPE_CYCLE_COUNTER( TEXT( "FLinkerLoad::SerializeMetaData" ), STAT_LinkerLoad_SerializeMetaData, STATGROUP_LinkerLoad );
+
+	if ( Summary.MetaDataOffset == 0 )
+	{
+		// This package was saved before meta data stored in the package summary
+		return LINKER_Loaded;
+	}
+
+	FMetaData& PackageMetaData = LinkerRoot->GetMetaData();
+
+	if (MetaDataMapIndex == 0)
+	{
+		if (!IsTextFormat())
+		{
+			Seek(Summary.MetaDataOffset);
+		}
+
+		*StructuredArchiveRootRecord << SA_VALUE(TEXT("NumObjectMetaDataMap"), NumObjectMetaDataMap);
+		*StructuredArchiveRootRecord << SA_VALUE(TEXT("NumRootMetaDataMap"), NumRootMetaDataMap);
+	}
+
+	if (MetaDataMapIndex < NumObjectMetaDataMap)
+	{
+		FStructuredArchive::FStream Stream = StructuredArchiveRootRecord->EnterStream(TEXT("ObjectMetaDataMap"));
+		while (MetaDataMapIndex < NumObjectMetaDataMap && !IsTimeLimitExceeded(TEXT("serializing meta data"), 100))
+		{
+			TPair<FSoftObjectPath, TMap<FName, FString>> ObjectMetaData;
+			Stream.EnterElement() << ObjectMetaData;
+
+			// Remap keys if needed
+			TMap<FName, FString>& CurrentMap = ObjectMetaData.Value;
+			for (TMap<FName, FString>::TIterator PairIt(CurrentMap); PairIt; ++PairIt)
+			{
+				const FName OldKey = PairIt.Key();
+				const FName NewKey = FMetaData::GetRemappedKeyName(OldKey);
+				if (NewKey != NAME_None)
+				{
+					const FString Value = PairIt.Value();
+					PairIt.RemoveCurrent();
+					CurrentMap.Add(NewKey, Value);
+					UE_LOG(LogLinker, Verbose, TEXT("Remapping old metadata key '%s' to new key '%s' on object '%s'."), *OldKey.ToString(), *NewKey.ToString(), *ObjectMetaData.Key.ToString());
+				}
+			}
+
+			PackageMetaData.ObjectMetaDataMap.Add(ObjectMetaData.Key, ObjectMetaData.Value);
+			MetaDataMapIndex++;
+		}
+	}
+
+	if ((MetaDataMapIndex >= NumObjectMetaDataMap) && (MetaDataMapIndex < (NumObjectMetaDataMap + NumRootMetaDataMap)))
+	{
+		FStructuredArchive::FStream Stream = StructuredArchiveRootRecord->EnterStream(TEXT("RootMetaDataMap"));
+		while (MetaDataMapIndex < (NumObjectMetaDataMap + NumRootMetaDataMap) && !IsTimeLimitExceeded(TEXT("serializing meta data"), 100))
+		{
+			TPair<FName, FString> RootMetaData;
+			Stream.EnterElement() << RootMetaData;
+
+			// Remap keys if needed
+			const FName OldKey = RootMetaData.Key;
+			const FName NewKey = FMetaData::GetRemappedKeyName(OldKey);
+			if (NewKey != NAME_None)
+			{
+				const FString Value = RootMetaData.Value;
+				RootMetaData = TPair<FName, FString>(NewKey, Value);
+				UE_LOG(LogLinker, Verbose, TEXT("Remapping old metadata key '%s' to new key '%s' on root."), *OldKey.ToString(), *NewKey.ToString());
+			}
+
+			PackageMetaData.RootMetaDataMap.Add(RootMetaData.Key, RootMetaData.Value);
+			MetaDataMapIndex++;
+		}
+	}
+
+	// Return whether we finished this step and it's safe to start with the next.
+	return ((MetaDataMapIndex == (NumObjectMetaDataMap + NumRootMetaDataMap)) && !IsTimeLimitExceeded( TEXT("serializing meta data") )) ? LINKER_Loaded : LINKER_TimedOut;
+}
+#endif
+
 /**
  * Serializes the depends map.
  */
@@ -2376,7 +2604,7 @@ FLinkerLoad::ELinkerStatus FLinkerLoad::SerializeDependsMap()
 
 	if ( Summary.DependsOffset == 0 )
 	{
-		// This package was saved baddly
+		// This package was saved badly
 		return LINKER_Loaded;
 	}
 
@@ -2587,6 +2815,13 @@ FLinkerLoad::ELinkerStatus FLinkerLoad::SerializeThumbnails( bool bForceEnableIn
 				// Load the image data
 				FObjectThumbnail LoadedThumbnail;
 				LoadedThumbnail.Serialize(DataStream.EnterElement());
+
+				if (!LoadedThumbnail.HasValidImageData())
+				{
+					// If we failed to load the thumbnail, stop loading as it might be unsafe
+					// to continue reading the stream.
+					break;
+				}
 
 				// Store the data!
 				ThumbnailMap.Add(CurThumbnailInfo.ObjectFullName, LoadedThumbnail);
@@ -3053,7 +3288,6 @@ void FLinkerLoad::GatherImportDependencies(int32 ImportIndex, TSet<FDependencyRe
 	}
 
 	FUObjectSerializeContext* LoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-	check(LoadContext);
 
 	BeginLoad(LoadContext, TEXT("GatherImportDependencies"));
 
@@ -3257,7 +3491,6 @@ FLinkerLoad::EVerifyResult FLinkerLoad::VerifyImport(int32 ImportIndex)
 
 						// now, fake our Import to be what the redirector pointed to
 						Import.XObject = Redir->DestinationObject;
-						check(CurrentLoadContext);
 						CurrentLoadContext->IncrementImportCount();
 						FLinkerManager::Get().AddLoaderWithNewImports(this);
 					}
@@ -3441,6 +3674,7 @@ bool FLinkerLoad::VerifyImportInner(const int32 ImportIndex, FString& WarningSuf
 	auto LoadImportPackage = [this, ImportIndex](FObjectImport& Import, TOptional<FScopedSlowTask>& SlowTask) -> UPackage*
 	{
 		LLM_SCOPE(ELLMTag::UObject);
+		LLM_SCOPE_BYTAG(UObject_FLinkerLoad);
 
 		// Either this import is a UPackage or it has PackageName set.
 		check(Import.ClassName == NAME_Package || Import.HasPackageName());
@@ -3536,7 +3770,7 @@ bool FLinkerLoad::VerifyImportInner(const int32 ImportIndex, FString& WarningSuf
 			}
 			FPackagePath PackagePathToLoad = FPackagePath::FromPackageNameChecked(PackageToLoad);
 #if WITH_EDITOR
-			FCookLoadScope ResetCookLoadScopeToUnexpected(ECookLoadType::Unexpected);
+			FCookLoadScope ResetCookLoadScopeToUnspecified(ECookLoadType::Unspecified);
 #endif
 
 			Package = LoadPackageInternal(Package, PackagePathToLoad, InternalLoadFlags | LOAD_IsVerifying, this, nullptr /* InReaderOverride */,
@@ -3727,19 +3961,16 @@ bool FLinkerLoad::VerifyImportInner(const int32 ImportIndex, FString& WarningSuf
 #if WITH_EDITOR
 				else
 				{
+					// If we're serializing a redirector's destination object, validate/create the outer package object if it's a missing type. If this import
+					// represents a non-native type object that's no longer valid, this will allow exports of that type to still be serialized to a property bag,
+					// by creating a placeholder type object in its place. This way we won't lose any previously-serialized data for exports missing their type.
 					const FUObjectSerializeContext* SerializeContext = FUObjectThreadContext::Get().GetSerializeContext();
-					if (ensure(SerializeContext))
+					const UObjectRedirector* Redirector = Cast<UObjectRedirector>(SerializeContext->SerializedObject);
+					if (Redirector && Redirector->IsSerializingDestinationObject() && TryCreatePlaceholderClassImport(ImportIndex))
 					{
-						// If we're serializing a redirector's destination object, validate/create the outer package object if it's a missing type. If this import
-						// represents a non-native type object that's no longer valid, this will allow exports of that type to still be serialized to a property bag,
-						// by creating a placeholder type object in its place. This way we won't lose any previously-serialized data for exports missing their type.
-						const UObjectRedirector* Redirector = Cast<UObjectRedirector>(SerializeContext->SerializedObject);
-						if (Redirector && Redirector->IsSerializingDestinationObject() && TryCreatePlaceholderClassImport(ImportIndex))
-						{
-							// We don't need to do a package search for the import below since we've just created it. Return false to signal that there is no failure.
-							check(Import.XObject);
-							return false;
-						}
+						// We don't need to do a package search for the import below since we've just created it. Return false to signal that there is no failure.
+						check(Import.XObject);
+						return false;
 					}
 				}
 #endif
@@ -3954,7 +4185,6 @@ bool FLinkerLoad::VerifyImportInner(const int32 ImportIndex, FString& WarningSuf
 				// except if we are looking for _the_ package...in which case we are looking for TmpPkg, so we are done
 				Import.XObject = TmpPkg;
 				FUObjectSerializeContext* CurrentLoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-				check(CurrentLoadContext);
 				CurrentLoadContext->IncrementImportCount();
 				FLinkerManager::Get().AddLoaderWithNewImports(this);
 				return false;
@@ -4013,7 +4243,6 @@ bool FLinkerLoad::VerifyImportInner(const int32 ImportIndex, FString& WarningSuf
 				{
 					Import.XObject = FindObject;
 					FUObjectSerializeContext* CurrentLoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-					check(CurrentLoadContext);
 					CurrentLoadContext->IncrementImportCount();
 					FLinkerManager::Get().AddLoaderWithNewImports(this);
 				}
@@ -4077,7 +4306,7 @@ UClass* FLinkerLoad::GetExportLoadClass(int32 Index)
 #if WITH_EDITOR
 UClass* FLinkerLoad::TryCreatePlaceholderClassImport(int32 ImportIndex)
 {
-	const bool bAllowPlaceholderImportTypes = UE::FPropertyBagRepository::IsPropertyBagPlaceholderObjectSupportEnabled();
+	const bool bAllowPlaceholderImportTypes = UE::FPropertyBagRepository::IsPropertyBagPlaceholderObjectFeatureEnabled(UE::FPropertyBagRepository::EPlaceholderObjectFeature::ReplaceMissingTypeImportsOnLoad);
 	if (!bAllowPlaceholderImportTypes)
 	{
 		return nullptr;
@@ -4148,52 +4377,45 @@ UClass* FLinkerLoad::TryCreatePlaceholderClassForExport(int32 ExportIndex)
 #if WITH_METADATA
 int32 FLinkerLoad::LoadMetaDataFromExportMap(bool bForcePreload)
 {
-	UMetaData* MetaData = nullptr;
-	int32 MetaDataIndex = INDEX_NONE;
+	UDEPRECATED_MetaData* DeprecatedMetaData = nullptr;
+	int32 DeprecatedMetaDataIndex = INDEX_NONE;
 
 	// Try to find MetaData and load it first as other objects can depend on it.
 	for (int32 ExportIndex = 0; ExportIndex < ExportMap.Num(); ++ExportIndex)
 	{
 		if (ExportMap[ExportIndex].ObjectName == NAME_PackageMetaData && ExportMap[ExportIndex].OuterIndex.IsNull())
 		{
-			MetaData = Cast<UMetaData>(CreateExportAndPreload(ExportIndex, bForcePreload));
-			MetaDataIndex = ExportIndex;
+			DeprecatedMetaData = Cast<UDEPRECATED_MetaData>(CreateExportAndPreload(ExportIndex, bForcePreload));
+			DeprecatedMetaDataIndex = ExportIndex;
 			break;
 		}
 	}
 
 	// If not found then try to use old name and rename.
-	if (MetaDataIndex == INDEX_NONE)
+	if (DeprecatedMetaDataIndex == INDEX_NONE)
 	{
 		for (int32 ExportIndex = 0; ExportIndex < ExportMap.Num(); ++ExportIndex)
 		{
-			if (ExportMap[ExportIndex].ObjectName == *UMetaData::StaticClass()->GetName() && ExportMap[ExportIndex].OuterIndex.IsNull())
+			if (ExportMap[ExportIndex].ObjectName == NAME_MetaData && ExportMap[ExportIndex].OuterIndex.IsNull())
 			{
 				UObject* Object = CreateExportAndPreload(ExportIndex, bForcePreload);
 				Object->Rename(*FName(NAME_PackageMetaData).ToString(), NULL);
 
-				MetaData = Cast<UMetaData>(Object);
-				MetaDataIndex = ExportIndex;
+				DeprecatedMetaData = Cast<UDEPRECATED_MetaData>(Object);
+				DeprecatedMetaDataIndex = ExportIndex;
 				break;
 			}
 		}
 	}
 
-	// Make sure the meta-data is referenced by its package to avoid premature GC
-	if (LinkerRoot)
+	if (LinkerRoot && IsValid(DeprecatedMetaData))
 	{
-		// If we didn't find a MetaData, keep the existing MetaData we may have constructed after previously noticing LoadMetaDataFromExportMap didn't find one
-		if (MetaData)
-		{
-			PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			UE_CLOG(LinkerRoot->MetaData && LinkerRoot->MetaData != MetaData, LogLinker, Warning,
-				TEXT("LoadMetaDataFromExportMap was called after the MetaData was already loaded, and it found a different MetaData. Discarding the previously loaded MetaData."));
-			LinkerRoot->MetaData = MetaData;
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		}
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		LinkerRoot->DeprecatedMetaData = DeprecatedMetaData;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
-	return MetaDataIndex;
+	return DeprecatedMetaDataIndex;
 }
 #endif // WITH_METADATA
 
@@ -4233,11 +4455,9 @@ void FLinkerLoad::LoadAllObjects(bool bForcePreload)
 
 	double StartTime = FPlatformTime::Seconds();
 
-	// MetaData object index in this package.
-	int32 MetaDataIndex = INDEX_NONE;
-
 #if WITH_METADATA
-	MetaDataIndex = LoadMetaDataFromExportMap(bForcePreload);
+	// MetaData object index in this package.
+	int32 DeprecatedMetaDataIndex = LoadMetaDataFromExportMap(bForcePreload);
 #endif // WITH_METADATA
 	
 #if USE_STABLE_LOCALIZATION_KEYS
@@ -4263,10 +4483,13 @@ void FLinkerLoad::LoadAllObjects(bool bForcePreload)
 			SlowTask->EnterProgressFrame(1);
 		}
 #endif
-		if (ExportIndex == MetaDataIndex)
+
+#if WITH_METADATA
+		if (ExportIndex == DeprecatedMetaDataIndex)
 		{
 			continue;
 		}
+#endif
 
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 		// this is here to prevent infinite recursion; if IsExportBeingResolved() 
@@ -4343,8 +4566,6 @@ UObject* FLinkerLoad::ResolveResource(FPackageIndex Index)
 	return IndexToObject(Index);
 }
 
-// Find the index of a specified object without regard to specific package.
-///@todo - this function is only used through FLinkerLoad::Create to perform package conform compatibility, which is deprecated.
 int32 FLinkerLoad::FindExportIndex( FName ClassName, FName ClassPackage, FName ObjectName, FPackageIndex ExportOuterIndex )
 {
 	int32 iHash = GetHashBucket( ObjectName );
@@ -4398,99 +4619,6 @@ int32 FLinkerLoad::FindExportIndex( FName ClassName, FName ClassPackage, FName O
 	return INDEX_NONE;
 }
 
-UObject* FLinkerLoad::Create( UClass* ObjectClass, FName ObjectName, UObject* Outer, uint32 InLoadFlags, bool Checked )
-{
-	// We no longer handle a NULL outer, which used to mean look in any outer, but we need fully qualified names now
-	// The other case where this was NULL is if you are calling StaticLoadObject on the top-level package, but
-	// you should be using LoadPackage. If for some weird reason you need to load the top-level package with this,
-	// then I believe you'd want to set OuterIndex to 0 when Outer is NULL, but then that could get confused with
-	// loading A.A (they both have OuterIndex of 0, according to Ron)
-	check(Outer);
-
-	int32 OuterIndex = INDEX_NONE;
-
-	// if the outer is the outermost of the package, then we want OuterIndex to be 0, as objects under the top level
-	// will have an OuterIndex to 0
-	if (Outer == Outer->GetOutermost())
-	{
-		OuterIndex = 0;
-	}
-	// otherwise get the linker index of the outer to be the outer index that we look in
-	else
-	{
-		OuterIndex = Outer->GetLinkerIndex();
-		// we _need_ the linker index of the outer to look in, which means that the outer must have been actually 
-		// loaded off disk, and not just CreatePackage'd
-		check(OuterIndex != INDEX_NONE);
-	}
-
-	FPackageIndex OuterPackageIndex;
-
-	if (OuterIndex)
-	{
-		OuterPackageIndex = FPackageIndex::FromExport(OuterIndex);
-	}
-
-	int32 Index = FindExportIndex(ObjectClass->GetFName(), ObjectClass->GetOuter()->GetFName(), ObjectName, OuterPackageIndex);
-	if (Index != INDEX_NONE)
-	{
-		return (InLoadFlags & LOAD_Verify) ? INVALID_OBJECT : CreateExport(Index);
-	}
-
-	// since we didn't find it, see if we can find an object redirector with the same name
-	// Are we allowed to follow redirects?
-	if( !( InLoadFlags & LOAD_NoRedirects ) )
-	{
-		Index = FindExportIndex(UObjectRedirector::StaticClass()->GetFName(), NAME_CoreUObject, ObjectName, OuterPackageIndex);
-		if (Index == INDEX_NONE)
-		{
-			Index = FindExportIndex(UObjectRedirector::StaticClass()->GetFName(), GLongCoreUObjectPackageName, ObjectName, OuterPackageIndex);
-		}
-
-		// if we found a redirector, create it, and move on down the line
-		if (Index != INDEX_NONE)
-		{
-			// create the redirector,
-			UObjectRedirector* Redir = (UObjectRedirector*)CreateExport(Index);
-			Preload(Redir);
-			// if we found what it was point to, then return it
-			if (Redir->DestinationObject && Redir->DestinationObject->IsA(ObjectClass))
-			{
-				// and return the object we are being redirected to
-				return Redir->DestinationObject;
-			}
-		}
-	}
-
-
-// Set this to 1 to find nonqualified names anyway
-#define FIND_OBJECT_NONQUALIFIED 0
-// Set this to 1 if you want to see what it would have found previously. This is useful for fixing up hundreds
-// of now-illegal references in script code.
-#define DEBUG_PRINT_NONQUALIFIED_RESULT 1
-
-#if DEBUG_PRINT_NONQUALIFIED_RESULT || FIND_OBJECT_NONQUALIFIED
-	Index = FindExportIndex(ObjectClass->GetFName(), ObjectClass->GetOuter()->GetFName(), ObjectName, FPackageIndex::FromImport(0));// this is very not legit to be passing INDEX_NONE into this function to mean "ignore"
-	if (Index != INDEX_NONE)
-	{
-#if DEBUG_PRINT_NONQUALIFIED_RESULT
-		UE_ASSET_LOG(LogLinker, Warning, PackagePath, TEXT("Using a non-qualified name (would have) found: %s"), *GetExportFullName(Index));
-#endif
-#if FIND_OBJECT_NONQUALIFIED
-		return (InLoadFlags & LOAD_Verify) ? INVALID_OBJECT : CreateExport(Index);
-#endif
-	}
-#endif
-
-
-	// if we are checking for failure cases, and we failed, throw an error
-	if( Checked )
-	{
-		UE_ASSET_LOG(LogLinker, Warning, PackagePath, TEXT("%s %s not found for creation"), *ObjectClass->GetName(), *ObjectName.ToString());
-	}
-	return NULL;
-}
-
 /**
  * Serialize the object data for the specified object from the unreal package file.  Loads any
  * additional resources required for the object to be in a valid state to receive the loaded
@@ -4517,8 +4645,6 @@ void FLinkerLoad::Preload( UObject* Object )
 	// Preload the object if necessary.
 	if (Object->HasAnyFlags(RF_NeedLoad))
 	{
-		FUObjectSerializeContext* CurrentLoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-
 		if (Object->GetLinker() == this)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(FLinkerLoad::Preload);
@@ -4527,7 +4653,8 @@ void FLinkerLoad::Preload( UObject* Object )
 #endif // LOADTIMEPROFILERTRACE_ENABLED
 
 			UClass* Cls = Cast<UClass>(Object);
-			checkf(!GEventDrivenLoaderEnabled || !bLockoutLegacyOperations || !EVENT_DRIVEN_ASYNC_LOAD_ACTIVE_AT_RUNTIME, TEXT("Invalid call to FLinkerLoad::Preload while using the EDL. '%d' should have been reported via GetPreloadDependencies instead."), *Object->GetPathName());
+			checkf(!GEventDrivenLoaderEnabled || !bLockoutLegacyOperations || !EVENT_DRIVEN_ASYNC_LOAD_ACTIVE_AT_RUNTIME,
+				TEXT("Invalid call to FLinkerLoad::Preload while using the EDL. '%s' should have been reported via GetPreloadDependencies instead."), *Object->GetPathName());
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 			bool const bIsNonNativeObject = !Object->GetOutermost()->HasAnyPackageFlags(PKG_CompiledIn);
 			// we can determine that this is a blueprint class/struct by checking if it 
@@ -4601,13 +4728,17 @@ void FLinkerLoad::Preload( UObject* Object )
 #if WITH_EDITOR
 				// for placeholder objects that have no explicit type, we only want to serialize the TPS stream
 				bool bSerializeOnlyScriptProperties = false;
+				const bool bDoesSavedClassMatchActualClass = DoesSavedClassMatchActualClass(ExportIndex);
 				FGuardValue_Bitfield(bIsLoadingToPropertyBagObject, UE::FPropertyBagRepository::IsPropertyBagPlaceholderObject(Object));
-				if (bIsLoadingToPropertyBagObject && UEVer() >= EUnrealEngineObjectUE5Version::SCRIPT_SERIALIZATION_OFFSET)
+				if (UEVer() >= EUnrealEngineObjectUE5Version::SCRIPT_SERIALIZATION_OFFSET)
 				{
-					// note: script start/end offsets are relative to the export's offset in the file
-					StartPos += Export.ScriptSerializationStartOffset;
-					ExpectedSerialSize = Export.ScriptSerializationEndOffset;
-					bSerializeOnlyScriptProperties = true;	// signals that we can safely narrow the load to SerializeScriptProperties()
+					if (bIsLoadingToPropertyBagObject || !bDoesSavedClassMatchActualClass)
+					{
+						// note: script start/end offsets are relative to the export's offset in the file
+						StartPos += Export.ScriptSerializationStartOffset;
+						ExpectedSerialSize = Export.ScriptSerializationEndOffset - Export.ScriptSerializationStartOffset;
+						bSerializeOnlyScriptProperties = true;	// signals that we can safely narrow the load to SerializeScriptProperties()
+					}
 				}
 #endif
 				// move to the position in the file where this object's data
@@ -4653,8 +4784,7 @@ void FLinkerLoad::Preload( UObject* Object )
 						ESoftObjectPathSerializeType::AlwaysSerialize);
 #endif
 
-					// Toggle support for IDOs
-					UE::FScopedIDOSerializationContext IDOLoadContext(Object, *this);
+					UE::FScopedObjectSerializeContext ObjectSerializeScope(Object, *this);
 
 					if (Object->HasAnyFlags(RF_ClassDefaultObject))
 					{
@@ -4681,11 +4811,6 @@ void FLinkerLoad::Preload( UObject* Object )
 							return;
 						}
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
-						
-						check(CurrentLoadContext);
-						// Maintain the current SerializedObject.
-						UObject* PrevSerializedObject = CurrentLoadContext->SerializedObject;
-						CurrentLoadContext->SerializedObject = Object;
 
 #if WITH_EDITOR && WITH_TEXT_ARCHIVE_SUPPORT
 						if (IsTextFormat())
@@ -4710,26 +4835,18 @@ void FLinkerLoad::Preload( UObject* Object )
 						}
 
 						Object->SetFlags(RF_LoadCompleted);
-						CurrentLoadContext->SerializedObject = PrevSerializedObject;
 					}
 					else
 					{
-
 #if WITH_EDITOR
 						static const FName NAME_UObjectSerialize = FName(TEXT("UObject::Serialize, Name, ClassName"));
 						FArchive::FScopeAddDebugData P(*this, NAME_UObjectSerialize);
 						FArchive::FScopeAddDebugData N(*this, Object->GetFName());
 						FArchive::FScopeAddDebugData C(*this, Object->GetClass()->GetFName());
-#endif
-						check(CurrentLoadContext);
-#if WITH_EDITOR
+
 						SCOPED_LOADTIMER_TEXT(*WriteToString<128>(GetClassTraceScope(Object), TEXTVIEW("_LoadSerialize")));
 						TRACE_CPUPROFILER_EVENT_SCOPE_TEXT_ON_CHANNEL(*Object->GetFullName(), AssetLoadTimeChannel);
 #endif
-
-						// Maintain the current SerializedObject.
-						UObject* PrevSerializedObject = CurrentLoadContext->SerializedObject;
-						CurrentLoadContext->SerializedObject = Object;
 
 #if WITH_EDITOR && WITH_TEXT_ARCHIVE_SUPPORT
 						if (IsTextFormat())
@@ -4775,7 +4892,6 @@ void FLinkerLoad::Preload( UObject* Object )
 						check(!bIsSerializingScriptProperties);
 #endif
 						Object->SetFlags(RF_LoadCompleted);
-						CurrentLoadContext->SerializedObject = PrevSerializedObject;
 					}
 				}
 
@@ -4910,8 +5026,7 @@ void FLinkerLoad::Preload( UObject* Object )
 				{
 					Object->SetFlags(RF_NeedPostLoad|RF_WasLoaded);
 					check(LinkerRoot && LinkerRoot == Object->GetOutermost());
-					check(CurrentLoadContext);
-					CurrentLoadContext->AddLoadedObject(Object);
+					FUObjectThreadContext::Get().GetSerializeContext()->AddLoadedObject(Object);
 				}
 			}
 		}
@@ -5001,7 +5116,7 @@ static FString GetPackageObjectFullName(FLinkerLoad* Linker, const FPackageIndex
 
 bool FLinkerLoad::IsPackageReferenceAllowed(UPackage* InPackage)
 {
-	if (InPackage && !InPackage->IsExternallyReferenceable())
+	if (InPackage && (InPackage->GetAssetAccessSpecifier() == EAssetAccessSpecifier::Private))
 	{
 #if WITH_EDITOR
 		// Package loaded for diff is not always in its original location (usually in /Temp/) 
@@ -5009,8 +5124,8 @@ bool FLinkerLoad::IsPackageReferenceAllowed(UPackage* InPackage)
 		if ((LoadFlags & LOAD_ForDiff) == 0)
 #endif //if WITH_EDITOR
 		{
-			FName MountPointName = FPackageName::GetPackageMountPoint(LinkerRoot->GetName());
-			FName ImportMountPointName = FPackageName::GetPackageMountPoint(InPackage->GetName());
+			FName MountPointName = FPackageName::GetPackageMountPoint(FNameBuilder(LinkerRoot->GetFName()).ToView());
+			FName ImportMountPointName = FPackageName::GetPackageMountPoint(FNameBuilder(InPackage->GetFName()).ToView());
 			if (MountPointName != ImportMountPointName)
 			{
 				return false;
@@ -5136,7 +5251,7 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 					&& Export.SuperIndex.IsImport())
 				{
 					const UClass* AsClass = dynamic_cast<UClass*>(SuperStruct);
-					if (AsClass && !AsClass->ClassDefaultObject)
+					if (AsClass && !AsClass->GetDefaultObject(false))
 					{
 						check(!GEventDrivenLoaderEnabled || !EVENT_DRIVEN_ASYNC_LOAD_ACTIVE_AT_RUNTIME);
 						SuperStruct->SetFlags(RF_NeedLoad);
@@ -5168,7 +5283,6 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 			// will find and return an existing object if one exists and only create a new one if there doesn't.
 			Export.Object = CreatePackage( *Export.ObjectName.ToString() );
 			check(Export.Object);
-			check(CurrentLoadContext);
 			CurrentLoadContext->IncrementForcedExportCount();
 			FLinkerManager::Get().AddLoaderWithForcedExports(this);
 		}
@@ -5326,7 +5440,6 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 			// Mark that we need to dissociate forced exports later on if we are a forced export.
 			if (Export.bForcedExport)
 			{
-				check(CurrentLoadContext);
 				CurrentLoadContext->IncrementForcedExportCount();
 				FLinkerManager::Get().AddLoaderWithForcedExports(this);
 			}
@@ -5341,7 +5454,6 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 
 				// If this object was allocated but never loaded (components created by a constructor) make sure it gets loaded
 				// Don't do this for any packages that have previously fully loaded as they may have in memory changes
-				check(CurrentLoadContext);
 				CurrentLoadContext->AddLoadedObject(Export.Object);
 				if (!Export.Object->HasAnyFlags(RF_LoadCompleted) && (!LinkerRoot->IsFullyLoaded() || IsBlueprintFinalizationPending()))
 				{
@@ -5373,7 +5485,6 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 				LoadClass = UObjectRedirector::StaticClass();
 				// Create new import for UObjectRedirector class
 				FObjectImport& RedirectorImport = ImportMap.Emplace_GetRef(UObjectRedirector::StaticClass());
-				check(CurrentLoadContext);
 				CurrentLoadContext->IncrementImportCount();
 				FLinkerManager::Get().AddLoaderWithNewImports(this);				
 				Export.ClassIndex = FPackageIndex::FromImport(ImportMap.Num() - 1);
@@ -5387,9 +5498,24 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 
 		if (ActualObjectWithTheName && !ActualObjectWithTheName->GetClass()->IsChildOf(LoadClass))
 		{
-			UE_ASSET_LOG(LogLinker, Error, PackagePath, TEXT("Failed import: class '%s' name '%s' outer '%s'. There is another object (of '%s' class) at the path."),
-				*LoadClass->GetName(), *Export.ObjectName.ToString(), *ThisParent->GetName(), *ActualObjectWithTheName->GetClass()->GetName());
-			return NULL;
+			if(UEVer() >= EUnrealEngineObjectUE5Version::SCRIPT_SERIALIZATION_OFFSET)
+			{
+				UE_ASSET_LOG(LogLinker, Log, PackagePath, TEXT("Object changed type on load: %s had class %s but is now %s"),
+					*ActualObjectWithTheName->GetPathName(), *LoadClass->GetPathName(), *ActualObjectWithTheName->GetClass()->GetPathName());
+				// native code created a new object with the same name but a different class, lets load on top of that object:
+				Export.Object = ActualObjectWithTheName;
+				Export.Object->SetLinker(this, Index);
+				Export.Object->SetFlags(RF_NeedLoad|RF_NeedPostLoad|RF_NeedPostLoadSubobjects|RF_WasLoaded);
+				CurrentLoadContext->AddLoadedObject(Export.Object);
+				return ActualObjectWithTheName;
+			}
+			else
+			{
+				UE_ASSET_LOG(LogLinker, Error, PackagePath, TEXT("Failed import: class '%s' name '%s' outer '%s'. There is another object (of '%s' class) at the path."),
+					*LoadClass->GetName(), *Export.ObjectName.ToString(), *ThisParent->GetName(), *ActualObjectWithTheName->GetClass()->GetName());
+				return NULL;
+	
+			}
 		}
 
 		// Create the export object, marking it with the appropriate flags to
@@ -5560,7 +5686,6 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 				// so add the object to the list of objects that need to be loaded, which will be processed
 				// in EndLoad()
 				Export.Object->SetLinker( this, Index );
-				check(CurrentLoadContext);
 				CurrentLoadContext->AddLoadedObject(Export.Object);
 			}
 		}
@@ -5602,7 +5727,7 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 						// fully regenerated before another (there is no changing 
 						// that); so dependencies need to be recompiled later (with
 						// all the regenerated classes in place)
-						FScopedClassDependencyGather DependencyHelper(ClassObject, FUObjectThreadContext::Get().GetSerializeContext());
+						FScopedClassDependencyGather DependencyHelper(ClassObject, CurrentLoadContext);
 #endif //WITH_EDITOR
 
 						ClassObject->Bind();
@@ -5625,7 +5750,6 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 			// Mark that we need to dissociate forced exports later on.
 			if( Export.bForcedExport )
 			{
-				check(CurrentLoadContext);
 				CurrentLoadContext->IncrementForcedExportCount();
 				FLinkerManager::Get().AddLoaderWithForcedExports(this);
 			}
@@ -5772,7 +5896,6 @@ UObject* FLinkerLoad::CreateImport( int32 Index )
 						{
 							// Associate import and indicate that we associated an import for later cleanup.
 							Import.XObject = FindObject;
-							check(CurrentLoadContext);
 							CurrentLoadContext->IncrementImportCount();
 							FLinkerManager::Get().AddLoaderWithNewImports(this);
 						}
@@ -5822,7 +5945,6 @@ UObject* FLinkerLoad::CreateImport( int32 Index )
 					}
 				}
 #endif
-				check(CurrentLoadContext);
 				CurrentLoadContext->IncrementImportCount();
 				FLinkerManager::Get().AddLoaderWithNewImports(this);
 			}
@@ -6045,7 +6167,6 @@ void FLinkerLoad::Detach()
 	if (!FPlatformProperties::HasEditorOnlyData())
 	{
 		FUObjectSerializeContext* CurrentLoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-		check(CurrentLoadContext);
 		CurrentLoadContext->RemoveDelayedLinkerClosePackage(this);
 	}
 
@@ -6163,13 +6284,20 @@ FArchive& FLinkerLoad::operator<<( UObject*& Object )
 #if WITH_EDITOR
 	if (Object && UE::FPropertyBagRepository::IsPropertyBagPlaceholderObject(Object))
 	{
-		const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(GetSerializedProperty());
-		if (!ObjectProperty || !Object->GetClass()->IsChildOf(ObjectProperty->PropertyClass))
+		if (UE::FPropertyBagRepository::IsPropertyBagPlaceholderObjectFeatureEnabled(UE::FPropertyBagRepository::EPlaceholderObjectFeature::SerializeExportReferencesOnLoad))
 		{
-			// This is needed because the pointer's type is checked only at compile time, which may not match the property
-			// bag placeholder object's type at runtime, and so we can't allow it to be dereferenced as the wrong base type.
-			// Note: These currently won't be discovered for replacement at reinstancing time, so it will remain set to NULL.
-			UE_LOG(LogLinker, Warning, TEXT("Serializing reference to \"%s\" as NULL to ensure type safety."), *Object->GetPathName());
+			const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(GetSerializedProperty());
+			if (!ObjectProperty || !Object->GetClass()->IsChildOf(ObjectProperty->PropertyClass))
+			{
+				// This is needed because the pointer's type is checked only at compile time, which may not match the property
+				// bag placeholder object's type at runtime, and so we can't allow it to be dereferenced as the wrong base type.
+				// Note: These currently won't be discovered for replacement at reinstancing time, so it will remain set to NULL.
+				UE_LOG(LogLinker, Warning, TEXT("Serializing reference to \"%s\" as NULL to ensure type safety."), *Object->GetPathName());
+				Object = nullptr;
+			}
+		}
+		else
+		{
 			Object = nullptr;
 		}
 	}
@@ -6190,20 +6318,27 @@ FArchive& FLinkerLoad::operator<<(FObjectPtr& ObjectPtr)
 		// Note: References to placeholder objects cannot resolve to it if the underlying pointer type is unsafe.
 		if (ResolvedObject && UE::FPropertyBagRepository::IsPropertyBagPlaceholderObject(ResolvedObject))
 		{
-			const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(GetSerializedProperty());
-			if (!ObjectProperty || !ResolvedObject->GetClass()->IsChildOf(ObjectProperty->PropertyClass))
+			if (UE::FPropertyBagRepository::IsPropertyBagPlaceholderObjectFeatureEnabled(UE::FPropertyBagRepository::EPlaceholderObjectFeature::SerializeExportReferencesOnLoad))
 			{
+				const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(GetSerializedProperty());
+				if (!ObjectProperty || !ResolvedObject->GetClass()->IsChildOf(ObjectProperty->PropertyClass))
+				{
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE && UE_WITH_OBJECT_HANDLE_TYPE_SAFETY
-				// If type safety features are enabled, create a packed reference mapping for the placeholder-typed object.
-				// This resolves to NULL on access since the reference can't be cast to a pointer bound to its original type.
-				// However, the underlying value (when serialized) will always resolve to the placeholder object (e.g. for GC).
-				return FObjectPtr({ UE::CoreUObject::Private::MakePackedObjectRef(ResolvedObject).EncodedRef });
+					// If type safety features are enabled, create a packed reference mapping for the placeholder-typed object.
+					// This resolves to NULL on access since the reference can't be cast to a pointer bound to its original type.
+					// However, the underlying value (when serialized) will always resolve to the placeholder object (e.g. for GC).
+					return FObjectPtr({ UE::CoreUObject::Private::MakePackedObjectRef(ResolvedObject).EncodedRef });
 #else
-				// If type safety features are disabled, serialize it as an unsafe reference to a placeholder-typed object.
-				// Note: Similar to hard references above, this means we won't find it for replacement at reinstancing time.
-				UE_LOG(LogLinker, Warning, TEXT("Serializing reference to \"%s\" as NULL to ensure type safety. This will lead to data loss if the referencing object is saved."), *ResolvedObject->GetPathName());
-				ResolvedObject = nullptr;
+					// If type safety features are disabled, serialize it as an unsafe reference to a placeholder-typed object.
+					// Note: Similar to hard references above, this means we won't find it for replacement at reinstancing time.
+					UE_LOG(LogLinker, Warning, TEXT("Serializing reference to \"%s\" as NULL to ensure type safety. This will lead to data loss if the referencing object is saved."), *ResolvedObject->GetPathName());
+					ResolvedObject = nullptr;
 #endif
+				}
+			}
+			else
+			{
+				ResolvedObject = nullptr;
 			}
 		}
 #endif
@@ -6284,22 +6419,25 @@ void FLinkerLoad::BadNameIndexError(int32 NameIndex)
  */
 void FLinkerLoad::MarkScriptSerializationStart( const UObject* Obj )
 {
+#if WITH_EDITOR
+	bIsSerializingScriptProperties = true;
+#endif
 	if (Obj && Obj->GetLinker() == this)
 	{
-#if WITH_EDITOR
-		bIsSerializingScriptProperties = true;
-#endif
 		int32 Index = Obj->GetLinkerIndex();
 		if (ExportMap.IsValidIndex(Index))
 		{
 			FObjectExport& Export = ExportMap[Index];
+			const int64 RelativeSerialOffset = Tell() - Export.SerialOffset;
 			if (!UseUnversionedPropertySerialization() && UEVer() >= EUnrealEngineObjectUE5Version::SCRIPT_SERIALIZATION_OFFSET)
 			{
-				checkf(Export.ScriptSerializationStartOffset == (Tell() - Export.SerialOffset), TEXT("Serialized script property start offset does not match offset during deserialization"));
+				checkf(Export.ScriptSerializationStartOffset == RelativeSerialOffset,
+					TEXT("Serialized script property start offset %" INT64_FMT " does not match offset during deserialization %" INT64_FMT " for object %s in %s."),
+					Export.ScriptSerializationStartOffset, RelativeSerialOffset, *Export.ObjectName.ToString(), *LinkerRoot->GetName());
 			}
 			else
 			{
-				Export.ScriptSerializationStartOffset = Tell() - Export.SerialOffset;
+				Export.ScriptSerializationStartOffset = RelativeSerialOffset;
 			}
 		}
 	}
@@ -6310,22 +6448,25 @@ void FLinkerLoad::MarkScriptSerializationStart( const UObject* Obj )
  */
 void FLinkerLoad::MarkScriptSerializationEnd( const UObject* Obj )
 {
+#if WITH_EDITOR
+	bIsSerializingScriptProperties = false;
+#endif
 	if (Obj && Obj->GetLinker() == this)
 	{
-#if WITH_EDITOR
-		bIsSerializingScriptProperties = false;
-#endif
 		int32 Index = Obj->GetLinkerIndex();
 		if (ExportMap.IsValidIndex(Index))
 		{
 			FObjectExport& Export = ExportMap[Index];
+			const int64 RelativeSerialOffset = Tell() - Export.SerialOffset;
 			if (!UseUnversionedPropertySerialization() && UEVer() >= EUnrealEngineObjectUE5Version::SCRIPT_SERIALIZATION_OFFSET)
 			{
-				checkf(Export.ScriptSerializationEndOffset == (Tell() - Export.SerialOffset), TEXT("Serialized script property end offset does not match offset during deserialization"));
+				checkf(Export.ScriptSerializationEndOffset == RelativeSerialOffset,
+					TEXT("Serialized script property end offset %" INT64_FMT " does not match offset during deserialization %" INT64_FMT " for object %s in %s."),
+					Export.ScriptSerializationEndOffset, RelativeSerialOffset, *Export.ObjectName.ToString(), *LinkerRoot->GetName());
 			}
 			else
 			{
-				Export.ScriptSerializationEndOffset = Tell() - Export.SerialOffset;
+				Export.ScriptSerializationEndOffset = RelativeSerialOffset;
 			}
 		}
 	}
@@ -6454,7 +6595,6 @@ UObject* FLinkerLoad::GetArchetypeFromLoader(const UObject* Obj)
 	if (GEventDrivenLoaderEnabled)
 	{
 		FUObjectSerializeContext* CurrentLoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-		check(CurrentLoadContext);
 		check(!TemplateForGetArchetypeFromLoader || CurrentLoadContext->SerializedObject == Obj);
 		return TemplateForGetArchetypeFromLoader;
 	}
@@ -6776,6 +6916,38 @@ void FLinkerLoad::ReplaceExportIndexes(const FPackageIndex& OldIndex, const FPac
 	}
 }
 
+bool FLinkerLoad::DoesSavedClassMatchActualClass(int32 ExportIndex) const
+{
+	const FObjectExport& Export = ExportMap[ExportIndex];
+	check(Export.Object);
+	FPackageIndex ClassIndex = Export.ClassIndex;
+	const UClass* LoadClass = Cast<UClass>(GetCurrentObjectAtIndex(ClassIndex));
+
+	if(!LoadClass)
+	{
+		return false;
+	}
+	
+	return Export.Object->GetClass()->IsChildOf(LoadClass);
+}
+
+const UObject* FLinkerLoad::GetCurrentObjectAtIndex(FPackageIndex ObjectIndex) const
+{
+	if (ObjectIndex.IsNull())
+	{
+		return nullptr;
+	}
+
+	if (ObjectIndex.IsImport())
+	{
+		return ImportMap[ObjectIndex.ToImport()].XObject;
+	}
+	else
+	{
+		return ExportMap[ObjectIndex.ToExport()].Object;
+	}
+}
+
 void FLinkerLoad::FixupDuplicateExports()
 {
 	// We need to operate on copy to avoid incorrect indexes after sorting
@@ -7034,16 +7206,6 @@ void FLinkerLoad::SetPreloadingEnabled(bool bEnabled)
 {
 	bPreloadingEnabled = bEnabled;
 }
-bool FLinkerLoad::TryGetPreloadedLoader(FArchive*& OutLoader, const TCHAR* FileName)
-{
-	FOpenPackageResult Result;
-	if (IPackageResourceManager::TryTakePreloadableArchive(FPackagePath::FromLocalPath(FileName), Result))
-	{
-		OutLoader = Result.Archive.Release();
-		return true;
-	}
-	return false;
-}
 
 bool FLinkerLoad::TryGetPreloadedLoader(const FPackagePath& InPackagePath, FOpenPackageResult& OutResult)
 {
@@ -7191,22 +7353,6 @@ bool FLinkerLoad::SerializeBulkData(FBulkData& BulkData, const FBulkDataSerializ
 	}
 
 	return true;
-}
-
-bool FLinkerLoad::ShouldSkipProperty(const FProperty* InProperty) const
-{
-	if (bSkipKnownProperties)
-	{
-#if WITH_METADATA
-		static const FName NAME_IsLooseMetadata(ANSITEXTVIEW("IsLoose"));
-		static const FName NAME_ContainsLoosePropertiesMetadata(ANSITEXTVIEW("ContainsLooseProperties"));
-		if (!InProperty->GetBoolMetaData(NAME_IsLooseMetadata) && !InProperty->GetBoolMetaData(NAME_ContainsLoosePropertiesMetadata))
-#endif // WITH_METADATA
-		{
-			return true;
-		}
-	}
-	return FArchiveUObject::ShouldSkipProperty(InProperty);
 }
 
 void FLinkerLoad::SerializeBulkMeta(UE::BulkData::Private::FBulkMetaData& Meta, FBulkDataCookedIndex& CookedIndex, int64& DuplicateSerialOffset, int32 ElementSize)

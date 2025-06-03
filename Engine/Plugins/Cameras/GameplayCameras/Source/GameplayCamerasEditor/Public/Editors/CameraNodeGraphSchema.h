@@ -2,11 +2,18 @@
 
 #pragma once
 
+#include "Compat/EditorCompat.h"
+#include "Core/CameraObjectInterface.h"
+#include "Core/CameraObjectInterfaceParameterDefinition.h"
+#include "EdGraph/EdGraphPin.h"
+#include "Editors/CameraNodeGraphPinColors.h"
 #include "Editors/ObjectTreeGraphSchema.h"
 
 #include "CameraNodeGraphSchema.generated.h"
 
 class UCameraNode;
+class UCameraObjectInterfaceParameterBase;
+class UCameraObjectInterfaceParameterGraphNode;
 struct FObjectTreeGraphConfig;
 
 /**
@@ -20,23 +27,37 @@ class UCameraNodeGraphSchema : public UObjectTreeGraphSchema
 public:
 
 	static const FName PC_CameraParameter;			// A camera parameter pin.
+	static const FName PC_CameraVariableReference;	// A variable reference pin.
+	static const FName PC_CameraContextData;		// A context data pin.
 
-	FObjectTreeGraphConfig BuildGraphConfig() const;
+	UCameraNodeGraphSchema(const FObjectInitializer& ObjInit);
+
+	UCameraObjectInterfaceParameterGraphNode* CreateInterfaceParameterNode(UEdGraph* InGraph, UCameraObjectInterfaceParameterBase* InterfaceParameter) const;
 
 protected:
 
 	// UEdGraphSchema interface.
 	virtual void GetGraphContextActions(FGraphContextMenuBuilder& ContextMenuBuilder) const override;
 	virtual const FPinConnectionResponse CanCreateConnection(const UEdGraphPin* A, const UEdGraphPin* B) const override;
+	virtual bool OnTryCreateCustomConnection(UEdGraphPin* A, UEdGraphPin* B) const;
+	virtual bool OnBreakCustomPinLinks(UEdGraphPin& TargetPin) const;
+	virtual bool OnBreakSingleCustomPinLink(UEdGraphPin* SourcePin, UEdGraphPin* TargetPin) const;
+	virtual FLinearColor GetPinTypeColor(const FEdGraphPinType& PinType) const override;
+	virtual bool SafeDeleteNodeFromGraph(UEdGraph* Graph, UEdGraphNode* Node) const override;
 
 	// UObjectTreeGraphSchema interface.
 	virtual void CollectAllObjects(UObjectTreeGraph* InGraph, TSet<UObject*>& OutAllObjects) const override;
 	virtual void OnCreateAllNodes(UObjectTreeGraph* InGraph, const FCreatedNodes& InCreatedNodes) const override;
-	virtual void OnAddConnectableObject(UObjectTreeGraph* InGraph, UObjectTreeGraphNode* InNewNode) const override;
-	virtual void OnRemoveConnectableObject(UObjectTreeGraph* InGraph, UObjectTreeGraphNode* InRemovedNode) const override;
-	virtual bool OnApplyConnection(UEdGraphPin* A, UEdGraphPin* B, FDelayedPinActions& Actions) const override;
-	virtual bool OnApplyDisconnection(UEdGraphPin* TargetPin, FDelayedPinActions& Actions, bool bIsReconnecting) const override;
-	virtual bool OnApplyDisconnection(UEdGraphPin* SourcePin, UEdGraphPin* TargetPin, FDelayedPinActions& Actions) const override;
+
+protected:
+
+	void BuildBaseGraphConfig(FObjectTreeGraphConfig& OutGraphConfig) const;
+
+private:
+
+	UEdGraphPin* FindPin(UEdGraphNode* InNode, const FName& InPinName, const FName& InPinCategoryName) const;
+
+	UE::Cameras::FCameraNodeGraphPinColors PinColors;
 };
 
 /**
@@ -49,13 +70,9 @@ struct FCameraNodeGraphSchemaAction_NewInterfaceParameterNode : public FEdGraphS
 
 public:
 
-	/** The camera node being driven by the camera rig parameter. */
+	/** The new parameter's definition. */
 	UPROPERTY()
-	TObjectPtr<UCameraNode> Target;
-
-	/** The property on the target camera node being driven by the camera rig parameter. */
-	UPROPERTY()
-	FName TargetPropertyName;
+	FCameraObjectInterfaceParameterDefinition ParameterDefinition;
 
 public:
 
@@ -66,7 +83,28 @@ public:
 
 	// FEdGraphSchemaAction interface.
 	static FName StaticGetTypeId() { static FName Type("FCameraNodeGraphSchemaAction_NewInterfaceParameterNode"); return Type; }
-	virtual FName GetTypeId() const override { return StaticGetTypeId(); } 
-	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode = true) override;
+	virtual FName GetTypeId() const override { return StaticGetTypeId(); }
+	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, FPerformGraphActionLocation Location, bool bSelectNewNode = true) override;
+};
+
+USTRUCT()
+struct FCameraNodeGraphSchemaAction_AddInterfaceParameterNode : public FEdGraphSchemaAction
+{
+	GENERATED_BODY()
+	
+	UPROPERTY()
+	TObjectPtr<UCameraObjectInterfaceParameterBase> InterfaceParameter;
+
+public:
+	
+	FCameraNodeGraphSchemaAction_AddInterfaceParameterNode();
+	FCameraNodeGraphSchemaAction_AddInterfaceParameterNode(FText InNodeCategory, FText InMenuDesc, FText InToolTip, const int32 InGrouping = 0, FText InKeywords = FText());
+
+public:
+
+	// FEdGraphSchemaAction interface.
+	static FName StaticGetTypeId() { static FName Type("FCameraNodeGraphSchemaAction_AddInterfaceParameterNode"); return Type; }
+	virtual FName GetTypeId() const override { return StaticGetTypeId(); }
+	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, FPerformGraphActionLocation Location, bool bSelectNewNode = true) override;
 };
 

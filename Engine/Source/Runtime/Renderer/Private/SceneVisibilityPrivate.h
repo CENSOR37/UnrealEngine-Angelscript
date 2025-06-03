@@ -90,7 +90,7 @@ public:
 		{
 			Pipe.Launch(Pipe.GetDebugName(), [this]
 			{
-				FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+				FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 				SCOPED_NAMED_EVENT_TCHAR(Pipe.GetDebugName(), FColor::Magenta);
 
 				TArray<CommandType, SceneRenderingAllocator> Commands;
@@ -112,7 +112,7 @@ public:
 					ReleaseNumCommands(NumProcessedCommands);
 				}
 
-			}, PrerequisiteTask);
+			}, PrerequisiteTask, UE::Tasks::ETaskPriority::High);
 		}
 	}
 
@@ -391,7 +391,7 @@ public:
 		static constexpr uint32 MinQueriesPerTask = 64;
 
 		const UE::Tasks::ETaskPriority TaskPriority = UE::Tasks::ETaskPriority::High;
-		const UE::Tasks::ETaskPriority FinalizeTaskPriority = UE::Tasks::ETaskPriority::Normal;
+		const UE::Tasks::ETaskPriority FinalizeTaskPriority = UE::Tasks::ETaskPriority::High;
 
 		struct FView
 		{
@@ -451,7 +451,6 @@ private:
 	{
 		FComputeAndMarkRelevance* Context = nullptr;
 		TCommandPipe<FPrimitiveIndexList> CommandPipe{ TEXT("RelevancePipe") };
-		TCommandPipe<FPrimitiveIndexList>* PrimaryViewCommandPipe; // When using instanced stereo, secondary views will also send their commands to the primary view's command pipe to merge data
 
 	} Relevance;
 
@@ -478,7 +477,7 @@ private:
 
 		Frustum Cull          - Primitives are frustum / distance culled and visible primitives are emitted.
 		Occlusion Cull        - Primitives are culled against occluders in the scene and visible primitives are emitted.
-		Compute Relevance     - Primitives are queried for view relevance informationm dynamic primitives are identified and emitted, and static meshes are filtered
+		Compute Relevance     - Primitives are queried for view relevance information dynamic primitives are identified and emitted, and static meshes are filtered
 								into various mesh passes
 
 	The following stages are then performed for all views:
@@ -556,8 +555,6 @@ public:
 	}
 
 private:
-	void MergeSecondaryViewVisibility();
-
 	void GatherDynamicMeshElements(FDynamicPrimitiveIndexList&& Primitives);
 	void GatherDynamicMeshElements(const FDynamicPrimitiveViewMasks& Primitives);
 
@@ -825,7 +822,6 @@ private:
 	FScene& Scene;
 	FViewInfo& View;
 	FViewCommands& ViewCommands;
-	FSceneBitArray InstancedPrimitiveAddedMap;
 	int32 ViewIndex;
 	const FFilterStaticMeshesForViewData ViewData;
 	const uint32 NumMeshes;

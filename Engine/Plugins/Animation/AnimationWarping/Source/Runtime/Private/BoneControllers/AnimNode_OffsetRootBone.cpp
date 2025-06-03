@@ -5,6 +5,8 @@
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimNodeFunctionRef.h"
 #include "Animation/AnimRootMotionProvider.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "VisualLogger/VisualLogger.h"
 
@@ -40,12 +42,10 @@ namespace UE::Anim::OffsetRootBone
 		case EOffsetRootBoneMode::LockOffsetAndConsumeAnimation:
 		case EOffsetRootBoneMode::LockOffsetIncreaseAndConsumeAnimation:
 			return true;
-			break;
 		case EOffsetRootBoneMode::LockOffsetAndIgnoreAnimation:
 		case EOffsetRootBoneMode::Release:
 		default:
 			return false;
-			break;
 		}
 	}
 
@@ -56,14 +56,12 @@ namespace UE::Anim::OffsetRootBone
 		case EOffsetRootBoneMode::Accumulate:
 		case EOffsetRootBoneMode::Interpolate:
 			return false;
-			break;
 		case EOffsetRootBoneMode::LockOffsetAndConsumeAnimation:
 		case EOffsetRootBoneMode::LockOffsetIncreaseAndConsumeAnimation:
 		case EOffsetRootBoneMode::LockOffsetAndIgnoreAnimation:
 		case EOffsetRootBoneMode::Release:
 		default:
 			return true;
-			break;
 		}
 	}
 }
@@ -83,6 +81,8 @@ void FAnimNode_OffsetRootBone::GatherDebugData(FNodeDebugData& DebugData)
 	DebugLine += FString::Printf(TEXT("\n - Rotation Halflife: (%.3fd)"), GetRotationHalfLife());
 #endif
 	DebugData.AddDebugItem(DebugLine);
+
+	Source.GatherDebugData(DebugData);
 }
 
 void FAnimNode_OffsetRootBone::Initialize_AnyThread(const FAnimationInitializeContext& Context)
@@ -166,8 +166,11 @@ void FAnimNode_OffsetRootBone::Evaluate_AnyThread(FPoseContext& Output)
 		// Apply the offset as is (component space) in manual mode
 		RootMotionTransformDelta = FTransform(GetRotationDelta(), GetTranslationDelta());
 	}
-	float MaxTranslationOffset = GetMaxTranslationError();
 
+	RootMotionTransformDelta.NormalizeRotation();
+	
+	float MaxTranslationOffset = GetMaxTranslationError();
+	
 	bool bCollisionDetected = false;
 	FVector CollisionPoint;
 	FVector CollisionNormal;
@@ -277,10 +280,10 @@ void FAnimNode_OffsetRootBone::Evaluate_AnyThread(FPoseContext& Output)
 	SimulatedTranslation = SimulatedTransform.GetLocation();
 	SimulatedRotation = SimulatedTransform.GetRotation();
 	
-	// TODO: Make this a parameter
-	const FVector GravityDirCS = -FVector::UpVector;
-	// Simulated translation should stay the same along the approach direction
-	SimulatedTranslation = FVector::PointPlaneProject(SimulatedTranslation, ComponentTransform.GetLocation(), GravityDirCS);
+	if (GetOnGround())
+	{
+		SimulatedTranslation = FVector::PointPlaneProject(SimulatedTranslation, ComponentTransform.GetLocation(), GetGroundNormal());
+	}
 
 	const FBoneContainer& RequiredBones = Output.Pose.GetBoneContainer();
 
@@ -506,6 +509,16 @@ EWarpingEvaluationMode FAnimNode_OffsetRootBone::GetEvaluationMode() const
 bool FAnimNode_OffsetRootBone::GetResetEveryFrame() const
 {
 	return GET_ANIM_NODE_DATA(bool, bResetEveryFrame);
+}
+
+bool FAnimNode_OffsetRootBone::GetOnGround() const
+{
+	return GET_ANIM_NODE_DATA(bool, bOnGround);
+}
+
+const FVector& FAnimNode_OffsetRootBone::GetGroundNormal() const
+{
+	return GET_ANIM_NODE_DATA(FVector, GroundNormal);
 }
 
 const FVector& FAnimNode_OffsetRootBone::GetTranslationDelta() const

@@ -7,6 +7,7 @@
 #include "EdGraph/EdGraphSchema.h"
 #include "ReferenceViewerSchema.generated.h"
 
+class ICollectionContainer;
 class UToolMenu;
 class FSlateRect;
 class UEdGraph;
@@ -26,16 +27,20 @@ public:
 	virtual FPinConnectionResponse MovePinLinks(UEdGraphPin& MoveFromPin, UEdGraphPin& MoveToPin, bool bIsIntermediateMove = false, bool bNotifyLinkedNodes = false) const override;
 	virtual FPinConnectionResponse CopyPinLinks(UEdGraphPin& CopyFromPin, UEdGraphPin& CopyToPin, bool bIsIntermediateCopy = false) const override;
 	virtual class FConnectionDrawingPolicy* CreateConnectionDrawingPolicy(int32 InBackLayerID, int32 InFrontLayerID, float InZoomFactor, const FSlateRect& InClippingRect, class FSlateWindowElementList& InDrawElements, class UEdGraph* InGraphObj) const override;
-	virtual void DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2D& GraphPosition, UEdGraph* Graph) const override;
+	virtual void DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraph* Graph) const override;
 	virtual void GetAssetsGraphHoverMessage(const TArray<FAssetData>& Assets, const UEdGraph* HoverGraph, FString& OutTooltipText, bool& OutOkIcon) const override;
 	// End of UEdGraphSchema interface
 
 private:
 
 	/** Constructs the sub-menu for Make Collection With */
-	void GetMakeCollectionWithSubMenu(UToolMenu* Menu);
+	void GetMakeCollectionWithSubMenu(UToolMenu* Menu, TWeakPtr<class SReferenceViewer> ReferenceViewer, TArray<TSharedPtr<ICollectionContainer>> CollectionContainers) const;
+
+	/** Constructs the sub-menu for Make Collection With collection containers*/
+	void GetMakeCollectionWithCollectionContainersSubMenu(UToolMenu* Menu, TWeakPtr<class SReferenceViewer> ReferenceViewer, TArray<TSharedPtr<ICollectionContainer>> CollectionContainers, bool bReferencers) const;
 
 	/** Constructs the sub-menu for Make Collection With Referencers/Dependencies */
-	void GetMakeCollectionWithReferencersOrDependenciesSubMenu(UToolMenu* Menu, bool bReferencers);
+	void GetMakeCollectionWithReferencersOrDependenciesSubMenu(UToolMenu* Menu, bool bReferencers) const;
+	void GetMakeCollectionWithReferencersOrDependenciesSubMenu(UToolMenu* Menu, TWeakPtr<class SReferenceViewer> ReferenceViewer, TSharedPtr<ICollectionContainer> CollectionContainer, bool bReferencers) const;
 };
 

@@ -17,6 +17,7 @@
 #include "GameFramework/Controller.h"
 #include "UObject/TextProperty.h"
 #include "GameFramework/PlayerMuteList.h"
+#include "GameFramework/OnlineReplStructs.h"
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/ForceFeedbackParameters.h"
 #include "GameFramework/UpdateLevelVisibilityLevelInfo.h"
@@ -25,6 +26,7 @@
 #include "Physics/AsyncPhysicsData.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "EngineDefines.h"		// For UE_ENABLE_DEBUG_DRAWING
+#include "InputKeyEventArgs.h"
 
 #include "PlayerController.generated.h"
 
@@ -121,16 +123,15 @@ public:
 /** Data structure used to setup an input mode that allows only the UI to respond to user input. */
 struct FInputModeUIOnly : public FInputModeDataBase
 {
+	ENGINE_API FInputModeUIOnly();
+
+	ENGINE_API virtual ~FInputModeUIOnly();
+
 	/** Widget to focus */
 	ENGINE_API FInputModeUIOnly& SetWidgetToFocus(TSharedPtr<SWidget> InWidgetToFocus);
 
 	/** Sets the mouse locking behavior of the viewport */
 	ENGINE_API FInputModeUIOnly& SetLockMouseToViewportBehavior(EMouseLockMode InMouseLockMode);
-
-	FInputModeUIOnly()
-		: WidgetToFocus()
-		, MouseLockMode(EMouseLockMode::LockInFullscreen)
-	{}
 
 #if UE_ENABLE_DEBUG_DRAWING
 	ENGINE_API virtual const FString& GetDebugDisplayName() const override;
@@ -177,6 +178,10 @@ struct FUpdateLevelStreamingLevelStatus
 /** Data structure used to setup an input mode that allows the UI to respond to user input, and if the UI doesn't handle it player input / player controller gets a chance. */
 struct FInputModeGameAndUI : public FInputModeDataBase
 {
+	ENGINE_API FInputModeGameAndUI();
+
+	ENGINE_API virtual ~FInputModeGameAndUI();
+
 	/** Widget to focus */
 	FInputModeGameAndUI& SetWidgetToFocus(TSharedPtr<SWidget> InWidgetToFocus) { WidgetToFocus = InWidgetToFocus; return *this; }
 
@@ -187,12 +192,6 @@ struct FInputModeGameAndUI : public FInputModeDataBase
 	FInputModeGameAndUI& SetHideCursorDuringCapture(bool InHideCursorDuringCapture) { bHideCursorDuringCapture = InHideCursorDuringCapture; return *this; }
 
 	virtual bool ShouldFlushInputOnViewportFocus() const override { return false; }
-
-	FInputModeGameAndUI()
-		: WidgetToFocus()
-		, MouseLockMode(EMouseLockMode::DoNotLock)
-		, bHideCursorDuringCapture(true)
-	{}
 
 #if UE_ENABLE_DEBUG_DRAWING
 	ENGINE_API virtual const FString& GetDebugDisplayName() const override;
@@ -210,12 +209,12 @@ protected:
 /** Data structure used to setup an input mode that allows only the player input / player controller to respond to user input. */
 struct FInputModeGameOnly : public FInputModeDataBase
 {
+	ENGINE_API FInputModeGameOnly();
+
+	ENGINE_API virtual ~FInputModeGameOnly();
+
 	/** Whether the mouse down that causes capture should be consumed, and not passed to player input processing */
 	FInputModeGameOnly& SetConsumeCaptureMouseDown(bool InConsumeCaptureMouseDown) { bConsumeCaptureMouseDown = InConsumeCaptureMouseDown; return *this; }
-
-	FInputModeGameOnly()
-		: bConsumeCaptureMouseDown(true)
-	{}
 
 #if UE_ENABLE_DEBUG_DRAWING
 	ENGINE_API virtual const FString& GetDebugDisplayName() const override;
@@ -1379,6 +1378,27 @@ public:
 	ENGINE_API void ResetControllerDeadZones();
 
 	/**
+	 * Sets the trigger release thresholds of the player's controller
+	 * @param	LeftThreshold 	Release Threshold for the left trigger
+	 * @param	RightThreshold	Release Threshold for the right trigger
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Input")
+	ENGINE_API void SetControllerTriggerReleaseThresholds(const float LeftThreshold, const float RightThreshold);
+
+	/**
+	 * Resets the player's controller trigger release thresholds to default
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Input")
+	ENGINE_API void ResetControllerTriggerReleaseThresholds();
+
+	/**
+	 * Sets whether the player's controller's gyro auto calibration is enabled
+	 * @param	bEnabled	 	Whether gyro auto calibration should be enabled
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Input")
+	ENGINE_API void SetControllerGyroAutoCalibration(bool bEnabled);
+
+	/**
 	 * Travel to a different map or IP address. Calls the PreClientTravel event before doing anything.
 	 * NOTE: This is implemented as a locally executed wrapper for ClientTravelInternal, to avoid API compatability breakage
 	 *
@@ -1747,21 +1767,34 @@ public:
 	ENGINE_API TSubclassOf<UPlayerInput> GetOverridePlayerInputClass() const;
 
 	/** Handles a key press */
-	UE_DEPRECATED(5.0, "This version of InputKey has been deprecated, please use the version that takes FInputKeyParams instead")
-	ENGINE_API virtual bool InputKey(FKey Key, EInputEvent EventType, float AmountDepressed, bool bGamepad);
+	UE_DEPRECATED(5.6, "Use the version which takes a FInputKeyEventArgs instead.")
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	ENGINE_API virtual bool InputKey(const FInputKeyParams& Params) final;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Handles a key press */
-	ENGINE_API virtual bool InputKey(const FInputKeyParams& Params);
+	ENGINE_API virtual bool InputKey(const FInputKeyEventArgs& Params);
 
 	/** Handles a touch screen action */
-	ENGINE_API virtual bool InputTouch(uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex);
+	UE_DEPRECATED(5.6, "Use the version which takes in a DeviceId and Timestamp instead.")
+	ENGINE_API virtual bool InputTouch(uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex) final;
 
-	/** Handles a controller axis input */
-	UE_DEPRECATED(5.0, "InputAxis has been deprecated, please use InputKey instead.")
-	ENGINE_API virtual bool InputAxis(FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad);
+	/** Handles a touch screen action */
+	ENGINE_API virtual bool InputTouch(
+		const FInputDeviceId DeviceId,
+		uint32 Handle,
+		ETouchType::Type Type,
+		const FVector2D& TouchLocation,
+		float Force,		
+		uint32 TouchpadIndex,
+		const uint64 Timestamp);
 	
 	/** Handles motion control */
-	ENGINE_API virtual bool InputMotion(const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration);
+	UE_DEPRECATED(5.6, "Use the version which takes in a DeviceId and Timestamp instead.")
+	ENGINE_API virtual bool InputMotion(const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration) final;
+
+	/** Handles motion control */
+	ENGINE_API virtual bool InputMotion(const FInputDeviceId DeviceId, const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration, const uint64 Timestamp);
 
 	/** Associate a new UPlayer with this PlayerController. */
 	ENGINE_API virtual void SetPlayer(UPlayer* InPlayer);
@@ -1794,6 +1827,9 @@ public:
 	//~ Begin UObject Interface
 	ENGINE_API virtual void PostLoad() override;
 	ENGINE_API virtual void GetLifetimeReplicatedProps(TArray< FLifetimeProperty > & OutLifetimeProps) const override;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ENGINE_API virtual void PostMigrate(const FUObjectMigrationContext& MigrationContext) override;
+#endif
 	//~ End UObject Interface
 
 	//~ Begin AActor Interface
@@ -1817,12 +1853,18 @@ public:
 	ENGINE_API virtual float GetNetPriority(const FVector& ViewPos, const FVector& ViewDir, AActor* Viewer, AActor* ViewTarget, UActorChannel* InChannel, float Time, bool bLowBandwidth) override;
 	ENGINE_API virtual const AActor* GetNetOwner() const override;
 	ENGINE_API virtual class UPlayer* GetNetOwningPlayer() override;
+	ENGINE_API virtual class UPlayer* GetNetOwningPlayerAnyRole() override;
 	ENGINE_API virtual class UNetConnection* GetNetConnection() const override;
 	ENGINE_API virtual bool DestroyNetworkActorHandled() override;
 	ENGINE_API virtual void DisplayDebug(class UCanvas* Canvas, const FDebugDisplayInfo& DebugDisplay, float& YL, float& YPos) override;
 	ENGINE_API virtual void PostInitializeComponents() override;
 	ENGINE_API virtual void EnableInput(class APlayerController* PlayerController) override;
 	ENGINE_API virtual void DisableInput(class APlayerController* PlayerController) override;
+
+	ENGINE_API virtual void Serialize(FArchive& Ar) override;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ENGINE_API virtual void Tick(float DeltaTime) override;
+#endif
 protected:
 	ENGINE_API virtual void BeginPlay() override;
 	//~ End AActor Interface
@@ -1927,6 +1969,7 @@ protected:
 	ENGINE_API virtual bool IsInViewportClient(UGameViewportClient* ViewportClient) const;
 	ENGINE_API virtual int32 GetInputIndex() const;
 	ENGINE_API virtual ACameraActor* GetAutoActivateCameraForPlayer() const;
+	ENGINE_API virtual void ProcessTouchHitResult(const FInputDeviceId DeviceId, uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, const FHitResult& HitResult, const bool bHit);
 
 	/** Allows the PlayerController to set up custom input bindings. */
 	ENGINE_API virtual void SetupInputComponent();
@@ -2016,6 +2059,7 @@ public:
 	 * Wrapper for determining whether this player is the first player on their console.
 	 * @return	true if this player is not using splitscreen, or is the first player in the split-screen layout.
 	 */
+	UFUNCTION(BlueprintPure, Category = "Game|Player")
 	ENGINE_API bool IsPrimaryPlayer() const;
 
 	/**
@@ -2232,202 +2276,6 @@ private:
 	FString CurrentInputModeDebugString;
 #endif
 
-public:
-
-	/**
-	 * DEPRECATED 5.4, physics frame offset and time dilation handled via ClientAckTimeDilation() and ClientSetupAsyncPhysicsTimestamp()
-	 * Frame number exchange. This doesn't inherently do anything but is used by the network prediction physics system.
-	 * This may be moved out at some point.
-	 *
-	 * This is meant to provide a mechanism for client side prediction to correlate client input and server frame numbers.
-	 * Frame is a loose concept here. It doesn't necessary mean GFrameNumber. Its just an arbitrary increasing sequence of numbers that is used
-	 * to label discrete units of client->Server input. For example the main thread may tick at a high variable rate but input is generated at a fixed
-	 * step interval.
-	 */
-	
-	struct UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-		FInputCmdBuffer
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		int32 HeadFrame() const { return LastWritten; }
-		int32 TailFrame() const { return FMath::Max(0, LastWritten - Buffer.Num() + 1); }
-		TArray<uint8>& Write(int32 Frame) { LastWritten = FMath::Max(Frame, LastWritten); return Buffer[Frame % Buffer.Num()]; }
-		const TArray<uint8>& Get(int32 Frame) const { return Buffer[Frame % Buffer.Num()]; }
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	private:
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		int32 LastWritten = INDEX_NONE;
-		TStaticArray<TArray<uint8>, 16> Buffer;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	public:
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FInputCmdBuffer() = default;
-		~FInputCmdBuffer() = default;
-		FInputCmdBuffer(const FInputCmdBuffer&) = default;
-		FInputCmdBuffer(FInputCmdBuffer&&) = default;
-		FInputCmdBuffer& operator=(const FInputCmdBuffer&) = default;
-		FInputCmdBuffer& operator=(FInputCmdBuffer&&) = default;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	};
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	FInputCmdBuffer& GetInputBuffer() { return InputBuffer_DEPRECATED; }
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	
-	// -------------------------------------------------------------------------
-	// Client
-	// -------------------------------------------------------------------------
-	
-	/** DEPRECATED 5.4, physics frame offset and time dilation handled via ClientAckTimeDilation() and ClientSetupAsyncPhysicsTimestamp() */
-	struct UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-		FClientFrameInfo
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		int32 LastRecvInputFrame = INDEX_NONE;	// The latest inputcmd that the server acknowledged receiving, but not yet processed (this is our frame number that we gave them)
-		int32 LastProcessedInputFrame = INDEX_NONE; // The latest InputCmd that the server actually processed (this is our frame number that we gave them)
-		int32 LastRecvServerFrame = INDEX_NONE; // the latest ServerFrame number that the processing of LastRecvInputFrame happened on (Server's local frame number)
-		int8 QuantizedTimeDilation = 1; // Server sent this to this client, telling them to dilate local time either catch up or slow down
-		float TargetNumBufferedCmds = 0.f;
-		int32 GetLocalFrameOffset() const { return LastProcessedInputFrame - LastRecvServerFrame; }
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FClientFrameInfo() = default;
-		~FClientFrameInfo() = default;
-		FClientFrameInfo(const FClientFrameInfo&) = default;
-		FClientFrameInfo(FClientFrameInfo&&) = default;
-		FClientFrameInfo& operator=(const FClientFrameInfo&) = default;
-		FClientFrameInfo& operator=(FClientFrameInfo&&) = default;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	};
-	
-	// Client pushes input data locally. RPC is sent here but also includes redundant data
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	ENGINE_API void PushClientInput(int32 ClientInputFrame, TArray<uint8>& Data);
-	
-	// Client says "Here is input frame number X" (and then calls other RPCs to deliver InputCmd payload)
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	UFUNCTION(Server, unreliable)
-	ENGINE_API void ServerRecvClientInputFrame(int32 RecvClientInputFrame, const TArray<uint8>& Data);
-
-	UE_DEPRECATED(5.4, "Set via NetworkPhysicsComponent to enable networking of FInputCmdBuffer which keeps the legacy GetLocalToServerAsyncPhysicsTickOffset() and GetAsyncPhysicsTimestamp() functions updated. Use GetNetworkPhysicsTickOffset() and GetPhysicsTimestamp() instead.")
-	ENGINE_API void EnableNetworkedPhysicsInputSync(bool EnablePrediction)
-	{
-		bSyncInputsForNetworkedPhysics_DEPRECATED = EnablePrediction;
-	}
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	const FClientFrameInfo& GetClientFrameInfo() const { return ClientFrameInfo_DEPRECATED; }
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	FClientFrameInfo& GetClientFrameInfo() { return ClientFrameInfo_DEPRECATED; }
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	// -------------------------------------------------------------------------
-	// Server
-	// -------------------------------------------------------------------------
-	
-	/** DEPRECATED 5.4, physics frame offset and time dilation handled via ClientAckTimeDilation() and ClientSetupAsyncPhysicsTimestamp() */
-	struct UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-		FServerFrameInfo
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		int32 LastProcessedInputFrame = INDEX_NONE;	// The last client frame number we processed. "processed" is arbitrary and we are informed about when commands are processed via SetServerProessedInputFrame
-		int32 LastLocalFrame = INDEX_NONE; // The local frame number that we processed the latest client input frame on. Again, processed is arbitrary and set via SetServerProessedInputFrame
-		int32 LastSentLocalFrame = INDEX_NONE;	// Tracks the latest LastLocalFrame that we sent to the client. Just to prevent redundantly sending info via RPC
-		float TargetTimeDilation = 1.f;
-		int8 QuantizedTimeDilation = 1; // Server sets this to tell client to slowdown or speed up
-		float TargetNumBufferedCmds = 1.f; // How many buffered cmds the server thinks this client should ideally have to absorb PL and latency variance
-		bool bFault = true;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FServerFrameInfo() = default;
-		~FServerFrameInfo() = default;
-		FServerFrameInfo(const FServerFrameInfo&) = default;
-		FServerFrameInfo(FServerFrameInfo&&) = default;
-		FServerFrameInfo& operator=(const FServerFrameInfo&) = default;
-		FServerFrameInfo& operator=(FServerFrameInfo&&) = default;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	};
-	
-	// We call this in ::SendClientAdjustment to tell the client what the last processed input frame was for it and on what local frame number it was processed
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	UFUNCTION(Client, unreliable)
-	ENGINE_API void ClientRecvServerAckFrame(int32 LastProcessedInputFrame, int32 RecvServerFrameNumber, int8 TimeDilation);
-	
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	UFUNCTION(Client, unreliable)
-	ENGINE_API void ClientRecvServerAckFrameDebug(uint8 NumBuffered, float TargetNumBufferedCmds);
-	
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	FServerFrameInfo& GetServerFrameInfo() { return ServerFrameInfo_DEPRECATED; };
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-private:
-
-	/** Deprecated 5.4 */
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FInputCmdBuffer InputBuffer_DEPRECATED;
-	FClientFrameInfo ClientFrameInfo_DEPRECATED;
-	FServerFrameInfo ServerFrameInfo_DEPRECATED;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	/** Deprecated 5.4, set by NetworkPhysicsComponent to sync FInputCmdBuffer used in calculating client/server physics frame offset. */
-	bool bSyncInputsForNetworkedPhysics_DEPRECATED = false;
-
-	/** The estimated offset between the local async physics tick frame number and the server's
-	*	This is used to synchronize events that happen in the async physics tick */
-	int32 LocalToServerAsyncPhysicsTickOffset_DEPRECATED = INDEX_NONE;
-	
-	/** The estimated offset between the server async physics tick frame number and the local's
-	*	This is used to synchronize events that happen in the async physics tick */
-	int32 ServerToLocalAsyncPhysicsTickOffset_DEPRECATED = INDEX_NONE;
-
-	/** The latest server step we've received an offset correction for. This allows us to ignore out of order corrections that arrive late */
-	int32 ClientLatestCorrectedOffsetServerStep_DEPRECATED = INDEX_NONE;
-	
-	/** The server records the latest timestamp it has to correct. This is used to update client (which may not happen on every physics step) */
-	FAsyncPhysicsTimestamp ServerLatestTimestampToCorrect_DEPRECATED;
-	
-	/** The latest timestamp the client has sent to the server with prediction of which server frame it corresponds to. */
-	FAsyncPhysicsTimestamp ServerPendingTimestamp_DEPRECATED;
-
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	UFUNCTION(Client, Unreliable)
-	ENGINE_API void ClientCorrectionAsyncPhysicsTimestamp(FAsyncPhysicsTimestamp Timestamp);
-
-public:
-
-	/** Generates a timestamp for the upcoming physics step (plus any pending time). Useful for synchronizing client and server events on a specific physics step */
-	UE_DEPRECATED(5.4, "Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	ENGINE_API FAsyncPhysicsTimestamp GetAsyncPhysicsTimestamp(float DeltaSeconds = 0.f);
-
-	/** Returns the current estimated offset between the local async physics step and the server. This is useful for dealing with low level synchronization.
-		In general it's recommended to use GetAsyncPhysicsTimestamp which accounts for the offset automatically*/
-	UE_DEPRECATED(5.4, "Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	int32 GetLocalToServerAsyncPhysicsTickOffset() const { return LocalToServerAsyncPhysicsTickOffset_DEPRECATED; }
-
-	/** Returns the current estimated offset between the server async physics step and the local one. */
-	UE_DEPRECATED(5.4, "Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	int32 GetServerToLocalAsyncPhysicsTickOffset() const { return (ServerToLocalAsyncPhysicsTickOffset_DEPRECATED != INDEX_NONE) ? ServerToLocalAsyncPhysicsTickOffset_DEPRECATED : LocalToServerAsyncPhysicsTickOffset_DEPRECATED; }
-	
-	/** Set the offset between the server async physics step and the local one.*/
-	UE_DEPRECATED(5.4, "Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	void SetServerToLocalAsyncPhysicsTickOffset(const int32 AsyncPhysicsTickOffset) { ServerToLocalAsyncPhysicsTickOffset_DEPRECATED = AsyncPhysicsTickOffset; }
-
-	UE_DEPRECATED(5.4, "Deprecated for not being used in physics frame offset calculation anymore and will get removed eventually. Use GetPhysicsTimestamp() and GetNetworkPhysicsTickOffset() for the physics frame offset which is automatically kept in sync by time dilation while Physics Prediction in Project Settings is enabled. Recommended when using the new flow: Set p.net.CmdOffsetEnabled = 0 to stop the legacy frame offset logic from running in the background.")
-	void UpdateServerTimestampToCorrect();
-
-private:
-
 	/** The static offset between the local async physics tick frame number and the server's, kept in sync via time-dilation
 	* This is used to synchronize events that happen in the async physics tick 
 	* This is 0 on the server */
@@ -2474,4 +2322,33 @@ public:
 	/** True if the NetworkPhysicsTickOffset is setup, before this is setup the GetNetworkPhysicsTickOffset() and GetPhysicsTimestamp() functions will not return valid results */
 	bool GetNetworkPhysicsTickOffsetAssigned() const { return bNetworkPhysicsTickOffsetAssigned; }
 
+	/** Return the handshake cookie of the connection this player controller is associated. */
+	ENGINE_API uint32 GetClientHandshakeId() const;
+
+	/** Associate this player controller with a connection using it's handshake cookie. */
+	ENGINE_API void SetClientHandshakeId(uint32 InClientHandshakeId);
+
+private:
+	
+	// This is a server-specific variable so it should not be migrated between servers and remain non-UPROPERTY().
+	bool bSendClientRestartRPC = false;
+
+	/** The player id associated with this player controller. */
+	UPROPERTY()
+	FUniqueNetIdRepl CachedConnectionPlayerId;
+
+	/** An optional client handshake id used by the connection associated with this player controller. */
+	UPROPERTY(DuplicateTransient)
+	uint32 ClientHandshakeId = 0;
+};
+
+/** 
+ * A specialized player controller used by server connections that are created using NMT_JoinNoPawn and NMT_JoinNoPawnSplit.
+ */
+UCLASS(MinimalAPI)
+class ANoPawnPlayerController : public APlayerController
+{
+public:
+
+	GENERATED_BODY()
 };

@@ -20,6 +20,7 @@
 #include <sys/system_properties.h>
 #include <dlfcn.h>
 #include "Android/AndroidWindow.h"
+#include "Android/AndroidDynamicRHI.h"
 #include "Android/AndroidApplication.h"
 #include "Android/AndroidPlatformStackWalk.h"
 #include "HAL/PlatformApplicationMisc.h"
@@ -44,6 +45,7 @@
 #include "HAL/ExceptionHandling.h"
 #include "ProfilingDebugging/LoadTimeTracker.h"
 #include "Android/AndroidPlatformCrashContext.h"
+#include "UObject/GarbageCollection.h"
 
 #if USE_ANDROID_STANDALONE
 #include "HAL/FileManager.h"
@@ -177,6 +179,7 @@ extern void AndroidThunkCpp_ShowConsoleWindow();
 extern bool AndroidThunkCpp_VirtualInputIgnoreClick(int, int);
 extern bool AndroidThunkCpp_IsVirtualKeyboardShown();
 extern bool AndroidThunkCpp_IsWebViewShown();
+extern bool AndroidThunkCpp_HasExtraIgnoreView();
 extern void AndroidThunkCpp_RestartApplication(const FString& IntentString);
 extern FString AndroidThunkCpp_GetIntentExtrasString(const FString& Key);
 
@@ -273,7 +276,7 @@ static void IssueConsoleCommand(FString Command)
 	else
 	{
 		STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("Ignoring console command (too early, Queue for later): %s"), *Command);
-		GPendingConsoleCommands.Add_GetRef(MoveTemp(Command));
+		GPendingConsoleCommands.Add(MoveTemp(Command));
 	}
 #endif
 }
@@ -303,13 +306,15 @@ static void ActivateApp_EventThread();
 
 void FPlatformMisc::UnlockAndroidWindow()
 {
-	UE_LOG(LogAndroid, Log, TEXT("Unlocking android HW window during preinit. bAppIsActive_EventThread=%d"), bAppIsActive_EventThread);
-
 	check(IsInGameThread());
 	check(FTaskGraphInterface::IsRunning());
 	
 	bReadyToProcessEvents = true;
-	GAndroidWindowLock.Unlock();
+	if(!FAndroidMisc::UseNewWindowBehavior())
+	{
+		UE_LOG(LogAndroid, Log, TEXT("Unlocking android HW window during preinit. bAppIsActive_EventThread=%d"), bAppIsActive_EventThread);
+		GAndroidWindowLock.Unlock();
+	}
 }
 
 JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeResumeMainInit(JNIEnv* jenv, jobject thiz)
@@ -453,7 +458,7 @@ static void InitCommandLine()
 	}
 
 #if !UE_BUILD_SHIPPING
-	if (FString* ConfigRulesCmdLineAppend = FAndroidMisc::GetConfigRulesVariable(TEXT("cmdline")))
+	if (const FString* ConfigRulesCmdLineAppend = FAndroidMisc::GetConfigRulesVariable(TEXT("cmdline")))
 	{
 		FCommandLine::Append(**ConfigRulesCmdLineAppend);
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("ConfigRules appended: %s"), **ConfigRulesCmdLineAppend);
@@ -496,7 +501,7 @@ static void ApplyAndroidCompatConfigRules()
 	if (GConfig->GetArray(TEXT("AndroidCompatCVars"), TEXT("CVars"), AndroidCompatCVars, GEngineIni))
 	{
 		TSet<FString> AllowedCompatCVars(AndroidCompatCVars);
-		for (const TTuple<FString, FString>& Pair : FAndroidMisc::GetConfigRulesTMap())
+		for (const TTuple<FString, FString>& Pair : FPlatformMisc::GetConfigRuleVars())
 		{
 			const FString& Key = Pair.Key;
 			const FString& Value = Pair.Value;
@@ -661,6 +666,7 @@ int32 AndroidMain(struct android_app* state)
 	// Have to use a special initialize if using the PersistentStorageManager
 	IPlatformFile::GetPlatformPhysical().Initialize(nullptr, FCommandLine::Get());
 
+	if(!FAndroidMisc::UseNewWindowBehavior())
 	{
 		SCOPED_BOOT_TIMING("Wait for GAndroidWindowLock.Lock()");
 		// wait for a valid window
@@ -670,6 +676,10 @@ int32 AndroidMain(struct android_app* state)
 
 		UE_LOG(LogAndroid, Log, TEXT("PreInit android HW window lock. bAppIsActive_EventThread=%d"), bAppIsActive_EventThread);
 		GAndroidWindowLock.Lock();
+	}
+	else
+	{
+		UE_LOG(LogAndroid, Log, TEXT("PreInit android using new window behavior. bAppIsActive_EventThread=%d"), bAppIsActive_EventThread);
 	}
 
 	FPlatformMisc::LowLevelOutputDebugString(TEXT("After GAndroidWindowLock in AndroidMain"));
@@ -730,7 +740,7 @@ int32 AndroidMain(struct android_app* state)
 	}
 #endif
 
-	FAndroidStats::Init(FParse::Param(FCommandLine::Get(), TEXT("hwcpipe")));
+	FAndroidStats::Init();
 
 	BootTimingPoint("Tick loop starting");
 	DumpBootTiming();
@@ -753,6 +763,12 @@ int32 AndroidMain(struct android_app* state)
 		{
 			// use less CPU when paused
 			FPlatformProcess::Sleep(0.10f);
+
+//	TODO:we could continue to tick the engine loop as the new window behavior no longer blocks the RT .
+// 			if (FAndroidMisc::UseNewWindowBehavior())
+// 			{
+// 				GEngineLoop.Tick();
+// 			}
 		}
 
 #if !UE_BUILD_SHIPPING
@@ -932,9 +948,12 @@ static void* AndroidEventThreadWorker( void* param )
 
 	TheChoreographer.SetupChoreographer();
 
-	// window is initially invalid/locked.
-	UE_LOG(LogAndroid, Log, TEXT("AndroidEventThreadWorker, Initial HW window lock."));
-	GAndroidWindowLock.Lock();
+	if(!FAndroidMisc::UseNewWindowBehavior())
+	{
+		// window is initially invalid/locked.
+		UE_LOG(LogAndroid, Log, TEXT("AndroidEventThreadWorker, Initial HW window lock."));
+		GAndroidWindowLock.Lock();
+	}
 
 	DEVELOPER_LOG_COMMANDCB_CASE(AndroidEventThreadWorker_BeforeWhile);
 
@@ -946,7 +965,10 @@ static void* AndroidEventThreadWorker( void* param )
 	}
 	DEVELOPER_LOG_COMMANDCB_CASE(AndroidEventThreadWorker_AfterWhile);
 
-	GAndroidWindowLock.Unlock();
+	if (!FAndroidMisc::UseNewWindowBehavior())
+	{
+		GAndroidWindowLock.Unlock();
+	}
 
 	UE_LOG(LogAndroid, Log, TEXT("AndroidEventThreadWorker->Exiting"));
 	STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("Exiting AndroidEventThreadWorker"));
@@ -1236,7 +1258,7 @@ static int32_t HandleInputCB(struct android_app* app, AInputEvent* event)
 					return 0;
 				}
 			}
-			else if (AndroidThunkCpp_IsWebViewShown() && (type == TouchBegan || type == TouchMoved || type == TouchEnded))
+			else if ((AndroidThunkCpp_IsWebViewShown() || AndroidThunkCpp_HasExtraIgnoreView()) && (type == TouchBegan || type == TouchMoved || type == TouchEnded))
 			{
 				//ignore key down events when the the a web view is visible
 				if (TryIgnoreClick(event, actionPointer) && ((EventSource & 0x80) != 0x80))
@@ -1431,7 +1453,6 @@ FAppEventData::FAppEventData(ANativeWindow* WindowIn)
 	//check(WindowWidth >= 0 && WindowHeight >= 0);
 }
 
-// called when the app has window + resume.
 static void ActivateApp_EventThread()
 {
 	DEVELOPER_LOG_COMMANDCB_CASE(ActivateApp_EventThread);
@@ -1440,14 +1461,18 @@ static void ActivateApp_EventThread()
 		return;
 	}
 
-	// Unlock window when we're ready.
-	UE_LOG(LogAndroid, Log, TEXT("event thread, activate app, unlocking HW window"));
-	GAndroidWindowLock.Unlock();
+	if (!FAndroidMisc::UseNewWindowBehavior())
+	{
+		// Unlock window when we're ready.
+		UE_LOG(LogAndroid, Log, TEXT("event thread, activate app, unlocking HW window"));
+		GAndroidWindowLock.Unlock();
+	}
 
 	// wake the GT up.
 	FAppEventManager::GetInstance()->EnqueueAppEvent(APP_EVENT_STATE_APP_ACTIVATED);
 
 	bAppIsActive_EventThread = true;
+	UE::GC::Private::SetSkipDestroy(false);
 	STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("event thread, activate app, UNLOCKED HW window lock. bReadyToProcessEvents=%d, bAppIsActive_EventThread=%d"), bReadyToProcessEvents, bAppIsActive_EventThread);
 	FAppEventManager::GetInstance()->EnqueueAppEvent(APP_EVENT_RUN_CALLBACK, FAppEventData([]()
 	{
@@ -1463,7 +1488,10 @@ static void ActivateApp_EventThread()
 		EventHandlerEvent->Trigger();
 	}
 
-	FThreadHeartBeat::Get().ResumeHeartBeat(true);
+	if (FThreadHeartBeat* ThreadHeartBeat = FThreadHeartBeat::GetNoInit())
+	{
+		ThreadHeartBeat->ResumeHeartBeat(true);
+	}
 
 	FPreLoadScreenManager::EnableRendering(true);
 
@@ -1472,6 +1500,52 @@ static void ActivateApp_EventThread()
 }
 
 extern void BlockRendering();
+
+// called when the app has window with the new behavior model.
+static void OnNewWindow_EventThread(ANativeWindow* NewNativeWindow, ANativeWindow* OldNativeWindow)
+{
+	// Unlock window when we're ready.
+	UE_LOG(LogAndroid, Log, TEXT("event thread, new window"));
+
+	TOptional<FAndroidWindow::FNativeAccessor> WindowAccessor = FAndroidWindowManager::Get().FindFromANativeWindow(true, true, OldNativeWindow);
+	if (WindowAccessor.IsSet())
+	{
+		// Update the window handle, this will be used by the RHI callback.
+		WindowAccessor->SetANativeWindow(NewNativeWindow);
+
+		const auto& OnReinitWindowCallback = UE::FAndroidPlatformDynamicRHI::GetRHIOnReInitWindowCallback();
+		if (OnReinitWindowCallback)
+		{
+			OnReinitWindowCallback(MoveTemp(WindowAccessor));
+		}
+	}
+	else
+	{
+		// no window as yet, save the native handle for the next window create.
+		FAndroidWindowManager::GetPendingWindowAccessor().SetANativeWindow(NewNativeWindow);
+	}
+}
+
+// called whenever the app loses window with the new behavior model.
+void OnLostWindow_EventThread(ANativeWindow* OutgoingWindow)
+{
+	TOptional<FAndroidWindow::FNativeAccessor> WindowAccessor = FAndroidWindowManager::Get().FindFromANativeWindow(true, false, OutgoingWindow);
+	if (WindowAccessor.IsSet())
+	{
+		WindowAccessor->SetANativeWindow(nullptr);
+
+		const auto& OnReleaseWindowCallback = UE::FAndroidPlatformDynamicRHI::GetRHIOnReleaseWindowCallback();
+		if(OnReleaseWindowCallback)
+		{
+			OnReleaseWindowCallback(MoveTemp(WindowAccessor));
+		}
+	}
+	else
+	{
+		FAndroidWindowManager::GetPendingWindowAccessor().SetANativeWindow(nullptr);
+	}
+}
+
 // called whenever the app loses window or pause.
 static void SuspendApp_EventThread()
 {
@@ -1483,10 +1557,14 @@ static void SuspendApp_EventThread()
 		return;
 	}
 	bAppIsActive_EventThread = false;
+	UE::GC::Private::SetSkipDestroy(true);
 	// Lock the window, this prevents event thread from removing the window whilst the RHI initializes.
 
-	UE_LOG(LogAndroid, Log, TEXT("SuspendApp_EventThread -> event thread, suspending app, acquiring HW window lock."));
-	GAndroidWindowLock.Lock();
+	if (!FAndroidMisc::UseNewWindowBehavior())
+	{
+		UE_LOG(LogAndroid, Log, TEXT("SuspendApp_EventThread -> event thread, suspending app, acquiring HW window lock."));
+		GAndroidWindowLock.Lock();
+	}
 	STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("SuspendApp_EventThread -> event thread, suspending app, acquiring HW window lock. bReadyToProcessEvents=%d, bAppIsActive_EventThread=%d"), bReadyToProcessEvents, bAppIsActive_EventThread);
 
 	if (bReadyToProcessEvents == false)
@@ -1532,17 +1610,19 @@ static void SuspendApp_EventThread()
 
 	FThreadHeartBeat::Get().SuspendHeartBeat(true);
 
-	// wait for a period of time before blocking rendering
-	UE_LOG(LogAndroid, Log, TEXT("SuspendApp_EventThread -> , waiting for event manager to process. tid: %d"), FPlatformTLS::GetCurrentThreadId());
+	if (!FAndroidMisc::UseNewWindowBehavior())
+	{
+		// wait for a period of time before blocking rendering
+		UE_LOG(LogAndroid, Log, TEXT("SuspendApp_EventThread -> , waiting for event manager to process. tid: %d"), FPlatformTLS::GetCurrentThreadId());
 
-	bool bSuccess = EMDoneTrigger->Wait(4000);
+		bool bSuccess = EMDoneTrigger->Wait(4000);
 
-	float ElapsedTimeInMs_EMDoneTrigger_Wait = FPlatformTime::ToMilliseconds(FPlatformTime::Cycles() - StartCycles);
-	UE_CLOG(!bSuccess, LogAndroid, Log, TEXT("SuspendApp_EventThread -> ERROR: backgrounding callback, not responded in timely manner. EMDoneTrigger->Wait, waited '%f' ms"), (float)ElapsedTimeInMs_EMDoneTrigger_Wait);
-	UE_LOG(LogAndroid, Log, TEXT("SuspendApp_EventThread -> EMDoneTrigger->Wait, waited '%f' ms"), (float)ElapsedTimeInMs_EMDoneTrigger_Wait);
+		float ElapsedTimeInMs_EMDoneTrigger_Wait = FPlatformTime::ToMilliseconds(FPlatformTime::Cycles() - StartCycles);
+		UE_CLOG(!bSuccess, LogAndroid, Log, TEXT("SuspendApp_EventThread -> ERROR: backgrounding callback, not responded in timely manner. EMDoneTrigger->Wait, waited '%f' ms"), (float)ElapsedTimeInMs_EMDoneTrigger_Wait);
+		UE_LOG(LogAndroid, Log, TEXT("SuspendApp_EventThread -> EMDoneTrigger->Wait, waited '%f' ms"), (float)ElapsedTimeInMs_EMDoneTrigger_Wait);
 
-	BlockRendering();
-
+		BlockRendering();
+	}
 	// Suspend the GT.
 #if !USE_ANDROID_ALTERNATIVE_SUSPEND
 	FAppEventManager::GetInstance()->EnqueueAppEvent(APP_EVENT_STATE_APP_SUSPENDED);
@@ -1556,7 +1636,8 @@ static void OnAppCommandCB(struct android_app* app, int32_t cmd)
 {
 	check(IsInAndroidEventThread());
 
-
+	// Since native app can only have one window we can track of the last handle.
+	static ANativeWindow* LastDestroyedANativeWindow = nullptr;
 	// Set event thread's view of the window dimensions:
 	{
 		ANativeWindow* DimensionWindow = app->pendingWindow ? app->pendingWindow : app->window;
@@ -1591,6 +1672,10 @@ static void OnAppCommandCB(struct android_app* app, int32_t cmd)
 		DEVELOPER_LOG_COMMANDCB_CASE(APP_CMD_INIT_WINDOW);
 		UE_LOG(LogAndroid, Log, TEXT("Case APP_CMD_INIT_WINDOW"));
 
+		if (FAndroidMisc::UseNewWindowBehavior())
+		{
+			OnNewWindow_EventThread(app->window, LastDestroyedANativeWindow);
+		}
 #if USE_ANDROID_STANDALONE
 		{
 			ANativeWindow* win = app->pendingWindow ? app->pendingWindow : app->window;
@@ -1609,9 +1694,12 @@ static void OnAppCommandCB(struct android_app* app, int32_t cmd)
 		bHasWindow = true;
 #endif
 		UE_LOG(LogAndroid, Log, TEXT("Case APP_CMD_INIT_WINDOW: bHasWindow=%d, bHasFocus=%d, bIsResumed=%d"), bHasWindow, bHasFocus, bIsResumed);
-		if (bHasWindow && bHasFocus && bIsResumed)
+		if (!FAndroidMisc::UseNewWindowBehavior())
 		{
-			ActivateApp_EventThread();
+			if (bHasWindow && bHasFocus && bIsResumed)
+			{
+				ActivateApp_EventThread();
+			}
 		}
 		break;
 	case APP_CMD_TERM_WINDOW:
@@ -1625,8 +1713,16 @@ static void OnAppCommandCB(struct android_app* app, int32_t cmd)
 		STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("Case APP_CMD_TERM_WINDOW, tid = %d"), gettid());
 		// clean up the window because it is being hidden/closed
 		UE_LOG(LogAndroid, Log, TEXT("Case APP_CMD_TERM_WINDOW"));
+		LastDestroyedANativeWindow = app->window;
 
-		SuspendApp_EventThread();
+		if (FAndroidMisc::UseNewWindowBehavior())
+		{
+			OnLostWindow_EventThread(app->window);
+		}
+		else
+		{
+			SuspendApp_EventThread();
+		}
 
 		FAppEventManager::GetInstance()->HandleWindowClosed_EventThread();
 		bHasWindow = false;
@@ -1654,7 +1750,7 @@ static void OnAppCommandCB(struct android_app* app, int32_t cmd)
 		UE_LOG(LogAndroid, Log, TEXT("Case APP_CMD_GAINED_FOCUS"));
 
 		// still check for a rare case needing activation
-		if (bHasWindow && bHasFocus && bIsResumed)
+		if ((bHasWindow || FAndroidMisc::UseNewWindowBehavior()) && bHasFocus && bIsResumed)
 		{
 			ActivateApp_EventThread();
 		}
@@ -1732,7 +1828,7 @@ static void OnAppCommandCB(struct android_app* app, int32_t cmd)
 		bHasFocus = true;
 		DEVELOPER_LOG_COMMANDCB_CASE(APP_CMD_RESUME);
 
-		if (bHasWindow && bHasFocus && bIsResumed)
+		if ((bHasWindow || FAndroidMisc::UseNewWindowBehavior()) && bHasFocus && bIsResumed)
 		{
 			ActivateApp_EventThread();
 		}
@@ -2052,7 +2148,7 @@ void AndroidThunkCpp_Engine_SendEvent(int32 event, const FString& param1, int32 
 {
 	if (JNIEnv* Env = FAndroidApplication::GetJavaEnv())
 	{
-		static jclass EngineClass = FAndroidApplication::FindJavaClassGlobalRef("com/epicgames/makeaar/Engine");
+		static jclass EngineClass = FAndroidApplication::FindJavaClassGlobalRef("com/epicgames/asis/Engine");
 		static jmethodID SendEventFunc = FJavaWrapper::FindStaticMethod(Env, EngineClass, "AndroidThunkJava_Engine_ReceiveEvent", "(ILjava/lang/String;IIF)V", false);
 
 		if (SendEventFunc != nullptr)
@@ -2126,20 +2222,20 @@ static void PostLoadMapEvent(UWorld* World)
 	}
 }
 
-JNI_METHOD void Java_com_epicgames_makeaar_GameActivityForMakeAAR_nativeSetCommandline(JNIEnv* jenv, jobject thiz, jstring commandline)
+JNI_METHOD void Java_com_epicgames_asis_AsisGameActivity_nativeSetCommandline(JNIEnv* jenv, jobject thiz, jstring commandline)
 {
 	auto UECommandLine = FJavaHelper::FStringFromParam(jenv, commandline);
 	GAndroidCommandLine = UECommandLine;
 }
 
-JNI_METHOD void Java_com_epicgames_makeaar_GameActivityForMakeAAR_nativeMain(JNIEnv* jenv, jobject thiz, jstring projectModule)
+JNI_METHOD void Java_com_epicgames_asis_AsisGameActivity_nativeMain(JNIEnv* jenv, jobject thiz, jstring projectModule)
 {
 	BootTimingPoint("native_main");
 	GIsGameAgnosticExe = true;
 
 	FString projectModuleName = FJavaHelper::FStringFromParam(jenv, projectModule);
 
-	STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("Java_com_epicgames_makeaar_GameActivityForMakeAAR_nativeMain : use current!, requesting ProjectModule: %s"), *projectModuleName);
+	STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("Java_com_epicgames_asis_AsisGameActivity_nativeMain : use current!, requesting ProjectModule: %s"), *projectModuleName);
 
 	if (EventThreadID == 0)
 	{
@@ -2170,78 +2266,6 @@ JNI_METHOD void Java_com_epicgames_makeaar_GameActivityForMakeAAR_nativeMain(JNI
 	STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("Created main thread"));
 }
 
-JNI_METHOD jint Java_com_epicgames_makeaar_GameActivityForMakeAAR_nativeInputTouch(JNIEnv* jenv, jobject thiz, jint device, jint inType, jint inPointerId, jint inX, jint inY)
-{
-	TArray<TouchInput> TouchesArray;
-
-	TouchType type = TouchEnded;
-	switch (inType)
-	{
-		case 0: type = TouchBegan; break;
-		case 1: type = TouchMoved; break;
-		case 2: type = TouchEnded; break;
-	}
-
-	ANativeWindow* Window = (ANativeWindow*)FAndroidWindow::GetHardwareWindow_EventThread();
-	if (!Window)
-	{
-		return 0;
-	}
-
-	int32_t Width = 0;
-	int32_t Height = 0;
-
-	if (Window)
-	{
-		if (GAndroidWindowOverride != nullptr)
-		{
-			Width = ANativeWindow_getWidth((ANativeWindow*)GAndroidWindowOverride);
-			Height = ANativeWindow_getHeight((ANativeWindow*)GAndroidWindowOverride);
-		}
-		else
-		{
-			// we are on the event thread. true here indicates we will retrieve dimensions from the current window.
-			FAndroidWindow::CalculateSurfaceSize(Width, Height, true);
-		}
-	}
-
-	// make sure OpenGL context created before accepting touch events.. FAndroidWindow::GetScreenRect() may try to create it early from wrong thread if this is the first call
-	if (!GAndroidGPUInfoReady)
-	{
-		return 1;
-	}
-	FPlatformRect ScreenRect = FAndroidWindow::GetScreenRect(true);
-	int32_t ScreenWidth = ScreenRect.Right - ScreenRect.Left;
-	int32_t ScreenHeight = ScreenRect.Bottom - ScreenRect.Top;
-
-	int32 eventX = inX - ScreenRect.Left;
-	int32 eventY = inY - ScreenRect.Top;
-	if (eventX < 0 || eventY < 0 || eventX >= ScreenWidth || eventY >= ScreenHeight)
-	{
-		return 0;
-	}
-
-	int pointerId = inPointerId;
-	float x = FMath::Max<float>(FMath::Min<float>((float)eventX / Width, 1.f), 0.f) * (ScreenWidth - 1);
-	float y = FMath::Max<float>(FMath::Min<float>((float)eventY / Height, 1.f), 0.f) * (ScreenHeight - 1);
-
-	//STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("TOUCH: at (%d,%d) windowPos = (%d,%d), windowSize = (%d,%d), screenSize = (%d,%d), final pos: (%f,%f)"),
-	//	eventX, eventY, ScreenRect.Left, ScreenRect.Top, ScreenWidth, ScreenHeight, Width, Height, x, y);
-	UE_LOG(LogAndroid, Verbose, TEXT("Received targeted motion event from pointer %u (id %d) action %d: (%.2f, %.2f)"), 0, pointerId, type, x, y);
-
-	TouchInput TouchMessage;
-	TouchMessage.DeviceId = device;
-	TouchMessage.Handle = pointerId;
-	TouchMessage.Type = type;
-	TouchMessage.Position = FVector2D(x, y);
-	TouchMessage.LastPosition = FVector2D(x, y);
-	TouchesArray.Add(TouchMessage);
-
-	FAndroidInputInterface::QueueTouchInput(TouchesArray);
-
-	return 1;
-}
-
 static bool MountPak(const FString& PakFilePath, int32 PakOrder, const FString& PakMountPoint)
 {
 	// Mount all pak files found in this content
@@ -2260,7 +2284,7 @@ static bool MountPak(const FString& PakFilePath, int32 PakOrder, const FString& 
 	return PakFileMgr->Mount(*PakFilePath, PakOrder);
 }
 
-JNI_METHOD bool Java_com_epicgames_makeaar_Engine_nativeMountPak(JNIEnv* jenv, jobject thiz, jstring pakFile, jint order, jstring mountPoint)
+JNI_METHOD bool Java_com_epicgames_asis_Engine_nativeMountPak(JNIEnv* jenv, jobject thiz, jstring pakFile, jint order, jstring mountPoint)
 {
 	FString PakFilePath = FJavaHelper::FStringFromParam(jenv, pakFile);
 	uint32 PakOrder = (uint32)FMath::Max(0, order);
@@ -2283,9 +2307,9 @@ JNI_METHOD bool Java_com_epicgames_makeaar_Engine_nativeMountPak(JNIEnv* jenv, j
 	}
 }
 
-JNI_METHOD void Java_com_epicgames_makeaar_GameActivityForMakeAAR_nativeAppCommand(JNIEnv* jenv, jobject thiz, jint cmd)
+JNI_METHOD void Java_com_epicgames_asis_AsisGameActivity_nativeAppCommand(JNIEnv* jenv, jobject thiz, jint cmd)
 {
-	STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("GameActivityForMakeAAR -> nativeAppCommand[%u, %s] -> EventThreadID=%d, GGameThreadId=%d, GResumeMainInit=%d, GEventHandlerInitialized=%d, FTaskGraphInterface::IsRunning()=%d, FPlatformTLS::GetCurrentThreadId()=%d"), 
+	STANDALONE_DEBUG_LOGf(LogAndroid, TEXT("AsisGameActivity -> nativeAppCommand[%u, %s] -> EventThreadID=%d, GGameThreadId=%d, GResumeMainInit=%d, GEventHandlerInitialized=%d, FTaskGraphInterface::IsRunning()=%d, FPlatformTLS::GetCurrentThreadId()=%d"), 
 		cmd,
 		get_APP_CMD_String(cmd),
 		EventThreadID, 

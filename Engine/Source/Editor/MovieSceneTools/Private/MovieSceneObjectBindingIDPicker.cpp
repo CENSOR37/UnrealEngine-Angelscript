@@ -219,12 +219,12 @@ bool FMovieSceneObjectBindingIDPicker::IsClassAllowed(const TSharedPtr<FSequence
 	auto BindingID = Node->BindingID;
 
 	TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
-	UMovieSceneSequence* BindSequence = Sequencer.IsValid() ? Sequencer->State.FindSequence(BindingID.SequenceID) : nullptr;
+	UMovieSceneSequence* BindSequence = Sequencer.IsValid() ? Sequencer->GetEvaluationState()->FindSequence(BindingID.SequenceID) : nullptr;
 	UMovieScene* BindMovieScene = BindSequence ? BindSequence->GetMovieScene() : nullptr;
 
 	InClass = MovieSceneHelpers::GetBoundObjectClass(BindSequence, BindingID.Guid);
 
-	if (InClass == nullptr)
+	if (InClass == nullptr || InClass == UObject::StaticClass())
 	{
 		return true;
 	}

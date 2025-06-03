@@ -9,6 +9,8 @@
 #include "InstancedActorsSubsystem.h"
 #include "InstancedActorsModifiers.generated.h"
 
+#define UE_API INSTANCEDACTORS_API
+
 
 struct FInstancedActorsInstanceHandle;
 struct FInstancedActorsIterationContext;
@@ -23,8 +25,8 @@ struct FInstancedActorsIterationContext;
  *
  * @see UInstancedActorsModifierVolumeComponent
  */
-UCLASS(Abstract)
-class INSTANCEDACTORS_API UInstancedActorsModifierBase : public UObject
+UCLASS(MinimalAPI, Abstract)
+class UInstancedActorsModifierBase : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -51,7 +53,7 @@ public:
 	 * 
 	 * @see AInstancedActorsManager::ForEachInstance
 	 */
-	virtual void ModifyAllInstances(AInstancedActorsManager& Manager, FInstancedActorsIterationContext& IterationContext);
+	UE_API virtual void ModifyAllInstances(AInstancedActorsManager& Manager, FInstancedActorsIterationContext& IterationContext);
 
 	/** 
 	 * Per-instance callback to modify single instances.
@@ -65,7 +67,7 @@ public:
 	 * 
 	 * @return Return true to continue modification of subsequent instances, false to break iteration.
 	 */
-	virtual bool ModifyInstance(const FInstancedActorsInstanceHandle& InstanceHandle, const FTransform& InstanceTransform, FInstancedActorsIterationContext& IterationContext) PURE_VIRTUAL(UInstancedActorsModifierBase::ModifyInstance, return false;)
+	UE_API virtual bool ModifyInstance(const FInstancedActorsInstanceHandle& InstanceHandle, const FTransform& InstanceTransform, FInstancedActorsIterationContext& IterationContext) PURE_VIRTUAL(UInstancedActorsModifierBase::ModifyInstance, return false;)
 	
 	/** 
 	 * Callback to modify all instances in Manager, whose location falls within Bounds. 
@@ -82,15 +84,19 @@ public:
 	template<typename TBoundsType>
 	void ModifyAllInstancesInBounds(const TBoundsType& Bounds, AInstancedActorsManager& Manager, FInstancedActorsIterationContext& IterationContext)
 	{
-		Manager.ForEachInstance(Bounds, [this](const FInstancedActorsInstanceHandle& InstanceHandle, const FTransform& InstanceTransform, FInstancedActorsIterationContext& IterationContext)
+		UE::InstancedActors::EBoundsTestType InstancedActorsDataBoundsTestType{UE::InstancedActors::EBoundsTestType::Default};
+		
+		Manager.ForEachInstance([this, &Bounds, &InstancedActorsDataBoundsTestType](const FInstancedActorsInstanceHandle& InstanceHandle, const FTransform& InstanceTransform, FInstancedActorsIterationContext& IterationContext)
 		{
-			ModifyInstance(InstanceHandle, InstanceTransform, IterationContext);
-	
+			if (UE::InstancedActors::PassesBoundsTest(Bounds, InstancedActorsDataBoundsTestType, InstanceHandle, InstanceTransform))
+			{
+				return ModifyInstance(InstanceHandle, InstanceTransform, IterationContext);
+			}
 			return true;
 		}, 
 		IterationContext,
-		/*Predicate*/TOptional<AInstancedActorsManager::FInstancedActorDataPredicateFunc>([this](const UInstancedActorsData& InstancedActorData)
-		{
+		/*Predicate*/TOptional<AInstancedActorsManager::FInstancedActorDataPredicateFunc>([this, &InstancedActorsDataBoundsTestType](const UInstancedActorsData& InstancedActorData)
+		{			
 			// Allow settings to stop modifiers affect this instance type.
 			const FInstancedActorsSettings* Settings = InstancedActorData.GetSettingsPtr<const FInstancedActorsSettings>();
 			if (Settings && Settings->bOverride_bIgnoreModifierVolumes && Settings->bIgnoreModifierVolumes)
@@ -98,12 +104,17 @@ public:
 				return false;
 			}
 
-			if (!InstanceTagsQuery.IsEmpty())
+			if (InstanceTagsQuery.IsEmpty() || InstancedActorData.GetCombinedTags().MatchesQuery(InstanceTagsQuery))
 			{
-				return InstancedActorData.Tags.GetTags().MatchesQuery(InstanceTagsQuery);
+				// modify the EBoundsTestType for this set of Entities that are associated with this IAD, if the settings require it
+				InstancedActorsDataBoundsTestType = (Settings != nullptr && Settings->bModifierVolumeCheckFullyEnclosed)
+					? UE::InstancedActors::EBoundsTestType::Enclosed
+					: UE::InstancedActors::EBoundsTestType::Intersect;
+
+				return true;
 			}
-			
-			return true;
+
+			return false;
 		}));
 	}
 
@@ -139,3 +150,5 @@ public:
 	virtual void ModifyAllInstances(AInstancedActorsManager& Manager, FInstancedActorsIterationContext& IterationContext) override;
 	virtual bool ModifyInstance(const FInstancedActorsInstanceHandle& InstanceHandle, const FTransform& InstanceTransform, FInstancedActorsIterationContext& IterationContext) override;
 };
+
+#undef UE_API

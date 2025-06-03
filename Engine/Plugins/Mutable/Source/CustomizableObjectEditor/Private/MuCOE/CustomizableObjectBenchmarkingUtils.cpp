@@ -5,15 +5,21 @@
 #include "MuCO/CustomizableObjectSystem.h"
 
 
-bool CustomizableObjectBenchmarkingUtils::GenerateDeterministicSetOfInstances(TObjectPtr<UCustomizableObject> TargetCustomizableObject, const uint16 InstancesPerState,TSpscQueue<TStrongObjectPtr<UCustomizableObjectInstance>>& OutGeneratedInstances,  uint32& OutSuccesfullyGeneratedInstanceCount)
+bool CustomizableObjectBenchmarkingUtils::GenerateDeterministicSetOfInstances(UCustomizableObject& TargetCustomizableObject, const uint16 InstancesPerState,TSpscQueue<TStrongObjectPtr<UCustomizableObjectInstance>>& OutGeneratedInstances,  uint32& OutSuccesfullyGeneratedInstanceCount)
 {
-	if (!TargetCustomizableObject || !TargetCustomizableObject->IsCompiled())
+	if (!TargetCustomizableObject.IsCompiled())
+	{
+		return false;
+	}
+
+	const UModelResources* ModelResources = TargetCustomizableObject.GetPrivate()->GetModelResources();
+	if (!ModelResources)
 	{
 		return false;
 	}
 	
 	// Test this parameter configuration in all the states of the CO
-	const uint32 StateCount = TargetCustomizableObject->GetStateCount();
+	const uint32 StateCount = TargetCustomizableObject.GetStateCount();
 	check(StateCount >= 1);
 
 	UE_LOG(LogMutable, Display, TEXT("Requested Instances Count : %i"), InstancesPerState);
@@ -29,12 +35,15 @@ bool CustomizableObjectBenchmarkingUtils::GenerateDeterministicSetOfInstances(TO
 	// Generate a series of instances to later update
 	for (uint32 CustomizableObjectInstanceIndex = 0; CustomizableObjectInstanceIndex < InstancesPerState; CustomizableObjectInstanceIndex++)
 	{
-		if (UCustomizableObjectInstance* GeneratedInstance = TargetCustomizableObject->CreateInstance())
+		if (UCustomizableObjectInstance* GeneratedInstance = TargetCustomizableObject.CreateInstance())
 		{
 			// Force generation of all LODS
-			TArray<uint16> RequestedLodLevels{};
-			RequestedLodLevels.Init(0, GeneratedInstance->GetNumComponents());
-			GeneratedInstance->GetPrivate()->GetDescriptor().SetRequestedLODLevels(RequestedLodLevels);
+			TMap<FName, uint8> FirstRequestedLOD;
+			for (const FName ComponentName : ModelResources->ComponentNamesPerObjectComponent)
+			{
+				FirstRequestedLOD.Add(ComponentName, 0);
+			}
+			GeneratedInstance->GetPrivate()->GetDescriptor().SetFirstRequestedLOD(FirstRequestedLOD);
 				
 			// Randomize instance values
 			GeneratedInstance->SetRandomValuesFromStream(RandomizationStream);
@@ -49,7 +58,7 @@ bool CustomizableObjectBenchmarkingUtils::GenerateDeterministicSetOfInstances(TO
 		}
 		else
 		{
-			UE_LOG(LogMutable,Error,TEXT("Failed to generate COI for the %s CO."),*TargetCustomizableObject->GetName());
+			UE_LOG(LogMutable,Error,TEXT("Failed to generate COI for the %s CO."),*TargetCustomizableObject.GetName());
 			return false;
 		}
 	}

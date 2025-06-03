@@ -71,7 +71,7 @@ protected:
 	// Drag/Drop handling
 	int32 SlotIndexToLayerIndex(int32 SlotIndex);
 	FReply HandleDragDetected(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, int32 SlotIndex, SVerticalBox::FSlot* Slot);
-	TOptional<SDragAndDropVerticalBox::EItemDropZone> HandleCanAcceptDrop(const FDragDropEvent& DragDropEvent, SDragAndDropVerticalBox::EItemDropZone DropZone, SVerticalBox::FSlot* Slot);
+	TOptional<SDragAndDropVerticalBox::EItemDropZone> HandleCanAcceptDrop(const FDragDropEvent& DragDropEvent, SDragAndDropVerticalBox::EItemDropZone DropZone, int32 SlotIndex, SVerticalBox::FSlot* Slot);
 	FReply HandleAcceptDrop(FDragDropEvent const& DragDropEvent, SDragAndDropVerticalBox::EItemDropZone DropZone, int32 SlotIndex, SVerticalBox::FSlot* Slot);
 
 	bool IsLayerSelected(int32 LayerIndex) const;
@@ -115,6 +115,7 @@ protected:
 	TSubclassOf<ULandscapeEditLayerBase> PickEditLayerClass() const;
 
 	TOptional<float> GetLayerAlpha(int32 InLayerIndex) const;
+	float GetLayerAlphaMinValue() const;
 	bool CanSetLayerAlpha(int32 InLayerIndex, FText& OutReason) const;
 	void SetLayerAlpha(float InAlpha, int32 InLayerIndex, bool bCommit);
 	
@@ -122,11 +123,15 @@ protected:
 	FReply OnToggleVisibility(int32 InLayerIndex);
 	const FSlateBrush* GetVisibilityBrushForLayer(int32 InLayerIndex) const;
 	
+	void OnSetInspectedDetailsToEditLayer(int32 InLayerIndex) const;
+
 	FReply OnToggleLock(int32 InLayerIndex);
 	const FSlateBrush* GetLockBrushForLayer(int32 InLayerIndex) const;
 
-	void FillAddBrushMenu(FMenuBuilder& MenuBuilder, TArray<ALandscapeBlueprintBrushBase*> Brushes);
-	void AddBrushToCurrentLayer(ALandscapeBlueprintBrushBase* Brush);
+	// Add Existing BP Brush (Brushes with no landscape actor assigned)
+	void FillUnassignedBrushMenu(FMenuBuilder& MenuBuilder, TArray<ALandscapeBlueprintBrushBase*> Brushes, int32 InLayerIndex);
+	void AssignBrushToEditLayer(ALandscapeBlueprintBrushBase* Brush, int32 InLayerIndex);
+
 	void FillClearTargetLayerMenu(FMenuBuilder& MenuBuilder, int32 InLayerIndex, TArray<ULandscapeLayerInfoObject*> InUsedLayerInfos);
 	void FillClearLayerMenu(FMenuBuilder& MenuBuilder, int32 InLayerIndex);
 

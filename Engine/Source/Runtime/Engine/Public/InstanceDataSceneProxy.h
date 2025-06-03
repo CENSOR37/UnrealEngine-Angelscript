@@ -14,6 +14,8 @@ class FStaticMeshInstanceBuffer;
 class FInstanceIdIndexMap
 {
 public:
+	FInstanceIdIndexMap() = default;
+
 	/**
 	 * Returns true if the mapping is an identity mapping. I.e., each instance ID corresponds to the same index.
 	 */
@@ -60,6 +62,7 @@ public:
 
 	/**
 	 * Update the mapping from ID to index (and vice versa).
+	 * Does _not_ reset any previous mapping for the given ID.
 	 */
 	FORCEINLINE void Update(FPrimitiveInstanceId InstanceId, int32 InstanceIndex)
 	{
@@ -83,14 +86,25 @@ public:
 	 */
 	ENGINE_API void CreateExplicitIdentityMapping();
 
-	FInstanceIdIndexMap() = default;
+	/**
+	 */
+	ENGINE_API void Serialize(FArchive& Ar);
+
+	/**
+	 */	
+	ENGINE_API void RebuildFromIndexToIdMap(TArray<FPrimitiveInstanceId>&& InIndexToIdMap, int32 MaxInstanceId);
+
 protected:
+
+	/**
+	 */	
+	ENGINE_API void RebuildFromIndexToIdMap(int32 MaxInstanceId);
+
 	// Bidirectional mapping to / from ID.
 	TArray<FPrimitiveInstanceId> IndexToIdMap;
 	TArray<int32> IdToIndexMap;
 	// used when the mapping is implicit (i.e., identity)
 	int32 NumInstances = 0;
-	bool bIsValid = false;
 };
 
 #if WITH_EDITOR
@@ -114,7 +128,7 @@ struct FInstanceEditorData
 #endif
 
 class FInstanceSceneDataImmutable;
-
+using FInstanceSceneDataImmutablePtr = TSharedPtr<FInstanceSceneDataImmutable, ESPMode::ThreadSafe>;
 /**
  */
 class FInstanceSceneDataBuffers
@@ -122,7 +136,7 @@ class FInstanceSceneDataBuffers
 public:
 	ENGINE_API FInstanceSceneDataBuffers();
 	ENGINE_API FInstanceSceneDataBuffers(bool InbInstanceDataIsGPUOnly);
-	ENGINE_API FInstanceSceneDataBuffers(FInstanceSceneDataBuffers&& Other) = default;
+	FInstanceSceneDataBuffers(FInstanceSceneDataBuffers&& Other) = default;
 
 	struct FAccessTag
 	{
@@ -207,33 +221,35 @@ public:
 	struct FWriteView
 	{
 		FInstanceSceneDataBuffers::FAccessTag AccessTag;
-		FRenderTransform &PrimitiveToRelativeWorld;
-		FVector &PrimitiveWorldSpaceOffset;
-		TArray<FRenderBounds, TInlineAllocator<1>> &InstanceLocalBounds;
-		TArray<float> &InstanceCustomData;
-		TArray<float> &InstanceRandomIDs;
-		TArray<FVector4f> &InstanceLightShadowUVBias;
-		TArray<uint32> &InstanceSkinningData;
-		TArray<uint32> &InstanceHierarchyOffset;
-		TArray<FVector4f> &InstancePayloadExtension;
-		TArray<FRenderTransform> &InstanceToPrimitiveRelative;
-		TArray<FRenderTransform> &PrevInstanceToPrimitiveRelative;
+		FRenderTransform& PrimitiveToRelativeWorld;
+		FVector& PrimitiveWorldSpaceOffset;
+		TArray<FRenderBounds>& InstanceLocalBounds;
+		TArray<float>& InstanceCustomData;
+		TArray<float>& InstanceRandomIDs;
+		TArray<FVector4f>& InstanceLightShadowUVBias;
+		TArray<uint32>& InstanceSkinningData;
+		TArray<uint32>& InstanceHierarchyOffset;
+		TArray<FVector4f>& InstancePayloadExtension;
+		TArray<FRenderTransform>& InstanceToPrimitiveRelative;
+		TArray<FRenderTransform>& PrevInstanceToPrimitiveRelative;
 	#if WITH_EDITOR
-		TArray<uint32> &InstanceEditorData;
-		TBitArray<> &SelectedInstances;
+		TArray<uint32>& InstanceEditorData;
+		TBitArray<>& SelectedInstances;
 	#endif
-		TBitArray<> &VisibleInstances;
+		TBitArray<>& VisibleInstances;
 
-		int32 &NumInstancesGPUOnly;
-		int32 &NumCustomDataFloats;
-		FInstanceDataFlags &Flags;
+		int32& NumInstancesGPUOnly;
+		int32& NumCustomDataFloats;
+		FInstanceDataFlags& Flags;
 	};
 
 	FWriteView BeginWriteAccess(FAccessTag AccessTag)
 	{
 		check(AccessTag.Kind == FAccessTag::EKind::Writer && AccessTag.WriterTag != 0u);
 		uint32 PrevTagValue = 0u;
+#if DO_CHECK
 		check(CurrentWriterTag.Value.compare_exchange_strong(PrevTagValue, AccessTag.WriterTag));
+#endif
 		return FWriteView
 		{
 			AccessTag,
@@ -263,28 +279,30 @@ public:
 		check(bInstanceDataIsGPUOnly ? InstanceToPrimitiveRelative.IsEmpty() : (NumInstancesGPUOnly == 0));
 		check(AccessTag.Kind == FAccessTag::EKind::Writer && AccessTag.WriterTag != 0u);
 		uint32 PrevTagValue = AccessTag.WriterTag;
+#if DO_CHECK
 		check(CurrentWriterTag.Value.compare_exchange_strong(PrevTagValue, 0U));
+#endif
 	}
 
 
 	struct FReadView
 	{
-		const FRenderTransform &PrimitiveToRelativeWorld;
-		const FVector &PrimitiveWorldSpaceOffset;
-		const TArray<FRenderBounds, TInlineAllocator<1>> &InstanceLocalBounds;
-		const TArray<float> &InstanceCustomData;
-		const TArray<float> &InstanceRandomIDs;
-		const TArray<FVector4f> &InstanceLightShadowUVBias;
-		const TArray<uint32> &InstanceSkinningData;
-		const TArray<uint32> &InstanceHierarchyOffset;
-		const TArray<FVector4f> &InstancePayloadExtension;
-		const TArray<FRenderTransform> &InstanceToPrimitiveRelative;
-		const TArray<FRenderTransform> &PrevInstanceToPrimitiveRelative;
+		const FRenderTransform& PrimitiveToRelativeWorld;
+		const FVector& PrimitiveWorldSpaceOffset;
+		const TArray<FRenderBounds>& InstanceLocalBounds;
+		const TArray<float>& InstanceCustomData;
+		const TArray<float>& InstanceRandomIDs;
+		const TArray<FVector4f>& InstanceLightShadowUVBias;
+		const TArray<uint32>& InstanceSkinningData;
+		const TArray<uint32>& InstanceHierarchyOffset;
+		const TArray<FVector4f>& InstancePayloadExtension;
+		const TArray<FRenderTransform>& InstanceToPrimitiveRelative;
+		const TArray<FRenderTransform>& PrevInstanceToPrimitiveRelative;
 	#if WITH_EDITOR
-		const TArray<uint32> &InstanceEditorData;
-		const TBitArray<> &SelectedInstances;
+		const TArray<uint32>& InstanceEditorData;
+		const TBitArray<>& SelectedInstances;
 	#endif
-		const TBitArray<> &VisibleInstances;
+		const TBitArray<>& VisibleInstances;
 
 		int32 NumInstancesGPUOnly;
 		int32 NumCustomDataFloats;
@@ -322,12 +340,12 @@ public:
 	}
 
 	ENGINE_API void SetImmutable(FInstanceSceneDataImmutable &&ImmutableData, FAccessTag AccessTag);
-	inline TSharedPtr<FInstanceSceneDataImmutable, ESPMode::ThreadSafe> GetImmutable() const { return Immutable; }
+	inline FInstanceSceneDataImmutablePtr GetImmutable() const { return Immutable; }
 
 protected:
 	FRenderTransform PrimitiveToRelativeWorld;
 	FVector PrimitiveWorldSpaceOffset;
-	TArray<FRenderBounds, TInlineAllocator<1>> InstanceLocalBounds;
+	TArray<FRenderBounds> InstanceLocalBounds;
 	TArray<float> InstanceCustomData;
 	TArray<float> InstanceRandomIDs;
 	TArray<FVector4f> InstanceLightShadowUVBias;
@@ -371,7 +389,7 @@ protected:
 	FORCEINLINE void ValidateAccess(const FAccessTag& AccessTag) const {}
 #endif
 
-	TSharedPtr<FInstanceSceneDataImmutable, ESPMode::ThreadSafe> Immutable;
+	FInstanceSceneDataImmutablePtr Immutable;
 };
 
 /**
@@ -418,8 +436,9 @@ public:
 	ENGINE_API void WaitForUpdateCompletion();
 
 private:
-	// TODO: break this link
-	friend class FPrimitiveInstanceDataManager;
+	template <typename TaskLambdaType>
+	friend void BeginInstanceDataUpdateTask(FInstanceDataUpdateTaskInfo& InstanceDataUpdateTaskInfo, TaskLambdaType&& TaskLambda, const FInstanceDataBufferHeader& InInstanceDataBufferHeader);
+
 
 	UE::Tasks::FTask UpdateTaskHandle;
 	FInstanceDataBufferHeader InstanceDataBufferHeader;
@@ -432,19 +451,19 @@ public:
 	ENGINE_API FInstanceDataSceneProxy(FInstanceSceneDataBuffers&& InInstanceSceneDataBuffers);
 	ENGINE_API virtual ~FInstanceDataSceneProxy();
 
-	ENGINE_API virtual const FInstanceSceneDataBuffers* GeInstanceSceneDataBuffers() const { return &InstanceSceneDataBuffers; }
+	virtual const FInstanceSceneDataBuffers* GeInstanceSceneDataBuffers() const { return &InstanceSceneDataBuffers; }
 
 	/**
 	 * Implement to provide syncable task info, if this returns a nullptr it is required that GeInstanceSceneDataBuffers() performs any needed synchronization.
 	 */
-	ENGINE_API virtual FInstanceDataUpdateTaskInfo *GetUpdateTaskInfo() { return nullptr; }
+	virtual FInstanceDataUpdateTaskInfo *GetUpdateTaskInfo() { return nullptr; }
 
-	ENGINE_API virtual void DebugDrawInstanceChanges(FPrimitiveDrawInterface* DebugPDI, ESceneDepthPriorityGroup SceneDepthPriorityGroup) {};
+	virtual void DebugDrawInstanceChanges(FPrimitiveDrawInterface* DebugPDI, ESceneDepthPriorityGroup SceneDepthPriorityGroup) {};
 
 	/**
 	 * Workaround to support the ISMC non GPU scene rendering path.
 	 */
-	virtual ENGINE_API FStaticMeshInstanceBuffer* GetLegacyInstanceBuffer() { return nullptr; }
+	virtual FStaticMeshInstanceBuffer* GetLegacyInstanceBuffer() { return nullptr; }
 
 protected:
 	ENGINE_API void IncStatCounters();
@@ -452,4 +471,3 @@ protected:
 
 	FInstanceSceneDataBuffers InstanceSceneDataBuffers;
 };
-

@@ -101,6 +101,7 @@ struct FRenderAssetStreamingSettings
 	int32 GlobalMipBias;
 	int32 PoolSize;
 	int32 MeshPoolSize;
+	int32 VirtualTexturePoolSize;
 	bool bLimitPoolSizeToVRAM;
 	bool bUseNewMetrics;
 	bool bFullyLoadUsedTextures;
@@ -120,6 +121,7 @@ struct FRenderAssetStreamingSettings
 
 	bool bStressTest;
 	static int32 ExtraIOLatency;
+	static int32 ExtraIOLatencyRayTracing;
 
 	// Cached values of 
 	bool HighPriorityLoad_Texture[TEXTUREGROUP_MAX];
@@ -169,6 +171,9 @@ struct FRenderAssetStreamingStats
 	int64 NonStreamingMips;		// Estimated memory in bytes the streamer deemed non-streamable
 
 	int64 RequiredPool;			// Estimated memory in bytes the streamer would use if there was no limit
+#if WITH_EDITOR
+	int64 RequiredPool_Editor;	// Estimated memory in bytes used by the Editor
+#endif
 	int64 VisibleMips;			// Estimated memory in bytes used by visible assets
 	int64 HiddenMips;			// Estimated memory in bytes used by hidden (e.g. culled by view frustum or occlusion) assets
 	int64 ForcedMips;			// Estimated memory in bytes used by forced-fully-load assets
@@ -197,6 +202,11 @@ struct FRenderAssetStreamingStats
 	int64 StreamedMeshMem;		// Total memory in bytes of mesh LODs that can be streamed
 	int64 ResidentMeshMem;		// Total memory in bytes of resident mesh LODs
 	int64 EvictedMeshMem;		// Total memory in bytes of evicted mesh LODs
+
+	int64 VirtualTexturePool;			// Pool size used for virtual texture budget
+	int32 NumVirtualTextures;			// Number of virtual textures managed by the streamer
+	int64 RequiredVirtualTexturePool;	// Estimated memory in bytes the streamer would use if there was no limit
+	int64 UsedVirtualTexturePool;		// Estimated memory in bytes the streamer actually use
 };
 
 // Helper to access the level bStaticComponentsRegisteredInStreamingManager flag.

@@ -2,6 +2,7 @@
 
 #include "USDSkeletalDataConversion.h"
 
+#include "Materials/Material.h"
 #include "UnrealUSDWrapper.h"
 #include "USDAttributeUtils.h"
 #include "USDClassesModule.h"
@@ -9,7 +10,6 @@
 #include "USDErrorUtils.h"
 #include "USDGeomMeshConversion.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDPrimConversion.h"
@@ -32,6 +32,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "ControlRig.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/SkeletalMeshLODSettings.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Evaluation/MovieSceneSequenceTransform.h"
 #include "IMovieScenePlayer.h"
@@ -287,9 +288,11 @@ namespace SkelDataConversionImpl
 		const pxr::VtArray<pxr::GfVec3f>& NormalOffsets,
 		const pxr::VtArray<int>& PointIndices,
 		const FUsdStageInfo& StageInfo,
+		const pxr::GfMatrix4d* InGeomBindTransform,
 		uint32 PointIndexOffset,
 		int32 LODIndex,
-		UsdUtils::FUsdBlendShape& OutBlendShape
+		UsdUtils::FUsdBlendShape& OutBlendShape,
+		const UsdToUnreal::FUsdMeshConversionOptions& Options
 	)
 	{
 		uint32 NumOffsets = PointOffsets.size();
@@ -298,33 +301,37 @@ namespace SkelDataConversionImpl
 
 		if (NumNormals > 0 && NumOffsets != NumNormals)
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
-				TEXT("BlendShape '%s' has mismatching numbers of offsets (%d) and normalOffsets (%d) and will be ignored"),
-				*Name,
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT(
+					"OffsetNormalMismach",
+					"BlendShape '{0}' has mismatching numbers of offsets ({1}) and normalOffsets ({2}) and will be ignored"
+				),
+				FText::FromString(Name),
 				NumOffsets,
 				NumNormals
-			);
+			));
 			return false;
 		}
 
 		if (NumIndices > 0 && NumOffsets != NumIndices)
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
-				TEXT("BlendShape '%s' has mismatching numbers of offsets (%d) and point indices (%d) and will be ignored"),
-				*Name,
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT(
+					"OffsetPointMismatch",
+					"BlendShape '{0}' has mismatching numbers of offsets ({1}) and point indices ({2}) and will be ignored"
+				),
+				FText::FromString(Name),
 				NumOffsets,
 				NumIndices
-			);
+			));
 			return false;
 		}
 
 		if (NumOffsets + NumNormals == 0)
 		{
-			UE_LOG(LogUsd, Warning, TEXT("BlendShape '%s' zero offsets and normalOffsets and will be ignored"), *Name);
+			USD_LOG_USERWARNING(
+				FText::Format(LOCTEXT("NoOffsets", "BlendShape '{0}' zero offsets and normalOffsets and will be ignored"), FText::FromString(Name))
+			);
 			return false;
 		}
 
@@ -358,17 +365,50 @@ namespace SkelDataConversionImpl
 			}
 		}
 
+		// Setup GeomBindTransform and invtranspose
+		pxr::GfMatrix4d GeomBindTransform = InGeomBindTransform ? *InGeomBindTransform : pxr::GfMatrix4d{1.0f};
+		pxr::GfMatrix4d InvTransposeGeomBindTransform = GeomBindTransform;
+		if (OutBlendShape.bHasAuthoredTangents && GeomBindTransform != pxr::GfMatrix4d(1.0))	// This is USD's identity
+		{
+			if (GeomBindTransform.GetDeterminant() == 0.0)
+			{
+				// Can't invert, just use as-is
+				USD_LOG_WARNING(TEXT("Failed to invert geomBindTransform when parsing blend shape '%s'"), *Name);
+			}
+			else
+			{
+				InvTransposeGeomBindTransform = GeomBindTransform.GetInverse().GetTranspose();
+			}
+		}
+
+		FMatrix TotalMatrix = Options.AdditionalTransform.ToMatrixWithScale();
+		FMatrix TotalMatrixForNormal = TotalMatrix.Inverse().GetTransposed();
+
 		OutBlendShape.Vertices.SetNumUninitialized(NumOffsets);
 		for (uint32 OffsetIndex = 0; OffsetIndex < NumOffsets; ++OffsetIndex)
 		{
-			const FVector UEOffset = UsdToUnreal::ConvertVector(StageInfo, PointOffsets[OffsetIndex]);
-			const FVector UENormal = OutBlendShape.bHasAuthoredTangents ? UsdToUnreal::ConvertVector(StageInfo, NormalOffsets[OffsetIndex])
-																		: FVector(0, 0, 0);
-
 			FMorphTargetDelta& ModifiedVertex = OutBlendShape.Vertices[OffsetIndex];
-			ModifiedVertex.PositionDelta = (FVector3f)UEOffset;
-			ModifiedVertex.TangentZDelta = (FVector3f)UENormal;
 			ModifiedVertex.SourceIdx = BaseIndices[OffsetIndex];
+
+			// Position offset
+			// Note: TransformDir here because even the position deltas are still *deltas* (i.e. vector offsets)
+			pxr::GfVec3d USDPoint = GeomBindTransform.TransformDir(PointOffsets[OffsetIndex]);
+			ModifiedVertex.PositionDelta = (FVector3f)(FVector4f)TotalMatrix.TransformVector(UsdToUnreal::ConvertVector(StageInfo, USDPoint));
+
+			// Normal offset
+			if (OutBlendShape.bHasAuthoredTangents)
+			{
+				pxr::GfVec3d USDNormal = InvTransposeGeomBindTransform.TransformDir(NormalOffsets[OffsetIndex]);
+				const FVector UENormal = FVector(
+					TotalMatrixForNormal.TransformVector(UsdToUnreal::ConvertVector(StageInfo, USDNormal)).GetSafeNormal()
+				);
+				ModifiedVertex.TangentZDelta = (FVector3f)UENormal;
+			}
+			else
+			{
+				// Don't leave it uninitialized
+				ModifiedVertex.TangentZDelta = FVector3f::ZeroVector;
+			}
 		}
 
 		return true;
@@ -472,17 +512,14 @@ namespace SkelDataConversionImpl
 		{
 			if (!(Curve->FloatCurve == SourceData))
 			{
-				FUsdLogManager::LogMessage(
-					EMessageSeverity::Warning,
-					FText::Format(
-						LOCTEXT(
-							"OverwritingMorphTargetCurves",
-							"Overwriting animation curve for morph target '{0}' with different data! If the Skeletal Mesh has multiple LODs, make "
-							"sure each LOD mesh that wants to animate a certain blend shape does so with the same blend shape curve."
-						),
-						FText::FromName(CurveName)
-					)
-				);
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"OverwritingMorphTargetCurves",
+						"Overwriting animation curve for morph target '{0}' with different data! If the Skeletal Mesh has multiple LODs, make "
+						"sure each LOD mesh that wants to animate a certain blend shape does so with the same blend shape curve."
+					),
+					FText::FromName(CurveName)
+				));
 			}
 
 			Controller.SetCurveFlags(CurveId, Curve->GetCurveTypeFlags() | AACF_DefaultCurve, bShouldTransact);
@@ -494,13 +531,7 @@ namespace SkelDataConversionImpl
 		}
 		else
 		{
-			UE_LOG(
-				LogUsd,
-				Error,
-				TEXT("Failed to create float curve with name '%s' for UAnimSequence '%s'"),
-				*CurveName.ToString(),
-				*Sequence->GetName()
-			);
+			USD_LOG_ERROR(TEXT("Failed to create float curve with name '%s' for UAnimSequence '%s'"), *CurveName.ToString(), *Sequence->GetName());
 		}
 	}
 
@@ -564,17 +595,13 @@ namespace UsdToUnrealImpl
 		{
 			case EUsdInterpolationMethod::Vertex:
 				return VertexIndex;
-				break;
 			case EUsdInterpolationMethod::FaceVarying:
 				return VertexInstanceIndex;
-				break;
 			case EUsdInterpolationMethod::Uniform:
 				return PolygonIndex;
-				break;
 			case EUsdInterpolationMethod::Constant:
 			default:
 				return 0;
-				break;
 		}
 	}
 
@@ -618,7 +645,8 @@ namespace UnrealToUsdImpl
 		const TArray<FString>& MaterialAssignments,
 		const TArray<int32>& LODMaterialMap,
 		const pxr::UsdTimeCode TimeCode,
-		pxr::UsdPrim PrimToReceiveMaterialAssignments
+		pxr::UsdPrim PrimToReceiveMaterialAssignments,
+		TArray<int32>& OutSourceToPackedVertexIndex
 	)
 	{
 		FScopedUsdAllocs UsdAllocs;
@@ -642,7 +670,6 @@ namespace UnrealToUsdImpl
 		// FSkelMeshSection can be "disabled", at which point they don't show up in the engine. We'll skip those
 		// sections, and will use this array to help remap from a source vertex index to the vertex's corresponding
 		// index in a "packed" array of vertices that we'll push to USD
-		TArray<int32> SourceToPackedVertexIndex;
 		int32 PackedVertexIndex = 0;
 
 		// Vertices
@@ -656,7 +683,7 @@ namespace UnrealToUsdImpl
 			// vertices from disabled sections, which that function won't do
 			TArray<FSoftSkinVertex> Vertices;
 			Vertices.Reserve(LODModel.NumVertices);
-			SourceToPackedVertexIndex.SetNum(LODModel.NumVertices);
+			OutSourceToPackedVertexIndex.SetNum(LODModel.NumVertices);
 			for (int32 SectionIndex = 0; SectionIndex < LODModel.Sections.Num(); ++SectionIndex)
 			{
 				const FSkelMeshSection& Section = LODModel.Sections[SectionIndex];
@@ -665,14 +692,14 @@ namespace UnrealToUsdImpl
 					// Mark that these indices are skipped
 					for (int32 Index = 0; Index < Section.NumVertices; ++Index)
 					{
-						SourceToPackedVertexIndex[Section.BaseVertexIndex + Index] = INDEX_NONE;
+						OutSourceToPackedVertexIndex[Section.BaseVertexIndex + Index] = INDEX_NONE;
 					}
 					continue;
 				}
 
 				for (int32 Index = 0; Index < Section.NumVertices; ++Index)
 				{
-					SourceToPackedVertexIndex[Section.BaseVertexIndex + Index] = PackedVertexIndex++;
+					OutSourceToPackedVertexIndex[Section.BaseVertexIndex + Index] = PackedVertexIndex++;
 				}
 
 				Vertices.Append(Section.SoftVertices);
@@ -874,7 +901,7 @@ namespace UnrealToUsdImpl
 							{
 								const int32 SourceVertexIndex = LODModel.IndexBuffer[Section.BaseIndex + ((TriangleIndex * 3) + PointIndex)];
 
-								int32 PackedVertexPositionIndex = SourceToPackedVertexIndex[SourceVertexIndex];
+								int32 PackedVertexPositionIndex = OutSourceToPackedVertexIndex[SourceVertexIndex];
 
 								check(PackedVertexPositionIndex >= 0 && PackedVertexPositionIndex != INDEX_NONE);
 
@@ -1001,7 +1028,13 @@ namespace UnrealToUsdImpl
 	}
 
 	// Converts UE morph target deltas from DeltaArray into offsets, pointIndices and normalOffsets attributes of BlendShape
-	bool ConvertMorphTargetDeltas(const FMorphTargetDelta* DeltaArray, int32 NumDeltas, pxr::UsdSkelBlendShape& BlendShape, pxr::UsdTimeCode TimeCode)
+	bool ConvertMorphTargetDeltas(
+		const FMorphTargetDelta* DeltaArray,
+		int32 NumDeltas,
+		TArray<int32> SourceToPackedVertexIndex,
+		pxr::UsdSkelBlendShape& BlendShape,
+		pxr::UsdTimeCode TimeCode
+	)
 	{
 		if (!DeltaArray || NumDeltas == 0 || !BlendShape)
 		{
@@ -1023,8 +1056,14 @@ namespace UnrealToUsdImpl
 		{
 			const FMorphTargetDelta& Delta = DeltaArray[DeltaIndex];
 
+			int32 PackedIndex = SourceToPackedVertexIndex[Delta.SourceIdx];
+			if (PackedIndex == INDEX_NONE)
+			{
+				continue;
+			}
+
+			PointIndices.push_back(PackedIndex);
 			Offsets.push_back(UnrealToUsd::ConvertVectorFloat(StageInfo, (FVector)Delta.PositionDelta));
-			PointIndices.push_back(Delta.SourceIdx);
 			Normals.push_back(UnrealToUsd::ConvertVectorFloat(StageInfo, (FVector)Delta.TangentZDelta));
 		}
 
@@ -1113,18 +1152,15 @@ bool UsdToUnreal::ConvertSkeleton(
 	{
 		FString SkeletonPrimPath = UsdToUnreal::ConvertPath(InSkeletonQuery.GetPrim().GetPath());
 
-		FUsdLogManager::LogMessage(
-			EMessageSeverity::Warning,
-			FText::Format(
-				LOCTEXT(
-					"NoBonesInSkeleton",
-					"Skeleton prim '{0}' has no joints! "
-					"A new skeleton with a single root joint will be generated as USkeletalMeshes require valid skeletons. "
-					"Note that this new skeleton may be written back to the USD stage when exporting the corresponding asset."
-				),
-				FText::FromString(SkeletonPrimPath)
-			)
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"NoBonesInSkeleton",
+				"Skeleton prim '{0}' has no joints! "
+				"A new skeleton with a single root joint will be generated as USkeletalMeshes require valid skeletons. "
+				"Note that this new skeleton may be written back to the USD stage when exporting the corresponding asset."
+			),
+			FText::FromString(SkeletonPrimPath)
+		));
 
 		if (bEnsureAtLeastOneBone)
 		{
@@ -1134,21 +1170,14 @@ bool UsdToUnreal::ConvertSkeleton(
 			return true;
 		}
 	}
-
-	// Get the rest transforms that will end up on the skeleton data.
-	// Note that we'll want to use the data in restTransforms, so that the skeletal mesh assumes the pose described
-	// by them when non-animated. See the gigantic comment inside ConvertSkinnedMesh.
-	pxr::VtArray<pxr::GfMatrix4d> JointLocalRestTransforms;
-	const bool bAtRest = true;
-	bool bTransformsComputed = InSkeletonQuery.ComputeJointLocalTransforms(&JointLocalRestTransforms, pxr::UsdTimeCode::EarliestTime(), bAtRest);
-	if (NumBones != JointLocalRestTransforms.size())
+	
+	pxr::VtArray<pxr::GfMatrix4d> JointWorldBindTransforms;
+	bool bTransformsComputed = InSkeletonQuery.GetJointWorldBindTransforms(&JointWorldBindTransforms);
+	if (NumBones != JointWorldBindTransforms.size())
 	{
 		return false;
 	}
-
-	pxr::VtArray<pxr::GfMatrix4d> JointWorldBindTransforms;
-	bTransformsComputed &= InSkeletonQuery.GetJointWorldBindTransforms(&JointWorldBindTransforms);
-
+	
 	pxr::VtArray<pxr::GfMatrix4d> JointLocalBindTransforms;
 	bTransformsComputed &= pxr::UsdSkelComputeJointLocalTransforms(SkelTopology, JointWorldBindTransforms, &JointLocalBindTransforms);
 
@@ -1157,7 +1186,7 @@ bool UsdToUnreal::ConvertSkeleton(
 		pxr::UsdStageWeakPtr Stage = InSkeletonQuery.GetSkeleton().GetPrim().GetStage();
 		const FUsdStageInfo StageInfo(Stage);
 
-		for (uint32 Index = 0; Index < JointLocalRestTransforms.size(); ++Index)
+		for (uint32 Index = 0; Index < JointWorldBindTransforms.size(); ++Index)
 		{
 			FUsdSkeletonData::FBone& Bone = OutConvertedData.Bones[Index];
 
@@ -1173,13 +1202,6 @@ bool UsdToUnreal::ConvertSkeleton(
 			// Note that FBX secretly does this as well, because the FBX SDK's Matrix.GetT(), Matrix.GetQ() and Matrix.GetS()
 			// (used within UnFbx::FFbxImporter::ImportBones) seem to behave the same way and flip all axes when a reflection is
 			// detected.
-			{
-				const pxr::GfMatrix4d& UsdRestTransform = JointLocalRestTransforms[Index];
-				FMatrix Matrix = UsdToUnreal::ConvertMatrix(UsdRestTransform);
-				FTransform RestTransform = UsdUtils::DecomposeWithUniformReflection(Matrix);
-				RestTransform = UsdUtils::ConvertTransformToUESpace(StageInfo, RestTransform);
-				Bone.LocalRestTransform = RestTransform;
-			}
 			{
 				const pxr::GfMatrix4d& UsdBindTransform = JointLocalBindTransforms[Index];
 				FMatrix Matrix = UsdToUnreal::ConvertMatrix(UsdBindTransform);
@@ -1215,7 +1237,6 @@ bool UsdToUnreal::ConvertSkeleton(
 		FUsdSkeletonData::FBone TrueRoot;
 		TrueRoot.Name = UsdUnreal::ObjectUtils::GetUniqueName(TEXT("Root"), BoneNames);
 		TrueRoot.ParentIndex = INDEX_NONE;
-		TrueRoot.LocalRestTransform = FTransform::Identity;
 		OutConvertedData.Bones.Insert(TrueRoot, 0);
 	}
 
@@ -1264,7 +1285,7 @@ bool UsdToUnreal::ConvertSkeleton(const pxr::UsdSkelSkeletonQuery& SkeletonQuery
 		JointMatrix.XSize = 100.f;
 		JointMatrix.YSize = 100.f;
 		JointMatrix.ZSize = 100.f;
-		JointMatrix.Transform = FTransform3f(InBone.LocalRestTransform);
+		JointMatrix.Transform = FTransform3f(InBone.LocalBindTransform);
 	}
 
 	return true;
@@ -1321,74 +1342,29 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 
 	const FUsdStageInfo StageInfo(SkinningPrim.GetStage());
 
+	// Collect GeomBindTransform if we have one
+	pxr::GfMatrix4d GeomBindTransform{1.0};
+	pxr::GfMatrix4d InvTransposeGeomBindTransform{1.0};
+	{
+		GeomBindTransform = SkinningQuery.GetGeomBindTransform(CommonOptions.TimeCode);
+		if (GeomBindTransform != pxr::GfMatrix4d(1.0))	  // This is USD's identity
+		{
+			if (GeomBindTransform.GetDeterminant() == 0.0)
+			{
+				// Can't invert, just use as-is
+				USD_LOG_WARNING(TEXT("Failed to invert geomBindTransform for prim '%s'"), *UsdToUnreal::ConvertPath(SkinningPrim.GetPrimPath()));
+				InvTransposeGeomBindTransform = GeomBindTransform;
+			}
+			else
+			{
+				InvTransposeGeomBindTransform = GeomBindTransform.GetInverse().GetTranspose();
+			}
+		}
+	}
+
 	// Retrieve the mesh points (vertices) from USD and append it to the SkeletalMeshImportData Points
 	uint32 NumPoints = 0;
 	uint32 NumExistingPoints = SkelMeshImportData.Points.Num();
-
-	// In USD, bindTransforms is used to place the skeleton in world space, and geomBindTransforms is used to
-	// place the mesh in world space. This can be understood as "bind time", and the relationship between the joints
-	// and triangles there will then be maintained throughout the skinning/animation process. In UE the analogue of
-	// this "bind time" happens when we just fill in FReferenceSkeleton and USkeletalMesh with data, and the
-	// relationship between triangles and joints there is maintained throughout animation.
-	//
-	// When we convert our skinned mesh and fill in our USkeletalMesh, then, we should have two goals in mind:
-	// - Our USkeletalMesh's final triangle positions must match the final FReferenceSkeleton pose in the same way
-	//   that the USD skeleton matches the Mesh prim at USD "bind time" (so we must use bindTransforms and
-	//   geomBindTransform in some way);
-	// - We want to be able to use the restTransforms pose on our FReferenceSkeleton, so that the rest pose in UE is
-	//   the same rest pose used in USD (and not just the bind pose instead).
-	//
-	// To accomplish this, we'll have our FReferenceSkeleton assume the restTransforms of the USD skeleton,
-	// and then skin the mesh data to deform it according to restTransforms too, so that they match.
-	//
-	// This means that if we're placing restTransforms on our FReferenceSkeleton, we must put our mesh data skinned
-	// by restTransforms on our USkeletalMesh. The problem is that the USD mesh raw points is specified in the "bind
-	// time" pose already (except for an additional, optional transform called geomBindTransform that we can apply).
-	// In order to move the mesh data from its source space to restTransforms pose, we must then:
-	// - Apply geomBindTransform: It is now at "bind time", directly in world space (note: don't confuse this world
-	//   space with the final concatenated prim transform after we account for parent Xforms and so on. We're only
-	//   concerned with "bind time" here, and a different Xform/skinning process will get our final mesh at world
-	//   space. i.e. Here we don't care if our parent SkelRoot has e.g. a +30 translation on the X);
-	// - Invert the skinning done by bindTransforms: This reverses the effect of the bindTransforms pose, but note
-	//   that it most importantly *deforms the mesh according to the skeleton's bindTransforms*. This is essential,
-	//   and this step is what will ensure that the triangles-joints relationship specified by bindTransforms +
-	//   geomBindTransforms is maintained. Practically, this means that the mesh will act as if all joints are on
-	//   top of each other at the origin, and the mesh will become a packed mess of triangles;
-	// - Skin the mesh by restTransforms: This puts the mesh nicely in the final rest pose we want.
-	//
-	// We'll do this by creating a set of skinning transforms (MeshToSkeletonRestPose) that concatenates the two latter
-	// steps, and by calling ComputeSkinnedPoints, which applies geomBindTransform first and then skins the mesh with
-	// those transforms.
-	//
-	// Reference: https://graphics.pixar.com/usd/release/api/_usd_skel__schema_overview.html
-	VtArray<GfMatrix4d> MeshToSkeletonRestPose;
-	{
-		bool bSuccess = true;
-
-		// Get world-space restTransforms
-		VtArray<GfMatrix4d> WorldSpaceRestTransforms;
-		{
-			VtArray<GfMatrix4d> JointLocalRestTransforms;
-			const bool bAtRest = true;
-			bSuccess &= SkeletonQuery.ComputeJointLocalTransforms(&JointLocalRestTransforms, UsdTimeCode::EarliestTime(), bAtRest);
-			bSuccess &= UsdSkelConcatJointTransforms(SkeletonQuery.GetTopology(), JointLocalRestTransforms, &WorldSpaceRestTransforms);
-		}
-
-		// Get world-space bindTransforms
-		VtArray<GfMatrix4d> WorldSpaceBindTransforms;
-		bSuccess &= SkeletonQuery.GetJointWorldBindTransforms(&WorldSpaceBindTransforms);
-
-		if (!bSuccess)
-		{
-			return false;
-		}
-
-		MeshToSkeletonRestPose.resize(WorldSpaceRestTransforms.size());
-		for (uint32 Index = 0; Index < WorldSpaceRestTransforms.size(); ++Index)
-		{
-			MeshToSkeletonRestPose[Index] = WorldSpaceBindTransforms[Index].GetInverse() * WorldSpaceRestTransforms[Index];
-		}
-	}
 
 	UsdAttribute PointsAttr = UsdMesh.GetPointsAttr();
 	if (PointsAttr)
@@ -1396,15 +1372,15 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 		VtArray<GfVec3f> UsdPoints;
 		PointsAttr.Get(&UsdPoints, UsdTimeCode::Default());
 
-		SkinningQuery.ComputeSkinnedPoints(MeshToSkeletonRestPose, &UsdPoints, UsdTimeCode::EarliestTime());
-
 		NumPoints = UsdPoints.size();
 		SkelMeshImportData.Points.AddUninitialized(NumPoints);
 
 		for (uint32 PointIndex = 0; PointIndex < NumPoints; ++PointIndex)
 		{
-			const GfVec3f& Point = UsdPoints[PointIndex];
-			SkelMeshImportData.Points[PointIndex + NumExistingPoints] = (FVector3f)UsdToUnreal::ConvertVector(StageInfo, Point);
+			const GfVec3d Point = GeomBindTransform.Transform(UsdPoints[PointIndex]);
+			SkelMeshImportData.Points[PointIndex + NumExistingPoints] = (FVector3f)CommonOptions.AdditionalTransform.TransformPosition(
+				UsdToUnreal::ConvertVector(StageInfo, Point)
+			);
 		}
 	}
 
@@ -1434,14 +1410,30 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 	uint32 NumVertexInstances = static_cast<uint32>(OriginalFaceIndices.size());
 
 	// Normals
-	VtArray<GfVec3f> Normals;
+	TArray<FVector3f> Normals;//Transformed
+	VtArray<GfVec3f> USDNormals;
 	UsdAttribute NormalsAttribute = UsdMesh.GetNormalsAttr();
+	bool bUsingVertexInstanceNormals = false;
 	if (NormalsAttribute)
 	{
-		if (NormalsAttribute.Get(&Normals, UsdTimeCode::Default()) && Normals.size() > 0)
+		FMatrix TotalMatrix = CommonOptions.AdditionalTransform.ToMatrixWithScale();
+		FMatrix TotalMatrixForNormal = TotalMatrix.Inverse().GetTransposed();
+
+		if (NormalsAttribute.Get(&USDNormals, UsdTimeCode::Default()) && USDNormals.size() > 0)
 		{
-			// Like for points, we need to ensure these normals are in the same coordinate space of the skeleton
-			SkinningQuery.ComputeSkinnedNormals(MeshToSkeletonRestPose, &Normals, UsdTimeCode::EarliestTime());
+			if (USDNormals.size() == NumPoints || USDNormals.size() == NumVertexInstances)
+			{
+				bUsingVertexInstanceNormals = USDNormals.size() == NumVertexInstances;
+				Normals.Reserve(bUsingVertexInstanceNormals ? NumVertexInstances : NumPoints);
+				SkelMeshImportData.bHasNormals = true;
+
+				for (GfVec3f& USDNormal : USDNormals)
+				{
+					USDNormal = static_cast<pxr::GfVec3f>(InvTransposeGeomBindTransform.TransformDir(USDNormal));
+					FVector UENormal = TotalMatrixForNormal.TransformVector(UsdToUnreal::ConvertVector(StageInfo, USDNormal)).GetSafeNormal();
+					Normals.Add((FVector3f)UENormal);
+				}
+			}
 		}
 	}
 
@@ -1507,7 +1499,7 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 			LocalToCombinedMaterialIndex[LocalIndex] = NewIndex;
 		}
 	}
-	// Now that we merged all prim paths into they keys of CombinedMaterialSlotsToIndex, let's copy them back into
+	// Now that we merged all prim paths into they keys of SlotToCombinedMaterialIndex, let's copy them back into
 	// our output
 	for (UsdUtils::FUsdPrimMaterialSlot& Slot : MaterialAssignments.Slots)
 	{
@@ -1563,15 +1555,16 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 			}
 			else
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
-					TEXT("Prim '%s' has invalid number of displayColor values for primvar interpolation type '%s'! (expected %d, found %d)"),
-					*UsdToUnreal::ConvertPath(SkinningPrim.GetPath()),
-					*UsdToUnreal::ConvertToken(USDInterpType),
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"InvalidDisplayColorInterpolation",
+						"Prim '{0}' has invalid number of displayColor values for primvar interpolation type '{1}'! (expected {2}, found {3})"
+					),
+					FText::FromString(UsdToUnreal::ConvertPath(SkinningPrim.GetPath())),
+					FText::FromString(UsdToUnreal::ConvertToken(USDInterpType)),
 					NumExpectedColors,
 					NumColors
-				);
+				));
 			}
 		}
 	}
@@ -1622,15 +1615,16 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 			}
 			else
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
-					TEXT("Prim '%s' has invalid number of displayOpacity values for primvar interpolation type '%s'! (expected %d, found %d)"),
-					*UsdToUnreal::ConvertPath(SkinningPrim.GetPath()),
-					*UsdToUnreal::ConvertToken(USDInterpType),
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"InvalidDisplayOpacityInterpolation",
+						"Prim '{0}' has invalid number of displayOpacity values for primvar interpolation type '{1}'! (expected {2}, found {3})"
+					),
+					FText::FromString(UsdToUnreal::ConvertPath(SkinningPrim.GetPath())),
+					FText::FromString(UsdToUnreal::ConvertToken(USDInterpType)),
 					NumExpectedOpacities,
 					NumOpacities
-				);
+				));
 			}
 		}
 	}
@@ -1750,15 +1744,37 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 		++UVChannelIndex;
 	}
 
+	// Force our mesh data to always have at least one UV set.
+	// This so that we can have consistency across all our translated meshes, but it should only be needed in case
+	// Interchange wants to use the FMeshDescription produced from this SkelMeshImportData for a StaticMesh build,
+	// which assumes that at least one UV set is always available (Check the GetRawArray(0) within FStaticMeshOperations::ComputeMikktTangents,
+	// which was causing a crash for UE-224831)
+	if (UVSets.Num() == 0)
+	{
+		FUVSet& EmptySet = UVSets.Emplace_GetRef();
+		EmptySet.UVs.push_back(pxr::GfVec2f{0.0f, 0.0f});
+		EmptySet.InterpolationMethod = EUsdInterpolationMethod::Constant;
+	}
+
 	SkelMeshImportData.NumTexCoords = FMath::Clamp(FMath::Max(SkelMeshImportData.NumTexCoords, (uint32)UVSets.Num()), 0, MAX_TEXCOORDS);
 
 	SkelMeshImportData.Wedges.Reserve((NumExistingFaces + NumFaces) * 6);
+
+	uint32 NumSkippedPolygons = 0;
 
 	uint32 NumProcessedFaceVertexIndices = 0;
 	for (uint32 PolygonIndex = NumExistingFaces, LocalIndex = 0; PolygonIndex < NumExistingFaces + NumFaces; ++PolygonIndex, ++LocalIndex)
 	{
 		const uint32 NumOriginalFaceVertices = FaceCounts[LocalIndex];
 		const uint32 NumFinalFaceVertices = 3;
+
+		// Skip "polygon" if it has less than 3 vertices
+		if (NumOriginalFaceVertices < 3)
+		{
+			++NumSkippedPolygons;
+			NumProcessedFaceVertexIndices += NumOriginalFaceVertices;
+			continue;
+		}
 
 		// Manage materials
 		int32 LocalMaterialIndex = 0;
@@ -1776,6 +1792,7 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 
 		// The SkelMeshImportData now requires that the Materials array has number of entries that matches
 		// the max material index
+		// TODO: This really doesn't need to be done *per polygon*... It could be done outside the current for loop
 		SkelMeshImportData.Materials.SetNum(SkelMeshImportData.MaxMaterialIndex + 1);
 		for (int32 Index = 0; Index < SkelMeshImportData.Materials.Num(); ++Index)
 		{
@@ -1797,8 +1814,6 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 
 			// Set the face smoothing by default. It could be any number, but not zero
 			Triangle.SmoothingGroups = 255;
-
-			// #ueent_todo: Convert normals to TangentZ (TangentX/TangentY are tangents/binormals)
 
 			Triangle.MatIndex = RealMaterialIndex;
 			Triangle.AuxMatIndex = 0;
@@ -1892,10 +1907,31 @@ bool UsdToUnreal::ConvertSkinnedMesh(
 				Triangle.TangentZ[FinalCornerIndex] = FVector3f::ZeroVector;
 
 				Triangle.WedgeIndex[FinalCornerIndex] = WedgeIndex;
+
+				if (SkelMeshImportData.bHasNormals)
+				{
+					if (bUsingVertexInstanceNormals)
+					{
+						Triangle.TangentZ[FinalCornerIndex] = Normals[OriginalVertexInstanceIndex];
+					}
+					else
+					{
+						Triangle.TangentZ[FinalCornerIndex] = Normals[OriginalVertexIndex];
+					}
+				}
 			}
 		}
 
 		NumProcessedFaceVertexIndices += NumOriginalFaceVertices;
+	}
+
+	if (NumSkippedPolygons > 0)
+	{
+		USD_LOG_WARNING(
+			TEXT("Ignoring %d polygons with less than 3 vertices from mesh '%s'"),
+			NumSkippedPolygons,
+			*UsdToUnreal::ConvertPath(UsdMesh.GetPrim().GetPrimPath())
+		);
 	}
 
 	// Convert joint influences into the SkeletalMeshImportData
@@ -2065,10 +2101,7 @@ bool UsdToUnreal::ConvertSkelAnim(
 	double StageTimeCodesPerSecond = Stage.Get()->GetTimeCodesPerSecond();
 	if (FMath::IsNearlyZero(StageTimeCodesPerSecond))
 	{
-		FUsdLogManager::LogMessage(
-			EMessageSeverity::Warning,
-			LOCTEXT("TimeCodesPerSecondIsZero", "Cannot bake skeletal animations as the stage has timeCodesPerSecond set to zero!")
-		);
+		USD_LOG_USERWARNING(LOCTEXT("TimeCodesPerSecondIsZero", "Cannot bake skeletal animations as the stage has timeCodesPerSecond set to zero!"));
 		return false;
 	}
 
@@ -2369,13 +2402,10 @@ bool UsdToUnreal::ConvertSkelAnim(
 
 						if (!PrimaryBlendShapeCurve)
 						{
-							FUsdLogManager::LogMessage(
-								EMessageSeverity::Warning,
-								FText::Format(
-									LOCTEXT("NoChannelForPrimary", "Could not find a float channel to apply to primary blend shape '{0}'"),
-									FText::FromString(PrimaryBlendShapePath)
-								)
-							);
+							USD_LOG_USERWARNING(FText::Format(
+								LOCTEXT("NoChannelForPrimary", "Could not find a float channel to apply to primary blend shape '{0}'"),
+								FText::FromString(PrimaryBlendShapePath)
+							));
 							continue;
 						}
 
@@ -2398,13 +2428,10 @@ bool UsdToUnreal::ConvertSkelAnim(
 							);
 							if (RemappedBlendShapeCurves.Num() != FoundPrimaryBlendShape->Inbetweens.Num() + 1)
 							{
-								FUsdLogManager::LogMessage(
-									EMessageSeverity::Warning,
-									FText::Format(
-										LOCTEXT("FailedToRemapInbetweens", "Failed to remap inbetween float curves for blend shape '{0}'"),
-										FText::FromString(PrimaryBlendShapePath)
-									)
-								);
+								USD_LOG_USERWARNING(FText::Format(
+									LOCTEXT("FailedToRemapInbetweens", "Failed to remap inbetween float curves for blend shape '{0}'"),
+									FText::FromString(PrimaryBlendShapePath)
+								));
 								continue;
 							}
 
@@ -2498,10 +2525,11 @@ bool UsdToUnreal::ConvertBlendShape(
 	const FUsdStageInfo& StageInfo,
 	uint32 PointIndexOffset,
 	TSet<FString>& UsedMorphTargetNames,
-	UsdUtils::FBlendShapeMap& OutBlendShapes
+	UsdUtils::FBlendShapeMap& OutBlendShapes,
+	const FUsdMeshConversionOptions& Options
 )
 {
-	return ConvertBlendShape(UsdBlendShape, StageInfo, 0, PointIndexOffset, UsedMorphTargetNames, OutBlendShapes);
+	return ConvertBlendShape(UsdBlendShape, StageInfo, 0, PointIndexOffset, UsedMorphTargetNames, OutBlendShapes, Options);
 }
 
 bool UsdToUnreal::ConvertBlendShape(
@@ -2510,7 +2538,9 @@ bool UsdToUnreal::ConvertBlendShape(
 	int32 LODIndex,
 	uint32 PointIndexOffset,
 	TSet<FString>& UsedMorphTargetNames,
-	UsdUtils::FBlendShapeMap& OutBlendShapes
+	UsdUtils::FBlendShapeMap& OutBlendShapes,
+	const UsdToUnreal::FUsdMeshConversionOptions& Options,
+	const pxr::GfMatrix4d* GeomBindTransform
 )
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UsdToUnreal::ConvertBlendShape);
@@ -2550,8 +2580,18 @@ bool UsdToUnreal::ConvertBlendShape(
 	}
 
 	UsdUtils::FUsdBlendShape PrimaryBlendShape;
-	if (!SkelDataConversionImpl::
-			CreateUsdBlendShape(PrimaryName, Offsets, Normals, PointIndices, StageInfo, PointIndexOffset, LODIndex, PrimaryBlendShape))
+	if (!SkelDataConversionImpl::CreateUsdBlendShape(
+			PrimaryName,
+			Offsets,
+			Normals,
+			PointIndices,
+			StageInfo,
+			GeomBindTransform,
+			PointIndexOffset,
+			LODIndex,
+			PrimaryBlendShape,
+			Options
+		))
 	{
 		return false;
 	}
@@ -2580,8 +2620,6 @@ bool UsdToUnreal::ConvertBlendShape(
 
 		if (Weight > 1.0f || Weight < 0.0f || FMath::IsNearlyZero(Weight) || FMath::IsNearlyEqual(Weight, 1.0f))
 		{
-			// UE_LOG(LogUsd, Warning, TEXT("Inbetween shape '%s' for blend shape '%s' has invalid weight '%f' and will be ignored. Valid weights are
-			// > 0.0f and < 1.0f!"), 	*OrigInbetweenName, 	*PrimaryPath, 	Weight);
 			continue;
 		}
 
@@ -2600,9 +2638,11 @@ bool UsdToUnreal::ConvertBlendShape(
 				InbetweenNormalOffsets,
 				PointIndices,
 				StageInfo,
+				GeomBindTransform,
 				PointIndexOffset,
 				LODIndex,
-				InbetweenShape
+				InbetweenShape,
+				Options
 			))
 		{
 			continue;
@@ -2805,11 +2845,11 @@ bool UsdToUnreal::ConvertSkeletalImportData(
 
 			if (bBuildSuccess)
 			{
-				UE_LOG(LogUsd, Warning, TEXT("Warning when trying to build skeletal mesh from USD: '%s': '%s'"), *Name.ToString(), *Text.ToString());
+				USD_LOG_WARNING(TEXT("Warning when trying to build skeletal mesh from USD: '%s': '%s'"), *Name.ToString(), *Text.ToString());
 			}
 			else
 			{
-				UE_LOG(LogUsd, Error, TEXT("Error when trying to build skeletal mesh from USD: '%s': '%s'"), *Name.ToString(), *Text.ToString());
+				USD_LOG_ERROR(TEXT("Error when trying to build skeletal mesh from USD: '%s': '%s'"), *Name.ToString(), *Text.ToString());
 			}
 		}
 
@@ -2866,6 +2906,11 @@ bool UsdToUnreal::ConvertSkeletalImportData(
 
 			for (const FMorphTargetDelta& Delta : BlendShape.Vertices)
 			{
+				if (!LODImportData.Points.IsValidIndex(Delta.SourceIdx))
+				{
+					continue;
+				}
+
 				NewModifiedPoints.Add(Delta.SourceIdx);
 				MorphTarget.Points.Add(Delta.PositionDelta + LODImportData.Points[Delta.SourceIdx]);
 			}
@@ -2902,6 +2947,10 @@ bool UsdToUnreal::ConvertSkeletalImportData(
 			const bool bMaterialCurve = false;
 			const bool bMorphTargetCurve = true;
 			Skeleton->AccumulateCurveMetaData(CurveName, bMaterialCurve, bMorphTargetCurve);
+
+			// Ensure we have a morph flag set
+			FCurveMetaData* CurveMetaData = Skeleton->GetCurveMetaData(CurveName);
+			CurveMetaData->Type.bMorphtarget = true;
 		}
 		else
 		{
@@ -3238,6 +3287,28 @@ bool UsdUtils::GetSkelQueries(
 bool UsdUtils::ApplyBlendShape(
 	FMeshDescription& InOutMeshDescription,
 	const pxr::UsdPrim& InBlendShapePrim,
+	const FTransform& AdditionalTransform,
+	float Weight,
+	const FString InInbetweenName
+)
+{
+	const static FMatrix& GeomBindTransform = FMatrix::Identity;
+
+	return ApplyBlendShape(
+		InOutMeshDescription,
+		InBlendShapePrim,
+		GeomBindTransform,
+		AdditionalTransform,
+		Weight,
+		InInbetweenName
+	);
+}
+
+bool UsdUtils::ApplyBlendShape(
+	FMeshDescription& InOutMeshDescription,
+	const pxr::UsdPrim& InBlendShapePrim,
+	const FMatrix& GeomBindTransform,
+	const FTransform& AdditionalTransform,
 	float Weight,
 	const FString InInbetweenName
 )
@@ -3277,9 +3348,7 @@ bool UsdUtils::ApplyBlendShape(
 			}
 			else
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Failed to find inbetween '%s' when applying blend shape prim '%s' to a mesh description"),
 					*InInbetweenName,
 					*UsdToUnreal::ConvertPath(InBlendShapePrim.GetPrimPath())
@@ -3300,13 +3369,47 @@ bool UsdUtils::ApplyBlendShape(
 		}
 	}
 
+	// Apply GeomBindTransform if we have one
+	if (GeomBindTransform != FMatrix::Identity)
+	{
+		pxr::GfMatrix4d UsdGeomBindTransform = UnrealToUsd::ConvertMatrix(GeomBindTransform);
+		pxr::GfMatrix4d InvTransposeGeomBindTransform;
+		if (UsdGeomBindTransform.GetDeterminant() == 0.0)
+		{
+			// Can't invert, just use as-is
+			USD_LOG_WARNING(
+				TEXT("Failed to invert geomBindTransform for blend shape prim '%s'"),
+				*UsdToUnreal::ConvertPath(InBlendShapePrim.GetPrimPath())
+			);
+			InvTransposeGeomBindTransform = UsdGeomBindTransform;
+		}
+		else
+		{
+			InvTransposeGeomBindTransform = UsdGeomBindTransform.GetInverse().GetTranspose();
+		}
+
+		for (pxr::GfVec3f& Position : PositionOffsets)
+		{
+			// Note: TransformDir here because even the position deltas are still *deltas* (i.e. vector offsets)
+			Position = static_cast<pxr::GfVec3f>(UsdGeomBindTransform.TransformDir(Position));
+		}
+		for (pxr::GfVec3f& Normal : NormalOffsets)
+		{
+			Normal = static_cast<pxr::GfVec3f>(InvTransposeGeomBindTransform.TransformDir(Normal));
+		}
+	}
+
 	FStaticMeshAttributes Attributes{InOutMeshDescription};
 	TVertexAttributesRef<FVector3f> MeshPositions = Attributes.GetVertexPositions();
 	TVertexInstanceAttributesRef<FVector3f> MeshInstanceNormals = Attributes.GetVertexInstanceNormals();
 
 	bool bApplied = false;
 
+	FMatrix TotalMatrix = AdditionalTransform.ToMatrixWithScale();
+	FMatrix TotalMatrixForNormal = TotalMatrix.Inverse().GetTransposed();
+
 	// We have one value for each vertex of the mesh description
+	// TODO: Deduplicate this code, since only the indexing differs?
 	if (PointIndices.size() == 0)
 	{
 		// Position offsets
@@ -3314,7 +3417,7 @@ bool UsdUtils::ApplyBlendShape(
 		{
 			for (uint32 OffsetIndex = 0; OffsetIndex < PositionOffsets.size(); ++OffsetIndex)
 			{
-				const FVector UEOffset = UsdToUnreal::ConvertVector(StageInfo, PositionOffsets[OffsetIndex]);
+				const FVector UEOffset = TotalMatrix.TransformVector(UsdToUnreal::ConvertVector(StageInfo, PositionOffsets[OffsetIndex]));
 				MeshPositions[OffsetIndex] += FVector3f{UEOffset * Weight};
 			}
 
@@ -3323,9 +3426,7 @@ bool UsdUtils::ApplyBlendShape(
 		else
 		{
 			FString InbetweenText = InInbetweenName.IsEmpty() ? FString::Printf(TEXT(" (inbetween '%s')"), *InInbetweenName) : TEXT("");
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT("Failed to apply position offsets from BlendShape '%s'%s: Expected MeshDescription to have %d vertex positions, but it has %u!"),
 				*UsdToUnreal::ConvertPath(InBlendShapePrim.GetPrimPath()),
 				*InbetweenText,
@@ -3339,7 +3440,7 @@ bool UsdUtils::ApplyBlendShape(
 		{
 			for (uint32 VertexIndex = 0; VertexIndex < NormalOffsets.size(); ++VertexIndex)
 			{
-				const FVector UENormal = UsdToUnreal::ConvertVector(StageInfo, NormalOffsets[VertexIndex]).GetSafeNormal();
+				const FVector UENormal = TotalMatrixForNormal.TransformVector(UsdToUnreal::ConvertVector(StageInfo, NormalOffsets[VertexIndex])).GetSafeNormal();
 
 				TArrayView<const FVertexInstanceID> Instances = InOutMeshDescription.GetVertexVertexInstanceIDs(VertexIndex);
 				for (FVertexInstanceID InstanceID : Instances)
@@ -3353,9 +3454,7 @@ bool UsdUtils::ApplyBlendShape(
 		else if (NormalOffsets.size() != 0)
 		{
 			FString InbetweenText = InInbetweenName.IsEmpty() ? FString::Printf(TEXT(" (inbetween '%s')"), *InInbetweenName) : TEXT("");
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT("Failed to apply normal offsets from BlendShape '%s'%s: Expected MeshDescription to have %d vertices, but it has %u!"),
 				*UsdToUnreal::ConvertPath(InBlendShapePrim.GetPrimPath()),
 				*InbetweenText,
@@ -3375,7 +3474,7 @@ bool UsdUtils::ApplyBlendShape(
 				int TargetPointIndex = PointIndices[OffsetIndex];
 				if (TargetPointIndex >= 0 && TargetPointIndex < MeshPositions.GetNumElements())
 				{
-					const FVector UEOffset = UsdToUnreal::ConvertVector(StageInfo, PositionOffsets[OffsetIndex]);
+					const FVector UEOffset = TotalMatrix.TransformVector(UsdToUnreal::ConvertVector(StageInfo, PositionOffsets[OffsetIndex]));
 					MeshPositions[TargetPointIndex] += FVector3f{UEOffset * Weight};
 				}
 			}
@@ -3385,9 +3484,7 @@ bool UsdUtils::ApplyBlendShape(
 		else
 		{
 			FString InbetweenText = InInbetweenName.IsEmpty() ? FString::Printf(TEXT(" (inbetween '%s')"), *InInbetweenName) : TEXT("");
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT(
 					"Failed to apply indexed position offsets from BlendShape '%s'%s: The blend shape has %u offsets, but %u indices! (those should match)"
 				),
@@ -3406,7 +3503,7 @@ bool UsdUtils::ApplyBlendShape(
 				int TargetPointIndex = PointIndices[NormalIndex];
 				if (TargetPointIndex >= 0 && TargetPointIndex < MeshPositions.GetNumElements())
 				{
-					const FVector UENormal = UsdToUnreal::ConvertVector(StageInfo, NormalOffsets[NormalIndex]).GetSafeNormal();
+					const FVector UENormal = TotalMatrixForNormal.TransformVector(UsdToUnreal::ConvertVector(StageInfo, NormalOffsets[NormalIndex])).GetSafeNormal();
 
 					TArrayView<const FVertexInstanceID> Instances = InOutMeshDescription.GetVertexVertexInstanceIDs(TargetPointIndex);
 					for (FVertexInstanceID InstanceID : Instances)
@@ -3421,9 +3518,7 @@ bool UsdUtils::ApplyBlendShape(
 		else if (NormalOffsets.size() != 0)
 		{
 			FString InbetweenText = InInbetweenName.IsEmpty() ? FString::Printf(TEXT(" (inbetween '%s')"), *InInbetweenName) : TEXT("");
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT(
 					"Failed to apply indexed normal offsets from BlendShape '%s'%s: The blend shape has %u offsets, but %u indices! (those should match)"
 				),
@@ -3578,9 +3673,7 @@ bool UnrealToUsd::ConvertSkeletalMesh(
 	pxr::UsdVariantSets VariantSets = SkelRootPrim.GetVariantSets();
 	if (NumLODs > 1 && VariantSets.HasVariantSet(UnrealIdentifiers::LOD))
 	{
-		UE_LOG(
-			LogUsd,
-			Error,
+		USD_LOG_ERROR(
 			TEXT("Failed to export higher LODs for skeletal mesh '%s', as the target prim already has a variant set named '%s'!"),
 			*SkeletalMesh->GetName(),
 			*UsdToUnreal::ConvertToken(UnrealIdentifiers::LOD)
@@ -3701,6 +3794,7 @@ bool UnrealToUsd::ConvertSkeletalMesh(
 			LODMaterialMap = LODInfo->LODMaterialMap;
 		}
 
+		TArray<int32> SourceToPackedVertexIndex;
 		UnrealToUsdImpl::ConvertSkeletalMeshLOD(
 			SkeletalMesh,
 			LODModel,
@@ -3709,7 +3803,8 @@ bool UnrealToUsd::ConvertSkeletalMesh(
 			MaterialAssignments,
 			LODMaterialMap,
 			TimeCode,
-			MaterialPrim
+			MaterialPrim,
+			SourceToPackedVertexIndex
 		);
 
 		// Relationships can't target prims inside variants, so if we have BlendShapes to export we have to disable the edit target
@@ -3743,7 +3838,13 @@ bool UnrealToUsd::ConvertSkeletalMesh(
 			pxr::UsdPrim BlendShapePrim = UsdLODPrim.GetStage()->DefinePrim(BlendShapePath, UnrealToUsd::ConvertToken(TEXT("BlendShape")).Get());
 			pxr::UsdSkelBlendShape BlendShape{BlendShapePrim};
 
-			bool bCreatedBlendShape = UnrealToUsdImpl::ConvertMorphTargetDeltas(DeltaArray, NumDeltas, BlendShape, TimeCode);
+			bool bCreatedBlendShape = UnrealToUsdImpl::ConvertMorphTargetDeltas(
+				DeltaArray,
+				NumDeltas,
+				SourceToPackedVertexIndex,
+				BlendShape,
+				TimeCode
+			);
 			if (!bCreatedBlendShape)
 			{
 				continue;
@@ -3805,7 +3906,10 @@ bool UnrealToUsd::ConvertAnimSequence(UAnimSequence* AnimSequence, pxr::UsdPrim&
 	const FReferenceSkeleton& RefSkeleton = SkeletalMesh->GetRefSkeleton();
 	const int32 NumBones = RefSkeleton.GetRefBoneInfo().Num();
 	const double TimeCodesPerSecond = SkelAnimPrim.GetStage()->GetTimeCodesPerSecond();
-	const int32 NumTimeCodes = AnimSequence->GetPlayLength() * TimeCodesPerSecond;
+
+	// The +1 is because 1s length at 1 tcps implies we want two time codes: One at zero, and one at 1s
+	// The ceil to make sure we never clip the animation in case it doesn't end exactly on an exported time code value
+	const int32 NumTimeCodes = FMath::CeilToInt(AnimSequence->GetPlayLength() * TimeCodesPerSecond) + 1;
 
 	if (NumBones <= 0)
 	{
@@ -3832,11 +3936,11 @@ bool UnrealToUsd::ConvertAnimSequence(UAnimSequence* AnimSequence, pxr::UsdPrim&
 		// Blend shape weights
 		for (int32 TimeCode = 0; TimeCode < NumTimeCodes; ++TimeCode)
 		{
-			const float AnimTime = TimeCode / TimeCodesPerSecond;
+			const double AnimTime = TimeCode / TimeCodesPerSecond;
 
 			FBlendedCurve BlendedCurve;
-			const bool bForceUseRawData = true;
-			AnimSequence->EvaluateCurveData(BlendedCurve, AnimTime, bForceUseRawData);
+			constexpr bool bForceUseRawData = true;
+			AnimSequence->EvaluateCurveData(BlendedCurve, FAnimExtractContext(static_cast<double>(AnimTime)), bForceUseRawData);
 
 			BlendShapeNames.clear();
 			BlendShapeNames.reserve(BlendedCurve.Num());
@@ -4213,10 +4317,8 @@ bool UnrealToUsd::ConvertControlRigSection(
 							{
 								bRenamedAChannel = true;
 								BlendShapeChannels[BlendShapeIndex] = UnrealToUsd::ConvertToken(*FoundBlendShape->Name).Get();
-								UE_LOG(
-									LogUsd,
-									Log,
-									TEXT("Updating Mesh '%s' to bind BlendShape target '%s' to SkelAnimation curve '%s'"),
+								USD_LOG_INFO(
+									TEXT("Updating Mesh '{0}' to bind BlendShape target '{1}' to SkelAnimation curve '{2}'"),
 									*MeshPrim.GetPrimPath().GetString(),
 									*PrimaryBlendShapePath,
 									*FoundBlendShape->Name
@@ -4224,15 +4326,16 @@ bool UnrealToUsd::ConvertControlRigSection(
 
 								if (FoundBlendShape->Inbetweens.Num() > 0)
 								{
-									UE_LOG(
-										LogUsd,
-										Warning,
-										TEXT("Baking Control Rig parameter sections for BlendShapes with inbetweens (like '%s') is not currently "
-											 "supported, so animation for mesh '%s' may look incorrect! Please flatten the inbetweens into separate "
-											 "BlendShapes beforehand (importing and exporting will do that)."),
-										*FoundBlendShape->Name,
-										*MeshPrim.GetPrimPath().GetString()
-									);
+									USD_LOG_USERWARNING(FText::Format(
+										LOCTEXT(
+											"UnsupportedInbetweens",
+											"Baking Control Rig parameter sections for BlendShapes with inbetweens (like '{0}') is not currently "
+											"supported, so animation for mesh '{1}' may look incorrect! Please flatten the inbetweens into separate "
+											"BlendShapes beforehand (importing and exporting will do that)."
+										),
+										FText::FromString(FoundBlendShape->Name),
+										FText::FromString(MeshPrim.GetPrimPath().GetString())
+									));
 								}
 							}
 						}
@@ -4279,15 +4382,13 @@ bool UnrealToUsd::ConvertControlRigSection(
 		URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
 		if (!Hierarchy)
 		{
-			UE_LOG(LogUsd, Error, TEXT("Baking Control Rig tracks for rig '%s' failed"), *ControlRig->GetPathName());
+			USD_LOG_ERROR(TEXT("Baking Control Rig tracks for rig '%s' failed"), *ControlRig->GetPathName());
 			return false;
 		}
 
 		if (Hierarchy->GetTopologyVersion() != TopologyVersion)
 		{
-			UE_LOG(
-				LogUsd,
-				Log,
+			USD_LOG_INFO(
 				TEXT("Regenerating ControlRig to reference skeleton mapping for rig '%s' as its topology changed"),
 				*ControlRig->GetPathName()
 			);
@@ -4352,9 +4453,7 @@ bool UnrealToUsd::ConvertControlRigSection(
 	double ElapsedSeconds = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
 	int ElapsedMin = int(ElapsedSeconds / 60.0);
 	ElapsedSeconds -= 60.0 * (double)ElapsedMin;
-	UE_LOG(
-		LogUsd,
-		Log,
+	USD_LOG_INFO(
 		TEXT("Baked new animation for prim '%s' in [%d min %.3f s]"),
 		*UsdToUnreal::ConvertPath(OutSkelAnimPrim.GetPrimPath()),
 		ElapsedMin,

@@ -11,10 +11,9 @@ namespace UE::MovieScene
 {
 
 /** Playback capability for controlling how events are triggered */
-struct MOVIESCENE_API IEventContextsPlaybackCapability
+struct IEventContextsPlaybackCapability
 {
-	/** Playback capability ID */
-	static TPlaybackCapabilityID<IEventContextsPlaybackCapability> ID;
+	UE_DECLARE_MOVIESCENE_PLAYBACK_CAPABILITY_API(MOVIESCENE_API, IEventContextsPlaybackCapability)
 
 	/** Virtual destructor */
 	virtual ~IEventContextsPlaybackCapability() {}

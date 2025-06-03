@@ -2,6 +2,7 @@
 
 #include "RendererUtils.h"
 #include "RendererPrivateUtils.h"
+#include "Nanite/NaniteRayTracing.h"
 #include "RenderTargetPool.h"
 #include "RHIDefinitions.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -200,16 +201,32 @@ FDepthBounds::FDepthBoundsValues FDepthBounds::CalculateNearFarDepthExcludingSky
 
 	if (bool(ERHIZBuffer::IsInverted))
 	{
-		//const float SmallestFloatAbove0 = 1.1754943508e-38;		// 32bit float depth
-		const float SmallestFloatAbove0 = 1.0f / 16777215.0f;		// 24bit norm depth
+		float SmallestFloatAbove0;
+
+		if (GPixelFormats[PF_DepthStencil].bIs24BitUnormDepthStencil)
+		{
+			SmallestFloatAbove0 = 1.0f / 16777215.0f;			// 24bit norm depth
+		}
+		else
+		{
+			SmallestFloatAbove0 = 1.1754943508e-38;				// 32bit float depth
+		}
 
 		Values.MinDepth = SmallestFloatAbove0;
 		Values.MaxDepth = float(ERHIZBuffer::NearPlane);
 	}
 	else
 	{
-		//const float SmallestFloatBelow1 = 0.9999999404;			// 32bit float depth
-		const float SmallestFloatBelow1 = 16777214.0f / 16777215.0f;// 24bit norm depth
+		float SmallestFloatBelow1;
+
+		if (GPixelFormats[PF_DepthStencil].bIs24BitUnormDepthStencil)
+		{
+			SmallestFloatBelow1 = 16777214.0f / 16777215.0f;	// 24bit norm depth
+		}
+		else
+		{
+			SmallestFloatBelow1 = 0.9999999404;					// 32bit float depth
+		}
 
 		Values.MinDepth = float(ERHIZBuffer::NearPlane);
 		Values.MaxDepth = SmallestFloatBelow1;
@@ -251,9 +268,27 @@ namespace Substrate
 	}
 }
 
+namespace Nanite
+{
+	TRDGUniformBufferRef<FNaniteRayTracingUniformParameters> GetPublicGlobalRayTracingUniformBuffer()
+	{
+#if RHI_RAYTRACING
+		return Nanite::GRayTracingManager.GetUniformBuffer();
+#else
+		return nullptr;
+#endif
+	}
+}
+
 void FBufferScatterUploader::UploadTo(FRDGBuilder& GraphBuilder, FRDGBuffer *DestBuffer, FRDGBuffer *ScatterOffsets, FRDGBuffer *Values, uint32 NumScatters, uint32 NumBytesPerElement, int32 NumValuesPerScatter)
 {
 	FScatterCopyParams ScatterCopyParams { NumScatters, NumBytesPerElement, NumValuesPerScatter };
+	ScatterCopyResource(GraphBuilder, DestBuffer, GraphBuilder.CreateSRV(ScatterOffsets), GraphBuilder.CreateSRV(Values), ScatterCopyParams);
+}
+
+void FBufferScatterUploader::UploadTo(FRDGBuilder& GraphBuilder, FRDGBuffer* DestBuffer, FRDGBuffer* ScatterOffsets, FRDGBuffer* Values, TFunction<uint64()>&& GetNumScatters, uint32 NumBytesPerElement, int32 NumValuesPerScatter)
+{
+	FAsyncScatterCopyParams ScatterCopyParams{ MoveTemp(GetNumScatters), NumBytesPerElement, NumValuesPerScatter };
 	ScatterCopyResource(GraphBuilder, DestBuffer, GraphBuilder.CreateSRV(ScatterOffsets), GraphBuilder.CreateSRV(Values), ScatterCopyParams);
 }
 
@@ -282,7 +317,18 @@ FRDGBuffer* FPersistentBuffer::ResizeBufferIfNeeded(FRDGBuilder& GraphBuilder, c
 	return ::ResizeBufferIfNeeded(GraphBuilder, PooledBuffer, BufferDesc, Name);
 }
 
+FRDGBuffer* FPersistentBuffer::ResizeAndClearBufferIfNeeded(FRDGBuilder& GraphBuilder, const FRDGBufferDesc& BufferDesc)
+{
+	uint32 PrevNumElements = PooledBuffer ? PooledBuffer->Desc.NumElements : 0u;
+	FRDGBuffer* NewBuffer = ::ResizeBufferIfNeeded(GraphBuilder, PooledBuffer, BufferDesc, Name);
+	if (NewBuffer->Desc.NumElements > PrevNumElements)
+	{
+		::MemsetResource(GraphBuilder, NewBuffer, FMemsetResourceParams { 0u, NewBuffer->Desc.NumElements - PrevNumElements,  PrevNumElements });
+	}
+	return NewBuffer;
 }
+
+} 
 
 TGlobalResource<FTileTexCoordVertexBuffer> GOneTileQuadVertexBuffer(1);
 TGlobalResource<FTileIndexBuffer> GOneTileQuadIndexBuffer(1);

@@ -32,7 +32,6 @@
 
 UReplicatedTestObjectBridge::UReplicatedTestObjectBridge()
 : UObjectReplicationBridge()
-, CreatedObjectsOnNode(nullptr)
 {
 	
 }
@@ -109,28 +108,6 @@ void UReplicatedTestObjectBridge::EndReplication(UReplicatedTestObject* Instance
 	StopReplicatingNetObject(Instance, Flags);
 }
 
-void UReplicatedTestObjectBridge::DestroyInstanceFromRemote(const FDestroyInstanceParams& Params)
-{
-	if (!Params.Instance)
-	{
-		return;
-	}
-
-	if (Params.DestroyReason == EReplicationBridgeDestroyInstanceReason::Destroy)
-	{
-		if (EnumHasAnyFlags(Params.DestroyFlags, EReplicationBridgeDestroyInstanceFlags::AllowDestroyInstanceFromRemote))
-		{
-			// Remove the object from the created objects on the node
-			if (CreatedObjectsOnNode)
-			{
-				CreatedObjectsOnNode->Remove(TStrongObjectPtr<UObject>(Params.Instance));
-			}
-
-			Params.Instance->PreDestroyFromReplication();
-			Params.Instance->MarkAsGarbage();
-		}
-	}
-}
 
 bool UReplicatedTestObjectBridge::IsAllowedToDestroyInstance(const UObject* Instance) const
 {
@@ -139,18 +116,25 @@ bool UReplicatedTestObjectBridge::IsAllowedToDestroyInstance(const UObject* Inst
 
 void UReplicatedTestObjectBridge::SetExternalWorldLocationUpdateFunctor(TFunction<void(FNetRefHandle NetHandle, const UObject* ReplicatedObject, FVector& OutLocation, float& OutCullDistance)> LocUpdateFunctor)
 {
-	SetInstanceGetWorldObjectInfoFunction(LocUpdateFunctor);
-}
-
-TFunction<void(UE::Net::FNetRefHandle, const UObject*, FVector&, float&)> UReplicatedTestObjectBridge::GetExternalWorldLocationUpdateFunctor() const
-{
-	return GetInstanceGetWorldObjectInfoFunction();
+	UReplicatedTestObjectFactory* TestFactory = CastChecked<UReplicatedTestObjectFactory>(GetNetFactory(ReplicatedObjectFactoryId));
+	TestFactory->SetWorldUpdateFunctor(LocUpdateFunctor);
 }
 
 void UReplicatedTestObjectBridge::SetExternalPreUpdateFunctor(TFunction<void(TArrayView<UObject*>, const UReplicationBridge*)> PreUpdateFunctor)
 {
 	SetInstancePreUpdateFunction(PreUpdateFunctor);
 }
+
+void UReplicatedTestObjectBridge::SetCreatedObjectsOnNode(TArray<TStrongObjectPtr<UObject>>* InCreatedObjectsOnNode)
+{
+	using namespace UE::Net;
+	UNetObjectFactory* Factory = GetNetFactory(ReplicatedObjectFactoryId);
+	if (ensure(Factory))
+	{
+		CastChecked<UReplicatedTestObjectFactory>(Factory)->SetCreatedObjectsOnNode(InCreatedObjectsOnNode);
+	}
+}
+
 
 //////////////////////////////////////////////////////////////////////////
 // Implementation for UTestReplicatedIrisPropertyComponent
@@ -264,7 +248,13 @@ void UTestReplicatedIrisObject::GetLifetimeReplicatedProps(TArray<FLifetimePrope
 	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntA, Params);
 	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntB, Params);
 	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntC, Params);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntDWithOnRep, Params);
 	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, StructD, Params);
+}
+
+void UTestReplicatedIrisObject::OnRep_IntD()
+{
+	bIntDHitOnRep = true;
 }
 
 void UTestReplicatedIrisObject::AddComponents(const UTestReplicatedIrisObject::FComponents& InComponents)
@@ -430,6 +420,30 @@ void UReplicatedSubObjectOrderObject::RegisterReplicationFragments(UE::Net::FFra
 		this->ReplicationFragments.Reset();
 		UE::Net::FReplicationFragmentUtil::CreateAndRegisterFragmentsForObject(this, Context, RegistrationFlags, &this->ReplicationFragments);
 	}
+}
+
+void UReplicatedSubObjectDestroyOrderObject::SetObjectExpectedToBeDestroyed(UReplicatedSubObjectDestroyOrderObject* OtherObject)
+{
+	ObjectToWatch = MakeWeakObjectPtr(OtherObject);
+}
+
+void UReplicatedSubObjectDestroyOrderObject::BeginDestroy()
+{
+	Super::BeginDestroy();
+}
+
+void UReplicatedSubObjectDestroyOrderObject::PreNetReceive()
+{
+	Super::PreNetReceive();
+	
+	bObjectExistedInPreNetReceive = ObjectToWatch.IsSet() && ObjectToWatch.GetValue().IsValid();
+}
+
+void UReplicatedSubObjectDestroyOrderObject::PostNetReceive()
+{
+	Super::PostNetReceive();
+	
+	bObjectExistedInPostNetReceive = ObjectToWatch.IsSet() && ObjectToWatch.GetValue().IsValid();
 }
 
 //////////////////////////////////////////////////////////////////////////

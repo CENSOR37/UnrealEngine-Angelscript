@@ -119,8 +119,12 @@ public:
 	virtual double ComputeResult(UE::Dataflow::FContext& Context, double InA, double InB) const override;
 };
 
-/** Minimum ( Min(A, B) ) */
-USTRUCT()
+/** 
+* Minimum ( Min(A, B) ) 
+* Deprecated (5.6)
+* Use Minimum (V2) with variable number of inputs instead
+*/
+USTRUCT(meta = (Deprecated = "5.6"))
 struct FDataflowMathMinimumNode : public FDataflowMathTwoInputsOperatorNode
 {
 	GENERATED_USTRUCT_BODY()
@@ -131,8 +135,47 @@ public:
 	virtual double ComputeResult(UE::Dataflow::FContext& Context, double InA, double InB) const override;
 };
 
-/** Maximum ( Max(A, B) ) */
+/**
+* Minimum ( Min(A, B, C, ... ) )
+*/
 USTRUCT()
+struct FDataflowMathMinimumNode_v2 : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowMathMinimumNode_v2, "Minimum", DATAFLOW_MATH_NODES_CATEGORY, "")
+
+private:
+	UPROPERTY()
+	TArray<FDataflowNumericTypes> Inputs;
+
+	UPROPERTY(meta = (DataflowOutput))
+	FDataflowNumericTypes Result;
+
+	//~ Begin FDataflowNode interface
+	virtual TArray<UE::Dataflow::FPin> AddPins() override;
+	virtual bool CanAddPin() const override;
+	virtual bool CanRemovePin() const override;
+	virtual TArray<UE::Dataflow::FPin> GetPinsToRemove() const override;
+	virtual void OnPinRemoved(const UE::Dataflow::FPin& Pin) override;
+	virtual void PostSerialize(const FArchive& Ar) override;
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+	//~ End FDataflowNode interface
+
+	UE::Dataflow::TConnectionReference<FDataflowNumericTypes> GetConnectionReference(int32 Index) const;
+
+	static constexpr int32 NumOtherInputs = 0; // No other inputs
+	static constexpr int32 NumInitialVariableInputs = 2;
+
+public:
+	FDataflowMathMinimumNode_v2(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
+};
+
+/**
+* Maximum ( Max(A, B) )
+* Deprecated (5.6)
+* Use Maximum (V2) with variable number of inputs instead
+*/
+USTRUCT(meta = (Deprecated = "5.6"))
 struct FDataflowMathMaximumNode : public FDataflowMathTwoInputsOperatorNode
 {
 	GENERATED_USTRUCT_BODY()
@@ -141,6 +184,39 @@ struct FDataflowMathMaximumNode : public FDataflowMathTwoInputsOperatorNode
 public:
 	FDataflowMathMaximumNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
 	virtual double ComputeResult(UE::Dataflow::FContext& Context, double InA, double InB) const override;
+};
+
+/** Maximum ( Max(A, B, C, ... ) ) */
+USTRUCT()
+struct FDataflowMathMaximumNode_v2 : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowMathMaximumNode_v2, "Maximum", DATAFLOW_MATH_NODES_CATEGORY, "")
+
+private:
+	UPROPERTY()
+	TArray<FDataflowNumericTypes> Inputs;
+
+	UPROPERTY(meta = (DataflowOutput))
+	FDataflowNumericTypes Result;
+
+	//~ Begin FDataflowNode interface
+	virtual TArray<UE::Dataflow::FPin> AddPins() override;
+	virtual bool CanAddPin() const override;
+	virtual bool CanRemovePin() const override;
+	virtual TArray<UE::Dataflow::FPin> GetPinsToRemove() const override;
+	virtual void OnPinRemoved(const UE::Dataflow::FPin& Pin) override;
+	virtual void PostSerialize(const FArchive& Ar) override;
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+	//~ End FDataflowNode interface
+
+	UE::Dataflow::TConnectionReference<FDataflowNumericTypes> GetConnectionReference(int32 Index) const;
+
+	static constexpr int32 NumOtherInputs = 0; // No other inputs
+	static constexpr int32 NumInitialVariableInputs = 2;
+
+public:
+	FDataflowMathMaximumNode_v2(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
 };
 
 /** 
@@ -222,9 +298,6 @@ struct FDataflowMathNegateNode : public FDataflowMathOneInputOperatorNode
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowMathNegateNode, "Negate", DATAFLOW_MATH_NODES_CATEGORY, "")
 
-	UPROPERTY(EditAnywhere, Category = SafeDivide, meta = (DataflowInput));
-	FDataflowNumericTypes Fallback;
-
 public:
 	FDataflowMathNegateNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
 	virtual double ComputeResult(UE::Dataflow::FContext& Context, double InA) const override;
@@ -236,9 +309,6 @@ struct FDataflowMathAbsNode : public FDataflowMathOneInputOperatorNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowMathAbsNode, "Abs", DATAFLOW_MATH_NODES_CATEGORY, "")
-
-	UPROPERTY(EditAnywhere, Category = SafeDivide, meta = (DataflowInput));
-	FDataflowNumericTypes Fallback;
 
 public:
 	FDataflowMathAbsNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
@@ -426,6 +496,24 @@ private:
 	double GetConstant() const;
 };
 
+/** Clamp(A, Min, Max) clamp a value to specific range (inclusive) */
+USTRUCT()
+struct FDataflowMathClampNode : public FDataflowMathOneInputOperatorNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowMathClampNode, "Clamp", DATAFLOW_MATH_NODES_CATEGORY, "")
+
+	UPROPERTY(EditAnywhere, Category = "Clamp", meta = (DataflowInput))
+	FDataflowNumericTypes Min;
+
+	UPROPERTY(EditAnywhere, Category = "Clamp", meta = (DataflowInput))
+	FDataflowNumericTypes Max;
+
+public:
+	FDataflowMathClampNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
+	virtual double ComputeResult(UE::Dataflow::FContext& Context, double InA) const override;
+};
+
 //--------------------------------------------------------------------------
 //
 // Trigonometric nodes
@@ -545,41 +633,23 @@ public:
 
 //--------------------------------------------------------------------------
 //
-// Trigonometric nodes
+// Other
 //
 //--------------------------------------------------------------------------
-
-
 /*
-Nodes Left to be converted :
+Nodes Left to be converted from the Geometry collection math nodes:
 	FFloatMathExpressionDataflowNode);
 	FMathExpressionDataflowNode);
-	
-	FClampDataflowNode);
 	FFitDataflowNode);
 	FEFitDataflowNode);
-	
 	FLerpDataflowNode);
 	FWrapDataflowNode);
-
-
-
-	// vectors - requires Vector any type ? 
-	FNormalizeToRangeDataflowNode);
-	FScaleVectorDataflowNode);
-	FDotProductDataflowNode);
-	FCrossProductDataflowNode);
-	FNormalizeDataflowNode);
-	FLengthDataflowNode);
-	FDistanceDataflowNode);
-	FIsNearlyZeroDataflowNode);
 
 	// random 
 	FRandomFloatDataflowNode);
 	FRandomFloatInRangeDataflowNode);
 	FRandomUnitVectorDataflowNode);
 	FRandomUnitVectorInConeDataflowNode);
-
 */
 
 namespace UE::Dataflow

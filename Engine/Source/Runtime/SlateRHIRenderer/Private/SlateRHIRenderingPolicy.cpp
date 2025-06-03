@@ -34,7 +34,8 @@
 #include "SceneInterface.h"
 #include "Containers/StaticBitArray.h"
 #include "MeshPassProcessor.h"
-#include "GlobalPSOPrecache.h"
+#include "PSOPrecacheValidation.h"
+#include "VT/VirtualTextureFeedbackResource.h"
 
 extern void UpdateNoiseTextureParameters(FViewUniformShaderParameters& ViewUniformShaderParameters);
 
@@ -65,7 +66,9 @@ static int32 GSlateEnableDrawEvents = 0;
 #endif
 static FAutoConsoleVariableRef CVarGSlateEnableDrawEvents(TEXT("Slate.EnableDrawEvents"), GSlateEnableDrawEvents, TEXT("."), ECVF_Default);
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#define WITH_SLATE_DRAW_EVENTS !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+
+#if WITH_SLATE_DRAW_EVENTS
 	#define SLATE_DRAW_EVENT( RHICmdList, EventName             ) SCOPED_CONDITIONAL_DRAW_EVENT( RHICmdList, EventName, (GSlateEnableDrawEvents != 0));
 	#define SLATE_DRAW_EVENTF(RHICmdList, EventName, Format, ...) SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, EventName, (GSlateEnableDrawEvents != 0), Format, ##__VA_ARGS__);
 #else
@@ -495,29 +498,22 @@ FRHIBlendState* GetMaterialBlendState(FSlateShaderResource* TextureMaskResource,
 		default:
 		case BLEND_Opaque:
 			return TStaticBlendState<>::GetRHI();
-			break;
 		case BLEND_Masked:
 			return TStaticBlendState<>::GetRHI();
-			break;
 		case BLEND_Translucent:
 			return TStaticBlendState<CW_RGBA, BO_Add, BF_SourceAlpha, BF_InverseSourceAlpha, BO_Add, BF_InverseDestAlpha, BF_One>::GetRHI();
-			break;
 		case BLEND_Additive:
 			// Add to the existing scene color
 			return TStaticBlendState<CW_RGBA, BO_Add, BF_One, BF_One, BO_Add, BF_One, BF_One>::GetRHI();
-			break;
 		case BLEND_Modulate:
 			// Modulate with the existing scene color
 			return TStaticBlendState<CW_RGB, BO_Add, BF_Zero, BF_SourceColor>::GetRHI();
-			break;
 		case BLEND_AlphaComposite:
 			// Blend with existing scene color. New color is already pre-multiplied by alpha.
 			return TStaticBlendState<CW_RGBA, BO_Add, BF_One, BF_InverseSourceAlpha, BO_Add, BF_One, BF_InverseSourceAlpha>::GetRHI();
-			break;
 		case BLEND_AlphaHoldout:
 			// Blend by holding out the matte shape of the source alpha
 			return TStaticBlendState<CW_RGBA, BO_Add, BF_Zero, BF_InverseSourceAlpha, BO_Add, BF_Zero, BF_InverseSourceAlpha>::GetRHI();
-			break;
 		};
 	}
 }
@@ -673,7 +669,6 @@ private:
 		};
 
 		FViewUniformShaderParameters ViewUniformShaderParameters;
-		ViewUniformShaderParameters.VTFeedbackBuffer = GEmptyStructuredBufferWithUAV->UnorderedAccessViewRHI;
 
 		SetupCommonViewUniformBufferParameters(ViewUniformShaderParameters, Inputs.TextureExtent, 1, ViewRect, ViewMatrices, ViewMatrices, SetupViewUniformParameterInputs);
 
@@ -689,6 +684,11 @@ private:
 		ViewUniformShaderParameters.MobilePreviewMode = (FeatureLevel == ERHIFeatureLevel::ES3_1) && GMaxRHIFeatureLevel > ERHIFeatureLevel::ES3_1 ? 1.0f : 0.0f;
 
 		UpdateNoiseTextureParameters(ViewUniformShaderParameters);
+
+		VirtualTexture::FFeedbackShaderParams VirtualTextureFeedbackShaderParams;
+		VirtualTexture::GetFeedbackShaderParams(VirtualTextureFeedbackShaderParams);
+		VirtualTexture::UpdateViewUniformShaderParameters(VirtualTextureFeedbackShaderParams, ViewUniformShaderParameters);
+
 		return TUniformBufferRef<FViewUniformShaderParameters>::CreateUniformBufferImmediate(ViewUniformShaderParameters, UniformBuffer_SingleFrame);
 	}
 
@@ -751,8 +751,8 @@ void SetSlateClipping(FRHICommandList& RHICmdList, const FSlateClippingOp* Clipp
 		{
 			ScissorRect.Left   = FMath::Clamp(ScissorRect.Left + ElementOffset.X, (float)ViewportRect.Min.X, (float)ViewportRect.Max.X);
 			ScissorRect.Top    = FMath::Clamp(ScissorRect.Top  + ElementOffset.Y, (float)ViewportRect.Min.Y, (float)ViewportRect.Max.Y);
-			ScissorRect.Right  = FMath::Clamp(ScissorRect.Right,  ScissorRect.Left, (float)ViewportRect.Max.X);
-			ScissorRect.Bottom = FMath::Clamp(ScissorRect.Bottom, ScissorRect.Top,  (float)ViewportRect.Max.Y);
+			ScissorRect.Right  = FMath::Clamp(ScissorRect.Right + ElementOffset.X,  ScissorRect.Left, (float)ViewportRect.Max.X);
+			ScissorRect.Bottom = FMath::Clamp(ScissorRect.Bottom + ElementOffset.Y, ScissorRect.Top,  (float)ViewportRect.Max.Y);
 			return ScissorRect;
 		};
 
@@ -1001,6 +1001,9 @@ struct FSlateRenderBatchOp
 	FRHIBuffer* InstanceBuffer;
 	FRHIBlendState* BlendState;
 	ESlateShaderResource::Type ShaderResourceType;
+#if WITH_SLATE_DRAW_EVENTS
+	const FString* MaterialName;
+#endif
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -1048,6 +1051,10 @@ FSlateRenderBatchOp* CreateSlateRenderBatchOp(
 	FRHIBlendState* BlendState = nullptr;
 	FSlateDrawShaderBindings* PixelBindings = nullptr;
 	FSlateDrawShaderBindings* VertexBindings = nullptr;
+
+#if WITH_SLATE_DRAW_EVENTS
+	const FString* MaterialName = nullptr;
+#endif
 
 	if (ResourceType == ESlateShaderResource::Material)
 	{
@@ -1103,6 +1110,10 @@ FSlateRenderBatchOp* CreateSlateRenderBatchOp(
 			return nullptr;
 		}
 
+#if WITH_SLATE_DRAW_EVENTS
+		MaterialName = &MaterialRenderProxy->GetMaterialName();
+#endif
+
 		VertexBindings = FSlateDrawShaderBindings::Create(GraphBuilder, VertexShader);
 		VertexShader->SetMaterialShaderParameters(*VertexBindings, Scene, ViewUniformBuffer, MaterialRenderProxy, EffectiveMaterial);
 
@@ -1141,6 +1152,7 @@ FSlateRenderBatchOp* CreateSlateRenderBatchOp(
 			bool bIsVirtualTexture = false;
 
 			// check if texture is using BC4 compression and set shader to render grayscale
+			// @todo Oodle : it seems strange to special-case only BC4/TC_Alpha here ; prefer calling ShouldUseGreyScaleEditorVisualization()
 			bool bUseTextureGrayscale = false;
 
 			if (ShaderResource != nullptr && ResourceType == ESlateShaderResource::TextureObject)
@@ -1257,6 +1269,9 @@ FSlateRenderBatchOp* CreateSlateRenderBatchOp(
 	RenderBatchOp->InstanceBuffer     = bUseInstancing ? RenderBatch->InstanceData->GetRHI() : nullptr;
 	RenderBatchOp->BlendState         = BlendState;
 	RenderBatchOp->Next               = nullptr;
+#if WITH_SLATE_DRAW_EVENTS
+	RenderBatchOp->MaterialName       = MaterialName;
+#endif
 	return RenderBatchOp;
 }
 
@@ -1303,11 +1318,22 @@ void DrawSlateRenderBatch(
 
 	if (RenderBatchOp.ShaderResourceType == ESlateShaderResource::Material)
 	{
+		SLATE_DRAW_EVENTF(RHICmdList, MaterialBatch, TEXT("Slate Material: %s"), *RenderBatchOp.MaterialName);
+
 		State.GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = RenderBatchOp.InstanceBuffer ? GSlateInstancedVertexDeclaration.VertexDeclarationRHI : GSlateVertexDeclaration.VertexDeclarationRHI;
 		State.GraphicsPSOInit.BoundShaderState.VertexShaderRHI = RenderBatchOp.VertexBindings->Shader.GetVertexShader();
 		State.GraphicsPSOInit.BoundShaderState.PixelShaderRHI  = RenderBatchOp.PixelBindings->Shader.GetPixelShader();
 		State.GraphicsPSOInit.PrimitiveType = GetRHIPrimitiveType(RenderBatch.DrawPrimitiveType);
 		
+#if PSO_PRECACHING_VALIDATE
+		if (PSOCollectorStats::IsFullPrecachingValidationEnabled())
+		{
+			static const int32 MaterialPSOCollectorIndex = FPSOCollectorCreateManager::GetIndex(GetFeatureLevelShadingPath(GMaxRHIFeatureLevel), SlateMaterialPSOCollectorName);
+			// Material Render Proxy is not cached in the state, but could be done for better debugging if needed
+			PSOCollectorStats::CheckFullPipelineStateInCache(State.GraphicsPSOInit, EPSOPrecacheResult::Unknown, nullptr, nullptr, nullptr, MaterialPSOCollectorIndex);
+		}
+#endif // PSO_PRECACHING_VALIDATE
+
 		SetGraphicsPipelineState(RHICmdList, State.GraphicsPSOInit, State.StencilRef);
 
 		RenderBatchOp.VertexBindings->SetOnCommandList(RHICmdList);
@@ -1348,6 +1374,14 @@ void DrawSlateRenderBatch(
 		State.GraphicsPSOInit.BoundShaderState.VertexShaderRHI = GlobalVertexShader.GetVertexShader();
 		State.GraphicsPSOInit.BoundShaderState.PixelShaderRHI = RenderBatchOp.PixelBindings->Shader.GetPixelShader();
 		State.GraphicsPSOInit.PrimitiveType = GetRHIPrimitiveType(RenderBatch.DrawPrimitiveType);
+
+#if PSO_PRECACHING_VALIDATE
+		if (PSOCollectorStats::IsFullPrecachingValidationEnabled())
+		{			
+			static const int32 GlobalPSOCollectorIndex = FGlobalPSOCollectorManager::GetIndex(SlateGlobalPSOCollectorName);
+			PSOCollectorStats::CheckGlobalGraphicsPipelineStateInCache(State.GraphicsPSOInit, GlobalPSOCollectorIndex);
+		}
+#endif // PSO_PRECACHING_VALIDATE
 
 		SetGraphicsPipelineState(RHICmdList, State.GraphicsPSOInit, State.StencilRef);
 
@@ -1600,12 +1634,12 @@ void AddSlateDrawElementsPass(
 			{
 				// UI elements and scene are already composited together.
 				BlurInputs.InputTexture = Inputs.ElementsTexture;
+				BlurInputs.OutputLoadAction = ConsumeLoadAction(ElementsLoadAction);
 			}
 
-			BlurInputs.InputRect = FIntRect(ShaderParams.PixelParams.X, ShaderParams.PixelParams.Y, ShaderParams.PixelParams.Z, ShaderParams.PixelParams.W);
+			BlurInputs.InputRect = FIntRect(ShaderParams.PixelParams.X + Inputs.ElementsOffset.X, ShaderParams.PixelParams.Y + Inputs.ElementsOffset.Y, ShaderParams.PixelParams.Z + Inputs.ElementsOffset.X, ShaderParams.PixelParams.W + Inputs.ElementsOffset.Y);
 			BlurInputs.OutputTexture = Inputs.SceneViewportTexture ? Inputs.SceneViewportTexture : Inputs.ElementsTexture;
 			BlurInputs.OutputRect = BlurInputs.InputRect;
-			BlurInputs.OutputLoadAction = ConsumeLoadAction(ElementsLoadAction);
 			BlurInputs.ClippingOp = NextClippingOp;
 			BlurInputs.ClippingStencilBinding = &NextPassParameters->RenderTargets.DepthStencil;
 			BlurInputs.ClippingElementsViewRect = RenderBatchDrawInputs->ElementsViewRect;

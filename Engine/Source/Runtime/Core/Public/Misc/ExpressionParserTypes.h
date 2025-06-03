@@ -3,7 +3,7 @@
 #pragma once
 
 #include "CoreTypes.h"
-#include "Templates/PointerIsConvertibleFromTo.h"
+#include "ExpressionParserTypesFwd.h" // IWYU pragma: export
 #include "Templates/UnrealTemplate.h"
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
@@ -15,64 +15,91 @@
 #include "Internationalization/Internationalization.h"
 #include "Misc/Guid.h"
 #include "Templates/ValueOrError.h"
-
-class FExpressionNode;
-struct FExpressionError;
+#include <type_traits>
 
 namespace Impl
 {
 	struct IExpressionNodeStorage;
 }
 
-typedef TValueOrError<FExpressionNode, FExpressionError> FExpressionResult;
-
 /** Simple error structure used for reporting parse errors */
 struct FExpressionError
 {
-	FExpressionError(const FText& InText) : Text(InText) {}
+	FExpressionError(const FText& InText)
+		: Text(InText)
+	{
+	}
 
 	FText Text;
 };
 
 /** Simple struct that defines a specific token contained in an FTokenStream  */
-class FStringToken
+template <typename CharType>
+class TStringToken
 {
 public:
-	FStringToken() : TokenStart(nullptr), TokenEnd(nullptr), LineNumber(0), CharacterIndex(0) {}
+	TStringToken() = default;
 
 	/** Get the string representation of this token */
-	FString GetString() const
+	TString<CharType> GetString() const
 	{
-		return FString::ConstructFromPtrSize(TokenStart, (int32)(TokenEnd - TokenStart));
+		return TString<CharType>::ConstructFromPtrSize(TokenStart, (int32)(TokenEnd - TokenStart));
 	}
 
 	/** Check if this token is valid */
-	bool IsValid() const { return TokenEnd != TokenStart; }
+	bool IsValid() const
+	{
+		return TokenEnd != TokenStart;
+	}
 
-	/** Get the position of the start and end of this token in the stream */
-	const TCHAR* GetTokenStartPos() const { return TokenStart; }
-	const TCHAR* GetTokenEndPos() const { return TokenEnd; }
+	/** Get the position of the start of this token in the stream */
+	const CharType* GetTokenStartPos() const
+	{
+		return TokenStart;
+	}
 
-	/** Contextual information about this token */
-	int32 GetCharacterIndex() const { return CharacterIndex; }
-	int32 GetLineNumber() const { return LineNumber; }
+	/** Get the position of the end of this token in the stream */
+	const CharType* GetTokenEndPos() const
+	{
+		return TokenEnd;
+	}
+
+	/** Get the character index of this token in the stream */
+	int32 GetCharacterIndex() const
+	{
+		return CharacterIndex;
+	}
+
+	/** Get the line number of this token in the stream */
+	int32 GetLineNumber() const
+	{
+		return LineNumber;
+	}
 	
 	/** Accumulate another token into this one */
-	void Accumulate(const FStringToken& InToken) { if (InToken.TokenEnd > TokenEnd) { TokenEnd = InToken.TokenEnd; } }
+	void Accumulate(const TStringToken& InToken)
+	{
+		if (InToken.TokenEnd > TokenEnd)
+		{
+			TokenEnd = InToken.TokenEnd;
+		}
+	}
 
 protected:
-	friend class FTokenStream;
+	friend class TTokenStream<CharType>;
 
-	FStringToken(const TCHAR* InStart, int32 Line = 0, int32 Character = 0)
-		: TokenStart(InStart), TokenEnd(InStart), LineNumber(Line), CharacterIndex(Character)
-	{}
+	explicit TStringToken(const CharType* InStart, int32 Line = 0, int32 Character = 0)
+		: TokenStart(InStart)
+		, TokenEnd(InStart)
+		, LineNumber(Line)
+		, CharacterIndex(Character)
+	{
+	}
 
-	/** The start of the token */
-	const TCHAR* TokenStart;
-	/** The end of the token */
-	const TCHAR* TokenEnd;
-	/** Line number and Character index */
-	int32 LineNumber, CharacterIndex;
+	const CharType* TokenStart = nullptr;
+	const CharType* TokenEnd = nullptr;
+	int32 LineNumber = 0;
+	int32 CharacterIndex = 0;
 };
 
 /** Enum specifying how to treat the currently parsing character. */
@@ -89,47 +116,46 @@ enum class EParseState
 };
 
 /** A token stream wraps up a raw string, providing accessors into it for consuming tokens */
-class FTokenStream
+template <typename CharType>
+class TTokenStream
 {
 public:
-
 	/**
 	 * Parse out a token using the supplied predicate.
 	 * Will keep consuming characters into the resulting token provided the predicate returns EParseState::Continue or EParseState::StopAfter.
 	 * Optionally supply a token to accumulate into
 	 * Returns a string token for the stream, or empty on error
 	 */
-	CORE_API TOptional<FStringToken> ParseToken(TFunctionRef<EParseState(TCHAR)> Pred, FStringToken* Accumulate = nullptr) const;
+	CORE_API TOptional<TStringToken<CharType>> ParseToken(TFunctionRef<EParseState(CharType)> Pred, TStringToken<CharType>* Accumulate = nullptr) const;
 
 	/** Attempt parse out the specified pre-defined string from the current read position (or accumulating into the specified existing token) */
-	CORE_API TOptional<FStringToken> ParseToken(const TCHAR* Symbol, FStringToken* Accumulate = nullptr) const;
-	CORE_API TOptional<FStringToken> ParseTokenIgnoreCase(const TCHAR* Symbol, FStringToken* Accumulate = nullptr) const;
+	CORE_API TOptional<TStringToken<CharType>> ParseToken(const CharType* Symbol, TStringToken<CharType>* Accumulate = nullptr) const;
+	CORE_API TOptional<TStringToken<CharType>> ParseTokenIgnoreCase(const CharType* Symbol, TStringToken<CharType>* Accumulate = nullptr) const;
 
 	/** Return a string token for the next character in the stream (or accumulating into the specified existing token) */
-	CORE_API TOptional<FStringToken> ParseSymbol(FStringToken* Accumulate = nullptr) const;
+	CORE_API TOptional<TStringToken<CharType>> ParseSymbol(TStringToken<CharType>* Accumulate = nullptr) const;
 
 	/** Attempt parse out the specified pre-defined string from the current read position (or accumulating into the specified existing token) */
-	CORE_API TOptional<FStringToken> ParseSymbol(TCHAR Symbol, FStringToken* Accumulate = nullptr) const;
+	CORE_API TOptional<TStringToken<CharType>> ParseSymbol(CharType Symbol, TStringToken<CharType>* Accumulate = nullptr) const;
 
 	/** Parse a whitespace token */
-	CORE_API TOptional<FStringToken> ParseWhitespace(FStringToken* Accumulate = nullptr) const;
+	CORE_API TOptional<TStringToken<CharType>> ParseWhitespace(TStringToken<CharType>* Accumulate = nullptr) const;
 
 	/** Generate a token for the specified number of chars, at the current read position (or end of Accumulate) */
-	CORE_API TOptional<FStringToken> GenerateToken(int32 NumChars, FStringToken* Accumulate = nullptr) const;
+	CORE_API TOptional<TStringToken<CharType>> GenerateToken(int32 NumChars, TStringToken<CharType>* Accumulate = nullptr) const;
 
 public:
-
 	/** Constructor. The stream is only valid for the lifetime of the string provided */
-	CORE_API FTokenStream(const TCHAR* In);
+	CORE_API explicit TTokenStream(const CharType* In);
 	
 	/** Peek at the character at the specified offset from the current read position */
-	CORE_API TCHAR PeekChar(int32 Offset = 0) const;
+	CORE_API CharType PeekChar(int32 Offset = 0) const;
 
 	/** Get the number of characters remaining in the stream after the current read position */
 	CORE_API int32 CharsRemaining() const;
 
 	/** Check if it is valid to read (the optional number of characters) from the specified position */
-	CORE_API bool IsReadPosValid(const TCHAR* InPos, int32 MinNumChars = 1) const;
+	CORE_API bool IsReadPosValid(const CharType* InPos, int32 MinNumChars = 1) const;
 
 	/** Check if the stream is empty */
 	CORE_API bool IsEmpty() const;
@@ -137,24 +163,32 @@ public:
 	/** Get the current read position from the start of the stream */
 	CORE_API int32 GetPosition() const;
 
-	const TCHAR* GetStart() const { return Start; }
-	const TCHAR* GetRead() const { return ReadPos; }
-	const TCHAR* GetEnd() const { return End; }
+	const CharType* GetStart() const
+	{
+		return Start;
+	}
+	const CharType* GetRead() const
+	{
+		return ReadPos;
+	}
+	const CharType* GetEnd() const
+	{
+		return End;
+	}
 
 	/** Get the error context from the current read position */
 	CORE_API FString GetErrorContext() const;
 
 	/** Set the current read position to the character proceeding the specified token */
-	CORE_API void SetReadPos(const FStringToken& Token);
+	CORE_API void SetReadPos(const TStringToken<CharType>& Token);
 
 private:
-
 	/** The start of the expression */
-	const TCHAR* Start;
+	const CharType* Start;
 	/** The end of the expression */
-	const TCHAR* End;
+	const CharType* End;
 	/** The current read position in the expression */
-	const TCHAR* ReadPos;
+	const CharType* ReadPos;
 };
 
 /** Helper macro to define the necessary template specialization for a particular expression node type */
@@ -179,25 +213,26 @@ DEFINE_EXPRESSION_NODE_TYPE(double, 0x8444A8A3, 0x19AE4E13, 0xBCFA75EE, 0x39982B
  * 	Can be constructed from any C++ type that has a corresponding DEFINE_EXPRESSION_NODE_TYPE.
  * 	Evaluation behaviour (unary/binary operator etc) is defined in the expression grammar, rather than the type itself.
  */
-class FExpressionNode : FNoncopyable
+class FExpressionNode
 {
 public:
-
 	/** Default constructor */
-	FExpressionNode() : TypeId() {}
+	FExpressionNode() = default;
 
 	/** Construction from client expression data type */
-	template<typename T>
-	FExpressionNode(T In,
-		/** @todo: make this a default function template parameter when VS2012 support goes */
-		typename TEnableIf<!TPointerIsConvertibleFromTo<T, FExpressionNode>::Value>::Type* = nullptr
-		);
+	template <
+		typename T
+		UE_REQUIRES(!std::is_convertible_v<T*, FExpressionNode*>)
+	>
+	FExpressionNode(T In);
 
 	CORE_API ~FExpressionNode();
 
-	/** Move construction/assignment */
+	// Movable, but non copyable
 	CORE_API FExpressionNode(FExpressionNode&& In);
+	FExpressionNode(const FExpressionNode&) = delete;
 	CORE_API FExpressionNode& operator=(FExpressionNode&& In);
+	FExpressionNode& operator=(const FExpressionNode&) = delete;
 
 	/** Get the type identifier of this node */
 	CORE_API const FGuid& GetTypeId() const;
@@ -210,7 +245,6 @@ public:
 	CORE_API FExpressionNode Copy() const;
 
 private:
-
 	/** The maximum size of type we will allow allocation on the stack (for efficiency). Anything larger will be allocated on the heap. */
 	static constexpr uint32 MaxStackAllocationSize = 64 - sizeof(FGuid);
 
@@ -224,34 +258,33 @@ private:
 };
 
 /** A specific token in a stream. Comprises an expression node, and the stream token it was created from */
-class FExpressionToken : FNoncopyable
+template <typename CharType>
+class TExpressionToken
 {
 public:
-	FExpressionToken(const FStringToken& InContext, FExpressionNode InNode)
+	explicit TExpressionToken(const TStringToken<CharType>& InContext, FExpressionNode InNode)
 		: Node(MoveTemp(InNode))
 		, Context(InContext)
 	{
 	}
 
-	FExpressionToken(FExpressionToken&& In) : Node(MoveTemp(In.Node)), Context(In.Context) {}
-	FExpressionToken& operator=(FExpressionToken&& In) { Node = MoveTemp(In.Node); Context = In.Context; return *this; }
-
 	FExpressionNode Node;
-	FStringToken Context;
+	TStringToken<CharType> Context;
 };
 
 /** A compiled token, holding the token itself, and any compiler information required to evaluate it */
-struct FCompiledToken : FExpressionToken
+template <typename CharType>
+struct TCompiledToken : TExpressionToken<CharType>
 {
 	// Todo: add callable types here?
 	enum EType { Operand, PreUnaryOperator, PostUnaryOperator, BinaryOperator, ShortCircuit, Benign };
 
-	FCompiledToken(EType InType, FExpressionToken InToken, TOptional<int32> InShortCircuitIndex = TOptional<int32>())
-		: FExpressionToken(MoveTemp(InToken)), Type(InType), ShortCircuitIndex(InShortCircuitIndex)
-	{}
-
-	FCompiledToken(FCompiledToken&& In) : FExpressionToken(MoveTemp(In)), Type(In.Type) {}
-	FCompiledToken& operator=(FCompiledToken&& In) { FExpressionToken::operator=(MoveTemp(In)); Type = In.Type; return *this; }
+	explicit TCompiledToken(EType InType, TExpressionToken<CharType> InToken, TOptional<int32> InShortCircuitIndex = TOptional<int32>())
+		: TExpressionToken<CharType>(MoveTemp(InToken))
+		, Type(InType)
+		, ShortCircuitIndex(InShortCircuitIndex)
+	{
+	}
 
 	EType Type;
 	TOptional<int32> ShortCircuitIndex;
@@ -279,17 +312,17 @@ struct FOperatorFunctionID
 };
 
 /** Jump table specifying how to execute an operator with different types */
-template<typename ContextType=void>
+template <typename ContextType, typename CharType>
 struct TOperatorJumpTable
 {
 	/** Execute the specified token as a unary operator, if such an overload exists */
-	FExpressionResult ExecPreUnary(const FExpressionToken& Operator, const FExpressionToken& R, const ContextType* Context) const;
+	FExpressionResult ExecPreUnary(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& R, const ContextType* Context) const;
 	/** Execute the specified token as a unary operator, if such an overload exists */
-	FExpressionResult ExecPostUnary(const FExpressionToken& Operator, const FExpressionToken& L, const ContextType* Context) const;
+	FExpressionResult ExecPostUnary(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& L, const ContextType* Context) const;
 	/** Execute the specified token as a binary operator, if such an overload exists */
-	FExpressionResult ExecBinary(const FExpressionToken& Operator, const FExpressionToken& L, const FExpressionToken& R, const ContextType* Context) const;
+	FExpressionResult ExecBinary(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& L, const TExpressionToken<CharType>& R, const ContextType* Context) const;
 	/** Check whether we should short circuit the specified operator */
-	bool ShouldShortCircuit(const FExpressionToken& Operator, const FExpressionToken& L, const ContextType* Context) const;
+	bool ShouldShortCircuit(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& L, const ContextType* Context) const;
 
 	/**
 	 * Map an expression node to a pre-unary operator with the specified implementation.
@@ -359,13 +392,11 @@ struct TOperatorJumpTable
 	void MapShortCircuit(FuncType InFunc);
 
 public:
-
-	typedef TFunction<FExpressionResult(const FExpressionNode&, const ContextType* Context)> FUnaryFunction;
-	typedef TFunction<FExpressionResult(const FExpressionNode&, const FExpressionNode&, const ContextType* Context)> FBinaryFunction;
-	typedef TFunction<bool(const FExpressionNode&, const ContextType* Context)> FShortCircuit;
+	using FUnaryFunction = TFunction<FExpressionResult(const FExpressionNode&, const ContextType* Context)>;
+	using FBinaryFunction = TFunction<FExpressionResult(const FExpressionNode&, const FExpressionNode&, const ContextType* Context)>;
+	using FShortCircuit = TFunction<bool(const FExpressionNode&, const ContextType* Context)>;
 
 private:
-
 	/** Maps of unary/binary operators */
 	TMap<FOperatorFunctionID, FUnaryFunction>  PreUnaryOps;
 	TMap<FOperatorFunctionID, FUnaryFunction>  PostUnaryOps;
@@ -373,42 +404,43 @@ private:
 	TMap<FOperatorFunctionID, FShortCircuit>   BinaryShortCircuits;
 };
 
-typedef TOperatorJumpTable<> FOperatorJumpTable;
-
 /** Structures used for managing the evaluation environment for operators in an expression. This class manages the evaluation context
  * to avoid templating the whole evaluation code on a context type
  */
-struct IOperatorEvaluationEnvironment
+template <typename CharType>
+struct TIOperatorEvaluationEnvironment
 {
 	/** Execute the specified token as a unary operator, if such an overload exists */
-	virtual FExpressionResult ExecPreUnary(const FExpressionToken& Operator, const FExpressionToken& R) const = 0;
+	virtual FExpressionResult ExecPreUnary(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& R) const = 0;
 	/** Execute the specified token as a unary operator, if such an overload exists */
-	virtual FExpressionResult ExecPostUnary(const FExpressionToken& Operator, const FExpressionToken& L) const = 0;
+	virtual FExpressionResult ExecPostUnary(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& L) const = 0;
 	/** Execute the specified token as a binary operator, if such an overload exists */
-	virtual FExpressionResult ExecBinary(const FExpressionToken& Operator, const FExpressionToken& L, const FExpressionToken& R) const = 0;
+	virtual FExpressionResult ExecBinary(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& L, const TExpressionToken<CharType>& R) const = 0;
 	/** Check whether we should short circuit the specified operator */
-	virtual bool ShouldShortCircuit(const FExpressionToken& Operator, const FExpressionToken& L) const = 0;
+	virtual bool ShouldShortCircuit(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& L) const = 0;
 };
-template<typename ContextType = void>
-struct TOperatorEvaluationEnvironment : IOperatorEvaluationEnvironment
+template <typename ContextType, typename CharType>
+struct TOperatorEvaluationEnvironment : TIOperatorEvaluationEnvironment<CharType>
 {
-	TOperatorEvaluationEnvironment(const TOperatorJumpTable<ContextType>& InOperators, const ContextType* InContext)
-		: Operators(InOperators), Context(InContext)
-	{}
+	explicit TOperatorEvaluationEnvironment(const TOperatorJumpTable<ContextType, CharType>& InOperators, const ContextType* InContext)
+		: Operators(InOperators)
+		, Context(InContext)
+	{
+	}
 
-	virtual FExpressionResult ExecPreUnary(const FExpressionToken& Operator, const FExpressionToken& R) const override
+	virtual FExpressionResult ExecPreUnary(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& R) const override
 	{
 		return Operators.ExecPreUnary(Operator, R, Context);
 	}
-	virtual FExpressionResult ExecPostUnary(const FExpressionToken& Operator, const FExpressionToken& L) const override
+	virtual FExpressionResult ExecPostUnary(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& L) const override
 	{
 		return Operators.ExecPostUnary(Operator, L, Context);
 	}
-	virtual FExpressionResult ExecBinary(const FExpressionToken& Operator, const FExpressionToken& L, const FExpressionToken& R) const override
+	virtual FExpressionResult ExecBinary(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& L, const TExpressionToken<CharType>& R) const override
 	{
 		return Operators.ExecBinary(Operator, L, R, Context);
 	}
-	virtual bool ShouldShortCircuit(const FExpressionToken& Operator, const FExpressionToken& L) const override
+	virtual bool ShouldShortCircuit(const TExpressionToken<CharType>& Operator, const TExpressionToken<CharType>& L) const override
 	{
 		return Operators.ShouldShortCircuit(Operator, L, Context);
 	}
@@ -418,80 +450,81 @@ private:
 	const ContextType* Context;
 };
 
-typedef TOperatorEvaluationEnvironment<> FOperatorEvaluationEnvironment;
-
 /** Class used to consume tokens from a string */
-class FExpressionTokenConsumer
+template <typename CharType>
+class TExpressionTokenConsumer
 {
 public:
 	/** Construction from a raw string. The consumer is only valid as long as the string is valid */
-	CORE_API FExpressionTokenConsumer(const TCHAR* InExpression);
+	CORE_API explicit TExpressionTokenConsumer(const CharType* InExpression);
+
+	// Non-copyable
+	TExpressionTokenConsumer(TExpressionTokenConsumer&&) = delete;
+	TExpressionTokenConsumer(const TExpressionTokenConsumer&) = delete;
+	TExpressionTokenConsumer& operator=(TExpressionTokenConsumer&&) = delete;
+	TExpressionTokenConsumer& operator=(const TExpressionTokenConsumer&) = delete;
+	~TExpressionTokenConsumer() = default;
 
 	/** Extract the list of tokens from this consumer */
-	CORE_API TArray<FExpressionToken> Extract();
+	CORE_API TArray<TExpressionToken<CharType>> Extract();
 
 	/** Add an expression node to the consumer, specifying the FStringToken this node relates to.
 	 *	Adding a node to the consumer will move its stream read position to the end of the added token.
 	 */
-	CORE_API void Add(const FStringToken& SourceToken, FExpressionNode&& Node);
+	CORE_API void Add(const TStringToken<CharType>& SourceToken, FExpressionNode&& Node);
 
 	/** Get the expression stream */
-	FTokenStream& GetStream() { return Stream; }
+	CORE_API TTokenStream<CharType>& GetStream();
 
 private:
-	CORE_API FExpressionTokenConsumer(const FExpressionTokenConsumer&);
-	CORE_API FExpressionTokenConsumer& operator=(const FExpressionTokenConsumer&);
-
 	/** Array of added tokens */
-	TArray<FExpressionToken> Tokens;
+	TArray<TExpressionToken<CharType>> Tokens;
 
 	/** Stream that looks at the constructed expression */
-	FTokenStream Stream;
+	TTokenStream<CharType> Stream;
 };
 
 /** 
- * Typedef that defines a function used to consume tokens
+ * Typedefs that defines a function used to consume tokens
  * 	Definitions may add FExpressionNodes parsed from the provided consumer's stream, or return an optional error.
  *	Where a definition performs no mutable operations, subsequent token definitions will be invoked.
  */
-typedef TOptional<FExpressionError> (FExpressionDefinition)(FExpressionTokenConsumer&);
+template <typename CharType>
+using TExpressionDefinition = TOptional<FExpressionError>(TExpressionTokenConsumer<CharType>&);
 
 
 /** A lexeme dictionary defining how to lex an expression. */
-class FTokenDefinitions
+template <typename CharType>
+class TTokenDefinitions
 {
 public:
-	FTokenDefinitions() : bIgnoreWhitespace(false) {}
+	TTokenDefinitions() = default;
 
 	/** Define the grammar to ignore whitespace between tokens, unless explicitly included in a token */
-	void IgnoreWhitespace() { bIgnoreWhitespace = true; }
+	CORE_API void IgnoreWhitespace();
 
 	/** Define a token by way of a function to be invoked to attempt to parse a token from a stream */
-	CORE_API void DefineToken(TFunction<FExpressionDefinition>&& Definition);
-
-public:
+	CORE_API void DefineToken(TFunction<TExpressionDefinition<CharType>>&& Definition);
 
 	/** Check if the grammar ignores whitespace */
-	bool DoesIgnoreWhitespace() { return bIgnoreWhitespace; }
+	CORE_API bool DoesIgnoreWhitespace();
 
 	/** Consume a token for the specified consumer */
-	CORE_API TOptional<FExpressionError> ConsumeTokens(FExpressionTokenConsumer& Consumer) const;
+	CORE_API TOptional<FExpressionError> ConsumeTokens(TExpressionTokenConsumer<CharType>& Consumer) const;
 
 private:
-
-	CORE_API TOptional<FExpressionError> ConsumeToken(FExpressionTokenConsumer& Consumer) const;
+	CORE_API TOptional<FExpressionError> ConsumeToken(TExpressionTokenConsumer<CharType>& Consumer) const;
 
 private:
-
-	bool bIgnoreWhitespace;
-	TArray<TFunction<FExpressionDefinition>> Definitions;
+	bool bIgnoreWhitespace = false;
+	TArray<TFunction<TExpressionDefinition<CharType>>> Definitions;
 };
 
 
 /**
  * Enum specifying the associativity (order of execution) for binary operators
  */
-enum class EAssociativity
+enum class EAssociativity : uint8
 {
 	RightToLeft,
 	LeftToRight
@@ -524,16 +557,25 @@ class FExpressionGrammar
 {
 public:
 	/** Define a grouping operator from two expression node types */
-	template<typename TStartGroup, typename TEndGroup>
-	void DefineGrouping() { Groupings.Add(TGetExpressionNodeTypeId<TStartGroup>::GetTypeId(), TGetExpressionNodeTypeId<TEndGroup>::GetTypeId()); }
+	template<typename StartGroupType, typename EndGroupType>
+	void DefineGrouping()
+	{
+		Groupings.Add(TGetExpressionNodeTypeId<StartGroupType>::GetTypeId(), TGetExpressionNodeTypeId<EndGroupType>::GetTypeId());
+	}
 
 	/** Define a pre-unary operator for the specified symbol */
-	template<typename TExpressionNode>
-	void DefinePreUnaryOperator() { PreUnaryOperators.Add(TGetExpressionNodeTypeId<TExpressionNode>::GetTypeId()); }
+	template<typename ExpressionNodeType>
+	void DefinePreUnaryOperator()
+	{
+		PreUnaryOperators.Add(TGetExpressionNodeTypeId<ExpressionNodeType>::GetTypeId());
+	}
 
 	/** Define a post-unary operator for the specified symbol */
-	template<typename TExpressionNode>
-	void DefinePostUnaryOperator() { PostUnaryOperators.Add(TGetExpressionNodeTypeId<TExpressionNode>::GetTypeId()); }
+	template<typename ExpressionNodeType>
+	void DefinePostUnaryOperator()
+	{
+		PostUnaryOperators.Add(TGetExpressionNodeTypeId<ExpressionNodeType>::GetTypeId());
+	}
 
 	/**
 	 * Define a binary operator for the specified symbol, with the specified precedence and associativity
@@ -542,7 +584,7 @@ public:
 	 * @param InPrecedence		The precedence (priority of execution) this operator should have
 	 * @param InAssociativity	With operators of the same precedence, determines whether they execute left to right, or right to left
 	 */
-	template<typename TExpressionNode>
+	template<typename ExpressionNodeType>
 	void DefineBinaryOperator(int32 InPrecedence, EAssociativity InAssociativity=EAssociativity::RightToLeft, bool bCanShortCircuit = false)
 	{
 #if DO_CHECK
@@ -558,7 +600,7 @@ public:
 		}
 #endif
 
-		BinaryOperators.Add(TGetExpressionNodeTypeId<TExpressionNode>::GetTypeId(), FOpParameters(InPrecedence, InAssociativity, bCanShortCircuit));
+		BinaryOperators.Add(TGetExpressionNodeTypeId<ExpressionNodeType>::GetTypeId(), FOpParameters(InPrecedence, InAssociativity, bCanShortCircuit));
 	}
 
 public:
@@ -568,7 +610,7 @@ public:
 
 	/** Check if this grammar defines a pre-unary operator for the specified symbol */
 	CORE_API bool HasPreUnaryOperator(const FGuid& TypeId) const;
-	
+
 	/** Check if this grammar defines a post-unary operator for the specified symbol */
 	CORE_API bool HasPostUnaryOperator(const FGuid& TypeId) const;
 
@@ -582,5 +624,21 @@ private:
 	TSet<FGuid>					PostUnaryOperators;
 	TMap<FGuid, FOpParameters>	BinaryOperators;
 };
+
+extern template class TTokenStream<ANSICHAR>;
+extern template class TTokenStream<UTF8CHAR>;
+extern template class TTokenStream<WIDECHAR>;
+
+extern template class TExpressionTokenConsumer<ANSICHAR>;
+extern template class TExpressionTokenConsumer<UTF8CHAR>;
+extern template class TExpressionTokenConsumer<WIDECHAR>;
+
+extern template class TTokenDefinitions<ANSICHAR>;
+extern template class TTokenDefinitions<WIDECHAR>;
+extern template class TTokenDefinitions<UTF8CHAR>;
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "Templates/PointerIsConvertibleFromTo.h"
+#endif
 
 #include "Misc/ExpressionParserTypes.inl" // IWYU pragma: export

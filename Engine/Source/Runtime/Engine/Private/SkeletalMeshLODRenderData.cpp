@@ -18,7 +18,7 @@
 #include "UObject/Package.h"
 #include "Stats/StatsTrace.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
-#include "UObject/UE5PrivateFrostyStreamObjectVersion.h"
+#include "UObject/UE5SpecialProjectStreamObjectVersion.h"
 #include "GPUSkinCache.h"
 #include "Serialization/MemoryWriter.h"
 
@@ -90,11 +90,8 @@ static bool IsMeshDeformerAvailable(EShaderPlatform InPlatform)
  */
 static bool RequiresDuplicateVerticesInCook(EShaderPlatform InPlatform, FSkelMeshRenderSection const& RenderSection)
 {
-	// DuplicatedVertices are cooked if we have GPUSkinCache or MeshDeformer systems for this platform.
-	// We always cook when GPUSkinCache is available so that we can support runtime switch of r.SkinCache.RecomputeTangents.
-	// For MeshDeformer we only cook if the section was marked for bRecomputeTangent.
-	const bool bMeshDeformersAvailable = IsMeshDeformerAvailable(InPlatform);
-	return (RenderSection.bRecomputeTangent && bMeshDeformersAvailable) || IsGPUSkinCacheAvailable(InPlatform);
+	// DuplicatedVertices are cooked if we have GPUSkinCache and r.SkinCache.StoreDuplicatedVerticesForRecomputeTangents is set or if the section was marked for bRecomputeTangent.
+	return IsGPUSkinCacheAvailable(InPlatform) && (RenderSection.bRecomputeTangent || GPUSkinCacheStoreDuplicatedVertices());
 }
 
 static bool RequiresDuplicateVerticesInCook(const ITargetPlatform& InTargetPlatform, FSkelMeshRenderSection const& RenderSection)
@@ -110,22 +107,6 @@ static bool RequiresDuplicateVerticesInCook(const ITargetPlatform& InTargetPlatf
 		}
 	}
 	return false;
-}
-
-/** 
- * This function returns true if the duplicate vertices should be kept at runtime initialization. 
- * We may cook the data, but use this runtime check to discard it and save memory.
- */
-static bool RequiresDuplicateVertices()
-{
-	// Never drop at runtime if the data was cooked for MeshDeformers.
-	if (IsMeshDeformerAvailable(GMaxRHIShaderPlatform))
-	{
-		return true;
-	}
-
-	// Can assume data is for GPUSkinCache. Respect the CVar option to discard all data at runtime.
-	return GPUSkinCacheNeedsDuplicatedVertices();
 }
 
 static bool IsMeshDeformerSupportedByCookTargetPlatform(const ITargetPlatform& InTargetPlatform)
@@ -242,10 +223,8 @@ void FSkeletalMeshLODRenderData::InitResources(bool bNeedsVertexColors, int32 LO
 	MultiSizeIndexContainer.SetOwnerName(OwnerName);
 	MultiSizeIndexContainer.InitResources();
 
-	StaticVertexBuffers.PositionVertexBuffer.SetOwnerName(OwnerName);
-	BeginInitResource(&StaticVertexBuffers.PositionVertexBuffer, &UE::RenderCommandPipe::SkeletalMesh);
-	StaticVertexBuffers.StaticMeshVertexBuffer.SetOwnerName(OwnerName);
-	BeginInitResource(&StaticVertexBuffers.StaticMeshVertexBuffer, &UE::RenderCommandPipe::SkeletalMesh);
+	BeginInitResource(OwnerName, &StaticVertexBuffers.PositionVertexBuffer, &UE::RenderCommandPipe::SkeletalMesh);
+	BeginInitResource(OwnerName, &StaticVertexBuffers.StaticMeshVertexBuffer, &UE::RenderCommandPipe::SkeletalMesh);
 
 	SkinWeightVertexBuffer.SetOwnerName(OwnerName);
 	SkinWeightVertexBuffer.BeginInitResources();
@@ -253,37 +232,23 @@ void FSkeletalMeshLODRenderData::InitResources(bool bNeedsVertexColors, int32 LO
 	if (bNeedsVertexColors)
 	{
 		// Only init the color buffer if the mesh has vertex colors
-		StaticVertexBuffers.ColorVertexBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&StaticVertexBuffers.ColorVertexBuffer, &UE::RenderCommandPipe::SkeletalMesh);
+		BeginInitResource(OwnerName, &StaticVertexBuffers.ColorVertexBuffer, &UE::RenderCommandPipe::SkeletalMesh);
 	}
 
 	if (ClothVertexBuffer.GetNumVertices() > 0)
 	{
 		// Only init the clothing buffer if the mesh has clothing data
-		ClothVertexBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&ClothVertexBuffer, &UE::RenderCommandPipe::SkeletalMesh);
+		BeginInitResource(OwnerName, &ClothVertexBuffer, &UE::RenderCommandPipe::SkeletalMesh);
 	}
 
-	// We can discard any the cooked DuplicatedVertices here based on runtime settings.
-	bool bDiscardDuplicatedVertices = !RequiresDuplicateVertices();
+	// If we have duplicate vertex data then initialize them
 	for (FSkelMeshRenderSection& RenderSection : RenderSections)
 	{
 		if(RenderSection.DuplicatedVerticesBuffer.DupVertData.Num())
 		{
-			if (bDiscardDuplicatedVertices)
-			{
-#if !WITH_EDITOR
-				// Discard CPU data in cooked builds. Keep CPU data when in the editor for geometry operations.
-				RenderSection.DuplicatedVerticesBuffer.ReleaseCPUResources();
-#endif
-			}
-			else
-			{
-				// No need to discard CPU data in cooked builds as bNeedsCPUAccess is false (see FDuplicatedVerticesBuffer constructor), 
-				// so it'd be auto-discarded after the RHI has copied the resource data. Keep CPU data when in the editor for geometry operations.
-				RenderSection.DuplicatedVerticesBuffer.SetOwnerName(OwnerName);
-				BeginInitResource(&RenderSection.DuplicatedVerticesBuffer, &UE::RenderCommandPipe::SkeletalMesh);
-			}
+			// No need to discard CPU data in cooked builds as bNeedsCPUAccess is false (see FDuplicatedVerticesBuffer constructor), 
+			// so it'd be auto-discarded after the RHI has copied the resource data. Keep CPU data when in the editor for geometry operations.
+			BeginInitResource(OwnerName, &RenderSection.DuplicatedVerticesBuffer, &UE::RenderCommandPipe::SkeletalMesh);
 		}
 	}
 
@@ -297,22 +262,46 @@ void FSkeletalMeshLODRenderData::InitResources(bool bNeedsVertexColors, int32 LO
 	
 	if (!MorphTargetVertexInfoBuffers.IsRHIInitialized() && MorphTargetVertexInfoBuffers.IsMorphCPUDataValid() && MorphTargetVertexInfoBuffers.NumTotalBatches > 0)
 	{
-		MorphTargetVertexInfoBuffers.SetOwnerName(OwnerName);
-		BeginInitResource(&MorphTargetVertexInfoBuffers, &UE::RenderCommandPipe::SkeletalMesh);
+		BeginInitResource(OwnerName, &MorphTargetVertexInfoBuffers, &UE::RenderCommandPipe::SkeletalMesh);
 	}
 
 	VertexAttributeBuffers.InitResources();
 	
-	HalfEdgeBuffer.SetOwnerName(OwnerName);
-	BeginInitResource(&HalfEdgeBuffer, &UE::RenderCommandPipe::SkeletalMesh);	
+	BeginInitResource(OwnerName, &HalfEdgeBuffer, &UE::RenderCommandPipe::SkeletalMesh);
 
 #if RHI_RAYTRACING
 	if (IsRayTracingAllowed())
 	{
-		if (SourceRayTracingGeometry.RawData.Num() > 0)
+		if (SourceRayTracingGeometry.RawDataHeader.IsValid())
 		{
-			SourceRayTracingGeometry.SetOwnerName(OwnerName);
-			BeginInitResource(&SourceRayTracingGeometry, &UE::RenderCommandPipe::SkeletalMesh);
+			uint32 TrianglesCount = 0;
+
+			TArray<FRayTracingGeometrySegment> GeometrySections;
+			GeometrySections.Reserve(RenderSections.Num());
+
+			for (const FSkelMeshRenderSection& Section : RenderSections)
+			{
+				FRayTracingGeometrySegment Segment;
+				Segment.FirstPrimitive = Section.BaseIndex / 3;
+				Segment.NumPrimitives = Section.NumTriangles;
+				Segment.bEnabled = !Section.bDisabled && Section.bVisibleInRayTracing;
+				GeometrySections.Add(Segment);
+
+				TrianglesCount += Section.NumTriangles;
+			}
+
+			FRayTracingGeometryInitializer Initializer;
+			Initializer.DebugName = (Owner ? Owner->GetFName() : NAME_None);
+			Initializer.OwnerName = OwnerName;
+			Initializer.bTemplate = true;
+			Initializer.TotalPrimitiveCount = TrianglesCount;
+			Initializer.Segments = GeometrySections;
+
+			SourceRayTracingGeometry.SetInitializer(Initializer);
+
+			SourceRayTracingGeometry.LODIndex = LODIndex;
+
+			BeginInitResource(OwnerName, &SourceRayTracingGeometry, &UE::RenderCommandPipe::SkeletalMesh);
 		}
 	}
 #endif
@@ -402,7 +391,7 @@ void FSkeletalMeshLODRenderData::BuildFromLODModel(
 	{
 		const FSkelMeshSection& ModelSection = InLODModel->Sections[SectionIndex];
 
-		FSkelMeshRenderSection NewRenderSection;
+		FSkelMeshRenderSection& NewRenderSection = RenderSections.Emplace_GetRef();
 		NewRenderSection.MaterialIndex = ModelSection.MaterialIndex;
 		NewRenderSection.BaseIndex = ModelSection.BaseIndex;
 		NewRenderSection.NumTriangles = ModelSection.NumTriangles;
@@ -419,7 +408,6 @@ void FSkeletalMeshLODRenderData::BuildFromLODModel(
 		NewRenderSection.ClothingData = ModelSection.ClothingData;
 		NewRenderSection.DuplicatedVerticesBuffer.Init(ModelSection.NumVertices, ModelSection.OverlappingVertices);
 		NewRenderSection.bDisabled = ModelSection.bDisabled;
-		RenderSections.Add(NewRenderSection);
 	}
 
 	TArray<FSoftSkinVertex> Vertices;
@@ -734,9 +722,21 @@ private:
 	int64 Size;
 };
 
+namespace SkeletalMeshResourceNames
+{
+	static const FName MultiSizeIndexContainerName(TEXT("FSkeletalMeshLODRenderData.MultiSizeIndexContainer"));
+	static const FName StaticPositionVertexBufferName(TEXT("FSkeletalMeshLODRenderData.StaticVertexBuffers.PositionVertexBuffer"));
+	static const FName StaticMeshVertexBufferName(TEXT("FSkeletalMeshLODRenderData.StaticVertexBuffers.StaticMeshVertexBuffer"));
+	static const FName StaticColorVertexBufferName(TEXT("FSkeletalMeshLODRenderData.StaticVertexBuffers.ColorVertexBuffer"));
+	static const FName ClothVertexBufferName(TEXT("FSkeletalMeshLODRenderData.ClothVertexBuffer"));
+	static const FName SourceRayTracingGeometryName(TEXT("FSkeletalMeshLODRenderData.SourceRayTracingGeometry"));
+	static const FName MorphTargetVertexInfoBuffersName(TEXT("FSkeletalMeshLODRenderData.MorphTargetVertexInfoBuffers"));
+	static const FName HalfEdgeBufferName(TEXT("FSkeletalMeshLODRenderData.HalfEdgeBuffer"));
+} // SkeletalMeshResourceNames
+
 void FSkeletalMeshLODRenderData::SerializeStreamedData(FArchive& Ar, USkinnedAsset* Owner, int32 LODIdx, uint8 ClassDataStripFlags, bool bNeedsCPUAccess, bool bForceKeepCPUResources)
 {
-	Ar.UsingCustomVersion(FUE5PrivateFrostyStreamObjectVersion::GUID);
+	Ar.UsingCustomVersion(FUE5SpecialProjectStreamObjectVersion::GUID);
 	Ar.UsingCustomVersion(FUE5ReleaseStreamObjectVersion::GUID);
 	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
 	
@@ -746,6 +746,7 @@ void FSkeletalMeshLODRenderData::SerializeStreamedData(FArchive& Ar, USkinnedAss
 	//Ar << RenderSections;
 
 	MultiSizeIndexContainer.Serialize(Ar, bNeedsCPUAccess);
+	MultiSizeIndexContainer.GetIndexBuffer()->SetResourceName(SkeletalMeshResourceNames::MultiSizeIndexContainerName);
 
 	if (Ar.IsLoading())
 	{
@@ -753,12 +754,15 @@ void FSkeletalMeshLODRenderData::SerializeStreamedData(FArchive& Ar, USkinnedAss
 	}
 
 	StaticVertexBuffers.PositionVertexBuffer.Serialize(Ar, bNeedsCPUAccess);
+	StaticVertexBuffers.PositionVertexBuffer.SetResourceName(SkeletalMeshResourceNames::StaticPositionVertexBufferName);
 	StaticVertexBuffers.StaticMeshVertexBuffer.Serialize(Ar, bNeedsCPUAccess);
+	StaticVertexBuffers.StaticMeshVertexBuffer.SetResourceName(SkeletalMeshResourceNames::StaticMeshVertexBufferName);
 	Ar << SkinWeightVertexBuffer;
 
 	if (Owner && Owner->GetHasVertexColors())
 	{
 		StaticVertexBuffers.ColorVertexBuffer.Serialize(Ar, bForceKeepCPUResources);
+		StaticVertexBuffers.ColorVertexBuffer.SetResourceName(SkeletalMeshResourceNames::StaticColorVertexBufferName);
 	}
 
 	if (Ar.IsLoading() && Ar.CustomVer(FUE5ReleaseStreamObjectVersion::GUID) < FUE5ReleaseStreamObjectVersion::RemovingTessellation && !StripFlags.IsClassDataStripped(CDSF_AdjacencyData_DEPRECATED))
@@ -770,6 +774,7 @@ void FSkeletalMeshLODRenderData::SerializeStreamedData(FArchive& Ar, USkinnedAss
 	if (HasClothData())
 	{
 		Ar << ClothVertexBuffer;
+		ClothVertexBuffer.SetResourceName(SkeletalMeshResourceNames::ClothVertexBufferName);
 	}
 
 	Ar << SkinWeightProfilesData;
@@ -779,7 +784,16 @@ void FSkeletalMeshLODRenderData::SerializeStreamedData(FArchive& Ar, USkinnedAss
 	{
 		Owner->SetSkinWeightProfilesData(LODIdx, SkinWeightProfilesData);
 	}
-	Ar << SourceRayTracingGeometry.RawData;
+
+	Ar << SourceRayTracingGeometry.RawDataHeader;
+	SourceRayTracingGeometry.RawData.BulkSerialize(Ar);
+	SourceRayTracingGeometry.SetResourceName(SkeletalMeshResourceNames::SourceRayTracingGeometryName);
+
+	if (Ar.IsLoading() && RayTracing::ShouldForceRuntimeBLAS())
+	{
+		SourceRayTracingGeometry.RawDataHeader = FRayTracingGeometryOfflineDataHeader();
+		SourceRayTracingGeometry.RawData.Discard();
+	}
 
 	// Determine if morph target data should be cooked out for this platform
 	EShaderPlatform MorphTargetShaderPlatform = GMaxRHIShaderPlatform;
@@ -809,7 +823,7 @@ void FSkeletalMeshLODRenderData::SerializeStreamedData(FArchive& Ar, USkinnedAss
 		}
 	}
 
-	if(Ar.CustomVer(FUE5PrivateFrostyStreamObjectVersion::GUID) >= FUE5PrivateFrostyStreamObjectVersion::SerializeSkeletalMeshMorphTargetRenderData)
+	if(Ar.CustomVer(FUE5SpecialProjectStreamObjectVersion::GUID) >= FUE5SpecialProjectStreamObjectVersion::SerializeSkeletalMeshMorphTargetRenderData)
 	{
 		Ar << bSerializeCompressedMorphTargets;
 
@@ -848,6 +862,7 @@ void FSkeletalMeshLODRenderData::SerializeStreamedData(FArchive& Ar, USkinnedAss
 #endif
 			{
 				Ar << MorphTargetVertexInfoBuffers;
+				MorphTargetVertexInfoBuffers.SetResourceName(SkeletalMeshResourceNames::MorphTargetVertexInfoBuffersName);
 
 #if DO_CHECK
 				const FSkeletalMeshLODInfo* SkeletalMeshLODInfo = Owner->GetLODInfo(LODIdx);
@@ -876,6 +891,7 @@ void FSkeletalMeshLODRenderData::SerializeStreamedData(FArchive& Ar, USkinnedAss
 		if (!MeshDeformerStripFlags.IsClassDataStripped(MeshDeformerStripFlag))
 		{
 			Ar << HalfEdgeBuffer;
+			HalfEdgeBuffer.SetResourceName(SkeletalMeshResourceNames::HalfEdgeBufferName);
 		}
 	}
 	
@@ -904,6 +920,15 @@ void FSkeletalMeshLODRenderData::SerializeAvailabilityInfo(FArchive& Ar, int32 L
 	}
 	SkinWeightProfilesData.SerializeMetaData(Ar);
 	SkinWeightProfilesData.Init(&SkinWeightVertexBuffer);
+
+	{
+		Ar << SourceRayTracingGeometry.RawDataHeader;
+
+		if (Ar.IsLoading() && RayTracing::ShouldForceRuntimeBLAS())
+		{
+			SourceRayTracingGeometry.RawDataHeader = FRayTracingGeometryOfflineDataHeader();
+		}
+	}
 }
 
 void FSkeletalMeshLODRenderData::Serialize(FArchive& Ar, UObject* Owner, int32 Idx)

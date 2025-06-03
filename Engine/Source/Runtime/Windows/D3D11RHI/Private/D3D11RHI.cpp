@@ -12,12 +12,6 @@
 #include "ProfilingDebugging/MemoryTrace.h"
 #include "RHICoreStats.h"
 
-#if WITH_DX_PERF
-	// For perf events
-	#include "Windows/AllowWindowsPlatformTypes.h"
-		#include "d3d9.h"
-	#include "Windows/HideWindowsPlatformTypes.h"
-#endif	//WITH_DX_PERF
 #include "OneColorShader.h"
 
 DEFINE_LOG_CATEGORY(LogD3D11RHI);
@@ -38,10 +32,15 @@ void FD3D11DynamicRHI::RHIEndFrame(const FRHIEndFrameArgs& Args)
 		auto& EndWork = EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FEndWork>();
 		InsertProfilerTimestamp(&EndWork.GPUTimestampBOP);
 
+		uint64 Timestamp = FPlatformTime::Cycles64();
+
 		// Insert frame boundary
-		EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FFrameBoundary>(Args.FrameNumber
+		EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FFrameBoundary>(Timestamp, Args.FrameNumber
 	#if WITH_RHI_BREADCRUMBS
 			, Args.GPUBreadcrumbs[ERHIPipeline::Graphics]
+	#endif
+	#if STATS
+			, Args.StatsFrame
 	#endif
 		);
 
@@ -79,14 +78,14 @@ void FD3D11DynamicRHI::RHIEndFrame(const FRHIEndFrameArgs& Args)
 			PollQueryResults();
 
 			// Previous frame has completed and the data is available. Publish the profiler events.
-			UE::RHI::GPUProfiler::ProcessEvents(UE::RHI::GPUProfiler::FQueue(UE::RHI::GPUProfiler::FQueue::EType::Graphics, 0, 0), MoveTemp(PreviousFrame->EventStream));
+			UE::RHI::GPUProfiler::ProcessEvents(MakeArrayView(&PreviousFrame->EventStream, 1));
 
 			Profiler.EventPool.Push(MoveTemp(PreviousFrame->CompletionQuery));
 			Profiler.Pending.Pop();
 		}
 
 		// Start the next frame's GPU work
-		auto& BeginWork = EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FBeginWork>(FPlatformTime::Cycles64());
+		auto& BeginWork = EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FBeginWork>(Timestamp);
 		InsertProfilerTimestamp(&BeginWork.GPUTimestampTOP);
 	}
 
@@ -402,11 +401,11 @@ void FD3DGPUProfiler::EndFrame()
 	{
 		uint64 GPUTiming = FrameTiming.GetTiming();
 		uint64 GPUFreq = FrameTiming.GetTimingFrequency();
-		GGPUFrameTime = FMath::TruncToInt( double(GPUTiming) / double(GPUFreq) / FPlatformTime::GetSecondsPerCycle() );
+		GRHIGPUFrameTimeHistory.PushFrameCycles(GPUFreq, GPUTiming);
 	}
 	else
 	{
-		GGPUFrameTime = 0;
+		GRHIGPUFrameTimeHistory.PushFrameCycles(1, 0);
 	}
 
 	// if we have a frame open, close it now.
@@ -527,19 +526,11 @@ FD3DGPUProfiler::FD3DGPUProfiler(class FD3D11DynamicRHI* InD3DRHI)
 
 void FD3DGPUProfiler::PushEvent(const TCHAR* Name, FColor Color)
 {
-#if WITH_DX_PERF
-	D3DPERF_BeginEvent(Color.DWColor(),Name);
-#endif
-
 	FGPUProfiler::PushEvent(Name, Color);
 }
 
 void FD3DGPUProfiler::PopEvent()
 {
-#if WITH_DX_PERF
-	D3DPERF_EndEvent();
-#endif
-
 	FGPUProfiler::PopEvent();
 }
 
@@ -602,6 +593,14 @@ static void D3D11UpdateBufferStatsCommon(ID3D11Buffer* Buffer, int64 BufferSize,
 #endif
 }
 
+static void D3D11UpdateAllocationTags(ID3D11Buffer* Buffer, int64 BufferSize)
+{
+	// We do not track d3d11 allocations with LLM, only insights
+#if UE_MEMORY_TRACE_ENABLED
+	MemoryTrace_UpdateAlloc((uint64)Buffer, EMemoryTraceRootHeap::VideoMemory);
+#endif
+}
+
 void D3D11BufferStats::UpdateUniformBufferStats(ID3D11Buffer* Buffer, int64 BufferSize, bool bAllocating)
 {
 	UE::RHICore::UpdateGlobalUniformBufferStats(BufferSize, bAllocating);
@@ -630,6 +629,21 @@ void FD3D11DynamicRHI::UpdateMemoryStats()
 	}
 #endif // PLATFORM_WINDOWS && (STATS || CSV_PROFILER_STATS)
 }
+
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+void FD3D11DynamicRHI::RHIUpdateAllocationTags(FRHICommandListBase& RHICmdList, FRHIBuffer* BufferRHI)
+{
+	check(RHICmdList.IsBottomOfPipe());
+	FD3D11Buffer* Buffer = ResourceCast(BufferRHI);
+
+	if (ID3D11Buffer* Resource = Buffer->Resource)
+	{
+		const FRHIBufferDesc& BufferDesc = Buffer->GetDesc();
+
+		D3D11UpdateAllocationTags(Resource, BufferDesc.Size);
+	}
+}
+#endif // #if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
 
 ID3D11Device* FD3D11DynamicRHI::RHIGetDevice() const
 {
@@ -690,7 +704,9 @@ ID3D11ShaderResourceView* FD3D11DynamicRHI::RHIGetShaderResourceView(FRHITexture
 
 void FD3D11DynamicRHI::RHIRegisterWork(uint32 NumPrimitives)
 {
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(NumPrimitives);
+#endif
 }
 
 void FD3D11DynamicRHI::RHIVerifyResult(ID3D11Device* Device, HRESULT Result, const ANSICHAR* Code, const ANSICHAR* Filename, uint32 Line) const

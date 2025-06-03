@@ -5,7 +5,7 @@
 #include "RigEditor/IKRigEditorStyle.h"
 #include "RigEditor/IKRigToolkit.h"
 #include "RigEditor/IKRigEditorController.h"
-#include "Rig/Solvers/IKRigSolver.h"
+#include "Rig/Solvers/IKRigSolverBase.h"
 
 #include "Framework/Commands/UICommandList.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
@@ -160,7 +160,7 @@ void SIKRigSolverStackItem::Construct(
 bool SIKRigSolverStackItem::GetWarningMessage(FText& Message) const
 {
 	constexpr bool bFromAsset = false;
-	if (const UIKRigSolver* Solver = GetSolver(bFromAsset))
+	if (const FIKRigSolverBase* Solver = GetSolver(bFromAsset))
 	{
 		return Solver->GetWarningMessage(Message);
 	}
@@ -171,7 +171,7 @@ bool SIKRigSolverStackItem::GetWarningMessage(FText& Message) const
 bool SIKRigSolverStackItem::IsSolverEnabled() const
 {
 	constexpr bool bFromAsset = true;
-	if (const UIKRigSolver* Solver = GetSolver(bFromAsset))
+	if (const FIKRigSolverBase* Solver = GetSolver(bFromAsset))
 	{
 		return Solver->IsEnabled();
 	}
@@ -179,7 +179,7 @@ bool SIKRigSolverStackItem::IsSolverEnabled() const
 	return false;
 }
 
-UIKRigSolver* SIKRigSolverStackItem::GetSolver(const bool bFromAsset) const
+const FIKRigSolverBase* SIKRigSolverStackItem::GetSolver(const bool bFromAsset) const
 {
 	if (!(StackElement.IsValid() && SolverStack.IsValid()))
 	{
@@ -202,12 +202,9 @@ UIKRigSolver* SIKRigSolverStackItem::GetSolver(const bool bFromAsset) const
 	{
 		// get the currently running solver instance in the editor's runtime processor
 		// this is needed to report solver warnings dependent on being initialized
-		if (UIKRigProcessor* Processor = EditorController->GetIKRigProcessor())
+		if (FIKRigProcessor* Processor = EditorController->GetIKRigProcessor())
 		{
-			if (Processor->GetSolvers().IsValidIndex(SolverIndex))
-			{
-				return Processor->GetSolvers()[SolverIndex];
-			}
+			return Processor->GetSolver(SolverIndex);
 		}
 	}
 
@@ -242,6 +239,8 @@ void SIKRigSolverStack::Construct(const FArguments& InArgs, TSharedRef<FIKRigEdi
 {
 	EditorController = InEditorController;
 	EditorController.Pin()->SetSolverStackView(SharedThis(this));
+	
+	CacheSolverMetaData();
 	
 	CommandList = MakeShared<FUICommandList>();
 
@@ -310,19 +309,12 @@ TSharedRef<SWidget> SIKRigSolverStack::CreateAddNewMenuWidget()
 void SIKRigSolverStack::BuildAddNewMenu(FMenuBuilder& MenuBuilder)
 {
 	MenuBuilder.BeginSection("AddNewSolver", LOCTEXT("AddOperations", "Add New Solver"));
-	
-	// add menu option to create each solver type
-	TArray<UClass*> SolverClasses;
-	for(TObjectIterator<UClass> ClassIt; ClassIt; ++ClassIt)
-	{
-		UClass* Class = *ClassIt;
 
-		if(Class->IsChildOf(UIKRigSolver::StaticClass()) && !Class->HasAnyClassFlags(CLASS_Abstract))
-		{
-			UIKRigSolver* SolverCDO = Cast<UIKRigSolver>(Class->GetDefaultObject());
-			FUIAction Action = FUIAction( FExecuteAction::CreateSP(this, &SIKRigSolverStack::AddNewSolver, Class));
-			MenuBuilder.AddMenuEntry(FText::FromString(SolverCDO->GetNiceName().ToString()), FText::GetEmpty(), FSlateIcon(), Action);
-		}
+	// add menu option to create each solver type
+	for (const FIKRigSolverMetaData& SolverMetaData : AllSolversMetaData)
+	{
+		FUIAction Action = FUIAction( FExecuteAction::CreateSP(this, &SIKRigSolverStack::AddNewSolver, SolverMetaData.ScriptStruct));
+		MenuBuilder.AddMenuEntry(SolverMetaData.NiceName, FText::GetEmpty(), FSlateIcon(), Action);
 	}
 	
 	MenuBuilder.EndSection();
@@ -347,7 +339,38 @@ bool SIKRigSolverStack::IsAddSolverEnabled() const
 	return false;
 }
 
-void SIKRigSolverStack::AddNewSolver(UClass* Class)
+void SIKRigSolverStack::CacheSolverMetaData()
+{
+	AllSolversMetaData.Reset();
+
+	// instantiate all types of solvers to cache their meta data
+	const UStruct* BaseStruct = FIKRigSolverBase::StaticStruct();
+	for (TObjectIterator<UStruct> StructIt; StructIt; ++StructIt)
+	{
+		UStruct* Struct = *StructIt;
+		if (!Struct->IsChildOf(BaseStruct) || Struct == BaseStruct)
+		{
+			continue;
+		}
+
+		UScriptStruct* ScriptStruct = Cast<UScriptStruct>(Struct);
+		if (!ScriptStruct)
+		{
+			continue;
+		}
+
+		FInstancedStruct TempInstancedStruct = FInstancedStruct(ScriptStruct);
+		const FIKRigSolverBase& TempSolver = TempInstancedStruct.Get<FIKRigSolverBase>();
+
+		// store meta data for this type
+		FIKRigSolverMetaData SolverMetaData;
+		SolverMetaData.NiceName = TempSolver.GetNiceName();
+		SolverMetaData.ScriptStruct = ScriptStruct;
+		AllSolversMetaData.Add(SolverMetaData);
+	}
+}
+
+void SIKRigSolverStack::AddNewSolver(UScriptStruct* SolverType)
 {
 	const TSharedPtr<FIKRigEditorController> Controller = EditorController.Pin();
 	if (!Controller.IsValid())
@@ -362,7 +385,7 @@ void SIKRigSolverStack::AddNewSolver(UClass* Class)
 	}
 	
 	// add the solver
-	const int32 NewSolverIndex = AssetController->AddSolver(Class);
+	const int32 NewSolverIndex = AssetController->AddSolver(SolverType);
 	// update stack view
 	RefreshStackView();
 	Controller->RefreshTreeView(); // updates solver indices in tree items
@@ -415,7 +438,7 @@ void SIKRigSolverStack::RefreshStackView()
 	const int32 NumSolvers = AssetController->GetNumSolvers();
 	for (int32 i=0; i<NumSolvers; ++i)
 	{
-		const UIKRigSolver* Solver = AssetController->GetSolverAtIndex(i);
+		const FIKRigSolverBase* Solver = AssetController->GetSolverAtIndex(i);
 		const FText DisplayName = Solver ? FText::FromString(AssetController->GetSolverUniqueName(i)) : UnknownSolverTxt;
 		TSharedPtr<FSolverStackElement> SolverItem = FSolverStackElement::Make(DisplayName, i);
 		ListViewItems.Add(SolverItem);
@@ -443,26 +466,6 @@ TSharedRef<ITableRow> SIKRigSolverStack::MakeListRowWidget(
 		OwnerTable,
 		InElement.ToSharedRef(),
 		SharedThis(this));
-}
-
-FReply SIKRigSolverStack::OnDragDetected(
-	const FGeometry& MyGeometry,
-	const FPointerEvent& MouseEvent)
-{
-	const TArray<TSharedPtr<FSolverStackElement>> SelectedItems = ListView.Get()->GetSelectedItems();
-	if (SelectedItems.Num() != 1)
-	{
-		return FReply::Unhandled();
-	}
-	
-	if (MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton))
-	{
-		const TSharedPtr<FSolverStackElement> DraggedElement = SelectedItems[0];
-		const TSharedRef<FIKRigSolverStackDragDropOp> DragDropOp = FIKRigSolverStackDragDropOp::New(DraggedElement);
-		return FReply::Handled().BeginDragDrop(DragDropOp);
-	}
-
-	return FReply::Unhandled();
 }
 
 void SIKRigSolverStack::OnSelectionChanged(TSharedPtr<FSolverStackElement> InItem, ESelectInfo::Type SelectInfo)
@@ -505,6 +508,26 @@ void SIKRigSolverStack::ShowDetailsForItem(TSharedPtr<FSolverStackElement> InIte
 	{
 		Controller->ShowDetailsForSolver(InItem.Get()->IndexInStack);
 	}
+}
+
+FReply SIKRigSolverStack::OnDragDetected(
+	const FGeometry& MyGeometry,
+	const FPointerEvent& MouseEvent)
+{
+	const TArray<TSharedPtr<FSolverStackElement>> SelectedItems = ListView.Get()->GetSelectedItems();
+	if (SelectedItems.Num() != 1)
+	{
+		return FReply::Unhandled();
+	}
+	
+	if (MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton))
+	{
+		const TSharedPtr<FSolverStackElement> DraggedElement = SelectedItems[0];
+		const TSharedRef<FIKRigSolverStackDragDropOp> DragDropOp = FIKRigSolverStackDragDropOp::New(DraggedElement);
+		return FReply::Handled().BeginDragDrop(DragDropOp);
+	}
+
+	return FReply::Unhandled();
 }
 
 TOptional<EItemDropZone> SIKRigSolverStack::OnCanAcceptDrop(
@@ -557,6 +580,8 @@ FReply SIKRigSolverStack::OnAcceptDrop(
 	{
 		RefreshStackView();
 		Controller->RefreshTreeView(); // update solver indices in effector items
+		Controller->ShowDetailsForSolver(TargetIndex);
+		ListView->SetSelection(ListViewItems[TargetIndex]);
 	}
 	
 	return FReply::Handled();

@@ -5,6 +5,8 @@
 #include "Chat/ChatSlashCommands.h"
 #include "UObject/Object.h"
 
+#define UE_API PARTY_API
+
 class ULocalPlayer;
 class USocialUser;
 class USocialManager;
@@ -12,14 +14,14 @@ class USocialToolkit;
 class USocialChatChannel;
 enum class ESocialChannelType : uint8;
 
-class PARTY_API FChannelChangeSlashCommand : public FChatSlashCommand
+class FChannelChangeSlashCommand : public FChatSlashCommand
 {
 public:
-	FChannelChangeSlashCommand(const FText& CommandText, ESocialChannelType InChannelType);
+	UE_API FChannelChangeSlashCommand(const FText& CommandText, ESocialChannelType InChannelType);
 
-	virtual void ExecuteSlashCommand(USocialUser* OptionalTargetUser) const override;
-	virtual bool IsEnabled() const override;
-	virtual bool CanExecuteSpacebarFromPartialTokens(const TArray<FString>& UserTextTokens) const override;
+	UE_API virtual void ExecuteSlashCommand(USocialUser* OptionalTargetUser) const override;
+	UE_API virtual bool IsEnabled() const override;
+	UE_API virtual bool CanExecuteSpacebarFromPartialTokens(const TArray<FString>& UserTextTokens) const override;
 	virtual bool HasSpacebarExecuteFunctionality() const { return true; }
 
 private:
@@ -27,39 +29,39 @@ private:
 
 };
 
-class PARTY_API FPartyChannelSlashCommand : public FChannelChangeSlashCommand
+class FPartyChannelSlashCommand : public FChannelChangeSlashCommand
 {
 public:
-	FPartyChannelSlashCommand();
+	UE_API FPartyChannelSlashCommand();
 };
 
-class PARTY_API FGlobalChannelSlashCommand : public FChannelChangeSlashCommand
+class FGlobalChannelSlashCommand : public FChannelChangeSlashCommand
 {
 public:
-	FGlobalChannelSlashCommand();
+	UE_API FGlobalChannelSlashCommand();
 };
 
-class PARTY_API FTeamChannelSlashCommand : public FChannelChangeSlashCommand
+class FTeamChannelSlashCommand : public FChannelChangeSlashCommand
 {
 public:
-	FTeamChannelSlashCommand();
+	UE_API FTeamChannelSlashCommand();
 };
 
-class PARTY_API FFounderChannelSlashCommand : public FChannelChangeSlashCommand
+class FFounderChannelSlashCommand : public FChannelChangeSlashCommand
 {
 public:
-	FFounderChannelSlashCommand();
+	UE_API FFounderChannelSlashCommand();
 };
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-class PARTY_API FReplySlashCommand: public FChatSlashCommand
+class FReplySlashCommand: public FChatSlashCommand
 {
 public:
-	FReplySlashCommand();
-	virtual void Init(USocialToolkit& InToolkit) override;
-	virtual void ExecuteSlashCommand(USocialUser* OptionalTargetUser) const override;
-	virtual bool IsEnabled() const override;
+	UE_API FReplySlashCommand();
+	UE_API virtual void Init(USocialToolkit& InToolkit) override;
+	UE_API virtual void ExecuteSlashCommand(USocialUser* OptionalTargetUser) const override;
+	UE_API virtual bool IsEnabled() const override;
 	TWeakObjectPtr<USocialChatChannel> LastUserChannel = nullptr;
 
 private:
@@ -67,9 +69,4 @@ private:
 	void HandleChannelLeft(USocialChatChannel& LeavingChannel);
 };
 
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Chat/SocialChatChannel.h"
-#include "SocialTypes.h"
-#endif
+#undef UE_API

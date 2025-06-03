@@ -7,6 +7,9 @@
 
 class UNaniteDisplacedMesh;
 struct FNaniteDisplacedMeshParams;
+struct FValidatedNaniteDisplacedMeshParams;
+
+#define NANITE_DISPLACED_MESH_ID_VERSION 3
 
 UCLASS(hidecategories = Object)
 class NANITEDISPLACEDMESHEDITOR_API UNaniteDisplacedMeshFactory : public UFactory
@@ -31,6 +34,15 @@ enum class ELinkDisplacedMeshAssetSetting : uint8
 	LinkAgainstExistingPersistentAsset,
 };
 
+struct FNaniteDisplacedMeshLinkParameters
+{
+	FStringView DisplacedMeshFolder;
+	ELinkDisplacedMeshAssetSetting LinkDisplacedMeshAssetSetting = ELinkDisplacedMeshAssetSetting::LinkAgainstPersistentAsset;
+	bool* bOutCreatedNewMesh = nullptr;
+	bool bForcePackageToBePublic = false;
+};
+
+UE_DEPRECATED(5.6, "Use the other override with the FValidatedNaniteDisplacedMeshParams as second the argument type instead")
 NANITEDISPLACEDMESHEDITOR_API UNaniteDisplacedMesh* LinkDisplacedMeshAsset(
 	UNaniteDisplacedMesh* ExistingDisplacedMesh,
 	const FNaniteDisplacedMeshParams& InParameters,
@@ -38,6 +50,18 @@ NANITEDISPLACEDMESHEDITOR_API UNaniteDisplacedMesh* LinkDisplacedMeshAsset(
 	ELinkDisplacedMeshAssetSetting LinkDisplacedMeshAssetSetting = ELinkDisplacedMeshAssetSetting::LinkAgainstPersistentAsset,
 	bool* bOutCreatedNewMesh = nullptr
 );
+
+NANITEDISPLACEDMESHEDITOR_API UNaniteDisplacedMesh* LinkDisplacedMeshAsset(
+	UNaniteDisplacedMesh* ExistingDisplacedMesh,
+	FValidatedNaniteDisplacedMeshParams&& InParameters,
+	const FNaniteDisplacedMeshLinkParameters& InLinkParameters
+);
+
+/**
+ * Suggest a path to store the displaced base on if the asset used to generate the mesh all live in the same plugin.
+ * @return A non empty string if it has a folder suggestion for the displaced mesh
+ */
+NANITEDISPLACEDMESHEDITOR_API FString GetSuggestedDisplacedMeshFolder(const FStringView& InSubPathForDisplacedMesh, const FValidatedNaniteDisplacedMeshParams& InParameters);
 
 extern NANITEDISPLACEDMESHEDITOR_API const TCHAR* LinkedDisplacedMeshAssetNamePrefix;
 
@@ -48,7 +72,3 @@ NANITEDISPLACEDMESHEDITOR_API FGuid GetAggregatedId(const UNaniteDisplacedMesh& 
 
 NANITEDISPLACEDMESHEDITOR_API FString GetAggregatedIdString(const FNaniteDisplacedMeshParams& DisplacedMeshParams);
 NANITEDISPLACEDMESHEDITOR_API FString GetAggregatedIdString(const UNaniteDisplacedMesh& DisplacedMesh);
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

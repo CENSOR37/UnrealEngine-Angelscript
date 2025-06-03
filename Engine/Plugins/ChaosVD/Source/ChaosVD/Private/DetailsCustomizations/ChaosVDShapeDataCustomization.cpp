@@ -59,7 +59,7 @@ void FChaosVDShapeDataCustomization::CustomizeChildren(TSharedRef<IPropertyHandl
 		return;
 	}
 
-	if (TSharedPtr<FChaosVDRecording> CVDRecording = Scene->LoadedRecording)
+	if (TSharedPtr<FChaosVDRecording> CVDRecording = Scene->GetLoadedRecording())
 	{
 		UpdateCollisionChannelsInfoCache(CVDRecording->GetCollisionChannelsInfoContainer());
 	}
@@ -130,7 +130,7 @@ void FChaosVDShapeDataCustomization::CustomizeChildren(TSharedRef<IPropertyHandl
 	[
 		SNew(SBox)
 		.IsEnabled(bIsEditable)
-		.WidthOverride(50)
+		.WidthOverride(50.0f)
 		.VAlign(VAlign_Center)
 		.Content()
 		[

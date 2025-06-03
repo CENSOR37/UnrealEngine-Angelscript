@@ -8,14 +8,25 @@
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "GameFramework/Actor.h"
 
-void UActorTransformDataStorageFactory::RegisterQueries(IEditorDataStorageProvider& DataStorage)
+namespace UE::Editor::DataStorage::ActorTransformQueries::Private
+{
+	static bool bSyncActorTransformsToWorld = false;
+	
+	// Cvar to allow the TEDS-Outliner to automatically take over the level editor's 4 Outliners instead of appearing as a separate tab
+	static FAutoConsoleVariableRef CvarSyncActorTransforms(
+		TEXT("TEDS.Feature.SyncActorTransformsToWorld"),
+		bSyncActorTransformsToWorld,
+		TEXT("Sync actor transform changes from TEDS back to the world (only works when set on startup)"));
+}
+
+void UActorTransformDataStorageFactory::RegisterQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	RegisterActorAddTransformColumn(DataStorage);
 	RegisterActorLocalTransformToColumn(DataStorage);
 	RegisterLocalTransformColumnToActor(DataStorage);
 }
 
-void UActorTransformDataStorageFactory::RegisterActorAddTransformColumn(IEditorDataStorageProvider& DataStorage) const
+void UActorTransformDataStorageFactory::RegisterActorAddTransformColumn(UE::Editor::DataStorage::ICoreProvider& DataStorage) const
 {
 	using namespace UE::Editor::DataStorage::Queries;
 
@@ -38,7 +49,7 @@ void UActorTransformDataStorageFactory::RegisterActorAddTransformColumn(IEditorD
 		.Compile());
 }
 
-void UActorTransformDataStorageFactory::RegisterActorLocalTransformToColumn(IEditorDataStorageProvider& DataStorage) const
+void UActorTransformDataStorageFactory::RegisterActorLocalTransformToColumn(UE::Editor::DataStorage::ICoreProvider& DataStorage) const
 {
 	using namespace UE::Editor::DataStorage::Queries;
 
@@ -65,11 +76,13 @@ void UActorTransformDataStorageFactory::RegisterActorLocalTransformToColumn(IEdi
 		.Compile());
 }
 
-void UActorTransformDataStorageFactory::RegisterLocalTransformColumnToActor(IEditorDataStorageProvider& DataStorage) const
+void UActorTransformDataStorageFactory::RegisterLocalTransformColumnToActor(UE::Editor::DataStorage::ICoreProvider& DataStorage) const
 {
 	using namespace UE::Editor::DataStorage::Queries;
-	
-	DataStorage.RegisterQuery(
+
+	if (ActorTransformQueries::Private::bSyncActorTransformsToWorld)
+	{
+		DataStorage.RegisterQuery(
 		Select(
 			TEXT("Sync transform column to actor"),
 			FProcessor(EQueryTickPhase::FrameEnd, DataStorage.GetQueryTickGroupName(EQueryTickGroups::SyncDataStorageToExternal))
@@ -84,4 +97,6 @@ void UActorTransformDataStorageFactory::RegisterLocalTransformColumnToActor(IEdi
 		.Where()
 			.All<FTypedElementActorTag, FTypedElementSyncBackToWorldTag>()
 		.Compile());
+	}
+	
 }

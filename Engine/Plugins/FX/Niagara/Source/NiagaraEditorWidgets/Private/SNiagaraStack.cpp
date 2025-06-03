@@ -59,6 +59,9 @@
 #include "Styling/StyleColors.h"
 #include "SResetToDefaultPropertyEditor.h"
 #include "Stack/SNiagaraStackScriptHierarchyRoot.h"
+#include "Widgets/Images/SLayeredImage.h"
+
+#include "ViewModels/NiagaraSystemSelectionViewModel.h"
 #include "ViewModels/Stack/NiagaraStackNote.h"
 
 #define LOCTEXT_NAMESPACE "NiagaraStack"
@@ -362,7 +365,9 @@ void SNiagaraStack::SynchronizeTreeExpansion()
 
 TSharedRef<SWidget> SNiagaraStack::ConstructHeaderWidget()
 {
-	return SNew(SVerticalBox)
+	TSharedPtr<SLayeredImage> ViewOptionsImage;
+	
+	TSharedRef<SWidget> Result = SNew(SVerticalBox)
 		//~ Top level object list view
 		+ SVerticalBox::Slot()
 		.AutoHeight()
@@ -407,12 +412,16 @@ TSharedRef<SWidget> SNiagaraStack::ConstructHeaderWidget()
 				.MenuPlacement(MenuPlacement_BelowRightAnchor)
 				.ButtonContent()
 				[
-					SNew(SImage)
-					.Image(FAppStyle::Get().GetBrush("Icons.Filter"))
+					SAssignNew(ViewOptionsImage, SLayeredImage)
+					.Image(FAppStyle::Get().GetBrush("DetailsView.ViewOptions"))
 					.ColorAndOpacity(FSlateColor::UseForeground())
 				]
 			]
 		];
+
+	ViewOptionsImage->AddLayer(TAttribute<const FSlateBrush*>(this, &SNiagaraStack::GetViewOptionsBadgeIcon));
+
+	return Result;
 }
 
 void SNiagaraStack::UpdateSearchTextFromExternal(FText NewSearchText)
@@ -549,6 +558,16 @@ TSharedRef<SWidget> SNiagaraStack::GetViewOptionsMenu() const
 	FMenuBuilder MenuBuilder(false, nullptr);
 
 	MenuBuilder.AddMenuEntry(
+		LOCTEXT("ShowOnlyModifiedLabel", "Show Only Modified Properties"),
+		LOCTEXT("ShowOnlyModifiedToolTip", "Displays only properties that have been changes from their default."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateLambda([this]() { StackViewModel->SetShowOnlyModified(!StackViewModel->GetShowOnlyModified()); }),
+			FCanExecuteAction(),
+			FGetActionCheckState::CreateLambda([this]() { return StackViewModel->GetShowOnlyModified() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })),
+		NAME_None, EUserInterfaceActionType::Check);
+	
+	MenuBuilder.AddMenuEntry(
 		LOCTEXT("ShowAllAdvancedLabel", "Show All Advanced"),
 		LOCTEXT("ShowAllAdvancedToolTip", "Forces all advanced items to be showing in the stack."),
 		FSlateIcon(),
@@ -580,11 +599,31 @@ TSharedRef<SWidget> SNiagaraStack::GetViewOptionsMenu() const
 
 	MenuBuilder.AddMenuEntry(
 		LOCTEXT("ShowIssuesLabel", "Show Only Issues"),
-		LOCTEXT("ShowIssuesToolTip", "Hides all modules except those that have unresolved issues."),
+		LOCTEXT("ShowIssuesToolTip", "Hides all modules except those that have unresolved issues. This action is only enabled when system and emitter nodes are selected in the graph, as it could potentially hide any selected modules."),
 		FSlateIcon(),
 		FUIAction(
 			FExecuteAction::CreateLambda([this]() { StackViewModel->SetShowOnlyIssues(!StackViewModel->GetShowOnlyIssues()); }),
-			FCanExecuteAction(),
+			FCanExecuteAction::CreateLambda([this]()
+			{
+				if (UNiagaraStackEntry* RootEntry = StackViewModel->GetRootEntry())
+				{
+					if (UNiagaraSystemSelectionViewModel* SelectionViewModel = RootEntry->GetSystemViewModel()->GetSelectionViewModel())
+					{
+						// only allow the user to toggle this option when a system or emitter node is selected
+						TArray<UNiagaraStackEntry*> SelectedEntries;
+						SelectionViewModel->GetSelectedEntries(SelectedEntries);
+						for (UNiagaraStackEntry* SelectedEntry : SelectedEntries)
+						{
+							if (!SelectedEntry->IsA<UNiagaraStackRoot>())
+							{
+								return false;
+							}
+						}
+						return SelectedEntries.Num() > 0;
+					}
+				}
+				return false;
+			}),
 			FGetActionCheckState::CreateLambda([this]() { return StackViewModel->GetShowOnlyIssues() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })),
 		NAME_None, EUserInterfaceActionType::Check);
 
@@ -1070,12 +1109,24 @@ SNiagaraStack::FRowWidgets SNiagaraStack::ConstructNameAndValueWidgetsForItem(UN
 		}
 		else
 		{
+			TSharedPtr<const FNiagaraStackObjectPropertyCustomization> Customization = PropertyRow->GetCustomization();
+			if(Customization)
+			{
+				TOptional<TSharedPtr<SWidget>> CustomizedNameWidget = Customization->GenerateNameWidget(PropertyRow);
+
+				if(CustomizedNameWidget.IsSet())
+				{
+					PropertyRowWidgets.NameWidget = CustomizedNameWidget.GetValue();
+				}
+			}
+			
 			Container->SetOverrideNameWidth(PropertyRowWidgets.NameWidgetLayoutData.MinWidth, PropertyRowWidgets.NameWidgetLayoutData.MaxWidth);
 			Container->SetOverrideValueWidth(PropertyRowWidgets.ValueWidgetLayoutData.MinWidth, PropertyRowWidgets.ValueWidgetLayoutData.MaxWidth);
 			Container->SetOverrideNameAlignment(HAlign_Left, VAlign_Center);
 			PropertyRowWidgets.NameWidget->SetEnabled(IsEnabled);
 			PropertyRowWidgets.ValueWidget->SetEnabled(IsEnabled);
 
+			
 			TSharedPtr<SWidget> NameWidget;
 			if (PropertyRowWidgets.EditConditionWidget.IsValid())
 			{
@@ -1088,7 +1139,7 @@ SNiagaraStack::FRowWidgets SNiagaraStack::ConstructNameAndValueWidgetsForItem(UN
 				]
 				+ SHorizontalBox::Slot()
 				[
-					PropertyRowWidgets.NameWidget.ToSharedRef()
+					 PropertyRowWidgets.NameWidget.ToSharedRef()
 				];
 			}
 			else
@@ -1249,6 +1300,16 @@ void SNiagaraStack::OnCycleThroughIssues()
 	SynchronizeTreeExpansion();
 
 	StackTree->RequestScrollIntoView(StackEntry);
+}
+
+const FSlateBrush* SNiagaraStack::GetViewOptionsBadgeIcon() const
+{
+	// Badge the icon if any view option that narrows down the results is checked
+	bool bHasBadge = (StackViewModel->GetShowOnlyModified() || StackViewModel->GetShowOnlyIssues()
+		|| StackViewModel->GetShowAllAdvanced() || StackViewModel->GetShowLinkedInputs()
+		|| StackViewModel->GetShowOutputs());
+	
+	return bHasBadge ? FAppStyle::Get().GetBrush("Icons.BadgeModified") : nullptr;
 }
 
 #undef LOCTEXT_NAMESPACE

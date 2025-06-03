@@ -260,7 +260,7 @@ void FTextureRenderTarget2DArrayResource::InitRHI(FRHICommandListBase& RHICmdLis
 
 		if (EnumHasAnyFlags(TexCreateFlags, ETextureCreateFlags::UAV))
 		{
-			UnorderedAccessViewRHI = RHICmdList.CreateUnorderedAccessView(TextureRHI);
+			UnorderedAccessViewRHI = RHICmdList.CreateUnorderedAccessView(TextureRHI, FRHIViewDesc::CreateTextureUAV().SetDimensionFromTexture(TextureRHI));
 		}
 
 		RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, TextureRHI);
@@ -349,7 +349,7 @@ uint32 FTextureRenderTarget2DArrayResource::GetSizeX() const
  */
 uint32 FTextureRenderTarget2DArrayResource::GetSizeY() const
 {
-	return Owner->SizeX;
+	return Owner->SizeY;
 }
 
 /**
@@ -357,7 +357,7 @@ uint32 FTextureRenderTarget2DArrayResource::GetSizeY() const
  */
 FIntPoint FTextureRenderTarget2DArrayResource::GetSizeXY() const
 {
-	return FIntPoint(Owner->SizeX, Owner->SizeX);
+	return FIntPoint(Owner->SizeX, Owner->SizeY);
 }
 
 float UTextureRenderTarget2DArray::GetDisplayGamma() const

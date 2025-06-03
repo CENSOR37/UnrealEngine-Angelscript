@@ -11,6 +11,7 @@ namespace UnrealBuildTool.Rules
             PublicDependencyModuleNames.AddRange(
 				new string[]
 				{
+					"SlateCore"
 				}
 			);
 
@@ -27,7 +28,9 @@ namespace UnrealBuildTool.Rules
 					"Renderer",
 					"RHI",
 					"RigVM",
-					"ControlRig"
+					"ControlRig",
+					"StaticMeshDescription",
+					"MeshDescription"
 				}
 			);
 

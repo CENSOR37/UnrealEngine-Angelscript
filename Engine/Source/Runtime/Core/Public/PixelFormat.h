@@ -107,7 +107,8 @@ enum EPixelFormat : uint8
 	PF_ASTC_10x10_NORM_RG	=90,	
 	PF_ASTC_12x12_NORM_RG	=91,	
 	PF_R16G16_SINT			=92,
-	PF_MAX					=93,
+	PF_R8G8B8				=93,
+	PF_MAX					=94,
 };
 #define FOREACH_ENUM_EPIXELFORMAT(op) \
 	op(PF_Unknown) \
@@ -202,6 +203,7 @@ enum EPixelFormat : uint8
 	op(PF_ASTC_8x8_NORM_RG) \
 	op(PF_ASTC_10x10_NORM_RG) \
 	op(PF_ASTC_12x12_NORM_RG) \
+	op(PF_R8G8B8)\
 	op(PF_R16G16_SINT)
 
 // Defines which channel is valid for each pixel format
@@ -248,6 +250,7 @@ enum class EPixelFormatCapabilities : uint32
 	TypedUAVStore    = 1ull << 22,
 
 	TextureFilterable = 1ull << 23,
+	LossyCompressible = 1ull << 24,
 
 	AnyTexture       = Texture1D | Texture2D | Texture3D | TextureCube,
 
@@ -264,8 +267,9 @@ ENUM_CLASS_FLAGS(EPixelFormatCapabilities);
 // type conversion warnings
 #define UE_PIXELFORMAT_TO_UINT8(argument) static_cast<uint8>(argument)
 
-static inline bool IsETCBlockCompressedPixelFormat(EPixelFormat PixelFormat)
+inline bool IsETCBlockCompressedPixelFormat(EPixelFormat PixelFormat)
 {
+	PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	switch (PixelFormat)
 	{
 	case PF_ETC2_RGB:
@@ -274,11 +278,13 @@ static inline bool IsETCBlockCompressedPixelFormat(EPixelFormat PixelFormat)
 	case PF_ETC2_RG11_EAC:
 		return true;
 	}
+	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	return false;
 }
 
 FORCEINLINE bool IsASTCBlockCompressedTextureFormat(EPixelFormat PixelFormat)
 {
+	PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	switch (PixelFormat)
 	{
 	case PF_ASTC_4x4:
@@ -300,10 +306,12 @@ FORCEINLINE bool IsASTCBlockCompressedTextureFormat(EPixelFormat PixelFormat)
 	default:
 		return false;
 	}
+	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 }
 
-static inline bool IsBlockCompressedFormat(EPixelFormat Format)
+inline bool IsBlockCompressedFormat(EPixelFormat Format)
 {
+	PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	switch (Format)
 	{
 	case PF_DXT1:
@@ -315,7 +323,13 @@ static inline bool IsBlockCompressedFormat(EPixelFormat Format)
 	case PF_BC7:
 		return true;
 	}
+	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	return false;
+}
+
+FORCEINLINE bool IsAnyBlockCompressedPixelFormat(EPixelFormat PixelFormat)
+{
+	return IsBlockCompressedFormat(PixelFormat) || IsASTCBlockCompressedTextureFormat(PixelFormat) || IsETCBlockCompressedPixelFormat(PixelFormat);
 }
 
 // unclear what IsHDR is supposed to mean
@@ -328,6 +342,7 @@ FORCEINLINE bool IsHDR(EPixelFormat PixelFormat)
 
 FORCEINLINE bool IsInteger(EPixelFormat PixelFormat)
 {
+	PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	switch (PixelFormat)
 	{
 	case PF_R32_UINT:
@@ -349,12 +364,14 @@ FORCEINLINE bool IsInteger(EPixelFormat PixelFormat)
 	case PF_R16G16_SINT:
 		return true;
 	}
+	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	return false;
 }
 
 // IsFloatFormat does not include all floating point formats; see also IsHDR
-static bool IsFloatFormat(EPixelFormat Format)
+inline bool IsFloatFormat(EPixelFormat Format)
 {
+	PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	switch (Format)
 	{
 	case PF_A32B32G32R32F:
@@ -369,11 +386,13 @@ static bool IsFloatFormat(EPixelFormat Format)
 	case PF_FloatR11G11B10:
 		return true;
 	}
+	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	return false;
 }
 
 FORCEINLINE bool IsDepthOrStencilFormat(EPixelFormat Format)
 {
+	PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	switch (Format)
 	{
 	case PF_D24:
@@ -383,22 +402,26 @@ FORCEINLINE bool IsDepthOrStencilFormat(EPixelFormat Format)
 	case PF_R32_FLOAT:
 		return true;
 	}
+	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	return false;
 }
 
 FORCEINLINE bool IsStencilFormat(EPixelFormat Format)
 {
+	PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	switch (Format)
 	{
 	case PF_DepthStencil:
 	case PF_X24_G8:
 		return true;
 	}
+	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	return false;
 }
 
 FORCEINLINE bool IsDXTCBlockCompressedTextureFormat(EPixelFormat PixelFormat)
 {
+	PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 	switch (PixelFormat)
 	{
 	case PF_DXT1:
@@ -412,6 +435,7 @@ FORCEINLINE bool IsDXTCBlockCompressedTextureFormat(EPixelFormat PixelFormat)
 	default:
 		return false;
 	}
+	PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS;
 }
 
 FORCEINLINE bool RequiresBlock4Alignment(EPixelFormat PixelFormat)

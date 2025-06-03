@@ -51,6 +51,11 @@ public:
 	virtual IDisplayClusterViewportConfiguration& GetConfiguration() = 0;
 	virtual const IDisplayClusterViewportConfiguration& GetConfiguration() const = 0;
 
+	/** Get viewport manager configuration interface reference. */
+	virtual const TSharedRef<IDisplayClusterViewportConfiguration, ESPMode::ThreadSafe> GetConfigurationRef() = 0;
+	virtual const TSharedRef<const IDisplayClusterViewportConfiguration, ESPMode::ThreadSafe>  GetConfigurationRef() const = 0;
+
+
 	/** Get viewport manager preview API */
 	virtual IDisplayClusterViewportManagerPreview& GetViewportManagerPreview() = 0;
 	virtual const IDisplayClusterViewportManagerPreview& GetViewportManagerPreview() const = 0;
@@ -101,6 +106,9 @@ public:
 
 	/** This function sets the engine flags corresponding to the rendering mode. */
 	static void SetupEngineShowFlags(const EDisplayClusterViewportCaptureMode InMode, FEngineShowFlags& InOutEngineShowFlags);
+
+	/** Sets the ViewFamily and SceneView properties correspond to the rendering mode. */
+	static void SetupSceneView(const EDisplayClusterViewportCaptureMode InMode, FSceneViewFamily& InOutViewFamily, FSceneView& InOutView);
 
 	/**
 	* Initialize view family, using rules

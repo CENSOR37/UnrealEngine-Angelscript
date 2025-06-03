@@ -40,6 +40,9 @@
 
 #include "Render/Viewport/Configuration/DisplayClusterViewportConfigurationHelpers_Postprocess.h"
 
+#include "RenderGraphUtils.h"
+#include "RenderGraphBuilder.h"
+
 #include <utility>
 
 namespace UE::DisplayCluster::DeviceBaseHelpers
@@ -392,50 +395,33 @@ void FDisplayClusterDeviceBase::FinalizeNewFrame()
 
 DECLARE_GPU_STAT_NAMED(nDisplay_Device_RenderTexture, TEXT("nDisplay RenderDevice::RenderTexture"));
 
-#include "RenderGraphUtils.h"
-#include "RenderGraphBuilder.h"
-
-void FDisplayClusterDeviceBase::RenderTexture_RenderThread(FRHICommandListImmediate& RHICmdList, FRHITexture* BackBuffer, FRHITexture* SrcTexture, FVector2D WindowSize) const
+void FDisplayClusterDeviceBase::RenderTexture_RenderThread(class FRDGBuilder& GraphBuilder, FRDGTextureRef BackBuffer, FRDGTextureRef SrcTexture, FVector2f WindowSize) const
 {
-	RHI_BREADCRUMB_EVENT_STAT(RHICmdList, nDisplay_Device_RenderTexture, "nDisplay_Device_RenderTexture");
-	SCOPED_GPU_STAT(RHICmdList, nDisplay_Device_RenderTexture);
+	const FIntVector SrcSize = SrcTexture->Desc.GetSize();
+	const FIntVector DstSize = BackBuffer->Desc.GetSize();
 
-	if (SrcTexture && BackBuffer)
+	FRHICopyTextureInfo CopyInfo;
+	CopyInfo.Size.X = FMath::Min(SrcSize.X, DstSize.X);
+	CopyInfo.Size.Y = FMath::Min(SrcSize.Y, DstSize.Y);
+
+	AddCopyTexturePass(GraphBuilder, SrcTexture, BackBuffer, CopyInfo);
+
+	if (RenderFrameMode == EDisplayClusterRenderFrameMode::Stereo)
 	{
-		// SrcTexture contain MONO/LEFT eye with debug canvas
-		// copy the render target texture to the MONO/LEFT_EYE back buffer  (MONO = mono, side_by_side, top_bottom)
+		if (FDisplayClusterViewportManagerProxy* ViewportManagerProxy = GetViewportManagerProxy_RenderThread())
 		{
-			const FIntPoint SrcSize = SrcTexture->GetSizeXY();
-			const FIntPoint DstSize = BackBuffer->GetSizeXY();
-
-			FRHICopyTextureInfo CopyInfo;
-			CopyInfo.Size.X = FMath::Min(SrcSize.X, DstSize.X);
-			CopyInfo.Size.Y = FMath::Min(SrcSize.Y, DstSize.Y);
-
-			TransitionAndCopyTexture(RHICmdList, SrcTexture, BackBuffer, CopyInfo);
-		}
-
-		if (RenderFrameMode == EDisplayClusterRenderFrameMode::Stereo)
-		{
-			if (FDisplayClusterViewportManagerProxy* ViewportManagerProxy = GetViewportManagerProxy_RenderThread())
-			{
-				// QuadBufStereo: Copy RIGHT_EYE to backbuffer
-				ViewportManagerProxy->ResolveFrameTargetToBackBuffer_RenderThread(RHICmdList, 1, 1, BackBuffer, WindowSize);
-			}
-		}
-
-		const bool bClearTextureEnabled = CVarClearTextureEnabled.GetValueOnRenderThread() != 0;
-		if (bClearTextureEnabled)
-		{
-			// Clear render target before out frame resolving, help to make things look better visually for console/resize, etc.
-			RHICmdList.Transition(FRHITransitionInfo(SrcTexture, ERHIAccess::Unknown, ERHIAccess::RTV));
-			ClearRenderTarget(RHICmdList, SrcTexture);
+			// QuadBufStereo: Copy RIGHT_EYE to backbuffer
+			ViewportManagerProxy->ImplResolveFrameTargetToBackBuffer_RenderThread(GraphBuilder, 1, 1, BackBuffer, WindowSize);
 		}
 	}
 
-	// Reset viewport manager proxy on render thread
-	ViewportManagerProxyWeakPtr.Reset();
-}
+	const bool bClearTextureEnabled = CVarClearTextureEnabled.GetValueOnRenderThread() != 0;
+	if (bClearTextureEnabled)
+	{
+		// Clear render target before out frame resolving, help to make things look better visually for console/resize, etc.
+		AddClearRenderTargetPass(GraphBuilder, SrcTexture);
+	}
+};
 
 //////////////////////////////////////////////////////////////////////////////////////////////
 // IStereoRenderTargetManager

@@ -162,6 +162,15 @@ namespace UE::Chaos::ClothAsset
 			GetElementIndex());
 	}
 
+	TConstArrayView<float> FCollectionClothRenderPatternConstFacade::GetRenderCustomResizingBlend() const
+	{
+		return ClothCollection->GetElements(
+			ClothCollection->GetRenderCustomResizingBlend(),
+			ClothCollection->GetRenderVerticesStart(),
+			ClothCollection->GetRenderVerticesEnd(),
+			GetElementIndex());
+	}
+
 	int32 FCollectionClothRenderPatternConstFacade::GetNumRenderFaces() const
 	{
 		return ClothCollection->GetNumElements(
@@ -226,7 +235,7 @@ namespace UE::Chaos::ClothAsset
 		FClothCollection::CopyArrayViewData(GetRenderBoneIndices(), Other.GetRenderBoneIndices());
 		FClothCollection::CopyArrayViewData(GetRenderBoneWeights(), Other.GetRenderBoneWeights());
 
-		if (GetClothCollection()->IsValid(EClothCollectionOptionalSchemas::RenderDeformer) && Other.ClothCollection->IsValid(EClothCollectionOptionalSchemas::RenderDeformer))
+		if (GetClothCollection()->IsValid(EClothCollectionExtendedSchemas::RenderDeformer) && Other.ClothCollection->IsValid(EClothCollectionExtendedSchemas::RenderDeformer))
 		{
 			FClothCollection::CopyArrayViewData(GetRenderDeformerPositionBaryCoordsAndDist(), Other.GetRenderDeformerPositionBaryCoordsAndDist());
 			FClothCollection::CopyArrayViewData(GetRenderDeformerNormalBaryCoordsAndDist(), Other.GetRenderDeformerNormalBaryCoordsAndDist());
@@ -234,6 +243,11 @@ namespace UE::Chaos::ClothAsset
 			FClothCollection::CopyArrayViewDataAndApplyOffset(GetRenderDeformerSimIndices3D(), Other.GetRenderDeformerSimIndices3D(), FIntVector3(SimVertex3DOffset));
 			FClothCollection::CopyArrayViewData(GetRenderDeformerWeight(), Other.GetRenderDeformerWeight());
 			FClothCollection::CopyArrayViewData(GetRenderDeformerSkinningBlend(), Other.GetRenderDeformerSkinningBlend());
+		}
+
+		if (GetClothCollection()->IsValid(EClothCollectionExtendedSchemas::Resizing) && Other.ClothCollection->IsValid(EClothCollectionExtendedSchemas::Resizing))
+		{
+			FClothCollection::CopyArrayViewData(GetRenderCustomResizingBlend(), Other.GetRenderCustomResizingBlend());
 		}
 
 		//~ Render Faces Group
@@ -245,13 +259,13 @@ namespace UE::Chaos::ClothAsset
 	void FCollectionClothRenderPatternFacade::SetRenderDeformerNumInfluences(int32 NumInfluences)
 	{
 		check(NumInfluences >= 0);
-		if (!GetClothCollection()->IsValid(EClothCollectionOptionalSchemas::RenderDeformer))
+		if (!GetClothCollection()->IsValid(EClothCollectionExtendedSchemas::RenderDeformer))
 		{
 			if (NumInfluences == 0)
 			{
 				return;  // Not having the schema is the same as having zero influences
 			}
-			GetClothCollection()->DefineSchema(EClothCollectionOptionalSchemas::RenderDeformer);
+			GetClothCollection()->DefineSchema(EClothCollectionExtendedSchemas::RenderDeformer);
 		}
 		(*GetClothCollection()->GetRenderDeformerNumInfluences())[GetElementIndex()] = NumInfluences;
 	}
@@ -410,6 +424,15 @@ namespace UE::Chaos::ClothAsset
 	{
 		return GetClothCollection()->GetElements(
 			GetClothCollection()->GetRenderDeformerSkinningBlend(),
+			GetClothCollection()->GetRenderVerticesStart(),
+			GetClothCollection()->GetRenderVerticesEnd(),
+			GetElementIndex());
+	}
+
+	TArrayView<float> FCollectionClothRenderPatternFacade::GetRenderCustomResizingBlend()
+	{
+		return GetClothCollection()->GetElements(
+			GetClothCollection()->GetRenderCustomResizingBlend(),
 			GetClothCollection()->GetRenderVerticesStart(),
 			GetClothCollection()->GetRenderVerticesEnd(),
 			GetElementIndex());

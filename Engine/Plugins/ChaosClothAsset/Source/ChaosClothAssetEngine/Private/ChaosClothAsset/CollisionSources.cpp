@@ -1,17 +1,17 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "ChaosClothAsset/CollisionSources.h"
 
-#include "Chaos/Levelset.h"
-#include "Chaos/WeightedLatticeImplicitObject.h"
 #include "ChaosCloth/ChaosClothingSimulationCollider.h"
 #include "Components/SkinnedMeshComponent.h"
 #include "Engine/SkinnedAsset.h"
+#include "PhysicsEngine/EnvironmentalCollisions.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 
 namespace UE::Chaos::ClothAsset
 {
-	FCollisionSources::FCollisionSources(USkinnedMeshComponent* InOwnerComponent)
+	FCollisionSources::FCollisionSources(USkinnedMeshComponent* InOwnerComponent, bool bInCollideWithEnvironment)
 		: OwnerComponent(InOwnerComponent)
+		, bCollideWithEnvironment(bInCollideWithEnvironment)
 	{}
 
 	FCollisionSources::~FCollisionSources() = default;
@@ -31,15 +31,8 @@ namespace UE::Chaos::ClothAsset
 
 			if (!FoundCollisionSource)
 			{
-				// Delegate called after the transform buffer flip, so that the cloths' transform gets updated when the component owning the cloth isn't moving, but the collision source is
-				const FSimpleDelegate OnBoneTransformsFinalizedDelegate = FSimpleDelegate::CreateLambda(
-					[this]()
-					{
-						++Version;
-					});
-
 				// Add the new collision source
-				CollisionSources.Emplace(SourceComponent, SourcePhysicsAsset, OnBoneTransformsFinalizedDelegate, bUseSphylsOnly);
+				CollisionSources.Emplace(SourceComponent, SourcePhysicsAsset, bUseSphylsOnly);
 
 				// Add prerequisite so we don't end up with a frame delay
 				OwnerComponent->PrimaryComponentTick.AddPrerequisite(SourceComponent, SourceComponent->PrimaryComponentTick);
@@ -97,7 +90,7 @@ namespace UE::Chaos::ClothAsset
 		++Version;
 	}
 
-	void FCollisionSources::ExtractCollisionData(FClothCollisionData& CollisionData)
+	void FCollisionSources::ExtractNonEnvironmentalCollisionData(FClothCollisionData& CollisionData)
 	{
 		CollisionData.Reset();
 		if (OwnerComponent.IsValid())
@@ -106,22 +99,93 @@ namespace UE::Chaos::ClothAsset
 			{
 				CollisionSource.ExtractCollisionData(*OwnerComponent, CollisionData);
 			}
+
+		}
+	}
+
+	bool FCollisionSources::IsCollisionDataUpToDate(int32 InVersion) const
+	{
+		if (InVersion != Version)
+		{
+			return false;
+		}
+
+		for (const FCollisionSource& CollisionSource : CollisionSources)
+		{
+			if (CollisionSource.ResolvedSourceComponent)
+			{
+				if (CollisionSource.BoneTransformRevisionNumber != CollisionSource.ResolvedSourceComponent->GetBoneTransformRevisionNumber())
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	void FCollisionSources::MarkCollisionDataUpToDate(int32 InVersion)
+	{
+		Version = InVersion;
+
+		for (FCollisionSource& CollisionSource : CollisionSources)
+		{
+			if (CollisionSource.ResolvedSourceComponent)
+			{
+				CollisionSource.BoneTransformRevisionNumber = CollisionSource.ResolvedSourceComponent->GetBoneTransformRevisionNumber();
+			}
+		}
+	}
+
+	void FCollisionSources::ResolveWeakComponentPtrs()
+	{
+		for (FCollisionSource& CollisionSource : CollisionSources)
+		{
+			CollisionSource.ResolvedSourceComponent = CollisionSource.SourceComponent.Get();
+		}
+	}
+
+	void FCollisionSources::ExtractEnvironmentalCollisionData(FClothCollisionData& CollisionData)
+	{
+		CollisionData.Reset();
+		if (OwnerComponent.IsValid())
+		{
+			if (bCollideWithEnvironment)
+			{
+				FEnvironmentalCollisions::AppendCollisionDataFromEnvironment(OwnerComponent.Get(), CollisionData);
+			}
 		}
 	}
 
 	void FCollisionSourcesProxy::ExtractCollisionData()
 	{
-		if (Version != CollisionSources.Version)
+		bool bCollisionDataChanged = false;
+
+		CollisionSources.ResolveWeakComponentPtrs();
+
+		if (!CollisionSources.IsCollisionDataUpToDate(Version))
 		{
-			CollisionSources.ExtractCollisionData(CollisionData);
-			Version = CollisionSources.Version;
+			CollisionSources.ExtractNonEnvironmentalCollisionData(NonEnvironmentalCollisionData);
+			CollisionSources.MarkCollisionDataUpToDate(Version);
+			bCollisionDataChanged = true;
+		}
+
+		// EnvironmentalCollisionData changes every frame, so if we had some before, it's now stale.
+		bCollisionDataChanged |= !EnvironmentalCollisionData.IsEmpty();
+
+		CollisionSources.ExtractEnvironmentalCollisionData(EnvironmentalCollisionData);
+		bCollisionDataChanged |= !EnvironmentalCollisionData.IsEmpty();
+
+		if (bCollisionDataChanged)
+		{
+			CollisionData = NonEnvironmentalCollisionData;
+			CollisionData.Append(EnvironmentalCollisionData);
 		}
 	}
 
 	FCollisionSources::FCollisionSource::FCollisionSource(
 		USkinnedMeshComponent* InSourceComponent,
 		const UPhysicsAsset* InSourcePhysicsAsset,
-		const FSimpleDelegate& InOnBoneTransformsFinalizedDelegate,
 		bool bInUseSphylsOnly)
 		: SourceComponent(InSourceComponent)
 		, SourcePhysicsAsset(InSourcePhysicsAsset)
@@ -129,24 +193,15 @@ namespace UE::Chaos::ClothAsset
 	{
 		if (InSourceComponent)
 		{
-			OnBoneTransformsFinalizedHandle = InSourceComponent->RegisterOnBoneTransformsFinalizedDelegate(InOnBoneTransformsFinalizedDelegate);
-		}
-	}
-
-	FCollisionSources::FCollisionSource::~FCollisionSource()
-	{
-		if (USkinnedMeshComponent* const SourceComponentPtr = SourceComponent.Get())
-		{
-			check(OnBoneTransformsFinalizedHandle.IsValid());
-			SourceComponentPtr->UnregisterOnBoneTransformsFinalizedDelegate(OnBoneTransformsFinalizedHandle);
+			BoneTransformRevisionNumber = InSourceComponent->GetBoneTransformRevisionNumber();
 		}
 	}
 
 	void FCollisionSources::FCollisionSource::ExtractCollisionData(const USkinnedMeshComponent& InOwnerComponent, FClothCollisionData& CollisionData)
 	{
-		if (USkinnedMeshComponent* const SourceComponentPtr = SourceComponent.Get())
+		if (ResolvedSourceComponent)
 		{
-			const USkinnedAsset* SkinnedAsset = SourceComponentPtr->GetSkinnedAsset();
+			const USkinnedAsset* SkinnedAsset = ResolvedSourceComponent->GetSkinnedAsset();
 
 			// Extract the collision data if not already cached
 			if (CachedSkinnedAsset != SkinnedAsset)
@@ -160,17 +215,18 @@ namespace UE::Chaos::ClothAsset
 				if (SkinnedAsset && PhysicsAsset)
 				{
 					// Extract collisions
-					TArray<::Chaos::FClothingSimulationCollider::FLevelSetCollisionData> LevelSetCollisions;
-					TArray<::Chaos::FClothingSimulationCollider::FSkinnedLevelSetCollisionData> SkinnedLevelSetCollisions;
+					// Currently not handling extended collision data
+					::Chaos::FClothCollisionDataExtended ExtendedData;
+					TArray<int32> UsedSubBoneIndices;
 
 					constexpr bool bSkipMissingBones = true;
 					::Chaos::FClothingSimulationCollider::ExtractPhysicsAssetCollision(
 						PhysicsAsset,
 						&SkinnedAsset->GetRefSkeleton(),
 						CachedCollisionData,
-						LevelSetCollisions,
-						SkinnedLevelSetCollisions,
+						ExtendedData,
 						CachedUsedBoneIndices,
+						UsedSubBoneIndices,
 						bUseSphylsOnly,
 						bSkipMissingBones);
 				}

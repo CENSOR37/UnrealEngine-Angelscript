@@ -4,35 +4,37 @@
 
 #include "UObject/GCObject.h"
 
+#define UE_API SOURCEFILTERINGTRACE_API
+
 
 class UTraceSourceFilteringSettings;
 class USourceFilterCollection;
 
 /** Object managing the currently active UDataSourceFilter instances and UTraceSourceFilteringSettings */
-class SOURCEFILTERINGTRACE_API FTraceSourceFiltering : public FGCObject
+class FTraceSourceFiltering : public FGCObject
 {
 public:
-	static void Initialize();
-	static FTraceSourceFiltering& Get();
+	static UE_API void Initialize();
+	static UE_API FTraceSourceFiltering& Get();
 
 	/** Returns the running instance its Filter Collection, containing active set of filters */
-	USourceFilterCollection* GetFilterCollection();
+	UE_API USourceFilterCollection* GetFilterCollection();
 	/** Returns the running instance its Filtering Settings */
-	UTraceSourceFilteringSettings* GetSettings();
+	UE_API UTraceSourceFilteringSettings* GetSettings();
 
 	/** Processes an received filtering command, altering the Filter Collection and or Settings accordingly */
-	void ProcessRemoteCommand(const FString& Command, const TArray<FString>& Arguments);
+	UE_API void ProcessRemoteCommand(const FString& Command, const TArray<FString>& Arguments);
 
 	/** Begin FGCObject overrides */
-	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
+	UE_API virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual FString GetReferencerName() const override
 	{
 		return TEXT("FTraceSourceFiltering");
 	}
 	/** End FGCObject overrides */
 protected:
-	FTraceSourceFiltering();
-	void PopulateRemoteTraceCommands();
+	UE_API FTraceSourceFiltering();
+	UE_API void PopulateRemoteTraceCommands();
 
 protected:
 	TObjectPtr<UTraceSourceFilteringSettings> Settings;
@@ -49,7 +51,4 @@ protected:
 	TMap<FString, FFilterCommand> CommandMap;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "DataSourceFilter.h"
-#endif
+#undef UE_API

@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Layout/Margin.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "Fonts/SlateFontInfo.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SWidget.h"
@@ -21,6 +22,8 @@ class FArrangedChildren;
 template<typename NumericType>
 class SNumericRotatorInputBox : public SCompoundWidget
 {
+	using ThisClass = SNumericRotatorInputBox<NumericType>;
+	static constexpr int32 ComponentNum = 3;
 public:
 	/** Notification for float value change */
 	DECLARE_DELEGATE_OneParam(FOnNumericValueChanged, NumericType);
@@ -29,7 +32,11 @@ public:
 	DECLARE_DELEGATE_TwoParams(FOnNumericValueCommitted, NumericType, ETextCommit::Type);
 	
 	SLATE_BEGIN_ARGS( SNumericRotatorInputBox<NumericType> )
-		: _bColorAxisLabels(false)
+		: _RollDisplayName(AxisDisplayInfo::GetRotationAxisNameShort(EAxisList::X))
+		, _PitchDisplayName(AxisDisplayInfo::GetRotationAxisNameShort(EAxisList::Y))
+		, _YawDisplayName(AxisDisplayInfo::GetRotationAxisNameShort(EAxisList::Z))
+		, _bColorAxisLabels(false)
+		, _Swizzle(FIntVector4(0, 1, 2, 3))
 		, _Font(FAppStyle::Get().GetFontStyle("NormalFont"))
 		, _AllowSpin(true)
 		, _SpinDelta(1.f)
@@ -41,6 +48,7 @@ public:
 		, _ToggleYawChecked( ECheckBoxState::Checked )
 		, _ToggleRollChecked( ECheckBoxState::Checked )
 		, _TogglePadding( FMargin( 1.f,0.f,1.f,0.f ) )
+		, _PreventThrottling(false)
 		{}
 
 		/** Roll component of the rotator */
@@ -52,8 +60,19 @@ public:
 		/** Yaw component of the rotator */
 		SLATE_ATTRIBUTE( TOptional<NumericType>, Yaw )
 
+		SLATE_ATTRIBUTE( FText, RollDisplayName )
+		
+		SLATE_ATTRIBUTE( FText, PitchDisplayName )
+		
+		SLATE_ATTRIBUTE( FText, YawDisplayName )
+
 		/** Should the axis labels be colored */
 		SLATE_ARGUMENT( bool, bColorAxisLabels )
+
+		/** Swizzles the display of 0: Roll, 1: Pitch, 2: Yaw
+		 * 4th component unused
+		 */
+		SLATE_ARGUMENT( FIntVector4, Swizzle)
 
 		/** Font to use for the text in this box */
 		SLATE_ATTRIBUTE( FSlateFontInfo, Font )
@@ -141,8 +160,132 @@ public:
 
 		/** Padding around the toggle checkbox */
 		SLATE_ARGUMENT( FMargin, TogglePadding )
+		
+		/** If refresh requests for the viewport should happen for all value changes **/
+		SLATE_ARGUMENT(bool, PreventThrottling)
 
 	SLATE_END_ARGS()
+
+private:
+
+	TAttribute<TOptional<FTextFormat>> BuildToolTipTextFormatString(FStringView DisplayNameString)
+	{
+		TStringBuilder<32> ToolTipTextFormatString;
+		ToolTipTextFormatString.Append(DisplayNameString);
+		ToolTipTextFormatString.Append(TEXT(": {0}"));
+		TAttribute<TOptional<FTextFormat>> Attribute(FText::FromString(ToolTipTextFormatString.ToString()));
+		return Attribute;
+	}
+
+	TSharedRef<SWidget> ConstructRoll(const FArguments& InArgs)
+	{
+		TSharedRef<SWidget> Widget =
+			SNew(SNumericEntryBox<NumericType>)
+			.AllowSpin(InArgs._AllowSpin)
+			.Delta(InArgs._SpinDelta)
+			.LinearDeltaSensitivity(InArgs._LinearDeltaSensitivity)
+			.MinValue(InArgs._MinSliderValue)
+			.MaxValue(InArgs._MaxSliderValue)
+			.MinSliderValue(InArgs._MinSliderValue)
+			.MaxSliderValue(InArgs._MaxSliderValue)
+			.LabelPadding(FMargin(3.0f))
+			.LabelLocation(SNumericEntryBox<NumericType>::ELabelLocation::Inside)
+			.Label()
+			[
+				InArgs._bColorAxisLabels ? SNumericEntryBox<NumericType>::BuildNarrowColorLabel(AxisDisplayInfo::GetAxisColor(EAxisList::X)) : SNullWidget::NullWidget
+			]
+			.Font( InArgs._Font )
+			.Value( InArgs._Roll )
+			.OnValueChanged( InArgs._OnRollChanged )
+			.OnValueCommitted( InArgs._OnRollCommitted )
+			.OnBeginSliderMovement( CreatePerComponentSliderMovementEvent(InArgs._OnBeginSliderMovement, InArgs._OnRollBeginSliderMovement) )
+			.OnEndSliderMovement( CreatePerComponentSliderMovementEvent< FOnNumericValueChanged, NumericType >(InArgs._OnEndSliderMovement, InArgs._OnRollEndSliderMovement) )
+			.UndeterminedString( NSLOCTEXT("SRotatorInputBox", "MultipleValues", "Multiple Values") )
+			.ToolTipTextFormat(BuildToolTipTextFormatString(InArgs._RollDisplayName.Get().ToString()))
+			.TypeInterface(InArgs._TypeInterface)
+			.MinFractionalDigits(InArgs._TypeInterface ? InArgs._TypeInterface->GetMinFractionalDigits() : TOptional<int32>())
+			.MaxFractionalDigits(InArgs._TypeInterface ? InArgs._TypeInterface->GetMaxFractionalDigits() : TOptional<int32>())
+			.DisplayToggle(InArgs._DisplayToggle)
+			.ToggleChecked(InArgs._ToggleRollChecked)
+			.OnToggleChanged(InArgs._OnToggleRollChanged)
+			.TogglePadding(InArgs._TogglePadding)
+			.PreventThrottling(InArgs._PreventThrottling);
+		return Widget;
+	};
+	
+	TSharedRef<SWidget> ConstructPitch(const FArguments& InArgs)
+	{
+		TSharedRef<SWidget> Widget =
+			SNew(SNumericEntryBox<NumericType>)
+			.AllowSpin(InArgs._AllowSpin)
+			.Delta(InArgs._SpinDelta)
+			.LinearDeltaSensitivity(InArgs._LinearDeltaSensitivity)
+			.MinValue(InArgs._MinSliderValue)
+			.MaxValue(InArgs._MaxSliderValue)
+			.MinSliderValue(InArgs._MinSliderValue)
+			.MaxSliderValue(InArgs._MaxSliderValue)
+			.LabelPadding(FMargin(3.0f))
+			.LabelLocation(SNumericEntryBox<NumericType>::ELabelLocation::Inside)
+			.Label()
+			[
+				InArgs._bColorAxisLabels ? SNumericEntryBox<NumericType>::BuildNarrowColorLabel(AxisDisplayInfo::GetAxisColor(EAxisList::Y)) : SNullWidget::NullWidget
+			]
+			.Font( InArgs._Font )
+			.Value( InArgs._Pitch )
+			.OnValueChanged( InArgs._OnPitchChanged )
+			.OnValueCommitted( InArgs._OnPitchCommitted )
+			.OnBeginSliderMovement( CreatePerComponentSliderMovementEvent( InArgs._OnBeginSliderMovement, InArgs._OnPitchBeginSliderMovement ) )
+			.OnEndSliderMovement( CreatePerComponentSliderMovementEvent< FOnNumericValueChanged, NumericType >( InArgs._OnEndSliderMovement, InArgs._OnPitchEndSliderMovement ) )
+			.UndeterminedString( NSLOCTEXT("SRotatorInputBox", "MultipleValues", "Multiple Values") )
+			.ToolTipTextFormat(BuildToolTipTextFormatString(InArgs._PitchDisplayName.Get().ToString()))
+			.TypeInterface(InArgs._TypeInterface)
+			.MinFractionalDigits(InArgs._TypeInterface ? InArgs._TypeInterface->GetMinFractionalDigits() : TOptional<int32>())
+			.MaxFractionalDigits(InArgs._TypeInterface ? InArgs._TypeInterface->GetMaxFractionalDigits() : TOptional<int32>())
+			.DisplayToggle(InArgs._DisplayToggle)
+			.ToggleChecked(InArgs._TogglePitchChecked)
+			.OnToggleChanged(InArgs._OnTogglePitchChanged)
+			.TogglePadding(InArgs._TogglePadding)
+			.PreventThrottling(InArgs._PreventThrottling);
+		return Widget;
+	};
+
+	TSharedRef<SWidget> ConstructYaw(const FArguments& InArgs)
+	{
+		TSharedRef<SWidget> Widget =
+			SNew(SNumericEntryBox<NumericType>)
+			.AllowSpin(InArgs._AllowSpin)
+			.Delta(InArgs._SpinDelta)
+			.LinearDeltaSensitivity(InArgs._LinearDeltaSensitivity)
+			.MinValue(InArgs._MinSliderValue)
+			.MaxValue(InArgs._MaxSliderValue)
+			.MinSliderValue(InArgs._MinSliderValue)
+			.MaxSliderValue(InArgs._MaxSliderValue)
+			.LabelPadding(FMargin(3.0f))
+			.LabelLocation(SNumericEntryBox<NumericType>::ELabelLocation::Inside)
+			.Label()
+			[
+				InArgs._bColorAxisLabels ? SNumericEntryBox<NumericType>::BuildNarrowColorLabel(AxisDisplayInfo::GetAxisColor(EAxisList::Z)) : SNullWidget::NullWidget
+			]
+			.Font( InArgs._Font )
+			.Value( InArgs._Yaw )
+			.OnValueChanged( InArgs._OnYawChanged )
+			.OnValueCommitted( InArgs._OnYawCommitted )
+			.OnBeginSliderMovement( CreatePerComponentSliderMovementEvent(InArgs._OnBeginSliderMovement, InArgs._OnYawBeginSliderMovement) )
+			.OnEndSliderMovement( CreatePerComponentSliderMovementEvent< FOnNumericValueChanged, NumericType >(InArgs._OnEndSliderMovement, InArgs._OnYawEndSliderMovement) )
+			.UndeterminedString( NSLOCTEXT("SRotatorInputBox", "MultipleValues", "Multiple Values") )
+			.ToolTipTextFormat(BuildToolTipTextFormatString(InArgs._YawDisplayName.Get().ToString()))
+			.TypeInterface(InArgs._TypeInterface)
+			.MinFractionalDigits(InArgs._TypeInterface ? InArgs._TypeInterface->GetMinFractionalDigits() : TOptional<int32>())
+			.MaxFractionalDigits(InArgs._TypeInterface ? InArgs._TypeInterface->GetMaxFractionalDigits() : TOptional<int32>())
+			.DisplayToggle(InArgs._DisplayToggle)
+			.ToggleChecked(InArgs._ToggleYawChecked)
+			.OnToggleChanged(InArgs._OnToggleYawChanged)
+			.TogglePadding(InArgs._TogglePadding)
+			.PreventThrottling(InArgs._PreventThrottling);
+		return Widget;
+	};
+	
+public:
 
 	/**
 	 * Construct this widget
@@ -151,119 +294,38 @@ public:
 	 */
 	void Construct( const FArguments& InArgs )
 	{
-		this->ChildSlot
-		[
-			SNew(SHorizontalBox)
-			+SHorizontalBox::Slot()
-			[
-				SNew(SNumericEntryBox<NumericType>)
-				.AllowSpin(InArgs._AllowSpin)
-				.Delta(InArgs._SpinDelta)
-				.LinearDeltaSensitivity(InArgs._LinearDeltaSensitivity)
-				.MinValue(InArgs._MinSliderValue)
-				.MaxValue(InArgs._MaxSliderValue)
-				.MinSliderValue(InArgs._MinSliderValue)
-				.MaxSliderValue(InArgs._MaxSliderValue)
-				.LabelPadding(FMargin(3.0f))
-				.LabelLocation(SNumericEntryBox<NumericType>::ELabelLocation::Inside)
-				.Label()
-				[
-					InArgs._bColorAxisLabels ? SNumericEntryBox<NumericType>::BuildNarrowColorLabel(SNumericEntryBox<NumericType>::RedLabelBackgroundColor) : SNullWidget::NullWidget
-				]
-				.Font( InArgs._Font )
-				.Value( InArgs._Roll )
-				.OnValueChanged( InArgs._OnRollChanged )
-				.OnValueCommitted( InArgs._OnRollCommitted )
-				.OnBeginSliderMovement( InArgs._OnRollBeginSliderMovement )
-				.OnEndSliderMovement( InArgs._OnRollEndSliderMovement )
-				.UndeterminedString( NSLOCTEXT("SRotatorInputBox", "MultipleValues", "Multiple Values") )
-				.ToolTipText_Lambda([RollAttr = InArgs._Roll]
-				{
-					const TOptional<NumericType>& RollValue = RollAttr.Get();
-					return RollValue.IsSet() 
-						? FText::Format(NSLOCTEXT("SRotatorInputBox", "Roll_ToolTip", "X(Roll): {0}"), RollValue.GetValue())
-						: NSLOCTEXT("SRotatorInputBox", "MultipleValues", "Multiple Values");
-				})
-				.TypeInterface(InArgs._TypeInterface)
-				.DisplayToggle(InArgs._DisplayToggle)
-				.ToggleChecked(InArgs._ToggleRollChecked)
-				.OnToggleChanged(InArgs._OnToggleRollChanged)
-				.TogglePadding(InArgs._TogglePadding)
-			]
-			+SHorizontalBox::Slot()
-			[
-				SNew(SNumericEntryBox<NumericType>)
-				.AllowSpin(InArgs._AllowSpin)
-				.Delta(InArgs._SpinDelta)
-				.LinearDeltaSensitivity(InArgs._LinearDeltaSensitivity)
-				.MinValue(InArgs._MinSliderValue)
-				.MaxValue(InArgs._MaxSliderValue)
-				.MinSliderValue(InArgs._MinSliderValue)
-				.MaxSliderValue(InArgs._MaxSliderValue)
-				.LabelPadding(FMargin(3.0f))
-				.LabelLocation(SNumericEntryBox<NumericType>::ELabelLocation::Inside)
-				.Label()
-				[
-					InArgs._bColorAxisLabels ? SNumericEntryBox<NumericType>::BuildNarrowColorLabel(SNumericEntryBox<NumericType>::GreenLabelBackgroundColor) : SNullWidget::NullWidget
-				]
-				.Font( InArgs._Font )
-				.Value( InArgs._Pitch )
-				.OnValueChanged( InArgs._OnPitchChanged )
-				.OnValueCommitted( InArgs._OnPitchCommitted )
-				.OnBeginSliderMovement( CreatePerComponentSliderMovementEvent( InArgs._OnBeginSliderMovement, InArgs._OnPitchBeginSliderMovement ) )
-				.OnEndSliderMovement( CreatePerComponentSliderMovementEvent< FOnNumericValueChanged, NumericType >( InArgs._OnEndSliderMovement, InArgs._OnPitchEndSliderMovement ) )
-				.UndeterminedString( NSLOCTEXT("SRotatorInputBox", "MultipleValues", "Multiple Values") )
-				.ToolTipText_Lambda([PitchAttr = InArgs._Pitch]
-				{
-					const TOptional<NumericType>& PitchValue = PitchAttr.Get();
-					return PitchValue.IsSet()
-						? FText::Format(NSLOCTEXT("SRotatorInputBox", "Pitch_ToolTip", "Y(Pitch): {0}"), PitchValue.GetValue())
-						: NSLOCTEXT("SRotatorInputBox", "MultipleValues", "Multiple Values");
-				})
-				.TypeInterface(InArgs._TypeInterface)
-				.DisplayToggle(InArgs._DisplayToggle)
-				.ToggleChecked(InArgs._TogglePitchChecked)
-				.OnToggleChanged(InArgs._OnTogglePitchChanged)
-				.TogglePadding(InArgs._TogglePadding)
-			]
-			+SHorizontalBox::Slot()
-			[
-				SNew(SNumericEntryBox<NumericType>)
-				.AllowSpin(InArgs._AllowSpin)
-				.Delta(InArgs._SpinDelta)
-				.LinearDeltaSensitivity(InArgs._LinearDeltaSensitivity)
-				.MinValue(InArgs._MinSliderValue)
-				.MaxValue(InArgs._MaxSliderValue)
-				.MinSliderValue(InArgs._MinSliderValue)
-				.MaxSliderValue(InArgs._MaxSliderValue)
-				.LabelPadding(FMargin(3.0f))
-				.LabelLocation(SNumericEntryBox<NumericType>::ELabelLocation::Inside)
-				.Label()
-				[
-					InArgs._bColorAxisLabels ? SNumericEntryBox<NumericType>::BuildNarrowColorLabel(SNumericEntryBox<NumericType>::BlueLabelBackgroundColor) : SNullWidget::NullWidget
-				]
-				.Font( InArgs._Font )
-				.Value( InArgs._Yaw )
-				.OnValueChanged( InArgs._OnYawChanged )
-				.OnValueCommitted( InArgs._OnYawCommitted )
-				.OnBeginSliderMovement( InArgs._OnYawBeginSliderMovement )
-				.OnEndSliderMovement( InArgs._OnYawEndSliderMovement )
-				.UndeterminedString( NSLOCTEXT("SRotatorInputBox", "MultipleValues", "Multiple Values") )
-				.ToolTipText_Lambda([YawAttr = InArgs._Yaw]
-				{
-					const TOptional<NumericType>& YawValue = YawAttr.Get();
-					return YawValue.IsSet()
-						? FText::Format(NSLOCTEXT("SRotatorInputBox", "Yaw_ToolTip", "Z(Yaw): {0}"), YawValue.GetValue())
-						: NSLOCTEXT("SRotatorInputBox", "MultipleValues", "Multiple Values");
-				})
-				.TypeInterface(InArgs._TypeInterface)
-				.DisplayToggle(InArgs._DisplayToggle)
-				.ToggleChecked(InArgs._ToggleYawChecked)
-				.OnToggleChanged(InArgs._OnToggleYawChanged)
-				.TogglePadding(InArgs._TogglePadding)
-			]
-		];
+		using WidgetConstructorFn = TSharedRef<SWidget> (ThisClass::*)(const FArguments&);
+		constexpr TStaticArray<WidgetConstructorFn, ComponentNum> Constructors =
+		{
+			&ThisClass::ConstructRoll,
+			&ThisClass::ConstructPitch,
+			&ThisClass::ConstructYaw
+		};
 
+		TSharedRef<SHorizontalBox> HorizontalBox = SNew(SHorizontalBox);
+
+		for (int32 SwizzleIndex = 0; SwizzleIndex < ComponentNum; SwizzleIndex++)
+		{
+			TSharedPtr<SWidget> Widget = SNullWidget::NullWidget;
+			const auto& Swizzle = InArgs._Swizzle;
+			int32 SwizzleValue = Swizzle[SwizzleIndex];
+			if (ensureMsgf(SwizzleValue < 3 && SwizzleValue >= 0, TEXT("Invalid Swizzle Value")))
+			{
+				Widget = (this->*Constructors[SwizzleValue])(InArgs);
+			}
+
+			TSharedRef<SWidget> WidgetRef = Widget.ToSharedRef();
+			
+			HorizontalBox->AddSlot()
+			[
+				WidgetRef
+			];
+		}
+
+		ChildSlot
+		[
+			HorizontalBox
+		];
 	}
 
 	/**

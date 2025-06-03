@@ -27,6 +27,8 @@ struct FRigControlElement;
 class ISequencer;
 class FUICommandList;
 class IAssetViewport;
+class UTransformGizmo;
+
 /*
 *  The way this sequencer pivot tool works is that
 *  it will use modify the incoming selections temp pivot
@@ -177,6 +179,9 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<UCombinedTransformGizmo> TransformGizmo = nullptr;
+	
+	UPROPERTY()
+	TObjectPtr<UTransformGizmo> TRSGizmo = nullptr;
 
 protected:
 	bool bInPivotMode = false; //pivot may be in 'free' mode or 'pivot' mode
@@ -230,8 +235,9 @@ protected:
 
 	FMargin GetPivotOverlayPadding() const;
 	
-	static FVector2D LastPivotOverlayLocation;
+	static FVector2f LastPivotOverlayLocation;
 	TSharedPtr<SWidget> PivotWidget;
+	TOptional<bool> bSetShowWidget;
 public:
 	void TryRemovePivotOverlay();
 	void TryShowPivotOverlay();
@@ -245,11 +251,3 @@ public:
 	static FSavedMappings SavedPivotLocations;
 	static FLastSelectedObjects LastSelectedObjects;
 };
-
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "BaseGizmos/TransformProxy.h"
-#include "ControlRig.h"
-#include "CoreMinimal.h"
-#endif

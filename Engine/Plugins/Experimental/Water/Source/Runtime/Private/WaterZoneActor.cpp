@@ -9,6 +9,7 @@
 #include "EngineUtils.h"
 #include "LandscapeComponent.h"
 #include "LandscapeProxy.h"
+#include "LandscapeSubsystem.h"
 #include "WaterUtils.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "WaterViewExtension.h"
@@ -132,7 +133,7 @@ void AWaterZone::GetAllDynamicWaterInfoBounds(TArray<FBox>& OutBounds) const
 {
 	if (const FWaterViewExtension* WaterViewExtension = UWaterSubsystem::GetWaterViewExtension(GetWorld()))
 	{
-		const FWaterViewExtension::FWaterZoneInfo* WaterZoneInfo = WaterViewExtension->WaterZoneInfos.Find(this);
+		const FWaterViewExtension::FWaterZoneInfo* WaterZoneInfo = WaterViewExtension->GetWaterZoneInfos().Find(this);
 
 		if (WaterZoneInfo != nullptr)
 		{
@@ -161,7 +162,7 @@ void AWaterZone::GetAllDynamicWaterInfoCenters(TArray<FVector>& OutCenters) cons
 {
 	if (const FWaterViewExtension* WaterViewExtension = UWaterSubsystem::GetWaterViewExtension(GetWorld()))
 	{
-		const FWaterViewExtension::FWaterZoneInfo* WaterZoneInfo = WaterViewExtension->WaterZoneInfos.Find(this);
+		const FWaterViewExtension::FWaterZoneInfo* WaterZoneInfo = WaterViewExtension->GetWaterZoneInfos().Find(this);
 
 		if (WaterZoneInfo != nullptr)
 		{
@@ -251,11 +252,39 @@ void AWaterZone::PostRegisterAllComponents()
 	{
 		WaterZoneIndex = Manager->AddWaterZone(this);
 	}
+
+#if WITH_EDITOR
+	// Register for landscape notifications
+	if (ULandscapeSubsystem* LandscapeSubsystem = GetWorld()->GetSubsystem<ULandscapeSubsystem>())
+	{
+		check(!OnHeightmapStreamedHandle.IsValid());
+		OnHeightmapStreamedHandle = LandscapeSubsystem->OnHeightmapStreamed().AddUObject(this, &AWaterZone::OnLandscapeHeightmapStreamed);
+
+		check(!OnLandscapeComponentDataChangedHandle.IsValid());
+		OnLandscapeComponentDataChangedHandle = LandscapeSubsystem->OnLandscapeProxyComponentDataChanged().AddUObject(this, &AWaterZone::OnLandscapeComponentDataChanged);
+	}
+#endif // WITH_EDITOR
 }
 
 void AWaterZone::PostUnregisterAllComponents()
 {
 	Super::PostUnregisterAllComponents();
+
+#if WITH_EDITOR
+	if (ULandscapeSubsystem* LandscapeSubsystem = GetWorld()->GetSubsystem<ULandscapeSubsystem>())
+	{
+		if (OnHeightmapStreamedHandle.IsValid())
+		{
+			LandscapeSubsystem->OnHeightmapStreamed().Remove(OnHeightmapStreamedHandle);
+		}
+		if (OnLandscapeComponentDataChangedHandle.IsValid())
+		{
+			LandscapeSubsystem->OnLandscapeProxyComponentDataChanged().Remove(OnLandscapeComponentDataChangedHandle);
+		}
+	}
+	OnHeightmapStreamedHandle.Reset();
+	OnLandscapeComponentDataChangedHandle.Reset();
+#endif // WITH_EDITOR
 
 	// We must check for the index because UnregisterAllComponents can be called multiple times in a row by PostEditChangeProperty, etc.
 	FWaterBodyManager* Manager = UWaterSubsystem::GetWaterBodyManager(GetWorld());
@@ -481,6 +510,36 @@ void AWaterZone::GetStreamingBounds(FBox& OutRuntimeBounds, FBox& OutEditorBound
 {
 	OutRuntimeBounds = OutEditorBounds = GetZoneBounds();
 }
+
+void AWaterZone::OnLandscapeHeightmapStreamed(const FOnHeightmapStreamedContext& InContext)
+{
+	if (bAutoIncludeLandscapesAsTerrain)
+	{
+		UE_LOG(LogWater, Verbose, TEXT("AWaterZone::OnLandscapeHeightmapStreamed() -- Rebuilding Water Info Texture..."));
+		// Invalidate the region corresponding the heightmap being streamed in so that the water info is always up-to-date with the current landscape (i.e. ground) height :
+		const FBox2D& UpdateRegion = InContext.GetUpdateRegion();
+		MarkForRebuild(EWaterZoneRebuildFlags::UpdateWaterInfoTexture, FBox2D(FVector2D(UpdateRegion.Min), FVector2D(UpdateRegion.Max)), reinterpret_cast<const UObject*>(InContext.GetLandscape()));
+	}
+}
+
+void AWaterZone::OnLandscapeComponentDataChanged(ALandscapeProxy* InLandscape, const FLandscapeProxyComponentDataChangedParams& InChangeParams)
+{
+	// TODO [jonathan.bard] : if that is a problem, we could add more info to FLandscapeProxyComponentDataChangedParams and tell exactly what has changed (heightmap, weightmap, etc.)
+	//  because so far, the water info only needs to be notified about heightmap changes
+	if (bAutoIncludeLandscapesAsTerrain)
+	{
+		UE_LOG(LogWater, Verbose, TEXT("AWaterZone::OnLandscapeComponentDataChanged() -- Rebuilding Water Info Texture..."));
+		// Invalidate the region corresponding to each of the changed components. Use a combined region, because 99% of times, the component are contiguous and laid out in a square :
+		FBox CombinedBounds;
+		InChangeParams.ForEachComponent([&CombinedBounds](const ULandscapeComponent* InLandscapeComponent)
+			{
+				FBox LandscapeComponentBounds = InLandscapeComponent->GetLocalBounds().TransformBy(InLandscapeComponent->GetComponentTransform()).GetBox();
+				CombinedBounds += LandscapeComponentBounds;
+			});
+		MarkForRebuild(EWaterZoneRebuildFlags::UpdateWaterInfoTexture, FBox2D(FVector2D(CombinedBounds.Min), FVector2D(CombinedBounds.Max)), InLandscape);
+	}
+}
+
 #endif // WITH_EDITOR
 
 void AWaterZone::SetFarMeshMaterial(UMaterialInterface* InFarDistanceMaterial)
@@ -613,15 +672,26 @@ bool AWaterZone::UpdateWaterInfoTexture()
 		{
 			for (ALandscapeProxy* LandscapeProxy : TActorRange<ALandscapeProxy>(World))
 			{
-				 const FBox LandscapeBox = LandscapeProxy->GetComponentsBoundingBox(/*bIncludeNonColliding = */ true);
-				 // Only consider landscapes which this zone intersects with in XY and if the landscape volume is not zero sized
-				 if (WaterZoneBounds.IntersectXY(LandscapeBox) && LandscapeBox.GetVolume() > 0.0)
-				 {
-					 GroundZMin = FMath::Min(GroundZMin, LandscapeBox.Min.Z);
-					 GroundZMax = FMath::Max(GroundZMax, LandscapeBox.Max.Z);
-					 TInlineComponentArray<ULandscapeComponent*> LandscapeComponents(LandscapeProxy);
-					 GroundPrimitiveComponents.Append(LandscapeComponents);
-				 }
+				FBox LandscapeBox;
+				// Only collect the bounds for the ULandscapeComponents to avoid growing the bounding box unnecessarily
+				// if the landscape proxy has other components attached to it such as Grass or any other user-added components.
+				LandscapeProxy->ForEachComponent<ULandscapeComponent>(true, [&](const ULandscapeComponent* InLandscapeComp)
+					{
+						// Don't include bounds for non-registered components as they will not have the correct worldspace transform
+						if (InLandscapeComp->IsRegistered())
+						{
+							LandscapeBox += InLandscapeComp->Bounds.GetBox();
+						}
+					});
+
+				// Only consider landscapes which this zone intersects with in XY and if the landscape volume is not zero sized
+				if (WaterZoneBounds.IntersectXY(LandscapeBox) && LandscapeBox.GetVolume() > 0.0)
+				{
+					GroundZMin = FMath::Min(GroundZMin, LandscapeBox.Min.Z);
+					GroundZMax = FMath::Max(GroundZMax, LandscapeBox.Max.Z);
+					TInlineComponentArray<ULandscapeComponent*> LandscapeComponents(LandscapeProxy);
+					GroundPrimitiveComponents.Append(LandscapeComponents);
+				}
 			}
 		}
 
@@ -751,37 +821,41 @@ FVector AWaterZone::GetDynamicWaterInfoExtent() const
 	}
 }
 
-FVector AWaterZone::GetDynamicWaterInfoCenter(int32 PlayerIndex) const
+bool AWaterZone::GetDynamicWaterInfoCenter(int32 PlayerIndex, FVector& OutCenter) const
 {
 	const UWorld* World = GetWorld();
 
 	check(World != nullptr);
 
+	bool bHasValidZoneLocation = false;
 	FVector Center = GetActorLocation();
 
 	if (const FWaterViewExtension* WaterViewExtension = UWaterSubsystem::GetWaterViewExtension(World))
 	{
-		Center = WaterViewExtension->GetZoneLocation(this, PlayerIndex);
+		bHasValidZoneLocation = WaterViewExtension->GetZoneLocation(this, PlayerIndex, Center);
 	}
 	
-	return Center;
+	return bHasValidZoneLocation;
 }
 
-FBox AWaterZone::GetDynamicWaterInfoBounds(int32 PlayerIndex) const
+bool AWaterZone::GetDynamicWaterInfoBounds(int32 PlayerIndex, FBox& OutBounds) const
 {
 	const UWorld* World = GetWorld();
 
 	check(World != nullptr);
 
+	bool bHasValidZoneLocation = false;
 	FVector Center = GetActorLocation();
 
 	if (const FWaterViewExtension* WaterViewExtension = UWaterSubsystem::GetWaterViewExtension(World))
 	{
-		Center = WaterViewExtension->GetZoneLocation(this, PlayerIndex);
+		bHasValidZoneLocation = WaterViewExtension->GetZoneLocation(this, PlayerIndex, Center);
 	}
 	
 	const FVector WaterInfoHalfExtents = GetDynamicWaterInfoExtent() / 2.;
-	return FBox(Center - WaterInfoHalfExtents, Center + WaterInfoHalfExtents);
+	OutBounds = FBox(Center - WaterInfoHalfExtents, Center + WaterInfoHalfExtents);
+
+	return bHasValidZoneLocation;
 }
 
 FVector AWaterZone::GetDynamicWaterInfoCenter() const
@@ -789,7 +863,9 @@ FVector AWaterZone::GetDynamicWaterInfoCenter() const
 	// The following index assume that there is no split screen and will request the position of the first player's water view.
 	// This call is a temporary fallback and is deprecated in favor of the overload which takes a specific player view.
 	constexpr int32 PlayerIndex = 0;
-	return GetDynamicWaterInfoCenter(PlayerIndex);
+	FVector Center;
+	GetDynamicWaterInfoCenter(PlayerIndex, Center);
+	return Center;
 }
 
 void AWaterZone::OnLevelAddedToWorld(ULevel* InLevel, UWorld* InWorld)

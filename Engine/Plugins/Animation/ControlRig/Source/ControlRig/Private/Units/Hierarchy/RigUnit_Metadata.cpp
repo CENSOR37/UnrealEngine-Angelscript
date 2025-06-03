@@ -23,9 +23,6 @@ FString FRigDispatch_MetadataBase::GetNodeTitle(const FRigVMTemplateTypeMap& InT
 		if(ValueTypeIndex != RigVMTypeUtils::TypeIndex::WildCard &&
 			ValueTypeIndex != RigVMTypeUtils::TypeIndex::WildCardArray)
 		{
-			static constexpr TCHAR GetMetadataFormat[] = TEXT("Get %s%s Metadata");
-			static constexpr TCHAR SetMetadataFormat[] = TEXT("Set %s%s Metadata");
-
 			const FRigVMTemplateArgumentType& ValueType = FRigVMRegistry::Get().GetType(ValueTypeIndex);
 			FString ValueName;
 			if(ValueType.CPPTypeObject == FRigElementKey::StaticStruct())
@@ -51,7 +48,7 @@ FString FRigDispatch_MetadataBase::GetNodeTitle(const FRigVMTemplateTypeMap& InT
 				ValueName += TEXT(" Array");
 			}
 
-			return FString::Printf(IsSetMetadata() ? SetMetadataFormat : GetMetadataFormat, *GetNodeTitlePrefix(), *ValueName); 
+			return FString::Printf(TEXT("%s %s%s Metadata"), IsSetMetadata() ? TEXT("Set") : TEXT("Get"), *GetNodeTitlePrefix(), *ValueName);
 		}
 	}
 	return FRigDispatchFactory::GetNodeTitle(InTypes);
@@ -454,10 +451,10 @@ FRigUnit_RemoveAllMetadata_Execute()
 				const TArray<FName> MetadataNames = Hierarchy->GetMetadataNames(Element->GetKey());
 
 				Removed = false;
-				const FString NameSpacePrefix = ExecuteContext.GetElementNameSpace(NameSpace);
+				const FString ModulePrefix = ExecuteContext.GetElementModulePrefix(NameSpace);
 				for(const FName& MetadataName : MetadataNames)
 				{
-					if(MetadataName.ToString().StartsWith(NameSpacePrefix, ESearchCase::CaseSensitive))
+					if(MetadataName.ToString().StartsWith(ModulePrefix, ESearchCase::CaseSensitive))
 					{
 						if(Element->RemoveMetadata(MetadataName))
 						{

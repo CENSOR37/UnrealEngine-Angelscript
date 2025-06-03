@@ -5,6 +5,7 @@
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
 #include "IRenderCaptureProvider.h"
+#include "Stats/ThreadIdleStats.h"
 
 #ifndef D3D12_PLATFORM_SUPPORTS_BLOCKING_FENCES
 #define D3D12_PLATFORM_SUPPORTS_BLOCKING_FENCES 1
@@ -52,6 +53,30 @@ static FAutoConsoleVariableRef CVarD3D12SubmissionTimeout(
 	TEXT("The maximum time, in seconds, that a submitted GPU command list is allowed to take before the RHI reports a GPU hang"),
 	ECVF_RenderThreadSafe);
 
+static int32 GD3D12SubmissionMaxExecuteBatchSizeDirect = std::numeric_limits<int32>::max();
+static FAutoConsoleVariableRef CVarD3D12SubmissionMaxExecuteBatchSizeDirect(
+	TEXT("r.D3D12.Submission.MaxExecuteBatchSize.Direct"),
+	GD3D12SubmissionMaxExecuteBatchSizeDirect,
+	TEXT("The maximum number of command lists to pass to a single ExecuteCommandLists invocation for direct queues\n")
+	TEXT("The valid range is 1 to INT_MAX inclusive. Values less than 1 will be clamped to 1"),
+	ECVF_RenderThreadSafe);
+
+static int32 GD3D12SubmissionMaxExecuteBatchSizeCopy = std::numeric_limits<int32>::max();
+static FAutoConsoleVariableRef CVarD3D12SubmissionMaxExecuteBatchSizeCopy(
+	TEXT("r.D3D12.Submission.MaxExecuteBatchSize.Copy"),
+	GD3D12SubmissionMaxExecuteBatchSizeCopy,
+	TEXT("The maximum number of command lists to pass to a single ExecuteCommandLists invocation for copy queues\n")
+	TEXT("The valid range is 1 to INT_MAX inclusive. Values less than 1 will be clamped to 1"),
+	ECVF_RenderThreadSafe);
+
+static int32 GD3D12SubmissionMaxExecuteBatchSizeAsync = std::numeric_limits<int32>::max();
+static FAutoConsoleVariableRef CVarD3D12SubmissionMaxExecuteBatchSizeAsync(
+	TEXT("r.D3D12.Submission.MaxExecuteBatchSize.Async"),
+	GD3D12SubmissionMaxExecuteBatchSizeAsync,
+	TEXT("The maximum number of command lists to pass to a single ExecuteCommandLists invocation for async queues\n")
+	TEXT("The valid range is 1 to INT_MAX inclusive. Values less than 1 will be clamped to 1"),
+	ECVF_RenderThreadSafe);
+
 static std::atomic<int> GGPUCrashDetected = false;
 
 class FD3D12Thread final : private FRunnable
@@ -85,6 +110,11 @@ public:
 	void Join() const
 	{
 		Thread->WaitForCompletion();
+	}
+
+	uint32 GetThreadID() const
+	{
+		return Thread->GetThreadID();
 	}
 
 private:
@@ -325,13 +355,21 @@ void FD3D12DynamicRHI::SubmitPayloads(TArray<FD3D12Payload*>&& Payloads)
 	ProcessInterruptQueueUntil(nullptr);
 }
 
-static int32 GetMaxExecuteBatchSize()
+static int32 GetMaxExecuteBatchSize(ED3D12QueueType QueueType)
 {
-	return
-#if UE_BUILD_DEBUG
-		GRHIGlobals.IsDebugLayerEnabled ? 1 :
-#endif
-		TNumericLimits<int32>::Max();
+	switch (QueueType)
+	{
+		case ED3D12QueueType::Direct:
+			return std::max(1, GD3D12SubmissionMaxExecuteBatchSizeDirect);
+		case ED3D12QueueType::Copy:
+			return std::max(1, GD3D12SubmissionMaxExecuteBatchSizeCopy);
+		case ED3D12QueueType::Async:
+			return std::max(1, GD3D12SubmissionMaxExecuteBatchSizeAsync);
+		default:
+			// Need to add new queue type and CVar
+			checkNoEntry();
+			return std::numeric_limits<int32>::max();
+	}
 }
 
 FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessSubmissionQueue()
@@ -390,7 +428,6 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessSubmissionQueue()
 		{
 			while (true)
 			{
-				TArray<FD3D12Queue*, TInlineAllocator<GD3D12MaxNumQueues>> QueuesWithPayloads;
 				{
 					FD3D12Payload* Payload = CurrentQueue.PendingSubmission.Peek();
 					if (!Payload)
@@ -427,7 +464,6 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessSubmissionQueue()
 
 					check(!CurrentQueue.PayloadToSubmit);
 					CurrentQueue.PayloadToSubmit = Payload;
-					QueuesWithPayloads.Add(&CurrentQueue);
 					Result.Status |= EQueueStatus::Processed;
 					bKickInterruptThread = true;
 
@@ -437,10 +473,10 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessSubmissionQueue()
 					// before async compute work), so we gather potential work across all
 					// queues for this device.
 					//
-					const uint32 MaxBatchSize = GetMaxExecuteBatchSize();
 					auto AccumulateQueries = [&](FD3D12CommandList* CommandList)
 					{
 						FD3D12Queue& TargetQueue = CommandList->Device->GetQueue(CommandList->QueueType);
+						const uint32 MaxBatchSize = GetMaxExecuteBatchSize(TargetQueue.QueueType);
 
 						// Occlusion + Pipeline Stats Queries
 						TargetQueue.BatchedObjects.OcclusionQueries.Append(MoveTemp(CommandList->State.OcclusionQueries));
@@ -485,51 +521,11 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessSubmissionQueue()
 					for (int32 Index = 0; Index < Payload->CommandListsToExecute.Num(); Index++)
 					{
 						FD3D12CommandList* CurrentCommandList = Payload->CommandListsToExecute[Index];
-						TArray<FD3D12CommandList*, TInlineAllocator<2>> BarrierCommandLists;
-						GenerateBarrierCommandListAndUpdateState(CurrentCommandList, BarrierCommandLists);
-
-						for (FD3D12CommandList* BarrierCommandList : BarrierCommandLists)
-						{
-							FD3D12Queue& BarrierQueue = BarrierCommandList->Device->GetQueue(BarrierCommandList->QueueType);
-
-							if (&BarrierQueue == &CurrentQueue)
-							{
-								// Barrier command list will run on the current queue.
-								// Insert it immediately before the corresponding command list that generated it.
-								check(BarrierQueue.PayloadToSubmit);
-								BarrierQueue.PayloadToSubmit->CommandListsToExecute.Insert(BarrierCommandList, Index++);
-							}
-							else
-							{
-								// Barrier command list will run on a different queue.
-								if (!BarrierQueue.PayloadToSubmit)
-								{
-									BarrierQueue.PayloadToSubmit = new FD3D12Payload(BarrierQueue);
-									QueuesWithPayloads.Add(&BarrierQueue);
-								}
-								
-								BarrierQueue.PayloadToSubmit->CommandListsToExecute.Add(BarrierCommandList);
-							}
-
-							// Append the barrier cmdlist begin/end timestamps to the other queue.
-							AccumulateQueries(BarrierCommandList);
-						}
-
 						AccumulateQueries(CurrentCommandList);
 					}
 				}
 
-				// Queues with work to submit other than the current one (CurrentQueue) are performing barrier operations.
-				// Submit this work first, followed by a fence signal + enqueued wait.
-				for (FD3D12Queue* OtherQueue : QueuesWithPayloads)
-				{
-					if (OtherQueue != &CurrentQueue)
-					{
-						uint64 ValueSignaled = OtherQueue->FinalizePayload(true, PayloadsToHandDown);
-						CurrentQueue.PayloadToSubmit->AddQueueFenceWait(OtherQueue->Fence, ValueSignaled);
-					}
-					FlushPayloads(FD3D12Queue::MaxBatchedPayloads);
-				}
+				FlushPayloads(FD3D12Queue::MaxBatchedPayloads);
 
 				// Now submit the original payload
 				CurrentQueue.FinalizePayload(false, PayloadsToHandDown);
@@ -546,164 +542,6 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessSubmissionQueue()
 	}
 
 	return Result;
-}
-
-void FD3D12DynamicRHI::GenerateBarrierCommandListAndUpdateState(FD3D12CommandList* SourceCommandList, TArray<FD3D12CommandList*, TInlineAllocator<2>>& OutBarrierCommandLists)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(GenerateBarrierCommandListAndUpdateState);
-
-	FD3D12ResourceBarrierBatcher Batcher;
-	FD3D12ResourceBarrierBatcher BatcherForGraphicsToAsync;
-
-#if ENABLE_RESIDENCY_MANAGEMENT
-	TArray<FD3D12Resource*> ResourcesToMakeResident;
-	ResourcesToMakeResident.Reserve(SourceCommandList->State.PendingResourceBarriers.Num());
-#endif // ENABLE_RESIDENCY_MANAGEMENT
-
-	bool bHasGraphicStates = false;
-	for (const FD3D12PendingResourceBarrier& PRB : SourceCommandList->State.PendingResourceBarriers)
-	{
-		// Should only be doing this for the few resources that need state tracking
-		check(PRB.Resource->RequiresResourceStateTracking());
-
-		CResourceState& ResourceState = PRB.Resource->GetResourceState_OnResource();
-
-		const D3D12_RESOURCE_STATES Before = ResourceState.GetSubresourceState(PRB.SubResource);
-		const D3D12_RESOURCE_STATES After = PRB.State;
-
-		// We shouldn't have any TBD / CORRUPT states here
-		check(Before != D3D12_RESOURCE_STATE_TBD && Before != D3D12_RESOURCE_STATE_CORRUPT);
-		check(After  != D3D12_RESOURCE_STATE_TBD && After  != D3D12_RESOURCE_STATE_CORRUPT);
-
-		if (Before != After)
-		{
-			FD3D12ResourceBarrierBatcher* CurrentBatcher = &Batcher;
-
-			if (SourceCommandList->QueueType != ED3D12QueueType::Direct)
-			{
-				check(!IsDirectQueueExclusiveD3D12State(After));
-				if (IsDirectQueueExclusiveD3D12State(Before))
-				{
-					// If we are transitioning to a subset of the already set state on the resource (SRV_MASK -> SRV_COMPUTE for example)
-					// and there are no other transitions done on this resource in the command list then this transition can be ignored
-					// (otherwise a transition from SRV_COMPUTE as before state might already be recorded in the command list)
-					CResourceState& ResourceState_OnCommandList = SourceCommandList->GetResourceState_OnCommandList(PRB.Resource);
-					if (ResourceState_OnCommandList.HasInternalTransition() || !EnumHasAllFlags(Before, After))
-					{
-						CurrentBatcher = &BatcherForGraphicsToAsync;
-					}
-					else
-					{
-						// should be the same final state as well
-						check(After == ResourceState_OnCommandList.GetSubresourceState(PRB.SubResource));
-						
-						// Force the original state again if we're skipping this transition
-						ResourceState_OnCommandList.SetSubresourceState(PRB.SubResource, Before);
-						continue;
-					}
-				}
-			}
-
-			if (PRB.Resource->IsBackBuffer() && EnumHasAnyFlags(After, BackBufferBarrierWriteTransitionTargets))
-			{
-				CurrentBatcher->AddTransition(PRB.Resource, Before, After, PRB.SubResource);
-			}
-			// Special case for UAV access resources transitioning from UAV (then they need to transition from the cache hidden state instead)
-			else if (PRB.Resource->GetUAVAccessResource() && EnumHasAnyFlags(Before | After, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
-			{
-				// After state should never be UAV here
-				check(!EnumHasAnyFlags(After, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
-					
-				// Add the aliasing barrier
-				CurrentBatcher->AddAliasingBarrier(PRB.Resource->GetUAVAccessResource(), PRB.Resource->GetResource());
-
-				D3D12_RESOURCE_STATES UAVState = ResourceState.GetUAVHiddenResourceState();
-				check(UAVState != D3D12_RESOURCE_STATE_TBD && !EnumHasAnyFlags(UAVState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
-				if (UAVState != After)
-				{
-					CurrentBatcher->AddTransition(PRB.Resource, UAVState, After, PRB.SubResource);
-				}
-			}
-			else
-			{
-				CurrentBatcher->AddTransition(PRB.Resource, Before, After, PRB.SubResource);
-			}
-		}
-
-	#if ENABLE_RESIDENCY_MANAGEMENT
-		ResourcesToMakeResident.Add(PRB.Resource);
-	#endif // ENABLE_RESIDENCY_MANAGEMENT
-	}
-
-	// Update the tracked resource states with the final states from the command list
-	for (auto const& [Resource, CommandListState] : SourceCommandList->State.TrackedResourceState)
-	{
-		CResourceState& ResourceState = Resource->GetResourceState_OnResource();
-		if (CommandListState.AreAllSubresourcesSame())
-		{
-			D3D12_RESOURCE_STATES State = CommandListState.GetSubresourceState(0);
-			if (State != D3D12_RESOURCE_STATE_TBD)
-			{
-				ResourceState.SetResourceState(State);
-			}
-
-			D3D12_RESOURCE_STATES UAVHiddenState = CommandListState.GetUAVHiddenResourceState();
-			if (UAVHiddenState != D3D12_RESOURCE_STATE_TBD)
-			{
-				check(Resource->GetUAVAccessResource());
-				ResourceState.SetUAVHiddenResourceState(UAVHiddenState);
-			}
-		}
-		else
-		{
-			for (uint32 Subresource = 0; Subresource < Resource->GetSubresourceCount(); ++Subresource)
-			{
-				D3D12_RESOURCE_STATES State = CommandListState.GetSubresourceState(Subresource);
-				if (State != D3D12_RESOURCE_STATE_TBD)
-				{
-					ResourceState.SetSubresourceState(Subresource, State);
-				}
-			}
-		}
-	}
-
-	const auto CreateBarrierCommandList = [&] (FD3D12Queue& Queue, FD3D12ResourceBarrierBatcher& Batcher)
-	{
-		// This command list requires a separate barrier command list to fix up tracked resource states.
-		TRACE_CPUPROFILER_EVENT_SCOPE(GetResourceBarrierCommandList);
-
-		// Get an allocator if we don't have one
-		if (!Queue.BarrierAllocator)
-		{
-			Queue.BarrierAllocator = Queue.Device->ObtainCommandAllocator(Queue.QueueType);
-		}
-
-		// Get a new command list
-		FD3D12CommandList* BarrierCommandList = Queue.Device->ObtainCommandList(Queue.BarrierAllocator, &Queue.BarrierTimestamps, nullptr);
-
-	#if ENABLE_RESIDENCY_MANAGEMENT
-		for (FD3D12Resource* Resource : ResourcesToMakeResident)
-		{
-			BarrierCommandList->UpdateResidency(Resource);
-		}
-	#endif // ENABLE_RESIDENCY_MANAGEMENT
-
-		Batcher.FlushIntoCommandList(*BarrierCommandList, Queue.BarrierTimestamps);
-		BarrierCommandList->Close();
-		return BarrierCommandList;
-	};
-
-	if (Batcher.Num() > 0)
-	{
-		FD3D12Queue& Queue = SourceCommandList->Device->GetQueue(SourceCommandList->QueueType);
-		OutBarrierCommandLists.Emplace(CreateBarrierCommandList(Queue, Batcher));
-	}
-	
-	if (BatcherForGraphicsToAsync.Num() > 0)
-	{
-		FD3D12Queue& Queue = SourceCommandList->Device->GetQueue(ED3D12QueueType::Direct);
-		OutBarrierCommandLists.Emplace(CreateBarrierCommandList(Queue, BatcherForGraphicsToAsync));
-	}
 }
 
 uint64 FD3D12Queue::FinalizePayload(bool bRequiresSignal, FPayloadArray& PayloadsToHandDown)
@@ -831,20 +669,64 @@ uint64 FD3D12Queue::FinalizePayload(bool bRequiresSignal, FPayloadArray& Payload
 
 	// Keep the latest fence value in the submitted payload.
 	// The interrupt thread uses this to determine when work has completed.
-	PayloadToSubmit->CompletionFenceValue = ++Fence.NextCompletionValue;
-	PayloadToSubmit->bAlwaysSignal |= bRequiresSignal;
+	uint64 NextCompletionValue = Fence.NextCompletionValue;
 
 	// Set the fence/value pair into any sync points we need to signal.
 	for (FD3D12SyncPointRef& SyncPoint : PayloadToSubmit->SyncPointsToSignal)
 	{
 		check(!SyncPoint->ResolvedFence.IsSet());
-		SyncPoint->ResolvedFence.Emplace(Fence, PayloadToSubmit->CompletionFenceValue);
+		SyncPoint->ResolvedFence.Emplace(Fence, NextCompletionValue);
+	}
+
+	PayloadToSubmit->CompletionFenceValue = NextCompletionValue;
+	PayloadToSubmit->bAlwaysSignal |= bRequiresSignal;
+
+	if (PayloadToSubmit->RequiresQueueFenceSignal())
+	{
+		++Fence.NextCompletionValue;
 	}
 
 	PayloadsToHandDown.Add(PayloadToSubmit);
 	PayloadToSubmit = nullptr;
 
-	return Fence.NextCompletionValue;
+	return NextCompletionValue;
+}
+
+void FD3D12DynamicRHI::UpdateReservedResources(FD3D12Payload* Payload)
+{
+	FD3D12Queue& Queue = Payload->Queue;
+
+	// On some devices, some queues cannot perform tile remapping operations.
+	// We can work around this limitation by running the remapping in lockstep on another queue:
+	// - tile mapping queue waits for commands on this queue to finish
+	// - tile mapping queue performs the commit/decommit operations
+	// - this queue waits for tile mapping queue to finish
+	// The extra sync is not required when the current queue is capable of the remapping operations.
+
+	ID3D12CommandQueue* TileMappingQueue = (Queue.bSupportsTileMapping ? Queue.D3DCommandQueue : Queue.Device->TileMappingQueue).GetReference();
+	FD3D12Fence& TileMappingFence = Queue.Device->TileMappingFence;
+
+	const bool bCrossQueueSyncRequired = TileMappingQueue != Queue.D3DCommandQueue.GetReference();
+
+	if (bCrossQueueSyncRequired)
+	{
+		// tile mapping queue waits for commands on this queue to finish
+		Queue.D3DCommandQueue->Signal(TileMappingFence.D3DFence, ++TileMappingFence.LastSignaledValue);
+		TileMappingQueue->Wait(TileMappingFence.D3DFence, TileMappingFence.LastSignaledValue);
+	}
+
+	for (const FD3D12CommitReservedResourceDesc& CommitDesc : Payload->ReservedResourcesToCommit)
+	{
+		checkf(CommitDesc.Resource, TEXT("FD3D12CommitReservedResourceDesc::Resource must be set"));
+		CommitDesc.Resource->CommitReservedResource(TileMappingQueue, CommitDesc.CommitSizeInBytes);
+	}
+
+	if (bCrossQueueSyncRequired)
+	{
+		// this queue waits for tile mapping operations to finish
+		TileMappingQueue->Signal(TileMappingFence.D3DFence, ++TileMappingFence.LastSignaledValue);
+		Queue.D3DCommandQueue->Wait(TileMappingFence.D3DFence, TileMappingFence.LastSignaledValue);
+	}
 }
 
 void FD3D12DynamicRHI::FlushBatchedPayloads(FD3D12Queue::FPayloadArray& PayloadsToSubmit)
@@ -859,11 +741,10 @@ void FD3D12DynamicRHI::FlushBatchedPayloads(FD3D12Queue::FPayloadArray& Payloads
 		for (auto& [LocalFence, Value] : Payload->QueueFencesToWait)
 		{
 		#if RHI_NEW_GPU_PROFILER
-			// Use the raw ID3D12Fence pointer as the fence's unique ID, since we never release these.
 			Payload->EventStream.Emplace<UE::RHI::GPUProfiler::FEvent::FWaitFence>(
 				  FPlatformTime::Cycles64()
-				, reinterpret_cast<uint64>(LocalFence.D3DFence.GetReference())
 				, Value
+				, LocalFence.OwnerQueue->GetProfilerQueue()
 			);
 		#endif
 
@@ -874,42 +755,6 @@ void FD3D12DynamicRHI::FlushBatchedPayloads(FD3D12Queue::FPayloadArray& Payloads
 		for (auto& [LocalFence, Value] : Payload->ManualFencesToWait)
 		{
 			VERIFYD3D12RESULT(Queue.D3DCommandQueue->Wait(LocalFence, Value));
-		}
-	};
-
-	auto UpdateReservedResources = [this](FD3D12Payload* Payload)
-	{
-		FD3D12Queue& Queue = Payload->Queue;
-
-		// On some devices, some queues cannot perform tile remapping operations.
-		// We can work around this limitation by running the remapping in lockstep on another queue:
-		// - tile mapping queue waits for commands on this queue to finish
-		// - tile mapping queue performs the commit/decommit operations
-		// - this queue waits for tile mapping queue to finish
-		// The extra sync is not required when the current queue is capable of the remapping operations.
-
-		ID3D12CommandQueue* TileMappingQueue = (Queue.bSupportsTileMapping ? Queue.D3DCommandQueue : Queue.Device->TileMappingQueue).GetReference();
-		FD3D12Fence& TileMappingFence = Queue.Device->TileMappingFence;
-
-		const bool bCrossQueueSyncRequired = TileMappingQueue != Queue.D3DCommandQueue.GetReference();
-
-		if (bCrossQueueSyncRequired)
-		{
-			// tile mapping queue waits for commands on this queue to finish
-			Queue.D3DCommandQueue->Signal(TileMappingFence.D3DFence, ++TileMappingFence.LastSignaledValue);
-			TileMappingQueue->Wait(TileMappingFence.D3DFence, TileMappingFence.LastSignaledValue);
-		}
-
-		for (const FD3D12CommitReservedResourceDesc& CommitDesc : Payload->ReservedResourcesToCommit)
-		{
-			CommitDesc.Resource->CommitReservedResource(TileMappingQueue, CommitDesc.CommitSizeInBytes);
-		}
-
-		if (bCrossQueueSyncRequired)
-		{
-			// this queue waits for tile mapping operations to finish
-			TileMappingQueue->Signal(TileMappingFence.D3DFence, ++TileMappingFence.LastSignaledValue);
-			Queue.D3DCommandQueue->Wait(TileMappingFence.D3DFence, TileMappingFence.LastSignaledValue);
 		}
 	};
 
@@ -952,7 +797,7 @@ void FD3D12DynamicRHI::FlushBatchedPayloads(FD3D12Queue::FPayloadArray& Payloads
 			CommandLists.Append(MoveTemp(Payload->CommandListsToExecute));
 		}
 
-		const int32 MaxBatchSize = GetMaxExecuteBatchSize();
+		const int32 MaxBatchSize = GetMaxExecuteBatchSize(Queue.QueueType);
 		const int32 NumCommandLists = D3DCommandLists.Num();
 
 		for (int32 DispatchNum, Offset = 0; Offset < NumCommandLists; Offset += DispatchNum)
@@ -972,6 +817,9 @@ void FD3D12DynamicRHI::FlushBatchedPayloads(FD3D12Queue::FPayloadArray& Payloads
 
 				DispatchNum = Index;
 			}
+
+			INC_DWORD_STAT(STAT_D3D12ExecutedCommandListBatches);
+			INC_DWORD_STAT_BY(STAT_D3D12ExecutedCommandLists, DispatchNum);
 
 			Queue.ExecuteCommandLists(
 				MakeArrayView<ID3D12CommandList*>(&D3DCommandLists[Offset], DispatchNum)
@@ -1010,10 +858,8 @@ void FD3D12DynamicRHI::FlushBatchedPayloads(FD3D12Queue::FPayloadArray& Payloads
 			check(Queue.Fence.LastSignaledValue < Payload->CompletionFenceValue);
 
 		#if RHI_NEW_GPU_PROFILER
-			// Use the raw ID3D12Fence pointer as the fence's unique ID, since we never release these.
 			Payload->EventStream.Emplace<UE::RHI::GPUProfiler::FEvent::FSignalFence>(
 				  FPlatformTime::Cycles64()
-				, reinterpret_cast<uint64>(Queue.Fence.D3DFence.GetReference())
 				, Payload->CompletionFenceValue
 			);
 		#endif
@@ -1021,6 +867,14 @@ void FD3D12DynamicRHI::FlushBatchedPayloads(FD3D12Queue::FPayloadArray& Payloads
 			VERIFYD3D12RESULT(Queue.D3DCommandQueue->Signal(Queue.Fence.D3DFence, Payload->CompletionFenceValue));
 			Queue.Fence.LastSignaledValue.store(Payload->CompletionFenceValue, std::memory_order_release);
 		}
+
+	#if RHI_NEW_GPU_PROFILER
+		if (Payload->EndFrameEvent.IsSet())
+		{
+			Payload->EndFrameEvent->CPUTimestamp = FPlatformTime::Cycles64();
+			Payload->EventStream.Emplace<UE::RHI::GPUProfiler::FEvent::FFrameBoundary>(*Payload->EndFrameEvent);
+		}
+	#endif
 
 		// Submission of this payload is completed. Signal the submission event if one was provided.
 		if (Payload->SubmissionEvent)
@@ -1140,11 +994,13 @@ void FD3D12DynamicRHI::ProcessInterruptQueueUntil(FGraphEvent* GraphEvent)
 		if (!GraphEvent || !GraphEvent->IsComplete())
 		{
 			// If we're waiting for a sync point, accumulate the idle time
-			FThreadIdleStats::FScopeIdle IdleScope(/* bIgnore = */GraphEvent == nullptr);
+			UE::Stats::FThreadIdleStats::FScopeIdle IdleScope(/* bIgnore = */GraphEvent == nullptr);
 
 		Retry:
 			if (InterruptCS.TryLock())
 			{
+				TGuardValue<uint32> Guard(InterruptThreadID, FPlatformTLS::GetCurrentThreadId());
+				
 				FProcessResult Result;
 				do { Result = ProcessInterruptQueue(); }
 				// If we have a sync point, keep processing until the sync point is signaled.
@@ -1187,11 +1043,29 @@ void FD3D12DynamicRHI::ProcessInterruptQueueOnGPUCrash()
 		// If we have no interrupt thread, assume ownership on the current thread
 		// (or block forever on the scope lock if multiple threads enter this function).
 		FScopeLock Lock(&InterruptCS);
+		TGuardValue<uint32> Guard(InterruptThreadID, FPlatformTLS::GetCurrentThreadId());
 
 		while (true)
 		{
 			ProcessInterruptQueue();
 		}
+	}
+}
+
+bool FD3D12DynamicRHI::IsInInterruptThread() const
+{
+	uint32 ThisThreadID = FPlatformTLS::GetCurrentThreadId();
+
+	// If we don't have a dedicated interrupt thread, the thread currently acting
+	// as the interrupt thread is tracked via the InterruptThreadID field.
+
+	if (InterruptThread)
+	{
+		return ThisThreadID == InterruptThread->GetThreadID();
+	}
+	else
+	{
+		return ThisThreadID == InterruptThreadID;
 	}
 }
 
@@ -1241,8 +1115,8 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessInterruptQueue()
 
 	auto CheckForDeviceRemoved = [this](FD3D12Queue& Queue)
 	{
-		// If we get an error code here, we can't pass it directly to VERIFYD3D12RESULT, because that expects DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET etc. and wants to obtain the reason code itself
-		// by calling GetDeviceRemovedReason (again).
+		// If we get an error code here, we can't pass it directly to VERIFYD3D12RESULT, because that expects DXGI_ERROR_DEVICE_REMOVED,
+		// DXGI_ERROR_DEVICE_RESET etc. and wants to obtain the reason code itself by calling GetDeviceRemovedReason (again).
 		HRESULT DeviceRemovedReason = Queue.Device->GetDevice()->GetDeviceRemovedReason();
 		if (DeviceRemovedReason != S_OK)
 		{
@@ -1442,6 +1316,9 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessInterruptQueue()
 
 FD3D12PayloadBase::FD3D12PayloadBase(FD3D12Queue& Queue)
 	: Queue(Queue)
+#if RHI_NEW_GPU_PROFILER
+	, EventStream(Queue.GetProfilerQueue())
+#endif
 {}
 
 FD3D12PayloadBase::~FD3D12PayloadBase()
@@ -1473,12 +1350,14 @@ static TAutoConsoleVariable<int32> CVarGPUTimeFromTimestamps(
 void FD3D12DynamicRHI::ProcessTimestamps(FD3D12TimingArray const& TimingPerQueue)
 {
 #if RHI_NEW_GPU_PROFILER
-
-	for (auto const& Timing : TimingPerQueue)
 	{
-		UE::RHI::GPUProfiler::ProcessEvents(Timing->Queue.GetProfilerQueue(), MoveTemp(Timing->EventStream));
+		TArray<UE::RHI::GPUProfiler::FEventStream, TInlineAllocator<GD3D12MaxNumQueues>> Streams;
+		for (auto const& Timing : TimingPerQueue)
+		{
+			Streams.Add(MoveTemp(Timing->EventStream));
+		}
+		UE::RHI::GPUProfiler::ProcessEvents(Streams);
 	}
-
 #else
 
 	// The total number of cycles where at least one GPU pipe was busy during the frame.
@@ -1556,22 +1435,21 @@ void FD3D12DynamicRHI::ProcessTimestamps(FD3D12TimingArray const& TimingPerQueue
 	FD3D12Device* Device = GetAdapter().GetDevice(0);
 	double Frequency = Device->GetTimestampFrequency(ED3D12QueueType::Direct);
 
-	const double Scale32 = 1.0 / (Frequency * FPlatformTime::GetSecondsPerCycle());
 	const double Scale64 = 1.0 / (Frequency * FPlatformTime::GetSecondsPerCycle64());
 
 	// Update the global GPU frame time stats
 	SET_CYCLE_COUNTER(STAT_RHI_GPUTotalTime, FPlatformMath::TruncToInt(double(UnionBusyCycles) * Scale64));
-	 
+
 	double HardwareGPUTime = 0.0;
 	if (GetHardwareGPUFrameTime(HardwareGPUTime) && CVarGPUTimeFromTimestamps.GetValueOnAnyThread() == 0)
 	{
 		SET_CYCLE_COUNTER(STAT_RHI_GPUTotalTimeHW, HardwareGPUTime);
-		GGPUFrameTime = HardwareGPUTime;
+		GRHIGPUFrameTimeHistory.PushFrameCycles(1.0 / FPlatformTime::GetSecondsPerCycle64(), HardwareGPUTime);
 	}
 	else
 	{
 		SET_CYCLE_COUNTER(STAT_RHI_GPUTotalTimeHW, 0);
-		GGPUFrameTime = FPlatformMath::TruncToInt(double(UnionBusyCycles) * Scale32);
+		GRHIGPUFrameTimeHistory.PushFrameCycles(Frequency, UnionBusyCycles);
 	}
 
 	for (auto const& Current : TimingPerQueue)

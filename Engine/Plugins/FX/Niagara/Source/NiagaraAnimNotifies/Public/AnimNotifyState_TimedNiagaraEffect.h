@@ -37,6 +37,10 @@ class UAnimNotifyState_TimedNiagaraEffect : public UAnimNotifyState
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = NiagaraSystem, meta = (ToolTip = "Rotation offset from the socket or bone for the Niagara system"))
 	FRotator RotationOffset;
 
+	// Scale to spawn the Niagara system at
+	UPROPERTY(EditAnywhere, Category = NiagaraSystem)
+	FVector Scale = FVector(1.0f);
+
 	// Should we set the animation rate scale as time dilation on the spawn effect?
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = NiagaraSystem)
 	bool bApplyRateScaleAsTimeDilation = false;
@@ -68,7 +72,7 @@ protected:
 
 	NIAGARAANIMNOTIFIES_API bool ValidateParameters(USkeletalMeshComponent* MeshComp) const;
 
-	FORCEINLINE FName GetSpawnedComponentTag()const { return GetFName(); }
+	NIAGARAANIMNOTIFIES_API FName GetSpawnedComponentTag() const;
 };
 
 USTRUCT(BlueprintType)
@@ -133,7 +137,3 @@ protected:
 	TMap<UMeshComponent*, FInstanceProgressInfo> ProgressInfoMap;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "Animation/AnimInstance.h"
-#include "CoreMinimal.h"
-#endif

@@ -6,22 +6,31 @@
 
 #if WITH_EDITOR
 
-namespace MIR = UE::MIR;
-
 FMaterialIRModule::FMaterialIRModule()
 {
-	RootBlock = new MIR::FBlock;
+	for (int32 i = 0; i < MIR::NumStages; ++i)
+	{
+		RootBlock[i] = new MIR::FBlock;
+	}
 }
 
 FMaterialIRModule::~FMaterialIRModule()
 {
 	Empty();
-	delete RootBlock;
+
+	for (int32 i = 0; i < MIR::NumStages; ++i)
+	{
+		delete RootBlock[i];
+	}
 }
 
 void FMaterialIRModule::Empty()
 {
-	RootBlock->Instructions = nullptr;
+	for (int32 i = 0; i < MIR::NumStages; ++i)
+	{
+		RootBlock[i]->Instructions = nullptr;
+		Outputs[i].Empty();
+	}
 
 	for (MIR::FValue* Value : Values)
 	{
@@ -29,19 +38,28 @@ void FMaterialIRModule::Empty()
 	}
 
 	Values.Empty();
-	Outputs.Empty();
-
-	// Allocator.~FMemStackBase();
-	// new (&Allocator) FMemStackBase;
 
 	// Reset module statistics.
-	for (int i = 0; i < (int)SF_NumFrequencies; ++i)
+	for (int i = 0; i < MIR::NumStages; ++i)
 	{
 		Statistics.ExternalInputUsedMask[i].Init(false, (int)MIR::EExternalInput::Count);
 	}
 
 	Statistics.NumVertexTexCoords = 0;
 	Statistics.NumPixelTexCoords = 0;
+
+	Allocator.Flush();
+}
+
+const TCHAR* FMaterialIRModule::PushUserString(FString InString)
+{
+	UserStrings.Add(MoveTemp(InString));
+	return GetData(UserStrings.Last());
+}
+
+void FMaterialIRModule::AddError(UMaterialExpression* Expression, FString Message)
+{
+	Errors.Push({ Expression, MoveTemp(Message) });
 }
 
 #endif // #if WITH_EDITOR

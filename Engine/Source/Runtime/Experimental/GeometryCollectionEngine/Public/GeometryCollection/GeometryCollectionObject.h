@@ -6,7 +6,7 @@
 #include "Chaos/ChaosSolverActor.h"
 #include "GeometryCollection/GeometryCollectionDamagePropagationData.h"
 #include "GeometryCollection/GeometryCollectionSimulationTypes.h"
-#include "Dataflow/DataflowContent.h"
+#include "Dataflow/DataflowInstance.h"
 #include "GeometryCollection/ManagedArray.h"
 #include "InstanceUniformShaderParameters.h"
 #include "Interfaces/Interface_AssetUserData.h"
@@ -326,15 +326,24 @@ struct TStructOpsTypeTraits<FGeometryCollectionSizeSpecificData> : public TStruc
 	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::None;
 };
 
-
-
 USTRUCT(BlueprintType)
 struct FGeometryCollectionProxyMeshData
 {
 	GENERATED_BODY()
 
+	/** References to meshes to be used as proxies for rendering when the geometry collection is not broken yet */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering", meta = (AllowedClasses = "/Script/Engine.StaticMesh"))
 	TArray<TObjectPtr<UStaticMesh>> ProxyMeshes;
+
+	/** 
+	* Transform of the mesh relative to the geometry collection it belongs to 
+	* if an entry is missing or if the arary is empty , those transforms are assume to be identity
+	* making any proxy mesh done before 5.6 be fully backward compatible
+	*/
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rendering")
+	TArray<FTransform3f> MeshTransforms;
+
+	GEOMETRYCOLLECTIONENGINE_API const FTransform3f& GetMeshTransform(int32 MeshIndex) const;
 };
 
 USTRUCT()
@@ -358,7 +367,11 @@ struct FGeometryCollectionRenderResourceSizeInfo
 *
 */
 UCLASS(BlueprintType, customconstructor, MinimalAPI)
-class UGeometryCollection : public UObject, public IInterface_AssetUserData, public IDataflowContentOwner
+class UGeometryCollection : 
+	public UObject, 
+	public IInterface_AssetUserData, 
+	public IDataflowContentOwner,
+	public IDataflowInstanceInterface
 {
 	GENERATED_UCLASS_BODY()
 
@@ -375,6 +388,7 @@ public:
 	GEOMETRYCOLLECTIONENGINE_API virtual void PreSave(FObjectPreSaveContext SaveContext) override;
 	GEOMETRYCOLLECTIONENGINE_API virtual void PostLoad() override;
 	GEOMETRYCOLLECTIONENGINE_API virtual void BeginDestroy() override;
+	GEOMETRYCOLLECTIONENGINE_API virtual bool IsReadyForFinishDestroy() override;
 	/** End UObject Interface */
 
 	GEOMETRYCOLLECTIONENGINE_API void Serialize(FArchive& Ar);
@@ -485,11 +499,15 @@ public:
 
 	/** Propogate the fact that transform have been updated to all components */
 	GEOMETRYCOLLECTIONENGINE_API void PropagateTransformUpdateToComponents() const;
+
+	/** Create root proxies from geometryt sources */
+	GEOMETRYCOLLECTIONENGINE_API void SetRootProxiesFromGeometrySources();
+
 #endif
 
 	GEOMETRYCOLLECTIONENGINE_API void InitResources();
 	GEOMETRYCOLLECTIONENGINE_API void ReleaseResources();
-
+	
 	/** Fills params struct with parameters used for precomputing content. */
 	GEOMETRYCOLLECTIONENGINE_API void GetSharedSimulationParams(FSharedSimulationParameters& OutParams) const;
 
@@ -519,7 +537,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Clustering")
 	bool EnableClustering;
 
-	/** Maximum level for cluster breaks. */
+	/** Cluster group index - Geometry Collections using the same index will simulate as one single cluster. */
 	UPROPERTY(EditAnywhere, Category = "Clustering")
 	int32 ClusterGroupIndex;
 
@@ -743,7 +761,11 @@ public:
 	/** Remove particle from simulation and dissolve rendered geometry once sleep threshold has been exceeded. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Removal, meta = (DisplayName = "Remove on Sleep"))
 	bool bRemoveOnMaxSleep;
-	
+
+	/** When using remove on sleep , automatically crumble partial cluster into smaller pieces when possible */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Removal, meta = (EditCondition = "bRemoveOnMaxSleep"))
+	bool bAutomaticCrumblePartialClusters;
+
 	/** How long may the particle sleep before initiating removal (in seconds). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Removal, meta = (DisplayName = "Sleep Min Max", EditCondition="bRemoveOnMaxSleep"))
 	FVector2D MaximumSleepTime;
@@ -826,14 +848,32 @@ public:
 	//
 	// Dataflow
 	//
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dataflow")
+#if WITH_EDITORONLY_DATA
+	// this is deprecated data replaced with Setter and Getter but it is exposed to blueprint 
+	// so we use the Setter/Getter to make sure the blueprint will use them 
+	UPROPERTY(BlueprintReadWrite, BlueprintSetter=SetDataflowAsset, BlueprintGetter = GetDataflowAsset, Category = "Dataflow")
 	TObjectPtr<UDataflow> DataflowAsset;
 
-	UPROPERTY(EditAnywhere, Category = "Dataflow")
-	FString DataflowTerminal = "GeometryCollectionTerminal";
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Dataflow terminal name is now stored in DataflowInstance"))
+	FString DataflowTerminal_DEPRECATED = "GeometryCollectionTerminal";
+#endif
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dataflow", DisplayName = "DataFlow Overrides")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dataflow", DisplayName = "DataFlow Overrides", meta = (DisplayAfter = "DataflowInstance"))
 	TMap<FString, FString> Overrides;
+
+	UPROPERTY(EditAnywhere, Category = "Dataflow")
+	FDataflowInstance DataflowInstance;
+
+	UFUNCTION(BlueprintCallable, Category = "Dataflow")
+	void SetDataflowAsset(UDataflow* InDataflowAsset);
+
+	UFUNCTION(BlueprintCallable, Category = "Dataflow")
+	UDataflow* GetDataflowAsset() const;
+
+	//~ Begin IDataflowGeneratedAssetInterface
+	virtual const FDataflowInstance& GetDataflowInstance() const override { return DataflowInstance; };
+	virtual FDataflowInstance& GetDataflowInstance() override { return DataflowInstance; };
+	//~ End IDataflowGeneratedAssetInterface
 
 	//~ Begin IDataflowContentOwner interface
 	virtual TObjectPtr<UDataflowBaseContent> CreateDataflowContent() override;
@@ -841,9 +881,9 @@ public:
 	virtual void ReadDataflowContent(const TObjectPtr<UDataflowBaseContent>& DataflowContent) override;
 	//~ End IDataflowContentOwner interface
 
-	GEOMETRYCOLLECTIONENGINE_API const TArray<int32>& GetBreadthFirstTransformIndices() const { return BreadthFirstTransformIndices; }
+	const TArray<int32>& GetBreadthFirstTransformIndices() const { return BreadthFirstTransformIndices; }
 
-	GEOMETRYCOLLECTIONENGINE_API const TArray<int32>& GetAutoInstanceTransformRemapIndices() const { return AutoInstanceTransformRemapIndices; }
+	const TArray<int32>& GetAutoInstanceTransformRemapIndices() const { return AutoInstanceTransformRemapIndices; }
 
 #if WITH_EDITOR
 	virtual bool CanEditChange(const FProperty* InProperty) const override;
@@ -923,5 +963,11 @@ private:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Instanced, Category = AssetUserData)
 	TArray<TObjectPtr<UAssetUserData>> AssetUserData;
 
+	/** A fence to track render resource release before destroy. */
+	FRenderCommandFence RenderResourceReleaseFence;
+
 	float GetMassOrDensityInternal(bool& bOutIsDensity, bool bCached) const;
+
+	void MigrateDeprecatedRootProxyData();
+	void MigrateDeprecatedDataflowData();
 };

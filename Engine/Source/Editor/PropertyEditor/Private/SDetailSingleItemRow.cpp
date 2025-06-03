@@ -106,7 +106,7 @@ bool SDetailSingleItemRow::CheckValidDrop(const TSharedPtr<SDetailSingleItemRow>
 
 		if (OriginalIndex != NewIndex)
 		{
-			IDetailsViewPrivate* DetailsView = OwnerTreeNode.Pin()->GetDetailsView();
+			TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNode.Pin()->GetDetailsViewSharedPtr();
 			TSharedPtr<IPropertyHandle> SwappingHandle = PropertyEditorHelpers::GetPropertyHandle(SwappingPropertyNode.ToSharedRef(), DetailsView->GetNotifyHook(), DetailsView->GetPropertyUtilities());
 			TSharedPtr<IPropertyHandleArray> ParentHandle = SwappingHandle->GetParentHandle()->AsArray();
 
@@ -138,7 +138,7 @@ FReply SDetailSingleItemRow::OnArrayAcceptDrop(const FDragDropEvent& DragDropEve
 		return FReply::Unhandled();
 	}
 
-	IDetailsViewPrivate* DetailsView = OwnerTreeNode.Pin()->GetDetailsView();
+	TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNode.Pin()->GetDetailsViewSharedPtr();
 
 	TSharedPtr<FPropertyNode> SwappingPropertyNode = RowPtr->SwappablePropertyNode;
 	TSharedPtr<IPropertyHandle> SwappingHandle = PropertyEditorHelpers::GetPropertyHandle(SwappingPropertyNode.ToSharedRef(), DetailsView->GetNotifyHook(), DetailsView->GetPropertyUtilities());
@@ -257,7 +257,7 @@ TSharedPtr<IPropertyHandle> SDetailSingleItemRow::GetPropertyHandle() const
 	{
 		if (const TSharedPtr<FDetailTreeNode> OwnerTreeNodePtr = OwnerTreeNode.Pin())
 		{
-			if (IDetailsViewPrivate* DetailsView = OwnerTreeNodePtr->GetDetailsView())
+			if (TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNodePtr->GetDetailsViewSharedPtr())
 			{
 				Handle = PropertyEditorHelpers::GetPropertyHandle(PropertyNode.ToSharedRef(), DetailsView->GetNotifyHook(), DetailsView->GetPropertyUtilities());
 			}
@@ -307,15 +307,18 @@ void SDetailSingleItemRow::Construct( const FArguments& InArgs, FDetailLayoutCus
 	FOnAcceptDrop AcceptDropDelegate;
 	FOnCanAcceptDrop CanAcceptDropDelegate;
 
-	IDetailsViewPrivate* DetailsView = InOwnerTreeNode->GetDetailsView();
+	TSharedPtr<IDetailsViewPrivate> DetailsView = InOwnerTreeNode->GetDetailsViewSharedPtr();
 	const FDetailColumnSizeData& ColumnSizeData = DetailsView ? DetailsView->GetColumnSizeData() : FDetailColumnSizeData();
 
 	PulseAnimation.AddCurve(0.0f, UE::PropertyEditor::Private::PulseAnimationLength, ECurveEaseFunction::CubicInOut);
 
 	// Play on construction if animation was started from a behavior the re-constructs this widget
-	if (DetailsView && DetailsView->IsNodeAnimating(GetPropertyNode()))
+	const TSharedPtr<FPropertyNode> AssociatedPropertyNode = GetPropertyNode();
+	if (DetailsView && DetailsView->IsNodeAnimating(AssociatedPropertyNode))
 	{
-		PulseAnimation.Play(SharedThis(this));
+		// Resume from the stored animation time if it's still animating
+		float AnimationTime = DetailsView->GetNodeAnimationTime(AssociatedPropertyNode);
+		PulseAnimation.Play(SharedThis(this), false, AnimationTime);
 	}
 
 	TSharedPtr<FDetailCategoryImpl> Category = InOwnerTreeNode->GetParentCategory();
@@ -456,16 +459,21 @@ void SDetailSingleItemRow::Construct( const FArguments& InArgs, FDetailLayoutCus
 			if (WidgetRow.CustomDragDropHandler)
 			{
 				TSharedPtr<SDetailSingleItemRow> InRow = SharedThis(this);
-				TSharedRef<SWidget> ReorderHandle = PropertyEditorHelpers::MakePropertyReorderHandle(InRow, IsEnabledAttribute);
-				
-				NameColumnBox->AddSlot()
-					.HAlign(HAlign_Left)
-					.VAlign(VAlign_Center)
-					.Padding(-4.0f, 0.0f, -10.0f, 0.0f)
-					.AutoWidth()
-					[
-						ReorderHandle
-					];
+
+				// Let the handler subclasses decide if they want the handle widget. 
+				if (WidgetRow.CustomDragDropHandler->UseHandleWidget())
+				{
+					TSharedRef<SWidget> ReorderHandle = PropertyEditorHelpers::MakePropertyReorderHandle(InRow, IsEnabledAttribute);
+
+					NameColumnBox->AddSlot()
+						.HAlign(HAlign_Left)
+						.VAlign(VAlign_Center)
+						.Padding(-4.0f, 0.0f, -10.0f, 0.0f)
+						.AutoWidth()
+						[
+							ReorderHandle
+						];
+				}
 
 				DragLeaveDelegate = FOnTableRowDragLeave::CreateSP(this, &SDetailSingleItemRow::OnArrayOrCustomDragLeave);
 				AcceptDropDelegate = FOnAcceptDrop::CreateSP(this, &SDetailSingleItemRow::OnCustomAcceptDrop);
@@ -592,23 +600,69 @@ void SDetailSingleItemRow::Construct( const FArguments& InArgs, FDetailLayoutCus
 					DetailsView->GetDisplayManager().IsValid())
 			{
 				TSharedPtr<FDetailsDisplayManager> DisplayManagerLocal = DetailsView->GetDisplayManager();
-
+				
 				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				if (DisplayManagerLocal->CanConstructPropertyUpdatedWidgetBuilder())
 				{
 					DisplayManager = MoveTemp(DisplayManagerLocal);
 
-					FConstructPropertyUpdatedWidgetBuilderArgs Args;
-					Args.ResetToDefaultAction = FExecuteAction::CreateSP(this, &SDetailSingleItemRow::OnResetToDefaultClicked);
-					Args.PropertyPath = MakeShared<FPropertyPath>(InOwnerTreeNode->GetPropertyPath());
-					Args.CategoryObjectName = Category->GetObjectName();
-						
-					PropertyUpdatedWidgetBuilder = DisplayManager->ConstructPropertyUpdatedWidgetBuilder(Args);
-
-					if (PropertyUpdatedWidgetBuilder.IsValid())
+					auto FindParentUObject = [](FPropertyNode* Cursor) -> FObjectPropertyNode*
 					{
-						TAttribute<bool> IsHovered = TAttribute<bool>::CreateSP( this, &SDetailSingleItemRow::IsHovered);
-						PropertyUpdatedWidgetBuilder->Bind_IsRowHovered(IsHovered);
+						while(Cursor)
+						{
+							FObjectPropertyNode* ParentObjectNode = Cursor->AsObjectNode();
+							if (ParentObjectNode)
+							{
+								return ParentObjectNode;
+							}
+							else
+							{
+								Cursor = Cursor->GetParentNode();
+							}
+						}
+						return nullptr;
+					};
+
+					FObjectPropertyNode* OwningObjectNode = FindParentUObject(Customization->GetPropertyNode().Get());
+					TArray<TWeakObjectPtr<UObject>> Objects;
+					if (OwningObjectNode)
+					{
+						Objects.Reserve(OwningObjectNode->GetNumObjects());
+						for(int32 Index = 0, End = OwningObjectNode->GetNumObjects(); Index < End; ++Index)
+						{
+							if (UObject* CategoryObject = OwningObjectNode->GetUObject(Index))
+							{
+								Objects.Add(CategoryObject);
+							}
+						}	
+					}
+
+					TSharedPtr<FPropertyNode> PropertyNode = InOwnerTreeNode->GetPropertyNode();
+					TStrongObjectPtr<UObject> PinnedObject;
+					if (!Objects.IsEmpty())
+					{
+						PinnedObject = Objects[0].Pin();
+					}
+					if (PropertyNode && PinnedObject.IsValid())
+					{
+						TSharedRef<FPropertyPath> PropertyPath = FPropertyNode::CreatePropertyPath( PropertyNode.ToSharedRef() );
+						
+						if (PropertyPath->IsValid())
+						{
+							FConstructPropertyUpdatedWidgetBuilderArgs Args;
+							Args.ResetToDefaultAction = FExecuteAction::CreateSP(this, &SDetailSingleItemRow::OnResetToDefaultClicked);
+							Args.Objects = &Objects;
+							Args.PropertyPath = PropertyPath;
+							Args.Category = Category.IsValid() ? Category->GetCategoryName() : NAME_None;
+						
+							PropertyUpdatedWidgetBuilder = DisplayManager->ConstructPropertyUpdatedWidgetBuilder(Args);
+
+							if (PropertyUpdatedWidgetBuilder.IsValid())
+							{
+								TAttribute<bool> IsHovered = TAttribute<bool>::CreateSP( this, &SDetailSingleItemRow::IsHovered);
+								PropertyUpdatedWidgetBuilder->Bind_IsRowHovered(IsHovered);
+							}
+						}
 					}
 				}
 				PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -617,6 +671,13 @@ void SDetailSingleItemRow::Construct( const FArguments& InArgs, FDetailLayoutCus
 			if(PropertyUpdatedWidgetBuilder.IsValid())
 			{
 				RightmostWidget = PropertyUpdatedWidgetBuilder->GenerateWidget();
+			}
+
+			// also perform the two additional cases below in case
+			// PropertyUpdatedWidgetBuilder->GenerateWidget() return nullptr
+			if(RightmostWidget.IsValid())
+			{
+				// nothing to do
 			}
 			else if(WidgetRow.HasResetToDefaultContent())
 			{
@@ -783,14 +844,14 @@ FReply SDetailSingleItemRow::OnMouseButtonUp(const FGeometry& MyGeometry, const 
 			bIsHandled = true;
 		}
 		// Paste is disabled if property editing is disabled
-		else if (PasteAction.CanExecute() && MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && OwnerTreeNode.Pin()->GetDetailsView()->IsPropertyEditingEnabled())
+		else if (PasteAction.CanExecute() && MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && OwnerTreeNode.Pin()->GetDetailsViewSharedPtr()->IsPropertyEditingEnabled())
 		{
 			PasteAction.Execute();
 			PulseAnimation.Play(SharedThis(this));
 			if(TSharedPtr<FPropertyNode> PropertyNode = GetPropertyNode())
 			{
 				// Mark property node as animating so we will animate after any potential re-construction
-				IDetailsViewPrivate* DetailsView = OwnerTreeNode.Pin()->GetDetailsView();
+				TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNode.Pin()->GetDetailsViewSharedPtr();
 				DetailsView->MarkNodeAnimating(PropertyNode, UE::PropertyEditor::Private::PulseAnimationLength);
 			}
 			bIsHandled = true;
@@ -808,7 +869,7 @@ FReply SDetailSingleItemRow::OnMouseButtonUp(const FGeometry& MyGeometry, const 
 
 		if (PropertyNode.IsValid() && PropertyHandle.IsValid())
 		{
-			IDetailsViewPrivate* DetailsView = OwnerTreeNode.Pin()->GetDetailsView();
+			TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNode.Pin()->GetDetailsViewSharedPtr();
 			TSharedPtr<IPropertyHandle> Handle = PropertyEditorHelpers::GetPropertyHandle(PropertyNode.ToSharedRef(), DetailsView->GetNotifyHook(), DetailsView->GetPropertyUtilities());
 
 			FString Value;
@@ -842,7 +903,19 @@ void SDetailSingleItemRow::OnResetToDefaultClicked() const
 	}
 	else if (PropertyHandle.IsValid())
 	{
+		TSharedPtr<IPropertyHandleOptional> OptionalHandle = PropertyHandle->AsOptional();
+		if (!OptionalHandle.IsValid())
+		{
+			// This could be the value calling as we share UI between options and their value
+			OptionalHandle = PropertyHandle->GetParentHandle()->AsOptional();
+			if (OptionalHandle.IsValid())
+			{
+				PropertyHandle = PropertyHandle->GetParentHandle();
+			}
+		}
+		
 		PropertyHandle->ResetToDefault();
+		
 	}
 }
 
@@ -1059,10 +1132,10 @@ void SDetailSingleItemRow::PopulateContextMenu(UToolMenu* ToolMenu)
 {
 	SDetailTableRowBase::PopulateContextMenu(ToolMenu);
 
-	IDetailsViewPrivate* OwningDetailsView = nullptr;
+	TSharedPtr<IDetailsViewPrivate> OwningDetailsView;
 	if (TSharedPtr<FDetailTreeNode> OwnerTreeNodePtr = OwnerTreeNode.Pin())
 	{
-		OwningDetailsView = OwnerTreeNodePtr->GetDetailsView();
+		OwningDetailsView = OwnerTreeNodePtr->GetDetailsViewSharedPtr();
 	}
 	
 	FToolMenuSection& EditSection = ToolMenu->FindOrAddSection(TEXT("Edit"));
@@ -1172,7 +1245,7 @@ void SDetailSingleItemRow::PopulateContextMenu(UToolMenu* ToolMenu)
 
 		// Favorite
 		{
-			if (OwnerTreeNode.Pin()->GetDetailsView()->IsFavoritingEnabled())
+			if (OwnerTreeNode.Pin()->GetDetailsViewSharedPtr()->IsFavoritingEnabled())
 			{
 				FUIAction FavoriteAction;
 				FavoriteAction.ExecuteAction = FExecuteAction::CreateSP(this, &SDetailSingleItemRow::OnFavoriteMenuToggle);
@@ -1271,6 +1344,23 @@ TArray<TSharedPtr<IPropertyHandle>> SDetailSingleItemRow::GetPropertyHandles(con
 	return WidgetRow.GetPropertyHandles();
 }
 
+TSharedPtr<IPropertyHandle> SDetailSingleItemRow::GetPrimaryPropertyHandle() const
+{
+	TSharedPtr<IPropertyHandle> PrimaryPropertyHandle = SDetailTableRowBase::GetPrimaryPropertyHandle();
+	if (PrimaryPropertyHandle.IsValid())
+	{
+		return PrimaryPropertyHandle;
+	}
+
+	if (const TArray<TSharedPtr<IPropertyHandle>>& WidgetPropertyHandles = WidgetRow.GetPropertyHandles();
+		!WidgetPropertyHandles.IsEmpty())
+	{
+		return WidgetPropertyHandles[0];
+	}
+
+	return nullptr;
+}
+
 void SDetailSingleItemRow::OnCopyProperty()
 {
 	if (OwnerTreeNode.IsValid())
@@ -1278,7 +1368,7 @@ void SDetailSingleItemRow::OnCopyProperty()
 		TSharedPtr<FPropertyNode> PropertyNode = GetPropertyNode();
 		if (PropertyNode.IsValid())
 		{
-			IDetailsViewPrivate* DetailsView = OwnerTreeNode.Pin()->GetDetailsView();
+			TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNode.Pin()->GetDetailsViewSharedPtr();
 			TSharedPtr<IPropertyHandle> Handle = PropertyEditorHelpers::GetPropertyHandle(PropertyNode.ToSharedRef(), DetailsView->GetNotifyHook(), DetailsView->GetPropertyUtilities());
 
 			FString Value;
@@ -1304,7 +1394,7 @@ FText SDetailSingleItemRow::GetPropertyDisplayName() const
 		return { };
 	}
 
-	if (PropertyNode->IsOptionalValueNode())
+	if (PropertyEditorHelpers::IsChildOfOption(*PropertyNode))
 	{
 		return PropertyNode->GetParentNode()->GetDisplayName();
 	}
@@ -1335,7 +1425,7 @@ FString SDetailSingleItemRow::GetPropertyInternalName() const
 		return { };
 	}
 
-	const FProperty* Property = PropertyNode->IsOptionalValueNode() ? PropertyNode->GetParentNode()->GetProperty() : PropertyNode->GetProperty();
+	const FProperty* Property = PropertyEditorHelpers::IsChildOfOption(*PropertyNode) ? PropertyEditorHelpers::GetOptionParent(*PropertyNode) : PropertyNode->GetProperty();
 	if (!Property)
 	{
 		return { };
@@ -1388,16 +1478,19 @@ TSharedRef<SWidget> SDetailSingleItemRow::GetNameWidget(TSharedRef<SWidget> Name
      {
 	 	const TSharedPtr<FDetailTreeNode> DetailTreeNodeSP = OwnerTreeNode.Pin();
 	 	
-	     if (DetailTreeNodeSP.IsValid() && DetailTreeNodeSP->GetDetailsView())
+	     if (DetailTreeNodeSP.IsValid())
 	     {
-	     	const TSharedPtr<FDetailsNameWidgetOverrideCustomization> DetailsNameWidgetOverrideCustomization =
-				DetailTreeNodeSP->GetDetailsView()->GetDetailsNameWidgetOverrideCustomization();
+			 if (TSharedPtr<IDetailsViewPrivate> DetailsView = DetailTreeNodeSP->GetDetailsViewSharedPtr())
+			 {
+				 const TSharedPtr<FDetailsNameWidgetOverrideCustomization> DetailsNameWidgetOverrideCustomization =
+					 DetailsView->GetDetailsNameWidgetOverrideCustomization();
 
-	     	if ( DetailsNameWidgetOverrideCustomization.IsValid() )
-	     	{
-	     		const TSharedRef< FPropertyPath > Path = FPropertyNode::CreatePropertyPath(Node.ToSharedRef());
-	     		return DetailsNameWidgetOverrideCustomization->CustomizeName(NameWidget, Path.Get());
-	     	}
+				 if (DetailsNameWidgetOverrideCustomization.IsValid())
+				 {
+					 const TSharedRef< FPropertyPath > Path = FPropertyNode::CreatePropertyPath(Node.ToSharedRef());
+					 return DetailsNameWidgetOverrideCustomization->CustomizeName(NameWidget, Path.Get());
+				 }
+			 }
 	     }
      }
 	return NameWidget;
@@ -1483,7 +1576,7 @@ void SDetailSingleItemRow::OnPasteProperty()
 	if (PasteFromText(TEXT(""), ClipboardContent))
 	{
 		// Mark property node as animating so we will animate after re-construction
-		IDetailsViewPrivate* DetailsView = OwnerTreeNode.Pin()->GetDetailsView();
+		TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNode.Pin()->GetDetailsViewSharedPtr();
 		DetailsView->MarkNodeAnimating(PropertyNode, UE::PropertyEditor::Private::PulseAnimationLength);
 
 		// Need to refresh the details panel in case a property was pasted over another.
@@ -1499,7 +1592,7 @@ void SDetailSingleItemRow::OnPasteFromText(const FString& InTag, const FString& 
 		if (PropertyNode.IsValid())
 		{
 			// Mark property node as animating so we will animate after re-construction
-			IDetailsViewPrivate* DetailsView = OwnerTreeNode.Pin()->GetDetailsView();
+			TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNode.Pin()->GetDetailsViewSharedPtr();
 			DetailsView->MarkNodeAnimating(PropertyNode, UE::PropertyEditor::Private::PulseAnimationLength, InOperationId);
 		}
 	}
@@ -1656,7 +1749,7 @@ void SDetailSingleItemRow::PopulateExtensionWidget()
 	TSharedPtr<FDetailTreeNode> OwnerTreeNodePinned = OwnerTreeNode.Pin();
 	if (OwnerTreeNodePinned.IsValid())
 	{ 
-		IDetailsViewPrivate* DetailsView = OwnerTreeNodePinned->GetDetailsView();
+		TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNodePinned->GetDetailsViewSharedPtr();
 		TSharedPtr<IDetailPropertyExtensionHandler> ExtensionHandler = DetailsView->GetExtensionHandler();
 		if (Customization->HasPropertyNode() && ExtensionHandler.IsValid())
 		{
@@ -1716,7 +1809,7 @@ bool SDetailSingleItemRow::IsFavorite() const
 			const FString& OriginalPath = Customization->CustomBuilderRow->GetOriginalPath();
 			if (!OriginalPath.IsEmpty())
 			{
-				return OwnerTreeNodePinned->GetDetailsView()->IsCustomBuilderFavorite(OriginalPath);
+				return OwnerTreeNodePinned->GetDetailsViewSharedPtr()->IsCustomBuilderFavorite(OriginalPath);
 			}
 		}
 	}
@@ -1737,7 +1830,7 @@ void SDetailSingleItemRow::OnFavoriteMenuToggle()
 		return;
 	}
 
-	IDetailsViewPrivate* DetailsView = OwnerTreeNodePinned->GetDetailsView();
+	TSharedPtr<IDetailsViewPrivate> DetailsView = OwnerTreeNodePinned->GetDetailsViewSharedPtr();
 
 	bool bNewValue = !IsFavorite();
 	if (Customization->HasPropertyNode())
@@ -1792,9 +1885,10 @@ void SDetailSingleItemRow::CreateGlobalExtensionWidgets(TArray<FPropertyRowExten
 	{
 		Args.PropertyHandle = PropertyEditorHelpers::GetPropertyHandle(Customization->GetPropertyNode().ToSharedRef(), nullptr, nullptr);
 	}
-	else if (GetPropertyHandles(true).Num() && GetPropertyHandles(true)[0] && GetPropertyHandles(true)[0]->IsValidHandle())
+	else if (const TSharedPtr<IPropertyHandle> PrimaryPropertyHandle = GetPrimaryPropertyHandle();
+		PrimaryPropertyHandle.IsValid() && PrimaryPropertyHandle->IsValidHandle())
 	{
-		Args.PropertyHandle = GetPropertyHandles(true)[0];
+		Args.PropertyHandle = PrimaryPropertyHandle;
 	}
 
 	PropertyEditorModule.GetGlobalRowExtensionDelegate().Broadcast(Args, OutExtensions);

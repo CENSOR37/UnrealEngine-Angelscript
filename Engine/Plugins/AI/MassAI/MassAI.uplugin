@@ -3,7 +3,7 @@
 	"Version": 1,
 	"VersionName": "0.4",
 	"FriendlyName": "MassAI",
-	"Description": "AI-specific functionality extenting MassGameplay",
+	"Description": "AI-specific functionality extending MassGameplay",
 	"Category": "AI",
 	"CreatedBy": "Epic Games, Inc.",
 	"CreatedByURL": "https://epicgames.com",
@@ -21,6 +21,10 @@
 			"Type": "Runtime"
 		},
 		{
+			"Name": "MassNavMeshNavigation",
+			"Type": "Runtime"
+		},
+		{
 			"Name": "MassZoneGraphNavigation",
 			"Type": "Runtime"
 		},
@@ -32,6 +36,10 @@
 		{
 			"Name": "MassAIBehavior",
 			"Type": "Runtime"
+		},
+		{
+			"Name": "MassAIBehaviorEditor",
+			"Type": "Editor"
 		},
 		{
 			"Name": "MassAIReplication",
@@ -65,6 +73,10 @@
 		},
 		{
 			"Name": "StateTree",
+			"Enabled": true
+		},
+		{
+			"Name": "NavCorridor",
 			"Enabled": true
 		}
 	]

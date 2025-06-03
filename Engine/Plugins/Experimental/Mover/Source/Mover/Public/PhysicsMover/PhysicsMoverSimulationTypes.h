@@ -9,6 +9,8 @@
 #include "UObject/WeakInterfacePtr.h"
 #include "PhysicsMoverSimulationTypes.generated.h"
 
+#define UE_API MOVER_API
+
 //////////////////////////////////////////////////////////////////////////
 
 namespace Chaos
@@ -25,9 +27,10 @@ class UPrimitiveComponent;
 
 struct FPhysicsDrivenMotionDebugParams
 {
-	float TeleportThreshold = 100.0f;
+	float TeleportThreshold = 1000.0f;
 	float MinStepUpDistance = 5.0f;
-	bool EnableMultithreading = true;
+	float MaxCharacterGroundMassRatio = 1.5f;
+	bool EnableMultithreading = false;
 	bool DebugDrawGroundQueries = false;
 };
 
@@ -55,13 +58,14 @@ struct FPhysicsMoverAsyncInput
 	mutable FMoverInputCmdContext InputCmd;
 	mutable FMoverSyncState SyncState;
 
-	TWeakObjectPtr<class UMoverNetworkPhysicsLiaisonComponent> MoverSimulation;
+	TWeakObjectPtr<class UMoverNetworkPhysicsLiaisonComponentBase> MoverSimulation;
 	Chaos::FUniqueIdx MoverIdx;
 };
 
 struct FPhysicsMoverAsyncOutput
 {
 	FMoverSyncState SyncState;
+	FMoverInputCmdContext InputCmd;
 	FFloorCheckResult FloorResult;
 	bool bIsValid = false;
 };
@@ -96,7 +100,20 @@ public:
 
 	// Optionally run contact modification on the physics thread
 	virtual void OnContactModification_Internal(const FPhysicsMoverSimulationContactModifierParams& Params, Chaos::FCollisionContactModifier& Modifier) const {};
+
+	// Optional TargetHeight getter
+	virtual float GetTargetHeight() const { return -1.f; }
+
+	// Optional TargetHeightOverride methods
+	virtual void SetTargetHeightOverride(float InTargetHeight) {}
+	virtual void ClearTargetHeightOverride() {}
 };
+
+class FDataValidationContext;
+namespace PhysicsMovementModeUtils
+{
+	void ValidateBackendClass(UMoverComponent* MoverComponent, FDataValidationContext& Context, EDataValidationResult& Result);
+}
 
 //////////////////////////////////////////////////////////////////////////
 // FMovementSettingsInputs
@@ -105,9 +122,9 @@ public:
 // This is useful if settings changes need to be predicted on the client and synced on the server.
 // Also supports rewind/resimulation of settings changes.
 USTRUCT(BlueprintType)
-struct MOVER_API FMovementSettingsInputs : public FMoverDataStructBase
+struct FMovementSettingsInputs : public FMoverDataStructBase
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 public:
 	// Maximum speed in cm/s
@@ -126,16 +143,15 @@ public:
 
 	virtual ~FMovementSettingsInputs() {}
 
-	// @return newly allocated copy of this FMovementSettingsInputs. Must be overridden by child classes
-	virtual FMoverDataStructBase* Clone() const override;
-
-	virtual bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess) override;
-
+	UE_API virtual FMoverDataStructBase* Clone() const override;
+	UE_API virtual bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess) override;
 	virtual UScriptStruct* GetScriptStruct() const override { return StaticStruct(); }
-
-	virtual void ToString(FAnsiStringBuilderBase& Out) const override;
-
+	UE_API virtual void ToString(FAnsiStringBuilderBase& Out) const override;
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override { Super::AddReferencedObjects(Collector); }
+	UE_API virtual bool ShouldReconcile(const FMoverDataStructBase& AuthorityState) const override;
+	UE_API virtual void Interpolate(const FMoverDataStructBase& From, const FMoverDataStructBase& To, float Pct) override;
+	UE_API virtual void Merge(const FMoverDataStructBase& From) override;
+	UE_API virtual void Decay(float DecayAmount) override;
 };
 
 template<>
@@ -143,7 +159,6 @@ struct TStructOpsTypeTraits< FMovementSettingsInputs > : public TStructOpsTypeTr
 {
 	enum
 	{
-		WithNetSerializer = true,
 		WithCopy = true
 	};
 };
@@ -155,9 +170,9 @@ struct TStructOpsTypeTraits< FMovementSettingsInputs > : public TStructOpsTypeTr
 // Data block containing ROV Velocity that is networked from server to clients.
 // Also supports rewind/resimulation of the data.
 USTRUCT(BlueprintType)
-struct MOVER_API FMoverAIInputs : public FMoverDataStructBase
+struct FMoverAIInputs : public FMoverDataStructBase
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 public:
 	// ROV Velocity calculated on the Server
@@ -171,16 +186,14 @@ public:
 
 	virtual ~FMoverAIInputs() {}
 
-	// @return newly allocated copy of this FMoverAIInputs. Must be overridden by child classes
-	virtual FMoverDataStructBase* Clone() const override;
-
-	virtual bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess) override;
-
+	UE_API virtual FMoverDataStructBase* Clone() const override;
+	UE_API virtual bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess) override;
 	virtual UScriptStruct* GetScriptStruct() const override { return StaticStruct(); }
-
-	virtual void ToString(FAnsiStringBuilderBase& Out) const override;
-
+	UE_API virtual void ToString(FAnsiStringBuilderBase& Out) const override;
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override { Super::AddReferencedObjects(Collector); }
+	UE_API virtual bool ShouldReconcile(const FMoverDataStructBase& AuthorityState) const override;
+	UE_API virtual void Interpolate(const FMoverDataStructBase& From, const FMoverDataStructBase& To, float Pct) override;
+	UE_API virtual void Merge(const FMoverDataStructBase& From) override;
 };
 
 template<>
@@ -188,7 +201,47 @@ struct TStructOpsTypeTraits< FMoverAIInputs > : public TStructOpsTypeTraitsBase2
 {
 	enum
 	{
+		WithCopy = true
+	};
+};
+
+UENUM(BlueprintType)
+enum class EMoverLaunchVelocityMode : uint8
+{
+	Additive,
+	Override
+};
+
+USTRUCT(BlueprintType)
+struct FMoverLaunchInputs : public FMoverDataStructBase
+{
+	GENERATED_BODY()
+
+public:
+	// Launch velocity in cm/s
+	UPROPERTY(BlueprintReadWrite, Category = Mover, meta = (Units = "cm/s"))
+	FVector LaunchVelocity = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadWrite, Category = Mover)
+	EMoverLaunchVelocityMode Mode = EMoverLaunchVelocityMode::Additive;
+
+	UE_API virtual FMoverDataStructBase* Clone() const override;
+	UE_API virtual bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess) override;
+	virtual UScriptStruct* GetScriptStruct() const override { return StaticStruct(); }
+	UE_API virtual void ToString(FAnsiStringBuilderBase& Out) const override;
+	UE_API virtual bool ShouldReconcile(const FMoverDataStructBase& AuthorityState) const override;
+	UE_API virtual void Interpolate(const FMoverDataStructBase& From, const FMoverDataStructBase& To, float Pct) override;
+	UE_API virtual void Merge(const FMoverDataStructBase& From) override;
+};
+
+template<>
+struct TStructOpsTypeTraits< FMoverLaunchInputs > : public TStructOpsTypeTraitsBase2< FMoverLaunchInputs >
+{
+	enum
+	{
 		WithNetSerializer = true,
 		WithCopy = true
 	};
 };
+
+#undef UE_API

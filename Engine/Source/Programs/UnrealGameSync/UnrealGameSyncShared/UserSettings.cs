@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
+using EpicGames.Perforce;
 using Microsoft.Extensions.Logging;
 
 namespace UnrealGameSync
@@ -242,6 +243,12 @@ namespace UnrealGameSync
 		{
 			return ToConfigEntry();
 		}
+	}
+
+	public class SnapshotSettings
+	{
+		public string Runtime { get; set;  } = "";
+		public string Platform { get; set; } = "";
 	}
 
 	public class UserSelectedProjectSettings
@@ -536,6 +543,7 @@ namespace UnrealGameSync
 
 		// General settings
 		public UserSettingsVersion Version { get; set; } = UserSettingsVersion.Latest;
+		public bool GenerateProjectAfterSync { get; set; }
 		public bool BuildAfterSync { get; set; }
 		public bool RunAfterSync { get; set; }
 		public bool OpenSolutionAfterSync { get; set; }
@@ -555,9 +563,15 @@ namespace UnrealGameSync
 		public BuildConfig CompiledEditorBuildConfig { get; set; } // NB: This assumes not using precompiled editor. See CurrentBuildConfig.
 		public TabLabels TabLabels { get; set; }
 		public long NextLauncherVersionCheck { get; set; }
+		public ApplicationTheme? Theme { get; set; }
+		public Dictionary<string, string> ThemeList { get; init; }
 
 		// Precompiled binaries
 		public List<ArchiveSettings> Archives { get; init; } = new List<ArchiveSettings>();
+
+		public List<SnapshotSettings> Snapshots { get; init; } = new List<SnapshotSettings>();
+		public string SnapshotHost { get; set; } = "";
+		public string SnapshotNamespace { get; set; } = "";
 
 		// OIDC Settings
 		public Dictionary<string, string> ProviderToRefreshTokens { get; init; } = new Dictionary<string, string>();
@@ -588,7 +602,8 @@ namespace UnrealGameSync
 		readonly Dictionary<FileReference, UserProjectSettings> _projectKeyToSettings = new Dictionary<FileReference, UserProjectSettings>();
 
 		// Perforce settings
-		public PerforceSyncOptions SyncOptions => base.Global.Perforce;
+		public PerforceSyncOptions SyncOptions => Global.Perforce;
+		public ClientSubmitOptions ClientSubmitOptions { get; set; }
 
 		private List<UserSelectedProjectSettings> ReadProjectList(string settingName, string legacySettingName)
 		{
@@ -641,6 +656,8 @@ namespace UnrealGameSync
 				configFile.TryLoad(legacyFileName, logger);
 			}
 
+			ApplicationTheme.AddDefaultThemesToConfig(configFile);
+
 			GlobalSettings? coreSettingsData = null;
 			if (FileReference.Exists(coreFileName))
 			{
@@ -675,6 +692,7 @@ namespace UnrealGameSync
 
 			// General settings
 			Version = (UserSettingsVersion)_configFile.GetValue("General.Version", (int)UserSettingsVersion.Initial);
+			GenerateProjectAfterSync = (_configFile.GetValue("General.GenerateProjectAfterSync", "1") != "0");
 			BuildAfterSync = (_configFile.GetValue("General.BuildAfterSync", "1") != "0");
 			RunAfterSync = (_configFile.GetValue("General.RunAfterSync", "1") != "0");
 			bool syncPrecompiledEditor = (_configFile.GetValue("General.SyncPrecompiledEditor", "0") != "0");
@@ -694,6 +712,10 @@ namespace UnrealGameSync
 			AnnotateRobmergeChanges = _configFile.GetValue("General.AnnotateRobomerge", true);
 			ShowLocalTimes = _configFile.GetValue("General.ShowLocalTimes", false);
 			KeepInTray = _configFile.GetValue("General.KeepInTray", true);
+
+			string themeName = _configFile.GetValue("General.Theme", ApplicationTheme.DefaultThemeId);
+			Theme = ApplicationTheme.LoadThemeFromConfig(themeName, _configFile);
+			ThemeList = ApplicationTheme.GetThemeList(_configFile);
 
 			EnabledTools.Clear();
 			EnabledTools.UnionWith(_configFile.GetGuidValues("General.EnabledTools", Array.Empty<Guid>()));
@@ -730,6 +752,7 @@ namespace UnrealGameSync
 			OpenProjects = ReadProjectList("General.OpenProjects", "General.OpenProjectFileNames");
 			RecentProjects = ReadProjectList("General.RecentProjects", "General.OtherProjectFileNames");
 			SyncTypeId = _configFile.GetValue("General.SyncTypeID", "");
+			ClientSubmitOptions = _configFile.GetEnumValue("General.ClientSubmitOptions", ClientSubmitOptions.RevertUnchanged);
 			string? oldSyncTye = _configFile.GetValue("General.SyncType", null);
 			if (oldSyncTye != null)
 			{
@@ -916,6 +939,11 @@ namespace UnrealGameSync
 			}
 		}
 
+		public ApplicationTheme? LoadTheme(string themeId)
+		{
+			return ApplicationTheme.LoadThemeFromConfig(themeId, _configFile);
+		}
+
 		protected override void ImportWorkspaceState(DirectoryReference rootDir, string clientName, string branchPath, WorkspaceState currentWorkspace)
 		{
 			// Read the workspace settings
@@ -1061,6 +1089,7 @@ namespace UnrealGameSync
 			ConfigSection generalSection = _configFile.FindOrAddSection("General");
 			generalSection.Clear();
 			generalSection.SetValue("Version", (int)Version);
+			generalSection.SetValue("GenerateProjectAfterSync", GenerateProjectAfterSync);
 			generalSection.SetValue("BuildAfterSync", BuildAfterSync);
 			generalSection.SetValue("RunAfterSync", RunAfterSync);
 			generalSection.SetValue("OpenSolutionAfterSync", OpenSolutionAfterSync);
@@ -1080,7 +1109,9 @@ namespace UnrealGameSync
 			generalSection.SetValue("FilterIndex", FilterIndex);
 			generalSection.SetValues("RecentProjects", RecentProjects.Select(x => x.ToConfigEntry()).ToArray());
 			generalSection.SetValue("SyncTypeID", SyncTypeId);
+			generalSection.SetValue("ClientSubmitOptions", ClientSubmitOptions.ToString());
 			generalSection.SetValue("NextLauncherVersionCheck", NextLauncherVersionCheck);
+			generalSection.SetValue("Theme", Theme?.ThemeId ?? ApplicationTheme.DefaultThemeId);
 
 			// Build configuration
 			generalSection.SetValue("BuildConfig", CompiledEditorBuildConfig.ToString());

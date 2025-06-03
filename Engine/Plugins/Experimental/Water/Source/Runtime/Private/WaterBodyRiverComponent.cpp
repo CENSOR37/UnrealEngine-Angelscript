@@ -107,7 +107,7 @@ static void AddVerticesForRiverSplineStep(
 	const FVector Normal = FVector::CrossProduct(Tangent, Up).GetSafeNormal();
 	const FVector Pos = SplineComp->GetLocationAtDistanceAlongSpline(DistanceAlongSpline, ESplineCoordinateSpace::Local);
 
-	const float Key = SplineComp->SplineCurves.ReparamTable.Eval(DistanceAlongSpline, 0.f);
+	const float Key = SplineComp->GetInputKeyValueAtDistanceAlongSpline(DistanceAlongSpline);
 	const float HalfWidth = WaterSplineMetadata->RiverWidth.Eval(Key) / 2;
 	float Velocity = WaterSplineMetadata->WaterVelocityScalar.Eval(Key);
 
@@ -235,7 +235,7 @@ static void AddTerminalVerticesForRiverSpline(
 	const FVector Normal = FVector::CrossProduct(Tangent, Up).GetSafeNormal();
 	const FVector Pos = SplineComp->GetLocationAtDistanceAlongSpline(DistanceAlongSpline, ESplineCoordinateSpace::Local);
 	
-	const float Key = SplineComp->SplineCurves.ReparamTable.Eval(DistanceAlongSpline, 0.f);
+	const float Key = SplineComp->GetInputKeyValueAtDistanceAlongSpline(DistanceAlongSpline);
 	const float HalfWidth = WaterSplineMetadata->RiverWidth.Eval(Key) / 2;
 
 	const float DilationAmount = Component->ShapeDilation;
@@ -373,6 +373,34 @@ void UWaterBodyRiverComponent::SetLakeAndOceanTransitionMaterials(UMaterialInter
 	if (bUpdateInstances)
 	{
 		UpdateMaterialInstances();
+	}
+}
+
+float UWaterBodyRiverComponent::GetRiverWidthAtSplineInputKey(float InKey) const
+{
+	return WaterSplineMetadata ? WaterSplineMetadata->RiverWidth.Eval(InKey, 0.f) : 0.0f;
+}
+
+float UWaterBodyRiverComponent::GetRiverDepthAtSplineInputKey(float InKey) const
+{
+	return WaterSplineMetadata ? WaterSplineMetadata->Depth.Eval(InKey, 0.f) : 0.0f;
+}
+
+void UWaterBodyRiverComponent::SetRiverWidthAtSplineInputKey(float InKey, float InWidth)
+{
+	if (WaterSplineMetadata)
+	{
+		const int32 PointIndexForKey = WaterSplineMetadata->RiverWidth.GetPointIndexForInputValue(InKey);
+		WaterSplineMetadata->RiverWidth.Points[PointIndexForKey].OutVal = InWidth;
+	}
+}
+
+void UWaterBodyRiverComponent::SetRiverDepthAtSplineInputKey(float InKey, float InDepth)
+{
+	if (WaterSplineMetadata)
+	{
+		const int32 PointIndexForKey = WaterSplineMetadata->Depth.GetPointIndexForInputValue(InKey);
+		WaterSplineMetadata->Depth.Points[PointIndexForKey].OutVal = InDepth;
 	}
 }
 

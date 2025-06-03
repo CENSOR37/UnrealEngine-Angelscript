@@ -10,7 +10,6 @@
 #include "Debug/RootCameraDebugBlock.h"
 #include "Engine/Canvas.h"
 #include "Engine/World.h"
-#include "GameFramework/GameplayCameraSystemActor.h"
 #include "Trace/CameraSystemTraceProvider.h"
 
 #if UE_GAMEPLAY_CAMERAS_TRACE
@@ -54,13 +53,17 @@ void FCameraSystemRewindDebuggerExtension::Update(float DeltaTime, IRewindDebugg
 	if (FrameProvider.GetFrameFromTime(ETraceFrameType::TraceFrameType_Game, CurrentTraceTime, Frame))
 	{
 		const FCameraSystemTraceFrameData* FoundFrameData = nullptr;
+		const FCameraSystemDebugID WantedDebugID(GGameplayCamerasDebugSystemID);
 
 		const FCameraSystemTraceTimeline* CameraSystemTimeline = CameraSystemProvider->GetTimeline();
 		CameraSystemTimeline->EnumerateEvents(
 				Frame.StartTime, Frame.EndTime, 
-				[&FoundFrameData](double InStartTime, double InEndTime, uint32 InDepth, const FCameraSystemTraceFrameData& FrameData)  
+				[&FoundFrameData, WantedDebugID](double InStartTime, double InEndTime, uint32 InDepth, const FCameraSystemTraceFrameData& FrameData)  
 				{
-					FoundFrameData = &FrameData;
+					if (WantedDebugID.IsAny() || WantedDebugID.GetValue() == FrameData.CameraSystemID)
+					{
+						FoundFrameData = &FrameData;
+					}
 					return TraceServices::EEventEnumerate::Continue;
 				});
 
@@ -82,6 +85,16 @@ void FCameraSystemRewindDebuggerExtension::Update(float DeltaTime, IRewindDebugg
 void FCameraSystemRewindDebuggerExtension::RecordingStopped(IRewindDebugger* RewindDebugger)
 {
 	UE::Trace::ToggleChannel(*FCameraSystemTrace::ChannelName, false);
+}
+
+void FCameraSystemRewindDebuggerExtension::Clear(IRewindDebugger* RewindDebugger)
+{
+	EnsureDebugDrawDelegate(false);
+
+	VisualizedWorld = nullptr;
+
+	DebugBlockStorage.DestroyDebugBlocks(true);
+	RootDebugBlock = nullptr;
 }
 
 void FCameraSystemRewindDebuggerExtension::EnsureDebugDrawDelegate(bool bIsRegistered)

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "SceneView.h"
 #include "ShaderParameterMacros.h"
 #include "GlobalShader.h"
 #include "UnifiedBuffer.h"
@@ -48,6 +49,8 @@ struct FPackedView
 	FIntVector4	ViewRect;
 	FVector4f	ViewSizeAndInvSize;
 	FVector4f	ClipSpaceScaleOffset;
+	FVector4f   MaterialCacheUnwrapMinAndInvSize;
+	FVector4f   MaterialCachePageAdvanceAndInvCount;
 	FVector3f	PreViewTranslationHigh;
 	float		ViewOriginHighX;
 	FVector3f	PrevPreViewTranslationHigh;
@@ -64,7 +67,7 @@ struct FPackedView
 	FVector4f	TranslatedGlobalClipPlane;
 
 	FVector3f	PreViewTranslationLow;
-	float		CullingViewScreenMultiple;
+	float		CullingViewScreenMultipleSq;
 
 	FVector2f	LODScales;
 	uint32		InstanceOcclusionQueryMask;
@@ -77,8 +80,10 @@ struct FPackedView
 	FUintVector4	FirstPersonTransformRowsExceptRow2Z; // Packed into half floats
 	uint32			FirstPersonTransformRow2Z;
 	uint32			LightingChannelMask;
-	uint32			Padding0;
+	int32			SceneRendererPrimaryViewId; // The primary view ID either refers to this view itself, OR it refers (in the case of a secondsry, shadow view mostly) to the relevant primary view.
 	uint32			Padding1;
+	FVector2f		DynamicDepthCullRange;
+	uint32			Padding2[2];
 	
 
 	
@@ -101,10 +106,10 @@ public:
 	static FPackedViewArray* Create(FRDGBuilder& GraphBuilder, const FPackedView& View);
 
 	/** Creates a packed view array for an existing array. */
-	static FPackedViewArray* Create(FRDGBuilder& GraphBuilder, uint32 NumPrimaryViews, uint32 MaxNumMips, ArrayType&& Views);
+	static FPackedViewArray* Create(FRDGBuilder& GraphBuilder, uint32 NumViews, ArrayType&& Views);
 
 	/** Creates a packed view array by launching an RDG setup task. */
-	static FPackedViewArray* CreateWithSetupTask(FRDGBuilder& GraphBuilder, uint32 NumPrimaryViews, uint32 MaxNumMips, TaskLambdaType&& TaskLambda, UE::Tasks::FPipe* Pipe = nullptr, bool bExecuteInTask = true);
+	static FPackedViewArray* CreateWithSetupTask(FRDGBuilder& GraphBuilder, uint32 NumViews, TaskLambdaType&& TaskLambda, UE::Tasks::FPipe* Pipe = nullptr, bool bExecuteInTask = true);
 
 	/** Returns the view array, and will sync the setup task if one exists. */
 	const ArrayType& GetViews() const
@@ -114,14 +119,7 @@ public:
 		return Views;
 	}
 
-	// Number of total primary views (i.e. not including mip views).
-	const uint32 NumPrimaryViews;
-
-	// Number of total views including mip views.
 	const uint32 NumViews;
-
-	// Maximum number of mips across all views.
-	const uint32 MaxNumMips;
 
 	UE::Tasks::FTask GetSetupTask() const
 	{
@@ -129,10 +127,8 @@ public:
 	}
 
 private:
-	FPackedViewArray(uint32 InNumPrimaryViews, uint32 InMaxNumMips)
-		: NumPrimaryViews(InNumPrimaryViews)
-		, NumViews(InNumPrimaryViews * InMaxNumMips)
-		, MaxNumMips(InMaxNumMips)
+	FPackedViewArray(uint32 InNumViews)
+		: NumViews(InNumViews)
 	{}
 
 	// Packed views containing all expanded mips.
@@ -169,7 +165,7 @@ struct FPackedViewParams
 
 	bool bUseCullingViewOverrides = false;
 	FVector CullingViewOrigin = FVector::ZeroVector;
-	float CullingViewScreenMultiple = -1.0f;
+	float CullingViewScreenMultipleSq = 0.0f;
 	float CullingViewMinRadiusTestFactorSq = 0.0f;  // not used unless the flag NANITE_VIEW_MIN_SCREEN_RADIUS_CULL is set and support is compiled into the culling shader
 
 	FPlane GlobalClippingPlane = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -179,6 +175,12 @@ struct FPackedViewParams
 	uint32 InstanceOcclusionQueryMask = 0;
 	uint32 LightingChannelMask = 0b111; // All channels are visible by default
 	bool bUseLightingChannelMask = false;
+
+	int32 SceneRendererPrimaryViewId = -1;
+	// clip-space Far/Near extra culling range for dynamic geometry (for VSM)
+	// discards geometry that fails the culling test See FBoxCull::Frustum
+	// Defaults to (0.0f, FLT_MAX) which means no extra culling 
+	FVector2f DynamicDepthCullRange = FVector2f(0.0f, FLT_MAX);
 };
 
 // Helper function to setup the overrides for a culling view. 
@@ -248,9 +250,6 @@ public:
 	int32 PickingBufferNumPending = 0;
 	TArray<TUniquePtr<FRHIGPUBufferReadback>> PickingBuffers;
 
-	TRefCountPtr<FRDGPooledBuffer>	SplitWorkQueueBuffer;
-	TRefCountPtr<FRDGPooledBuffer>	OccludedPatchesBuffer;
-
 	FNodesAndClusterBatchesBuffer	MainAndPostNodesAndClusterBatchesBuffer;
 
 public:
@@ -297,8 +296,6 @@ extern TGlobalResource< FGlobalResources > GGlobalResources;
 } // namespace Nanite
 
 BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FNaniteShadingUniformParameters, )
-	SHADER_PARAMETER(float,			RayTracingCutError)
-
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer,		ClusterPageData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer,		VisibleClustersSWHW)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer,		HierarchyBuffer)
@@ -307,7 +304,6 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FNaniteShadingUniformParameters, )
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<UlongType>,		DbgBuffer64)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>,			DbgBuffer32)
 
-	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, RayTracingDataBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer,		ShadingBinData)
 
 	// Multi view
@@ -331,19 +327,16 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FNaniteRasterUniformParameters, )
 	SHADER_PARAMETER(uint32,		DebugFlags)
 END_SHADER_PARAMETER_STRUCT()
 
-extern TRDGUniformBufferRef<FNaniteRasterUniformParameters> CreateDebugNaniteRasterUniformBuffer(FRDGBuilder& GraphBuilder, uint32 InstanceSceneDataSOAStride);
+extern TRDGUniformBufferRef<FNaniteRasterUniformParameters> CreateDebugNaniteRasterUniformBuffer(FRDGBuilder& GraphBuilder);
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FNaniteRayTracingUniformParameters, )
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FNaniteRayTracingUniformParameters, RENDERER_API)
 	SHADER_PARAMETER(FIntVector4,	PageConstants)
 	SHADER_PARAMETER(uint32,		MaxNodes)
-	SHADER_PARAMETER(uint32,		MaxVisibleClusters)
-	SHADER_PARAMETER(uint32,		RenderFlags)
-	SHADER_PARAMETER(float,			RayTracingCutError)
 
-	SHADER_PARAMETER_SRV(ByteAddressBuffer, ClusterPageData)
-	SHADER_PARAMETER_SRV(ByteAddressBuffer, HierarchyBuffer)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, ClusterPageData)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, HierarchyBuffer)
 
-	SHADER_PARAMETER_SRV(StructuredBuffer<uint>, RayTracingDataBuffer)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, RayTracingDataBuffer)
 END_SHADER_PARAMETER_STRUCT()
 
 class FNaniteGlobalShader : public FGlobalShader
@@ -390,7 +383,7 @@ public:
 		const bool bPixelProgrammable = IsPixelProgrammable(MaterialParameters);
 		const bool bHasVertexUVs = bPixelProgrammable && (MaterialParameters.bHasVertexInterpolator || MaterialParameters.NumCustomizedUVs > 0);
 		const bool bHasTessellation = (!bHWRasterShader && MaterialParameters.bIsTessellationEnabled);
-		return MaterialParameters.bHasVertexPositionOffsetConnected || bHasVertexUVs || bHasTessellation;
+		return MaterialParameters.bHasVertexPositionOffsetConnected || bHasVertexUVs || bHasTessellation || MaterialParameters.bSupportsMaterialCache;
 	}
 
 	static bool IsVertexProgrammable(uint32 MaterialBitFlags)
@@ -538,6 +531,7 @@ struct FNaniteRasterPipeline
 	bool bPerPixelEval : 1 = false;
 	bool bSplineMesh : 1 = false;
 	bool bSkinnedMesh : 1 = false;
+	bool bVoxel : 1 = false;
 	bool bHasWPODistance : 1 = false;
 	bool bHasPixelDistance : 1 = false;
 	bool bHasDisplacementFadeOut : 1 = false;
@@ -594,11 +588,13 @@ struct FNaniteRasterMaterialCacheKey
 			uint32 bIsDepthOnly					: 1;
 			uint32 bIsTwoSided					: 1;
 			uint32 bCastShadow					: 1;
+			uint32 bVoxel						: 1;
 			uint32 bSplineMesh					: 1;
 			uint32 bSkinnedMesh					: 1;
 			uint32 bFixedDisplacementFallback	: 1;
-			uint32 bUseWorkGraph				: 1;
-			uint32 Unused						: 15;
+			uint32 bUseWorkGraphSW				: 1;
+			uint32 bUseWorkGraphHW				: 1;
+			uint32 Unused						: 13;
 		};
 
 		uint32 Packed = 0;
@@ -781,12 +777,14 @@ struct FNaniteShadingBin
 
 struct FNaniteBasePassData;
 struct FNaniteLumenCardData;
+struct FNaniteMaterialCacheData;
 class FMeshDrawShaderBindings;
 
 struct FNaniteShadingPipeline
 {
 	TPimplPtr<FNaniteBasePassData, EPimplPtrMode::DeepCopy> BasePassData;
 	TPimplPtr<FNaniteLumenCardData, EPimplPtrMode::DeepCopy> LumenCardData;
+	TPimplPtr<FNaniteMaterialCacheData, EPimplPtrMode::DeepCopy> MaterialCacheData;
 	TPimplPtr<FMeshDrawShaderBindings, EPimplPtrMode::DeepCopy> ShaderBindings;
 
 	const FMaterialRenderProxy* MaterialProxy = nullptr;

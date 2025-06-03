@@ -14,13 +14,9 @@ public class LiveLinkHubTarget : TargetRules
 	[CommandLine("-SingleModulePlatform")]
 	public bool bSingleModulePlatform = false;
 
-	// Whether to enable building Capture Manager plugin.
-	[CommandLine("-EnableCaptureManagerPlugin=")]
-	public bool bEnableCaptureManagerPlugin = false;
-
 	// Whether to enable building MetaHuman LiveLink plugin.
 	[CommandLine("-EnableMetaHumanLiveLinkPlugin=")]
-	public bool bEnableMetaHumanLiveLinkPlugin = false;
+	public bool bEnableMetaHumanLiveLinkPlugin = true;
 
 	public LiveLinkHubTarget(TargetInfo Target) : base(Target)
 	{
@@ -51,23 +47,23 @@ public class LiveLinkHubTarget : TargetRules
 			"ProceduralMeshComponent",
 			"PropertyAccessEditor",
 			"PythonScriptPlugin",
-			"StructUtils",
 			"UdpMessaging",
 			"CameraCalibrationCore",
 			"AppleARKitFaceSupport",
 			"XInputDevice",
 
-			"LiveLinkOpenVR",
-		});
+			"LiveLinkDevice",
 
-		if (bEnableCaptureManagerPlugin)
-		{
-			OptionalPlugins.AddRange(new string[]
-			{
-				"CaptureManagerApp",
-				"CaptureManagerCore"
-			});
-		}
+			"LiveLinkOpenVR",
+
+			"LiveLinkOpenTrackIO",
+			
+			"CaptureManagerApp",
+			"CaptureManagerDevices",
+			"MediaIOFramework",
+			"AjaMedia",
+			"BlackmagicMedia"
+		});
 
 		if (bEnableMetaHumanLiveLinkPlugin)
 		{

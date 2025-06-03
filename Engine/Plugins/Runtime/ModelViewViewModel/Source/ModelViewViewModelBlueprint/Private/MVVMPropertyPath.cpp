@@ -4,6 +4,8 @@
 #include "BlueprintCompilationManager.h"
 #include "Blueprint/WidgetTree.h"
 #include "Engine/Blueprint.h"
+#include "Extensions/UIComponentContainer.h"
+#include "IPlatformFilePak.h"
 #include "StructUtils/UserDefinedStruct.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/StructureEditorUtils.h"
@@ -11,6 +13,7 @@
 #include "MVVMBlueprintViewModelContext.h"
 #include "MVVMWidgetBlueprintExtension_View.h"
 #include "Types/MVVMFieldVariant.h"
+#include "UIComponentWidgetBlueprintExtension.h"
 #include "WidgetBlueprint.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MVVMPropertyPath)
@@ -253,19 +256,26 @@ TArray<FName> FMVVMBlueprintPropertyPath::GetFieldNames(const UClass* InSelfCont
 
 TArray<UE::MVVM::FMVVMConstFieldVariant> FMVVMBlueprintPropertyPath::GetFields(const UClass* InSelfContext) const
 {
-	TArray<UE::MVVM::FMVVMConstFieldVariant> Result;
-	Result.Reserve(Paths.Num());
-
-	for (const FMVVMBlueprintFieldPath& Path : Paths)
+	const UWidgetBlueprintGeneratedClass* WidgetBPG = Cast<UWidgetBlueprintGeneratedClass>(InSelfContext);
+	if (bIsComponent && WidgetBPG)
 	{
-		Result.Add(Path.GetField(InSelfContext));
+		return GetComponentFields(InSelfContext);
 	}
+	else
+	{
+		TArray<UE::MVVM::FMVVMConstFieldVariant> Result;
+		Result.Reserve(Paths.Num());
+		for (const FMVVMBlueprintFieldPath& Path : Paths)
+		{
+			Result.Add(Path.GetField(InSelfContext));
+		}
 
-	return Result;
+		return Result;
+	}
 }
 
 
-TArray<UE::MVVM::FMVVMConstFieldVariant> FMVVMBlueprintPropertyPath::GetCompleteFields(const UBlueprint* InSelfContext) const
+TArray<UE::MVVM::FMVVMConstFieldVariant> FMVVMBlueprintPropertyPath::GetCompleteFields(const UBlueprint* InSelfContext, bool bIsForDisplay) const
 {
 	TArray<UE::MVVM::FMVVMConstFieldVariant> Result;
 	Result.Reserve(Paths.Num() + 1);
@@ -294,9 +304,12 @@ TArray<UE::MVVM::FMVVMConstFieldVariant> FMVVMBlueprintPropertyPath::GetComplete
 	case EMVVMBlueprintFieldPathSource::SelfContext:
 		break;
 	case EMVVMBlueprintFieldPathSource::Widget:
-	{
-		FProperty* WidgetProperty = ContextClass->FindPropertyByName(GetWidgetName());
-		Result.Add(UE::MVVM::FMVVMConstFieldVariant(WidgetProperty));
+	{	
+		if (!bIsComponent || bIsForDisplay)
+		{
+			FProperty* WidgetProperty = ContextClass->FindPropertyByName(GetWidgetName());
+			Result.Add(UE::MVVM::FMVVMConstFieldVariant(WidgetProperty));
+		}
 		break;
 	}
 	default:
@@ -304,14 +317,97 @@ TArray<UE::MVVM::FMVVMConstFieldVariant> FMVVMBlueprintPropertyPath::GetComplete
 		break;
 	}
 
-	for (const FMVVMBlueprintFieldPath& Path : Paths)
+	if (bIsForDisplay)
 	{
-		Result.Add(Path.GetField(ContextClass));
+		for (const FMVVMBlueprintFieldPath& Path : Paths)
+		{
+			Result.Add(Path.GetField(ContextClass));
+		}
+	}
+	else
+	{
+		Result.Append(GetFields(ContextClass));
 	}
 
 	return Result;
 }
 
+TArray<UE::MVVM::FMVVMConstFieldVariant> FMVVMBlueprintPropertyPath::GetComponentFields(const UClass* InSelfContext) const
+{
+	TArray<UE::MVVM::FMVVMConstFieldVariant> Result;
+
+	if (!bIsComponent)
+	{
+		return Result;
+	}
+
+	const UWidgetBlueprint* WidgetBP = Cast<UWidgetBlueprint>(InSelfContext->ClassGeneratedBy);
+	if (!WidgetBP)
+	{
+		return Result;
+	}
+
+	const FObjectPropertyBase* WidgetProperty = nullptr;
+	if (GetSource(WidgetBP) == EMVVMBlueprintFieldPathSource::Widget)
+	{
+		if (UClass* GeneratedClass = WidgetBP->SkeletonGeneratedClass ? WidgetBP->SkeletonGeneratedClass : WidgetBP->GeneratedClass)
+		{
+			WidgetProperty = CastField<const FObjectPropertyBase>(GeneratedClass->FindPropertyByName(GetWidgetName()));
+		}
+	}
+
+	const FObjectPropertyBase* OwningWidget = WidgetProperty;
+
+	for (const FMVVMBlueprintFieldPath& Path : Paths)
+	{
+		if (const FProperty* PropertyPtr = Path.GetField(InSelfContext).GetProperty())
+		{
+			const FObjectPropertyBase* ObjectProperty = CastField<const FObjectPropertyBase>(PropertyPtr);
+			if (!ObjectProperty)
+			{
+				Result.Add(Path.GetField(InSelfContext));
+				continue;
+			}
+
+			if (ObjectProperty->PropertyClass->IsChildOf(UWidget::StaticClass()))
+			{
+				OwningWidget = ObjectProperty;
+			}
+			else if (ObjectProperty->PropertyClass->IsChildOf(UUIComponent::StaticClass()))
+			{
+				if (!OwningWidget)
+				{
+					Result.Add(Path.GetField(InSelfContext));
+					continue;
+				}
+
+				if (UWidgetBlueprintGeneratedClass* OwnerWidgetBlueprintGeneratedClass = Cast<UWidgetBlueprintGeneratedClass>(ObjectProperty->GetOwnerClass()))
+				{
+					UWidgetBlueprint* OwnerWidgetBlueprint = Cast<UWidgetBlueprint>(OwnerWidgetBlueprintGeneratedClass->ClassGeneratedBy);
+					if (UUIComponentWidgetBlueprintExtension* ComponentWidgetBlueprintExtension = UWidgetBlueprintExtension::GetExtension<UUIComponentWidgetBlueprintExtension>(OwnerWidgetBlueprint))
+					{
+						if (UWidget* Widget = OwnerWidgetBlueprint->WidgetTree->FindWidget(OwningWidget->GetFName()))
+						{
+							TArray<UUIComponent*> ComponentsList = ComponentWidgetBlueprintExtension->GetComponentsFor(Widget);
+							for (UUIComponent* Component : ComponentsList)
+							{
+								const FName ComponentPropertyName = UUIComponentContainer::GetPropertyNameForComponent(Component, Widget->GetFName());
+								if (Result.Num() > 0 && ObjectProperty->PropertyClass == Component->GetClass() && ObjectProperty->GetFName() == ComponentPropertyName)
+								{
+									Result.Pop();
+									continue;
+								}
+							}
+						}
+					}	
+				}
+			}
+		}					
+		Result.Add(Path.GetField(InSelfContext));		
+	}
+
+	return Result;
+}
 
 FString FMVVMBlueprintPropertyPath::GetPropertyPath(const UClass* InSelfContext) const
 {
@@ -344,6 +440,28 @@ bool FMVVMBlueprintPropertyPath::HasFieldInLocalScope() const
 
 namespace UE::MVVM::Private
 {
+UMVVMBlueprintView* GetView(const UBlueprint* Blueprint)
+{
+	const TObjectPtr<UBlueprintExtension>* ExtensionViewPtr = Blueprint->GetExtensions().FindByPredicate([](const UBlueprintExtension* Other)
+	{
+		return Other && Other->GetClass() == UMVVMWidgetBlueprintExtension_View::StaticClass();
+	});
+	if (ExtensionViewPtr && IsValid(*ExtensionViewPtr))
+	{
+		return CastChecked<UMVVMWidgetBlueprintExtension_View>(*ExtensionViewPtr)->GetBlueprintView();
+	}
+	return nullptr;
+}
+
+
+FName GetViewModelName(const UBlueprint* Blueprint, FGuid Id)
+{
+	UMVVMBlueprintView* BlueprintView = GetView(Blueprint);
+	const FMVVMBlueprintViewModelContext* ViewModel = BlueprintView ? BlueprintView->FindViewModel(Id) : nullptr;
+	return ViewModel ? ViewModel->GetViewModelName() : NAME_None;
+}
+
+
 FText GetWidgetDisplayName(const UWidgetBlueprint* WidgetBlueprint, FName WidgetName, bool bUseDisplayName, bool bIncludeMetaData)
 {
 	if (!bUseDisplayName && !bIncludeMetaData)
@@ -390,8 +508,107 @@ FText GetRootName(const UWidgetBlueprint* WidgetBlueprint, const FMVVMBlueprintP
 
 	return FText::GetEmpty();
 }
+	
+const UStruct* GetMostUpToDateStruct(const UStruct* Struct)
+{
+#if WITH_EDITOR
+	if (const UClass* Class = Cast<UClass>(Struct))
+	{
+		return FBlueprintEditorUtils::GetMostUpToDateClass(Class);
+	}
+	return Struct;
+#else
+	return Struct;
+#endif
+}
 }//namespace
 
+
+bool FMVVMBlueprintPropertyPath::OnFieldRenamed(const UBlueprint* InContext, UClass* FieldOwnerClass, FName OldObjectName, FName NewObjectName)
+{
+	bool bFoundRenamedField = false;
+	if (InContext != nullptr)
+	{
+		const EMVVMBlueprintFieldPathSource PathSource = GetSource(InContext);
+		const UClass* SelfContext = InContext->GeneratedClass;
+		
+		if (SelfContext == FieldOwnerClass)
+		{
+			if (PathSource == EMVVMBlueprintFieldPathSource::Widget && GetWidgetName() == OldObjectName)
+			{
+				SetWidgetName(NewObjectName);
+				bFoundRenamedField = true;
+			}
+			// Checking against NewObjectName since the viewmodel would have already updated its name
+			else if (PathSource == EMVVMBlueprintFieldPathSource::ViewModel && UE::MVVM::Private::GetViewModelName(InContext, GetViewModelId()) == NewObjectName)
+			{
+				// Nothing to rename since we reference the VM by ID, but the path does contain the renamed field
+				bFoundRenamedField = true;
+			}
+		}
+
+		const UStruct* OwnerStruct = nullptr;
+
+		if (PathSource == EMVVMBlueprintFieldPathSource::SelfContext)
+		{
+			OwnerStruct = SelfContext;
+		}
+		else if (PathSource == EMVVMBlueprintFieldPathSource::ViewModel || PathSource == EMVVMBlueprintFieldPathSource::Widget)
+		{
+			const FName OwnerName = (PathSource == EMVVMBlueprintFieldPathSource::ViewModel) ? UE::MVVM::Private::GetViewModelName(InContext, GetViewModelId()) : GetWidgetName();
+			const FProperty* OwnerProperty = FBlueprintEditorUtils::GetMostUpToDateClass(SelfContext)->FindPropertyByName(OwnerName);
+			if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(OwnerProperty))
+			{
+				OwnerStruct = ObjectProperty->PropertyClass;
+			}
+			else if (const FStructProperty* StructProperty = CastField<FStructProperty>(OwnerProperty))
+			{
+				OwnerStruct = StructProperty->Struct;
+			}
+		}
+
+		// Check the path components for the renamed field
+		for (FMVVMBlueprintFieldPath& Path : Paths)
+		{
+			if (bFoundRenamedField)
+			{
+				if (!Path.IsFieldSelfContext() && OwnerStruct)
+				{
+					// We need to update the stored parent in the path in case the parent changed type
+					FProperty* UpdatedProperty = OwnerStruct->FindPropertyByName(Path.GetFieldName(nullptr));
+					if (ensure(UpdatedProperty))
+					{
+						Path = { InContext, UE::MVVM::FMVVMConstFieldVariant(UpdatedProperty) };
+					}
+				}
+				
+				break;
+			}
+
+			if (OwnerStruct)
+			{
+				const UStruct* UpToDateStruct = UE::MVVM::Private::GetMostUpToDateStruct(OwnerStruct);
+				const FProperty* OwnerProperty = UpToDateStruct->FindPropertyByName(Path.GetFieldName(SelfContext));
+				if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(OwnerProperty))
+				{
+					OwnerStruct = ObjectProperty->PropertyClass;
+				}
+				else if (const FStructProperty* StructProperty = CastField<FStructProperty>(OwnerProperty))
+				{
+					OwnerStruct = StructProperty->Struct;
+				}
+			}
+			
+			if (Path.GetParentClass(SelfContext) == FieldOwnerClass && Path.GetFieldName(SelfContext) == OldObjectName)
+			{
+				Path.SetMemberName(NewObjectName);
+				bFoundRenamedField = true;
+			}
+		}
+	}
+
+	return bFoundRenamedField;
+}
 
 FText FMVVMBlueprintPropertyPath::ToText(const UWidgetBlueprint* WidgetBlueprint, bool bUseDisplayName) const
 {

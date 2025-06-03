@@ -6,6 +6,7 @@
 #include "ContextObjectStore.h"
 #include "InteractiveToolManager.h"
 #include "StateTreeEditorCommands.h"
+#include "StateTreeEditorWorkspaceTabHost.h"
 #include "Blueprint/StateTreeConditionBlueprintBase.h"
 #include "Blueprint/StateTreeConsiderationBlueprintBase.h"
 #include "Blueprint/StateTreeNodeBlueprintBase.h"
@@ -14,6 +15,7 @@
 #include "ClassViewerFilter.h"
 #include "ContentBrowserModule.h"
 #include "EditorModeManager.h"
+#include "FindTools/SStateTreeFind.h"
 #include "IContentBrowserSingleton.h"
 #include "SStateTreeOutliner.h"
 #include "StateTreeEditingSubsystem.h"
@@ -24,6 +26,7 @@
 #include "Toolkits/AssetEditorModeUILayer.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
 #include "Widgets/Docking/SDockTab.h"
+#include "Widgets/SPropertyBindingView.h"
 #include "ToolMenus.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Framework/Application/SlateApplication.h"
@@ -32,100 +35,59 @@
 
 #define LOCTEXT_NAMESPACE "StateTreeModeToolkit"
 
-const FName FStateTreeEditorModeToolkit::StateTreeOutlinerTabId(TEXT("StateTreeEditor_StateTreeOutliner"));		
-const FName FStateTreeEditorModeToolkit::StateTreeStatisticsTabId(TEXT("StateTreeEditor_StateTreeStatistics"));
-#if WITH_STATETREE_TRACE_DEBUGGER
-const FName FStateTreeEditorModeToolkit::DebuggerTabId(TEXT("StateTreeEditor_Debugger"));
-#endif // WITH_STATETREE_TRACE_DEBUGGER
-
-FStateTreeEditorModeToolkit::FStateTreeEditorModeToolkit(UStateTreeEditorMode* InEditorMode) : WeakEditorMode(InEditorMode)
+FStateTreeEditorModeToolkit::FStateTreeEditorModeToolkit(UStateTreeEditorMode* InEditorMode)
+	: WeakEditorMode(InEditorMode)
 {
 }
 
 void FStateTreeEditorModeToolkit::RequestModeUITabs()
 {
-	FModeToolkit::RequestModeUITabs();
-	
+	using namespace UE::StateTreeEditor;
+	TSharedPtr<FWorkspaceTabHost> TabHost = EditorHost->GetTabHost();
+	check(TabHost);
+
+	if (EditorHost->CanToolkitSpawnWorkspaceTab())
+	{
+		FModeToolkit::RequestModeUITabs();
+	}
+
 	if (ModeUILayer.IsValid())
 	{
-		TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
-		TSharedPtr<FWorkspaceItem> MenuGroup = ModeUILayerPtr->GetModeMenuCategory();		
-		if(!MenuGroup)
-		{ 
-			return;
+		if (EditorHost && EditorHost->CanToolkitSpawnWorkspaceTab())
+		{
+			TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
+			TSharedPtr<FWorkspaceItem> MenuGroup = ModeUILayerPtr->GetModeMenuCategory();
+			if(!MenuGroup)
+			{ 
+				return;
+			}
+
+			for (const FMinorWorkspaceTabConfig& Config : TabHost->GetTabConfigs())
+			{
+				FMinorTabConfig TabInfo;
+				TabInfo.TabId = Config.ID;
+				TabInfo.TabLabel = Config.Label;
+				TabInfo.TabTooltip = Config.Tooltip;
+				TabInfo.TabIcon = Config.Icon;
+				TabInfo.WorkspaceGroup = MenuGroup;
+				TabInfo.OnSpawnTab = TabHost->CreateSpawnDelegate(Config.ID);
+				ModeUILayerPtr->SetModePanelInfo(Config.UISystemID, TabInfo);
+			}
 		}
 
-		FMinorTabConfig OutlinerTabInfo;
-		OutlinerTabInfo.OnSpawnTab = FOnSpawnTab::CreateLambda([this](const FSpawnTabArgs& Args)-> TSharedRef<SDockTab>
+		for (const FSpawnedWorkspaceTab& SpawnedTab : TabHost->GetSpawnedTabs())
 		{
-			ensure(Args.GetTabId() == UAssetEditorUISubsystem::TopLeftTabID);
-			TSharedRef<SDockTab> Tab = SNew(SDockTab)
-			.Label(LOCTEXT("StateTreeOutlinerTab", "Outliner"))
-			.TabColorScale(GetTabColorScale());
-
-			WeakOutlinerTab = Tab;
-			UpdateStateTreeOutliner();
-
-			return Tab;
-		});
-		OutlinerTabInfo.TabLabel = LOCTEXT("StateTreeOutlinerTab", "Outliner");
-		
-		OutlinerTabInfo.TabId = StateTreeOutlinerTabId;
-		OutlinerTabInfo.TabIcon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Outliner");
-		OutlinerTabInfo.WorkspaceGroup = MenuGroup;
-		ModeUILayerPtr->SetModePanelInfo(UAssetEditorUISubsystem::TopLeftTabID, OutlinerTabInfo);
-		
-		FMinorTabConfig StatisticsTabInfo;
-		StatisticsTabInfo.OnSpawnTab = FOnSpawnTab::CreateLambda([this](const FSpawnTabArgs& Args)-> TSharedRef<SDockTab>
-		{
-			ensure(Args.GetTabId() == UAssetEditorUISubsystem::BottomRightTabID);
-			return SNew(SDockTab)
-			.Label(LOCTEXT("StatisticsTitle", "StateTree Statistics"))
-			[
-				SNew(SMultiLineEditableTextBox)
-				.Padding(10.0f)
-				.Style(FAppStyle::Get(), "Log.TextBox")
-				.Font(FCoreStyle::GetDefaultFontStyle("Mono", 9))
-				.ForegroundColor(FLinearColor::Gray)
-				.IsReadOnly(true)
-				.Text(this, &FStateTreeEditorModeToolkit::GetStatisticsText)
-			];
-		});
-		StatisticsTabInfo.TabLabel = LOCTEXT("StatisticsTitle", "StateTree Statistics");
-		StatisticsTabInfo.TabIcon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "AssetEditor.ToggleStats");	
-		StatisticsTabInfo.TabId = StateTreeStatisticsTabId;
-		StatisticsTabInfo.WorkspaceGroup = MenuGroup;	
-		
-		ModeUILayerPtr->SetModePanelInfo(UAssetEditorUISubsystem::BottomRightTabID, StatisticsTabInfo);
-
-
-#if WITH_STATETREE_TRACE_DEBUGGER
-		FMinorTabConfig DebuggerTabInfo;
-		DebuggerTabInfo.OnSpawnTab = FOnSpawnTab::CreateLambda([this](const FSpawnTabArgs& Args)-> TSharedRef<SDockTab>
-		{
-			ensure(Args.GetTabId() == UAssetEditorUISubsystem::TopRightTabID);
-			TSharedRef<SDockTab> Tab = SNew(SDockTab)
-			.Label(LOCTEXT("DebuggerTitle", "Debugger"))
-			.TabColorScale(GetTabColorScale());
-
-			WeakDebuggerTab = Tab;
-			UpdateDebuggerView();
-
-			return Tab;
-		});
-		DebuggerTabInfo.TabLabel = LOCTEXT("DebuggerTab", "Debugger");		
-		DebuggerTabInfo.TabId = DebuggerTabId;
-		DebuggerTabInfo.TabIcon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Debug");
-		DebuggerTabInfo.WorkspaceGroup = MenuGroup;
-		ModeUILayerPtr->SetModePanelInfo(UAssetEditorUISubsystem::TopRightTabID, DebuggerTabInfo);
-#endif // WITH_STATETREE_TRACE_DEBUGGER
+			HandleTabSpawned(SpawnedTab);
+		}
+		TabHost->OnTabSpawned.AddSP(this, &FStateTreeEditorModeToolkit::HandleTabSpawned);
+		TabHost->OnTabClosed.AddSP(this, &FStateTreeEditorModeToolkit::HandleTabClosed);
 	}
 }
 
 void FStateTreeEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolkitHost, TWeakObjectPtr<UEdMode> InOwningMode)
 {
 	FModeToolkit::Init(InitToolkitHost, InOwningMode);
-	
+
 	if (UContextObjectStore* ContextObjectStore = InOwningMode->GetToolManager()->GetContextObjectStore())
 	{
 		if (UStateTreeEditorContext* Context = ContextObjectStore->FindContext<UStateTreeEditorContext>())
@@ -133,16 +95,88 @@ void FStateTreeEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolk
 			EditorHost = Context->EditorHostInterface;
 		}
 	}
-	
 }
 
 void FStateTreeEditorModeToolkit::InvokeUI()
 {
-	if (ModeUILayer.IsValid())
+	if (ModeUILayer.IsValid() && EditorHost && EditorHost->CanToolkitSpawnWorkspaceTab())
 	{
 		TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
 		ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::TopLeftTabID);
 		ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::BottomRightTabID);
+	}
+}
+
+void FStateTreeEditorModeToolkit::HandleTabSpawned(UE::StateTreeEditor::FSpawnedWorkspaceTab SpawnedTab)
+{
+	if (SpawnedTab.TabID == UE::StateTreeEditor::FWorkspaceTabHost::BindingTabId)
+	{
+		if (TSharedPtr<SDockTab> DockTab = SpawnedTab.DockTab.Pin())
+		{
+			const UStateTreeEditorData* EditorData = nullptr;
+			if (UStateTreeEditorMode* EditorMode = WeakEditorMode.Get())
+			{
+				if (UStateTree* StateTree = EditorMode->GetStateTree())
+				{
+					if (UStateTreeEditingSubsystem* Subsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+					{
+						EditorData = Subsystem->FindOrAddViewModel(StateTree)->GetStateTreeEditorData();
+					}
+				}
+			}
+
+			DockTab->SetContent(
+				SNew(UE::PropertyBinding::SBindingView)
+				.GetBindingCollection(this, &FStateTreeEditorModeToolkit::GetBindingCollection)
+				.CollectionOwner(TScriptInterface<const IPropertyBindingBindingCollectionOwner>(EditorData))
+			);
+		}
+	}
+	else if (SpawnedTab.TabID == UE::StateTreeEditor::FWorkspaceTabHost::OutlinerTabId)
+	{
+		WeakOutlinerTab = SpawnedTab.DockTab;
+		UpdateStateTreeOutliner();
+	}
+	else if (SpawnedTab.TabID == UE::StateTreeEditor::FWorkspaceTabHost::SearchTabId)
+	{
+		if (TSharedPtr<SDockTab> DockTab = SpawnedTab.DockTab.Pin())
+		{
+			DockTab->SetContent(
+				SNew(UE::StateTreeEditor::SFindInAsset, EditorHost)
+				.bShowSearchBar(true)
+			);
+		}
+	}
+	else if (SpawnedTab.TabID == UE::StateTreeEditor::FWorkspaceTabHost::StatisticsTabId)
+	{
+		if (TSharedPtr<SDockTab> DockTab = SpawnedTab.DockTab.Pin())
+		{
+			DockTab->SetContent(
+				SNew(SMultiLineEditableTextBox)
+				.Padding(10.0f)
+				.Style(FAppStyle::Get(), "Log.TextBox")
+				.Font(FCoreStyle::GetDefaultFontStyle("Mono", 9))
+				.ForegroundColor(FLinearColor::Gray)
+				.IsReadOnly(true)
+				.Text(this, &FStateTreeEditorModeToolkit::GetStatisticsText)
+			);
+		}
+	}
+	else if (SpawnedTab.TabID == UE::StateTreeEditor::FWorkspaceTabHost::DebuggerTabId)
+	{
+#if WITH_STATETREE_TRACE_DEBUGGER
+		WeakDebuggerTab = SpawnedTab.DockTab;
+		UpdateDebuggerView();
+#endif // WITH_STATETREE_TRACE_DEBUGGER
+	}
+}
+
+void FStateTreeEditorModeToolkit::HandleTabClosed(UE::StateTreeEditor::FSpawnedWorkspaceTab SpawnedTab)
+{
+	if (TSharedPtr<SDockTab> DockTab = WeakDebuggerTab.Pin())
+	{
+		// Destroy the inner widget.
+		DockTab->SetContent(SNullWidget::NullWidget);
 	}
 }
 
@@ -164,24 +198,25 @@ FSlateIcon FStateTreeEditorModeToolkit::GetCompileStatusImage() const
 	static const FName CompileStatusError("Blueprint.CompileStatus.Overlay.Error");
 	static const FName CompileStatusGood("Blueprint.CompileStatus.Overlay.Good");
 
-	UStateTree* StateTree = WeakEditorMode.Pin()->GetStateTree();
-	UStateTreeEditorMode* SharedEditorMode = WeakEditorMode.Get();
-	
-	if (StateTree && SharedEditorMode)
+	if (UStateTreeEditorMode* EditorMode = WeakEditorMode.Get())
 	{
-		const bool bCompiledDataResetDuringLoad = StateTree->LastCompiledEditorDataHash == SharedEditorMode->EditorDataHash && !StateTree->IsReadyToRun();
+		UStateTree* StateTree = EditorMode->GetStateTree();
+		if (StateTree)
+		{
+			const bool bCompiledDataResetDuringLoad = StateTree->LastCompiledEditorDataHash == EditorMode->EditorDataHash && !StateTree->IsReadyToRun();
 
-		if (!SharedEditorMode->bLastCompileSucceeded || bCompiledDataResetDuringLoad)
-		{
-			return FSlateIcon(FAppStyle::GetAppStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusError);
+			if (!EditorMode->bLastCompileSucceeded || bCompiledDataResetDuringLoad)
+			{
+				return FSlateIcon(FAppStyle::GetAppStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusError);
+			}
+
+			if (StateTree->LastCompiledEditorDataHash != EditorMode->EditorDataHash)
+			{
+				return FSlateIcon(FAppStyle::GetAppStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusUnknown);
+			}
+
+			return FSlateIcon(FAppStyle::GetAppStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusGood);
 		}
-	
-		if (StateTree->LastCompiledEditorDataHash != SharedEditorMode->EditorDataHash)
-		{
-			return FSlateIcon(FAppStyle::GetAppStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusUnknown);
-		}
-	
-		return FSlateIcon(FAppStyle::GetAppStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusGood);
 	}
 	
 	return FSlateIcon(FAppStyle::GetAppStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusUnknown);
@@ -283,7 +318,25 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 		{
 			InSection.AddEntry(FToolMenuEntry::InitComboButton(
 				 "CreateNewTaskComboButton",
-				 FUIAction(),
+				 FUIAction(FExecuteAction(), FCanExecuteAction(), FIsActionChecked(),
+				 	FIsActionButtonVisible::CreateLambda([ToolkitContextObject, GetToolkitFromAssetEditorContext]() -> bool
+					{
+				 		if(TSharedPtr<FStateTreeEditorModeToolkit> SharedToolkit = GetToolkitFromAssetEditorContext(ToolkitContextObject))
+					 	{
+							 if(UStateTree* StateTree = SharedToolkit->EditorHost->GetStateTree())
+							 {
+								 if (const UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData))
+								 {
+									 if (const UStateTreeSchema* Schema = EditorData->Schema.Get())
+									 {
+										 return Schema->IsClassAllowed(UStateTreeTaskBlueprintBase::StaticClass());
+									 }
+								 }
+							 }
+						}
+					 	
+						return false;
+					})),
 				 FOnGetContent::CreateLambda([ToolkitContextObject, GetToolkitFromAssetEditorContext]() -> TSharedRef<SWidget>
 				 {
 				 	if(TSharedPtr<FStateTreeEditorModeToolkit> SharedToolkit = GetToolkitFromAssetEditorContext(ToolkitContextObject))
@@ -300,7 +353,25 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 				
 			InSection.AddEntry(FToolMenuEntry::InitComboButton(
 				 "CreateNewConditionComboButton",
-				 FUIAction(),
+				 FUIAction(FExecuteAction(), FCanExecuteAction(), FIsActionChecked(),
+					 FIsActionButtonVisible::CreateLambda([ToolkitContextObject, GetToolkitFromAssetEditorContext]() -> bool
+					{
+						if(TSharedPtr<FStateTreeEditorModeToolkit> SharedToolkit = GetToolkitFromAssetEditorContext(ToolkitContextObject))
+						{
+							if(UStateTree* StateTree = SharedToolkit->EditorHost->GetStateTree())
+							{
+								if (const UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData))
+								{
+									if (const UStateTreeSchema* Schema = EditorData->Schema.Get())
+									{
+										return Schema->IsClassAllowed(UStateTreeConditionBlueprintBase::StaticClass());
+									}
+								}
+							}
+						}
+				 		
+						return false;
+					})),
 				FOnGetContent::CreateLambda([ToolkitContextObject, GetToolkitFromAssetEditorContext]() -> TSharedRef<SWidget>
 				{
 					if(TSharedPtr<FStateTreeEditorModeToolkit> SharedToolkit = GetToolkitFromAssetEditorContext(ToolkitContextObject))
@@ -317,7 +388,25 @@ void FStateTreeEditorModeToolkit::ExtendSecondaryModeToolbar(UToolMenu* ToolBar)
 				
 			 InSection.AddEntry(FToolMenuEntry::InitComboButton(
 				 "CreateNewConsiderationComboButton",
-				 FUIAction(),
+				 FUIAction(FExecuteAction(), FCanExecuteAction(), FIsActionChecked(),
+					 FIsActionButtonVisible::CreateLambda([ToolkitContextObject, GetToolkitFromAssetEditorContext]() -> bool
+					{
+					 	if(TSharedPtr<FStateTreeEditorModeToolkit> SharedToolkit = GetToolkitFromAssetEditorContext(ToolkitContextObject))
+					 	{
+							 if(UStateTree* StateTree = SharedToolkit->EditorHost->GetStateTree())
+							 {
+								 if (const UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData))
+								 {
+									 if (const UStateTreeSchema* Schema = EditorData->Schema.Get())
+									 {
+										 return Schema->IsClassAllowed(UStateTreeConsiderationBlueprintBase::StaticClass());
+									 }
+								 }
+							 }
+						}
+					 	
+						return false;
+					})),
 				 FOnGetContent::CreateLambda([ToolkitContextObject, GetToolkitFromAssetEditorContext]() -> TSharedRef<SWidget>
 				{
 				 	if(TSharedPtr<FStateTreeEditorModeToolkit> SharedToolkit = GetToolkitFromAssetEditorContext(ToolkitContextObject))
@@ -430,56 +519,67 @@ void FStateTreeEditorModeToolkit::OnNodeBPBaseClassPicked(UClass* NodeClass) con
 {
 	check(NodeClass);
 
-	UStateTree* StateTree = WeakEditorMode->GetStateTree();
-    if (!StateTree)
-    {
-    	return;
-    }
+	UStateTreeEditorMode* EditorMode = WeakEditorMode.Get();
+	if (EditorMode == nullptr)
+	{
+		return;
+	}
+	UStateTree* StateTree = EditorMode->GetStateTree();
+	if (StateTree == nullptr)
+	{
+		return;
+	}
 
-    const FString ClassName = FBlueprintEditorUtils::GetClassNameWithoutSuffix(NodeClass);
-    const FString PathName = FPaths::GetPath(StateTree->GetOutermost()->GetPathName());
+	const FString ClassName = FBlueprintEditorUtils::GetClassNameWithoutSuffix(NodeClass);
+	const FString PathName = FPaths::GetPath(StateTree->GetOutermost()->GetPathName());
 
-    // Now that we've generated some reasonable default locations/names for the package, allow the user to have the final say
-    // before we create the package and initialize the blueprint inside of it.
-    FSaveAssetDialogConfig SaveAssetDialogConfig;
-    SaveAssetDialogConfig.DialogTitleOverride = LOCTEXT("SaveAssetDialogTitle", "Save Asset As");
-    SaveAssetDialogConfig.DefaultPath = PathName;
-    SaveAssetDialogConfig.DefaultAssetName = ClassName + TEXT("_New");
-    SaveAssetDialogConfig.ExistingAssetPolicy = ESaveAssetDialogExistingAssetPolicy::Disallow;
+	// Now that we've generated some reasonable default locations/names for the package, allow the user to have the final say
+	// before we create the package and initialize the blueprint inside of it.
+	FSaveAssetDialogConfig SaveAssetDialogConfig;
+	SaveAssetDialogConfig.DialogTitleOverride = LOCTEXT("SaveAssetDialogTitle", "Save Asset As");
+	SaveAssetDialogConfig.DefaultPath = PathName;
+	SaveAssetDialogConfig.DefaultAssetName = ClassName + TEXT("_New");
+	SaveAssetDialogConfig.ExistingAssetPolicy = ESaveAssetDialogExistingAssetPolicy::Disallow;
 
-    const FContentBrowserModule& ContentBrowserModule = FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser");
-    const FString SaveObjectPath = ContentBrowserModule.Get().CreateModalSaveAssetDialog(SaveAssetDialogConfig);
-    if (!SaveObjectPath.IsEmpty())
-    {
-    	const FString SavePackageName = FPackageName::ObjectPathToPackageName(SaveObjectPath);
-    	const FString SavePackagePath = FPaths::GetPath(SavePackageName);
-    	const FString SaveAssetName = FPaths::GetBaseFilename(SavePackageName);
+	const FContentBrowserModule& ContentBrowserModule = FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser");
+	const FString SaveObjectPath = ContentBrowserModule.Get().CreateModalSaveAssetDialog(SaveAssetDialogConfig);
+	if (!SaveObjectPath.IsEmpty())
+	{
+		const FString SavePackageName = FPackageName::ObjectPathToPackageName(SaveObjectPath);
+		const FString SavePackagePath = FPaths::GetPath(SavePackageName);
+		const FString SaveAssetName = FPaths::GetBaseFilename(SavePackageName);
 
-    	if (UPackage* Package = CreatePackage(*SavePackageName))
-    	{
-    		// Create and init a new Blueprint
-    		if (UBlueprint* NewBP = FKismetEditorUtilities::CreateBlueprint(NodeClass, Package, FName(*SaveAssetName), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass()))
-    		{
-    			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(NewBP);
+		if (UPackage* Package = CreatePackage(*SavePackageName))
+		{
+			// Create and init a new Blueprint
+			if (UBlueprint* NewBP = FKismetEditorUtilities::CreateBlueprint(NodeClass, Package, FName(*SaveAssetName), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass()))
+			{
+				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(NewBP);
 
-    			// Notify the asset registry
-    			FAssetRegistryModule::AssetCreated(NewBP);
+				// Notify the asset registry
+				FAssetRegistryModule::AssetCreated(NewBP);
 
-    			Package->MarkPackageDirty();
-    		}
-    	}
-    }
+				Package->MarkPackageDirty();
+			}
+		}
+	}
 
-    FSlateApplication::Get().DismissAllMenus();
+	FSlateApplication::Get().DismissAllMenus();
 }
 
 FText FStateTreeEditorModeToolkit::GetStatisticsText() const
 {
-	UStateTree* StateTree = WeakEditorMode->GetStateTree(); 
-	if (!StateTree)
-   {
-	return FText::GetEmpty();
-   }
+	UStateTreeEditorMode* EditorMode = WeakEditorMode.Get();
+	if (EditorMode == nullptr)
+	{
+		return FText::GetEmpty();
+	}
+
+	UStateTree* StateTree = EditorMode->GetStateTree();
+	if (StateTree == nullptr)
+	{
+		return FText::GetEmpty();
+	}
 
 
    TArray<FStateTreeMemoryUsage> MemoryUsages = StateTree->CalculateEstimatedMemoryUsage();
@@ -489,7 +589,6 @@ FText FStateTreeEditorModeToolkit::GetStatisticsText() const
    }
 
 	TArray<FText> Rows;
-
 	for (const FStateTreeMemoryUsage& Usage : MemoryUsages)
 	{
 		const FText SizeText = FText::AsMemory(Usage.EstimatedMemoryUsage);
@@ -500,15 +599,36 @@ FText FStateTreeEditorModeToolkit::GetStatisticsText() const
 	return FText::Join(FText::FromString(TEXT("\n")), Rows);
 }
 
+const FPropertyBindingBindingCollection* FStateTreeEditorModeToolkit::GetBindingCollection() const
+{
+	if (TStrongObjectPtr<UStateTreeEditorMode> EditorMode = WeakEditorMode.Pin())
+	{
+		if (UStateTree* StateTree = EditorMode->GetStateTree())
+		{
+			if (UStateTreeEditingSubsystem* Subsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+			{
+				if (const UStateTreeEditorData* EditorData = Subsystem->FindOrAddViewModel(StateTree)->GetStateTreeEditorData())
+				{
+					return EditorData->GetPropertyEditorBindings();
+				}
+			}
+		}
+	}
+	return nullptr;
+}
+
 void FStateTreeEditorModeToolkit::UpdateStateTreeOutliner()
 {
 	StateTreeOutliner = SNullWidget::NullWidget;
-	if (WeakEditorMode->GetStateTree())
+	if (UStateTreeEditorMode* EditorMode = WeakEditorMode.Get())
 	{
-		if (UStateTreeEditingSubsystem* Subsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+		if (EditorMode && EditorMode->GetStateTree())
 		{
-			StateTreeOutliner = SNew(SStateTreeOutliner, Subsystem->FindOrAddViewModel(WeakEditorMode->GetStateTree()), GetToolkitCommands());
-		}		
+			if (UStateTreeEditingSubsystem* Subsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+			{
+				StateTreeOutliner = SNew(SStateTreeOutliner, Subsystem->FindOrAddViewModel(EditorMode->GetStateTree()), GetToolkitCommands());
+			}		
+		}
 	}
 	
 	if(TSharedPtr<SDockTab> SharedOutlinerTab = WeakOutlinerTab.Pin())
@@ -520,19 +640,31 @@ void FStateTreeEditorModeToolkit::UpdateStateTreeOutliner()
 #if WITH_STATETREE_TRACE_DEBUGGER
 void FStateTreeEditorModeToolkit::UpdateDebuggerView()
 {
-	DebuggerView = SNullWidget::NullWidget;
-	
-	if (UStateTree* StateTree = WeakEditorMode->GetStateTree())
-    {
-    	if (UStateTreeEditingSubsystem* Subsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
-    	{
-    		DebuggerView = SNew(SStateTreeDebuggerView, *StateTree, Subsystem->FindOrAddViewModel(StateTree), GetToolkitCommands());
-    	}		
-    }
+	TSharedRef<SWidget> DebuggerView = SNullWidget::NullWidget;
+	TSharedPtr<SDockTab> SharedDebuggerTab = WeakDebuggerTab.Pin();
 
-	if(TSharedPtr<SDockTab> SharedDebuggerTab = WeakDebuggerTab.Pin())
+	if (SharedDebuggerTab)
 	{
-		SharedDebuggerTab->SetContent(DebuggerView.ToSharedRef());
+		// Clear any references the previous tab might have to a previous debugger view.
+		// The view will clear the shared debugger's bindings on dtor.
+		// We don't want it to clear newly created bindings from our new view.
+		SharedDebuggerTab->SetContent(DebuggerView);
+	}
+
+	if (UStateTreeEditorMode* EditorMode = WeakEditorMode.Get())
+	{
+		if (UStateTree* StateTree = EditorMode->GetStateTree())
+		{
+			if (UStateTreeEditingSubsystem* Subsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+			{
+				DebuggerView = SNew(SStateTreeDebuggerView, *StateTree, Subsystem->FindOrAddViewModel(StateTree), GetToolkitCommands());
+			}
+		}
+	}
+
+	if (SharedDebuggerTab)
+	{
+		SharedDebuggerTab->SetContent(DebuggerView);
 	}
 }
 #endif // WITH_STATETREE_TRACE_DEBUGGER

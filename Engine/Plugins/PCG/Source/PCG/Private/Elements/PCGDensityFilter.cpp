@@ -4,7 +4,7 @@
 
 #include "Data/PCGSpatialData.h"
 #include "PCGCustomVersion.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Helpers/PCGAsync.h"
 #include "PCGContext.h"
 
@@ -24,7 +24,7 @@ bool FPCGDensityFilterElement::ExecuteInternal(FPCGContext* Context) const
 	const UPCGDensityFilterSettings* Settings = Context->GetInputSettings<UPCGDensityFilterSettings>();
 	check(Settings);
 
-	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputs();
+	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 
 	const bool bInvertFilter = Settings->bInvertFilter;
@@ -66,7 +66,7 @@ bool FPCGDensityFilterElement::ExecuteInternal(FPCGContext* Context) const
 			continue;
 		}
 
-		const UPCGPointData* OriginalData = Cast<UPCGSpatialData>(Input.Data)->ToPointData(Context);
+		const UPCGBasePointData* OriginalData = Cast<UPCGSpatialData>(Input.Data)->ToBasePointData(Context);
 
 		if (!OriginalData)
 		{
@@ -74,39 +74,76 @@ bool FPCGDensityFilterElement::ExecuteInternal(FPCGContext* Context) const
 			continue;
 		}
 
-		const TArray<FPCGPoint>& Points = OriginalData->GetPoints();
-		
-		UPCGPointData* FilteredData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-		FilteredData->InitializeFromData(OriginalData);
-		TArray<FPCGPoint>& FilteredPoints = FilteredData->GetMutablePoints();
+		UPCGBasePointData* FilteredData = FPCGContext::NewPointData_AnyThread(Context);
 
+		FPCGInitializeFromDataParams InitializeFromDataParams(OriginalData);
+
+		// Do not inherit because we are going to filter out some points
+		InitializeFromDataParams.bInheritSpatialData = false;
+		FilteredData->InitializeFromDataWithParams(InitializeFromDataParams);
+		
 		Output.Data = FilteredData;
 
-		FPCGAsync::AsyncPointProcessing(Context, Points.Num(), FilteredPoints, [&Points, MinBound, MaxBound, bInvertFilter, bKeepZeroDensityPoints](int32 Index, FPCGPoint& OutPoint)
+		auto InitializeFunc = [FilteredData, OriginalData]()
 		{
-			const FPCGPoint& Point = Points[Index];
+			FilteredData->SetNumPoints(OriginalData->GetNumPoints(), /*bInitializeValues=*/false);
+			FilteredData->AllocateProperties(OriginalData->GetAllocatedProperties() | EPCGPointNativeProperties::Density);
+			FilteredData->CopyUnallocatedPropertiesFrom(OriginalData);
+		};
 
-			bool bInRange = (Point.Density >= MinBound && Point.Density <= MaxBound);
-			if (bInRange != bInvertFilter)
+		auto AsyncProcessRangeFunc = [FilteredData, OriginalData, MinBound, MaxBound, bInvertFilter, bKeepZeroDensityPoints](int32 StartReadIndex, int32 StartWriteIndex, int32 Count)
+		{
+			const FConstPCGPointValueRanges ReadRanges(OriginalData);
+			FPCGPointValueRanges WriteRanges(FilteredData, /*bAllocate=*/false);
+						
+			int32 NumWritten = 0;
+
+			for (int32 ReadIndex = StartReadIndex; ReadIndex < StartReadIndex + Count; ++ReadIndex)
 			{
-				OutPoint = Point;
-				return true;
-			}
+				const int32 WriteIndex = StartWriteIndex + NumWritten;
+				const float ReadDensity = ReadRanges.DensityRange[ReadIndex];
+				const bool bInRange = (ReadDensity >= MinBound && ReadDensity <= MaxBound);
+			
+				if (bInRange != bInvertFilter)
+				{
+					WriteRanges.SetFromValueRanges(WriteIndex, ReadRanges, ReadIndex);
+					WriteRanges.DensityRange[WriteIndex] = ReadRanges.DensityRange[ReadIndex];
+					++NumWritten;
+				}
 #if WITH_EDITOR
-			else if (bKeepZeroDensityPoints)
-			{
-				OutPoint = Point;
-				OutPoint.Density = 0;
-				return true;
-			}
+				else if (bKeepZeroDensityPoints)
+				{
+					WriteRanges.SetFromValueRanges(WriteIndex, ReadRanges, ReadIndex);
+					WriteRanges.DensityRange[WriteIndex] = 0.f;
+					++NumWritten;
+				}
 #endif
-			else
-			{
-				return false;
 			}
-		});
 
-		PCGE_LOG(Verbose, LogOnly, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points out of {1} source points"), FilteredPoints.Num(), Points.Num()));
+			return NumWritten;
+		};
+
+		auto MoveDataRangeFunc = [FilteredData](int32 RangeStartIndex, int32 MoveToIndex, int32 NumElements)
+		{
+			FilteredData->MoveRange(RangeStartIndex, MoveToIndex, NumElements);
+		};
+
+		auto FinishedFunc = [FilteredData](int32 NumWritten)
+		{
+			FilteredData->SetNumPoints(NumWritten);
+		};
+
+		FPCGAsyncState* AsyncState = Context ? &Context->AsyncState : nullptr;
+		FPCGAsync::AsyncProcessingRangeEx(
+			AsyncState,
+			OriginalData->GetNumPoints(),
+			InitializeFunc,
+			AsyncProcessRangeFunc,
+			MoveDataRangeFunc,
+			FinishedFunc,
+			/*bEnableTimeSlicing=*/false);
+
+		PCGE_LOG(Verbose, LogOnly, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points out of {1} source points"), FilteredData->GetNumPoints(), OriginalData->GetNumPoints()));
 	}
 
 	return true;

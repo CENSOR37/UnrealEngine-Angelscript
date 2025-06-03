@@ -22,6 +22,10 @@
 
 namespace Chaos
 {
+	namespace Private
+	{
+		class FPBDIsland;
+	}
 
 /** Base rewind history used in the rewind data */
 struct FBaseRewindHistory
@@ -42,8 +46,6 @@ struct FBaseRewindHistory
 
 	/** Check if the history buffer contains an entry for the given frame*/
 	FORCEINLINE virtual bool HasValidData(const int32 ValidFrame) const { return false; }
-	UE_DEPRECATED(5.4, "Deprecated, use HasValidData() instead")
-	FORCEINLINE virtual bool HasValidDatas(const int32 ValidFrame) const { return HasValidData(ValidFrame);	}
 
 	/** Find how many entries are valid in frame range
 	* @param StartFrame = Included
@@ -51,6 +53,9 @@ struct FBaseRewindHistory
 	* @param bIncludeUnimportant = If to include unimportant data entries
 	* @param bIncludeImportant = If to include important data entries */
 	FORCEINLINE virtual int32 CountValidData(const uint32 StartFrame, const uint32 EndFrame, const bool bIncludeUnimportant = true, const bool bIncludeImportant = false) { return 0; }
+	
+	/** Find how many entries that have been marked as altered, meaning the server has altered the data so that it doesn't match the received data from the client */
+	FORCEINLINE virtual int32 CountAlteredData(const bool bIncludeUnimportant = true, const bool bIncludeImportant = false) { return 0; }
 
 	/** Mark frame important or unimportant
 	* @param Frame = use INDEX_NONE to set importance on all entries */
@@ -58,8 +63,6 @@ struct FBaseRewindHistory
 
 	/** Extract data from the history buffer at a given time */
 	FORCEINLINE virtual bool ExtractData(const int32 ExtractFrame, const bool bResetSolver, void* HistoryData, const bool bExactFrame = false) { return true; }
-	UE_DEPRECATED(5.4, "Deprecated, use ExtractData() instead")
-	FORCEINLINE virtual bool ExtractDatas(const int32 ExtractFrame, const bool bResetSolver, void* HistoryDatas, const bool bExactFrame = false) { return ExtractData(ExtractFrame, bResetSolver, HistoryDatas, bExactFrame); }
 	
 	/** Call ApplyData on each frame data within range */
 	FORCEINLINE virtual void ApplyDataRange(const int32 FromFrame, const int32 ToFrame, void* ActorComponent, const bool bOnlyImportant = false) {}
@@ -69,13 +72,19 @@ struct FBaseRewindHistory
 
 	/** Record data into the history buffer at a given time */
 	FORCEINLINE virtual bool RecordData(const int32 RecordFrame, const void* HistoryData) { return true; }
-	UE_DEPRECATED(5.4, "Deprecated, use RecordData() instead")
-	FORCEINLINE virtual bool RecordDatas(const int32 RecordFrame, const void* HistoryDatas) { return RecordData(RecordFrame, HistoryDatas); }
-	
+
+	/** Set if this history should only allow overriding of data if it has a higher value than current recorded data */
+	FORCEINLINE virtual void SetRecordDataIncremental(const bool bInIncremental) { }
+
 	/** Copy all data from local history into into @param OutHistory
 	* @param bIncludeUnimportant = If to copy unimportant data entries
 	* @param bIncludeImportant = If to copy important data entries */
 	virtual bool CopyAllData(Chaos::FBaseRewindHistory& OutHistory, bool bIncludeUnimportant = true, bool bIncludeImportant = false) { return false; }
+
+	/** Copy altered data from local history into into @param OutHistory
+	* @param bIncludeUnimportant = If to copy unimportant data entries
+	* @param bIncludeImportant = If to copy important data entries */
+	virtual bool CopyAlteredData(Chaos::FBaseRewindHistory& OutHistory, bool bIncludeUnimportant = true, bool bIncludeImportant = false) { return false; }
 
 	/** Copy data from local history into @param OutHistory
 	* @param StartFrame = Included
@@ -91,11 +100,13 @@ struct FBaseRewindHistory
 
 	/** Copy new data (received from the network) into this history, returns frame to resimulate from if @param CompareDataForRewind is set to true and compared data differ enough */
 	virtual int32 ReceiveNewData(FBaseRewindHistory& NewData, const int32 FrameOffset, const bool CompareDataForRewind = false, const bool bImportant = false) { return INDEX_NONE; }
-	UE_DEPRECATED(5.4, "Deprecated, use ReceiveNewData() instead")
-	virtual void ReceiveNewDatas(FBaseRewindHistory& NewDatas, const int32 FrameOffset) { ReceiveNewData(NewDatas, FrameOffset); }
 
 	/** Serialize the data to or from a network archive */
-	virtual void NetSerialize(FArchive& Ar, UPackageMap* PackageMap) {}
+	UE_DEPRECATED(5.6, "Deprecated, use the NetSerialize call with parameter that takes a function DataSetupFunction, pass in nullptr to opt out of implementing a function.")
+	virtual void NetSerialize(FArchive& Ar, UPackageMap* PackageMap) { NetSerialize(Ar, PackageMap, [](void* Data, const int32 DataIndex){}); }
+
+	/** Serialize the data to or from a network archive */
+	virtual void NetSerialize(FArchive& Ar, UPackageMap* PackageMap, TUniqueFunction<void(void* Data, const int32 DataIndex)> DataSetupFunction) {}
 	
 	/** Validate data in history buffer received from clients on the server */
 	virtual void ValidateDataInHistory(const void* ActorComponent) {}
@@ -105,14 +116,14 @@ struct FBaseRewindHistory
 
 	/** Get arrays of frame values for each entry in the history */
 	FORCEINLINE virtual void DebugData(const Chaos::FBaseRewindHistory& NewData, TArray<int32>& LocalFrames, TArray<int32>& ServerFrames, TArray<int32>& InputFrames) { }
-	UE_DEPRECATED(5.4, "Deprecated, use DebugData() instead")
-	FORCEINLINE virtual void DebugDatas(const Chaos::FBaseRewindHistory& NewDatas, TArray<int32>& LocalFrames, TArray<int32>& ServerFrames, TArray<int32>& InputFrames) { DebugData(NewDatas, LocalFrames, ServerFrames, InputFrames); }
 
 	/** Legacy interface to rewind states */
-	FORCEINLINE virtual bool RewindStates(const int32 RewindFrame, const bool bResetSolver) { return false; }
+	UE_DEPRECATED(5.6, "Deprecated, RewindStates is no longer viable. Any custom states can be applied during IRewindCallback::ProcessInputs_Internal during resimulation. Example FNetworkPhysicsCallback")
+		FORCEINLINE virtual bool RewindStates(const int32 RewindFrame, const bool bResetSolver) { return false; }
 
 	/** Legacy interface to apply inputs */
-	FORCEINLINE virtual bool ApplyInputs(const int32 ApplyFrame, const bool bResetSolver) { return false; }
+	UE_DEPRECATED(5.6, "Deprecated, ApplyInputs is no longer viable. Any custom inputs can be applied during IRewindCallback::ProcessInputs_Internal during resimulation. Example FNetworkPhysicsCallback")
+		FORCEINLINE virtual bool ApplyInputs(const int32 ApplyFrame, const bool bResetSolver) { return false; }
 
 	/** Return the most up to date frame entry in history, returns INDEX_NONE if no frame was found */
 	virtual const int32 GetLatestFrame() const { return INDEX_NONE; }
@@ -127,7 +138,7 @@ struct FBaseRewindHistory
 	virtual const bool HasDataInHistory() const { return false; }
 
 	/** Resize the history */
-	virtual void ResizeDataHistory(const int32 FrameCount, const EAllowShrinking AllowShrinking = EAllowShrinking::Yes) {}
+	virtual void ResizeDataHistory(const int32 FrameCount, const EAllowShrinking AllowShrinking = EAllowShrinking::Default) {}
 
 	/** Perform a fast reset, marking the data history as reset but not clearing the data or resetting collections */
 	virtual void ResetFast() {}
@@ -138,13 +149,13 @@ template<typename DataType>
 struct TDataRewindHistory : public FBaseRewindHistory
 {
 	FORCEINLINE TDataRewindHistory(const int32 FrameCount, const bool bIsHistoryLocal) :
-		bIsLocalHistory(bIsHistoryLocal), DataHistory(), LatestFrame(INDEX_NONE), CurrentFrame(0), CurrentIndex(0), NumFrames(FrameCount)
+		bIsLocalHistory(bIsHistoryLocal), bIncremental(false), DataHistory(), LatestFrame(INDEX_NONE), CurrentFrame(0), CurrentIndex(0), NumFrames(FrameCount)
 	{
 		DataHistory.SetNum(NumFrames);
 	}
 
 	FORCEINLINE TDataRewindHistory(const int32 FrameCount) :
-		DataHistory(), LatestFrame(INDEX_NONE), CurrentFrame(0), CurrentIndex(0), NumFrames(FrameCount)
+		bIsLocalHistory(false), bIncremental(false), DataHistory(), LatestFrame(INDEX_NONE), CurrentFrame(0), CurrentIndex(0), NumFrames(FrameCount)
 	{
 		DataHistory.SetNum(NumFrames);
 	}
@@ -153,6 +164,7 @@ struct TDataRewindHistory : public FBaseRewindHistory
 	/** Initialize history */
 	virtual void Initialize()
 	{
+		LatestFrame = INDEX_NONE;
 		// Iterate over current data to find latest frame
 		for (int32 FrameIndex = 0; FrameIndex < NumFrames; ++FrameIndex)
 		{
@@ -179,8 +191,6 @@ protected:
 		}
 		return ClosestIndex;
 	}
-	UE_DEPRECATED(5.4, "Deprecated, use ClosestData() instead")
-	FORCEINLINE int32 ClosestDatas(const int32 DatasFrame, const bool bMinDatas) { return ClosestData(DatasFrame, bMinDatas); }
 
 public : 
 
@@ -216,30 +226,24 @@ public :
 				UE_LOG(LogChaos, Warning, TEXT("		Unable to extract data at frame %d while rewinding the simulation"), ExtractFrame);
 			}
 #endif
-			PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO: Change to ClosestData() in UE 5.6 and remove deprecation pragma
-			const int32 MinFrameIndex = ClosestDatas(ExtractFrame, true);
-			const int32 MaxFrameIndex = ClosestDatas(ExtractFrame, false);
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			const int32 MinFrameIndex = ClosestData(ExtractFrame, true);
+			const int32 MaxFrameIndex = ClosestData(ExtractFrame, false);
 
 			if (MinFrameIndex != INDEX_NONE && MaxFrameIndex != INDEX_NONE)
 			{
 				DataType& ExtractedData = *static_cast<DataType*>(HistoryData);
 				ExtractedData = DataHistory[MinFrameIndex];
 
-				PRAGMA_DISABLE_DEPRECATION_WARNINGS
-				// TODO: Change to InterpolateData() in UE 5.6 and remove deprecation pragma
-				ExtractedData.InterpolateDatas(
-					DataHistory[MinFrameIndex], DataHistory[MaxFrameIndex]);
-				PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				ExtractedData.InterpolateData(DataHistory[MinFrameIndex], DataHistory[MaxFrameIndex]);
 
 				const int32 DeltaFrame = FMath::Abs(ExtractFrame - DataHistory[MinFrameIndex].LocalFrame);
 
-				ExtractedData.LocalFrame = ExtractFrame;
+				// Don't update LocalFrame here so that it can be used to check if this data was grabbed from the correct frame or not
 				ExtractedData.ServerFrame = DataHistory[MinFrameIndex].ServerFrame + DeltaFrame;
-				ExtractedData.InputFrame = INDEX_NONE; // Clear InputFrame since this history entry is now altered and doesn't correspond to the source entry with the same InputFrame
+				ExtractedData.bDataAltered = true; // This history entry is now altered and doesn't correspond to the source entry
 
 #if DEBUG_NETWORK_PHYSICS
-				UE_LOG(LogChaos, Log, TEXT("		Interpolating data between frame %d and %d - > [%d %d]"), DataHistory[MinFrameIndex].LocalFrame, DataHistory[MaxFrameIndex].LocalFrame, static_cast<DataType*>(HistoryData)->InputFrame, static_cast<DataType*>(HistoryData)->ServerFrame);
+				UE_LOG(LogChaos, Log, TEXT("		Interpolating data between frame %d and %d - > [%d]"), DataHistory[MinFrameIndex].LocalFrame, DataHistory[MaxFrameIndex].LocalFrame, static_cast<DataType*>(HistoryData)->ServerFrame);
 #endif
 				return true;
 			}
@@ -252,7 +256,7 @@ public :
 
 				// Don't update LocalFrame here so that it can be used to check how many frames ahead of the last entry we are currently
 				ExtractedData.ServerFrame = DataHistory[MinFrameIndex].ServerFrame + DeltaFrame;
-				ExtractedData.InputFrame = INDEX_NONE; // Clear InputFrame since this history entry is now altered and doesn't correspond to the source entry with the same InputFrame
+				ExtractedData.bDataAltered = true; // This history entry is now altered and doesn't correspond to the source entry
 
 #if DEBUG_NETWORK_PHYSICS
 				UE_LOG(LogChaos, Log, TEXT("		Setting data to frame %d"), DataHistory[MinFrameIndex].LocalFrame);
@@ -279,7 +283,7 @@ public :
 			if (FromFrame == DataHistory[FromIndex].LocalFrame)
 			{
 				static_cast<DataType*>(ToData)->MergeData(DataHistory[FromIndex]);
-				static_cast<DataType*>(ToData)->InputFrame = INDEX_NONE; // Clear InputFrame since this history entry is now altered and doesn't correspond to the source entry with the same InputFrame
+				static_cast<DataType*>(ToData)->bDataAltered = true; // This history entry is now altered and doesn't correspond to the source entry
 			}
 		}
 	}
@@ -292,8 +296,6 @@ public :
 		CurrentIndex = LoadIndex;
 		return true;
 	}
-	UE_DEPRECATED(5.4, "Deprecated, use LoadData() instead")
-	FORCEINLINE bool LoadDatas(const int32 LoadFrame) { return LoadData(LoadFrame); }
 
 	/** Eval the data from the buffer at a specific frame */
 	FORCEINLINE bool EvalData(const int32 EvalFrame)
@@ -307,29 +309,34 @@ public :
 		}
 		return false;
 	}
-	UE_DEPRECATED(5.4, "Deprecated, use EvalData() instead")
-	FORCEINLINE bool EvalDatas(const int32 EvalFrame) { return EvalData(EvalFrame); }
 
-	/** Record the data from the buffer at a specific frame */
 	FORCEINLINE virtual bool RecordData(const int32 RecordFrame, const void* HistoryData) override
 	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO: Change to LoadData() in UE 5.6 and remove deprecation pragma
-		LoadDatas(RecordFrame);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		DataHistory[CurrentIndex] = *static_cast<const DataType*>(HistoryData);
+		LoadData(RecordFrame);
+
+		const DataType* HistoryDataCast = static_cast<const DataType*>(HistoryData);
+
+		// If incremental recording, early out if currently cached data is newer than the data to record
+		if (bIncremental && DataHistory[CurrentIndex].LocalFrame >= HistoryDataCast->LocalFrame)
+		{
+			return false;
+		}
+
+		DataHistory[CurrentIndex] = *HistoryDataCast;
 
 		LatestFrame = FMath::Max(LatestFrame, DataHistory[CurrentIndex].LocalFrame);
 		return true;
 	}
 
+	FORCEINLINE virtual void SetRecordDataIncremental(const bool bInIncremental) override
+	{
+		bIncremental = bInIncremental;
+	}
+
 	/** Current data that is being loaded/recorded*/
 	DataType& GetCurrentData() { return DataHistory[CurrentIndex]; }
-	UE_DEPRECATED(5.4, "Deprecated, use GetCurrentData() instead")
-	DataType& GetCurrentDatas() { return GetCurrentData(); }
 
 	const DataType& GetCurrentData() const { return DataHistory[CurrentIndex]; }
-	UE_DEPRECATED(5.4, "Deprecated, use GetCurrentData() instead")
-	const DataType& GetCurrentDatas() const { return GetCurrentData(); }
 
 	/** Get the number of valid data in the buffer index range */
 	FORCEINLINE uint32 NumValidData(const uint32 StartFrame, const uint32 EndFrame) const
@@ -345,12 +352,8 @@ public :
 		}
 		return NumData;
 	}
-	UE_DEPRECATED(5.4, "Deprecated, use NumValidData() instead")
-	FORCEINLINE uint32 NumValidDatas(const uint32 StartFrame, const uint32 EndFrame) const { return NumValidData(StartFrame, EndFrame); }
 
 	TArray<DataType>& GetDataHistory() { return DataHistory; }
-	UE_DEPRECATED(5.4, "Deprecated, use GetDataHistory() instead")
-	TArray<DataType>& GetDatasArray() { return GetDataHistory(); }
 
 	/** Return the most up to date frame entry in history */
 	virtual const int32 GetLatestFrame() const override
@@ -386,7 +389,7 @@ public :
 	}
 
 	/** Resize the history */
-	FORCEINLINE void ResizeDataHistory(const int32 FrameCount, const EAllowShrinking AllowShrinking = EAllowShrinking::Yes) override
+	FORCEINLINE void ResizeDataHistory(const int32 FrameCount, const EAllowShrinking AllowShrinking = EAllowShrinking::Default) override
 	{
 		if (FrameCount > 0 && NumFrames != FrameCount)
 		{
@@ -413,6 +416,9 @@ protected :
 	/** Check if the history is on the local/remote client*/
 	bool bIsLocalHistory;
 
+	/** If this history only record data that is of a higher frame value than previous recorded frame on the same index */
+	bool bIncremental;
+
 	/** Data buffer holding the history */
 	TArray<DataType> DataHistory;
 
@@ -427,14 +433,6 @@ protected :
 
 	/** Number of frames in data history */
 	int32 NumFrames = 0;
-};
-
-
-/** Templated data history holding a data buffer */
-template<typename DatasType>
-struct UE_DEPRECATED(5.4, "Deprecated, use TDataRewindHistory instead") TDatasRewindHistory : public TDataRewindHistory<DatasType>
-{
-
 };
 
 struct FFrameAndPhase
@@ -759,11 +757,13 @@ private:
 			const FFrameAndPhase& LatestFrameAndPhase = Buffer[Prev].FrameAndPhase;
 			if (bEnsureMonotonic)
 			{
-				ensure(LatestFrameAndPhase < FrameAndPhase);	//Must write in monotonic growing order so that x_{n+1} > x_n
+				//Must write in monotonic growing order so that x_{n+1} > x_n
+				ensureMsgf(LatestFrameAndPhase < FrameAndPhase, TEXT("WriteAccessImp<bEnsureMonotonic = true> trying to write to already written FrameAndPhase: %d/%d >= %d/%d"), LatestFrameAndPhase.Frame, LatestFrameAndPhase.Phase, FrameAndPhase.Frame, FrameAndPhase.Phase);
 			}
 			else
 			{
-				ensure(LatestFrameAndPhase <= FrameAndPhase);	//Must write in growing order so that x_{n+1} >= x_n
+				//Must write in growing order so that x_{n+1} >= x_n
+				ensureMsgf(LatestFrameAndPhase <= FrameAndPhase, TEXT("WriteAccessImp<bEnsureMonotonic = false> trying to write to already written FrameAndPhase: %d/%d > %d/%d"), LatestFrameAndPhase.Frame, LatestFrameAndPhase.Phase, FrameAndPhase.Frame, FrameAndPhase.Phase);
 				if (LatestFrameAndPhase == FrameAndPhase)
 				{
 					//Already wrote once for this FrameAndPhase so skip
@@ -1047,6 +1047,8 @@ inline int32 ComputeCircularSize(int32 NumFrames) { return NumFrames * FFrameAnd
 
 struct FGeometryParticleStateBase
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.6, "Use the constructor that takes a @param bCacheOnePhase")
 	explicit FGeometryParticleStateBase(int32 NumFrames)
 	: ParticlePositionRotation(ComputeCircularSize(NumFrames))
 	, NonFrequentData(ComputeCircularSize(NumFrames))
@@ -1059,12 +1061,33 @@ struct FGeometryParticleStateBase
 	, TargetVelocities(ComputeCircularSize(NumFrames))
 	, TargetStates(ComputeCircularSize(NumFrames))
 	{
+	}
 
+	explicit FGeometryParticleStateBase(int32 NumFrames, bool bCacheOnePhase)
+		: ParticlePositionRotation(bCacheOnePhase ? NumFrames : ComputeCircularSize(NumFrames))
+		, NonFrequentData(bCacheOnePhase ? NumFrames : ComputeCircularSize(NumFrames))
+		, Velocities(bCacheOnePhase ? NumFrames : ComputeCircularSize(NumFrames))
+		, Dynamics(bCacheOnePhase ? NumFrames : ComputeCircularSize(NumFrames))
+		, DynamicsMisc(bCacheOnePhase ? NumFrames : ComputeCircularSize(NumFrames))
+		, MassProps(bCacheOnePhase ? NumFrames : ComputeCircularSize(NumFrames))
+		, KinematicTarget(bCacheOnePhase ? NumFrames : ComputeCircularSize(NumFrames))
+		, TargetPositions(NumFrames)
+		, TargetVelocities(NumFrames)
+		, TargetStates(NumFrames)
+	{
 	}
 
 	FGeometryParticleStateBase(const FGeometryParticleStateBase& Other) = delete;
 	FGeometryParticleStateBase(FGeometryParticleStateBase&& Other) = default;
 	~FGeometryParticleStateBase() = default;
+
+	// Can be removed when Deprecations are removed
+	FGeometryParticleStateBase() = delete;
+	// Can be removed when Deprecations are removed
+	FGeometryParticleStateBase& operator=(const FGeometryParticleStateBase&) = delete;
+	// Can be removed when Deprecations are removed
+	FGeometryParticleStateBase& operator=(FGeometryParticleStateBase&&) = delete;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	void Release(FDirtyPropertiesPool& Manager)
 	{
@@ -1103,9 +1126,6 @@ struct FGeometryParticleStateBase
 		DynamicsMisc.ClearEntryAndFuture(FrameAndPhase);
 		MassProps.ClearEntryAndFuture(FrameAndPhase);
 		KinematicTarget.ClearEntryAndFuture(FrameAndPhase);
-		TargetPositions.ClearEntryAndFuture(FrameAndPhase);
-		TargetVelocities.ClearEntryAndFuture(FrameAndPhase);
-		TargetStates.ClearEntryAndFuture(FrameAndPhase);
 	}
 
 	void ExtractHistoryState(int32& PositionValidCount, int32& VelocityValidCount, int32& PositionNextIterator, int32& VelocityNextIterator) const
@@ -1138,10 +1158,6 @@ struct FGeometryParticleStateBase
 	template <bool bSkipDynamics = false>
 	bool IsInSync(const FGeometryParticleHandle& Handle, const FFrameAndPhase FrameAndPhase, const FDirtyPropertiesPool& Pool) const;
 
-	/** Check if the handle resim frame is valid (before the current one) */
-	UE_DEPRECATED(5.4, "Not recommended for use, will not return a correct response if the particle is not in contact with anything else in the physics scene. Note also that naming is inversed, returns false when valid.")
-	bool IsResimFrameValid(const FGeometryParticleHandle& Handle, const FFrameAndPhase FrameAndPhase) const;
-	
 	template <typename TParticle>
 	static TShapesArrayState<TParticle> ShapesArray(const FGeometryParticleStateBase* State, const TParticle& Particle)
 	{
@@ -1152,6 +1168,7 @@ struct FGeometryParticleStateBase
 	void SyncDirtyDynamics(FDirtyPropData& DestManager,const FDirtyChaosProperties& Dirty,const FConstDirtyPropData& SrcManager);
 	
 	template<typename TParticle>
+	UE_DEPRECATED(5.6, "Deprecated, use FRewindData::CachePreResimState instead. Not all moving particles are marked as dirty, for example GeometryCollection children of a ClusterUnion.")
 	void CachePreCorrectionState(const TParticle& Particle)
 	{
 		PreCorrectionXR.SetX(Particle.GetX());
@@ -1172,6 +1189,7 @@ struct FGeometryParticleStateBase
 
 	FShapesArrayStateBase ShapesArrayState;
 
+	UE_DEPRECATED(5.6, "Deprecated, use FRewindData::DirtyParticlePreResimState")
 	FParticlePositionRotation PreCorrectionXR;
 };
 
@@ -1304,9 +1322,16 @@ private:
 
 struct FJointStateBase
 {
+	UE_DEPRECATED(5.6, "Use the constructor that takes a @param bCacheOnePhase")
 	explicit FJointStateBase(int32 NumFrames)
 		: JointSettings(ComputeCircularSize(NumFrames))
 		, JointProxies(ComputeCircularSize(NumFrames))
+	{
+	}
+
+	explicit FJointStateBase(int32 NumFrames, bool bCacheOnePhase)
+		: JointSettings(bCacheOnePhase ? NumFrames : ComputeCircularSize(NumFrames))
+		, JointProxies(bCacheOnePhase ? NumFrames : ComputeCircularSize(NumFrames))
 	{
 	}
 
@@ -1537,7 +1562,7 @@ public:
 		return Managers[Frame].DeltaTime;
 	}
 
-	void RemoveObject(const FGeometryParticleHandle* Particle, const EAllowShrinking AllowShrinking=EAllowShrinking::Yes)
+	void RemoveObject(const FGeometryParticleHandle* Particle, const EAllowShrinking AllowShrinking=EAllowShrinking::Default)
 	{
 		DirtyParticles.Remove(Particle, AllowShrinking);
 	}
@@ -1547,7 +1572,7 @@ public:
 		RemoveObject(Particle, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
 
-	void RemoveObject(const FPBDJointConstraintHandle* Joint, const EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	void RemoveObject(const FPBDJointConstraintHandle* Joint, const EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		DirtyJoints.Remove(Joint, AllowShrinking);
 	}
@@ -1602,6 +1627,7 @@ public:
 	/** Check if a resim cache based on IResimCacheBase (FEvolutionResimCache by default) is being used. Read FPhysicsSolverBase.SetUseCollisionResimCache() for more info. */
 	bool GetUseCollisionResimCache() const;
 
+	/** Called just before physics is solved */
 	template <typename CreateCache>
 	void AdvanceFrame(FReal DeltaTime, const CreateCache& CreateCacheFunc)
 	{
@@ -1655,12 +1681,21 @@ public:
 	//Number of particles that we're currently storing history for
 	int32 GetNumDirtyParticles() const { return DirtyParticles.Num(); }
 
+	/** Called just before Proxy::PushToPhysicsState is called */
 	void PushGTDirtyData(const FDirtyPropertiesManager& SrcManager,const int32 SrcDataIdx,const FDirtyProxy& Dirty, const FShapeDirtyData* ShapeDirtyData);
 
+	/** Called post solve but just before PQ are applied to XR */
 	void PushPTDirtyData(TPBDRigidParticleHandle<FReal,3>& Rigid,const int32 SrcDataIdx);
 
+	/** Call this to mark specific particle as dirty and cache its current data, expected to be called at the start of OnPreSimulate_Internal, it caches data in FFrameAndPhase::PostPushData */
 	void CHAOS_API MarkDirtyFromPT(FGeometryParticleHandle& Handle);
+	
+	/** Call this to mark specific joint as dirty and cache its current data, expected to be called at the start of OnPreSimulate_Internal, it caches data in FFrameAndPhase::PostPushData */
 	void CHAOS_API MarkDirtyJointFromPT(FPBDJointConstraintHandle& Handle);
+
+	/** Caches data for all particles and joints marked dirty in RewindData 
+	* @param CurrentPhase Data gets cached under this phase for the current frame, be sure to call this from the corresponding phase during physics */
+	void CacheCurrentDirtyData(FFrameAndPhase::EParticleHistoryPhase CurrentPhase);
 
 	void CHAOS_API SpawnProxyIfNeeded(FSingleParticlePhysicsProxy& Proxy);
 
@@ -1669,39 +1704,74 @@ public:
 	{
 		InputHistories.AddUnique(InputHistory.ToWeakPtr());
 	}
-	UE_DEPRECATED(5.4, "Deprecated, use AddInputHistory() instead")
-	void AddInputsHistory(const TSharedPtr<FBaseRewindHistory>& InputsHistory) { AddInputHistory(InputsHistory); }
 
 	/** Remove input history from the rewind data */
 	void RemoveInputHistory(const TSharedPtr<FBaseRewindHistory>& InputHistory)
 	{
 		InputHistories.Remove(InputHistory.ToWeakPtr());
 	}
-	UE_DEPRECATED(5.4, "Deprecated, use RemoveInputHistory() instead")
-	void RemoveInputsHistory(const TSharedPtr<FBaseRewindHistory>& InputsHistory) { RemoveInputHistory(InputsHistory); }
+
+	/** Add input history for particle to the rewind data */
+	void AddInputHistory(const TSharedPtr<FBaseRewindHistory>& InputHistory, Chaos::FGeometryParticleHandle* Particle)
+	{
+		AddInputHistory(InputHistory);
+		if (Particle != nullptr)
+		{
+			InputParticleHistories.Add(Particle, InputHistory.ToWeakPtr());
+		}
+	}
+
+	/** Remove input history for particle from the rewind data */
+	void RemoveInputHistory(const TSharedPtr<FBaseRewindHistory>& InputHistory, Chaos::FGeometryParticleHandle* Particle)
+	{
+		RemoveInputHistory(InputHistory);
+		if (Particle != nullptr)
+		{
+			InputParticleHistories.Remove(Particle);
+		}
+	}
 
 	/** Add state history to the rewind data for future use while rewinding */
 	void AddStateHistory(const TSharedPtr<FBaseRewindHistory>& StateHistory)
 	{
 		StateHistories.AddUnique(StateHistory.ToWeakPtr());
 	}
-	UE_DEPRECATED(5.4, "Deprecated, use AddStateHistory() instead")
-	void AddStatesHistory(const TSharedPtr<FBaseRewindHistory>& StatesHistory) { AddStateHistory(StatesHistory); }
 
 	/** Remove state history from the rewind data */
 	void RemoveStateHistory(const TSharedPtr<FBaseRewindHistory>& StateHistory)
 	{
 		StateHistories.Remove(StateHistory.ToWeakPtr());
 	}
-	UE_DEPRECATED(5.4, "Deprecated, use RemoveStateHistory() instead")
-	void RemoveStatesHistory(const TSharedPtr<FBaseRewindHistory>& StatesHistory) { RemoveStateHistory(StatesHistory); }
+
+	/** Add state history for particle to the rewind data */
+	void AddStateHistory(const TSharedPtr<FBaseRewindHistory>& StateHistory, Chaos::FGeometryParticleHandle* Particle)
+	{
+		AddStateHistory(StateHistory);
+		if (Particle != nullptr)
+		{
+			StateParticleHistories.Add(Particle, StateHistory.ToWeakPtr());
+		}
+	}
+
+	/** Remove state history for particle from the rewind data */
+	void RemoveStateHistory(const TSharedPtr<FBaseRewindHistory>& StateHistory, Chaos::FGeometryParticleHandle* Particle)
+	{
+		RemoveStateHistory(StateHistory);
+		if (Particle != nullptr)
+		{
+			StateParticleHistories.Remove(Particle);
+		}
+	}
 
 	/** Apply inputs for specified frame from rewind data */
-	void ApplyInputs(const int32 ApplyFrame, const bool bResetSolver);
+	UE_DEPRECATED(5.6, "Deprecated, ApplyInputs is no longer viable. Any custom states can be applied during IRewindCallback::ProcessInputs_Internal during resimulation. Example FNetworkPhysicsCallback")
+		void ApplyInputs(const int32 ApplyFrame, const bool bResetSolver);
 
 	/** Rewind to state for a specified frame from rewind data */
-	void RewindStates(const int32 RewindFrame, const bool bResetSolver);
+	UE_DEPRECATED(5.6, "Deprecated, RewindStates is no longer viable. Any custom states can be applied during IRewindCallback::ProcessInputs_Internal during resimulation. Example FNetworkPhysicsCallback")
+		void RewindStates(const int32 RewindFrame, const bool bResetSolver);
 
+	/** Move post-resim error correction data from RewindData to FPullPhysicsData for marshaling to GT where it can be used in render interpolation */
 	void BufferPhysicsResults(TMap<const IPhysicsProxyBase*, struct FDirtyRigidParticleReplicationErrorData>& DirtyRigidErrors);
 
 	/** Return the rewind data solver */
@@ -1711,14 +1781,21 @@ public:
 	int32 CHAOS_API FindValidResimFrame(const int32 RequestedFrame);
 
 	/** Get and set the frame we resimulate from */
-	int32 GetResimFrame() { return ResimFrame; }
+	const int32 GetResimFrame() const { return ResimFrame; }
 	void SetResimFrame(int32 Frame) { ResimFrame = Frame; }
+
+	/** Check if a frame number is within the current rewind history */
+	bool IsFrameWithinRewindHistory(int32 Frame) { return Frame < CurrentFrame() && Frame >= GetEarliestFrame_Internal(); }
+
+	/** Request a resimulation by setting a requested frame to rewind to
+	* @param Particle can be used to mark a specific particle as the one triggering the resimulation */
+	void CHAOS_API RequestResimulation(int32 RequestedFrame, Chaos::FGeometryParticleHandle* Particle = nullptr);
 
 	/** This blocks any future resimulation to rewind back past the frame this is called on */
 	void BlockResim();
 
 	/** Get the latest frame resim has been blocked from rewinding past */
-	int32 GetBlockedResimFrame() { return BlockResimFrame; }
+	const int32 GetBlockedResimFrame() const { return BlockResimFrame; }
 
 	/** Set if RewindData optimizations should be enabled or not. 
 	* Effect: Only alter the minimum required properties during a resim for particles not marked for FullResim */
@@ -1759,12 +1836,11 @@ private:
 		int32 DirtyDynamics = INDEX_NONE;	//Only used by particles, indicates the dirty properties was written to.
 		int32 LastDirtyFrame;	//Track how recently this was made dirty
 		int32 InitializedOnStep = INDEX_NONE;	//if not INDEX_NONE, it indicates we saw initialization during rewind history window
-		UE_DEPRECATED(5.1, "bResimAsSlave is deprecated - please use bResimAsFollower")
-		bool bResimAsSlave = true;
 		bool bResimAsFollower = true;	//Indicates the particle will always resim in the exact same way from game thread data
+		bool bNeedsResim = false;	//This particle needs resimulation, should have a higher priority when checking for valid rewind frames
 
-		TDirtyObjectInfo(FDirtyPropertiesPool& InPropertiesPool, TObj& InObj, const int32 CurFrame, const int32 NumFrames)
-			: History(NumFrames)
+		TDirtyObjectInfo(FDirtyPropertiesPool& InPropertiesPool, TObj& InObj, const int32 CurFrame, const int32 NumFrames, const bool bCacheOnePhase)
+			: History(NumFrames, bCacheOnePhase)
 			, ObjPtr(&InObj)
 			, PropertiesPool(&InPropertiesPool)
 			, LastDirtyFrame(CurFrame)
@@ -1778,6 +1854,7 @@ private:
 			, LastDirtyFrame(Other.LastDirtyFrame)
 			, InitializedOnStep(Other.InitializedOnStep)
 			, bResimAsFollower(Other.bResimAsFollower)
+			, bNeedsResim(Other.bNeedsResim)
 		{
 			Other.PropertiesPool = nullptr;
 		}
@@ -1852,6 +1929,11 @@ private:
 		return FindDirtyObjImp(DirtyParticles, Handle);
 	}
 
+	FDirtyJointInfo* FindDirtyObj(const FPBDJointConstraintHandle& Handle)
+	{
+		return FindDirtyObjImp(DirtyJoints, Handle);
+	}
+
 	template <typename TDirtyObjs, typename TObj>
 	auto& FindOrAddDirtyObjImp(TDirtyObjs & DirtyObjs, TObj & Handle, const int32 InitializedOnFrame = INDEX_NONE)
 	{
@@ -1861,7 +1943,7 @@ private:
 		}
 
 		using TDirtyObj = decltype(NoRefHelper(DirtyObjs.GetDenseAt(0)));
-		TDirtyObj& Info = DirtyObjs.Add(&Handle, TDirtyObj(PropertiesPool, Handle, CurFrame, Managers.Capacity()));
+		TDirtyObj& Info = DirtyObjs.Add(&Handle, TDirtyObj(PropertiesPool, Handle, CurFrame, Managers.Capacity(), bRewindDataOptimization));
 		Info.InitializedOnStep = InitializedOnFrame;
 		return Info;
 	}
@@ -1908,10 +1990,14 @@ private:
 
 	TDirtyObjects<FDirtyParticleInfo> DirtyParticles;
 	TDirtyObjects<FDirtyJointInfo> DirtyJoints;
+	TDirtyObjects<FDirtyParticleErrorInfo> DirtyParticlePreResimState;
 	TDirtyObjects<FDirtyParticleErrorInfo> DirtyParticleErrors;
 
-	TArray<TWeakPtr<FBaseRewindHistory>> InputHistories;
-	TArray<TWeakPtr<FBaseRewindHistory>> StateHistories;
+	TArray<TWeakPtr<FBaseRewindHistory>> InputHistories; // Todo, deprecate in favor of Particle->Input map?
+	TArray<TWeakPtr<FBaseRewindHistory>> StateHistories; // Todo, deprecate in favor of Particle->State map?
+
+	TMap<Chaos::FGeometryParticleHandle*, TWeakPtr<FBaseRewindHistory>> InputParticleHistories;
+	TMap<Chaos::FGeometryParticleHandle*, TWeakPtr<FBaseRewindHistory>> StateParticleHistories;
 
 	FPBDRigidsSolver* Solver;
 	int32 CurFrame;
@@ -1926,11 +2012,17 @@ private:
 	// Used to block rewinding past a physics change we currently don't handle
 	int32 BlockResimFrame = INDEX_NONE;
 
+	// Properties for EResimFrameValidation::IslandValidation logic
+	TArray<const Private::FPBDIsland*> IslandValidationIslands;
+	TArray<const FGeometryParticleHandle*> IslandValidationIslandParticles;
+
 	template <typename TObj>
 	bool IsResimAndInSync(const TObj& Handle) const { return IsResim() && Handle.SyncState() == ESyncState::InSync; }
 
 	template <bool bSkipDynamics, typename TDirtyInfo>
 	void DesyncIfNecessary(TDirtyInfo& Info, const FFrameAndPhase FrameAndPhase);
+
+	void CachePreResimState(FGeometryParticleHandle& Handle);
 
 	template<typename TObj>
 	void AccumulateErrorIfNecessary(TObj& Handle, const FFrameAndPhase FrameAndPhase) { }

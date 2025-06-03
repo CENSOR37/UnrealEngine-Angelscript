@@ -3,7 +3,9 @@
 #pragma once
 
 #include "Containers/ArrayView.h"
+#include "UObject/Class.h"
 #include "UObject/NameTypes.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 
 // Define this to increase the maximum amount of NetObjectFactories that can exist
 #ifndef UE_IRIS_MAX_NETOBJECT_FACTORIES
@@ -34,6 +36,8 @@ public:
 	/** Find the FNetFactoryID that was assigned to name on registration */
 	IRISCORE_API static FNetObjectFactoryId GetFactoryIdFromName(FName FactoryName);
 
+	IRISCORE_API static bool IsValidFactoryId(FNetObjectFactoryId Id);
+
 	/** The engine sets this false after it created an Iris replication system since its now illegal to register new factories */
 	IRISCORE_API static void SetFactoryRegistrationAllowed(bool bAllowed);
 
@@ -48,7 +52,7 @@ public:
 		/** Name associated with this factory class */
 		FName Name;
 		/** Class representing a concrete UNetObjectFactory */
-		UClass* NetFactoryClass = nullptr;
+		TWeakObjectPtr<UClass> NetFactoryClass;
 		/** FactoryId assigned to this factory */
 		FNetObjectFactoryId Id = InvalidNetObjectFactoryId;
 	};

@@ -28,8 +28,12 @@ static_assert(sizeof(ispc::TArrayInt) == sizeof(TArray<int32>), "sizeof(ispc::TA
 #define CHAOS_TRIANGLE_MESH_ISPC_ENABLED_DEFAULT 1
 #endif
 
+#if !defined(USE_ISPC_KERNEL_CONSOLE_VARIABLES_IN_SHIPPING)
+#define USE_ISPC_KERNEL_CONSOLE_VARIABLES_IN_SHIPPING 0
+#endif
+
 // Support run-time toggling on supported platforms in non-shipping configurations
-#if !INTEL_ISPC || UE_BUILD_SHIPPING
+#if !INTEL_ISPC || (UE_BUILD_SHIPPING && !USE_ISPC_KERNEL_CONSOLE_VARIABLES_IN_SHIPPING)
 static constexpr bool bChaos_TriangleMesh_ISPC_Enabled = INTEL_ISPC && CHAOS_TRIANGLE_MESH_ISPC_ENABLED_DEFAULT;
 #else
 static bool bChaos_TriangleMesh_ISPC_Enabled = CHAOS_TRIANGLE_MESH_ISPC_ENABLED_DEFAULT;
@@ -174,7 +178,7 @@ void FTriangleMesh::Init(TArray<TVec3<int32>>&& Elements, const int32 StartIdx, 
 	InitHelper(StartIdx, EndIdx, CullDegenerateElements);
 }
 
-void FTriangleMesh::Init(const TArray<TVec3<int32>>& Elements, const int32 StartIdx, const int32 EndIdx, const bool CullDegenerateElements)
+void FTriangleMesh::Init(const TConstArrayView<TVec3<int32>>& Elements, const int32 StartIdx, const int32 EndIdx, const bool CullDegenerateElements)
 {
 	MElements = Elements;
 	MStartIdx = 0;
@@ -227,6 +231,17 @@ void FTriangleMesh::ResetAuxiliaryStructures()
 	MSegmentMesh.Init(EmptyEdges);
 	MFaceToEdges.Reset();
 	MEdgeToFaces.Reset();
+}
+
+void FTriangleMesh::Serialize(FArchive& Ar)
+{
+	Ar << MElements;
+	Ar << MStartIdx;
+	Ar << MNumIndices;
+	if (Ar.IsLoading())
+	{
+		ResetAuxiliaryStructures();
+	}
 }
 
 TVec2<int32> FTriangleMesh::GetVertexRange() const
@@ -1738,15 +1753,29 @@ bool FTriangleMesh::SmoothProject(
 		}
 		// Test candidates
 		TArray<FVec3> CandidateWeights;
-		TArray<bool> Success = Chaos::SmoothProject<T>(Points, MElements, PointNormals, Pos, CandidateTris, CandidateWeights, true);
+		TArray<bool> Success = Chaos::SmoothProject<T>(Points, MElements, PointNormals, Pos, CandidateTris, CandidateWeights, /*UseFirstFound = */ false);
+		double MinDistanceSq = FLT_MAX; // find closest triangle
 		for (int32 i = 0; i < Success.Num(); i++)
 		{
 			if (Success[i])
 			{
-				TriangleIndex = CandidateTris[i];
-				Weights = CandidateWeights[i];
-				return true;
+				FVec3 InterpPos = FVec3(0);
+				for (int32 LocalIdx = 0; LocalIdx < 3; ++LocalIdx)
+				{
+					InterpPos += Points[MElements[CandidateTris[i]][LocalIdx]] * CandidateWeights[i][LocalIdx];
+				}
+				double DistSq = (Pos - InterpPos).SizeSquared();
+				if (DistSq < MinDistanceSq)
+				{
+					MinDistanceSq = DistSq;
+					TriangleIndex = CandidateTris[i];
+					Weights = CandidateWeights[i];
+				}
 			}
+		}
+		if (MinDistanceSq < FLT_MAX)
+		{
+			return true;
 		}
 		// No hits. Add candidates to skip list, and go searching for more.
 		SkipTris.Append(CandidateTris);
@@ -1921,11 +1950,12 @@ bool FTriangleMesh::PointClosestTriangleQuery(const TSpatialHashType<T>& Spatial
 		const TVec3<T>& A = Points[MElements[MinTriId][0]];
 		const TVec3<T>& B = Points[MElements[MinTriId][1]];
 		const TVec3<T>& C = Points[MElements[MinTriId][2]];
+		const TTriangle<T> Triangle(A, B, C);
 		TVec3<T> Bary;
 		const TVec3<T> ClosestPoint = FindClosestPointAndBaryOnTriangle(A, B, C, PointPosition, Bary);
 		const T DistSq = (PointPosition - ClosestPoint).SizeSquared();
-		TVec3<T> Normal = TVec3<T>::CrossProduct(B - A, C - A).GetSafeNormal();	
-
+		const TVec3<T> Normal = Triangle.GetNormal();
+		
 		TTriangleCollisionPoint<T> CollisionPoint;
 		CollisionPoint.ContactType = TTriangleCollisionPoint<T>::EContactType::PointFace;
 		CollisionPoint.Indices[0] = PointIndex;
@@ -1934,7 +1964,7 @@ bool FTriangleMesh::PointClosestTriangleQuery(const TSpatialHashType<T>& Spatial
 		CollisionPoint.Location = ClosestPoint;
 		CollisionPoint.Normal = Normal;
 		CollisionPoint.Phi = FMath::Sqrt(DistSq);
-		if (TVec3<T>::DotProduct(Normal, PointPosition - A) > 0) //Point is inside of triangle
+		if (TVec3<T>::DotProduct(Normal, PointPosition - A) > 0) //Point is inside of triangle (normal is pointing inward)
 		{
 			CollisionPoint.Phi = -CollisionPoint.Phi;
 		}

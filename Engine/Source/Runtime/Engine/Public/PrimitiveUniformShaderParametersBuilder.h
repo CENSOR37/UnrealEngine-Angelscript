@@ -65,7 +65,7 @@ public:
 		bRayTracingFarField							= false;
 		bRayTracingHasGroupId						= false;
 		bHasPerClusterDisplacementFallbackRaster	= false;
-		bIsFirstPersonPrimitive						= false;
+		bIsFirstPerson								= false;
 
 		Parameters.MaxWPOExtent						= 0.0f;
 		Parameters.MinMaterialDisplacement			= 0.0f;
@@ -84,6 +84,7 @@ public:
 		// Nanite
 		Parameters.NaniteResourceID						= INDEX_NONE;
 		Parameters.NaniteHierarchyOffset				= INDEX_NONE;
+		Parameters.NaniteAssemblyTransformOffset		= INDEX_NONE;
 		Parameters.PackedNaniteFlags					= NANITE_IMPOSTER_INDEX_MASK;
 		Parameters.NaniteRayTracingDataOffset			= INDEX_NONE;
 
@@ -95,6 +96,7 @@ public:
 		Parameters.InstancePayloadExtensionSize		= 0;
 
 		Parameters.MeshPaintTextureDescriptor		= FUintVector2(0, 0);
+		Parameters.MaterialCacheTextureDescriptor		= FUintVector2(0, 0);
 
 		LightingChannels = GetDefaultLightingChannelMask();
 
@@ -139,7 +141,7 @@ public:
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			RayTracingFarField);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			RayTracingHasGroupId);
 	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			HasPerClusterDisplacementFallbackRaster);
-	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			IsFirstPersonPrimitive);
+	PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD(bool,			IsFirstPerson);
 
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			InstanceSceneDataOffset);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			NumInstanceSceneDataEntries);
@@ -151,11 +153,13 @@ public:
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			PrimitiveComponentId);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			NaniteResourceID);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			NaniteHierarchyOffset);
+	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			NaniteAssemblyTransformOffset);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			NaniteRayTracingDataOffset);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			LightmapUVIndex);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(uint32,			LightmapDataIndex);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(float,				MaterialDisplacementFadeOutSize);
 	PRIMITIVE_UNIFORM_BUILDER_METHOD(FUintVector2,		MeshPaintTextureDescriptor);
+	PRIMITIVE_UNIFORM_BUILDER_METHOD(FUintVector2,		MaterialCacheTextureDescriptor);
 
 #undef PRIMITIVE_UNIFORM_BUILDER_FLAG_METHOD
 #undef PRIMITIVE_UNIFORM_BUILDER_METHOD
@@ -250,7 +254,7 @@ public:
 	inline FPrimitiveUniformShaderParametersBuilder& CustomPrimitiveData(const FCustomPrimitiveData* InCustomPrimitiveData)
 	{
 		// If this primitive has custom primitive data, set it
-		if (InCustomPrimitiveData)
+		if (InCustomPrimitiveData && !InCustomPrimitiveData->Data.IsEmpty())
 		{
 			// Copy at most up to the max supported number of floats for safety
 			FMemory::Memcpy(
@@ -439,7 +443,7 @@ public:
 		Parameters.Flags |= bRayTracingFarField ? PRIMITIVE_SCENE_DATA_FLAG_RAYTRACING_FAR_FIELD : 0u;
 		Parameters.Flags |= bRayTracingHasGroupId ? PRIMITIVE_SCENE_DATA_FLAG_RAYTRACING_HAS_GROUPID : 0u;
 		Parameters.Flags |= bHasPerClusterDisplacementFallbackRaster ? PRIMITIVE_SCENE_DATA_FLAG_PER_CLUSTER_DISPLACEMENT_FALLBACK_RASTER : 0u;
-		Parameters.Flags |= bIsFirstPersonPrimitive ? PRIMITIVE_SCENE_DATA_FLAG_IS_FIRST_PERSON_PRIMITIVE : 0u;
+		Parameters.Flags |= bIsFirstPerson ? PRIMITIVE_SCENE_DATA_FLAG_IS_FIRST_PERSON : 0u;
 		
 		Parameters.VisibilityFlags = 0;
 		Parameters.VisibilityFlags |= bCastHiddenShadow ? PRIMITIVE_VISIBILITY_FLAG_CAST_HIDDEN_SHADOW : 0u;
@@ -508,5 +512,5 @@ private:
 	uint32 bRayTracingFarField : 1;
 	uint32 bRayTracingHasGroupId : 1;
 	uint32 bHasPerClusterDisplacementFallbackRaster : 1;
-	uint32 bIsFirstPersonPrimitive : 1;
+	uint32 bIsFirstPerson : 1;
 };

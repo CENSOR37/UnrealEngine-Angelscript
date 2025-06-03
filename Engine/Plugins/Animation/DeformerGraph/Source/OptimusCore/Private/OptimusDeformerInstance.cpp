@@ -5,6 +5,8 @@
 #include "Components/MeshComponent.h"
 #include "ComputeFramework/ComputeFramework.h"
 #include "ComputeWorkerInterface.h"
+#include "IOptimusDeformerAssetPathAccessor.h"
+#include "IOptimusDeformerGeometryReadbackProvider.h"
 #include "IOptimusPersistentBufferProvider.h"
 #include "IOptimusValueProvider.h"
 #include "DataInterfaces/OptimusDataInterfaceGraph.h"
@@ -272,10 +274,7 @@ void UOptimusDeformerInstanceSettings::GetComponentBindings(
 
 					for (UActorComponent* Component: Components)
 					{
-						if (!ComponentsUsed.Contains(Component))
-						{
-							TaggedComponents.Add(Component);
-						}
+						TaggedComponents.Add(Component);
 					}
 				}
 				TArray<UActorComponent*> RankedTaggedComponents = TaggedComponents.Array();
@@ -300,14 +299,9 @@ void UOptimusDeformerInstanceSettings::GetComponentBindings(
 			{
 				TArray<UActorComponent*> Components;
 				Actor->GetComponents(Binding->GetComponentSource()->GetComponentClass(), Components);
-
-				for (UActorComponent* Component: Components)
+				if (!Components.IsEmpty())
 				{
-					if (!ComponentsUsed.Contains(Component))
-					{
-						BoundComponent = Component;
-						break;
-					}
+					BoundComponent = Components[0];
 				}
 			}
 		}
@@ -432,6 +426,21 @@ void UOptimusDeformerInstance::SetupFromDeformer(UOptimusDeformer* InDeformer)
 			{
 				InstanceAccessor->SetDeformerInstance(this);
 			}
+
+			if (IOptimusDeformerAssetPathAccessor* AssetPathAccessor = Cast<IOptimusDeformerAssetPathAccessor>(DataProvider))
+			{
+				AssetPathAccessor->SetOptimusDeformerAssetPath(FTopLevelAssetPath(InDeformer));
+			}
+			
+#if WITH_EDITORONLY_DATA
+			if (Info.GraphType == EOptimusNodeGraphType::Update)
+			{
+				if (IOptimusDeformerGeometryReadbackProvider* GeometryReadbackProvider = Cast<IOptimusDeformerGeometryReadbackProvider>(DataProvider))
+				{
+					WeakGeometryReadbackProvider = GeometryReadbackProvider;
+				}
+			}
+#endif
 		}
 
 		// Schedule the setup graph to run.
@@ -515,8 +524,11 @@ void UOptimusDeformerInstance::EnqueueWork(UMeshDeformerInstance::FEnqueueWorkDe
 		ExecutionGroupName = ComputeTaskExecutionGroup::Immediate;
 		break;
 	case UMeshDeformerInstance::ExecutionGroup_Default:
-	case UMeshDeformerInstance::ExecutionGroup_EndOfFrameUodate:
+	case UMeshDeformerInstance::ExecutionGroup_EndOfFrameUpdate:
 		ExecutionGroupName = ComputeTaskExecutionGroup::EndOfFrameUpdate;
+		break;
+	case UMeshDeformerInstance::ExecutionGroup_BeginInitViews:
+		ExecutionGroupName = ComputeTaskExecutionGroup::BeginInitViews;
 		break;
 	default:
 		ensure(0);
@@ -588,6 +600,19 @@ EMeshDeformerOutputBuffer UOptimusDeformerInstance::GetOutputBuffers() const
 
 	return Result;
 }
+
+#if WITH_EDITORONLY_DATA
+bool UOptimusDeformerInstance::RequestReadbackDeformerGeometry(TUniquePtr<FMeshDeformerGeometryReadbackRequest> InRequest)
+{
+	if (WeakGeometryReadbackProvider.IsValid())
+	{
+		WeakGeometryReadbackProvider->RequestReadbackDeformerGeometry(MoveTemp(InRequest));
+		return true;
+	}
+
+	return false;
+}
+#endif // WITH_EDITORONLY_DATA
 
 namespace
 {

@@ -86,6 +86,8 @@ void SPackageTableTreeView::ExtendMenu(FMenuBuilder& MenuBuilder)
 {
 }
 
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void SPackageTableTreeView::AddCommmands()
 {
 	FPackageTableTreeViewCommands::Register();
@@ -137,14 +139,14 @@ void SPackageTableTreeView::RebuildTree(bool bResync)
 	{
 		TraceServices::FProviderReadScopeLock ProviderReadScope(*CookProvider);
 
-		TArray64<TraceServices::FPackageData> PackageAggreagation;
-		CookProvider->CreateAggregation(PackageAggreagation);
+		TArray64<TraceServices::FPackageData> PackageAggregation;
+		CookProvider->CreateAggregation(PackageAggregation);
 		const uint32 NumPackages = CookProvider->GetNumPackages();
 		Packages.Reserve(NumPackages);
 		TableRowNodes.Reserve(NumPackages);
 
 		TArray<FTableTreeNodePtr>* Nodes = &TableRowNodes;
-		for(const TraceServices::FPackageData& Package : PackageAggreagation)
+		for (const TraceServices::FPackageData& Package : PackageAggregation)
 		{
 			Packages.Emplace(Package);
 			uint32 Index = static_cast<uint32>(Packages.Num() - 1);
@@ -187,44 +189,8 @@ BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 TSharedPtr<SWidget> SPackageTableTreeView::ConstructToolbar()
 {
 	TSharedPtr<SHorizontalBox> Box = SNew(SHorizontalBox);
-
-	Box->AddSlot()
-		.AutoWidth()
-		.VAlign(VAlign_Center)
-		.Padding(0.0f, 0.0f, 4.0f, 0.0f)
-		[
-			SNew(STextBlock)
-			.Text(LOCTEXT("Preset", "Preset:"))
-		];
-
-	Box->AddSlot()
-		.AutoWidth()
-		.VAlign(VAlign_Center)
-		[
-			SNew(SBox)
-			.MinDesiredWidth(150.0f)
-			[
-				SAssignNew(PresetComboBox, SComboBox<TSharedRef<ITableTreeViewPreset>>)
-				.ToolTipText(this, &SPackageTableTreeView::ViewPreset_GetSelectedToolTipText)
-				.OptionsSource(GetAvailableViewPresets())
-				.OnSelectionChanged(this, &SPackageTableTreeView::ViewPreset_OnSelectionChanged)
-				.InitiallySelectedItem(SelectedViewPreset)
-				.OnGenerateWidget(this, &SPackageTableTreeView::ViewPreset_OnGenerateWidget)
-				[
-					SNew(STextBlock)
-					.Text(this, &SPackageTableTreeView::ViewPreset_GetSelectedText)
-				]
-			]
-		];
-
+	ConstructViewPreset(Box, 128.0f);
 	return Box;
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-TSharedPtr<SWidget> SPackageTableTreeView::ConstructFooter()
-{
-	return nullptr;
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 

@@ -4,17 +4,19 @@
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/UnrealType.h"
 #include "UObject/ObjectRedirector.h"
+#include "UObject/Package.h"
 #include "Misc/AsciiSet.h"
 #include "Misc/PackageName.h"
 #include "Misc/StringBuilder.h"
 #include "Serialization/CompactBinaryWriter.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/LinkerLoad.h"
 #include "UObject/UObjectThreadContext.h"
 #include "UObject/CoreRedirects.h"
 #include "Misc/RedirectCollector.h"
 #include "Misc/AutomationTest.h"
 #include "String/Find.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 namespace SoftObjectPath
 {
@@ -28,27 +30,29 @@ static FAutoConsoleVariableRef CVarEnablePathFixupOutsideEditor(TEXT("SoftObject
 #endif
 }
 
-// Deprecated constructor
-FSoftObjectPath::FSoftObjectPath(FName InAssetPathName, FString InSubPathString)
-{
-	AssetPath = FTopLevelAssetPath(WriteToString<FName::StringBufferSize>(InAssetPathName).ToView());
-	SubPathString = MoveTemp(InSubPathString);
-}
+#if WITH_EDITOR
+FName FSoftObjectPath::NAME_Untracked(TEXT("Untracked"));
+#endif
 
 /** Static methods for more meaningful construction sites. */
 FSoftObjectPath FSoftObjectPath::ConstructFromPackageAssetSubpath(FName InPackageName, FName InAssetName, const FString& InSubPathString)
 {
-	return FSoftObjectPath(InPackageName, InAssetName, InSubPathString);
-}
-
-FSoftObjectPath FSoftObjectPath::ConstructFromPackageAssetSubpath(FName InPackageName, FName InAssetName, FString&& InSubPathString)
-{
-	return FSoftObjectPath(InPackageName, InAssetName, MoveTemp(InSubPathString));
+	return FSoftObjectPath(FTopLevelAssetPath(InPackageName, InAssetName), FUtf8String(InSubPathString));
 }
 
 FSoftObjectPath FSoftObjectPath::ConstructFromPackageAsset(FName InPackageName, FName InAssetName)
 {
-	return FSoftObjectPath(InPackageName, InAssetName, {});
+	return FSoftObjectPath(FTopLevelAssetPath(InPackageName, InAssetName), {});
+}
+
+FSoftObjectPath FSoftObjectPath::ConstructFromAssetPathAndSubpath(FTopLevelAssetPath InAssetPath, TStringOverload<FWideString> InSubPathString)
+{
+	return FSoftObjectPath(InAssetPath, FUtf8String(InSubPathString.MoveTemp()));
+}
+
+FSoftObjectPath FSoftObjectPath::ConstructFromAssetPathAndSubpath(FTopLevelAssetPath InAssetPath, TStringOverload<FUtf8String> InSubPathString)
+{
+	return FSoftObjectPath(InAssetPath, InSubPathString.MoveTemp());
 }
 
 FSoftObjectPath FSoftObjectPath::ConstructFromAssetPath(FTopLevelAssetPath InAssetPath)
@@ -154,19 +158,6 @@ void FSoftObjectPath::AppendString(FString& Builder) const
 	}
 }
 
-FName FSoftObjectPath::GetAssetPathName() const
-{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return AssetPath.ToFName();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
-// Deprecated setter
-void FSoftObjectPath::SetAssetPathName(FName InPath)
-{
-	AssetPath = WriteToString<FName::StringBufferSize>(InPath).ToView();
-}
-
 /** Helper function that adds info about the object currently being serialized when triggering an ensure about invalid soft object path */
 static FString GetObjectBeingSerializedForSoftObjectPath()
 {
@@ -179,10 +170,22 @@ static FString GetObjectBeingSerializedForSoftObjectPath()
 	return Result;
 }
 
-void FSoftObjectPath::SetPath(const FTopLevelAssetPath& InAssetPath, FString InSubPathString)
+void FSoftObjectPath::SetPath(const FTopLevelAssetPath& InAssetPath)
 {
 	AssetPath = InAssetPath;
-	SubPathString = MoveTemp(InSubPathString);
+	SubPathString.Empty();
+}
+
+void FSoftObjectPath::SetPath(const FTopLevelAssetPath& InAssetPath, TStringOverload<FWideString> InSubPathString)
+{
+	AssetPath = InAssetPath;
+	SubPathString = FUtf8String(InSubPathString.MoveTemp());
+}
+
+void FSoftObjectPath::SetPath(const FTopLevelAssetPath& InAssetPath, TStringOverload<FUtf8String> InSubPathString)
+{
+	AssetPath = InAssetPath;
+	SubPathString = InSubPathString.MoveTemp();
 }
 
 void FSoftObjectPath::SetPath(FWideStringView Path)
@@ -244,8 +247,8 @@ void FSoftObjectPath::SetPath(FWideStringView Path)
 
 		// Replace delimiters in subpath string with . to normalize
 		AssetPath = FTopLevelAssetPath(FName(PackageNameView), FName(AssetNameView));
-		SubPathString = Path;
-		SubPathString.ReplaceCharInline(SUBOBJECT_DELIMITER_CHAR, '.');
+		SubPathString = UE_PRIVATE_TO_UTF8_STRING(Path);
+		SubPathString.ReplaceCharInline(UTF8TEXT(SUBOBJECT_DELIMITER_CHAR_ANSI), UTF8TEXT('.'));
 	}
 }
 
@@ -263,10 +266,59 @@ void FSoftObjectPath::SetPath(FUtf8StringView Path)
 	SetPath(Wide);
 }
 
-// Deprecated setter
-void FSoftObjectPath::SetPath(FName PathName)
+void FSoftObjectPath::SetPath(const UObject* InObject)
 {
-	SetPath(PathName.ToString());
+	if (!InObject)
+	{
+		Reset();
+		return;
+	}
+
+	const UObject* ObjectOuter = InObject->GetOuter();
+
+	// Fast path: InObject is a package
+	if (!ObjectOuter)
+	{
+		AssetPath.TrySetPath(CastChecked<UPackage>(InObject)->GetFName(), NAME_None);
+		SubPathString.Empty();
+		return;
+	}
+	
+	// Fast path: InObject is a top-level asset
+	if (!ObjectOuter->GetOuter())
+	{
+		AssetPath.TrySetPath(CastChecked<UPackage>(ObjectOuter)->GetFName(), InObject->GetFName());
+		SubPathString.Empty();
+		return;
+	}
+
+	// Slow path: walk the outer chain and construct the soft object path parts
+	TArray<FName, TInlineAllocator<64>> SubObjectPath;
+
+	const UObject* CurrentObject = InObject;
+	const UObject* CurrentObjectOuter = ObjectOuter;
+
+	while (CurrentObjectOuter->GetOuter())
+	{
+		SubObjectPath.Push(CurrentObject->GetFName());
+		CurrentObject = CurrentObjectOuter;
+		CurrentObjectOuter = CurrentObject->GetOuter();
+	}
+
+	AssetPath.TrySetPath(CastChecked<UPackage>(CurrentObjectOuter)->GetFName(), CurrentObject->GetFName());
+
+	TStringBuilder<1024> SubPathStringBuilder;
+
+	while (!SubObjectPath.IsEmpty())
+	{
+		const FName ObjectName = SubObjectPath.Pop(EAllowShrinking::No);
+		ObjectName.AppendString(SubPathStringBuilder);
+		SubPathStringBuilder.AppendChar(TEXT('.'));
+	}
+
+	SubPathStringBuilder.RemoveSuffix(1);
+
+	SubPathString = SubPathStringBuilder.ToString();
 }
 
 #if WITH_EDITOR
@@ -385,8 +437,97 @@ void FSoftObjectPath::SerializePath(FArchive& Ar)
 #endif // WITH_EDITOR
 }
 
+void SoftObjectPathLoadSubPathWorkaround(FArchive& Ar, FUtf8String& OutStr)
+{
+	int32 SaveNum = 0;
+	Ar << SaveNum;
+
+	if (SaveNum == 0)
+	{
+		// Empty strings are empty in any representation
+
+		OutStr.Empty();
+		return;
+	}
+
+	bool bLoadUnicodeChar = SaveNum < 0;
+	if (bLoadUnicodeChar)
+	{
+		// If SaveNum is negative, it's either a wide string with non-ANSI elements, or it's a corrupted archive
+
+		// If SaveNum cannot be negated due to integer overflow, Ar is corrupted.
+		if (SaveNum == MIN_int32)
+		{
+			Ar.SetCriticalError();
+			UE_LOG(LogCore, Error, TEXT("Archive is corrupted"));
+			return;
+		}
+
+		SaveNum = -SaveNum;
+	}
+
+	// Protect against network packets allocating too much memory
+	int64 MaxSerializeSize = Ar.GetMaxSerializeSize();
+	if ((MaxSerializeSize > 0) && (SaveNum > MaxSerializeSize))
+	{
+		Ar.SetCriticalError();
+		UE_LOG(LogCore, Error, TEXT("String is too large (Size: %i, Max: %" INT64_FMT ")"), SaveNum, MaxSerializeSize);
+		return;
+	}
+
+	int32 NumSavedBytes = bLoadUnicodeChar ? SaveNum * sizeof(UCS2CHAR) : SaveNum * sizeof(ANSICHAR);
+
+	// Load the saved bytes into an array
+	TArray<uint8> SavedBytes;
+	SavedBytes.Empty(NumSavedBytes);
+	SavedBytes.AddUninitialized(NumSavedBytes);
+	Ar.Serialize(SavedBytes.GetData(), NumSavedBytes);
+
+	// Do byte swapping if necessary
+	if (bLoadUnicodeChar && Ar.IsByteSwapping())
+	{
+		UCS2CHAR* SavedBytesPtr = (UCS2CHAR*)SavedBytes.GetData();
+		for (int32 CharIndex = 0; CharIndex < SaveNum; ++CharIndex)
+		{
+			SavedBytesPtr[CharIndex] = ByteSwap(SavedBytesPtr[CharIndex]);
+		}
+	}
+
+	// If the last byte is a zero, then it's a wide string or a UTF-8 path ending with NUL - assume the former
+	if (bLoadUnicodeChar && ((UCS2CHAR*)SavedBytes.GetData())[SaveNum - 1] == (UCS2CHAR)0)
+	{
+		FString Temp = (UCS2CHAR*)SavedBytes.GetData();
+
+		// Inline combine any surrogate pairs in the data when loading into a UTF-32 string
+		StringConv::InlineCombineSurrogates(Temp);
+
+		// Since Microsoft's vsnwprintf implementation raises an invalid parameter warning
+		// with a character of 0xffff, scan for it and terminate the string there.
+		// 0xffff isn't an actual Unicode character anyway.
+		int Index = 0;
+		if (Temp.FindChar(0xffff, Index))
+		{
+			Temp[Index] = TEXT('\0');
+			Temp.TrimToNullTerminator();
+		}
+
+		OutStr = FUtf8String(Temp);
+		return;
+	}
+	else if (!bLoadUnicodeChar && ((ANSICHAR*)SavedBytes.GetData())[SaveNum - 1] == (ANSICHAR)0)
+	{
+		OutStr = FUtf8String::ConstructFromPtrSize((ANSICHAR*)SavedBytes.GetData(), SavedBytes.Num());
+		return;
+	}
+
+	// Assume it was saved as a UTF-8 string without a NUL terminator
+	OutStr = FUtf8String::ConstructFromPtrSize((UTF8CHAR*)SavedBytes.GetData(), SavedBytes.Num());
+}
+
 void FSoftObjectPath::SerializePathWithoutFixup(FArchive& Ar)
 {
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
 	if (Ar.IsLoading() && Ar.UEVer() < VER_UE4_ADDED_SOFT_OBJECT_PATH)
 	{
 		FString Path;
@@ -405,12 +546,45 @@ void FSoftObjectPath::SerializePathWithoutFixup(FArchive& Ar)
 		Ar << AssetPathName;
 		AssetPath = WriteToString<FName::StringBufferSize>(AssetPathName).ToView();
 
-		Ar << SubPathString;
+		FWideString SubPathWide(SubPathString);
+		Ar << SubPathWide;
+		SubPathString = FUtf8String(SubPathWide);
 	}
 	else
 	{
 		Ar << AssetPath;
-		Ar << SubPathString;
+
+		if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::SoftObjectPathUtf8SubPaths)
+		{
+			if (Ar.IsLoading())
+			{
+				//**************//
+				//* WORKAROUND *//
+				//**************//
+				// Some packages were saved with UTF-8 strings without a version check, so we need to replicate the combined
+				// FWideString/FUtf8String serialization paths and attempt to guess which one we're loading.
+
+				SoftObjectPathLoadSubPathWorkaround(Ar, SubPathString);
+			}
+			else
+			{
+				FWideString WideSubPathString(SubPathString);
+				Ar << WideSubPathString;
+				SubPathString = FUtf8String(WideSubPathString);
+			}
+		}
+		else
+		{
+			Ar << SubPathString;
+		}
+		if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::SoftObjectPathTrailingNULsMaintained)
+		{
+			int32 NonZeroChar = SubPathString.FindLastCharByPredicate([](UTF8CHAR Ch){ return Ch != '\0'; });
+			if (NonZeroChar != INDEX_NONE)
+			{
+				SubPathString.LeftInline(NonZeroChar + 1);
+			}
+		}
 	}
 }
 
@@ -587,6 +761,11 @@ bool FSoftObjectPath::SerializeFromMismatchedTag(struct FPropertyTag const& Tag,
 	return bReturn;
 }
 
+bool FSoftObjectPath::RemapPackage(FName OldPackageName, FName NewPackageName)
+{
+	return AssetPath.RemapPackage(OldPackageName, NewPackageName);
+}
+
 UObject* FSoftObjectPath::TryLoad(FUObjectSerializeContext* InLoadContext) const
 {
 	UObject* LoadedObject = nullptr;
@@ -606,7 +785,7 @@ UObject* FSoftObjectPath::TryLoad(FUObjectSerializeContext* InLoadContext) const
 			// it knows how to load that specific object.
 			if (!LoadedObject && TopLevelObject)
 			{
-				TopLevelObject->ResolveSubobject(*SubPathString, LoadedObject, /*bLoadIfExists*/true);
+				TopLevelObject->ResolveSubobject(*UE_PRIVATE_TO_WIDE_STRING(SubPathString), LoadedObject, /*bLoadIfExists*/true);
 			}
 		}
 		else
@@ -624,10 +803,7 @@ UObject* FSoftObjectPath::TryLoad(FUObjectSerializeContext* InLoadContext) const
 			}
 #endif
 
-			UE_AUTORTFM_OPEN
-			{
-				LoadedObject = StaticLoadObject(UObject::StaticClass(), nullptr, *PathString, nullptr, LOAD_None, nullptr, true);
-			};
+			LoadedObject = StaticLoadObject(UObject::StaticClass(), nullptr, *PathString, nullptr, LOAD_None, nullptr, true);
 
 			// Look at core redirects if we didn't find the object
 			if (!LoadedObject && SoftObjectPath::bResolveCoreRedirects)
@@ -635,10 +811,7 @@ UObject* FSoftObjectPath::TryLoad(FUObjectSerializeContext* InLoadContext) const
 				FSoftObjectPath FixupObjectPath = *this;
 				if (FixupObjectPath.FixupCoreRedirects())
 				{
-					UE_AUTORTFM_OPEN
-					{
-						LoadedObject = LoadObject<UObject>(nullptr, *FixupObjectPath.ToString());
-					};
+					LoadedObject = LoadObject<UObject>(nullptr, *FixupObjectPath.ToString());
 				}
 			}
 
@@ -690,7 +863,7 @@ UObject* FSoftObjectPath::ResolveObject() const
 {
 	// Don't try to resolve if we're saving a package because StaticFindObject can't be used here
 	// and we usually don't want to force references to weak pointers while saving.
-	if (IsNull() || GIsSavingPackage)
+	if (IsNull() || UE::IsSavingPackage())
 	{
 		return nullptr;
 	}
@@ -714,12 +887,8 @@ UObject* FSoftObjectPath::ResolveObjectInternal() const
 {
 	TStringBuilder<FName::StringBufferSize> Builder;
 	Builder << *this;
-	return ResolveObjectInternal(*Builder);
-}
 
-UObject* FSoftObjectPath::ResolveObjectInternal(const TCHAR* PathString) const
-{
-	UObject* FoundObject = FindObject<UObject>(nullptr, PathString);
+	UObject* FoundObject = FindObject<UObject>(nullptr, *Builder);
 
 	if (!FoundObject && IsSubobject())
 	{
@@ -731,7 +900,7 @@ UObject* FSoftObjectPath::ResolveObjectInternal(const TCHAR* PathString) const
 		// it knows how to load that specific object.
 		if (TopLevelObject)
 		{
-			TopLevelObject->ResolveSubobject(*SubPathString, FoundObject, /*bLoadIfExists*/false);
+			TopLevelObject->ResolveSubobject(*UE_PRIVATE_TO_WIDE_STRING(SubPathString), FoundObject, /*bLoadIfExists*/false);
 		}
 	}
 
@@ -753,7 +922,7 @@ UObject* FSoftObjectPath::ResolveObjectInternal(const TCHAR* PathString) const
 	return FoundObject;
 }
 
-FSoftObjectPath FSoftObjectPath::GetOrCreateIDForObject(const class UObject *Object)
+FSoftObjectPath FSoftObjectPath::GetOrCreateIDForObject(FObjectPtr Object)
 {
 	check(Object);
 	return FSoftObjectPath(Object);
@@ -809,18 +978,24 @@ bool FSoftObjectPath::FixupForPIE(TFunctionRef<void(int32, FSoftObjectPath&)> In
 
 bool FSoftObjectPath::FixupCoreRedirects()
 {
-	FString OldString = ToString();
-	FCoreRedirectObjectName OldName = FCoreRedirectObjectName(OldString);
+	// Construct from FSoftObjectPath to avoid unnecessary string copying and possible FName creation
+	FCoreRedirectObjectName OldName(*this);
+	FCoreRedirectObjectName NewName;
 
-	// Always try the object redirect, this will pick up any package redirects as well
-	// For things that look like native objects, try all types as we don't know which it would be
-	const bool bIsNative = OldString.StartsWith(TEXT("/Script/"));
-	FCoreRedirectObjectName NewName = FCoreRedirects::GetRedirectedName(bIsNative ? ECoreRedirectFlags::Type_AllMask : ECoreRedirectFlags::Type_Object, OldName);
+	{
+		TStringBuilder<NAME_SIZE> OldPackageNameString;
+		OldName.PackageName.ToString(OldPackageNameString);
+
+		// Always try the object redirect, this will pick up any package redirects as well
+		// For things that look like native objects, try all types as we don't know which it would be
+		const bool bIsNative = FPackageName::IsScriptPackage(OldPackageNameString);
+		NewName = FCoreRedirects::GetRedirectedName(bIsNative ? ECoreRedirectFlags::Type_AllMask : ECoreRedirectFlags::Type_Object, OldName);
+	}
 
 	if (OldName != NewName)
 	{
 		// Only do the fixup if the old object isn't in memory (or was redirected to new name), this avoids false positives
-		UObject* FoundOldObject = FindObjectSafe<UObject>(nullptr, *OldString);
+		UObject* FoundOldObject = FindObjectSafe<UObject>(nullptr, *OldName.ToString());
 		FString NewString = NewName.ToString();
 
 		if (!FoundOldObject || FoundOldObject->GetPathName() == NewString)
@@ -865,6 +1040,8 @@ FSoftClassPath FSoftClassPath::GetOrCreateIDForClass(const UClass *InClass)
 	check(InClass);
 	return FSoftClassPath(InClass);
 }
+
+UE_DEFINE_THREAD_SINGLETON_TLS(FSoftObjectPathThreadContext)
 
 bool FSoftObjectPathThreadContext::GetSerializationOptions(FName& OutPackageName, FName& OutPropertyName, ESoftObjectPathCollectType& OutCollectType, ESoftObjectPathSerializeType& OutSerializeType, FArchive* Archive) const
 {
@@ -935,8 +1112,7 @@ bool FSoftObjectPathThreadContext::GetSerializationOptions(FName& OutPackageName
 #if WITH_EDITOR
 		bEditorOnly = Archive->IsEditorOnlyPropertyOnTheStack();
 
-		static FName UntrackedName = TEXT("Untracked");
-		if (CurrentProperty && CurrentProperty->GetOwnerProperty()->HasMetaData(UntrackedName))
+		if (CurrentProperty && CurrentProperty->GetOwnerProperty()->HasMetaData(FSoftObjectPath::NAME_Untracked))
 		{
 			// Property has the Untracked metadata, so set to never collect references if it's higher than NeverCollect
 			CurrentCollectType = FMath::Min(ESoftObjectPathCollectType::NeverCollect, CurrentCollectType);
@@ -972,7 +1148,7 @@ void SerializeForLog(FCbWriter& Writer, const FSoftObjectPath& Value)
 	Writer.AddString(ANSITEXTVIEW("$text"), WriteToUtf8String<256>(Value));
 	Writer.AddString(ANSITEXTVIEW("PackageName"), WriteToUtf8String<256>(Value.GetLongPackageFName()));
 	Writer.AddString(ANSITEXTVIEW("AssetName"), WriteToUtf8String<256>(Value.GetAssetFName()));
-	Writer.AddString(ANSITEXTVIEW("SubPath"), Value.GetSubPathString());
+	Writer.AddString(ANSITEXTVIEW("SubPath"), Value.GetSubPathUtf8String());
 	Writer.EndObject();
 }
 

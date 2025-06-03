@@ -3,7 +3,6 @@
 #include "MassStateTreeProcessors.h"
 #include "StateTree.h"
 #include "MassStateTreeExecutionContext.h"
-#include "MassEntityView.h"
 #include "MassExecutionContext.h"
 #include "MassNavigationTypes.h"
 #include "MassSimulationLOD.h"
@@ -11,12 +10,14 @@
 #include "MassSmartObjectTypes.h"
 #include "MassZoneGraphAnnotationTypes.h"
 #include "MassStateTreeSubsystem.h"
+#include "MassStateTreeFragments.h"
 #include "MassSignalSubsystem.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Engine/World.h"
 #include "MassBehaviorSettings.h"
 #include "VisualLogger/VisualLogger.h"
 #include "MassDebugger.h"
+#include "MassStateTreeSubsystem.h"
 
 
 CSV_DEFINE_CATEGORY(StateTreeProcessor, true);
@@ -27,8 +28,6 @@ namespace UE::MassBehavior
 template<typename TFunc>
 void ForEachEntityInChunk(
 	FMassExecutionContext& Context,
-	FMassEntityManager& EntityManager,
-	UMassSignalSubsystem& SignalSubsystem,
 	UMassStateTreeSubsystem& MassStateTreeSubsystem,
 	TFunc&& Callback)
 {
@@ -41,14 +40,14 @@ void ForEachEntityInChunk(
 	
 	const UStateTree* StateTree = SharedStateTree.StateTree;
 
-	for (int32 EntityIndex = 0; EntityIndex < NumEntities; EntityIndex++)
+	for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 	{
-		const FMassEntityHandle Entity = Context.GetEntity(EntityIndex);
-		FMassStateTreeInstanceFragment& StateTreeFragment = StateTreeInstanceList[EntityIndex];
+		const FMassEntityHandle Entity = Context.GetEntity(EntityIt);
+		FMassStateTreeInstanceFragment& StateTreeFragment = StateTreeInstanceList[EntityIt];
 		FStateTreeInstanceData* InstanceData = MassStateTreeSubsystem.GetInstanceData(StateTreeFragment.InstanceHandle);
 		if (InstanceData != nullptr)
 		{
-			FMassStateTreeExecutionContext StateTreeContext(MassStateTreeSubsystem, *StateTree, *InstanceData, EntityManager, SignalSubsystem, Context);
+			FMassStateTreeExecutionContext StateTreeContext(MassStateTreeSubsystem, *StateTree, *InstanceData, Context);
 			StateTreeContext.SetEntity(Entity);
 
 			// Make sure all required external data are set.
@@ -81,13 +80,13 @@ UMassStateTreeFragmentDestructor::UMassStateTreeFragmentDestructor()
 	bRequiresGameThreadExecution = true;
 }
 
-void UMassStateTreeFragmentDestructor::Initialize(UObject& Owner)
+void UMassStateTreeFragmentDestructor::InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	SignalSubsystem = UWorld::GetSubsystem<UMassSignalSubsystem>(Owner.GetWorld());
-	Super::Initialize(Owner);
+	Super::InitializeInternal(Owner, EntityManager);
 }
 
-void UMassStateTreeFragmentDestructor::ConfigureQueries()
+void UMassStateTreeFragmentDestructor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FMassStateTreeInstanceFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddConstSharedRequirement<FMassStateTreeSharedFragment>();
@@ -101,26 +100,23 @@ void UMassStateTreeFragmentDestructor::Execute(FMassEntityManager& EntityManager
 		return;
 	}
 
-	EntityQuery.ForEachEntityChunk(EntityManager, Context,
-		[&EntityManager, SignalSubsystem = SignalSubsystem](FMassExecutionContext& Context)
+	EntityQuery.ForEachEntityChunk(Context,
+		[](FMassExecutionContext& Context)
 		{
 			UMassStateTreeSubsystem& MassStateTreeSubsystem = Context.GetMutableSubsystemChecked<UMassStateTreeSubsystem>();
 			const TArrayView<FMassStateTreeInstanceFragment> StateTreeInstanceList = Context.GetMutableFragmentView<FMassStateTreeInstanceFragment>();
-			const FMassStateTreeSharedFragment& SharedStateTree = Context.GetConstSharedFragment<FMassStateTreeSharedFragment>();
 
-			const int32 NumEntities = Context.GetNumEntities();
-	
-			UE::MassBehavior::ForEachEntityInChunk(Context, EntityManager, *SignalSubsystem, MassStateTreeSubsystem,
-				[](FMassStateTreeExecutionContext& StateTreeExecutionContext, FMassStateTreeInstanceFragment& StateTreeFragment)
+			UE::MassBehavior::ForEachEntityInChunk(Context, MassStateTreeSubsystem,
+				[](FMassStateTreeExecutionContext& StateTreeExecutionContext, FMassStateTreeInstanceFragment&)
 				{
 					// Stop the tree instance
 					StateTreeExecutionContext.Stop();
 				});
 
 			// Free the StateTree instance memory
-			for (int32 EntityIndex = 0; EntityIndex < NumEntities; EntityIndex++)
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				FMassStateTreeInstanceFragment& StateTreeInstance = StateTreeInstanceList[EntityIndex];
+				FMassStateTreeInstanceFragment& StateTreeInstance = StateTreeInstanceList[EntityIt];
 				if (StateTreeInstance.InstanceHandle.IsValid())
 				{
 					MassStateTreeSubsystem.FreeInstanceData(StateTreeInstance.InstanceHandle);
@@ -141,7 +137,7 @@ UMassStateTreeActivationProcessor::UMassStateTreeActivationProcessor()
 	bRequiresGameThreadExecution = true; // due to UMassStateTreeSubsystem RW access
 }
 
-void UMassStateTreeActivationProcessor::ConfigureQueries()
+void UMassStateTreeActivationProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FMassStateTreeInstanceFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddConstSharedRequirement<FMassStateTreeSharedFragment>();
@@ -152,22 +148,22 @@ void UMassStateTreeActivationProcessor::ConfigureQueries()
 	ProcessorRequirements.AddSubsystemRequirement<UMassSignalSubsystem>(EMassFragmentAccess::ReadWrite);
 }
 
-void UMassStateTreeActivationProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
+void UMassStateTreeActivationProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext)
 {
-	UMassSignalSubsystem& SignalSubsystem = Context.GetMutableSubsystemChecked<UMassSignalSubsystem>();
+	UMassSignalSubsystem& SignalSubsystem = ExecutionContext.GetMutableSubsystemChecked<UMassSignalSubsystem>();
 
 	const UMassBehaviorSettings* BehaviorSettings = GetDefault<UMassBehaviorSettings>();
 	check(BehaviorSettings);
  
-	// StateTree processor relies on signals to be ticked but we need an 'initial tick' to set the tree in the proper state.
+	// StateTree processor relies on signals to be ticked, but we need an 'initial tick' to set the tree in the proper state.
 	// The initializer provides that by sending a signal to all new entities that use StateTree.
 	const double TimeInSeconds = EntityManager.GetWorld()->GetTimeSeconds();
 
 	TArray<FMassEntityHandle> EntitiesToSignal;
 	int32 ActivationCounts[EMassLOD::Max] {0,0,0,0};
 	
-	EntityQuery.ForEachEntityChunk(EntityManager, Context,
-		[&EntitiesToSignal, &ActivationCounts, SignalSubsystem = &SignalSubsystem, &EntityManager, MaxActivationsPerLOD = BehaviorSettings->MaxActivationsPerLOD, TimeInSeconds](FMassExecutionContext& Context)
+	EntityQuery.ForEachEntityChunk(ExecutionContext,
+		[&EntitiesToSignal, &ActivationCounts, MaxActivationsPerLOD = BehaviorSettings->MaxActivationsPerLOD, TimeInSeconds](FMassExecutionContext& Context)
 		{
 			UMassStateTreeSubsystem& MassStateTreeSubsystem = Context.GetMutableSubsystemChecked<UMassStateTreeSubsystem>();
 			const int32 NumEntities = Context.GetNumEntities();
@@ -183,14 +179,14 @@ void UMassStateTreeActivationProcessor::Execute(FMassEntityManager& EntityManage
 			const FMassStateTreeSharedFragment& SharedStateTree = Context.GetConstSharedFragment<FMassStateTreeSharedFragment>();
 
 			// Allocate and initialize the StateTree instance memory
-			for (int32 EntityIndex = 0; EntityIndex < NumEntities; EntityIndex++)
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				FMassStateTreeInstanceFragment& StateTreeInstance = StateTreeInstanceList[EntityIndex];
+				FMassStateTreeInstanceFragment& StateTreeInstance = StateTreeInstanceList[EntityIt];
 				StateTreeInstance.InstanceHandle = MassStateTreeSubsystem.AllocateInstanceData(SharedStateTree.StateTree);
 			}
 			
 			// Start StateTree. This may do substantial amount of work, as we select and enter the first state.
-			UE::MassBehavior::ForEachEntityInChunk(Context, EntityManager, *SignalSubsystem, MassStateTreeSubsystem,
+			UE::MassBehavior::ForEachEntityInChunk(Context, MassStateTreeSubsystem,
 				[TimeInSeconds](FMassStateTreeExecutionContext& StateTreeExecutionContext, FMassStateTreeInstanceFragment& StateTreeFragment)
 				{
 					// Start the tree instance
@@ -200,12 +196,12 @@ void UMassStateTreeActivationProcessor::Execute(FMassEntityManager& EntityManage
 
 			// Adding a tag on each entities to remember we have sent the state tree initialization signal
 			EntitiesToSignal.Reserve(EntitiesToSignal.Num() + NumEntities);
-			for (int32 EntityIndex = 0; EntityIndex < NumEntities; EntityIndex++)
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				const FMassStateTreeInstanceFragment& StateTreeInstance = StateTreeInstanceList[EntityIndex];
+				const FMassStateTreeInstanceFragment& StateTreeInstance = StateTreeInstanceList[EntityIt];
 				if (StateTreeInstance.InstanceHandle.IsValid())
 				{
-					const FMassEntityHandle Entity = Context.GetEntity(EntityIndex);
+					const FMassEntityHandle Entity = Context.GetEntity(EntityIt);
 					Context.Defer().AddTag<FMassStateTreeActivatedTag>(Entity);
 					EntitiesToSignal.Add(Entity);
 				}
@@ -225,7 +221,7 @@ void UMassStateTreeActivationProcessor::Execute(FMassEntityManager& EntityManage
 UMassStateTreeProcessor::UMassStateTreeProcessor(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	bRequiresGameThreadExecution = true;
+	bRequiresGameThreadExecution = bProcessEntitiesInParallel;
 
 	ExecutionOrder.ExecuteInGroup = UE::Mass::ProcessorGroupNames::Behavior;
 
@@ -234,11 +230,17 @@ UMassStateTreeProcessor::UMassStateTreeProcessor(const FObjectInitializer& Objec
 	// but only on `SyncWorldToMass`
 	ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::SyncWorldToMass);
 	ExecutionOrder.ExecuteBefore.Add(UE::Mass::ProcessorGroupNames::Tasks);
+
+	if (UE::Mass::StateTree::bDynamicSTProcessorsEnabled)
+	{
+		bAutoRegisterWithProcessingPhases = false;
+		bAllowMultipleInstances = true;
+	}
 }
 
-void UMassStateTreeProcessor::Initialize(UObject& Owner)
+void UMassStateTreeProcessor::InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	Super::Initialize(Owner);
+	Super::InitializeInternal(Owner, EntityManager);
 
 	UMassSignalSubsystem* SignalSubsystem = UWorld::GetSubsystem<UMassSignalSubsystem>(Owner.GetWorld());
 
@@ -266,11 +268,12 @@ void UMassStateTreeProcessor::Initialize(UObject& Owner)
 	SubscribeToSignal(*SignalSubsystem, UE::Mass::Signals::ContextualAnimTaskFinished);
 }
 
-void UMassStateTreeProcessor::ConfigureQueries()
+void UMassStateTreeProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FMassStateTreeInstanceFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddConstSharedRequirement<FMassStateTreeSharedFragment>();
 	EntityQuery.AddSubsystemRequirement<UMassStateTreeSubsystem>(EMassFragmentAccess::ReadWrite);
+	EntityQuery.AddSubsystemRequirement<UMassSignalSubsystem>(EMassFragmentAccess::ReadWrite);
 
 	ProcessorRequirements.AddSubsystemRequirement<UMassSignalSubsystem>(EMassFragmentAccess::ReadWrite);
 }
@@ -286,15 +289,14 @@ void UMassStateTreeProcessor::SignalEntities(FMassEntityManager& EntityManager, 
 
 	TArray<FMassEntityHandle> EntitiesToSignal;
 
-	EntityQuery.ForEachEntityChunk(EntityManager, Context,
-		[this, &TimeInSeconds, &EntitiesToSignal, &EntityManager, SignalSubsystem = &SignalSubsystem, &EntitySignals](FMassExecutionContext& Context)
+	auto TickFunc = [TimeInSeconds, &EntitiesToSignal, &EntitySignals](FMassExecutionContext& ExecutionContext)
 		{
 			// Keep stats regarding the amount of tree instances ticked per frame
-			CSV_CUSTOM_STAT(StateTreeProcessor, NumTickedStateTree, Context.GetNumEntities(), ECsvCustomStatOp::Accumulate);
+			CSV_CUSTOM_STAT(StateTreeProcessor, NumTickedStateTree, ExecutionContext.GetNumEntities(), ECsvCustomStatOp::Accumulate);
 
-			UMassStateTreeSubsystem& MassStateTreeSubsystem = Context.GetMutableSubsystemChecked<UMassStateTreeSubsystem>();
+			UMassStateTreeSubsystem& MassStateTreeSubsystem = ExecutionContext.GetMutableSubsystemChecked<UMassStateTreeSubsystem>();
 
-			UE::MassBehavior::ForEachEntityInChunk(Context, EntityManager, *SignalSubsystem, MassStateTreeSubsystem,
+			UE::MassBehavior::ForEachEntityInChunk(ExecutionContext, MassStateTreeSubsystem,
 				[TimeInSeconds, &EntitiesToSignal, &EntitySignals, &MassStateTreeSubsystem]
 				(FMassStateTreeExecutionContext& StateTreeExecutionContext, FMassStateTreeInstanceFragment& StateTreeFragment)
 				{
@@ -324,7 +326,7 @@ void UMassStateTreeProcessor::SignalEntities(FMassEntityManager& EntityManager, 
 					// Tick the tree instance
 					StateTreeExecutionContext.Tick(AdjustedDeltaTime);
 
-					// When last tick status is different than "Running", the state tree need to be tick again
+					// When last tick status is different from "Running", the state tree need to be tick again
 					// For performance reason, tick again to see if we could find a new state right away instead of waiting the next frame.
 					if (StateTreeExecutionContext.GetLastTickStatus() != EStateTreeRunStatus::Running)
 					{
@@ -337,10 +339,49 @@ void UMassStateTreeProcessor::SignalEntities(FMassEntityManager& EntityManager, 
 						}
 					}
 				});
-		});
+		};
+
+	if (bProcessEntitiesInParallel)
+	{
+		EntityQuery.ParallelForEachEntityChunk(Context, TickFunc);
+	}
+	else
+	{
+		EntityQuery.ForEachEntityChunk(Context, TickFunc);
+	}
 
 	if (EntitiesToSignal.Num())
 	{
 		SignalSubsystem.SignalEntities(UE::Mass::Signals::NewStateTreeTaskRequired, EntitiesToSignal);
 	}
+}
+
+void UMassStateTreeProcessor::SetExecutionRequirements(const FMassFragmentRequirements& FragmentRequirements
+	, const FMassSubsystemRequirements& SubsystemRequirements)
+{
+	if (!ensureMsgf(IsInitialized() == false, TEXT("%hs: calling after processor's initialization is not supported."), __FUNCTION__))
+	{
+		return;
+	}
+	FragmentRequirements.ExportRequirements(ExecutionRequirements);
+	SubsystemRequirements.ExportRequirements(ExecutionRequirements);
+}
+
+void UMassStateTreeProcessor::ExportRequirements(FMassExecutionRequirements& OutRequirements) const
+{
+	Super::ExportRequirements(OutRequirements);
+	OutRequirements.Append(ExecutionRequirements);
+}
+
+void UMassStateTreeProcessor::AddHandledStateTree(TNotNull<const UStateTree*> StateTree)
+{
+	HandledStateTrees.AddUnique(StateTree);
+
+	// need to clear the filter first. This is a safety-feature to ensure filters do not get accidentally overridden 
+	EntityQuery.ClearChunkFilter();
+	EntityQuery.SetChunkFilter([HandledStateTreesCopy = HandledStateTrees](const FMassExecutionContext& Context) -> bool
+	{
+		const FMassStateTreeSharedFragment& SharedStateTree = Context.GetConstSharedFragment<FMassStateTreeSharedFragment>();
+		return HandledStateTreesCopy.Find(SharedStateTree.StateTree) != INDEX_NONE;
+	});
 }

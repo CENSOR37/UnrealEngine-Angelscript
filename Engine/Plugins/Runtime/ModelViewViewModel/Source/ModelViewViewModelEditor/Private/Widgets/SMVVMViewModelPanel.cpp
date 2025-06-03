@@ -11,6 +11,7 @@
 #include "MVVMEditorSubsystem.h"
 #include "MVVMWidgetBlueprintExtension_View.h"
 #include "PropertyEditorModule.h"
+#include "ScopedTransaction.h"
 #include "ToolMenus.h"
 #include "View/MVVMViewModelContextResolver.h"
 #include "ViewModelFieldDragDropOp.h"
@@ -217,6 +218,9 @@ void SMVVMViewModelPanel::Construct(const FArguments& InArgs, TSharedPtr<FWidget
 		ExtensionAddeddHandle = WidgetBlueprint->OnExtensionAdded.AddSP(this, &SMVVMViewModelPanel::HandleViewUpdated);
 	}
 
+	WidgetBlueprintTransactionHandle = WidgetBlueprintEditor->GetOnWidgetBlueprintTransaction().AddSP(this, &SMVVMViewModelPanel::FillViewModel);
+
+
 	CreateCommandList();
 
 	FToolMenuContext GenerateWidgetContext;
@@ -320,6 +324,14 @@ SMVVMViewModelPanel::~SMVVMViewModelPanel()
 		{
 			// bind to check if the view is enabled
 			CurrentBlueprintView->OnViewModelsUpdated.Remove(ViewModelsUpdatedHandle);
+		}
+	}
+
+	if (WidgetBlueprintTransactionHandle.IsValid())
+	{
+		if (TSharedPtr<FWidgetBlueprintEditor> WidgetBlueprintEditor = WeakBlueprintEditor.Pin())
+		{
+			WidgetBlueprintEditor->GetOnWidgetBlueprintTransaction().Remove(WidgetBlueprintTransactionHandle);
 		}
 	}
 }
@@ -565,7 +577,7 @@ bool SMVVMViewModelPanel::HandleCanRename(FGuid ViewModelGuid) const
 	const UMVVMBlueprintView* BlueprintView = WeakBlueprintView.Get();
 	const FMVVMBlueprintViewModelContext* ViewModelContext = BlueprintView ? BlueprintView->FindViewModel(ViewModelGuid) : nullptr;
 	TSharedPtr<FWidgetBlueprintEditor> BlueprintEditor = WeakBlueprintEditor.Pin();
-	return ViewModelContext && ViewModelContext->bCanRename && BlueprintEditor && BlueprintEditor->InEditingMode();
+	return ViewModelContext && ViewModelContext->CanRename() && BlueprintEditor && BlueprintEditor->InEditingMode();
 }
 
 
@@ -677,6 +689,18 @@ void SMVVMViewModelPanel::HandleDeleteViewModel()
 	}
 
 	TArray<UE::PropertyViewer::SPropertyViewer::FSelectedItem> Items = ViewModelTreeView->GetSelectedItems();
+	if (Items.Num() == 0)
+	{
+		return;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("RemoveViewModel", "Remove viewmodel"));
+	UMVVMBlueprintView* BpView = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>()->GetView(WidgetBP);
+	if (BpView != nullptr)
+	{
+		BpView->Modify();
+	}
+
 	for (UE::PropertyViewer::SPropertyViewer::FSelectedItem& SelectedItem : Items)
 	{
 		if (SelectedItem.bIsContainerSelected)
@@ -860,7 +884,7 @@ bool SMVVMViewModelPanel::RenameViewModelProperty(FGuid ViewModelGuid, const FTe
 			{
 				if (const FMVVMBlueprintViewModelContext* ViewModelContext = View->FindViewModel(ViewModelGuid))
 				{
-					if (ViewModelContext->bCanRename)
+					if (ViewModelContext->CanRename())
 					{
 						if (bCommit)
 						{
@@ -881,22 +905,11 @@ bool SMVVMViewModelPanel::RenameViewModelProperty(FGuid ViewModelGuid, const FTe
 
 EVisibility SMVVMViewModelPanel::GetWarningPanelVisibility() const
 {
-	if (!bDisableWarningPanel)
+	if (GetWarningMessage().IsEmpty())
 	{
-		if (UMVVMBlueprintView* WidgetBlueprint = WeakBlueprintView.Get())
-		{
-			if (WidgetBlueprint->GetNumBindings() == 0 && WidgetBlueprint->GetEvents().Num() == 0 && WidgetBlueprint->GetViewModels().Num() != 0)
-			{
-				return EVisibility::Visible;
-			}
-			if (!WidgetBlueprint->GetSettings()->bInitializeSourcesOnConstruct || !WidgetBlueprint->GetSettings()->bInitializeBindingsOnConstruct)
-			{
-				return EVisibility::Visible;
-			}
-		}
+		return EVisibility::Collapsed;
 	}
-
-	return EVisibility::Collapsed;
+	return EVisibility::Visible;
 }
 
 
@@ -906,9 +919,9 @@ FText SMVVMViewModelPanel::GetWarningMessage() const
 	{
 		if (UMVVMBlueprintView* WidgetBlueprint = WeakBlueprintView.Get())
 		{
-			if (WidgetBlueprint->GetNumBindings() == 0 && WidgetBlueprint->GetViewModels().Num() != 0)
+			if (WidgetBlueprint->GetNumBindings() == 0 && WidgetBlueprint->GetEvents().Num() == 0 && WidgetBlueprint->GetViewModels().Num() != 0 && !WidgetBlueprint->GetSettings()->bCreateViewWithoutBindings)
 			{
-				return LOCTEXT("NoBindingWarningDescription", "No view will be created for this widget. There are no bindings and there are no events. Your viewmodels won't be initialized.");
+				return LOCTEXT("NoBindingWarningDescription", "No view will be created for this widget. There are no bindings and there are no events. Your viewmodels won't be initialized. If you want to create the view anyway, choose the Create View Without Bindings option from the View Settings.");
 			}
 			if (!WidgetBlueprint->GetSettings()->bInitializeSourcesOnConstruct || !WidgetBlueprint->GetSettings()->bInitializeBindingsOnConstruct)
 			{

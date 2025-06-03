@@ -3,12 +3,17 @@
 #pragma once
 
 #include "MassLODTypes.h"
+#include "MassEntityHandle.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
+#include "MassEntityTypes.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
 #include "Engine/DataTable.h"
 #include "Misc/MTAccessDetector.h"
 #include "InstanceDataTypes.h"
 #include "Experimental/Containers/RobinHoodHashTable.h"
 #include "UObject/ObjectKey.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Math/MathFwd.h"
 #include "MassRepresentationTypes.generated.h"
 
 class UMaterialInterface;
@@ -42,11 +47,15 @@ enum class EMassActorEnabledType : uint8
 };
 
 USTRUCT()
-struct MASSREPRESENTATION_API FMassStaticMeshInstanceVisualizationMeshDesc
+struct FMassStaticMeshInstanceVisualizationMeshDesc
 {
 	GENERATED_BODY()
 
-	FMassStaticMeshInstanceVisualizationMeshDesc();
+	MASSREPRESENTATION_API FMassStaticMeshInstanceVisualizationMeshDesc();
+
+	/** A relative Transform from the parent, passed along to FMassISMCSharedData::LocalTransform */
+	UPROPERTY(EditAnywhere, Category = "Mass|Visual")
+	FTransform LocalTransform = FTransform::Identity;
 	
 	/** The static mesh visual representation */
 	UPROPERTY(EditAnywhere, Category = "Mass|Visual")
@@ -71,6 +80,13 @@ struct MASSREPRESENTATION_API FMassStaticMeshInstanceVisualizationMeshDesc
 	/** Controls whether the ISM can cast shadow or not */
 	UPROPERTY(EditAnywhere, Category = "Mass|Visual")
 	bool bCastShadows = false;
+
+	/**
+	 * Determines the value of corresponding FMassISMCSharedData.bRequiresExternalInstanceIDTracking.
+	 * Recommended enabled for stationary meshes.
+	 * @see FMassISMCSharedData.bRequiresExternalInstanceIDTracking for details.
+	 */
+	bool bRequiresExternalInstanceIDTracking = false;
 	
 	/** Controls the mobility of the ISM */
 	EComponentMobility::Type Mobility = EComponentMobility::Movable;
@@ -80,13 +96,14 @@ struct MASSREPRESENTATION_API FMassStaticMeshInstanceVisualizationMeshDesc
 	TSubclassOf<UInstancedStaticMeshComponent> ISMComponentClass;
 
 	bool operator==(const FMassStaticMeshInstanceVisualizationMeshDesc& Other) const
-	{
+	{		
 		return Mesh == Other.Mesh && 
 			MaterialOverrides == Other.MaterialOverrides && 
 			FMath::IsNearlyEqual(MinLODSignificance, Other.MinLODSignificance, KINDA_SMALL_NUMBER) &&
 			FMath::IsNearlyEqual(MaxLODSignificance, Other.MaxLODSignificance, KINDA_SMALL_NUMBER) &&
 			bCastShadows == Other.bCastShadows && 
-			Mobility == Other.Mobility;
+			Mobility == Other.Mobility &&
+			LocalTransform.Equals(Other.LocalTransform);
 	}
 	
 	friend FORCEINLINE uint32 GetTypeHash(const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc)
@@ -95,6 +112,7 @@ struct MASSREPRESENTATION_API FMassStaticMeshInstanceVisualizationMeshDesc
 		Hash = PointerHash(MeshDesc.Mesh, Hash);
 		Hash = HashCombine(GetTypeHash(MeshDesc.bCastShadows), Hash);
 		Hash = HashCombine(GetTypeHash(MeshDesc.Mobility), Hash);
+		Hash = HashCombine(GetTypeHash(MeshDesc.LocalTransform), Hash);
 		for (UMaterialInterface* MaterialOverride : MeshDesc.MaterialOverrides)
 		{
 			if (MaterialOverride)
@@ -132,11 +150,15 @@ struct FStaticMeshInstanceVisualizationDesc : public FTableRowBase
 
 	/** Transform to offset the static meshes if not align the mass agent transform */
 	UPROPERTY(EditAnywhere, Category = "Mass|Visual", meta=(EditCondition="bUseTransformOffset"))
-	FTransform TransformOffset;
+	FTransform TransformOffset = FTransform::Identity;
+
+	/** Custom data that can eventually be propagated to UInstancedStaticMeshComponent::PerInstanceSMCustomData */
+	UPROPERTY(EditAnywhere, Category = "Mass|Visual")
+	TArray<float> CustomDataFloats;
 
 	bool operator==(const FStaticMeshInstanceVisualizationDesc& Other) const
 	{
-		return Meshes == Other.Meshes;
+		return Meshes == Other.Meshes && bUseTransformOffset == Other.bUseTransformOffset && TransformOffset.Equals(Other.TransformOffset);
 	}
 
 	void Reset()
@@ -212,7 +234,7 @@ static_assert(sizeof(FStaticMeshInstanceVisualizationDescHandle) == sizeof(uint1
 class UInstancedStaticMeshComponent;
 
 
-struct MASSREPRESENTATION_API FMassISMCSharedData
+struct FMassISMCSharedData
 {
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FMassISMCSharedData() 
@@ -220,8 +242,8 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	{		
 	}
 
-	explicit FMassISMCSharedData(UInstancedStaticMeshComponent* InISMC, bool bInRequiresExternalInstanceIDTracking = false)
-		: ISMC(InISMC), bRequiresExternalInstanceIDTracking(bInRequiresExternalInstanceIDTracking)
+	explicit FMassISMCSharedData(UInstancedStaticMeshComponent* InISMC, bool bInRequiresExternalInstanceIDTracking = false, const FTransform& InTransformOffset = FTransform::Identity)
+		: LocalTransform(InTransformOffset), ISMC(InISMC), bRequiresExternalInstanceIDTracking(bInRequiresExternalInstanceIDTracking)
 	{
 	}
 
@@ -290,6 +312,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 protected:
 	friend FMassLODSignificanceRange;
 	friend UMassVisualizationComponent;
+
+	FTransform LocalTransform = FTransform::Identity;
+
 	/** Buffer holding current frame transforms for the static mesh instances, used to batch update the transforms */
 	TArray<FMassEntityHandle> UpdateInstanceIds;
 	TArray<FTransform> StaticMeshInstanceTransforms;
@@ -398,7 +423,7 @@ struct FMassISMCSharedDataMap
 	FMassISMCSharedData* GetAndMarkDirty(const FISMCSharedDataKey OwnerKey)
 	{
 		const int32* DataIndex = Map.Find(OwnerKey);
-		if (ensureMsgf(DataIndex, TEXT("%hs Failed to find OwnerKey %u"), __FUNCTION__, *GetNameSafe(OwnerKey.ResolveObjectPtrEvenIfGarbage())))
+		if (ensureMsgf(DataIndex, TEXT("%hs Failed to find OwnerKey %s"), __FUNCTION__, *GetNameSafe(OwnerKey.ResolveObjectPtrEvenIfGarbage())))
 		{
 			DirtyData[*DataIndex] = true;
 			return &Data[*DataIndex];
@@ -533,12 +558,12 @@ public:
 
 
 USTRUCT()
-struct MASSREPRESENTATION_API FMassLODSignificanceRange
+struct FMassLODSignificanceRange
 {
 	GENERATED_BODY()
 public:
 
-	void AddBatchedTransform(const FMassEntityHandle EntityHandle, const FTransform& Transform, const FTransform& PrevTransform, TConstArrayView<FISMCSharedDataKey> ExcludeStaticMeshRefs);
+	MASSREPRESENTATION_API void AddBatchedTransform(const FMassEntityHandle EntityHandle, const FTransform& Transform, const FTransform& PrevTransform, TConstArrayView<FISMCSharedDataKey> ExcludeStaticMeshRefs);
 
 	// Adds the specified struct reinterpreted as custom floats to our custom data. Individual members of the specified struct should always fit into a float.
 	// When adding any custom data, the custom data must be added for every instance.
@@ -563,14 +588,14 @@ public:
 		}
 	}
 
-	void AddBatchedCustomDataFloats(const TArray<float>& CustomFloats, const TArray<FISMCSharedDataKey>& ExcludeStaticMeshRefs);
+	MASSREPRESENTATION_API void AddBatchedCustomDataFloats(const TArray<float>& CustomFloats, const TArray<FISMCSharedDataKey>& ExcludeStaticMeshRefs);
 
 	/** Single-instance version of AddBatchedCustomData when called to add entities (as opposed to modify existing ones).*/
-	void AddInstance(const FMassEntityHandle EntityHandle, const FTransform& Transform);
+	MASSREPRESENTATION_API void AddInstance(const FMassEntityHandle EntityHandle, const FTransform& Transform);
 
-	void RemoveInstance(const FMassEntityHandle EntityHandle);
+	MASSREPRESENTATION_API void RemoveInstance(const FMassEntityHandle EntityHandle);
 
-	void WriteCustomDataFloatsAtStartIndex(int32 StaticMeshIndex, const TArrayView<float>& CustomFloats, const int32 FloatsPerInstance, const int32 StartIndex, const TArray<FISMCSharedDataKey>& ExcludeStaticMeshRefs);
+	MASSREPRESENTATION_API void WriteCustomDataFloatsAtStartIndex(int32 StaticMeshIndex, const TArrayView<float>& CustomFloats, const int32 FloatsPerInstance, const int32 StartIndex, const TArray<FISMCSharedDataKey>& ExcludeStaticMeshRefs);
 
 	/** LOD Significance range */
 	float MinSignificance;
@@ -594,7 +619,7 @@ public:
 };
 
 USTRUCT()
-struct MASSREPRESENTATION_API FMassInstancedStaticMeshInfo
+struct FMassInstancedStaticMeshInfo
 {
 	GENERATED_BODY()
 public:
@@ -607,7 +632,7 @@ public:
 	}
 
 	/** Clears out contents so that a given FMassInstancedStaticMeshInfo instance can be reused */
-	void Reset();
+	MASSREPRESENTATION_API void Reset();
 
 	const FStaticMeshInstanceVisualizationDesc& GetDesc() const
 	{
@@ -728,7 +753,7 @@ public:
 protected:
 
 	/** Destroy the visual instance */
-	void ClearVisualInstance(UInstancedStaticMeshComponent& ISMComponent);
+	MASSREPRESENTATION_API void ClearVisualInstance(UInstancedStaticMeshComponent& ISMComponent);
 
 	/** Information about this static mesh which will represent all instances */
 	UPROPERTY(VisibleAnywhere, Category = "Mass/Debug")
@@ -792,6 +817,11 @@ struct FMassInstancedStaticMeshInfoArrayViewAccessDetector
 	bool IsValidIndex(const int32 Index) const
 	{
 		return InstancedStaticMeshInfos.IsValidIndex(Index);
+	}
+
+	int32 Num() const
+	{
+		return InstancedStaticMeshInfos.Num();
 	}
 
 private:

@@ -14,6 +14,7 @@
 #include "Evaluation/MovieSceneEvaluationCustomVersion.h"
 #include "EventHandlers/ISectionEventHandler.h"
 #include "EventHandlers/MovieSceneDataEventContainer.h"
+#include "Decorations/MovieSceneDecorationContainer.h"
 #include "HAL/PlatformCrt.h"
 #include "Math/Range.h"
 #include "Math/RangeBound.h"
@@ -41,6 +42,7 @@ class IMovieSceneEasingFunction;
 class IMovieScenePlayer;
 class UMovieSceneEntitySystemLinker;
 class UObject;
+class UMovieSceneTrack;
 enum class ECookOptimizationFlags;
 struct FEasingComponentData;
 struct FFrame;
@@ -63,6 +65,7 @@ namespace UE::MovieScene
 	struct FFixedObjectBindingID;
 	struct FImportedEntity;
 	struct FSharedPlaybackState;
+	struct IRetimingInterface;
 }
 
 /** Enumeration defining how a section's channel proxy behaves. */
@@ -75,6 +78,10 @@ enum class EMovieSceneChannelProxyType : uint8
 	Dynamic
 };
 
+/** Delegate for when a section is added to a track. */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMovieSceneSectionAddedToTrack, UMovieSceneTrack*, UMovieSceneSection*);
+/** Delegate for when a section is removed from a track. */
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnMovieSceneSectionChanged, UMovieSceneSection*);
 
 USTRUCT()
 struct FMovieSceneSectionEvalOptions
@@ -232,7 +239,7 @@ enum class EMovieSceneTransformChannel : uint32
  */
 UCLASS(abstract, DefaultToInstanced, MinimalAPI, BlueprintType)
 class UMovieSceneSection
-	: public UMovieSceneSignedObject
+	: public UMovieSceneDecorationContainerObject
 {
 	GENERATED_UCLASS_BODY()
 
@@ -607,6 +614,7 @@ public:
 
 	/* Migrate the frame times of the movie scene section from the source frame rate to the destination frame rate */
 	virtual void MigrateFrameTimes(FFrameRate SourceRate, FFrameRate DestinationRate) {}
+	virtual void MigrateFrameTimes(const UE::MovieScene::IRetimingInterface& Retimer) {}
 
 	/** When guid bindings are updated to allow this section to fix-up any internal bindings */
 	virtual void OnBindingIDsUpdated(const TMap<UE::MovieScene::FFixedObjectBindingID, UE::MovieScene::FFixedObjectBindingID>& OldFixedToNewFixedMap, FMovieSceneSequenceID LocalSequenceID, TSharedRef<UE::MovieScene::FSharedPlaybackState> SharedPlaybackState) {}
@@ -675,6 +683,11 @@ public:
 	**/
 	MOVIESCENE_API virtual UObject* GetImplicitObjectOwner();
 
+	/** Get the object associated with this section */
+	virtual UObject* GetSourceObject() const { return nullptr; }
+
+	void OnAddedToTrack(UMovieSceneTrack* Track);
+	void OnRemovedFromTrack();
 
 #if WITH_EDITOR
 	MOVIESCENE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
@@ -705,6 +718,22 @@ public:
 	MOVIESCENE_API static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
 #endif
 
+#if WITH_EDITORONLY_DATA
+
+public:
+
+	/** A delegate for when a section is added to a track. */
+	MOVIESCENE_API static FOnMovieSceneSectionAddedToTrack& GetOnSectionAddedToTrack();
+	/** A delegate for when a section is removed from a track. */
+	MOVIESCENE_API static FOnMovieSceneSectionChanged& GetOnSectionRemovedFromTrack();
+
+private:
+
+	static FOnMovieSceneSectionAddedToTrack OnAddedToTrackEvent;
+	static FOnMovieSceneSectionChanged OnRemovedFromTrackEvent;
+
+#endif
+
 protected:
 
 	//~ UObject interface
@@ -714,6 +743,16 @@ protected:
 	MOVIESCENE_API virtual void PostRename(UObject* OldOuter, const FName OldName) override;
 	MOVIESCENE_API virtual void PostEditImport() override;
 	MOVIESCENE_API virtual void Serialize(FArchive& Ar) override;
+
+	MOVIESCENE_API virtual void OnDecorationAdded(UObject* NewDecoration) override;
+	MOVIESCENE_API virtual void OnDecorationRemoved(UObject* NewDecoration) override;
+
+	virtual void OnAddedToTrackImpl(UMovieSceneTrack* Track)
+	{
+	}
+	virtual void OnRemovedFromTrackImpl()
+	{
+	}
 
 	virtual void OnMoved(int32 DeltaTime) {}
 	virtual void OnDilated(float DilationFactor, FFrameNumber Origin) {}
@@ -753,11 +792,11 @@ public:
 private:
 
 	/** The amount of time to prepare this section for evaluation before it actually starts. */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, Category="Section", meta=(UIMin=0))
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Category="Section", meta=(UIMin=0, UIFrameDisplayAs="NonMusical|Duration"))
 	FFrameNumber PreRollFrames;
 
 	/** The amount of time to continue 'postrolling' this section for after evaluation has ended. */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, Category="Section", meta=(UIMin=0))
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Category="Section", meta=(UIMin=0, UIFrameDisplayAs="NonMusical|Duration"))
 	FFrameNumber PostRollFrames;
 
 	/** The row index that this section sits on */

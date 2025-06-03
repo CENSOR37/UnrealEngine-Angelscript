@@ -118,13 +118,20 @@ FMeshUvMappingBufferProxy::Initialize(const FMeshUvMapping& UvMapping)
 void
 FMeshUvMappingBufferProxy::InitRHI(FRHICommandListBase& RHICmdList)
 {
-	FRHIResourceCreateInfo CreateInfo(TEXT("UvMappingBuffer"));
-	CreateInfo.ResourceArray = &FrozenQuadTree;
+	const int32 BufferSize = FrozenQuadTree.GetResourceDataSize();
 
-	const int32 BufferSize = FrozenQuadTree.Num();
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateVertex(TEXT("UvMappingBuffer"), BufferSize)
+		.AddUsage(EBufferUsageFlags::ShaderResource | EBufferUsageFlags::Static)
+		.SetInitActionResourceArray(&FrozenQuadTree)
+		.DetermineInitialState();
 
-	UvMappingBuffer = RHICmdList.CreateVertexBuffer(BufferSize, BUF_ShaderResource | BUF_Static, CreateInfo);
-	UvMappingSrv = RHICmdList.CreateShaderResourceView(UvMappingBuffer, sizeof(int32), PF_R32_SINT);
+	UvMappingBuffer = RHICmdList.CreateBuffer(CreateDesc);
+	UvMappingSrv = RHICmdList.CreateShaderResourceView(
+		UvMappingBuffer, 
+		FRHIViewDesc::CreateBufferSRV()
+			.SetType(FRHIViewDesc::EBufferType::Typed)
+			.SetFormat(PF_R32_SINT));
 
 #if STATS
 	check(GpuMemoryUsage == 0);

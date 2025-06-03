@@ -5,6 +5,7 @@
 #include "UObject/NameTypes.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/ObjectPtr.h"
+#include "Textures/SlateIcon.h"
 
 class FUICommandInfo;
 class UInteractiveToolBuilder;
@@ -30,12 +31,30 @@ namespace UE::Dataflow
 		static FDataflowToolRegistry& Get();
 		static void TearDown();
 
-		void AddNodeToToolMapping(const FName& NodeName, TObjectPtr<UInteractiveToolBuilder> ToolBuilder, const TSharedRef<const IDataflowToolActionCommands>& ToolActionCommands);
+		void AddNodeToToolMapping(const FName& NodeName, 
+			TObjectPtr<UInteractiveToolBuilder> ToolBuilder, 
+			const TSharedRef<const IDataflowToolActionCommands>& ToolActionCommands, 
+			const FSlateIcon& AddNodeButtonIcon,
+			const FText& AddNodeButtonText, 
+			const FName& ToolCategory = FName("General"));
+
+		UE_DEPRECATED(5.6, "Please use the version of AddNodeToToolMapping taking AddNodeButtonIcon and AddNodeButtonText")
+		void AddNodeToToolMapping(const FName& NodeName,
+			TObjectPtr<UInteractiveToolBuilder> ToolBuilder,
+			const TSharedRef<const IDataflowToolActionCommands>& ToolActionCommands);
+
 		void RemoveNodeToToolMapping(const FName& NodeName);
 
 		TArray<FName> GetNodeNames() const;
 
+		TSharedPtr<FUICommandInfo>& GetAddNodeCommandForNode(const FName& NodeType);
+		const FSlateIcon& GetAddNodeButtonIcon(const FName& NodeType) const;
+		const FText& GetAddNodeButtonText(const FName& NodeType) const;
+
 		TSharedPtr<FUICommandInfo>& GetToolCommandForNode(const FName& NodeName);
+
+		/** Return the category the tool has been registered in */
+		const FName& GetToolCategoryForNode(const FName& NodeName);
 
 		UInteractiveToolBuilder* GetToolBuilderForNode(const FName& NodeName);
 		const UInteractiveToolBuilder* GetToolBuilderForNode(const FName& NodeName) const;
@@ -50,9 +69,15 @@ namespace UE::Dataflow
 			// Specified when registering the tool
 			TObjectPtr<UInteractiveToolBuilder> ToolBuilder;
 			TSharedRef<const IDataflowToolActionCommands> ToolActionCommands;
+			FSlateIcon AddNodeButtonIcon;
+			FText AddNodeButtonText;
 
 			// Constructed automatically in FDataflowEditorCommandsImpl::RegisterCommands
+			TSharedPtr<FUICommandInfo> AddNodeCommand;
 			TSharedPtr<FUICommandInfo> ToolCommand;
+
+			/** Tool category for filtering */
+			FName ToolCategory;
 		};
 
 		TMap<FName, FToolInfo> NodeTypeToToolMap;

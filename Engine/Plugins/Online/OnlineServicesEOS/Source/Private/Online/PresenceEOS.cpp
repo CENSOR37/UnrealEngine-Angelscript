@@ -5,7 +5,7 @@
 #include "EOSShared.h"
 #include "IEOSSDKManager.h"
 #include "Online/AuthEOS.h"
-#include "Online/OnlineErrorEOSGS.h"
+#include "Online/OnlineErrorEpicCommon.h"
 #include "Online/OnlineIdEOS.h"
 #include "Online/OnlineServicesEOS.h"
 
@@ -61,60 +61,37 @@ static inline EOS_Presence_EStatus ToEOS_Presence_EStatus(EUserPresenceStatus In
 	return EOS_Presence_EStatus::EOS_PS_Offline;
 }
 
-FPresenceEOS::FPresenceEOS(FOnlineServicesEOS& InServices)
-	: FPresenceCommon(InServices)
+FPresenceEOS::FPresenceEOS(FOnlineServicesEpicCommon& InServices)
+	: Super(InServices)
 {
 }
 
 void FPresenceEOS::Initialize()
 {
-	FPresenceCommon::Initialize();
+	Super::Initialize();
 
-	PresenceHandle = EOS_Platform_GetPresenceInterface(*static_cast<FOnlineServicesEOS&>(GetServices()).GetEOSPlatformHandle());
+	PresenceHandle = EOS_Platform_GetPresenceInterface(*GetServices<FOnlineServicesEpicCommon>().GetEOSPlatformHandle());
 	check(PresenceHandle != nullptr);
 
-	// Register for friend updates
-	OnPresenceChangedCallback = MakeUnique<FOnPresenceChangedCallback>(AsWeak());
-	OnPresenceChangedCallback->CallbackLambda = [this](const EOS_Presence_PresenceChangedCallbackInfo* Data)
-	{
-		if (const FAccountId LocalAccountId = FindAccountId(Data->LocalUserId))
-		{
-			Services.Get<FAuthEOS>()->ResolveAccountId(LocalAccountId, Data->PresenceUserId)
-			.Next([WeakThis = AsWeak(), LocalAccountId](const FAccountId& PresenceAccountId)
-				{
-					if (TSharedPtr<FPresenceEOS> StrongThis = StaticCastSharedPtr<FPresenceEOS>(WeakThis.Pin()))
-					{
-						UE_LOG(LogOnlineServices, Verbose, TEXT("OnEOSPresenceUpdate: LocalAccountId=[%s] PresenceAccountId=[%s]"), *ToLogString(LocalAccountId), *ToLogString(PresenceAccountId));
-						StrongThis->UpdateUserPresence(LocalAccountId, PresenceAccountId);
-					}
-				});
-		}
-		else // In some cases, this delegate will fire before the login process has completed, so we won't be able to find the AccountId just yet. We'll queue that presence update call for after Login has completed
-		{
-			UE_LOG(LogOnlineServices, Verbose, TEXT("OnEOSPresenceUpdate: Account id not found for Epic id [%s]. Will retry after login completes]"), *LexToString(Data->LocalUserId));
-
-			TArray<EOS_EpicAccountId>& PendingPresenceUpdateArray = PendingPresenceUpdates.FindOrAdd(Data->LocalUserId);
-			PendingPresenceUpdateArray.Add(Data->PresenceUserId);
-		}
-	};
-
-	EOS_Presence_AddNotifyOnPresenceChangedOptions Options = { };
-	Options.ApiVersion = 1;
-	UE_EOS_CHECK_API_MISMATCH(EOS_PRESENCE_ADDNOTIFYONPRESENCECHANGED_API_LATEST, 1);
-	OnPresenceChangedNotificationId = EOS_Presence_AddNotifyOnPresenceChanged(PresenceHandle, &Options, OnPresenceChangedCallback.Get(), OnPresenceChangedCallback->GetCallbackPtr());
-
 	LoginStatusChangedHandle = Services.Get<IAuth>()->OnLoginStatusChanged().Add(this, &FPresenceEOS::HandleAuthLoginStatusChanged);
+
+	OnPresenceChanged = EOS_RegisterComponentEventHandler(
+		this,
+		PresenceHandle,
+		1,
+		&EOS_Presence_AddNotifyOnPresenceChanged,
+		&EOS_Presence_RemoveNotifyOnPresenceChanged,
+		&FPresenceEOS::HandlePresenceChanged);
+	UE_EOS_CHECK_API_MISMATCH(EOS_PRESENCE_ADDNOTIFYONPRESENCECHANGED_API_LATEST, 1);
 }
 
 void FPresenceEOS::PreShutdown()
 {
-	if (OnPresenceChangedNotificationId != EOS_INVALID_NOTIFICATIONID)
-	{
-		EOS_Presence_RemoveNotifyOnPresenceChanged(PresenceHandle, OnPresenceChangedNotificationId);
-	}
-	OnPresenceChangedCallback.Reset();
+	Super::PreShutdown();
 
 	LoginStatusChangedHandle.Unbind();
+
+	OnPresenceChanged = nullptr;
 }
 
 void FPresenceEOS::HandleAuthLoginStatusChanged(const FAuthLoginStatusChanged& EventParameters)
@@ -632,6 +609,20 @@ TSharedRef<FUserPresence> FPresenceEOS::FindOrCreatePresence(FAccountId LocalAcc
 
 void FPresenceEOS::UpdateUserPresence(FAccountId LocalAccountId, FAccountId PresenceAccountId)
 {
+	const EOS_EpicAccountId LocalUserId = GetEpicAccountId(LocalAccountId);
+	if (LocalUserId == nullptr)
+	{
+		UE_LOG(LogOnlineServices, Warning, TEXT("[%hs] No EpicAccountId found for FAccountId [%s]"), __FUNCTION__, *ToLogString(LocalAccountId));
+		return;
+	}
+
+	const EOS_EpicAccountId TargetUserId = GetEpicAccountId(PresenceAccountId);
+	if (TargetUserId == nullptr)
+	{
+		UE_LOG(LogOnlineServices, Warning, TEXT("[%hs] No EpicAccountId found for FAccountId [%s]"), __FUNCTION__, *ToLogString(PresenceAccountId));
+		return;
+	}
+
 	bool bPresenceHasChanged = false;
 	TSharedRef<FUserPresence> UserPresence = FindOrCreatePresence(LocalAccountId, PresenceAccountId);
 	// TODO:  Handle updates for local users.  Don't want to conflict with UpdatePresence calls
@@ -641,8 +632,8 @@ void FPresenceEOS::UpdateUserPresence(FAccountId LocalAccountId, FAccountId Pres
 	EOS_Presence_CopyPresenceOptions Options = { };
 	Options.ApiVersion = 3;
 	UE_EOS_CHECK_API_MISMATCH(EOS_PRESENCE_COPYPRESENCE_API_LATEST, 3);
-	Options.LocalUserId = GetEpicAccountIdChecked(LocalAccountId);
-	Options.TargetUserId = GetEpicAccountIdChecked(PresenceAccountId);
+	Options.LocalUserId = LocalUserId;
+	Options.TargetUserId = TargetUserId;
 	EOS_EResult CopyPresenceResult = EOS_Presence_CopyPresence(PresenceHandle, &Options, &PresenceInfo);
 	if (CopyPresenceResult == EOS_EResult::EOS_Success)
 	{
@@ -710,6 +701,34 @@ void FPresenceEOS::UpdateUserPresence(FAccountId LocalAccountId, FAccountId Pres
 		FPresenceUpdated PresenceUpdatedParams = { LocalAccountId, UserPresence };
 		OnPresenceUpdatedEvent.Broadcast(PresenceUpdatedParams);
 	}
+}
+
+void FPresenceEOS::HandlePresenceChanged(const EOS_Presence_PresenceChangedCallbackInfo* Data)
+{
+	if (const FAccountId LocalAccountId = FindAccountId(Data->LocalUserId))
+	{
+		Services.Get<FAuthEOS>()->ResolveAccountId(LocalAccountId, Data->PresenceUserId)
+		.Next([WeakThis = AsWeak(), LocalAccountId, Func = __FUNCTION__](const FAccountId& PresenceAccountId)
+			{
+				if (TSharedPtr<FPresenceEOS> StrongThis = StaticCastSharedPtr<FPresenceEOS>(WeakThis.Pin()))
+				{
+					UE_LOG(LogOnlineServices, Verbose, TEXT("%hs LocalAccountId=[%s] PresenceAccountId=[%s]"), Func, *ToLogString(LocalAccountId), *ToLogString(PresenceAccountId));
+					StrongThis->UpdateUserPresence(LocalAccountId, PresenceAccountId);
+				}
+			});
+	}
+	else // In some cases, this delegate will fire before the login process has completed, so we won't be able to find the AccountId just yet. We'll queue that presence update call for after Login has completed
+	{
+		UE_LOG(LogOnlineServices, Verbose, TEXT("%hs Account id not found for Epic id [%s]. Will retry after login completes]"), __FUNCTION__, *LexToString(Data->LocalUserId));
+
+		TArray<EOS_EpicAccountId>& PendingPresenceUpdateArray = PendingPresenceUpdates.FindOrAdd(Data->LocalUserId);
+		PendingPresenceUpdateArray.Add(Data->PresenceUserId);
+	}
+}
+
+FAccountId FPresenceEOS::FindAccountId(const EOS_EpicAccountId EpicAccountId)
+{
+	return UE::Online::FindAccountId(Services.GetServicesProvider(), EpicAccountId);
 }
 
 /* UE::Online */ }

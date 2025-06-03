@@ -9,10 +9,63 @@
 #include "MVVM/Extensions/ITrackExtension.h"
 #include "MVVM/Extensions/ISelectableExtension.h"
 #include "MVVM/ViewModels/TrackRowModel.h"
+#include "Channels/MovieSceneChannel.h"
+#include "MovieSceneSection.h"
 #include "MovieSceneTrack.h"
 
 namespace UE::Sequencer
 {
+
+void FKeySelection::RemoveDuplicateKeys(TArrayView<FKeyHandle> KeyHandles)
+{
+	TMap<TViewModelPtr<FChannelModel>, TArray<FKeyHandle> > ChannelToKeyHandles;
+
+	for (const FKeyHandle& KeyHandle : KeyHandles)
+	{
+		TViewModelPtr<FChannelModel> ChannelModel = GetModelForKey(KeyHandle);
+		if (ChannelModel)
+		{
+			if (FMovieSceneChannel* Channel = ChannelModel->GetChannel())
+			{
+				if (Channel->GetIndex(KeyHandle) == INDEX_NONE)
+				{
+					continue;
+				}
+
+				FFrameNumber KeyTime;
+				Channel->GetKeyTime(KeyHandle, KeyTime);
+
+				TArray<FFrameNumber> OutKeyTimes;
+				TArray<FKeyHandle> OutKeyHandles;
+				Channel->GetKeys(TRange<FFrameNumber>(KeyTime, KeyTime), &OutKeyTimes, &OutKeyHandles);
+				OutKeyHandles.Remove(KeyHandle);
+
+				ChannelToKeyHandles.FindOrAdd(ChannelModel).Append(OutKeyHandles);
+			}
+		}
+	}
+
+	for (TPair<TViewModelPtr<FChannelModel>, TArray<FKeyHandle> >& ChannelToKey : ChannelToKeyHandles)
+	{
+		TViewModelPtr<FChannelModel> ChannelModel = ChannelToKey.Key;
+		ChannelModel->GetSection()->Modify();
+		ChannelModel->GetChannel()->DeleteKeys(ChannelToKey.Value);
+	}
+}
+
+void FKeySelection::Deselect(FKeyHandle InKey)
+{
+	RemoveDuplicateKeys(MakeArrayView(&InKey, 1));
+
+	TUniqueFragmentSelectionSet<FKeyHandle, FChannelModel>::Deselect(InKey);
+}
+
+void FKeySelection::Empty()
+{
+	RemoveDuplicateKeys(MakeArrayView(GetSelected().Array()));
+
+	TUniqueFragmentSelectionSet<FKeyHandle, FChannelModel>::Empty();
+}
 
 bool FTrackAreaSelection::OnSelectItem(const FWeakViewModelPtr& WeakViewModel)
 {
@@ -103,32 +156,50 @@ void FSequencerSelection::PreBroadcastChangeEvent()
 		{
 			ParentOutlinerNode->ToggleSelectionState(EOutlinerSelectionState::HasSelectedTrackAreaItems, true);
 			NodesWithKeysOrSections.Add(ParentOutlinerNode);
+
+			ParentOutlinerNode = ParentOutlinerNode.AsModel()->FindAncestorOfType<IOutlinerExtension>();
+			while (ParentOutlinerNode)
+			{
+				ParentOutlinerNode->ToggleSelectionState(EOutlinerSelectionState::DescendentHasSelectedTrackAreaItems, true);
+				ParentOutlinerNode = ParentOutlinerNode.AsModel()->FindAncestorOfType<IOutlinerExtension>();
+			}
 		}
 
-		ParentOutlinerNode = ParentOutlinerNode.AsModel()->FindAncestorOfType<IOutlinerExtension>();
-		while (ParentOutlinerNode)
-		{
-			ParentOutlinerNode->ToggleSelectionState(EOutlinerSelectionState::DescendentHasSelectedTrackAreaItems, true);
-			ParentOutlinerNode = ParentOutlinerNode.AsModel()->FindAncestorOfType<IOutlinerExtension>();
-		}
 	}
 
 	// Gather selection states from selected keys
-	for (FKeyHandle Key : KeySelection)
 	{
-		TViewModelPtr<FChannelModel>      Channel            = KeySelection.GetModelForKey(Key);
-		TViewModelPtr<IOutlinerExtension> ParentOutlinerNode = Channel ? Channel->GetLinkedOutlinerItem() : nullptr;
-		if (ParentOutlinerNode)
+		TSet<TViewModelPtr<FChannelModel>> Channels;
+		for (const FKeyHandle& Key : KeySelection)
+		{
+			if (TViewModelPtr<FChannelModel> Channel = KeySelection.GetModelForKey(Key))
+			{
+				Channels.Add(Channel);
+			}
+		}
+
+		TSet<TViewModelPtr<IOutlinerExtension>> ParentOutlinerNodes;
+		ParentOutlinerNodes.Reserve(Channels.Num());
+		for (const TViewModelPtr<FChannelModel>& Channel : Channels)
+		{
+			if (TViewModelPtr<IOutlinerExtension> ParentOutlinerNode = Channel ? Channel->GetLinkedOutlinerItem() : nullptr)
+			{
+				ParentOutlinerNodes.Add(ParentOutlinerNode);			
+			}
+		}
+
+		NodesWithKeysOrSections.Reserve(NodesWithKeysOrSections.Num() + ParentOutlinerNodes.Num());
+		for (TViewModelPtr<IOutlinerExtension> ParentOutlinerNode: ParentOutlinerNodes)
 		{
 			ParentOutlinerNode->ToggleSelectionState(EOutlinerSelectionState::HasSelectedKeys, true);
 			NodesWithKeysOrSections.Add(ParentOutlinerNode);
-		}
 
-		ParentOutlinerNode = ParentOutlinerNode.AsModel()->FindAncestorOfType<IOutlinerExtension>();
-		while (ParentOutlinerNode)
-		{
-			ParentOutlinerNode->ToggleSelectionState(EOutlinerSelectionState::DescendentHasSelectedKeys, true);
 			ParentOutlinerNode = ParentOutlinerNode.AsModel()->FindAncestorOfType<IOutlinerExtension>();
+			while (ParentOutlinerNode)
+			{
+				ParentOutlinerNode->ToggleSelectionState(EOutlinerSelectionState::DescendentHasSelectedKeys, true);
+				ParentOutlinerNode = ParentOutlinerNode.AsModel()->FindAncestorOfType<IOutlinerExtension>();
+			}
 		}
 	}
 

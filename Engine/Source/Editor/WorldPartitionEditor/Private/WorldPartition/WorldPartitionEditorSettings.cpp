@@ -11,10 +11,10 @@ UWorldPartitionEditorSettings::UWorldPartitionEditorSettings()
 	InstancedFoliageGridSize = 25600;
 	MinimapLowQualityWorldUnitsPerPixelThreshold = 12800;
 	bEnableLoadingInEditor = true;
-	bEnableStreamingGenerationLogOnPIE = true;
+	bEnableStreamingGenerationLogOnPIE = false;
 	bShowHLODsInEditor = true;
 	bShowHLODsOverLoadedRegions = false;
-	HLODMinDrawDistance = 12800;
+	HLODMinDrawDistance = 0;
 	HLODMaxDrawDistance = 0;
 	bDisablePIE = false;
 	bDisableBugIt = false;

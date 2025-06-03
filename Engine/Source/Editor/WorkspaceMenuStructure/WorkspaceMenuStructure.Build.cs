@@ -13,5 +13,10 @@ public class WorkspaceMenuStructure : ModuleRules
 				"Slate"
 			}
 		);
+		
+		if (Target.bCompileAgainstEditor)
+		{
+			PublicDependencyModuleNames.Add("EditorStyle");
+		}
 	}
 }

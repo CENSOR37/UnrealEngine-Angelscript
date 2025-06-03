@@ -10,12 +10,12 @@
 #include "EditorViewportClient.h"
 #include "StaticMeshEditorViewportClient.h"
 #include "AdvancedPreviewScene.h"
+#include "IPreviewLODController.h"
 #include "SEditorViewport.h"
 #include "SCommonEditorViewportToolbarBase.h"
 #include "SAssetEditorViewport.h"
 #include "Styling/StyleColors.h"
 
-class FPreviewProfileController;
 class IStaticMeshEditor;
 class SVerticalBox;
 class UStaticMesh;
@@ -25,7 +25,7 @@ class SRichTextBlock;
 /**
  * StaticMesh Editor Preview viewport widget
  */
-class SStaticMeshEditorViewport : public SAssetEditorViewport, public FGCObject, public ICommonEditorViewportToolbarInfoProvider
+class SStaticMeshEditorViewport : public SAssetEditorViewport, public FGCObject, public ICommonEditorViewportToolbarInfoProvider, public IPreviewLODController
 {
 public:
 	SLATE_BEGIN_ARGS( SStaticMeshEditorViewport ){}
@@ -34,7 +34,7 @@ public:
 
 	void Construct(const FArguments& InArgs);
 	SStaticMeshEditorViewport();
-	~SStaticMeshEditorViewport();
+	virtual ~SStaticMeshEditorViewport() override;
 	
 	// FGCObject interface
 	virtual void AddReferencedObjects( FReferenceCollector& Collector ) override;
@@ -62,21 +62,21 @@ public:
 	 */
 	void ForceLODLevel(int32 InForcedLOD);
 
+	
+	// IPreviewLODController interface
 	/**
 	 *
 	 * Query LOD level of static mesh component 
 	 *
 	 */
-	int32 GetLODSelection() const;
+	virtual int32 GetCurrentLOD() const override;
+	virtual int32 GetLODCount() const override;
+	virtual bool IsLODSelected(int32 LODIndex) const override;
+	virtual void SetLODLevel(int32 LODIndex) override;
+	virtual void FillLODCommands(TArray<TSharedPtr<FUICommandInfo>>& Commands) override;
+	virtual int32 GetAutoLODStartingIndex() const override { return 1; }
+	// ~IPreviewLODController
 
-	/** Function to get the number of LOD models associated with the preview static mesh*/
-	int32 GetLODModelCount() const;
-
-	/**  LOD model selection checking function*/
-	bool IsLODModelSelected(int32 LODSelectionType) const;
-
-	/**  Function to set LOD model selection*/
-	void OnSetLODModel(int32 LODSelectionType);
 	void OnLODModelChanged();
 
 	/** Retrieves the static mesh component. */
@@ -139,6 +139,7 @@ protected:
 	virtual void OnFocusViewportToSelection() override;
 	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
 	virtual TSharedPtr<SWidget> MakeViewportToolbar() override;
+	virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() override;
 	virtual void PopulateViewportOverlays(TSharedRef<SOverlay> Overlay) override;
 
 public:
@@ -158,7 +159,7 @@ public:
 private:
 
 	/** Determines the visibility of the viewport. */
-	bool IsVisible() const override;
+	virtual bool IsVisible() const override;
 
 	/** Implementation of the SetViewModeVertexColor, used to apply the vertex color show flag. */
 	void SetViewModeVertexColorImplementation(bool bValue);
@@ -196,6 +197,14 @@ private:
 
 	bool IsShowDistanceFieldVisible() const;
 
+	void ToggleShowRayTracingFallback();
+
+	bool IsShowRayTracingFallbackChecked() const;
+
+	bool IsShowRayTracingFallbackVisible() const;
+
+	void SetFloorAndEnvironmentVisibility(bool bVisible);
+
 	/** Returns the appropriate margin for the overlay, based on the current viewport toolbar configuration */
 	FMargin GetOverlayMargin() const;
 private:
@@ -211,8 +220,6 @@ private:
 
 	/** Editor viewport client */
 	TSharedPtr<class FStaticMeshEditorViewportClient> EditorViewportClient;
-
-	TSharedPtr<FPreviewProfileController> PreviewProfileController;
 
 	/** Static mesh being edited */
 	TObjectPtr<UStaticMesh> StaticMesh;

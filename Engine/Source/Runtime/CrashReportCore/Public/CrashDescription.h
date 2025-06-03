@@ -13,6 +13,10 @@
 #include "XmlFile.h"
 #include "XmlNode.h"
 
+#if WITH_CRASHREPORTER
+#include "CrashDebugHelper.h"
+#endif
+
 enum class ECrashDescVersions : int32;
 enum class ECrashDumpMode : int32;
 class FXmlNode;
@@ -153,6 +157,12 @@ struct FCrashPropertyXmlNode
 	friend struct FPrimaryCrashProperties;
 	/** Assignment operator for . */
 	FCrashPropertyXmlNode& operator=(const FXmlNode* Node);
+	
+#if WITH_CRASHREPORTER
+	/** Assignment operator for converting ThreadsInfo into xml nodes*/
+	FCrashPropertyXmlNode& operator=(const TArray<FCrashThreadInfo>& ThreadsInfo);
+#endif
+	
 protected:
 	/** Initialization constructor. */
 	FCrashPropertyXmlNode(const FString& InMainCategory, const FString& InSecondCategory, FPrimaryCrashProperties* InOwner);
@@ -462,6 +472,12 @@ struct FPrimaryCrashProperties
 	 * Whether we crashed during shutdown
 	 */
 	bool bIsRequestingExit;
+
+	/**
+	 * Width and height of the crash screenshot, if present
+	 */
+	uint32 CrashScreenshotWidth = 0;
+	uint32 CrashScreenshotHeight = 0;
 
 protected:
 	/** Default constructor. */

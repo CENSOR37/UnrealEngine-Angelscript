@@ -1,8 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
-#include "AudioMeter.h"
-#include "AudioMeterStyle.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EditorUndoClient.h"
 #include "Framework/Commands/UICommandList.h"
@@ -16,9 +14,7 @@
 #include "MetasoundFrontend.h"
 #include "MetasoundFrontendController.h"
 #include "MetasoundFrontendDocumentModifyDelegates.h"
-#include "Meter.h"
 #include "Misc/NotifyHook.h"
-#include "SAudioMeter.h"
 #include "SGraphActionMenu.h"
 #include "SGraphPanel.h"
 #include "SMetasoundPalette.h"
@@ -40,9 +36,7 @@
 // Forward Declarations
 namespace AudioWidgets
 {
-	class FAudioOscilloscope;
-	class FAudioVectorscope;
-	class FAudioSpectrumAnalyzer;
+	class FAudioAnalyzerRack;
 }
 
 class FTabManager;
@@ -52,6 +46,7 @@ class SMetasoundPalette;
 class FSlateRect;
 class IDetailsView;
 class IToolkitHost;
+class UUserWidget;
 
 struct FMetaSoundFrontendDocumentBuilder;
 
@@ -69,7 +64,6 @@ class UMetasoundEditorGraph;
 class UMetasoundEditorGraphNode;
 
 struct FGraphActionNode;
-struct FMeterResults;
 struct FPropertyChangedEvent;
 
 
@@ -271,7 +265,7 @@ namespace Metasound::Editor
 		bool HandleActionMatchesName(FEdGraphSchemaAction* InAction, const FName& InName) const;
 		FReply OnActionDragged(const TArray<TSharedPtr<FEdGraphSchemaAction>>& InActions, const FPointerEvent& MouseEvent);
 		void OnMemberActionDoubleClicked(const TArray< TSharedPtr<FEdGraphSchemaAction> >& InActions);
-		FActionMenuContent OnCreateGraphActionMenu(UEdGraph* InGraph, const FVector2D& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed);
+		FActionMenuContent OnCreateGraphActionMenu(UEdGraph* InGraph, const FVector2f& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed);
 		void OnActionSelected(const TArray<TSharedPtr<FEdGraphSchemaAction>>& InActions, ESelectInfo::Type InSelectionType);
 		FReply OnAddButtonClickedOnSection(int32 InSectionID);
 		TSharedRef<SWidget> OnGetMenuSectionWidget(TSharedRef<SWidget> RowWidget, int32 InSectionID);
@@ -343,6 +337,24 @@ namespace Metasound::Editor
 
 		/** Duplicate selected Member items. */
 		void DuplicateSelectedMemberItems();
+
+		/** Whether the currently selected Member item(s) can be copied. */
+		bool CanCopySelectedMemberItems() const;
+
+		/** Copy selected Member items. */
+		void CopySelectedMemberItems();		
+		
+		/** Whether the currently selected Member item(s) can be cut. */
+		bool CanCutSelectedMemberItems() const;
+
+		/** Cut selected Member items. */
+		void CutSelectedMemberItems();
+
+		/** Whether the currently selected Member item(s) can be pasted. */
+		bool CanPasteSelectedMemberItems() const;
+
+		/** Paste selected Member items. */
+		void PasteSelectedMemberItems();
 
 		/** Whether there are nodes to jump to for the currently selected interface item. */
 		bool CanJumpToNodesForSelectedInterfaceItem() const;
@@ -437,6 +449,12 @@ namespace Metasound::Editor
 		/** Creates all internal widgets for the tabs to point at */
 		void CreateInternalWidgets(UObject& MetaSound);
 
+		UUserWidget* CreateUserPresetWidget();
+
+		/** For teardown and regeneration of user preset widget on world change
+			Based on UEditorUtilityWidgetBlueprint::ChangeTabWorld */
+		void ChangeUserPresetWidgetWorld(UWorld* World, EMapChangeType MapChangeType);
+
 		/** Builds the toolbar widget for the Metasound editor */
 		void ExtendToolbarInternal();
 
@@ -484,6 +502,8 @@ namespace Metasound::Editor
 		/** Show the Metasound object's settings in the Details panel */
 		void EditMetasoundSettings();
 
+		TSharedPtr<FTabManager::FStack> GraphCanvasTabStack;
+
 		/** Add an input to the currently selected node */
 		void AddInput();
 
@@ -496,12 +516,10 @@ namespace Metasound::Editor
 		/** Create new graph editor widget */
 		void CreateGraphEditorWidget(UObject& MetaSound);
 
-		TSharedPtr<SWidget> BuildAnalyzerWidget() const;
-
 		void EditObjectSettings();
 
-		void NotifyAssetPrimeComplete();
-		void NotifyAssetPrimeInProgress();
+		void NotifyAssetLoadingComplete();
+		void NotifyAssetLoadingInProgress(int32 NumProcessing);
 		void NotifyDocumentVersioned();
 		void NotifyNodePasteFailure_MultipleVariableSetters();
 		void NotifyNodePasteFailure_ReferenceLoop();
@@ -538,17 +556,8 @@ namespace Metasound::Editor
 		/** Metasound graph members menu */
 		TSharedPtr<SGraphActionMenu> GraphMembersMenu;
 
-		/** Meter used in the analyzer tab for auditioning preview output. */
-		TSharedPtr<AudioWidgets::FAudioMeter> OutputMeter;
-
-		/** Oscilloscope used in the analyzer tab for visualizing preview output. */
-		TSharedPtr<AudioWidgets::FAudioOscilloscope> OutputOscilloscope;
-
-		/** Vectorscope used in the analyzer tab for visualizing preview output. */
-		TSharedPtr<AudioWidgets::FAudioVectorscope> OutputVectorscope;
-
-		/** Spectrum analyzer used in the analyzer tab for auditioning preview output. */
-		TSharedPtr<AudioWidgets::FAudioSpectrumAnalyzer> OutputSpectrumAnalyzer;
+		/** Displayed in the analyzer tab for visualizing preview output. */
+		TSharedPtr<AudioWidgets::FAudioAnalyzerRack> AnalyzerRack;
 
 		/** Find in MetaSound widget. */
 		TSharedPtr<SFindInMetasound> FindWidget;
@@ -561,6 +570,9 @@ namespace Metasound::Editor
 
 		/** Widget showing render performance information that overlays the graph */
 		TSharedPtr<SRenderStats> RenderStatsWidget;
+
+		/** User defined widget shown when editing a preset.*/
+		TStrongObjectPtr<UUserWidget> UserPresetWidget;
 
 		TUniquePtr<FGraphConnectionManager> GraphConnectionManager;
 
@@ -580,16 +592,13 @@ namespace Metasound::Editor
 			* being manually applied in code */
 		bool bManuallyClearingGraphSelection = false;
 
-		/** Whether or not registry is currently being primed due to assets still loading */
-		bool bPrimingRegistry = false;
-
 		/** Highest message severity set on last validation pass of graph. */
 		int32 HighestMessageSeverity = EMessageSeverity::Info;
 
 		/** If set, used to inform user of validation results on hover of play icon. */
 		FText GraphStatusDescriptionOverride;
 
-		TSharedPtr<SNotificationItem> NotificationPtr;
+		TSharedPtr<SNotificationItem> LoadingNotificationPtr;
 
 		bool bMemberRenameRequested = false;
 
@@ -611,6 +620,7 @@ namespace Metasound::Editor
 		private:
 			virtual void OnBuilderReloaded(Frontend::FDocumentModifyDelegates& OutDelegates) override;
 			void OnPageSet(const Frontend::FDocumentMutatePageArgs& Args);
+			void OnInputDefaultChanged(int32 Index);
 		};
 
 		TSharedPtr<FDocumentListener> DocListener;

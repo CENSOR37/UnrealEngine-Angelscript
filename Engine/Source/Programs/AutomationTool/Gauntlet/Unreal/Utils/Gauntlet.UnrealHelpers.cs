@@ -27,6 +27,7 @@ namespace Gauntlet
 		EditorServer,
 		Client,
 		Server,
+		Host,
 		CookedEditor,
 	};
 
@@ -78,6 +79,11 @@ namespace Gauntlet
 		public static bool IsClient(this UnrealTargetRole Type)
 		{
 			return Type == UnrealTargetRole.EditorGame || Type == UnrealTargetRole.Client;
+		}
+
+		public static bool IsHost(this UnrealTargetRole Type)
+		{
+			return Type == UnrealTargetRole.Host;
 		}
 
 		public static bool IsEditor(this UnrealTargetRole Type)
@@ -438,16 +444,23 @@ namespace Gauntlet
 
 			if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac || BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Linux)
 			{
-				string PosixMountPath;
+				string PosixMountPath = "";
+
+				string OSMountBase = "/Volumes";
+				if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Linux)
+				{
+					OSMountBase = "/mnt";
+				}
+
 				if(CommandUtils.IsBuildMachine)
 				{
-					string PrimaryRoot = Path.Combine("/Volumes", "epicgames.net", "root");
-					string SecondaryRoot = "/Volumes";
+					string PrimaryRoot = Path.Combine(OSMountBase, "epicgames.net", "root");
+					string SecondaryRoot = OSMountBase;
 					PosixMountPath = Directory.Exists(PrimaryRoot) ? PrimaryRoot : SecondaryRoot;
 				}
 				else
 				{
-					PosixMountPath = Path.Combine("/Volumes", "root");
+					PosixMountPath = Path.Combine(OSMountBase, "root");
 				}
 
 				if (!InPath.Contains("P:"))

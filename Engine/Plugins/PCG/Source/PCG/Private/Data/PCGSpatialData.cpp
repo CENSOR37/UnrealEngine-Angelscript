@@ -6,6 +6,7 @@
 #include "Data/PCGDifferenceData.h"
 #include "Data/PCGIntersectionData.h"
 #include "Data/PCGPointData.h"
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGProjectionData.h"
 #include "Data/PCGUnionData.h"
 #include "Elements/PCGExecuteBlueprint.h"
@@ -14,38 +15,97 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGSpatialData)
 
+namespace PCGSpatialData
+{
+	TAutoConsoleVariable<bool> CVarEnablePrepareForSpatialQuery(
+		TEXT("pcg.SpatialData.EnablePrepareForSpatialQuery"),
+		true,
+		TEXT("Enable UPCGSpatialData subclass PrepareForSpatialQuery task scheduling"));
+}
+
+FPCGInitializeFromDataParams::FPCGInitializeFromDataParams()
+	: FPCGInitializeFromDataParams(nullptr)
+{
+}
+
+FPCGInitializeFromDataParams::FPCGInitializeFromDataParams(const UPCGSpatialData* InSource)
+	: Source(InSource)
+	, MetadataInitializeParams(InSource ? InSource->ConstMetadata() : nullptr)
+{
+}
+
 UPCGSpatialData::UPCGSpatialData(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 	Metadata = ObjectInitializer.CreateDefaultSubobject<UPCGMetadata>(this, TEXT("Metadata"));
+	Metadata->SetupDomain(PCGMetadataDomainID::Data, /*bIsDefault=*/true);
+}
+
+const UPCGBasePointData* UPCGSpatialData::ToBasePointData(FPCGContext* Context, const FBox& InBounds) const
+{
+	if (CVarPCGEnablePointArrayData.GetValueOnAnyThread())
+	{
+		return ToPointArrayData(Context, InBounds);
+	}
+	else
+	{
+		return ToPointData(Context, InBounds);
+	}
+}
+
+const UPCGPointArrayData* UPCGSpatialData::ToPointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	// @todo_pcg: this is sub-optimal but until we implement this in other spatial types (including the cached types) it works.
+	if (const UPCGPointData* PointData = ToPointData(Context))
+	{
+		UPCGPointArrayData* PointArrayData = FPCGContext::NewObject_AnyThread<UPCGPointArrayData>(Context);
+
+		FPCGInitializeFromDataParams InitializeFromDataParams(PointData);
+		InitializeFromDataParams.bInheritSpatialData = false;
+		PointArrayData->InitializeFromDataWithParams(InitializeFromDataParams);
+
+		UPCGBasePointData::SetPoints(PointData, PointArrayData, {}, /*bCopyAll=*/true);
+
+		return PointArrayData;
+	}
+	else
+	{
+		return nullptr;
+	}
+}
+
+void FPCGPointDataCache::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
+{
+	if (CachedPointData)
+	{
+		const_cast<UPCGBasePointData*>(CachedPointData.Get())->GetResourceSizeEx(CumulativeResourceSize);
+	}
+
+	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(CachedBoundedPointDataBoxes.GetAllocatedSize() + CachedBoundedPointData.GetAllocatedSize());
+
+	for (const UPCGBasePointData* Data : CachedBoundedPointData)
+	{
+		if (Data)
+		{
+			const_cast<UPCGBasePointData*>(Data)->GetResourceSizeEx(CumulativeResourceSize);
+		}
+	}
 }
 
 void UPCGSpatialDataWithPointCache::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 {
 	Super::GetResourceSizeEx(CumulativeResourceSize);
 
-	if (CachedPointData)
-	{
-		const_cast<UPCGPointData*>(CachedPointData.Get())->GetResourceSizeEx(CumulativeResourceSize);
-	}
-
-	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(CachedBoundedPointDataBoxes.GetAllocatedSize() + CachedBoundedPointData.GetAllocatedSize());
-
-	for (const UPCGPointData* Data : CachedBoundedPointData)
-	{
-		if (Data)
-		{
-			const_cast<UPCGPointData*>(Data)->GetResourceSizeEx(CumulativeResourceSize);
-		}
-	}
+	PointDataCache.GetResourceSizeEx(CumulativeResourceSize);
+	PointArrayDataCache.GetResourceSizeEx(CumulativeResourceSize);
 }
 
-const UPCGPointData* UPCGSpatialDataWithPointCache::ToPointData(FPCGContext* Context, const FBox& InBounds) const
+const UPCGBasePointData* FPCGPointDataCache::ToBasePointDataInternal(FPCGContext* Context, const FBox& InBounds, bool bSupportsBoundedPointData, FCriticalSection& InCacheLock, TFunctionRef<const UPCGBasePointData*(FPCGContext*, const FBox&)> CreatePointDataFunc)
 {
-	if (InBounds.IsValid && SupportsBoundedPointData())
+	if (InBounds.IsValid && bSupportsBoundedPointData)
 	{
-		const UPCGPointData* BoundedPointData = nullptr;
-		CacheLock.Lock();
+		const UPCGBasePointData* BoundedPointData = nullptr;
+		InCacheLock.Lock();
 		check(CachedBoundedPointDataBoxes.Num() == CachedBoundedPointData.Num());
 		for (int CachedDataIndex = 0; CachedDataIndex < CachedBoundedPointDataBoxes.Num(); ++CachedDataIndex)
 		{
@@ -58,11 +118,11 @@ const UPCGPointData* UPCGSpatialDataWithPointCache::ToPointData(FPCGContext* Con
 
 		if (!BoundedPointData)
 		{
-			BoundedPointData = CreatePointData(Context, InBounds);
+			BoundedPointData = CreatePointDataFunc(Context, InBounds);
 			CachedBoundedPointDataBoxes.Add(InBounds);
 			CachedBoundedPointData.Add(BoundedPointData);
 		}
-		CacheLock.Unlock();
+		InCacheLock.Unlock();
 
 		return BoundedPointData;
 	}
@@ -70,18 +130,34 @@ const UPCGPointData* UPCGSpatialDataWithPointCache::ToPointData(FPCGContext* Con
 	{
 		if (!CachedPointData)
 		{
-			CacheLock.Lock();
+			InCacheLock.Lock();
 
 			if (!CachedPointData)
 			{
-				CachedPointData = CreatePointData(Context, InBounds);
+				CachedPointData = CreatePointDataFunc(Context, InBounds);
 			}
 
-			CacheLock.Unlock();
+			InCacheLock.Unlock();
 		}
 
 		return CachedPointData;
 	}
+}
+
+const UPCGPointData* UPCGSpatialDataWithPointCache::ToPointData(FPCGContext* Context, const FBox& InBounds) const
+{
+	return CastChecked<UPCGPointData>(PointDataCache.ToBasePointDataInternal(Context, InBounds, SupportsBoundedPointData(), CacheLock, [this](FPCGContext* InContext, const FBox& InBounds) { return CreatePointData(InContext, InBounds); }), ECastCheckedType::NullAllowed);
+}
+
+const UPCGPointArrayData* UPCGSpatialDataWithPointCache::ToPointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	return CastChecked<UPCGPointArrayData>(PointArrayDataCache.ToBasePointDataInternal(Context, InBounds, SupportsBoundedPointData(), CacheLock, [this](FPCGContext* InContext, const FBox& InBounds) { return CreatePointArrayData(InContext, InBounds); }), ECastCheckedType::NullAllowed);
+}
+
+const UPCGPointArrayData* UPCGSpatialDataWithPointCache::CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	// Default implementation (not optimal, should be overloaded in sub classes)
+	return CreatePointData(Context, InBounds)->ToPointArrayData(Context);
 }
 
 void UPCGSpatialData::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
@@ -261,26 +337,87 @@ UPCGMetadata* UPCGSpatialData::CreateEmptyMetadata()
 	return Metadata;
 }
 
-void UPCGSpatialData::InitializeFromData(const UPCGSpatialData* InSource, const UPCGMetadata* InMetadataParentOverride, bool bInheritMetadata, bool bInheritAttributes)
+void UPCGSpatialData::InitializeMetadata(const FPCGInitializeFromDataParams& InParams)
 {
-	if (InSource && TargetActor.IsExplicitlyNull())
+	if (InParams.bInheritMetadata)
 	{
-		TargetActor = InSource->TargetActor;
+		InitializeMetadataInternal(InParams);
+	}
+}
+
+void UPCGSpatialData::InitializeMetadataInternal(const FPCGInitializeFromDataParams& InParams)
+{
+	check(InParams.Source);
+	InParams.Source->InitializeTargetMetadata(InParams, Metadata);
+}
+
+void UPCGSpatialData::InitializeTargetMetadata(const FPCGInitializeFromDataParams& InParams, UPCGMetadata* MetadataToInitialize) const
+{
+	check(InParams.bInheritMetadata);
+	check(MetadataToInitialize);
+
+	// Making sure the metadata initialized params are setup correctly.
+	const FPCGMetadataInitializeParams* ParamsToUse = &InParams.MetadataInitializeParams;
+	FPCGMetadataInitializeParams TemporaryParams{nullptr};
+	if (InParams.MetadataInitializeParams.Parent != InParams.Source->ConstMetadata())
+	{
+		TemporaryParams = InParams.MetadataInitializeParams;
+		TemporaryParams.Parent = InParams.Source->ConstMetadata();
+		ParamsToUse = &TemporaryParams;
 	}
 
-	if (!Metadata)
+	// If the metadata to initialize already have a parent, we can't initialize it again, so just add the attributes.
+	if (MetadataToInitialize->GetParent())
 	{
-		Metadata = NewObject<UPCGMetadata>(this);
-	}
-
-	if (!bInheritMetadata || InMetadataParentOverride || InSource)
-	{
-		const UPCGMetadata* ParentMetadata = bInheritMetadata ? (InMetadataParentOverride ? InMetadataParentOverride : (InSource ? InSource->Metadata : nullptr)) : nullptr;
-		Metadata->Initialize(ParentMetadata, bInheritAttributes);
+		MetadataToInitialize->AddAttributes(*ParamsToUse);
 	}
 	else
 	{
-		UE_LOG(LogPCG, Warning, TEXT("InitializeFromData has both no source and no metadata override"));
+		MetadataToInitialize->Initialize(*ParamsToUse);
+	}
+}
+
+void UPCGSpatialData::InitializeSpatialDataInternal(const FPCGInitializeFromDataParams& InParams)
+{
+	if (InParams.Source && TargetActor.IsExplicitlyNull())
+	{
+		TargetActor = InParams.Source->TargetActor;
+	}
+}
+
+void UPCGSpatialData::InitializeFromData(const UPCGSpatialData* InSource, const UPCGMetadata* InMetadataParentOverride, bool bInheritMetadata, bool bInheritAttributes)
+{
+	FPCGInitializeFromDataParams Params(InSource);
+	Params.bInheritMetadata = bInheritMetadata;
+	Params.bInheritAttributes = bInheritAttributes;
+	Params.bInheritSpatialData = true;
+	
+	InitializeSpatialDataInternal(Params);
+	if (InSource)
+	{
+		if (InMetadataParentOverride)
+		{
+			// Log a warning and ask people to change it
+			// UE_DEPRECATED(5.6, "To be removed")
+			UE_LOG(LogPCG, Warning, TEXT("MetadataParentOverride is deprecated and should not be used anymore. The source data is now responsible to initialize it."));
+			Metadata->Initialize(InMetadataParentOverride, bInheritAttributes);
+		}
+		else
+		{
+			InitializeMetadata(Params);
+		}
+	}
+}
+
+void UPCGSpatialData::InitializeFromDataWithParams(const FPCGInitializeFromDataParams& InParams)
+{
+	// Make sure to keep InitializeFromData on par, anything implemented here should be replicated in InitializeFromData.
+	// We have to have a deprecation path for InMetadataParentOverride, but we don't want to pollute FPCGInitializeFromDataParams with deprecation
+	// as there was no major release in between this change and when it was added.
+	InitializeSpatialDataInternal(InParams);
+	if (InParams.Source)
+	{
+		InitializeMetadata(InParams);
 	}
 }
 
@@ -288,11 +425,12 @@ UPCGSpatialData* UPCGSpatialData::DuplicateData(FPCGContext* Context, bool bInit
 {
 	UPCGSpatialData* NewSpatialData = CopyInternal(Context);
 	check(NewSpatialData);
-
-	if (bInitializeMetadata)
-	{
-		NewSpatialData->InitializeFromData(this);
-	}
+	check(NewSpatialData->Metadata);
+	
+	FPCGInitializeFromDataParams Params(this);
+	Params.bInheritMetadata = bInitializeMetadata;
+	Params.bIsDuplicatingData = true;
+	NewSpatialData->InitializeFromDataWithParams(Params);
 
 	if (bHasCachedLastSelector)
 	{

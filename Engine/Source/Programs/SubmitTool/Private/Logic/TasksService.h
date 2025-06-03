@@ -32,7 +32,7 @@ public:
 	virtual void CheckForLocalFileEdit();
 	virtual void CheckForTagSkips();
 
-	virtual bool GetIsRunSuccessful() const;
+	virtual bool GetIsRunSuccessful(bool bWaitForOptionalCompletes = true) const;
 	virtual bool GetIsAnyTaskRunning() const;
 	virtual bool AreTasksPendingQueue() const;
 
@@ -44,7 +44,8 @@ public:
 
 	virtual const TArray<FString> GetAddendums() const;
 
-	virtual void StopTasks(const FName& InValidatorId = FName());
+	virtual void StopTasks(const FName& InValidatorId = FName(), bool InbAsFailed = false);
+	virtual void StopTasksByArea(const ETaskArea& InArea);
 
 	FOnTaskFinished OnTasksQueueFinished;
 	FOnSingleTaskFinished OnSingleTaskFinished;
@@ -65,8 +66,8 @@ protected:
 	bool bLastRunningTasks;
 
 	const FString TelemetryBaseId;
+	uint64_t Execution = 1;
 
 	FTSTicker::FDelegateHandle TickerHandle;
 };
 
-Expose_TNameOf(FTasksService);

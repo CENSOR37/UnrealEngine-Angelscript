@@ -5,9 +5,10 @@
 #include "CoreMinimal.h"
 #include "Dataflow/DataflowNodeParameters.h"
 #include "Dataflow/DataflowConnection.h"
+#include "Dataflow/DataflowAnyType.h"
 #include "Templates/Function.h"
 #include "Async/Async.h"
-#include "GenericPlatform/GenericPlatformCriticalSection.h"
+#include "HAL/CriticalSection.h"
 
 #include "DataflowInputOutput.generated.h"
 
@@ -51,14 +52,21 @@ protected:
 	friend struct FDataflowOutput;
 	virtual void FixAndPropagateType(FName InType) override;
 
+private:
+	// if the Input has DATAFLOW_INTRINSIC metatag specified
+	bool bIsRequired = false;
+
 public:
 	UE_DEPRECATED(5.5, "Deprecated constructor : Guid is now passed through FInputParameters")
 	DATAFLOWCORE_API FDataflowInput(const UE::Dataflow::FInputParameters& Param, FGuid InGuid);
 
 	DATAFLOWCORE_API FDataflowInput(const UE::Dataflow::FInputParameters& Param = {});
 
+	virtual bool IsConnected() const override;
 	virtual bool AddConnection(FDataflowConnection* InOutput) override;
 	virtual bool RemoveConnection(FDataflowConnection* InOutput) override;
+
+	virtual void GetConnections(TArray<FDataflowConnection*>& OutConnections) const override;
 
 	FDataflowOutput* GetConnection() { return Connection; }
 	const FDataflowOutput* GetConnection() const { return Connection; }
@@ -87,6 +95,9 @@ public:
 	TFuture<const T&> GetValueParallel(UE::Dataflow::FContext& Context, const T& Default) const;
 
 	virtual void Invalidate(const UE::Dataflow::FTimestamp& ModifiedTimestamp = UE::Dataflow::FTimestamp::Current()) override;
+
+	bool IsRequired() const { return bIsRequired; }
+	void SetIsRequired(const bool bInIsRequired) { bIsRequired = bInIsRequired; }
 };
 
 USTRUCT()
@@ -118,6 +129,15 @@ namespace UE::Dataflow
 		FOutputParameters(FName InType = NAME_None, FName InName = NAME_None, FDataflowNode* InOwner = nullptr, const FProperty* InProperty = nullptr, uint32 InOffset = INDEX_NONE, FGuid InGuid = FGuid::NewGuid())
 			: FConnectionParameters(InType, InName, InOwner, InProperty, InOffset, InGuid)
 		{}
+	};
+
+	struct FArrayOutputParameters : public FOutputParameters
+	{
+		FArrayOutputParameters()
+			: FOutputParameters()
+		{}
+		const FArrayProperty* ArrayProperty = nullptr;
+		uint32 InnerOffset = INDEX_NONE;
 	};
 }
 
@@ -160,6 +180,7 @@ public:
 	DATAFLOWCORE_API TArray<FDataflowInput*>& GetConnections();
 	DATAFLOWCORE_API const TArray<FDataflowInput*>& GetConnections() const;
 	bool HasAnyConnections() const { return !Connections.IsEmpty(); }
+	virtual bool IsConnected() const override { return HasAnyConnections(); }
 
 	DATAFLOWCORE_API virtual TArray<FDataflowInput*> GetConnectedInputs();
 	DATAFLOWCORE_API virtual const TArray<const FDataflowInput*> GetConnectedInputs() const;
@@ -167,6 +188,8 @@ public:
 	DATAFLOWCORE_API virtual bool AddConnection(FDataflowConnection* InOutput) override;
 
 	DATAFLOWCORE_API virtual bool RemoveConnection(FDataflowConnection* InInput) override;
+
+	virtual void GetConnections(TArray<FDataflowConnection*>& OutConnections) const override;
 
 	UE_DEPRECATED(5.5, "Use SetPassthroughInput instead")
 	virtual void SetPassthroughOffset(const uint32 InPassthroughOffset)
@@ -197,6 +220,22 @@ public:
 		}
 	}
 
+	void SetValueFromStructView(const FConstStructView& StructView, UE::Dataflow::FContext& Context) const
+	{
+		if (Property)
+		{
+			Context.SetDataFromStructView(CacheKey(), Property, StructView, GetOwningNodeGuid(), GetOwningNodeValueHash(), GetOwningNodeTimestamp());
+		}
+	}
+
+	void SetValueFromStructArrayView(const FConstStructArrayView& StructArrayView, UE::Dataflow::FContext& Context) const
+	{
+		if (Property)
+		{
+			Context.SetDataFromStructArrayView(CacheKey(), Property, StructArrayView, GetOwningNodeGuid(), GetOwningNodeValueHash(), GetOwningNodeTimestamp());
+		}
+	}
+
 	template<typename TAnyType>
 	void SetValueFromAnyType(const typename TAnyType::FStorageType& InVal, UE::Dataflow::FContext& Context) const
 	{
@@ -206,13 +245,72 @@ public:
 				using FSingleType = typename decltype(SingleTypePolicy)::FType;
 				FSingleType ValueToSet{};
 				FDataflowConverter<typename TAnyType::FStorageType>::To(InVal, ValueToSet);
+
 				Context.SetData(CacheKey(), GetProperty(), Forward<FSingleType>(ValueToSet), GetOwningNodeGuid(), GetOwningNodeValueHash(), GetOwningNodeTimestamp());
 			});
 	}
 
+	/** Set a null value : this means that the connected input will get a default value and that this output will not be set re-evaluate next time */
+	DATAFLOWCORE_API void SetNullValue(UE::Dataflow::FContext& Context) const;
+
+	/*
+	* Read value returns the cache value on the output without causing an evaluation of the corresponding node
+	* as a result it does not cause a cascading evaluation of the graph
+	* if there's no cached value this will return the default value passed as a parameter 
+	* @see GetValue
+	*/
+	template<class T, typename = std::enable_if_t<!std::is_base_of_v<FDataflowAnyType, T>>>
+	const T& ReadValue(UE::Dataflow::FContext& Context, const T& Default) const
+	{
+		if (HasFrozenValue())
+		{
+			return GetFrozenValue(Default);
+		}
+		if (Context.HasData(CacheKey()))
+		{
+			return Context.GetData(CacheKey(), Property, Default);
+		}
+		return Default;
+	}
+
+	template<typename TAnyType, typename = std::enable_if_t<std::is_base_of_v<FDataflowAnyType, TAnyType>>>
+	typename TAnyType::FStorageType ReadValue(UE::Dataflow::FContext& Context, const typename TAnyType::FStorageType& Default) const
+	{
+		if (HasFrozenValue())
+		{
+			return GetFrozenValue(Default);
+		}
+		if (const TUniquePtr<UE::Dataflow::FContextCacheElementBase>* CacheEntry = Context.GetDataImpl(CacheKey()))
+		{
+			if (*CacheEntry)
+			{
+				typename TAnyType::FStorageType ReturnValue = Default;
+				TAnyType::FPolicyType::VisitPolicyByType(GetType(),
+					[this, &Context, &CacheEntry, &ReturnValue](auto SingleTypePolicy)
+					{
+						using FSingleType = typename decltype(SingleTypePolicy)::FType;
+						FSingleType Default{};
+						const FSingleType& CachedValue = (*CacheEntry)->GetTypedData<FSingleType>(Context, nullptr, Default);
+						FDataflowConverter<typename TAnyType::FStorageType>::From(CachedValue, ReturnValue);
+					});
+				return ReturnValue;
+			}
+		}
+		return Default;
+	}
+
+	/*
+	* Get most updated value of the output
+	* if the value is cache or frozen return it otherwise evaluates the node with potentially cascading evaluation of the graph 
+	* @see GetValue
+	*/
 	template<class T>
 	const T& GetValue(UE::Dataflow::FContext& Context, const T& Default) const
 	{
+		if (HasFrozenValue())
+		{
+			return GetFrozenValue(Default);
+		}
 		if (!this->Evaluate(Context))
 		{
 			Context.SetData(CacheKey(), Property, Default, GetOwningNodeGuid(), GetOwningNodeValueHash(), GetOwningNodeTimestamp());
@@ -226,7 +324,18 @@ public:
 		return Default;
 	}
 
-	bool HasCachedValue(UE::Dataflow::FContext& Context) const
+	/** Return a pointer to the node's output storage if it has been successfully evaluated and frozen, or the provided default value otherwise. */
+	template<class T>
+	const T& GetFrozenValue(const T& Default) const
+	{
+		return *(const T*)GetFrozenPropertyValue((const uint8*)&Default);
+	}
+	/** Freeze the value of this output to the node property bag. */
+	DATAFLOWCORE_API void Freeze(UE::Dataflow::FContext& Context, struct FInstancedPropertyBag& FrozenProperties);
+	/** Return whether the output has a frozen value in its owner node. */
+	DATAFLOWCORE_API bool HasFrozenValue() const;
+
+	bool HasCachedValue(const UE::Dataflow::FContext& Context) const
 	{
 		return Context.HasData(CacheKey(), GetOwningNodeTimestamp());
 	}
@@ -236,6 +345,7 @@ public:
 	DATAFLOWCORE_API void ForwardInput(const UE::Dataflow::FConnectionReference& InputReference, UE::Dataflow::FContext& Context) const;
 	DATAFLOWCORE_API void ForwardInput(const FDataflowInput* Input, UE::Dataflow::FContext& Context) const;
 
+	DATAFLOWCORE_API bool HasValidData(UE::Dataflow::FContext& Context) const;
 
 	DATAFLOWCORE_API bool EvaluateImpl(UE::Dataflow::FContext& Context) const;
 	
@@ -245,11 +355,42 @@ public:
 
 	DATAFLOWCORE_API virtual void Invalidate(const UE::Dataflow::FTimestamp& ModifiedTimestamp = UE::Dataflow::FTimestamp::Current()) override;
 
+	// Check if OwningNode has an error or it has failed, and if it does set the timestamp on the output(s) to FTimestamp::Invalid
+	DATAFLOWCORE_API bool HasNodeFailedOrErrored(UE::Dataflow::FContext& Context) const;
+
 private:
+	DATAFLOWCORE_API const uint8* GetFrozenPropertyValue(const uint8* Default) const;
 };
 
 template<>
 struct TStructOpsTypeTraits<FDataflowOutput> : public  TStructOpsTypeTraitsBase2<FDataflowOutput>
+{
+	enum
+	{
+		WithCopy = false,
+	};
+};
+
+USTRUCT()
+struct FDataflowArrayOutput : public FDataflowOutput
+{
+	GENERATED_USTRUCT_BODY()
+
+private:
+	int32 Index;
+	uint32 ElementOffset; // Offset to Property inside an array element
+	const FArrayProperty* ArrayProperty = nullptr;
+
+public:
+	explicit FDataflowArrayOutput(int32 InIndex = INDEX_NONE, const UE::Dataflow::FArrayOutputParameters& Param = {});
+
+	DATAFLOWCORE_API virtual void* RealAddress() const override;
+	virtual int32 GetContainerIndex() const override { return Index; }
+	virtual uint32 GetContainerElementOffset() const override { return ElementOffset; }
+};
+
+template<>
+struct TStructOpsTypeTraits<FDataflowArrayOutput> : public  TStructOpsTypeTraitsBase2<FDataflowArrayOutput>
 {
 	enum
 	{
@@ -262,14 +403,18 @@ const T& FDataflowInput::GetValue(UE::Dataflow::FContext& Context, const T& Defa
 {
 	if (const FDataflowOutput* ConnectionOut = GetConnection())
 	{
+		if (ConnectionOut->HasFrozenValue())
+		{
+			return ConnectionOut->GetFrozenValue(Default);
+		}
 		if (!ConnectionOut->Evaluate(Context))
 		{
 			Context.SetData(ConnectionOut->CacheKey(), Property, Default, GetOwningNodeGuid(), GetOwningNodeValueHash(), GetOwningNodeTimestamp());
 		}
 		if (Context.HasData(ConnectionOut->CacheKey()))
 		{
-			const T& data = Context.GetData(ConnectionOut->CacheKey(), Property, Default);
-			return data;
+			const T& Data = Context.GetData(ConnectionOut->CacheKey(), Property, Default);
+			return Data;
 		}
 	}
 	return Default;
@@ -281,6 +426,10 @@ typename TAnyType::FStorageType FDataflowInput::GetValueFromAnyType(UE::Dataflow
 	typename TAnyType::FStorageType ReturnValue = Default;
 	if (const FDataflowOutput* ConnectionOut = GetConnection())
 	{
+		if (ConnectionOut->HasFrozenValue())
+		{
+			return ConnectionOut->GetFrozenValue(Default);
+		}
 		if (ConnectionOut->Evaluate(Context))
 		{
 			if (const TUniquePtr<UE::Dataflow::FContextCacheElementBase>* CacheEntry = Context.GetDataImpl(ConnectionOut->CacheKey()))

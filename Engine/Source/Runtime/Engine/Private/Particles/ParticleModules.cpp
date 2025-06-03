@@ -18,6 +18,7 @@
 #include "Particles/Orientation/ParticleModuleOrientationBase.h"
 #include "Particles/Orientation/ParticleModuleOrientationAxisLock.h"
 #include "ParticleEmitterInstances.h"
+#include "ParticleEmitterInstanceOwner.h"
 #include "Particles/ParticleSpriteEmitter.h"
 #include "Particles/ParticleSystemComponent.h"
 #include "Distributions/DistributionFloatConstant.h"
@@ -142,16 +143,16 @@ void UParticleModule::CompileModule( FParticleEmitterBuildInfo& EmitterInfo )
 	}
 }
 
-void UParticleModule::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModule::Spawn(const FSpawnContext& Context)
 {
 }
 
-void UParticleModule::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModule::Update(const FUpdateContext& Context)
 {
 }
 
 
-void UParticleModule::FinalUpdate(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModule::FinalUpdate(const FUpdateContext& Context)
 {
 }
 
@@ -645,7 +646,7 @@ void UParticleModule::GetParticleParametersUtilized(TArray<FString>& ParticlePar
 uint32 UParticleModule::PrepRandomSeedInstancePayload(FParticleEmitterInstance* Owner, FParticleRandomSeedInstancePayload* InRandSeedPayload, const FParticleRandomSeedInfo& InRandSeedInfo)
 {
     // These should never be null
-	if (!ensure( Owner != nullptr && Owner->Component != nullptr ))
+	if (!ensure(Owner != nullptr))
 	{
 		return 0xffffffff;
 	}
@@ -658,7 +659,7 @@ uint32 UParticleModule::PrepRandomSeedInstancePayload(FParticleEmitterInstance* 
 		if (InRandSeedInfo.bGetSeedFromInstance == true)
 		{
 			float SeedValue;
-			if (Owner->Component->GetFloatParameter(InRandSeedInfo.ParameterName, SeedValue) == true)
+			if (Owner->Component.GetFloatParameter(InRandSeedInfo.ParameterName, SeedValue) == true)
 			{
 				if (InRandSeedInfo.bInstanceSeedIsIndex == false)
 				{
@@ -688,7 +689,7 @@ uint32 UParticleModule::PrepRandomSeedInstancePayload(FParticleEmitterInstance* 
 
 			if (InRandSeedInfo.bRandomlySelectSeedArray)
 			{
-				Index = Owner->Component->RandomStream.RandHelper(InRandSeedInfo.RandomSeeds.Num());
+				Index = Owner->Component.GetRandomStream().RandHelper(InRandSeedInfo.RandomSeeds.Num());
 			}
 
 			InRandSeedPayload->RandomStream.Initialize(InRandSeedInfo.RandomSeeds[Index]);
@@ -777,10 +778,10 @@ bool UParticleModule::IsUsedInGPUEmitter()const
 	return false;
 }
 
-FRandomStream& UParticleModule::GetRandomStream(FParticleEmitterInstance* Owner)
+FRandomStream& UParticleModule::GetRandomStream(const FContext& Context)
 {
-	FParticleRandomSeedInstancePayload* Payload = Owner->GetModuleRandomSeedInstanceData(this);
-	FRandomStream& RandomStream = (Payload != nullptr) ? Payload->RandomStream : Owner->Component->RandomStream;
+	FParticleRandomSeedInstancePayload* Payload = Context.Owner.GetModuleRandomSeedInstanceData(this);
+	FRandomStream& RandomStream = (Payload != nullptr) ? Payload->RandomStream : Context.Owner.Component.GetRandomStream();
 	return RandomStream;
 }
 
@@ -960,19 +961,18 @@ void UParticleModuleSourceMovement::PostEditChangeProperty(FPropertyChangedEvent
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleSourceMovement::FinalUpdate(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleSourceMovement::FinalUpdate(const FUpdateContext& Context)
 {
-	Super::FinalUpdate(Owner, Offset, DeltaTime);
+	Super::FinalUpdate(Context);
 	// If enabled, update the source offset translation for all particles...
-	if (Owner && Owner->Component)
 	{
-		FVector FrameDiff = Owner->Component->GetComponentLocation() - Owner->Component->OldPosition;
+		FVector FrameDiff = Context.GetTransform().GetLocation() - Context.Owner.Component.GetOldPosition();
 		BEGIN_UPDATE_LOOP;
 		{
 			// Rough estimation of the particle being alive for more than a frame
 			if (Particle.RelativeTime > (2.0f * DeltaTime * Particle.OneOverMaxLifetime))
 			{
-				FVector	Scale = SourceMovementScale.GetValue(Particle.RelativeTime, Owner->Component);
+				FVector	Scale = SourceMovementScale.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 				Particle.Location += (Scale * FrameDiff);
 			}
 		}
@@ -1005,11 +1005,11 @@ UParticleModuleOrientationAxisLock::UParticleModuleOrientationAxisLock(const FOb
 
 //    uint8 LockAxisFlags;
 //    FVector LockAxis;
-void UParticleModuleOrientationAxisLock::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleOrientationAxisLock::Spawn(const FSpawnContext& Context)
 {
 }
 
-void UParticleModuleOrientationAxisLock::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleOrientationAxisLock::Update(const FUpdateContext& Context)
 {
 }
 
@@ -1407,23 +1407,25 @@ void UParticleModuleMeshRotation::PostEditChangeProperty(FPropertyChangedEvent& 
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleMeshRotation::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleMeshRotation::Spawn(const FSpawnContext& Context)
 {
-	SpawnEx(Owner, Offset, SpawnTime, &GetRandomStream(Owner), ParticleBase);
+	SpawnEx(Context, &GetRandomStream(Context));
 }
 
 
-void UParticleModuleMeshRotation::SpawnEx(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, struct FRandomStream* InRandomStream, FBaseParticle* ParticleBase)
+void UParticleModuleMeshRotation::SpawnEx(const FSpawnContext& Context, struct FRandomStream* InRandomStream)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	SPAWN_INIT;
 	{
 		const int32 MeshRotationOffset = Owner->GetMeshRotationOffset();
 		if (MeshRotationOffset)
 		{
-			FVector Rotation = StartRotation.GetValue(Owner->EmitterTime, Owner->Component, 0, InRandomStream);
+			FVector Rotation = StartRotation.GetValue(Owner->EmitterTime, Context.GetDistributionData(), 0, InRandomStream);
 			if (bInheritParent)
 			{
-				FRotator	Rotator	= Owner->Component->GetComponentRotation();
+				FRotator	Rotator	= Owner->Component.GetComponentRotation();
 				FVector		ParentAffectedRotation	= Rotator.Euler();
 				Rotation.X	+= ParentAffectedRotation.X / 360.0f;
 				Rotation.Y	+= ParentAffectedRotation.Y / 360.0f;
@@ -1505,19 +1507,21 @@ void UParticleModuleMeshRotationRate::PostEditChangeProperty(FPropertyChangedEve
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleMeshRotationRate::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleMeshRotationRate::Spawn(const FSpawnContext& Context)
 {
-	SpawnEx(Owner, Offset, SpawnTime, &GetRandomStream(Owner), ParticleBase);
+	SpawnEx(Context, &GetRandomStream(Context));
 }
 
-void UParticleModuleMeshRotationRate::SpawnEx(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, struct FRandomStream* InRandomStream, FBaseParticle* ParticleBase)
+void UParticleModuleMeshRotationRate::SpawnEx(const FSpawnContext& Context, struct FRandomStream* InRandomStream)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	SPAWN_INIT;
 	{
 		const int32 MeshRotationOffset = Owner->GetMeshRotationOffset();
 		if (MeshRotationOffset)
 		{
-			FVector StartRate = StartRotationRate.GetValue(Owner->EmitterTime, Owner->Component, 0, InRandomStream);// * ((float)PI/180.f);
+			FVector StartRate = StartRotationRate.GetValue(Owner->EmitterTime, Context.GetDistributionData(), 0, InRandomStream);// * ((float)PI/180.f);
 			FVector3f StartValue;
 			StartValue.X = StartRate.X * 360.0f;
 			StartValue.Y = StartRate.Y * 360.0f;
@@ -1596,29 +1600,32 @@ void UParticleModuleMeshRotationRateMultiplyLife::PostEditChangeProperty(FProper
 #endif // WITH_EDITOR
 
 
-void UParticleModuleMeshRotationRateMultiplyLife::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleMeshRotationRateMultiplyLife::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	const int32 MeshRotationOffset = Owner->GetMeshRotationOffset();
 	if (MeshRotationOffset)
 	{
 		SPAWN_INIT;
 		{
 			FMeshRotationPayloadData* PayloadData = (FMeshRotationPayloadData*)((uint8*)&Particle + MeshRotationOffset);
-			FVector3f RateScale(LifeMultiplier.GetValue(Particle.RelativeTime, Owner->Component));
+			FVector3f RateScale(LifeMultiplier.GetValue(Particle.RelativeTime, Context.GetDistributionData()));
 			PayloadData->RotationRate *= RateScale;
 		}
 	}
 }
 
-void UParticleModuleMeshRotationRateMultiplyLife::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleMeshRotationRateMultiplyLife::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	const int32 MeshRotationOffset = Owner->GetMeshRotationOffset();
 	if (MeshRotationOffset)
 	{
 		BEGIN_UPDATE_LOOP;
 		{
 			FMeshRotationPayloadData* PayloadData = (FMeshRotationPayloadData*)((uint8*)&Particle + MeshRotationOffset);
-			FVector3f RateScale(LifeMultiplier.GetValue(Particle.RelativeTime, Owner->Component));
+			FVector3f RateScale(LifeMultiplier.GetValue(Particle.RelativeTime, Context.GetDistributionData()));
 			PayloadData->RotationRate *= RateScale;
 		}
 		END_UPDATE_LOOP;
@@ -1671,15 +1678,16 @@ void UParticleModuleMeshRotationRateOverLife::PostEditChangeProperty(FPropertyCh
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleMeshRotationRateOverLife::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleMeshRotationRateOverLife::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	const int32 MeshRotationOffset = Owner->GetMeshRotationOffset();
 	if (MeshRotationOffset)
 	{
 		SPAWN_INIT;
 		{
 			FMeshRotationPayloadData* PayloadData = (FMeshRotationPayloadData*)((uint8*)&Particle + MeshRotationOffset);
-			FVector3f RateValue(RotRate.GetValue(Particle.RelativeTime, Owner->Component));// * ((float)PI/180.f);
+			FVector3f RateValue(RotRate.GetValue(Particle.RelativeTime, Context.GetDistributionData()));// * ((float)PI/180.f);
 			RateValue.X = RateValue.X * 360.0f;
 			RateValue.Y = RateValue.Y * 360.0f;
 			RateValue.Z = RateValue.Z * 360.0f;
@@ -1696,8 +1704,9 @@ void UParticleModuleMeshRotationRateOverLife::Spawn(FParticleEmitterInstance* Ow
 	}
 }
 
-void UParticleModuleMeshRotationRateOverLife::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleMeshRotationRateOverLife::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	const int32 MeshRotationOffset = Owner->GetMeshRotationOffset();
 	if (MeshRotationOffset)
 	{
@@ -1708,7 +1717,7 @@ void UParticleModuleMeshRotationRateOverLife::Update(FParticleEmitterInstance* O
 			BEGIN_UPDATE_LOOP;
 			{
 				PayloadData = (FMeshRotationPayloadData*)((uint8*)&Particle + MeshRotationOffset);
-				RateValue = RotRate.GetValue(Particle.RelativeTime, Owner->Component);// * ((float)PI/180.f);
+				RateValue = RotRate.GetValue(Particle.RelativeTime, Context.GetDistributionData());// * ((float)PI/180.f);
 				RateValue.X = RateValue.X * 360.0f;
 				RateValue.Y = RateValue.Y * 360.0f;
 				RateValue.Z = RateValue.Z * 360.0f;
@@ -1721,7 +1730,7 @@ void UParticleModuleMeshRotationRateOverLife::Update(FParticleEmitterInstance* O
 			BEGIN_UPDATE_LOOP;
 			{
 				PayloadData = (FMeshRotationPayloadData*)((uint8*)&Particle + MeshRotationOffset);
-				RateValue = RotRate.GetValue(Particle.RelativeTime, Owner->Component);// * ((float)PI/180.f);
+				RateValue = RotRate.GetValue(Particle.RelativeTime, Context.GetDistributionData());// * ((float)PI/180.f);
 				RateValue.X = RateValue.X * 360.0f;
 				RateValue.Y = RateValue.Y * 360.0f;
 				RateValue.Z = RateValue.Z * 360.0f;
@@ -1780,16 +1789,18 @@ void UParticleModuleRotation::PostEditChangeProperty(FPropertyChangedEvent& Prop
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleRotation::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleRotation::Spawn(const FSpawnContext& Context)
 {
-	SpawnEx(Owner, Offset, SpawnTime, &GetRandomStream(Owner), ParticleBase);
+	SpawnEx(Context, &GetRandomStream(Context));
 }
 
-void UParticleModuleRotation::SpawnEx(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, struct FRandomStream* InRandomStream, FBaseParticle* ParticleBase)
+void UParticleModuleRotation::SpawnEx(const FSpawnContext& Context, struct FRandomStream* InRandomStream)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	SPAWN_INIT;
 	{
-		Particle.Rotation += (UE_PI/180.f) * 360.0f * StartRotation.GetValue(Owner->EmitterTime, Owner->Component, InRandomStream);
+		Particle.Rotation += (UE_PI/180.f) * 360.0f * StartRotation.GetValue(Owner->EmitterTime, Context.GetDistributionData(), InRandomStream);
 	}
 }
 
@@ -1859,16 +1870,18 @@ void UParticleModuleRotationRate::PostEditChangeProperty(FPropertyChangedEvent& 
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleRotationRate::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleRotationRate::Spawn(const FSpawnContext& Context)
 {
-	SpawnEx(Owner, Offset, SpawnTime, &GetRandomStream(Owner), ParticleBase);
+	SpawnEx(Context, &GetRandomStream(Context));
 }
 
-void UParticleModuleRotationRate::SpawnEx(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, struct FRandomStream* InRandomStream, FBaseParticle* ParticleBase)
+void UParticleModuleRotationRate::SpawnEx(const FSpawnContext& Context, struct FRandomStream* InRandomStream)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	SPAWN_INIT;
 	{
-		float StartRotRate = (UE_PI/180.f) * 360.0f * StartRotationRate.GetValue(Owner->EmitterTime, Owner->Component, InRandomStream);
+		float StartRotRate = (UE_PI/180.f) * 360.0f * StartRotationRate.GetValue(Owner->EmitterTime, Context.GetDistributionData(), InRandomStream);
 		Particle.RotationRate += StartRotRate;
 		Particle.BaseRotationRate += StartRotRate;
 	}
@@ -1942,13 +1955,14 @@ void UParticleModuleRotationOverLifetime::PostEditChangeProperty(FPropertyChange
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleRotationOverLifetime::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleRotationOverLifetime::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	if (Scale)
 	{
 		BEGIN_UPDATE_LOOP;
 		{
-			float Rotation = RotationOverLife.GetValue(Particle.RelativeTime, Owner->Component);
+			float Rotation = RotationOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 			// For now, we are just using the X-value
 			Particle.Rotation = (Particle.Rotation * (Rotation * (UE_PI/180.f) * 360.0f));
 		}
@@ -1958,7 +1972,7 @@ void UParticleModuleRotationOverLifetime::Update(FParticleEmitterInstance* Owner
 	{
 		BEGIN_UPDATE_LOOP;
 		{
-			float Rotation = RotationOverLife.GetValue(Particle.RelativeTime, Owner->Component);
+			float Rotation = RotationOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 			// For now, we are just using the X-value
 			Particle.Rotation = (Particle.Rotation + (Rotation * (UE_PI/180.f) * 360.0f));
 		}
@@ -2074,8 +2088,10 @@ bool UParticleModuleSubUV::IsValidForLODLevel(UParticleLODLevel* LODLevel, FStri
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleSubUV::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleSubUV::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	check(Owner->SpriteTemplate);
 
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
@@ -2097,13 +2113,14 @@ void UParticleModuleSubUV::Spawn(FParticleEmitterInstance* Owner, int32 Offset, 
 			PARTICLE_ELEMENT(FFullSubUVPayload, SubUVPayload);
 			CurrentOffset	= TempOffset;
 
-			SubUVPayload.ImageIndex = DetermineImageIndex(Owner, Offset, &Particle, InterpMethod, SubUVPayload, SpawnTime);
+			SubUVPayload.ImageIndex = DetermineImageIndex(Context, Context.Offset, &Particle, InterpMethod, SubUVPayload, Context.SpawnTime);
 		}
 	}
 }
 
-void UParticleModuleSubUV::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleSubUV::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	check(Owner->SpriteTemplate);
 
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
@@ -2139,14 +2156,16 @@ void UParticleModuleSubUV::Update(FParticleEmitterInstance* Owner, int32 Offset,
 			PARTICLE_ELEMENT(FFullSubUVPayload, SubUVPayload);
 			CurrentOffset	= TempOffset;
 
-			SubUVPayload.ImageIndex = DetermineImageIndex(Owner, Offset, &Particle, InterpMethod, SubUVPayload, DeltaTime);
+			SubUVPayload.ImageIndex = DetermineImageIndex(Context, Offset, &Particle, InterpMethod, SubUVPayload, DeltaTime);
 		END_UPDATE_LOOP;
 	}
 }
 
-float UParticleModuleSubUV::DetermineImageIndex(FParticleEmitterInstance* Owner, int32 Offset, FBaseParticle* Particle, 
+float UParticleModuleSubUV::DetermineImageIndex(const FContext& Context, int32 Offset, FBaseParticle* Particle, 
 	EParticleSubUVInterpMethod InterpMethod, FFullSubUVPayload& SubUVPayload, float DeltaTime)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
 	check(LODLevel);
 
@@ -2162,19 +2181,11 @@ float UParticleModuleSubUV::DetermineImageIndex(FParticleEmitterInstance* Owner,
 	{
 		if (bUseRealTime == false)
 		{
-			ImageIndex = SubImageIndex.GetValue(Particle->RelativeTime, Owner->Component);
+			ImageIndex = SubImageIndex.GetValue(Particle->RelativeTime, Context.GetDistributionData());
 		}
 		else
 		{
-			UWorld* World = Owner->Component->GetWorld();
-			if ((World != NULL) && (World->GetWorldSettings() != NULL))
-			{
-				ImageIndex = SubImageIndex.GetValue(Particle->RelativeTime / World->GetWorldSettings()->GetEffectiveTimeDilation(), Owner->Component);
-			}
-			else
-			{
-				ImageIndex = SubImageIndex.GetValue(Particle->RelativeTime, Owner->Component);
-			}
+			ImageIndex = SubImageIndex.GetValue(Particle->RelativeTime / Owner->Component.GetWorldEffectiveTimeDilation(), Context.GetDistributionData());
 		}
 
 		if (InterpMethod == PSUVIM_Linear)
@@ -2188,7 +2199,7 @@ float UParticleModuleSubUV::DetermineImageIndex(FParticleEmitterInstance* Owner,
 			((Particle->RelativeTime - SubUVPayload.RandomImageTime) > LODLevel->RequiredModule->RandomImageTime) ||
 			(SubUVPayload.RandomImageTime == 0.0f))
 		{
-			ImageIndex = GetRandomStream(Owner).RandHelper(TotalSubImages);
+			ImageIndex = GetRandomStream(Context).RandHelper(TotalSubImages);
 			SubUVPayload.RandomImageTime	= Particle->RelativeTime;
 		}
 
@@ -2270,8 +2281,9 @@ struct FSubUVMovieParticlePayload
 };
 
 
-void UParticleModuleSubUVMovie::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleSubUVMovie::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	check(Owner->SpriteTemplate);
 
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
@@ -2287,7 +2299,7 @@ void UParticleModuleSubUVMovie::Spawn(FParticleEmitterInstance* Owner, int32 Off
 	// Movies only work w/ Linear modes...
 	if ((InterpMethod != PSUVIM_Linear) && (InterpMethod != PSUVIM_Linear_Blend))
 	{
-		return UParticleModuleSubUV::Spawn(Owner, Offset, SpawnTime, ParticleBase);
+		return UParticleModuleSubUV::Spawn(Context);
 	}
 
 	if (!LODLevel->TypeDataModule || LODLevel->TypeDataModule->SupportsSubUV())
@@ -2310,7 +2322,7 @@ void UParticleModuleSubUVMovie::Spawn(FParticleEmitterInstance* Owner, int32 Off
 			PARTICLE_ELEMENT(FFullSubUVPayload, SubUVPayload);
 			CurrentOffset	= TempOffset;
 
-			const float UserSetFrameRate = FrameRate.GetValue(bUseEmitterTime ? Owner->EmitterTime : Particle.RelativeTime, Owner->Component);
+			const float UserSetFrameRate = FrameRate.GetValue(bUseEmitterTime ? Owner->EmitterTime : Particle.RelativeTime, Context.GetDistributionData());
 			PARTICLE_ELEMENT(FSubUVMovieParticlePayload, MoviePayload);
 			MoviePayload.Time = 0.0f;
 			if (StartingFrame > 1)
@@ -2320,7 +2332,7 @@ void UParticleModuleSubUVMovie::Spawn(FParticleEmitterInstance* Owner, int32 Off
 			}
 			else if (StartingFrame == 0)
 			{
-				FRandomStream& RandomStream = GetRandomStream(Owner);
+				FRandomStream& RandomStream = GetRandomStream(Context);
 				MoviePayload.Time = FMath::TruncToFloat(RandomStream.FRand() * (TotalSubImages-1));
 			}
 
@@ -2337,26 +2349,19 @@ uint32 UParticleModuleSubUVMovie::RequiredBytes(UParticleModuleTypeDataBase* Typ
 }
 
 
-float UParticleModuleSubUVMovie::DetermineImageIndex(FParticleEmitterInstance* Owner, int32 Offset, FBaseParticle* Particle, 
+float UParticleModuleSubUVMovie::DetermineImageIndex(const FContext& Context, int32 Offset, FBaseParticle* Particle, 
 	EParticleSubUVInterpMethod InterpMethod, FFullSubUVPayload& SubUVPayload, float DeltaTime)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	FSubUVMovieParticlePayload& MoviePayload = *((FSubUVMovieParticlePayload*)((uint8*)Particle + Offset));
-	float UserSetFrameRate = FrameRate.GetValue(bUseEmitterTime ? Owner->EmitterTime : Particle->RelativeTime, Owner->Component);
+	float UserSetFrameRate = FrameRate.GetValue(bUseEmitterTime ? Owner->EmitterTime : Particle->RelativeTime, Context.GetDistributionData());
 	if (bUseRealTime == false)
 	{
 		MoviePayload.Time += DeltaTime;
 	}
 	else
 	{
-		UWorld* World = Owner->Component->GetWorld();
-		if ((World != NULL) && (World->GetWorldSettings() != NULL))
-		{
-			MoviePayload.Time += DeltaTime / World->GetWorldSettings()->GetEffectiveTimeDilation();
-		}
-		else
-		{
-			MoviePayload.Time += DeltaTime;
-		}
+		MoviePayload.Time += DeltaTime / Owner->Component.GetWorldEffectiveTimeDilation();
 	}
 	
 	float ImageIndex = MoviePayload.Time * UserSetFrameRate;
@@ -2429,17 +2434,19 @@ void UParticleModuleRotationRateMultiplyLife::PostEditChangeProperty(FPropertyCh
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleRotationRateMultiplyLife::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleRotationRateMultiplyLife::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	SPAWN_INIT;
-	float RateScale = LifeMultiplier.GetValue(Particle.RelativeTime, Owner->Component);
+	float RateScale = LifeMultiplier.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 	Particle.RotationRate *= RateScale;
 }
 
-void UParticleModuleRotationRateMultiplyLife::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleRotationRateMultiplyLife::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	BEGIN_UPDATE_LOOP;
-		float RateScale = LifeMultiplier.GetValue(Particle.RelativeTime, Owner->Component);
+		float RateScale = LifeMultiplier.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 		Particle.RotationRate *= RateScale;
 	END_UPDATE_LOOP;
 }
@@ -2489,16 +2496,17 @@ void UParticleModuleAccelerationConstant::CompileModule( FParticleEmitterBuildIn
 	EmitterInfo.ConstantAcceleration = Acceleration;
 }
 
-void UParticleModuleAccelerationConstant::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleAccelerationConstant::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	SPAWN_INIT;
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
 	check(LODLevel);
 	if (bAlwaysInWorldSpace && LODLevel->RequiredModule->bUseLocalSpace)
 	{
-		FVector3f LocalAcceleration(Owner->Component->GetComponentTransform().InverseTransformVector(Acceleration));
-		Particle.Velocity		+= LocalAcceleration * SpawnTime;
-		Particle.BaseVelocity	+= LocalAcceleration * SpawnTime;
+		FVector3f LocalAcceleration(Context.GetTransform().InverseTransformVector(Acceleration));
+		Particle.Velocity		+= LocalAcceleration * Context.SpawnTime;
+		Particle.BaseVelocity	+= LocalAcceleration * Context.SpawnTime;
 	}
 	else
 	{
@@ -2507,13 +2515,14 @@ void UParticleModuleAccelerationConstant::Spawn(FParticleEmitterInstance* Owner,
 		{
 			LocalAcceleration = FVector4f(Owner->EmitterToSimulation.TransformVector((FVector)LocalAcceleration));
 		}
-		Particle.Velocity		+= LocalAcceleration * SpawnTime;
-		Particle.BaseVelocity	+= LocalAcceleration * SpawnTime;
+		Particle.Velocity		+= LocalAcceleration * Context.SpawnTime;
+		Particle.BaseVelocity	+= LocalAcceleration * Context.SpawnTime;
 	}
 }
 
-void UParticleModuleAccelerationConstant::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleAccelerationConstant::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	if ((Owner == NULL) || (Owner->ActiveParticles <= 0) || 
 		(Owner->ParticleData == NULL) || (Owner->ParticleIndices == NULL))
 	{
@@ -2525,7 +2534,7 @@ void UParticleModuleAccelerationConstant::Update(FParticleEmitterInstance* Owner
 	FPlatformMisc::Prefetch(Owner->ParticleData, (Owner->ParticleIndices[0] * Owner->ParticleStride) + PLATFORM_CACHE_LINE_SIZE);
 	if (bAlwaysInWorldSpace && LODLevel->RequiredModule->bUseLocalSpace)
 	{
-		FTransform Mat = Owner->Component->GetComponentTransform();
+		FTransform Mat = Context.GetTransform();
 		FVector3f LocalAcceleration(Mat.InverseTransformVector(Acceleration));
 		BEGIN_UPDATE_LOOP;
 		{
@@ -2624,11 +2633,12 @@ bool UParticleModuleAccelerationDrag::IsValidForLODLevel(UParticleLODLevel* LODL
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleAccelerationDrag::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleAccelerationDrag::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	BEGIN_UPDATE_LOOP;
 	{
-		FVector3f Drag  = Particle.Velocity * -DragCoefficientRaw.GetValue(Particle.RelativeTime, Owner->Component);
+		FVector3f Drag  = Particle.Velocity * -DragCoefficientRaw.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 		Particle.Velocity		+= Drag * DeltaTime;
 		Particle.BaseVelocity	+= Drag * DeltaTime;
 	}
@@ -2759,9 +2769,11 @@ void UParticleModuleAttractorPointGravity::PostEditChangeProperty(FPropertyChang
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleAttractorPointGravity::Render3DPreview(FParticleEmitterInstance* Owner, const FSceneView* View,FPrimitiveDrawInterface* PDI)
+void UParticleModuleAttractorPointGravity::Render3DPreview(const FPreviewContext& Context)
 {
 #if WITH_EDITOR
+	FPrimitiveDrawInterface* PDI = Context.PDI;
+
 	// Draw a wire star at the position.
 	DrawWireStar(PDI,Position, 10.0f, ModuleEditorColor, SDPG_World);
 
@@ -2812,37 +2824,61 @@ void UParticleModuleAcceleration::PostEditChangeProperty(FPropertyChangedEvent& 
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleAcceleration::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+const FTransform& UParticleModuleAcceleration::FContext::GetTransform() const
 {
+	return Owner.Component.GetComponentTransform();
+}
+
+UObject* UParticleModuleAcceleration::FContext::GetDistributionData() const
+{
+	return Owner.Component.GetDistributionData();
+}
+
+FString UParticleModuleAcceleration::FContext::GetTemplateName() const
+{
+	{
+		return GetNameSafe(Owner.Component.GetTemplate());
+	}
+}
+
+FString UParticleModuleAcceleration::FContext::GetInstanceName() const
+{
+	return Owner.Component.GetPathName();
+}
+
+void UParticleModuleAcceleration::Spawn(const FSpawnContext& Context)
+{
+	FParticleEmitterInstance& Owner = Context.Owner;
 	SPAWN_INIT;
 	PARTICLE_ELEMENT(FVector3f, UsedAcceleration);
-	UsedAcceleration = FVector3f(Acceleration.GetValue(Owner->EmitterTime, Owner->Component));
-	if ((bApplyOwnerScale == true) && Owner && Owner->Component)
+	UsedAcceleration = FVector3f(Acceleration.GetValue(Owner.EmitterTime, Context.GetDistributionData()));
+	if (bApplyOwnerScale == true)
 	{
-		FVector3f Scale(Owner->Component->GetComponentTransform().GetScale3D());
+		FVector3f Scale(Context.GetTransform().GetScale3D());
 		UsedAcceleration *= Scale;
 	}
-	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
+	UParticleLODLevel* LODLevel	= Owner.SpriteTemplate->GetCurrentLODLevel(&Owner);
 	check(LODLevel);
 	if (bAlwaysInWorldSpace && LODLevel->RequiredModule->bUseLocalSpace)
 	{
-		FVector3f TempUsedAcceleration = (FVector3f)Owner->Component->GetComponentTransform().InverseTransformVector(FVector(UsedAcceleration));
-		Particle.Velocity		+= TempUsedAcceleration * SpawnTime;
-		Particle.BaseVelocity	+= TempUsedAcceleration * SpawnTime;
+		FVector3f TempUsedAcceleration = (FVector3f)Context.GetTransform().InverseTransformVector(FVector(UsedAcceleration));
+		Particle.Velocity		+= TempUsedAcceleration * Context.SpawnTime;
+		Particle.BaseVelocity	+= TempUsedAcceleration * Context.SpawnTime;
 	}
 	else
 	{
 		if (LODLevel->RequiredModule->bUseLocalSpace)
 		{
-			UsedAcceleration = (FVector4f)Owner->EmitterToSimulation.TransformVector(FVector(UsedAcceleration));
+			UsedAcceleration = (FVector4f)Owner.EmitterToSimulation.TransformVector(FVector(UsedAcceleration));
 		}
-		Particle.Velocity		+= UsedAcceleration * SpawnTime;
-		Particle.BaseVelocity	+= UsedAcceleration * SpawnTime;
+		Particle.Velocity		+= UsedAcceleration * Context.SpawnTime;
+		Particle.BaseVelocity	+= UsedAcceleration * Context.SpawnTime;
 	}
 }
 
-void UParticleModuleAcceleration::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleAcceleration::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	if ((Owner == NULL) || (Owner->ActiveParticles <= 0) || 
 		(Owner->ParticleData == NULL) || (Owner->ParticleIndices == NULL))
 	{
@@ -2854,7 +2890,7 @@ void UParticleModuleAcceleration::Update(FParticleEmitterInstance* Owner, int32 
 	FPlatformMisc::Prefetch(Owner->ParticleData, (Owner->ParticleIndices[0] * Owner->ParticleStride) + PLATFORM_CACHE_LINE_SIZE);
 	if (bAlwaysInWorldSpace && LODLevel->RequiredModule->bUseLocalSpace)
 	{
-		FTransform Mat = Owner->Component->GetComponentTransform();
+		FTransform Mat = Context.GetTransform();
 		BEGIN_UPDATE_LOOP;
 		{
 			FVector3f& UsedAcceleration = *((FVector3f*)(ParticleBase + CurrentOffset));																\
@@ -2938,16 +2974,17 @@ void UParticleModuleAccelerationOverLifetime::PostEditChangeProperty(FPropertyCh
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleAccelerationOverLifetime::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleAccelerationOverLifetime::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
 	check(LODLevel);
 	if (bAlwaysInWorldSpace && LODLevel->RequiredModule->bUseLocalSpace)
 	{
-		FTransform Mat = Owner->Component->GetComponentTransform();
+		FTransform Mat = Context.GetTransform();
 		BEGIN_UPDATE_LOOP;
 			// Acceleration should always be in world space...
-			FVector Accel = AccelOverLife.GetValue(Particle.RelativeTime, Owner->Component);
+			FVector Accel = AccelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 			Accel = Mat.InverseTransformVector(Accel);
 			Particle.Velocity		+= (FVector3f)Accel * DeltaTime;
 			Particle.BaseVelocity	+= (FVector3f)Accel * DeltaTime;
@@ -2957,7 +2994,7 @@ void UParticleModuleAccelerationOverLifetime::Update(FParticleEmitterInstance* O
 	{
 		BEGIN_UPDATE_LOOP;
 		// Acceleration should always be in world space...
-		FVector Accel = AccelOverLife.GetValue(Particle.RelativeTime, Owner->Component);
+		FVector Accel = AccelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 		Particle.Velocity		+= (FVector3f)Accel * DeltaTime;
 		Particle.BaseVelocity	+= (FVector3f)Accel * DeltaTime;
 		END_UPDATE_LOOP;
@@ -3052,18 +3089,19 @@ static TAutoConsoleVariable<int32> CVarParticleDefaultLightInverseExposureBlend(
 	ECVF_Default
 );
 
-void UParticleModuleLight::SpawnEx(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, struct FRandomStream* InRandomStream, FBaseParticle* ParticleBase)
+void UParticleModuleLight::SpawnEx(const FSpawnContext& Context, struct FRandomStream* InRandomStream)
 {
 	int32 ParticleLightQuality = CVarParticleLightQuality.GetValueOnAnyThread();
 	if (ParticleLightQuality > 0)
 	{
+		FParticleEmitterInstance* Owner = &Context.Owner;
 		SPAWN_INIT;
 		PARTICLE_ELEMENT(FLightParticlePayload, LightData);
-		const float Brightness = BrightnessOverLife.GetValue(Particle.RelativeTime, Owner->Component, InRandomStream);
-		LightData.ColorScale = (FVector3f)ColorScaleOverLife.GetValue(Particle.RelativeTime, Owner->Component, 0, InRandomStream) * Brightness;
-		LightData.RadiusScale = RadiusScale.GetValue(Owner->EmitterTime, Owner->Component, InRandomStream);
+		const float Brightness = BrightnessOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData(), InRandomStream);
+		LightData.ColorScale = (FVector3f)ColorScaleOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData(), 0, InRandomStream) * Brightness;
+		LightData.RadiusScale = RadiusScale.GetValue(Owner->EmitterTime, Context.GetDistributionData(), InRandomStream);
 		// Exponent of 0 is interpreted by renderer as inverse squared falloff
-		LightData.LightExponent = bUseInverseSquaredFalloff ? 0 : LightExponent.GetValue(Owner->EmitterTime, Owner->Component, InRandomStream);
+		LightData.LightExponent = bUseInverseSquaredFalloff ? 0 : LightExponent.GetValue(Owner->EmitterTime, Context.GetDistributionData(), InRandomStream);
 		LightData.InverseExposureBlend = bOverrideInverseExposureBlend ? InverseExposureBlend : CVarParticleDefaultLightInverseExposureBlend.GetValueOnAnyThread();
 		const float RandomNumber = InRandomStream->GetFraction();
 		LightData.bValid = RandomNumber < SpawnFraction;
@@ -3085,7 +3123,7 @@ uint64 UParticleModuleLight::SpawnHQLight(const FLightParticlePayload& Payload, 
 	{
 		return 0;
 	}
-	UParticleSystemComponent* ParticleSystem = Owner->Component;
+	UParticleSystemComponent* ParticleSystem = Owner->Component.AsComponent();
 	if (!ParticleSystem)
 	{
 		return 0;
@@ -3187,25 +3225,21 @@ void UParticleModuleLight::UpdateHQLight(UPointLightComponent* PointLightCompone
 	}
 }
 
-void UParticleModuleLight::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleLight::Spawn(const FSpawnContext& Context)
 {
-	SpawnEx(Owner, Offset, SpawnTime, &GetRandomStream(Owner), ParticleBase);
+	SpawnEx(Context, &GetRandomStream(Context));
 }
 
-void UParticleModuleLight::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleLight::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	if ((Owner == NULL) || (Owner->ActiveParticles <= 0) || 
 		(Owner->ParticleData == NULL) || (Owner->ParticleIndices == NULL))
 	{
 		return;
 	}
 
-	UWorld* OwnerWorld = Owner->GetWorld();
-	FSceneInterface* OwnerScene = nullptr;
-	if (OwnerWorld)
-	{
-		OwnerScene = OwnerWorld->Scene;
-	}
+	FSceneInterface* OwnerScene = Owner->Component.GetScene();;
 	
 	TSet<uint64> ActiveLights;
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
@@ -3220,8 +3254,8 @@ void UParticleModuleLight::Update(FParticleEmitterInstance* Owner, int32 Offset,
 	BEGIN_UPDATE_LOOP;
 	{
 		PARTICLE_ELEMENT(FLightParticlePayload,	Data);
-		const float Brightness = BrightnessOverLife.GetValue(Particle.RelativeTime, Owner->Component);
-		Data.ColorScale = (FVector3f)ColorScaleOverLife.GetValue(Particle.RelativeTime, Owner->Component) * Brightness;
+		const float Brightness = BrightnessOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData());
+		Data.ColorScale = (FVector3f)ColorScaleOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData()) * Brightness;
 
 		if (bHighQualityLights && (Data.LightId != 0))
 		{
@@ -3288,9 +3322,10 @@ void UParticleModuleLight::SetToSensibleDefaults(UParticleEmitter* Owner)
 	}
 }
 
-void UParticleModuleLight::Render3DPreview(FParticleEmitterInstance* Owner, const FSceneView* View,FPrimitiveDrawInterface* PDI)
+void UParticleModuleLight::Render3DPreview(const FPreviewContext& Context)
 {
 #if WITH_EDITOR
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	if ((Owner == NULL) || (Owner->ActiveParticles <= 0) || 
 		(Owner->ParticleData == NULL) || (Owner->ParticleIndices == NULL))
 	{
@@ -3303,12 +3338,14 @@ void UParticleModuleLight::Render3DPreview(FParticleEmitterInstance* Owner, cons
 		int32 Offset = 0;
 		UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
 		const bool bLocalSpace = LODLevel->RequiredModule->bUseLocalSpace;
-		const FVector Scale = Owner->Component->GetComponentTransform().GetScale3D();
+		const FVector Scale = Context.GetTransform().GetScale3D();
 		const FMatrix LocalToWorld = Owner->EmitterToSimulation * Owner->SimulationToWorld;
 		check(LODLevel);
 
 		const uint8* ParticleData = Owner->ParticleData;
 		const uint16* ParticleIndices = Owner->ParticleIndices;
+
+		FPrimitiveDrawInterface* PDI = Context.PDI;
 
 		for (int32 i = 0; i < Owner->ActiveParticles; i++)
 		{
@@ -3357,7 +3394,7 @@ UParticleModuleTypeDataBase::UParticleModuleTypeDataBase(const FObjectInitialize
 	bUpdateModule = false;
 }
 
-FParticleEmitterInstance* UParticleModuleTypeDataBase::CreateInstance(UParticleEmitter* InEmitterParent, UParticleSystemComponent* InComponent)
+FParticleEmitterInstance* UParticleModuleTypeDataBase::CreateInstance(UParticleEmitter* InEmitterParent, IParticleEmitterInstanceOwner& InComponent)
 {
 	return NULL;
 }
@@ -3396,13 +3433,13 @@ UParticleModuleTypeDataMesh::UParticleModuleTypeDataMesh(const FObjectInitialize
 	LODSizeScale = 1.0f;
 }
 
-FParticleEmitterInstance* UParticleModuleTypeDataMesh::CreateInstance(UParticleEmitter* InEmitterParent, UParticleSystemComponent* InComponent)
+FParticleEmitterInstance* UParticleModuleTypeDataMesh::CreateInstance(UParticleEmitter* InEmitterParent, IParticleEmitterInstanceOwner& InComponent)
 {
 	SetToSensibleDefaults(InEmitterParent);
-	FParticleEmitterInstance* Instance = new FParticleMeshEmitterInstance();
+	FParticleEmitterInstance* Instance = new FParticleMeshEmitterInstance(InComponent);
 	check(Instance);
 
-	Instance->InitParameters(InEmitterParent, InComponent);
+	Instance->InitParameters(InEmitterParent);
 
 	CreateDistribution();
 
@@ -3618,18 +3655,19 @@ void UParticleModuleKillBox::PostEditChangeProperty(FPropertyChangedEvent& Prope
 //	uint32 bAbsolute:1;
 	//## END PROPS ParticleModuleKillBox
 
-void UParticleModuleKillBox::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleKillBox::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
 
-	FVector LL = LowerLeftCorner.GetValue(Owner->EmitterTime, Owner->Component);
-	FVector UR = UpperRightCorner.GetValue(Owner->EmitterTime, Owner->Component);
+	FVector LL = LowerLeftCorner.GetValue(Owner->EmitterTime, Context.GetDistributionData());
+	FVector UR = UpperRightCorner.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 	FVector CheckLL = LL.ComponentMin(UR);
 	FVector CheckUR = UR.ComponentMax(LL);
 	if (bAbsolute == false)
 	{
-		CheckLL += Owner->Component->GetComponentLocation();
-		CheckUR += Owner->Component->GetComponentLocation();
+		CheckLL += Context.GetTransform().GetLocation();
+		CheckUR += Context.GetTransform().GetLocation();
 	}
 	FBox CheckBox = FBox(CheckLL, CheckUR);
 
@@ -3639,11 +3677,11 @@ void UParticleModuleKillBox::Update(FParticleEmitterInstance* Owner, int32 Offse
 
 		if (LODLevel->RequiredModule->bUseLocalSpace)
 		{
-			Position = Owner->Component->GetComponentTransform().TransformVector(Position);
+			Position = Context.GetTransform().TransformVector(Position);
 		}
 		else if ((bAxisAlignedAndFixedSize == false) && (bAbsolute == false))
 		{
-			Position = Owner->Component->GetComponentTransform().InverseTransformPosition(Position) + Owner->Component->GetComponentTransform().GetLocation();
+			Position = Context.GetTransform().InverseTransformPosition(Position) + Context.GetTransform().GetLocation();
 		}
 
 		// Determine if the particle is inside the box
@@ -3662,11 +3700,12 @@ void UParticleModuleKillBox::Update(FParticleEmitterInstance* Owner, int32 Offse
 	END_UPDATE_LOOP;
 }
 
-void UParticleModuleKillBox::Render3DPreview(FParticleEmitterInstance* Owner, const FSceneView* View,FPrimitiveDrawInterface* PDI)
+void UParticleModuleKillBox::Render3DPreview(const FPreviewContext& Context)
 {
 #if WITH_EDITOR
-	FVector CheckLL = LowerLeftCorner.GetValue(Owner->EmitterTime, Owner->Component);
-	FVector CheckUR = UpperRightCorner.GetValue(Owner->EmitterTime, Owner->Component);
+	FParticleEmitterInstance* Owner = &Context.Owner;
+	FVector CheckLL = LowerLeftCorner.GetValue(Owner->EmitterTime, Context.GetDistributionData());
+	FVector CheckUR = UpperRightCorner.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 	
 	TArray<FVector> KillboxVerts;
 	if (bAxisAlignedAndFixedSize == false)
@@ -3682,21 +3721,23 @@ void UParticleModuleKillBox::Render3DPreview(FParticleEmitterInstance* Owner, co
 		KillboxVerts[7].Set(CheckUR.X, CheckLL.Y, CheckUR.Z);
 	}
 	
-	if ((bAbsolute == false) && (Owner->Component != NULL))
+	if (bAbsolute == false)
 	{
 		if (bAxisAlignedAndFixedSize == false)
 		{
 			for (int32 i = 0; i < 8; ++i)
 			{
-				KillboxVerts[i] = Owner->Component->GetComponentTransform().TransformPosition(KillboxVerts[i]);
+				KillboxVerts[i] = Context.GetTransform().TransformPosition(KillboxVerts[i]);
 			}
 		}
 		else
 		{
-			CheckLL += Owner->Component->GetComponentLocation();
-			CheckUR += Owner->Component->GetComponentLocation();
+			CheckLL += Context.GetTransform().GetLocation();
+			CheckUR += Context.GetTransform().GetLocation();
 		}
 	}
+
+	FPrimitiveDrawInterface* PDI = Context.PDI;
 
 	if (bAxisAlignedAndFixedSize == false)
 	{
@@ -3761,20 +3802,21 @@ void UParticleModuleKillHeight::PostEditChangeProperty(FPropertyChangedEvent& Pr
 //	struct FRawDistributionFloat Height;
 //	uint32 bAbsolute:1;
 	//## END PROPS ParticleModuleKillHeight
-void UParticleModuleKillHeight::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleKillHeight::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
 
-	float CheckHeight = Height.GetValue(Owner->EmitterTime, Owner->Component);
+	float CheckHeight = Height.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 	if (bApplyPSysScale == true)
 	{
-		FVector OwnerScale = Owner->Component->GetComponentTransform().GetScale3D();
+		FVector OwnerScale = Context.GetTransform().GetScale3D();
 		CheckHeight *= OwnerScale.Z;
 	}
 
 	if (bAbsolute == false)
 	{
-		CheckHeight += Owner->Component->GetComponentLocation().Z;
+		CheckHeight += Context.GetTransform().GetLocation().Z;
 	}
 
 	BEGIN_UPDATE_LOOP;
@@ -3783,7 +3825,7 @@ void UParticleModuleKillHeight::Update(FParticleEmitterInstance* Owner, int32 Of
 
 		if (LODLevel->RequiredModule->bUseLocalSpace)
 		{
-			Position = Owner->Component->GetComponentTransform().TransformVector(Position);
+			Position = Context.GetTransform().TransformVector(Position);
 		}
 
 		if ((bFloor == true) && (Position.Z < CheckHeight))
@@ -3800,19 +3842,19 @@ void UParticleModuleKillHeight::Update(FParticleEmitterInstance* Owner, int32 Of
 	END_UPDATE_LOOP;
 }
 
-void UParticleModuleKillHeight::Render3DPreview(FParticleEmitterInstance* Owner, const FSceneView* View,FPrimitiveDrawInterface* PDI)
+void UParticleModuleKillHeight::Render3DPreview(const FPreviewContext& Context)
 {
 #if WITH_EDITOR
 	FVector OwnerPosition(0.0f);
-	if ((Owner != NULL) && (Owner->Component != NULL))
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	{
-		OwnerPosition = Owner->Component->GetComponentLocation();
+		OwnerPosition = Context.GetTransform().GetLocation();
 
-		float CheckHeight = Height.GetValue(Owner->EmitterTime, Owner->Component);
+		float CheckHeight = Height.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 		float ScaleValue = 1.0f;
 		if (bApplyPSysScale == true)
 		{
-			FVector OwnerScale = Owner->Component->GetComponentTransform().GetScale3D();
+			FVector OwnerScale = Context.GetTransform().GetScale3D();
 			ScaleValue = OwnerScale.Z;
 		}
 		CheckHeight *= ScaleValue;
@@ -3826,6 +3868,8 @@ void UParticleModuleKillHeight::Render3DPreview(FParticleEmitterInstance* Owner,
 		FVector Pt2 = FVector(OwnerPosition.X + Offset, OwnerPosition.Y - Offset, CheckHeight);
 		FVector Pt3 = FVector(OwnerPosition.X - Offset, OwnerPosition.Y + Offset, CheckHeight);
 		FVector Pt4 = FVector(OwnerPosition.X + Offset, OwnerPosition.Y + Offset, CheckHeight);
+
+		FPrimitiveDrawInterface* PDI = Context.PDI;
 
 		PDI->DrawLine(Pt1, Pt2, ModuleEditorColor, SDPG_World);
 		PDI->DrawLine(Pt1, Pt3, ModuleEditorColor, SDPG_World);
@@ -3884,16 +3928,18 @@ void UParticleModuleLifetime::CompileModule( struct FParticleEmitterBuildInfo& E
 	EmitterInfo.SpawnModules.Add( this );
 }
 
-void UParticleModuleLifetime::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleLifetime::Spawn(const FSpawnContext& Context)
 {
-	SpawnEx(Owner, Offset, SpawnTime, &GetRandomStream(Owner), ParticleBase);
+	SpawnEx(Context, &GetRandomStream(Context));
 }
 
-void UParticleModuleLifetime::SpawnEx(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, struct FRandomStream* InRandomStream, FBaseParticle* ParticleBase)
+void UParticleModuleLifetime::SpawnEx(const FSpawnContext& Context, struct FRandomStream* InRandomStream)
 {
 	SPAWN_INIT;
 	{
-		float MaxLifetime = Lifetime.GetValue(Owner->EmitterTime, Owner->Component, InRandomStream);
+		FParticleEmitterInstance* Owner = &Context.Owner;
+
+		float MaxLifetime = Lifetime.GetValue(Owner->EmitterTime, Context.GetDistributionData(), InRandomStream);
 		if(Particle.OneOverMaxLifetime > 0.f)
 		{
 			// Another module already modified lifetime.
@@ -3905,7 +3951,7 @@ void UParticleModuleLifetime::SpawnEx(FParticleEmitterInstance* Owner, int32 Off
 			Particle.OneOverMaxLifetime = MaxLifetime > 0.f ? 1.f / MaxLifetime : 0.f;
 		}
 		//If the relative time is already > 1.0f then we don't want to be setting it. Some modules use this to mark a particle as dead during spawn.
-		Particle.RelativeTime = Particle.RelativeTime > 1.0f ? Particle.RelativeTime : SpawnTime * Particle.OneOverMaxLifetime;
+		Particle.RelativeTime = Particle.RelativeTime > 1.0f ? Particle.RelativeTime : Context.SpawnTime * Particle.OneOverMaxLifetime;
 	}
 }
 
@@ -3928,7 +3974,7 @@ float UParticleModuleLifetime::GetMaxLifetime()
 	return Max;
 }
 
-float UParticleModuleLifetime::GetLifetimeValue(FParticleEmitterInstance* Owner, float InTime, UObject* Data)
+float UParticleModuleLifetime::GetLifetimeValue(const FContext& Context, float InTime, UObject* Data)
 {
 	return Lifetime.GetValue(InTime, Data);
 }
@@ -3961,9 +4007,9 @@ void UParticleModuleLifetime_Seeded::EmitterLoopingNotify(FParticleEmitterInstan
 	}
 }
 
-float UParticleModuleLifetime_Seeded::GetLifetimeValue(FParticleEmitterInstance* Owner, float InTime, UObject* Data )
+float UParticleModuleLifetime_Seeded::GetLifetimeValue(const FContext& Context, float InTime, UObject* Data )
 {
-	return Lifetime.GetValue(InTime, Data, &GetRandomStream(Owner));
+	return Lifetime.GetValue(InTime, Data, &GetRandomStream(Context));
 }
 
 /*-----------------------------------------------------------------------------
@@ -4014,7 +4060,7 @@ void UParticleModuleAttractorLine::PostEditChangeProperty(FPropertyChangedEvent&
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleAttractorLine::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleAttractorLine::Update(const FUpdateContext& Context)
 {
 	FVector Line = EndPoint1 - EndPoint0;
 
@@ -4027,9 +4073,11 @@ void UParticleModuleAttractorLine::Update(FParticleEmitterInstance* Owner, int32
 	FVector LineNorm = Line;
 	LineNorm.Normalize();
 
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	BEGIN_UPDATE_LOOP;
 		// Determine the position of the particle projected on the line
-		FVector AdjustedLocation = Particle.Location - Owner->Component->GetComponentLocation();
+		FVector AdjustedLocation = Particle.Location - Context.GetTransform().GetLocation();
 		FVector EP02Particle = AdjustedLocation - EndPoint0;
 
 		FVector ProjectedParticle = Line * (Line | EP02Particle) / (Line | Line);
@@ -4068,14 +4116,14 @@ void UParticleModuleAttractorLine::Update(FParticleEmitterInstance* Owner, int32
 		if (bProcess)
 		{
 			// Look up the Range and Strength at that position on the line
-			float AttractorRange = Range.GetValue(fRatio, Owner->Component);
+			float AttractorRange = Range.GetValue(fRatio, Context.GetDistributionData());
 			FVector LineToPoint = AdjustedLocation - ProjectedParticle;
 			float Distance = LineToPoint.Size();
 
 			if ((AttractorRange > 0) && (Distance <= AttractorRange))
 			{
 				// Adjust the strength based on the range ratio
-				float AttractorStrength = Strength.GetValue((AttractorRange - Distance) / AttractorRange, Owner->Component);
+				float AttractorStrength = Strength.GetValue((AttractorRange - Distance) / AttractorRange, Context.GetDistributionData());
 				FVector Direction = LineToPoint^Line;
 				// Adjust the VELOCITY of the particle based on the attractor... 
 				Particle.Velocity += (FVector3f)Direction * AttractorStrength * DeltaTime;
@@ -4084,15 +4132,19 @@ void UParticleModuleAttractorLine::Update(FParticleEmitterInstance* Owner, int32
 	END_UPDATE_LOOP;
 }
 
-void UParticleModuleAttractorLine::Render3DPreview(FParticleEmitterInstance* Owner, const FSceneView* View,FPrimitiveDrawInterface* PDI)
+void UParticleModuleAttractorLine::Render3DPreview(const FPreviewContext& Context)
 {
 #if WITH_EDITOR
+	FPrimitiveDrawInterface* PDI = Context.PDI;
+
 	PDI->DrawLine(EndPoint0, EndPoint1, ModuleEditorColor, SDPG_World);
+
+	FParticleEmitterInstance* Owner = &Context.Owner;
 
 	UParticleLODLevel* LODLevel = Owner->SpriteTemplate->GetLODLevel(0);
 	check(LODLevel);
 	float CurrRatio = Owner->EmitterTime / LODLevel->RequiredModule->EmitterDuration;
-	float LineRange = Range.GetValue(CurrRatio, Owner->Component);
+	float LineRange = Range.GetValue(CurrRatio, Context.GetDistributionData());
 
 	// Determine the position of the range at this time.
 	FVector LinePos = EndPoint0 + CurrRatio * (EndPoint1 - EndPoint0);
@@ -4162,17 +4214,20 @@ void UParticleModuleAttractorParticle::PostEditChangeProperty(FPropertyChangedEv
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleAttractorParticle::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleAttractorParticle::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	// We need to look up the emitter instance...
 	// This may not need to be done every Spawn, but in the short term, it will to be safe.
 	// (In the editor, the source emitter may be deleted, etc...)
 	FParticleEmitterInstance* AttractorEmitterInst = NULL;
 	if (EmitterName != NAME_None)
 	{
-		for (int32 ii = 0; ii < Owner->Component->EmitterInstances.Num(); ii++)
+		TArrayView<FParticleEmitterInstance*> EmitterInstances = Owner->Component.GetEmitterInstances();
+		for (int32 ii = 0; ii < EmitterInstances.Num(); ii++)
 		{
-			FParticleEmitterInstance* pkEmitInst = Owner->Component->EmitterInstances[ii];
+			FParticleEmitterInstance* pkEmitInst = EmitterInstances[ii];
 			if (pkEmitInst && (pkEmitInst->SpriteTemplate->EmitterName == EmitterName))
 			{
 				AttractorEmitterInst = pkEmitInst;
@@ -4197,7 +4252,7 @@ void UParticleModuleAttractorParticle::Spawn(FParticleEmitterInstance* Owner, in
 			switch (SelectionMethod)
 			{
 			case EAPSM_Random:
-				LastSelIndex		= GetRandomStream(Owner).RandHelper(AttractorEmitterInst->ActiveParticles);
+				LastSelIndex		= GetRandomStream(Context).RandHelper(AttractorEmitterInst->ActiveParticles);
 				Data.SourceIndex	= LastSelIndex;
 				break;
 			case EAPSM_Sequential:
@@ -4229,17 +4284,20 @@ void UParticleModuleAttractorParticle::Spawn(FParticleEmitterInstance* Owner, in
 }
 
 
-void UParticleModuleAttractorParticle::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleAttractorParticle::Update(const FUpdateContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	// We need to look up the emitter instance...
 	// This may not need to be done every Spawn, but in the short term, it will to be safe.
 	// (In the editor, the source emitter may be deleted, etc...)
 	FParticleEmitterInstance* AttractorEmitterInst = NULL;
 	if (EmitterName != NAME_None)
 	{
-		for (int32 ii = 0; ii < Owner->Component->EmitterInstances.Num(); ii++)
+		TArrayView<FParticleEmitterInstance*> EmitterInstances = Owner->Component.GetEmitterInstances();
+		for (int32 ii = 0; ii < EmitterInstances.Num(); ii++)
 		{
-			FParticleEmitterInstance* pkEmitInst = Owner->Component->EmitterInstances[ii];
+			FParticleEmitterInstance* pkEmitInst = EmitterInstances[ii];
 			if (pkEmitInst && (pkEmitInst->SpriteTemplate->EmitterName == EmitterName))
 			{
 				AttractorEmitterInst = pkEmitInst;
@@ -4300,18 +4358,18 @@ void UParticleModuleAttractorParticle::Update(FParticleEmitterInstance* Owner, i
 			CONTINUE_UPDATE_LOOP;
 		}
 
-		float	AttractorRange		= Range.GetValue(Source->RelativeTime, Owner->Component);
+		float	AttractorRange		= Range.GetValue(Source->RelativeTime, Context.GetDistributionData());
 		FVector SrcLocation			= Source->Location;
 		FVector	ParticleLocation	= Particle.Location;
 		if (bUseLocalSpace != bSrcUseLocalSpace)
 		{
 			if (bSrcUseLocalSpace)
 			{
-				SrcLocation = Owner->Component->GetComponentTransform().TransformVector(SrcLocation);
+				SrcLocation = Context.GetTransform().TransformVector(SrcLocation);
 			}
 			if (bUseLocalSpace)
 			{
-				ParticleLocation = Owner->Component->GetComponentTransform().TransformVector(Particle.Location);
+				ParticleLocation = Context.GetTransform().TransformVector(Particle.Location);
 			}
 		}
 
@@ -4330,7 +4388,7 @@ void UParticleModuleAttractorParticle::Update(FParticleEmitterInstance* Owner, i
 			else
 			{
 				// on emitter time
-				AttractorStrength = Strength.GetValue(Source->RelativeTime, Owner->Component);
+				AttractorStrength = Strength.GetValue(Source->RelativeTime, Context.GetDistributionData());
 			}
 
 			// Adjust the VELOCITY of the particle based on the attractor... 
@@ -4410,14 +4468,13 @@ void UParticleModuleAttractorPoint::PostEditChangeProperty(FPropertyChangedEvent
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleAttractorPoint::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleAttractorPoint::Update(const FUpdateContext& Context)
 {
-	check(Owner);
-	UParticleSystemComponent* Component = Owner->Component;
+	FParticleEmitterInstance* Owner = &Context.Owner;
 
 	// Grab the position of the attractor in Emitter time???
-	FVector AttractorPosition = Position.GetValue(Owner->EmitterTime, Component);
-	float AttractorRange = Range.GetValue(Owner->EmitterTime, Component);
+	FVector AttractorPosition = Position.GetValue(Owner->EmitterTime, Context.GetDistributionData());
+	float AttractorRange = Range.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 
 	FVector Scale = FVector(1.0f, 1.0f, 1.0f);
 
@@ -4427,9 +4484,9 @@ void UParticleModuleAttractorPoint::Update(FParticleEmitterInstance* Owner, int3
 	if ( (LODLevel->RequiredModule->bUseLocalSpace == false) && ( bUseWorldSpacePosition == false ) )
 	{
 		// Transform the attractor into world space
-		AttractorPosition = Component->GetComponentTransform().TransformPosition(AttractorPosition);
+		AttractorPosition = Context.GetTransform().TransformPosition(AttractorPosition);
 
-		Scale *= Component->GetComponentTransform().GetScale3D();
+		Scale *= Context.GetTransform().GetScale3D();
 	}
 	float ScaleSize = Scale.Size();
 
@@ -4456,13 +4513,13 @@ void UParticleModuleAttractorPoint::Update(FParticleEmitterInstance* Owner, int3
 				}
 				else
 				{
-					AttractorStrength = Strength.GetValue((AttractorRange - Distance) / AttractorRange, Component);
+					AttractorStrength = Strength.GetValue((AttractorRange - Distance) / AttractorRange, Context.GetDistributionData());
 				}
 			}
 			else
 			{
 				// on emitter time
-				AttractorStrength = Strength.GetValue(Owner->EmitterTime, Component);
+				AttractorStrength = Strength.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 			}
 			if ( (LODLevel->RequiredModule->bUseLocalSpace == false) && ( bUseWorldSpacePosition == false ) )
 			{
@@ -4489,12 +4546,15 @@ void UParticleModuleAttractorPoint::Update(FParticleEmitterInstance* Owner, int3
 	END_UPDATE_LOOP;
 }
 
-void UParticleModuleAttractorPoint::Render3DPreview(FParticleEmitterInstance* Owner, const FSceneView* View,FPrimitiveDrawInterface* PDI)
+void UParticleModuleAttractorPoint::Render3DPreview(const FPreviewContext& Context)
 {
 #if WITH_EDITOR
-	FVector PointPos = Position.GetValue(Owner->EmitterTime, Owner->Component);
-//    float PointStr = Strength.GetValue(Owner->EmitterTime, Owner->Component);
-	float PointRange = Range.GetValue(Owner->EmitterTime, Owner->Component);
+	FParticleEmitterInstance* Owner = &Context.Owner;
+	FVector PointPos = Position.GetValue(Owner->EmitterTime, Context.GetDistributionData());
+//    float PointStr = Strength.GetValue(Owner->EmitterTime, Context.GetDistributionData());
+	float PointRange = Range.GetValue(Owner->EmitterTime, Context.GetDistributionData());
+
+	FPrimitiveDrawInterface* PDI = Context.PDI;
 
 	// Draw a wire star at the position.
 	DrawWireStar(PDI,PointPos, 10.0f, ModuleEditorColor, SDPG_World);
@@ -4940,23 +5000,20 @@ void UParticleModuleTypeDataGpu::Build( FParticleEmitterBuildInfo& EmitterBuildI
 	}
 }
 
-FParticleEmitterInstance* UParticleModuleTypeDataGpu::CreateInstance(UParticleEmitter* InEmitterParent, UParticleSystemComponent* InComponent)
+FParticleEmitterInstance* UParticleModuleTypeDataGpu::CreateInstance(UParticleEmitter* InEmitterParent, IParticleEmitterInstanceOwner& InComponent)
 {
-	check(InComponent);
-	UWorld* World = InComponent->GetWorld();
-	check(World);
 	UE_LOG(LogParticles,Verbose,
-		TEXT("Create GPU Sprite Emitter @ %fs %s"), World->TimeSeconds,
-		InComponent->Template != NULL ? *InComponent->Template->GetName() : TEXT("NULL"));
+		TEXT("Create GPU Sprite Emitter @ %fs %s"), InComponent.GetWorldTimeSeconds(),
+		InComponent.GetTemplate() != NULL ? *InComponent.GetTemplate()->GetName() : TEXT("NULL"));
 
 	FParticleEmitterInstance* Instance = NULL;
-	if (World->Scene && RHISupportsGPUParticles())
+	if (InComponent.GetScene() && RHISupportsGPUParticles())
 	{
 		LLM_SCOPE(ELLMTag::Particles);
 
-		check( InComponent && InComponent->FXSystem );
-		Instance = InComponent->FXSystem->CreateGPUSpriteEmitterInstance( EmitterInfo );
-		Instance->InitParameters( InEmitterParent, InComponent );
+		check(InComponent.GetFXSystem());
+		Instance = InComponent.GetFXSystem()->CreateGPUSpriteEmitterInstance(InComponent, EmitterInfo );
+		Instance->InitParameters( InEmitterParent );
 	}
 	return Instance;
 }

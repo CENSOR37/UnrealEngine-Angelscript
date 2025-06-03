@@ -6,10 +6,14 @@ public class GraphEditor : ModuleRules
 {
 	public GraphEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
-        PublicIncludePathModuleNames.AddRange(
+		// Enable truncation warnings in this module
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+
+		PublicIncludePathModuleNames.AddRange(
             new string[] {                
 				"ClassViewer",
 				"StructViewer",
+				"MaterialEditor"
 			}
         );
 
@@ -51,9 +55,10 @@ public class GraphEditor : ModuleRules
 
 		// Circular references that need to be cleaned up
 		CircularlyReferencedDependentModules.AddRange(
-		   new string[] {
-				"Kismet"
-		   }
+		   [
+				"Kismet",
+				"Persona",
+		   ]
 	   );
 	}
 }

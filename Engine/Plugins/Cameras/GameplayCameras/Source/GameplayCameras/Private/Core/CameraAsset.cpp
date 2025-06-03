@@ -2,14 +2,22 @@
 
 #include "Core/CameraAsset.h"
 
-#include "Core/CameraAssetBuilder.h"
-#include "Core/CameraBuildLog.h"
+#include "Build/CameraAssetBuilder.h"
+#include "Build/CameraBuildLog.h"
 #include "Core/CameraDirector.h"
 #include "Core/CameraRigAsset.h"
+#include "Core/CameraRigProxyAsset.h"
+#include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/ObjectRedirector.h"
 #include "UObject/ObjectSaveContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CameraAsset)
+
+bool operator==(const FCameraAssetAllocationInfo& A, const FCameraAssetAllocationInfo& B)
+{
+	return A.VariableTableInfo == B.VariableTableInfo &&
+		A.ContextDataTableInfo == B.ContextDataTableInfo;
+}
 
 const FName UCameraAsset::SharedTransitionsGraphName("SharedTransitions");
 
@@ -25,33 +33,6 @@ void UCameraAsset::SetCameraDirector(UCameraDirector* InCameraDirector)
 		ChangedEvent.NewValue = CameraDirector;
 		EventHandlers.Notify(&ICameraAssetEventHandler::OnCameraDirectorChanged, this, ChangedEvent);
 	}
-}
-
-void UCameraAsset::AddCameraRig(UCameraRigAsset* InCameraRig)
-{
-	using namespace UE::Cameras;
-
-	ensure(InCameraRig);
-
-	CameraRigs.Add(InCameraRig);
-
-	TCameraArrayChangedEvent<UCameraRigAsset*> ChangedEvent;
-	ChangedEvent.EventType = ECameraArrayChangedEventType::Add;
-	EventHandlers.Notify(&ICameraAssetEventHandler::OnCameraRigsChanged, this, ChangedEvent);
-}
-
-int32 UCameraAsset::RemoveCameraRig(UCameraRigAsset* InCameraRig)
-{
-	using namespace UE::Cameras;
-
-	const int32 NumRemoved = CameraRigs.Remove(InCameraRig);
-	if (NumRemoved > 0)
-	{
-		TCameraArrayChangedEvent<UCameraRigAsset*> ChangedEvent;
-		ChangedEvent.EventType = ECameraArrayChangedEventType::Remove;
-		EventHandlers.Notify(&ICameraAssetEventHandler::OnCameraRigsChanged, this, ChangedEvent);
-	}
-	return NumRemoved;
 }
 
 void UCameraAsset::AddEnterTransition(UCameraRigTransition* InTransition)
@@ -125,67 +106,20 @@ void UCameraAsset::PostLoad()
 			CameraDirector->ClearFlags(RF_Public | RF_Standalone);
 		}
 	}
-
-	CleanUpStrayObjects();
 #endif  // WITH_EDITOR
 }
 
-#if WITH_EDITOR
-
-void UCameraAsset::CleanUpStrayObjects()
+void UCameraAsset::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
-	UPackage* CameraAssetPackage = GetOutermost();
-	if (!CameraAssetPackage || CameraAssetPackage == GetTransientPackage())
+	if (CameraDirector)
 	{
-		return;
+		CameraDirector->ExtendAssetRegistryTags(Context);
 	}
 
-	// Some older versions of the camera editors had a bug that could lead to
-	// stray deleted camera rigs being left in the package. Let's clean them up.
-	TSet<UObject*> StrayObjects;
-	TSet<UCameraRigAsset*> KnownCameraRigs(CameraRigs);
-
-	TArray<UObject*> ObjectsInPackage;
-	GetObjectsWithPackage(CameraAssetPackage, ObjectsInPackage);
-	for (UObject* Object : ObjectsInPackage)
-	{
-		UCameraRigAsset* CameraRig = Cast<UCameraRigAsset>(Object);
-		if (!CameraRig)
-		{
-			continue;
-		}
-		if (KnownCameraRigs.Contains(CameraRig))
-		{
-			continue;
-		}
-
-		Modify();
-
-		CameraRig->ClearFlags(RF_Public | RF_Standalone);
-		StrayObjects.Add(CameraRig);
-	}
-
-	if (StrayObjects.Num() > 0)
-	{
-		// Also clean-up any redirectors to these objects.
-		for (UObject* Object : ObjectsInPackage)
-		{
-			if (UObjectRedirector* Redirector = Cast<UObjectRedirector>(Object))
-			{
-				if (StrayObjects.Contains(Redirector->DestinationObject))
-				{
-					Redirector->ClearFlags(RF_Public | RF_Standalone);
-					Redirector->DestinationObject = nullptr;
-				}
-			}
-		}
-
-		UE_LOG(LogCameraSystem, Warning,
-				TEXT("Cleaned up %d stray camera rigs in camera asset '%s'. Please resave the asset."),
-				StrayObjects.Num(), *GetPathNameSafe(this));
-	}
+	Super::GetAssetRegistryTags(Context);
 }
 
+#if WITH_EDITOR
 
 void UCameraAsset::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
@@ -197,11 +131,6 @@ void UCameraAsset::PostEditChangeProperty(FPropertyChangedEvent& PropertyChanged
 		TCameraPropertyChangedEvent<UCameraDirector*> ChangedEvent;
 		ChangedEvent.NewValue = CameraDirector;
 		EventHandlers.Notify(&ICameraAssetEventHandler::OnCameraDirectorChanged, this, ChangedEvent);
-	}
-	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UCameraAsset, CameraRigs))
-	{
-		TCameraArrayChangedEvent<UCameraRigAsset*> ChangedEvent(PropertyChangedEvent.ChangeType);
-		EventHandlers.Notify(&ICameraAssetEventHandler::OnCameraRigsChanged, this, ChangedEvent);
 	}
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UCameraAsset, EnterTransitions))
 	{
@@ -245,7 +174,9 @@ void UCameraAsset::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
 #if WITH_EDITOR
 
-	if (!HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+	const bool bIsUserObject = !HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject);
+	const bool bIsEditorAutoSave = ((ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave) != 0);
+	if (bIsUserObject && !bIsEditorAutoSave)
 	{
 		// Build when saving/cooking.
 		BuildCamera();

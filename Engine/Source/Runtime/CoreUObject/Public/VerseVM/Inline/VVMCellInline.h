@@ -10,6 +10,8 @@
 #include "VerseVM/VVMCppClassInfo.h"
 #include "VerseVM/VVMEmergentType.h"
 #include "VerseVM/VVMHeap.h"
+#include "VerseVM/VVMNeverDestroyed.h"
+#include "VerseVM/VVMStrongCellRegistry.h"
 #include "VerseVM/VVMWeakKeyMapGuard.h"
 
 namespace Verse
@@ -22,6 +24,16 @@ inline VEmergentType* VCell::GetEmergentType() const
 inline const VCppClassInfo* VCell::GetCppClassInfo() const
 {
 	return GetEmergentType()->CppClassInfo;
+}
+
+inline void VCell::AddRef(FAccessContext Context)
+{
+	GlobalStrongCellRegistry.Get()->Add(Context, this);
+}
+
+inline void VCell::ReleaseRef()
+{
+	GlobalStrongCellRegistry.Get()->Remove(this);
 }
 
 template <typename CastType>
@@ -71,7 +83,7 @@ inline uint32 GetTypeHash(VCell& Cell)
 template <typename TVisitor>
 void VCell::VisitReferencesImpl(TVisitor& Visitor)
 {
-	Visitor.VisitEmergentType(GetEmergentType());
+	Visitor.Visit(GetEmergentType(), TEXT("EmergentType"));
 	if ((GCData.load(std::memory_order_relaxed) & GCDataIsWeakKeyBit))
 	{
 		FWeakKeyMapGuard Guard(FHeapPageHeader::Get(this));

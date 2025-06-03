@@ -5,6 +5,8 @@
 #include "VehicleUtility.h"
 #include "SimModule/SimulationModuleBase.h"
 
+#define UE_API CHAOSVEHICLESCORE_API
+
 namespace Chaos
 {
 	struct FAllInputs;
@@ -18,7 +20,22 @@ namespace Chaos
 		Elevator
 	};
 
-	struct CHAOSVEHICLESCORE_API FAerofoilSettings
+	struct FAerofoilOutputData
+		: public FSimOutputData
+		, public Chaos::TSimulationModuleTypeable<class FAerofoilSimModule, FAerofoilOutputData>
+	{
+		virtual FSimOutputData* MakeNewData() override { return FAerofoilOutputData::MakeNew(); }
+		static FSimOutputData* MakeNew() { return new FAerofoilOutputData(); }
+
+		UE_API virtual void FillOutputState(const ISimulationModuleBase* SimModule) override;
+		UE_API virtual void Lerp(const FSimOutputData& InCurrent, const FSimOutputData& InNext, float Alpha) override;
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		UE_API virtual FString ToString() override;
+#endif
+	};
+
+	struct FAerofoilSettings
 	{
 		FAerofoilSettings()
 			: Offset(FVector::ZeroVector)
@@ -50,23 +67,30 @@ namespace Chaos
 
 	};
 
-	class CHAOSVEHICLESCORE_API FAerofoilSimModule : public ISimulationModuleBase, public TSimModuleSettings<FAerofoilSettings>, public TSimulationModuleTypeable<FAerofoilSimModule>
+	class FAerofoilSimModule : public ISimulationModuleBase, public TSimModuleSettings<FAerofoilSettings>, public TSimulationModuleTypeable<FAerofoilSimModule>
 	{
+		friend FAerofoilOutputData;
+
 	public:
 		DEFINE_CHAOSSIMTYPENAME(FAerofoilSimModule);
-		FAerofoilSimModule(const FAerofoilSettings& Settings);
+		UE_API FAerofoilSimModule(const FAerofoilSettings& Settings);
 
 		virtual ~FAerofoilSimModule() {}
 
 		virtual TSharedPtr<FModuleNetData> GenerateNetData(const int32 NodeArrayIndex) const override { return nullptr; }
 
+		virtual FSimOutputData* GenerateOutputData() const override
+		{
+			return FAerofoilOutputData::MakeNew();
+		}
+
 		virtual const FString GetDebugName() const { return TEXT("Aerofoil"); }
 
 		virtual bool IsBehaviourType(eSimModuleTypeFlags InType) const override { return (InType & Velocity); }
 
-		virtual void Simulate(float DeltaTime, const FAllInputs& Inputs, FSimModuleTree& VehicleModuleSystem) override;
+		UE_API virtual void Simulate(float DeltaTime, const FAllInputs& Inputs, FSimModuleTree& VehicleModuleSystem) override;
 
-		virtual void Animate(Chaos::FClusterUnionPhysicsProxy* Proxy) override;
+		UE_API virtual void Animate() override;
 
 		void SetDensityOfMedium(float InDensity)
 		{
@@ -78,31 +102,31 @@ namespace Chaos
 			ControlSurfaceAngle = CtrlSurfaceInput * Setup().MaxControlAngle;
 		}
 
-		FVector GetCenterOfLiftOffset();
+		UE_API FVector GetCenterOfLiftOffset();
 
 		// returns the combined force of lift and drag at an aerofoil in local coordinates
 		// for direct application to the aircrafts rigid body.
-		FVector GetForce(const FVector& v, float Altitude, float DeltaTime);
+		UE_API FVector GetForce(const FVector& v, float Altitude, float DeltaTime);
 
 		/**
 		 * Dynamic air pressure = 0.5 * AirDensity * Vsqr
 		 */
-		float CalcDynamicPressure(float VelocitySqr, float InAltitude);
+		UE_API float CalcDynamicPressure(float VelocitySqr, float InAltitude);
 
 		/**  Center of lift moves fore/aft based on current AngleOfAttack */
-		float CalcCentreOfLift();
+		UE_API float CalcCentreOfLift();
 
 		/** Returns drag coefficient for the current angle of attack of the aerofoil surface */
-		float CalcDragCoefficient(float InAngleOfAttack, float InControlSurfaceAngle);
+		UE_API float CalcDragCoefficient(float InAngleOfAttack, float InControlSurfaceAngle);
 
 		/**
 		 * Returns lift coefficient for the current angle of attack of the aerofoil surface
 		 * Cheating by making control surface part of entire aerofoil movement
 		 */
-		float CalcLiftCoefficient(float InAngleOfAttack, float InControlSurfaceAngle);
+		UE_API float CalcLiftCoefficient(float InAngleOfAttack, float InControlSurfaceAngle);
 
 		/** Angle of attack is the angle between the aerofoil and the airflow vector */
-		float CalcAngleOfAttackDegrees(const FVector& UpAxis, const FVector& InAirflowVector);
+		UE_API float CalcAngleOfAttackDegrees(const FVector& UpAxis, const FVector& InAirflowVector);
 
 		float CurrentAirDensity;
 		float AngleOfAttack;
@@ -113,3 +137,5 @@ namespace Chaos
 	};
 
 } // namespace Chaos
+
+#undef UE_API

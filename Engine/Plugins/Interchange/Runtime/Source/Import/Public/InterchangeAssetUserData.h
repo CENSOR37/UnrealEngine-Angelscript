@@ -8,12 +8,23 @@
 #include "InterchangeAssetUserData.generated.h"
 
 /** Asset user data that can be used with Interchange on Actors and other objects  */
-UCLASS(BlueprintType, meta = (ScriptName = "InterchangeUserData", DisplayName = "Interchange User Data"))
-class INTERCHANGEIMPORT_API UInterchangeAssetUserData : public UAssetUserData
+UCLASS(MinimalAPI, BlueprintType, meta = (ScriptName = "InterchangeUserData", DisplayName = "Interchange User Data"))
+class UInterchangeAssetUserData : public UAssetUserData
 {
 	GENERATED_BODY()
 
 public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "Interchange User Data", meta = (ScriptName = "Metadata", DisplayName = "Metadata"))
 	TMap<FString, FString> MetaData;
+};
+
+/** Asset user data that can be used with Interchange on Levels. This will reside in the world settings of the ULevel*/
+UCLASS(MinimalAPI, BlueprintType, meta = (ScriptName = "InterchangeLevelUserData", DisplayName = "Interchange Level User Data"))
+class UInterchangeLevelAssetUserData : public UAssetUserData
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "Interchange User Data", meta = (ScriptName = "SceneImportPaths", DisplayName = "Scene Import Paths"))
+	TArray<FSoftObjectPath> SceneImportPaths;
 };

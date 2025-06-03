@@ -10,8 +10,14 @@
 #include "Stats/StatsTrace.h"
 #include "TickTaskManagerInterface.h"
 #include "Async/ParallelFor.h"
+#include "Misc/Fork.h"
 #include "Misc/TimeGuard.h"
 #include "Templates/UniquePtr.h"
+#include "UObject/RemoteExecutor.h"
+#include "TaskSyncManager.h"
+
+using namespace UE::Tasks;
+using namespace UE::Tick;
 
 DEFINE_LOG_CATEGORY_STATIC(LogTick, Log, All);
 
@@ -81,6 +87,15 @@ static FAutoConsoleVariableRef CVarLightweightTimeguardThresholdMS(
 	TEXT("tick.LightweightTimeguardThresholdMS"), 
 	GTimeguardThresholdMS, 
 	TEXT("Threshold in milliseconds for the tick timeguard"),
+	ECVF_Default);
+
+static float GIdleTaskWorkMS = 0.0f;
+static FAutoConsoleVariableRef CVarIdleTaskWorkMS(
+	TEXT("tick.IdleTaskWorkMS"),
+	GIdleTaskWorkMS,
+	TEXT("If > 0, when the game thread is idle waiting for other threads to complete tasks it will try to spend this much time in milliseconds processing other tasks.\n")
+	TEXT("If this is 0, it will keep processing game thread ticks until blocked and then wait.\n")
+	TEXT("If < 0 this will use the UE 5.5 behavior to skip idle task processing and stall the game thread entirely."),
 	ECVF_Default);
 
 FAutoConsoleTaskPriority CPrio_DispatchTaskPriority(
@@ -221,7 +236,7 @@ struct FTickGroupCondition
 			TEnumAsByte<ETickingGroup> StartGroup;
 			TEnumAsByte<ETickingGroup> EndGroup;
 			bool bHighPriority;
-			bool bIsBatch;
+			bool bRunOnAnyThread;
 		};
 	};
 	
@@ -234,7 +249,7 @@ struct FTickGroupCondition
 		: StartGroup(TickFunction->GetActualTickGroup())
 		, EndGroup(TickFunction->GetActualEndTickGroup())
 		, bHighPriority(TickFunction->bHighPriority)
-		, bIsBatch(TickFunction->bAllowTickBatching)
+		, bRunOnAnyThread(TickFunction->bRunOnAnyThread)
 	{
 	}
 
@@ -303,7 +318,30 @@ public:
 			SCOPE_TIME_GUARD_DELEGATE_MS(NameFunction, 4);
 #endif
 			LIGHTWEIGHT_TIME_GUARD_BEGIN(FTickFunctionTask, GTimeguardThresholdMS);
-			Target->ExecuteTick(Target->CalculateDeltaTime(Context.DeltaSeconds, Context.World), Context.TickType, CurrentThread, MyCompletionGraphEvent);
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			auto ExecuteTickWork = [this, CurrentThread, &MyCompletionGraphEvent]()
+			{
+				// !IsCompletionHandleValid is an indication we had previously been ticked this frame and then migrated back
+				if (Target->IsCompletionHandleValid() && Target->IsTickFunctionEnabled())
+				{
+#endif
+				Target->ExecuteTick(Target->CalculateDeltaTime(Context.DeltaSeconds, Context.World), Context.TickType, CurrentThread, MyCompletionGraphEvent);
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+				}
+			};
+
+			if (Target->bRunTransactionally)
+			{
+				static FName TransactionalWorkName(TEXT("FTickFunction"));
+				UE::RemoteExecutor::ExecuteTransactional(TransactionalWorkName, ExecuteTickWork);
+			}
+			else
+			{
+				ExecuteTickWork();
+			}
+#endif
+
 			LIGHTWEIGHT_TIME_GUARD_END(FTickFunctionTask, Target->DiagnosticMessage());
 		}
 		Target->ClearTaskInformation();  // This is stale and a good time to clear it for safety
@@ -311,12 +349,7 @@ public:
 };
 
 // Declare the internal async task that is used for scheduling tick tasks with the task graph backend
-// TODO remove this when old frontend is removed. Batching does not work with the old frontend
-#if TASKGRAPH_NEW_FRONTEND
 using FTickGraphTask = FBaseGraphTask;
-#else
-using FTickGraphTask = TGraphTask<FTickFunctionTask>;
-#endif
 
 /** Info used to execute a batch tick */
 struct FTickBatchInfo
@@ -473,6 +506,9 @@ class FTickTaskSequencer
 	/** Completion handles for each phase of ticks, this is compatible with FGraphEventArray */
 	TArrayWithThreadsafeAdd<FGraphEventRef, TInlineAllocator<4> > TickCompletionEvents[TG_MAX];
 
+	/** Event-triggered tick functions indexed by end group, these functions must be triggered manually before the group ends */
+	TArrayWithThreadsafeAdd<FTickFunction*> ManualDispatchTicks[TG_MAX];
+
 	/** HiPri Held tasks for each tick group. */
 	TArrayWithThreadsafeAdd<FTickGraphTask*> HiPriTickTasks[TG_MAX][TG_MAX];
 
@@ -496,6 +532,8 @@ class FTickTaskSequencer
 	bool				bLogTicks;
 	/** If true, log tick prerequisites when logging ticks */
 	bool				bLogTicksShowPrerequistes;
+	/** If true, tick everything from the main game thread */
+	bool				bSingleThreadMode = false;
 
 public:
 
@@ -507,31 +545,48 @@ public:
 	}
 
 	/** Return true if we should be running in single threaded mode, ala dedicated server */
-	FORCEINLINE static bool SingleThreadedMode()
+	static bool SingleThreadedMode()
 	{
-		static TOptional<bool> bSingleThreaded;
-		if (!bSingleThreaded.IsSet())
+#if DEFAULT_FORK_PROCESS_MULTITHREAD
+		// In a Forked multithread process ignore FPlatformProcess::SupportsMultithreading because the parent process never supports multithreading and the function will always return false
+		if (FForkProcessHelper::SupportsMultithreadingPostFork())
 		{
-			if (FForkProcessHelper::IsForkedMultithreadInstance())
-			{
-				bSingleThreaded = false;
-			}
-			else if (!FApp::ShouldUseThreadingForPerformance() || IsRunningDedicatedServer() || FPlatformMisc::NumberOfCores() < 3 || !FPlatformProcess::SupportsMultithreading())
-			{
-				bSingleThreaded = true;
-			}
-			else
-			{
-				bSingleThreaded = false;
-			}
+			// Stay in single-thread mode until the forked process decides it's safe to run in multithread
+			return FForkProcessHelper::IsForkedMultithreadInstance() == false;
 		}
-		return *bSingleThreaded;
-	}
+		else
+#endif
+		{
+			auto IsSingleThreadOnce = []()
+			{
+				// Are we a dedicated server that supports multithreading
+				if (FApp::IsMultithreadServer() && FPlatformProcess::SupportsMultithreading())
+				{
+					return false;
+				}
+				else if (!FApp::ShouldUseThreadingForPerformance() || IsRunningDedicatedServer() || FPlatformMisc::NumberOfCores() < 3 || !FPlatformProcess::SupportsMultithreading())
+				{
+					return true;
+				}
+
+				return false;
+			};
+
+			static const bool bIsSingleThread = IsSingleThreadOnce();
+			return bIsSingleThread;
+		}
+	};
 
 	/** Accessor that will return a valid task pointer or null if not actually scheduled */
 	FORCEINLINE static FTickGraphTask* GetGraphTask(const FTickFunction* TickFunction)
 	{
 		return (FTickGraphTask*)TickFunction->GetTaskPointer(FTickFunction::ETickTaskState::HasTask);
+	}
+
+	/** Non-threadsafe accessor for checking if this has been visited for queuing this frame, only valid on registered functiosn */
+	FORCEINLINE static bool HasBeenVisited(const FTickFunction* TickFunction, uint32 CurrentFrameCounter)
+	{
+		return (TickFunction->InternalData->TickVisitedGFrameCounter.load(std::memory_order_relaxed) == CurrentFrameCounter);
 	}
 
 	/** Sets up TickContext for a tick function that will possibly tick */
@@ -620,7 +675,7 @@ public:
 	FORCEINLINE bool CanBatchCondition(FTickGroupCondition Condition)
 	{
 		// Don't batch high priority ticks or ones that last more than a single tick group
-		return Condition.bIsBatch && !Condition.bHighPriority && Condition.StartGroup == Condition.EndGroup;
+		return !Condition.bRunOnAnyThread && !Condition.bHighPriority && Condition.StartGroup == Condition.EndGroup;
 	}
 
 	/** Call before doing any batched ticks */
@@ -651,15 +706,14 @@ public:
 				TickTasks[TickGroup][EndTickGroup].Reserve(NumTicks);
 			}
 			TickCompletionEvents[TickGroup].Reserve(NumTicks);
+			ManualDispatchTicks[TickGroup].Reserve(NumTicks);
 		}
 	}
 
 	/** This will add to an existing batch, create a new batch, or just spawn a single task and return null */
-	FTickBatchInfo* QueueOrBatchTickTask(TArray<FTickFunction*>& Prerequisites, FTickFunction* TickFunction, const FTickContext& TickContext)
+	FTickBatchInfo* QueueOrBatchTickTask(TArray<FTickFunction*, TInlineAllocator<2>>& Prerequisites, FTickFunction* TickFunction, const FTickContext& TickContext)
 	{
-		// Batching is not supported with the old frontend
-#if TASKGRAPH_NEW_FRONTEND
-		if (bAllowBatchedTicksForFrame)
+		if (bAllowBatchedTicksForFrame && TickFunction->bAllowTickBatching)
 		{
 			FTickGroupCondition Condition = FTickGroupCondition(TickFunction);
 
@@ -705,18 +759,24 @@ public:
 					BatchInfo = TickBatches[TickBatchesNum].Value.Get();
 					TickBatchesNum++;
 
-					BatchInfo->TickPrerequisites = Prerequisites;
 					check(BatchInfo->TickTask == nullptr);
-
-					// Create the batched task now
-					FGraphEventArray PrerequisiteEvents;
-					for (FTickFunction* Prereq : Prerequisites)
-					{
-						PrerequisiteEvents.Add(Prereq->GetCompletionHandle());
-					}
-
+					
 					FTickContext UseContext = SetupTickContext(TickFunction, TickContext);
-					BatchInfo->TickTask = TGraphTask<FBatchTickFunctionTask>::CreateTask(&PrerequisiteEvents, ENamedThreads::GameThread).ConstructAndHold(BatchInfo, &UseContext);
+					if (Prerequisites.Num() > 0)
+					{
+						BatchInfo->TickPrerequisites = Prerequisites;
+						FGraphEventArray PrerequisiteEvents;
+						for (FTickFunction* Prereq : Prerequisites)
+						{
+							PrerequisiteEvents.Add(Prereq->GetCompletionHandle());
+						}
+						BatchInfo->TickTask = TGraphTask<FBatchTickFunctionTask>::CreateTask(&PrerequisiteEvents, ENamedThreads::GameThread).ConstructAndHold(BatchInfo, &UseContext);
+					}
+					else
+					{
+						BatchInfo->TickTask = TGraphTask<FBatchTickFunctionTask>::CreateTask(nullptr, ENamedThreads::GameThread).ConstructAndHold(BatchInfo, &UseContext);
+					}
+					
 
 					AddTickTaskCompletion(Condition.StartGroup, Condition.EndGroup, BatchInfo->TickTask, Condition.bHighPriority);
 				}
@@ -728,17 +788,22 @@ public:
 				return BatchInfo;
 			}
 		}
-#endif //TASKGRAPH_NEW_FRONTEND
 
 		// No batching, create a single task
-		// FGraphEventArray array has some inline members so it is faster to not explicitly reserve space
-		FGraphEventArray PrerequisiteEvents;
-		for (FTickFunction* Prereq : Prerequisites)
+		if (Prerequisites.Num() > 0)
 		{
-			PrerequisiteEvents.Add(Prereq->GetCompletionHandle());
-		}
+			FGraphEventArray PrerequisiteEvents;
+			for (FTickFunction* Prereq : Prerequisites)
+			{
+				PrerequisiteEvents.Add(Prereq->GetCompletionHandle());
+			}
 
-		QueueTickTask(&PrerequisiteEvents, TickFunction, TickContext);
+			QueueTickTask(&PrerequisiteEvents, TickFunction, TickContext);
+		}
+		else
+		{
+			QueueTickTask(nullptr, TickFunction, TickContext);
+		}
 
 		return nullptr;
 	}
@@ -756,7 +821,17 @@ public:
 		FTickGraphTask* Task = TGraphTask<FTickFunctionTask>::CreateTask(Prerequisites, ENamedThreads::GameThread).ConstructAndHold(TickFunction, &UseContext);
 		TickFunction->SetTaskPointer(FTickFunction::ETickTaskState::HasTask, Task);
 
-		AddTickTaskCompletion(TickFunction->InternalData->ActualStartTickGroup, TickFunction->InternalData->ActualEndTickGroup, Task, TickFunction->bHighPriority);
+		if (TickFunction->bDispatchManually)
+		{
+			const ETickingGroup TickGroup = TickFunction->InternalData->ActualEndTickGroup;
+			ManualDispatchTicks[TickGroup].Add(TickFunction);
+			TickCompletionEvents[TickGroup].Add(Task->GetCompletionEvent());
+			TickFunction->bWasDispatchedManually = false;
+		}
+		else
+		{
+			AddTickTaskCompletion(TickFunction->InternalData->ActualStartTickGroup, TickFunction->InternalData->ActualEndTickGroup, Task, TickFunction->bHighPriority);
+		}
 	}
 
 	/**
@@ -772,15 +847,41 @@ public:
 		FTickGraphTask* Task = TGraphTask<FTickFunctionTask>::CreateTask(Prerequisites, ENamedThreads::GameThread).ConstructAndHold(TickFunction, &UseContext);
 		TickFunction->SetTaskPointer(FTickFunction::ETickTaskState::HasTask, Task);
 
-		AddTickTaskCompletionParallel(TickFunction->InternalData->ActualStartTickGroup, TickFunction->InternalData->ActualEndTickGroup, Task, TickFunction->bHighPriority);
+		if (TickFunction->bDispatchManually)
+		{
+			const ETickingGroup TickGroup = TickFunction->InternalData->ActualEndTickGroup;
+			ManualDispatchTicks[TickGroup].AddThreadsafe(TickFunction);
+			TickCompletionEvents[TickGroup].AddThreadsafe(Task->GetCompletionEvent());
+			TickFunction->bWasDispatchedManually = false;
+		}
+		else
+		{
+			AddTickTaskCompletionParallel(TickFunction->InternalData->ActualStartTickGroup, TickFunction->InternalData->ActualEndTickGroup, Task, TickFunction->bHighPriority);
+		}
+	}
+
+	/** Make sure all manual tick dispatches have happened to avoid deadlocks */
+	void VerifyManualDispatch(ETickingGroup WorldTickGroup)
+	{
+		for (FTickFunction* ManualDispatchTick : ManualDispatchTicks[WorldTickGroup])
+		{
+			if (ManualDispatchTick->CanDispatchManually())
+			{
+				// TODO We may want to warn if this task has prerequisites as that would lead to confusing behavior
+				
+				// This could return false if it was just dispatched on another thread
+				ManualDispatchTick->DispatchManually();
+			}
+		}
 	}
 
 	/**
 	 * Release the queued ticks for a given tick group and process them.
 	 * @param WorldTickGroup - tick group to release
 	 * @param bBlockTillComplete - if true, do not return until all ticks are complete
+	 * @param TickFunctionsToManualDispatch - dispatch any manual tick functions in this lister after the normal ones
 	**/
-	void ReleaseTickGroup(ETickingGroup WorldTickGroup, bool bBlockTillComplete)
+	void ReleaseTickGroup(ETickingGroup WorldTickGroup, bool bBlockTillComplete, TArray<FTickFunction*>& TicksToManualDispatch)
 	{
 		if (bLogTicks)
 		{
@@ -790,7 +891,7 @@ public:
 
 		{
 			SCOPE_CYCLE_COUNTER(STAT_ReleaseTickGroup);
-			if (SingleThreadedMode() || CVarAllowAsyncTickDispatch.GetValueOnGameThread() == 0)
+			if (bSingleThreadMode || CVarAllowAsyncTickDispatch.GetValueOnGameThread() == 0)
 			{
 				DispatchTickGroup(ENamedThreads::GameThread, WorldTickGroup);
 			}
@@ -802,7 +903,14 @@ public:
 			}
 		}
 
-		if (bBlockTillComplete || SingleThreadedMode())
+		for (FTickFunction* TickToManualDispatch : TicksToManualDispatch)
+		{
+			// These must be safe to dispatch
+			ensure(TickToManualDispatch->DispatchManually());
+		}
+		TicksToManualDispatch.Reset();
+
+		if (bBlockTillComplete || bSingleThreadMode)
 		{
 			SCOPE_CYCLE_COUNTER(STAT_ReleaseTickGroup_Block);
 			for (ETickingGroup Block = WaitForTickGroup; Block <= WorldTickGroup; Block = ETickingGroup(Block + 1))
@@ -811,8 +919,79 @@ public:
 				if (TickCompletionEvents[Block].Num())
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(TickCompletionEvents);
-					FTaskGraphInterface::Get().WaitUntilTasksComplete(TickCompletionEvents[Block], ENamedThreads::GameThread);
-					if (SingleThreadedMode() || Block == TG_NewlySpawned || CVarAllowAsyncTickCleanup.GetValueOnGameThread() == 0 || TickCompletionEvents[Block].Num() < 50)
+
+					if (GIdleTaskWorkMS >= 0.0)
+					{
+						bool bDoIdleWork = (GIdleTaskWorkMS > 0.0);
+						bool bDoDeadlockCheck = ManualDispatchTicks[WorldTickGroup].Num() > 0;
+						uint64 EndIdleWork = 0;
+						int32 PreviousTasksRemaining = TickCompletionEvents[Block].Num();
+						int32 IdleCount = 0;
+
+						auto IdleWorkUpdate = [this, &bDoIdleWork, &bDoDeadlockCheck, &EndIdleWork, &PreviousTasksRemaining, &IdleCount, WorldTickGroup]
+							(int32 TasksRemaining) -> FTaskGraphInterface::EProcessTasksOperation
+						{
+							if (bDoIdleWork)
+							{
+								// Compute cycles for ending idle work if necessary, this is called after the first pass of processing
+								if (EndIdleWork == 0)
+								{
+									const double TaskWorkSeconds = (GIdleTaskWorkMS / 1000.0);
+									EndIdleWork = FPlatformTime::Cycles64() + FMath::TruncToInt64(TaskWorkSeconds / FPlatformTime::GetSecondsPerCycle64());
+								}
+								else if (FPlatformTime::Cycles64() > EndIdleWork)
+								{
+									bDoIdleWork = false;
+								}
+							}
+
+							if (bDoDeadlockCheck)
+							{
+								if (TasksRemaining == PreviousTasksRemaining)
+								{
+									// No tasks were completed during last attempt
+									constexpr int32 IdleCountToBeDeadlocked = 10;
+									if (++IdleCount > IdleCountToBeDeadlocked)
+									{
+										// Nothing is changing so this could be deadlocked, make sure our manual dispatches have happened
+										this->VerifyManualDispatch(WorldTickGroup);
+
+										bDoDeadlockCheck = false;
+									}
+								}
+								else
+								{
+									PreviousTasksRemaining = TasksRemaining;
+									IdleCount = 0;
+								}
+							}
+							
+							if (bDoIdleWork)
+							{
+								// Run a worker thread task, this could also run other game thread tasks if we add support for that
+								return FTaskGraphInterface::EProcessTasksOperation::ProcessOneOtherTask;
+							}
+							else if (bDoDeadlockCheck)
+							{
+								// Still need to check for deadlock so process named thread tasks if there are any
+								return FTaskGraphInterface::EProcessTasksOperation::ProcessNamedThreadTasks;
+							}
+							else
+							{
+								// We don't need to do the idle or deadlock checks so wait forever
+								return FTaskGraphInterface::EProcessTasksOperation::WaitUntilComplete;
+							}
+						};
+
+						FTaskGraphInterface::Get().ProcessUntilTasksComplete(TickCompletionEvents[Block], ENamedThreads::GameThread, IdleWorkUpdate);
+					}
+					else
+					{
+						// Old behavior of waiting for all of them
+						FTaskGraphInterface::Get().WaitUntilTasksComplete(TickCompletionEvents[Block], ENamedThreads::GameThread);
+					}
+
+					if (bSingleThreadMode || Block == TG_NewlySpawned || CVarAllowAsyncTickCleanup.GetValueOnGameThread() == 0 || TickCompletionEvents[Block].Num() < 50)
 					{
 						ResetTickGroup(Block);
 					}
@@ -841,12 +1020,15 @@ public:
 		bLogTicks = !!CVarLogTicks.GetValueOnGameThread();
 		bLogTicksShowPrerequistes = !!CVarLogTicksShowPrerequistes.GetValueOnGameThread();
 
+		// Always cache the setting at the start of the tick process because in some rare cases (forking) the process can switch from single-thread to multi-thread mid-tick
+		bSingleThreadMode = SingleThreadedMode();
+
 		if (bLogTicks)
 		{
 			UE_LOG(LogTick, Log, TEXT("tick %6llu ---------------------------------------- Start Frame"),(uint64)GFrameCounter);
 		}
 
-		if (SingleThreadedMode())
+		if (bSingleThreadMode)
 		{
 			bAllowConcurrentTicks = false;
 		}
@@ -864,6 +1046,7 @@ public:
 		{
 			check(!TickCompletionEvents[Index].Num());  // we should not be adding to these outside of a ticking proper and they were already cleared after they were ticked
 			TickCompletionEvents[Index].Reset();
+			ManualDispatchTicks[Index].Reset();
 			for (int32 IndexInner = 0; IndexInner < TG_MAX; IndexInner++)
 			{
 				check(!TickTasks[Index][IndexInner].Num() && !HiPriTickTasks[Index][IndexInner].Num());  // we should not be adding to these outside of a ticking proper and they were already cleared after they were ticked
@@ -926,6 +1109,7 @@ private:
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_ResetTickGroup);
 		TickCompletionEvents[WorldTickGroup].Reset();
+		ManualDispatchTicks[WorldTickGroup].Reset();
 	}
 
 	void DispatchTickGroup(ENamedThreads::Type CurrentThread, ETickingGroup WorldTickGroup)
@@ -1235,10 +1419,17 @@ public:
 	void QueueAllTicks()
 	{
 		FTickTaskSequencer& TTS = FTickTaskSequencer::Get();
+
+		// Only use the lower 32 bits of the frame counter
+		uint32 CurrentFrameCounter = (uint32)GFrameCounter;
+		
 		for (TSet<FTickFunction*>::TIterator It(AllEnabledTickFunctions); It; ++It)
 		{
 			FTickFunction* TickFunction = *It;
-			TickFunction->QueueTickFunction(TTS, Context);
+			if (!TTS.HasBeenVisited(TickFunction, CurrentFrameCounter))
+			{
+				TickFunction->QueueTickFunction(TTS, Context);
+			}
 
 			if (TickFunction->TickInterval > 0.f)
 			{
@@ -1253,7 +1444,10 @@ public:
 			if (TickFunction->TickState == FTickFunction::ETickState::Enabled)
 			{
 				CumulativeCooldown += TickFunction->InternalData->RelativeTickCooldown;
-				TickFunction->QueueTickFunction(TTS, Context);
+				if (!TTS.HasBeenVisited(TickFunction, CurrentFrameCounter))
+				{
+					TickFunction->QueueTickFunction(TTS, Context);
+				}
 				RescheduleForInterval(TickFunction, TickFunction->TickInterval - (Context.DeltaSeconds - CumulativeCooldown)); // Give credit for any overrun
 				AllCoolingDownTickFunctions.Head = TickFunction->InternalData->Next;
 			}
@@ -1275,11 +1469,15 @@ public:
 		// Constructing set iterators is not trivial, so avoid the following block if it will have no effect
 		if (NewlySpawnedTickFunctions.Num() != 0)
 		{
+			uint32 CurrentFrameCounter = (uint32)GFrameCounter;
 			FTickTaskSequencer& TTS = FTickTaskSequencer::Get();
 			for (TSet<FTickFunction*>::TIterator It(NewlySpawnedTickFunctions); It; ++It)
 			{
 				FTickFunction* TickFunction = *It;
-				TickFunction->QueueTickFunction(TTS, Context);
+				if (!TTS.HasBeenVisited(TickFunction, CurrentFrameCounter))
+				{
+					TickFunction->QueueTickFunction(TTS, Context);
+				}
 				Num++;
 
 				if (TickFunction->TickInterval > 0.f)
@@ -1761,6 +1959,12 @@ public:
 			FPlatformProcess::Sleep(CVarStallStartFrame.GetValueOnGameThread() / 1000.0f);
 		}
 #endif
+		if (FTaskSyncManager* SyncManager = FTaskSyncManager::Get())
+		{
+			// This can create tick functions
+			SyncManager->StartFrame(InWorld, InDeltaSeconds, InTickType);
+		}
+
 		Context.TickGroup = ETickingGroup(0); // reset this to the start tick group
 		Context.DeltaSeconds = InDeltaSeconds;
 		Context.TickType = InTickType;
@@ -1862,7 +2066,16 @@ public:
 	{
 		check(Context.TickGroup == Group); // this should already be at the correct value, but we want to make sure things are happening in the right order
 		check(bTickNewlySpawned); // we should be in the middle of ticking
-		TickTaskSequencer.ReleaseTickGroup(Group, bBlockTillComplete);
+
+		TArray<FTickFunction*> TicksToManualDispatch;
+		FTaskSyncManager* SyncManager = FTaskSyncManager::Get();
+
+		if (SyncManager)
+		{
+			SyncManager->StartTickGroup(Context.World, Group, TicksToManualDispatch);
+		}
+
+		TickTaskSequencer.ReleaseTickGroup(Group, bBlockTillComplete, TicksToManualDispatch);
 		Context.TickGroup = ETickingGroup(Context.TickGroup + 1); // new actors go into the next tick group because this one is already gone
 		if (bBlockTillComplete) // we don't deal with newly spawned ticks within the async tick group, they wait until after the async stuff
 		{
@@ -1879,7 +2092,7 @@ public:
 				if (Num && Context.TickGroup == TG_NewlySpawned)
 				{
 					SCOPE_CYCLE_COUNTER(STAT_TG_NewlySpawned);
-					TickTaskSequencer.ReleaseTickGroup(TG_NewlySpawned, true);
+					TickTaskSequencer.ReleaseTickGroup(TG_NewlySpawned, true, TicksToManualDispatch);
 				}
 				else
 				{
@@ -1896,6 +2109,11 @@ public:
 				}
 			}
 		}
+
+		if (SyncManager)
+		{
+			SyncManager->EndTickGroup(Context.World, Group);
+		}
 	}
 
 	/** Finish a frame of ticks **/
@@ -1907,6 +2125,13 @@ public:
 		{
 			LevelList[LevelIndex]->EndFrame();
 		}
+
+		FTaskSyncManager* SyncManager = FTaskSyncManager::Get();
+		if (SyncManager)
+		{
+			SyncManager->EndFrame(Context.World);
+		}
+
 		Context.World = nullptr;
 		LevelList.Reset();
 	}
@@ -1943,6 +2168,9 @@ private:
 		, bTickNewlySpawned(false)
 	{
 		IConsoleManager::Get().RegisterConsoleCommand(TEXT("dumpticks"), TEXT("Dumps all tick functions registered with FTickTaskManager to log."));
+		
+		// Create the task sync manager if it is needed later
+		FTaskSyncManager* CreatedSyncManager = FTaskSyncManager::Get();
 	}
 
 	/** Fill the level list, only with levels that can actually tick */
@@ -2085,6 +2313,9 @@ FTickFunction::FTickFunction()
 	, bAllowTickBatching(false)
 	, bHighPriority(false)
 	, bRunOnAnyThread(false)
+	, bRunTransactionally(false)
+	, bDispatchManually(false)
+	, bWasDispatchedManually(false)
 	, TickState(ETickState::Enabled)
 	, TickInterval(0.f)
 {
@@ -2269,6 +2500,33 @@ FGraphEventRef FTickFunction::GetCompletionHandle() const
 	return Task->GetCompletionEvent();
 }
 
+bool FTickFunction::CanDispatchManually() const
+{
+	if (bDispatchManually && !bWasDispatchedManually && InternalData && InternalData->TaskState == ETickTaskState::HasTask)
+	{
+		return true;
+	}
+	return false;
+}
+
+bool FTickFunction::DispatchManually()
+{
+	if (ensure(bDispatchManually) && CanDispatchManually())
+	{
+		FTickGraphTask* Task = FTickTaskSequencer::GetGraphTask(this);
+		check(Task);
+
+		bWasDispatchedManually = true;
+				
+		// This could run the tick function and invalidate anything
+		Task->Unlock();
+
+		return true;
+	}
+
+	return false;
+}
+
 void FTickFunction::ExecuteNestedTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	// Not valid to call on a real scheduled function
@@ -2290,97 +2548,111 @@ void FTickFunction::ClearTaskInformation()
 
 void FTickFunction::SetTaskPointer(ETickTaskState NewState, void* InTaskPointer)
 {
-	check(InternalData);
-
-	if (NewState == ETickTaskState::NotQueued)
+	// If this is called on a tick function that was never registered, we don't want to allocate memory or crash
+	if (InternalData)
 	{
-		InternalData->TaskState = ETickTaskState::NotQueued;
-		InternalData->TaskPointer = nullptr;
-	}
-	else
-	{
-		InternalData->TaskState = NewState;
-		InternalData->TaskPointer = InTaskPointer;
+		if (NewState == ETickTaskState::NotQueued)
+		{
+			InternalData->TaskState = ETickTaskState::NotQueued;
+			InternalData->TaskPointer = nullptr;
+		}
+		else
+		{
+			InternalData->TaskState = NewState;
+			InternalData->TaskPointer = InTaskPointer;
+		}
 	}
 }
 
 void FTickFunction::QueueTickFunction(FTickTaskSequencer& TTS, const struct FTickContext& TickContext)
 {
-	checkSlow(TickContext.Thread == ENamedThreads::GameThread); // we assume same thread here
-	check(IsTickFunctionRegistered());
-
 	// Only compare the 32bit part of the frame counter
 	uint32 CurrentFrameCounter = (uint32)GFrameCounter;
-	if (InternalData->TickVisitedGFrameCounter.load(std::memory_order_relaxed) != CurrentFrameCounter)
+
+	checkSlow(TickContext.Thread == ENamedThreads::GameThread); // we assume same thread here
+	check(IsTickFunctionRegistered() && !TTS.HasBeenVisited(this, CurrentFrameCounter));
+
+	// Mark visited at start of function
+	InternalData->TickVisitedGFrameCounter.store(CurrentFrameCounter, std::memory_order_relaxed);
+	if (TickState != FTickFunction::ETickState::Disabled)
 	{
-		InternalData->TickVisitedGFrameCounter.store(CurrentFrameCounter, std::memory_order_relaxed);
-		if (TickState != FTickFunction::ETickState::Disabled)
+		ETickingGroup MaxStartTickGroup = ETickingGroup(0);
+		ETickingGroup MaxEndTickGroup = ETickingGroup(0);
+
+		TArray<FTickFunction*, TInlineAllocator<2>> RawPrerequisites;
+		for (int32 PrereqIndex = 0; PrereqIndex < Prerequisites.Num(); PrereqIndex++)
 		{
-			ETickingGroup MaxPrerequisiteTickGroup =  ETickingGroup(0);
-
-			TArray<FTickFunction*> RawPrerequisites;
-			for (int32 PrereqIndex = 0; PrereqIndex < Prerequisites.Num(); PrereqIndex++)
+			FTickFunction* Prereq = Prerequisites[PrereqIndex].PrerequisiteTickFunction;
+			if (!Prerequisites[PrereqIndex].PrerequisiteObject.IsValid(true))
 			{
-				FTickFunction* Prereq = Prerequisites[PrereqIndex].Get();
-				if (!Prereq)
+				// stale prereq, delete it
+				Prerequisites.RemoveAtSwap(PrereqIndex--);
+			}
+			else if (Prereq->IsTickFunctionRegistered())
+			{
+				// If the prerequisite object is valid Prereq can't be null, and if it is registered InternalData can't be null either
+				if (!TTS.HasBeenVisited(Prereq, CurrentFrameCounter))
 				{
-					// stale prereq, delete it
-					Prerequisites.RemoveAtSwap(PrereqIndex--);
-				}
-				else if (Prereq->IsTickFunctionRegistered())
-				{
-					// recursive call to make sure my prerequisite is set up so I can use its completion handle
+					// If the prerequisite hasn't been visited, queue it now
 					Prereq->QueueTickFunction(TTS, TickContext);
-					if (Prereq->InternalData->TickQueuedGFrameCounter.load(std::memory_order_relaxed) != CurrentFrameCounter)
-					{
-						// this must be up the call stack, therefore this is a cycle
-						UE_LOG(LogTick, Warning, TEXT("While processing prerequisites for %s, could use %s because it would form a cycle."),*DiagnosticMessage(), *Prereq->DiagnosticMessage());
-					}
-					else if (Prereq->InternalData->TaskState == ETickTaskState::NotQueued)
-					{
-						//ok UE_LOG(LogTick, Warning, TEXT("While processing prerequisites for %s, could use %s because it is disabled."),*DiagnosticMessage(), *Prereq->DiagnosticMessage());
-					}
-					else if (TTS.ShouldConsiderPrerequisite(this, Prereq))
-					{
-						MaxPrerequisiteTickGroup =  FMath::Max<ETickingGroup>(MaxPrerequisiteTickGroup, Prereq->InternalData->ActualStartTickGroup.GetValue());
-						RawPrerequisites.Add(Prereq);
-					}
 				}
-			}
 
-			// tick group is the max of the prerequisites, the current tick group, and the desired tick group
-			ETickingGroup MyActualTickGroup =  FMath::Max<ETickingGroup>(MaxPrerequisiteTickGroup, FMath::Max<ETickingGroup>(TickGroup.GetValue(),TickContext.TickGroup));
-			if (MyActualTickGroup != TickGroup)
-			{
-				// if the tick was "demoted", make sure it ends up in an ordinary tick group.
-				while (!CanDemoteIntoTickGroup(MyActualTickGroup))
+				if (Prereq->InternalData->TickQueuedGFrameCounter.load(std::memory_order_relaxed) != CurrentFrameCounter)
 				{
-					MyActualTickGroup = ETickingGroup(MyActualTickGroup + 1);
+					// This can only happen if the prerequisite is is partially queued in the current stack
+					UE_LOG(LogTick, Warning, TEXT("While processing prerequisites for %s, could not use %s because it would form a cycle."), *DiagnosticMessage(), *Prereq->DiagnosticMessage());
 				}
-			}
-			InternalData->ActualStartTickGroup = MyActualTickGroup;
-			InternalData->ActualEndTickGroup = MyActualTickGroup;
-			if (EndTickGroup > MyActualTickGroup)
-			{
-				check(EndTickGroup <= TG_NewlySpawned);
-				ETickingGroup TestTickGroup = ETickingGroup(MyActualTickGroup + 1);
-				while (TestTickGroup <= EndTickGroup)
+				else if (Prereq->InternalData->TaskState == ETickTaskState::NotQueued)
 				{
-					if (CanDemoteIntoTickGroup(TestTickGroup))
-					{
-						InternalData->ActualEndTickGroup = TestTickGroup;
-					}
-					TestTickGroup = ETickingGroup(TestTickGroup + 1);
+					// Ignore disabled dependencies, this means that intermediate scene components will break the automatic dependency setting
 				}
-			}
-
-			if (TickState == FTickFunction::ETickState::Enabled)
-			{
-				TTS.QueueOrBatchTickTask(RawPrerequisites, this, TickContext);
+				else if (TTS.ShouldConsiderPrerequisite(this, Prereq))
+				{
+					MaxStartTickGroup = FMath::Max<ETickingGroup>(MaxStartTickGroup, Prereq->InternalData->ActualStartTickGroup.GetValue());
+					MaxEndTickGroup = FMath::Max<ETickingGroup>(MaxEndTickGroup, Prereq->InternalData->ActualEndTickGroup.GetValue());
+					RawPrerequisites.Add(Prereq);
+				}
 			}
 		}
-		InternalData->TickQueuedGFrameCounter.store(CurrentFrameCounter, std::memory_order_relaxed);
+
+		// tick group is the max of the prerequisites, the current tick group, and the desired tick group
+		ETickingGroup MyActualTickGroup = FMath::Max<ETickingGroup>(MaxStartTickGroup, FMath::Max<ETickingGroup>(TickGroup.GetValue(), TickContext.TickGroup));
+		if (MyActualTickGroup != TickGroup)
+		{
+			// if the tick was "demoted", make sure it ends up in an ordinary tick group.
+			while (!CanDemoteIntoTickGroup(MyActualTickGroup))
+			{
+				MyActualTickGroup = ETickingGroup(MyActualTickGroup + 1);
+			}
+		}
+		InternalData->ActualStartTickGroup = MyActualTickGroup;
+		InternalData->ActualEndTickGroup = MyActualTickGroup;
+
+		// Also check to see if the end tick group needs to be extended separately
+		ETickingGroup MyActualEndTickGroup = FMath::Max<ETickingGroup>(MaxEndTickGroup, FMath::Max<ETickingGroup>(EndTickGroup.GetValue(), MyActualTickGroup));
+
+		if (MyActualEndTickGroup > MyActualTickGroup)
+		{
+			check(MyActualEndTickGroup <= TG_NewlySpawned);
+			ETickingGroup TestTickGroup = ETickingGroup(MyActualTickGroup + 1);
+			while (TestTickGroup <= MyActualEndTickGroup)
+			{
+				if (CanDemoteIntoTickGroup(TestTickGroup))
+				{
+					InternalData->ActualEndTickGroup = TestTickGroup;
+				}
+				TestTickGroup = ETickingGroup(TestTickGroup + 1);
+			}
+		}
+
+		if (TickState == FTickFunction::ETickState::Enabled)
+		{
+			TTS.QueueOrBatchTickTask(RawPrerequisites, this, TickContext);
+		}
 	}
+
+	// Mark as queued (finished visiting), even if it was not turned into a real task
+	InternalData->TickQueuedGFrameCounter.store(CurrentFrameCounter, std::memory_order_relaxed);
 }
 
 void FTickFunction::QueueTickFunctionParallel(const struct FTickContext& TickContext, TArray<FTickFunction*, TInlineAllocator<8> >& StackForCycleDetection)
@@ -2399,7 +2671,8 @@ void FTickFunction::QueueTickFunctionParallel(const struct FTickContext& TickCon
 		check(IsTickFunctionRegistered());
 		if (TickState != FTickFunction::ETickState::Disabled)
 		{
-			ETickingGroup MaxPrerequisiteTickGroup = ETickingGroup(0);
+			ETickingGroup MaxStartTickGroup = ETickingGroup(0);
+			ETickingGroup MaxEndTickGroup = ETickingGroup(0);
 
 			FGraphEventArray TaskPrerequisites;
 			if (Prerequisites.Num())
@@ -2428,7 +2701,8 @@ void FTickFunction::QueueTickFunctionParallel(const struct FTickContext& TickCon
 						}
 						else
 						{
-							MaxPrerequisiteTickGroup = FMath::Max<ETickingGroup>(MaxPrerequisiteTickGroup, Prereq->InternalData->ActualStartTickGroup.GetValue());
+							MaxStartTickGroup = FMath::Max<ETickingGroup>(MaxStartTickGroup, Prereq->InternalData->ActualStartTickGroup.GetValue());
+							MaxEndTickGroup = FMath::Max<ETickingGroup>(MaxEndTickGroup, Prereq->InternalData->ActualEndTickGroup.GetValue());
 							TaskPrerequisites.Add(Prereq->GetCompletionHandle());
 						}
 					}
@@ -2437,7 +2711,7 @@ void FTickFunction::QueueTickFunctionParallel(const struct FTickContext& TickCon
 			}
 
 			// tick group is the max of the prerequisites, the current tick group, and the desired tick group
-			ETickingGroup MyActualTickGroup =  FMath::Max<ETickingGroup>(MaxPrerequisiteTickGroup, FMath::Max<ETickingGroup>(TickGroup,TickContext.TickGroup));
+			ETickingGroup MyActualTickGroup =  FMath::Max<ETickingGroup>(MaxStartTickGroup, FMath::Max<ETickingGroup>(TickGroup,TickContext.TickGroup));
 			if (MyActualTickGroup != TickGroup)
 			{
 				// if the tick was "demoted", make sure it ends up in an ordinary tick group.
@@ -2448,11 +2722,15 @@ void FTickFunction::QueueTickFunctionParallel(const struct FTickContext& TickCon
 			}
 			InternalData->ActualStartTickGroup = MyActualTickGroup;
 			InternalData->ActualEndTickGroup = MyActualTickGroup;
-			if (EndTickGroup > MyActualTickGroup)
+		
+			// Also check to see if the end tick group needs to be extended separately
+			ETickingGroup MyActualEndTickGroup = FMath::Max<ETickingGroup>(MaxEndTickGroup, FMath::Max<ETickingGroup>(EndTickGroup.GetValue(), MyActualTickGroup));
+
+			if (MyActualEndTickGroup > MyActualTickGroup)
 			{
-				check(EndTickGroup <= TG_NewlySpawned);
+				check(MyActualEndTickGroup <= TG_NewlySpawned);
 				ETickingGroup TestTickGroup = ETickingGroup(MyActualTickGroup + 1);
-				while (TestTickGroup <= EndTickGroup)
+				while (TestTickGroup <= MyActualEndTickGroup)
 				{
 					if (CanDemoteIntoTickGroup(TestTickGroup))
 					{

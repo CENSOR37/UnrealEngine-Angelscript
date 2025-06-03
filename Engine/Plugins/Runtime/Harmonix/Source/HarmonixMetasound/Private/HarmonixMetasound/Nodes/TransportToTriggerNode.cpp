@@ -94,28 +94,12 @@ namespace HarmonixMetasound
 			InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Outputs::TransportKill), KillOutPin);
 		}
 
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
 		static TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults)
 		{
 			using namespace CommonPinNames;
 
 			const FInputVertexInterfaceData& InputData = InParams.InputData;
-			FMusicTransportEventStreamReadRef InTransport = InputData.GetOrConstructDataReadReference<FMusicTransportEventStream>(METASOUND_GET_PARAM_NAME(Inputs::Transport), InParams.OperatorSettings);
+			FMusicTransportEventStreamReadRef InTransport = InputData.GetOrCreateDefaultDataReadReference<FMusicTransportEventStream>(METASOUND_GET_PARAM_NAME(Inputs::Transport), InParams.OperatorSettings);
 			
 			return MakeUnique<FTransportToTriggerOperator>(InParams, InTransport);
 		}
@@ -185,15 +169,7 @@ namespace HarmonixMetasound
 		FTriggerWriteRef KillOutPin;
 	};
 
-	class FTransportToTriggerNode : public FNodeFacade
-	{
-	public:
-		FTransportToTriggerNode(const FNodeInitData& InitData)
-			: FNodeFacade(InitData.InstanceName, InitData.InstanceID, TFacadeOperatorClass<FTransportToTriggerOperator>())
-		{
-		}
-	};
-
+	using FTransportToTriggerNode = Metasound::TNodeFacade<FTransportToTriggerOperator>;
 	METASOUND_REGISTER_NODE(FTransportToTriggerNode);
 }
 

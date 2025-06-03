@@ -35,7 +35,7 @@ namespace RenderCaptureInterface
 #if WITH_RHI_BREADCRUMBS
 				if (bPushEvent)
 				{
-					Breadcrumb->Emplace(RHICommandListLocal, FRHIBreadcrumbData(__FILE__, __LINE__, TStatId(), NAME_None), TEXT("%s"), EventName);
+					Breadcrumb->Emplace(RHICommandListLocal, RHI_BREADCRUMB_DESC_FORWARD_VALUES(TEXT("FScopedCapture"), TEXT("%s"), RHI_GPU_STAT_ARGS_NONE)(EventName));
 				}
 #endif
 			});
@@ -58,7 +58,7 @@ namespace RenderCaptureInterface
 			if (bEvent)
 			{
 				RHIBreadcrumb = MakeUnique<TOptional<FRHIBreadcrumbEventManual>>();
-				RHIBreadcrumb->Emplace(*RHICommandList, FRHIBreadcrumbData(__FILE__, __LINE__, TStatId(), NAME_None), TEXT("%s"), FString(InEventName));
+				RHIBreadcrumb->Emplace(*RHICommandList, RHI_BREADCRUMB_DESC_FORWARD_VALUES(TEXT("FScopedCapture"), TEXT("%s"), RHI_GPU_STAT_ARGS_NONE)(FString(InEventName)));
 			}
 #endif
 		}
@@ -76,17 +76,14 @@ namespace RenderCaptureInterface
 		{
 			GraphBuilder->AddPass(
 				RDG_EVENT_NAME("BeginCapture"),
-				ERDGPassFlags::None, 
+				ERDGPassFlags::NeverCull, 
 				[FileName = FString(InFileName)](FRHICommandListImmediate& RHICommandListLocal)
 				{
 					IRenderCaptureProvider::Get().BeginCapture(&RHICommandListLocal, IRenderCaptureProvider::ECaptureFlags_Launch, FString(FileName));
 				});
 
 #if RDG_EVENTS
-			if (bEvent)
-			{
-				RDGEvent.Emplace(*GraphBuilder, ERDGScopeFlags::None, FRHIBreadcrumbData(__FILE__, __LINE__, TStatId(), NAME_None), RDG_EVENT_NAME("%s", InEventName));
-			}
+			RDG_EVENT_SCOPE_CONSTRUCT(RDGEvent, *GraphBuilder, bEvent, ERDGScopeFlags::None, RHI_GPU_STAT_ARGS_NONE, TEXT("FScopedCapture"), TEXT("%s"), FString(InEventName));
 #endif
 		}
 	}
@@ -108,7 +105,7 @@ namespace RenderCaptureInterface
 
 				GraphBuilder->AddPass(
 					RDG_EVENT_NAME("EndCapture"), 
-					ERDGPassFlags::None, 
+					ERDGPassFlags::NeverCull, 
 					[](FRHICommandListImmediate& RHICommandListLocal)
 					{
 						IRenderCaptureProvider::Get().EndCapture(&RHICommandListLocal);

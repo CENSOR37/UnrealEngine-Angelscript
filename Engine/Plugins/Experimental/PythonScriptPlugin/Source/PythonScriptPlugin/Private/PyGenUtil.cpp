@@ -23,6 +23,8 @@
 #include "UObject/CoreRedirects.h"
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/UnrealType.h"
+#include "Async/EventCount.h"
+#include "Containers/ConsumeAllMpmcQueue.h"
 #include "Engine/BlueprintCore.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "StructUtils/UserDefinedStruct.h"
@@ -81,9 +83,106 @@ const FName NativeMakeFuncMetaDataKey = TEXT("NativeMakeFunc");
 const FName ReturnValueKey = TEXT("ReturnValue");
 const TCHAR* HiddenMetaDataKey = TEXT("Hidden");
 
-TSharedPtr<IBreakIterator> NameBreakIterator;
+static thread_local TSharedPtr<IBreakIterator> NameBreakIterator;
 static ETypeHintingMode GTypeHintingMode = ETypeHintingMode::Off; // Use through SetTypeHintingMode()/IsTypeHintingEnabled()
 
+namespace MultithreadedGenerationImpl
+{
+	static UE::FEventCount EventCount;
+	static UE::TConsumeAllMpmcQueue<TFunction<void()>> GameThreadTasks;
+}
+
+FMultithreadedGenerationContext::FMultithreadedGenerationContext()
+{
+	check(IsInGameThread());
+	check(GetMultithreadedGenerationRef() == false);
+	GetMultithreadedGenerationRef() = true;
+}
+
+FMultithreadedGenerationContext::~FMultithreadedGenerationContext()
+{
+	check(MultithreadedGenerationImpl::GameThreadTasks.IsEmpty());
+	GetMultithreadedGenerationRef() = false;
+}
+
+bool FMultithreadedGenerationContext::IsMultithreadedGenerationActive()
+{
+	return GetMultithreadedGenerationRef();
+}
+
+void FMultithreadedGenerationContext::EnqueueGameThreadTask(TFunction<void()>&& Task)
+{
+	if (IsInGameThread())
+	{
+		Task();
+	}
+	else
+	{
+		check(IsMultithreadedGenerationActive());
+		MultithreadedGenerationImpl::GameThreadTasks.ProduceItem(MoveTemp(Task));
+		MultithreadedGenerationImpl::EventCount.Notify();
+	}
+}
+
+void FMultithreadedGenerationContext::ExecuteGameThreadTask(TFunctionRef<void()> Task)
+{
+	if (IsInGameThread())
+	{
+		Task();
+	}
+	else
+	{
+		check(IsMultithreadedGenerationActive());
+		UE::FManualResetEvent Event;
+		MultithreadedGenerationImpl::GameThreadTasks.ProduceItem(
+			[&Task, &Event]()
+			{
+				Task();
+				Event.Notify();
+			}
+		);
+		MultithreadedGenerationImpl::EventCount.Notify();
+		Event.Wait();
+	}
+}
+
+void FMultithreadedGenerationContext::ExecuteGameThreadTasksAndWait()
+{
+	bool bWasEmpty = !ExecuteGameThreadTasks();
+
+	if (bWasEmpty)
+	{
+		UE::FEventCountToken Token = MultithreadedGenerationImpl::EventCount.PrepareWait();
+		if (MultithreadedGenerationImpl::GameThreadTasks.IsEmpty())
+		{
+			MultithreadedGenerationImpl::EventCount.Wait(Token);
+		}
+	}
+}
+
+bool FMultithreadedGenerationContext::ExecuteGameThreadTasks()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FMultithreadedGenerationContext::ExecuteGameThreadTasks);
+
+	check(IsInGameThread());
+
+	bool bHadTasks = false;
+	MultithreadedGenerationImpl::GameThreadTasks.ConsumeAllLifo(
+		[&bHadTasks](TFunction<void()> Function)
+		{
+			Function();
+			bHadTasks = true;
+		}
+	);
+
+	return bHadTasks;
+}
+
+bool& FMultithreadedGenerationContext::GetMultithreadedGenerationRef()
+{
+	static bool bMultithreadedGeneration = false;
+	return bMultithreadedGeneration;
+}
 
 void FNativePythonModule::AddType(PyTypeObject* InType)
 {
@@ -528,20 +627,21 @@ void FGeneratedWrappedPropertyDoc::AppendDocString(const TArray<FGeneratedWrappe
 		return;
 	}
 
+	TStringBuilder<4096> Buffer;
 	if (!OutStr.IsEmpty())
 	{
 		if (OutStr[OutStr.Len() - 1] != TEXT('\n'))
 		{
-			OutStr += LINE_TERMINATOR;
+			Buffer += LINE_TERMINATOR;
 		}
 	}
 
-	OutStr += LINE_TERMINATOR TEXT("**Editor Properties:** (see get_editor_property/set_editor_property)") LINE_TERMINATOR;
+	Buffer += LINE_TERMINATOR TEXT("**Editor Properties:** (see get_editor_property/set_editor_property)") LINE_TERMINATOR;
 	for (const FGeneratedWrappedPropertyDoc& Doc : InDocs)
 	{
-		OutStr += LINE_TERMINATOR TEXT("- ``");  // add as a list and code style
-		OutStr += Doc.PythonPropName;
-		OutStr += TEXT("`` ");
+		Buffer += LINE_TERMINATOR TEXT("- ``");  // add as a list and code style
+		Buffer += Doc.PythonPropName;
+		Buffer += TEXT("`` ");
 
 		bool bMultipleLines = false;
 
@@ -552,7 +652,7 @@ void FGeneratedWrappedPropertyDoc::AppendDocString(const TArray<FGeneratedWrappe
 		{
 			if (bMultipleLines)
 			{
-				OutStr += LINE_TERMINATOR TEXT("  ");
+				Buffer += LINE_TERMINATOR TEXT("  ");
 			}
 			bMultipleLines = true;
 
@@ -562,7 +662,7 @@ void FGeneratedWrappedPropertyDoc::AppendDocString(const TArray<FGeneratedWrappe
 				++EditorDocStringParseIndex;
 			}
 
-			OutStr += EditorDocString.Mid(LineStartIndex, EditorDocStringParseIndex - LineStartIndex);
+			Buffer += EditorDocString.Mid(LineStartIndex, EditorDocStringParseIndex - LineStartIndex);
 
 			if (EditorDocStringParseIndex + 1 < EditorDocString.Len() && EditorDocString[EditorDocStringParseIndex] == TEXT('\r') && EditorDocString[EditorDocStringParseIndex + 1] == TEXT('\n'))
 			{
@@ -574,6 +674,8 @@ void FGeneratedWrappedPropertyDoc::AppendDocString(const TArray<FGeneratedWrappe
 			}
 		}
 	}
+
+	OutStr += Buffer.ToString();
 }
 
 
@@ -650,13 +752,15 @@ bool FGeneratedWrappedType::Finalize()
 			bSuccess = true;
 		}
 		FinalizedState = EFinalizedState::Finalized;
-	}
 
-	if (bSuccess)
-	{
-		Finalize_PostReady();
-		FPyWrapperBaseMetaData::SetMetaData(&PyType, MetaData.Get());
-		return true;
+		// Run these under the same GIL as above since we're going to need it in both functions below
+		// and it will avoid 2 more locks in rapid successions.
+		if (bSuccess)
+		{
+			Finalize_PostReady();
+			FPyWrapperBaseMetaData::SetMetaData(&PyType, MetaData.Get());
+			return true;
+		}
 	}
 
 	return false;
@@ -747,6 +851,11 @@ void FGeneratedWrappedEnumType::Finalize_PostReady()
 				if (PyEnumEntry)
 				{
 					EnumMetaData->EnumEntries.Add(PyEnumEntry);
+
+					for (const FUTF8Buffer& EntryDeprecatedAlias : EnumEntry.EntryDeprecatedAliases)
+					{
+						FPyWrapperEnum::AddDeprecatedEnumEntry(&PyType, PyEnumEntry, EntryDeprecatedAlias.GetData(), EnumEntry.EntryDoc.GetData());
+					}
 				}
 			}
 		}
@@ -781,13 +890,19 @@ void FGeneratedWrappedEnumType::ExtractEnumEntries(const UEnum* InEnum)
 {
 	for (int32 EnumEntryIndex = 0; EnumEntryIndex < InEnum->NumEnums() - 1; ++EnumEntryIndex)
 	{
-		// todo: deprecated enum entries?
 		if (ShouldExportEnumEntry(InEnum, EnumEntryIndex))
 		{
 			FGeneratedWrappedEnumEntry& EnumEntry = EnumEntries.AddDefaulted_GetRef();
 			EnumEntry.EntryName = TCHARToUTF8Buffer(*GetEnumEntryPythonName(InEnum, EnumEntryIndex));
 			EnumEntry.EntryDoc = TCHARToUTF8Buffer(*PythonizeTooltip(ParseTooltip(GetEnumEntryTooltip(InEnum, EnumEntryIndex))));
 			EnumEntry.EntryValue = InEnum->GetValueByIndex(EnumEntryIndex);
+
+			const TArray<FString> DeprecatedEnumEntryNames = GetDeprecatedEnumEntryPythonNames(InEnum, EnumEntryIndex);
+			EnumEntry.EntryDeprecatedAliases.Reserve(DeprecatedEnumEntryNames.Num());
+			for (const FString& DeprecatedEnumEntryName : DeprecatedEnumEntryNames)
+			{
+				EnumEntry.EntryDeprecatedAliases.Add(TCHARToUTF8Buffer(*DeprecatedEnumEntryName));
+			}
 		}
 	}
 }
@@ -1264,6 +1379,8 @@ bool InvokePythonCallableFromUnrealFunctionThunk(FPyObjectPtr InSelf, PyObject* 
 	{
 		return false;
 	}
+
+	TGuardValue<bool> IsRunningUserScriptGuard(UE::Python::Private::GIsRunningUserScript, true);
 
 	// Prepare the arguments tuple for the Python callable
 	FPyObjectPtr PyArgs;
@@ -2221,8 +2338,8 @@ void PythonizeValueImpl(const FProperty* InProp, const void* InPropValue, const 
 			{
 				const uint8 EnumVal = ByteProp->GetPropertyValue(PropArrValue);
 				const int32 EnumIndex = ByteProp->Enum->GetIndexByValue(EnumVal);
-				const FString EnumValStr = IsScriptExposedEnumEntry(ByteProp->Enum, EnumIndex) ? ByteProp->Enum->GetNameStringByIndex(EnumIndex) : FString();
-				OutPythonDefaultValue += EnumValStr.IsEmpty() ? TEXT("0") : *FString::Printf(TEXT("%s%s.%s"), UnrealNamespace, *GetEnumPythonName(ByteProp->Enum), *PythonizeName(EnumValStr, EPythonizeNameCase::Upper));
+				const FString EnumValStr = IsScriptExposedEnumEntry(ByteProp->Enum, EnumIndex) ? GetEnumEntryPythonName(ByteProp->Enum, EnumIndex) : FString();
+				OutPythonDefaultValue += EnumValStr.IsEmpty() ? TEXT("0") : *FString::Printf(TEXT("%s%s.%s"), UnrealNamespace, *GetEnumPythonName(ByteProp->Enum), *EnumValStr);
 			}
 			else
 			{
@@ -2234,8 +2351,8 @@ void PythonizeValueImpl(const FProperty* InProp, const void* InPropValue, const 
 			FNumericProperty* EnumInternalProp = EnumProp->GetUnderlyingProperty();
 			const int64 EnumVal = EnumInternalProp->GetSignedIntPropertyValue(PropArrValue);
 			const int32 EnumIndex = EnumProp->GetEnum()->GetIndexByValue(EnumVal);
-			const FString EnumValStr = IsScriptExposedEnumEntry(EnumProp->GetEnum(), EnumIndex) ? EnumProp->GetEnum()->GetNameStringByIndex(EnumIndex) : FString();
-			OutPythonDefaultValue += EnumValStr.IsEmpty() ? TEXT("0") : *FString::Printf(TEXT("%s%s.%s"), UnrealNamespace, *GetEnumPythonName(EnumProp->GetEnum()), *PythonizeName(EnumValStr, EPythonizeNameCase::Upper));
+			const FString EnumValStr = IsScriptExposedEnumEntry(EnumProp->GetEnum(), EnumIndex) ? GetEnumEntryPythonName(EnumProp->GetEnum(), EnumIndex) : FString();
+			OutPythonDefaultValue += EnumValStr.IsEmpty() ? TEXT("0") : *FString::Printf(TEXT("%s%s.%s"), UnrealNamespace, *GetEnumPythonName(EnumProp->GetEnum()), *EnumValStr);
 		}
 		else if (const FBoolProperty* BoolProp = CastField<const FBoolProperty>(InProp))
 		{
@@ -2243,18 +2360,19 @@ void PythonizeValueImpl(const FProperty* InProp, const void* InPropValue, const 
 		}
 		else if (const FNameProperty* NameProp = CastField<const FNameProperty>(InProp))
 		{
-			const FString NameStrValue = NameProp->GetPropertyValue(PropArrValue).ToString();
+			FString NameStrValue = NameProp->GetPropertyValue(PropArrValue).ToString();
+			NameStrValue.ReplaceCharWithEscapedCharInline();
 			OutPythonDefaultValue += bUseStrictTyping
 				? FString::Printf(TEXT("%sName(\"%s\")"), UnrealNamespace, *NameStrValue)
 				: FString::Printf(TEXT("\"%s\""), *NameStrValue);
 		}
 		else if (const FTextProperty* TextProp = CastField<const FTextProperty>(InProp))
 		{
-			const FString* TextStrValue = FTextInspector::GetSourceString(TextProp->GetPropertyValue(PropArrValue));
-			check(TextStrValue);
+			FString TextStrValue = TextProp->GetPropertyValue(PropArrValue).BuildSourceString();
+			TextStrValue.ReplaceCharWithEscapedCharInline();
 			OutPythonDefaultValue += bUseStrictTyping
-				? FString::Printf(TEXT("%sText(\"%s\")"), UnrealNamespace, **TextStrValue)
-				: FString::Printf(TEXT("\"%s\""), **TextStrValue);
+				? FString::Printf(TEXT("%sText(\"%s\")"), UnrealNamespace, *TextStrValue)
+				: FString::Printf(TEXT("\"%s\""), *TextStrValue);
 		}
 		else if (const FFieldPathProperty* FieldPathProp =  CastField<const FFieldPathProperty>(InProp))
 		{
@@ -2419,12 +2537,16 @@ void PythonizeStructValueImpl(const UScriptStruct* InStruct, const void* InStruc
 					void* SelfArgInstance = SelfParam.ParamProp->ContainerPtrToValuePtr<void>(FuncParams.GetMemory());
 					CastFieldChecked<const FStructProperty>(SelfParam.ParamProp)->Struct->CopyScriptStruct(SelfArgInstance, InStructValue);
 				}
-				{
-					FPyScopedGIL GIL;
-					PyUtil::InvokeFunctionCall(Obj, BreakFuncDef.Func, FuncParams.GetMemory(), TEXT("pythonize default struct value"));
-					PyErr_Clear(); // Clear any errors in case InvokeFunctionCall failed
-				}
 
+				PyGenUtil::FMultithreadedGenerationContext::ExecuteGameThreadTask(
+					[&Obj, &BreakFuncDef, &FuncParams]()
+					{
+						FPyScopedGIL GIL;
+						PyUtil::InvokeFunctionCall(Obj, BreakFuncDef.Func, FuncParams.GetMemory(), TEXT("pythonize default struct value"));
+						PyErr_Clear(); // Clear any errors in case InvokeFunctionCall failed
+					}
+				);
+				
 				// Extract the output argument values as defaults for the struct
 				for (int32 OuputParamIndex = 0; OuputParamIndex < BreakFuncDef.OutputParams.Num(); ++OuputParamIndex)
 				{
@@ -2848,6 +2970,13 @@ TArray<TTuple<FSoftObjectPath, FString>> GetDeprecatedFieldPythonNamesImpl(const
 			continue;
 		}
 		
+		// If the previous name contains invalid characters, then skip it
+		// It is likely redirecting from a BP, which has weaker naming restrictions than C++ or Python
+		if (!IsValidName(FNameBuilder(PreviousName.ObjectName).ToView()))
+		{
+			continue;
+		}
+
 		// Class/Struct redirects may be used to point a parent type to a child type (eg, to enforce a specific derived implementation)
 		// We want to skip those redirects as the parent type still exists in this case
 		if (InField.IsA<UClass>() || InField.IsA<UScriptStruct>())
@@ -3027,6 +3156,50 @@ FString GetEnumEntryPythonName(const UEnum* InEnum, const int32 InEntryIndex)
 	return PythonizeName(EnumEntryName, EPythonizeNameCase::Upper);
 }
 
+TArray<FString> GetDeprecatedEnumEntryPythonNames(const UEnum* InEnum, const int32 InEntryIndex)
+{
+	TArray<FString> EnumEntryNames;
+
+	// First see if we have a name override in the meta-data
+	{
+		const FString EnumEntryName = InEnum->GetMetaData(TEXT("ScriptName"), InEntryIndex);
+
+		// This may be a semi-colon separated list - everything but the first item is deprecated
+		if (!EnumEntryName.IsEmpty())
+		{
+			EnumEntryName.ParseIntoArray(EnumEntryNames, TEXT(";"), false);
+
+			// Remove the non-deprecated entry
+			if (EnumEntryNames.Num() > 0)
+			{
+				EnumEntryNames.RemoveAt(0, EAllowShrinking::No);
+			}
+
+			// Trim whitespace and remove empty items
+			EnumEntryNames.RemoveAll([](FString& InStr)
+			{
+				InStr.TrimStartAndEndInline();
+				return InStr.IsEmpty();
+			});
+
+			for (FString& EnumEntryNamePart : EnumEntryNames)
+			{
+				FText ValidationError;
+				if (!IsValidName(EnumEntryNamePart, &ValidationError))
+				{
+					REPORT_PYTHON_GENERATION_ISSUE(Error, TEXT("'%s' has an invalid 'ScriptName' meta-data value '%s' (from '%s'): %s."), *InEnum->GetPathName(), *EnumEntryNamePart, *EnumEntryName, *ValidationError.ToString());
+				}
+
+				EnumEntryNamePart = PythonizeName(EnumEntryNamePart, EPythonizeNameCase::Upper);
+			}
+		}
+	}
+
+	// TODO: Support reading deprecated names from CoreRedirects?
+
+	return EnumEntryNames;
+}
+
 FString GetDelegatePythonName(const UFunction* InDelegateSignature)
 {
 	return InDelegateSignature->GetName().LeftChop(19); // Trim the "__DelegateSignature" suffix from the name
@@ -3044,19 +3217,24 @@ TArray<TTuple<FSoftObjectPath, FString>> GetDeprecatedFunctionPythonNames(const 
 	check(FuncOwner);
 
 	TArray<TTuple<FSoftObjectPath, FString>> FuncNames = GetDeprecatedFieldPythonNamesImpl(InFunc, ScriptNameMetaDataKey);
-	for (auto FuncNamesIt = FuncNames.CreateIterator(); FuncNamesIt; ++FuncNamesIt)
+	if (FuncNames.Num() > 0)
 	{
-		FString& FuncName = FuncNamesIt->Value;
-
-		// Remove any deprecated names that clash with an existing Python exposed function
-		const UFunction* DeprecatedFunc = FuncOwner->FindFunctionByName(*FuncName);
-		if (DeprecatedFunc && ShouldExportFunction(DeprecatedFunc))
+		const FString FuncPythonName = GetFunctionPythonName(InFunc);
+		for (auto FuncNamesIt = FuncNames.CreateIterator(); FuncNamesIt; ++FuncNamesIt)
 		{
-			FuncNamesIt.RemoveCurrent();
-			continue;
-		}
+			FString& FuncName = FuncNamesIt->Value;
 
-		FuncName = PythonizeName(FuncName, EPythonizeNameCase::Lower);
+			// Remove any deprecated names that clash with an existing Python exposed function, 
+			// unless that function is ourself, and the Pythonized name is different
+			// This can happen when fixing case, eg LODs -> Lods producing lods rather than lo_ds
+			const UFunction* DeprecatedFunc = FuncOwner->FindFunctionByName(*FuncName);
+			FuncName = PythonizeName(FuncName, EPythonizeNameCase::Lower);
+			if (DeprecatedFunc && ShouldExportFunction(DeprecatedFunc) && (DeprecatedFunc != InFunc || FuncName.Equals(FuncPythonName)))
+			{
+				FuncNamesIt.RemoveCurrent();
+				continue;
+			}
+		}
 	}
 
 	return FuncNames;
@@ -3124,19 +3302,24 @@ TArray<TTuple<FSoftObjectPath, FString>> GetDeprecatedPropertyPythonNames(const 
 	check(PropOwner);
 
 	TArray<TTuple<FSoftObjectPath, FString>> PropNames = GetDeprecatedFieldPythonNamesImpl(InProp, ScriptNameMetaDataKey);
-	for (auto PropNamesIt = PropNames.CreateIterator(); PropNamesIt; ++PropNamesIt)
+	if (PropNames.Num() > 0)
 	{
-		FString& PropName = PropNamesIt->Value;
+		const FString PropPythonName = GetPropertyPythonName(InProp);
+		for (auto PropNamesIt = PropNames.CreateIterator(); PropNamesIt; ++PropNamesIt)
+		{
+			FString& PropName = PropNamesIt->Value;
 
-		// Remove any deprecated names that clash with an existing Python exposed property
-		const FProperty* DeprecatedProp = PropOwner->FindPropertyByName(*PropName);
-		if (DeprecatedProp && ShouldExportProperty(DeprecatedProp))
-	{
-			PropNamesIt.RemoveCurrent();
-			continue;
-	}
-
-		PropName = PythonizeName(PropName, EPythonizeNameCase::Lower);
+			// Remove any deprecated names that clash with an existing Python exposed property, 
+			// unless that property is ourself, and the Pythonized name is different
+			// This can happen when fixing case, eg LODs -> Lods producing lods rather than lo_ds
+			const FProperty* DeprecatedProp = PropOwner->FindPropertyByName(*PropName);
+			PropName = PythonizeName(PropName, EPythonizeNameCase::Lower);
+			if (DeprecatedProp && ShouldExportProperty(DeprecatedProp) && (DeprecatedProp != InProp || PropName.Equals(PropPythonName)))
+			{
+				PropNamesIt.RemoveCurrent();
+				continue;
+			}
+		}
 	}
 
 	return PropNames;

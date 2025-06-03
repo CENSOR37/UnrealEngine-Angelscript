@@ -96,13 +96,26 @@ public:
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
 	ELearningAgentsTrainingDevice Device = ELearningAgentsTrainingDevice::CPU;
 
-	/** If true, TensorBoard logs will be emitted to the intermediate directory. */
+	/**
+	 * If true, TensorBoard logs will be emitted to the intermediate directory.
+	 *
+	 * TensorBoard will only work if it is installed in Unreal Engine's python environment. This can be done by
+	 * enabling the "Tensorboard" plugin in your project.
+	 */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
 	bool bUseTensorboard = false;
 
 	/** If true, snapshots of the trained networks will be emitted to the intermediate directory. */
 	UPROPERTY(EditAnywhere, Category = "LearningAgents")
 	bool bSaveSnapshots = false;
+
+	/** If true, MLflow will be used for experiment tracking. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents")
+	bool bUseMLflow = false;
+
+	/** The URI of the MLflow Tracking Server to log to. */
+	UPROPERTY(EditAnywhere, Category = "LearningAgents")
+	FString MLflowTrackingUri = "";
 
 	TSharedRef<FJsonObject> AsJsonConfig() const;
 };
@@ -239,8 +252,9 @@ private:
 	UPROPERTY(VisibleAnywhere, Transient, Category = "LearningAgents")
 	bool bHasTrainingFailed = false;
 
-	TSharedRef<FJsonObject> CreateConfig(const FLearningAgentsImitationTrainerTrainingSettings& TrainingSettings) const;
-	void SendConfig(const TSharedRef<FJsonObject>& ConfigObject);
+	TSharedRef<FJsonObject> CreateDataConfig() const;
+	TSharedRef<FJsonObject> CreateTrainerConfig(const FLearningAgentsImitationTrainerTrainingSettings& TrainingSettings) const;
+	void SendConfigs(const TSharedRef<FJsonObject>& DataConfigObject, const TSharedRef<FJsonObject>& TrainerConfigObject);
 
 	void DoneTraining();
 

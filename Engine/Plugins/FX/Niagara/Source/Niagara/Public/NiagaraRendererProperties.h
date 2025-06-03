@@ -27,6 +27,10 @@ struct FNiagaraDataSetCompiledData;
 struct FSlateBrush;
 struct FStaticParameterSet;
 struct FStreamingRenderAssetPrimitiveInfo;
+enum EMaterialUsage : int;
+enum EMaterialDomain : int;
+
+#define WITH_NIAGARA_RENDERER_DEBUGDRAW	WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
 // Helper class for GUI error handling
@@ -232,6 +236,9 @@ struct FNiagaraRendererMaterialStaticBoolParameter
 
 	UPROPERTY(EditAnywhere, Category = "Material")
 	FName StaticVariableName;
+
+	UPROPERTY()
+	TOptional<bool> StaticValue;
 };
 
 
@@ -340,7 +347,6 @@ public:
 	virtual void CollectPSOPrecacheData(const FNiagaraEmitterInstance* InEmitter, FPSOPrecacheParamsList& OutParams) const {};
 
 #if WITH_EDITORONLY_DATA
-
 	NIAGARA_API virtual bool IsSupportedVariableForBinding(const FNiagaraVariableBase& InSourceForBinding, const FName& InTargetBindingName) const;
 
 	/** Internal handling of any emitter variable renames. Note that this doesn't modify the renderer, the caller will need to do that if it is desired.*/
@@ -366,10 +372,17 @@ public:
 		return CastChecked<UNiagaraRendererProperties>(Super::StaticDuplicateWithNewMergeIdInternal(InOuter));
 	}
 
-	NIAGARA_API virtual void GetRendererWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const PURE_VIRTUAL(UNiagaraRendererProperties::GetRendererWidgets, );
+	NIAGARA_API void CreateDefaultRendererWidget(TArray<TSharedPtr<SWidget>>& OutWidgets) const;
+	NIAGARA_API void CreateRendererWidgetsForAssets(TConstArrayView<UObject*> InAssets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool, TArray<TSharedPtr<SWidget>>& OutWidgets) const;
+	NIAGARA_API void CreateRendererWidgetsForAssets(TConstArrayView<UMaterialInterface*> InMaterials, TSharedPtr<FAssetThumbnailPool> InThumbnailPool, TArray<TSharedPtr<SWidget>>& OutWidgets) const;
+
+	NIAGARA_API virtual void GetRendererWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const;
 	NIAGARA_API virtual void GetRendererTooltipWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const PURE_VIRTUAL(UNiagaraRendererProperties::GetRendererTooltipWidgets, );
 	virtual void GetRendererFeedback(const FVersionedNiagaraEmitter& InEmitter, TArray<FText>& OutErrors, TArray<FText>& OutWarnings, TArray<FText>& OutInfo) const {}
 	NIAGARA_API virtual void GetRendererFeedback(const FVersionedNiagaraEmitter& InEmitter, TArray<FNiagaraRendererFeedback>& OutErrors, TArray<FNiagaraRendererFeedback>& OutWarnings, TArray<FNiagaraRendererFeedback>& OutInfo) const;
+
+	void GetMaterialUsageFeedback(EMaterialUsage Usage, TConstArrayView<EMaterialDomain> InvalidMaterialDomains, TArray<FNiagaraRendererFeedback>& OutFeedback) const;
+	void GetMaterialUsageFeedback(EMaterialUsage Usage, TArray<FNiagaraRendererFeedback>& OutFeedback) const;
 
 	// The icon to display in the niagara stack widget under the renderer section
 	NIAGARA_API virtual const FSlateBrush* GetStackIcon() const;
@@ -378,9 +391,13 @@ public:
 	NIAGARA_API virtual FText GetWidgetDisplayName() const;
 #endif // WITH_EDITORONLY_DATA
 
-#if WITH_EDITOR
-	NIAGARA_API FOnPropertiesChanged& OnPropertiesChanged();
+#if WITH_NIAGARA_RENDERER_DEBUGDRAW
+	NIAGARA_API virtual bool SupportsDebugDraw() const;
+	NIAGARA_API virtual TOptional<FText> GetDebugDrawTooltip() const;
+	NIAGARA_API virtual bool IsDebugDrawEnabled() const;
+	NIAGARA_API virtual void SetDebugDrawEnabled(bool bInEnabled);
 #endif
+
 	virtual ENiagaraRendererSourceDataMode GetCurrentSourceMode() const {	return ENiagaraRendererSourceDataMode::Particles;}
 
 	NIAGARA_API virtual bool GetIsActive() const;
@@ -472,6 +489,10 @@ protected:
 	NIAGARA_API int32 GetDynamicParameterCombinedChannelMask(FName Parameter0Name, FName Parameter1Name, FName Parameter2Name, FName Parameter3Name) const;
 #endif
 
+#if WITH_EDITORONLY_DATA
+	UPROPERTY()
+	bool bDebugDrawEnabled = false;
+#endif
 #if WITH_EDITOR
 	FOnPropertiesChanged OnPropertiesChangedDelegate;
 #endif

@@ -321,32 +321,6 @@ namespace EpicGames.UHT.Tokenizer
 		}
 
 		/// <summary>
-		/// Read tokens until the delegate return false.  The terminating token is not consumed.
-		/// </summary>
-		/// <param name="tokenReader">Token reader</param>
-		/// <param name="untilDelegate">Invoked with each read token.  Return true to continue tokenizing or false to terminate.</param>
-		/// <returns>Token reader</returns>
-		public static IUhtTokenReader While(this IUhtTokenReader tokenReader, UhtTokensUntilDelegate untilDelegate)
-		{
-			while (true)
-			{
-				if (tokenReader.IsEOF)
-				{
-					throw new UhtTokenException(tokenReader, tokenReader.GetToken(), null, null);
-				}
-				ref UhtToken token = ref tokenReader.PeekToken();
-				if (untilDelegate(ref token))
-				{
-					tokenReader.ConsumeToken();
-				}
-				else
-				{
-					return tokenReader;
-				}
-			}
-		}
-
-		/// <summary>
 		/// Consume tokens until one of the strings are found.  Terminating token will not be consumed.
 		/// </summary>
 		/// <param name="tokenReader">Token reader</param>
@@ -386,6 +360,24 @@ namespace EpicGames.UHT.Tokenizer
 					break;
 				}
 				tokenReader.ConsumeToken();
+			}
+			return tokenReader;
+		}
+
+		/// <summary>
+		/// Throw an exception if the given symbol is found in the token stream
+		/// </summary>
+		/// <param name="tokenReader">Token reader</param>
+		/// <param name="candidate">Symbol or identifier to match</param>
+		/// <param name="message">Message thrown if found</param>
+		/// <returns>Token reader</returns>
+		/// <exception cref="UhtException"></exception>
+		public static IUhtTokenReader ExceptionIf(this IUhtTokenReader tokenReader, string candidate, string message)
+		{
+			UhtToken token = tokenReader.PeekToken();
+			if ((token.IsIdentifier() || token.IsSymbol()) && token.IsValue(candidate))
+			{
+				throw new UhtException(tokenReader, message);
 			}
 			return tokenReader;
 		}

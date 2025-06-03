@@ -8,8 +8,9 @@ public class UbaTest : ModuleRules
 	public UbaTest(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PrivatePCHHeaderFile = "../Core/Public/UbaCorePch.h";
+		IWYUSupport = IWYUSupport.None;
 
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"UbaCommon",

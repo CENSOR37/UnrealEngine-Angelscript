@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "AudioMixerBuffer.h"
 #include "AudioMixerSourceManager.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 
 namespace Audio
 {
@@ -96,6 +97,10 @@ namespace Audio
 #if ENABLE_AUDIO_DEBUG
 		void UpdateCPUCoreUtilization();
 #endif // ENABLE_AUDIO_DEBUG
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 		/** Computes the mono-channel map. */
 		bool ComputeMonoChannelMap(Audio::FAlignedFloatBuffer& OutChannelMap);
@@ -198,4 +203,16 @@ namespace Audio
 		uint32 bSendingAudioToBuses : 1;
 		uint32 bPrevAllowedSpatializationSetting : 1;
 	};
+}
+
+inline const TCHAR* LexToString(const Audio::EMixerSourceInitializationState State)
+{
+	switch(State)
+	{
+	case Audio::EMixerSourceInitializationState::Initialized: return TEXT("Initialized");
+	case Audio::EMixerSourceInitializationState::NotInitialized: return TEXT("NotInitialized");
+	case Audio::EMixerSourceInitializationState::Initializing: return TEXT("Initializing");
+	default: break;
+	}
+	return TEXT("Unknown");
 }

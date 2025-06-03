@@ -17,13 +17,15 @@
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/SBoxPanel.h"
 
+#define UE_API DOCUMENTATION_API
+
 class IDocumentationPage;
 class SBox;
 class SVerticalBox;
 class SWidget;
 struct FGeometry;
 
-class DOCUMENTATION_API SDocumentationToolTip : public SCompoundWidget
+class SDocumentationToolTip : public SCompoundWidget
 {
 
 public:
@@ -39,6 +41,8 @@ public:
 		, _AddDocumentation( true )
 		, _DocumentationMargin(0)
 		, _OverrideExtendedToolTipContent(nullptr)
+		, _OverridePromptContent(nullptr)
+		, _AlwaysExpandTooltip(false)
 		, _Content()
 		{}
 
@@ -77,6 +81,12 @@ public:
 		/** Extended ToolTip to use when Ctrl + Alt is pressed instead of loading it from the Documentation */
 		SLATE_ARGUMENT(TSharedPtr<SWidget>, OverrideExtendedToolTipContent)
 
+		/** Custom widget to prompt users to hit Ctrl + Alt, if needed to fit with the design of custom content overrides */
+		SLATE_ARGUMENT(TSharedPtr<SWidget>, OverridePromptContent)
+
+		/** If true it will keep the tooltip expanded without the need of the Ctrl + Alt to expand it */
+		SLATE_ATTRIBUTE(bool, AlwaysExpandTooltip)
+
 		/** Arbitrary content to be displayed in the tool tip; overrides any text that may be set. */
 		SLATE_DEFAULT_SLOT( FArguments, Content )
 
@@ -87,11 +97,11 @@ public:
 	 *
 	 * @param	InArgs	The declaration data for this widget
 	 */
-	void Construct( const FArguments& InArgs );
+	UE_API void Construct( const FArguments& InArgs );
 
-	void Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime );
+	UE_API void Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime );
 
-	bool IsInteractive() const;
+	UE_API bool IsInteractive() const;
 
 	virtual const FText& GetTextTooltip() const
 	{
@@ -104,28 +114,29 @@ public:
 	 *
 	 * @param	VerticalBox	The vertical box to add it to
 	 */
-	void AddDocumentation(TSharedPtr< SVerticalBox > VerticalBox);
+	UE_API void AddDocumentation(TSharedPtr< SVerticalBox > VerticalBox);
 
-	virtual FVector2D ComputeDesiredSize(float LayoutScaleMultiplier) const override;
+	UE_API virtual FVector2D ComputeDesiredSize(float LayoutScaleMultiplier) const override;
 
 private:
 
-	EVisibility GetOverriddenFullToolTipVisibility() const;
+	UE_API EVisibility GetOverriddenFullToolTipVisibility() const;
 
-	void ConstructSimpleTipContent();
+	UE_API void ConstructSimpleTipContent();
 
-	void ConstructFullTipContent();
+	UE_API void ConstructFullTipContent();
 
-	FReply ReloadDocumentation();
+	UE_API FReply ReloadDocumentation();
 
-	void CreateExcerpt( FString FileSource, FString ExcerptName );
+	UE_API void CreateExcerpt( FString FileSource, FString ExcerptName );
 
-	EVisibility GetFullTipVisibility() const;
-	EVisibility GetPromptVisibility() const;
-	EVisibility GetControlVisibility() const;
-	EVisibility GetShortcutVisibility() const;
-	const FSlateBrush* GetSimpleTipBorderStyle() const;
+	UE_API EVisibility GetPromptVisibility() const;
+	UE_API EVisibility GetFullTipVisibility() const;
+	UE_API FOptionalSize GetPromptHeight() const;
+	UE_API EVisibility GetControlVisibility() const;
+	UE_API EVisibility GetShortcutVisibility() const;
 
+	UE_API bool ShouldAlwaysExpand() const;
 private:
 
 	/** Text block widget */
@@ -133,6 +144,7 @@ private:
 	TAttribute< FText > Shortcut;
 	TSharedPtr< SWidget > OverrideContent;
 	TSharedPtr< SWidget > OverrideFullTooltipContent;
+	TSharedPtr< SWidget > OverridePromptContent;
 	FTextBlockStyle StyleInfo;
 	FTextBlockStyle SubduedStyleInfo;
 	FTextBlockStyle HyperlinkTextStyleInfo;
@@ -147,11 +159,13 @@ private:
 	/** Content widget */
 	TSharedPtr< SBox > WidgetContent;
 
-	TSharedPtr< SWidget > SimpleTipContent;
+	TSharedPtr< SBox > SimpleTipContent;
 	bool IsDisplayingDocumentationLink;
 
 	TSharedPtr< SBox > FullTipContent;
-	TSharedPtr< SHorizontalBox > DocumentationControlBox;
+	TSharedPtr< SBox > PromptContent;
+	TSharedPtr< SBox > DocumentationControlBox;
+	TSharedPtr< SHorizontalBox > DocumentationControls;
 
 	TSharedPtr< IDocumentationPage > DocumentationPage;
 	bool IsShowingFullTip;
@@ -159,12 +173,12 @@ private:
 	bool bAddDocumentation;
 	FMargin DocumentationMargin;
 
-	FVector2D LastDesiredSize;
-	bool bIsInTransition;
 	double TransitionStartTime;
 	float TransitionLength;
-	float TransitionPercentage;
-	FVector2D TransitionStartSize;
 
 	bool bFullTipContentIsReady;
+	bool bIsPromptVisible;
+	TAttribute< bool > AlwaysExpandTooltip;
 };
+
+#undef UE_API

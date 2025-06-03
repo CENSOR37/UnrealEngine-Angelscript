@@ -6,10 +6,13 @@
 #include "Templates/SubclassOf.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
-class IEditorDataStorageProvider;
 class UScriptStruct;
 
-namespace UE::Editor::DataStorage::Queries
+namespace UE::Editor::DataStorage
+{
+	class ICoreProvider;
+
+namespace Queries
 {
 	struct FColumnBase
 	{
@@ -42,21 +45,21 @@ namespace UE::Editor::DataStorage::Queries
 	class IQueryConditionCompileContext 
 	{
 	public:
-		TYPEDELEMENTFRAMEWORK_API virtual ~IQueryConditionCompileContext() = default;
-		TYPEDELEMENTFRAMEWORK_API virtual const UScriptStruct* GenerateDynamicColumn(const FDynamicColumnDescription&) const = 0;
+		virtual ~IQueryConditionCompileContext() = default;
+		virtual const UScriptStruct* GenerateDynamicColumn(const FDynamicColumnDescription&) const = 0;
 	};
 
 	/*
-	 * Specialized compile context that accepts an IEditorDataStorageProvider
+	 * Specialized compile context that accepts an ICoreProvider
 	 */
 	class FEditorStorageQueryConditionCompileContext : public IQueryConditionCompileContext 
 	{
 	public:
-		TYPEDELEMENTFRAMEWORK_API explicit FEditorStorageQueryConditionCompileContext(IEditorDataStorageProvider* InDataStorage);
+		TYPEDELEMENTFRAMEWORK_API explicit FEditorStorageQueryConditionCompileContext(ICoreProvider* InDataStorage);
 		TYPEDELEMENTFRAMEWORK_API virtual const UScriptStruct* GenerateDynamicColumn(const FDynamicColumnDescription& Description) const override;
 		
 	private:
-		IEditorDataStorageProvider* DataStorage;
+		ICoreProvider* DataStorage;
 	};
 
 
@@ -126,8 +129,13 @@ namespace UE::Editor::DataStorage::Queries
 		TYPEDELEMENTFRAMEWORK_API TConstArrayView<TWeakObjectPtr<const UScriptStruct>> GetColumns() const;
 		/** Whether or not there are any columns registered for operation.*/
 		TYPEDELEMENTFRAMEWORK_API bool IsEmpty() const;
+		/** Whether the conditions contain any columns that are dynamic templates. */
+		TYPEDELEMENTFRAMEWORK_API bool UsesDynamicTemplates() const;
 
 	private:
+		template<typename AvailableColumnType, typename ProjectionFunction>
+		bool VerifyWithDynamicColumn(TConstArrayView<AvailableColumnType> AvailableColumns, uint64& OutMatches, ProjectionFunction Projection) const;
+		
 		void AppendName(FString& Output, TWeakObjectPtr<const UScriptStruct> TypeInfo) const;
 
 		bool EntersScopeNext(uint8_t Index) const;
@@ -154,11 +162,20 @@ namespace UE::Editor::DataStorage::Queries
 			ScopeOpen,
 			ScopeClose
 		};
+
+		enum class EColumnFlags : uint8_t
+		{
+			DynamicColumnTemplate = 1 << 0
+		};
+		FRIEND_ENUM_CLASS_FLAGS(EColumnFlags);
+		
 		using ColumnArray = TWeakObjectPtr<const UScriptStruct>[MaxColumnCount];
 		using TokenArray = Token[MaxTokenCount];
 		using IdentifierArray = TArray<FName, TInlineAllocator<MaxColumnCount>>;
+		using ColumnFlagArray = TArray<EColumnFlags, TInlineAllocator<MaxColumnCount>>;
 
 		ColumnArray Columns{ nullptr };
+		ColumnFlagArray ColumnFlags;
 		TokenArray Tokens{ Token::None };
 		IdentifierArray Identifiers;
 		uint8_t ColumnCount = 0;
@@ -175,4 +192,6 @@ namespace UE::Editor::DataStorage::Queries
 	TYPEDELEMENTFRAMEWORK_API FConditions operator||(const FConditions& Lhs, const FConditions& Rhs);
 	TYPEDELEMENTFRAMEWORK_API FConditions operator||(FColumnBase Lhs, FColumnBase Rhs);
 	TYPEDELEMENTFRAMEWORK_API FConditions operator||(FColumnBase Lhs, const FConditions& Rhs);
-} // namespace UE::Editor::DataStorage::Queries
+} // namespace Queries
+} // namespace UE::Editor::DataStorage
+

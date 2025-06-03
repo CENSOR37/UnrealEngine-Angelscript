@@ -6,6 +6,7 @@
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/AnimTrace.h"
 #include "GameFramework/Pawn.h"
 #include "Animation/AnimStats.h"
 #include "UObject/Package.h"
@@ -100,7 +101,7 @@ static FAutoConsoleVariableRef CVarRK4SpringInterpolatorMaxIter(TEXT("p.RK4Sprin
 
 namespace MontageCVars
 {
-	static bool bEarlyOutMontageWhenUninitialized = true;
+	bool bEarlyOutMontageWhenUninitialized = true;
 	static FAutoConsoleVariableRef CVarEarlyOutMontageWhenUninitialized(
 		TEXT("a.Montage.EarlyOutMontageWhenUninitialized"),
 		bEarlyOutMontageWhenUninitialized,
@@ -331,7 +332,10 @@ void UAnimInstance::UninitializeAnimation()
 	
 	NativeUninitializeAnimation();
 
-	GetProxyOnGameThread<FAnimInstanceProxy>().Uninitialize(this);
+	if (AnimInstanceProxy != nullptr)
+	{
+		GetProxyOnGameThread<FAnimInstanceProxy>().Uninitialize(this);
+	}
 
 	StopAllMontages(0.f);
 
@@ -551,7 +555,7 @@ void UAnimInstance::UpdateAnimation(float DeltaSeconds, bool bNeedsValidRootMoti
 				A side effect of this, is that we're stopping all state notifies in the graph, until ticking resumes.
 				This should be fine. But if it is ever a problem, we should keep two versions of them. One for montages and one for the graph.
 			*/
-			NotifyQueue.Reset(GetSkelMeshComponent());
+			ClearQueuedAnimEvents(true);
 
 			/** 
 				Reset UpdateCounter(), this will force Update to occur if Eval is triggered without an Update.
@@ -673,9 +677,8 @@ void UAnimInstance::PreUpdateAnimation(float DeltaSeconds)
 
 	bNeedsUpdate = true;
 
-	GetProxyOnGameThread<FAnimInstanceProxy>().UpdateActiveAnimNotifiesSinceLastTick(NotifyQueue);
-	
-	NotifyQueue.Reset(GetSkelMeshComponent());
+	ClearQueuedAnimEvents(true);
+
 	RootMotionBlendQueue.Reset();
 
 	GetProxyOnGameThread<FAnimInstanceProxy>().PreUpdate(this, DeltaSeconds);
@@ -804,6 +807,24 @@ void UAnimInstance::DispatchQueuedAnimEvents()
 	}
 }
 
+void UAnimInstance::ClearQueuedAnimEvents(bool bShouldUpdateActiveAnimNotifiesSinceLastTick)
+{
+	FAnimInstanceProxy& Proxy = GetProxyOnGameThread<FAnimInstanceProxy>();
+	
+	if (bShouldUpdateActiveAnimNotifiesSinceLastTick)
+	{
+		// Before clearing notify queue we need to ensure we record the notifies that were triggered last tick.
+		Proxy.UpdateActiveAnimNotifiesSinceLastTick(NotifyQueue);
+	}
+	else
+	{
+		// In the case this function is manually called multiple times a tick, we need to ensure we keep track of previous anim notifies properly.
+		Proxy.ActiveAnimNotifiesSinceLastTick.Append(NotifyQueue.AnimNotifies);
+	}
+	
+	NotifyQueue.Reset(GetSkelMeshComponent());
+}
+
 void UAnimInstance::ParallelUpdateAnimation()
 {
 	GetProxyOnAnyThread<FAnimInstanceProxy>().UpdateAnimation();
@@ -838,6 +859,11 @@ bool UAnimInstance::NeedsImmediateUpdate(float DeltaSeconds, bool bNeedsValidRoo
 bool UAnimInstance::NeedsUpdate() const
 {
 	return bNeedsUpdate;
+}
+
+bool UAnimInstance::IsInitialized() const
+{
+	return !bUninitialized;
 }
 
 void UAnimInstance::PreEvaluateAnimation()
@@ -1409,9 +1435,14 @@ void UAnimInstance::RecalcRequiredCurves(const FCurveEvaluationOption& CurveEval
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-USkeletalMeshComponent* UAnimInstance::GetSkelMeshComponent() const
+USkeletalMeshComponent* UAnimInstance::GetSkelMeshComponentChecked() const
 {
 	return CastChecked<USkeletalMeshComponent>(GetOuter());
+}
+
+USkeletalMeshComponent* UAnimInstance::GetSkelMeshComponentUnchecked() const
+{
+	return Cast<USkeletalMeshComponent>(GetOuter());
 }
 
 void UAnimInstance::Serialize(FArchive& Ar)
@@ -1910,7 +1941,7 @@ void UAnimInstance::Montage_Advance(float DeltaSeconds)
 		FAnimMontageInstance* const MontageInstance = MontageInstances[InstanceIndex];
 		// should never be NULL
 		ensure(MontageInstance);
-		if (MontageInstance && MontageInstance->IsValid())
+		if (MontageInstance && IsValid(MontageInstance->Montage))
 		{
 			bool const bUsingBlendedRootMotion = (RootMotionMode == ERootMotionMode::RootMotionFromEverything);
 			bool const bNoRootMotionExtraction = (RootMotionMode == ERootMotionMode::NoRootMotionExtraction);
@@ -2007,11 +2038,35 @@ void UAnimInstance::ConditionalFlushCompletedMontages()
 						// Need this to trigger Montage ended events.
 						MontageInstance->Terminate();
 
-						// Make sure we've cleared our references before deleting memory. Terminate might miss this call.
-						ClearMontageInstanceReferences(*MontageInstance);
-						delete MontageInstance;
-						MontageInstances.RemoveAt(InstanceIndex);
+						// UninitializeAnimation() empties the MontagesInstances array thus we need to exit early.
+						if (bUninitialized && MontageCVars::bEarlyOutMontageWhenUninitialized)
+						{
+							return;
+						}
 					}	
+				}
+			}
+
+			// After triggering the Montage Blend Out Events, it's now safe to delete invalid Montage Instances.
+			// And dispatch 'OnAllMontageInstancesEnded'
+			for (int32 InstanceIndex = 0; InstanceIndex < MontageInstances.Num(); InstanceIndex++)
+			{
+				// Should never be null
+				FAnimMontageInstance* MontageInstance = MontageInstances[InstanceIndex];
+				ensure(MontageInstance);
+				if (MontageInstance && !MontageInstance->IsValid())
+				{
+					// Make sure we've cleared our references before deleting memory
+					ClearMontageInstanceReferences(*MontageInstance);
+					
+					delete MontageInstance;
+					MontageInstances.RemoveAt(InstanceIndex);
+					--InstanceIndex;
+
+					if (MontageInstances.Num() == 0)
+					{
+						OnAllMontageInstancesEnded.Broadcast();
+					}
 				}
 			}
 		}
@@ -2085,6 +2140,18 @@ void UAnimInstance::QueueMontageEndedEvent(const FQueuedMontageEndedEvent& Monta
 	}
 }
 
+void UAnimInstance::QueueMontageSectionChangedEvent(const FQueuedMontageSectionChangedEvent& MontageSectionChangedEvent)
+{
+	if (bQueueMontageEvents)
+	{
+		QueuedMontageSectionChangedEvents.Add(MontageSectionChangedEvent);
+	}
+	else
+	{
+		TriggerMontageSectionChangedEvent(MontageSectionChangedEvent);
+	}
+}
+
 void UAnimInstance::TriggerMontageEndedEvent(const FQueuedMontageEndedEvent& MontageEndedEvent)
 {
 	// Send end notifications for anim notify state when we are stopped
@@ -2143,6 +2210,12 @@ void UAnimInstance::TriggerMontageEndedEvent(const FQueuedMontageEndedEvent& Mon
 	OnMontageEnded.Broadcast(MontageEndedEvent.Montage, MontageEndedEvent.bInterrupted);
 }
 
+void UAnimInstance::TriggerMontageSectionChangedEvent(const FQueuedMontageSectionChangedEvent& MontageSectionChangedEvent)
+{
+	MontageSectionChangedEvent.Delegate.ExecuteIfBound(MontageSectionChangedEvent.Montage, MontageSectionChangedEvent.SectionName, MontageSectionChangedEvent.bLooped);
+	OnMontageSectionChanged.Broadcast(MontageSectionChangedEvent.Montage, MontageSectionChangedEvent.SectionName, MontageSectionChangedEvent.bLooped);
+}
+
 void UAnimInstance::TriggerQueuedMontageEvents()
 {
 	// We don't need to queue montage events anymore.
@@ -2167,6 +2240,15 @@ void UAnimInstance::TriggerQueuedMontageEvents()
 		QueuedMontageBlendedInEvents.Reset();
 	}
 
+	if (QueuedMontageSectionChangedEvents.Num() > 0)
+	{
+		for (const FQueuedMontageSectionChangedEvent& MontageSectionChangedEvent : QueuedMontageSectionChangedEvents)
+		{
+			TriggerMontageSectionChangedEvent(MontageSectionChangedEvent);
+		}
+		QueuedMontageSectionChangedEvents.Reset();
+	}
+	
 	if (QueuedMontageEndedEvents.Num() > 0)
 	{
 		for (const FQueuedMontageEndedEvent& MontageEndedEvent : QueuedMontageEndedEvents)
@@ -2334,6 +2416,12 @@ float UAnimInstance::Montage_PlayInternal(UAnimMontage* MontageToPlay, const FMo
 				if (ActiveRootMotionMontageInstance)
 				{
 					ActiveRootMotionMontageInstance->Stop(BlendInSettings);
+					
+					// Early out since we might have called UninitializeAnimation() when trigger montage blending out events above.
+					if (bUninitialized && MontageCVars::bEarlyOutMontageWhenUninitialized)
+					{
+						return 0.0f;
+					}
 				}
 			}
 
@@ -2423,6 +2511,12 @@ void UAnimInstance::Montage_StopInternal(TFunctionRef<FMontageBlendSettings(cons
 			if (MontageInstance && MontageInstance->IsActive())
 			{
 				MontageInstance->Stop(AlphaBlendSelectorFunction(MontageInstance));
+				
+				// UninitializeAnimation() empties the MontagesInstances array thus we need to exit early.
+				if (bUninitialized && MontageCVars::bEarlyOutMontageWhenUninitialized)
+				{
+					return;
+				}
 			}
 		}
 	}
@@ -2848,6 +2942,56 @@ FOnMontageBlendingOutStarted* UAnimInstance::Montage_GetBlendingOutDelegate(UAni
 	return NULL;
 }
 
+void UAnimInstance::Montage_SetSectionChangedDelegate(FOnMontageSectionChanged& InOnMontageSectionChanged, UAnimMontage* Montage)
+{
+	if (Montage)
+	{
+		FAnimMontageInstance* MontageInstance = GetActiveInstanceForMontage(Montage);
+		if (MontageInstance)
+		{
+			MontageInstance->OnMontageSectionChanged = InOnMontageSectionChanged;
+		}
+	}
+	else
+	{
+		// If no Montage reference, do it on all active ones.
+		for (int32 InstanceIndex = 0; InstanceIndex < MontageInstances.Num(); InstanceIndex++)
+		{
+			FAnimMontageInstance* MontageInstance = MontageInstances[InstanceIndex];
+			if (MontageInstance && MontageInstance->IsActive())
+			{
+				MontageInstance->OnMontageSectionChanged = InOnMontageSectionChanged;
+			}
+		}
+	}
+}
+
+FOnMontageSectionChanged* UAnimInstance::Montage_GetSectionChangedDelegate(UAnimMontage* Montage)
+{
+	if (Montage)
+	{
+		FAnimMontageInstance* MontageInstance = GetActiveInstanceForMontage(Montage);
+		if (MontageInstance)
+		{
+			return &MontageInstance->OnMontageSectionChanged;
+		}
+	}
+	else
+	{
+		// If no Montage reference, use first active one found.
+		for (int32 InstanceIndex = 0; InstanceIndex < MontageInstances.Num(); InstanceIndex++)
+		{
+			FAnimMontageInstance* MontageInstance = MontageInstances[InstanceIndex];
+			if (MontageInstance && MontageInstance->IsActive())
+			{
+				return &MontageInstance->OnMontageSectionChanged;
+			}
+		}
+	}
+
+	return NULL;
+}
+
 void UAnimInstance::Montage_SetPosition(const UAnimMontage* Montage, float NewPosition)
 {
 	if (Montage)
@@ -3110,6 +3254,12 @@ void UAnimInstance::StopAllMontages(float BlendOut)
 	for (int32 Index = MontageInstances.Num() - 1; Index >= 0; Index--)
 	{
 		MontageInstances[Index]->Stop(FAlphaBlend(BlendOut), true);
+
+		// UninitializeAnimation() empties the MontagesInstances array thus we need to exit early.
+		if (bUninitialized && MontageCVars::bEarlyOutMontageWhenUninitialized)
+		{
+			return;
+		}
 	}
 }
 
@@ -3265,6 +3415,13 @@ void UAnimInstance::PerformLinkedLayerOverlayOperation(TSubclassOf<UAnimInstance
 	if (IAnimClassInterface* AnimBlueprintClass = IAnimClassInterface::GetFromClass(GetClass()))
 	{
 		UClass* NewClass = InClass.Get();
+		if (NewClass && IAnimClassInterface::GetFromClass(NewClass) == nullptr)
+		{
+			// Invalid layer class (i.e passing in a native C++ class instead of an animation blueprint)
+			UE_LOG(LogAnimation, Warning, TEXT("Performing linked layer operations with an invalid layer class: %s"), *NewClass->GetName());
+			return;
+		}
+
 		USkeletalMeshComponent* MeshComp = GetSkelMeshComponent();
 
 		MeshComp->ForEachAnimInstance([](UAnimInstance* InInstance)
@@ -3945,6 +4102,11 @@ void UAnimInstance::AddReferencedObjects(UObject* InThis, FReferenceCollector& C
 		Collector.AddReferencedObject(This->QueuedMontageEndedEvents[I].Montage);
 	}
 
+	for (int32 I = 0; I < This->QueuedMontageSectionChangedEvents.Num(); ++I)
+	{
+		Collector.AddReferencedObject(This->QueuedMontageSectionChangedEvents[I].Montage);
+	}
+	
 	if (This->AnimInstanceProxy)
 	{
 		This->AnimInstanceProxy->AddReferencedObjects(This, Collector);
@@ -4126,6 +4288,11 @@ bool UAnimInstance::CheckOnInstanceAndMainInstance(TFunctionRef<bool (FAnimInsta
 		return ProxyLambdaFunc(MainInstanceProxy);
 	}
 	return false;
+}
+
+uint32 UAnimInstance::GetLastMontageFlushFrame() const
+{
+	return LastMontageFlushFrame;
 }
 
 bool UAnimInstance::WasAnimNotifyStateActiveInAnyState(TSubclassOf<UAnimNotifyState> AnimNotifyStateType)

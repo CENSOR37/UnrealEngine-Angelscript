@@ -43,6 +43,7 @@
 #include "IPersonaToolkit.h"
 #include "Interfaces/Interface_BoneReferenceSkeletonProvider.h"
 #include "IPropertyAccessEditor.h"
+#include "IPropertyUtilities.h"
 #include "Algo/Accumulate.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Widgets/Input/SEditableTextBox.h"
@@ -117,7 +118,7 @@ void FAnimGraphNodeDetails::CustomizeDetails(class IDetailLayoutBuilder& DetailB
 	}
 
 	// In the case of property row generators, we dont have a details view, so we can skip this work
-	if(DetailBuilder.GetDetailsView() == nullptr)
+	if(DetailBuilder.GetDetailsViewSharedPtr() == nullptr)
 	{
 		return;
 	}
@@ -512,6 +513,10 @@ void FBoneReferenceCustomization::CustomizeHeader( TSharedRef<IPropertyHandle> S
 	
 	BoneNameProperty = FindStructMemberProperty(StructProperty, GET_MEMBER_NAME_CHECKED(FBoneReference, BoneName));
 	check(BoneNameProperty->IsValidHandle());
+
+	// record selected objects in case they are needed to find the skeleton
+	IPropertyUtilities* PropertyUtility = StructCustomizationUtils.GetPropertyUtilities().Get();
+	SelectedObjects = PropertyUtility->GetSelectedObjects();
 	
 	HeaderRow
 	.NameContent()
@@ -530,6 +535,7 @@ void FBoneReferenceCustomization::CustomizeHeader( TSharedRef<IPropertyHandle> S
 		+ SWidgetSwitcher::Slot()
 		[
 			SNew(SBoneSelectionWidget)
+			.bShowNone(true)
 			.ToolTipText(StructPropertyHandle->GetToolTipText())
 			.OnBoneSelectionChanged(this, &FBoneReferenceCustomization::OnBoneSelectionChanged)
 			.OnGetSelectedBone(this, &FBoneReferenceCustomization::GetSelectedBone)
@@ -559,6 +565,15 @@ USkeleton* FBoneReferenceCustomization::GetSkeleton() const
 {
 	TArray<UObject*> Objects;
 	StructProperty->GetOuterObjects(Objects);
+
+	// optionally add selected objects which may manage the skeleton provider
+	if (Objects.IsEmpty())
+	{
+		for (const TWeakObjectPtr<UObject>& SelectedObject : SelectedObjects)
+		{
+			Objects.Add(SelectedObject.Get());
+		}
+	}
 
 	auto FindSkeletonForObject = [this](UObject* InObject) -> USkeleton* 
 	{
@@ -713,6 +728,7 @@ void FBoneSocketTargetCustomization::CustomizeHeader(TSharedRef<IPropertyHandle>
 			SNew(SBoneSelectionWidget)
 			.ToolTipText(StructPropertyHandle->GetToolTipText())
 			.bShowSocket(true)
+			.bShowNone(true)
 			.OnBoneSelectionChanged(this, &FBoneSocketTargetCustomization::OnBoneSelectionChanged)
 			.OnGetSelectedBone(this, &FBoneSocketTargetCustomization::GetSelectedBone)
 			.OnGetReferenceSkeleton(this, &FBoneReferenceCustomization::GetReferenceSkeleton)

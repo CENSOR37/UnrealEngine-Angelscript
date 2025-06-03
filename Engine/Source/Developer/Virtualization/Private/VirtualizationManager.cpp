@@ -5,7 +5,6 @@
 #include "AnalyticsEventAttribute.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
-#include "Logging/MessageLog.h"
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
@@ -23,7 +22,6 @@
 #include "VirtualizationUtilities.h"
 
 #define LOCTEXT_NAMESPACE "Virtualization"
-
 
 namespace UE::Virtualization
 {
@@ -414,16 +412,6 @@ TArray<FString> SanitizeFilePaths(TConstArrayView<FString> FilePaths)
 	return SanitizedPaths;
 }
 
-/** 
- * Utility to make 'StorageType ==  EStorageType::Cache' checks easier while EStorageType::Local continues to exist.
- * When the deprecated value is removed this can also be removed and code calling it can just check for EStorageType::Cache */
-bool IsCacheType(EStorageType StorageType)
-{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return StorageType == EStorageType::Local || StorageType ==  EStorageType::Cache;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
 /**
  * Profiling data allowing us to track how payloads are being push/pulled during the lifespan of the process. Note that as all backends are
  * created at the same time, we don't need to add locked when accessing the maps. In addition FCookStats is thread safe when adding hits/misses
@@ -543,7 +531,7 @@ FVirtualizationManager::FVirtualizationManager()
 	, bLazyInitConnections(false)
 	, bUseLegacyErrorHandling(true)
 	, bForceCachingOnPull(false)
-	, bPendingBackendConnections(false)
+	, bAllowBackendReconnection(true)
 {
 }
 
@@ -620,21 +608,15 @@ bool FVirtualizationManager::IsPushingEnabled(EStorageType StorageType) const
 
 	switch (StorageType)
 	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		case EStorageType::Local:
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		case EStorageType::Cache:
 			return !CacheStorageBackends.IsEmpty() && EnumHasAllFlags(CachingPolicy, ECachingPolicy::CacheOnPush);
-			break;
 
 		case EStorageType::Persistent:
 			return !PersistentStorageBackends.IsEmpty();
-			break;
 
 		default:
 			checkNoEntry();
 			return false;
-			break;
 	}
 }
 
@@ -690,7 +672,7 @@ bool FVirtualizationManager::PushData(TArrayView<FPushRequest> Requests, EStorag
 		return false;
 	}
 
-	FBackendArray& Backends = IsCacheType(StorageType) ? CacheStorageBackends : PersistentStorageBackends;
+	FBackendArray& Backends = StorageType == EStorageType::Cache ? CacheStorageBackends : PersistentStorageBackends;
 
 	if (Backends.IsEmpty())
 	{
@@ -748,8 +730,6 @@ bool FVirtualizationManager::PushData(TArrayView<FPushRequest> Requests, EStorag
 		return true;
 	}
 
-	EnsureBackendConnections();
-
 	FConditionalScopeLock _(&DebugValues.ForceSingleThreadedCS, DebugValues.bSingleThreaded);
 
 	// TODO: Note that all push operations are currently synchronous, probably 
@@ -761,9 +741,9 @@ bool FVirtualizationManager::PushData(TArrayView<FPushRequest> Requests, EStorag
 	
 	for (IVirtualizationBackend* Backend : Backends)
 	{
-		if (Backend->GetConnectionStatus() != IVirtualizationBackend::EConnectionStatus::Connected)
+		if (Backend->TryConnect(bAllowBackendReconnection) != IVirtualizationBackend::EConnectionStatus::Connected)
 		{
-			UE_LOG(LogVirtualization, Verbose, TEXT("Cannot push to backend '%s' as it is not connected"), *Backend->GetDebugName());
+			UE_LOG(LogVirtualization, Verbose, TEXT("Cannot push to backend  '%s' as it was unable to connect"), *Backend->GetDebugName());
 			continue;
 		}
 
@@ -808,7 +788,7 @@ bool FVirtualizationManager::PushData(TArrayView<FPushRequest> Requests, EStorag
 
 	// For local storage we consider the push to have failed only if ALL backends gave an error, if at least one backend succeeded then the operation succeeded.
 	// For persistent storage we require that all backends succeeded, so any errors will fail the push operation.
-	return IsCacheType(StorageType) ? ErrorCount < Backends.Num() : ErrorCount == 0;
+	return StorageType == EStorageType::Cache ? ErrorCount < Backends.Num() : ErrorCount == 0;
 }
 
 bool FVirtualizationManager::PullData(TArrayView<FPullRequest> Requests)
@@ -821,8 +801,6 @@ bool FVirtualizationManager::PullData(TArrayView<FPullRequest> Requests)
 		UE_LOG(LogVirtualization, Error, TEXT("Failed to pull payload(s) as there are no backends mounted!'"));
 		return false;
 	}
-
-	EnsureBackendConnections();
 
 	FConditionalScopeLock _(&DebugValues.ForceSingleThreadedCS, DebugValues.bSingleThreaded);
 
@@ -879,7 +857,7 @@ EQueryResult FVirtualizationManager::QueryPayloadStatuses(TArrayView<const FIoHa
 		OutStatuses[Index] = Ids[Index].IsZero() ? EPayloadStatus::Invalid : EPayloadStatus::NotFound;
 	}
 
-	FBackendArray& Backends = IsCacheType(StorageType) ? CacheStorageBackends : PersistentStorageBackends;
+	FBackendArray& Backends = StorageType == EStorageType::Cache ? CacheStorageBackends : PersistentStorageBackends;
 
 	TArray<int8> HitCount;
 	TArray<bool> Results;
@@ -887,16 +865,14 @@ EQueryResult FVirtualizationManager::QueryPayloadStatuses(TArrayView<const FIoHa
 	HitCount.SetNum(Ids.Num());
 	Results.SetNum(Ids.Num());
 
-	EnsureBackendConnections();
-
 	{
 		FConditionalScopeLock _(&DebugValues.ForceSingleThreadedCS, DebugValues.bSingleThreaded);
 
 		for (IVirtualizationBackend* Backend : Backends)
 		{
-			if (Backend->GetConnectionStatus() != IVirtualizationBackend::EConnectionStatus::Connected)
+			if (Backend->TryConnect(bAllowBackendReconnection) != IVirtualizationBackend::EConnectionStatus::Connected)
 			{
-				UE_LOG(LogVirtualization, Verbose, TEXT("Cannot query backend '%s' as it is not connected"), *Backend->GetDebugName());
+				UE_LOG(LogVirtualization, Verbose, TEXT("Cannot query backend  '%s' as it was unable to connect"), *Backend->GetDebugName());
 				continue;
 			}
 
@@ -1224,6 +1200,11 @@ void FVirtualizationManager::ApplySettingsFromConfigFiles(const FConfigFile& Con
 	{
 		ConfigFile.GetBool(ConfigSection, TEXT("ForceCachingOnPull"), bForceCachingOnPull);
 		UE_LOG(LogVirtualization, Display, TEXT("\tForceCachingOnPull : %s"), bForceCachingOnPull ? TEXT("true") : TEXT("false"));
+	}
+
+	{
+		ConfigFile.GetBool(ConfigSection, TEXT("AllowBackendReconnection"), bAllowBackendReconnection);
+		UE_LOG(LogVirtualization, Display, TEXT("\tAllowBackendReconnection : %s"), bAllowBackendReconnection ? TEXT("true") : TEXT("false"));
 	}
 
 	{
@@ -1804,11 +1785,7 @@ void FVirtualizationManager::AddBackend(TUniquePtr<IVirtualizationBackend> Backe
 	// In the future this will be made async to avoid blocking the GameThread on startup
 	if (!bLazyInitConnections)
 	{
-		BackendRef->Connect();
-	}
-	else
-	{
-		bPendingBackendConnections = true;
+		BackendRef->TryConnect(bAllowBackendReconnection);
 	}
 
 	COOK_STAT(Profiling::CreateStats(*BackendRef));
@@ -1819,31 +1796,12 @@ bool FVirtualizationManager::IsPersistentBackend(IVirtualizationBackend& Backend
 	return PersistentStorageBackends.Contains(&Backend);
 }
 
-void FVirtualizationManager::EnsureBackendConnections()
-{
-	if (bPendingBackendConnections)
-	{
-		// Only allow one thread to initialize the system at a time
-		static FMutex Mutex;
-
-		UE::TUniqueLock _(Mutex);
-		if (bPendingBackendConnections)
-		{
-			for (const TUniquePtr<IVirtualizationBackend>& Backend : AllBackends)
-			{
-				Backend->Connect();
-			}
-
-			bPendingBackendConnections = false;
-		}
-	}
-}
-
 void FVirtualizationManager::CachePayloads(TArrayView<FPushRequest> Requests, const IVirtualizationBackend* BackendSource, IVirtualizationBackend::EPushFlags Flags)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualizationManager::CachePayload);
 
-	check(!bPendingBackendConnections);
+	//check(!bPendingBackendConnections);
+	// TODO: Connection?
 
 	// We start caching at the first (assumed to be fastest) local cache backend. 
 	for (IVirtualizationBackend* BackendToCache : CacheStorageBackends)
@@ -1982,9 +1940,9 @@ void FVirtualizationManager::PullDataFromAllBackends(TArrayView<FPullRequest> Re
 				continue;
 			}
 
-			if (Backend->GetConnectionStatus() != IVirtualizationBackend::EConnectionStatus::Connected)
+			if (Backend->TryConnect(bAllowBackendReconnection) != IVirtualizationBackend::EConnectionStatus::Connected)
 			{
-				UE_LOG(LogVirtualization, Verbose, TEXT("Cannot pull from backend '%s' as it is not connected"), *Backend->GetDebugName());
+				UE_LOG(LogVirtualization, Verbose, TEXT("Cannot pull from backend '%s' as it was unable to connect"), *Backend->GetDebugName());
 				continue;
 			}
 
@@ -2065,13 +2023,21 @@ FVirtualizationManager::ErrorHandlingResult FVirtualizationManager::OnPayloadPul
 		return ErrorHandlingResult::AcceptFailedPayloads;
 	}
 
+	// Note that when handling failed pull errors there are several code paths that allow the process or the user to retry to the failed
+	// pull operation in case it was caused by a temporary infrastructure issue. So until we are certain that no more retrying will be
+	// attempted we must log everything as a 'warning' rather than an 'error' as many CIS systems will treat even single logged error as
+	// a reason to consider a job failed.
+
 	for (const FIoHash& FailedPayload : Requests.GetFailedPayloads())
 	{
-		UE_LOG(LogVirtualization, Error, TEXT("Failed to pull payload '%s'"), *LexToString(FailedPayload));
+		UE_LOG(LogVirtualization, Warning, TEXT("Failed to pull payload '%s'"), *LexToString(FailedPayload));
 	}
 
 	static FCriticalSection CriticalSection;
 
+	// Only allow a single thread to make an active error report. The most likely cause of an error is an infrastructure outage which would
+	// cause all threads making requests to fail at the same time as we don't want to spam the user with dialogs. If they (or the unattended
+	// process) requests a retry then we should apply that to all threads currently encountering issues at the same time.
 	if (CriticalSection.TryLock())
 	{
 		const FText Title(LOCTEXT("VAPullTitle", "Failed to pull virtualized data!"));
@@ -2117,7 +2083,7 @@ FVirtualizationManager::ErrorHandlingResult FVirtualizationManager::OnPayloadPul
 			{
 				// Only log as a warning while we are retrying so that if we do recover out logging will
 				// not cause the running process to be considered a failure due to an error.
-				UE_LOG(LogVirtualization, Warning, TEXT("Failed to pull payload(s) on attempt (%d/%d)"), UnattendedFailureMsgCount.load(), UnattendedRetryCount);
+				UE_LOG(LogVirtualization, Warning, TEXT("Failed to pull from any backend on attempt (%d/%d)"), UnattendedFailureMsgCount.load(), UnattendedRetryCount);
 
 				Result = EAppReturnType::Yes; // Attempt to retry the failed pull
 

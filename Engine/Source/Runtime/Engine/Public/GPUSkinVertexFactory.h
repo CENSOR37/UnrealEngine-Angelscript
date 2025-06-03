@@ -31,7 +31,7 @@ public:
 	typedef uint32 CreationArguments;
 	enum
 	{
-		NumSafeFrames = 3, /** Number of frames to leaves buffers before reclaiming/reusing */
+		NumSafeFrames = 4, /** Number of frames to leaves buffers before reclaiming/reusing */
 		NumPoolBucketSizes = 18, /** Number of pool buckets */
 		NumToDrainPerFrame = 10, /** Max. number of resources to cull in a single frame */
 		CullAfterFramesNum = 30 /** Resources are culled if unused for more frames than this */
@@ -57,14 +57,31 @@ private:
 /** Struct to pool the vertex buffer & SRV together */
 struct FVertexBufferAndSRV
 {
+	FVertexBufferAndSRV() = default;
+
+	FVertexBufferAndSRV(FVertexBufferAndSRV&& RHS)
+	{
+		*this = MoveTemp(RHS);
+	}
+
+	FVertexBufferAndSRV& operator=(FVertexBufferAndSRV&& RHS)
+	{
+		VertexBufferRHI = MoveTemp(RHS.VertexBufferRHI);
+		VertexBufferSRV = MoveTemp(RHS.VertexBufferSRV);
+		Size = RHS.Size;
+		return *this;
+	}
+
 	void SafeRelease()
 	{
 		VertexBufferRHI.SafeRelease();
 		VertexBufferSRV.SafeRelease();
+		Size = 0;
 	}
 
 	FBufferRHIRef VertexBufferRHI;
 	FShaderResourceViewRHIRef VertexBufferSRV;
+	uint32 Size = 0;
 };
 
 /**
@@ -102,7 +119,7 @@ public:
 	/** Frees the resource
 	 * @param Resource The buffer to prepare for release from the pool permanently.
 	 */
-	void FreeResource(FVertexBufferAndSRV Resource);
+	void FreeResource(const FVertexBufferAndSRV& Resource);
 };
 
 /** A pool for vertex buffers with consistent usage, bucketed for efficiency. */
@@ -184,6 +201,16 @@ struct FGPUSkinDataType : public FStaticMeshDataType
 class FGPUBaseSkinVertexFactory : public FVertexFactory
 {
 public:
+	class FUpdateScope
+	{
+	public:
+		FUpdateScope();
+
+	private:
+		FClothBufferPool::FLockScope Cloth;
+		FBoneBufferPool::FLockScope Bone;
+	};
+
 	struct FShaderDataType
 	{
 		FShaderDataType()
@@ -193,69 +220,65 @@ public:
 			check(MaxGPUSkinBones <= GHardwareMaxGPUSkinBones);
 		}
 
-		// @param FrameTime from GFrameTime
-		void UpdateBoneData(FRHICommandList& RHICmdList, const TArray<FMatrix44f>& ReferenceToLocalMatrices,
-			const TArray<FBoneIndexType>& BoneMap, uint32 RevisionNumber, ERHIFeatureLevel::Type FeatureLevel, 
-			const FName& AssetPathName);
+		static void AllocateBoneBuffer(FRHICommandList& RHICmdList, uint32 BufferSize, FVertexBufferAndSRV& OutBoneBuffer);
 
-		void ReleaseBoneData()
-		{
-			for(uint32 i = 0; i < 2; ++i)
-			{
-				if (IsValidRef(BoneBuffer[i]))
-				{
-					BoneBufferPool.ReleasePooledResource(BoneBuffer[i]);
-				}
-				BoneBuffer[i].SafeRelease();
-			}
-		}
-		
+		static void UpdateBoneData(
+			FRHICommandList& RHICmdList,
+			const FName& AssetPathName,
+			TConstArrayView<FMatrix44f> ReferenceToLocalMatrices,
+			TConstArrayView<FBoneIndexType> BoneMap,
+			FRHIBuffer* VertexBufferRHI);
+
+		void ReleaseBoneData();
+
 		bool HasBoneBufferForReading(bool bPrevious) const
 		{
-			const FVertexBufferAndSRV* RetPtr = &GetBoneBufferInternal(bPrevious);
-			if (!RetPtr->VertexBufferRHI.IsValid() && bPrevious)
+			bPrevious = GetPreviousForRead(bPrevious);
+			const FVertexBufferAndSRV* Output = &GetBoneBufferInternal(bPrevious);
+			if (bPrevious && !Output->VertexBufferRHI.IsValid())
 			{
-				RetPtr = &GetBoneBufferInternal(false);
+				Output = &GetBoneBufferInternal(false);
 			}
-			return RetPtr->VertexBufferRHI.IsValid();
+			return Output->VertexBufferRHI.IsValid();
 		}
 
-		// @param bPrevious true:previous, false:current
 		const FVertexBufferAndSRV& GetBoneBufferForReading(bool bPrevious) const
 		{
-			const FVertexBufferAndSRV* RetPtr = &GetBoneBufferInternal(bPrevious);
+			bPrevious = GetPreviousForRead(bPrevious);
+			const FVertexBufferAndSRV* Output = &GetBoneBufferInternal(bPrevious);
 
-			if(!RetPtr->VertexBufferRHI.IsValid())
+			if(!Output->VertexBufferRHI.IsValid())
 			{
-				// this only should happen if we request the old data
+				// Data is only allowed to be null when requesting the previous buffers.
 				checkf(bPrevious, TEXT("Trying to access current bone buffer for reading, but it is null. BoneBuffer[0] = %p, BoneBuffer[1] = %p, CurrentRevisionNumber = %u, PreviousRevisionNumber = %u"),
 					BoneBuffer[0].VertexBufferRHI.GetReference(), BoneBuffer[1].VertexBufferRHI.GetReference(), CurrentRevisionNumber, PreviousRevisionNumber);
 
-				// if we don't have any old data we use the current one
-				RetPtr = &GetBoneBufferInternal(false);
-
-				// at least the current one needs to be valid when reading
-				check(RetPtr->VertexBufferRHI.IsValid());
+				Output = &GetBoneBufferInternal(false);
+				check(Output->VertexBufferRHI.IsValid());
 			}
 
-			return *RetPtr;
+			return *Output;
 		}
 
-		// @param bPrevious true:previous, false:current
-		// @return IsValid() can fail, then you have to create the buffers first (or if the size changes)
 		FVertexBufferAndSRV& GetBoneBufferForWriting(bool bPrevious)
 		{
-			const FShaderDataType* This = (const FShaderDataType*)this;
-			// non const version maps to const version
-			return (FVertexBufferAndSRV&)This->GetBoneBufferInternal(bPrevious);
+			return const_cast<FVertexBufferAndSRV&>(GetBoneBufferInternal(bPrevious));
 		}
 
-		// @param bPrevious true:previous, false:current
-		// @return returns revision number 
+		void SetRevisionNumbers(uint32 InCurrentRevisionNumber, uint32 InPreviousRevisionNumber)
+		{
+			PreviousRevisionNumber = InPreviousRevisionNumber != INDEX_NONE ? InPreviousRevisionNumber : CurrentRevisionNumber;
+			CurrentRevisionNumber = InCurrentRevisionNumber;
+			CurrentBuffer = 1 - CurrentBuffer;
+		}
+
 		uint32 GetRevisionNumber(bool bPrevious) const
 		{
-			return (bPrevious) ? PreviousRevisionNumber : CurrentRevisionNumber;
+			return bPrevious ? PreviousRevisionNumber : CurrentRevisionNumber;
 		}
+
+		UE_DEPRECATED(5.6, "Use SetRevisionNumbers instead")
+		void SetCurrentRevisionNumber(uint32) {}
 
 		int32 InputWeightIndexSize = 0;
 		FShaderResourceViewRHIRef InputWeightStream;
@@ -263,57 +286,27 @@ public:
 		uint64 UpdatedFrameNumber = 0;
 
 	private:
-		// double buffered bone positions+orientations to support normal rendering and velocity (new-old position) rendering
-		FVertexBufferAndSRV BoneBuffer[2];
-		// 0 / 1 to index into BoneBuffer
+		TStaticArray<FVertexBufferAndSRV, 2> BoneBuffer;
 		uint32 CurrentBuffer = 0;
-		// RevisionNumber Tracker
 		uint32 PreviousRevisionNumber = 0;
 		uint32 CurrentRevisionNumber = 0;
-		
-		static TConsoleVariableData<int32>* MaxBonesVar;
+
 		static uint32 MaxGPUSkinBones;
-		
-		// @param RevisionNumber - updated last revision number
-		// This flips revision number to previous if this is new
-		// otherwise, it keeps current version
-		void SetCurrentRevisionNumber(uint32 RevisionNumber)
+
+		bool GetPreviousForRead(bool bPrevious) const
 		{
-			if (CurrentRevisionNumber != RevisionNumber)
-			{
-				PreviousRevisionNumber = CurrentRevisionNumber;
-				CurrentRevisionNumber = RevisionNumber;
-				CurrentBuffer = 1 - CurrentBuffer;
-			}
+			// If the revision number has incremented too much, ignore the request and use the current buffer.
+			// With ClearMotionVector calls, we intentionally increment revision number to retrieve current buffer for bPrevious true.
+			return (CurrentRevisionNumber - PreviousRevisionNumber) <= 1 ? bPrevious : false;
 		}
-		// to support GetBoneBufferForWriting() and GetBoneBufferForReading()
-		// @param bPrevious true:previous, false:current
-		// @return might not pass the IsValid() 
+
 		const FVertexBufferAndSRV& GetBoneBufferInternal(bool bPrevious) const
 		{
-			check(IsInParallelRenderingThread());
-
-			if ((CurrentRevisionNumber - PreviousRevisionNumber) > 1)
-			{
-				// If the revision number has incremented too much, ignore the request and use the current buffer.
-				// With ClearMotionVector calls, we intentionally increment revision number to retrieve current buffer for bPrevious true.
-				bPrevious = false;
-			}
-
-			uint32 BufferIndex = CurrentBuffer ^ (uint32)bPrevious;
-
-			const FVertexBufferAndSRV& Ret = BoneBuffer[BufferIndex];
-			return Ret;
+			return BoneBuffer[CurrentBuffer ^ (uint32)bPrevious];
 		}
 	};
 
-	FGPUBaseSkinVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumVertices, uint32 InBaseVertexIndex, bool bInUsedForPassthroughVertexFactory)
-		: FVertexFactory(InFeatureLevel)
-		, NumVertices(InNumVertices)
-		, BaseVertexIndex(InBaseVertexIndex)
-		, bUsedForPassthroughVertexFactory(bInUsedForPassthroughVertexFactory)
-	{
-	}
+	FGPUBaseSkinVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumBones, uint32 InNumVertices, uint32 InBaseVertexIndex, bool bInUsedForPassthroughVertexFactory);
 
 	virtual ~FGPUBaseSkinVertexFactory() {}
 
@@ -337,6 +330,16 @@ public:
 	void SetData(const FGPUSkinDataType* InData);
 
 	virtual void SetData(FRHICommandListBase& RHICmdList, const FGPUSkinDataType* InData);
+
+	uint32 GetBoneBufferSize() const
+	{
+		return BoneBufferSize;
+	}
+
+	uint32 GetNumBones() const
+	{
+		return NumBones;
+	}
 
 	uint32 GetNumVertices() const
 	{
@@ -396,6 +399,11 @@ public:
 	virtual const uint32 GetColorIndexMask() const								{ return Data.IsValid() ? Data->ColorIndexMask : 0; }
 	virtual bool IsMorphTarget() const											{ return Data.IsValid() ? Data->bMorphTarget : false; }
 
+	virtual FShaderResourceViewRHIRef GetTriangleSortingPositionSRV() const override
+	{
+		return GetPositionsSRV();
+	}
+
 	void UpdateUniformBuffer(FRHICommandListBase& RHICmdList);
 
 	FRHIUniformBuffer* GetUniformBuffer() const
@@ -421,6 +429,16 @@ public:
 
 	bool IsReadyForStaticMeshCaching() const { return UniformBuffer != nullptr; }
 
+	void MarkUniformBufferDirty()
+	{
+		bUniformBufferDirty = true;
+	}
+
+	bool IsUniformBufferValid() const
+	{
+		return UniformBuffer.IsValid();
+	}
+
 protected:
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 	virtual void ReleaseRHI() override;
@@ -434,8 +452,6 @@ protected:
 
 	/** dynamic data need for setting the shader */ 
 	FShaderDataType ShaderData;
-	/** Pool of buffers for bone matrices. */
-	static TGlobalResource<FBoneBufferPool> BoneBufferPool;
 
 	/** stream component data bound to this vertex factory */
 	TUniquePtr<FGPUSkinDataType> Data;
@@ -447,9 +463,12 @@ protected:
 	int32 MorphDeltaStreamIndex = -1;
 
 private:
+	uint32 NumBones;
+	uint32 BoneBufferSize;
 	uint32 NumVertices;
 	uint32 BaseVertexIndex;
 	bool bUsedForPassthroughVertexFactory;
+	bool bUniformBufferDirty = true;
 };
 
 /** Vertex factory with vertex stream components for GPU skinned vertices */
@@ -464,8 +483,8 @@ public:
 	 *
 	 * @param	InBoneMatrices	Reference to shared bone matrices array.
 	 */
-	TGPUSkinVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumVertices, uint32 InBaseVertexIndex, bool bInUsedForPassthroughVertexFactory)
-		: FGPUBaseSkinVertexFactory(InFeatureLevel, InNumVertices, InBaseVertexIndex, bInUsedForPassthroughVertexFactory)
+	TGPUSkinVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumBones, uint32 InNumVertices, uint32 InBaseVertexIndex, bool bInUsedForPassthroughVertexFactory)
+		: FGPUBaseSkinVertexFactory(InFeatureLevel, InNumBones, InNumVertices, InBaseVertexIndex, bInUsedForPassthroughVertexFactory)
 	{}
 
 	virtual GPUSkinBoneInfluenceType GetBoneInfluenceType() const override
@@ -511,18 +530,7 @@ public:
 			uint32 RevisionNumber,
 			const FName& AssetPathName);
 
-		void ReleaseClothSimulData()
-		{
-			for(uint32 i = 0; i < 2; ++i)
-			{
-				if (IsValidRef(ClothSimulPositionNormalBuffer[i]))
-				{
-					ClothSimulDataBufferPool.ReleasePooledResource(ClothSimulPositionNormalBuffer[i]);
-					ClothSimulPositionNormalBuffer[i].SafeRelease();
-				}
-			}
-			Reset();
-		}
+		void ReleaseClothSimulData();
 
 		void EnableDoubleBuffer()	{ bDoubleBuffer = true; }
 
@@ -615,9 +623,6 @@ public:
 
 protected:
 	ClothShaderType ClothShaderData;
-
-	/** Pool of buffers for clothing simulation data */
-	static TGlobalResource<FClothBufferPool> ClothSimulDataBufferPool;
 };
 
 /** Stream component data bound to Apex cloth vertex factory */
@@ -668,9 +673,9 @@ public:
 	 *
 	 * @param	InBoneMatrices	Reference to shared bone matrices array.
 	 */
-	TGPUSkinAPEXClothVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumVertices, uint32 InBaseVertexIndex, uint32 InNumInfluencesPerVertex, bool bInUsedForPassthroughVertexFactory)
+	TGPUSkinAPEXClothVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumBones, uint32 InNumVertices, uint32 InBaseVertexIndex, uint32 InNumInfluencesPerVertex, bool bInUsedForPassthroughVertexFactory)
 		: FGPUBaseSkinAPEXClothVertexFactory(InNumInfluencesPerVertex)
-		, TGPUSkinVertexFactory<BoneInfluenceType>(InFeatureLevel, InNumVertices, InBaseVertexIndex, bInUsedForPassthroughVertexFactory)
+		, TGPUSkinVertexFactory<BoneInfluenceType>(InFeatureLevel, InNumBones, InNumVertices, InBaseVertexIndex, bInUsedForPassthroughVertexFactory)
 	{}
 
 	/**
@@ -728,6 +733,12 @@ protected:
 	FGPUSkinAPEXClothDataType* ClothDataPtr = nullptr;
 };
 
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FGPUSkinPassThroughFactoryLooseParameters, ENGINE_API)
+	SHADER_PARAMETER(uint32, FrameNumber)
+	SHADER_PARAMETER_SRV(Buffer<float>, PositionBuffer)
+	SHADER_PARAMETER_SRV(Buffer<float>, PreviousPositionBuffer)
+	SHADER_PARAMETER_SRV(Buffer<float4>, PreSkinnedTangentBuffer)
+END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 /**
  * Vertex factory with vertex stream components for GPU-skinned streams.
@@ -797,17 +808,29 @@ public:
 
 	void GetOverrideVertexStreams(FVertexInputStreamArray& VertexStreams) const;
 
+	EPixelFormat GetTangentFormat() const { return TangentFormat; }
+
+public:
+	TUniformBufferRef<FGPUSkinPassThroughFactoryLooseParameters> LooseParametersUniformBuffer;
+
 private:
 	void InitRHI(FRHICommandListBase& RHICmdList) override;
+	void ReleaseRHI() override
+	{
+		LooseParametersUniformBuffer.SafeRelease();
+		FLocalVertexFactory::ReleaseRHI();
+	}
 	void UpdateUniformBuffer(FRHICommandListBase& RHICmdList, FGPUBaseSkinVertexFactory const* InSourceVertexFactory);
 	void UpdateLooseUniformBuffer(FRHICommandListBase& RHICmdList, FGPUBaseSkinVertexFactory const* InSourceVertexFactory, uint32 InFrameNumber);
 	
 	TStaticArray<FRHIBuffer*, EVertexAttribute::NumAttributes> SourceStreamBuffers{ InPlace, nullptr };
 	TStaticArray<TRefCountPtr<FRHIStreamSourceSlot>, EVertexAttribute::NumAttributes> StreamSourceSlots;
 	TStaticArray<FRHIShaderResourceView*, EShaderResource::NumShaderResources> SRVs{ InPlace, nullptr };
+	FRHIShaderResourceView* PreSkinnedTangentSRV = nullptr;
 	uint32 UpdatedFrameNumber = ~0u;
 	EVertexAttributeFlags VertexAttributesRequested;
 	EVertexAttributeFlags VertexAttributesToBind = EVertexAttributeFlags::None;
+	EPixelFormat TangentFormat = PF_Unknown;
 };
 
 ENUM_CLASS_FLAGS(FGPUSkinPassthroughVertexFactory::EVertexAttributeFlags)

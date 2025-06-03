@@ -148,12 +148,13 @@ void FEditorTelemetry::RecordEvent_Cooking(TArray<FAnalyticsEventAttribute> Attr
 #endif
 }
 
-void FEditorTelemetry::RecordEvent_Loading(const FString& LoadingName, double LoadingSeconds, TArray<FAnalyticsEventAttribute> Attributes )
+void FEditorTelemetry::RecordEvent_Loading(const FString& Context, double LoadingSeconds, TArray<FAnalyticsEventAttribute> Attributes )
 {
-	const int SchemaVersion = 3;
+	const int SchemaVersion = 4;
 
 	Attributes.Emplace(TEXT("SchemaVersion"), SchemaVersion);
-	Attributes.Emplace(TEXT("LoadingName"), LoadingName);
+	Attributes.Emplace(TEXT("Context"), Context);
+	Attributes.Emplace(TEXT("LoadingName"), Context);
 	Attributes.Emplace(TEXT("LoadingSeconds"), LoadingSeconds);
 	
 #if ENABLE_COOK_STATS
@@ -204,10 +205,10 @@ void FEditorTelemetry::RecordEvent_DDCResource(const FString& Context, TArray<FA
 
 	GatherDerivedDataCacheResourceStats(ResourceStats);
 
-	const int SchemaVersion = 3;
+	const int SchemaVersion = 4;
 
 	Attributes.Emplace(TEXT("SchemaVersion"), SchemaVersion);
-	Attributes.Emplace(TEXT("LoadingName"), Context);
+	Attributes.Emplace(TEXT("Context"), Context);
 	
 	// Send a resource event per asset type
 	for (const FDerivedDataCacheResourceStat& Stat : ResourceStats)
@@ -245,10 +246,10 @@ void FEditorTelemetry::RecordEvent_DDCResource(const FString& Context, TArray<FA
 void FEditorTelemetry::RecordEvent_DDCSummary(const FString& Context, TArray<FAnalyticsEventAttribute> Attributes)
 {
 #if ENABLE_COOK_STATS
-	const int SchemaVersion = 3;
+	const int SchemaVersion = 4;
 
 	Attributes.Emplace(TEXT("SchemaVersion"), SchemaVersion);
-	Attributes.Emplace(TEXT("LoadingName"), Context);
+	Attributes.Emplace(TEXT("Context"), Context);
 
 	// Gather the summary stats
 	FDerivedDataCacheSummaryStats SummaryStats;
@@ -280,10 +281,10 @@ void FEditorTelemetry::RecordEvent_Zen(const FString& Context, TArray<FAnalytics
 	// Gather Zen analytics
 	if (UE::Zen::IsDefaultServicePresent())
 	{
-		const int SchemaVersion = 1;
+		const int SchemaVersion = 2;
 
 		Attributes.Emplace(TEXT("SchemaVersion"), SchemaVersion);
-		Attributes.Emplace(TEXT("LoadingName"), Context);
+		Attributes.Emplace(TEXT("Context"), Context);
 
 		UE::Zen::GetDefaultServiceInstance().GatherAnalytics(Attributes);
 		FStudioTelemetry::Get().RecordEvent(TEXT("Core.Zen"), Attributes);
@@ -295,10 +296,10 @@ void FEditorTelemetry::RecordEvent_VirtualAssets(const FString& Context, TArray<
 {
 	if (UE::Virtualization::IVirtualizationSystem::Get().IsEnabled())
 	{
-		const int SchemaVersion = 1;
+		const int SchemaVersion = 2;
 
 		Attributes.Emplace(TEXT("SchemaVersion"), SchemaVersion);
-		Attributes.Emplace(TEXT("LoadingName"), Context);
+		Attributes.Emplace(TEXT("Context"), Context);
 
 		// Gather Virtualization analytics
 		UE::Virtualization::IVirtualizationSystem::Get().GatherAnalytics(Attributes);
@@ -307,12 +308,56 @@ void FEditorTelemetry::RecordEvent_VirtualAssets(const FString& Context, TArray<
 	}
 }
 
+void FEditorTelemetry::RecordEvent_MemoryLLM(const FString& Context, TArray<FAnalyticsEventAttribute> Attributes)
+{
+#if ENABLE_LOW_LEVEL_MEM_TRACKER
+	if (FStudioTelemetry::Get().IsSessionRunning())
+	{
+		auto RecordLLMMemoryEvent = [&Attributes](const FString& Context, const FString& TagSet, TMap<FName, uint64>& LLMTrackedMemoryMap)
+			{
+				for (TMap<FName, uint64>::TConstIterator It(LLMTrackedMemoryMap); It; ++It)
+				{
+					const int SchemaVersion = 2;
+
+					TArray<FAnalyticsEventAttribute> EventAttributes = Attributes;
+
+					EventAttributes.Emplace(TEXT("SchemaVersion"), SchemaVersion);
+					EventAttributes.Emplace(TEXT("Context"), Context);
+					EventAttributes.Emplace(TEXT("TagSet"), TagSet);
+					EventAttributes.Emplace(TEXT("Name"), It->Key);
+					EventAttributes.Emplace(TEXT("Size"), It->Value);
+
+					FStudioTelemetry::Get().RecordEvent("Core.Memory.LLM", EventAttributes);
+				}
+			};
+
+		// None TagSet
+		TMap<FName, uint64> LLMTrackedNoneMemory;
+		FLowLevelMemTracker::Get().GetTrackedTagsNamesWithAmount(LLMTrackedNoneMemory, ELLMTracker::Default, ELLMTagSet::None);
+		RecordLLMMemoryEvent(Context, TEXT("None"), LLMTrackedNoneMemory);
+
+#if LLM_ALLOW_ASSETS_TAGS
+		// AssetClasses TagSet
+		TMap<FName, uint64> LLMTrackedAssetClassesMemory;
+		FLowLevelMemTracker::Get().GetTrackedTagsNamesWithAmount(LLMTrackedAssetClassesMemory, ELLMTracker::Default, ELLMTagSet::AssetClasses);
+		RecordLLMMemoryEvent(Context, TEXT("AssetClasses"), LLMTrackedAssetClassesMemory);
+
+		// Asset TagSet	
+		TMap<FName, uint64> LLMTrackedAssetMemory;
+		FLowLevelMemTracker::Get().GetTrackedTagsNamesWithAmount(LLMTrackedAssetMemory, ELLMTracker::Default, ELLMTagSet::Assets);
+		RecordLLMMemoryEvent(Context, TEXT("Assets"), LLMTrackedAssetMemory);
+#endif // LLM_ALLOW_ASSETS_TAGS
+	}
+#endif
+}
+
 void FEditorTelemetry::RecordEvent_CoreSystems(const FString& Context, TArray<FAnalyticsEventAttribute> Attributes)
 {
 	FEditorTelemetry::RecordEvent_DDCResource(Context, Attributes);
 	FEditorTelemetry::RecordEvent_DDCSummary(Context, Attributes);
 	FEditorTelemetry::RecordEvent_Zen(Context, Attributes);
 	FEditorTelemetry::RecordEvent_VirtualAssets(Context, Attributes);
+	FEditorTelemetry::RecordEvent_MemoryLLM(Context, Attributes);
 }
 
 void FEditorTelemetry::RegisterCollectionWorkflowDelegates(FTelemetryRouter& Router)
@@ -396,18 +441,18 @@ void FEditorTelemetry::HeartbeatCallback()
 		{
 			// No longer hitching and we have started a hitch span
 			TArray<FAnalyticsEventAttribute> Attributes;
+			const double ElapsedTime = HitchingSpan->GetElapsedTime();
 			Attributes.Emplace(FAnalyticsEventAttribute(TEXT("Hitch_Count"), HitchCount));
-			Attributes.Emplace(FAnalyticsEventAttribute(TEXT("Hitch_HitchesPerSecond"), (float)HitchCount / HitchingSpan->GetDuration()));
+			Attributes.Emplace(FAnalyticsEventAttribute(TEXT("Hitch_HitchesPerSecond"), ElapsedTime>0? (float)HitchCount / ElapsedTime : 0.0));
 			Attributes.Emplace(FAnalyticsEventAttribute(TEXT("Hitch_AverageFPS"), HitchAvergageFPS));
+			Attributes.Emplace(TEXT("MapName"), EditorMapName);
+			Attributes.Emplace(TEXT("PIE_MapName"), PIEMapName);
 
 			// End the hitch Span
 			FStudioTelemetry::Get().EndSpan(HitchingSpan, Attributes);
 
 			// Record the hitch event
 			FStudioTelemetry::Get().RecordEvent(TEXT("Core.Hitch"), Attributes);
-
-			Attributes.Emplace(TEXT("MapName"), EditorMapName);
-			Attributes.Emplace(TEXT("PIE_MapName"), PIEMapName);
 
 			// Record core systems events for the hitch
 			RecordEvent_CoreSystems(TEXT("Hitch"));
@@ -430,24 +475,305 @@ void FEditorTelemetry::HeartbeatCallback()
 
 void FEditorTelemetry::StartSession()
 {
-	if (FStudioTelemetry::Get().IsAvailable() == false)
+	if (FStudioTelemetry::Get().IsSessionRunning() == false)
 	{
 		return;
 	}
 
 	SessionStartTime = FPlatformTime::Seconds();
 
-	// Install Editor Mode callbacks
+	// Install Editor Only Mode callbacks. Do not record these for Editor Commandlet runs 
+	if (GIsEditor==true && IsRunningCommandlet()==false)
+	{
+		// Start Editor and Editor Boot span. Note : this will only start when the plugin is loaded and as such will miss any activity that runs beforehand
+		EditorSpan = FStudioTelemetry::Get().StartSpan(EditorSpanName);
+		EditorBootSpan = FStudioTelemetry::Get().StartSpan(EditorBootSpanName, EditorSpan);
+		EditorMapName = TEXT("None");
+
+		TArray<FAnalyticsEventAttribute> Attributes;
+		Attributes.Emplace(FAnalyticsEventAttribute(TEXT("MapName"), EditorMapName));
+		EditorBootSpan->AddAttributes(Attributes);
 	
-	// Start Editor and Editor Boot span. Note : this will only start when the plugin is loaded and as such will miss any activity that runs beforehand
-	EditorSpan = FStudioTelemetry::Get().StartSpan(EditorSpanName);
-	EditorBootSpan = FStudioTelemetry::Get().StartSpan(EditorBootSpanName, EditorSpan);
-	EditorMapName = TEXT("None");
+		FEditorDelegates::OnEditorBoot.AddLambda([this](double)
+			{
+				TArray<FAnalyticsEventAttribute> Attributes;
+				Attributes.Emplace(TEXT("PluginCount"), TotalPluginCount);
+				EditorBootSpan->AddAttributes(Attributes);
 
-	TArray<FAnalyticsEventAttribute> Attributes;
-	Attributes.Emplace(FAnalyticsEventAttribute(TEXT("MapName"), EditorMapName));
-	EditorBootSpan->AddAttributes(Attributes);
+				FStudioTelemetry::Get().EndSpan(EditorBootSpan);
 
+				// Callback is received when the editor has booted but has not been initialized
+				FEditorTelemetry::RecordEvent_Loading(TEXT("Editor.Boot"), EditorBootSpan->GetDuration(), EditorBootSpan->GetAttributes());
+				FEditorTelemetry::RecordEvent_CoreSystems(TEXT("Editor.Boot"), EditorBootSpan->GetAttributes());
+				
+				EditorInitilizeSpan = FStudioTelemetry::Get().StartSpan(EditorInitilizeSpanName, EditorSpan);
+			});
+
+		FEditorDelegates::OnEditorInitialized.AddLambda([this](double TimeToInitializeEditor)
+			{
+				TimeToBootEditor = TimeToInitializeEditor;
+
+				// Editor has initialized
+				TArray<FAnalyticsEventAttribute> Attributes;
+				Attributes.Emplace(TEXT("MapName"), EditorMapName);
+				Attributes.Emplace(TEXT("PluginCount"), TotalPluginCount);
+				EditorInitilizeSpan->AddAttributes(Attributes);
+				
+				// Editor has finished initializing so start the Editor Interact span
+				FStudioTelemetry::Get().EndSpan(EditorInitilizeSpan);
+
+				FEditorTelemetry::RecordEvent_Loading(TEXT("Editor.Initialize"), EditorInitilizeSpan->GetDuration(), EditorInitilizeSpan->GetAttributes());
+				FEditorTelemetry::RecordEvent_CoreSystems(TEXT("Editor.Initialize"), EditorInitilizeSpan->GetAttributes());
+				FEditorTelemetry::RecordEvent_Loading(TEXT("TimeToEdit"), TimeToInitializeEditor, EditorInitilizeSpan->GetAttributes());
+				
+				EditorInteractSpan = FStudioTelemetry::Get().StartSpan(EditorInteractSpanName, EditorSpan);
+
+				
+				// Install callbacks for Open Asset Dialogue
+				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OnAssetEditorRequestedOpen().AddLambda([this](UObject* Asset)
+					{
+						AssetOpenStartTime = FPlatformTime::Seconds();
+						FStudioTelemetry::Get().StartSpan(OpenAssetEditorSpan);
+					});
+
+				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OnAssetOpenedInEditor().AddLambda([this](UObject* Asset, IAssetEditorInstance*)
+					{
+						TArray<FAnalyticsEventAttribute> Attributes;
+						Attributes.Emplace(TEXT("MapName"), EditorMapName);
+
+						if (Asset != nullptr)
+						{
+							Attributes.Emplace(TEXT("AssetPath"), Asset->GetFullName());
+							Attributes.Emplace(TEXT("AssetClass"), Asset->GetClass()->GetName());
+						}
+
+						FStudioTelemetry::Get().EndSpan(OpenAssetEditorSpan, Attributes);
+					});
+
+				// Setup a timer for a Heartbeat callback
+				FTimerDelegate HeartbeatDelegate;
+				HeartbeatDelegate.BindRaw(this, &FEditorTelemetry::HeartbeatCallback);
+				GEditor->GetTimerManager()->SetTimer(TelemetryHeartbeatTimerHandle, HeartbeatDelegate, HeartbeatIntervalSeconds, true);
+
+				// Setup the timer for the Hitch Detector callback
+				FTimerDelegate HitchSamplerDelegate;
+				HitchSamplerDelegate.BindRaw(this, &FEditorTelemetry::HitchSamplerCallback);
+				GEditor->GetTimerManager()->SetTimer(TelemetryHitchSamplerTimerHandle, HitchSamplerDelegate, HitchSamplerIntervalSeconds, true);
+			});
+
+		// Install PIE Mode callbacks
+		FEditorDelegates::StartPIE.AddLambda([this](bool)
+			{
+				// PIE mode has been started. The user has pressed the Start PIE button.
+				// Finish the Editor span
+				FStudioTelemetry::Get().EndSpan(EditorSpan);
+				EditorSessionCount++;
+
+				// Start PIE span
+				PIESpan = FStudioTelemetry::Get().StartSpan(PIESpanName);
+
+				// Append the PIE transition count to the PIE name
+				PIEStartupSpan = FStudioTelemetry::Get().StartSpan(PIESessionCount == 0 ? PIEStartupSpanName : FName(*FString::Printf(TEXT("%s%d"), *PIEStartupSpanName.ToString(), PIESessionCount)), PIESpan);
+
+				TArray<FAnalyticsEventAttribute> Attributes;
+				Attributes.Emplace(TEXT("MapName"), EditorMapName);
+
+				PIESpan->AddAttributes(Attributes);
+				PIEStartupSpan->AddAttributes(Attributes);
+			});
+
+		FEditorDelegates::PreBeginPIE.AddLambda([this](bool)
+			{
+				PIEPreBeginSpan = FStudioTelemetry::Get().StartSpan(PIESessionCount == 0 ? PIEPreBeginSpanName : FName(*FString::Printf(TEXT("%s%d"), *PIEPreBeginSpanName.ToString(), PIESessionCount)), PIESpan);
+				PIEPreBeginSpan->AddAttributes(PIESpan->GetAttributes());
+			});
+
+		FEditorDelegates::BeginPIE.AddLambda([this](bool)
+			{
+				FStudioTelemetry::Get().EndSpan(PIEPreBeginSpan);
+			});
+
+		FWorldDelegates::OnPIEMapCreated.AddLambda([this](UGameInstance* GameInstance)
+			{
+				// A new PIE map was created
+				PIELoadMapSpan = FStudioTelemetry::Get().StartSpan(PIELoadMapSpanName, PIEStartupSpan);
+			});
+
+		FWorldDelegates::OnPIEMapReady.AddLambda([this](UGameInstance* GameInstance)
+			{
+				// PIE map is now loaded and ready to use
+				PIEMapName = FPaths::GetBaseFilename(GameInstance->PIEMapName);
+
+				TArray<FAnalyticsEventAttribute> Attributes;
+				Attributes.Emplace(TEXT("MapName"), EditorMapName);
+				Attributes.Emplace(TEXT("PIE_MapName"), PIEMapName);
+
+				PIELoadMapSpan->AddAttributes(Attributes);
+
+				FStudioTelemetry::Get().EndSpan(PIELoadMapSpan);
+
+				FEditorTelemetry::RecordEvent_Loading(TEXT("PIE.LoadMap"), PIELoadMapSpan->GetDuration(), PIELoadMapSpan->GetAttributes());
+				FEditorTelemetry::RecordEvent_CoreSystems(TEXT("PIE.LoadMap"), PIELoadMapSpan->GetAttributes());
+			});
+
+		FWorldDelegates::OnPIEReady.AddLambda([this](UGameInstance* GameInstance)
+			{
+				if (PIESpan.IsValid())
+				{
+					if (PIEStartupSpan.IsValid())
+					{
+						// PIE is now ready for user interaction
+
+						// Keep track of the PIE transition counts
+						TArray<FAnalyticsEventAttribute> Attributes;
+						Attributes.Emplace(TEXT("PIE_TransitionCount"), PIESessionCount);
+
+						PIESpan->AddAttributes(Attributes);
+						PIEStartupSpan->AddAttributes(Attributes);
+
+						FStudioTelemetry::Get().EndSpan(PIEStartupSpan);
+
+						// Record the PIE startup
+						FEditorTelemetry::RecordEvent_Loading(TEXT("PIE.Startup"), PIEStartupSpan->GetDuration(), PIEStartupSpan->GetAttributes());
+						FEditorTelemetry::RecordEvent_CoreSystems(TEXT("PIE.Startup"), PIEStartupSpan->GetAttributes());
+
+						// Record the time from start PIE to PIE
+						if (PIESessionCount == 0)
+						{
+							const double TimeInEditor = EditorLoadMapSpan.IsValid() ? EditorLoadMapSpan->GetDuration() : 0.0;
+							const double TimeToStartPIE = PIEStartupSpan->GetDuration();
+							const double TimeToBootToPIE = TimeToBootEditor + TimeInEditor + TimeToStartPIE;
+
+							// Record the absolute time from editor boot to PIE
+							FEditorTelemetry::RecordEvent_Loading(TEXT("TimeToPIE"), TimeToBootToPIE, PIEStartupSpan->GetAttributes());	
+						}
+					}
+
+					PIEInteractSpan = FStudioTelemetry::Get().StartSpan(PIESessionCount == 0 ? PIEInteractSpanName : FName(*FString::Printf(TEXT("%s%d"), *PIEInteractSpanName.ToString(), PIESessionCount)), PIESpan);
+					PIEInteractSpan->AddAttributes(PIESpan->GetAttributes());
+				}
+			});
+
+		FEditorDelegates::EndPIE.AddLambda([this](bool)
+			{
+				if (PIESpan.IsValid())
+				{
+					// PIE is ending so no longer interactive
+					FStudioTelemetry::Get().EndSpan(PIEInteractSpan);
+					PIEShutdownSpan = FStudioTelemetry::Get().StartSpan(PIESessionCount == 0 ? PIEShutdownSpanName : FName(*FString::Printf(TEXT("%s%d"), *PIEShutdownSpanName.ToString(), PIESessionCount)), PIESpan);
+					PIEShutdownSpan->AddAttributes(PIESpan->GetAttributes());
+				}
+			});
+
+		FEditorDelegates::ShutdownPIE.AddLambda([this](bool)
+			{
+				if (PIESpan.IsValid())
+				{
+					// PIE has shutdown, ie. the user has pressed the Stop PIE button, and we are going back to interactive Editor mode	
+					FStudioTelemetry::Get().EndSpan(PIEShutdownSpan);
+					FEditorTelemetry::RecordEvent_Loading(TEXT("PIE.Shutdown"), PIEShutdownSpan->GetDuration(), PIEShutdownSpan->GetAttributes());
+					FEditorTelemetry::RecordEvent_CoreSystems(TEXT("PIE.Shutdown"), PIEShutdownSpan->GetAttributes());
+					
+					FStudioTelemetry::Get().EndSpan(PIESpan);
+				}
+
+				PIESessionCount++;
+
+				TArray<FAnalyticsEventAttribute> Attributes;
+				Attributes.Emplace(TEXT("MapName"), EditorMapName);
+
+				// Restart the Editor span
+				EditorSpan = FStudioTelemetry::Get().StartSpan(EditorSpanName, Attributes);
+				EditorInteractSpan = FStudioTelemetry::Get().StartSpan(FName(*FString::Printf(TEXT("%s%d"), *EditorInteractSpanName.ToString(), EditorSessionCount)), EditorSpan);
+			});
+
+		FEditorDelegates::OnMapLoad.AddLambda([this](const FString& MapName, FCanLoadMap& OutCanLoadMap)
+			{
+				if (MapName.Len() > 0)
+				{
+					// The Editor loads a new map
+					EditorLoadMapSpan = FStudioTelemetry::Get().StartSpan(EditorLoadMapSpanName, EditorSpan);
+				}
+			});
+
+		FEditorDelegates::OnMapOpened.AddLambda([this](const FString& MapName, bool Unused)
+			{
+				if (EditorLoadMapSpan.IsValid())
+				{
+					// The new editor map was actually opened
+					EditorMapName = FPaths::GetBaseFilename(MapName);
+
+					TArray<FAnalyticsEventAttribute> Attributes;
+					Attributes.Emplace(TEXT("MapName"), EditorMapName);
+
+					EditorSpan->AddAttributes(Attributes);
+					EditorLoadMapSpan->AddAttributes(Attributes);
+
+					FStudioTelemetry::Get().EndSpan(EditorLoadMapSpan);
+
+					FEditorTelemetry::RecordEvent_Loading(TEXT("Editor.LoadMap"), EditorLoadMapSpan->GetDuration(), EditorLoadMapSpan->GetAttributes());
+					FEditorTelemetry::RecordEvent_CoreSystems(TEXT("Editor.LoadMap"), EditorLoadMapSpan->GetAttributes());
+
+					EditorLoadMapSpan.Reset();
+				}
+			});
+	}
+
+	// Install any plugin load/unload callbacks
+	FModuleManager::Get().OnModulesChanged().AddLambda([this](FName ModuleName, EModuleChangeReason ChangeReason)
+		{
+			switch (ChangeReason)
+			{
+				default:
+				{
+					break;
+				}
+
+				case EModuleChangeReason::ModuleLoaded:
+				{
+					TotalPluginCount++;
+
+					// Hook into Asset Registry Scan callbacks as as soon as it is loaded
+					if (ModuleName == TEXT("AssetRegistry"))
+					{
+						FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+
+						AssetRegistryModule.Get().OnScanStarted().AddLambda([this]()
+							{
+								if (AssetRegistryScanCount == 0)
+								{
+									// Start the Asset Registry Scan span
+									AssetRegistryScanSpan = FStudioTelemetry::Get().StartSpan(AssetRegistryScanSpanName, EditorSpan);
+								}
+
+								AssetRegistryScanCount++;
+							});
+
+						AssetRegistryModule.Get().OnScanEnded().AddLambda([this]()
+							{
+								AssetRegistryScanCount--;
+
+								if (AssetRegistryScanCount == 0)
+								{
+									// End the Asset Registry Scan span
+									TArray<FAnalyticsEventAttribute> Attributes;
+									Attributes.Emplace(TEXT("MapName"), EditorMapName);
+									FStudioTelemetry::Get().EndSpan(AssetRegistryScanSpan, Attributes);
+								}
+							});
+					}
+
+					break;
+				}
+
+				case EModuleChangeReason::ModuleUnloaded:
+				{
+					TotalPluginCount--;
+					break;
+				}
+			}
+		});
+	
 	// Set up Slow Task callbacks
 	ensureMsgf(GWarn, TEXT("GWarn was not valid"));
 
@@ -501,310 +827,23 @@ void FEditorTelemetry::StartSession()
 			});
 	}
 
-	FEditorDelegates::OnMapLoad.AddLambda([this](const FString& MapName, FCanLoadMap& OutCanLoadMap)
-		{
-			if (MapName.Len() > 0)
+	// Install Cooking Callbacks
+	if (GUnrealEd != nullptr && GUnrealEd->CookServer != nullptr)
+	{
+		UE::Cook::FDelegates::CookFinished.AddLambda([this](UE::Cook::ICookInfo& CookInfo)
 			{
-				// The Editor loads a new map
-				EditorLoadMapSpan = FStudioTelemetry::Get().StartSpan(EditorLoadMapSpanName, EditorSpan);
-			}
-		});
-
-	FEditorDelegates::OnMapOpened.AddLambda([this](const FString& MapName, bool Unused)
-		{
-			if (EditorLoadMapSpan.IsValid())
-			{
-				// The new editor map was actually opened
-				EditorMapName = FPaths::GetBaseFilename(MapName);
-
+				if (CookInfo.GetCookType() != UE::Cook::ECookType::ByTheBook)
+				{
+					return;
+				}
 				TArray<FAnalyticsEventAttribute> Attributes;
 				Attributes.Emplace(TEXT("MapName"), EditorMapName);
 
-				EditorSpan->AddAttributes(Attributes);
-				EditorLoadMapSpan->AddAttributes(Attributes);
+				FEditorTelemetry::RecordEvent_Cooking(Attributes);
+				FEditorTelemetry::RecordEvent_CoreSystems(TEXT("Cooking"), Attributes);
+			});
+	}
 
-				FStudioTelemetry::Get().EndSpan(EditorLoadMapSpan);
-				
-				FEditorTelemetry::RecordEvent_Loading(TEXT("LoadMap"), EditorLoadMapSpan->GetDuration(), EditorLoadMapSpan->GetAttributes());
-				FEditorTelemetry::RecordEvent_CoreSystems(TEXT("LoadMap"), EditorLoadMapSpan->GetAttributes());
-
-				EditorLoadMapSpan.Reset();
-			}	
-		});
-
-	// Install any plugin load/unload callbacks
-	FModuleManager::Get().OnModulesChanged().AddLambda([this](FName ModuleName, EModuleChangeReason ChangeReason)
-		{
-			switch ( ChangeReason )
-			{ 
-				default:
-				{
-					break;
-				}
-				
-				case EModuleChangeReason::ModuleLoaded:
-				{
-					TotalPluginCount++;
-
-					// Hook into Asset Registry Scan callbacks as as soon as it is loaded
-					if (ModuleName == TEXT("AssetRegistry"))
-					{
-						FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-
-						AssetRegistryModule.Get().OnScanStarted().AddLambda([this]()
-							{
-								if (AssetRegistryScanCount == 0)
-								{
-									// Start the Asset Registry Scan span
-									AssetRegistryScanSpan = FStudioTelemetry::Get().StartSpan(AssetRegistryScanSpanName, EditorSpan);
-								}	
-
-								AssetRegistryScanCount++;
-							});
-
-						AssetRegistryModule.Get().OnScanEnded().AddLambda([this]()
-							{
-								AssetRegistryScanCount--;
-
-								if (AssetRegistryScanCount == 0)
-								{
-									// End the Asset Registry Scan span
-									TArray<FAnalyticsEventAttribute> Attributes;
-									Attributes.Emplace(TEXT("MapName"), EditorMapName);
-									FStudioTelemetry::Get().EndSpan(AssetRegistryScanSpan, Attributes);
-								}	
-							});
-					}
-
-					break;
-				}
-		
-				case EModuleChangeReason::ModuleUnloaded:
-				{
-					TotalPluginCount--;
-					break;
-				}	
-			}
-		});
-
-	FEditorDelegates::OnEditorBoot.AddLambda([this](double)
-		{	
-			TArray<FAnalyticsEventAttribute> Attributes;
-			Attributes.Emplace(TEXT("PluginCount"), TotalPluginCount);
-			EditorBootSpan->AddAttributes(Attributes);
-
-			FStudioTelemetry::Get().EndSpan(EditorBootSpan);
-
-			// Callback is received when the editor has booted but has not been initialized
-			FEditorTelemetry::RecordEvent_Loading(TEXT("BootEditor"), EditorBootSpan->GetDuration(), EditorBootSpan->GetAttributes());
-			FEditorTelemetry::RecordEvent_CoreSystems(TEXT("BootEditor"), EditorBootSpan->GetAttributes());
-
-			EditorInitilizeSpan = FStudioTelemetry::Get().StartSpan(EditorInitilizeSpanName, EditorSpan);
-		});
-
-	FEditorDelegates::OnEditorInitialized.AddLambda([this](double TimeToInitializeEditor)
-		{
-			TimeToBootEditor = TimeToInitializeEditor;
-
-			// Editor has initialized
-			TArray<FAnalyticsEventAttribute> Attributes;
-			Attributes.Emplace(TEXT("MapName"), EditorMapName);
-			Attributes.Emplace(TEXT("PluginCount"), TotalPluginCount);
-
-			// Editor has finished initializing so start the Editor Interact span
-			FStudioTelemetry::Get().EndSpan(EditorInitilizeSpan);
-			EditorInteractSpan = FStudioTelemetry::Get().StartSpan(EditorInteractSpanName, EditorSpan);
-						
-			FEditorTelemetry::RecordEvent_Loading(TEXT("TotalEditorStartup"), TimeToInitializeEditor, Attributes);
-			FEditorTelemetry::RecordEvent_CoreSystems(TEXT("TotalEditorStartup"), Attributes);
-
-			ensureMsgf(GEditor, TEXT("GEditor was not valid"));
-
-			if (GEditor != nullptr)
-			{
-				// Install callbacks for Open Asset Dialogue
-				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OnAssetEditorRequestedOpen().AddLambda([this](UObject* Asset)
-					{
-						AssetOpenStartTime = FPlatformTime::Seconds();
-						FStudioTelemetry::Get().StartSpan(OpenAssetEditorSpan);
-					});
-
-				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OnAssetOpenedInEditor().AddLambda([this](UObject* Asset, IAssetEditorInstance*)
-					{
-						TArray<FAnalyticsEventAttribute> Attributes;
-						Attributes.Emplace(TEXT("MapName"), EditorMapName);
-						
-						if (Asset != nullptr)
-						{
-							Attributes.Emplace(TEXT("AssetPath"), Asset->GetFullName());
-							Attributes.Emplace(TEXT("AssetClass"), Asset->GetClass()->GetName());
-
-							FEditorTelemetry::RecordEvent_Loading(TEXT("OpenAssetEditor"), FPlatformTime::Seconds() - AssetOpenStartTime, Attributes);
-						}
-
-						FStudioTelemetry::Get().EndSpan(OpenAssetEditorSpan, Attributes);			
-				});
-
-				// Setup a timer for a Heartbeat callback
-				FTimerDelegate HeartbeatDelegate;
-				HeartbeatDelegate.BindRaw(this, &FEditorTelemetry::HeartbeatCallback);
-				GEditor->GetTimerManager()->SetTimer(TelemetryHeartbeatTimerHandle, HeartbeatDelegate, HeartbeatIntervalSeconds, true);
-
-				// Setup the timer for the Hitch Detector callback
-				if (IsRunningCommandlet() == false)
-				{
-					FTimerDelegate HitchSamplerDelegate;
-					HitchSamplerDelegate.BindRaw(this, &FEditorTelemetry::HitchSamplerCallback);
-					GEditor->GetTimerManager()->SetTimer(TelemetryHitchSamplerTimerHandle, HitchSamplerDelegate, HitchSamplerIntervalSeconds, true);
-				}
-			}
-
-			ensureMsgf(GUnrealEd, TEXT("GUnrealEd was not valid"));
-			
-			if (GUnrealEd!=nullptr && GUnrealEd->CookServer != nullptr )
-			{
-				UE::Cook::FDelegates::CookFinished.AddLambda([this](UE::Cook::ICookInfo& CookInfo)
-					{
-						if (CookInfo.GetCookType() != UE::Cook::ECookType::ByTheBook)
-						{
-							return;
-						}
-						TArray<FAnalyticsEventAttribute> Attributes;
-						Attributes.Emplace(TEXT("MapName"), EditorMapName);
-						
-						FEditorTelemetry::RecordEvent_Cooking(Attributes);
-						FEditorTelemetry::RecordEvent_CoreSystems(TEXT("Cooking"), Attributes);
-					});
-			}
-		});
-
-	// Install PIE Mode callbacks
-	FEditorDelegates::StartPIE.AddLambda([this](bool)
-		{
-			// PIE mode has been started. The user has pressed the Start PIE button.
-			// Finish the Editor span
-			FStudioTelemetry::Get().EndSpan(EditorSpan);
-			EditorSessionCount++;
-
-			// Start PIE span
-			PIESpan = FStudioTelemetry::Get().StartSpan(PIESpanName);
-
-			// Append the PIE transition count to the PIE name
-			PIEStartupSpan = FStudioTelemetry::Get().StartSpan(PIESessionCount == 0? PIEStartupSpanName : FName(*FString::Printf(TEXT("%s%d"), *PIEStartupSpanName.ToString(), PIESessionCount)), PIESpan);
-		
-			TArray<FAnalyticsEventAttribute> Attributes;
-			Attributes.Emplace(TEXT("MapName"), EditorMapName);
-
-			PIESpan->AddAttributes(Attributes);
-			PIEStartupSpan->AddAttributes(Attributes);
-		});
-
-	FEditorDelegates::PreBeginPIE.AddLambda([this](bool)
-		{	
-			PIEPreBeginSpan = FStudioTelemetry::Get().StartSpan(PIESessionCount == 0 ? PIEPreBeginSpanName : FName(*FString::Printf(TEXT("%s%d"), *PIEPreBeginSpanName.ToString(), PIESessionCount)), PIESpan);
-			PIEPreBeginSpan->AddAttributes(PIESpan->GetAttributes());
-		});
-
-	FEditorDelegates::BeginPIE.AddLambda([this](bool)
-		{				
-			FStudioTelemetry::Get().EndSpan(PIEPreBeginSpan);
-		});
-
-	FWorldDelegates::OnPIEMapCreated.AddLambda([this](UGameInstance* GameInstance)
-		{
-			// A new PIE map was created
-			PIELoadMapSpan = FStudioTelemetry::Get().StartSpan(PIELoadMapSpanName, PIEStartupSpan);
-		});
-
-	FWorldDelegates::OnPIEMapReady.AddLambda([this](UGameInstance* GameInstance)
-		{
-			// PIE map is now loaded and ready to use
-			PIEMapName = FPaths::GetBaseFilename(GameInstance->PIEMapName);
-
-			TArray<FAnalyticsEventAttribute> Attributes;
-			Attributes.Emplace(TEXT("MapName"), EditorMapName);
-			Attributes.Emplace(TEXT("PIE_MapName"), PIEMapName);
-
-			PIELoadMapSpan->AddAttributes(Attributes);
-			
-			FStudioTelemetry::Get().EndSpan(PIELoadMapSpan);
-
-			FEditorTelemetry::RecordEvent_Loading(TEXT("PIE.LoadMapTime"), PIELoadMapSpan->GetDuration(), PIELoadMapSpan->GetAttributes());
-			FEditorTelemetry::RecordEvent_CoreSystems(TEXT("PIE.LoadMapTime"), PIELoadMapSpan->GetAttributes());
-		});
-
-	FWorldDelegates::OnPIEReady.AddLambda([this](UGameInstance* GameInstance)
-		{
-			if (PIESpan.IsValid())
-			{
-				if ( PIEStartupSpan.IsValid() )
-				{
-					// PIE is now ready for user interaction
-					
-					// Keep track of the PIE transition counts
-					TArray<FAnalyticsEventAttribute> Attributes;
-					Attributes.Emplace(TEXT("PIE_TransitionCount"), PIESessionCount );
-					
-					PIESpan->AddAttributes(Attributes);
-					PIEStartupSpan->AddAttributes(Attributes);
-						
-					FStudioTelemetry::Get().EndSpan(PIEStartupSpan);
-
-					// Record the time from start PIE to PIE
-					FEditorTelemetry::RecordEvent_Loading(TEXT("PIE.TotalStartupTime"), PIEStartupSpan->GetDuration(), PIEStartupSpan->GetAttributes());
-					FEditorTelemetry::RecordEvent_CoreSystems(TEXT("PIE.TotalStartupTime"), PIEStartupSpan->GetAttributes());
-
-					if (PIESessionCount == 0)
-					{
-						const double TimeInEditor = EditorLoadMapSpan.IsValid() ? EditorLoadMapSpan->GetDuration() : 0.0;
-						const double TimeToStartPIE = PIEStartupSpan->GetDuration();
-						const double TimeToBootToPIE = TimeToBootEditor + TimeInEditor + TimeToStartPIE;
-
-						// Record the absolute time from editor boot to PIE
-						FEditorTelemetry::RecordEvent_Loading(TEXT("TimeToPIE"), TimeToBootToPIE, PIEStartupSpan->GetAttributes());
-						FEditorTelemetry::RecordEvent_CoreSystems(TEXT("TimeToPIE"), PIEStartupSpan->GetAttributes());
-					}
-				}
-
-				PIEInteractSpan = FStudioTelemetry::Get().StartSpan( PIESessionCount==0? PIEInteractSpanName : FName(*FString::Printf(TEXT("%s%d"), *PIEInteractSpanName.ToString(), PIESessionCount)), PIESpan);
-				PIEInteractSpan->AddAttributes(PIESpan->GetAttributes());
-			}
-		});
-
-	FEditorDelegates::EndPIE.AddLambda([this](bool)
-		{
-			if (PIESpan.IsValid())
-			{
-				// PIE is ending so no longer interactive
-				FStudioTelemetry::Get().EndSpan(PIEInteractSpan);
-				PIEShutdownSpan = FStudioTelemetry::Get().StartSpan(PIESessionCount == 0 ? PIEShutdownSpanName : FName(*FString::Printf(TEXT("%s%d"), *PIEShutdownSpanName.ToString(), PIESessionCount)), PIESpan);
-				PIEShutdownSpan->AddAttributes(PIESpan->GetAttributes());
-			}
-		});
-
-	FEditorDelegates::ShutdownPIE.AddLambda([this](bool)
-		{
-			if (PIESpan.IsValid())
-			{
-				// PIE has shutdown, ie. the user has pressed the Stop PIE button, and we are going back to interactive Editor mode	
-				FStudioTelemetry::Get().EndSpan(PIESpan);
-
-				FEditorTelemetry::RecordEvent_Loading(TEXT("PIE.EndTime"), PIESpan->GetDuration(), PIESpan->GetAttributes());
-				FEditorTelemetry::RecordEvent_CoreSystems(TEXT("PIE.EndTime"), PIESpan->GetAttributes());
-			}
-
-			PIESessionCount++;
-
-			TArray<FAnalyticsEventAttribute> Attributes;
-			Attributes.Emplace(TEXT("MapName"), EditorMapName);
-
-			// Restart the Editor span
-			EditorSpan = FStudioTelemetry::Get().StartSpan(EditorSpanName, Attributes);
-			EditorInteractSpan = FStudioTelemetry::Get().StartSpan(FName(*FString::Printf(TEXT("%s%d"), *EditorInteractSpanName.ToString(), EditorSessionCount)), EditorSpan);
-		});
-
-	
-	// Install Cooking Callbacks
 	UE::Cook::FDelegates::CookStarted.AddLambda([this](UE::Cook::ICookInfo& CookInfo)
 	{
 		if (CookInfo.GetCookType() != UE::Cook::ECookType::ByTheBook)
@@ -967,6 +1006,7 @@ void FEditorTelemetry::StartSession()
 				{ TEXT("DurationSeconds"), Data.Duration },
 				{ TEXT("InitialSearchStarted"), Data.bInitialSearchStarted },
 				{ TEXT("InitialSearchCompleted"), Data.bInitialSearchCompleted },
+				{ TEXT("AdditionalMountSearchInProgress"), Data.bAdditionalMountSearchInProgress },
 			});
 		});
 		Router.OnTelemetry<FGatherTelemetry>([this](const FGatherTelemetry& Data){
@@ -998,6 +1038,22 @@ void FEditorTelemetry::StartSession()
 				{ TEXT("InitialSearchCompleted"), Data.bInitialSearchCompleted },
 			});
 		});
+		Router.OnTelemetry<FFileJournalErrorTelemetry>([this](const FFileJournalErrorTelemetry& Data){
+			FStudioTelemetry::Get().RecordEvent(TEXT("Editor.AssetRegistry.FileJournalError"),
+			{
+				{ TEXT("SchemaVersion"), 1 },
+				{ TEXT("Directory"), Data.Directory },
+				{ TEXT("ErrorString"), Data.ErrorString },
+			});
+		});
+		Router.OnTelemetry<FFileJournalWrappedTelemetry>([this](const FFileJournalWrappedTelemetry& Data) {
+			FStudioTelemetry::Get().RecordEvent(TEXT("Editor.AssetRegistry.FileJournalWrapped"),
+				{
+					{ TEXT("SchemaVersion"), 1 },
+					{ TEXT("VolumeName"), Data.VolumeName},
+					{ TEXT("JournalMaximumSize"), Data.JournalMaximumSize},
+				});
+			});
 	}
 
 	{
@@ -1007,20 +1063,7 @@ void FEditorTelemetry::StartSession()
 
 				if (EnumHasAllFlags(Flags, UE::Virtualization::EAnalyticsFlags::Flush))
 				{
-					if (TSharedPtr<IAnalyticsProvider> Provider = FStudioTelemetry::Get().GetProvider().Pin())
-					{
-						Provider->FlushEvents();
-
-						// It is quite likely that one of the analytics providers is sending data via the FHttpManager so we
-						// need to flush that as well to make sure that the message is sent. If the virtualization system has
-						// requested that we flush then it is quite likely that the process is to be terminated in which case
-						// not flushing the FHttpManager will result in analytics not being properly recorded.
-						if (FHttpModule* HttpModule = FModuleManager::GetModulePtr<FHttpModule>("HTTP"))
-						{
-							FHttpManager& HttpManager = HttpModule->GetHttpManager();
-							HttpManager.Flush(EHttpFlushReason::FullFlush);
-						}	
-					}
+					FStudioTelemetry::Get().FlushEvents();
 				}
 			});
 	}
@@ -1028,5 +1071,9 @@ void FEditorTelemetry::StartSession()
 
 void FEditorTelemetry::EndSession()
 {
-	FStudioTelemetry::Get().EndSpan(EditorSpan);
+	if (EditorSpan.IsValid())
+	{
+		FStudioTelemetry::Get().EndSpan(EditorSpan);
+		EditorSpan.Reset();
+	}
 }

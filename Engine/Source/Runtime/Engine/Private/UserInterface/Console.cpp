@@ -565,8 +565,27 @@ void UConsole::UpdateCompleteIndices()
 			}
 		}
 
-		AutoComplete.Sort();
-	}	
+		AutoComplete.Sort([this](const FAutoCompleteCommand& A, const FAutoCompleteCommand& B)
+			{
+				// Give preference to commands that actually begin with what the user's typed so far
+				if (A.Command.StartsWith(TypedStr))
+				{
+					if (!B.Command.StartsWith(TypedStr))
+					{
+						return true;
+					}
+				}
+				else
+				{
+					if (B.Command.StartsWith(TypedStr))
+					{
+						return false;
+					}
+				}
+
+				return A < B;
+			});
+	}
 }
 
 void UConsole::SetAutoCompleteFromHistory()
@@ -642,10 +661,10 @@ void UConsole::ClearOutput()
 void UConsole::OutputTextLine(const FString& Text)
 {
 	// If we are full, delete the first line
-	if (Scrollback.Num() > ConsoleSettings->MaxScrollbackSize)
+	if (Scrollback.Num() >= ConsoleSettings->MaxScrollbackSize)
 	{
-		Scrollback.RemoveAt(0, 1);
-		SBHead = ConsoleSettings->MaxScrollbackSize - 1;
+		Scrollback.RemoveAt(0, Scrollback.Num() - ConsoleSettings->MaxScrollbackSize + 1);
+		SBHead = ConsoleSettings->MaxScrollbackSize;
 	}
 	else
 	{
@@ -682,7 +701,7 @@ void UConsole::OutputText(const FString& Text)
 		// Remove the line from the string.
 		RemainingText = (RemainingText).Mid(LineLength + 1, MAX_int32);
 		StringLength -= LineLength + 1;
-	};
+	}
 }
 
 
@@ -809,14 +828,6 @@ void UConsole::AppendInputText(const FString& Text)
 	UpdateCompleteIndices();
 	UpdatePrecompletedInputLine();
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool UConsole::InputChar_Typing(int32 ControllerId, const FString& Unicode)
-{
-	FInputDeviceId DeviceId = FInputDeviceId::CreateFromInternalId(ControllerId);
-	return InputChar_Typing(DeviceId, Unicode);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool UConsole::InputChar_Typing(FInputDeviceId DeviceId, const FString& Unicode)
 {
@@ -1244,14 +1255,6 @@ void UConsole::EndState_Typing(FName NextStateName)
 	bAutoCompleteLocked = false;
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool UConsole::InputChar_Open(int32 ControllerId, const FString& Unicode)
-{
-	FInputDeviceId DeviceId = FInputDeviceId::CreateFromInternalId(ControllerId);
-	return InputChar_Open(DeviceId, Unicode);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 bool UConsole::InputChar_Open(FInputDeviceId DeviceId, const FString& Unicode)
 {
 	if (bCaptureKeyInput)
@@ -1263,14 +1266,6 @@ bool UConsole::InputChar_Open(FInputDeviceId DeviceId, const FString& Unicode)
 
 	return true;
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool UConsole::InputKey_Open(int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed, bool bGamepad)
-{
-	FInputDeviceId DeviceId = FInputDeviceId::CreateFromInternalId(ControllerId);
-	return InputKey_Open(DeviceId, Key, Event, AmountDepressed, bGamepad);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool UConsole::InputKey_Open(FInputDeviceId DeviceId, FKey Key, EInputEvent Event, float AmountDepressed, bool bGamepad)
 {
@@ -1370,7 +1365,7 @@ void UConsole::PostRender_Console_Open(UCanvas* Canvas)
 		ConsoleTileWhite.BlendMode = SE_BLEND_AlphaBlend;		// Preserve alpha to allow single-pass composite
 
 		// figure out which element of the scrollback buffer should appear first (at the bottom of the scrollback area)
-		int32 idx = SBHead - SBPos;
+		int32 idx = SBHead - SBPos - 1;
 
 		TArray<FString> SelectedLines;
 
@@ -1429,7 +1424,7 @@ void UConsole::PostRender_Console_Open(UCanvas* Canvas)
 		Canvas->DrawItem(ConsoleTile);
 	}
 
-	PostRender_InputLine(Canvas, FIntPoint(PosLeft, PosTop + Height + 6));
+	PostRender_InputLine(Canvas, FIntPoint(PosLeft, PosTop + Height + 6 + TextH));
 }
 
 void UConsole::DrawLine(
@@ -1750,20 +1745,24 @@ void UConsole::BeginState_Open(FName PreviousStateName)
 	{
 		FlushPlayerInput();
 	}
-}
 
+	// Ensure we receive IE_Pressed with LeftMouseButton
+	PreviousMouseCaptureMode = GetOuterUGameViewportClient()->GetMouseCaptureMode();
+	GetOuterUGameViewportClient()->SetMouseCaptureMode(EMouseCaptureMode::CaptureDuringMouseDown);
+	Selection.bActive = false;
+	Selection.bCapture = false;
+	Selection.bMade = false;
+	Selection.Offset = 0.0f;
+}
 
 void UConsole::EndState_Open(FName NextStateName)
 {
+	// Restore mouse capture for non-open states (only if nothing else modified it while the console was open otherwise, let's keep the new mode)
+	if (GetOuterUGameViewportClient()->GetMouseCaptureMode() == EMouseCaptureMode::CaptureDuringMouseDown)
+	{
+		GetOuterUGameViewportClient()->SetMouseCaptureMode(PreviousMouseCaptureMode);
+	}
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool UConsole::InputChar(int32 ControllerId, const FString& Unicode)
-{
-	FInputDeviceId DeviceId = FInputDeviceId::CreateFromInternalId(ControllerId);
-	return InputChar(DeviceId, Unicode);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool UConsole::InputChar(FInputDeviceId DeviceId, const FString& Unicode)
 {
@@ -1777,14 +1776,6 @@ bool UConsole::InputChar(FInputDeviceId DeviceId, const FString& Unicode)
 	}
 	return bCaptureKeyInput;
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool UConsole::InputKey(int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed, bool bGamepad)
-{
-	FInputDeviceId DeviceId = FInputDeviceId::CreateFromInternalId(ControllerId);
-	return InputKey(DeviceId, Key, Event, AmountDepressed, bGamepad);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool UConsole::InputKey(FInputDeviceId DeviceId, FKey Key, EInputEvent Event, float AmountDepressed, bool bGamepad)
 {
@@ -2074,9 +2065,6 @@ void UConsole::FakeGotoState(FName NextStateName)
 	else if (ConsoleState == NAME_Open)
 	{
 		EndState_Open(NextStateName);
-
-		// Restore mouse capture for non-open states
-		GetOuterUGameViewportClient()->SetMouseCaptureMode(EMouseCaptureMode::CapturePermanently);
 	}
 	if (NextStateName == NAME_Typing)
 	{
@@ -2098,13 +2086,6 @@ void UConsole::FakeGotoState(FName NextStateName)
 
 		// Console has opened
 		OnConsoleActivationStateChanged.Broadcast(true);
-
-		// Ensure we receive IE_Pressed with LeftMouseButton
-		GetOuterUGameViewportClient()->SetMouseCaptureMode(EMouseCaptureMode::CaptureDuringMouseDown);
-		Selection.bActive = false;
-		Selection.bCapture = false;
-		Selection.bMade = false;
-		Selection.Offset = 0.0f;
 	}
 	else if (NextStateName == NAME_None)
 	{

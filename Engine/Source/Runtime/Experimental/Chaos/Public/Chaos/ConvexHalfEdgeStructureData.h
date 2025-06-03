@@ -138,6 +138,7 @@ namespace Chaos
 		const FPlaneData& GetPlane(int32 PlaneIndex) const { return Planes[PlaneIndex]; }
 		FHalfEdgeData& GetHalfEdge(int32 HalfEdgeIndex) { return HalfEdges[HalfEdgeIndex]; }
 		const FHalfEdgeData& GetHalfEdge(int32 HalfEdgeIndex) const { return HalfEdges[HalfEdgeIndex]; }
+		int32 GetHalfEdgeIndex(int32 EdgeIndex) const { return Edges[EdgeIndex]; }
 		FVertexData& GetVertex(int32 VertexIndex) { return Vertices[VertexIndex]; }
 		const FVertexData& GetVertex(int32 VertexIndex) const { return Vertices[VertexIndex]; }
 
@@ -344,7 +345,7 @@ namespace Chaos
 			if ((InPlaneVertices.Num() > MaxIndex) || (HalfEdgeCount > MaxIndex) || (InNumVertices > MaxIndex))
 			{
 				// We should never get here. See GetRequiredIndexType::GetRequiredIndexType which calls CanMake() on eachn index type until it fits
-				UE_LOG(LogChaos, Error, TEXT("Unable to create structure data for convex. MaxIndex too small (%d bytes) for Planes: %d HalfEdges: %d Verts: %d"), sizeof(FIndex), InPlaneVertices.Num(), HalfEdgeCount, InNumVertices);
+				UE_LOG(LogChaos, Error, TEXT("Unable to create structure data for convex. MaxIndex too small (%" SIZE_T_FMT " bytes) for Planes: %d HalfEdges: %d Verts: %d"), sizeof(FIndex), InPlaneVertices.Num(), HalfEdgeCount, InNumVertices);
 				return false;
 			}
 
@@ -451,7 +452,7 @@ namespace Chaos
 			if ((InPlaneVertices.Num() > MaxIndex) || (HalfEdgeCount > MaxIndex) || (InNumVertices > MaxIndex))
 			{
 				// We should never get here. See GetRequiredIndexType::GetRequiredIndexType which calls CanMake() on eachn index type until it fits
-				UE_LOG(LogChaos, Error, TEXT("Unable to create structure data for convex. MaxIndex too small (%d bytes) for Planes: %d HalfEdges: %d Verts: %d"), sizeof(FIndex), InPlaneVertices.Num(), HalfEdgeCount, InNumVertices);
+				UE_LOG(LogChaos, Error, TEXT("Unable to create structure data for convex. MaxIndex too small (%" SIZE_T_FMT " bytes) for Planes: %d HalfEdges: %d Verts: %d"), sizeof(FIndex), InPlaneVertices.Num(), HalfEdgeCount, InNumVertices);
 				return false;
 			}
 
@@ -669,9 +670,9 @@ namespace Chaos
 			{
 				FVertexPlanes& VertexPlane = VertexPlanes[VertexIndex];
 				VertexPlane.NumPlaneIndices = 0;
-				VertexPlane.PlaneIndices[0] = INDEX_NONE;
-				VertexPlane.PlaneIndices[1] = INDEX_NONE;
-				VertexPlane.PlaneIndices[2] = INDEX_NONE;
+				VertexPlane.PlaneIndices[0] = FIndex(INDEX_NONE);
+				VertexPlane.PlaneIndices[1] = FIndex(INDEX_NONE);
+				VertexPlane.PlaneIndices[2] = FIndex(INDEX_NONE);
 
 				const int32 FirstHalfEdgeIndex = GetVertex(VertexIndex).FirstHalfEdgeIndex;
 				int32 HalfEdgeIndex = FirstHalfEdgeIndex;

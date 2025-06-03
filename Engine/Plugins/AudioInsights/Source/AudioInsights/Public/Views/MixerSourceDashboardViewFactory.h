@@ -19,14 +19,14 @@ namespace UE::Audio::Insights
 			const FNumberFormattingOptions* FormatOptions;
 		};
 
-		virtual ~FMixerSourceDashboardViewFactory() = default;
+		virtual ~FMixerSourceDashboardViewFactory();
 
 		virtual FName GetName() const override;
 		virtual FText GetDisplayName() const override;
 		virtual FSlateIcon GetIcon() const override;
 		virtual EDefaultDashboardTabStack GetDefaultTabStack() const override;
 		virtual void ProcessEntries(FTraceTableDashboardViewFactory::EProcessReason Reason) override;
-		virtual TSharedRef<SWidget> MakeWidget() override;
+		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) override;
 
 		// Maximum amount of data history kept for plots (in seconds)
 		static const double MaxPlotHistorySeconds;
@@ -45,7 +45,11 @@ namespace UE::Audio::Insights
 		TSharedRef<SWidget> MakePlotsWidget();
 
 	private:
-		void ResetPlots();
+		using FPlotCurvePoint = SAudioCurveView::FCurvePoint;
+		using FPointDataPerCurveMap = TMap<int32, TArray<FPlotCurvePoint>>; // Map of source id to data point array 
+		using FPlotCurveMetadata = SAudioCurveView::FCurveMetadata;
+
+		void OnAnalysisStarting(const double Timestamp);
 
 #if WITH_EDITOR
 		void OnPIEStarted(bool bSimulating);
@@ -54,9 +58,16 @@ namespace UE::Audio::Insights
 		void OnPIEResumed(bool bSimulating);
 #else
 		void OnAudioInsightsComponentTabSpawn();
+		void OnSessionAnalysisCompleted();
+		void OnTimingViewTimeMarkerChanged(double InTimeMarker);
 #endif // WITH_EDITOR
 
+		void ResetPlots();
 		void UpdatePlotsWidgetsData();
+
+#if !WITH_EDITOR
+		void FilterOfflinePlots(const FString& InFilterString, TMap<int32, FPlotCurveMetadata>& InPlotWidgetMetadataPerCurve);
+#endif // !WITH_EDITOR
 
 #if WITH_EDITOR
 		void UpdateMuteSoloState();
@@ -89,11 +100,6 @@ namespace UE::Audio::Insights
 
 		TSharedRef<FTabManager::FLayout> GetDefaultTabLayout();
 
-		using FPlotCurvePoint = SAudioCurveView::FCurvePoint;
-		// Map of source id to data point array 
-		using FPointDataPerCurveMap = TMap<int32, TArray<FPlotCurvePoint>>;
-		using FPlotCurveMetadata = SAudioCurveView::FCurveMetadata;
-
 		FCheckBoxStyle MuteToggleButtonStyle;
 		FCheckBoxStyle SoloToggleButtonStyle;
 
@@ -120,7 +126,7 @@ namespace UE::Audio::Insights
 		EGameState GameState = EGameState::Stopped;
 
 		double BeginTimestamp = TNumericLimits<double>::Max();
-		double CurrentTimestamp = 0.0;
+		double CurrentTimestamp = TNumericLimits<double>::Lowest();
 
 		const static int32 NumPlotWidgets = 1;
 		TArray<FName> SelectedPlotColumnNames;
@@ -136,6 +142,9 @@ namespace UE::Audio::Insights
 		ECheckBoxState MuteState = ECheckBoxState::Unchecked;
 		ECheckBoxState SoloState = ECheckBoxState::Unchecked;
 		FString CurrentFilterString;
+#else
+		double PreviousTime = 0.0;
+		double CurrentRangeUpperBound = 0.0;
 #endif // WITH_EDITOR
 	};
 } // namespace UE::Audio::Insights

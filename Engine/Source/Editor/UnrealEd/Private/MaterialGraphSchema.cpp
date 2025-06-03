@@ -10,11 +10,13 @@
 #include "UObject/UnrealType.h"
 #include "UObject/PropertyPortFlags.h"
 #include "Textures/SlateIcon.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Framework/Commands/UIAction.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "ToolMenus.h"
 #include "EdGraph/EdGraph.h"
 #include "HAL/IConsoleManager.h"
+#include "IMaterialEditor.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialFunction.h"
@@ -47,6 +49,7 @@
 #include "MaterialEditorActions.h"
 #include "MaterialGraphNode_Knot.h"
 #include "RenderUtils.h"
+#include "MaterialEditorSettings.h"
 
 #define LOCTEXT_NAMESPACE "MaterialGraphSchema"
 
@@ -55,13 +58,34 @@ int32 UMaterialGraphSchema::CurrentCacheRefreshID = 0;
 ////////////////////////////////////////
 // FMaterialGraphSchemaAction_NewNode //
 
-UEdGraphNode* FMaterialGraphSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode/* = true*/)
+UEdGraphNode* FMaterialGraphSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode/* = true*/)
 {
 	check(MaterialExpressionClass);
 
 	const FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "MaterialEditorNewExpression", "Material Editor: New Expression"));
 
-	UMaterialExpression* NewExpression = FMaterialEditorUtilities::CreateNewMaterialExpression(ParentGraph, MaterialExpressionClass, Location, bSelectNewNode, /*bAutoAssignResource*/true);
+	// When FromPin is nullptr and Shift is pressed, we attempt to use the selected node's output pin as our FromPin
+	if (FromPin == nullptr && FSlateApplication::Get().GetModifierKeys().IsShiftDown())
+	{
+		// Determine Previously Selected Node beforce creating the new node (which can select itself if bSelectNewNode is true)
+		if (TSharedPtr<IMaterialEditor> MaterialEditor = FMaterialEditorUtilities::GetIMaterialEditorForObject(ParentGraph))
+		{
+			TSet<UObject*> SelectedNodes = MaterialEditor->GetSelectedNodes();
+			if (SelectedNodes.Num() == 1)
+			{
+				for (UObject* SelectedNode : SelectedNodes)
+				{
+					if (UMaterialGraphNode_Base* SelectedMaterialGraphNode_Base = Cast<UMaterialGraphNode_Base>(SelectedNode))
+					{
+						FromPin = SelectedMaterialGraphNode_Base->GetOutputPin(0);
+					}
+				}
+			}
+		}
+	}
+
+	UMaterialExpression* NewExpression = FMaterialEditorUtilities::CreateNewMaterialExpression(ParentGraph, MaterialExpressionClass, FDeprecateSlateVector2D(Location), bSelectNewNode, /*bAutoAssignResource*/true);
+	PostCreationDelegate.ExecuteIfBound(NewExpression);
 
 	if (NewExpression)
 	{
@@ -132,13 +156,13 @@ void FMaterialGraphSchemaAction_NewNode::SetFunctionInputType(UMaterialExpressio
 ////////////////////////////////////////////////
 // FMaterialGraphSchemaAction_NewFunctionCall //
 
-UEdGraphNode* FMaterialGraphSchemaAction_NewFunctionCall::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode/* = true*/)
+UEdGraphNode* FMaterialGraphSchemaAction_NewFunctionCall::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode/* = true*/)
 {
 	const FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "MaterialEditorNewFunctionCall", "Material Editor: New Function Call"));
 
 	UMaterialExpressionMaterialFunctionCall* FunctionNode = CastChecked<UMaterialExpressionMaterialFunctionCall>(
 																FMaterialEditorUtilities::CreateNewMaterialExpression(
-																	ParentGraph, UMaterialExpressionMaterialFunctionCall::StaticClass(), Location, bSelectNewNode, /*bAutoAssignResource*/false));
+																	ParentGraph, UMaterialExpressionMaterialFunctionCall::StaticClass(), FDeprecateSlateVector2D(Location), bSelectNewNode, /*bAutoAssignResource*/false));
 
 	if (!FunctionNode->MaterialFunction)
 	{
@@ -164,16 +188,16 @@ UEdGraphNode* FMaterialGraphSchemaAction_NewFunctionCall::PerformAction(class UE
 /////////////////////////////////////////////
 // FMaterialGraphSchemaAction_NewComposite //
 
-UEdGraphNode* FMaterialGraphSchemaAction_NewComposite::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode)
+UEdGraphNode* FMaterialGraphSchemaAction_NewComposite::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode)
 {
 	return SpawnNode(ParentGraph, Location);
 }
 
-UEdGraphNode* FMaterialGraphSchemaAction_NewComposite::SpawnNode(UEdGraph* ParentGraph, const FVector2D Location)
+UEdGraphNode* FMaterialGraphSchemaAction_NewComposite::SpawnNode(UEdGraph* ParentGraph, const UE::Slate::FDeprecateVector2DParameter& Location)
 {
 	const FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "MaterialEditorNewComposite", "Material Editor: New Composite"));
 
-	UMaterialExpressionComposite* NewComposite = FMaterialEditorUtilities::CreateNewMaterialExpressionComposite(ParentGraph, Location);
+	UMaterialExpressionComposite* NewComposite = FMaterialEditorUtilities::CreateNewMaterialExpressionComposite(ParentGraph, FDeprecateSlateVector2D(Location));
 
 	if (NewComposite)
 	{
@@ -186,11 +210,11 @@ UEdGraphNode* FMaterialGraphSchemaAction_NewComposite::SpawnNode(UEdGraph* Paren
 ///////////////////////////////////////////
 // FMaterialGraphSchemaAction_NewComment //
 
-UEdGraphNode* FMaterialGraphSchemaAction_NewComment::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode/* = true*/)
+UEdGraphNode* FMaterialGraphSchemaAction_NewComment::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode/* = true*/)
 {
 	const FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "MaterialEditorNewComment", "Material Editor: New Comment") );
 
-	UMaterialExpressionComment* NewComment = FMaterialEditorUtilities::CreateNewMaterialExpressionComment(ParentGraph, Location);
+	UMaterialExpressionComment* NewComment = FMaterialEditorUtilities::CreateNewMaterialExpressionComment(ParentGraph, FDeprecateSlateVector2D(Location));
 
 	if (NewComment)
 	{
@@ -203,13 +227,13 @@ UEdGraphNode* FMaterialGraphSchemaAction_NewComment::PerformAction(class UEdGrap
 //////////////////////////////////////////////////////
 // FMaterialGraphSchemaAction_NewNamedRerouteUsage //
 
-UEdGraphNode* FMaterialGraphSchemaAction_NewNamedRerouteUsage::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode /*= true*/)
+UEdGraphNode* FMaterialGraphSchemaAction_NewNamedRerouteUsage::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode /*= true*/)
 {
 	check(Declaration);
 
 	const FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "MaterialEditorNewNamedRerouteUsage", "Material Editor: New Named Reroute Usage") );
 	
-	UMaterialExpression* NewExpression = FMaterialEditorUtilities::CreateNewMaterialExpression(ParentGraph, UMaterialExpressionNamedRerouteUsage::StaticClass(), Location, bSelectNewNode, /*bAutoAssignResource*/true);
+	UMaterialExpression* NewExpression = FMaterialEditorUtilities::CreateNewMaterialExpression(ParentGraph, UMaterialExpressionNamedRerouteUsage::StaticClass(), FDeprecateSlateVector2D(Location), bSelectNewNode, /*bAutoAssignResource*/true);
 
 	if (NewExpression)
 	{
@@ -226,9 +250,9 @@ UEdGraphNode* FMaterialGraphSchemaAction_NewNamedRerouteUsage::PerformAction(cla
 //////////////////////////////////////
 // FMaterialGraphSchemaAction_Paste //
 
-UEdGraphNode* FMaterialGraphSchemaAction_Paste::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode/* = true*/)
+UEdGraphNode* FMaterialGraphSchemaAction_Paste::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode/* = true*/)
 {
-	FMaterialEditorUtilities::PasteNodesHere(ParentGraph, Location);
+	FMaterialEditorUtilities::PasteNodesHere(ParentGraph, FDeprecateSlateVector2D(Location));
 	return NULL;
 }
 
@@ -267,82 +291,6 @@ UMaterialGraphSchema::UMaterialGraphSchema(const FObjectInitializer& ObjectIniti
 {
 }
 
-void UMaterialGraphSchema::SelectAllInputNodes(UEdGraph* Graph, UEdGraphPin* InGraphPin)
-{
-	TArray<UEdGraphPin*> AllPins = InGraphPin->LinkedTo;
-
-	if (AllPins.Num() == 0)
-	{
-		return;
-	}
-
-	for (UEdGraphPin* Pin : AllPins)
-	{
-		UMaterialGraphNode* MaterialNode = Cast<UMaterialGraphNode>(Pin->GetOwningNode());
-		FMaterialEditorUtilities::AddToSelection(Graph, MaterialNode->MaterialExpression);
-
-		TArray<UEdGraphPin*> LinkedPins = Pin->GetOwningNode()->GetAllPins();
-		for (UEdGraphPin* InputPin : LinkedPins)
-		{
-			if (InputPin->Direction == EEdGraphPinDirection::EGPD_Output)
-			{
-				continue;
-			}
-			else
-			{
-				PRAGMA_DISABLE_DEPRECATION_WARNINGS
-				SelectAllInputNodes(Graph, InputPin);
-				PRAGMA_ENABLE_DEPRECATION_WARNINGS
-			}
-		}
-	}
-}
-
-void UMaterialGraphSchema::GetBreakLinkToSubMenuActions(class UToolMenu* Menu, UEdGraphPin* InGraphPin) const
-{
-	FToolMenuSection& Section = Menu->FindOrAddSection("MaterialGraphSchemaPinActions");
-
-	// Make sure we have a unique name for every entry in the list
-	TMap< FString, uint32 > LinkTitleCount;
-
-	// Add all the links we could break from
-	for(TArray<class UEdGraphPin*>::TConstIterator Links(InGraphPin->LinkedTo); Links; ++Links)
-	{
-		UEdGraphPin* Pin = *Links;
-		FString TitleString = Pin->GetOwningNode()->GetNodeTitle(ENodeTitleType::ListView).ToString();
-		FText Title = FText::FromString( TitleString );
-		if ( Pin->PinName != TEXT("") )
-		{
-			TitleString = FString::Printf(TEXT("%s (%s)"), *TitleString, *Pin->PinName.ToString());
-
-			// Add name of connection if possible
-			FFormatNamedArguments Args;
-			Args.Add( TEXT("NodeTitle"), Title );
-			Args.Add( TEXT("PinName"), Pin->GetDisplayName() );
-			Title = FText::Format( LOCTEXT("BreakDescPin", "{NodeTitle} ({PinName})"), Args );
-		}
-
-		uint32 &Count = LinkTitleCount.FindOrAdd(TitleString);
-
-		FText Description;
-		FFormatNamedArguments Args;
-		Args.Add( TEXT("NodeTitle"), Title );
-		Args.Add( TEXT("NumberOfNodes"), Count );
-
-		if ( Count == 0 )
-		{
-			Description = FText::Format( LOCTEXT("BreakDesc", "Break link to {NodeTitle}"), Args );
-		}
-		else
-		{
-			Description = FText::Format( LOCTEXT("BreakDescMulti", "Break link to {NodeTitle} ({NumberOfNodes})"), Args );
-		}
-		++Count;
-		Section.AddMenuEntry(NAME_None, Description, Description, FSlateIcon(), FUIAction(
-			FExecuteAction::CreateUObject((UMaterialGraphSchema*const)this, &UMaterialGraphSchema::BreakSinglePinLink, const_cast< UEdGraphPin* >(InGraphPin), *Links) ) );
-	}
-}
-
 void UMaterialGraphSchema::OnConnectToFunctionOutput(UEdGraphPin* InGraphPin, UEdGraphPin* InFuncPin)
 {
 	const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "GraphEd_CreateConnection", "Create Pin Link") );
@@ -361,9 +309,15 @@ void UMaterialGraphSchema::OnConnectToMaterial(class UEdGraphPin* InGraphPin, in
 
 void UMaterialGraphSchema::GetPaletteActions(FGraphActionMenuBuilder& ActionMenuBuilder, const FString& CategoryName, bool bMaterialFunction) const
 {
+	UObject* MaterialOrFunction = bMaterialFunction ? UMaterialFunction::StaticClass()->GetDefaultObject() : UMaterial::StaticClass()->GetDefaultObject();
+	return GetPaletteActions(ActionMenuBuilder, CategoryName, MaterialOrFunction);
+}
+
+void UMaterialGraphSchema::GetPaletteActions(FGraphActionMenuBuilder& ActionMenuBuilder, const FString& CategoryName, const UObject* MaterialOrFunction) const
+{
 	if (CategoryName != TEXT("Functions"))
 	{
-		FMaterialEditorUtilities::GetMaterialExpressionActions(ActionMenuBuilder, bMaterialFunction);
+		FMaterialEditorUtilities::GetMaterialExpressionActions(ActionMenuBuilder, MaterialOrFunction);
 		GetCommentAction(ActionMenuBuilder);
 	}
 	if (CategoryName != TEXT("Expressions"))
@@ -443,11 +397,11 @@ uint32 UMaterialGraphSchema::GetMaterialValueType(const UEdGraphPin* MaterialPin
 	const UMaterialGraphNode_Base* OwningNode = CastChecked<UMaterialGraphNode_Base>(MaterialPin->GetOwningNode());
 	if (MaterialPin->Direction == EGPD_Output)
 	{
-		return OwningNode->GetOutputType(MaterialPin);
+		return OwningNode->GetOutputValueType(MaterialPin);
 	}
 	else
 	{
-		return OwningNode->GetInputType(MaterialPin);
+		return OwningNode->GetInputValueType(MaterialPin);
 	}
 }
 
@@ -459,7 +413,7 @@ void UMaterialGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Cont
 	Super::GetGraphContextActions(ContextMenuBuilder);
 
 	// Get the Context Actions from Material Editor Module
-	FMaterialEditorUtilities::GetMaterialExpressionActions(ContextMenuBuilder, MaterialGraph->MaterialFunction != NULL);
+	FMaterialEditorUtilities::GetMaterialExpressionActions(ContextMenuBuilder, MaterialGraph->GetMaterialOrFunction());
 
 	// Get the Material Functions as well
 	GetMaterialFunctionActions(ContextMenuBuilder);
@@ -824,12 +778,12 @@ bool UMaterialGraphSchema::CanEncapuslateNode(UEdGraphNode const& TestNode) cons
 		&& !TestNode.IsA(UMaterialGraphNode_Root::StaticClass());
 }
 
-void UMaterialGraphSchema::DroppedAssetsOnGraph(const TArray<struct FAssetData>& Assets, const FVector2D& GraphPosition, UEdGraph* Graph) const
+void UMaterialGraphSchema::DroppedAssetsOnGraph(const TArray<struct FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraph* Graph) const
 {
 	UMaterialGraph* MaterialGraph = CastChecked<UMaterialGraph>(Graph);
 	const int32 LocOffsetBetweenNodes = 32;
 
-	FVector2D ExpressionPosition = GraphPosition;
+	FVector2f ExpressionPosition = GraphPosition;
 
 	for (int32 AssetIdx = 0; AssetIdx < Assets.Num(); ++AssetIdx)
 	{
@@ -1167,18 +1121,18 @@ void UMaterialGraphSchema::ForceVisualizationCacheClear() const
 	++CurrentCacheRefreshID;
 }
 
-void UMaterialGraphSchema::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2D& GraphPosition) const
+void UMaterialGraphSchema::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const
 {
 	const FScopedTransaction Transaction(LOCTEXT("CreateRerouteNodeOnWire", "Create Reroute Node"));
 
 	//@TODO: This constant is duplicated from inside of SGraphNodeKnot
-	const FVector2D NodeSpacerSize(42.0f, 24.0f);
-	const FVector2D KnotTopLeft = GraphPosition - (NodeSpacerSize * 0.5f);
+	const FVector2f NodeSpacerSize(42.0f, 24.0f);
+	const FVector2f KnotTopLeft = GraphPosition - (NodeSpacerSize * 0.5f);
 
 	// Create a new knot
 	UEdGraph* ParentGraph = PinA->GetOwningNode()->GetGraph();
 
-	if (UMaterialExpression* Expression = FMaterialEditorUtilities::CreateNewMaterialExpression(ParentGraph, UMaterialExpressionReroute::StaticClass(), KnotTopLeft, true, true))
+	if (UMaterialExpression* Expression = FMaterialEditorUtilities::CreateNewMaterialExpression(ParentGraph, UMaterialExpressionReroute::StaticClass(), FDeprecateSlateVector2D(KnotTopLeft), true, true))
 	{
 		// Move the connections across (only notifying the knot, as the other two didn't really change)
 		PinA->BreakLinkTo(PinB);
@@ -1239,85 +1193,20 @@ void UMaterialGraphSchema::GetAssetsGraphHoverMessage(const TArray<FAssetData>& 
 
 #if WITH_EDITORONLY_DATA
 //////////////////////////////////////////////////////////////////////////
-/** CVars for tweaking how the material editor context menu search picks the best match */
-namespace MaterialEditorContextMenuConsoleVariables
-{
-	/** How much weight the node's title has */
-	static float NodeTitleWeight = 20.0f;
-	static FAutoConsoleVariableRef CVarNodeTitleWeight(
-		TEXT("r.MaterialEditor.ContextMenu.NodeTitleWeight"), NodeTitleWeight,
-		TEXT("The amount of weight placed on the search items title"),
-		ECVF_Default);
-
-	/** Weight used to prefer keywords of actions  */
-	static float KeywordWeight = 30.0f;
-	static FAutoConsoleVariableRef CVarKeywordWeight(
-		TEXT("r.MaterialEditor.ContextMenu.KeywordWeight"), KeywordWeight,
-		TEXT("The amount of weight placed on search items keyword"),
-		ECVF_Default);
-
-	/** Weight that a match to a description search has */
-	static float DescriptionWeight = 4.0f;
-	static FAutoConsoleVariableRef CVarDescriptionWeight(
-		TEXT("r.MaterialEditor.ContextMenu.DescriptionWeight"), DescriptionWeight,
-		TEXT("The amount of weight placed on description that match what the user has typed in"),
-		ECVF_Default);
-
-	/** Weight that a match to a category search has */
-	static float CategoryWeight = 4.0f;
-	static FAutoConsoleVariableRef CVarCategoryWeight(
-		TEXT("r.MaterialEditor.ContextMenu.CategoryWeight"), CategoryWeight,
-		TEXT("The amount of weight placed on categories that match what the user has typed in"),
-		ECVF_Default);
-
-	/** The multiplier given if there is an exact localized match to the search term */
-	static float WholeMatchLocalizedWeightMultiplier = 0.5f;
-	static FAutoConsoleVariableRef CVarWholeMatchLocalizedWeightMultiplier(
-		TEXT("r.MaterialEditor.ContextMenu.WholeMatchLocalizedWeightMultiplier"), WholeMatchLocalizedWeightMultiplier,
-		TEXT("The multiplier given if there is an exact localized match to the search term"),
-		ECVF_Default);
-
-	/** The multiplier given if there is an exact match to the search term */
-	static float WholeMatchWeightMultiplier = 0.5f;
-	static FAutoConsoleVariableRef CVarWholeMatchWeightMultiplier(
-		TEXT("r.MaterialEditor.ContextMenu.WholeMatchWeightMultiplier"), WholeMatchWeightMultiplier,
-		TEXT("The multiplier given if there is an exact match to the search term"),
-		ECVF_Default);
-
-	/** The multiplier given if the keyword starts with a term the user typed in */
-	static float StartsWithBonusWeightMultiplier = 4.0f;
-	static FAutoConsoleVariableRef CVarStartsWithBonusWeightMultiplier(
-		TEXT("r.MaterialEditor.ContextMenu.StartsWithBonusWeightMultiplier"), StartsWithBonusWeightMultiplier,
-		TEXT("The multiplier given if the keyword starts with a term the user typed in"),
-		ECVF_Default);
-
-	/** Increasing this will prefer whole percentage matches when comparing the keyword to what the user has typed in */
-	static float PercentageMatchWeightMultiplier = 1.0f;
-	static FAutoConsoleVariableRef CVarPercentageMatchWeightMultiplier(
-		TEXT("r.MaterialEditor.ContextMenu.PercentageMatchWeightMultiplier"), PercentageMatchWeightMultiplier,
-		TEXT("A multiplier for how much weight to give something based on the percentage match it is"),
-		ECVF_Default);
-
-	/** Increasing this weight will give a bonus to shorter matching words */
-	static float ShorterMatchWeight = 10.0f;
-	static FAutoConsoleVariableRef CVarShorterWeight(
-		TEXT("r.MaterialEditor.ContextMenu.ShorterMatchWeight"), ShorterMatchWeight,
-		TEXT("Increasing this weight will make shorter words preferred"),
-		ECVF_Default);
-}
 
 FGraphSchemaSearchWeightModifiers UMaterialGraphSchema::GetSearchWeightModifiers() const
 {
+	const UMaterialEditorSettings* MaterialSettings = GetDefault<UMaterialEditorSettings>();
 	FGraphSchemaSearchWeightModifiers Modifiers;
-	Modifiers.NodeTitleWeight = MaterialEditorContextMenuConsoleVariables::NodeTitleWeight;
-	Modifiers.KeywordWeight = MaterialEditorContextMenuConsoleVariables::KeywordWeight;
-	Modifiers.DescriptionWeight = MaterialEditorContextMenuConsoleVariables::DescriptionWeight;
-	Modifiers.CategoryWeight = MaterialEditorContextMenuConsoleVariables::DescriptionWeight;
-	Modifiers.WholeMatchLocalizedWeightMultiplier = MaterialEditorContextMenuConsoleVariables::WholeMatchLocalizedWeightMultiplier;
-	Modifiers.WholeMatchWeightMultiplier = MaterialEditorContextMenuConsoleVariables::WholeMatchWeightMultiplier;
-	Modifiers.StartsWithBonusWeightMultiplier = MaterialEditorContextMenuConsoleVariables::StartsWithBonusWeightMultiplier;
-	Modifiers.PercentageMatchWeightMultiplier = MaterialEditorContextMenuConsoleVariables::PercentageMatchWeightMultiplier;
-	Modifiers.ShorterMatchWeight = MaterialEditorContextMenuConsoleVariables::ShorterMatchWeight;
+	Modifiers.NodeTitleWeight = MaterialSettings->ContextMenuNodeTitleWeight;
+	Modifiers.KeywordWeight = MaterialSettings->ContextMenuKeywordWeight;
+	Modifiers.DescriptionWeight = MaterialSettings->ContextMenuDescriptionWeight;
+	Modifiers.CategoryWeight = MaterialSettings->ContextMenuDescriptionWeight;
+	Modifiers.WholeMatchLocalizedWeightMultiplier = MaterialSettings->ContextMenuWholeMatchLocalizedWeightMultiplier;
+	Modifiers.WholeMatchWeightMultiplier = MaterialSettings->ContextMenuWholeMatchWeightMultiplier;
+	Modifiers.StartsWithBonusWeightMultiplier = MaterialSettings->ContextMenuStartsWithBonusWeightMultiplier;
+	Modifiers.PercentageMatchWeightMultiplier = MaterialSettings->ContextMenuPercentageMatchWeightMultiplier;
+	Modifiers.ShorterMatchWeight = MaterialSettings->ContextMenuShorterMatchWeight;
 	return Modifiers;
 }
 
@@ -1333,6 +1222,8 @@ float UMaterialGraphSchema::GetActionFilteredWeight(const FEdGraphSchemaAction& 
 	FGraphSchemaSearchWeightModifiers WeightModifiers = GetSearchWeightModifiers();
 	int32 NonLocalizedFirstIndex = CollectSearchTextWeightInfo(InCurrentAction, WeightModifiers, WeightedArrayList, &DebugInfo);
 
+	const UMaterialEditorSettings* MaterialSettings = GetDefault<UMaterialEditorSettings>();
+
 	// Now iterate through all the filter terms and calculate a 'weight' using the values and multipliers
 	for (int32 FilterIndex = 0; FilterIndex < InFilterTerms.Num(); ++FilterIndex)
 	{
@@ -1345,7 +1236,7 @@ float UMaterialGraphSchema::GetActionFilteredWeight(const FEdGraphSchemaAction& 
 			const TArray<FString>& WordArray = *WeightedArrayList[iFindCount].Array;
 			float ArrayWeight = WeightedArrayList[iFindCount].WeightModifier;
 			int32 WholeMatchCount = 0;
-			float WholeMatchMultiplier = (iFindCount < NonLocalizedFirstIndex) ? MaterialEditorContextMenuConsoleVariables::WholeMatchLocalizedWeightMultiplier : MaterialEditorContextMenuConsoleVariables::WholeMatchWeightMultiplier;
+			float WholeMatchMultiplier = (iFindCount < NonLocalizedFirstIndex) ? MaterialSettings->ContextMenuWholeMatchLocalizedWeightMultiplier : MaterialSettings->ContextMenuWholeMatchWeightMultiplier;
 
 			// Count of how many words in this array contain a search term that the user has typed in
 			int32 WordMatchCount = 0;
@@ -1365,7 +1256,7 @@ float UMaterialGraphSchema::GetActionFilteredWeight(const FEdGraphSchemaAction& 
 					// If the word starts with the search term, give it extra boost of weight
 					if (WordArray[iEachWord].StartsWith(EachTermSanitized, ESearchCase::CaseSensitive) || WordArray[iEachWord].StartsWith(EachTerm, ESearchCase::CaseSensitive))
 					{
-						WeightPerWord += ArrayWeight * MaterialEditorContextMenuConsoleVariables::StartsWithBonusWeightMultiplier;
+						WeightPerWord += ArrayWeight * MaterialSettings->ContextMenuStartsWithBonusWeightMultiplier;
 					}
 				}
 
@@ -1381,14 +1272,14 @@ float UMaterialGraphSchema::GetActionFilteredWeight(const FEdGraphSchemaAction& 
 			{
 				// Higher number of matching words contributes to higher weight
 				float PercentMatch = (float)WordMatchCount / (float)WordArray.Num();
-				float PercentMatchWeight = (WeightPerList * PercentMatch * MaterialEditorContextMenuConsoleVariables::PercentageMatchWeightMultiplier);
+				float PercentMatchWeight = (WeightPerList * PercentMatch * MaterialSettings->ContextMenuPercentageMatchWeightMultiplier);
 				WeightPerList += PercentMatchWeight;
 				DebugInfo.PercentMatchWeight += PercentMatchWeight;
 				DebugInfo.PercentMatch += PercentMatch;
 
 				// The shorter the best matched word, the larger bonus it gets
 				float ShorterMatchFactor = (float)EachTerm.Len() / (float)BestMatchCharLength;
-				float ShorterMatchWeight = ShorterMatchFactor * MaterialEditorContextMenuConsoleVariables::ShorterMatchWeight;
+				float ShorterMatchWeight = ShorterMatchFactor * MaterialSettings->ContextMenuShorterMatchWeight;
 				WeightPerList += ShorterMatchWeight;
 				DebugInfo.ShorterMatchWeight += ShorterMatchWeight;
 			}

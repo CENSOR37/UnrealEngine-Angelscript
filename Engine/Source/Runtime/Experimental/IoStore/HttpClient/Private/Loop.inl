@@ -7,12 +7,9 @@ namespace UE::IoStore::HTTP
 
 // {{{1 event-loop-int .........................................................
 
-using FPeerType = FHttpPeer;
-
 ////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoSend(FActivity* Activity, FPeerType& Peer)
+static FOutcome DoSend(FActivity* Activity, FHttpPeer& Peer)
 {
-	Trace(Activity, ETrace::StateChange, Activity->State);
 
 #if IAS_HTTP_WITH_PERF
 	Activity->Stopwatch.SendStart();
@@ -33,7 +30,7 @@ static FOutcome DoSend(FActivity* Activity, FPeerType& Peer)
 
 	if (Outcome.IsError())
 	{
-		Activity_SetError(Activity, Outcome.GetMessage().GetData());
+		Activity_SetError(Activity, Outcome);
 		return Outcome;
 	}
 
@@ -60,7 +57,7 @@ static FOutcome DoSend(FActivity* Activity, FPeerType& Peer)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecvPeer(FActivity* Activity, FPeerType& Peer, int32& MaxRecvSize, int32 Size)
+static FOutcome DoRecvPeer(FActivity* Activity, FHttpPeer& Peer, int32& MaxRecvSize, int32 Size)
 {
 	Size = FMath::Min(Size, MaxRecvSize);
 	check(Size >= 0);
@@ -69,7 +66,6 @@ static FOutcome DoRecvPeer(FActivity* Activity, FPeerType& Peer, int32& MaxRecvS
 		return FOutcome::Waiting();
 	}
 
-	Trace(Activity, ETrace::StateChange, Activity->State);
 
 	FMutableMemoryView DestView = Activity->Dest->GetMutableView();
 	char* Cursor = (char*)(DestView.GetData()) + Activity->StateParam;
@@ -84,22 +80,21 @@ static FOutcome DoRecvPeer(FActivity* Activity, FPeerType& Peer, int32& MaxRecvS
 
 	if (Outcome.IsError())
 	{
-		Activity_SetError(Activity, Outcome.GetMessage().GetData());
+		Activity_SetError(Activity, Outcome);
 		return Outcome;
 	}
 
 	check(Outcome.IsOk());
 
 	int32 Result = Outcome.GetResult();
-	check(Result <= MaxRecvSize);
 	Activity->StateParam += Result;
-	MaxRecvSize -= Result;
+	MaxRecvSize = FMath::Max(MaxRecvSize - Result, 0);
 
 	return Outcome;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecvMessage(FActivity* Activity, FPeerType& Peer)
+static FOutcome DoRecvMessage(FActivity* Activity, FHttpPeer& Peer)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(IasHttp::DoRecvMessage);
 
@@ -110,7 +105,7 @@ static FOutcome DoRecvMessage(FActivity* Activity, FPeerType& Peer)
 	const char* MessageRight;
 	while (true)
 	{
-		Trace(Activity, ETrace::StateChange, Activity->State);
+		Trace(Activity, ETrace::StateChange, uint32(Activity->State));
 
 #if IAS_HTTP_WITH_PERF
 		Activity->Stopwatch.RecvStart();
@@ -121,7 +116,7 @@ static FOutcome DoRecvMessage(FActivity* Activity, FPeerType& Peer)
 
 		if (Outcome.IsError())
 		{
-			Activity_SetError(Activity, Outcome.GetMessage().GetData());
+			Activity_SetError(Activity, Outcome);
 			return Outcome;
 		}
 
@@ -232,10 +227,7 @@ static FOutcome DoRecvMessage(FActivity* Activity, FPeerType& Peer)
 	FIoBuffer* PriorDest = Activity->Dest; // to retain unioned Host ptr (redirect uses it in sink)
 	Internal.Code = -1;
 	Internal.ContentLength = ContentLength;
-	{
-		FTicketStatus& SinkArg = *(FTicketStatus*)Activity;
-		Activity->Sink(SinkArg);
-	}
+	Activity_CallSink(Activity);
 	Activity->NoContent |= (ContentLength == 0);
 
 	// Check the user gave us a destination for content
@@ -315,7 +307,7 @@ static FOutcome DoRecvMessage(FActivity* Activity, FPeerType& Peer)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecvContent(FActivity* Activity, FPeerType& Peer, int32& MaxRecvSize)
+static FOutcome DoRecvContent(FActivity* Activity, FHttpPeer& Peer, int32& MaxRecvSize)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(IasHttp::DoRecvContent);
 
@@ -344,7 +336,7 @@ static FOutcome DoRecvContent(FActivity* Activity, FPeerType& Peer, int32& MaxRe
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecvStream(FActivity* Activity, FPeerType& Peer, int32& MaxRecvSize)
+static FOutcome DoRecvStream(FActivity* Activity, FHttpPeer& Peer, int32& MaxRecvSize)
 {
 	auto RaiseCrLfError = [Activity] ()
 	{
@@ -371,8 +363,7 @@ static FOutcome DoRecvStream(FActivity* Activity, FPeerType& Peer, int32& MaxRec
 		FIoBuffer Slice(View, Dest);
 		Swap(Dest, Slice);
 		
-		FTicketStatus& SinkArg = *(FTicketStatus*)Activity;
-		Activity->Sink(SinkArg);
+		Activity_CallSink(Activity);
 
 		Swap(Dest, Slice);
 	};
@@ -545,7 +536,7 @@ static FOutcome DoRecvStream(FActivity* Activity, FPeerType& Peer, int32& MaxRec
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-static FOutcome DoRecv(FActivity* Activity, FPeerType& Peer, int32& MaxRecvSize)
+static FOutcome DoRecv(FActivity* Activity, FHttpPeer& Peer, int32& MaxRecvSize)
 {
 	using EState = FActivity::EState;
 
@@ -564,8 +555,7 @@ static FOutcome DoRecv(FActivity* Activity, FPeerType& Peer, int32& MaxRecvSize)
 static void DoRecvDone(FActivity* Activity)
 {
 	// Notify the user we've received everything
-	FTicketStatus& SinkArg = *(FTicketStatus*)Activity;
-	Activity->Sink(SinkArg);
+	Activity_CallSink(Activity);
 
 	Activity_ChangeState(Activity, FActivity::EState::Completed);
 }
@@ -580,8 +570,7 @@ static void DoCancel(FActivity* Activity)
 
 	Activity_ChangeState(Activity, FActivity::EState::Cancelled);
 
-	FTicketStatus& SinkArg = *(FTicketStatus*)Activity;
-	Activity->Sink(SinkArg);
+	Activity_CallSink(Activity);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -590,8 +579,7 @@ static void DoFail(FActivity* Activity)
 	check(Activity->State == FActivity::EState::Failed);
 
 	// Notify the user we've received everything
-	FTicketStatus& SinkArg = *(FTicketStatus*)Activity;
-	Activity->Sink(SinkArg);
+	Activity_CallSink(Activity);
 }
 
 
@@ -737,11 +725,10 @@ class FPeerGroup
 public:
 						FPeerGroup() = default;
 						~FPeerGroup();
-	bool				operator == (FSocket* Rhs) const { return (const FSocket*)Peer == Rhs; }
 	void				Unwait()			{ check(bWaiting); bWaiting = false; }
-	FSocket::FWaiter	GetWaiter() const;
+	FWaiter				GetWaiter() const;
 	bool				Tick(FTickState& State);
-	void				TickSend(FTickState& State, FHost& Host);
+	void				TickSend(FTickState& State, FHost& Host, FPoller& Poller);
 	void				Fail(FTickState& State, const char* Reason);
 
 private:
@@ -750,7 +737,7 @@ private:
 	void				SendInternal(FTickState& State);
 	FActivity*			Send = nullptr;
 	FActivity*			Recv = nullptr;
-	FPeerType			Peer;
+	FHttpPeer			Peer;
 	uint32				LastUseMs = 0;
 	uint8				IsKeepAlive = 0;
 	bool				bNegotiating = false;
@@ -767,18 +754,18 @@ FPeerGroup::~FPeerGroup()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-FSocket::FWaiter FPeerGroup::GetWaiter() const
+FWaiter FPeerGroup::GetWaiter() const
 {
 	if (!bWaiting)
 	{
-		return FSocket::FWaiter();
+		return FWaiter();
 	}
 
-	const auto& S = (const FSocket&)Peer;
+	FWaitable Waitable = Peer.GetWaitable();
 
-	using EWhat = FSocket::FWaiter::EWhat;
-	EWhat What = (Recv != nullptr) ? EWhat::Recv : EWhat::Send;
-	return FSocket::FWaiter(S, What);
+	FWaiter Waiter(MoveTemp(Waitable));
+	Waiter.WaitFor((Recv != nullptr) ? FWaiter::EWhat::Recv : FWaiter::EWhat::Send);
+	return Waiter;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -807,7 +794,7 @@ void FPeerGroup::Fail(FTickState& State, const char* Reason)
 		Activity = Next;
 	}
 
-	Peer = FPeerType();
+	Peer = FHttpPeer();
 	Send = Recv = nullptr;
 	bWaiting = false;
 	IsKeepAlive = 0;
@@ -865,9 +852,10 @@ void FPeerGroup::RecvInternal(FTickState& State)
 
 	IsKeepAlive &= Activity->IsKeepAlive;
 	LastUseMs = State.NowMs;
+	bWaiting |= Outcome.IsWaiting();
 
 	// If we've only a small amount left to receive we can start more work
-	if (IsKeepAlive & (Recv->Next == nullptr))
+	if (IsKeepAlive & (Recv->Next == nullptr) & (Send == nullptr))
 	{
 		uint32 Remaining = Activity_RemainingKiB(Activity);
 		if (Remaining < uint32(GRecvWorkThresholdKiB))
@@ -889,7 +877,7 @@ void FPeerGroup::RecvInternal(FTickState& State)
 	}
 
 	// If there was no data available this is far as receiving can go
-	if (bWaiting = Outcome.IsWaiting(); bWaiting)
+	if (Outcome.IsWaiting())
 	{
 		return;
 	}
@@ -919,7 +907,7 @@ void FPeerGroup::RecvInternal(FTickState& State)
 		return;
 	}
 
-	Peer = FPeerType();
+	Peer = FHttpPeer();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -935,8 +923,7 @@ void FPeerGroup::SendInternal(FTickState& State)
 
 	if (Outcome.IsWaiting())
 	{
-		// For now we'll not add the socket as a waiter. It is unlikely that we
-		// send enough to need to wait currently.
+		bWaiting = true;
 		return;
 	}
 
@@ -981,7 +968,7 @@ bool FPeerGroup::Tick(FTickState& State)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FPeerGroup::TickSend(FTickState& State, FHost& Host)
+void FPeerGroup::TickSend(FTickState& State, FHost& Host, FPoller& Poller)
 {
 	// This path is only for those that are idle and have nothing to do
 	if (Send != nullptr || Recv != nullptr)
@@ -997,7 +984,7 @@ void FPeerGroup::TickSend(FTickState& State, FHost& Host)
 	if (Peer.IsValid() && LastUseMs + GIdleMs < State.NowMs)
 	{
 		LastUseMs = State.NowMs;
-		Peer = FPeerType();
+		Peer = FHttpPeer();
 	}
 
 	// We don't have a connected socket on first use, or if a keep-alive:close
@@ -1005,20 +992,37 @@ void FPeerGroup::TickSend(FTickState& State, FHost& Host)
 	bool bWillBlock = false;
 	if (!Peer.IsValid())
 	{
-		IsKeepAlive = 1;
-		bNegotiating = true;
-		FOutcome Outcome = Host.Connect(Peer);
+		FOutcome Outcome = FOutcome::None();
 
-		// We failed to connect, let's bail.
+		FSocket Socket;
+		if (Socket.Create())
+		{
+			FWaitable Waitable = Socket.GetWaitable();
+			Poller.Register(Waitable);
+
+			Outcome = Host.Connect(Socket);
+		}
+		else
+		{
+			Outcome = FOutcome::Error("Failed to create socket");
+		}
+
 		if (Outcome.IsError())
 		{
+			// We failed to connect, let's bail.
 			Pending->Next = Recv;
 			Recv = Pending;
 			Fail(State, Outcome.GetMessage().GetData());
 			return;
 		}
 
+		IsKeepAlive = 1;
+		bNegotiating = true;
 		bWillBlock = Outcome.IsWaiting();
+
+		FCertRootsRef VerifyCert = Host.GetVerifyCert();
+		const char* HostName = Host.GetHostName().GetData();
+		Peer = FHttpPeer(MoveTemp(Socket), VerifyCert, HostName);
 	}
 
 	Send = Pending;
@@ -1055,6 +1059,7 @@ private:
 	TArray<FPeerGroup>			PeerGroups;
 	FWorkQueue					Work;
 	FHost&						Host;
+	FPoller						Poller;
 	uint32						BusyCount = 0;
 	int32						WaitTimeAccum = 0;
 
@@ -1073,14 +1078,17 @@ FHostGroup::FHostGroup(FHost& InHost)
 int32 FHostGroup::Wait(const FTickState& State)
 {
 	// Collect groups that are waiting on something
-	TArray<FSocket::FWaiter, TFixedAllocator<64>> Waiters;
-	for (FPeerGroup& Group : PeerGroups)
+	TArray<FWaiter, TFixedAllocator<64>> Waiters;
+	for (uint32 i = 0, n = PeerGroups.Num(); i < n; ++i)
 	{
-		FSocket::FWaiter Waiter = Group.GetWaiter();
-		if (Waiter.IsValid())
+		FWaiter Waiter = PeerGroups[i].GetWaiter();
+		if (!Waiter.IsValid())
 		{
-			Waiters.Add(Waiter);
+			continue;
 		}
+
+		Waiter.SetIndex(i);
+		Waiters.Add(MoveTemp(Waiter));
 	}
 
 	if (Waiters.IsEmpty())
@@ -1088,8 +1096,8 @@ int32 FHostGroup::Wait(const FTickState& State)
 		return 0;
 	}
 
-	Trace(0, ETrace::Wait);
-	ON_SCOPE_EXIT { Trace(0, ETrace::Unwait); };
+	Trace(ETrace::Wait);
+	ON_SCOPE_EXIT { Trace(ETrace::Unwait); };
 
 	// If the poll timeout is negative then treat that as a fatal timeout
 	check(State.FailTimeoutMs);
@@ -1100,7 +1108,7 @@ int32 FHostGroup::Wait(const FTickState& State)
 	}
 
 	// Actually do the wait
-	int32 Result = FSocket::Wait(Waiters, PollTimeoutMs);
+	int32 Result = FWaiter::Wait(Waiters, Poller, PollTimeoutMs);
 	if (Result <= 0)
 	{
 		// If the user opts to not block then we don't accumulate wait time and
@@ -1121,16 +1129,14 @@ int32 FHostGroup::Wait(const FTickState& State)
 	int32 Count = 0;
 	for (int32 i = 0, n = Waiters.Num(); i < n; ++i)
 	{
-		if (Waiters[i].Ready == 0)
+		if (!Waiters[i].IsReady())
 		{
 			continue;
 		}
 
-		auto* Candidate = (FSocket*)(Waiters[i].Candidate);
-		auto Pred = [Candidate] (auto& Lhs) { return Lhs == Candidate; };
-		FPeerGroup* Group = PeerGroups.FindByPredicate(Pred);
-		check(Group != nullptr);
-		Group->Unwait();
+		uint32 Index = Waiters[i].GetIndex();
+		check(Index < uint32(PeerGroups.Num()));
+		PeerGroups[Index].Unwait();
 
 		Waiters.RemoveAtSwap(i, EAllowShrinking::No);
 		--n, --i, ++Count;
@@ -1157,7 +1163,7 @@ void FHostGroup::Tick(FTickState& State)
 				break;
 			}
 
-			Group.TickSend(State, Host);
+			Group.TickSend(State, Host, Poller);
 		}
 	}
 
@@ -1234,7 +1240,8 @@ FRequest FEventLoop::FImpl::Request(
 	FAnsiStringView Path,
 	FActivity* Activity)
 {
-	Trace(Activity, ETrace::ActivityCreate, this);
+	Trace(Activity, ETrace::ActivityCreate, 0);
+	Activity_ChangeState(Activity, FActivity::EState::Build);
 
 	if (Path.Len() == 0)
 	{
@@ -1312,9 +1319,14 @@ void FEventLoop::FImpl::Throttle(uint32 KiBPerSec)
 ////////////////////////////////////////////////////////////////////////////////
 void FEventLoop::FImpl::SetFailTimeout(int32 TimeoutMs)
 {
-	// While TimeoutMs must be >=0, it is signed so that MAX_uint32 can't be used
-	check(TimeoutMs > 0);
-	FailTimeoutMs = TimeoutMs;
+	if (TimeoutMs > 0)
+	{
+		FailTimeoutMs = TimeoutMs;
+	}
+	else
+	{
+		FailTimeoutMs = GIdleMs; // Reset to default
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1408,7 +1420,7 @@ uint32 FEventLoop::FImpl::Tick(int32 PollTimeoutMs)
 		static uint64 Base = 0;
 		if (Freq == 0)
 		{
-			Freq = uint64(1.0 / FPlatformTime::GetSecondsPerCycle());
+			Freq = uint64(1.0 / FPlatformTime::GetSecondsPerCycle64());
 			Base = FPlatformTime::Cycles64();
 		}
 		uint64 NowBig = ((FPlatformTime::Cycles64() - Base) * 1000) / Freq;
@@ -1539,6 +1551,8 @@ FRequest FEventLoop::Request(
 
 	Buffer.Fix();
 
+	Activity_SetScore(Activity, Params->ContentSizeEst);
+
 	memcpy(HostNamePtr, HostName.GetData(), HostNameLength);
 	HostNamePtr[HostNameLength] = '\0';
 	new (Host) FHost({
@@ -1569,6 +1583,10 @@ FRequest FEventLoop::Request(
 	Activity->Host = Pool.Ptr;
 	Activity->IsKeepAlive = 1;
 	Activity->bFollow30x = (Params->bAutoRedirect == true);
+	Activity->bAllowChunked = (Params->bAllowChunked == true);
+	Activity->LengthScore = 0;
+
+	Activity_SetScore(Activity, Params->ContentSizeEst);
 
 	return Impl->Request(Method, Path, Activity);
 }

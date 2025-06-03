@@ -76,9 +76,39 @@ public:
 	{
 	}
 
+	/**
+	* Synchronously flush part or all of the mapped region.
+	* This is only a hint, some platforms might ignore it.
+	* There are not guarantees how long this data will stay in paged out.
+	* @param FlushOffset		Offset into this region to flush
+	* @param BytesToFlush		number of bytes to flush. This is clamped to the size of the mapped region
+	**/
+	virtual void Flush(int64 FlushOffset = 0, int64 BytesToFlush = MAX_int64)
+	{
+	}
+
 	// Non-copyable
 	IMappedFileRegion(const IMappedFileRegion&) = delete;
 	IMappedFileRegion& operator=(const IMappedFileRegion&) = delete;
+};
+
+enum class EMappedFileFlags
+{
+	ENone = 0,				// Do nothing
+	EPreloadHint = 1,		// Preload the data. This is only a hint and might be ignored, see IMappedFileRegion::PreloadHint
+	EFileWritable = 2,		// Make the mapped file writable. Requires OpenMappedEx to be called with OpenOptions set to EOpenReadFlags::AllowWrite.
+							// This will create a shared mapping on Unix platform to allow any writes to be flushed to disk
+};
+
+ENUM_CLASS_FLAGS(EMappedFileFlags);
+
+
+struct FFileMappingFlags
+{
+	FFileMappingFlags() : Flags(EMappedFileFlags::ENone) {}
+	FFileMappingFlags(bool bPreloadHint) : Flags(bPreloadHint ? EMappedFileFlags::EPreloadHint : EMappedFileFlags::ENone) {}
+	FFileMappingFlags(EMappedFileFlags InFlags) : Flags(InFlags) {}
+	EMappedFileFlags Flags;
 };
 
 class IMappedFileHandle
@@ -109,10 +139,14 @@ public:
 	* Map a region of the file.
 	* @param Offset				Offset into the file to start mapping.
 	* @param BytesToMap			Number of bytes to map. Clamped to the size of the file.
-	* @param bPreloadHint		If true, preload the data. This is only a hint and might be ignored, see IMappedFileRegion::PreloadHint
+	* @param Flags				A combination of EMappingFlags values
 	* @return the mapped region interface. Returns nullptr on failure.
 	**/
-	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, bool bPreloadHint = false) = 0;
+	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, FFileMappingFlags Flags = EMappedFileFlags::ENone) = 0;
+
+	virtual void Flush(void)
+	{
+	}
 
 	// Non-copyable
 	IMappedFileHandle(const IMappedFileHandle&) = delete;

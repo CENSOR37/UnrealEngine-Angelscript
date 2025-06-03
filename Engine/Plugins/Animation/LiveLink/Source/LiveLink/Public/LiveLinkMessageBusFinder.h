@@ -7,6 +7,8 @@
 #include "Engine/LatentActionManager.h"
 #include "LiveLinkMessageBusFinder.generated.h"
 
+#define UE_API LIVELINK_API
+
 class FMessageEndpoint;
 struct FLiveLinkSourceHandle;
 
@@ -15,7 +17,7 @@ struct FLiveLinkPongMessage;
 
 namespace LiveLinkMessageBusHelper
 {
-	double CalculateProviderMachineOffset(double SourceMachinePlatformSeconds, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
+	LIVELINK_API double CalculateProviderMachineOffset(double SourceMachinePlatformSeconds, const TSharedRef<IMessageContext, ESPMode::ThreadSafe>& Context);
 }
 
 USTRUCT(BlueprintType)
@@ -52,6 +54,9 @@ public:
 		, Annotations(MoveTemp(InAnnotations))
 	{}
 
+	// Get  the annotations that were present on the message.
+	const TMap<FName, FString>& GetAnnotations() const { return Annotations; }
+
 	// Messagebus address of the provider
 	FMessageAddress Address;
 
@@ -78,14 +83,14 @@ public:
 typedef TSharedPtr<FProviderPollResult, ESPMode::ThreadSafe> FProviderPollResultPtr;
 
 // Asset for finding available Message Bus Sources.
-UCLASS(BlueprintType)
-class LIVELINK_API ULiveLinkMessageBusFinder
+UCLASS(MinimalAPI, BlueprintType)
+class ULiveLinkMessageBusFinder
 	: public UObject
 {
 	GENERATED_BODY()
 public:
 
-	ULiveLinkMessageBusFinder();
+	UE_API ULiveLinkMessageBusFinder();
 
    /*
 	* Broadcasts a message to the network and returns a list of all providers who replied within a set amount of time.
@@ -94,7 +99,7 @@ public:
 	* @param Duration The amount of time to wait for replies in seconds
 	*/
 	UFUNCTION(BlueprintCallable, Category = "LiveLink", meta=(Latent, LatentInfo = "LatentInfo", WorldContext = "WorldContextObject", Duration = "0.2"))
-	void GetAvailableProviders(UObject* WorldContextObject, struct FLatentActionInfo LatentInfo, float Duration, TArray<FProviderPollResult>& AvailableProviders);
+	UE_API void GetAvailableProviders(UObject* WorldContextObject, struct FLatentActionInfo LatentInfo, float Duration, TArray<FProviderPollResult>& AvailableProviders);
 
    /*
 	* Connects to a given Message Bus Provider and returns a handle to the created LiveLink Source
@@ -103,7 +108,7 @@ public:
 	* @param SourceHandle A handle to the created LiveLink Source, lets you query information about the created source and request a shutdown
 	*/
 	UFUNCTION(BlueprintCallable, Category = "LiveLink")
-	static void ConnectToProvider(UPARAM(ref) FProviderPollResult& Provider, FLiveLinkSourceHandle& SourceHandle);
+	static UE_API void ConnectToProvider(UPARAM(ref) FProviderPollResult& Provider, FLiveLinkSourceHandle& SourceHandle);
 
    /*
 	* Constructs a new Message Bus Finder which enables you to detect available Message Bus Providers on the network
@@ -111,13 +116,13 @@ public:
 	* @return The newly constructed Message Bus Finder
 	*/
 	UFUNCTION(BlueprintCallable, Category = "LiveLink")
-	static ULiveLinkMessageBusFinder* ConstructMessageBusFinder();
+	static UE_API ULiveLinkMessageBusFinder* ConstructMessageBusFinder();
 
 	// Broadcast a ping message to the network and listen for responses
-	void PollNetwork();
+	UE_API void PollNetwork();
 
 	// Populates AvailableProviders with the Providers who have responded to the latest poll.
-	void GetPollResults(TArray<FProviderPollResult>& AvailableProviders);
+	UE_API void GetPollResults(TArray<FProviderPollResult>& AvailableProviders);
 
 private:
 	// Runs when a Provider responds to the ping from PollNetwork()
@@ -172,10 +177,4 @@ public:
 #endif
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "ILiveLinkSource.h"
-#include "LiveLinkTypes.h"
-#include "MessageEndpoint.h"
-#include "Misc/ScopeLock.h"
-#endif
+#undef UE_API

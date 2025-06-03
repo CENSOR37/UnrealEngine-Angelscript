@@ -62,14 +62,14 @@ bool FPCGSpatialNoise_Perlin2D::RunTest(const FString& Parameters)
 
 	while (!TestElement->Execute(Context.Get())) {}	
 
-	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetInputs();
+	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetAllInputs();
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutputData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutputData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output data", OutputData);
-	UTEST_EQUAL("Output point data count", OutputData->GetPoints().Num(), 100);
+	UTEST_EQUAL("Output point data count", OutputData->GetNumPoints(), 100);
 
 	const FPCGMetadataAttribute<double>* NoiseAttribute = OutputData->Metadata->GetConstTypedAttribute<double>(Settings->ValueTarget.GetAttributeName());
 	UTEST_NOT_NULL("Noise Attribute Created", NoiseAttribute);
@@ -100,14 +100,14 @@ bool FPCGSpatialNoise_Caustic2D::RunTest(const FString& Parameters)
 
 	while (!TestElement->Execute(Context.Get())) {}	
 
-	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetInputs();
+	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetAllInputs();
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutputData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutputData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output data", OutputData);
-	UTEST_EQUAL("Output point data count", OutputData->GetPoints().Num(), 100);
+	UTEST_EQUAL("Output point data count", OutputData->GetNumPoints(), 100);
 
 	const FPCGMetadataAttribute<double>* NoiseAttribute = OutputData->Metadata->GetConstTypedAttribute<double>(Settings->ValueTarget.GetAttributeName());
 	UTEST_NOT_NULL("Noise Attribute Created", NoiseAttribute);
@@ -139,14 +139,14 @@ bool FPCGSpatialNoise_Voronoi2D::RunTest(const FString& Parameters)
 
 	while (!TestElement->Execute(Context.Get())) {}	
 
-	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetInputs();
+	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetAllInputs();
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutputData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutputData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output data", OutputData);
-	UTEST_EQUAL("Output point data count", OutputData->GetPoints().Num(), 100);
+	UTEST_EQUAL("Output point data count", OutputData->GetNumPoints(), 100);
 
 	const FPCGMetadataAttribute<double>* NoiseAttribute = OutputData->Metadata->GetConstTypedAttribute<double>(Settings->ValueTarget.GetAttributeName());
 	UTEST_NOT_NULL("Distance Attribute Created", NoiseAttribute);
@@ -181,14 +181,14 @@ bool FPCGSpatialNoise_FractionalBrownian2D::RunTest(const FString& Parameters)
 
 	while (!TestElement->Execute(Context.Get())) {}	
 
-	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetInputs();
+	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetAllInputs();
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutputData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutputData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output data", OutputData);
-	UTEST_EQUAL("Output point data count", OutputData->GetPoints().Num(), 100);
+	UTEST_EQUAL("Output point data count", OutputData->GetNumPoints(), 100);
 
 	const FPCGMetadataAttribute<double>* NoiseAttribute = OutputData->Metadata->GetConstTypedAttribute<double>(Settings->ValueTarget.GetAttributeName());
 	UTEST_NOT_NULL("Noise Attribute Created", NoiseAttribute);
@@ -219,14 +219,14 @@ bool FPCGSpatialNoise_EdgeMask2D::RunTest(const FString& Parameters)
 
 	while (!TestElement->Execute(Context.Get())) {}	
 
-	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetInputs();
+	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetAllInputs();
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutputData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutputData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output data", OutputData);
-	UTEST_EQUAL("Output point data count", OutputData->GetPoints().Num(), 100);
+	UTEST_EQUAL("Output point data count", OutputData->GetNumPoints(), 100);
 
 	const FPCGMetadataAttribute<double>* NoiseAttribute = OutputData->Metadata->GetConstTypedAttribute<double>(Settings->ValueTarget.GetAttributeName());
 	UTEST_NOT_NULL("Noise Attribute Created", NoiseAttribute);
@@ -257,14 +257,14 @@ bool FPCGSpatialNoise_TilingPerlin2D::RunTest(const FString& Parameters)
 
 	while (!TestElement->Execute(Context.Get())) {}	
 
-	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetInputs();
+	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetAllInputs();
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutputData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutputData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output data", OutputData);
-	UTEST_EQUAL("Output point data count", OutputData->GetPoints().Num(), 100);
+	UTEST_EQUAL("Output point data count", OutputData->GetNumPoints(), 100);
 
 	const FPCGMetadataAttribute<double>* NoiseAttribute = OutputData->Metadata->GetConstTypedAttribute<double>(Settings->ValueTarget.GetAttributeName());
 	UTEST_NOT_NULL("Noise Attribute Created", NoiseAttribute);
@@ -296,14 +296,14 @@ bool FPCGSpatialNoise_TilingVoronoi2D::RunTest(const FString& Parameters)
 
 	while (!TestElement->Execute(Context.Get())) {}	
 
-	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetInputs();
+	const TArray<FPCGTaggedData>& Outputs = Context->OutputData.GetAllInputs();
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutputData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutputData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output data", OutputData);
-	UTEST_EQUAL("Output point data count", OutputData->GetPoints().Num(), 100);
+	UTEST_EQUAL("Output point data count", OutputData->GetNumPoints(), 100);
 
 	const FPCGMetadataAttribute<double>* NoiseAttribute = OutputData->Metadata->GetConstTypedAttribute<double>(Settings->ValueTarget.GetAttributeName());
 	UTEST_NOT_NULL("Distance Attribute Created", NoiseAttribute);

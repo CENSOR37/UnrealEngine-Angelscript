@@ -26,7 +26,17 @@ void FMemoryAnalyzer::OnAnalysisBegin(const FOnAnalysisContext& Context)
 
 	Builder.RouteEvent(RouteId_TagsSpec, "LLM", "TagsSpec");
 	Builder.RouteEvent(RouteId_TrackerSpec, "LLM", "TrackerSpec");
+	Builder.RouteEvent(RouteId_TagSetSpec, "LLM", "TagSetSpec"); // added in UE 5.6
 	Builder.RouteEvent(RouteId_TagValue, "LLM", "TagValue");
+}
+
+void FMemoryAnalyzer::OnAnalysisEnd()
+{
+	if (Provider)
+	{
+		FProviderEditScopeLock _(*Provider);
+		Provider->OnAnalysisCompleted();
+	}
 }
 
 bool FMemoryAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context)
@@ -38,24 +48,37 @@ bool FMemoryAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContex
 
 	LLM_SCOPE_BYNAME(TEXT("Insights/FMemoryAnalyzer"));
 
-	FAnalysisSessionEditScope _(Session);
-
 	const auto& EventData = Context.EventData;
 	switch (RouteId)
 	{
 	case RouteId_TagsSpec:
 	{
-		FString Name = FTraceAnalyzerUtils::LegacyAttachmentString<TCHAR>("Name", Context);
 		const int64 TagId = EventData.GetValue<int64>("TagId");
 		const int64 ParentId = EventData.GetValue<int64>("ParentId");
-		Provider->AddEventSpec(TagId, *Name, ParentId);
+		const uint8 TagSetId = EventData.GetValue<uint8>("TagSetId"); // added in UE 5.6
+		FString Name = FTraceAnalyzerUtils::LegacyAttachmentString<TCHAR>("Name", Context);
+
+		FProviderEditScopeLock _(*Provider);
+		Provider->AddTagSpec(TagId, Name, ParentId, (FMemoryTagSetId)TagSetId);
 	}
 	break;
 	case RouteId_TrackerSpec:
 	{
 		uint8 TrackerId = EventData.GetValue<uint8>("TrackerId");
 		FString Name = FTraceAnalyzerUtils::LegacyAttachmentString<ANSICHAR>("Name", Context);
-		Provider->AddTrackerSpec(TrackerId, *Name);
+
+		FProviderEditScopeLock _(*Provider);
+		Provider->AddTrackerSpec((FMemoryTrackerId)TrackerId, Name);
+	}
+	break;
+	case RouteId_TagSetSpec: // added in UE 5.6
+	{
+		const uint8 TagSetId = EventData.GetValue<uint8>("TagSetId");
+		FString Name;
+		EventData.GetString("Name", Name);
+
+		FProviderEditScopeLock _(*Provider);
+		Provider->AddTagSetSpec((FMemoryTagSetId)TagSetId, Name);
 	}
 	break;
 	case RouteId_TagValue:
@@ -98,10 +121,17 @@ bool FMemoryAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContex
 			Values.Push(FMemoryTagSample{ SamplesData[TagIndex] });
 		}
 
-		Provider->AddTagSnapshot(TrackerId, Time, TagsData, Values.GetData(), TagsCount);
 		Sample++;
 
-		Session.UpdateDurationSeconds(Time);
+		{
+			FProviderEditScopeLock _(*Provider);
+			Provider->AddTagSnapshot(TrackerId, Time, TagsData, Values.GetData(), TagsCount);
+		}
+
+		{
+			FAnalysisSessionEditScope _(Session);
+			Session.UpdateDurationSeconds(Time);
+		}
 	}
 	break;
 	}

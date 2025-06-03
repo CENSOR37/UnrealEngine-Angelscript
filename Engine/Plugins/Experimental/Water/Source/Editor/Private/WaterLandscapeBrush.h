@@ -15,7 +15,7 @@ template <typename InterfaceType> class TScriptInterface;
 class AWaterBody;
 class AWaterBodyIsland;
 
-UCLASS(Blueprintable, hidecategories = (Collision, Replication, Input, LOD, Actor, Cooking, Rendering))
+UCLASS(Blueprintable, Abstract, hidecategories = (Collision, Replication, Input, LOD, Actor, Cooking, Rendering))
 class AWaterLandscapeBrush : public ALandscapeBlueprintBrush
 {
 	GENERATED_BODY()
@@ -31,7 +31,7 @@ public:
 
 #if WITH_EDITOR
 	//~ Begin ILandscapeEditLayerRenderer implementation
-	virtual TArray<UE::Landscape::EditLayers::FEditLayerRenderItem> GetRenderItems(const ULandscapeInfo* InLandscapeInfo) const override;
+	virtual TArray<UE::Landscape::EditLayers::FEditLayerRenderItem> GetRenderItems(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const override;
 	//~ End ILandscapeEditLayerRenderer implementation
 #endif // WITH_EDITOR
 

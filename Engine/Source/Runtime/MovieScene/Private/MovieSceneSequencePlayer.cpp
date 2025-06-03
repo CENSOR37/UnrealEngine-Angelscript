@@ -175,6 +175,7 @@ UMovieSceneSequencePlayer::UMovieSceneSequencePlayer(const FObjectInitializer& I
 	, Status(EMovieScenePlayerStatus::Stopped)
 	, bReversePlayback(false)
 	, bPendingOnStartedPlaying(false)
+	, bIsTimeControllerReadyToPlay(true)
 	, bIsAsyncUpdate(false)
 	, bSkipNextUpdate(false)
 	, bUpdateNetSync(false)
@@ -315,7 +316,7 @@ void UMovieSceneSequencePlayer::PlayInternal()
 		return;
 	}
 
-	if (!IsPlaying() && Sequence && CanPlay())
+	if (!IsPlaying() && Sequence && CanPlay() && bIsTimeControllerReadyToPlay)
 	{
 		const FString SequenceName = GetSequenceName(true);
 		UE_LOG(LogMovieScene, Verbose, TEXT("PlayInternal - %s (current status: %s)"), *SequenceName, *UEnum::GetValueAsString(Status));
@@ -347,51 +348,15 @@ void UMovieSceneSequencePlayer::PlayInternal()
 			RootTemplateInstance.EnableGlobalPreAnimatedStateCapture();
 		}
 
-		bPendingOnStartedPlaying = true;
-		Status = EMovieScenePlayerStatus::Playing;
-		TimeController->StartPlaying(GetCurrentTime());
-		
-		if (PlayPosition.GetEvaluationType() == EMovieSceneEvaluationType::FrameLocked)
+		TimeController->PrepareToPlay(GetCurrentTime());
+		if (TimeController->IsReadyToPlay())
 		{
-			if (!OldMaxTickRate.IsSet())
-			{
-				OldMaxTickRate = GEngine->GetMaxFPS();
-			}
-
-			GEngine->SetMaxFPS(1.f / PlayPosition.GetInputRate().AsInterval());
-
-			if (GSequencerApplyDisplayRateToDynResFrameTimeBudget)
-			{
-				const float DyResFrameTimeBudget = PlayPosition.GetInputRate().AsInterval() * 1000.0f;
-
-				static IConsoleVariable* CVarDynResFrameTimeBudget = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DynamicRes.FrameTimeBudget"));
-				CVarDynResFrameTimeBudget->Set(DyResFrameTimeBudget, ECVF_SetByCode);
-
-				bOverridingDynResFrameTimeBudget = true;
-			}
-		}
-
-		if (!PlayPosition.GetLastPlayEvalPostition().IsSet() || PlayPosition.GetLastPlayEvalPostition() != PlayPosition.GetCurrentPosition())
-		{
-			UpdateMovieSceneInstance(PlayPosition.PlayTo(PlayPosition.GetCurrentPosition()), EMovieScenePlayerStatus::Playing);
-		}
-
-		RunLatentActions();
-		UpdateNetworkSyncProperties();
-		
-		if (bReversePlayback)
-		{
-			if (OnPlayReverse.IsBound())
-			{
-				OnPlayReverse.Broadcast();
-			}
+			StartTimeControllerAndBroadcastPlayState();
+			bIsTimeControllerReadyToPlay = true;
 		}
 		else
 		{
-			if (OnPlay.IsBound())
-			{
-				OnPlay.Broadcast();
-			}
+			bIsTimeControllerReadyToPlay = false;
 		}
 	}
 }
@@ -488,6 +453,11 @@ void UMovieSceneSequencePlayer::StopInternal(FFrameTime TimeToResetTo)
 
 	const FString SequenceName = GetSequenceName(true);
 	UE_LOG(LogMovieScene, Verbose, TEXT("StopInternal - %s (at: %s, current status: %s)"), *SequenceName, *LexToString(TimeToResetTo), *UEnum::GetValueAsString(Status));
+
+	// We may have been waiting for our time controller to tell us it was ready to play,
+	// so bIsTimeControllerReadyToPlay may be false. Here we reset that back to its
+	// initialized state of true.
+	bIsTimeControllerReadyToPlay = true;
 
 	if (IsPlaying() || IsPaused())
 	{
@@ -1095,7 +1065,13 @@ void UMovieSceneSequencePlayer::Update(const float DeltaSeconds)
 
 	UpdateNetworkSync();
 
-	if (IsPlaying())
+	if (!bIsTimeControllerReadyToPlay && TimeController->IsReadyToPlay())
+	{
+		StartTimeControllerAndBroadcastPlayState();
+		bIsTimeControllerReadyToPlay = true;
+	}
+
+	if (bIsTimeControllerReadyToPlay && IsPlaying())
 	{
 		// Delta seconds has already been multiplied by GetEffectiveTimeDilation at this point, so don't pass that through to Tick
 		float PlayRate = bReversePlayback ? -PlaybackSettings.PlayRate : PlaybackSettings.PlayRate;
@@ -1164,14 +1140,66 @@ EMovieScenePlayerStatus::Type UpdateMethodToStatus(EUpdatePositionMethod Method)
 	}
 }
 
-FMovieSceneEvaluationRange UpdatePlayPosition(FMovieScenePlaybackPosition& InOutPlayPosition, FFrameTime NewTime, EUpdatePositionMethod Method)
+FMovieSceneEvaluationRange UpdatePlayPosition(FMovieScenePlaybackPosition& InOutPlayPosition, FFrameTime NewTime, EUpdatePositionMethod Method, bool bPreferReversePlayback)
 {
+	EPlayDirection PreferredDirection = bPreferReversePlayback ? EPlayDirection::Backwards : EPlayDirection::Forwards;
 	if (Method == EUpdatePositionMethod::Play)
 	{
-		return InOutPlayPosition.PlayTo(NewTime);
+		return InOutPlayPosition.PlayTo(NewTime, PreferredDirection);
 	}
 
-	return InOutPlayPosition.JumpTo(NewTime);
+	return InOutPlayPosition.JumpTo(NewTime, PreferredDirection);
+}
+
+void UMovieSceneSequencePlayer::StartTimeControllerAndBroadcastPlayState()
+{
+	bPendingOnStartedPlaying = true;
+	Status = EMovieScenePlayerStatus::Playing;
+	TimeController->StartPlaying(GetCurrentTime());
+
+	if (PlayPosition.GetEvaluationType() == EMovieSceneEvaluationType::FrameLocked)
+	{
+		if (!OldMaxTickRate.IsSet())
+		{
+			OldMaxTickRate = GEngine->GetMaxFPS();
+		}
+
+		GEngine->SetMaxFPS(1.f / PlayPosition.GetInputRate().AsInterval());
+
+		if (GSequencerApplyDisplayRateToDynResFrameTimeBudget)
+		{
+			const float DyResFrameTimeBudget = PlayPosition.GetInputRate().AsInterval() * 1000.0f;
+
+			static IConsoleVariable* CVarDynResFrameTimeBudget = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DynamicRes.FrameTimeBudget"));
+			CVarDynResFrameTimeBudget->Set(DyResFrameTimeBudget, ECVF_SetByCode);
+
+			bOverridingDynResFrameTimeBudget = true;
+		}
+	}
+
+	if (!PlayPosition.GetLastPlayEvalPostition().IsSet() || PlayPosition.GetLastPlayEvalPostition() != PlayPosition.GetCurrentPosition())
+	{
+		EPlayDirection PreferredDirection = bReversePlayback ? EPlayDirection::Backwards : EPlayDirection::Forwards;
+		UpdateMovieSceneInstance(PlayPosition.PlayTo(PlayPosition.GetCurrentPosition(), PreferredDirection), EMovieScenePlayerStatus::Playing);
+	}
+
+	RunLatentActions();
+	UpdateNetworkSyncProperties();
+
+	if (bReversePlayback)
+	{
+		if (OnPlayReverse.IsBound())
+		{
+			OnPlayReverse.Broadcast();
+		}
+	}
+	else
+	{
+		if (OnPlay.IsBound())
+		{
+			OnPlay.Broadcast();
+		}
+	}
 }
 
 void UMovieSceneSequencePlayer::UpdateTimeCursorPosition_Internal(FFrameTime NewPosition, EUpdatePositionMethod Method, bool bHasJumpedOverride)
@@ -1294,7 +1322,7 @@ void UMovieSceneSequencePlayer::UpdateTimeCursorPosition_Internal(FFrameTime New
 			// Clamp the position to the duration
 			NewPosition = FMath::Clamp(NewPosition, FFrameTime(StartTime), GetLastValidTime());
 
-			FMovieSceneEvaluationRange Range = UpdatePlayPosition(PlayPosition, NewPosition, Method);
+			FMovieSceneEvaluationRange Range = UpdatePlayPosition(PlayPosition, NewPosition, Method, bReversePlayback);
 			UpdateMovieSceneInstance(Range, StatusOverride);
 
 			// We have authority to finish playback if:
@@ -1334,7 +1362,7 @@ void UMovieSceneSequencePlayer::UpdateTimeCursorPosition_Internal(FFrameTime New
 		// If the desired evaluation will take us past where we want to go we need to use a clipped range provided by the PauseRange, otherwise use the normal one.
 		FMovieSceneEvaluationRange Range = PauseRange.IsSet() 
 			? FMovieSceneEvaluationRange(PauseRange.GetValue(), PlayPosition.GetOutputRate(), bReversePlayback ? EPlayDirection::Backwards : EPlayDirection::Forwards)
-			: UpdatePlayPosition(PlayPosition, NewPosition, Method);
+			: UpdatePlayPosition(PlayPosition, NewPosition, Method, bReversePlayback);
 
 		UMovieSceneSequence* MovieSceneSequence = RootTemplateInstance.GetSequence(MovieSceneSequenceID::Root);
 		const bool bIsSequenceBlocking = MovieSceneSequence ? EnumHasAnyFlags(MovieSceneSequence->GetFlags(), EMovieSceneSequenceFlags::BlockingEvaluation) : false;
@@ -1553,13 +1581,17 @@ TArray<UObject*> UMovieSceneSequencePlayer::GetBoundObjects(FMovieSceneObjectBin
 TArray<FMovieSceneObjectBindingID> UMovieSceneSequencePlayer::GetObjectBindings(UObject* InObject)
 {
 	TArray<FMovieSceneObjectBindingID> Bindings;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	State.FilterObjectBindings(InObject, GetSharedPlaybackState(), &Bindings);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	return Bindings;
 }
 
 void UMovieSceneSequencePlayer::RequestInvalidateBinding(FMovieSceneObjectBindingID ObjectBinding)
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	State.Invalidate(ObjectBinding.GetGuid(), ObjectBinding.GetRelativeSequenceID());
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 UWorld* UMovieSceneSequencePlayer::GetPlaybackWorld() const
@@ -1991,7 +2023,7 @@ void UMovieSceneSequencePlayer::PostNetReceive()
 			else if (Status == EMovieScenePlayerStatus::Stopped)
 			{
 				// Both client and server are stopped so just update our (client) position to match the server's.
-				UpdatePlayPosition(PlayPosition, NetSyncProps.LastKnownPosition, EUpdatePositionMethod::Jump);
+				UpdatePlayPosition(PlayPosition, NetSyncProps.LastKnownPosition, EUpdatePositionMethod::Jump, bReversePlayback);
 				TimeController->Reset(GetCurrentTime());
 			}
 

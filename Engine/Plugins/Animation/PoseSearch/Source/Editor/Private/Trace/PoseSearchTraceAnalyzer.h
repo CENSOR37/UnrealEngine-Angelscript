@@ -32,6 +32,8 @@ private:
 	enum : uint16
 	{
 		RouteId_MotionMatchingState,
+		RouteId_MotionMatchingState2,
+		RouteId_MotionMatchingState3,
 	};
 
 	TraceServices::IAnalysisSession& Session;

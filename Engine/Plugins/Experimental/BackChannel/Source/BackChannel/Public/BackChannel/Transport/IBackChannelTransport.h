@@ -4,12 +4,14 @@
 
 #include "Modules/ModuleManager.h"
 
+#define UE_API BACKCHANNEL_API
+
 class IBackChannelSocketConnection;
 
 /**
  *	Main module and factory interface for Backchannel connections
  */
-class BACKCHANNEL_API IBackChannelTransport : public IModuleInterface
+class IBackChannelTransport : public IModuleInterface
 {
 public:
 
@@ -27,7 +29,7 @@ public:
 
 public:
 
-	static const int TCP;
+	static UE_API const int TCP;
 
 protected:
 
@@ -35,6 +37,4 @@ protected:
 	virtual ~IBackChannelTransport() {}
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "IBackChannelSocketConnection.h"
-#endif
+#undef UE_API

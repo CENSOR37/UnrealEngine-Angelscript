@@ -31,6 +31,7 @@ protected:
 		, bIsForcedNoRuntimeGrid(false)
 		, bIsForcedNoDataLayers(false)
 		, bIsForceNoHLODLayer(false)
+		, bIsForcedHLODIrrelevant(false)
 		, bIsUnsaved(false)
 	{}
 
@@ -56,9 +57,11 @@ public:
 	ENGINE_API virtual FName GetRuntimeGrid() const override;
 	ENGINE_API virtual bool GetIsSpatiallyLoaded() const override;
 	ENGINE_API virtual FSoftObjectPath GetHLODLayer() const override;
+	ENGINE_API virtual bool GetActorIsHLODRelevant() const override;
 	ENGINE_API virtual const TArray<FGuid>& GetReferences() const override;
-	ENGINE_API const FDataLayerInstanceNames& GetDataLayerInstanceNames() const override;
+	ENGINE_API virtual const FDataLayerInstanceNames& GetDataLayerInstanceNames() const override;
 	ENGINE_API virtual bool IsEditorOnlyReference(const FGuid& ReferenceGuid) const override;
+	ENGINE_API virtual FString ToString(FWorldPartitionActorDesc::EToStringMode Mode) const override;
 	//~ End FWorldPartitionActorDescInstanceView interface
 
 	bool IsUnsaved() const { return bIsUnsaved; }
@@ -72,16 +75,18 @@ public:
 	ENGINE_API void SetForcedNonSpatiallyLoaded();
 	ENGINE_API void SetForcedNoRuntimeGrid();
 	ENGINE_API void SetForcedNoDataLayers();
+	ENGINE_API void SetRuntimeGrid(FName InRuntimeGrid);
 	ENGINE_API void SetRuntimeDataLayerInstanceNames(const FDataLayerInstanceNames& InRuntimeDataLayerInstanceNames);
 	ENGINE_API void SetRuntimeReferences(const TArray<FGuid>& InRuntimeReferences);
 	ENGINE_API void SetEditorReferences(const TArray<FGuid>& InEditorReferences);
 	ENGINE_API void SetDataLayerInstanceNames(const FDataLayerInstanceNames& InDataLayerInstanceNames);
 	ENGINE_API void SetParentView(const FStreamingGenerationActorDescView* InParentView);
 	ENGINE_API void SetEditorOnlyParentTransform(const FTransform& InEditorOnlyParentTransform);
-	ENGINE_API FTransform GetEditorOnlyParentTransform() const { return EditorOnlyParentTransform.IsSet() ? EditorOnlyParentTransform.GetValue() : FTransform::Identity; }
+	FTransform GetEditorOnlyParentTransform() const { return EditorOnlyParentTransform.IsSet() ? EditorOnlyParentTransform.GetValue() : FTransform::Identity; }
 
 	ENGINE_API void SetForcedNoHLODLayer();
 	ENGINE_API void SetRuntimeHLODLayer(const FSoftObjectPath& InHLODLayer);
+	ENGINE_API void SetForcedHLODIrrelevant();
 
 	bool operator==(const FStreamingGenerationActorDescView& Other) const
 	{
@@ -101,6 +106,7 @@ private:
 	bool bIsForcedNoRuntimeGrid;
 	bool bIsForcedNoDataLayers;
 	bool bIsForceNoHLODLayer;
+	bool bIsForcedHLODIrrelevant;
 	bool bIsUnsaved;
 
 	// Stores invalid actor references
@@ -109,6 +115,7 @@ private:
 	// Used by GetDataLayerInstanceNames() to avoid returning a copy
 	mutable FDataLayerInstanceNames LastReturnedDataLayerInstanceNames; 
 
+	TOptional<FName> ResolvedRuntimeGrid;
 	TOptional<FDataLayerInstanceNames> ResolvedDataLayerInstanceNames;
 	TOptional<FDataLayerInstanceNames> RuntimeDataLayerInstanceNames;
 	TOptional<TArray<FGuid>> RuntimeReferences;
@@ -166,10 +173,10 @@ public:
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 	UE_DEPRECATED(5.4, "Use FStreamingGenerationActorDescView version instead")
-	ENGINE_API FWorldPartitionActorDescView* Emplace(const FGuid& InActorGuid, const FWorldPartitionActorDescView& InActorDescView) { return nullptr; }
+	FWorldPartitionActorDescView* Emplace(const FGuid& InActorGuid, const FWorldPartitionActorDescView& InActorDescView) { return nullptr; }
 
 	UE_DEPRECATED(5.4, "Use FWorldPartitionActorDescInstance version instead")
-	ENGINE_API class FWorldPartitionActorDescView* Emplace(const FWorldPartitionActorDesc* InActorDesc) { return nullptr; }
+	class FWorldPartitionActorDescView* Emplace(const FWorldPartitionActorDesc* InActorDesc) { return nullptr; }
 
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			

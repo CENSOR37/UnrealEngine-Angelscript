@@ -43,6 +43,7 @@ public:
 
 	//~ Begin UObject Interface
 	static ENGINE_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+	ENGINE_API virtual void Serialize(FArchive& Ar);
 #if WITH_EDITOR
 	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif // WITH_EDITOR
@@ -65,7 +66,7 @@ public:
 	// For backwards compatibility
 	void UpdateContent() { CaptureSceneDeferred(); }
 
-	ENGINE_API void UpdateSceneCaptureContents(FSceneInterface* Scene) override;
+	ENGINE_API void UpdateSceneCaptureContents(FSceneInterface* Scene, ISceneRenderBuilder& SceneRenderBuilder) override;
 
 	/** Whether this component is a USceneCaptureComponentCube */
 	virtual bool IsCube() const override { return true; }

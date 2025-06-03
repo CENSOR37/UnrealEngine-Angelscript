@@ -49,6 +49,7 @@ struct FPrimitiveSceneProxyDesc
 		bRenderCustomDepth = false;
 		bVisibleInSceneCaptureOnly = false;
 		bHiddenInSceneCapture = false;
+		bForceMipStreaming = false;
 		bRayTracingFarField = false;
 		bIsVisible = true;
 		bIsVisibleEditor = true;
@@ -62,6 +63,7 @@ struct FPrimitiveSceneProxyDesc
 		bIsInstancedStaticMesh = false;
 		bHoldout = false;
 		bIsFirstPerson = false;
+		bIsFirstPersonWorldSpaceRepresentation = false;
 
 		bHasStaticLighting = false;
 		bHasValidSettingsForStaticLighting = false;
@@ -69,6 +71,7 @@ struct FPrimitiveSceneProxyDesc
 		bShadowIndirectOnly = false;
 		bShouldRenderProxyFallbackToDefaultMaterial = false;
 		bShouldRenderSelected = false;
+		bWantsEditorEffects = false;
 
 #if WITH_EDITOR
 		bIsOwnedByFoliage = false;
@@ -77,7 +80,7 @@ struct FPrimitiveSceneProxyDesc
 
 	ENGINE_API FPrimitiveSceneProxyDesc(const UPrimitiveComponent*);
 
-	void InitializeFromPrimitiveComponent(const UPrimitiveComponent*);
+	ENGINE_API void InitializeFromPrimitiveComponent(const UPrimitiveComponent*);
 	
 	UE_DEPRECATED(5.5, "Use InitializeFromPrimitiveComponent instead.")
 	void InitializeFrom(const UPrimitiveComponent* InComponent) { InitializeFromPrimitiveComponent(InComponent); }
@@ -121,9 +124,11 @@ struct FPrimitiveSceneProxyDesc
 	uint32 bRenderCustomDepth : 1;
 	uint32 bVisibleInSceneCaptureOnly : 1;
 	uint32 bHiddenInSceneCapture : 1;
+	uint32 bForceMipStreaming : 1;
 	uint32 bRayTracingFarField : 1;
 	uint32 bHoldout : 1;
 	uint32 bIsFirstPerson : 1;
+	uint32 bIsFirstPersonWorldSpaceRepresentation : 1;
 
 	// not mirrored from UPrimitiveComponent
 	uint32 bIsVisible : 1;
@@ -180,7 +185,7 @@ struct FPrimitiveSceneProxyDesc
 	UWorld* World = nullptr;	
 
 	// Only used by actors for now, explicitly intended to be moved to the FPrimitiveSceneProxy
-	mutable TArray<const AActor*> ActorOwners;	
+	mutable TArray<uint32> ActorOwners;	
 	const FCustomPrimitiveData* CustomPrimitiveData = nullptr;
 	FSceneInterface* Scene = nullptr;
 	IPrimitiveComponent* PrimitiveComponentInterface = nullptr;
@@ -208,14 +213,21 @@ struct FPrimitiveSceneProxyDesc
 	bool HasValidSettingsForStaticLighting() const { return bHasValidSettingsForStaticLighting; } 
 	bool GetShadowIndirectOnly() const { return bShadowIndirectOnly; }
 	int32 GetRayTracingGroupId() const { return RayTracingGroupId; }
-	FSceneInterface* GetScene()  const { check(Scene); return Scene; }
+	FSceneInterface* GetScene()  const { return Scene; }
 	bool GetLevelInstanceEditingState() const { return bLevelInstanceEditingState; }
+
+	bool IsFirstPersonRelevant() const { return bIsFirstPerson || bIsFirstPersonWorldSpaceRepresentation; }
+
+	UE_DEPRECATED(5.6, "Use FPrimitiveSceneProxyDesc::IsFirstPersonRelevant() instead.")
+	bool IsStaticMeshFirstPersonRelevant() const { return IsFirstPersonRelevant(); }
 
 	UObject* GetOwner() const { return Owner; }	
 	template<class T>
 	T* GetOwner() const { return Cast<T>(Owner); }	
 
 	ULevel* GetLevel() const { return  Owner ? Owner->GetTypedOuter<ULevel>() : nullptr; }
+
+	UE_DEPRECATED(5.6, "Use GetLevel instead.")
 	ULevel* GetComponentLevel() const { return GetLevel(); }
 
 	FString GetPathName() const { return Component->GetPathName(); }
@@ -261,4 +273,6 @@ struct FPrimitiveSceneProxyDesc
 		check(World);
 		return World;
 	}
+
+	FPrimitiveComponentId GetPrimitiveSceneId() const { return ComponentId; }
 };

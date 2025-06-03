@@ -5,19 +5,24 @@
 =============================================================================*/
 
 #include "UObject/UObjectArray.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/LowLevelMemStats.h"
 #include "Misc/ScopeLock.h"
 #include "ProfilingDebugging/MetadataTrace.h"
-#include "Misc/TransactionallySafeScopeLock.h"
+#include "Stats/Stats.h"
 #include "UObject/UObjectAllocator.h"
 #include "UObject/Class.h"
 #include "UObject/GarbageCollectionInternalFlags.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/ReachabilityAnalysisState.h"
+#include "UObject/RemoteObjectPrivate.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUObjectArray, Log, All);
+
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("CreateStatId"), CreateStatId, STATGROUP_Object, EStatFlags::Verbose);
+
+LLM_DEFINE_TAG(UObject_UObjectArray);
 
 FUObjectClusterContainer GUObjectClusters;
 
@@ -25,14 +30,14 @@ FUObjectClusterContainer GUObjectClusters;
 void FUObjectItem::CreateStatID() const
 {
 	LLM_SCOPE_BYNAME(TEXT("Debug/CreateStatID"));
-	QUICK_SCOPE_CYCLE_COUNTER(CreateStatId);
+	SCOPE_CYCLE_COUNTER(CreateStatId);
 
 	FString LongName;
 	LongName.Reserve(255);
 	TArray<UObjectBase const*, TInlineAllocator<24>> ClassChain;
 
 	// Build class hierarchy
-	UObjectBase const* Target = Object;
+	UObjectBase const* Target = GetObject();
 	do
 	{
 		ClassChain.Add(Target);
@@ -40,9 +45,9 @@ void FUObjectItem::CreateStatID() const
 	} while (Target);
 
 	// Start with class name
-	if (Object->GetClass())
+	if (GetObject()->GetClass())
 	{
-		Object->GetClass()->GetFName().GetDisplayNameEntry()->AppendNameToString(LongName);
+		GetObject()->GetClass()->GetFName().GetDisplayNameEntry()->AppendNameToString(LongName);
 	}
 
 	// Now process from parent -> child so we can append strings more efficiently.
@@ -141,7 +146,7 @@ void FUObjectArray::OpenDisregardForGC()
 void FUObjectArray::CloseDisregardForGC()
 {
 #if THREADSAFE_UOBJECTS
-	FTransactionallySafeScopeLock ObjObjectsLock(&ObjObjectsCritical);
+	UE::TScopeLock ObjObjectsLock(ObjObjectsCritical);
 #else
 	// Disregard from GC pool is only available from the game thread, at least for now
 	check(IsInGameThread());
@@ -181,8 +186,6 @@ void FUObjectArray::CloseDisregardForGC()
 			{
 				UE_LOG(LogUObjectArray, Log, TEXT("%i objects are not in the root set, but can never be destroyed because they are in the DisregardForGC set."), NumAlwaysLoadedObjects - NumRootObjects);
 			}
-
-			GUObjectAllocator.BootMessage();
 		}
 	}
 
@@ -225,16 +228,26 @@ void FUObjectArray::DisableDisregardForGC()
 	}
 }
 
-void FUObjectArray::AllocateUObjectIndex(UObjectBase* Object, EInternalObjectFlags InitialFlags, int32 AlreadyAllocatedIndex, int32 SerialNumber)
+void FUObjectArray::AllocateUObjectIndex(UObjectBase* Object, EInternalObjectFlags InitialFlags, int32 AlreadyAllocatedIndex, int32 SerialNumber, FRemoteObjectId RemoteId)
 {
 	LLM_SCOPE(ELLMTag::UObject);
+	LLM_SCOPE_BYTAG(UObject_UObjectArray);
 	// Clear asset scopes
+#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
+#endif // LLM_ALLOW_ASSETS_TAGS
 	UE_TRACE_METADATA_CLEAR_SCOPE();
 
 	int32 Index = INDEX_NONE;
 	check(Object->InternalIndex == INDEX_NONE);
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	if (!RemoteId.IsValid())
+	{
+		RemoteId = FRemoteObjectId::Generate(Object, InitialFlags);
+	}
+#endif
 
 	LockInternalArray();
 
@@ -275,8 +288,7 @@ void FUObjectArray::AllocateUObjectIndex(UObjectBase* Object, EInternalObjectFla
 	}
 	// Add to global table.
 	FUObjectItem* ObjectItem = IndexToObject(Index);
-	UE_CLOG(ObjectItem->Object != nullptr, LogUObjectArray, Fatal, TEXT("Attempting to add %s at index %d but another object (0x%016llx) exists at that index!"), *Object->GetFName().ToString(), Index, (int64)(PTRINT)ObjectItem->Object);
-	ObjectItem->Object = Object;
+	UE_CLOG(ObjectItem->GetObject() != nullptr, LogUObjectArray, Fatal, TEXT("Attempting to add %s at index %d but another object (0x%016llx) exists at that index!"), *Object->GetFName().ToString(), Index, (int64)(PTRINT)ObjectItem->GetObject());
 	// At this point all not-compiled-in objects are not fully constructed yet and this is the earliest we can mark them as such
 	ObjectItem->Flags = (int32)EInternalObjectFlags::PendingConstruction;
 	if (!(IsOpenForDisregardForGC() & GUObjectArray.DisregardForGCEnabled())) //-V792
@@ -285,9 +297,13 @@ void FUObjectArray::AllocateUObjectIndex(UObjectBase* Object, EInternalObjectFla
 		// under the same UObjectArray lock as swapping reachability flags inside of GC, see FGCFlags::SwapReachableAndMaybeUnreachable()
 		ObjectItem->Flags |= (int32)UE::GC::Private::FGCFlags::GetReachableFlagValue_ForGC();
 	}
+	ObjectItem->SetObject(Object);
 	ObjectItem->RefCount = 0;
 	ObjectItem->ClusterRootIndex = 0;
 	ObjectItem->SerialNumber = SerialNumber;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ObjectItem->RemoteId = RemoteId;
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 	Object->InternalIndex = Index;
 
 	// This needs to happen after the InternalIndex is set because setting root flags may result in the object being added to UE::GC::Priate::GRoots array 
@@ -316,6 +332,9 @@ void FUObjectArray::ResetSerialNumber(UObjectBase* Object)
 	FUObjectItem* ObjectItem = IndexToObject(Index);
 	checkSlow(ObjectItem);
 	ObjectItem->SerialNumber = 0;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ObjectItem->RemoteId = FRemoteObjectId();
+#endif
 }
 
 /**
@@ -326,7 +345,7 @@ void FUObjectArray::ResetSerialNumber(UObjectBase* Object)
 void FUObjectArray::RemoveObjectFromDeleteListeners(UObjectBase* Object)
 {
 #if THREADSAFE_UOBJECTS
-	FTransactionallySafeScopeLock UObjectDeleteListenersLock(&UObjectDeleteListenersCritical);
+	UE::TScopeLock UObjectDeleteListenersLock(UObjectDeleteListenersCritical);
 #endif
 	int32 Index = Object->InternalIndex;
 	check(Index >= 0);
@@ -345,6 +364,7 @@ void FUObjectArray::RemoveObjectFromDeleteListeners(UObjectBase* Object)
 void FUObjectArray::FreeUObjectIndex(UObjectBase* Object)
 {
 	LLM_SCOPE(ELLMTag::UObject);
+	LLM_SCOPE_BYTAG(UObject_UObjectArray);
 
 	// This should only be happening on the game thread (GC runs only on game thread when it's freeing objects)
 	check(IsInGameThread());
@@ -353,11 +373,12 @@ void FUObjectArray::FreeUObjectIndex(UObjectBase* Object)
 
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
 	UE::CoreUObject::Private::FreeObjectHandle(Object);
-#endif 	
+#endif
+
 
 	int32 Index = Object->InternalIndex;
 	FUObjectItem* ObjectItem = IndexToObject(Index);
-	UE_CLOG(ObjectItem->Object != Object, LogUObjectArray, Fatal, TEXT("Removing object (0x%016llx) at index %d but the index points to a different object (0x%016llx)!"), (int64)(PTRINT)Object, Index, (int64)(PTRINT)ObjectItem->Object);
+	UE_CLOG(ObjectItem->GetObject() != Object, LogUObjectArray, Fatal, TEXT("Removing object (0x%016llx) at index %d but the index points to a different object (0x%016llx)!"), (int64)(PTRINT)Object, Index, (int64)(PTRINT)ObjectItem->GetObject());
 
 	// Can't destroy a refcounted object
 	check((ObjectItem->RefCount == 0 && (ObjectItem->GetFlags() & EInternalObjectFlags::RefCounted) == EInternalObjectFlags::None) || GExitPurge);
@@ -368,11 +389,21 @@ void FUObjectArray::FreeUObjectIndex(UObjectBase* Object)
 		ObjectItem->ThisThreadAtomicallyClearedFlag(EInternalObjectFlags_RootFlags);
 	}
 
-	ObjectItem->Object = nullptr;
-	ObjectItem->Flags = 0;
-	ObjectItem->RefCount = 0;
+	// Due to atomic operations, these fields are only modified in the open.
+	// Mixing open and closed writes to the same memory location can cause memory corruption (SOL-6743)
+	// so, reset these fields in the open.
+	UE_AUTORTFM_OPEN
+	{
+		ObjectItem->Flags = 0;
+		ObjectItem->RefCount = 0;
+	};
+
+	ObjectItem->SetObject(nullptr);
 	ObjectItem->ClusterRootIndex = 0;
 	ObjectItem->SerialNumber = 0;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ObjectItem->RemoteId = FRemoteObjectId();
+#endif
 	Object->InternalIndex = INDEX_NONE;
 
 	// You cannot safely recycle indicies in the non-GC range
@@ -413,7 +444,7 @@ void FUObjectArray::RemoveUObjectCreateListener(FUObjectCreateListener* Listener
 void FUObjectArray::AddUObjectDeleteListener(FUObjectDeleteListener* Listener)
 {
 #if THREADSAFE_UOBJECTS
-	FTransactionallySafeScopeLock UObjectDeleteListenersLock(&UObjectDeleteListenersCritical);
+	UE::TScopeLock UObjectDeleteListenersLock(UObjectDeleteListenersCritical);
 #endif
 	check(!UObjectDeleteListeners.Contains(Listener));
 	UObjectDeleteListeners.Add(Listener);
@@ -427,7 +458,7 @@ void FUObjectArray::AddUObjectDeleteListener(FUObjectDeleteListener* Listener)
 void FUObjectArray::RemoveUObjectDeleteListener(FUObjectDeleteListener* Listener)
 {
 #if THREADSAFE_UOBJECTS
-	FTransactionallySafeScopeLock UObjectDeleteListenersLock(&UObjectDeleteListenersCritical);
+	UE::TScopeLock UObjectDeleteListenersLock(UObjectDeleteListenersCritical);
 #endif
 	UObjectDeleteListeners.RemoveSingleSwap(Listener);
 }
@@ -454,12 +485,12 @@ bool FUObjectArray::IsValid(const UObjectBase* Object) const
 		return false;
 	}
 	const FUObjectItem& Slot = ObjObjects[Index];
-	if( Slot.Object == NULL )
+	if( Slot.GetObject() == NULL )
 	{
 		UE_LOG(LogUObjectArray, Warning, TEXT("Empty slot") );
 		return false;
 	}
-	if( Slot.Object != Object )
+	if( Slot.GetObject() != Object )
 	{
 		UE_LOG(LogUObjectArray, Warning, TEXT("Other object in slot") );
 		return false;
@@ -476,14 +507,19 @@ int32 FUObjectArray::AllocateSerialNumber(int32 Index)
 	int32 SerialNumber = *SerialNumberPtr;
 	if (!SerialNumber)
 	{
-		// Open around PrimarySerialNumber as if we fail/abort a transaction we dont need to undo this, simply allow it to grow for the next use
-		UE_AUTORTFM_OPEN{
+		// Open around PrimarySerialNumber. If we fail/abort a transaction, we don't need to undo this; we simply allow it to grow for the next use.
+		// Disable validation for this open as we're performing an explicitly
+		// recorded write to SerialNumber which the memory validator will treat
+		// as a false-positive mixed open / closed write.
+		UE_AUTORTFM_OPEN_NO_VALIDATION
+		{
 			SerialNumber = PrimarySerialNumber.Increment();
 			UE_CLOG(SerialNumber <= START_SERIAL_NUMBER, LogUObjectArray, Fatal, TEXT("UObject serial numbers overflowed (trying to allocate serial number %d)."), SerialNumber);
+			AutoRTFM::RecordOpenWrite(const_cast<int32*>(SerialNumberPtr)); // const_cast to remove volatile
 			int32 ValueWas = FPlatformAtomics::InterlockedCompareExchange((int32*)SerialNumberPtr, SerialNumber, 0);
 			if (ValueWas != 0)
 			{
-				// someone else go it first, use their value
+				// Someone else got it first; use their value.
 				SerialNumber = ValueWas;
 			}
 		};
@@ -499,7 +535,7 @@ void FUObjectArray::ShutdownUObjectArray()
 {
 	{
 #if THREADSAFE_UOBJECTS
-		FTransactionallySafeScopeLock UObjectDeleteListenersLock(&UObjectDeleteListenersCritical);
+		UE::TScopeLock UObjectDeleteListenersLock(UObjectDeleteListenersCritical);
 #endif
 		for (int32 Index = UObjectDeleteListeners.Num() - 1; Index >= 0; --Index)
 		{
@@ -531,7 +567,7 @@ void FUObjectArray::DumpUObjectCountsToLog() const
 	for (int32 ObjectIndex = 0; ObjectIndex < GetObjectArrayNum(); ++ObjectIndex)
 	{
 		const FUObjectItem& ObjectItem = GetObjectItemArrayUnsafe()[ObjectIndex];
-		UObject* Object = (UObject*)ObjectItem.Object;
+		UObject* Object = (UObject*)ObjectItem.GetObject();
 		if (Object && Object->IsA(UClass::StaticClass()))
 		{
 			NumClasses++;
@@ -544,9 +580,9 @@ void FUObjectArray::DumpUObjectCountsToLog() const
 	for (int32 ObjectIndex = 0; ObjectIndex < GetObjectArrayNum(); ++ObjectIndex)
 	{
 		const FUObjectItem& ObjectItem = GetObjectItemArrayUnsafe()[ObjectIndex];
-		if (ObjectItem.Object)
+		if (ObjectItem.GetObject())
 		{
-			UObject* Object = (UObject*)ObjectItem.Object;
+			UObject* Object = (UObject*)ObjectItem.GetObject();
 			UClass* ObjectClass = Object->GetClass();
 			FClassEntry& ClassEntry = ClassCountMap.FindOrAdd(ObjectClass);
 			ClassEntry.Class = ObjectClass;

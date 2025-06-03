@@ -74,6 +74,34 @@ namespace UE::ContentBrowser::Private
 
 		Set("ContentBrowser.DefaultFolderColor", FStyleColors::AccentFolder);
 
+		FSlateBrush* AssetTreeHeaderBrush = nullptr; 
+		FSlateBrush* VerticalFilterViewHeaderBrush = nullptr;
+		FSlateBrush* VerticalFilterViewBodyBrush = nullptr;
+
+		FSlateBrush* AssetTreeBodyBrush = nullptr; 
+
+		if (Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			AssetTreeHeaderBrush = new FSlateColorBrush(FStyleColors::Panel);
+			VerticalFilterViewHeaderBrush = new FSlateColorBrush(FStyleColors::Panel);
+			VerticalFilterViewBodyBrush = new FSlateColorBrush(FStyleColors::Panel);
+			AssetTreeBodyBrush = new FSlateColorBrush(FStyleColors::Recessed);
+		}
+		else
+		{
+			AssetTreeHeaderBrush = new FSlateColorBrush(FStyleColors::Header);
+			VerticalFilterViewHeaderBrush = new FSlateColorBrush(FStyleColors::Header);
+			VerticalFilterViewBodyBrush = new FSlateColorBrush(FStyleColors::Header);
+			AssetTreeBodyBrush = new FSlateColorBrush(FStyleColors::Recessed);
+		}
+
+		Set("ContentBrowser.AssetTreeHeaderBrush", AssetTreeHeaderBrush);
+		Set("ContentBrowser.AssetTreeBodyBrush", AssetTreeBodyBrush);
+
+		FExpandableAreaStyle AssetTreeExpandableAreaStyle = FStarshipCoreStyle::GetCoreStyle().GetWidgetStyle<FExpandableAreaStyle>("ExpandableArea");
+
+		Set("ContentBrowser.AssetTreeExpandableArea", AssetTreeExpandableAreaStyle);
+
 		// Asset list view
 		Set("ContentBrowser.AssetListViewNameFont", DEFAULT_FONT("Regular", 12));
 		Set("ContentBrowser.AssetListViewNameFontDirty", DEFAULT_FONT("Bold", 12));
@@ -195,7 +223,7 @@ namespace UE::ContentBrowser::Private
 		Set("ContentBrowser.PrimitiveCube", new IMAGE_BRUSH("ContentBrowser/ThumbnailCube", CoreStyleConstants::Icon32x32));
 		Set("ContentBrowser.PrimitivePlane", new IMAGE_BRUSH("ContentBrowser/ThumbnailPlane", CoreStyleConstants::Icon32x32));
 		Set("ContentBrowser.PrimitiveCylinder", new IMAGE_BRUSH("ContentBrowser/ThumbnailCylinder", CoreStyleConstants::Icon32x32));
-		Set("ContentBrowser.ResetPrimitiveToDefault", new IMAGE_BRUSH_SVG("Starship/Common/Undo", CoreStyleConstants::Icon20x20));
+		Set("ContentBrowser.ResetPrimitiveToDefault", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Undo", CoreStyleConstants::Icon20x20));
 
 		Set("ContentBrowser.TopBar.Font", FTextBlockStyle(NormalText)
 			.SetFont(DEFAULT_FONT("Bold", 11))
@@ -240,6 +268,7 @@ namespace UE::ContentBrowser::Private
 
 
 		Set("ContentBrowser.ColumnViewAssetIcon", new IMAGE_BRUSH("Icons/doc_16x", CoreStyleConstants::Icon16x16));
+		Set("ContentBrowser.FileImage", new CORE_IMAGE_BRUSH_SVG("Starship/Common/file", CoreStyleConstants::Icon16x16));
 
 		Set("ContentBrowser.ColumnViewFolderIcon", new CORE_IMAGE_BRUSH_SVG("Starship/Common/folder-closed", CoreStyleConstants::Icon16x16));
 		Set("ContentBrowser.ColumnViewDeveloperFolderIcon", new IMAGE_BRUSH_SVG("Starship/ContentBrowser/folder-developer", CoreStyleConstants::Icon16x16));
@@ -286,7 +315,8 @@ namespace UE::ContentBrowser::Private
 		Set("ContentBrowser.ContentDirty", new IMAGE_BRUSH("ContentBrowser/ContentDirty", CoreStyleConstants::Icon16x16));
 		Set("ContentBrowser.AssetDragDropTooltipBackground", new BOX_BRUSH("Old/Menu_Background", FMargin(8.0f / 64.0f)));
 		Set("ContentBrowser.CollectionTreeDragDropBorder", new BOX_BRUSH("Old/Window/ViewportDebugBorder", 0.8f));
-		Set("ContentBrowser.PopupMessageIcon", new IMAGE_BRUSH("Icons/alert", CoreStyleConstants::Icon32x32));
+		Set("ContentBrowser.PopupMessageIcon.Check", new CORE_IMAGE_BRUSH_SVG("Starship/Common/check-circle-solid", CoreStyleConstants::Icon16x16, FStyleColors::AccentGreen));
+		Set("ContentBrowser.PopupMessageIcon.Info", new CORE_IMAGE_BRUSH_SVG("Starship/Common/info-circle-solid", CoreStyleConstants::Icon16x16, FStyleColors::Foreground));
 		Set("ContentBrowser.NewFolderIcon", new CORE_IMAGE_BRUSH_SVG("Starship/Common/folder-plus", CoreStyleConstants::Icon16x16));
 		Set("ContentBrowser.ShowInExplorer", new IMAGE_BRUSH_SVG("Starship/ContentBrowser/show-in-explorer", CoreStyleConstants::Icon16x16));
 		Set("ContentBrowser.ReferenceViewer", new IMAGE_BRUSH_SVG("Starship/ContentBrowser/reference-viewer", CoreStyleConstants::Icon16x16));
@@ -308,13 +338,120 @@ namespace UE::ContentBrowser::Private
 		Set("ContentBrowser.SaveAllCurrentFolder", new IMAGE_BRUSH_SVG("Starship/Common/SaveCurrent", CoreStyleConstants::Icon16x16));
 		Set("ContentBrowser.ResaveAllCurrentFolder", new IMAGE_BRUSH_SVG("Starship/Common/SaveCurrent", CoreStyleConstants::Icon16x16));
 
-		FToolBarStyle ContentBrowserToolBarStyle = FStarshipCoreStyle::GetCoreStyle().GetWidgetStyle<FToolBarStyle>("SlimToolBar");
+		const FSplitterStyle ContentBrowserSplitterStyle =
+			FSplitterStyle()
+			.SetHandleNormalBrush(FSlateColorBrush(FStyleColors::Recessed))
+			.SetHandleHighlightBrush(FSlateColorBrush(FStyleColors::Transparent));
+
+		Set("ContentBrowser.Splitter", ContentBrowserSplitterStyle);
+
+		FToolBarStyle ContentBrowserToolBarStyle = FAppStyle::Get().GetWidgetStyle<FToolBarStyle>("SlimToolBar");
 
 		ContentBrowserToolBarStyle.SetSeparatorBrush(FSlateNoResource());
 		ContentBrowserToolBarStyle.SetSeparatorPadding(FMargin(4.0f, 0.0f));
-		ContentBrowserToolBarStyle.SetBackgroundPadding(FMargin(4.0f, 2.0f, 0.0f, 2.0f));
+
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			// Hide separators
+			ContentBrowserToolBarStyle.SetSeparatorThickness(0.0f);
+			ContentBrowserToolBarStyle.SetSeparatorPadding(FMargin(0.0f, 0.0f));
+
+			ContentBrowserToolBarStyle.SetBlockPadding(FMargin(2.0f, 0.0f)); // Effectively makes custom widgets look like buttons
+
+			ContentBrowserToolBarStyle.SetAllowWrapButton(false); // Never show the wrap button, just clip
+			ContentBrowserToolBarStyle.SetIconSize(FVector2D(16.0f, 16.0f));
+			ContentBrowserToolBarStyle.SetBackgroundPadding(FMargin(4.0f, 2.0f, 4.0f, 2.0f));
+			ContentBrowserToolBarStyle.SetAllowWrappingDefault(false);
+		}
+		else
+		{
+			ContentBrowserToolBarStyle.SetBackgroundPadding(FMargin(4.0f, 2.0f, 0.0f, 2.0f));
+		}
 
 		Set("ContentBrowser.ToolBar", ContentBrowserToolBarStyle);
+
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			FButtonStyle ButtonStyle = FAppStyle::Get().GetWidgetStyle<FButtonStyle>("Button");
+
+			constexpr int32 HorizontalButtonPadding = 2;
+
+			FMargin ButtonPadding = ContentBrowserToolBarStyle.ButtonPadding;
+			ButtonPadding.Left = HorizontalButtonPadding;
+			ButtonPadding.Right = HorizontalButtonPadding;
+
+			ContentBrowserToolBarStyle.SetButtonPadding(ButtonPadding);
+
+			ContentBrowserToolBarStyle.SetButtonStyle(ButtonStyle);
+		}
+
+		// Separate style for buttons prior to the search box to get around SToolBarComboButtonBlock referencing the wrong style
+		Set("ContentBrowser.ToolBar.Buttons", ContentBrowserToolBarStyle);
+
+		Set("ContentBrowser.AddNewMenu.Separator", new FSlateColorBrush(FStyleColors::White25));
+		Set("ContentBrowser.AddNewMenu.Separator.Padding", FAppStyle::Get().GetMargin("Menu.Separator.Padding"));
+
+		Set("ContentBrowser.AddNewMenu.Label", FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("Menu.Label"));
+		Set("ContentBrowser.AddNewMenu.Heading", FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("Menu.Heading"));
+		Set("ContentBrowser.AddNewMenu.Heading.Padding", FAppStyle::Get().GetMargin("Menu.Heading.Padding"));
+		Set("ContentBrowser.AddNewMenu.Keybinding", FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("Menu.Keybinding"));
+
+		Set("ContentBrowser.AddNewMenu.SubMenuIndicator", new CORE_IMAGE_BRUSH_SVG("Starship/Common/chevron-right", CoreStyleConstants::Icon16x16, FStyleColors::Foreground));
+
+		Set("ContentBrowser.AddNewMenu.Button", FAppStyle::Get().GetWidgetStyle<FButtonStyle>("Menu.Button"));
+		Set("ContentBrowser.AddNewMenu.CheckBox", FAppStyle::Get().GetWidgetStyle<FCheckBoxStyle>("Menu.CheckBox"));
+
+		FMargin MenuBlockPadding = FAppStyle::Get().GetMargin("Menu.Block.Padding");
+		FMargin IndentedMenuBlockPadding = FAppStyle::Get().GetMargin("Menu.Block.IndentedPadding");
+
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			MenuBlockPadding.Left = 0.0f;
+			IndentedMenuBlockPadding.Left = 0.0f;
+		}
+
+		Set("ContentBrowser.AddNewMenu.Block.Padding", MenuBlockPadding);
+		Set("ContentBrowser.AddNewMenu.Block.IndentedPadding", IndentedMenuBlockPadding);
+
+		MenuBlockPadding.Left = -100.0f;
+		IndentedMenuBlockPadding.Left = -150.0f;
+
+		Set("ContentBrowser.AssetViewOptions.Block.Padding", MenuBlockPadding);
+		Set("ContentBrowser.AssetViewOptions.Block.IndentedPadding", IndentedMenuBlockPadding);
+
+		// Content Sources
+		{
+			static const FVector2D DefaultIconSize = CoreStyleConstants::Icon24x24;
+			static constexpr float DefaultButtonSize = 56.0f;
+			
+			FToolBarStyle ContentBrowserSourceBarStyle = FAppStyle::Get().GetWidgetStyle<FToolBarStyle>("FVerticalToolBar");
+			
+			ContentBrowserSourceBarStyle.SetIconSize(DefaultIconSize);
+			ContentBrowserSourceBarStyle.SetUniformBlockWidth(DefaultButtonSize);
+			ContentBrowserSourceBarStyle.SetUniformBlockHeight(DefaultButtonSize);
+			ContentBrowserSourceBarStyle.SetButtonPadding(FMargin(0.0f, 2.0f));
+			ContentBrowserSourceBarStyle.ButtonStyle.SetNormalPadding(FMargin(0.0f));
+			ContentBrowserSourceBarStyle.ButtonStyle.SetPressedPadding(FMargin(0.0f));
+			ContentBrowserSourceBarStyle.SetBackgroundPadding(FMargin(4.0f));
+			
+			Set("ContentBrowser.SourceBar", ContentBrowserSourceBarStyle);
+			Set("ContentBrowser.Sources.PanelIcon.Opened", new CORE_IMAGE_BRUSH_SVG("Starship/Common/SidePanelLeft", DefaultIconSize));
+			Set("ContentBrowser.Sources.PanelIcon.Closed", new CORE_IMAGE_BRUSH_SVG("Starship/Common/SidePanelLeftClosed", DefaultIconSize));
+			Set("ContentBrowser.Sources.ProjectIcon", new CORE_IMAGE_BRUSH_SVG("Starship/Common/folder-closed", DefaultIconSize));
+			Set("ContentBrowser.Sources.CreateIcon", new IMAGE_BRUSH_SVG("Starship/Common/PlaceActors", DefaultIconSize));
+		}
+
+		// Filter View, mostly matches AssetTree
+		{
+			static constexpr float FilterViewHorizontalPadding = 10.0f;
+			static constexpr float FilterViewVerticalHeaderPadding = FilterViewHorizontalPadding - 6.0f;
+
+			Set("ContentBrowser.VerticalFilterViewHeaderBrush", VerticalFilterViewHeaderBrush);
+			Set("ContentBrowser.VerticalFilterViewHeaderPadding", FMargin(FilterViewHorizontalPadding, FilterViewVerticalHeaderPadding));
+			Set("ContentBrowser.VerticalFilterViewHeaderTextHeight", CoreStyleConstants::Icon24x24.Y); // Based on button height when dictated by an icon, matches AssetTree header
+
+			Set("ContentBrowser.VerticalFilterViewBodyBrush", VerticalFilterViewBodyBrush);
+		}
 
 		FSlateStyleRegistry::RegisterSlateStyle(*this);
 	}

@@ -65,9 +65,38 @@ class FImplicitObjectUnion : public FImplicitObject
 	{
 		if (bInAllowBVH != Flags.bAllowBVH)
 		{
+			CheckNotLocked();
+
 			Flags.bAllowBVH = bInAllowBVH;
 			RebuildBVH();
 		}
+	}
+
+	// Recurively locked the union. Once locked, it is an error to make a change to the Union or any children
+	void SetLocked(const bool bInLocked)
+	{
+		Flags.bIsLocked = bInLocked;
+	}
+
+	void SetLockedRecursive(const bool bInLocked)
+	{
+		if (bInLocked != IsLocked())
+		{
+			for (FImplicitObject* Object : MObjects)
+			{
+				if (FImplicitObjectUnion* Union = Object->template GetObject<FImplicitObjectUnion>())
+				{
+					Union->SetLockedRecursive(bInLocked);
+				}
+			}
+
+			SetLocked(bInLocked);
+		}
+	}
+
+	bool IsLocked() const
+	{
+		return !!Flags.bIsLocked;
 	}
 	
 	CHAOS_API virtual Chaos::FImplicitObjectPtr CopyGeometry() const;
@@ -172,10 +201,10 @@ class FImplicitObjectUnion : public FImplicitObject
 	}
 
 	// Return the list of objects that will be part of the union
-	CHAOS_API const TArray<Chaos::FImplicitObjectPtr>& GetObjects() const { return MObjects; }
+	const TArray<Chaos::FImplicitObjectPtr>& GetObjects() const { return MObjects; }
 
 	// Return the const list of objects that will be part of the union
-	CHAOS_API TArray<Chaos::FImplicitObjectPtr>& GetObjects() { return MObjects; }
+	TArray<Chaos::FImplicitObjectPtr>& GetObjects() { return MObjects; }
 	
 	// The lambda returns TRUE if an object was found and iteration should stop.
 	CHAOS_API void ForEachObject(TFunctionRef<bool(const FImplicitObject&, const FRigidTransform3&)> Lambda) const;
@@ -281,12 +310,16 @@ protected:
 			// NOTE: Flags are serialized. Ordering must be retained
 			uint8 bAllowBVH : 1;				// Are we allowed to use a BVH for this Union? (We generally only want a BVH in the root union)
 			uint8 bHasBVH : 1;					// Do we currently have a BVH? Equivalent to checking BVH pointer, but used by serialization to know whether to load a BVH
+			uint8 bIsLocked : 1;				// If the union is locked, it is an error to change children
 		};
 		uint8 Bits;
 	};
 
 	// Check if the BVH could be used and valid
 	bool HasValidBVH() const;
+
+	// Log an error we try to modify a union after it has been shared
+	CHAOS_API void CheckNotLocked() const;
 
 	// list of implicit objects that are part of the union
 	TArray<Chaos::FImplicitObjectPtr> MObjects;

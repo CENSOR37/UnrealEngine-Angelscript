@@ -490,7 +490,6 @@ namespace PinHelpers
 	static FString bNotConnectableName = GET_MEMBER_NAME_STRING_CHECKED(UEdGraphPin, bNotConnectable);
 	static FString bDefaultValueIsReadOnlyName = GET_MEMBER_NAME_STRING_CHECKED(UEdGraphPin, bDefaultValueIsReadOnly);
 	static FString bDefaultValueIsIgnoredName = GET_MEMBER_NAME_STRING_CHECKED(UEdGraphPin, bDefaultValueIsIgnored);
-	// Don't need bIsDiffing's name because it is transient
 	static FString bAdvancedViewName = GET_MEMBER_NAME_STRING_CHECKED(UEdGraphPin, bAdvancedView);
 	// Don't need bDisplayAsMutableRef's name because it is transient
 	static FString bOrphanedPinName = GET_MEMBER_NAME_STRING_CHECKED(UEdGraphPin, bOrphanedPin);
@@ -597,7 +596,7 @@ enum class ETransferPersistentDataMode : uint8
 template<class T>
 void TransferPersistentDataFromOldPin(UEdGraphPin& DestPin, T& SourcePin, const ETransferPersistentDataMode TransferMode)
 {
-	DestPin.Modify();
+	DestPin.Modify(/*bAlwaysMarkDirty =*/ false);
 
 	// The name matches already, doesn't get copied here
 	// The PinType, Direction, and bNotConnectable are properties generated from the schema
@@ -624,7 +623,7 @@ void TransferPersistentDataFromOldPin(UEdGraphPin& DestPin, T& SourcePin, const 
 	{
 		check(OtherPin);
 
-		OtherPin->Modify();
+		OtherPin->Modify(/*bAlwaysMarkDirty =*/ false);
 
 		DestPin.LinkedTo.Add(OtherPin);
 
@@ -678,7 +677,7 @@ void TransferPersistentDataFromOldPin(UEdGraphPin& DestPin, T& SourcePin, const 
 
 void UEdGraphPin::MovePersistentDataFromOldPin(UEdGraphPin& SourcePin)
 {
-	SourcePin.Modify();
+	SourcePin.Modify(/*bAlwaysMarkDirty =*/ false);
 
 	TransferPersistentDataFromOldPin(*this, SourcePin, ETransferPersistentDataMode::Move);
 
@@ -1085,8 +1084,6 @@ bool UEdGraphPin::ExportTextItem(FString& ValueStr, int32 PortFlags) const
 		BoolPropCDO->ExportTextItem_Direct(ValueStr, &LocalDefaultValueIsIgnored, nullptr, nullptr, PortFlags, nullptr);
 		ValueStr += PinHelpers::ExportTextPropDelimiter;
 
-		// Intentionally not exporting bIsDiffing as it is transient
-
 		ValueStr += PinHelpers::bAdvancedViewName + TEXT("=");
 		bool LocalAdvancedView = bAdvancedView;
 		BoolPropCDO->ExportTextItem_Direct(ValueStr, &LocalAdvancedView, nullptr, nullptr, PortFlags, nullptr);
@@ -1337,7 +1334,6 @@ bool UEdGraphPin::ImportTextItem(const TCHAR*& Buffer, int32 PortFlags, class UO
 			bParseSuccess = (Buffer != nullptr);
 			bDefaultValueIsIgnored = LocalDefaultValueIsIgnored;
 		}
-		// Intentionally not importing bIsDiffing as it is transient
 		else if (PropertyToken == PinHelpers::bAdvancedViewName)
 		{
 			bool LocalAdvancedView = bAdvancedView;

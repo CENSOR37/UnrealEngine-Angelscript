@@ -7,6 +7,7 @@
 #include "CoreTypes.h"
 #include "HAL/PlatformCrt.h"
 #include "Misc/Build.h"
+#include "Misc/EnumClassFlags.h"
 #include "Templates/Function.h"
 
 class FExec;
@@ -85,12 +86,41 @@ struct FParse
 	/** Get a line of Stream, with support for extending beyond that line with certain characters, e.g. {} and \
 	 * the out character array will not include the ignored endlines
 	 */
-	static CORE_API bool LineExtended(const TCHAR** Stream, FString& Result, int32& LinesConsumed, bool Exact = 0);
-	static CORE_API bool LineExtended(const TCHAR** Stream, FStringBuilderBase& Result, int32& LinesConsumed, bool Exact = 0);
+	enum class ELineExtendedFlags : uint8
+	{
+		None = 0,
+		SwallowDoubleSlashComments = 1,
+		SwallowSemicolonComments = 2,
+		SwallowExtraEOLs = 4,
+		BreakOnPipe = 8,
+		AllowBracketedMultiline = 16, // if a EOL happens between {} curly brackets, insert a space, and continue parsing the next line
+		AllowEscapedEOLMultiline = 32, // if a EOL happens right after a \ backslash, insert a space, and continue parsing the next line
+		
+		// Standard maps to an "expected" set of flags (\<eol> is replaced with space, no comments, don't swallow extra EOLs, no { } processing)
+		Standard = AllowEscapedEOLMultiline,
+
+		// OldDefaultMode maps to what the previous 'bExact' mapped to when false
+		OldDefaultMode = SwallowDoubleSlashComments | BreakOnPipe | AllowBracketedMultiline | AllowEscapedEOLMultiline | SwallowExtraEOLs,
+		// OldExactMode maps to what the previous 'bExact' mapped to when true
+		OldExactMode = AllowBracketedMultiline | AllowEscapedEOLMultiline,
+	};
+
+	static CORE_API bool LineExtended(const TCHAR** Stream, FString& Result, int32& LinesConsumed, ELineExtendedFlags Flags = ELineExtendedFlags::Standard);
+	static CORE_API bool LineExtended(const TCHAR** Stream, FStringBuilderBase& Result, int32& LinesConsumed, ELineExtendedFlags Flags = ELineExtendedFlags::Standard);
+	UE_DEPRECATED(5.6, "Use the version that takes ELineExtendedFlags")
+	static bool LineExtended(const TCHAR** Stream, FString& Result, int32& LinesConsumed, bool bExact)
+	{
+		return LineExtended(Stream, Result, LinesConsumed, (bExact ? ELineExtendedFlags::OldExactMode : ELineExtendedFlags::OldDefaultMode));
+	}
+	UE_DEPRECATED(5.6, "Use the version that takes ELineExtendedFlags")
+	static bool LineExtended(const TCHAR** Stream, FStringBuilderBase& Result, int32& LinesConsumed, bool bExact)
+	{
+		return LineExtended(Stream, Result, LinesConsumed, (bExact ? ELineExtendedFlags::OldExactMode : ELineExtendedFlags::OldDefaultMode));
+	}
 	/** Grabs the next space-delimited (unless SingleCharacterDelimiter is provided) string from the input stream. If quoted, gets entire quoted string. */
-	static CORE_API bool Token( const TCHAR*& Str, TCHAR* Result, int32 MaxLen, bool UseEscape, const TCHAR SingleCharacterDelimiter = TEXT('\0'));
+	static CORE_API bool Token( const TCHAR*& Str, TCHAR* Result, int32 MaxLen, bool bUseEscape, const TCHAR SingleCharacterDelimiter = TEXT('\0'));
 	/** Grabs the next space-delimited (unless SingleCharacterDelimiter is provided) string from the input stream. If quoted, gets entire quoted string. */
-	static CORE_API bool Token( const TCHAR*& Str, FString& Arg, bool UseEscape, const TCHAR SingleCharacterDelimiter = TEXT('\0'));
+	static CORE_API bool Token( const TCHAR*& Str, FString& Arg, bool bUseEscape, const TCHAR SingleCharacterDelimiter = TEXT('\0'));
 	/** Grabs the next alpha-numeric space-delimited token from the input stream. */
 	static CORE_API bool AlnumToken(const TCHAR*& Str, FString& Arg);
 	/** Grabs the next space-delimited string from the input stream. If quoted, gets entire quoted string. */
@@ -104,6 +134,17 @@ struct FParse
 	/** Parse a quoted string token. */
 	static CORE_API bool QuotedString( const TCHAR* Stream, FString& Value, int32* OutNumCharsRead = nullptr );
 	static CORE_API bool QuotedString( const TCHAR* Stream, FStringBuilderBase& Value, int32* OutNumCharsRead = nullptr );
+	/**
+	* Parse the next space-delimited (or SingleCharacterDelmiter-delimited) expression, using brackets
+	* (), {}, or [] to allow subexpressions to be part of the single expression even if they contain the
+	* delimiter.
+	* The parsed expression can be either an atomic token such as "Value1" in the stream "Value1 Value2 Value3"
+	* or a bracketed expression such as "(Value1.1 Value1.2)" in the stream "(Value1.1 Value1.2) Value2 Value3".
+	* If quotes are encountered, text inside of the quotes is not interpreted (brackets and delimiters are ignored)
+	* and it is included verbatim in the parsed expression.
+	* Trailing delimiters are not consumed, only leading delimiters.
+	*/
+	static CORE_API bool Expression(const TCHAR*& Str, FString& OutExpression, bool bUseEscape, const TCHAR SingleCharacterDelimiter = TEXT('\0'));
 
 	//
 	// Parse a hex digit.
@@ -133,8 +174,8 @@ struct FParse
 	}
 
 	/** Parses a hexadecimal string value. */
-	static CORE_API uint32 HexNumber(const TCHAR* HexString);
-	static CORE_API uint64 HexNumber64(const TCHAR* HexString);
+	static CORE_API uint32 HexNumber(FStringView HexString);
+	static CORE_API uint64 HexNumber64(FStringView HexString);
 
 	/** Parses the scheme name from a URI */
 	static CORE_API bool SchemeNameFromURI(const TCHAR* InURI, FString& OutSchemeName);
@@ -187,10 +228,16 @@ struct FParse
 };
 
 ENUM_CLASS_FLAGS(FParse::EGrammarBasedParseFlags);
+ENUM_CLASS_FLAGS(FParse::ELineExtendedFlags)
 
 #if !UE_BUILD_SHIPPING
+
+UE_DEPRECATED("5.6", "Use the overload that takes the entire command instead of a pattern.")
+CORE_API bool ConsoleCommandLibrary_DumpLibrary(class UWorld* InWorld, FExec& SubSystem, const FString& Cmd, FOutputDevice& Ar);
+
 /** Needed for the console command "DumpConsoleCommands" */
-CORE_API bool ConsoleCommandLibrary_DumpLibrary(class UWorld* InWorld, FExec& SubSystem, const FString& Pattern, FOutputDevice& Ar);
+CORE_API bool ConsoleCommandLibrary_DumpLibrary(class UWorld* InWorld, FExec& SubSystem, const TCHAR* Cmd, FOutputDevice& Ar);
+
 /** Needed for the console command "Help" */
 CORE_API bool ConsoleCommandLibrary_DumpLibraryHTML(class UWorld* InWorld, FExec& SubSystem, const FString& OutPath);
 #endif // !UE_BUILD_SHIPPING

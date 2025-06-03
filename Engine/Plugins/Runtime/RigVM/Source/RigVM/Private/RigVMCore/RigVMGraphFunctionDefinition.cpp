@@ -55,13 +55,109 @@ bool FRigVMGraphFunctionArgument::IsExecuteContext() const
 	{
 		if(const UScriptStruct* ScriptStruct = Cast<UScriptStruct>(CPPTypeObject.Get()))
 		{
-			if(ScriptStruct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+			if(ScriptStruct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 			{
 				return true;
 			}
 		}
 	}
 	return false;
+}
+
+FArchive& operator<<(FArchive& Ar, FRigVMFunctionCompilationData& Data)
+{
+	Ar.UsingCustomVersion(FUE5ReleaseStreamObjectVersion::GUID);
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+		
+	Ar << Data.ByteCode;
+	Ar << Data.FunctionNames;
+	Ar << Data.WorkPropertyDescriptions;
+	Ar << Data.WorkPropertyPathDescriptions;
+	Ar << Data.LiteralPropertyDescriptions;
+	Ar << Data.LiteralPropertyPathDescriptions;
+	Ar << Data.DebugPropertyDescriptions;
+	Ar << Data.DebugPropertyPathDescriptions;
+	Ar << Data.ExternalPropertyDescriptions;
+	Ar << Data.ExternalPropertyPathDescriptions;
+	Ar << Data.ExternalRegisterIndexToVariable;
+	Ar << Data.Operands;
+	Ar << Data.Hash;
+
+	if(Ar.IsLoading())
+	{
+		Data.bEncounteredSurpressedErrors = false;
+	}
+
+	if (Ar.CustomVer(FUE5ReleaseStreamObjectVersion::GUID) < FUE5ReleaseStreamObjectVersion::RigVMSaveDebugMapInGraphFunctionData &&
+		Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::RigVMSaveDebugMapInGraphFunctionData)
+	{
+		return Ar;
+	}
+
+	// Serialize OperandToDebugRegisters
+	{
+		uint8 NumKeys = static_cast<uint8>(Data.OperandToDebugRegisters.Num());
+		Ar << NumKeys;
+
+		if (Ar.IsLoading())
+		{
+			for (int32 KeyIndex=0; KeyIndex<NumKeys; ++KeyIndex)
+			{
+				FRigVMOperand Key;
+				Ar << Key;
+				uint8 NumValues;
+				Ar << NumValues;
+				TArray<FRigVMOperand> Values;
+				Values.SetNumUninitialized(NumValues);
+				for (int32 ValueIndex=0; ValueIndex<NumValues; ++ValueIndex)
+				{
+					Ar << Values[ValueIndex];
+				}
+				Data.OperandToDebugRegisters.Add(Key, Values);
+			}
+		}
+		else
+		{
+			for (TPair<FRigVMOperand, TArray<FRigVMOperand>>& Pair : Data.OperandToDebugRegisters)
+			{
+				Ar << Pair.Key;
+				uint8 NumValues = static_cast<uint8>(Pair.Value.Num());
+				Ar << NumValues;
+				for (FRigVMOperand& Operand : Pair.Value)
+				{
+					Ar << Operand;
+				}
+			}
+		}
+	}
+	return Ar;
+}
+
+FArchive& operator<<(FArchive& Ar, FRigVMGraphFunctionIdentifier& Data)
+{
+	Ar.UsingCustomVersion(FRigVMObjectVersion::GUID);
+
+	if(Ar.IsSaving())
+	{
+		if(Data.LibraryNodePath.IsEmpty() && Data.LibraryNode_DEPRECATED.IsValid())
+		{
+			Data.LibraryNodePath = Data.GetLibraryNodePath();
+		}
+	}
+		
+	if (Ar.IsLoading() && Ar.CustomVer(FRigVMObjectVersion::GUID) < FRigVMObjectVersion::RemoveLibraryNodeReferenceFromFunctionIdentifier)
+	{
+		FSoftObjectPath SoftPath;
+		Ar << SoftPath;
+		Data.LibraryNodePath = SoftPath.ToString();
+	}
+	else
+	{
+		Ar << Data.LibraryNodePath;
+	}
+		
+	Ar << Data.HostObject;
+	return Ar;
 }
 
 TFunction<TArray<FRigVMVariantRef>(const FGuid& InGuid)> FRigVMGraphFunctionIdentifier::GetVariantRefsByGuidFunc;
@@ -121,7 +217,7 @@ bool FRigVMGraphFunctionHeader::IsMutable() const
 		{
 			if(UScriptStruct* Struct = Cast<UScriptStruct>(Arg.CPPTypeObject.Get()))
 			{
-				if(Struct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+				if(Struct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 				{
 					return true;
 				}
@@ -152,6 +248,124 @@ FRigVMGraphFunctionData* FRigVMGraphFunctionHeader::GetFunctionData(bool bLoadIf
 		return Host->GetRigVMGraphFunctionStore()->FindFunction(LibraryPointer);
 	}
 	return nullptr;
+}
+
+FArchive& operator<<(FArchive& Ar, FRigVMGraphFunctionHeader& Data)
+{
+	UE_RIGVM_ARCHIVETRACE_SCOPE(Ar, FString::Printf(TEXT("FRigVMGraphFunctionHeader(%s)"), *Data.Name.ToString()));
+
+	Ar.UsingCustomVersion(FRigVMObjectVersion::GUID);
+	
+	Ar << Data.LibraryPointer;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("LibraryPointer"));
+
+	if (!Ar.IsLoading() || Ar.CustomVer(FRigVMObjectVersion::GUID) >= FRigVMObjectVersion::AddVariantToFunctionIdentifier)
+	{
+		Ar << Data.Variant;
+		UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Variant"));
+	}
+	
+	Ar << Data.Name;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Name"));
+	Ar << Data.NodeTitle;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("NodeTitle"));
+	Ar << Data.NodeColor;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("NodeColor"));
+
+	if (Ar.IsLoading())
+	{
+		if (Ar.CustomVer(FRigVMObjectVersion::GUID) < FRigVMObjectVersion::VMRemoveTooltipFromFunctionHeader)
+		{
+			Ar << Data.Tooltip_DEPRECATED;
+		}
+		else
+		{
+			Ar << Data.Description;
+		}
+	}
+	else
+	{
+		Ar << Data.Description;
+		UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Description"));
+	}
+	
+	Ar << Data.Category;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Category"));
+	Ar << Data.Keywords;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Keywords"));
+	Ar << Data.Arguments;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Arguments"));
+	Ar << Data.Dependencies;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Dependencies"));
+	Ar << Data.ExternalVariables;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("ExternalVariables"));
+
+	if (Ar.IsLoading())
+	{
+		if (Ar.CustomVer(FRigVMObjectVersion::GUID) >= FRigVMObjectVersion::FunctionHeaderStoresLayout)
+		{
+			Ar << Data.Layout;
+		}
+		else
+		{
+			Data.Layout.Reset();
+		}
+	}
+	else
+	{
+		Ar << Data.Layout;
+		UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Layout"));
+	}
+	
+	return Ar;
+}
+
+FArchive& operator<<(FArchive& Ar, FRigVMGraphFunctionData& Data)
+{
+	UE_RIGVM_ARCHIVETRACE_SCOPE(Ar, FString::Printf(TEXT("FRigVMGraphFunctionStore(%s)"), *Data.Header.Name.ToString()));
+
+	Ar << Data.Header;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Header"));
+	Ar << Data.CompilationData;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("CompilationData"));
+
+	if (Ar.CustomVer(FUE5MainStreamObjectVersion::GUID) < FUE5MainStreamObjectVersion::RigVMSaveSerializedGraphInGraphFunctionData)
+	{
+		if(Ar.IsLoading())
+		{
+			Data.SerializedCollapsedNode_DEPRECATED.Empty();
+		}
+		return Ar;
+	}
+
+	Ar << Data.SerializedCollapsedNode_DEPRECATED;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("SerializedCollapsedNode"));
+
+	if (Ar.CustomVer(FRigVMObjectVersion::GUID) < FRigVMObjectVersion::RigVMSaveSerializedGraphInGraphFunctionDataAsByteArray)
+	{
+		if(Ar.IsLoading())
+		{
+			Data.CollapseNodeArchive.Empty();
+		}
+		return Ar;
+	}
+
+	Ar << Data.CollapseNodeArchive;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("CollapseNodeArchive"));
+
+#if UE_BUILD_SHIPPING
+	// these two members can store substantial data
+	// which is not needed for a shipping game.
+	Data.CollapseNodeArchive.Empty();
+	Data.SerializedCollapsedNode_DEPRECATED.Empty();
+#else
+	if(!Data.CollapseNodeArchive.IsEmpty())
+	{
+		Data.SerializedCollapsedNode_DEPRECATED.Empty();
+	}
+#endif
+
+	return Ar;
 }
 
 FRigVMGraphFunctionHeader FRigVMGraphFunctionHeader::FindGraphFunctionHeader(const FSoftObjectPath& InFunctionObjectPath, bool* bOutIsPublic, FString* OutErrorMessage)

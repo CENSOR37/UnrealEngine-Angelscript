@@ -49,7 +49,7 @@ namespace UnrealBuildBase
 		private DirectoryItem(DirectoryReference Location, DirectoryInfo Info)
 		{
 			this.Location = Location;
-			if (RuntimePlatform.IsWindows)
+			if (OperatingSystem.IsWindows())
 			{
 				this.Info = new Lazy<DirectoryInfo>(Info);
 			}
@@ -233,9 +233,9 @@ namespace UnrealBuildBase
 						NewDirectories = new Dictionary<string, DirectoryItem>(Directories.Length, DirectoryReference.Comparer);
 						foreach (DirectoryInfo SubDirectoryInfo in Directories)
 						{
-							if (NewDirectories.ContainsKey(SubDirectoryInfo.Name))
+							if (NewDirectories.TryGetValue(SubDirectoryInfo.Name, out DirectoryItem? value))
 							{
-								throw new Exception($"Trying to add {SubDirectoryInfo.FullName} as '{SubDirectoryInfo.Name}' yet exists as {NewDirectories[SubDirectoryInfo.Name].FullName}");
+								throw new Exception($"Trying to add {SubDirectoryInfo.FullName} as '{SubDirectoryInfo.Name}' yet exists as {value.FullName}");
 							}
 
 							NewDirectories.Add(SubDirectoryInfo.Name, DirectoryItem.GetItemByDirectoryInfo(SubDirectoryInfo));
@@ -371,7 +371,7 @@ namespace UnrealBuildBase
 		/// </summary>
 		public static void WriteDebugFileWithAllEnumeratedFiles(string OutFile)
 		{
-			SortedSet<string> AllFiles = new SortedSet<string>();
+			SortedSet<string> AllFiles = [];
 			foreach (DirectoryItem Item in DirectoryItem.LocationToItem.Values)
 			{
 				if (Item.Files != null)

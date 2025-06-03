@@ -6,7 +6,6 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
-#include "MaterialTypes.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "MaterialExpressionTextureSampleParameter.generated.h"
 
@@ -33,11 +32,9 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionTextureSampleParameter)
 	int32 SortPriority = 32;
 
-	UPROPERTY(EditAnywhere, Category = ParameterCustomization)
-	FParameterChannelNames ChannelNames;
-
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
+	ENGINE_API virtual void Build(MIR::FEmitter& Emitter) override;
 	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	ENGINE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
@@ -49,7 +46,6 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 	virtual FName GetParameterName() const override { return ParameterName; }
 	virtual void SetParameterName(const FName& Name) override { ParameterName = Name; }
 	ENGINE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
-	ENGINE_API virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override
 	{
 		OutMeta.Value = Texture;
@@ -58,7 +54,7 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 		OutMeta.Group = Group;
 		OutMeta.SortPriority = SortPriority;
 		OutMeta.AssetPath = GetAssetPathName();
-		OutMeta.ChannelNames = ChannelNames;
+		OutMeta.ChannelNames = GetTextureChannelNames();
 		return true;
 	}
 	virtual bool SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags) override
@@ -82,8 +78,6 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 
 #if WITH_EDITOR
 	ENGINE_API bool SetParameterValue(FName InParameterName, UTexture* InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
-	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	ENGINE_API void ApplyChannelNames();
 
 	/**
 	 * Return true if the texture is a movie texture
@@ -104,11 +98,4 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 	{
 		return ExpressionGUID;
 	}
-
-#if WITH_EDITOR
-	FParameterChannelNames GetTextureChannelNames() const
-	{
-		return ChannelNames;
-	}
-#endif
 };

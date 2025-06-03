@@ -30,6 +30,8 @@ namespace EPropertyValueSetFlags
 	inline const Type InteractiveChange = 1 << 1;
 	/** If the property being imported to is an instanced object, create a new object rather than simply setting the value literally */
 	inline const Type InstanceObjects = 1 << 2;
+	/** If the property is being set due to being reset to default */
+	inline const Type ResetToDefault = 1 << 3;
 
 };
 
@@ -752,6 +754,9 @@ public:
 	virtual TArray<TSharedPtr<IPropertyHandle>> AddChildStructure( TSharedRef<FStructOnScope> ChildStructure ) = 0;
 	virtual TArray<TSharedPtr<IPropertyHandle>> AddChildStructure( TSharedRef<IStructureDataProvider> ChildStructure ) = 0;
 
+	/** Removes all children of this handle */
+	virtual void RemoveChildren() = 0;
+
 	/**
 	 * Returns whether or not the property can be set to default
 	 * 
@@ -779,6 +784,25 @@ public:
 	virtual bool IsCategoryHandle() const = 0;
 };
 
+class FPropertyHandleItemAddResult
+{
+public:
+	FPropertyHandleItemAddResult() = default;
+	FPropertyHandleItemAddResult(int32 InIndex, FPropertyAccess::Result InResult)
+		: Index(InIndex)
+		, PropertyAccessResult(InResult)
+	{}
+
+	int32 GetIndex() const { return Index; }
+	FPropertyAccess::Result GetAccessResult() const { return PropertyAccessResult; }
+
+	operator FPropertyAccess::Result() const { return PropertyAccessResult; }
+	
+private:
+	int32 Index = INDEX_NONE;
+	FPropertyAccess::Result PropertyAccessResult = FPropertyAccess::Fail;
+};
+
 /**
  * A handle to an array property which allows you to manipulate the array                                                              
  */
@@ -791,7 +815,7 @@ public:
 	 * Adds an item to the end of the array
 	 * @return Whether or not this was successful
 	 */
-	virtual FPropertyAccess::Result AddItem() = 0;
+	virtual FPropertyHandleItemAddResult AddItem() = 0;
 
 	/**
 	 * Empty the array
@@ -868,7 +892,7 @@ public:
 	 * Adds an item to the set.
 	 * @return Whether or not this was successful
 	 */
-	virtual FPropertyAccess::Result AddItem() = 0;
+	virtual FPropertyHandleItemAddResult AddItem() = 0;
 
 	/**
 	 * Empties the set
@@ -921,7 +945,7 @@ public:
 	 * Adds an item to the map.
 	 * @return Whether or not this was successful
 	 */
-	virtual FPropertyAccess::Result AddItem() = 0;
+	virtual FPropertyHandleItemAddResult AddItem() = 0;
 
 	/**
 	 * Empties the map
@@ -986,7 +1010,7 @@ public:
 	 * @param NewValue	The value to set the optional to. Pass in nullptr to default-initialize the value.
 	 * @return			Whether or not this was successful
 	 */
-	virtual FPropertyAccess::Result SetOptionalValue(FProperty* NewValue) = 0;
+	virtual FPropertyAccess::Result SetOptionalValue(FProperty* NewProperty, const UClass* NewObjectClass) = 0;
 
 	/**
 	 * Clear the item

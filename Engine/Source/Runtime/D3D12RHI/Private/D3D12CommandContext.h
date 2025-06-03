@@ -59,7 +59,8 @@ struct FD3D12DeferredDeleteObject
 		CPUAllocation,
 		DescriptorBlock,
 		VirtualAllocation,
-		Func
+		Func,
+		TextureStagingBuffer
 	} Type;
 
 	union
@@ -92,6 +93,13 @@ struct FD3D12DeferredDeleteObject
 			uint64 CommittedTextureSize;
 			void* RawMemory;
 		} VirtualAllocDescriptor;
+
+		struct
+		{
+			FD3D12Texture* Texture;
+			alignas(alignof(TUniquePtr<FD3D12LockedResource>)) uint8 LockedResourceStorage[sizeof(TUniquePtr<FD3D12LockedResource>)];
+			uint32 Subresource;
+		} TextureStagingBufferData;
 	};
 
 	explicit FD3D12DeferredDeleteObject(FD3D12Resource* RHIObject)
@@ -148,6 +156,20 @@ struct FD3D12DeferredDeleteObject
 		: Type(EType::Func)
 		, Func(new TUniqueFunction<void()>(MoveTemp(Func)))
 	{}
+
+	explicit FD3D12DeferredDeleteObject(FD3D12Texture* InTexture, TUniquePtr<FD3D12LockedResource>&& InLockedResource, uint32 InSubresource)
+		: Type(EType::TextureStagingBuffer)
+	{
+		// Add a ref, in case texture gets destroyed while this deferred delete is in flight.  We can't use TRefCountPtr in the union.
+		TextureStagingBufferData.Texture = InTexture;
+		InTexture->AddRef();
+
+		// We can't use TUniquePtr in the union, so do placement new.
+		TUniquePtr<FD3D12LockedResource>* LockedResource = new (TextureStagingBufferData.LockedResourceStorage) TUniquePtr<FD3D12LockedResource>();
+		*LockedResource = MoveTemp(InLockedResource);
+
+		TextureStagingBufferData.Subresource = InSubresource;
+	}
 };
 
 enum class ED3D12Units
@@ -237,6 +259,7 @@ public:
 	bool IsDefaultContext() const { return bIsDefaultContext; }
 
 	bool IsOpen() const { return CommandList != nullptr; }
+	bool IsPendingCommands() const { return IsOpen() || ResourceBarrierBatcher.Num(); }
 
 	FD3D12SyncPoint* GetContextSyncPoint()
 	{
@@ -394,33 +417,19 @@ public:
 	void UpdateResidency(const FD3D12Resource* Resource) { }
 #endif
 
-	// Pending resource barriers are resolved by a dedicated barrier command list, generated during command list submission.
-	void AddPendingResourceBarrier(FD3D12Resource* Resource, D3D12_RESOURCE_STATES After, uint32 SubResource, CResourceState& ResourceState_OnCommandList);
-
 	// Resource transition / barrier functions. These get batched and recorded into the command list when FlushResourceBarriers() is called.
-	void AddTransitionBarrier(FD3D12Resource* pResource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After, uint32 Subresource, CResourceState* ResourceState_OnCommandList = nullptr);
+	void AddTransitionBarrier(FD3D12Resource* pResource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After, uint32 Subresource);
 	void AddAliasingBarrier(ID3D12Resource* InResourceBefore, ID3D12Resource* InResourceAfter);
 	void AddUAVBarrier();
 
 	// Flushes the batched resource barriers to the current command list
 	void FlushResourceBarriers();
 
-	// Helper functions for transitioning resource views when the previous state is unknown.
-	// Uses a combination of pending barriers and command list state tracking to resolve the unknown previous state.
-	void TransitionResource(class FD3D12DepthStencilView*    View);
-	void TransitionResource(class FD3D12DepthStencilView*    View, D3D12_RESOURCE_STATES After);
-	void TransitionResource(class FD3D12RenderTargetView*    View, D3D12_RESOURCE_STATES After);
-	void TransitionResource(class FD3D12ShaderResourceView*  View, D3D12_RESOURCE_STATES After);
-	void TransitionResource(class FD3D12UnorderedAccessView* View, D3D12_RESOURCE_STATES After);
-
-	// Functions for transitioning a resource. The Before state may be D3D12_RESOURCE_STATE_TBD, in which case a
-	// combination of pending barriers and command list state tracking is used to resolve the unknown previous state.
+	// Functions for transitioning a resource. The Before and After state cannot be D3D12_RESOURCE_STATE_TBD, needs be known at the time of the call
 	bool TransitionResource(FD3D12Resource* Resource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After, uint32 Subresource);
-	bool TransitionResource(FD3D12Resource* Resource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After, FD3D12ViewSubset const& ViewSubset);
-
+	
 private:
-	// Private helper for transitioning resources
-	bool TransitionResource(FD3D12Resource* InResource, CResourceState& ResourceState_OnCommandList, uint32 InSubresourceIndex, D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState, bool bInForceAfterState);
+	bool TransitionResource(FD3D12Resource* InResource, uint32 InSubresourceIndex, D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState);
 };
 
 //
@@ -511,7 +520,7 @@ public:
 #endif
 	}
 
-	virtual void OpenCommandList() override final;
+	virtual void OpenCommandList() override;
 	virtual void CloseCommandList() override final;
 
 	virtual ERHIPipeline GetPipeline() const override
@@ -569,7 +578,7 @@ public:
 	D3D12_SHADING_RATE				VRSShadingRate = D3D12_SHADING_RATE_1X1;
 #endif
 
-	D3D12_RESOURCE_STATES SkipFastClearEliminateState = D3D12_RESOURCE_STATES(0);
+	static D3D12_RESOURCE_STATES SkipFastClearEliminateState;
 	D3D12_RESOURCE_STATES ValidResourceStates;
 
 	/** Constant buffers for Set*ShaderParameter calls. */
@@ -635,6 +644,7 @@ public:
 	virtual void RHIDispatchComputeShader(uint32 ThreadGroupCountX, uint32 ThreadGroupCountY, uint32 ThreadGroupCountZ) final override;
 	virtual void RHIDispatchIndirectComputeShader(FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset) final override;
 	virtual void RHISetStaticUniformBuffers(const FUniformBufferStaticBindings& InUniformBuffers) final override;
+	virtual void RHISetStaticUniformBuffer(FUniformBufferStaticSlot Slot, FRHIUniformBuffer* Buffer) final override;
 	virtual void RHISetShaderParameters(FRHIComputeShader* Shader, TConstArrayView<uint8> InParametersData, TConstArrayView<FRHIShaderParameter> InParameters, TConstArrayView<FRHIShaderParameterResource> InResourceParameters, TConstArrayView<FRHIShaderParameterResource> InBindlessParameters) final override;
 	virtual void RHISetShaderUnbinds(FRHIComputeShader* Shader, TConstArrayView<FRHIShaderParameterUnbind> InUnbinds) final override;
 	virtual void RHISetShaderUnbinds(FRHIGraphicsShader* Shader, TConstArrayView<FRHIShaderParameterUnbind> InUnbinds) final override;
@@ -721,17 +731,17 @@ public:
 
 #if D3D12_RHI_RAYTRACING
 	virtual void RHIBindAccelerationStructureMemory(FRHIRayTracingScene* Scene, FRHIBuffer* Buffer, uint32 BufferOffset) final override;
-	virtual void BuildAccelerationStructuresInternal(const TArrayView<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> BuildDesc);
+	virtual void BuildAccelerationStructuresInternal(TConstArrayView<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC> BuildDesc);
 #if WITH_MGPU
 	// Should be called before RHIBuildAccelerationStructures when multiple GPU support is present (for example, from FD3D12CommandContextRedirector::RHIBuildAccelerationStructures)
-	static void UnregisterAccelerationStructuresInternalMGPU(const TArrayView<const FRayTracingGeometryBuildParams> Params, FRHIGPUMask GPUMask);
+	static void UnregisterAccelerationStructuresInternalMGPU(TConstArrayView<FRayTracingGeometryBuildParams> Params, FRHIGPUMask GPUMask);
 #endif
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) final override;
-	virtual void RHIBuildAccelerationStructure(const FRayTracingSceneBuildParams& SceneBuildParams) final override;
+	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params) final override;
 	virtual void RHIClearRayTracingBindings(FRHIRayTracingScene* Scene) final override;
 	virtual void RHICommitRayTracingBindings(FRHIRayTracingScene* Scene) final override;
 	virtual void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT) final override;
-	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT) final override;
+	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIBuffer* InlineBindingDataBuffer) final override;
 
 	virtual void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
 		FRHIShaderBindingTable* InSBT, const FRayTracingShaderBindings& GlobalResourceBindings,
@@ -781,6 +791,8 @@ public:
 		return RetrieveTexture(Texture, GetGPUIndex());
 	}
 
+	uint32 GetFrameFenceCounter() const;
+
 	uint32 GetGPUIndex() const { return GPUMask.ToIndex(); }
 
 	virtual void RHISetGPUMask(FRHIGPUMask InGPUMask) final override
@@ -795,7 +807,7 @@ public:
 		return StaticUniformBuffers;
 	}
 
-	bool FlushPendingDescriptorUpdates();
+	void FlushPendingDescriptorUpdates();
 
 	void SetExplicitDescriptorCache(FD3D12ExplicitDescriptorCache& ExplicitDescriptorCache);
 	void UnsetExplicitDescriptorCache();
@@ -812,6 +824,18 @@ public:
 		static const FRHIShaderBindingLayout Default;
 		return ShaderBindinglayout ? *ShaderBindinglayout : Default;
 	}
+
+	FORCENOINLINE void CopyBufferRegionChecked(
+		ID3D12Resource* DestResource, const FName& DestName, uint64 DestOffset,
+		ID3D12Resource* SourceResource, const FName& SourceName, uint64 SourceOffset,
+		uint32 ByteCount
+	);
+	
+	FORCENOINLINE void CopyTextureRegionChecked(
+		const D3D12_TEXTURE_COPY_LOCATION* DestCopyLocation, int DestX, int DestY, int DestZ, EPixelFormat DestPixelFormat,
+		const D3D12_TEXTURE_COPY_LOCATION* SourceCopyLocation, const D3D12_BOX* SourceBox, EPixelFormat SourcePixelFormat,
+		const FName& DebugName
+	);
 
 protected:
 
@@ -830,6 +854,7 @@ private:
 	static void ClearUAV(TRHICommandList_RecursiveHazardous<FD3D12CommandContext>& RHICmdList, FD3D12UnorderedAccessView_RHI* UAV, const void* ClearValues, bool bFloat);
 
 	void DispatchWorkGraphShaderBundle(FRHIShaderBundle* ShaderBundle, FRHIBuffer* RecordArgBuffer, TConstArrayView<FRHIShaderParameterResource> SharedBindlessParameters, TConstArrayView<FRHIShaderBundleComputeDispatch> Dispatches);
+	void DispatchWorkGraphShaderBundle(FRHIShaderBundle* ShaderBundle, FRHIBuffer* RecordArgBuffer, const FRHIShaderBundleGraphicsState& BundleState, TConstArrayView<FRHIShaderParameterResource> SharedBindlessParameters, TConstArrayView<FRHIShaderBundleGraphicsDispatch> Dispatches);
 
 	void HandleDiscardResources          (TArrayView<const FRHITransition*> Transitions, bool bIsBeginTransition);
 	void HandleResourceTransitions       (const struct FD3D12TransitionData* TransitionData, bool& bUAVBarrier);
@@ -986,6 +1011,10 @@ public:
 	{
 		ContextRedirect(RHISetStaticUniformBuffers(InUniformBuffers));
 	}
+	FORCEINLINE virtual void RHISetStaticUniformBuffer(FUniformBufferStaticSlot Slot, FRHIUniformBuffer* Buffer) final override
+	{
+		ContextRedirect(RHISetStaticUniformBuffer(Slot, Buffer));
+	}
 	FORCEINLINE virtual void RHISetShaderParameters(FRHIGraphicsShader* Shader, TConstArrayView<uint8> InParametersData, TConstArrayView<FRHIShaderParameter> InParameters, TConstArrayView<FRHIShaderParameterResource> InResourceParameters, TConstArrayView<FRHIShaderParameterResource> InBindlessParameters) final override
 	{
 		ContextRedirect(RHISetShaderParameters(Shader, InParametersData, InParameters, InResourceParameters, InBindlessParameters));
@@ -1070,9 +1099,9 @@ public:
 		ContextRedirect(RHIBuildAccelerationStructures(Params, ScratchBufferRange));
 	}
 
-	virtual void RHIBuildAccelerationStructure(const FRayTracingSceneBuildParams& SceneBuildParams) final override
+	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params) final override
 	{
-		ContextRedirect(RHIBuildAccelerationStructure(SceneBuildParams));
+		ContextRedirect(RHIBuildAccelerationStructures(Params));
 	}
 
 	virtual void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
@@ -1109,9 +1138,9 @@ public:
 		ContextRedirect(RHIBindAccelerationStructureMemory(Scene, Buffer, BufferOffset));
 	}
 
-	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT) final override
+	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIBuffer* InlineBindingDataBuffer) final override
 	{
-		ContextRedirect(RHICommitShaderBindingTable(SBT));
+		ContextRedirect(RHICommitShaderBindingTable(SBT, InlineBindingDataBuffer));
 	}
 
 	virtual void RHICommitRayTracingBindings(FRHIRayTracingScene* Scene) final override
@@ -1177,6 +1206,7 @@ struct FD3D12TransitionData
 	TArray<TRHIPipelineArray<FD3D12SyncPointRef>, TInlineAllocator<MAX_NUM_GPUS>> SyncPoints;
 
 	bool bCrossPipeline = false;
+	bool bAsyncToAllPipelines = false;
 };
 
 class FD3D12ContextArray : public TRHIPipelineArray<FD3D12CommandContextBase*>

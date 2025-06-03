@@ -21,6 +21,7 @@
 #include "RenderCommandFence.h"
 #include "RenderDeferredCleanup.h"
 #include "TickableObjectRenderThread.h"
+#include "Stats/StatsSystem.h"
 #include "Stats/StatsData.h"
 #include "HAL/ThreadHeartBeat.h"
 #include "RenderResource.h"
@@ -344,6 +345,14 @@ static void AdvanceRenderingThreadStats(int64 StatsFrame, int32 DisableChangeTag
 		Frame = -StatsFrame; // mark this as a bad frame
 	}
 	FThreadStats::AddMessage(FStatConstants::AdvanceFrame.GetEncodedName(), EStatOperation::AdvanceFrameEventRenderThread, Frame);
+
+#if RHI_NEW_GPU_PROFILER
+	// Propagate the stats frame value down to the end-of-pipe thread.
+	UE::Stats::FStats::StatsFrameRT = Frame;
+#else
+	FThreadStats::AddMessage(FStatConstants::AdvanceFrame.GetEncodedName(), EStatOperation::AdvanceFrameEventEndOfPipe, Frame);
+#endif
+
 	if( IsInActualRenderingThread() )
 	{
 		FThreadStats::ExplicitFlush();
@@ -381,7 +390,6 @@ public:
 	FRenderingThread()
 	{
 		TaskGraphBoundSyncEvent	= FPlatformProcess::GetSynchEventFromPool(true);
-		RHIFlushResources();
 	}
 
 	virtual ~FRenderingThread()
@@ -578,6 +586,16 @@ struct FConsoleRenderThreadPropagation : public IConsoleThreadPropagation
 	virtual void OnCVarChange(FString& Dest, const FString& NewValue)
 	{
 		FString* DestPtr = &Dest;
+		ENQUEUE_RENDER_COMMAND(OnCVarChange3)(
+			[DestPtr, NewValue](FRHICommandListImmediate& RHICmdList)
+			{
+				*DestPtr = NewValue;
+			});
+	}
+
+	virtual void OnCVarChange(FName& Dest, const FName& NewValue)
+	{
+		FName* DestPtr = &Dest;
 		ENQUEUE_RENDER_COMMAND(OnCVarChange3)(
 			[DestPtr, NewValue](FRHICommandListImmediate& RHICmdList)
 			{
@@ -1065,30 +1083,25 @@ void FRenderCommandFence::BeginFence(ESyncDepth SyncDepth)
 
 	ENQUEUE_RENDER_COMMAND(BeginFence)([Event, SyncDepth](FRHICommandListImmediate& RHICmdList) mutable
 	{
-		if (SyncDepth == ESyncDepth::RenderThread)
+		if (SyncDepth == ESyncDepth::Swapchain)
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(SyncTrigger_RenderThread);
-			Event.Trigger();
-		}
-		else
-		{
-			RHICmdList.EnqueueLambda([SyncDepth, Event](FRHICommandListImmediate&) mutable
+			UE::Tasks::FTaskEvent SwapchainEvent{ UE_SOURCE_LOCATION };
+			Event.AddPrerequisites(SwapchainEvent);
+
+			RHICmdList.EnqueueLambda([SyncDepth, SwapchainEvent](FRHICommandListImmediate&) mutable
 			{
-				if (SyncDepth == ESyncDepth::RHIThread)
-				{
-					// Sync the Game Thread with the RHI Thread
-					TRACE_CPUPROFILER_EVENT_SCOPE(SyncTrigger_RHIThread);
-					Event.Trigger();
-				}
-				else
-				{
-					// This command runs *after* a present has happened, so the counter has already been incremented.
-					// Subtracting 1 gives us the index of the frame that has *just* been presented.
-					RHITriggerTaskEventOnFlip(GRHIPresentCounter - 1, Event);
-				}
+				// This command runs *after* a present has happened, so the counter has already been incremented.
+				// Subtracting 1 gives us the index of the frame that has *just* been presented.
+				RHITriggerTaskEventOnFlip(GRHIPresentCounter - 1, SwapchainEvent);
 			});
-			RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
 		}
+		else if (SyncDepth == ESyncDepth::RHIThread)
+		{
+			Event.AddPrerequisites(GRHICommandList.Submit({}, ERHISubmitFlags::SubmitToGPU));
+		}
+
+		TRACE_CPUPROFILER_EVENT_SCOPE(SyncTrigger_RenderThread);
+		Event.Trigger();
 	});
 
 	CompletionTask = MoveTemp(Event);
@@ -1345,9 +1358,8 @@ void FlushRenderingCommands()
 	FPendingCleanupObjects* PendingCleanupObjects = GetPendingCleanupObjects();
 
 	// Issue a fence command to the rendering thread and wait for it to complete.
-	FRenderCommandFence Fence;
-	Fence.BeginFence();
-	Fence.Wait();
+	// Use the frame end sync here, so that it cleans up outstanding graph events, which is necessary on engine shutdown.
+	FFrameEndSync::Sync(FFrameEndSync::EFlushMode::Threads);
 
 	// Delete the objects which were enqueued for deferred cleanup before the command queue flush.
 	delete PendingCleanupObjects;
@@ -1357,22 +1369,16 @@ void FlushRenderingCommands()
 
 void FlushPendingDeleteRHIResources_GameThread()
 {
-	if (!IsRunningRHIInSeparateThread())
+	ENQUEUE_RENDER_COMMAND(FlushPendingDeleteRHIResources)(
+		[](FRHICommandListImmediate& RHICmdList)
 	{
-		ENQUEUE_RENDER_COMMAND(FlushPendingDeleteRHIResources)(
-			[](FRHICommandList& RHICmdList)
-			{
-				FlushPendingDeleteRHIResources_RenderThread();
-			});
-	}
+		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
+	});
 }
 
 void FlushPendingDeleteRHIResources_RenderThread()
 {
-	if (!IsRunningRHIInSeparateThread())
-	{
-		FRHICommandListExecutor::GetImmediateCommandList().ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
-	}
+	FRHICommandListImmediate::Get().ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
 }
 
 FRHICommandListImmediate& GetImmediateCommandList_ForRenderCommand()
@@ -1535,9 +1541,9 @@ void FRenderThreadCommandPipe::EnqueueAndLaunch(const TCHAR* Name, uint32& SpecI
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE_USE_ON_CHANNEL(*Command.SpecId, Command.Name, EventScope, RenderCommandsChannel, true);
 				FScopeCycleCounter Scope(Command.StatId, true);
-				Command.Function(RHICmdList);
 
-				// Release the command immediately to match destruction order with task version.
+				UE::FInheritedContextScope InheritedContextScope = Command.RestoreInheritedContext();
+				Command.Function(RHICmdList);
 				Command.Function = {};
 			}
 			ConsumeCommands.Reset();
@@ -1821,6 +1827,7 @@ inline bool HasBitsSet(const FRenderCommandPipeBitArray& Bits)
 namespace UE::RenderCommandPipe
 {
 	static thread_local FRenderCommandPipe* ReplayingPipe = nullptr;
+	static FStopRecordingDelegate StopRecordingDelegate;
 
 	void Initialize()
 	{
@@ -1854,17 +1861,26 @@ namespace UE::RenderCommandPipe
 
 	FRenderCommandPipeBitArray StopRecording()
 	{
-		return GRenderCommandPipeRegistry.StopRecording();
+		FRenderCommandPipeBitArray PipeBits = GRenderCommandPipeRegistry.StopRecording();
+		GetStopRecordingDelegate().Broadcast(PipeBits);
+		return PipeBits;
 	}
 
 	FRenderCommandPipeBitArray StopRecording(TConstArrayView<FRenderCommandPipe*> Pipes)
 	{
-		return GRenderCommandPipeRegistry.StopRecording(Pipes);
+		FRenderCommandPipeBitArray PipeBits = GRenderCommandPipeRegistry.StopRecording(Pipes);
+		GetStopRecordingDelegate().Broadcast(PipeBits);
+		return PipeBits;
 	}
 
 	TConstArrayView<FRenderCommandPipe*> GetPipes()
 	{
 		return GRenderCommandPipeRegistry.GetPipes();
+	}
+
+	FStopRecordingDelegate& GetStopRecordingDelegate()
+	{
+		return StopRecordingDelegate;
 	}
 
 	FSyncScope::FSyncScope()
@@ -1962,7 +1978,7 @@ void FRenderCommandPipe::EnqueueAndLaunch(FFunctionVariant&& FunctionVariant, co
 			check(Frame_RenderThread);
 			TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL_STR("RenderCommandPipe ReplayCommands", RenderCommandsChannel)
 			SCOPED_NAMED_EVENT_TCHAR(Name, FColor::Magenta);
-			FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+			FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 	
 			TArray<FCommand> PoppedQueue;
 	
@@ -1976,12 +1992,168 @@ void FRenderCommandPipe::EnqueueAndLaunch(FFunctionVariant&& FunctionVariant, co
 	
 			for (FCommand& Command : PoppedQueue)
 			{
+				UE::FInheritedContextScope InheritedContextScope = Command.RestoreInheritedContext();
 				ExecuteCommand(MoveTemp(Command.Function), Command.Name, *Command.SpecId);
+				Command.Function = {};
 			}
 	
 			UE::RenderCommandPipe::ReplayingPipe = PreviousReplayingPipe;
 			NumInFlightCommands.fetch_sub(PoppedQueue.Num(), std::memory_order_release);
 	
 		}, Frame_GameThread->LastTask);
+	}
+}
+
+TAutoConsoleVariable<int32> CVarAllowOneFrameThreadLag(
+	TEXT("r.OneFrameThreadLag"),
+	1,
+	TEXT("Whether to allow the rendering thread to lag one frame behind the game thread (0: disabled, otherwise enabled)")
+);
+
+TAutoConsoleVariable<int32> CVarGTSyncType(
+	TEXT("r.GTSyncType"),
+	0,
+	TEXT("Determines how the game thread syncs with the render thread, RHI thread and GPU.\n")
+	TEXT("Syncing to the GPU swap chain flip allows for lower frame latency.\n")
+	TEXT(" <= 0 - Sync the game thread with the N-1 render thread frame. Then sync with the N-m RHI thread frame where m is (2 + (-r.GTSyncType)) (i.e. negative values increase the amount of RHI thread overlap) (default = 0).\n")
+	TEXT("    1 - Sync the game thread with the N-1 RHI thread frame.\n")
+	TEXT("    2 - Sync the game thread with the GPU swap chain flip (only on supported platforms).\n"),
+	ECVF_Default
+);
+
+DECLARE_CYCLE_STAT(TEXT("Frame Sync Time"), STAT_FrameSyncTime, STATGROUP_RenderThreadProcessing);
+
+namespace FFrameEndSync
+{
+	using ESyncDepth = FRenderCommandFence::ESyncDepth;
+
+	struct FRenderThreadFence
+	{
+		// Legacy game code assumes the game thread will never get further than 1 frame ahead of the render thread.
+		// This fence is used to sync the game thread with the N-1 render thread frame.
+		FRenderCommandFence Fence;
+
+		FRenderThreadFence()
+		{
+			Fence.BeginFence(ESyncDepth::RenderThread);
+		}
+
+		~FRenderThreadFence()
+		{
+			Fence.Wait(true);
+		}
+	};
+	TArray<FRenderThreadFence, TInlineAllocator<2>> RenderThreadFences;
+
+	// Additional fences to await. These sync with either the RHI thread or swapchain,
+	// and are used to prevent the game thread running too far ahead of presented frames.
+	TArray<FRenderCommandFence, TInlineAllocator<3>> PipelineFences;
+
+	void Sync(EFlushMode FlushMode)
+	{
+		static bool bRecursive = false;
+		TGuardValue<bool> RecursionGuard(bRecursive, true);
+
+		if (RecursionGuard.GetOriginalValue())
+		{
+			// This is a recursive call to FFrameEndSync::Sync(). Use a standard render fence and do a full sync.
+			FRenderCommandFence Fence;
+			Fence.BeginFence();
+			Fence.Wait();
+			return;
+		}
+
+		bool bFullSync = FlushMode == EFlushMode::Threads;
+
+		// The "r.OneFrameThreadLag" cvar forces a full sync, meaning the game thread will
+		// not start work until all the rendering work for the previous frame has completed.
+		bFullSync |= CVarAllowOneFrameThreadLag.GetValueOnAnyThread() <= 0;
+
+		SCOPE_CYCLE_COUNTER(STAT_FrameSyncTime);
+
+		check(IsInGameThread());
+
+	#if !UE_BUILD_SHIPPING && PLATFORM_SUPPORTS_FLIP_TRACKING
+		// Set the FrameDebugInfo on platforms that have accurate frame tracking.
+		ENQUEUE_RENDER_COMMAND(FrameDebugInfo)(
+			[CurrentFrameCounter = GFrameCounter, CurrentInputTime = GInputTime](FRHICommandListImmediate& RHICmdList)
+		{
+			RHICmdList.EnqueueLambda(
+				[CurrentFrameCounter, CurrentInputTime](FRHICommandListImmediate&)
+			{
+				// Set the FrameCount and InputTime for input latency stats and flip debugging.
+				RHISetFrameDebugInfo(GRHIPresentCounter - 1, CurrentFrameCounter, CurrentInputTime);
+			});
+		});
+	#endif
+
+		// Always sync with the render thread (either current frame, or N-1 frame)
+		RenderThreadFences.Emplace();
+		while (RenderThreadFences.Num() > (bFullSync ? 0 : 1))
+		{
+			RenderThreadFences.RemoveAt(0);
+		}
+
+		// Insert an additional fence based on how we want to sync with the RHI thread / swapchain
+		ESyncDepth SyncDepth;
+		int32 NumFramesOverlap;
+
+		int32 const GTSyncType = CVarGTSyncType.GetValueOnAnyThread();
+
+		if (bFullSync)
+		{
+			SyncDepth = (GTSyncType >= 2 && FlushMode != EFlushMode::Threads)
+				? ESyncDepth::Swapchain
+				: ESyncDepth::RHIThread;
+
+			NumFramesOverlap = 0;
+		}
+		else if (GTSyncType >= 2)
+		{
+			SyncDepth = ESyncDepth::Swapchain;
+			NumFramesOverlap = 1;
+		}
+		else if (GTSyncType == 1)
+		{
+			SyncDepth = ESyncDepth::RHIThread;
+			NumFramesOverlap = 1;
+		}
+		else
+		{
+			check(GTSyncType <= 0);
+
+			// Modes <= 0 allows N frames of overlap with the RHI thread.
+			SyncDepth = ESyncDepth::RHIThread;
+			NumFramesOverlap = 2 + (-GTSyncType);
+		}
+
+		if (SyncDepth == ESyncDepth::Swapchain)
+		{
+			// Swapchain sync mode does not work when vsync is disabled. Fallback to RHI thread sync in that case.
+			static auto CVarVsync = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VSync"));
+			check(CVarVsync != nullptr);
+
+			if (CVarVsync->GetInt() == 0)
+			{
+				SyncDepth = ESyncDepth::RHIThread;
+			}
+		}
+
+		PipelineFences.Emplace_GetRef().BeginFence(SyncDepth);
+
+		// Don't process game thread tasks when flushing all threads. This can result in strange behavior where the game thread
+		// is flushing the render thread and then gets pre-empted by another task that has an implicit dependency on the one
+		// being processed.
+		if (FlushMode == EFlushMode::EndFrame && !FTaskGraphInterface::Get().IsThreadProcessingTasks(ENamedThreads::GameThread))
+		{
+			// need to process gamethread tasks at least once a frame no matter what
+			FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+		}
+
+		while (PipelineFences.Num() > NumFramesOverlap)
+		{
+			PipelineFences[0].Wait(true);
+			PipelineFences.RemoveAt(0);
+		}
 	}
 }

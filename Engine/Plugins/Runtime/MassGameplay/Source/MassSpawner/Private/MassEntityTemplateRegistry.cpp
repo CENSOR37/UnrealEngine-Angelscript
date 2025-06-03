@@ -1,11 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MassEntityTemplateRegistry.h"
+#include "MassCommonTypes.h"
 #include "MassSpawnerTypes.h"
 #include "MassEntityManager.h"
 #include "Engine/World.h"
 #include "VisualLogger/VisualLogger.h"
-#include "MassSpawnerSubsystem.h"
 #include "MassEntityTypes.h"
 #include "MassEntityTraitBase.h"
 
@@ -272,22 +272,5 @@ bool FMassEntityTemplateBuildContext::ValidateBuildContext(const UWorld& World)
 	// only the Errors render the template invalid, Warnings just warn about stuff not being set up quite right, but we can recover.
 	return (ErrorCount == 0);
 }
-
-//-----------------------------------------------------------------------------
-// DEPRECATED
-//-----------------------------------------------------------------------------
-FMassEntityTemplate* FMassEntityTemplateRegistry::FindMutableTemplateFromTemplateID(FMassEntityTemplateID TemplateID)
-{
-	return nullptr;
-}
-
-FMassEntityTemplate& FMassEntityTemplateRegistry::CreateTemplate(const uint32 HashLookup, FMassEntityTemplateID TemplateID)
-{
-	static FMassEntityTemplate Dummy;
-	return Dummy;
-}
-
-void FMassEntityTemplateRegistry::InitializeEntityTemplate(FMassEntityTemplate& InOutTemplate) const
-{}
 
 #undef LOCTEXT_NAMESPACE 

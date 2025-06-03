@@ -2,13 +2,13 @@
 
 #include "uLang/SourceProject/SourceProjectWriter.h"
 #include "uLang/SourceProject/PackageRole.h"
+#include "uLang/SourceProject/SourceFileProject.h"
 #include "uLang/SourceProject/SourceProjectUtils.h"
 #include "uLang/Common/Text/FilePathUtils.h"
 #include "uLang/JSON/JSON.h"
 
 namespace uLang
 {
-
 bool ToJSON(const SWorkspacePackageRef& Value, JSONValue* JSON, JSONMemoryPoolAllocator& Allocator)
 {
     if (!JSON)
@@ -18,8 +18,28 @@ bool ToJSON(const SWorkspacePackageRef& Value, JSONValue* JSON, JSONMemoryPoolAl
 
     JSON->SetObject();
 
-    return ToJSON(Value._Name, "name", JSON, Allocator)
-        && ToJSON(Value._DirPath, "path", JSON, Allocator);
+    // NOTE: (yiliang.siew) We're writing the Verse path of the package as the `name` entry in the workspace,
+    // because we want the workspace (whether for VS Code or otherwise) to contain a human-readable name rather
+    // than the project UUID - in order to disambiguate between multiple Verse packages with the same name
+    // published at different Verse paths, using the Verse path consistently here to disambiguate is the best
+    // option.
+    CUTF8StringBuilder DisplayName(Value._VersePath.IsFilled() ? Value._VersePath : Value._Name);
+    // We also distinguish between the source code versus the implicitly-created `Assets` package for asset reflection,
+    // since they would otherwise have the same Verse path in VS Code and potentially confuse creators.
+    // TODO: (yiliang.siew) This HACK should just use `GetPackageType`, but right now this is split between `uLang` and
+    // the rest of the UE codebase.
+    static constexpr char AssetsPackageSuffix[] = "/Assets";
+    if (Value._Name.IsFilled() &&
+        ULANG_ENSUREF(Value._Name != AssetsPackageSuffix,
+                      "A Verse package should not be able to be given the name of `/Assets`! This indicates an issue "
+                      "with the way the package was created! (Verse path: %s)",
+                      Value._VersePath.AsCString()) &&
+        Value._Name.ToStringView().EndsWith(AssetsPackageSuffix))
+    {
+        DisplayName.Append(" (Assets)");
+    }
+    return ToJSON(DisplayName.MoveToString(), "name", JSON, Allocator) &&
+           ToJSON(Value._DirPath, "path", JSON, Allocator);
 }
 
 bool ToJSON(const SWorkspaceDesc& Value, JSONDocument* JSON)
@@ -39,7 +59,7 @@ bool ToJSON(const SWorkspaceDesc& Value, JSONDocument* JSON)
     
     if (Value._AddSettingsFunc && !Value._AddSettingsFunc(JSON, Value._WorkspaceFilePath))
     {
-        return false;   
+        return false;
     }
 
     return true;
@@ -198,7 +218,7 @@ bool CSourceProjectWriter::WritePackage(const CSourcePackage& Package, const CUT
             // Loop over all source snippets and place them into the module folder
             for (const TSRef<ISourceSnippet>& Snippet : Module._SourceSnippets)
             {
-                if (!WriteSnippet(Module, Snippet, NewModuleDir))
+                if (!WriteSourceSnippet(Module, Snippet, NewModuleDir))
                 {
                     return false;
                 }
@@ -213,6 +233,21 @@ bool CSourceProjectWriter::WritePackage(const CSourcePackage& Package, const CUT
                 }
             }
 
+            // If we have a name override, we need to create a vmodule file in the directory so that 
+            // subdirectories will also be renamed as they normally do.
+            CUTF8StringView NameOverride = Module.GetNameFromFile();
+            if (NameOverride.IsFilled() && CSourceFileProject::IsValidModuleName(NameOverride))
+            {
+                CUTF8String ModuleFile = FilePathUtils::CombinePaths(NewModuleDir, Module.GetName()) + ModuleExt;
+                if (!_FileSystem->FileWrite(ModuleFile.AsCString(), "", 0))
+                {
+                    _Diagnostics->AppendGlitch({
+                        EDiagnostic::ErrSystem_CannotWriteText,
+                        CUTF8String("Unable to write module file `%s`.", *ModuleFile)
+                        });
+                }
+            }
+
             return true;
         };
     if (!WriteModule(*Package._RootModule, NewPackageDir, WriteModule))
@@ -224,7 +259,8 @@ bool CSourceProjectWriter::WritePackage(const CSourcePackage& Package, const CUT
     bool bIsDigestPackage = Package._Digest.IsSet() && Package.GetNumSnippets() == 0;
     if (bIsDigestPackage)
     {
-        if (!WriteSnippet(*Package._RootModule, Package._Digest->_Snippet, NewPackageDir))
+        // split on 'flat-package-name', and then append RHS of that to NewPackageDir
+        if (!WriteDigestSnippet(Package._Digest->_Snippet, NewPackageDir, FlatPackageName))
         {
             return false;
         }
@@ -324,6 +360,7 @@ SProjectDesc CSourceProjectWriter::GetProjectDesc(const CSourceProject& Project)
         {
             PackageRef._Desc = SPackageDesc{ Package._Package->GetName(), Package._Package->GetDirPath(), {}, Package._Package->GetSettings() };
         }
+        PackageRef._ReadOnly = Package._bReadonly;
         ProjectDesc._Packages.Add(PackageRef);
     }
 
@@ -338,7 +375,9 @@ SWorkspaceDesc CSourceProjectWriter::GetWorkspaceDesc(const CSourceProject& Proj
     {
         if (Package._Package->GetSettings()._Role != ConstraintPackageRole)
         {
-            WorkspaceDesc._Folders.Add({ Package._Package->GetName(), Package._Package->GetDirPath() });
+            WorkspaceDesc._Folders.Add({._Name = Package._Package->GetName(),
+                                        ._DirPath = Package._Package->GetDirPath(),
+                                        ._VersePath = Package._Package->GetSettings()._VersePath});
         }
     }
 
@@ -367,25 +406,54 @@ namespace Private
     }
 }
 
-bool CSourceProjectWriter::WriteSnippet(const CSourceModule& Module, const TSRef<ISourceSnippet>& Snippet, const CUTF8String& ContainingDir) const
+bool CSourceProjectWriter::WriteSnippetInternal(const TSRef<ISourceSnippet>& Snippet, const CUTF8String& Path) const
 {
     TOptional<CUTF8String> SnippetText = Snippet->GetText();
     if (SnippetText)
     {
-        const CUTF8String NewSnippetPath = FilePathUtils::CombinePaths(ContainingDir, Private::GetSnippetRelativeDirectory(Module, Snippet));
-        if (!_FileSystem->CreateDirectory(FilePathUtils::GetDirectory(NewSnippetPath).AsCString()) ||
-            !_FileSystem->FileWrite(*NewSnippetPath, **SnippetText, (*SnippetText).ByteLen()))
+        if (!_FileSystem->CreateDirectory(FilePathUtils::GetDirectory(Path).AsCString()) ||
+            !_FileSystem->FileWrite(*Path, **SnippetText, (*SnippetText).ByteLen()))
         {
             _Diagnostics->AppendGlitch({
                 EDiagnostic::ErrSystem_CannotWriteText,
-                CUTF8String("Unable to write snippet file `%s`.", *NewSnippetPath)
+                CUTF8String("Unable to write snippet file `%s`.", *Path)
                 });
 
             return false;
         }
     }
-
     return true;
+}
+
+bool CSourceProjectWriter::WriteSourceSnippet(const CSourceModule& Module, const TSRef<ISourceSnippet>& Snippet, const CUTF8String& ContainingDir) const
+{
+    const CUTF8String NewSnippetPath = FilePathUtils::CombinePaths(ContainingDir, Private::GetSnippetRelativeDirectory(Module, Snippet));
+    return WriteSnippetInternal(Snippet, NewSnippetPath);
+}
+
+/*
+(FORT-819850) This was added as digests for cooked data from plugins, such as 'EntityFrameworkFortnite' or 'GameFeatures', would
+be written out to the wrong location when using the 'WriteSourceSnippet' logic which assumes the target snippet/module
+live under the same root path which is not true for cooked plugin data... ie the above examples would be written out to these locations:
+
+(Dev build:) <root>\Saved\VerseProject\FortniteGame\CoronadoVerse-CoronadoVerse\CoronadoVerse.digest.verse (wrong!)
+(Dev build:) <root>\CookedBuild\WindowsClient\Saved\VerseProject\FortniteGame\EntityFrameworkFortnite-BridgeComponent\BridgeComponent.digest.verse (wrong!)
+
+So, instead we split the snippet at the 'flat-package-name' and append it to the target directory's path and get correct paths now:
+
+(Dev build:) <root>\CookedBuild\WindowsClient\FortniteGame\Saved\VerseSnapshot\TestDigestLocation\CoronadoVerse-CoronadoVerse\CoronadoVerse.digest.verse"
+(Dev build:) <root>\CookedBuild\WindowsClient\FortniteGame\Saved\VerseSnapshot\TestDigestLocation\EntityFrameworkFortnite-BridgeComponent\BridgeComponent.digest.verse
+
+Note: Shipping builds were not affected by this as they do not snapshot the source digests
+*/
+bool CSourceProjectWriter::WriteDigestSnippet(const TSRef<ISourceSnippet>& Snippet, const CUTF8String& ContainingDir, const CUTF8String& FlatPackageName) const
+{
+    const CUTF8String SnippetPath = Snippet->GetPath();
+    CUTF8StringView SnippetPathView = SnippetPath.ToStringView();
+    int32_t Split = SnippetPathView.Find(FlatPackageName) + FlatPackageName.ByteLen();
+    const CUTF8String NewSnippetPath = ContainingDir + SnippetPathView.SubViewTrimBegin(Split);
+
+    return WriteSnippetInternal(Snippet, NewSnippetPath);
 }
 
 template<class T>

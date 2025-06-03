@@ -20,6 +20,10 @@ FMacConsoleOutputDevice::FMacConsoleOutputDevice()
 	, TextViewTextColor(NULL)
 	, OutstandingTasks(0)
 {
+	if (FParse::Param(FCommandLine::Get(), TEXT("SuppressConsoleOutputVerboseLogging")))
+	{
+		AllowedLogVerbosity = ELogVerbosity::Log;
+	}
 }
 
 FMacConsoleOutputDevice::~FMacConsoleOutputDevice()
@@ -110,7 +114,7 @@ void FMacConsoleOutputDevice::CreateConsole()
 		}
 		
 		SetDefaultTextColor();
-	}, UnrealNilEventMode, true);
+	}, true, UnrealNilEventMode);
 }
 
 void FMacConsoleOutputDevice::DestroyConsole()
@@ -137,7 +141,7 @@ void FMacConsoleOutputDevice::DestroyConsole()
 			
 			[ConsoleWindow close];
 			TextViewTextColor = NULL;
-		}, UnrealNilEventMode, true);
+		}, true, UnrealNilEventMode);
 	}
 }
 
@@ -160,6 +164,9 @@ bool FMacConsoleOutputDevice::IsShown()
 
 void FMacConsoleOutputDevice::Serialize( const TCHAR* Data, ELogVerbosity::Type Verbosity, const class FName& Category )
 {
+	if ((Verbosity & ELogVerbosity::VerbosityMask) > AllowedLogVerbosity)
+		return;
+
 	if( ConsoleHandle )
 	{
 		FScopeLock ScopeLock( &CriticalSection );
@@ -216,7 +223,7 @@ void FMacConsoleOutputDevice::Serialize( const TCHAR* Data, ELogVerbosity::Type 
 						[Colors release];
 						[AttributeKeys release];
 						OutstandingTasks--;
-					}, NSDefaultRunLoopMode, false);
+					}, false);
 				}
 			}
 			else
@@ -232,7 +239,7 @@ void FMacConsoleOutputDevice::Serialize( const TCHAR* Data, ELogVerbosity::Type 
 					[TextView scrollRangeToVisible:NSMakeRange([[TextView string] length], 0)];
 					[AttributedString release];
 					OutstandingTasks--;
-				}, NSDefaultRunLoopMode, false);
+				}, false);
 				
 				if(!MacApplication)
 				{
@@ -279,13 +286,14 @@ void FMacConsoleOutputDevice::SetDefaultTextColor()
 		[Colors release];
 		[AttributeKeys release];
 		OutstandingTasks--;
-	}, NSDefaultRunLoopMode, false);
+	}, false);
 }
 
 @implementation FMacConsoleWindow
 - (void)windowWillClose:(NSNotification*)Notification
 {
-	if (!MacApplication && [[NSApp orderedWindows] count] == 1)
+	// Only force exit when we are not already exiting
+	if (!IsEngineExitRequested() && !MacApplication && [[NSApp orderedWindows] count] == 1)
 	{
 		UE_LOG(LogCore, Warning, TEXT("*** INTERRUPTED *** : Console Window Closed, Shutting Down"));
 		if (GLog)

@@ -5,12 +5,14 @@
 #include "AI/Navigation/NavQueryFilter.h"
 #include "NavCorridor.generated.h"
 
+#define UE_API NAVCORRIDOR_API
+
 struct FNavPathPoint;
 struct FNavigationPath;
 
 
 USTRUCT(BlueprintType)
-struct NAVCORRIDOR_API FNavCorridorParams
+struct FNavCorridorParams
 {
 	GENERATED_BODY()
 
@@ -22,7 +24,10 @@ struct NAVCORRIDOR_API FNavCorridorParams
 		LargeSectorThreshold = Width;
 		SimplifyEdgeThreshold = Width * 0.1f;
 	}
-	
+
+	/** Points along the path which we want to visit instead of string pulling the location on the shortest path. */
+	TArray<int32, TInlineAllocator<8>> PinnedPointsIndices;
+
 	/** Width of the corridor to build */
 	UPROPERTY(EditAnywhere, Category = "Pathfinding", meta=(ClampMin="10.0"))
 	float Width = 200.0f;
@@ -58,12 +63,15 @@ struct NAVCORRIDOR_API FNavCorridorParams
 	/** If true do concave portals simplification. */
 	UPROPERTY(EditAnywhere, Category = "Pathfinding")
 	bool bSimplifyConcavePortals = true;
+
+	/** Returns a string of the corridor parameters. */
+	UE_API FString ToString() const;
 };
 
 /**
  * Portal of a section of the corridor. 
  */
-struct NAVCORRIDOR_API FNavCorridorPortal
+struct FNavCorridorPortal
 {
 	/** Left side of the portal */
 	FVector Left = FVector::ZeroVector;
@@ -75,16 +83,19 @@ struct NAVCORRIDOR_API FNavCorridorPortal
 	FVector Location = FVector::ZeroVector;
 	
 	/** Path point index of the original path */
-	int32 PathPointIndex = 0;
+	int16 PathPointIndex = 0;
 	
 	/** True if the portal is at original path point corner. */
-	bool bIsPathCorner = false;
+	bool bIsPathCorner : 1 = false;
+
+	/** When true, the string pulling will be forced to visit the original location at this portal, unless that location is outside the corridor (eg: too close to an obstacle). */
+	bool bIsPinnedLocation : 1 = false;
 };
 
 /**
  * Location along the path through the corridor.
  */
-struct NAVCORRIDOR_API FNavCorridorLocation
+struct FNavCorridorLocation
 {
 	bool IsValid() const { return PortalIndex != INDEX_NONE; }
 
@@ -107,46 +118,43 @@ struct NAVCORRIDOR_API FNavCorridorLocation
  * Navigation corridor defines free space around path. It is expanded from a string pulled path.
  * The corridor is represented as an array of portals, which leaves convex sectors in between them.
  */
-struct NAVCORRIDOR_API FNavCorridor : public TSharedFromThis<FNavCorridor>
+struct FNavCorridor : public TSharedFromThis<FNavCorridor>
 {
 	/** @return true if the corridor is valid (has portals). */
 	bool IsValid() const { return Portals.Num() > 1; }
 
 	/** Resets and empties the corridor. */
-	void Reset();
+	UE_API void Reset();
 
 	/** Builds the corridor from a given Path. */
-	void BuildFromPath(const FNavigationPath& Path, FSharedConstNavQueryFilter NavQueryFilter, const FNavCorridorParams& Params);
+	UE_API void BuildFromPath(const FNavigationPath& Path, FSharedConstNavQueryFilter NavQueryFilter, const FNavCorridorParams& Params);
 
 	/** Builds the corridor from a given array of Path points */
-	void BuildFromPathPoints(const FNavigationPath& Path, TConstArrayView<FNavPathPoint> PathPoints, const int32 PathPointBaseIndex, FSharedConstNavQueryFilter NavQueryFilter, const FNavCorridorParams& Params);
+	UE_API void BuildFromPathPoints(const FNavigationPath& Path, TConstArrayView<FNavPathPoint> PathPoints, const int32 PathPointBaseIndex, FSharedConstNavQueryFilter NavQueryFilter, const FNavCorridorParams& Params);
 
 	/** Offsets the path locations away from walls. */
-	void OffsetPathLocationsFromWalls(const float Offset, bool bOffsetFirst = false, bool bOffsetLast = false);
+	UE_API void OffsetPathLocationsFromWalls(const float Offset, bool bOffsetFirst = false, bool bOffsetLast = false);
 
 	/** Finds nearest location on path going through the corridor. */
-	FNavCorridorLocation FindNearestLocationOnPath(const FVector Location) const;
+	UE_API FNavCorridorLocation FindNearestLocationOnPath(const FVector Location) const;
 
 	/** Advances path location along the path that goes through the corridor. */
-	FNavCorridorLocation AdvancePathLocation(const FNavCorridorLocation& PathLocation, const FVector::FReal AdvanceDistance) const;
+	UE_API FNavCorridorLocation AdvancePathLocation(const FNavCorridorLocation& PathLocation, const FVector::FReal AdvanceDistance) const;
 
 	/** @return distance to the end of the path starting from the given the path location. */
-	FVector::FReal GetDistanceToEndOfPath(const FNavCorridorLocation& PathLocation) const;
+	UE_API FVector::FReal GetDistanceToEndOfPath(const FNavCorridorLocation& PathLocation) const;
 
 	/** @return direction of the path at given path location. */
-	FVector GetPathDirection(const FNavCorridorLocation& PathLocation) const;
+	UE_API FVector GetPathDirection(const FNavCorridorLocation& PathLocation) const;
 
 	/** @return target vector that is visible from Source. */
-	FVector ConstrainVisibility(const FNavCorridorLocation& PathLocation, const FVector Source, const FVector Target, const float ForceLookAheadDistance = 0.0f) const;
+	UE_API FVector ConstrainVisibility(const FNavCorridorLocation& PathLocation, const FVector Source, const FVector Target, const float ForceLookAheadDistance = 0.0f) const;
 
 	/** @return true if the segment hits the corridor boundary. */
-	bool HitTest(const FVector SegmentStart, const FVector SegmentEnd, double& HitT);
+	UE_API bool HitTest(const FVector SegmentStart, const FVector SegmentEnd, double& HitT);
 
 	/** Portal points defining the corridor. */
 	TArray<FNavCorridorPortal> Portals;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "NavMesh/NavMeshPath.h"
-#include "NavigationData.h"
-#endif
+#undef UE_API

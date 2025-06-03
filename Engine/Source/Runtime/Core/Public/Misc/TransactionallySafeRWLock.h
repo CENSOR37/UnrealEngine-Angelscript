@@ -3,7 +3,7 @@
 #pragma once
 
 #include "HAL/CriticalSection.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "Templates/SharedPointer.h"
 
 #if UE_AUTORTFM
@@ -36,47 +36,10 @@
 	//   WriteUnlock     -------------
 	//   -----------     ReadLock      <- Invalid because the transaction can potentially observe side
 	//                                    effects of the open-threads writes!
-struct FTransactionallySafeRWLockDefinition final
+struct FTransactionallySafeRWLockDefinition
 {
-	// Always open because the constructor arguments will create the underlying critical section.
-	UE_AUTORTFM_ALWAYS_OPEN
 	FTransactionallySafeRWLockDefinition() : State(MakeShared<FState>())
 	{
-		if (AutoRTFM::IsTransactional())
-		{
-			const AutoRTFM::EContextStatus Status = AutoRTFM::Close([this]
-				{
-					AutoRTFM::PushOnAbortHandler(this, [this]
-						{
-							this->~FTransactionallySafeRWLockDefinition();
-						});
-				});
-
-			ensure(AutoRTFM::EContextStatus::OnTrack == Status);
-		}
-	}
-
-	~FTransactionallySafeRWLockDefinition()
-	{
-		if (AutoRTFM::IsTransactional())
-		{
-			const AutoRTFM::EContextStatus Status = AutoRTFM::Close([this]
-				{
-					AutoRTFM::PopOnAbortHandler(this);
-
-					// We explicitly copy the state here for the case that `this` was stack
-					// allocated and has already died before the on-commit is hit.
-					AutoRTFM::OnCommit([State = this->State]
-						{
-							ensure(0 == State->TransactionalLockCount);
-						});
-				});
-
-			ensure(AutoRTFM::EContextStatus::OnTrack == Status);
-		}
-
-		// As the State was constructed in the open, it must be released in the open.
-		AutoRTFM::Open([&] { State = nullptr; });
 	}
 
 	void ReadLock()
@@ -111,31 +74,24 @@ struct FTransactionallySafeRWLockDefinition final
 	{
 		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
 		{
-			AutoRTFM::Open([&]
+			UE_AUTORTFM_OPEN
+			{
+				// The transactional system which can increment TransactionalLockCount
+				// is always single-threaded, thus this is safe to check without atomicity.
+				if (0 == State->TransactionalLockCount)
 				{
-					// The transactional system which can increment TransactionalLockCount
-					// is always single-threaded, thus this is safe to check without atomicity.
-					if (0 == State->TransactionalLockCount)
-					{
-						State->Lock.WriteLock();
-					}
+					State->Lock.WriteLock();
+				}
 
-					State->TransactionalLockCount += 1;
-				});
+				State->TransactionalLockCount += 1;
+			};
 
 			// We explicitly copy the state here for the case that `this` was stack
 			// allocated and has already died before the on-abort is hit.
-			AutoRTFM::OnAbort([State = this->State]
-				{
-					ensure(0 != State->TransactionalLockCount);
-
-					State->TransactionalLockCount -= 1;
-
-					if (0 == State->TransactionalLockCount)
-					{
-						State->Lock.WriteUnlock();
-					}
-				});
+			UE_AUTORTFM_ONABORT(State = this->State)
+			{
+				State->WriteUnlock();
+			};
 		}
 		else
 		{
@@ -150,23 +106,55 @@ struct FTransactionallySafeRWLockDefinition final
 		{
 			// We explicitly copy the state here for the case that `this` was stack
 			// allocated and has already died before the on-commit is hit.
-			AutoRTFM::OnCommit([State = this->State]
-				{
-					ensure(0 != State->TransactionalLockCount);
-
-					State->TransactionalLockCount -= 1;
-
-					if (0 == State->TransactionalLockCount)
-					{
-						State->Lock.WriteUnlock();
-					}
-				});
+			UE_AUTORTFM_ONCOMMIT(State = this->State)
+			{
+				State->WriteUnlock();
+			};
 		}
 		else
 		{
 			ensure(0 == State->TransactionalLockCount);
 			State->Lock.WriteUnlock();
 		}
+	}
+
+	bool TryWriteLock()
+	{
+		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
+		{
+			bool Ret = false;
+
+			UE_AUTORTFM_OPEN
+			{
+				// The transactional system which can increment TransactionalLockCount
+				// is always single-threaded, thus this is safe to check without atomicity.
+				// For TryWriteLock we should only lock when we have a 0 count as no one owns this lock
+				if (0 == State->TransactionalLockCount)
+				{
+					Ret = State->Lock.TryWriteLock();
+				}
+
+				if (Ret)
+				{
+					State->TransactionalLockCount += 1;
+				}
+			};
+
+			// Only setup the OnAbort if we *did* grab a lock, otherwise we will not want to do anything with the count or lock
+			if (Ret)
+			{
+				// We explicitly copy the state here for the case that `this` was stack
+				// allocated and has already died before the on-abort is hit.
+				UE_AUTORTFM_ONABORT(State = this->State)
+				{
+					State->WriteUnlock();
+				};
+			}
+
+			return Ret;
+		}
+
+		return State->Lock.TryWriteLock();
 	}
 
 private:
@@ -176,6 +164,29 @@ private:
 	{
 		FRWLock Lock;
 		uint32 TransactionalLockCount = 0;
+
+		// Constructor is always open because FRWLock is not transactionally safe.
+		UE_AUTORTFM_ALWAYS_OPEN
+		FState() = default;
+		
+		// Destructor is always open because FRWLock is not transactionally safe.
+		UE_AUTORTFM_ALWAYS_OPEN
+		~FState()
+		{
+			ensure(0 == TransactionalLockCount);
+		}
+
+		void WriteUnlock()
+		{
+			ensure(0 != TransactionalLockCount);
+
+			TransactionalLockCount -= 1;
+
+			if (0 == TransactionalLockCount)
+			{
+				Lock.WriteUnlock();
+			}
+		}
 	};
 
 	TSharedPtr<FState> State;

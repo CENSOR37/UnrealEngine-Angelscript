@@ -44,8 +44,16 @@ namespace UE::Interchange::Private
 			GConfig->GetDouble(TEXT("InterchangeImportDialogOptions"), *SizeYUid, OutClientSize.Y, GEditorPerProjectIni);
 		}
 	}
-	void BackupClientSize(const FVector2D& ClientSize, const FString& WindowsUniqueID)
+	void BackupClientSize(SWindow* Window, const FString& WindowsUniqueID)
 	{
+		if (!Window)
+		{
+			return;
+		}
+
+		// Need to convert it back so that on creating the window, it will appropriately adjust for DPI scale.
+		const FVector2D ClientSize = Window->GetClientSizeInScreen() / Window->GetDPIScaleFactor();
+
 		FString SizeXUid = WindowsUniqueID + GetSizeXUid();
 		FString SizeYUid = WindowsUniqueID + GetSizeYUid();
 		GConfig->SetDouble(TEXT("InterchangeImportDialogOptions"), *SizeXUid, ClientSize.X, GEditorPerProjectIni);
@@ -84,6 +92,7 @@ EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationG
 		.SourceData(SourceData)
 		.bSceneImport(false)
 		.bReimport(false)
+		.bTestConfigDialog(false)
 		.PipelineStacks(PipelineStacks)
 		.OutPipelines(&OutPipelines)
 		.BaseNodeContainer(BaseNodeContainer)
@@ -92,8 +101,7 @@ EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationG
 
 	Window->SetOnWindowClosed(FOnWindowClosed::CreateLambda([&WindowDialogUid](const TSharedRef<SWindow>& WindowMoved)
 		{
-			FVector2D LastClientSize = WindowMoved->GetClientSizeInScreen();
-			BackupClientSize(LastClientSize, WindowDialogUid);
+			BackupClientSize(&WindowMoved.Get(), WindowDialogUid);
 		}));
 
 	FSlateApplication::Get().AddModalWindow(Window, ParentWindow, false);
@@ -128,7 +136,6 @@ EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationG
 	FString WindowDialogUid = TEXT("ImportSceneDialog");
 	FVector2D ClientSize = DefaultClientSize();
 	RestoreClientSize(ClientSize, WindowDialogUid);
-
 	TSharedRef<SWindow> Window = SNew(SWindow)
 		.ClientSize(ClientSize)
 		.MinWidth(GetMinSizeX())
@@ -143,6 +150,7 @@ EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationG
 		.SourceData(SourceData)
 		.bSceneImport(true)
 		.bReimport(false)
+		.bTestConfigDialog(false)
 		.PipelineStacks(PipelineStacks)
 		.OutPipelines(&OutPipelines)
 		.BaseNodeContainer(BaseNodeContainer)
@@ -151,8 +159,7 @@ EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationG
 
 	Window->SetOnWindowClosed(FOnWindowClosed::CreateLambda([&WindowDialogUid](const TSharedRef<SWindow>& WindowMoved)
 		{
-			FVector2D LastClientSize = WindowMoved->GetClientSizeInScreen();
-			BackupClientSize(LastClientSize, WindowDialogUid);
+			BackupClientSize(&WindowMoved.Get(), WindowDialogUid);
 		}));
 
 	FSlateApplication::Get().AddModalWindow(Window, ParentWindow, false);
@@ -175,7 +182,8 @@ EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationG
 	, TWeakObjectPtr<UInterchangeSourceData> SourceData
 	, TWeakObjectPtr <UInterchangeTranslatorBase> Translator
 	, TWeakObjectPtr<UInterchangeBaseNodeContainer> BaseNodeContainer
-	, TWeakObjectPtr <UObject> ReimportAsset)
+	, TWeakObjectPtr <UObject> ReimportAsset
+	, bool bSceneImport)
 {
 	using namespace UE::Interchange::Private;
 	//Create and show the graph inspector UI dialog
@@ -201,8 +209,9 @@ EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationG
 		SAssignNew(InterchangePipelineConfigurationDialog, SInterchangePipelineConfigurationDialog)
 		.OwnerWindow(Window)
 		.SourceData(SourceData)
-		.bSceneImport(false)
+		.bSceneImport(bSceneImport)
 		.bReimport(true)
+		.bTestConfigDialog(false)
 		.PipelineStacks(PipelineStacks)
 		.OutPipelines(&OutPipelines)
 		.BaseNodeContainer(BaseNodeContainer)
@@ -212,8 +221,7 @@ EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationG
 
 	Window->SetOnWindowClosed(FOnWindowClosed::CreateLambda([&WindowDialogUid](const TSharedRef<SWindow>& WindowMoved)
 		{
-			FVector2D LastClientSize = WindowMoved->GetClientSizeInScreen();
-			BackupClientSize(LastClientSize, WindowDialogUid);
+			BackupClientSize(&WindowMoved.Get(), WindowDialogUid);
 		}));
 
 	FSlateApplication::Get().AddModalWindow(Window, ParentWindow, false);
@@ -229,4 +237,55 @@ EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationG
 	}
 
 	return EInterchangePipelineConfigurationDialogResult::Import;
+}
+
+EInterchangePipelineConfigurationDialogResult UInterchangePipelineConfigurationGeneric::ShowTestPlanConfigurationDialog(TArray<FInterchangeStackInfo>& PipelineStacks, TArray<UInterchangePipelineBase*>& OutPipelines, TWeakObjectPtr<UInterchangeSourceData> SourceData, TWeakObjectPtr<UInterchangeTranslatorBase> Translator, TWeakObjectPtr<UInterchangeBaseNodeContainer> BaseNodeContainer, TWeakObjectPtr<UObject> ReimportAsset, bool bSceneImport, bool bReimport)
+{
+	using namespace UE::Interchange::Private;
+	//Create and show the graph inspector UI dialog
+	TSharedPtr<SWindow> ParentWindow;
+	if (IMainFrameModule* MainFrame = FModuleManager::LoadModulePtr<IMainFrameModule>("MainFrame"))
+	{
+		ParentWindow = MainFrame->GetParentWindow();
+	}
+
+	FString WindowDialogUid = TEXT("TestPlanConfigurationDialog");
+	FVector2D ClientSize = DefaultClientSize();
+	RestoreClientSize(ClientSize, WindowDialogUid);
+
+	TSharedRef<SWindow> Window = SNew(SWindow)
+		.ClientSize(ClientSize)
+		.MinWidth(GetMinSizeX())
+		.MinHeight(GetMinSizeY())
+		.Title(NSLOCTEXT("Interchange", "PipelineConfigurationGenericTitlePipelineConfiguration", "Pipeline Configuration"));
+	TSharedPtr<SInterchangePipelineConfigurationDialog> InterchangePipelineConfigurationDialog;
+
+	Window->SetContent
+	(
+		SAssignNew(InterchangePipelineConfigurationDialog, SInterchangePipelineConfigurationDialog)
+		.OwnerWindow(Window)
+		.SourceData(SourceData)
+		.bSceneImport(bSceneImport)
+		.bReimport(bReimport)
+		.bTestConfigDialog(true)
+		.PipelineStacks(PipelineStacks)
+		.OutPipelines(&OutPipelines)
+		.BaseNodeContainer(BaseNodeContainer)
+		.ReimportObject(ReimportAsset)
+		.Translator(Translator)
+	);
+
+	Window->SetOnWindowClosed(FOnWindowClosed::CreateLambda([&WindowDialogUid](const TSharedRef<SWindow>& WindowMoved)
+		{
+			BackupClientSize(&WindowMoved.Get(), WindowDialogUid);
+		}));
+
+	FSlateApplication::Get().AddModalWindow(Window, ParentWindow, false);
+
+	if (InterchangePipelineConfigurationDialog->IsCanceled())
+	{
+		return EInterchangePipelineConfigurationDialogResult::Cancel;
+	}
+
+	return EInterchangePipelineConfigurationDialogResult::SaveConfig;
 }

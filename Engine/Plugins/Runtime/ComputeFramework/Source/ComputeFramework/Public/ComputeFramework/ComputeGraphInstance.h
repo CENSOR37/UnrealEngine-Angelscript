@@ -5,6 +5,8 @@
 #include "CoreMinimal.h"
 #include "ComputeGraphInstance.generated.h"
 
+#define UE_API COMPUTEFRAMEWORK_API
+
 class FSceneInterface;
 class UComputeDataProvider;
 class UComputeGraph;
@@ -14,7 +16,7 @@ class UComputeGraph;
  * enqueue work to the ComputeFramework's compute system.
  */
 USTRUCT()
-struct COMPUTEFRAMEWORK_API FComputeGraphInstance
+struct FComputeGraphInstance
 {
 	GENERATED_USTRUCT_BODY();
 
@@ -26,19 +28,31 @@ public:
 	void SetGraphSortPriority(uint8 InPriority) { GraphSortPriority = InPriority; }
 
 	/** 
-	 * Create the Data Provider objects for a single binding of a ComputeGraph. 
+	 * Create and initialize the Data Provider objects for a single binding of a ComputeGraph. 
 	 * The type of binding object is expected to match the associated Binding on the UComputeGraph.
 	 */
-	void CreateDataProviders(UComputeGraph* InComputeGraph, int32 InBindingIndex, TObjectPtr<UObject> InBindingObject);
+	UE_API void CreateDataProviders(UComputeGraph* InComputeGraph, int32 InBindingIndex, TObjectPtr<UObject> InBindingObject);
+
+	/**
+	 * Initialize the Data Provider objects for a single binding of a ComputeGraph.
+	 * The type of binding object is expected to match the associated Binding on the UComputeGraph.
+	 */
+	UE_API void InitializeDataProviders(UComputeGraph* InComputeGraph, int32 InBindingIndex, TObjectPtr<UObject> InBindingObject);
+
+	/** Clear the state within the Data Provider objects. */
+	UE_API void ResetDataProviders();
 
 	/** Create the Data Provider objects. */
-	void DestroyDataProviders();
+	UE_API void DestroyDataProviders();
 
 	/** Get the Data Provider objects. */
 	TArray< TObjectPtr<UComputeDataProvider> >& GetDataProviders() { return DataProviders; }
 
+	/** Get the number of Data Provider objects. */
+	int GetNumDataProviders() const { return DataProviders.Num(); }
+
 	/** Enqueue the ComputeGraph work. */
-	bool EnqueueWork(UComputeGraph* InComputeGraph, FSceneInterface const* InScene, FName InExecutionGroupName, FName InOwnerName, FSimpleDelegate InFallbackDelegate, UObject* InOwnerPointer = nullptr, uint8 InGraphSortPriorityOffset = 0);
+	UE_API bool EnqueueWork(UComputeGraph* InComputeGraph, FSceneInterface const* InScene, FName InExecutionGroupName, FName InOwnerName, FSimpleDelegate InFallbackDelegate, UObject* InOwnerPointer = nullptr, uint8 InGraphSortPriorityOffset = 0);
 
 private:
 	/** The currently bound Data Provider objects. */
@@ -48,3 +62,5 @@ private:
 	/** Priority used when sorting work. */
 	uint8 GraphSortPriority = 0;
 };
+
+#undef UE_API

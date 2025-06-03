@@ -1,11 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MoverPoseSearchTrajectoryPredictor.h"
- #include "PoseSearch/PoseSearchTrajectoryTypes.h"
+ #include "Animation/TrajectoryTypes.h"
  #include "MoverComponent.h"
  #include "MoveLibrary/MovementUtils.h"
  
-void UMoverTrajectoryPredictor::Predict_Implementation(FPoseSearchQueryTrajectory& InOutTrajectory,
+void UMoverTrajectoryPredictor::Predict(FTransformTrajectory& InOutTrajectory,
 	int32 NumPredictionSamples, float SecondsPerPredictionSample, int NumHistorySamples)
 {
 	if (!MoverComponent)
@@ -14,13 +14,18 @@ void UMoverTrajectoryPredictor::Predict_Implementation(FPoseSearchQueryTrajector
 		return;
 	}
 
+	Predict(*MoverComponent, InOutTrajectory, NumPredictionSamples, SecondsPerPredictionSample, NumHistorySamples);
+}
+
+void UMoverTrajectoryPredictor::Predict(UMoverComponent& MoverComponent, FTransformTrajectory& InOutTrajectory, int32 NumPredictionSamples, float SecondsPerPredictionSample, int32 NumHistorySamples)
+{
 	FMoverPredictTrajectoryParams PredictParams;
 	PredictParams.NumPredictionSamples = NumPredictionSamples;
 	PredictParams.SecondsPerSample = SecondsPerPredictionSample;
 	PredictParams.bUseVisualComponentRoot = true;
 	PredictParams.bDisableGravity = true;
 
-	TArray<FTrajectorySampleInfo> MoverPredictionSamples = MoverComponent->GetPredictedTrajectory(PredictParams);
+	TArray<FTrajectorySampleInfo> MoverPredictionSamples = MoverComponent.GetPredictedTrajectory(PredictParams);
 
 	if (InOutTrajectory.Samples.Num() < (NumHistorySamples + MoverPredictionSamples.Num()))
 	{
@@ -37,14 +42,14 @@ void UMoverTrajectoryPredictor::Predict_Implementation(FPoseSearchQueryTrajector
 
 			InOutTrajectory.Samples[PoseSampleIdx].Position = MoverPredictionSamples[PredictedSampleIdx].Transform.GetLocation();
 			InOutTrajectory.Samples[PoseSampleIdx].Facing = MoverPredictionSamples[PredictedSampleIdx].Transform.GetRotation();
-			InOutTrajectory.Samples[PoseSampleIdx].AccumulatedSeconds = AccumulatedSeconds;
+			InOutTrajectory.Samples[PoseSampleIdx].TimeInSeconds = AccumulatedSeconds;
 
 			AccumulatedSeconds += SecondsPerPredictionSample;
 		}
 	}
 }
 
-void UMoverTrajectoryPredictor::GetGravity_Implementation(FVector& OutGravityAccel)
+void UMoverTrajectoryPredictor::GetGravity(FVector& OutGravityAccel)
 {
 	if (!MoverComponent)
 	{
@@ -57,7 +62,7 @@ void UMoverTrajectoryPredictor::GetGravity_Implementation(FVector& OutGravityAcc
 }
 
 
-void UMoverTrajectoryPredictor::GetCurrentState_Implementation(FVector& OutPosition, FQuat& OutFacing, FVector& OutVelocity)
+void UMoverTrajectoryPredictor::GetCurrentState(FVector& OutPosition, FQuat& OutFacing, FVector& OutVelocity)
 {
 	if (!MoverComponent)
 	{
@@ -67,7 +72,12 @@ void UMoverTrajectoryPredictor::GetCurrentState_Implementation(FVector& OutPosit
 		return;
 	}
 
-	const USceneComponent* VisualComp = MoverComponent->GetPrimaryVisualComponent();
+	GetCurrentState(*MoverComponent, OutPosition, OutFacing, OutVelocity);
+}
+
+void UMoverTrajectoryPredictor::GetCurrentState(UMoverComponent& MoverComponent, FVector& OutPosition, FQuat& OutFacing, FVector& OutVelocity)
+{
+	const USceneComponent* VisualComp = MoverComponent.GetPrimaryVisualComponent();
 
 	if (VisualComp)
 	{
@@ -75,7 +85,7 @@ void UMoverTrajectoryPredictor::GetCurrentState_Implementation(FVector& OutPosit
 	}
 	else
 	{
-		OutPosition = MoverComponent->GetUpdatedComponentTransform().GetLocation();
+		OutPosition = MoverComponent.GetUpdatedComponentTransform().GetLocation();
 	}
 
 	const bool bOrientRotationToMovement = true;
@@ -88,7 +98,7 @@ void UMoverTrajectoryPredictor::GetCurrentState_Implementation(FVector& OutPosit
 		}
 		else
 		{
-			OutFacing = MoverComponent->GetUpdatedComponentTransform().GetRotation();
+			OutFacing = MoverComponent.GetUpdatedComponentTransform().GetRotation();
 		}
 	}
 	else
@@ -97,11 +107,11 @@ void UMoverTrajectoryPredictor::GetCurrentState_Implementation(FVector& OutPosit
 		//OutFacing = FQuat::MakeFromRotator(FRotator(0, TrajectoryDataState.DesiredControllerYawLastUpdate, 0)) * TrajectoryDataDerived.MeshCompRelativeRotation;
 	}
 
-	OutVelocity = MoverComponent->GetVelocity();
+	OutVelocity = MoverComponent.GetVelocity();
 }
 
 
-void UMoverTrajectoryPredictor::GetVelocity_Implementation(FVector& OutVelocity)
+void UMoverTrajectoryPredictor::GetVelocity(FVector& OutVelocity)
 {
 	if (!MoverComponent)
 	{

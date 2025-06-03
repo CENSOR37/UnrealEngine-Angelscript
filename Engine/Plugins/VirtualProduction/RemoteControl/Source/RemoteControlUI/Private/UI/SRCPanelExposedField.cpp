@@ -5,6 +5,8 @@
 #include "Algo/Transform.h"
 #include "Components/MeshComponent.h"
 #include "Components/SceneComponent.h"
+#include "DetailTreeNode.h"
+#include "DetailWidgetRow.h"
 #include "Editor/UnrealEdEngine.h"
 #include "EditorFontGlyphs.h"
 #include "Factories/IRCDefaultValueFactory.h"
@@ -129,13 +131,13 @@ TSharedPtr<SRCPanelTreeNode> SRCPanelExposedField::MakeInstance(const FGenerateW
 	return SNew(SRCPanelExposedField, StaticCastSharedPtr<FRemoteControlField>(Args.Entity), Args.ColumnSizeData, Args.WidgetRegistry)
 		.Preset(Args.Preset)
 		.LiveMode(Args.bIsInLiveMode)
-		.HighlightText(Args.HighlightText);
+		.HighlightText(Args.HighlightText)
+		.CommandList(Args.CommandList);
 }
 
 void SRCPanelExposedField::Construct(const FArguments& InArgs, TWeakPtr<FRemoteControlField> InField, FRCColumnSizeData InColumnSizeData, TWeakPtr<FRCPanelWidgetRegistry> InWidgetRegistry)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SRCPanelExposedField::Construct);
-
 
 	WeakField = MoveTemp(InField);
 
@@ -148,7 +150,12 @@ void SRCPanelExposedField::Construct(const FArguments& InArgs, TWeakPtr<FRemoteC
 
 	if (TSharedPtr<FRemoteControlField> FieldPtr = WeakField.Pin())
 	{
-		Initialize(FieldPtr->GetId(), InArgs._Preset.Get(), InArgs._LiveMode);
+		FInitParams InitParams;
+		InitParams.Preset = InArgs._Preset.Get();
+		InitParams.EntityId = FieldPtr->GetId();
+		InitParams.bLiveMode = InArgs._LiveMode;
+		InitParams.CommandList = InArgs._CommandList;
+		Initialize(InitParams);
 
 		CachedLabel = FieldPtr->GetLabel();
 		PropertyIdLabel = FieldPtr->PropertyId;
@@ -193,9 +200,14 @@ FName SRCPanelExposedField::GetFieldLabel() const
 	return CachedLabel;
 }
 
-FName SRCPanelExposedField::GetOwnerName() const
+FText SRCPanelExposedField::GetOwnerDisplayName() const
 {
-	return CachedOwnerName;
+	return CachedOwnerDisplayName;
+}
+
+FName SRCPanelExposedField::GetOwnerPathName() const
+{
+	return CachedOwnerPathName;
 }
 
 SRCPanelTreeNode::FMakeNodeWidgetArgs SRCPanelExposedField::CreateEntityWidgetInternal(TSharedPtr<SWidget> ValueWidget, TSharedPtr<SWidget> ResetWidget, const FText& OptionalWarningMessage, TSharedRef<SWidget> EditConditionWidget)
@@ -408,11 +420,7 @@ TSharedRef<SWidget> SRCPanelExposedField::GetWidget(const FName ForColumnName, c
 {
 	if (HasProtocolExtension())
 	{
-		if (ForColumnName == RemoteControlPresetColumns::Mask)
-		{
-			return SNew(SRCProtocolMask, WeakField);
-		}
-		else if (ForColumnName == RemoteControlPresetColumns::Status)
+		if (ForColumnName == RemoteControlPresetColumns::Status)
 		{
 			return SNew(STextBlock)
 				.Text(LOCTEXT("StatusText", "!"))
@@ -459,6 +467,7 @@ TSharedRef<SWidget> SRCPanelExposedField::ConstructWidget()
 						TSharedPtr<SWidget> ValueWidget = SNullWidget::NullWidget;
 						TSharedPtr<SWidget> EditConditionWidget = SNullWidget::NullWidget;
 						TSharedPtr<IPropertyHandle> PropertyHandle;
+						TOptional<FResetToDefaultOverride> ResetToDefaultOverride;
 						bool bIsChildPropertyWidgetCreated = false;
 
 						if (!ExposedFieldUtils::IsFieldPathMatchingWithNodePath(Node, Field))
@@ -480,6 +489,14 @@ TSharedRef<SWidget> SRCPanelExposedField::ConstructWidget()
 							ExposedFieldUtils::CreateWidgets(Node, ValueWidget, EditConditionWidget);
 
 							PropertyHandle = Node->CreatePropertyHandle();
+
+							// This is doing similar operations to what IDetailTreeNode::CreateNodeWidgets already does (via ExposedFieldUtils::CreateWidgets)
+							// But this accesses the widget row that is not exposed by IDetailTreeNode::CreateNodeWidgets.
+							// Widget Row is needed to access custom behavior like custom reset to default.
+							FDetailWidgetRow WidgetRow;
+							TSharedPtr<FDetailTreeNode> DetailTreeNode = StaticCastSharedPtr<FDetailTreeNode>(Node);
+							DetailTreeNode->GenerateStandaloneWidget(WidgetRow);
+							ResetToDefaultOverride = MoveTemp(WidgetRow.CustomResetToDefault);
 						}
 
 						TSharedPtr<SHorizontalBox> FieldWidget = SNew(SHorizontalBox);
@@ -526,9 +543,16 @@ TSharedRef<SWidget> SRCPanelExposedField::ConstructWidget()
 									.ButtonStyle(&RCPanelStyle->FlatButtonStyle)
 									.ContentPadding(RCPanelStyle->PanelPadding)
 									.Visibility_Lambda(IsVisible)
-									.OnClicked_Lambda([PropertyHandle]()
+									.OnClicked_Lambda([PropertyHandle, ResetToDefaultOverride]()
 									{
-										PropertyHandle->ResetToDefault();
+										if (ResetToDefaultOverride.IsSet())
+										{
+											ResetToDefaultOverride->OnResetToDefaultClicked(PropertyHandle);
+										}
+										else
+										{
+											PropertyHandle->ResetToDefault();
+										}
 										return FReply::Handled();
 									})
 									.Content()

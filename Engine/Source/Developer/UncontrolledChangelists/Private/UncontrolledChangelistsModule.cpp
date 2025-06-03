@@ -31,45 +31,97 @@
 
 #define LOCTEXT_NAMESPACE "UncontrolledChangelists"
 
-void FUncontrolledChangelistsModule::FStartupTask::DoWork()
+class FUncontrolledChangelistsDiscoverAssetsTask : public FNonAbandonableTask
+{
+public:
+	FUncontrolledChangelistsDiscoverAssetsTask(FUncontrolledChangelistsModule* InOwner, FARFilter InAssetFilter)
+		: Owner(InOwner)
+		, AssetFilter(MoveTemp(InAssetFilter))
+	{}
+	~FUncontrolledChangelistsDiscoverAssetsTask() {}
+
+	TStatId GetStatId() const
+	{
+		RETURN_QUICK_DECLARE_CYCLE_STAT(FUncontrolledChangelistsDiscoverAssetsTask, STATGROUP_ThreadPoolAsyncTasks);
+	}
+
+	void DoWork();
+	const TSet<FString>& GetAddedAssetsCache() const { return AddedAssetsCache; }
+
+private:
+	FUncontrolledChangelistsModule* Owner;
+	FARFilter AssetFilter;
+	TSet<FString> AddedAssetsCache;
+};
+
+void FUncontrolledChangelistsDiscoverAssetsTask::DoWork()
 {
 	double StartTime = FPlatformTime::Seconds();
-	UE_LOG(LogSourceControl, Log, TEXT("Uncontrolled asset enumeration started..."));
+	UE_LOG(LogSourceControl, Log, TEXT("Uncontrolled asset discovery started..."));
 
-	FAssetRegistryModule& AssetRegistryModule = FModuleManager::GetModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-	IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+	IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
 
 	TArray<FAssetData> Assets;
-	const bool bIncludeOnlyOnDiskAssets = true;
-	AssetRegistry.GetAllAssets(Assets, bIncludeOnlyOnDiskAssets);
-	for(const FAssetData& AssetData : Assets) 
+	if (AssetFilter.IsEmpty())
+	{
+		const bool bIncludeOnlyOnDiskAssets = true;
+		AssetRegistry.GetAllAssets(Assets, bIncludeOnlyOnDiskAssets);
+	}
+	else
+	{
+		AssetFilter.bIncludeOnlyOnDiskAssets = true;
+		AssetRegistry.GetAssets(AssetFilter, Assets);
+	}
+
+	for (const FAssetData& AssetData : Assets) 
 	{ 
-		if (IsEngineExitRequested())
+		if (Owner->IsStopAssetDiscoveryRequested())
 		{
 			break;
 		}
 		Owner->OnAssetAddedInternal(AssetData, AddedAssetsCache, true);
 	}
 	
-	UE_LOG(LogSourceControl, Log, TEXT("Uncontrolled asset enumeration finished in %s seconds (Found %d uncontrolled assets)"), *FString::SanitizeFloat(FPlatformTime::Seconds() - StartTime), AddedAssetsCache.Num());;
+	UE_LOG(LogSourceControl, Log, TEXT("Uncontrolled asset discovery finished in %s seconds (Found %d uncontrolled assets)"), *FString::SanitizeFloat(FPlatformTime::Seconds() - StartTime), AddedAssetsCache.Num());;
 }
+
+FUncontrolledChangelistsModule::FUncontrolledChangelistsModule() = default;
+FUncontrolledChangelistsModule::~FUncontrolledChangelistsModule() = default;
 
 void FUncontrolledChangelistsModule::StartupModule()
 {
 	bIsEnabled = USourceControlPreferences::AreUncontrolledChangelistsEnabled();
+
+	const bool bIsEnabledThisFrame = IsEnabled();
+	bWasEnabledLastFrame = bIsEnabledThisFrame;
 	
-	if (!IsEnabled())
+	if (bIsEnabledThisFrame)
 	{
-		return;
+		OnEnabled();
 	}
 
+	OnEndFrameDelegateHandle = FCoreDelegates::OnEndFrame.AddRaw(this, &FUncontrolledChangelistsModule::OnEndFrame);
+}
+
+void FUncontrolledChangelistsModule::ShutdownModule()
+{
+	checkf(!DiscoverAssetsTask, TEXT("The discover assets task should be cleaned up when OnEnginePreExit is called at the latest"));
+
+	FCoreDelegates::OnEndFrame.Remove(OnEndFrameDelegateHandle);
+	OnEndFrameDelegateHandle.Reset();
+
+	OnDisabled();
+}
+
+void FUncontrolledChangelistsModule::OnEnabled()
+{
 	// Adds Default Uncontrolled Changelist if it is not already present.
 	GetDefaultUncontrolledChangelistState();
 
 	LoadState();
 
-	OnObjectPreSavedDelegateHandle = FCoreUObjectDelegates::OnObjectPreSave.AddLambda([](UObject* InAsset, const FObjectPreSaveContext& InPreSaveContext) { Get().OnObjectPreSaved(InAsset, InPreSaveContext); });
-	OnEndFrameDelegateHandle = FCoreDelegates::OnEndFrame.AddLambda([]() { Get().OnEndFrame(); });
+	OnObjectPreSavedDelegateHandle = FCoreUObjectDelegates::OnObjectPreSave.AddRaw(this, &FUncontrolledChangelistsModule::OnObjectPreSaved);
+	OnCustomProjectsChangedDelegateHandle = ISourceControlModule::Get().OnCustomProjectsChanged().AddRaw(this, &FUncontrolledChangelistsModule::RequestReloadState);
 
 	// Create initial scan event object
 	InitialScanEvent = MakeShared<FInitialScanEvent>();
@@ -81,70 +133,52 @@ void FUncontrolledChangelistsModule::StartupModule()
 		{
 			return;
 		}
+		InitialScanEvent.Reset();
 
-		StartupTask = MakeUnique<FAsyncTask<FStartupTask>>(this);
-		StartupTask->StartBackgroundTask();
+		StartAssetDiscovery();
+		OnEnginePreExitDelegateHandle = FCoreDelegates::OnEnginePreExit.AddRaw(this, &FUncontrolledChangelistsModule::StopAssetDiscovery);
 
-		InitialScanEvent = nullptr;
-
-		FAssetRegistryModule& AssetRegistryModule = FModuleManager::GetModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-		IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
-		OnAssetAddedDelegateHandle = AssetRegistry.OnAssetAdded().AddLambda([](const struct FAssetData& AssetData) { Get().OnAssetAdded(AssetData); });
-	
-		OnEnginePreExitDelegateHandle = FCoreDelegates::OnEnginePreExit.AddLambda([this]()
-			{
-				if (StartupTask.IsValid())
-				{
-					if (StartupTask->Cancel())
-					{
-						UE_LOG(LogSourceControl, Log, TEXT("UncontrolledChangelistsModule start up task was cancelled due to engine exit"));
-					}
-					else  if (!StartupTask->IsDone())
-					{
-						const double StartTime = FPlatformTime::Seconds();
-
-						UE_LOG(LogSourceControl, Log, TEXT("Waiting on UncontrolledChangelistsModule start up task to complete..."));
-						StartupTask->EnsureCompletion();
-						UE_LOG(LogSourceControl, Log, TEXT("UncontrolledChangelistsModule start up task finished, exit was stalled for %.1f(s)"), FPlatformTime::Seconds() - StartTime);
-					}
-
-					StartupTask.Reset();
-				}
-			});
+		IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+		OnAssetAddedDelegateHandle = AssetRegistry.OnAssetAdded().AddRaw(this, &FUncontrolledChangelistsModule::OnAssetAdded);
 	}));
-
 }
 
-void FUncontrolledChangelistsModule::ShutdownModule()
+void FUncontrolledChangelistsModule::OnDisabled()
 {
-	// This will make sure callback for initial scan early outs if module was shutdown
-	InitialScanEvent = nullptr;
-
-	checkf(StartupTask == nullptr, TEXT("The startup task should be cleaned up when OnEnginePreExit is called at the latest"));
+	// This will make sure callback for initial scan early outs if feature was disabled
+	InitialScanEvent.Reset();
+	
+	StopAssetDiscovery();
 
 	if (bIsStateDirty)
 	{
 		SaveState();
-		bIsStateDirty = false;
+		check(!bIsStateDirty); // Should be cleared SaveState
 	}
 
-	FAssetRegistryModule* AssetRegistryModulePtr = static_cast<FAssetRegistryModule*>(FModuleManager::Get().GetModule(TEXT("AssetRegistry")));
-
 	// Check in case AssetRegistry has already been shutdown.
-	if (AssetRegistryModulePtr != nullptr)
+	if (IAssetRegistry* AssetRegistry = IAssetRegistry::Get())
 	{
-		AssetRegistryModulePtr->Get().OnAssetAdded().Remove(OnAssetAddedDelegateHandle);
+		AssetRegistry->OnAssetAdded().Remove(OnAssetAddedDelegateHandle);
 	}
 	OnAssetAddedDelegateHandle.Reset();
 
 	FCoreUObjectDelegates::OnObjectPreSave.Remove(OnObjectPreSavedDelegateHandle);
 	OnObjectPreSavedDelegateHandle.Reset();
 
-	FCoreDelegates::OnEndFrame.Remove(OnEndFrameDelegateHandle);
-	OnEndFrameDelegateHandle.Reset();
+	if (ISourceControlModule* SourceControl = ISourceControlModule::GetPtr())
+	{
+		SourceControl->OnCustomProjectsChanged().Remove(OnCustomProjectsChangedDelegateHandle);
+	}
+	OnCustomProjectsChangedDelegateHandle.Reset();
 
 	FCoreDelegates::OnEnginePreExit.Remove(OnEnginePreExitDelegateHandle);
 	OnEnginePreExitDelegateHandle.Reset();
+
+	bPendingReloadState = false;
+	LoadedCustomProjects.Reset();
+	AddedAssetsCache.Reset();
+	UncontrolledChangelistsStateCache.Reset();
 }
 
 bool FUncontrolledChangelistsModule::IsEnabled() const
@@ -162,6 +196,31 @@ TArray<FUncontrolledChangelistStateRef> FUncontrolledChangelistsModule::GetChang
 	}
 
 	return UncontrolledChangelistStates;
+}
+
+FUncontrolledChangelistStatePtr FUncontrolledChangelistsModule::GetChangelistState(const FUncontrolledChangelist& InUncontrolledChangelist) const
+{
+	if (!IsEnabled())
+	{
+		return nullptr;
+	}
+
+	if (const FUncontrolledChangelistStateRef* UncontrolledChangelistState = UncontrolledChangelistsStateCache.Find(InUncontrolledChangelist))
+	{
+		return *UncontrolledChangelistState;
+	}
+
+	return nullptr;
+}
+
+FUncontrolledChangelistStatePtr FUncontrolledChangelistsModule::GetDefaultChangelistState() const
+{
+	return GetChangelistState(FUncontrolledChangelist(FUncontrolledChangelist::DEFAULT_UNCONTROLLED_CHANGELIST_GUID));
+}
+
+void FUncontrolledChangelistsModule::HandleChangelistStateModified()
+{
+	OnStateChanged();
 }
 
 bool FUncontrolledChangelistsModule::OnMakeWritable(const FString& InFilename)
@@ -203,13 +262,109 @@ bool FUncontrolledChangelistsModule::AddToUncontrolledChangelist(const TArray<FS
 	FullPaths.Reserve(InFilenames.Num());
 	Algo::Transform(InFilenames, FullPaths, [](const FString& Filename) { return FPaths::ConvertRelativePathToFull(Filename); });
 
+	if (HasCustomProjectFilter())
+	{
+		FullPaths.RemoveAll([this](const FString& Filename)
+		{
+			return !DoesFilePassCustomProjectFilter(Filename);
+		});
+	}
+
 	// Remove from reconcile cache
 	for (const FString& FullPath : FullPaths)
 	{
 		AddedAssetsCache.Remove(FullPath);
 	}
 
-	return AddFilesToDefaultUncontrolledChangelist(FullPaths, FUncontrolledChangelistState::ECheckFlags::NotCheckedOut);
+	// Group files by their UncontrolledChangelist and then add each group to it's corresponding UncontrolledChangelist.
+	TMap<FUncontrolledChangelist, TArray<FString>> UncontrolledChangelistToFullPaths;
+	GroupFilesByUncontrolledChangelist(MoveTemp(FullPaths), UncontrolledChangelistToFullPaths);
+
+	bool bAreAllFilesAdded = true;
+
+	for (const TTuple<FUncontrolledChangelist, TArray<FString>>& Pair : UncontrolledChangelistToFullPaths)
+	{
+		const FUncontrolledChangelist& UncontrolledChangelist = Pair.Key;
+		const TArray<FString>& UncontrolledChangelistFilenames = Pair.Value;
+
+		bAreAllFilesAdded &= AddFilesToUncontrolledChangelist(UncontrolledChangelist, UncontrolledChangelistFilenames, FUncontrolledChangelistState::ECheckFlags::NotCheckedOut);
+	}
+
+	return bAreAllFilesAdded;
+}
+
+bool FUncontrolledChangelistsModule::RemoveFromUncontrolledChangelist(const TArray<FString>& InFilenames)
+{
+	if (!IsEnabled())
+	{
+		return false;
+	}
+
+	TRACE_CPUPROFILER_EVENT_SCOPE(FUncontrolledChangelistsModule::RemoveFromUncontrolledChangelist);
+
+	TArray<FString> FullPaths;
+	FullPaths.Reserve(InFilenames.Num());
+	Algo::Transform(InFilenames, FullPaths, [](const FString& Filename) { return FPaths::ConvertRelativePathToFull(Filename); });
+
+	if (HasCustomProjectFilter())
+	{
+		FullPaths.RemoveAll([this](const FString& Filename)
+		{
+			return !DoesFilePassCustomProjectFilter(Filename);
+		});
+	}
+
+	// Remove from reconcile cache
+	for (const FString& FullPath : FullPaths)
+	{
+		AddedAssetsCache.Remove(FullPath);
+	}
+
+	// Group files by their UncontrolledChangelist and then remove each group from it's corresponding UncontrolledChangelist.
+	TMap<FUncontrolledChangelist, TArray<FString>> UncontrolledChangelistToFullPaths;
+	GroupFilesByUncontrolledChangelist(MoveTemp(FullPaths), UncontrolledChangelistToFullPaths);
+
+	bool bAreAnyFilesRemoved = false;
+
+	for (const TTuple<FUncontrolledChangelist, TArray<FString>>& Pair : UncontrolledChangelistToFullPaths)
+	{
+		const FUncontrolledChangelist& UncontrolledChangelist = Pair.Key;
+		const TArray<FString>& UncontrolledChangelistFilenames = Pair.Value;
+
+		bAreAnyFilesRemoved |= RemoveFilesFromUncontrolledChangelist(UncontrolledChangelist, UncontrolledChangelistFilenames);
+	}
+
+	return bAreAnyFilesRemoved;
+}
+
+void FUncontrolledChangelistsModule::GroupFilesByUncontrolledChangelist(TArray<FString>&& InFilenames, TMap<FUncontrolledChangelist, TArray<FString>>& OutUncontrolledChangelistToFilenames) const
+{
+	for (const TTuple<FUncontrolledChangelist, TSharedRef<FUncontrolledChangelistState>>& Pair : UncontrolledChangelistsStateCache)
+	{
+		const FUncontrolledChangelist& UncontrolledChangelist = Pair.Key;
+		const FUncontrolledChangelistStateRef& UncontrolledChangelistState = Pair.Value;
+
+		TArray<FString>& UncontrolledChangelistFilenames = OutUncontrolledChangelistToFilenames.FindOrAdd(UncontrolledChangelist);
+
+		for (const FString& Filename : InFilenames)
+		{
+			if (UncontrolledChangelistState->ContainsFilename(Filename))
+			{
+				UncontrolledChangelistFilenames.Add(Filename);
+			}
+		}
+
+		for (const FString& Filename : UncontrolledChangelistFilenames)
+		{
+			InFilenames.Remove(Filename);
+		}
+	}
+
+	TArray<FString>& DefaultUncontrolledChangelistFilenames = OutUncontrolledChangelistToFilenames.FindOrAdd(FUncontrolledChangelist{ FUncontrolledChangelist::DEFAULT_UNCONTROLLED_CHANGELIST_GUID });
+	for (const FString& Filename : InFilenames)
+	{
+		DefaultUncontrolledChangelistFilenames.Add(Filename);
+	}
 }
 
 void FUncontrolledChangelistsModule::UpdateStatus()
@@ -240,7 +395,7 @@ FText FUncontrolledChangelistsModule::GetReconcileStatus() const
 		return LOCTEXT("WaitForAssetRegistryStatus", "Waiting for Asset Registry initial scan...");
 	}
 
-	if (StartupTask && !StartupTask->IsDone())
+	if (DiscoverAssetsTask && !DiscoverAssetsTask->IsDone())
 	{
 		return LOCTEXT("ProcessingAssetsStatus", "Processing assets...");
 	}
@@ -255,15 +410,15 @@ bool FUncontrolledChangelistsModule::OnReconcileAssets()
 	const bool bAllowInPIE = false;
 	Scope.MakeDialogDelayed(1.0f, bShowCancelButton, bAllowInPIE);
 
-	if (StartupTask)
+	if (DiscoverAssetsTask)
 	{
-		while (!StartupTask->WaitCompletionWithTimeout(0.016))
+		while (!DiscoverAssetsTask->WaitCompletionWithTimeout(0.016))
 		{
 			Scope.EnterProgressFrame(0.f);
 		}
-				
-		AddedAssetsCache.Append(StartupTask->GetTask().GetAddedAssetsCache());
-		StartupTask = nullptr;
+
+		AddedAssetsCache.Append(DiscoverAssetsTask->GetTask().GetAddedAssetsCache());
+		DiscoverAssetsTask.Reset();
 	}
 
 	if ((!IsEnabled()) || AddedAssetsCache.IsEmpty())
@@ -274,7 +429,10 @@ bool FUncontrolledChangelistsModule::OnReconcileAssets()
 	Scope.EnterProgressFrame(0.f, LOCTEXT("ReconcileAssetsProgress", "Reconciling assets"));
 
 	CleanAssetsCaches();
-	bool bHasStateChanged = AddFilesToDefaultUncontrolledChangelist(AddedAssetsCache.Array(), FUncontrolledChangelistState::ECheckFlags::All);
+
+	bool bHasStateChanged = AddFilesToUncontrolledChangelist(
+		FUncontrolledChangelist{ FUncontrolledChangelist::DEFAULT_UNCONTROLLED_CHANGELIST_GUID },
+		AddedAssetsCache.Array(), FUncontrolledChangelistState::ECheckFlags::All);
 
 	AddedAssetsCache.Empty();
 
@@ -291,7 +449,7 @@ void FUncontrolledChangelistsModule::OnAssetAdded(const FAssetData& AssetData)
 	OnAssetAddedInternal(AssetData, AddedAssetsCache, false);
 }
 
-void FUncontrolledChangelistsModule::OnAssetAddedInternal(const FAssetData& AssetData, TSet<FString>& InAddedAssetsCache, bool bInStartupTask)
+void FUncontrolledChangelistsModule::OnAssetAddedInternal(const FAssetData& AssetData, TSet<FString>& InAddedAssetsCache, bool bInDiscoveryTask)
 {
 	if (AssetData.HasAnyPackageFlags(PKG_Cooked))
 	{
@@ -304,8 +462,8 @@ void FUncontrolledChangelistsModule::OnAssetAddedInternal(const FAssetData& Asse
 		return;
 	}
 
-	// No need to check for existence when running startup task
-	if (!bInStartupTask)
+	// No need to check for existence when running discovery task
+	if (!bInDiscoveryTask)
 	{
 		if (FPackageName::IsTempPackage(PackagePath.GetPackageName()))
 		{
@@ -328,6 +486,12 @@ void FUncontrolledChangelistsModule::OnAssetAddedInternal(const FAssetData& Asse
 	FString Fullpath = FPaths::ConvertRelativePathToFull(LocalFullPath);
 
 	if (Fullpath.IsEmpty())
+	{
+		return;
+	}
+
+	// No need for path check when running discovery task, as it's handled by the ARFilter used by the task
+	if (!bInDiscoveryTask && !DoesFilePassCustomProjectFilter(Fullpath))
 	{
 		return;
 	}
@@ -422,7 +586,7 @@ bool FUncontrolledChangelistsModule::OnRevert(const TArray<FString>& InFilenames
 	return bSuccess;
 }
 
-void FUncontrolledChangelistsModule::OnObjectPreSaved(UObject* InObject, const FObjectPreSaveContext& InPreSaveContext)
+void FUncontrolledChangelistsModule::OnObjectPreSaved(UObject* InObject, FObjectPreSaveContext InPreSaveContext)
 {
 	if (!IsEnabled())
 	{
@@ -468,14 +632,17 @@ void FUncontrolledChangelistsModule::MoveFilesToUncontrolledChangelist(const TAr
 	}
 
 	TArray<FString> Filenames;
-	Algo::Transform(InControlledFileStates, Filenames, [](const FSourceControlStateRef& State) { return State->GetFilename(); });
+	if (InControlledFileStates.Num() > 0)
+	{
+		Algo::Transform(InControlledFileStates, Filenames, [](const FSourceControlStateRef& State) { return State->GetFilename(); });
 
-	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
-	TSharedRef<FRevert, ESPMode::ThreadSafe> RevertOperation = ISourceControlOperation::Create<FRevert>();
+		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+		TSharedRef<FRevert, ESPMode::ThreadSafe> RevertOperation = ISourceControlOperation::Create<FRevert>();
 
-	// Revert controlled files
-	RevertOperation->SetSoftRevert(true);
-	SourceControlProvider.Execute(RevertOperation, Filenames);
+		// Revert controlled files
+		RevertOperation->SetSoftRevert(true);
+		SourceControlProvider.Execute(RevertOperation, Filenames);
+	}
 
 	// Removes selected Uncontrolled Files from their Uncontrolled Changelists
 	for (const auto& Pair : UncontrolledChangelistsStateCache)
@@ -520,8 +687,11 @@ void FUncontrolledChangelistsModule::MoveFilesToUncontrolledChangelist(const TAr
 	RevertOperation->SetSoftRevert(true);
 	SourceControlProvider.Execute(RevertOperation, Filenames);
 
+	// Remove files from any existing UncontrolledChangelist
+	bHasStateChanged = RemoveFromUncontrolledChangelist(Filenames);
+
 	// Add all files to their UncontrolledChangelist
-	bHasStateChanged = (*ChangelistState)->AddFiles(Filenames, FUncontrolledChangelistState::ECheckFlags::None);
+	bHasStateChanged |= (*ChangelistState)->AddFiles(Filenames, FUncontrolledChangelistState::ECheckFlags::None);
 
 	if (bHasStateChanged)
 	{
@@ -614,15 +784,30 @@ void FUncontrolledChangelistsModule::MoveFilesToControlledChangelist(const TArra
 	}
 }
 
-TOptional<FUncontrolledChangelist> FUncontrolledChangelistsModule::CreateUncontrolledChangelist(const FText& InDescription)
+TOptional<FUncontrolledChangelist> FUncontrolledChangelistsModule::CreateUncontrolledChangelist(const FText& InDescription, const TOptional<FUncontrolledChangelist>& InUncontrolledChangelist)
 {
 	if (!IsEnabled())
 	{
 		return TOptional<FUncontrolledChangelist>();
 	}
 
+	if (InUncontrolledChangelist)
+	{
+		if (InUncontrolledChangelist->IsDefault())
+		{
+			UE_LOG(LogSourceControl, Error, TEXT("Cannot use CreateUncontrolledChangelist with the Default Uncontrolled Changelist."));
+			return TOptional<FUncontrolledChangelist>();
+		}
+
+		if (FUncontrolledChangelistStateRef* UncontrolledChangelistState = UncontrolledChangelistsStateCache.Find(*InUncontrolledChangelist))
+		{
+			(*UncontrolledChangelistState)->SetDescription(InDescription);
+			return *InUncontrolledChangelist;
+		}
+	}
+	
 	// Default constructor will generate a new GUID.
-	FUncontrolledChangelist NewUncontrolledChangelist;
+	FUncontrolledChangelist NewUncontrolledChangelist = InUncontrolledChangelist ? *InUncontrolledChangelist : FUncontrolledChangelist();
 	UncontrolledChangelistsStateCache.Emplace(NewUncontrolledChangelist, MakeShared<FUncontrolledChangelistState>(NewUncontrolledChangelist, InDescription));
 
 	OnStateChanged();
@@ -698,18 +883,115 @@ void FUncontrolledChangelistsModule::OnStateChanged()
 
 void FUncontrolledChangelistsModule::OnEndFrame()
 {
-	if (StartupTask && StartupTask->IsDone())
+	bool bStateChanged = false;
+
+	if (!IsEngineExitRequested())
 	{
-		AddedAssetsCache.Append(StartupTask->GetTask().GetAddedAssetsCache());
-		StartupTask = nullptr;
+		if (const bool bIsEnabledThisFrame = IsEnabled();
+			bIsEnabledThisFrame != bWasEnabledLastFrame)
+		{
+			if (bWasEnabledLastFrame)
+			{
+				OnDisabled();
+			}
+			else
+			{
+				OnEnabled();
+			}
+			bWasEnabledLastFrame = bIsEnabledThisFrame;
+			bStateChanged = true;
+		}
+
+		if (bPendingReloadState)
+		{
+			ReloadState();
+			check(!bPendingReloadState); // Should be cleared ReloadState
+			bStateChanged = true;
+		}
+	}
+
+	if (DiscoverAssetsTask && DiscoverAssetsTask->IsDone())
+	{
+		AddedAssetsCache.Append(DiscoverAssetsTask->GetTask().GetAddedAssetsCache());
+		DiscoverAssetsTask.Reset();
 	}
 
 	if (bIsStateDirty)
 	{
-		OnUncontrolledChangelistModuleChanged.Broadcast();
+		bStateChanged = true;
 		SaveState();
-		bIsStateDirty = false;
+		check(!bIsStateDirty); // Should be cleared SaveState
 	}
+
+	if (bStateChanged)
+	{
+		OnUncontrolledChangelistModuleChanged.Broadcast();
+	}
+}
+
+void FUncontrolledChangelistsModule::StartAssetDiscovery()
+{
+	checkf(!DiscoverAssetsTask, TEXT("StartAssetDiscovery while another task was still running! Call StopAssetDiscovery first!"));
+	checkf(!InitialScanEvent, TEXT("StartAssetDiscovery called while the asset registry scan was still happening!"));
+
+	FARFilter AssetFilter;
+	if (HasCustomProjectFilter())
+	{
+		checkf(LoadedCustomProjects.Num() > 0, TEXT("HasCustomProjectFilter logic is incompatible with StartAssetDiscovery!"));
+
+		FNameBuilder ProjectContentPackagePath;
+		for (const FSourceControlProjectInfo& Project : LoadedCustomProjects)
+		{
+			for (const FString& ProjectContentDirectory : Project.ContentDirectories)
+			{
+				if (FPackageName::TryConvertFilenameToLongPackageName(ProjectContentDirectory, ProjectContentPackagePath))
+				{
+					AssetFilter.PackagePaths.Add(FName(ProjectContentPackagePath));
+				}
+			}
+		}
+		AssetFilter.bRecursivePaths = true;
+
+		// If AssetFilter.PackagePaths is empty then it means the current set of custom projects haven't mounted their content yet, 
+		// and so there would be nothing to find. We bail here as passing an empty filter would discover everything rather than nothing.
+		if (AssetFilter.PackagePaths.IsEmpty())
+		{
+			UE_LOG(LogSourceControl, Log, TEXT("Uncontrolled asset discovery was skipped due to having no custom project content paths"));
+			return;
+		}
+	}
+
+	DiscoverAssetsTask = MakePimpl<FAsyncTask<FUncontrolledChangelistsDiscoverAssetsTask>>(this, MoveTemp(AssetFilter));
+	DiscoverAssetsTask->StartBackgroundTask();
+}
+
+void FUncontrolledChangelistsModule::StopAssetDiscovery()
+{
+	if (DiscoverAssetsTask.IsValid())
+	{
+		if (DiscoverAssetsTask->Cancel())
+		{
+			UE_LOG(LogSourceControl, Log, TEXT("Uncontrolled asset discovery was cancelled by request"));
+		}
+		else if (!DiscoverAssetsTask->IsDone())
+		{
+			const double StartTime = FPlatformTime::Seconds();
+			bStopAssetDiscoveryRequested = true;
+
+			UE_LOG(LogSourceControl, Log, TEXT("Waiting on uncontrolled asset discovery to stop..."));
+			DiscoverAssetsTask->EnsureCompletion();
+			UE_LOG(LogSourceControl, Log, TEXT("Uncontrolled asset discovery stopped after stalling for %.1f(s)"), FPlatformTime::Seconds() - StartTime);
+
+			bStopAssetDiscoveryRequested = false;
+		}
+
+		DiscoverAssetsTask.Reset();
+	}
+}
+
+bool FUncontrolledChangelistsModule::IsStopAssetDiscoveryRequested() const
+{
+	return bStopAssetDiscoveryRequested;
 }
 
 void FUncontrolledChangelistsModule::CleanAssetsCaches()
@@ -722,14 +1004,32 @@ void FUncontrolledChangelistsModule::CleanAssetsCaches()
 	}
 }
 
-bool FUncontrolledChangelistsModule::AddFilesToDefaultUncontrolledChangelist(const TArray<FString>& InFilenames, const FUncontrolledChangelistState::ECheckFlags InCheckFlags)
+bool FUncontrolledChangelistsModule::AddFilesToUncontrolledChangelist(const FUncontrolledChangelist& InUncontrolledChangelist, const TArray<FString>& InFilenames, const FUncontrolledChangelistState::ECheckFlags InCheckFlags)
 {
 	bool bHasStateChanged = false;
 
-	FUncontrolledChangelistStateRef UncontrolledChangelistState = GetDefaultUncontrolledChangelistState();
+	if (FUncontrolledChangelistStatePtr UncontrolledChangelistState = GetUncontrolledChangelistState(InUncontrolledChangelist))
+	{
+		// Try to add files, they will be added only if they pass the required checks
+		bHasStateChanged = UncontrolledChangelistState->AddFiles(InFilenames, InCheckFlags);
+	}
 
-	// Try to add files, they will be added only if they pass the required checks
-	bHasStateChanged = UncontrolledChangelistState->AddFiles(InFilenames, InCheckFlags);
+	if (bHasStateChanged)
+	{
+		OnStateChanged();
+	}
+
+	return bHasStateChanged;
+}
+
+bool FUncontrolledChangelistsModule::RemoveFilesFromUncontrolledChangelist(const FUncontrolledChangelist& InUncontrolledChangelist, const TArray<FString>& InFilenames)
+{
+	bool bHasStateChanged = false;
+
+	if (FUncontrolledChangelistStatePtr UncontrolledChangelistState = GetUncontrolledChangelistState(InUncontrolledChangelist))
+	{
+		bHasStateChanged = UncontrolledChangelistState->RemoveFiles(InFilenames);
+	}
 
 	if (bHasStateChanged)
 	{
@@ -741,107 +1041,225 @@ bool FUncontrolledChangelistsModule::AddFilesToDefaultUncontrolledChangelist(con
 
 FUncontrolledChangelistStateRef FUncontrolledChangelistsModule::GetDefaultUncontrolledChangelistState()
 {
-	FUncontrolledChangelist DefaultUncontrolledChangelist(FUncontrolledChangelist::DEFAULT_UNCONTROLLED_CHANGELIST_GUID);
-	FUncontrolledChangelistStateRef* DefaultUncontrolledChangelistState = UncontrolledChangelistsStateCache.Find(DefaultUncontrolledChangelist);
+	return GetUncontrolledChangelistState(FUncontrolledChangelist{ FUncontrolledChangelist::DEFAULT_UNCONTROLLED_CHANGELIST_GUID }).ToSharedRef();
+}
 
-	if (DefaultUncontrolledChangelistState != nullptr)
+FUncontrolledChangelistStatePtr FUncontrolledChangelistsModule::GetUncontrolledChangelistState(const FUncontrolledChangelist& InUncontrolledChangelist)
+{
+	FUncontrolledChangelistStateRef* UncontrolledChangelistState = UncontrolledChangelistsStateCache.Find(InUncontrolledChangelist);
+
+	if (UncontrolledChangelistState != nullptr)
 	{
-		return *DefaultUncontrolledChangelistState;
+		return *UncontrolledChangelistState;
 	}
 
-	return UncontrolledChangelistsStateCache.Emplace(MoveTemp(DefaultUncontrolledChangelist), MakeShared<FUncontrolledChangelistState>(DefaultUncontrolledChangelist, FUncontrolledChangelistState::DEFAULT_UNCONTROLLED_CHANGELIST_DESCRIPTION));
+	if (InUncontrolledChangelist.IsDefault())
+	{
+		return UncontrolledChangelistsStateCache.Emplace(InUncontrolledChangelist, MakeShared<FUncontrolledChangelistState>(InUncontrolledChangelist, FUncontrolledChangelistState::DEFAULT_UNCONTROLLED_CHANGELIST_DESCRIPTION));
+	}
+
+	return nullptr;
+}
+
+bool FUncontrolledChangelistsModule::HasCustomProjectFilter() const
+{
+	// Note: If these rules change then you'll also need to update the filtering logic in StartAssetDiscovery
+	return LoadedCustomProjects.Num() > 0;
+}
+
+bool FUncontrolledChangelistsModule::DoesFilePassCustomProjectFilter(const FString& InFilename) const
+{
+	if (HasCustomProjectFilter())
+	{
+		for (const FSourceControlProjectInfo& Project : LoadedCustomProjects)
+		{
+			if (DoesFilePassCustomProjectFilter(InFilename, Project))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	return true;
+}
+
+bool FUncontrolledChangelistsModule::DoesFilePassCustomProjectFilter(const FString& InFilename, const FSourceControlProjectInfo& Project)
+{
+	return FPaths::IsUnderDirectory(InFilename, Project.ProjectDirectory);
 }
 
 void FUncontrolledChangelistsModule::SaveState()
 {
 	SanitizeState();
 
-	TSharedPtr<FJsonObject> RootObject = MakeShareable(new FJsonObject);
-	TArray<TSharedPtr<FJsonValue>> UncontrolledChangelistsArray;
-
-	RootObject->SetNumberField(VERSION_NAME, VERSION_NUMBER);
-
-	for (const auto& Pair : UncontrolledChangelistsStateCache)
+	auto SaveStateImpl = [this](const FString& PersistentFilePath, const TFunction<bool(const FString&)>& FilenameFilter)
 	{
-		const FUncontrolledChangelist& UncontrolledChangelist = Pair.Key;
-		FUncontrolledChangelistStateRef UncontrolledChangelistState = Pair.Value;
-		TSharedPtr<FJsonObject> UncontrolledChangelistObject = MakeShareable(new FJsonObject);
+		TSharedPtr<FJsonObject> RootObject = MakeShareable(new FJsonObject);
+		RootObject->SetNumberField(VERSION_NAME, VERSION_NUMBER);
 
-		UncontrolledChangelist.Serialize(UncontrolledChangelistObject.ToSharedRef());
-		UncontrolledChangelistState->Serialize(UncontrolledChangelistObject.ToSharedRef());
+		TArray<TSharedPtr<FJsonValue>> UncontrolledChangelistsArray;
+		for (const auto& Pair : UncontrolledChangelistsStateCache)
+		{
+			const FUncontrolledChangelist& UncontrolledChangelist = Pair.Key;
+			FUncontrolledChangelistStateRef UncontrolledChangelistState = Pair.Value;
+			TSharedPtr<FJsonObject> UncontrolledChangelistObject = MakeShareable(new FJsonObject);
 
-		UncontrolledChangelistsArray.Add(MakeShareable(new FJsonValueObject(UncontrolledChangelistObject)));
+			UncontrolledChangelist.Serialize(UncontrolledChangelistObject.ToSharedRef());
+			UncontrolledChangelistState->Serialize(UncontrolledChangelistObject.ToSharedRef(), FilenameFilter);
+
+			UncontrolledChangelistsArray.Add(MakeShareable(new FJsonValueObject(UncontrolledChangelistObject)));
+		}
+		RootObject->SetArrayField(CHANGELISTS_NAME, UncontrolledChangelistsArray);
+
+		using FStringWriter = TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>;
+		using FStringWriterFactory = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>;
+
+		FString RootObjectStr;
+		TSharedRef<FStringWriter> Writer = FStringWriterFactory::Create(&RootObjectStr);
+		FJsonSerializer::Serialize(RootObject.ToSharedRef(), Writer);
+
+		if (FFileHelper::SaveStringToFile(RootObjectStr, *PersistentFilePath))
+		{
+			UE_LOG(LogSourceControl, Display, TEXT("Uncontrolled Changelist persistency file saved %s"), *PersistentFilePath);
+		}
+	};
+
+	if (LoadedCustomProjects.Num() > 0)
+	{
+		// One JSON file per-project
+		for (const FSourceControlProjectInfo& Project : LoadedCustomProjects)
+		{
+			const FString ProjectName = FPaths::GetCleanFilename(Project.ProjectDirectory); // TODO: Add ProjectName to FSourceControlProjectInfo?
+			SaveStateImpl(GetPersistentFilePath(ProjectName), [&Project](const FString& Filename)
+			{
+				return DoesFilePassCustomProjectFilter(Filename, Project);
+			});
+		}
+	}
+	else
+	{
+		// One JSON file for the whole UE project
+		SaveStateImpl(GetPersistentFilePath(FString()), nullptr);
 	}
 
-	RootObject->SetArrayField(CHANGELISTS_NAME, UncontrolledChangelistsArray);
-
-	using FStringWriter = TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>;
-	using FStringWriterFactory = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>;
-
-	FString RootObjectStr;
-	TSharedRef<FStringWriter> Writer = FStringWriterFactory::Create(&RootObjectStr);
-	FJsonSerializer::Serialize(RootObject.ToSharedRef(), Writer);
-
-	FFileHelper::SaveStringToFile(RootObjectStr, *GetPersistentFilePath());
+	bIsStateDirty = false;
 }
 
 void FUncontrolledChangelistsModule::LoadState()
 {
-	FString ImportJsonString;
-	TSharedPtr<FJsonObject> RootObject;
-	uint32 VersionNumber = 0;
-	const TArray<TSharedPtr<FJsonValue>>* UncontrolledChangelistsArray = nullptr;
-
-	if (!FFileHelper::LoadFileToString(ImportJsonString, *GetPersistentFilePath()))
+	auto LoadStateImpl = [this](const FString& PersistentFilePath)
 	{
-		return;
-	}
-
-	TSharedRef<TJsonReader<>> JsonReader = TJsonReaderFactory<>::Create(ImportJsonString);
-
-	if (!FJsonSerializer::Deserialize(JsonReader, RootObject))
-	{
-		UE_LOG(LogSourceControl, Error, TEXT("Cannot deserialize RootObject."));
-		return;
-	}
-
-	if (!RootObject->TryGetNumberField(VERSION_NAME, VersionNumber))
-	{
-		UE_LOG(LogSourceControl, Error, TEXT("Cannot get field %s."), VERSION_NAME);
-		return;
-	}
-
-	if (VersionNumber > VERSION_NUMBER)
-	{
-		UE_LOG(LogSourceControl, Error, TEXT("Version number is invalid (file: %u, current: %u)."), VersionNumber, VERSION_NUMBER);
-		return;
-	}
-
-	if (!RootObject->TryGetArrayField(CHANGELISTS_NAME, UncontrolledChangelistsArray))
-	{
-		UE_LOG(LogSourceControl, Error, TEXT("Cannot get field %s."), CHANGELISTS_NAME);
-		return;
-	}
-
-	for (const TSharedPtr<FJsonValue>& JsonValue : *UncontrolledChangelistsArray)
-	{
-		FUncontrolledChangelist TempKey;
-		TSharedRef<FJsonObject> JsonObject = JsonValue->AsObject().ToSharedRef();
-
-		if (!TempKey.Deserialize(JsonObject))
+		FString ImportJsonString;
+		if (!FFileHelper::LoadFileToString(ImportJsonString, *PersistentFilePath))
 		{
-			UE_LOG(LogSourceControl, Error, TEXT("Cannot deserialize FUncontrolledChangelist."));
-			continue;
+			return;
 		}
 
-		FUncontrolledChangelistsStateCache::ValueType& UncontrolledChangelistState = UncontrolledChangelistsStateCache.FindOrAdd(MoveTemp(TempKey), MakeShared<FUncontrolledChangelistState>(TempKey));
+		TSharedRef<TJsonReader<>> JsonReader = TJsonReaderFactory<>::Create(ImportJsonString);
 
-		UncontrolledChangelistState->Deserialize(JsonObject);
+		TSharedPtr<FJsonObject> RootObject;
+		if (!FJsonSerializer::Deserialize(JsonReader, RootObject))
+		{
+			UE_LOG(LogSourceControl, Error, TEXT("Cannot deserialize RootObject."));
+			return;
+		}
+
+		uint32 VersionNumber = 0;
+		if (!RootObject->TryGetNumberField(VERSION_NAME, VersionNumber))
+		{
+			UE_LOG(LogSourceControl, Error, TEXT("Cannot get field %s."), VERSION_NAME);
+			return;
+		}
+
+		if (VersionNumber > VERSION_NUMBER)
+		{
+			UE_LOG(LogSourceControl, Error, TEXT("Version number is invalid (file: %u, current: %u)."), VersionNumber, VERSION_NUMBER);
+			return;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* UncontrolledChangelistsArray = nullptr;
+		if (!RootObject->TryGetArrayField(CHANGELISTS_NAME, UncontrolledChangelistsArray))
+		{
+			UE_LOG(LogSourceControl, Error, TEXT("Cannot get field %s."), CHANGELISTS_NAME);
+			return;
+		}
+
+		for (const TSharedPtr<FJsonValue>& JsonValue : *UncontrolledChangelistsArray)
+		{
+			FUncontrolledChangelist TempKey;
+			TSharedRef<FJsonObject> JsonObject = JsonValue->AsObject().ToSharedRef();
+
+			if (!TempKey.Deserialize(JsonObject))
+			{
+				UE_LOG(LogSourceControl, Error, TEXT("Cannot deserialize FUncontrolledChangelist."));
+				continue;
+			}
+
+			FUncontrolledChangelistsStateCache::ValueType& UncontrolledChangelistState = UncontrolledChangelistsStateCache.FindOrAdd(MoveTemp(TempKey), MakeShared<FUncontrolledChangelistState>(TempKey));
+
+			UncontrolledChangelistState->Deserialize(JsonObject);
+		}
+
+		UE_LOG(LogSourceControl, Display, TEXT("Uncontrolled Changelist persistency file loaded %s"), *PersistentFilePath);
+	};
+
+	LoadedCustomProjects = ISourceControlModule::Get().GetCustomProjects();
+	if (LoadedCustomProjects.Num() > 0)
+	{
+		// One JSON file per-project
+		for (const FSourceControlProjectInfo& Project : LoadedCustomProjects)
+		{
+			const FString ProjectName = FPaths::GetCleanFilename(Project.ProjectDirectory); // TODO: Add ProjectName to FSourceControlProjectInfo?
+			LoadStateImpl(GetPersistentFilePath(ProjectName));
+		}
+	}
+	else
+	{
+		// One JSON file for the whole UE project
+		LoadStateImpl(GetPersistentFilePath(FString()));
 	}
 
 	SanitizeState();
+}
 
-	UE_LOG(LogSourceControl, Display, TEXT("Uncontrolled Changelist persistency file loaded %s"), *GetPersistentFilePath());
+void FUncontrolledChangelistsModule::RequestReloadState()
+{
+	bPendingReloadState = true;
+}
+
+void FUncontrolledChangelistsModule::ReloadState()
+{
+	// If the list of projects hasn't actually changed then we can skip this reload
+	if (TArray<FSourceControlProjectInfo> NewCustomProjects = ISourceControlModule::Get().GetCustomProjects();
+		NewCustomProjects == LoadedCustomProjects)
+	{
+		bPendingReloadState = false;
+		return;
+	}
+
+	if (bIsStateDirty)
+	{
+		SaveState();
+		check(!bIsStateDirty); // Should be cleared SaveState
+	}
+
+	// Clear the assets pending reconcile, as we will rebuild that list against the new project roots
+	StopAssetDiscovery();
+	AddedAssetsCache.Reset();
+
+	// Clear any current uncontrolled changelist state, as we will load that from the new project JSON files
+	UncontrolledChangelistsStateCache.Reset();
+	GetDefaultUncontrolledChangelistState();
+
+	LoadState();
+
+	if (!InitialScanEvent)
+	{
+		StartAssetDiscovery();
+	}
+
+	bPendingReloadState = false;
 }
 
 void FUncontrolledChangelistsModule::SanitizeState()
@@ -888,37 +1306,10 @@ void FUncontrolledChangelistsModule::SanitizeState()
 	}
 }
 
-FString FUncontrolledChangelistsModule::GetPersistentFilePath() const
+FString FUncontrolledChangelistsModule::GetPersistentFilePath(const FString& SubProjectName) const
 {
-	return FPaths::ProjectSavedDir() + TEXT("SourceControl/UncontrolledChangelists.json");
-}
-
-FString FUncontrolledChangelistsModule::GetUObjectPackageFullpath(const UObject* InObject) const
-{
-	FString Fullpath = TEXT("");
-
-	if (InObject == nullptr)
-	{
-		return Fullpath;
-	}
-
-	const UPackage* Package = InObject->GetPackage();
-
-	if (Package == nullptr)
-	{
-		return Fullpath;
-	}
-
-	const FString LocalFullPath(Package->GetLoadedPath().GetLocalFullPath());
-
-	if (LocalFullPath.IsEmpty())
-	{
-		return Fullpath;
-	}
-
-	Fullpath = FPaths::ConvertRelativePathToFull(LocalFullPath);
-
-	return Fullpath;
+	const FString Filename = SubProjectName.IsEmpty() ? TEXT("UncontrolledChangelists.json") : FString::Printf(TEXT("UncontrolledChangelists_%s.json"), *SubProjectName);
+	return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SourceControl"), Filename);
 }
 
 IMPLEMENT_MODULE(FUncontrolledChangelistsModule, UncontrolledChangelists);

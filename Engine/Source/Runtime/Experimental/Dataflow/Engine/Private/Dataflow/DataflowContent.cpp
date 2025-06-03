@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Dataflow/DataflowContent.h"
+#include "Dataflow/DataflowInstance.h"
 #include "Dataflow/DataflowObjectInterface.h"
 #include "Dataflow/DataflowObject.h"
 #include "Animation/AnimSingleNodeInstance.h"
@@ -13,7 +14,7 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowContent)
 
-bool bDataflowEnableContextCaching = true;
+bool bDataflowEnableContextCaching = false;
 FAutoConsoleVariableRef CVARDataflowEnableContextCaching(TEXT("p.Dataflow.Editor.ContextCaching"), bDataflowEnableContextCaching,
 	TEXT("Allow the Dataflow editor to crate and use a pre-evaluated graph when the dataflow editor is re-opened.[def:true]"));
 
@@ -48,7 +49,7 @@ namespace UE::DataflowContextHelpers
 		{
 			bool bValidKey = false;
 
-			if (TUniquePtr<FContextCacheElementBase>* Data = Context->GetBaseData(Key))
+			if (const TUniquePtr<FContextCacheElementBase>* Data = Context->GetBaseData(Key))
 			{
 				if ((*Data) && !(*Data)->GetProperty())
 				{
@@ -102,7 +103,7 @@ namespace UE::DataflowContextHelpers
 		for (FContextCacheKey Key : Keys)
 		{
 			bool bValidKey = false;
-			if (TUniquePtr<FContextCacheElementBase>* Data = Context->GetBaseData(Key))
+			if (const TUniquePtr<FContextCacheElementBase>* Data = Context->GetBaseData(Key))
 			{
 				if (!(*Data)) return false;
 				if (!(*Data)->GetProperty()) return false;
@@ -140,7 +141,7 @@ namespace UE::DataflowContextHelpers
 		TSet<FContextCacheKey> Keys; Context->GetKeys(Keys);
 		for (FContextCacheKey Key : Keys)
 		{
-			if (TUniquePtr<FContextCacheElementBase>* Data = Context->GetBaseData(Key))
+			if (const TUniquePtr<FContextCacheElementBase>* Data = Context->GetBaseData(Key))
 			{
 				if (*Data)
 				{
@@ -159,18 +160,6 @@ namespace UE::DataflowContextHelpers
 		return true;
 	}
 
-	UDataflow* GetDataflowAssetFrom(UObject* InObject)
-	{
-		if (UClass* Class = InObject->GetClass())
-		{
-			if (FProperty* Property = Class->FindPropertyByName(FName("DataflowAsset")))
-			{
-				return *Property->ContainerPtrToValuePtr<UDataflow*>(InObject);
-			}
-		}
-		return nullptr;
-	}
-
 	/*
 	* CreateNewDataflowContent
 	*
@@ -182,7 +171,7 @@ namespace UE::DataflowContextHelpers
 		bool bNeedsNewAsset = true;
 		TObjectPtr<UObject> Asset = nullptr;
 
-		UDataflow* DataflowAsset = GetDataflowAssetFrom(ContentOwner);
+		UDataflow* DataflowAsset = UE::Dataflow::InstanceUtils::GetDataflowAssetFromObject(ContentOwner);
 		if (bDataflowEnableContextCaching)
 		{
 			UClass* DataflowClass = T::StaticClass();

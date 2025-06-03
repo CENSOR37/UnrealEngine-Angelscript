@@ -9,6 +9,8 @@
 #include "ClothingSystemRuntimeTypes.h"
 #include "Dataflow/Interfaces/DataflowPhysicsSolver.h"
 
+#define UE_API CHAOSCLOTHASSETENGINE_API
+
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
 namespace Dataflow = UE::Dataflow;
 #else
@@ -41,11 +43,11 @@ namespace UE::Chaos::ClothAsset
 	 * Cloth simulation proxy.
 	 * Class used to share data between the cloth simulation and the cloth component.
 	 */
-	class CHAOSCLOTHASSETENGINE_API FClothSimulationProxy : public FDataflowPhysicsSolverProxy
+	class FClothSimulationProxy : public FDataflowPhysicsSolverProxy
 	{
 	public:
-		explicit FClothSimulationProxy(const UChaosClothComponent& InClothComponent);
-		~FClothSimulationProxy();
+		UE_API explicit FClothSimulationProxy(const UChaosClothComponent& InClothComponent);
+		UE_API ~FClothSimulationProxy();
 
 		FClothSimulationProxy() = delete;  // This object cannot be created without a valid reference to a parent UChaosClothComponent 
 		FClothSimulationProxy(const FClothSimulationProxy&) = delete;  // Disable the copy as there must be a single unique proxy per component
@@ -53,31 +55,43 @@ namespace UE::Chaos::ClothAsset
 		FClothSimulationProxy& operator=(const FClothSimulationProxy&) = delete;
 		FClothSimulationProxy& operator=(FClothSimulationProxy&&) = delete;
 
+		UE_API virtual void PostConstructor();
+
 		/** Start the simulation if it isn't paused or suspended and return true, or simply update the existing simulation data and return false otherwise. */
-		bool Tick_GameThread(float DeltaTime);
+		UE_API bool Tick_GameThread(float DeltaTime);
 
 		/** Wait for the parallel task to complete if one was running, and update the simulation data. */
-		void CompleteParallelSimulation_GameThread();
+		UE_API void CompleteParallelSimulation_GameThread();
 
-		/** write simulation data back onto GT after the simulation is done */
-		void PostSimulate_GameThread() {WriteSimulationData();}
-		
-		/** setup simulation data from GT before the simulation starts */
-        bool PreSimulate_GameThread(float DeltaTime);
+		/** Returns true if a parallel simulation task has been launched and the simulation data has not been updated, i.e., CompleteParallelSimulation_GameThread will do something. */
+		bool IsParallelSimulationTaskValid() const
+		{
+			return IsValidRef(ParallelTask);
+		}
+
+		/** Prepare the proxy before the simulation is setup. For specialized usage when not calling Tick_GameThread. 
+		 * @param bForceWaitForInitialization will ignore the value of p.ChaosClothAsset.WaitForAsyncClothInitialization and force waiting for any in flight initialization, guaranteeing successful preprocessing..*/
+		UE_API void PreProcess_GameThread(float DeltaTime, bool bForceWaitForInitialization = false);
+		/** Prepare the simulation data. For specialized usage when not calling Tick_GameThread. */
+        UE_API bool PreSimulate_GameThread(float DeltaTime);
+		/** Write data back onto the game thread once the simulation is done. For specialized usage when not calling Tick_GameThread. */
+		UE_API void PostSimulate_GameThread();
+		/** Post setup, required for when the simulation didn't run. For specialized usage when not calling Tick_GameThread. */
+		UE_API void PostProcess_GameThread();
 
 		/**
 		 * Return a map of all simulation data as used by the skeletal rendering code.
 		 * The map key is the rendering section's cloth index as set in FSkelMeshRenderSection::CorrespondClothAssetIndex,
 		 * which is 0 for the entire cloth component since all of its sections share the same simulation data.
 		 */
-		const TMap<int32, FClothSimulData>& GetCurrentSimulationData_AnyThread() const;
+		UE_API const TMap<int32, FClothSimulData>& GetCurrentSimulationData_AnyThread() const;
 
-		FBoxSphereBounds CalculateBounds_AnyThread() const;
+		UE_API FBoxSphereBounds CalculateBounds_AnyThread() const;
 
 		UE_DEPRECATED(5.5, "Use GetClothVisualization instead.")
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		const ::Chaos::FClothVisualization* GetVisualization() const { return Visualization.Get(); }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		const ::Chaos::FClothVisualizationNoGC* GetClothVisualization() const;
 
 		int32 GetNumCloths() const { return NumCloths; }
@@ -89,22 +103,41 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		float GetLinearSolveError() const { return LastLinearSolveError; }
 		float GetSimulationTime() const { return SimulationTime; }
 		bool IsTeleported() const { return bIsTeleported; }
+		UE_DEPRECATED(5.6, "CacheData is reset after the context is updated, making this method unreliable.")
 		bool HasCacheData() const { return CacheData.IsValid(); }
 
 	protected:
-		void Tick();
-		void WriteSimulationData();
-		bool SetupSimulationData(float DeltaTime);
-		void InitializeConfigs();
-		void FillSimulationContext(float DeltaTime, bool bIsInitialization = false);
+		UE_API void PostConstructorInternal(bool bAsyncInitialization);
+		UE_API void Tick();
+		UE_API void WriteSimulationData();
+		UE_DEPRECATED(5.6, "Use PreProcess_GameThread, PreSimulate_GameThread, PostSimulate_GameThread, and PostProcess_GameThread instead.")
+		UE_API bool SetupSimulationData(float DeltaTime);
+		UE_API void InitializeConfigs();
+
+		UE_DEPRECATED(5.6, "This method will be made private. Use PreProcess_Internal instead.")
+		UE_API void FillSimulationContext(float DeltaTime, bool bIsInitialization = false);
+
+		UE_API void PreProcess_Internal(float DeltaTime);
 
 	private:
-		bool ShouldEnableSolver(bool bSolverCurrentlyEnabled) const;
-		void UpdateClothLODs();
+
+		// Begin proxy initialization. Can't be done in parallel.
+		UE_API void BeginInitialization_GameThread();
+		// Thread-safe part of Initialization.
+		UE_API void ExecuteInitialization();
+		// Wait for any in-flight initialization.
+		UE_API void WaitForParallelInitialization_GameThread();
+		// Wait for any in-flight initialization and complete the initialization process. Can't be done in parallel.
+		UE_API void CompleteInitialization_GameThread();
+
+		UE_API bool ShouldEnableSolver(bool bSolverCurrentlyEnabled) const;
+		UE_API void UpdateClothLODs();
 
 		// Begin FDataflowPhysicsSolverProxy overrides
-		virtual void AdvanceSolverDatas(const float DeltaTime) override {Tick();}
-		virtual void PreSolveProxy(const float DeltaTime);
+		virtual void AdvanceSolverDatas(const float DeltaTime) override
+		{
+			Tick();
+		}
 		// End FDataflowPhysicsSolverProxy overrides
 
 		// Internal physics thread object
@@ -112,6 +145,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		// Reference for the cloth parallel task, to detect whether or not a simulation is running
 		FGraphEventRef ParallelTask;
+
+		// Reference for the cloth async initialization parallel task, to detect whether or not initialization is not complete.
+		FGraphEventRef ParallelInitializationTask;
 
 		// Simulation data written back to the component after the simulation has taken place
 		TMap<int32, FClothSimulData> CurrentSimulationData;
@@ -126,7 +162,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		TUniquePtr<FCollisionSourcesProxy> CollisionSourcesProxy;
 
 		// The cloth simulation model used to create this simulation, ownership might get transferred to this proxy if it changes during the simulation
-		TSharedPtr<const FChaosClothSimulationModel> ClothSimulationModel;
+		TArray<TSharedPtr<const FChaosClothSimulationModel>> ClothSimulationModels;
 
 		// Simulation objects
 		TUniquePtr<::Chaos::FClothingSimulationSolver> Solver;
@@ -166,6 +202,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		// Cached value of the MaxPhysicsDeltaTime setting for the life of this proxy
 		const float MaxDeltaTime;
+
+		// Whether the proxy has been running the simulation, for internal use only
+		bool bIsSimulating;
+
+		// Whether the proxy has finished initialization, for internal use only
+		bool bIsInitialized = false;
+
+		// Whether the proxy was initialized when Tick_GameThread/PreProcess_GameThread was called, for internal use only
+		bool bIsPreProcessed = false;
 	};
 
 #if !defined(CHAOS_TRANSFORM_CLOTH_SIMUL_DATA_ISPC_ENABLED_DEFAULT)
@@ -179,3 +224,5 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	extern bool bTransformClothSimulData_ISPC_Enabled;
 #endif
 }
+
+#undef UE_API

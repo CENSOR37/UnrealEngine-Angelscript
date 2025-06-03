@@ -2,16 +2,20 @@
 
 #pragma once
 
+#include "Containers/StringView.h"
 #include "IO/IoDispatcherBackend.h"
 #include "Templates/UniquePtr.h"
 
-class IIasCache;
 struct FAnalyticsEventAttribute;
 
 namespace UE::IoStore
 {
 
 class FOnDemandIoStore;
+class FOnDemandHttpThread;
+class IAnalyticsRecording;
+class IIasCache;
+struct FOnDemandStreamingCacheUsage;
 
 struct FDistributedEndpointUrl
 {
@@ -48,6 +52,25 @@ struct FOnDemandEndpointConfig
 	{
 		return (DistributionUrl.Len() > 0 || ServiceUrls.Num() > 0) && TocPath.Len() > 0;
 	}
+
+	bool RequiresTls() const
+	{
+		auto IsHttps = [](FStringView Url) -> bool { return Url.StartsWith(TEXTVIEW("https"), ESearchCase::IgnoreCase); };
+
+		if (IsHttps(DistributionUrl) || IsHttps(FallbackUrl))
+		{
+			return true;
+		}
+		for (const FString& Url : ServiceUrls)
+		{
+			if (IsHttps(Url))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
 };
 
 class IOnDemandIoDispatcherBackend
@@ -57,15 +80,16 @@ public:
 	virtual ~IOnDemandIoDispatcherBackend() = default;
 
 	virtual void SetBulkOptionalEnabled(bool bInEnabled) = 0;
-	virtual void SetEnabled(bool bInEnabled) = 0;
-	virtual bool IsEnabled() const = 0;
 	virtual void AbandonCache() = 0;
 	virtual void ReportAnalytics(TArray<FAnalyticsEventAttribute>& OutAnalyticsArray) const = 0;
+	virtual TUniquePtr<IAnalyticsRecording> StartAnalyticsRecording() const = 0;
+	virtual FOnDemandStreamingCacheUsage GetCacheUsage() const = 0;
 };
 
 TSharedPtr<IOnDemandIoDispatcherBackend> MakeOnDemandIoDispatcherBackend(
 	const FOnDemandEndpointConfig& Config,
 	FOnDemandIoStore& IoStore,
+	FOnDemandHttpThread& HttpClient,
 	TUniquePtr<IIasCache>&& Cache);
 
 } // namespace UE::IoStore

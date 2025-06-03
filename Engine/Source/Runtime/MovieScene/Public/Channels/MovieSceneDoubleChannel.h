@@ -31,6 +31,7 @@
 
 class FArchive;
 struct FPropertyTag;
+struct FMovieSceneDoubleValue;
 template<typename> struct TMovieSceneCurveChannelImpl;
 template <typename T> struct TIsPODType;
 
@@ -38,6 +39,7 @@ namespace UE::MovieScene
 {
 	enum class EInverseEvaluateFlags : uint8;
 	struct FPiecewiseCurve;
+	MOVIESCENE_API void OnRemapChannelKeyTime(const FMovieSceneChannel* Channel, const IRetimingInterface& Retimer, FFrameNumber PreviousTime, FFrameNumber CurrentTime, FMovieSceneDoubleValue& InOutValue);
 }
 namespace UE::MovieScene::Interpolation
 {
@@ -60,8 +62,8 @@ struct FMovieSceneDoubleValue
 	{}
 
 	bool Serialize(FArchive& Ar);
-	bool operator==(const FMovieSceneDoubleValue& Other) const;
-	bool operator!=(const FMovieSceneDoubleValue& Other) const;
+	MOVIESCENE_API bool operator==(const FMovieSceneDoubleValue& Other) const;
+	MOVIESCENE_API bool operator!=(const FMovieSceneDoubleValue& Other) const;
 	friend FArchive& operator<<(FArchive& Ar, FMovieSceneDoubleValue& P)
 	{
 		P.Serialize(Ar);
@@ -136,7 +138,7 @@ struct FMovieSceneDoubleChannel : public FMovieSceneChannel
 #endif
 	{}
 
-	UE::MovieScene::FPiecewiseCurve AsPiecewiseCurve() const;
+	MOVIESCENE_API UE::MovieScene::FPiecewiseCurve AsPiecewiseCurve(bool bWithPreAndPostInfinityExtrap = true) const;
 
 	/**
 	 * Access a mutable interface for this channel's data
@@ -259,7 +261,7 @@ public:
 	MOVIESCENE_API virtual void DuplicateKeys(TArrayView<const FKeyHandle> InHandles, TArrayView<FKeyHandle> OutNewHandles) override;
 	MOVIESCENE_API virtual void DeleteKeys(TArrayView<const FKeyHandle> InHandles) override;
 	MOVIESCENE_API virtual void DeleteKeysFrom(FFrameNumber InTime, bool bDeleteKeysBefore) override;
-	MOVIESCENE_API virtual void ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate) override;
+	MOVIESCENE_API virtual void RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer) override;
 	MOVIESCENE_API virtual TRange<FFrameNumber> ComputeEffectiveRange() const override;
 	MOVIESCENE_API virtual int32 GetNumKeys() const override;
 	MOVIESCENE_API virtual void Reset() override;
@@ -353,6 +355,8 @@ public:
 	* @param InValues Values to add
 	*/
 	MOVIESCENE_API void AddKeys(const TArray<FFrameNumber>& InTimes, const TArray<FMovieSceneDoubleValue>& InValues);
+
+	MOVIESCENE_API void UpdateOrAddKeys(const TArrayView<const FFrameNumber> InTimes, const TArrayView<FMovieSceneDoubleValue> InValues);
 
 #if WITH_EDITORONLY_DATA
 	/* Get whether to show this curve in the UI */
@@ -450,4 +454,7 @@ MOVIESCENE_API bool ValueExistsAtTime(const FMovieSceneDoubleChannel* InChannel,
 MOVIESCENE_API bool ValueExistsAtTime(const FMovieSceneDoubleChannel* InChannel, FFrameNumber InFrameNumber, float Value);
 MOVIESCENE_API void AssignValue(FMovieSceneDoubleChannel* InChannel, FKeyHandle InKeyHandle, double InValue);
 MOVIESCENE_API void AssignValue(FMovieSceneDoubleChannel* InChannel, FKeyHandle InKeyHandle, float InValue);
+MOVIESCENE_API void InvertValue(double& InOutValue);
+MOVIESCENE_API void InvertValue(float& InOutValue);
+
 

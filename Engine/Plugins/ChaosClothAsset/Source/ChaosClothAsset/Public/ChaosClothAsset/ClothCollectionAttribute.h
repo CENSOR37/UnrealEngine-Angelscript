@@ -66,6 +66,7 @@ namespace UE::Chaos::ClothAsset
 
 		// Sim Vertices 3D Group
 		inline const FName SimPosition3D(TEXT("SimPosition3D"));
+		inline const FName PreResizedSimPosition3D(TEXT("PreResizedSimPosition3D"));
 		inline const FName SimNormal(TEXT("SimNormal"));
 		inline const FName SimBoneIndices(TEXT("SimBoneIndices"));
 		inline const FName SimBoneWeights(TEXT("SimBoneWeights"));
@@ -73,6 +74,17 @@ namespace UE::Chaos::ClothAsset
 		inline const FName TetherReferenceLength(TEXT("TetherReferenceLength"));
 		inline const FName SimVertex2DLookup(TEXT("SimVertex2DLookup"));
 		inline const FName SeamStitchLookup(TEXT("SeamStitchLookup"));
+		inline const FName SimCustomResizingBlend(TEXT("SimCustomResizingBlend"));
+
+		// Sim Morph Targets Group
+		inline const FName SimMorphTargetName(TEXT("SimMorphTargetName"));
+		inline const FName SimMorphTargetVerticesStart(TEXT("SimMorphTargetVerticesStart"));
+		inline const FName SimMorphTargetVerticesEnd(TEXT("SimMorphTargetVerticesEnd"));
+
+		// Sim Morph Target Vertices Group
+		inline const FName SimMorphTargetPositionDelta(TEXT("SimMorphTargetPositionDelta"));
+		inline const FName SimMorphTargetTangentZDelta(TEXT("SimMorphTargetTangentZDelta"));
+		inline const FName SimMorphTargetSimVertex3DIndex(TEXT("SimMorphTargetSimVertex3DIndex"));
 
 		// Render Faces Group
 		inline const FName RenderIndices(TEXT("RenderIndices"));
@@ -92,5 +104,10 @@ namespace UE::Chaos::ClothAsset
 		inline const FName RenderDeformerSimIndices3D(TEXT("RenderDeformerSimIndices3D"));
 		inline const FName RenderDeformerWeight(TEXT("RenderDeformerWeight"));
 		inline const FName RenderDeformerSkinningBlend(TEXT("RenderDeformerSkinningBlend"));
+		inline const FName RenderCustomResizingBlend(TEXT("RenderCustomResizingBlend"));
+
+		// Custom Resizing Regions Group
+		inline const FName CustomResizingRegionSet(TEXT("CustomResizingRegionSet"));
+		inline const FName CustomResizingRegionType(TEXT("CustomResizingRegionType"));
 	}
 }  // End namespace UE::Chaos::ClothAsset

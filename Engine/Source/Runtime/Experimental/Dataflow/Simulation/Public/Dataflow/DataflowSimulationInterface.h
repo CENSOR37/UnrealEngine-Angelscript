@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -8,13 +8,15 @@
 
 #include "DataflowSimulationInterface.generated.h"
 
+#define UE_API DATAFLOWSIMULATION_API
+
 struct FDataflowSimulationProxy;
 
 /**
  * Dataflow simulation asset (should be in the interface children)
  */
 USTRUCT(BlueprintType)
-struct DATAFLOWSIMULATION_API FDataflowSimulationAsset
+struct FDataflowSimulationAsset
 {
 	GENERATED_BODY()
 
@@ -27,8 +29,8 @@ struct DATAFLOWSIMULATION_API FDataflowSimulationAsset
 	TSet<FString> SimulationGroups;
 };
 
-UINTERFACE()
-class DATAFLOWSIMULATION_API UDataflowSimulationInterface : public UInterface
+UINTERFACE(MinimalAPI)
+class UDataflowSimulationInterface : public UInterface
 {
 	GENERATED_BODY()
 };
@@ -36,7 +38,7 @@ class DATAFLOWSIMULATION_API UDataflowSimulationInterface : public UInterface
 /**
  * Dataflow simulation interface to send/receive datas (GT <-> PT)
  */
-class DATAFLOWSIMULATION_API IDataflowSimulationInterface
+class IDataflowSimulationInterface
 {
 	GENERATED_BODY()
 	
@@ -73,6 +75,9 @@ public:
 	/** Read data received from the simulation proxy */
 	virtual void ReadFromSimulation(const float DeltaTime, const bool bAsyncTask) {};
 
+	/** Read restart data (positions) from simulation proxy */
+	virtual void ReadRestartData() {};
+
 	/** Postprocess data after simulation */
 	virtual void PostProcessSimulation(const float DeltaTime) {};
 	
@@ -80,11 +85,13 @@ public:
     virtual FString GetSimulationType() const {return TEXT("");};
 
 	/** Register simulation interface solver to manager */
-	void RegisterManagerInterface(const TObjectPtr<UWorld>& SimulationWorld);
+	UE_API void RegisterManagerInterface(const TObjectPtr<UWorld>& SimulationWorld);
 
 	/** Unregister simulation interface from the manager */
-	void UnregisterManagerInterface(const TObjectPtr<UWorld>& SimulationWorld) const;
+	UE_API void UnregisterManagerInterface(const TObjectPtr<UWorld>& SimulationWorld) const;
 
 	/** Check if the interface has been registered to the manager */
-	bool IsInterfaceRegistered(const TObjectPtr<UWorld>& SimulationWorld) const;
+	UE_API bool IsInterfaceRegistered(const TObjectPtr<UWorld>& SimulationWorld) const;
 };
+
+#undef UE_API

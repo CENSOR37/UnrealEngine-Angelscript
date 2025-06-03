@@ -64,6 +64,12 @@ public:
 	DECLARE_DELEGATE_RetVal_TwoParams(bool, FModifiedFilesHandler, const TArray<FString>&, const FString&); /*bool ModifiedFileHander(ModifiedFiles, ChangeDescription) */
 	UNREALED_API void SetModifiedFilesHandler(const FModifiedFilesHandler& ModifiedFilesHandler);
 
+	/**
+	 * Overridable method for derived classes to add additional world to be process by world builder
+	 * This is called after `RunInternal` is executed.
+	 */
+	UNREALED_API virtual bool ShouldProcessAdditionalWorlds(UWorld* InWorld, TArray<FString>& OutPackageNames) const { return false; }
+
 protected:
 	/**
 	 * Overridable method for derived classes to perform operations when world builder process starts.
@@ -133,9 +139,9 @@ protected:
 		return Args;
 	}
 
-	UE_DEPRECATED(5.3, "Please use OnFilesModified")
+	UE_DEPRECATED(5.3, "Use OnFilesModified() instead")
 	UNREALED_API bool AutoSubmitFiles(const TArray<FString>& InModifiedFiles, const FString& InChangelistDescription) const;
-	UE_DEPRECATED(5.3, "Please use OnPackagesModified")
+	UE_DEPRECATED(5.3, "Use OnPackagesModified() instead")
 	UNREALED_API bool AutoSubmitPackages(const TArray<UPackage*>& InModifiedPackages, const FString& InChangelistDescription) const;
 
 	UNREALED_API virtual UWorld::InitializationValues GetWorldInitializationValues() const;
@@ -143,13 +149,26 @@ protected:
 	UE_DEPRECATED(5.3, "You must override the version that takes a World parameter")
 	virtual bool PreWorldInitialization(FPackageSourceControlHelper& PackageHelper) final { return true; }
 
+	bool IsForceIncludedDataLayer(const UDataLayerInstance* InDataLayerInstance) const;
+	bool IsForceExcludedDataLayer(const UDataLayerInstance* InDataLayerInstance) const;
+
 	int32 IterativeCellSize = 102400;
 	int32 IterativeCellOverlapSize = 0;
 	FBox  IterativeWorldBounds;
 
+	UE_DEPRECATED(5.6, "Data layers to include must now be specified using IncludedDataLayers")
 	TSet<FName> DataLayerShortNames;
+	UE_DEPRECATED(5.6, "Data layers to exclude must now be specified using ExcludedDataLayers")
 	TSet<FName> ExcludedDataLayerShortNames;
+
+	TSet<TObjectPtr<UDataLayerAsset>> IncludedDataLayers;
+	TSet<TObjectPtr<UDataLayerAsset>> ExcludedDataLayers;
+
 	bool bLoadNonDynamicDataLayers = true;
+	bool bIncludeInitiallyActivatedRuntimeDataLayers = false;
+	bool bExcludeNonInitiallyActivatedRuntimeDataLayers = false;
+
+	UE_DEPRECATED(5.6, "This has been renamed to bExcludeNonInitiallyActivatedRuntimeDataLayers")
 	bool bLoadInitiallyActiveDataLayers = true;
 
 	FModifiedFilesHandler ModifiedFilesHandler;

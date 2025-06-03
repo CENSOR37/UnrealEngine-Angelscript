@@ -41,11 +41,6 @@ void UGrassInstancedStaticMeshComponent::BuildTreeAnyThread(
 	OutSortedInstances = MoveTemp(Builder.Result->SortedInstances);
 }
 
-void UGrassInstancedStaticMeshComponent::AcceptPrebuiltTree(TArray<FInstancedStaticMeshInstanceData>& InInstanceData, TArray<FClusterNode>& InClusterTree, int32 InOcclusionLayerNumNodes, int32 InNumBuiltRenderInstances)
-{
-	check(false);
-}
-
 void UGrassInstancedStaticMeshComponent::AcceptPrebuiltTree(TArray<FClusterNode>& InClusterTree, int32 InOcclusionLayerNumNodes, int32 InNumBuiltRenderInstances, FStaticMeshInstanceData* InSharedInstanceBufferData)
 {
 	checkSlow(IsInGameThread());
@@ -93,6 +88,16 @@ void UGrassInstancedStaticMeshComponent::AcceptPrebuiltTree(TArray<FClusterNode>
 	PrimitiveInstanceDataManager.MarkForRebuildFromLegacy(MoveTemp(BuiltInstanceData), InstanceReorderTable, TArray<TRefCountPtr<HHitProxy>>());
 
 	MarkRenderStateDirty();
+}
+
+void UGrassInstancedStaticMeshComponent::BuildTree()
+{
+	// Grass instances managed externally and handled in AcceptPrebuiltTree()
+}
+
+void UGrassInstancedStaticMeshComponent::BuildTreeAsync()
+{
+	// Grass instances managed externally and handled in AcceptPrebuiltTree()
 }
 
 void UGrassInstancedStaticMeshComponent::BuildComponentInstanceData(ERHIFeatureLevel::Type FeatureLevel, FInstanceUpdateComponentDesc& OutData)

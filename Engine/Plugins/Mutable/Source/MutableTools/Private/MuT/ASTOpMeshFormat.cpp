@@ -19,6 +19,9 @@
 #include "MuT/ASTOpMeshMorph.h"
 #include "MuT/ASTOpMeshAddTags.h"
 #include "MuT/ASTOpMeshApplyPose.h"
+#include "MuT/ASTOpMeshApplyLayout.h"
+#include "MuT/ASTOpMeshMerge.h"
+#include "MuT/ASTOpMeshSetSkeleton.h"
 #include "MuT/ASTOpSwitch.h"
 
 #include "GPUSkinPublicDefs.h"
@@ -84,22 +87,22 @@ void ASTOpMeshFormat::Link( FProgram& program, FLinkerOptions* )
     // Already linked?
     if (!linkedAddress)
     {
-        OP::MeshFormatArgs args;
-        FMemory::Memzero( &args, sizeof(args) );
+        OP::MeshFormatArgs Args;
+		FMemory::Memzero(Args);
 
-		args.Flags = Flags;
+		Args.Flags = Flags;
 		if (bOptimizeBuffers)
 		{
-			args.Flags = args.Flags | OP::MeshFormatArgs::OptimizeBuffers;
+			Args.Flags = Args.Flags | OP::MeshFormatArgs::OptimizeBuffers;
 		}
 
-		if (Source) args.source = Source->linkedAddress;
-		if (Format) args.format = Format->linkedAddress;
+		if (Source) Args.source = Source->linkedAddress;
+		if (Format) Args.format = Format->linkedAddress;
 
-        linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-        program.m_opAddress.Add((uint32)program.m_byteCode.Num());
-        AppendCode(program.m_byteCode,OP_TYPE::ME_FORMAT);
-        AppendCode(program.m_byteCode,args);
+        linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
+        program.OpAddress.Add((uint32)program.ByteCode.Num());
+        AppendCode(program.ByteCode,EOpType::ME_FORMAT);
+        AppendCode(program.ByteCode,Args);
     }
 
 }
@@ -128,15 +131,15 @@ FSourceDataDescriptor ASTOpMeshFormat::GetSourceDataDescriptor(FGetSourceDataDes
 //---------------------------------------------------------------------------------------------
 mu::Ptr<ASTOp> Sink_MeshFormatAST::Apply(const ASTOpMeshFormat* root)
 {
-	m_root = root;
+	Root = root;
 
 	OldToNew.Reset();
 
-	m_initialSource = m_root->Source.child();
-	mu::Ptr<ASTOp> newSource = Visit(m_initialSource, m_root);
+	InitialSource = Root->Source.child();
+	mu::Ptr<ASTOp> newSource = Visit(InitialSource, Root);
 
 	// If there is any change, it is the new root.
-	if (newSource != m_initialSource)
+	if (newSource != InitialSource)
 	{
 		return newSource;
 	}
@@ -147,16 +150,16 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Apply(const ASTOpMeshFormat* root)
 
 namespace
 {
-	mu::Ptr<const Mesh> FindBaseMeshConstant(mu::Ptr<ASTOp> at)
+	TSharedPtr<const FMesh> FindBaseMeshConstant(mu::Ptr<ASTOp> at)
 	{
-		mu::Ptr<const Mesh> res;
+		TSharedPtr<const FMesh> res;
 
 		switch (at->GetOpType())
 		{
-		case OP_TYPE::ME_CONSTANT:
+		case EOpType::ME_CONSTANT:
 		{
 			const ASTOpConstantResource* typed = static_cast<const ASTOpConstantResource*>(at.get());
-			res = static_cast<const Mesh*>(typed->GetValue().get());
+			res = StaticCastSharedPtr<const FMesh>(typed->GetValue());
 			break;
 		}
 
@@ -171,7 +174,7 @@ namespace
 
 
 	// Make a mesh format suitable to morph a particular other format.
-	Ptr<Mesh> MakeMorphTargetFormat(Ptr<const Mesh> pTargetFormat)
+	TSharedPtr<FMesh> MakeMorphTargetFormat(TSharedPtr<const FMesh> pTargetFormat)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(MakeMorphTargetFormat);
 
@@ -211,7 +214,7 @@ namespace
 		}
 
 
-		MeshPtr pTargetMorphFormat = new Mesh;
+		TSharedPtr<FMesh> pTargetMorphFormat = MakeShared<FMesh>();
 		pTargetMorphFormat->GetVertexBuffers().SetBufferCount(1);
 
 		pTargetMorphFormat->GetVertexBuffers().SetBuffer(0, offset,
@@ -225,7 +228,7 @@ namespace
 		return pTargetMorphFormat;
 	}
 
-    Ptr<const Mesh> EnsureFormatHasSkinningBuffers(Ptr<const Mesh>& FormatMesh)
+    TSharedPtr<const FMesh> EnsureFormatHasSkinningBuffers(TSharedPtr<const FMesh>& FormatMesh)
     {
         const FMeshBufferSet& FormatMeshVertexBuffers = FormatMesh->GetVertexBuffers();
     
@@ -233,7 +236,7 @@ namespace
         int32 SourceSkinningChannelIndex = -1;
 
         // Assume bone indices implies it also has weights.
-        FormatMeshVertexBuffers.FindChannel(MBS_BONEINDICES, 0, &SourceSkinningBufferIndex, &SourceSkinningChannelIndex);		
+        FormatMeshVertexBuffers.FindChannel(EMeshBufferSemantic::BoneIndices, 0, &SourceSkinningBufferIndex, &SourceSkinningChannelIndex);
 
         bool bSourceHasSkinningData = SourceSkinningBufferIndex != -1;
 			
@@ -242,21 +245,21 @@ namespace
             return FormatMesh;
         }
 
-        Ptr<Mesh> NewMesh = FormatMesh->Clone();
+		TSharedPtr<FMesh> NewMesh = FormatMesh->Clone();
         FMeshBufferSet& MeshBuffers = NewMesh->GetVertexBuffers();
         
         FMeshBuffer& Buffer = MeshBuffers.Buffers.AddDefaulted_GetRef();
 
         FMeshBufferChannel BoneIndices;
-        BoneIndices.Semantic = MBS_BONEINDICES;
-        BoneIndices.Format = MBF_UINT16;
+        BoneIndices.Semantic = EMeshBufferSemantic::BoneIndices;
+        BoneIndices.Format = EMeshBufferFormat::UInt16;
         BoneIndices.SemanticIndex = 0;
         BoneIndices.Offset = 0;
         BoneIndices.ComponentCount = MAX_TOTAL_INFLUENCES;
 
         FMeshBufferChannel BoneWeights;
-        BoneWeights.Semantic = MBS_BONEWEIGHTS;
-        BoneWeights.Format = MBF_NUINT16;
+        BoneWeights.Semantic = EMeshBufferSemantic::BoneWeights;
+        BoneWeights.Format = EMeshBufferFormat::NUInt16;
         BoneWeights.SemanticIndex = 0;
         BoneWeights.Offset = MAX_TOTAL_INFLUENCES*2;
         BoneWeights.ComponentCount = MAX_TOTAL_INFLUENCES;
@@ -274,7 +277,10 @@ namespace
 
 mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMeshFormat* currentFormatOp)
 {
-	if (!at) return nullptr;
+	if (!at)
+	{
+		return nullptr;
+	}
 
 	// Already visited?
 	const Ptr<ASTOp>* Cached = OldToNew.Find({ at,currentFormatOp });
@@ -287,23 +293,23 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 	switch (at->GetOpType())
 	{
 
-	case OP_TYPE::ME_APPLYLAYOUT:
+	case EOpType::ME_APPLYLAYOUT:
 	{
-		auto newOp = mu::Clone<ASTOpFixed>(at);
-		newOp->SetChild(newOp->op.args.MeshApplyLayout.mesh, Visit(newOp->children[newOp->op.args.MeshApplyLayout.mesh].child(), currentFormatOp));
-		newAt = newOp;
+		Ptr<ASTOpMeshApplyLayout> NewOp = mu::Clone<ASTOpMeshApplyLayout>(at);
+		NewOp->Mesh = Visit(NewOp->Mesh.child(), currentFormatOp);
+		newAt = NewOp;
 		break;
 	}
 
-	case OP_TYPE::ME_SETSKELETON:
+	case EOpType::ME_SETSKELETON:
 	{
-		auto newOp = mu::Clone<ASTOpFixed>(at);
-		newOp->SetChild(newOp->op.args.MeshSetSkeleton.source, Visit(newOp->children[newOp->op.args.MeshSetSkeleton.source].child(), currentFormatOp));
-		newAt = newOp;
+		Ptr<ASTOpMeshSetSkeleton> NewOp = mu::Clone<ASTOpMeshSetSkeleton>(at);
+		NewOp->Source = Visit(NewOp->Source.child(), currentFormatOp);
+		newAt = NewOp;
 		break;
 	}
 
-	case OP_TYPE::ME_ADDTAGS:
+	case EOpType::ME_ADDTAGS:
 	{
 		Ptr<ASTOpMeshAddTags> newOp = mu::Clone<ASTOpMeshAddTags>(at);
 		newOp->Source = Visit(newOp->Source.child(), currentFormatOp);
@@ -311,15 +317,15 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 		break;
 	}
 
-	case OP_TYPE::ME_CLIPMORPHPLANE:
+	case EOpType::ME_CLIPMORPHPLANE:
 	{
 		Ptr<ASTOpMeshClipMorphPlane> newOp = mu::Clone<ASTOpMeshClipMorphPlane>(at);
-		newOp->source = Visit(newOp->source.child(), currentFormatOp);
+		newOp->Source = Visit(newOp->Source.child(), currentFormatOp);
 		newAt = newOp;
 		break;
 	}
 
-	case OP_TYPE::ME_TRANSFORMWITHMESH:
+	case EOpType::ME_TRANSFORMWITHMESH:
 	{
 		Ptr<ASTOpMeshTransformWithBoundingMesh> NewOp = mu::Clone<ASTOpMeshTransformWithBoundingMesh>(at);
 		NewOp->source = Visit(NewOp->source.child(), currentFormatOp);
@@ -331,18 +337,18 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 		break;
 	}
 
-	case OP_TYPE::ME_MORPH:
+	case EOpType::ME_MORPH:
 	{
 		// Move the format down the base of the morph
 		Ptr<ASTOpMeshMorph> NewOp = mu::Clone<ASTOpMeshMorph>(at);
 		NewOp->Base = Visit(NewOp->Base.child(), currentFormatOp);
 
 		// Reformat the morph targets to match the new format.
-		Ptr<const Mesh> pTargetFormat = FindBaseMeshConstant(currentFormatOp->Format.child());
-		Ptr<const Mesh> pTargetMorphFormat = MakeMorphTargetFormat(pTargetFormat);
+		TSharedPtr<const FMesh> pTargetFormat = FindBaseMeshConstant(currentFormatOp->Format.child());
+		TSharedPtr<const FMesh> pTargetMorphFormat = MakeMorphTargetFormat(pTargetFormat);
 
 		mu::Ptr<ASTOpConstantResource> NewFormatConstant = new ASTOpConstantResource();
-		NewFormatConstant->Type = OP_TYPE::ME_CONSTANT;
+		NewFormatConstant->Type = EOpType::ME_CONSTANT;
 		NewFormatConstant->SetValue(pTargetMorphFormat, nullptr);
 		NewFormatConstant->SourceDataDescriptor = at->GetSourceDataDescriptor();
 
@@ -359,113 +365,82 @@ mu::Ptr<ASTOp> Sink_MeshFormatAST::Visit(const mu::Ptr<ASTOp>& at, const ASTOpMe
 		break;
 	}
 
-	case OP_TYPE::ME_MERGE:
+	case EOpType::ME_MERGE:
 	{
-		Ptr<ASTOpFixed> newOp = mu::Clone<ASTOpFixed>(at);
-		newOp->SetChild(newOp->op.args.MeshMerge.base, Visit(newOp->children[newOp->op.args.MeshMerge.base].child(), currentFormatOp));
-		newOp->SetChild(newOp->op.args.MeshMerge.added, Visit(newOp->children[newOp->op.args.MeshMerge.added].child(), currentFormatOp));
-		newAt = newOp;
+		Ptr<ASTOpMeshMerge> NewOp = mu::Clone<ASTOpMeshMerge>(at);
+		NewOp->Base = Visit(NewOp->Base.child(), currentFormatOp);
+		NewOp->Added = Visit(NewOp->Added.child(), currentFormatOp);
+		newAt = NewOp;
 		break;
 	}
 
-	case OP_TYPE::ME_APPLYPOSE:
+	case EOpType::ME_APPLYPOSE:
 	{
-		Ptr<const Mesh> TargetFormat = FindBaseMeshConstant(currentFormatOp->Format.child());
+		TSharedPtr<const FMesh> TargetFormat = FindBaseMeshConstant(currentFormatOp->Format.child());
         TargetFormat = EnsureFormatHasSkinningBuffers(TargetFormat);
 
 		Ptr<ASTOpMeshApplyPose> NewOp = mu::Clone<ASTOpMeshApplyPose>(at);
         mu::Ptr<ASTOpMeshFormat> NewFormat = mu::Clone<ASTOpMeshFormat>(currentFormatOp);
         
 		mu::Ptr<ASTOpConstantResource> NewFormatConstant = new ASTOpConstantResource();
-		NewFormatConstant->Type = OP_TYPE::ME_CONSTANT; 
+		NewFormatConstant->Type = EOpType::ME_CONSTANT;
 		NewFormatConstant->SetValue(TargetFormat, nullptr);
 		NewFormatConstant->SourceDataDescriptor = at->GetSourceDataDescriptor();
 	
         NewFormat->Flags = NewFormat->Flags | OP::MeshFormatArgs::OptimizeBuffers;
 
-        //TODO: Optimize, in case no skinning data is found in the format mesh a generic buffer that can represent
+        // TODO: Optimize, in case no skinning data is found in the format mesh a generic buffer that can represent
         // all possible skinning formats is added. This is not optimal, we may want to add a flag to the format op
         // to indicate it should copy the skinning from the base mesh.
         NewFormat->Format = NewFormatConstant;
 
-        NewOp->base = Visit(NewOp->base.child(), NewFormat.get());
+        NewOp->Base = Visit(NewOp->Base.child(), NewFormat.get());
 		
 		newAt = NewOp;
 		break;
 	}
 
-	case OP_TYPE::ME_INTERPOLATE:
+	case EOpType::ME_REMOVEMASK:
 	{
-		// Move the format down the base of the morph
-		Ptr<ASTOpFixed> newOp = mu::Clone<ASTOpFixed>(at);
-		newOp->SetChild(newOp->op.args.MeshInterpolate.base, Visit(newOp->children[newOp->op.args.MeshInterpolate.base].child(), currentFormatOp));
-
-		// Reformat the morph targets to match the new format.
-		Ptr<const Mesh> pTargetFormat = FindBaseMeshConstant(currentFormatOp->Format.child());
-		Ptr<const Mesh> pTargetMorphFormat = MakeMorphTargetFormat(pTargetFormat);
-
-		mu::Ptr<ASTOpConstantResource> TargetMorphFormatOp = new ASTOpConstantResource();
-		TargetMorphFormatOp->Type = OP_TYPE::ME_CONSTANT;
-		TargetMorphFormatOp->SetValue(pTargetMorphFormat, nullptr );
-		TargetMorphFormatOp->SourceDataDescriptor = at->GetSourceDataDescriptor();
-
-		for (int32 t = 0; t < MUTABLE_OP_MAX_INTERPOLATE_COUNT - 1; ++t)
-		{
-			if (newOp->children[newOp->op.args.MeshInterpolate.targets[t]])
-			{
-				mu::Ptr<ASTOpMeshFormat> newFormat = mu::Clone<ASTOpMeshFormat>(currentFormatOp);
-				newFormat->Flags = OP::MeshFormatArgs::Vertex | OP::MeshFormatArgs::IgnoreMissing;
-				newFormat->Format = TargetMorphFormatOp;
-
-				newOp->SetChild(newOp->op.args.MeshInterpolate.targets[t], Visit(newOp->children[newOp->op.args.MeshInterpolate.targets[t]].child(), newFormat.get()));
-			}
-		}
-
-		newAt = newOp;
-		break;
-	}
-
-	case OP_TYPE::ME_REMOVEMASK:
-	{
-		auto newOp = mu::Clone<ASTOpMeshRemoveMask>(at);
+		Ptr<ASTOpMeshRemoveMask> newOp = mu::Clone<ASTOpMeshRemoveMask>(at);
 		newOp->source = Visit(newOp->source.child(), currentFormatOp);
 		newAt = newOp;
 		break;
 	}
 
-	case OP_TYPE::ME_CONDITIONAL:
+	case EOpType::ME_CONDITIONAL:
 	{
-		auto newOp = mu::Clone<ASTOpConditional>(at);
+		Ptr<ASTOpConditional> newOp = mu::Clone<ASTOpConditional>(at);
 		newOp->yes = Visit(newOp->yes.child(), currentFormatOp);
 		newOp->no = Visit(newOp->no.child(), currentFormatOp);
 		newAt = newOp;
 		break;
 	}
 
-	case OP_TYPE::ME_SWITCH:
+	case EOpType::ME_SWITCH:
 	{
-		auto newOp = mu::Clone<ASTOpSwitch>(at);
-		newOp->def = Visit(newOp->def.child(), currentFormatOp);
-		for (auto& c : newOp->cases)
+		Ptr<ASTOpSwitch> newOp = mu::Clone<ASTOpSwitch>(at);
+		newOp->Default = Visit(newOp->Default.child(), currentFormatOp);
+		for (ASTOpSwitch::FCase& c : newOp->Cases)
 		{
-			c.branch = Visit(c.branch.child(), currentFormatOp);
+			c.Branch = Visit(c.Branch.child(), currentFormatOp);
 		}
 		newAt = newOp;
 		break;
 	}
 
-	case OP_TYPE::ME_FORMAT:
+	case EOpType::ME_FORMAT:
 		// TODO: The child format can be removed. 
 		// Unless channels are removed and re-added, which would change their content?
 		break;
 
 
 	// This operation should not be optimized.
-	case OP_TYPE::ME_DIFFERENCE:
+	case EOpType::ME_DIFFERENCE:
 
 	// If we reach here it means the operation type has not bee optimized.
 	default:
-		if (at != m_initialSource)
+		if (at != InitialSource)
 		{
 			mu::Ptr<ASTOpMeshFormat> newOp = mu::Clone<ASTOpMeshFormat>(currentFormatOp);
 			newOp->Source = at;

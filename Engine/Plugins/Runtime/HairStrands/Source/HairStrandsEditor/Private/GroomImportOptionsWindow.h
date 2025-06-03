@@ -15,6 +15,7 @@ class SButton;
 class UGroomImportOptions;
 class UGroomCacheImportOptions;
 class UGroomHairGroupsPreview;
+class UGroomHairGroupsMapping;
 struct FHairGroupInfo;
 
 UENUM()
@@ -33,13 +34,25 @@ enum class EHairDescriptionStatus : uint32
 	PointLimit				= 1u<<10,
 	CurveLimit				= 1u<<11,
 	InvalidPoint			= 1u<<12,
-	Unknown					= 1u<<13,
+	InvalidGroupMapping		= 1u<<13,
+	Unknown					= 1u<<14,
 
-	Warning = CurveLimit | PointLimit | InvalidPoint,
+	Warning = CurveLimit | PointLimit | InvalidPoint | InvalidGroupMapping,
 	Error   = NoCurve | NoGroup | GroomCacheIncompatible | GuidesOnlyIncompatible | GroomCache | GuidesOnly | Unknown,
 	Valid   = GroomValid | GroomCacheCompatible | GuidesOnlyCompatible
 };
 ENUM_CLASS_FLAGS(EHairDescriptionStatus);
+
+struct FGroomImportStatus
+{
+	EHairDescriptionStatus Status;
+	FSoftObjectPath GroomAsset;
+	bool bImportGroomAssetState = false;
+	bool bImportGroomCacheState = false;
+};
+
+FGroomImportStatus GetGroomImportStatus(UGroomHairGroupsPreview* InDescription, UGroomCacheImportOptions* InGroomCacheImportOptions, UGroomHairGroupsMapping* InGroupMapping);
+FText GetGroomImportStatusText(FGroomImportStatus In, bool bAddPrefix);
 
 class SGroomImportOptionsWindow : public SCompoundWidget
 {
@@ -48,17 +61,21 @@ public:
 		: _ImportOptions(nullptr)
 		, _GroomCacheImportOptions(nullptr)
 		, _GroupsPreview(nullptr)
+		, _GroupsMapping(nullptr)
 		, _WidgetWindow()
 		, _FullPath()
 		, _ButtonLabel()
+		, _bShowImportAllButton(false)
 	{}
 
 	SLATE_ARGUMENT(UGroomImportOptions*, ImportOptions)
 	SLATE_ARGUMENT(UGroomCacheImportOptions*, GroomCacheImportOptions)
 	SLATE_ARGUMENT(UGroomHairGroupsPreview*, GroupsPreview)
+	SLATE_ARGUMENT(UGroomHairGroupsMapping*, GroupsMapping)
 	SLATE_ARGUMENT(TSharedPtr<SWindow>, WidgetWindow)
 	SLATE_ARGUMENT(FText, FullPath)
 	SLATE_ARGUMENT(FText, ButtonLabel)
+	SLATE_ARGUMENT(bool, bShowImportAllButton)
 	SLATE_END_ARGS()
 
 public:
@@ -69,16 +86,31 @@ public:
 		UGroomImportOptions* ImportOptions, 
 		UGroomCacheImportOptions* GroomCacheImportOptions, 
 		UGroomHairGroupsPreview* GroupsPreview,
-		const FString& FilePath);
+		UGroomHairGroupsMapping* GroupsMapping,
+		const FString& FilePath,
+		bool bShowImportAllButton);
 
 	static TSharedPtr<SGroomImportOptionsWindow> DisplayRebuildOptions(
 		UGroomImportOptions* ImportOptions,
 		UGroomHairGroupsPreview* GroupsPreview,
+		UGroomHairGroupsMapping* GroupsMapping,
 		const FString& FilePath);
 
 	FReply OnImport()
 	{
 		bShouldImport = true;
+		bShouldImportAll = false;
+		if (WidgetWindow.IsValid())
+		{
+			WidgetWindow.Pin()->RequestDestroyWindow();
+		}
+		return FReply::Handled();
+	}
+
+	FReply OnImportAll()
+	{
+		bShouldImport = true;
+		bShouldImportAll = true;
 		if (WidgetWindow.IsValid())
 		{
 			WidgetWindow.Pin()->RequestDestroyWindow();
@@ -89,6 +121,7 @@ public:
 	FReply OnCancel()
 	{
 		bShouldImport = false;
+		bShouldImportAll = false;
 		if (WidgetWindow.IsValid())
 		{
 			WidgetWindow.Pin()->RequestDestroyWindow();
@@ -111,11 +144,16 @@ public:
 		return bShouldImport;
 	}
 
+	bool ShouldImportAll() const
+	{
+		return bShouldImportAll;
+	}
+
 	SGroomImportOptionsWindow() 
 		: ImportOptions(nullptr)
 		, GroomCacheImportOptions(nullptr)
-		, bShouldImport(false)
 		, GroupsPreview(nullptr)
+		, GroupsMapping(nullptr)
 	{}
 
 private:
@@ -124,12 +162,10 @@ private:
 	void UpdateStatus(UGroomHairGroupsPreview* Description) const;
 	FText GetStatusText() const;
 	FSlateColor GetStatusColor() const;
+	TSharedRef<SWidget> AddImportButtons(FText InMainButtonLabel, bool bShowImportAllButton);
 
 	// Properties that are monitored for changes
-	mutable EHairDescriptionStatus CurrentStatus;
-	mutable FSoftObjectPath GroomAsset;
-	mutable bool bImportGroomAssetState;
-	mutable bool bImportGroomCacheState;
+	mutable FGroomImportStatus ImportStatus;
 
 private:
 	UGroomImportOptions* ImportOptions;
@@ -137,9 +173,12 @@ private:
 	TSharedPtr<class IDetailsView> DetailsView;
 	TSharedPtr<class IDetailsView> GroomCacheDetailsView;
 	TSharedPtr<class IDetailsView> DetailsView2;
+	TSharedPtr<class IDetailsView> DetailsView3;
 	TWeakPtr<SWindow> WidgetWindow;
 	TSharedPtr<SButton> ImportButton;
-	bool bShouldImport;
+	bool bShouldImport = false;
+	bool bShouldImportAll = false;
 public:
 	UGroomHairGroupsPreview* GroupsPreview;
+	UGroomHairGroupsMapping* GroupsMapping;
 };

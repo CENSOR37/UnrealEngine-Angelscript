@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "PropertyHandleImpl.h"
+#include "ClassViewerFilter.h"
 #include "GameFramework/Actor.h"
 #include "Editor.h"
 #include "Presentation/PropertyEditor/PropertyEditor.h"
@@ -39,6 +40,10 @@
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "Internationalization/TextPackageNamespaceUtil.h"
+#include "UObject/NonNullPropertyUtils.h"
+#include "UObject/PropertyPathName.h"
+#include "UObject/PropertyPathFunctions.h"
+#include "UObject/PropertyStateTracking.h"
 
 #define LOCTEXT_NAMESPACE "PropertyHandleImplementation"
 
@@ -65,8 +70,13 @@ FPropertyValueImpl::FPropertyValueImpl( TSharedPtr<FPropertyNode> InPropertyNode
 
 void FPropertyValueImpl::EnumerateObjectsToModify( FPropertyNode* InPropertyNode, const EnumerateObjectsToModifyFuncRef& InObjectsToModifyCallback ) const
 {
-	// Find the parent object node which contains offset addresses for reading a property value on an object
+	// EnumerateObjectsToModify catch the first ComplexNode and iterates on its number of instances to get the property address in memory.
+	// A complex node can be an object node or a struct node (at this time of writing).
+	// If the complex node is an object, we also extract the address of this object.
+	// If the complex node is a struct, we still want to know if it is owned by an object, so we look further up to find the first object node (if it exists).
+	// If it exists, we have a complex struct owned by an object, so we extract the object address.
 	FComplexPropertyNode* ComplexNode = InPropertyNode->FindComplexParent();
+	FObjectPropertyNode* ObjectNode = InPropertyNode->FindObjectItemParent();
 	if (ComplexNode)
 	{
 		const bool bIsStruct = FComplexPropertyNode::EPT_StandaloneStructure == ComplexNode->GetPropertyType();
@@ -78,15 +88,20 @@ void FPropertyValueImpl::EnumerateObjectsToModify( FPropertyNode* InPropertyNode
 			if (bIsStruct)
 			{
 				StructAddress = ComplexNode->GetMemoryOfInstance(Index);
+				if (ObjectNode)
+				{
+					Object = ObjectNode->GetInstanceAsUObject(Index).Get();
+				}
 			}
 			else
 			{
 				Object = ComplexNode->GetInstanceAsUObject(Index).Get();
 				StructAddress = InPropertyNode->GetStartAddressFromObject(Object);
 			}
+
 			uint8* BaseAddress = InPropertyNode->GetValueBaseAddress(StructAddress, InPropertyNode->HasNodeFlags(EPropertyNodeFlags::IsSparseClassData), bIsStruct);
 
-			if (!InObjectsToModifyCallback(FObjectBaseAddress(Object, StructAddress, BaseAddress), Index, NumInstances))
+			if (!InObjectsToModifyCallback(FObjectBaseAddress(Object, StructAddress, BaseAddress, bIsStruct), Index, NumInstances))
 			{
 				break;
 			}
@@ -211,6 +226,21 @@ FString FPropertyValueImpl::GetPropertyValueArray() const
 	return String;
 }
 
+void LogAmbiguousArrayIndexWarning(const FPropertyNode* PropertyNode, const FString& CompetingName)
+{
+	FString LogMessage = TEXT("Found multiple properties in a property change chain with matching names but mismatched indices:\n");
+	for (const FPropertyNode* IterationNode = PropertyNode; (IterationNode != nullptr); IterationNode = IterationNode->GetParentNode())
+	{
+		const FProperty* Property = IterationNode->GetProperty();
+		if (Property->GetName() == CompetingName && IterationNode->GetArrayIndex() != INDEX_NONE)
+		{
+			LogMessage += FString::Format(TEXT(" - '{0}'\n"), { IterationNode->GetPropertyPath()});
+		}
+	}
+	LogMessage += TEXT("This causes ambiguity in the property change notifications!");
+	UE_LOG(LogPropertyNode, Warning, TEXT("%s"), *LogMessage);
+}
+
 
 void FPropertyValueImpl::GenerateArrayIndexMapToObjectNode( TMap<FString,int32>& OutArrayIndexMap, FPropertyNode* PropertyNode )
 {
@@ -222,8 +252,35 @@ void FPropertyValueImpl::GenerateArrayIndexMapToObjectNode( TMap<FString,int32>&
 			FProperty* Property = IterationNode->GetProperty();
 			if (Property)
 			{
-				//since we're starting from the lowest level, we have to take the first entry.  In the case of an array, the entries and the array itself have the same name, except the parent has an array index of -1
-				if (!OutArrayIndexMap.Contains(Property->GetName()))
+				int32 NodeIndex = IterationNode->GetArrayIndex();
+				if (int32* FoundIndex = OutArrayIndexMap.Find(Property->GetName()); FoundIndex)
+				{
+					if (*FoundIndex != INDEX_NONE && NodeIndex != INDEX_NONE && *FoundIndex != NodeIndex)
+					{
+						// TODO: due to the way array indices are stored, if this warning is printed, it's impossible to create a change notification that's resolvable :(
+						// for example, given the following pseudo object:
+						/*
+							struct TestStruct
+							{
+								TArray<int32> MyArray;
+							};
+
+							class TestObject : UObject
+							{
+								TArray<TestStruct> MyArray;
+							};
+						*/
+						// if TestObject.MyArray[0].MyArray[2] is edited, it will be ambiguous whether the key "MyArray" in the ArrayIndexMap is referring to the array in TestObject or the array in TestStruct.
+						// at the moment this code sets ArrayIndexMap["MyArray"] to 2 for this example losing the index of TestObject::MyArray
+						LogAmbiguousArrayIndexWarning(PropertyNode, Property->GetName());
+					}
+
+					if (*FoundIndex == INDEX_NONE)
+					{
+						*FoundIndex = NodeIndex;
+					}
+				}
+				else
 				{
 					OutArrayIndexMap.Add(Property->GetName(), IterationNode->GetArrayIndex());
 				}
@@ -306,6 +363,12 @@ FPropertyAccess::Result FPropertyValueImpl::ImportText( const TArray<FObjectBase
 
 		const bool bTransactable = (Flags & EPropertyValueSetFlags::NotTransactable) == 0;
 		const bool bFinished = ( Flags & EPropertyValueSetFlags::InteractiveChange) == 0;
+
+		EPropertyChangeType::Type ChangeEventFlags = bFinished ? EPropertyChangeType::ValueSet : EPropertyChangeType::Interactive;
+		if (Flags & EPropertyValueSetFlags::ResetToDefault)
+		{
+			ChangeEventFlags = ChangeEventFlags | EPropertyChangeType::ResetToDefault;
+		}
 		
 		// List of top level objects sent to the PropertyChangedEvent
 		TArray<const UObject*> TopLevelObjects;
@@ -323,6 +386,11 @@ FPropertyAccess::Result FPropertyValueImpl::ImportText( const TArray<FObjectBase
 
 			UObject* CurObject = Cur.Object;
 
+			if (CurObject)
+			{
+				TopLevelObjects.Add(CurObject);
+			}
+			
 			const FString& NewValue = InValues[ObjectIndex];
 
 			// Cache the value of the property before modifying it.
@@ -336,7 +404,7 @@ FPropertyAccess::Result FPropertyValueImpl::ImportText( const TArray<FObjectBase
 			FProperty* Property = ParentNode ? ParentNode->GetProperty() : nullptr;
 
 			const bool bIsSparseClassData = InPropertyNode->HasNodeFlags(EPropertyNodeFlags::IsSparseClassData) != 0;
-			const bool bIsStruct = !Cur.Object;
+			const bool bIsStruct = Cur.bIsStruct;
 
 			bool bIsInContainer = false;
 
@@ -459,6 +527,10 @@ FPropertyAccess::Result FPropertyValueImpl::ImportText( const TArray<FObjectBase
 				Property->ExportText_Direct(PreviousContainerValue, Addr, Addr, nullptr, 0);
 			}
 
+			//add on array index so we can tell which entry just changed
+			ArrayIndicesPerObject.Add(TMap<FString,int32>());
+			FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[ObjectIndex], InPropertyNode);
+
 			// Check if we need to call PreEditChange on all objects.
 			// Remove quotes from the original value because FName properties  
 			// are wrapped in quotes before getting here. This causes the 
@@ -483,25 +555,61 @@ FPropertyAccess::Result FPropertyValueImpl::ImportText( const TArray<FObjectBase
 
 				InPropertyNode->NotifyPreChange(NodeProperty, NotifyHook);
 
+				if (PropertyUtilities.IsValid() && !bInteractiveChangeInProgress)
+				{
+					FPropertyChangedEvent StartedChangingPropertiesEvent(NodeProperty, ChangeEventFlags, MakeArrayView(TopLevelObjects));
+					StartedChangingPropertiesEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
+					PropertyUtilities.Pin()->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
+				}
+
 				bInteractiveChangeInProgress = (Flags & EPropertyValueSetFlags::InteractiveChange) != 0;
 			}
 
-			const bool bDidOptionalHaveValueNode = !!(InPropertyNode->GetOptionalValueNode());
+			const bool bWasSetOptional = !!(PropertyEditorHelpers::IsOptionalProperty(*InPropertyNode) && InPropertyNode->GetNumChildNodes());
 
 			// Set the new value.
 			EPropertyPortFlags PortFlags = (Flags & EPropertyValueSetFlags::InstanceObjects) != 0 ? PPF_InstanceSubobjects : PPF_None;
 			FPropertyTextUtilities::TextToPropertyHelper(*NewValue, InPropertyNode, NodeProperty, Cur, PortFlags);
 
+			if (Flags & EPropertyValueSetFlags::ResetToDefault)
+            {
+            	if (CurObject)
+            	{
+            		UObject* Archetype = CurObject->GetArchetype();
+            		if (Archetype)
+            		{
+            			TSharedRef< FPropertyPath > PropertyPath = FPropertyNode::CreatePropertyPath(InPropertyNode->AsShared());
+            			
+            			const TArray<UE::FPropertyPathName> PathNames = PropertyPath->ToPropertyPathName();
+			            
+            			for (int32 i = 0; i < PathNames.Num(); i++)
+            			{
+            				const UE::FPropertyPathName& PathName = PathNames[i];
+			            
+            				const UE::FPropertyValueInContainer ArchetypeValue = UE::TryResolvePropertyPath(PathName, Archetype);
+            				const UE::FPropertyValueInContainer CurrObjValue = UE::TryResolvePropertyPath(PathName, CurObject);
+			            
+            				if (ArchetypeValue && CurrObjValue)
+            				{
+            					bool bWasSet = UE::FInitializedPropertyValueState(ArchetypeValue.Struct, ArchetypeValue.Container).IsSet(ArchetypeValue.Property, ArchetypeValue.ArrayIndex);
+            				 	UE::FInitializedPropertyValueState(CurrObjValue.Struct, CurrObjValue.Container).SetTo(bWasSet, CurrObjValue.Property, CurrObjValue.ArrayIndex);
+            				}
+            				else if (CurrObjValue)
+            				{
+            					UE::FInitializedPropertyValueState(CurrObjValue.Struct, CurrObjValue.Container).Clear(CurrObjValue.Property, CurrObjValue.ArrayIndex);
+            				}
+            			}
+            		}
+            	};
+            }
+
 			// If we are an FOptionalProperty, this check tells us whether we have changed between set/unset and 
-			// thus require a re-draw of our node in the details panel UI which is accomplished by having our parent rebuild us.
-			// 
-			// NOTE: It seems that the property propagation below relies entierly on the FProperty and not the FPropertyNode.
-			// So, we don't worry about updating `InPropertyNode->OptionalValueNode` as we are going to rebuild anyways which will handle this for us.
+			// thus require a re-draw of our node in the details panel UI which is accomplished by requesting a rebuild.
 			if (FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(NodeProperty))
 			{
-				if (ParentNode && bDidOptionalHaveValueNode != OptionalProperty->IsSet(Cur.BaseAddress))
+				if (bWasSetOptional != OptionalProperty->IsSet(Cur.BaseAddress))
 				{
-					ParentNode->RequestRebuildChildren();
+					InPropertyNode->RequestRebuildChildren();
 				}
 			}
 
@@ -517,13 +625,11 @@ FPropertyAccess::Result FPropertyValueImpl::ImportText( const TArray<FObjectBase
 				{
 					// propagate the changes to instances unless the object is using overridable serialization, 
 					// the propagation is done via reinstantiation
-					if (!FOverridableManager::Get().IsEnabled(*CurObject))
+					if (!FOverridableManager::Get().IsEnabled(CurObject))
 					{
 						InPropertyNode->PropagatePropertyChange(CurObject, *NewValue, PreviousContainerValue.IsEmpty() ? PreviousValue : PreviousContainerValue);
 					}
 				}
-
-				TopLevelObjects.Add(CurObject);
 			}
 
 			// If the values before and after setting the property differ, mark the object dirty.
@@ -548,13 +654,9 @@ FPropertyAccess::Result FPropertyValueImpl::ImportText( const TArray<FObjectBase
 					SetHelper.Rehash();
 				}
 			}
-
-			//add on array index so we can tell which entry just changed
-			ArrayIndicesPerObject.Add(TMap<FString,int32>());
-			FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[ObjectIndex], InPropertyNode);
 		}
-
-		FPropertyChangedEvent ChangeEvent(NodeProperty, bFinished ? EPropertyChangeType::ValueSet : EPropertyChangeType::Interactive, MakeArrayView(TopLevelObjects));
+		
+		FPropertyChangedEvent ChangeEvent(NodeProperty, ChangeEventFlags, MakeArrayView(TopLevelObjects));
 		ChangeEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
 
 		// If PreEditChange was called, so should PostEditChange.
@@ -1004,12 +1106,13 @@ void FPropertyValueImpl::ResetToDefault()
 		const bool bUseDisplayName = false;
 		FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "PropertyWindowResetToDefault", "Reset to Default") );
 		TSharedPtr<FPropertyNode>& KeyNode = PropertyNodePin->GetPropertyKeyNode();
+		UE::CoreUObject::FScopedSetNullOnNonNullable ScopedSetNullOnNonNullable(UE::CoreUObject::EAllowSetNullOnNonNullableBehavior::Enabled);
 		if(KeyNode.IsValid())
 		{
 			FPropertyValueImpl(KeyNode, NotifyHook, PropertyUtilities.Pin())
-				.ImportText(KeyNode->GetDefaultValueAsString(bUseDisplayName), EPropertyValueSetFlags::InstanceObjects);
+				.ImportText(KeyNode->GetDefaultValueAsString(bUseDisplayName), EPropertyValueSetFlags::InstanceObjects | EPropertyValueSetFlags::ResetToDefault);
 		}
-		ImportText(PropertyNodePin->GetDefaultValueAsString(bUseDisplayName), EPropertyValueSetFlags::InstanceObjects);
+		ImportText(PropertyNodePin->GetDefaultValueAsString(bUseDisplayName), EPropertyValueSetFlags::InstanceObjects | EPropertyValueSetFlags::ResetToDefault);
 
 		PropertyNodePin->BroadcastPropertyResetToDefault();
 	}
@@ -1090,6 +1193,7 @@ int32 FPropertyValueImpl::AddChild()
 			// If we added a new Map entry we need to rebuild children
 			bool bAddedMapEntry = false;
 
+			TArray< TMap<FString, int32> > PreAddArrayIndicesPerObject;
 			TArray< TMap<FString, int32> > ArrayIndicesPerObject;
 			TArray< TArray< UObject* > > AffectedInstancesPerObject;
 			AffectedInstancesPerObject.SetNum(ReadAddresses.Num());
@@ -1106,22 +1210,31 @@ int32 FPropertyValueImpl::AddChild()
 			FMapProperty* Map = CastField<FMapProperty>(NodeProperty);
 
 			check(Array || Set || Map);
-			
+
 			for ( int32 i = 0 ; i < ReadAddresses.Num() ; ++i )
 			{
 				void* Addr = ReadAddresses.GetAddress(i);
 				if ( Addr )
 				{
 					bHasChanges = true;
-
+					UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
+					
 					if (!FApp::IsGame())
 					{
-						UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
 						if (IsTemplate(Obj))
 						{
 							PropertyNodePin->GatherInstancesAffectedByContainerPropertyChange(Obj, Addr, EPropertyArrayChangeType::Add, AffectedInstancesPerObject[i]);
 						}
 					}
+
+					if (Obj)
+					{
+						TopLevelObjects.Add(Obj);
+					}
+					
+					//add on array index so we can tell which entry just changed
+					PreAddArrayIndicesPerObject.Add(TMap<FString, int32>());
+					FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(PreAddArrayIndicesPerObject[i], PropertyNodePin.Get());
 				}
 			}
 
@@ -1135,6 +1248,13 @@ int32 FPropertyValueImpl::AddChild()
 
 				// send the PreEditChange notification to all selected objects
 				PropertyNodePin->NotifyPreChange(NodeProperty, NotifyHook, AllAffectedInstances);
+				
+				if (PropertyUtilities.IsValid() && !bInteractiveChangeInProgress)
+				{
+					FPropertyChangedEvent StartedChangingPropertiesEvent(NodeProperty, EPropertyChangeType::ArrayAdd, MakeArrayView(TopLevelObjects));
+					StartedChangingPropertiesEvent.SetArrayIndexPerObject(PreAddArrayIndicesPerObject);
+					PropertyUtilities.Pin()->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
+				}
 
 				for (int32 i = 0 ; i < ReadAddresses.Num() ; ++i )
 				{
@@ -1166,9 +1286,20 @@ int32 FPropertyValueImpl::AddChild()
 							NewItemOuter = const_cast<UObject*>(InstanceFromIDO);
 						}
 
+						// Ensure that we propagate the appropriate flags to new instances below, and include the archetype flag if the outer is a template.
+						EObjectFlags MaskedOuterFlags = RF_NoFlags;
+						if (NewItemOuter)
+						{
+							MaskedOuterFlags = NewItemOuter->GetMaskedFlags(RF_PropagateToSubObjects);
+							if (NewItemOuter->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+							{
+								MaskedOuterFlags |= RF_ArchetypeObject;
+							}
+						}
+
 						if (Array)
 						{
-							Array->PerformOperationWithSetter(Obj, Addr, [NewItemOuter, Array, &Index, &ReturnLogicalIndex](void* DirectAddress)
+							Array->PerformOperationWithSetter(Obj, Addr, [NewItemOuter, Array, &Index, &ReturnLogicalIndex, MaskedOuterFlags](void* DirectAddress)
 							{								
 								FScriptArrayHelper	ArrayHelper(Array, DirectAddress);
 								Index = ArrayHelper.AddValue();
@@ -1178,14 +1309,14 @@ int32 FPropertyValueImpl::AddChild()
 								FObjectProperty* InnerObjectProperty = CastField<FObjectProperty>(Array->Inner);
 								if (InnerObjectProperty && InnerObjectProperty->HasAnyPropertyFlags(CPF_NonNullable) && !InnerObjectProperty->PropertyClass->HasAnyClassFlags(CLASS_Abstract))
 								{
-									UObject* NewItem = NewObject<UObject>(NewItemOuter, InnerObjectProperty->PropertyClass);
+									UObject* NewItem = NewObject<UObject>(NewItemOuter, InnerObjectProperty->PropertyClass, NAME_None, MaskedOuterFlags);
 									InnerObjectProperty->SetObjectPropertyValue(ArrayHelper.GetRawPtr(Index), NewItem);
 								}
 							});
 						}
 						else if (Set)
 						{
-							Set->PerformOperationWithSetter(Obj, Addr, [NewItemOuter, Set, &Index, &ReturnLogicalIndex](void* DirectAddress)
+							Set->PerformOperationWithSetter(Obj, Addr, [NewItemOuter, Set, &Index, &ReturnLogicalIndex, MaskedOuterFlags](void* DirectAddress)
 							{
 								FScriptSetHelper	SetHelper(Set, DirectAddress);
 								Index = SetHelper.AddDefaultValue_Invalid_NeedsRehash();
@@ -1195,7 +1326,7 @@ int32 FPropertyValueImpl::AddChild()
 								FObjectProperty* ElementObjectProperty = CastField<FObjectProperty>(Set->ElementProp);
 								if (ElementObjectProperty && ElementObjectProperty->HasAnyPropertyFlags(CPF_NonNullable) && !ElementObjectProperty->PropertyClass->HasAnyClassFlags(CLASS_Abstract))
 								{
-									UObject* NewItem = NewObject<UObject>(NewItemOuter, ElementObjectProperty->PropertyClass);
+									UObject* NewItem = NewObject<UObject>(NewItemOuter, ElementObjectProperty->PropertyClass, NAME_None, MaskedOuterFlags);
 									ElementObjectProperty->SetObjectPropertyValue(SetHelper.GetElementPtr(Index), NewItem);
 								}
 
@@ -1204,7 +1335,7 @@ int32 FPropertyValueImpl::AddChild()
 						}
 						else if (Map)
 						{
-							Map->PerformOperationWithSetter(Obj, Addr, [NewItemOuter, Map, &Index, &bAddedMapEntry, &ReturnLogicalIndex](void* DirectAddress)
+							Map->PerformOperationWithSetter(Obj, Addr, [NewItemOuter, Map, &Index, &bAddedMapEntry, &ReturnLogicalIndex, MaskedOuterFlags](void* DirectAddress)
 							{
 								FScriptMapHelper	MapHelper(Map, DirectAddress);
 								Index = MapHelper.AddDefaultValue_Invalid_NeedsRehash();
@@ -1215,7 +1346,7 @@ int32 FPropertyValueImpl::AddChild()
 									FObjectProperty* KeyObjectProperty = CastField<FObjectProperty>(Map->KeyProp);
 									if (KeyObjectProperty && KeyObjectProperty->HasAnyPropertyFlags(CPF_NonNullable) && !KeyObjectProperty->PropertyClass->HasAnyClassFlags(CLASS_Abstract))
 									{
-										UObject* NewItem = NewObject<UObject>(NewItemOuter, KeyObjectProperty->PropertyClass);
+										UObject* NewItem = NewObject<UObject>(NewItemOuter, KeyObjectProperty->PropertyClass, NAME_None, MaskedOuterFlags);
 										KeyObjectProperty->SetObjectPropertyValue(MapHelper.GetKeyPtr(Index), NewItem);
 									}
 								}
@@ -1224,7 +1355,7 @@ int32 FPropertyValueImpl::AddChild()
 									FObjectProperty* ValueObjectProperty = CastField<FObjectProperty>(Map->ValueProp);
 									if (ValueObjectProperty && ValueObjectProperty->HasAnyPropertyFlags(CPF_NonNullable) && !ValueObjectProperty->PropertyClass->HasAnyClassFlags(CLASS_Abstract))
 									{
-										UObject* NewItem = NewObject<UObject>(NewItemOuter, ValueObjectProperty->PropertyClass);
+										UObject* NewItem = NewObject<UObject>(NewItemOuter, ValueObjectProperty->PropertyClass, NAME_None, MaskedOuterFlags);
 										ValueObjectProperty->SetObjectPropertyValue(MapHelper.GetValuePtr(Index), NewItem);
 									}
 								}
@@ -1251,10 +1382,7 @@ int32 FPropertyValueImpl::AddChild()
 					PropertyUtilities.Pin()->NotifyFinishedChangingProperties(ChangeEvent);
 				}
 
-				if (bAddedMapEntry)
-				{
-					PropertyNodePin->RebuildChildren();
-				}
+				PropertyNodePin->RebuildChildren();
 			}
 		}
 	}
@@ -1305,14 +1433,23 @@ void FPropertyValueImpl::ClearChildren()
 				{
 					bHasChanges = true;
 
+					UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
 					if (!FApp::IsGame())
 					{
-						UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
 						if (IsTemplate(Obj))
 						{
 							PropertyNodePin->GatherInstancesAffectedByContainerPropertyChange(Obj, Addr, EPropertyArrayChangeType::Clear, AffectedInstancesPerObject[i]);
 						}
 					}
+
+					if (Obj)
+					{
+						TopLevelObjects.Add(Obj);
+					}
+					
+					// Add on array index so we can tell which entry just changed
+					ArrayIndicesPerObject.Add(TMap<FString, int32>());
+					FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[i], PropertyNodePin.Get());
 				}
 			}
 
@@ -1323,9 +1460,16 @@ void FPropertyValueImpl::ClearChildren()
 				{
 					AllAffectedInstances.Append(AffectedInstances);
 				}
-
+				
 				// Send the PreEditChange notification to all selected objects
 				PropertyNodePin->NotifyPreChange(NodeProperty, NotifyHook, AllAffectedInstances);
+
+				if (PropertyUtilities.IsValid() && !bInteractiveChangeInProgress)
+				{
+					FPropertyChangedEvent StartedChangingPropertiesEvent(NodeProperty, EPropertyChangeType::ArrayClear, MakeArrayView(TopLevelObjects));
+					StartedChangingPropertiesEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
+					PropertyUtilities.Pin()->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
+				}
 
 				for ( int32 i = 0 ; i < ReadAddresses.Num() ; ++i )
 				{
@@ -1339,13 +1483,7 @@ void FPropertyValueImpl::ClearChildren()
 							{
 								PropertyNodePin->PropagateContainerPropertyChange(Obj, Addr, AffectedInstancesPerObject[i], EPropertyArrayChangeType::Clear, -1);
 							}
-
-							TopLevelObjects.Add(Obj);
 						}
-
-						// Add on array index so we can tell which entry just changed
-						ArrayIndicesPerObject.Add(TMap<FString, int32>());
-						FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[i], PropertyNodePin.Get());
 
 						if (ArrayProperty)
 						{
@@ -1467,6 +1605,9 @@ void FPropertyValueImpl::InsertChild( TSharedPtr<FPropertyNode> ChildNodeToInser
 		// Begin a property edit transaction.
 		FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "InsertChild", "Insert Child") );
 
+		// List of top level objects sent to the PropertyChangedEvent
+		TArray<const UObject*> TopLevelObjects;
+
 		if (!FApp::IsGame())
 		{
 			UObject* Obj = ObjectNode ? ObjectNode->GetUObject(0) : nullptr;
@@ -1474,32 +1615,13 @@ void FPropertyValueImpl::InsertChild( TSharedPtr<FPropertyNode> ChildNodeToInser
 			{
 				ChildNodePtr->GatherInstancesAffectedByContainerPropertyChange(Obj, Addr, EPropertyArrayChangeType::Insert, AffectedInstances);
 			}
+			
+			TopLevelObjects.Add(Obj);
 		}
 
 		TSet< UObject* > AllAffectedInstances;
 		AllAffectedInstances.Append(AffectedInstances);
-
-		ChildNodePtr->NotifyPreChange( ParentNode->GetProperty(), NotifyHook, AllAffectedInstances );
-
-		FScriptArrayHelper	ArrayHelper(ArrayProperty,Addr);
-		int32 Index = ChildNodePtr->GetArrayIndex();
-
-		// List of top level objects sent to the PropertyChangedEvent
-		TArray<const UObject*> TopLevelObjects;
-
-		UObject* Obj = ObjectNode ? ObjectNode->GetUObject(0) : nullptr;
-		if (Obj)
-		{
-			if (IsTemplate(Obj) && !FApp::IsGame())
-			{
-				ChildNodePtr->PropagateContainerPropertyChange(Obj, Addr, AffectedInstances, EPropertyArrayChangeType::Insert, Index);
-			}
-
-			TopLevelObjects.Add(Obj);
-		}
-
-		ArrayHelper.InsertValues(Index, 1 );
-
+		
 		//set up indices for the coming events
 		TArray< TMap<FString,int32> > ArrayIndicesPerObject;
 		for (int32 ObjectIndex = 0; ObjectIndex < ReadAddresses.Num(); ++ObjectIndex)
@@ -1508,6 +1630,29 @@ void FPropertyValueImpl::InsertChild( TSharedPtr<FPropertyNode> ChildNodeToInser
 			ArrayIndicesPerObject.Add(TMap<FString,int32>());
 			FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[ObjectIndex], ChildNodePtr );
 		}
+
+		ChildNodePtr->NotifyPreChange( ParentNode->GetProperty(), NotifyHook, AllAffectedInstances );
+		
+		if (PropertyUtilities.IsValid() && !bInteractiveChangeInProgress)
+		{
+			FPropertyChangedEvent StartedChangingPropertiesEvent(NodeProperty, EPropertyChangeType::ArrayAdd, MakeArrayView(TopLevelObjects));
+			StartedChangingPropertiesEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
+			PropertyUtilities.Pin()->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
+		}
+		
+		FScriptArrayHelper	ArrayHelper(ArrayProperty,Addr);
+		int32 Index = ChildNodePtr->GetArrayIndex();
+		
+		UObject* Obj = ObjectNode ? ObjectNode->GetUObject(0) : nullptr;
+		if (Obj)
+		{
+			if (IsTemplate(Obj) && !FApp::IsGame())
+			{
+				ChildNodePtr->PropagateContainerPropertyChange(Obj, Addr, AffectedInstances, EPropertyArrayChangeType::Insert, Index);
+			}
+		}
+
+		ArrayHelper.InsertValues(Index, 1 );
 
 		FPropertyChangedEvent ChangeEvent(ParentNode->GetProperty(), EPropertyChangeType::ArrayAdd, MakeArrayView(TopLevelObjects));
 		ChangeEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
@@ -1576,14 +1721,27 @@ void FPropertyValueImpl::DeleteChild( TSharedPtr<FPropertyNode> ChildNodeToDelet
 			{
 				bHasChanges = true;
 
+				UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
+				
 				if (!FApp::IsGame())
 				{
-					UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
 					if (IsTemplate(Obj))
 					{
 						ChildNodePtr->GatherInstancesAffectedByContainerPropertyChange(Obj, Address, EPropertyArrayChangeType::Delete, AffectedInstancesPerObject[i]);
 					}
 				}
+
+				if (Obj)
+				{
+					TopLevelObjects.Add(Obj);
+				}
+				
+				int32 Index = ChildNodePtr->GetArrayIndex();
+				
+				// Add on array index so we can tell which entry just changed
+				int32 ArrayIndicesPerObjectIndex = ArrayIndicesPerObject.Add(TMap<FString, int32>());
+				FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[ArrayIndicesPerObjectIndex], ChildNodePtr);
+				ArrayIndicesPerObject[ArrayIndicesPerObjectIndex].Add(NodeProperty->GetName(), Index);
 			}
 		}
 
@@ -1597,6 +1755,13 @@ void FPropertyValueImpl::DeleteChild( TSharedPtr<FPropertyNode> ChildNodeToDelet
 
 			// Send the PreEditChange notification to all selected objects
 			ChildNodePtr->NotifyPreChange(NodeProperty, NotifyHook, AllAffectedInstances);
+			
+			if (PropertyUtilities.IsValid() && !bInteractiveChangeInProgress)
+			{
+				FPropertyChangedEvent StartedChangingPropertiesEvent(ParentNode->GetProperty(), EPropertyChangeType::ArrayRemove, MakeArrayView(TopLevelObjects));
+				StartedChangingPropertiesEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
+				PropertyUtilities.Pin()->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
+			}
 
 			// Perform the operation on the array for all selected objects
 			for (int32 i = 0; i < ReadAddresses.Num(); ++i)
@@ -1607,10 +1772,6 @@ void FPropertyValueImpl::DeleteChild( TSharedPtr<FPropertyNode> ChildNodeToDelet
 				{
 					int32 Index = ChildNodePtr->GetArrayIndex();
 
-					// Add on array index so we can tell which entry just changed
-					ArrayIndicesPerObject.Add(TMap<FString, int32>());
-					FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[i], ChildNodePtr);
-
 					UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
 					if (Obj)
 					{
@@ -1618,8 +1779,6 @@ void FPropertyValueImpl::DeleteChild( TSharedPtr<FPropertyNode> ChildNodeToDelet
 						{
 							ChildNodePtr->PropagateContainerPropertyChange(Obj, Address, AffectedInstancesPerObject[i], EPropertyArrayChangeType::Delete, Index);
 						}
-
-						TopLevelObjects.Add(Obj);
 					}
 
 					if (ArrayProperty)
@@ -1680,8 +1839,6 @@ void FPropertyValueImpl::DeleteChild( TSharedPtr<FPropertyNode> ChildNodeToDelet
 						MapHelper.RemoveAt(InternalIndex);
 						MapHelper.Rehash();
 					}
-
-					ArrayIndicesPerObject[i].Add(NodeProperty->GetName(), Index);
 				}
 			}
 
@@ -1738,6 +1895,20 @@ void FPropertyValueImpl::SwapChildren( TSharedPtr<FPropertyNode> FirstChildNode,
 		TArray<const UObject*> TopLevelObjects;
 		TopLevelObjects.Reserve(ReadAddresses.Num());
 
+		for ( int32 i = 0 ; i < ReadAddresses.Num() ; ++i )
+		{
+			if (UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr)
+			{
+				TopLevelObjects.Add(Obj);
+			}
+		}
+
+		if (PropertyUtilities.IsValid() && !bInteractiveChangeInProgress)
+		{
+			FPropertyChangedEvent StartedChangingPropertiesEvent(ParentNode->GetProperty(), EPropertyChangeType::ArrayMove, MakeArrayView(TopLevelObjects));
+			PropertyUtilities.Pin()->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
+		}
+
 		// perform the operation on the array for all selected objects
 		for ( int32 i = 0 ; i < ReadAddresses.Num() ; ++i )
 		{
@@ -1756,8 +1927,6 @@ void FPropertyValueImpl::SwapChildren( TSharedPtr<FPropertyNode> FirstChildNode,
 					{
 						FirstChildNodePtr->PropagateContainerPropertyChange(Obj, Address, EPropertyArrayChangeType::Swap, FirstIndex, SecondIndex);
 					}
-
-					TopLevelObjects.Add(Obj);
 				}
 
 				if (ArrayProperty)
@@ -2120,6 +2289,10 @@ void FPropertyValueImpl::DuplicateChild( TSharedPtr<FPropertyNode> ChildNodeToDu
 
 		FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "DuplicateChild", "Duplicate Child") );
 
+		TArray< TMap<FString, int32> > ArrayIndicesPerObject;
+		TSet< UObject* > AllAffectedInstances;
+		AllAffectedInstances.Append(AffectedInstances);
+		
 		if (!FApp::IsGame())
 		{
 			UObject* Obj = ObjectNode ? ObjectNode->GetUObject(0) : nullptr;
@@ -2127,20 +2300,27 @@ void FPropertyValueImpl::DuplicateChild( TSharedPtr<FPropertyNode> ChildNodeToDu
 			{
 				ChildNodePtr->GatherInstancesAffectedByContainerPropertyChange(Obj, Addr, EPropertyArrayChangeType::Duplicate, AffectedInstances);
 			}
+
+			if (Obj)
+			{
+				TopLevelObjects.Add(Obj);
+			}
+
+			ArrayIndicesPerObject.Add(TMap<FString, int32>());
+			FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[0], ChildNodePtr);
 		}
-
-		TSet< UObject* > AllAffectedInstances;
-		AllAffectedInstances.Append(AffectedInstances);
-
+		
 		ChildNodePtr->NotifyPreChange( ParentNode->GetProperty(), NotifyHook, AllAffectedInstances );
+
+		if (PropertyUtilities.IsValid() && !bInteractiveChangeInProgress)
+		{
+			FPropertyChangedEvent StartedChangingPropertiesEvent(ParentNode->GetProperty(), EPropertyChangeType::Duplicate, MakeArrayView(TopLevelObjects));
+			StartedChangingPropertiesEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
+			PropertyUtilities.Pin()->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
+		}
 
 		int32 Index = ChildNodePtr->GetArrayIndex();
 		UObject* Obj = ObjectNode ? ObjectNode->GetUObject(0) : nullptr;
-
-		TArray< TMap<FString, int32> > ArrayIndicesPerObject;
-
-		FScriptArrayHelper ArrayHelper(ArrayProperty, Addr);
-		FPropertyNode::DuplicateArrayEntry(NodeProperty, ArrayHelper, Index);
 
 		if (Obj)
 		{
@@ -2148,13 +2328,11 @@ void FPropertyValueImpl::DuplicateChild( TSharedPtr<FPropertyNode> ChildNodeToDu
 			{
 				ChildNodePtr->PropagateContainerPropertyChange(Obj, Addr, AffectedInstances, EPropertyArrayChangeType::Duplicate, Index);
 			}
-
-			TopLevelObjects.Add(Obj);
-
-			ArrayIndicesPerObject.Add(TMap<FString, int32>());
-			FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[0], ChildNodePtr);
 		}
-
+		
+		FScriptArrayHelper ArrayHelper(ArrayProperty, Addr);
+		FPropertyNode::DuplicateArrayEntry(NodeProperty, ArrayHelper, Index);
+		
 		FPropertyChangedEvent ChangeEvent(ParentNode->GetProperty(), EPropertyChangeType::Duplicate, MakeArrayView(TopLevelObjects));
 		ChangeEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
 		ChangeEvent.SetInstancesChanged(MoveTemp(AllAffectedInstances));
@@ -2288,25 +2466,25 @@ FText FPropertyHandleBase::GetResetToDefaultLabel() const
 
 void FPropertyHandleBase::MarkHiddenByCustomization()
 {
-	if( Implementation->GetPropertyNode().IsValid() )
+	if(TSharedPtr<FPropertyNode> PropertyNode = Implementation->GetPropertyNode(); PropertyNode.IsValid() )
 	{
-		Implementation->GetPropertyNode()->SetNodeFlags( EPropertyNodeFlags::IsCustomized, true );
+		PropertyNode->SetNodeFlags( EPropertyNodeFlags::IsCustomized, true );
 	}
 }
 
 void FPropertyHandleBase::MarkResetToDefaultCustomized(bool bCustomized/* = true*/)
 {
-	if (Implementation->GetPropertyNode().IsValid())
+	if (TSharedPtr<FPropertyNode> PropertyNode = Implementation->GetPropertyNode(); PropertyNode.IsValid())
 	{
-		Implementation->GetPropertyNode()->SetNodeFlags(EPropertyNodeFlags::HasCustomResetToDefault, bCustomized);
+		PropertyNode->SetNodeFlags(EPropertyNodeFlags::HasCustomResetToDefault, bCustomized);
 	}
 }
 
 void FPropertyHandleBase::ClearResetToDefaultCustomized()
 {
-	if (Implementation->GetPropertyNode().IsValid())
+	if (TSharedPtr<FPropertyNode> PropertyNode = Implementation->GetPropertyNode(); PropertyNode.IsValid())
 	{
-		Implementation->GetPropertyNode()->SetNodeFlags(EPropertyNodeFlags::HasCustomResetToDefault, false);
+		PropertyNode->SetNodeFlags(EPropertyNodeFlags::HasCustomResetToDefault, true);
 	}
 }
 
@@ -2812,6 +2990,8 @@ void FPropertyHandleBase::OnCustomResetToDefault(const FResetToDefaultOverride& 
 		if (Implementation->GetPropertyUtilities().IsValid() && Implementation->GetPropertyUtilities()->GetNotifyHook() != nullptr)
 		{
 			Implementation->GetPropertyNode()->NotifyPreChange(Implementation->GetPropertyNode()->GetProperty(), Implementation->GetPropertyUtilities()->GetNotifyHook());
+			FPropertyChangedEvent StartedChangingPropertiesEvent(Implementation->GetPropertyNode()->GetProperty());
+			Implementation->GetPropertyUtilities()->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
 		}
 
 		FResetToDefaultHandler Delegate = CustomResetToDefault.GetPropertyResetToDefaultDelegate();
@@ -2860,25 +3040,13 @@ FProperty* FPropertyHandleBase::GetProperty() const
 
 FProperty* FPropertyHandleBase::GetMetaDataProperty() const
 {
-	FProperty* MetaDataProperty = nullptr;
-
 	TSharedPtr<FPropertyNode> PropertyNode = Implementation->GetPropertyNode();
 	if( PropertyNode.IsValid() )
 	{
-		MetaDataProperty = PropertyNode->GetProperty();
-		
-		// If we are part of an array, we need to take our meta-data from the array property
-		if( PropertyNode->GetArrayIndex() != INDEX_NONE )
-		{
-			TSharedPtr<FPropertyNode> ParentNode = PropertyNode->GetParentNodeSharedPtr();
-			if (ParentNode)
-			{
-				MetaDataProperty = ParentNode->GetProperty();
-			}
-		}
+		return PropertyNode->GetMetaDataProperty();
 	}
 
-	return MetaDataProperty;
+	return nullptr;
 }
 
 bool FPropertyHandleBase::HasMetaData(const FName& Key) const
@@ -3525,6 +3693,14 @@ TArray<TSharedPtr<IPropertyHandle>> FPropertyHandleBase::AddChildStructure(TShar
 	return PropertyHandles;
 }
 
+void FPropertyHandleBase::RemoveChildren()
+{
+	if (const TSharedPtr<FPropertyNode> PropertyNode = Implementation->GetPropertyNode())
+	{
+		PropertyNode->RemoveAllChildNodes();
+	}
+}
+
 bool FPropertyHandleBase::CanResetToDefault() const
 {
 	FProperty* Property = GetProperty();
@@ -3535,7 +3711,7 @@ bool FPropertyHandleBase::CanResetToDefault() const
 
 	// Should not be able to reset fixed size arrays
 	const bool bFixedSized = (Property->PropertyFlags & CPF_EditFixedSize) != 0;
-	const bool bCanResetToDefault = (Property->PropertyFlags & CPF_Config) == 0;
+	const bool bCanResetToDefault = (Property->PropertyFlags & CPF_Config) == 0 && !IsEditConst();
 
 	return bCanResetToDefault && !bFixedSized && DiffersFromDefault();
 }
@@ -4295,30 +4471,53 @@ FPropertyAccess::Result FPropertyHandleObject::SetValueFromFormattedString(const
 				const FString& GetAllowedClassesFunctionName = NodeProperty->GetMetaData("GetAllowedClasses");
 				if (!GetAllowedClassesFunctionName.IsEmpty() && NodeProperty->GetOwnerUObject())
 				{
-					TArray<UObject*> OuterObjects;
-					GetOuterObjects(OuterObjects);
-					for (UObject* Object : OuterObjects)
+					auto GetAllowedClasses = [&QualifiedObject, &QualifiedClass, &bSupportedObject](UObject* InObject, const UFunction* InGetAllowedClassesFunction) -> bool
 					{
-						const UFunction* GetAllowedClassesFunction = Object->FindFunction(*GetAllowedClassesFunctionName);
-						if (GetAllowedClassesFunction)
+						DECLARE_DELEGATE_RetVal(TArray<UClass*>, FGetAllowedClasses);
+						TArray<UClass*> AllowedClasses = FGetAllowedClasses::CreateUFunction(InObject, InGetAllowedClassesFunction->GetFName()).Execute();
+						if (AllowedClasses.Num() > 0)
 						{
-							DECLARE_DELEGATE_RetVal(TArray<UClass*>, FGetAllowedClasses);
-							TArray<UClass*> AllowedClasses = FGetAllowedClasses::CreateUFunction(Object, GetAllowedClassesFunction->GetFName()).Execute();
-							if (AllowedClasses.Num() > 0)
+							bSupportedObject = false;
+							for (const UClass* AllowedClass : AllowedClasses)
 							{
-								bSupportedObject = false;
-								for (const UClass* AllowedClass : AllowedClasses)
+								const bool bIsInterface = AllowedClass && AllowedClass->HasAnyClassFlags(CLASS_Interface);
+			
+								// Check if the object is an allowed class type this property supports
+								if ((AllowedClass && QualifiedClass->IsChildOf(AllowedClass)) || (bIsInterface && QualifiedObject->GetClass()->ImplementsInterface(AllowedClass)))
 								{
-									const bool bIsInterface = AllowedClass && AllowedClass->HasAnyClassFlags(CLASS_Interface);
-				
-									// Check if the object is an allowed class type this property supports
-									if ((AllowedClass && QualifiedClass->IsChildOf(AllowedClass)) || (bIsInterface && QualifiedObject->GetClass()->ImplementsInterface(AllowedClass)))
-									{
-										bSupportedObject = true;
-										break;
-									}
+									bSupportedObject = true;
+									break;
 								}
-								if (!bSupportedObject)
+							}
+							if (!bSupportedObject)
+							{
+								return false;
+							}
+						}
+
+						return true;
+					};
+
+					// First look for a library function assuming fully qualified path, e.g. /Script/ModuleName.ClassName:FunctionName
+					const UFunction* LibraryFunction = FindObject<UFunction>(nullptr, *GetAllowedClassesFunctionName);
+					if(LibraryFunction)
+					{
+						if(UObject* CDO = LibraryFunction->GetOwnerClass()->GetDefaultObject())
+						{
+							GetAllowedClasses(CDO, LibraryFunction);
+						}
+					}
+					else
+					{
+						// Otherwise interrogate the object list
+						TArray<UObject*> OuterObjects;
+						GetOuterObjects(OuterObjects);
+						for (UObject* Object : OuterObjects)
+						{
+							const UFunction* GetAllowedClassesFunction = Object->FindFunction(*GetAllowedClassesFunctionName);
+							if (GetAllowedClassesFunction)
+							{
+								if(!GetAllowedClasses(Object, GetAllowedClassesFunction))
 								{
 									break;
 								}
@@ -4472,6 +4671,30 @@ FPropertyAccess::Result FPropertyHandleObject::SetObjectValueFromSelection()
 			const UClass* const SelectedClass = GEditor->GetFirstSelectedClass(RequiredClass);
 			if (SelectedClass)
 			{
+				// MetaData class filter
+				if (NodeProperty->GetOwnerProperty()->HasMetaData("GetClassFilter"))
+				{
+					const FString& GetClassFilterFunctionName = NodeProperty->GetOwnerProperty()->GetMetaData("GetClassFilter");
+					if (!GetClassFilterFunctionName.IsEmpty())
+					{
+						TArray<UObject*> ObjectList;
+						GetOuterObjects(ObjectList);
+						if (const UClass* OuterBaseClass = GetOuterBaseClass())
+						{
+							UObject* OuterBaseCDO = OuterBaseClass->GetDefaultObject<UObject>();
+							const UFunction* GetClassFilterFunction = OuterBaseCDO ? OuterBaseCDO->FindFunction(*GetClassFilterFunctionName) : nullptr;
+							if (ensure(GetClassFilterFunction && GetClassFilterFunction->HasAllFunctionFlags(FUNC_Static)))
+							{
+								if (FOnShouldFilterClass::CreateUFunction(OuterBaseCDO, GetClassFilterFunction->GetFName()).Execute(SelectedClass))
+								{
+									// The class fails the metadata filters
+									return FPropertyAccess::Fail;
+								}
+							}
+						}
+					}
+				}
+				
 				if (!InterfaceThatMustBeImplemented || SelectedClass->ImplementsInterface(InterfaceThatMustBeImplemented))
 				{
 					FString const ClassPathName = SelectedClass->GetPathName();
@@ -4991,6 +5214,34 @@ FPropertyAccess::Result FPropertyHandleRotator::SetValue( const FRotator& NewVal
 	}
 }
 
+FPropertyAccess::Result FPropertyHandleRotator::GetValue(FQuat& OutValue) const
+{
+	if (!RollValue || !PitchValue || !YawValue)
+	{
+		return FPropertyAccess::Fail;
+	}
+
+	FRotator RotatorProxy;
+	FPropertyAccess::Result Res = GetValue(RotatorProxy);
+	if (Res == FPropertyAccess::Success)
+	{
+		OutValue = RotatorProxy.Quaternion();
+	}
+
+	return Res;
+}
+
+FPropertyAccess::Result FPropertyHandleRotator::SetValue(const FQuat& InValue, EPropertyValueSetFlags::Type Flags)
+{
+	if (!RollValue || !PitchValue || !YawValue)
+	{
+		return FPropertyAccess::Fail;
+	}
+
+	const FRotator RotatorProxy(InValue);
+	return SetValue(RotatorProxy, Flags);
+}
+
 FPropertyAccess::Result FPropertyHandleRotator::SetRoll( double InRoll, EPropertyValueSetFlags::Type Flags )
 {
 	if (!RollValue)
@@ -5089,17 +5340,17 @@ bool FPropertyHandleArray::Supports( TSharedRef<FPropertyNode> PropertyNode )
 }
 
 
-FPropertyAccess::Result FPropertyHandleArray::AddItem()
+FPropertyHandleItemAddResult FPropertyHandleArray::AddItem()
 {
 	FPropertyAccess::Result Result = FPropertyAccess::Fail;
+	int32 Index = INDEX_NONE;
 	if( IsEditable() )
 	{
 		Implementation->AddChild();
-		Implementation->GetPropertyNode()->RebuildChildren();
 		Result = FPropertyAccess::Success;
+		return FPropertyHandleItemAddResult(Index, Result);
 	}
-
-	return Result;
+	return FPropertyHandleItemAddResult();
 }
 
 FPropertyAccess::Result FPropertyHandleArray::EmptyArray()
@@ -5216,7 +5467,7 @@ FPropertyAccess::Result FPropertyHandleArray::SetValueFromFormattedString(const 
 		TArray<FString> Values;
 
 		// Remove firsts and lasts parenthesis, and split the string 
-		InValue.LeftChop(1).RightChop(1).ParseIntoArrayWS(Values, TEXT(","), true);
+		InValue.LeftChop(1).RightChop(1).ParseIntoArray(Values, TEXT(","), true);
 
 		for (const FString& Value : Values)
 		{
@@ -5284,7 +5535,7 @@ FPropertyAccess::Result FPropertyHandleOptional::GetOptionalValue(FProperty*& Ou
 	return Result;
 }
 
-FPropertyAccess::Result FPropertyHandleOptional::SetOptionalValue(FProperty* NewValue)
+FPropertyAccess::Result FPropertyHandleOptional::SetOptionalValue(FProperty* NewProperty, const UClass* NewObjectClass)
 {
 	TSharedPtr<FPropertyNode> PropertyNode = Implementation->GetPropertyNode();
 	FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(PropertyNode->GetProperty());
@@ -5296,6 +5547,7 @@ FPropertyAccess::Result FPropertyHandleOptional::SetOptionalValue(FProperty* New
 	}
 	
 	TArray< TMap<FString, int32> > ArrayIndicesPerObject;
+	ArrayIndicesPerObject.Reserve(ReadAddresses.Num());
 	TArray<TArray<UObject*>> AffectedInstancesPerObject;
 	AffectedInstancesPerObject.SetNum(ReadAddresses.Num());
 
@@ -5319,8 +5571,17 @@ FPropertyAccess::Result FPropertyHandleOptional::SetOptionalValue(FProperty* New
 				{
 					PropertyNode->GatherInstancesAffectedByContainerPropertyChange(Obj, Addr, EPropertyArrayChangeType::Add, AffectedInstancesPerObject[i]);
 				}
+
+				if (Obj)
+				{
+					TopLevelObjects.Add(Obj);
+				}
 			}
 		}
+
+		// Add on array index so we can tell which entry just changed
+		ArrayIndicesPerObject.Add(TMap<FString, int32>());
+		FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[i], PropertyNode.Get());
 	}
 
 	TSet< UObject* > AllAffectedInstances;
@@ -5332,51 +5593,79 @@ FPropertyAccess::Result FPropertyHandleOptional::SetOptionalValue(FProperty* New
 	// send the PreEditChange notification to all selected objects
 	FNotifyHook* NotifyHook = Implementation->GetNotifyHook();
 	PropertyNode->NotifyPreChange(OptionalProperty, NotifyHook, AllAffectedInstances);
-
+	
+	if (TSharedPtr<IPropertyUtilities> PropertyUtilities = Implementation->GetPropertyUtilities())
+	{
+		FPropertyChangedEvent StartedChangingPropertiesEvent(OptionalProperty, EPropertyChangeType::ValueSet, MakeArrayView(TopLevelObjects));
+		StartedChangingPropertiesEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
+		StartedChangingPropertiesEvent.SetInstancesChanged(MoveTemp(AllAffectedInstances));
+		PropertyUtilities->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
+	}
+	
 	for (int i = 0; i < ReadAddresses.Num(); i++)
 	{
 		void* Addr = ReadAddresses.GetAddress(i);
 		OptionalProperty->MarkSetAndGetInitializedValuePointerToReplace(Addr);
-		
-		if (NewValue)
+
+		if (NewProperty)
 		{
-			OptionalProperty->SetValueProperty(NewValue);
+			OptionalProperty->SetValueProperty(NewProperty);
 		}
 
-		UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
-		TopLevelObjects.Add(Obj);
-
-		// If our OptionalValue is a ptr to an object and we are not setting to a passed in value
-		// we need to initialize a default of that object and set the ptr to it.
-		FObjectProperty* ObjectProperty = CastField<FObjectProperty>(OptionalProperty->GetValueProperty());
-		FClassProperty* ClassProperty = CastField<FClassProperty>(OptionalProperty->GetValueProperty());
-		if (ClassProperty)
+		// TODO: This should be re-worked to leverage using 'import_text' instead of directly setting new values as we are duplicating logic somewhat here (non-trivial task)
+		FProperty* ValueProperty = OptionalProperty->GetValueProperty();
+		if (ValueProperty && NewObjectClass)
 		{
-			void* ClassPropertyValuePtr = ClassProperty->ContainerPtrToValuePtr<void>(Addr);
-			ClassProperty->SetObjectPropertyValue(ClassPropertyValuePtr, ClassProperty->MetaClass);
-		}
-		else if (ObjectProperty)
-		{
-			UObject* Outer = Obj;
-
-			if (Outer)
+			if (ValueProperty->IsA(FClassProperty::StaticClass()) || ValueProperty->IsA(FSoftClassProperty::StaticClass()))
 			{
-				UObject* NewDefaultObjectValue = NewObject<UObject>(Outer, ObjectProperty->PropertyClass);
-				if (NewDefaultObjectValue)
+				if (FObjectPropertyBase* ClassProperty = CastField<FObjectPropertyBase>(ValueProperty))
 				{
-					void* ObjectPropertyValuePtr = ObjectProperty->ContainerPtrToValuePtr<void>(Addr);
-					ObjectProperty->SetObjectPropertyValue(ObjectPropertyValuePtr, NewDefaultObjectValue);
+					void* ClassPropertyValuePtr = ClassProperty->ContainerPtrToValuePtr<void>(Addr);
+					ClassProperty->SetObjectPropertyValue(ClassPropertyValuePtr, const_cast<UClass*>(NewObjectClass));
 				}
+			}
+			else if (NewObjectClass->HasAnyClassFlags(EClassFlags::CLASS_Abstract))
+			{
+				Implementation->ShowInvalidOperationError(LOCTEXT("SetOptionalAbstractError", "Error: Cannot construct an object from an 'abstract' class."));
+			}
+			else if (NewObjectClass->HasAnyClassFlags(EClassFlags::CLASS_Interface))
+			{
+				Implementation->ShowInvalidOperationError(LOCTEXT("SetOptionalInterfaceError", "Error: Cannot construct an object from an 'interface' class."));
 			}
 			else
 			{
-				Implementation->ShowInvalidOperationError(LOCTEXT("SetOptionalElement", "Could not create a default value for optional object as could not determine outer object."));
+				UObject* Outer = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
+				if(!Outer)
+				{
+					Implementation->ShowInvalidOperationError(LOCTEXT("SetOptionalOuterError", "Could not create value for optional object as could not determine outer object."));
+				}
+				TopLevelObjects.Add(Outer);
+
+				UObject* UseOuter = (NewObjectClass->IsChildOf(UClass::StaticClass()) ? Cast<UClass>(Outer)->GetDefaultObject() : Outer);
+				EObjectFlags MaskedOuterFlags = UseOuter ? UseOuter->GetMaskedFlags(RF_PropagateToSubObjects) : RF_NoFlags;
+				if (UseOuter && UseOuter->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+				{
+					MaskedOuterFlags |= RF_ArchetypeObject;
+				}
+
+				// TODO: Construct object using `NewObjectClass`
+				// Note: Using 'NAME_None' here for now since it looks like we don't support using the default value as a template for a new instance override.
+				// This means the new name may not match the template name if we start utilizing defaults here, which could result in archetype lookup failures.
+				UObject* Obj = NewObject<UObject>(UseOuter, NewObjectClass, NAME_None, MaskedOuterFlags);
+				if (Obj)
+				{
+					if (FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(ValueProperty))
+					{
+						void* ObjectPropertyValuePtr = ObjectProperty->ContainerPtrToValuePtr<void>(Addr);
+						ObjectProperty->SetObjectPropertyValue(ObjectPropertyValuePtr, Obj);
+					}
+				}
+				else
+				{
+					Implementation->ShowInvalidOperationError(LOCTEXT("SetOptionalUnknownType", "Could not create value for optional object (support for this type may not yet be implemented)"));
+				}
 			}
 		}
-
-		// Add on array index so we can tell which entry just changed
-		ArrayIndicesPerObject.Add(TMap<FString, int32>());
-		FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[i], PropertyNode.Get());
 	}
 
 	FPropertyChangedEvent ChangeEvent(OptionalProperty, EPropertyChangeType::ValueSet, MakeArrayView(TopLevelObjects));
@@ -5392,11 +5681,8 @@ FPropertyAccess::Result FPropertyHandleOptional::SetOptionalValue(FProperty* New
 		PropertyUtilities->NotifyFinishedChangingProperties(ChangeEvent);
 	}
 
-	// Rebuild our parent as we require a re-draw in the details panel
-	if (FPropertyNode* ParentNode = PropertyNode->GetParentNode())
-	{
-		ParentNode->RequestRebuildChildren();
-	}
+	// `Request` rebuild forces a refresh of the details panel (the UI doesn't update if we just call `RebuildChildren` here)
+	PropertyNode->RequestRebuildChildren();
 
 	return FPropertyAccess::Success;
 }
@@ -5423,6 +5709,7 @@ FPropertyAccess::Result FPropertyHandleOptional::ClearOptionalValue()
 	}
 
 	TArray< TMap<FString, int32> > ArrayIndicesPerObject;
+	ArrayIndicesPerObject.Reserve(ReadAddresses.Num());
 	TArray<TArray<UObject*>> AffectedInstancesPerObject;
 	AffectedInstancesPerObject.SetNum(ReadAddresses.Num());
 
@@ -5448,6 +5735,9 @@ FPropertyAccess::Result FPropertyHandleOptional::ClearOptionalValue()
 				}
 			}
 		}
+		// Add on array index so we can tell which entry just changed
+		ArrayIndicesPerObject.Add(TMap<FString, int32>());
+		FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[i], PropertyNode.Get());
 	}
 
 	TSet< UObject* > AllAffectedInstances;
@@ -5460,6 +5750,13 @@ FPropertyAccess::Result FPropertyHandleOptional::ClearOptionalValue()
 	FNotifyHook* NotifyHook = Implementation->GetNotifyHook();
 	PropertyNode->NotifyPreChange(OptionalProperty, NotifyHook, AllAffectedInstances);
 	
+	if (TSharedPtr<IPropertyUtilities> PropertyUtilities = Implementation->GetPropertyUtilities())
+	{
+		FPropertyChangedEvent StartedChangingPropertiesEvent(OptionalProperty, EPropertyChangeType::ValueSet, MakeArrayView(TopLevelObjects));
+		StartedChangingPropertiesEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
+		PropertyUtilities->NotifyStartedChangingProperties(StartedChangingPropertiesEvent);
+	}
+	
 	for (int i = 0; i < ReadAddresses.Num(); i++)
 	{
 		UObject* Obj = ObjectNode ? ObjectNode->GetUObject(i) : nullptr;
@@ -5467,14 +5764,7 @@ FPropertyAccess::Result FPropertyHandleOptional::ClearOptionalValue()
 
 		void* Addr = ReadAddresses.GetAddress(i);
 		OptionalProperty->MarkUnset(Addr);
-
-		// Add on array index so we can tell which entry just changed
-		ArrayIndicesPerObject.Add(TMap<FString, int32>());
-		FPropertyValueImpl::GenerateArrayIndexMapToObjectNode(ArrayIndicesPerObject[i], PropertyNode.Get());
 	}
-
-	// Could be removed as uneccessary (rebuild will do this for us... but removing now makes any future debugging clearer)
-	PropertyNode->GetOptionalValueNode().Reset();
 
 	FPropertyChangedEvent ChangeEvent(OptionalProperty, EPropertyChangeType::ValueSet, MakeArrayView(TopLevelObjects));
 	ChangeEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
@@ -5489,11 +5779,8 @@ FPropertyAccess::Result FPropertyHandleOptional::ClearOptionalValue()
 		PropertyUtilities->NotifyFinishedChangingProperties(ChangeEvent);
 	}
 
-	// Rebuild our parent as we require a re-draw in the details panel
-	if (FPropertyNode* ParentNode = PropertyNode->GetParentNode())
-	{
-		ParentNode->RequestRebuildChildren();
-	}
+	// `Request` rebuild forces a refresh of the details panel (the UI doesn't update if we just call `RebuildChildren` here)
+	PropertyNode->RequestRebuildChildren();
 
 	return FPropertyAccess::Success;
 }
@@ -5652,7 +5939,7 @@ bool FPropertyHandleSet::HasDefaultElement()
 		if (Addresses.Num() > 0)
 		{
 			const bool bIsSparseClassData = PropNode->HasNodeFlags(EPropertyNodeFlags::IsSparseClassData) != 0;
-			const bool bIsStruct = !Addresses[0].Object;
+			const bool bIsStruct = Addresses[0].bIsStruct;
 			FSetProperty* SetProperty = CastFieldChecked<FSetProperty>(PropNode->GetProperty());
 			FScriptSetHelper SetHelper(SetProperty, PropNode->GetValueBaseAddress(Addresses[0].StructAddress, bIsSparseClassData, bIsStruct));
 
@@ -5664,9 +5951,8 @@ bool FPropertyHandleSet::HasDefaultElement()
 	return false;
 }
 
-FPropertyAccess::Result FPropertyHandleSet::AddItem()
+FPropertyHandleItemAddResult FPropertyHandleSet::AddItem()
 {
-	FPropertyAccess::Result Result = FPropertyAccess::Fail;
 	if (IsEditable())
 	{
 		/**
@@ -5715,7 +6001,7 @@ FPropertyAccess::Result FPropertyHandleSet::AddItem()
 			if (Addresses.Num() > 0)
 			{
 				const bool bIsSparseClassData = PropNode->HasNodeFlags(EPropertyNodeFlags::IsSparseClassData) != 0;
-				const bool bIsStruct = !Addresses[0].Object;
+				const bool bIsStruct = Addresses[0].bIsStruct;
 				uint8* ValueBaseAddress = PropNode->GetValueBaseAddress(Addresses[0].StructAddress, bIsSparseClassData, bIsStruct);
 
 				FSetProperty* SetProperty = CastFieldChecked<FSetProperty>(PropNode->GetProperty());
@@ -5723,15 +6009,34 @@ FPropertyAccess::Result FPropertyHandleSet::AddItem()
 
 				if (const FEnumProperty* EnumProperty = CastField<const FEnumProperty>(SetProperty->GetElementProperty()))
 				{
-					if (UEnum* Enum = EnumProperty->GetEnum())
+					if (const UEnum* Enum = EnumProperty->GetEnum())
 					{
-						static FString HiddenName(TEXT("Hidden"));
-						static FString SpacerName(TEXT("Spacer"));
+						const TArray<FName> ValidPropertyEnums = PropertyEditorHelpers::GetValidEnumsFromPropertyOverride(EnumProperty, Enum);
+						const TArray<FName> InvalidPropertyEnums = PropertyEditorHelpers::GetInvalidEnumsFromPropertyOverride(EnumProperty, Enum);
+
 						// NumEnums() - 1, because the last item in an enum is the _MAX item
 						for (int32 EnumIndex = 0; EnumIndex < Enum->NumEnums() - 1; ++EnumIndex)
 						{
-							// Skip hidden and spacers so we don't add them.
-							const bool bShouldBeHidden = Enum->HasMetaData(*HiddenName, EnumIndex) || Enum->HasMetaData(*SpacerName, EnumIndex);
+							static FString HiddenName(TEXT("Hidden"));
+							static FString SpacerName(TEXT("Spacer"));
+
+							// Ignore hidden enums
+							bool bShouldBeHidden = Enum->HasMetaData(*HiddenName, EnumIndex) || Enum->HasMetaData(*SpacerName, EnumIndex);
+
+							if (!bShouldBeHidden)
+							{
+								if (ValidPropertyEnums.Num() > 0)
+								{
+									bShouldBeHidden = ValidPropertyEnums.Find(Enum->GetNameByIndex(EnumIndex)) == INDEX_NONE;
+								}
+
+								// If both are specified, the metadata "InvalidEnumValues" takes precedence
+								if (InvalidPropertyEnums.Num() > 0)
+								{
+									bShouldBeHidden = InvalidPropertyEnums.Find(Enum->GetNameByIndex(EnumIndex)) != INDEX_NONE;
+								}
+							}
+
 							if (bShouldBeHidden)
 							{
 								continue;
@@ -5753,32 +6058,28 @@ FPropertyAccess::Result FPropertyHandleSet::AddItem()
 								{
 									// Set the new entry to have the element value.
 									Implementation->ImportText(Enum->GetNameStringByIndex(EnumIndex), ChildNode.Get(), EPropertyValueSetFlags::DefaultFlags);
-									Result = FPropertyAccess::Success;
-									break;
+									return FPropertyHandleItemAddResult(ChildNodeIndex, FPropertyAccess::Success);
 								}
 							}
 						}
 					}
+
+					Implementation->ShowInvalidOperationError(LOCTEXT("EnumSet_Add_AllValuesAdded", "Cannot add a new element to the set as all the enum values are already added"));
+					return FPropertyHandleItemAddResult();
 				}
-				else
+
+				if (!HasDefaultElement())
 				{
-					if (!HasDefaultElement())
-					{
-						Implementation->AddChild();
-						Implementation->GetPropertyNode()->RebuildChildren();
-						Result = FPropertyAccess::Success;
-					}
+					const int32 Index = Implementation->AddChild();
+					Implementation->GetPropertyNode()->RebuildChildren();
+					return FPropertyHandleItemAddResult(Index, FPropertyAccess::Success);
 				}
 			}
 		}
 	}
 
-	if (Result != FPropertyAccess::Success)
-	{
-		Implementation->ShowInvalidOperationError(LOCTEXT("DuplicateSetElement_Add", "Cannot add a new element to the set while an element with the same value exists"));
-	}
-
-	return Result;
+	Implementation->ShowInvalidOperationError(LOCTEXT("DuplicateSetElement_Add", "Cannot add a new element to the set while an element with the same value exists"));
+	return FPropertyHandleItemAddResult();
 }
 
 FPropertyAccess::Result FPropertyHandleSet::Empty()
@@ -5855,7 +6156,7 @@ FPropertyAccess::Result FPropertyHandleSet::SetValueFromFormattedString(const FS
 		TArray<FString> Values;
 
 		// Remove firsts and lasts parenthesis  
-		InValue.LeftChop(1).RightChop(1).ParseIntoArrayWS(Values, TEXT(","), true);
+		InValue.LeftChop(1).RightChop(1).ParseIntoArray(Values, TEXT(","), true);
 		for (const FString& Value : Values)
 		{
 			AddItem();
@@ -5899,7 +6200,7 @@ bool FPropertyHandleMap::HasDefaultKey()
 		if (Addresses.Num() > 0)
 		{
 			const bool bIsSparseClassData = PropNode->HasNodeFlags(EPropertyNodeFlags::IsSparseClassData) != 0;
-			const bool bIsStruct = !Addresses[0].Object;
+			const bool bIsStruct = Addresses[0].bIsStruct;
 			FMapProperty* MapProperty = CastFieldChecked<FMapProperty>(PropNode->GetProperty());
 			FScriptMapHelper MapHelper(MapProperty, PropNode->GetValueBaseAddress(Addresses[0].StructAddress, bIsSparseClassData, bIsStruct));
 
@@ -5911,9 +6212,8 @@ bool FPropertyHandleMap::HasDefaultKey()
 	return false;
 }
 
-FPropertyAccess::Result FPropertyHandleMap::AddItem()
+FPropertyHandleItemAddResult FPropertyHandleMap::AddItem()
 {
-	FPropertyAccess::Result Result = FPropertyAccess::Fail;
 	if (IsEditable())
 	{
 		/**
@@ -5963,23 +6263,69 @@ FPropertyAccess::Result FPropertyHandleMap::AddItem()
 			if (Addresses.Num() > 0)
 			{
 				const bool bIsSparseClassData = PropNode->HasNodeFlags(EPropertyNodeFlags::IsSparseClassData) != 0;
-				const bool bIsStruct = !Addresses[0].Object;
+				const bool bIsStruct = Addresses[0].bIsStruct;
 				uint8* ValueBaseAddress = PropNode->GetValueBaseAddress(Addresses[0].StructAddress, bIsSparseClassData, bIsStruct);
 			
 				FMapProperty* MapProperty = CastFieldChecked<FMapProperty>(PropNode->GetProperty());
 				FScriptMapHelper MapHelper(MapProperty, ValueBaseAddress);
 
-				if (const FEnumProperty* EnumProperty = CastField<const FEnumProperty>(MapProperty->GetKeyProperty()))
+				static const FName GetNextKeyMetaDataName = "GetNextKey";
+				const FString* GetNextKeyMetaData = MapProperty->FindMetaData(GetNextKeyMetaDataName);
+				if (GetNextKeyMetaData && !bIsStruct)
 				{
-					if (UEnum* Enum = EnumProperty->GetEnum())
+					if (UFunction* Function = Addresses[0].Object->FindFunction(FName(*GetNextKeyMetaData)))
 					{
-						static FString HiddenName(TEXT("Hidden"));
-						static FString SpacerName(TEXT("Spacer"));
+						const FProperty* KeyProperty = MapProperty->GetKeyProperty();
+						void* Value = FMemory_Alloca_Aligned(KeyProperty->GetElementSize(), MapProperty->GetMinAlignment());
+						KeyProperty->InitializeValue(Value);
+
+						Addresses[0].Object->ProcessEvent(Function, Value);
+
+						FString StringValue;
+						KeyProperty->ExportText_Direct(
+							StringValue, Value, nullptr, nullptr, PPF_None
+						);
+
+						if (!HasKey(MapHelper, ValueBaseAddress, StringValue))
+						{
+							const int32 ChildNodeIndex = AddItemWithKey(StringValue);
+							if (ChildNodeIndex != INDEX_NONE)
+							{
+								return FPropertyHandleItemAddResult(ChildNodeIndex, FPropertyAccess::Success);
+							}
+						}
+					}
+				}
+				else if (const FEnumProperty* EnumProperty = CastField<const FEnumProperty>(MapProperty->GetKeyProperty()))
+				{
+					if (const UEnum* Enum = EnumProperty->GetEnum())
+					{
+						const TArray<FName> ValidPropertyEnums = PropertyEditorHelpers::GetValidEnumsFromPropertyOverride(EnumProperty, Enum);
+						const TArray<FName> InvalidPropertyEnums = PropertyEditorHelpers::GetInvalidEnumsFromPropertyOverride(EnumProperty, Enum);
+
 						// NumEnums() - 1, because the last item in an enum is the _MAX item
 						for (int32 EnumIndex = 0; EnumIndex < Enum->NumEnums() - 1; ++EnumIndex)
 						{
-							// Skip hidden and spacers so we don't add them.
-							const bool bShouldBeHidden = Enum->HasMetaData(*HiddenName, EnumIndex) || Enum->HasMetaData(*SpacerName, EnumIndex);
+							static FString HiddenName(TEXT("Hidden"));
+							static FString SpacerName(TEXT("Spacer"));
+
+							// Ignore hidden enums
+							bool bShouldBeHidden = Enum->HasMetaData(*HiddenName, EnumIndex) || Enum->HasMetaData(*SpacerName, EnumIndex);
+
+							if (!bShouldBeHidden)
+							{
+								if (ValidPropertyEnums.Num() > 0)
+								{
+									bShouldBeHidden = ValidPropertyEnums.Find(Enum->GetNameByIndex(EnumIndex)) == INDEX_NONE;
+								}
+
+								// If both are specified, the metadata "InvalidEnumValues" takes precedence
+								if (InvalidPropertyEnums.Num() > 0)
+								{
+									bShouldBeHidden = InvalidPropertyEnums.Find(Enum->GetNameByIndex(EnumIndex)) != INDEX_NONE;
+								}
+							}
+
 							if (bShouldBeHidden)
 							{
 								continue;
@@ -5991,45 +6337,31 @@ FPropertyAccess::Result FPropertyHandleMap::AddItem()
 								continue;
 							}
 
-							// If we don't have this key then add an entry and set it to this key value.
-							const int32 ChildNodeIndex = Implementation->AddChild();
-							if (ChildNodeIndex >= 0)
+							const int32 ChildNodeIndex = AddItemWithKey(Enum->GetNameStringByIndex(EnumIndex));
+							if (ChildNodeIndex != INDEX_NONE)
 							{
-								TSharedPtr<FPropertyNode> ChildNode = Implementation->GetChildNode(ChildNodeIndex);
-								if (ChildNode.IsValid())
-								{
-									// We want to change the key, so get the key property.
-									TSharedPtr<FPropertyNode> ChildKeyNode = ChildNode->GetPropertyKeyNode();
-									if (ChildKeyNode.IsValid())
-									{
-										// Set the new entry to have the key value.
-										Implementation->ImportText(Enum->GetNameStringByIndex(EnumIndex), ChildKeyNode.Get(), EPropertyValueSetFlags::DefaultFlags);
-										Result = FPropertyAccess::Success;
-										break;
-									}
-								}
+								return FPropertyHandleItemAddResult(ChildNodeIndex, FPropertyAccess::Success);
 							}
 						}
+
+						Implementation->ShowInvalidOperationError(LOCTEXT("EnumMap_Add_AllValuesAdded", "Cannot add a new element to the map as all the enum values are already added"));
+						return FPropertyHandleItemAddResult();
 					}
 				}
 				else
 				{
 					if (!HasDefaultKey())
 					{
-						Implementation->AddChild();
-						Result = FPropertyAccess::Success;
+						const int32 Index = Implementation->AddChild();
+						return FPropertyHandleItemAddResult(Index, FPropertyAccess::Success);
 					}
 				}
 			}
 		}
 	}
 
-	if (Result != FPropertyAccess::Success)
-	{
-		Implementation->ShowInvalidOperationError(LOCTEXT("DuplicateMapKey_Add", "Cannot add a new key to the map while a key with the same value exists"));
-	}
-
-	return Result;
+	Implementation->ShowInvalidOperationError(LOCTEXT("DuplicateMapKey_Add", "Cannot add a new key to the map while a key with the same value exists"));
+	return FPropertyHandleItemAddResult();
 }
 
 FPropertyAccess::Result FPropertyHandleMap::Empty()
@@ -6089,6 +6421,29 @@ bool FPropertyHandleMap::IsEditable() const
 {
 	// Property is editable if its a non-const dynamic array
 	return Implementation->HasValidPropertyNode() && !Implementation->IsEditConst() && Implementation->IsPropertyTypeOf(FMapProperty::StaticClass());
+}
+
+int32 FPropertyHandleMap::AddItemWithKey(const FString& Value)
+{
+	// If we don't have this key then add an entry and set it to this key value.
+	const int32 ChildNodeIndex = Implementation->AddChild();
+	if (ChildNodeIndex >= 0)
+	{
+		TSharedPtr<FPropertyNode> ChildNode = Implementation->GetChildNode(ChildNodeIndex);
+		if (ChildNode.IsValid())
+		{
+			// We want to change the key, so get the key property.
+			TSharedPtr<FPropertyNode> ChildKeyNode = ChildNode->GetPropertyKeyNode();
+			if (ChildKeyNode.IsValid())
+			{
+				// Set the new entry to have the key value.
+				Implementation->ImportText(Value, ChildKeyNode.Get(), EPropertyValueSetFlags::DefaultFlags);
+				return ChildNodeIndex;
+			}
+		}
+	}
+
+	return INDEX_NONE;
 }
 
 // FieldPath

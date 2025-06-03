@@ -1,12 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PoseSearchFeatureChannel_Phase.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Phase.h"
 #include "PoseSearch/PoseSearchAssetIndexer.h"
 #include "PoseSearch/PoseSearchAssetSampler.h"
 #include "PoseSearch/PoseSearchContext.h"
 #include "PoseSearch/PoseSearchDatabase.h"
 #include "PoseSearch/PoseSearchSchema.h"
-#include "PoseSearchFeatureChannel_Position.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Position.h"
 
 #if WITH_EDITOR
 namespace UE::PoseSearch
@@ -286,13 +286,15 @@ namespace UE::PoseSearch
 
 bool UPoseSearchFeatureChannel_Phase::Finalize(UPoseSearchSchema* Schema)
 {
+	using namespace UE::PoseSearch;
+
 	ChannelDataOffset = Schema->SchemaCardinality;
 	ChannelCardinality = 2;
 	Schema->SchemaCardinality += ChannelCardinality;
 
 	SchemaBoneIdx = Schema->AddBoneReference(Bone, SampleRole);
 
-	return SchemaBoneIdx >= 0;
+	return SchemaBoneIdx != InvalidSchemaBoneIdx;
 }
 
 void UPoseSearchFeatureChannel_Phase::AddDependentChannels(UPoseSearchSchema* Schema) const
@@ -360,29 +362,29 @@ void UPoseSearchFeatureChannel_Phase::DebugDraw(const UE::PoseSearch::FDebugDraw
 	using namespace UE::PoseSearch;
 
 	static float ScaleFactor = 1.f;
+	static int32 Segments = 32;
 
-	FColor Color;
+	if (DrawParams.IsAnyWeightRelevant(this))
+	{
+		FColor Color;
 #if WITH_EDITORONLY_DATA
-	Color = DebugColor.ToFColor(true);
+		Color = DebugColor.ToFColor(true);
 #else // WITH_EDITORONLY_DATA
-	Color = FLinearColor::Yellow.ToFColor(true);
+		Color = FLinearColor::Yellow.ToFColor(true);
 #endif // WITH_EDITORONLY_DATA
 
-	const FVector2D Phase = FFeatureVectorHelper::DecodeVector2D(PoseVector, ChannelDataOffset);
-	const FVector BonePos = DrawParams.ExtractPosition(PoseVector, 0.f, SchemaBoneIdx, SampleRole);
+		const FVector2D Phase = FFeatureVectorHelper::DecodeVector2D(PoseVector, ChannelDataOffset);
+		const FVector BonePos = DrawParams.ExtractPosition(PoseVector, 0.f, SchemaBoneIdx, SampleRole);
 
-	const FTransform RootBoneTransform = DrawParams.GetRootBoneTransform(SampleRole);
-	const FVector TransformXAxisVector = RootBoneTransform.TransformVector(FVector::XAxisVector);
-	const FVector TransformYAxisVector = RootBoneTransform.TransformVector(FVector::YAxisVector);
-	const FVector TransformZAxisVector = RootBoneTransform.TransformVector(FVector::ZAxisVector);
+		const FTransform RootBoneTransform = DrawParams.GetRootBoneTransform(SampleRole);
+		const FVector TransformXAxisVector = RootBoneTransform.TransformVector(FVector::XAxisVector);
+		const FVector TransformYAxisVector = RootBoneTransform.TransformVector(FVector::YAxisVector);
+		const FVector TransformZAxisVector = RootBoneTransform.TransformVector(FVector::ZAxisVector);
 
-	const FVector PhaseVector = (TransformZAxisVector * Phase.X + TransformYAxisVector * Phase.Y) * ScaleFactor;
-	DrawParams.DrawLine(BonePos, BonePos + PhaseVector, Color);
-
-	static int32 Segments = 32;
-	FMatrix CircleTransform;
-	CircleTransform.SetAxes(&TransformXAxisVector, &TransformYAxisVector, &TransformZAxisVector, &BonePos);
-	DrawParams.DrawCircle(CircleTransform, PhaseVector.Length(), Segments, Color);
+		const FVector PhaseVector = (TransformZAxisVector * Phase.X + TransformYAxisVector * Phase.Y) * ScaleFactor;
+		DrawParams.DrawLine(BonePos, BonePos + PhaseVector, Color);
+		DrawParams.DrawCircle(BonePos, TransformXAxisVector, PhaseVector.Length(), Segments, Color);
+	}
 }
 #endif // ENABLE_DRAW_DEBUG
 
